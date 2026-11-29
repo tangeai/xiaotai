@@ -112,6 +112,29 @@ class FirmwareVersionTests(unittest.TestCase):
             result = build.main()
         return result, events
 
+    def test_dispatches_native_build_through_pinned_idf(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            sdk = home / "esp/esp-idf-v6.1.1"
+            (sdk / "tools").mkdir(parents=True)
+            (sdk / "export.sh").write_text('export IDF_PATH="$HOME/esp/esp-idf-v6.1.1"\n')
+            driver = sdk / "tools/idf.py"
+            driver.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > selected-arguments\n')
+            driver.chmod(0o755)
+            args = SimpleNamespace(list_boards=False, validate=False, all=False,
+                                   board="m5stack-cores3-lite", variant=None,
+                                   release=False, dry_run=False, keep_going=False)
+            board = SimpleNamespace(id=args.board, data={"platform": "esp-idf"},
+                                    default_variant=lambda: "ili9342c")
+            cmd = ["idf.py", "-DXIAOTAI_BOARD_VARIANT=ili9342c", "build"]
+            with mock.patch.dict(os.environ, {"HOME": str(home), "IDF_PATH": "/stale"}), \
+                 mock.patch.object(build, "parse_args", return_value=args), \
+                 mock.patch.object(build, "load_boards", return_value=[board]), \
+                 mock.patch.object(build, "find_board", return_value=board), \
+                 mock.patch.object(build, "print_build", return_value=(cmd, home)):
+                self.assertEqual(build.main(), 0)
+            self.assertEqual((home / "selected-arguments").read_text().splitlines(), cmd[1:])
+
     def test_every_real_build_reads_version_without_changing_it(self) -> None:
         for release in (False, True):
             with self.subTest(release=release):

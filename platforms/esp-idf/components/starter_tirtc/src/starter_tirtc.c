@@ -16,6 +16,7 @@
 #include <stdarg.h>
 #include <stdint.h>
 #include <string.h>
+#include <time.h>
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -32,6 +33,11 @@
 
 _Static_assert(sizeof(StaticSemaphore_t) == TIRTC_SDK_STATIC_SEMAPHORE_SIZE,
                "FreeRTOS StaticSemaphore_t does not match the TiRTC SDK build contract");
+
+#if CONFIG_IDF_TARGET_ESP32S3
+_Static_assert(sizeof(StaticTask_t) == 100 && sizeof(TickType_t) == 4 && sizeof(time_t) == 8,
+               "S3 FreeRTOS and libc types must match the TiRTC Mini ABI");
+#endif
 
 #define H5_AUDIO_STREAM 10U
 #define H5_DOWN_AUDIO_STREAM 14U

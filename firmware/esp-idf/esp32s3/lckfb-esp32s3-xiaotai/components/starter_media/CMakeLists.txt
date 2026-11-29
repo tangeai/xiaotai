@@ -15,6 +15,7 @@ idf_component_register(
         "${XIAOTAI_REPO_ROOT}/platforms/common/include"
     REQUIRES starter_tirtc starter_voice esp_driver_i2c
     PRIV_REQUIRES
+        esp_driver_spi
         esp_driver_gpio
         esp_driver_i2s
         esp_timer

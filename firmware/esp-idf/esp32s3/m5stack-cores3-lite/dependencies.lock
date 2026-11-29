@@ -6,7 +6,7 @@ dependencies:
       require: private
       version: '>=5.0'
     source:
-      registry_url: https://components.espressif.com
+      registry_url: https://components.espressif.com/
       type: service
     version: 1.7.19~2
   espressif/cmake_utilities:
@@ -40,7 +40,7 @@ dependencies:
       type: service
     version: 1.8.0
   espressif/esp-nn:
-    component_hash: 3b3411b0e4ad1717a72870fde9f9b67cef6f3f97491cc64fcfc1910a8fd8a246
+    component_hash: 55d167047662a4dc5cc67981581d5e5a98bdca5be80253921dbc526130ff5317
     dependencies:
     - name: idf
       require: private
@@ -48,7 +48,7 @@ dependencies:
     source:
       registry_url: https://components.espressif.com
       type: service
-    version: 1.4.1
+    version: 1.5.0
   espressif/esp-sr:
     component_hash: 809d0041cdddd98a278f0d5afef7bb60a451290577b98cf718dfffc91bdcbd9b
     dependencies:
@@ -120,7 +120,7 @@ dependencies:
       type: service
     version: 1.6.2
   espressif/esp_jpeg:
-    component_hash: defb83669293cbf86d0fa86b475ba5517aceed04ed70db435388c151ab37b5d7
+    component_hash: 47d19eac5f76fac06798c04f4d2579c7ab26fd33280ed10f43d8895175376bdf
     dependencies:
     - name: idf
       require: private
@@ -128,7 +128,7 @@ dependencies:
     source:
       registry_url: https://components.espressif.com
       type: service
-    version: 1.3.1
+    version: 1.3.2
   espressif/esp_lcd_ili9341:
     component_hash: 840387ee0c90a473e43fdc75570f77c52f06423aa331d95479bde8b418c43547
     dependencies:
@@ -181,10 +181,20 @@ dependencies:
       registry_url: https://components.espressif.com/
       type: service
     version: 2.7.2
+  espressif/mqtt:
+    component_hash: fb18bc3b65aa8c94693a9811ffc322cca8a65d92d5ec84983d3e385080e3969c
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.3'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.1.0
   idf:
     source:
       type: idf
-    version: 5.5.5
+    version: 6.1.1
   lvgl/lvgl:
     component_hash: 948bff879a345149b83065535bbc4a026ce9f47498a22881e432a264b9098015
     dependencies: []
@@ -193,6 +203,7 @@ dependencies:
       type: service
     version: 8.3.11
 direct_dependencies:
+- espressif/cjson
 - espressif/esp-dsp
 - espressif/esp-sr
 - espressif/esp-tflite-micro
@@ -202,8 +213,9 @@ direct_dependencies:
 - espressif/esp_lcd_ili9341
 - espressif/esp_lcd_touch_ft5x06
 - espressif/esp_lvgl_port
+- espressif/mqtt
 - idf
 - lvgl/lvgl
-manifest_hash: 6c29e0b14498eec6d7217f9f3314f79d4bacbd70b7991c62495db79cf9acc825
+manifest_hash: cd6d4003fc0afb5ebb9f8d28c4f5c43ab1a67bdc202cf797d37bd7c71bb41c64
 target: esp32s3
-version: 2.0.0
+version: 3.0.0

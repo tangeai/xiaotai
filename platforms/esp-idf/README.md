@@ -3,7 +3,10 @@
 The S3 and P4 migration targets **ESP-IDF v6.1.1**, commit
 `051e4c4eb20346e043cdd47bc388fde75ff8af63`. Source
 `tools/activate_esp_idf.sh` from the repository root and check `idf.py --version`.
-The application components pin the same SDK version. Native builds and hardware validation are pending. The bundled TiRTC archives were built with IDF 5.5.4 and reference legacy Mbed TLS symbols, including `mbedtls_des_crypt_cbc`. The P4 SDK integration still enforces its original ABI guard pending a compatible SDK.
+The installer and build dispatcher use `$HOME/esp/esp-idf-v6.1.1` and
+`$HOME/.espressif-v6.1.1`. The S3 Mini archive was built with IDF 6.0.3 and
+uses bundled crypto. The P4 project still pins the earlier vendor archive.
+Hardware validation on v6.1.1 is pending.
 
 ESP32-S3 and ESP32-P4 share a platform family but use target-specific TiRTC
 archives and toolchains. During migration, board manifests dispatch to the

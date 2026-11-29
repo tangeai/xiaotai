@@ -135,6 +135,9 @@ def main() -> int:
             label = "product-version" if board.data["platform"] == "beken" else "firmware-version"
             print(f"{label}: {version}")
             is_esp = board.data["platform"] == "esp-idf"
+            if is_esp:
+                command = ["bash", "-c", 'source "$1" && shift && exec "$IDF_PATH/tools/idf.py" "$@"',
+                           "xiaotai-build", str(root / "tools/activate_esp_idf.sh"), *command[1:]]
             reservation = reserve_esp_build(cwd, str(version)) if is_esp else nullcontext()
             with reservation as identity:
                 if is_esp:

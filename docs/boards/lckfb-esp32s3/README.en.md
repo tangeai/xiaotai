@@ -132,7 +132,7 @@ See [Interaction profiles §1.3 (Chinese)](../../product/PRODUCT_INTERACTION_PRO
 | Host | Linux/WSL2, Git, Python 3 | [Git](https://git-scm.com/downloads), [Python](https://www.python.org/downloads/) | — |
 | ESP-IDF | `v6.1.1`, commit `051e4c4eb20346e043cdd47bc388fde75ff8af63` | [Official repository](https://github.com/espressif/esp-idf/tree/051e4c4eb20346e043cdd47bc388fde75ff8af63) | — |
 | C/C++ compiler | `xtensa-esp-elf-gcc 15.2.0`, build `esp-15.2.0_20251204` | [ESP-IDF tools manifest](https://github.com/espressif/esp-idf/blob/051e4c4eb20346e043cdd47bc388fde75ff8af63/tools/tools.json) | Installer verifies downloads against the manifest |
-| TiRTC | 2.6.3, `libTiRTC.a` | — | `87f9fc6eac5d1c5bd1bd4877fc00abdd115101e85181c035e76089343486f850` |
+| TiRTC | 2.6.3, `libTiRTC.a` | — | `d6c6176aa845df1153e02ff043d4f640e8e73e823e15b267631e14e639d35fe9` |
 | ESP-IDF components | ESP-SR 2.4.7, LVGL 8.3.11, `esp_codec_dev` 1.6.2, `esp32-camera` 2.1.7, `esp_jpeg` 1.3.1 | [Dependency lockfile](../../../firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/dependencies.lock) | — |
 | Board components | ES7210, ES8311, touch and display components | — | — |
 

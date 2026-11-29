@@ -382,7 +382,7 @@ class RepositoryLayoutTests(unittest.TestCase):
             "lckfb-esp32s3": (
                 "051e4c4eb20346e043cdd47bc388fde75ff8af63",
                 "xtensa-esp-elf-gcc 15.2.0",
-                "87f9fc6eac5d1c5bd1bd4877fc00abdd115101e85181c035e76089343486f850",
+                "d6c6176aa845df1153e02ff043d4f640e8e73e823e15b267631e14e639d35fe9",
             ),
             "waveshare-esp32p4-touch-lcd-43c-v10": (
                 "051e4c4eb20346e043cdd47bc388fde75ff8af63",

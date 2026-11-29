@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
 set -eu
-
 root=$(cd "$(dirname "$0")/../.." && pwd)
 fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT
-mkdir -p "$fixture/tools" "$fixture/.tools/esp-idf-v6.1.1"
-cp "$root/tools/activate_esp_idf.sh" "$fixture/tools/"
-printf '%s\n' 'export IDF_PATH="$(dirname "${BASH_SOURCE[0]}")"' > "$fixture/.tools/esp-idf-v6.1.1/export.sh"
-. "$fixture/tools/activate_esp_idf.sh"
-test "$IDF_PATH" = "$fixture/.tools/esp-idf-v6.1.1"
-test "$IDF_TOOLS_PATH" = "$fixture/.tools/espressif-v6.1.1"
+(
+    export HOME="$fixture"
+    mkdir -p "$HOME/esp/esp-idf-v6.1.1" "$HOME/.espressif-v6.1.1"
+    export IDF_PYTHON_ENV_PATH="$fixture/stale-5.5-python"
+    cat > "$HOME/esp/esp-idf-v6.1.1/export.sh" <<'EXPORT'
+test -z "${IDF_PYTHON_ENV_PATH:-}" || return 1
+export IDF_PATH="$(dirname "${BASH_SOURCE[0]}")"
+EXPORT
+    . "$root/tools/activate_esp_idf.sh"
+    test "$IDF_PATH" = "$HOME/esp/esp-idf-v6.1.1"
+    test "$IDF_TOOLS_PATH" = "$HOME/.espressif-v6.1.1"
+)
