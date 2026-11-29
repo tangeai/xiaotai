@@ -6,10 +6,9 @@
 
 这份文档说明小钛怎样把同一套产品能力部署到不同芯片和开发板。它既是工程师理解代码的入口，也是 AI 开发工具修改项目前需要读取的背景资料。
 
-当前 ESP32-S3、ESP32-P4 工程统一使用 **ESP-IDF v5.5.5**（提交
-`b774170ff46c393eeb5e495ea37936038d3f4f4f`）。构建前在仓库根目录执行
-`. tools/activate_esp_idf.sh`，再用 `idf.py --version` 核对。组件清单中的
-`>=5.5,<5.6` 是兼容范围，不是当前构建版本；第三方 SDK 的历史编译版本另见其清单。
+当前 ESP32-S3、ESP32-P4 工程统一使用 **ESP-IDF v6.1.1**（提交
+`051e4c4eb20346e043cdd47bc388fde75ff8af63`）。构建前在仓库根目录执行
+`. tools/activate_esp_idf.sh`，再用 `idf.py --version` 核对。第三方 SDK 的原始编译版本见随库清单。
 
 ESP32-S3 的立创与 M5 工程共用 `platforms/esp-idf/third_party/tirtc/esp32s3/` 中的 SDK，
 由 `platforms/esp-idf/components/tirtc_sdk/` 统一校验 ABI 并链接。更新 SDK 时同时更新

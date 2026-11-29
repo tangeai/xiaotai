@@ -6,7 +6,7 @@ dependencies:
       require: private
       version: '>=5.0'
     source:
-      registry_url: https://components.espressif.com
+      registry_url: https://components.espressif.com/
       type: service
     version: 1.7.19~2
   espressif/cmake_utilities:
@@ -132,19 +132,19 @@ dependencies:
   espressif/esp_codec_dev:
     dependencies: []
     source:
-      path: $PWD/components/espressif__esp_codec_dev
+      path: components/espressif__esp_codec_dev
       type: local
     version: 1.5.10
   espressif/esp_h264:
     dependencies: []
     source:
-      path: $PWD/components/espressif__esp_h264
+      path: components/espressif__esp_h264
       type: local
     version: 1.3.8
   espressif/esp_hosted:
     dependencies: []
     source:
-      path: $PWD/components/espressif__esp_hosted
+      path: components/espressif__esp_hosted
       type: local
     version: 1.4.7
   espressif/esp_image_effects:
@@ -241,11 +241,11 @@ dependencies:
   espressif/esp_lvgl_port:
     dependencies: []
     source:
-      path: $PWD/components/espressif__esp_lvgl_port
+      path: components/espressif__esp_lvgl_port
       type: local
     version: 2.7.2
   espressif/esp_sccb_intf:
-    component_hash: eb6a7d5c992f09583c163b2e3f5e95a0fdc87a2d9f8e026f3e59153935553889
+    component_hash: fcf118cd29a1caaf3b09bacd99975bc035c996b470474dfb950202c16e06d7b5
     dependencies:
     - name: idf
       require: private
@@ -253,7 +253,7 @@ dependencies:
     source:
       registry_url: https://components.espressif.com
       type: service
-    version: 0.0.9
+    version: 1.0.0
   espressif/esp_serial_slave_link:
     component_hash: ac1776806de0a6e371c84e87898bb983e19ce62aa7f1e2e5c4a3b0234a575d2c
     dependencies:
@@ -267,7 +267,7 @@ dependencies:
   espressif/esp_video:
     dependencies: []
     source:
-      path: $PWD/components/espressif__esp_video
+      path: components/espressif__esp_video
       type: local
     version: 0.8.0~3
   espressif/esp_wifi_remote:
@@ -290,6 +290,16 @@ dependencies:
       registry_url: https://components.espressif.com/
       type: service
     version: 0.14.5
+  espressif/mqtt:
+    component_hash: fb18bc3b65aa8c94693a9811ffc322cca8a65d92d5ec84983d3e385080e3969c
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.3'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.1.0
   espressif/quirc:
     component_hash: 3be250a06364f0d71a7903b66ac93084d2ce3998c2e75a168b9f1f0621dd6218
     dependencies:
@@ -303,7 +313,7 @@ dependencies:
   idf:
     source:
       type: idf
-    version: 5.5.5
+    version: 6.1.1
   lvgl/lvgl:
     component_hash: 948bff879a345149b83065535bbc4a026ce9f47498a22881e432a264b9098015
     dependencies: []
@@ -312,6 +322,7 @@ dependencies:
       type: service
     version: 8.3.11
 direct_dependencies:
+- espressif/cjson
 - espressif/cmake_utilities
 - espressif/dl_fft
 - espressif/eppp_link
@@ -333,9 +344,10 @@ direct_dependencies:
 - espressif/esp_lvgl_port
 - espressif/esp_video
 - espressif/esp_wifi_remote
+- espressif/mqtt
 - espressif/quirc
 - idf
 - lvgl/lvgl
-manifest_hash: 1a4149147026c85e37f83aaf628d02f4e5f10e2cb20bc97373ba798854ce78ca
+manifest_hash: c3d69e78f38840ca0ec60906d9b67090fe95ba550e881d801277aff9ef251bf8
 target: esp32p4
-version: 2.0.0
+version: 3.0.0

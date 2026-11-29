@@ -6,7 +6,7 @@
 
 This document explains how XiaoTai deploys shared product capabilities across chips and boards. It introduces the codebase for engineers and provides context for AI development tools before making changes.
 
-The ESP32-S3 and ESP32-P4 projects use **ESP-IDF v5.5.5**, commit `b774170ff46c393eeb5e495ea37936038d3f4f4f`. Before building, run `. tools/activate_esp_idf.sh` from the repository root and verify with `idf.py --version`. The `>=5.5,<5.6` component requirement is a compatibility range, not the selected build version.
+The ESP32-S3 and ESP32-P4 projects use **ESP-IDF v6.1.1**, commit `051e4c4eb20346e043cdd47bc388fde75ff8af63`. Before building, run `. tools/activate_esp_idf.sh` from the repository root and verify with `idf.py --version`. The application components pin the same SDK version.
 
 Historical compiler versions for third-party SDKs are recorded in their manifests.
 

@@ -63,7 +63,7 @@ Default and explicit builds both select ILI9342C. Replace `<serial-port>` with t
 
 | Item | Configuration |
 |---|---|
-| Chip / framework | ESP32-S3 / **ESP-IDF v5.5.5** |
+| Chip / framework | ESP32-S3 / **ESP-IDF v6.1.1** |
 | Storage | 16 MB Flash / 8 MB Quad PSRAM, configured at 80 MHz |
 | Display / touch | 320×240 ILI9342C / FT6336U |
 | Camera | GC0308 with onboard 24 MHz clock |
@@ -113,7 +113,7 @@ LCKFB S3, Waveshare P4, and BK7258 use the same AI network formats while retaini
 
 ## Environment and dependencies
 
-The application toolchain is **ESP-IDF v5.5.5**, commit `b774170ff46c393eeb5e495ea37936038d3f4f4f`. Run `. tools/activate_esp_idf.sh` from the root and verify `idf.py --version`. Install missing tools with `bash tools/setup_esp_idf.sh esp32s3`. `>=5.5,<5.6` is a compatibility range, not the selected version.
+The application toolchain is **ESP-IDF v6.1.1**, commit `051e4c4eb20346e043cdd47bc388fde75ff8af63`. Run `. tools/activate_esp_idf.sh` from the root and verify `idf.py --version`. Install missing tools with `bash tools/setup_esp_idf.sh esp32s3`. Application components pin the same version.
 
 TiRTC SDK 2.6.3 comes from shared `platforms/esp-idf/third_party/tirtc/esp32s3` and follows its ABI build contract. Dependencies include LVGL 8.3.11, esp_lvgl_port 2.7.2, esp32-camera 2.1.7, esp-sr 2.4.7, esp_audio_codec 2.4.0, and esp_lcd_ili9341 2.1.0. `dependencies.lock` records resolved versions and hashes.
 
@@ -145,7 +145,7 @@ Board `LCD_SWAP_XY` and `LCD_MIRROR_X/Y` define orientation. With the camera at 
 
 Private component definition `XIAOTAI_UI_TEXT_PSRAM=1` places AI caption history (2048 bytes) and display text (2304 bytes) in static PSRAM BSS, reducing internal static allocation by 4352 bytes.
 
-It uses [ESP-IDF v5.5.5 external BSS](https://github.com/espressif/esp-idf/blob/v5.5.5/docs/en/api-guides/external-ram.rst), retaining fixed capacity, boot-time clearing, and UI-lifetime storage without per-conversation allocation/free.
+It uses [ESP-IDF v6.1.1 external BSS](https://github.com/espressif/esp-idf/blob/v6.1.1/docs/en/api-guides/external-ram.rst), retaining fixed capacity, boot-time clearing, and UI-lifetime storage without per-conversation allocation/free.
 
 Effective configuration must enable `CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY` or compilation fails. LCKFB S3/P4 do not enable this definition. DMA, locks, task stacks, and LVGL object pools retain their allocation policies.
 

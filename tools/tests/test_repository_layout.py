@@ -380,13 +380,13 @@ class RepositoryLayoutTests(unittest.TestCase):
 
         expected = {
             "lckfb-esp32s3": (
-                "b774170ff46c393eeb5e495ea37936038d3f4f4f",
-                "xtensa-esp-elf-gcc 14.2.0",
+                "051e4c4eb20346e043cdd47bc388fde75ff8af63",
+                "xtensa-esp-elf-gcc 15.2.0",
                 "87f9fc6eac5d1c5bd1bd4877fc00abdd115101e85181c035e76089343486f850",
             ),
             "waveshare-esp32p4-touch-lcd-43c-v10": (
-                "b774170ff46c393eeb5e495ea37936038d3f4f4f",
-                "riscv32-esp-elf-gcc 14.2.0",
+                "051e4c4eb20346e043cdd47bc388fde75ff8af63",
+                "riscv32-esp-elf-gcc 15.2.0",
                 "c2b88d10e4adf812de22051c22fbff3194b7bd8d82e8fa3f1df98be51e41d268",
             ),
             "lckfb-bk7258": (

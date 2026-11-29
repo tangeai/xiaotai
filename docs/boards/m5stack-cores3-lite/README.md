@@ -75,7 +75,7 @@ idf.py -p <串口> flash monitor
 
 | 项目 | 配置 |
 |---|---|
-| 芯片 / 当前框架 | ESP32-S3 / **ESP-IDF v5.5.5** |
+| 芯片 / 当前框架 | ESP32-S3 / **ESP-IDF v6.1.1** |
 | 存储 | 16 MB Flash / 8 MB Quad PSRAM，PSRAM 配置 80 MHz |
 | 屏幕 / 触摸 | 320×240 ILI9342C / FT6336U |
 | 摄像头 | GC0308，板载 24 MHz 时钟 |
@@ -136,11 +136,11 @@ H5 和通话仍使用原有 8 kHz 路径。
 
 ## 环境与依赖
 
-当前应用工具链固定 **ESP-IDF v5.5.5**，提交
-`b774170ff46c393eeb5e495ea37936038d3f4f4f`。从仓库根目录执行
+当前应用工具链固定 **ESP-IDF v6.1.1**，提交
+`051e4c4eb20346e043cdd47bc388fde75ff8af63`。从仓库根目录执行
 `. tools/activate_esp_idf.sh` 后用 `idf.py --version` 核对；缺少工具时使用
 `bash tools/setup_esp_idf.sh esp32s3` 安装仓库指定版本。
-组件声明的 `>=5.5,<5.6` 只是兼容范围，不是本次使用版本。
+应用组件锁定相同版本。
 
 TiRTC SDK 2.6.3 使用公共目录 `platforms/esp-idf/third_party/tirtc/esp32s3`，受其 ABI 构建合同约束。
 LVGL 8.3.11、esp_lvgl_port 2.7.2、esp32-camera 2.1.7、esp-sr 2.4.7、
@@ -178,7 +178,7 @@ CoreS3 设置 swap=false、mirror_x=true、mirror_y=true，原生横屏旋转 18
 
 M5 工程通过组件私有定义 `XIAOTAI_UI_TEXT_PSRAM=1`，将 AI 字幕历史（2048 字节）
 和显示文本（2304 字节）放入 PSRAM 的静态 BSS，减少 4352 字节内部静态占用。
-它采用 [ESP-IDF v5.5.5 外部 BSS 机制](https://github.com/espressif/esp-idf/blob/v5.5.5/docs/en/api-guides/external-ram.rst)，
+它采用 [ESP-IDF v6.1.1 外部 BSS 机制](https://github.com/espressif/esp-idf/blob/v6.1.1/docs/en/api-guides/external-ram.rst)，
 保留固定容量、开机清零和整个 UI 生命周期，不增加每轮对话的分配/释放。
 
 有效配置必须开启 `CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY`，否则编译拒绝。

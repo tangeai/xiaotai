@@ -1,9 +1,9 @@
 # ESP-IDF platform project
 
-Current S3 and P4 projects use **ESP-IDF v5.5.5**, commit
-`b774170ff46c393eeb5e495ea37936038d3f4f4f`. Source
+The S3 and P4 migration targets **ESP-IDF v6.1.1**, commit
+`051e4c4eb20346e043cdd47bc388fde75ff8af63`. Source
 `tools/activate_esp_idf.sh` from the repository root and check `idf.py --version`.
-The component range `>=5.5,<5.6` is a compatibility constraint, not the current build version.
+The application components pin the same SDK version. Native builds and hardware validation are pending. The bundled TiRTC archives were built with IDF 5.5.4 and reference legacy Mbed TLS symbols, including `mbedtls_des_crypt_cbc`. The P4 SDK integration still enforces its original ABI guard pending a compatible SDK.
 
 ESP32-S3 and ESP32-P4 share a platform family but use target-specific TiRTC
 archives and toolchains. During migration, board manifests dispatch to the

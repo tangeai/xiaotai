@@ -6,7 +6,7 @@
 
 Contributions may fix defects, improve tests, add boards, or support new chip platforms. Before editing, identify whether the change belongs to the product, platform, board, or firmware composition layer. Keep reusable logic out of individual board projects.
 
-ESP32-S3 and ESP32-P4 projects use **ESP-IDF v5.5.5**, commit `b774170ff46c393eeb5e495ea37936038d3f4f4f`. Run `. tools/activate_esp_idf.sh` from the repository root before building, then check `idf.py --version`. The component requirement `>=5.5,<5.6` is a compatibility range, not the selected build version.
+ESP32-S3 and ESP32-P4 projects use **ESP-IDF v6.1.1**, commit `051e4c4eb20346e043cdd47bc388fde75ff8af63`. Run `. tools/activate_esp_idf.sh` from the repository root before building, then check `idf.py --version`. The application components pin the same SDK version.
 
 Historical third-party SDK compiler versions are recorded in their manifests.
 

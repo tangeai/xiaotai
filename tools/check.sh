@@ -3,6 +3,7 @@ set -euo pipefail
 
 repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
+bash "$repo_dir/tools/tests/test_esp_idf_activation.sh"
 python3 "$repo_dir/tools/tests/test_retired_board.py"
 python3 "$repo_dir/tools/tests/test_mgkfb_board.py"
 python3 "$repo_dir/tools/tests/test_mgkfb_eyes.py"

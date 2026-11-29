@@ -81,7 +81,7 @@ idf.py -p <串口> flash monitor
 | 项目 | 内容 |
 | --- | --- |
 | 板卡 ID（仓库中的开发板唯一名称） | `waveshare-esp32p4-touch-lcd-43c-v10` |
-| 芯片与平台 | ESP32-P4 / ESP-IDF 5.5.5 |
+| 芯片与平台 | ESP32-P4 / ESP-IDF 6.1.1 |
 | 存储 | 32 MB Flash、32 MB PSRAM |
 | 显示与触摸 | 4.3 英寸 800×480 横屏产品布局，ST7701 DSI、GT911 |
 | 音频 | ES7210 采集、ES8311 播放，支持 AEC |
@@ -154,8 +154,8 @@ TODO：下一次实板回归时，重新保存主叫、被叫、上行首包和�
 | 依赖项 | 固定版本或文件 | 来源或下载链接 | SHA-256 |
 | --- | --- | --- | --- |
 | 主机环境 | Linux/WSL2、Git、Python 3 | [Git](https://git-scm.com/downloads)、[Python](https://www.python.org/downloads/) | 无 |
-| ESP-IDF | `v5.5.5`，提交 `b774170ff46c393eeb5e495ea37936038d3f4f4f` | [Espressif 官方仓库](https://github.com/espressif/esp-idf/tree/b774170ff46c393eeb5e495ea37936038d3f4f4f) | 无 |
-| C/C++ 编译器 | `riscv32-esp-elf-gcc 14.2.0`，构建标识 `esp-14.2.0_20260121` | [ESP-IDF 工具清单](https://github.com/espressif/esp-idf/blob/b774170ff46c393eeb5e495ea37936038d3f4f4f/tools/tools.json) | 无，安装器按工具清单校验下载文件 |
+| ESP-IDF | `v6.1.1`，提交 `051e4c4eb20346e043cdd47bc388fde75ff8af63` | [Espressif 官方仓库](https://github.com/espressif/esp-idf/tree/051e4c4eb20346e043cdd47bc388fde75ff8af63) | 无 |
+| C/C++ 编译器 | `riscv32-esp-elf-gcc 15.2.0`，构建标识 `esp-15.2.0_20251204` | [ESP-IDF 工具清单](https://github.com/espressif/esp-idf/blob/051e4c4eb20346e043cdd47bc388fde75ff8af63/tools/tools.json) | 无，安装器按工具清单校验下载文件 |
 | TiRTC | 2.6.3，`lib/libTiRTC.a` | [ESP32-P4 发布目录](https://repo-sdk.tange-ai.com/service/rest/repository/browse/tirtc-sdks/releases/espressif_esp32p4/) | `c2b88d10e4adf812de22051c22fbff3194b7bd8d82e8fa3f1df98be51e41d268` |
 | ESP-IDF 组件 | ESP-Hosted 1.4.7、ESP-SR 2.4.6、`esp_h264` 1.3.8、`esp_codec_dev` 1.5.10、Waveshare 4.3 BSP v1.0.1 | [工程依赖锁定文件](../../../firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/dependencies.lock) | 无 |
 | C6 从机固件 | 与当前主工程匹配的版本 | 无 | 无 |

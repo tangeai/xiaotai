@@ -72,7 +72,7 @@ Replace `<serial-port>` with the actual port. `idf.py` uses the project manifest
 | Item | Details |
 | --- | --- |
 | Board ID | `waveshare-esp32p4-touch-lcd-43c-v10` |
-| Chip and platform | ESP32-P4 / ESP-IDF 5.5.5 |
+| Chip and platform | ESP32-P4 / ESP-IDF 6.1.1 |
 | Storage | 32 MB Flash, 32 MB PSRAM |
 | Display and touch | 4.3-inch 800×480 landscape layout, ST7701 DSI, GT911 |
 | Audio | ES7210 capture, ES8311 playback, AEC |
@@ -132,8 +132,8 @@ Screen changes require registered resolution, orientation, and layout plus font,
 | Dependency | Pinned version or file | Source | SHA-256 |
 | --- | --- | --- | --- |
 | Host | Linux/WSL2, Git, Python 3 | [Git](https://git-scm.com/downloads), [Python](https://www.python.org/downloads/) | — |
-| ESP-IDF | `v5.5.5`, commit `b774170ff46c393eeb5e495ea37936038d3f4f4f` | [Official repository](https://github.com/espressif/esp-idf/tree/b774170ff46c393eeb5e495ea37936038d3f4f4f) | — |
-| C/C++ compiler | `riscv32-esp-elf-gcc 14.2.0`, build `esp-14.2.0_20260121` | [ESP-IDF tools manifest](https://github.com/espressif/esp-idf/blob/b774170ff46c393eeb5e495ea37936038d3f4f4f/tools/tools.json) | Installer checks downloads against manifest |
+| ESP-IDF | `v6.1.1`, commit `051e4c4eb20346e043cdd47bc388fde75ff8af63` | [Official repository](https://github.com/espressif/esp-idf/tree/051e4c4eb20346e043cdd47bc388fde75ff8af63) | — |
+| C/C++ compiler | `riscv32-esp-elf-gcc 15.2.0`, build `esp-15.2.0_20251204` | [ESP-IDF tools manifest](https://github.com/espressif/esp-idf/blob/051e4c4eb20346e043cdd47bc388fde75ff8af63/tools/tools.json) | Installer checks downloads against manifest |
 | TiRTC | 2.6.3, `lib/libTiRTC.a` | [ESP32-P4 releases](https://repo-sdk.tange-ai.com/service/rest/repository/browse/tirtc-sdks/releases/espressif_esp32p4/) | `c2b88d10e4adf812de22051c22fbff3194b7bd8d82e8fa3f1df98be51e41d268` |
 | ESP-IDF components | ESP-Hosted 1.4.7, ESP-SR 2.4.6, `esp_h264` 1.3.8, `esp_codec_dev` 1.5.10, Waveshare 4.3 BSP v1.0.1 | [Dependency lockfile](../../../firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/dependencies.lock) | — |
 | C6 slave firmware | Version matching the current host project | — | — |

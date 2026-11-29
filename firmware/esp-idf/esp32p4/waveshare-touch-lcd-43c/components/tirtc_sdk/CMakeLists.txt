@@ -11,7 +11,7 @@ idf_component_register(
     SRCS "src/tirtc_task_stack_policy.c"
     WHOLE_ARCHIVE
     INCLUDE_DIRS "${TIRTC_SDK_DIR}/include" "${TIRTC_SDK_DIR}/include/tirtc"
-    REQUIRES freertos esp_http_client esp_netif esp_timer hal json lwip mbedtls soc
+    REQUIRES freertos esp_http_client esp_netif esp_timer hal espressif__cjson lwip mbedtls soc
 )
 
 set(TIRTC_LIB "${TIRTC_SDK_DIR}/lib/libTiRTC.a")
@@ -58,11 +58,6 @@ target_link_libraries(tirtc_link_bundle INTERFACE
     tirtc_single_prebuilt
     $<TARGET_FILE:__idf_lwip>
     $<TARGET_FILE:__idf_mbedtls>
-    $<TARGET_FILE:mbedcrypto>
-    $<TARGET_FILE:mbedtls>
-    $<TARGET_FILE:mbedx509>
-    $<TARGET_FILE:everest>
-    $<TARGET_FILE:p256m>
     $<TARGET_FILE:__idf_hal>
     $<TARGET_FILE:__idf_soc>
     "-Wl,--end-group")

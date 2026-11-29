@@ -11,7 +11,7 @@ idf_component_register(
     INCLUDE_DIRS
         "${xiaotai_starter_runtime_dir}/include"
         "${xiaotai_starter_runtime_dir}/../../../../product/include"
-    REQUIRES json
+    REQUIRES espressif__cjson
     PRIV_REQUIRES
         nvs_flash
         esp_timer

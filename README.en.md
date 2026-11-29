@@ -76,7 +76,7 @@ python3 tools/build.py --board <board-id> --dry-run
 python3 tools/build.py --board <board-id>
 ```
 
-ESP32-S3 / ESP32-P4 use **ESP-IDF v5.5.5**. Run `. tools/activate_esp_idf.sh` before building and check the version with `idf.py --version`. For M5, also select the display variant as described in its guide.
+ESP32-S3 / ESP32-P4 use **ESP-IDF v6.1.1**. Run `. tools/activate_esp_idf.sh` before building and check the version with `idf.py --version`. For M5, also select the display variant as described in its guide.
 
 `tools/build.py` is the shared build entry point and dispatches to each board's native project. ESP-IDF and Beken use separate SDKs (software development kits) and toolchains. See [Contributing](CONTRIBUTING.en.md) for testing, packaging, and release requirements.
 

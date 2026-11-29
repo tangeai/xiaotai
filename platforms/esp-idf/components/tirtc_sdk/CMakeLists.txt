@@ -21,7 +21,7 @@ endforeach()
 idf_component_register(
     SRCS "src/tirtc_task_stack_policy.c"
     INCLUDE_DIRS "${TIRTC_SDK_DIR}/include"
-    REQUIRES freertos esp_http_client esp_netif esp_timer hal json lwip mbedtls soc
+    REQUIRES freertos esp_http_client esp_netif esp_timer hal espressif__cjson lwip mbedtls soc
     # Keep the linker wrapper even though no application object references it
     # directly; TiRTC's prebuilt archive is the sole caller after --wrap.
     WHOLE_ARCHIVE
@@ -78,11 +78,6 @@ target_link_libraries(tirtc_esp32s3_link_bundle INTERFACE
     tirtc_esp32s3_prebuilt
     $<TARGET_FILE:__idf_lwip>
     $<TARGET_FILE:__idf_mbedtls>
-    $<TARGET_FILE:mbedcrypto>
-    $<TARGET_FILE:mbedtls>
-    $<TARGET_FILE:mbedx509>
-    $<TARGET_FILE:everest>
-    $<TARGET_FILE:p256m>
     $<TARGET_FILE:__idf_hal>
     $<TARGET_FILE:__idf_soc>
     "-Wl,--end-group"

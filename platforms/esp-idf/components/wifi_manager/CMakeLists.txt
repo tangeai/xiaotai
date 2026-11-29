@@ -8,5 +8,5 @@ idf_component_register(
     PRIV_INCLUDE_DIRS "${xiaotai_wifi_manager_dir}/src"
                       "${xiaotai_wifi_manager_dir}/../../../common/include"
     REQUIRES esp_wifi esp_netif esp_event nvs_flash runtime_config
-    PRIV_REQUIRES esp_http_server json esp_system lwip
+    PRIV_REQUIRES esp_http_server espressif__cjson esp_system lwip
 )

@@ -6,6 +6,6 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 fi
 
 xiaotai_repository_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-export IDF_TOOLS_PATH="$xiaotai_repository_root/.tools/espressif-v5.5.5"
-. "$xiaotai_repository_root/.tools/esp-idf-v5.5.5/export.sh"
+export IDF_TOOLS_PATH="$xiaotai_repository_root/.tools/espressif-v6.1.1"
+. "$xiaotai_repository_root/.tools/esp-idf-v6.1.1/export.sh" || return $?
 unset xiaotai_repository_root
