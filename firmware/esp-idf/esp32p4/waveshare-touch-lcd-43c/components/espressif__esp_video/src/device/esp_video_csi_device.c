@@ -338,7 +338,9 @@ static esp_err_t csi_video_start(struct esp_video *video, uint32_t type)
         .h_res = CAPTURE_VIDEO_GET_FORMAT_WIDTH(video),
         .v_res = CAPTURE_VIDEO_GET_FORMAT_HEIGHT(video),
         .data_lane_num = csi_video->state.lane_num,
-        .input_data_color_type = csi_video->state.in_color,
+        /* With ISP processing, the CSI bridge receives the ISP output.
+         * On P4 rev < 3 the bridge only supports passthrough. */
+        .input_data_color_type = csi_video->state.bypass_isp ? csi_video->state.in_color : csi_video->state.out_color,
         .output_data_color_type = csi_video->state.out_color,
         .lane_bit_rate_mbps = csi_video->state.lane_bitrate_mbps,
 #if CONFIG_ESP_VIDEO_DISABLE_MIPI_CSI_DRIVER_BACKUP_BUFFER
