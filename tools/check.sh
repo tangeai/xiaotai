@@ -54,6 +54,7 @@ python3 "$repo_dir/tools/tests/test_room_lease_lifecycle.py"
 python3 "$repo_dir/tools/tests/test_room_async_recovery.py"
 python3 "$repo_dir/tools/tests/test_esp_signal_recovery.py"
 python3 "$repo_dir/tools/tests/test_esp_package_identity.py"
+python3 "$repo_dir/tools/tests/test_p4_upgrade_recovery.py"
 python3 "$repo_dir/tools/tests/test_esp_merged_firmware.py"
 python3 "$repo_dir/tools/tests/test_p4_ai_playback.py"
 # Includes face diagnostics and TAG priority: tagged music stays static, default PCM animates.

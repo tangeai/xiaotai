@@ -13,14 +13,20 @@ extern bool xt_unversioned_c6(void);
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
-#include "nvs.h"
+#include "esp_attr.h"
 
 extern const uint8_t c6_start[] asm("_binary_c6_bin_start");
 extern const uint8_t c6_end[] asm("_binary_c6_bin_end");
 static const char *TAG = "xiaotai-upgrade";
 
+// Preserve verification intent only across our own software restart.
+#define VERIFY_AFTER_TRANSFER UINT32_C(0x43564F54)
+static RTC_NOINIT_ATTR uint32_t reboot_marker;
+
 static esp_err_t run(void)
 {
+    bool verifying = esp_reset_reason() == ESP_RST_SW && reboot_marker == VERIFY_AFTER_TRANSFER;
+    reboot_marker = 0;
     const esp_partition_t *product = esp_partition_find_first(
         ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_1, NULL);
     esp_app_desc_t desc;
@@ -55,18 +61,10 @@ static esp_err_t run(void)
     if ((!v.major1 && !legacy) || v.major1 > 2 || (v.major1 == 2 &&
             (v.minor1 > 13 || (v.minor1 == 13 && v.patch1 > 1))))
         return ESP_ERR_NOT_SUPPORTED;
-    nvs_handle_t state;
-    TRY(nvs_open("xt_c6_upgrade", NVS_READWRITE, &state));
-    uint8_t attempted = 0;
-    err = nvs_get_u8(state, "attempt_2131", &attempted);
-    if ((err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) || attempted) {
-        ESP_LOGE(TAG, "Upgrade previously attempted or state unreadable; stopping");
-        nvs_close(state);
+    if (verifying) {
+        ESP_LOGE(TAG, "C6 did not start 2.13.1 after transfer. Power cycle to retry.");
         return ESP_ERR_INVALID_STATE;
     }
-    TRY(nvs_set_u8(state, "attempt_2131", 1));
-    TRY(nvs_commit(state));
-    nvs_close(state);
     TRY(esp_hosted_slave_ota_begin());
     size_t size = c6_end - c6_start;
     for (size_t pos = 0; pos < size;) {
@@ -80,6 +78,7 @@ static esp_err_t run(void)
     if (!legacy && v.major1 == 2 && v.minor1 >= 6) TRY(esp_hosted_slave_ota_activate());
     ESP_LOGI(TAG, "Transfer finished; waiting for C6 restart before verification");
     vTaskDelay(pdMS_TO_TICKS(10000));
+    reboot_marker = VERIFY_AFTER_TRANSFER;
     esp_restart();
     return ESP_OK;
 }
