@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "id": "ace86s-baseboard-v3",
+  "vendor": "byle",
+  "model": "ACE86S Module + Baseboard V3",
+  "revision": "v3",
+  "platform": "byle",
+  "target": "br28",
+  "sdk": {
+    "name": "byle_ai_audio_ui_sdk",
+    "version": "e7d78bb"
+  },
+  "project_dir": "firmware/byle/br28/ace86s-xiaotai",
+  "capabilities": ["aec", "audio", "buttons", "wifi"],
+  "resources": {
+    "flash_bytes": 8388608,
+    "psram_bytes": null
+  },
+  "variants": [
+    {
+      "name": "default",
+      "default": true,
+      "interaction_profile": "headless-key",
+      "layout_profile": "none"
+    }
+  ],
+  "migration": {
+    "stage": "board-adapter"
+  }
+}

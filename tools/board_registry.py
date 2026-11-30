@@ -14,6 +14,7 @@ ID_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 PLATFORM_TARGETS = {
     "esp-idf": {"esp32s3", "esp32p4"},
     "beken": {"bk7258", "bk7259"},
+    "byle": {"br28"},
 }
 MIGRATION_STAGES = {"legacy-project", "platform-project", "board-adapter"}
 
@@ -229,10 +230,10 @@ def validate_manifest(
     if not project_dir.is_dir():
         raise ManifestError(f"project_dir does not exist: {data['project_dir']}")
     required_marker = "CMakeLists.txt"
-    if not (project_dir / required_marker).is_file():
+    if platform == "esp-idf" and not (project_dir / required_marker).is_file():
         raise ManifestError(f"project_dir is missing {required_marker}")
-    if platform == "beken" and not (project_dir / "tools" / "build.sh").is_file():
-        raise ManifestError("Beken project is missing tools/build.sh")
+    if platform in ("beken", "byle") and not (project_dir / "tools" / "build.sh").is_file():
+        raise ManifestError(f"{platform} project is missing tools/build.sh")
     if not (path.parent / "README.md").is_file():
         raise ManifestError("board directory is missing README.md")
 
@@ -300,5 +301,7 @@ def build_command(root: Path, board: Board, variant: str) -> tuple[list[str], Pa
             return ["idf.py", f"-DXIAOTAI_BOARD_VARIANT={variant}", "build"], project_dir
         return ["idf.py", "build"], project_dir
     if board.data["platform"] == "beken":
+        return ["bash", "tools/build.sh", *([variant] if len(board.data["variants"]) > 1 else [])], project_dir
+    if board.data["platform"] == "byle":
         return ["bash", "tools/build.sh", *([variant] if len(board.data["variants"]) > 1 else [])], project_dir
     raise ManifestError(f"unsupported platform: {board.data['platform']}")

@@ -1,0 +1,4 @@
+#ifndef XIAOTAI_COMPAT_COMPONENTS_SYSTEM_H
+#define XIAOTAI_COMPAT_COMPONENTS_SYSTEM_H
+#include "byle_compat.h"
+#endif
