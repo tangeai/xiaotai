@@ -87,7 +87,7 @@
       "version": "2.6.3",
       "sdk_path": "../../../../platforms/esp-idf/third_party/tirtc/esp32p4/rev-lt3-idf6.1.1",
       "build_contract": "manifest/build-contract.env",
-      "archive_sha256": "1bc51b44c562b764d94f9a8451fa567a62b99aeb3c656adf68b9051abc6bfe85"
+      "archive_sha256": "6e3f319e83681be976d3bbb626f3a394878b6161af3a99be8a54f2011059523d"
     },
     "source_refs": [
       "kit-src"

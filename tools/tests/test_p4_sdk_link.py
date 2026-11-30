@@ -2,6 +2,9 @@
 """Configure the actual P4 SDK component and validate the linked archive."""
 from pathlib import Path
 import hashlib
+import json
+import os
+import shutil
 import re
 import subprocess
 import tempfile
@@ -12,9 +15,9 @@ packages = root / "platforms/esp-idf/third_party/tirtc/esp32p4"
 sdk = packages / "rev-lt3-idf6.1.1"
 assert hashlib.sha256((packages / "rev3-idf6.0.3/lib/libTiRTC.a").read_bytes()).hexdigest() == "1d4d75787aec508417279b9bd651d9ed44f47a634804893dc700ea4394a35623"
 component = project / "components/tirtc_sdk"
-expected = "1bc51b44c562b764d94f9a8451fa567a62b99aeb3c656adf68b9051abc6bfe85"
+expected = "6e3f319e83681be976d3bbb626f3a394878b6161af3a99be8a54f2011059523d"
 assert hashlib.sha256((sdk / "lib/libTiRTC.a").read_bytes()).hexdigest() == expected, "P4 SDK candidate not installed"
-for profile, needs_b in [("rev-lt3-idf6.1.1", False), ("rev3-idf6.0.3", True)]:
+for profile, needs_b in [("rev-lt3-idf6.1.1", False), ("rev3-idf6.0.3", True), ("rev-ge3-idf6.1.1", True)]:
     attributes = subprocess.check_output(
         ["readelf", "-A", str(packages / profile / "lib/libTiRTC.a")], text=True)
     architectures = re.findall(r'Tag_RISCV_arch: "([^"]+)"', attributes)
@@ -70,6 +73,26 @@ file(WRITE "${{CMAKE_BINARY_DIR}}/sdk-archive.txt" "${{archive}}")
     result = subprocess.run(["cmake", "-S", str(p), "-B", str(p / "wrong-rev")],
                             capture_output=True, text=True)
     assert result.returncode != 0 and "silicon" in result.stderr, result.stderr
+    # Exercise the actual component with a future board's hardware metadata.
+    newer = packages / "rev-ge3-idf6.1.1"
+    newer_sha = "a69998af384df2a8037c5b01ab46639ab47def42ca737007444bcfb393cbe68a"
+    board = p / "rev3-board"
+    adapter = board / "components/tirtc_sdk"
+    adapter.mkdir(parents=True)
+    shutil.copyfile(component / "CMakeLists.txt", adapter / "CMakeLists.txt")
+    (board / "hardware-ir.json").write_text(json.dumps({"toolchain": {"tirtc": {
+        "sdk_path": os.path.relpath(newer, board), "archive_sha256": newer_sha}}}))
+    newer_config = valid_config.replace(str(component), str(adapter)).replace(
+        "set(CONFIG_ESP32P4_SELECTS_REV_LESS_V3 ON)", "set(CONFIG_ESP32P4_SELECTS_REV_LESS_V3 OFF)")
+    for minimum in (301, 300):
+        cmake.write_text(f"set(CONFIG_ESP32P4_REV_MIN_FULL {minimum})\n" + newer_config)
+        build = p / f"rev-{minimum}"
+        result = subprocess.run(["cmake", "-S", str(p), "-B", str(build)], capture_output=True, text=True)
+        if minimum == 301:
+            assert result.returncode == 0, result.stderr
+            assert Path((build / "sdk-archive.txt").read_text()) == newer / "lib/libTiRTC.a"
+        else:
+            assert result.returncode != 0 and "3.1" in result.stderr, result.stderr
     cmake.write_text(valid_config)
     # The application baseline is deliberately upgraded; incompatible IDF
     # versions remain rejected rather than bypassing the component gate.
