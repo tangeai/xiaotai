@@ -1,0 +1,30 @@
+--- a/host/drivers/transport/transport_drv.c
++++ b/host/drivers/transport/transport_drv.c
+@@ -914,0 +915,7 @@
++static bool unversioned_c6;
++bool xt_unversioned_c6(void);
++bool xt_unversioned_c6(void)
++{
++    return __atomic_load_n(&unversioned_c6, __ATOMIC_ACQUIRE);
++}
++
+@@ -917 +924,3 @@
+-	uint8_t len_left = len, tag_len;
++	bool seen_c6 = false, seen_version = false, seen_size = false;
++    __atomic_store_n(&unversioned_c6, false, __ATOMIC_RELEASE);
++    uint8_t len_left = len, tag_len;
+@@ -981,0 +991 @@
++            seen_c6 = chip_type == ESP_PRIV_FIRMWARE_CHIP_ESP32C6;
+@@ -1004 +1014,2 @@
+-			slave_fw_version = tlv_uint8_to_uint32(pos + 2);
++			seen_version = true;
++            slave_fw_version = tlv_uint8_to_uint32(pos + 2);
+@@ -1022 +1033,2 @@
+-			transport_size = tlv_uint8_to_uint32(pos + 2);
++			seen_size = true;
++            transport_size = tlv_uint8_to_uint32(pos + 2);
+@@ -1075 +1087,3 @@
+-	transport_driver_event_handler(TRANSPORT_TX_ACTIVE);
++	__atomic_store_n(&unversioned_c6, !len_left && seen_c6 && !seen_version && !seen_size,
++                     __ATOMIC_RELEASE);
++    transport_driver_event_handler(TRANSPORT_TX_ACTIVE);

@@ -23,10 +23,9 @@ class MergedFirmwareTests(unittest.TestCase):
         self.directory = Path(self.temp.name)
 
     def fixture(self, chip='esp32s3', *, overlap=False, corrupt=False,
-                verification_status='BUILD_VERIFIED_HIL_PENDING'):
+                verification_status='BUILD_VERIFIED_HIL_PENDING', version='1.0.1+build.2'):
         board = ('lckfb-esp32s3' if chip == 'esp32s3' else
                  'waveshare-esp32p4-touch-lcd-43c-v10')
-        version = '1.0.1+build.2'
         package = self.directory / f'{board}-{version}-validation.zip'
         self.parts = [(0 if chip == 'esp32s3' else 0x2000, 'bootloader/bootloader.bin', b'BOOT'),
                       (0x8000, 'partition_table/partition-table.bin', b'PART'),
@@ -58,6 +57,11 @@ class MergedFirmwareTests(unittest.TestCase):
                 z.writestr(name, b'corrupt' if corrupt and name == 'app.bin' else data)
             z.writestr('MANIFEST.json', json.dumps(manifest))
         return package
+
+    def test_p4_v2_requires_factory_upgrader(self):
+        package = self.fixture('esp32p4', version='2.0.0+build.73')
+        with self.assertRaisesRegex(ValueError, 'factory'):
+            merged.merged_inputs(package)
 
     def test_merged_inherits_verified_package_status(self):
         package = self.fixture(verification_status='HIL_VERIFIED')

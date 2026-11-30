@@ -15,12 +15,12 @@ import package_validation_firmware as unified
 from board_registry import Board
 
 
-def image(elf,version='1.0.0',chip=9):
+def image(elf,version='1.0.0',chip=9,name='demo'):
     header=bytearray(24); header[0]=0xe9; header[1]=1; header[23]=1
     struct.pack_into('<H',header,12,chip)
     segment=bytearray(256); struct.pack_into('<I',segment,0,0xabcd5432)
     segment[16:16+len(version)]=version.encode()
-    segment[48:52]=b'demo'; segment[144:176]=hashlib.sha256(elf).digest()
+    segment[48:48+len(name)]=name.encode(); segment[144:176]=hashlib.sha256(elf).digest()
     data=header+struct.pack('<II',0x3c000020,len(segment))+segment
     checksum=0xef
     for b in segment: checksum ^= b
@@ -48,6 +48,22 @@ class EspPackageIdentity(unittest.TestCase):
     def package(self,**kwargs):
         with patch('package_esp_validation.git_output',return_value='packaging-head'):
             return package_board(self.root,self.project,self.output,'demo-board',**kwargs)
+
+    def test_p4_factory_refuses_rev3_sdk_before_packaging(self):
+        version = '2.0.0'
+        (self.project/'CMakeLists.txt').write_text('set(PROJECT_VER "2.0.0")')
+        (self.build/'project_description.json').write_text(json.dumps({
+            'project_version': version, 'project_name': 'xiaotai_esp32p4',
+            'target': 'esp32p4', 'app_elf': 'demo.elf'}))
+        (self.build/'demo.bin').write_bytes(image(self.elf, version, chip=18,
+                                                name='xiaotai_esp32p4'))
+        settings = self.build/'flasher_args.json'
+        settings.write_text(settings.read_text().replace('esp32s3', 'esp32p4'))
+        attributes = 'Tag_RISCV_arch: "rv32i2p1_m2p0_zbb1p0"'
+        with patch('p4_factory.subprocess.check_output', return_value=attributes):
+            with self.assertRaisesRegex(ValueError, 'rev v1.3'):
+                self.package()
+        self.assertEqual(list(self.output.iterdir()), [])
 
     def test_invalid_image_rejected_before_zip_creation(self):
         (self.build/'demo.bin').write_bytes(b'not an application')
