@@ -92,12 +92,6 @@ def package_board(
     inputs = {name: build_dir / name for name in flasher["flash_files"].values()}
     if factory:
         p4_factory.check_cpu(elf_path)
-        if flasher["app"]["offset"] != "0x10000" or "0x740000" in flasher["flash_files"]:
-            raise ValueError("unexpected native P4 factory layout")
-        flasher["app"]["offset"] = "0x740000"
-        flasher["flash_files"]["0x740000"] = flasher["app"]["file"]
-        flasher["flash_files"]["0x10000"] = p4_factory.UPDATER
-        inputs[p4_factory.UPDATER] = project_dir / "factory" / p4_factory.UPDATER
         p4_factory.check_layout(flasher, lambda name: inputs[name].read_bytes())
     zip_path = output_dir / f"{board_id}-{version}-validation.zip"
     files: list[dict[str, object]] = []

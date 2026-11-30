@@ -51,7 +51,7 @@ def merged_inputs(package: Path) -> tuple[str, str, list[tuple[int, str, bytes]]
         files = flasher['flash_files']
         if (manifest['board_id'] == 'waveshare-esp32p4-touch-lcd-43c-v10'
                 and p4_factory.required('xiaotai_esp32p4', manifest['project_version'])):
-            p4_factory.check_layout(flasher, verified.__getitem__)
+            p4_factory.check_layout(flasher, verified.__getitem__, allow_archived=True)
         listed = manifest['flash_files']
         if len(listed) != len(files) or {f['offset']: f['file'] for f in listed} != files:
             raise ValueError('manifest and native flash layout differ')

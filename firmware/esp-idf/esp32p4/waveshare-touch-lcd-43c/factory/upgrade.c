@@ -28,7 +28,7 @@ static esp_err_t run(void)
     bool verifying = esp_reset_reason() == ESP_RST_SW && reboot_marker == VERIFY_AFTER_TRANSFER;
     reboot_marker = 0;
     const esp_partition_t *product = esp_partition_find_first(
-        ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_1, NULL);
+        ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, NULL);
     esp_app_desc_t desc;
     if (!product || esp_ota_get_partition_description(product, &desc) != ESP_OK ||
         strcmp(desc.project_name, "xiaotai_esp32p4") != 0)

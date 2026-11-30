@@ -8,7 +8,7 @@ typedef int esp_err_t, esp_partition_t, nvs_handle_t;
 typedef struct { char project_name[32], version[32]; } esp_app_desc_t;
 typedef struct { unsigned major1, minor1, patch1; } esp_hosted_coprocessor_fwver_t;
 enum { ESP_OK, ESP_ERR_INVALID_STATE, ESP_ERR_NOT_SUPPORTED, ESP_ERR_NVS_NOT_FOUND,
-       ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_1, NVS_READWRITE,
+       ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, ESP_PARTITION_SUBTYPE_APP_OTA_1, NVS_READWRITE,
        ESP_RST_SW, ESP_RST_POWERON };
 #define RTC_NOINIT_ATTR
 #define ESP_LOGI(...)
@@ -21,6 +21,7 @@ static bool legacy = true;
 asm(".pushsection .rodata\n_binary_c6_bin_start: .space 2048\n_binary_c6_bin_end:\n.popsection");
 static const esp_partition_t *esp_partition_find_first(int type, int sub, void *label) {
     static const esp_partition_t product;
+    assert(type == ESP_PARTITION_TYPE_APP && sub == ESP_PARTITION_SUBTYPE_APP_OTA_0);
     return &product;
 }
 static int esp_ota_get_partition_description(const esp_partition_t *p, esp_app_desc_t *d) {

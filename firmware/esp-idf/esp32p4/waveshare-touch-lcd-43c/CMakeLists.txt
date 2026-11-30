@@ -5,8 +5,22 @@ xiaotai_find_repository_root(XIAOTAI_REPO_ROOT)
 
 set(PROJECT_VER "1.2.0")
 include("${XIAOTAI_REPO_ROOT}/platforms/esp-idf/cmake/xiaotai_build_version.cmake")
+if(PROJECT_VER VERSION_GREATER_EQUAL "2.0.0")
+    if(NOT SDKCONFIG_DEFAULTS)
+        set(SDKCONFIG_DEFAULTS "$ENV{SDKCONFIG_DEFAULTS}")
+    endif()
+    if(NOT SDKCONFIG_DEFAULTS)
+        set(SDKCONFIG_DEFAULTS "sdkconfig.defaults")
+    endif()
+    list(APPEND SDKCONFIG_DEFAULTS "factory/sdkconfig.defaults")
+endif()
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(xiaotai_esp32p4)
+if(CONFIG_PARTITION_TABLE_FILENAME STREQUAL "factory/partitions.csv")
+    include("${CMAKE_CURRENT_LIST_DIR}/factory/flash.cmake")
+elseif(PROJECT_VER VERSION_GREATER_EQUAL "2.0.0")
+    message(FATAL_ERROR "P4 2.x requires CONFIG_PARTITION_TABLE_CUSTOM_FILENAME=factory/partitions.csv. Update the local sdkconfig or regenerate it from sdkconfig.defaults.")
+endif()
 
 add_custom_command(TARGET ${CMAKE_PROJECT_NAME}.elf POST_BUILD
  COMMAND ${CMAKE_COMMAND} -E env CROSS_NM=${CMAKE_NM}

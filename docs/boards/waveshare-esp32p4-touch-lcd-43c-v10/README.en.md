@@ -117,6 +117,8 @@ TODO: capture fresh outgoing/incoming call, first-uplink-packet, and bidirection
 
 ## Firmware configuration and layout
 
+Flash the compact Waveshare P4 factory image at `0x0`. On first boot the dedicated factory updater verifies the on-board C6 and starts XiaoTai from `ota_0`. For online updates, distribute only `xiaotai_esp32p4.bin`. Devices of the same model with the earlier layout retain their partition table. Both layouts alternate between two 0x730000-byte application slots.
+
 Serial `ep-show` displays discovery overrides. `ep-set http://ep-open.tangeopen.com/pre` saves, reboots, and requests `/pre/services`; `ep-reset` clears the override. TiRTC uses the discovery response's `tirtc-srv`. Factory reset also clears the override. Save/clear failures must not report success.
 
 ## Display layout and font constraints
