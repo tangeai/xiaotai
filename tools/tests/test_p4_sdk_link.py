@@ -13,11 +13,10 @@ root = Path(__file__).resolve().parents[2]
 project = root / "firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c"
 packages = root / "platforms/esp-idf/third_party/tirtc/esp32p4"
 sdk = packages / "rev-lt3-idf6.1.1"
-assert hashlib.sha256((packages / "rev3-idf6.0.3/lib/libTiRTC.a").read_bytes()).hexdigest() == "1d4d75787aec508417279b9bd651d9ed44f47a634804893dc700ea4394a35623"
 component = project / "components/tirtc_sdk"
 expected = "6e3f319e83681be976d3bbb626f3a394878b6161af3a99be8a54f2011059523d"
 assert hashlib.sha256((sdk / "lib/libTiRTC.a").read_bytes()).hexdigest() == expected, "P4 SDK candidate not installed"
-for profile, needs_b in [("rev-lt3-idf6.1.1", False), ("rev3-idf6.0.3", True), ("rev-ge3-idf6.1.1", True)]:
+for profile, needs_b in [("rev-lt3-idf6.1.1", False), ("rev-ge3-idf6.1.1", True)]:
     attributes = subprocess.check_output(
         ["readelf", "-A", str(packages / profile / "lib/libTiRTC.a")], text=True)
     architectures = re.findall(r'Tag_RISCV_arch: "([^"]+)"', attributes)
