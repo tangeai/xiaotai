@@ -62,12 +62,11 @@ static void xiaotai_boot_task(void *arg)
     xiaotai_osal_selftest();
 
     /* The Byle app framework initializes the Wi-Fi module in its own task.
-     * Wait for it (bounded) instead of racing module initialization. */
-    for (unsigned wait = 0; wait < 500U && !wifi_is_on(); wait += 10U) {
-        os_time_dly(1);
-    }
-    os_time_dly(100); /* 1 s settle for module/peripheral initialization */
-    printf("[XIAOTAI] sdk ready wifi=%d\n", wifi_is_on());
+     * `wifi_is_on()` is an empty shim in this SDK, so wait a bounded settle
+     * instead of trusting it, then log the real module STA state. */
+    os_time_dly(200); /* 2 s settle for module/peripheral initialization */
+    printf("[XIAOTAI] sdk ready wifi_state=%d\n",
+           (int)wifi_get_sta_connect_state());
 
     int rc = xiaotai_ui_init();
     if (rc != 0) {

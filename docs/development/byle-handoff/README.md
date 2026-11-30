@@ -33,9 +33,9 @@ console 命令、RSSI/heap 指标仍是 TODO；实板行为待烧录验证。
 | 板卡 ID | `ace86s-baseboard-v3` |
 | 固件入口 | `firmware/byle/br28/ace86s-xiaotai/tools/build.sh` |
 | 首版固件 | `ace86s-xiaotai-0.1.0.fw`，2,651,872 B |
-| SHA-256 | `d3d191c8c19ac0b513af9b7ece07f3218b87ec8b5b36e2a166b23198f9dcbd75` |
+| SHA-256 | `70e8ff9edb6aaae2f6c7f3bce46013e97d28208791f854aff7c40f108f6f1ccf` |
 | 双 bank 代码 | 2696 K / 2712 K（余量约 108 KB） |
-| 构建可复现 | `make clean` 后全量重建哈希一致 |
+| 构建可复现 | 首版 `make clean` 重建哈希一致；配网修正后的当前版本尚未重做 clean 复现 |
 | 我方 Byle SDK 基线 | `e7d78bb`（你方可用更新版本，见 SDK 集成约束） |
 
 ## 边界

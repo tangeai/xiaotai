@@ -8,7 +8,7 @@
 | # | 事项 | 入口 | 验收 |
 |---|---|---|---|
 | 1 | syscfg VM 41..44 是否可写 | `xiaotai_storage.c` | 保存→重启→读回一致；否则改 VM 配置表 |
-| 2 | BLE 配网凭证读取 | `xiaotai_network.c: save_provisioned_credentials` | 配网重启后直接连 STA，不再进配网 |
+| 2 | BLE 配网凭证 | `xiaotai_network.c: save_provisioned_credentials` | SDK 的 `wifi_get_mode_stored_info/cur_info` 是空桩，主机读不到 SSID。当前策略：模块自持配置，重启后 8 s 内自动联网；读不到凭证时不重启，直接用模块的连接继续绑定。实板确认「配网→重启→自动联网」不再二次进配网 |
 | 3 | 启动顺序/日志 | `app/boot.c` | 看到 boot/OSAL/sdk ready/app start 四行 |
 | 4 | 栈/堆是否够 | `xiaotai_app.c` 任务栈、`xiaotai_audio.c` | 首启不复位；记录 heap 最低水位 |
 | 5 | 底板 GPIO | `xiaotai_board_io.c` | 按键/LED 按原理图生效 |

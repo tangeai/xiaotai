@@ -99,9 +99,49 @@
 
 ## 8. 构建与验证
 
-- 全量 `make -j4` 通过；`make clean` 后重建得到相同 SHA-256，可复现。
+- 全量 `make -j4` 通过；首版 `make clean` 后重建得到相同 SHA-256，可复现。
 - 首版固件：2,651,872 B，双 bank 2696 K / 2712 K。
 - `test_byle_board.py` 7/7、`test_board_registry.py` 10/10；
   布局测试仅剩 Windows 上 `bash` 解析到 WSL 的既有环境失败。
 - ELF 内确认 `XIAOTAI`、`xiaotai_net`、`wake ignored` 等字符串。
 - 未烧录：所有实板行为待现场验证（见 `FLASH_AND_VERIFY.md`）。
+
+## 9. 配网桩依赖修正（2026-11-30）
+
+排查 `wifi_connect.c` 的 AP 能力时发现该文件是**兼容壳**：45 个 API 是空函数
+（`{}`），只有 `wifi_on/off`、`wifi_enter_sta_mode`、BLE 配网、休眠、OTA
+有实现。其中两个被我们误用：
+
+- `wifi_is_on()` 是空桩 → `boot.c` 的等待循环实际语义未定义。
+  改为固定 2 s 稳定期，并打印真实的 `wifi_get_sta_connect_state()`。
+- `wifi_get_mode_stored_info()/wifi_get_mode_cur_info()` 是空桩
+  → `save_provisioned_credentials()` 永远拿不到 SSID，配网成功后
+  `xiaotai_storage_save_wifi()` 必然失败，重启后又会进配网，形成死循环。
+
+修正策略（不改动模块职责）：
+
+1. 模块是 Wi-Fi 配置的唯一持有者；主机不再依赖读取 SSID。
+2. 没有本地凭证时，先等 `AUTO_CONNECT_WAIT_MS=8 s` 观察模块自动联网；
+   成功就直接进入运行态。
+3. 配网拿到链路后，只有**成功写入 syscfg** 才 `cpu_reset()`；否则保持当前
+   会话继续绑定，避免“配网→重启→再配网”。
+4. 运行时断线：有本地凭证才重发 `wifi_enter_sta_mode`；否则交给模块自重连，
+   主机只轮询 netif。
+
+重新构建：2,651,872 B，SHA-256
+`70e8ff9edb6aaae2f6c7f3bce46013e97d28208791f854aff7c40f108f6f1ccf`。
+仍未烧录；本条修正必须在实板确认「首次配网、重启自动联网、路由器换密码」
+三种场景。
+
+## 10. AP 模式结论
+
+官方 SDK **不提供可用的 AP 配网**：
+
+- `wifi_enter_ap_mode()` 等 AP API 在 `wifi_connect.c` 里是空函数。
+- BK7238 主机协议（`wifi_driver_bk7238.h` 的 `PKT_*`）没有开 AP 的命令。
+- 预编译 `lnwifi.a` 未导出任何 AP 符号。
+
+官方路径是 BLE AA55 配网（`doc/WIFI配网协议.md`），入口
+`wifi_enter_pair_mode()` → `set_wifi_ble_net_mode()` → `lnWIFI_ble_net_mode()`。
+我们沿用同一路径。
+

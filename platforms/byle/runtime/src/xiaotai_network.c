@@ -22,6 +22,7 @@
 #define TAG "xiaotai_net"
 #define WIFI_RETRIES 5U
 #define STA_ATTEMPT_TIMEOUT_MS 10000U
+#define AUTO_CONNECT_WAIT_MS 8000U
 #define PROVISION_WAIT_MS 600000U
 #define RECONNECT_INTERVAL_MS 3000U
 
@@ -51,7 +52,11 @@ static void mark_ready_once(void)
     BK_LOGI(TAG, "state=dhcp ip=%s\n", ip);
 }
 
-static void save_provisioned_credentials(void)
+/* The Byle wifi_connect shim returns empty stubs for the stored-info getters
+ * (wifi_get_mode_stored_info/cur_info), so the module is the only owner of the
+ * Wi-Fi profile. Treat persistence as best effort: when the SSID is not
+ * readable we keep running on the module's live link instead of rebooting. */
+static bool save_provisioned_credentials(void)
 {
     struct wifi_mode_info info = {0};
     if (wifi_get_mode_stored_info(&info) != 0) {
@@ -59,7 +64,7 @@ static void save_provisioned_credentials(void)
     }
     if (info.ssid == NULL || info.ssid[0] == '\0') {
         BK_LOGW(TAG, "provisioned SSID unavailable; module keeps its own copy\n");
-        return;
+        return false;
     }
     xiaotai_wifi_credentials_t credentials = {0};
     size_t ssid_length = strlen(info.ssid);
@@ -76,9 +81,10 @@ static void save_provisioned_credentials(void)
     }
     if (xiaotai_storage_save_wifi(&credentials) == 0) {
         BK_LOGI(TAG, "provisioned credentials saved ssid=%s\n", credentials.ssid);
-    } else {
-        BK_LOGE(TAG, "failed to persist provisioned credentials\n");
+        return true;
     }
+    BK_LOGE(TAG, "failed to persist provisioned credentials\n");
+    return false;
 }
 
 static int start_sta(const xiaotai_wifi_credentials_t *credentials)
@@ -109,11 +115,17 @@ static void provisioning_loop(void)
     (void)start_provisioning();
     for (;;) {
         if (wait_link_ready(PROVISION_WAIT_MS)) {
+            atomic_store(&s_provisioning, false);
             mark_ready_once();
-            save_provisioned_credentials();
-            BK_LOGI(TAG, "state=provisioned restart=1\n");
-            os_time_dly(100);
-            cpu_reset();
+            if (save_provisioned_credentials()) {
+                BK_LOGI(TAG, "state=provisioned restart=1\n");
+                os_time_dly(100);
+                cpu_reset();
+            }
+            /* The module already joined the AP; keep this session instead of
+             * rebooting into a profile the host cannot re-drive. */
+            BK_LOGI(TAG, "state=provisioned restart=0 (module-owned profile)\n");
+            return;
         }
         BK_LOGW(TAG, "provisioning still waiting for link\n");
     }
@@ -123,39 +135,47 @@ static void network_task(void *argument)
 {
     (void)argument;
     xiaotai_wifi_credentials_t credentials = {0};
-    if (xiaotai_storage_load_wifi(&credentials) != 0) {
-        provisioning_loop();
-        return;
-    }
+    bool have_credentials = xiaotai_storage_load_wifi(&credentials) == 0;
 
-    for (unsigned attempt = 1;
-         attempt <= WIFI_RETRIES && !xiaotai_net_link_ready();
-         ++attempt) {
-        int rc = start_sta(&credentials);
-        if (rc != 0) {
-            BK_LOGW(TAG, "sta start failed attempt=%u rc=%d\n", attempt, rc);
+    if (!have_credentials && wait_link_ready(AUTO_CONNECT_WAIT_MS)) {
+        /* The module persists the profile after BLE provisioning and rejoins
+         * by itself; the host only needs to observe the link. */
+        mark_ready_once();
+    } else {
+        if (have_credentials) {
+            for (unsigned attempt = 1;
+                 attempt <= WIFI_RETRIES && !xiaotai_net_link_ready();
+                 ++attempt) {
+                int rc = start_sta(&credentials);
+                if (rc != 0) {
+                    BK_LOGW(TAG, "sta start failed attempt=%u rc=%d\n", attempt, rc);
+                }
+                if (wait_link_ready(STA_ATTEMPT_TIMEOUT_MS)) break;
+                BK_LOGW(TAG, "sta attempt %u/%u failed\n", attempt, WIFI_RETRIES);
+                (void)wifi_off();
+                (void)wifi_on();
+            }
         }
-        if (wait_link_ready(STA_ATTEMPT_TIMEOUT_MS)) break;
-        BK_LOGW(TAG, "sta attempt %u/%u failed\n", attempt, WIFI_RETRIES);
-        (void)wifi_off();
-        (void)wifi_on();
+
+        if (!xiaotai_net_link_ready()) {
+            provisioning_loop();
+            if (!xiaotai_net_link_ready()) return;
+        }
+        mark_ready_once();
     }
 
-    if (!xiaotai_net_link_ready()) {
-        provisioning_loop();
-        return;
-    }
-    mark_ready_once();
-
-    /* Runtime reconnect: poll the netif and retry the saved credentials. */
+    /* Runtime reconnect: the module owns re-association. Only the saved
+     * profile path can be re-driven from the host. */
     for (;;) {
         os_time_dly(100);
         if (!xiaotai_net_link_ready()) {
             if (atomic_exchange(&s_ready, false)) {
                 BK_LOGW(TAG, "state=disconnected\n");
             }
-            BK_LOGW(TAG, "reconnect attempt\n");
-            (void)start_sta(&credentials);
+            if (have_credentials) {
+                BK_LOGW(TAG, "reconnect attempt\n");
+                (void)start_sta(&credentials);
+            }
             os_time_dly(RECONNECT_INTERVAL_MS / 10U);
         } else if (!atomic_load(&s_ready)) {
             mark_ready_once();
