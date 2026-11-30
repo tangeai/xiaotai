@@ -4,8 +4,8 @@ The S3 and P4 migration targets **ESP-IDF v6.1.1**, commit
 `051e4c4eb20346e043cdd47bc388fde75ff8af63`. Source
 `tools/activate_esp_idf.sh` from the repository root and check `idf.py --version`.
 The installer and build dispatcher use `$HOME/esp/esp-idf-v6.1.1` and
-`$HOME/.espressif-v6.1.1`. The S3 Mini archive was built with IDF 6.0.3 and
-uses bundled crypto. The P4 project still pins the earlier vendor archive.
+`$HOME/.espressif-v6.1.1`. The S3 and rev 3.x P4 Mini archives were built with IDF 6.0.3. The rev 1.3 Waveshare board selects the P4 archive built with IDF 6.1.1. These packages use bundled
+crypto, and require HTTP for the TiRTC service endpoint.
 Hardware validation on v6.1.1 is pending.
 
 ESP32-S3 and ESP32-P4 share a platform family but use target-specific TiRTC

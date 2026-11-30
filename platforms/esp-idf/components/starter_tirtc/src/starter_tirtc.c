@@ -37,6 +37,9 @@ _Static_assert(sizeof(StaticSemaphore_t) == TIRTC_SDK_STATIC_SEMAPHORE_SIZE,
 #if CONFIG_IDF_TARGET_ESP32S3
 _Static_assert(sizeof(StaticTask_t) == 100 && sizeof(TickType_t) == 4 && sizeof(time_t) == 8,
                "S3 FreeRTOS and libc types must match the TiRTC Mini ABI");
+#elif CONFIG_IDF_TARGET_ESP32P4
+_Static_assert(sizeof(StaticTask_t) == 340 && sizeof(TickType_t) == 4 && sizeof(time_t) == 8,
+               "P4 FreeRTOS and libc types must match the TiRTC Mini ABI");
 #endif
 
 #define H5_AUDIO_STREAM 10U

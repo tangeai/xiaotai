@@ -156,16 +156,16 @@ TODO：下一次实板回归时，重新保存主叫、被叫、上行首包和�
 | 主机环境 | Linux/WSL2、Git、Python 3 | [Git](https://git-scm.com/downloads)、[Python](https://www.python.org/downloads/) | 无 |
 | ESP-IDF | `v6.1.1`，提交 `051e4c4eb20346e043cdd47bc388fde75ff8af63` | [Espressif 官方仓库](https://github.com/espressif/esp-idf/tree/051e4c4eb20346e043cdd47bc388fde75ff8af63) | 无 |
 | C/C++ 编译器 | `riscv32-esp-elf-gcc 15.2.0`，构建标识 `esp-15.2.0_20251204` | [ESP-IDF 工具清单](https://github.com/espressif/esp-idf/blob/051e4c4eb20346e043cdd47bc388fde75ff8af63/tools/tools.json) | 无，安装器按工具清单校验下载文件 |
-| TiRTC | 2.6.3，`lib/libTiRTC.a` | [ESP32-P4 发布目录](https://repo-sdk.tange-ai.com/service/rest/repository/browse/tirtc-sdks/releases/espressif_esp32p4/) | `c2b88d10e4adf812de22051c22fbff3194b7bd8d82e8fa3f1df98be51e41d268` |
-| ESP-IDF 组件 | ESP-Hosted 1.4.7、ESP-SR 2.4.6、`esp_h264` 1.3.8、`esp_codec_dev` 1.5.10、Waveshare 4.3 BSP v1.0.1 | [工程依赖锁定文件](../../../firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/dependencies.lock) | 无 |
-| C6 从机固件 | 与当前主工程匹配的版本 | 无 | 无 |
+| TiRTC | 2.6.3，`lib/libTiRTC.a` | [rev < 3 SDK 说明](../../../platforms/esp-idf/third_party/tirtc/esp32p4/rev-lt3-idf6.1.1/README.md) | `1bc51b44c562b764d94f9a8451fa567a62b99aeb3c656adf68b9051abc6bfe85` |
+| ESP-IDF 组件 | esp_wifi_remote 1.6.5 / ESP-Hosted 2.13.1、ESP-SR 2.4.7、`esp_h264` 1.3.8、`esp_codec_dev` 1.5.10、Waveshare 4.3 BSP v1.0.1 | [工程依赖锁定文件](../../../firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/dependencies.lock) | 无 |
+| C6 从机固件 | 2.13.1，SDIO streaming，4 MB；rev v1.3 实测旧 C6 升级、版本读回、配网和绑定通过。build.73 在绑定后触发 TiRTC 非法指令异常 | [上游从机源码](https://github.com/espressif/esp-hosted-mcu/tree/v2.13.1/slave) | 应用 BIN：`37646ad5cd708ff207afc9012de964bfffce1cffc68c5e68dae3e89c70410c8b` |
 
 当前使用用户提供的 P4 SDK，内嵌版本 `v2.6.3-22271f54`，要求 lwIP socket 数量为 10。
-身份和构建契约见 `platforms/esp-idf/third_party/tirtc/esp32p4/VERSION.md` 及随包 manifest。
+身份和构建契约见 `platforms/esp-idf/third_party/tirtc/esp32p4/rev-lt3-idf6.1.1/manifest/build-info.env` 及随包 manifest。
 旧本地修复批次的实板结果不能作为新库的验证结论。
 
 组件的完整解析版本以工程依赖锁定文件和 TiRTC
-[校验清单](../../../platforms/esp-idf/third_party/tirtc/esp32p4/SHA256SUMS.txt)为准。
+[校验清单](../../../platforms/esp-idf/third_party/tirtc/esp32p4/rev-lt3-idf6.1.1/SHA256SUMS.txt)为准。
 
 P4 的 TiRTC SDK 统一存放在平台目录：`platforms/esp-idf/third_party/tirtc/esp32p4/` 存放厂商库、
 头文件、版本和编译契约；`components/tirtc_sdk/CMakeLists.txt` 保留项目的

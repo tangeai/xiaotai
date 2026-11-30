@@ -1,6 +1,9 @@
 # Keep vendor files outside the component so SDK replacement preserves project gates.
-get_filename_component(TIRTC_SDK_DIR
-    "${CMAKE_CURRENT_LIST_DIR}/../../../../../../platforms/esp-idf/third_party/tirtc/esp32p4" ABSOLUTE)
+set(board_ir "${CMAKE_CURRENT_LIST_DIR}/../../hardware-ir.json")
+file(READ "${board_ir}" board_metadata)
+string(JSON sdk_path GET "${board_metadata}" toolchain tirtc sdk_path)
+string(JSON sdk_sha256 GET "${board_metadata}" toolchain tirtc archive_sha256)
+get_filename_component(TIRTC_SDK_DIR "${CMAKE_CURRENT_LIST_DIR}/../../${sdk_path}" ABSOLUTE)
 foreach(required IN ITEMS include/tirtc/tiRTC.h lib/libTiRTC.a manifest/build-contract.env)
     if(NOT EXISTS "${TIRTC_SDK_DIR}/${required}")
         message(FATAL_ERROR "Incomplete TiRTC P4 SDK: ${TIRTC_SDK_DIR}/${required}")
@@ -11,9 +14,23 @@ idf_component_register(
     SRCS "src/tirtc_task_stack_policy.c"
     WHOLE_ARCHIVE
     INCLUDE_DIRS "${TIRTC_SDK_DIR}/include" "${TIRTC_SDK_DIR}/include/tirtc"
-    REQUIRES freertos esp_http_client esp_netif esp_timer hal espressif__cjson lwip mbedtls soc
+    REQUIRES freertos esp_http_client esp_netif esp_timer hal heap vfs pthread esp_libc espressif__cjson lwip mbedtls soc
 )
 
+if(CMAKE_BUILD_EARLY_EXPANSION)
+    return()
+endif()
+
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${board_ir}" "${TIRTC_SDK_DIR}/lib/libTiRTC.a")
+get_filename_component(sdk_profile "${TIRTC_SDK_DIR}" NAME)
+if(CONFIG_ESP32P4_SELECTS_REV_LESS_V3)
+    set(expected_profile "rev-lt3-idf6.1.1")
+else()
+    set(expected_profile "rev3-idf6.0.3")
+endif()
+if(NOT sdk_profile STREQUAL expected_profile)
+    message(FATAL_ERROR "TiRTC SDK ${sdk_profile} does not match the configured P4 silicon revision")
+endif()
 set(TIRTC_LIB "${TIRTC_SDK_DIR}/lib/libTiRTC.a")
 
 if(NOT EXISTS "${TIRTC_LIB}")
@@ -24,9 +41,12 @@ endif()
 if(NOT IDF_TARGET STREQUAL "esp32p4")
     message(FATAL_ERROR "XiaoTai P4 requires the ESP32-P4 target")
 endif()
-if(NOT IDF_VERSION_MAJOR EQUAL 5 OR NOT IDF_VERSION_MINOR EQUAL 5 OR
-   NOT IDF_VERSION_PATCH EQUAL 5)
-    message(FATAL_ERROR "The pinned TiRTC P4 baseline requires ESP-IDF 5.5.5")
+if(NOT IDF_VERSION_MAJOR EQUAL 6 OR NOT IDF_VERSION_MINOR EQUAL 1 OR
+   NOT IDF_VERSION_PATCH EQUAL 1)
+    message(FATAL_ERROR "The pinned TiRTC P4 baseline requires ESP-IDF 6.1.1")
+endif()
+if(NOT CONFIG_LIBC_NEWLIB)
+    message(FATAL_ERROR "TiRTC P4 requires Newlib")
 endif()
 if(NOT CONFIG_FREERTOS_HZ EQUAL 1000 OR
    CONFIG_FREERTOS_USE_TRACE_FACILITY OR CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS OR
@@ -37,8 +57,7 @@ file(SHA256 "${TIRTC_LIB}" TIRTC_LIB_SHA256)
 if(NOT CONFIG_MBEDTLS_CERTIFICATE_BUNDLE OR NOT CONFIG_LWIP_MAX_SOCKETS EQUAL 10)
     message(FATAL_ERROR "P4 SDK requires the certificate bundle and 10 application sockets")
 endif()
-if(NOT TIRTC_LIB_SHA256 STREQUAL
-   "c2b88d10e4adf812de22051c22fbff3194b7bd8d82e8fa3f1df98be51e41d268")
+if(NOT TIRTC_LIB_SHA256 STREQUAL sdk_sha256)
     message(FATAL_ERROR "TiRTC archive differs from the pinned P4 baseline; review its ABI before updating the contract")
 endif()
 
@@ -55,7 +74,14 @@ set_target_properties(tirtc_single_prebuilt PROPERTIES IMPORTED_LOCATION "${TIRT
 add_library(tirtc_link_bundle INTERFACE)
 target_link_libraries(tirtc_link_bundle INTERFACE
     "-Wl,--start-group"
-    tirtc_single_prebuilt
+    "-Wl,--whole-archive" tirtc_single_prebuilt "-Wl,--no-whole-archive"
+    $<TARGET_FILE:__idf_freertos>
+    $<TARGET_FILE:__idf_esp_timer>
+    $<TARGET_FILE:__idf_heap>
+    $<TARGET_FILE:__idf_vfs>
+    $<TARGET_FILE:__idf_pthread>
+    $<TARGET_FILE:__idf_esp_libc>
+    $<TARGET_FILE:__idf_esp_netif>
     $<TARGET_FILE:__idf_lwip>
     $<TARGET_FILE:__idf_mbedtls>
     $<TARGET_FILE:__idf_hal>

@@ -79,10 +79,11 @@ class FirmwareVersionTests(unittest.TestCase):
         self.assertIsNotNone(match)
         self.assertRegex(match.group(1), rf"^{SEMVER.pattern}$")
 
-    def test_all_boards_select_the_1_2_0_product_version(self):
+    def test_boards_select_the_expected_product_version(self):
         for board in build.load_boards(REPO_ROOT):
             with self.subTest(board=board.id):
-                self.assertEqual(str(read_board_version(REPO_ROOT, board.id)), "1.2.0")
+                expected = "2.0.0" if board.id == "waveshare-esp32p4-touch-lcd-43c-v10" else "1.2.0"
+                self.assertEqual(str(read_board_version(REPO_ROOT, board.id)), expected)
 
     def dispatch(self, *, release=False, dry_run=False, return_code=0):
         args = SimpleNamespace(list_boards=False, validate=False, all=False,
