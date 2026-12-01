@@ -141,6 +141,7 @@ armino_component_register(
     PRIV_REQUIRES "${priv_req}"
 )
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    XIAOTAI_FIRMWARE_FAMILY="${XIAOTAI_FIRMWARE_FAMILY}"
     XIAOTAI_BOARD_ID="${XIAOTAI_BOARD_ID}"
     XIAOTAI_FIRMWARE_VERSION=\"${XIAOTAI_FIRMWARE_VERSION}\")
 get_filename_component(identity_dir "${CMAKE_BINARY_DIR}/.." ABSOLUTE)
