@@ -114,6 +114,27 @@ class ValidationPackagingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'profile'):
                 package_beken(root, board, output)
 
+            # A 2.x package must match the RBL admitted by native finalize.
+            identity.update(version='2.0.0', build_version='2.0.0+build.40',
+                            board_id=board.id, ota_sha256=hashlib.sha256(b'fixture').hexdigest())
+            identity_path.write_text(json.dumps(identity))
+            (project / 'VERSION.md').write_text('`2.0.0`')
+            (project / 'ap').mkdir()
+            (project / 'ap/CMakeLists.txt').write_text('set(XIAOTAI_BOARD_MODEL "lckfb-bk7258")')
+            (build_root / 'bk7258_ap/app.elf').write_bytes(identity['build_version'].encode())
+            with mock.patch('package_validation_firmware.git_output', return_value=''):
+                archive = package_beken(root, board, output, 'release')
+                with zipfile.ZipFile(archive) as zipped:
+                    ota = json.loads(zipped.read('MANIFEST.json'))['ota']
+                    self.assertEqual(ota, dict(path='lckfb-bk7258-2.0.0+build.40-ota.bin',
+                        size=7, sha256=identity['ota_sha256'], firmware_version='2.0.0',
+                        build_number=40, board_model=board.id, chip_model='BK7258',
+                        firmware_family='xiaotai'))
+                    self.assertEqual((output / ota['path']).read_bytes(), zipped.read(ota['path']))
+                (package / 'app_pack.rbl').write_bytes(b'old firmware')
+                with self.assertRaisesRegex(ValueError, 'OTA'):
+                    package_beken(root, board, output, 'release')
+
     def test_verification_status_has_matching_human_readable_text(self) -> None:
         self.assertEqual(
             verification_readme_status("BUILD_VERIFIED_HIL_PENDING"),

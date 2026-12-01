@@ -1,3 +1,5 @@
+#include "xiaotai_bk_ota.h"
+#include "xiaotai_platform_client.h"
 #include "xiaotai_console.h"
 #include "xiaotai_build_identity.h"
 #include "xiaotai_metrics.h"
@@ -162,6 +164,18 @@ static void command_wifi_change(char *output, int capacity,
              "Wi-Fi disconnected; provisioning opened; credentials retained\r\n" :
              argc == 1 ? "Wi-Fi change rejected\r\n" :
              "usage: wifi-change\r\n");
+}
+
+static void command_ota(char *output, int capacity, int argc, char **argv)
+{
+    if (argc != 1) { response(output, capacity, "unexpected OTA arguments\r\n"); return; }
+    if (strcmp(argv[0], "ota-check") == 0) {
+        response(output, capacity, xiaotai_platform_ota_check() == BK_OK ?
+                 "requested\r\n" : "busy or offline\r\n");
+    } else {
+        snprintf(output, capacity, "OTA version=%s partition=primary_ap_app result=%s\r\n",
+                 XIAOTAI_BUILD_VERSION, xiaotai_bk_ota_status());
+    }
 }
 
 static void command_version(char *output, int capacity, int argc, char **argv)
@@ -528,6 +542,8 @@ static void command_log_level(char *output, int capacity,
 }
 
 static const struct cli_command s_commands[] = {
+    {"ota-check", "Request an OTA check", command_ota},
+    {"ota-status", "Show OTA status", command_ota},
     {"version", "Show firmware and SDK identity", command_version},
     {"task-diag", "Show latest task and stack sample", command_task_diag},
     {"tirtc-set", "Pre-load device credentials", command_tirtc_set},

@@ -200,6 +200,6 @@ The portal asks you to restart before saving again. Storage failures ask for a r
 
 ESP registration and option checks are in [starter_console.c](../../platforms/esp-idf/components/starter_console/src/starter_console.c).
 
-## ESP OTA
+## ESP and BK7258 OTA
 
-On bound, connected ESP devices, `ota-check` requests an immediate check. Automatic checks are limited to once per six hours. `ota-status` prints the running version including build number, partition and last result.
+On bound, connected ESP and BK7258 devices, `ota-check` requests an immediate check. Automatic checks are limited to once per six hours. `ota-status` prints the running version including build number, partition and last result.

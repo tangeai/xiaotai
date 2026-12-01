@@ -42,6 +42,8 @@ int xiaotai_platform_run(const xiaotai_device_credentials_t *credentials,
 int xiaotai_platform_service_request(const char *path, const char *json,
                                      xiaotai_platform_response_fn response,
                                      void *context);
+int xiaotai_platform_ota_check(void);
+bool xiaotai_platform_ota_online(void);
 bool xiaotai_platform_binding_active(void);
 const char *xiaotai_platform_verification_code(void);
 unsigned xiaotai_platform_verification_seconds_left(void);

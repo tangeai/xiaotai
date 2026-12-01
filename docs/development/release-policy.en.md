@@ -97,4 +97,4 @@ Publish fixes as `beta.2` or later without overwriting `beta.1`.
 
 ## Platform OTA files
 
-Upload the application-only `<board-id>-<version>+build.<N>-ota.bin` to the OTA platform. Use the size and SHA-256 in the validation manifest. GitHub Release assets follow the public names above.
+ESP uses the application BIN. BK7258 uses the SDK RBL containing the compressed CP and AP images. Upload `<board-id>-<version>+build.<N>-ota.bin` to the OTA platform. Use the size and SHA-256 in the validation manifest. GitHub Release assets follow the public names above.

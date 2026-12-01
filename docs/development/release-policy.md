@@ -111,4 +111,4 @@ ESP 加 `--merged <原始名称的完整 BIN>`。校验后复制为公开名称�
 
 ## 平台 OTA 文件
 
-将仅含应用镜像的 `<board-id>-<version>+build.<N>-ota.bin` 上传到 OTA 平台，字节数和 SHA-256 取自验证包清单。GitHub Release 附件沿用公开命名规则。
+ESP 使用应用 BIN，BK7258 使用 SDK 生成的 CP 与 AP 压缩包。将 `<board-id>-<version>+build.<N>-ota.bin` 上传到 OTA 平台，字节数和 SHA-256 取自验证包清单。GitHub Release 附件沿用公开命名规则。

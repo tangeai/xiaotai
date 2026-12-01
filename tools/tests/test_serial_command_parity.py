@@ -6,7 +6,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 ESP = ROOT / 'platforms/esp-idf/components/starter_console/src/starter_console.c'
 BK = ROOT / 'platforms/beken/runtime/src/xiaotai_console.c'
-PORTABLE = set('help status version restart wifi-change wifi-set wifi-clear tirtc-set tirtc-clear log-level ai-start ai-stop device-call device-answer wechat-call wechat-answer call-answer call-hangup call-status room-status room-sync room-join room-leave room-talk-start room-talk-stop ep-show ep-set ep-reset ntp-show ntp-set ntp-reset'.split())
+PORTABLE = set('ota-check ota-status help status version restart wifi-change wifi-set wifi-clear tirtc-set tirtc-clear log-level ai-start ai-stop device-call device-answer wechat-call wechat-answer call-answer call-hangup call-status room-status room-sync room-join room-leave room-talk-start room-talk-stop ep-show ep-set ep-reset ntp-show ntp-set ntp-reset'.split())
 
 
 class SerialCommandParity(unittest.TestCase):
@@ -16,7 +16,7 @@ class SerialCommandParity(unittest.TestCase):
         self.assertFalse(PORTABLE - esp, sorted(PORTABLE - esp))
         self.assertFalse(PORTABLE - bk, sorted(PORTABLE - bk))
         esp_probes = set('video-submit media-diag audio-trace audio-capture face-animation voice-config voice-diag voice-test'.split())
-        self.assertEqual(esp - bk, esp_probes | {'ota-check', 'ota-status'})
+        self.assertEqual(esp - bk, esp_probes)
         self.assertEqual(bk - esp, set())
         for suffix in ('md', 'en.md'):
             text = (ROOT / f'docs/development/SERIAL_COMMANDS.{suffix}').read_text()

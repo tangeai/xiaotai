@@ -193,6 +193,6 @@ NTP 响应须来自请求的服务器、匹配本次请求且报告已同步；�
 
 ESP 命令注册和参数校验见 [starter_console.c](../../platforms/esp-idf/components/starter_console/src/starter_console.c)。
 
-## ESP 在线升级
+## ESP 与 BK7258 在线升级
 
-已绑定并联网的 ESP 设备可运行 `ota-check` 立即检查，自动检查间隔至少 6 小时。`ota-status` 显示运行版本（含构建号）、分区及上次结果。
+已绑定并联网的 ESP 和 BK7258 设备可运行 `ota-check` 立即检查，自动检查间隔至少 6 小时。`ota-status` 显示运行版本（含构建号）、分区及上次结果。

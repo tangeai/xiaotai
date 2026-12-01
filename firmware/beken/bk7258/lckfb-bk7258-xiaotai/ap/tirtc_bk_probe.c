@@ -15,7 +15,7 @@
 
 #define SDK_VERSION "release/v3.1.1.10"
 #define SDK_REVISION "398cab28b938e69ba2071a597daf00845dd080b6"
-#define BOARD_CONFIG_SHA256 "eab5eb583bf60d1001063c10d1dae697186d182a240a8793ece574a6643e2012"
+#define BOARD_CONFIG_SHA256 "15d6a1f89cfa7c4b3daf258075c4d2149a775cab9a96b8492c81c9a2f3db71f4"
 
 static const char *test_name(tirtc_bk_test_t value)
 {

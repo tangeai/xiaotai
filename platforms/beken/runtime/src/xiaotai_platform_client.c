@@ -1,4 +1,5 @@
 #include "xiaotai_ota_interval.h"
+#include "xiaotai_bk_ota.h"
 #include <stdatomic.h>
 #include "xiaotai_binding_countdown.h"
 #include "xiaotai_ntp_response.h"
@@ -1284,19 +1285,15 @@ static void check_firmware_update(const platform_services_t *services, const cha
     int status = 0;
     int rc = http_json_request_ex(url, HTTP_JSON_POST, body, token, NULL, NULL, 0,
                                   &response, &size, &status);
-    cJSON *root = response ? cJSON_Parse(response) : NULL;
+    if (rc == BK_OK && status == 200) xiaotai_bk_ota_offer(response);
+    else BK_LOGW(TAG, "OTA check failed\n");
     if (response) os_free(response);
-    const cJSON *code = cJSON_GetObjectItemCaseSensitive(root, "code");
-    const cJSON *data = cJSON_GetObjectItemCaseSensitive(root, "data");
-    const cJSON *update = cJSON_GetObjectItemCaseSensitive(data, "has_update");
-    if (rc == BK_OK && status == 200 && cJSON_IsNumber(code) &&
-        (code->valueint == 0 || code->valueint == 200) && cJSON_IsBool(update)) {
-        BK_LOGI(TAG, "OTA check: update available=%d\n", cJSON_IsTrue(update));
-    } else {
-        BK_LOGW(TAG, "OTA check failed\n");
-    }
-    cJSON_Delete(root);
 }
+
+#define OTA_WORKER_STACK_BYTES 8192U
+#define OTA_WORKER_PRIORITY BEKEN_APPLICATION_PRIORITY
+static atomic_bool ota_worker_active;
+static atomic_bool ota_online;
 
 static void ota_check_worker(void *arg)
 {
@@ -1306,14 +1303,30 @@ static void ota_check_worker(void *arg)
     if (copy_cached_session(&services, token, sizeof(token)))
         check_firmware_update(&services, token);
     memset(token, 0, sizeof(token));
+    atomic_store(&ota_worker_active, false);
     rtos_delete_thread(NULL);
 }
 
-static void submit_ota_worker(void)
+static int submit_ota_worker(void)
 {
-    int rc = rtos_create_thread(NULL, BEKEN_APPLICATION_PRIORITY, "xiaotai_ota",
-                                ota_check_worker, 8192, NULL);
-    if (rc != BK_OK) BK_LOGW(TAG, "OTA worker submission failed: %d\n", rc);
+    if (atomic_exchange(&ota_worker_active, true)) return BK_FAIL;
+    int rc = rtos_create_thread(NULL, OTA_WORKER_PRIORITY, "xiaotai_ota",
+                                ota_check_worker, OTA_WORKER_STACK_BYTES, NULL);
+    if (rc != BK_OK) {
+        atomic_store(&ota_worker_active, false);
+        BK_LOGW(TAG, "OTA worker submission failed: %d\n", rc);
+    }
+    return rc;
+}
+
+bool xiaotai_platform_ota_online(void)
+{
+    return atomic_load(&ota_online);
+}
+
+int xiaotai_platform_ota_check(void)
+{
+    return xiaotai_platform_ota_online() ? submit_ota_worker() : BK_FAIL;
 }
 
 static void schedule_firmware_check(void)
@@ -1532,6 +1545,7 @@ static int mqtt_online_session(const platform_services_t *services,
     if (report_capabilities_with_token(services, token) != BK_OK) {
         BK_LOGW(TAG, "online capability report failed; retry on reconnect\n");
     } else {
+        atomic_store(&ota_online, true);
         schedule_firmware_check();
     }
     uint32_t last_tx = rtos_get_time();
@@ -1563,6 +1577,7 @@ static int mqtt_online_session(const platform_services_t *services,
     }
     rc = BK_FAIL;
 done:
+    atomic_store(&ota_online, false);
     (void)mqtt_send_frame(socket_fd, 0xE0U, NULL, 0U);
     close_mqtt_socket(socket_fd);
     return rc;

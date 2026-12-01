@@ -1,3 +1,4 @@
+#include "xiaotai_bk_ota.h"
 #include "xiaotai_app.h"
 
 #include <common/bk_err.h>
@@ -3364,6 +3365,14 @@ static void control_task(beken_thread_arg_t argument)
     (void)argument;
     control_event_t event;
     for (;;) {
+        xiaotai_runtime_t snapshot;
+        bool idle = xiaotai_app_runtime_snapshot(&snapshot) == BK_OK &&
+                    xiaotai_ota_idle(&snapshot, xiaotai_platform_ota_online() && xiaotai_network_ready(),
+                                    xiaotai_platform_binding_active() || xiaotai_network_provisioning());
+        if (xiaotai_bk_ota_service(idle, rtos_is_queue_empty(&s_control_queue))) {
+            rtos_delay_milliseconds(10);
+            continue;
+        }
         xiaotai_tirtc_service_close_wakeup();
         service_room_touch_release();
         if (rtos_pop_from_queue(&s_control_queue, &event,

@@ -4,4 +4,4 @@
 
 ## OTA
 
-BK 当前支持自动检查。`ota-check` 和 `ota-status` 为后续 BK 安装功能预留。
+设备绑定并联网后，用 `ota-check` 立即检查升级，用 `ota-status` 查看运行版本、构建号、分区和上次结果。

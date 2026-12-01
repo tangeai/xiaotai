@@ -50,6 +50,8 @@ set(srcs
     src/xiaotai_log.c
     src/xiaotai_platform_client.c
     src/xiaotai_pcm_stream.c
+    src/xiaotai_bk_ota.c
+    "${XIAOTAI_PRODUCT_ROOT}/src/xiaotai_ota_offer.c"
     src/xiaotai_console.c
     src/xiaotai_time.c
     "${XIAOTAI_COMMON_ROOT}/src/starter_audio_resampler.c"

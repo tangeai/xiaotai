@@ -196,8 +196,8 @@ require("libpsa_mbedtls.a(md5.c.obj)" in build_script and
         "T mbedtls_md5" in build_script and
         "mbedtls_x509write_crt_init" in build_script,
         "final-image gate must verify the platform crypto provider and reject the old X.509 writer path")
-require("# CONFIG_OTA_FUNCTION is not set" in config,
-        "OTA runtime must stay disabled until the product enables it")
+require("CONFIG_OTA_FUNCTION=y" in config,
+        "OTA support is required for the staging layout")
 lwip_values = {
     key: int(value)
     for key, value in re.findall(

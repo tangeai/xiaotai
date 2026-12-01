@@ -6,10 +6,9 @@
 primary_bootloader,,68k,code,TRUE,FALSE
 primary_cp_app,,1360k,code,TRUE,FALSE
 primary_ap_app,,2720k,code,TRUE,FALSE
-# OTA is intentionally disabled for this product.  Keep the remaining window
-# as a data partition so it can hold fonts, expressions and prompt audio.
 resources,,1536K,data,TRUE,TRUE
 usr_config,,60K,data,TRUE,TRUE
+ota,0x59c000,2424K,data,TRUE,TRUE
 easyflash,0x7fa000,8K,data,TRUE,TRUE
 easyflash_ap,0x7fc000,8K,data,TRUE,TRUE
 sys_rf,0x7fe000,4k,data,TRUE,TRUE

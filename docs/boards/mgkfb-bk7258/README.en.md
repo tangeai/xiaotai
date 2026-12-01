@@ -239,3 +239,7 @@ Factory reset
 clears the override. Confirm synchronization after reboot before testing calls.
 
 Use decimal NTP IPv4 addresses without leading zeroes, such as `10.0.0.1`; `010.0.0.1` is rejected.
+
+## OTA for 2.0.0
+
+Install the full 2.0.0 image once over USB to initialize the staging partition. Subsequent updates use the board-specific OTA file. Keep the full image for USB recovery if installation fails.
