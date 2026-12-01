@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import struct
 
-from firmware_version import esp_build_version
+from firmware_version import esp_build_version, require_build_identity
 
 CHIP_IDS = {'esp32s3': 9, 'esp32p4': 18}
 
@@ -22,6 +22,7 @@ def validate_application(project: Path, app: Path, elf: Path,
     if match is None:
         raise ValueError('missing project firmware version')
     version = esp_build_version(project, match.group(1))
+    require_build_identity(version)
     if version != description['project_version']:
         raise ValueError('stale build: project and build versions differ')
     if chip not in CHIP_IDS or chip != description.get('target'):

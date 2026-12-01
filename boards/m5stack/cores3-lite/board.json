@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
   "id": "m5stack-cores3-lite",
+  "board_model": "m5stack-esp32s3-cores3-lite",
   "vendor": "M5Stack",
   "model": "CoreS3-Lite (K128-Lite)",
   "revision": null,

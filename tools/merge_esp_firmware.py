@@ -18,6 +18,7 @@ import tempfile
 import zipfile
 
 import p4_factory
+from firmware_version import require_build_identity
 
 
 def merged_inputs(package: Path) -> tuple[str, str, list[tuple[int, str, bytes]]]:
@@ -26,6 +27,9 @@ def merged_inputs(package: Path) -> tuple[str, str, list[tuple[int, str, bytes]]
         if len(archive.namelist()) != len(set(archive.namelist())):
             raise ValueError('duplicate archive entries')
         manifest = json.loads(archive.read('MANIFEST.json'))
+        require_build_identity(manifest['project_version'])
+        if manifest['image_identity']['version'] != manifest['project_version']:
+            raise ValueError('application build version differs from manifest')
         stem = f"{manifest['board_id']}-{manifest['project_version']}"
         if package.name != stem + '-validation.zip' or Path(stem).name != stem:
             raise ValueError('package name differs from firmware identity')
@@ -59,6 +63,11 @@ def merged_inputs(package: Path) -> tuple[str, str, list[tuple[int, str, bytes]]
         if (app['path'] != flasher['app']['file'] or
                 app['sha256'] != hashlib.sha256(verified[app['path']]).hexdigest()):
             raise ValueError('application identity mismatch')
+        # esp_app_desc_t starts after the 24-byte image and 8-byte first segment headers.
+        descriptor = verified[app['path']][32:288]
+        if (len(descriptor) != 256 or int.from_bytes(descriptor[:4], 'little') != 0xabcd5432 or
+                descriptor[16:48].split(b'\0', 1)[0] != manifest['project_version'].encode()):
+            raise ValueError('embedded application version differs from manifest')
         for role in ('bootloader', 'partition-table', 'app'):
             entry = flasher[role]
             if files.get(entry['offset']) != entry['file']:

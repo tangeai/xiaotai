@@ -99,14 +99,14 @@ static platform_services_t s_service_cache;
 static char s_service_token[MQTT_TOKEN_MAX];
 /* Publish the complete directional stream routing used by the H5 clients.
  * Device live media is 10/11; browser talkback media is 14/15. */
-#ifndef XIAOTAI_BOARD_ID
+#ifndef XIAOTAI_BOARD_MODEL
 #error "Select a board model in the board component"
 #endif
 static const char s_device_profile[] =
     "{\"hardware\":{\"chip_model\":\"BK7258\","
-    "\"board_model\":\"" XIAOTAI_BOARD_ID "\"},"
+    "\"board_model\":\"" XIAOTAI_BOARD_MODEL "\"},"
     "\"firmware_family\":\"" XIAOTAI_FIRMWARE_FAMILY "\","
-    "\"firmware_version\":\"" XIAOTAI_BUILD_VERSION "\","
+    "\"build_number\":" XIAOTAI_BUILD_ID ",\"firmware_version\":\"" XIAOTAI_FIRMWARE_VERSION "\","
     "\"profiles\":{\"stream\":{\"up_audio_streamid\":10,"
     "\"up_video_streamid\":11,\"down_audio_streamid\":14,"
     "\"down_video_streamid\":15,\"up_audio_mt\":[\"alaw\"],"
@@ -1274,9 +1274,9 @@ static int obtain_device_token(const platform_services_t *services,
 static void check_firmware_update(const platform_services_t *services, const char *token)
 {
     static const char body[] =
-        "{\"board_model\":\"" XIAOTAI_BOARD_ID "\",\"chip_model\":\"BK7258\","
+        "{\"board_model\":\"" XIAOTAI_BOARD_MODEL "\",\"chip_model\":\"BK7258\","
         "\"firmware_family\":\"" XIAOTAI_FIRMWARE_FAMILY "\","
-        "\"firmware_version\":\"" XIAOTAI_BUILD_VERSION "\"}";
+        "\"build_number\":" XIAOTAI_BUILD_ID ",\"firmware_version\":\"" XIAOTAI_FIRMWARE_VERSION "\"}";
     char url[320];
     if (snprintf(url, sizeof(url), "%s/v1/device/ota/check", services->device) >= (int)sizeof(url)) return;
     char *response = NULL;

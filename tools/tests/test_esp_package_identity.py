@@ -15,7 +15,7 @@ import package_validation_firmware as unified
 from board_registry import Board
 
 
-def image(elf,version='1.0.0',chip=9,name='demo',idf=None):
+def image(elf,version='1.0.0+build.1',chip=9,name='demo',idf=None):
     header=bytearray(24); header[0]=0xe9; header[1]=1; header[23]=1
     struct.pack_into('<H',header,12,chip)
     segment=bytearray(256); struct.pack_into('<I',segment,0,0xabcd5432)
@@ -39,11 +39,12 @@ class EspPackageIdentity(unittest.TestCase):
         self.output=self.root/'out'; self.output.mkdir()
         self.elf=b'\x7fELF'+bytes(200)
         (self.project/'CMakeLists.txt').write_text('set(PROJECT_VER "1.0.0")\n')
+        (self.project/'BUILD_NUMBER').write_text('1\n')
         (self.build/'demo.elf').write_bytes(self.elf)
         (self.build/'demo.bin').write_bytes(image(self.elf))
         (self.build/'flash_args').write_text('0x10000 demo.bin')
         (self.build/'project_description.json').write_text(json.dumps({
-            'project_version':'1.0.0','project_name':'demo','target':'esp32s3','app_elf':'demo.elf'}))
+            'project_version':'1.0.0+build.1','project_name':'demo','target':'esp32s3','app_elf':'demo.elf'}))
         (self.build/'flasher_args.json').write_text(json.dumps({
             'app':{'file':'demo.bin'},'flash_files':{'0x10000':'demo.bin'},
             'extra_esptool_args':{'chip':'esp32s3'}}))
@@ -53,7 +54,7 @@ class EspPackageIdentity(unittest.TestCase):
             return package_board(self.root,self.project,self.output,'demo-board',**kwargs)
 
     def test_p4_factory_refuses_rev3_sdk_before_packaging(self):
-        version = '2.0.0'
+        version = '2.0.0+build.1'
         (self.project/'CMakeLists.txt').write_text('set(PROJECT_VER "2.0.0")')
         (self.build/'project_description.json').write_text(json.dumps({
             'project_version': version, 'project_name': 'xiaotai_esp32p4',
@@ -72,6 +73,7 @@ class EspPackageIdentity(unittest.TestCase):
         for version, good, bad in [('1.2.0', 'v5.5.4', 'v6.1.1'),
                                    ('2.0.0', 'v6.1.1', 'v6.0.3')]:
             (self.project/'CMakeLists.txt').write_text(f'set(PROJECT_VER "{version}")')
+            version += '+build.1'
             desc = self.build/'project_description.json'
             metadata = json.loads(desc.read_text())
             metadata['project_version'] = version
@@ -83,6 +85,16 @@ class EspPackageIdentity(unittest.TestCase):
                         self.package()
                 else:
                     self.package()
+
+    def test_package_rejects_native_version_without_build_number(self):
+        (self.project/'BUILD_NUMBER').unlink()
+        desc = self.build/'project_description.json'
+        metadata = json.loads(desc.read_text())
+        metadata['project_version'] = '1.0.0'
+        desc.write_text(json.dumps(metadata))
+        (self.build/'demo.bin').write_bytes(image(self.elf, version='1.0.0'))
+        with self.assertRaisesRegex(ValueError, 'build'):
+            self.package()
 
     def test_invalid_image_rejected_before_zip_creation(self):
         (self.build/'demo.bin').write_bytes(b'not an application')
@@ -130,7 +142,7 @@ class EspPackageIdentity(unittest.TestCase):
             'project_dir':'demo','platform':'esp-idf'})
         # This fixture isolates application identity/status forwarding. Full flash
         # inputs and merged delivery are exercised by test_esp_merged_firmware.py.
-        merged = self.output/'demo-board-1.0.0-merged.bin'
+        merged = self.output/'demo-board-1.0.0+build.1-merged.bin'
         merged.write_bytes(b'merged fixture')
         with patch.object(sys,'argv',['package_validation_firmware.py',
                 '--board','demo-board','--output',str(self.output),
@@ -140,7 +152,7 @@ class EspPackageIdentity(unittest.TestCase):
              patch.object(unified,'merge_package',return_value=merged), \
              patch('package_esp_validation.git_output',return_value='packaging-head'):
             self.assertEqual(unified.main(),0)
-        with zipfile.ZipFile(self.output/'demo-board-1.0.0-validation.zip') as z:
+        with zipfile.ZipFile(self.output/'demo-board-1.0.0+build.1-validation.zip') as z:
             self.assertEqual(json.loads(z.read('MANIFEST.json'))['verification_status'],
                              'HIL_VERIFIED')
 

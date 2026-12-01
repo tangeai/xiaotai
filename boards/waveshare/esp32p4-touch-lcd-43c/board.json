@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
   "id": "waveshare-esp32p4-touch-lcd-43c-v10",
+  "board_model": "waveshare-p4-4.3",
   "vendor": "Waveshare",
   "model": "ESP32-P4-WIFI6-Touch-LCD-4.3",
   "revision": "V1.0",

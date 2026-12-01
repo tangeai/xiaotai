@@ -323,9 +323,11 @@ endfunction()
         for board,disabled in [('mgkfb-bk7258',1),('lckfb-bk7258',0)]:
             with self.subTest(board=board), tempfile.TemporaryDirectory() as tmp:
                 tmp=Path(tmp)
-                config = (ROOT / f"firmware/beken/bk7258/{board}-xiaotai/ap/CMakeLists.txt").read_text()
-                definitions = "".join(f'#define {name} "{value}"\n' for name, value in
-                    re.findall(r'set\((XIAOTAI_(?:BOARD_ID|FIRMWARE_FAMILY)) "([^"]+)"\)',config))
+                model = next(b for b in load_boards(ROOT) if b.id == board).data['board_model']
+                definitions = (f'#define XIAOTAI_BOARD_MODEL "{model}"\n'
+                               '#define XIAOTAI_FIRMWARE_FAMILY "xiaotai"\n'
+                               '#define XIAOTAI_FIRMWARE_VERSION "1.0.1"\n'
+                               '#define XIAOTAI_BUILD_ID "112"\n')
                 ota_body = re.search(r'static const char body\[\] =.*?;',source[source.index("static void check_firmware_update"):],re.S).group(0)
                 (tmp/'report.c').write_text('#include <stdio.h>\n' +
                     definitions + f'#define XIAOTAI_DISABLE_DEVICE_CALL {disabled}\n' +
@@ -334,8 +336,10 @@ endfunction()
                 subprocess.run(['cc',str(tmp/'report.c'),'-o',str(tmp/'report')],check=True)
                 body, ota = map(json.loads, subprocess.check_output([str(tmp/'report')],text=True).splitlines())
                 self.assertEqual(ota, {**body['hardware'], 'firmware_family':'xiaotai',
-                                       'firmware_version':body['firmware_version']})
-                self.assertEqual(body['hardware']['board_model'],board)
+                                       'firmware_version':'1.0.1', 'build_number':112})
+                self.assertEqual(body['hardware'], {'board_model':model, 'chip_model':'BK7258'})
+                self.assertEqual(body['build_number'],112)
+                self.assertEqual(body['firmware_version'],'1.0.1')
                 self.assertEqual(body['firmware_family'], 'xiaotai')
                 self.assertEqual(set(body['profiles']), {'stream','voip'} if disabled else {'stream','call','voip'})
                 self.assertFalse(body['profiles']['stream']['no_video'])

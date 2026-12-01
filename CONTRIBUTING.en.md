@@ -92,7 +92,7 @@ Each rule is maintained at the authoritative location below; other documents lin
 |---|---|---|
 | Agent operations and when to read detailed rules | Root `AGENTS.md`; board-level files add only board-specific requirements | Agent execution; documentation and test-entry checks |
 | Product, platform, board, driver, and firmware boundaries | [Architecture](ARCHITECTURE.en.md#directory-guide) | `test_repository_layout.py` |
-| Public model names, permanent board IDs, project directories, and chips | `boards/<vendor>/<board>/board.json` | `tools/build.py --validate`, `test_board_registry.py` |
+| Public model names, permanent board IDs (`board_model` is the catalog slug), project directories, and chips | `boards/<vendor>/<board>/board.json` | `tools/build.py --validate`, `test_board_registry.py` |
 | Development workflow, versions, release names, and delivery checks | This document and the [unified release policy](docs/development/release-policy.en.md) | `test_firmware_versions.py`, `test_boot_identity.py`, `test_validation_packaging.py`, `test_esp_merged_firmware.py`; verify GitHub titles before and after publishing |
 | SDK, compiler, ABI, native artifacts, and flash layout | Target board guide, native build scripts, and dependency manifests | Native builds and board contract checks |
 | Product state, interaction, room refresh, and media parameters | [Requirements (Chinese)](docs/product/PRODUCT_REQUIREMENTS.md), [Interaction profiles (Chinese)](docs/product/PRODUCT_INTERACTION_PROFILES.md), [Media contract (Chinese)](docs/product/MEDIA_CONTRACT.md) | Product public-interface and platform regression tests |
@@ -298,6 +298,8 @@ These rules do not require bulk moves or deletions. Check references, build depe
 Public distribution follows the [unified version and BIN policy](docs/development/release-policy.en.md), which defines public naming. The sections below describe native build identities and internal validation packages. This migration does not rebuild firmware; distribution and embedded versions are recorded separately.
 
 ### Versions and names
+
+Both the device profile and OTA check use the web flasher catalog slug registered as `board_model` in the board manifest. The board `id` identifies builds and filenames. Profiles place `board_model` and `chip_model` under `hardware`. The OTA check places both at the top level. Both requests also send top-level `firmware_family` (`xiaotai`), three-part `firmware_version`, and integer `build_number`. The server compares semantic versions first and build numbers second. Native ESP builds without an allocated number omit that field. Packaging requires an allocated number.
 
 Build XiaoTai 1.x ESP32 firmware from its corresponding maintenance source with ESP-IDF 5.5.x. Build XiaoTai 2.0.0 with ESP-IDF 6.1.1. Packaging checks the IDF version embedded in the application BIN.
 

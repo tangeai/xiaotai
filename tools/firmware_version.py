@@ -16,6 +16,13 @@ VERSION_PATTERN = re.compile(
 )
 
 
+def require_build_identity(identity: str) -> None:
+    version, separator, number = identity.partition("+build.")
+    FirmwareVersion.parse(version)
+    if not separator or not re.fullmatch(r"[1-9][0-9]*", number):
+        raise ValueError("packaging requires an allocated +build.N firmware identity")
+
+
 def read_build_number(project: Path) -> int | None:
     path = project / "BUILD_NUMBER"
     if not path.is_file():

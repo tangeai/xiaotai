@@ -10,6 +10,32 @@ from board_registry import ManifestError, build_command, load_boards  # noqa: E4
 
 
 class BoardRegistryTest(unittest.TestCase):
+    def test_registered_models_match_catalog(self):
+        catalog = {"lckfb-bk7258": "lckfb-bk7258", "mgkfb-bk7258": "mgkfb-bk7258",
+                   "lckfb-esp32s3": "lckfb-esp32s3",
+                   "m5stack-cores3-lite": "m5stack-esp32s3-cores3-lite",
+                   "waveshare-esp32p4-touch-lcd-43c-v10": "waveshare-p4-4.3"}
+        root = Path(__file__).resolve().parents[2]
+        for board in load_boards(root):
+            if board.id in catalog:
+                self.assertEqual(board.data["board_model"], catalog.pop(board.id))
+            project = root / board.project_dir
+            cmake = project / ("ap/CMakeLists.txt" if board.data["platform"] == "beken"
+                               else "components/starter_runtime/CMakeLists.txt")
+            for macro in ("XIAOTAI_BOARD_MODEL", "XIAOTAI_FIRMWARE_FAMILY"):
+                self.assertNotIn(macro, cmake.read_text())
+        self.assertFalse(catalog)
+
+    def test_model_is_required_and_valid(self):
+        root = self.make_root()
+        for model in (None, "", "Bad_model", "bad..slug"):
+            data = self.manifest(board_model=model)
+            if model is None:
+                del data["board_model"]
+            self.write_manifest(root, data)
+            with self.assertRaisesRegex(ManifestError, "board_model"):
+                load_boards(root)
+
     def test_layout_requires_matching_font_size(self):
         for size in (None, 24, True, '16'):
             with self.subTest(size=size):
@@ -60,6 +86,7 @@ class BoardRegistryTest(unittest.TestCase):
         data = {
             "schema_version": 1,
             "id": "vendor-model",
+            "board_model": "vendor-model",
             "vendor": "Vendor",
             "model": "Model",
             "revision": None,

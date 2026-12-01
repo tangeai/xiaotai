@@ -49,13 +49,18 @@
 
 /* Receiver presentation only; the encoder keeps the sensor's pixels.
  * Boards without an override retain their existing profile and call metadata. */
+#define XIAOTAI_STRINGIFY_VALUE_(x) #x
+#define XIAOTAI_STRINGIFY_VALUE(x) XIAOTAI_STRINGIFY_VALUE_(x)
+#ifdef XIAOTAI_PROFILE_BUILD_NUMBER
+#define XIAOTAI_BUILD_NUMBER_FIELD "\"build_number\":" XIAOTAI_STRINGIFY_VALUE(XIAOTAI_PROFILE_BUILD_NUMBER) ","
+#else
+#define XIAOTAI_BUILD_NUMBER_FIELD ""
+#endif
 #ifdef XIAOTAI_BOARD_CAMERA_ROTATION
 #if XIAOTAI_BOARD_CAMERA_ROTATION != 0 && XIAOTAI_BOARD_CAMERA_ROTATION != 90 && \
     XIAOTAI_BOARD_CAMERA_ROTATION != 180 && XIAOTAI_BOARD_CAMERA_ROTATION != 270
 #error "Camera presentation must be 0, 90, 180 or 270 degrees clockwise"
 #endif
-#define XIAOTAI_STRINGIFY_VALUE_(x) #x
-#define XIAOTAI_STRINGIFY_VALUE(x) XIAOTAI_STRINGIFY_VALUE_(x)
 #define XIAOTAI_CAMERA_PROFILE_FIELDS \
     "\"camera_rotation\":" XIAOTAI_STRINGIFY_VALUE(XIAOTAI_BOARD_CAMERA_ROTATION) ","
 #define XIAOTAI_CALL_CAMERA_ROTATION_JSON \
@@ -1247,6 +1252,7 @@ static void request_device_profile(void)
     static const char profile[] =
         "{\"hardware\":{\"chip_model\":\"ESP32-P4\","
         "\"board_model\":\"" XIAOTAI_BOARD_MODEL "\"},"
+        XIAOTAI_BUILD_NUMBER_FIELD
         "\"firmware_family\":\"" XIAOTAI_FIRMWARE_FAMILY "\","
         "\"firmware_version\":\"" XIAOTAI_PROFILE_VERSION "\",\"profiles\":{"
         "\"stream\":{\"up_audio_streamid\":10,\"up_video_streamid\":11,"
@@ -1275,6 +1281,7 @@ static void request_device_profile(void)
     static const char profile[] =
         "{\"hardware\":{\"chip_model\":\"ESP32-S3\","
         "\"board_model\":\"" XIAOTAI_BOARD_MODEL "\"},"
+        XIAOTAI_BUILD_NUMBER_FIELD
         "\"firmware_family\":\"" XIAOTAI_FIRMWARE_FAMILY "\","
         "\"firmware_version\":\"" XIAOTAI_PROFILE_VERSION "\",\"profiles\":{"
         "\"stream\":{\"up_audio_streamid\":10,\"up_video_streamid\":11,"
@@ -1327,6 +1334,7 @@ static void check_firmware_update(void)
 {
     static const char body[] =
         "{\"board_model\":\"" XIAOTAI_BOARD_MODEL "\","
+        XIAOTAI_BUILD_NUMBER_FIELD
         "\"firmware_family\":\"" XIAOTAI_FIRMWARE_FAMILY "\","
 #if CONFIG_IDF_TARGET_ESP32P4
         "\"chip_model\":\"ESP32-P4\","
