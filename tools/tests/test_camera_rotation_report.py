@@ -12,16 +12,16 @@ RUNTIME = ROOT / "platforms/esp-idf/components/starter_runtime/src/starter_runti
 
 
 def runtime_config(source):
-    return source[source.index("#ifndef XIAOTAI_BOARD_MODEL"):
+    return source[source.index("/* Receiver presentation only"):
                   source.index("#define RUNTIME_QUEUE_DEPTH")]
 
 
 def selected_defines(board):
-    if board != "m5stack":
-        return "#define CONFIG_IDF_TARGET_ESP32P4 %d\n" % (board == "p4")
-    cmake = (ROOT / "firmware/esp-idf/esp32s3/m5stack-cores3-lite/components/starter_runtime/CMakeLists.txt").read_text()
-    definitions = re.findall(r'(XIAOTAI_BOARD_\w+)=("[^"\n]+"|\d+)', cmake)
-    return "#define CONFIG_IDF_TARGET_ESP32P4 0\n" + "".join(
+    paths = {"p4": "esp32p4/waveshare-touch-lcd-43c", "lckfb": "esp32s3/lckfb-esp32s3-xiaotai",
+             "m5stack": "esp32s3/m5stack-cores3-lite"}
+    cmake = (ROOT / "firmware/esp-idf" / paths[board] / "components/starter_runtime/CMakeLists.txt").read_text()
+    definitions = re.findall(r'(XIAOTAI_(?:BOARD_\w+|FIRMWARE_FAMILY))=("[^"\n]+"|\d+)', cmake)
+    return f"#define CONFIG_IDF_TARGET_ESP32P4 {int(board == 'p4')}\n" + "".join(
         f"#define {name} {value}\n" for name, value in definitions)
 
 
@@ -64,6 +64,12 @@ static bool platform_client_ready(void){return true;}
 static bool platform_client_mqtt_connected(void){return true;}
 static unsigned now_ms(void){return 1;}
 static unsigned session_generation(void){return 1;}
+static void ota_check_response(void){}
+static int platform_client_request(int service, const char *url, const char *body,
+    void (*callback)(void), void *context) {
+    printf("%s\t%s\n", url, body);
+    return ESP_OK;
+}
 static void voip_profile_response(void){}
 static void call_http_response(void){}
 static void *call_http_tag(unsigned g,int stage){return NULL;}
@@ -94,12 +100,13 @@ def requests(board):
     source = RUNTIME.read_text()
     code = selected_defines(board) + runtime_config(source) + FAKES
     code += "\n".join(function(source, n) for n in
-                      ("request_device_profile", "dial_contact", "accept_call"))
+                      ("request_device_profile", "check_firmware_update", "dial_contact", "accept_call"))
     code += r'''
 int main(void){
     request_device_profile();
     assert(s_voip_profile_inflight);
     request_device_profile(); /* No duplicate while submission is pending. */
+    check_firmware_update();
     dial_contact(0, true);
     accept_call();
 }
@@ -111,15 +118,26 @@ int main(void){
                         str(path / "main.c"), "-o", str(path / "main")], check=True)
         output = subprocess.check_output([str(path / "main")], text=True)
     lines = [line.split("\t", 1) for line in output.splitlines()]
-    assert len(lines) == 3, lines
+    assert len(lines) == 4, lines
     return {url: json.loads(body) for url, body in lines}
 
 
 class CameraRotationReportTest(unittest.TestCase):
+    def test_firmware_identity_in_profile(self):
+        for board, model in (("p4", "waveshare-p4-4.3"),
+                             ("lckfb", "lckfb-esp32s3"), ("m5stack", "m5stack-esp32s3-cores3-lite")):
+            with self.subTest(board=board):
+                result = requests(board)
+                profile = result["/v1/device/profile"]
+                self.assertEqual(result["/v1/device/ota/check"], {**profile["hardware"],
+                    "firmware_family": "xiaotai", "firmware_version": profile["firmware_version"]})
+                self.assertEqual(profile["hardware"]["board_model"], model)
+                self.assertEqual(profile["firmware_family"], "xiaotai")
+
     def test_cores3_stream_and_capabilities_report_numeric_180(self):
         result = requests("m5stack")
         profile = result["/v1/device/profile"]
-        self.assertEqual(profile["hardware"]["board_model"], "m5stack-cores3-lite")
+        self.assertEqual(profile["hardware"]["board_model"], "m5stack-esp32s3-cores3-lite")
         for scene in ("stream", "call", "voip"):
             self.assertEqual(profile["profiles"][scene].get("camera_rotation"), 180)
         self.assertEqual(profile["profiles"]["stream"]["up_video_mt"], ["mjpeg"])

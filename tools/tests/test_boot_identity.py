@@ -171,7 +171,7 @@ class BootIdentityTest(unittest.TestCase):
                             'prepare', str(temp), '1.2.3', 'abcdef', str(counter)],
                            check=True)
             harness = temp / 'profile.c'
-            harness.write_text('#include <stdio.h>\n#define XIAOTAI_BOARD_ID "lckfb-bk7258"\n'
+            harness.write_text('#include <stdio.h>\n#define XIAOTAI_FIRMWARE_FAMILY "xiaotai"\n#define XIAOTAI_BOARD_ID "lckfb-bk7258"\n'
                                '#include "xiaotai_build_identity.h"\n' +
                                declaration + '\nint main(void) { puts(s_device_profile); }\n')
             executable = temp / 'profile'

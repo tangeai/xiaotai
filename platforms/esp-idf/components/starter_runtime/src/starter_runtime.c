@@ -43,7 +43,7 @@
 #include "xiaotai_ai_view.h"
 
 #ifndef XIAOTAI_BOARD_MODEL
-#define XIAOTAI_BOARD_MODEL "lckfb-esp32s3"
+#error "Select a board model in the board component"
 #endif
 
 /* Receiver presentation only; the encoder keeps the sensor's pixels.
@@ -1241,7 +1241,8 @@ static void request_device_profile(void)
 #if CONFIG_IDF_TARGET_ESP32P4
     static const char profile[] =
         "{\"hardware\":{\"chip_model\":\"ESP32-P4\","
-        "\"board_model\":\"waveshare-esp32p4-touch-lcd-43c-v10\"},"
+        "\"board_model\":\"" XIAOTAI_BOARD_MODEL "\"},"
+        "\"firmware_family\":\"" XIAOTAI_FIRMWARE_FAMILY "\","
         "\"firmware_version\":\"" XIAOTAI_PROFILE_VERSION "\",\"profiles\":{"
         "\"stream\":{\"up_audio_streamid\":10,\"up_video_streamid\":11,"
         "\"down_audio_streamid\":14,\"down_video_streamid\":15,"
@@ -1269,6 +1270,7 @@ static void request_device_profile(void)
     static const char profile[] =
         "{\"hardware\":{\"chip_model\":\"ESP32-S3\","
         "\"board_model\":\"" XIAOTAI_BOARD_MODEL "\"},"
+        "\"firmware_family\":\"" XIAOTAI_FIRMWARE_FAMILY "\","
         "\"firmware_version\":\"" XIAOTAI_PROFILE_VERSION "\",\"profiles\":{"
         "\"stream\":{\"up_audio_streamid\":10,\"up_video_streamid\":11,"
         "\"down_audio_streamid\":14,\"down_video_streamid\":15,\"up_video_mt\":[\"mjpeg\"],"
@@ -1302,6 +1304,35 @@ static void request_device_profile(void)
     }
 }
 
+static void ota_check_response(const char *body, void *context)
+{
+    (void)context;
+    cJSON *root = body ? cJSON_Parse(body) : NULL;
+    const cJSON *data = response_ok(root) ? cJSON_GetObjectItemCaseSensitive(root, "data") : NULL;
+    const cJSON *update = cJSON_GetObjectItemCaseSensitive(data, "has_update");
+    if (cJSON_IsBool(update)) {
+        ESP_LOGI(TAG, "OTA check: update available=%d", cJSON_IsTrue(update));
+    } else {
+        ESP_LOGW(TAG, "OTA check failed");
+    }
+    cJSON_Delete(root);
+}
+
+static void check_firmware_update(void)
+{
+    static const char body[] =
+        "{\"board_model\":\"" XIAOTAI_BOARD_MODEL "\","
+        "\"firmware_family\":\"" XIAOTAI_FIRMWARE_FAMILY "\","
+#if CONFIG_IDF_TARGET_ESP32P4
+        "\"chip_model\":\"ESP32-P4\","
+#else
+        "\"chip_model\":\"ESP32-S3\","
+#endif
+        "\"firmware_version\":\"" XIAOTAI_PROFILE_VERSION "\"}";
+    (void)platform_client_request(PLATFORM_SERVICE_DEVICE, "/v1/device/ota/check",
+                                  body, ota_check_response, NULL);
+}
+
 static void handle_voip_profile(const runtime_event_t *event)
 {
     s_voip_profile_inflight = false;
@@ -1313,6 +1344,7 @@ static void handle_voip_profile(const runtime_event_t *event)
         ESP_LOGI(TAG, "device capabilities reported; WeChat calling is ready");
         cJSON_Delete(root);
         refresh_contacts();
+        check_firmware_update();
         return;
     }
     cJSON_Delete(root);
@@ -4264,7 +4296,7 @@ esp_err_t starter_runtime_start(const char *device_id)
 #if CONFIG_IDF_TARGET_ESP32S3
     /* Only boards with a wired PCM source and home switch are admitted. */
     if (!strcmp(XIAOTAI_BOARD_MODEL, "lckfb-esp32s3") ||
-        !strcmp(XIAOTAI_BOARD_MODEL, "m5stack-cores3-lite")) starter_recognition_init();
+        !strcmp(XIAOTAI_BOARD_MODEL, "m5stack-esp32s3-cores3-lite")) starter_recognition_init();
 #elif CONFIG_IDF_TARGET_ESP32P4
     starter_recognition_init();
 #endif

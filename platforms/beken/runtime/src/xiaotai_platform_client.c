@@ -99,11 +99,12 @@ static char s_service_token[MQTT_TOKEN_MAX];
 /* Publish the complete directional stream routing used by the H5 clients.
  * Device live media is 10/11; browser talkback media is 14/15. */
 #ifndef XIAOTAI_BOARD_ID
-#define XIAOTAI_BOARD_ID "lckfb-bk7258"
+#error "Select a board model in the board component"
 #endif
 static const char s_device_profile[] =
     "{\"hardware\":{\"chip_model\":\"BK7258\","
     "\"board_model\":\"" XIAOTAI_BOARD_ID "\"},"
+    "\"firmware_family\":\"" XIAOTAI_FIRMWARE_FAMILY "\","
     "\"firmware_version\":\"" XIAOTAI_BUILD_VERSION "\","
     "\"profiles\":{\"stream\":{\"up_audio_streamid\":10,"
     "\"up_video_streamid\":11,\"down_audio_streamid\":14,"
@@ -1269,6 +1270,33 @@ static int obtain_device_token(const platform_services_t *services,
     return BK_OK;
 }
 
+static void check_firmware_update(const platform_services_t *services, const char *token)
+{
+    static const char body[] =
+        "{\"board_model\":\"" XIAOTAI_BOARD_ID "\",\"chip_model\":\"BK7258\","
+        "\"firmware_family\":\"" XIAOTAI_FIRMWARE_FAMILY "\","
+        "\"firmware_version\":\"" XIAOTAI_BUILD_VERSION "\"}";
+    char url[320];
+    if (snprintf(url, sizeof(url), "%s/v1/device/ota/check", services->device) >= (int)sizeof(url)) return;
+    char *response = NULL;
+    size_t size = 0;
+    int status = 0;
+    int rc = http_json_request_ex(url, HTTP_JSON_POST, body, token, NULL, NULL, 0,
+                                  &response, &size, &status);
+    cJSON *root = response ? cJSON_Parse(response) : NULL;
+    if (response) os_free(response);
+    const cJSON *code = cJSON_GetObjectItemCaseSensitive(root, "code");
+    const cJSON *data = cJSON_GetObjectItemCaseSensitive(root, "data");
+    const cJSON *update = cJSON_GetObjectItemCaseSensitive(data, "has_update");
+    if (rc == BK_OK && status == 200 && cJSON_IsNumber(code) &&
+        (code->valueint == 0 || code->valueint == 200) && cJSON_IsBool(update)) {
+        BK_LOGI(TAG, "OTA check: update available=%d\n", cJSON_IsTrue(update));
+    } else {
+        BK_LOGW(TAG, "OTA check failed\n");
+    }
+    cJSON_Delete(root);
+}
+
 static int report_capabilities_with_token(const platform_services_t *services,
                                           const char *token)
 {
@@ -1478,6 +1506,8 @@ static int mqtt_online_session(const platform_services_t *services,
 
     if (report_capabilities_with_token(services, token) != BK_OK) {
         BK_LOGW(TAG, "online capability report failed; retry on reconnect\n");
+    } else {
+        check_firmware_update(services, token);
     }
     uint32_t last_tx = rtos_get_time();
     unsigned heartbeat_sequence = 0U;
