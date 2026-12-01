@@ -952,7 +952,7 @@ typedef struct {
     const char *name;
     esp_console_cmd_func_t function;
 } console_entry_t;
-static console_entry_t s_command_entries[40];
+static console_entry_t s_command_entries[42];
 static size_t s_command_count;
 static atomic_bool s_runtime_ready;
 static bool s_repl_started;
