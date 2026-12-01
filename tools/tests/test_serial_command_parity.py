@@ -16,7 +16,7 @@ class SerialCommandParity(unittest.TestCase):
         self.assertFalse(PORTABLE - esp, sorted(PORTABLE - esp))
         self.assertFalse(PORTABLE - bk, sorted(PORTABLE - bk))
         esp_probes = set('video-submit media-diag audio-trace audio-capture face-animation voice-config voice-diag voice-test'.split())
-        self.assertEqual(esp - bk, esp_probes)
+        self.assertEqual(esp - bk, esp_probes | {'ota-check', 'ota-status'})
         self.assertEqual(bk - esp, set())
         for suffix in ('md', 'en.md'):
             text = (ROOT / f'docs/development/SERIAL_COMMANDS.{suffix}').read_text()

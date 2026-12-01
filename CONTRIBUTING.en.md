@@ -428,3 +428,11 @@ CI covers naming for all five boards and rejection of invalid artifacts. The too
 - Third-party SDKs, libraries, models, fonts, and media comply with their licenses.
 
 Project-owned source and documentation use the [MIT License](LICENSE). Third-party content follows the [Third-party checklist](THIRD_PARTY.en.md) and its original licenses.
+
+## OTA check response (pending platform confirmation)
+
+```json
+{"code":0,"data":{"has_update":true,"firmware_version":"2.0.0","build_number":120,"url":"https://example.com/device-ota.bin","size":1048576,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+```
+
+Compare the version triple first and the integer build number second. The URL, length and digest above are example values.

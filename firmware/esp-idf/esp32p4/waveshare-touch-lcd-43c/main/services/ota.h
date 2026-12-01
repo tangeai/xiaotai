@@ -35,13 +35,4 @@ typedef struct {
     char message[OTA_MESSAGE_MAX];
 } ota_snapshot_t;
 
-typedef struct {
-    const char *default_url;
-} ota_config_t;
-
-esp_err_t ota_init(const ota_config_t *config);
-esp_err_t ota_start_default(const char *device_id);
-esp_err_t ota_start(const char *base_url, const char *device_id);
 void ota_get_snapshot(ota_snapshot_t *snapshot);
-void ota_restart(void);
-const char *ota_default_url(void);

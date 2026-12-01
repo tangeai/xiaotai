@@ -6,6 +6,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
+import re
+import tempfile
 import subprocess
 import zipfile
 
@@ -13,7 +16,7 @@ import p4_factory
 from datetime import datetime, timezone
 from pathlib import Path
 
-from esp_image_identity import validate_application
+from esp_image_identity import check_s3_slots, validate_application
 from merge_esp_firmware import merge_package
 
 VERIFICATION_STATUSES = (
@@ -93,6 +96,21 @@ def package_board(
     if factory:
         p4_factory.check_cpu(elf_path)
         p4_factory.check_layout(flasher, lambda name: inputs[name].read_bytes())
+    check_s3_slots(flasher, lambda name: inputs[name].read_bytes(), version)
+    ota = None
+    if not version.startswith('1.'):
+        product_version, number = version.split('+build.')
+        cmake = project_dir / 'components/starter_runtime/CMakeLists.txt'
+        model = re.search(r'(?m)^set\(XIAOTAI_BOARD_MODEL "([^"]+)"\)', cmake.read_text())
+        if not model:
+            raise ValueError('missing board model in build configuration')
+        ota = {'path': f'{board_id}-{version}-ota.bin', 'size': app_path.stat().st_size,
+               'sha256': sha256(app_path), 'firmware_version': product_version,
+               'build_number': int(number), 'board_model': model[1], 'firmware_family': 'xiaotai',
+               'chip_model': {'esp32p4': 'ESP32-P4', 'esp32s3': 'ESP32-S3'}[chip]}
+        target = output_dir / ota['path']
+        if target.exists() and sha256(target) != ota['sha256']:
+            raise ValueError('OTA image identity already exists with different content')
     zip_path = output_dir / f"{board_id}-{version}-validation.zip"
     files: list[dict[str, object]] = []
 
@@ -150,6 +168,8 @@ def package_board(
             "flash_command": flash_command,
             "files": files,
         }
+        if ota:
+            manifest["ota"] = ota
         archive.writestr(
             "MANIFEST.json",
             json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
@@ -170,7 +190,27 @@ def package_board(
             "configuration compatibility still depends on the firmware and partition layout.\n\n"
             "The ELF is included for crash-address symbolization.\n",
         )
+    if ota:
+        with tempfile.TemporaryDirectory(dir=output_dir) as temporary:
+            candidate = Path(temporary) / target.name
+            candidate.write_bytes(app_path.read_bytes())
+            if sha256(candidate) != ota['sha256']:
+                raise ValueError('application changed during packaging')
+            try:
+                os.link(candidate, target)
+            except FileExistsError:
+                if sha256(target) != ota['sha256']:
+                    raise ValueError('conflicting OTA image with the same identity')
     return zip_path
+
+
+def esp_artifacts(package):
+    artifacts = [package, merge_package(package)]
+    with zipfile.ZipFile(package) as archive:
+        ota = json.loads(archive.read('MANIFEST.json')).get('ota')
+    if ota:
+        artifacts.append(package.parent / ota['path'])
+    return artifacts
 
 
 def main() -> int:
@@ -191,7 +231,7 @@ def main() -> int:
                       verification_status=args.verification_status)
         for project in args.projects
     ]
-    artifacts = [artifact for package in archives for artifact in (package, merge_package(package))]
+    artifacts = [artifact for package in archives for artifact in esp_artifacts(package)]
     sums = "".join(f"{sha256(path)}  {path.name}\n" for path in artifacts)
     (output_dir / "SHA256SUMS").write_text(sums, encoding="utf-8")
     for path in artifacts:

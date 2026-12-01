@@ -68,6 +68,10 @@ class MergedFirmwareTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'version'):
             merged.merged_inputs(self.fixture(image_version='1.0.1'))
 
+    def test_s3_v2_rejects_factory_only_first_flash(self):
+        with self.assertRaisesRegex(ValueError, 'OTA application slots'):
+            merged.merged_inputs(self.fixture(version='2.0.0+build.2'))
+
     def test_p4_v2_requires_factory_upgrader(self):
         package = self.fixture('esp32p4', version='2.0.0+build.73')
         with self.assertRaisesRegex(ValueError, 'factory'):

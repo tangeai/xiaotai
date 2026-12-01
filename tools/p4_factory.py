@@ -5,6 +5,7 @@ import subprocess
 
 UPDATER = 'c6-updater.img'
 UPDATER_SHA = 'c01f23cabe20dddb87f574b8649cb28a35bfb8ac45819ce7d6160b036fd0d092'
+PRODUCT_SLOT_BYTES = 0x730000
 TABLE_SHA = '784cc45352dcf60ce071dc4af9d1343ae3b4a282eff051f6eaa82164c32e9d43'
 
 
@@ -39,5 +40,5 @@ def check_layout(flasher, payload, *, allow_archived=False):
         valid = (offset == '0x200000' and table_sha == TABLE_SHA
                  and updater_sha == UPDATER_SHA and len(updater) <= 0x1f0000)
     if (not valid or set(files) != {'0x2000', '0x8000', '0xd000', '0x10000', offset}
-            or payload(files['0xd000']) != b'\xff' * 8192 or len(payload(product)) > 0x730000):
+            or payload(files['0xd000']) != b'\xff' * 8192 or len(payload(product)) > PRODUCT_SLOT_BYTES):
         raise ValueError('incompatible P4 factory partition layout')

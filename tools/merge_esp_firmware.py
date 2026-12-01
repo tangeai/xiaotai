@@ -18,6 +18,7 @@ import tempfile
 import zipfile
 
 import p4_factory
+from esp_image_identity import check_s3_slots
 from firmware_version import require_build_identity
 
 
@@ -56,6 +57,7 @@ def merged_inputs(package: Path) -> tuple[str, str, list[tuple[int, str, bytes]]
         if (manifest['board_id'] == 'waveshare-esp32p4-touch-lcd-43c-v10'
                 and p4_factory.required('xiaotai_esp32p4', manifest['project_version'])):
             p4_factory.check_layout(flasher, verified.__getitem__, allow_archived=True)
+        check_s3_slots(flasher, verified.__getitem__, manifest['project_version'])
         listed = manifest['flash_files']
         if len(listed) != len(files) or {f['offset']: f['file'] for f in listed} != files:
             raise ValueError('manifest and native flash layout differ')

@@ -16,6 +16,7 @@ set(TIRTC_SDK_DIR "${XIAOTAI_REPO_ROOT}/platforms/esp-idf/third_party/tirtc/esp3
     CACHE PATH "TiRTC ESP32-S3 SDK root")
 list(APPEND EXTRA_COMPONENT_DIRS "${XIAOTAI_REPO_ROOT}/platforms/esp-idf/components/tirtc_sdk")
 
+list(APPEND EXTRA_COMPONENT_DIRS "${XIAOTAI_REPO_ROOT}/platforms/esp-idf/components/starter_ota")
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(m5stack_cores3_lite_xiaotai)
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/check_memory_config.cmake")

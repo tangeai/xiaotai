@@ -13,6 +13,7 @@ idf_component_register(
         "${xiaotai_starter_runtime_dir}/../../../../product/include"
     REQUIRES espressif__cjson
     PRIV_REQUIRES
+        starter_ota wifi_manager
         nvs_flash
         esp_timer
         esp_system

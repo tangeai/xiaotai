@@ -209,6 +209,10 @@ def main() -> int:
             package = package_board(root, board.project_path(root), output_dir, board.id,
                                     verification_status=args.verification_status)
             archives.extend((package, merge_package(package)))
+            with zipfile.ZipFile(package) as bundle:
+                ota = json.loads(bundle.read("MANIFEST.json")).get("ota")
+            if ota:
+                archives.append(output_dir / ota["path"])
         elif board.data["platform"] == "beken":
             archives.append(
                 package_beken(

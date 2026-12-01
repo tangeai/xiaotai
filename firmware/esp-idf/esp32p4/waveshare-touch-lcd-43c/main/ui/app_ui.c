@@ -636,7 +636,7 @@ static esp_err_t app_ui_on_start_ota(void *ctx)
 static esp_err_t app_ui_on_restart_for_ota(void *ctx)
 {
     (void)ctx;
-    app_restart_for_ota();
+    /* The session runtime reboots only after verification and idle admission. */
     return ESP_OK;
 }
 

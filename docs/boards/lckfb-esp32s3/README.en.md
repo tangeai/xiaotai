@@ -298,3 +298,7 @@ Factory reset blocks background configuration writes. Retry later if storage is 
 
 If asynchronous TiRTC startup exceeds 30 seconds, recovery commands remain available while business commands are disabled.
 Inspect or update configuration, then run `restart`. The firmware does not repeatedly initialize an SDK whose lifecycle state is unknown.
+
+## Updating to 2.0.0
+
+Install the full 2.0.0 package over USB once. Subsequent online updates use the application BIN. The initial layout is otadata 0x10000, ota_0 0x20000, ota_1 0x720000 (0x700000 each). A new OTA image is confirmed after the platform accepts the device profile. Hardware rollback testing is pending.

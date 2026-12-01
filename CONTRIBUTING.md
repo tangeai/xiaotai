@@ -464,3 +464,11 @@ python3 tools/release_firmware.py --package <导出目录中的ZIP> --merged <�
 - 第三方 SDK、库、模型、字体和媒体资源符合其许可证。
 
 本项目自有源码和文档采用 [MIT License](LICENSE)。第三方内容仍按[第三方清单](THIRD_PARTY.md)及其原始许可处理。
+
+## OTA 检查响应（待平台联调确认）
+
+```json
+{"code":0,"data":{"has_update":true,"firmware_version":"2.0.0","build_number":120,"url":"https://example.com/device-ota.bin","size":1048576,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+```
+
+先比较三段版本，版本相同时比较整数构建号。上例地址、长度与摘要仅用于说明格式。

@@ -37,6 +37,8 @@
 #include "starter_media.h"
 #include "starter_product.h"
 #include "starter_runtime.h"
+#include "esp_ota_ops.h"
+#include "starter_ota.h"
 #include "starter_tirtc.h"
 #include "starter_voice.h"
 #include "wifi_manager.h"
@@ -133,6 +135,17 @@ static void print_firmware_identity(void)
            app->date,
            app->time,
            elf_sha256);
+}
+
+static int command_ota(int argc, char **argv)
+{
+    if (argc != 1) return 1;
+    if (strcmp(argv[0], "ota-check") == 0)
+        return starter_runtime_ota_check() == ESP_OK ? 0 : 1;
+    const esp_partition_t *slot = esp_ota_get_running_partition();
+    printf("OTA version=%s partition=%s result=%s\n", esp_app_get_description()->version,
+           slot ? slot->label : "unknown", starter_ota_status());
+    return 0;
 }
 
 static int command_version(int argc, char **argv)
@@ -993,6 +1006,10 @@ static esp_err_t register_command(const char *name,
 
 static esp_err_t register_console_commands(void)
 {
+    ESP_RETURN_ON_ERROR(register_command("ota-check", "Check for firmware updates now", command_ota),
+                        "starter_console", "register ota-check");
+    ESP_RETURN_ON_ERROR(register_command("ota-status", "Show firmware update status", command_ota),
+                        "starter_console", "register ota-status");
     ESP_RETURN_ON_ERROR(register_command("wifi-change", "Open Wi-Fi provisioning and retain credentials", command_wifi_change),
                         "starter_console", "register wifi-change");
     ESP_RETURN_ON_ERROR(register_command("wificlear", "Alias for wifi-clear", command_wifi_clear),

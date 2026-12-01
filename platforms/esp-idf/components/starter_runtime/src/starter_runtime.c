@@ -1,4 +1,6 @@
 #include "xiaotai_ota_interval.h"
+#include "starter_ota.h"
+#include "wifi_manager.h"
 /*
  * H5/AI 会话状态机。
  *
@@ -1319,15 +1321,11 @@ static void request_device_profile(void)
 static void ota_check_response(const char *body, void *context)
 {
     (void)context;
-    cJSON *root = body ? cJSON_Parse(body) : NULL;
-    const cJSON *data = response_ok(root) ? cJSON_GetObjectItemCaseSensitive(root, "data") : NULL;
-    const cJSON *update = cJSON_GetObjectItemCaseSensitive(data, "has_update");
-    if (cJSON_IsBool(update)) {
-        ESP_LOGI(TAG, "OTA check: update available=%d", cJSON_IsTrue(update));
-    } else {
-        ESP_LOGW(TAG, "OTA check failed");
-    }
-    cJSON_Delete(root);
+#ifdef XIAOTAI_PROFILE_BUILD_NUMBER
+    starter_ota_offer(body, XIAOTAI_PROFILE_VERSION, XIAOTAI_PROFILE_BUILD_NUMBER);
+#else
+    ESP_LOGW(TAG, "Cannot install OTA from an unnumbered development build");
+#endif
 }
 
 static void check_firmware_update(void)
@@ -1344,6 +1342,16 @@ static void check_firmware_update(void)
         "\"firmware_version\":\"" XIAOTAI_PROFILE_VERSION "\"}";
     (void)platform_client_request(PLATFORM_SERVICE_DEVICE, "/v1/device/ota/check",
                                   body, ota_check_response, NULL);
+}
+
+static atomic_bool s_manual_ota_check;
+
+esp_err_t starter_runtime_ota_check(void)
+{
+    if (!platform_client_ready() || !platform_client_mqtt_connected())
+        return ESP_ERR_INVALID_STATE;
+    atomic_store(&s_manual_ota_check, true);
+    return ESP_OK;
 }
 
 static void schedule_firmware_check(void)
@@ -1363,6 +1371,7 @@ static void handle_voip_profile(const runtime_event_t *event)
         ESP_LOGI(TAG, "device capabilities reported; WeChat calling is ready");
         cJSON_Delete(root);
         refresh_contacts();
+        starter_ota_profile_accepted();
         schedule_firmware_check();
         return;
     }
@@ -4058,6 +4067,15 @@ static void runtime_task(void *argument)
          * 平台信令无法可靠入队时通过重启重新核对服务端绑定状态；若设备已
          * unbind，组合根会进入签名重绑。传输事件丢失则收敛到 WAITING 并断连。
          */
+        bool bound_online = s_voip_profile_ready && platform_client_mqtt_connected() &&
+                            !platform_client_binding_required();
+        if (starter_ota_service(xiaotai_ota_idle(&s_session, bound_online, wifi_manager_provisioning()),
+                                uxQueueMessagesWaiting(s_queue) != 0)) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+            continue;
+        }
+        if (atomic_exchange(&s_manual_ota_check, false) && bound_online)
+            check_firmware_update();
         if (starter_recognition_binding_revoked() &&
             xiaotai_runtime_home_allowed(&s_session)) {
             ESP_LOGW(TAG, "recognition reports binding revoked; restarting to rebind");

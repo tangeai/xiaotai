@@ -71,6 +71,7 @@ bool xiaotai_runtime_has_incoming(const xiaotai_runtime_t *runtime);
 /* The home/idle presentation is allowed only when neither media nor an
  * incoming-call prompt owns the foreground UI. */
 bool xiaotai_runtime_home_allowed(const xiaotai_runtime_t *runtime);
+bool xiaotai_ota_idle(const xiaotai_runtime_t *runtime, bool bound_online, bool provisioning);
 bool xiaotai_runtime_accept_incoming(xiaotai_runtime_t *runtime,
                                      xiaotai_session_owner_t *owner,
                                      uint32_t *generation);

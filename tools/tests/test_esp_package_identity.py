@@ -69,10 +69,28 @@ class EspPackageIdentity(unittest.TestCase):
                 self.package()
         self.assertEqual(list(self.output.iterdir()), [])
 
+    def configure_v2_s3(self):
+        model = self.project / 'components/starter_runtime/CMakeLists.txt'
+        model.parent.mkdir(parents=True, exist_ok=True)
+        model.write_text('set(XIAOTAI_BOARD_MODEL "test-s3")')
+        table = b''.join(struct.pack('<HBBII16sI', 0x50aa, kind, subtype, start, size, name, 0)
+                         for kind, subtype, start, size, name in [
+                             (1, 0, 0x10000, 8192, b'otadata'),
+                             (0, 16, 0x20000, 0x700000, b'ota_0'),
+                             (0, 17, 0x720000, 0x700000, b'ota_1')])
+        (self.build/'table.bin').write_bytes(table)
+        (self.build/'ota-init.bin').write_bytes(bytes([255]) * 8192)
+        flasher = json.loads((self.build/'flasher_args.json').read_text())
+        flasher['app']['offset'] = '0x20000'
+        flasher['flash_files'] = {'0x8000':'table.bin','0x10000':'ota-init.bin','0x20000':'demo.bin'}
+        (self.build/'flasher_args.json').write_text(json.dumps(flasher))
+
     def test_idf_must_match_product_line(self):
         for version, good, bad in [('1.2.0', 'v5.5.4', 'v6.1.1'),
                                    ('2.0.0', 'v6.1.1', 'v6.0.3')]:
             (self.project/'CMakeLists.txt').write_text(f'set(PROJECT_VER "{version}")')
+            if version.startswith('2.'):
+                self.configure_v2_s3()
             version += '+build.1'
             desc = self.build/'project_description.json'
             metadata = json.loads(desc.read_text())
@@ -84,7 +102,16 @@ class EspPackageIdentity(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, 'ESP-IDF'):
                         self.package()
                 else:
-                    self.package()
+                    bundle = self.package()
+                    if version.startswith('2.'):
+                        with zipfile.ZipFile(bundle) as archive:
+                            ota = json.loads(archive.read('MANIFEST.json'))['ota']
+                        self.assertEqual(ota['board_model'], 'test-s3')
+                        self.assertEqual(ota['build_number'], 1)
+                        self.assertEqual((self.output / ota['path']).read_bytes(), image(self.elf, version))
+                        (self.build/'ota-init.bin').write_bytes(bytes(8192))
+                        with self.assertRaisesRegex(ValueError, 'otadata'):
+                            self.package()
 
     def test_package_rejects_native_version_without_build_number(self):
         (self.project/'BUILD_NUMBER').unlink()
