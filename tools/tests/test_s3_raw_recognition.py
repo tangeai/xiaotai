@@ -129,7 +129,23 @@ int main(void) {
         ui=(project/'components/starter_product/CMakeLists.txt').read_text()
         runtime=(ROOT/'platforms/esp-idf/components/starter_runtime/src/starter_runtime.c').read_text()
         self.assertTrue('XIAOTAI_RECOGNITION_HOME_SWITCH=1' in ui)
-        self.assertTrue('!strcmp(XIAOTAI_BOARD_MODEL, "m5stack-esp32s3-cores3-lite")' in runtime)
+        start = runtime.index("    product_snapshot_reset();", runtime.index("esp_err_t starter_runtime_start("))
+        wiring = runtime[start:runtime.index("    /* 必须", start)]
+        for name in ("lckfb-esp32s3-xiaotai", "m5stack-cores3-lite", "unknown"):
+            directory = project.parent / name
+            config = (directory / 'components/starter_runtime/CMakeLists.txt').read_text() if directory.exists() else ''
+            enabled = 'XIAOTAI_BOARD_HAS_RECOGNITION=1' in config
+            with self.subTest(board=name), tempfile.TemporaryDirectory() as tmp:
+                src = pathlib.Path(tmp) / 'gate.c'
+                src.write_text('#include <string.h>\n#define CONFIG_IDF_TARGET_ESP32S3 1\n'
+                    '#define XIAOTAI_BOARD_MODEL "renamed-board"\n'
+                    + ('#define XIAOTAI_BOARD_HAS_RECOGNITION 1\n' if enabled else '')
+                    + 'static int calls; void starter_recognition_init(void){calls++;}\n'
+                    'void product_snapshot_reset(void){} int main(void){\n' + wiring
+                    + f'return calls != {int(name != "unknown")};}}')
+                exe = pathlib.Path(tmp) / 'gate'
+                subprocess.run(['cc',str(src),'-o',str(exe)],check=True)
+                subprocess.run([str(exe)],check=True)
 
 
 if __name__ == "__main__":

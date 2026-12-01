@@ -1,3 +1,4 @@
+#include "xiaotai_ota_interval.h"
 /*
  * H5/AI 会话状态机。
  *
@@ -62,6 +63,10 @@
 #else
 #define XIAOTAI_CAMERA_PROFILE_FIELDS ""
 #define XIAOTAI_CALL_CAMERA_ROTATION_JSON "270"
+#endif
+
+#ifndef XIAOTAI_BOARD_HAS_RECOGNITION
+#define XIAOTAI_BOARD_HAS_RECOGNITION 0
 #endif
 
 #define RUNTIME_QUEUE_DEPTH 12U
@@ -1333,6 +1338,12 @@ static void check_firmware_update(void)
                                   body, ota_check_response, NULL);
 }
 
+static void schedule_firmware_check(void)
+{
+    static xiaotai_ota_interval_t interval;
+    if (xiaotai_ota_check_due(&interval, now_ms())) check_firmware_update();
+}
+
 static void handle_voip_profile(const runtime_event_t *event)
 {
     s_voip_profile_inflight = false;
@@ -1344,7 +1355,7 @@ static void handle_voip_profile(const runtime_event_t *event)
         ESP_LOGI(TAG, "device capabilities reported; WeChat calling is ready");
         cJSON_Delete(root);
         refresh_contacts();
-        check_firmware_update();
+        schedule_firmware_check();
         return;
     }
     cJSON_Delete(root);
@@ -4293,10 +4304,8 @@ esp_err_t starter_runtime_start(const char *device_id)
         return ESP_ERR_NO_MEM;
     }
     product_snapshot_reset();
-#if CONFIG_IDF_TARGET_ESP32S3
-    /* Only boards with a wired PCM source and home switch are admitted. */
-    if (!strcmp(XIAOTAI_BOARD_MODEL, "lckfb-esp32s3") ||
-        !strcmp(XIAOTAI_BOARD_MODEL, "m5stack-esp32s3-cores3-lite")) starter_recognition_init();
+#if XIAOTAI_BOARD_HAS_RECOGNITION
+    starter_recognition_init();
 #elif CONFIG_IDF_TARGET_ESP32P4
     starter_recognition_init();
 #endif
