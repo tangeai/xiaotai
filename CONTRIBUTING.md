@@ -321,7 +321,8 @@ bash tools/check.sh
 ESP32 固件按产品版本选择构建基准：小钛 1.x 使用 ESP-IDF 5.5.x，维护时检出对应的 1.x 源码；小钛 2.0.0 使用 ESP-IDF 6.1.1。打包时核对应用 BIN 内嵌的 IDF 版本。
 
 产品版本由发布负责人指定为 `major.minor.patch`，构建、失败和重试均不修改它。
-ESP-IDF 从工程 `PROJECT_VER` 读取，BK7258 从工程 `VERSION.md` 读取。
+ESP-IDF 从工程 `PROJECT_VER` 读取，BK7258 从工程 `VERSION.md` 读取。小钛 2.0.0 起，五块板（含两块 BK7258）使用同一产品版本。
+
 BK、立创 ESP32-S3、微雪 ESP32-P4、M5 各自维护 `BUILD_NUMBER`，生成
 `1.0.1+build.N` 用于启动身份和取证。BK 由原生脚本递增；S3/P4 由
 `tools/build.py` 在实际编译前递增，原生 CMake 重配置复用本次编号。

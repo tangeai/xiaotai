@@ -303,7 +303,9 @@ Both the device profile and OTA check use the web flasher catalog slug defined a
 
 Build XiaoTai 1.x ESP32 firmware from its corresponding maintenance source with ESP-IDF 5.5.x. Build XiaoTai 2.0.0 with ESP-IDF 6.1.1. Packaging checks the IDF version embedded in the application BIN.
 
-The release owner assigns `major.minor.patch`; builds, failures, and retries do not change it. ESP-IDF reads `PROJECT_VER`; BK7258 reads the project `VERSION.md`. BK, LCKFB ESP32-S3, Waveshare ESP32-P4, and M5 maintain independent `BUILD_NUMBER` values, producing identities such as `1.0.1+build.N`.
+The release owner assigns `major.minor.patch`; builds, failures, and retries do not change it. ESP-IDF reads `PROJECT_VER`; BK7258 reads the project `VERSION.md`. Starting with XiaoTai 2.0.0, all five boards, including both BK7258 boards, use the same product version.
+
+BK, LCKFB ESP32-S3, Waveshare ESP32-P4, and M5 maintain independent `BUILD_NUMBER` values, producing identities such as `1.0.1+build.N`.
 
 BK native scripts increment the counter; S3/P4 use `tools/build.py` before actual compilation, and native CMake reconfiguration reuses that number. Failed builds consume a number and retries increment it; queries, validation, dry runs, and packaging do not.
 
