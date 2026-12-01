@@ -1,3 +1,4 @@
+#include "xiaotai_ota_interval.h"
 #include <stdatomic.h>
 #include "xiaotai_binding_countdown.h"
 #include "xiaotai_ntp_response.h"
@@ -1297,6 +1298,30 @@ static void check_firmware_update(const platform_services_t *services, const cha
     cJSON_Delete(root);
 }
 
+static void ota_check_worker(void *arg)
+{
+    (void)arg;
+    platform_services_t services;
+    char token[MQTT_TOKEN_MAX] = {0};
+    if (copy_cached_session(&services, token, sizeof(token)))
+        check_firmware_update(&services, token);
+    memset(token, 0, sizeof(token));
+    rtos_delete_thread(NULL);
+}
+
+static void submit_ota_worker(void)
+{
+    int rc = rtos_create_thread(NULL, BEKEN_APPLICATION_PRIORITY, "xiaotai_ota",
+                                ota_check_worker, 8192, NULL);
+    if (rc != BK_OK) BK_LOGW(TAG, "OTA worker submission failed: %d\n", rc);
+}
+
+static void schedule_firmware_check(void)
+{
+    static xiaotai_ota_interval_t interval;
+    if (xiaotai_ota_check_due(&interval, rtos_get_time())) submit_ota_worker();
+}
+
 static int report_capabilities_with_token(const platform_services_t *services,
                                           const char *token)
 {
@@ -1507,7 +1532,7 @@ static int mqtt_online_session(const platform_services_t *services,
     if (report_capabilities_with_token(services, token) != BK_OK) {
         BK_LOGW(TAG, "online capability report failed; retry on reconnect\n");
     } else {
-        check_firmware_update(services, token);
+        schedule_firmware_check();
     }
     uint32_t last_tx = rtos_get_time();
     unsigned heartbeat_sequence = 0U;
