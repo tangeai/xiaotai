@@ -78,7 +78,7 @@ GitHub 发布统一遵守[固件版本与发布](#固件版本与发布)。
 |---|---|---|
 | 代理操作、何时读取详细规则 | 根目录 `AGENTS.md`；板级 `AGENTS.md` 只补板级要求 | 代理执行；文档与测试入口检查 |
 | 产品、平台、板卡、驱动及固件工程的目录边界 | [架构](ARCHITECTURE.md#目录导览) | `test_repository_layout.py` |
-| 对外型号、永久板卡 ID（`board_model` 为在线目录 slug）、工程目录和目标芯片 | `boards/<vendor>/<board>/board.json` | `tools/build.py --validate`、`test_board_registry.py` |
+| 对外型号、永久板卡 ID、工程目录和目标芯片 | `boards/<vendor>/<board>/board.json` | `tools/build.py --validate`、`test_board_registry.py` |
 | 开发流程、版本、发布名称和交付检查 | 本文及[统一发行规则](docs/development/release-policy.md) | `test_firmware_versions.py`、`test_boot_identity.py`、`test_validation_packaging.py`、`test_esp_merged_firmware.py`；GitHub 标题须发布前后核对 |
 | SDK、编译器、ABI、原生产物与烧录布局 | 目标板卡指南、原生构建脚本及依赖清单 | 原生构建及板级契约检查 |
 | 产品状态、交互、房间刷新和媒体参数 | [产品需求](docs/product/PRODUCT_REQUIREMENTS.md)、[交互规范](docs/product/PRODUCT_INTERACTION_PROFILES.md)、[媒体合同](docs/product/MEDIA_CONTRACT.md) | 产品公共接口和平台回归测试 |
@@ -316,7 +316,7 @@ bash tools/check.sh
 
 ### 版本与名称
 
-能力上报的 `hardware.board_model` 和 OTA 检查的 `board_model` 取在线烧录目录的 slug，在板级 `board.json` 中登记。板卡 `id` 用于构建和文件名。两接口均上报 `chip_model`、`firmware_family`（本仓库为 `xiaotai`）、三段式 `firmware_version` 和整数 `build_number`。能力上报的芯片型号位于 `hardware`，OTA 检查五项均位于顶层。服务端先比较语义版本，同版本再比较构建号。原生 ESP 构建缺少构建号时省略该字段，发布包须带构建号。
+能力上报的 `hardware.board_model` 和 OTA 检查的 `board_model` 取在线烧录目录的 slug，在各板的 CMake 配置中写成固定的 `XIAOTAI_BOARD_MODEL`。板卡 `id` 用于构建和文件名。两接口均上报 `chip_model`、`firmware_family`（本仓库为 `xiaotai`）、三段式 `firmware_version` 和整数 `build_number`。能力上报的芯片型号位于 `hardware`，OTA 检查五项均位于顶层。服务端先比较语义版本，同版本再比较构建号。原生 ESP 构建缺少构建号时省略该字段，发布包须带构建号。
 
 ESP32 固件按产品版本选择构建基准：小钛 1.x 使用 ESP-IDF 5.5.x，维护时检出对应的 1.x 源码；小钛 2.0.0 使用 ESP-IDF 6.1.1。打包时核对应用 BIN 内嵌的 IDF 版本。
 

@@ -205,7 +205,7 @@ int main(void) {
 
     def test_platform_profile_reports_selected_board(self):
         source = (ROOT / "platforms/esp-idf/components/starter_runtime/src/starter_runtime.c").read_text()
-        model = json.loads((BOARD / 'board.json').read_text())['board_model']
+        model = "m5stack-esp32s3-cores3-lite"
         run_c(f'#define XIAOTAI_BOARD_MODEL {json.dumps(model)}\n' + r'''
 #include <assert.h>
 #include <stdbool.h>

@@ -323,7 +323,8 @@ endfunction()
         for board,disabled in [('mgkfb-bk7258',1),('lckfb-bk7258',0)]:
             with self.subTest(board=board), tempfile.TemporaryDirectory() as tmp:
                 tmp=Path(tmp)
-                model = next(b for b in load_boards(ROOT) if b.id == board).data['board_model']
+                config = (ROOT / f"firmware/beken/bk7258/{board}-xiaotai/ap/CMakeLists.txt").read_text()
+                model = re.search(r'set\(XIAOTAI_BOARD_MODEL "([^"]+)"\)', config)[1]
                 definitions = (f'#define XIAOTAI_BOARD_MODEL "{model}"\n'
                                '#define XIAOTAI_FIRMWARE_FAMILY "xiaotai"\n'
                                '#define XIAOTAI_FIRMWARE_VERSION "1.0.1"\n'
@@ -337,7 +338,7 @@ endfunction()
                 body, ota = map(json.loads, subprocess.check_output([str(tmp/'report')],text=True).splitlines())
                 self.assertEqual(ota, {**body['hardware'], 'firmware_family':'xiaotai',
                                        'firmware_version':'1.0.1', 'build_number':112})
-                self.assertEqual(body['hardware'], {'board_model':model, 'chip_model':'BK7258'})
+                self.assertEqual(body['hardware'], {'board_model':board, 'chip_model':'BK7258'})
                 self.assertEqual(body['build_number'],112)
                 self.assertEqual(body['firmware_version'],'1.0.1')
                 self.assertEqual(body['firmware_family'], 'xiaotai')

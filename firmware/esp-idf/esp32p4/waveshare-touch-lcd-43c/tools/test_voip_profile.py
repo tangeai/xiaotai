@@ -27,11 +27,11 @@ def project_version(project_dir):
     assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",
                         match.group(1))
     return match.group(1)
-p4, s3 = (decode(text, project_version(repo_root / manifest["project_dir"]), manifest["board_model"])
-          for text, manifest in zip(profiles, (p4_manifest, s3_manifest)))
+p4, s3 = (decode(text, project_version(repo_root / manifest["project_dir"]), model)
+          for text, manifest, model in zip(profiles, (p4_manifest, s3_manifest), ("waveshare-p4-4.3", "lckfb-esp32s3")))
 assert p4["hardware"] == {
     "chip_model": "ESP32-P4",
-    "board_model": p4_manifest["board_model"],
+    "board_model": "waveshare-p4-4.3",
 }
 assert p4["firmware_version"] == project_version(repo_root / p4_manifest["project_dir"])
 assert set(p4["profiles"]) == {"stream", "call", "voip"}
@@ -56,7 +56,7 @@ assert voip["object_fit"] == "contain" and voip["video_res_mode"] == "fit_screen
 assert len(json.dumps(p4, separators=(",", ":")).encode()) <= 16 * 1024
 assert s3["hardware"] == {
     "chip_model": "ESP32-S3",
-    "board_model": s3_manifest["board_model"],
+    "board_model": "lckfb-esp32s3",
 }
 assert s3["firmware_version"] == project_version(repo_root / s3_manifest["project_dir"])
 assert set(s3["profiles"]) == {"stream", "call", "voip"}

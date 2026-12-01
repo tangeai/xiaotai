@@ -1,7 +1,6 @@
 {
   "schema_version": 1,
   "id": "lckfb-esp32s3",
-  "board_model": "lckfb-esp32s3",
   "vendor": "LCKFB",
   "model": "立创·实战派 ESP32-S3",
   "revision": "V1.0.1",

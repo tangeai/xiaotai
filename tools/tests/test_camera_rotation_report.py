@@ -16,10 +16,8 @@ def runtime_config(source):
                   source.index("#define RUNTIME_QUEUE_DEPTH")]
 
 
-def board_model(board):
-    directory = {"p4": "waveshare/esp32p4-touch-lcd-43c", "lckfb": "lckfb/esp32s3",
-                 "m5stack": "m5stack/cores3-lite"}[board]
-    return json.loads((ROOT / "boards" / directory / "board.json").read_text())["board_model"]
+EXPECTED_MODELS = {"p4": "waveshare-p4-4.3", "lckfb": "lckfb-esp32s3",
+                   "m5stack": "m5stack-esp32s3-cores3-lite"}
 
 
 def selected_defines(board):
@@ -27,7 +25,7 @@ def selected_defines(board):
              "m5stack": "esp32s3/m5stack-cores3-lite"}
     cmake = (ROOT / "firmware/esp-idf" / paths[board] / "components/starter_runtime/CMakeLists.txt").read_text()
     definitions = re.findall(r'(XIAOTAI_(?:BOARD_\w+|FIRMWARE_FAMILY))=("[^"\n]+"|\d+)', cmake)
-    definitions.extend([("XIAOTAI_BOARD_MODEL", json.dumps(board_model(board))),
+    definitions.extend([("XIAOTAI_BOARD_MODEL", re.search(r'set\(XIAOTAI_BOARD_MODEL ("[^"]+")\)', cmake)[1]),
                         ("XIAOTAI_FIRMWARE_FAMILY", '"xiaotai"')])
     return f"#define CONFIG_IDF_TARGET_ESP32P4 {int(board == 'p4')}\n" + "".join(
         f"#define {name} {value}\n" for name, value in definitions)
@@ -138,7 +136,7 @@ class CameraRotationReportTest(unittest.TestCase):
                 with self.subTest(board=board, number=number):
                     result = requests(board, number)
                     profile = result["/v1/device/profile"]
-                    expected = {"board_model": board_model(board),
+                    expected = {"board_model": EXPECTED_MODELS[board],
                                 "chip_model": "ESP32-P4" if board == "p4" else "ESP32-S3",
                                 "firmware_family": "xiaotai", "firmware_version": "1.2.3"}
                     if number is not None:
@@ -152,7 +150,7 @@ class CameraRotationReportTest(unittest.TestCase):
     def test_cores3_stream_and_capabilities_report_numeric_180(self):
         result = requests("m5stack")
         profile = result["/v1/device/profile"]
-        self.assertEqual(profile["hardware"]["board_model"], board_model("m5stack"))
+        self.assertEqual(profile["hardware"]["board_model"], EXPECTED_MODELS["m5stack"])
         for scene in ("stream", "call", "voip"):
             self.assertEqual(profile["profiles"][scene].get("camera_rotation"), 180)
         self.assertEqual(profile["profiles"]["stream"]["up_video_mt"], ["mjpeg"])

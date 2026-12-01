@@ -1193,10 +1193,9 @@ profile_match = re.search(
     re.S,
 )
 require(profile_match is not None, "unified device profile JSON is missing")
-board_manifest = json.loads((REPO_ROOT / "boards/lckfb/bk7258/board.json").read_text())
 profile_expression = profile_match.group(1)
 for macro, text in {
-    "XIAOTAI_BOARD_MODEL": board_manifest["board_model"],
+    "XIAOTAI_BOARD_MODEL": "lckfb-bk7258",
     "XIAOTAI_FIRMWARE_FAMILY": "xiaotai",
     "XIAOTAI_FIRMWARE_VERSION": "1.2.0",
     "XIAOTAI_BUILD_ID": "112",
@@ -1211,7 +1210,7 @@ require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",
         "BK7258 firmware version must use major.minor.patch")
 require(profile["hardware"] == {
             "chip_model": "BK7258",
-            "board_model": board_manifest["board_model"],
+            "board_model": "lckfb-bk7258",
         },
         "device profile must report the BK7258 board ID")
 require(profile["firmware_version"] == "1.2.0" and profile["build_number"] == 112,

@@ -24,12 +24,11 @@ idf_component_register(
 )
 
 if(NOT CMAKE_BUILD_EARLY_EXPANSION)
-    set(board_manifest "${XIAOTAI_BOARD_ROOT}/board.json")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${board_manifest}")
-    file(READ "${board_manifest}" board_metadata)
-    string(JSON board_model GET "${board_metadata}" board_model)
+    if(NOT XIAOTAI_BOARD_MODEL)
+        message(FATAL_ERROR "Board configuration requires XIAOTAI_BOARD_MODEL")
+    endif()
     target_compile_definitions(${COMPONENT_LIB} PRIVATE
-        XIAOTAI_BOARD_MODEL="${board_model}" XIAOTAI_FIRMWARE_FAMILY="xiaotai")
+        XIAOTAI_BOARD_MODEL="${XIAOTAI_BOARD_MODEL}" XIAOTAI_FIRMWARE_FAMILY="xiaotai")
     idf_build_get_property(firmware_identity PROJECT_VER)
     string(REGEX REPLACE "[+].*$" "" product_version "${firmware_identity}")
     if(firmware_identity MATCHES "[+]build[.]([1-9][0-9]*)$")

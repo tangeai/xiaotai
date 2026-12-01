@@ -8,11 +8,6 @@ while(NOT EXISTS "${XIAOTAI_REPO_ROOT}/boards/schema/board.schema.json")
     endif()
     set(XIAOTAI_REPO_ROOT "${XIAOTAI_REPO_PARENT}")
 endwhile()
-set(board_manifest "${XIAOTAI_BOARD_ROOT}/board.json")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${board_manifest}")
-file(READ "${board_manifest}" board_metadata)
-string(JSON board_model GET "${board_metadata}" board_model)
-string(JSON XIAOTAI_BOARD_ID GET "${board_metadata}" id)
 set(XIAOTAI_PRODUCT_ROOT "${XIAOTAI_REPO_ROOT}/product")
 set(XIAOTAI_COMMON_ROOT "${XIAOTAI_REPO_ROOT}/platforms/common")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
@@ -145,9 +140,12 @@ armino_component_register(
     INCLUDE_DIRS "${incs}"
     PRIV_REQUIRES "${priv_req}"
 )
+if(NOT XIAOTAI_BOARD_MODEL)
+    message(FATAL_ERROR "Board configuration requires XIAOTAI_BOARD_MODEL")
+endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
     XIAOTAI_FIRMWARE_FAMILY="xiaotai"
-    XIAOTAI_BOARD_MODEL="${board_model}"
+    XIAOTAI_BOARD_MODEL="${XIAOTAI_BOARD_MODEL}"
     XIAOTAI_BOARD_ID="${XIAOTAI_BOARD_ID}"
     XIAOTAI_FIRMWARE_VERSION=\"${XIAOTAI_FIRMWARE_VERSION}\")
 get_filename_component(identity_dir "${CMAKE_BINARY_DIR}/.." ABSOLUTE)

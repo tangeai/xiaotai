@@ -1,6 +1,7 @@
 """Check the board identity emitted by the production BK7258 serial probe."""
 from pathlib import Path
 import json
+import re
 import subprocess
 import tempfile
 import unittest
@@ -10,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 class ProbeIdentity(unittest.TestCase):
     def test_serial_identity_matches_selected_board(self):
         project = ROOT / 'firmware/beken/bk7258/lckfb-bk7258-xiaotai/ap'
-        board = json.loads((ROOT/"boards/lckfb/bk7258/board.json").read_text())["board_model"]
+        board = re.search(r'set\(XIAOTAI_BOARD_MODEL "([^"]+)"\)', (project/'CMakeLists.txt').read_text())[1]
         source = (project/'tirtc_bk_probe.c').read_text()
         start = source.index('BK_LOG_RAW("\\"identity')
         fragment = source[start:source.index(');',start)+2]
@@ -24,8 +25,7 @@ class ProbeIdentity(unittest.TestCase):
             subprocess.run(['cc',str(p/'probe.c'),'-o',str(p/'probe')],check=True)
             text = subprocess.check_output([str(p/'probe')],text=True)
             identity = json.loads('{' + text.rstrip(',') + '}')['identity']
-        manifest = json.loads((ROOT/'boards/lckfb/bk7258/board.json').read_text())
-        self.assertEqual(identity['board_model'],manifest['board_model'])
+        self.assertEqual(identity['board_model'],'lckfb-bk7258')
 
 if __name__ == '__main__':
     unittest.main()

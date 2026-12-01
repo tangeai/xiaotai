@@ -122,7 +122,7 @@ def validate_manifest(
     layout_profiles: dict[str, dict[str, Any]],
 ) -> Board:
     required = {
-        "schema_version", "id", "board_model", "vendor", "model", "revision", "platform",
+        "schema_version", "id", "vendor", "model", "revision", "platform",
         "target", "sdk", "project_dir", "capabilities", "resources", "variants",
         "migration",
     }
@@ -139,8 +139,6 @@ def validate_manifest(
     board_id = _require_type(data, "id", str)
     if not ID_PATTERN.fullmatch(board_id):
         raise ManifestError("id must be lowercase kebab-case")
-    if not re.fullmatch(r"[a-z0-9]+(?:[.-][a-z0-9]+)*", _require_type(data, "board_model", str)):
-        raise ManifestError("board_model must be a lowercase catalog slug")
     for field in ("vendor", "model", "project_dir"):
         if not _require_type(data, field, str).strip():
             raise ManifestError(f"{field} must not be empty")
@@ -267,13 +265,8 @@ def load_boards(root: Path) -> list[Board]:
         errors.append("no board manifests found under boards/<vendor>/<board>/board.json")
 
     seen: dict[str, Path] = {}
-    models: set[str] = set()
     projects: dict[str, Path] = {}
     for board in boards:
-        model = board.data["board_model"]
-        if model in models:
-            errors.append(f"duplicate board_model: {model}")
-        models.add(model)
         if board.id in seen:
             errors.append(
                 f"duplicate board id {board.id}: {seen[board.id].relative_to(root)} and "

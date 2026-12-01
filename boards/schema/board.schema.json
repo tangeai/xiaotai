@@ -7,7 +7,6 @@
   "required": [
     "schema_version",
     "id",
-    "board_model",
     "vendor",
     "model",
     "revision",
@@ -23,7 +22,6 @@
   "properties": {
     "schema_version": {"const": 1},
     "id": {"type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"},
-    "board_model": {"type": "string", "pattern": "^[a-z0-9]+(?:[.-][a-z0-9]+)*$"},
     "vendor": {"type": "string", "minLength": 1},
     "model": {"type": "string", "minLength": 1},
     "revision": {"type": ["string", "null"]},
