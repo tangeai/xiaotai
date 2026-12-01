@@ -51,3 +51,4 @@ firmware/**/output/
 /capability-assessment.json
 /doctor.json
 **/__pycache__/
+/.preview-call-ui/

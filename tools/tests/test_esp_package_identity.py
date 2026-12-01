@@ -15,12 +15,15 @@ import package_validation_firmware as unified
 from board_registry import Board
 
 
-def image(elf,version='1.0.0',chip=9):
+def image(elf,version='1.0.0',chip=9,name='demo',idf=None):
     header=bytearray(24); header[0]=0xe9; header[1]=1; header[23]=1
     struct.pack_into('<H',header,12,chip)
     segment=bytearray(256); struct.pack_into('<I',segment,0,0xabcd5432)
     segment[16:16+len(version)]=version.encode()
-    segment[48:52]=b'demo'; segment[144:176]=hashlib.sha256(elf).digest()
+    segment[48:48+len(name)]=name.encode(); segment[144:176]=hashlib.sha256(elf).digest()
+    if idf is None:
+        idf = 'v5.5.5' if version.startswith('1.') else 'v6.1.1'
+    segment[112:112+len(idf)] = idf.encode()
     data=header+struct.pack('<II',0x3c000020,len(segment))+segment
     checksum=0xef
     for b in segment: checksum ^= b
@@ -48,6 +51,22 @@ class EspPackageIdentity(unittest.TestCase):
     def package(self,**kwargs):
         with patch('package_esp_validation.git_output',return_value='packaging-head'):
             return package_board(self.root,self.project,self.output,'demo-board',**kwargs)
+
+    def test_idf_must_match_product_line(self):
+        for version, good, bad in [('1.2.0', 'v5.5.4', 'v6.1.1'),
+                                   ('2.0.0', 'v6.1.1', 'v6.0.3')]:
+            (self.project/'CMakeLists.txt').write_text(f'set(PROJECT_VER "{version}")')
+            desc = self.build/'project_description.json'
+            metadata = json.loads(desc.read_text())
+            metadata['project_version'] = version
+            desc.write_text(json.dumps(metadata))
+            for idf in (bad, good):
+                (self.build/'demo.bin').write_bytes(image(self.elf, version=version, idf=idf))
+                if idf == bad:
+                    with self.assertRaisesRegex(ValueError, 'ESP-IDF'):
+                        self.package()
+                else:
+                    self.package()
 
     def test_invalid_image_rejected_before_zip_creation(self):
         (self.build/'demo.bin').write_bytes(b'not an application')

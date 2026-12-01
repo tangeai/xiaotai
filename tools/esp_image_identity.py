@@ -77,6 +77,11 @@ def validate_application(project: Path, app: Path, elf: Path,
         raise ValueError('application descriptor version differs from project version')
     if string_at(48) != description.get('project_name'):
         raise ValueError('application descriptor project name differs from build')
+    idf = string_at(112)
+    if version.startswith('1.') and not re.fullmatch(r'v5\.5(?:\.\d+)?', idf):
+        raise ValueError(f'XiaoTai {version} requires ESP-IDF 5.5.x, found {idf!r}')
+    if version.split('+')[0] == '2.0.0' and idf != 'v6.1.1':
+        raise ValueError(f'XiaoTai {version} requires ESP-IDF 6.1.1, found {idf!r}')
     elf_digest = hashlib.sha256(symbols).digest()
     if descriptor[144:176] != elf_digest:
         raise ValueError('application and ELF SHA-256 do not match')

@@ -136,8 +136,8 @@ def main() -> int:
             print(f"{label}: {version}")
             is_esp = board.data["platform"] == "esp-idf"
             if is_esp:
-                command = ["bash", "-c", 'source "$1" && shift && exec "$IDF_PATH/tools/idf.py" "$@"',
-                           "xiaotai-build", str(root / "tools/activate_esp_idf.sh"), *command[1:]]
+                command = ["bash", "-c", 'XIAOTAI_PRODUCT_VERSION="$2" source "$1" && shift 2 && exec "$IDF_PATH/tools/idf.py" "$@"',
+                           "xiaotai-build", str(root / "tools/activate_esp_idf.sh"), str(version), *command[1:]]
             reservation = reserve_esp_build(cwd, str(version)) if is_esp else nullcontext()
             with reservation as identity:
                 if is_esp:
