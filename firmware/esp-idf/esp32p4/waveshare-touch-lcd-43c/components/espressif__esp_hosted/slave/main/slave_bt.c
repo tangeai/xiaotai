@@ -1,18 +1,8 @@
-// SPDX-License-Identifier: Apache-2.0
-// Copyright 2015-2021 Espressif Systems (Shanghai) PTE LTD
-//
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
-
-//     http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
-//
+/*
+ * SPDX-FileCopyrightText: 2015-2026 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
 
 #include <stdint.h>
 #include <string.h>
@@ -35,6 +25,10 @@
 #include "esp_mac.h"
 
 static const char *TAG = "h_bt";
+
+// make bt init and enable idempotent
+static bool bt_inited = false;
+static bool bt_enabled = false;
 
 #if BLUETOOTH_HCI
 /* ***** HCI specific part ***** */
@@ -71,7 +65,7 @@ static int host_rcv_pkt(uint8_t *data, uint16_t len)
 	buf_handle.wlan_buf_handle = buf;
 	buf_handle.free_buf_handle = free;
 
-	ESP_HEXLOGV("bt_tx new", data, len);
+	ESP_HEXLOGV("bt_tx new", data, len, 32);
 
 	if (send_to_host_queue(&buf_handle, PRIO_Q_BT)) {
 		free(buf);
@@ -89,8 +83,8 @@ static esp_vhci_host_callback_t vhci_host_cb = {
 void process_hci_rx_pkt(uint8_t *payload, uint16_t payload_len)
 {
 	/* VHCI needs one extra byte at the start of payload */
-	/* that is accomodated in esp_payload_header */
-	ESP_HEXLOGV("bt_rx", payload, payload_len);
+	/* that is accommodated in esp_payload_header */
+	ESP_HEXLOGV("bt_rx", payload, payload_len, 32);
 
 	payload--;
 	payload_len++;
@@ -120,8 +114,8 @@ void process_hci_rx_pkt(uint8_t *payload, uint16_t payload_len)
 #if BLUETOOTH_HCI
 #if SOC_ESP_NIMBLE_CONTROLLER
 
-#if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(5, 3, 0)
-#include "nimble/ble_hci_trans.h"
+#if ESP_IDF_VERSION <= ESP_IDF_VERSION_VAL(5, 3, 0)
+#include "ble_hci_trans.h"
 
 typedef enum {
     DATA_TYPE_COMMAND = 1,
@@ -138,24 +132,24 @@ typedef enum {
 
 void esp_vhci_host_send_packet(uint8_t *data, uint16_t len)
 {
-    if (*(data) == DATA_TYPE_COMMAND) {
-        struct ble_hci_cmd *cmd = NULL;
-        cmd = (struct ble_hci_cmd *) ble_hci_trans_buf_alloc(BLE_HCI_TRANS_BUF_CMD);
-	if (!cmd) {
-		ESP_LOGE(TAG, "Failed to allocate memory for HCI transport buffer");
-		return;
+	if (*(data) == DATA_TYPE_COMMAND) {
+		struct ble_hci_cmd *cmd = NULL;
+		cmd = (struct ble_hci_cmd *) ble_hci_trans_buf_alloc(BLE_HCI_TRANS_BUF_CMD);
+		if (!cmd) {
+			ESP_LOGE(TAG, "Failed to allocate memory for HCI transport buffer");
+			return;
+		}
+
+		memcpy((uint8_t *)cmd, data + 1, len - 1);
+		ble_hci_trans_hs_cmd_tx((uint8_t *)cmd);
 	}
 
-        memcpy((uint8_t *)cmd, data + 1, len - 1);
-        ble_hci_trans_hs_cmd_tx((uint8_t *)cmd);
-    }
-
-    if (*(data) == DATA_TYPE_ACL) {
-        struct os_mbuf *om = os_msys_get_pkthdr(len, ACL_DATA_MBUF_LEADINGSPACE);
-        assert(om);
-        os_mbuf_append(om, &data[1], len - 1);
-        ble_hci_trans_hs_acl_tx(om);
-    }
+	if (*(data) == DATA_TYPE_ACL) {
+		struct os_mbuf *om = os_msys_get_pkthdr(len, ACL_DATA_MBUF_LEADINGSPACE);
+		assert(om);
+		os_mbuf_append(om, &data[1], len - 1);
+		ble_hci_trans_hs_acl_tx(om);
+	}
 
 }
 
@@ -190,15 +184,22 @@ ble_hs_rx_data(struct os_mbuf *om, void *arg)
     os_mbuf_free_chain(om);
     return 0;
 }
-#endif // ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(5, 3, 0)
+#endif // ESP_IDF_VERSION <= ESP_IDF_VERSION_VAL(5, 3, 0)
 
 #endif
 #endif
 #endif
 
-esp_err_t initialise_bluetooth(void)
+esp_err_t init_bluetooth(void)
 {
+	esp_err_t ret = ESP_FAIL;
+
 #if CONFIG_BT_ENABLED
+	if (bt_inited) {
+		ESP_LOGI(TAG, "%s: already inited", __func__);
+		return ESP_OK;
+	}
+
 	uint8_t mac[BSSID_BYTES_SIZE] = {0};
 	esp_bt_controller_config_t bt_cfg = BT_CONTROLLER_INIT_CONFIG_DEFAULT();
 
@@ -210,46 +211,39 @@ esp_err_t initialise_bluetooth(void)
 	slave_bt_init_uart(&bt_cfg);
 #endif
 
-	ESP_ERROR_CHECK( esp_bt_controller_init(&bt_cfg) );
-#if BLUETOOTH_BLE
-	ESP_ERROR_CHECK( esp_bt_controller_enable(ESP_BT_MODE_BLE) );
-#elif BLUETOOTH_BT
-	ESP_ERROR_CHECK( esp_bt_controller_enable(ESP_BT_MODE_CLASSIC_BT) );
-#elif BLUETOOTH_BT_BLE
-	ESP_ERROR_CHECK( esp_bt_controller_enable(ESP_BT_MODE_BTDM) );
-#endif
-
-#if BLUETOOTH_HCI
-	esp_err_t ret = ESP_OK;
-
-#if SOC_ESP_NIMBLE_CONTROLLER && (ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(5, 3, 0))
-    ble_hci_trans_cfg_hs((ble_hci_trans_rx_cmd_fn *)ble_hs_hci_rx_evt,NULL,
-                         (ble_hci_trans_rx_acl_fn *)ble_hs_rx_data,NULL);
-#else
-	ret = esp_vhci_host_register_callback(&vhci_host_cb);
-#endif
-
+	ret = esp_bt_controller_init(&bt_cfg);
 	if (ret != ESP_OK) {
-		ESP_LOGE(TAG, "Failed to register VHCI callback");
+		ESP_LOGE(TAG, "esp_bt_controller_init() FAILED");
 		return ret;
 	}
 
+#if BLUETOOTH_HCI
 	vhci_send_sem = xSemaphoreCreateBinary();
 	if (vhci_send_sem == NULL) {
 		ESP_LOGE(TAG, "Failed to create VHCI send sem");
+		esp_bt_controller_deinit();
 		return ESP_ERR_NO_MEM;
 	}
 
 	xSemaphoreGive(vhci_send_sem);
 #endif
-#endif
+	bt_inited = true;
+	bt_enabled = false;
+#endif // CONFIG_BT_ENABLED
 
-	return ESP_OK;
+	return ret;
 }
 
-void deinitialize_bluetooth(void)
+esp_err_t deinit_bluetooth(bool mem_release)
 {
+	esp_err_t result = ESP_FAIL;
+
 #ifdef CONFIG_BT_ENABLED
+	if (!bt_inited) {
+		ESP_LOGI(TAG, "%s: already deinited", __func__);
+		return ESP_OK;
+	}
+
 #if BLUETOOTH_HCI
 	if (vhci_send_sem) {
 		/* Dummy take and give sema before deleting it */
@@ -258,9 +252,103 @@ void deinitialize_bluetooth(void)
 		vSemaphoreDelete(vhci_send_sem);
 		vhci_send_sem = NULL;
 	}
-	esp_bt_controller_disable();
-	esp_bt_controller_deinit();
 #endif
+	result = esp_bt_controller_deinit();
+	if (result != ESP_OK) {
+		ESP_LOGE(TAG, "esp_bt_controller_deinit FAILED");
+		return result;
+	}
+
+	bt_enabled = false;
+	bt_inited = false;
+
+	if (mem_release) {
+		result = ESP_OK;
+#if BLUETOOTH_BLE
+		result = esp_bt_controller_mem_release(ESP_BT_MODE_BLE);
+#elif BLUETOOTH_BT
+		result = esp_bt_controller_mem_release(ESP_BT_MODE_CLASSIC_BT);
+#elif BLUETOOTH_BT_BLE
+		result = esp_bt_controller_mem_release(ESP_BT_MODE_BTDM);
+#endif
+		if (result != ESP_OK) {
+			ESP_LOGE(TAG, "esp_bt_controller_mem_release FAILED");
+			return result;
+		}
+	}
+#endif // CONFIG_BT_ENABLED
+
+	return result;
+}
+
+esp_err_t enable_bluetooth(void)
+{
+	esp_err_t ret = ESP_FAIL;
+
+#ifdef CONFIG_BT_ENABLED
+	if (bt_enabled) {
+		ESP_LOGI(TAG, "%s: already enabled", __func__);
+		return ESP_OK;
+	}
+
+#if BLUETOOTH_BLE
+	ret = esp_bt_controller_enable(ESP_BT_MODE_BLE);
+#elif BLUETOOTH_BT
+	ret = esp_bt_controller_enable(ESP_BT_MODE_CLASSIC_BT);
+#elif BLUETOOTH_BT_BLE
+	ret = esp_bt_controller_enable(ESP_BT_MODE_BTDM);
+#endif
+	if (ret != ESP_OK) {
+		ESP_LOGE(TAG, "esp_bt_controller_enable FAILED (or not called)");
+		return ret;
+	}
+
+#if BLUETOOTH_HCI
+#if SOC_ESP_NIMBLE_CONTROLLER && (ESP_IDF_VERSION <= ESP_IDF_VERSION_VAL(5, 3, 0))
+    ble_hci_trans_cfg_hs((ble_hci_trans_rx_cmd_fn *)ble_hs_hci_rx_evt,NULL,
+                         (ble_hci_trans_rx_acl_fn *)ble_hs_rx_data,NULL);
+#else
+	ret = esp_vhci_host_register_callback(&vhci_host_cb);
+
+	if (ret != ESP_OK) {
+		ESP_LOGE(TAG, "Failed to register VHCI callback");
+		return ret;
+	}
+#endif
+#endif // BLUETOOTH_HCI
+	bt_enabled = true;
+#endif // CONFIG_BT_ENABLED
+
+	return ret;
+}
+
+esp_err_t disable_bluetooth(void)
+{
+#ifdef CONFIG_BT_ENABLED
+	if (!bt_enabled) {
+		ESP_LOGI(TAG, "%s: already disabled", __func__);
+		return ESP_OK;
+	}
+
+#if BLUETOOTH_HCI
+// unregister callback functions
+#if SOC_ESP_NIMBLE_CONTROLLER && (ESP_IDF_VERSION <= ESP_IDF_VERSION_VAL(5, 3, 0))
+    ble_hci_trans_cfg_hs(NULL, NULL,
+                         NULL, NULL);
+#else
+	esp_vhci_host_callback_t null_cb = {
+		NULL, NULL };
+	esp_vhci_host_register_callback(&null_cb);
+#endif
+#endif
+
+	esp_err_t ret = esp_bt_controller_disable();
+	if (ret == ESP_OK) {
+		bt_enabled = false;
+	}
+	return ret;
+#else
+	return ESP_FAIL;
 #endif
 }
 

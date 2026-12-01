@@ -82,7 +82,7 @@ class FirmwareVersionTests(unittest.TestCase):
     def test_boards_select_the_expected_product_version(self):
         for board in build.load_boards(REPO_ROOT):
             with self.subTest(board=board.id):
-                expected = "2.0.0" if board.data["target"] == "esp32s3" else "1.2.0"
+                expected = "2.0.0" if board.data["platform"] == "esp-idf" else "1.2.0"
                 self.assertEqual(str(read_board_version(REPO_ROOT, board.id)), expected)
 
     def dispatch(self, *, release=False, dry_run=False, return_code=0):

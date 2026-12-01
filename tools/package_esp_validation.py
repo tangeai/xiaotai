@@ -8,6 +8,8 @@ import hashlib
 import json
 import subprocess
 import zipfile
+
+import p4_factory
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -86,6 +88,11 @@ def package_board(
     identity = validate_application(project_dir, app_path, elf_path, description, chip)
     if flasher["app"]["file"] not in flasher["flash_files"].values():
         raise ValueError("validated application is missing from flash files")
+    factory = p4_factory.required(description['project_name'], version)
+    inputs = {name: build_dir / name for name in flasher["flash_files"].values()}
+    if factory:
+        p4_factory.check_cpu(elf_path)
+        p4_factory.check_layout(flasher, lambda name: inputs[name].read_bytes())
     zip_path = output_dir / f"{board_id}-{version}-validation.zip"
     files: list[dict[str, object]] = []
 
@@ -106,9 +113,19 @@ def package_board(
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for item in flash_files:
             relative = item["file"]
-            add_file(archive, build_dir / relative, relative, files)
-        add_file(archive, flasher_path, "flasher_args.json", files)
-        add_file(archive, build_dir / "flash_args", "flash_args", files)
+            add_file(archive, inputs[relative], relative, files)
+        if factory:
+            args = [' '.join(flasher['write_flash_args'])]
+            args.extend(f"{item['offset']} {item['file']}" for item in flash_files)
+            for name, content in [('flasher_args.json', json.dumps(flasher, indent=2)),
+                                  ('flash_args', '\n'.join(args))]:
+                data = (content + '\n').encode()
+                archive.writestr(name, data)
+                files.append({'path': name, 'size_bytes': len(data),
+                              'sha256': hashlib.sha256(data).hexdigest()})
+        else:
+            add_file(archive, flasher_path, "flasher_args.json", files)
+            add_file(archive, build_dir / "flash_args", "flash_args", files)
         add_file(archive, elf_path, elf_path.name, files)
 
         manifest = {

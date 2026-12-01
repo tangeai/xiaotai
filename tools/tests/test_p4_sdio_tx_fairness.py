@@ -7,6 +7,10 @@ class SdioTxFairness(unittest.TestCase):
     def test_credit_wait_releases_bus_but_register_access_stays_serialized(self):
         run_c(r'''
 #include <assert.h>
+#include <stddef.h>
+#define ESP_HOSTED_EVENT 0
+#define ESP_HOSTED_EVENT_TRANSPORT_FAILURE 1
+#define HOSTED_BLOCK_MAX -1
 #include <stdint.h>
 #include <stdbool.h>
 #define MAX_WRITE_BUF_RETRIES 50
@@ -30,10 +34,10 @@ static void wait_ms(int ms) {
  if(sleeps==30)credit=3;
 }
 static void restart(void) {assert(0);}
-static struct {struct {void (*_h_msleep)(int);void (*_h_restart_host)(void);} *funcs;} g_h;
+static struct {struct {void (*_h_msleep)(int);void (*_h_restart_host)(void); void (*_h_event_post)(int,int,void*,int,int);} *funcs;} g_h;
 ''' + function(SOURCE.read_text(), 'sdio_is_write_buffer_available') + r'''
 int main(void) {
- static __typeof__(*g_h.funcs) funcs={wait_ms,restart};g_h.funcs=&funcs;
+ static __typeof__(*g_h.funcs) funcs={wait_ms,restart,NULL};g_h.funcs=&funcs;
  /* Exhaustion keeps caller ownership of the lock and permits RX progress. */
  assert(sdio_is_write_buffer_available(1)==BUFFER_UNAVAILABLE);
  assert(locked && polls==50 && sleeps==25 && rx_progress==25);

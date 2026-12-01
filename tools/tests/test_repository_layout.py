@@ -387,7 +387,7 @@ class RepositoryLayoutTests(unittest.TestCase):
             "waveshare-esp32p4-touch-lcd-43c-v10": (
                 "051e4c4eb20346e043cdd47bc388fde75ff8af63",
                 "riscv32-esp-elf-gcc 15.2.0",
-                "c2b88d10e4adf812de22051c22fbff3194b7bd8d82e8fa3f1df98be51e41d268",
+                "6e3f319e83681be976d3bbb626f3a394878b6161af3a99be8a54f2011059523d",
             ),
             "lckfb-bk7258": (
                 "398cab28b938e69ba2071a597daf00845dd080b6",

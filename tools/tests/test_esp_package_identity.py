@@ -52,6 +52,22 @@ class EspPackageIdentity(unittest.TestCase):
         with patch('package_esp_validation.git_output',return_value='packaging-head'):
             return package_board(self.root,self.project,self.output,'demo-board',**kwargs)
 
+    def test_p4_factory_refuses_rev3_sdk_before_packaging(self):
+        version = '2.0.0'
+        (self.project/'CMakeLists.txt').write_text('set(PROJECT_VER "2.0.0")')
+        (self.build/'project_description.json').write_text(json.dumps({
+            'project_version': version, 'project_name': 'xiaotai_esp32p4',
+            'target': 'esp32p4', 'app_elf': 'demo.elf'}))
+        (self.build/'demo.bin').write_bytes(image(self.elf, version, chip=18,
+                                                name='xiaotai_esp32p4'))
+        settings = self.build/'flasher_args.json'
+        settings.write_text(settings.read_text().replace('esp32s3', 'esp32p4'))
+        attributes = 'Tag_RISCV_arch: "rv32i2p1_m2p0_zbb1p0"'
+        with patch('p4_factory.subprocess.check_output', return_value=attributes):
+            with self.assertRaisesRegex(ValueError, 'rev v1.3'):
+                self.package()
+        self.assertEqual(list(self.output.iterdir()), [])
+
     def test_idf_must_match_product_line(self):
         for version, good, bad in [('1.2.0', 'v5.5.4', 'v6.1.1'),
                                    ('2.0.0', 'v6.1.1', 'v6.0.3')]:

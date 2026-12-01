@@ -1,5 +1,5 @@
 /*
-* SPDX-FileCopyrightText: 2024 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2024-2025 Espressif Systems (Shanghai) CO LTD
 *
 * SPDX-License-Identifier: Apache-2.0
 */
@@ -24,17 +24,17 @@ typedef struct esp_remote_channel_config * esp_remote_channel_config_t;
 
 /* Transport/Channel related data structures and macros */
 #define ESP_HOSTED_CHANNEL_CONFIG_DEFAULT()  { \
-       .secure = true,                            \
+	.secure = true,                            \
 }
 
 /* Function pointer types for channel callbacks */
 typedef esp_err_t (*esp_remote_channel_rx_fn_t)(void *h, void *buffer,
-               void *buff_to_free, size_t len);
+		void *buff_to_free, size_t len);
 typedef esp_err_t (*esp_remote_channel_tx_fn_t)(void *h, void *buffer, size_t len);
 
 /* Transport/Channel Management API Functions - use managed component typedef */
 esp_remote_channel_t esp_hosted_add_channel(esp_remote_channel_config_t config,
-               esp_remote_channel_tx_fn_t *tx, const esp_remote_channel_rx_fn_t rx);
+		esp_remote_channel_tx_fn_t *tx, const esp_remote_channel_rx_fn_t rx);
 esp_err_t esp_hosted_remove_channel(esp_remote_channel_t channel);
 
 #ifdef __cplusplus

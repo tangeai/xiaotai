@@ -117,6 +117,10 @@ TODO: capture fresh outgoing/incoming call, first-uplink-packet, and bidirection
 
 ## Firmware configuration and layout
 
+Flash the compact Waveshare P4 factory image at `0x0`. On first boot the dedicated factory updater verifies the on-board C6 and starts XiaoTai from `ota_0`.
+
+For online updates, distribute only `xiaotai_esp32p4.bin`. Devices of the same model with the earlier layout retain their partition table. Both layouts alternate between two 0x730000-byte application slots.
+
 Serial `ep-show` displays discovery overrides. `ep-set http://ep-open.tangeopen.com/pre` saves, reboots, and requests `/pre/services`; `ep-reset` clears the override. TiRTC uses the discovery response's `tirtc-srv`. Factory reset also clears the override. Save/clear failures must not report success.
 
 ## Display layout and font constraints
@@ -134,16 +138,16 @@ Screen changes require registered resolution, orientation, and layout plus font,
 | Host | Linux/WSL2, Git, Python 3 | [Git](https://git-scm.com/downloads), [Python](https://www.python.org/downloads/) | — |
 | ESP-IDF | `v6.1.1`, commit `051e4c4eb20346e043cdd47bc388fde75ff8af63` | [Official repository](https://github.com/espressif/esp-idf/tree/051e4c4eb20346e043cdd47bc388fde75ff8af63) | — |
 | C/C++ compiler | `riscv32-esp-elf-gcc 15.2.0`, build `esp-15.2.0_20251204` | [ESP-IDF tools manifest](https://github.com/espressif/esp-idf/blob/051e4c4eb20346e043cdd47bc388fde75ff8af63/tools/tools.json) | Installer checks downloads against manifest |
-| TiRTC | 2.6.3, `lib/libTiRTC.a` | [ESP32-P4 releases](https://repo-sdk.tange-ai.com/service/rest/repository/browse/tirtc-sdks/releases/espressif_esp32p4/) | `c2b88d10e4adf812de22051c22fbff3194b7bd8d82e8fa3f1df98be51e41d268` |
-| ESP-IDF components | ESP-Hosted 1.4.7, ESP-SR 2.4.6, `esp_h264` 1.3.8, `esp_codec_dev` 1.5.10, Waveshare 4.3 BSP v1.0.1 | [Dependency lockfile](../../../firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/dependencies.lock) | — |
-| C6 slave firmware | Version matching the current host project | — | — |
+| TiRTC | 2.6.3, `lib/libTiRTC.a` | [rev < 3 SDK notes](../../../platforms/esp-idf/third_party/tirtc/esp32p4/rev-lt3-idf6.1.1/README.md) | `6e3f319e83681be976d3bbb626f3a394878b6161af3a99be8a54f2011059523d` |
+| ESP-IDF components | esp_wifi_remote 1.6.5 / ESP-Hosted 2.13.1, ESP-SR 2.4.7, `esp_h264` 1.3.8, `esp_codec_dev` 1.5.10, Waveshare 4.3 BSP v1.0.1 | [Dependency lockfile](../../../firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/dependencies.lock) | — |
+| C6 slave firmware | 2.13.1, SDIO streaming, 4 MB. Rev v1.3 verified legacy C6 upgrade, version readback, provisioning and binding. Build.73 halts on an illegal instruction in TiRTC after binding | [Upstream firmware](https://github.com/espressif/esp-hosted-mcu/tree/v2.13.1/slave) | Application BIN: `37646ad5cd708ff207afc9012de964bfffce1cffc68c5e68dae3e89c70410c8b` |
 
 The user-supplied P4 SDK reports `v2.6.3-22271f54` and requires 10 lwIP sockets.
 Identity and ABI requirements are recorded in
-`platforms/esp-idf/third_party/tirtc/esp32p4/VERSION.md` and its manifest.
+`platforms/esp-idf/third_party/tirtc/esp32p4/rev-lt3-idf6.1.1/manifest/build-info.env` and its manifest.
 Earlier local-patch hardware results do not validate this replacement.
 
-Full resolved versions come from the lockfile and TiRTC [checksum manifest](../../../platforms/esp-idf/third_party/tirtc/esp32p4/SHA256SUMS.txt).
+Full resolved versions come from the lockfile and TiRTC [checksum manifest](../../../platforms/esp-idf/third_party/tirtc/esp32p4/rev-lt3-idf6.1.1/SHA256SUMS.txt).
 
 The P4 project uses the platform SDK directory: `platforms/esp-idf/third_party/tirtc/esp32p4/` holds vendor libraries, headers, versions, and build contracts; `components/tirtc_sdk/CMakeLists.txt` retains project ABI checks and linking.
 

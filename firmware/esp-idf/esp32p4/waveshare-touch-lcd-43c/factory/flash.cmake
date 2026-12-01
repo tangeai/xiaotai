@@ -1,0 +1,16 @@
+# ESP-IDF puts the project application in the default boot partition. On
+# this board factory holds the C6 updater and the product starts in ota_0.
+idf_build_get_property(product_bin PROJECT_BIN)
+idf_build_get_property(build_dir BUILD_DIR)
+partition_table_get_partition_info(product_offset "--partition-name ota_0" "offset")
+partition_table_get_partition_info(factory_offset "--partition-name factory" "offset")
+foreach(target flash app-flash)
+    foreach(property FLASH_FILE FLASH_ENTRY IMAGES)
+        get_target_property(entries ${target} ${property})
+        list(FILTER entries EXCLUDE REGEX "${factory_offset}")
+        set_property(TARGET ${target} PROPERTY ${property} "${entries}")
+    endforeach()
+    esptool_py_flash_target_image(${target} app "${product_offset}" "${build_dir}/${product_bin}")
+endforeach()
+configure_file("${CMAKE_CURRENT_LIST_DIR}/c6-updater.img" "${build_dir}/c6-updater.img" COPYONLY)
+esptool_py_flash_to_partition(flash factory "${build_dir}/c6-updater.img")

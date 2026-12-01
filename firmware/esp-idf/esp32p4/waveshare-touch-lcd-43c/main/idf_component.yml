@@ -7,11 +7,11 @@ dependencies:
   espressif/esp_image_effects:
     version: "==1.1.0"
   espressif/dl_fft:
-    version: "0.4.0"
+    version: ">=0.6.0"
   espressif/eppp_link:
     version: "==1.1.4"
   espressif/esp_hosted:
-    version: "==1.4.*"
+    version: "==2.13.1"
   espressif/esp_jpeg:
     version: "^1.3.1"
   espressif/esp_lcd_touch_ft5x06:
@@ -20,11 +20,11 @@ dependencies:
     version: "2.7.2"
     public: true
   espressif/esp-sr:
-    version: "~2.4.1"
+    version: "==2.4.7"
   espressif/esp_video:
     version: "0.8.*"
   espressif/esp_wifi_remote:
-    version: "==0.14.*"
+    version: "==1.6.5"
   espressif/quirc:
     version: "^1.2.0"
   esp_codec_dev:
