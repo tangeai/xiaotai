@@ -88,7 +88,7 @@ void tirtc_bk_probe_emit(void)
     BK_LOG_RAW("\"schema_version\":1,\"artifact_sha256\":null,");
     BK_LOG_RAW("\"identity\":{\"soc\":\"%s\",\"chip_id\":\"0x%08x\","
               "\"chip_revision\":null,"
-              "\"board_model\":\"立创·实战派BK7258\","
+              "\"board_model\":\"" XIAOTAI_BOARD_ID "\","
               "\"pcb_revision\":null,\"sdk\":{\"name\":\"bk_avdk_smp\","
               "\"version\":\"%s\",\"revision\":\"%s\"},"
               "\"board_config_sha256\":\"%s\"},",
