@@ -1,5 +1,7 @@
 # Agent guidance
 
+范围内的可逆操作自行决定。只有操作可能导致数据丢失、需求发生冲突，或必须由用户拍板时，才询问用户。
+
 Before starting a development task, read the
 [branch, PR, and release workflow](CONTRIBUTING.md#分支pr-与发布流程).
 Start a short-lived branch from the latest upstream `main`, preserve existing
