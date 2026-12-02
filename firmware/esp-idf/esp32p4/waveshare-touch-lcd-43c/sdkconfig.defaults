@@ -221,3 +221,8 @@ CONFIG_ESP_HOSTED_PKT_STATS=y
 CONFIG_ESP_HOSTED_PKT_STATS_INTERVAL_SEC=10
 
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+
+# Keep the DSI frame DMA running during OTA flash operations. CSI uses the
+# same DW-GDMA ISR and must allocate its callback context in internal RAM.
+CONFIG_LCD_DSI_ISR_CACHE_SAFE=y
+CONFIG_CAM_CTLR_MIPI_CSI_ISR_CACHE_SAFE=y

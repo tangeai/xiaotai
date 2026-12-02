@@ -1,0 +1,5 @@
+[mapping:p4_csi_dma_during_flash_write]
+archive: libesp_driver_dma.a
+entries:
+    if CAM_CTLR_MIPI_CSI_ISR_CACHE_SAFE = y:
+        dw_gdma: dw_gdma_channel_config_transfer (noflash)
