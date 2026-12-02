@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/xiaotai_repository.cmake")
 xiaotai_find_repository_root(XIAOTAI_REPO_ROOT)
-set(PROJECT_VER "1.2.0")
+set(PROJECT_VER "2.0.0")
 include("${XIAOTAI_REPO_ROOT}/platforms/esp-idf/cmake/xiaotai_build_version.cmake")
 set(XIAOTAI_BOARD_VARIANT "ili9342c" CACHE STRING "CoreS3-Lite LCD revision")
 if(NOT XIAOTAI_BOARD_VARIANT STREQUAL "ili9342c")
@@ -16,6 +16,7 @@ set(TIRTC_SDK_DIR "${XIAOTAI_REPO_ROOT}/platforms/esp-idf/third_party/tirtc/esp3
     CACHE PATH "TiRTC ESP32-S3 SDK root")
 list(APPEND EXTRA_COMPONENT_DIRS "${XIAOTAI_REPO_ROOT}/platforms/esp-idf/components/tirtc_sdk")
 
+list(APPEND EXTRA_COMPONENT_DIRS "${XIAOTAI_REPO_ROOT}/platforms/esp-idf/components/starter_ota")
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(m5stack_cores3_lite_xiaotai)
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/check_memory_config.cmake")

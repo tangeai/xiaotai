@@ -76,7 +76,7 @@ python3 tools/build.py --board <board-id> --dry-run
 python3 tools/build.py --board <board-id>
 ```
 
-ESP32-S3 / ESP32-P4 使用 **ESP-IDF v5.5.5**；构建前执行 `. tools/activate_esp_idf.sh`，
+ESP32-S3 / ESP32-P4 使用 **ESP-IDF v6.1.1**；构建前执行 `. tools/activate_esp_idf.sh`，
 用 `idf.py --version` 核对。M5 还需按板卡指南选择屏幕变体。
 
 `tools/build.py` 是统一构建入口，转调各板原生工程；ESP-IDF 与 Beken 使用独立的

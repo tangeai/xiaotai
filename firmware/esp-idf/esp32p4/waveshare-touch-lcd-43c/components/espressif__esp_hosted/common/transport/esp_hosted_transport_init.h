@@ -1,5 +1,9 @@
-// Copyright 2025 Espressif Systems (Shanghai) PTE LTD
-/* SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0 */
+/*
+ * SPDX-FileCopyrightText: 2025-2026 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 
 /* Definitions used in ESP-Hosted Transport Initialization */
 
@@ -10,6 +14,8 @@ typedef enum {
 	ESP_OPEN_DATA_PATH,
 	ESP_CLOSE_DATA_PATH,
 	ESP_RESET,
+	ESP_POWER_SAVE_ON,
+	ESP_POWER_SAVE_OFF,
 	ESP_MAX_HOST_INTERRUPT,
 } ESP_HOST_INTERRUPT;
 
@@ -28,11 +34,13 @@ typedef enum {
 	// spi hd capabilities
 	ESP_SPI_HD_INTERFACE_SUPPORT_2_DATA_LINES = (1 << 0),
 	ESP_SPI_HD_INTERFACE_SUPPORT_4_DATA_LINES = (1 << 1),
+	ESP_SPI_HD_INTERFACE_SUPPORT_1_DATA_LINE  = (1 << 2),
 	// leave a gap for future expansion
 
 	// features supported
 	ESP_WLAN_SUPPORT         = (1 << 4),
 	ESP_BT_INTERFACE_SUPPORT = (1 << 5), // bt supported over current interface
+	ESP_OT_SUPPORT           = (1 << 6), // openthread supported
 	// leave a gap for future expansion
 
 	// Hosted UART interface
@@ -55,6 +63,20 @@ typedef enum {
 	ESP_PRIV_RX_Q_SIZE,
 	ESP_PRIV_TX_Q_SIZE,
 	ESP_PRIV_CAP_EXT, // extended capability (4 bytes)
+	ESP_PRIV_FIRMWARE_VERSION,
+	ESP_PRIV_TRANS_SDIO_MODE,
+	/* held by ESP-Hosted 3.x: feat_caps, RPC version, SDIO buf config */
+	ESP_PRIV_RESERVED_0x19 = 0x19,
+	ESP_PRIV_RESERVED_0x1A = 0x1A,
+	ESP_PRIV_RESERVED_0x1B = 0x1B,
+	ESP_PRIV_TRANSFER_SIZE = 0x1C,
 } ESP_PRIV_TAG_TYPE;
 
+// values should fit in a uint8_t type
+typedef enum {
+	ESP_SDIO_MODE_PACKET = 0,
+	ESP_SDIO_MODE_STREAMING = 1,
+	ESP_SDIO_MODE_MAX,
+	ESP_SDIO_MODE_UNKNOWN = 0xFF
+} ESP_SDIO_MODE_TYPE;
 #endif

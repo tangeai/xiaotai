@@ -1,13 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-repository_root=$(cd "$(dirname "$0")/.." && pwd)
-tools_dir="$repository_root/.tools"
-idf_dir="$tools_dir/esp-idf-v5.5.5"
-idf_tools_dir="$tools_dir/espressif-v5.5.5"
+idf_dir="$HOME/esp/esp-idf-v6.1.1"
+idf_tools_dir="$HOME/.espressif-v6.1.1"
 idf_repository="https://github.com/espressif/esp-idf.git"
-idf_tag="v5.5.5"
-idf_commit="b774170ff46c393eeb5e495ea37936038d3f4f4f"
+idf_tag="v6.1.1"
+idf_commit="051e4c4eb20346e043cdd47bc388fde75ff8af63"
 
 target="${1:-}"
 case "$target" in
@@ -23,7 +21,7 @@ case "$target" in
         ;;
 esac
 
-mkdir -p "$tools_dir"
+mkdir -p "$HOME/esp"
 if [ ! -d "$idf_dir/.git" ]; then
     git clone --recursive --branch "$idf_tag" "$idf_repository" "$idf_dir"
 fi
@@ -35,6 +33,7 @@ if [ "$actual_commit" != "$idf_commit" ]; then
 fi
 
 git -C "$idf_dir" submodule update --init --recursive
+unset IDF_PYTHON_ENV_PATH
 IDF_TOOLS_PATH="$idf_tools_dir" "$idf_dir/install.sh" "$install_targets"
 
 echo "ESP-IDF ready: $idf_tag ($actual_commit)"

@@ -6,7 +6,7 @@
 
 Contributions may fix defects, improve tests, add boards, or support new chip platforms. Before editing, identify whether the change belongs to the product, platform, board, or firmware composition layer. Keep reusable logic out of individual board projects.
 
-ESP32-S3 and ESP32-P4 projects use **ESP-IDF v5.5.5**, commit `b774170ff46c393eeb5e495ea37936038d3f4f4f`. Run `. tools/activate_esp_idf.sh` from the repository root before building, then check `idf.py --version`. The component requirement `>=5.5,<5.6` is a compatibility range, not the selected build version.
+ESP32-S3 and ESP32-P4 projects use **ESP-IDF v6.1.1**, commit `051e4c4eb20346e043cdd47bc388fde75ff8af63`. Run `. tools/activate_esp_idf.sh` from the repository root before building, then check `idf.py --version`. The application components pin the same SDK version.
 
 Historical third-party SDK compiler versions are recorded in their manifests.
 
@@ -299,7 +299,13 @@ Public distribution follows the [unified version and BIN policy](docs/developmen
 
 ### Versions and names
 
-The release owner assigns `major.minor.patch`; builds, failures, and retries do not change it. ESP-IDF reads `PROJECT_VER`; BK7258 reads the project `VERSION.md`. BK, LCKFB ESP32-S3, Waveshare ESP32-P4, and M5 maintain independent `BUILD_NUMBER` values, producing identities such as `1.0.1+build.N`.
+Both the device profile and OTA check use the web flasher catalog slug defined as a fixed `XIAOTAI_BOARD_MODEL` in each board’s CMake configuration. The board `id` identifies builds and filenames. Profiles place `board_model` and `chip_model` under `hardware`. The OTA check places both at the top level. Both requests also send top-level `firmware_family` (`xiaotai`), three-part `firmware_version`, and integer `build_number`. The server compares semantic versions first and build numbers second. Native ESP builds without an allocated number omit that field. Packaging requires an allocated number.
+
+Build XiaoTai 1.x ESP32 firmware from its corresponding maintenance source with ESP-IDF 5.5.x. Build XiaoTai 2.0.0 with ESP-IDF 6.1.1. Packaging checks the IDF version embedded in the application BIN.
+
+The release owner assigns `major.minor.patch`; builds, failures, and retries do not change it. ESP-IDF reads `PROJECT_VER`; BK7258 reads the project `VERSION.md`. Starting with XiaoTai 2.0.0, all five boards, including both BK7258 boards, use the same product version.
+
+BK, LCKFB ESP32-S3, Waveshare ESP32-P4, and M5 maintain independent `BUILD_NUMBER` values, producing identities such as `1.0.1+build.N`.
 
 BK native scripts increment the counter; S3/P4 use `tools/build.py` before actual compilation, and native CMake reconfiguration reuses that number. Failed builds consume a number and retries increment it; queries, validation, dry runs, and packaging do not.
 
@@ -422,3 +428,11 @@ CI covers naming for all five boards and rejection of invalid artifacts. The too
 - Third-party SDKs, libraries, models, fonts, and media comply with their licenses.
 
 Project-owned source and documentation use the [MIT License](LICENSE). Third-party content follows the [Third-party checklist](THIRD_PARTY.en.md) and its original licenses.
+
+## OTA check response (pending platform confirmation)
+
+```json
+{"code":0,"data":{"has_update":true,"firmware_version":"2.0.0","build_number":120,"url":"https://example.com/device-ota.bin","size":1048576,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+```
+
+Compare the version triple first and the integer build number second. The URL, length and digest above are example values.

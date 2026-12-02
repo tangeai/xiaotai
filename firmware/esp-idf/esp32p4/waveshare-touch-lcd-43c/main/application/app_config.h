@@ -20,10 +20,6 @@
 #define APP_CONFIG_WIFI_FALLBACK_DNS_IPV4 "223.5.5.5"
 #endif
 
-#ifndef APP_CONFIG_OTA_DEFAULT_URL
-#define APP_CONFIG_OTA_DEFAULT_URL "https://tirtc-device-ota.tange365.com"
-#endif
-
 #ifndef APP_CONFIG_RTC_ENABLE
 #define APP_CONFIG_RTC_ENABLE 1
 #endif

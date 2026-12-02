@@ -1,9 +1,16 @@
 # ESP-IDF platform project
 
-Current S3 and P4 projects use **ESP-IDF v5.5.5**, commit
-`b774170ff46c393eeb5e495ea37936038d3f4f4f`. Source
+The S3 and P4 migration targets **ESP-IDF v6.1.1**, commit
+`051e4c4eb20346e043cdd47bc388fde75ff8af63`. Source
 `tools/activate_esp_idf.sh` from the repository root and check `idf.py --version`.
-The component range `>=5.5,<5.6` is a compatibility constraint, not the current build version.
+The installer and build dispatcher use `$HOME/esp/esp-idf-v6.1.1` and
+`$HOME/.espressif-v6.1.1` for 2.0.0.
+
+XiaoTai 1.x uses ESP-IDF 5.5.x from the corresponding maintenance source.
+
+Both P4 Mini archives for XiaoTai 2.0.0 target IDF 6.1.1. The supplied S3 TiRTC binary was compiled by its vendor with IDF 6.0.3.
+These packages use bundled crypto and require HTTP for the TiRTC service endpoint.
+Hardware validation on v6.1.1 is pending.
 
 ESP32-S3 and ESP32-P4 share a platform family but use target-specific TiRTC
 archives and toolchains. During migration, board manifests dispatch to the

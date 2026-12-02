@@ -94,3 +94,7 @@ After publication, check tag targets, pre-release state, asset set and names, an
 Hardware acceptance applies to exact BIN bytes. An accepted BIN may be promoted to stable by external renaming without changing its hash. Changing embedded versions or recompiling requires new validation. Include only accepted boards/variants in stable releases; never borrow another variant's results.
 
 Publish fixes as `beta.2` or later without overwriting `beta.1`.
+
+## Platform OTA files
+
+ESP uses the application BIN. BK7258 uses the SDK RBL containing the compressed CP and AP images. Upload `<board-id>-<version>+build.<N>-ota.bin` to the OTA platform. Use the size and SHA-256 in the validation manifest. GitHub Release assets follow the public names above.

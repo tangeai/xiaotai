@@ -7,6 +7,7 @@ idf_component_register(
     REQUIRES console
     PRIV_REQUIRES
         esp_driver_usb_serial_jtag
+        app_update starter_ota
         esp_app_format
         esp_system
         esp_timer

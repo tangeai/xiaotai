@@ -378,7 +378,6 @@ esp_err_t app_wechat_accept_call(void);
 esp_err_t app_wechat_reject_call(void);
 
 esp_err_t app_start_ota(void);
-void app_restart_for_ota(void);
 
 esp_err_t app_open_ai_chat(void);
 esp_err_t app_request_start_ai_chat(void);

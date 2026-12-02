@@ -198,6 +198,7 @@ starter_runtime_status_t starter_runtime_status(void);
 starter_runtime_product_snapshot_t starter_runtime_product_snapshot(void);
 
 /** Copies the immutable, provisioned device ID for product diagnostics. */
+esp_err_t starter_runtime_ota_check(void);
 void starter_runtime_copy_device_id(char *out, size_t out_size);
 
 /** 返回用于日志和串口状态输出的静态状态名称。 */

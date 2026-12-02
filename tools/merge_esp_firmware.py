@@ -17,6 +17,10 @@ import sys
 import tempfile
 import zipfile
 
+import p4_factory
+from esp_image_identity import check_s3_slots
+from firmware_version import require_build_identity
+
 
 def merged_inputs(package: Path) -> tuple[str, str, list[tuple[int, str, bytes]]]:
     """Validate archive checksums and layout before invoking the vendor tool."""
@@ -24,6 +28,9 @@ def merged_inputs(package: Path) -> tuple[str, str, list[tuple[int, str, bytes]]
         if len(archive.namelist()) != len(set(archive.namelist())):
             raise ValueError('duplicate archive entries')
         manifest = json.loads(archive.read('MANIFEST.json'))
+        require_build_identity(manifest['project_version'])
+        if manifest['image_identity']['version'] != manifest['project_version']:
+            raise ValueError('application build version differs from manifest')
         stem = f"{manifest['board_id']}-{manifest['project_version']}"
         if package.name != stem + '-validation.zip' or Path(stem).name != stem:
             raise ValueError('package name differs from firmware identity')
@@ -47,6 +54,10 @@ def merged_inputs(package: Path) -> tuple[str, str, list[tuple[int, str, bytes]]
         if manifest['verification_status'] not in ('BUILD_VERIFIED_HIL_PENDING', 'HIL_VERIFIED'):
             raise ValueError('unsupported verification status')
         files = flasher['flash_files']
+        if (manifest['board_id'] == 'waveshare-esp32p4-touch-lcd-43c-v10'
+                and p4_factory.required('xiaotai_esp32p4', manifest['project_version'])):
+            p4_factory.check_layout(flasher, verified.__getitem__, allow_archived=True)
+        check_s3_slots(flasher, verified.__getitem__, manifest['project_version'])
         listed = manifest['flash_files']
         if len(listed) != len(files) or {f['offset']: f['file'] for f in listed} != files:
             raise ValueError('manifest and native flash layout differ')
@@ -54,6 +65,11 @@ def merged_inputs(package: Path) -> tuple[str, str, list[tuple[int, str, bytes]]
         if (app['path'] != flasher['app']['file'] or
                 app['sha256'] != hashlib.sha256(verified[app['path']]).hexdigest()):
             raise ValueError('application identity mismatch')
+        # esp_app_desc_t starts after the 24-byte image and 8-byte first segment headers.
+        descriptor = verified[app['path']][32:288]
+        if (len(descriptor) != 256 or int.from_bytes(descriptor[:4], 'little') != 0xabcd5432 or
+                descriptor[16:48].split(b'\0', 1)[0] != manifest['project_version'].encode()):
+            raise ValueError('embedded application version differs from manifest')
         for role in ('bootloader', 'partition-table', 'app'):
             entry = flasher[role]
             if files.get(entry['offset']) != entry['file']:

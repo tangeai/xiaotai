@@ -34,5 +34,5 @@ target_include_directories(xiaotai_business_compile PRIVATE ${xiaotai_business_i
 target_link_libraries(xiaotai_business_compile PRIVATE
     idf::esp_app_format idf::esp_system idf::esp_timer idf::esp_driver_i2c
     idf::freertos idf::nvs_flash idf::esp_http_client idf::esp_http_server
-    idf::esp_wifi idf::esp_netif idf::esp_event idf::mqtt idf::mbedtls
-    idf::json idf::esp-tls idf::lwip idf::console idf::tirtc_sdk)
+    idf::esp_wifi idf::esp_netif idf::esp_event idf::espressif__mqtt idf::mbedtls
+    idf::espressif__cjson idf::esp-tls idf::lwip idf::console idf::tirtc_sdk)

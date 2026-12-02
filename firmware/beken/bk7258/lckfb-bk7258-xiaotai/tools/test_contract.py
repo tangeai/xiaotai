@@ -196,8 +196,8 @@ require("libpsa_mbedtls.a(md5.c.obj)" in build_script and
         "T mbedtls_md5" in build_script and
         "mbedtls_x509write_crt_init" in build_script,
         "final-image gate must verify the platform crypto provider and reject the old X.509 writer path")
-require("# CONFIG_OTA_FUNCTION is not set" in config,
-        "OTA runtime must stay disabled until the product enables it")
+require("CONFIG_OTA_FUNCTION=y" in config,
+        "OTA support is required for the staging layout")
 lwip_values = {
     key: int(value)
     for key, value in re.findall(
@@ -1193,16 +1193,16 @@ profile_match = re.search(
     re.S,
 )
 require(profile_match is not None, "unified device profile JSON is missing")
-profile_text = "".join(
-    ast.literal_eval(token)
-    for token in re.findall(r'"(?:\\.|[^"\\])*"',
-                            profile_match.group(1).replace('XIAOTAI_BOARD_ID', '"lckfb-bk7258"').replace('XIAOTAI_BUILD_VERSION',
-                                                         '"0.0.0+build.0"'))
-)
-profile = json.loads(profile_text)
-board_manifest = json.loads(
-    (REPO_ROOT / "boards/lckfb/bk7258/board.json").read_text()
-)
+profile_expression = profile_match.group(1)
+for macro, text in {
+    "XIAOTAI_BOARD_MODEL": "lckfb-bk7258",
+    "XIAOTAI_FIRMWARE_FAMILY": "xiaotai",
+    "XIAOTAI_FIRMWARE_VERSION": "1.2.0",
+    "XIAOTAI_BUILD_ID": "112",
+}.items():
+    profile_expression = profile_expression.replace(macro, json.dumps(text))
+profile = json.loads("".join(ast.literal_eval(token)
+                             for token in re.findall(r'"(?:\\.|[^"\\])*"', profile_expression)))
 version_match = re.search(r"`([^`]+)`", (ROOT / "VERSION.md").read_text())
 require(version_match is not None, "VERSION.md must contain the firmware version")
 require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",
@@ -1210,12 +1210,11 @@ require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",
         "BK7258 firmware version must use major.minor.patch")
 require(profile["hardware"] == {
             "chip_model": "BK7258",
-            "board_model": board_manifest["id"],
+            "board_model": "lckfb-bk7258",
         },
         "device profile must report the BK7258 board ID")
-require('XIAOTAI_BUILD_VERSION' in profile_match.group(1) and
-        profile["firmware_version"] == '0.0.0+build.0',
-        "device profile firmware version must use the generated full build version")
+require(profile["firmware_version"] == "1.2.0" and profile["build_number"] == 112,
+        "device profile must report separate firmware and build versions")
 require(set(profile["profiles"]) == {"stream", "call", "voip"},
         "capability report must contain stream/call/voip")
 stream_fields = {

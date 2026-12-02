@@ -50,6 +50,8 @@ set(srcs
     src/xiaotai_log.c
     src/xiaotai_platform_client.c
     src/xiaotai_pcm_stream.c
+    src/xiaotai_bk_ota.c
+    "${XIAOTAI_PRODUCT_ROOT}/src/xiaotai_ota_offer.c"
     src/xiaotai_console.c
     src/xiaotai_time.c
     "${XIAOTAI_COMMON_ROOT}/src/starter_audio_resampler.c"
@@ -140,8 +142,12 @@ armino_component_register(
     INCLUDE_DIRS "${incs}"
     PRIV_REQUIRES "${priv_req}"
 )
+if(NOT XIAOTAI_BOARD_MODEL)
+    message(FATAL_ERROR "Board configuration requires XIAOTAI_BOARD_MODEL")
+endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
-    XIAOTAI_FIRMWARE_FAMILY="${XIAOTAI_FIRMWARE_FAMILY}"
+    XIAOTAI_FIRMWARE_FAMILY="xiaotai"
+    XIAOTAI_BOARD_MODEL="${XIAOTAI_BOARD_MODEL}"
     XIAOTAI_BOARD_ID="${XIAOTAI_BOARD_ID}"
     XIAOTAI_FIRMWARE_VERSION=\"${XIAOTAI_FIRMWARE_VERSION}\")
 get_filename_component(identity_dir "${CMAKE_BINARY_DIR}/.." ABSOLUTE)

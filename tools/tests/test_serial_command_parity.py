@@ -6,7 +6,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 ESP = ROOT / 'platforms/esp-idf/components/starter_console/src/starter_console.c'
 BK = ROOT / 'platforms/beken/runtime/src/xiaotai_console.c'
-PORTABLE = set('help status version restart wifi-change wifi-set wifi-clear tirtc-set tirtc-clear log-level ai-start ai-stop device-call device-answer wechat-call wechat-answer call-answer call-hangup call-status room-status room-sync room-join room-leave room-talk-start room-talk-stop ep-show ep-set ep-reset ntp-show ntp-set ntp-reset'.split())
+PORTABLE = set('ota-check ota-status help status version restart wifi-change wifi-set wifi-clear tirtc-set tirtc-clear log-level ai-start ai-stop device-call device-answer wechat-call wechat-answer call-answer call-hangup call-status room-status room-sync room-join room-leave room-talk-start room-talk-stop ep-show ep-set ep-reset ntp-show ntp-set ntp-reset'.split())
 
 
 class SerialCommandParity(unittest.TestCase):
@@ -23,6 +23,30 @@ class SerialCommandParity(unittest.TestCase):
             commands = set(re.findall(r'`([a-z][a-z-]+)(?=[ `])', text))
             self.assertFalse((esp | bk) - commands, sorted((esp | bk) - commands))
 
+
+    def test_register_full_esp_console_with_packet_trace(self):
+        from test_s3_product_regressions import function, run_c
+        source = ESP.read_text()
+        registry = function(source, 'register_console_commands')
+        handlers = set(re.findall(r'\b(command_[a-z_]+)\)', registry))
+        entries = re.search(r'static console_entry_t s_command_entries\[\d+\];', source)[0]
+        run_c("""
+#include <assert.h>
+#include <string.h>
+typedef int esp_err_t;
+typedef int (*esp_console_cmd_func_t)(int,char**);
+typedef struct {const char *command,*help;esp_console_cmd_func_t func;} esp_console_cmd_t;
+typedef struct {const char *name;esp_console_cmd_func_t function;} console_entry_t;
+static size_t s_command_count;
+#define CONFIG_STARTER_AUDIO_PACKET_TRACE 1
+#define ESP_OK 0
+#define ESP_ERR_NO_MEM 1
+#define ESP_RETURN_ON_ERROR(expr,tag,msg) do {int rc=(expr);if(rc)return rc;} while(0)
+static int dispatch_command(int n,char**v){return 0;}
+static int esp_console_cmd_register(const esp_console_cmd_t *c){return 0;}
+""" + entries + '\n' + '\n'.join(f'#define {h} dispatch_command' for h in handlers)
+              + '\n' + function(source, 'register_command') + registry
+              + '\nint main(void){assert(register_console_commands()==ESP_OK);}')
 
     def test_esp_commands_submit_intents_and_propagate_failure(self):
         from test_s3_product_regressions import run_c, function

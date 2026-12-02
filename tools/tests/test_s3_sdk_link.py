@@ -17,9 +17,10 @@ for name in ("lckfb-esp32s3-xiaotai",):
         (p / "CMakeLists.txt").write_text(f'''cmake_minimum_required(VERSION 3.16)
     project(s3_sdk_link C)
     set(IDF_TARGET esp32s3)
-    set(IDF_VERSION_MAJOR 5)
-    set(IDF_VERSION_MINOR 5)
-    set(IDF_VERSION_PATCH 4)
+    set(CONFIG_LIBC_PICOLIBC ON)
+    set(CONFIG_LIBC_PICOLIBC_NEWLIB_COMPATIBILITY ON)
+    set(CONFIG_SPIRAM_USE_MALLOC ON)
+    set(CONFIG_STDATOMIC_S32C1I_SPIRAM_WORKAROUND ON)
     set(CONFIG_FREERTOS_HZ 1000)
     function(idf_component_register)
       add_library(sdk_component STATIC "${{CMAKE_SOURCE_DIR}}/dummy.c")
@@ -37,7 +38,7 @@ for name in ("lckfb-esp32s3-xiaotai",):
         archive = Path((p / "build/sdk-archive.txt").read_text())
         assert archive.resolve() == (sdk / "lib/libTiRTC.a").resolve()
         data = archive.read_bytes()
-        assert hashlib.sha256(data).hexdigest() == "87f9fc6eac5d1c5bd1bd4877fc00abdd115101e85181c035e76089343486f850"
+        assert hashlib.sha256(data).hexdigest() == "d6c6176aa845df1153e02ff043d4f640e8e73e823e15b267631e14e639d35fe9"
         assert b"v2.6.3\x00" in data and b'"tirtc":"v2.6.3-' in data
         header = (sdk / "include/tirtc/tiRTC.h").read_text()
         assert "#define TIRTC_VERSION_PATCH     3" in header

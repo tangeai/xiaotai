@@ -5,7 +5,7 @@ xiaotai_find_repository_root(XIAOTAI_REPO_ROOT)
 
 # Diagnostic firmware identity. Keep this explicit so ESP-IDF embeds the same
 # human-readable version in the app descriptor and bootloader startup output.
-set(PROJECT_VER "1.2.0")
+set(PROJECT_VER "2.0.0")
 include("${XIAOTAI_REPO_ROOT}/platforms/esp-idf/cmake/xiaotai_build_version.cmake")
 
 # Migrate only the former board-local default; preserve explicit SDK overrides.
@@ -17,6 +17,7 @@ set(TIRTC_SDK_DIR "${XIAOTAI_REPO_ROOT}/platforms/esp-idf/third_party/tirtc/esp3
     CACHE PATH "TiRTC ESP32-S3 SDK root")
 list(APPEND EXTRA_COMPONENT_DIRS "${XIAOTAI_REPO_ROOT}/platforms/esp-idf/components/tirtc_sdk")
 
+list(APPEND EXTRA_COMPONENT_DIRS "${XIAOTAI_REPO_ROOT}/platforms/esp-idf/components/starter_ota")
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(lckfb_esp32s3_xiaotai)
 

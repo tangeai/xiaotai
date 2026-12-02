@@ -171,13 +171,15 @@ class BootIdentityTest(unittest.TestCase):
                             'prepare', str(temp), '1.2.3', 'abcdef', str(counter)],
                            check=True)
             harness = temp / 'profile.c'
-            harness.write_text('#include <stdio.h>\n#define XIAOTAI_FIRMWARE_FAMILY "xiaotai"\n#define XIAOTAI_BOARD_ID "lckfb-bk7258"\n'
+            harness.write_text('#include <stdio.h>\n#define XIAOTAI_FIRMWARE_FAMILY "xiaotai"\n#define XIAOTAI_BOARD_MODEL "lckfb-bk7258"\n#define XIAOTAI_FIRMWARE_VERSION "1.2.3"\n'
                                '#include "xiaotai_build_identity.h"\n' +
                                declaration + '\nint main(void) { puts(s_device_profile); }\n')
             executable = temp / 'profile'
             subprocess.run(['cc', str(harness), '-o', str(executable)], check=True)
             body = subprocess.check_output([str(executable)], text=True)
-            self.assertEqual(json.loads(body)['firmware_version'], '1.2.3+build.40')
+            self.assertEqual(json.loads(body)['firmware_version'], '1.2.3')
+
+            self.assertEqual(json.loads(body)['build_number'], 40)
 
     def test_esp_boots_use_embedded_app_descriptor(self):
         for path in (P4 / 'main/app_main.c', S3):

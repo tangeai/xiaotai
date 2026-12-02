@@ -233,3 +233,8 @@ bool xiaotai_runtime_remote_view_allowed(const xiaotai_runtime_t *runtime,
     return runtime != NULL && runtime->owner == XIAOTAI_OWNER_NONE &&
            !room_active;
 }
+
+bool xiaotai_ota_idle(const xiaotai_runtime_t *runtime, bool bound_online, bool provisioning)
+{
+    return bound_online && !provisioning && xiaotai_runtime_home_allowed(runtime);
+}

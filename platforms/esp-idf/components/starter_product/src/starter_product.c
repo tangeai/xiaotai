@@ -43,6 +43,7 @@
 #include "config_store.h"
 #include "starter_media.h"
 #include "starter_runtime.h"
+#include "starter_ota.h"
 #include "starter_recognition.h"
 #ifndef XIAOTAI_RECOGNITION_HOME_SWITCH
 #define XIAOTAI_RECOGNITION_HOME_SWITCH 0
@@ -3688,12 +3689,26 @@ static void append_ai_history(const char *subtitle)
                    sizeof(s_last_history_subtitle), "%s", subtitle);
 }
 
+static void update_ota_notice(void)
+{
+    static lv_obj_t *ota_notice;
+    if (starter_ota_reboot_notice() && !ota_notice) {
+        ota_notice = lv_label_create(lv_layer_top());
+        lv_label_set_text(ota_notice, "Firmware update: restarting...");
+        lv_obj_center(ota_notice);
+    } else if (ota_notice && !starter_ota_reboot_notice()) {
+        lv_obj_del(ota_notice);
+        ota_notice = NULL;
+    }
+}
+
 static void product_tick(lv_timer_t *timer)
 {
     const int64_t refresh_started_us = esp_timer_get_time();
     (void)timer;
     int64_t expression_elapsed_us = 0;
     int64_t now = monotonic_ms();
+    update_ota_notice();
     bool voice_state_changed = false;
     preferences_poll();
     static int rendered_save_status;

@@ -1,3 +1,6 @@
+#include "xiaotai_ota_interval.h"
+#include "starter_ota.h"
+#include "wifi_manager.h"
 /*
  * H5/AI 会话状态机。
  *
@@ -48,13 +51,18 @@
 
 /* Receiver presentation only; the encoder keeps the sensor's pixels.
  * Boards without an override retain their existing profile and call metadata. */
+#define XIAOTAI_STRINGIFY_VALUE_(x) #x
+#define XIAOTAI_STRINGIFY_VALUE(x) XIAOTAI_STRINGIFY_VALUE_(x)
+#ifdef XIAOTAI_PROFILE_BUILD_NUMBER
+#define XIAOTAI_BUILD_NUMBER_FIELD "\"build_number\":" XIAOTAI_STRINGIFY_VALUE(XIAOTAI_PROFILE_BUILD_NUMBER) ","
+#else
+#define XIAOTAI_BUILD_NUMBER_FIELD ""
+#endif
 #ifdef XIAOTAI_BOARD_CAMERA_ROTATION
 #if XIAOTAI_BOARD_CAMERA_ROTATION != 0 && XIAOTAI_BOARD_CAMERA_ROTATION != 90 && \
     XIAOTAI_BOARD_CAMERA_ROTATION != 180 && XIAOTAI_BOARD_CAMERA_ROTATION != 270
 #error "Camera presentation must be 0, 90, 180 or 270 degrees clockwise"
 #endif
-#define XIAOTAI_STRINGIFY_VALUE_(x) #x
-#define XIAOTAI_STRINGIFY_VALUE(x) XIAOTAI_STRINGIFY_VALUE_(x)
 #define XIAOTAI_CAMERA_PROFILE_FIELDS \
     "\"camera_rotation\":" XIAOTAI_STRINGIFY_VALUE(XIAOTAI_BOARD_CAMERA_ROTATION) ","
 #define XIAOTAI_CALL_CAMERA_ROTATION_JSON \
@@ -62,6 +70,10 @@
 #else
 #define XIAOTAI_CAMERA_PROFILE_FIELDS ""
 #define XIAOTAI_CALL_CAMERA_ROTATION_JSON "270"
+#endif
+
+#ifndef XIAOTAI_BOARD_HAS_RECOGNITION
+#define XIAOTAI_BOARD_HAS_RECOGNITION 0
 #endif
 
 #define RUNTIME_QUEUE_DEPTH 12U
@@ -1242,6 +1254,7 @@ static void request_device_profile(void)
     static const char profile[] =
         "{\"hardware\":{\"chip_model\":\"ESP32-P4\","
         "\"board_model\":\"" XIAOTAI_BOARD_MODEL "\"},"
+        XIAOTAI_BUILD_NUMBER_FIELD
         "\"firmware_family\":\"" XIAOTAI_FIRMWARE_FAMILY "\","
         "\"firmware_version\":\"" XIAOTAI_PROFILE_VERSION "\",\"profiles\":{"
         "\"stream\":{\"up_audio_streamid\":10,\"up_video_streamid\":11,"
@@ -1270,6 +1283,7 @@ static void request_device_profile(void)
     static const char profile[] =
         "{\"hardware\":{\"chip_model\":\"ESP32-S3\","
         "\"board_model\":\"" XIAOTAI_BOARD_MODEL "\"},"
+        XIAOTAI_BUILD_NUMBER_FIELD
         "\"firmware_family\":\"" XIAOTAI_FIRMWARE_FAMILY "\","
         "\"firmware_version\":\"" XIAOTAI_PROFILE_VERSION "\",\"profiles\":{"
         "\"stream\":{\"up_audio_streamid\":10,\"up_video_streamid\":11,"
@@ -1307,21 +1321,18 @@ static void request_device_profile(void)
 static void ota_check_response(const char *body, void *context)
 {
     (void)context;
-    cJSON *root = body ? cJSON_Parse(body) : NULL;
-    const cJSON *data = response_ok(root) ? cJSON_GetObjectItemCaseSensitive(root, "data") : NULL;
-    const cJSON *update = cJSON_GetObjectItemCaseSensitive(data, "has_update");
-    if (cJSON_IsBool(update)) {
-        ESP_LOGI(TAG, "OTA check: update available=%d", cJSON_IsTrue(update));
-    } else {
-        ESP_LOGW(TAG, "OTA check failed");
-    }
-    cJSON_Delete(root);
+#ifdef XIAOTAI_PROFILE_BUILD_NUMBER
+    starter_ota_offer(body, XIAOTAI_PROFILE_VERSION, XIAOTAI_PROFILE_BUILD_NUMBER);
+#else
+    ESP_LOGW(TAG, "Cannot install OTA from an unnumbered development build");
+#endif
 }
 
 static void check_firmware_update(void)
 {
     static const char body[] =
         "{\"board_model\":\"" XIAOTAI_BOARD_MODEL "\","
+        XIAOTAI_BUILD_NUMBER_FIELD
         "\"firmware_family\":\"" XIAOTAI_FIRMWARE_FAMILY "\","
 #if CONFIG_IDF_TARGET_ESP32P4
         "\"chip_model\":\"ESP32-P4\","
@@ -1331,6 +1342,22 @@ static void check_firmware_update(void)
         "\"firmware_version\":\"" XIAOTAI_PROFILE_VERSION "\"}";
     (void)platform_client_request(PLATFORM_SERVICE_DEVICE, "/v1/device/ota/check",
                                   body, ota_check_response, NULL);
+}
+
+static atomic_bool s_manual_ota_check;
+
+esp_err_t starter_runtime_ota_check(void)
+{
+    if (!platform_client_ready() || !platform_client_mqtt_connected())
+        return ESP_ERR_INVALID_STATE;
+    atomic_store(&s_manual_ota_check, true);
+    return ESP_OK;
+}
+
+static void schedule_firmware_check(void)
+{
+    static xiaotai_ota_interval_t interval;
+    if (xiaotai_ota_check_due(&interval, now_ms())) check_firmware_update();
 }
 
 static void handle_voip_profile(const runtime_event_t *event)
@@ -1344,7 +1371,8 @@ static void handle_voip_profile(const runtime_event_t *event)
         ESP_LOGI(TAG, "device capabilities reported; WeChat calling is ready");
         cJSON_Delete(root);
         refresh_contacts();
-        check_firmware_update();
+        starter_ota_profile_accepted();
+        schedule_firmware_check();
         return;
     }
     cJSON_Delete(root);
@@ -4039,6 +4067,15 @@ static void runtime_task(void *argument)
          * 平台信令无法可靠入队时通过重启重新核对服务端绑定状态；若设备已
          * unbind，组合根会进入签名重绑。传输事件丢失则收敛到 WAITING 并断连。
          */
+        bool bound_online = s_voip_profile_ready && platform_client_mqtt_connected() &&
+                            !platform_client_binding_required();
+        if (starter_ota_service(xiaotai_ota_idle(&s_session, bound_online, wifi_manager_provisioning()),
+                                uxQueueMessagesWaiting(s_queue) != 0)) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+            continue;
+        }
+        if (atomic_exchange(&s_manual_ota_check, false) && bound_online)
+            check_firmware_update();
         if (starter_recognition_binding_revoked() &&
             xiaotai_runtime_home_allowed(&s_session)) {
             ESP_LOGW(TAG, "recognition reports binding revoked; restarting to rebind");
@@ -4293,10 +4330,8 @@ esp_err_t starter_runtime_start(const char *device_id)
         return ESP_ERR_NO_MEM;
     }
     product_snapshot_reset();
-#if CONFIG_IDF_TARGET_ESP32S3
-    /* Only boards with a wired PCM source and home switch are admitted. */
-    if (!strcmp(XIAOTAI_BOARD_MODEL, "lckfb-esp32s3") ||
-        !strcmp(XIAOTAI_BOARD_MODEL, "m5stack-esp32s3-cores3-lite")) starter_recognition_init();
+#if XIAOTAI_BOARD_HAS_RECOGNITION
+    starter_recognition_init();
 #elif CONFIG_IDF_TARGET_ESP32P4
     starter_recognition_init();
 #endif

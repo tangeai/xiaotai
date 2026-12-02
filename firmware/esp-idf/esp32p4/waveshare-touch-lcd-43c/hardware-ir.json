@@ -80,19 +80,26 @@
   },
   "toolchain": {
     "framework": "esp-idf",
-    "framework_version": "5.5.5",
+    "framework_version": "6.1.1",
     "verification": "build_verified",
     "tirtc": {
       "platform": "espressif-esp32p4",
       "version": "2.6.3",
-      "sdk_path": "../../../../platforms/esp-idf/third_party/tirtc/esp32p4",
+      "sdk_path": "../../../../platforms/esp-idf/third_party/tirtc/esp32p4/rev-lt3-idf6.1.1",
       "build_contract": "manifest/build-contract.env",
-      "archive_sha256": "c2b88d10e4adf812de22051c22fbff3194b7bd8d82e8fa3f1df98be51e41d268"
+      "archive_sha256": "6e3f319e83681be976d3bbb626f3a394878b6161af3a99be8a54f2011059523d"
     },
     "source_refs": [
       "kit-src"
     ],
-    "framework_git_revision": "b774170ff46c393eeb5e495ea37936038d3f4f4f"
+    "framework_git_revision": "051e4c4eb20346e043cdd47bc388fde75ff8af63",
+    "c6_coprocessor_candidate": {
+      "version": "2.13.1",
+      "source_commit": "0e8d0e3f0c2723deaf15441200cb4d8c53fea230",
+      "application_sha256": "37646ad5cd708ff207afc9012de964bfffce1cffc68c5e68dae3e89c70410c8b",
+      "verification": "local2 serial trace on rev v1.3: SDIO OTA, 2.13.1 readback, STA and binding passed; TiRTC startup blocked in build.73",
+      "hardware_verified": true
+    }
   },
   "camera": {
     "present": true,

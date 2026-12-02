@@ -11,8 +11,9 @@ idf_component_register(
     INCLUDE_DIRS
         "${xiaotai_starter_runtime_dir}/include"
         "${xiaotai_starter_runtime_dir}/../../../../product/include"
-    REQUIRES json
+    REQUIRES espressif__cjson
     PRIV_REQUIRES
+        starter_ota wifi_manager
         nvs_flash
         esp_timer
         esp_system
@@ -24,7 +25,15 @@ idf_component_register(
 )
 
 if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+    if(NOT XIAOTAI_BOARD_MODEL)
+        message(FATAL_ERROR "Board configuration requires XIAOTAI_BOARD_MODEL")
+    endif()
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE
+        XIAOTAI_BOARD_MODEL="${XIAOTAI_BOARD_MODEL}" XIAOTAI_FIRMWARE_FAMILY="xiaotai")
     idf_build_get_property(firmware_identity PROJECT_VER)
     string(REGEX REPLACE "[+].*$" "" product_version "${firmware_identity}")
+    if(firmware_identity MATCHES "[+]build[.]([1-9][0-9]*)$")
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE XIAOTAI_PROFILE_BUILD_NUMBER=${CMAKE_MATCH_1})
+    endif()
     target_compile_definitions(${COMPONENT_LIB} PRIVATE XIAOTAI_PROFILE_VERSION="${product_version}")
 endif()

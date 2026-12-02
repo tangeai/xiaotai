@@ -83,7 +83,7 @@ static esp_err_t csi_get_input_frame_type(uint32_t sensor_fmt, cam_ctlr_color_t 
         *csi_in_bpp = 12;
         break;
     case ESP_CAM_SENSOR_PIXFORMAT_YUV422:
-        *csi_color = CAM_CTLR_COLOR_YUV422;
+        *csi_color = CAM_CTLR_COLOR_YUV422_YUYV;
         *csi_in_bpp = 16;
         break;
     default:
@@ -116,7 +116,7 @@ static esp_err_t csi_get_output_frame_type_from_v4l2(uint32_t output_fmt, cam_ct
         *out_bpp = 12;
         break;
     case V4L2_PIX_FMT_YUV422P:
-        *csi_color = CAM_CTLR_COLOR_YUV422;
+        *csi_color = CAM_CTLR_COLOR_YUV422_YUYV;
         *out_bpp = 16;
         break;
     default:
@@ -338,7 +338,9 @@ static esp_err_t csi_video_start(struct esp_video *video, uint32_t type)
         .h_res = CAPTURE_VIDEO_GET_FORMAT_WIDTH(video),
         .v_res = CAPTURE_VIDEO_GET_FORMAT_HEIGHT(video),
         .data_lane_num = csi_video->state.lane_num,
-        .input_data_color_type = csi_video->state.in_color,
+        /* With ISP processing, the CSI bridge receives the ISP output.
+         * On P4 rev < 3 the bridge only supports passthrough. */
+        .input_data_color_type = csi_video->state.bypass_isp ? csi_video->state.in_color : csi_video->state.out_color,
         .output_data_color_type = csi_video->state.out_color,
         .lane_bit_rate_mbps = csi_video->state.lane_bitrate_mbps,
 #if CONFIG_ESP_VIDEO_DISABLE_MIPI_CSI_DRIVER_BACKUP_BUFFER

@@ -45,7 +45,7 @@
 #include "media_governor.h"
 #include "media_sink.h"
 #include "network.h"
-#include "ota.h"
+#include "starter_runtime.h"
 #include "platform_nvs_async.h"
 #include "rtc_media_bridge.h"
 #include "rtc_transport.h"
@@ -2671,15 +2671,6 @@ static network_config_t app_make_network_config(void)
 	return config;
 }
 
-static ota_config_t app_make_ota_config(void)
-{
-	ota_config_t config = {
-		.default_url = APP_CONFIG_OTA_DEFAULT_URL,
-	};
-
-	return config;
-}
-
 static esp_err_t app_start_network_baseline(void)
 {
 	network_config_t network_config = app_make_network_config();
@@ -3903,7 +3894,6 @@ void app_release_tirtc_config_scan_resources(void)
 esp_err_t app_init(void)
 {
 	display_actions_t display_actions = {0};
-	ota_config_t ota_config = app_make_ota_config();
 
 	app_ui_configure_display_actions(&display_actions);
 
@@ -4026,7 +4016,6 @@ esp_err_t app_init(void)
 	ESP_RETURN_ON_ERROR(app_switch_resources(app_resource_mask_for_app(APP_ID_HOME)),
 			    TAG,
 			    "acquire home resources failed");
-	ESP_RETURN_ON_ERROR(ota_init(&ota_config), TAG, "ota init failed");
 	ESP_RETURN_ON_ERROR(display_init(&display_actions), TAG, "display init failed");
 	display_set_snapshot_provider(app_ui_fill_display_status, NULL);
 #if APP_CONFIG_DEBUG_SCREEN_SERVER_ENABLE
@@ -4615,19 +4604,7 @@ esp_err_t app_set_rtc_server_env(app_rtc_server_env_t env)
 
 esp_err_t app_start_ota(void)
 {
-	device_state_t device = {0};
-
-	if (!network_is_connected()) {
-		return ESP_ERR_INVALID_STATE;
-	}
-
-	device_get_state(&device);
-	return ota_start_default(device.uuid);
-}
-
-void app_restart_for_ota(void)
-{
-	ota_restart();
+    return starter_runtime_ota_check();
 }
 
 esp_err_t app_open_ai_chat(void)

@@ -1,3 +1,5 @@
+#include "xiaotai_ota_interval.h"
+#include "xiaotai_bk_ota.h"
 #include <stdatomic.h>
 #include "xiaotai_binding_countdown.h"
 #include "xiaotai_ntp_response.h"
@@ -98,14 +100,14 @@ static platform_services_t s_service_cache;
 static char s_service_token[MQTT_TOKEN_MAX];
 /* Publish the complete directional stream routing used by the H5 clients.
  * Device live media is 10/11; browser talkback media is 14/15. */
-#ifndef XIAOTAI_BOARD_ID
+#ifndef XIAOTAI_BOARD_MODEL
 #error "Select a board model in the board component"
 #endif
 static const char s_device_profile[] =
     "{\"hardware\":{\"chip_model\":\"BK7258\","
-    "\"board_model\":\"" XIAOTAI_BOARD_ID "\"},"
+    "\"board_model\":\"" XIAOTAI_BOARD_MODEL "\"},"
     "\"firmware_family\":\"" XIAOTAI_FIRMWARE_FAMILY "\","
-    "\"firmware_version\":\"" XIAOTAI_BUILD_VERSION "\","
+    "\"build_number\":" XIAOTAI_BUILD_ID ",\"firmware_version\":\"" XIAOTAI_FIRMWARE_VERSION "\","
     "\"profiles\":{\"stream\":{\"up_audio_streamid\":10,"
     "\"up_video_streamid\":11,\"down_audio_streamid\":14,"
     "\"down_video_streamid\":15,\"up_audio_mt\":[\"alaw\"],"
@@ -1273,9 +1275,9 @@ static int obtain_device_token(const platform_services_t *services,
 static void check_firmware_update(const platform_services_t *services, const char *token)
 {
     static const char body[] =
-        "{\"board_model\":\"" XIAOTAI_BOARD_ID "\",\"chip_model\":\"BK7258\","
+        "{\"board_model\":\"" XIAOTAI_BOARD_MODEL "\",\"chip_model\":\"BK7258\","
         "\"firmware_family\":\"" XIAOTAI_FIRMWARE_FAMILY "\","
-        "\"firmware_version\":\"" XIAOTAI_BUILD_VERSION "\"}";
+        "\"build_number\":" XIAOTAI_BUILD_ID ",\"firmware_version\":\"" XIAOTAI_FIRMWARE_VERSION "\"}";
     char url[320];
     if (snprintf(url, sizeof(url), "%s/v1/device/ota/check", services->device) >= (int)sizeof(url)) return;
     char *response = NULL;
@@ -1283,18 +1285,54 @@ static void check_firmware_update(const platform_services_t *services, const cha
     int status = 0;
     int rc = http_json_request_ex(url, HTTP_JSON_POST, body, token, NULL, NULL, 0,
                                   &response, &size, &status);
-    cJSON *root = response ? cJSON_Parse(response) : NULL;
+    if (rc == BK_OK && status == 200) xiaotai_bk_ota_offer(response);
+    else BK_LOGW(TAG, "OTA check failed\n");
     if (response) os_free(response);
-    const cJSON *code = cJSON_GetObjectItemCaseSensitive(root, "code");
-    const cJSON *data = cJSON_GetObjectItemCaseSensitive(root, "data");
-    const cJSON *update = cJSON_GetObjectItemCaseSensitive(data, "has_update");
-    if (rc == BK_OK && status == 200 && cJSON_IsNumber(code) &&
-        (code->valueint == 0 || code->valueint == 200) && cJSON_IsBool(update)) {
-        BK_LOGI(TAG, "OTA check: update available=%d\n", cJSON_IsTrue(update));
-    } else {
-        BK_LOGW(TAG, "OTA check failed\n");
+}
+
+#define OTA_WORKER_STACK_BYTES 8192U
+#define OTA_WORKER_PRIORITY BEKEN_APPLICATION_PRIORITY
+static atomic_bool ota_worker_active;
+static atomic_bool ota_online;
+
+static void ota_check_worker(void *arg)
+{
+    (void)arg;
+    platform_services_t services;
+    char token[MQTT_TOKEN_MAX] = {0};
+    if (copy_cached_session(&services, token, sizeof(token)))
+        check_firmware_update(&services, token);
+    memset(token, 0, sizeof(token));
+    atomic_store(&ota_worker_active, false);
+    rtos_delete_thread(NULL);
+}
+
+static int submit_ota_worker(void)
+{
+    if (atomic_exchange(&ota_worker_active, true)) return BK_FAIL;
+    int rc = rtos_create_thread(NULL, OTA_WORKER_PRIORITY, "xiaotai_ota",
+                                ota_check_worker, OTA_WORKER_STACK_BYTES, NULL);
+    if (rc != BK_OK) {
+        atomic_store(&ota_worker_active, false);
+        BK_LOGW(TAG, "OTA worker submission failed: %d\n", rc);
     }
-    cJSON_Delete(root);
+    return rc;
+}
+
+bool xiaotai_platform_ota_online(void)
+{
+    return atomic_load(&ota_online);
+}
+
+int xiaotai_platform_ota_check(void)
+{
+    return xiaotai_platform_ota_online() ? submit_ota_worker() : BK_FAIL;
+}
+
+static void schedule_firmware_check(void)
+{
+    static xiaotai_ota_interval_t interval;
+    if (xiaotai_ota_check_due(&interval, rtos_get_time())) submit_ota_worker();
 }
 
 static int report_capabilities_with_token(const platform_services_t *services,
@@ -1507,7 +1545,8 @@ static int mqtt_online_session(const platform_services_t *services,
     if (report_capabilities_with_token(services, token) != BK_OK) {
         BK_LOGW(TAG, "online capability report failed; retry on reconnect\n");
     } else {
-        check_firmware_update(services, token);
+        atomic_store(&ota_online, true);
+        schedule_firmware_check();
     }
     uint32_t last_tx = rtos_get_time();
     unsigned heartbeat_sequence = 0U;
@@ -1538,6 +1577,7 @@ static int mqtt_online_session(const platform_services_t *services,
     }
     rc = BK_FAIL;
 done:
+    atomic_store(&ota_online, false);
     (void)mqtt_send_frame(socket_fd, 0xE0U, NULL, 0U);
     close_mqtt_socket(socket_fd);
     return rc;

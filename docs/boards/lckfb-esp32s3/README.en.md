@@ -86,7 +86,7 @@ Replace `<serial-port>` with the actual serial port. `idf.py` uses the project's
 | Board ID | `lckfb-esp32s3` |
 | Hardware revision | PCB V1.0.1 |
 | Module | ESP32-S3-WROOM-1-N16R8 |
-| Chip and platform | ESP32-S3 / ESP-IDF 5.5.5 |
+| Chip and platform | ESP32-S3 / ESP-IDF 6.1.1 |
 | Storage | 16 MB Flash, 8 MB PSRAM |
 | Display and touch | 320×240 display, capacitive touch |
 | Audio | ES7210 capture, ES8311 playback, NS4150B amplifier, AEC |
@@ -130,9 +130,9 @@ See [Interaction profiles §1.3 (Chinese)](../../product/PRODUCT_INTERACTION_PRO
 | Dependency | Pinned version or file | Source | SHA-256 |
 | --- | --- | --- | --- |
 | Host | Linux/WSL2, Git, Python 3 | [Git](https://git-scm.com/downloads), [Python](https://www.python.org/downloads/) | — |
-| ESP-IDF | `v5.5.5`, commit `b774170ff46c393eeb5e495ea37936038d3f4f4f` | [Official repository](https://github.com/espressif/esp-idf/tree/b774170ff46c393eeb5e495ea37936038d3f4f4f) | — |
-| C/C++ compiler | `xtensa-esp-elf-gcc 14.2.0`, build `esp-14.2.0_20260121` | [ESP-IDF tools manifest](https://github.com/espressif/esp-idf/blob/b774170ff46c393eeb5e495ea37936038d3f4f4f/tools/tools.json) | Installer verifies downloads against the manifest |
-| TiRTC | 2.6.3, `libTiRTC.a` | — | `87f9fc6eac5d1c5bd1bd4877fc00abdd115101e85181c035e76089343486f850` |
+| ESP-IDF | `v6.1.1`, commit `051e4c4eb20346e043cdd47bc388fde75ff8af63` | [Official repository](https://github.com/espressif/esp-idf/tree/051e4c4eb20346e043cdd47bc388fde75ff8af63) | — |
+| C/C++ compiler | `xtensa-esp-elf-gcc 15.2.0`, build `esp-15.2.0_20251204` | [ESP-IDF tools manifest](https://github.com/espressif/esp-idf/blob/051e4c4eb20346e043cdd47bc388fde75ff8af63/tools/tools.json) | Installer verifies downloads against the manifest |
+| TiRTC | 2.6.3, `libTiRTC.a` | — | `d6c6176aa845df1153e02ff043d4f640e8e73e823e15b267631e14e639d35fe9` |
 | ESP-IDF components | ESP-SR 2.4.7, LVGL 8.3.11, `esp_codec_dev` 1.6.2, `esp32-camera` 2.1.7, `esp_jpeg` 1.3.1 | [Dependency lockfile](../../../firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/dependencies.lock) | — |
 | Board components | ES7210, ES8311, touch and display components | — | — |
 
@@ -298,3 +298,7 @@ Factory reset blocks background configuration writes. Retry later if storage is 
 
 If asynchronous TiRTC startup exceeds 30 seconds, recovery commands remain available while business commands are disabled.
 Inspect or update configuration, then run `restart`. The firmware does not repeatedly initialize an SDK whose lifecycle state is unknown.
+
+## Updating to 2.0.0
+
+Install the full 2.0.0 package over USB once. Subsequent online updates use the application BIN. The initial layout is otadata 0x10000, ota_0 0x20000, ota_1 0x720000 (0x700000 each). A new OTA image is confirmed after the platform accepts the device profile. Hardware rollback testing is pending.

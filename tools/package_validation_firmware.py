@@ -85,6 +85,21 @@ def package_beken(root: Path, board: Board, output_dir: Path,
         raise ValueError("BK AP ELF does not contain the packaged build ID")
     flash_name = f'{board.id}-{full_version}-all-app.bin'
     ota_name = f'{board.id}-{full_version}-app_pack.rbl'
+    ota = None
+    if not version.startswith('1.'):
+        if identity.get('board_id') != board.id or identity.get('ota_sha256') != sha256(ota_image):
+            raise ValueError('BK OTA image does not match the finalized board and build')
+        cmake = (project_dir / 'ap/CMakeLists.txt').read_text()
+        model = re.search(r'(?m)^set\(XIAOTAI_BOARD_MODEL "([^"]+)"\)', cmake)
+        if not model:
+            raise ValueError('missing BK board model')
+        ota_name = f'{board.id}-{full_version}-ota.bin'
+        ota = dict(path=ota_name, size=ota_image.stat().st_size, sha256=identity['ota_sha256'],
+                   firmware_version=version, build_number=int(identity['build_id']),
+                   board_model=model[1], chip_model=target.upper(), firmware_family='xiaotai')
+        existing = output_dir / ota_name
+        if existing.exists() and sha256(existing) != ota['sha256']:
+            raise ValueError('versioned OTA file already exists with different contents')
     zip_path = output_dir / f"{board.id}-{full_version}-validation.zip"
 
     source_commit = git_output(root, "rev-parse", "HEAD")
@@ -130,6 +145,8 @@ def package_beken(root: Path, board: Board, output_dir: Path,
             },
             "files": records,
         }
+        if ota:
+            manifest["ota"] = ota
         archive.writestr(
             "MANIFEST.json",
             json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
@@ -210,16 +227,19 @@ def main() -> int:
                                     verification_status=args.verification_status)
             archives.extend((package, merge_package(package)))
         elif board.data["platform"] == "beken":
-            archives.append(
-                package_beken(
+            package = package_beken(
                     root,
                     board,
                     output_dir,
                     args.beken_build_profile,
                     args.verification_status,
                     variant=args.variant,
-                )
             )
+            archives.append(package)
+        with zipfile.ZipFile(package) as bundle:
+            ota = json.loads(bundle.read("MANIFEST.json")).get("ota")
+        if ota:
+            archives.append(output_dir / ota["path"])
     for directory in {path.parent for path in archives}:
         sums = "".join(f"{sha256(path)}  {path.name}\n"
                        for path in archives if path.parent == directory)

@@ -47,6 +47,7 @@ typedef int starter_media_status_t;
 #define PAGE_ROOM 11
 #define PAGE_ROOM_LEAVE_CONFIRM 12
 static atomic_int s_preferences_save_status;
+static void update_ota_notice(void){}
 static void preferences_poll(void){}
 static int page_renders;
 static bool expect_feedback;

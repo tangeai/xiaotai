@@ -4,6 +4,7 @@ xiaotai_find_repository_root(XIAOTAI_REPO_ROOT)
 set(xiaotai_platform "${XIAOTAI_REPO_ROOT}/platforms/esp-idf/waveshare_p4")
 include("${xiaotai_platform}/component_sources.cmake")
 idf_component_register(
+ LDFRAGMENTS "p4_flash_write.lf"
  SRCS "p4_video.c" ${XIAOTAI_P4_FAMILY_SRCS} ${XIAOTAI_P4_PROJECT_MEDIA_SRCS} "p4_board_probe.c"
  INCLUDE_DIRS "." ${XIAOTAI_P4_INCLUDE_DIRS}
  PRIV_INCLUDE_DIRS ${XIAOTAI_P4_PRIVATE_INCLUDE_DIRS}

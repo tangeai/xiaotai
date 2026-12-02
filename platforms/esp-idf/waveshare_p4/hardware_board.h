@@ -45,7 +45,7 @@ typedef enum {
 } hardware_audio_codec_t;
 
 typedef struct {
-	i2s_port_t i2s_port;
+	int i2s_port;
 	gpio_num_t lrck_gpio;
 	gpio_num_t mclk_gpio;
 	gpio_num_t bclk_gpio;

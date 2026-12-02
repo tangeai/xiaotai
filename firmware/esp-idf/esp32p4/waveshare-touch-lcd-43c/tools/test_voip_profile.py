@@ -16,6 +16,7 @@ def decode(text, version="", board_model=""):
     text = text.replace("XIAOTAI_BOARD_MODEL", json.dumps(board_model))
     text = text.replace("XIAOTAI_FIRMWARE_FAMILY", '"xiaotai"')
     text = text.replace("XIAOTAI_PROFILE_VERSION", json.dumps(version))
+    text = text.replace("XIAOTAI_BUILD_ID", '"112"')
     return json.loads("".join(ast.literal_eval(s) for s in re.findall(r'"(?:\\.|[^"\\])*"', text)))
 p4_manifest = json.loads((repo_root / "boards/waveshare/esp32p4-touch-lcd-43c/board.json").read_text())
 s3_manifest = json.loads((repo_root / "boards/lckfb/esp32s3/board.json").read_text())
@@ -26,8 +27,8 @@ def project_version(project_dir):
     assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",
                         match.group(1))
     return match.group(1)
-p4, s3 = (decode(text, project_version(repo_root / manifest["project_dir"]), "waveshare-p4-4.3" if manifest == p4_manifest else manifest["id"])
-          for text, manifest in zip(profiles, (p4_manifest, s3_manifest)))
+p4, s3 = (decode(text, project_version(repo_root / manifest["project_dir"]), model)
+          for text, manifest, model in zip(profiles, (p4_manifest, s3_manifest), ("waveshare-p4-4.3", "lckfb-esp32s3")))
 assert p4["hardware"] == {
     "chip_model": "ESP32-P4",
     "board_model": "waveshare-p4-4.3",
@@ -55,7 +56,7 @@ assert voip["object_fit"] == "contain" and voip["video_res_mode"] == "fit_screen
 assert len(json.dumps(p4, separators=(",", ":")).encode()) <= 16 * 1024
 assert s3["hardware"] == {
     "chip_model": "ESP32-S3",
-    "board_model": s3_manifest["id"],
+    "board_model": "lckfb-esp32s3",
 }
 assert s3["firmware_version"] == project_version(repo_root / s3_manifest["project_dir"])
 assert set(s3["profiles"]) == {"stream", "call", "voip"}

@@ -16,11 +16,17 @@ def runtime_config(source):
                   source.index("#define RUNTIME_QUEUE_DEPTH")]
 
 
+EXPECTED_MODELS = {"p4": "waveshare-p4-4.3", "lckfb": "lckfb-esp32s3",
+                   "m5stack": "m5stack-esp32s3-cores3-lite"}
+
+
 def selected_defines(board):
     paths = {"p4": "esp32p4/waveshare-touch-lcd-43c", "lckfb": "esp32s3/lckfb-esp32s3-xiaotai",
              "m5stack": "esp32s3/m5stack-cores3-lite"}
     cmake = (ROOT / "firmware/esp-idf" / paths[board] / "components/starter_runtime/CMakeLists.txt").read_text()
     definitions = re.findall(r'(XIAOTAI_(?:BOARD_\w+|FIRMWARE_FAMILY))=("[^"\n]+"|\d+)', cmake)
+    definitions.extend([("XIAOTAI_BOARD_MODEL", re.search(r'set\(XIAOTAI_BOARD_MODEL ("[^"]+")\)', cmake)[1]),
+                        ("XIAOTAI_FIRMWARE_FAMILY", '"xiaotai"')])
     return f"#define CONFIG_IDF_TARGET_ESP32P4 {int(board == 'p4')}\n" + "".join(
         f"#define {name} {value}\n" for name, value in definitions)
 
@@ -96,9 +102,10 @@ static int platform_client_request_timeout(int service,const char *url,
 '''
 
 
-def requests(board):
+def requests(board, build_number=112):
     source = RUNTIME.read_text()
-    code = selected_defines(board) + runtime_config(source) + FAKES
+    build = "" if build_number is None else f"#define XIAOTAI_PROFILE_BUILD_NUMBER {build_number}\n"
+    code = selected_defines(board) + build + runtime_config(source) + FAKES
     code += "\n".join(function(source, n) for n in
                       ("request_device_profile", "check_firmware_update", "dial_contact", "accept_call"))
     code += r'''
@@ -124,20 +131,26 @@ int main(void){
 
 class CameraRotationReportTest(unittest.TestCase):
     def test_firmware_identity_in_profile(self):
-        for board, model in (("p4", "waveshare-p4-4.3"),
-                             ("lckfb", "lckfb-esp32s3"), ("m5stack", "m5stack-esp32s3-cores3-lite")):
-            with self.subTest(board=board):
-                result = requests(board)
-                profile = result["/v1/device/profile"]
-                self.assertEqual(result["/v1/device/ota/check"], {**profile["hardware"],
-                    "firmware_family": "xiaotai", "firmware_version": profile["firmware_version"]})
-                self.assertEqual(profile["hardware"]["board_model"], model)
-                self.assertEqual(profile["firmware_family"], "xiaotai")
+        for board in ("p4", "lckfb", "m5stack"):
+            for number in (112, None):
+                with self.subTest(board=board, number=number):
+                    result = requests(board, number)
+                    profile = result["/v1/device/profile"]
+                    expected = {"board_model": EXPECTED_MODELS[board],
+                                "chip_model": "ESP32-P4" if board == "p4" else "ESP32-S3",
+                                "firmware_family": "xiaotai", "firmware_version": "1.2.3"}
+                    if number is not None:
+                        expected["build_number"] = number
+                    identity = {**profile["hardware"],
+                                **{k: profile[k] for k in ("firmware_family", "firmware_version", "build_number")
+                                   if k in profile}}
+                    self.assertEqual(identity, expected)
+                    self.assertEqual(result["/v1/device/ota/check"], expected)
 
     def test_cores3_stream_and_capabilities_report_numeric_180(self):
         result = requests("m5stack")
         profile = result["/v1/device/profile"]
-        self.assertEqual(profile["hardware"]["board_model"], "m5stack-esp32s3-cores3-lite")
+        self.assertEqual(profile["hardware"]["board_model"], EXPECTED_MODELS["m5stack"])
         for scene in ("stream", "call", "voip"):
             self.assertEqual(profile["profiles"][scene].get("camera_rotation"), 180)
         self.assertEqual(profile["profiles"]["stream"]["up_video_mt"], ["mjpeg"])

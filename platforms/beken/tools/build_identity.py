@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Create a boot-visible ID and bind it to the final BK7258 flash image."""
 
+import gzip
 import hashlib
+import subprocess
+import struct
+import zlib
 import json
 import fcntl
 import re
@@ -65,6 +69,26 @@ def prepare(directory, version, source_commit, counter_file,
         (directory / soc / 'CMakeCache.txt').unlink(missing_ok=True)
 
 
+def verify_ota_image(image, cp, ap, ap_offset):
+    """Decode the pinned SDK's non-A/B RBL format before admitting it to delivery."""
+    header, body = image[:96], image[96:]
+    if (len(header) != 96 or header[:6] != b'RBL\0\x02\x01' or header[12:16] != b'app\0'
+            or struct.unpack_from('<I', header, 92)[0] != zlib.crc32(header[:92])
+            or struct.unpack_from('<I', header, 76)[0] != zlib.crc32(body)
+            or struct.unpack_from('<I', header, 88)[0] != len(body)):
+        raise ValueError('invalid OTA RBL header, length or CRC')
+    # Public non-secure SDK packager constants (AES-256-CBC with PKCS7).
+    iv = b'0123456789ABCDEF'
+    decrypted = subprocess.run(['openssl', 'enc', '-d', '-aes-256-cbc', '-K',
+                                (iv * 2).hex(), '-iv', iv.hex()], input=body,
+                               stdout=subprocess.PIPE, check=True)
+    raw = gzip.decompress(decrypted.stdout)
+    expected = cp.ljust(ap_offset, b'\xff') + ap
+    expected += b'\xff' * (-len(expected) % 64)
+    if len(raw) != struct.unpack_from('<I', header, 84)[0] or raw != expected:
+        raise ValueError('OTA payload differs from this build CP/AP')
+
+
 def finalize(directory, artifact, ap_elf):
     path = directory / "build_identity.json"
     value = json.loads(path.read_text())
@@ -98,6 +122,17 @@ def finalize(directory, artifact, ap_elf):
         label = 'AP' if name == 'app1.bin' else 'CP'
         if actual[:len(expected)] != expected:
             raise ValueError(f"packaged {label} payload differs from the linked binary")
+    if not value['version'].startswith('1.'):
+        rbl = (artifact.parent / 'app_pack.rbl').read_bytes()
+        parts = {p['firmware']: int(p['start_addr'], 0) for p in package['section']}
+        gap = parts['app1.bin'] - parts['app.bin']
+        logical_gap = gap // 34 * 32 if package['crc_enable'] else gap
+        verify_ota_image(rbl, cp_bin.read_bytes(), binaries['app1.bin'].read_bytes(), logical_gap)
+        table = json.loads((directory / 'partitions/partitions.json').read_text())['section']
+        slot = next(p for p in table if p['Name'] == 'ota')
+        if 5 * len(rbl) > 4 * slot['Size']:
+            raise ValueError('BK OTA staging partition lacks the 25% size margin')
+        value['ota_sha256'] = hashlib.sha256(rbl).hexdigest()
     digest = hashlib.sha256(image).hexdigest()
     named = artifact.with_name(
         f"{value['board_id']}-{value['build_version']}-all-app.bin")

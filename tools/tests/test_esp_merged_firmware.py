@@ -12,6 +12,7 @@ import zipfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import merge_esp_firmware as merged
 import package_validation_firmware as packaging
+from test_esp_package_identity import image
 from board_registry import Board
 from release_firmware import release_plan
 
@@ -23,18 +24,18 @@ class MergedFirmwareTests(unittest.TestCase):
         self.directory = Path(self.temp.name)
 
     def fixture(self, chip='esp32s3', *, overlap=False, corrupt=False,
-                verification_status='BUILD_VERIFIED_HIL_PENDING'):
+                verification_status='BUILD_VERIFIED_HIL_PENDING', version='1.0.1+build.2', image_version=None):
         board = ('lckfb-esp32s3' if chip == 'esp32s3' else
                  'waveshare-esp32p4-touch-lcd-43c-v10')
-        version = '1.0.1+build.2'
         package = self.directory / f'{board}-{version}-validation.zip'
+        app = image(b'ELF', version=image_version or version, chip=9 if chip == 'esp32s3' else 18)
         self.parts = [(0 if chip == 'esp32s3' else 0x2000, 'bootloader/bootloader.bin', b'BOOT'),
                       (0x8000, 'partition_table/partition-table.bin', b'PART'),
-                      (0x10000, 'app.bin', b'APPLICATION')]
+                      (0x10000, 'app.bin', app)]
         if chip == 'esp32p4':
             self.parts.insert(2, (0xd000, 'ota_data_initial.bin', b'OTA'))
         if overlap:
-            self.parts[-1] = (0x8001, 'app.bin', b'APPLICATION')
+            self.parts[-1] = (0x8001, 'app.bin', app)
         files = {hex(offset): name for offset, name, _ in self.parts}
         settings = {'flash_mode': 'dio', 'flash_freq': '80m',
                     'flash_size': '16MB' if chip == 'esp32s3' else '32MB'}
@@ -49,7 +50,7 @@ class MergedFirmwareTests(unittest.TestCase):
                     'sha256': hashlib.sha256(data).hexdigest()} for name, data in payloads.items()]
         manifest = {'board_id': board, 'project_version': version,
                     'verification_status': verification_status,
-                    'image_identity': {'target': chip},
+                    'image_identity': {'target': chip, 'version': version},
                     'application': records[2 if chip == 'esp32s3' else 3],
                     'flash_files': [{'offset': offset, 'file': name} for offset, name in files.items()],
                     'files': records}
@@ -58,6 +59,23 @@ class MergedFirmwareTests(unittest.TestCase):
                 z.writestr(name, b'corrupt' if corrupt and name == 'app.bin' else data)
             z.writestr('MANIFEST.json', json.dumps(manifest))
         return package
+
+    def test_merge_requires_allocated_build(self):
+        with self.assertRaisesRegex(ValueError, 'build'):
+            merged.merged_inputs(self.fixture(version='2.0.0'))
+
+    def test_merge_rejects_unversioned_app_in_numbered_archive(self):
+        with self.assertRaisesRegex(ValueError, 'version'):
+            merged.merged_inputs(self.fixture(image_version='1.0.1'))
+
+    def test_s3_v2_rejects_factory_only_first_flash(self):
+        with self.assertRaisesRegex(ValueError, 'OTA application slots'):
+            merged.merged_inputs(self.fixture(version='2.0.0+build.2'))
+
+    def test_p4_v2_requires_factory_upgrader(self):
+        package = self.fixture('esp32p4', version='2.0.0+build.73')
+        with self.assertRaisesRegex(ValueError, 'factory'):
+            merged.merged_inputs(package)
 
     def test_merged_inherits_verified_package_status(self):
         package = self.fixture(verification_status='HIL_VERIFIED')

@@ -6,10 +6,9 @@
 
 欢迎修复问题、补充测试、适配开发板或接入新的芯片平台。开始修改前，请先确认变更属于产品、平台、板卡还是固件组合层，避免把可复用逻辑写进某一块板的工程。
 
-当前 ESP32-S3、ESP32-P4 工程统一使用 **ESP-IDF v5.5.5**（提交
-`b774170ff46c393eeb5e495ea37936038d3f4f4f`）。构建前在仓库根目录执行
-`. tools/activate_esp_idf.sh`，再用 `idf.py --version` 核对。组件清单中的
-`>=5.5,<5.6` 是兼容范围，不是当前构建版本；第三方 SDK 的历史编译版本另见其清单。
+当前 ESP32-S3、ESP32-P4 工程统一使用 **ESP-IDF v6.1.1**（提交
+`051e4c4eb20346e043cdd47bc388fde75ff8af63`）。构建前在仓库根目录执行
+`. tools/activate_esp_idf.sh`，再用 `idf.py --version` 核对。第三方 SDK 的原始编译版本见随库清单。
 
 ## 分支、PR 与发布流程
 
@@ -317,8 +316,13 @@ bash tools/check.sh
 
 ### 版本与名称
 
+能力上报的 `hardware.board_model` 和 OTA 检查的 `board_model` 取在线烧录目录的 slug，在各板的 CMake 配置中写成固定的 `XIAOTAI_BOARD_MODEL`。板卡 `id` 用于构建和文件名。两接口均上报 `chip_model`、`firmware_family`（本仓库为 `xiaotai`）、三段式 `firmware_version` 和整数 `build_number`。能力上报的芯片型号位于 `hardware`，OTA 检查五项均位于顶层。服务端先比较语义版本，同版本再比较构建号。原生 ESP 构建缺少构建号时省略该字段，发布包须带构建号。
+
+ESP32 固件按产品版本选择构建基准：小钛 1.x 使用 ESP-IDF 5.5.x，维护时检出对应的 1.x 源码；小钛 2.0.0 使用 ESP-IDF 6.1.1。打包时核对应用 BIN 内嵌的 IDF 版本。
+
 产品版本由发布负责人指定为 `major.minor.patch`，构建、失败和重试均不修改它。
-ESP-IDF 从工程 `PROJECT_VER` 读取，BK7258 从工程 `VERSION.md` 读取。
+ESP-IDF 从工程 `PROJECT_VER` 读取，BK7258 从工程 `VERSION.md` 读取。小钛 2.0.0 起，五块板（含两块 BK7258）使用同一产品版本。
+
 BK、立创 ESP32-S3、微雪 ESP32-P4、M5 各自维护 `BUILD_NUMBER`，生成
 `1.0.1+build.N` 用于启动身份和取证。BK 由原生脚本递增；S3/P4 由
 `tools/build.py` 在实际编译前递增，原生 CMake 重配置复用本次编号。
@@ -460,3 +464,11 @@ python3 tools/release_firmware.py --package <导出目录中的ZIP> --merged <�
 - 第三方 SDK、库、模型、字体和媒体资源符合其许可证。
 
 本项目自有源码和文档采用 [MIT License](LICENSE)。第三方内容仍按[第三方清单](THIRD_PARTY.md)及其原始许可处理。
+
+## OTA 检查响应（待平台联调确认）
+
+```json
+{"code":0,"data":{"has_update":true,"firmware_version":"2.0.0","build_number":120,"url":"https://example.com/device-ota.bin","size":1048576,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+```
+
+先比较三段版本，版本相同时比较整数构建号。上例地址、长度与摘要仅用于说明格式。
