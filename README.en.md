@@ -4,11 +4,11 @@
 
 [中文](README.md) · [English](README.en.md)
 
-Flash open-source firmware from your desktop browser to turn a dev board into a device for **WeChat calls, browser live view and two-way audio, device intercom, and AI (artificial intelligence) chat**. No local toolchain is required to try a release; you can also build from source.
+XiaoTai brings **WeChat calls, browser live view and two-way audio, device intercom, and AI chat** to development boards. Flash a published ESP32 or BK7258 firmware image from a desktop browser, or install the XiaoTai Linux application on a Luckfox RV1106 board.
 
 ![XiaoTai features: AI chat, WeChat calls, device intercom, and remote real-time audio and video](docs/images/xiaotai.gif)
 
-▶ [Watch demo video on Bilibili (Chinese)](https://www.bilibili.com/video/BV1JpsP63EhY/) · **Quick start**: choose a board → open the [XiaoTai Web Flasher](https://xiaotai.chat/web-flasher/) → configure Wi-Fi → bind the device.
+▶ [Watch demo video on Bilibili (Chinese)](https://www.bilibili.com/video/BV1JpsP63EhY/) · [ESP32 / BK7258 Web Flasher](https://xiaotai.chat/web-flasher/) · [RK RV1106 first-time installation (Chinese)](apps/rv1106/docs/flash.md)
 
 **Online service**: Individuals can self-register and bind devices on [xiaotai.chat](https://xiaotai.chat) with no usage or time cap for test devices. WeChat voice calls work via the Tange XiaoTai Mini Program with no extra credentials required; custom model APIs and self-hosted backends are also supported.
 
@@ -23,8 +23,9 @@ Match the physical model, PCB (printed circuit board) revision, and display vari
 | <img src="docs/images/boards/waveshare-esp32p4-touch-lcd-43c-v10.webp" alt="Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 board" width="180"> | Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3<br>PCB V1.0<br>`waveshare-esp32p4-touch-lcd-43c-v10` | 4.3" 800×480 touchscreen<br>WeChat audio/video calls, browser live view & intercom, AI chat | [Downloads](docs/downloads.en.md#waveshare-esp32p4-touch-lcd-43c-v10)<br>[Flashing guide](docs/boards/waveshare-esp32p4-touch-lcd-43c-v10/README.en.md#flashing) |
 | <img src="docs/images/boards/m5stack-cores3-lite.webp" alt="M5Stack CoreS3-Lite board" width="180"> | M5Stack CoreS3-Lite<br>K128-Lite · ILI9342C display<br>`m5stack-cores3-lite` | 320×240 touchscreen<br>WeChat voice calls, browser live view & intercom, AI chat, group intercom | [Downloads](docs/downloads.en.md#m5stack-cores3-lite)<br>[Flashing guide](docs/boards/m5stack-cores3-lite/README.en.md#flashing) |
 | <img src="docs/images/boards/mgkfb-bk7258.webp" alt="MGKFB BK7258 AI toy board with dual-eye displays" width="180"> | MGKFB BK7258 AI toy board<br>Dual-eye displays · 8 MiB Flash<br>`mgkfb-bk7258` | Dual-eye displays + physical buttons<br>WeChat voice calls, browser live view & intercom, AI chat | [Downloads](docs/downloads.en.md#mgkfb-bk7258)<br>[Flashing guide](docs/boards/mgkfb-bk7258/README.en.md#flashing) |
+| <img src="apps/rv1106/docs/assets/luckfox-pico-ultra-w.png" alt="Luckfox Pico Ultra W with MIS5001 camera and touchscreen" width="180"> | [Luckfox Pico Ultra W](apps/rv1106/README.md)<br>Rockchip (RK) RV1106 · Buildroot Linux | 720×720 touchscreen, MIS5001 camera, Wi-Fi<br>AI chat, WeChat audio/video calls, device and group intercom | [Build the app](apps/rv1106/docs/build.md)<br>[First-time flashing](apps/rv1106/docs/flash.md)<br>[Install and update](apps/rv1106/docs/deploy.md) (guides in Chinese) |
 
-See the [complete board catalog](docs/boards/README.en.md) and [Firmware downloads](docs/downloads.en.md) for full specs and archives.
+See the [complete board catalog](docs/boards/README.en.md) for full specifications and [Firmware downloads](docs/downloads.en.md) for archived ESP32 and BK7258 releases.
 
 Example pictures:
 
@@ -32,7 +33,7 @@ Example pictures:
 
 ## Flash the firmware
 
-Flash directly from desktop Chrome or Edge (typically 2–3 minutes) without installing a build toolchain:
+For an RK RV1106, use the Luckfox tools to flash Linux the first time. If a matching system is already installed, go straight to [installing or updating the application](apps/rv1106/docs/deploy.md). For ESP32 and BK7258, use desktop Chrome or Edge (typically 2–3 minutes):
 
 1. Connect the board to your computer with a data-capable USB cable and close any serial monitor using that port.
 2. Open the [XiaoTai Web Flasher](https://xiaotai.chat/web-flasher/), select the chip family, and click **Connect device** to pick the board's serial port.
@@ -44,22 +45,22 @@ See each board's flashing guide above for USB ports and download mode. For a dow
 
 ## First use
 
-1. **Configure Wi-Fi**: After reboot, connect to the open `XiaoTai-XXXX` hotspot ("no internet" is expected). Visit `http://192.168.6.1` if the portal does not open, then submit your 2.4 GHz Wi-Fi credentials.
+1. **Configure Wi-Fi**: On the RK RV1106 touchscreen, tap the Wi-Fi icon in the upper-right corner of the home screen, select your network, and enter its password. On ESP32 and BK7258, connect to the open `XiaoTai-XXXX` hotspot after reboot ("no internet" is expected). Visit `http://192.168.6.1` if the portal does not open, then submit your 2.4 GHz Wi-Fi credentials.
 2. **Bind the device**: Reconnect to the internet, open the [XiaoTai devices page](https://xiaotai.chat/devices), and enter the six-digit code shown or spoken by the device under Add device.
 3. **Start using**: Start AI chat or WeChat calls on the device, and open live view and two-way audio on the web page. Boards such as LCKFB ESP32-S3 use WeChat voice calls while streaming camera video to browser live view; see each board guide for details.
-4. **Reset and troubleshoot**: To change Wi-Fi or rebind, use Device settings → Reset device on touchscreens (see the board guide for button/serial reset) and avoid arbitrary full-chip erase. Check the board guide's troubleshooting section first; include board ID, firmware version, audio/video direction, and serial logs when reporting issues.
+4. **Reset and troubleshoot**: For RV1106 Wi-Fi and binding, see the [RV1106 guide (Chinese)](apps/rv1106/docs/features.md). On MCU boards, to change Wi-Fi or rebind, use Device settings → Reset device on touchscreens (see the board guide for button/serial reset) and avoid arbitrary full-chip erase. Check the board guide's troubleshooting section first; include board ID, firmware version, audio/video direction, and serial logs when reporting issues.
 
 ## Get involved
 
 Pick the entry point that fits you:
 
-- **Flash and try it**: If you have one of the boards above, flash it from the [XiaoTai Web Flasher](https://xiaotai.chat/web-flasher/). Share photos or ask setup questions in [GitHub Discussions](https://github.com/tangeai/xiaotai/discussions) rather than opening an issue for usage help.
+- **Try it on hardware**: Follow the installation guide for your model in the table above. Share photos or ask setup questions in [GitHub Discussions](https://github.com/tangeai/xiaotai/discussions) rather than opening an issue for usage help.
 - **Help without writing firmware**: Submit serial logs, board photos matching the exact PCB revision, flashing troubleshooting notes, or fixes for Chinese/English documentation mismatches.
 - **Write code or add a board**: Start with issues labeled [`good first issue`](https://github.com/tangeai/xiaotai/labels/good%20first%20issue), or follow [Adding a board](CONTRIBUTING.en.md#adding-a-board) to register new hardware.
 
 ## Build from source
 
-You do not need a development environment to use prebuilt firmware. For development, clone the source and inspect the board registry:
+For the RK RV1106, follow the [standalone Ubuntu build guide (Chinese)](apps/rv1106/docs/build.md) to create an installable Linux application package. For ESP32 and BK7258 firmware, use the board registry and build commands below.
 
 ```bash
 git clone https://github.com/tangeai/xiaotai.git
@@ -82,7 +83,7 @@ ESP32-S3 / ESP32-P4 use **ESP-IDF v6.1.1**. Run `. tools/activate_esp_idf.sh` be
 
 ## Related repositories
 
-The repositories below cover other hardware lines of the same product; firmware and development for the five boards above stay in this repository (`tangeai/xiaotai`):
+The source for all six products above is in this repository. The XiaoTai family also has dedicated ESP32 and Lierda repositories.
 
 - XiaoTai ESP32: [tangeai/xiaotai-esp32](https://github.com/tangeai/xiaotai-esp32)
 - XiaoTai Lierda: [tangeai/xiaotai-lierda](https://github.com/tangeai/xiaotai-lierda)

@@ -4,11 +4,11 @@
 
 [中文](README.md) · [English](README.en.md)
 
-用电脑浏览器把开源固件刷到开发板上，就能实现 **微信通话、网页实时看画面与对讲、设备互呼和 AI（人工智能）聊天**。无需先装编译环境，可直接烧录体验，也可从源码开发自己的设备。
+小钛让开发板支持 **微信通话、网页实时看画面与对讲、设备互呼和 AI（人工智能）聊天**。ESP32 和 BK7258 可以用电脑浏览器烧录已发布的固件，瑞芯微 RV1106 在幸狐 Linux 系统上安装小钛应用。
 
 ![探鸽小钛功能示意：运行小钛固件的设备可接入 AI 聊天、微信通话、设备对讲和远程实时音视频](docs/images/xiaotai.gif)
 
-▶ [观看 B 站演示视频](https://www.bilibili.com/video/BV1JpsP63EhY/) · **快速开始**：选择开发板 → 打开[小钛网页烧录工具](https://xiaotai.chat/web-flasher/) → 配置 Wi-Fi → 绑定设备。
+▶ [观看 B 站演示视频](https://www.bilibili.com/video/BV1JpsP63EhY/) · [ESP32 / BK7258 网页烧录](https://xiaotai.chat/web-flasher/) · [RK RV1106 首次安装](apps/rv1106/docs/flash.md)
 
 **在线服务说明**：个人可在 [xiaotai.chat](https://xiaotai.chat) 自助注册并绑定设备，测试设备当前暂无用量与时长限制；微信语音通话已由「探鸽小钛」小程序接入，无需个人额外申请资质；也支持更换自有模型接口或自建业务服务器。
 
@@ -23,8 +23,9 @@
 | <img src="docs/images/boards/waveshare-esp32p4-touch-lcd-43c-v10.webp" alt="微雪 ESP32-P4-WIFI6-Touch-LCD-4.3 开发板" width="180"> | 微雪 ESP32-P4-WIFI6-Touch-LCD-4.3<br>PCB V1.0<br>`waveshare-esp32p4-touch-lcd-43c-v10` | 4.3 寸 800×480 触摸屏<br>微信音视频通话、网页看画面对讲、AI 对话 | [下载固件](docs/downloads.md#waveshare-esp32p4-touch-lcd-43c-v10)<br>[烧录指南](docs/boards/waveshare-esp32p4-touch-lcd-43c-v10/README.md#烧录) |
 | <img src="docs/images/boards/m5stack-cores3-lite.webp" alt="M5Stack CoreS3-Lite 开发板" width="180"> | M5Stack CoreS3-Lite<br>K128-Lite · ILI9342C 屏幕<br>`m5stack-cores3-lite` | 320×240 触摸屏<br>微信语音通话、网页看画面对讲、AI 对话、多人对讲 | [下载固件](docs/downloads.md#m5stack-cores3-lite)<br>[烧录指南](docs/boards/m5stack-cores3-lite/README.md#烧录) |
 | <img src="docs/images/boards/mgkfb-bk7258.webp" alt="觅感 AI 玩具开发板 BK7258 双屏眼睛" width="180"> | 觅感 AI 玩具开发板 BK7258<br>双屏眼睛 · 8 MiB Flash<br>`mgkfb-bk7258` | 双屏眼睛 + 实体按键<br>微信语音通话、网页看画面对讲、AI 对话 | [下载固件](docs/downloads.md#mgkfb-bk7258)<br>[烧录指南](docs/boards/mgkfb-bk7258/README.md#烧录) |
+| <img src="apps/rv1106/docs/assets/luckfox-pico-ultra-w.png" alt="幸狐 Pico Ultra W、MIS5001 摄像头与触摸屏实拍" width="180"> | [幸狐 Luckfox Pico Ultra W](apps/rv1106/README.md)<br>瑞芯微（RK）RV1106 · Buildroot Linux | 720×720 触摸屏、MIS5001 摄像头、Wi-Fi<br>AI 对话、微信音视频通话、设备互呼、多人对讲 | [编译应用](apps/rv1106/docs/build.md)<br>[首次烧录](apps/rv1106/docs/flash.md)<br>[安装与更新](apps/rv1106/docs/deploy.md) |
 
-完整规格与历史版本见[完整开发板目录](docs/boards/README.md)与[固件下载](docs/downloads.md)。
+完整规格见[完整开发板目录](docs/boards/README.md)。ESP32 和 BK7258 的历史版本见[固件下载](docs/downloads.md)。
 
 以下是实例图片。
 
@@ -32,7 +33,7 @@
 
 ## 烧录
 
-使用电脑上的 Chrome 或 Edge 浏览器即可直接烧录（通常约 2~3 分钟），无需安装编译工具链：
+RK RV1106 首次用幸狐工具烧录 Linux，已有匹配系统的板子可以直接[安装或更新应用](apps/rv1106/docs/deploy.md)。ESP32 和 BK7258 使用电脑上的 Chrome 或 Edge 即可直接烧录（通常约 2~3 分钟）：
 
 1. 用支持数据传输的 USB 线连接开发板与电脑，关闭占用串口的终端软件。
 2. 打开[小钛网页烧录工具](https://xiaotai.chat/web-flasher/)，选择芯片平台并点击 **连接设备** 选中串口。
@@ -44,22 +45,22 @@
 
 ## 首次体验
 
-1. **配置 Wi-Fi**：烧录重启后连接设备广播的 `XiaoTai-XXXX` 热点（提示无互联网属正常），未自动弹出配网页时访问 `http://192.168.6.1`，提交 2.4 GHz Wi-Fi 密码。
+1. **配置 Wi-Fi**：RK RV1106 在触屏首页点右上角 Wi-Fi 图标，选择网络并输入密码。ESP32 和 BK7258 重启后连接设备广播的 `XiaoTai-XXXX` 热点（提示无互联网属正常），未自动弹出配网页时访问 `http://192.168.6.1`，提交 2.4 GHz Wi-Fi 密码。
 2. **绑定设备**：手机切回外网登录[小钛设备页](https://xiaotai.chat/devices)，在“添加设备”中输入设备显示或播报的 6 位验证码。
 3. **开始使用**：在设备端发起 AI 对话或微信通话，在网页设备页打开实时查看与双向对讲。立创·实战派 ESP32-S3 等板卡当前为微信语音通话，摄像头画面用于网页实时查看，各板差异见对应指南。
-4. **重置与排查**：更换网络或重新绑定，在触摸屏进入“设备设置 → 重置设备”（无触摸屏见各板指南），不要随意全片擦除。遇到问题先查对应板卡指南的“排查”一节；反馈时请附板卡 ID、固件版本、操作/音视频方向与串口日志。
+4. **重置与排查**：RV1106 的换网与绑定步骤见[功能与操作](apps/rv1106/docs/features.md)。MCU 板更换网络或重新绑定，在触摸屏进入“设备设置 → 重置设备”（无触摸屏见各板指南），不要随意全片擦除。遇到问题先查对应板卡指南的“排查”一节；反馈时请附板卡 ID、固件版本、操作/音视频方向与串口日志。
 
 ## 参与
 
 欢迎按自己的方式参与小钛项目：
 
-- **直接烧录体验**：手里有上表开发板时，打开[小钛网页烧录工具](https://xiaotai.chat/web-flasher/)即可体验。欢迎在 [GitHub Discussions](https://github.com/tangeai/xiaotai/discussions) 晒出你的设备或发帖求助；使用问题请优先发在 Discussions，不要直接堆进 Issues。
+- **直接上板体验**：按上表中对应型号的指南安装。欢迎在 [GitHub Discussions](https://github.com/tangeai/xiaotai/discussions) 晒出你的设备或发帖求助；使用问题请优先发在 Discussions，不要直接堆进 Issues。
 - **不改代码也能帮忙**：欢迎补充串口日志、与 PCB 版本一致的板卡实拍照片、烧录排查步骤，或修正中英文文档不一致的地方。
 - **提交代码或适配新板**：想改代码可先看标有 [`good first issue`](https://github.com/tangeai/xiaotai/labels/good%20first%20issue) 的任务；想接入新开发板，请按[新增开发板](CONTRIBUTING.md#新增开发板)准备资料并提交登记。
 
 ## 从源码编译
 
-不修改固件时，无需安装开发环境。二次开发先下载源码并查看板卡清单：
+RK RV1106 使用独立的 [Ubuntu 构建流程](apps/rv1106/docs/build.md)，生成可单独安装的应用包。ESP32 和 BK7258 使用以下固件构建入口：
 
 ```bash
 git clone https://github.com/tangeai/xiaotai.git
@@ -84,7 +85,7 @@ SDK（软件开发工具包）和工具链。测试、打包与发布要求见[�
 
 ## 相关仓库
 
-以下仓库为同一产品的其他硬件线；上表五块开发板的固件下载与开发入口均在本仓库（`tangeai/xiaotai`）：
+上表六款产品的源码均在本仓库。另可参阅小钛系列的 ESP32 和利尔达仓库。
 
 - 小钛 ESP32：[tangeai/xiaotai-esp32](https://github.com/tangeai/xiaotai-esp32)
 - 小钛 Lierda（利尔达）：[tangeai/xiaotai-lierda](https://github.com/tangeai/xiaotai-lierda)

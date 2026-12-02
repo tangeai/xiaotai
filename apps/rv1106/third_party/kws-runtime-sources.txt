@@ -1,0 +1,27 @@
+Offline wake-word CPU inference runtime (no network, capture or playback)
+
+TensorFlow Lite Micro, Apache-2.0
+https://github.com/tensorflow/tflite-micro
+commit 964e43d7ee3e82fe6abb6075b7f50506eafce79b
+Uses reference integer kernels; no board SDK modifications.
+ARMv7 build uses explicit -O3 for TFLM core, kernels and third-party kernels,
+with Cortex-A7 / NEON-VFPv4 / hard-float flags and no fast-math. This permits
+compiler vectorization without changing the integer quantization contract.
+The separate gen_o3 output directory excludes stale -Os/-O2 build objects.
+The installed build-manifest.txt records revisions, options and library SHA-256.
+
+FlatBuffers, Apache-2.0
+https://github.com/google/flatbuffers
+commit 187240970746d00bbd26b0f5873ed54d2477f9f3 (v25.9.23)
+
+KissFFT, BSD-3-Clause
+https://github.com/mborgerding/kissfft
+commit 7bce4153c6bc8aba2db0e889e576f9d00505cbe1 (131.2.0)
+Transitive TFLM build dependency; unused objects are discarded by section GC.
+
+printf, MIT
+https://github.com/eyalroz/printf
+commit f8ed5a9bd9fa8384430973465e94aa14c925872d
+
+The optional model and classification head are separately licensed inputs.
+See assets/kws/README.md and docs/build.md for the required pairing.
