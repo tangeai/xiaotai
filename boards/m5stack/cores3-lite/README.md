@@ -1,6 +1,6 @@
 # M5Stack CoreS3-Lite
 
-当前工程使用 **ESP-IDF v5.5.5**，目标为 K128-Lite、16 MB Flash / 8 MB **Quad PSRAM**。
+当前工程使用 **ESP-IDF v6.1.1**，目标为 K128-Lite、16 MB Flash / 8 MB **Quad PSRAM**。
 完整步骤见[开发板指南](../../../docs/boards/m5stack-cores3-lite/README.md)。
 硬件来源、冲突和旧工程参考理由见[资料说明](SOURCES.md)，证据等级见 `hardware-ir.json`。
 

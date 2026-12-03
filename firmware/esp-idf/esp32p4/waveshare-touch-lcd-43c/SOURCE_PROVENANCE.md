@@ -17,7 +17,7 @@
 
 ## 构建依赖
 
-- ESP-IDF 5.5.5（`v5.5.5`，提交 `b774170ff46c393eeb5e495ea37936038d3f4f4f`）；
+- ESP-IDF 6.1.1（`v6.1.1`，提交 `051e4c4eb20346e043cdd47bc388fde75ff8af63`）；
 - ESP32-P4 版 TiRTC SDK，身份和校验值见 `../../../../platforms/esp-idf/third_party/tirtc/esp32p4/rev-lt3-idf6.1.1/manifest/build-info.env` 与
   `../../../../platforms/esp-idf/third_party/tirtc/esp32p4/rev-lt3-idf6.1.1/SHA256SUMS.txt`；
 - 其他 ESP-IDF 组件的解析版本见 `dependencies.lock`。
