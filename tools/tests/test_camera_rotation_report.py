@@ -153,6 +153,11 @@ class CameraRotationReportTest(unittest.TestCase):
         self.assertEqual(profile["hardware"]["board_model"], EXPECTED_MODELS["m5stack"])
         for scene in ("stream", "call", "voip"):
             self.assertEqual(profile["profiles"][scene].get("camera_rotation"), 180)
+        voip = profile["profiles"]["voip"]
+        self.assertAlmostEqual(voip["aspect_ratio"], 320 / 240)
+        self.assertEqual(voip["object_fit"], "contain")
+        self.assertNotIn("video_res_mode", voip)
+        for scene in ("stream", "call"):
             self.assertNotIn("aspect_ratio", profile["profiles"][scene])
             self.assertNotIn("object_fit", profile["profiles"][scene])
         self.assertEqual(profile["profiles"]["stream"]["up_video_mt"], ["mjpeg"])

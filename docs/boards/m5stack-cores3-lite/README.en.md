@@ -89,7 +89,7 @@ When a video call connects, the device sends its camera feed to the phone and dr
 
 Home quick-call defaults to video, and WeChat contacts offer voice and video. Room PTT uses the shared room runtime.
 
-With the camera at the top, `stream/call/voip.camera_rotation` and device-call request/answer metadata report numeric `180`. H5 and WeChat video receivers rotate the original MJPEG frames accordingly. The device resubmits its capabilities after upgrading and reconnecting.
+With the camera at the top, `stream/call/voip.camera_rotation` and device-call request/answer metadata report numeric `180`. H5 and WeChat video receivers rotate the original MJPEG frames accordingly. The WeChat VoIP profile also reports `aspect_ratio=1.3333333333` (4:3) and `object_fit=contain` so the phone can scale the full frame proportionally. The device resubmits its capabilities after upgrading and reconnecting.
 
 Hardware capture and playback stay at 16 kHz. I2S0 four-slot TDM RX and two-slot standard I2S TX are created together, sharing 64fs BCLK and 256fs MCLK; AW88298 BCLK configuration is read back after writing.
 
