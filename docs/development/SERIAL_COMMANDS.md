@@ -200,3 +200,5 @@ ESP 命令注册和参数校验见 [starter_console.c](../../platforms/esp-idf/c
 
 上线或重连触发的检查至少间隔 6 小时。收到平台 MQTT `ota_check` 时，设备在在线、已绑定
 且空闲后检查。平台通知和手动命令均独立于上线或重连的检查间隔。
+
+BK7258 的升级结果随重启清空。重启后的版本核对见 [BK7258 串口 OTA 命令](BK7258_SERIAL_COMMANDS.md#ota)。

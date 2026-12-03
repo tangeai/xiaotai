@@ -207,4 +207,6 @@ On bound, connected ESP and BK7258 devices, `ota-check` requests an immediate ch
 
 Connection and reconnection checks are at least six hours apart. After a platform
 MQTT `ota_check` notification, the device checks for updates when it is bound,
-online, and idle. Platform notifications and manual commands have their own triggers.
+online, and idle. Manual checks and MQTT notifications bypass that interval.
+
+A reboot clears the BK7258 OTA result. See the [BK7258 OTA commands](BK7258_SERIAL_COMMANDS.en.md#ota) for the version check after reboot.
