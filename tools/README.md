@@ -1,0 +1,54 @@
+# 开发工具
+
+在仓库根目录运行常用命令，把 `<board-id>` 换成实际板卡 ID。
+
+```bash
+python3 tools/build.py --list-boards
+python3 tools/build.py --board <board-id>
+python3 tools/package_validation_firmware.py --board <board-id>
+bash tools/check.sh
+```
+
+原生构建产物在板卡工程的 `build/` 下。打包产物默认交付到
+`output/validation/<产品版本>-candidate/<board-id>/`。
+两块 BK7258 使用 `--release` 编译时，打包需传 `--beken-build-profile release`。
+
+## 环境、构建与打包
+
+| 脚本 | 用途 |
+| --- | --- |
+| [setup_esp_idf.sh](setup_esp_idf.sh) | 首次配置 ESP-IDF 6.1.1 和编译工具链。 |
+| [activate_esp_idf.sh](activate_esp_idf.sh) | 在当前终端加载项目所需的 ESP-IDF 环境，用 `. tools/activate_esp_idf.sh` 执行。 |
+| [build.py](build.py) | 五板统一编译入口。可列出、校验和预览板卡构建命令，也可以实际编译。 |
+| [package_validation_firmware.py](package_validation_firmware.py) | 读取原生构建结果，生成验证 ZIP、完整烧录 BIN 和校验值。2.0.0 起同时导出 OTA BIN。 |
+
+## 检查与发布验证
+
+| 脚本 | 用途 |
+| --- | --- |
+| [check.sh](check.sh) | 运行仓库全量检查。提交前使用，也是主机 CI 入口。 |
+| [run_host_tests.sh](run_host_tests.sh) | 供 `check.sh` 调用，运行公共层和板级主机测试。 |
+| [run_c_sanitizers.py](run_c_sanitizers.py) | 在 ASan 和 UBSan 下运行产品核心测试。 |
+| [product_coverage.py](product_coverage.py) | 用产品公开接口的测试衡量核心代码覆盖率。 |
+| [check_esp_idf_i2c_driver_family.sh](check_esp_idf_i2c_driver_family.sh) | 由 ESP 工程构建调用，检查最终镜像是否混用了两套 I²C 驱动。 |
+| [merge_esp_firmware.py](merge_esp_firmware.py) | 从已有的 ESP 验证 ZIP 重新生成完整烧录 BIN。常规打包自动执行合并。 |
+| [release_firmware.py](release_firmware.py) | 校验候选包和可选的双语发布说明，输出发布元数据。 |
+
+## 生成资源
+
+| 脚本 | 用途 |
+| --- | --- |
+| [generate_bk_prompt_assets.py](generate_bk_prompt_assets.py) | 用共用提示音和铃声 WAV 生成 BK 固件的只读 PCM 资源。 |
+| [generate_product_font.py](generate_product_font.py) | 生成指定字号的中日韩文字 LVGL 字体。 |
+| [generate_ui_icons.py](generate_ui_icons.py) | 生成共用界面图标资源及 PNG 预览。 |
+
+## 子目录
+
+| 目录 | 内容 |
+| --- | --- |
+| [firmware/](firmware/) | 板卡注册、构建号及镜像校验模块，由编译和打包入口调用。 |
+| [diagnostics/](diagnostics/) | 可复用的音频追踪、通话链路分析、采集导出和 CoreS3 缓存配置诊断。 |
+| [tests/](tests/) | 受版本控制的仓库检查和主机回归测试。 |
+| `.local/diagnostics/` | 位于仓库根目录的一次性脚本、串口日志和抓包，Git 已忽略。 |
+
+完整规则见 [参与开发](../CONTRIBUTING.md#工具目录)和[本地固件产物](../docs/development/release-policy.md#本地固件产物)。

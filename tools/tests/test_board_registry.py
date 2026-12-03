@@ -6,7 +6,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from board_registry import ManifestError, build_command, load_boards  # noqa: E402
+from firmware.board_registry import ManifestError, build_command, load_boards  # noqa: E402
 
 
 class BoardRegistryTest(unittest.TestCase):

@@ -19,7 +19,7 @@
 5. 等待回复结束，再执行 `ai-stop`，确认媒体停止且播放排空，然后分别执行
    `audio-capture stop`、`audio-trace stop`。
 6. 用串口终端保存 `audio-capture dump` 和 `audio-trace dump` 的完整输出到
-   `tests/.local/` 下的两个文件，包含 DATA/ROW 和 END 行。导出期间不要重新 arm。
+   `.local/diagnostics/` 下的两个文件，包含 DATA/ROW 和 END 行。导出期间不要重新 arm。
 
 音频缓冲上限 256 KiB，同时保存原始载荷和解码 PCM；通常只够数秒语音。
 `reason=2` 表示存满，`reason=3` 表示会话代次改变，不能把这些记录当作完整回复。
@@ -30,8 +30,8 @@ clear 会终止相应抓取并丢弃其数据，确认导出完成后再执行�
 在仓库根目录导出；输出目录必须尚不存在，以免覆盖旧证据：
 
 ```bash
-python3 tools/decode_ai_audio_capture.py tests/.local/capture.log --output tests/.local/audio-export
-python3 tools/analyze_audio_trace.py tests/.local/trace.log > tests/.local/trace-result.json
+python3 tools/diagnostics/decode_ai_audio_capture.py .local/diagnostics/capture.log --output .local/diagnostics/audio-export
+python3 tools/diagnostics/analyze_audio_trace.py .local/diagnostics/trace.log > .local/diagnostics/trace-result.json
 ```
 
 解析器拒绝缺块、乱序或缺 END 的导出。可重新 dump，不能用补零或删掉异常行

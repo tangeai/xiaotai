@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-TOOL = ROOT / 'tools/check_cores3_cache_experiment.py'
+TOOL = ROOT / 'tools/diagnostics/check_cores3_cache_experiment.py'
 BASE = '''CONFIG_IDF_TARGET="esp32s3"
 CONFIG_SPIRAM_MODE_QUAD=y
 CONFIG_SPIRAM_SPEED_80M=y
@@ -61,7 +61,7 @@ class CacheExperiment(unittest.TestCase):
 
     def test_current_board_defaults_select_candidate_without_ram_capacity_cost(self):
         sys.path.insert(0, str(ROOT/'tools'))
-        from check_cores3_cache_experiment import read_config, require_cache
+        from diagnostics.check_cores3_cache_experiment import read_config, require_cache
         values = read_config(ROOT/'firmware/esp-idf/esp32s3/m5stack-cores3-lite/sdkconfig.defaults')
         require_cache(values, 64, 'candidate defaults', resolved=False)
 

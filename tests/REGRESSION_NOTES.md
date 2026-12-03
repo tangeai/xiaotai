@@ -198,7 +198,7 @@ SDK 回调（格式检查之前）、成功入队、有效会话出队、成功�
 回调覆盖测试在未接入前失败，接入后通过。
 `test_audio_trace_analyzer.py` 验证跨线程阶段记录顺序差异、重复、缺阶段、内容摘要变化、
 串口缺行及未结束导出；分析器缺失时测试失败，实现后通过。
-`tools/analyze_audio_trace.py` 按逐包身份的计数对齐四阶段，记录不完整直接报错，
+`tools/diagnostics/analyze_audio_trace.py` 按逐包身份的计数对齐四阶段，记录不完整直接报错，
 不根据时间戳缺口猜测语音字数或补静音。
 
 完整 `bash tools/check.sh` 通过，立创 build.55 与 M5 build.61 原生构建通过。
@@ -1206,7 +1206,7 @@ CoreS3 缓存行对照：`test_cores3_cache_experiment.py` 经检查器 CLI 验�
 sdkconfig，只允许 32 B → 64 B 缓存行及其派生值变化，拒绝旧配置未生效、
 扩大缓存容量、混改音频/优化选项、缺失或冲突配置。先在旧默认配置上失败，
 再修改 M5 默认值；它不证明性能收益。构建后还须用真实 baseline/candidate
-sdkconfig 运行 `tools/check_cores3_cache_experiment.py`，并进行实板对照。
+sdkconfig 运行 `tools/diagnostics/check_cores3_cache_experiment.py`，并进行实板对照。
 
 S3 摄像头与方向由 `test_s3_h5_cadence.py`、`test_camera_rotation_report.py`
 覆盖：H5 目标节拍、通话/AI/房间不采帧、编码期间挂断不发旧帧、H5 方向保持。
@@ -1893,7 +1893,7 @@ P4 的 `CONFIG_ESP_HOSTED_PKT_STATS=y` 每 10 秒输出一行 `[DEBUG-link71] ho
 4. 用现有低频日志生成两端观测报告：
 
    ```bash
-   python3 tools/analyze_call_link.py local.log --peer-log peer.log \
+   python3 tools/diagnostics/analyze_call_link.py local.log --peer-log peer.log \
      --out tests/.local/reports/call-link.json
    ```
 

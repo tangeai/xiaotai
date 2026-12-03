@@ -209,6 +209,16 @@ flowchart TB
 ERROR 记录阻止当前业务或启动完成的故障，写明失败步骤和错误码。WARN 记录可恢复的异常、降级和被丢弃的操作。连续帧或重试出现同一故障时，及时报告首次失败，后续限频并保留计数。
 DEBUG 用于定位具体问题，例如周期性能统计、帧率、队列深度和逐阶段耗时。降低输出等级时保留状态采样和故障计数。
 
+## 工具目录
+
+[工具索引](tools/README.md)列出根目录脚本和调用场景。
+
+- `tools/build.py` 和 `tools/package_validation_firmware.py` 分别是编译和打包入口。
+  共用板卡识别、版本分配和镜像校验实现放在 `tools/firmware/`。
+- 可复用的诊断放在 `tools/diagnostics/`。写明输入来源、判断依据和输出含义，
+  并用代表性样本验证诊断规则。定位后需长期防止复发的用例放在 `tools/tests/`。
+- 单次排查的脚本、串口日志和抓包放在仓库根目录的 `.local/diagnostics/`。
+
 ## 测试要求
 
 功能修改采用测试驱动开发：先添加一个能复现目标行为或故障的测试，确认修改前失败，
@@ -401,7 +411,10 @@ BK7258 打包命令必须再加 `--beken-build-profile release`，否则工具�
 配置。ESP-IDF 使用原生 `build/`；BK 固定使用 `build/bk7258/<project>/`，
 烧录文件位于其中的 `package/`。开发、发布及功能配置共用同一个工程输出目录，
 不按屏幕、音频等功能增加目录后缀；当前配置以 `build_identity.json` 为准。
-默认打包保留在这些原生目录；`--output` 只用于显式导出副本。
+
+`tools/package_validation_firmware.py` 是统一打包入口，默认交付到
+`output/validation/<产品版本>-candidate/<board-id>/`。
+其他交付路径按[本地产物规则](docs/development/release-policy.md#本地固件产物)显式传给 `--output`。
 
 构建与打包必须选择同一个变体，省略 `--variant` 时使用板卡清单默认值。
 BK 通过 SDK 的 `CONFIG_SUBTITUTE_FILE` 选择配置文件，保留官方原生工程名与目录结构。

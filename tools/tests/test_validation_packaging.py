@@ -11,11 +11,59 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 
-from board_registry import Board
+from firmware.board_registry import Board
+import package_validation_firmware as packaging
 from package_validation_firmware import beken_build_root, package_beken, verification_readme_status
 
 
 class ValidationPackagingTests(unittest.TestCase):
+    def test_default_packages_use_versioned_board_directories(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            bk_project = 'firmware/beken/bk7258/lckfb-bk7258-xiaotai'
+            esp_project = 'firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai'
+            boards = [
+                Board(root / 'bk.json', {
+                    'id': 'lckfb-bk7258', 'project_dir': bk_project, 'platform': 'beken',
+                    'target': 'bk7258', 'variants': [{'name': 'default', 'default': True}],
+                }),
+                Board(root / 'esp.json', {
+                    'id': 'lckfb-esp32s3', 'project_dir': esp_project, 'platform': 'esp-idf',
+                }),
+            ]
+            for project, name, version in (
+                (bk_project, 'VERSION.md', '`2.0.0`\n'),
+                (esp_project, 'CMakeLists.txt', 'set(PROJECT_VER "2.1.0")\n'),
+            ):
+                source = root / project / name
+                source.parent.mkdir(parents=True)
+                source.write_text(version)
+
+            def write_package(_root, _project, output, *_args, **_kwargs):
+                archive = output / 'test-validation.zip'
+                with zipfile.ZipFile(archive, 'w') as bundle:
+                    bundle.writestr('MANIFEST.json', '{}')
+                return archive
+
+            def merge_package(archive):
+                image = archive.with_name('test-merged.bin')
+                image.write_bytes(b'merged')
+                return image
+
+            with mock.patch.object(sys, 'argv', ['package_validation_firmware.py']), \
+                 mock.patch.object(packaging, '__file__', str(root / 'tools/package_validation_firmware.py')), \
+                 mock.patch.object(packaging, 'load_boards', return_value=boards), \
+                 mock.patch.object(packaging, 'package_beken', side_effect=write_package), \
+                 mock.patch.object(packaging, 'package_board', side_effect=write_package), \
+                 mock.patch.object(packaging, 'merge_package', side_effect=merge_package):
+                self.assertEqual(packaging.main(), 0)
+
+            for version, board in zip(('2.0.0', '2.1.0'), boards):
+                output = root / 'output' / 'validation' / f'{version}-candidate' / board.id
+                self.assertTrue((output / 'test-validation.zip').is_file())
+                self.assertTrue((output / 'SHA256SUMS').is_file())
+                self.assertFalse((board.project_path(root) / 'build').exists())
+
     def test_beken_single_firmware_delivery_rejects_obsolete_variants(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

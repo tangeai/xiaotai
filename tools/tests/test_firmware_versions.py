@@ -14,7 +14,7 @@ sys.path.insert(0, str(REPO_ROOT / "tools"))
 
 from build import build_environment
 import build
-from firmware_version import FirmwareVersion, read_board_version, reserve_esp_build
+from firmware.firmware_version import FirmwareVersion, read_board_version, reserve_esp_build
 
 
 SEMVER = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")

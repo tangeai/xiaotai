@@ -3,7 +3,7 @@ import unittest
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from board_registry import load_boards
+from firmware.board_registry import load_boards
 from test_s3_product_regressions import ROOT, MEDIA, function
 from test_esp_ai_playout import run_media_c
 P4=ROOT/'firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/components/starter_media/src/starter_media.c'

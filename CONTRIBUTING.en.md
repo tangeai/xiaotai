@@ -207,6 +207,18 @@ The default application log level for all five boards is INFO. Log startup readi
 Use ERROR when a failure prevents startup or an operation from completing. Identify the failed step and error code. Use WARN for recoverable errors, degraded features and dropped operations. Report the first failure promptly and rate-limit repeated frame or retry failures while retaining counts.
 Use DEBUG for diagnostic details such as periodic performance statistics, frame rates, queue depths and stage timings. Keep state sampling and failure counters independent of log visibility.
 
+## Tool directories
+
+See the [tool index (in Chinese)](tools/README.md) for the top-level scripts and when to use them.
+
+- Use `tools/build.py` for builds and `tools/package_validation_firmware.py` for packages.
+  Shared board selection, build numbering, and image verification live in `tools/firmware/`.
+- Keep reusable diagnostics in `tools/diagnostics/`. Document the input, how to interpret
+  the results, and validate the diagnostic rules against representative samples.
+  Add regression coverage for recurring failures under `tools/tests/`.
+- Store one-off scripts, serial logs, and captures under the repository's
+  `.local/diagnostics/` directory.
+
 ## Testing requirements
 
 Use test-driven development for behavior changes: add a test that reproduces the target behavior or defect, confirm it fails before the change, implement the change, and run all checks. Prefer public interfaces in `product/include/` for business tests.
@@ -347,7 +359,12 @@ python3 tools/release_firmware.py --package <actual-package-path>
 
 BK7258 packaging also requires `--beken-build-profile release`; otherwise the tool checks the development configuration. ESP-IDF uses native `build/`; BK uses `build/bk7258/<project>/`, with flash files in `package/`.
 
-Development, release, and feature configurations share one project output directory, without display/audio suffixes. `build_identity.json` identifies the current configuration. Default packages stay in native directories; `--output` explicitly exports copies.
+Development, release, and feature configurations share one project output directory, without display/audio suffixes. `build_identity.json` identifies the current configuration.
+
+`tools/package_validation_firmware.py` packages every registered board and
+defaults to `output/validation/<product-version>-candidate/<board-id>/`.
+Pass `--output` for an explicit destination under the
+[local artifact policy](docs/development/release-policy.en.md#local-firmware-artifacts).
 
 Build and package the same variant. Omitting `--variant` selects the manifest default. BK selects configuration through SDK `CONFIG_SUBTITUTE_FILE` and retains official native project names and layout.
 

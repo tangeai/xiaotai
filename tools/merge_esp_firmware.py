@@ -17,9 +17,9 @@ import sys
 import tempfile
 import zipfile
 
-import p4_factory
-from esp_image_identity import check_s3_slots
-from firmware_version import require_build_identity
+from firmware import p4_factory
+from firmware.esp_image_identity import check_s3_slots
+from firmware.firmware_version import require_build_identity
 
 
 def merged_inputs(package: Path) -> tuple[str, str, list[tuple[int, str, bytes]]]:

@@ -9,8 +9,8 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from board_registry import load_boards, build_command
-from firmware_version import read_board_version
+from firmware.board_registry import load_boards, build_command
+from firmware.firmware_version import read_board_version
 from test_s3_product_regressions import function, run_c
 
 ROOT = Path(__file__).resolve().parents[2]

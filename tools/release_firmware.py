@@ -11,7 +11,7 @@ import re
 import sys
 import zipfile
 
-from firmware_version import FirmwareVersion
+from firmware.firmware_version import FirmwareVersion
 from merge_esp_firmware import verify_merged
 
 BOARDS = {

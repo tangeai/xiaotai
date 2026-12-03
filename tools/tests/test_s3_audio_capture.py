@@ -51,7 +51,7 @@ int main(void) {
 ''', [ROOT / 'platforms/esp-idf/components/starter_media_common/include'])
 
     def test_serial_export_rejects_missing_chunks_and_incomplete_records(self):
-        spec=importlib.util.spec_from_file_location('audio_export', ROOT/'tools/decode_ai_audio_capture.py')
+        spec=importlib.util.spec_from_file_location('audio_export', ROOT/'tools/diagnostics/decode_ai_audio_capture.py')
         exporter=importlib.util.module_from_spec(spec);spec.loader.exec_module(exporter)
         packet=b'\xf8\xff\xfe'  # Opus 20 ms silence.
         raw=struct.pack('<12I',0x31445541,7,123,16000,1,16,3,3,640,140,160,1)+packet+bytes(640)
@@ -68,7 +68,7 @@ int main(void) {
         import tempfile
         import wave
         from pathlib import Path
-        spec=importlib.util.spec_from_file_location('audio_export', ROOT/'tools/decode_ai_audio_capture.py')
+        spec=importlib.util.spec_from_file_location('audio_export', ROOT/'tools/diagnostics/decode_ai_audio_capture.py')
         exporter=importlib.util.module_from_spec(spec);spec.loader.exec_module(exporter)
         packet=b'\xf8\xff\xfe'
         record=dict(generation=7,timestamp_ms=123,sample_rate=16000,channels=1,

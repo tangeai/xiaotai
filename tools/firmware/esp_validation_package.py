@@ -1,9 +1,7 @@
-#!/usr/bin/env python3
 """Create self-contained ESP-IDF validation bundles from completed builds."""
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import json
 import os
@@ -12,12 +10,11 @@ import tempfile
 import subprocess
 import zipfile
 
-import p4_factory
+from firmware import p4_factory
 from datetime import datetime, timezone
 from pathlib import Path
 
-from esp_image_identity import check_s3_slots, validate_application
-from merge_esp_firmware import merge_package
+from firmware.esp_image_identity import check_s3_slots, validate_application
 
 VERIFICATION_STATUSES = (
     "BUILD_VERIFIED_HIL_PENDING",
@@ -46,6 +43,7 @@ def sha256(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
 
 
 def git_output(root: Path, *args: str) -> str:
@@ -202,42 +200,3 @@ def package_board(
                 if sha256(target) != ota['sha256']:
                     raise ValueError('conflicting OTA image with the same identity')
     return zip_path
-
-
-def esp_artifacts(package):
-    artifacts = [package, merge_package(package)]
-    with zipfile.ZipFile(package) as archive:
-        ota = json.loads(archive.read('MANIFEST.json')).get('ota')
-    if ota:
-        artifacts.append(package.parent / ota['path'])
-    return artifacts
-
-
-def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "projects", nargs="+", help="ESP-IDF project directories relative to repo root"
-    )
-    parser.add_argument("--output", default="output/validation")
-    parser.add_argument("--verification-status", choices=VERIFICATION_STATUSES,
-                        default="BUILD_VERIFIED_HIL_PENDING")
-    args = parser.parse_args()
-
-    root = Path(__file__).resolve().parents[1]
-    output_dir = (root / args.output).resolve()
-    output_dir.mkdir(parents=True, exist_ok=True)
-    archives = [
-        package_board(root, (root / project).resolve(), output_dir,
-                      verification_status=args.verification_status)
-        for project in args.projects
-    ]
-    artifacts = [artifact for package in archives for artifact in esp_artifacts(package)]
-    sums = "".join(f"{sha256(path)}  {path.name}\n" for path in artifacts)
-    (output_dir / "SHA256SUMS").write_text(sums, encoding="utf-8")
-    for path in artifacts:
-        print(path)
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

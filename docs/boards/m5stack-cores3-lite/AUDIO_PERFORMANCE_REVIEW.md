@@ -163,7 +163,7 @@ LCKFB S3 也使用相同的 32 KB / 32 B 默认配置，但其硬件与负载不
    必须在 IDF 配置完成后对最终文件再执行：
 
    ```bash
-   python3 tools/check_cores3_cache_experiment.py \
+   python3 tools/diagnostics/check_cores3_cache_experiment.py \
      --baseline tests/.local/cache-line-20261021/baseline-sdkconfig \
      --candidate firmware/esp-idf/esp32s3/m5stack-cores3-lite/sdkconfig
    ```

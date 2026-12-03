@@ -8,8 +8,8 @@ from test_s3_product_regressions import ROOT, function, run_c
 from test_camera_rotation_report import runtime_config
 
 sys.path.insert(0, str(ROOT / "tools"))
-from board_registry import build_command, find_board, load_boards
-from firmware_version import read_board_version
+from firmware.board_registry import build_command, find_board, load_boards
+from firmware.firmware_version import read_board_version
 
 BOARD = ROOT / "boards/m5stack/cores3-lite"
 
