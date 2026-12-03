@@ -163,17 +163,22 @@ class CameraRotationReportTest(unittest.TestCase):
             self.assertEqual(result[url]["camera_rotation"], 180)
         self.assertEqual(result["/v1/call/request"]["call_type"], "audio")
 
-    def test_existing_boards_keep_their_presentation_contract(self):
-        for board in ("lckfb", "p4"):
-            result = requests(board)
-            profiles = result["/v1/device/profile"]["profiles"]
-            for scene, angle in (("stream", 270), ("call", 270), ("voip", 180)):
-                if board == "p4":
-                    self.assertEqual(profiles[scene]["camera_rotation"], angle)
-                else:
-                    self.assertNotIn("camera_rotation", profiles[scene])
-            for url in ("/v1/call/request", "/v1/call/device/info"):
-                self.assertEqual(result[url]["camera_rotation"], 270)
+    def test_lckfb_rotation_is_scoped_to_wechat(self):
+        result = requests("lckfb")
+        profiles = result["/v1/device/profile"]["profiles"]
+        self.assertEqual(profiles["voip"]["camera_rotation"], 90)
+        for scene in ("stream", "call"):
+            self.assertNotIn("camera_rotation", profiles[scene])
+        for url in ("/v1/call/request", "/v1/call/device/info"):
+            self.assertEqual(result[url]["camera_rotation"], 270)
+
+    def test_p4_keeps_its_presentation_contract(self):
+        result = requests("p4")
+        profiles = result["/v1/device/profile"]["profiles"]
+        for scene, angle in (("stream", 270), ("call", 270), ("voip", 180)):
+            self.assertEqual(profiles[scene]["camera_rotation"], angle)
+        for url in ("/v1/call/request", "/v1/call/device/info"):
+            self.assertEqual(result[url]["camera_rotation"], 270)
 
 
 if __name__ == "__main__":

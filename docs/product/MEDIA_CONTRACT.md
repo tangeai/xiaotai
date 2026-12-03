@@ -333,6 +333,7 @@ MJPEG（逐帧 JPEG 图像）中的每一帧都能单独解码。H.264 会使用
 立创 S3 和 M5Stack CoreS3-Lite 的设备互呼为纯音频。微信 VoIP 上报
 `up_video_mt=mjpeg`、`down_video_mt=none`、`no_video=false`。
 微信视频通话接通后，设备复用 H5 的摄像头和 JPEG 编码流程，经流 1 上行画面。
+立创 S3 的微信能力上报 `camera_rotation=90`，手机端将设备画面顺时针旋转 90°。
 来自手机的视频在 TiRTC 收帧回调直接丢弃。微信音频保持双向 A-law / 8 kHz（流 0）。
 P4 沿用自身通话媒体合同；当前源码的 AI 上行使用 A-law / 16 kHz、下行 Opus / 16 kHz。
 

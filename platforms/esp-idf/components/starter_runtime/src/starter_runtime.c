@@ -73,6 +73,17 @@
 #define XIAOTAI_CALL_CAMERA_ROTATION_JSON "270"
 #endif
 
+#ifdef XIAOTAI_BOARD_VOIP_CAMERA_ROTATION
+#if XIAOTAI_BOARD_VOIP_CAMERA_ROTATION != 0 && XIAOTAI_BOARD_VOIP_CAMERA_ROTATION != 90 && \
+    XIAOTAI_BOARD_VOIP_CAMERA_ROTATION != 180 && XIAOTAI_BOARD_VOIP_CAMERA_ROTATION != 270
+#error "WeChat camera presentation must be 0, 90, 180 or 270 degrees clockwise"
+#endif
+#define XIAOTAI_VOIP_CAMERA_PROFILE_FIELDS \
+    "\"camera_rotation\":" XIAOTAI_STRINGIFY_VALUE(XIAOTAI_BOARD_VOIP_CAMERA_ROTATION) ","
+#else
+#define XIAOTAI_VOIP_CAMERA_PROFILE_FIELDS XIAOTAI_CAMERA_PROFILE_FIELDS
+#endif
+
 #ifndef XIAOTAI_BOARD_HAS_RECOGNITION
 #define XIAOTAI_BOARD_HAS_RECOGNITION 0
 #endif
@@ -1296,7 +1307,7 @@ static void request_device_profile(void)
         XIAOTAI_CAMERA_PROFILE_FIELDS
         "\"audio_rate\":8000,\"audio_channels\":1,\"no_video\":true},"
         "\"voip\":{\"screen_width\":320,\"screen_height\":240,"
-        XIAOTAI_CAMERA_PROFILE_FIELDS
+        XIAOTAI_VOIP_CAMERA_PROFILE_FIELDS
         "\"audio_rate\":8000,\"audio_channels\":1,"
         "\"up_video_mt\":\"mjpeg\",\"down_video_mt\":\"none\","
         "\"down_audio_mt\":\"alaw\",\"no_video\":false,"

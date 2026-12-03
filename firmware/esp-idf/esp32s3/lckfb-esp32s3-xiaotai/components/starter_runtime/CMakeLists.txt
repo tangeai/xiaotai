@@ -3,5 +3,8 @@ xiaotai_find_repository_root(XIAOTAI_REPO_ROOT)
 set(XIAOTAI_BOARD_MODEL "lckfb-esp32s3")
 include("${XIAOTAI_REPO_ROOT}/platforms/esp-idf/components/starter_runtime/CMakeLists.txt")
 if(NOT CMAKE_BUILD_EARLY_EXPANSION)
-    target_compile_definitions(${COMPONENT_LIB} PRIVATE XIAOTAI_BOARD_HAS_RECOGNITION=1)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE
+        XIAOTAI_BOARD_HAS_RECOGNITION=1
+        XIAOTAI_BOARD_VOIP_CAMERA_ROTATION=90
+    )
 endif()
