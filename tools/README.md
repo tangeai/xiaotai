@@ -5,13 +5,22 @@
 ```bash
 python3 tools/build.py --list-boards
 python3 tools/build.py --board <board-id>
+```
+
+打包 ESP32 前，先在当前终端执行 `. tools/activate_esp_idf.sh`，让打包脚本使用含
+`esptool` 的 Python 环境。打包时选择已经编译的板卡。
+
+```bash
 python3 tools/package_validation_firmware.py --board <board-id>
 bash tools/check.sh
 ```
 
-原生构建产物在板卡工程的 `build/` 下。打包产物默认交付到
+打包读取并保留板卡工程的 `build/`。打包产物默认交付到
 `output/validation/<产品版本>-candidate/<board-id>/`。
 两块 BK7258 使用 `--release` 编译时，打包需传 `--beken-build-profile release`。
+省略打包命令的 `--board` 会读取全部五块板的编译结果。
+
+使用默认目录重打包时，旧交付归档到 `.local/firmware-history/`，同版本目录显示新包。
 
 ## 环境、构建与打包
 
@@ -39,7 +48,7 @@ bash tools/check.sh
 | 脚本 | 用途 |
 | --- | --- |
 | [generate_bk_prompt_assets.py](generate_bk_prompt_assets.py) | 用共用提示音和铃声 WAV 生成 BK 固件的只读 PCM 资源。 |
-| [generate_product_font.py](generate_product_font.py) | 生成指定字号的中日韩文字 LVGL 字体。 |
+| [generate_product_font.py](generate_product_font.py) | 生成指定字号的 LVGL 中文字形及常用符号。 |
 | [generate_ui_icons.py](generate_ui_icons.py) | 生成共用界面图标资源及 PNG 预览。 |
 
 ## 子目录

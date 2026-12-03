@@ -4,9 +4,12 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import re
 import shutil
+import sys
+import tempfile
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -179,6 +182,91 @@ def package_beken(root: Path, board: Board, output_dir: Path,
     return zip_path
 
 
+def package_boards(root: Path, destinations: list[tuple[Board, Path]],
+                   args: argparse.Namespace) -> list[Path]:
+    artifacts = []
+    for board, output_dir in destinations:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        if board.data["platform"] == "esp-idf":
+            package = package_board(root, board.project_path(root), output_dir, board.id,
+                                    verification_status=args.verification_status)
+            artifacts.extend((package, merge_package(package)))
+        else:
+            package = package_beken(root, board, output_dir, args.beken_build_profile,
+                                    args.verification_status, variant=args.variant)
+            artifacts.append(package)
+        with zipfile.ZipFile(package) as bundle:
+            manifest = json.loads(bundle.read("MANIFEST.json"))
+        ota = manifest.get("ota")
+        if ota:
+            artifacts.append(output_dir / ota["path"])
+        if board.data["platform"] == "beken" and "application" in manifest:
+            artifacts.append(output_dir / manifest["application"]["path"])
+    for directory in {path.parent for path in artifacts}:
+        sums = "".join(f"{sha256(path)}  {path.name}\n"
+                       for path in artifacts if path.parent == directory)
+        (directory / "SHA256SUMS").write_text(sums, encoding="utf-8")
+    return artifacts
+
+
+def package_candidates(root: Path, boards: list[Board], selected: list[Board],
+                       args: argparse.Namespace) -> list[Path]:
+    delivery = root / "output/validation"
+    local = root / ".local"
+    history = local / "firmware-history"
+    for directory in (delivery, local, history):
+        if not directory.resolve().is_relative_to(root):
+            raise ValueError(f"firmware package location leaves the repository: {directory}")
+
+    local.mkdir(exist_ok=True)
+    with (local / "firmware-packaging.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with tempfile.TemporaryDirectory(prefix="firmware-packaging-", dir=local) as temp:
+            staging = Path(temp)
+            destinations = [
+                (board, staging / f"{read_board_version(root, board.id)}-candidate" / board.id)
+                for board in selected
+            ]
+            artifacts = package_boards(root, destinations, args)
+            candidates = sorted({directory.parent for _, directory in destinations})
+            for staged in candidates:
+                current = delivery / staged.name
+                if current.is_symlink():
+                    raise ValueError(f"refusing to replace a linked firmware candidate: {current}")
+                for board in boards:
+                    previous = current / board.id
+                    replacement = staged / board.id
+                    if not replacement.exists() and previous.is_dir() and not previous.is_symlink():
+                        shutil.copytree(previous, replacement, symlinks=True)
+            for artifact in artifacts:
+                previous = delivery / artifact.relative_to(staging)
+                if (artifact.suffix != ".zip" and previous.is_file()
+                        and sha256(artifact) != sha256(previous)):
+                    raise ValueError(f"firmware image identity already exists with different content: {previous}")
+
+            delivery.mkdir(parents=True, exist_ok=True)
+            for staged in candidates:
+                current = delivery / staged.name
+                archive = None
+                if current.exists():
+                    history.mkdir(exist_ok=True)
+                    archive = Path(tempfile.mkdtemp(prefix=f"{staged.name}-", dir=history))
+                    try:
+                        current.rename(archive)
+                    except OSError:
+                        archive.rmdir()
+                        raise
+                try:
+                    staged.rename(current)
+                except OSError:
+                    if archive is not None:
+                        archive.rename(current)
+                    raise
+                if archive is not None:
+                    print(f"Previous firmware delivery archived: {archive}", file=sys.stderr)
+            return [delivery / artifact.relative_to(staging) for artifact in artifacts]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -211,37 +299,19 @@ def main() -> int:
     root = Path(__file__).resolve().parents[1]
     boards = load_boards(root)
     selected = [find_board(boards, args.board)] if args.board else boards
-    archives = []
-    for board in selected:
+    try:
         if args.output:
-            output_dir = (root / args.output).resolve()
+            output = (root / args.output).resolve()
+            artifacts = package_boards(root, [(board, output) for board in selected], args)
         else:
-            version = read_board_version(root, board.id)
-            output_dir = root / 'output' / 'validation' / f'{version}-candidate' / board.id
-        output_dir.mkdir(parents=True, exist_ok=True)
-        if board.data["platform"] == "esp-idf":
-            package = package_board(root, board.project_path(root), output_dir, board.id,
-                                    verification_status=args.verification_status)
-            archives.extend((package, merge_package(package)))
-        elif board.data["platform"] == "beken":
-            package = package_beken(
-                    root,
-                    board,
-                    output_dir,
-                    args.beken_build_profile,
-                    args.verification_status,
-                    variant=args.variant,
-            )
-            archives.append(package)
-        with zipfile.ZipFile(package) as bundle:
-            ota = json.loads(bundle.read("MANIFEST.json")).get("ota")
-        if ota:
-            archives.append(output_dir / ota["path"])
-    for directory in {path.parent for path in archives}:
-        sums = "".join(f"{sha256(path)}  {path.name}\n"
-                       for path in archives if path.parent == directory)
-        (directory / "SHA256SUMS").write_text(sums, encoding="utf-8")
-    for path in archives:
+            artifacts = package_candidates(root, boards, selected, args)
+    except FileNotFoundError as exc:
+        selection = f"--board {selected[0].id}" if args.board else "--all"
+        variant = f" --variant {args.variant}" if args.variant else ""
+        profile = " --release" if args.beken_build_profile == "release" else ""
+        parser.exit(1, f"{parser.prog}: {exc}\n"
+                    f"Build the selected firmware first: python3 tools/build.py {selection}{variant}{profile}\n")
+    for path in artifacts:
         print(path)
     return 0
 
