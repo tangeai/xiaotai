@@ -236,7 +236,7 @@ The current source reports `up_video_mt=mjpeg`, `down_video_mt=none`, and `no_vi
 During a connected WeChat video call, the device sends 320×240 MJPEG on stream 1 at a target of 8 fps
 and drops incoming video frames. Bidirectional A-law / 8 kHz audio uses stream 0.
 
-WeChat rotates the device feed 90° clockwise according to `camera_rotation=90`.
+WeChat rotates the device feed 270° clockwise according to `camera_rotation=270`.
 The device reports `aspect_ratio=1.3333333333` (4:3) for its 320×240 source and `object_fit=contain`.
 
 Home quick-call defaults to video, and WeChat contacts offer voice and video. Device calls use audio only.

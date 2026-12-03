@@ -335,7 +335,7 @@ MJPEG（逐帧 JPEG 图像）中的每一帧都能单独解码。H.264 会使用
 微信视频通话接通后，设备复用 H5 的摄像头和 JPEG 编码流程，经流 1 上行画面。
 
 立创 S3 的微信上行原始画面为 320×240，上报宽高比 `aspect_ratio=1.3333333333`（4:3）。
-手机端按 `camera_rotation=90` 顺时针旋转，并按 `object_fit=contain` 等比适配。
+手机端按 `camera_rotation=270` 顺时针旋转，并按 `object_fit=contain` 等比适配。
 来自手机的视频在 TiRTC 收帧回调直接丢弃。微信音频保持双向 A-law / 8 kHz（流 0）。
 P4 沿用自身通话媒体合同；当前源码的 AI 上行使用 A-law / 16 kHz、下行 Opus / 16 kHz。
 
