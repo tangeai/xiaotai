@@ -195,4 +195,6 @@ ESP 命令注册和参数校验见 [starter_console.c](../../platforms/esp-idf/c
 
 ## ESP 与 BK7258 在线升级
 
-已绑定并联网的 ESP 和 BK7258 设备可运行 `ota-check` 立即检查，自动检查间隔至少 6 小时。`ota-status` 显示运行版本（含构建号）、分区及上次结果。
+已绑定并联网的 ESP 和 BK7258 设备可运行 `ota-check` 立即检查，自动检查间隔至少 6 小时。`ota-status` 显示运行版本（含构建号）、分区及升级状态。
+
+BK7258 的升级结果随重启清空。重启后的版本核对见 [BK7258 串口 OTA 命令](BK7258_SERIAL_COMMANDS.md#ota)。

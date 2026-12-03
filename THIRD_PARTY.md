@@ -12,6 +12,7 @@
 | `platforms/esp-idf/components/starter_voice/vendor/` | 随仓库分发 | Voicute onnx-wakeword 的 ESP32 前处理/后处理子集，提交见下文 |
 | `product/assets/models/nihaoxiaotai/` 及固件工程中的目标模型副本 | 自有，允许再分发 | 项目唤醒模型及配套 head 数据 |
 | ESP32 共用 `ui_font_cn_16.c`、`ui_font_cn_24.c` 及 P4 `main/ui/font/lv_font_cn_14.c` | SIL OFL 1.1 | Noto Sans CJK SC Regular 2.004，固定源码与哈希见[字体来源](product/assets/fonts/noto-sans-sc/README.md)。分发时保留该目录的 OFL 与版权声明 |
+| BK7258 的 `platforms/beken/runtime/assets/xiaotai_ui_assets.c` 内生成字体 | SIL OFL 1.1 | Noto Sans CJK 字体子集，见[生成说明](platforms/beken/runtime/assets/README.md)。分发时保留[许可原文与版权声明](platforms/beken/runtime/assets/OFL-1.1.txt) |
 | `product/assets/audio/` 及固件工程中保留的提示音、铃声副本 | 自有，允许再分发 | 工程内嵌提示音和铃声 |
 | ESP32-P4 工程中的预编译 H.264 库及配套组件 | 按组件许可证分发 | 板卡工程携带的二进制和头文件，组件目录含 Apache-2.0 LICENSE |
 | IDF managed components | 遵循各组件许可证 | `dependencies.lock` 锁定的供应商组件。保留各组件 LICENSE 和 NOTICE |
