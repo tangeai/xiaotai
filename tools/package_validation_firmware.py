@@ -12,10 +12,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from board_registry import Board, find_board, load_boards
-from firmware_version import FirmwareVersion
-from merge_esp_firmware import merge_package
-from package_esp_validation import (add_file, git_output, package_board, sha256,
+from esp_validation_package import (add_file, git_output, package_board, sha256,
                                     VERIFICATION_STATUSES, verification_readme_status)
+from firmware_version import FirmwareVersion, read_board_version
+from merge_esp_firmware import merge_package
 
 
 
@@ -181,7 +181,10 @@ def package_beken(root: Path, board: Board, output_dir: Path,
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--output", help="explicit export directory; defaults to the board project's build directory")
+    parser.add_argument(
+        "--output",
+        help="explicit export directory; defaults to output/validation/<version>-candidate/<board-id>",
+    )
     parser.add_argument(
         "--board",
         help="package one registered board; defaults to every registered board",
@@ -212,15 +215,9 @@ def main() -> int:
     for board in selected:
         if args.output:
             output_dir = (root / args.output).resolve()
-        elif board.data['platform'] == 'beken':
-            variant = args.variant or board.default_variant()
-            if not board.has_variant(variant):
-                parser.error(f'{board.id}: unknown variant {variant}')
-            output_dir = beken_build_root(board.project_path(root),
-                                          board.data['target'],
-                                          args.beken_build_profile, variant) / 'package'
         else:
-            output_dir = board.project_path(root) / 'build'
+            version = read_board_version(root, board.id)
+            output_dir = root / 'output' / 'validation' / f'{version}-candidate' / board.id
         output_dir.mkdir(parents=True, exist_ok=True)
         if board.data["platform"] == "esp-idf":
             package = package_board(root, board.project_path(root), output_dir, board.id,

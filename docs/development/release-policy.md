@@ -67,10 +67,21 @@ v1.2.0-beta.1_m5stack-cores3-lite_ili9342c_merged.bin
 
 正式版的 `<发行版本>` 不带 `-beta.N`，例如 `v1.2.0_lckfb-esp32s3_merged.bin`；其余规则相同。
 
-**本地候选包。** 实板验收前，在 `output/validation/<发行版本>-candidate/` 按下列方式生成，
-验收通过的字节即公开附件，不再重新编译：
+## 本地固件产物
 
-1. 内部验证包（ZIP、含 `+build.N` 的名称）和 ESP 的 `merged` 原始名称 BIN 留在该目录，不对外。
+原生编译在各板工程的 `build/` 生成镜像和中间文件，临时编译日志保存在仓库根目录的 `.local/`。
+
+实板验收用的文件统一交付到 `output/validation/<发行版本>-candidate/`，每块板使用
+`<board-id>/` 子目录。`tools/package_validation_firmware.py` 默认按固件产品版本归档，
+例如 `output/validation/2.0.0-candidate/`。指定不同发行版本时，用 `--output`
+传入对应的候选目录下的板卡子目录。
+
+提交哈希和构建号记入交付清单，同一候选目录只保留本次交付的产物。
+校验完成后移除为打包临时创建的工作树。需保留的历史记录归档到 `.local/`。
+
+验收通过的镜像字节可直接作为公开附件：
+
+1. 内部验证 ZIP、OTA BIN 和原始名称的完整 BIN 留在各板子目录。
 2. `public/` 子目录放五个公开名称的 BIN。它们是已校验 BIN 的逐字节副本，只更改文件名：
    ESP 取 `merge_esp_firmware.py` 的输出，BK 取验证包内的 `all-app.bin`。
 3. `public/SHA256SUMS.txt` 逐行记录这五个文件；发布说明和验收记录引用同一份哈希。

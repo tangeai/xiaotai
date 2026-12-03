@@ -57,6 +57,10 @@ public naming rules and completion checks. Native build scripts and board
 guides define artifact paths; the rule index in
 [CONTRIBUTING.md](CONTRIBUTING.md#约束规则索引) identifies each other authority.
 
+When delivering local firmware, export packages to the fixed
+[local candidate directory](docs/development/release-policy.md#本地固件产物).
+Link that directory in the handoff and keep temporary logs under `.local/`.
+
 When drafting or editing release notes, use the
 [bilingual release template](.github/release_notes_template.md) and follow
 [the release-note rules](CONTRIBUTING.md#发布说明模板).

@@ -347,7 +347,12 @@ python3 tools/release_firmware.py --package <actual-package-path>
 
 BK7258 packaging also requires `--beken-build-profile release`; otherwise the tool checks the development configuration. ESP-IDF uses native `build/`; BK uses `build/bk7258/<project>/`, with flash files in `package/`.
 
-Development, release, and feature configurations share one project output directory, without display/audio suffixes. `build_identity.json` identifies the current configuration. Default packages stay in native directories; `--output` explicitly exports copies.
+Development, release, and feature configurations share one project output directory, without display/audio suffixes. `build_identity.json` identifies the current configuration.
+
+`tools/package_validation_firmware.py` packages every registered board and
+defaults to `output/validation/<product-version>-candidate/<board-id>/`.
+Pass `--output` for an explicit destination under the
+[local artifact policy](docs/development/release-policy.en.md#local-firmware-artifacts).
 
 Build and package the same variant. Omitting `--variant` selects the manifest default. BK selects configuration through SDK `CONFIG_SUBTITUTE_FILE` and retains official native project names and layout.
 

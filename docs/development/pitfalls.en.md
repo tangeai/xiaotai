@@ -44,7 +44,7 @@ Regression: `python3 tools/tests/test_esp_signal_recovery.py`. Hardware testing 
 
 ## Packaging must verify binary identity and preserve verification status
 
-`tools/esp_image_identity.py` checks the target chip, version, image boundaries, checksum, and ELF digest. `tools/package_esp_validation.py` performs these checks before packaging. Unified and standalone entry points must pass the same verification status.
+`tools/esp_image_identity.py` checks the target chip, version, image boundaries, checksum, and ELF digest. `tools/package_validation_firmware.py` runs these checks for ESP images and records the verification status in the package manifest.
 
 Matching image identity does not prove the source commit. Current ESP packages leave `source_commit` empty and record packaging-time HEAD separately as `packaging_source_commit`. Do not attribute old images to the current checkout. A successful build does not prove hardware-in-the-loop (HIL) validation.
 

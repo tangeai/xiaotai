@@ -10,7 +10,7 @@ from unittest.mock import patch
 import zipfile
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from package_esp_validation import package_board
+from esp_validation_package import package_board
 import package_validation_firmware as unified
 from board_registry import Board
 
@@ -50,7 +50,7 @@ class EspPackageIdentity(unittest.TestCase):
             'extra_esptool_args':{'chip':'esp32s3'}}))
 
     def package(self,**kwargs):
-        with patch('package_esp_validation.git_output',return_value='packaging-head'):
+        with patch('esp_validation_package.git_output',return_value='packaging-head'):
             return package_board(self.root,self.project,self.output,'demo-board',**kwargs)
 
     def test_p4_factory_refuses_rev3_sdk_before_packaging(self):
@@ -177,7 +177,7 @@ class EspPackageIdentity(unittest.TestCase):
              patch.object(unified,'load_boards',return_value=[board]), \
              patch.object(unified,'__file__',str(self.root/'tools/package_validation_firmware.py')), \
              patch.object(unified,'merge_package',return_value=merged), \
-             patch('package_esp_validation.git_output',return_value='packaging-head'):
+             patch('esp_validation_package.git_output',return_value='packaging-head'):
             self.assertEqual(unified.main(),0)
         with zipfile.ZipFile(self.output/'demo-board-1.0.0+build.1-validation.zip') as z:
             self.assertEqual(json.loads(z.read('MANIFEST.json'))['verification_status'],

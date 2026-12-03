@@ -49,7 +49,7 @@ BK 的 `platforms/beken/runtime/src/xiaotai_tirtc.c` 将关闭交接原子状态
 ## 固件打包须核对二进制身份，验证状态须贯通命令行
 
 `tools/esp_image_identity.py` 核对目标芯片、版本、镜像边界、校验和与 ELF 摘要，
-`tools/package_esp_validation.py` 在写包前执行检查。统一入口与独立入口须传递相同验证状态。
+`tools/package_validation_firmware.py` 在写 ESP 验证包前执行这些检查，并将验证状态写入清单。
 
 镜像匹配不等于源码提交匹配。当前 ESP 打包的 `source_commit` 留空，打包时 HEAD
 单列为 `packaging_source_commit`；不能把当前检出的提交当成旧镜像的来源。

@@ -401,7 +401,10 @@ BK7258 打包命令必须再加 `--beken-build-profile release`，否则工具�
 配置。ESP-IDF 使用原生 `build/`；BK 固定使用 `build/bk7258/<project>/`，
 烧录文件位于其中的 `package/`。开发、发布及功能配置共用同一个工程输出目录，
 不按屏幕、音频等功能增加目录后缀；当前配置以 `build_identity.json` 为准。
-默认打包保留在这些原生目录；`--output` 只用于显式导出副本。
+
+`tools/package_validation_firmware.py` 是统一打包入口，默认交付到
+`output/validation/<产品版本>-candidate/<board-id>/`。
+其他交付路径按[本地产物规则](docs/development/release-policy.md#本地固件产物)显式传给 `--output`。
 
 构建与打包必须选择同一个变体，省略 `--variant` 时使用板卡清单默认值。
 BK 通过 SDK 的 `CONFIG_SUBTITUTE_FILE` 选择配置文件，保留官方原生工程名与目录结构。

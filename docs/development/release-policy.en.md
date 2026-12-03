@@ -65,6 +65,25 @@ v1.2.0-beta.1_waveshare-esp32p4-touch-lcd-43c-v10_merged.bin
 v1.2.0-beta.1_m5stack-cores3-lite_ili9342c_merged.bin
 ```
 
+## Local firmware artifacts
+
+Native tools generate images and intermediate files in each board project's
+`build/` directory. Store temporary build logs under the repository's `.local/`.
+
+Deliver hardware-test artifacts under `output/validation/<release-version>-candidate/`,
+with one directory per `<board-id>`. The packager defaults to the firmware
+product version, for example `output/validation/2.0.0-candidate/`.
+
+For a different release version, pass its candidate board directory to `--output`.
+Record the source commit and build number in the delivery manifest. Keep the
+current delivery in the candidate directory and archive retained history under
+`.local/`.
+
+Keep the internal validation ZIP, OTA BIN, and original complete BIN in the
+board directory. Copy verified complete images to the candidate's `public/`
+directory under the public filenames and record the hashes in
+`public/SHA256SUMS.txt`.
+
 ESP downloads are complete raw BINs merged using actual native `flasher_args.json` addresses, with base `0x0`. Verify every segment, address, total length, and `0xFF` padding. Include P4 OTA initialization data.
 
 Full flashing overwrites NVS in gaps and requires Wi-Fi and binding setup again; configuration retention and OTA are not promised.
