@@ -30,6 +30,7 @@ typedef int esp_err_t;
 typedef int starter_tirtc_mode_t;
 static atomic_uint s_debug_video_submit_state, s_debug_video_submit_skipped;
 static atomic_bool s_audio_subscribed, s_video_subscribed;
+static atomic_uint s_call_audio_rx_generation, s_call_video_rx_generation;
 static atomic_uint s_live_generation=1, s_sent, s_tx_failed;
 static atomic_int s_tx_last_error;
 static atomic_bool s_tx_enabled=true, s_camera_enabled=true, s_video_send_blocked, s_video_uplink_stopped;

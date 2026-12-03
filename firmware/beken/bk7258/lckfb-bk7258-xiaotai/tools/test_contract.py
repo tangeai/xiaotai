@@ -325,12 +325,10 @@ require("xiaotai_audio_adc_gain_for_sensitivity" in audio_policy_source and
         "microphone_sensitivity" in storage_source and
         "xiaotai_product_settings_v1_t" in storage_source,
         "microphone sensitivity must persist, migrate v1 settings, and control the BK7258 ADC front end")
-require('"device-call uplink active role=callee stream=%u subscription-gate=0' in
-        tirtc_source and
-        '"device-call uplink active role=caller stream=%u subscription-gate=0' in
-        tirtc_source and
-        tirtc_source.count("STREAM_UP_AUDIO_ID);") >= 2,
-        "device-call caller/callee activation needs evidence for stream 10 without a subscription gate")
+require("mode == CONNECTION_CALL ||" in tirtc_source[send_audio_start:send_audio_end] and
+        "s_audio_subscribed" in tirtc_source[send_audio_start:send_audio_end] and
+        tirtc_source.count("subscribe_device_call_audio(event.connection, event.generation)") == 2,
+        "device-call caller and callee must subscribe for playback and await the peer's subscription before sending")
 require("XIAOTAI_UI_ACTION_ROOM_TALK_START" in app_source and
         "XIAOTAI_ROOM_ACTION_TALK_STOP" in app_source and
         ".input_event = (uint8_t)touch" in app_source,
@@ -813,7 +811,7 @@ require("event.mode == CONNECTION_AI" in ai_close_branch and
 require('"/v1/call/device/info"' in ap_sources and
         "xiaotai_tirtc_call_connect" in ap_sources and
         "TiRtcConnect(peer_id, token" in ap_sources and
-        "TiRtcSubscribeAudio(event.connection, STREAM_UP_AUDIO_ID)" in ap_sources and
+        "TiRtcSubscribeAudio(connection, STREAM_UP_AUDIO_ID)" in ap_sources and
         "TiRtcSendCommand(event.connection, 0x2000U" in ap_sources,
         "device call answer flow must exchange token, connect, subscribe and confirm")
 require('"/v1/wxvoip/reject"' in ap_sources and

@@ -18,9 +18,11 @@ code=r'''
 #include <pthread.h>
 #include "starter_pipeline_diag.h"
 static atomic_uintptr_t s_connection=1;
+static atomic_bool s_audio_subscribed=true;
 typedef void *tirtc_conn_t;
 typedef enum {STARTER_TIRTC_H5,STARTER_TIRTC_VOIP,STARTER_TIRTC_CALL,STARTER_TIRTC_ROOM} starter_tirtc_mode_t;
 #define TIRTC_E_INVALID_PARAMETER -1
+#define TIRTC_E_BUSY -9
 #define TIRTC_AUDIO_ALAW 1
 #define TIRTC_AUDIOSAMPLE_8K16B1C 1
 static starter_tirtc_mode_t starter_tirtc_mode(void){return STARTER_TIRTC_CALL;}

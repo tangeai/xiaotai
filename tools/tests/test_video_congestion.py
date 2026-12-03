@@ -35,7 +35,6 @@ int main(void){current_mode=3;expected=0;
   s=SOURCE.read_text()
   self.assertIn('.on_update_bitrate = on_update_bitrate', s)
   run_c(COMMON+r'''
-static atomic_uint s_active_generation=7;
 static int s_bitrate_lock;
 #define taskENTER_CRITICAL(x) ((void)(x))
 #define taskEXIT_CRITICAL(x) ((void)(x))
@@ -94,7 +93,6 @@ static bool fixed_probe;
 static bool maintain_call_quality(void){return false;}
 typedef struct {uint32_t min_bitrate_bps,max_bitrate_bps,start_bitrate_bps;} media_governor_transport_bitrate_range_t;
 typedef struct {uint32_t bitrate_bps;} media_governor_video_config_t;
-static uint32_t starter_tirtc_generation(void){return 7;}
 static int64_t esp_timer_get_time(void){return clock_us;}
 static void media_governor_get_transport_bitrate_range(media_governor_transport_bitrate_range_t*r){*r=fixed_probe?(media_governor_transport_bitrate_range_t){150000,150000,150000}:(media_governor_transport_bitrate_range_t){250000,1500000,1200000};}
 static int starter_tirtc_set_video_bitrate_range(uint32_t a,uint32_t b,uint32_t c){assert(a==250000&&b==1500000&&c==1200000);configured++;return config_result;}

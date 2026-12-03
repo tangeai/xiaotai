@@ -12,6 +12,7 @@
 #include "tirtc/tiRTC.h"
 #include "../../../common/tirtc/h5_fanout_api.h"
 #include "xiaotai_audio.h"
+#include "xiaotai_call_media.h"
 #include "xiaotai_tirtc_recovery.h"
 #include "xiaotai_video.h"
 
@@ -143,6 +144,7 @@ static atomic_uint_fast32_t s_outgoing_heap_baseline __attribute__((section(".sr
 static atomic_bool s_voip_accept_seen __attribute__((section(".sram_spinlock_section"), aligned(4)));
 static atomic_bool s_audio_subscribed __attribute__((section(".sram_spinlock_section"), aligned(4)));
 static atomic_bool s_video_subscribed __attribute__((section(".sram_spinlock_section"), aligned(4)));
+static atomic_uint_fast32_t s_call_audio_rx_generation __attribute__((section(".sram_spinlock_section"), aligned(4)));
 static atomic_uint_fast32_t s_rejected_audio_frames __attribute__((section(".sram_spinlock_section"), aligned(4)));
 static atomic_uint_fast32_t s_received_audio_frames __attribute__((section(".sram_spinlock_section"), aligned(4)));
 static uint32_t s_echo_diag_generation;
@@ -436,6 +438,17 @@ static bool queue_outgoing_cleanup(tirtc_conn_t connection,
     return true;
 }
 
+static int subscribe_device_call_audio(tirtc_conn_t connection, uint32_t generation)
+{
+    int rc = normalize_tirtc_result(TiRtcSubscribeAudio(connection, STREAM_UP_AUDIO_ID));
+    if (rc == BK_OK) {
+        if (!connection_matches(connection) || generation != xiaotai_tirtc_generation() ||
+            atomic_load(&s_active_disconnect_queued)) return TIRTC_E_INVALID_HANDLE;
+        atomic_store_explicit(&s_call_audio_rx_generation, generation, memory_order_release);
+    }
+    return rc;
+}
+
 static int send_encoded_audio(const uint8_t *audio,
                               size_t size,
                               uint32_t timestamp_ms,
@@ -446,11 +459,9 @@ static int send_encoded_audio(const uint8_t *audio,
         &s_connection, memory_order_acquire);
     connection_mode_t mode = (connection_mode_t)atomic_load_explicit(
         &s_connection_mode, memory_order_acquire);
-    /* H5 and AI publishing are subscription-driven. Device calls and WeChat
-     * VoIP start capture after call acceptance; group-room audio is driven by
-     * the local PTT state. None of those paths may wait for an optional
-     * on_subscribe_audio callback before publishing. */
+    /* Device calls use the peer's subscription independently of local playback. */
     bool subscription_required = mode == CONNECTION_STREAM ||
+                                 mode == CONNECTION_CALL ||
                                  mode == CONNECTION_AI;
     if (connection == NULL ||
         atomic_load_explicit(&s_active_disconnect_queued,
@@ -483,7 +494,7 @@ static int send_h264(const uint8_t *annexb,
     (void)context;
     tirtc_conn_t connection = (tirtc_conn_t)atomic_load_explicit(
         &s_connection, memory_order_acquire);
-    if (connection == NULL ||
+    if (connection == NULL || atomic_load(&s_connection_mode) != CONNECTION_STREAM ||
         !atomic_load_explicit(&s_video_subscribed, memory_order_acquire)) {
         return TIRTC_E_BUSY;
     }
@@ -648,8 +659,7 @@ static void media_worker(beken_thread_arg_t argument)
             int rc = xiaotai_audio_start(XIAOTAI_AUDIO_CODEC_ALAW_8K,
                                          send_encoded_audio, NULL);
             if (rc == BK_OK) {
-                rc = normalize_tirtc_result(
-                    TiRtcSubscribeAudio(event.connection, STREAM_UP_AUDIO_ID));
+                rc = subscribe_device_call_audio(event.connection, event.generation);
             }
             char command[176];
             int length = snprintf(command, sizeof(command),
@@ -668,7 +678,7 @@ static void media_worker(beken_thread_arg_t argument)
                     event.connection, event.generation, rc);
             } else if (s_handlers.on_call_connected != NULL) {
                 BK_LOGI(TAG,
-                        "device-call uplink active role=callee stream=%u subscription-gate=0\n",
+                        "device-call media active role=callee stream=%u\n",
                         STREAM_UP_AUDIO_ID);
                 s_handlers.on_call_connected(event.generation,
                                              s_handlers.context);
@@ -681,8 +691,7 @@ static void media_worker(beken_thread_arg_t argument)
             int rc = xiaotai_audio_start(XIAOTAI_AUDIO_CODEC_ALAW_8K,
                                          send_encoded_audio, NULL);
             if (rc == BK_OK) {
-                rc = normalize_tirtc_result(
-                    TiRtcSubscribeAudio(event.connection, STREAM_UP_AUDIO_ID));
+                rc = subscribe_device_call_audio(event.connection, event.generation);
             }
             if (rc < 0) {
                 BK_LOGE(TAG, "outbound call media start failed rc=%d\n", rc);
@@ -691,7 +700,7 @@ static void media_worker(beken_thread_arg_t argument)
                     event.connection, event.generation, rc);
             } else if (s_handlers.on_call_connected != NULL) {
                 BK_LOGI(TAG,
-                        "device-call uplink active role=caller stream=%u subscription-gate=0\n",
+                        "device-call media active role=caller stream=%u\n",
                         STREAM_UP_AUDIO_ID);
                 s_handlers.on_call_connected(event.generation,
                                              s_handlers.context);
@@ -1020,6 +1029,7 @@ static void on_disconnected(tirtc_conn_t connection)
     atomic_store_explicit(&s_audio_subscribed, false, memory_order_release);
     atomic_store_explicit(&s_video_subscribed, false, memory_order_release);
     if (mode == CONNECTION_CALL) {
+        atomic_store_explicit(&s_call_audio_rx_generation, 0, memory_order_release);
         s_active_call_room[0] = '\0';
         atomic_store_explicit(&s_call_is_caller, false, memory_order_release);
         atomic_store_explicit(&s_call_accept_seen, false, memory_order_release);
@@ -1128,6 +1138,11 @@ static void on_audio(tirtc_conn_t connection,
     if (frame == NULL || data == NULL || !connection_matches(connection)) return;
     connection_mode_t mode = (connection_mode_t)atomic_load_explicit(
         &s_connection_mode, memory_order_acquire);
+    if (mode == CONNECTION_CALL &&
+        (atomic_load(&s_active_disconnect_queued) ||
+         !xiaotai_call_media_receive(xiaotai_tirtc_generation(),
+                                     atomic_load(&s_call_audio_rx_generation),
+                                     STREAM_UP_AUDIO_ID, frame->stream_id))) return;
     bool is_ai_opus = mode == CONNECTION_AI &&
                       frame->media == TIRTC_AUDIO_OPUS &&
                       frame->flags == TIRTC_AUDIOSAMPLE_16K16B1C;
@@ -1177,6 +1192,7 @@ static int on_subscribe_audio(tirtc_conn_t connection, uint8_t stream_id)
     bool supported = stream_id == VOIP_AUDIO_ID ||
                      stream_id == AI_AUDIO_ID ||
                      stream_id == STREAM_UP_AUDIO_ID;
+    if (mode == CONNECTION_CALL && connection_matches(connection) && !active) return -1;
     if (active) {
         atomic_store_explicit(&s_audio_subscribed, true,
                               memory_order_release);
@@ -1211,8 +1227,8 @@ static void on_unsubscribe_audio(tirtc_conn_t connection, uint8_t stream_id)
 
 static int on_subscribe_video(tirtc_conn_t connection, uint8_t stream_id)
 {
-    bool supported = stream_id == STREAM_UP_VIDEO_ID;
-    bool active = supported && connection_matches(connection);
+    bool active = stream_id == STREAM_UP_VIDEO_ID && connection_matches(connection) &&
+                  atomic_load(&s_connection_mode) == CONNECTION_STREAM;
     if (active) {
         atomic_store_explicit(&s_video_subscribed, true,
                               memory_order_release);
@@ -1223,9 +1239,8 @@ static int on_subscribe_video(tirtc_conn_t connection, uint8_t stream_id)
                                   memory_order_release);
         }
     }
-    BK_LOGI(TAG, "video subscription stream=%u supported=%d active=%d\n",
-            stream_id, supported, active);
-    return supported ? 0 : -1;
+    BK_LOGI(TAG, "video subscription stream=%u active=%d\n", stream_id, active);
+    return active ? 0 : -1;
 }
 
 static void on_unsubscribe_video(tirtc_conn_t connection, uint8_t stream_id)
@@ -2037,6 +2052,7 @@ int xiaotai_tirtc_finalize_stop(void)
                           memory_order_release);
     atomic_store_explicit(&s_audio_subscribed, false, memory_order_release);
     atomic_store_explicit(&s_video_subscribed, false, memory_order_release);
+    atomic_store_explicit(&s_call_audio_rx_generation, 0, memory_order_release);
     return 0;
 }
 

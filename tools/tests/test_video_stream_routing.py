@@ -22,11 +22,10 @@ static size_t TiRtcGetSendBufferUsed(void *c){(void)c;return 0;}
 #define TIRTC_VIDEO_H264 9
 #define TIRTC_FRAME_FLAG_KEY_FRAME 1
 static atomic_bool s_video_subscribed;
-static atomic_uint s_active_generation=7;
+static atomic_uint s_call_video_rx_generation;
 static unsigned keyframes,commands,down_expected;
 static void keyframe(uint32_t gen,void *ctx){assert(gen==7);keyframes++;}
 static struct {void (*on_key_frame)(uint32_t,void *);void *user_data;} s_handlers={keyframe,0};
-static uint32_t starter_tirtc_generation(void){return 7;}
 static bool starter_tirtc_video_ready(void){return true;}
 static int TiRtcSendVideoStream(void *c,TIRTCFRAMEINFO *f,const void *data){
  assert(c==(void *)1 && data && f->stream_id==expected);return 0;

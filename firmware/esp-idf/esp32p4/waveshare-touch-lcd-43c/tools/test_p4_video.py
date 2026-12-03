@@ -58,6 +58,7 @@ static bool ready;
 static starter_tirtc_mode_t mode;
 static atomic_int s_mode;
 static atomic_bool s_video_subscribed;
+static atomic_uint s_call_video_rx_generation;
 #define CONFIG_IDF_TARGET_ESP32P4 1
 static bool connection_matches(tirtc_conn_t conn) {return conn == (void*)1;}
 static void on_request_key_frame(tirtc_conn_t conn, uint8_t stream) {
@@ -117,7 +118,7 @@ body += function(sdk, "int starter_tirtc_send_mjpeg(")
 body += function(video, "static esp_err_t send_video(")
 body += function(sdk, "int starter_tirtc_subscribe_call_video(")
 body += function(sdk, "static int on_subscribe_video(")
-body += function(video, "static void maintain_subscription(")
+body += function(video, "static void maintain_voip_subscription(")
 body += r'''
 int main(void) {
     (void)starter_tirtc_send_buffer_used();(void)starter_tirtc_send_buffer_limit();
@@ -153,6 +154,7 @@ int main(void) {
     mode = STARTER_TIRTC_AI;
     assert(starter_tirtc_subscribe_call_video() == -1);
     mode = STARTER_TIRTC_CALL;
+    current_generation = 7;
     assert(starter_tirtc_subscribe_call_video() == 8);
     mode = STARTER_TIRTC_VOIP;
     assert(starter_tirtc_subscribe_call_video() == 8);
@@ -160,34 +162,37 @@ int main(void) {
     video_request_result = -1;
     assert(starter_tirtc_subscribe_call_video() == -1);
     video_request_result = 8;
-    /* Transient subscription failure is retried by the owner, at most once/s. */
+    /* Device-call setup owns its subscription. Only VoIP retries here. */
     subscribe_calls = 0;
     mode = STARTER_TIRTC_CALL;
     current_generation = 9;
     atomic_store(&s_live_generation, 9);
     clock_us = 100;
     subscribe_result = -1;
-    maintain_subscription();
+    maintain_voip_subscription();
+    assert(subscribe_calls == 0);
+    mode = STARTER_TIRTC_VOIP;
+    maintain_voip_subscription();
     assert(subscribe_calls == 1 && s_subscribed_generation == 0);
     clock_us = 999999;
-    maintain_subscription();
+    maintain_voip_subscription();
     assert(subscribe_calls == 1);
     clock_us = 1000100;
     subscribe_result = 8;
-    maintain_subscription();
+    maintain_voip_subscription();
     assert(subscribe_calls == 2 && s_subscribed_generation == 9 && !s_need_idr);
     clock_us += 2000000;
-    maintain_subscription();
+    maintain_voip_subscription();
     assert(subscribe_calls == 2); /* successful generation is subscribed once */
     atomic_store(&s_live_generation, 10);
-    maintain_subscription();
+    maintain_voip_subscription();
     assert(subscribe_calls == 2); /* stale SDK generation cannot be subscribed */
     current_generation = 10;
     mode = STARTER_TIRTC_VOIP;
-    maintain_subscription();
+    maintain_voip_subscription();
     assert(subscribe_calls == 3 && s_subscribed_generation == 10 && !s_need_idr);
     atomic_store(&s_live_generation, 0);
-    maintain_subscription();
+    maintain_voip_subscription();
     assert(subscribe_calls == 3);
     /* Camera off preserves the live receive session; reopen requests IDR. */
     p4_video_set_session(STARTER_TIRTC_CALL, 20, true);
