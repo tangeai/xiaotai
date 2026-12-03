@@ -48,7 +48,7 @@ Successful binding opens the home screen; serial `status` should show the platfo
 
 ### 3. Try features and recover
 
-Try an AI conversation, then open browser live view and two-way audio. With contacts available, try device or WeChat voice calls. Ending a session should return to the home screen. Development acceptance checks are in Testing.
+Try an AI conversation, then open browser live view and two-way audio. With contacts available, try device or WeChat calls. Ending a session should return to the home screen. Development acceptance checks are in Testing.
 
 To change networks or bind again, open Device settings → Reset device, confirm, then repeat setup and binding. Serial `wifi-clear` and `tirtc-clear` remain available for development/support; do not erase all Flash.
 
@@ -92,7 +92,7 @@ Replace `<serial-port>` with the actual serial port. `idf.py` uses the project's
 | Audio | ES7210 capture, ES8311 playback, NS4150B amplifier, AEC |
 | Camera | GC2145 on the tested board; firmware outputs MJPEG |
 | Network | 2.4 GHz Wi-Fi |
-| Features | H5 live view/two-way audio, AI conversation, AI audio recognition, device voice calls, WeChat voice calls, display interaction |
+| Features | H5 live view/two-way audio, AI conversation, AI audio recognition, device voice calls, WeChat calls (uplink-only video), display interaction |
 
 The public model name is “立创·实战派 ESP32-S3” (LCKFB ESP32-S3), using Espressif module `ESP32-S3-WROOM-1-N16R8`. Match physical hardware using the SZPI ESP32-S3 AIROBOT and PCB V1.0.1 markings.
 
@@ -104,7 +104,7 @@ All audio is mono, with 20 ms packets.
 |---|---|---|---|
 | AI conversation | Uplink/downlink: stream 1 | Uplink A-law / 16 kHz; downlink Opus / 16 kHz | 320 bytes uplink; variable Opus packet size |
 | H5 two-way audio | Uplink 10; downlink 14 | A-law / 8 kHz both ways | 160 bytes per packet |
-| Device and WeChat voice calls | Bidirectional audio | A-law / 8 kHz both ways | 160 bytes per packet |
+| Device and WeChat calls | Bidirectional audio | A-law / 8 kHz both ways | 160 bytes per packet |
 | H5 live video | Uplink 11 | MJPEG | 320×240, target 8 fps, maximum frame 128 KiB |
 
 Microphone and speaker-reference capture enter acoustic echo cancellation (AEC) at 16 kHz. AI uplink directly encodes the resulting 16 kHz PCM. H5 and voice calls still downsample to 8 kHz; AI downlink plays at 16 kHz. See the [Media contract (Chinese)](../../product/MEDIA_CONTRACT.md) for the full pipeline.
@@ -230,11 +230,17 @@ Historical record: the user confirmed build.23 worked on hardware. This does not
 
 Board configuration and adapter are in `boards/lckfb/esp32s3/`; Hardware IR defines precise hardware facts.
 
-### WeChat voice calls
+### WeChat calls
 
-ESP32-S3 currently does not support video calls. WeChat VoIP reports uplink/downlink video as `none` with `no_video=true`; audio remains bidirectional A-law / 8 kHz on stream 0. Home quick-call defaults to voice, and contact details offer voice calls only. Device calls are also audio-only.
+The current source reports `up_video_mt=mjpeg`, `down_video_mt=none`, and `no_video=false`.
+During a connected WeChat video call, the device sends 320×240 MJPEG on stream 1 at a target of 8 fps
+and drops incoming video frames. Bidirectional A-law / 8 kHz audio uses stream 0.
 
-The camera is used for H5 live view. Host regressions block legacy video requests/states; incoming/outgoing WeChat calls, continuous audio, redial, and H5 handover still require hardware checks.
+WeChat rotates the device feed 270° clockwise according to `camera_rotation=270`.
+The device reports `aspect_ratio=1.3333333333` (4:3) for its 320×240 source and `object_fit=contain`.
+
+Home quick-call defaults to video, and WeChat contacts offer voice and video. Device calls use audio only.
+Outgoing and incoming WeChat calls, audio, redial, and H5 handover still require hardware validation.
 
 ## Serial time-server configuration
 

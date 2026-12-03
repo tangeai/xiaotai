@@ -38,12 +38,17 @@ int main(void)
     assert(xiaotai_call_encode_device_dial(json, sizeof(json), "peer-1") > 0);
     assert(xiaotai_call_encode_voip_dial(json, sizeof(json), "device-1",
                                          "openid-1", "model-1",
-                                         "app-1") > 0);
+                                         "app-1", false) > 0);
     assert(strstr(json, "\"wx_app_id\":\"app-1\"") != NULL);
     assert(strstr(json, "\"calling_timeout_sec\":30") != NULL);
+    assert(strstr(json, "\"wx_room_type\":\"voice\"") != NULL);
+    assert(strstr(json, "\"wx_caller_camera_status\":1") != NULL);
     assert(xiaotai_call_encode_voip_dial(json, sizeof(json), "device-1",
-                                         "openid-1", "model-1", NULL) > 0);
+                                         "openid-1", "model-1", NULL, true) > 0);
     assert(strstr(json, "wx_app_id") == NULL);
+    assert(strstr(json, "\"wx_room_type\":\"video\"") != NULL);
+    assert(strstr(json, "\"wx_caller_camera_status\":0") != NULL);
+    assert(strstr(json, "\"wx_listener_camera_status\":1") != NULL);
     assert(xiaotai_call_encode_device_end(json, sizeof(json), "room-1",
                                           "timeout", false) > 0);
     assert(strstr(json, "timeout") != NULL);

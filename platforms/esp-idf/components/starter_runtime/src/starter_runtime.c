@@ -73,6 +73,25 @@
 #define XIAOTAI_CALL_CAMERA_ROTATION_JSON "270"
 #endif
 
+#ifdef XIAOTAI_BOARD_VOIP_CAMERA_ROTATION
+#if XIAOTAI_BOARD_VOIP_CAMERA_ROTATION != 0 && XIAOTAI_BOARD_VOIP_CAMERA_ROTATION != 90 && \
+    XIAOTAI_BOARD_VOIP_CAMERA_ROTATION != 180 && XIAOTAI_BOARD_VOIP_CAMERA_ROTATION != 270
+#error "WeChat camera presentation must be 0, 90, 180 or 270 degrees clockwise"
+#endif
+#define XIAOTAI_VOIP_CAMERA_PROFILE_FIELDS \
+    "\"camera_rotation\":" XIAOTAI_STRINGIFY_VALUE(XIAOTAI_BOARD_VOIP_CAMERA_ROTATION) ","
+#else
+#define XIAOTAI_VOIP_CAMERA_PROFILE_FIELDS XIAOTAI_CAMERA_PROFILE_FIELDS
+#endif
+
+#ifdef XIAOTAI_BOARD_VOIP_CONTAIN_ASPECT_RATIO
+#define XIAOTAI_VOIP_FIT_PROFILE_FIELDS \
+    "\"aspect_ratio\":" XIAOTAI_STRINGIFY_VALUE(XIAOTAI_BOARD_VOIP_CONTAIN_ASPECT_RATIO) "," \
+    "\"object_fit\":\"contain\","
+#else
+#define XIAOTAI_VOIP_FIT_PROFILE_FIELDS ""
+#endif
+
 #ifndef XIAOTAI_BOARD_HAS_RECOGNITION
 #define XIAOTAI_BOARD_HAS_RECOGNITION 0
 #endif
@@ -1295,11 +1314,12 @@ static void request_device_profile(void)
         "\"call\":{\"up_audio_mt\":[\"alaw\"],\"down_audio_mt\":[\"alaw\"],"
         XIAOTAI_CAMERA_PROFILE_FIELDS
         "\"audio_rate\":8000,\"audio_channels\":1,\"no_video\":true},"
-        "\"voip\":{\"screen_width\":1,\"screen_height\":1,"
-        XIAOTAI_CAMERA_PROFILE_FIELDS
+        "\"voip\":{\"screen_width\":320,\"screen_height\":240,"
+        XIAOTAI_VOIP_CAMERA_PROFILE_FIELDS
+        XIAOTAI_VOIP_FIT_PROFILE_FIELDS
         "\"audio_rate\":8000,\"audio_channels\":1,"
-        "\"up_video_mt\":\"none\",\"down_video_mt\":\"none\","
-        "\"down_audio_mt\":\"alaw\",\"no_video\":true,"
+        "\"up_video_mt\":\"mjpeg\",\"down_video_mt\":\"none\","
+        "\"down_audio_mt\":\"alaw\",\"no_video\":false,"
         "\"calling_timeout_sec\":30}}}";
 #endif
     esp_err_t err = platform_client_request_timeout(
@@ -1589,7 +1609,7 @@ static void dial_contact(uint8_t index, bool video)
         return;
     }
 #if !CONFIG_IDF_TARGET_ESP32P4
-    video = false; /* All S3 peer and WeChat calls are audio-only. */
+    video = video && s_call_wechat;
 #endif
     starter_media_set_call_video(video);
     s_call_video = video;
@@ -1650,7 +1670,7 @@ static void accept_call(void)
     atomic_store_explicit(&s_last_error, 0, memory_order_release);
     starter_tirtc_accept_h5(false);
 #if !CONFIG_IDF_TARGET_ESP32P4
-    s_call_video = false;
+    s_call_video = s_call_video && s_call_wechat;
 #endif
     starter_media_set_call_video(s_call_video);
     product_set_call(false, s_call_wechat, s_call_peer_name, false);
@@ -2796,18 +2816,14 @@ static void send_device_action_result(const cJSON *request_id,
     cJSON_Delete(root);
 }
 
-/* Only P4 supports video calls. Its default video applies to WeChat VoIP;
- * device contacts require an explicit video request. */
+/* WeChat defaults to video. P4 also allows explicit device video calls. */
 static bool call_video_for_request(const char *media, bool wechat)
 {
-#if CONFIG_IDF_TARGET_ESP32P4
+#if !CONFIG_IDF_TARGET_ESP32P4
+    if (!wechat) return false;
+#endif
     return (media != NULL && strcmp(media, "video") == 0) ||
            (wechat && (media == NULL || media[0] == '\0'));
-#else
-    (void)media;
-    (void)wechat;
-    return false;
-#endif
 }
 
 static contact_match_t parse_ai_call_action(const cJSON *params,
@@ -3392,14 +3408,8 @@ static void handle_platform_signal(const runtime_event_t *event)
         return;
     }
 
-    /* S3 产品只实现语音；明确拒绝视频房间，避免出现“能接听却无视频”的假能力。 */
-    bool unsupported_video = room_type[0] != '\0' &&
-                             strcmp(room_type, "voice") != 0 &&
-                             strcmp(room_type, "audio") != 0;
-#if CONFIG_IDF_TARGET_ESP32P4
-    unsupported_video = unsupported_video && strcmp(room_type, "video") != 0;
-#endif
-    if (unsupported_video) {
+    if (room_type[0] != '\0' && strcmp(room_type, "voice") != 0 &&
+        strcmp(room_type, "audio") != 0 && !call_video_for_request(room_type, wechat)) {
         if (wechat) {
             char app_id[65] = "";
             char model_id[65] = "";

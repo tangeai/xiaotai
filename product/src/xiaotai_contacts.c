@@ -392,9 +392,9 @@ xiaotai_contact_match_t xiaotai_contacts_first(
     return XIAOTAI_CONTACT_MATCH_OK;
 }
 
-xiaotai_contact_match_t xiaotai_contacts_resolve_call_intent_json(
+xiaotai_contact_match_t xiaotai_contacts_resolve_call_media_json(
     const xiaotai_contacts_t *contacts, const char *json,
-    xiaotai_contact_t *result)
+    xiaotai_contact_t *result, bool *wechat_video)
 {
     if (contacts == NULL || json == NULL || result == NULL) {
         return XIAOTAI_CONTACT_MATCH_INVALID;
@@ -453,10 +453,29 @@ xiaotai_contact_match_t xiaotai_contacts_resolve_call_intent_json(
                  ascii_equal_ignore_case(media, "audio") ||
                  ascii_equal_ignore_case(media, "voice") ||
                  channel_type(media) > 0;
-    xiaotai_contact_match_t match =
-        !audio ?
-        XIAOTAI_CONTACT_MATCH_INVALID :
-        xiaotai_contacts_match(contacts, name, target_id, channel, result);
+    bool explicit_video = wechat_video != NULL && ascii_equal_ignore_case(media, "video");
+    xiaotai_contact_t matched = {0};
+    xiaotai_contact_match_t match = audio || explicit_video ?
+        xiaotai_contacts_match(contacts, name, target_id, channel, &matched) :
+        XIAOTAI_CONTACT_MATCH_INVALID;
+    if (match == XIAOTAI_CONTACT_MATCH_OK) {
+        if (explicit_video && matched.type != XIAOTAI_CONTACT_VOIP) {
+            match = XIAOTAI_CONTACT_MATCH_INVALID;
+        } else {
+            *result = matched;
+            if (wechat_video != NULL) {
+                *wechat_video = matched.type == XIAOTAI_CONTACT_VOIP &&
+                    (explicit_video || media[0] == '\0' || channel_type(media) > 0);
+            }
+        }
+    }
     cJSON_Delete(root);
     return match;
+}
+
+xiaotai_contact_match_t xiaotai_contacts_resolve_call_intent_json(
+    const xiaotai_contacts_t *contacts, const char *json,
+    xiaotai_contact_t *result)
+{
+    return xiaotai_contacts_resolve_call_media_json(contacts, json, result, NULL);
 }

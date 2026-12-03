@@ -25,7 +25,7 @@ int xiaotai_call_encode_voip_dial(char *output, size_t capacity,
                                   const char *device_id,
                                   const char *openid,
                                   const char *model_id,
-                                  const char *app_id);
+                                  const char *app_id, bool video);
 int xiaotai_call_encode_device_end(char *output, size_t capacity,
                                    const char *room_id, const char *reason,
                                    bool cancel);

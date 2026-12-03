@@ -75,9 +75,11 @@ bk_err_t xiaotai_board_camera_reserve(const bk_dvp_callback_t *callbacks)
     return BK_OK;
 }
 
-bk_err_t xiaotai_board_camera_start(void)
+bk_err_t xiaotai_board_camera_start(bk_dvp_frame_config_t *frame)
 {
     if (s_camera == NULL) return BK_ERR_NOT_INIT;
+    if (bk_camera_ioctl(s_camera, DVP_IOCTL_CMD_SET_FRAME_CONFIG,
+                        frame) != AVDK_ERR_OK) return BK_ERR_PARAM;
     bk_err_t rc = gpio_dev_unmap(PERIPHERAL_POWER_GPIO);
     if (rc == BK_OK) rc = bk_gpio_set_output_value(PERIPHERAL_POWER_GPIO, true);
     if (rc == BK_OK) rc = camera_power(true);
@@ -96,6 +98,12 @@ bk_err_t xiaotai_board_camera_start(void)
     }
     s_started = true;
     return BK_OK;
+}
+
+bk_err_t xiaotai_board_camera_request_keyframe(void)
+{
+    return bk_camera_ioctl(s_camera, DVP_IOCTL_CMD_H264_IDR_RESET, NULL) ==
+        AVDK_ERR_OK ? BK_OK : BK_FAIL;
 }
 
 void xiaotai_board_camera_stop(void)

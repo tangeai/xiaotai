@@ -80,16 +80,18 @@ These are current-source parameters shared by both screen variants. See [Downloa
 | AI conversation | Uplink/downlink: 1 | Uplink A-law / 16 kHz; downlink Opus / 16 kHz | 320-byte uplink; variable Opus size |
 | H5 two-way audio | Uplink 10; downlink 14 | A-law / 8 kHz both ways | 160 bytes |
 | Device calls | Bidirectional audio 10 | A-law / 8 kHz both ways | 160 bytes |
-| WeChat voice | Bidirectional audio 0 | A-law / 8 kHz both ways | 160 bytes |
+| WeChat calls | Bidirectional audio 0 | A-law / 8 kHz both ways | 160 bytes |
+| WeChat video | Uplink 1 | MJPEG | 320×240, target maximum 8 fps |
 | H5 live video | Uplink 11 | MJPEG | 320×240, target maximum 8 fps; actual frame rate requires measurement |
 
-Device and WeChat calls are audio-only. WeChat reports `up_video_mt=none`, `down_video_mt=none`, and `no_video=true`, using A-law / 8 kHz on audio stream 0. Home quick-call submits `wx_room_type=voice`; contact details offer voice calls only.
+Device calls use audio only. WeChat reports `up_video_mt=mjpeg`, `down_video_mt=none`, and `no_video=false`.
+When a video call connects, the device sends its camera feed to the phone and drops incoming video frames.
 
-S3 policy constrains runtime, UI, camera tasks, and SDK send entry points: accidental video requests or old subscriptions must not start VoIP video uplink. LCKFB S3 also uses voice-only calls; P4 retains its capabilities. Room PTT uses the shared room runtime.
+Home quick-call defaults to video, and WeChat contacts offer voice and video. Room PTT uses the shared room runtime.
 
-With the camera at the top, `stream/call/voip.camera_rotation` and device-call request/answer metadata report numeric `180`. H5 receivers rotate raw MJPEG accordingly; firmware does not additionally rotate camera pixels.
+H5 and device-call metadata report `camera_rotation=180`.
 
-Orientation metadata retained for voice calls does not imply video support: M5 device/WeChat calls send no video, while H5 retains it. Capabilities are resubmitted after upgrade and connection; close old live-view pages and reopen to verify orientation.
+The WeChat VoIP profile reports `camera_rotation=90`, `aspect_ratio=1.3333333333` (4:3), and `object_fit=contain` so the phone can rotate the image clockwise and scale the full frame proportionally. The device resubmits its capabilities after upgrading and reconnecting.
 
 Hardware capture and playback stay at 16 kHz. I2S0 four-slot TDM RX and two-slot standard I2S TX are created together, sharing 64fs BCLK and 256fs MCLK; AW88298 BCLK configuration is read back after writing.
 

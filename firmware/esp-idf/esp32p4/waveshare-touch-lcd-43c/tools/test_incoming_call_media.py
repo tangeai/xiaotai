@@ -82,7 +82,7 @@ int main(void) {
     int failures = 0;
     const char *types[] = {"", "video", "voice", "audio"};
     for (unsigned i = 0; i < 4; ++i) {
-        bool video = CONFIG_IDF_TARGET_ESP32P4 && i < 2;
+        bool video = i < 2;
         for (int chosen = 0; chosen <= 1; ++chosen) {
             /* Incoming calls must replace the previous call's media state. */
             failures += check(true, types[i], false, chosen, video);
@@ -102,4 +102,4 @@ with tempfile.TemporaryDirectory(prefix="incoming-call-media-") as tmp:
                         f"-DCONFIG_IDF_TARGET_ESP32P4={p4}", str(path / "test.c"),
                         "-o", str(path / "test")], check=True)
         subprocess.run([str(path / "test")], check=True)
-print("PASS: P4 pending-call UI and explicit-answer media switch; S3 incoming audio-only")
+print("PASS: P4/S3 pending-call UI and explicit-answer media selection")

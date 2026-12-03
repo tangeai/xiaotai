@@ -24,7 +24,7 @@ def selected_defines(board):
     paths = {"p4": "esp32p4/waveshare-touch-lcd-43c", "lckfb": "esp32s3/lckfb-esp32s3-xiaotai",
              "m5stack": "esp32s3/m5stack-cores3-lite"}
     cmake = (ROOT / "firmware/esp-idf" / paths[board] / "components/starter_runtime/CMakeLists.txt").read_text()
-    definitions = re.findall(r'(XIAOTAI_(?:BOARD_\w+|FIRMWARE_FAMILY))=("[^"\n]+"|\d+)', cmake)
+    definitions = re.findall(r'(XIAOTAI_(?:BOARD_\w+|FIRMWARE_FAMILY))=("[^"\n]+"|\d+(?:\.\d+)?)', cmake)
     definitions.extend([("XIAOTAI_BOARD_MODEL", re.search(r'set\(XIAOTAI_BOARD_MODEL ("[^"]+")\)', cmake)[1]),
                         ("XIAOTAI_FIRMWARE_FAMILY", '"xiaotai"')])
     return f"#define CONFIG_IDF_TARGET_ESP32P4 {int(board == 'p4')}\n" + "".join(
@@ -147,20 +147,23 @@ class CameraRotationReportTest(unittest.TestCase):
                     self.assertEqual(identity, expected)
                     self.assertEqual(result["/v1/device/ota/check"], expected)
 
-    def test_cores3_stream_and_capabilities_report_numeric_180(self):
+    def test_cores3_wechat_reports_90_without_changing_other_scenes(self):
         result = requests("m5stack")
         profile = result["/v1/device/profile"]
         self.assertEqual(profile["hardware"]["board_model"], EXPECTED_MODELS["m5stack"])
-        for scene in ("stream", "call", "voip"):
+        for scene in ("stream", "call"):
             self.assertEqual(profile["profiles"][scene].get("camera_rotation"), 180)
+        voip = profile["profiles"]["voip"]
+        self.assertEqual(voip["camera_rotation"], 90)
+        self.assertAlmostEqual(voip["aspect_ratio"], 320 / 240)
+        self.assertEqual(voip["object_fit"], "contain")
+        self.assertNotIn("video_res_mode", voip)
+        for scene in ("stream", "call"):
+            self.assertNotIn("aspect_ratio", profile["profiles"][scene])
+            self.assertNotIn("object_fit", profile["profiles"][scene])
         self.assertEqual(profile["profiles"]["stream"]["up_video_mt"], ["mjpeg"])
         self.assertEqual(profile["profiles"]["stream"]["up_video_streamid"], 11)
         self.assertTrue(profile["profiles"]["call"]["no_video"])
-        for board in ("m5stack", "lckfb"):
-            voip = requests(board)["/v1/device/profile"]["profiles"]["voip"]
-            self.assertTrue(voip["no_video"])
-            self.assertEqual(voip["up_video_mt"], "none")
-            self.assertEqual(voip["down_video_mt"], "none")
 
     def test_cores3_outgoing_and_incoming_call_metadata_agree(self):
         result = requests("m5stack")
@@ -168,17 +171,27 @@ class CameraRotationReportTest(unittest.TestCase):
             self.assertEqual(result[url]["camera_rotation"], 180)
         self.assertEqual(result["/v1/call/request"]["call_type"], "audio")
 
-    def test_existing_boards_keep_their_presentation_contract(self):
-        for board in ("lckfb", "p4"):
-            result = requests(board)
-            profiles = result["/v1/device/profile"]["profiles"]
-            for scene, angle in (("stream", 270), ("call", 270), ("voip", 180)):
-                if board == "p4":
-                    self.assertEqual(profiles[scene]["camera_rotation"], angle)
-                else:
-                    self.assertNotIn("camera_rotation", profiles[scene])
-            for url in ("/v1/call/request", "/v1/call/device/info"):
-                self.assertEqual(result[url]["camera_rotation"], 270)
+    def test_lckfb_video_presentation_is_scoped_to_wechat(self):
+        result = requests("lckfb")
+        profiles = result["/v1/device/profile"]["profiles"]
+        self.assertEqual(profiles["voip"]["camera_rotation"], 270)
+        self.assertAlmostEqual(profiles["voip"]["aspect_ratio"], 320 / 240)
+        self.assertEqual(profiles["voip"]["object_fit"], "contain")
+        self.assertNotIn("video_res_mode", profiles["voip"])
+        for scene in ("stream", "call"):
+            self.assertNotIn("camera_rotation", profiles[scene])
+            self.assertNotIn("aspect_ratio", profiles[scene])
+            self.assertNotIn("object_fit", profiles[scene])
+        for url in ("/v1/call/request", "/v1/call/device/info"):
+            self.assertEqual(result[url]["camera_rotation"], 270)
+
+    def test_p4_keeps_its_presentation_contract(self):
+        result = requests("p4")
+        profiles = result["/v1/device/profile"]["profiles"]
+        for scene, angle in (("stream", 270), ("call", 270), ("voip", 180)):
+            self.assertEqual(profiles[scene]["camera_rotation"], angle)
+        for url in ("/v1/call/request", "/v1/call/device/info"):
+            self.assertEqual(result[url]["camera_rotation"], 270)
 
 
 if __name__ == "__main__":

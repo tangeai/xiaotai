@@ -107,7 +107,7 @@ int xiaotai_tirtc_call_connect(const char *peer_id, const char *token,
 int xiaotai_tirtc_expect_outbound_call(const char *room_id,
                                        uint32_t generation);
 int xiaotai_tirtc_voip_connect(const char *peer_id, const char *token,
-                               uint32_t generation);
+                               uint32_t generation, bool video);
 int xiaotai_tirtc_room_connect(const char *peer_id, const char *token,
                                uint32_t generation);
 /** Start room audio after the join_room response validates the profile. */

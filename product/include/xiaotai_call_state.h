@@ -26,6 +26,7 @@ typedef struct {
     char call_id[XIAOTAI_CALL_ROOM_ID_SIZE];
     char outbound_openid[XIAOTAI_VOIP_OPENID_SIZE];
     bool outbound;
+    bool video;
 } xiaotai_voip_call_state_t;
 
 typedef struct {

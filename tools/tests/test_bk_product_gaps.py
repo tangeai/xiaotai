@@ -81,7 +81,7 @@ static xiaotai_contact_t s_contact_target;
 static struct {unsigned count;xiaotai_contact_t entries[8];} s_contacts={.count=7};
 static void render_contacts(void){}
 static void render_contact_detail(void){}
-static void dial_contact(const xiaotai_contact_t *c){}
+static void dial_contact(const xiaotai_contact_t *c, bool video){}
 typedef struct {unsigned x,y;} control_event_t;
 static void touch(const control_event_t *event){
 ''' + touch[a:b] + r'''

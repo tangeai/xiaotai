@@ -106,6 +106,19 @@ int main(void)
     assert(xiaotai_contacts_resolve_call_intent_json(&contacts,
         "{\"params\":{\"target\":\"Alice\",\"media\":\"video\"}}",
         &match) == XIAOTAI_CONTACT_MATCH_INVALID);
+    bool wechat_video = false;
+    assert(xiaotai_contacts_resolve_call_media_json(&contacts,
+        "{\"params\":{\"target\":\"Alice\",\"channel\":\"wechat\"}}",
+        &match, &wechat_video) == XIAOTAI_CONTACT_MATCH_OK && wechat_video);
+    assert(xiaotai_contacts_resolve_call_media_json(&contacts,
+        "{\"params\":{\"target\":\"Alice\",\"channel\":\"wechat\",\"media\":\"voice\"}}",
+        &match, &wechat_video) == XIAOTAI_CONTACT_MATCH_OK && !wechat_video);
+    assert(xiaotai_contacts_resolve_call_media_json(&contacts,
+        "{\"params\":{\"target\":\"Alice\",\"channel\":\"wechat\",\"media\":\"video\"}}",
+        &match, &wechat_video) == XIAOTAI_CONTACT_MATCH_OK && wechat_video);
+    assert(xiaotai_contacts_resolve_call_media_json(&contacts,
+        "{\"params\":{\"target\":\"front desk\",\"channel\":\"device\",\"media\":\"video\"}}",
+        &match, &wechat_video) == XIAOTAI_CONTACT_MATCH_INVALID);
 
     /* Replacing one channel must preserve the other channel. */
     assert(xiaotai_contacts_replace_device_json(&contacts,

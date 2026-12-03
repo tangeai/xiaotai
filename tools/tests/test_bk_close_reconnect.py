@@ -21,7 +21,8 @@ class BKCloseReconnect(unittest.TestCase):
             'queue_media_event', 'queue_active_disconnect_once',
             'take_pending_close_event', 'media_wait_next_event',
             'xiaotai_tirtc_service_close_wakeup', 'on_conn_accepted',
-            'on_disconnected', 'subscribe_device_call_audio', 'media_worker'))
+            'on_disconnected', 'subscribe_device_call_audio',
+            'voip_video_selected', 'send_h264', 'media_worker'))
         run_c(r'''
 #include <assert.h>
 #include <stdbool.h>
@@ -40,7 +41,12 @@ static void rtos_delay_milliseconds(unsigned ms);
 #define TIRTC_E_INVALID_HANDLE -5
 #define XIAOTAI_AUDIO_CODEC_ALAW_8K 1
 #define STREAM_UP_AUDIO_ID 10
+#define STREAM_UP_VIDEO_ID 11
 #define VOIP_AUDIO_ID 0
+#define VOIP_VIDEO_ID 1
+#define VOIP_VIDEO_SEND_BUDGET_BYTES (96U * 1024U)
+#define TIRTC_VIDEO_H264 2
+#define TIRTC_FRAME_FLAG_KEY_FRAME 1
 #define BEKEN_WAIT_FOREVER 0xffffffffU
 #define BK_LOGI(...) ((void)0)
 #define BK_LOGD(...) ((void)0)
@@ -49,10 +55,11 @@ static void rtos_delay_milliseconds(unsigned ms);
 #define os_free free
 typedef void *tirtc_conn_t;
 typedef void *beken_thread_arg_t;
+typedef struct {uint32_t stream_id, media, flags, ts, length;} TIRTCFRAMEINFO;
 ''' + types + handlers + r'''
 static void *s_media_queue = (void *)1;
 static atomic_uintptr_t s_connection, s_outgoing_cleanup_connection;
-static atomic_uint_fast32_t s_active_generation, s_generation_counter;
+static atomic_uint_fast32_t s_active_generation, s_generation_counter, s_voip_video_generation;
 static atomic_uint_fast32_t s_call_audio_rx_generation;
 static atomic_uint_fast32_t s_pending_outbound_call_generation;
 static atomic_int s_connection_error, s_connection_mode, s_pending_close_state;
@@ -64,6 +71,9 @@ static void ai_signal_timing(const media_event_t *e){}
 static xiaotai_tirtc_handlers_t s_handlers;
 static char s_active_call_room[128];
 static unsigned head, tail, notifications, stopped, accepted, disconnected;
+static unsigned video_starts, sends, send_stream, video_stops;
+static size_t buffer_used;
+static bool video_on;
 static bool fail_push, check_cleanup_busy, in_callback;
 static unsigned stop_failures, retry_delays;
 static jmp_buf idle;
@@ -83,7 +93,6 @@ static int rtos_pop_from_queue(void **q, media_event_t *e, unsigned timeout) {
 static void release_outgoing_connect(void) { atomic_store(&s_outgoing_connect_inflight, false); }
 static void require_recovery_if_heap_low(const char *reason) { (void)reason; }
 static int send_encoded_audio(const uint8_t *p, size_t n, void *ctx) { return 0; }
-static int send_h264(const uint8_t *p, size_t n, void *ctx) { return 0; }
 static int xiaotai_audio_start(int codec, int (*send)(const uint8_t *, size_t, void *), void *ctx) { return 0; }
 static void xiaotai_audio_set_uplink_enabled(bool enabled) { (void)enabled; }
 static bool xiaotai_audio_running(void) { return true; }
@@ -100,15 +109,33 @@ static int xiaotai_audio_stop(void) {
 static void drain_ai_playback_after_transport_close(uint32_t generation) {
     assert(xiaotai_tirtc_busy() && "AI tail drain still owns media");
 }
-static bool xiaotai_video_running(void) { return false; }
-static int xiaotai_video_start(int (*send)(const uint8_t *, size_t, void *), void *ctx) { return 0; }
-static int xiaotai_video_stop(void) { return 0; }
+static bool xiaotai_video_running(void) { return video_on; }
+static int xiaotai_video_start(bool voip,
+    int (*send)(const uint8_t *, size_t, uint32_t, bool, void *), void *ctx) {
+    assert(voip && send && !video_on && !in_callback);
+    video_on = true;
+    video_starts++;
+    return 0;
+}
+static int xiaotai_video_stop(void) {
+    if (video_on) video_stops++;
+    video_on = false;
+    return 0;
+}
 static int xiaotai_video_request_keyframe(void) { return 0; }
 static int TiRtcDisconnect(tirtc_conn_t c) {
     disconnected++;
     in_callback = true; on_disconnected(c); in_callback = false; return 0;
 }
 static int TiRtcSubscribeAudio(tirtc_conn_t c, unsigned id) { return 0; }
+static size_t TiRtcGetSendBufferUsed(tirtc_conn_t c) { return buffer_used; }
+static int TiRtcSendVideoStream(tirtc_conn_t c, TIRTCFRAMEINFO *frame, const void *data) {
+    assert(c == (tirtc_conn_t)atomic_load(&s_connection) && data);
+    assert(frame->media == TIRTC_VIDEO_H264 && frame->length == 1);
+    send_stream = frame->stream_id;
+    sends++;
+    return 0;
+}
 static int TiRtcSendCommand(tirtc_conn_t c, unsigned cmd, const void *data, unsigned len) { return 0; }
 static int normalize_tirtc_result(int rc) { return rc; }
 static uint32_t xiaotai_tirtc_generation(void) { return atomic_load(&s_active_generation); }
@@ -165,6 +192,40 @@ int main(void) {
     run_worker();assert(accepted==1 && s_connection==0x4444);
     assert(queue_media_event(MEDIA_EVENT_CONNECTED,(void*)0x3333,7,0));
     run_worker();assert(accepted==1); /* stale group must not start media */
+
+    const uint8_t frame[] = {0};
+    s_video_subscribed = true;
+    assert(send_h264(frame, sizeof(frame), 10, true, NULL) == 0 && send_stream == 11);
+    s_connection = 0x5555;
+    s_connection_mode = CONNECTION_VOIP;
+    s_active_generation = 7;
+    s_voip_video_generation = 7;
+    s_voip_accept_seen = false;
+    assert(send_h264(frame, sizeof(frame), 10, true, NULL) == TIRTC_E_BUSY);
+    assert(queue_media_event(MEDIA_EVENT_VOIP_ACCEPT, (void *)0x5555, 6, 0));
+    run_worker();
+    assert(!video_starts);
+    s_voip_accept_seen = true;
+    assert(queue_media_event(MEDIA_EVENT_VOIP_ACCEPT, (void *)0x5555, 7, 0));
+    run_worker();
+    assert(video_starts == 1 && video_on);
+    assert(send_h264(frame, sizeof(frame), 10, true, NULL) == 0 && send_stream == 1);
+    buffer_used = VOIP_VIDEO_SEND_BUDGET_BYTES;
+    assert(send_h264(frame, sizeof(frame), 10, true, NULL) == TIRTC_E_BUSY && sends == 2);
+    buffer_used = 0;
+    stopped = notifications = 0;
+    on_disconnected((void *)0x5555);
+    xiaotai_tirtc_service_close_wakeup();
+    run_worker();
+    assert(video_stops == 1 && !video_on && !s_voip_video_generation);
+    s_connection = 0x6666;
+    s_connection_mode = CONNECTION_VOIP;
+    s_active_generation = 8;
+    s_voip_accept_seen = true;
+    assert(queue_media_event(MEDIA_EVENT_VOIP_ACCEPT, (void *)0x6666, 8, 0));
+    run_worker();
+    assert(video_starts == 1 && !video_on);
+    assert(send_h264(frame, sizeof(frame), 10, true, NULL) == TIRTC_E_BUSY);
     return 0;
 }
 ''')

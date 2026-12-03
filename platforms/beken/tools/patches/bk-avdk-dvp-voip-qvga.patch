@@ -1,0 +1,169 @@
+diff --git a/ap/include/components/dvp_camera_types.h b/ap/include/components/dvp_camera_types.h
+--- a/ap/include/components/dvp_camera_types.h
++++ b/ap/include/components/dvp_camera_types.h
+@@ -66,7 +66,15 @@
+     DVP_IOCTL_CMD_H264_IDR_RESET = 0, /**< Regenerate idr frame */
+     DVP_IOCTL_CMD_SENSOR_WRITE_REGISTER = 1,
+     DVP_IOCTL_CMD_SENSOR_READ_REGISTER = 2, /**< Read sensor register */
++    DVP_IOCTL_CMD_SET_FRAME_CONFIG = 3, /**< Set the next H264 capture before open */
+ } dvp_ioctl_cmd_t;
++
++typedef struct
++{
++    uint16_t width;
++    uint16_t height;
++    frame_fps_t fps;
++} bk_dvp_frame_config_t;
+ 
+ /**
+  * @brief DVP IO configuration structure
+diff --git a/ap/components/bk_camera/include/private_camera_ctlr.h b/ap/components/bk_camera/include/private_camera_ctlr.h
+--- a/ap/components/bk_camera/include/private_camera_ctlr.h
++++ b/ap/components/bk_camera/include/private_camera_ctlr.h
+@@ -39,6 +39,7 @@
+     bk_dvp_ctlr_config_t config;       /**< DVP camera configuration */
+     bk_camera_ctlr_t ops;              /**< Camera operations interface */
+     void *handle;                      /**< Handle to the DVP controller */
++    uint16_t reserved_width;           /**< Width used to size the encode buffer */
+     uint8_t *encode_buffer;            /**< Encode buffer */
+ }  private_camera_dvp_ctlr_t;
+ 
+diff --git a/ap/components/bk_camera/src/dvp/bk_camera_dvp_ctlr.c b/ap/components/bk_camera/src/dvp/bk_camera_dvp_ctlr.c
+--- a/ap/components/bk_camera/src/dvp/bk_camera_dvp_ctlr.c
++++ b/ap/components/bk_camera/src/dvp/bk_camera_dvp_ctlr.c
+@@ -82,6 +82,21 @@
+     avdk_err_t ret = AVDK_ERR_UNKNOWN;
+     private_camera_dvp_ctlr_t *dvp_controller = __containerof(controller, private_camera_dvp_ctlr_t, ops);
+     AVDK_RETURN_ON_FALSE(dvp_controller, AVDK_ERR_INVAL, TAG, "control is NULL");
++    if (cmd == DVP_IOCTL_CMD_SET_FRAME_CONFIG)
++    {
++        const bk_dvp_frame_config_t *frame = arg;
++        AVDK_RETURN_ON_FALSE(dvp_controller->state == CAMERA_STATE_INIT && frame,
++                             AVDK_ERR_INVAL, TAG, "closed controller and frame config required");
++        bool supported = (frame->width == 640 && frame->height == 480 && frame->fps == FPS20) ||
++                         (frame->width == 320 && frame->height == 240 && frame->fps == FPS15);
++        AVDK_RETURN_ON_FALSE(supported && frame->width <= dvp_controller->reserved_width &&
++                             dvp_controller->config.config.img_format == IMAGE_H264,
++                             AVDK_ERR_INVAL, TAG, "unsupported H264 capture config");
++        dvp_controller->config.config.width = frame->width;
++        dvp_controller->config.config.height = frame->height;
++        dvp_controller->config.config.fps = frame->fps;
++        return AVDK_ERR_OK;
++    }
+     AVDK_RETURN_ON_FALSE(dvp_controller->state == CAMERA_STATE_OPENED, AVDK_ERR_INVAL, TAG, "control state err");
+ 
+     if (cmd == DVP_IOCTL_CMD_H264_IDR_RESET)
+@@ -116,6 +131,7 @@
+ 
+     os_memset(controller, 0, sizeof(private_camera_dvp_ctlr_t));
+     os_memcpy(&controller->config, config, sizeof(bk_dvp_ctlr_config_t));
++    controller->reserved_width = config->config.width;
+ 
+     if (config->config.img_format & IMAGE_H264)
+     {
+diff --git a/ap/components/bk_peripheral/src/dvp/dvp_gc2145.c b/ap/components/bk_peripheral/src/dvp/dvp_gc2145.c
+--- a/ap/components/bk_peripheral/src/dvp/dvp_gc2145.c
++++ b/ap/components/bk_peripheral/src/dvp/dvp_gc2145.c
+@@ -741,6 +741,24 @@
+     {0xfe, 0x00},
+ };
+ 
++/* Center the 640x480 readout and subsample 2:1. The optical margins
++ * and 0x22 pattern follow Espressif's GC2145 DVP driver. */
++static const uint8_t sensor_gc2145_320_240_table[][2] =
++{
++    {0xfe, 0x00},
++    {0x09, 0x01}, {0x0a, 0x68}, // row start 360
++    {0x0b, 0x01}, {0x0c, 0xe0}, // column start 480
++    {0x0d, 0x01}, {0x0e, 0xe8}, // readout height 480 + 8
++    {0x0f, 0x02}, {0x10, 0x90}, // readout width 640 + 16
++    {0x90, 0x01},
++    {0x91, 0x00}, {0x92, 0x00}, {0x93, 0x00}, {0x94, 0x00},
++    {0x95, 0x00}, {0x96, 0xf0}, // output height 240
++    {0x97, 0x01}, {0x98, 0x40}, // output width 320
++    {0x99, 0x22}, {0x9a, 0x06},
++    {0x9b, 0x00}, {0x9c, 0x00}, {0x9d, 0x00}, {0x9e, 0x00},
++    {0x9f, 0x00}, {0xa0, 0x00}, {0xa1, 0x00}, {0xa2, 0x00},
++};
++
+ const uint8_t sensor_gc2145_640_480_table[][2] =
+ {
+     {0xfe, 0x00},
+@@ -1435,6 +1453,18 @@
+ 
+     switch (ppi)
+     {
++        case PPI_320X240:
++        {
++            size = sizeof(sensor_gc2145_320_240_table) / 2;
++            for (i = 0; i < size; i++)
++            {
++                SENSOR_I2C_WRITE(sensor_gc2145_320_240_table[i][0],
++                                 sensor_gc2145_320_240_table[i][1]);
++            }
++            ret = 0;
++        }
++        break;
++
+         case PPI_480X320:
+         {
+             size = sizeof(sensor_gc2145_480_320_table) / 2;
+@@ -1671,7 +1701,7 @@
+         }
+     }
+ 
+-    if (width == 0x0280) // 640*480
++    if (width == 0x0280 || width == 0x0140) // VGA and QVGA share 4:3 timing
+     {
+         switch (fps)
+         {
+@@ -1773,7 +1803,7 @@
+     .def_fps = FPS20,
+     /* capability config */
+     .fps_cap = FPS10 | FPS15 | FPS20 | FPS25 | FPS30,
+-    .ppi_cap = PPI_CAP_480X320 | PPI_CAP_480X480 | PPI_CAP_640X480 | PPI_CAP_800X480 | PPI_CAP_864X480 | PPI_CAP_1280X720 | PPI_CAP_1600X1200,
++    .ppi_cap = PPI_CAP_320X240 | PPI_CAP_480X320 | PPI_CAP_480X480 | PPI_CAP_640X480 | PPI_CAP_800X480 | PPI_CAP_864X480 | PPI_CAP_1280X720 | PPI_CAP_1600X1200,
+     .id = ID_GC2145,
+     .address = (GC2145_WRITE_ADDRESS >> 1),
+     .init = gc2145_init,
+diff --git a/ap/components/bk_peripheral/src/dvp/dvp_gc0308.c b/ap/components/bk_peripheral/src/dvp/dvp_gc0308.c
+--- a/ap/components/bk_peripheral/src/dvp/dvp_gc0308.c
++++ b/ap/components/bk_peripheral/src/dvp/dvp_gc0308.c
+@@ -428,6 +428,15 @@
+ 
+ int gc0308_set_fps(frame_fps_t fps)
+ {
++    if (fps == FPS15)
++    {
++        /* QVGA uses the 488-line readout. At the board's 20 MHz MCLK,
++         * 312 rather than 112 blank lines scales the nominal period
++         * from 600 to 800 lines (20 fps to 15 fps). */
++        SENSOR_I2C_WRITE(0xfe, 0x00);
++        SENSOR_I2C_WRITE(0x0f, 0x10);
++        SENSOR_I2C_WRITE(0x02, 0x38);
++    }
+     return 0;
+ }
+ 
+diff --git a/ap/components/bk_dvp/src/bk_dvp.c b/ap/components/bk_dvp/src/bk_dvp.c
+--- a/ap/components/bk_dvp/src/bk_dvp.c
++++ b/ap/components/bk_dvp/src/bk_dvp.c
+@@ -1685,8 +1685,16 @@
+ 
+     // step 6: init dvp camera sensor register
+     dvp_handle->sensor->init();
+-    dvp_handle->sensor->set_ppi((dvp_handle->config->width << 16) | dvp_handle->config->height);
+-    dvp_handle->sensor->set_fps(dvp_handle->config->fps);
++    int ppi_rc = dvp_handle->sensor->set_ppi(
++        (dvp_handle->config->width << 16) | dvp_handle->config->height);
++    int fps_rc = dvp_handle->sensor->set_fps(dvp_handle->config->fps);
++    if (dvp_handle->config->width == 320 && dvp_handle->config->height == 240 &&
++        (dvp_handle->config->img_format & IMAGE_H264) && (ppi_rc != BK_OK || fps_rc != BK_OK))
++    {
++        LOGE("QVGA H264 sensor config failed ppi=%d fps=%d\r\n", ppi_rc, fps_rc);
++        ret = BK_FAIL;
++        goto error;
++    }
+ 
+     LOGD("dvp open success %d X %d, %d, %X\n", dvp_handle->config->width, dvp_handle->config->height,
+         dvp_handle->config->fps, dvp_handle->config->img_format);

@@ -1262,7 +1262,9 @@ void starter_media_set_call_video(bool video)
 
 static bool video_enabled_for_mode(starter_tirtc_mode_t mode)
 {
-    return mode == STARTER_TIRTC_H5;
+    return mode == STARTER_TIRTC_H5 ||
+           (mode == STARTER_TIRTC_VOIP &&
+            atomic_load_explicit(&s_call_video, memory_order_acquire));
 }
 
 static void camera_task(void *argument)

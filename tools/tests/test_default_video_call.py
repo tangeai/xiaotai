@@ -23,8 +23,9 @@ class DefaultVideoCall(unittest.TestCase):
 #define CONFIG_IDF_TARGET_ESP32P4 {p4}
 {selector}
 int main(void) {{
-    assert(call_video_for_request(NULL, true) == {p4});
-    assert(call_video_for_request("", true) == {p4});
+    assert(call_video_for_request(NULL, true));
+    assert(call_video_for_request("", true));
+    assert(call_video_for_request("video", true));
     assert(call_video_for_request(NULL, false) == false);
     assert(call_video_for_request("video", false) == {expected});
     assert(call_video_for_request("voice", true) == false);
@@ -39,10 +40,9 @@ int main(void) {{
         self.assertIn("dial_contact(contact_index, call_video_for_request(media, wechat));", source)
         self.assertRegex(source, r'bool media_valid\s*=.*"video"')
 
-    def test_bk_audio_only_encoder_remains_audio(self):
+    def test_bk_device_call_encoder_remains_audio(self):
         source = BK_PROTOCOL.read_text()
         self.assertIn('\\"call_type\\":\\"audio\\"', source)
-        self.assertIn('\\"wx_room_type\\":\\"voice\\"', source)
 
     def test_home_button_shows_qr_only_when_no_wechat_contact(self):
         handler = function(PRODUCT_UI.read_text(), "start_home_wechat_quick_call")

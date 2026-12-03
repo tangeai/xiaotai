@@ -515,14 +515,14 @@ require("xiaotai_video_init()" in main_source and
         "DVP H264 controller reserved bytes=%u" in board_camera_source and
         "bk_camera_delete(s_camera)" not in board_camera_source,
         "native H264 line storage must be reserved before network startup")
-require("#define VIDEO_SENSOR_FPS 20U" in video_source and
-        "#define VIDEO_TARGET_FPS 20U" in video_source and
+require("#define STREAM_VIDEO_FPS 20U" in video_source and
+        "#define VOIP_VIDEO_FPS 15U" in video_source and
         "config.config.fps = FPS20" in board_camera_source and
-        "bk_h264_updata_encode_fps(VIDEO_TARGET_FPS)" in video_source and
+        "bk_h264_updata_encode_fps(fps)" in video_source and
         "xiaotai_video_pacer_should_send" not in video_source and
         "frame_buffer_encode_free(frame);" in video_source and
         "H264 uplink actual=%u.%02u fps target=%u bitrate=%u kbps" in video_source,
-        "GC0308 H264 timing metadata must match its 20 fps capture and encoded P frames must never be discarded")
+        "H264 timing metadata must match the selected capture profile")
 require("CONFIG_H264_QUALITY_LEVEL=2" in config and
         "CONFIG_H264_P_FRAME_CNT=29" in config,
         "VGA uplink must preserve the hardware-verified middle quality and 30-frame GOP")
@@ -624,7 +624,7 @@ require(app_source.count('"/v1/call/device/contacts"') == 1 and
         'strcmp(method->valuestring, "device_action")' in ai_protocol_source and
         "xiaotai_ai_encode_call_action_result" in ai_protocol_source and
         "xiaotai_ai_encode_call_action_result" in app_source and
-        "xiaotai_contacts_resolve_call_intent_json" in app_source and
+        "xiaotai_contacts_resolve_call_media_json" in app_source and
         "xiaotai_contacts_first" in app_source and
         "xiaotai_contacts_replace_all_json" in contacts_source and
         "xiaotai_contacts_replace_all_json(&s_contacts" in app_source and
@@ -653,7 +653,7 @@ require('"/v1/call/request"' in app_source and
         "xiaotai_call_encode_voip_dial" in app_source and
         '"wx_version_type\\\":0' in call_protocol_source and
         '"calling_timeout_sec\\\":30' in call_protocol_source and
-        '"wx_caller_camera_status\\\":1' in call_protocol_source and
+        '"wx_caller_camera_status\\\":%d' in call_protocol_source and
         '"wx_listener_camera_status\\\":1' in call_protocol_source and
         "xiaotai_tirtc_expect_outbound_call" in ap_sources and
         "MEDIA_EVENT_CALL_ACCEPT" in ap_sources and
@@ -841,7 +841,7 @@ require("quick_call_first_wechat_contact();" in quick_call and
         "xiaotai_contacts_first_of_type" in home_quick_call and
         "XIAOTAI_CONTACT_VOIP" in home_quick_call and
         "show_wechat_qr_waiting(true)" in home_quick_call and
-        "dial_contact(&contact)" in home_quick_call and
+        "dial_contact(&contact, true)" in home_quick_call and
         "XIAOTAI_INTENT_HOME_WECHAT_CALL" in app_source and
         'owner == XIAOTAI_OWNER_DEVICE_CALL ?\n        "/v1/call/request" : "/v1/voip/device/call"' in app_source and
         "response=%.160s" in app_source,
@@ -1197,6 +1197,8 @@ for macro, text in {
     "XIAOTAI_FIRMWARE_FAMILY": "xiaotai",
     "XIAOTAI_FIRMWARE_VERSION": "1.2.0",
     "XIAOTAI_BUILD_ID": "112",
+    "XIAOTAI_STRINGIFY(XIAOTAI_H5_CAMERA_ROTATION)": "90",
+    "XIAOTAI_STRINGIFY(XIAOTAI_VOIP_CAMERA_ROTATION)": "0",
 }.items():
     profile_expression = profile_expression.replace(macro, json.dumps(text))
 profile = json.loads("".join(ast.literal_eval(token)
@@ -1231,9 +1233,14 @@ require(profile["profiles"]["stream"]["up_video_mt"] == ["h264"],
 require(profile["profiles"]["stream"]["aspect_ratio"] == "4:3" and
         profile["profiles"]["stream"]["object_fit"] == "contain",
         "STREAM must describe the diagnostic VGA camera geometry with accepted fields")
-for name in ("call", "voip"):
-    require(profile["profiles"][name]["no_video"] is True,
-            f"{name} must stay audio-only before call video integration")
+require(profile["profiles"]["call"]["no_video"] is True,
+        "device calls must report audio-only")
+voip_profile = profile["profiles"]["voip"]
+require(profile["profiles"]["stream"]["camera_rotation"] == 90 and voip_profile["camera_rotation"] == 0,
+        "H5 and WeChat must report their independent presentation angles")
+require(voip_profile["no_video"] is False and
+        (voip_profile["up_video_mt"], voip_profile["down_video_mt"]) == ("h264", "none"),
+        "WeChat calls must report H264 video uplink only")
 require((profile["profiles"]["stream"]["up_audio_streamid"],
          profile["profiles"]["stream"]["down_audio_streamid"]) == (10, 14) and
         (profile["profiles"]["stream"]["up_video_streamid"],
@@ -1372,7 +1379,7 @@ require(all(operation in board_camera_source for operation in (
             "config.config.i2c_config.sda_pin = CAMERA_SCCB_SDA_GPIO",
             '"camera control PWDN GPIO%u=%d RESET GPIO%u=%d\\n"',
         )) and
-        "xiaotai_board_camera_start()" in video_source and
+        "xiaotai_board_camera_start(&frame)" in video_source and
         "bk_camera_open(" not in video_source,
         "selected board must own camera controller, pins, power, and open/close")
 require("xiaotai_board_touch_open()" in

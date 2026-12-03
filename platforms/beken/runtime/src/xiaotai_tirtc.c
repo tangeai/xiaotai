@@ -55,6 +55,9 @@ static void tirtc_sdk_log_callback(const char *log, uint32_t length)
 #define STREAM_UP_VIDEO_ID 11U
 #define STREAM_DOWN_AUDIO_ID 14U
 #define VOIP_AUDIO_ID 0U
+#define VOIP_VIDEO_ID 1U
+/* Leave 32 KiB of the product's 128 KiB TiRTC send buffer for audio/control. */
+#define VOIP_VIDEO_SEND_BUDGET_BYTES (96U * 1024U)
 #define AI_AUDIO_ID 1U
 #define ROOM_AUDIO_ID 1U
 #define MEDIA_QUEUE_DEPTH 8U
@@ -142,6 +145,7 @@ static atomic_bool s_cleanup_probe_active __attribute__((section(".sram_spinlock
 static atomic_uint_fast32_t s_cleanup_probe_started_ms __attribute__((section(".sram_spinlock_section"), aligned(4)));
 static atomic_uint_fast32_t s_outgoing_heap_baseline __attribute__((section(".sram_spinlock_section"), aligned(4)));
 static atomic_bool s_voip_accept_seen __attribute__((section(".sram_spinlock_section"), aligned(4)));
+static atomic_uint_fast32_t s_voip_video_generation __attribute__((section(".sram_spinlock_section"), aligned(4)));
 static atomic_bool s_audio_subscribed __attribute__((section(".sram_spinlock_section"), aligned(4)));
 static atomic_bool s_video_subscribed __attribute__((section(".sram_spinlock_section"), aligned(4)));
 static atomic_uint_fast32_t s_call_audio_rx_generation __attribute__((section(".sram_spinlock_section"), aligned(4)));
@@ -485,6 +489,11 @@ static int send_encoded_audio(const uint8_t *audio,
     return TiRtcSendAudioStream(connection, &frame, audio);
 }
 
+static bool voip_video_selected(uint32_t generation)
+{
+    return generation != 0U && generation == atomic_load(&s_voip_video_generation);
+}
+
 static int send_h264(const uint8_t *annexb,
                      size_t size,
                      uint32_t timestamp_ms,
@@ -494,12 +503,24 @@ static int send_h264(const uint8_t *annexb,
     (void)context;
     tirtc_conn_t connection = (tirtc_conn_t)atomic_load_explicit(
         &s_connection, memory_order_acquire);
-    if (connection == NULL || atomic_load(&s_connection_mode) != CONNECTION_STREAM ||
-        !atomic_load_explicit(&s_video_subscribed, memory_order_acquire)) {
+    if (connection == NULL) return TIRTC_E_BUSY;
+    connection_mode_t mode = atomic_load(&s_connection_mode);
+    uint8_t stream_id;
+    if (mode == CONNECTION_STREAM &&
+        atomic_load_explicit(&s_video_subscribed, memory_order_acquire)) {
+        stream_id = STREAM_UP_VIDEO_ID;
+    } else if (mode == CONNECTION_VOIP &&
+               voip_video_selected(atomic_load(&s_active_generation)) &&
+               atomic_load(&s_voip_accept_seen)) {
+        size_t used = TiRtcGetSendBufferUsed(connection);
+        if (used >= VOIP_VIDEO_SEND_BUDGET_BYTES ||
+            size > VOIP_VIDEO_SEND_BUDGET_BYTES - used) return TIRTC_E_BUSY;
+        stream_id = VOIP_VIDEO_ID;
+    } else {
         return TIRTC_E_BUSY;
     }
     TIRTCFRAMEINFO frame = {
-        .stream_id = STREAM_UP_VIDEO_ID,
+        .stream_id = stream_id,
         .media = TIRTC_VIDEO_H264,
         .flags = key_frame ? TIRTC_FRAME_FLAG_KEY_FRAME : 0,
         .ts = timestamp_ms,
@@ -716,7 +737,9 @@ static void media_worker(beken_thread_arg_t argument)
             continue;
         }
         if (event.type == MEDIA_EVENT_VOIP_ACCEPT) {
-            if (!connection_matches(event.connection)) continue;
+            if (!connection_matches(event.connection) ||
+                event.generation != atomic_load(&s_active_generation) ||
+                atomic_load(&s_connection_mode) != CONNECTION_VOIP) continue;
             xiaotai_audio_set_uplink_enabled(true); /* call-active */
             int rc = xiaotai_audio_start(XIAOTAI_AUDIO_CODEC_ALAW_8K,
                                          send_encoded_audio, NULL);
@@ -729,12 +752,22 @@ static void media_worker(beken_thread_arg_t argument)
                 (void)xiaotai_audio_stop();
                 (void)queue_active_disconnect_once(
                     event.connection, event.generation, rc);
-            } else if (s_handlers.on_voip_active != NULL) {
+            } else {
                 BK_LOGI(TAG,
                         "VoIP uplink enabled by call-active gate stream=%u\n",
                         VOIP_AUDIO_ID);
-                s_handlers.on_voip_active(event.generation,
-                                          s_handlers.context);
+                if (s_handlers.on_voip_active != NULL) {
+                    s_handlers.on_voip_active(event.generation, s_handlers.context);
+                }
+                if (voip_video_selected(event.generation) &&
+                    connection_matches(event.connection) &&
+                    !atomic_load(&s_active_disconnect_queued)) {
+                    int video_rc = xiaotai_video_start(true, send_h264, NULL);
+                    if (video_rc != BK_OK) {
+                        BK_LOGW(TAG, "VoIP camera unavailable rc=%d; audio remains active\n",
+                                video_rc);
+                    }
+                }
             }
             continue;
         }
@@ -771,7 +804,7 @@ static void media_worker(beken_thread_arg_t argument)
                 event.connection = (tirtc_conn_t)atomic_load(&s_connection);
             if (connection_matches(event.connection) &&
                 atomic_load(&s_video_subscribed) && !xiaotai_video_running()) {
-                int rc = xiaotai_video_start(send_h264, NULL);
+                int rc = xiaotai_video_start(false, send_h264, NULL);
                 if (rc != BK_OK) {
                     atomic_store_explicit(&s_video_subscribed, false,
                                           memory_order_release);
@@ -1037,6 +1070,7 @@ static void on_disconnected(tirtc_conn_t connection)
     if (mode == CONNECTION_VOIP) {
         atomic_store_explicit(&s_voip_accept_seen, false,
                               memory_order_release);
+        atomic_store_explicit(&s_voip_video_generation, 0, memory_order_release);
     }
     media_event_t event = {
         .type = MEDIA_EVENT_CLOSED,
@@ -1227,6 +1261,9 @@ static void on_unsubscribe_audio(tirtc_conn_t connection, uint8_t stream_id)
 
 static int on_subscribe_video(tirtc_conn_t connection, uint8_t stream_id)
 {
+    if (stream_id == VOIP_VIDEO_ID && connection_matches(connection) &&
+        atomic_load(&s_connection_mode) == CONNECTION_VOIP &&
+        voip_video_selected(xiaotai_tirtc_generation())) return 0;
     bool active = stream_id == STREAM_UP_VIDEO_ID && connection_matches(connection) &&
                   atomic_load(&s_connection_mode) == CONNECTION_STREAM;
     if (active) {
@@ -1255,10 +1292,15 @@ static void on_unsubscribe_video(tirtc_conn_t connection, uint8_t stream_id)
 
 static void on_request_key_frame(tirtc_conn_t connection, uint8_t stream_id)
 {
-    if (connection_matches(connection) && stream_id == STREAM_UP_VIDEO_ID) {
+    connection_mode_t mode = atomic_load(&s_connection_mode);
+    uint32_t generation = xiaotai_tirtc_generation();
+    if (connection_matches(connection) &&
+        ((mode == CONNECTION_STREAM && stream_id == STREAM_UP_VIDEO_ID) ||
+         (mode == CONNECTION_VOIP && stream_id == VOIP_VIDEO_ID &&
+          voip_video_selected(generation)))) {
         BK_LOGI(TAG, "remote requested H264 keyframe stream=%u\n", stream_id);
         (void)queue_media_event(MEDIA_EVENT_KEYFRAME, connection,
-                                xiaotai_tirtc_generation(), 0);
+                                generation, 0);
     }
 }
 
@@ -1276,12 +1318,21 @@ static void h5_fanout_unlock(unsigned token) { rtos_exit_critical(token); }
 #define H5_FANOUT_UPLINK_CHANGED() xiaotai_audio_set_uplink_enabled(atomic_load(&s_audio_subscribed))
 #include "../../../common/tirtc/h5_fanout_impl.h"
 
+static void on_video(tirtc_conn_t connection, const TIRTCFRAMEINFO *frame, void *data)
+{
+    /* BK7258 has no subscribed video downlink. Discard unsolicited frames. */
+    (void)connection;
+    (void)frame;
+    (void)data;
+}
+
 static const TIRTCCALLBACKS s_callbacks = {
     .on_event = on_event,
     .on_conn_accepted = h5_fanout_on_conn_accepted,
     .on_conn_error = h5_fanout_on_conn_error,
     .on_disconnected = h5_fanout_on_disconnected,
     .on_audio = h5_fanout_on_audio,
+    .on_video = on_video,
     .on_command = h5_fanout_on_command,
     .on_request_key_frame = h5_fanout_on_request_key_frame,
     .on_subscribe_video = h5_fanout_on_subscribe_video,
@@ -1752,7 +1803,7 @@ static void on_voip_connect(int error, tirtc_conn_t connection,
 }
 
 int xiaotai_tirtc_voip_connect(const char *peer_id, const char *token,
-                               uint32_t generation)
+                               uint32_t generation, bool video)
 {
     if (!xiaotai_tirtc_ready() || peer_id == NULL || peer_id[0] == '\0' ||
         token == NULL || token[0] == '\0' || generation == 0U ||
@@ -1768,6 +1819,8 @@ int xiaotai_tirtc_voip_connect(const char *peer_id, const char *token,
         release_outgoing_connect();
         return TIRTC_E_BUSY;
     }
+    atomic_store_explicit(&s_voip_video_generation, video ? generation : 0U,
+                          memory_order_release);
     BK_LOGD(TAG,
             "TiRtcWhipConnect request mode=voip generation=%u\n",
             (unsigned)generation);

@@ -193,6 +193,7 @@ static atomic_uint_fast32_t s_call_audio_rx_generation;
 static atomic_int s_connection_error, s_connection_mode;
 static atomic_bool s_active_disconnect_queued, s_audio_subscribed, s_video_subscribed;
 static atomic_bool s_call_is_caller, s_call_accept_seen, s_voip_accept_seen;
+static atomic_uint_fast32_t s_voip_video_generation;
 static atomic_bool s_recovery_required;
 static atomic_int s_pending_close_state;
 static media_event_t s_pending_close_event;

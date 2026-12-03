@@ -1,5 +1,6 @@
 """Replay public ingress under congestion; a held slot must never be reclaimed."""
 import unittest
+import re
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -9,6 +10,28 @@ from test_esp_ai_playout import run_media_c
 P4=ROOT/'firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/components/starter_media/src/starter_media.c'
 
 class MediaQueuePolicy(unittest.TestCase):
+ def test_gc0308_wechat_qvga_scales_the_full_sensor_window(self):
+  patch_name = 'bk-avdk-gc0308-qvga-full-frame.patch'
+  tools = ROOT / 'platforms/beken/tools'
+  self.assertIn(patch_name, (tools / 'build.sh').read_text())
+  patch = (tools / 'patches' / patch_name).read_text()
+  table = patch.split('sensor_gc0308_QVGA_320_240_talbe[][2]', 1)[1].split('};', 1)[0]
+  registers = {}
+  page = 0
+  for register, value in re.findall(r'^[ +]\s*\{(0x\w+), (0x\w+)\}', table, re.M):
+   register, value = int(register, 16), int(value, 16)
+   if register == 0xfe:
+    page = value
+   else:
+    registers[page, register] = value
+  self.assertEqual(page, 0)
+  self.assertEqual([registers[0, reg] for reg in range(0x05, 0x0d)],
+                   [0, 0, 0, 0, 1, 232, 2, 136])
+  self.assertEqual(registers[0, 0x46] & 0x80, 0)
+  self.assertEqual(registers[1, 0x53] & 0x80, 0x80)
+  self.assertEqual(registers[1, 0x55] & 1, 1)
+  self.assertEqual(registers[1, 0x54], 0x22)
+
  def test_registered_audio_boards_reuse_replayed_adapters(self):
   bk=ROOT/'platforms/beken/runtime/src/xiaotai_audio.c'
   replayed={MEDIA.resolve(),P4.resolve(),bk.resolve()}
@@ -31,6 +54,68 @@ class MediaQueuePolicy(unittest.TestCase):
     self.assertIn('xiaotai_media_policy.h',text)
     self.assertIn('xiaotai_media_overflow(',text)
     self.assertIn('xiaotai_media_expired(',text)
+
+ def test_bk_h264_switches_capture_profiles_at_session_boundaries(self):
+  from test_s3_product_regressions import run_c
+  source=(ROOT/'platforms/beken/runtime/src/xiaotai_video.c').read_text()
+  run_c(r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <stdatomic.h>
+#include "xiaotai_video.h"
+#define BK_OK 0
+#define BK_ERR_PARAM -1
+#define BK_ERR_BUSY -2
+#define BK_FAIL -3
+#define FPS20 8
+#define FPS15 4
+#define BK_LOGI(...) ((void)0)
+#define BK_LOGW(...) ((void)0)
+#define BK_LOGE(...) ((void)0)
+typedef int frame_buffer_t;
+typedef struct {unsigned width,height,fps;} bk_dvp_frame_config_t;
+static void *s_frame_queue,*s_sender_stopped,*s_sender_thread;
+static atomic_bool s_running,s_sender_run;
+static xiaotai_video_uplink_fn s_uplink;
+static void *s_uplink_context;
+static unsigned s_sent_frames,s_dropped_frames,sensor_fps;
+static bk_dvp_frame_config_t camera;
+static bool fail_camera,s_voip;
+static int reserve_camera_controller(void){return BK_OK;}
+static int rtos_init_queue(void **q,const char *name,size_t size,unsigned depth){
+ assert(!*q && depth>0);*q=(void*)1;return BK_OK;
+}
+static void rtos_deinit_queue(void **q){assert(*q);*q=NULL;}
+static int rtos_init_semaphore(void **s,int n){assert(!*s);*s=(void*)1;return BK_OK;}
+static void rtos_deinit_semaphore(void **s){assert(*s);*s=NULL;}
+static int rtos_get_semaphore(void **s,unsigned timeout){assert(*s && !s_sender_run);return BK_OK;}
+static void sender_task(void *arg){}
+static int rtos_create_psram_thread(void **p,int priority,const char *name,
+    void (*fn)(void *),unsigned stack,void *arg){return BK_OK;}
+static int xiaotai_board_camera_start(bk_dvp_frame_config_t *cfg){camera=*cfg;return fail_camera ? BK_FAIL : BK_OK;}
+static void xiaotai_board_camera_stop(void){camera=(bk_dvp_frame_config_t){0};}
+static int bk_h264_updata_encode_fps(unsigned fps){sensor_fps=fps;return BK_OK;}
+static int send(const uint8_t *p,size_t n,uint32_t ts,bool key,void *ctx){return 0;}
+''' + '\n'.join(line for line in source.splitlines() if line.startswith((
+    '#define VIDEO_', '#define STREAM_VIDEO_FPS', '#define VOIP_VIDEO_FPS'))) + '\n' +
+    function(source,'xiaotai_video_start') + function(source,'xiaotai_video_stop') + r'''
+int main(void){
+ for(unsigned cycle=0;cycle<2;cycle++){
+  assert(xiaotai_video_start(false,send,NULL)==BK_OK);
+  assert(camera.width==640 && camera.height==480 && camera.fps==FPS20 && sensor_fps==20);
+  assert(xiaotai_video_start(true,send,NULL)==BK_ERR_BUSY);
+  assert(xiaotai_video_stop()==BK_OK);
+  assert(xiaotai_video_start(true,send,NULL)==BK_OK);
+  assert(camera.width==320 && camera.height==240 && camera.fps==FPS15 && sensor_fps==15);
+  assert(xiaotai_video_stop()==BK_OK);
+ }
+ fail_camera=true;
+ assert(xiaotai_video_start(true,send,NULL)==BK_FAIL);
+ assert(!s_running && !s_frame_queue && !s_sender_stopped);
+}
+''',[ROOT/'platforms/beken/runtime/include'])
 
  def test_recovery_capability_replays_for_every_audio_board(self):
   from test_s3_product_regressions import run_c

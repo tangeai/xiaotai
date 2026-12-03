@@ -95,26 +95,28 @@ int xiaotai_call_encode_voip_dial(char *output, size_t capacity,
                                   const char *device_id,
                                   const char *openid,
                                   const char *model_id,
-                                  const char *app_id)
+                                  const char *app_id, bool video)
 {
     if (output == NULL || device_id == NULL || device_id[0] == '\0' ||
         openid == NULL || openid[0] == '\0' || model_id == NULL ||
         model_id[0] == '\0') return -1;
+    const char *room_type = video ? "video" : "voice";
+    int camera_status = video ? 0 : 1;
     int length = app_id != NULL && app_id[0] != '\0' ?
         snprintf(output, capacity,
             "{\"device_id\":\"%s\",\"wx_app_id\":\"%s\","
             "\"wx_user_openid\":\"%s\",\"wx_model_id\":\"%s\","
-            "\"wx_room_type\":\"voice\",\"wx_version_type\":0,"
-            "\"calling_timeout_sec\":30,\"wx_caller_camera_status\":1,"
+            "\"wx_room_type\":\"%s\",\"wx_version_type\":0,"
+            "\"calling_timeout_sec\":30,\"wx_caller_camera_status\":%d,"
             "\"wx_listener_camera_status\":1}",
-            device_id, app_id, openid, model_id) :
+            device_id, app_id, openid, model_id, room_type, camera_status) :
         snprintf(output, capacity,
             "{\"device_id\":\"%s\",\"wx_user_openid\":\"%s\","
-            "\"wx_model_id\":\"%s\",\"wx_room_type\":\"voice\","
+            "\"wx_model_id\":\"%s\",\"wx_room_type\":\"%s\","
             "\"wx_version_type\":0,\"calling_timeout_sec\":30,"
-            "\"wx_caller_camera_status\":1,"
+            "\"wx_caller_camera_status\":%d,"
             "\"wx_listener_camera_status\":1}",
-            device_id, openid, model_id);
+            device_id, openid, model_id, room_type, camera_status);
     return length > 0 && (size_t)length < capacity ? length : -1;
 }
 

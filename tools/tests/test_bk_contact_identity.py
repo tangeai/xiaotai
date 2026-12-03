@@ -32,7 +32,7 @@ class Regression(unittest.TestCase):
         static char screen[65],target[65];
         static void render_contacts(void){}
         static void xiaotai_ui_show_contact_detail(const char*n,bool o,bool v){strcpy(screen,n);}
-        static void dial_contact(const xiaotai_contact_t*c){strcpy(target,c->id);}
+        static void dial_contact(const xiaotai_contact_t*c,bool video){strcpy(target,c->id);}
         /* Boundary fake: a successful asynchronous contacts response reorders index 0. */
         int xiaotai_contacts_replace_all_json(xiaotai_contacts_t*c,const char*j){strcpy(c->entries[0].id,"Bob");strcpy(c->entries[0].name,"Bob");return 1;}
         xiaotai_contact_match_t xiaotai_contacts_first_of_type(const xiaotai_contacts_t*c,xiaotai_contact_type_t t,xiaotai_contact_t*r){return XIAOTAI_CONTACT_MATCH_OK;}

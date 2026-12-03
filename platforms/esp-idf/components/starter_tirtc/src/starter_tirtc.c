@@ -490,6 +490,10 @@ static void on_video(tirtc_conn_t connection,
         return;
     }
     starter_tirtc_mode_t mode = starter_tirtc_mode();
+#if !CONFIG_IDF_TARGET_ESP32P4
+    /* S3 sends WeChat video upstream only. Drop unexpected incoming frames. */
+    if (mode == STARTER_TIRTC_VOIP) return;
+#endif
     uint32_t generation = starter_tirtc_generation();
     if (mode == STARTER_TIRTC_CALL &&
         !xiaotai_call_media_receive(generation, atomic_load(&s_call_video_rx_generation),
@@ -565,14 +569,14 @@ static int on_subscribe_audio(tirtc_conn_t connection, uint8_t stream_id)
 
 static int on_subscribe_video(tirtc_conn_t connection, uint8_t stream_id)
 {
+    starter_tirtc_mode_t mode = starter_tirtc_mode();
     bool accepted = connection_matches(connection) &&
-                    (atomic_load_explicit(&s_mode, memory_order_acquire) == STARTER_TIRTC_H5
+                    (mode == STARTER_TIRTC_H5 || mode == STARTER_TIRTC_VOIP
 #if CONFIG_IDF_TARGET_ESP32P4
-                     || starter_tirtc_mode() == STARTER_TIRTC_CALL
-                     || starter_tirtc_mode() == STARTER_TIRTC_VOIP
+                     || mode == STARTER_TIRTC_CALL
 #endif
                     ) &&
-                    stream_id == video_stream_for_mode(starter_tirtc_mode());
+                    stream_id == video_stream_for_mode(mode);
     if (accepted) {
         atomic_store_explicit(&s_video_subscribed, true, memory_order_release);
         on_request_key_frame(connection, stream_id);
@@ -1050,9 +1054,6 @@ int starter_tirtc_send_mjpeg(uint32_t timestamp_ms,
     tirtc_conn_t connection = (tirtc_conn_t)atomic_load_explicit(
         &s_connection, memory_order_acquire);
     starter_tirtc_mode_t mode = starter_tirtc_mode();
-#if !CONFIG_IDF_TARGET_ESP32P4
-    if (mode != STARTER_TIRTC_H5) return TIRTC_E_INVALID_PARAMETER;
-#endif
     if (connection == NULL || (mode != STARTER_TIRTC_H5 && mode != STARTER_TIRTC_CALL
 #if !CONFIG_IDF_TARGET_ESP32P4
                                && mode != STARTER_TIRTC_VOIP
@@ -1105,13 +1106,14 @@ bool starter_tirtc_audio_ready(void)
 
 bool starter_tirtc_video_ready(void)
 {
-#if !CONFIG_IDF_TARGET_ESP32P4
-    if (starter_tirtc_mode() != STARTER_TIRTC_H5) return false;
-#endif
     starter_tirtc_mode_t mode = starter_tirtc_mode();
     if (mode == STARTER_TIRTC_VOIP) return starter_tirtc_connected();
     return starter_tirtc_connected() &&
-           (mode == STARTER_TIRTC_H5 || mode == STARTER_TIRTC_CALL) &&
+           (mode == STARTER_TIRTC_H5
+#if CONFIG_IDF_TARGET_ESP32P4
+            || mode == STARTER_TIRTC_CALL
+#endif
+           ) &&
            atomic_load_explicit(&s_video_subscribed, memory_order_acquire);
 }
 
@@ -1175,7 +1177,11 @@ int starter_tirtc_subscribe_call_video(void)
 {
     tirtc_conn_t conn = (tirtc_conn_t)atomic_load(&s_connection);
     starter_tirtc_mode_t mode = starter_tirtc_mode();
-    if (!conn || (mode != STARTER_TIRTC_CALL && mode != STARTER_TIRTC_VOIP))
+    if (!conn || (mode != STARTER_TIRTC_CALL
+#if CONFIG_IDF_TARGET_ESP32P4
+                  && mode != STARTER_TIRTC_VOIP
+#endif
+                 ))
         return TIRTC_E_INVALID_PARAMETER;
     uint32_t generation = starter_tirtc_generation();
     int ret = TiRtcSubscribeVideo(conn, down_video_stream_for_mode(mode));

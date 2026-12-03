@@ -149,6 +149,7 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
     XIAOTAI_FIRMWARE_FAMILY="xiaotai"
     XIAOTAI_BOARD_MODEL="${XIAOTAI_BOARD_MODEL}"
     XIAOTAI_BOARD_ID="${XIAOTAI_BOARD_ID}"
+    ${XIAOTAI_FEATURE_DEFINITIONS}
     XIAOTAI_FIRMWARE_VERSION=\"${XIAOTAI_FIRMWARE_VERSION}\")
 get_filename_component(identity_dir "${CMAKE_BINARY_DIR}/.." ABSOLUTE)
 if(NOT EXISTS "${identity_dir}/xiaotai_build_identity.h")
@@ -165,8 +166,7 @@ target_link_libraries(${COMPONENT_LIB} INTERFACE
 )
 
 if(XIAOTAI_HEADLESS)
-    target_compile_definitions(${COMPONENT_LIB} PRIVATE
-        XIAOTAI_HEADLESS=1 ${XIAOTAI_FEATURE_DEFINITIONS})
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE XIAOTAI_HEADLESS=1)
 endif()
 
 if(XIAOTAI_DUAL_EYES)
