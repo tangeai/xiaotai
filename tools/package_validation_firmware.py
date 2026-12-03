@@ -8,6 +8,7 @@ import fcntl
 import json
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import zipfile
@@ -311,6 +312,9 @@ def main() -> int:
         profile = " --release" if args.beken_build_profile == "release" else ""
         parser.exit(1, f"{parser.prog}: {exc}\n"
                     f"Build the selected firmware first: python3 tools/build.py {selection}{variant}{profile}\n")
+    except subprocess.CalledProcessError as exc:
+        parser.exit(1, f"{parser.prog}: ESP image merge failed (exit {exc.returncode})\n"
+                    f"{exc.stderr or exc.stdout or 'esptool failed'}\n")
     for path in artifacts:
         print(path)
     return 0

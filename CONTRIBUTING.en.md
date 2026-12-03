@@ -370,7 +370,7 @@ Build and package the same variant. Omitting `--variant` selects the manifest de
 
 The packager checks both configuration and variant; rebuild on mismatch rather than assembling old images from another directory.
 
-For ESP32 packaging, activate the project's ESP-IDF Python environment for esptool. The unified packager outputs ZIP, merged BIN, and checksums covering both. To add a merged image to an existing ZIP:
+ESP32 packaging uses esptool from the current Python, or loads the matching local ESP-IDF environment when the module is missing. The unified packager outputs ZIP, merged BIN, and checksums covering both. To add a merged image to an existing ZIP:
 
 ```bash
 python3 tools/merge_esp_firmware.py --package <existing-package-path> --output <export-directory>

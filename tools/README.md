@@ -7,8 +7,8 @@ python3 tools/build.py --list-boards
 python3 tools/build.py --board <board-id>
 ```
 
-打包 ESP32 前，先在当前终端执行 `. tools/activate_esp_idf.sh`，让打包脚本使用含
-`esptool` 的 Python 环境。打包时选择已经编译的板卡。
+打包时选择已经编译的板卡。当前 Python 缺少 `esptool` 时，脚本会加载与固件版本
+匹配的本机 ESP-IDF 环境。
 
 ```bash
 python3 tools/package_validation_firmware.py --board <board-id>

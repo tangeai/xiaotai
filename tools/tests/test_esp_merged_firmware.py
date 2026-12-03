@@ -141,6 +141,23 @@ class MergedFirmwareTests(unittest.TestCase):
                 merged.merge_package(package)
         self.assertFalse(package.with_name(package.name.replace('-validation.zip', '-merged.bin')).exists())
 
+    def test_merge_activates_pinned_idf_if_current_python_lacks_esptool(self):
+        package = self.fixture()
+        commands = []
+
+        def run(command, **kwargs):
+            commands.append(command)
+            if len(commands) == 1:
+                raise subprocess.CalledProcessError(1, command, stderr='python3: No module named esptool\n')
+            self.assertEqual(command[:2], ['bash', '-c'])
+            self.assertEqual(Path(command[4]).name, 'activate_esp_idf.sh')
+            self.assertEqual(command[5], '1.0.1+build.2')
+            return self.vendor_merge([sys.executable, '-m', 'esptool', *command[6:]], **kwargs)
+
+        with patch.object(merged.subprocess, 'run', side_effect=run):
+            self.assertTrue(merged.merge_package(package).is_file())
+        self.assertEqual(len(commands), 2)
+
     def test_incorrect_vendor_output_never_replaces_existing_image(self):
         package = self.fixture()
         with patch.object(merged.subprocess, 'run', side_effect=self.vendor_merge):

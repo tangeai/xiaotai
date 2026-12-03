@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Create a sibling merged BIN from an unchanged ESP-IDF validation ZIP.
 
-Run in the project's ESP-IDF Python environment (provides esptool).
+Use esptool from the current Python or the project's installed ESP-IDF.
 No build, flashing, Git push or GitHub upload is performed.
 """
 from __future__ import annotations
@@ -22,7 +22,7 @@ from firmware.esp_image_identity import check_s3_slots
 from firmware.firmware_version import require_build_identity
 
 
-def merged_inputs(package: Path) -> tuple[str, str, list[tuple[int, str, bytes]]]:
+def merged_inputs(package: Path) -> tuple[str, str, str, list[tuple[int, str, bytes]]]:
     """Validate archive checksums and layout before invoking the vendor tool."""
     with zipfile.ZipFile(package) as archive:
         if len(archive.namelist()) != len(set(archive.namelist())):
@@ -88,12 +88,12 @@ def merged_inputs(package: Path) -> tuple[str, str, list[tuple[int, str, bytes]]
                 raise ValueError(f'overlapping, unaligned or out-of-range flash region: {name}')
             # Flash erases whole sectors; a second image must not share the last sector.
             end = (offset + len(data) + 0xfff) & ~0xfff
-    return stem + '-merged.bin', chip, parts
+    return stem + '-merged.bin', chip, manifest['project_version'], parts
 
 
 def verify_merged(package: Path, image: Path) -> dict:
     """Compare every input byte and every erased gap, with flash base fixed at 0."""
-    name, _, parts = merged_inputs(package)
+    name, _, _, parts = merged_inputs(package)
     with zipfile.ZipFile(package) as archive:
         verification_status = json.loads(archive.read('MANIFEST.json'))['verification_status']
     if image.name != name:
@@ -115,7 +115,7 @@ def verify_merged(package: Path, image: Path) -> dict:
 
 
 def merge_package(package: Path, output_dir: Path | None = None) -> Path:
-    name, chip, parts = merged_inputs(package)
+    name, chip, version, parts = merged_inputs(package)
     output_dir = output_dir or package.parent
     output_dir.mkdir(parents=True, exist_ok=True)
     # Generate and verify in isolation; a failed command never publishes a partial BIN.
@@ -131,7 +131,17 @@ def merge_package(package: Path, output_dir: Path | None = None) -> Path:
             source.write_bytes(data)
             command.extend([hex(offset), str(source.resolve())])
         # Default keep options preserve native image headers and their digests.
-        subprocess.run(command, check=True, capture_output=True, text=True)
+        try:
+            subprocess.run(command, check=True, capture_output=True, text=True)
+        except subprocess.CalledProcessError as exc:
+            if not (exc.stderr or '').rstrip().endswith('No module named esptool'):
+                raise
+            activate = Path(__file__).with_name('activate_esp_idf.sh').resolve()
+            subprocess.run([
+                'bash', '-c',
+                'XIAOTAI_PRODUCT_VERSION="$2" source "$1" >&2 && shift 2 && exec python -m esptool "$@"',
+                'xiaotai-esptool', str(activate), version, *command[3:],
+            ], check=True, capture_output=True, text=True)
         verify_merged(package, candidate)
         destination = output_dir / name
         if destination.exists() and destination.read_bytes() != candidate.read_bytes():
@@ -159,10 +169,12 @@ def main() -> int:
         print(json.dumps(verify_merged(copy, image), indent=2))
         print('Flash merged BIN at 0x0. Gaps, including NVS configuration, will be overwritten.')
         return 0
-    except (OSError, ValueError, KeyError, zipfile.BadZipFile, subprocess.CalledProcessError) as exc:
+    except subprocess.CalledProcessError as exc:
+        print(f"merge failed (exit {exc.returncode}): {exc.stderr or exc.stdout or 'esptool failed'}",
+              file=sys.stderr)
+        return 1
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile) as exc:
         print(f'merge failed: {exc}', file=sys.stderr)
-        if isinstance(exc, subprocess.CalledProcessError):
-            print(exc.stderr or 'Activate the ESP-IDF environment providing esptool.', file=sys.stderr)
         return 1
 
 
