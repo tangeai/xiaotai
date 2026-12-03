@@ -312,14 +312,14 @@ static void maintain_camera(void)
     }
 }
 
-/* SDK subscription can fail transiently while the call transport settles.
- * Retry on the media owner, never from the receive callback or LVGL task. */
-static void maintain_subscription(void)
+/* Device-call video is subscribed during call setup. Retry the VoIP
+ * subscription on the media owner while its transport settles. */
+static void maintain_voip_subscription(void)
 {
     uint32_t generation = atomic_load(&s_live_generation);
     starter_tirtc_mode_t mode = starter_tirtc_mode();
     if (!generation || generation != starter_tirtc_generation() ||
-        (mode != STARTER_TIRTC_CALL && mode != STARTER_TIRTC_VOIP) ||
+        mode != STARTER_TIRTC_VOIP ||
         s_subscribed_generation == generation) return;
     int64_t now = esp_timer_get_time();
     if (s_last_subscribe_us && now - s_last_subscribe_us < 1000000) return;
@@ -464,7 +464,7 @@ static call_video_codec_t p4_video_downlink_codec_for_mode(starter_tirtc_mode_t 
 
 void p4_video_poll(void)
 {
-    maintain_subscription();
+    maintain_voip_subscription();
     drain_video();
     video_health();
     uint32_t generation;
@@ -553,7 +553,7 @@ void p4_video_poll(void)
             vTaskDelay(pdMS_TO_TICKS(500));
             return;
         }
-        maintain_subscription();
+        maintain_voip_subscription();
         camera_pipeline_request_stream_start_key_frame();
     }
     s_worker_generation = generation;

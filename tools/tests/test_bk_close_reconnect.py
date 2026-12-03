@@ -13,7 +13,7 @@ class BKCloseReconnect(unittest.TestCase):
         types = source[source.index('typedef enum {'):source.index('static beken_queue_t')]
         handlers = header[header.index('typedef struct {\n    /** Runs'):header.index('void xiaotai_tirtc_set_handlers')]
         def definition(name):
-            start = re.search(r'^(?:static )?(?:bool|void) ' + name + r'\(',
+            start = re.search(r'^(?:static )?(?:bool|void|int) ' + name + r'\(',
                               source, re.MULTILINE)
             return function(source[start.start():], name) + '\n'
         functions = ''.join(definition(name) for name in (
@@ -21,7 +21,7 @@ class BKCloseReconnect(unittest.TestCase):
             'queue_media_event', 'queue_active_disconnect_once',
             'take_pending_close_event', 'media_wait_next_event',
             'xiaotai_tirtc_service_close_wakeup', 'on_conn_accepted',
-            'on_disconnected', 'media_worker'))
+            'on_disconnected', 'subscribe_device_call_audio', 'media_worker'))
         run_c(r'''
 #include <assert.h>
 #include <stdbool.h>
@@ -37,6 +37,7 @@ static void rtos_delay_milliseconds(unsigned ms);
 #define TIRTC_E_BUSY -2
 #define TIRTC_E_LACK_OF_RESOURCE -3
 #define TIRTC_E_INVALID_PARAMETER -4
+#define TIRTC_E_INVALID_HANDLE -5
 #define XIAOTAI_AUDIO_CODEC_ALAW_8K 1
 #define STREAM_UP_AUDIO_ID 10
 #define VOIP_AUDIO_ID 0
@@ -52,6 +53,7 @@ typedef void *beken_thread_arg_t;
 static void *s_media_queue = (void *)1;
 static atomic_uintptr_t s_connection, s_outgoing_cleanup_connection;
 static atomic_uint_fast32_t s_active_generation, s_generation_counter;
+static atomic_uint_fast32_t s_call_audio_rx_generation;
 static atomic_uint_fast32_t s_pending_outbound_call_generation;
 static atomic_int s_connection_error, s_connection_mode, s_pending_close_state;
 static atomic_bool s_active_disconnect_queued, s_audio_subscribed, s_video_subscribed;
@@ -109,6 +111,7 @@ static int TiRtcDisconnect(tirtc_conn_t c) {
 static int TiRtcSubscribeAudio(tirtc_conn_t c, unsigned id) { return 0; }
 static int TiRtcSendCommand(tirtc_conn_t c, unsigned cmd, const void *data, unsigned len) { return 0; }
 static int normalize_tirtc_result(int rc) { return rc; }
+static uint32_t xiaotai_tirtc_generation(void) { return atomic_load(&s_active_generation); }
 static int subscribe_stream_talkback_audio(tirtc_conn_t c) { return 0; }
 static bool stream_connected(uint32_t gen, void *ctx) { accepted++; return true; }
 static void closed(uint32_t gen, int error, void *ctx) {

@@ -189,6 +189,7 @@ typedef struct { media_event_type_t type; tirtc_conn_t connection; uint32_t gene
                  int error; connection_mode_t mode; } media_event_t;
 static atomic_uintptr_t s_connection, s_outgoing_cleanup_connection;
 static atomic_uint_fast32_t s_active_generation;
+static atomic_uint_fast32_t s_call_audio_rx_generation;
 static atomic_int s_connection_error, s_connection_mode;
 static atomic_bool s_active_disconnect_queued, s_audio_subscribed, s_video_subscribed;
 static atomic_bool s_call_is_caller, s_call_accept_seen, s_voip_accept_seen;

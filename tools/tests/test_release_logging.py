@@ -5,13 +5,16 @@ from test_s3_product_regressions import ROOT, function, run_c
 class ReleaseLogging(unittest.TestCase):
     def test_receive_callback_preserves_delivery_without_periodic_info_io(self):
         source = (ROOT/'platforms/esp-idf/components/starter_tirtc/src/starter_tirtc.c').read_text()
-        run_c(r'''
+        call_media = ROOT / 'platforms/common/include/xiaotai_call_media.h'
+        run_c(f'#include "{call_media}"\n' + r'''
 #include <assert.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdatomic.h>
 #include <stddef.h>
 #define STARTER_TIRTC_AI 2
+#define STARTER_TIRTC_CALL 4
+#define CALL_AUDIO_STREAM 10
 #define TIRTC_AUDIO_OPUS 4
 #define TIRTC_AUDIO_ALAW 1
 #define TIRTC_AUDIOSAMPLE_16K16B1C 1
@@ -26,6 +29,7 @@ typedef struct {unsigned stream_id,media,flags,ts,length;} TIRTCFRAMEINFO;
 typedef struct {unsigned stream_id,media,flags,timestamp_ms,length;} starter_tirtc_frame_t;
 static atomic_int s_mode=2;
 static atomic_uint s_active_generation=7,s_downlink_audio_accepted,s_downlink_audio_rejected;
+static atomic_uint s_call_audio_rx_generation;
 static bool connection_matches(void *c){return c==(void *)1;}
 static void receive(int mode,uint32_t generation,const starter_tirtc_frame_t *f,void *data,void *ctx){
     assert(mode==2 && generation==7 && f->length==61 && data);delivered++;

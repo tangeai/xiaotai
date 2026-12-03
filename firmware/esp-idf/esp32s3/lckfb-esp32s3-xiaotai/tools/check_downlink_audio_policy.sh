@@ -24,11 +24,8 @@ require_text 'downlink accepted mode=' "$tirtc" \
     'SDK callback must expose the accepted downlink frame contract during HIL'
 require_text 'downlink rejected mode=' "$tirtc" \
     'SDK callback must expose rejected stream/media/flag combinations during HIL'
-require_text '不能把本端的发送流号当成' "$tirtc" \
-    'downlink callback must not assume its outbound stream id matches peer media'
-if rg -q 'frame->stream_id == CALL_AUDIO_STREAM' "$tirtc"; then
-    fail 'downlink policy must not require CALL_AUDIO_STREAM'
-fi
+require_text 'xiaotai_call_media_receive(generation, atomic_load(&s_call_audio_rx_generation)' "$tirtc" \
+    'device-call downlink must require a successful subscription on the current connection'
 require_text 's_audio_decoded' "$media" \
     'media status must distinguish queued frames from successful A-law decode'
 require_text 's_audio_played' "$media" \
