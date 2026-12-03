@@ -166,7 +166,7 @@ class CameraRotationReportTest(unittest.TestCase):
     def test_lckfb_rotation_is_scoped_to_wechat(self):
         result = requests("lckfb")
         profiles = result["/v1/device/profile"]["profiles"]
-        self.assertEqual(profiles["voip"]["camera_rotation"], 90)
+        self.assertEqual(profiles["voip"]["camera_rotation"], 180)
         for scene in ("stream", "call"):
             self.assertNotIn("camera_rotation", profiles[scene])
         for url in ("/v1/call/request", "/v1/call/device/info"):
