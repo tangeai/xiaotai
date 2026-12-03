@@ -169,7 +169,7 @@ class CameraRotationReportTest(unittest.TestCase):
         result = requests("lckfb")
         profiles = result["/v1/device/profile"]["profiles"]
         self.assertEqual(profiles["voip"]["camera_rotation"], 90)
-        self.assertEqual(profiles["voip"]["aspect_ratio"], 0.75)
+        self.assertAlmostEqual(profiles["voip"]["aspect_ratio"], 320 / 240)
         self.assertEqual(profiles["voip"]["object_fit"], "contain")
         self.assertNotIn("video_res_mode", profiles["voip"])
         for scene in ("stream", "call"):
