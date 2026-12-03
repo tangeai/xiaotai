@@ -2316,6 +2316,15 @@ static void ai_log_start_response(const cJSON *result)
     }
 }
 
+static int subscribe_device_call_media(void)
+{
+    int rc = starter_tirtc_subscribe_call_audio();
+    if (rc >= 0 && s_call_video) {
+        rc = starter_tirtc_subscribe_call_video();
+    }
+    return rc;
+}
+
 static void maybe_activate_outgoing_device_call(const char *source)
 {
     starter_runtime_state_t state = session_state();
@@ -2323,6 +2332,11 @@ static void maybe_activate_outgoing_device_call(const char *source)
         state != STARTER_RUNTIME_CALL_CONNECTING ||
         !s_call_peer_answered || !s_call_p2p_connected ||
         s_connection_generation == 0U) {
+        return;
+    }
+    int subscribe_rc = subscribe_device_call_media();
+    if (subscribe_rc < 0) {
+        finish_call_session(subscribe_rc, "网络中断");
         return;
     }
     if (starter_media_start(STARTER_TIRTC_CALL,
@@ -2516,6 +2530,11 @@ static void handle_connection(const runtime_event_t *event)
         }
         s_call_waiting_confirm = true;
         if (event->mode == STARTER_TIRTC_CALL && !s_call_outgoing) {
+            int subscribe_rc = subscribe_device_call_media();
+            if (subscribe_rc < 0) {
+                finish_call_session(subscribe_rc, "网络中断");
+                return;
+            }
             char confirm[192];
             int length = snprintf(confirm, sizeof(confirm),
                                   "{\"room_id\":\"%s\"}", s_call_room_id);

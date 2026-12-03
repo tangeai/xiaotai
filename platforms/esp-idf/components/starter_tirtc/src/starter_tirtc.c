@@ -23,6 +23,7 @@
 #include "freertos/FreeRTOS.h"
 #include "tirtc/tiRTC.h"
 #include "h5_fanout_api.h"
+#include "xiaotai_call_media.h"
 #if CONFIG_IDF_TARGET_ESP32P4 && CONFIG_STARTER_PIPELINE_DIAGNOSTICS
 #include "tirtc/tgtrp.h"
 #endif
@@ -101,6 +102,8 @@ static atomic_uint_fast32_t s_pending_request;
 static atomic_uint_fast32_t s_pending_tag;
 static atomic_bool s_audio_subscribed;
 static atomic_bool s_video_subscribed;
+static atomic_uint_fast32_t s_call_audio_rx_generation;
+static atomic_uint_fast32_t s_call_video_rx_generation;
 static atomic_uint_fast32_t s_downlink_audio_accepted;
 static atomic_uint_fast32_t s_downlink_audio_rejected;
 static atomic_int s_pending_mode;
@@ -197,6 +200,8 @@ static void clear_subscriptions(void)
     starter_tirtc_debug_video_submit_reset();
     atomic_store_explicit(&s_audio_subscribed, false, memory_order_release);
     atomic_store_explicit(&s_video_subscribed, false, memory_order_release);
+    atomic_store_explicit(&s_call_audio_rx_generation, 0, memory_order_release);
+    atomic_store_explicit(&s_call_video_rx_generation, 0, memory_order_release);
 }
 
 static void notify_connection(starter_tirtc_mode_t mode,
@@ -421,11 +426,9 @@ static void on_audio(tirtc_conn_t connection,
         &s_mode, memory_order_acquire);
     uint32_t generation = (uint32_t)atomic_load_explicit(
         &s_active_generation, memory_order_acquire);
-    /*
-     * stream_id 是发送端的媒体流标识，不能把本端的发送流号当成
-     * 对端下行流号。设备呼叫和 VoIP 均可能从服务端收到不同的流号。
-     * 连接句柄已经完成会话隔离；这里仅验证本产品的可播放编码格式。
-     */
+    if (mode == STARTER_TIRTC_CALL &&
+        !xiaotai_call_media_receive(generation, atomic_load(&s_call_audio_rx_generation),
+                                    CALL_AUDIO_STREAM, frame->stream_id)) return;
 #if CONFIG_STARTER_AUDIO_PACKET_TRACE
     if (mode == STARTER_TIRTC_AI) starter_audio_trace_record(AUDIO_TRACE_CALLBACK,
         generation, frame->ts, frame->length, frame->media, frame->flags,
@@ -486,6 +489,11 @@ static void on_video(tirtc_conn_t connection,
     if (frame == NULL || data == NULL || !connection_matches(connection)) {
         return;
     }
+    starter_tirtc_mode_t mode = starter_tirtc_mode();
+    uint32_t generation = starter_tirtc_generation();
+    if (mode == STARTER_TIRTC_CALL &&
+        !xiaotai_call_media_receive(generation, atomic_load(&s_call_video_rx_generation),
+                                    down_video_stream_for_mode(mode), frame->stream_id)) return;
     if (s_handlers.on_video != NULL) {
         starter_tirtc_frame_t copy = {
             .stream_id = frame->stream_id, .media = frame->media,
@@ -494,8 +502,7 @@ static void on_video(tirtc_conn_t connection,
 #if CONFIG_STARTER_PIPELINE_DIAGNOSTICS
         pipeline_diag_ticket_t ticket = starter_pipeline_diag_begin();
 #endif
-        s_handlers.on_video(starter_tirtc_mode(), starter_tirtc_generation(),
-                             &copy, data, s_handlers.user_data);
+        s_handlers.on_video(mode, generation, &copy, data, s_handlers.user_data);
 #if CONFIG_STARTER_PIPELINE_DIAGNOSTICS
         starter_pipeline_diag_end(ticket, PIPELINE_VIDEO_CALLBACK, copy.length, 0, false);
 #endif
@@ -983,6 +990,10 @@ int starter_tirtc_send_alaw(uint32_t timestamp_ms,
          )) {
         return TIRTC_E_INVALID_PARAMETER;
     }
+    if (mode == STARTER_TIRTC_CALL &&
+        !atomic_load_explicit(&s_audio_subscribed, memory_order_acquire)) {
+        return TIRTC_E_BUSY;
+    }
     /* 调用者只提交编码数据；协议 stream/media/flags 在此集中固定。 */
     TIRTCFRAMEINFO frame = {
         .stream_id = audio_stream_for_mode(mode),
@@ -1086,15 +1097,9 @@ bool starter_tirtc_audio_ready(void)
         return false;
     }
 
-    /*
-     * H5 是订阅驱动的流，必须等待远端订阅。AI 由运行时业务握手门禁，
-     * 设备互呼和微信 VoIP 则在通话确认后才启动 starter_media；SDK 并不
-     * 保证会为这两种通话回调 on_subscribe_audio。参考 device-monitor
-     * 同样以 call-active 作为设备互呼上行门禁，不能再把本机麦克风卡在
-     * 订阅回调上，否则会出现“能听到对方、对方听不到我”。
-     */
+    /* H5 and device calls use the peer's subscription to authorize sending. */
     return mode == STARTER_TIRTC_AI || mode == STARTER_TIRTC_VOIP ||
-           mode == STARTER_TIRTC_CALL || mode == STARTER_TIRTC_ROOM ||
+           mode == STARTER_TIRTC_ROOM ||
            atomic_load_explicit(&s_audio_subscribed, memory_order_acquire);
 }
 
@@ -1103,13 +1108,10 @@ bool starter_tirtc_video_ready(void)
 #if !CONFIG_IDF_TARGET_ESP32P4
     if (starter_tirtc_mode() != STARTER_TIRTC_H5) return false;
 #endif
-    /* VoIP media starts only after business confirmation, on both SoCs. */
-    if (starter_tirtc_connected() && starter_tirtc_mode() == STARTER_TIRTC_VOIP) return true;
-#if CONFIG_IDF_TARGET_ESP32P4
-    if (starter_tirtc_connected() && (starter_tirtc_mode() == STARTER_TIRTC_CALL ||
-        starter_tirtc_mode() == STARTER_TIRTC_VOIP)) return true;
-#endif
-    return starter_tirtc_connected() && starter_tirtc_mode() == STARTER_TIRTC_H5 &&
+    starter_tirtc_mode_t mode = starter_tirtc_mode();
+    if (mode == STARTER_TIRTC_VOIP) return starter_tirtc_connected();
+    return starter_tirtc_connected() &&
+           (mode == STARTER_TIRTC_H5 || mode == STARTER_TIRTC_CALL) &&
            atomic_load_explicit(&s_video_subscribed, memory_order_acquire);
 }
 
@@ -1159,17 +1161,31 @@ int starter_tirtc_subscribe_call_audio(void)
     if (!conn || (mode != STARTER_TIRTC_CALL && mode != STARTER_TIRTC_VOIP)) {
         return TIRTC_E_INVALID_PARAMETER;
     }
-    return TiRtcSubscribeAudio(conn, audio_stream_for_mode(mode));
+    uint32_t generation = starter_tirtc_generation();
+    int rc = TiRtcSubscribeAudio(conn, audio_stream_for_mode(mode));
+    if (rc >= 0 && mode == STARTER_TIRTC_CALL) {
+        if (!generation || generation != starter_tirtc_generation() ||
+            !connection_matches(conn)) return TIRTC_E_INVALID_PARAMETER;
+        atomic_store_explicit(&s_call_audio_rx_generation, generation, memory_order_release);
+    }
+    return rc;
 }
 
 int starter_tirtc_subscribe_call_video(void)
 {
     tirtc_conn_t conn = (tirtc_conn_t)atomic_load(&s_connection);
-    if (!conn || (starter_tirtc_mode() != STARTER_TIRTC_CALL &&
-                  starter_tirtc_mode() != STARTER_TIRTC_VOIP)) return TIRTC_E_INVALID_PARAMETER;
-    int ret = TiRtcSubscribeVideo(conn, down_video_stream_for_mode(starter_tirtc_mode()));
+    starter_tirtc_mode_t mode = starter_tirtc_mode();
+    if (!conn || (mode != STARTER_TIRTC_CALL && mode != STARTER_TIRTC_VOIP))
+        return TIRTC_E_INVALID_PARAMETER;
+    uint32_t generation = starter_tirtc_generation();
+    int ret = TiRtcSubscribeVideo(conn, down_video_stream_for_mode(mode));
+    if (ret >= 0 && mode == STARTER_TIRTC_CALL) {
+        if (!generation || generation != starter_tirtc_generation() ||
+            !connection_matches(conn)) return TIRTC_E_INVALID_PARAMETER;
+        atomic_store_explicit(&s_call_video_rx_generation, generation, memory_order_release);
+    }
 #if CONFIG_IDF_TARGET_ESP32P4
-    if (ret >= 0 && starter_tirtc_mode() == STARTER_TIRTC_VOIP) {
+    if (ret >= 0 && mode == STARTER_TIRTC_VOIP) {
         /* Pinned monitor tirtc_commands.c: showcase request word is
          * SN<<16 | 0x1105, with one uint8_t enabled payload. A transport
          * subscription alone does not request the WeChat downlink producer. */

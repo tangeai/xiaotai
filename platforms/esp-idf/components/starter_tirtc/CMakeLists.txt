@@ -11,6 +11,7 @@ idf_component_register(
          ${audio_trace_sources}
     INCLUDE_DIRS "${xiaotai_starter_tirtc_dir}/include"
     PRIV_INCLUDE_DIRS "${xiaotai_starter_tirtc_dir}/../../../common/tirtc"
+                      "${xiaotai_starter_tirtc_dir}/../../../common/include"
     REQUIRES tirtc_sdk freertos
     PRIV_REQUIRES log esp_timer lwip
 )

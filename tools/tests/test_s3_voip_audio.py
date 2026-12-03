@@ -13,6 +13,7 @@ COMMON=r'''
 #define ESP_LOGD(...) ((void)0)
 #define CONFIG_IDF_TARGET_ESP32P4 0
 #define TIRTC_E_INVALID_PARAMETER -1
+#define TIRTC_E_BUSY -9
 #define TIRTC_AUDIO_ALAW 1
 #define TIRTC_AUDIOSAMPLE_8K16B1C 0
 #define STARTER_TIRTC_H5 1
@@ -25,11 +26,13 @@ typedef void *tirtc_conn_t;
 typedef struct {unsigned stream_id,media,flags,ts,length;} TIRTCFRAMEINFO;
 atomic_uintptr_t s_connection=1;
 atomic_bool s_audio_subscribed;
+atomic_uint s_active_generation = 7, s_call_audio_rx_generation;
 static atomic_int s_mode;
 #define current_mode s_mode
 static unsigned expected,subscriptions;
 static int subscribe_result;
 static int starter_tirtc_mode(void){return current_mode;}
+static uint32_t starter_tirtc_generation(void){return atomic_load(&s_active_generation);}
 static bool connection_matches(void *c){return c==(void *)1;}
 static int TiRtcSendAudioStream(void *c,TIRTCFRAMEINFO *f,const void *data){
  assert(c==(void *)1 && data && f->stream_id==expected && f->ts==20 && f->length==160);
@@ -60,8 +63,10 @@ int main(void){
  for(unsigned round=0;round<100;round++)for(unsigned i=0;i<4;i++){
   xiaotai_media_contract_t c;assert(xiaotai_media_contract_get(contracts[i],&c));
   current_mode=modes[i];expected=c.up_audio_stream_id;
+  s_audio_subscribed=false;
+  assert(starter_tirtc_send_alaw(20,"x",160)==(current_mode==STARTER_TIRTC_CALL ? TIRTC_E_BUSY : 0));
+  assert(on_subscribe_audio((void *)1,expected)==0);
   assert(starter_tirtc_send_alaw(20,"x",160)==0);
-  s_audio_subscribed=false;assert(on_subscribe_audio((void *)1,expected)==0);
   assert(s_audio_subscribed && on_subscribe_audio((void *)1,expected+2)==-1);
   on_unsubscribe_audio((void *)1,expected+2);assert(s_audio_subscribed);
   on_unsubscribe_audio((void *)1,expected);assert(!s_audio_subscribed);

@@ -206,6 +206,7 @@ int main(void){
 #define CONNECTION_AI 2
 #define CONNECTION_VOIP 3
 #define CONNECTION_ROOM 4
+#define CONNECTION_CALL 5
 #define AI_AUDIO_ID 1
 #define ROOM_AUDIO_ID 1
 #define VOIP_AUDIO_ID 0
