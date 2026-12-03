@@ -147,13 +147,14 @@ class CameraRotationReportTest(unittest.TestCase):
                     self.assertEqual(identity, expected)
                     self.assertEqual(result["/v1/device/ota/check"], expected)
 
-    def test_cores3_stream_and_capabilities_report_numeric_180(self):
+    def test_cores3_wechat_reports_90_without_changing_other_scenes(self):
         result = requests("m5stack")
         profile = result["/v1/device/profile"]
         self.assertEqual(profile["hardware"]["board_model"], EXPECTED_MODELS["m5stack"])
-        for scene in ("stream", "call", "voip"):
+        for scene in ("stream", "call"):
             self.assertEqual(profile["profiles"][scene].get("camera_rotation"), 180)
         voip = profile["profiles"]["voip"]
+        self.assertEqual(voip["camera_rotation"], 90)
         self.assertAlmostEqual(voip["aspect_ratio"], 320 / 240)
         self.assertEqual(voip["object_fit"], "contain")
         self.assertNotIn("video_res_mode", voip)

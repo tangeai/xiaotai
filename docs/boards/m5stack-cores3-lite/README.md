@@ -102,9 +102,8 @@ idf.py -p <串口> flash monitor
 并直接丢弃手机下发的视频帧。首页微信快捷呼叫默认视频，微信联系人详情可选语音或视频。
 房间 PTT 沿用公共房间运行时。
 
-摄像头朝上使用时，设备能力的 `stream/call/voip.camera_rotation` 以及设备呼叫
-请求、接听信息均上报数值 `180`。H5 和微信视频接收端据此旋转原始 MJPEG 画面。
-微信 VoIP 还上报 `aspect_ratio=1.3333333333`（4:3）和 `object_fit=contain`，让手机端等比显示完整画面。
+H5 与设备呼叫上报 `camera_rotation=180`。微信 VoIP 上报 `camera_rotation=90`，
+并上报 `aspect_ratio=1.3333333333`（4:3）和 `object_fit=contain`，让手机端顺时针旋转并等比显示完整画面。
 升级联网后会重新提交能力。
 
 硬件采集和播放固定 16 kHz。I2S0 的四槽 TDM RX 与双槽标准 I2S TX 成对创建，

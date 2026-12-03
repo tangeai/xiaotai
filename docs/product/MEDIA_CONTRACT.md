@@ -324,7 +324,7 @@ MJPEG（逐帧 JPEG 图像）中的每一帧都能单独解码。H.264 会使用
 | 板卡与场景 | 编码 | 分辨率 | 目标帧率 | 目标码率或限制 |
 | --- | --- | --- | --- | --- |
 | 立创·实战派 ESP32-S3，H5 / 微信视频上行 | MJPEG | 320×240 | 8 fps | 软件编码，单张 JPEG 不超过 128 KiB |
-| M5Stack CoreS3-Lite，H5 / 微信视频上行 | MJPEG | 320×240 | 8 fps | 保持摄像头像素方向；摄像头朝上握持时上报 `camera_rotation=180`，由接收端旋转 |
+| M5Stack CoreS3-Lite，H5 / 微信视频上行 | MJPEG | 320×240 | 8 fps | 保持摄像头像素方向；H5 上报 `camera_rotation=180`，微信上报 `camera_rotation=90` |
 | 立创、觅感 BK7258，H5 | H.264 | 640×480 | 20 fps | 运行日志记录实际帧率、码率和丢帧数 |
 | 立创、觅感 BK7258，微信视频上行 | H.264 | 320×240 | 15 fps | 硬件编码，视频使用流 1 |
 | 微雪 P4 4.3，H5 | H.264 | 1280×960 | 20 fps | 3 Mbit/s；保持传感器方向，接收端按 `camera_rotation=270` 旋转 |
@@ -337,7 +337,7 @@ MJPEG（逐帧 JPEG 图像）中的每一帧都能单独解码。H.264 会使用
 
 立创 S3 和 M5Stack CoreS3-Lite 的微信上行原始画面为 320×240，均上报宽高比
 `aspect_ratio=1.3333333333`（4:3）和 `object_fit=contain`，供手机端等比显示完整画面。
-手机端按各板上报的 `camera_rotation` 顺时针旋转，立创 S3 为 270°，M5Stack CoreS3-Lite 为 180°。
+手机端按各板上报的 `camera_rotation` 顺时针旋转，立创 S3 为 270°，M5Stack CoreS3-Lite 为 90°。
 来自手机的视频在 TiRTC 收帧回调直接丢弃。微信音频保持双向 A-law / 8 kHz（流 0）。
 P4 沿用自身通话媒体合同；当前源码的 AI 上行使用 A-law / 16 kHz、下行 Opus / 16 kHz。
 
