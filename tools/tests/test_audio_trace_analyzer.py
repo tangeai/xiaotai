@@ -4,7 +4,7 @@ from test_s3_product_regressions import ROOT
 
 class AudioTraceAnalyzer(unittest.TestCase):
     def test_alignment_detects_missing_mutated_and_duplicate_packets(self):
-        spec=importlib.util.spec_from_file_location('trace',ROOT/'tools/analyze_audio_trace.py')
+        spec=importlib.util.spec_from_file_location('trace',ROOT/'tools/diagnostics/analyze_audio_trace.py')
         module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
         def dump(stages, lost=0):
             lines=[f'AUDIO_TRACE_ROW {i} {stage} 7 20 61 4 1 1 {fingerprint} 100 0'

@@ -61,6 +61,9 @@ When delivering local firmware, export packages to the fixed
 [local candidate directory](docs/development/release-policy.md#本地固件产物).
 Link that directory in the handoff and keep temporary logs under `.local/`.
 
+When adding tooling, follow the [tool directory rules](CONTRIBUTING.md#工具目录).
+Keep investigation-specific scripts and captures under `.local/diagnostics/`.
+
 When drafting or editing release notes, use the
 [bilingual release template](.github/release_notes_template.md) and follow
 [the release-note rules](CONTRIBUTING.md#发布说明模板).

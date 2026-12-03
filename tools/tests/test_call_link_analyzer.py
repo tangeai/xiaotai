@@ -3,7 +3,7 @@ import importlib.util
 import unittest
 from pathlib import Path
 
-PATH = Path(__file__).resolve().parents[1] / 'analyze_call_link.py'
+PATH = Path(__file__).resolve().parents[1] / 'diagnostics/analyze_call_link.py'
 
 
 class CallLinkAnalyzer(unittest.TestCase):

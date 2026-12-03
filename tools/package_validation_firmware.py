@@ -11,10 +11,10 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from board_registry import Board, find_board, load_boards
-from esp_validation_package import (add_file, git_output, package_board, sha256,
+from firmware.board_registry import Board, find_board, load_boards
+from firmware.esp_validation_package import (add_file, git_output, package_board, sha256,
                                     VERIFICATION_STATUSES, verification_readme_status)
-from firmware_version import FirmwareVersion, read_board_version
+from firmware.firmware_version import FirmwareVersion, read_board_version
 from merge_esp_firmware import merge_package
 
 

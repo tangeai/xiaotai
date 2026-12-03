@@ -11,7 +11,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 
-from board_registry import Board
+from firmware.board_registry import Board
 import package_validation_firmware as packaging
 from package_validation_firmware import beken_build_root, package_beken, verification_readme_status
 

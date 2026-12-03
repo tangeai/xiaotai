@@ -11,8 +11,8 @@ import shlex
 import subprocess
 import sys
 
-from board_registry import ManifestError, build_command, find_board, load_boards
-from firmware_version import read_board_version, reserve_esp_build
+from firmware.board_registry import ManifestError, build_command, find_board, load_boards
+from firmware.firmware_version import read_board_version, reserve_esp_build
 
 
 def build_environment(release: bool,

@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import struct
 
-from firmware_version import esp_build_version, require_build_identity
+from firmware.firmware_version import esp_build_version, require_build_identity
 
 CHIP_IDS = {'esp32s3': 9, 'esp32p4': 18}
 

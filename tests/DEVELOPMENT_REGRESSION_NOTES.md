@@ -88,7 +88,7 @@ python3 tools/tests/test_product_core.py
 
 原 ESP 打包流程依赖构建目录元数据，不能阻止把错误芯片、旧版本或不匹配 ELF 的
 文件打成当前版本。统一入口还漏传 `--verification-status`，造成声明与包内记录不一致。
-当前 `tools/esp_image_identity.py` 核对项目版本、目标芯片、镜像段边界、校验和、
+当前 `tools/firmware/esp_image_identity.py` 核对项目版本、目标芯片、镜像段边界、校验和、
 附加摘要、应用描述符和 ELF SHA-256；统一打包入口在写 ESP 包前执行检查，
 统一与独立入口均传递验证状态。
 

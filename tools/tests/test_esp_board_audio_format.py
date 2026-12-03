@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 
-from board_registry import find_board, load_boards  # noqa: E402
+from firmware.board_registry import find_board, load_boards  # noqa: E402
 
 
 BOARDS = load_boards(ROOT)

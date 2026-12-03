@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import merge_esp_firmware as merged
 import package_validation_firmware as packaging
 from test_esp_package_identity import image
-from board_registry import Board
+from firmware.board_registry import Board
 from release_firmware import release_plan
 
 

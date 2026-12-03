@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from board_registry import load_boards,build_command
+from firmware.board_registry import load_boards,build_command
 from test_s3_product_regressions import run_c,function
 ROOT=Path(__file__).resolve().parents[2]
 

@@ -10,11 +10,11 @@ import tempfile
 import subprocess
 import zipfile
 
-import p4_factory
+from firmware import p4_factory
 from datetime import datetime, timezone
 from pathlib import Path
 
-from esp_image_identity import check_s3_slots, validate_application
+from firmware.esp_image_identity import check_s3_slots, validate_application
 
 VERIFICATION_STATUSES = (
     "BUILD_VERIFIED_HIL_PENDING",
