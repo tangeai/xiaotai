@@ -319,7 +319,8 @@ endfunction()
 
     def test_reported_identity_and_capabilities_match_selected_board(self):
         source=(ROOT/'platforms/beken/runtime/src/xiaotai_platform_client.c').read_text()
-        declaration=re.search(r'static const char s_device_profile\[\].*?;',source,re.S).group(0)
+        declaration = re.search(r'#ifndef XIAOTAI_H5_CAMERA_ROTATION.*?static const char s_device_profile\[\].*?;',
+                                source, re.S).group(0)
         for board,disabled in [('mgkfb-bk7258',1),('lckfb-bk7258',0)]:
             with self.subTest(board=board), tempfile.TemporaryDirectory() as tmp:
                 tmp=Path(tmp)
@@ -329,8 +330,8 @@ endfunction()
                                '#define XIAOTAI_FIRMWARE_FAMILY "xiaotai"\n'
                                '#define XIAOTAI_FIRMWARE_VERSION "1.0.1"\n'
                                '#define XIAOTAI_BUILD_ID "112"\n')
-                if 'XIAOTAI_VOIP_CONTAIN=1' in config:
-                    definitions += '#define XIAOTAI_VOIP_CONTAIN 1\n'
+                for name, value in re.findall(r'(XIAOTAI_(?:H5_CAMERA_ROTATION|VOIP_CAMERA_ROTATION|VOIP_CONTAIN))=(\d+)', config):
+                    definitions += f'#define {name} {value}\n'
                 ota_body = re.search(r'static const char body\[\] =.*?;',source[source.index("static void check_firmware_update"):],re.S).group(0)
                 (tmp/'report.c').write_text('#include <stdio.h>\n' +
                     definitions + f'#define XIAOTAI_DISABLE_DEVICE_CALL {disabled}\n' +
@@ -351,8 +352,13 @@ endfunction()
                 self.assertEqual((voip['up_video_mt'], voip['down_video_mt']), ('h264', 'none'))
                 self.assertEqual((voip['audio_rate'], voip['down_audio_mt']), (8000, 'alaw'))
                 if board == 'lckfb-bk7258':
+                    self.assertEqual(body['profiles']['stream']['camera_rotation'], 90)
+                    self.assertEqual(voip.get('camera_rotation'), 0)
                     self.assertAlmostEqual(voip.get('aspect_ratio', 0), 4 / 3)
                     self.assertEqual(voip.get('object_fit'), 'contain')
+                else:
+                    self.assertEqual(body['profiles']['stream']['camera_rotation'], 0)
+                    self.assertNotIn('camera_rotation', voip)
 
     def test_board_selects_independent_smp_project(self):
         boards = load_boards(ROOT)

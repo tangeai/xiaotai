@@ -1197,6 +1197,8 @@ for macro, text in {
     "XIAOTAI_FIRMWARE_FAMILY": "xiaotai",
     "XIAOTAI_FIRMWARE_VERSION": "1.2.0",
     "XIAOTAI_BUILD_ID": "112",
+    "XIAOTAI_STRINGIFY(XIAOTAI_H5_CAMERA_ROTATION)": "90",
+    "XIAOTAI_STRINGIFY(XIAOTAI_VOIP_CAMERA_ROTATION)": "0",
 }.items():
     profile_expression = profile_expression.replace(macro, json.dumps(text))
 profile = json.loads("".join(ast.literal_eval(token)
@@ -1234,6 +1236,8 @@ require(profile["profiles"]["stream"]["aspect_ratio"] == "4:3" and
 require(profile["profiles"]["call"]["no_video"] is True,
         "device calls must report audio-only")
 voip_profile = profile["profiles"]["voip"]
+require(profile["profiles"]["stream"]["camera_rotation"] == 90 and voip_profile["camera_rotation"] == 0,
+        "H5 and WeChat must report their independent presentation angles")
 require(voip_profile["no_video"] is False and
         (voip_profile["up_video_mt"], voip_profile["down_video_mt"]) == ("h264", "none"),
         "WeChat calls must report H264 video uplink only")

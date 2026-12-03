@@ -103,6 +103,12 @@ static char s_service_token[MQTT_TOKEN_MAX];
 #ifndef XIAOTAI_BOARD_MODEL
 #error "Select a board model in the board component"
 #endif
+#ifndef XIAOTAI_H5_CAMERA_ROTATION
+#define XIAOTAI_H5_CAMERA_ROTATION 0
+#endif
+#define XIAOTAI_STRINGIFY_LITERAL(value) #value
+#define XIAOTAI_STRINGIFY(value) XIAOTAI_STRINGIFY_LITERAL(value)
+
 static const char s_device_profile[] =
     "{\"hardware\":{\"chip_model\":\"BK7258\","
     "\"board_model\":\"" XIAOTAI_BOARD_MODEL "\"},"
@@ -112,7 +118,8 @@ static const char s_device_profile[] =
     "\"up_video_streamid\":11,\"down_audio_streamid\":14,"
     "\"down_video_streamid\":15,\"up_audio_mt\":[\"alaw\"],"
     "\"up_video_mt\":[\"h264\"],\"down_audio_mt\":[\"alaw\"],"
-    "\"audio_rate\":8000,\"audio_channels\":1,\"camera_rotation\":0,"
+    "\"audio_rate\":8000,\"audio_channels\":1,"
+    "\"camera_rotation\":" XIAOTAI_STRINGIFY(XIAOTAI_H5_CAMERA_ROTATION) ","
     "\"aspect_ratio\":\"4:3\",\"hor_mirror\":false,"
     "\"vert_mirror\":false,\"object_fit\":\"contain\","
     "\"no_video\":false},"
@@ -124,6 +131,9 @@ static const char s_device_profile[] =
     "\"audio_rate\":8000,\"audio_channels\":1,"
     "\"up_video_mt\":\"h264\",\"down_video_mt\":\"none\","
     "\"down_audio_mt\":\"alaw\",\"no_video\":false,"
+#if defined(XIAOTAI_VOIP_CAMERA_ROTATION)
+    "\"camera_rotation\":" XIAOTAI_STRINGIFY(XIAOTAI_VOIP_CAMERA_ROTATION) ","
+#endif
 #if defined(XIAOTAI_VOIP_CONTAIN)
     "\"aspect_ratio\":1.3333333333,\"object_fit\":\"contain\","
 #endif
