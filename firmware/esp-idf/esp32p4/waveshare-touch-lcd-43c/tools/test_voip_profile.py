@@ -72,9 +72,10 @@ assert (bk_stream["up_audio_streamid"], bk_stream["up_video_streamid"]) == (10, 
 assert (bk_stream["down_audio_streamid"], bk_stream["down_video_streamid"]) == (14, 15)
 assert s3_stream["audio_rate"] == 8000
 assert s3["profiles"]["call"]["no_video"] is True
-assert s3["profiles"]["voip"]["no_video"] is True
-assert s3["profiles"]["voip"]["up_video_mt"] == "none"
-assert s3["profiles"]["voip"]["down_video_mt"] == "none"
+s3_voip = s3["profiles"]["voip"]
+assert s3_voip["no_video"] is False
+assert (s3_voip["up_video_mt"], s3_voip["down_video_mt"]) == ("mjpeg", "none")
+assert (s3_voip["screen_width"], s3_voip["screen_height"]) == (320, 240)
 profile_function = source[start:source.index("static void handle_voip_profile", start)]
 assert 'PLATFORM_SERVICE_DEVICE, "/v1/device/profile"' in profile_function
 assert "/v1/voip/device/profile" not in profile_function
