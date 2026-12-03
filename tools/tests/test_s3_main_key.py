@@ -33,7 +33,7 @@ static void xSemaphoreGive(void *mutex){}
 static unsigned now_ms(void){return 100;}
 static void refresh_contacts(void){refreshes++;}
 static void end_ai_session(void){ends++;}
-static void dial_contact(uint8_t index,bool video){assert(index==1 && !video);dials++;}
+static void dial_contact(uint8_t index,bool video){assert(index==1 && video);dials++;}
 ''' + function(source,'call_video_for_request') +
             function(source,'handle_wechat_quick_call') + function(source,'dial_first_contact') + r'''
 int main(void){

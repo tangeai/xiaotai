@@ -1,4 +1,4 @@
-"""Exercise the production H5 camera loop through board and TiRTC seams."""
+"""Exercise the S3 camera loop for H5 and uplink-only WeChat video."""
 import unittest
 from test_s3_product_regressions import MEDIA, function, run_c
 
@@ -77,12 +77,19 @@ int main(void){
         assert(acquired==20 && released==20 && yields>=20);
         assert(s_jpeg_deadline_misses==(encoding_ms>125 ? 20U : 0U));
     }
-    // All S3 call modes stay audio-only, even if an old caller sets video=true.
+    // Only an active WeChat video call can capture and send call video.
     for(unsigned mode=2;mode<=5;mode++) for(unsigned video=0;video<=1;video++){
-        s_mode=mode;starter_media_set_call_video(video);now_ms=0;acquired=sends=0;
+        unsigned frames=mode==STARTER_TIRTC_VOIP && video ? 20 : 0;
+        s_mode=mode;starter_media_set_call_video(video);
+        now_ms=0;acquired=released=sends=0;encoding_ms=90;
         if(!setjmp(done))camera_task(NULL);
-        assert(acquired==0 && sends==0);
+        assert(acquired==frames && released==frames && sends==frames);
     }
+    s_mode=STARTER_TIRTC_VOIP;starter_media_set_call_video(true);
+    now_ms=0;acquired=released=sends=0;disable_during_encode=true;
+    if(!setjmp(done))camera_task(NULL);
+    assert(acquired==1 && released==1 && sends==0);
+    disable_during_encode=false;
     // A hangup while H5 JPEG encodes cannot leak the old frame.
     s_mode=STARTER_TIRTC_H5;s_generation=7;stopped=false;
     now_ms=0;acquired=released=sends=0;invalidate_during_encode=true;

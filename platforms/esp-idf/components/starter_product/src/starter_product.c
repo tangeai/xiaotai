@@ -2518,12 +2518,14 @@ static void render_contact_detail(lv_obj_t *screen)
     lv_obj_t *source_label = make_label(screen, source, 55, 88, 210,
                                         lv_color_hex(0x72DEF8));
     lv_obj_set_style_text_align(source_label, LV_TEXT_ALIGN_CENTER, 0);
-#if CONFIG_IDF_TARGET_ESP32P4
+#if !CONFIG_IDF_TARGET_ESP32P4
+    if (contact->source != STARTER_CONTACT_WECHAT) {
+        (void)make_button(screen, "语音通话", 50, 125, 220, 48, ACTION_VOICE_CALL);
+        return;
+    }
+#endif
     (void)make_button(screen, "语音通话", 18, 125, 132, 48, ACTION_VOICE_CALL);
     (void)make_button(screen, "视频通话", 170, 125, 132, 48, ACTION_VIDEO_CALL);
-#else
-    (void)make_button(screen, "语音通话", 50, 125, 220, 48, ACTION_VOICE_CALL);
-#endif
 }
 
 static void render_call(lv_obj_t *screen)

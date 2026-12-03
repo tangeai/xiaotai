@@ -1295,11 +1295,11 @@ static void request_device_profile(void)
         "\"call\":{\"up_audio_mt\":[\"alaw\"],\"down_audio_mt\":[\"alaw\"],"
         XIAOTAI_CAMERA_PROFILE_FIELDS
         "\"audio_rate\":8000,\"audio_channels\":1,\"no_video\":true},"
-        "\"voip\":{\"screen_width\":1,\"screen_height\":1,"
+        "\"voip\":{\"screen_width\":320,\"screen_height\":240,"
         XIAOTAI_CAMERA_PROFILE_FIELDS
         "\"audio_rate\":8000,\"audio_channels\":1,"
-        "\"up_video_mt\":\"none\",\"down_video_mt\":\"none\","
-        "\"down_audio_mt\":\"alaw\",\"no_video\":true,"
+        "\"up_video_mt\":\"mjpeg\",\"down_video_mt\":\"none\","
+        "\"down_audio_mt\":\"alaw\",\"no_video\":false,"
         "\"calling_timeout_sec\":30}}}";
 #endif
     esp_err_t err = platform_client_request_timeout(
@@ -1589,7 +1589,7 @@ static void dial_contact(uint8_t index, bool video)
         return;
     }
 #if !CONFIG_IDF_TARGET_ESP32P4
-    video = false; /* All S3 peer and WeChat calls are audio-only. */
+    video = video && s_call_wechat;
 #endif
     starter_media_set_call_video(video);
     s_call_video = video;
@@ -1650,7 +1650,7 @@ static void accept_call(void)
     atomic_store_explicit(&s_last_error, 0, memory_order_release);
     starter_tirtc_accept_h5(false);
 #if !CONFIG_IDF_TARGET_ESP32P4
-    s_call_video = false;
+    s_call_video = s_call_video && s_call_wechat;
 #endif
     starter_media_set_call_video(s_call_video);
     product_set_call(false, s_call_wechat, s_call_peer_name, false);
@@ -2796,18 +2796,14 @@ static void send_device_action_result(const cJSON *request_id,
     cJSON_Delete(root);
 }
 
-/* Only P4 supports video calls. Its default video applies to WeChat VoIP;
- * device contacts require an explicit video request. */
+/* WeChat defaults to video. P4 also allows explicit device video calls. */
 static bool call_video_for_request(const char *media, bool wechat)
 {
-#if CONFIG_IDF_TARGET_ESP32P4
+#if !CONFIG_IDF_TARGET_ESP32P4
+    if (!wechat) return false;
+#endif
     return (media != NULL && strcmp(media, "video") == 0) ||
            (wechat && (media == NULL || media[0] == '\0'));
-#else
-    (void)media;
-    (void)wechat;
-    return false;
-#endif
 }
 
 static contact_match_t parse_ai_call_action(const cJSON *params,
@@ -3392,14 +3388,8 @@ static void handle_platform_signal(const runtime_event_t *event)
         return;
     }
 
-    /* S3 产品只实现语音；明确拒绝视频房间，避免出现“能接听却无视频”的假能力。 */
-    bool unsupported_video = room_type[0] != '\0' &&
-                             strcmp(room_type, "voice") != 0 &&
-                             strcmp(room_type, "audio") != 0;
-#if CONFIG_IDF_TARGET_ESP32P4
-    unsupported_video = unsupported_video && strcmp(room_type, "video") != 0;
-#endif
-    if (unsupported_video) {
+    if (room_type[0] != '\0' && strcmp(room_type, "voice") != 0 &&
+        strcmp(room_type, "audio") != 0 && !call_video_for_request(room_type, wechat)) {
         if (wechat) {
             char app_id[65] = "";
             char model_id[65] = "";

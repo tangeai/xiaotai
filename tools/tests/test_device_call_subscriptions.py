@@ -173,6 +173,12 @@ int main(void) {
     on_audio((void *)1, &a, "a");
     on_video((void *)1, &v, "v");
     assert(audio_delivered == 1 && video_delivered == 1);
+
+    current_mode = STARTER_TIRTC_VOIP;
+    v.stream_id = 1;
+    on_video((void *)1, &v, "v");
+    assert(video_delivered == 1);
+    assert(starter_tirtc_subscribe_call_video() == TIRTC_E_INVALID_PARAMETER);
 }
 ''', include_dirs=(ROOT / "platforms/common/include",))
 
