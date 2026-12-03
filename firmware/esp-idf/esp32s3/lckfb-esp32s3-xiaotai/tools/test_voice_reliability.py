@@ -737,6 +737,10 @@ int starter_tirtc_send_command(uint32_t command,const void *data,uint32_t length
     (void)command;(void)data;(void)length;return 0;
 }
 static void maybe_activate_outgoing_device_call(const char *source) { (void)source; }
+static int subscribe_device_call_media(void) {
+    assert(!"stale connection events must not subscribe to device-call media");
+    return -1;
+}
 '''
     body += function(path, "handle_connection")
     body += r'''
