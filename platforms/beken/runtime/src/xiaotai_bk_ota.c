@@ -20,7 +20,7 @@
 #define HEADER_BYTES 96U
 #define NOTICE_MS 1500U
 
-enum ota_phase { IDLE, DOWNLOAD, VERIFIED, NOTICE, INSTALL, CANCEL };
+enum ota_phase { IDLE, CHECKING, DOWNLOAD, VERIFIED, NOTICE, INSTALL, CANCEL };
 static atomic_int phase;
 static atomic_bool available;
 static _Atomic(const char *) last = "idle";
@@ -134,17 +134,21 @@ void xiaotai_bk_ota_offer(const char *response)
     const bk_logic_partition_t *part = bk_flash_partition_get_info(BK_PARTITION_OTA);
     if (!part || part->partition_start_addr != 0x59c000 || part->partition_length != 2424 * 1024)
         return;
+    int state = IDLE;
+    if (!atomic_compare_exchange_strong(&phase, &state, CHECKING)) return;
+
     xiaotai_ota_offer_t offer;
     int found = xiaotai_ota_parse_offer(response, XIAOTAI_FIRMWARE_VERSION,
                                         strtoul(XIAOTAI_BUILD_ID, NULL, 10),
                                         part->partition_length, &offer);
     BK_LOGI(TAG, "OTA check result=%d\n", found);
     if (found != 1 || offer.size <= HEADER_BYTES || !atomic_load(&available)) {
-        atomic_store(&last, found == 0 ? "up_to_date" : found == 1 ? "busy" : "invalid_offer");
+        atomic_store(&last, found == 0 ? "up_to_date" :
+                     found != 1 || offer.size <= HEADER_BYTES ? "invalid_offer" : "busy");
+        atomic_store(&phase, IDLE);
         return;
     }
-    int state = IDLE;
-    if (!atomic_compare_exchange_strong(&phase, &state, DOWNLOAD)) return;
+    atomic_store(&phase, DOWNLOAD);
     BK_LOGI(TAG, "OTA downloading build=%u size=%u\n", (unsigned)offer.build, (unsigned)offer.size);
     uint8_t header[HEADER_BYTES];
     uint8_t *buf = psram_malloc(SECTOR_BYTES);

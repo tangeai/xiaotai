@@ -4,6 +4,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#define XIAOTAI_SIGNAL_NAME_OTA_CHECK "ota_check"
+
 typedef enum {
     XIAOTAI_SIGNAL_UNBIND = 1,
     XIAOTAI_SIGNAL_DEVICE_CALL_INCOMING,
@@ -13,6 +15,7 @@ typedef enum {
     XIAOTAI_SIGNAL_ROOM_CLOSED,
     XIAOTAI_SIGNAL_CALL_ENDED,
     XIAOTAI_SIGNAL_UNKNOWN,
+    XIAOTAI_SIGNAL_OTA_CHECK,
 } xiaotai_signal_type_t;
 
 /* String pointers are borrowed from the decoder and remain valid only during

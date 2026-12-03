@@ -29,6 +29,8 @@ int main(void)
     assert(xiaotai_signal_decode(
         "{\"type\":\"room_assignment_changed\"}", visit, NULL));
     assert(last_type == XIAOTAI_SIGNAL_ROOM_ASSIGNMENT_CHANGED);
+    assert(xiaotai_signal_decode("{\"type\":\"ota_check\"}", visit, NULL));
+    assert(last_type == XIAOTAI_SIGNAL_OTA_CHECK);
     assert(xiaotai_signal_decode("{\"type\":\"future_event\"}", visit,
                                  NULL));
     assert(last_type == XIAOTAI_SIGNAL_UNKNOWN);

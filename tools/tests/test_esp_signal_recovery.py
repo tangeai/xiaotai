@@ -11,7 +11,8 @@ def replay(code):
         source=Path(tmp)/'test.c'; source.write_text(code)
         exe=Path(tmp)/'test'
         subprocess.run(['cc','-std=c11','-Wall','-Werror','-Wno-unused-function',
-                        '-Wno-unused-variable','-I/usr/include/cjson',str(source),
+                        '-Wno-unused-variable','-I/usr/include/cjson',
+                        '-I',str(ROOT/'product/include'),str(source),
                         '-lcjson','-o',str(exe)],check=True)
         subprocess.run([str(exe)],check=True)
 
@@ -46,13 +47,21 @@ static bool s_mqtt_connected;
 static int s_mqtt_command_subscription=-1,s_mqtt_notify_subscription=-1;
 static bool s_mqtt_command_subscribed,s_mqtt_notify_subscribed;
 static int online_calls,subscribes,disconnects,fail_index;
+static int publishes,signals;
+static char ota_payload[]="{\"type\":\"ota_check\"}";
 static int esp_mqtt_client_subscribe(void*c,const char*t,int qos) {
     ++subscribes; return subscribes==fail_index ? -1 : subscribes;
 }
 static int esp_mqtt_client_disconnect(void*c) { ++disconnects; return 0; }
-static int esp_mqtt_client_publish(void*c,const char*t,const char*p,int l,int q,int r) { return 0; }
+static int esp_mqtt_client_publish(void*c,const char*t,const char*p,int l,int q,int r) {
+    assert(!strcmp(t,"device/sn_test/ack") && l==12 && !memcmp(p,"{\"ack\":true}",12));
+    publishes++; return 0;
+}
 static void notify_platform_online(void) { ++online_calls; }
-static void dispatch_mqtt_signal(const char*p,size_t l) {}
+static void dispatch_mqtt_signal(const char*p,size_t l) {
+    assert(l==strlen(ota_payload) && !memcmp(p,ota_payload,l) && publishes==1);
+    signals++;
+}
 ''' + function(source,'mqtt_event') + r'''
 int main(void) {
     mqtt_event_t e={0}; mqtt_error_t error={0}; e.error_handle=&error;
@@ -77,6 +86,14 @@ int main(void) {
     e.msg_id=subscribes-1; mqtt_event(NULL,NULL,MQTT_EVENT_SUBSCRIBED,&e);
     mqtt_event(NULL,NULL,MQTT_EVENT_SUBSCRIBED,&e);
     assert(s_mqtt_connected && online_calls==1);
+    char topic[]="device/sn_test/cmd";
+    e.topic=topic; e.topic_len=strlen(topic); e.msg_id=500;
+    e.data=ota_payload; e.data_len=8; e.total_data_len=strlen(ota_payload);
+    mqtt_event(NULL,NULL,MQTT_EVENT_DATA,&e);
+    assert(publishes==1 && signals==0);
+    e.current_data_offset=8; e.data+=8; e.data_len=e.total_data_len-8;
+    mqtt_event(NULL,NULL,MQTT_EVENT_DATA,&e);
+    assert(publishes==1 && signals==1);
     mqtt_event(NULL,NULL,MQTT_EVENT_DISCONNECTED,&e);
     assert(!s_mqtt_connected);
 }
@@ -93,6 +110,8 @@ int main(void) {
 #include <stdio.h>
 #include <string.h>
 #include "cJSON.h"
+#include "xiaotai_ota_interval.h"
+#include "xiaotai_signal.h"
 #define ESP_LOGW(...) ((void)0)
 #define ESP_LOGE(...) ((void)0)
 #define vTaskDelay(...) ((void)0)
@@ -102,6 +121,7 @@ static void starter_recognition_refresh(void){}
 static void starter_recognition_shutdown(void){}
 static int stops;
 static bool s_room_desired=true,s_room_resume_pending=true;
+static xiaotai_ota_notification_t s_ota_notification;
 static char s_room_id[65]="room-1",s_room_code[7]="123456";
 static int64_t s_room_assignment_version=20,s_room_sync_due_ms;
 static uint32_t s_room_page_epoch=3;

@@ -465,10 +465,33 @@ python3 tools/release_firmware.py --package <导出目录中的ZIP> --merged <�
 
 本项目自有源码和文档采用 [MIT License](LICENSE)。第三方内容仍按[第三方清单](THIRD_PARTY.md)及其原始许可处理。
 
-## OTA 检查响应（待平台联调确认）
+## OTA 检查响应
+
+服务端以 HTTP 200 和业务码 `200` 返回检查结果。`data.has_update` 为 `false` 时，
+`data` 只包含该字段。下例展示有可用更新时的响应。
 
 ```json
-{"code":0,"data":{"has_update":true,"firmware_version":"2.0.0","build_number":120,"url":"https://example.com/device-ota.bin","size":1048576,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+{
+  "code": 200,
+  "msg": "ok",
+  "data": {
+    "has_update": true,
+    "release_id": "0de87b52-b793-42d0-a03b-807b340a9b07",
+    "firmware_version": "2.0.0",
+    "build_number": 120,
+    "url": "https://example.com/device-ota.bin",
+    "size": 1048576,
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "signature": "",
+    "force": false,
+    "changelog": "修复设备重连"
+  }
+}
 ```
 
-先比较三段版本，版本相同时比较整数构建号。上例地址、长度与摘要仅用于说明格式。
+固件使用目标版本、构建号、下载地址、长度和 SHA-256。先比较三段版本，版本相同时比较
+整数构建号。固件暂未接入升级状态上报和签名验证，升级仍按空闲策略安装。
+
+平台向 `device/sn_{device_id}/cmd` 发送 `{"type":"ota_check"}` 后，MQTT 传输层
+确认收到命令。固件等到设备在线、已绑定且空闲后执行检查。该通知独立于上线或重连的
+6 小时检查间隔。操作入口见[串口命令](docs/development/SERIAL_COMMANDS.md#esp-与-bk7258-在线升级)。
