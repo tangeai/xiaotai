@@ -5,6 +5,7 @@ include("${XIAOTAI_REPO_ROOT}/platforms/esp-idf/components/starter_runtime/CMake
 if(NOT CMAKE_BUILD_EARLY_EXPANSION)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE
         XIAOTAI_BOARD_HAS_RECOGNITION=1
-        XIAOTAI_BOARD_VOIP_CAMERA_ROTATION=180
+        XIAOTAI_BOARD_VOIP_CAMERA_ROTATION=90
+        XIAOTAI_BOARD_VOIP_CONTAIN_ASPECT_RATIO=0.75
     )
 endif()

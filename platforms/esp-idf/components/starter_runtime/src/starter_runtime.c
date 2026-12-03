@@ -84,6 +84,14 @@
 #define XIAOTAI_VOIP_CAMERA_PROFILE_FIELDS XIAOTAI_CAMERA_PROFILE_FIELDS
 #endif
 
+#ifdef XIAOTAI_BOARD_VOIP_CONTAIN_ASPECT_RATIO
+#define XIAOTAI_VOIP_FIT_PROFILE_FIELDS \
+    "\"aspect_ratio\":" XIAOTAI_STRINGIFY_VALUE(XIAOTAI_BOARD_VOIP_CONTAIN_ASPECT_RATIO) "," \
+    "\"object_fit\":\"contain\","
+#else
+#define XIAOTAI_VOIP_FIT_PROFILE_FIELDS ""
+#endif
+
 #ifndef XIAOTAI_BOARD_HAS_RECOGNITION
 #define XIAOTAI_BOARD_HAS_RECOGNITION 0
 #endif
@@ -1308,6 +1316,7 @@ static void request_device_profile(void)
         "\"audio_rate\":8000,\"audio_channels\":1,\"no_video\":true},"
         "\"voip\":{\"screen_width\":320,\"screen_height\":240,"
         XIAOTAI_VOIP_CAMERA_PROFILE_FIELDS
+        XIAOTAI_VOIP_FIT_PROFILE_FIELDS
         "\"audio_rate\":8000,\"audio_channels\":1,"
         "\"up_video_mt\":\"mjpeg\",\"down_video_mt\":\"none\","
         "\"down_audio_mt\":\"alaw\",\"no_video\":false,"

@@ -24,7 +24,7 @@ def selected_defines(board):
     paths = {"p4": "esp32p4/waveshare-touch-lcd-43c", "lckfb": "esp32s3/lckfb-esp32s3-xiaotai",
              "m5stack": "esp32s3/m5stack-cores3-lite"}
     cmake = (ROOT / "firmware/esp-idf" / paths[board] / "components/starter_runtime/CMakeLists.txt").read_text()
-    definitions = re.findall(r'(XIAOTAI_(?:BOARD_\w+|FIRMWARE_FAMILY))=("[^"\n]+"|\d+)', cmake)
+    definitions = re.findall(r'(XIAOTAI_(?:BOARD_\w+|FIRMWARE_FAMILY))=("[^"\n]+"|\d+(?:\.\d+)?)', cmake)
     definitions.extend([("XIAOTAI_BOARD_MODEL", re.search(r'set\(XIAOTAI_BOARD_MODEL ("[^"]+")\)', cmake)[1]),
                         ("XIAOTAI_FIRMWARE_FAMILY", '"xiaotai"')])
     return f"#define CONFIG_IDF_TARGET_ESP32P4 {int(board == 'p4')}\n" + "".join(
@@ -153,6 +153,8 @@ class CameraRotationReportTest(unittest.TestCase):
         self.assertEqual(profile["hardware"]["board_model"], EXPECTED_MODELS["m5stack"])
         for scene in ("stream", "call", "voip"):
             self.assertEqual(profile["profiles"][scene].get("camera_rotation"), 180)
+            self.assertNotIn("aspect_ratio", profile["profiles"][scene])
+            self.assertNotIn("object_fit", profile["profiles"][scene])
         self.assertEqual(profile["profiles"]["stream"]["up_video_mt"], ["mjpeg"])
         self.assertEqual(profile["profiles"]["stream"]["up_video_streamid"], 11)
         self.assertTrue(profile["profiles"]["call"]["no_video"])
@@ -163,12 +165,17 @@ class CameraRotationReportTest(unittest.TestCase):
             self.assertEqual(result[url]["camera_rotation"], 180)
         self.assertEqual(result["/v1/call/request"]["call_type"], "audio")
 
-    def test_lckfb_rotation_is_scoped_to_wechat(self):
+    def test_lckfb_video_presentation_is_scoped_to_wechat(self):
         result = requests("lckfb")
         profiles = result["/v1/device/profile"]["profiles"]
-        self.assertEqual(profiles["voip"]["camera_rotation"], 180)
+        self.assertEqual(profiles["voip"]["camera_rotation"], 90)
+        self.assertEqual(profiles["voip"]["aspect_ratio"], 0.75)
+        self.assertEqual(profiles["voip"]["object_fit"], "contain")
+        self.assertNotIn("video_res_mode", profiles["voip"])
         for scene in ("stream", "call"):
             self.assertNotIn("camera_rotation", profiles[scene])
+            self.assertNotIn("aspect_ratio", profiles[scene])
+            self.assertNotIn("object_fit", profiles[scene])
         for url in ("/v1/call/request", "/v1/call/device/info"):
             self.assertEqual(result[url]["camera_rotation"], 270)
 
