@@ -5,6 +5,85 @@ from test_s3_product_regressions import ROOT, function, run_c
 
 
 class TipLayout(unittest.TestCase):
+    def test_ota_notice_has_readable_panel_and_one_lifecycle(self):
+        source = (ROOT / 'platforms/esp-idf/components/starter_product/src/starter_product.c').read_text()
+        mapping = source[source.index('static lv_coord_t product_x('):source.index('static bool product_uses_centered_layout(')]
+        for width, height in ((320, 240), (480, 320), (800, 480)):
+            with self.subTest(display=(width, height)):
+                run_c(f'#define SCREEN_W {width}\n#define SCREEN_H {height}\n' + r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+typedef int lv_coord_t;
+typedef unsigned lv_color_t;
+typedef struct obj {
+    struct obj *parent;
+    int w,h,background,opacity,radius,alignment,wrap,centered;
+    unsigned color, flags, pad;
+    const char *text;
+} lv_obj_t;
+static lv_obj_t top, panel, label;
+static bool notice;
+static int panels, labels, deletes;
+static bool starter_ota_reboot_notice(void) { return notice; }
+static int display_driver_width(void) { return SCREEN_W; }
+static int display_driver_height(void) { return SCREEN_H; }
+static lv_obj_t *lv_layer_top(void) { return &top; }
+static lv_obj_t *lv_obj_create(lv_obj_t *parent) {
+    panel.parent=parent; panels++; return &panel;
+}
+static lv_obj_t *lv_label_create(lv_obj_t *parent) {
+    label.parent=parent; labels++; return &label;
+}
+static void lv_obj_del(lv_obj_t *obj) { assert(obj==&panel); deletes++; }
+static void lv_obj_center(lv_obj_t *obj) { obj->centered++; }
+static void lv_obj_set_pos(lv_obj_t *obj,int x,int y) { (void)obj;(void)x;(void)y; }
+static void lv_obj_set_size(lv_obj_t *obj,int w,int h) { obj->w=w;obj->h=h; }
+static void lv_obj_set_width(lv_obj_t *obj,int w) { obj->w=w; }
+static void lv_obj_set_height(lv_obj_t *obj,int h) { obj->h=h; }
+static void lv_obj_set_style_bg_color(lv_obj_t *obj,unsigned color,int part) { obj->background=color; }
+static void lv_obj_set_style_bg_opa(lv_obj_t *obj,int opacity,int part) { obj->opacity=opacity; }
+static void lv_obj_set_style_border_width(lv_obj_t *obj,int width,int part) {}
+static void lv_obj_set_style_radius(lv_obj_t *obj,int radius,int part) { obj->radius=radius; }
+static void lv_obj_set_style_pad_all(lv_obj_t *obj,int pad,int part) { obj->pad=pad; }
+static void lv_obj_clear_flag(lv_obj_t *obj,unsigned flag) { obj->flags|=flag; }
+static void lv_label_set_text(lv_obj_t *obj,const char *text) { obj->text=text; }
+static void lv_label_set_long_mode(lv_obj_t *obj,int mode) { obj->wrap=mode; }
+static void lv_obj_set_style_text_color(lv_obj_t *obj,unsigned color,int part) { obj->color=color; }
+static void lv_obj_set_style_text_align(lv_obj_t *obj,int align,int part) { obj->alignment=align; }
+#define lv_obj_set_style_text_font(...) ((void)0)
+#define lv_color_hex(c) (c)
+#define LV_OPA_COVER 255
+#define LV_LABEL_LONG_WRAP 1
+#define LV_TEXT_ALIGN_CENTER 1
+#define LV_OBJ_FLAG_CLICKABLE 1
+#define LV_OBJ_FLAG_SCROLLABLE 2
+''' + (mapping + '\n#define lv_obj_set_size product_set_size\n'
+                     '#define lv_obj_set_pos product_set_pos\n'
+                     '#define lv_obj_set_width product_set_width\n' if width != 320 else '')
+                      + function(source, 'set_bg') + function(source, 'make_label')
+                      + function(source, 'update_ota_notice') + r'''
+int main(void) {
+    update_ota_notice();
+    assert(!panels && !labels);
+    notice=true;
+    update_ota_notice();
+    update_ota_notice();
+    assert(panels==1 && labels==1 && panel.parent==&top && label.parent==&panel);
+    assert(panel.centered && label.centered && panel.opacity==255 && panel.radius>0);
+    assert(panel.background<0x303030 && label.color==0xffffff);
+    assert(panel.w<SCREEN_W && panel.h<SCREEN_H && panel.pad>0);
+    assert(label.w<=panel.w-2*(int)panel.pad && label.wrap && label.alignment);
+    assert(panel.flags==(LV_OBJ_FLAG_CLICKABLE|LV_OBJ_FLAG_SCROLLABLE));
+    assert(!strcmp(label.text,"Firmware update: restarting..."));
+    notice=false;
+    update_ota_notice();
+    update_ota_notice();
+    assert(deletes==1);
+}
+''')
+
     def test_wake_tip_is_centered_on_each_display(self):
         source = (ROOT / 'platforms/esp-idf/components/starter_product/src/starter_product.c').read_text()
         mapping = source[source.index('static lv_coord_t product_x('):source.index('static bool product_uses_centered_layout(')]

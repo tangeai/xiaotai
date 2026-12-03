@@ -43,6 +43,8 @@ bool xiaotai_signal_decode(const char *json, xiaotai_signal_visitor_fn visitor,
     };
     if (strcmp(name, "unbind") == 0) {
         signal.type = XIAOTAI_SIGNAL_UNBIND;
+    } else if (strcmp(name, XIAOTAI_SIGNAL_NAME_OTA_CHECK) == 0) {
+        signal.type = XIAOTAI_SIGNAL_OTA_CHECK;
     } else if (strcmp(name, "call_incoming") == 0 &&
                strcmp(channel, "device") == 0) {
         signal.type = XIAOTAI_SIGNAL_DEVICE_CALL_INCOMING;

@@ -202,6 +202,11 @@ ESP registration and option checks are in [starter_console.c](../../platforms/es
 
 ## ESP and BK7258 OTA
 
-On bound, connected ESP and BK7258 devices, `ota-check` requests an immediate check. Automatic checks are limited to once per six hours. `ota-status` prints the running version including the build number, partition, and OTA status.
+On bound, connected ESP and BK7258 devices, `ota-check` requests an immediate check.
+`ota-status` prints the running version including the build number, partition, and OTA status.
+
+Connection and reconnection checks are at least six hours apart. After a platform
+MQTT `ota_check` notification, the device checks for updates when it is bound,
+online, and idle. Manual checks and MQTT notifications bypass that interval.
 
 A reboot clears the BK7258 OTA result. See the [BK7258 OTA commands](BK7258_SERIAL_COMMANDS.en.md#ota) for the version check after reboot.

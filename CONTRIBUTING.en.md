@@ -429,10 +429,35 @@ CI covers naming for all five boards and rejection of invalid artifacts. The too
 
 Project-owned source and documentation use the [MIT License](LICENSE). Third-party content follows the [Third-party checklist](THIRD_PARTY.en.md) and its original licenses.
 
-## OTA check response (pending platform confirmation)
+## OTA check response
+
+The server returns HTTP 200 and application code `200`. When `data.has_update`
+is `false`, it is the only field in `data`. This example shows an available update.
 
 ```json
-{"code":0,"data":{"has_update":true,"firmware_version":"2.0.0","build_number":120,"url":"https://example.com/device-ota.bin","size":1048576,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+{
+  "code": 200,
+  "msg": "ok",
+  "data": {
+    "has_update": true,
+    "release_id": "0de87b52-b793-42d0-a03b-807b340a9b07",
+    "firmware_version": "2.0.0",
+    "build_number": 120,
+    "url": "https://example.com/device-ota.bin",
+    "size": 1048576,
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "signature": "",
+    "force": false,
+    "changelog": "Fix device reconnection"
+  }
+}
 ```
 
-Compare the version triple first and the integer build number second. The URL, length and digest above are example values.
+The firmware uses the target version, build number, download URL, size, and SHA-256.
+It compares the version triple first, then compares build numbers for equal versions.
+OTA status reporting and signature verification are pending. Installation waits for an idle device.
+
+The platform sends `{"type":"ota_check"}` to `device/sn_{device_id}/cmd`.
+The MQTT transport acknowledges receipt. The firmware checks for updates when the
+device is bound, online, and idle. The six-hour interval applies to connection and
+reconnection checks. See the [serial commands](docs/development/SERIAL_COMMANDS.en.md#esp-and-bk7258-ota).

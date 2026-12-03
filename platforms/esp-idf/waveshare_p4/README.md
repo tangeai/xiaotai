@@ -1,6 +1,6 @@
 # Waveshare ESP32-P4 family adapter
 
-当前应用工程使用 **ESP-IDF v5.5.5**；先在仓库根目录执行
+当前应用工程使用 **ESP-IDF v6.1.1**；先在仓库根目录执行
 `. tools/activate_esp_idf.sh`，再用 `idf.py --version` 核对。
 
 

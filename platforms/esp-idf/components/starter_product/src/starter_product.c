@@ -3692,11 +3692,20 @@ static void append_ai_history(const char *subtitle)
 static void update_ota_notice(void)
 {
     static lv_obj_t *ota_notice;
-    if (starter_ota_reboot_notice() && !ota_notice) {
-        ota_notice = lv_label_create(lv_layer_top());
-        lv_label_set_text(ota_notice, "Firmware update: restarting...");
+    bool visible = starter_ota_reboot_notice();
+    if (visible && !ota_notice) {
+        ota_notice = lv_obj_create(lv_layer_top());
+        lv_obj_set_size(ota_notice, 272, 64);
+        set_bg(ota_notice, lv_color_hex(0x101820));
+        lv_obj_set_style_radius(ota_notice, 8, 0);
+        lv_obj_set_style_pad_all(ota_notice, 8, 0);
+        lv_obj_clear_flag(ota_notice, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_t *message = make_label(ota_notice, "Firmware update: restarting...",
+                                        0, 0, 248, lv_color_hex(0xFFFFFF));
+        lv_obj_set_style_text_align(message, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_center(message);
         lv_obj_center(ota_notice);
-    } else if (ota_notice && !starter_ota_reboot_notice()) {
+    } else if (ota_notice && !visible) {
         lv_obj_del(ota_notice);
         ota_notice = NULL;
     }

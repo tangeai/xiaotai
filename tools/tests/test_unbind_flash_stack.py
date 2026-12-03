@@ -16,6 +16,7 @@ class UnbindFlashStack(unittest.TestCase):
         run_c(config_store_fixture() + r'''
 #include "xiaotai_ntp_config.h"
 #include "xiaotai_identity_gate.h"
+#include "xiaotai_ota_interval.h"
 #include <assert.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -76,6 +77,7 @@ static int xTaskCreate(void(*fn)(void*),const char*name,unsigned stack,void*arg,
 #define ESP_LOGW(...) ((void)0)
 #define ESP_LOGE(...) ((void)0)
 static int finished, restarted, recognition_stopped;
+static xiaotai_ota_notification_t s_ota_notification = {.pending=true,.retry_armed=true};
 static void starter_recognition_shutdown(void){recognition_stopped++;}
 static void cJSON_Delete(void *root){}
 static void finish_session(int error){assert(error==0 && recognition_stopped==1);finished++;}
@@ -88,6 +90,7 @@ static void replay_platform_unbind(void){
 int main(void){
  replay_platform_unbind();
  assert(finished==1 && restarted==1);
+ assert(!s_ota_notification.pending && !s_ota_notification.retry_armed);
  assert(workers==1 && erases==1 && commits==1 && closes==1);
  erase_result=ESP_FAIL;
  assert(runtime_config_clear_tirtc()==ESP_FAIL);
@@ -102,6 +105,6 @@ int main(void){
  sem_fail=false;commit_result=ESP_OK;internal_stack=true;
  assert(runtime_config_clear_tirtc()==ESP_OK && workers==3);
 }
-''', [ROOT/'platforms/common/include'])
+''', [ROOT/'platforms/common/include', ROOT/'product/include'])
 
 if __name__ == '__main__': unittest.main()

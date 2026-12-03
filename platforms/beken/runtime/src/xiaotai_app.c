@@ -33,6 +33,7 @@
 #include "xiaotai_tirtc_recovery.h"
 #include "xiaotai_time.h"
 #include "xiaotai_network.h"
+#include "xiaotai_ota_interval.h"
 #include "xiaotai_metrics.h"
 #include "xiaotai_platform_client.h"
 #include "xiaotai_room.h"
@@ -2842,12 +2843,19 @@ static void reject_voip_call(const xiaotai_signal_view_t *signal, int reason)
     reject_voip_request(build_voip_reject_request(signal, reason));
 }
 
+static xiaotai_ota_notification_t s_ota_notification;
+
 static void handle_decoded_platform_signal(const xiaotai_signal_view_t *signal,
                                            void *context)
 {
     (void)context;
 
+    if (signal->type == XIAOTAI_SIGNAL_OTA_CHECK) {
+        s_ota_notification.pending = true;
+        return;
+    }
     if (signal->type == XIAOTAI_SIGNAL_UNBIND) {
+        s_ota_notification = (xiaotai_ota_notification_t){0};
         BK_LOGW(TAG, "device unbound by platform; clearing credentials\n");
         if (xiaotai_storage_clear_device() == BK_OK) {
             rtos_delay_milliseconds(300);
@@ -3366,13 +3374,18 @@ static void control_task(beken_thread_arg_t argument)
     control_event_t event;
     for (;;) {
         xiaotai_runtime_t snapshot;
+        bool binding = xiaotai_platform_binding_active();
         bool idle = xiaotai_app_runtime_snapshot(&snapshot) == BK_OK &&
                     xiaotai_ota_idle(&snapshot, xiaotai_platform_ota_online() && xiaotai_network_ready(),
-                                    xiaotai_platform_binding_active() || xiaotai_network_provisioning());
-        if (xiaotai_bk_ota_service(idle, rtos_is_queue_empty(&s_control_queue))) {
+                                    binding || xiaotai_network_provisioning());
+        bool queue_empty = rtos_is_queue_empty(&s_control_queue);
+        if (binding) s_ota_notification = (xiaotai_ota_notification_t){0};
+        if (xiaotai_bk_ota_service(idle, queue_empty)) {
             rtos_delay_milliseconds(10);
             continue;
         }
+        xiaotai_ota_notification_service(&s_ota_notification, idle && queue_empty,
+                                          rtos_get_time(), xiaotai_platform_ota_check);
         xiaotai_tirtc_service_close_wakeup();
         service_room_touch_release();
         if (rtos_pop_from_queue(&s_control_queue, &event,

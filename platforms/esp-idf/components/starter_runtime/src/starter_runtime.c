@@ -1,4 +1,5 @@
 #include "xiaotai_ota_interval.h"
+#include "xiaotai_signal.h"
 #include "starter_ota.h"
 #include "wifi_manager.h"
 /*
@@ -1328,7 +1329,7 @@ static void ota_check_response(const char *body, void *context)
 #endif
 }
 
-static void check_firmware_update(void)
+static esp_err_t check_firmware_update(void)
 {
     static const char body[] =
         "{\"board_model\":\"" XIAOTAI_BOARD_MODEL "\","
@@ -1340,11 +1341,12 @@ static void check_firmware_update(void)
         "\"chip_model\":\"ESP32-S3\","
 #endif
         "\"firmware_version\":\"" XIAOTAI_PROFILE_VERSION "\"}";
-    (void)platform_client_request(PLATFORM_SERVICE_DEVICE, "/v1/device/ota/check",
-                                  body, ota_check_response, NULL);
+    return platform_client_request(PLATFORM_SERVICE_DEVICE, "/v1/device/ota/check",
+                                   body, ota_check_response, NULL);
 }
 
 static atomic_bool s_manual_ota_check;
+static xiaotai_ota_notification_t s_ota_notification;
 
 esp_err_t starter_runtime_ota_check(void)
 {
@@ -3172,6 +3174,11 @@ static void handle_platform_signal(const runtime_event_t *event)
                             : cJSON_GetObjectItemCaseSensitive(root, "type");
     const char *signal = cJSON_IsString(type) && type->valuestring != NULL
                              ? type->valuestring : "";
+    if (strcmp(signal, XIAOTAI_SIGNAL_NAME_OTA_CHECK) == 0) {
+        s_ota_notification.pending = true;
+        cJSON_Delete(root);
+        return;
+    }
     if (strcmp(signal, "recognition_config_changed") == 0) {
         starter_recognition_refresh();
         cJSON_Delete(root);
@@ -3183,6 +3190,7 @@ static void handle_platform_signal(const runtime_event_t *event)
         return;
     }
     if (strcmp(signal, "unbind") == 0) {
+        s_ota_notification = (xiaotai_ota_notification_t){0};
         starter_recognition_shutdown();
         cJSON_Delete(root);
         ESP_LOGW(TAG, "device was unbound; clearing local credentials and restarting");
@@ -4086,15 +4094,20 @@ static void runtime_task(void *argument)
          * 平台信令无法可靠入队时通过重启重新核对服务端绑定状态；若设备已
          * unbind，组合根会进入签名重绑。传输事件丢失则收敛到 WAITING 并断连。
          */
+        bool binding_required = platform_client_binding_required();
         bool bound_online = s_voip_profile_ready && platform_client_mqtt_connected() &&
-                            !platform_client_binding_required();
-        if (starter_ota_service(xiaotai_ota_idle(&s_session, bound_online, wifi_manager_provisioning()),
-                                uxQueueMessagesWaiting(s_queue) != 0)) {
+                            !binding_required;
+        bool idle = xiaotai_ota_idle(&s_session, bound_online, wifi_manager_provisioning());
+        bool queue_empty = uxQueueMessagesWaiting(s_queue) == 0;
+        if (binding_required) s_ota_notification = (xiaotai_ota_notification_t){0};
+        if (starter_ota_service(idle, !queue_empty)) {
             vTaskDelay(pdMS_TO_TICKS(10));
             continue;
         }
         if (atomic_exchange(&s_manual_ota_check, false) && bound_online)
             check_firmware_update();
+        xiaotai_ota_notification_service(&s_ota_notification, idle && queue_empty,
+                                          now_ms(), check_firmware_update);
         if (starter_recognition_binding_revoked() &&
             xiaotai_runtime_home_allowed(&s_session)) {
             ESP_LOGW(TAG, "recognition reports binding revoked; restarting to rebind");

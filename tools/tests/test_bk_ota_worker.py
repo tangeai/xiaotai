@@ -31,12 +31,15 @@ static unsigned char image[5008], flash[8192];
 enum fault { GOOD, WRONG_DIGEST, CONNECTION_LOST, BUSY, DAMAGED_FLASH, WRITE_ERROR,
              BAD_ALGO, CANCEL_BEFORE_COMMIT };
 static enum fault fault;
-static unsigned rebooted, now, pos, hashed, closed, notices;
+static unsigned rebooted, now, pos, hashed, closed, notices, erased;
+static bool reenter;
+static const char *status_after_cancel;
+static const char *status_during_parse;
 static void write32(unsigned off,unsigned v) {memcpy(image+off,&v,4);}
 static unsigned ef_calc_crc32(unsigned old,const unsigned char *b,unsigned n){return 17;}
 static int bk_flash_erase_sector(unsigned addr) {
     unsigned off=addr-fake_part.partition_start_addr;
-    assert(off==0 || off==4096); memset(flash+off,255,4096);return 0;
+    assert(off==0 || off==4096); erased++;memset(flash+off,255,4096);return 0;
 }
 static int bk_flash_write_bytes(unsigned addr,const void *p,unsigned n) {
     unsigned off=addr-fake_part.partition_start_addr;assert(off+n<=sizeof(flash));
@@ -57,6 +60,12 @@ static struct webclient_session session;
 #define webclient_close(s) (++closed)
 static int webclient_read(struct webclient_session *s,unsigned char *p,size_t n) {
     if(pos>=4096 && fault==CONNECTION_LOST)return -1;
+    if(reenter && pos>=4096) {
+        reenter=false;
+        xiaotai_bk_ota_offer("no-update");
+        xiaotai_bk_ota_service(false,true);
+        status_after_cancel=xiaotai_bk_ota_status();
+    }
     if(pos>=4096 && fault==BUSY)xiaotai_bk_ota_service(false,true);
     if(n>sizeof(image)-pos)n=sizeof(image)-pos;
     memcpy(p,image+pos,n);pos+=n;return n;
@@ -82,10 +91,27 @@ static void rtos_delay_milliseconds(unsigned n){
 }
 #define bk_reboot() (++rebooted)
 int xiaotai_ota_parse_offer(const char *s,const char *v,uint32_t b,size_t cap,xiaotai_ota_offer_t *o){
-    memset(o,0,sizeof(*o));o->size=sizeof(image);o->build=2;return 1;
+    memset(o,0,sizeof(*o));
+    if(!strcmp(s,"no-update"))return 0;
+    if(!strcmp(s,"check-with-reentry")){
+        xiaotai_bk_ota_offer("no-update");
+        status_during_parse=xiaotai_bk_ota_status();
+        return 0;
+    }
+    if(!strcmp(s,"invalid"))return -1;
+    o->size=!strcmp(s,"header-only")?96U:!strcmp(s,"short")?95U:sizeof(image);
+    o->build=2;return 1;
 }
 ''' + worker[worker.index('#define TAG'):] + r'''
 int main(void){
+    xiaotai_bk_ota_service(true,true);
+    xiaotai_bk_ota_offer("header-only");
+    assert(!strcmp(xiaotai_bk_ota_status(),"invalid_offer") && !erased && !rebooted);
+    xiaotai_bk_ota_offer("short");
+    assert(!strcmp(xiaotai_bk_ota_status(),"invalid_offer") && !erased && !rebooted);
+    xiaotai_bk_ota_offer("check-with-reentry");
+    assert(status_during_parse && !strcmp(status_during_parse,"invalid_offer"));
+    assert(!strcmp(xiaotai_bk_ota_status(),"up_to_date") && !erased && !rebooted);
     for(fault=GOOD;fault<=CANCEL_BEFORE_COMMIT;fault++){
         memset(flash,255,sizeof(flash));memset(image,0,sizeof(image));
         memcpy(image,"RBL",4);memcpy(image+12,"app",4);image[4]=2;image[5]=1;
@@ -97,6 +123,16 @@ int main(void){
         if(fault==GOOD)assert(memcmp(image,flash,sizeof(image))==0);
         else assert(flash[0]==255);
     }
+    fault=GOOD;
+    image[5]=1;
+    pos=now=rebooted=hashed=closed=notices=erased=0;
+    xiaotai_bk_ota_service(true,true);
+    xiaotai_bk_ota_offer("invalid");
+    reenter=true;
+    xiaotai_bk_ota_offer("{}");
+    assert(status_after_cancel && !strcmp(status_after_cancel,"invalid_offer"));
+    assert(!strcmp(xiaotai_bk_ota_status(),"interrupted"));
+    assert(closed==1 && !rebooted && erased==1 && flash[0]==255);
 }
 ''', include_dirs=[ROOT/'product/include', RUNTIME/'include'])
 
