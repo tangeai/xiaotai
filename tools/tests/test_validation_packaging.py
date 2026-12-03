@@ -17,6 +17,74 @@ from package_validation_firmware import beken_build_root, package_beken, verific
 
 
 class ValidationPackagingTests(unittest.TestCase):
+    def test_default_repackage_archives_old_delivery_only_after_success(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            board = Board(root / 'bk.json', {
+                'id': 'lckfb-bk7258', 'project_dir': 'firmware/beken/bk7258/lckfb-bk7258-xiaotai',
+                'platform': 'beken',
+            })
+            other = Board(root / 'esp.json', {'id': 'lckfb-esp32s3', 'platform': 'esp-idf'})
+            project = board.project_path(root)
+            project.mkdir(parents=True)
+            (project / 'VERSION.md').write_text('`2.0.0`\n')
+            candidate = root / 'output/validation/2.0.0-candidate'
+            previous = candidate / board.id / f'{board.id}-2.0.0+build.12-ota.bin'
+            previous.parent.mkdir(parents=True)
+            previous.write_bytes(b'previous')
+            notes = candidate / 'MANIFEST.json'
+            notes.write_text('previous delivery')
+            (candidate / 'public').mkdir()
+            (candidate / 'public/previous.bin').write_bytes(b'old flash image')
+            other_image = candidate / other.id / 'keep.bin'
+            other_image.parent.mkdir()
+            other_image.write_bytes(b'other board')
+            identity = f'{board.id}-2.0.0+build.13'
+            ota = f'{identity}-ota.bin'
+            flash = f'{identity}-all-app.bin'
+            history = root / '.local/firmware-history'
+            ota_bytes = b'new ota'
+
+            def write_package(_root, _board, output, *_args, **_kwargs):
+                (output / ota).write_bytes(ota_bytes)
+                (output / flash).write_bytes(b'new flash')
+                archive = output / f'{identity}-validation.zip'
+                with zipfile.ZipFile(archive, 'w') as bundle:
+                    bundle.writestr('MANIFEST.json', json.dumps({
+                        'ota': {'path': ota}, 'application': {'path': flash},
+                    }))
+                return archive
+
+            def fail_after_writing(*args, **kwargs):
+                write_package(*args, **kwargs)
+                raise ValueError('packaging failed')
+
+            with mock.patch.object(sys, 'argv', ['package_validation_firmware.py', '--board', board.id]), \
+                 mock.patch.object(packaging, '__file__', str(root / 'tools/package_validation_firmware.py')), \
+                 mock.patch.object(packaging, 'load_boards', return_value=[board, other]), \
+                 mock.patch.object(packaging, 'package_beken', side_effect=fail_after_writing) as build:
+                with self.assertRaisesRegex(ValueError, 'packaging failed'):
+                    packaging.main()
+                self.assertTrue(previous.is_file())
+                self.assertTrue(notes.is_file())
+                self.assertFalse((previous.parent / ota).exists())
+                build.side_effect = write_package
+                self.assertEqual(packaging.main(), 0)
+                ota_bytes = b'different bytes for the same build'
+                with self.assertRaisesRegex(ValueError, 'identity already exists'):
+                    packaging.main()
+
+            self.assertFalse(previous.exists())
+            self.assertFalse(notes.exists())
+            self.assertFalse((candidate / 'public').exists())
+            self.assertEqual(other_image.read_bytes(), b'other board')
+            self.assertEqual((previous.parent / ota).read_bytes(), b'new ota')
+            self.assertIn(flash, (previous.parent / 'SHA256SUMS').read_text())
+            archived, = history.iterdir()
+            self.assertEqual((archived / previous.relative_to(candidate)).read_bytes(), b'previous')
+            self.assertEqual((archived / 'MANIFEST.json').read_text(), 'previous delivery')
+            self.assertEqual((archived / 'public/previous.bin').read_bytes(), b'old flash image')
+
     def test_default_packages_use_versioned_board_directories(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

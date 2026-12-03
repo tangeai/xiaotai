@@ -75,9 +75,16 @@ with one directory per `<board-id>`. The packager defaults to the firmware
 product version, for example `output/validation/2.0.0-candidate/`.
 
 For a different release version, pass its candidate board directory to `--output`.
-Record the source commit and build number in the delivery manifest. Keep the
-current delivery in the candidate directory and archive retained history under
-`.local/`.
+Record the source commit and build number in the delivery manifest.
+
+For default destinations, the packager verifies the new packages before archiving
+the previous candidate under `.local/firmware-history/`. It carries forward
+packages for boards that were not repackaged. The previous multi-board manifest,
+complete-image copies, and bundle travel with the archive.
+
+With explicit `--output`, the caller manages older files. Generate new aggregate
+delivery files from the current board packages and remove temporary build worktrees
+after package validation.
 
 Keep the internal validation ZIP, OTA BIN, and original complete BIN in the
 board directory. Copy verified complete images to the candidate's `public/`

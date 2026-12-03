@@ -420,7 +420,7 @@ BK7258 打包命令必须再加 `--beken-build-profile release`，否则工具�
 BK 通过 SDK 的 `CONFIG_SUBTITUTE_FILE` 选择配置文件，保留官方原生工程名与目录结构。
 打包器同时核对构建配置和变体；不匹配时应重新编译，不能从其他目录找旧镜像凑包。
 
-ESP32 打包需先激活该工程的 ESP-IDF Python 环境以提供 esptool；统一打包入口会
+ESP32 打包使用当前 Python 的 esptool，缺少模块时自动加载对应的本机 ESP-IDF 环境。统一打包入口会
 同时输出 ZIP、完整 BIN 和包含两者的校验文件。只给已有 ZIP 补充完整镜像时执行：
 
 ```bash
