@@ -161,7 +161,7 @@ class BootIdentityTest(unittest.TestCase):
 
     def test_bk_platform_payload_reports_the_embedded_build_version(self):
         source = (ROOT / 'platforms/beken/runtime/src/xiaotai_platform_client.c').read_text()
-        declaration = re.search(r'static const char s_device_profile\[\].*?;',
+        declaration = re.search(r'#ifndef XIAOTAI_H5_CAMERA_ROTATION.*?static const char s_device_profile\[\].*?;',
                                 source, re.S).group(0)
         with tempfile.TemporaryDirectory() as temp:
             temp = Path(temp)
