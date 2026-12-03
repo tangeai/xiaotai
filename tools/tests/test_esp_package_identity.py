@@ -87,7 +87,8 @@ class EspPackageIdentity(unittest.TestCase):
 
     def test_idf_must_match_product_line(self):
         for version, good, bad in [('1.2.0', 'v5.5.4', 'v6.1.1'),
-                                   ('2.0.0', 'v6.1.1', 'v6.0.3')]:
+                                   ('2.0.0', 'v6.1.1', 'v6.0.3'),
+                                   ('2.1.0', 'v6.1.1', 'v6.0.3')]:
             (self.project/'CMakeLists.txt').write_text(f'set(PROJECT_VER "{version}")')
             if version.startswith('2.'):
                 self.configure_v2_s3()
