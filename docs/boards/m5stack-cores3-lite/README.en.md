@@ -84,7 +84,10 @@ These are current-source parameters shared by both screen variants. See [Downloa
 | WeChat video | Uplink 1 | MJPEG | 320×240, target maximum 8 fps |
 | H5 live video | Uplink 11 | MJPEG | 320×240, target maximum 8 fps; actual frame rate requires measurement |
 
-Device calls use audio only. WeChat reports `up_video_mt=mjpeg`, `down_video_mt=none`, and `no_video=false`. When a video call connects, the device sends its camera feed to the phone and drops incoming video frames. Home quick-call defaults to video, and WeChat contacts offer voice and video. Room PTT uses the shared room runtime.
+Device calls use audio only. WeChat reports `up_video_mt=mjpeg`, `down_video_mt=none`, and `no_video=false`.
+When a video call connects, the device sends its camera feed to the phone and drops incoming video frames.
+
+Home quick-call defaults to video, and WeChat contacts offer voice and video. Room PTT uses the shared room runtime.
 
 With the camera at the top, `stream/call/voip.camera_rotation` and device-call request/answer metadata report numeric `180`. H5 and WeChat video receivers rotate the original MJPEG frames accordingly. The device resubmits its capabilities after upgrading and reconnecting.
 
