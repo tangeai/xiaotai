@@ -15,8 +15,8 @@
 #define TAG "xiaotai_video"
 #define VIDEO_WIDTH 640U
 #define VIDEO_HEIGHT 480U
-#define VIDEO_SENSOR_FPS 20U
-#define VIDEO_TARGET_FPS 20U
+#define STREAM_VIDEO_FPS 20U
+#define VOIP_VIDEO_FPS 15U
 #define VIDEO_STATS_WINDOW_MS 5000U
 #define VIDEO_QUEUE_DEPTH 4U
 #define VIDEO_STOP_TIMEOUT_MS 1000U
@@ -28,6 +28,7 @@ static atomic_bool s_sender_run __attribute__((section(".sram_spinlock_section")
 static atomic_bool s_running __attribute__((section(".sram_spinlock_section"), aligned(4)));
 static xiaotai_video_uplink_fn s_uplink;
 static void *s_uplink_context;
+static bool s_voip;
 static atomic_uint_fast32_t s_sent_frames __attribute__((section(".sram_spinlock_section"), aligned(4)));
 static atomic_uint_fast32_t s_dropped_frames __attribute__((section(".sram_spinlock_section"), aligned(4)));
 
@@ -77,6 +78,9 @@ static void sender_task(beken_thread_arg_t argument)
     uint32_t stats_bytes = 0;
     uint32_t stats_sent = 0;
     uint32_t stats_dropped = 0;
+    uint32_t previous_sequence = 0;
+    uint32_t last_idr_request_ms = stats_start_ms - 500U;
+    bool need_keyframe = s_voip;
     while (atomic_load_explicit(&s_sender_run, memory_order_acquire)) {
         frame_buffer_t *frame = NULL;
         if (rtos_pop_from_queue(&s_frame_queue, &frame, 100) != BK_OK ||
@@ -85,11 +89,17 @@ static void sender_task(beken_thread_arg_t argument)
         }
         bool key = (frame->h264_type & (1U << H264_NAL_I_FRAME)) != 0U;
         uint32_t now_ms = rtos_get_time();
+        if (s_voip && frame->sequence != previous_sequence + 1U) {
+            need_keyframe = true;
+        }
+        previous_sequence = frame->sequence;
         xiaotai_video_uplink_fn callback = s_uplink;
         int rc = callback == NULL ? BK_ERR_NOT_INIT :
+            (need_keyframe && !key) ? BK_ERR_BUSY :
             callback(frame->frame, frame->length, now_ms, key,
                      s_uplink_context);
         if (rc >= 0) {
+            need_keyframe = false;
             ++s_sent_frames;
             ++stats_sent;
             stats_bytes += frame->length;
@@ -106,6 +116,13 @@ static void sender_task(beken_thread_arg_t argument)
                         frame->length > 4U ? p[4] : 0U);
             }
         } else {
+            if (s_voip) {
+                need_keyframe = true;
+                if (now_ms - last_idr_request_ms >= 500U) {
+                    (void)xiaotai_video_request_keyframe();
+                    last_idr_request_ms = now_ms;
+                }
+            }
             ++s_dropped_frames;
             if (stats_dropped++ == 0U) {
                 BK_LOGW(TAG, "H264 uplink send failed rc=%d total-dropped=%u\n",
@@ -125,7 +142,7 @@ static void sender_task(beken_thread_arg_t argument)
                     "H264 uplink actual=%u.%02u fps target=%u bitrate=%u kbps sent=%u dropped=%u\n",
                     (unsigned)(fps_x100 / 100U),
                     (unsigned)(fps_x100 % 100U),
-                    (unsigned)VIDEO_TARGET_FPS,
+                    s_voip ? VOIP_VIDEO_FPS : STREAM_VIDEO_FPS,
                     (unsigned)kbps,
                     (unsigned)stats_sent, (unsigned)stats_dropped);
             stats_start_ms = now_ms;
@@ -151,7 +168,7 @@ int xiaotai_video_init(void)
     return reserve_camera_controller();
 }
 
-int xiaotai_video_start(xiaotai_video_uplink_fn uplink, void *context)
+int xiaotai_video_start(bool voip, xiaotai_video_uplink_fn uplink, void *context)
 {
     if (uplink == NULL) return BK_ERR_PARAM;
     if (atomic_load_explicit(&s_running, memory_order_acquire)) return BK_ERR_BUSY;
@@ -169,6 +186,7 @@ int xiaotai_video_start(xiaotai_video_uplink_fn uplink, void *context)
     }
     s_uplink = uplink;
     s_uplink_context = context;
+    s_voip = voip;
     s_sent_frames = 0;
     s_dropped_frames = 0;
     atomic_store_explicit(&s_sender_run, true, memory_order_release);
@@ -176,22 +194,30 @@ int xiaotai_video_start(xiaotai_video_uplink_fn uplink, void *context)
                                   sender_task, 4096, NULL);
     if (rc != BK_OK) goto fail;
 
-    rc = xiaotai_board_camera_start();
+    bk_dvp_frame_config_t frame = {
+        .width = voip ? 320U : VIDEO_WIDTH,
+        .height = voip ? 240U : VIDEO_HEIGHT,
+        .fps = voip ? FPS15 : FPS20,
+    };
+    unsigned fps = voip ? VOIP_VIDEO_FPS : STREAM_VIDEO_FPS;
+    rc = xiaotai_board_camera_start(&frame);
     if (rc != BK_OK) goto fail_thread;
-    rc = bk_h264_updata_encode_fps(VIDEO_TARGET_FPS);
+    rc = bk_h264_updata_encode_fps(fps);
     if (rc != BK_OK) {
         BK_LOGW(TAG, "H264 timing update to %u fps failed rc=%d\n",
-                VIDEO_TARGET_FPS, rc);
+                fps, rc);
     }
     atomic_store_explicit(&s_running, true, memory_order_release);
-    BK_LOGI(TAG, "native H264 camera started %ux%u sensor=%u fps uplink=%u fps\n",
-            VIDEO_WIDTH, VIDEO_HEIGHT, VIDEO_SENSOR_FPS, VIDEO_TARGET_FPS);
+    BK_LOGI(TAG, "native H264 camera started %ux%u target=%u fps\n",
+            (unsigned)frame.width, (unsigned)frame.height, fps);
     return BK_OK;
 
 fail_thread:
-    xiaotai_board_camera_stop();
-    atomic_store_explicit(&s_sender_run, false, memory_order_release);
-    rtos_get_semaphore(&s_sender_stopped, VIDEO_STOP_TIMEOUT_MS);
+    /* The sender owns its queue until it acknowledges stop. The connection
+     * cleanup can retry if the worker has not returned yet. */
+    atomic_store_explicit(&s_running, true, memory_order_release);
+    (void)xiaotai_video_stop();
+    return rc;
 fail:
     atomic_store_explicit(&s_sender_run, false, memory_order_release);
     s_uplink = NULL;
@@ -207,14 +233,13 @@ int xiaotai_video_request_keyframe(void)
     if (!atomic_load_explicit(&s_running, memory_order_acquire)) {
         return BK_ERR_NOT_INIT;
     }
-    return bk_h264_soft_reset();
+    return xiaotai_board_camera_request_keyframe();
 }
 
 int xiaotai_video_stop(void)
 {
     if (!atomic_load_explicit(&s_running, memory_order_acquire)) return BK_OK;
     atomic_store_explicit(&s_running, false, memory_order_release);
-    xiaotai_board_camera_stop();
     atomic_store_explicit(&s_sender_run, false, memory_order_release);
     int rc = rtos_get_semaphore(&s_sender_stopped, VIDEO_STOP_TIMEOUT_MS);
     if (rc != BK_OK) {
@@ -222,6 +247,9 @@ int xiaotai_video_stop(void)
         atomic_store_explicit(&s_running, true, memory_order_release);
         return rc;
     }
+    /* The sender may have requested an IDR immediately before stop. Wait
+     * for it before closing the shared camera controller. */
+    xiaotai_board_camera_stop();
     s_uplink = NULL;
     s_uplink_context = NULL;
     rtos_deinit_semaphore(&s_sender_stopped);

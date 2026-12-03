@@ -32,6 +32,68 @@ class MediaQueuePolicy(unittest.TestCase):
     self.assertIn('xiaotai_media_overflow(',text)
     self.assertIn('xiaotai_media_expired(',text)
 
+ def test_bk_h264_switches_capture_profiles_at_session_boundaries(self):
+  from test_s3_product_regressions import run_c
+  source=(ROOT/'platforms/beken/runtime/src/xiaotai_video.c').read_text()
+  run_c(r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <stdatomic.h>
+#include "xiaotai_video.h"
+#define BK_OK 0
+#define BK_ERR_PARAM -1
+#define BK_ERR_BUSY -2
+#define BK_FAIL -3
+#define FPS20 8
+#define FPS15 4
+#define BK_LOGI(...) ((void)0)
+#define BK_LOGW(...) ((void)0)
+#define BK_LOGE(...) ((void)0)
+typedef int frame_buffer_t;
+typedef struct {unsigned width,height,fps;} bk_dvp_frame_config_t;
+static void *s_frame_queue,*s_sender_stopped,*s_sender_thread;
+static atomic_bool s_running,s_sender_run;
+static xiaotai_video_uplink_fn s_uplink;
+static void *s_uplink_context;
+static unsigned s_sent_frames,s_dropped_frames,sensor_fps;
+static bk_dvp_frame_config_t camera;
+static bool fail_camera,s_voip;
+static int reserve_camera_controller(void){return BK_OK;}
+static int rtos_init_queue(void **q,const char *name,size_t size,unsigned depth){
+ assert(!*q && depth>0);*q=(void*)1;return BK_OK;
+}
+static void rtos_deinit_queue(void **q){assert(*q);*q=NULL;}
+static int rtos_init_semaphore(void **s,int n){assert(!*s);*s=(void*)1;return BK_OK;}
+static void rtos_deinit_semaphore(void **s){assert(*s);*s=NULL;}
+static int rtos_get_semaphore(void **s,unsigned timeout){assert(*s && !s_sender_run);return BK_OK;}
+static void sender_task(void *arg){}
+static int rtos_create_psram_thread(void **p,int priority,const char *name,
+    void (*fn)(void *),unsigned stack,void *arg){return BK_OK;}
+static int xiaotai_board_camera_start(bk_dvp_frame_config_t *cfg){camera=*cfg;return fail_camera ? BK_FAIL : BK_OK;}
+static void xiaotai_board_camera_stop(void){camera=(bk_dvp_frame_config_t){0};}
+static int bk_h264_updata_encode_fps(unsigned fps){sensor_fps=fps;return BK_OK;}
+static int send(const uint8_t *p,size_t n,uint32_t ts,bool key,void *ctx){return 0;}
+''' + '\n'.join(line for line in source.splitlines() if line.startswith((
+    '#define VIDEO_', '#define STREAM_VIDEO_FPS', '#define VOIP_VIDEO_FPS'))) + '\n' +
+    function(source,'xiaotai_video_start') + function(source,'xiaotai_video_stop') + r'''
+int main(void){
+ for(unsigned cycle=0;cycle<2;cycle++){
+  assert(xiaotai_video_start(false,send,NULL)==BK_OK);
+  assert(camera.width==640 && camera.height==480 && camera.fps==FPS20 && sensor_fps==20);
+  assert(xiaotai_video_start(true,send,NULL)==BK_ERR_BUSY);
+  assert(xiaotai_video_stop()==BK_OK);
+  assert(xiaotai_video_start(true,send,NULL)==BK_OK);
+  assert(camera.width==320 && camera.height==240 && camera.fps==FPS15 && sensor_fps==15);
+  assert(xiaotai_video_stop()==BK_OK);
+ }
+ fail_camera=true;
+ assert(xiaotai_video_start(true,send,NULL)==BK_FAIL);
+ assert(!s_running && !s_frame_queue && !s_sender_stopped);
+}
+''',[ROOT/'platforms/beken/runtime/include'])
+
  def test_recovery_capability_replays_for_every_audio_board(self):
   from test_s3_product_regressions import run_c
   for board in load_boards(ROOT):

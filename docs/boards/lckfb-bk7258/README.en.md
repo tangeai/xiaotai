@@ -119,7 +119,10 @@ All audio is mono; uplink packets are 20 ms.
 |---|---|---|---|
 | AI conversation | Uplink; downlink | Uplink A-law / 16 kHz; downlink Opus / 16 kHz | 320-byte uplink; downlink packet buffer maximum 512 bytes |
 | H5, device calls, WeChat calls | Bidirectional | A-law / 8 kHz | 160-byte uplink; downlink decoded at actual packet length |
-| Video uplink | Camera → network | H.264 | Target 640×480 / 20 fps |
+| H5 live video | Camera → browser | H.264 | Target 640×480 / 20 fps |
+| WeChat video uplink | Camera → phone, stream 1 | H.264 | Target 320×240 / 15 fps |
+
+WeChat video calls send the device camera feed after connecting and carry bidirectional audio.
 
 AI hardware sampling and AEC/NS/AGC processing stay at 16 kHz, followed directly by A-law uplink encoding.
 

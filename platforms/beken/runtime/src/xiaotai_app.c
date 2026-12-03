@@ -131,6 +131,7 @@ static xiaotai_call_state_t s_calls;
 static char *s_voip_reject_request;
 static xiaotai_contacts_t s_contacts;
 static xiaotai_contact_t s_pending_contact;
+static bool s_pending_contact_video;
 static uint32_t s_pending_dial_generation;
 static xiaotai_ai_view_t s_ai_view;
 static xiaotai_ai_history_t *s_ai_history;
@@ -201,7 +202,7 @@ static void finish_voip(uint32_t generation, int error);
 static void clear_voip_fields(void);
 static void reject_device_call(const char *room_id, const char *reason);
 static void reject_voip_request(char *request);
-static void dial_contact(const xiaotai_contact_t *contact);
+static void dial_contact(const xiaotai_contact_t *contact, bool wechat_video);
 static void quick_call_first_contact(void);
 static void quick_call_first_wechat_contact(void);
 static void room_render(void);
@@ -486,7 +487,7 @@ static void quick_call_first_wechat_contact(void)
     }
     BK_LOGI(TAG, "home call dialing first WeChat contact name=%s\n",
             contact.name);
-    dial_contact(&contact);
+    dial_contact(&contact, true);
 }
 
 static void service_response_ignored(const char *body, void *context)
@@ -843,7 +844,7 @@ static void accept_pending_call(void)
         else xiaotai_ui_show_status("DEVICE CONNECT");
     } else {
         int rc = xiaotai_tirtc_voip_connect(s_calls.voip.peer_id, s_calls.voip.token,
-                                             generation);
+                                             generation, s_calls.voip.video);
         if (rc != 0) finish_voip(generation, rc);
         else xiaotai_ui_show_status("VOIP CONNECT");
     }
@@ -1084,7 +1085,8 @@ static void handle_intent(xiaotai_intent_t intent)
              * stack leaves too little headroom and the SDK may retain them
              * until its asynchronous callback. */
             int rc = xiaotai_tirtc_voip_connect(
-                s_calls.voip.peer_id, s_calls.voip.token, generation);
+                s_calls.voip.peer_id, s_calls.voip.token, generation,
+                s_calls.voip.video);
             if (rc != 0) {
                 BK_LOGE(TAG, "VoIP answer connect failed rc=%d\n", rc);
                 finish_voip(generation, rc);
@@ -1633,7 +1635,7 @@ static void handle_touch(const control_event_t *event)
                     strcmp(contact->app_id, s_contact_target.app_id) != 0 ||
                     strcmp(contact->model_id, s_contact_target.model_id) != 0) continue;
                 if (contact->online || contact->type == XIAOTAI_CONTACT_VOIP)
-                    dial_contact(contact);
+                    dial_contact(contact, true);
                 return;
             }
             s_ui_page = UI_PAGE_CONTACTS;
@@ -2520,7 +2522,7 @@ static void handle_outbound_call(control_event_t *event)
     }
 }
 
-static void dial_contact(const xiaotai_contact_t *contact)
+static void dial_contact(const xiaotai_contact_t *contact, bool wechat_video)
 {
     if (contact == NULL) return;
 #if XIAOTAI_DISABLE_DEVICE_CALL
@@ -2543,6 +2545,7 @@ static void dial_contact(const xiaotai_contact_t *contact)
             clear_voip_fields();
             started = xiaotai_call_state_begin_voip_outbound(&s_calls,
                                                              contact->id);
+            if (started) s_calls.voip.video = wechat_video;
         }
         if (!started) {
             (void)xiaotai_runtime_finish(&s_runtime, generation);
@@ -2562,7 +2565,7 @@ static void dial_contact(const xiaotai_contact_t *contact)
     } else {
         length = xiaotai_call_encode_voip_dial(
             request, sizeof(request), s_device_id, contact->id,
-            contact->model_id, contact->app_id);
+            contact->model_id, contact->app_id, wechat_video);
     }
     const char *path = owner == XIAOTAI_OWNER_DEVICE_CALL ?
         "/v1/call/request" : "/v1/voip/device/call";
@@ -2589,9 +2592,10 @@ static void handle_ai_call_intent(control_event_t *event)
     if (!current || event->text == NULL) return;
 
     xiaotai_contact_t contact = {0};
+    bool wechat_video = false;
     xiaotai_contact_match_t match =
-        xiaotai_contacts_resolve_call_intent_json(
-            &s_contacts, event->text, &contact);
+        xiaotai_contacts_resolve_call_media_json(
+            &s_contacts, event->text, &contact, &wechat_video);
 #if XIAOTAI_DISABLE_DEVICE_CALL
     if (match == XIAOTAI_CONTACT_MATCH_OK && contact.type != XIAOTAI_CONTACT_VOIP) {
         char response[512];
@@ -2652,6 +2656,7 @@ static void handle_ai_call_intent(control_event_t *event)
 
     rtos_lock_mutex(&s_runtime_mutex);
     s_pending_contact = contact;
+    s_pending_contact_video = wechat_video;
     s_pending_dial_generation = event->generation;
     rtos_unlock_mutex(&s_runtime_mutex);
     xiaotai_tirtc_ai_cancel_tail(event->generation);
@@ -2669,12 +2674,14 @@ static void handle_dial_contact(void)
 {
     rtos_lock_mutex(&s_runtime_mutex);
     xiaotai_contact_t contact = s_pending_contact;
+    bool wechat_video = s_pending_contact_video;
     bool ready = s_runtime.owner == XIAOTAI_OWNER_NONE &&
                  s_pending_dial_generation != 0U;
     s_pending_dial_generation = 0U;
+    s_pending_contact_video = false;
     memset(&s_pending_contact, 0, sizeof(s_pending_contact));
     rtos_unlock_mutex(&s_runtime_mutex);
-    if (ready) dial_contact(&contact);
+    if (ready) dial_contact(&contact, wechat_video);
 }
 
 static void handle_console_call(const control_event_t *event)
@@ -2707,7 +2714,7 @@ static void handle_console_call(const control_event_t *event)
                 wechat ? "WeChat" : "device", (int)match);
         return;
     }
-    dial_contact(&contact);
+    dial_contact(&contact, true);
 }
 
 enum {
@@ -2933,14 +2940,19 @@ static void handle_decoded_platform_signal(const xiaotai_signal_view_t *signal,
             if (accepted && !outbound) {
                 accepted = xiaotai_call_state_accept_voip(
                     &s_calls, peer_id, token, room_id, call_id, false);
-                if (!accepted) {
+                if (accepted) {
+                    s_calls.voip.video = signal->wx_room_type == NULL ||
+                        signal->wx_room_type[0] == '\0' ||
+                        strcmp(signal->wx_room_type, "video") == 0;
+                } else {
                     (void)xiaotai_runtime_cancel_incoming(&s_runtime, NULL);
                 }
             }
             rtos_unlock_mutex(&s_runtime_mutex);
             if (outbound) {
                 int rc = xiaotai_tirtc_voip_connect(
-                    s_calls.voip.peer_id, s_calls.voip.token, generation);
+                    s_calls.voip.peer_id, s_calls.voip.token, generation,
+                    s_calls.voip.video);
                 if (rc != 0) finish_voip(generation, rc);
                 else {
                     xiaotai_ui_show_status("VOIP CONNECT");
@@ -3693,6 +3705,7 @@ static void on_ai_disconnected(uint32_t generation, int error, void *context)
         if (rtos_push_to_queue(&s_control_queue, &event, 0) != BK_OK) {
             rtos_lock_mutex(&s_runtime_mutex);
             s_pending_dial_generation = 0U;
+            s_pending_contact_video = false;
             memset(&s_pending_contact, 0, sizeof(s_pending_contact));
             rtos_unlock_mutex(&s_runtime_mutex);
             BK_LOGE(TAG, "post-AI dial event dropped\n");

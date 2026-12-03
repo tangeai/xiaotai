@@ -31,6 +31,7 @@ typedef struct {
     const char *peer_id;
     const char *token;
     const char *wx_room_id;
+    const char *wx_room_type;
     const char *wx_call_id;
     const char *wx_user_openid;
     const char *wx_from;

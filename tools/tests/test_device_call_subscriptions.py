@@ -28,6 +28,7 @@ class DeviceCallSubscriptions(unittest.TestCase):
 #define STREAM_UP_AUDIO_ID 10
 #define STREAM_UP_VIDEO_ID 11
 #define VOIP_AUDIO_ID 0
+#define VOIP_VIDEO_ID 1
 #define ROOM_AUDIO_ID 1
 #define AI_AUDIO_ID 1
 #define TIRTC_AUDIO_ALAW 1
@@ -52,6 +53,7 @@ static uint32_t generation = 7;
 static int receives, sends, subscribe_result, video_starts;
 static bool connection_matches(tirtc_conn_t c) { return atomic_load(&s_connection) == (uintptr_t)c; }
 static uint32_t xiaotai_tirtc_generation(void) { return generation; }
+static bool voip_video_selected(uint32_t gen) { assert(false); return false; }
 static int normalize_tirtc_result(int rc) { return rc < 0 ? rc : 0; }
 static int TiRtcSubscribeAudio(tirtc_conn_t c, uint8_t id) {
     assert(c == (void *)1 && id == 10); return subscribe_result;

@@ -80,4 +80,10 @@ xiaotai_contact_match_t xiaotai_contacts_resolve_call_intent_json(
     const xiaotai_contacts_t *contacts, const char *json,
     xiaotai_contact_t *result);
 
+/* An omitted media defaults to video for a matched WeChat contact.
+ * Explicit audio remains available on video-capable adapters. */
+xiaotai_contact_match_t xiaotai_contacts_resolve_call_media_json(
+    const xiaotai_contacts_t *contacts, const char *json,
+    xiaotai_contact_t *result, bool *wechat_video);
+
 #endif

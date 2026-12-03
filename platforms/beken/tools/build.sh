@@ -26,6 +26,7 @@ sdk_patches=(
     "$support_dir/tools/patches/bk-avdk-captive-dns.patch"
     "$support_dir/tools/patches/bk-avdk-cp-captive-dns.patch"
     "$support_dir/tools/patches/bk-avdk-gc0308-20fps.patch"
+    "$support_dir/tools/patches/bk-avdk-dvp-voip-qvga.patch"
     "$support_dir/tools/patches/bk-avdk-redact-sensitive-logs.patch"
     "$support_dir/tools/patches/bk-avdk-touch-read-failure-release.patch"
     "$support_dir/tools/patches/bk-avdk-ft6336-transient-log-level.patch"

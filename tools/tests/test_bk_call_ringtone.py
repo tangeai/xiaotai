@@ -20,7 +20,8 @@ class BkCallRingtone(unittest.TestCase):
 #define BK_LOGW(...) ((void)0)
 static xiaotai_contacts_t s_contacts;
 static int dialed,guide;
-static void dial_contact(const xiaotai_contact_t *c){
+static void dial_contact(const xiaotai_contact_t *c, bool video){
+ assert(video);
  assert(c->type==XIAOTAI_CONTACT_VOIP && strcmp(c->name,"wx-first")==0);dialed++;
 }
 static void show_wechat_qr_waiting(bool wechat){assert(wechat);guide++;}
@@ -102,7 +103,7 @@ static xiaotai_call_state_t s_calls;
 static xiaotai_call_ring_t ring=XIAOTAI_CALL_RING_OUTGOING;
 static int connections;
 void xiaotai_audio_service_call_ringtone(xiaotai_call_ring_t kind){ring=kind;}
-static int xiaotai_tirtc_voip_connect(const char *p,const char *t,uint32_t g){connections++;return 0;}
+static int xiaotai_tirtc_voip_connect(const char *p,const char *t,uint32_t g,bool video){connections++;return 0;}
 static void finish_voip(uint32_t g,int e){assert(0);}
 static void xiaotai_ui_show_status(const char *s){}
 int main(void){bool outbound=true;uint32_t generation=2;

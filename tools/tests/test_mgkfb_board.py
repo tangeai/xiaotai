@@ -344,7 +344,10 @@ endfunction()
                 self.assertEqual(body['firmware_family'], 'xiaotai')
                 self.assertEqual(set(body['profiles']), {'stream','voip'} if disabled else {'stream','call','voip'})
                 self.assertFalse(body['profiles']['stream']['no_video'])
-                self.assertTrue(body['profiles']['voip']['no_video'])
+                voip = body['profiles']['voip']
+                self.assertFalse(voip['no_video'])
+                self.assertEqual((voip['up_video_mt'], voip['down_video_mt']), ('h264', 'none'))
+                self.assertEqual((voip['audio_rate'], voip['down_audio_mt']), (8000, 'alaw'))
 
     def test_board_selects_independent_smp_project(self):
         boards = load_boards(ROOT)

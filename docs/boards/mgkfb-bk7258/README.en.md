@@ -116,10 +116,11 @@ See [Downloads](../../downloads.en.md#mgkfb-bk7258) for the current firmware, in
 | Scenario | Direction | Codec and sample rate | Packet or video parameters |
 |---|---|---|---|
 | AI conversation | Uplink; downlink | Uplink A-law / 16 kHz; downlink Opus / 16 kHz | Mono uplink, 20 ms / 320 bytes per packet; AEC enabled |
-| H5 two-way audio, WeChat voice | Bidirectional | A-law / 8 kHz | Mono; uplink 20 ms / 160 bytes per packet |
+| H5 and WeChat call audio | Bidirectional | A-law / 8 kHz | Mono; uplink 20 ms / 160 bytes per packet |
 | H5 live video | GC2145 uplink | H.264 | Target 640×480 / 20 fps |
+| WeChat video uplink | GC2145 camera → phone, stream 1 | H.264 | Target 320×240 / 15 fps |
 
-WeChat VoIP enables audio only. The [Media contract (Chinese)](../../product/MEDIA_CONTRACT.md) defines actual parameters and per-feature stream IDs.
+WeChat video calls send the device camera feed while the displays show call status. See the [Media contract (Chinese)](../../product/MEDIA_CONTRACT.md) for media parameters and stream IDs.
 
 ## Environment and dependencies
 
