@@ -1,5 +1,6 @@
 """Replay public ingress under congestion; a held slot must never be reclaimed."""
 import unittest
+import re
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -9,6 +10,28 @@ from test_esp_ai_playout import run_media_c
 P4=ROOT/'firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/components/starter_media/src/starter_media.c'
 
 class MediaQueuePolicy(unittest.TestCase):
+ def test_gc0308_wechat_qvga_scales_the_full_sensor_window(self):
+  patch_name = 'bk-avdk-gc0308-qvga-full-frame.patch'
+  tools = ROOT / 'platforms/beken/tools'
+  self.assertIn(patch_name, (tools / 'build.sh').read_text())
+  patch = (tools / 'patches' / patch_name).read_text()
+  table = patch.split('sensor_gc0308_QVGA_320_240_talbe[][2]', 1)[1].split('};', 1)[0]
+  registers = {}
+  page = 0
+  for register, value in re.findall(r'^[ +]\s*\{(0x\w+), (0x\w+)\}', table, re.M):
+   register, value = int(register, 16), int(value, 16)
+   if register == 0xfe:
+    page = value
+   else:
+    registers[page, register] = value
+  self.assertEqual(page, 0)
+  self.assertEqual([registers[0, reg] for reg in range(0x05, 0x0d)],
+                   [0, 0, 0, 0, 1, 232, 2, 136])
+  self.assertEqual(registers[0, 0x46] & 0x80, 0)
+  self.assertEqual(registers[1, 0x53] & 0x80, 0x80)
+  self.assertEqual(registers[1, 0x55] & 1, 1)
+  self.assertEqual(registers[1, 0x54], 0x22)
+
  def test_registered_audio_boards_reuse_replayed_adapters(self):
   bk=ROOT/'platforms/beken/runtime/src/xiaotai_audio.c'
   replayed={MEDIA.resolve(),P4.resolve(),bk.resolve()}

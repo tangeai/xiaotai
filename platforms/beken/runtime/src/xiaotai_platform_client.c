@@ -124,6 +124,9 @@ static const char s_device_profile[] =
     "\"audio_rate\":8000,\"audio_channels\":1,"
     "\"up_video_mt\":\"h264\",\"down_video_mt\":\"none\","
     "\"down_audio_mt\":\"alaw\",\"no_video\":false,"
+#if defined(XIAOTAI_VOIP_CONTAIN)
+    "\"aspect_ratio\":1.3333333333,\"object_fit\":\"contain\","
+#endif
     "\"calling_timeout_sec\":30}}}";
 
 static bool copy_json_string(const cJSON *object, const char *name,

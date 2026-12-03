@@ -329,6 +329,8 @@ endfunction()
                                '#define XIAOTAI_FIRMWARE_FAMILY "xiaotai"\n'
                                '#define XIAOTAI_FIRMWARE_VERSION "1.0.1"\n'
                                '#define XIAOTAI_BUILD_ID "112"\n')
+                if 'XIAOTAI_VOIP_CONTAIN=1' in config:
+                    definitions += '#define XIAOTAI_VOIP_CONTAIN 1\n'
                 ota_body = re.search(r'static const char body\[\] =.*?;',source[source.index("static void check_firmware_update"):],re.S).group(0)
                 (tmp/'report.c').write_text('#include <stdio.h>\n' +
                     definitions + f'#define XIAOTAI_DISABLE_DEVICE_CALL {disabled}\n' +
@@ -348,6 +350,9 @@ endfunction()
                 self.assertFalse(voip['no_video'])
                 self.assertEqual((voip['up_video_mt'], voip['down_video_mt']), ('h264', 'none'))
                 self.assertEqual((voip['audio_rate'], voip['down_audio_mt']), (8000, 'alaw'))
+                if board == 'lckfb-bk7258':
+                    self.assertAlmostEqual(voip.get('aspect_ratio', 0), 4 / 3)
+                    self.assertEqual(voip.get('object_fit'), 'contain')
 
     def test_board_selects_independent_smp_project(self):
         boards = load_boards(ROOT)

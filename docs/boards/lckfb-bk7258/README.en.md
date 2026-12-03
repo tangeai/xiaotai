@@ -122,6 +122,8 @@ All audio is mono; uplink packets are 20 ms.
 | H5 live video | Camera → browser | H.264 | Target 640×480 / 20 fps |
 | WeChat video uplink | Camera → phone, stream 1 | H.264 | Target 320×240 / 15 fps |
 
+The GC0308 scales its full 640×480 field of view to 320×240. The WeChat profile reports 4:3 and `object_fit=contain`.
+
 WeChat video calls send the device camera feed after connecting and carry bidirectional audio.
 
 AI hardware sampling and AEC/NS/AGC processing stay at 16 kHz, followed directly by A-law uplink encoding.

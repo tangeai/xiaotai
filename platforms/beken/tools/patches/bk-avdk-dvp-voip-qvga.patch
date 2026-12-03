@@ -135,7 +135,7 @@ diff --git a/ap/components/bk_peripheral/src/dvp/dvp_gc0308.c b/ap/components/bk
  {
 +    if (fps == FPS15)
 +    {
-+        /* QVGA crops the 488-line readout. At the board's 20 MHz MCLK,
++        /* QVGA uses the 488-line readout. At the board's 20 MHz MCLK,
 +         * 312 rather than 112 blank lines scales the nominal period
 +         * from 600 to 800 lines (20 fps to 15 fps). */
 +        SENSOR_I2C_WRITE(0xfe, 0x00);
