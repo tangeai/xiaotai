@@ -1320,6 +1320,7 @@ static void request_device_profile(void)
         XIAOTAI_VOIP_FIT_PROFILE_FIELDS
         "\"audio_rate\":8000,\"audio_channels\":1,"
         "\"up_video_mt\":\"mjpeg\","
+        "\"down_video_mt\":\"none\","
         "\"up_audio_mt\":\"alaw\",\"down_audio_mt\":\"alaw\","
         "\"calling_timeout_sec\":30}}}";
 #endif

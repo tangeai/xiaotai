@@ -1237,7 +1237,7 @@ require(not {"up_video_mt", "down_video_mt"} & profile["profiles"]["call"].keys(
 voip_profile = profile["profiles"]["voip"]
 require(profile["profiles"]["stream"]["camera_rotation"] == 90 and voip_profile["camera_rotation"] == 0,
         "H5 and WeChat must report their independent presentation angles")
-require(voip_profile["up_video_mt"] == "h264" and "down_video_mt" not in voip_profile,
+require((voip_profile["up_video_mt"], voip_profile.get("down_video_mt")) == ("h264", "none"),
         "WeChat calls must report H264 video uplink only")
 require((profile["profiles"]["stream"]["up_audio_streamid"],
          profile["profiles"]["stream"]["down_audio_streamid"]) == (10, 14) and

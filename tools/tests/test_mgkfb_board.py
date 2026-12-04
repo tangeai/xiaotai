@@ -358,7 +358,7 @@ endfunction()
                 self.assertNotIn('down_video_streamid', stream)
                 voip = profiles['voip']
                 self.assertEqual(voip['up_video_mt'], 'h264')
-                self.assertNotIn('down_video_mt', voip)
+                self.assertEqual(voip.get('down_video_mt'), 'none')
                 self.assertEqual((voip['audio_rate'], voip['up_audio_mt'], voip['down_audio_mt']),
                                  (8000, 'alaw', 'alaw'))
                 if board == 'lckfb-bk7258':
