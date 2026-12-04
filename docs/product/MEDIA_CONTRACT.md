@@ -335,7 +335,8 @@ MJPEG（逐帧 JPEG 图像）中的每一帧都能单独解码。H.264 会使用
 | 微雪 P4 4.3，微信通话 | H.264 | 320×240 | 15 fps | 200 kbit/s；保持传感器像素方向，展示旋转按当前能力合同 |
 
 立创 S3 和 M5Stack CoreS3-Lite 的设备互呼为纯音频。微信 VoIP 上报
-`up_video_mt=mjpeg`，省略 `down_video_mt`。
+`up_video_mt=mjpeg`。立创 S3 显式上报 `down_video_mt=none`，兼容旧小程序的视频建连。
+M5Stack CoreS3-Lite 省略 `down_video_mt`。
 微信视频通话接通后，设备复用 H5 的摄像头和 JPEG 编码流程，经流 1 上行画面。
 
 立创 S3 和 M5Stack CoreS3-Lite 的微信上行原始画面为 320×240，均上报宽高比
