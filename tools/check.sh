@@ -141,6 +141,7 @@ python3 "$repo_dir/tools/tests/test_s3_jpeg_performance.py"
 python3 "$repo_dir/tools/tests/test_s3_h5_cadence.py"
 python3 "$repo_dir/tools/tests/test_s3_main_key.py"
 python3 "$repo_dir/tools/tests/test_s3_voip_audio.py"
+# Directional profile and per-room media selection through both call directions.
 python3 "$repo_dir/tools/tests/test_s3_audio_calls.py"
 python3 "$repo_dir/firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/tools/test_incoming_call_media.py"
 python3 "$repo_dir/tools/tests/test_device_call_subscriptions.py"

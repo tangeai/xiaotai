@@ -37,15 +37,18 @@ assert p4["firmware_version"] == project_version(repo_root / p4_manifest["projec
 assert set(p4["profiles"]) == {"stream", "call", "voip"}
 stream, call, voip = (p4["profiles"][name] for name in ("stream", "call", "voip"))
 assert (stream["up_audio_streamid"], stream["up_video_streamid"]) == (10, 11)
-assert (stream["down_audio_streamid"], stream["down_video_streamid"]) == (14, 15)
+assert stream["down_audio_streamid"] == 14
+assert "down_video_streamid" not in stream
 assert (stream["up_audio_mt"], stream["up_video_mt"]) == (["alaw"], ["h264"])
-assert (stream["down_audio_mt"], stream["down_video_mt"]) == (["alaw"], ["h264"])
+assert stream["down_audio_mt"] == ["alaw"]
+assert "down_video_mt" not in stream
 assert stream["camera_rotation"] == 270
 assert stream["aspect_ratio"] == 720 / 960
 assert (call["up_audio_mt"], call["up_video_mt"]) == (["alaw"], ["mjpeg"])
 assert (call["down_audio_mt"], call["down_video_mt"]) == (["alaw"], ["mjpeg"])
 assert call["camera_rotation"] == 270
-assert voip["no_video"] is False
+assert all("no_video" not in scene for scene in p4["profiles"].values())
+assert (voip["up_audio_mt"], voip["down_audio_mt"]) == ("alaw", "alaw")
 assert (voip["up_video_mt"], voip["down_video_mt"]) == ("h264", "mjpeg")
 assert (voip["screen_width"], voip["screen_height"]) == (640, 480)
 assert voip["camera_rotation"] == 180
@@ -61,10 +64,11 @@ assert s3["hardware"] == {
 assert s3["firmware_version"] == project_version(repo_root / s3_manifest["project_dir"])
 assert set(s3["profiles"]) == {"stream", "call", "voip"}
 s3_stream = s3["profiles"]["stream"]
-assert s3_stream["no_video"] is False, "S3 H5 still produces camera MJPEG"
+assert all("no_video" not in scene for scene in s3["profiles"].values())
 assert s3_stream["up_video_mt"] == ["mjpeg"]
 assert (s3_stream["up_audio_streamid"], s3_stream["up_video_streamid"]) == (10, 11)
-assert (s3_stream["down_audio_streamid"], s3_stream["down_video_streamid"]) == (14, 15)
+assert s3_stream["down_audio_streamid"] == 14
+assert "down_video_streamid" not in s3_stream
 bk_source = (repo_root / "platforms/beken/runtime/src/xiaotai_platform_client.c").read_text()
 bk_config = (repo_root / "firmware/beken/bk7258/lckfb-bk7258-xiaotai/ap/CMakeLists.txt").read_text()
 bk_expression = re.search(r"static const char s_device_profile\[\] =\s*(.*?);", bk_source, re.S).group(1)
@@ -73,12 +77,14 @@ for name, angle in re.findall(r"(XIAOTAI_(?:H5|VOIP)_CAMERA_ROTATION)=(\d+)", bk
 bk_profile = decode(bk_expression)
 bk_stream = bk_profile["profiles"]["stream"]
 assert (bk_stream["up_audio_streamid"], bk_stream["up_video_streamid"]) == (10, 11)
-assert (bk_stream["down_audio_streamid"], bk_stream["down_video_streamid"]) == (14, 15)
+assert bk_stream["down_audio_streamid"] == 14
+assert "down_video_streamid" not in bk_stream
 assert s3_stream["audio_rate"] == 8000
-assert s3["profiles"]["call"]["no_video"] is True
+assert "up_video_mt" not in s3["profiles"]["call"]
+assert "down_video_mt" not in s3["profiles"]["call"]
 s3_voip = s3["profiles"]["voip"]
-assert s3_voip["no_video"] is False
-assert (s3_voip["up_video_mt"], s3_voip["down_video_mt"]) == ("mjpeg", "none")
+assert s3_voip["up_video_mt"] == "mjpeg"
+assert "down_video_mt" not in s3_voip
 assert (s3_voip["screen_width"], s3_voip["screen_height"]) == (320, 240)
 profile_function = source[start:source.index("static void handle_voip_profile", start)]
 assert 'PLATFORM_SERVICE_DEVICE, "/v1/device/profile"' in profile_function

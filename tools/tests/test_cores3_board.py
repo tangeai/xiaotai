@@ -232,7 +232,7 @@ static int platform_client_request_timeout(int service,const char *url,
     assert(strstr(body,"\"board_model\":\"" XIAOTAI_BOARD_MODEL "\""));
     assert(strstr(body,"\"firmware_version\":\"1.0.1\""));
     assert(strstr(body,"\"up_video_mt\":[\"mjpeg\"]"));
-    assert(strstr(body,"\"no_video\":true"));
+    assert(!strstr(body,"\"no_video\""));
     return ESP_OK;
 }
 ''' + runtime_config(source) + function(source, "request_device_profile") + r'''

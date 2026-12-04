@@ -45,6 +45,7 @@
 #include "starter_tirtc.h"
 #include "xiaotai_ai_protocol.h"
 #include "xiaotai_ai_view.h"
+#include "xiaotai_call_protocol.h"
 
 #ifndef XIAOTAI_BOARD_MODEL
 #error "Select a board model in the board component"
@@ -1278,26 +1279,26 @@ static void request_device_profile(void)
         "\"firmware_family\":\"" XIAOTAI_FIRMWARE_FAMILY "\","
         "\"firmware_version\":\"" XIAOTAI_PROFILE_VERSION "\",\"profiles\":{"
         "\"stream\":{\"up_audio_streamid\":10,\"up_video_streamid\":11,"
-        "\"down_audio_streamid\":14,\"down_video_streamid\":15,"
+        "\"down_audio_streamid\":14,"
         "\"up_audio_mt\":[\"alaw\"],\"up_video_mt\":[\"h264\"],"
-        "\"down_audio_mt\":[\"alaw\"],\"down_video_mt\":[\"h264\"],"
+        "\"down_audio_mt\":[\"alaw\"],"
         /* Every uplink preserves sensor orientation. Scene receivers apply
          * this clockwise angle instead of spending a PPA pass on the device. */
         "\"audio_rate\":8000,\"audio_channels\":1,\"camera_rotation\":270,"
         "\"aspect_ratio\":0.75,\"hor_mirror\":false,\"vert_mirror\":false,"
-        "\"object_fit\":\"contain\",\"no_video\":false},"
+        "\"object_fit\":\"contain\"},"
         "\"call\":{\"up_audio_mt\":[\"alaw\"],\"up_video_mt\":[\"mjpeg\"],"
         "\"down_audio_mt\":[\"alaw\"],\"down_video_mt\":[\"mjpeg\"],"
         "\"audio_rate\":8000,\"audio_channels\":1,\"camera_rotation\":270,"
         "\"aspect_ratio\":0.75,\"hor_mirror\":false,\"vert_mirror\":false,"
-        "\"object_fit\":\"contain\",\"no_video\":false},"
+        "\"object_fit\":\"contain\"},"
         "\"voip\":{\"screen_width\":640,\"screen_height\":480,"
         "\"camera_rotation\":180,\"down_video_rotation\":0,"
         "\"aspect_ratio\":0.75,\"hor_mirror\":false,\"vert_mirror\":false,"
         "\"object_fit\":\"contain\",\"video_res_mode\":\"fit_screen\","
         "\"audio_rate\":8000,\"audio_channels\":1,"
         "\"up_video_mt\":\"h264\",\"down_video_mt\":\"mjpeg\","
-        "\"down_audio_mt\":\"alaw\",\"no_video\":false,"
+        "\"up_audio_mt\":\"alaw\",\"down_audio_mt\":\"alaw\","
         "\"calling_timeout_sec\":30}}}";
 #else
     static const char profile[] =
@@ -1307,19 +1308,19 @@ static void request_device_profile(void)
         "\"firmware_family\":\"" XIAOTAI_FIRMWARE_FAMILY "\","
         "\"firmware_version\":\"" XIAOTAI_PROFILE_VERSION "\",\"profiles\":{"
         "\"stream\":{\"up_audio_streamid\":10,\"up_video_streamid\":11,"
-        "\"down_audio_streamid\":14,\"down_video_streamid\":15,\"up_video_mt\":[\"mjpeg\"],"
+        "\"down_audio_streamid\":14,\"up_video_mt\":[\"mjpeg\"],"
         "\"up_audio_mt\":[\"alaw\"],\"down_audio_mt\":[\"alaw\"],"
         XIAOTAI_CAMERA_PROFILE_FIELDS
-        "\"audio_rate\":8000,\"audio_channels\":1,\"no_video\":false},"
+        "\"audio_rate\":8000,\"audio_channels\":1},"
         "\"call\":{\"up_audio_mt\":[\"alaw\"],\"down_audio_mt\":[\"alaw\"],"
         XIAOTAI_CAMERA_PROFILE_FIELDS
-        "\"audio_rate\":8000,\"audio_channels\":1,\"no_video\":true},"
+        "\"audio_rate\":8000,\"audio_channels\":1},"
         "\"voip\":{\"screen_width\":320,\"screen_height\":240,"
         XIAOTAI_VOIP_CAMERA_PROFILE_FIELDS
         XIAOTAI_VOIP_FIT_PROFILE_FIELDS
         "\"audio_rate\":8000,\"audio_channels\":1,"
-        "\"up_video_mt\":\"mjpeg\",\"down_video_mt\":\"none\","
-        "\"down_audio_mt\":\"alaw\",\"no_video\":false,"
+        "\"up_video_mt\":\"mjpeg\","
+        "\"up_audio_mt\":\"alaw\",\"down_audio_mt\":\"alaw\","
         "\"calling_timeout_sec\":30}}}";
 #endif
     esp_err_t err = platform_client_request_timeout(
@@ -3408,31 +3409,14 @@ static void handle_platform_signal(const runtime_event_t *event)
         return;
     }
 
-    if (room_type[0] != '\0' && strcmp(room_type, "voice") != 0 &&
-        strcmp(room_type, "audio") != 0 && !call_video_for_request(room_type, wechat)) {
-        if (wechat) {
-            char app_id[65] = "";
-            char model_id[65] = "";
-            char server_token[257] = "";
-            char wx_payload[513] = "";
-            (void)copy_json_string(payload, "wx_app_id", app_id,
-                                   sizeof(app_id), false);
-            (void)copy_json_string(payload, "wx_model_id", model_id,
-                                   sizeof(model_id), false);
-            (void)copy_json_string(payload, "wx_server_token", server_token,
-                                   sizeof(server_token), false);
-            (void)copy_json_string(payload, "wx_payload", wx_payload,
-                                   sizeof(wx_payload), false);
-            reject_wechat_values(app_id, model_id, server_token, room,
-                                 wx_payload, 7);
-        } else {
-            char body[256];
-            (void)snprintf(body, sizeof(body),
-                           "{\"room_id\":\"%s\",\"reason\":\"unsupported_media\"}",
-                           room);
-            (void)platform_client_request(PLATFORM_SERVICE_CALL,
-                                          "/v1/call/reject", body, NULL, NULL);
-        }
+    if (!wechat && room_type[0] != '\0' && strcmp(room_type, "voice") != 0 &&
+        strcmp(room_type, "audio") != 0 && !call_video_for_request(room_type, false)) {
+        char body[256];
+        (void)snprintf(body, sizeof(body),
+                       "{\"room_id\":\"%s\",\"reason\":\"unsupported_media\"}",
+                       room);
+        (void)platform_client_request(PLATFORM_SERVICE_CALL,
+                                      "/v1/call/reject", body, NULL, NULL);
         cJSON_Delete(root);
         return;
     }
@@ -3481,15 +3465,12 @@ static void handle_platform_signal(const runtime_event_t *event)
     }
     if (!outgoing_wechat) s_call_outgoing = false;
     s_call_wechat = wechat;
-    if (!s_call_outgoing) {
-        /* Missing media uses the advertised capability; explicit voice stays
-         * audio-only. Outbound callbacks preserve the user's selection. */
-        s_call_video = call_video_for_request(room_type, wechat);
+    s_call_video = wechat ? xiaotai_voip_room_uses_video(room_type)
+                          : call_video_for_request(room_type, false);
 #if CONFIG_IDF_TARGET_ESP32P4
-        s_call_camera_enabled = s_call_video;
-        if (s_call_video) configure_remote_video_presentation(payload, wechat);
+    s_call_camera_enabled = s_call_video;
+    if (s_call_video) configure_remote_video_presentation(payload, wechat);
 #endif
-    }
     (void)snprintf(s_call_room_id, sizeof(s_call_room_id), "%s", room);
     (void)snprintf(s_call_peer_id, sizeof(s_call_peer_id), "%.64s",
                    wechat && wx_open_id[0] != '\0' ? wx_open_id : peer);
@@ -3515,6 +3496,7 @@ static void handle_platform_signal(const runtime_event_t *event)
     }
     cJSON_Delete(root);
     if (outgoing_wechat) {
+        starter_media_set_call_video(s_call_video);
         product_snapshot_reset();
         product_set_call(false, wechat, s_call_peer_name, false);
         publish_state();

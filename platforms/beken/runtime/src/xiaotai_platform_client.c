@@ -98,8 +98,7 @@ static beken_mutex_t s_http_mutex;
 static bool s_service_cache_ready;
 static platform_services_t s_service_cache;
 static char s_service_token[MQTT_TOKEN_MAX];
-/* Publish the complete directional stream routing used by the H5 clients.
- * Device live media is 10/11; browser talkback media is 14/15. */
+/* Device live media uses streams 10/11; browser talkback audio uses 14. */
 #ifndef XIAOTAI_BOARD_MODEL
 #error "Select a board model in the board component"
 #endif
@@ -116,21 +115,22 @@ static const char s_device_profile[] =
     "\"build_number\":" XIAOTAI_BUILD_ID ",\"firmware_version\":\"" XIAOTAI_FIRMWARE_VERSION "\","
     "\"profiles\":{\"stream\":{\"up_audio_streamid\":10,"
     "\"up_video_streamid\":11,\"down_audio_streamid\":14,"
-    "\"down_video_streamid\":15,\"up_audio_mt\":[\"alaw\"],"
+    "\"up_audio_mt\":[\"alaw\"],"
     "\"up_video_mt\":[\"h264\"],\"down_audio_mt\":[\"alaw\"],"
     "\"audio_rate\":8000,\"audio_channels\":1,"
     "\"camera_rotation\":" XIAOTAI_STRINGIFY(XIAOTAI_H5_CAMERA_ROTATION) ","
     "\"aspect_ratio\":\"4:3\",\"hor_mirror\":false,"
-    "\"vert_mirror\":false,\"object_fit\":\"contain\","
-    "\"no_video\":false},"
+    "\"vert_mirror\":false,\"object_fit\":\"contain\"},"
 #if !XIAOTAI_DISABLE_DEVICE_CALL
     "\"call\":{\"up_audio_mt\":[\"alaw\"],\"down_audio_mt\":[\"alaw\"],"
-    "\"audio_rate\":8000,\"audio_channels\":1,\"no_video\":true},"
+    "\"audio_rate\":8000,\"audio_channels\":1},"
+#else
+    "\"call\":{},"
 #endif
-    "\"voip\":{\"screen_width\":1,\"screen_height\":1,"
+    "\"voip\":{"
     "\"audio_rate\":8000,\"audio_channels\":1,"
-    "\"up_video_mt\":\"h264\",\"down_video_mt\":\"none\","
-    "\"down_audio_mt\":\"alaw\",\"no_video\":false,"
+    "\"up_video_mt\":\"h264\","
+    "\"up_audio_mt\":\"alaw\",\"down_audio_mt\":\"alaw\","
 #if defined(XIAOTAI_VOIP_CAMERA_ROTATION)
     "\"camera_rotation\":" XIAOTAI_STRINGIFY(XIAOTAI_VOIP_CAMERA_ROTATION) ","
 #endif

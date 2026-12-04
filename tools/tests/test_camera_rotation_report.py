@@ -163,7 +163,7 @@ class CameraRotationReportTest(unittest.TestCase):
             self.assertNotIn("object_fit", profile["profiles"][scene])
         self.assertEqual(profile["profiles"]["stream"]["up_video_mt"], ["mjpeg"])
         self.assertEqual(profile["profiles"]["stream"]["up_video_streamid"], 11)
-        self.assertTrue(profile["profiles"]["call"]["no_video"])
+        self.assertNotIn("up_video_mt", profile["profiles"]["call"])
 
     def test_cores3_outgoing_and_incoming_call_metadata_agree(self):
         result = requests("m5stack")

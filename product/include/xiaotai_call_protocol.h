@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <string.h>
 
 typedef enum {
     XIAOTAI_CALL_OUTBOUND_ACCEPTED = 0,
@@ -10,6 +11,12 @@ typedef enum {
     XIAOTAI_CALL_OUTBOUND_FAILED,
     XIAOTAI_CALL_OUTBOUND_INVALID,
 } xiaotai_call_outbound_result_t;
+
+/* Only a video room admits video. Missing or unknown types use audio. */
+static inline bool xiaotai_voip_room_uses_video(const char *room_type)
+{
+    return room_type != NULL && strcmp(room_type, "video") == 0;
+}
 
 bool xiaotai_call_decode_info(const char *json, char *peer, size_t peer_size,
                               char *token, size_t token_size);

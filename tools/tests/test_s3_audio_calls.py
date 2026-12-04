@@ -21,16 +21,21 @@ class CoreS3Calls(unittest.TestCase):
     board = "m5stack"
     def test_advertisement_preserves_h5_and_enables_only_voip_video_uplink(self):
         profiles = requests(self.board)['/v1/device/profile']['profiles']
-        self.assertFalse(profiles['voip']['no_video'])
+        self.assertNotIn('no_video', profiles['voip'])
         self.assertEqual(profiles['voip']['up_video_mt'], 'mjpeg')
-        self.assertEqual(profiles['voip']['down_video_mt'], 'none')
+        self.assertNotIn('down_video_mt', profiles['voip'])
+        self.assertEqual(profiles['voip']['up_audio_mt'], 'alaw')
         self.assertEqual(profiles['voip']['audio_rate'], 8000)
         self.assertEqual(profiles['voip']['down_audio_mt'], 'alaw')
         self.assertEqual(profiles['stream']['up_video_mt'], ['mjpeg'])
         if self.board == 'm5stack':
             self.assertEqual(profiles['stream']['camera_rotation'], 180)
-        self.assertFalse(profiles['stream']['no_video'])
-        self.assertTrue(profiles['call']['no_video'])
+        self.assertNotIn('no_video', profiles['stream'])
+        self.assertNotIn('down_video_mt', profiles['stream'])
+        self.assertEqual({name: value for name, value in profiles['call'].items()
+                          if name.endswith('_mt')},
+                         {'up_audio_mt': ['alaw'], 'down_audio_mt': ['alaw']})
+        self.assertNotIn('no_video', profiles['call'])
 
     def test_runtime_selects_video_only_for_wechat(self):
         source = (BASE / 'starter_runtime/src/starter_runtime.c').read_text()

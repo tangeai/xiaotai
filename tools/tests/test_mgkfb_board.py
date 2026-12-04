@@ -345,12 +345,22 @@ endfunction()
                 self.assertEqual(body['build_number'],112)
                 self.assertEqual(body['firmware_version'],'1.0.1')
                 self.assertEqual(body['firmware_family'], 'xiaotai')
-                self.assertEqual(set(body['profiles']), {'stream','voip'} if disabled else {'stream','call','voip'})
-                self.assertFalse(body['profiles']['stream']['no_video'])
-                voip = body['profiles']['voip']
-                self.assertFalse(voip['no_video'])
-                self.assertEqual((voip['up_video_mt'], voip['down_video_mt']), ('h264', 'none'))
-                self.assertEqual((voip['audio_rate'], voip['down_audio_mt']), (8000, 'alaw'))
+                profiles = body['profiles']
+                self.assertEqual(set(profiles), {'stream', 'call', 'voip'})
+                self.assertTrue(all('no_video' not in scene for scene in profiles.values()))
+                self.assertEqual(profiles['call'], {} if disabled else {
+                    'up_audio_mt': ['alaw'], 'down_audio_mt': ['alaw'],
+                    'audio_rate': 8000, 'audio_channels': 1,
+                })
+                stream = profiles['stream']
+                self.assertEqual(stream['up_video_mt'], ['h264'])
+                self.assertNotIn('down_video_mt', stream)
+                self.assertNotIn('down_video_streamid', stream)
+                voip = profiles['voip']
+                self.assertEqual(voip['up_video_mt'], 'h264')
+                self.assertNotIn('down_video_mt', voip)
+                self.assertEqual((voip['audio_rate'], voip['up_audio_mt'], voip['down_audio_mt']),
+                                 (8000, 'alaw', 'alaw'))
                 if board == 'lckfb-bk7258':
                     self.assertEqual(body['profiles']['stream']['camera_rotation'], 90)
                     self.assertEqual(voip.get('camera_rotation'), 0)

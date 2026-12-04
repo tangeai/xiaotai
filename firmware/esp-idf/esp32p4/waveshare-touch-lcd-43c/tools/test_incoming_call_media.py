@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
 """Replay pending-call media selection and explicit-answer activation.
 
-Mini-program incoming notifications may omit the outbound-only wx_room_type.
+The session uses the wx_room_type in the current MQTT notification.
 The harness replaces RTOS locking/media hardware, not runtime selection logic.
-Notification may update the pending-call UI, but only explicit acceptance may
-switch the hardware media mode.
+Incoming calls activate the selected media after answer. Outbound matches
+apply the room type before connecting.
 """
 from pathlib import Path
 import subprocess
 import tempfile
 
-root = Path(__file__).resolve().parents[1]
-source = (Path(__file__).resolve().parents[5] / "platforms/esp-idf/components/starter_runtime/src/starter_runtime.c").read_text()
+repo = Path(__file__).resolve().parents[5]
+source = (repo / "platforms/esp-idf/components/starter_runtime/src/starter_runtime.c").read_text()
 start = source.index("    s_call_wechat = wechat;", source.index("static void handle_platform_signal("))
 selection = source[start:source.index("    (void)snprintf(s_call_room_id", start)]
+outbound_start = source.index("    if (outgoing_wechat) {", start + len(selection))
+outbound_activation = source[outbound_start:source.index("        product_snapshot_reset();", outbound_start)] + "    }"
 start = source.index("static void product_set_call(")
 publisher = source[start:source.index("\n}", start) + 2]
 start = source.index("static void reset_call_media_state(")
@@ -25,6 +27,7 @@ code = r'''
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
+#include "xiaotai_call_protocol.h"
 #define pdMS_TO_TICKS(x) (x)
 #define pdTRUE 1
 static void *s_product_mutex = (void *)1;
@@ -47,8 +50,8 @@ static struct {
 void starter_media_set_call_video(bool video) { media_video = video; }
 ''' + selector + '\n' + resetter + "\n" + publisher + r'''
 static void incoming(bool wechat, const char *room_type) {
-    (void)room_type;
-''' + selection + r'''
+    bool outgoing_wechat = wechat && s_call_outgoing;
+''' + selection + outbound_activation + r'''
     product_set_call(!s_call_outgoing, s_call_wechat, "test caller", false);
 }
 static void accept_pending(void) {
@@ -61,7 +64,7 @@ static int check(bool wechat, const char *type, bool outgoing, bool chosen, bool
     s_call_outgoing = outgoing;
     s_call_video = s_call_camera_enabled = media_video = chosen;
     incoming(wechat, type);
-    if (s_product_snapshot.call_video != expected || media_video != chosen ||
+    if (s_product_snapshot.call_video != expected || media_video != (outgoing ? expected : chosen) ||
         (CONFIG_IDF_TARGET_ESP32P4 && s_product_snapshot.call_camera_enabled != expected)) {
         fprintf(stderr, "FAIL pending: wx=%d type='%s' outgoing=%d chosen=%d expected_video=%d actual_ui_video=%d media_video=%d\n",
                 wechat, type, outgoing, chosen, expected,
@@ -80,15 +83,15 @@ static int check(bool wechat, const char *type, bool outgoing, bool chosen, bool
 }
 int main(void) {
     int failures = 0;
-    const char *types[] = {"", "video", "voice", "audio"};
-    for (unsigned i = 0; i < 4; ++i) {
-        bool video = i < 2;
+    const char *types[] = {"", "video", "voice", "audio", "unknown"};
+    for (unsigned i = 0; i < sizeof(types) / sizeof(types[0]); ++i) {
+        bool video = i == 1;
         for (int chosen = 0; chosen <= 1; ++chosen) {
             /* Incoming calls must replace the previous call's media state. */
             failures += check(true, types[i], false, chosen, video);
             failures += check(false, types[i], false, chosen,
                               CONFIG_IDF_TARGET_ESP32P4 && i == 1);
-            failures += check(true, types[i], true, chosen, chosen);
+            failures += check(true, types[i], true, chosen, video);
         }
     }
     return failures ? 1 : 0;
@@ -99,7 +102,8 @@ with tempfile.TemporaryDirectory(prefix="incoming-call-media-") as tmp:
     (path / "test.c").write_text(code)
     for p4 in (1, 0):
         subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
-                        f"-DCONFIG_IDF_TARGET_ESP32P4={p4}", str(path / "test.c"),
+                        f"-DCONFIG_IDF_TARGET_ESP32P4={p4}", "-I", str(repo / "product/include"),
+                        str(path / "test.c"),
                         "-o", str(path / "test")], check=True)
         subprocess.run([str(path / "test")], check=True)
 print("PASS: P4/S3 pending-call UI and explicit-answer media selection")

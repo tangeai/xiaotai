@@ -251,7 +251,7 @@ TODO：补充逐项启动与媒体日志、AEC 单讲/双讲指标及可辨认 P
 
 ### 微信通话
 
-当前源码上报 `up_video_mt=mjpeg`、`down_video_mt=none`、`no_video=false`。
+微信能力上报 `up_video_mt=mjpeg`，省略 `down_video_mt`。
 微信视频通话接通后，经流 1 上行 320×240 MJPEG，目标 8 fps。设备直接丢弃手机下发的视频帧。
 设备上报原始视频宽高比 `aspect_ratio=1.3333333333`（4:3）。微信端按 `camera_rotation=270`
 顺时针旋转设备画面，并按 `object_fit=contain` 等比适配。
