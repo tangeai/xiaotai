@@ -454,8 +454,8 @@ python3 tools/release_firmware.py --package <导出目录中的ZIP> --merged <�
    路径、版本和完整 SHA-256，导出包标明是副本。
 3. 正文说明新增、修改和本次实板验证结果。旧板卡跑通记录不能替代本次精确
    产物验收；未完成 HIL 的包保留 `BUILD_VERIFIED_HIL_PENDING`，只可按 beta 约定预发布。
-4. 发布后重新读取 GitHub 的实际标题、标签和资产名称，核对远端校验值并确认公开
-   下载可用。全部一致后才能报告“已发布”；名称不符时先修正再完成交付。
+4. 按[统一发行规则](docs/development/release-policy.md#发布门槛与流程)回读 GitHub 的标题、
+   标签、发布状态和附件。用远端附件的字节数及 SHA-256 摘要核对本地清单，并确认公开链接可访问。
 
 `tools/release_firmware.py` 校验内部包的尺寸、SHA-256 和发布说明；其旧板卡 tag、标题
 输出不能用于公开命名。公开名称按统一发行规则核对。该工具只读本地产物，不操作 GitHub。

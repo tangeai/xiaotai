@@ -113,9 +113,19 @@ Use the [bilingual template](../../.github/release_notes_template.md) and verify
 
 Host checks and native builds with pending hardware testing permit only pre-release, never Latest; retain `BUILD_VERIFIED_HIL_PENDING`. Never substitute stale firmware for a failed variant; explain omissions.
 
-After publication, check tag targets, pre-release state, asset set and names, and download every BIN to verify SHA-256. Update beta navigation only after remote verification, never labeling the beta as stable. Do not overwrite historical releases or assets.
+After publication, read back the tag target, Release title, publication status, and asset metadata from GitHub.
+Compare the complete asset set, filenames, upload state (`uploaded`), byte counts, and GitHub-provided
+`digest` values (`sha256:<value>`) with the local release manifest.
 
-`v1.0.0` is a historical stable archive, `v1.1.0` stays a pre-release because of a known issue, the current stable release is `v1.2.0`, and `v1.2.0-beta.*` stay pre-releases.
+Matching digests and byte counts
+verify the uploaded contents. Download and hash an individual BIN only if GitHub provides no usable SHA-256
+digest for that asset. Investigate and correct any digest or size mismatch.
+
+Follow redirects with an
+unauthenticated HTTP HEAD request to confirm public download links are reachable.
+Update the download index or beta navigation after remote verification. Do not overwrite historical releases or assets.
+
+`v1.0.0` is a historical stable archive, `v1.1.0` stays a pre-release because of a known issue, and `v1.2.0-beta.*` stay pre-releases. See [firmware downloads](../downloads.en.md) for the current stable release.
 
 Hardware acceptance applies to exact BIN bytes. An accepted BIN may be promoted to stable by external renaming without changing its hash. Changing embedded versions or recompiling requires new validation. Include only accepted boards/variants in stable releases; never borrow another variant's results.
 
