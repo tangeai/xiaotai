@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "id": "guition-jc1060f570c",
+  "vendor": "GUITION",
+  "model": "JC1060F570C (ESP32-S31-WROOM-3-N16R16V)",
+  "revision": "V1.0",
+  "platform": "xiaotai-esp32",
+  "target": "esp32s31",
+  "sdk": {
+    "name": "ESP-IDF",
+    "version": "6.1.0"
+  },
+  "project_dir": "firmware/xiaotai-esp32/products/xiaotai-jc1060f570c",
+  "capabilities": [
+    "aec",
+    "audio",
+    "display",
+    "touch",
+    "wifi"
+  ],
+  "resources": {
+    "flash_bytes": 16777216,
+    "psram_bytes": 16777216
+  },
+  "variants": [
+    {
+      "name": "default",
+      "default": true,
+      "interaction_profile": "touch-full",
+      "layout_profile": "large"
+    },
+    {
+      "name": "diagnostics",
+      "default": false,
+      "interaction_profile": "touch-full",
+      "layout_profile": "large"
+    }
+  ],
+  "migration": {
+    "stage": "platform-project"
+  }
+}

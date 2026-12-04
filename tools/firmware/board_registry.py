@@ -11,9 +11,13 @@ from typing import Any, Iterable
 
 
 ID_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+# The XiaoTai ESP32 line is one shared source tree with its own board packages,
+# product manifests, tests, and build entry (firmware/xiaotai-esp32/README.md).
+XIAOTAI_ESP32_LINE = "firmware/xiaotai-esp32"
 PLATFORM_TARGETS = {
     "esp-idf": {"esp32s3", "esp32p4"},
     "beken": {"bk7258", "bk7259"},
+    "xiaotai-esp32": {"esp32c3", "esp32p4", "esp32s3", "esp32s31"},
 }
 MIGRATION_STAGES = {"legacy-project", "platform-project", "board-adapter"}
 
@@ -66,6 +70,40 @@ def _resolve_inside(root: Path, relative: str, label: str) -> Path:
     except ValueError as exc:
         raise ManifestError(f"{label} escapes the repository: {relative}") from exc
     return resolved
+
+
+def read_line_product(root: Path, project_dir: Path) -> dict[str, str]:
+    """Return the product name, board package, and target of a XiaoTai ESP32 line product.
+
+    A line board's project_dir is a product directory; the line's own build
+    entry selects the board package that product.json names.
+    """
+    products = (root / XIAOTAI_ESP32_LINE / "products").resolve()
+    if project_dir.resolve().parent != products:
+        raise ManifestError(
+            f"xiaotai-esp32 project_dir must be {XIAOTAI_ESP32_LINE}/products/<product>"
+        )
+    try:
+        product = json.loads((project_dir / "product.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ManifestError(f"cannot read product.json: {exc}") from exc
+    name = product.get("name") if isinstance(product, dict) else None
+    board = product.get("board") if isinstance(product, dict) else None
+    if name != project_dir.name:
+        raise ManifestError("product.json name must match its product directory")
+    if not isinstance(board, str) or not board.strip():
+        raise ManifestError("product.json must name a board package")
+    package_path = _resolve_inside(
+        root, f"{XIAOTAI_ESP32_LINE}/boards/{board}/board.json", "product board"
+    )
+    try:
+        package = json.loads(package_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ManifestError(f"cannot read board package {board}: {exc}") from exc
+    target = package.get("target") if isinstance(package, dict) else None
+    if not isinstance(target, str):
+        raise ManifestError(f"board package {board} has no target")
+    return {"name": name, "board": board, "target": target}
 
 
 def load_interaction_profiles(root: Path) -> dict[str, dict[str, Any]]:
@@ -228,9 +266,15 @@ def validate_manifest(
     project_dir = _resolve_inside(root, data["project_dir"], "project_dir")
     if not project_dir.is_dir():
         raise ManifestError(f"project_dir does not exist: {data['project_dir']}")
-    required_marker = "CMakeLists.txt"
-    if not (project_dir / required_marker).is_file():
-        raise ManifestError(f"project_dir is missing {required_marker}")
+    if platform == "xiaotai-esp32":
+        product = read_line_product(root, project_dir)
+        if product["target"] != target:
+            raise ManifestError(
+                f"target {target} differs from board package {product['board']} "
+                f"({product['target']})"
+            )
+    elif not (project_dir / "CMakeLists.txt").is_file():
+        raise ManifestError("project_dir is missing CMakeLists.txt")
     if platform == "beken" and not (project_dir / "tools" / "build.sh").is_file():
         raise ManifestError("Beken project is missing tools/build.sh")
     if not (path.parent / "README.md").is_file():
@@ -302,4 +346,10 @@ def build_command(root: Path, board: Board, variant: str) -> tuple[list[str], Pa
         return ["idf.py", "build"], project_dir
     if board.data["platform"] == "beken":
         return ["bash", "tools/build.sh", *([variant] if len(board.data["variants"]) > 1 else [])], project_dir
+    if board.data["platform"] == "xiaotai-esp32":
+        product = read_line_product(root, project_dir)
+        command = ["python3", "scripts/build.py", product["board"], "--name", product["name"]]
+        if variant != "default":
+            command += ["--variant", variant]
+        return command, root / XIAOTAI_ESP32_LINE
     raise ManifestError(f"unsupported platform: {board.data['platform']}")

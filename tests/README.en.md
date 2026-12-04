@@ -14,6 +14,8 @@ bash tools/check.sh
 
 This runs product-core, platform, and board regressions, board-manifest validation, coverage checks, and patch whitespace checks. Product-core tests also use AddressSanitizer / UndefinedBehaviorSanitizer to check memory errors and undefined behavior. To repeat only host tests, use `bash tools/run_host_tests.sh`.
 
+The XiaoTai ESP32 line (`firmware/xiaotai-esp32/`) has its own host tests; the CI job `xiaotai-esp32` runs them in that directory. To run them locally, see the line's [testing and diagnostics](../firmware/xiaotai-esp32/docs/测试与诊断.md) (Chinese). `tools/check.sh` only validates the board manifests this line registers.
+
 Local reports go in untracked `tests/.local/`. The coverage report is `tests/.local/reports/product-core-coverage.json`, with these minimum thresholds:
 
 | Scope | Line coverage | Branch coverage |

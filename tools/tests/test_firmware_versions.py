@@ -1,3 +1,4 @@
+import contextlib
 import re
 import os
 import subprocess
@@ -14,7 +15,8 @@ sys.path.insert(0, str(REPO_ROOT / "tools"))
 
 from build import build_environment
 import build
-from firmware.firmware_version import FirmwareVersion, read_board_version, reserve_esp_build
+from firmware.firmware_version import (FirmwareVersion, read_board_version, read_line_version,
+                                       reserve_esp_build)
 
 
 SEMVER = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
@@ -81,9 +83,26 @@ class FirmwareVersionTests(unittest.TestCase):
 
     def test_boards_select_the_expected_product_version(self):
         for board in build.load_boards(REPO_ROOT):
+            if board.data["platform"] == "xiaotai-esp32":
+                continue  # the line keeps its own version; see the test below
             with self.subTest(board=board.id):
                 expected = "2.1.0"
                 self.assertEqual(str(read_board_version(REPO_ROOT, board.id)), expected)
+
+    def test_xiaotai_esp32_line_keeps_its_own_version(self):
+        version = read_line_version(REPO_ROOT)
+        self.assertRegex(version, rf"^{SEMVER.pattern}(?:-dev|-rc\.[1-9][0-9]*)?$")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            cmake = root / "firmware/xiaotai-esp32/cmake/esp-idf-product/CMakeLists.txt"
+            cmake.parent.mkdir(parents=True)
+            for accepted in ("0.5.3", "0.5.4-rc.1", "0.5.4-dev"):
+                cmake.write_text(f'set(PROJECT_VER "{accepted}")\n', encoding="utf-8")
+                self.assertEqual(read_line_version(root), accepted)
+            for rejected in ("0.5", "0.5.4-beta", "v0.5.4"):
+                cmake.write_text(f'set(PROJECT_VER "{rejected}")\n', encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    read_line_version(root)
 
     def dispatch(self, *, release=False, dry_run=False, return_code=0):
         args = SimpleNamespace(list_boards=False, validate=False, all=False,
@@ -141,6 +160,43 @@ class FirmwareVersionTests(unittest.TestCase):
             with self.subTest(release=release):
                 self.assertEqual(self.dispatch(release=release),
                                  (0, ["validate-selection", "read", "compile"]))
+
+    def dispatch_line(self, *, release=False, all_boards=False):
+        args = SimpleNamespace(list_boards=False, validate=False, all=all_boards,
+                               board=None if all_boards else "guition-jc1060f570c",
+                               variant=None, release=release, dry_run=False, keep_going=False)
+        line = SimpleNamespace(id="guition-jc1060f570c", data={"platform": "xiaotai-esp32"},
+                               default_variant=lambda: "default")
+        esp = SimpleNamespace(id="lckfb-esp32s3", data={"platform": "esp-idf"},
+                              default_variant=lambda: "default")
+        boards = [line, esp] if all_boards else [line]
+        line_command = ["python3", "scripts/build.py", "guition/jc1060f570c",
+                        "--name", "xiaotai-jc1060f570c"]
+        calls = []
+        def selection(root, board, variant):
+            if board is line:
+                return line_command, REPO_ROOT / "firmware/xiaotai-esp32"
+            return ["idf.py", "build"], REPO_ROOT
+        def compile(command, **kwargs):
+            calls.append((command, kwargs["cwd"], kwargs["env"].get("XIAOTAI_BUILD_PROFILE")))
+            return SimpleNamespace(returncode=0)
+        with mock.patch.object(build, "parse_args", return_value=args),              mock.patch.object(build, "load_boards", return_value=boards),              mock.patch.object(build, "find_board", return_value=line),              mock.patch.object(build, "print_build", side_effect=selection),              mock.patch.object(build, "read_board_version",
+                               return_value=FirmwareVersion.parse("2.1.0")),              mock.patch.object(build, "reserve_esp_build",
+                               side_effect=lambda *unused: contextlib.nullcontext("2.1.0")),              mock.patch.object(build, "prepare_dependency_lock"),              mock.patch.object(build, "normalize_dependency_lock", return_value=False),              mock.patch.object(build.subprocess, "run", side_effect=compile),              mock.patch("builtins.print"):
+            result = build.main()
+        return result, calls, line_command
+
+    def test_line_board_runs_the_line_build_entry_without_the_esp_wrapper(self) -> None:
+        result, calls, line_command = self.dispatch_line()
+        self.assertEqual(result, 0)
+        self.assertEqual(calls, [(line_command, REPO_ROOT / "firmware/xiaotai-esp32", None)])
+
+    def test_release_skips_line_boards_and_refuses_selecting_one(self) -> None:
+        result, calls, _ = self.dispatch_line(release=True, all_boards=True)
+        self.assertEqual(result, 0)
+        self.assertEqual([command[0] for command, _, _ in calls], ["bash"])
+        result, calls, _ = self.dispatch_line(release=True)
+        self.assertEqual((result, calls), (2, []))
 
     def test_dry_run_does_not_change_version(self) -> None:
         self.assertEqual(self.dispatch(dry_run=True), (0, ["validate-selection"]))

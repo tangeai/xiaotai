@@ -8,6 +8,10 @@ from firmware.board_registry import load_boards
 from test_s3_product_regressions import ROOT, MEDIA, function
 from test_esp_ai_playout import run_media_c
 P4=ROOT/'firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/components/starter_media/src/starter_media.c'
+# The XiaoTai ESP32 line replays its own media policy in firmware/xiaotai-esp32/tests.
+def audio_boards():
+ return [board for board in load_boards(ROOT)
+   if 'audio' in board.data['capabilities'] and board.data['platform'] != 'xiaotai-esp32']
 
 class MediaQueuePolicy(unittest.TestCase):
  def test_gc0308_wechat_qvga_scales_the_full_sensor_window(self):
@@ -35,8 +39,7 @@ class MediaQueuePolicy(unittest.TestCase):
  def test_registered_audio_boards_reuse_replayed_adapters(self):
   bk=ROOT/'platforms/beken/runtime/src/xiaotai_audio.c'
   replayed={MEDIA.resolve(),P4.resolve(),bk.resolve()}
-  for board in load_boards(ROOT):
-   if 'audio' not in board.data['capabilities']: continue
+  for board in audio_boards():
    with self.subTest(board=board.id):
     project=ROOT/board.project_dir
     if board.data['platform']=='beken':
@@ -119,8 +122,7 @@ int main(void){
 
  def test_recovery_capability_replays_for_every_audio_board(self):
   from test_s3_product_regressions import run_c
-  for board in load_boards(ROOT):
-   if 'audio' not in board.data['capabilities']: continue
+  for board in audio_boards():
    capable = board.data['platform'] == 'beken'
    with self.subTest(board=board.id):
     run_c('#define RECOVERY_CAPABLE '+str(int(capable))+r'''
@@ -170,8 +172,7 @@ int main(void){
    stamps.append(ts)
    ts+=20
    if ts in holes: ts+=holes[ts]
-  for board in load_boards(ROOT):
-   if 'audio' not in board.data['capabilities']: continue
+  for board in audio_boards():
    capable = board.data['platform'] == 'beken'
    concealed = 40 if capable else 0
    floor = concealed + 20 if concealed >= 20 else 20

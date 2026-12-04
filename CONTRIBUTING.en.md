@@ -155,6 +155,12 @@ Do not infer them from a similar-looking board or the same chip.
 5. Run manifest validation, host tests, and a full target firmware build, then hardware-in-the-loop (HIL) tests.
 6. Record board ID, PCB revision, source commit, SDK/TiRTC versions, and SHA-256 checksums in the release package.
 
+For a board on the XiaoTai ESP32 line, create its board package and product manifest in `firmware/xiaotai-esp32/` following the line's [new board bring-up](firmware/xiaotai-esp32/docs/新板接入.md) (Chinese).
+
+This repository only registers a `board.json` with `platform: xiaotai-esp32` (its `project_dir` names the product directory), the short board README, and the board guide.
+
+That directory matches the main branch of [tangeai/xiaotai-esp32](https://github.com/tangeai/xiaotai-esp32); code changes are merged there first and then synchronized here as a whole.
+
 ## Adding a chip platform
 
 A new chip is not supported by copying the nearest firmware project and changing its target. Establish a platform boundary first:
@@ -260,7 +266,7 @@ Public documentation serves first-time users and developers. Technical prose sho
 
 The root README prioritizes purpose, board selection, downloads, and first use; board and development guides hold details without repeating parameters, internal diagnostics, or historical processes.
 
-Maintain English for the following scope, rather than translating every file. Root `README.md` already has `README.en.md`; the following 17 Chinese sources are also in scope. Inclusion in this list does not itself indicate translation completion.
+Maintain English for the following scope, rather than translating every file. Root `README.md` already has `README.en.md`; the following 18 Chinese sources are also in scope. Inclusion in this list does not itself indicate translation completion.
 
 | Category | Chinese source |
 |---|---|
@@ -276,6 +282,7 @@ Maintain English for the following scope, rather than translating every file. Ro
 | Waveshare ESP32-P4 | `docs/boards/waveshare-esp32p4-touch-lcd-43c-v10/README.md` |
 | M5Stack CoreS3-Lite | `docs/boards/m5stack-cores3-lite/README.md` |
 | MGKFB BK7258 | `docs/boards/mgkfb-bk7258/README.md` |
+| GUITION JC1060F570C | `docs/boards/guition-jc1060f570c/README.md` |
 | ESP32 and BK7258 serial commands | `docs/development/SERIAL_COMMANDS.md` |
 | BK7258 Opus packet loss concealment | `docs/development/bk-opus-plc.md` |
 | Development pitfalls | `docs/development/pitfalls.md` |
@@ -283,6 +290,8 @@ Maintain English for the following scope, rather than translating every file. Ro
 | Testing guide | `tests/README.md` |
 
 For `pitfalls.md`, separate integration timelines and old build records before translating lasting guidance. Translate `tests/README.md` as the contributor testing workflow, but not individual results or historical regressions. Place English files beside their Chinese sources as `<name>.en.md`, with language links.
+
+Documents in `firmware/xiaotai-esp32/` are maintained with that line, in Chinese, and are outside this list.
 
 Preserve commands, board IDs, versions, addresses, and parameters. Keep links to untranslated targets at their original addresses and label their language; never invent English targets.
 

@@ -149,6 +149,8 @@ flowchart TB
 5. 运行清单校验、主机测试和目标固件完整构建，再执行实板 HIL（硬件在环测试）。
 6. 发布包记录板卡 ID、PCB 版本、源码提交、SDK/TiRTC 版本和 SHA-256（文件校验值）。
 
+接到小钛 ESP32 线的板，板包和产品清单按那条线的[新板接入](firmware/xiaotai-esp32/docs/新板接入.md)建在 `firmware/xiaotai-esp32/` 里；本仓库只登记 `platform: xiaotai-esp32` 的 `board.json`（`project_dir` 指向产品目录）、板目录短 README 和板卡指南。这个目录与 [tangeai/xiaotai-esp32](https://github.com/tangeai/xiaotai-esp32) 的 main 保持一致，代码改动先在那边合并，再整体同步过来。
+
 ## 新增芯片平台
 
 新芯片不是复制最接近的固件工程并修改 target（构建目标）。应先建立新的平台边界：
@@ -265,7 +267,7 @@ bash tools/check.sh
 使用；细节通过板卡指南和开发文档展开，避免重复堆叠参数、内部诊断和历史过程。
 
 英文翻译按以下清单维护，不对整个仓库逐文件翻译。根目录 `README.md` 已有
-`README.en.md`；另有下列 17 份中文源文档纳入翻译范围。列入范围不代表英文版已经完成。
+`README.en.md`；另有下列 18 份中文源文档纳入翻译范围。列入范围不代表英文版已经完成。
 
 | 类别 | 中文源文档 |
 |---|---|
@@ -281,6 +283,7 @@ bash tools/check.sh
 | 微雪 ESP32-P4 | `docs/boards/waveshare-esp32p4-touch-lcd-43c-v10/README.md` |
 | M5Stack CoreS3-Lite | `docs/boards/m5stack-cores3-lite/README.md` |
 | 觅感 BK7258 | `docs/boards/mgkfb-bk7258/README.md` |
+| GUITION JC1060F570C | `docs/boards/guition-jc1060f570c/README.md` |
 | ESP32 与 BK7258 串口命令 | `docs/development/SERIAL_COMMANDS.md` |
 | BK7258 Opus 丢包补偿实践 | `docs/development/bk-opus-plc.md` |
 | 开发注意事项 | `docs/development/pitfalls.md` |
@@ -290,6 +293,7 @@ bash tools/check.sh
 `pitfalls.md` 只翻译长期有效的开发注意事项，先分离联调过程和旧构建记录。
 `tests/README.md` 是面向贡献者的长期测试流程，需要翻译；具体测试结果和历史回归记录不翻译。
 英文版与中文源文件同目录，使用 `<文件名>.en.md`，并提供语言切换入口。
+`firmware/xiaotai-esp32/` 里的文档随那条线维护，以中文为准，不在本清单内。
 保留命令、板卡 ID、版本、地址和参数；未翻译的链接目标保留原地址并说明其语言，不能生成不存在的英文链接。
 
 ### 翻译与同步检查

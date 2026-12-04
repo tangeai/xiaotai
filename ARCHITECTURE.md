@@ -43,6 +43,8 @@ flowchart TB
 
 `firmware/` 是组合入口。ESP-IDF 与 Beken 保持为独立 SDK 工程；根目录 `tools/build.py` 只选择一块板和一个变体，然后转调原生构建命令。
 
+小钛 ESP32 线在 `firmware/xiaotai-esp32/`，是一棵完整的独立源码树：自带 SDK 分层、板包、产品清单、测试和编译入口，覆盖 ESP32-S3、ESP32-P4、ESP32-S31 和 ESP32-C3，不使用本仓库的 `product/` 和 `platforms/`。它的板卡在 `boards/` 登记为 `platform: xiaotai-esp32`，`project_dir` 指向那条线的产品目录，`tools/build.py` 转调它自己的编译入口。结构见那条线的[架构总览](firmware/xiaotai-esp32/docs/架构总览.md)。
+
 Beken 的公共会话、平台协议和音视频实现位于 `platforms/beken/runtime`，公共构建及
 SDK 补丁位于 `platforms/beken/tools`。立创和觅感 BK7258 各自保留独立原生工程、
 AP（应用核）/CP（通信核）配置、入口、分区与版本计数，板级 GPIO 和供电分别由各自 `boards/` 适配器管理。
@@ -64,7 +66,7 @@ AP（应用核）/CP（通信核）配置、入口、分区与版本计数，板
 | `platforms/` | ESP-IDF、Beken 等平台适配和公共 C 接口 |
 | `drivers/` | 可跨板复用、但不拥有产品状态的器件驱动 |
 | `boards/` | 板卡清单、硬件配置和构建选择信息 |
-| `firmware/` | 各芯片平台独立的原生固件工程与组合入口 |
+| `firmware/` | 各芯片平台独立的原生固件工程与组合入口；`firmware/xiaotai-esp32/` 是小钛 ESP32 线的完整源码树 |
 | `tools/` | 构建、打包、校验和自动化测试入口 |
 | `tests/` | 主机测试、契约测试和测试辅助程序 |
 | `docs/` | 使用与开发指南，以及内部产品规范和技术记录 |

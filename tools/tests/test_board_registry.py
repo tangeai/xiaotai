@@ -208,6 +208,90 @@ class BoardRegistryTest(unittest.TestCase):
         with self.assertRaisesRegex(ManifestError, "requires a display layout"):
             load_boards(root)
 
+    def make_line_product(self, root: Path, *, name="xiaotai-demo", board="vendor/demo",
+                          target="esp32s3") -> Path:
+        product = root / "firmware" / "xiaotai-esp32" / "products" / name
+        product.mkdir(parents=True)
+        (product / "product.json").write_text(
+            json.dumps({"schema": 1, "name": name, "board": board}), encoding="utf-8"
+        )
+        package = root / "firmware" / "xiaotai-esp32" / "boards" / board
+        package.mkdir(parents=True)
+        (package / "board.json").write_text(
+            json.dumps({"schema": 1, "target": target}), encoding="utf-8"
+        )
+        return product
+
+    def line_manifest(self, **updates):
+        data = self.manifest(
+            platform="xiaotai-esp32",
+            target="esp32s3",
+            project_dir="firmware/xiaotai-esp32/products/xiaotai-demo",
+        )
+        data.update(updates)
+        return data
+
+    def test_selects_xiaotai_esp32_line_build_entry(self):
+        root = self.make_root()
+        self.make_line_product(root)
+        variant = {"default": False, "interaction_profile": "headless-key", "layout_profile": "none"}
+        self.write_manifest(root, self.line_manifest(variants=[
+            {**variant, "name": "default", "default": True},
+            {**variant, "name": "diagnostics"},
+        ]))
+        board = load_boards(root)[0]
+        command, cwd = build_command(root, board, "default")
+        self.assertEqual(
+            command, ["python3", "scripts/build.py", "vendor/demo", "--name", "xiaotai-demo"]
+        )
+        self.assertEqual(cwd, root / "firmware" / "xiaotai-esp32")
+        command, _ = build_command(root, board, "diagnostics")
+        self.assertEqual(command[-2:], ["--variant", "diagnostics"])
+
+    def test_rejects_line_target_that_differs_from_board_package(self):
+        root = self.make_root()
+        self.make_line_product(root, target="esp32p4")
+        self.write_manifest(root, self.line_manifest())
+        with self.assertRaisesRegex(ManifestError, "differs from board package"):
+            load_boards(root)
+
+    def test_rejects_line_project_outside_products(self):
+        root = self.make_root()
+        self.make_line_product(root)
+        self.write_manifest(root, self.line_manifest(project_dir="project"))
+        with self.assertRaisesRegex(ManifestError, "products/<product>"):
+            load_boards(root)
+
+    def test_rejects_line_product_named_differently_from_its_directory(self):
+        root = self.make_root()
+        product = self.make_line_product(root)
+        (product / "product.json").write_text(
+            json.dumps({"schema": 1, "name": "xiaotai-other", "board": "vendor/demo"}),
+            encoding="utf-8",
+        )
+        self.write_manifest(root, self.line_manifest())
+        with self.assertRaisesRegex(ManifestError, "must match its product directory"):
+            load_boards(root)
+
+    def test_rejects_line_product_without_board_package(self):
+        root = self.make_root()
+        product = self.make_line_product(root)
+        (product / "product.json").write_text(
+            json.dumps({"schema": 1, "name": "xiaotai-demo", "board": "vendor/missing"}),
+            encoding="utf-8",
+        )
+        self.write_manifest(root, self.line_manifest())
+        with self.assertRaisesRegex(ManifestError, "cannot read board package vendor/missing"):
+            load_boards(root)
+
+    def test_esp32s31_and_esp32c3_belong_only_to_the_line(self):
+        for target in ("esp32s31", "esp32c3"):
+            with self.subTest(target=target):
+                root = self.make_root()
+                self.write_manifest(root, self.manifest(target=target))
+                with self.assertRaisesRegex(ManifestError, "does not belong"):
+                    load_boards(root)
+
     def test_rejects_unknown_build_variant(self):
         root = self.make_root()
         self.write_manifest(root, self.manifest())

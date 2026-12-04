@@ -89,6 +89,21 @@ M5Stack CoreS3-Lite / M5Stack CoreS3-Lite
 
 [烧录步骤与开发板指南](boards/mgkfb-bk7258/README.md)
 
+<a id="guition-jc1060f570c"></a>
+
+## GUITION JC1060F570C
+
+GUITION JC1060F570C（ESP32-S31，7 寸屏）/ GUITION JC1060F570C (ESP32-S31, 7-inch)
+
+这块板属于小钛 ESP32 线（`firmware/xiaotai-esp32`），固件和版本号由那条线自己发布，不在上面的 v2.1.0 统一发行里。
+完整镜像同样以 `_merged.bin` 结尾、从 `0x0` 写入，会覆盖 Wi-Fi 和绑定信息。
+
+| 变体 | 固件版本 | 完整烧录 BIN |
+|---|---|---|
+| 默认 | `0.5.3` | [v0.5.3_guition-esp32s31_merged.bin](https://github.com/tangeai/xiaotai-esp32/releases/download/v0.5.3/v0.5.3_guition-esp32s31_merged.bin) |
+
+[发布说明与 SHA-256](https://github.com/tangeai/xiaotai-esp32/releases/tag/v0.5.3) · [烧录步骤与开发板指南](boards/guition-jc1060f570c/README.md)
+
 ## 历史固件归档
 
 - [v2.0.0](https://github.com/tangeai/xiaotai/releases/tag/v2.0.0)

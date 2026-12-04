@@ -187,6 +187,8 @@ def package_boards(root: Path, destinations: list[tuple[Board, Path]],
                    args: argparse.Namespace) -> list[Path]:
     artifacts = []
     for board, output_dir in destinations:
+        if board.data["platform"] == "xiaotai-esp32":
+            raise ValueError(f"{board.id} is packaged by the XiaoTai ESP32 line's own release flow")
         output_dir.mkdir(parents=True, exist_ok=True)
         if board.data["platform"] == "esp-idf":
             package = package_board(root, board.project_path(root), output_dir, board.id,
@@ -299,7 +301,10 @@ def main() -> int:
 
     root = Path(__file__).resolve().parents[1]
     boards = load_boards(root)
-    selected = [find_board(boards, args.board)] if args.board else boards
+    # The XiaoTai ESP32 line packages its boards in its own release flow.
+    selected = [find_board(boards, args.board)] if args.board else [
+        board for board in boards if board.data["platform"] != "xiaotai-esp32"
+    ]
     try:
         if args.output:
             output = (root / args.output).resolve()

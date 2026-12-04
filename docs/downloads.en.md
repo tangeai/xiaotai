@@ -90,6 +90,21 @@ For the **8 MiB Flash, dual-eye-display** board.
 
 [Flashing and board guide](boards/mgkfb-bk7258/README.en.md)
 
+<a id="guition-jc1060f570c"></a>
+
+## GUITION JC1060F570C
+
+GUITION JC1060F570C（ESP32-S31，7 寸屏）/ GUITION JC1060F570C (ESP32-S31, 7-inch)
+
+This board belongs to the XiaoTai ESP32 line (`firmware/xiaotai-esp32`). That line publishes its firmware and version numbers itself,
+so this board is not part of the v2.1.0 distribution above. The full image also ends in `_merged.bin`, starts at `0x0`, and overwrites Wi-Fi and binding settings.
+
+| Variant | Firmware version | Complete BIN |
+|---|---|---|
+| Default | `0.5.3` | [v0.5.3_guition-esp32s31_merged.bin](https://github.com/tangeai/xiaotai-esp32/releases/download/v0.5.3/v0.5.3_guition-esp32s31_merged.bin) |
+
+[Release notes and SHA-256](https://github.com/tangeai/xiaotai-esp32/releases/tag/v0.5.3) · [Flashing and board guide](boards/guition-jc1060f570c/README.en.md)
+
 ## Historical firmware archives
 
 - [v2.0.0](https://github.com/tangeai/xiaotai/releases/tag/v2.0.0)

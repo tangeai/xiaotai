@@ -16,5 +16,6 @@ The maintainer confirms that the TiRTC SDK, the `nihaoxiaotai` wake model, and t
 | `product/assets/audio/` and retained prompt and ringtone copies in firmware projects | Project-owned; redistribution allowed | Prompts and ringtones embedded in the project |
 | Precompiled H.264 libraries and associated components in the ESP32-P4 project | Distributed under the component license | Binaries and headers carried by the board project. The component directory includes an Apache-2.0 LICENSE |
 | IDF managed components | Subject to each component license | Vendor components pinned by `dependencies.lock`. Keep each component's LICENSE and NOTICE |
+| Third-party assets in `firmware/xiaotai-esp32/` | See that directory's list | The XiaoTai ESP32 line's own [third-party list](firmware/xiaotai-esp32/THIRD_PARTY.md) (Chinese): TiRTC 2.6.3 packages and the 2.5.0 Mini library for Xmini C3, fonts, components, and vendor code. Keep the licenses it lists with distributions |
 
 The locally referenced Voicute source is commit `61e76c5a12ac33da0def7bceba2e07228ad03e63`.

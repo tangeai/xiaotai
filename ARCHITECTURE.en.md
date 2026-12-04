@@ -46,6 +46,10 @@ flowchart TB
 
 `firmware/` contains the composition roots. ESP-IDF and Beken remain separate SDK projects. The root `tools/build.py` selects one board and one variant, then dispatches to the native build command.
 
+The XiaoTai ESP32 line lives in `firmware/xiaotai-esp32/` as a complete, separate source tree with its own SDK layers, board packages, product manifests, tests, and build entry. It covers ESP32-S3, ESP32-P4, ESP32-S31, and ESP32-C3 and does not use this repository's `product/` or `platforms/`.
+
+Its boards are registered in `boards/` with `platform: xiaotai-esp32` and a `project_dir` that names the line's product directory; `tools/build.py` dispatches to the line's own build entry. See the line's [architecture overview](firmware/xiaotai-esp32/docs/架构总览.md) (Chinese).
+
 Shared Beken sessions, platform protocols, and media implementations live in `platforms/beken/runtime`; shared build tooling and SDK patches live in `platforms/beken/tools`.
 
 The LCKFB and MGKFB BK7258 boards retain independent native projects, application-core (AP) and communication-core (CP) configurations, entry points, partitions, and build counters. Their respective `boards/` adapters manage GPIO and power. The MGKFB project does not take source files from the LCKFB native project.
@@ -64,7 +68,7 @@ The root contains cross-platform entry points and public documentation. Native S
 | `platforms/` | ESP-IDF, Beken, and other platform adapters and common C interfaces |
 | `drivers/` | Reusable device drivers that do not own product state |
 | `boards/` | Board manifests, hardware configuration, and build selection |
-| `firmware/` | Independent native firmware projects and composition roots |
+| `firmware/` | Independent native firmware projects and composition roots; `firmware/xiaotai-esp32/` is the complete source tree of the XiaoTai ESP32 line |
 | `tools/` | Build, packaging, validation, and automated test entry points |
 | `tests/` | Host tests, contract tests, and test utilities |
 | `docs/` | User and developer guides, internal product specifications, and technical records |

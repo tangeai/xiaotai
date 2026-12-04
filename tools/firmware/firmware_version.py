@@ -85,6 +85,24 @@ class FirmwareVersion:
         return f"{self.major}.{self.minor}.{self.patch}"
 
 
+LINE_VERSION_PATTERN = re.compile(
+    VERSION_PATTERN.pattern + r"(?:-dev|-rc\.[1-9][0-9]*)?"
+)
+
+
+def read_line_version(root: Path) -> str:
+    """Return the XiaoTai ESP32 line's own version (x.y.z, x.y.z-rc.N, or x.y.z-dev).
+
+    The line keeps one version for all of its boards in its product CMake
+    project and publishes its own releases; builds never change it.
+    """
+    path = root / "firmware/xiaotai-esp32/cmake/esp-idf-product/CMakeLists.txt"
+    match = re.search(r'set\(PROJECT_VER\s+"([^"]+)"\)', path.read_text(encoding="utf-8"))
+    if match is None or not LINE_VERSION_PATTERN.fullmatch(match.group(1)):
+        raise ValueError(f"cannot locate the XiaoTai ESP32 line version in {path}")
+    return match.group(1)
+
+
 def read_board_version(root: Path, board_id: str) -> FirmwareVersion:
     """Return the selected board's version; builds never allocate versions."""
     projects = {

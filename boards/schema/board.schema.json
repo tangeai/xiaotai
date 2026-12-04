@@ -25,8 +25,8 @@
     "vendor": {"type": "string", "minLength": 1},
     "model": {"type": "string", "minLength": 1},
     "revision": {"type": ["string", "null"]},
-    "platform": {"enum": ["esp-idf", "beken"]},
-    "target": {"enum": ["esp32s3", "esp32p4", "bk7258", "bk7259"]},
+    "platform": {"enum": ["esp-idf", "beken", "xiaotai-esp32"]},
+    "target": {"enum": ["esp32s3", "esp32p4", "esp32s31", "esp32c3", "bk7258", "bk7259"]},
     "sdk": {
       "type": "object",
       "additionalProperties": false,

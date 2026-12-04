@@ -12,7 +12,7 @@ import subprocess
 import sys
 
 from firmware.board_registry import ManifestError, build_command, find_board, load_boards
-from firmware.firmware_version import read_board_version, reserve_esp_build
+from firmware.firmware_version import read_board_version, read_line_version, reserve_esp_build
 
 
 def build_environment(release: bool,
@@ -123,6 +123,17 @@ def main() -> int:
         if args.release and args.dry_run:
             raise ManifestError("--release cannot be combined with --dry-run")
 
+        if args.release:
+            line_boards = [board for board in selected if board.data["platform"] == "xiaotai-esp32"]
+            if line_boards and not args.all:
+                raise ManifestError(
+                    f"{line_boards[0].id} is released by the XiaoTai ESP32 line; "
+                    "build it without --release"
+                )
+            for board in line_boards:
+                print(f"skipped: {board.id} (released by the XiaoTai ESP32 line)")
+            selected = [board for board in selected if board not in line_boards]
+
         failures: list[tuple[str, int]] = []
         for index, board in enumerate(selected):
             if index:
@@ -130,6 +141,17 @@ def main() -> int:
             variant = args.variant or board.default_variant()
             command, cwd = print_build(root, board, variant)
             if args.dry_run:
+                continue
+            if board.data["platform"] == "xiaotai-esp32":
+                # The line pins its own ESP-IDF release; activate it before building.
+                print(f"firmware-version: {read_line_version(root)}")
+                return_code = subprocess.run(
+                    command, cwd=cwd, check=False, env=build_environment(False)
+                ).returncode
+                if return_code:
+                    failures.append((board.id, return_code))
+                    if not args.keep_going:
+                        return return_code
                 continue
             version = read_board_version(root, board.id)
             label = "product-version" if board.data["platform"] == "beken" else "firmware-version"

@@ -16,5 +16,6 @@
 | `product/assets/audio/` 及固件工程中保留的提示音、铃声副本 | 自有，允许再分发 | 工程内嵌提示音和铃声 |
 | ESP32-P4 工程中的预编译 H.264 库及配套组件 | 按组件许可证分发 | 板卡工程携带的二进制和头文件，组件目录含 Apache-2.0 LICENSE |
 | IDF managed components | 遵循各组件许可证 | `dependencies.lock` 锁定的供应商组件。保留各组件 LICENSE 和 NOTICE |
+| `firmware/xiaotai-esp32/` 内的第三方资产 | 见该目录清单 | 小钛 ESP32 线自己的[第三方清单](firmware/xiaotai-esp32/THIRD_PARTY.md)：TiRTC 2.6.3 包和 Xmini C3 用的 2.5.0 Mini 库、字体、组件和厂家代码。分发时保留其中列出的许可 |
 
 Voicute 本地参考源码提交：`61e76c5a12ac33da0def7bceba2e07228ad03e63`。

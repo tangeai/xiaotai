@@ -17,6 +17,8 @@ bash tools/check.sh
 产品核心还通过 AddressSanitizer / UndefinedBehaviorSanitizer 检查内存错误和未定义行为。
 只需重复主机测试时，可运行 `bash tools/run_host_tests.sh`。
 
+小钛 ESP32 线（`firmware/xiaotai-esp32/`）有自己的主机测试，CI 的 `xiaotai-esp32` job 在那个目录里运行；本地怎么跑见那条线的[测试与诊断](../firmware/xiaotai-esp32/docs/测试与诊断.md)。`tools/check.sh` 只校验这条线登记的板卡清单。
+
 本地报告写入 `tests/.local/`，不提交。代码覆盖率报告为
 `tests/.local/reports/product-core-coverage.json`，最低要求如下：
 
