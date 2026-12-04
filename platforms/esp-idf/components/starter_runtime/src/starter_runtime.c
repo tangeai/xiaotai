@@ -74,6 +74,12 @@
 #define XIAOTAI_CALL_CAMERA_ROTATION_JSON "270"
 #endif
 
+#ifdef XIAOTAI_BOARD_VOIP_LEGACY_DOWN_VIDEO_NONE
+#define XIAOTAI_VOIP_DOWN_VIDEO_PROFILE_FIELD "\"down_video_mt\":\"none\","
+#else
+#define XIAOTAI_VOIP_DOWN_VIDEO_PROFILE_FIELD ""
+#endif
+
 #ifdef XIAOTAI_BOARD_VOIP_CAMERA_ROTATION
 #if XIAOTAI_BOARD_VOIP_CAMERA_ROTATION != 0 && XIAOTAI_BOARD_VOIP_CAMERA_ROTATION != 90 && \
     XIAOTAI_BOARD_VOIP_CAMERA_ROTATION != 180 && XIAOTAI_BOARD_VOIP_CAMERA_ROTATION != 270
@@ -1320,6 +1326,7 @@ static void request_device_profile(void)
         XIAOTAI_VOIP_FIT_PROFILE_FIELDS
         "\"audio_rate\":8000,\"audio_channels\":1,"
         "\"up_video_mt\":\"mjpeg\","
+        XIAOTAI_VOIP_DOWN_VIDEO_PROFILE_FIELD
         "\"up_audio_mt\":\"alaw\",\"down_audio_mt\":\"alaw\","
         "\"calling_timeout_sec\":30}}}";
 #endif
