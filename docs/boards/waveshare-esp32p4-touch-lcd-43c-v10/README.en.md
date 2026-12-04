@@ -95,7 +95,7 @@ Project `main/media/media_tuning.h` defines video targets; actual throughput com
 
 | Feature | Device uplink | Device downlink | Capture and presentation |
 | --- | --- | --- | --- |
-| H5 live view | H.264 1280×960, 20 fps, target 3 Mbit/s | H.264 stream 15 | Full 1280×960 capture; H5 rotates clockwise 270° as reported |
+| H5 live view | H.264 1280×960, 20 fps, target 3 Mbit/s | A-law talkback audio (stream 14) | Full 1280×960 capture; H5 rotates clockwise 270° as reported |
 | Device calls | MJPEG 640×480, 8 fps, JPEG quality 75, 4 Mbit/s send budget | MJPEG with P4 hardware JPEG decoding | Full 1280×960 capture scaled by half to UYVY; 640×480 canvas uses `contain`, default local 0° |
 | WeChat VoIP | H.264 Annex-B 320×240, 15 fps, target 200 kbit/s, GOP30 | MJPEG with P4 hardware JPEG decoding | Full 1280×960 capture scaled proportionally; local downlink clockwise 90°, `cover` |
 

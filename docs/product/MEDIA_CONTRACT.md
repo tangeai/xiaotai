@@ -15,16 +15,19 @@ AI 识别结果的独立 PCM 下载与播放见[识别结果音频契约](RECOGN
 
 | 功能 | 设备上行 | 设备下行 | 默认音频合同 | 视频 |
 | --- | --- | --- | --- | --- |
-| H5 实时查看与对讲 | 音频 10、视频 11 | 音频 14、视频 15 | 8 kHz、单声道、A-law | 支持 |
+| H5 实时查看与对讲 | 音频 10、视频 11 | 音频 14 | 8 kHz、单声道、A-law | 支持 |
 | AI 对话 | 音频 1 | 音频 1 | 由会话协商，详见下文 | 默认不发送视频 |
 | 设备呼叫 | 音频 10、视频 11 | 音频 10、视频 11 | 8 kHz、单声道、A-law | 支持 |
 | 微信通话 | 音频 0、视频 1 | 音频 0、视频 1 | 8 kHz、单声道、A-law | 支持 |
 | 多人对讲房间 | 音频 1 | 音频 1 | 8 kHz、单声道、A-law | 当前不使用 |
 
-设备能力上报的 `profiles.stream` 必须同时声明 `up_audio_streamid=10`、
-`up_video_streamid=11`、`down_audio_streamid=14`、`down_video_streamid=15`。
-这些字段以设备视角命名，不能把设备呼叫的双向 10/11 复制到 H5 实时查看配置中。
-流编号声明不代表板卡具备对应的视频解码能力，编码能力仍以实际媒体配置为准。
+设备通过 `POST /v1/device/profile` 上报 `profiles.stream`、`profiles.call` 和
+`profiles.voip`，每个场景填写实际可用的编码。音频发送和播放分别使用 `up_audio_mt`
+和 `down_audio_mt`，视频发送和解码显示分别使用 `up_video_mt` 和 `down_video_mt`。
+`stream` 和 `call` 的编码字段使用数组，`voip` 使用字符串。省略不支持的方向。
+该接口完整替换请求中携带的各个场景，觅感 BK7258 用空的 `profiles.call` 清除旧设备通话能力。
+
+H5 上报 `up_audio_streamid=10`、`up_video_streamid=11` 和 `down_audio_streamid=14`。
 H5 建连后，设备须在本地播放就绪后显式订阅 14 号下行音频流。
 H5 订阅设备的 10 号音频流只打通设备上行，不会自动启用设备下行。
 订阅失败应结束会话并释放媒体资源，不能把单向音频连接标为正常对讲。
@@ -332,7 +335,7 @@ MJPEG（逐帧 JPEG 图像）中的每一帧都能单独解码。H.264 会使用
 | 微雪 P4 4.3，微信通话 | H.264 | 320×240 | 15 fps | 200 kbit/s；保持传感器像素方向，展示旋转按当前能力合同 |
 
 立创 S3 和 M5Stack CoreS3-Lite 的设备互呼为纯音频。微信 VoIP 上报
-`up_video_mt=mjpeg`、`down_video_mt=none`、`no_video=false`。
+`up_video_mt=mjpeg`，省略 `down_video_mt`。
 微信视频通话接通后，设备复用 H5 的摄像头和 JPEG 编码流程，经流 1 上行画面。
 
 立创 S3 和 M5Stack CoreS3-Lite 的微信上行原始画面为 320×240，均上报宽高比
@@ -341,9 +344,12 @@ MJPEG（逐帧 JPEG 图像）中的每一帧都能单独解码。H.264 会使用
 来自手机的视频在 TiRTC 收帧回调直接丢弃。微信音频保持双向 A-law / 8 kHz（流 0）。
 P4 沿用自身通话媒体合同；当前源码的 AI 上行使用 A-law / 16 kHz、下行 Opus / 16 kHz。
 
-两款 BK7258 上报微信视频上行 `h264`、下行 `none`。设备接通视频通话后启动摄像头，
+两款 BK7258 上报微信视频上行 `h264`，省略下行视频编码。设备接通视频通话后启动摄像头，
 手机下行视频不进入解码或显示流程。8 kHz A-law 音频仍双向，使用流 0。
 
+小程序根据 `profiles.voip.up_video_mt` 的有效编码显示「视频通话」。
+设备处理来电和外呼回推时，以本次 `wx_room_type` 选择媒体。`video` 按该板支持的方向启用视频，
+`voice`、缺失或未知值均只启用音频。微雪 P4 的微信视频为 H.264 上行、MJPEG 下行。
 
 服务端能力字段依据 [TiRTC 微信 VoIP 文档](https://github.com/tangeai/tirtc-server-example/blob/main/thing-connect/device-voip.md#1-上报媒体能力)。
 主机测试覆盖能力、呼叫参数、准入、流编号、拥塞和挂断边界；微信画面、方向及双讲仍需实板验收。

@@ -232,7 +232,7 @@ Board configuration and adapter are in `boards/lckfb/esp32s3/`; Hardware IR defi
 
 ### WeChat calls
 
-The current source reports `up_video_mt=mjpeg`, `down_video_mt=none`, and `no_video=false`.
+The WeChat profile reports `up_video_mt=mjpeg` and omits `down_video_mt`.
 During a connected WeChat video call, the device sends 320×240 MJPEG on stream 1 at a target of 8 fps
 and drops incoming video frames. Bidirectional A-law / 8 kHz audio uses stream 0.
 

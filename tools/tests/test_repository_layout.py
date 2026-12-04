@@ -208,7 +208,9 @@ class RepositoryLayoutTests(unittest.TestCase):
         required_details = (
             "H5 实时查看与对讲",
             "音频 10、视频 11",
-            "音频 14、视频 15",
+            "down_audio_streamid=14",
+            "POST /v1/device/profile",
+            "wx_room_type",
             "微信通话",
             "音频 0、视频 1",
             "PCM",
@@ -244,7 +246,7 @@ class RepositoryLayoutTests(unittest.TestCase):
         self.assertIn("房间已保留，再次进入可连接", prototype_js)
         for stream_contract in (
             "音频 10、视频 11",
-            "音频 14、视频 15",
+            "下行：音频 14",
             "音频 0、视频 1",
         ):
             self.assertIn(stream_contract, prototype_js)

@@ -88,7 +88,7 @@ int main(void){
     def test_descriptor_callback_keeps_ringback_while_transport_connects(self):
         source = function(APP.read_text(),'handle_decoded_platform_signal')
         connection=source.index('int rc = xiaotai_tirtc_voip_connect(')
-        start=source.rfind('if (outbound) {',0,connection)
+        start=source.rfind('if (outbound) {', 0, source.rfind('rtos_unlock_mutex', 0, connection))
         end=source.index('} else if (accepted)',connection)+1
         branch=source[start:end]
         run_c(r'''
@@ -99,16 +99,52 @@ int main(void){
 #include "xiaotai_audio.h"
 #define BK_LOGD(...) ((void)0)
 #define BK_LOGI(...) ((void)0)
+#define SESSION_INCOMING_TIMEOUT_MS 30000
+#include "xiaotai_call_protocol.h"
+#include "xiaotai_signal.h"
+#include <string.h>
+#include "xiaotai_runtime.h"
 static xiaotai_call_state_t s_calls;
+static xiaotai_runtime_t s_runtime;
+static int s_runtime_mutex;
+static uint32_t rtos_get_time(void){return 0;}
+static void rtos_unlock_mutex(void *mutex){}
+bool xiaotai_runtime_offer_incoming(xiaotai_runtime_t *rt, xiaotai_session_owner_t owner,
+                                          uint32_t now, uint32_t timeout){return true;}
+bool xiaotai_runtime_cancel_incoming(xiaotai_runtime_t *rt, xiaotai_session_owner_t *owner)
+{assert(0);return false;}
+bool xiaotai_call_state_accept_voip(xiaotai_call_state_t *state, const char *peer,
+                                           const char *token, const char *room, const char *call,
+                                           bool outbound){return true;}
 static xiaotai_call_ring_t ring=XIAOTAI_CALL_RING_OUTGOING;
 static int connections;
+static bool connected_video;
 void xiaotai_audio_service_call_ringtone(xiaotai_call_ring_t kind){ring=kind;}
-static int xiaotai_tirtc_voip_connect(const char *p,const char *t,uint32_t g,bool video){connections++;return 0;}
+static int xiaotai_tirtc_voip_connect(const char *p,const char *t,uint32_t g,bool video){connections++;connected_video=video;return 0;}
 static void finish_voip(uint32_t g,int e){assert(0);}
 static void xiaotai_ui_show_status(const char *s){}
-int main(void){bool outbound=true;uint32_t generation=2;
+static void descriptor(const char *room_type, bool outbound, bool previous_video) {
+ bool accepted=false, stale=false, outbound_mismatch=false;
+ uint32_t generation=2;
+ const char *peer_id="peer", *token="token", *room_id="room", *call_id="call";
+ xiaotai_signal_view_t message={.wx_room_type=room_type};
+ const xiaotai_signal_view_t *signal=&message;
+ s_calls.voip.video=previous_video;
 ''' + branch + r'''
- assert(connections==1 && ring==XIAOTAI_CALL_RING_OUTGOING);
+}
+int main(void) {
+ const char *types[]={NULL, "", "voice", "video", "unknown"};
+ for (unsigned i=0; i<sizeof(types)/sizeof(types[0]); i++) {
+  for (unsigned outgoing=0; outgoing<2; outgoing++) {
+   bool video=i==3;
+   int before=connections;
+   descriptor(types[i], outgoing, !video);
+   assert(s_calls.voip.video==video);
+   assert(connections==before+(int)outgoing);
+   if(outgoing) assert(connected_video==video);
+   assert(ring==XIAOTAI_CALL_RING_OUTGOING);
+  }
+ }
 }
 ''',[ROOT/'product/include',ROOT/'platforms/beken/runtime/include'])
 

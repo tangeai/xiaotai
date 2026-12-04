@@ -47,95 +47,12 @@ room-server ──内部接口──> user-server（验证设备绑定关系）
 
 ### 2.1 设备媒体能力上报
 
-媒体能力与业务场景相关。实时查看、设备通话和微信 VoIP 使用的 SDK、编解码链路或参数可能不同，因此由 `device-server` 统一接收一份按场景分组的能力文档，再拆分保存为多份“设备 + 场景”记录。多人对讲属于设备通话能力，和设备互呼共用 `call`。各场景允许字段和值重复，业务服务建会话时只读取自己的场景，不能把其他场景的能力当作默认值。
+设备使用正式设备 JWT（`mqtt_token`）调用 `POST /v1/device/profile`，通过
+`profiles.stream`、`profiles.call` 和 `profiles.voip` 分别上报实时查看、设备通话和微信 VoIP 的
+媒体方向与编码。请求中的场景分别完整替换已有数据。省略不支持的方向，空场景对象可清除
+此前上报的字段。字段类型与当前板卡使用的媒体参数见[音视频合同](MEDIA_CONTRACT.md)。
 
-新增 `PUT /v1/device/media-capabilities`。请求使用 `Authorization: Bearer <mqtt_token>`；`device_id` 只能从 Token claim 获取，请求体不接受设备 ID。PUT 全量替换该设备的完整能力文档，同一内容重复上报应幂等，并在一个事务中更新所有场景。
-
-```json
-{
-  "schema_version": 1,
-  "stream": {
-    "supported": true,
-    "up_audio_mt": "opus",
-    "up_video_mt": "h264",
-    "down_audio_mts": ["opus", "amr"],
-    "down_video_mts": ["mjpeg", "h264"],
-    "audio_rate": 16000,
-    "audio_channels": 1,
-    "camera_rotation": 90
-  },
-  "call": {
-    "supported": true,
-    "up_audio_mt": "opus",
-    "up_video_mt": "h264",
-    "down_audio_mts": ["opus"],
-    "down_video_mts": ["h264"],
-    "audio_rate": 16000,
-    "audio_channels": 1,
-    "camera_rotation": 90
-  },
-  "voip": {
-    "supported": true,
-    "up_audio_mt": "opus",
-    "up_video_mt": "h265",
-    "down_audio_mts": ["amr", "alaw"],
-    "down_video_mts": ["mjpeg"],
-    "audio_rate": 8000,
-    "audio_channels": 1,
-    "camera_rotation": 90
-  }
-}
-```
-
-字段约束：
-
-| 字段 | 允许值 | 含义 |
-| --- | --- | --- |
-| `schema_version` | `1` | 能力结构版本 |
-| `stream` | object | 实时查看能力 |
-| `call` | object | 设备互呼和多人对讲共用的设备通话能力 |
-| `voip` | object | 微信 VoIP 能力 |
-| `supported` | bool | 设备是否明确支持该场景 |
-| `up_audio_mt` | `pcm/alaw/opus/amr/none` | 设备可用于上行的首选音频格式 |
-| `up_video_mt` | `h264/h265/mjpeg/none` | 设备上行视频格式 |
-| `down_audio_mts` | `pcm/alaw/opus/amr` 的非空去重数组，或 `["none"]` | 设备能接收的下行音频格式，按优先级从高到低排列 |
-| `down_video_mts` | `h264/mjpeg` 的非空去重数组，或 `["none"]` | 设备能接收的下行视频格式，按优先级从高到低排列 |
-| `audio_rate` | `8000/16000` | 当前首选音频采样率 |
-| `audio_channels` | `1/2` | 当前首选声道数 |
-| `camera_rotation` | `0/90/180/270` | 上行摄像头画面顺时针旋转角度 |
-
-每个场景对象都使用同一组媒体字段。上行字段表示该场景当前能够发送的首选格式；下行数组表示该场景可接收的格式集合，首项是设备首选。设备可以针对三个场景分别提交相同或不同的值。例如 `stream` 可上行 H.264，`voip` 可上行 H.265，`call` 可以只上行 Opus 音频。设备互呼和多人对讲的能力相同，因此都读取 `call`。
-
-实际会话格式仍以 Token 参数、Room 协商结果和 SDK 帧头为准，发送帧必须与上报/协商格式一致。各业务服务从自身可输出格式与对应 `scene` 的设备能力中取交集，并按设备上报顺序选择；没有交集时拒绝建立对应媒体轨道并返回明确错误。每次会话保存 `scene`、`capability_version`、`selected_down_audio_mt` 和 `selected_down_video_mt`，便于问题定位。
-
-`device-server` 校验场景键、枚举、数组非空、去重、最大长度和请求大小后保存，并返回文档版本以及各场景的 `capability_version` 与 `updated_at`。建议每个下行数组最多 4 项，请求体上限为 4 KiB；未知场景键、非法旋转角度、未知枚举、重复值、`none` 与其他值并存或其他矛盾组合返回 HTTP 400。
-
-省略某个场景表示“该场景能力未上报”；明确不支持时必须传 `{ "supported": false }`。两者语义不同。`supported=false` 时不得同时携带媒体字段。
-
-`device-server` 同时提供仅供内部服务调用的 `GET /internal/v1/device/{device_id}/media-capabilities?scene={scene}`。实时服务读取 `stream`，设备互呼和 `room-server` 都读取 `call`，微信 VoIP 读取 `voip`。未上报对应场景时明确返回 `capability_not_reported`，默认不跨场景回退；确需兼容时必须由服务端配置明确指定回退场景并记录日志。
-
-`GET /v1/user/device/list` 只返回设备卡片需要的状态、AI（人工智能）角色和多人对讲摘要，
-不携带完整的音视频格式数据。
-
-用户进入“更多 → 设备信息 → 媒体能力”后，再请求三个场景的详细能力。接口使用
-JWT（带签名的登录令牌）校验用户，并确认设备归属。数据库记录是唯一事实源；
-旧设备缺少字段时返回“未上报”，不能根据其他字段猜测。
-
-当前工程的 `POST /v1/voip/device/profile` 已在 `voip-server` 保存通话 profile，且下行字段仍是单值。迁移时把旧接口数据只映射到 `voip` 节点，将旧 `down_audio_mt/down_video_mt` 转成单元素数组；不能复制到 `stream` 或 `call`。新接口如需兼容旧消费者，可在内部读取响应中临时返回数组首项作为同名旧字段。设备逐步改调 `device-server` 并按场景上报，消费者切换完成后停止旧表写入。
-
-第一版上行每个方向上报一个当前格式，下行直接使用多值数组。未来上行也支持动态多格式时，再增加 `up_audio_mts/up_video_mts`，并保留单值字段表达默认发送格式。
-
-建议新增通用表 `device_media_capabilities`：
-
-| 字段 | 类型 | 说明 |
-| --- | --- | --- |
-| `device_id` | varchar(64) 联合主键 | 设备身份 |
-| `scene` | varchar(24) 联合主键 | 业务场景 |
-| `schema_version` | int | 请求结构版本 |
-| `capability_version` | bigint | 该场景每次有效变更后递增 |
-| `profile` | json | 经过校验的该场景能力快照 |
-| `firmware_version` | varchar(64) nullable | 便于排查能力变化 |
-| `updated_at` | datetime | 最近更新时间 |
+多人对讲实际使用的音频编码、采样率和流编号由 Room Token 与会话协商确定。
 
 ## 3. 数据模型
 

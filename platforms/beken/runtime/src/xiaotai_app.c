@@ -2940,13 +2940,12 @@ static void handle_decoded_platform_signal(const xiaotai_signal_view_t *signal,
             if (accepted && !outbound) {
                 accepted = xiaotai_call_state_accept_voip(
                     &s_calls, peer_id, token, room_id, call_id, false);
-                if (accepted) {
-                    s_calls.voip.video = signal->wx_room_type == NULL ||
-                        signal->wx_room_type[0] == '\0' ||
-                        strcmp(signal->wx_room_type, "video") == 0;
-                } else {
+                if (!accepted) {
                     (void)xiaotai_runtime_cancel_incoming(&s_runtime, NULL);
                 }
+            }
+            if (accepted) {
+                s_calls.voip.video = xiaotai_voip_room_uses_video(signal->wx_room_type);
             }
             rtos_unlock_mutex(&s_runtime_mutex);
             if (outbound) {

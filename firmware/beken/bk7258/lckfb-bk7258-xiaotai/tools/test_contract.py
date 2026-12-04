@@ -1181,7 +1181,6 @@ for contract in (
     '\\\"stream\\\"',
     '\\\"call\\\"',
     '\\\"voip\\\"',
-    '\\\"no_video\\\":true',
 ):
     require(contract in ap_sources, f"missing provisioning contract: {contract}")
 
@@ -1191,7 +1190,7 @@ profile_match = re.search(
     re.S,
 )
 require(profile_match is not None, "unified device profile JSON is missing")
-profile_expression = profile_match.group(1)
+profile_expression = re.sub(r"(?m)^#else\n[^#]*#endif", "", profile_match.group(1))
 for macro, text in {
     "XIAOTAI_BOARD_MODEL": "lckfb-bk7258",
     "XIAOTAI_FIRMWARE_FAMILY": "xiaotai",
@@ -1222,29 +1221,28 @@ stream_fields = {
     "down_video_streamid",
     "up_audio_mt", "up_video_mt", "down_audio_mt", "down_video_mt",
     "audio_rate", "audio_channels", "camera_rotation", "hor_mirror",
-    "vert_mirror", "no_video", "aspect_ratio", "object_fit",
+    "vert_mirror", "aspect_ratio", "object_fit",
 }
 require(set(profile["profiles"]["stream"]) <= stream_fields,
         "STREAM profile contains unsupported fields")
-require(profile["profiles"]["stream"]["no_video"] is False,
-        "STREAM must advertise the implemented native H264 path")
+require(all("no_video" not in scene for scene in profile["profiles"].values()),
+        "directional media capability must omit no_video")
 require(profile["profiles"]["stream"]["up_video_mt"] == ["h264"],
         "STREAM must advertise H264 only")
 require(profile["profiles"]["stream"]["aspect_ratio"] == "4:3" and
         profile["profiles"]["stream"]["object_fit"] == "contain",
         "STREAM must describe the diagnostic VGA camera geometry with accepted fields")
-require(profile["profiles"]["call"]["no_video"] is True,
+require(not {"up_video_mt", "down_video_mt"} & profile["profiles"]["call"].keys(),
         "device calls must report audio-only")
 voip_profile = profile["profiles"]["voip"]
 require(profile["profiles"]["stream"]["camera_rotation"] == 90 and voip_profile["camera_rotation"] == 0,
         "H5 and WeChat must report their independent presentation angles")
-require(voip_profile["no_video"] is False and
-        (voip_profile["up_video_mt"], voip_profile["down_video_mt"]) == ("h264", "none"),
+require(voip_profile["up_video_mt"] == "h264" and "down_video_mt" not in voip_profile,
         "WeChat calls must report H264 video uplink only")
 require((profile["profiles"]["stream"]["up_audio_streamid"],
          profile["profiles"]["stream"]["down_audio_streamid"]) == (10, 14) and
-        (profile["profiles"]["stream"]["up_video_streamid"],
-         profile["profiles"]["stream"]["down_video_streamid"]) == (11, 15),
+        profile["profiles"]["stream"]["up_video_streamid"] == 11 and
+        "down_video_streamid" not in profile["profiles"]["stream"],
         "STREAM profile must explicitly route H5 media to the firmware stream IDs")
 require(profile["profiles"]["voip"]["down_audio_mt"] == "alaw",
         "VoIP downlink audio contract changed")
