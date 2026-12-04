@@ -424,7 +424,9 @@ Old versions in screenshots are examples; update screenshots when UI or actions 
 1. Before upload, list board ID, product version, tag, title, asset names, and source commit; compare each against the unified naming policy and actual artifacts. Read online metadata before replacing an existing Release.
 2. Check BIN/ELF, manifest, and actual flashed-file identities and SHA-256. State original paths, versions, and full hashes; label exported packages as copies.
 3. Describe additions, changes, and this image's hardware results. Old board bring-up cannot replace acceptance of the exact artifact. Keep untested packages as `BUILD_VERIFIED_HIL_PENDING`; publish them only under the beta pre-release rules.
-4. After publishing, read back GitHub titles, tags, and asset names, check remote hashes, and verify public downloads. Report publication complete only when all match; fix naming mismatches before handoff.
+4. Follow the [unified release policy](docs/development/release-policy.en.md#release-gates-and-workflow)
+   to read back the GitHub title, tag, publication status, and assets. Compare remote asset byte counts and
+   SHA-256 digests with the local manifest and confirm that public links are reachable.
 
 `tools/release_firmware.py` verifies internal package sizes, SHA-256, and release-note structure.
 Its legacy board tag/title output is not public naming; check public names against the unified policy.
