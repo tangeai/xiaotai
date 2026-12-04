@@ -24,6 +24,20 @@
 固件下载、功能范围和已知问题见各板发布说明；烧录、配网和开发步骤见对应开发板指南。
 “已实板验证”仅指已有记录中的固件与测试范围，不表示任意源码构建均已验收。
 
+<a id="xiaotai-esp32-boards"></a>
+
+## 小钛 ESP32 仓库支持的开发板
+
+下面三块板的固件和源码在[小钛 ESP32 仓库](https://github.com/tangeai/xiaotai-esp32)（`tangeai/xiaotai-esp32`），
+不在本仓库的板卡清单里。固件从那里的 [Release](https://github.com/tangeai/xiaotai-esp32/releases/latest) 下载：按文件名里的固件关键字选完整镜像
+（以 `_merged.bin` 结尾，从 `0x0` 写入，会覆盖已保存的 Wi-Fi 和绑定信息）。烧录、配网、功能和编译见各板页面（中文）。
+
+| 厂商与型号 | 芯片 | 屏幕与摄像头 | 主要功能 | 固件关键字 | 开发板页面 |
+|---|---|---|---|---|---|
+| GUITION JC1060F570C（模组 ESP32-S31-WROOM-3-N16R16V） | ESP32-S31 | 7 寸 1024×600 触摸屏，无摄像头 | AI 对话、设备对讲、微信语音通话、多人对讲、实时查看（声音）、门禁 | `guition-esp32s31` | [GUITION JC1060F570C](https://github.com/tangeai/xiaotai-esp32/blob/main/docs/开发板/GUITION-JC1060F570C.md) |
+| 启明云端 WT99P461-S1（硬件版本 1V1） | ESP32-P4，Wi-Fi 由 ESP32-C61 提供 | 1024×600 触摸屏，有摄像头 | 门禁、AI 对话、AI 看图、设备对讲、微信语音和视频通话、多人对讲、实时查看 | `qiming-esp32p4` | [WT99P461-S1](https://github.com/tangeai/xiaotai-esp32/blob/main/docs/开发板/WT99P461-S1.md) |
+| Xmini C3（硬件版本 V3） | ESP32-C3 | 128×64 单色屏，一个按键，无摄像头 | AI 对话、设备对讲、微信语音通话、多人对讲、实时查看（声音）、门铃室外机 | `xmini-esp32c3` | [Xmini C3](https://github.com/tangeai/xiaotai-esp32/blob/main/docs/开发板/Xmini-C3.md) |
+
 新增板卡时同步更新 manifest（板卡清单）、板级短 README 和本目录下的完整使用文档。
 板卡照片须与实际硬件版本一致，不能用其他版本或尺寸的照片代替。
 

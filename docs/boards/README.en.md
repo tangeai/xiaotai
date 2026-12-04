@@ -22,6 +22,22 @@ USB ports, download mode, flash addresses, and image counts are board-specific.
 
 See release notes for downloads, feature scope, and known issues, and board guides for flashing, setup, and development. Hardware validation applies only to the recorded firmware and scope, not arbitrary source builds.
 
+<a id="xiaotai-esp32-boards"></a>
+
+## Boards supported by the XiaoTai ESP32 repository
+
+Firmware and source for the three boards below live in the [XiaoTai ESP32 repository](https://github.com/tangeai/xiaotai-esp32) (`tangeai/xiaotai-esp32`), not in this repository's board manifests.
+
+Download firmware from its [Releases](https://github.com/tangeai/xiaotai-esp32/releases/latest): pick the complete image whose file name contains the firmware keyword. It ends in `_merged.bin`, is written from `0x0`, and overwrites the saved Wi-Fi and binding information.
+
+Flashing, network setup, features, and building are described on each board page (in Chinese).
+
+| Vendor and model | Chip | Display and camera | Main features | Firmware keyword | Board page |
+|---|---|---|---|---|---|
+| GUITION JC1060F570C (module ESP32-S31-WROOM-3-N16R16V) | ESP32-S31 | 7-inch 1024×600 touchscreen, no camera | AI chat, device intercom, WeChat voice calls, group talk, live view (audio), door entry | `guition-esp32s31` | [GUITION JC1060F570C](https://github.com/tangeai/xiaotai-esp32/blob/main/docs/开发板/GUITION-JC1060F570C.md) (Chinese) |
+| Wireless-Tag WT99P461-S1 (hardware revision 1V1) | ESP32-P4, Wi-Fi from an ESP32-C61 | 1024×600 touchscreen, camera | Door entry, AI chat, AI vision, device intercom, WeChat voice and video calls, group talk, live view | `qiming-esp32p4` | [WT99P461-S1](https://github.com/tangeai/xiaotai-esp32/blob/main/docs/开发板/WT99P461-S1.md) (Chinese) |
+| Xmini C3 (hardware revision V3) | ESP32-C3 | 128×64 monochrome display, one button, no camera | AI chat, device intercom, WeChat voice calls, group talk, live view (audio), doorbell outdoor unit | `xmini-esp32c3` | [Xmini C3](https://github.com/tangeai/xiaotai-esp32/blob/main/docs/开发板/Xmini-C3.md) (Chinese) |
+
 When adding a board, update the manifest, short board README, and full guide here. Photos must match the actual hardware revision; do not substitute another revision or display size.
 
 TODO: Complete per-board validation dates, serial-log summaries, feature matrices, PCB and chip revisions, and Hardware IR tied to firmware SHA-256. This fills evidence gaps without changing the fact that the boards have previously run successfully.

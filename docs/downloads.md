@@ -105,6 +105,13 @@ M5Stack CoreS3-Lite / M5Stack CoreS3-Lite
 
 归档保留实际内嵌版本与哈希，供复现历史使用；当前使用上方 v2.1.0。
 
+<a id="xiaotai-esp32-boards"></a>
+
+## 小钛 ESP32 仓库的开发板
+
+GUITION JC1060F570C（ESP32-S31）、启明云端 WT99P461-S1（ESP32-P4）和 Xmini C3（ESP32-C3）的固件不在本页的统一发行里，
+从[小钛 ESP32 仓库的 Release](https://github.com/tangeai/xiaotai-esp32/releases/latest) 下载；怎么选文件见[开发板目录](boards/README.md#xiaotai-esp32-boards)。
+
 ## 二次开发
 
 先阅读[架构与二次开发](../ARCHITECTURE.md)，工具链、SDK、原生工程、编译与调试步骤见各板指南。

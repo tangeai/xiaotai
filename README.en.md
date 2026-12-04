@@ -84,7 +84,7 @@ ESP32-S3 / ESP32-P4 use **ESP-IDF v6.1.1**. Run `. tools/activate_esp_idf.sh` be
 
 The repositories below cover other hardware lines of the same product; firmware and development for the five boards above stay in this repository (`tangeai/xiaotai`):
 
-- XiaoTai ESP32: [tangeai/xiaotai-esp32](https://github.com/tangeai/xiaotai-esp32)
+- XiaoTai ESP32: [tangeai/xiaotai-esp32](https://github.com/tangeai/xiaotai-esp32). It also supports GUITION JC1060F570C (ESP32-S31), Wireless-Tag WT99P461-S1 (ESP32-P4), and Xmini C3 (ESP32-C3); see the [board catalog](docs/boards/README.en.md#xiaotai-esp32-boards).
 - XiaoTai Lierda: [tangeai/xiaotai-lierda](https://github.com/tangeai/xiaotai-lierda)
 
 ## Next steps

@@ -106,6 +106,14 @@ For the **8 MiB Flash, dual-eye-display** board.
 
 Archives retain actual embedded versions and hashes. They are for historical reproduction; current use is v2.1.0 above.
 
+<a id="xiaotai-esp32-boards"></a>
+
+## Boards in the XiaoTai ESP32 repository
+
+Firmware for GUITION JC1060F570C (ESP32-S31), Wireless-Tag WT99P461-S1 (ESP32-P4), and Xmini C3 (ESP32-C3) is not part of this unified distribution.
+
+Download it from the [XiaoTai ESP32 Releases](https://github.com/tangeai/xiaotai-esp32/releases/latest); the [board catalog](boards/README.en.md#xiaotai-esp32-boards) explains which file to pick.
+
 ## Development
 
 Start with [Architecture](../ARCHITECTURE.en.md) and the board guides for SDKs, native project paths, build and debugging steps. Use [source setup](../README.en.md#build-from-source) and `tools/build.py --board <board-id>`; select the correct M5 screen variant.

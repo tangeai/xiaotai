@@ -86,7 +86,7 @@ SDK（软件开发工具包）和工具链。测试、打包与发布要求见[�
 
 以下仓库为同一产品的其他硬件线；上表五块开发板的固件下载与开发入口均在本仓库（`tangeai/xiaotai`）：
 
-- 小钛 ESP32：[tangeai/xiaotai-esp32](https://github.com/tangeai/xiaotai-esp32)
+- 小钛 ESP32：[tangeai/xiaotai-esp32](https://github.com/tangeai/xiaotai-esp32)。另外支持 GUITION JC1060F570C（ESP32-S31）、启明云端 WT99P461-S1（ESP32-P4）和 Xmini C3（ESP32-C3），见[开发板目录](docs/boards/README.md#xiaotai-esp32-boards)。
 - 小钛 Lierda（利尔达）：[tangeai/xiaotai-lierda](https://github.com/tangeai/xiaotai-lierda)
 
 ## 下一步
