@@ -84,7 +84,8 @@ assert "up_video_mt" not in s3["profiles"]["call"]
 assert "down_video_mt" not in s3["profiles"]["call"]
 s3_voip = s3["profiles"]["voip"]
 assert s3_voip["up_video_mt"] == "mjpeg"
-assert "down_video_mt" not in s3_voip
+assert s3_voip.get("down_video_mt") == "none"
+assert bk_profile["profiles"]["voip"].get("down_video_mt") == "none"
 assert (s3_voip["screen_width"], s3_voip["screen_height"]) == (320, 240)
 profile_function = source[start:source.index("static void handle_voip_profile", start)]
 assert 'PLATFORM_SERVICE_DEVICE, "/v1/device/profile"' in profile_function

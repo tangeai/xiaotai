@@ -129,7 +129,7 @@ static const char s_device_profile[] =
 #endif
     "\"voip\":{"
     "\"audio_rate\":8000,\"audio_channels\":1,"
-    "\"up_video_mt\":\"h264\","
+    "\"up_video_mt\":\"h264\",\"down_video_mt\":\"none\","
     "\"up_audio_mt\":\"alaw\",\"down_audio_mt\":\"alaw\","
 #if defined(XIAOTAI_VOIP_CAMERA_ROTATION)
     "\"camera_rotation\":" XIAOTAI_STRINGIFY(XIAOTAI_VOIP_CAMERA_ROTATION) ","

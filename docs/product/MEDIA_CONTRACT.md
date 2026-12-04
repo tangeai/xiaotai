@@ -24,7 +24,7 @@ AI 识别结果的独立 PCM 下载与播放见[识别结果音频契约](RECOGN
 设备通过 `POST /v1/device/profile` 上报 `profiles.stream`、`profiles.call` 和
 `profiles.voip`，每个场景填写实际可用的编码。音频发送和播放分别使用 `up_audio_mt`
 和 `down_audio_mt`，视频发送和解码显示分别使用 `up_video_mt` 和 `down_video_mt`。
-`stream` 和 `call` 的编码字段使用数组，`voip` 使用字符串。省略不支持的方向。
+`stream` 和 `call` 的编码字段使用数组，`voip` 使用字符串。省略不支持的方向，单向微信视频使用下文的兼容值。
 该接口完整替换请求中携带的各个场景，觅感 BK7258 用空的 `profiles.call` 清除旧设备通话能力。
 
 H5 上报 `up_audio_streamid=10`、`up_video_streamid=11` 和 `down_audio_streamid=14`。
@@ -335,8 +335,7 @@ MJPEG（逐帧 JPEG 图像）中的每一帧都能单独解码。H.264 会使用
 | 微雪 P4 4.3，微信通话 | H.264 | 320×240 | 15 fps | 200 kbit/s；保持传感器像素方向，展示旋转按当前能力合同 |
 
 立创 S3 和 M5Stack CoreS3-Lite 的设备互呼为纯音频。微信 VoIP 上报
-`up_video_mt=mjpeg`。立创 S3 显式上报 `down_video_mt=none`，兼容旧小程序的视频建连。
-M5Stack CoreS3-Lite 省略 `down_video_mt`。
+`up_video_mt=mjpeg`、`down_video_mt=none`。显式的 `none` 用于兼容旧小程序的视频建连。
 微信视频通话接通后，设备复用 H5 的摄像头和 JPEG 编码流程，经流 1 上行画面。
 
 立创 S3 和 M5Stack CoreS3-Lite 的微信上行原始画面为 320×240，均上报宽高比
@@ -345,7 +344,7 @@ M5Stack CoreS3-Lite 省略 `down_video_mt`。
 来自手机的视频在 TiRTC 收帧回调直接丢弃。微信音频保持双向 A-law / 8 kHz（流 0）。
 P4 沿用自身通话媒体合同；当前源码的 AI 上行使用 A-law / 16 kHz、下行 Opus / 16 kHz。
 
-两款 BK7258 上报微信视频上行 `h264`，省略下行视频编码。设备接通视频通话后启动摄像头，
+两款 BK7258 上报微信视频上行 `h264`，下行显式上报 `none`。设备接通视频通话后启动摄像头，
 手机下行视频不进入解码或显示流程。8 kHz A-law 音频仍双向，使用流 0。
 
 小程序根据 `profiles.voip.up_video_mt` 的有效编码显示「视频通话」。

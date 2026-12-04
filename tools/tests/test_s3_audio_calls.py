@@ -23,10 +23,7 @@ class CoreS3Calls(unittest.TestCase):
         profiles = requests(self.board)['/v1/device/profile']['profiles']
         self.assertNotIn('no_video', profiles['voip'])
         self.assertEqual(profiles['voip']['up_video_mt'], 'mjpeg')
-        if self.board == 'lckfb':
-            self.assertEqual(profiles['voip'].get('down_video_mt'), 'none')
-        else:
-            self.assertNotIn('down_video_mt', profiles['voip'])
+        self.assertEqual(profiles['voip'].get('down_video_mt'), 'none')
         self.assertEqual(profiles['voip']['up_audio_mt'], 'alaw')
         self.assertEqual(profiles['voip']['audio_rate'], 8000)
         self.assertEqual(profiles['voip']['down_audio_mt'], 'alaw')
