@@ -34,6 +34,8 @@ firmware/**/output/
 # ESP-IDF generated build output.
 **/build/
 **/build-*/
+# The XiaoTai ESP32 line keeps board build scripts in boards/<vendor>/<board>/build-support/.
+!firmware/xiaotai-esp32/boards/**/build-support/
 **/sdkconfig
 **/sdkconfig.old
 
