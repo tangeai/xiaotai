@@ -55,14 +55,14 @@ adb shell cat /proc/device-tree/model
 
 ```sh
 df -k /tmp /userdata
-ls -ld /etc/init.d /run /userdata /usr/share/udhcpc/default.script.d
+ls -ldn /etc/init.d /run /userdata /usr/share/udhcpc/default.script.d
 ip link show wlan0
 ls -l /dev/fb0 /dev/input
 cat /proc/asound/cards
 date -u
 ```
 
-应用安装需要可写的 `/userdata`、`/etc/init.d` 和 `/usr/share/udhcpc/default.script.d`。首次安装前，先在基础系统上分别确认屏幕、触摸和摄像头。
+安装前确认上述四个系统目录均存在、可写且由 root（UID 0）拥有，组和其他用户无写权限，目录本身不能是符号链接。自编译镜像若带入编译主机的 UID，应比对同次 Buildroot 生成的 `rootfs.tar`，在镜像打包阶段恢复正确的文件属主和权限。首次安装前，先在基础系统上分别确认屏幕、触摸和摄像头。
 
 #### 4.1 点亮 LF40-720720-ARK 并启用触摸
 

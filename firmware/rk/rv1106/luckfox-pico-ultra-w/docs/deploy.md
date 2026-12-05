@@ -18,7 +18,7 @@
 adb devices
 adb shell id -u
 adb shell df -k /tmp /userdata
-adb shell ls -ld /etc/init.d /run /usr/share/udhcpc/default.script.d
+adb shell ls -ldn /etc/init.d /run /userdata /usr/share/udhcpc/default.script.d
 ```
 
 确认 `adb devices` 显示 `device`、`id -u` 输出 `0`。如果已有应用，还可用下面两行查看当前和上一版本：
@@ -34,7 +34,7 @@ adb shell readlink /userdata/luckfox-tirtc/previous
 
 ## 3. 上传并校验应用包
 
-在**电脑**从含有 RV1106 `Makefile` 和 `dist/` 的应用目录运行。临时目录由 root 创建，本示例要求该目录尚不存在，以免误用旧包。若 `mkdir` 失败，先检查原因再继续：
+在**运行 ADB 的电脑**上执行，当前目录下应能找到 `dist/customer-001.tar`。临时目录由 root 创建，本示例要求该目录尚不存在，以免误用旧包。若 `mkdir` 失败，先检查原因再继续：
 
 ```sh
 adb shell mkdir -m 700 /tmp/install-customer-001
@@ -91,6 +91,7 @@ rmdir /tmp/install-customer-001
 | --- | --- |
 | 上传前 ADB 列表为空 | 检查板子是否正常启动、数据线、主机 USB 归属。Windows 烧录工具中的 MaskRom/Loader 与应用安装使用的 ADB 是两个模式 |
 | `Release already exists` | 核对 `current`、`previous` 和待安装包。要部署已修改的构建，使用新版本号重新打包 |
+| `DHCP hook directory unavailable` 或 `Unsafe installation parent` | 核对系统目录是否存在，属主 UID 是否为 0，以及组和其他用户是否无写权限。自编译镜像请按[系统检查](flash.md#4-正常启动并核对系统)核对打包权限 |
 | 安装预检提示无法读取 `wlan0` 的 MAC | 在板端执行 `ip link show wlan0`。若接口缺失，检查 Wi-Fi 模组、系统镜像和驱动，确认 `/sys/class/net/wlan0/address` 可读后再安装 |
 | `Unsafe package`、校验失败、无法运行新程序 | 重新核对普通 tar 的 SHA-256 和来源，确认使用本文的 root 解包步骤、匹配的 SDK/ABI 和配套库。在 Windows 解压再逐文件上传易丢失权限和符号链接 |
 | `No space left on device` | 查看 `df -k /tmp /userdata`，确认问题出现在上传、解包还是复制版本阶段。先保留失败记录和能启动的版本 |

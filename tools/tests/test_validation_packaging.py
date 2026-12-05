@@ -1,3 +1,5 @@
+from contextlib import redirect_stderr
+from io import StringIO
 from pathlib import Path
 import sys
 import unittest
@@ -24,6 +26,20 @@ class ValidationPackagingTests(unittest.TestCase):
                 packaging.main()
         self.assertEqual(error.exception.code, 2)
         package.assert_not_called()
+
+    def test_missing_mcu_batch_artifacts_suggest_only_mcu_builds(self):
+        output = StringIO()
+        with mock.patch.object(sys, "argv", ["package_validation_firmware.py"]), \
+             mock.patch.object(packaging, "package_candidates", side_effect=FileNotFoundError("missing image")), \
+             redirect_stderr(output):
+            with self.assertRaises(SystemExit) as error:
+                packaging.main()
+        self.assertEqual(error.exception.code, 1)
+        commands = output.getvalue()
+        self.assertIn("tools/build.py --board lckfb-bk7258", commands)
+        self.assertIn("tools/build.py --board lckfb-esp32s3", commands)
+        self.assertNotIn("--board rv1106", commands)
+        self.assertNotIn("--all", commands)
 
     def test_default_repackage_archives_old_delivery_only_after_success(self):
         with tempfile.TemporaryDirectory() as temp:

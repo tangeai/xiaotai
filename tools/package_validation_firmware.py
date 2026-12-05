@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package every registered XiaoTai board build for hardware validation."""
+"""Package registered XiaoTai MCU firmware builds for hardware validation."""
 
 from __future__ import annotations
 
@@ -310,11 +310,14 @@ def main() -> int:
         else:
             artifacts = package_candidates(root, mcu_boards, selected, args)
     except FileNotFoundError as exc:
-        selection = f"--board {selected[0].id}" if args.board else "--all"
         variant = f" --variant {args.variant}" if args.variant else ""
         profile = " --release" if args.beken_build_profile == "release" else ""
+        commands = "".join(
+            f"  python3 tools/build.py --board {board.id}{variant}{profile}\n"
+            for board in selected
+        )
         parser.exit(1, f"{parser.prog}: {exc}\n"
-                    f"Build the selected firmware first: python3 tools/build.py {selection}{variant}{profile}\n")
+                    f"Build the selected MCU firmware first:\n{commands}")
     except subprocess.CalledProcessError as exc:
         parser.exit(1, f"{parser.prog}: ESP image merge failed (exit {exc.returncode})\n"
                     f"{exc.stderr or exc.stdout or 'esptool failed'}\n")
