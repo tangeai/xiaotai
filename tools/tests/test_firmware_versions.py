@@ -14,6 +14,7 @@ sys.path.insert(0, str(REPO_ROOT / "tools"))
 
 from build import build_environment
 import build
+from firmware.board_registry import MCU_PLATFORMS
 from firmware.firmware_version import FirmwareVersion, read_board_version, reserve_esp_build
 
 
@@ -79,15 +80,31 @@ class FirmwareVersionTests(unittest.TestCase):
         self.assertIsNotNone(match)
         self.assertRegex(match.group(1), rf"^{SEMVER.pattern}$")
 
-    def test_boards_select_the_expected_product_version(self):
+    def test_mcu_boards_select_the_expected_product_version(self):
         for board in build.load_boards(REPO_ROOT):
+            if board.data["platform"] not in MCU_PLATFORMS:
+                continue
             with self.subTest(board=board.id):
                 expected = "2.1.2"
                 self.assertEqual(str(read_board_version(REPO_ROOT, board.id)), expected)
 
+    def test_dispatches_rk_application_with_its_own_version(self):
+        with mock.patch.object(sys, "argv", ["build.py", "--board", "rv1106",
+                                             "--app-version", "dev-001"]), \
+             mock.patch.object(build, "read_board_version") as read, \
+             mock.patch.object(build.subprocess, "run",
+                               return_value=SimpleNamespace(returncode=0)) as run, \
+             mock.patch("builtins.print"):
+            self.assertEqual(build.main(), 0)
+        read.assert_not_called()
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0], ["bash", "scripts/build-release.sh", "dev-001"])
+        self.assertEqual(run.call_args.kwargs["cwd"],
+                         REPO_ROOT / "firmware/rk/rv1106/luckfox-pico-ultra-w")
+
     def dispatch(self, *, release=False, dry_run=False, return_code=0):
         args = SimpleNamespace(list_boards=False, validate=False, all=False,
-                               board="lckfb-esp32s3", variant=None,
+                               board="lckfb-esp32s3", variant=None, app_version=None,
                                release=release, dry_run=dry_run, keep_going=False)
         board = SimpleNamespace(id=args.board, data={"platform": "esp-idf"},
                                 default_variant=lambda: "default")
@@ -123,7 +140,7 @@ class FirmwareVersionTests(unittest.TestCase):
             driver.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > selected-arguments\n')
             driver.chmod(0o755)
             args = SimpleNamespace(list_boards=False, validate=False, all=False,
-                                   board="m5stack-cores3-lite", variant=None,
+                                   board="m5stack-cores3-lite", variant=None, app_version=None,
                                    release=False, dry_run=False, keep_going=False)
             board = SimpleNamespace(id=args.board, data={"platform": "esp-idf"},
                                     default_variant=lambda: "ili9342c")
@@ -201,7 +218,7 @@ class FirmwareVersionTests(unittest.TestCase):
             counter.write_text("0\n")
             (project / "CMakeLists.txt").write_text('set(PROJECT_VER "1.0.1")\n')
             args = SimpleNamespace(list_boards=False, validate=False, all=False,
-                board="lckfb-esp32s3", variant=None, release=True,
+                board="lckfb-esp32s3", variant=None, app_version=None, release=True,
                 dry_run=False, keep_going=False)
             board = SimpleNamespace(id=args.board, data={"platform": "esp-idf"},
                                     default_variant=lambda: "default")

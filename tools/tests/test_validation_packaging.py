@@ -17,6 +17,14 @@ from package_validation_firmware import beken_build_root, package_beken, verific
 
 
 class ValidationPackagingTests(unittest.TestCase):
+    def test_rejects_rk_application_in_mcu_packager(self):
+        with mock.patch.object(sys, 'argv', ['package_validation_firmware.py', '--board', 'rv1106']), \
+             mock.patch.object(packaging, 'package_candidates') as package:
+            with self.assertRaises(SystemExit) as error:
+                packaging.main()
+        self.assertEqual(error.exception.code, 2)
+        package.assert_not_called()
+
     def test_default_repackage_archives_old_delivery_only_after_success(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -98,6 +106,7 @@ class ValidationPackagingTests(unittest.TestCase):
                 Board(root / 'esp.json', {
                     'id': 'lckfb-esp32s3', 'project_dir': esp_project, 'platform': 'esp-idf',
                 }),
+                Board(root / 'rk.json', {'id': 'rv1106', 'platform': 'rk'}),
             ]
             for project, name, version in (
                 (bk_project, 'VERSION.md', '`2.0.0`\n'),
@@ -126,7 +135,7 @@ class ValidationPackagingTests(unittest.TestCase):
                  mock.patch.object(packaging, 'merge_package', side_effect=merge_package):
                 self.assertEqual(packaging.main(), 0)
 
-            for version, board in zip(('2.0.0', '2.1.0'), boards):
+            for version, board in zip(('2.0.0', '2.1.0'), boards[:2]):
                 output = root / 'output' / 'validation' / f'{version}-candidate' / board.id
                 self.assertTrue((output / 'test-validation.zip').is_file())
                 self.assertTrue((output / 'SHA256SUMS').is_file())

@@ -1,0 +1,18 @@
+{
+  "board": "Luckfox Pico Ultra W / RV1106 / eMMC",
+  "camera": "MIS5001",
+  "sdk_gitee_commit": "aaecc58d9366685751914373b774ec6a7d9b18db",
+  "sdk_corresponding_github_commit": "824b817f889c2cbff1d48fcdb18ab494a68f69d1",
+  "board_config": "project/cfg/BoardConfig_IPC/BoardConfig-EMMC-Buildroot-RV1106_Luckfox_Pico_Ultra-IPC.mk",
+  "build_container": "luckfoxtech/luckfox_pico:1.0",
+  "container_manifest_digest": "sha256:915d44588085826cbeda4b969dbbe7d5e54bf779ba36cda3c5072ee9533e0417",
+  "update_image_sha256": "749a0544fb3285a1a2b2da4c93d960f8dd4f19e30d801ffed8eb7c1644e75327",
+  "update_image_bytes": 478141002,
+  "libc": "uClibc 1.0.31 ARMv7 hard-float",
+  "kernel": "Linux 5.10.160 #2 Fri Oct 23 23:32:51 HKT 2026",
+  "runtime_adjustments": [
+    "Disable original RKIPC NTP client, which adds 28800 seconds to the epoch; use system ntpd and /etc/TZ=CST-8",
+    "Exclude wlan0 and usb0 from dhcpcd; retain vendor-managed WLAN udhcpc and static USB network",
+    "Keep WLAN configuration private on the board, outside the application release"
+  ]
+}

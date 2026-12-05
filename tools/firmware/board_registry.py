@@ -6,15 +6,19 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
 
 ID_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+APP_VERSION_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 PLATFORM_TARGETS = {
     "esp-idf": {"esp32s3", "esp32p4"},
     "beken": {"bk7258", "bk7259"},
+    "rk": {"rv1106"},
 }
+MCU_PLATFORMS = {"esp-idf", "beken"}
 MIGRATION_STAGES = {"legacy-project", "platform-project", "board-adapter"}
 
 
@@ -220,6 +224,8 @@ def validate_manifest(
         raise ManifestError("variant names must be unique")
     if default_count != 1:
         raise ManifestError("exactly one variant must be default")
+    if platform == "rk" and variant_names != ["default"]:
+        raise ManifestError("RK application builds require a single default variant")
 
     migration = _require_type(data, "migration", dict)
     if set(migration) != {"stage"} or migration["stage"] not in MIGRATION_STAGES:
@@ -228,11 +234,13 @@ def validate_manifest(
     project_dir = _resolve_inside(root, data["project_dir"], "project_dir")
     if not project_dir.is_dir():
         raise ManifestError(f"project_dir does not exist: {data['project_dir']}")
-    required_marker = "CMakeLists.txt"
+    required_marker = "Makefile" if platform == "rk" else "CMakeLists.txt"
     if not (project_dir / required_marker).is_file():
         raise ManifestError(f"project_dir is missing {required_marker}")
     if platform == "beken" and not (project_dir / "tools" / "build.sh").is_file():
         raise ManifestError("Beken project is missing tools/build.sh")
+    if platform == "rk" and not (project_dir / "scripts" / "build-release.sh").is_file():
+        raise ManifestError("RK project is missing scripts/build-release.sh")
     if not (path.parent / "README.md").is_file():
         raise ManifestError("board directory is missing README.md")
 
@@ -291,15 +299,26 @@ def find_board(boards: Iterable[Board], board_id: str) -> Board:
     return matches[0]
 
 
-def build_command(root: Path, board: Board, variant: str) -> tuple[list[str], Path]:
+def build_command(root: Path, board: Board, variant: str,
+                  app_version: str | None = None) -> tuple[list[str], Path]:
     if not board.has_variant(variant):
         raise ManifestError(f"{board.id}: unknown variant {variant}")
     project_dir = board.project_path(root)
-    if board.data["platform"] == "esp-idf":
+    platform = board.data["platform"]
+    if app_version is not None and platform != "rk":
+        raise ManifestError("--app-version requires an RK application board")
+    if platform == "esp-idf":
         if len(board.data["variants"]) > 1 or variant != "default":
             # Forward named singleton variants to override stale native caches.
             return ["idf.py", f"-DXIAOTAI_BOARD_VARIANT={variant}", "build"], project_dir
         return ["idf.py", "build"], project_dir
-    if board.data["platform"] == "beken":
+    if platform == "beken":
         return ["bash", "tools/build.sh", *([variant] if len(board.data["variants"]) > 1 else [])], project_dir
-    raise ManifestError(f"unsupported platform: {board.data['platform']}")
+    if platform == "rk":
+        version = app_version
+        if version is None:
+            version = datetime.now(timezone.utc).strftime("dev-%Y%m%d-%H%M%S-%f")
+        if not APP_VERSION_PATTERN.fullmatch(version):
+            raise ManifestError(f"{board.id}: invalid application version")
+        return ["bash", "scripts/build-release.sh", version], project_dir
+    raise ManifestError(f"unsupported platform: {platform}")

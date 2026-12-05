@@ -1,0 +1,138 @@
+#!/bin/sh
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+APP=/userdata/luckfox-tirtc/current
+RUN=/run/luckfox-tirtc
+# Init does not source the vendor's interactive-shell environment. Use only
+# this release's complete private library directory, including runtime plugins.
+LD_LIBRARY_PATH="$APP/lib"
+export LD_LIBRARY_PATH
+TZ=CST-8
+export TZ
+# Pre-rotate only the WeChat encoder stream to match the plugin's native input.
+# Keep the upstream camera profile at 0 to avoid a second encoder rotation.
+# Phone-to-LCD JPEG orientation is a separate policy in the media adapter.
+LUCKFOX_VOIP_ENCODER_ROTATION=${LUCKFOX_VOIP_ENCODER_ROTATION:-270}
+VOIP_CAMERA_ROTATION=${VOIP_CAMERA_ROTATION:-0}
+# Preserve source proportions in the WeChat call UI; STREAM remains unchanged.
+VOIP_OBJECT_FIT=${VOIP_OBJECT_FIT:-contain}
+# Match the official device VOIP downlink profile without changing AI Opus16.
+VOIP_DOWN_AUDIO_FORMAT=${VOIP_DOWN_AUDIO_FORMAT:-alaw_8khz}
+# The logical video receive area requests WeChat's bounded 320-pixel tier;
+# the display worker fills the 720x512 video area by a proportional center crop.
+VOIP_SCREEN_WIDTH=${VOIP_SCREEN_WIDTH:-320}
+VOIP_SCREEN_HEIGHT=${VOIP_SCREEN_HEIGHT:-240}
+VOIP_VIDEO_RES_MODE=${VOIP_VIDEO_RES_MODE:-auto}
+export LUCKFOX_VOIP_ENCODER_ROTATION VOIP_CAMERA_ROTATION VOIP_OBJECT_FIT VOIP_DOWN_AUDIO_FORMAT VOIP_SCREEN_WIDTH VOIP_SCREEN_HEIGHT VOIP_VIDEO_RES_MODE
+# This exceptional HTTP SDP exchange is enabled only by an explicit private
+# owner decision. Ignore inherited environment flags when starting the service.
+# Normal HTTPS certificate verification remains enabled in the application.
+wx_http_opt_in() {
+    transport_choice=/userdata/tirtc/allow-wxvoip-http
+    [ -f "$transport_choice" ] && [ ! -L "$transport_choice" ] || return 1
+    set -- $(LC_ALL=C ls -ldn "$transport_choice")
+    [ "$1" = '-rw-------' ] && [ "$3" = 0 ] || return 1
+    [ "$(wc -c < "$transport_choice")" -le 64 ] || return 1
+    [ "$(cat "$transport_choice")" = 'wxvoip-cn01.tange365.com:18006' ]
+}
+unset TIRTC_ALLOW_WXVOIP_HTTP
+if wx_http_opt_in; then
+    TIRTC_ALLOW_WXVOIP_HTTP=1
+    export TIRTC_ALLOW_WXVOIP_HTTP
+fi
+# Exact Room transport owner choice, independent of WeChat. Default: denied.
+# Create the owner-choice file only after explicit consent.
+room_http_opt_in() {
+    room_transport_choice=/userdata/tirtc/allow-room-http
+    [ -f "$room_transport_choice" ] && [ ! -L "$room_transport_choice" ] || return 1
+    set -- $(LC_ALL=C ls -ldn "$room_transport_choice")
+    [ "$1" = '-rw-------' ] && [ "$3" = 0 ] || return 1
+    [ "$(wc -c < "$room_transport_choice")" -le 64 ] || return 1
+    [ "$(cat "$room_transport_choice")" = 'room-server-101.tange365.com:7881' ]
+}
+unset TIRTC_ALLOW_ROOM_HTTP
+if room_http_opt_in; then
+    TIRTC_ALLOW_ROOM_HTTP=1
+    export TIRTC_ALLOW_ROOM_HTTP
+fi
+running_pid() {
+    [ -r "$RUN/supervisor.lock" ] || return 1
+    IFS= read -r app_pid < "$RUN/supervisor.lock"
+    case "$app_pid" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$app_pid" -gt 1 ] || return 1
+    app_exe=$(readlink "/proc/$app_pid/exe") || return 1
+    case "$app_exe" in /userdata/luckfox-tirtc/releases/*/bin/tirtc-supervisor) ;; *) return 1 ;; esac
+    kill -0 "$app_pid" 2>/dev/null
+}
+# Probe the real application's local status. This image has no timeout applet.
+# The client writes its reply directly to the caller's pipe; reap even a hung
+# client before retrying. Cloud connectivity is independent of local startup.
+bounded_status() (
+    "$APP/bin/tirtcctl" status &
+    probe=$!
+    trap 'kill -KILL "$probe" 2>/dev/null; wait "$probe" 2>/dev/null; exit 1' HUP INT TERM
+    sleep 1
+    if kill -0 "$probe" 2>/dev/null; then sleep 1; fi
+    if kill -0 "$probe" 2>/dev/null; then kill -KILL "$probe" 2>/dev/null; fi
+    wait "$probe"
+)
+wait_local_ready() {
+    bindir=$(readlink -f "$APP/bin") || return 1
+    attempts=0
+    confirmed=
+    while [ "$attempts" -lt 10 ]; do
+        attempts=$((attempts + 1))
+        if ! running_pid || [ "$app_exe" != "$bindir/tirtc-supervisor" ]; then
+            confirmed=
+            sleep 1
+            continue
+        fi
+        owner=$app_pid
+        # ui_phase is absent or STARTING (0) until local startup finishes.
+        # All subsequent phases, including offline/unbound, are valid.
+        # status validates process_running and reports the responding PID.
+        # The selected supervisor execs the app directly. Its parentage is
+        # readable even when a non-dumpable app hides /proc/<pid>/exe.
+        if reply=$(bounded_status 2>/dev/null); then
+            child=$(printf '%s\n' "$reply" | sed -n '/"ui_phase":[1-9][0-9]*[,}]/s/^[^}]*"pid":\([0-9][0-9]*\),.*/\1/p')
+            if [ -n "$child" ] &&
+                    [ "$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$child/status" 2>/dev/null)" = "$owner" ]; then
+                [ "$confirmed" != "$owner:$child" ] || return 0
+                confirmed=$owner:$child
+                continue
+            fi
+        fi
+        confirmed=
+    done
+    return 1
+}
+case "${1:-}" in
+    start)
+        [ -x "$APP/bin/luckfox-tirtc" ] && [ -x "$APP/bin/tirtc-supervisor" ] &&
+            [ -x "$APP/bin/tirtcctl" ] || exit 1
+        umask 077
+        if ! running_pid; then
+            start-stop-daemon -S -b -x "$APP/bin/tirtc-supervisor" -- "$APP/bin/luckfox-tirtc" || :
+        fi
+        if wait_local_ready; then echo "TiRTC service ready"; else
+            echo "TiRTC application did not become ready; see /userdata/tirtc/logs/current.log" >&2
+            exit 1
+        fi
+        ;;
+    stop)
+        if ! running_pid; then echo "TiRTC service is stopped"; exit 0; fi
+        kill -TERM "$app_pid" || exit 1
+        count=0
+        while running_pid && [ "$count" -lt 25 ]; do sleep 1; count=$((count + 1)); done
+        if running_pid; then echo "TiRTC supervisor has not stopped"; exit 1; fi
+        echo "TiRTC service stopped"
+        ;;
+    restart) "$0" stop && "$0" start ;;
+    status)
+        if running_pid; then
+            echo "TiRTC supervisor running (PID $app_pid)"
+            "$APP/bin/tirtcctl" status
+        else echo "TiRTC service is stopped"; exit 1; fi
+        ;;
+    *) echo "Usage: $0 {start|stop|restart|status}"; exit 2 ;;
+esac

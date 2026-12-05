@@ -1,0 +1,40 @@
+#!/bin/sh
+# Installed as an executable udhcpc default.script.d hook. No credentials here.
+case "$1" in bound|renew) ;; *) exit 0 ;; esac
+case "${interface:-}" in ''|*[!a-zA-Z0-9_.-]*) exit 0 ;; esac
+case "${ip:-}" in ''|*[!0-9.]*) exit 0 ;; esac
+# The override is only used by isolated native tests. Firmware uses the default.
+base=${LUCKFOX_NETWORK_RUN:-/run/luckfox-tirtc}
+request="$base/dhcp-$interface.request"
+ack="$base/dhcp-$interface.ack"
+[ -d "$base" ] && [ ! -L "$base" ] && [ -f "$request" ] && [ ! -L "$request" ] || exit 0
+read -r nonce earliest client_pid client_start extra < "$request" || exit 0
+case "$nonce" in ''|*[!0-9a-f]*) exit 0 ;; esac
+[ "${#nonce}" -eq 32 ] || exit 0
+case "$earliest" in ''|*[!0-9]*) exit 0 ;; esac
+case "$client_pid" in ''|*[!0-9]*) exit 0 ;; esac
+case "$client_start" in ''|*[!0-9]*) exit 0 ;; esac
+[ -z "$extra" ] || exit 0
+# The hook's parent is the udhcpc default.script shell. A previously running
+# script must not read a newer request nonce and acknowledge its old lease.
+IFS= read -r parent_stat < "/proc/$PPID/stat" || exit 0
+fields=${parent_stat##*) }
+set -f
+set -- $fields
+[ "$#" -ge 20 ] || exit 0
+started=${20}
+parent_pid=$2
+case "$started" in ''|*[!0-9]*) exit 0 ;; esac
+[ "$started" -ge "$earliest" ] || exit 0
+[ "$parent_pid" = "$client_pid" ] || exit 0
+# Confirm that the selected udhcpc is still the same process, not a recycled PID.
+IFS= read -r client_stat < "/proc/$client_pid/stat" || exit 0
+fields=${client_stat##*) }
+set -- $fields
+[ "$#" -ge 20 ] || exit 0
+[ "${20}" = "$client_start" ] || exit 0
+umask 077
+temp="$ack.$$"
+# noclobber also rejects preexisting symlinks; rename publishes a complete ACK.
+(set -C; printf '%s\n%s\n%s\n%s\n' "$nonce" "$ip" "$client_pid" "$client_start" > "$temp") || exit 0
+mv -f "$temp" "$ack"
