@@ -8,6 +8,9 @@ Start a short-lived branch from the latest upstream `main`, preserve existing
 uncommitted work, and submit a focused PR to `main`. Do not create or use
 `develop` as a development or integration branch. Verify the merged commit
 before tagging or releasing; retain the board-specific build and HIL gates.
+After a PR merges, verify that the local branch tip is the PR's merged head
+or is already reachable from the target branch, then delete the local PR
+branch before handoff. Preserve any additional commits and worktree changes.
 
 When the user asks for “检查” or a general project check without a scope, follow
 [the unified check workflow](CONTRIBUTING.md#统一检查约定) and cover every category
