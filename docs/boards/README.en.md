@@ -12,6 +12,16 @@ AEC means acoustic echo cancellation. Flash is nonvolatile storage; PSRAM provid
 
 USB ports, download mode, flash addresses, and image counts are board-specific.
 
+## Quick comparison
+
+- `lckfb-esp32s3`: 320×240 touchscreen · WeChat calls with two-way audio and device-to-phone video only, browser live view and two-way audio, AI chat
+- `lckfb-bk7258`: touchscreen + buttons · WeChat calls with two-way audio and device-to-phone video only, browser live view and two-way audio, AI chat, multi-person intercom
+- `waveshare-esp32p4-touch-lcd-43c-v10`: 4.3-inch 800×480 touchscreen · WeChat calls with two-way audio and video, browser live view and two-way audio, AI chat
+- `m5stack-cores3-lite`: 320×240 touchscreen · WeChat calls with two-way audio and device-to-phone video only, browser live view and two-way audio, AI chat, multi-person intercom
+- `mgkfb-bk7258`: dual-screen eyes + physical buttons · WeChat calls with two-way audio and device-to-phone video only, browser live view and two-way audio, AI chat
+
+For full hardware specifications, hardware-validation scope, and download links, use the table below and the individual board guides.
+
 | Board ID | Vendor and model | Platform | Resources | Features | Hardware record | Links |
 |---|---|---|---|---|---|---|
 | `lckfb-esp32s3` | LCKFB ESP32-S3 (ESP32-S3-WROOM-1-N16R8, PCB V1.0.1) | ESP32-S3 / ESP-IDF 6.1.1 | 16 MB Flash / 8 MB PSRAM | AEC, audio, display, touch, camera, Wi-Fi | Hardware validation recorded | [Firmware and release notes](../downloads.en.md#lckfb-esp32s3) · [Guide](lckfb-esp32s3/README.en.md) |
