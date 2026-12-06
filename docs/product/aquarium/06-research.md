@@ -29,7 +29,9 @@ A（标准参数）、B（参数+可选图片）、C（脚本）的产品取舍�
 
 ## Room、语音与自定义数据契约
 
-[官方Room设备集成](https://docs.tange.ai/products/room/guides/device-integration.html)规定SDK启动后WHIP建连、join_room、协商输入输出音频、流1和命令0x2200；[官方Room信令](https://docs.tange.ai/products/room/api-reference/signaling.html)列join/leave/snapshot/mic/成员事件，并明确set_mic_state只是状态同步。本报告使用这些契约复用Room。两份页面未公开任意app-data广播方法；因此SDK SendCommand存在不能证明Room广播存在。xiaotai-server的多人对讲文档说明TiRTC混音，但混音媒体服务本身实现不在该仓库。真实三台及总四台互听、mix-minus、自定义数据广播、大小/顺序/速率仍需G1验证，不能从标题或“P2P”一词推断。
+[官方Room设备集成](https://docs.tange.ai/products/room/guides/device-integration.html)规定SDK启动后WHIP建连、join_room、协商输入输出音频、流1和命令0x2200；[官方Room信令](https://docs.tange.ai/products/room/api-reference/signaling.html)列join/leave/snapshot/mic/成员事件，并明确set_mic_state只是状态同步。本报告使用这些契约复用Room。
+
+两份页面未公开任意app-data广播方法；因此SDK SendCommand存在不能证明Room广播存在。xiaotai-server的多人对讲文档说明TiRTC混音，但混音媒体服务本身实现不在该仓库。真实三台及总四台互听、mix-minus、自定义数据广播、大小/顺序/速率仍需G1验证，不能从标题或“P2P”一词推断。
 
 ## 脚本运行时：可行不等于可默认执行
 
@@ -44,7 +46,13 @@ Lua依据：[5.4官方手册](https://www.lua.org/manual/5.4/manual.html#lua_new
 
 MicroPython依据：[官方Memory Management](https://docs.micropython.org/en/latest/develop/memorymgt.html)，GC堆及root管理。该页面为开发版；没有测量或承诺“几十KB就足够整个鱼缸+语音”。
 
-WAMR依据：[embedding](https://github.com/wasm-micro-runtime/wasm-micro-runtime/blob/main/doc/embed_wamr.md)的Alloc_With_Pool、[memory model](https://github.com/wasm-micro-runtime/wasm-micro-runtime/blob/main/doc/memory_tune.md)的global/operand/linear区分、[wasm_export.h](https://raw.githubusercontent.com/wasm-micro-runtime/wasm-micro-runtime/main/core/iwasm/include/wasm_export.h)的instruction_count_limit与terminate。实际移植须锁commit并验证所选interpreter/AOT路径确实执行配额；不得把文档main的符号当当前小钛已链接。
+WAMR依据：
+
+- [Embedding](https://github.com/wasm-micro-runtime/wasm-micro-runtime/blob/main/doc/embed_wamr.md)：Alloc_With_Pool。
+- [Memory model](https://github.com/wasm-micro-runtime/wasm-micro-runtime/blob/main/doc/memory_tune.md)：global/operand/linear分区。
+- [wasm_export.h](https://raw.githubusercontent.com/wasm-micro-runtime/wasm-micro-runtime/main/core/iwasm/include/wasm_export.h)：instruction_count_limit与terminate。
+
+实际移植须锁commit并验证所选interpreter/AOT路径确实执行配额；不得把文档main的符号当当前小钛已链接。
 
 ### 若后期启用，必须真实实施的限制
 

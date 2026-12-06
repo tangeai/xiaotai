@@ -6,9 +6,13 @@
 
 ## 1. 通用核心只管路由/协商
 
-信封字段：`envelopeVersion=1, appId, protocolVersion, type, sessionId, epoch, from, messageId, seq, payload`。`to`可为host/某participant/room。`from`必须由已接受peer-call的对端身份/connection映射，或Room转发层可信成员元数据校验，不能只相信JSON自报。`sessionId`是本次鱼缸访问随机ID，与Room room_id分开；`epoch`是房主本次启动nonce。`messageId`为sender boot nonce+单调计数或UUID，`seq`每发送者本次session递增；时间戳不作为身份或权限依据。
+信封字段：`envelopeVersion=1, appId, protocolVersion, type, sessionId, epoch, from, messageId, seq, payload`。`to`可为host/某participant/room。`from`必须由已接受peer-call的对端身份/connection映射，或Room转发层可信成员元数据校验，不能只相信JSON自报。`sessionId`是本次鱼缸访问随机ID，与Room room_id分开；`epoch`是房主本次启动nonce。
 
-HELLO在peer-call传输连接且业务接受就绪之后，或Room join成功之后发送；Room路线必须先完成Room自身join协议，应用消息等待HELLO_ACCEPT。HELLO含支持的信封/领域版本区间、`requiredCapabilities/optionalCapabilities`、接收最大包、图像格式、活跃包/缓存预算、是否支持语音收听/麦克风、扩展命名空间版本、已缓存资源hash摘要/清单请求。HELLO_ACCEPT由房主选择交集、确认房主ID、容量/角色、逻辑坐标版本、状态频率和协议上限。无交集或缺必需能力返回`UNSUPPORTED_VERSION/CAPABILITY_REQUIRED`再退出；未知optional能力忽略。
+`messageId`为sender boot nonce+单调计数或UUID，`seq`每发送者本次session递增；时间戳不作为身份或权限依据。
+
+HELLO在peer-call传输连接且业务接受就绪之后，或Room join成功之后发送；Room路线必须先完成Room自身join协议，应用消息等待HELLO_ACCEPT。HELLO含支持的信封/领域版本区间、`requiredCapabilities/optionalCapabilities`、接收最大包、图像格式、活跃包/缓存预算、是否支持语音收听/麦克风、扩展命名空间版本、已缓存资源hash摘要/清单请求。HELLO_ACCEPT由房主选择交集、确认房主ID、容量/角色、逻辑坐标版本、状态频率和协议上限。
+
+无交集或缺必需能力返回`UNSUPPORTED_VERSION/CAPABILITY_REQUIRED`再退出；未知optional能力忽略。
 
 首次sessionId可由已批准邀请携带；尚不知道房主epoch时HELLO允许`epoch=null`，只用于协商，HELLO_ACCEPT后所有消息必须匹配房主固定epoch。seq/eventCounter限定为JSON可精确表示的无符号32位整数，不作无限浮点计数，接近溢出时重新建立应用session；重连generation与持久fishId分开。
 
@@ -29,7 +33,9 @@ ACK、ERROR、PING/PONG、ASSET_*是通用基础，不放投喂/鱼所有权。�
 
 ### 基础鱼与自定义场景
 
-必需鱼字段尽量小：`fishId, ownerDeviceId, appearance`。`fishId = ownerDeviceId + random-local-uuid`，本机持久保存；ownerDeviceId来自验证身份不是任意字符串。appearance支持标准`kind/palette/seed`或已校验素材`packageId/version/contentHash/assetId`。seed仅给固定已编译算法参数，不是脚本。场景的逻辑画布、基础背景色、元素id/transform/asset引用是核心；开发者可在`extensions`下放反向域名命名空间数据（例如`org.example.seaweed:1`），不要求所有外观字段统一。
+必需鱼字段尽量小：`fishId, ownerDeviceId, appearance`。`fishId = ownerDeviceId + random-local-uuid`，本机持久保存；ownerDeviceId来自验证身份不是任意字符串。appearance支持标准`kind/palette/seed`或已校验素材`packageId/version/contentHash/assetId`。seed仅给固定已编译算法参数，不是脚本。场景的逻辑画布、基础背景色、元素id/transform/asset引用是核心；
+
+开发者可在`extensions`下放反向域名命名空间数据（例如`org.example.seaweed:1`），不要求所有外观字段统一。
 
 扩展必须声明版本、required标志和上限；未知optional扩展跳过/占位，已识别扩展仍严格校验自身schema；未知required扩展拒绝，不能以“任意JSON”突破内存/权限。自定义数据可广播但只有当前已编译/明确安装的解释器处理，没有远端eval、函数名到本地命令的任意映射。
 
