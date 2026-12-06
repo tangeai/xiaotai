@@ -1,0 +1,65 @@
+{
+  "envelopeVersion": 1,
+  "appId": "org.xiaotai.aquarium",
+  "protocolVersion": 1,
+  "type": "SCENE_SNAPSHOT",
+  "sessionId": "visit-20261206-demo",
+  "epoch": "host-boot-demo",
+  "from": "device-A",
+  "messageId": "device-A-boot1-2",
+  "seq": 2,
+  "payload": {
+    "revision": 7,
+    "simulationTick": 400,
+    "authorityDeviceId": "device-A",
+    "maxParticipants": 4,
+    "maxVisitors": 3,
+    "transportProfile": "peer-call",
+    "maxSessionParticipants": 2,
+    "maxSessionVisitors": 1,
+    "scene": {
+      "backgroundColor": "#10243e",
+      "manifestSha256": "094fd38a331fded0a0a293cfec8e7de13ea91d4dcf8bc5b5120b82305e2655b3",
+      "packageId": "org.xiaotai.fixture",
+      "packageVersion": "1.0.0"
+    },
+    "fish": [
+      {
+        "fishId": "device-A:fish-uuid-a",
+        "ownerDeviceId": "device-A",
+        "appearance": {
+          "kind": "basic",
+          "seed": 1234,
+          "palette": "gold"
+        },
+        "xq": 20000,
+        "yq": 30000,
+        "vxq": 1000,
+        "vyq": 0
+      },
+      {
+        "fishId": "device-B:fish-uuid-b",
+        "ownerDeviceId": "device-B",
+        "appearance": {
+          "kind": "basic",
+          "seed": 9876,
+          "palette": "blue"
+        },
+        "xq": 45000,
+        "yq": 32000,
+        "vxq": -900,
+        "vyq": 100
+      }
+    ],
+    "extensions": [
+      {
+        "namespace": "org.example.seaweed",
+        "version": 1,
+        "required": false,
+        "data": {
+          "tint": "#22aa66"
+        }
+      }
+    ]
+  }
+}

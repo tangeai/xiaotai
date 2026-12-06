@@ -1,0 +1,42 @@
+{
+  "envelopeVersion": 1,
+  "appId": "org.xiaotai.aquarium",
+  "protocolVersion": 1,
+  "type": "HELLO",
+  "sessionId": "visit-20261206-demo",
+  "epoch": null,
+  "from": "device-B",
+  "messageId": "device-B-boot1-1",
+  "seq": 1,
+  "payload": {
+    "supportedVersions": [
+      1
+    ],
+    "requiredCapabilities": [
+      "aquarium.basic.v1"
+    ],
+    "optionalCapabilities": [
+      "audio.listen",
+      "audio.mic"
+    ],
+    "limits": {
+      "maxMessageBytes": 1024,
+      "maxSnapshotBytes": 8192,
+      "maxActivePackageBytes": 262144
+    },
+    "imageFormats": [
+      "rgb565le",
+      "rgb565le+a8",
+      "a4"
+    ],
+    "micEnabled": false,
+    "extensions": [
+      {
+        "namespace": "org.example.seaweed",
+        "versions": [
+          1
+        ]
+      }
+    ]
+  }
+}

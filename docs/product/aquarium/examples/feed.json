@@ -1,0 +1,19 @@
+{
+  "envelopeVersion": 1,
+  "appId": "org.xiaotai.aquarium",
+  "protocolVersion": 1,
+  "type": "FEED_REQUEST",
+  "sessionId": "visit-20261206-demo",
+  "epoch": "host-boot-demo",
+  "from": "device-B",
+  "messageId": "device-B-boot1-3",
+  "seq": 3,
+  "payload": {
+    "eventId": "device-B:boot1:feed:1",
+    "eventCounter": 1,
+    "xq": 30000,
+    "yq": 15000,
+    "foodKind": "basic",
+    "knownRevision": 7
+  }
+}

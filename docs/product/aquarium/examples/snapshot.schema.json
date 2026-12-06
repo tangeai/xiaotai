@@ -1,0 +1,190 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Aquarium v1 snapshot, four-device product limit (design draft)",
+  "type": "object",
+  "required": [
+    "envelopeVersion",
+    "appId",
+    "protocolVersion",
+    "type",
+    "sessionId",
+    "epoch",
+    "from",
+    "messageId",
+    "seq",
+    "payload"
+  ],
+  "properties": {
+    "envelopeVersion": {
+      "const": 1
+    },
+    "protocolVersion": {
+      "const": 1
+    },
+    "appId": {
+      "const": "org.xiaotai.aquarium"
+    },
+    "type": {
+      "const": "SCENE_SNAPSHOT"
+    },
+    "sessionId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 96
+    },
+    "epoch": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 96
+    },
+    "from": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 96
+    },
+    "messageId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    },
+    "payload": {
+      "type": "object",
+      "required": [
+        "revision",
+        "simulationTick",
+        "authorityDeviceId",
+        "maxParticipants",
+        "maxVisitors",
+        "transportProfile",
+        "maxSessionParticipants",
+        "maxSessionVisitors",
+        "scene",
+        "fish"
+      ],
+      "properties": {
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "simulationTick": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "authorityDeviceId": {
+          "type": "string",
+          "maxLength": 96
+        },
+        "maxParticipants": {
+          "const": 4
+        },
+        "maxVisitors": {
+          "const": 3
+        },
+        "transportProfile": {
+          "enum": [
+            "peer-call",
+            "room"
+          ]
+        },
+        "maxSessionParticipants": {
+          "enum": [
+            2,
+            4
+          ]
+        },
+        "maxSessionVisitors": {
+          "enum": [
+            1,
+            3
+          ]
+        },
+        "scene": {
+          "type": "object"
+        },
+        "fish": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "required": [
+              "fishId",
+              "ownerDeviceId",
+              "appearance",
+              "xq",
+              "yq"
+            ],
+            "properties": {
+              "fishId": {
+                "type": "string",
+                "maxLength": 96
+              },
+              "ownerDeviceId": {
+                "type": "string",
+                "maxLength": 96
+              },
+              "appearance": {
+                "type": "object"
+              },
+              "xq": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 65535
+              },
+              "yq": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 65535
+              }
+            }
+          }
+        },
+        "extensions": {
+          "type": "array",
+          "maxItems": 8
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "transportProfile": {
+                "const": "peer-call"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "maxSessionParticipants": {
+                "const": 2
+              },
+              "maxSessionVisitors": {
+                "const": 1
+              },
+              "fish": {
+                "maxItems": 2
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "maxSessionParticipants": {
+                "const": 4
+              },
+              "maxSessionVisitors": {
+                "const": 3
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}
