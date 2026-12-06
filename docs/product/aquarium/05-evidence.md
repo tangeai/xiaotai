@@ -43,7 +43,7 @@
 
 ## 结论的证据边界
 
-- 已存在的测试文件如 `product/tests/test_room.c`、`test_room_resilience.c`、`tools/tests/test_h5_four_viewers.py`、服务端 `thing-connect/tests/call_integration_test.go` 证明有对应回归入口；本次没有运行，不能记为通过。
+- 已存在的测试文件如 `product/tests/test_room.c`、`test_room_resilience.c`、`tools/tests/test_h5_four_viewers.py`、服务端 `thing-connect/tests/call_integration_test.go` 证明有对应回归入口；原只读调查未运行这些测试，本次文档接入的主机检查另见PR记录，不能将其当作鱼缸实板/传输验证。
 - 未在所读源码中找到社区应用manifest/注册表/编译选择，已有产品模块静态组合；拟议apps目录和命令是新增设计。
 - SDK头文件与预编译库的接口不能证明内部排序、可靠送达、最大应用消息或每连接真实RAM。统一最大包/顺序保证需供应方契约与探针补足。`TEST_MAX_CONNECTIONS 5`是头文件测试示例，不可作为硬件上限证据。
 - 现有多人对讲控制面有容量及connecting预占；单房默认100不是MCU同时连接100个peer。本设计Room拓扑每台只连媒体服务一次。
