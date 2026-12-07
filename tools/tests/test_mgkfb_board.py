@@ -362,14 +362,14 @@ endfunction()
                 self.assertEqual(voip.get('down_video_mt'), 'none')
                 self.assertEqual((voip['audio_rate'], voip['up_audio_mt'], voip['down_audio_mt']),
                                  (8000, 'alaw', 'alaw'))
+                self.assertAlmostEqual(voip.get('aspect_ratio', 0), 4 / 3)
+                self.assertEqual(voip.get('object_fit'), 'contain')
                 if board == 'lckfb-bk7258':
                     self.assertEqual(body['profiles']['stream']['camera_rotation'], 90)
                     self.assertEqual(voip.get('camera_rotation'), 0)
-                    self.assertAlmostEqual(voip.get('aspect_ratio', 0), 4 / 3)
-                    self.assertEqual(voip.get('object_fit'), 'contain')
                 else:
                     self.assertEqual(body['profiles']['stream']['camera_rotation'], 0)
-                    self.assertNotIn('camera_rotation', voip)
+                    self.assertEqual(voip.get('camera_rotation'), 90)
 
     def test_board_selects_independent_smp_project(self):
         boards = load_boards(ROOT)
