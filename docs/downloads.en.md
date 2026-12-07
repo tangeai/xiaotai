@@ -12,7 +12,9 @@ Use the complete image for your board and display variant. ESP32 files end in `_
 
 An ESP32 full image overwrites Wi-Fi and binding settings in NVS. For BK7258, back up the factory calibration data before flashing and avoid a full-chip erase.
 
-All five boards use TiRTC SDK 2.6.3 and firmware base version 2.1.2. Check the boot log against the embedded version for your board.
+The five ESP32 and BK7258 boards below use TiRTC SDK 2.6.3 and firmware base version 2.1.2. Check the boot log against the embedded version for your board.
+
+Build the Linux application package from source for Luckfox Pico Ultra W (RV1106). [RV1106 build and installation guide](boards/rv1106/README.en.md)
 
 <a id="lckfb-bk7258"></a>
 
