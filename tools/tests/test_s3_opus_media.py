@@ -25,7 +25,10 @@ starter_playback_scope_t s_playback_scope = {.lock=ATOMIC_FLAG_INIT};
 #define pdMS_TO_TICKS(x) (x)
 #define STARTER_TIRTC_AI 2
 #define STARTER_TIRTC_H5 1
+#define STARTER_TIRTC_CALL 4
 #define STARTER_TIRTC_ROOM 5
+#define CALL_WIDE_AUDIO_STREAM 12U
+#define CALL_WIDE_FRAME_BYTES 320U
 #define AUDIO_PACKET_SAMPLES 160U
 #define ALAW_PACKET_SAMPLES 160U
 #define OPUS_PACKET_SAMPLES 320U
@@ -183,22 +186,55 @@ int main(void){starter_ai_playout_reset(7);
                 with self.subTest(g711=g711, interruption=interruption):
                     self.check_uplink(g711, interruption)
 
-    def check_uplink(self, g711, interruption=0, alaw16=False):
+    def test_wideband_uses_aligned_16k_pcm_and_keeps_legacy_fallback(self):
+        self.check_uplink(g711=True, alaw16=True, call_wide=True)
+
+    def test_aquarium_call_gate_during_mute_reopen_and_teardown(self):
+        for peer_wide in (False, True):
+            for interruption in (9, 10, 11):
+                with self.subTest(peer_wide=peer_wide, interruption=interruption):
+                    self.check_uplink(g711=True, alaw16=True, call_wide=True,
+                                      interruption=interruption, peer_wide=peer_wide)
+
+    def check_uplink(self, g711, interruption=0, alaw16=False, call_wide=False, peer_wide=False):
+        media = MEDIA.read_text()
+        aquarium = (ROOT / 'platforms/esp-idf/components/starter_runtime/src/starter_aquarium.inc').read_text()
         run_c(f'#define CONFIG_STARTER_AI_UPLINK_G711A {int(g711)}\n'
               f'#define CONFIG_STARTER_AI_UPLINK_G711A_16K {int(alaw16)}\n'
+              f'#define CONFIG_STARTER_CALL_WIDEBAND_TRIAL {int(call_wide)}\n'
+              f'#define PEER_WIDE {int(peer_wide)}\n'
               f'#define INTERRUPT_CASE {interruption}\n' + COMMON + r'''
 typedef struct {int mode;uint32_t generation,timestamp_ms,queued_at_ms;unsigned mute_epoch;
-    size_t sample_count;int16_t pcm[320];} audio_tx_item_t;
+    size_t sample_count;int16_t pcm[320];
+    bool has_wide_pcm;int16_t wide_pcm[320];} audio_tx_item_t;
 static audio_tx_item_t pool[1],*s_audio_tx_pool=pool;
 static int s_audio_tx_ready_queue=1,s_audio_tx_free_queue=2;
 static atomic_uint s_mute_epoch,s_audio_sent,s_audio_dropped;
 static atomic_bool s_microphone_muted,s_uplink_enabled=true,s_room_pressed;
 static jmp_buf done;
 static unsigned reads,opus_enc,alaw_enc,opus_send,alaw_send;
+static bool peer_subscribed_wide;
+static unsigned wide_send;
+static bool starter_tirtc_call_wideband_ready(uint32_t generation) {
+    return peer_subscribed_wide && generation == active_generation;
+}
 static size_t encoded_size=37;
 static unsigned interrupt_encode, encode_warnings;
 static void *s_ai_g711_encoder=(void *)2;
 static bool transport_ready=true,expired_input;
+#define AQUARIUM_ACTIVE 4
+static struct {int phase;bool linked;} s_aqua={AQUARIUM_ACTIVE,true};
+static bool s_aqua_mic_owned,s_aqua_saved_mute;
+static void *s_preroll_mutex;
+static struct {uint32_t generation;} s_preroll;
+static uint32_t s_expected_wake_token;
+static int xSemaphoreTake(void *m,int timeout){assert(0);return 0;}
+static void xSemaphoreGive(void *m){assert(0);}
+static void starter_preroll_clear(void *p){assert(0);}
+static void starter_voice_set_listening(bool enabled){assert(!enabled);}
+''' + function(media, 'starter_media_set_microphone_muted') +
+              function(media, 'starter_media_set_uplink_enabled') +
+              function(aquarium, 'aqua_mic') + r'''
 #undef ESP_LOGW
 #define ESP_LOGW(...) ((void)++encode_warnings)
 static int64_t clock_us;
@@ -210,8 +246,10 @@ static int xQueueReceive(int q,uint8_t *slot,int wait){
 static int xQueueSend(int q,uint8_t *slot,int wait){return pdTRUE;}
 static int encode(esp_audio_enc_in_frame_t *in,esp_audio_enc_out_frame_t *out,bool opus){
     clock_us+=opus ? 3000 : 800;
-    assert(in->len==(opus || (CONFIG_STARTER_AI_UPLINK_G711A_16K && mode==STARTER_TIRTC_AI) ? 640U : 320U));
-    assert(((int16_t *)in->buffer)[0]==42);
+    bool wide = CONFIG_STARTER_CALL_WIDEBAND_TRIAL && mode==STARTER_TIRTC_CALL &&
+                peer_subscribed_wide && pool[0].has_wide_pcm;
+    assert(in->len==(wide || opus || (CONFIG_STARTER_AI_UPLINK_G711A_16K && mode==STARTER_TIRTC_AI) ? 640U : 320U));
+    assert(((int16_t *)in->buffer)[0]==(wide ? -300 : 42));
     switch(interrupt_encode) {
     case 1: s_microphone_muted=true;break;
     case 2: atomic_fetch_add(&s_mute_epoch,1);break;
@@ -221,13 +259,17 @@ static int encode(esp_audio_enc_in_frame_t *in,esp_audio_enc_out_frame_t *out,bo
     case 6: s_room_pressed=false;break;
     case 7: transport_ready=false;break;
     case 8: clock_us+=XIAOTAI_UPLINK_MAX_AGE_MS*1000;break;
+    case 9: aqua_mic(false,NULL);break;
+    case 10: aqua_mic(false,NULL);aqua_mic(true,NULL);break;
+    case 11: s_aqua.linked=false;aqua_mic(false,NULL);break;
     }
-    out->encoded_bytes=opus ? encoded_size :
-        (CONFIG_STARTER_AI_UPLINK_G711A_16K && mode==STARTER_TIRTC_AI ? 320 : 160);
+    out->encoded_bytes=opus ? encoded_size : in->len / sizeof(int16_t);
     return codec_error;
 }
 static int esp_g711_enc_process(void *h,esp_audio_enc_in_frame_t *i,esp_audio_enc_out_frame_t *o){
-    assert(h==(mode==STARTER_TIRTC_AI && CONFIG_STARTER_AI_UPLINK_G711A_16K ?
+    bool wide = CONFIG_STARTER_CALL_WIDEBAND_TRIAL && mode==STARTER_TIRTC_CALL &&
+                peer_subscribed_wide && pool[0].has_wide_pcm;
+    assert(h==((mode==STARTER_TIRTC_AI && CONFIG_STARTER_AI_UPLINK_G711A_16K) || wide ?
                s_ai_g711_encoder : s_g711_encoder));
     alaw_enc++;return encode(i,o,false);
 }
@@ -244,11 +286,19 @@ static int starter_tirtc_send_opus(uint32_t ts,const void *data,uint32_t size){
     clock_us+=25000;
     assert(mode==STARTER_TIRTC_AI && ts==100 && size==encoded_size);opus_send++;return 0;
 }
-''' + playback_fixture(MEDIA.read_text()) + function(MEDIA.read_text(), 'update_max_counter') + function(MEDIA.read_text(), 'update_timing_average') + function(MEDIA.read_text(), 'uplink_allowed') + function(MEDIA.read_text(), 'audio_uplink_task') + r'''
+static int starter_tirtc_send_call_wideband(uint32_t g,uint32_t ts,const void *p,uint32_t size) {
+    assert(g == active_generation && mode==STARTER_TIRTC_CALL && ts==100 && size==320);
+    ++wide_send;
+    return 0;
+}
+''' + playback_fixture(media) + function(media, 'update_max_counter') + function(media, 'update_timing_average') + function(media, 'uplink_allowed') + function(media, 'audio_uplink_task') + r'''
 static void replay(void){
     reads=0;pool[0]=(audio_tx_item_t){.mode=mode,.generation=active_generation,.timestamp_ms=100,.queued_at_ms=(uint32_t)(clock_us/1000)-(expired_input?XIAOTAI_UPLINK_MAX_AGE_MS:0),
+        .mute_epoch=atomic_load(&s_mute_epoch),
         .sample_count=mode==STARTER_TIRTC_AI && (!CONFIG_STARTER_AI_UPLINK_G711A ||
                        CONFIG_STARTER_AI_UPLINK_G711A_16K) ? 320 : 160};pool[0].pcm[0]=42;
+    pool[0].has_wide_pcm = mode==STARTER_TIRTC_CALL;
+    pool[0].wide_pcm[0] = -300;
     if(setjmp(done)==0) audio_uplink_task(NULL);
 }
 int main(void){starter_ai_playout_reset(7);
@@ -266,14 +316,37 @@ int main(void){starter_ai_playout_reset(7);
     codec_error=0;s_microphone_muted=true;replay();assert(opus_enc+alaw_enc==201);
     s_microphone_muted=false;expired_input=true;replay();expired_input=false;
     assert(opus_enc+alaw_enc==201 && s_audio_dropped==1);
+    if (CONFIG_STARTER_CALL_WIDEBAND_TRIAL) {
+        mode = STARTER_TIRTC_CALL;
+        replay();
+        peer_subscribed_wide = true;
+        replay();
+        peer_subscribed_wide = false;
+        replay();
+        assert(alaw_send == expected_alaw + 2 && wide_send == 1);
+    }
     if (INTERRUPT_CASE) {
         s_microphone_muted=false;s_room_pressed=true;
-        mode=INTERRUPT_CASE==6 ? STARTER_TIRTC_ROOM : STARTER_TIRTC_AI;
+        mode=INTERRUPT_CASE>=9 ? STARTER_TIRTC_CALL :
+            (INTERRUPT_CASE==6 ? STARTER_TIRTC_ROOM : STARTER_TIRTC_AI);
+        if (mode==STARTER_TIRTC_CALL) {
+            aqua_mic(true,NULL);
+            peer_subscribed_wide=PEER_WIDE;
+        }
+        unsigned before_narrow=alaw_send, before_wide=wide_send;
         unsigned warnings=encode_warnings;
         interrupt_encode=INTERRUPT_CASE;replay();
-        assert(opus_send==expected_opus && alaw_send==expected_alaw);
+        assert(opus_send==expected_opus && alaw_send==before_narrow && wide_send==before_wide);
         assert(encode_warnings==warnings); /* Cancellation is not a codec error. */
         assert(pool[0].sample_count==0); /* Return the slot even on cancellation. */
+        if (INTERRUPT_CASE>=9) {
+            assert(s_microphone_muted==(INTERRUPT_CASE==9));
+            assert(s_uplink_enabled==(INTERRUPT_CASE!=11));
+            interrupt_encode=0;
+            replay();
+            assert(alaw_send==before_narrow+(INTERRUPT_CASE==10 && !PEER_WIDE));
+            assert(wide_send==before_wide+(INTERRUPT_CASE==10 && PEER_WIDE));
+        }
     }
 }
 ''')
@@ -281,8 +354,12 @@ int main(void){starter_ai_playout_reset(7);
     def test_downlink_opus_is_played_at_16k_without_double_upsampling(self):
         self.check_downlink(g711=False)
 
-    def check_downlink(self, g711):
-        run_c(f'#define CONFIG_STARTER_AI_UPLINK_G711A {int(g711)}\n' + COMMON + r'''
+    def test_wideband_call_plays_20ms_at_native_rate(self):
+        self.check_downlink(g711=True, call_wide=True)
+
+    def check_downlink(self, g711, call_wide=False):
+        run_c(f'#define CONFIG_STARTER_AI_UPLINK_G711A {int(g711)}\n'
+              f'#define CONFIG_STARTER_CALL_WIDEBAND_TRIAL {int(call_wide)}\n' + COMMON + r'''
 #define CONFIG_STARTER_AUDIO_PACKET_TRACE 1
 #define AUDIO_TRACE_DEQUEUE 3
 #define AUDIO_TRACE_WRITTEN 4
@@ -311,15 +388,17 @@ static int decode(esp_audio_dec_out_frame_t *o,esp_audio_dec_info_t *info,bool o
     o->decoded_size=samples*2;info->sample_rate=opus ? 16000 : 8000;
     info->channel=1;info->bits_per_sample=16;return codec_error;
 }
-static int esp_g711a_dec_decode(void *h,esp_audio_dec_in_raw_t *i,esp_audio_dec_out_frame_t *o,esp_audio_dec_info_t *n){alaw_dec++;return decode(o,n,false);}
+static int esp_g711a_dec_decode(void *h,esp_audio_dec_in_raw_t *i,esp_audio_dec_out_frame_t *o,esp_audio_dec_info_t *n){alaw_dec++;i->consumed=i->len;return decode(o,n,false);}
 static int esp_opus_dec_decode(void *h,esp_audio_dec_in_raw_t *i,esp_audio_dec_out_frame_t *o,esp_audio_dec_info_t *n){opus_dec++;i->consumed=i->len;return decode(o,n,true);}
 static int xSemaphoreTake(int h,int t){assert(s_play_stereo[0]==0x5555);clock_us+=1000;return pdTRUE;}
 static void xSemaphoreGive(int h){}
 static int write_pcm(void *context,const int16_t *pcm,size_t frames,size_t *written){
     clock_us+=20000;
-    assert(frames==(mode==STARTER_TIRTC_AI ? 320 : alaw_samples*2));
+    bool wide = CONFIG_STARTER_CALL_WIDEBAND_TRIAL && mode==STARTER_TIRTC_CALL && alaw_samples==320;
+    assert(frames==(wide ? 320 : (mode==STARTER_TIRTC_AI ? 320 : alaw_samples*2)));
     assert(pcm[0]==100 && pcm[1]==100);
-    if(mode==STARTER_TIRTC_AI)assert(pcm[2]==101 && pcm[3]==101);
+    if(wide)assert(pcm[2]==101 && pcm[3]==101);
+    else if(mode==STARTER_TIRTC_AI)assert(pcm[2]==101 && pcm[3]==101);
     else assert(pcm[4]==100 && pcm[5]==100 && pcm[6]==101 && pcm[7]==101);
     *written=frames*4;writes++;return 0;
 }
@@ -373,6 +452,17 @@ int main(void){starter_ai_playout_reset(7);
     item.received_at_ms=(uint32_t)(esp_timer_get_time()/1000)-159;
     memset(s_play_stereo,0x55,sizeof(s_play_stereo));
     assert(!play_audio_item(&item) && writes==before); /* expired during decode/lock */
+    if (CONFIG_STARTER_CALL_WIDEBAND_TRIAL) {
+        mode=item.mode=STARTER_TIRTC_CALL;
+        item.frame.stream_id=CALL_WIDE_AUDIO_STREAM;
+        item.frame.length=320;
+        alaw_samples=319; assert(!play(&item));
+        alaw_samples=320; assert(play(&item));
+        item.frame.stream_id=10;
+        item.frame.length=160;
+        alaw_samples=160; assert(play(&item));
+        assert(writes==before+2);
+    }
 }
 ''')
 

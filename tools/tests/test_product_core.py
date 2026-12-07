@@ -109,6 +109,12 @@ class ProductCoreTest(unittest.TestCase):
             "signal", "xiaotai_signal.c", "test_signal.c", cjson=True
         )
 
+    def test_aquarium_signal(self) -> None:
+        self.compile_and_run(
+            "aquarium_signal", ["xiaotai_aquarium.c", "xiaotai_signal.c"],
+            "test_aquarium_signal.c", cjson=True,
+        )
+
     def test_media_contract(self) -> None:
         self.compile_and_run(
             "media_contract",

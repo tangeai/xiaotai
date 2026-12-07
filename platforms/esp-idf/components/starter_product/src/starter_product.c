@@ -143,6 +143,9 @@ typedef enum {
     PAGE_ROOM_CODE,
     PAGE_ROOM_PASSWORD,
     PAGE_ROOM_LEAVE_CONFIRM,
+#ifdef CONFIG_STARTER_AQUARIUM
+    PAGE_AQUARIUM,
+#endif
 } product_page_t;
 
 typedef enum {
@@ -197,6 +200,11 @@ typedef enum {
     ACTION_ROOM_PREVIOUS,
     ACTION_ROOM_NEXT,
     ACTION_ROOM_DIGIT_BASE = 80,
+#ifdef CONFIG_STARTER_AQUARIUM
+    ACTION_AQUARIUM=90, ACTION_AQUARIUM_CLOSE, ACTION_AQUARIUM_VISIT,
+    ACTION_AQUARIUM_ACCEPT, ACTION_AQUARIUM_REJECT, ACTION_AQUARIUM_RETURN,
+    ACTION_AQUARIUM_MIC, ACTION_AQUARIUM_FEED,
+#endif
     ACTION_CONTACT_BASE = 100,
     ACTION_CONTACT_CALL_BASE = 120,
     ACTION_EMOJI_BASE = 200,
@@ -790,6 +798,9 @@ static lv_obj_t *make_button(lv_obj_t *parent,
                              lv_coord_t height,
                              product_action_t action);
 static void set_object_visible(lv_obj_t *object, bool visible);
+#ifdef CONFIG_STARTER_AQUARIUM
+static bool aqua_handle_decision(lv_event_t *event,product_action_t action);
+#endif
 static void refresh_room_input_feedback(void);
 static void refresh_room_controls(const starter_runtime_product_snapshot_t *room);
 static void render_page(void);
@@ -933,6 +944,9 @@ static void handle_voice_result(const starter_voice_result_t *result,
                 status.state == STARTER_RUNTIME_H5_ACTIVE) {
                 s_ai_history[0] = '\0';
                 s_last_history_subtitle[0] = '\0';
+#ifdef CONFIG_STARTER_AQUARIUM
+                starter_runtime_aquarium_foreground(false);
+#endif
                 esp_err_t err = result->wake_token != 0 ?
                     starter_runtime_ai_start_from_wake(result->wake_token) :
                     starter_runtime_ai_start();
@@ -1060,6 +1074,9 @@ static void handle_voice_result(const starter_voice_result_t *result,
                 status.state != STARTER_RUNTIME_AI_CONNECTING) {
                 s_ai_history[0] = '\0';
                 s_last_history_subtitle[0] = '\0';
+#ifdef CONFIG_STARTER_AQUARIUM
+                starter_runtime_aquarium_foreground(false);
+#endif
                 err = starter_runtime_ai_start();
             }
             set_voice_feedback(
@@ -1158,8 +1175,19 @@ static void on_action(lv_event_t *event)
 {
     product_action_t action = (product_action_t)(uintptr_t)lv_event_get_user_data(event);
     product_page_t previous_page = s_page;
+#ifdef CONFIG_STARTER_AQUARIUM
+    if (s_page==PAGE_AQUARIUM && (action==ACTION_MENU || action==ACTION_HOME || action==ACTION_CONTACTS))
+        (void)starter_runtime_aquarium_action(STARTER_AQUARIUM_CLOSE,0);
+#endif
     note_interaction();
+#ifdef CONFIG_STARTER_AQUARIUM
+    if (aqua_handle_decision(event,action)) return;
+#endif
     if (action == ACTION_AI) {
+        s_page = PAGE_AI_CHAT;
+#ifdef CONFIG_STARTER_AQUARIUM
+        starter_runtime_aquarium_foreground(false);
+#endif
         starter_runtime_status_t status = starter_runtime_status_snapshot();
         if (status.state != STARTER_RUNTIME_AI_ACTIVE &&
             status.state != STARTER_RUNTIME_AI_CONNECTING) {
@@ -1167,7 +1195,31 @@ static void on_action(lv_event_t *event)
             s_last_history_subtitle[0] = '\0';
             (void)starter_runtime_ai_start();
         }
-        s_page = PAGE_AI_CHAT;
+#ifdef CONFIG_STARTER_AQUARIUM
+    } else if (action>=ACTION_AQUARIUM && action<=ACTION_AQUARIUM_FEED) {
+        if (action==ACTION_AQUARIUM_MIC) return; /* Handled by the visit's header. */
+        if (action==ACTION_AQUARIUM_CLOSE && s_page==PAGE_AQUARIUM) {
+            aquarium_view_t view;
+            if (!starter_runtime_aquarium_snapshot(&view)) return;
+            if (view.phase!=AQUARIUM_HOME) {
+                (void)starter_runtime_aquarium_action(STARTER_AQUARIUM_RETURN,0);
+                return;
+            }
+        }
+        if (action==ACTION_AQUARIUM_VISIT) {
+            if (starter_runtime_aquarium_visit_target(&s_selected_target)==ESP_OK)
+                s_page=PAGE_AQUARIUM;
+        } else {
+            static const starter_aquarium_action_t intents[]={
+                STARTER_AQUARIUM_OPEN,STARTER_AQUARIUM_CLOSE,STARTER_AQUARIUM_VISIT,
+                STARTER_AQUARIUM_ACCEPT,STARTER_AQUARIUM_REJECT,STARTER_AQUARIUM_RETURN,
+                STARTER_AQUARIUM_MIC,STARTER_AQUARIUM_FEED};
+            if (starter_runtime_aquarium_action(intents[action-ACTION_AQUARIUM],0)==ESP_OK) {
+                if (action!=ACTION_AQUARIUM&&action!=ACTION_AQUARIUM_CLOSE) return;
+                s_page=action==ACTION_AQUARIUM_CLOSE?PAGE_MENU:PAGE_AQUARIUM;
+            }
+        }
+#endif
     } else if (action == ACTION_MENU) {
         s_page = PAGE_MENU;
     } else if (action == ACTION_HOME) {
@@ -2382,6 +2434,10 @@ static void render_room_input(lv_obj_t *screen)
     refresh_room_input_feedback();
 }
 
+#ifdef CONFIG_STARTER_AQUARIUM
+#include "starter_aquarium_ui.inc"
+#endif
+
 static void render_menu(lv_obj_t *screen)
 {
     (void)make_header_back_button(screen, ACTION_HOME);
@@ -2392,6 +2448,9 @@ static void render_menu(lv_obj_t *screen)
     (void)make_menu_button(screen, "表情包", 170, 94, 132, 42, ACTION_EMOJIS);
     (void)make_menu_button(screen, "设备设置", 18, 146, 132, 42, ACTION_SETTINGS);
     (void)make_menu_button(screen, "运行状态", 170, 146, 132, 42, ACTION_DIAGNOSTICS);
+#ifdef CONFIG_STARTER_AQUARIUM
+    (void)make_menu_button(screen,"鱼缸",18,195,284,32,ACTION_AQUARIUM);
+#endif
 }
 
 static void render_contacts(lv_obj_t *screen)
@@ -2513,6 +2572,10 @@ static void render_contact_detail(lv_obj_t *screen)
     lv_obj_t *name = make_label(screen, contact->name, 35, 55, 250,
                                 lv_color_hex(0xFFFFFF));
     lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_CENTER, 0);
+#ifdef CONFIG_STARTER_AQUARIUM
+    if (contact->source==STARTER_CONTACT_DEVICE)
+        (void)make_button(screen,"申请鱼缸到访",50,185,220,34,ACTION_AQUARIUM_VISIT);
+#endif
     const char *source = contact->source == STARTER_CONTACT_WECHAT
                              ? "来源：微信" : "来源：智能设备";
     lv_obj_t *source_label = make_label(screen, source, 55, 88, 210,
@@ -3072,6 +3135,9 @@ static void sync_room_foreground(void)
 
 static void render_page(void)
 {
+#ifdef CONFIG_STARTER_AQUARIUM
+    starter_runtime_aquarium_foreground(s_page == PAGE_AQUARIUM);
+#endif
     sync_room_foreground();
 #if CONFIG_IDF_TARGET_ESP32P4
     p4_video_ui_reset();
@@ -3095,6 +3161,9 @@ static void render_page(void)
     set_bg(screen, lv_color_hex(HOME_BACKGROUND_COLOR));
     lv_obj_clear_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_t *content = product_create_content(screen);
+#ifdef CONFIG_STARTER_AQUARIUM
+    s_aqua_canvas=NULL;
+#endif
     s_clock = NULL;
     s_wifi_signal = NULL;
     memset(s_wifi_signal_bars, 0, sizeof(s_wifi_signal_bars));
@@ -3147,6 +3216,9 @@ static void render_page(void)
     case PAGE_HOME_CLOCK: render_home(content); break;
     case PAGE_AI_CHAT: render_ai_chat(content); break;
     case PAGE_MENU: render_menu(content); break;
+#ifdef CONFIG_STARTER_AQUARIUM
+    case PAGE_AQUARIUM: render_aquarium(content);break;
+#endif
     case PAGE_CONTACTS: render_contacts(content); break;
     case PAGE_CONTACT_DETAIL: render_contact_detail(content); break;
     case PAGE_EMOJIS: render_emojis(content); break;
@@ -3857,6 +3929,21 @@ static void product_tick(lv_timer_t *timer)
         note_interaction();
     }
 
+#ifdef CONFIG_STARTER_AQUARIUM
+    if (ai_now && s_page == PAGE_AQUARIUM) {
+        s_page = PAGE_AI_CHAT;
+        render_page();
+    }
+    bool aquarium_open = starter_runtime_aquarium_snapshot(&s_aqua_latest_view);
+    bool aquarium_pending = aquarium_open && s_aqua_latest_view.phase == AQUARIUM_PENDING;
+    bool aquarium_call = s_page == PAGE_AQUARIUM && aquarium_open &&
+        s_aqua_latest_view.phase != AQUARIUM_HOME &&
+        (!aquarium_pending || s_aqua_latest_view.approval_generation);
+    if (aquarium_pending && !aquarium_call) call_now = false;
+    if (aquarium_call) {
+        s_call_ring_kind=CALL_RING_NONE;
+    } else
+#endif
     if (call_now) {
         if (s_ai_ack_queue != NULL) {
             (void)xQueueReset(s_ai_ack_queue);
@@ -4523,6 +4610,9 @@ static esp_err_t lvgl_init(void)
     lv_timer_pause(s_video_timer);
 #endif
     (void)lv_timer_create(product_tick, 100, NULL);
+#ifdef CONFIG_STARTER_AQUARIUM
+    (void)lv_timer_create(aqua_ui_timer,33,NULL);
+#endif
     if (s_call_ring_task == NULL &&
         xTaskCreate(call_ring_task, "call_ring", 4096, NULL, 4,
                     &s_call_ring_task) != pdPASS) {

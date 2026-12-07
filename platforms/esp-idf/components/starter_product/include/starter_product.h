@@ -12,6 +12,16 @@ extern "C" {
 /** 初始化 ST7789、FT6336/FT5x06 兼容触摸、LVGL 和产品 UI；重复调用安全。 */
 esp_err_t starter_product_start(void);
 
+/** Local console requests the same aquarium page through the LVGL task. */
+esp_err_t starter_product_show_aquarium(void);
+
+#ifdef CONFIG_STARTER_SCRIPT_APP
+bool starter_product_script_ready(void);
+esp_err_t starter_product_show_script(bool companion);
+esp_err_t starter_product_script_status(bool reset_metrics);
+esp_err_t starter_product_script_companion(bool enabled);
+#endif
+
 /** Credentials persisted: queue success feedback until platform startup finishes. */
 void starter_product_binding_saved(void);
 

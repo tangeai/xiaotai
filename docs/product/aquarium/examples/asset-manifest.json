@@ -1,0 +1,66 @@
+{
+  "schemaVersion": 1,
+  "packageId": "org.xiaotai.fixture",
+  "version": "1.0.0",
+  "license": "CC0-1.0",
+  "capabilities": {
+    "required": [
+      "image.rgb565le.v1"
+    ],
+    "optional": [
+      "animation.frames.v1"
+    ]
+  },
+  "logicalCanvas": {
+    "width": 65535,
+    "height": 65535
+  },
+  "resources": [
+    {
+      "assetId": "tile",
+      "sha256": "e2ce2d9fdf895d18a5cae64941b639a2a0a395528b602ecb80e81255c03fa1d5",
+      "byteLength": 128,
+      "decodedBytes": 128,
+      "format": "rgb565le",
+      "width": 8,
+      "height": 8,
+      "stride": 16,
+      "required": false,
+      "frames": [
+        {
+          "x": 0,
+          "y": 0,
+          "width": 8,
+          "height": 8,
+          "durationMs": 200
+        }
+      ]
+    }
+  ],
+  "scene": {
+    "backgroundColor": "#10243e",
+    "elements": [
+      {
+        "id": "ornament-1",
+        "type": "sprite",
+        "assetId": "tile",
+        "xq": 32768,
+        "yq": 60000,
+        "scaleQ8": 256,
+        "rotationQ16": 0,
+        "z": 1
+      }
+    ]
+  },
+  "extensions": [
+    {
+      "namespace": "org.example.seaweed",
+      "version": 1,
+      "required": false,
+      "data": {
+        "tint": "#22aa66",
+        "swayAmplitudeQ": 500
+      }
+    }
+  ]
+}

@@ -1,4 +1,16 @@
 menu "XiaoTai application"
+config STARTER_SCRIPT_APP
+    bool "Local XAP1 application experiment"
+    default n
+    depends on IDF_TARGET_ESP32S3
+
+config STARTER_AQUARIUM
+    bool "Experimental one-to-one aquarium"
+    default n
+    help
+        Basic local scenes and explicit per-visit approval on device audio calls.
+        No video, multiplayer, downloaded images or executable scene content.
+
 config STARTER_AI_UPLINK_G711A
     bool
     default y
@@ -22,6 +34,14 @@ config STARTER_AUDIO_PACKET_TRACE
         Opt-in console capture of raw audio, decoded PCM and packet fingerprints.
         Capture uses up to 256 KiB and trace up to 160 KiB, allocated on arm.
         No serial logging from the audio or SDK callback tasks.
+
+config STARTER_CALL_WIDEBAND_TRIAL
+    bool "Local device CALL wideband trial"
+    depends on IDF_TARGET_ESP32S3 && STARTER_AI_UPLINK_G711A_16K
+    default n
+    help
+        Add an idle-console opt-in for a mutually subscribed 16 kHz A-law
+        device CALL stream. Normal CALL audio remains 8 kHz until subscribed.
 
 config XIAOTAI_DISCOVERY_URL
     string "ThingConnect service discovery URL"

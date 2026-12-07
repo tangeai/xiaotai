@@ -1,0 +1,36 @@
+{
+  "id": "blocks",
+  "registers": {
+    "blockX": 4,
+    "blockY": 5,
+    "started": 6,
+    "zero": 7,
+    "sx": 20,
+    "sy": 21,
+    "sw": 22,
+    "sh": 23
+  },
+  "scene": [
+    ["ifeq", "started", "zero", "initial"],
+    ["jump", "touch"],
+    "initial",
+    ["set", "started", 1],
+    ["set", "blockX", 24],
+    ["set", "blockY", 24],
+    "touch",
+    ["iflt", "x", "zero", "paint"],
+    ["copy", "blockX", "x"],
+    ["copy", "blockY", "y"],
+    "paint",
+    ["set", "sx", 0],
+    ["set", "sy", 0],
+    ["set", "sw", 304],
+    ["set", "sh", 192],
+    ["rect", "sx", "0x122033"],
+    ["copy", "sx", "blockX"],
+    ["copy", "sy", "blockY"],
+    ["set", "sw", 24],
+    ["set", "sh", 24],
+    ["rect", "sx", "0xffc857"]
+  ]
+}

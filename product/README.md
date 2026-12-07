@@ -23,6 +23,10 @@ Current shared modules:
   diagnostics supplied to the platform adapter.
 - `xiaotai_signal`: MQTT platform notification decoding into borrowed,
   typed views shared by every chip adapter.
+- `xiaotai_aquarium`: experimental one-to-one visit state, bounded basic-scene
+  codec, authoritative host snapshots and guest persistence isolation. Native
+  host simulation is available; ESP links it only with CONFIG_STARTER_AQUARIUM.
+  CoreS3-Lite has a local candidate; other adapters still need validation.
 - `xiaotai_media_contract`: canonical H5, AI, device-call, WeChat-VoIP and
   room stream IDs, codecs, sample rates and frame sizes.
 - `xiaotai_intent`: chip-neutral logical input intents. Board button, voice and

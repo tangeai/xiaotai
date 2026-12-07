@@ -29,13 +29,19 @@ idf_component_register(
     INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/include"
     PRIV_INCLUDE_DIRS "${XIAOTAI_REPO_ROOT}/product/assets/icons/wechat_call"
         ${XIAOTAI_STARTER_PRODUCT_EXTRA_PRIV_INCLUDE_DIRS}
-    PRIV_REQUIRES starter_ota esp_driver_i2s
+    PRIV_REQUIRES starter_ota esp_driver_i2s mbedtls
     REQUIRES
         esp_driver_gpio esp_driver_i2c esp_driver_spi esp_lcd nvs_flash
         platform_client runtime_config starter_media starter_runtime starter_voice wifi_manager
         esp_lvgl_port esp_lcd_touch_ft5x06 lvgl esp_app_format
         ${XIAOTAI_STARTER_PRODUCT_EXTRA_REQUIRES}
 )
+
+if(CONFIG_STARTER_SCRIPT_APP)
+    target_sources(${COMPONENT_LIB} PRIVATE
+        "${CMAKE_CURRENT_LIST_DIR}/src/starter_script_app.c"
+        "${XIAOTAI_REPO_ROOT}/product/src/xiaotai_script_app.c")
+endif()
 
 foreach(asset IN LISTS product_assets)
     get_filename_component(asset_name "${asset}" NAME)

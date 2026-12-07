@@ -15,6 +15,23 @@
 
 #include "esp_err.h"
 #include "xiaotai_runtime.h"
+#ifdef CONFIG_STARTER_AQUARIUM
+#include "xiaotai_aquarium.h"
+typedef enum {
+    STARTER_AQUARIUM_OPEN, STARTER_AQUARIUM_CLOSE, STARTER_AQUARIUM_VISIT,
+    STARTER_AQUARIUM_ACCEPT, STARTER_AQUARIUM_REJECT, STARTER_AQUARIUM_RETURN,
+    STARTER_AQUARIUM_MIC, STARTER_AQUARIUM_FEED
+} starter_aquarium_action_t;
+esp_err_t starter_runtime_aquarium_action(starter_aquarium_action_t action, uint8_t argument);
+esp_err_t starter_runtime_aquarium_decision(bool accept, uint32_t approval_generation);
+esp_err_t starter_runtime_aquarium_microphone(uint32_t visit_generation, bool mute_only);
+void starter_runtime_aquarium_foreground(bool visible);
+bool starter_runtime_aquarium_snapshot(aquarium_view_t *view);
+#ifdef CONFIG_STARTER_SCRIPT_APP
+bool starter_runtime_aquarium_script_read(uint32_t generation, const char id[6], int32_t *value);
+void starter_runtime_aquarium_script_write(uint32_t generation, const char id[6], int32_t value);
+#endif
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -41,12 +58,17 @@ typedef enum {
 
 typedef struct {
     starter_contact_source_t source;
+    bool has_remark;
     bool online; /**< 只对 device 有意义；微信联系人不得伪造在线状态。 */
     char id[65];
     char name[65];
     char wx_app_id[65];
     char wx_model_id[65];
 } starter_product_contact_t;
+#ifdef CONFIG_STARTER_AQUARIUM
+esp_err_t starter_runtime_aquarium_visit_target(const starter_product_contact_t *target);
+esp_err_t starter_runtime_aquarium_feed_at(uint16_t x,uint16_t y);
+#endif
 
 typedef struct {
     starter_runtime_state_t state; /**< 当前公开状态。 */

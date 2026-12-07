@@ -125,6 +125,7 @@ static SemaphoreHandle_t s_mqtt_lifecycle;
 static volatile bool s_ready;
 static volatile bool s_request_worker_ready;
 static atomic_bool s_mqtt_connected;
+static atomic_bool s_clock_synchronized;
 /* Only the MQTT event task owns subscription IDs and acknowledgement flags. */
 static int s_mqtt_command_subscription = -1;
 static int s_mqtt_notify_subscription = -1;
@@ -135,6 +136,17 @@ static void *s_online_user_data;
 static volatile bool s_provisioning;
 static volatile bool s_binding_required;
 static bool s_services_ready;
+static void platform_clock_synced(struct timeval *time)
+{
+    (void)time;
+    atomic_store(&s_clock_synchronized,true);
+}
+
+bool platform_client_clock_synchronized(void)
+{
+    return atomic_load(&s_clock_synchronized);
+}
+
 static esp_err_t sync_clock(void);
 /* Startup/provision retries share one SNTP service owned by the startup task. */
 static bool s_sntp_initialized;
@@ -763,6 +775,7 @@ static esp_err_t sync_clock(void)
             snprintf(s_ntp_server, sizeof(s_ntp_server), "%s", "pool.ntp.org");
         esp_sntp_config_t config = ESP_NETIF_SNTP_DEFAULT_CONFIG_MULTIPLE(
             2, ESP_SNTP_SERVER_LIST(s_ntp_server, "ntp.aliyun.com"));
+        config.sync_cb=platform_clock_synced;
         err = esp_netif_sntp_init(&config);
         if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) return err;
         s_sntp_initialized = true;

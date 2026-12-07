@@ -45,7 +45,8 @@ static void finish_session(int error){assert(error==0);finished++;}
 class S3PlaybackDrain(unittest.TestCase):
     def test_start_publishes_active_only_after_output_ready(self):
         body = function(MEDIA.read_text(), 'video_enabled_for_mode') + function(MEDIA.read_text(), 'starter_media_start')
-        atomics = sorted(set(re.findall(r'atomic_\w+\(\s*&([a-zA-Z_][a-zA-Z_0-9]*)', body)) | {'s_audio_playback_pending'})
+        atomics = set(re.findall(r'atomic_\w+\(\s*&([a-zA-Z_][a-zA-Z_0-9]*)', body))
+        atomics = sorted((atomics - {'s_call_loud'}) | {'s_audio_playback_pending'})
         run_c(r'''
 #include <assert.h>
 #include <stdint.h>
@@ -65,8 +66,10 @@ class S3PlaybackDrain(unittest.TestCase):
 #define STARTER_TIRTC_VOIP 3
 #define STARTER_TIRTC_CALL 4
 #define STARTER_TIRTC_ROOM 5
+#define CONFIG_STARTER_AQUARIUM 1
 typedef int esp_err_t;
 typedef int starter_tirtc_mode_t;
+static atomic_uint_fast32_t s_call_loud[2] = {10, 20};
 ''' + 'static atomic_uint '+','.join(atomics)+';\n' + r'''
 static int s_preroll_mutex=1,s_audio_output_mutex=2,s_preroll;
 static unsigned s_expected_wake_token,canceled,timing_resets;
@@ -89,6 +92,7 @@ static void audio_playback_timing_reset(bool reset_total){assert(locked && !s_ac
 ''' + body + r'''
 int main(void){starter_ai_playout_reset(7);s_ready=true;s_audio_playback_pending=1;
  assert(starter_media_start(3,7)==0&&s_active&&amp&&timing_resets==1);
+ assert(!s_call_loud[0] && !s_call_loud[1]);
  assert(s_audio_playback_pending==1); /* old sink still owns a slot */
  s_active=false;amp=false;timeout=true;
  assert(starter_media_start(3,8)==-2&&!s_active&&s_generation==0&&timing_resets==1);

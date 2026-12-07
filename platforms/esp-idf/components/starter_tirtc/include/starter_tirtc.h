@@ -186,6 +186,15 @@ int starter_tirtc_subscribe_call_video(void);
 int starter_tirtc_subscribe_h5_audio(void);
 /** Subscribe call/VoIP downlink audio after business acceptance. */
 int starter_tirtc_subscribe_call_audio(void);
+#if CONFIG_STARTER_CALL_WIDEBAND_TRIAL
+#define CALL_WIDE_AUDIO_STREAM 12U
+#define CALL_WIDE_FRAME_BYTES 320U
+bool starter_tirtc_call_wideband_enabled(void);
+bool starter_tirtc_call_wideband_set(bool enabled);
+bool starter_tirtc_call_wideband_ready(uint32_t generation);
+int starter_tirtc_send_call_wideband(uint32_t generation, uint32_t timestamp_ms,
+                                     const void *data, uint32_t length);
+#endif
 int starter_tirtc_request_remote_key_frame(void);
 
 /** 返回当前 SDK 发送缓冲占用字节数，无连接时为 0。 */

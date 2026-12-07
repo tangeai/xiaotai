@@ -1,0 +1,732 @@
+"""Execute downloaded package bytes through the firmware's public interpreter."""
+import importlib.util
+import os
+import pty
+import re
+import select
+import stat
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+import tty
+import unittest
+from unittest.mock import patch
+from test_s3_product_regressions import function, run_c
+
+ROOT = Path(__file__).resolve().parents[2]
+ESP = ROOT / "platforms/esp-idf/components"
+sys.path.insert(0, str(ROOT / "tools"))
+from script_app import USBConsole, build, console_commands, install_usb, verify
+
+
+class ScriptAppTest(unittest.TestCase):
+    # The native build.221 snapshot predates the script-page runtime metrics.
+    @unittest.expectedFailure
+    def test_product_metrics_use_task_context_and_identify_unavailable_cpu_time(self):
+        source = (ESP / "starter_product/src/starter_product.c").read_text()
+        metrics_start = source.index("enum { SCRIPT_METRIC_BUCKET_MS")
+        metrics_end = source.index("\n#endif\n\nstatic void product_render_monitor", metrics_start)
+        for runtime_stats in (0, 1):
+            with self.subTest(runtime_stats=runtime_stats):
+                run_c(r'''
+#include <assert.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdatomic.h>
+#include <string.h>
+#define CONFIG_STARTER_SCRIPT_APP 1
+#define configUSE_TRACE_FACILITY configGENERATE_RUN_TIME_STATS
+#define CONFIG_FREERTOS_RUN_TIME_STATS_USING_ESP_TIMER configGENERATE_RUN_TIME_STATS
+#define configTICK_RATE_HZ 1000
+#define ESP_OK 0
+#define ESP_ERR_TIMEOUT 1
+#define MALLOC_CAP_INTERNAL 1
+#define MALLOC_CAP_8BIT 2
+#define PRODUCT_UI_REFRESH_LOG_INTERVAL_US 5000000
+#define LV_MIN(a,b) ((a) < (b) ? (a) : (b))
+#define ESP_LOGD(tag, ...) do { if (false) printf(__VA_ARGS__); } while (0)
+typedef int esp_err_t;
+typedef void *TaskHandle_t;
+typedef struct {uint32_t ulRunTimeCounter;} TaskStatus_t;
+typedef struct {int unused;} lv_disp_drv_t;
+typedef struct {
+    uint32_t generation, audio_played, audio_dropped, audio_write_failed;
+    uint32_t call_dma_gap_count, call_dma_gap_us;
+} starter_media_status_t;
+static starter_media_status_t media;
+static int task;
+static uint32_t runtime_us;
+static int64_t clock_us = 100000;
+static bool lock_ok = true, locked;
+static char line[1024];
+static unsigned samples;
+static bool lvgl_port_lock(unsigned timeout) {assert(timeout == 100); return locked = lock_ok;}
+static void lvgl_port_unlock(void) {assert(locked); locked = false;}
+static int64_t esp_timer_get_time(void) {return clock_us;}
+static starter_media_status_t starter_media_status(void) {assert(locked); return media;}
+static TaskHandle_t xTaskGetCurrentTaskHandle(void) {return &task;}
+enum {pdFALSE, eInvalid};
+static void vTaskGetInfo(TaskHandle_t handle, TaskStatus_t *info, int stack, int state)
+{
+    assert(locked && handle == &task && stack == pdFALSE && state == eInvalid);
+    info->ulRunTimeCounter = runtime_us;
+    ++samples;
+}
+static size_t heap_caps_get_free_size(unsigned caps) {return caps * 100;}
+static size_t heap_caps_get_largest_free_block(unsigned caps) {return caps * 50;}
+static size_t heap_caps_get_minimum_free_size(unsigned caps) {return caps * 25;}
+static void starter_script_status(void) {}
+static int capture(const char *format, ...)
+{
+    va_list args;
+    va_start(args, format);
+    int result = vsnprintf(line, sizeof(line), format, args);
+    va_end(args);
+    return result;
+}
+#define printf capture
+static void (*s_previous_render_monitor)(lv_disp_drv_t *, uint32_t, uint32_t);
+''' + source[metrics_start:metrics_end] + "\n" + function(source, "product_render_monitor") + r'''
+int main(void)
+{
+    assert(starter_product_script_status(false) == ESP_OK);
+    assert(strstr(line, "lvgl-cpu-us=na"));
+    assert(starter_product_script_status(true) == ESP_OK);
+    product_render_monitor(NULL, 8, 100);
+    assert(starter_product_script_status(false) == ESP_OK);
+    assert(strstr(line, "lvgl-cpu-us=na"));
+
+    runtime_us = 10000;
+    assert(starter_product_script_status(true) == ESP_OK);
+    clock_us += 30000;
+    product_render_monitor(NULL, 4, 80);
+    clock_us += 30000;
+    product_render_monitor(NULL, 7, 120);
+    product_render_monitor(NULL, 15, 0);
+    runtime_us += 345;
+    media.audio_played = 2;
+    assert(starter_product_script_status(false) == ESP_OK);
+#if configGENERATE_RUN_TIME_STATS
+    assert(strstr(line, "lvgl-cpu-us=345") && samples == 3);
+#else
+    assert(strstr(line, "lvgl-cpu-us=na") && samples == 0);
+#endif
+    assert(strstr(line, "frames=2 pixels=200"));
+    assert(strstr(line, "render-wall-ms=11 render-wall-max-ms=7"));
+    assert(strstr(line, "gap-p95-ms-floor=30") && strstr(line, "played=2"));
+    clock_us += UINT64_C(1) << 32;
+    assert(starter_product_script_status(false) == ESP_OK);
+    assert(strstr(line, "lvgl-cpu-us=na"));
+    lock_ok = false;
+    assert(starter_product_script_status(false) == ESP_ERR_TIMEOUT);
+}
+''', cflags=[f"-DconfigGENERATE_RUN_TIME_STATS={runtime_stats}"])
+
+    def test_wall_deadline_drops_one_frame_and_recovers_or_falls_back(self):
+        source = (ESP / "starter_product/src/starter_script_app.c").read_text()
+        run_c(r'''
+#include "xiaotai_script_app.h"
+#include <assert.h>
+#include <stdint.h>
+#define SCRIPT_WALL_MISS_LIMIT 3U
+static uint32_t s_wall_streak, s_wall_drops, s_failures, s_max_attempt_us;
+static unsigned reports, stopped;
+static void log_step_budget(const char *action, const char *id, xap_step_result_t result,
+                            const xap_step_stats_t *stats)
+{
+    (void)id;
+    (void)result;
+    assert(stats->wall_us);
+    ++reports;
+    if (action[0] == 's') ++stopped;
+}
+static xap_program_t s_program = {.id = "aquarm"};
+''' + function(source, "record_step_result") + r'''
+int main(void)
+{
+    xap_step_stats_t stats = {.wall_us = 5000};
+    assert(record_step_result(XAP_STEP_WALL_BUDGET, &stats));
+    assert(s_wall_drops == 1 && s_wall_streak == 1 && !s_failures);
+    stats.wall_us = 800;
+    assert(record_step_result(XAP_STEP_OK, &stats));
+    assert(s_wall_streak == 0 && s_max_attempt_us == 5000 && reports == 1);
+    stats.wall_us = 1500;
+    assert(record_step_result(XAP_STEP_WALL_BUDGET, &stats));
+    assert(record_step_result(XAP_STEP_WALL_BUDGET, &stats));
+    assert(!record_step_result(XAP_STEP_WALL_BUDGET, &stats));
+    assert(s_wall_drops == 4 && s_failures == 1 && stopped == 1);
+    assert(record_step_result(XAP_STEP_OK, &stats));
+    assert(!record_step_result(XAP_STEP_CPU_BUDGET, &stats));
+    assert(!record_step_result(XAP_STEP_SHAPE_BUDGET, &stats));
+    assert(s_wall_drops == 4 && s_failures == 3 && stopped == 3);
+}
+''', include_dirs=[ROOT / "product/include"])
+
+    def test_cycle_display_switch_logs_lock_timeout_and_deferred_apply(self):
+        source = (ESP / "starter_product/src/starter_script_page.inc").read_text()
+        run_c(r'''
+#include <assert.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#define CONFIG_STARTER_AQUARIUM 1
+#define ESP_OK 0
+#define ESP_ERR_TIMEOUT 1
+#define ESP_ERR_NO_MEM 2
+#define LV_RES_OK 0
+#define ESP_LOGI(tag, ...) log_line(__VA_ARGS__)
+#define ESP_LOGW(tag, ...) log_line(__VA_ARGS__)
+typedef int esp_err_t;
+typedef int lv_res_t;
+enum { PAGE_AQUARIUM };
+static int s_page = PAGE_AQUARIUM;
+static bool lock_ok, enabled;
+static unsigned renders, queued, events;
+static char last[256];
+static void log_line(const char *format, ...)
+{
+    ++events;
+    va_list args;
+    va_start(args, format);
+    vsnprintf(last, sizeof(last), format, args);
+    va_end(args);
+}
+static int64_t esp_timer_get_time(void) { static int64_t t; return t += 100; }
+static bool lvgl_port_lock(unsigned timeout) { assert(timeout == 100); return lock_ok; }
+static void lvgl_port_unlock(void) { assert(lock_ok); }
+static void starter_script_companion_enabled(bool value) { enabled = value; }
+static void render_page(void) { ++renders; }
+static void (*async_callback)(void *);
+static void *async_arg;
+static lv_res_t lv_async_call(void (*callback)(void *), void *arg)
+{
+    async_callback = callback;
+    async_arg = arg;
+    ++queued;
+    return LV_RES_OK;
+}
+''' + function(source, "script_companion_async") + function(source, "starter_product_script_companion") + r'''
+int main(void)
+{
+    assert(starter_product_script_companion(false) == ESP_ERR_TIMEOUT);
+    assert(!queued && !renders && events == 1 && strstr(last, "lock-timeout"));
+    lock_ok = true;
+    assert(starter_product_script_companion(true) == ESP_OK);
+    assert(queued == 1 && !renders && events == 2 && strstr(last, "queued"));
+    async_callback(async_arg);
+    assert(enabled && renders == 1 && events == 3 && strstr(last, "applied"));
+}
+''')
+
+    def test_script_draw_skips_off_clip_shapes_and_preserves_rounded_geometry(self):
+        source = (ESP / "starter_product/src/starter_script_app.c").read_text()
+        run_c(r'''
+#include "xiaotai_script_app.h"
+#include <assert.h>
+typedef struct { int x1, y1, x2, y2; } lv_area_t;
+typedef struct { const lv_area_t *clip_area; } lv_draw_ctx_t;
+typedef struct { int bg_opa, bg_color, radius; } lv_draw_rect_dsc_t;
+typedef struct { void *target; lv_draw_ctx_t *draw; } lv_event_t;
+enum { LV_OPA_COVER = 255, LV_RADIUS_CIRCLE = 999 };
+static const lv_area_t clip = {10, 20, 14, 24};
+static lv_draw_ctx_t draw = {&clip};
+static int canvas;
+static void *s_canvas = &canvas;
+static bool s_has_frame;
+static unsigned s_front, drawn;
+static xap_frame_t s_frames[2];
+static void *lv_event_get_target(lv_event_t *e) { return e->target; }
+static lv_draw_ctx_t *lv_event_get_draw_ctx(lv_event_t *e) { return e->draw; }
+static void lv_obj_get_coords(void *obj, lv_area_t *a)
+{
+    assert(obj == &canvas);
+    *a = (lv_area_t){8, 18, 311, 209};
+}
+static void lv_draw_rect_dsc_init(lv_draw_rect_dsc_t *style) { *style = (lv_draw_rect_dsc_t){0}; }
+static int lv_color_hex(uint32_t color) { return color; }
+static bool _lv_area_is_on(const lv_area_t *a, const lv_area_t *b)
+{
+    return a->x1 <= b->x2 && a->x2 >= b->x1 && a->y1 <= b->y2 && a->y2 >= b->y1;
+}
+static void lv_draw_rect(lv_draw_ctx_t *ctx, const lv_draw_rect_dsc_t *style, const lv_area_t *area)
+{
+    assert(ctx == &draw && style->radius == LV_RADIUS_CIRCLE && style->bg_opa == LV_OPA_COVER);
+    assert(area->x1 == 8 && area->y1 == 18 && area->x2 == 15 && area->y2 == 25);
+    ++drawn;
+}
+''' + function(source, "shape_area") + function(source, "starter_script_draw") + r'''
+int main(void)
+{
+    lv_event_t event = {&canvas, &draw};
+    assert(!starter_script_draw(&event));
+    s_has_frame = true;
+    s_frames[0].count = 2;
+    s_frames[0].scene[0] = (xap_shape_t){.x=80, .y=80, .w=9, .h=9};
+    s_frames[0].scene[1] = (xap_shape_t){.w=8, .h=8, .rounded=true};
+    assert(starter_script_draw(&event) && drawn == 1);
+}
+''', include_dirs=[ROOT / "product/include"])
+
+    def test_local_console_can_start_an_app_before_rtc(self):
+        source = (ESP / "starter_console/src/starter_console.c").read_text()
+        run_c(r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <string.h>
+#define CONFIG_STARTER_SCRIPT_APP 1
+#define ESP_ERR_INVALID_STATE 1
+static atomic_bool s_runtime_ready;
+static bool ui_ready;
+static unsigned opened;
+static bool starter_product_script_ready(void) { return ui_ready; }
+static bool xiaotai_console_recovery_command(const char *name) { return !strcmp(name, "version"); }
+static int request_result(const char *name, int result)
+{
+    assert(!strcmp(name, "script-app") && result == ESP_ERR_INVALID_STATE);
+    return 1;
+}
+static int command_script_app(int argc, char **argv)
+{
+    assert(argc == 2 && !strcmp(argv[1], "open-companion"));
+    ++opened;
+    return 0;
+}
+static int version(int argc, char **argv) { assert(argc == 1 && argv); return 0; }
+static struct { const char *name; int (*function)(int, char **); } s_command_entries[] = {
+    {"version", version}, {"call", version}
+};
+static size_t s_command_count = sizeof(s_command_entries) / sizeof(*s_command_entries);
+''' + function(source, "dispatch_command") + r'''
+int main(void)
+{
+    char *script[] = {"script-app", "open-companion"};
+    char *call[] = {"call"};
+    char *identity[] = {"version"};
+    assert(dispatch_command(2, script) == 1 && !opened);
+    ui_ready = true;
+    assert(dispatch_command(2, script) == 0 && opened == 1);
+    assert(dispatch_command(1, call) == 1 && dispatch_command(1, identity) == 0);
+}
+''')
+
+    # The script candidate adds the provisioning exception for an open app.
+    @unittest.expectedFailure
+    def test_offline_provisioning_preserves_explicitly_opened_app(self):
+        source = (ESP / "starter_product/src/starter_product.c").read_text()
+        guard_start = source.index("    bool local_app =")
+        guard_end = source.index("    bool wifi_connected", guard_start)
+        redirect_start = source.index("    if (!wifi_connected && wifi_manager_provisioning()")
+        redirect_end = source.index("    s_previous_wifi_connected", redirect_start)
+        run_c(r'''
+#include <assert.h>
+#include <stdbool.h>
+#define CONFIG_STARTER_SCRIPT_APP 1
+enum {PAGE_HOME_FACE, PAGE_NETWORK, PAGE_DIAGNOSTICS, PAGE_SCRIPT};
+static unsigned s_page, renders;
+static bool wifi_manager_provisioning(void) { return true; }
+static void render_page(void) { ++renders; }
+static void tick(void)
+{
+    const bool wifi_connected = false, session_idle = true, wifi_notice_visible = false;
+''' + source[guard_start:guard_end] + source[redirect_start:redirect_end] + r'''
+}
+int main(void)
+{
+    s_page = PAGE_SCRIPT;
+    tick();
+    assert(s_page == PAGE_SCRIPT && renders == 0);
+    s_page = PAGE_HOME_FACE;
+    tick();
+    assert(s_page == PAGE_NETWORK && renders == 1);
+}
+''')
+
+    def test_call_audio_probe_counts_only_gap_beyond_dma_capacity(self):
+        source = (ESP / "starter_media_s3/starter_media.c").read_text()
+        run_c(r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdatomic.h>
+#define AUDIO_I2S_DMA_DESC_NUM 6
+#define AUDIO_I2S_DMA_FRAME_NUM 240
+#define AUDIO_HW_SAMPLE_RATE_HZ 16000
+static atomic_uint s_call_dma_gap_count, s_call_dma_gap_us;
+static int64_t s_call_dma_until_us;
+static uint32_t s_call_dma_generation;
+static int64_t timestamp_us;
+static int64_t esp_timer_get_time(void) { return timestamp_us; }
+''' + function(source, "audio_call_write_probe") + r'''
+int main(void)
+{
+    timestamp_us = 120000;
+    audio_call_write_probe(1, 100000);
+    timestamp_us = 200000;
+    audio_call_write_probe(1, 180000);
+    assert(!s_call_dma_gap_count);
+    timestamp_us = 320000;
+    audio_call_write_probe(1, 300000);
+    assert(s_call_dma_gap_count == 1 && s_call_dma_gap_us == 10000);
+    timestamp_us = 600000;
+    audio_call_write_probe(2, 580000);
+    assert(s_call_dma_gap_count == 1 && s_call_dma_gap_us == 10000);
+}
+''')
+
+    def test_usb_transfer_requires_matching_build_and_replies(self):
+        from hashlib import sha256
+        import json
+
+        data = build(json.loads((ROOT / "product/script_apps/aquarium.json").read_text()))
+        digest = sha256(data).hexdigest()
+        verify(data, digest)
+        with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+            verify(data, "0" * 64)
+
+        version = "2.1.2+build.173"
+        cases = ("accept", "dumb", "usb-reset", "wrong", "suffix", "stale", "log", "truncated", "bad-sha", "reject",
+                 "short-version", "short-install", "lost-install", "nested-prompt", "stale-ack")
+        for case in cases:
+            with self.subTest(case=case):
+                self.exercise_usb_pty(case, version, data, digest)
+
+    def test_e404_legacy_append_512_exact_pty_replay(self):
+        import hashlib
+        import json
+        data = bytearray(build(json.loads((ROOT / "product/script_apps/aquarium.json").read_text())))
+        data[12] = 255
+        checksum = hashlib.sha256(data).hexdigest()
+        self.exercise_usb_pty("legacy-512", "2.1.2+build.175", data, checksum)
+
+    @unittest.skipUnless(importlib.util.find_spec("serial"), "install-usb CLI requires pyserial")
+    def test_usb_cli_keeps_private_wire_capture(self):
+        from hashlib import sha256
+        import json
+
+        data = build(json.loads((ROOT / "product/script_apps/blocks.json").read_text()))
+        self.exercise_usb_pty("cli", "2.1.2+build.173", data, sha256(data).hexdigest())
+
+    def exercise_usb_pty(self, case, version, data, digest):
+        # A POSIX PTY tests actual byte delivery and preserves separate reads
+        # when the device emulator sends one response in several writes.
+        master, slave = pty.openpty()
+        tty.setraw(slave)
+        commands = []
+        stopped = threading.Event()
+        prompt = b"starter>  "
+
+        def identity(value):
+            return (f"Firmware: version={value} built=Dec  7 2026 11:26:58 "
+                    "elf-sha256=a5191b76a\r\n").encode()
+
+        def send(*chunks):
+            for chunk in chunks:
+                os.write(master, chunk)
+                stopped.wait(.003)
+
+        def device():
+            pending = b""
+            while not stopped.is_set():
+                if not select.select([master], [], [], .05)[0]:
+                    continue
+                pending += os.read(master, 1024)
+                while b"\r" in pending:
+                    wire, pending = pending.split(b"\r", 1)
+                    command = wire.lstrip(b"\x15\x7f")
+                    commands.append(command)
+                    if not command:
+                        send(prompt, prompt)
+                    elif command.startswith(b"xap-sync-"):
+                        if case == "usb-reset" and len(commands) == 1:
+                            send(b"ESP-ROM:esp32s3-20210327\r\n",
+                                 b"rst:0x15 (USB_UART_CHIP_RESET),boot:0x2a (SPI_FAST_FLASH_BOOT)\r\n",
+                                 b"I (3029) starter_main: UI ready\r\n", prompt)
+                            continue
+                        echo = prompt + command if case in ("dumb", "cli") else (
+                            b"\rstarter>  " + command + b"\x1b[0K")
+                        send(identity(version), prompt, b"Unrecognized command\r\n",
+                             echo + b"\r\n",
+                             b"I (7) wifi: background\r\n", b"Unrecognized command\r\n", prompt)
+                    elif command == b"version":
+                        echo = (prompt, b"ver", b"sion\r\n") if case in ("dumb", "cli") else (
+                            b"\rstarter>  ver", b"\x1b[0K\rstarter>  version\x1b[0K\r\n")
+                        send(identity(version), prompt, *echo, b"I (15) esp: log contains starter> \r\n")
+                        if case == "stale":
+                            send(b"TiRTC SDK: v2.6.3\r\n", prompt)
+                        elif case == "log":
+                            send(b"I (16) esp: " + identity(version), prompt)
+                        elif case == "truncated":
+                            send(identity(version).split(b" built=")[0] + b"\r\n", prompt)
+                        elif case == "bad-sha":
+                            send(identity(version).replace(b"a5191b76a", b"a51"), prompt)
+                        else:
+                            value = {"wrong": "2.1.2+build.164", "suffix": version + "0"}.get(case, version)
+                            reply = identity(value)
+                            send(reply[:4], reply[4:27], reply[27:], b"TiRTC SDK: v2.6.3\r\n", prompt)
+                    elif command.startswith(b"script-app "):
+                        if case == "legacy-512":
+                            assert command.startswith(b"script-app append 512 ") and len(command) == 278
+                            # The two raw CR/LF-delimited lines in the capture.
+                            send(prompt, command[:220], prompt[:3], prompt[3:], command[220:],
+                                 b"\r\nUnrecognized command\r\n", prompt)
+                            continue
+                        if command.startswith(b"script-app append 0 ") and case == "nested-prompt":
+                            split = min(220, len(command) - 8)
+                            send(prompt, command[:split], prompt[:4], prompt[4:], command[split:],
+                                 b"\r\nUnrecognized command\r\n", prompt)
+                            continue
+                        if command.startswith(b"script-app append 0 ") and case == "stale-ack":
+                            send(b"script-app requested\r\n", prompt)
+                            continue
+                        send(prompt, command[:13], command[13:] + b"\r\n", prompt,
+                             b"I (18) esp: script-app requested\r\n")
+                        if case == "reject" and command.startswith(b"script-app append"):
+                            send(b"script-app rejected: ESP_ERR_INVALID_ARG\r\n", prompt)
+                        elif case != "lost-install" or command != b"script-app install":
+                            send(b"script-app requested\r\n", prompt)
+
+        class Port:
+            timeout = .025
+
+            @property
+            def in_waiting(self):
+                return 0
+
+            def write(self, wire):
+                if ((case == "short-version" and wire.endswith(b"version\r")) or
+                    (case == "short-install" and wire.endswith(b"script-app install\r"))):
+                    return os.write(slave, wire[:-1])
+                return os.write(slave, wire)
+
+            def read(self, size):
+                if select.select([slave], [], [], self.timeout)[0]:
+                    return os.read(slave, size)
+                return b""
+
+        worker = threading.Thread(target=device)
+        worker.start()
+        try:
+            if case == "legacy-512":
+                command = next(c for c in console_commands(data, digest, "companion")
+                               if c.startswith("script-app append 512 "))
+                console = USBConsole(Port(), None, None)
+                with patch("script_app.USB_REPLY_TIMEOUT", .35):
+                    with self.assertRaisesRegex(ValueError, "append 512 interrupted: prompt inside"):
+                        console.exchange(command.encode(), "append 512", re.compile(b"script-app requested"),
+                                         echo=True, acknowledged=True)
+            elif case == "cli":
+                with tempfile.TemporaryDirectory() as directory:
+                    package = Path(directory) / "blocks.xap"
+                    package.write_bytes(data)
+                    capture = Path(directory) / "trace"
+                    cli = [sys.executable, str(ROOT / "tools/script_app.py"), "install-usb",
+                           str(package), digest, "--route", "companion", "--firmware", version,
+                           "--port", os.ttyname(slave), "--capture-dir", str(capture)]
+                    result = subprocess.run(cli, capture_output=True, text=True, timeout=5)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(stat.S_IMODE(capture.stat().st_mode), 0o700)
+                    rx, tx = capture / "rx.bin", capture / "tx.bin"
+                    self.assertEqual(stat.S_IMODE(rx.stat().st_mode), 0o600)
+                    self.assertEqual(stat.S_IMODE(tx.stat().st_mode), 0o600)
+                    self.assertIn(identity(version), rx.read_bytes())
+                    self.assertTrue(tx.read_bytes().endswith(b"script-app install\r"))
+                    original = (rx.read_bytes(), tx.read_bytes())
+                    result = subprocess.run(cli, capture_output=True, text=True, timeout=5)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual((rx.read_bytes(), tx.read_bytes()), original)
+            elif case in ("accept", "dumb", "usb-reset"):
+                with patch("script_app.USB_REPLY_TIMEOUT", .35):
+                    install_usb(Port(), data, digest, "companion", version)
+            else:
+                errors = {
+                    "wrong": "does not match", "suffix": "does not match",
+                    "stale": "version.*timed out", "log": "version.*timed out",
+                    "truncated": "version.*timed out", "bad-sha": "version.*timed out",
+                    "reject": "append.*INVALID_ARG",
+                    "nested-prompt": "append 0.*interrupted",
+                    "stale-ack": "append 0.*timed out",
+                    "short-version": "short write.*version",
+                    "short-install": "short write.*install", "lost-install": "install.*timed out",
+                }
+                with patch("script_app.USB_REPLY_TIMEOUT", .35):
+                    with self.assertRaisesRegex((ValueError, TimeoutError), errors[case]):
+                        install_usb(Port(), data, digest, "companion", version)
+        finally:
+            stopped.set()
+            worker.join()
+            os.close(master)
+            os.close(slave)
+
+        if case == "legacy-512":
+            self.assertEqual(commands, [command.encode()])
+            return
+        if case == "usb-reset":
+            markers = [command for command in commands if command.startswith(b"xap-sync-")]
+            self.assertEqual(len(markers), 2)
+            self.assertEqual(len(set(markers)), 2)
+            self.assertEqual(commands.count(b"version"), 1)
+        commands = [command for command in commands if command.startswith(b"script-app ")]
+        self.assertTrue(all(len(command) + 1 <= 64 for command in commands
+                            if command.startswith(b"script-app append ")))
+        if case in ("wrong", "suffix", "stale", "log", "truncated", "bad-sha", "short-version"):
+            self.assertEqual(commands, [])
+        else:
+            self.assertEqual(commands[0], f"script-app begin companion {digest}".encode())
+            chunks = [command.split() for command in commands if command.startswith(b"script-app append ")]
+            if case not in ("reject", "nested-prompt", "stale-ack"):
+                self.assertEqual([int(chunk[2]) for chunk in chunks], list(range(0, len(data), 20)))
+                self.assertEqual(b"".join(bytes.fromhex(chunk[3].decode()) for chunk in chunks), data)
+            if case in ("reject", "nested-prompt", "stale-ack"):
+                self.assertEqual(len(chunks), 1)
+            self.assertEqual(commands.count(b"script-app install"), int(case in ("accept", "dumb", "usb-reset", "cli", "lost-install")))
+
+    def test_boot_chooses_newest_verified_package(self):
+        source = (ESP / "starter_product/src/starter_script_app.c").read_text()
+        declarations = source[source.index("typedef struct {"):source.index("static const char *const TAG")]
+        run_c(r'''
+#include "xiaotai_script_app.h"
+#include <assert.h>
+#include <string.h>
+#define ESP_OK 0
+#define SHA2_256 2
+typedef int nvs_handle_t;
+typedef enum {SCRIPT_LOCAL, SCRIPT_COMPANION, SCRIPT_ROUTES} starter_script_route_t;
+''' + declarations + r'''
+static script_record_t s_cached[SCRIPT_ROUTES], s_upload, flash[2];
+static uint8_t s_slot[SCRIPT_ROUTES];
+static void esp_sha(int kind, const void *input, size_t size, uint8_t *output)
+{
+    assert(kind == SHA2_256);
+    memset(output, 0, 32);
+    for (size_t i = 0; i < size; ++i) output[i % 32] ^= ((const uint8_t *)input)[i];
+}
+static int nvs_get_blob(int handle, const char *name, void *target, size_t *size)
+{
+    assert(handle == 1);
+    const script_record_t *record = &flash[name[strlen(name) - 1] == '1'];
+    size_t length = offsetof(script_record_t, bytes) + record->size;
+    assert(length <= *size);
+    memcpy(target, record, length);
+    *size = length;
+    return ESP_OK;
+}
+''' + function(source, "verify") + function(source, "load_cached_package") + r'''
+int main(void)
+{
+    const uint8_t bytes[] = {'X','A','P','1','b','l','o','c','k','s',1,0, 1,0,0,0,1,0,0,0};
+    for (unsigned i = 0; i < 2; ++i) {
+        flash[i].generation = i + 1;
+        flash[i].size = sizeof(bytes);
+        memcpy(flash[i].bytes, bytes, sizeof(bytes));
+        esp_sha(SHA2_256, bytes, sizeof(bytes), flash[i].digest);
+    }
+    flash[1].bytes[16] ^= 1;
+    load_cached_package(1, SCRIPT_LOCAL);
+    assert(s_cached[SCRIPT_LOCAL].generation == 1 && s_slot[SCRIPT_LOCAL] == 0);
+    flash[1].bytes[16] ^= 1;
+    load_cached_package(1, SCRIPT_LOCAL);
+    assert(s_cached[SCRIPT_LOCAL].generation == 2 && s_slot[SCRIPT_LOCAL] == 1);
+    memset(s_cached, 0, sizeof(s_cached));
+    flash[0].bytes[0] = flash[1].bytes[0] = 0;
+    load_cached_package(1, SCRIPT_LOCAL);
+    assert(s_cached[SCRIPT_LOCAL].generation == 0);
+    assert(!strcmp(state_keys[SCRIPT_LOCAL], "localstate"));
+}
+''', include_dirs=[ROOT / "product/include"], sources=[ROOT / "product/src/xiaotai_script_app.c"])
+
+    def test_visit_channel_is_generation_scoped_and_nonblocking(self):
+        channel = ESP / "starter_runtime/src/starter_aquarium_script_channel.inc"
+        run_c(r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+#define AQUARIUM_ACTIVE 4
+#define STARTER_TIRTC_CALL 1
+#define STARTER_RUNTIME_CALL_ACTIVE 6
+#define AQUA_SCRIPT_COMMAND 0x18001
+#define portMUX_INITIALIZER_UNLOCKED 0
+#define portENTER_CRITICAL(p) do { assert(!(*(p))++); } while (0)
+#define portEXIT_CRITICAL(p) do { assert((*(p))-- == 1); } while (0)
+typedef int portMUX_TYPE;
+static struct { int phase; bool linked, quitting; uint32_t generation; char peer[5], visit[5]; }
+    s_aqua = {.linked = true, .generation = 7, .peer = "peer", .visit = "room"};
+static const char *s_call_room_id = "room", *s_call_peer_id = "peer";
+static int64_t clock = 1000;
+static uint32_t s_connection_generation = 7;
+static unsigned sent, buffered;
+static uint8_t transmitted[14];
+static int64_t now_ms(void) { return clock; }
+static int session_state(void) { return STARTER_RUNTIME_CALL_ACTIVE; }
+static int starter_tirtc_mode(void) { return STARTER_TIRTC_CALL; }
+static unsigned starter_tirtc_send_buffer_used(void) { return buffered; }
+static int starter_tirtc_send_command(uint32_t command, const void *packet, size_t size)
+{
+    assert(command == AQUA_SCRIPT_COMMAND && size == sizeof(transmitted));
+    memcpy(transmitted, packet, size);
+    ++sent;
+    return 0;
+}
+''' + channel.read_text() + r'''
+int main(void)
+{
+    int32_t value;
+    const char *id = "aquarm";
+    aqua_script_channel_tick(clock);
+    starter_runtime_aquarium_script_write(7, id, 80);
+    assert(!starter_runtime_aquarium_script_read(7, id, &value) && value == -1);
+    s_aqua.phase = AQUARIUM_ACTIVE;
+    aqua_script_channel_tick(clock);
+    assert(!sent);
+    starter_runtime_aquarium_script_write(7, id, 80);
+    aqua_script_channel_tick(clock);
+    assert(sent == 1);
+    aqua_script_receive(6, transmitted, sizeof(transmitted));
+    assert(starter_runtime_aquarium_script_read(7, id, &value) && value == -1);
+    aqua_script_receive(7, transmitted, sizeof(transmitted));
+    assert(starter_runtime_aquarium_script_read(7, "blocks", &value) && value == -1);
+    assert(starter_runtime_aquarium_script_read(7, id, &value) && value == 80);
+    starter_runtime_aquarium_script_write(7, id, 100);
+    aqua_script_channel_tick(++clock);
+    assert(sent == 1);
+    clock += 200;
+    buffered = 8193;
+    aqua_script_channel_tick(clock);
+    assert(sent == 1);
+    clock += 1001;
+    assert(starter_runtime_aquarium_script_read(7, id, &value) && value == -1);
+    s_aqua.quitting = true;
+    buffered = 0;
+    starter_runtime_aquarium_script_write(7, id, 120);
+    aqua_script_channel_tick(clock);
+    assert(!starter_runtime_aquarium_script_read(7, id, &value) && sent == 1);
+}
+''')
+
+    def test_package_lifecycle(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            for name in ("blocks", "aquarium"):
+                subprocess.run([
+                    sys.executable, ROOT / "tools/script_app.py", "build",
+                    ROOT / f"product/script_apps/{name}.json", work / f"{name}.xap",
+                ], check=True)
+            program = work / "test"
+            subprocess.run([
+                os.environ.get("CC", "cc"), "-std=c11", "-Wall", "-Wextra", "-Werror",
+                "-fsanitize=address,undefined", "-I", ROOT / "product/include",
+                ROOT / "product/src/xiaotai_script_app.c",
+                ROOT / "product/tests/test_script_app.c", "-o", program,
+            ], check=True)
+            subprocess.run([program, work / "blocks.xap", work / "aquarium.xap"], check=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

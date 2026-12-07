@@ -1,0 +1,15 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>小钛鱼缸 · 本地 C 核心模拟</title>
+<style>
+body{margin:0;background:#0b1724;color:#eaf6ff;font:16px system-ui,sans-serif}main{max-width:1200px;margin:32px auto;padding:16px}h1{font-size:28px}p{color:#aac4d7}.notice{padding:12px;background:#533d18;color:#ffe3a5;border-radius:8px}.screens{display:grid;grid-template-columns:1fr 1fr;gap:20px}.screen{border:1px solid #30506a;border-radius:14px;padding:14px;background:#142536}.screen svg{width:100%;border-radius:8px}button{padding:10px 14px;margin:4px 2px;background:#234c69;color:white;border:1px solid #527793;border-radius:7px;cursor:pointer}button:hover{background:#34759d}output{display:block;padding:12px;font:13px monospace;color:#a7c6dd}@media(max-width:700px){.screens{grid-template-columns:1fr}}
+</style><main><h1>自己的鱼，朋友的鱼缸</h1><p class="notice">纯本地模拟 · 界面由真实可移植 C 核心驱动。呼叫、网络和音频端口为模拟，不代表实板或 TiRTC 已跑通。</p>
+<p><a href="/author" style="color:#a6e2ff">打开鱼缸素材编辑器</a></p>
+<div class="screens"><section class="screen"><h2>主人的设备</h2><div id="host"></div><p id="host-state"></p><button onclick="act('accept')">同意本次到访</button><button onclick="act('reject')">拒绝</button><button onclick="act('host-mic')">本机开 / 关麦</button><button onclick="act('delete')">模拟平台删除该联系人</button></section>
+<section class="screen"><h2>客人的设备</h2><div id="guest"></div><p id="guest-state"></p><button onclick="act('request')">申请到访</button><button onclick="act('guest-mic')">本机开 / 关麦</button><button onclick="act('feed')">投喂一次</button><button onclick="act('return')">返回自己的鱼缸</button></section></div>
+<button onclick="act('drop')">模拟 P2P 异常掉线</button><output id="trace"></output></main>
+<script>
+const phases=['自己的鱼缸','申请中','等待本次同意','同步中','到访中'];let busy=false;
+function draw(s){for(let i=0;i<2;i++){const id=i?'guest':'host',n=s.nodes[i];document.getElementById(id).innerHTML=n.svg;document.getElementById(id+'-state').textContent=phases[n.phase]+' · '+n.fishCount+'条鱼 · 麦克风'+(n.mic?'开':'关')+' · 投喂 '+n.feedCount}document.getElementById('trace').textContent='C 核心消息数 '+s.packets+' · 清理次数 '+s.hangups+' · 模拟音频帧 '+s.mockAudioFrames+'（非真实声音）'}
+async function act(action){if(busy)return;busy=true;try{const r=await fetch('/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action})});draw(await r.json())}finally{busy=false}}
+setInterval(async()=>{if(busy)return;busy=true;try{draw(await(await fetch('/state')).json())}finally{busy=false}},200);
+</script></html>

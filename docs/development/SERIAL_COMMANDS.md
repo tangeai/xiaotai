@@ -158,9 +158,12 @@ ntp-reset
 | `face-animation [on/off]` | ESP 临时人脸动画开关，实际输入 on 或 off。 |
 | `media-diag`、`video-submit` | ESP 开发诊断。前者接 on/off/show/reset；后者接 pause/resume/show，控制视频提交需要微雪 P4 设备通话和诊断构建。 |
 | `audio-trace`、`audio-capture` | S3 开启逐包抓取的调试构建。均接 arm/stop/status/dump/clear，空闲时 arm，采集内容可能含私人语音。 |
+| `call-wideband [on/off]` | S3 本地 CALL 宽带试验镜像。空闲时可切换，重启默认关闭。两端订阅试验流时发送 16 kHz A-law，否则保持 8 kHz。当前发送选择可用无参数命令查询。 |
 | `camera-snapshot`、`video-capture`、`downlink-capture` | 微雪 P4 的相机和视频开发抓取，按本机注册情况使用。 |
 
 ESP 的 app 日志级别调整 ESP-IDF 默认过滤器，编译上限会限制可输出的调试信息；TiRTC 有独立级别。BK 的 METRICS 等计数按平台解释。一次 AI 验收可依次执行 `version`、`status`、`ai-start`，连续对话几轮后执行 `ai-stop`、`status`，保留会话结束摘要。
+
+启用鱼缸实验的 ESP 固件提供 `aquarium-open`、`aquarium-status` 和 `aquarium-return`，用于打开、查看和离开到访。启用 XAP1 的 CoreS3-Lite 候选另提供 `script-app`，用于 USB 安装、离线打开和采集对照指标。见 [XAP1 候选验收](../product/aquarium/13-script-app-candidate.md)。
 
 ## 实现与验证入口
 
