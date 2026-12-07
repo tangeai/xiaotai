@@ -2,18 +2,16 @@
 
 [中文](downloads.md) · [English](downloads.en.md)
 
-当前统一发行：**v2.1.2 — 正式版**。历史归档见下方的 `v1.0.0` 和 `v1.1.0`。
+当前统一发行：**v2.1.3 — 正式版**。历史归档见下方的 `v1.0.0` 和 `v1.1.0`。
 请从本页下载。按板卡命名的旧 Release 已删除。
 
-[发布说明、SHA-256 与已知问题](https://github.com/tangeai/xiaotai/releases/tag/v2.1.2) · [发布规范](development/release-policy.md)
-
-测试版下载：[v2.1.3-beta.1](https://github.com/tangeai/xiaotai/releases/tag/v2.1.3-beta.1)，包含两块 BK7258 的微信通话兼容修复。五板试验镜像与验证范围见发布页。
+[发布说明、SHA-256 与已知问题](https://github.com/tangeai/xiaotai/releases/tag/v2.1.3) · [发布规范](development/release-policy.md)
 
 在电脑上用 Chrome 或 Edge 打开[小钛网页烧录工具](https://xiaotai.chat/web-flasher/)，选中开发板型号，再选与下载页一致的 `xiaotai` 发行版本。也可以从下表下载与板型、屏幕匹配的完整镜像，再用 **本地 BIN** 打开。
 
 ESP32 镜像以 `_merged.bin` 结尾，BK7258 镜像以 `_all-app.bin` 结尾，两者都从 `0x0` 写入。ESP32 完整镜像会覆盖 NVS 中的 Wi-Fi 和绑定信息。BK7258 烧录前请备份原厂校准数据，避免全片擦除。
 
-五板均使用 TiRTC SDK 2.6.3，固件基础版本为 2.1.2。请按各板的内嵌版本核对启动日志。
+五板均使用 TiRTC SDK 2.6.3，固件基础版本为 2.1.3。请按各板的内嵌版本核对启动日志。
 
 <a id="lckfb-bk7258"></a>
 
@@ -25,7 +23,7 @@ ESP32 镜像以 `_merged.bin` 结尾，BK7258 镜像以 `_all-app.bin` 结尾，
 
 | 变体 | 内嵌固件版本 | 完整烧录 BIN |
 |---|---|---|
-| 默认 | `2.1.2+build.136` | [v2.1.2_lckfb-bk7258_all-app.bin](https://github.com/tangeai/xiaotai/releases/download/v2.1.2/v2.1.2_lckfb-bk7258_all-app.bin) |
+| 默认 | `2.1.3+build.139` | [v2.1.3_lckfb-bk7258_all-app.bin](https://github.com/tangeai/xiaotai/releases/download/v2.1.3/v2.1.3_lckfb-bk7258_all-app.bin) |
 
 [烧录步骤与开发板指南](boards/lckfb-bk7258/README.md)
 
@@ -39,7 +37,7 @@ ESP32 镜像以 `_merged.bin` 结尾，BK7258 镜像以 `_all-app.bin` 结尾，
 
 | 变体 | 内嵌固件版本 | 完整烧录 BIN |
 |---|---|---|
-| 默认 | `2.1.2+build.129` | [v2.1.2_lckfb-esp32s3_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v2.1.2/v2.1.2_lckfb-esp32s3_merged.bin) |
+| 默认 | `2.1.3+build.130` | [v2.1.3_lckfb-esp32s3_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v2.1.3/v2.1.3_lckfb-esp32s3_merged.bin) |
 
 [烧录步骤与开发板指南](boards/lckfb-esp32s3/README.md)
 
@@ -55,7 +53,7 @@ ESP32 镜像以 `_merged.bin` 结尾，BK7258 镜像以 `_all-app.bin` 结尾，
 
 | 变体 | 内嵌固件版本 | 完整烧录 BIN |
 |---|---|---|
-| 默认 | `2.1.2+build.98` | [v2.1.2_waveshare-esp32p4-touch-lcd-43c-v10_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v2.1.2/v2.1.2_waveshare-esp32p4-touch-lcd-43c-v10_merged.bin) |
+| 默认 | `2.1.3+build.99` | [v2.1.3_waveshare-esp32p4-touch-lcd-43c-v10_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v2.1.3/v2.1.3_waveshare-esp32p4-touch-lcd-43c-v10_merged.bin) |
 
 [烧录步骤与开发板指南](boards/waveshare-esp32p4-touch-lcd-43c-v10/README.md)
 
@@ -71,7 +69,7 @@ M5Stack CoreS3-Lite / M5Stack CoreS3-Lite
 
 | 变体 | 内嵌固件版本 | 完整烧录 BIN |
 |---|---|---|
-| ILI9342C | `2.1.2+build.131` | [v2.1.2_m5stack-cores3-lite_ili9342c_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v2.1.2/v2.1.2_m5stack-cores3-lite_ili9342c_merged.bin) |
+| ILI9342C | `2.1.3+build.132` | [v2.1.3_m5stack-cores3-lite_ili9342c_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v2.1.3/v2.1.3_m5stack-cores3-lite_ili9342c_merged.bin) |
 
 [烧录步骤与开发板指南](boards/m5stack-cores3-lite/README.md)
 
@@ -87,12 +85,13 @@ M5Stack CoreS3-Lite / M5Stack CoreS3-Lite
 
 | 变体 | 内嵌固件版本 | 完整烧录 BIN |
 |---|---|---|
-| 默认 | `2.1.2+build.78` | [v2.1.2_mgkfb-bk7258_all-app.bin](https://github.com/tangeai/xiaotai/releases/download/v2.1.2/v2.1.2_mgkfb-bk7258_all-app.bin) |
+| 默认 | `2.1.3+build.81` | [v2.1.3_mgkfb-bk7258_all-app.bin](https://github.com/tangeai/xiaotai/releases/download/v2.1.3/v2.1.3_mgkfb-bk7258_all-app.bin) |
 
 [烧录步骤与开发板指南](boards/mgkfb-bk7258/README.md)
 
 ## 历史固件归档
 
+- [v2.1.2](https://github.com/tangeai/xiaotai/releases/tag/v2.1.2)
 - [v2.1.1](https://github.com/tangeai/xiaotai/releases/tag/v2.1.1)
 - [v2.1.0](https://github.com/tangeai/xiaotai/releases/tag/v2.1.0)
 - [v2.0.0](https://github.com/tangeai/xiaotai/releases/tag/v2.0.0)
@@ -107,7 +106,7 @@ M5Stack CoreS3-Lite / M5Stack CoreS3-Lite
 - [v1.0.0：五板历史完整 BIN](https://github.com/tangeai/xiaotai/releases/tag/v1.0.0)。
 - [v1.1.0：五板历史完整 BIN](https://github.com/tangeai/xiaotai/releases/tag/v1.1.0)。立创 S3 的 build.68 有已知 AI SDK 问题，已标记为预发布。
 
-归档保留实际内嵌版本与哈希，供复现历史使用；当前使用上方 v2.1.2。
+归档保留实际内嵌版本与哈希，供复现历史使用；当前使用上方 v2.1.3。
 
 ## 二次开发
 
