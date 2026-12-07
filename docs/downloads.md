@@ -7,6 +7,8 @@
 
 [发布说明、SHA-256 与已知问题](https://github.com/tangeai/xiaotai/releases/tag/v2.1.2) · [发布规范](development/release-policy.md)
 
+测试版下载：[v2.1.3-beta.1](https://github.com/tangeai/xiaotai/releases/tag/v2.1.3-beta.1)，包含两块 BK7258 的微信通话兼容修复。五板试验镜像与验证范围见发布页。
+
 在电脑上用 Chrome 或 Edge 打开[小钛网页烧录工具](https://xiaotai.chat/web-flasher/)，选中开发板型号，再选与下载页一致的 `xiaotai` 发行版本。也可以从下表下载与板型、屏幕匹配的完整镜像，再用 **本地 BIN** 打开。
 
 ESP32 镜像以 `_merged.bin` 结尾，BK7258 镜像以 `_all-app.bin` 结尾，两者都从 `0x0` 写入。ESP32 完整镜像会覆盖 NVS 中的 Wi-Fi 和绑定信息。BK7258 烧录前请备份原厂校准数据，避免全片擦除。
