@@ -127,7 +127,9 @@ static const char s_device_profile[] =
 #else
     "\"call\":{},"
 #endif
+    /* Preserve the legacy VoIP dimensions for uplink-only video. */
     "\"voip\":{"
+    "\"screen_width\":1,\"screen_height\":1,"
     "\"audio_rate\":8000,\"audio_channels\":1,"
     "\"up_video_mt\":\"h264\",\"down_video_mt\":\"none\","
     "\"up_audio_mt\":\"alaw\",\"down_audio_mt\":\"alaw\","

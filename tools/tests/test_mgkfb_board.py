@@ -357,6 +357,7 @@ endfunction()
                 self.assertNotIn('down_video_mt', stream)
                 self.assertNotIn('down_video_streamid', stream)
                 voip = profiles['voip']
+                self.assertEqual((voip.get('screen_width'), voip.get('screen_height')), (1, 1))
                 self.assertEqual(voip['up_video_mt'], 'h264')
                 self.assertEqual(voip.get('down_video_mt'), 'none')
                 self.assertEqual((voip['audio_rate'], voip['up_audio_mt'], voip['down_audio_mt']),
