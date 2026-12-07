@@ -6,6 +6,8 @@ Current distribution: **v2.1.2 — stable**. See the historical archives below f
 
 [Release notes, SHA-256 and known issues](https://github.com/tangeai/xiaotai/releases/tag/v2.1.2) · [Release policy](development/release-policy.en.md)
 
+Download [v2.1.3-beta.1](https://github.com/tangeai/xiaotai/releases/tag/v2.1.3-beta.1) to try the WeChat call compatibility fix for both BK7258 boards. The release page lists test images for all five boards and what has been verified.
+
 Open the [XiaoTai Web Flasher](https://xiaotai.chat/web-flasher/) in desktop Chrome or Edge. Select your board and the matching `xiaotai` release listed below, or choose **本地 BIN** (local BIN) to load a file from the table below.
 
 Use the complete image for your board and display variant. ESP32 files end in `_merged.bin` and BK7258 files in `_all-app.bin`. Both start at `0x0`.
