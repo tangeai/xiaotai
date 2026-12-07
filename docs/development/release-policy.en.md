@@ -117,12 +117,10 @@ After publication, read back the tag target, Release title, publication status, 
 Compare the complete asset set, filenames, upload state (`uploaded`), byte counts, and GitHub-provided
 `digest` values (`sha256:<value>`) with the local release manifest.
 
-Matching digests and byte counts
-verify the uploaded contents. Download and hash an individual BIN only if GitHub provides no usable SHA-256
-digest for that asset. Investigate and correct any digest or size mismatch.
+Compute the BIN's SHA-256 locally. Matching digests and byte counts verify the upload without downloading firmware or sending HTTP requests to the asset URL.
 
-Follow redirects with an
-unauthenticated HTTP HEAD request to confirm public download links are reachable.
+If GitHub has yet to generate the digest, query the metadata again later. Record missing digests as pending verification and investigate any digest or size mismatch.
+
 Update the download index or beta navigation after remote verification. Do not overwrite historical releases or assets.
 
 `v1.0.0` is a historical stable archive, `v1.1.0` stays a pre-release because of a known issue, and `v1.2.0-beta.*` stay pre-releases. See [firmware downloads](../downloads.en.md) for the current stable release.
