@@ -81,7 +81,7 @@ typedef uint64_t (*lua_app_clock_t)(void *);
 #define SCRIPT_CPU_UNAVAILABLE UINT64_MAX
 typedef enum { SCRIPT_LOAD_VM, SCRIPT_LOAD_UNPACK, SCRIPT_LOAD_COMPILE, SCRIPT_LOAD_TOP,
                SCRIPT_LOAD_PHASES } script_load_phase_t;
-enum { SCRIPT_LOAD_TOP_US=12000, SCRIPT_LOAD_COMPILE_US=40000, SCRIPT_PACKAGE_COMPILE_US=65000,
+enum { SCRIPT_LOAD_TOP_US=12000, SCRIPT_LOAD_COMPILE_US=40000, SCRIPT_PACKAGE_COMPILE_US=100000,
        SCRIPT_LOAD_WAIT_US=300000, SCRIPT_STEP_US=3000, SCRIPT_FIRST_CPU_US=6000 };
 enum { SCRIPT_CPU_BINDINGS, SCRIPT_CPU_GC, SCRIPT_CPU_TEMPLATES,
        SCRIPT_CPU_ALLOC, SCRIPT_CPU_VM, SCRIPT_CPU_GROUPS };
@@ -156,6 +156,16 @@ static inline void script_cpu_finish(script_load_stats_t *stats,bool failed)
     script_cpu_section_t profile __attribute__((cleanup(script_cpu_section_end))) = \
         script_cpu_section(stats,group)
 
+static inline lua_app_result_t script_load_wait_check(const script_load_stats_t *stats,
+                                                      uint64_t now, unsigned quota)
+{
+    if ((stats->deadline_us && now>=stats->deadline_us) ||
+        (stats->is_canceled && stats->is_canceled())) return LUA_APP_EXPIRED;
+    if (stats->probe_cpu && !stats->cpu_missing) return LUA_APP_OK;
+    const unsigned wall_quota=stats->step_wall_us?stats->step_wall_us:quota;
+    return now-stats->started>wall_quota?LUA_APP_TIME:LUA_APP_OK;
+}
+
 static inline lua_app_result_t script_load_budget(script_load_stats_t *stats,
                                                   uint64_t now, unsigned quota, uint64_t cpu)
 {
@@ -163,13 +173,11 @@ static inline lua_app_result_t script_load_budget(script_load_stats_t *stats,
         if (cpu==SCRIPT_CPU_UNAVAILABLE || cpu<stats->cpu_started) stats->cpu_missing=true;
         if (!stats->cpu_missing) stats->cpu_elapsed=cpu-stats->cpu_started;
     }
-    if ((stats->deadline_us && now>=stats->deadline_us) ||
-        (stats->is_canceled && stats->is_canceled())) return LUA_APP_EXPIRED;
+    const lua_app_result_t wait=script_load_wait_check(stats,now,quota);
+    if (wait!=LUA_APP_OK) return wait;
     if (stats->probe_cpu && !stats->cpu_missing)
         return stats->cpu_elapsed>quota?LUA_APP_CPU_TIME:LUA_APP_OK;
-    /* Only grant the cold CPU allowance when the on-core sample is valid. */
-    const unsigned wall_quota=stats->step_wall_us?stats->step_wall_us:quota;
-    return now-stats->started>wall_quota?LUA_APP_TIME:LUA_APP_OK;
+    return LUA_APP_OK;
 }
 
 static inline lua_app_result_t script_load_check(script_load_stats_t *stats,

@@ -137,6 +137,27 @@ int main(void) {
     assert(starter_script_profile_us(NULL)==18);
     assert(starter_script_profile_report().tick_us==12);
     starter_script_profile_end();
+
+    /* Replay the measured 282.106 ms source phase with two CPU slices and
+       known synthetic tick time. Residency and wall time must stay distinct. */
+    tick=1000000;
+    tick_cost=7;
+    probe_cycle_cost=0;
+    assert(starter_script_profile_begin());
+    tick+=19000;
+    next_task=&other;
+    __wrap_vTaskSwitchContext();
+    tick+=212986;
+    next_task=&loader;
+    __wrap_vTaskSwitchContext();
+    in_isr=true;
+    assert(__wrap_xTaskIncrementTickOtherCores()==1);
+    in_isr=false;
+    tick+=50113;
+    assert(tick-1000000==282106);
+    assert(starter_script_profile_us(NULL)==69113);
+    assert(starter_script_profile_report().residency_us==69120);
+    starter_script_profile_end();
     return 0;
 }
 """)

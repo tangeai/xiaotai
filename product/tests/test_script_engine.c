@@ -84,6 +84,91 @@ static bool canceled_during_top(void)
     return sampled_clock->injected;
 }
 
+typedef struct {
+    const script_load_stats_t *stats;
+    uint64_t wall, cpu, parser_wall, parser_cpu;
+    unsigned parser_probes, parser_reads, cancel_after;
+    bool injected, missing;
+} parser_clock_t;
+
+static parser_clock_t *parser_clock;
+
+static uint64_t parser_wall(void *context)
+{
+    parser_clock_t *clock=context;
+    if (clock->stats->phase==SCRIPT_LOAD_COMPILE) {
+        ++clock->parser_reads;
+        if (!clock->injected) {
+            clock->injected=true;
+            clock->wall+=clock->parser_wall;
+            clock->cpu+=clock->parser_cpu;
+        }
+    }
+    return ++clock->wall;
+}
+
+static uint64_t parser_cpu(void *unused)
+{
+    (void)unused;
+    if (parser_clock->stats->phase==SCRIPT_LOAD_COMPILE) ++parser_clock->parser_probes;
+    if (parser_clock->missing && parser_clock->injected) return SCRIPT_CPU_UNAVAILABLE;
+    return ++parser_clock->cpu;
+}
+
+static bool parser_canceled(void)
+{
+    return parser_clock->cancel_after && parser_clock->parser_reads>=parser_clock->cancel_after;
+}
+
+static void recorded_parser_budget(const char *path)
+{
+    static uint8_t bytes[LUA_APP_PACKAGE_MAX+1];
+    lua_app_package_t package=package_from_file(path,bytes);
+    const struct {uint64_t wall,cpu; unsigned cancel_after; bool missing; lua_app_result_t result;} cases[]={
+        {282106,69113,0,false,LUA_APP_OK},
+        {400000,88000,0,false,LUA_APP_OK},
+        {282106,106000,0,false,LUA_APP_CPU_TIME},
+        {550001,40000,0,false,LUA_APP_EXPIRED},
+        {282106,69113,3,false,LUA_APP_EXPIRED},
+        {282106,69113,0,true,LUA_APP_TIME},
+    };
+    for (unsigned i=0;i<sizeof(cases)/sizeof(cases[0]);++i) {
+        script_engine_t engine={.probe_cpu=parser_cpu,.is_canceled=parser_canceled,.deadline_us=550000,
+                                .compile_cpu_us=SCRIPT_PACKAGE_COMPILE_US};
+        parser_clock_t clock={.stats=&engine.load,.parser_wall=cases[i].wall,.parser_cpu=cases[i].cpu,
+                             .cancel_after=cases[i].cancel_after,.missing=cases[i].missing};
+        parser_clock=&clock;
+        assert(script_engine_open(&engine,&package,parser_wall,&clock,heap,stack_top)==cases[i].result);
+        assert(clock.injected && engine.load.us[SCRIPT_LOAD_COMPILE]>=cases[i].wall);
+        if (cases[i].missing) assert(engine.load.cpu_us[SCRIPT_LOAD_COMPILE]==SCRIPT_CPU_UNAVAILABLE);
+        else assert(engine.load.cpu_us[SCRIPT_LOAD_COMPILE]>=cases[i].cpu);
+        assert(clock.parser_probes<=22);
+        if (cases[i].result==LUA_APP_OK) assert(engine.language==SCRIPT_HOST_LUA);
+        else assert(!engine.language);
+        script_engine_close(&engine);
+    }
+    package.expanded_length=LUA_APP_SOURCE_MAX+1;
+    script_engine_t oversized={.compile_cpu_us=SCRIPT_PACKAGE_COMPILE_US};
+    uint64_t fake=0;
+    assert(script_engine_open(&oversized,&package,clock_now,&fake,heap,stack_top)==LUA_APP_INVALID);
+
+    /* A legal-sized source can still exceed the parser's heap allowance. */
+    static char dense[LUA_APP_SOURCE_MAX];
+    const char prefix[]="return function() return {";
+    const char entry[]="function()end,";
+    memcpy(dense,prefix,sizeof(prefix)-1);
+    size_t length=sizeof(prefix)-1;
+    while (length+sizeof(entry)+5<sizeof(dense)) {
+        memcpy(dense+length,entry,sizeof(entry)-1);
+        length+=sizeof(entry)-1;
+    }
+    memcpy(dense+length,"} end",5);
+    const lua_app_package_t over_heap={.source=dense,.length=length+5,.engine=SCRIPT_HOST_LUA};
+    assert(script_engine_open(&oversized,&over_heap,clock_now,&fake,heap,stack_top)==LUA_APP_MEMORY);
+    assert(oversized.load.phase==SCRIPT_LOAD_COMPILE && oversized.load.peak<=LUA_APP_MEMORY_MAX);
+    puts("recorded source parser CPU/wall, cancellation, size and probe count verified");
+}
+
 static void replay_budget(script_engine_t *engine,const lua_app_package_t *package,
                           uint64_t wall,uint64_t cpu,lua_app_result_t expected,bool cancel)
 {
@@ -226,7 +311,7 @@ static void startup_stages(unsigned language)
         script_engine_close(&engine);
     }
     if (language==SCRIPT_HOST_LUA) {
-        const uint64_t samples[]={40859,44016,65001};
+        const uint64_t samples[]={40859,44016,SCRIPT_PACKAGE_COMPILE_US+1};
         engine.compile_cpu_us=SCRIPT_PACKAGE_COMPILE_US;
         for (unsigned i=0;i<3;++i) {
             startup_clock_t compile={.stats=&engine.load,.slow=SCRIPT_LOAD_COMPILE,
@@ -957,6 +1042,7 @@ int main(int argc,char **argv)
     assert(argc==4);
     setvbuf(stdout,NULL,_IONBF,0);
     stack_top=__builtin_frame_address(0);
+    recorded_parser_budget(argv[1]);
     trusted_mode_is_explicit();
     for (unsigned i=SCRIPT_HOST_LUA;i<=SCRIPT_HOST_PYTHON;++i) {
         startup_stages(i);

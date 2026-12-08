@@ -29,7 +29,7 @@ local palette={
   {0x163449,0x20465a,0x102733,0x29515d},
 }
 local function send(kind,payload)
-  serial=(serial+1)%256
+  serial=(serial+1)&255
   host.send(0x40000000 | kind<<28 | serial<<20 | payload)
 end
 local function receive(word,guest,ms)
@@ -39,7 +39,7 @@ local function receive(word,guest,ms)
   local seq=(word>>20)&255
   local previous=accepted[kind]
   if previous then
-    local delta=(seq-previous.seq)%256
+    local delta=(seq-previous.seq)&255
     if delta==0 or (delta>=128 and ms-previous.at<3000) then return end
   end
   accepted[kind]={seq=seq,at=ms}
@@ -55,7 +55,7 @@ local function receive(word,guest,ms)
     peer.growth=((payload>>16)&15)*4
   elseif kind==2 then
     local id=(payload>>15)&31
-    local delta=last_food and (id-last_food)%32 or 1
+    local delta=last_food and ((id-last_food)&31) or 1
     if delta>0 and delta<16 then
       last_food=id
       remote_food={x=clamp((payload&255)*2,38,266),y=clamp(((payload>>8)&127)*2,14,154),expires=ms+900}
@@ -119,7 +119,7 @@ return function()
   local event_x,event_y
   progress=clamp(progress,0,60)
   local elapsed=ms>=last and ms-last or 0
-  local dt=clamp(elapsed,0,80)
+  local dt=elapsed<80 and elapsed or 80
   last=ms
   carry=carry+elapsed
   local age=age_pending or age_saved
@@ -193,7 +193,7 @@ return function()
     fish(peer.x,peer.y,peer.dir,peer.growth,bx,not guest,3)
   end
   if event_x and epoch~=0 and visible then
-    food_id=(food_id+1)%32
+    food_id=(food_id+1)&31
     pending_food=event_x//2 | event_y//2<<8 | food_id<<15
     repeats=4
   end

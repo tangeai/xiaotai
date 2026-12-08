@@ -112,7 +112,9 @@ static void check_budget(lua_State *vm, lua_Debug *debug)
 
 static int integer(lua_State *vm, int arg, int min, int max)
 {
-    lua_Integer value = luaL_checkinteger(vm, arg);
+    int numeric;
+    const lua_Integer value=lua_tointegerx(vm,arg,&numeric);
+    if (!numeric) return luaL_checkinteger(vm,arg); /* Use Lua's standard argument error. */
     luaL_argcheck(vm, value >= min && value <= max, arg, "outside host API bounds");
     return (int)value;
 }
@@ -409,13 +411,19 @@ static int ai_state(lua_State *vm)
 typedef struct {
     const char *next;
     size_t remaining;
+    unsigned slices;
 } script_reader_t;
 
 static const char *read_source(lua_State *vm,void *context,size_t *size)
 {
     lua_app_t *app=current(vm);
     script_reader_t *reader=context;
-    lua_app_result_t budget=execution_budget(app,script_compile_quota(app->load));
+    /* Keep cancellation and the wall deadline at every 128-byte slice. The
+     * scheduler clock is more costly; sample every 512 bytes and at phase end. */
+    const uint64_t now=app->clock(app->clock_context);
+    const unsigned quota=script_compile_quota(app->load);
+    const lua_app_result_t budget=reader->slices++%4==0
+        ? script_load_check(app->load,now,quota):script_load_wait_check(app->load,now,quota);
     if (budget!=LUA_APP_OK) {
         app->fault=budget;
         *size=0;

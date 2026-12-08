@@ -260,7 +260,13 @@ static lua_app_result_t open_app(active_app_t *app,const lua_app_package_t *pack
 #else
     lua_app_result_t result=script_engine_open(&app->engine,package,now_us,NULL,app->arena,top);
 #endif
-    if (sampled) starter_script_profile_end();
+    if (sampled) {
+        const starter_script_profile_report_t clock=starter_script_profile_report();
+        starter_script_profile_end();
+        ESP_LOGI(TAG,"script-open-clock result=%s raw-residency-us=%" PRIu32 " tick-us=%" PRIu32
+                 " probe-cycles=%" PRIu32 " reads=%" PRIu32,
+                 lua_app_result_name(result),clock.residency_us,clock.tick_us,clock.probe_cycles,clock.probe_reads);
+    }
 #ifndef XIAOTAI_SCRIPT_LUA_ONLY
     if (result!=LUA_APP_OK) {
         free(app->arena);
@@ -430,7 +436,7 @@ static void save_key(char key[9], const char id[XAP_ID_SIZE])
 
 static uint64_t startup_wait_us(void)
 {
-    return s_active_rom_entry?SCRIPT_LOAD_WAIT_US:450000U;
+    return s_active_rom_entry?SCRIPT_LOAD_WAIT_US:550000U;
 }
 #include "starter_script_save.inc"
 
