@@ -1,6 +1,4 @@
--- Aquarium artwork, motion and visit behavior.
 local rect,batch,store=host.rect,host.rect_batch,host.store
-local rtc=host.rtc
 local template,layer=host.rect_template,host.rect_layer
 local function clamp(v,lo,hi)
   if v<lo then return lo end
@@ -12,6 +10,8 @@ local function wave(t,p)
   local n=t%p
   return n<h and n or p-n
 end
+local sway={}
+for i=0,32 do sway[i]=wave(i,18)-4 end
 local x,y,dir=110,92,1
 local food={}
 local last,carry,next_food=0,0,1
@@ -58,7 +58,7 @@ local function receive(word,guest,ms)
     local delta=last_food and (id-last_food)%32 or 1
     if delta>0 and delta<16 then
       last_food=id
-      remote_food={x=clamp((payload&255)*2,38,266),y=clamp(((payload>>8)&127)*2,14,154),until_ms=ms+900}
+      remote_food={x=clamp((payload&255)*2,38,266),y=clamp(((payload>>8)&127)*2,14,154),expires=ms+900}
     end
   end
 end
@@ -94,7 +94,7 @@ local function fish(px,py,facing,progress,beat,guest,slot)
   layer(fish_templates[index],px,py,0,beat%4,1)
 end
 return function()
-  local _,invite,call,mic,intent,token,receipt,status=rtc.state()
+  local _,invite,call,mic,intent,token,receipt,status=host.rtc.state()
   if intent and intent>0 then host.request(intent,token) end
   local ms,tx,ty,visit,wire,epoch,guest,ready=host.input()
   if not visit then epoch=0 end
@@ -117,14 +117,15 @@ return function()
   local own_palette=clamp(store(3),0,3)
   local event_x,event_y
   local progress=clamp(store(1),0,60)
-  local dt=clamp(ms-last,0,80)
+  local elapsed=ms>=last and ms-last or 0
+  local dt=clamp(elapsed,0,80)
   last=ms
-  carry=carry+dt
+  carry=carry+elapsed
   local age_saved=store(2)
   local age=age_pending or age_saved
   if carry>=1000 then
-    age=clamp(age+1,0,864000)
-    carry=carry-1000
+    age=clamp(age+carry//1000,0,864000)
+    carry=carry%1000
   end
   age_pending=age
   if age~=age_saved then store(2,age,true) end
@@ -149,7 +150,10 @@ return function()
       if distance<best then target,best=i,distance end
     end
   end
-  if target then target_x,target_y=food[target].x,food[target].y end
+  if target then
+    local f=food[target]
+    target_x,target_y=f.x,f.y
+  end
   local move=dt//15
   x=x+clamp(target_x-x,-move,move)
   y=y+clamp(target_y-y,-move,move)
@@ -159,7 +163,6 @@ return function()
     store(1,progress)
     food[target]=nil
   end
-
   local growth=clamp(age//86400+progress//20,0,15)
   local night=age%86400>=43200
   local scene=own_palette | (night and 4 or 0) | growth<<3
@@ -172,10 +175,8 @@ return function()
   if receipt and receipt>0 and status~=0 then rect(135,18,32,4,0xec877a,true) end
   growth=(shown>>3)&15
   if last_growth~=growth then weeds,last_growth=plants(growth),growth end
-  local sway_tick=ms//120
-  for i=1,5 do
-    layer(weeds,20+54*(i-1),0,wave(sway_tick+i*3,18)-4,0,6)
-  end
+  local t=ms//120%18
+  host.rect_strip(weeds,20,0,54,6,sway[t+3],sway[t+6],sway[t+9],sway[t+12],sway[t+15])
   local bx,by=ms//70,ms//65
   for i=1,4 do
     rect((i*67+bx)%290,120-(by+i*13)%80,3+i%2,4,0x3e7791,true)
@@ -185,8 +186,7 @@ return function()
     local f=food[i]
     if f then rect(f.x-2,f.y-2,5,5,0xffd28a,true) end
   end
-
-  if remote_food and ms<remote_food.until_ms and visible then
+  if remote_food and ms<remote_food.expires and visible then
     rect(remote_food.x-2,remote_food.y-2,5,5,0x91edcc,true)
   end
   if peer.x and visible then
@@ -210,6 +210,5 @@ return function()
       send(0,x//2 | y//2<<8 | (dir>0 and 1 or 0)<<15 | (progress//4)<<16)
     end
   end
-
   batch(22,176,68,4,0x1c414a,true,22,176,8+progress,4,0xffd28a,true)
 end

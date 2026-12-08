@@ -1,5 +1,17 @@
 /* UI owns input collection, rendered frames and effects. The worker owns the
  * VM and its result. The atomic loader state transfers access to the mailbox. */
+enum { SCRIPT_PRESSURE_CPU_US=4500, SCRIPT_PRESSURE_STREAK=3, SCRIPT_IDLE_PRESSURE_US=66000 };
+
+static unsigned input_flags(const app_input_t *input)
+{
+    return (input->x>=0 || input->y>=0?1U:0U) |
+           (input->gesture || input->key || input->platform_event?2U:0U) |
+           (input->intent || input->consent || input->receipt?4U:0U) |
+           (input->online || input->session || input->has_remote || input->phase?8U:0U) |
+           (input->mic || input->local_audio || input->peer_audio || input->ai_state?16U:0U) |
+           (input->lifecycle!=SCRIPT_RESUME?32U:0U);
+}
+
 static void queue_steady_frame(uint64_t now)
 {
     script_frame_job_t *job=&s_frame_job;
@@ -10,7 +22,8 @@ static void queue_steady_frame(uint64_t now)
     job->deadline=now+SCRIPT_PUBLISH_US;
     memcpy(job->words,s_words,sizeof(job->words));
     if (s_pause_pending) {
-        job->input=(lua_app_input_t){.x=-1,.y=-1,.remote=-1,.lifecycle=SCRIPT_PAUSE};
+        job->input=(lua_app_input_t){.x=-1,.y=-1,.remote=-1,.lifecycle=SCRIPT_PAUSE,
+            .ms=(int32_t)(((now-s_started_us)/1000U)%INT32_MAX)};
         s_pause_pending=false;
     } else {
         lua_app_input_t *input=&s_input;
@@ -73,6 +86,16 @@ static void queue_steady_frame(uint64_t now)
         memcpy(job->names,job->input.names,job->input.contacts*sizeof(job->names[0]));
     }
     job->input.names=NULL;
+    if (s_worker_pressure>=SCRIPT_PRESSURE_STREAK && now-s_last_step_us<SCRIPT_IDLE_PRESSURE_US &&
+        script_frame_input_is_quiet(&job->input)) {
+        /* These transient fields were empty, so the next poll still sees
+         * the next touch, authorization, packet or lifecycle intent. */
+        --s_frame_sequence;
+        return;
+    }
+    s_input_tail[job->scope.sequence%SCRIPT_INPUT_TAIL]=(script_input_sample_t){
+        job->scope.sequence,job->input.ms,job->words[1],job->input.x,job->input.y,input_flags(&job->input)
+    };
     s_last_step_us=now;
     atomic_store(&s_loader,SCRIPT_FRAME_QUEUED);
     xTaskNotifyGive(s_loader_task);
@@ -162,11 +185,15 @@ static void record_worker_profile(uint64_t now)
     if (timing->wall_us>s_max_attempt_us) s_max_attempt_us=timing->wall_us;
     if (s_frame_result.skipped) return;
     if (timing->has_cpu) {
+        if (timing->cpu_us>=SCRIPT_PRESSURE_CPU_US) {
+            if (s_worker_pressure<2U*SCRIPT_PRESSURE_STREAK) ++s_worker_pressure;
+        }
+        else if (s_worker_pressure) --s_worker_pressure;
         ++s_frame_profile.samples;
         if (timing->cpu_us>s_frame_profile.cpu_max_us) s_frame_profile.cpu_max_us=timing->cpu_us;
         if (timing->cpu_us>SCRIPT_STEP_US) ++s_frame_profile.above_target;
     } else ++s_frame_profile.missing;
-    if (s_frame_job.scope.sequence%16==1 && timing->has_cpu) ++s_frame_profile.detail_frames;
+    if (timing->sections.samples[SCRIPT_CPU_VM]) ++s_frame_profile.detail_frames;
     if (timing->sections.us[SCRIPT_CPU_BINDINGS]>s_frame_profile.binding_max_us)
         s_frame_profile.binding_max_us=timing->sections.us[SCRIPT_CPU_BINDINGS];
     if (timing->sections.us[SCRIPT_CPU_GC]>s_frame_profile.gc_max_us)
@@ -196,6 +223,42 @@ static void trace_steady_handoff(uint64_t now,bool quiet)
              esp_cpu_get_core_id(),SCRIPT_UI_COMMIT_RESERVE_US,quiet,SCRIPT_UI_HANDOFF_RESERVE_US);
 }
 
+static void trace_input_tail(void)
+{
+    const uint32_t stop=s_frame_job.scope.sequence, begin=stop>SCRIPT_INPUT_TAIL?stop-SCRIPT_INPUT_TAIL+1:1;
+    for (uint32_t seq=begin;seq && seq<=stop;++seq) {
+        const script_input_sample_t *sample=&s_input_tail[seq%SCRIPT_INPUT_TAIL];
+        if (sample->sequence==seq)
+            ESP_LOGI(TAG,"script-input seq=%" PRIu32 " ms=%" PRId32 " age=%" PRId32 " x=%d y=%d flags=%u",
+                     seq,sample->ms,sample->age,sample->x,sample->y,sample->flags);
+    }
+}
+
+static void trace_unavailable_cost(const char *stage)
+{
+    ESP_LOGI(TAG,"script-cost seq=%" PRIu32 " ms=%" PRId32 " flags=%u unavailable=%s",
+             s_frame_job.scope.sequence,s_frame_job.input.ms,input_flags(&s_frame_job.input),stage);
+    trace_input_tail();
+}
+
+static void trace_steady_cost(bool failed)
+{
+    const script_frame_timing_t *t=&s_frame_result.timing;
+    const script_cpu_sections_t *s=&t->sections;
+    const starter_script_profile_report_t *clock=&s_worker_dispatch.clock;
+    ESP_LOGI(TAG,"script-cost seq=%" PRIu32 " ms=%" PRId32 " flags=%u failed=%u"
+             " residency-us=%" PRIu32 " tick-us=%" PRIu32 " probe-cycles=%" PRIu32 " reads=%" PRIu32
+             " cpu-us=%" PRIu64 " vm=%" PRIu64 "/%u binds=%" PRIu64 "/%u"
+             " templates=%" PRIu64 "/%u gc=%" PRIu64 "/%u alloc=%" PRIu64 "/%u",
+             s_frame_job.scope.sequence,s_frame_job.input.ms,input_flags(&s_frame_job.input),failed,
+             clock->residency_us,clock->tick_us,clock->probe_cycles,clock->probe_reads,t->cpu_us,
+             s->us[SCRIPT_CPU_VM],s->samples[SCRIPT_CPU_VM],
+             s->us[SCRIPT_CPU_BINDINGS],s->samples[SCRIPT_CPU_BINDINGS],
+             s->us[SCRIPT_CPU_TEMPLATES],s->samples[SCRIPT_CPU_TEMPLATES],
+             s->us[SCRIPT_CPU_GC],s->samples[SCRIPT_CPU_GC],s->us[SCRIPT_CPU_ALLOC],s->samples[SCRIPT_CPU_ALLOC]);
+    if (failed) trace_input_tail();
+}
+
 static bool receive_steady_frame(void)
 {
     const uint64_t now=now_us(NULL);
@@ -203,6 +266,7 @@ static bool receive_steady_frame(void)
     const lua_app_result_t result=s_frame_result.result;
     if (result!=LUA_APP_OK && !s_frame_result.skipped) {
         trace_steady_handoff(now,false);
+        trace_steady_cost(true);
         if (result!=LUA_APP_TIME && result!=LUA_APP_EXPIRED && result!=LUA_APP_CPU_TIME)
             reject_package(s_route,result);
         ESP_LOGW(TAG,"frame-profile vm-wall-us=%" PRIu64 " vm-cpu-valid=%u vm-cpu-us=%" PRIu64
@@ -215,8 +279,11 @@ static bool receive_steady_frame(void)
     script_frame_scope_t current={s_frame_sequence,s_script_entry,
                                   s_cached[s_route].generation,runtime.session_generation};
     if (current.sequence!=s_frame_result.scope.sequence || current.entry!=s_frame_result.scope.entry ||
-        current.package!=s_frame_result.scope.package || current.session!=s_frame_result.scope.session)
+        current.package!=s_frame_result.scope.package || current.session!=s_frame_result.scope.session) {
+        trace_steady_handoff(now,false);
+        trace_steady_cost(true);
         return stop_steady_frame("frame-conflict");
+    }
     if (s_frame_job.input.lifecycle==SCRIPT_PAUSE && !s_frame_result.skipped) {
         /* A matching lifecycle notification has no commit-side effects. */
         atomic_store(&s_loader,SCRIPT_LOADER_ACTIVE);
@@ -241,6 +308,7 @@ static bool receive_steady_frame(void)
             s_frame_job.deadline,scope,quiet,s_script_paused);
     }
     if (decision!=SCRIPT_COMMIT) trace_steady_handoff(now,quiet);
+    if (decision==SCRIPT_STOP) trace_steady_cost(true);
     if (decision==SCRIPT_STOP) return stop_steady_frame(scope?"publication-expired-transaction":"frame-conflict");
     if (decision==SCRIPT_KEEP) return hold_steady_frame("publication-miss-streak");
 
@@ -248,6 +316,7 @@ static bool receive_steady_frame(void)
     if (s_frame_result.timing.wall_us>s_max_step_us) s_max_step_us=s_frame_result.timing.wall_us;
     commit_steady_frame(publish);
     if (s_frame_job.scope.sequence%128==1) trace_steady_handoff(now,quiet);
+    if (s_frame_result.timing.cpu_us>=SCRIPT_COST_NEAR_US) trace_steady_cost(false);
     atomic_store(&s_loader,SCRIPT_LOADER_ACTIVE);
     return true;
 }
@@ -265,16 +334,22 @@ bool starter_script_step(void)
         /* The worker never acquired this input. Only discard a pure
          * animation sample, leaving newer UI events queued for the next job. */
         const starter_runtime_status_t runtime=starter_runtime_status_snapshot();
-        if (runtime.session_generation!=s_frame_job.scope.session)
+        if (runtime.session_generation!=s_frame_job.scope.session) {
+            trace_unavailable_cost("queue-conflict");
             return stop_steady_frame("frame-conflict");
-        if (!script_frame_input_is_quiet(&s_frame_job.input))
+        }
+        if (!script_frame_input_is_quiet(&s_frame_job.input)) {
+            trace_unavailable_cost("queue-expired");
             return stop_steady_frame("queue-expired-transaction");
+        }
         return hold_steady_frame("queue-miss-streak");
     }
     if (stage==SCRIPT_FRAME_QUEUED) return s_has_frame;
     if (stage==SCRIPT_FRAME_RUNNING) {
-        if (now>=s_frame_job.deadline && atomic_load(&s_loader)==SCRIPT_FRAME_RUNNING)
+        if (now>=s_frame_job.deadline && atomic_load(&s_loader)==SCRIPT_FRAME_RUNNING) {
+            trace_unavailable_cost("worker-in-flight");
             return stop_steady_frame("worker-deadline");
+        }
         stage=atomic_load(&s_loader);
     }
     if (stage==SCRIPT_FRAME_READY && !receive_steady_frame()) return false;

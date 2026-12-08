@@ -40,6 +40,7 @@ bool lua_app_package(lua_app_package_t *package, const uint8_t *data, size_t siz
 static void *allocate(void *context, void *pointer, size_t old, size_t size)
 {
     lua_app_t *app = context;
+    SCRIPT_CPU_SECTION(app->load,SCRIPT_CPU_ALLOC);
     if (!pointer) old = 0;
     if (!size) {
         free(pointer);
@@ -166,16 +167,42 @@ static int rect_template(lua_State *vm)
     return 1;
 }
 
+static int emit_layer(lua_State *vm,lua_app_t *app,const uint8_t *data,size_t length,int first)
+{
+    return script_host_rect_layer(app->input,app->output,data,length,
+        integer(vm,first,INT16_MIN,INT16_MAX),integer(vm,first+1,INT16_MIN,INT16_MAX),
+        integer(vm,first+2,INT16_MIN,INT16_MAX),integer(vm,first+3,INT16_MIN,INT16_MAX),
+        integer(vm,first+4,0,(1U<<SCRIPT_RECT_BATCH_MAX)-1U));
+}
+
 static int rect_layer(lua_State *vm)
 {
     SCRIPT_CPU_SECTION(current(vm)->load,SCRIPT_CPU_BINDINGS);
-    lua_app_t *app=current(vm);
     size_t length;
-    const char *data=luaL_checklstring(vm,1,&length);
-    return draw_result(vm,script_host_rect_layer(app->input,app->output,(const uint8_t *)data,length,
-        integer(vm,2,INT16_MIN,INT16_MAX),integer(vm,3,INT16_MIN,INT16_MAX),
-        integer(vm,4,INT16_MIN,INT16_MAX),integer(vm,5,INT16_MIN,INT16_MAX),
-        integer(vm,6,0,(1U<<SCRIPT_RECT_BATCH_MAX)-1U)));
+    const uint8_t *data=(const void *)luaL_checklstring(vm,1,&length);
+    return draw_result(vm,emit_layer(vm,current(vm),data,length,2));
+}
+
+static int rect_strip(lua_State *vm)
+{
+    lua_app_t *app=current(vm);
+    SCRIPT_CPU_SECTION(app->load,SCRIPT_CPU_BINDINGS);
+    enum {FIRST_SHIFT=6,MAX_PLACEMENTS=8};
+    const int last=lua_gettop(vm);
+    luaL_argcheck(vm,last>=FIRST_SHIFT && last<FIRST_SHIFT+MAX_PLACEMENTS,1,
+                  "expected one to eight offsets");
+    size_t length;
+    const uint8_t *data=(const void *)luaL_checklstring(vm,1,&length);
+    int x=integer(vm,2,INT16_MIN,INT16_MAX);
+    const int y=integer(vm,3,INT16_MIN,INT16_MAX);
+    const int stride=integer(vm,4,INT16_MIN,INT16_MAX);
+    const unsigned mask=integer(vm,5,0,(1U<<SCRIPT_RECT_BATCH_MAX)-1U);
+    for (int arg=FIRST_SHIFT;arg<=last;++arg,x+=stride) {
+        int status=script_host_rect_layer(app->input,app->output,data,length,x,y,
+            integer(vm,arg,INT16_MIN,INT16_MAX),0,mask);
+        if (status!=SCRIPT_HOST_OK) return draw_result(vm,status);
+    }
+    return draw_result(vm,SCRIPT_HOST_OK);
 }
 
 static int text(lua_State *vm)
@@ -396,7 +423,7 @@ static int bootstrap(lua_State *vm)
 {
     const lua_app_package_t *package = lua_touserdata(vm, 1);
     static const luaL_Reg methods[] = {
-        {"rect",shape}, {"rect_batch",rect_batch}, {"rect_template",rect_template}, {"rect_layer",rect_layer},
+        {"rect",shape}, {"rect_batch",rect_batch}, {"rect_template",rect_template}, {"rect_layer",rect_layer}, {"rect_strip",rect_strip},
         {"sprite",sprite}, {"text",text}, {"input",input}, {"store",storage},
         {"send",send}, {"env",environment}, {"event",event}, {"hit",hit}, {"request",operation}, {NULL,NULL}
     };
@@ -525,7 +552,11 @@ lua_app_result_t lua_app_step_measured(lua_app_t *app, const lua_app_input_t *in
     if (budget) script_load_begin(budget,SCRIPT_LOAD_TOP,app->started);
     app->checks = 0;
     lua_pushvalue(vm, 1);
-    lua_app_result_t status = result(app, lua_pcall(vm, 0, 0, 0), SCRIPT_STEP_US);
+    script_cpu_section_t run=script_cpu_section(budget,SCRIPT_CPU_VM);
+    const int call_status=lua_pcall(vm,0,0,0);
+    script_cpu_section_end(&run);
+    lua_app_result_t status=result(app,call_status,SCRIPT_STEP_US);
+    script_cpu_finish(budget,status!=LUA_APP_OK);
     app->load = NULL;
     app->output = NULL;
     app->input = NULL;

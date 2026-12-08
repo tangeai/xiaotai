@@ -26,8 +26,8 @@ class ScriptAppTest(unittest.TestCase):
 
     def test_startup_cpu_accounting_excludes_preemption_and_tracks_migration(self):
         source = (ESP / "starter_product/src/starter_script_profile.c").read_text()
-        funcs = ("__wrap_vTaskSwitchContext", "starter_script_profile_begin",
-                 "starter_script_profile_us", "starter_script_profile_end")
+        funcs = ("__wrap_xTaskIncrementTick", "__wrap_vTaskSwitchContext", "starter_script_profile_begin",
+                 "starter_script_profile_us", "starter_script_profile_report", "starter_script_profile_end")
         implementation = "\n".join(function(source, name) for name in funcs)
         run_c(r"""
 #include <assert.h>
@@ -37,15 +37,26 @@ class ScriptAppTest(unittest.TestCase):
 #include <stdatomic.h>
 #define IRAM_ATTR
 #define portNUM_PROCESSORS 2
+#define CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ 240
+typedef int BaseType_t;
+typedef struct {uint32_t residency_us,tick_us,probe_cycles,probe_reads;} starter_script_profile_report_t;
 typedef void *TaskHandle_t;
 typedef unsigned UBaseType_t;
 static TaskHandle_t volatile pxCurrentTCBs[2];
 static _Atomic(TaskHandle_t) s_owner;
 static _Atomic uint32_t s_run_us[2];
 static uint32_t s_since[2];
-static unsigned active_core,masked;
+static _Atomic uint32_t s_tick_us[2],s_probe_cycles[2],s_probe_reads[2];
+static starter_script_profile_report_t s_recent;
+static unsigned active_core,masked,tick_cost;
+static bool in_isr;
+static uint32_t cycle,probe_cycle_cost;
+static uint32_t esp_cpu_get_cycle_count(void)
+    {uint32_t value=cycle;cycle+=probe_cycle_cost;return value;}
+static bool xPortInIsrContext(void) {return in_isr;}
 static TaskHandle_t next_task;
 static uint64_t tick;
+static BaseType_t __real_xTaskIncrementTick(void) {tick+=tick_cost;return 1;}
 static unsigned esp_cpu_get_core_id(void) {return active_core;}
 static uint64_t esp_timer_get_time(void) {return tick;}
 static TaskHandle_t xTaskGetCurrentTaskHandle(void) {return pxCurrentTCBs[active_core];}
@@ -97,6 +108,23 @@ int main(void) {
     assert(starter_script_profile_us(NULL)==12);
     starter_script_profile_end();
     assert(!s_owner && !masked);
+
+    tick=100;
+    assert(starter_script_profile_begin());
+    tick=120;
+    tick_cost=12;
+    in_isr=true;
+    assert(__wrap_xTaskIncrementTick()==1);
+    in_isr=false;
+    tick=150;
+    probe_cycle_cost=480;
+    assert(starter_script_profile_us(NULL)==38);
+    tick=160;
+    assert(starter_script_profile_us(NULL)==46);
+    const starter_script_profile_report_t report=starter_script_profile_report();
+    assert(report.residency_us==60 && report.tick_us==12 &&
+           report.probe_cycles==480 && report.probe_reads==1);
+    starter_script_profile_end();
     return 0;
 }
 """)

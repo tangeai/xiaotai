@@ -83,10 +83,12 @@ typedef enum { SCRIPT_LOAD_VM, SCRIPT_LOAD_UNPACK, SCRIPT_LOAD_COMPILE, SCRIPT_L
                SCRIPT_LOAD_PHASES } script_load_phase_t;
 enum { SCRIPT_LOAD_TOP_US=12000, SCRIPT_LOAD_COMPILE_US=40000,
        SCRIPT_LOAD_WAIT_US=300000, SCRIPT_STEP_US=3000, SCRIPT_FIRST_CPU_US=4500 };
-enum { SCRIPT_CPU_BINDINGS, SCRIPT_CPU_GC, SCRIPT_CPU_TEMPLATES, SCRIPT_CPU_GROUPS };
+enum { SCRIPT_CPU_BINDINGS, SCRIPT_CPU_GC, SCRIPT_CPU_TEMPLATES,
+       SCRIPT_CPU_ALLOC, SCRIPT_CPU_VM, SCRIPT_CPU_GROUPS };
 typedef struct {
-    uint64_t us[SCRIPT_CPU_GROUPS];
+    uint64_t us[SCRIPT_CPU_GROUPS], since[SCRIPT_CPU_GROUPS];
     unsigned samples[SCRIPT_CPU_GROUPS];
+    unsigned depth[SCRIPT_CPU_GROUPS];
 } script_cpu_sections_t;
 
 typedef struct {
@@ -111,18 +113,41 @@ typedef struct {
 
 static inline script_cpu_section_t script_cpu_section(script_load_stats_t *stats,unsigned group)
 {
-    return (script_cpu_section_t){stats,
-        stats && stats->sections && stats->probe_cpu?stats->probe_cpu(NULL):SCRIPT_CPU_UNAVAILABLE,group};
+    script_cpu_section_t section={stats,SCRIPT_CPU_UNAVAILABLE,group};
+    if (!stats || !stats->sections || !stats->probe_cpu) return section;
+    script_cpu_sections_t *sections=stats->sections;
+    section.started=stats->probe_cpu(NULL);
+    if (section.started==SCRIPT_CPU_UNAVAILABLE) return section;
+    if (!sections->depth[group]++) sections->since[group]=section.started;
+    ++sections->samples[group];
+    return section;
 }
 
 static inline void script_cpu_section_end(script_cpu_section_t *section)
 {
     if (section->started==SCRIPT_CPU_UNAVAILABLE) return;
     script_load_stats_t *stats=section->stats;
+    script_cpu_sections_t *sections=stats->sections;
+    const unsigned group=section->group;
+    if (--sections->depth[group]) return;
     const uint64_t now=stats->probe_cpu(NULL);
-    if (now==SCRIPT_CPU_UNAVAILABLE || now<section->started) return;
-    stats->sections->us[section->group]+=now-section->started;
-    ++stats->sections->samples[section->group];
+    if (now!=SCRIPT_CPU_UNAVAILABLE && now>=sections->since[group])
+        sections->us[group]+=now-sections->since[group];
+}
+
+static inline void script_cpu_finish(script_load_stats_t *stats,bool failed)
+{
+    if (!stats || !stats->sections || !stats->probe_cpu) return;
+    script_cpu_sections_t *sections=stats->sections;
+    const uint64_t now=stats->probe_cpu(NULL);
+    if (now==SCRIPT_CPU_UNAVAILABLE) return;
+    if (failed && !stats->cpu_missing && now>=stats->cpu_started)
+        stats->cpu_elapsed=now-stats->cpu_started;
+    for (unsigned group=0;group<SCRIPT_CPU_GROUPS;++group) {
+        if (sections->depth[group] && now>=sections->since[group])
+            sections->us[group]+=now-sections->since[group];
+        sections->depth[group]=0;
+    }
 }
 
 /* Used only on adapters built with GCC or Clang. A failed VM call can

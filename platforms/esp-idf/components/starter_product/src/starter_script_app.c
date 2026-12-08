@@ -27,6 +27,7 @@
 #include "freertos/idf_additions.h"
 #include "xiaotai_script_engine.h"
 #include "starter_runtime.h"
+#include "starter_script_profile.h"
 #define SCRIPT_NAMESPACE "scriptdual"
 extern const uint8_t aquarium_default_start[] asm("_binary_aquarium_default_xsa_start");
 extern const uint8_t aquarium_default_end[] asm("_binary_aquarium_default_xsa_end");
@@ -81,7 +82,7 @@ typedef struct {
 } script_frame_job_t;
 static script_frame_job_t s_frame_job;
 static uint32_t s_frame_sequence;
-static struct {
+static EXT_RAM_BSS_ATTR struct {
     script_frame_scope_t scope;
     script_frame_timing_t timing;
     lua_app_result_t result;
@@ -91,7 +92,17 @@ static struct {
 static EXT_RAM_BSS_ATTR struct {
     uint64_t done;
     unsigned start_core,end_core;
+    starter_script_profile_report_t clock;
 } s_worker_dispatch;
+enum {SCRIPT_COST_NEAR_US=5000, SCRIPT_INPUT_TAIL=32};
+typedef struct {
+    uint32_t sequence;
+    int32_t ms, age;
+    int16_t x,y;
+    uint16_t flags;
+} script_input_sample_t;
+static EXT_RAM_BSS_ATTR script_input_sample_t s_input_tail[SCRIPT_INPUT_TAIL];
+static unsigned s_worker_pressure;
 static size_t s_worker_memory,s_worker_peak;
 /* Worker output is separate from the display buffers. A canceled worker can
  * still be finishing after the UI cleared or replaced its canvas. */
@@ -103,9 +114,6 @@ static struct {
     uint32_t binding_max_us,gc_max_us,template_max_us,template_builds;
     size_t memory,peak;
 } s_frame_profile;
-bool starter_script_profile_begin(void);
-uint64_t starter_script_profile_us(void *unused);
-void starter_script_profile_end(void);
 
 static bool loader_canceled(void)
 {
@@ -480,17 +488,20 @@ static void prepare_steady_frame(void)
     s_frame_result.skipped=s_frame_result.started>=script_frame_work_deadline(s_frame_job.deadline);
     s_frame_result.timing=(script_frame_timing_t){0};
     s_frame_result.result=LUA_APP_EXPIRED;
+    s_worker_dispatch.clock=(starter_script_profile_report_t){0};
     if (!s_frame_result.skipped) {
         lua_app_input_t input=s_frame_job.input;
         input.names=s_frame_job.names;
         const bool sampled=starter_script_profile_begin();
         s_vm.engine.probe_cpu=sampled?starter_script_profile_us:NULL;
-        /* Sample detailed CPU sections periodically. Admission always measures
-         * the entire execution, with or without section probes. */
-        const bool detail=s_frame_job.scope.sequence%16==1;
+        /* Start details before execution so a near-limit result retains its
+         * own sections, not a later sample of an unrelated frame. */
         s_frame_result.result=script_engine_worker_step(&s_vm.engine,&input,s_frame_job.words,
-            &s_prepared_frame,s_frame_job.deadline,detail,&s_frame_result.timing);
-        if (sampled) starter_script_profile_end();
+            &s_prepared_frame,s_frame_job.deadline,sampled,&s_frame_result.timing);
+        if (sampled) {
+            s_worker_dispatch.clock=starter_script_profile_report();
+            starter_script_profile_end();
+        }
     }
     s_worker_dispatch.end_core=esp_cpu_get_core_id();
     s_worker_dispatch.done=now_us(NULL);
@@ -851,6 +862,8 @@ bool starter_script_attach(starter_script_route_t route, lv_obj_t *canvas,
     s_script_task=xTaskGetCurrentTaskHandle();
     s_script_fault=s_script_paused=s_pause_pending=s_touch_overflow=false;
     s_frame_sequence=0;
+    s_worker_pressure=0;
+    memset(s_input_tail,0,sizeof(s_input_tail));
     s_last_consent=(lua_app_request_t){0};
     s_loading=true;
     memset(&s_frame_profile,0,sizeof(s_frame_profile));

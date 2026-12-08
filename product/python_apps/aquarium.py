@@ -108,14 +108,15 @@ def step():
         food=[None,None,None]
     own=clamp(host.store(3),0,3)
     progress=clamp(host.store(1),0,60)
-    delta=clamp(ms-last,0,80)
+    elapsed=ms-last if ms>=last else 0
+    delta=clamp(elapsed,0,80)
     last=ms
-    carry+=delta
+    carry+=elapsed
     age_saved=host.store(2)
     age=age_saved if age_pending is None else age_pending
     if carry>=1000:
-        age=clamp(age+1,0,864000)
-        carry-=1000
+        age=clamp(age+carry//1000,0,864000)
+        carry%=1000
     age_pending=age
     if age!=age_saved: host.store(2,age,True)
     ex=ey=None

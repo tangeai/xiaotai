@@ -114,7 +114,7 @@ class DualScriptHost(unittest.TestCase):
             *app_sources, function(console, "command_script_app")]))
         binary = work / "console-lifecycle"
         subprocess.run([*cc, *flags, "-DLUAI_MAXCCALLS=24", "-DXIAOTAI_LUA_GC_PROFILE",
-                       *(f"-I{path}" for path in (work, lua, python, python / "port")),
+                       *(f"-I{path}" for path in (work, lua, python, python / "port", product_src.parent / "include")),
                        *map(str, sources), str(ROOT / "product/tests/test_script_console_lifecycle.c"),
                        "-pthread", "-lm", "-o", str(binary)], check=True)
         commands = ["observe missing", "script-app native", "drain", "aquarium-open", "drain",

@@ -1,6 +1,7 @@
 /* Host replay of production console, switch, upload and rollback functions.
  * The generation queue, flash slots and scheduler edges are modeled here. */
 #include "xiaotai_script_engine.h"
+#include "starter_script_profile.h"
 
 #include <assert.h>
 #include <inttypes.h>
@@ -151,15 +152,17 @@ static void starter_script_companion_enabled(bool mode)
 }
 static unsigned injected_work_wall,injected_work_cpu,cpu_probes;
 static unsigned esp_cpu_get_core_id(void) {return 1;}
-static bool starter_script_profile_begin(void) {cpu_probes=0;return injected_work_wall!=0;}
-static uint64_t starter_script_profile_us(void *unused)
+bool starter_script_profile_begin(void) {cpu_probes=0;return injected_work_wall!=0;}
+uint64_t starter_script_profile_us(void *unused)
 {
     (void)unused;
     if (cpu_probes++) return injected_work_cpu;
     clock_us+=injected_work_wall;
     return 0;
 }
-static void starter_script_profile_end(void) {injected_work_wall=injected_work_cpu=0;}
+starter_script_profile_report_t starter_script_profile_report(void)
+    {return (starter_script_profile_report_t){.residency_us=injected_work_cpu};}
+void starter_script_profile_end(void) {injected_work_wall=injected_work_cpu=0;}
 static size_t app_used(active_app_t *app) {return script_engine_used(&app->engine);}
 static unsigned app_peak(active_app_t *app) {return script_engine_peak(&app->engine);}
 static void close_app(active_app_t *app) {script_engine_close(&app->engine);}
@@ -425,6 +428,19 @@ static void frame(unsigned engine,bool builtin,uint32_t generation)
     assert(words[1]>old_age && words[0]==0 && controls==starting_controls+1 && !sends);
 
     assert(atomic_load(&s_loader)==SCRIPT_LOADER_ACTIVE);
+    s_worker_pressure=SCRIPT_PRESSURE_STREAK;
+    clock_us=s_last_step_us+SCRIPT_MIN_UPDATE_US;
+    const uint32_t sequence=s_frame_sequence;
+    queue_steady_frame(clock_us);
+    assert(atomic_load(&s_loader)==SCRIPT_LOADER_ACTIVE && s_frame_sequence==sequence);
+    s_input.platform_event=SCRIPT_EVENT_CONTACTS;
+    queue_steady_frame(clock_us);
+    assert(atomic_load(&s_loader)==SCRIPT_FRAME_QUEUED && s_frame_sequence==sequence+1);
+    assert(s_frame_job.input.platform_event==SCRIPT_EVENT_CONTACTS);
+    prepare_steady_frame();
+    assert(starter_script_step() && controls==starting_controls+1);
+    s_worker_pressure=0;
+
     /* A worker that has not claimed a quiet input can miss twice without
      * publishing or invalidating the VM. A fresh completion clears the streak. */
     const unsigned entered=s_steps, previous_drops=s_wall_drops;

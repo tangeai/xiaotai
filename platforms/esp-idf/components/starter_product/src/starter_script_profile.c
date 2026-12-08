@@ -1,5 +1,6 @@
 /* Scoped scheduler accounting for the non-SMP ESP-IDF 6.1.1 Xtensa port.
  * Keep the hook and its data in internal memory: a switch may run cache-off. */
+#include "starter_script_profile.h"
 #include <stdint.h>
 #include <stdatomic.h>
 #include "esp_attr.h"
@@ -14,12 +15,33 @@
 
 extern TaskHandle_t volatile pxCurrentTCBs[portNUM_PROCESSORS];
 extern void __real_vTaskSwitchContext(void);
+extern BaseType_t __real_xTaskIncrementTick(void);
 
 static DRAM_ATTR _Atomic(TaskHandle_t) s_owner;
 static DRAM_ATTR _Atomic uint32_t s_run_us[portNUM_PROCESSORS];
 /* Only the running task and switch wrapper on this core touch its timestamp.
  * The scheduler cannot migrate the task before switch-out publishes its sum. */
 static DRAM_ATTR uint32_t s_since[portNUM_PROCESSORS];
+static DRAM_ATTR _Atomic uint32_t s_tick_us[portNUM_PROCESSORS];
+static DRAM_ATTR _Atomic uint32_t s_probe_cycles[portNUM_PROCESSORS];
+static DRAM_ATTR _Atomic uint32_t s_probe_reads[portNUM_PROCESSORS];
+/* Written only by the profiling owner. The report describes the latest
+ * clock reading, without VM cleanup or transport time after that reading. */
+static DRAM_ATTR starter_script_profile_report_t s_recent;
+
+BaseType_t IRAM_ATTR __wrap_xTaskIncrementTick(void)
+{
+    TaskHandle_t owner=atomic_load_explicit(&s_owner,memory_order_acquire);
+    if (!owner || !xPortInIsrContext()) return __real_xTaskIncrementTick();
+    const unsigned core=esp_cpu_get_core_id();
+    if (pxCurrentTCBs[core]!=owner) return __real_xTaskIncrementTick();
+    const uint32_t started=(uint32_t)esp_timer_get_time();
+    const BaseType_t result=__real_xTaskIncrementTick();
+    const uint32_t elapsed=(uint32_t)esp_timer_get_time()-started;
+    atomic_store_explicit(&s_tick_us[core],
+        atomic_load_explicit(&s_tick_us[core],memory_order_relaxed)+elapsed,memory_order_relaxed);
+    return result;
+}
 
 void IRAM_ATTR __wrap_vTaskSwitchContext(void)
 {
@@ -50,8 +72,13 @@ bool starter_script_profile_begin(void)
         return false;
     }
     unsigned cpu=esp_cpu_get_core_id();
-    for (unsigned i=0;i<portNUM_PROCESSORS;++i)
+    for (unsigned i=0;i<portNUM_PROCESSORS;++i) {
         atomic_store_explicit(&s_run_us[i],0,memory_order_relaxed);
+        atomic_store_explicit(&s_tick_us[i],0,memory_order_relaxed);
+        atomic_store_explicit(&s_probe_cycles[i],0,memory_order_relaxed);
+        atomic_store_explicit(&s_probe_reads[i],0,memory_order_relaxed);
+    }
+    s_recent=(starter_script_profile_report_t){0};
     s_since[cpu]=(uint32_t)esp_timer_get_time();
     portCLEAR_INTERRUPT_MASK_FROM_ISR(mask);
     return true;
@@ -61,17 +88,38 @@ uint64_t starter_script_profile_us(void *unused)
 {
     (void)unused;
     UBaseType_t mask=portSET_INTERRUPT_MASK_FROM_ISR();
+    const uint32_t started=esp_cpu_get_cycle_count();
     unsigned cpu=esp_cpu_get_core_id();
     if (atomic_load_explicit(&s_owner,memory_order_acquire)!=pxCurrentTCBs[cpu] ||
         !pxCurrentTCBs[cpu]) {
         portCLEAR_INTERRUPT_MASK_FROM_ISR(mask);
         return UINT64_MAX;
     }
-    uint32_t sum=(uint32_t)esp_timer_get_time()-s_since[cpu];
-    for (unsigned i=0;i<portNUM_PROCESSORS;++i)
-        sum+=atomic_load_explicit(&s_run_us[i],memory_order_acquire);
+    starter_script_profile_report_t report={.residency_us=(uint32_t)esp_timer_get_time()-s_since[cpu]};
+    for (unsigned i=0;i<portNUM_PROCESSORS;++i) {
+        report.residency_us+=atomic_load_explicit(&s_run_us[i],memory_order_acquire);
+        report.tick_us+=atomic_load_explicit(&s_tick_us[i],memory_order_relaxed);
+        report.probe_cycles+=atomic_load_explicit(&s_probe_cycles[i],memory_order_relaxed);
+        report.probe_reads+=atomic_load_explicit(&s_probe_reads[i],memory_order_relaxed);
+    }
+    /* Only completed probes precede this residency stamp. */
+    const uint32_t count=atomic_load_explicit(&s_probe_reads[cpu],memory_order_relaxed);
+    atomic_store_explicit(&s_probe_reads[cpu],count+1,memory_order_relaxed);
+    s_recent=report;
+    uint32_t excluded=report.tick_us;
+#ifndef CONFIG_PM_ENABLE
+    excluded+=report.probe_cycles/CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ;
+#endif
+    const uint32_t elapsed=esp_cpu_get_cycle_count()-started;
+    atomic_store_explicit(&s_probe_cycles[cpu],
+        atomic_load_explicit(&s_probe_cycles[cpu],memory_order_relaxed)+elapsed,memory_order_relaxed);
     portCLEAR_INTERRUPT_MASK_FROM_ISR(mask);
-    return sum;
+    return report.residency_us>excluded?report.residency_us-excluded:0;
+}
+
+starter_script_profile_report_t starter_script_profile_report(void)
+{
+    return s_recent;
 }
 
 void starter_script_profile_end(void)
