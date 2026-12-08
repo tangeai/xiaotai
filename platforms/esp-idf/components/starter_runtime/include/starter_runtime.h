@@ -27,7 +27,7 @@ esp_err_t starter_runtime_aquarium_decision(bool accept, uint32_t approval_gener
 esp_err_t starter_runtime_aquarium_microphone(uint32_t visit_generation, bool mute_only);
 void starter_runtime_aquarium_foreground(bool visible);
 bool starter_runtime_aquarium_snapshot(aquarium_view_t *view);
-#ifdef CONFIG_STARTER_SCRIPT_APP
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
 bool starter_runtime_aquarium_script_read(uint32_t generation, const char id[6], int32_t *value);
 void starter_runtime_aquarium_script_write(uint32_t generation, const char id[6], int32_t value);
 #endif

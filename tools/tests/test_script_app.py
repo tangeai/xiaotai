@@ -22,8 +22,6 @@ from script_app import USBConsole, build, console_commands, install_usb, verify
 
 
 class ScriptAppTest(unittest.TestCase):
-    # The native build.221 snapshot predates the script-page runtime metrics.
-    @unittest.expectedFailure
     def test_product_metrics_use_task_context_and_identify_unavailable_cpu_time(self):
         source = (ESP / "starter_product/src/starter_product.c").read_text()
         metrics_start = source.index("enum { SCRIPT_METRIC_BUCKET_MS")
@@ -228,6 +226,8 @@ int main(void)
         source = (ESP / "starter_product/src/starter_script_app.c").read_text()
         run_c(r'''
 #include "xiaotai_script_app.h"
+typedef xap_shape_t app_shape_t;
+typedef xap_frame_t app_frame_t;
 #include <assert.h>
 typedef struct { int x1, y1, x2, y2; } lv_area_t;
 typedef struct { const lv_area_t *clip_area; } lv_draw_ctx_t;
@@ -317,8 +317,6 @@ int main(void)
 }
 ''')
 
-    # The script candidate adds the provisioning exception for an open app.
-    @unittest.expectedFailure
     def test_offline_provisioning_preserves_explicitly_opened_app(self):
         source = (ESP / "starter_product/src/starter_product.c").read_text()
         guard_start = source.index("    bool local_app =")
@@ -413,7 +411,17 @@ int main(void)
         data = build(json.loads((ROOT / "product/script_apps/blocks.json").read_text()))
         self.exercise_usb_pty("cli", "2.1.2+build.173", data, sha256(data).hexdigest())
 
-    def exercise_usb_pty(self, case, version, data, digest):
+    @unittest.skipUnless(importlib.util.find_spec("serial"), "install-usb CLI requires pyserial")
+    def test_lua_package_uses_the_same_version_gated_cli(self):
+        from hashlib import sha256
+        from lua_app import pack
+        for name, app_id in (("blocks", "blocks"), ("aquarium", "aquarm")):
+            with self.subTest(name=name):
+                data = pack(app_id, (ROOT / f"product/lua_apps/{name}.lua").read_bytes())
+                self.exercise_usb_pty("cli", "2.1.2+build.226", data, sha256(data).hexdigest(),
+                                      cli_script="lua_app.py")
+
+    def exercise_usb_pty(self, case, version, data, digest, cli_script="script_app.py"):
         # A POSIX PTY tests actual byte delivery and preserves separate reads
         # when the device emulator sends one response in several writes.
         master, slave = pty.openpty()
@@ -526,10 +534,10 @@ int main(void)
                     package = Path(directory) / "blocks.xap"
                     package.write_bytes(data)
                     capture = Path(directory) / "trace"
-                    cli = [sys.executable, str(ROOT / "tools/script_app.py"), "install-usb",
+                    cli = [sys.executable, str(ROOT / "tools" / cli_script), "install-usb",
                            str(package), digest, "--route", "companion", "--firmware", version,
                            "--port", os.ttyname(slave), "--capture-dir", str(capture)]
-                    result = subprocess.run(cli, capture_output=True, text=True, timeout=5)
+                    result = subprocess.run(cli, capture_output=True, text=True, timeout=5 + len(data) / 500)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(stat.S_IMODE(capture.stat().st_mode), 0o700)
                     rx, tx = capture / "rx.bin", capture / "tx.bin"
@@ -538,7 +546,7 @@ int main(void)
                     self.assertIn(identity(version), rx.read_bytes())
                     self.assertTrue(tx.read_bytes().endswith(b"script-app install\r"))
                     original = (rx.read_bytes(), tx.read_bytes())
-                    result = subprocess.run(cli, capture_output=True, text=True, timeout=5)
+                    result = subprocess.run(cli, capture_output=True, text=True, timeout=5 + len(data) / 500)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertEqual((rx.read_bytes(), tx.read_bytes()), original)
             elif case in ("accept", "dumb", "usb-reset"):
@@ -596,6 +604,8 @@ int main(void)
 #include <string.h>
 #define ESP_OK 0
 #define SHA2_256 2
+#define APP_PACKAGE_MAX XAP_PACKAGE_MAX
+typedef xap_program_t app_package_t;
 typedef int nvs_handle_t;
 typedef enum {SCRIPT_LOCAL, SCRIPT_COMPANION, SCRIPT_ROUTES} starter_script_route_t;
 ''' + declarations + r'''
@@ -617,7 +627,7 @@ static int nvs_get_blob(int handle, const char *name, void *target, size_t *size
     *size = length;
     return ESP_OK;
 }
-''' + function(source, "verify") + function(source, "load_cached_package") + r'''
+''' + function(source, "parse") + function(source, "verify") + function(source, "load_cached_package") + r'''
 int main(void)
 {
     const uint8_t bytes[] = {'X','A','P','1','b','l','o','c','k','s',1,0, 1,0,0,0,1,0,0,0};

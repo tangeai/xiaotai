@@ -160,7 +160,7 @@ static atomic_uint_fast32_t s_audio_rx_last_ms;
 static portMUX_TYPE s_playback_timing_lock = portMUX_INITIALIZER_UNLOCKED;
 static uint64_t s_audio_pcm_frames;
 static int64_t s_audio_dma_until_us;
-#ifdef CONFIG_STARTER_SCRIPT_APP
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
 static atomic_uint s_call_dma_gap_count, s_call_dma_gap_us;
 static int64_t s_call_dma_until_us;
 static uint32_t s_call_dma_generation;
@@ -1278,7 +1278,7 @@ static bool play_audio_item(const audio_rx_item_t *item)
         update_timing_average(&s_write_average, item->generation,
                               &s_audio_write_avg_us, write_us);
         if (played) {
-#ifdef CONFIG_STARTER_SCRIPT_APP
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
             if (item->mode == STARTER_TIRTC_CALL)
                 audio_call_write_probe(item->generation, write_start_us);
 #endif
@@ -2366,7 +2366,7 @@ starter_media_status_t starter_media_status(void)
         .audio_rx_overflow = (uint32_t)atomic_load(&s_audio_rx_overflow),
         .audio_rx_prefill_waits = playout.waits,
         .audio_rx_rebuffers = playout.underruns,
-#ifdef CONFIG_STARTER_SCRIPT_APP
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
         .call_dma_gap_count = atomic_load(&s_call_dma_gap_count),
         .call_dma_gap_us = atomic_load(&s_call_dma_gap_us),
 #endif

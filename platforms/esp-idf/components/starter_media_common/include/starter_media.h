@@ -67,7 +67,7 @@ typedef struct {
     uint32_t audio_decode_failed; /**< 解码失败或空输出的帧数。 */
     uint32_t audio_playback_blocked; /**< 静音、功放或会话门禁拒绝的帧数。 */
     uint32_t audio_write_failed; /**< I2S 写入失败或部分写入的帧数。 */
-#ifdef CONFIG_STARTER_SCRIPT_APP
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
     uint32_t call_dma_gap_count; /**< Gaps exceeding the entire DMA ring capacity between live call writes. */
     uint32_t call_dma_gap_us;
 #endif

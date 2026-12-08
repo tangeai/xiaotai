@@ -337,7 +337,7 @@ static uint8_t aqua_pellet_opacity(uint8_t opacity)
     return opacity==255U?255U:(uint8_t)(opacity&0xf0U);
 }
 
-#ifdef CONFIG_STARTER_SCRIPT_APP
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
 static bool aqua_script_receive(const char id[XAP_ID_SIZE], int32_t *value)
 {
     return starter_runtime_aquarium_script_read(s_aqua_latest_view.visit_generation, id, value);
@@ -357,7 +357,7 @@ static bool s_aqua_script_controls_ready;
 
 static void aqua_draw(lv_event_t *event)
 {
-#ifdef CONFIG_STARTER_SCRIPT_APP
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
     if (starter_script_draw(event)) return;
 #endif
     lv_draw_ctx_t *draw=lv_event_get_draw_ctx(event);lv_area_t area;
@@ -435,7 +435,7 @@ static void aqua_water_touch(lv_event_t *event)
     aquarium_view_t view;
     if (s_aqua_entry.departing||s_aqua_draw_view.phase==AQUARIUM_PENDING||!starter_runtime_aquarium_snapshot(&view) ||
         (view.phase!=AQUARIUM_HOME && view.phase!=AQUARIUM_ACTIVE)) return;
-#ifdef CONFIG_STARTER_SCRIPT_APP
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
     if (starter_script_touch(event)) return;
 #endif
     lv_indev_t *pointer=lv_indev_get_act();
@@ -717,7 +717,7 @@ static void aqua_ui_refresh(void)
     const aquarium_view_t *view=&s_aqua_latest_view;
     bool was_departing=!initialize&&s_aqua_entry.departing;
     uint32_t old_entry_generation=s_aqua_entry.generation;
-#ifdef CONFIG_STARTER_SCRIPT_APP
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
     bool script_active=starter_script_step();
     if (!script_active)
 #endif
@@ -754,7 +754,7 @@ static void aqua_ui_refresh(void)
             lv_label_set_text(s_aqua_prompt,"有鱼缸到访申请");
         }
     }
-#ifdef CONFIG_STARTER_SCRIPT_APP
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
     if (script_active) {
         bool controls_changed = !s_aqua_script_controls_ready || phase_changed || approval_changed ||
             s_aqua_draw_view.mic_enabled != view->mic_enabled || name_changed;
@@ -982,7 +982,7 @@ static void render_aquarium(lv_obj_t *screen)
     lv_obj_add_event_cb(s_aqua_canvas,aqua_draw,LV_EVENT_DRAW_MAIN,NULL);
     lv_obj_add_event_cb(s_aqua_canvas,aqua_water_touch,LV_EVENT_CLICKED,NULL);
     lv_obj_add_event_cb(s_aqua_canvas,aqua_menu_touch,LV_EVENT_ALL,NULL);
-#ifdef CONFIG_STARTER_SCRIPT_APP
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
     s_aqua_script_controls_ready = false;
     if (starter_runtime_aquarium_snapshot(&s_aqua_latest_view))
         (void)starter_script_attach(SCRIPT_COMPANION, s_aqua_canvas, &s_aqua_script_channel);

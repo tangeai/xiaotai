@@ -994,12 +994,19 @@ static int command_aquarium(int argc,char **argv)
 }
 #endif
 
-#ifdef CONFIG_STARTER_SCRIPT_APP
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
 #include "starter_script_app.h"
 
 static int command_script_app(int argc, char **argv)
 {
     esp_err_t result = ESP_ERR_INVALID_ARG;
+#ifdef CONFIG_STARTER_LUA_APP
+    if (argc == 3 && !strcmp(argv[1], "rollback")) {
+        if (!strcmp(argv[2], "local")) result = starter_script_rollback(SCRIPT_LOCAL);
+        else if (!strcmp(argv[2], "companion")) result = starter_script_rollback(SCRIPT_COMPANION);
+        return request_result(argv[0], result);
+    }
+#endif
     if (argc == 4 && !strcmp(argv[1], "begin")) {
         if (!strcmp(argv[2], "local"))
             result = starter_script_begin(SCRIPT_LOCAL, argv[3]);
@@ -1024,7 +1031,7 @@ typedef struct {
     const char *name;
     esp_console_cmd_func_t function;
 } console_entry_t;
-#if defined(CONFIG_STARTER_SCRIPT_APP)
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
 #if CONFIG_STARTER_CALL_WIDEBAND_TRIAL
 static console_entry_t s_command_entries[47];
 #else
@@ -1055,7 +1062,7 @@ void starter_console_set_runtime_ready(bool ready)
 static int dispatch_command(int argc, char **argv)
 {
     if (argc < 1 || argv == NULL || argv[0] == NULL) return 1;
-#ifdef CONFIG_STARTER_SCRIPT_APP
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
     /* A verified local package can run before Wi-Fi, TiRTC, or MQTT start. */
     if (!strcmp(argv[0], "script-app"))
         return starter_product_script_ready() ? command_script_app(argc, argv)
@@ -1102,8 +1109,8 @@ static esp_err_t register_command(const char *name,
 
 static esp_err_t register_console_commands(void)
 {
-#ifdef CONFIG_STARTER_SCRIPT_APP
-    ESP_RETURN_ON_ERROR(register_command("script-app", "Install, open or inspect an XAP1 app", command_script_app),
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
+    ESP_RETURN_ON_ERROR(register_command("script-app", "Install, open or inspect a script app", command_script_app),
                         "starter_console", "register script-app");
 #endif
 #ifdef CONFIG_STARTER_AQUARIUM
@@ -1242,6 +1249,9 @@ esp_err_t starter_console_start(void)
     esp_console_repl_config_t repl = ESP_CONSOLE_REPL_CONFIG_DEFAULT();
     repl.prompt = "starter> ";
     repl.max_cmdline_length = 512;
+#ifdef CONFIG_STARTER_LUA_APP
+    repl.task_stack_size = 8192;
+#endif
 #if defined(CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG)
     err = create_usb_repl(&repl);
 #elif defined(CONFIG_ESP_CONSOLE_UART_DEFAULT) || defined(CONFIG_ESP_CONSOLE_UART_CUSTOM)

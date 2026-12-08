@@ -1,0 +1,63 @@
+#ifndef XIAOTAI_LUA_APP_H
+#define XIAOTAI_LUA_APP_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+enum {
+    LUA_APP_API = 1, LUA_APP_ID = 6, LUA_APP_SOURCE_MAX = 4096,
+    LUA_APP_PACKAGE_MAX = LUA_APP_SOURCE_MAX + 12, LUA_APP_MEMORY_MAX = 64 * 1024,
+    LUA_APP_WIDTH = 304, LUA_APP_HEIGHT = 192, LUA_APP_SHAPES = 64, LUA_APP_SAVE_WORDS = 4,
+};
+
+typedef struct {
+    const char *source;
+    size_t length;
+    char id[LUA_APP_ID];
+} lua_app_package_t;
+
+typedef struct {
+    int32_t ms, x, y, remote;
+    bool online, has_remote;
+} lua_app_input_t;
+
+typedef struct {
+    int16_t x, y, w, h;
+    uint32_t color;
+    bool rounded;
+} lua_app_shape_t;
+
+typedef struct {
+    lua_app_shape_t scene[LUA_APP_SHAPES];
+    int32_t state[LUA_APP_SAVE_WORDS], message;
+    unsigned count, pixels;
+    bool send;
+} lua_app_frame_t;
+
+typedef enum {
+    LUA_APP_OK, LUA_APP_INVALID, LUA_APP_ERROR, LUA_APP_MEMORY,
+    LUA_APP_INSTRUCTIONS, LUA_APP_TIME, LUA_APP_DRAW_LIMIT,
+} lua_app_result_t;
+
+typedef uint64_t (*lua_app_clock_t)(void *);
+typedef struct {
+    void *vm;
+    lua_app_clock_t clock;
+    void *clock_context;
+    const lua_app_input_t *input;
+    lua_app_frame_t *output;
+    size_t bytes, peak;
+    uint64_t started;
+    unsigned checks;
+    lua_app_result_t fault;
+} lua_app_t;
+
+bool lua_app_package(lua_app_package_t *package, const uint8_t *data, size_t size);
+lua_app_result_t lua_app_open(lua_app_t *app, const lua_app_package_t *package,
+                              lua_app_clock_t clock, void *context);
+lua_app_result_t lua_app_step(lua_app_t *app, const lua_app_input_t *input,
+                              const int32_t saved[LUA_APP_SAVE_WORDS], lua_app_frame_t *frame);
+void lua_app_close(lua_app_t *app);
+const char *lua_app_result_name(lua_app_result_t result);
+#endif

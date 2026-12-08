@@ -37,7 +37,16 @@ idf_component_register(
         ${XIAOTAI_STARTER_PRODUCT_EXTRA_REQUIRES}
 )
 
-if(CONFIG_STARTER_SCRIPT_APP)
+if(CONFIG_STARTER_LUA_APP)
+    set(lua_dir "${XIAOTAI_REPO_ROOT}/product/third_party/lua")
+    include("${lua_dir}/core.cmake")
+    target_sources(${COMPONENT_LIB} PRIVATE
+        "${CMAKE_CURRENT_LIST_DIR}/src/starter_script_app.c"
+        "${XIAOTAI_REPO_ROOT}/product/src/xiaotai_lua_app.c"
+        ${xiaotai_lua_core})
+    target_include_directories(${COMPONENT_LIB} PRIVATE "${lua_dir}")
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE LUAI_MAXCCALLS=24)
+elseif(CONFIG_STARTER_SCRIPT_APP)
     target_sources(${COMPONENT_LIB} PRIVATE
         "${CMAKE_CURRENT_LIST_DIR}/src/starter_script_app.c"
         "${XIAOTAI_REPO_ROOT}/product/src/xiaotai_script_app.c")

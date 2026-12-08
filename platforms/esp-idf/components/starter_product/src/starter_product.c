@@ -7,6 +7,9 @@
  * 持有。屏幕休眠使用单调时间，触摸和持续声音活动均可唤醒。
  */
 #include "starter_product.h"
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
+#include "starter_script_app.h"
+#endif
 #include "xiaotai_ui_copy.h"
 #include "xiaotai_verification_code.h"
 #include "icon_small.h"
@@ -143,6 +146,9 @@ typedef enum {
     PAGE_ROOM_CODE,
     PAGE_ROOM_PASSWORD,
     PAGE_ROOM_LEAVE_CONFIRM,
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
+    PAGE_SCRIPT,
+#endif
 #ifdef CONFIG_STARTER_AQUARIUM
     PAGE_AQUARIUM,
 #endif
@@ -2434,6 +2440,9 @@ static void render_room_input(lv_obj_t *screen)
     refresh_room_input_feedback();
 }
 
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
+#include "starter_script_page.inc"
+#endif
 #ifdef CONFIG_STARTER_AQUARIUM
 #include "starter_aquarium_ui.inc"
 #endif
@@ -3135,6 +3144,9 @@ static void sync_room_foreground(void)
 
 static void render_page(void)
 {
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
+    starter_script_detach();
+#endif
 #ifdef CONFIG_STARTER_AQUARIUM
     starter_runtime_aquarium_foreground(s_page == PAGE_AQUARIUM);
 #endif
@@ -3216,6 +3228,9 @@ static void render_page(void)
     case PAGE_HOME_CLOCK: render_home(content); break;
     case PAGE_AI_CHAT: render_ai_chat(content); break;
     case PAGE_MENU: render_menu(content); break;
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
+    case PAGE_SCRIPT: render_script_page(content); break;
+#endif
 #ifdef CONFIG_STARTER_AQUARIUM
     case PAGE_AQUARIUM: render_aquarium(content);break;
 #endif
@@ -3844,6 +3859,10 @@ static void product_tick(lv_timer_t *timer)
     bool ai_now = runtime.state == STARTER_RUNTIME_AI_CONNECTING ||
                   runtime.state == STARTER_RUNTIME_AI_ACTIVE;
     bool home = s_page == PAGE_HOME_FACE || s_page == PAGE_HOME_CLOCK;
+    bool local_app = false;
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
+    local_app = s_page == PAGE_SCRIPT;
+#endif
     bool wifi_connected = wifi_manager_connected();
     bool wifi_failed = wifi_manager_connection_failed();
     if (s_page == PAGE_RESET_CONFIRM &&
@@ -3864,7 +3883,7 @@ static void product_tick(lv_timer_t *timer)
         note_interaction();
     }
     if (s_pending_wifi_notice == WIFI_NOTICE_FAILED &&
-        wifi_failed && session_idle && !call_now) {
+        wifi_failed && session_idle && !call_now && !local_app) {
         /* 失败后先在首页给出明确结果，再进入可执行的配网页。 */
         if (!home) {
             s_page = PAGE_HOME_FACE;
@@ -4391,7 +4410,7 @@ static void product_tick(lv_timer_t *timer)
     /* 无网络时产品页优先给出可执行的 AP 配网指引。 */
     if (!wifi_connected && wifi_manager_provisioning() &&
         s_page != PAGE_NETWORK && s_page != PAGE_DIAGNOSTICS && session_idle &&
-        !wifi_notice_visible) {
+        !wifi_notice_visible && !local_app) {
         s_page = PAGE_NETWORK;
         render_page();
     }
@@ -4455,6 +4474,94 @@ static void product_tick(lv_timer_t *timer)
  * Pixel counts come from LVGL after dirty-area joining, not canvas capacity. */
 static void (*s_previous_render_monitor)(lv_disp_drv_t *, uint32_t, uint32_t);
 
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
+enum { SCRIPT_METRIC_BUCKET_MS = 5, SCRIPT_METRIC_BUCKETS = 51 };
+#if defined(CONFIG_FREERTOS_RUN_TIME_STATS_USING_ESP_TIMER) && \
+    configGENERATE_RUN_TIME_STATS && configUSE_TRACE_FACILITY
+#define SCRIPT_LVGL_TASK_STATS
+static TaskHandle_t s_script_lvgl_task;
+#endif
+static struct {
+    uint64_t start_us, last_us, render_ms;
+    uint32_t frames, intervals, pixels, max_gap_us, max_render_ms;
+    uint32_t buckets[SCRIPT_METRIC_BUCKETS];
+    starter_media_status_t media;
+#ifdef SCRIPT_LVGL_TASK_STATS
+    uint64_t task_cpu_us;
+    bool task_cpu_valid;
+#endif
+} s_script_metrics;
+
+static unsigned script_gap_percentile(unsigned percentile)
+{
+    if (!s_script_metrics.intervals) return 0;
+    uint32_t remaining = (s_script_metrics.intervals * percentile + 99U) / 100U;
+    for (unsigned i = 0; i < SCRIPT_METRIC_BUCKETS; ++i) {
+        if (remaining <= s_script_metrics.buckets[i]) return i * SCRIPT_METRIC_BUCKET_MS;
+        remaining -= s_script_metrics.buckets[i];
+    }
+    return (SCRIPT_METRIC_BUCKETS - 1) * SCRIPT_METRIC_BUCKET_MS;
+}
+
+esp_err_t starter_product_script_status(bool reset_metrics)
+{
+    if (!lvgl_port_lock(100)) return ESP_ERR_TIMEOUT;
+    const starter_media_status_t media = starter_media_status();
+    uint64_t now = esp_timer_get_time();
+#ifdef SCRIPT_LVGL_TASK_STATS
+    /* The console and LVGL monitor serialize the handle with the LVGL lock.
+     * TiRTC configurations disable collection and do not enter this path. */
+    TaskStatus_t task_info = {0};
+    const bool have_task = s_script_lvgl_task != NULL;
+    if (have_task) vTaskGetInfo(s_script_lvgl_task, &task_info, pdFALSE, eInvalid);
+#endif
+    if (reset_metrics) {
+        memset(&s_script_metrics, 0, sizeof(s_script_metrics));
+        s_script_metrics.start_us = now;
+        s_script_metrics.media = media;
+#ifdef SCRIPT_LVGL_TASK_STATS
+        s_script_metrics.task_cpu_us = task_info.ulRunTimeCounter;
+        s_script_metrics.task_cpu_valid = have_task;
+#endif
+    } else {
+        const unsigned caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+        char cpu_us[24] = "na";
+#ifdef SCRIPT_LVGL_TASK_STATS
+        /* A 32-bit ESP Timer counter can roll over within a long window. */
+        const bool same_epoch = sizeof(task_info.ulRunTimeCounter) > sizeof(uint32_t) ||
+                                (now >> 32) == (s_script_metrics.start_us >> 32);
+        if (have_task && s_script_metrics.task_cpu_valid && same_epoch &&
+            task_info.ulRunTimeCounter >= s_script_metrics.task_cpu_us) {
+            snprintf(cpu_us, sizeof(cpu_us), "%llu",
+                     (unsigned long long)(task_info.ulRunTimeCounter - s_script_metrics.task_cpu_us));
+        }
+#endif
+        starter_script_status();
+        printf("script-metrics wall-us=%llu lvgl-cpu-us=%s frames=%lu pixels=%lu "
+               "render-wall-ms=%llu render-wall-max-ms=%lu "
+               "gap-p50-ms-floor=%u gap-p95-ms-floor=%u gap-max-us=%lu "
+               "internal-free=%zu internal-largest=%zu internal-boot-min=%zu "
+               "call-gen=%lu played=%lu rx-drop=%lu audio-write-fail=%lu "
+               "call-dma-gap-count=%lu call-dma-gap-us=%lu\n",
+               (unsigned long long)(now - s_script_metrics.start_us),
+               cpu_us,
+               (unsigned long)s_script_metrics.frames, (unsigned long)s_script_metrics.pixels,
+               (unsigned long long)s_script_metrics.render_ms, (unsigned long)s_script_metrics.max_render_ms,
+               script_gap_percentile(50), script_gap_percentile(95),
+               (unsigned long)s_script_metrics.max_gap_us,
+               heap_caps_get_free_size(caps), heap_caps_get_largest_free_block(caps),
+               heap_caps_get_minimum_free_size(caps), (unsigned long)media.generation,
+               (unsigned long)(media.audio_played - s_script_metrics.media.audio_played),
+               (unsigned long)(media.audio_dropped - s_script_metrics.media.audio_dropped),
+               (unsigned long)(media.audio_write_failed - s_script_metrics.media.audio_write_failed),
+               (unsigned long)(media.call_dma_gap_count - s_script_metrics.media.call_dma_gap_count),
+               (unsigned long)(media.call_dma_gap_us - s_script_metrics.media.call_dma_gap_us));
+    }
+    lvgl_port_unlock();
+    return ESP_OK;
+}
+#endif
+
 static void product_render_monitor(lv_disp_drv_t *driver, uint32_t elapsed_ms,
                                    uint32_t pixels)
 {
@@ -4463,6 +4570,25 @@ static void product_render_monitor(lv_disp_drv_t *driver, uint32_t elapsed_ms,
     static uint32_t refreshes, max_pixels, max_render_ms;
     static uint64_t total_pixels, total_render_ms;
     const int64_t now_us = esp_timer_get_time();
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
+#ifdef SCRIPT_LVGL_TASK_STATS
+    if (!s_script_lvgl_task) s_script_lvgl_task = xTaskGetCurrentTaskHandle();
+#endif
+    if (s_script_metrics.start_us && pixels) {
+        ++s_script_metrics.frames;
+        s_script_metrics.pixels += pixels;
+        s_script_metrics.render_ms += elapsed_ms;
+        if (elapsed_ms > s_script_metrics.max_render_ms) s_script_metrics.max_render_ms = elapsed_ms;
+        if (s_script_metrics.last_us) {
+            uint32_t gap = now_us - s_script_metrics.last_us;
+            unsigned bucket = gap / (SCRIPT_METRIC_BUCKET_MS * 1000U);
+            ++s_script_metrics.buckets[LV_MIN(bucket, SCRIPT_METRIC_BUCKETS - 1U)];
+            ++s_script_metrics.intervals;
+            if (gap > s_script_metrics.max_gap_us) s_script_metrics.max_gap_us = gap;
+        }
+        s_script_metrics.last_us = now_us;
+    }
+#endif
     if (!window_started) {
         window_started_us = now_us;
         window_started = true;
@@ -4597,6 +4723,9 @@ static esp_err_t lvgl_init(void)
 #if !CONFIG_IDF_TARGET_ESP32P4
     product_render_probe_install(s_display);
 #endif
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
+    (void)lv_timer_create(script_page_tick, 33, NULL);
+#endif
     /* The screen survives page rebuilds; lv_obj_clean removes children only.
      * Re-registering here on every render wraps LVGL's 6-bit event count. */
     lv_obj_add_event_cb(lv_scr_act(), on_screen_event, LV_EVENT_ALL, NULL);
@@ -4642,7 +4771,15 @@ esp_err_t starter_product_start(void)
     }
     ESP_RETURN_ON_ERROR(display_hardware_init(), TAG, "display hardware");
     preferences_load();
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
+    esp_err_t script_status = starter_script_init();
+    if (script_status != ESP_OK)
+        ESP_LOGW(TAG, "script apps unavailable: %s", esp_err_to_name(script_status));
+#endif
     ESP_RETURN_ON_ERROR(lvgl_init(), TAG, "product UI");
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
+    atomic_store_explicit(&s_script_ui_ready, script_status == ESP_OK, memory_order_release);
+#endif
     s_last_interaction_ms = monotonic_ms();
     s_hint_due_ms = s_last_interaction_ms + PRODUCT_HINT_FIRST_MS;
     backlight_set(true);

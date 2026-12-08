@@ -1,8 +1,13 @@
 menu "XiaoTai application"
-config STARTER_SCRIPT_APP
-    bool "Local XAP1 application experiment"
+config STARTER_LUA_APP
+    bool "Local source-only Lua 5.4 applications"
     default n
     depends on IDF_TARGET_ESP32S3
+
+config STARTER_SCRIPT_APP
+    bool "Legacy local XAP1 experiment"
+    default n
+    depends on IDF_TARGET_ESP32S3 && !STARTER_LUA_APP
 
 config STARTER_AQUARIUM
     bool "Experimental one-to-one aquarium"

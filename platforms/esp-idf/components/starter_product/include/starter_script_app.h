@@ -26,5 +26,8 @@ void starter_script_status(void);
 esp_err_t starter_script_begin(starter_script_route_t route, const char *digest);
 esp_err_t starter_script_append(const char *offset, const char *hex);
 esp_err_t starter_script_install(void);
+#ifdef CONFIG_STARTER_LUA_APP
+esp_err_t starter_script_rollback(starter_script_route_t route);
+#endif
 
 #endif

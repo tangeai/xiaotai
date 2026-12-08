@@ -14,7 +14,25 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef CONFIG_STARTER_LUA_APP
+#include "xiaotai_lua_app.h"
+#include <stdatomic.h>
+#define SCRIPT_NAMESPACE "luaapp"
+#define APP_PACKAGE_MAX LUA_APP_PACKAGE_MAX
+typedef lua_app_package_t app_package_t;
+typedef lua_app_shape_t app_shape_t;
+typedef lua_app_frame_t app_frame_t;
+typedef lua_app_input_t app_input_t;
+static lua_app_t s_vm;
+static int32_t s_words[LUA_APP_SAVE_WORDS];
+#else
 #define SCRIPT_NAMESPACE "scriptapp"
+#define APP_PACKAGE_MAX XAP_PACKAGE_MAX
+typedef xap_program_t app_package_t;
+typedef xap_shape_t app_shape_t;
+typedef xap_frame_t app_frame_t;
+typedef xap_input_t app_input_t;
+#endif
 #define SCRIPT_PERIOD_MS 33U
 #define SCRIPT_MIN_UPDATE_US 30000U
 #define SCRIPT_WALL_MISS_LIMIT 3U
@@ -25,7 +43,7 @@ typedef struct {
     uint32_t generation;
     uint16_t size;
     uint8_t digest[32];
-    uint8_t bytes[XAP_PACKAGE_MAX];
+    uint8_t bytes[APP_PACKAGE_MAX];
 } script_record_t;
 
 typedef struct {
@@ -42,15 +60,22 @@ static script_record_t s_cached[SCRIPT_ROUTES], s_upload;
 static uint32_t s_rejected_generation[SCRIPT_ROUTES];
 static uint8_t s_slot[SCRIPT_ROUTES];
 static starter_script_route_t s_upload_route;
-static bool s_upload_open, s_ready, s_has_frame, s_companion_enabled = true;
-static xap_program_t s_program;
+#ifdef CONFIG_STARTER_LUA_APP
+static bool s_rollback_upload;
+static atomic_bool s_lua_trial;
+#endif
+static bool s_upload_open, s_ready, s_has_frame, s_companion_enabled;
+static app_package_t s_program;
+#ifndef CONFIG_STARTER_LUA_APP
 static xap_state_t s_state;
-static xap_frame_t s_frames[2];
+#define s_words s_state.registers
+#endif
+static app_frame_t s_frames[2];
 static const starter_script_channel_t *s_channel;
 static lv_obj_t *s_canvas;
 static starter_script_route_t s_route;
 static unsigned s_front;
-static xap_input_t s_input;
+static app_input_t s_input;
 static uint64_t s_started_us, s_last_step_us, s_next_send_us, s_next_save_us[SCRIPT_ROUTES];
 static uint32_t s_steps, s_max_step_us, s_failures;
 static uint32_t s_wall_streak, s_wall_drops, s_max_attempt_us;
@@ -65,6 +90,7 @@ static uint64_t now_us(void *unused)
     return esp_timer_get_time();
 }
 
+#ifndef CONFIG_STARTER_LUA_APP
 static void log_step_budget(const char *action, const char *id, xap_step_result_t result,
                             const xap_step_stats_t *stats)
 {
@@ -105,12 +131,22 @@ static bool record_step_result(xap_step_result_t result, const xap_step_stats_t 
     return false;
 }
 
-static bool verify(const script_record_t *record, size_t bytes, xap_program_t *program)
+#endif
+static bool parse(app_package_t *program, const uint8_t *data, size_t size)
+{
+#ifdef CONFIG_STARTER_LUA_APP
+    return lua_app_package(program, data, size);
+#else
+    return xap_open(program, data, size);
+#endif
+}
+
+static bool verify(const script_record_t *record, size_t bytes, app_package_t *program)
 {
     uint8_t digest[32];
-    if (record->size > XAP_PACKAGE_MAX ||
+    if (record->size > APP_PACKAGE_MAX ||
         bytes != offsetof(script_record_t, bytes) + record->size ||
-        !xap_open(program, record->bytes, record->size)) return false;
+        !parse(program, record->bytes, record->size)) return false;
     esp_sha(SHA2_256, record->bytes, record->size, digest);
     return !memcmp(record->digest, digest, sizeof(digest));
 }
@@ -119,7 +155,7 @@ static void load_cached_package(nvs_handle_t handle, starter_script_route_t rout
 {
     for (unsigned slot = 0; slot < 2; ++slot) {
         size_t bytes = sizeof(s_upload);
-        xap_program_t program;
+        app_package_t program;
         if (nvs_get_blob(handle, package_keys[route][slot], &s_upload, &bytes) != ESP_OK ||
             !verify(&s_upload, bytes, &program) ||
             s_upload.generation <= s_cached[route].generation) continue;
@@ -187,6 +223,9 @@ esp_err_t starter_script_init(void)
 
 bool starter_script_available(starter_script_route_t route)
 {
+#ifdef CONFIG_STARTER_LUA_APP
+    if (atomic_load(&s_lua_trial)) return false;
+#endif
     return s_ready && !s_installing[route] && s_cached[route].generation &&
            s_cached[route].generation != s_rejected_generation[route] &&
            (route != SCRIPT_COMPANION || s_companion_enabled);
@@ -198,10 +237,10 @@ static void checkpoint(uint64_t now, bool leaving)
     const int32_t zeros[XAP_SAVE_WORDS] = {0};
     const void *previous = memcmp(saved->id, s_program.id, XAP_ID_SIZE) ? zeros : saved->words;
     if ((!leaving && now < s_next_save_us[s_route]) ||
-        !memcmp(previous, s_state.registers, sizeof(saved->words))) return;
+        !memcmp(previous, s_words, sizeof(saved->words))) return;
     s_next_save_us[s_route] = now + SCRIPT_SAVE_US;
     memcpy(saved->id, s_program.id, XAP_ID_SIZE);
-    memcpy(saved->words, s_state.registers, sizeof(saved->words));
+    memcpy(saved->words, s_words, sizeof(saved->words));
     xQueueOverwrite(s_save_queue[s_route], saved);
     xTaskNotifyGive(s_save_task);
 }
@@ -209,6 +248,9 @@ static void checkpoint(uint64_t now, bool leaving)
 void starter_script_detach(void)
 {
     if (s_canvas) checkpoint(now_us(NULL), true);
+#ifdef CONFIG_STARTER_LUA_APP
+    lua_app_close(&s_vm);
+#endif
     s_canvas = NULL;
     s_channel = NULL;
     s_has_frame = false;
@@ -227,32 +269,44 @@ bool starter_script_attach(starter_script_route_t route, lv_obj_t *canvas,
                            const starter_script_channel_t *channel)
 {
     if (!starter_script_available(route) ||
-        !xap_open(&s_program, s_cached[route].bytes, s_cached[route].size)) return false;
+        !parse(&s_program, s_cached[route].bytes, s_cached[route].size)) return false;
+#ifdef CONFIG_STARTER_LUA_APP
+    lua_app_result_t result = lua_app_open(&s_vm, &s_program, now_us, NULL);
+    if (result != LUA_APP_OK) {
+        s_rejected_generation[route] = s_cached[route].generation;
+        ESP_LOGW(TAG, "open-rejected %.6s reason=%s", s_program.id, lua_app_result_name(result));
+        return false;
+    }
+#endif
     s_canvas = canvas;
     s_route = route;
     s_channel = channel;
+#ifdef CONFIG_STARTER_LUA_APP
+    memset(s_words, 0, sizeof(s_words));
+#else
     s_state = (xap_state_t){0};
+#endif
     if (!memcmp(s_program.id, s_saved[route].id, XAP_ID_SIZE))
-        memcpy(s_state.registers, s_saved[route].words, sizeof(s_saved[route].words));
+        memcpy(s_words, s_saved[route].words, sizeof(s_saved[route].words));
     s_frames[0].count = s_frames[1].count = 0;
     s_has_frame = false;
     s_wall_streak = s_wall_drops = s_max_attempt_us = 0;
-    s_input = (xap_input_t){.x = -1, .y = -1, .remote = -1};
+    s_input = (app_input_t){.x = -1, .y = -1, .remote = -1};
     s_started_us = now_us(NULL);
     s_last_step_us = s_next_send_us = s_steps = s_max_step_us = 0;
     ESP_LOGI(TAG, "opened %.6s slot=%u generation=%" PRIu32 " value=%" PRId32,
-             s_program.id, s_slot[route], s_cached[route].generation, s_state.registers[0]);
+             s_program.id, s_slot[route], s_cached[route].generation, s_words[0]);
     return starter_script_step();
 }
 
-static lv_area_t shape_area(const xap_shape_t *shape, const lv_area_t *canvas)
+static lv_area_t shape_area(const app_shape_t *shape, const lv_area_t *canvas)
 {
     return (lv_area_t){canvas->x1 + shape->x, canvas->y1 + shape->y,
                        canvas->x1 + shape->x + shape->w - 1,
                        canvas->y1 + shape->y + shape->h - 1};
 }
 
-static bool same_shape(const xap_shape_t *a, const xap_shape_t *b)
+static bool same_shape(const app_shape_t *a, const app_shape_t *b)
 {
     return a->x == b->x && a->y == b->y && a->w == b->w && a->h == b->h &&
            a->color == b->color && a->rounded == b->rounded;
@@ -264,10 +318,30 @@ bool starter_script_step(void)
     uint64_t now = now_us(NULL);
     if (s_last_step_us && now - s_last_step_us < SCRIPT_MIN_UPDATE_US) return true;
     s_last_step_us = now;
+    app_frame_t *old = &s_frames[s_front], *next = &s_frames[s_front ^ 1U];
+#ifdef CONFIG_STARTER_LUA_APP
+    s_input.ms = (int32_t)(((now - s_started_us) / 1000U) % INT32_MAX);
+    s_input.remote = -1;
+    s_input.online = s_channel && s_channel->receive(s_program.id, &s_input.remote);
+    s_input.has_remote = s_input.online && s_input.remote != -1;
+    lua_app_result_t result = lua_app_step(&s_vm, &s_input, s_words, next);
+    uint32_t wall = now_us(NULL) - now;
+    if (wall > s_max_attempt_us) s_max_attempt_us = wall;
+    if (result != LUA_APP_OK) {
+        ++s_failures;
+        s_rejected_generation[s_route] = s_cached[s_route].generation;
+        ESP_LOGW(TAG, "stopped %.6s reason=%s peak-bytes=%zu wall-us=%" PRIu32,
+                 s_program.id, lua_app_result_name(result), s_vm.peak, wall);
+        lv_obj_invalidate(s_canvas);
+        starter_script_detach();
+        return false;
+    }
+    if (wall > s_max_step_us) s_max_step_us = wall;
+    memcpy(s_words, next->state, sizeof(s_words));
+#else
     s_input.tick = ((now - s_started_us) / (SCRIPT_PERIOD_MS * 1000U)) % INT32_MAX;
     s_input.remote = -1;
     s_input.connected = s_channel && s_channel->receive(s_program.id, &s_input.remote);
-    xap_frame_t *old = &s_frames[s_front], *next = &s_frames[s_front ^ 1U];
     // TiRTC requires the existing FreeRTOS ABI on this target. No per-task
     // CPU clock is available here. The 1500 us deadline measures elapsed wall time.
     xap_step_stats_t stats;
@@ -281,10 +355,11 @@ bool starter_script_step(void)
     }
     if (result != XAP_STEP_OK) return true;
     if (stats.wall_us > s_max_step_us) s_max_step_us = (uint32_t)stats.wall_us;
+#endif
     s_has_frame = true;
     ++s_steps;
     s_input.x = s_input.y = -1;
-    if (next->send && now >= s_next_send_us) {
+    if (next->send && s_channel && now >= s_next_send_us) {
         s_next_send_us = now + SCRIPT_SEND_US;
         s_channel->send(s_program.id, next->message);
     }
@@ -316,9 +391,9 @@ bool starter_script_draw(lv_event_t *event)
     lv_draw_rect_dsc_t style;
     lv_draw_rect_dsc_init(&style);
     style.bg_opa = LV_OPA_COVER;
-    const xap_frame_t *frame = &s_frames[s_front];
+    const app_frame_t *frame = &s_frames[s_front];
     for (size_t i = 0; i < frame->count; ++i) {
-        const xap_shape_t *shape = &frame->scene[i];
+        const app_shape_t *shape = &frame->scene[i];
         lv_area_t area = shape_area(shape, &canvas);
         // XAP uses solid fills without outlines or shadows. Skip off-clip
         // shapes without changing the rectangle (and its corner radius).
@@ -352,8 +427,12 @@ void starter_script_status(void)
     printf("script active=%u id=%.6s route=%u slot=%u steps=%" PRIu32
            " vm-max-us=%" PRIu32 " failures=%" PRIu32 " state0=%" PRId32
            " vm-bss=%zu\n", s_canvas != NULL, s_canvas ? s_program.id : "",
-           s_route, s_slot[s_route], s_steps, s_max_step_us, s_failures, s_state.registers[0],
-           sizeof(s_cached) + sizeof(s_upload) + sizeof(s_state) + sizeof(s_frames));
+           s_route, s_slot[s_route], s_steps, s_max_step_us, s_failures, s_words[0],
+           sizeof(s_cached) + sizeof(s_upload) + sizeof(s_words) + sizeof(s_frames));
+#ifdef CONFIG_STARTER_LUA_APP
+    printf("lua memory-bytes=%zu peak-bytes=%zu cap-bytes=%u max-wall-us=%" PRIu32 "\n",
+           s_vm.bytes, s_vm.peak, LUA_APP_MEMORY_MAX, s_max_attempt_us);
+#endif
     printf("script-budget wall-drops=%" PRIu32 " wall-streak=%" PRIu32 " wall-miss-limit=%u"
            " vm-wall-attempt-max-us=%" PRIu32 " vm-cpu-us=na\n",
            s_wall_drops, s_wall_streak, SCRIPT_WALL_MISS_LIMIT, s_max_attempt_us);
@@ -375,6 +454,9 @@ static bool decode_hex(const char *text, uint8_t *bytes, size_t size)
 esp_err_t starter_script_begin(starter_script_route_t route, const char *digest)
 {
     if (!s_ready) return ESP_ERR_INVALID_STATE;
+#ifdef CONFIG_STARTER_LUA_APP
+    s_rollback_upload = false;
+#endif
     s_upload = (script_record_t){0};
     s_upload_route = route;
     s_upload_open = decode_hex(digest, s_upload.digest, sizeof(s_upload.digest));
@@ -397,12 +479,36 @@ esp_err_t starter_script_append(const char *offset, const char *hex)
 
 esp_err_t starter_script_install(void)
 {
-    xap_program_t program;
+    app_package_t program;
     size_t bytes = offsetof(script_record_t, bytes) + s_upload.size;
     bool pending = s_upload_open;
     s_upload_open = false;
     if (!pending) return ESP_ERR_INVALID_STATE;
     if (!verify(&s_upload, bytes, &program)) return ESP_ERR_INVALID_CRC;
+#ifdef CONFIG_STARTER_LUA_APP
+    if (!lvgl_port_lock(100)) return ESP_ERR_TIMEOUT;
+    if (s_canvas) {
+        lvgl_port_unlock();
+        return ESP_ERR_INVALID_STATE;
+    }
+    atomic_store(&s_lua_trial, true);
+    lvgl_port_unlock();
+    lua_app_t trial = {0};
+    lua_app_result_t result = lua_app_open(&trial, &program, now_us, NULL);
+    if (result == LUA_APP_OK) {
+        app_frame_t frame;
+        const int32_t words[LUA_APP_SAVE_WORDS] = {0};
+        const app_input_t in = {.x = -1, .y = -1};
+        result = lua_app_step(&trial, &in, words, &frame);
+    }
+    lua_app_close(&trial);
+    atomic_store(&s_lua_trial, false);
+    if (result != LUA_APP_OK) {
+        ESP_LOGW(TAG, "install-rejected %.6s reason=%s peak-bytes=%zu",
+                 program.id, lua_app_result_name(result), trial.peak);
+        return result == LUA_APP_TIME ? ESP_ERR_TIMEOUT : ESP_ERR_INVALID_ARG;
+    }
+#else
     xap_state_t state = {0};
     xap_frame_t frame;
     xap_input_t input = {.x = -1, .y = -1, .remote = -1};
@@ -413,6 +519,7 @@ esp_err_t starter_script_install(void)
         log_step_budget("install-rejected", program.id, result, &stats);
         return result == XAP_STEP_WALL_BUDGET ? ESP_ERR_TIMEOUT : ESP_ERR_INVALID_ARG;
     }
+#endif
     if (!lvgl_port_lock(1000)) return ESP_ERR_TIMEOUT;
     script_record_t *cache = &s_cached[s_upload_route];
     if ((s_canvas && s_route == s_upload_route) || cache->generation == UINT32_MAX) {
@@ -422,6 +529,10 @@ esp_err_t starter_script_install(void)
     s_installing[s_upload_route] = true;
     s_upload.generation = cache->generation + 1;
     unsigned slot = s_slot[s_upload_route] ^ 1U;
+#ifdef CONFIG_STARTER_LUA_APP
+    if (s_rollback_upload) slot = s_slot[s_upload_route];
+    s_rollback_upload = false;
+#endif
     lvgl_port_unlock();
     esp_err_t status = store(package_keys[s_upload_route][slot], &s_upload, bytes);
     /* The selected route cannot attach while the console writes flash. */
@@ -434,3 +545,29 @@ esp_err_t starter_script_install(void)
     lvgl_port_unlock();
     return status;
 }
+
+
+#ifdef CONFIG_STARTER_LUA_APP
+esp_err_t starter_script_rollback(starter_script_route_t route)
+{
+    s_upload_open = false;
+    if (!s_ready || !s_cached[route].generation) return ESP_ERR_INVALID_STATE;
+    nvs_handle_t handle;
+    esp_err_t status = nvs_open(SCRIPT_NAMESPACE, NVS_READONLY, &handle);
+    if (status != ESP_OK) return status;
+    size_t size = sizeof(s_upload);
+    status = nvs_get_blob(handle, package_keys[route][s_slot[route] ^ 1U], &s_upload, &size);
+    nvs_close(handle);
+    if (status != ESP_OK) return status;
+    app_package_t program;
+    if (!verify(&s_upload, size, &program) ||
+        !s_upload.generation || s_upload.generation >= s_cached[route].generation)
+        return ESP_ERR_INVALID_CRC;
+    s_upload_route = route;
+    s_upload_open = true;
+    s_rollback_upload = true;
+    status = starter_script_install();
+    s_rollback_upload = false;
+    return status;
+}
+#endif

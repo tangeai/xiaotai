@@ -194,6 +194,27 @@ def install_usb(serial_port, data, digest, route, firmware, *, rx_capture=None, 
     transfer_usb(console, data, digest, route)
 
 
+def install_usb_path(port_name, data, digest, route, firmware, capture_dir):
+    try:
+        import serial
+    except ImportError as error:
+        raise ValueError("install-usb requires pyserial") from error
+    with ExitStack() as stack:
+        rx_capture = tx_capture = None
+        if capture_dir is not None:
+            capture_dir.mkdir(mode=0o700)
+            rx_capture = stack.enter_context(open_private_capture(capture_dir / "rx.bin"))
+            tx_capture = stack.enter_context(open_private_capture(capture_dir / "tx.bin"))
+        port = stack.enter_context(serial.Serial(
+            port=None, baudrate=115200, timeout=.1, write_timeout=3, exclusive=True
+        ))
+        port.dtr = port.rts = False
+        port.port = port_name
+        port.open()
+        install_usb(port, data, digest, route, firmware,
+                    rx_capture=rx_capture, tx_capture=tx_capture)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -237,24 +258,8 @@ def main():
             if args.command == "console":
                 print("\n".join(console_commands(data, args.sha256, args.route)))
             else:
-                try:
-                    import serial
-                except ImportError as error:
-                    raise ValueError("install-usb requires pyserial") from error
-                with ExitStack() as stack:
-                    rx_capture = tx_capture = None
-                    if args.capture_dir is not None:
-                        args.capture_dir.mkdir(mode=0o700)
-                        rx_capture = stack.enter_context(open_private_capture(args.capture_dir / "rx.bin"))
-                        tx_capture = stack.enter_context(open_private_capture(args.capture_dir / "tx.bin"))
-                    port = stack.enter_context(serial.Serial(
-                        port=None, baudrate=115200, timeout=.1, write_timeout=3, exclusive=True
-                    ))
-                    port.dtr = port.rts = False
-                    port.port = args.port
-                    port.open()
-                    install_usb(port, data, args.sha256, args.route, args.firmware,
-                                rx_capture=rx_capture, tx_capture=tx_capture)
+                install_usb_path(args.port, data, args.sha256, args.route,
+                                 args.firmware, args.capture_dir)
                 print(f"installed {args.package.name} on {args.firmware}")
     except (OSError, ValueError, KeyError, TypeError, struct.error) as error:
         parser.exit(1, f"{error}\n")

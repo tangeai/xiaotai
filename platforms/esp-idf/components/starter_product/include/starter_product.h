@@ -15,7 +15,7 @@ esp_err_t starter_product_start(void);
 /** Local console requests the same aquarium page through the LVGL task. */
 esp_err_t starter_product_show_aquarium(void);
 
-#ifdef CONFIG_STARTER_SCRIPT_APP
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
 bool starter_product_script_ready(void);
 esp_err_t starter_product_show_script(bool companion);
 esp_err_t starter_product_script_status(bool reset_metrics);

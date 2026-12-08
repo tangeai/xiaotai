@@ -252,7 +252,7 @@ static uint32_t s_aqua_contacts_due, s_aqua_contact_verified;
 static void aqua_init(void);
 static void aqua_tick(uint32_t now);
 static void aqua_action(const runtime_event_t *event);
-#ifdef CONFIG_STARTER_SCRIPT_APP
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
 enum {AQUA_SCRIPT_COMMAND = 0x18001U};
 static void aqua_script_receive(uint32_t generation, const void *data, uint32_t length);
 #endif
@@ -1184,7 +1184,7 @@ static void on_tirtc_command(starter_tirtc_mode_t mode,
         return;
     }
 #ifdef CONFIG_STARTER_AQUARIUM
-#ifdef CONFIG_STARTER_SCRIPT_APP
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
     if (command == AQUA_SCRIPT_COMMAND) {
         if (mode == STARTER_TIRTC_CALL) aqua_script_receive(generation, data, length);
         return;
@@ -1986,7 +1986,7 @@ static void reject_or_hangup_call(bool reject)
 
 #ifdef CONFIG_STARTER_AQUARIUM
 #include "starter_aquarium.inc"
-#ifdef CONFIG_STARTER_SCRIPT_APP
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
 #include "starter_aquarium_script_channel.inc"
 #endif
 #endif
@@ -4462,7 +4462,7 @@ static void runtime_task(void *argument)
         int64_t current_ms = now_ms();
 #ifdef CONFIG_STARTER_AQUARIUM
         aqua_tick((uint32_t)current_ms);
-#ifdef CONFIG_STARTER_SCRIPT_APP
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
         aqua_script_channel_tick(current_ms);
 #endif
 #endif
