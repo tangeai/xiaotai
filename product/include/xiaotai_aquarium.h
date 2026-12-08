@@ -107,7 +107,7 @@ typedef struct {
     uint8_t fish_count;
     bool visiting, mic_enabled, remote_motion;
     aquarium_phase_t phase;
-    uint32_t visit_generation, approval_generation;
+    uint32_t visit_generation, approval_generation, outgoing_generation;
     aquarium_snapshot_stats_t snapshots;
     aquarium_point_t feed_point;
     bool feed_visible;

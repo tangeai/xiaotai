@@ -1,0 +1,60 @@
+"""Exercise the same C host through packages in both real source languages."""
+import hashlib
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+from script_package import pack, verify
+
+
+class DualScriptHost(unittest.TestCase):
+    def test_bundle_permissions_and_versions(self):
+        for engine in ("lua", "python"):
+            data = pack(engine, "aquarm", 1, b"sample", 1)
+            verify(data, hashlib.sha256(data).hexdigest())
+            for index in (4, 5, 7, 17):
+                wrong = bytearray(data)
+                wrong[index] = 255
+                with self.assertRaises(ValueError):
+                    verify(wrong, hashlib.sha256(wrong).hexdigest())
+
+    def test_real_engines_and_shared_host(self):
+        c = shlex.split(os.environ.get("CC", "cc"))
+        vendor = ROOT / "product/third_party"
+        src = ROOT / "product/src"
+        tests = ROOT / "product/tests"
+        with tempfile.TemporaryDirectory() as temp:
+            work = Path(temp)
+            flags = ["-std=gnu11", "-O2", "-I" + str(ROOT / "product/include")]
+            parser = work / "parser"
+            subprocess.run([*c, *flags, str(src / "xiaotai_script_host.c"),
+                            str(tests / "test_script_host.c"), "-o", str(parser)], check=True)
+            subprocess.run([parser], check=True)
+            lua = vendor / "lua"
+            python = vendor / "micropython"
+            sources = [*sorted(lua.glob("*.c")), *sorted((python / "py").glob("*.c")),
+                       python / "port/mphalport.c", python / "shared/runtime/gchelper_generic.c",
+                       *(src / f"xiaotai_{name}_app.c" for name in ("lua", "python")),
+                       src / "xiaotai_script_host.c", src / "xiaotai_script_engine.c",
+                       tests / "test_script_engine.c"]
+            binary = work / "dual"
+            subprocess.run([*c, *flags, "-DLUAI_MAXCCALLS=24", "-DXIAOTAI_SCRIPT_TEST_DIAGNOSTIC",
+                           *("-I" + str(path) for path in (lua, python, python / "port")),
+                           *map(str, sources), "-lm", "-o", str(binary)], check=True)
+            files = []
+            for engine, extension in (("lua", "lua"), ("python", "py")):
+                source = ROOT / f"product/{engine}_apps/aquarium.{extension}"
+                file = work / f"aquarium-{engine}.xsa"
+                file.write_bytes(pack(engine, "aquarm", 1, source.read_bytes(), 1))
+                files.append(file)
+            subprocess.run([binary, *files], check=True, timeout=30)
+
+
+if __name__ == "__main__":
+    unittest.main()

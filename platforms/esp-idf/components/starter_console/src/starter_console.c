@@ -1002,22 +1002,30 @@ static int command_script_app(int argc, char **argv)
     esp_err_t result = ESP_ERR_INVALID_ARG;
 #ifdef CONFIG_STARTER_LUA_APP
     if (argc == 3 && !strcmp(argv[1], "rollback")) {
+#ifndef CONFIG_STARTER_DUAL_SCRIPT_APP
         if (!strcmp(argv[2], "local")) result = starter_script_rollback(SCRIPT_LOCAL);
-        else if (!strcmp(argv[2], "companion")) result = starter_script_rollback(SCRIPT_COMPANION);
+        else
+#endif
+        if (!strcmp(argv[2], "companion")) result = starter_script_rollback(SCRIPT_COMPANION);
         return request_result(argv[0], result);
     }
 #endif
     if (argc == 4 && !strcmp(argv[1], "begin")) {
+#ifndef CONFIG_STARTER_DUAL_SCRIPT_APP
         if (!strcmp(argv[2], "local"))
             result = starter_script_begin(SCRIPT_LOCAL, argv[3]);
-        else if (!strcmp(argv[2], "companion"))
+        else
+#endif
+        if (!strcmp(argv[2], "companion"))
             result = starter_script_begin(SCRIPT_COMPANION, argv[3]);
     } else if (argc == 4 && !strcmp(argv[1], "append")) {
         result = starter_script_append(argv[2], argv[3]);
     } else if (argc == 2) {
         if (!strcmp(argv[1], "install")) result = starter_script_install();
+#ifndef CONFIG_STARTER_DUAL_SCRIPT_APP
         else if (!strcmp(argv[1], "open")) result = starter_product_show_script(false);
         else if (!strcmp(argv[1], "open-companion")) result = starter_product_show_script(true);
+#endif
         else if (!strcmp(argv[1], "status")) result = starter_product_script_status(false);
         else if (!strcmp(argv[1], "metrics-reset")) result = starter_product_script_status(true);
         else if (!strcmp(argv[1], "native")) result = starter_product_script_companion(false);
@@ -1250,7 +1258,11 @@ esp_err_t starter_console_start(void)
     repl.prompt = "starter> ";
     repl.max_cmdline_length = 512;
 #ifdef CONFIG_STARTER_LUA_APP
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    repl.task_stack_size = 16384;
+#else
     repl.task_stack_size = 8192;
+#endif
 #endif
 #if defined(CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG)
     err = create_usb_repl(&repl);

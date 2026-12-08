@@ -9,6 +9,7 @@ python3 "$repo_dir/tools/tests/test_aquarium_ai_admission.py"
 python3 "$repo_dir/tools/tests/test_aquarium_mic_lvgl.py"
 python3 "$repo_dir/tools/tests/test_script_app.py"
 python3 "$repo_dir/tools/tests/test_lua_app.py"
+python3 "$repo_dir/tools/tests/test_dual_script_host.py"
 
 bash "$repo_dir/tools/tests/test_esp_idf_activation.sh"
 python3 "$repo_dir/tools/tests/test_board_registry.py"

@@ -1,4 +1,5 @@
 """Execute downloaded package bytes through the firmware's public interpreter."""
+from hashlib import sha256
 import importlib.util
 import os
 import pty
@@ -421,6 +422,16 @@ int main(void)
                 self.exercise_usb_pty("cli", "2.1.2+build.226", data, sha256(data).hexdigest(),
                                       cli_script="lua_app.py")
 
+    def test_dual_catalog_uses_one_version_and_route(self):
+        from script_package import pack
+
+        for engine, extension in (("lua", "lua"), ("python", "py")):
+            with self.subTest(engine=engine):
+                source = ROOT / f"product/{engine}_apps/aquarium.{extension}"
+                data = pack(engine, "aquarm", 1, source.read_bytes(), 3)
+                self.exercise_usb_pty("cli", "2.1.2+build.233", data, sha256(data).hexdigest(),
+                                      cli_script="script_package.py")
+
     def exercise_usb_pty(self, case, version, data, digest, cli_script="script_app.py"):
         # A POSIX PTY tests actual byte delivery and preserves separate reads
         # when the device emulator sends one response in several writes.
@@ -535,8 +546,10 @@ int main(void)
                     package.write_bytes(data)
                     capture = Path(directory) / "trace"
                     cli = [sys.executable, str(ROOT / "tools" / cli_script), "install-usb",
-                           str(package), digest, "--route", "companion", "--firmware", version,
+                           str(package), digest, "--firmware", version,
                            "--port", os.ttyname(slave), "--capture-dir", str(capture)]
+                    if cli_script != "script_package.py":
+                        cli.extend(("--route", "companion"))
                     result = subprocess.run(cli, capture_output=True, text=True, timeout=5 + len(data) / 500)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(stat.S_IMODE(capture.stat().st_mode), 0o700)
@@ -597,7 +610,8 @@ int main(void)
 
     def test_boot_chooses_newest_verified_package(self):
         source = (ESP / "starter_product/src/starter_script_app.c").read_text()
-        declarations = source[source.index("typedef struct {"):source.index("static const char *const TAG")]
+        declarations = source[source.index("typedef struct {", source.index("#define SCRIPT_PERIOD_MS")):
+                              source.index("static const char *const TAG")]
         run_c(r'''
 #include "xiaotai_script_app.h"
 #include <assert.h>

@@ -15,7 +15,8 @@
 ## 文档导航
 
 - **[当前状态、技术取舍与 RTC 应用接入](12-current-status-and-rtc-apps.md)**
-- [新增 XAP1 应用开发指南](14-xap1-app-development.md)
+- [统一脚本框架开发指南（Lua 首推）](18-unified-script-host.md)
+- [历史 XAP1 应用开发指南](14-xap1-app-development.md)
 - [脚本候选与实板验收记录](13-script-app-candidate.md)
 - [一对一首版实现与本地运行](11-local-mvp.md)
 - [可直接导入的首版基础场景](examples/local-v1/)

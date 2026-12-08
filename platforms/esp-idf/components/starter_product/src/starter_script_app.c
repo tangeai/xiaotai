@@ -17,13 +17,31 @@
 #ifdef CONFIG_STARTER_LUA_APP
 #include "xiaotai_lua_app.h"
 #include <stdatomic.h>
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+#include "esp_heap_caps.h"
+#include "esp_cpu.h"
+#include "xiaotai_script_engine.h"
+#define SCRIPT_NAMESPACE "scriptdual"
+extern const uint8_t aquarium_default_start[] asm("_binary_aquarium_default_xsa_start");
+extern const uint8_t aquarium_default_end[] asm("_binary_aquarium_default_xsa_end");
+typedef struct {
+    script_engine_t engine;
+    void *arena;
+} active_app_t;
+static script_host_pointer_t s_pointer;
+static script_host_input_queue_t s_touch_queue;
+static TaskHandle_t s_script_task;
+static bool s_script_paused,s_script_fault;
+#else
 #define SCRIPT_NAMESPACE "luaapp"
+typedef lua_app_t active_app_t;
+#endif
 #define APP_PACKAGE_MAX LUA_APP_PACKAGE_MAX
 typedef lua_app_package_t app_package_t;
 typedef lua_app_shape_t app_shape_t;
 typedef lua_app_frame_t app_frame_t;
 typedef lua_app_input_t app_input_t;
-static lua_app_t s_vm;
+static active_app_t s_vm;
 static int32_t s_words[LUA_APP_SAVE_WORDS];
 #else
 #define SCRIPT_NAMESPACE "scriptapp"
@@ -54,17 +72,28 @@ typedef struct {
 static const char *const package_keys[SCRIPT_ROUTES][2] = {
     {"local0", "local1"}, {"companion0", "companion1"},
 };
+#ifndef CONFIG_STARTER_DUAL_SCRIPT_APP
 static const char *const state_keys[SCRIPT_ROUTES] = {"localstate", "peerstate"};
+#endif
 static const char *const TAG = "script_app";
 static script_record_t s_cached[SCRIPT_ROUTES], s_upload;
 static uint32_t s_rejected_generation[SCRIPT_ROUTES];
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+static uint32_t s_max_generation[SCRIPT_ROUTES];
+static atomic_uint s_rejection_due;
+#endif
 static uint8_t s_slot[SCRIPT_ROUTES];
 static starter_script_route_t s_upload_route;
 #ifdef CONFIG_STARTER_LUA_APP
 static bool s_rollback_upload;
 static atomic_bool s_lua_trial;
 #endif
-static bool s_upload_open, s_ready, s_has_frame, s_companion_enabled;
+static bool s_upload_open,s_ready,s_has_frame;
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+static bool s_companion_enabled=true;
+#else
+static bool s_companion_enabled;
+#endif
 static app_package_t s_program;
 #ifndef CONFIG_STARTER_LUA_APP
 static xap_state_t s_state;
@@ -89,6 +118,76 @@ static uint64_t now_us(void *unused)
     (void)unused;
     return esp_timer_get_time();
 }
+
+#ifdef CONFIG_STARTER_LUA_APP
+static lua_app_result_t open_app(active_app_t *app,const lua_app_package_t *package)
+{
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    void *top=NULL;
+    if (package->engine==SCRIPT_HOST_PYTHON) {
+        app->arena=heap_caps_malloc(LUA_APP_MEMORY_MAX,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+        if (!app->arena) return LUA_APP_MEMORY;
+        // Only the 16 KiB LVGL and console tasks call this path.
+        uintptr_t low=(uintptr_t)xTaskGetStackStart(NULL);
+        uintptr_t sp=(uintptr_t)esp_cpu_get_sp();
+        uintptr_t high=low+(16U*1024U)-64U;
+        if (sp<=low || sp>=high) {
+            free(app->arena);
+            app->arena=NULL;
+            return LUA_APP_INVALID;
+        }
+        top=(void *)high;
+    }
+    lua_app_result_t result=script_engine_open(&app->engine,package,now_us,NULL,app->arena,top);
+    if (result!=LUA_APP_OK) {
+        free(app->arena);
+        app->arena=NULL;
+    }
+    return result;
+#else
+    return lua_app_open(app,package,now_us,NULL);
+#endif
+}
+
+static lua_app_result_t step_app(active_app_t *app,const lua_app_input_t *input,
+                                 const int32_t words[LUA_APP_SAVE_WORDS],lua_app_frame_t *frame)
+{
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    return script_engine_step(&app->engine,input,words,frame);
+#else
+    return lua_app_step(app,input,words,frame);
+#endif
+}
+
+static void close_app(active_app_t *app)
+{
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    script_engine_close(&app->engine);
+    free(app->arena);
+    app->arena=NULL;
+#else
+    lua_app_close(app);
+#endif
+}
+
+static size_t app_used(const active_app_t *app)
+{
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    return script_engine_used(&app->engine);
+#else
+    return app->bytes;
+#endif
+}
+
+static size_t app_peak(const active_app_t *app)
+{
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    return script_engine_peak(&app->engine);
+#else
+    return app->peak;
+#endif
+}
+#endif
 
 #ifndef CONFIG_STARTER_LUA_APP
 static void log_step_budget(const char *action, const char *id, xap_step_result_t result,
@@ -134,7 +233,9 @@ static bool record_step_result(xap_step_result_t result, const xap_step_stats_t 
 #endif
 static bool parse(app_package_t *program, const uint8_t *data, size_t size)
 {
-#ifdef CONFIG_STARTER_LUA_APP
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    return script_host_parse(program,data,size);
+#elif defined(CONFIG_STARTER_LUA_APP)
     return lua_app_package(program, data, size);
 #else
     return xap_open(program, data, size);
@@ -157,8 +258,12 @@ static void load_cached_package(nvs_handle_t handle, starter_script_route_t rout
         size_t bytes = sizeof(s_upload);
         app_package_t program;
         if (nvs_get_blob(handle, package_keys[route][slot], &s_upload, &bytes) != ESP_OK ||
-            !verify(&s_upload, bytes, &program) ||
-            s_upload.generation <= s_cached[route].generation) continue;
+            !verify(&s_upload, bytes, &program)) continue;
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+        if (s_upload.generation>s_max_generation[route]) s_max_generation[route]=s_upload.generation;
+        if (s_upload.generation==s_rejected_generation[route]) continue;
+#endif
+        if (s_upload.generation<=s_cached[route].generation) continue;
         s_cached[route] = s_upload;
         s_slot[route] = slot;
     }
@@ -176,15 +281,75 @@ static esp_err_t store(const char *key, const void *bytes, size_t size)
     return status;
 }
 
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+static void save_key(char key[9], const char id[XAP_ID_SIZE])
+{
+    memcpy(key, "s_", 2);
+    memcpy(key + 2, id, XAP_ID_SIZE);
+    key[8] = 0;
+}
+
+static void load_app_save(script_save_t *save, const char id[XAP_ID_SIZE])
+{
+    if (!memcmp(save->id, id, XAP_ID_SIZE)) return;
+    *save = (script_save_t){0};
+    nvs_handle_t handle;
+    if (nvs_open(SCRIPT_NAMESPACE, NVS_READONLY, &handle) != ESP_OK) return;
+    char key[9];
+    save_key(key,id);
+    size_t size=sizeof(*save);
+    if (nvs_get_blob(handle,key,save,&size)!=ESP_OK ||
+        size!=sizeof(*save) || memcmp(save->id,id,XAP_ID_SIZE)) *save=(script_save_t){0};
+    nvs_close(handle);
+}
+
+static bool load_default_package(script_record_t *record)
+{
+    size_t length=(size_t)(aquarium_default_end-aquarium_default_start);
+    app_package_t package;
+    if (!parse(&package,aquarium_default_start,length)) return false;
+    record->generation=1;
+    record->size=length;
+    memcpy(record->bytes,aquarium_default_start,length);
+    esp_sha(SHA2_256,record->bytes,length,record->digest);
+    return true;
+}
+#endif
+
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+static void reject_package(starter_script_route_t route)
+{
+    s_rejected_generation[route]=s_cached[route].generation;
+    if (route==SCRIPT_COMPANION) {
+        atomic_store(&s_rejection_due,s_cached[route].generation);
+        xTaskNotifyGive(s_save_task);
+    }
+}
+#endif
+
 static void save_task(void *unused)
 {
     (void)unused;
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+        uint32_t generation=atomic_exchange(&s_rejection_due,0U);
+        if (generation) {
+            esp_err_t result=store("quarantine",&generation,sizeof(generation));
+            ESP_LOGI(TAG,"script-quarantine generation=%" PRIu32 " status=%s",
+                     generation,esp_err_to_name(result));
+        }
+#endif
         for (unsigned route = 0; route < SCRIPT_ROUTES; ++route) {
             script_save_t request;
             if (xQueueReceive(s_save_queue[route], &request, 0) != pdTRUE) continue;
-            esp_err_t status = store(state_keys[route], &request, sizeof(request));
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+            char key[9];
+            save_key(key,request.id);
+#else
+            const char *key=state_keys[route];
+#endif
+            esp_err_t status = store(key, &request, sizeof(request));
             if (status == ESP_OK) {
                 ESP_LOGI(TAG, "saved %.6s value=%" PRId32, request.id, request.words[0]);
             } else {
@@ -203,14 +368,27 @@ esp_err_t starter_script_init(void)
     if (s_ready) return ESP_OK;
     nvs_handle_t handle;
     if (nvs_open(SCRIPT_NAMESPACE, NVS_READONLY, &handle) == ESP_OK) {
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+        size_t size=sizeof(s_rejected_generation[SCRIPT_COMPANION]);
+        (void)nvs_get_blob(handle,"quarantine",&s_rejected_generation[SCRIPT_COMPANION],&size);
+#endif
         for (unsigned route = 0; route < SCRIPT_ROUTES; ++route) {
             load_cached_package(handle, route);
+#ifndef CONFIG_STARTER_DUAL_SCRIPT_APP
             size_t size = sizeof(s_saved[route]);
             if (nvs_get_blob(handle, state_keys[route], &s_saved[route], &size) != ESP_OK ||
                 size != sizeof(s_saved[route])) s_saved[route] = (script_save_t){0};
+#endif
         }
         nvs_close(handle);
     }
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    if (!s_cached[SCRIPT_COMPANION].generation) {
+        if (s_rejected_generation[SCRIPT_COMPANION]!=1)
+            (void)load_default_package(&s_cached[SCRIPT_COMPANION]);
+        if (s_max_generation[SCRIPT_COMPANION]<1) s_max_generation[SCRIPT_COMPANION]=1;
+    }
+#endif
     for (unsigned route = 0; route < SCRIPT_ROUTES; ++route) {
         if (!s_save_queue[route]) s_save_queue[route] = xQueueCreate(1, sizeof(script_save_t));
         if (!s_save_queue[route]) return ESP_ERR_NO_MEM;
@@ -245,11 +423,42 @@ static void checkpoint(uint64_t now, bool leaving)
     xTaskNotifyGive(s_save_task);
 }
 
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+static void notify_lifecycle(unsigned lifecycle)
+{
+    if (!s_canvas || !s_has_frame || s_script_fault || s_script_task!=xTaskGetCurrentTaskHandle())
+        return;
+    lua_app_input_t input=s_input;
+    input.lifecycle=lifecycle;
+    input.gesture=SCRIPT_TOUCH_CANCEL;
+    input.x=input.y=-1;
+    input.online=input.authorized=input.can_send=input.has_remote=false;
+    input.key=input.platform_event=input.receipt=input.consent=0;
+    input.intent=LUA_APP_NO_ACTION;
+    (void)step_app(&s_vm,&input,s_words,&s_frames[s_front^1U]);
+}
+
+void starter_script_suspend(bool paused)
+{
+    if (!s_canvas || s_script_paused==paused) return;
+    s_script_paused=paused;
+    if (paused) {
+        s_pointer=(script_host_pointer_t){0};
+        s_touch_queue=(script_host_input_queue_t){0};
+        notify_lifecycle(SCRIPT_PAUSE);
+    }
+}
+#endif
+
 void starter_script_detach(void)
 {
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    notify_lifecycle(SCRIPT_EXIT);
+    s_script_task=NULL;
+#endif
     if (s_canvas) checkpoint(now_us(NULL), true);
 #ifdef CONFIG_STARTER_LUA_APP
-    lua_app_close(&s_vm);
+    close_app(&s_vm);
 #endif
     s_canvas = NULL;
     s_channel = NULL;
@@ -271,9 +480,13 @@ bool starter_script_attach(starter_script_route_t route, lv_obj_t *canvas,
     if (!starter_script_available(route) ||
         !parse(&s_program, s_cached[route].bytes, s_cached[route].size)) return false;
 #ifdef CONFIG_STARTER_LUA_APP
-    lua_app_result_t result = lua_app_open(&s_vm, &s_program, now_us, NULL);
+    lua_app_result_t result = open_app(&s_vm,&s_program);
     if (result != LUA_APP_OK) {
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+        reject_package(route);
+#else
         s_rejected_generation[route] = s_cached[route].generation;
+#endif
         ESP_LOGW(TAG, "open-rejected %.6s reason=%s", s_program.id, lua_app_result_name(result));
         return false;
     }
@@ -286,12 +499,23 @@ bool starter_script_attach(starter_script_route_t route, lv_obj_t *canvas,
 #else
     s_state = (xap_state_t){0};
 #endif
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    load_app_save(&s_saved[route],s_program.id);
+    s_next_save_us[route] = 0;
+#endif
     if (!memcmp(s_program.id, s_saved[route].id, XAP_ID_SIZE))
         memcpy(s_words, s_saved[route].words, sizeof(s_saved[route].words));
     s_frames[0].count = s_frames[1].count = 0;
     s_has_frame = false;
     s_wall_streak = s_wall_drops = s_max_attempt_us = 0;
-    s_input = (app_input_t){.x = -1, .y = -1, .remote = -1};
+    s_input = (app_input_t){.x=-1,.y=-1,.remote=-1};
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    s_pointer=(script_host_pointer_t){0};
+    s_touch_queue=(script_host_input_queue_t){0};
+    s_input.lifecycle=SCRIPT_START;
+    s_script_task=xTaskGetCurrentTaskHandle();
+    s_script_fault=s_script_paused=false;
+#endif
     s_started_us = now_us(NULL);
     s_last_step_us = s_next_send_us = s_steps = s_max_step_us = 0;
     ESP_LOGI(TAG, "opened %.6s slot=%u generation=%" PRIu32 " value=%" PRId32,
@@ -315,6 +539,9 @@ static bool same_shape(const app_shape_t *a, const app_shape_t *b)
 bool starter_script_step(void)
 {
     if (!s_canvas) return false;
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    if (s_script_paused || s_script_task!=xTaskGetCurrentTaskHandle()) return true;
+#endif
     uint64_t now = now_us(NULL);
     if (s_last_step_us && now - s_last_step_us < SCRIPT_MIN_UPDATE_US) return true;
     s_last_step_us = now;
@@ -326,17 +553,58 @@ bool starter_script_step(void)
     s_input.has_remote = s_input.online && s_input.remote != -1;
     s_input.guest = false;
     s_input.generation = 0;
-    s_input.authorized = s_program.rtc && s_channel && s_channel->control && s_channel->session;
+    s_input.authorized = s_channel && s_channel->control && s_channel->session;
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    lv_disp_t *disp=lv_obj_get_disp(s_canvas);
+    unsigned w=lv_obj_get_width(s_canvas),h=lv_obj_get_height(s_canvas);
+    unsigned rotation=lv_disp_get_rotation(disp);
+    if (!w || !h) {w=LUA_APP_WIDTH;h=LUA_APP_HEIGHT;}
+    if (w!=s_input.width || h!=s_input.height || rotation!=s_input.rotation) {
+        ++s_input.layout_epoch;
+        s_input.platform_event |= SCRIPT_EVENT_LAYOUT;
+        s_input.width=w;
+        s_input.height=h;
+        s_input.rotation=rotation;
+        if (s_input.layout_epoch>1) {
+            s_pointer.active=false;
+            s_touch_queue=(script_host_input_queue_t){0};
+            (void)script_host_push_touch(&s_touch_queue,(script_host_touch_t){.kind=SCRIPT_TOUCH_CANCEL,.id=1});
+        }
+    }
+    s_input.physical_width=lv_disp_get_physical_hor_res(disp);
+    s_input.physical_height=lv_disp_get_physical_ver_res(disp);
+#endif
     if (s_input.authorized) s_channel->session(&s_input);
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    const bool input_enabled=!s_input.authorized || s_input.phase==0 || s_input.phase==4;
+    if (!input_enabled && s_pointer.active) {
+        s_pointer.active=false;
+        s_touch_queue=(script_host_input_queue_t){0};
+        (void)script_host_push_touch(&s_touch_queue,(script_host_touch_t){.kind=SCRIPT_TOUCH_CANCEL,.id=1});
+    }
+    script_host_touch_t touch;
+    if (script_host_take_touch(&s_touch_queue,&touch)) {
+        s_input.gesture=touch.kind;
+        s_input.pointer=touch.id;
+        s_input.pointer_x=touch.x;
+        s_input.pointer_y=touch.y;
+        if (touch.click && input_enabled) {s_input.x=touch.x; s_input.y=touch.y;}
+    }
+#endif
     s_input.can_send = s_input.online && now >= s_next_send_us;
-    lua_app_result_t result = lua_app_step(&s_vm, &s_input, s_words, next);
+    lua_app_result_t result = step_app(&s_vm,&s_input,s_words,next);
     uint32_t wall = now_us(NULL) - now;
     if (wall > s_max_attempt_us) s_max_attempt_us = wall;
     if (result != LUA_APP_OK) {
-        ++s_failures;
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+        s_script_fault=true;
+        reject_package(s_route);
+#else
         s_rejected_generation[s_route] = s_cached[s_route].generation;
+#endif
+        ++s_failures;
         ESP_LOGW(TAG, "stopped %.6s reason=%s peak-bytes=%zu wall-us=%" PRIu32,
-                 s_program.id, lua_app_result_name(result), s_vm.peak, wall);
+                 s_program.id, lua_app_result_name(result), app_peak(&s_vm), wall);
         lv_obj_invalidate(s_canvas);
         starter_script_detach();
         return false;
@@ -348,6 +616,15 @@ bool starter_script_step(void)
     s_input.receipt = next->request.ticket;
     s_input.receipt_status = next->request.ticket && s_input.authorized
         ? s_channel->control(&next->request) : 0;
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    switch (s_input.receipt_status) {
+    case ESP_OK: break;
+    case ESP_ERR_INVALID_STATE: s_input.receipt_status=SCRIPT_HOST_STALE; break;
+    case ESP_ERR_NOT_SUPPORTED: s_input.receipt_status=SCRIPT_HOST_UNSUPPORTED; break;
+    case ESP_ERR_TIMEOUT: case ESP_ERR_NO_MEM: s_input.receipt_status=SCRIPT_HOST_BUSY; break;
+    default: s_input.receipt_status=SCRIPT_HOST_INVALID; break;
+    }
+#endif
 #else
     s_input.tick = ((now - s_started_us) / (SCRIPT_PERIOD_MS * 1000U)) % INT32_MAX;
     s_input.remote = -1;
@@ -369,6 +646,12 @@ bool starter_script_step(void)
     s_has_frame = true;
     ++s_steps;
     s_input.x = s_input.y = -1;
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    s_input.gesture=SCRIPT_TOUCH_NONE;
+    s_input.lifecycle=SCRIPT_RESUME;
+    s_input.key=0;
+    s_input.platform_event=0;
+#endif
     if (next->send && s_channel && now >= s_next_send_us) {
         s_next_send_us = now + SCRIPT_SEND_US;
         s_channel->send(s_program.id, next->message);
@@ -388,6 +671,10 @@ bool starter_script_step(void)
             lv_obj_invalidate_area(s_canvas, &area);
         }
     }
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    if (old->text_count!=next->text_count || memcmp(old->texts,next->texts,sizeof(next->texts)))
+        lv_obj_invalidate(s_canvas);
+#endif
     s_front ^= 1U;
     return true;
 }
@@ -412,6 +699,17 @@ bool starter_script_draw(lv_event_t *event)
         style.radius = shape->rounded ? LV_RADIUS_CIRCLE : 0;
         lv_draw_rect(draw, &style, &area);
     }
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    lv_draw_label_dsc_t label;
+    lv_draw_label_dsc_init(&label);
+    label.font=lv_obj_get_style_text_font(s_canvas,LV_PART_MAIN);
+    for (unsigned i=0;i<frame->text_count;++i) {
+        const int x=canvas.x1+frame->texts[i].x,y=canvas.y1+frame->texts[i].y;
+        lv_area_t area={x,y,canvas.x2,canvas.y2};
+        label.color=lv_color_hex(frame->texts[i].color);
+        lv_draw_label(draw,&label,&area,frame->texts[i].text,NULL);
+    }
+#endif
     return true;
 }
 
@@ -425,12 +723,42 @@ bool starter_script_touch(lv_event_t *event)
     lv_obj_get_coords(s_canvas, &canvas);
     lv_indev_get_point(pointer, &point);
     int x = point.x - canvas.x1, y = point.y - canvas.y1;
+#ifndef CONFIG_STARTER_DUAL_SCRIPT_APP
     if (x >= 0 && x < XAP_WIDTH && y >= 0 && y < XAP_HEIGHT) {
         s_input.x = x;
         s_input.y = y;
     }
+#else
+    (void)x;
+    (void)y;
+#endif
     return true;
 }
+
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+void starter_script_pointer(lv_event_t *event)
+{
+    if (!s_canvas || s_script_paused || lv_event_get_target(event)!=s_canvas) return;
+    lv_event_code_t code=lv_event_get_code(event);
+    unsigned gesture=SCRIPT_TOUCH_NONE;
+    if (code==LV_EVENT_PRESSED) gesture=SCRIPT_TOUCH_DOWN;
+    else if (code==LV_EVENT_PRESSING) gesture=SCRIPT_TOUCH_MOVE;
+    else if (code==LV_EVENT_RELEASED) gesture=SCRIPT_TOUCH_UP;
+    else if (code==LV_EVENT_PRESS_LOST) gesture=SCRIPT_TOUCH_CANCEL;
+    if (!gesture) return;
+    lv_indev_t *pointer=lv_indev_get_act();
+    if (!pointer || lv_indev_get_type(pointer)!=LV_INDEV_TYPE_POINTER) return;
+    lv_point_t point;
+    lv_area_t area;
+    lv_indev_get_point(pointer,&point);
+    lv_obj_get_coords(s_canvas,&area);
+    int x=point.x-area.x1,y=point.y-area.y1;
+    bool inside=script_host_hit(x,y,0,0,lv_obj_get_width(s_canvas),lv_obj_get_height(s_canvas));
+    unsigned result=script_host_pointer(&s_pointer,gesture,1,x,y,inside?1:0);
+    if (!script_host_push_touch(&s_touch_queue,(script_host_touch_t){gesture,1,x,y,result!=0}))
+        s_pointer.active=false;
+}
+#endif
 
 void starter_script_status(void)
 {
@@ -440,8 +768,8 @@ void starter_script_status(void)
            s_route, s_slot[s_route], s_steps, s_max_step_us, s_failures, s_words[0],
            sizeof(s_cached) + sizeof(s_upload) + sizeof(s_words) + sizeof(s_frames));
 #ifdef CONFIG_STARTER_LUA_APP
-    printf("lua memory-bytes=%zu peak-bytes=%zu cap-bytes=%u max-wall-us=%" PRIu32 "\n",
-           s_vm.bytes, s_vm.peak, LUA_APP_MEMORY_MAX, s_max_attempt_us);
+    printf("script-vm engine=%u memory-bytes=%zu peak-bytes=%zu cap-bytes=%u max-wall-us=%" PRIu32 "\n",
+           s_program.engine,app_used(&s_vm),app_peak(&s_vm),LUA_APP_MEMORY_MAX,s_max_attempt_us);
 #endif
     printf("script-budget wall-drops=%" PRIu32 " wall-streak=%" PRIu32 " wall-miss-limit=%u"
            " vm-wall-attempt-max-us=%" PRIu32 " vm-cpu-us=na\n",
@@ -503,19 +831,19 @@ esp_err_t starter_script_install(void)
     }
     atomic_store(&s_lua_trial, true);
     lvgl_port_unlock();
-    lua_app_t trial = {0};
-    lua_app_result_t result = lua_app_open(&trial, &program, now_us, NULL);
+    active_app_t trial={0};
+    lua_app_result_t result=open_app(&trial,&program);
     if (result == LUA_APP_OK) {
         app_frame_t frame;
         const int32_t words[LUA_APP_SAVE_WORDS] = {0};
         const app_input_t in = {.x = -1, .y = -1};
-        result = lua_app_step(&trial, &in, words, &frame);
+        result = step_app(&trial,&in,words,&frame);
     }
-    lua_app_close(&trial);
+    close_app(&trial);
     atomic_store(&s_lua_trial, false);
     if (result != LUA_APP_OK) {
         ESP_LOGW(TAG, "install-rejected %.6s reason=%s peak-bytes=%zu",
-                 program.id, lua_app_result_name(result), trial.peak);
+                 program.id, lua_app_result_name(result), app_peak(&trial));
         return result == LUA_APP_TIME ? ESP_ERR_TIMEOUT : ESP_ERR_INVALID_ARG;
     }
 #else
@@ -532,12 +860,17 @@ esp_err_t starter_script_install(void)
 #endif
     if (!lvgl_port_lock(1000)) return ESP_ERR_TIMEOUT;
     script_record_t *cache = &s_cached[s_upload_route];
-    if ((s_canvas && s_route == s_upload_route) || cache->generation == UINT32_MAX) {
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    const uint32_t generation = s_max_generation[s_upload_route];
+#else
+    const uint32_t generation = cache->generation;
+#endif
+    if ((s_canvas && s_route == s_upload_route) || generation == UINT32_MAX) {
         lvgl_port_unlock();
         return ESP_ERR_INVALID_STATE;
     }
     s_installing[s_upload_route] = true;
-    s_upload.generation = cache->generation + 1;
+    s_upload.generation = generation + 1;
     unsigned slot = s_slot[s_upload_route] ^ 1U;
 #ifdef CONFIG_STARTER_LUA_APP
     if (s_rollback_upload) slot = s_slot[s_upload_route];
@@ -550,6 +883,9 @@ esp_err_t starter_script_install(void)
     if (status == ESP_OK) {
         *cache = s_upload;
         s_slot[s_upload_route] = slot;
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+        s_max_generation[s_upload_route]=s_upload.generation;
+#endif
     }
     s_installing[s_upload_route] = false;
     lvgl_port_unlock();
@@ -573,14 +909,26 @@ esp_err_t starter_script_rollback(starter_script_route_t route)
     if (!s_ready || !s_cached[route].generation) return ESP_ERR_INVALID_STATE;
     nvs_handle_t handle;
     esp_err_t status = nvs_open(SCRIPT_NAMESPACE, NVS_READONLY, &handle);
-    if (status != ESP_OK) return status;
     size_t size = sizeof(s_upload);
-    status = nvs_get_blob(handle, package_keys[route][s_slot[route] ^ 1U], &s_upload, &size);
-    nvs_close(handle);
+    if (status == ESP_OK) {
+        status = nvs_get_blob(handle, package_keys[route][s_slot[route] ^ 1U], &s_upload, &size);
+        nvs_close(handle);
+    }
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    if (status == ESP_ERR_NVS_NOT_FOUND && route == SCRIPT_COMPANION &&
+        load_default_package(&s_upload)) {
+        size = offsetof(script_record_t, bytes) + s_upload.size;
+        status = ESP_OK;
+    }
+#endif
     if (status != ESP_OK) return status;
     app_package_t program;
     if (!verify(&s_upload, size, &program) ||
-        !s_upload.generation || s_upload.generation >= s_cached[route].generation)
+        !s_upload.generation || s_upload.generation >= s_cached[route].generation
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+        || s_upload.generation == s_rejected_generation[route]
+#endif
+    )
         return ESP_ERR_INVALID_CRC;
     s_upload_route = route;
     s_upload_open = true;

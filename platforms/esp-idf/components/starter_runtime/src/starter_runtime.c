@@ -216,6 +216,9 @@ typedef struct {
     char token[AI_TOKEN_MAX];
 } voip_connect_request_t;
 
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+static atomic_uint s_script_key,s_script_ai_owner;
+#endif
 static const char *TAG = "starter_runtime";
 static QueueHandle_t s_queue;
 static TaskHandle_t s_task;
@@ -240,6 +243,9 @@ static struct {
 } s_aqua_save_request;
 static uint32_t s_aqua_save_due,s_aqua_clock_due;
 static uint32_t s_aqua_offer_sequence;
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+static uint32_t s_aqua_outgoing_sequence;
+#endif
 static atomic_uint s_aqua_page;
 static uint32_t s_aqua_offer_page;
 static void aqua_cancel_pending(void);
@@ -4352,12 +4358,32 @@ static void runtime_task(void *argument)
                 }
                 break;
             case EVENT_AI_START:
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+                if (event.flag) {
+                    if (!s_aqua_open || s_aqua.phase!=AQUARIUM_HOME || session_incoming_pending() ||
+                        session_state()!=STARTER_RUNTIME_WAITING || !platform_client_ready() ||
+                        !starter_tirtc_started()) break;
+                    begin_ai_session(0);
+                    if (session_state()==STARTER_RUNTIME_AI_CONNECTING)
+                        atomic_store(&s_script_ai_owner,session_generation());
+                    break;
+                }
+#endif
                 begin_ai_session(event.generation);
                 break;
             case EVENT_MAIN_KEY:
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+                atomic_store(&s_script_key, event.flag ? 2U : 1U);
+#endif
                 handle_main_key(event.flag);
                 break;
             case EVENT_AI_STOP:
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+                if (event.generation && (event.generation!=session_generation() ||
+                    event.generation!=atomic_load(&s_script_ai_owner) ||
+                    (session_state()!=STARTER_RUNTIME_AI_ACTIVE &&
+                     session_state()!=STARTER_RUNTIME_AI_CONNECTING))) break;
+#endif
                 s_ai_start_pending = false;
                 s_ai_ready_deadline_ms = 0;
                 end_ai_session();
@@ -4627,6 +4653,31 @@ esp_err_t starter_runtime_ai_stop(void)
 {
     return enqueue_simple(EVENT_AI_STOP, __func__);
 }
+
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+uint32_t starter_runtime_script_ai_owner(void)
+{
+    return atomic_load(&s_script_ai_owner);
+}
+
+esp_err_t starter_runtime_script_ai_start(void)
+{
+    const runtime_event_t event={.type=EVENT_AI_START,.flag=true};
+    return queue_event(&event)?ESP_OK:ESP_ERR_TIMEOUT;
+}
+
+esp_err_t starter_runtime_script_ai_stop(uint32_t generation)
+{
+    if (!generation) return ESP_ERR_INVALID_ARG;
+    const runtime_event_t event={.type=EVENT_AI_STOP,.generation=generation};
+    return queue_event(&event)?ESP_OK:ESP_ERR_TIMEOUT;
+}
+
+unsigned starter_runtime_take_script_key(void)
+{
+    return atomic_exchange(&s_script_key, 0U);
+}
+#endif
 
 esp_err_t starter_runtime_main_key(bool double_click)
 {

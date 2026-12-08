@@ -7,7 +7,7 @@
 
 enum {
     LUA_APP_API = 1, LUA_APP_ID = 6, LUA_APP_SOURCE_MAX = 8192,
-    LUA_APP_PACKAGE_MAX = 4096 + 12, LUA_APP_MEMORY_MAX = 64 * 1024,
+    LUA_APP_PACKAGE_MAX = 4096 + 20, LUA_APP_MEMORY_MAX = 64 * 1024,
     LUA_APP_WIDTH = 304, LUA_APP_HEIGHT = 192, LUA_APP_SHAPES = 64, LUA_APP_SAVE_WORDS = 4,
 };
 
@@ -17,10 +17,14 @@ typedef struct {
     size_t expanded_length;
     char id[LUA_APP_ID];
     bool rtc;
+    uint8_t engine, entry, permissions;
+    uint16_t revision;
 } lua_app_package_t;
 
 typedef enum {
     LUA_APP_NO_ACTION, LUA_APP_ACCEPT, LUA_APP_REJECT, LUA_APP_MUTE, LUA_APP_UNMUTE, LUA_APP_LEAVE,
+    LUA_APP_INVITE, LUA_APP_CANCEL, LUA_APP_VIDEO_OFF, LUA_APP_VIDEO_ON,
+    LUA_APP_TONE, LUA_APP_AI_START, LUA_APP_AI_STOP,
 } lua_app_action_t;
 
 typedef struct {
@@ -39,6 +43,10 @@ typedef struct {
     int receipt_status;
     unsigned contacts;
     const char (*names)[32];
+    unsigned capabilities, width, height, physical_width, physical_height, rotation;
+    unsigned layout_epoch, gesture, pointer, key, lifecycle;
+    int32_t pointer_x, pointer_y, event_value;
+    unsigned platform_event, ai_state, local_audio, peer_audio;
 } lua_app_input_t;
 
 typedef struct {
@@ -53,6 +61,12 @@ typedef struct {
     unsigned count, pixels;
     bool send;
     lua_app_request_t request;
+    struct {
+        int16_t x, y;
+        uint32_t color;
+        char text[33];
+    } texts[8];
+    unsigned text_count;
 } lua_app_frame_t;
 
 typedef enum {
@@ -72,6 +86,7 @@ typedef struct {
     unsigned checks;
     uint32_t ticket;
     bool rtc;
+    uint8_t permissions;
     lua_app_result_t fault;
 } lua_app_t;
 

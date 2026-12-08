@@ -26,6 +26,10 @@ void starter_script_detach(void);
 bool starter_script_step(void);
 bool starter_script_draw(lv_event_t *event);
 bool starter_script_touch(lv_event_t *event);
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+void starter_script_pointer(lv_event_t *event);
+void starter_script_suspend(bool paused);
+#endif
 bool starter_script_available(starter_script_route_t route);
 void starter_script_companion_enabled(bool enabled);
 void starter_script_status(void);

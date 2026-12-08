@@ -70,7 +70,7 @@ class AquariumMicLvgl(unittest.TestCase):
                 vendor = ROOT / "product/third_party/lua"
                 extra = ["-DXIAOTAI_LUA_VISUAL", "-DLUAI_MAXCCALLS=24", "-I" + str(vendor),
                          "-I" + str(components / "starter_product/include"),
-                         str(ROOT / "product/src/xiaotai_lua_app.c"),
+                         str(ROOT / "product/src/xiaotai_lua_app.c"), str(ROOT / "product/src/xiaotai_script_host.c"),
                          *map(str, sorted(vendor.glob("*.c")))]
                 args = [str(capture), str(package)]
             binary = work / 'replay'

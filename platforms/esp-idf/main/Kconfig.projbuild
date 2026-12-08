@@ -4,6 +4,11 @@ config STARTER_LUA_APP
     default n
     depends on IDF_TARGET_ESP32S3
 
+config STARTER_DUAL_SCRIPT_APP
+    bool "Unified source packages with Lua and MicroPython"
+    default n
+    depends on STARTER_LUA_APP && STARTER_AQUARIUM
+
 config STARTER_SCRIPT_APP
     bool "Legacy local XAP1 experiment"
     default n

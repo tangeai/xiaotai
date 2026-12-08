@@ -76,7 +76,8 @@ return function()
   local phase,invite,call,mic,intent,token,receipt,status=rtc.state()
   if intent==rtc.ACCEPT or intent==rtc.REJECT then rtc.respond(token,intent==rtc.ACCEPT)
   elseif intent==rtc.MUTE or intent==rtc.UNMUTE then host.audio.set_mic(token,intent==rtc.UNMUTE)
-  elseif intent==rtc.LEAVE then rtc.leave(token) end
+  elseif intent==rtc.LEAVE then rtc.leave(token)
+  elseif intent and intent>0 then host.request(intent,token) end
   local ms,tx,ty,visit,peer,epoch,guest,ready=host.input()
   if not visit then epoch=0 end
   if epoch~=generation then

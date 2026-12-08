@@ -162,6 +162,9 @@ static void aqua_publish(void)
     static aquarium_view_t next;
     aquarium_view(&s_aqua,&next);
     if (aqua_pending_matches()) next.approval_generation=s_aqua_offer_sequence;
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    if (s_aqua.phase==AQUARIUM_REQUESTING) next.outgoing_generation=s_aqua_outgoing_sequence;
+#endif
     if (s_aqua.phase!=AQUARIUM_HOME)
         aquarium_peer_caption(next.peer_caption,sizeof(next.peer_caption),NULL,s_aqua.peer);
     if (s_aqua.phase!=AQUARIUM_HOME &&
@@ -358,7 +361,15 @@ static void aqua_action(const runtime_event_t *event)
         }
         char request[32];snprintf(request,sizeof(request),"request-%08lx",(unsigned long)esp_random());
         s_aqua_contact_verified=(uint32_t)now_ms();
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+        if (aquarium_request(&s_aqua,peer,request,aqua_contact_index(peer)>=0) &&
+            !++s_aqua_outgoing_sequence) ++s_aqua_outgoing_sequence;
+    } else if (action==STARTER_AQUARIUM_CANCEL) {
+        if (s_aqua.phase==AQUARIUM_REQUESTING && event->request_tag &&
+            event->request_tag==s_aqua_outgoing_sequence) aquarium_return(&s_aqua);
+#else
         (void)aquarium_request(&s_aqua,peer,request,aqua_contact_index(peer)>=0);
+#endif
     } else if (action==STARTER_AQUARIUM_ACCEPT||action==STARTER_AQUARIUM_REJECT) {
         if (aqua_pending_matches() && event->request_tag==s_aqua_offer_sequence &&
             (int32_t)((uint32_t)now_ms()-s_aqua.deadline)<0 &&
@@ -462,6 +473,16 @@ esp_err_t starter_runtime_aquarium_microphone(uint32_t visit_generation, bool mu
 }
 
 #ifdef CONFIG_STARTER_LUA_APP
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+esp_err_t starter_runtime_aquarium_cancel(uint32_t generation)
+{
+    if (!generation) return ESP_ERR_INVALID_ARG;
+    runtime_event_t event={.type=EVENT_AQUARIUM,.command=STARTER_AQUARIUM_CANCEL,
+        .request_tag=generation};
+    return queue_event(&event)?ESP_OK:ESP_ERR_TIMEOUT;
+}
+#endif
+
 bool starter_runtime_aquarium_contact_names(char names[8][32], unsigned *count)
 {
     if (!s_product_mutex || xSemaphoreTake(s_product_mutex, 0) != pdTRUE) return false;

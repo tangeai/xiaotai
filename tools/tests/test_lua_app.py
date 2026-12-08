@@ -43,7 +43,7 @@ class LuaAppTest(unittest.TestCase):
                 *shlex.split(os.environ.get("CC", "cc")),
                 "-std=c11", "-O2", "-g", "-DLUAI_MAXCCALLS=24",
                 "-I", str(ROOT / "product/include"), "-I", str(vendor),
-                str(ROOT / "product/src/xiaotai_lua_app.c"), *sources,
+                str(ROOT / "product/src/xiaotai_lua_app.c"), str(ROOT / "product/src/xiaotai_script_host.c"), *sources,
                 str(ROOT / "product/tests/test_lua_app.c"), "-lm", "-o", str(exe),
             ], check=True)
             packages = []

@@ -9,6 +9,9 @@
 #include "starter_product.h"
 #if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
 #include "starter_script_app.h"
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+#include "xiaotai_script_host.h"
+#endif
 #endif
 #include "xiaotai_ui_copy.h"
 #include "xiaotai_verification_code.h"
@@ -809,6 +812,15 @@ static bool aqua_handle_decision(lv_event_t *event,product_action_t action);
 #endif
 static void refresh_room_input_feedback(void);
 static void refresh_room_controls(const starter_runtime_product_snapshot_t *room);
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+static struct {
+    starter_product_contact_t target;
+    uint32_t token;
+    int64_t deadline;
+} s_script_visit;
+static uint32_t s_script_visit_token;
+static bool aqua_script_owns_ai(const starter_runtime_status_t *status);
+#endif
 static void render_page(void);
 #if CONFIG_IDF_TARGET_ESP32P4
 static lv_timer_t *s_video_timer;
@@ -1213,6 +1225,17 @@ static void on_action(lv_event_t *event)
             }
         }
         if (action==ACTION_AQUARIUM_VISIT) {
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+            if (s_selected_target.source==STARTER_CONTACT_DEVICE &&
+                starter_script_available(SCRIPT_COMPANION)) {
+                if (starter_runtime_aquarium_action(STARTER_AQUARIUM_OPEN,0)!=ESP_OK) return;
+                if (!++s_script_visit_token) ++s_script_visit_token;
+                s_script_visit.target=s_selected_target;
+                s_script_visit.token=s_script_visit_token;
+                s_script_visit.deadline=monotonic_ms()+1500;
+                s_page=PAGE_AQUARIUM;
+            } else
+#endif
             if (starter_runtime_aquarium_visit_target(&s_selected_target)==ESP_OK)
                 s_page=PAGE_AQUARIUM;
         } else {
@@ -3148,6 +3171,9 @@ static void render_page(void)
     starter_script_detach();
 #endif
 #ifdef CONFIG_STARTER_AQUARIUM
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    if (s_page!=PAGE_AQUARIUM) s_script_visit.token=0;
+#endif
     starter_runtime_aquarium_foreground(s_page == PAGE_AQUARIUM);
 #endif
     sync_room_foreground();
@@ -3949,7 +3975,11 @@ static void product_tick(lv_timer_t *timer)
     }
 
 #ifdef CONFIG_STARTER_AQUARIUM
-    if (ai_now && s_page == PAGE_AQUARIUM) {
+    if (ai_now && s_page == PAGE_AQUARIUM
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+        && !aqua_script_owns_ai(&runtime)
+#endif
+    ) {
         s_page = PAGE_AI_CHAT;
         render_page();
     }

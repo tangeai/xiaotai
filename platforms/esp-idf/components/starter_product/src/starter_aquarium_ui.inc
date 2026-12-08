@@ -348,6 +348,64 @@ static void aqua_script_send(const char id[XAP_ID_SIZE], int32_t value)
     starter_runtime_aquarium_script_write(s_aqua_latest_view.visit_generation, id, value);
 }
 
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+static bool s_aqua_script_attach_tried;
+static lv_obj_t *s_aqua_ai_button,*s_aqua_tone_button;
+static uint32_t s_aqua_service_token,s_aqua_ai_generation;
+static int64_t s_aqua_service_deadline,s_aqua_ai_deadline;
+static lua_app_action_t s_aqua_service_action;
+static atomic_bool s_aqua_tone_busy;
+
+static bool aqua_script_owns_ai(const starter_runtime_status_t *status)
+{
+    return s_aqua_ai_generation && status->session_generation==s_aqua_ai_generation &&
+        status->session_generation==starter_runtime_script_ai_owner() &&
+        (status->state==STARTER_RUNTIME_AI_CONNECTING || status->state==STARTER_RUNTIME_AI_ACTIVE);
+}
+
+static void aqua_tone_task(void *parameter)
+{
+    int16_t pcm[320];
+    for (unsigned i=0;i<sizeof(pcm)/sizeof(pcm[0]);++i) {
+        int phase=(int)(i%16U);
+        int triangle=phase<8 ? phase-4 : 12-phase;
+        pcm[i]=triangle*(int)(320U-i);
+    }
+    (void)starter_media_play_pcm8k_at_epoch(pcm,320,(uint32_t)(uintptr_t)parameter);
+    atomic_store(&s_aqua_tone_busy,false);
+    vTaskDelete(NULL);
+}
+
+static esp_err_t aqua_script_service(const lua_app_request_t *request)
+{
+    if (request->handle!=s_aqua_service_token || request->action!=s_aqua_service_action ||
+        monotonic_ms()>s_aqua_service_deadline) return ESP_ERR_INVALID_STATE;
+    s_aqua_service_action=LUA_APP_NO_ACTION;
+    starter_runtime_status_t status=starter_runtime_status_snapshot();
+    if (request->action==LUA_APP_AI_STOP) {
+        if (!aqua_script_owns_ai(&status)) return ESP_ERR_INVALID_STATE;
+        return starter_runtime_script_ai_stop(s_aqua_ai_generation);
+    }
+    aquarium_view_t view;
+    if (status.state!=STARTER_RUNTIME_WAITING || !starter_runtime_aquarium_snapshot(&view) ||
+        view.phase!=AQUARIUM_HOME) return ESP_ERR_INVALID_STATE;
+    if (request->action==LUA_APP_AI_START) {
+        esp_err_t result=starter_runtime_script_ai_start();
+        if (result==ESP_OK) {
+            s_aqua_ai_generation=status.session_generation+1;
+            if (!s_aqua_ai_generation) ++s_aqua_ai_generation;
+            s_aqua_ai_deadline=monotonic_ms()+12000;
+        }
+        return result;
+    }
+    if (request->action!=LUA_APP_TONE || atomic_exchange(&s_aqua_tone_busy,true))
+        return ESP_ERR_INVALID_STATE;
+    void *epoch=(void *)(uintptr_t)starter_media_playback_epoch();
+    if (xTaskCreate(aqua_tone_task,"script_tone",3072,epoch,2,NULL)==pdPASS) return ESP_OK;
+    atomic_store(&s_aqua_tone_busy,false);
+    return ESP_ERR_NO_MEM;
+}
+#endif
 #ifdef CONFIG_STARTER_LUA_APP
 static void aqua_script_session(lua_app_input_t *state)
 {
@@ -361,8 +419,48 @@ static void aqua_script_session(lua_app_input_t *state)
     static unsigned count;
     static int64_t next_read;
     int64_t now = monotonic_ms();
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    static uint32_t prev_invite, prev_session;
+    static unsigned prev_phase;
+    state->capabilities = SCRIPT_HOST_RTC | SCRIPT_HOST_AUDIO | SCRIPT_HOST_EVENTS | SCRIPT_HOST_KEYS;
+    unsigned key = starter_runtime_take_script_key();
+    if (state->lifecycle != SCRIPT_START) state->key = key;
+    state->capabilities |= SCRIPT_HOST_AI;
+    static unsigned previous_ai;
+    starter_runtime_status_t runtime=starter_runtime_status_snapshot();
+    state->ai_state=aqua_script_owns_ai(&runtime)
+        ? (runtime.state==STARTER_RUNTIME_AI_ACTIVE?2U:1U)
+        : (s_aqua_ai_generation && monotonic_ms()<=s_aqua_ai_deadline?1U:0U);
+    if (state->ai_state!=previous_ai) state->platform_event |= SCRIPT_EVENT_AI;
+    previous_ai=state->ai_state;
+    unsigned own = state->guest ? 1U : 0U;
+    state->local_audio = s_aqua_latest_view.speaking[own];
+    state->peer_audio = s_aqua_latest_view.speaking[own ^ 1U];
+    bool initialize = state->lifecycle == SCRIPT_START;
+    if (initialize || state->invite != prev_invite)
+        state->platform_event |= SCRIPT_EVENT_INVITE;
+    if (initialize || state->session != prev_session || state->phase != prev_phase)
+        state->platform_event |= SCRIPT_EVENT_SESSION;
+    state->event_value = state->phase;
+    prev_invite = state->invite;
+    prev_session = state->session;
+    prev_phase = state->phase;
+    if (initialize || now >= next_read) {
+        char current[8][32] = {{0}};
+        unsigned total;
+        if (starter_runtime_aquarium_contact_names(current, &total)) {
+            next_read = now + 1000;
+            if (initialize || total != count || memcmp(current,names,sizeof(names))) {
+                memcpy(names,current,sizeof(names));
+                count = total;
+                state->platform_event |= SCRIPT_EVENT_CONTACTS;
+            }
+        }
+    }
+#else
     if (now >= next_read && starter_runtime_aquarium_contact_names(names, &count))
         next_read = now + 1000;
+#endif
     state->names = names;
     state->contacts = count;
 }
@@ -370,7 +468,21 @@ static void aqua_script_session(lua_app_input_t *state)
 static esp_err_t aqua_script_control(const lua_app_request_t *request)
 {
     aquarium_view_t view;
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    if (request->action>=LUA_APP_TONE) return aqua_script_service(request);
+#endif
     if (!starter_runtime_aquarium_snapshot(&view)) return ESP_ERR_INVALID_STATE;
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    if (request->action==LUA_APP_INVITE) {
+        if (!s_script_visit.token || request->handle!=s_script_visit.token ||
+            monotonic_ms()>s_script_visit.deadline || view.phase!=AQUARIUM_HOME)
+            return ESP_ERR_INVALID_STATE;
+        s_script_visit.token=0;
+        return starter_runtime_aquarium_visit_target(&s_script_visit.target);
+    }
+    if (request->action==LUA_APP_CANCEL)
+        return starter_runtime_aquarium_cancel(request->handle);
+#endif
     if (request->action == LUA_APP_ACCEPT || request->action == LUA_APP_REJECT) {
         if (request->handle != view.approval_generation) return ESP_ERR_INVALID_STATE;
         return starter_runtime_aquarium_decision(request->action == LUA_APP_ACCEPT, request->handle);
@@ -552,6 +664,20 @@ static bool aqua_released_inside(lv_event_t *event)
     return lv_obj_hit_test(lv_event_get_current_target(event), &release);
 }
 
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+static void aqua_service_click(lv_event_t *event)
+{
+    if (s_page!=PAGE_AQUARIUM || !s_aqua_menu_deadline || !aqua_released_inside(event)) return;
+    lua_app_action_t action=(lua_app_action_t)(uintptr_t)lv_event_get_user_data(event);
+    starter_runtime_status_t runtime=starter_runtime_status_snapshot();
+    if (action==LUA_APP_AI_START && aqua_script_owns_ai(&runtime)) action=LUA_APP_AI_STOP;
+    if (!++s_aqua_service_token) ++s_aqua_service_token;
+    s_aqua_service_action=action;
+    s_aqua_service_deadline=monotonic_ms()+800;
+    if (!starter_script_consent(action,s_aqua_service_token)) s_aqua_service_action=LUA_APP_NO_ACTION;
+}
+#endif
+
 static void aqua_menu_open(lv_event_t *event)
 {
     aquarium_view_t view;
@@ -567,6 +693,17 @@ static void aqua_header_click(lv_event_t *event)
     aquarium_phase_t expected=action==ACTION_CONTACTS?AQUARIUM_HOME:AQUARIUM_ACTIVE;
     aquarium_view_t view;
     if (!s_aqua_menu_deadline || !aqua_released_inside(event)) return;
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    starter_runtime_status_t runtime=starter_runtime_status_snapshot();
+    if (aqua_script_owns_ai(&runtime)) {
+        if (action==ACTION_AQUARIUM_CLOSE) {
+            s_aqua_ai_generation=0;
+            s_page=PAGE_AI_CHAT;
+            render_page();
+        }
+        return;
+    }
+#endif
     bool open = starter_runtime_aquarium_snapshot(&view);
     if (open && aqua_has_approval(&view)) return;
     if (action == ACTION_AQUARIUM_CLOSE && (!open || view.phase == AQUARIUM_PENDING)) {
@@ -578,6 +715,10 @@ static void aqua_header_click(lv_event_t *event)
     if (!open || (action != ACTION_AQUARIUM_CLOSE &&
          (view.phase != expected || aqua_controls_view()->phase != expected))) return;
 #ifdef CONFIG_STARTER_LUA_APP
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    if (action == ACTION_AQUARIUM_CLOSE && view.outgoing_generation &&
+        starter_script_consent(LUA_APP_CANCEL,view.outgoing_generation)) return;
+#endif
     if (action == ACTION_AQUARIUM_CLOSE && view.visit_generation &&
         starter_script_consent(LUA_APP_LEAVE, view.visit_generation)) return;
     if (action == ACTION_AQUARIUM_MIC && view.visit_generation == aqua_controls_view()->visit_generation &&
@@ -663,6 +804,11 @@ static void aqua_refresh_controls(void)
     bool home=phase==AQUARIUM_HOME;
     bool pending=aqua_has_approval(&s_aqua_draw_view);
     set_object_visible(s_aqua_contacts,home);
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    const bool services=home && starter_script_available(SCRIPT_COMPANION);
+    set_object_visible(s_aqua_ai_button,services);
+    set_object_visible(s_aqua_tone_button,services);
+#endif
     set_object_visible(s_aqua_popup,pending);
     aqua_menu_visibility();
     if (!pending&&s_aqua_decision_sent) {
@@ -745,7 +891,30 @@ static void aqua_ui_refresh(void)
     static aquarium_point_t own_position;
     static bool following;
     if (!s_aqua_canvas || s_page!=PAGE_AQUARIUM) return;
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    starter_script_suspend(!s_display_awake);
+    starter_runtime_status_t runtime=starter_runtime_status_snapshot();
+    if (aqua_script_owns_ai(&runtime)) {
+        s_aqua_ai_deadline=0;
+        set_object_visible(s_aqua_contacts,false);
+        set_object_visible(s_aqua_tone_button,false);
+        s_aqua_latest_view=(aquarium_view_t){0};
+        if (!starter_script_step()) {
+            s_aqua_ai_generation=0;
+            s_page=PAGE_AI_CHAT;
+            render_page();
+        }
+        return;
+    }
+    if (s_aqua_ai_generation && monotonic_ms()>s_aqua_ai_deadline) {
+        s_aqua_ai_generation=0;
+        (void)starter_runtime_aquarium_action(STARTER_AQUARIUM_OPEN,0);
+    }
+#endif
     if (!starter_runtime_aquarium_snapshot(&s_aqua_latest_view)) {
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+        if (monotonic_ms()>s_script_visit.deadline) s_script_visit.token=0;
+#endif
         if (aqua_has_approval(&s_aqua_draw_view)) {
             aqua_wait_pointer_release();
             s_aqua_draw_view.approval_generation = 0;
@@ -766,6 +935,17 @@ static void aqua_ui_refresh(void)
     bool was_departing=!initialize&&s_aqua_entry.departing;
     uint32_t old_entry_generation=s_aqua_entry.generation;
 #if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    if (!s_aqua_script_attach_tried) {
+        s_aqua_script_attach_tried=true;
+        (void)starter_script_attach(SCRIPT_COMPANION,s_aqua_canvas,&s_aqua_script_channel);
+    }
+    if (s_script_visit.token) {
+        bool valid=monotonic_ms()<=s_script_visit.deadline && view->phase==AQUARIUM_HOME;
+        if (!valid || !starter_script_consent(LUA_APP_INVITE,s_script_visit.token))
+            s_script_visit.token=0;
+    }
+#endif
     bool script_active=starter_script_step();
     if (!script_active)
 #endif
@@ -1025,15 +1205,25 @@ static void render_aquarium(lv_obj_t *screen)
     s_aqua_menu_deadline=0;
     s_aqua_canvas=lv_obj_create(screen);lv_obj_remove_style_all(s_aqua_canvas);
     lv_obj_set_pos(s_aqua_canvas,8,AQUA_MENU_HEIGHT);lv_obj_set_size(s_aqua_canvas,304,192);
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    lv_obj_set_style_text_font(s_aqua_canvas,product_ui_font(),0);
+#endif
     lv_obj_clear_flag(s_aqua_canvas,LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(s_aqua_canvas,LV_OBJ_FLAG_CLICKABLE|LV_OBJ_FLAG_PRESS_LOCK);
     lv_obj_add_event_cb(s_aqua_canvas,aqua_draw,LV_EVENT_DRAW_MAIN,NULL);
     lv_obj_add_event_cb(s_aqua_canvas,aqua_water_touch,LV_EVENT_CLICKED,NULL);
     lv_obj_add_event_cb(s_aqua_canvas,aqua_menu_touch,LV_EVENT_ALL,NULL);
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    lv_obj_add_event_cb(s_aqua_canvas,starter_script_pointer,LV_EVENT_ALL,NULL);
+#endif
 #if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
     s_aqua_script_controls_ready = false;
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    s_aqua_script_attach_tried=false;
+#else
     if (starter_runtime_aquarium_snapshot(&s_aqua_latest_view))
         (void)starter_script_attach(SCRIPT_COMPANION, s_aqua_canvas, &s_aqua_script_channel);
+#endif
 #endif
 
     s_aqua_menu=lv_obj_create(screen);
@@ -1057,6 +1247,14 @@ static void render_aquarium(lv_obj_t *screen)
     lv_obj_set_height(s_header_title,22);
     s_aqua_mic=aqua_header_button(s_aqua_menu,ACTION_AQUARIUM_MIC);
     s_aqua_contacts=aqua_header_button(s_aqua_menu,ACTION_CONTACTS);
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    s_aqua_ai_button=make_button(s_aqua_menu,"AI",62,5,62,28,ACTION_AQUARIUM);
+    s_aqua_tone_button=make_button(s_aqua_menu,"提示音",132,5,66,28,ACTION_AQUARIUM);
+    lv_obj_remove_event_cb(s_aqua_ai_button,on_action);
+    lv_obj_remove_event_cb(s_aqua_tone_button,on_action);
+    lv_obj_add_event_cb(s_aqua_ai_button,aqua_service_click,LV_EVENT_CLICKED,(void *)(uintptr_t)LUA_APP_AI_START);
+    lv_obj_add_event_cb(s_aqua_tone_button,aqua_service_click,LV_EVENT_CLICKED,(void *)(uintptr_t)LUA_APP_TONE);
+#endif
 
     s_aqua_menu_handle=lv_obj_create(screen);
     lv_obj_remove_style_all(s_aqua_menu_handle);

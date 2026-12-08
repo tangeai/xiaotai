@@ -43,6 +43,7 @@ if(CONFIG_STARTER_LUA_APP)
     target_sources(${COMPONENT_LIB} PRIVATE
         "${CMAKE_CURRENT_LIST_DIR}/src/starter_script_app.c"
         "${XIAOTAI_REPO_ROOT}/product/src/xiaotai_lua_app.c"
+        "${XIAOTAI_REPO_ROOT}/product/src/xiaotai_script_host.c"
         ${xiaotai_lua_core})
     target_include_directories(${COMPONENT_LIB} PRIVATE "${lua_dir}")
     target_compile_definitions(${COMPONENT_LIB} PRIVATE LUAI_MAXCCALLS=24)
@@ -50,6 +51,26 @@ elseif(CONFIG_STARTER_SCRIPT_APP)
     target_sources(${COMPONENT_LIB} PRIVATE
         "${CMAKE_CURRENT_LIST_DIR}/src/starter_script_app.c"
         "${XIAOTAI_REPO_ROOT}/product/src/xiaotai_script_app.c")
+endif()
+
+if(CONFIG_STARTER_DUAL_SCRIPT_APP)
+    set(python_dir "${XIAOTAI_REPO_ROOT}/product/third_party/micropython")
+    include("${python_dir}/core.cmake")
+    target_sources(${COMPONENT_LIB} PRIVATE
+        "${XIAOTAI_REPO_ROOT}/product/src/xiaotai_python_app.c"
+        "${XIAOTAI_REPO_ROOT}/product/src/xiaotai_script_engine.c"
+        ${xiaotai_python_core})
+    target_include_directories(${COMPONENT_LIB} PRIVATE "${python_dir}" "${python_dir}/port")
+    set(aquarium_source "${XIAOTAI_REPO_ROOT}/product/lua_apps/aquarium.lua")
+    set(aquarium_bundle "${CMAKE_CURRENT_BINARY_DIR}/aquarium_default.xsa")
+    add_custom_command(OUTPUT "${aquarium_bundle}"
+        COMMAND "${PYTHON}" "${XIAOTAI_REPO_ROOT}/tools/script_package.py"
+            pack lua aquarm 1 "${aquarium_source}" "${aquarium_bundle}"
+            --permission rtc --permission audio --permission ai --permission events --permission keys
+        DEPENDS "${aquarium_source}" "${XIAOTAI_REPO_ROOT}/tools/script_package.py"
+            "${XIAOTAI_REPO_ROOT}/tools/lua_app.py"
+        VERBATIM)
+    target_add_binary_data(${COMPONENT_LIB} "${aquarium_bundle}" BINARY)
 endif()
 
 foreach(asset IN LISTS product_assets)

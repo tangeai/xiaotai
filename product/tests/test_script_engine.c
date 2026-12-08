@@ -1,0 +1,260 @@
+#include "xiaotai_script_engine.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+static _Alignas(16) uint8_t heap[LUA_APP_MEMORY_MAX];
+static void *stack_top;
+static uint64_t clock_now(void *state) {return ++*(uint64_t *)state;}
+
+static void open_source(script_engine_t *engine,unsigned language,const char *source,
+                        unsigned permissions,uint64_t *clock)
+{
+    lua_app_package_t package={
+        .source=source,.length=strlen(source),.engine=language,.permissions=permissions,
+        .rtc=(permissions&SCRIPT_HOST_RTC)!=0,
+    };
+    assert(script_engine_open(engine,&package,clock_now,clock,heap,stack_top)==LUA_APP_OK);
+}
+
+static void load_file(const char *path,script_engine_t *engine,uint8_t data[LUA_APP_PACKAGE_MAX+1],
+                      uint64_t *clock)
+{
+    FILE *source=fopen(path,"rb");
+    assert(source);
+    size_t size=fread(data,1,LUA_APP_PACKAGE_MAX+1,source);
+    assert(fclose(source)==0);
+    lua_app_package_t package;
+    assert(script_host_parse(&package,data,size));
+    lua_app_result_t result=script_engine_open(engine,&package,clock_now,clock,heap,stack_top);
+    if (result!=LUA_APP_OK) fprintf(stderr,"%s: %s\n",path,lua_app_result_name(result));
+    assert(result==LUA_APP_OK);
+}
+
+static void fixture(unsigned language)
+{
+    static const char lua[]=
+        "return function() "
+        "local ver,w,h,pw,ph,rot,layout,c=host.env();"
+        "local ge,p,x,y,key,l,t,e=host.event();"
+        "host.store(1,w+h+pw+ph+layout+rot+ver);"
+        "host.store(2,ge+p+x+y+key+l+t+e);"
+        "if host.hit(x,y,4,4,15,15) then host.rect(4,4,8,9,12,true) end;"
+        "host.text(2,2,255,'hello'); host.sprite(20,20,2,2,1,5,'##..');"
+        "host.store(3,host.request(9,18)); "
+        "local r=host.rtc.contacts(1); if r=='neighbor' then host.store(4,-6) end;"
+        "host.audio.set_mic(18,true); host.send(999)"
+        "end";
+    static const char python[]=
+        "def step():\n"
+        " ver,w,h,pw,ph,rot,layout,c=host.env()\n"
+        " ge,p,x,y,key,l,t,e=host.event()\n"
+        " host.store(1,w+h+pw+ph+layout+rot+ver)\n"
+        " host.store(2,ge+p+x+y+key+l+t+e)\n"
+        " if host.hit(x,y,4,4,15,15): host.rect(4,4,8,9,12,True)\n"
+        " host.text(2,2,255,'hello'); host.sprite(20,20,2,2,1,5,'##..')\n"
+        " host.store(3,host.request(9,18))\n"
+        " if host.rtc.contacts(1)=='neighbor': host.store(4,-6)\n"
+        " host.audio.set_mic(18,True); host.send(999)\n";
+    script_engine_t engine={0};
+    uint64_t clock=0;
+    unsigned allowed=SCRIPT_HOST_RTC|SCRIPT_HOST_VIDEO|SCRIPT_HOST_EVENTS|SCRIPT_HOST_KEYS;
+    open_source(&engine,language,language==SCRIPT_HOST_LUA?lua:python,allowed,&clock);
+    static const char names[1][32]={"neighbor"};
+    lua_app_input_t in={.x=-1,.y=-1,.width=192,.height=304,.physical_width=240,.physical_height=320,
+        .rotation=1,.layout_epoch=2,.gesture=SCRIPT_TOUCH_DOWN,.pointer=1,.pointer_x=9,.pointer_y=12,
+        .key=4,.lifecycle=SCRIPT_RESUME,.platform_event=3,.event_value=7,
+        .online=true,.authorized=true,.capabilities=SCRIPT_HOST_RTC|SCRIPT_HOST_EVENTS|SCRIPT_HOST_KEYS,
+        .session=18,.intent=LUA_APP_UNMUTE,.consent=18,.contacts=1,.names=names};
+    lua_app_frame_t frame;
+    const int32_t saved[4]={0};
+    lua_app_result_t result=script_engine_step(&engine,&in,saved,&frame);
+    if (result!=LUA_APP_OK) fprintf(stderr,"fixture %u failed: %s\n",language,lua_app_result_name(result));
+    assert(result==LUA_APP_OK);
+    assert(frame.count==2 && frame.text_count==1 && !strcmp(frame.texts[0].text,"hello"));
+    assert(frame.state[0]==1060); // 192+304+240+320+2+1+1
+    assert(frame.state[1]==38 && frame.state[2]==SCRIPT_HOST_UNSUPPORTED && frame.state[3]==-6);
+    assert(frame.request.action==LUA_APP_UNMUTE && frame.request.ticket==1 && frame.send && frame.message==999);
+    in.capabilities|=SCRIPT_HOST_VIDEO;
+    in.intent=LUA_APP_VIDEO_ON;
+    assert(script_engine_step(&engine,&in,saved,&frame)==LUA_APP_OK);
+    assert(frame.state[2]==2 && frame.request.action==LUA_APP_VIDEO_ON);
+    in.consent=17;
+    in.online=false;
+    assert(script_engine_step(&engine,&in,saved,&frame)==LUA_APP_OK);
+    assert(frame.state[2]==SCRIPT_HOST_STALE && !frame.request.ticket && !frame.send);
+    script_engine_close(&engine);
+}
+
+static void controls(unsigned language)
+{
+    static const char lua[]=
+        "return function() local phase,invite,call,mic,intent,token,receipt,status=host.rtc.state();"
+        "host.store(1,host.request(intent,token)); host.store(2,receipt+status); "
+        "local own,peer=host.audio.activity(); host.store(3,own+peer); "
+        "host.store(4,host.ai.state()); end";
+    static const char python[]=
+        "def step():\n"
+        " phase,invite,call,mic,intent,token,receipt,status=host.rtc.state()\n"
+        " host.store(1,host.request(intent,token)); host.store(2,receipt+status)\n"
+        " own,peer=host.audio.activity(); host.store(3,own+peer)\n"
+        " host.store(4,host.ai.state())\n";
+    script_engine_t app={0};
+    uint64_t clock=0;
+    const unsigned rights=SCRIPT_HOST_RTC|SCRIPT_HOST_AUDIO|SCRIPT_HOST_AI;
+    open_source(&app,language,language==SCRIPT_HOST_LUA?lua:python,rights,&clock);
+    lua_app_input_t in={.authorized=true,.capabilities=rights,.consent=42,
+        .local_audio=9,.peer_audio=12,.ai_state=2};
+    const int32_t saved[4]={0};
+    lua_app_frame_t frame;
+    const lua_app_action_t intents[]={LUA_APP_INVITE,LUA_APP_CANCEL,LUA_APP_ACCEPT,LUA_APP_REJECT,
+        LUA_APP_TONE,LUA_APP_AI_START,LUA_APP_AI_STOP};
+    for (unsigned i=0;i<sizeof(intents)/sizeof(intents[0]);++i) {
+        in.intent=intents[i];
+        in.invite=42;
+        in.receipt=i+6;
+        in.receipt_status=SCRIPT_HOST_BUSY;
+        assert(script_engine_step(&app,&in,saved,&frame)==LUA_APP_OK);
+        assert(frame.request.ticket==i+1 && frame.request.handle==42 && frame.request.action==intents[i]);
+        assert(frame.state[0]==(int32_t)i+1 && frame.state[1]==(int32_t)i+3);
+        assert(frame.state[2]==21 && frame.state[3]==2);
+    }
+    in.intent=LUA_APP_ACCEPT;
+    in.invite=41;
+    assert(script_engine_step(&app,&in,saved,&frame)==LUA_APP_OK);
+    assert(!frame.request.ticket && frame.state[0]==SCRIPT_HOST_STALE);
+    script_engine_close(&app);
+}
+
+static void same_frame(const lua_app_frame_t *a,const lua_app_frame_t *b)
+{
+    assert(a->pixels==b->pixels && a->count==b->count && a->text_count==b->text_count);
+    for (unsigned i=0;i<a->count;++i) {
+        const lua_app_shape_t *x=&a->scene[i],*y=&b->scene[i];
+        assert(x->x==y->x && x->y==y->y && x->w==y->w && x->h==y->h &&
+               x->color==y->color && x->rounded==y->rounded);
+    }
+    assert(!memcmp(a->state,b->state,sizeof(a->state)));
+}
+
+static void aquarium(const char *lua,const char *python)
+{
+    static uint8_t sources[2][LUA_APP_PACKAGE_MAX+1];
+    script_engine_t engines[2]={{0}};
+    uint64_t clocks[2]={0};
+    load_file(lua,&engines[0],sources[0],&clocks[0]);
+    load_file(python,&engines[1],sources[1],&clocks[1]);
+    int32_t saves[2][4]={{0,0,1,0},{0,0,1,0}};
+    unsigned fed=0;
+    for (unsigned i=0;i<1500;++i) {
+        lua_app_input_t in={.ms=i*33,.x=-1,.y=-1,.authorized=true,.capabilities=SCRIPT_HOST_RTC};
+        if (i%26==2) {in.x=112;in.y=90;}
+        lua_app_frame_t frames[2];
+        for (unsigned side=0;side<2;++side) {
+            lua_app_result_t result=script_engine_step(&engines[side],&in,saves[side],&frames[side]);
+            if (result!=LUA_APP_OK) fprintf(stderr,"frame %u engine %u: %s\n",
+                                          i,side,lua_app_result_name(result));
+            assert(result==LUA_APP_OK);
+            memcpy(saves[side],frames[side].state,sizeof(saves[side]));
+        }
+        same_frame(&frames[0],&frames[1]);
+        fed=frames[0].state[0];
+    }
+    assert(fed>0);
+    printf("aquarium: 1500 matching full-scene frames with growth %u; Lua peak=%zu Python peak=%zu\n",
+           fed,script_engine_peak(&engines[0]),script_engine_peak(&engines[1]));
+    script_engine_close(&engines[1]);
+    script_engine_close(&engines[0]);
+    assert(script_engine_open(&engines[0],&(lua_app_package_t){0},clock_now,&clocks[0],heap,stack_top)==LUA_APP_INVALID);
+    // The same package and save can be reopened after an invalid switch.
+    load_file(python,&engines[0],sources[1],&clocks[1]);
+    lua_app_frame_t frame;
+    assert(script_engine_step(&engines[0],&(lua_app_input_t){.x=-1,.y=-1},saves[0],&frame)==LUA_APP_OK);
+    assert(frame.state[0]==(int32_t)fed);
+    script_engine_close(&engines[0]);
+}
+
+static void visit(const char *lua,const char *python,bool reverse)
+{
+    const char *paths[2]={reverse?python:lua,reverse?lua:python};
+    static uint8_t sources[2][LUA_APP_PACKAGE_MAX+1];
+    script_engine_t app[2]={{0}};
+    uint64_t clock[2]={0};
+    int32_t saved[2][4]={{0,0,1},{0,0,2}},latest[2]={0},older[2]={0};
+    uint32_t local[2]={0};
+    bool queued[2]={false};
+    unsigned fed=0;
+    for (unsigned side=0;side<2;++side) load_file(paths[side],&app[side],sources[side],&clock[side]);
+    for (unsigned tick=0;tick<450;++tick) {
+        if (tick==235 || tick==420) queued[0]=queued[1]=false;
+        for (unsigned side=0;side<2;++side) {
+            bool guest=tick>=235?side==0:side==1;
+            unsigned peer=side^1U;
+            lua_app_input_t in={.ms=tick*33,.x=-1,.y=-1,.guest=guest,
+                .generation=tick<235?7:8,.online=tick>0 && tick<420,
+                .authorized=true,.can_send=tick%6==0,.capabilities=SCRIPT_HOST_RTC};
+            in.has_remote=in.online && queued[peer];
+            in.remote=tick%13==0?older[peer]:latest[peer];
+            if (guest && tick==80) {in.x=148;in.y=89;}
+            lua_app_frame_t frame;
+            lua_app_result_t result=script_engine_step(&app[side],&in,saved[side],&frame);
+            if (result!=LUA_APP_OK) fprintf(stderr,"visit %u/%u/%u: %s\n",reverse,tick,side,lua_app_result_name(result));
+            assert(result==LUA_APP_OK);
+            memcpy(saved[side],frame.state,sizeof(saved[side]));
+            if (frame.send && tick%12!=0) {
+                older[side]=latest[side];
+                latest[side]=frame.message;
+                queued[side]=true;
+            }
+            uint32_t color=frame.scene[0].color;
+            if (!tick) local[side]=color;
+            if (tick==65 || tick==200) assert(color==local[0]);
+            if (tick==390) assert(color==local[1]);
+            if (tick==449) assert(color==local[side]);
+            if (!guest) {
+                for (unsigned i=0;i<frame.count;++i)
+                    if (frame.scene[i].color==0x91edcc) ++fed;
+            }
+        }
+    }
+    assert(local[0]!=local[1] && fed>0 && fed<40);
+    script_engine_close(&app[1]);
+    script_engine_close(&app[0]);
+    printf("mixed languages, host=%s: 450 ticks with loss, duplicates, feed, generations and exit\n",
+           reverse?"python":"lua");
+}
+
+static void failures(unsigned language)
+{
+    const char *lua[]={"return function() while true do end end",
+                       "return function() local a='abcdef' for i=1,30 do a=a..a end end"};
+    const char *python[]={"def step():\n try:\n  while True: pass\n except: pass\n",
+                          "def step():\n a='abcdef'*140000\n"};
+    for (unsigned i=0;i<2;++i) {
+        script_engine_t engine={0};
+        uint64_t clock=0;
+        open_source(&engine,language,language==SCRIPT_HOST_LUA?lua[i]:python[i],0,&clock);
+        lua_app_frame_t frame;
+        lua_app_result_t result=script_engine_step(&engine,&(lua_app_input_t){0},(int32_t[4]){0},&frame);
+        if (result!=(i?LUA_APP_MEMORY:LUA_APP_INSTRUCTIONS))
+            fprintf(stderr,"engine=%u failure=%u result=%s\n",language,i,lua_app_result_name(result));
+        assert(result==(i?LUA_APP_MEMORY:LUA_APP_INSTRUCTIONS));
+        assert(!frame.count && !frame.request.ticket);
+        script_engine_close(&engine);
+    }
+}
+
+int main(int argc,char **argv)
+{
+    assert(argc==3);
+    stack_top=__builtin_frame_address(0);
+    for (unsigned i=SCRIPT_HOST_LUA;i<=SCRIPT_HOST_PYTHON;++i) {
+        fixture(i);
+        controls(i);
+        failures(i);
+    }
+    aquarium(argv[1],argv[2]);
+    visit(argv[1],argv[2],false);
+    visit(argv[1],argv[2],true);
+    puts("shared env, input, hit, text, sprite, contacts, permissions, consent, video fixture and rollback passed");
+}
