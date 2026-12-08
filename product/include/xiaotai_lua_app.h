@@ -81,7 +81,7 @@ typedef uint64_t (*lua_app_clock_t)(void *);
 typedef enum { SCRIPT_LOAD_VM, SCRIPT_LOAD_UNPACK, SCRIPT_LOAD_COMPILE, SCRIPT_LOAD_TOP,
                SCRIPT_LOAD_PHASES } script_load_phase_t;
 enum { SCRIPT_LOAD_TOP_US=12000, SCRIPT_LOAD_COMPILE_US=40000,
-       SCRIPT_LOAD_WAIT_US=300000, SCRIPT_STEP_US=3000 };
+       SCRIPT_LOAD_WAIT_US=300000, SCRIPT_STEP_US=3000, SCRIPT_FIRST_CPU_US=4500 };
 typedef struct {
     uint64_t us[SCRIPT_LOAD_PHASES], started;
     uint64_t cpu_us[SCRIPT_LOAD_PHASES], cpu_started;
@@ -90,6 +90,7 @@ typedef struct {
     lua_app_clock_t probe_cpu;
     bool (*is_canceled)(void);
     script_load_phase_t phase;
+    unsigned step_cpu_us, templates;
     size_t peak;
     bool cpu_missing;
 } script_load_stats_t;
@@ -105,7 +106,9 @@ static inline lua_app_result_t script_load_budget(script_load_stats_t *stats,
         (stats->is_canceled && stats->is_canceled())) return LUA_APP_EXPIRED;
     if (stats->probe_cpu && !stats->cpu_missing)
         return stats->cpu_elapsed>quota?LUA_APP_CPU_TIME:LUA_APP_OK;
-    return now-stats->started>quota?LUA_APP_TIME:LUA_APP_OK;
+    /* Only grant the cold CPU allowance when the on-core sample is valid. */
+    const unsigned wall_quota=stats->step_cpu_us?SCRIPT_STEP_US:quota;
+    return now-stats->started>wall_quota?LUA_APP_TIME:LUA_APP_OK;
 }
 
 static inline lua_app_result_t script_load_check(script_load_stats_t *stats,

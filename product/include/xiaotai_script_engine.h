@@ -11,6 +11,7 @@ typedef struct {
     bool (*is_canceled)(void);
     uint64_t deadline_us;
     unsigned language;
+    bool first_frame_pending;
 } script_engine_t;
 
 /* The publish deadline stays at SCRIPT_STEP_US. The bounded execution tail
@@ -19,6 +20,7 @@ enum { SCRIPT_FRAME_STOP_US=8000, SCRIPT_FRAME_HOLD_LIMIT=2 };
 typedef struct {
     uint64_t wall_us, cpu_us;
     bool has_cpu;
+    unsigned quota_us, templates;
 } script_frame_timing_t;
 
 // Python uses a caller-owned 64 KiB arena and may only run one instance.
@@ -26,13 +28,11 @@ lua_app_result_t script_engine_open(script_engine_t *engine,const lua_app_packag
                                     lua_app_clock_t clock,void *context,void *heap,void *stack_top);
 lua_app_result_t script_engine_step(script_engine_t *engine,const lua_app_input_t *input,
                                    const int32_t saved[LUA_APP_SAVE_WORDS],lua_app_frame_t *frame);
-lua_app_result_t script_engine_trial_step(script_engine_t *engine,const lua_app_input_t *input,
-                                         const int32_t saved[LUA_APP_SAVE_WORDS],lua_app_frame_t *frame);
-/* Prepare a first frame under the entry deadline using the same VM quotas.
- * A prepared frame may carry state, but must not request external delivery. */
+/* Each newly opened interpreter can prepare one first frame. A retry under
+ * the same entry deadline must set cold=false. No external outputs. */
 lua_app_result_t script_engine_prepare_frame(script_engine_t *engine,const lua_app_input_t *input,
                                              const int32_t saved[LUA_APP_SAVE_WORDS],lua_app_frame_t *frame,
-                                             script_frame_timing_t *timing);
+                                             bool cold,script_frame_timing_t *timing);
 lua_app_result_t script_engine_live_step(script_engine_t *engine,const lua_app_input_t *input,
                                         const int32_t saved[LUA_APP_SAVE_WORDS],lua_app_frame_t *frame,
                                         uint64_t frame_started,script_frame_timing_t *timing);

@@ -72,7 +72,10 @@ static int fail(lua_State *vm, lua_app_result_t fault)
 static lua_app_result_t execution_budget(const lua_app_t *app,unsigned quota)
 {
     uint64_t now=app->clock(app->clock_context);
-    if (app->load) return script_load_check(app->load,now,quota);
+    if (app->load) {
+        unsigned limit=app->output && app->load->step_cpu_us?app->load->step_cpu_us:quota;
+        return script_load_check(app->load,now,limit);
+    }
     return now-app->started>quota?LUA_APP_TIME:LUA_APP_OK;
 }
 
@@ -139,6 +142,7 @@ static int rect_template(lua_State *vm)
     uint8_t data[SCRIPT_RECT_BATCH_MAX*SCRIPT_RECT_WIRE_SIZE];
     script_host_pack_rects(data,shapes,count);
     lua_pushlstring(vm,(const char *)data,count*SCRIPT_RECT_WIRE_SIZE);
+    if (current(vm)->load) ++current(vm)->load->templates;
     return 1;
 }
 

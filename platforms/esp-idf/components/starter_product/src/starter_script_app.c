@@ -49,7 +49,7 @@ enum { SCRIPT_PACKAGE_IDLE, SCRIPT_PACKAGE_DISPLAY, SCRIPT_PACKAGE_WRITER };
 static atomic_uint s_package_owner;
 static uint64_t s_load_queued,s_load_done,s_load_wait_us,s_load_handoff_us;
 static uint32_t s_script_entry,s_startup_touch_epoch;
-static bool s_startup_retried;
+static bool s_startup_retried, s_load_retry;
 static lua_app_result_t s_load_result;
 static lua_app_package_t s_load_program;
 static script_load_stats_t s_last_load;
@@ -418,7 +418,7 @@ static lua_app_result_t prepare_first_frame(void)
     const bool sampled=starter_script_profile_begin();
     s_vm.engine.probe_cpu=sampled?starter_script_profile_us:NULL;
     lua_app_result_t result=script_engine_prepare_frame(&s_vm.engine,&input,s_startup_input.words,
-                                                        &s_prepared_frame,&s_prepared_timing);
+                                                        &s_prepared_frame,!s_load_retry,&s_prepared_timing);
     if (sampled) starter_script_profile_end();
     return result;
 }
@@ -460,16 +460,16 @@ static void script_loader(void *unused)
                  heap_caps_get_free_size(caps),min_before,heap_caps_get_minimum_free_size(caps));
         ESP_LOGI(TAG,"script-load-profile builtin=%u cpu-unpack-us=%" PRIu64
                  " cpu-vm-us=%" PRIu64 " cpu-compile-us=%" PRIu64 " cpu-top-us=%" PRIu64
-                 " start-core=%u end-core=%u cpu-mhz=%d priority=%u",
+                 " start-core=%u end-core=%u cpu-mhz=%d priority=%u templates=%u",
                  s_load_program.builtin_bytecode,s_last_load.cpu_us[SCRIPT_LOAD_UNPACK],
                  s_last_load.cpu_us[SCRIPT_LOAD_VM],s_last_load.cpu_us[SCRIPT_LOAD_COMPILE],
                  s_last_load.cpu_us[SCRIPT_LOAD_TOP],start_core,esp_cpu_get_core_id(),
-                 esp_clk_cpu_freq()/1000000,(unsigned)uxTaskPriorityGet(NULL));
+                 esp_clk_cpu_freq()/1000000,(unsigned)uxTaskPriorityGet(NULL),s_last_load.templates);
         if (opened==LUA_APP_OK)
             ESP_LOGI(TAG,"script-first-prepare result=%s vm-wall-us=%" PRIu64
-                     " vm-cpu-valid=%u vm-cpu-us=%" PRIu64 " entry=%" PRIu32,
+                     " vm-cpu-valid=%u vm-cpu-us=%" PRIu64 " entry=%" PRIu32 " quota-us=%u templates=%u",
                      lua_app_result_name(s_load_result),s_prepared_timing.wall_us,s_prepared_timing.has_cpu,
-                     s_prepared_timing.cpu_us,s_startup_input.entry);
+                     s_prepared_timing.cpu_us,s_startup_input.entry,s_prepared_timing.quota_us,s_prepared_timing.templates);
         s_load_done=now_us(NULL);
         publish_startup();
     }
@@ -812,6 +812,7 @@ static void submit_startup(const script_startup_input_t *sample)
         s_load_program.builtin_bytecode=true;
     }
     s_load_queued=s_started_us;
+    s_load_retry=s_startup_retried;
     atomic_store(&s_loader,SCRIPT_LOADER_QUEUED);
     xTaskNotifyGive(s_loader_task);
 }
@@ -1326,8 +1327,13 @@ static esp_err_t install_package(void)
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
         bool sampled=starter_script_profile_begin();
         trial.engine.probe_cpu=sampled?starter_script_profile_us:NULL;
-        result = script_engine_trial_step(&trial.engine,&in,words,&frame);
+        script_frame_timing_t timing;
+        result=script_engine_prepare_frame(&trial.engine,&in,words,&frame,true,&timing);
         if (sampled) starter_script_profile_end();
+        ESP_LOGI(TAG,"script-install-first engine=%u result=%s vm-wall-us=%" PRIu64
+                 " vm-cpu-valid=%u vm-cpu-us=%" PRIu64 " quota-us=%u templates=%u",
+                 program.engine,lua_app_result_name(result),timing.wall_us,timing.has_cpu,timing.cpu_us,
+                 timing.quota_us,timing.templates);
 #else
         result = step_app(&trial,&in,words,&frame);
 #endif

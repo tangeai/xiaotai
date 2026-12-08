@@ -108,12 +108,13 @@ static void trial_budget(script_engine_t *engine,const lua_app_package_t *packag
     assert(script_engine_open(engine,package,preempted_wall,&clock,heap,stack_top)==LUA_APP_OK);
     int32_t words[4]={0};
     lua_app_frame_t frame;
-    const lua_app_input_t input={0};
+    const lua_app_input_t input={.x=-1,.y=-1};
     clock.extra_wall=24369;
     clock.extra_cpu=2064;
     clock.injected=false;
     clock.calls_until_pause=2;
-    assert(script_engine_trial_step(engine,&input,words,&frame)==LUA_APP_OK);
+    script_frame_timing_t prepare;
+    assert(script_engine_prepare_frame(engine,&input,words,&frame,true,&prepare)==LUA_APP_OK);
 
     /* The live UI frame still has a separate hard wall budget. */
     clock.injected=false;
@@ -555,7 +556,7 @@ static void *load_on_thread(void *context)
     lua_app_input_t first={.x=-1,.y=-1,.lifecycle=SCRIPT_START};
     script_frame_timing_t timing;
     lua_app_result_t status=script_engine_prepare_frame(&job->engine,&first,(int32_t[4]){0},
-                                                       &job->first_frame,&timing);
+                                                       &job->first_frame,true,&timing);
     assert(status==LUA_APP_OK);
     assert(timing.has_cpu && job->first_frame.count);
     job->live=true;
@@ -591,7 +592,8 @@ static void startup_on_clock(const char *path)
     } cases[]={
         {3048,2791,LUA_APP_OK,false,false},
         {24369,2064,LUA_APP_OK,false,false},
-        {3048,3001,LUA_APP_CPU_TIME,false,false},
+        {6155,3249,LUA_APP_OK,false,false},
+        {6155,4501,LUA_APP_CPU_TIME,false,false},
         {3048,SCRIPT_CPU_UNAVAILABLE,LUA_APP_TIME,false,false},
         {SCRIPT_LOAD_WAIT_US,2064,LUA_APP_EXPIRED,false,false},
         {3048,2791,LUA_APP_EXPIRED,true,false},
@@ -613,16 +615,38 @@ static void startup_on_clock(const char *path)
         script_frame_timing_t timing;
         first_wall=cases[i].wall;
         first_cpu=cases[i].cpu;
-        assert(script_engine_prepare_frame(&engine,&initial,saved,&frame,&timing)==cases[i].expected);
+        assert(script_engine_prepare_frame(&engine,&initial,saved,&frame,true,&timing)==cases[i].expected);
         assert(!frame.send && !frame.request.ticket && !frame.request.action);
         if (cases[i].expected==LUA_APP_OK) {
             assert(frame.count && timing.wall_us==first_wall && timing.has_cpu && timing.cpu_us==first_cpu);
+            assert(timing.quota_us==4500 && timing.templates==0 && engine.load.templates==4);
+            assert(script_engine_prepare_frame(&engine,&initial,saved,&frame,true,&timing)==LUA_APP_STARTUP_EFFECT);
+            if (cases[i].cpu==3249) {
+                first_probes=0;
+                initial.lifecycle=SCRIPT_RESUME;
+                initial.generation=2;
+                initial.platform_event=SCRIPT_EVENT_LAYOUT;
+                assert(script_engine_live_step(&engine,&initial,saved,&frame,0,&timing)==LUA_APP_CPU_TIME);
+                assert(timing.quota_us==3000 && timing.cpu_us==3249 && !frame.count);
+            }
         } else {
             assert(!frame.count && frame.state[0]==0);
         }
         script_engine_close(&engine);
     }
-    puts("startup frame accepts 3048/2791 and 24369/2064 us; CPU, deadline, missing, cancel and consent refused");
+    first_probes=0;
+    script_engine_t retry={.deadline_us=SCRIPT_LOAD_WAIT_US};
+    assert(script_engine_open(&retry,&package,first_wall_us,NULL,heap,__builtin_frame_address(0))==LUA_APP_OK);
+    retry.probe_cpu=first_cpu_us;
+    const lua_app_input_t start={.x=-1,.y=-1,.lifecycle=SCRIPT_START};
+    lua_app_frame_t frame;
+    script_frame_timing_t timing;
+    first_wall=6155;
+    first_cpu=3249;
+    assert(script_engine_prepare_frame(&retry,&start,(int32_t[4]){0},&frame,false,&timing)==LUA_APP_CPU_TIME);
+    assert(timing.quota_us==3000);
+    script_engine_close(&retry);
+    puts("cold accepts 6155/3249 us once; genuine excess, repeat, layout change, retry and cancellation remain bounded");
 }
 
 static void cold_swap_concurrent(const char *lua,const char *python)
@@ -733,7 +757,7 @@ static void failures(unsigned language)
         engine.deadline_us=SCRIPT_LOAD_WAIT_US;
         script_frame_timing_t timing;
         const lua_app_input_t first={.x=-1,.y=-1,.lifecycle=SCRIPT_START};
-        assert(script_engine_prepare_frame(&engine,&first,(int32_t[4]){0},&frame,&timing)==result);
+        assert(script_engine_prepare_frame(&engine,&first,(int32_t[4]){0},&frame,true,&timing)==result);
         assert(!frame.count && !frame.request.ticket);
         script_engine_close(&engine);
     }

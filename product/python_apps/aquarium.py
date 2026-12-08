@@ -1,8 +1,6 @@
 # Same aquarium package rules as the Lua reference.
 rect,batch=host.rect,host.rect_batch
 template,layer=host.rect_template,host.rect_layer
-landscape,last_landscape,weeds,last_growth=(None,)*4
-fish_templates,fish_keys=[None]*4,[None]*4
 food = [None, None, None]
 accepted = [None, None, None, None]
 x,y,direction = 110,92,1
@@ -50,18 +48,36 @@ def receive(word,guest,ms):
             last_food=ident
             remote_food=(clamp((p&255)*2,38,266),clamp(((p>>8)&127)*2,14,154),ms+900)
 
+def backdrop(shown):
+    colors=palettes[shown&3]
+    return template(0,0,304,192,0x10263d if shown&4 else colors[0],False,
+        0,0,304,60,0x172e49 if shown&4 else colors[1],False,
+        0,150,304,42,colors[2],False,0,174,304,18,colors[3],True,
+        6,5,12,8,colors[3],True)
+
+def plants(g):
+    return template(0,158-g,5,18+g,0x335e53,True,0,145-g,5,21+g,0x4b9975,True,
+        6,150-g,10,4,0x6aae81,True,5,177,16,7,0x3d6e70,True)
+
+def fish_shape(g,facing,guest):
+    body,fin=(0x9ae1de,0x497fd8) if guest else (0xfbc178,0xef844f)
+    tail=-10-facing*(8+g//2)
+    return template(tail,-8,10,16,fin,True,
+        tail-facing*3,-4,7,8,fin,True,-16-g//2,-8-g//2,32+g,16+g,body,True,
+        -5,5,11,6,fin,True,facing*8,-5,4,4,0x172736,True,
+        facing*8,-5,2,1,0xffffff,False)
+
+landscape,last_landscape=backdrop(0),0
+weeds,last_growth=plants(0),0
+fish_templates=[fish_shape(0,1,False),fish_shape(0,-1,False),None,None]
+fish_keys=[0,0,None,None]
+
 def fish(x,y,facing,n,beat,guest,slot):
     g=clamp(n,0,60)//6
     index=slot+(0 if facing>0 else 1)
     key=g+(11 if guest else 0)
     if fish_keys[index]!=key:
-        body,fin=(0x9ae1de,0x497fd8) if guest else (0xfbc178,0xef844f)
-        tail=-10-facing*(8+g//2)
-        fish_templates[index]=template(tail,-8,10,16,fin,True,
-            tail-facing*3,-4,7,8,fin,True,-16-g//2,-8-g//2,32+g,16+g,body,True,
-            -5,5,11,6,fin,True,facing*8,-5,4,4,0x172736,True,
-            facing*8,-5,2,1,0xffffff,False)
-        fish_keys[index]=key
+        fish_templates[index],fish_keys[index]=fish_shape(g,facing,guest),key
     layer(fish_templates[index],x,y,0,beat%4,1)
 
 def step():
@@ -74,10 +90,7 @@ def step():
     mic=False
     if state is not None:
         phase,invite,call,mic,intent,token,receipt,status=state
-        if intent==rtc.ACCEPT or intent==rtc.REJECT: rtc.respond(token,intent==rtc.ACCEPT)
-        elif intent==rtc.MUTE or intent==rtc.UNMUTE: host.audio.set_mic(token,intent==rtc.UNMUTE)
-        elif intent==rtc.LEAVE: rtc.leave(token)
-        elif intent>0: host.request(intent,token)
+        if intent>0: host.request(intent,token)
 
     ms,tx,ty,online,wire,generation,guest,ready=host.input()
     if not online: generation=0
@@ -133,24 +146,16 @@ def step():
     growth=clamp(age//86400+progress//20,0,15)
     scene=own | (4 if age%86400>=43200 else 0) | growth<<3
     shown=room if visiting else scene
-    colors=palettes[shown&3]
-    backdrop=shown&7
-    if last_landscape!=backdrop:
-        landscape=template(0,0,304,192,0x10263d if backdrop&4 else colors[0],False,
-            0,0,304,60,0x172e49 if backdrop&4 else colors[1],False,
-            0,150,304,42,colors[2],False,0,174,304,18,colors[3],True,
-            6,5,12,8,colors[3],True)
-        last_landscape=backdrop
+    key=shown&7
+    if last_landscape!=key:
+        landscape,last_landscape=backdrop(key),key
     layer(landscape,0,0,0,0,0)
     if invite: rect(140,7,24,6,0xf7ca71,True)
     if call: rect(281,7,15,6,0x67d499 if mic else 0x536676,True)
     if receipt and status: rect(135,18,32,4,0xec877a,True)
     growth=(shown>>3)&15
     if last_growth!=growth:
-        weeds=template(0,158-growth,5,18+growth,0x335e53,True,
-            0,145-growth,5,21+growth,0x4b9975,True,
-            6,150-growth,10,4,0x6aae81,True,5,177,16,7,0x3d6e70,True)
-        last_growth=growth
+        weeds,last_growth=plants(growth),growth
     sway_tick=ms//120
     for i in range(1,6):
         layer(weeds,20+54*(i-1),0,wave(sway_tick+i*3,18)-4,0,6)

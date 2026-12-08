@@ -262,7 +262,7 @@ static void frame(unsigned engine,bool builtin,uint32_t generation)
     lua_app_input_t first={.x=-1,.y=-1,.lifecycle=SCRIPT_START};
     lua_app_frame_t prepared;
     script_frame_timing_t timing;
-    assert(script_engine_prepare_frame(&s_vm.engine,&first,words,&prepared,&timing)==LUA_APP_OK);
+    assert(script_engine_prepare_frame(&s_vm.engine,&first,words,&prepared,true,&timing)==LUA_APP_OK);
     assert(prepared.count && !prepared.send && !prepared.request.ticket);
     memcpy(words,prepared.state,sizeof(words));
     for (unsigned i=1;i<60;++i) {

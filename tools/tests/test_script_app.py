@@ -141,7 +141,7 @@ typedef struct {
 } test_channel_t;
 static const test_channel_t *s_channel;
 static void *s_canvas,*s_script_task,*s_loader_task;
-static bool s_loading,s_has_frame,s_startup_retried;
+static bool s_loading,s_has_frame,s_startup_retried,s_load_retry;
 static unsigned s_route,s_steps,s_failures,s_front,draws,width=304,key;
 static uint32_t s_script_entry,s_startup_touch_epoch;
 static uint64_t tick,s_started_us,s_load_done,s_load_queued,s_load_handoff_us,s_last_step_us;
@@ -283,7 +283,7 @@ int main(void)
     publish_startup();
     ++width;
     assert(!finish_startup() && queues==10 && draws==1 && closes==9 && s_startup_retried);
-    assert(s_load_queued+SCRIPT_LOAD_WAIT_US==original_deadline && s_startup_input.input.width==width);
+    assert(s_load_queued+SCRIPT_LOAD_WAIT_US==original_deadline && s_startup_input.input.width==width && s_load_retry);
     publish_startup();
     ++s_startup_touch_epoch;
     assert(!finish_startup() && !s_canvas && queues==10 && closes==10);

@@ -46,7 +46,11 @@ static lua_app_frame_t *output;
 static lua_app_result_t execution_budget(void)
 {
     uint64_t now=clock_us(clock_context);
-    if (armed_budget) return script_load_check(armed_budget,now,output?SCRIPT_STEP_US:SCRIPT_LOAD_TOP_US);
+    if (armed_budget) {
+        unsigned limit=output?SCRIPT_STEP_US:SCRIPT_LOAD_TOP_US;
+        if (output && armed_budget->step_cpu_us) limit=armed_budget->step_cpu_us;
+        return script_load_check(armed_budget,now,limit);
+    }
     return now>deadline?LUA_APP_TIME:LUA_APP_OK;
 }
 
@@ -153,6 +157,7 @@ static mp_obj_t rect_template(size_t count,const mp_obj_t *v)
     uint8_t data[SCRIPT_RECT_BATCH_MAX*SCRIPT_RECT_WIRE_SIZE];
     count/=SCRIPT_RECT_BATCH_FIELDS;
     script_host_pack_rects(data,shapes,count);
+    if (armed_budget) ++armed_budget->templates;
     return mp_obj_new_bytes(data,count*SCRIPT_RECT_WIRE_SIZE);
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(rect_template_obj,SCRIPT_RECT_BATCH_FIELDS,

@@ -2,8 +2,6 @@
 local rect,batch,store=host.rect,host.rect_batch,host.store
 local rtc=host.rtc
 local template,layer=host.rect_template,host.rect_layer
-local landscape,last_landscape,weeds,last_growth
-local fish_templates,fish_keys={},{}
 local function clamp(v,lo,hi)
   if v<lo then return lo end
   if v>hi then return hi end
@@ -17,7 +15,7 @@ end
 local x,y,dir=110,92,1
 local food={}
 local last,carry,next_food=0,0,1
-local peer_x,peer_y,peer_dir,peer_growth=nil,92,1,0
+local peer={}
 local home
 local generation,serial,round=0,0,0
 local accepted,remote_scene,remote_food,remote_ack={},nil,nil,nil
@@ -50,10 +48,10 @@ local function receive(word,guest,ms)
   elseif kind==3 then
     remote_ack=payload
   elseif kind==0 then
-    peer_x=clamp((payload&255)*2,38,266)
-    peer_y=clamp(((payload>>8)&127)*2,14,154)
-    peer_dir=((payload>>15)&1)==1 and 1 or -1
-    peer_growth=((payload>>16)&15)*4
+    peer.x=clamp((payload&255)*2,38,266)
+    peer.y=clamp(((payload>>8)&127)*2,14,154)
+    peer.dir=((payload>>15)&1)==1 and 1 or -1
+    peer.growth=((payload>>16)&15)*4
   elseif kind==2 then
     local id=(payload>>15)&31
     local delta=last_food and (id-last_food)%32 or 1
@@ -63,40 +61,53 @@ local function receive(word,guest,ms)
     end
   end
 end
+local function backdrop(shown)
+  local colors=palette[(shown&3)+1]
+  local night=shown&4~=0
+  return template(0,0,304,192,night and 0x10263d or colors[1],false,
+    0,0,304,60,night and 0x172e49 or colors[2],false,0,150,304,42,colors[3],false,
+    0,174,304,18,colors[4],true,6,5,12,8,colors[4],true)
+end
+local function plants(g)
+  return template(0,158-g,5,18+g,0x335e53,true,0,145-g,5,21+g,0x4b9975,true,
+    6,150-g,10,4,0x6aae81,true,5,177,16,7,0x3d6e70,true)
+end
+local function fish_shape(g,facing,guest)
+  local body,fin=0xfbc178,0xef844f
+  if guest then body,fin=0x9ae1de,0x497fd8 end
+  local tail=-10-facing*(8+g//2)
+  return template(tail,-8,10,16,fin,true,
+    tail-facing*3,-4,7,8,fin,true,-16-g//2,-8-g//2,32+g,16+g,body,true,
+    -5,5,11,6,fin,true,facing*8,-5,4,4,0x172736,true,
+    facing*8,-5,2,1,0xffffff,false)
+end
+local landscape,weeds,last_landscape,last_growth=backdrop(0),plants(0),0,0
+local fish_templates,fish_keys={fish_shape(0,1,false),fish_shape(0,-1,false)},{0,0}
 local function fish(px,py,facing,progress,beat,guest,slot)
   local g=clamp(progress,0,60)//6
   local index=slot+(facing>0 and 0 or 1)
   local key=g+(guest and 11 or 0)
   if fish_keys[index]~=key then
-    local body,fin=0xfbc178,0xef844f
-    if guest then body,fin=0x9ae1de,0x497fd8 end
-    local tail=-10-facing*(8+g//2)
-    fish_templates[index]=template(tail,-8,10,16,fin,true,
-      tail-facing*3,-4,7,8,fin,true,-16-g//2,-8-g//2,32+g,16+g,body,true,
-      -5,5,11,6,fin,true,facing*8,-5,4,4,0x172736,true,
-      facing*8,-5,2,1,0xffffff,false)
-    fish_keys[index]=key
+    fish_templates[index],fish_keys[index]=fish_shape(g,facing,guest),key
   end
   layer(fish_templates[index],px,py,0,beat%4,1)
 end
 return function()
   local _,invite,call,mic,intent,token,receipt,status=rtc.state()
-  if intent==rtc.ACCEPT or intent==rtc.REJECT then rtc.respond(token,intent==rtc.ACCEPT)
-  elseif intent==rtc.MUTE or intent==rtc.UNMUTE then host.audio.set_mic(token,intent==rtc.UNMUTE)
-  elseif intent==rtc.LEAVE then rtc.leave(token)
-  elseif intent and intent>0 then host.request(intent,token) end
-  local ms,tx,ty,visit,peer,epoch,guest,ready=host.input()
+  if intent and intent>0 then host.request(intent,token) end
+  local ms,tx,ty,visit,wire,epoch,guest,ready=host.input()
   if not visit then epoch=0 end
   if epoch~=generation then
     if home then x,y,dir,food,next_food=home[1],home[2],home[3],home[4],home[5] end
     home=nil
     generation,serial,round=epoch,0,0
     accepted,remote_scene,remote_food,remote_ack={},nil,nil,nil
-    peer_x,peer_y,peer_dir,peer_growth=nil,92,1,0
+    peer.x=nil
     pending_food,last_food,repeats=nil,nil,0
   end
-  if epoch~=0 then receive(peer,guest,ms) end
+  if epoch~=0 then receive(wire,guest,ms) end
   local visiting=guest and remote_scene~=nil
+  local visible=not guest or visiting
   if visiting and not home then
     home={x,y,dir,food,next_food}
     x,y,dir=266,92,-1
@@ -150,29 +161,14 @@ return function()
   local night=age%86400>=43200
   local scene=own_palette | (night and 4 or 0) | growth<<3
   local shown=visiting and remote_scene or scene
-  local backdrop=shown&7
-  if last_landscape~=backdrop then
-    local colors=palette[(shown&3)+1]
-    local night=backdrop&4~=0
-    landscape=template(0,0,304,192,night and 0x10263d or colors[1],false,
-      0,0,304,60,night and 0x172e49 or colors[2],false,
-      0,150,304,42,colors[3],false,
-      0,174,304,18,colors[4],true,
-      6,5,12,8,colors[4],true)
-    last_landscape=backdrop
-  end
+  local key=shown&7
+  if last_landscape~=key then landscape,last_landscape=backdrop(key),key end
   layer(landscape,0,0,0,0,0)
   if invite and invite>0 then rect(140,7,24,6,0xf7ca71,true) end
   if call and call>0 then rect(281,7,15,6,mic and 0x67d499 or 0x536676,true) end
   if receipt and receipt>0 and status~=0 then rect(135,18,32,4,0xec877a,true) end
   growth=(shown>>3)&15
-  if last_growth~=growth then
-    weeds=template(0,158-growth,5,18+growth,0x335e53,true,
-      0,145-growth,5,21+growth,0x4b9975,true,
-      6,150-growth,10,4,0x6aae81,true,
-      5,177,16,7,0x3d6e70,true)
-    last_growth=growth
-  end
+  if last_growth~=growth then weeds,last_growth=plants(growth),growth end
   local sway_tick=ms//120
   for i=1,5 do
     layer(weeds,20+54*(i-1),0,wave(sway_tick+i*3,18)-4,0,6)
@@ -187,18 +183,18 @@ return function()
     if f then rect(f.x-2,f.y-2,5,5,0xffd28a,true) end
   end
 
-  if remote_food and ms<remote_food.until_ms and (not guest or visiting) then
+  if remote_food and ms<remote_food.until_ms and visible then
     rect(remote_food.x-2,remote_food.y-2,5,5,0x91edcc,true)
   end
-  if peer_x and (not guest or visiting) then
-    fish(peer_x,peer_y,peer_dir,peer_growth,bx,not guest,3)
+  if peer.x and visible then
+    fish(peer.x,peer.y,peer.dir,peer.growth,bx,not guest,3)
   end
-  if event_x and epoch~=0 and (not guest or visiting) then
+  if event_x and epoch~=0 and visible then
     food_id=(food_id+1)%32
     pending_food=event_x//2 | event_y//2<<8 | food_id<<15
     repeats=4
   end
-  if ready and epoch~=0 and (not guest or visiting) then
+  if ready and epoch~=0 and visible then
     round=(round+1)%12
     if not guest and ((remote_ack~=scene and round%3~=0) or round==0) then
       send(1,scene)
