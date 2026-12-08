@@ -37,7 +37,7 @@ typedef struct {
     int32_t ms, x, y, remote;
     uint32_t generation;
     bool online, has_remote, guest, can_send;
-    bool mic, authorized;
+    bool mic, authorized, allow_visual_defer;
     unsigned phase;
     uint32_t invite, session, consent, receipt;
     lua_app_action_t intent;
@@ -60,7 +60,7 @@ typedef struct {
     lua_app_shape_t scene[LUA_APP_SHAPES];
     int32_t state[LUA_APP_SAVE_WORDS], message;
     unsigned count, pixels;
-    bool send;
+    bool send, visual_deferred;
     uint8_t recomputable_save;
     lua_app_request_t request;
     struct {

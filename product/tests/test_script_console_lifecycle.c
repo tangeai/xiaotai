@@ -87,6 +87,7 @@ static uint32_t s_max_generation[SCRIPT_ROUTES];
 static unsigned s_slot[SCRIPT_ROUTES], queued, writes, boots;
 static bool s_ready=true, s_upload_open, s_rollback_upload;
 static bool s_active_rom_entry, s_companion_enabled, busy, s_has_frame, s_loading;
+static bool s_visual_deferred_last;
 static uint32_t s_rejected_generation[SCRIPT_ROUTES];
 static app_package_t s_program;
 static active_app_t s_vm;
@@ -94,6 +95,7 @@ static uint32_t s_steps, s_failures, s_max_step_us, s_max_attempt_us, s_wall_dro
 static struct {uint32_t samples, missing, cpu_max_us, draw_max_us, frame_max_us;
     uint32_t queue_max_us,publish_max_us,above_target,detail_frames;
     uint32_t binding_max_us,gc_max_us,template_max_us,template_builds;
+    uint32_t visual_deferrals;
     size_t memory,peak;} s_frame_profile;
 static void release_canvas(void);
 static atomic_uint s_loader;
@@ -484,6 +486,7 @@ static void frame(unsigned engine,bool builtin,uint32_t generation)
     const unsigned starting_controls=controls;
     const bool recorded=engine==SCRIPT_HOST_LUA && generation==2 && boots==1;
     const unsigned approval_frame=recorded?32:12;
+    unsigned expected_deferrals=0;
     static const unsigned captured_ms[]={110,149,287,324,441,481,596,716,751,859,916,1035,
                                          1072,1185,1223,1332,1446,1561,1678,1791,1825,1941,
                                          2055,2178,2293,2410,2521};
@@ -516,7 +519,11 @@ static void frame(unsigned engine,bool builtin,uint32_t generation)
             injected_work_cpu=3776;
         }
         prepare_steady_frame();
-        assert(atomic_load(&s_loader)==SCRIPT_FRAME_READY && s_steps==i);
+        assert(atomic_load(&s_loader)==SCRIPT_FRAME_READY && s_steps==i-expected_deferrals);
+        const unsigned old_front=s_front;
+        const bool defer=engine==SCRIPT_HOST_LUA && (i==approval_frame || (recorded && i==27));
+        assert(s_prepared_frame.visual_deferred==defer);
+        expected_deferrals+=defer;
         if (i==approval_frame) {
             assert(s_frame_result.result==LUA_APP_OK && s_frame_result.timing.cpu_us==3776);
             assert(s_prepared_frame.request.ticket && controls==starting_controls);
@@ -526,19 +533,21 @@ static void frame(unsigned engine,bool builtin,uint32_t generation)
             assert(s_frame_job.scope.sequence==27 && s_frame_job.input.ms==2521);
             assert(s_frame_result.result==LUA_APP_OK && s_frame_result.timing.cpu_us==4525);
             assert(s_frame_result.started-s_frame_job.queued==283);
-            assert(s_frame_result.timing.sections.calls[SCRIPT_CPU_DRAW]>0);
+            assert(!s_frame_result.timing.sections.calls[SCRIPT_CPU_DRAW]);
             assert(!s_frame_result.timing.sections.samples[SCRIPT_CPU_DRAW]);
             clock_us=s_frame_job.queued+126172;
             assert(!handoff_timer.paused);
             handoff_timer.callback(&handoff_timer);
-            assert(handoff_timer.paused && s_steps==i+1 && controls==starting_controls);
+            assert(handoff_timer.paused && s_steps==i+1-expected_deferrals && controls==starting_controls);
         } else {
             if (recorded && i==28) {
                 assert(s_worker_dispatch.near_detail);
                 assert(s_frame_result.timing.sections.samples[SCRIPT_CPU_DRAW]>0);
             }
-            assert(starter_script_step() && s_steps==i+1);
+            assert(starter_script_step() && s_steps==i+1-expected_deferrals);
         }
+        assert(s_frame_profile.visual_deferrals==expected_deferrals &&
+               s_front==(defer?old_front:old_front^1U));
         if (i==approval_frame) assert(controls==starting_controls+1);
     }
     assert(words[1]>old_age && words[0]==0 && controls==starting_controls+1 && !sends);

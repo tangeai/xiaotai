@@ -153,7 +153,8 @@ bool script_frame_is_quiet(const lua_app_input_t *in,const int32_t saved[LUA_APP
 {
     /* A passive timer can propose its value again after an unpublished
      * frame. Never carry an interaction, send, or ordinary save across it. */
-    if (!script_frame_input_is_quiet(in) || frame->send || frame->request.ticket || frame->request.action)
+    if (!script_frame_input_is_quiet(in) || frame->visual_deferred || frame->send ||
+        frame->request.ticket || frame->request.action)
         return false;
     for (unsigned i=0;i<LUA_APP_SAVE_WORDS;++i)
         if (saved[i]!=frame->state[i] && !(frame->recomputable_save & (1U<<i))) return false;

@@ -62,7 +62,7 @@ class DualScriptHost(unittest.TestCase):
             for engine, extension in (("lua", "lua"), ("python", "py")):
                 source = ROOT / f"product/{engine}_apps/aquarium.{extension}"
                 file = work / f"aquarium-{engine}.xsa"
-                file.write_bytes(pack(engine, "aquarm", 4 if engine == "lua" else 2, source.read_bytes(), 1))
+                file.write_bytes(pack(engine, "aquarm", 5 if engine == "lua" else 2, source.read_bytes(), 1))
                 files.append(file)
             subprocess.run([binary, *files, built_in], check=True, timeout=30)
             self.replay_console(work, c, flags, lua, python, sources[:-1], files, built_in)

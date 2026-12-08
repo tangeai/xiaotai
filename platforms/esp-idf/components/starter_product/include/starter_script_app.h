@@ -36,7 +36,7 @@ bool starter_script_waiting(void);
 typedef struct {
     char id[XAP_ID_SIZE+1];
     uint32_t generation, steps, vm_max_us, failures, max_attempt_us;
-    uint32_t wall_drops, wall_streak, cpu_samples, cpu_missing;
+    uint32_t wall_drops, wall_streak, cpu_samples, cpu_missing, visual_deferrals;
     uint32_t cpu_max_us, draw_max_us, frame_max_us;
     uint32_t queue_max_us, publish_max_us, above_target, detail_frames;
     uint32_t binding_max_us, gc_max_us, template_max_us, template_builds;

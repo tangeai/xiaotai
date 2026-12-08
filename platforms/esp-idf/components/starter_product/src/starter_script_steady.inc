@@ -104,6 +104,7 @@ static void queue_steady_frame(uint64_t now)
         memcpy(job->names,job->input.names,job->input.contacts*sizeof(job->names[0]));
     }
     job->input.names=NULL;
+    job->input.allow_visual_defer=s_has_frame && !s_visual_deferred_last;
     if (s_worker_pressure>=SCRIPT_PRESSURE_STREAK && now-s_last_step_us<SCRIPT_IDLE_PRESSURE_US &&
         script_frame_input_is_quiet(&job->input)) {
         /* These transient fields were empty, so the next poll still sees
@@ -132,7 +133,6 @@ static void commit_steady_frame(uint64_t now)
     app_frame_t *old=&s_frames[s_front],*next=&s_frames[s_front^1U];
     const lua_app_input_t *input=&s_frame_job.input;
     memcpy(s_words,next->state,sizeof(s_words));
-    ++s_steps;
     s_input.receipt=next->request.ticket;
     esp_err_t receipt=ESP_OK;
     if (next->request.ticket && input->authorized && s_channel && s_channel->control)
@@ -149,6 +149,12 @@ static void commit_steady_frame(uint64_t now)
         s_channel->send(s_program.id,next->message);
     }
     checkpoint(now,false);
+    s_visual_deferred_last=next->visual_deferred;
+    if (next->visual_deferred) {
+        ++s_frame_profile.visual_deferrals;
+        return;
+    }
+    ++s_steps;
     const uint64_t draw_started=now_us(NULL);
     lv_area_t canvas;
     lv_obj_get_coords(s_canvas,&canvas);

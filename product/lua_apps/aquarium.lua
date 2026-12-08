@@ -35,7 +35,7 @@ end
 local function receive(word,guest,ms)
   if word==nil or word<0x40000000 or word>0x7fffffff then return end
   local kind=(word>>28)&3
-  if (kind==1 and not guest) or (kind==3 and guest) then return end
+  if kind==1 and not guest or kind==3 and guest then return end
   local seq=(word>>20)&255
   local previous=accepted[kind]
   if previous then
@@ -93,6 +93,7 @@ local function fish(px,py,facing,progress,beat,guest,slot)
   end
   layer(fish_templates[index],px,py,0,beat%4,1)
 end
+local defer=host.defer_draw
 return function()
   local _,invite,call,mic,intent,token,receipt,status=host.rtc.state()
   if intent and intent>0 then host.request(intent,token) end
@@ -118,10 +119,10 @@ return function()
   own_palette=clamp(own_palette,0,3)
   local event_x,event_y
   progress=clamp(progress,0,60)
-  local elapsed=ms>=last and ms-last or 0
-  local dt=elapsed<80 and elapsed or 80
+  local dt=ms-last
   last=ms
-  carry=carry+elapsed
+  carry=carry+(dt>0 and dt or 0)
+  dt=clamp(dt,0,80)
   local age=age_pending or age_saved
   if carry>=1000 then
     age=clamp(age+carry//1000,0,864000)
@@ -150,10 +151,8 @@ return function()
       if distance<best then target,best=i,distance end
     end
   end
-  if target then
-    local f=food[target]
-    target_x,target_y=f.x,f.y
-  end
+  local pellet=food[target]
+  if pellet then target_x,target_y=pellet.x,pellet.y end
   local move=dt//15
   x=x+clamp(target_x-x,-move,move)
   y=y+clamp(target_y-y,-move,move)
@@ -164,34 +163,8 @@ return function()
     food[target]=nil
   end
   local growth=clamp(age//86400+progress//20,0,15)
-  local night=age%86400>=43200
-  local scene=own_palette | (night and 4 or 0) | growth<<3
+  local scene=own_palette | (age%86400>=43200 and 4 or 0) | growth<<3
   local shown=visiting and remote_scene or scene
-  local key=shown&7
-  if last_landscape~=key then landscape,last_landscape=backdrop(key),key end
-  layer(landscape,0,0,0,0,0)
-  if invite and invite>0 then rect(140,7,24,6,0xf7ca71,true) end
-  if call and call>0 then rect(281,7,15,6,mic and 0x67d499 or 0x536676,true) end
-  if receipt and receipt>0 and status~=0 then rect(135,18,32,4,0xec877a,true) end
-  growth=(shown>>3)&15
-  if last_growth~=growth then weeds,last_growth=plants(growth),growth end
-  local t=ms//120%18
-  host.rect_strip(weeds,20,0,54,6,sway[t+3],sway[t+6],sway[t+9],sway[t+12],sway[t+15])
-  local bx,by=ms//70,ms//65
-  for i=1,4 do
-    rect((i*67+bx)%290,120-(by+i*13)%80,3+i%2,4,0x3e7791,true)
-  end
-  fish(x,y,dir,progress,bx,visiting,1)
-  for i=1,3 do
-    local f=food[i]
-    if f then rect(f.x-2,f.y-2,5,5,0xffd28a,true) end
-  end
-  if remote_food and ms<remote_food.expires and visible then
-    rect(remote_food.x-2,remote_food.y-2,5,5,0x91edcc,true)
-  end
-  if peer.x and visible then
-    fish(peer.x,peer.y,peer.dir,peer.growth,bx,not guest,3)
-  end
   if event_x and epoch~=0 and visible then
     food_id=(food_id+1)&31
     pending_food=event_x//2 | event_y//2<<8 | food_id<<15
@@ -209,6 +182,32 @@ return function()
     else
       send(0,x//2 | y//2<<8 | (dir>0 and 1 or 0)<<15 | (progress//4)<<16)
     end
+  end
+  if defer() then return end
+  local key=shown&7
+  if last_landscape~=key then landscape,last_landscape=backdrop(key),key end
+  layer(landscape,0,0,0,0,0)
+  if invite and invite>0 then rect(140,7,24,6,0xf7ca71,true) end
+  if call and call>0 then rect(281,7,15,6,mic and 0x67d499 or 0x536676,true) end
+  if receipt and receipt>0 and status~=0 then rect(135,18,32,4,0xec877a,true) end
+  local growth=(shown>>3)&15
+  if last_growth~=growth then weeds,last_growth=plants(growth),growth end
+  local t=ms//120%18
+  host.rect_strip(weeds,20,0,54,6,sway[t+3],sway[t+6],sway[t+9],sway[t+12],sway[t+15])
+  local bx,by=ms//70,ms//65
+  for i=1,4 do
+    rect((i*67+bx)%290,120-(by+i*13)%80,3+i%2,4,0x3e7791,true)
+  end
+  fish(x,y,dir,progress,bx,visiting,1)
+  for i=1,3 do
+    local f=food[i]
+    if f then rect(f.x-2,f.y-2,5,5,0xffd28a,true) end
+  end
+  if remote_food and ms<remote_food.expires and visible then
+    rect(remote_food.x-2,remote_food.y-2,5,5,0x91edcc,true)
+  end
+  if peer.x and visible then
+    fish(peer.x,peer.y,peer.dir,peer.growth,bx,not guest,3)
   end
   batch(22,176,68,4,0x1c414a,true,22,176,8+progress,4,0xffd28a,true)
 end

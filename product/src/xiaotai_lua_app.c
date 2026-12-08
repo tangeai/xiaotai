@@ -230,6 +230,19 @@ static int rect_strip(lua_State *vm)
     return draw_result(vm,SCRIPT_HOST_OK);
 }
 
+static int defer_draw(lua_State *vm)
+{
+    lua_app_t *app=current(vm);
+    /* Reuse the existing hook sample. Final admission still checks the full quota. */
+    const bool defer=app->input && app->input->allow_visual_defer && app->input->lifecycle==SCRIPT_RESUME &&
+        app->load && app->load->sections && app->load->probe_cpu && !app->load->cpu_missing &&
+        app->load->step_cpu_us && app->load->cpu_elapsed>=3500 &&
+        app->output && !app->output->count && !app->output->text_count;
+    if (defer) app->output->visual_deferred=true;
+    lua_pushboolean(vm,defer);
+    return 1;
+}
+
 static int text(lua_State *vm)
 {
     lua_app_t *app=current(vm);
@@ -479,6 +492,7 @@ static int bootstrap(lua_State *vm)
     const lua_app_package_t *package = lua_touserdata(vm, 1);
     static const luaL_Reg methods[] = {
         {"rect",shape}, {"rect_batch",rect_batch}, {"rect_template",rect_template}, {"rect_layer",rect_layer}, {"rect_strip",rect_strip},
+        {"defer_draw",defer_draw},
         {"sprite",sprite}, {"text",text}, {"input",input}, {"store",storage}, {"saved",saved_words},
         {"send",send}, {"env",environment}, {"event",event}, {"hit",hit}, {"request",operation}, {NULL,NULL}
     };
@@ -625,6 +639,8 @@ lua_app_result_t lua_app_step_measured(lua_app_t *app, const lua_app_input_t *in
     const int call_status=lua_pcall(vm,0,0,0);
     script_cpu_section_end(&run);
     lua_app_result_t status=result(app,call_status,SCRIPT_STEP_US);
+    if (status==LUA_APP_OK && frame->visual_deferred && (frame->count || frame->text_count))
+        status=LUA_APP_INVALID;
     if (budget) budget->hook_checks=app->checks;
     script_cpu_finish(budget,status!=LUA_APP_OK);
     app->load = NULL;

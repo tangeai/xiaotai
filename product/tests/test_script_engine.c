@@ -684,9 +684,15 @@ static void *synthetic_audio(void *context)
 /* As soon as the step takes its baseline CPU sample, inject elapsed wall
  * time and executed CPU time independently. The real engines still run. */
 static uint64_t first_wall,first_cpu;
+static unsigned first_cpu_tail;
 static unsigned first_probes;
 static uint64_t first_wall_us(void *unused) {(void)unused;return first_probes?first_wall:0;}
-static uint64_t first_cpu_us(void *unused) {(void)unused;return first_probes++?first_cpu:0;}
+static uint64_t first_cpu_us(void *unused)
+{
+    (void)unused;
+    if (!first_probes++) return 0;
+    return first_cpu_tail && first_probes>first_cpu_tail?6046:first_cpu;
+}
 static bool cancel_first(void) {return first_probes!=0;}
 
 static void startup_on_clock(const char *path)
@@ -805,6 +811,78 @@ static void cold_swap_concurrent(const char *lua,const char *python)
     printf("real source frames with 5.054 ms injected holds: %u committed, %u held, "
            "host CPU max Lua=%llu us Python=%llu us\n",committed,held,
            (unsigned long long)max_cpu[SCRIPT_HOST_LUA],(unsigned long long)max_cpu[SCRIPT_HOST_PYTHON]);
+}
+
+static void visual_deferral_with_transaction(const char *path)
+{
+    static uint8_t bytes[LUA_APP_PACKAGE_MAX+1];
+    const lua_app_package_t package=package_from_file(path,bytes);
+    unsigned saves=0,short_probes=0;
+    for (unsigned variant=0;variant<3;++variant) {
+        script_engine_t engine={0};
+        first_probes=first_cpu_tail=0;
+        first_wall=62919;
+        first_cpu=4000;
+        assert(script_engine_open(&engine,&package,first_wall_us,NULL,heap,stack_top)==LUA_APP_OK);
+        engine.probe_cpu=first_cpu_us;
+        lua_app_input_t input={.x=-1,.y=-1,.remote=-1,.lifecycle=SCRIPT_RESUME};
+        int32_t committed[4]={0,41,0,0};
+        lua_app_frame_t frame;
+        script_frame_timing_t timing;
+        for (unsigned i=0;i<8;++i) {
+            first_probes=0;
+            input.ms=33*i;
+            assert(script_engine_worker_step(&engine,&input,committed,&frame,SCRIPT_PUBLISH_US,false,
+                                             &timing)==LUA_APP_OK && frame.count);
+        }
+        for (unsigned i=0;i<frame.count;++i) {
+            if (frame.scene[i].color!=0xfbc178) continue;
+            input.x=frame.scene[i].x+16;
+            input.y=frame.scene[i].y+8;
+            break;
+        }
+        assert(input.x>=0 && input.y>=0);
+        input.ms=1000;
+        input.intent=LUA_APP_ACCEPT;
+        input.invite=input.consent=44;
+        input.authorized=true;
+        input.capabilities=SCRIPT_HOST_RTC;
+        input.allow_visual_defer=variant!=1;
+        first_probes=0;
+        first_cpu_tail=variant==0?0:short_probes;
+        const lua_app_result_t result=script_engine_worker_step(&engine,&input,committed,&frame,
+                                                              SCRIPT_PUBLISH_US,false,&timing);
+        if (!variant) {
+            short_probes=first_probes;
+            assert(result==LUA_APP_OK && frame.visual_deferred && !frame.count && engine.lua.vm);
+            assert(!timing.sections.calls[SCRIPT_CPU_DRAW]);
+            assert(frame.state[0]==1 && frame.state[1]==42);
+            assert(frame.request.action==LUA_APP_ACCEPT && frame.request.handle==44 && frame.request.ticket);
+            assert(!script_frame_is_quiet(&input,committed,&frame));
+            ++saves;
+        } else if (variant==1) {
+            assert(result==LUA_APP_CPU_TIME && !engine.lua.vm);
+            assert(!frame.count && !frame.request.ticket && !frame.state[0] && !frame.visual_deferred);
+            assert(saves==1 && committed[0]==0 && committed[1]==41);
+        } else {
+            assert(result==LUA_APP_OK && frame.visual_deferred && !frame.count && frame.state[0]==1);
+            memcpy(committed,frame.state,sizeof(committed));
+            input=(lua_app_input_t){.x=-1,.y=-1,.ms=1033,.lifecycle=SCRIPT_RESUME};
+            first_probes=first_cpu_tail=0;
+            assert(script_engine_worker_step(&engine,&input,committed,&frame,SCRIPT_PUBLISH_US,false,
+                                             &timing)==LUA_APP_OK && frame.count);
+            assert(!frame.visual_deferred && frame.state[0]==1 && frame.state[1]==42 && !frame.request.ticket);
+            input=(lua_app_input_t){.x=-1,.y=-1,.ms=1066,.lifecycle=SCRIPT_RESUME,.allow_visual_defer=true};
+            first_probes=0;
+            first_cpu=6088;
+            assert(script_engine_worker_step(&engine,&input,committed,&frame,SCRIPT_PUBLISH_US,false,
+                                             &timing)==LUA_APP_CPU_TIME && !engine.lua.vm);
+            assert(!frame.visual_deferred && committed[0]==1 && committed[1]==42);
+        }
+        script_engine_close(&engine);
+    }
+    first_probes=first_cpu_tail=0;
+    puts("formal Lua: a pre-draw hold preserves feed/save/RTC; real CPU failures erase partial VM outputs");
 }
 
 static void worker_faults(const char *path)
@@ -1108,6 +1186,7 @@ int main(int argc,char **argv)
     script_frame_scope_t changed=scope;
     ++changed.session;
     assert(script_frame_decision(&scope,&changed,130,150,true,true,false)==SCRIPT_STOP);
+
     aquarium(argv[1],argv[2]);
     visit(argv[1],argv[2],false);
     visit(argv[1],argv[2],true);
@@ -1115,6 +1194,7 @@ int main(int argc,char **argv)
     startup_on_clock(argv[2]);
     cold_swap_concurrent(argv[1],argv[2]);
     expiry_stages();
+    visual_deferral_with_transaction(argv[1]);
     worker_faults(argv[1]);
     worker_faults(argv[2]);
     retry_age_checkpoint(argv[1]);

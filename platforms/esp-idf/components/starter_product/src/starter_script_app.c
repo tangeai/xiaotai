@@ -115,10 +115,12 @@ static size_t s_worker_memory,s_worker_peak;
  * still be finishing after the UI cleared or replaced its canvas. */
 static EXT_RAM_BSS_ATTR lua_app_frame_t s_prepared_frame;
 static bool s_active_rom_entry;
+static bool s_visual_deferred_last;
 static struct {
     uint32_t samples, missing, cpu_max_us, draw_max_us, frame_max_us;
     uint32_t queue_max_us,publish_max_us,above_target,detail_frames;
     uint32_t binding_max_us,gc_max_us,template_max_us,template_builds;
+    uint32_t visual_deferrals;
     size_t memory,peak;
 } s_frame_profile;
 
@@ -938,6 +940,7 @@ bool starter_script_attach(starter_script_route_t route, lv_obj_t *canvas,
     s_last_consent=(lua_app_request_t){0};
     s_loading=true;
     memset(&s_frame_profile,0,sizeof(s_frame_profile));
+    s_visual_deferred_last=false;
 #endif
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
     const bool rom=route==SCRIPT_COMPANION && s_active_rom_entry && s_program.engine==SCRIPT_HOST_LUA;
@@ -1320,6 +1323,7 @@ starter_script_observation_t starter_script_observe(void)
         .steps=s_steps,.failures=s_failures,.vm_max_us=s_max_step_us,
         .max_attempt_us=s_max_attempt_us,.wall_drops=s_wall_drops,.wall_streak=s_wall_streak,
         .cpu_samples=s_frame_profile.samples,.cpu_missing=s_frame_profile.missing,
+        .visual_deferrals=s_frame_profile.visual_deferrals,
         .cpu_max_us=s_frame_profile.cpu_max_us,.draw_max_us=s_frame_profile.draw_max_us,
         .frame_max_us=s_frame_profile.frame_max_us,.state0=s_words[0],.state1=s_words[1],
         .queue_max_us=s_frame_profile.queue_max_us,.publish_max_us=s_frame_profile.publish_max_us,
@@ -1356,6 +1360,7 @@ void starter_script_print_observation(const starter_script_observation_t *sample
            " vm-cpu-max-us=%" PRIu32 " draw-submit-max-us=%" PRIu32 " frame-max-us=%" PRIu32
            " hold-limit=%u\n",sample->cpu_samples,sample->cpu_missing,
            sample->cpu_max_us,sample->draw_max_us,sample->frame_max_us,SCRIPT_FRAME_HOLD_LIMIT);
+    printf("script-visual deferred=%" PRIu32 "\n",sample->visual_deferrals);
     printf("script-worker queue-max-us=%" PRIu32 " publish-max-us=%" PRIu32
            " above-3ms=%" PRIu32 " detail=%" PRIu32 " binding-max-us=%" PRIu32
            " gc-max-us=%" PRIu32 " template-max-us=%" PRIu32 " templates=%" PRIu32
