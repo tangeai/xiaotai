@@ -506,6 +506,9 @@ static void frame(unsigned engine,bool builtin,uint32_t generation)
             clock_us=s_frame_job.queued+282;
             injected_work_wall=117481;
             injected_work_cpu=4525;
+        } else if (recorded && i==28) {
+            injected_work_wall=1;
+            injected_work_cpu=2000;
         }
         if (i==approval_frame) {
             clock_us+=12463;
@@ -523,11 +526,17 @@ static void frame(unsigned engine,bool builtin,uint32_t generation)
             assert(s_frame_job.scope.sequence==27 && s_frame_job.input.ms==2521);
             assert(s_frame_result.result==LUA_APP_OK && s_frame_result.timing.cpu_us==4525);
             assert(s_frame_result.started-s_frame_job.queued==283);
+            assert(s_frame_result.timing.sections.calls[SCRIPT_CPU_DRAW]>0);
+            assert(!s_frame_result.timing.sections.samples[SCRIPT_CPU_DRAW]);
             clock_us=s_frame_job.queued+126172;
             assert(!handoff_timer.paused);
             handoff_timer.callback(&handoff_timer);
             assert(handoff_timer.paused && s_steps==i+1 && controls==starting_controls);
         } else {
+            if (recorded && i==28) {
+                assert(s_worker_dispatch.near_detail);
+                assert(s_frame_result.timing.sections.samples[SCRIPT_CPU_DRAW]>0);
+            }
             assert(starter_script_step() && s_steps==i+1);
         }
         if (i==approval_frame) assert(controls==starting_controls+1);

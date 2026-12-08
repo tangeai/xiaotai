@@ -106,9 +106,20 @@ static void check_budget(lua_State *vm, lua_Debug *debug)
     (void)debug;
     lua_app_t *app = current(vm);
     if (++app->checks > STEP_CHECKS) fail(vm, LUA_APP_INSTRUCTIONS);
-    lua_app_result_t budget=execution_budget(app,app->output?SCRIPT_STEP_US:SCRIPT_LOAD_TOP_US);
+    script_load_stats_t *load=app->load;
+    lua_app_result_t budget;
+    if (app->output && load && load->sections && load->step_cpu_us && load->probe_cpu && !load->cpu_missing &&
+        load->cpu_elapsed<load->step_cpu_us/3 && !(app->checks&1U)) {
+        /* Keep the instruction, cancellation and wall checks at every hook.
+         * With measured headroom, defer only the CPU probe by 64 instructions.
+         * The VM return still samples and enforces the full CPU limit. */
+        ++load->wait_only_hooks;
+        budget=script_load_wait_check(load,app->clock(app->clock_context),load->step_cpu_us);
+    } else {
+        budget=execution_budget(app,app->output?SCRIPT_STEP_US:SCRIPT_LOAD_TOP_US);
+    }
     if (budget!=LUA_APP_OK) {
-        if (budget==LUA_APP_EXPIRED && app->load) app->load->hook_expired=true;
+        if (budget==LUA_APP_EXPIRED && load) load->hook_expired=true;
         fail(vm,budget);
     }
 }
@@ -131,7 +142,7 @@ static int draw_result(lua_State *vm,int status)
 
 static int shape(lua_State *vm)
 {
-    SCRIPT_CPU_SECTION(current(vm)->load,SCRIPT_CPU_BINDINGS);
+    SCRIPT_CPU_SECTION(current(vm)->load,SCRIPT_CPU_DRAW);
     lua_app_t *app=current(vm);
     return draw_result(vm,script_host_rect(app->input,app->output,
         integer(vm,1,0,INT16_MAX),integer(vm,2,0,INT16_MAX),integer(vm,3,1,INT16_MAX),
@@ -156,7 +167,7 @@ static unsigned read_rects(lua_State *vm,lua_app_shape_t *shapes,bool relative)
 
 static int rect_batch(lua_State *vm)
 {
-    SCRIPT_CPU_SECTION(current(vm)->load,SCRIPT_CPU_BINDINGS);
+    SCRIPT_CPU_SECTION(current(vm)->load,SCRIPT_CPU_DRAW);
     lua_app_shape_t shapes[SCRIPT_RECT_BATCH_MAX];
     unsigned count=read_rects(vm,shapes,false);
     lua_app_t *app=current(vm);
@@ -186,7 +197,7 @@ static int emit_layer(lua_State *vm,lua_app_t *app,const uint8_t *data,size_t le
 
 static int rect_layer(lua_State *vm)
 {
-    SCRIPT_CPU_SECTION(current(vm)->load,SCRIPT_CPU_BINDINGS);
+    SCRIPT_CPU_SECTION(current(vm)->load,SCRIPT_CPU_DRAW);
     size_t length;
     const uint8_t *data=(const void *)luaL_checklstring(vm,1,&length);
     return draw_result(vm,emit_layer(vm,current(vm),data,length,2));
@@ -195,7 +206,7 @@ static int rect_layer(lua_State *vm)
 static int rect_strip(lua_State *vm)
 {
     lua_app_t *app=current(vm);
-    SCRIPT_CPU_SECTION(app->load,SCRIPT_CPU_BINDINGS);
+    SCRIPT_CPU_SECTION(app->load,SCRIPT_CPU_DRAW);
     enum {FIRST_SHIFT=6,MAX_PLACEMENTS=8};
     const int last=lua_gettop(vm);
     luaL_argcheck(vm,last>=FIRST_SHIFT && last<FIRST_SHIFT+MAX_PLACEMENTS,1,
@@ -206,10 +217,15 @@ static int rect_strip(lua_State *vm)
     const int y=integer(vm,3,INT16_MIN,INT16_MAX);
     const int stride=integer(vm,4,INT16_MIN,INT16_MAX);
     const unsigned mask=integer(vm,5,0,(1U<<SCRIPT_RECT_BATCH_MAX)-1U);
-    for (int arg=FIRST_SHIFT;arg<=last;++arg,x+=stride) {
-        int status=script_host_rect_layer(app->input,app->output,data,length,x,y,
-            integer(vm,arg,INT16_MIN,INT16_MAX),0,mask);
+    int dx=integer(vm,FIRST_SHIFT,INT16_MIN,INT16_MAX);
+    script_rect_template_t layout;
+    if (!script_host_decode_rects(&layout,data,length,mask))
+        return draw_result(vm,SCRIPT_HOST_INVALID);
+    for (int arg=FIRST_SHIFT;;x+=stride) {
+        const int status=script_host_place_rects(app->input,app->output,&layout,x,y,dx,0);
         if (status!=SCRIPT_HOST_OK) return draw_result(vm,status);
+        if (arg==last) break;
+        dx=integer(vm,++arg,INT16_MIN,INT16_MAX);
     }
     return draw_result(vm,SCRIPT_HOST_OK);
 }
@@ -217,6 +233,7 @@ static int rect_strip(lua_State *vm)
 static int text(lua_State *vm)
 {
     lua_app_t *app=current(vm);
+    SCRIPT_CPU_SECTION(app->load,SCRIPT_CPU_DRAW);
     size_t length;
     const char *value=luaL_checklstring(vm,4,&length);
     return draw_result(vm,script_host_text(app->input,app->output,
@@ -226,7 +243,7 @@ static int text(lua_State *vm)
 
 static int sprite(lua_State *vm)
 {
-    SCRIPT_CPU_SECTION(current(vm)->load,SCRIPT_CPU_BINDINGS);
+    SCRIPT_CPU_SECTION(current(vm)->load,SCRIPT_CPU_DRAW);
     lua_app_t *app=current(vm);
     size_t length;
     const char *mask=luaL_checklstring(vm,7,&length);

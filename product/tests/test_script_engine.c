@@ -814,6 +814,7 @@ static void worker_faults(const char *path)
         lua_app_result_t expected;
         bool cancel;
     } cases[]={
+        {6218,1200,LUA_APP_OK,false},
         {6218,3011,LUA_APP_OK,false},
         {37000,4100,LUA_APP_OK,false},
         {56718,3776,LUA_APP_OK,false},
@@ -843,7 +844,15 @@ static void worker_faults(const char *path)
                                          &timing)==cases[i].expected);
         assert(timing.wall_us==cases[i].wall && timing.quota_us==SCRIPT_WORK_CPU_US);
         assert(timing.has_cpu==(cases[i].cpu!=SCRIPT_CPU_UNAVAILABLE));
-        if (cases[i].expected==LUA_APP_OK) assert(frame.count);
+        if (cases[i].expected==LUA_APP_OK) {
+            assert(frame.count);
+            if (package.engine==SCRIPT_HOST_LUA) {
+                if (cases[i].cpu<2000) assert(timing.wait_only_hooks);
+                else assert(!timing.wait_only_hooks);
+                assert(timing.wait_only_hooks<=timing.hook_checks/2);
+                assert(timing.sections.calls[SCRIPT_CPU_DRAW] && !timing.sections.samples[SCRIPT_CPU_DRAW]);
+            }
+        }
         else assert(!frame.count && !frame.request.ticket && !frame.send && !frame.state[0]);
         if (cases[i].wall==SCRIPT_PUBLISH_US)
             assert(timing.expiry==SCRIPT_EXPIRY_HOOK &&

@@ -94,9 +94,14 @@ static EXT_RAM_BSS_ATTR struct {
 static EXT_RAM_BSS_ATTR struct {
     uint64_t done;
     unsigned start_core,end_core;
+    bool near_detail;
     starter_script_profile_report_t clock;
 } s_worker_dispatch;
-enum {SCRIPT_COST_NEAR_US=5000, SCRIPT_INPUT_TAIL=32};
+enum {
+    SCRIPT_COST_NEAR_US=5000, SCRIPT_COST_ARM_US=4500, SCRIPT_COST_DETAIL_SPACING=8,
+    SCRIPT_INPUT_TAIL=32,
+};
+static uint32_t s_last_frame_detail;
 typedef struct {
     uint32_t sequence;
     int32_t ms, age;
@@ -512,6 +517,11 @@ static void prepare_steady_frame(void)
     unsigned expected=SCRIPT_FRAME_QUEUED;
     if (!atomic_compare_exchange_strong(&s_loader,&expected,SCRIPT_FRAME_RUNNING)) return;
     s_worker_dispatch.start_core=esp_cpu_get_core_id();
+    const uint32_t sequence=s_frame_job.scope.sequence;
+    const bool previous_near=s_frame_result.scope.entry==s_frame_job.scope.entry &&
+        s_frame_result.timing.has_cpu && s_frame_result.timing.cpu_us>=SCRIPT_COST_ARM_US;
+    if (sequence==1) s_last_frame_detail=0;
+    s_worker_dispatch.near_detail=false;
     s_frame_result.scope=s_frame_job.scope;
     s_frame_result.started=now_us(NULL);
     s_frame_result.skipped=s_frame_result.started>=script_frame_commit_deadline(s_frame_job.deadline);
@@ -524,8 +534,12 @@ static void prepare_steady_frame(void)
         const bool sampled=starter_script_profile_begin();
         s_vm.engine.probe_cpu=sampled?starter_script_profile_us:NULL;
         const unsigned detail=atomic_load(&s_frame_detail);
+        const bool sparse_due=detail==SCRIPT_DETAIL_SPARSE &&
+            (sequence==1 || sequence-s_last_frame_detail>=SCRIPT_COST_DETAIL_SPACING);
+        s_worker_dispatch.near_detail=sampled && sparse_due && previous_near && sequence!=1;
         const bool sections=sampled && (detail==SCRIPT_DETAIL_ALL ||
-            (detail==SCRIPT_DETAIL_SPARSE && s_frame_job.scope.sequence%32==1));
+            (sparse_due && (sequence%32==1 || s_worker_dispatch.near_detail)));
+        if (sections) s_last_frame_detail=sequence;
         s_frame_result.result=script_engine_worker_step(&s_vm.engine,&input,s_frame_job.words,
             &s_prepared_frame,s_frame_job.deadline,sections,&s_frame_result.timing);
         s_frame_result.skipped=s_frame_result.timing.expiry==SCRIPT_EXPIRY_BEFORE_CALL;

@@ -60,7 +60,7 @@ static lua_app_result_t timed_step(script_engine_t *engine,const lua_app_input_t
                                   const int32_t saved[LUA_APP_SAVE_WORDS],lua_app_frame_t *frame,
                                   uint64_t latest_start,uint64_t cutoff,bool (*canceled)(void),
                                   unsigned quota,unsigned missing_quota,
-                                  bool detail,script_frame_timing_t *timing)
+                                  bool count_sections,bool detail,script_frame_timing_t *timing)
 {
     *timing=(script_frame_timing_t){.quota_us=quota};
     if (!engine->language) return LUA_APP_INVALID;
@@ -72,7 +72,7 @@ static lua_app_result_t timed_step(script_engine_t *engine,const lua_app_input_t
     }
     script_load_stats_t budget={.probe_cpu=engine->probe_cpu,.deadline_us=cutoff,
                                 .is_canceled=canceled,.step_cpu_us=quota,.step_wall_us=missing_quota,
-                                .sections=detail?&timing->sections:NULL};
+                                .sections=count_sections?&timing->sections:NULL,.time_sections=detail};
     lua_app_result_t result=measured_step(engine,in,saved,frame,&budget);
     uint64_t done=engine->clock(engine->clock_context);
     timing->wall_us=done-started;
@@ -80,6 +80,7 @@ static lua_app_result_t timed_step(script_engine_t *engine,const lua_app_input_t
     timing->cpu_us=budget.cpu_elapsed;
     timing->templates=budget.templates;
     timing->hook_checks=budget.hook_checks;
+    timing->wait_only_hooks=budget.wait_only_hooks;
     if (result==LUA_APP_EXPIRED)
         timing->expiry=budget.hook_expired?SCRIPT_EXPIRY_HOOK:SCRIPT_EXPIRY_VM_RETURN;
     if (result==LUA_APP_OK && (done>=cutoff || (canceled && canceled()))) {
@@ -102,7 +103,7 @@ lua_app_result_t script_engine_prepare_frame(script_engine_t *engine,const lua_a
     }
     lua_app_result_t result=timed_step(engine,in,saved,frame,engine->deadline_us,engine->deadline_us,
                                        engine->is_canceled,cold?SCRIPT_FIRST_CPU_US:SCRIPT_STEP_US,
-                                       SCRIPT_STEP_US,false,timing);
+                                       SCRIPT_STEP_US,false,false,timing);
     if (result==LUA_APP_OK && (frame->send || frame->request.action || frame->request.ticket))
         result=LUA_APP_STARTUP_EFFECT;
     if (result!=LUA_APP_OK) *frame=(lua_app_frame_t){0};
@@ -114,7 +115,7 @@ lua_app_result_t script_engine_live_step(script_engine_t *engine,const lua_app_i
                                         uint64_t frame_started,script_frame_timing_t *timing)
 {
     const uint64_t cutoff=frame_started+SCRIPT_FRAME_STOP_US;
-    return timed_step(engine,in,saved,frame,cutoff,cutoff,NULL,SCRIPT_STEP_US,SCRIPT_STEP_US,false,timing);
+    return timed_step(engine,in,saved,frame,cutoff,cutoff,NULL,SCRIPT_STEP_US,SCRIPT_STEP_US,false,false,timing);
 }
 
 script_frame_decision_t script_frame_decision(const script_frame_scope_t *submitted,
@@ -135,7 +136,7 @@ lua_app_result_t script_engine_worker_step(script_engine_t *engine,const lua_app
                                           uint64_t deadline,bool detail,script_frame_timing_t *timing)
 {
     return timed_step(engine,input,saved,frame,script_frame_commit_deadline(deadline),deadline,
-                      engine->is_canceled,SCRIPT_WORK_CPU_US,SCRIPT_WORK_CPU_US,detail,timing);
+                      engine->is_canceled,SCRIPT_WORK_CPU_US,SCRIPT_WORK_CPU_US,true,detail,timing);
 }
 
 bool script_frame_input_is_quiet(const lua_app_input_t *in)

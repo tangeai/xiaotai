@@ -213,8 +213,8 @@ static void record_worker_profile(uint64_t now)
         if (timing->cpu_us>SCRIPT_STEP_US) ++s_frame_profile.above_target;
     } else ++s_frame_profile.missing;
     if (timing->sections.samples[SCRIPT_CPU_VM]) ++s_frame_profile.detail_frames;
-    if (timing->sections.us[SCRIPT_CPU_BINDINGS]>s_frame_profile.binding_max_us)
-        s_frame_profile.binding_max_us=timing->sections.us[SCRIPT_CPU_BINDINGS];
+    const uint64_t binding_us=timing->sections.us[SCRIPT_CPU_BINDINGS]+timing->sections.us[SCRIPT_CPU_DRAW];
+    if (binding_us>s_frame_profile.binding_max_us) s_frame_profile.binding_max_us=binding_us;
     if (timing->sections.us[SCRIPT_CPU_GC]>s_frame_profile.gc_max_us)
         s_frame_profile.gc_max_us=timing->sections.us[SCRIPT_CPU_GC];
     if (timing->sections.us[SCRIPT_CPU_TEMPLATES]>s_frame_profile.template_max_us)
@@ -276,6 +276,12 @@ static void trace_steady_cost(bool failed)
              s->us[SCRIPT_CPU_BINDINGS],s->samples[SCRIPT_CPU_BINDINGS],
              s->us[SCRIPT_CPU_TEMPLATES],s->samples[SCRIPT_CPU_TEMPLATES],
              s->us[SCRIPT_CPU_GC],s->samples[SCRIPT_CPU_GC],s->us[SCRIPT_CPU_ALLOC],s->samples[SCRIPT_CPU_ALLOC]);
+    ESP_LOGI(TAG,"script-cost-work seq=%" PRIu32 " draw-us=%" PRIu64 "/%u"
+             " calls vm=%u draw=%u binds=%u templates=%u gc=%u alloc=%u near-detail=%u wait-only-hooks=%u",
+             s_frame_job.scope.sequence,s->us[SCRIPT_CPU_DRAW],s->samples[SCRIPT_CPU_DRAW],
+             s->calls[SCRIPT_CPU_VM],s->calls[SCRIPT_CPU_DRAW],s->calls[SCRIPT_CPU_BINDINGS],
+             s->calls[SCRIPT_CPU_TEMPLATES],s->calls[SCRIPT_CPU_GC],s->calls[SCRIPT_CPU_ALLOC],
+             s_worker_dispatch.near_detail,t->wait_only_hooks);
     if (failed) trace_input_tail();
 }
 
@@ -341,7 +347,8 @@ static bool receive_steady_frame(void)
     if (s_frame_result.timing.wall_us>s_max_step_us) s_max_step_us=s_frame_result.timing.wall_us;
     commit_steady_frame(publish);
     if (s_frame_job.scope.sequence%128==1) trace_steady_handoff(now,quiet);
-    if (s_frame_result.timing.cpu_us>=SCRIPT_COST_NEAR_US) trace_steady_cost(false);
+    if (s_frame_result.timing.cpu_us>=SCRIPT_COST_NEAR_US || s_worker_dispatch.near_detail)
+        trace_steady_cost(false);
     atomic_store(&s_loader,SCRIPT_LOADER_ACTIVE);
     return true;
 }

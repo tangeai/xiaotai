@@ -161,6 +161,48 @@ int script_host_rect_layer(const lua_app_input_t *in,lua_app_frame_t *frame,
     return SCRIPT_HOST_OK;
 }
 
+bool script_host_decode_rects(script_rect_template_t *out,const uint8_t *data,size_t length,unsigned mask)
+{
+    if (!out) return false;
+    out->count=0;
+    if (!data || !length || length%SCRIPT_RECT_WIRE_SIZE ||
+        length>SCRIPT_RECT_WIRE_SIZE*SCRIPT_RECT_BATCH_MAX || mask>>(length/SCRIPT_RECT_WIRE_SIZE))
+        return false;
+    const size_t count=length/SCRIPT_RECT_WIRE_SIZE;
+    for (size_t i=0;i<count;++i,data+=SCRIPT_RECT_WIRE_SIZE) {
+        if (data[11]>1) return false;
+        out->shapes[i]=(lua_app_shape_t){get16(data),get16(data+2),get16(data+4),get16(data+6),
+                                        data[8] | data[9]<<8 | data[10]<<16,data[11]};
+    }
+    out->mask=mask;
+    out->count=count;
+    return true;
+}
+
+int script_host_place_rects(const lua_app_input_t *in,lua_app_frame_t *frame,
+                            const script_rect_template_t *layer,int x,int y,int dx,int dy)
+{
+    if (!frame || !layer || !layer->count || layer->count>SCRIPT_RECT_BATCH_MAX ||
+        x<INT16_MIN || x>INT16_MAX || y<INT16_MIN || y>INT16_MAX ||
+        dx<INT16_MIN || dx>INT16_MAX || dy<INT16_MIN || dy>INT16_MAX) return SCRIPT_HOST_INVALID;
+    const unsigned canvas_width=width(in),canvas_height=height(in);
+    const unsigned pixel_limit=2U*canvas_width*canvas_height;
+    const unsigned old_count=frame->count,old_pixels=frame->pixels;
+    unsigned mask=layer->mask;
+    for (size_t i=0;i<layer->count;++i,mask>>=1) {
+        const lua_app_shape_t *shape=&layer->shapes[i];
+        const bool shifted=mask&1U;
+        const int result=append_rect(frame,canvas_width,canvas_height,pixel_limit,
+            x+shape->x+(shifted?dx:0),y+shape->y+(shifted?dy:0),shape->w,shape->h,shape->color,shape->rounded);
+        if (result!=SCRIPT_HOST_OK) {
+            frame->count=old_count;
+            frame->pixels=old_pixels;
+            return result;
+        }
+    }
+    return SCRIPT_HOST_OK;
+}
+
 int script_host_text(const lua_app_input_t *in,lua_app_frame_t *frame,
                      int x,int y,uint32_t color,const char *text,size_t length)
 {

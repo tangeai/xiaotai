@@ -46,6 +46,11 @@ bool script_host_unpack(const lua_app_package_t *package, char *out, size_t size
 int script_host_rect(const lua_app_input_t *in, lua_app_frame_t *frame,
                      int x, int y, int w, int h, uint32_t color, bool round);
 enum { SCRIPT_RECT_BATCH_MAX=6, SCRIPT_RECT_BATCH_FIELDS=6, SCRIPT_RECT_WIRE_SIZE=12 };
+typedef struct {
+    lua_app_shape_t shapes[SCRIPT_RECT_BATCH_MAX];
+    size_t count;
+    unsigned mask;
+} script_rect_template_t;
 /* Submit an ordered group atomically, with the same clipping and draw limits
  * as individual rectangles. */
 int script_host_rect_batch(const lua_app_input_t *in, lua_app_frame_t *frame,
@@ -53,6 +58,11 @@ int script_host_rect_batch(const lua_app_input_t *in, lua_app_frame_t *frame,
 void script_host_pack_rects(uint8_t *out,const lua_app_shape_t *shapes,size_t count);
 int script_host_rect_layer(const lua_app_input_t *in,lua_app_frame_t *frame,
                             const uint8_t *data,size_t length,int x,int y,int dx,int dy,unsigned mask);
+/* Decode once per repeated layer. Invalid input leaves no usable template.
+ * Each placement uses the same bounds and rollback as the wire API. */
+bool script_host_decode_rects(script_rect_template_t *out,const uint8_t *data,size_t length,unsigned mask);
+int script_host_place_rects(const lua_app_input_t *in,lua_app_frame_t *frame,
+                           const script_rect_template_t *layer,int x,int y,int dx,int dy);
 int script_host_text(const lua_app_input_t *in, lua_app_frame_t *frame,
                      int x, int y, uint32_t color, const char *text, size_t length);
 int script_host_sprite(const lua_app_input_t *in, lua_app_frame_t *frame,

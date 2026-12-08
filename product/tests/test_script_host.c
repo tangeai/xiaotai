@@ -25,6 +25,28 @@ static void draw_layers(void)
     script_host_pack_rects(bytes,fill,2);
     assert(script_host_rect_layer(NULL,&frame,bytes,sizeof(bytes),0,0,0,0,0)==SCRIPT_HOST_DRAW_LIMIT);
     assert(frame.count==2 && frame.pixels==28);
+
+    script_rect_template_t prepared;
+    script_host_pack_rects(bytes,shapes,2);
+    assert(script_host_decode_rects(&prepared,bytes,sizeof(bytes),2));
+    lua_app_frame_t direct={0},reused={0};
+    for (int x=10;x<310;x+=59) {
+        assert(script_host_rect_layer(NULL,&direct,bytes,sizeof(bytes),x,20,-3,2,2)==SCRIPT_HOST_OK);
+        assert(script_host_place_rects(NULL,&reused,&prepared,x,20,-3,2)==SCRIPT_HOST_OK);
+    }
+    assert(direct.count==reused.count && direct.pixels==reused.pixels);
+    for (unsigned i=0;i<direct.count;++i) {
+        const lua_app_shape_t *a=&direct.scene[i], *b=&reused.scene[i];
+        assert(a->x==b->x && a->y==b->y && a->w==b->w && a->h==b->h &&
+               a->color==b->color && a->rounded==b->rounded);
+    }
+    assert(script_host_place_rects(NULL,&reused,&prepared,INT16_MAX+1,20,0,0)==SCRIPT_HOST_INVALID);
+    assert(script_host_place_rects(NULL,&reused,&prepared,0,20,-3,2)==SCRIPT_HOST_INVALID);
+    assert(reused.count==direct.count && reused.pixels==direct.pixels);
+    assert(!script_host_decode_rects(&prepared,bytes,sizeof(bytes)-1,2));
+    assert(!script_host_decode_rects(&prepared,bytes,sizeof(bytes),4));
+    bytes[sizeof(bytes)-1]=2;
+    assert(!script_host_decode_rects(&prepared,bytes,sizeof(bytes),2));
 }
 
 int main(void)
