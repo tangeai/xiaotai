@@ -192,6 +192,7 @@ static size_t app_peak(vm_t *app) {(void)app;return 2;}
 static void reject_package(unsigned r,lua_app_result_t value)
     {(void)r;assert(value==LUA_APP_MEMORY);++rejected;}
 static bool finish_startup(void);
+static bool startup_save_ready(void) {return true;}
 static void attach(unsigned language) {
     s_startup_retried=false;
     ++s_script_entry;

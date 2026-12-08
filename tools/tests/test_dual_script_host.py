@@ -85,12 +85,18 @@ class DualScriptHost(unittest.TestCase):
                          "starter_script_append", "install_package", "reserve_package_writer",
                          "starter_script_install", "rollback_package", "starter_script_rollback",
                          "package_available", "starter_script_available", "starter_script_observe",
-                         "starter_script_print_observation", "checkpoint", "save_key", "load_app_save")
+                         "starter_script_print_observation", "checkpoint", "save_key")
         (work / "script_steady_mailbox.inc").write_text(
             app[app.index("typedef struct {\n    script_frame_scope_t scope;"):
                 app.index("static size_t s_worker_memory")])
+        (work / "script_startup_mailbox.inc").write_text(
+            app[app.index("static uint64_t s_load_queued"):app.index("typedef struct {\n    script_frame_scope_t scope;")])
         (work / "script_steady_production.inc").write_text("\n".join([
-            *(function(app, name) for name in ("publish_worker_result", "prepare_steady_frame", "starter_script_consent")),
+            (product_src / "starter_script_save.inc").read_text(),
+            *(function(app, name) for name in (
+                "flush_script_saves", "service_script_saves", "sample_startup_input", "submit_startup",
+                "finish_startup", "publish_worker_result", "publish_startup", "prepare_first_frame",
+                "prepare_steady_frame", "starter_script_consent", "starter_script_attach")),
             (product_src / "starter_script_steady.inc").read_text(),
         ]))
         generated = work / "script_console_production.inc"
@@ -102,8 +108,8 @@ class DualScriptHost(unittest.TestCase):
                        *map(str, sources), str(ROOT / "product/tests/test_script_console_lifecycle.c"),
                        "-pthread", "-lm", "-o", str(binary)], check=True)
         commands = ["observe missing", "script-app native", "drain", "aquarium-open", "drain",
-                    "busy", "script-app companion", "observe ready", "drain", "frame 1 1 1",
-                    "script-app metrics-reset", "drain", "stale", "observe stale",
+                    "busy", "script-app companion", "observe ready", "drain", "save-faults", "frame 1 1 1",
+                    "reattach-pending", "script-app metrics-reset", "drain", "stale", "observe stale",
                     "drain-empty", "observe ready", "script-app native", "drain"]
         identities = []
         for index, file in enumerate(files):

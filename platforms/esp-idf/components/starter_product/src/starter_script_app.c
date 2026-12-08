@@ -19,6 +19,7 @@
 #include <stdatomic.h>
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
 #include "esp_heap_caps.h"
+#include "esp_memory_utils.h"
 #include "esp_attr.h"
 #include "esp_cpu.h"
 #include "esp_private/esp_clk.h"
@@ -148,7 +149,12 @@ static const char *const package_keys[SCRIPT_ROUTES][2] = {
 static const char *const state_keys[SCRIPT_ROUTES] = {"localstate", "peerstate"};
 #endif
 static const char *const TAG = "script_app";
-static script_record_t s_cached[SCRIPT_ROUTES], s_upload;
+static script_record_t s_cached[SCRIPT_ROUTES];
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+static DRAM_ATTR script_record_t s_upload;
+#else
+static script_record_t s_upload;
+#endif
 static uint32_t s_rejected_generation[SCRIPT_ROUTES];
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
 static uint32_t s_max_generation[SCRIPT_ROUTES];
@@ -157,7 +163,7 @@ typedef struct {
     uint8_t digest[32];
     uint32_t generation;
 } script_quarantine_t;
-static script_quarantine_t s_quarantine;
+static DRAM_ATTR script_quarantine_t s_quarantine;
 static QueueHandle_t s_quarantine_queue;
 #endif
 static uint8_t s_slot[SCRIPT_ROUTES];
@@ -368,6 +374,10 @@ static void load_cached_package(nvs_handle_t handle, starter_script_route_t rout
 
 static esp_err_t store(const char *key, const void *bytes, size_t size)
 {
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    if (!esp_task_stack_is_sane_cache_disabled() || !esp_ptr_internal(bytes))
+        return ESP_ERR_INVALID_STATE;
+#endif
     nvs_handle_t handle;
     esp_err_t status = nvs_open(SCRIPT_NAMESPACE, NVS_READWRITE, &handle);
     if (status == ESP_OK) {
@@ -386,19 +396,7 @@ static void save_key(char key[9], const char id[XAP_ID_SIZE])
     key[8] = 0;
 }
 
-static void load_app_save(script_save_t *save, const char id[XAP_ID_SIZE])
-{
-    if (!memcmp(save->id, id, XAP_ID_SIZE)) return;
-    *save = (script_save_t){0};
-    nvs_handle_t handle;
-    if (nvs_open(SCRIPT_NAMESPACE, NVS_READONLY, &handle) != ESP_OK) return;
-    char key[9];
-    save_key(key,id);
-    size_t size=sizeof(*save);
-    if (nvs_get_blob(handle,key,save,&size)!=ESP_OK ||
-        size!=sizeof(*save) || memcmp(save->id,id,XAP_ID_SIZE)) *save=(script_save_t){0};
-    nvs_close(handle);
-}
+#include "starter_script_save.inc"
 
 static bool load_default_package(script_record_t *record)
 {
@@ -547,45 +545,75 @@ static void script_loader(void *unused)
 }
 #endif
 
+static bool flush_script_saves(void)
+{
+    bool clean=true;
+    for (unsigned route=0;route<SCRIPT_ROUTES;++route) {
+        script_save_t request;
+        if (xQueueReceive(s_save_queue[route],&request,0)!=pdTRUE) continue;
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+        char key[9];
+        save_key(key,request.id);
+#else
+        const char *key=state_keys[route];
+#endif
+        esp_err_t status=store(key,&request,sizeof(request));
+        if (status==ESP_OK) {
+            ESP_LOGI(TAG,"saved %.6s value=%" PRId32,request.id,request.words[0]);
+        } else {
+            ESP_LOGE(TAG,"checkpoint failed %.6s: %s",request.id,esp_err_to_name(status));
+            /* A newer checkpoint, if present, owns this slot. A different
+             * application cannot start until these outstanding saves drain. */
+            (void)xQueueSendToFront(s_save_queue[route],&request,0);
+            clean=false;
+        }
+    }
+    return clean;
+}
+
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+static bool service_script_saves(void)
+{
+    script_save_reply_t reply={0};
+    const bool reading=xQueueReceive(s_save_reads,&reply.request,0)==pdTRUE;
+    const bool clean=flush_script_saves();
+    if (reading && now_us(NULL)<reply.request.deadline) {
+        /* Take the read request before draining writes. Detach queues the
+         * latest checkpoint before publishing the next application's read. */
+        reply.status=clean?read_app_save(&reply.save,reply.request.id):ESP_ERR_INVALID_STATE;
+        if (now_us(NULL)<reply.request.deadline) xQueueOverwrite(s_save_replies,&reply);
+    }
+    return clean;
+}
+#endif
+
 static void save_task(void *unused)
 {
     (void)unused;
+    TickType_t wait=portMAX_DELAY;
     for (;;) {
-        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        ulTaskNotifyTake(pdTRUE,wait);
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+        const bool clean=service_script_saves();
         script_quarantine_t rejection;
         if (xQueueReceive(s_quarantine_queue,&rejection,0)==pdTRUE) {
             esp_err_t result=store("quarantine2",&rejection,sizeof(rejection));
             ESP_LOGI(TAG,"script-quarantine generation=%" PRIu32 " status=%s",
                      rejection.generation,esp_err_to_name(result));
         }
-#endif
-        for (unsigned route = 0; route < SCRIPT_ROUTES; ++route) {
-            script_save_t request;
-            if (xQueueReceive(s_save_queue[route], &request, 0) != pdTRUE) continue;
-#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
-            char key[9];
-            save_key(key,request.id);
 #else
-            const char *key=state_keys[route];
+        const bool clean=flush_script_saves();
 #endif
-            esp_err_t status = store(key, &request, sizeof(request));
-            if (status == ESP_OK) {
-                ESP_LOGI(TAG, "saved %.6s value=%" PRId32, request.id, request.words[0]);
-            } else {
-                ESP_LOGE(TAG, "checkpoint failed %.6s: %s", request.id, esp_err_to_name(status));
-                if (xQueueSendToFront(s_save_queue[route], &request, 0) == pdTRUE) {
-                    vTaskDelay(pdMS_TO_TICKS(1000));
-                    xTaskNotifyGive(s_save_task);
-                }
-            }
-        }
+        wait=clean?portMAX_DELAY:pdMS_TO_TICKS(1000);
     }
 }
 
 esp_err_t starter_script_init(void)
 {
     if (s_ready) return ESP_OK;
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    if (!esp_task_stack_is_sane_cache_disabled()) return ESP_ERR_INVALID_STATE;
+#endif
     nvs_handle_t handle;
     if (nvs_open(SCRIPT_NAMESPACE, NVS_READONLY, &handle) == ESP_OK) {
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
@@ -620,12 +648,21 @@ esp_err_t starter_script_init(void)
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
     if (!s_quarantine_queue) s_quarantine_queue=xQueueCreate(1,sizeof(script_quarantine_t));
     if (!s_quarantine_queue) return ESP_ERR_NO_MEM;
+    if (!s_save_reads) s_save_reads=xQueueCreate(1,sizeof(script_save_request_t));
+    if (!s_save_replies) s_save_replies=xQueueCreate(1,sizeof(script_save_reply_t));
+    if (!s_save_reads || !s_save_replies) return ESP_ERR_NO_MEM;
     if (!s_loader_task && xTaskCreateWithCaps(script_loader,"script_load",SCRIPT_STACK_BYTES,NULL,
                              tskIDLE_PRIORITY+1,&s_loader_task,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)!=pdPASS)
         return ESP_ERR_NO_MEM;
 #endif
-    if (xTaskCreate(save_task, "script_save", 3072, NULL, 2, &s_save_task) != pdPASS)
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    if (!s_save_task && xTaskCreateWithCaps(save_task,"script_save",3072,NULL,2,&s_save_task,
+                                           MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)!=pdPASS)
         return ESP_ERR_NO_MEM;
+#else
+    if (xTaskCreate(save_task,"script_save",3072,NULL,2,&s_save_task)!=pdPASS)
+        return ESP_ERR_NO_MEM;
+#endif
     s_ready = true;
     return ESP_OK;
 }
@@ -761,11 +798,11 @@ bool starter_script_attach(starter_script_route_t route, lv_obj_t *canvas,
     s_state = (xap_state_t){0};
 #endif
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
-    load_app_save(&s_saved[route],s_program.id);
-    s_next_save_us[route] = 0;
+    s_next_save_us[route]=0;
+#else
+    if (!memcmp(s_program.id,s_saved[route].id,XAP_ID_SIZE))
+        memcpy(s_words,s_saved[route].words,sizeof(s_saved[route].words));
 #endif
-    if (!memcmp(s_program.id, s_saved[route].id, XAP_ID_SIZE))
-        memcpy(s_words, s_saved[route].words, sizeof(s_saved[route].words));
     s_frames[0].count = s_frames[1].count = 0;
     s_has_frame = false;
     s_wall_streak = s_wall_drops = s_max_attempt_us = 0;
@@ -790,6 +827,7 @@ bool starter_script_attach(starter_script_route_t route, lv_obj_t *canvas,
 #endif
     s_last_step_us = s_next_send_us = s_steps = s_max_step_us = 0;
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    request_startup_save();
     (void)starter_script_step();
     return true;
 #else
@@ -881,6 +919,7 @@ static bool finish_startup(void)
         return false;
     }
     if (stage!=SCRIPT_LOADER_IDLE && stage!=SCRIPT_LOADER_READY) return false;
+    if (!startup_save_ready()) return false;
     script_startup_input_t current;
     sample_startup_input(&current);
     /* The native runtime already handled these keys during preparation. Drop
@@ -1373,6 +1412,7 @@ static esp_err_t install_package(void)
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
 static bool reserve_package_writer(void)
 {
+    if (!esp_task_stack_is_sane_cache_disabled()) return false;
     unsigned expected=SCRIPT_PACKAGE_IDLE;
     if (!atomic_compare_exchange_strong(&s_package_owner,&expected,SCRIPT_PACKAGE_WRITER))
         return false;

@@ -16,6 +16,7 @@
 #define SCRIPT_NAMESPACE "scriptdual"
 #define APP_PACKAGE_MAX LUA_APP_PACKAGE_MAX
 #define ESP_LOGI(tag, ...) ((void)0)
+#define ESP_LOGE(tag, ...) ((void)0)
 #define ESP_LOGW(tag, ...) ((void)0)
 
 enum {
@@ -41,13 +42,14 @@ typedef lua_app_input_t app_input_t;
 typedef lua_app_frame_t app_frame_t;
 typedef struct {int x1,y1,x2,y2;} lv_area_t;
 typedef int lv_disp_t;
+typedef product_page_t lv_obj_t;
 typedef struct {
     bool (*receive)(const char *,int32_t *);
     void (*send)(const char *,int32_t);
     esp_err_t (*control)(const lua_app_request_t *);
     void (*session)(lua_app_input_t *);
     bool (*current)(const lua_app_input_t *);
-} script_channel_t;
+} starter_script_channel_t;
 typedef struct { script_engine_t engine; } active_app_t;
 typedef struct {
     uint32_t generation;
@@ -82,21 +84,47 @@ static unsigned loader_notices,controls,sends,s_generation;
 static product_page_t s_page=PAGE_HOME;
 static uint64_t clock_us;
 static int32_t words[LUA_APP_SAVE_WORDS];
-static script_save_t s_saved[SCRIPT_ROUTES], pending_save, stored_save;
+static script_save_t s_saved[SCRIPT_ROUTES], stored_save;
 static uint64_t s_next_save_us[SCRIPT_ROUTES];
-static void *s_save_queue[SCRIPT_ROUTES]={NULL,&pending_save}, *s_save_task=&stored_save;
-static unsigned saves;
-static void xQueueOverwrite(void *queue,const script_save_t *state)
-    {assert(queue==&pending_save);pending_save=*state;}
+typedef struct { unsigned char bytes[128]; size_t size; bool full; } queue_fixture_t;
+static queue_fixture_t save_writes[SCRIPT_ROUTES],save_reads,save_replies;
+static void *s_save_queue[SCRIPT_ROUTES]={&save_writes[0],&save_writes[1]}, *s_save_task=&stored_save;
+typedef void *QueueHandle_t;
+static unsigned saves,reads,save_notices;
+static bool psram_stack,fail_read,fail_write,truncate_read;
+static bool esp_task_stack_is_sane_cache_disabled(void) {return !psram_stack;}
+static const char *esp_err_to_name(esp_err_t code) {(void)code;return "fixture";}
+static void xQueueOverwrite(void *handle,const void *value)
+{
+    queue_fixture_t *queue=handle;
+    assert(queue->size && queue->size<=sizeof(queue->bytes));
+    memcpy(queue->bytes,value,queue->size);
+    queue->full=true;
+}
+static int xQueueReceive(void *handle,void *value,unsigned delay)
+{
+    queue_fixture_t *queue=handle;
+    assert(!delay);
+    if (!queue->full) return 0;
+    memcpy(value,queue->bytes,queue->size);
+    queue->full=false;
+    return pdTRUE;
+}
+static int xQueueSendToFront(void *handle,const void *value,unsigned delay)
+{
+    queue_fixture_t *queue=handle;
+    assert(!delay);
+    if (queue->full) return 0;
+    xQueueOverwrite(handle,value);
+    return pdTRUE;
+}
 static void xTaskNotifyGive(void *task)
 {
     if (task==s_loader_task) {++loader_notices;return;}
     assert(task==s_save_task);
-    stored_save=pending_save;
-    ++saves;
+    ++save_notices;
 }
 static _Alignas(16) uint8_t heap[LUA_APP_MEMORY_MAX];
-static char rom[LUA_APP_SOURCE_MAX];
 static size_t rom_size;
 static product_ui_event_t queue[2];
 static int64_t esp_timer_get_time(void) {return (int64_t)clock_us;}
@@ -144,6 +172,7 @@ static unsigned slot_index(const char *key)
 }
 static esp_err_t nvs_open(const char *name,int access,nvs_handle_t *handle)
 {
+    assert(!psram_stack && "NVS access on the LVGL or VM PSRAM stack");
     assert(!strcmp(name,SCRIPT_NAMESPACE) && access==NVS_READONLY);
     *handle=1;
     return ESP_OK;
@@ -153,9 +182,11 @@ static esp_err_t nvs_get_blob(nvs_handle_t handle,const char *key,void *out,size
 {
     assert(handle==1);
     if (!strcmp(key,"s_aquarm")) {
-        if (!saves) return ESP_ERR_NVS_NOT_FOUND;
+        ++reads;
+        if (fail_read) return ESP_ERR_TIMEOUT;
+        if (!stored_save.id[0]) return ESP_ERR_NVS_NOT_FOUND;
         assert(*size>=sizeof(stored_save));
-        *size=sizeof(stored_save);
+        *size=sizeof(stored_save)-(truncate_read?1:0);
         memcpy(out,&stored_save,*size);
         return ESP_OK;
     }
@@ -169,6 +200,14 @@ static esp_err_t nvs_get_blob(nvs_handle_t handle,const char *key,void *out,size
 bool starter_script_available(starter_script_route_t route);
 static esp_err_t store(const char *key,const void *data,size_t size)
 {
+    assert(!psram_stack && "flash write on a PSRAM stack");
+    if (!strcmp(key,"s_aquarm")) {
+        assert(size==sizeof(stored_save));
+        if (fail_write) return ESP_ERR_TIMEOUT;
+        memcpy(&stored_save,data,size);
+        ++saves;
+        return ESP_OK;
+    }
     assert(!starter_script_available(SCRIPT_COMPANION));
     unsigned slot=slot_index(key);
     assert(size<=sizeof(slots[slot]));
@@ -183,6 +222,11 @@ enum { SCRIPT_WALL_MISS_LIMIT=3 };
 static lua_app_frame_t s_frames[2],s_prepared_frame;
 static lua_app_input_t s_input;
 static unsigned s_front,s_script_entry;
+static atomic_bool s_exit_requested;
+static uint32_t s_startup_touch_epoch;
+static uint8_t aquarium_builtin_start[LUA_APP_SOURCE_MAX];
+static const uint8_t *aquarium_builtin_end;
+#include "script_startup_mailbox.inc"
 static bool s_pause_pending,s_script_paused,s_script_fault,s_touch_overflow;
 static uint64_t s_started_us,s_last_step_us,s_next_send_us;
 static size_t s_worker_memory,s_worker_peak;
@@ -190,8 +234,8 @@ static script_host_pointer_t s_pointer;
 static script_host_input_queue_t s_touch_queue;
 static lua_app_request_t s_last_consent;
 static uint32_t s_dispatched_invite,s_pending_approval;
-static const script_channel_t *s_channel;
-enum {SCRIPT_LOADER_ACTIVE=1,SCRIPT_FRAME_QUEUED,SCRIPT_FRAME_READY,
+static const starter_script_channel_t *s_channel;
+enum {SCRIPT_LOADER_QUEUED=1,SCRIPT_LOADER_READY,SCRIPT_LOADER_ACTIVE,SCRIPT_FRAME_QUEUED,SCRIPT_FRAME_READY,
       SCRIPT_MIN_UPDATE_US=30000,SCRIPT_SEND_US=80000};
 #define s_words words
 #include "script_steady_mailbox.inc"
@@ -232,7 +276,7 @@ static void render_page(void);
 #undef printf
 
 static void close_worker_vm(void) {assert(false);}
-static bool finish_startup(void) {assert(false);return false;}
+static unsigned starter_runtime_take_script_key(void) {return 0;}
 static void reject_package(unsigned route,lua_app_result_t reason) {(void)route;(void)reason;assert(false);}
 static void starter_script_detach(void) {release_canvas();}
 static void *xTaskGetCurrentTaskHandle(void) {return s_script_task;}
@@ -262,15 +306,17 @@ static esp_err_t control(const lua_app_request_t *request)
     s_pending_approval=0;
     return ESP_OK;
 }
-static const script_channel_t channel={.receive=receive,.send=send,.control=control,.session=session};
+static const starter_script_channel_t channel={.receive=receive,.send=send,.control=control,.session=session};
+bool starter_script_step(void);
 #include "script_steady_production.inc"
 
 static void release_canvas(void)
 {
-    if (s_canvas) checkpoint(clock_us,true);
+    if (s_has_frame) checkpoint(clock_us,true);
     if (s_canvas) close_app(&s_vm);
     s_canvas=NULL;
     s_has_frame=false;
+    s_loading=false;
     s_channel=NULL;
     atomic_store(&s_loader,SCRIPT_LOADER_IDLE);
     atomic_store(&s_package_owner,SCRIPT_PACKAGE_IDLE);
@@ -290,6 +336,8 @@ static void boot(void)
     s_companion_enabled=true;
     release_canvas();
     memset(s_saved,0,sizeof(s_saved));
+    s_save_owner=SCRIPT_ROUTES;
+    save_reads.full=save_replies.full=false;
     memset(words,0,sizeof(words));
     s_script_observation=(script_observation_t){0};
     s_script_observation_boot=s_script_observation_seq=s_script_metrics_generation=0;
@@ -315,35 +363,23 @@ static void frame(unsigned engine,bool builtin,uint32_t generation)
     assert(starter_script_available(SCRIPT_COMPANION));
     assert(record->generation==generation && parse(&s_program,record->bytes,record->size));
     assert(s_program.engine==engine);
-    if (builtin) {
-        s_program.source=rom;
-        s_program.length=rom_size;
-        s_program.expanded_length=0;
-        s_program.builtin_bytecode=true;
-    }
-    s_vm.engine.deadline_us=clock_us+SCRIPT_LOAD_WAIT_US;
-    assert(open_app(&s_vm,&s_program)==LUA_APP_OK);
-    load_app_save(&s_saved[SCRIPT_COMPANION],s_program.id);
-    memcpy(words,s_saved[SCRIPT_COMPANION].words,sizeof(words));
-    assert(words[1]==stored_save.words[1]);
+    psram_stack=true;
+    assert(starter_script_attach(SCRIPT_COMPANION,&s_page,&channel));
+    assert(s_loading && !s_has_frame);
+    psram_stack=false;
+    assert(service_script_saves());
+    psram_stack=true;
+    assert(!starter_script_step());
+    assert(atomic_load(&s_loader)==SCRIPT_LOADER_QUEUED);
+    assert(s_startup_input.words[1]==stored_save.words[1]);
     int32_t old_age=words[1];
-    lua_app_input_t first={.x=-1,.y=-1,.lifecycle=SCRIPT_START};
-    lua_app_frame_t prepared;
-    script_frame_timing_t timing;
-    assert(script_engine_prepare_frame(&s_vm.engine,&first,words,&prepared,true,&timing)==LUA_APP_OK);
-    assert(prepared.count && !prepared.send && !prepared.request.ticket);
-    memcpy(words,prepared.state,sizeof(words));
-    s_frames[s_front]=prepared;
-    s_steps=1;
-    s_canvas=&s_page;
-    s_channel=&channel;
-    s_input=(lua_app_input_t){.x=-1,.y=-1,.lifecycle=SCRIPT_RESUME,
-        .width=LUA_APP_WIDTH,.height=LUA_APP_HEIGHT};
-    s_has_frame=true;
-    s_started_us=s_last_step_us=clock_us;
-    ++s_script_entry;
-    atomic_store(&s_package_owner,SCRIPT_PACKAGE_DISPLAY);
-    atomic_store(&s_loader,SCRIPT_LOADER_ACTIVE);
+    s_vm.engine.deadline_us=s_started_us+SCRIPT_LOAD_WAIT_US;
+    assert(open_app(&s_vm,&s_load_program)==LUA_APP_OK);
+    s_load_result=prepare_first_frame();
+    assert(s_load_result==LUA_APP_OK && s_prepared_frame.count && !s_prepared_frame.request.ticket);
+    s_load_done=clock_us;
+    publish_startup();
+    assert(starter_script_step() && s_steps==1);
     s_next_save_us[SCRIPT_COMPANION]=clock_us+3000000;
     const unsigned starting_controls=controls;
     for (unsigned i=1;i<60;++i) {
@@ -372,9 +408,90 @@ static void frame(unsigned engine,bool builtin,uint32_t generation)
         ++s_generation; /* A queued old frame cannot alter rendering or state. */
         const unsigned committed=s_steps,saved_before=saves;
         assert(!starter_script_step() && s_steps==committed && !s_canvas);
-        assert(s_script_fault && controls==starting_controls+1 && !sends && saves==saved_before+1);
+        assert(s_script_fault && controls==starting_controls+1 && !sends && saves==saved_before);
     }
+    psram_stack=false;
+    assert(service_script_saves());
     script_publish_observation(&media);
+}
+
+static void save_faults(void)
+{
+    const script_save_t known=stored_save;
+    const unsigned prior_saves=saves;
+    for (unsigned fault=0;fault<6;++fault) {
+        psram_stack=true;
+        assert(starter_script_attach(SCRIPT_COMPANION,&s_page,&channel));
+        if (fault==0 || fault==1) {
+            fail_read=fault==0;
+            truncate_read=fault==1;
+        }
+        if (fault==2) clock_us+=SCRIPT_LOAD_WAIT_US;
+        if (fault==4) {
+            assert(starter_script_install()==ESP_ERR_INVALID_STATE);
+            assert(starter_script_rollback(SCRIPT_COMPANION)==ESP_ERR_INVALID_STATE);
+        }
+        psram_stack=false;
+        assert(service_script_saves());
+        fail_read=truncate_read=false;
+        psram_stack=true;
+        if (fault==3) ++s_generation; /* NVS succeeded but the session changed. */
+        if (fault==4) {
+            release_canvas();
+            assert(starter_script_attach(SCRIPT_COMPANION,&s_page,&channel));
+            assert(!starter_script_step() && atomic_load(&s_loader)==SCRIPT_LOADER_IDLE);
+            release_canvas();
+        } else if (fault==5) {
+            clock_us+=SCRIPT_LOAD_WAIT_US; /* The valid answer arrived too late to display. */
+        } else {
+            assert(!starter_script_step() && !s_canvas);
+        }
+        if (fault==5) assert(!starter_script_step() && !s_canvas);
+        psram_stack=false;
+        assert(!memcmp(&stored_save,&known,sizeof(known)) && saves==prior_saves);
+    }
+    save_reads.full=save_replies.full=false;
+
+    /* A missing key is a legitimate empty save, subject to the regular
+       first-frame and checkpoint rules. Restore the fixture for the run. */
+    stored_save=(script_save_t){0};
+    psram_stack=true;
+    assert(starter_script_attach(SCRIPT_COMPANION,&s_page,&channel));
+    psram_stack=false;
+    assert(service_script_saves());
+    psram_stack=true;
+    assert(!starter_script_step() && s_save_ready && !words[0] && !words[1]);
+    release_canvas();
+    psram_stack=false;
+    stored_save=known;
+    s_save_owner=SCRIPT_ROUTES;
+}
+
+static void reattach_pending(void)
+{
+    assert(s_has_frame && s_save_owner==SCRIPT_COMPANION);
+    const unsigned already_read=reads;
+    const int32_t committed=words[1];
+    const int32_t on_disk=stored_save.words[1];
+    assert(committed>on_disk);
+    psram_stack=true;
+    release_canvas();
+    assert(save_writes[SCRIPT_COMPANION].full);
+    assert(starter_script_attach(SCRIPT_COMPANION,&s_page,&channel));
+    assert(!starter_script_step() && s_startup_input.words[1]==committed);
+    assert(reads==already_read && stored_save.words[1]==on_disk);
+    release_canvas();
+    s_save_owner=SCRIPT_ROUTES;
+    assert(starter_script_attach(SCRIPT_COMPANION,&s_page,&channel));
+    psram_stack=false;
+    fail_write=true;
+    assert(!service_script_saves() && save_writes[SCRIPT_COMPANION].full);
+    assert(reads==already_read && stored_save.words[1]==on_disk);
+    psram_stack=true;
+    assert(!starter_script_step() && !s_canvas);
+    psram_stack=false;
+    fail_write=false;
+    assert(service_script_saves() && stored_save.words[1]==committed);
 }
 
 static size_t read_bytes(const char *path,void *output,size_t capacity)
@@ -395,9 +512,18 @@ int main(int argc,char **argv)
         fixture[i].size=read_bytes(argv[1+i*2],fixture[i].bytes,sizeof(fixture[i].bytes));
         assert(decode_hex(argv[2+i*2],fixture[i].digest,32));
     }
-    rom_size=read_bytes(argv[5],rom,sizeof(rom));
+    rom_size=read_bytes(argv[5],aquarium_builtin_start,sizeof(aquarium_builtin_start));
+    aquarium_builtin_end=aquarium_builtin_start+rom_size;
+    for (unsigned route=0;route<SCRIPT_ROUTES;++route) save_writes[route].size=sizeof(script_save_t);
+    save_reads.size=sizeof(script_save_request_t);
+    save_replies.size=sizeof(script_save_reply_t);
+    s_save_reads=&save_reads;
+    s_save_replies=&save_replies;
     FILE *sequence=fopen(argv[6],"r");
     assert(sequence);
+    const unsigned char nonempty[24]={'a','q','u','a','r','m',0,0,0,0,0,0,1,0,0,0};
+    _Static_assert(sizeof(stored_save)==sizeof(nonempty),"serialized save format");
+    memcpy(&stored_save,nonempty,sizeof(nonempty));
     boot();
     char line[256];
     while (fgets(line,sizeof(line),sequence)) {
@@ -416,6 +542,10 @@ int main(int argc,char **argv)
             char *install[]={"script-app","install"};
             assert(command_script_app(2,install)==ESP_OK && writes==before+1);
             /* The host sees no receipt. It can only re-observe and reboot. */
+        } else if (!strcmp(args[0],"save-faults")) {
+            save_faults();
+        } else if (!strcmp(args[0],"reattach-pending")) {
+            reattach_pending();
         } else if (!strcmp(args[0],"observe")) {
             char *status[]={"script-app","status"};
             reply[0]=0;
@@ -441,9 +571,12 @@ int main(int argc,char **argv)
             assert(queued==1);
             if (busy) clock_us+=116273;
             busy=false;
+            psram_stack=true;
             script_ui_apply_batch(&queue[0].request,1,false);
+            psram_stack=false;
             assert((atomic_load(&s_script_receipt)&7U)==SCRIPT_UI_APPLIED);
             queued=0;
+            assert(service_script_saves());
             script_publish_observation(&media);
         } else {
             assert(!strcmp(args[0],"frame") && count==4);
@@ -451,5 +584,5 @@ int main(int argc,char **argv)
         }
     }
     assert(!fclose(sequence) && writes==3 && boots==3 && saves==6 && words[1]>=5);
-    puts("continuous console replay: busy LVGL, ROM, USB Lua/Python, restart, rollback and restart");
+    puts("continuous console replay: nonempty save, read errors, stale/late entry, pending save, busy LVGL, ROM, USB Lua/Python, restart and rollback");
 }
