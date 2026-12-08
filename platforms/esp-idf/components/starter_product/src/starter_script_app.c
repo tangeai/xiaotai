@@ -324,6 +324,11 @@ bool starter_script_step(void)
     s_input.remote = -1;
     s_input.online = s_channel && s_channel->receive(s_program.id, &s_input.remote);
     s_input.has_remote = s_input.online && s_input.remote != -1;
+    s_input.guest = false;
+    s_input.generation = 0;
+    s_input.authorized = s_program.rtc && s_channel && s_channel->control && s_channel->session;
+    if (s_input.authorized) s_channel->session(&s_input);
+    s_input.can_send = s_input.online && now >= s_next_send_us;
     lua_app_result_t result = lua_app_step(&s_vm, &s_input, s_words, next);
     uint32_t wall = now_us(NULL) - now;
     if (wall > s_max_attempt_us) s_max_attempt_us = wall;
@@ -338,6 +343,11 @@ bool starter_script_step(void)
     }
     if (wall > s_max_step_us) s_max_step_us = wall;
     memcpy(s_words, next->state, sizeof(s_words));
+    s_input.intent = LUA_APP_NO_ACTION;
+    s_input.consent = 0;
+    s_input.receipt = next->request.ticket;
+    s_input.receipt_status = next->request.ticket && s_input.authorized
+        ? s_channel->control(&next->request) : 0;
 #else
     s_input.tick = ((now - s_started_us) / (SCRIPT_PERIOD_MS * 1000U)) % INT32_MAX;
     s_input.remote = -1;
@@ -548,6 +558,15 @@ esp_err_t starter_script_install(void)
 
 
 #ifdef CONFIG_STARTER_LUA_APP
+bool starter_script_consent(lua_app_action_t action, uint32_t handle)
+{
+    if (!handle || !s_canvas || !s_program.rtc || !s_channel || !s_channel->control) return false;
+    if (s_input.intent != LUA_APP_NO_ACTION) return true;
+    s_input.intent = action;
+    s_input.consent = handle;
+    return true;
+}
+
 esp_err_t starter_script_rollback(starter_script_route_t route)
 {
     s_upload_open = false;

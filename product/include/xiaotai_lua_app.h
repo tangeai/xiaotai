@@ -6,20 +6,39 @@
 #include <stdint.h>
 
 enum {
-    LUA_APP_API = 1, LUA_APP_ID = 6, LUA_APP_SOURCE_MAX = 4096,
-    LUA_APP_PACKAGE_MAX = LUA_APP_SOURCE_MAX + 12, LUA_APP_MEMORY_MAX = 64 * 1024,
+    LUA_APP_API = 1, LUA_APP_ID = 6, LUA_APP_SOURCE_MAX = 8192,
+    LUA_APP_PACKAGE_MAX = 4096 + 12, LUA_APP_MEMORY_MAX = 64 * 1024,
     LUA_APP_WIDTH = 304, LUA_APP_HEIGHT = 192, LUA_APP_SHAPES = 64, LUA_APP_SAVE_WORDS = 4,
 };
 
 typedef struct {
     const char *source;
     size_t length;
+    size_t expanded_length;
     char id[LUA_APP_ID];
+    bool rtc;
 } lua_app_package_t;
+
+typedef enum {
+    LUA_APP_NO_ACTION, LUA_APP_ACCEPT, LUA_APP_REJECT, LUA_APP_MUTE, LUA_APP_UNMUTE, LUA_APP_LEAVE,
+} lua_app_action_t;
+
+typedef struct {
+    lua_app_action_t action;
+    uint32_t handle, ticket;
+} lua_app_request_t;
 
 typedef struct {
     int32_t ms, x, y, remote;
-    bool online, has_remote;
+    uint32_t generation;
+    bool online, has_remote, guest, can_send;
+    bool mic, authorized;
+    unsigned phase;
+    uint32_t invite, session, consent, receipt;
+    lua_app_action_t intent;
+    int receipt_status;
+    unsigned contacts;
+    const char (*names)[32];
 } lua_app_input_t;
 
 typedef struct {
@@ -33,6 +52,7 @@ typedef struct {
     int32_t state[LUA_APP_SAVE_WORDS], message;
     unsigned count, pixels;
     bool send;
+    lua_app_request_t request;
 } lua_app_frame_t;
 
 typedef enum {
@@ -50,6 +70,8 @@ typedef struct {
     size_t bytes, peak;
     uint64_t started;
     unsigned checks;
+    uint32_t ticket;
+    bool rtc;
     lua_app_result_t fault;
 } lua_app_t;
 

@@ -348,9 +348,47 @@ static void aqua_script_send(const char id[XAP_ID_SIZE], int32_t value)
     starter_runtime_aquarium_script_write(s_aqua_latest_view.visit_generation, id, value);
 }
 
+#ifdef CONFIG_STARTER_LUA_APP
+static void aqua_script_session(lua_app_input_t *state)
+{
+    state->guest = s_aqua_latest_view.remote_motion;
+    state->phase = s_aqua_latest_view.phase;
+    state->invite = s_aqua_latest_view.approval_generation;
+    state->session = s_aqua_latest_view.visit_generation;
+    state->generation = state->online ? state->session : 0;
+    state->mic = s_aqua_latest_view.mic_enabled;
+    static char names[8][32];
+    static unsigned count;
+    static int64_t next_read;
+    int64_t now = monotonic_ms();
+    if (now >= next_read && starter_runtime_aquarium_contact_names(names, &count))
+        next_read = now + 1000;
+    state->names = names;
+    state->contacts = count;
+}
+
+static esp_err_t aqua_script_control(const lua_app_request_t *request)
+{
+    aquarium_view_t view;
+    if (!starter_runtime_aquarium_snapshot(&view)) return ESP_ERR_INVALID_STATE;
+    if (request->action == LUA_APP_ACCEPT || request->action == LUA_APP_REJECT) {
+        if (request->handle != view.approval_generation) return ESP_ERR_INVALID_STATE;
+        return starter_runtime_aquarium_decision(request->action == LUA_APP_ACCEPT, request->handle);
+    }
+    if (request->handle != view.visit_generation) return ESP_ERR_INVALID_STATE;
+    if (request->action == LUA_APP_LEAVE) return starter_runtime_aquarium_leave(request->handle);
+    if (request->action == LUA_APP_MUTE || request->action == LUA_APP_UNMUTE)
+        return starter_runtime_aquarium_set_mic(request->handle, request->action == LUA_APP_UNMUTE);
+    return ESP_ERR_INVALID_ARG;
+}
+#endif
+
 static const starter_script_channel_t s_aqua_script_channel = {
     .receive = aqua_script_receive,
     .send = aqua_script_send,
+#ifdef CONFIG_STARTER_LUA_APP
+    .session = aqua_script_session, .control = aqua_script_control,
+#endif
 };
 static bool s_aqua_script_controls_ready;
 #endif
@@ -422,6 +460,10 @@ static bool aqua_handle_decision(lv_event_t *event,product_action_t action)
         if (release.x<target.x1||release.x>target.x2||release.y<target.y1||release.y>target.y2)
             return true;
     }
+#ifdef CONFIG_STARTER_LUA_APP
+    if (starter_script_consent(action == ACTION_AQUARIUM_ACCEPT ? LUA_APP_ACCEPT : LUA_APP_REJECT,
+                               view.approval_generation)) return true;
+#endif
     if (starter_runtime_aquarium_decision(action==ACTION_AQUARIUM_ACCEPT,
                                          s_aqua_draw_view.approval_generation)==ESP_OK) {
         s_aqua_decision_sent=true;
@@ -535,6 +577,12 @@ static void aqua_header_click(lv_event_t *event)
     }
     if (!open || (action != ACTION_AQUARIUM_CLOSE &&
          (view.phase != expected || aqua_controls_view()->phase != expected))) return;
+#ifdef CONFIG_STARTER_LUA_APP
+    if (action == ACTION_AQUARIUM_CLOSE && view.visit_generation &&
+        starter_script_consent(LUA_APP_LEAVE, view.visit_generation)) return;
+    if (action == ACTION_AQUARIUM_MIC && view.visit_generation == aqua_controls_view()->visit_generation &&
+        starter_script_consent(view.mic_enabled ? LUA_APP_MUTE : LUA_APP_UNMUTE, view.visit_generation)) return;
+#endif
     if (action == ACTION_AQUARIUM_MIC) {
         if (view.visit_generation == aqua_controls_view()->visit_generation)
             (void)starter_runtime_aquarium_microphone(view.visit_generation, false);

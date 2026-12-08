@@ -365,10 +365,15 @@ static void aqua_action(const runtime_event_t *event)
             platform_client_mqtt_connected())
             (void)aquarium_decide(&s_aqua,action==STARTER_AQUARIUM_ACCEPT);
     }
-    else if (action==STARTER_AQUARIUM_RETURN) aquarium_return(&s_aqua);
+    else if (action==STARTER_AQUARIUM_RETURN) {
+        if (!event->request_tag || event->request_tag == s_aqua.generation)
+            aquarium_return(&s_aqua);
+    }
     else if (action==STARTER_AQUARIUM_MIC) {
-        if (event->request_tag && event->request_tag == s_aqua.generation && s_aqua.linked)
-            (void)aquarium_local_mic(&s_aqua, !event->flag && !s_aqua.mic_enabled);
+        if (event->request_tag && event->request_tag == s_aqua.generation && s_aqua.linked) {
+            const bool enabled = event->generation ? event->flag : !event->flag && !s_aqua.mic_enabled;
+            (void)aquarium_local_mic(&s_aqua, enabled);
+        }
     }
     else if (action==STARTER_AQUARIUM_FEED&&event->flag)
         (void)aquarium_feed_at(&s_aqua,(uint16_t)(event->request_tag>>16),(uint16_t)event->request_tag);
@@ -455,6 +460,38 @@ esp_err_t starter_runtime_aquarium_microphone(uint32_t visit_generation, bool mu
         .request_tag=visit_generation,.flag=mute_only};
     return queue_event(&event)?ESP_OK:ESP_ERR_TIMEOUT;
 }
+
+#ifdef CONFIG_STARTER_LUA_APP
+bool starter_runtime_aquarium_contact_names(char names[8][32], unsigned *count)
+{
+    if (!s_product_mutex || xSemaphoreTake(s_product_mutex, 0) != pdTRUE) return false;
+    *count = 0;
+    for (unsigned i = 0; i < s_product_snapshot.contact_count && *count < 8; ++i) {
+        const starter_product_contact_t *contact = &s_product_snapshot.contacts[i];
+        if (contact->source != STARTER_CONTACT_DEVICE) continue;
+        snprintf(names[*count], sizeof(names[*count]), "%.31s", contact->name);
+        ++*count;
+    }
+    xSemaphoreGive(s_product_mutex);
+    return true;
+}
+
+esp_err_t starter_runtime_aquarium_set_mic(uint32_t visit_generation, bool on)
+{
+    if (!visit_generation) return ESP_ERR_INVALID_ARG;
+    runtime_event_t event={.type=EVENT_AQUARIUM,.command=STARTER_AQUARIUM_MIC,
+        .request_tag=visit_generation,.generation=visit_generation,.flag=on};
+    return queue_event(&event)?ESP_OK:ESP_ERR_TIMEOUT;
+}
+
+esp_err_t starter_runtime_aquarium_leave(uint32_t visit_generation)
+{
+    if (!visit_generation) return ESP_ERR_INVALID_ARG;
+    runtime_event_t event={.type=EVENT_AQUARIUM,.command=STARTER_AQUARIUM_RETURN,
+        .request_tag=visit_generation};
+    return queue_event(&event)?ESP_OK:ESP_ERR_TIMEOUT;
+}
+#endif
 
 esp_err_t starter_runtime_aquarium_action(starter_aquarium_action_t action, uint8_t argument)
 {

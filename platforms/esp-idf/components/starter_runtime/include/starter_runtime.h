@@ -25,6 +25,11 @@ typedef enum {
 esp_err_t starter_runtime_aquarium_action(starter_aquarium_action_t action, uint8_t argument);
 esp_err_t starter_runtime_aquarium_decision(bool accept, uint32_t approval_generation);
 esp_err_t starter_runtime_aquarium_microphone(uint32_t visit_generation, bool mute_only);
+#ifdef CONFIG_STARTER_LUA_APP
+esp_err_t starter_runtime_aquarium_set_mic(uint32_t visit_generation, bool on);
+esp_err_t starter_runtime_aquarium_leave(uint32_t visit_generation);
+bool starter_runtime_aquarium_contact_names(char names[8][32], unsigned *count);
+#endif
 void starter_runtime_aquarium_foreground(bool visible);
 bool starter_runtime_aquarium_snapshot(aquarium_view_t *view);
 #if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)

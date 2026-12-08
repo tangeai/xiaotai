@@ -10,7 +10,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
-from lua_app import pack, verify
+from lua_app import pack, unpack, verify
 
 
 class LuaAppTest(unittest.TestCase):
@@ -19,9 +19,19 @@ class LuaAppTest(unittest.TestCase):
         verify(data, hashlib.sha256(data).hexdigest())
         with self.assertRaises(ValueError):
             verify(data, "0" * 64)
-        for invalid in (b"\x1bLua", b"one\0two", b"", b"a" * 4097):
+        for invalid in (b"\x1bLua", b"one\0two", b"", b"a" * 8193):
             with self.assertRaises(ValueError):
                 pack("blocks", invalid)
+
+    def test_bounded_compressed_source(self):
+        source = b"-- repeated premise\n" * 250
+        data = pack("aquarm", source, rtc=True)
+        self.assertEqual(data[11], 3)
+        self.assertEqual(unpack(data[12:]), source)
+        verify(data, hashlib.sha256(data).hexdigest())
+        damaged = data[:14] + b"\x80\x00\x00"
+        with self.assertRaises(ValueError):
+            verify(damaged, hashlib.sha256(damaged).hexdigest())
 
     def test_runtime(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -39,7 +49,7 @@ class LuaAppTest(unittest.TestCase):
             packages = []
             for name, app_id in (("blocks", "blocks"), ("aquarium", "aquarm")):
                 path = output / f"{name}.luaapp"
-                path.write_bytes(pack(app_id, (ROOT / f"product/lua_apps/{name}.lua").read_bytes()))
+                path.write_bytes(pack(app_id, (ROOT / f"product/lua_apps/{name}.lua").read_bytes(), rtc=name == "aquarium"))
                 packages.append(path)
             subprocess.run([exe, *packages], check=True, timeout=20)
 
