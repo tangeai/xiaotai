@@ -188,13 +188,14 @@ static void starter_script_companion_enabled(bool mode)
     if (!mode) release_canvas();
 }
 static unsigned injected_work_wall,injected_work_cpu,cpu_probes;
+static bool observe_empty_fixture;
 static unsigned esp_cpu_get_core_id(void) {return 1;}
 #ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
 static unsigned esp_clk_cpu_freq(void) {return 240000000;}
 esp_err_t starter_script_compare(const char *mode,unsigned seconds);
 esp_err_t starter_script_compare_dump(unsigned offset);
 #endif
-bool starter_script_profile_begin(void) {cpu_probes=0;return injected_work_wall!=0;}
+bool starter_script_profile_begin(void) {cpu_probes=0;return injected_work_wall!=0 || observe_empty_fixture;}
 uint64_t starter_script_profile_us(void *unused)
 {
     (void)unused;
@@ -418,15 +419,28 @@ static void compare_window_fixture(void)
     compare_expire(clock_us);
     assert(starter_script_compare_dump(0)==ESP_OK);
     assert(!strcmp(s_compare.reason,"elapsed"));
+    assert(starter_script_compare("normal",1)==ESP_OK);
     queue_steady_frame(clock_us);
     prepare_steady_frame();
     assert(receive_steady_frame() && s_front!=(front) && s_steps==steps+1);
+    assert(s_compare.count==1 && s_compare_frames[0].presentation==COMPARE_SHOWN);
+    assert(starter_script_compare("off",0)==ESP_OK);
+    compare_expire(clock_us);
+    assert(!strcmp(s_compare.reason,"off"));
 
     assert(starter_script_compare("empty",1)==ESP_OK);
     clock_us=s_last_step_us+33000;
     queue_steady_frame(clock_us);
     prepare_steady_frame();
     assert(receive_steady_frame() && s_compare_empty.language==SCRIPT_HOST_LUA);
+    assert(s_compare_frames[0].empty_cpu_us==UINT32_MAX);
+    observe_empty_fixture=true;
+    clock_us=s_last_step_us+33000;
+    queue_steady_frame(clock_us);
+    prepare_steady_frame();
+    observe_empty_fixture=false;
+    assert(receive_steady_frame() && s_compare_frames[1].empty_cpu_us==0 &&
+           s_compare_frames[1].presentation==COMPARE_SUPPRESSED);
     const unsigned old_controls=controls;
     s_pending_approval=987;
     assert(starter_script_consent(LUA_APP_ACCEPT,987));
