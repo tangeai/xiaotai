@@ -440,6 +440,20 @@ static const char *read_source(lua_State *vm,void *context,size_t *size)
     return start;
 }
 
+/* The writer is available only to the owning host. No binary input flag or
+ * compiled artifact can be supplied by a USB package. */
+static int dump_chunk(lua_State *vm,const void *bytes,size_t size,void *context)
+{
+    lua_app_t *app=current(vm);
+    lua_compiled_output_t *out=context;
+    if (size>out->capacity-out->size) return 1;
+    if ((!out->size || (out->size+size)/512!=out->size/512) &&
+        script_load_wait_check(app->load,app->clock(app->clock_context),8000)!=LUA_APP_OK) return 1;
+    memcpy(out->bytes+out->size,bytes,size);
+    out->size+=size;
+    return 0;
+}
+
 static int bootstrap(lua_State *vm)
 {
     const lua_app_package_t *package = lua_touserdata(vm, 1);
@@ -484,6 +498,15 @@ static int bootstrap(lua_State *vm)
     now=app->clock(app->clock_context);
     budget=script_load_end(app->load,now);
     if (budget!=LUA_APP_OK) return fail(vm,budget);
+    lua_compiled_output_t *out=app->load->compiled_output;
+    if (out && !package->builtin_bytecode) {
+        script_load_begin(app->load,SCRIPT_LOAD_DUMP,now);
+        const int dumped=lua_dump(vm,dump_chunk,out,1);
+        now=app->clock(app->clock_context);
+        budget=script_load_end(app->load,now);
+        if (dumped || budget!=LUA_APP_OK) out->size=0;
+        if (budget==LUA_APP_EXPIRED) return fail(vm,budget);
+    }
     script_load_begin(app->load,SCRIPT_LOAD_TOP,now);
     app->started=now;
     app->checks=0;
@@ -510,9 +533,11 @@ lua_app_result_t lua_app_open_measured(lua_app_t *app,const lua_app_package_t *p
                                       lua_app_clock_t clock,void *context,script_load_stats_t *stats)
 {
     if (!app || app->vm || !package || !package->source || !package->length ||
-        package->length>LUA_APP_SOURCE_MAX || package->expanded_length>LUA_APP_SOURCE_MAX ||
+        package->length>(package->builtin_bytecode?LUA_APP_COMPILED_MAX:LUA_APP_SOURCE_MAX) ||
+        package->expanded_length>LUA_APP_SOURCE_MAX ||
         !clock || !stats || (package->builtin_bytecode && package->expanded_length))
         return LUA_APP_INVALID;
+    if (stats->compiled_output) stats->compiled_output->size=0;
     *app=(lua_app_t){.clock=clock,.clock_context=context,.rtc=package->rtc,.load=stats,
         .permissions=package->permissions | (package->rtc?SCRIPT_HOST_RTC:0)};
     lua_app_package_t source=*package;
@@ -547,7 +572,10 @@ lua_app_result_t lua_app_open_measured(lua_app_t *app,const lua_app_package_t *p
     if (expanded) allocate(app,expanded,package->expanded_length,0);
     stats->peak=app->peak;
     app->load=NULL;
-    if (status!=LUA_APP_OK) lua_app_close(app);
+    if (status!=LUA_APP_OK) {
+        if (stats->compiled_output) stats->compiled_output->size=0;
+        lua_app_close(app);
+    }
     return status;
 }
 

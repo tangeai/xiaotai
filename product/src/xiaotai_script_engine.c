@@ -9,7 +9,8 @@ lua_app_result_t script_engine_open(script_engine_t *engine,const lua_app_packag
 {
     if (!engine || engine->language || !package) return LUA_APP_INVALID;
     engine->load=(script_load_stats_t){.probe_cpu=engine->probe_cpu,.is_canceled=engine->is_canceled,
-                                      .deadline_us=engine->deadline_us,.compile_cpu_us=engine->compile_cpu_us};
+                                      .deadline_us=engine->deadline_us,.compile_cpu_us=engine->compile_cpu_us,
+                                      .compiled_output=engine->compiled_output};
     lua_app_result_t result=LUA_APP_INVALID;
     if (package->engine==SCRIPT_HOST_LUA)
         result=lua_app_open_measured(&engine->lua,package,clock,context,&engine->load);
@@ -22,6 +23,7 @@ lua_app_result_t script_engine_open(script_engine_t *engine,const lua_app_packag
     (void)heap;
     (void)stack_top;
 #endif
+    engine->load.compiled_output=NULL;
     if (result==LUA_APP_OK) {
         engine->language=package->engine;
         engine->first_frame_pending=true;

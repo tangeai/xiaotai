@@ -19,6 +19,8 @@ USB_REPLY_TIMEOUT = 12
 USB_REPLY_LIMIT = 65536
 USB_APPEND_BYTES = 20
 PROMPT = b"starter> "
+WATCHDOG = re.compile(rb"E \(\d+\) task_wdt: ")
+WATCHDOG_STACK = re.compile(rb"Backtrace:(?: +0x[\da-fA-F]+:0x[\da-fA-F]+)+ *")
 CSI = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
 FIRMWARE_ID = re.compile(
     rb"Firmware: version=([!-~]+) built=[A-Za-z]{3} +[0-9]{1,2} [0-9]{4}"
@@ -124,6 +126,8 @@ class USBConsole:
 
         deadline = time.monotonic() + USB_REPLY_TIMEOUT
         received = len(self.pending)
+        watchdog_tail = None
+        watchdog_stack_seen = False
         while time.monotonic() < deadline and received <= USB_REPLY_LIMIT:
             line, newline, remaining = self.pending.partition(b"\n")
             if not newline:
@@ -146,6 +150,24 @@ class USBConsole:
                 line = CSI.sub(b"", line).rsplit(b"\r", 1)[-1]
                 while line.startswith(PROMPT):
                     line = line[len(PROMPT):].lstrip(b" ")
+                if watchdog_tail is not None:
+                    if WATCHDOG_STACK.fullmatch(line):
+                        watchdog_stack_seen = True
+                        continue
+                    if not line or WATCHDOG.match(line):
+                        continue
+                    if watchdog_stack_seen and line == watchdog_tail:
+                        echo = False
+                        watchdog_tail = None
+                        continue
+                    watchdog_tail = None
+                if acknowledged and command.startswith(b"script-app append "):
+                    watchdog = WATCHDOG.search(line)
+                    if watchdog and 0 < watchdog.start() < len(command) and command.startswith(line[:watchdog.start()]):
+                        if line[watchdog.end():].startswith(b"Task watchdog got triggered."):
+                            watchdog_tail = command[watchdog.start():]
+                            watchdog_stack_seen = False
+                            continue
                 if acknowledged and line.startswith(b"script-app ") and PROMPT in line:
                     raise ValueError(f"{name} interrupted: prompt inside command echo")
                 if line == command:

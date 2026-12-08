@@ -6,7 +6,7 @@
 #include <stdint.h>
 
 enum {
-    LUA_APP_API = 1, LUA_APP_ID = 6, LUA_APP_SOURCE_MAX = 8192,
+    LUA_APP_API = 1, LUA_APP_ID = 6, LUA_APP_SOURCE_MAX = 8192, LUA_APP_COMPILED_MAX = 16 * 1024,
     LUA_APP_PACKAGE_MAX = 4096 + 20, LUA_APP_MEMORY_MAX = 64 * 1024,
     LUA_APP_WIDTH = 304, LUA_APP_HEIGHT = 192, LUA_APP_SHAPES = 64, LUA_APP_SAVE_WORDS = 4,
 };
@@ -79,7 +79,7 @@ typedef enum {
 
 typedef uint64_t (*lua_app_clock_t)(void *);
 #define SCRIPT_CPU_UNAVAILABLE UINT64_MAX
-typedef enum { SCRIPT_LOAD_VM, SCRIPT_LOAD_UNPACK, SCRIPT_LOAD_COMPILE, SCRIPT_LOAD_TOP,
+typedef enum { SCRIPT_LOAD_VM, SCRIPT_LOAD_UNPACK, SCRIPT_LOAD_COMPILE, SCRIPT_LOAD_TOP, SCRIPT_LOAD_DUMP,
                SCRIPT_LOAD_PHASES } script_load_phase_t;
 enum { SCRIPT_LOAD_TOP_US=12000, SCRIPT_LOAD_COMPILE_US=40000, SCRIPT_PACKAGE_COMPILE_US=100000,
        SCRIPT_LOAD_WAIT_US=300000, SCRIPT_STEP_US=3000, SCRIPT_FIRST_CPU_US=6000 };
@@ -92,6 +92,11 @@ typedef struct {
 } script_cpu_sections_t;
 
 typedef struct {
+    char *bytes;
+    size_t capacity, size;
+} lua_compiled_output_t;
+
+typedef struct {
     uint64_t us[SCRIPT_LOAD_PHASES], started;
     uint64_t cpu_us[SCRIPT_LOAD_PHASES], cpu_started;
     uint64_t cpu_elapsed;
@@ -101,6 +106,7 @@ typedef struct {
     script_load_phase_t phase;
     unsigned step_cpu_us, step_wall_us, compile_cpu_us, templates, hook_checks, compile_allocations;
     script_cpu_sections_t *sections;
+    lua_compiled_output_t *compiled_output;
     size_t peak, compile_peak;
     bool cpu_missing;
 } script_load_stats_t;
@@ -193,7 +199,7 @@ static inline unsigned script_compile_quota(const script_load_stats_t *stats)
 
 static inline lua_app_result_t script_load_end(script_load_stats_t *stats, uint64_t now)
 {
-    const unsigned limit[]={20000,8000,script_compile_quota(stats),SCRIPT_LOAD_TOP_US};
+    const unsigned limit[]={20000,8000,script_compile_quota(stats),SCRIPT_LOAD_TOP_US,8000};
     uint64_t cpu=stats->probe_cpu?stats->probe_cpu(NULL):0;
     stats->us[stats->phase]=now-stats->started;
     lua_app_result_t result=script_load_budget(stats,now,limit[stats->phase],cpu);

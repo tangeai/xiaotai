@@ -191,7 +191,8 @@ static struct {char version[32];uint8_t digest[32];uint32_t generation;} s_quara
 typedef struct {int engine;} vm_t;
 static vm_t s_vm;
 static lua_app_package_t s_program,s_load_program;
-static atomic_uint s_loader, s_package_owner;
+static atomic_uint s_loader, s_package_owner,s_trial_state;
+enum { SCRIPT_TRIAL_IDLE };
 enum { SCRIPT_PACKAGE_IDLE };
 typedef lua_app_input_t app_input_t;
 typedef int lv_disp_t;
@@ -209,10 +210,17 @@ static struct {size_t memory,peak;} s_frame_profile;
 static unsigned s_route,s_steps,s_failures,s_front,draws,width=304,key;
 static uint32_t s_script_entry,s_startup_touch_epoch;
 static uint64_t tick,s_started_us,s_load_done,s_load_queued,s_load_handoff_us,s_last_step_us;
+static uint64_t s_startup_limit_us=300000;
 static int32_t s_words[LUA_APP_SAVE_WORDS];
 static lua_app_frame_t s_frames[2],s_prepared_frame;
 static lua_app_input_t s_input;
 static script_record_t s_cached[2]={{.generation=1},{.generation=2}};
+static bool s_load_compiled;
+static unsigned s_load_key;
+static unsigned compiled_key(unsigned route,const script_record_t *record)
+    {(void)route;return record->generation;}
+static bool select_compiled(lua_app_package_t *program,unsigned route,const script_record_t *record)
+    {(void)program;(void)route;(void)record;return false;}
 static uint8_t s_slot[2];
 static struct {unsigned phase;} s_last_load;
 typedef struct {
@@ -916,7 +924,8 @@ int main(void)
 
         version = "2.1.2+build.173"
         cases = ("accept", "dumb", "usb-reset", "wrong", "suffix", "stale", "log", "truncated", "bad-sha", "reject",
-                 "short-version", "short-install", "lost-install", "nested-prompt", "stale-ack")
+                 "short-version", "short-install", "lost-install", "nested-prompt", "stale-ack",
+                 "watchdog-echo", "watchdog-corrupt")
         for case in cases:
             with self.subTest(case=case):
                 self.exercise_usb_pty(case, version, data, digest)
@@ -1021,6 +1030,15 @@ int main(void)
                             send(prompt, command[:220], prompt[:3], prompt[3:], command[220:],
                                  b"\r\nUnrecognized command\r\n", prompt)
                             continue
+                        if command.startswith(b"script-app append 0 ") and case in ("watchdog-echo", "watchdog-corrupt"):
+                            suffix = command[16:] if case == "watchdog-echo" else command[16:] + b"00"
+                            send(prompt, command[:16],
+                                 b"E (33760) task_wdt: Task watchdog got triggered. The following tasks/users did not reset the watchdog in time:\r\n",
+                                 b"E (33760) task_wdt:  - IDLE0 (CPU 0)\r\n",
+                                 b"E (33760) task_wdt: Print CPU 0 (current core) backtrace\r\n\r\n",
+                                 b"Backtrace: 0x42133ADA:0x3FCA0710 0x42133F00:0x3FCA0730\r\n\r\n",
+                                 suffix + b"\r\nscript-app requested\r\n", prompt)
+                            continue
                         if command.startswith(b"script-app append 0 ") and case == "nested-prompt":
                             split = min(220, len(command) - 8)
                             send(prompt, command[:split], prompt[:4], prompt[4:], command[split:],
@@ -1087,7 +1105,7 @@ int main(void)
                     result = subprocess.run(cli, capture_output=True, text=True, timeout=5 + len(data) / 500)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertEqual((rx.read_bytes(), tx.read_bytes()), original)
-            elif case in ("accept", "dumb", "usb-reset"):
+            elif case in ("accept", "dumb", "usb-reset", "watchdog-echo"):
                 with patch("script_app.USB_REPLY_TIMEOUT", .35):
                     install_usb(Port(), data, digest, "companion", version)
             else:
@@ -1098,6 +1116,7 @@ int main(void)
                     "reject": "append.*INVALID_ARG",
                     "nested-prompt": "append 0.*interrupted",
                     "stale-ack": "append 0.*timed out",
+                    "watchdog-corrupt": "append 0.*timed out",
                     "short-version": "short write.*version",
                     "short-install": "short write.*install", "lost-install": "install.*timed out",
                 }
@@ -1126,12 +1145,12 @@ int main(void)
         else:
             self.assertEqual(commands[0], f"script-app begin companion {digest}".encode())
             chunks = [command.split() for command in commands if command.startswith(b"script-app append ")]
-            if case not in ("reject", "nested-prompt", "stale-ack"):
+            if case not in ("reject", "nested-prompt", "stale-ack", "watchdog-corrupt"):
                 self.assertEqual([int(chunk[2]) for chunk in chunks], list(range(0, len(data), 20)))
                 self.assertEqual(b"".join(bytes.fromhex(chunk[3].decode()) for chunk in chunks), data)
-            if case in ("reject", "nested-prompt", "stale-ack"):
+            if case in ("reject", "nested-prompt", "stale-ack", "watchdog-corrupt"):
                 self.assertEqual(len(chunks), 1)
-            self.assertEqual(commands.count(b"script-app install"), int(case in ("accept", "dumb", "usb-reset", "cli", "lost-install")))
+            self.assertEqual(commands.count(b"script-app install"), int(case in ("accept", "dumb", "usb-reset", "cli", "lost-install", "watchdog-echo")))
 
     def test_boot_chooses_newest_verified_package(self):
         source = (ESP / "starter_product/src/starter_script_app.c").read_text()

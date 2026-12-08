@@ -88,6 +88,9 @@ static void *s_script_task=&s_canvas,*s_loader_task=&s_loader;
 static unsigned loader_notices,controls,sends,s_generation,scope_change_after;
 static product_page_t s_page=PAGE_HOME;
 static uint64_t clock_us;
+static const script_load_stats_t *opening;
+static unsigned compile_wall, compile_cpu, compile_offset;
+static bool compile_delay_added;
 static int32_t words[LUA_APP_SAVE_WORDS];
 static script_save_t s_saved[SCRIPT_ROUTES], stored_save;
 static uint64_t s_next_save_us[SCRIPT_ROUTES];
@@ -134,7 +137,21 @@ static _Alignas(16) uint8_t heap[LUA_APP_MEMORY_MAX];
 static size_t rom_size;
 static product_ui_event_t queue[2];
 static int64_t esp_timer_get_time(void) {return (int64_t)clock_us;}
-static uint64_t now_us(void *unused) {(void)unused;return ++clock_us;}
+static uint64_t now_us(void *unused)
+{
+    (void)unused;
+    if (opening && opening->phase==SCRIPT_LOAD_COMPILE && !compile_delay_added) {
+        clock_us+=compile_wall;
+        compile_delay_added=true;
+    }
+    return ++clock_us;
+}
+
+static uint64_t compile_probe(void *unused)
+{
+    (void)unused;
+    return compile_offset+(compile_delay_added?compile_cpu:0);
+}
 static bool starter_product_script_ready(void) {return true;}
 static starter_runtime_status_t starter_runtime_status_snapshot(void)
 {
@@ -186,8 +203,21 @@ static lua_app_result_t open_app(active_app_t *app,const app_package_t *package)
 {
     assert(psram_stack);
     if (expire_running_trial) clock_us+=600000;
-    app->engine.compile_cpu_us=package->builtin_bytecode?0:SCRIPT_PACKAGE_COMPILE_US;
-    return script_engine_open(&app->engine,package,now_us,NULL,heap,stack_top);
+    if (!package->builtin_bytecode && !app->engine.compile_cpu_us)
+        app->engine.compile_cpu_us=SCRIPT_PACKAGE_COMPILE_US;
+    if (compile_wall) {
+        opening=&app->engine.load;
+        compile_delay_added=false;
+        app->engine.probe_cpu=compile_probe;
+    }
+    lua_app_result_t status=script_engine_open(&app->engine,package,now_us,NULL,heap,stack_top);
+    opening=NULL;
+    if (compile_wall) {
+        if (compile_delay_added) compile_offset+=compile_cpu;
+        compile_wall=compile_cpu=0;
+        app->engine.probe_cpu=NULL;
+    }
+    return status;
 }
 static bool load_default_package(script_record_t *record) {*record=fixture[2];return true;}
 static bool quarantined(const script_record_t *record) {(void)record;return false;}
@@ -382,6 +412,7 @@ static void boot(void)
     s_page=PAGE_HOME;
     render_page();
     memset(s_cached,0,sizeof(s_cached));
+    memset(&s_compiled,0,sizeof(s_compiled));
     memset(s_slot,0,sizeof(s_slot));
     memset(s_max_generation,0,sizeof(s_max_generation));
     load_cached_package(1,SCRIPT_COMPANION);
@@ -408,14 +439,32 @@ static void frame(unsigned engine,bool builtin,uint32_t generation)
     assert(!starter_script_step());
     assert(atomic_load(&s_loader)==SCRIPT_LOADER_QUEUED);
     assert(s_startup_input.words[1]==stored_save.words[1]);
+    if (engine==SCRIPT_HOST_LUA && generation==2 && boots==1)
+        assert(s_load_program.builtin_bytecode && "verified installation must not parse the source on first entry");
     int32_t old_age=words[1];
-    s_vm.engine.deadline_us=s_started_us+SCRIPT_LOAD_WAIT_US;
-    assert(open_app(&s_vm,&s_load_program)==LUA_APP_OK);
+    const bool replay_cold=engine==SCRIPT_HOST_LUA && !builtin && generation==2 && boots==2;
+    if (replay_cold) assert(!s_load_compiled && startup_wait_us()==SCRIPT_SOURCE_COLD_WAIT_US);
+    if (engine==SCRIPT_HOST_LUA && generation==2 && boots==1)
+        assert(s_load_compiled && startup_wait_us()==SCRIPT_LOAD_WAIT_US);
+    s_vm.engine.deadline_us=s_started_us+startup_wait_us();
+    if (replay_cold) {
+        assert(stored_save.words[1]>0);
+        clock_us=s_started_us+139556;
+        compile_wall=402544;
+        compile_cpu=105607;
+    }
+    assert(open_startup_app()==LUA_APP_OK);
+    if (replay_cold) {
+        assert(s_vm.engine.load.us[SCRIPT_LOAD_COMPILE]>=402544);
+        assert(s_vm.engine.load.cpu_us[SCRIPT_LOAD_COMPILE]==105607);
+    }
     s_load_result=prepare_first_frame();
     assert(s_load_result==LUA_APP_OK && s_prepared_frame.count && !s_prepared_frame.request.ticket);
     s_load_done=clock_us;
     publish_startup();
-    assert(starter_script_step() && s_steps==1);
+    if (replay_cold) clock_us+=84000;
+    assert(starter_script_step() && s_steps==1 && s_frames[s_front].count);
+    assert(!sends && !s_prepared_frame.request.action);
     s_next_save_us[SCRIPT_COMPANION]=clock_us+3000000;
     const unsigned starting_controls=controls;
     for (unsigned i=1;i<60;++i) {
@@ -508,6 +557,30 @@ static void frame(unsigned engine,bool builtin,uint32_t generation)
     psram_stack=false;
     assert(service_script_saves());
     script_publish_observation(&media);
+}
+
+static void refuse_cold_overruns(void)
+{
+    assert(!s_compiled.size);
+    const unsigned saved_before=saves, installed_before=writes;
+    const script_save_t old_save=stored_save;
+    for (unsigned wall=0;wall<2;++wall) {
+        psram_stack=true;
+        assert(starter_script_attach(SCRIPT_COMPANION,&s_page,&channel));
+        psram_stack=false;
+        assert(service_script_saves());
+        psram_stack=true;
+        assert(!starter_script_step() && !s_load_compiled);
+        s_vm.engine.deadline_us=s_started_us+startup_wait_us();
+        compile_wall=wall?SCRIPT_SOURCE_COLD_WAIT_US:402544;
+        compile_cpu=wall?105607:SCRIPT_SOURCE_COLD_CPU_US+1;
+        assert(open_startup_app()==(wall?LUA_APP_EXPIRED:LUA_APP_CPU_TIME));
+        assert(!s_vm.engine.language && !s_has_frame && !s_compiled.size);
+        release_canvas();
+        psram_stack=false;
+    }
+    assert(writes==installed_before && saves==saved_before &&
+           !memcmp(&stored_save,&old_save,sizeof(old_save)));
 }
 
 static void save_faults(void)
@@ -658,6 +731,33 @@ int main(int argc,char **argv)
             char *install[]={"script-app","install"};
             assert(command_script_app(2,install)==ESP_OK && writes==before+1);
             /* The host sees no receipt. It can only re-observe and reboot. */
+        } else if (!strcmp(args[0],"refuse-cold-overruns")) {
+            refuse_cold_overruns();
+        } else if (!strcmp(args[0],"check-compiled-cache")) {
+            const script_record_t *record=&s_cached[SCRIPT_COMPANION];
+            const size_t size=s_compiled.size;
+            app_package_t program;
+            assert(size && parse(&program,record->bytes,record->size));
+            assert(select_compiled(&program,SCRIPT_COMPANION,record));
+            assert(program.builtin_bytecode && program.source==s_compiled.bytes);
+            assert(parse(&program,record->bytes,record->size) && !program.builtin_bytecode);
+            assert(!select_compiled(&program,SCRIPT_LOCAL,record));
+            script_record_t other=*record;
+            ++other.generation;
+            assert(!select_compiled(&program,SCRIPT_COMPANION,&other));
+            other=*record;
+            other.digest[3]^=1;
+            assert(!select_compiled(&program,SCRIPT_COMPANION,&other));
+            s_compiled.size=LUA_APP_COMPILED_MAX+1;
+            assert(!select_compiled(&program,SCRIPT_COMPANION,record));
+            s_compiled.size=size;
+            s_compiled.bytes[5]^=1;
+            assert(!select_compiled(&program,SCRIPT_COMPANION,record));
+            s_compiled.bytes[5]^=1;
+            s_compiled.bytes[size-1]^=1;
+            assert(!select_compiled(&program,SCRIPT_COMPANION,record));
+            s_compiled.bytes[size-1]^=1;
+            assert(select_compiled(&program,SCRIPT_COMPANION,record));
         } else if (!strcmp(args[0],"save-faults")) {
             save_faults();
         } else if (!strcmp(args[0],"reattach-pending")) {

@@ -304,7 +304,7 @@ static void startup_stages(unsigned language)
     assert(engine.load.us[SCRIPT_LOAD_VM]>0 && engine.load.us[SCRIPT_LOAD_COMPILE]>0);
     assert(engine.load.us[SCRIPT_LOAD_TOP]>0);
     script_engine_close(&engine);
-    for (script_load_phase_t phase=SCRIPT_LOAD_VM;phase<SCRIPT_LOAD_PHASES;++phase) {
+    for (script_load_phase_t phase=SCRIPT_LOAD_VM;phase<=SCRIPT_LOAD_TOP;++phase) {
         startup_clock_t slowed={.stats=&engine.load,.slow=phase};
         assert(script_engine_open(&engine,&package,startup_clock,&slowed,heap,stack_top)==LUA_APP_TIME);
         assert(engine.load.phase==phase && engine.load.us[phase]>=50000);

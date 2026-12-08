@@ -7,6 +7,7 @@ static atomic_uint s_trial_state;
 static struct {
     app_package_t program;
     uint64_t deadline;
+    size_t compiled_size;
     lua_app_result_t result;
 } s_trial;
 
@@ -22,6 +23,11 @@ static bool service_package_trial(void)
     active_app_t trial={0};
     trial.engine.deadline_us=s_trial.deadline;
     trial.engine.is_canceled=trial_canceled;
+    lua_compiled_output_t output={0};
+    if (s_trial.program.engine==SCRIPT_HOST_LUA && !s_trial.program.builtin_bytecode) {
+        output=begin_compiled();
+        trial.engine.compiled_output=&output;
+    }
     const uint64_t start=now_us(NULL);
     lua_app_result_t result=start>=s_trial.deadline?LUA_APP_EXPIRED:open_app(&trial,&s_trial.program);
     const script_load_stats_t *load=&trial.engine.load;
@@ -51,6 +57,7 @@ static bool service_package_trial(void)
     }
     close_app(&trial);
     s_trial.result=result;
+    s_trial.compiled_size=result==LUA_APP_OK?output.size:0;
     state=SCRIPT_TRIAL_RUNNING;
     if (!atomic_compare_exchange_strong(&s_trial_state,&state,SCRIPT_TRIAL_DONE))
         atomic_store(&s_trial_state,SCRIPT_TRIAL_IDLE);
@@ -61,6 +68,7 @@ static lua_app_result_t run_package_trial(const app_package_t *program,uint64_t 
 {
     s_trial.program=*program;
     s_trial.deadline=deadline;
+    s_trial.compiled_size=0;
     atomic_store(&s_trial_state,SCRIPT_TRIAL_QUEUED);
     xTaskNotifyGive(s_loader_task);
     for (;;) {

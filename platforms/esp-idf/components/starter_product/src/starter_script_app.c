@@ -59,7 +59,7 @@ static atomic_uint s_loader;
  * finish a cancelled open afterwards, so a writer also checks loader state. */
 enum { SCRIPT_PACKAGE_IDLE, SCRIPT_PACKAGE_DISPLAY, SCRIPT_PACKAGE_WRITER };
 static atomic_uint s_package_owner;
-static uint64_t s_load_queued,s_load_done,s_load_wait_us,s_load_handoff_us;
+static uint64_t s_load_queued,s_load_done,s_load_wait_us,s_load_handoff_us,s_startup_limit_us;
 static uint32_t s_script_entry,s_startup_touch_epoch;
 static bool s_startup_retried, s_load_retry;
 static lua_app_result_t s_load_result;
@@ -253,8 +253,8 @@ static lua_app_result_t open_app(active_app_t *app,const lua_app_package_t *pack
 #endif
     bool sampled=starter_script_profile_begin();
     app->engine.probe_cpu=sampled?starter_script_profile_us:NULL;
-    app->engine.compile_cpu_us=package->engine==SCRIPT_HOST_LUA && !package->builtin_bytecode
-        ? SCRIPT_PACKAGE_COMPILE_US:0;
+    if (package->engine==SCRIPT_HOST_LUA && !package->builtin_bytecode && !app->engine.compile_cpu_us)
+        app->engine.compile_cpu_us=SCRIPT_PACKAGE_COMPILE_US;
 #ifdef XIAOTAI_SCRIPT_LUA_ONLY
     lua_app_result_t result=script_engine_open(&app->engine,package,now_us,NULL,NULL,NULL);
 #else
@@ -436,7 +436,7 @@ static void save_key(char key[9], const char id[XAP_ID_SIZE])
 
 static uint64_t startup_wait_us(void)
 {
-    return s_active_rom_entry?SCRIPT_LOAD_WAIT_US:550000U;
+    return s_startup_limit_us;
 }
 #include "starter_script_save.inc"
 
@@ -550,6 +550,28 @@ static lua_app_result_t prepare_first_frame(void)
     return result;
 }
 
+#include "starter_script_compiled.inc"
+
+static script_compiled_key_t s_load_key;
+static bool s_load_compiled;
+
+static lua_app_result_t open_startup_app(void)
+{
+    const bool cold=s_load_program.engine==SCRIPT_HOST_LUA && !s_load_program.builtin_bytecode;
+    lua_compiled_output_t output={0};
+    s_vm.engine.compile_cpu_us=cold?SCRIPT_SOURCE_COLD_CPU_US:0;
+    s_vm.engine.compiled_output=NULL;
+    if (cold) {
+        output=begin_compiled();
+        s_vm.engine.compiled_output=&output;
+    }
+    const lua_app_result_t result=open_app(&s_vm,&s_load_program);
+    s_vm.engine.compiled_output=NULL;
+    if (result==LUA_APP_OK && output.size)
+        publish_compiled(s_load_key,output.size);
+    return result;
+}
+
 #include "starter_script_trial.inc"
 
 static void script_loader(void *unused)
@@ -558,7 +580,7 @@ static void script_loader(void *unused)
     const unsigned caps=MALLOC_CAP_8BIT|MALLOC_CAP_INTERNAL;
     for (;;) {
         ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
-        if (service_package_trial()) continue;
+        (void)service_package_trial();
         const unsigned stage=atomic_load(&s_loader);
         if (stage==SCRIPT_LOADER_CANCELED) {
             close_worker_vm();
@@ -582,7 +604,7 @@ static void script_loader(void *unused)
         s_vm.engine.deadline_us=s_load_queued+startup_wait_us();
         if (start>=s_vm.engine.deadline_us) s_load_result=LUA_APP_EXPIRED;
         else s_load_result=(free_before>=12288U && largest>=4096U)
-            ? open_app(&s_vm,&s_load_program):LUA_APP_MEMORY;
+            ? open_startup_app():LUA_APP_MEMORY;
         s_load_done=now_us(NULL);
         s_last_load=s_vm.engine.load;
         const lua_app_result_t opened=s_load_result;
@@ -596,10 +618,10 @@ static void script_loader(void *unused)
                  s_last_load.us[SCRIPT_LOAD_COMPILE],s_last_load.us[SCRIPT_LOAD_TOP],
                  s_load_done-start,s_last_load.peak,free_before,largest,
                  heap_caps_get_free_size(caps),min_before,heap_caps_get_minimum_free_size(caps));
-        ESP_LOGI(TAG,"script-load-profile builtin=%u cpu-unpack-us=%" PRIu64
+        ESP_LOGI(TAG,"script-load-profile builtin=%u cached=%u cpu-unpack-us=%" PRIu64
                  " cpu-vm-us=%" PRIu64 " cpu-compile-us=%" PRIu64 " cpu-top-us=%" PRIu64
                  " start-core=%u end-core=%u cpu-mhz=%d priority=%u templates=%u",
-                 s_load_program.builtin_bytecode,s_last_load.cpu_us[SCRIPT_LOAD_UNPACK],
+                 s_load_program.builtin_bytecode,s_load_compiled,s_last_load.cpu_us[SCRIPT_LOAD_UNPACK],
                  s_last_load.cpu_us[SCRIPT_LOAD_VM],s_last_load.cpu_us[SCRIPT_LOAD_COMPILE],
                  s_last_load.cpu_us[SCRIPT_LOAD_TOP],start_core,esp_cpu_get_core_id(),
                  esp_clk_cpu_freq()/1000000,(unsigned)uxTaskPriorityGet(NULL),s_last_load.templates);
@@ -903,6 +925,13 @@ bool starter_script_attach(starter_script_route_t route, lv_obj_t *canvas,
     memset(&s_frame_profile,0,sizeof(s_frame_profile));
 #endif
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    const bool rom=route==SCRIPT_COMPANION && s_active_rom_entry && s_program.engine==SCRIPT_HOST_LUA;
+    lua_app_package_t cached_program=s_program;
+    const bool prepared=atomic_load(&s_loader)==SCRIPT_LOADER_IDLE &&
+        atomic_load(&s_trial_state)==SCRIPT_TRIAL_IDLE &&
+        select_compiled(&cached_program,route,&s_cached[route]);
+    s_startup_limit_us=(rom || prepared)?SCRIPT_LOAD_WAIT_US:
+        s_program.engine==SCRIPT_HOST_LUA?SCRIPT_SOURCE_COLD_WAIT_US:550000U;
     s_started_us=attach_us;
 #else
     s_started_us=now_us(NULL);
@@ -979,8 +1008,12 @@ static void submit_startup(const script_startup_input_t *sample)
 {
     memcpy(&s_startup_input,sample,sizeof(s_startup_input));
     s_load_program=s_program;
+    s_load_key=compiled_key(s_route,&s_cached[s_route]);
+    s_load_compiled=false;
     if (s_route==SCRIPT_COMPANION && s_active_rom_entry && s_program.engine==SCRIPT_HOST_LUA)
         select_rom_program(&s_load_program);
+    else if (atomic_load(&s_trial_state)==SCRIPT_TRIAL_IDLE)
+        s_load_compiled=select_compiled(&s_load_program,s_route,&s_cached[s_route]);
     s_load_queued=s_started_us;
     s_load_retry=s_startup_retried;
     atomic_store(&s_exit_requested,false);
@@ -1481,6 +1514,10 @@ static esp_err_t install_package(void)
     while (!lvgl_port_lock(1000)) vTaskDelay(1);
 #endif
     if (status == ESP_OK) {
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+        if (!rom && s_trial.compiled_size)
+            publish_compiled(compiled_key(s_upload_route,&s_upload),s_trial.compiled_size);
+#endif
         *cache = s_upload;
         s_slot[s_upload_route] = slot;
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP

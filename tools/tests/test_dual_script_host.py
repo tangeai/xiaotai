@@ -62,7 +62,7 @@ class DualScriptHost(unittest.TestCase):
             for engine, extension in (("lua", "lua"), ("python", "py")):
                 source = ROOT / f"product/{engine}_apps/aquarium.{extension}"
                 file = work / f"aquarium-{engine}.xsa"
-                file.write_bytes(pack(engine, "aquarm", 2, source.read_bytes(), 1))
+                file.write_bytes(pack(engine, "aquarm", 4 if engine == "lua" else 2, source.read_bytes(), 1))
                 files.append(file)
             subprocess.run([binary, *files, built_in], check=True, timeout=30)
             self.replay_console(work, c, flags, lua, python, sources[:-1], files, built_in)
@@ -113,6 +113,9 @@ class DualScriptHost(unittest.TestCase):
             app_sources.insert(0, function(app, "unsupported_upload"))
         generated.write_text("\n".join([owner, function(app,"is_rom_package"),
             function(app,"select_rom_program"), function(app,"startup_wait_us"),
+            (product_src / "starter_script_compiled.inc").read_text(),
+            "static script_compiled_key_t s_load_key; static bool s_load_compiled;",
+            function(app,"open_startup_app"),
             (product_src / "starter_script_trial.inc").read_text(),
             app_sample, switch[start:end], metrics, observation,
             *app_sources, function(console, "command_script_app")]))
@@ -139,12 +142,15 @@ class DualScriptHost(unittest.TestCase):
                     commands.extend((*upload[:-1], gate, "drain-empty"))
             commands.extend(("busy", *upload[:-1], "lost-install" if index else upload[-1],
                              "observe ready"))
+            if index == 0:
+                commands.append("check-compiled-cache")
             commands.extend(("script-app companion", "drain", f"frame {index+1} 0 {index+2}",
                              "script-app native", "drain"))
         installed = "frame 1 0 2" if lua_only else "frame 2 0 3"
         rolled_back = "frame 1 1 3" if lua_only else "frame 1 0 4"
         rollback = "script-app rollback companion rom" if lua_only else "script-app rollback companion"
-        commands.extend(("restart", "observe missing", "aquarium-open", "drain", installed,
+        commands.extend(("restart", "observe missing", "aquarium-open", "drain",
+                         *(["refuse-cold-overruns"] if lua_only else []), installed,
                          "script-app native", "drain", "busy", rollback,
                          rollback,
                          *(["script-app profile all", "script-app profile off", "script-app profile sparse"] if lua_only else []),
