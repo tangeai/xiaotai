@@ -1,3 +1,4 @@
+#include "sdkconfig.h"
 #include "xiaotai_ota_interval.h"
 #include "xiaotai_signal.h"
 #include "starter_ota.h"
@@ -158,6 +159,9 @@ typedef enum {
     EVENT_WECHAT_QUICK_CALL,
     EVENT_ROOM_ACTION,
     EVENT_ROOM_HTTP,
+#ifdef CONFIG_STARTER_AQUARIUM
+    EVENT_AQUARIUM,
+#endif
 } runtime_event_type_t;
 
 typedef enum {
@@ -189,7 +193,7 @@ typedef enum {
 typedef struct {
     runtime_event_type_t type;  /* 选择事件解释方式。 */
     starter_tirtc_mode_t mode;  /* 事件所属 H5/AI 模式。 */
-    uint32_t generation;        /* TiRTC 连接代次。 */
+    uint32_t generation;        /* TiRTC 连接代次或 MQTT 接收时的鱼缸前台代次。 */
     uint32_t request_tag;       /* 发起 AI 请求时的业务会话代次。 */
     uint32_t command;           /* TiRTC 命令号。 */
     uint32_t length;            /* text 有效字节数，不含结尾 NUL。 */
@@ -218,6 +222,37 @@ static TaskHandle_t s_task;
 static SemaphoreHandle_t s_product_mutex;
 static starter_runtime_product_snapshot_t s_product_snapshot;
 static void *s_external_connect_reserve;
+#ifdef CONFIG_STARTER_AQUARIUM
+#include "nvs.h"
+#include "esp_mac.h"
+#include "config_store.h"
+#include <time.h>
+#include <sys/time.h>
+static aquarium_t s_aqua;
+static aquarium_view_t s_aqua_view;
+static aquarium_progress_t s_aqua_saved_progress;
+enum { AQUA_SAVE_IDLE, AQUA_SAVE_WRITING, AQUA_SAVE_DONE, AQUA_SAVE_FAILED };
+static atomic_int s_aqua_save_state;
+static struct {
+    aquarium_progress_t progress;
+    size_t length;
+    uint8_t bytes[AQUARIUM_SAVE_MAX];
+} s_aqua_save_request;
+static uint32_t s_aqua_save_due,s_aqua_clock_due;
+static uint32_t s_aqua_offer_sequence;
+static atomic_uint s_aqua_page;
+static uint32_t s_aqua_offer_page;
+static void aqua_cancel_pending(void);
+static void aqua_remember_room(const char *room);
+static bool s_aqua_save_needed,s_aqua_can_save,s_aqua_was_visiting;
+typedef struct {uint32_t generation,length;uint8_t bytes[6+64+AQUARIUM_STATE_PAYLOAD];} aqua_motion_event_t;
+static QueueHandle_t s_aqua_motion_queue;
+static bool s_aqua_open, s_aqua_visible, s_aqua_saved_mute;
+static uint32_t s_aqua_contacts_due, s_aqua_contact_verified;
+static void aqua_init(void);
+static void aqua_tick(uint32_t now);
+static void aqua_action(const runtime_event_t *event);
+#endif
 
 /* 下列字段只由 runtime_task 读写，不需要加锁。 */
 static char s_device_id[65];
@@ -738,6 +773,9 @@ esp_err_t starter_runtime_arm_external_connect_reserve(void)
 static void finish_session(int error)
 {
     bool keep_pending_call = session_incoming_pending();
+#ifdef CONFIG_STARTER_AQUARIUM
+    if (!keep_pending_call) aquarium_cancelled(&s_aqua,s_aqua.peer,s_aqua.visit);
+#endif
     uint32_t generation = session_generation();
     diagnostic_event("session end/error", error);
     xiaotai_ai_end_drain_cancel(&s_ai_end_drain);
@@ -1141,6 +1179,21 @@ static void on_tirtc_command(starter_tirtc_mode_t mode,
         ESP_LOGW(TAG, "command 0x%lx is too large", (unsigned long)command);
         return;
     }
+#ifdef CONFIG_STARTER_AQUARIUM
+    if (command==AQUARIUM_COMMAND) {
+        if (mode!=STARTER_TIRTC_CALL || length>AQUARIUM_PACKET_MAX) return;
+        const uint8_t *p=data;
+        if (length>=6 && p && !memcmp(p,"AQV1",4) &&
+            ((p[4]==3&&length<=82U) ||
+             (p[4]==AQUARIUM_STATE_TYPE&&p[5]<=64U&&length==6U+p[5]+AQUARIUM_STATE_PAYLOAD&&
+              p[6U+p[5]+16U]==0))) {
+            aqua_motion_event_t motion={.generation=generation,.length=length};
+            memcpy(motion.bytes,data,length);
+            if (s_aqua_motion_queue) (void)xQueueOverwrite(s_aqua_motion_queue,&motion);
+            return;
+        }
+    }
+#endif
     runtime_event_t event = {
         .type = EVENT_COMMAND,
         .mode = mode,
@@ -1201,6 +1254,10 @@ static void on_platform_signal(const char *json, size_t length, void *user_data)
     }
     runtime_event_t event = {
         .type = EVENT_PLATFORM_SIGNAL,
+#ifdef CONFIG_STARTER_AQUARIUM
+        .generation = atomic_load(&s_aqua_page),
+#endif
+        .request_tag = (uint32_t)now_ms(),
     };
     if (!copy_event_text(&event, json, length)) {
         ESP_LOGE(TAG, "platform signal copy failed; scheduling safe restart");
@@ -1430,6 +1487,21 @@ static void handle_contacts_result(const runtime_event_t *event)
         cJSON_Delete(root);
         return;
     }
+#ifdef CONFIG_STARTER_AQUARIUM
+    bool aqua_peer_present=false;
+    const cJSON *entry=NULL;
+    cJSON_ArrayForEach(entry,contacts) {
+        const cJSON *id=cJSON_GetObjectItemCaseSensitive(entry,"device_id");
+        const cJSON *kind=cJSON_GetObjectItemCaseSensitive(entry,"type");
+        if (cJSON_IsString(id) && cJSON_IsString(kind) &&
+            !strcmp(kind->valuestring,"device") && !strcmp(id->valuestring,s_aqua.peer))
+            aqua_peer_present=true;
+    }
+    if (s_aqua.phase!=AQUARIUM_HOME) {
+        if (!aqua_peer_present) aquarium_contact_removed(&s_aqua,s_aqua.peer,true);
+        else s_aqua_contact_verified=(uint32_t)now_ms();
+    }
+#endif
     starter_product_contact_t parsed[STARTER_PRODUCT_CONTACTS_MAX] = {0};
     starter_product_contact_t first_wechat = {0};
     uint8_t count = 0;
@@ -1443,11 +1515,17 @@ static void handle_contacts_result(const runtime_event_t *event)
             device_id->valuestring == NULL || device_id->valuestring[0] == '\0') {
             continue;
         }
+#ifdef CONFIG_STARTER_AQUARIUM
+        if (strcmp(type->valuestring, "voip") && strcmp(type->valuestring, "device")) {
+            continue;
+        }
+#endif
         starter_product_contact_t value = {0};
         starter_product_contact_t *contact = &value;
         contact->source = strcmp(type->valuestring, "voip") == 0
                               ? STARTER_CONTACT_WECHAT
                               : STARTER_CONTACT_DEVICE;
+        contact->has_remark = cJSON_IsString(remark)&&remark->valuestring&&remark->valuestring[0];
         const cJSON *online = cJSON_GetObjectItemCaseSensitive(item, "online");
         contact->online = contact->source == STARTER_CONTACT_DEVICE &&
                           cJSON_IsBool(online) && cJSON_IsTrue(online);
@@ -1832,6 +1910,9 @@ static void reject_or_hangup_call(bool reject)
             (void)platform_client_request(PLATFORM_SERVICE_CALL,
                                           "/v1/call/reject", body, NULL, NULL);
         }
+#ifdef CONFIG_STARTER_AQUARIUM
+        aqua_cancel_pending();
+#endif
         (void)xiaotai_runtime_cancel_incoming(&s_session, NULL);
         s_call_room_id[0] = '\0';
         s_call_peer_id[0] = '\0';
@@ -1883,6 +1964,9 @@ static void reject_or_hangup_call(bool reject)
                                ? "/v1/call/reject"
                                : (state == STARTER_RUNTIME_CALL_CONNECTING && s_call_outgoing
                                       ? "/v1/call/cancel" : "/v1/call/hangup");
+#ifdef CONFIG_STARTER_AQUARIUM
+        aqua_remember_room(s_call_room_id);
+#endif
         (void)snprintf(body, sizeof(body),
                        strcmp(path, "/v1/call/cancel") == 0
                            ? "{\"room_id\":\"%s\"}"
@@ -1893,6 +1977,10 @@ static void reject_or_hangup_call(bool reject)
     }
     finish_session(0);
 }
+
+#ifdef CONFIG_STARTER_AQUARIUM
+#include "starter_aquarium.inc"
+#endif
 
 static void begin_ai_session(uint32_t wake_token)
 {
@@ -1959,6 +2047,9 @@ static void begin_ai_session(uint32_t wake_token)
     if (starter_tirtc_connected()) {
         (void)starter_tirtc_disconnect();
     }
+#ifdef CONFIG_STARTER_AQUARIUM
+    aqua_leave_for_ai();
+#endif
     s_connection_generation = 0;
     if (!xiaotai_runtime_begin(&s_session, XIAOTAI_OWNER_AI, false)) {
         starter_media_cancel_ai_preroll(wake_token);
@@ -2085,10 +2176,24 @@ static void handle_ai_token(const runtime_event_t *event)
     arm_session_timeout(AI_CONNECT_TIMEOUT_MS);
 }
 
+static void maybe_activate_outgoing_device_call(const char *source);
+
 static void handle_call_http(const runtime_event_t *event)
 {
     if (event->request_tag != session_generation() ||
         session_state() != STARTER_RUNTIME_CALL_CONNECTING) {
+#ifdef CONFIG_STARTER_AQUARIUM
+        if (event->command == CALL_HTTP_DEVICE_DIAL && event->text != NULL) {
+            cJSON *root = cJSON_ParseWithLength(event->text, event->length);
+            if (response_ok(root)) {
+                const cJSON *data = cJSON_GetObjectItemCaseSensitive(root, "data");
+                char room[65];
+                if (copy_json_string(data, "room_id", room, sizeof(room), true))
+                    aqua_cancel_late_dial(room);
+            }
+            cJSON_Delete(root);
+        }
+#endif
         return;
     }
     cJSON *root = event->text == NULL ? NULL :
@@ -2130,6 +2235,14 @@ static void handle_call_http(const runtime_event_t *event)
             finish_call_session(ESP_ERR_INVALID_RESPONSE, "呼叫失败");
             return;
         }
+#ifdef CONFIG_STARTER_AQUARIUM
+        if (s_aqua.phase==AQUARIUM_REQUESTING) {
+            char request[65];snprintf(request,sizeof(request),"%s",s_aqua.visit);
+            if (!aquarium_bind_visit(&s_aqua,s_call_peer_id,request,s_call_room_id)) {
+                finish_call_session(ESP_ERR_INVALID_RESPONSE,"到访会话无效");return;
+            }
+        }
+#endif
         starter_tirtc_expect_call(session_generation());
         arm_session_timeout(CALL_CONNECT_TIMEOUT_MS);
         ESP_LOGD(TAG, "call room created; awaiting callee/p2p");
@@ -2495,6 +2608,9 @@ static void handle_connection(const runtime_event_t *event)
     }
 
     if (event->mode == STARTER_TIRTC_H5 && state == STARTER_RUNTIME_WAITING) {
+#ifdef CONFIG_STARTER_AQUARIUM
+        if (s_aqua_open) {finish_session(ESP_ERR_INVALID_STATE);return;}
+#endif
         /* H5 建连即允许媒体模块启动；实际发送还要等待远端订阅。 */
         s_connection_generation = event->generation;
         if (!xiaotai_runtime_begin(&s_session, XIAOTAI_OWNER_STREAM, false)) {
@@ -2599,6 +2715,12 @@ static void handle_call_command(const runtime_event_t *event)
         event->generation != s_connection_generation) {
         return;
     }
+#ifdef CONFIG_STARTER_AQUARIUM
+    if (event->mode==STARTER_TIRTC_CALL && event->command==AQUARIUM_COMMAND) {
+        (void)aquarium_receive(&s_aqua,event->generation,s_call_peer_id,
+            (const uint8_t *)event->text,event->length);return;
+    }
+#endif
     if (event->command == CALL_COMMAND_HANGUP) {
         finish_call_session(0, "对方已挂断");
         return;
@@ -3221,6 +3343,14 @@ static void handle_platform_signal(const runtime_event_t *event)
     }
     if (strcmp(signal, "callers_update") == 0 ||
         strcmp(signal, "contacts_update") == 0) {
+#ifdef CONFIG_STARTER_AQUARIUM
+        char action[16],kind[16],peer[65];
+        const cJSON *update=cJSON_GetObjectItemCaseSensitive(root,"payload");
+        if (copy_json_string(update,"action",action,sizeof(action),true) &&
+            copy_json_string(update,"contact_type",kind,sizeof(kind),true) &&
+            copy_json_string(update,"peer_id",peer,sizeof(peer),true))
+            aquarium_contact_event(&s_aqua,signal,kind,action,peer,true);
+#endif
         cJSON_Delete(root);
         refresh_contacts();
         return;
@@ -3276,9 +3406,15 @@ static void handle_platform_signal(const runtime_event_t *event)
                                          wechat ? "wx_room_id" : "room_id",
                                          room, sizeof(room), false);
         cJSON_Delete(root);
+#ifdef CONFIG_STARTER_AQUARIUM
+        if (!wechat&&got_room) aqua_remember_room(room);
+#endif
         if (call_signal_matches_room(got_room, room, s_call_room_id)) {
             starter_runtime_state_t state = session_state();
             if (session_incoming_pending()) {
+#ifdef CONFIG_STARTER_AQUARIUM
+                aqua_cancel_pending();
+#endif
                 (void)xiaotai_runtime_cancel_incoming(&s_session, NULL);
                 s_call_room_id[0] = '\0';
                 s_call_peer_id[0] = '\0';
@@ -3379,6 +3515,34 @@ static void handle_platform_signal(const runtime_event_t *event)
         return;
     }
 
+    uint32_t pending_timeout=CALL_PENDING_TIMEOUT_MS;
+#ifdef CONFIG_STARTER_AQUARIUM
+    const char *channel_name = cJSON_GetStringValue(channel);
+    bool device_audio = channel_name && !strcmp(channel_name, "device") &&
+                        (!strcmp(room_type, "audio") || !strcmp(room_type, "voice"));
+    if (device_audio && aqua_room_seen(room)) {
+        cJSON_Delete(root);
+        return;
+    }
+    uint32_t now = (uint32_t)now_ms();
+    uint32_t visit_remaining = 0;
+    aqua_call_route_t route = aqua_offer_route(device_audio, room_type, room, peer,
+        event->generation, atomic_load(&s_aqua_page), event->request_tag, now,
+        cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, "ts")),
+        device_audio && (event->generation & 1U) ? aqua_trusted_utc_ms() : 0,
+        &visit_remaining);
+    if (device_audio) aqua_remember_room(room);
+    if (route == AQUA_CALL_DROP) {
+        cJSON_Delete(root);
+        return;
+    }
+    bool aquarium_offer = route == AQUA_CALL_VISIT && s_aqua_open;
+    if (aquarium_offer) pending_timeout = visit_remaining;
+    /* A replacement offer may follow a page change before the next tick. */
+    if (aqua_pending_room_matches() && !aqua_pending_matches())
+        reject_or_hangup_call(true);
+#endif
+
     /* 微信外呼的 MQTT 回铃是同一流程，不再弹一次“来电”。 */
     bool outgoing_wechat = wechat && state == STARTER_RUNTIME_CALL_CONNECTING &&
                            s_call_wechat && s_call_outgoing &&
@@ -3438,7 +3602,7 @@ static void handle_platform_signal(const runtime_event_t *event)
         ((!wechat && s_call_cleanup_room[0] != '\0') ||
          !xiaotai_runtime_offer_incoming(&s_session, incoming_owner,
                                         (uint32_t)now_ms(),
-                                        CALL_PENDING_TIMEOUT_MS))) {
+                                        pending_timeout))) {
         if (wechat) {
             char app_id[65] = "";
             char model_id[65] = "";
@@ -3505,6 +3669,19 @@ static void handle_platform_signal(const runtime_event_t *event)
             finish_call_session(ESP_ERR_TIMEOUT, "呼叫繁忙");
         }
     } else {
+#ifdef CONFIG_STARTER_AQUARIUM
+        if (aquarium_offer) {
+            s_aqua_contact_verified=(uint32_t)now_ms();
+            if (!aquarium_incoming(&s_aqua,s_call_peer_id,s_call_room_id,true)) {
+                reject_or_hangup_call(true);return;
+            }
+            s_aqua_offer_page=event->generation;
+            s_aqua.deadline=now+pending_timeout;
+            if (++s_aqua_offer_sequence==0) ++s_aqua_offer_sequence;
+            ESP_LOGI(TAG,"aquarium approval pending sequence=%lu",(unsigned long)s_aqua_offer_sequence);
+            aqua_publish();
+        }
+#endif
         product_set_call(true, wechat, s_call_peer_name, false);
         diagnostic_event("incoming call", wechat);
     }
@@ -4028,7 +4205,11 @@ static void handle_main_key(bool double_click)
     /* Incoming notifications overlay any current media owner. */
     if (session_incoming_pending()) {
         if (double_click) reject_or_hangup_call(true);
+#ifdef CONFIG_STARTER_AQUARIUM
+        else if (s_aqua.phase!=AQUARIUM_PENDING) accept_call();
+#else
         else accept_call();
+#endif
         return;
     }
     starter_runtime_state_t state = session_state();
@@ -4179,6 +4360,9 @@ static void runtime_task(void *argument)
                 handle_platform_signal(&event);
                 break;
             case EVENT_PLATFORM_ONLINE:
+#ifdef CONFIG_STARTER_AQUARIUM
+                if (aqua_pending_matches()) reject_or_hangup_call(true);
+#endif
                 /* MQTT token/会话换代后，服务端 profile 必须重新建立。 */
                 s_voip_profile_ready = false;
                 request_device_profile();
@@ -4198,6 +4382,9 @@ static void runtime_task(void *argument)
             case EVENT_CONTACTS_RESULT:
                 handle_contacts_result(&event);
                 break;
+#ifdef CONFIG_STARTER_AQUARIUM
+            case EVENT_AQUARIUM: aqua_action(&event);break;
+#endif
             case EVENT_CALL_DIAL:
                 if (event.text != NULL && event.length == sizeof(starter_product_contact_t))
                     dial_selected_contact((const starter_product_contact_t *)event.text, event.flag);
@@ -4206,6 +4393,9 @@ static void runtime_task(void *argument)
                 if (event.command == 0U ||
                     (event.request_tag == session_generation() &&
                      s_call_wechat == (event.mode == STARTER_TIRTC_VOIP))) {
+#ifdef CONFIG_STARTER_AQUARIUM
+                    if (s_aqua.phase==AQUARIUM_PENDING) break;
+#endif
                     accept_call();
                 }
 
@@ -4217,6 +4407,9 @@ static void runtime_task(void *argument)
                 reject_or_hangup_call(false);
                 break;
             case EVENT_CALL_MIC_MUTE:
+#ifdef CONFIG_STARTER_AQUARIUM
+                if (s_aqua.phase!=AQUARIUM_HOME) break;
+#endif
                 starter_runtime_state_t state = session_state();
                 if (!session_incoming_pending() &&
                     state >= STARTER_RUNTIME_CALL_INCOMING &&
@@ -4258,6 +4451,9 @@ static void runtime_task(void *argument)
             release_event(&event);
         }
         int64_t current_ms = now_ms();
+#ifdef CONFIG_STARTER_AQUARIUM
+        aqua_tick((uint32_t)current_ms);
+#endif
         retry_pending_ai_start(current_ms);
         if (s_wechat_quick_pending && s_contacts_check_deadline_ms != 0 &&
             current_ms >= s_contacts_check_deadline_ms) {
@@ -4355,6 +4551,11 @@ esp_err_t starter_runtime_start(const char *device_id)
         return ESP_ERR_NO_MEM;
     }
     product_snapshot_reset();
+#ifdef CONFIG_STARTER_AQUARIUM
+    s_aqua_motion_queue=xQueueCreate(1,sizeof(aqua_motion_event_t));
+    if (!s_aqua_motion_queue) return ESP_ERR_NO_MEM;
+    aqua_init();
+#endif
 #if XIAOTAI_BOARD_HAS_RECOGNITION
     starter_recognition_init();
 #elif CONFIG_IDF_TARGET_ESP32P4

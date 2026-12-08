@@ -29,6 +29,8 @@ typedef struct {
     const char *caller_id;
     const char *call_type;
     const char *peer_id;
+    const char *contact_action;
+    const char *contact_type;
     const char *token;
     const char *wx_room_id;
     const char *wx_room_type;

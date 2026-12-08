@@ -210,6 +210,9 @@ void starter_media_submit_audio(starter_tirtc_mode_t mode,
 
 /** 返回由原子变量组成的瞬时状态快照，可从任意任务调用。 */
 starter_media_status_t starter_media_status(void);
+#if CONFIG_IDF_TARGET_ESP32S3 && CONFIG_STARTER_AQUARIUM
+void starter_media_call_speech(uint32_t now_ms,uint32_t generation,uint8_t *local,uint8_t *remote);
+#endif
 /** Recent successfully written AI PCM; inactive after 150 ms, mute or owner change. */
 void starter_media_playback_waveform(starter_playback_waveform_t *out);
 /** Volatile diagnostic control: bypass PCM visualization and face animation. */

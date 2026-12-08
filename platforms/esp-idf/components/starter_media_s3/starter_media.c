@@ -46,6 +46,11 @@
 #include "freertos/task.h"
 #include "img_converters.h"
 
+#if CONFIG_STARTER_AQUARIUM
+#include "starter_speech_envelope.h"
+static atomic_uint_fast32_t s_call_loud[2];
+#endif
+
 #define XIAOTAI_MEDIA_PROFILE 2
 #include "xiaotai_media_policy.h"
 
@@ -379,6 +384,30 @@ static QueueHandle_t s_audio_tx_ready_queue;
 static QueueHandle_t s_audio_tx_free_queue;
 static SemaphoreHandle_t s_audio_output_mutex;
 static bool s_amp_enabled;
+#if CONFIG_STARTER_AQUARIUM
+static bool same_session(starter_tirtc_mode_t mode,uint32_t generation);
+static void call_speech_observe(unsigned side,uint32_t generation,const int16_t *pcm,size_t count)
+{
+    static starter_speech_envelope_t envelope[2];
+    static uint32_t observed_generation[2];
+    if(observed_generation[side]!=generation){
+        observed_generation[side]=generation;
+        envelope[side]=(starter_speech_envelope_t){0};
+    }
+    if(starter_speech_sample(&envelope[side],pcm,count))
+        atomic_store(&s_call_loud[side],(uint32_t)(esp_timer_get_time()/1000));
+}
+
+void starter_media_call_speech(uint32_t now,uint32_t generation,uint8_t *local,uint8_t *remote)
+{
+    *local=0;*remote=0;
+    if(!same_session(STARTER_TIRTC_CALL,generation))return;
+    if(!atomic_load(&s_microphone_muted))
+        *local=starter_speech_fade((uint32_t)atomic_load(&s_call_loud[0]),now);
+    *remote=starter_speech_fade((uint32_t)atomic_load(&s_call_loud[1]),now);
+}
+#endif
+
 static void *s_g711_encoder;
 static void *s_ai_g711_encoder;
 static void *s_g711_decoder;
@@ -721,6 +750,10 @@ static void audio_uplink_task(void *argument)
                 starter_send_log_record(&send_log, TAG, item->generation,
                     (int)item->mode, ret, (uint32_t)(esp_timer_get_time() / 1000));
                 if (ret >= 0) {
+#if CONFIG_STARTER_AQUARIUM
+                    if(item->mode==STARTER_TIRTC_CALL)
+                        call_speech_observe(0,item->generation,item->pcm,item->sample_count);
+#endif
                     uint32_t sent = (uint32_t)atomic_fetch_add_explicit(
                         &s_audio_sent, 1, memory_order_relaxed) + 1U;
                     if (sent == 1U) {
@@ -1101,6 +1134,10 @@ static bool play_audio_item(const audio_rx_item_t *item)
         atomic_fetch_add_explicit(&s_audio_decode_failed, 1, memory_order_relaxed);
         return false;
     }
+#if CONFIG_STARTER_AQUARIUM
+    if(item->mode==STARTER_TIRTC_CALL&&same_session(item->mode,item->generation))
+        call_speech_observe(1,item->generation,s_decode_pcm,mono_samples);
+#endif
     if (item->mode == STARTER_TIRTC_AI) {
         /* The sender drops silent frames; keep its pauses between words. */
         uint16_t pause_ms = starter_ai_playout_pause_ms(
@@ -1676,6 +1713,10 @@ esp_err_t starter_media_set_microphone_sensitivity(uint8_t sensitivity)
 
 void starter_media_set_microphone_muted(bool muted)
 {
+#if CONFIG_STARTER_AQUARIUM
+    if(muted)atomic_store(&s_call_loud[0],0);
+#endif
+
     bool previous = atomic_exchange_explicit(&s_microphone_muted, muted, memory_order_acq_rel);
     if (previous != muted) atomic_fetch_add(&s_mute_epoch, 1);
     if (muted) {
@@ -1997,6 +2038,9 @@ esp_err_t starter_media_start(starter_tirtc_mode_t mode, uint32_t generation)
     atomic_store_explicit(&s_aec_reference_clipped, 0, memory_order_release);
     atomic_store_explicit(&s_aec_max_process_us, 0, memory_order_release);
     atomic_store_explicit(&s_aec_deadline_misses, 0, memory_order_release);
+#if CONFIG_STARTER_AQUARIUM
+    atomic_store(&s_call_loud[0],0);atomic_store(&s_call_loud[1],0);
+#endif
     atomic_store_explicit(&s_jpeg_max_encode_us, 0, memory_order_release);
     atomic_store_explicit(&s_jpeg_deadline_misses, 0, memory_order_release);
     atomic_store_explicit(&s_mode, mode, memory_order_release);
