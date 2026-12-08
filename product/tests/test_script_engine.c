@@ -543,14 +543,12 @@ static uint64_t thread_wall(void *context)
     return job->clock;
 }
 
-static void *load_on_thread(void *context)
+static void prepare_on_thread(threaded_start_t *job,void *top)
 {
-    threaded_start_t *job=context;
     lua_app_package_t package=package_from_file(job->path,job->bytes);
     job->engine.probe_cpu=thread_cpu;
     job->engine.deadline_us=clock_us(CLOCK_MONOTONIC)+SCRIPT_LOAD_WAIT_US;
-    assert(script_engine_open(&job->engine,&package,thread_wall,job,heap,
-                              __builtin_frame_address(0))==LUA_APP_OK);
+    assert(script_engine_open(&job->engine,&package,thread_wall,job,heap,top)==LUA_APP_OK);
     assert(job->engine.load.us[SCRIPT_LOAD_TOP]>=20000);
     assert(job->engine.load.cpu_us[SCRIPT_LOAD_TOP]<SCRIPT_LOAD_TOP_US);
     lua_app_input_t first={.x=-1,.y=-1,.lifecycle=SCRIPT_START};
@@ -560,6 +558,11 @@ static void *load_on_thread(void *context)
     assert(status==LUA_APP_OK);
     assert(timing.has_cpu && job->first_frame.count);
     job->live=true;
+}
+
+static void *load_on_thread(void *context)
+{
+    prepare_on_thread(context,__builtin_frame_address(0));
     return NULL;
 }
 
@@ -748,7 +751,9 @@ typedef struct {
 static void *run_worker_pressure(void *context)
 {
     steady_run_t *run=context;
-    load_on_thread(&run->start);
+    /* The MicroPython collector's upper bound must belong to the live
+     * worker frame, including after the startup helper has returned. */
+    prepare_on_thread(&run->start,__builtin_frame_address(0));
     const uint32_t generation=6;
     memcpy(run->saved,run->start.first_frame.state,sizeof(run->saved));
     for (unsigned tick=1;tick<=4000;++tick) {
@@ -761,8 +766,13 @@ static void *run_worker_pressure(void *context)
         lua_app_frame_t frame;
         script_frame_timing_t timing;
         uint64_t expires=run->start.clock+SCRIPT_PUBLISH_US;
-        assert(script_engine_worker_step(&run->start.engine,&input,run->saved,&frame,expires,
-                                         tick%16==1,&timing)==LUA_APP_OK);
+        const lua_app_result_t result=script_engine_worker_step(
+            &run->start.engine,&input,run->saved,&frame,expires,tick%16==1,&timing);
+        if (result!=LUA_APP_OK)
+            fprintf(stderr,"worker engine=%u tick=%u result=%s wall=%llu CPU=%llu valid=%u\n",
+                    run->start.engine.language,tick,lua_app_result_name(result),
+                    (unsigned long long)timing.wall_us,(unsigned long long)timing.cpu_us,timing.has_cpu);
+        assert(result==LUA_APP_OK);
         assert(timing.has_cpu && frame.count && !frame.request.ticket && !frame.send);
         if (timing.cpu_us>run->max_cpu) run->max_cpu=timing.cpu_us;
         if (timing.wall_us>run->max_wall) run->max_wall=timing.wall_us;
