@@ -81,7 +81,7 @@ static atomic_uint s_loader;
 static starter_script_route_t s_upload_route, s_route=SCRIPT_COMPANION;
 static void *s_canvas,*s_voice_queue=&s_ready,*stack_top;
 static void *s_script_task=&s_canvas,*s_loader_task=&s_loader;
-static unsigned loader_notices,controls,sends,s_generation;
+static unsigned loader_notices,controls,sends,s_generation,scope_change_after;
 static product_page_t s_page=PAGE_HOME;
 static uint64_t clock_us;
 static int32_t words[LUA_APP_SAVE_WORDS];
@@ -133,7 +133,10 @@ static int64_t esp_timer_get_time(void) {return (int64_t)clock_us;}
 static uint64_t now_us(void *unused) {(void)unused;return ++clock_us;}
 static bool starter_product_script_ready(void) {return true;}
 static starter_runtime_status_t starter_runtime_status_snapshot(void)
-    {return (starter_runtime_status_t){.state=STARTER_RUNTIME_WAITING,.session_generation=s_generation};}
+{
+    if (scope_change_after && --scope_change_after==0) ++s_generation;
+    return (starter_runtime_status_t){.state=STARTER_RUNTIME_WAITING,.session_generation=s_generation};
+}
 static int xQueueSend(void *handle,const product_ui_event_t *event,unsigned wait)
 {
     assert(handle==s_voice_queue && !wait && event->script && queued<2);
@@ -461,7 +464,7 @@ static void frame(unsigned engine,bool builtin,uint32_t generation)
         queue_steady_frame(clock_us);
         prepare_steady_frame();
         assert(s_prepared_frame.request.ticket && s_prepared_frame.request.handle==100);
-        ++s_generation; /* A queued old frame cannot alter rendering or state. */
+        scope_change_after=2; /* The session changes between admission and final recheck. */
         const unsigned committed=s_steps,saved_before=saves;
         assert(!starter_script_step() && s_steps==committed && !s_canvas);
         assert(s_script_fault && controls==starting_controls+1 && !sends && saves==saved_before);

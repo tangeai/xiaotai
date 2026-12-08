@@ -15,6 +15,7 @@ end
 local x,y,dir=110,92,1
 local food={}
 local last,carry,next_food=0,0,1
+local age_pending
 local peer={}
 local home
 local generation,serial,round=0,0,0
@@ -119,12 +120,14 @@ return function()
   local dt=clamp(ms-last,0,80)
   last=ms
   carry=carry+dt
-  local age=store(2)
+  local age_saved=store(2)
+  local age=age_pending or age_saved
   if carry>=1000 then
     age=clamp(age+1,0,864000)
-    store(2,age)
     carry=carry-1000
   end
+  age_pending=age
+  if age~=age_saved then store(2,age,true) end
   if tx>=0 and tx<24 and ty<18 then
     if epoch==0 then
       own_palette=(own_palette+1)%4

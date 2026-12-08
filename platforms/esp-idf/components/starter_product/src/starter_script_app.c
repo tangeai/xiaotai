@@ -155,7 +155,12 @@ static const char *const package_keys[SCRIPT_ROUTES][2] = {
 static const char *const state_keys[SCRIPT_ROUTES] = {"localstate", "peerstate"};
 #endif
 static const char *const TAG = "script_app";
-static script_record_t s_cached[SCRIPT_ROUTES],s_upload;
+#ifdef XIAOTAI_SCRIPT_LUA_ONLY
+static EXT_RAM_BSS_ATTR script_record_t s_cached[SCRIPT_ROUTES];
+#else
+static script_record_t s_cached[SCRIPT_ROUTES];
+#endif
+static script_record_t s_upload;
 static uint32_t s_rejected_generation[SCRIPT_ROUTES];
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
 static uint32_t s_max_generation[SCRIPT_ROUTES];
@@ -186,7 +191,11 @@ static app_package_t s_program;
 static xap_state_t s_state;
 #define s_words s_state.registers
 #endif
+#ifdef XIAOTAI_SCRIPT_LUA_ONLY
+static EXT_RAM_BSS_ATTR app_frame_t s_frames[2];
+#else
 static app_frame_t s_frames[2];
+#endif
 static const starter_script_channel_t *s_channel;
 static lv_obj_t *s_canvas;
 static starter_script_route_t s_route;
@@ -468,7 +477,7 @@ static void prepare_steady_frame(void)
     s_worker_dispatch.start_core=esp_cpu_get_core_id();
     s_frame_result.scope=s_frame_job.scope;
     s_frame_result.started=now_us(NULL);
-    s_frame_result.skipped=s_frame_result.started>=s_frame_job.deadline;
+    s_frame_result.skipped=s_frame_result.started>=script_frame_work_deadline(s_frame_job.deadline);
     s_frame_result.timing=(script_frame_timing_t){0};
     s_frame_result.result=LUA_APP_EXPIRED;
     if (!s_frame_result.skipped) {
@@ -652,10 +661,12 @@ esp_err_t starter_script_init(void)
         nvs_close(handle);
     }
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    s_save_owner=SCRIPT_ROUTES;
     if (!s_cached[SCRIPT_COMPANION].generation) {
-        s_active_rom_entry=load_default_package(&s_cached[SCRIPT_COMPANION]) &&
-            !quarantined(&s_cached[SCRIPT_COMPANION]);
-        if (!s_active_rom_entry) s_cached[SCRIPT_COMPANION].generation=0;
+        /* Keep the SHA inputs and output in internal RAM; only the cached
+         * copy is allowed to live in PSRAM. */
+        s_active_rom_entry=load_default_package(&s_upload) && !quarantined(&s_upload);
+        if (s_active_rom_entry) s_cached[SCRIPT_COMPANION]=s_upload;
         if (s_max_generation[SCRIPT_COMPANION]<1) s_max_generation[SCRIPT_COMPANION]=1;
     }
 #endif
@@ -672,9 +683,16 @@ esp_err_t starter_script_init(void)
     if (!s_save_reads) s_save_reads=xQueueCreateWithCaps(1,sizeof(script_save_request_t),mail_caps);
     if (!s_save_replies) s_save_replies=xQueueCreateWithCaps(1,sizeof(script_save_reply_t),mail_caps);
     if (!s_save_reads || !s_save_replies) return ESP_ERR_NO_MEM;
+#ifdef XIAOTAI_SCRIPT_LUA_ONLY
+    /* Keep the Lua worker below media priority and off the LVGL core. */
+    if (!s_loader_task && xTaskCreatePinnedToCoreWithCaps(script_loader,"script_load",SCRIPT_STACK_BYTES,
+            NULL,tskIDLE_PRIORITY+1,&s_loader_task,1,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)!=pdPASS)
+        return ESP_ERR_NO_MEM;
+#else
     if (!s_loader_task && xTaskCreateWithCaps(script_loader,"script_load",SCRIPT_STACK_BYTES,NULL,
                              tskIDLE_PRIORITY+1,&s_loader_task,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)!=pdPASS)
         return ESP_ERR_NO_MEM;
+#endif
 #endif
     /* IDF's standard task allocator uses an internal stack. The Flash
      * functions independently verify the executing stack before every I/O. */
@@ -1351,9 +1369,9 @@ static esp_err_t install_package(void)
     lua_app_result_t result=open_app(&trial,&program);
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
     ESP_LOGI(TAG,"script-install-load engine=%u result=%s compile-us=%" PRIu64
-             " cpu-compile-us=%" PRIu64 " peak=%zu",program.engine,lua_app_result_name(result),
+             " cpu-compile-us=%" PRIu64 " peak=%zu repl-stack-min=%u",program.engine,lua_app_result_name(result),
              trial.engine.load.us[SCRIPT_LOAD_COMPILE],trial.engine.load.cpu_us[SCRIPT_LOAD_COMPILE],
-             trial.engine.load.peak);
+             trial.engine.load.peak,(unsigned)uxTaskGetStackHighWaterMark(NULL));
 #endif
     if (result == LUA_APP_OK) {
         app_frame_t frame;
@@ -1419,6 +1437,10 @@ static esp_err_t install_package(void)
     lvgl_port_unlock();
 #endif
     esp_err_t status = store(package_keys[s_upload_route][slot], &s_upload, bytes);
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    ESP_LOGI(TAG,"script-install-store status=%s repl-stack-min=%u",
+             esp_err_to_name(status),(unsigned)uxTaskGetStackHighWaterMark(NULL));
+#endif
 #ifndef CONFIG_STARTER_DUAL_SCRIPT_APP
     /* The selected route cannot attach while the console writes flash. */
     while (!lvgl_port_lock(1000)) vTaskDelay(1);

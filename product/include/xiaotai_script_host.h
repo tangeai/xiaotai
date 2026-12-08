@@ -58,7 +58,7 @@ int script_host_text(const lua_app_input_t *in, lua_app_frame_t *frame,
 int script_host_sprite(const lua_app_input_t *in, lua_app_frame_t *frame,
                        int x, int y, int w, int h, int scale, uint32_t color,
                        const char *mask, size_t length);
-int script_host_store(lua_app_frame_t *frame, unsigned index, bool write, int32_t *value);
+int script_host_store(lua_app_frame_t *frame, unsigned index, bool write, bool recomputable, int32_t *value);
 int script_host_send(unsigned permissions, const lua_app_input_t *in,
                      lua_app_frame_t *frame, int32_t message);
 int64_t script_host_request(unsigned permissions, const lua_app_input_t *in, lua_app_frame_t *frame,

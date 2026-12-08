@@ -1,5 +1,4 @@
 #include "xiaotai_script_engine.h"
-#include <string.h>
 #ifndef XIAOTAI_SCRIPT_LUA_ONLY
 #include "xiaotai_python_app.h"
 static script_engine_t *python_owner;
@@ -117,9 +116,7 @@ script_frame_decision_t script_frame_decision(const script_frame_scope_t *submit
     if (submitted->sequence!=current->sequence || submitted->entry!=current->entry ||
         submitted->package!=current->package || submitted->session!=current->session ||
         !completed) return SCRIPT_STOP;
-    /* Reserve UI work inside the single input-to-publication window. This
-     * does not shorten the worker's execution deadline. */
-    if (paused || now>=deadline || deadline-now<=SCRIPT_UI_COMMIT_RESERVE_US)
+    if (paused || now>=script_frame_commit_deadline(deadline))
         return quiet?SCRIPT_KEEP:SCRIPT_STOP;
     return SCRIPT_COMMIT;
 }
@@ -128,8 +125,8 @@ lua_app_result_t script_engine_worker_step(script_engine_t *engine,const lua_app
                                           const int32_t saved[LUA_APP_SAVE_WORDS],lua_app_frame_t *frame,
                                           uint64_t deadline,bool detail,script_frame_timing_t *timing)
 {
-    return timed_step(engine,input,saved,frame,deadline,engine->is_canceled,
-                      SCRIPT_WORK_CPU_US,SCRIPT_WORK_CPU_US,detail,timing);
+    return timed_step(engine,input,saved,frame,script_frame_work_deadline(deadline),
+                      engine->is_canceled,SCRIPT_WORK_CPU_US,SCRIPT_WORK_CPU_US,detail,timing);
 }
 
 bool script_frame_input_is_quiet(const lua_app_input_t *in)
@@ -144,11 +141,13 @@ bool script_frame_input_is_quiet(const lua_app_input_t *in)
 bool script_frame_is_quiet(const lua_app_input_t *in,const int32_t saved[LUA_APP_SAVE_WORDS],
                            const lua_app_frame_t *frame)
 {
-    /* A completed animation tick may keep its private VM state when none
-     * of its changes require external delivery or persistence. */
-    return script_frame_input_is_quiet(in) && !frame->send &&
-        !frame->request.ticket && !frame->request.action &&
-        !memcmp(saved,frame->state,sizeof(frame->state));
+    /* A passive timer can propose its value again after an unpublished
+     * frame. Never carry an interaction, send, or ordinary save across it. */
+    if (!script_frame_input_is_quiet(in) || frame->send || frame->request.ticket || frame->request.action)
+        return false;
+    for (unsigned i=0;i<LUA_APP_SAVE_WORDS;++i)
+        if (saved[i]!=frame->state[i] && !(frame->recomputable_save & (1U<<i))) return false;
+    return true;
 }
 
 bool script_frame_can_hold(const lua_app_input_t *in,const int32_t saved[LUA_APP_SAVE_WORDS],

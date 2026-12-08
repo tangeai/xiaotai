@@ -19,6 +19,7 @@ typedef struct {
 enum {
     SCRIPT_FRAME_STOP_US=8000, SCRIPT_FRAME_HOLD_LIMIT=2,
     SCRIPT_WORK_CPU_US=6000, SCRIPT_PUBLISH_US=150000, SCRIPT_UI_COMMIT_RESERVE_US=4000,
+    SCRIPT_UI_HANDOFF_RESERVE_US=50000,
 };
 typedef struct {
     uint64_t wall_us, cpu_us;
@@ -43,6 +44,17 @@ lua_app_result_t script_engine_live_step(script_engine_t *engine,const lua_app_i
 typedef struct {
     uint32_t sequence,entry,package,session;
 } script_frame_scope_t;
+static inline uint64_t script_frame_commit_deadline(uint64_t deadline)
+{
+    return deadline>=SCRIPT_UI_COMMIT_RESERVE_US?deadline-SCRIPT_UI_COMMIT_RESERVE_US:0;
+}
+
+static inline uint64_t script_frame_work_deadline(uint64_t deadline)
+{
+    const uint64_t commit=script_frame_commit_deadline(deadline);
+    return commit>=SCRIPT_UI_HANDOFF_RESERVE_US?commit-SCRIPT_UI_HANDOFF_RESERVE_US:0;
+}
+
 typedef enum { SCRIPT_COMMIT, SCRIPT_KEEP, SCRIPT_STOP } script_frame_decision_t;
 script_frame_decision_t script_frame_decision(const script_frame_scope_t *submitted,
                                                const script_frame_scope_t *current,

@@ -78,6 +78,13 @@ static void queue_steady_frame(uint64_t now)
     xTaskNotifyGive(s_loader_task);
 }
 
+static bool frame_effects_current(void)
+{
+    return starter_runtime_status_snapshot().session_generation==s_frame_job.scope.session &&
+        (!s_channel || !s_channel->current || s_channel->current(&s_frame_job.input)) &&
+        now_us(NULL)<s_frame_job.deadline;
+}
+
 static void commit_steady_frame(uint64_t now)
 {
     app_frame_t *old=&s_frames[s_front],*next=&s_frames[s_front^1U];
@@ -85,8 +92,9 @@ static void commit_steady_frame(uint64_t now)
     memcpy(s_words,next->state,sizeof(s_words));
     ++s_steps;
     s_input.receipt=next->request.ticket;
-    const esp_err_t receipt=next->request.ticket && input->authorized && s_channel && s_channel->control
-        ? s_channel->control(&next->request) : ESP_OK;
+    esp_err_t receipt=ESP_OK;
+    if (next->request.ticket && input->authorized && s_channel && s_channel->control)
+        receipt=frame_effects_current()?s_channel->control(&next->request):ESP_ERR_INVALID_STATE;
     switch (receipt) {
     case ESP_OK: s_input.receipt_status=SCRIPT_HOST_OK; break;
     case ESP_ERR_INVALID_STATE: s_input.receipt_status=SCRIPT_HOST_STALE; break;
@@ -94,7 +102,7 @@ static void commit_steady_frame(uint64_t now)
     case ESP_ERR_TIMEOUT: case ESP_ERR_NO_MEM: s_input.receipt_status=SCRIPT_HOST_BUSY; break;
     default: s_input.receipt_status=SCRIPT_HOST_INVALID; break;
     }
-    if (next->send && input->can_send && s_channel && now>=s_next_send_us) {
+    if (next->send && input->can_send && s_channel && now>=s_next_send_us && frame_effects_current()) {
         s_next_send_us=now+SCRIPT_SEND_US;
         s_channel->send(s_program.id,next->message);
     }
@@ -176,16 +184,16 @@ static bool hold_steady_frame(const char *reason)
     return true;
 }
 
-static void trace_steady_handoff(uint64_t now)
+static void trace_steady_handoff(uint64_t now,bool quiet)
 {
     const script_frame_timing_t *timing=&s_frame_result.timing;
     ESP_LOGI(TAG,"script-dispatch seq=%" PRIu32 " queue-us=%" PRIu64 " work-wall-us=%" PRIu64
              " work-cpu-us=%" PRIu64 " cpu-valid=%u handoff-us=%" PRIu64 " age-us=%" PRIu64
-             " worker-core=%u/%u ui-core=%u commit-reserve-us=%u",
+             " worker-core=%u/%u ui-core=%u commit-reserve-us=%u quiet=%u handoff-reserve-us=%u",
              s_frame_job.scope.sequence,s_frame_result.started-s_frame_job.queued,
              timing->wall_us,timing->cpu_us,timing->has_cpu,now-s_worker_dispatch.done,
              now-s_frame_job.queued,s_worker_dispatch.start_core,s_worker_dispatch.end_core,
-             esp_cpu_get_core_id(),SCRIPT_UI_COMMIT_RESERVE_US);
+             esp_cpu_get_core_id(),SCRIPT_UI_COMMIT_RESERVE_US,quiet,SCRIPT_UI_HANDOFF_RESERVE_US);
 }
 
 static bool receive_steady_frame(void)
@@ -194,7 +202,7 @@ static bool receive_steady_frame(void)
     record_worker_profile(now);
     const lua_app_result_t result=s_frame_result.result;
     if (result!=LUA_APP_OK && !s_frame_result.skipped) {
-        trace_steady_handoff(now);
+        trace_steady_handoff(now,false);
         if (result!=LUA_APP_TIME && result!=LUA_APP_EXPIRED && result!=LUA_APP_CPU_TIME)
             reject_package(s_route,result);
         ESP_LOGW(TAG,"frame-profile vm-wall-us=%" PRIu64 " vm-cpu-valid=%u vm-cpu-us=%" PRIu64
@@ -204,8 +212,8 @@ static bool receive_steady_frame(void)
         return stop_steady_frame(result==LUA_APP_EXPIRED?"worker-deadline":lua_app_result_name(result));
     }
     const starter_runtime_status_t runtime=starter_runtime_status_snapshot();
-    const script_frame_scope_t current={s_frame_sequence,s_script_entry,
-                                       s_cached[s_route].generation,runtime.session_generation};
+    script_frame_scope_t current={s_frame_sequence,s_script_entry,
+                                  s_cached[s_route].generation,runtime.session_generation};
     if (current.sequence!=s_frame_result.scope.sequence || current.entry!=s_frame_result.scope.entry ||
         current.package!=s_frame_result.scope.package || current.session!=s_frame_result.scope.session)
         return stop_steady_frame("frame-conflict");
@@ -216,7 +224,7 @@ static bool receive_steady_frame(void)
     }
     const bool quiet=s_frame_result.skipped?script_frame_input_is_quiet(&s_frame_job.input):
         script_frame_is_quiet(&s_frame_job.input,s_frame_job.words,&s_prepared_frame);
-    const bool scope=frame_scope_current();
+    bool scope=frame_scope_current();
     uint64_t publish=now_us(NULL);
     script_frame_decision_t decision=script_frame_decision(&s_frame_result.scope,&current,
         publish,s_frame_job.deadline,scope,quiet,s_script_paused);
@@ -224,18 +232,22 @@ static bool receive_steady_frame(void)
         /* Stage the back buffer before the final admission check. A rejected
          * candidate cannot change the published frame or any external state. */
         s_frames[s_front^1U]=s_prepared_frame;
+        const starter_runtime_status_t fresh=starter_runtime_status_snapshot();
+        current=(script_frame_scope_t){s_frame_sequence,s_script_entry,
+                                       s_cached[s_route].generation,fresh.session_generation};
+        scope=frame_scope_current() && fresh.session_generation==s_frame_result.scope.session;
         publish=now_us(NULL);
         decision=script_frame_decision(&s_frame_result.scope,&current,publish,
             s_frame_job.deadline,scope,quiet,s_script_paused);
     }
-    if (decision!=SCRIPT_COMMIT) trace_steady_handoff(now);
+    if (decision!=SCRIPT_COMMIT) trace_steady_handoff(now,quiet);
     if (decision==SCRIPT_STOP) return stop_steady_frame(scope?"publication-expired-transaction":"frame-conflict");
     if (decision==SCRIPT_KEEP) return hold_steady_frame("publication-miss-streak");
 
     s_wall_streak=0;
     if (s_frame_result.timing.wall_us>s_max_step_us) s_max_step_us=s_frame_result.timing.wall_us;
     commit_steady_frame(publish);
-    if (s_frame_job.scope.sequence%128==1) trace_steady_handoff(now);
+    if (s_frame_job.scope.sequence%128==1) trace_steady_handoff(now,quiet);
     atomic_store(&s_loader,SCRIPT_LOADER_ACTIVE);
     return true;
 }
@@ -248,7 +260,7 @@ bool starter_script_step(void)
     if (s_touch_overflow) return stop_steady_frame("click-queue-full");
     const uint64_t now=now_us(NULL);
     unsigned stage=atomic_load(&s_loader);
-    if (stage==SCRIPT_FRAME_QUEUED && now>=s_frame_job.deadline &&
+    if (stage==SCRIPT_FRAME_QUEUED && now>=script_frame_work_deadline(s_frame_job.deadline) &&
         atomic_compare_exchange_strong(&s_loader,&stage,SCRIPT_LOADER_ACTIVE)) {
         /* The worker never acquired this input. Only discard a pure
          * animation sample, leaving newer UI events queued for the next job. */

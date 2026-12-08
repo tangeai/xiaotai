@@ -262,7 +262,8 @@ static int storage(lua_State *vm)
     unsigned slot=integer(vm,1,1,LUA_APP_SAVE_WORDS);
     bool write=lua_gettop(vm)>=2;
     int32_t value=write?integer(vm,2,INT32_MIN,INT32_MAX):0;
-    int status=script_host_store(app->output,slot,write,&value);
+    const bool recomputable=lua_isboolean(vm,3) && lua_toboolean(vm,3);
+    int status=script_host_store(app->output,slot,write,recomputable,&value);
     lua_pushinteger(vm,status?status:value);
     return 1;
 }

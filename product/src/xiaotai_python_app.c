@@ -208,11 +208,12 @@ static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(sprite_obj,7,7,sprite);
 static mp_obj_t store(size_t count,const mp_obj_t *v)
 {
     SCRIPT_CPU_SECTION(armed_budget,SCRIPT_CPU_BINDINGS);
-    int32_t word=count==2?mp_obj_get_int(v[1]):0;
-    int result=script_host_store(output,mp_obj_get_int(v[0]),count==2,&word);
+    const bool write=count>=2;
+    int32_t word=write?mp_obj_get_int(v[1]):0;
+    int result=script_host_store(output,mp_obj_get_int(v[0]),write,count==3 && v[2]==mp_const_true,&word);
     return mp_obj_new_int(result?result:word);
 }
-static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(store_obj,1,2,store);
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(store_obj,1,3,store);
 
 static mp_obj_t message(mp_obj_t value)
 {

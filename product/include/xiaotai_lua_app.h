@@ -61,6 +61,7 @@ typedef struct {
     int32_t state[LUA_APP_SAVE_WORDS], message;
     unsigned count, pixels;
     bool send;
+    uint8_t recomputable_save;
     lua_app_request_t request;
     struct {
         int16_t x, y;

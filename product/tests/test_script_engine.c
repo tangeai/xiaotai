@@ -717,6 +717,8 @@ static void worker_faults(const char *path)
         {6218,6001,LUA_APP_CPU_TIME,false},
         {6218,SCRIPT_CPU_UNAVAILABLE,LUA_APP_TIME,false},
         {50001,2000,LUA_APP_OK,false},
+        {SCRIPT_PUBLISH_US-SCRIPT_UI_COMMIT_RESERVE_US-SCRIPT_UI_HANDOFF_RESERVE_US-1,2000,LUA_APP_OK,false},
+        {SCRIPT_PUBLISH_US-SCRIPT_UI_COMMIT_RESERVE_US-SCRIPT_UI_HANDOFF_RESERVE_US,2000,LUA_APP_EXPIRED,false},
         {SCRIPT_PUBLISH_US,2000,LUA_APP_EXPIRED,false},
         {6218,3011,LUA_APP_EXPIRED,true},
     };
@@ -742,6 +744,44 @@ static void worker_faults(const char *path)
         script_engine_close(&engine);
     }
     printf("worker rejects true CPU, missing samples with slow wall, deadline and cancel; 56718/3776 us accepted\n");
+}
+
+static void retry_age_checkpoint(const char *path)
+{
+    static uint8_t bytes[LUA_APP_PACKAGE_MAX+1];
+    script_engine_t engine={0};
+    uint64_t clock=0;
+    load_file(path,&engine,bytes,&clock,stack_top);
+    const int32_t committed[4]={0,1,0,0};
+    lua_app_input_t in={.x=-1,.y=-1,.lifecycle=SCRIPT_RESUME};
+    lua_app_frame_t frame;
+    script_frame_timing_t timing;
+    for (unsigned i=1;i<=15;++i) {
+        in.ms=i*67;
+        assert(script_engine_worker_step(&engine,&in,committed,&frame,clock+SCRIPT_PUBLISH_US,
+                                         false,&timing)==LUA_APP_OK);
+    }
+    assert(frame.state[1]==2 && frame.recomputable_save==(1U<<1));
+    assert(script_frame_is_quiet(&in,committed,&frame));
+    const script_frame_scope_t scope={9,4,3,2};
+    assert(script_frame_decision(&scope,&scope,SCRIPT_PUBLISH_US,SCRIPT_PUBLISH_US,
+                                 true,script_frame_is_quiet(&in,committed,&frame),false)==SCRIPT_KEEP);
+    in.ms+=67;
+    assert(script_engine_worker_step(&engine,&in,committed,&frame,clock+SCRIPT_PUBLISH_US,
+                                     false,&timing)==LUA_APP_OK);
+    assert(frame.state[1]==2 && frame.recomputable_save==(1U<<1) && committed[1]==1);
+    assert(script_frame_decision(&scope,&scope,113321,SCRIPT_PUBLISH_US,
+                                 true,script_frame_is_quiet(&in,committed,&frame),false)==SCRIPT_COMMIT);
+    in.x=90;
+    assert(!script_frame_is_quiet(&in,committed,&frame));
+    in.x=-1;
+    frame.state[0]=1;
+    assert(!script_frame_is_quiet(&in,committed,&frame));
+    frame.state[0]=0;
+    frame.send=true;
+    assert(!script_frame_is_quiet(&in,committed,&frame));
+    script_engine_close(&engine);
+    puts("late age checkpoint reappears on the next frame; touch, send and ordinary storage stay transactional");
 }
 
 typedef struct {
@@ -925,6 +965,8 @@ int main(int argc,char **argv)
     cold_swap_concurrent(argv[1],argv[2]);
     worker_faults(argv[1]);
     worker_faults(argv[2]);
+    retry_age_checkpoint(argv[1]);
+    retry_age_checkpoint(argv[2]);
     long_worker_pressure(argv[1],argv[2]);
     compare_rom(argv[1],argv[3]);
     puts("shared env, input, hit, text, sprite, contacts, permissions, consent, video fixture and rollback passed");

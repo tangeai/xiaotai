@@ -5,6 +5,7 @@ food = [None, None, None]
 accepted = [None, None, None, None]
 x,y,direction = 110,92,1
 last,carry,next_food = 0,0,0
+age_pending=None
 epoch,serial,turn,food_id,repeats = 0,0,0,0,0
 home,peer,room,remote_food,ack,pending,last_food = (None,)*7
 palettes = ((0x123853,0x1b4b69,0x103147,0x23535b),
@@ -81,7 +82,7 @@ def fish(x,y,facing,n,beat,guest,slot):
     layer(fish_templates[index],x,y,0,beat%4,1)
 
 def step():
-    global x,y,direction,last,carry,next_food,epoch,serial,turn,food_id,repeats
+    global x,y,direction,last,carry,next_food,epoch,serial,turn,food_id,repeats,age_pending
     global home,peer,room,remote_food,ack,pending,last_food,food,accepted
     global landscape,last_landscape,weeds,last_growth
     rtc=host.rtc
@@ -110,11 +111,13 @@ def step():
     delta=clamp(ms-last,0,80)
     last=ms
     carry+=delta
-    age=host.store(2)
+    age_saved=host.store(2)
+    age=age_saved if age_pending is None else age_pending
     if carry>=1000:
         age=clamp(age+1,0,864000)
-        host.store(2,age)
         carry-=1000
+    age_pending=age
+    if age!=age_saved: host.store(2,age,True)
     ex=ey=None
     if tx>=0 and tx<24 and ty<18:
         if not epoch:

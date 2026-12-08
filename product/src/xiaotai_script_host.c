@@ -197,11 +197,15 @@ int script_host_sprite(const lua_app_input_t *in,lua_app_frame_t *frame,
     return SCRIPT_HOST_OK;
 }
 
-int script_host_store(lua_app_frame_t *frame,unsigned index,bool write,int32_t *value)
+int script_host_store(lua_app_frame_t *frame,unsigned index,bool write,bool recomputable,int32_t *value)
 {
     if (!frame || !value || index<1 || index>LUA_APP_SAVE_WORDS) return SCRIPT_HOST_INVALID;
-    if (write) frame->state[index-1]=*value;
-    else *value=frame->state[index-1];
+    if (write) {
+        frame->state[index-1]=*value;
+        const unsigned bit=1U<<(index-1);
+        if (recomputable) frame->recomputable_save|=bit;
+        else frame->recomputable_save&=~bit;
+    } else *value=frame->state[index-1];
     return SCRIPT_HOST_OK;
 }
 
