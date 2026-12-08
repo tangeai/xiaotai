@@ -116,7 +116,8 @@ class DualScriptHost(unittest.TestCase):
         if lua_only:
             app_sources.insert(0, function(app, "unsupported_upload"))
         generated.write_text("\n".join([owner, function(app,"is_rom_package"),
-            function(app,"select_rom_program"), function(app,"resolve_aquarium_rom"), function(app,"startup_wait_us"),
+            function(app,"select_rom_program"), function(app,"eligible_aquarium_rom"),
+            function(app,"match_packed_aquarium_rom"), function(app,"resolve_aquarium_rom"), function(app,"startup_wait_us"),
             (product_src / "starter_script_compiled.inc").read_text(),
             "static script_compiled_key_t s_load_key; static bool s_load_compiled;",
             "static uint32_t s_cold_reopen_generation[SCRIPT_ROUTES];",
@@ -124,6 +125,10 @@ class DualScriptHost(unittest.TestCase):
             (product_src / "starter_script_trial.inc").read_text(),
             app_sample, compare_load if lua_only else "", switch[start:end], metrics, observation,
             *app_sources, function(console, "command_script_app")]))
+        unpack = work / "fixture_unpack.c"
+        host_source = next(path for path in sources if path.name == "xiaotai_script_host.c")
+        unpack.write_text("#define script_host_unpack fixture_real_unpack\n" + host_source.read_text())
+        sources = [unpack if path == host_source else path for path in sources]
         binary = work / "console-lifecycle"
         lua_source = ROOT / "product/lua_apps/aquarium.lua"
         source_bytes = lua_source.read_bytes()
@@ -164,7 +169,7 @@ class DualScriptHost(unittest.TestCase):
         rolled_back = "frame 1 1 3" if lua_only else "frame 1 0 4"
         rollback = "script-app rollback companion rom" if lua_only else "script-app rollback companion"
         commands.extend(("restart", "observe missing", "aquarium-open", "drain",
-                         *(["reuse-cold-source", "refuse-cold-overruns"] if lua_only else []), installed,
+                         *(["replay-captured-unpack", "reuse-cold-source", "refuse-cold-overruns"] if lua_only else []), installed,
                          "script-app native", "drain", "busy", rollback,
                          rollback,
                          *(["script-app profile all", "script-app profile off", "script-app profile sparse"] if lua_only else []),
@@ -179,7 +184,7 @@ class DualScriptHost(unittest.TestCase):
         sequence = work / "replay.commands"
         sequence.write_text("\n".join(commands) + "\n")
         rom_bundle=work / "aquarium-default.xsa"
-        data=pack("lua","aquarm",1,(ROOT / "product/lua_apps/aquarium.lua").read_bytes(),1)
+        data=pack("lua","aquarm",1,(ROOT / "product/lua_apps/aquarium.lua").read_bytes(),0x3b)
         rom_bundle.write_bytes(data)
         subprocess.run([binary, *identities, built_in, sequence, rom_bundle,
                         hashlib.sha256(data).hexdigest(), lua_source, generic, generic_digest],check=True,timeout=30)

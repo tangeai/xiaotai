@@ -116,6 +116,16 @@ static uint64_t clock_us;
 static const script_load_stats_t *opening;
 static unsigned compile_wall, compile_cpu, compile_offset;
 static bool compile_delay_added;
+static unsigned unpack_wall, unpack_calls;
+bool fixture_real_unpack(const lua_app_package_t *package,char *dest,size_t size);
+bool script_host_unpack(const lua_app_package_t *package,char *dest,size_t size)
+{
+    ++unpack_calls;
+    const bool valid=fixture_real_unpack(package,dest,size);
+    clock_us+=unpack_wall;
+    return valid;
+}
+static uint64_t missing_probe(void *unused) {(void)unused;return SCRIPT_CPU_UNAVAILABLE;}
 static int32_t words[LUA_APP_SAVE_WORDS];
 static script_save_t s_saved[SCRIPT_ROUTES], stored_save;
 static uint64_t s_next_save_us[SCRIPT_ROUTES];
@@ -241,8 +251,10 @@ static lua_app_result_t open_app(active_app_t *app,const app_package_t *package)
         compile_delay_added=false;
         app->engine.probe_cpu=compile_probe;
     }
+    if (unpack_wall) app->engine.probe_cpu=missing_probe;
     lua_app_result_t status=script_engine_open(&app->engine,package,now_us,NULL,heap,stack_top);
     opening=NULL;
+    if (unpack_wall) app->engine.probe_cpu=NULL;
     if (compile_wall) {
         if (compile_delay_added) compile_offset+=compile_cpu;
         compile_wall=compile_cpu=0;
@@ -787,6 +799,57 @@ static void queue_test_source(void)
     s_vm.engine.deadline_us=s_started_us+startup_wait_us();
 }
 
+static bool fixture_canceled(void) {return true;}
+
+static void replay_captured_unpack(void)
+{
+    const unsigned writes_before=writes,saves_before=saves,controls_before=controls,sends_before=sends;
+    queue_test_source();
+    assert(!s_load_program.builtin_bytecode && s_load_program.expanded_length && s_load_program.revision==5);
+    clock_us=s_load_queued+150254;
+    const uint32_t generation=s_load_key.generation;
+    const unsigned calls=unpack_calls;
+    assert(s_load_program.permissions==SCRIPT_HOST_RTC);
+    lua_app_package_t different=s_load_program;
+    different.permissions|=SCRIPT_HOST_VIDEO;
+    assert(!match_packed_aquarium_rom(&different));
+    different=s_load_program;
+    --different.expanded_length;
+    assert(!match_packed_aquarium_rom(&different));
+    different=generic_program;
+    assert(!match_packed_aquarium_rom(&different));
+    unpack_wall=27623;
+    const lua_app_result_t result=open_startup_app();
+    if (result!=LUA_APP_OK)
+        fprintf(stderr,"captured startup: result=%s phase=%u unpack=%" PRIu64 " cpu=%" PRIu64 "\n",
+                lua_app_result_name(result),s_vm.engine.load.phase,
+                s_vm.engine.load.us[SCRIPT_LOAD_UNPACK],s_vm.engine.load.cpu_us[SCRIPT_LOAD_UNPACK]);
+    assert(result==LUA_APP_OK && s_vm.engine.load.rom_source_reused);
+    assert(unpack_calls==calls && s_load_key.generation==generation && s_load_program.revision==5);
+    assert(s_vm.engine.lua.permissions==SCRIPT_HOST_RTC && !s_compiled.size);
+    unpack_wall=0;
+    s_load_result=prepare_first_frame();
+    assert(s_load_result==LUA_APP_OK && !s_prepared_frame.request.ticket && !s_prepared_frame.send);
+    s_load_done=clock_us;
+    publish_startup();
+    clock_us+=53464;
+    assert(starter_script_step() && s_has_frame && s_steps==1 && s_frames[s_front].count);
+    release_canvas();
+    psram_stack=false;
+    assert(writes==writes_before && saves==saves_before && controls==controls_before && sends==sends_before);
+    for (unsigned canceled=0;canceled<2;++canceled) {
+        queue_test_source();
+        if (canceled) s_vm.engine.is_canceled=fixture_canceled;
+        else clock_us=s_vm.engine.deadline_us;
+        assert(open_startup_app()==LUA_APP_EXPIRED && !s_vm.engine.language && !s_compiled.size);
+        s_vm.engine.is_canceled=NULL;
+        release_canvas();
+        psram_stack=false;
+    }
+    assert(writes==writes_before && saves==saves_before && unpack_calls==calls);
+    puts("captured 150254 us queue, 27623 us unpack and unavailable CPU bypassed only for trusted packed source");
+}
+
 static void reuse_cold_source(void)
 {
     static const unsigned wall[]={418357,454000}, cpu[]={121662,123552};
@@ -795,6 +858,10 @@ static void reuse_cold_source(void)
     for (unsigned i=0;i<2;++i) {
         queue_test_source();
         assert(!s_load_program.builtin_bytecode && s_load_program.revision==5 && s_load_program.permissions==SCRIPT_HOST_RTC);
+        /* Same text encoded as an uncompressed package still uses SHA. */
+        s_load_program.source=rom_source;
+        s_load_program.length=rom_source_size;
+        s_load_program.expanded_length=0;
         compile_wall=wall[i];
         compile_cpu=cpu[i];
         assert(open_startup_app()==LUA_APP_OK && s_vm.engine.load.rom_source_reused);
@@ -1024,6 +1091,8 @@ int main(int argc,char **argv)
             char *install[]={"script-app","install"};
             assert(command_script_app(2,install)==ESP_OK && writes==before+1);
             /* The host sees no receipt. It can only re-observe and reboot. */
+        } else if (!strcmp(args[0],"replay-captured-unpack")) {
+            replay_captured_unpack();
         } else if (!strcmp(args[0],"reuse-cold-source")) {
             reuse_cold_source();
         } else if (!strcmp(args[0],"legacy-lua-replay-complete")) {

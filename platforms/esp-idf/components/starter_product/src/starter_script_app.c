@@ -485,16 +485,35 @@ static void select_rom_program(lua_app_package_t *program)
     program->builtin_bytecode=true;
 }
 
-/* Match normalized source only. The copied installed package still owns its
- * identity, revision and permissions. No external bytes become bytecode. */
-static bool resolve_aquarium_rom(lua_app_package_t *expanded)
+/* The installed package keeps its identity, revision and permissions. */
+static bool eligible_aquarium_rom(const lua_app_package_t *program)
 {
     const unsigned rom_permissions=SCRIPT_HOST_RTC | SCRIPT_HOST_AUDIO | SCRIPT_HOST_AI |
                                    SCRIPT_HOST_EVENTS | SCRIPT_HOST_KEYS;
-    if (expanded->engine!=SCRIPT_HOST_LUA || expanded->entry!=SCRIPT_HOST_AQUARIUM ||
-        memcmp(expanded->id,"aquarm",sizeof(expanded->id)) ||
-        expanded->length!=XIAOTAI_AQUARIUM_SOURCE_BYTES ||
-        (expanded->permissions & ~rom_permissions)) return false;
+    return !program->builtin_bytecode && program->engine==SCRIPT_HOST_LUA &&
+        program->entry==SCRIPT_HOST_AQUARIUM &&
+        !memcmp(program->id,"aquarm",sizeof(program->id)) &&
+        !(program->permissions & ~rom_permissions);
+}
+
+static bool match_packed_aquarium_rom(const lua_app_package_t *program)
+{
+    if (!eligible_aquarium_rom(program) || program->expanded_length!=XIAOTAI_AQUARIUM_SOURCE_BYTES)
+        return false;
+    lua_app_package_t rom;
+    const size_t size=(size_t)(aquarium_default_end-aquarium_default_start);
+    /* Compare the complete encoding with the package generated from the same
+     * source as the ROM chunk. A different encoding still gets its expanded
+     * SHA checked. The record has already passed its independent package SHA. */
+    return script_host_parse(&rom,aquarium_default_start,size) &&
+        rom.expanded_length==program->expanded_length && rom.length==program->length &&
+        !memcmp(rom.source,program->source,rom.length);
+}
+
+static bool resolve_aquarium_rom(lua_app_package_t *expanded)
+{
+    if (!eligible_aquarium_rom(expanded) || expanded->length!=XIAOTAI_AQUARIUM_SOURCE_BYTES)
+        return false;
     static const char expected[]=XIAOTAI_AQUARIUM_SOURCE_SHA256;
     static const char hex[]="0123456789abcdef";
     uint8_t digest[32]={0};
@@ -641,7 +660,10 @@ static bool allow_cold_reopen(lua_app_result_t result)
 
 static lua_app_result_t open_startup_app(void)
 {
-    const bool cold=s_load_program.engine==SCRIPT_HOST_LUA && !s_load_program.builtin_bytecode;
+    lua_app_package_t program=s_load_program;
+    const bool packed_match=match_packed_aquarium_rom(&program);
+    if (packed_match) select_rom_program(&program);
+    const bool cold=program.engine==SCRIPT_HOST_LUA && !program.builtin_bytecode;
     lua_compiled_output_t output={0};
     s_vm.engine.compile_cpu_us=cold?SCRIPT_SOURCE_COLD_CPU_US:0;
     s_vm.engine.compiled_output=NULL;
@@ -650,7 +672,8 @@ static lua_app_result_t open_startup_app(void)
         output=begin_compiled();
         s_vm.engine.compiled_output=&output;
     }
-    const lua_app_result_t result=open_app(&s_vm,&s_load_program);
+    const lua_app_result_t result=open_app(&s_vm,&program);
+    if (packed_match) s_vm.engine.load.rom_source_reused=true;
     s_vm.engine.compiled_output=NULL;
     s_vm.engine.resolve_rom_source=NULL;
     if (result==LUA_APP_OK && output.size)
