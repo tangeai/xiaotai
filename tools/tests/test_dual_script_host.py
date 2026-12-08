@@ -106,7 +106,8 @@ class DualScriptHost(unittest.TestCase):
                 "flush_script_saves", "service_script_saves", "sample_startup_input", "submit_startup",
                 "finish_startup", "publish_worker_result", "publish_startup", "prepare_first_frame",
                 "prepare_steady_frame", "starter_script_consent", "starter_script_attach")),
-            (product_src / "starter_script_steady.inc").read_text(),
+            (product_src / "starter_script_steady.inc").read_text().replace(
+                '#include "starter_script_damage.inc"', (product_src / "starter_script_damage.inc").read_text()),
         ]))
         generated = work / "script_console_production.inc"
         compare_load = header[header.index("typedef struct {\n    uint64_t sampled_us;"):

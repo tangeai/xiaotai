@@ -129,6 +129,7 @@ static lua_app_frame_t s_frames[2];
 static lv_obj_t *s_canvas;
 typedef lua_app_shape_t app_shape_t;
 typedef lua_app_frame_t app_frame_t;
+#include "xiaotai_script_host.h"
 #include "production_script_draw.h"
 
 static uint64_t visual_clock(void *context)
@@ -498,6 +499,7 @@ static void test_stale_approval_recovery(void)
 
 #ifdef XIAOTAI_LUA_VISUAL
 static unsigned char screen_rgb[320*240*3];
+static unsigned flush_pixels;
 
 static void capture(const char *directory, const char *name)
 {
@@ -513,9 +515,113 @@ static void capture(const char *directory, const char *name)
 }
 #endif
 
+#ifdef XIAOTAI_LUA_VISUAL
+static void script_test_draw(lv_event_t *event) { assert(starter_script_draw(event)); }
+
+static uint64_t thread_ns(void)
+{
+    struct timespec ts;
+    assert(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&ts)==0);
+    return (uint64_t)ts.tv_sec*1000000000+ts.tv_nsec;
+}
+
+static int sample_order(const void *left,const void *right)
+{
+    const uint64_t a=*(const uint64_t *)left,b=*(const uint64_t *)right;
+    return (a>b)-(a<b);
+}
+
+static void report_samples(const char *name,unsigned stress,uint64_t *samples,unsigned count)
+{
+    qsort(samples,count,sizeof(*samples),sample_order);
+    printf("damage %s stress=%u ns-p50=%llu ns-p95=%llu ns-max=%llu\n",name,stress,
+           (unsigned long long)samples[(count+1)/2-1],
+           (unsigned long long)samples[(count*95+99)/100-1],(unsigned long long)samples[count-1]);
+}
+
+static void damage_replay(void)
+{
+    static unsigned char incremental[sizeof(screen_rgb)];
+    static const unsigned captured[]={3153,3266,3394,3529,3652,3775,3898,4016,4129};
+    uint64_t full_frames=0;
+    uint64_t pixels[2]={0};
+    for (unsigned stress=0;stress<2;++stress) {
+        lv_obj_clean(lv_scr_act());
+        s_canvas=lv_obj_create(lv_scr_act());
+        lv_obj_remove_style_all(s_canvas);
+        lv_obj_set_pos(s_canvas,8,39);
+        lv_obj_set_size(s_canvas,304,192);
+        lv_obj_add_event_cb(s_canvas,script_test_draw,LV_EVENT_DRAW_MAIN,NULL);
+        s_front=0;
+        s_has_frame=true;
+        lua_app_package_t pkg;
+        assert(lua_app_package(&pkg,visual_package,visual_length));
+        lua_app_t vm={0};
+        uint64_t vm_clock=0;
+        assert(lua_app_open(&vm,&pkg,visual_clock,&vm_clock)==LUA_APP_OK);
+        int32_t saved[4]={0,41,0,0};
+        const unsigned count=180U;
+        uint64_t submit[180],render[180];
+        unsigned rendered=0,full_pending=0,dirty_peak=0;
+        for (unsigned i=0;i<=count;++i) {
+            lua_app_input_t input={
+                .ms=!i?0:i<=9?captured[i-1]:captured[8]+(i-9)*120,
+                .x=i>9 && i%21==0?140:-1,.y=i>9 && i%21==0?110:-1,
+                .remote=-1,.width=304,.height=192,.lifecycle=i?SCRIPT_RESUME:SCRIPT_START,
+            };
+            lua_app_frame_t *next=&s_frames[s_front^1U];
+            assert(lua_app_step(&vm,&input,saved,next)==LUA_APP_OK);
+            memcpy(saved,next->state,sizeof(saved));
+            if (i==120) {
+                next->text_count=1;
+                next->texts[0].x=24; next->texts[0].y=12;
+                next->texts[0].color=0xffffff;
+                strcpy(next->texts[0].text,"Hello");
+            }
+            if (i) {
+                const uint64_t start=thread_ns();
+                invalidate_frame_diff(&s_frames[s_front],next);
+                submit[i-1]=thread_ns()-start;
+            }
+            s_front^=1U;
+            if (stress && i%3) continue;
+            const lv_disp_t *display=lv_disp_get_default();
+            if (i) {
+                if (display->inv_p>dirty_peak) dirty_peak=display->inv_p;
+                for (unsigned j=0;j<display->inv_p;++j)
+                    if (lv_area_get_size(&display->inv_areas[j])==320*240) ++full_pending;
+            }
+            const uint64_t started=thread_ns();
+            flush_pixels=0;
+            lv_refr_now(NULL);
+            const unsigned sent=flush_pixels;
+            if (i) render[rendered++]=thread_ns()-started;
+            memcpy(incremental,screen_rgb,sizeof(incremental));
+            lv_obj_invalidate(lv_scr_act());
+            lv_refr_now(NULL);
+            assert(memcmp(incremental,screen_rgb,sizeof(incremental))==0);
+            if (!i) continue;
+            pixels[stress]+=sent;
+            if (sent==320*240) ++full_frames;
+            if (i<=9) printf("damage capture stress=%u ms=%d pixels=%u\n",stress,input.ms,sent);
+        }
+        lua_app_close(&vm);
+        printf("damage stress=%u pixels=%llu avg=%llu dirty-peak=%u full-pending=%u\n",stress,
+               (unsigned long long)pixels[stress],(unsigned long long)pixels[stress]/rendered,
+               dirty_peak,full_pending);
+        report_samples("submit",stress,submit,count);
+        report_samples("render",stress,render,rendered);
+    }
+    printf("damage full=%llu\n",(unsigned long long)full_frames);
+    fflush(stdout);
+    assert(pixels[0] < 180U*40000 && pixels[1] < 60U*48000);
+}
+#endif
+
 static void flush(lv_disp_drv_t *driver, const lv_area_t *area, lv_color_t *pixels)
 {
 #ifdef XIAOTAI_LUA_VISUAL
+    flush_pixels+=lv_area_get_size(area);
     for (int y=area->y1;y<=area->y2;++y) {
         for (int x=area->x1;x<=area->x2;++x) {
             uint32_t rgb=lv_color_to32(*pixels++);
@@ -535,9 +641,9 @@ static void flush(lv_disp_drv_t *driver, const lv_area_t *area, lv_color_t *pixe
 int main(int argc, char **argv)
 {
     lv_init();
-    static lv_color_t pixels[320 * 16];
+    static lv_color_t pixels[320 * 240];
     static lv_disp_draw_buf_t buffer;
-    lv_disp_draw_buf_init(&buffer, pixels, NULL, 320 * 16);
+    lv_disp_draw_buf_init(&buffer, pixels, NULL, 320 * 240);
     static lv_disp_drv_t display;
     lv_disp_drv_init(&display);
     display.hor_res = 320;
@@ -593,6 +699,7 @@ int main(int argc, char **argv)
     printf("Host only: Lua mean %.1f us (%u); LVGL native mean %.1f us (%u); Lua LVGL mean %.1f us (%u)\n",
            (double)lua_us/lua_frames,lua_frames,(double)draw_us[0]/draw_frames[0],draw_frames[0],
            (double)draw_us[1]/draw_frames[1],draw_frames[1]);
+    damage_replay();
     return 0;
 #else
     (void)argc;

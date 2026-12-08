@@ -65,7 +65,10 @@ class AquariumMicLvgl(unittest.TestCase):
                 package.write_bytes(pack("aquarm", source.read_bytes(), rtc=True))
                 adapter = (ui / "starter_script_app.c").read_text()
                 (work / "production_script_draw.h").write_text(
-                    function(adapter, "shape_area") + function(adapter, "starter_script_draw") +
+                    function(adapter, "shape_area") + function(adapter, "same_shape") +
+                    (ui / "starter_script_damage.inc").read_text() +
+                    "\n#define CONFIG_STARTER_DUAL_SCRIPT_APP 1\n" +
+                    function(adapter, "starter_script_draw") + "\n#undef CONFIG_STARTER_DUAL_SCRIPT_APP\n" +
                     function(adapter, "starter_script_consent"))
                 vendor = ROOT / "product/third_party/lua"
                 extra = ["-DXIAOTAI_LUA_VISUAL", "-DLUAI_MAXCCALLS=24", "-I" + str(vendor),
@@ -77,7 +80,7 @@ class AquariumMicLvgl(unittest.TestCase):
             flags = ['-I' + str(path) for path in (work, ui, lvgl, runtime / 'include', ROOT / 'product/include',
                      components / 'starter_media_common/include')]
             subprocess.run([*shlex.split(os.environ.get('CC', 'cc')), '-std=gnu11',
-                           '-DLV_CONF_INCLUDE_SIMPLE', *flags, *extra, str(fixture),
+                           '-O2', '-DLV_CONF_INCLUDE_SIMPLE', *flags, *extra, str(fixture),
                            str(ROOT / 'product/src/xiaotai_aquarium.c'),
                            *map(str, sorted((lvgl / 'src').rglob('*.c'))),
                            '-lm', '-o', str(binary)], check=True)

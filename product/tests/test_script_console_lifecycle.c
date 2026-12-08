@@ -378,6 +378,17 @@ static unsigned lv_disp_get_physical_ver_res(lv_disp_t *disp) {(void)disp;return
 static void lv_obj_invalidate(void *obj) {assert(obj==s_canvas);}
 static void lv_obj_invalidate_area(void *obj,const lv_area_t *area) {(void)area;lv_obj_invalidate(obj);}
 static void lv_obj_get_coords(void *obj,lv_area_t *area) {assert(obj==s_canvas);*area=(lv_area_t){0};}
+static void _lv_area_join(lv_area_t *out,const lv_area_t *a,const lv_area_t *b)
+{
+    *out=(lv_area_t){a->x1<b->x1?a->x1:b->x1,a->y1<b->y1?a->y1:b->y1,
+        a->x2>b->x2?a->x2:b->x2,a->y2>b->y2?a->y2:b->y2};
+}
+static bool _lv_area_intersect(lv_area_t *out,const lv_area_t *a,const lv_area_t *b)
+{
+    *out=(lv_area_t){a->x1>b->x1?a->x1:b->x1,a->y1>b->y1?a->y1:b->y1,
+        a->x2<b->x2?a->x2:b->x2,a->y2<b->y2?a->y2:b->y2};
+    return out->x1<=out->x2 && out->y1<=out->y2;
+}
 static bool same_shape(const lua_app_shape_t *a,const lua_app_shape_t *b)
     {return !memcmp(a,b,sizeof(*a));}
 static lv_area_t shape_area(const lua_app_shape_t *shape,const lv_area_t *area)

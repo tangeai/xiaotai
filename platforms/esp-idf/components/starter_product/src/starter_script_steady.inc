@@ -134,25 +134,7 @@ static bool frame_effects_current(void)
         now_us(NULL)<s_frame_job.deadline;
 }
 
-static void invalidate_frame_diff(const app_frame_t *old,const app_frame_t *next)
-{
-    lv_area_t canvas;
-    lv_obj_get_coords(s_canvas,&canvas);
-    const unsigned count=old->count>next->count?old->count:next->count;
-    for (unsigned i=0;i<count;++i) {
-        if (i<old->count && i<next->count && same_shape(&old->scene[i],&next->scene[i])) continue;
-        if (i<old->count) {
-            const lv_area_t area=shape_area(&old->scene[i],&canvas);
-            lv_obj_invalidate_area(s_canvas,&area);
-        }
-        if (i<next->count) {
-            const lv_area_t area=shape_area(&next->scene[i],&canvas);
-            lv_obj_invalidate_area(s_canvas,&area);
-        }
-    }
-    if (old->text_count!=next->text_count || memcmp(old->texts,next->texts,sizeof(next->texts)))
-        lv_obj_invalidate(s_canvas);
-}
+#include "starter_script_damage.inc"
 
 static unsigned commit_steady_frame(uint64_t now)
 {
