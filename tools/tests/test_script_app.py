@@ -26,7 +26,8 @@ class ScriptAppTest(unittest.TestCase):
 
     def test_startup_cpu_accounting_excludes_preemption_and_tracks_migration(self):
         source = (ESP / "starter_product/src/starter_script_profile.c").read_text()
-        funcs = ("__wrap_xTaskIncrementTick", "__wrap_vTaskSwitchContext", "starter_script_profile_begin",
+        funcs = ("measure_kernel_tick", "__wrap_xTaskIncrementTick", "__wrap_xTaskIncrementTickOtherCores",
+                 "__wrap_vTaskSwitchContext", "starter_script_profile_begin",
                  "starter_script_profile_us", "starter_script_profile_report", "starter_script_profile_end")
         implementation = "\n".join(function(source, name) for name in funcs)
         run_c(r"""
@@ -57,6 +58,7 @@ static bool xPortInIsrContext(void) {return in_isr;}
 static TaskHandle_t next_task;
 static uint64_t tick;
 static BaseType_t __real_xTaskIncrementTick(void) {tick+=tick_cost;return 1;}
+static BaseType_t __real_xTaskIncrementTickOtherCores(void) {return __real_xTaskIncrementTick();}
 static unsigned esp_cpu_get_core_id(void) {return active_core;}
 static uint64_t esp_timer_get_time(void) {return tick;}
 static TaskHandle_t xTaskGetCurrentTaskHandle(void) {return pxCurrentTCBs[active_core];}
@@ -124,6 +126,16 @@ int main(void) {
     const starter_script_profile_report_t report=starter_script_profile_report();
     assert(report.residency_us==60 && report.tick_us==12 &&
            report.probe_cycles==480 && report.probe_reads==1);
+    starter_script_profile_end();
+    tick=200;
+    assert(starter_script_profile_begin());
+    assert(active_core==1); /* The ESP32-S3 worker is pinned to the secondary core. */
+    in_isr=true;
+    assert(__wrap_xTaskIncrementTickOtherCores()==1);
+    in_isr=false;
+    tick=230;
+    assert(starter_script_profile_us(NULL)==18);
+    assert(starter_script_profile_report().tick_us==12);
     starter_script_profile_end();
     return 0;
 }

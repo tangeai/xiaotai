@@ -16,6 +16,7 @@
 extern TaskHandle_t volatile pxCurrentTCBs[portNUM_PROCESSORS];
 extern void __real_vTaskSwitchContext(void);
 extern BaseType_t __real_xTaskIncrementTick(void);
+extern BaseType_t __real_xTaskIncrementTickOtherCores(void);
 
 static DRAM_ATTR _Atomic(TaskHandle_t) s_owner;
 static DRAM_ATTR _Atomic uint32_t s_run_us[portNUM_PROCESSORS];
@@ -29,18 +30,28 @@ static DRAM_ATTR _Atomic uint32_t s_probe_reads[portNUM_PROCESSORS];
  * clock reading, without VM cleanup or transport time after that reading. */
 static DRAM_ATTR starter_script_profile_report_t s_recent;
 
-BaseType_t IRAM_ATTR __wrap_xTaskIncrementTick(void)
+static BaseType_t IRAM_ATTR measure_kernel_tick(BaseType_t (*increment)(void))
 {
     TaskHandle_t owner=atomic_load_explicit(&s_owner,memory_order_acquire);
-    if (!owner || !xPortInIsrContext()) return __real_xTaskIncrementTick();
+    if (!owner || !xPortInIsrContext()) return increment();
     const unsigned core=esp_cpu_get_core_id();
-    if (pxCurrentTCBs[core]!=owner) return __real_xTaskIncrementTick();
+    if (pxCurrentTCBs[core]!=owner) return increment();
     const uint32_t started=(uint32_t)esp_timer_get_time();
-    const BaseType_t result=__real_xTaskIncrementTick();
+    const BaseType_t result=increment();
     const uint32_t elapsed=(uint32_t)esp_timer_get_time()-started;
     atomic_store_explicit(&s_tick_us[core],
         atomic_load_explicit(&s_tick_us[core],memory_order_relaxed)+elapsed,memory_order_relaxed);
     return result;
+}
+
+BaseType_t IRAM_ATTR __wrap_xTaskIncrementTick(void)
+{
+    return measure_kernel_tick(__real_xTaskIncrementTick);
+}
+
+BaseType_t IRAM_ATTR __wrap_xTaskIncrementTickOtherCores(void)
+{
+    return measure_kernel_tick(__real_xTaskIncrementTickOtherCores);
 }
 
 void IRAM_ATTR __wrap_vTaskSwitchContext(void)

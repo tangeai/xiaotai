@@ -69,7 +69,8 @@ if(CONFIG_STARTER_DUAL_SCRIPT_APP)
     else()
         target_compile_definitions(${COMPONENT_LIB} PRIVATE XIAOTAI_SCRIPT_LUA_ONLY)
     endif()
-    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=vTaskSwitchContext" "-Wl,--wrap=xTaskIncrementTick")
+    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=vTaskSwitchContext"
+                          "-Wl,--wrap=xTaskIncrementTick" "-Wl,--wrap=xTaskIncrementTickOtherCores")
     set(aquarium_source "${XIAOTAI_REPO_ROOT}/product/lua_apps/aquarium.lua")
     set(aquarium_bundle "${CMAKE_CURRENT_BINARY_DIR}/aquarium_default.xsa")
     add_custom_command(OUTPUT "${aquarium_bundle}"
