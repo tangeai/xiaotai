@@ -34,9 +34,10 @@ typedef enum {
 } script_frame_expiry_t;
 typedef struct {
     uint64_t wall_us, cpu_us, hook_expired_us;
+    uint64_t reopen_wall_us, reopen_cpu_us;
     script_frame_expiry_t expiry;
     bool has_cpu;
-    bool render_cpu_aborted;
+    bool render_cpu_aborted, reopened, reopen_has_cpu;
     unsigned quota_us, templates, hook_checks, wait_only_hooks;
     script_cpu_sections_t sections;
     script_budget_observation_t observation;

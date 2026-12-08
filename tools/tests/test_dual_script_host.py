@@ -102,7 +102,10 @@ class DualScriptHost(unittest.TestCase):
         steady = (ROOT / "platforms/esp-idf/components/starter_product/src/starter_script_steady.inc").read_text()
         (work / "ui-production.inc").write_text("\n".join(function(steady, name) for name in (
             "checkpoint_rtc_scope", "checkpoint_touch_current", "cancel_expired_checkpoint_input",
+            "record_cpu_pressure", "record_cpu_sample", "hold_steady_frame", "record_checkpoint_cost",
             "drop_checkpoint_display", "checkpoint_can_hold_render_cpu", "receive_checkpoint_frame")))
+        app = (ROOT / "platforms/esp-idf/components/starter_product/src/starter_script_app.c").read_text()
+        (work / "checkpoint-worker.inc").write_text(function(app, "step_checkpoint_worker"))
         ui_fixture = work / "aquarium-checkpoint-ui"
         subprocess.run([*cc, *flags, "-DLUAI_MAXCCALLS=24", "-DXIAOTAI_SCRIPT_LUA_ONLY",
                         "-I" + str(lua), "-I" + str(work), *sorted(lua.glob("*.c")),

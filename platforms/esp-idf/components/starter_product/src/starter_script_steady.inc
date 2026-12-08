@@ -285,6 +285,24 @@ static bool receive_compare_replay(uint64_t now)
 }
 #endif
 
+static void record_cpu_pressure(uint64_t cpu_us)
+{
+    if (cpu_us>=SCRIPT_PRESSURE_CPU_US) {
+        if (s_worker_pressure<2U*SCRIPT_PRESSURE_STREAK) ++s_worker_pressure;
+    } else if (s_worker_pressure) --s_worker_pressure;
+}
+
+static void record_cpu_sample(bool valid,uint64_t cpu_us)
+{
+    if (!valid) {
+        ++s_frame_profile.missing;
+        return;
+    }
+    ++s_frame_profile.samples;
+    if (cpu_us>s_frame_profile.cpu_max_us) s_frame_profile.cpu_max_us=cpu_us;
+    if (cpu_us>SCRIPT_STEP_US) ++s_frame_profile.above_target;
+}
+
 static void record_worker_profile(uint64_t now)
 {
     const script_frame_timing_t *timing=&s_frame_result.timing;
@@ -297,15 +315,13 @@ static void record_worker_profile(uint64_t now)
     if (age>s_frame_profile.receive_max_us) s_frame_profile.receive_max_us=age;
     if (timing->wall_us>s_max_attempt_us) s_max_attempt_us=timing->wall_us;
     if (s_frame_result.skipped) return;
-    if (timing->has_cpu) {
-        if (timing->cpu_us>=SCRIPT_PRESSURE_CPU_US) {
-            if (s_worker_pressure<2U*SCRIPT_PRESSURE_STREAK) ++s_worker_pressure;
-        }
-        else if (s_worker_pressure) --s_worker_pressure;
-        ++s_frame_profile.samples;
-        if (timing->cpu_us>s_frame_profile.cpu_max_us) s_frame_profile.cpu_max_us=timing->cpu_us;
-        if (timing->cpu_us>SCRIPT_STEP_US) ++s_frame_profile.above_target;
-    } else ++s_frame_profile.missing;
+#ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
+    if (!s_frame_job.checkpoint_job)
+#endif
+    {
+        if (timing->has_cpu) record_cpu_pressure(timing->cpu_us);
+        record_cpu_sample(timing->has_cpu,timing->cpu_us);
+    }
     if (timing->sections.samples[SCRIPT_CPU_VM]) ++s_frame_profile.detail_frames;
     const uint64_t binding_us=timing->sections.us[SCRIPT_CPU_BINDINGS]+timing->sections.us[SCRIPT_CPU_DRAW];
     if (binding_us>s_frame_profile.binding_max_us) s_frame_profile.binding_max_us=binding_us;
@@ -429,13 +445,42 @@ static void cancel_expired_checkpoint_input(uint64_t now)
                  s_checkpoint_input.input_scope.sequence,s_checkpoint_input.input_scope.entry);
 }
 
+/* One terminal sample per input. A missing phase cannot be paired with
+ * another input or presented as a measured total. */
+static void record_checkpoint_cost(const script_frame_timing_t *timing,bool published)
+{
+    const script_frame_job_t *job=&s_frame_job;
+    const bool valid=timing && timing->has_cpu && (!job->render_only || job->business_has_cpu);
+    const uint64_t business=job->render_only?job->business_cpu_us:(timing?timing->cpu_us:0);
+    const uint64_t render=job->render_only && timing?timing->cpu_us:0;
+    const uint64_t total=business+render;
+    const uint64_t wall=(job->render_only?job->business_wall_us:0)+(timing?timing->wall_us:0);
+    if (wall>s_frame_profile.checkpoint_wall_max_us) s_frame_profile.checkpoint_wall_max_us=wall;
+    if (valid) {
+        ++s_frame_profile.checkpoint_samples;
+        if (total>s_frame_profile.checkpoint_cpu_max_us) s_frame_profile.checkpoint_cpu_max_us=total;
+        if (total>=SCRIPT_PRESSURE_CPU_US) ++s_frame_profile.checkpoint_pressure_frames;
+        record_cpu_pressure(total);
+    } else ++s_frame_profile.checkpoint_missing;
+    if (published) {
+        record_cpu_sample(valid,total);
+        if (wall>s_max_step_us) s_max_step_us=wall;
+    }
+    if (timing && job->render_only && (timing->reopened || !published || job->scope.sequence%128==1)) {
+        ESP_LOGI(TAG,"script-checkpoint-cost seq=%" PRIu32 " entry=%" PRIu32
+                 " published=%u cpu-valid=%u business-valid=%u render-valid=%u"
+                 " business-us=%" PRIu64 " reopened=%u reopen-valid=%u reopen-us=%" PRIu64
+                 " reopen-wall-us=%" PRIu64 " draw-us=%" PRIu64 " total-us=%" PRIu64 " wall-us=%" PRIu64
+                 " available-us=%u",
+                 job->scope.sequence,job->scope.entry,published,valid,job->business_has_cpu,timing->has_cpu,
+                 business,timing->reopened,timing->reopen_has_cpu,timing->reopen_cpu_us,timing->reopen_wall_us,
+                 render-timing->reopen_cpu_us,valid?total:0,wall,job->cpu_remaining);
+    }
+}
+
 static bool drop_checkpoint_display(void)
 {
-    ++s_wall_drops;
-    if (++s_checkpoint_visual_misses>SCRIPT_FRAME_HOLD_LIMIT)
-        return stop_steady_frame("checkpoint-display-miss");
-    atomic_store(&s_loader,SCRIPT_LOADER_ACTIVE);
-    return s_has_frame;
+    return hold_steady_frame("checkpoint-display-miss");
 }
 
 static bool checkpoint_can_hold_render_cpu(script_frame_scope_t current,uint64_t now)
@@ -443,7 +488,9 @@ static bool checkpoint_can_hold_render_cpu(script_frame_scope_t current,uint64_t
     const script_frame_job_t *job=&s_frame_job;
     const script_frame_timing_t *timing=&s_frame_result.timing;
     return job->render_only && s_has_frame && !s_frame_result.skipped &&
-        timing->render_cpu_aborted && timing->has_cpu && timing->cpu_us>job->cpu_remaining &&
+        timing->render_cpu_aborted && timing->has_cpu &&
+        (timing->cpu_us>job->cpu_remaining ||
+         (timing->reopened && timing->reopen_has_cpu && timing->reopen_cpu_us==job->cpu_remaining)) &&
         s_checkpoint_scene.version==LUA_APP_CHECKPOINT_VERSION &&
         (s_checkpoint_input.phase==SCRIPT_CHECKPOINT_SETTLED ||
          s_checkpoint_input.phase==SCRIPT_CHECKPOINT_AWAITING_RECEIPT) &&
@@ -461,12 +508,17 @@ static bool receive_checkpoint_frame(uint64_t now)
     const uint32_t session=starter_runtime_status_snapshot().session_generation;
     const script_frame_scope_t current={s_frame_sequence,s_script_entry,s_cached[s_route].generation,session};
     const lua_app_result_t result=s_frame_result.result;
-    const bool scope=frame_scope_current() && current.entry==job->scope.entry &&
+    const script_frame_timing_t *timing=&s_frame_result.timing;
+    const script_frame_scope_t *received=&s_frame_result.scope;
+    const bool same_result=received->sequence==job->scope.sequence && received->entry==job->scope.entry &&
+        received->package==job->scope.package && received->session==job->scope.session;
+    const bool scope=same_result && frame_scope_current() && current.entry==job->scope.entry &&
         current.package==job->scope.package && current.session==job->scope.session &&
         current.sequence==job->scope.sequence &&
         (uint32_t)(job->scope.sequence-s_checkpoint_first_sequence)<UINT32_C(0x80000000);
     if (!scope || s_script_paused || result!=LUA_APP_OK ||
         now>=script_frame_commit_deadline(job->deadline)) {
+        record_checkpoint_cost(same_result?timing:NULL,false);
         report_ready_switches(true);
         trace_frame_stage(job->render_only?"checkpoint-display-rejected":"checkpoint-business-rejected",
                           SCRIPT_FRAME_READY);
@@ -476,7 +528,7 @@ static bool receive_checkpoint_frame(uint64_t now)
             ESP_LOGW(TAG,"script-visual-cpu seq=%" PRIu32 " entry=%" PRIu32
                      " used-us=%" PRIu64 " available-us=%u streak=%u",
                      current.sequence,current.entry,s_frame_result.timing.cpu_us,
-                     job->cpu_remaining,s_checkpoint_visual_misses+1);
+                     job->cpu_remaining,s_wall_streak+1);
             return drop_checkpoint_display();
         }
         if (result!=LUA_APP_OK && result!=LUA_APP_EXPIRED && result!=LUA_APP_TIME)
@@ -487,12 +539,15 @@ static bool receive_checkpoint_frame(uint64_t now)
         app_frame_t *old=&s_frames[s_front],*next=&s_frames[s_front^1U];
         *next=s_prepared_frame;
         if (now_us(NULL)>=script_frame_commit_deadline(job->deadline) || !frame_layout_current() ||
-            starter_runtime_status_snapshot().session_generation!=job->scope.session)
+            starter_runtime_status_snapshot().session_generation!=job->scope.session) {
+            record_checkpoint_cost(timing,false);
             return drop_checkpoint_display();
+        }
         invalidate_frame_diff(old,next);
         s_front^=1U;
         ++s_steps;
-        s_checkpoint_visual_misses=0;
+        s_wall_streak=0;
+        record_checkpoint_cost(timing,true);
         const uint32_t age=now-job->queued;
         if (age>s_frame_profile.publish_max_us) s_frame_profile.publish_max_us=age;
         sample_complete_frame(now);
@@ -504,8 +559,10 @@ static bool receive_checkpoint_frame(uint64_t now)
     if (!checkpoint_touch_current() || input->intent!=s_input.intent ||
         input->consent!=s_input.consent || (request.ticket && s_prepared_frame.send) ||
         !script_checkpoint_commit(&s_checkpoint_input,s_frame_result.scope,current,now_us(NULL),
-            &s_checkpoint_proposal,&s_checkpoint_scene,&s_prepared_frame))
+            &s_checkpoint_proposal,&s_checkpoint_scene,&s_prepared_frame)) {
+        record_checkpoint_cost(timing,false);
         return hold_steady_frame("checkpoint-input-changed");
+    }
 
     if (job->has_touch) {
         script_host_touch_t consumed;
@@ -543,12 +600,14 @@ static bool receive_checkpoint_frame(uint64_t now)
         (void)offered;
         (void)script_checkpoint_receipt(&s_checkpoint_input,current,SCRIPT_CHECKPOINT_MESSAGE,0,false);
     }
-    s_wall_streak=0;
-    if (s_frame_result.timing.wall_us>s_max_step_us) s_max_step_us=s_frame_result.timing.wall_us;
-    const uint64_t spent=s_frame_result.timing.has_cpu?s_frame_result.timing.cpu_us:
-        s_frame_result.timing.wall_us;
-    if (spent>=SCRIPT_WORK_CPU_US || now_us(NULL)>=script_frame_commit_deadline(job->deadline))
+    const uint64_t spent=timing->has_cpu?timing->cpu_us:timing->wall_us;
+    if (spent>=SCRIPT_WORK_CPU_US || now_us(NULL)>=script_frame_commit_deadline(job->deadline)) {
+        record_checkpoint_cost(timing,false);
         return drop_checkpoint_display();
+    }
+    job->business_has_cpu=timing->has_cpu;
+    job->business_cpu_us=timing->cpu_us;
+    job->business_wall_us=timing->wall_us;
     memcpy(job->words,s_words,sizeof(job->words));
     job->render_only=true;
     job->cpu_remaining=SCRIPT_WORK_CPU_US-spent;
@@ -672,8 +731,10 @@ static bool service_steady_frame(void)
     if (stage==SCRIPT_FRAME_QUEUED && now>=script_frame_commit_deadline(s_frame_job.deadline) &&
         atomic_compare_exchange_strong(&s_loader,&stage,SCRIPT_LOADER_ACTIVE)) {
 #ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
-        if (s_frame_job.checkpoint_job)
+        if (s_frame_job.checkpoint_job) {
+            record_checkpoint_cost(NULL,false);
             return s_frame_job.render_only?drop_checkpoint_display():hold_steady_frame("checkpoint-queue-miss");
+        }
 #endif
 #ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
         if (compare_is_replay(s_frame_job.comparison_mode)) {

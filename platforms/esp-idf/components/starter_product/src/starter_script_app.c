@@ -88,6 +88,8 @@ typedef struct {
     bool has_touch;
     script_host_touch_t touch;
     unsigned cpu_remaining;
+    bool business_has_cpu;
+    uint64_t business_cpu_us, business_wall_us;
 #endif
 #ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
     unsigned comparison_mode;
@@ -144,7 +146,6 @@ static size_t s_worker_memory,s_worker_peak;
 static EXT_RAM_BSS_ATTR lua_app_frame_t s_prepared_frame;
 #ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
 static bool s_checkpoint_entry;
-static unsigned s_checkpoint_visual_misses;
 static uint32_t s_checkpoint_first_sequence;
 static EXT_RAM_BSS_ATTR script_engine_t s_checkpoint_renderer;
 static EXT_RAM_BSS_ATTR script_checkpoint_pending_t s_checkpoint_input;
@@ -163,6 +164,10 @@ static struct {
     uint32_t queue_max_us,ready_max_us,receive_max_us,publish_max_us,above_target,detail_frames;
     uint32_t binding_max_us,gc_max_us,template_max_us,template_builds;
     uint32_t visual_deferrals;
+#ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
+    uint32_t checkpoint_samples,checkpoint_missing,checkpoint_pressure_frames;
+    uint32_t checkpoint_cpu_max_us,checkpoint_wall_max_us;
+#endif
     size_t memory,peak;
 } s_frame_profile;
 
@@ -782,7 +787,7 @@ static void step_checkpoint_worker(lua_app_input_t *input,bool sampled)
     script_engine_t *engine=render?&s_checkpoint_renderer:&s_vm.engine;
     engine->probe_cpu=sampled?starter_script_profile_us:NULL;
     unsigned quota=s_frame_job.cpu_remaining;
-    uint64_t reopen=0;
+    script_frame_timing_t load={0};
     if (!engine->lua.vm) {
         script_engine_close(engine);
         const uint64_t begin=now_us(NULL);
@@ -791,22 +796,28 @@ static void step_checkpoint_worker(lua_app_input_t *input,bool sampled)
              render?LUA_APP_CHECKPOINT_RENDER:LUA_APP_CHECKPOINT_BUSINESS,
              s_frame_job.deadline,checkpoint_worker_canceled);
         engine->checkpoint_reopen_cpu_us=0;
-        reopen=sampled?starter_script_profile_us(NULL):now_us(NULL)-begin;
-        if (opened!=LUA_APP_OK || reopen>=quota) {
+        const uint64_t cpu=sampled?starter_script_profile_us(NULL):SCRIPT_CPU_UNAVAILABLE;
+        bool valid=sampled && !engine->load.cpu_missing &&
+            engine->load.total_cpu_start!=SCRIPT_CPU_UNAVAILABLE &&
+            cpu!=SCRIPT_CPU_UNAVAILABLE && cpu>=engine->load.total_cpu_start;
+        for (unsigned phase=0;phase<SCRIPT_LOAD_PHASES;++phase)
+            valid=valid && engine->load.cpu_us[phase]!=SCRIPT_CPU_UNAVAILABLE;
+        load=(script_frame_timing_t){.reopened=true,.reopen_has_cpu=valid,
+            .reopen_cpu_us=valid?cpu:0,.reopen_wall_us=now_us(NULL)-begin};
+        const uint64_t reopen=valid?cpu:load.reopen_wall_us;
+        if (opened!=LUA_APP_OK || (sampled && !valid) || reopen>=quota) {
             script_engine_close(engine);
             s_prepared_frame=(lua_app_frame_t){0};
             s_frame_result.result=opened!=LUA_APP_OK?opened:LUA_APP_CPU_TIME;
             /* A verified CPU overrun during a renderer reopen is also pure
              * visual work. A missing sample or other load error is different. */
-            if (render && sampled && !engine->load.cpu_missing &&
-                engine->load.total_cpu_start!=SCRIPT_CPU_UNAVAILABLE &&
-                reopen!=SCRIPT_CPU_UNAVAILABLE && reopen>quota &&
-                s_frame_result.result==LUA_APP_CPU_TIME) {
-                s_frame_result.timing=(script_frame_timing_t){
-                    .has_cpu=true,.cpu_us=reopen,.wall_us=now_us(NULL)-begin,
-                    .quota_us=quota,.render_cpu_aborted=true
-                };
-            }
+            load.has_cpu=valid;
+            load.cpu_us=load.reopen_cpu_us;
+            load.wall_us=load.reopen_wall_us;
+            load.quota_us=quota;
+            load.render_cpu_aborted=render && valid && reopen>=quota &&
+                s_frame_result.result==LUA_APP_CPU_TIME;
+            s_frame_result.timing=load;
             return;
         }
         quota-=reopen;
@@ -817,7 +828,16 @@ static void step_checkpoint_worker(lua_app_input_t *input,bool sampled)
     s_frame_result.result=script_engine_checkpoint_step(engine,input,s_frame_job.words,
         &s_checkpoint_scene,render?NULL:&s_checkpoint_proposal,&s_prepared_frame,s_frame_job.deadline,
         &s_frame_result.timing);
-    if (reopen) s_frame_result.timing.cpu_us+=reopen;
+    if (load.reopened) {
+        script_frame_timing_t *timing=&s_frame_result.timing;
+        timing->reopened=true;
+        timing->reopen_has_cpu=load.reopen_has_cpu;
+        timing->reopen_wall_us=load.reopen_wall_us;
+        timing->reopen_cpu_us=load.reopen_cpu_us;
+        timing->wall_us+=load.reopen_wall_us;
+        timing->cpu_us+=load.reopen_cpu_us;
+        if (timing->expiry==SCRIPT_EXPIRY_BEFORE_CALL) timing->has_cpu=load.reopen_has_cpu;
+    }
     engine->enter_vm=NULL;
     engine->leave_vm=NULL;
 }
@@ -1358,7 +1378,6 @@ bool starter_script_attach(starter_script_route_t route, lv_obj_t *canvas,
 #ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
     s_checkpoint_entry=route==SCRIPT_COMPANION && is_checkpoint_source(&s_program);
     s_checkpoint_input=(script_checkpoint_pending_t){0};
-    s_checkpoint_visual_misses=0;
     s_checkpoint_first_sequence=1;
 #endif
 #else
@@ -1795,6 +1814,12 @@ starter_script_observation_t starter_script_observe(void)
         .above_target=s_frame_profile.above_target,.detail_frames=s_frame_profile.detail_frames,
         .binding_max_us=s_frame_profile.binding_max_us,.gc_max_us=s_frame_profile.gc_max_us,
         .template_max_us=s_frame_profile.template_max_us,.template_builds=s_frame_profile.template_builds,
+#ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
+        .checkpoint_samples=s_frame_profile.checkpoint_samples,.checkpoint_missing=s_frame_profile.checkpoint_missing,
+        .checkpoint_pressure_frames=s_frame_profile.checkpoint_pressure_frames,
+        .checkpoint_cpu_max_us=s_frame_profile.checkpoint_cpu_max_us,
+        .checkpoint_wall_max_us=s_frame_profile.checkpoint_wall_max_us,
+#endif
     };
     if (s_canvas) {
         memcpy(sample.id,s_program.id,XAP_ID_SIZE);
@@ -1826,6 +1851,12 @@ void starter_script_print_observation(const starter_script_observation_t *sample
            " hold-limit=%u\n",sample->cpu_samples,sample->cpu_missing,
            sample->cpu_max_us,sample->draw_max_us,sample->frame_max_us,SCRIPT_FRAME_HOLD_LIMIT);
     printf("script-visual deferred=%" PRIu32 "\n",sample->visual_deferrals);
+#ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
+    printf("script-checkpoint-pressure cpu-samples=%" PRIu32 " cpu-missing=%" PRIu32
+           " cpu-max-us=%" PRIu32 " wall-max-us=%" PRIu32 " at-pressure=%" PRIu32 " pressure-us=%u\n",
+           sample->checkpoint_samples,sample->checkpoint_missing,sample->checkpoint_cpu_max_us,
+           sample->checkpoint_wall_max_us,sample->checkpoint_pressure_frames,SCRIPT_PRESSURE_CPU_US);
+#endif
     printf("script-worker queue-max-us=%" PRIu32 " publish-max-us=%" PRIu32
            " ready-max-us=%" PRIu32 " receive-max-us=%" PRIu32
            " above-3ms=%" PRIu32 " detail=%" PRIu32 " binding-max-us=%" PRIu32

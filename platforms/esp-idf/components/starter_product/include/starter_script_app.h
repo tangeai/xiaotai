@@ -49,6 +49,10 @@ typedef struct {
     uint32_t cpu_max_us, draw_max_us, frame_max_us;
     uint32_t queue_max_us, ready_max_us, receive_max_us, publish_max_us, above_target, detail_frames;
     uint32_t binding_max_us, gc_max_us, template_max_us, template_builds;
+#ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
+    uint32_t checkpoint_samples,checkpoint_missing,checkpoint_pressure_frames;
+    uint32_t checkpoint_cpu_max_us,checkpoint_wall_max_us;
+#endif
     size_t memory, peak;
     int32_t state0, state1;
     uint8_t route, slot, engine;
