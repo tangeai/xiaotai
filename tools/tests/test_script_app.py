@@ -103,11 +103,11 @@ int main(void) {
 
     def test_dual_startup_handoff_and_quarantine_scope(self):
         source = (ESP / "starter_product/src/starter_script_app.c").read_text()
-        funcs = ("quarantined", "publish_startup", "starter_script_detach", "finish_startup",
-                 "first_frame_expired")
+        funcs = ("quarantined", "publish_startup", "starter_script_detach", "sample_startup_input",
+                 "submit_startup", "finish_startup")
         implementation = "\n".join(function(source, name) for name in funcs)
         run_c(r'''
-#include "xiaotai_lua_app.h"
+#include "xiaotai_script_host.h"
 #include <assert.h>
 #include <stdatomic.h>
 #include <inttypes.h>
@@ -132,10 +132,47 @@ static vm_t s_vm;
 static lua_app_package_t s_program,s_load_program;
 static atomic_uint s_loader, s_package_owner;
 enum { SCRIPT_PACKAGE_IDLE };
-static void *s_canvas,*s_channel,*s_script_task,*s_loader_task;
-static bool s_loading,s_has_frame;
-static unsigned s_route,s_steps,s_failures;
-static uint64_t tick,s_started_us,s_load_done,s_load_queued,s_load_handoff_us;
+typedef lua_app_input_t app_input_t;
+typedef int lv_disp_t;
+typedef struct {
+    bool (*receive)(const char *,int32_t *);
+    void (*session)(lua_app_input_t *);
+    void (*control)(void);
+} test_channel_t;
+static const test_channel_t *s_channel;
+static void *s_canvas,*s_script_task,*s_loader_task;
+static bool s_loading,s_has_frame,s_startup_retried;
+static unsigned s_route,s_steps,s_failures,s_front,draws,width=304,key;
+static uint32_t s_script_entry,s_startup_touch_epoch;
+static uint64_t tick,s_started_us,s_load_done,s_load_queued,s_load_handoff_us,s_last_step_us;
+static int32_t s_words[LUA_APP_SAVE_WORDS];
+static lua_app_frame_t s_frames[2],s_prepared_frame;
+static lua_app_input_t s_input;
+static script_record_t s_cached[2]={{.generation=1},{.generation=2}};
+static uint8_t s_slot[2];
+static struct {unsigned phase;} s_last_load;
+typedef struct {
+    uint32_t session_generation;
+    unsigned state;
+} starter_runtime_status_t;
+static starter_runtime_status_t runtime;
+typedef struct {
+    lua_app_input_t input;
+    char names[8][32];
+    int32_t words[LUA_APP_SAVE_WORDS];
+    uint32_t entry, package, session, touch;
+    unsigned runtime_state;
+} script_startup_input_t;
+static script_startup_input_t s_startup_input;
+static starter_runtime_status_t starter_runtime_status_snapshot(void) {return runtime;}
+static unsigned starter_runtime_take_script_key(void) {unsigned k=key;key=0;return k;}
+static lv_disp_t *lv_obj_get_disp(void *obj) {return obj;}
+static unsigned lv_obj_get_width(void *obj) {(void)obj;return width;}
+static unsigned lv_obj_get_height(void *obj) {(void)obj;return 192;}
+static unsigned lv_disp_get_rotation(void *obj) {(void)obj;return 0;}
+static unsigned lv_disp_get_physical_hor_res(void *obj) {(void)obj;return 320;}
+static unsigned lv_disp_get_physical_ver_res(void *obj) {(void)obj;return 240;}
+static void lv_obj_invalidate(void *obj) {assert(obj==s_canvas);++draws;}
 static lua_app_result_t s_load_result;
 static unsigned queues,closes,rejected,checkpoints,stack_binds;
 static uint64_t now_us(void *unused) {(void)unused;return tick;}
@@ -150,6 +187,9 @@ static void script_engine_set_stack_top(const int *engine,void *top)
 static void reject_package(unsigned r,lua_app_result_t value)
     {(void)r;assert(value==LUA_APP_MEMORY);++rejected;}
 static void attach(unsigned language) {
+    s_startup_retried=false;
+    ++s_script_entry;
+    s_steps=0;
     s_canvas=&tick;
     s_program.engine=language;
     s_loading=true;
@@ -205,10 +245,13 @@ int main(void)
     s_load_done=tick;
     publish_startup();
     tick+=20;
+    s_prepared_frame.count=1;
+    s_prepared_frame.state[0]=17;
     assert(finish_startup() && stack_binds==1 && s_load_handoff_us==20);
-    assert(!first_frame_expired());
-    tick=s_load_queued+SCRIPT_LOAD_WAIT_US;
-    assert(first_frame_expired() && !s_canvas && closes==4);
+    assert(s_steps==1 && s_has_frame && !s_loading && draws==1 &&
+           s_input.lifecycle==SCRIPT_RESUME && s_words[0]==17 && checkpoints==0);
+    starter_script_detach();
+    assert(!s_canvas && closes==4 && checkpoints==1);
 
     attach(2);
     assert(!finish_startup() && queues==5);
@@ -217,6 +260,42 @@ int main(void)
     publish_startup();
     tick+=SCRIPT_LOAD_WAIT_US;
     assert(!finish_startup() && closes==5 && stack_binds==1);
+
+    attach(1);
+    assert(!finish_startup() && queues==6);
+    publish_startup();
+    ++runtime.session_generation;
+    assert(!finish_startup() && !s_canvas && draws==1 && closes==6);
+    attach(1);
+    assert(!finish_startup() && queues==7);
+    publish_startup();
+    ++s_cached[s_route].generation;
+    assert(!finish_startup() && !s_canvas && draws==1 && closes==7);
+    attach(1);
+    assert(!finish_startup() && queues==8);
+    publish_startup();
+    ++s_script_entry;
+    assert(!finish_startup() && !s_canvas && draws==1 && closes==8);
+
+    attach(1);
+    assert(!finish_startup() && queues==9);
+    const uint64_t original_deadline=s_load_queued+SCRIPT_LOAD_WAIT_US;
+    publish_startup();
+    ++width;
+    assert(!finish_startup() && queues==10 && draws==1 && closes==9 && s_startup_retried);
+    assert(s_load_queued+SCRIPT_LOAD_WAIT_US==original_deadline && s_startup_input.input.width==width);
+    publish_startup();
+    ++s_startup_touch_epoch;
+    assert(!finish_startup() && !s_canvas && queues==10 && closes==10);
+    assert(checkpoints==1 && draws==1 && s_words[0]==17);
+
+    attach(1);
+    assert(!finish_startup() && queues==11);
+    publish_startup();
+    ++width;
+    assert(!finish_startup() && queues==12 && closes==11);
+    publish_startup();
+    assert(finish_startup() && draws==2 && s_steps==1);
     return 0;
 }
 ''',

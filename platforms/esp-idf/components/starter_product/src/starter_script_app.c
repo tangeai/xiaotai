@@ -19,11 +19,13 @@
 #include <stdatomic.h>
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
 #include "esp_heap_caps.h"
+#include "esp_attr.h"
 #include "esp_cpu.h"
 #include "esp_private/esp_clk.h"
 #include "esp_app_desc.h"
 #include "freertos/idf_additions.h"
 #include "xiaotai_script_engine.h"
+#include "starter_runtime.h"
 #define SCRIPT_NAMESPACE "scriptdual"
 extern const uint8_t aquarium_default_start[] asm("_binary_aquarium_default_xsa_start");
 extern const uint8_t aquarium_default_end[] asm("_binary_aquarium_default_xsa_end");
@@ -46,9 +48,23 @@ static atomic_uint s_loader;
 enum { SCRIPT_PACKAGE_IDLE, SCRIPT_PACKAGE_DISPLAY, SCRIPT_PACKAGE_WRITER };
 static atomic_uint s_package_owner;
 static uint64_t s_load_queued,s_load_done,s_load_wait_us,s_load_handoff_us;
+static uint32_t s_script_entry,s_startup_touch_epoch;
+static bool s_startup_retried;
 static lua_app_result_t s_load_result;
 static lua_app_package_t s_load_program;
 static script_load_stats_t s_last_load;
+static script_frame_timing_t s_prepared_timing;
+typedef struct {
+    lua_app_input_t input;
+    char names[8][32];
+    int32_t words[LUA_APP_SAVE_WORDS];
+    uint32_t entry, package, session, touch;
+    unsigned runtime_state;
+} script_startup_input_t;
+static script_startup_input_t s_startup_input;
+/* Worker output is separate from the display buffers. A canceled worker can
+ * still be finishing after the UI cleared or replaced its canvas. */
+static EXT_RAM_BSS_ATTR lua_app_frame_t s_prepared_frame;
 static bool s_active_rom_entry;
 static struct {
     uint32_t samples, missing, cpu_max_us, draw_max_us, frame_max_us;
@@ -377,7 +393,7 @@ static void reject_package(starter_script_route_t route,lua_app_result_t reason)
     /* Heap admission or a wall miss may be temporary. Stay native for this
      * boot without quarantining a package across reboots. */
     if (route!=SCRIPT_COMPANION || reason==LUA_APP_MEMORY || reason==LUA_APP_TIME ||
-        reason==LUA_APP_CPU_TIME || reason==LUA_APP_EXPIRED) return;
+        reason==LUA_APP_CPU_TIME || reason==LUA_APP_EXPIRED || reason==LUA_APP_STARTUP_EFFECT) return;
     const script_record_t *record=&s_cached[route];
     snprintf(s_quarantine.version,sizeof(s_quarantine.version),"%s",esp_app_get_description()->version);
     memcpy(s_quarantine.digest,record->digest,sizeof(record->digest));
@@ -393,6 +409,18 @@ static void publish_startup(void)
         close_app(&s_vm);
         atomic_store(&s_loader,SCRIPT_LOADER_IDLE);
     }
+}
+
+static lua_app_result_t prepare_first_frame(void)
+{
+    lua_app_input_t input=s_startup_input.input;
+    input.names=s_startup_input.names;
+    const bool sampled=starter_script_profile_begin();
+    s_vm.engine.probe_cpu=sampled?starter_script_profile_us:NULL;
+    lua_app_result_t result=script_engine_prepare_frame(&s_vm.engine,&input,s_startup_input.words,
+                                                        &s_prepared_frame,&s_prepared_timing);
+    if (sampled) starter_script_profile_end();
+    return result;
 }
 
 static void script_loader(void *unused)
@@ -419,11 +447,13 @@ static void script_loader(void *unused)
             ? open_app(&s_vm,&s_load_program):LUA_APP_MEMORY;
         s_load_done=now_us(NULL);
         s_last_load=s_vm.engine.load;
+        const lua_app_result_t opened=s_load_result;
+        if (opened==LUA_APP_OK) s_load_result=prepare_first_frame();
         ESP_LOGI(TAG,"script-load engine=%u result=%s queue-us=%" PRIu64
                  " unpack-us=%" PRIu64 " vm-us=%" PRIu64 " compile-us=%" PRIu64
                  " top-us=%" PRIu64 " wall-us=%" PRIu64 " peak=%zu"
                  " internal-before=%u largest-before=%u internal-after=%zu boot-min-before=%zu boot-min-after=%zu",
-                 s_load_program.engine,lua_app_result_name(s_load_result),s_load_wait_us,
+                 s_load_program.engine,lua_app_result_name(opened),s_load_wait_us,
                  s_last_load.us[SCRIPT_LOAD_UNPACK],s_last_load.us[SCRIPT_LOAD_VM],
                  s_last_load.us[SCRIPT_LOAD_COMPILE],s_last_load.us[SCRIPT_LOAD_TOP],
                  s_load_done-start,s_last_load.peak,free_before,largest,
@@ -435,6 +465,12 @@ static void script_loader(void *unused)
                  s_last_load.cpu_us[SCRIPT_LOAD_VM],s_last_load.cpu_us[SCRIPT_LOAD_COMPILE],
                  s_last_load.cpu_us[SCRIPT_LOAD_TOP],start_core,esp_cpu_get_core_id(),
                  esp_clk_cpu_freq()/1000000,(unsigned)uxTaskPriorityGet(NULL));
+        if (opened==LUA_APP_OK)
+            ESP_LOGI(TAG,"script-first-prepare result=%s vm-wall-us=%" PRIu64
+                     " vm-cpu-valid=%u vm-cpu-us=%" PRIu64 " entry=%" PRIu32,
+                     lua_app_result_name(s_load_result),s_prepared_timing.wall_us,s_prepared_timing.has_cpu,
+                     s_prepared_timing.cpu_us,s_startup_input.entry);
+        s_load_done=now_us(NULL);
         publish_startup();
     }
 }
@@ -586,6 +622,10 @@ void starter_script_suspend(bool paused)
     if (!s_canvas || s_script_paused==paused) return;
     s_script_paused=paused;
     if (paused) {
+        if (s_loading) {
+            starter_script_detach();
+            return;
+        }
         s_pointer=(script_host_pointer_t){0};
         s_touch_queue=(script_host_input_queue_t){0};
         if (notify_lifecycle(SCRIPT_PAUSE)!=LUA_APP_OK) {
@@ -682,6 +722,8 @@ bool starter_script_attach(starter_script_route_t route, lv_obj_t *canvas,
     s_pointer=(script_host_pointer_t){0};
     s_touch_queue=(script_host_input_queue_t){0};
     s_input.lifecycle=SCRIPT_START;
+    ++s_script_entry;
+    s_startup_retried=false;
     s_script_task=xTaskGetCurrentTaskHandle();
     s_script_fault=s_script_paused=false;
     s_loading=true;
@@ -722,32 +764,83 @@ bool starter_script_waiting(void)
     return s_loading;
 }
 
+static void sample_startup_input(script_startup_input_t *sample)
+{
+    memset(sample,0,sizeof(*sample));
+    const starter_runtime_status_t runtime=starter_runtime_status_snapshot();
+    sample->entry=s_script_entry;
+    sample->package=s_cached[s_route].generation;
+    sample->session=runtime.session_generation;
+    sample->runtime_state=runtime.state;
+    sample->touch=s_startup_touch_epoch;
+    memcpy(sample->words,s_words,sizeof(sample->words));
+
+    app_input_t *input=&sample->input;
+    input->x=input->y=input->remote=-1;
+    input->lifecycle=SCRIPT_START;
+    input->online=s_channel && s_channel->receive(s_program.id,&input->remote);
+    input->has_remote=input->online && input->remote!=-1;
+    input->authorized=s_channel && s_channel->control && s_channel->session;
+    lv_disp_t *display=lv_obj_get_disp(s_canvas);
+    input->width=lv_obj_get_width(s_canvas);
+    input->height=lv_obj_get_height(s_canvas);
+    if (!input->width || !input->height) {
+        input->width=LUA_APP_WIDTH;
+        input->height=LUA_APP_HEIGHT;
+    }
+    input->rotation=lv_disp_get_rotation(display);
+    input->physical_width=lv_disp_get_physical_hor_res(display);
+    input->physical_height=lv_disp_get_physical_ver_res(display);
+    input->layout_epoch=1;
+    input->platform_event=SCRIPT_EVENT_LAYOUT;
+    if (input->authorized) s_channel->session(input);
+    if (input->names && input->contacts) {
+        if (input->contacts>8) input->contacts=8;
+        memcpy(sample->names,input->names,input->contacts*sizeof(sample->names[0]));
+    }
+    input->names=NULL; /* Only fixed, owned bytes cross the task boundary. */
+}
+
+static void submit_startup(const script_startup_input_t *sample)
+{
+    memcpy(&s_startup_input,sample,sizeof(s_startup_input));
+    s_load_program=s_program;
+    if (s_route==SCRIPT_COMPANION && s_active_rom_entry && s_program.engine==SCRIPT_HOST_LUA) {
+        s_load_program.source=(const char *)aquarium_builtin_start;
+        s_load_program.length=(size_t)(aquarium_builtin_end-aquarium_builtin_start);
+        s_load_program.expanded_length=0;
+        s_load_program.builtin_bytecode=true;
+    }
+    s_load_queued=s_started_us;
+    atomic_store(&s_loader,SCRIPT_LOADER_QUEUED);
+    xTaskNotifyGive(s_loader_task);
+}
+
 static bool finish_startup(void)
 {
-    uint64_t now=now_us(NULL);
-    unsigned stage=atomic_load(&s_loader);
-    if (now-s_started_us>=SCRIPT_LOAD_WAIT_US) {
+    const unsigned stage=atomic_load(&s_loader);
+    if (now_us(NULL)-s_started_us>=SCRIPT_LOAD_WAIT_US) {
         ESP_LOGW(TAG,"script-load waited too long for renderer, keeping native stage=%u",stage);
         starter_script_detach();
         return false;
     }
+    if (stage!=SCRIPT_LOADER_IDLE && stage!=SCRIPT_LOADER_READY) return false;
+    script_startup_input_t current;
+    sample_startup_input(&current);
+    /* The native runtime already handled these keys during preparation. Drop
+     * their script notifications, and invalidate a frame that overlapped one. */
+    const bool native_key=current.input.authorized && starter_runtime_take_script_key()!=0;
     if (stage==SCRIPT_LOADER_IDLE) {
-        s_load_program=s_program;
-        /* Only the policy selected at boot for the ROM record can use this binary. */
-        if (s_route==SCRIPT_COMPANION && s_active_rom_entry &&
-            s_program.engine==SCRIPT_HOST_LUA) {
-            s_load_program.source=(const char *)aquarium_builtin_start;
-            s_load_program.length=(size_t)(aquarium_builtin_end-aquarium_builtin_start);
-            s_load_program.expanded_length=0;
-            s_load_program.builtin_bytecode=true;
-        }
-        s_load_queued=s_started_us;
-        atomic_store(&s_loader,SCRIPT_LOADER_QUEUED);
-        xTaskNotifyGive(s_loader_task);
+        submit_startup(&current);
         return false;
     }
-    if (stage!=SCRIPT_LOADER_READY) return false;
     s_load_handoff_us=now_us(NULL)-s_load_done;
+    if (current.entry!=s_startup_input.entry || current.package!=s_startup_input.package ||
+        current.session!=s_startup_input.session || current.runtime_state!=s_startup_input.runtime_state) {
+        ESP_LOGI(TAG,"script-first-discard reason=scope");
+        starter_script_detach();
+        return false;
+    }
     if (s_load_result!=LUA_APP_OK) {
         reject_package(s_route,s_load_result);
         ++s_failures;
@@ -756,6 +849,19 @@ static bool finish_startup(void)
         starter_script_detach();
         return false;
     }
+    if (native_key || memcmp(&current,&s_startup_input,sizeof(current))) {
+        if (!s_startup_retried && now_us(NULL)-s_started_us<SCRIPT_LOAD_WAIT_US) {
+            s_startup_retried=true;
+            close_app(&s_vm);
+            ESP_LOGI(TAG,"script-first-discard reason=input retry=1");
+            submit_startup(&current);
+        } else {
+            ESP_LOGI(TAG,"script-first-discard reason=input retry=0");
+            starter_script_detach();
+        }
+        return false;
+    }
+
     if (s_program.engine==SCRIPT_HOST_PYTHON) {
         void *top=script_stack_top();
         if (!top) {
@@ -765,25 +871,34 @@ static bool finish_startup(void)
         }
         script_engine_set_stack_top(&s_vm.engine,top);
     }
-    now=now_us(NULL);
+    const uint64_t now=now_us(NULL);
     if (now-s_started_us>=SCRIPT_LOAD_WAIT_US) {
         starter_script_detach();
         return false;
     }
+    s_input=current.input;
+    s_input.names=s_startup_input.names;
+    s_input.lifecycle=SCRIPT_RESUME;
+    s_input.platform_event=0;
+    s_front^=1U;
+    s_frames[s_front]=s_prepared_frame;
+    memcpy(s_words,s_prepared_frame.state,sizeof(s_words));
+    s_has_frame=true;
+    s_steps=1;
     s_loading=false;
     atomic_store(&s_loader,SCRIPT_LOADER_IDLE);
-    s_started_us=now;
+    s_started_us=s_last_step_us=now;
+    /* First publication only exposes geometry and in-memory state. A regular
+     * committed tick or exit can checkpoint from here as usual. */
+    const uint64_t draw_start=now_us(NULL);
+    lv_obj_invalidate(s_canvas);
+    const uint64_t draw_done=now_us(NULL);
     ESP_LOGI(TAG,"opened %.6s slot=%u generation=%" PRIu32
              " value=%" PRId32 " ui-handoff-us=%" PRIu64,
              s_program.id,s_slot[s_route],s_cached[s_route].generation,s_words[0],s_load_handoff_us);
-    return true;
-}
-
-static bool first_frame_expired(void)
-{
-    if (s_steps || now_us(NULL)-s_load_queued<SCRIPT_LOAD_WAIT_US) return false;
-    ESP_LOGW(TAG,"script-load first frame expired, keeping native");
-    starter_script_detach();
+    ESP_LOGI(TAG,"script-first-published entry=%" PRIu32 " wait-us=%" PRIu64
+             " draw-submit-us=%" PRIu64 " ui-commit-us=%" PRIu64,
+             s_script_entry,draw_done-s_load_queued,draw_done-draw_start,draw_done-now);
     return true;
 }
 
@@ -799,9 +914,7 @@ bool starter_script_step(void)
     if (!s_canvas) return false;
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
     if (s_script_paused || s_script_task!=xTaskGetCurrentTaskHandle()) return s_has_frame;
-    if (s_loading && !finish_startup()) return false;
-    /* Logging, layout and the first frame also share the entry deadline. */
-    if (first_frame_expired()) return false;
+    if (s_loading) return finish_startup();
 #endif
     uint64_t now = now_us(NULL);
     if (s_last_step_us && now - s_last_step_us < SCRIPT_MIN_UPDATE_US) return true;
@@ -906,7 +1019,6 @@ bool starter_script_step(void)
         return false;
     }
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
-    if (first_frame_expired()) return false;
     s_wall_streak=0;
 #endif
     if (wall > s_max_step_us) s_max_step_us = wall;
@@ -1049,7 +1161,7 @@ bool starter_script_touch(lv_event_t *event)
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
 void starter_script_pointer(lv_event_t *event)
 {
-    if (!s_canvas || s_loading || s_script_paused || lv_event_get_target(event)!=s_canvas) return;
+    if (!s_canvas || s_script_paused || lv_event_get_target(event)!=s_canvas) return;
     lv_event_code_t code=lv_event_get_code(event);
     unsigned gesture=SCRIPT_TOUCH_NONE;
     if (code==LV_EVENT_PRESSED) gesture=SCRIPT_TOUCH_DOWN;
@@ -1057,6 +1169,10 @@ void starter_script_pointer(lv_event_t *event)
     else if (code==LV_EVENT_RELEASED) gesture=SCRIPT_TOUCH_UP;
     else if (code==LV_EVENT_PRESS_LOST) gesture=SCRIPT_TOUCH_CANCEL;
     if (!gesture) return;
+    if (s_loading) {
+        if (gesture!=SCRIPT_TOUCH_MOVE) ++s_startup_touch_epoch;
+        return;
+    }
     lv_indev_t *pointer=lv_indev_get_act();
     if (!pointer || lv_indev_get_type(pointer)!=LV_INDEV_TYPE_POINTER) return;
     lv_point_t point;

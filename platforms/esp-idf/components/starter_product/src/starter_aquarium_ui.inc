@@ -409,6 +409,10 @@ static esp_err_t aqua_script_service(const lua_app_request_t *request)
 #ifdef CONFIG_STARTER_LUA_APP
 static void aqua_script_session(lua_app_input_t *state)
 {
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    const unsigned previous_ai=state->ai_state,prev_phase=state->phase;
+    const uint32_t prev_invite=state->invite,prev_session=state->session;
+#endif
     state->guest = s_aqua_latest_view.remote_motion;
     state->phase = s_aqua_latest_view.phase;
     state->invite = s_aqua_latest_view.approval_generation;
@@ -420,19 +424,14 @@ static void aqua_script_session(lua_app_input_t *state)
     static int64_t next_read;
     int64_t now = monotonic_ms();
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
-    static uint32_t prev_invite, prev_session;
-    static unsigned prev_phase;
     state->capabilities = SCRIPT_HOST_RTC | SCRIPT_HOST_AUDIO | SCRIPT_HOST_EVENTS | SCRIPT_HOST_KEYS;
-    unsigned key = starter_runtime_take_script_key();
-    if (state->lifecycle != SCRIPT_START) state->key = key;
+    if (state->lifecycle != SCRIPT_START) state->key = starter_runtime_take_script_key();
     state->capabilities |= SCRIPT_HOST_AI;
-    static unsigned previous_ai;
     starter_runtime_status_t runtime=starter_runtime_status_snapshot();
     state->ai_state=aqua_script_owns_ai(&runtime)
         ? (runtime.state==STARTER_RUNTIME_AI_ACTIVE?2U:1U)
         : (s_aqua_ai_generation && monotonic_ms()<=s_aqua_ai_deadline?1U:0U);
     if (state->ai_state!=previous_ai) state->platform_event |= SCRIPT_EVENT_AI;
-    previous_ai=state->ai_state;
     unsigned own = state->guest ? 1U : 0U;
     state->local_audio = s_aqua_latest_view.speaking[own];
     state->peer_audio = s_aqua_latest_view.speaking[own ^ 1U];
@@ -442,9 +441,6 @@ static void aqua_script_session(lua_app_input_t *state)
     if (initialize || state->session != prev_session || state->phase != prev_phase)
         state->platform_event |= SCRIPT_EVENT_SESSION;
     state->event_value = state->phase;
-    prev_invite = state->invite;
-    prev_session = state->session;
-    prev_phase = state->phase;
     if (initialize || now >= next_read) {
         char current[8][32] = {{0}};
         unsigned total;

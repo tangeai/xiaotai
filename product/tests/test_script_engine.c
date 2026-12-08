@@ -485,6 +485,7 @@ typedef struct {
     uint64_t clock;
     unsigned inject_after;
     bool paused,live;
+    lua_app_frame_t first_frame;
 } threaded_start_t;
 
 static uint64_t clock_us(clockid_t type)
@@ -527,6 +528,12 @@ static void *load_on_thread(void *context)
                               __builtin_frame_address(0))==LUA_APP_OK);
     assert(job->engine.load.us[SCRIPT_LOAD_TOP]>=20000);
     assert(job->engine.load.cpu_us[SCRIPT_LOAD_TOP]<SCRIPT_LOAD_TOP_US);
+    lua_app_input_t first={.x=-1,.y=-1,.lifecycle=SCRIPT_START};
+    script_frame_timing_t timing;
+    lua_app_result_t status=script_engine_prepare_frame(&job->engine,&first,(int32_t[4]){0},
+                                                       &job->first_frame,&timing);
+    assert(status==LUA_APP_OK);
+    assert(timing.has_cpu && job->first_frame.count);
     job->live=true;
     return NULL;
 }
@@ -543,6 +550,57 @@ static void *synthetic_audio(void *context)
     return (void *)(uintptr_t)(pcm|1U);
 }
 
+/* As soon as the step takes its baseline CPU sample, inject elapsed wall
+ * time and executed CPU time independently. The real engines still run. */
+static uint64_t first_wall,first_cpu;
+static unsigned first_probes;
+static uint64_t first_wall_us(void *unused) {(void)unused;return first_probes?first_wall:0;}
+static uint64_t first_cpu_us(void *unused) {(void)unused;return first_probes++?first_cpu:0;}
+static bool cancel_first(void) {return first_probes!=0;}
+
+static void startup_on_clock(const char *path)
+{
+    static const struct {
+        uint64_t wall,cpu;
+        lua_app_result_t expected;
+        bool cancel,consent;
+    } cases[]={
+        {3048,2791,LUA_APP_OK,false,false},
+        {24369,2064,LUA_APP_OK,false,false},
+        {3048,3001,LUA_APP_CPU_TIME,false,false},
+        {3048,SCRIPT_CPU_UNAVAILABLE,LUA_APP_TIME,false,false},
+        {SCRIPT_LOAD_WAIT_US,2064,LUA_APP_EXPIRED,false,false},
+        {3048,2791,LUA_APP_EXPIRED,true,false},
+        {3048,2791,LUA_APP_STARTUP_EFFECT,false,true},
+    };
+    static uint8_t bytes[LUA_APP_PACKAGE_MAX+1];
+    const lua_app_package_t package=package_from_file(path,bytes);
+    for (unsigned i=0;i<sizeof(cases)/sizeof(cases[0]);++i) {
+        script_engine_t engine={.deadline_us=SCRIPT_LOAD_WAIT_US};
+        first_probes=0;
+        assert(script_engine_open(&engine,&package,first_wall_us,NULL,heap,__builtin_frame_address(0))==LUA_APP_OK);
+        engine.probe_cpu=first_cpu_us;
+        engine.is_canceled=cases[i].cancel?cancel_first:NULL;
+        lua_app_input_t initial={.x=-1,.y=-1,.remote=-1,.lifecycle=SCRIPT_START};
+        if (cases[i].consent) {initial.intent=LUA_APP_UNMUTE;initial.consent=4;}
+        const int32_t saved[LUA_APP_SAVE_WORDS]={0};
+        lua_app_frame_t frame;
+        memset(&frame,0xff,sizeof(frame));
+        script_frame_timing_t timing;
+        first_wall=cases[i].wall;
+        first_cpu=cases[i].cpu;
+        assert(script_engine_prepare_frame(&engine,&initial,saved,&frame,&timing)==cases[i].expected);
+        assert(!frame.send && !frame.request.ticket && !frame.request.action);
+        if (cases[i].expected==LUA_APP_OK) {
+            assert(frame.count && timing.wall_us==first_wall && timing.has_cpu && timing.cpu_us==first_cpu);
+        } else {
+            assert(!frame.count && frame.state[0]==0);
+        }
+        script_engine_close(&engine);
+    }
+    puts("startup frame accepts 3048/2791 and 24369/2064 us; CPU, deadline, missing, cancel and consent refused");
+}
+
 static void cold_swap_concurrent(const char *lua,const char *python)
 {
     pthread_t audio,loader;
@@ -557,12 +615,13 @@ static void cold_swap_concurrent(const char *lua,const char *python)
         assert(!pthread_create(&loader,NULL,load_on_thread,&job));
         assert(!pthread_join(loader,NULL));
         script_engine_set_stack_top(&job.engine,stack_top);
-        int32_t saved[4]={0};
+        int32_t saved[4];
+        memcpy(saved,job.first_frame.state,sizeof(saved));
+        ++committed;
         lua_app_frame_t frame;
         unsigned streak=0;
-        for (unsigned tick=0;tick<120;++tick) {
-            lua_app_input_t input={.ms=tick*33,.x=-1,.y=-1,
-                                   .lifecycle=tick?SCRIPT_RESUME:SCRIPT_START};
+        for (unsigned tick=1;tick<120;++tick) {
+            lua_app_input_t input={.ms=tick*33,.x=-1,.y=-1,.lifecycle=SCRIPT_RESUME};
             if (tick==4 || tick==5) job.inject_after=3;
             script_frame_timing_t timing;
             assert(script_engine_live_step(&job.engine,&input,saved,&frame,job.clock,&timing)==LUA_APP_OK);
@@ -645,6 +704,14 @@ static void failures(unsigned language)
         assert(result==(i?LUA_APP_MEMORY:LUA_APP_INSTRUCTIONS));
         assert(!frame.count && !frame.request.ticket);
         script_engine_close(&engine);
+        clock=0;
+        open_source(&engine,language,language==SCRIPT_HOST_LUA?lua[i]:python[i],0,&clock);
+        engine.deadline_us=SCRIPT_LOAD_WAIT_US;
+        script_frame_timing_t timing;
+        const lua_app_input_t first={.x=-1,.y=-1,.lifecycle=SCRIPT_START};
+        assert(script_engine_prepare_frame(&engine,&first,(int32_t[4]){0},&frame,&timing)==result);
+        assert(!frame.count && !frame.request.ticket);
+        script_engine_close(&engine);
     }
 }
 
@@ -663,6 +730,8 @@ int main(int argc,char **argv)
     aquarium(argv[1],argv[2]);
     visit(argv[1],argv[2],false);
     visit(argv[1],argv[2],true);
+    startup_on_clock(argv[1]);
+    startup_on_clock(argv[2]);
     cold_swap_concurrent(argv[1],argv[2]);
     compare_rom(argv[1],argv[3]);
     puts("shared env, input, hit, text, sprite, contacts, permissions, consent, video fixture and rollback passed");

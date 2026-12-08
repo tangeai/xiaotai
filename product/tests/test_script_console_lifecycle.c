@@ -253,15 +253,22 @@ static void frame(unsigned engine,bool builtin,uint32_t generation)
         s_program.expanded_length=0;
         s_program.builtin_bytecode=true;
     }
+    s_vm.engine.deadline_us=clock_us+SCRIPT_LOAD_WAIT_US;
     assert(open_app(&s_vm,&s_program)==LUA_APP_OK);
     load_app_save(&s_saved[SCRIPT_COMPANION],s_program.id);
     memcpy(words,s_saved[SCRIPT_COMPANION].words,sizeof(words));
     assert(words[1]==stored_save.words[1]);
     int32_t old_age=words[1];
-    for (unsigned i=0;i<60;++i) {
-        lua_app_input_t input={.ms=(int32_t)i*33,.x=-1,.y=-1};
+    lua_app_input_t first={.x=-1,.y=-1,.lifecycle=SCRIPT_START};
+    lua_app_frame_t prepared;
+    script_frame_timing_t timing;
+    assert(script_engine_prepare_frame(&s_vm.engine,&first,words,&prepared,&timing)==LUA_APP_OK);
+    assert(prepared.count && !prepared.send && !prepared.request.ticket);
+    memcpy(words,prepared.state,sizeof(words));
+    for (unsigned i=1;i<60;++i) {
+        lua_app_input_t input={.ms=(int32_t)i*33,.x=-1,.y=-1,.lifecycle=SCRIPT_RESUME};
         app_frame_t out;
-        assert(script_engine_step(&s_vm.engine,&input,words,&out)==LUA_APP_OK && out.count);
+        assert(script_engine_live_step(&s_vm.engine,&input,words,&out,clock_us,&timing)==LUA_APP_OK && out.count);
         memcpy(words,out.state,sizeof(words));
     }
     assert(words[1]>old_age && words[0]==0);

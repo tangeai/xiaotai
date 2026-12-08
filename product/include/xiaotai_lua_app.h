@@ -73,6 +73,7 @@ typedef struct {
 typedef enum {
     LUA_APP_OK, LUA_APP_INVALID, LUA_APP_ERROR, LUA_APP_MEMORY,
     LUA_APP_INSTRUCTIONS, LUA_APP_TIME, LUA_APP_DRAW_LIMIT, LUA_APP_CPU_TIME, LUA_APP_EXPIRED,
+    LUA_APP_STARTUP_EFFECT,
 } lua_app_result_t;
 
 typedef uint64_t (*lua_app_clock_t)(void *);

@@ -474,7 +474,7 @@ const char *lua_app_result_name(lua_app_result_t result)
 {
     static const char *const names[] = {
         "ok", "invalid-source", "lua-error", "lua-memory", "instructions", "wall-time", "draw-limit",
-        "cpu-time", "load-expired"
+        "cpu-time", "load-expired", "startup-effect"
     };
     return names[result];
 }

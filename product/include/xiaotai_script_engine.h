@@ -28,6 +28,11 @@ lua_app_result_t script_engine_step(script_engine_t *engine,const lua_app_input_
                                    const int32_t saved[LUA_APP_SAVE_WORDS],lua_app_frame_t *frame);
 lua_app_result_t script_engine_trial_step(script_engine_t *engine,const lua_app_input_t *input,
                                          const int32_t saved[LUA_APP_SAVE_WORDS],lua_app_frame_t *frame);
+/* Prepare a first frame under the entry deadline using the same VM quotas.
+ * A prepared frame may carry state, but must not request external delivery. */
+lua_app_result_t script_engine_prepare_frame(script_engine_t *engine,const lua_app_input_t *input,
+                                             const int32_t saved[LUA_APP_SAVE_WORDS],lua_app_frame_t *frame,
+                                             script_frame_timing_t *timing);
 lua_app_result_t script_engine_live_step(script_engine_t *engine,const lua_app_input_t *input,
                                         const int32_t saved[LUA_APP_SAVE_WORDS],lua_app_frame_t *frame,
                                         uint64_t frame_started,script_frame_timing_t *timing);

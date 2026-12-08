@@ -20,7 +20,11 @@ static void script_page_touch(lv_event_t *event)
 static void script_page_tick(lv_timer_t *timer)
 {
     (void)timer;
-    if (s_page == PAGE_SCRIPT && !starter_script_step()) {
+    if (s_page == PAGE_SCRIPT && !starter_script_step()
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+        && !starter_script_waiting()
+#endif
+    ) {
         s_page = PAGE_MENU;
         render_page();
     }
