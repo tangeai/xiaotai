@@ -7,6 +7,10 @@ typedef struct {
     uint16_t schedule[SC_EXPR_LIMIT];
     size_t expr_count,node_count,dynamic_count;
     uint64_t evaluated,used_cache,expression_ns,placement_ns;
+#ifdef SCENE_COST_DETAIL
+    lua_app_shape_t previous[LUA_APP_SHAPES];
+    uint64_t shown,observed,possible,effective,stable,appeared,vanished,time_visits;
+#endif
     bool valid;
 } scene_plan_t;
 
@@ -88,6 +92,54 @@ static bool prepare_scene_plan(scene_plan_t *plan,const uint8_t *bytes,size_t si
     return true;
 }
 
+static uint64_t node_inputs(const scene_plan_t *plan,const scene_node_t *n)
+{
+    const uint64_t *d=plan->depends;
+    return d[n->visible]|d[n->x]|d[n->y]|d[n->w]|d[n->h]|d[n->color];
+}
+
+static int place_node(const scene_plan_t *plan,size_t i,const lua_app_input_t *input,lua_app_frame_t *back)
+{
+    const scene_node_t *n=&plan->nodes[i];
+    const int32_t *v=plan->values;
+    if (!v[n->visible]) return SCRIPT_HOST_OK;
+    return script_host_rect(input,back,v[n->x],v[n->y],v[n->w],v[n->h],v[n->color],n->rounded);
+}
+
+static bool place_scene(const scene_plan_t *plan,const lua_app_input_t *input,lua_app_frame_t *back)
+{
+    back->count=back->pixels=back->text_count=0;
+    for (size_t i=0;i<plan->node_count;++i)
+        if (place_node(plan,i,input,back)!=SCRIPT_HOST_OK) return false;
+    return true;
+}
+
+#ifdef SCENE_COST_DETAIL
+static void observe_nodes(scene_plan_t *plan,uint64_t changed,const lua_app_input_t *input)
+{
+    lua_app_frame_t scratch;
+    for (size_t i=0;i<plan->node_count;++i) {
+        const scene_node_t *n=&plan->nodes[i];
+        const uint64_t bit=UINT64_C(1)<<i;
+        const uint64_t affected=node_inputs(plan,n)&changed;
+        scratch.count=scratch.pixels=0;
+        assert(place_node(plan,i,input,&scratch)==SCRIPT_HOST_OK);
+        const bool was_shown=(plan->shown&bit)!=0,shown=scratch.count!=0;
+        const bool differs=was_shown!=shown || (shown && !same_shape(&plan->previous[i],&scratch.scene[0]));
+        ++plan->observed;
+        plan->possible+=affected!=0;
+        plan->effective+=differs;
+        plan->stable+=affected!=0 && !differs;
+        plan->appeared+=!was_shown && shown;
+        plan->vanished+=was_shown && !shown;
+        /* The aquarium fixture's elapsed-time word is Lua checkpoint slot 5. */
+        plan->time_visits+=(affected&(UINT64_C(1)<<4))!=0;
+        if (shown) plan->previous[i]=scratch.scene[0];
+        plan->shown=(plan->shown&~bit)|(shown?bit:0);
+    }
+}
+#endif
+
 static bool plan_render(scene_plan_t *plan,bool delta,const lua_app_checkpoint_t *committed,
     const lua_app_input_t *input,lua_app_frame_t *back)
 {
@@ -130,15 +182,10 @@ static bool plan_render(scene_plan_t *plan,bool delta,const lua_app_checkpoint_t
     const uint64_t evaluated=clock_ns(CLOCK_THREAD_CPUTIME_ID);
     plan->expression_ns+=evaluated-start;
 #endif
-    back->count=back->pixels=back->text_count=0;
-    for (size_t i=0;i<plan->node_count;++i) {
-        const scene_node_t *n=&plan->nodes[i];
-        const int32_t *v=plan->values;
-        if (v[n->visible] && script_host_rect(input,back,v[n->x],v[n->y],v[n->w],v[n->h],v[n->color],
-            n->rounded)!=SCRIPT_HOST_OK) return false;
-    }
+    if (!place_scene(plan,input,back)) return false;
 #ifdef SCENE_COST_DETAIL
     plan->placement_ns+=clock_ns(CLOCK_THREAD_CPUTIME_ID)-evaluated;
+    if (delta) observe_nodes(plan,changed,input);
 #endif
     return true;
 }

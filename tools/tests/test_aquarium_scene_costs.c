@@ -3,13 +3,15 @@
 #include "test_aquarium_scene_slice.c"
 #undef main
 #include <lauxlib.h>
+#include <stdlib.h>
 #include "script_scene_plan.inc"
+#include "script_scene_reverse.inc"
 
 enum { COST_STEPS=14000, COST_ROUNDS=3 };
 enum { INPUT, LUA, COMMIT, NODES, DAMAGE, RECEIPT, PHASES };
-enum { LEGACY, SCENE_BASE, SCENE_BACK, SCENE_PLAN, SCENE_DELTA, MODES };
+enum { LEGACY, SCENE_BASE, SCENE_BACK, SCENE_PLAN, SCENE_DELTA, SCENE_REVERSE, SCENE_REUSE, MODES };
 static const char *const labels[]={"lifecycle","lua","scene-commit","nodes","damage","receipt"};
-static const char *const lanes[]={"legacy","scene","back-buffer","prepared","delta"};
+static const char *const lanes[]={"legacy","scene","back-buffer","prepared","delta","reverse","reuse"};
 
 typedef struct {
     lua_app_package_t business;
@@ -28,6 +30,7 @@ typedef struct {
     unsigned requests;
     uint64_t stages[PHASES],total,max_worker_cpu,max_work_cpu,cold_ns;
     scene_plan_t plan;
+    scene_reverse_t reverse;
 } cost_lane_t;
 
 static scene_bundle_t load_scene_bundle(const char *path)
@@ -107,8 +110,10 @@ static bool render_back(cost_lane_t *lane,script_frame_scope_t incoming,script_f
         back->count=back->pixels=back->text_count=0;
         rendered=evaluate_scene(&incoming,&current,&lane->scene,aquarium_expr,COUNT(aquarium_expr),
             aquarium_nodes,COUNT(aquarium_nodes),scene_scratch,input,back);
-    } else {
+    } else if (lane->mode<SCENE_REVERSE) {
         rendered=plan_render(&lane->plan,lane->mode==SCENE_DELTA,&lane->scene,input,next);
+    } else {
+        rendered=reverse_render(&lane->plan,&lane->reverse,&lane->scene,input,next);
     }
     if (rendered && lane->mode==SCENE_BASE) *next=candidate;
     const uint64_t draw=cpu_clock(NULL)-start;
@@ -181,6 +186,7 @@ static void init_lane(cost_lane_t *lane,const lua_app_package_t *package,const s
     const uint64_t wall_start=wall_clock(NULL);
     open_engine(&lane->engine,mode==LEGACY?LUA_APP_CHECKPOINT_LEGACY:LUA_APP_CHECKPOINT_BUSINESS,package,&opening);
     if (mode>=SCENE_PLAN) load_plan_from_lua(lane,bundle);
+    if (mode>=SCENE_REVERSE) prepare_reverse(&lane->reverse,&lane->plan,mode==SCENE_REUSE);
     run_lane(lane,&start,1);
     lane->cold_ns=clock_ns(CLOCK_THREAD_CPUTIME_ID)-began;
     assert(wall_clock(NULL)-wall_start<SCRIPT_LOAD_WAIT_US);
@@ -188,6 +194,18 @@ static void init_lane(cost_lane_t *lane,const lua_app_package_t *package,const s
     memset(lane->stages,0,sizeof(lane->stages));
     lane->total=lane->max_worker_cpu=lane->max_work_cpu=0;
     lane->plan.evaluated=lane->plan.used_cache=lane->plan.expression_ns=lane->plan.placement_ns=0;
+#ifdef SCENE_COST_DETAIL
+    lane->plan.observed=lane->plan.possible=lane->plan.effective=lane->plan.stable=0;
+    lane->plan.appeared=lane->plan.vanished=lane->plan.time_visits=0;
+    lane->reverse.scanned=lane->reverse.rebuilt=0;
+#endif
+}
+
+static void close_lane(cost_lane_t *lane)
+{
+    script_engine_close(&lane->engine);
+    free(lane->reverse.rows);
+    free(lane->reverse.shapes);
 }
 
 static void late_scene(cost_lane_t *lane,const lua_app_package_t *business)
@@ -251,13 +269,94 @@ static void print_lane(const char *name,const cost_lane_t *lane,unsigned round)
 {
     printf("lane=%s round=%u total-ns=%" PRIu64 " worker-max-us=%" PRIu64 " work-max-us=%" PRIu64
            " heap=%zu rtc=%u cold-ns=%" PRIu64 " plan-bytes=%zu evaluated=%" PRIu64 " cached=%" PRIu64
-           " expr-ns=%" PRIu64 " placement-ns=%" PRIu64,
+           " expr-ns=%" PRIu64 " placement-ns=%" PRIu64 " reverse-bytes=%zu",
            name,round,lane->total,lane->max_worker_cpu,lane->max_work_cpu,script_engine_peak(&lane->engine),lane->requests,
            lane->cold_ns,lane->mode>=SCENE_PLAN?sizeof(lane->plan):0,lane->plan.evaluated,lane->plan.used_cache,
-           lane->plan.expression_ns,lane->plan.placement_ns);
+           lane->plan.expression_ns,lane->plan.placement_ns,
+           lane->mode>=SCENE_REVERSE?sizeof(lane->reverse)+lane->reverse.bytes:0);
     for (unsigned i=0;i<PHASES;++i)
         printf(" %s-ns=%" PRIu64,labels[i],lane->stages[i]);
     putchar('\n');
+#ifdef SCENE_COST_DETAIL
+    if (lane->mode==SCENE_DELTA) {
+        const scene_plan_t *p=&lane->plan;
+        assert(p->observed==COST_STEPS*p->node_count && p->effective+p->stable==p->possible);
+        assert(p->appeared && p->vanished && p->time_visits);
+        printf("node-activity round=%u slots=%" PRIu64 " dependency-hits=%" PRIu64
+               " clipped-changes=%" PRIu64 " stable-hits=%" PRIu64 " show=%" PRIu64
+               " hide=%" PRIu64 " time-hits=%" PRIu64 "\n",
+               round,p->observed,p->possible,p->effective,p->stable,p->appeared,p->vanished,p->time_visits);
+    }
+    if (lane->mode==SCENE_REUSE) {
+        assert(lane->reverse.scanned && lane->reverse.rebuilt<lane->reverse.scanned);
+        printf("node-reuse round=%u scanned=%" PRIu64 " rebuilt=%" PRIu64 "\n",
+            round,lane->reverse.scanned,lane->reverse.rebuilt);
+    }
+#endif
+}
+
+static void reuse_viewport(void)
+{
+    /* A generic graph exercising stable input, ordinal gaps and clipping. */
+    scene_plan_t plan={
+        .expr={{SC_WORD,0,0,0},{SC_WORD,1,0,0}},
+        .nodes={{0,1,2,3,3,4,false},{3,2,2,3,3,4,true}},
+        .values={[3]=12,[4]=0xff},
+        .depends={1,2},.inputs=3,.schedule={0,1},
+        .expr_count=5,.node_count=2,.dynamic_count=2,
+    };
+    scene_reverse_t reverse={0};
+    prepare_reverse(&reverse,&plan,true);
+    lua_app_checkpoint_t committed={.words={1,15}};
+    lua_app_input_t input={.width=20,.height=25};
+    lua_app_frame_t old={0},back={0},reference={0};
+    assert(reverse_render(&plan,&reverse,&committed,&input,&old));
+    assert(old.count==2 && old.scene[0].w==5 && old.scene[1].rounded);
+    assert(reverse_render(&plan,&reverse,&committed,&input,&back));
+    same_frame(&old,&back);
+    input.width=14;
+    assert(reverse_render(&plan,&reverse,&committed,&input,&back));
+    assert(back.count==1 && back.scene[0].rounded);
+    assert(place_scene(&plan,&input,&reference));
+    same_frame(&reference,&back);
+    dirty_count=0;
+    invalidate_frame_diff(&old,&back);
+    assert(dirty_count);
+    lv_area_t expected[COUNT(dirty)];
+    const unsigned areas=dirty_count;
+    memcpy(expected,dirty,areas*sizeof(dirty[0]));
+    dirty_count=0;
+    invalidate_frame_diff(&old,&reference);
+    assert(areas==dirty_count && !memcmp(expected,dirty,areas*sizeof(dirty[0])));
+    input.width=27;
+    committed.words[1]=-1;
+    assert(!reverse_render(&plan,&reverse,&committed,&input,&back));
+    assert(!reverse.placed);
+    committed.words[0]=0;
+    assert(reverse_render(&plan,&reverse,&committed,&input,&back));
+    assert(back.count==1 && back.scene[0].rounded);
+    committed.words[0]=1;
+    committed.words[1]=15;
+    assert(reverse_render(&plan,&reverse,&committed,&input,&back));
+    assert(back.count==2 && back.scene[0].w==12 && back.scene[1].rounded);
+    free(reverse.rows);
+    free(reverse.shapes);
+
+    plan.nodes[2]=plan.nodes[0];
+    plan.node_count=3;
+    reverse=(scene_reverse_t){0};
+    prepare_reverse(&reverse,&plan,true);
+    input.width=input.height=12;
+    committed.words[1]=0;
+    assert(!reverse_render(&plan,&reverse,&committed,&input,&back));
+    assert(!place_scene(&plan,&input,&reference));
+    assert(!reverse.placed);
+    committed.words[0]=0;
+    assert(reverse_render(&plan,&reverse,&committed,&input,&back));
+    assert(place_scene(&plan,&input,&reference));
+    same_frame(&reference,&back);
+    free(reverse.rows);
+    free(reverse.shapes);
 }
 
 int main(int argc,char **argv)
@@ -270,9 +369,11 @@ int main(int argc,char **argv)
     assert(bundle.business.length==business.length &&
         !memcmp(bundle.business.source,business.source,business.length));
     static cost_lane_t run[MODES];
-    const lua_app_package_t *const packages[]={&legacy,&business,&business,&bundle.business,&bundle.business};
+    const lua_app_package_t *const packages[]={&legacy,&business,&business,&bundle.business,
+        &bundle.business,&bundle.business,&bundle.business};
     static const uint8_t invalid[8]={'S','C','N','1',1,0,1,0};
     assert(!prepare_scene_plan(&run[SCENE_PLAN].plan,invalid,sizeof(invalid)));
+    reuse_viewport();
     pthread_t audio;
     assert(!pthread_create(&audio,NULL,pcm,NULL));
     for (unsigned round=1;round<=COST_ROUNDS;++round) {
@@ -301,7 +402,7 @@ int main(int argc,char **argv)
         for (unsigned i=0;i<MODES;++i) {
             print_lane(lanes[i],&run[i],round);
             if (i!=LEGACY) late_scene(&run[i],&business);
-            script_engine_close(&run[i].engine);
+            close_lane(&run[i]);
         }
     }
     enum { COLD_OPEN_REPETITIONS=32 };
@@ -311,7 +412,7 @@ int main(int argc,char **argv)
             const unsigned mode=i%2?MODES-1-lane:lane;
             init_lane(&run[mode],packages[mode],&bundle,mode);
             cold_total[mode]+=run[mode].cold_ns;
-            script_engine_close(&run[mode].engine);
+            close_lane(&run[mode]);
         }
     }
     for (unsigned i=0;i<MODES;++i)
