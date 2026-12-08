@@ -44,8 +44,8 @@ class AquariumSceneSlice(unittest.TestCase):
 
             runtime=[SOURCE/f"xiaotai_{component}.c" for component in ("lua_app","script_host","script_engine")]
             target=TOOLS/"tests/test_aquarium_scene_slice.c"
-            # Count actual interpreter dispatches in a second binary so the
-            # instrumented opcode counter cannot affect the timing comparison.
+            # Use separate binaries for timing, binding probes and interpreter
+            # dispatch counts so neither extra probe affects the timing pass.
             dispatch_source=LUA/"lvm.c"
             original=dispatch_source.read_text()
             marker="#define vmfetch()\t{"
@@ -53,10 +53,12 @@ class AquariumSceneSlice(unittest.TestCase):
             instrumented=work/"lvm.c"
             updated=original.replace(marker, "extern uint64_t scene_vm_ops;\n"+marker+" ++scene_vm_ops;", 1)
             instrumented.write_text(updated)
-            for label,inputs in (("timing",lua),("opcode-dispatch",[
-                instrumented if path==dispatch_source else path for path in lua])):
+            passes=(("timing",lua,[]),
+                    ("bindings",lua,["-DSCENE_PROFILE_BINDINGS"]),
+                    ("opcode-dispatch",[instrumented if path==dispatch_source else path for path in lua],[]))
+            for label,inputs,defines in passes:
                 replay=work/label
-                subprocess.run([*cc,*options,*inputs,*runtime,target,"-pthread","-lm","-o",replay],check=True)
+                subprocess.run([*cc,*options,*defines,*inputs,*runtime,target,"-pthread","-lm","-o",replay],check=True)
                 print(f"scene replay pass={label}",flush=True)
                 subprocess.run([replay,*chunks],check=True,timeout=30)
 

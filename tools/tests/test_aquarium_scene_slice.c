@@ -114,7 +114,10 @@ static uint64_t step(script_engine_t *engine,const lua_app_input_t *input,const 
     const uint64_t ops=scene_vm_ops,started=clock_ns(CLOCK_THREAD_CPUTIME_ID);
     const uint64_t wall_start=wall_clock(NULL);
     script_cpu_sections_t sections={0};
-    script_load_stats_t budget={.probe_cpu=cpu_clock,.sections=&sections,.time_sections=true,
+    script_load_stats_t budget={.probe_cpu=cpu_clock,
+#ifdef SCENE_PROFILE_BINDINGS
+        .sections=&sections,.time_sections=true,
+#endif
         .step_cpu_us=quota,.step_wall_us=quota,.deadline_us=wall_clock(NULL)+SCRIPT_PUBLISH_US};
     const lua_app_result_t result=old
         ?lua_app_checkpoint_step_measured(&engine->lua,input,saved,old,next,frame,&budget)
