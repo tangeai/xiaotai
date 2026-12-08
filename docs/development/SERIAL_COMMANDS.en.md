@@ -161,6 +161,8 @@ ESP app log control changes the ESP-IDF default filter. Its compiled maximum can
 
 For one AI test, run `version`, `status`, `ai-start`, speak several short replies, then run `ai-stop` and `status`. Save the session-end summary.
 
+Firmware with the native aquarium enabled provides `aquarium-open`, `aquarium-status`, and `aquarium-return` to open the aquarium, inspect its state, and leave a visit.
+
 ## Implementation and validation entry points
 
 Command registration, argument validation, and return text are in [`xiaotai_console.c`](../../platforms/beken/runtime/src/xiaotai_console.c); request handling is in [`xiaotai_app.c`](../../platforms/beken/runtime/src/xiaotai_app.c). Both BK boards link the same implementation.

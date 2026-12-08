@@ -24,6 +24,11 @@ idf_component_register(
         starter_tirtc
 )
 
+if(CONFIG_STARTER_AQUARIUM)
+    target_sources(${COMPONENT_LIB} PRIVATE
+        "${xiaotai_starter_runtime_dir}/../../../../product/src/xiaotai_aquarium.c")
+endif()
+
 if(NOT CMAKE_BUILD_EARLY_EXPANSION)
     if(NOT XIAOTAI_BOARD_MODEL)
         message(FATAL_ERROR "Board configuration requires XIAOTAI_BOARD_MODEL")

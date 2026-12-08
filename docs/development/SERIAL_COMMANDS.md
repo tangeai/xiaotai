@@ -162,6 +162,8 @@ ntp-reset
 
 ESP 的 app 日志级别调整 ESP-IDF 默认过滤器，编译上限会限制可输出的调试信息；TiRTC 有独立级别。BK 的 METRICS 等计数按平台解释。一次 AI 验收可依次执行 `version`、`status`、`ai-start`，连续对话几轮后执行 `ai-stop`、`status`，保留会话结束摘要。
 
+启用原生鱼缸的固件提供 `aquarium-open`、`aquarium-status` 和 `aquarium-return`，分别打开鱼缸、查看状态和结束到访。
+
 ## 实现与验证入口
 
 命令注册、参数检查和返回文本见

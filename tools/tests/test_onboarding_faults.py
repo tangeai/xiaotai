@@ -11,6 +11,8 @@ class OnboardingFaults(unittest.TestCase):
         run_c(r'''
 #include <assert.h>
 #include <stdbool.h>
+#include <stdatomic.h>
+#include <sys/time.h>
 #include <time.h>
 #include <stdio.h>
 #include <string.h>
@@ -18,26 +20,30 @@ static char s_ntp_server[254];
 static unsigned loads;
 static int runtime_config_load_ntp_server(char *out,size_t n){loads++;snprintf(out,n,"%s","time.lan");return 0;}
 typedef int esp_err_t;
-typedef int esp_sntp_config_t;
+typedef struct {void (*sync_cb)(struct timeval *);} esp_sntp_config_t;
 #define ESP_OK 0
 #define ESP_ERR_INVALID_STATE 1
 #define ESP_ERR_TIMEOUT 2
-#define ESP_NETIF_SNTP_DEFAULT_CONFIG_MULTIPLE(...) 0
+#define ESP_NETIF_SNTP_DEFAULT_CONFIG_MULTIPLE(...) {0}
 #define pdMS_TO_TICKS(x) (x)
 #define ESP_LOGI(...) ((void)0)
 #define ESP_LOGD(...) ((void)0)
 #define ESP_LOGE(...) ((void)0)
 static bool s_sntp_initialized;
+static atomic_bool s_clock_synchronized;
+static void (*notify_sync)(struct timeval *);
 static unsigned inits,waits,init_error;
 static time_t now;
 static time_t fake_time(time_t*p){return now;}
 #define time fake_time
-static int esp_netif_sntp_init(const int*c){inits++;return init_error;}
+static int esp_netif_sntp_init(const esp_sntp_config_t *c){inits++;notify_sync=c->sync_cb;return init_error;}
 static int esp_netif_sntp_sync_wait(unsigned ms){assert(ms==2000);waits++;return ESP_ERR_TIMEOUT;}
-''' + function(PLATFORM.read_text(), 'sync_clock') + r'''
+''' + function(PLATFORM.read_text(), 'platform_clock_synced') + function(PLATFORM.read_text(), 'sync_clock') + r'''
 int main(void){
  assert(sync_clock()==ESP_ERR_TIMEOUT && inits==1 && waits==5);
  assert(loads==1 && !strcmp(s_ntp_server,"time.lan"));
+ assert(notify_sync && !s_clock_synchronized);
+ notify_sync(NULL);assert(s_clock_synchronized);
  now=1791528424;assert(sync_clock()==ESP_OK && inits==1);
  assert(sync_clock()==ESP_OK && inits==1);
  s_sntp_initialized=false;inits=0;init_error=7;

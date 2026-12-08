@@ -1,4 +1,12 @@
 menu "XiaoTai application"
+config STARTER_AQUARIUM
+    bool "Native one-to-one aquarium"
+    depends on IDF_TARGET_ESP32S3
+    default n
+    help
+        Basic local scenes and explicit per-visit approval on device audio calls.
+        No video, multiplayer, downloaded images or executable scene content.
+
 config STARTER_AI_UPLINK_G711A
     bool
     default y

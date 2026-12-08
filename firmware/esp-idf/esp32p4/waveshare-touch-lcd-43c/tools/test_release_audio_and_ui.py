@@ -184,6 +184,8 @@ class P4ReleaseContractTest(unittest.TestCase):
             product.index("static void render_menu(lv_obj_t *screen)"):
             product.index("static void render_contacts", product.index("static void render_menu"))
         ]
+        self.assertNotIn("CONFIG_STARTER_AQUARIUM=y", SDKCONFIG_DEFAULTS.read_text())
+        menu = re.sub(r"(?ms)^#ifdef CONFIG_STARTER_AQUARIUM\n.*?^#endif\n", "", menu)
         menu_button = product[
             product.index("static lv_obj_t *make_menu_button"):
             product.index("static void set_button_text")

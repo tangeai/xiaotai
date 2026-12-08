@@ -147,9 +147,11 @@ int main(void) {{
     def test_esp_primary_is_used_and_has_background_lifetime(self):
         source=(ROOT/'platforms/esp-idf/components/platform_client/src/platform_client.c').read_text()
         run_c(PRELUDE+r'''
+#include <stdatomic.h>
+#include <sys/time.h>
 #include <time.h>
 typedef int esp_err_t;
-typedef struct {const char *servers[2];} esp_sntp_config_t;
+typedef struct {const char *servers[2];void (*sync_cb)(struct timeval *);} esp_sntp_config_t;
 #define ESP_OK 0
 #define ESP_ERR_INVALID_STATE 1
 #define ESP_ERR_TIMEOUT 2
@@ -159,6 +161,7 @@ typedef struct {const char *servers[2];} esp_sntp_config_t;
 #define ESP_LOGE(...) ((void)0)
 #define pdMS_TO_TICKS(x) (x)
 static bool s_sntp_initialized;
+static atomic_bool s_clock_synchronized;
 static char s_ntp_server[254];
 static int loads,missing;
 static const char *retained;
@@ -168,12 +171,14 @@ static int runtime_config_load_ntp_server(char *out,size_t cap){
 }
 static int esp_netif_sntp_init(const esp_sntp_config_t *cfg){
  assert(!strcmp(cfg->servers[0],missing?"pool.ntp.org":"time.lan"));
- assert(!strcmp(cfg->servers[1],"ntp.aliyun.com"));retained=cfg->servers[0];return 0;
+ assert(!strcmp(cfg->servers[1],"ntp.aliyun.com"));retained=cfg->servers[0];
+ assert(cfg->sync_cb);cfg->sync_cb(NULL);return 0;
 }
 static int esp_netif_sntp_sync_wait(unsigned ms){return 0;}
-''' + function(source,'sync_clock') + r'''
+''' + function(source,'platform_clock_synced') + function(source,'sync_clock') + r'''
 int main(void){
  assert(sync_clock()==0 && loads==1);
+ assert(s_clock_synchronized);
  assert(retained==s_ntp_server && !strcmp(retained,"time.lan"));
  assert(sync_clock()==0 && loads==1);
  s_sntp_initialized=false;missing=1;

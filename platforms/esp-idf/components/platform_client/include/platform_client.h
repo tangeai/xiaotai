@@ -115,6 +115,9 @@ bool platform_client_provisioning(void);
  * been delivered. Unlike provisioning(), this remains true between retries. */
 bool platform_client_binding_required(void);
 
+/** Returns true after an SNTP synchronization callback in this boot. */
+bool platform_client_clock_synchronized(void);
+
 /**
  * TiRTC 外连在 ESP32-S3 上需要一块较大的连续内部堆。外连提交前可短暂停止
  * 永久 MQTT，连接回调到达后恢复；HTTP 请求池和设备凭证不受影响。
