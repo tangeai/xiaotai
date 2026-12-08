@@ -10,6 +10,7 @@ typedef struct {
     void *clock_context;
     bool (*is_canceled)(void);
     uint64_t deadline_us;
+    unsigned compile_cpu_us;
     unsigned language;
     bool first_frame_pending;
 } script_engine_t;
@@ -24,7 +25,7 @@ enum {
 typedef struct {
     uint64_t wall_us, cpu_us;
     bool has_cpu;
-    unsigned quota_us, templates;
+    unsigned quota_us, templates, hook_checks;
     script_cpu_sections_t sections;
 } script_frame_timing_t;
 

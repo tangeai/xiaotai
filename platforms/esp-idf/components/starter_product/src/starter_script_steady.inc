@@ -248,10 +248,11 @@ static void trace_steady_cost(bool failed)
     const starter_script_profile_report_t *clock=&s_worker_dispatch.clock;
     ESP_LOGI(TAG,"script-cost seq=%" PRIu32 " ms=%" PRId32 " flags=%u failed=%u"
              " residency-us=%" PRIu32 " tick-us=%" PRIu32 " probe-cycles=%" PRIu32 " reads=%" PRIu32
-             " cpu-us=%" PRIu64 " vm=%" PRIu64 "/%u binds=%" PRIu64 "/%u"
+             " cpu-us=%" PRIu64 " hooks=%u detail=%u vm=%" PRIu64 "/%u binds=%" PRIu64 "/%u"
              " templates=%" PRIu64 "/%u gc=%" PRIu64 "/%u alloc=%" PRIu64 "/%u",
              s_frame_job.scope.sequence,s_frame_job.input.ms,input_flags(&s_frame_job.input),failed,
              clock->residency_us,clock->tick_us,clock->probe_cycles,clock->probe_reads,t->cpu_us,
+             t->hook_checks,s->samples[SCRIPT_CPU_VM]!=0,
              s->us[SCRIPT_CPU_VM],s->samples[SCRIPT_CPU_VM],
              s->us[SCRIPT_CPU_BINDINGS],s->samples[SCRIPT_CPU_BINDINGS],
              s->us[SCRIPT_CPU_TEMPLATES],s->samples[SCRIPT_CPU_TEMPLATES],

@@ -59,6 +59,10 @@ esp_err_t starter_script_append(const char *offset, const char *hex);
 esp_err_t starter_script_install(void);
 #ifdef CONFIG_STARTER_LUA_APP
 esp_err_t starter_script_rollback(starter_script_route_t route);
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+esp_err_t starter_script_rollback_rom(void);
+esp_err_t starter_script_set_frame_detail(const char *mode);
+#endif
 bool starter_script_consent(lua_app_action_t action, uint32_t handle);
 #endif
 

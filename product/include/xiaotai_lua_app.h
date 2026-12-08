@@ -81,8 +81,8 @@ typedef uint64_t (*lua_app_clock_t)(void *);
 #define SCRIPT_CPU_UNAVAILABLE UINT64_MAX
 typedef enum { SCRIPT_LOAD_VM, SCRIPT_LOAD_UNPACK, SCRIPT_LOAD_COMPILE, SCRIPT_LOAD_TOP,
                SCRIPT_LOAD_PHASES } script_load_phase_t;
-enum { SCRIPT_LOAD_TOP_US=12000, SCRIPT_LOAD_COMPILE_US=40000,
-       SCRIPT_LOAD_WAIT_US=300000, SCRIPT_STEP_US=3000, SCRIPT_FIRST_CPU_US=4500 };
+enum { SCRIPT_LOAD_TOP_US=12000, SCRIPT_LOAD_COMPILE_US=40000, SCRIPT_PACKAGE_COMPILE_US=65000,
+       SCRIPT_LOAD_WAIT_US=300000, SCRIPT_STEP_US=3000, SCRIPT_FIRST_CPU_US=6000 };
 enum { SCRIPT_CPU_BINDINGS, SCRIPT_CPU_GC, SCRIPT_CPU_TEMPLATES,
        SCRIPT_CPU_ALLOC, SCRIPT_CPU_VM, SCRIPT_CPU_GROUPS };
 typedef struct {
@@ -99,9 +99,9 @@ typedef struct {
     lua_app_clock_t probe_cpu;
     bool (*is_canceled)(void);
     script_load_phase_t phase;
-    unsigned step_cpu_us, step_wall_us, templates;
+    unsigned step_cpu_us, step_wall_us, compile_cpu_us, templates, hook_checks, compile_allocations;
     script_cpu_sections_t *sections;
-    size_t peak;
+    size_t peak, compile_peak;
     bool cpu_missing;
 } script_load_stats_t;
 
@@ -178,9 +178,14 @@ static inline lua_app_result_t script_load_check(script_load_stats_t *stats,
     return script_load_budget(stats,now,quota,stats->probe_cpu?stats->probe_cpu(NULL):0);
 }
 
+static inline unsigned script_compile_quota(const script_load_stats_t *stats)
+{
+    return stats->compile_cpu_us?stats->compile_cpu_us:SCRIPT_LOAD_COMPILE_US;
+}
+
 static inline lua_app_result_t script_load_end(script_load_stats_t *stats, uint64_t now)
 {
-    const unsigned limit[]={20000,8000,SCRIPT_LOAD_COMPILE_US,SCRIPT_LOAD_TOP_US};
+    const unsigned limit[]={20000,8000,script_compile_quota(stats),SCRIPT_LOAD_TOP_US};
     uint64_t cpu=stats->probe_cpu?stats->probe_cpu(NULL):0;
     stats->us[stats->phase]=now-stats->started;
     lua_app_result_t result=script_load_budget(stats,now,limit[stats->phase],cpu);

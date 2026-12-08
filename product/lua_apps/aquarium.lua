@@ -114,14 +114,14 @@ return function()
     x,y,dir=266,92,-1
     food={}
   end
-  local own_palette=clamp(store(3),0,3)
+  local progress,age_saved,own_palette=host.saved()
+  own_palette=clamp(own_palette,0,3)
   local event_x,event_y
-  local progress=clamp(store(1),0,60)
+  progress=clamp(progress,0,60)
   local elapsed=ms>=last and ms-last or 0
   local dt=clamp(elapsed,0,80)
   last=ms
   carry=carry+elapsed
-  local age_saved=store(2)
   local age=age_pending or age_saved
   if carry>=1000 then
     age=clamp(age+carry//1000,0,864000)

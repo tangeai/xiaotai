@@ -9,7 +9,7 @@ lua_app_result_t script_engine_open(script_engine_t *engine,const lua_app_packag
 {
     if (!engine || engine->language || !package) return LUA_APP_INVALID;
     engine->load=(script_load_stats_t){.probe_cpu=engine->probe_cpu,.is_canceled=engine->is_canceled,
-                                      .deadline_us=engine->deadline_us};
+                                      .deadline_us=engine->deadline_us,.compile_cpu_us=engine->compile_cpu_us};
     lua_app_result_t result=LUA_APP_INVALID;
     if (package->engine==SCRIPT_HOST_LUA)
         result=lua_app_open_measured(&engine->lua,package,clock,context,&engine->load);
@@ -75,6 +75,7 @@ static lua_app_result_t timed_step(script_engine_t *engine,const lua_app_input_t
     timing->has_cpu=budget.probe_cpu && !budget.cpu_missing;
     timing->cpu_us=budget.cpu_elapsed;
     timing->templates=budget.templates;
+    timing->hook_checks=budget.hook_checks;
     if (result==LUA_APP_OK && (done>=cutoff || (canceled && canceled()))) {
         *frame=(lua_app_frame_t){0};
         return LUA_APP_EXPIRED;

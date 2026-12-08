@@ -62,7 +62,7 @@ class DualScriptHost(unittest.TestCase):
             for engine, extension in (("lua", "lua"), ("python", "py")):
                 source = ROOT / f"product/{engine}_apps/aquarium.{extension}"
                 file = work / f"aquarium-{engine}.xsa"
-                file.write_bytes(pack(engine, "aquarm", 1, source.read_bytes(), 1))
+                file.write_bytes(pack(engine, "aquarm", 2, source.read_bytes(), 1))
                 files.append(file)
             subprocess.run([binary, *files, built_in], check=True, timeout=30)
             self.replay_console(work, c, flags, lua, python, sources[:-1], files, built_in)
@@ -90,7 +90,8 @@ class DualScriptHost(unittest.TestCase):
         owner = app[app.index("enum { SCRIPT_PACKAGE_IDLE") : app.index("static uint64_t s_load_queued")]
         app_functions = ("parse", "verify", "load_cached_package", "decode_hex", "starter_script_begin",
                          "starter_script_append", "install_package", "reserve_package_writer",
-                         "starter_script_install", "rollback_package", "starter_script_rollback",
+                         "starter_script_install", "rollback_package", "rollback_with_writer",
+                         "starter_script_rollback_rom", "starter_script_set_frame_detail", "starter_script_rollback",
                          "package_available", "starter_script_available", "starter_script_observe",
                          "starter_script_print_observation", "checkpoint", "save_key")
         (work / "script_steady_mailbox.inc").write_text(
@@ -110,7 +111,10 @@ class DualScriptHost(unittest.TestCase):
         app_sources = [function(app, name) for name in app_functions]
         if lua_only:
             app_sources.insert(0, function(app, "unsupported_upload"))
-        generated.write_text("\n".join([owner, app_sample, switch[start:end], metrics, observation,
+        generated.write_text("\n".join([owner, function(app,"is_rom_package"),
+            function(app,"select_rom_program"), function(app,"startup_wait_us"),
+            (product_src / "starter_script_trial.inc").read_text(),
+            app_sample, switch[start:end], metrics, observation,
             *app_sources, function(console, "command_script_app")]))
         binary = work / "console-lifecycle"
         subprocess.run([*cc, *flags, "-DLUAI_MAXCCALLS=24", "-DXIAOTAI_LUA_GC_PROFILE",
@@ -130,19 +134,29 @@ class DualScriptHost(unittest.TestCase):
             if lua_only and index:
                 commands.extend((*upload[:-1], "reject-install", "observe ready"))
                 continue
+            if index == 0:
+                for gate in ("expire-install", "expire-running-install", "fail-store-install"):
+                    commands.extend((*upload[:-1], gate, "drain-empty"))
             commands.extend(("busy", *upload[:-1], "lost-install" if index else upload[-1],
                              "observe ready"))
             commands.extend(("script-app companion", "drain", f"frame {index+1} 0 {index+2}",
                              "script-app native", "drain"))
         installed = "frame 1 0 2" if lua_only else "frame 2 0 3"
-        rolled_back = "frame 1 0 3" if lua_only else "frame 1 0 4"
+        rolled_back = "frame 1 1 3" if lua_only else "frame 1 0 4"
+        rollback = "script-app rollback companion rom" if lua_only else "script-app rollback companion"
         commands.extend(("restart", "observe missing", "aquarium-open", "drain", installed,
-                         "script-app native", "drain", "busy", "script-app rollback companion",
+                         "script-app native", "drain", "busy", rollback,
+                         rollback,
+                         *(["script-app profile all", "script-app profile off", "script-app profile sparse"] if lua_only else []),
                          "script-app companion", "drain", rolled_back,
                          "script-app native", "drain", "restart", "aquarium-open", "drain", rolled_back))
         sequence = work / "replay.commands"
         sequence.write_text("\n".join(commands) + "\n")
-        subprocess.run([binary, *identities, built_in, sequence], check=True, timeout=30)
+        rom_bundle=work / "aquarium-default.xsa"
+        data=pack("lua","aquarm",1,(ROOT / "product/lua_apps/aquarium.lua").read_bytes(),1)
+        rom_bundle.write_bytes(data)
+        subprocess.run([binary, *identities, built_in, sequence, rom_bundle,
+                        hashlib.sha256(data).hexdigest()],check=True,timeout=30)
 
 
 if __name__ == "__main__":

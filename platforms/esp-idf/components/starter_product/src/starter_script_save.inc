@@ -45,7 +45,7 @@ static void request_startup_save(void)
     }
     s_save_request=(script_save_request_t){.entry=s_script_entry,
         .package=s_cached[s_route].generation,.session=starter_runtime_status_snapshot().session_generation,
-        .deadline=s_started_us+SCRIPT_LOAD_WAIT_US,.route=s_route};
+        .deadline=s_started_us+startup_wait_us(),.route=s_route};
     memcpy(s_save_request.id,s_program.id,XAP_ID_SIZE);
     xQueueOverwrite(s_save_reads,&s_save_request);
     xTaskNotifyGive(s_save_task);

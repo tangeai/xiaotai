@@ -1001,6 +1001,11 @@ static int command_script_app(int argc, char **argv)
 {
     esp_err_t result = ESP_ERR_INVALID_ARG;
 #ifdef CONFIG_STARTER_LUA_APP
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    if (argc==4 && !strcmp(argv[1],"rollback") && !strcmp(argv[2],"companion") && !strcmp(argv[3],"rom"))
+        return request_result(argv[0],starter_script_rollback_rom());
+    if (argc==3 && !strcmp(argv[1],"profile")) return request_result(argv[0],starter_script_set_frame_detail(argv[2]));
+#endif
     if (argc == 3 && !strcmp(argv[1], "rollback")) {
 #ifndef CONFIG_STARTER_DUAL_SCRIPT_APP
         if (!strcmp(argv[2], "local")) result = starter_script_rollback(SCRIPT_LOCAL);

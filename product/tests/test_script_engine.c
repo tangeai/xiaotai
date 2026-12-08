@@ -45,6 +45,8 @@ typedef struct {
     const script_load_stats_t *stats;
     script_load_phase_t slow;
     uint64_t elapsed;
+    uint64_t inject_once;
+    bool single;
 } startup_clock_t;
 
 typedef struct {
@@ -194,8 +196,10 @@ static void live_budget(script_engine_t *engine,const lua_app_package_t *package
 static uint64_t startup_clock(void *context)
 {
     startup_clock_t *clock=context;
-    if (clock->stats->phase==clock->slow && clock->stats->started)
-        clock->elapsed+=50000;
+    if (clock->stats->phase==clock->slow && clock->stats->started) {
+        clock->elapsed+=clock->single?clock->inject_once:50000;
+        clock->inject_once=0;
+    }
     return ++clock->elapsed;
 }
 
@@ -220,6 +224,19 @@ static void startup_stages(unsigned language)
         assert(script_engine_open(&engine,&package,startup_clock,&slowed,heap,stack_top)==LUA_APP_TIME);
         assert(engine.load.phase==phase && engine.load.us[phase]>=50000);
         script_engine_close(&engine);
+    }
+    if (language==SCRIPT_HOST_LUA) {
+        const uint64_t samples[]={40859,44016,65001};
+        engine.compile_cpu_us=SCRIPT_PACKAGE_COMPILE_US;
+        for (unsigned i=0;i<3;++i) {
+            startup_clock_t compile={.stats=&engine.load,.slow=SCRIPT_LOAD_COMPILE,
+                                     .single=true,.inject_once=samples[i]};
+            const lua_app_result_t expected=i<2?LUA_APP_OK:LUA_APP_TIME;
+            assert(script_engine_open(&engine,&package,startup_clock,&compile,heap,stack_top)==expected);
+            assert(engine.load.us[SCRIPT_LOAD_COMPILE]>=samples[i]);
+            script_engine_close(&engine);
+        }
+        engine.compile_cpu_us=0;
     }
     const char *large=language==SCRIPT_HOST_LUA
         ? "local x='abcdef' for i=1,30 do x=x..x end return function() end"
@@ -597,7 +614,8 @@ static void startup_on_clock(const char *path)
         {3048,2791,LUA_APP_OK,false,false},
         {24369,2064,LUA_APP_OK,false,false},
         {6155,3249,LUA_APP_OK,false,false},
-        {6155,4501,LUA_APP_CPU_TIME,false,false},
+        {30083,5205,LUA_APP_OK,false,false},
+        {7615,SCRIPT_FIRST_CPU_US+1,LUA_APP_CPU_TIME,false,false},
         {3048,SCRIPT_CPU_UNAVAILABLE,LUA_APP_TIME,false,false},
         {SCRIPT_LOAD_WAIT_US,2064,LUA_APP_EXPIRED,false,false},
         {3048,2791,LUA_APP_EXPIRED,true,false},
@@ -623,7 +641,7 @@ static void startup_on_clock(const char *path)
         assert(!frame.send && !frame.request.ticket && !frame.request.action);
         if (cases[i].expected==LUA_APP_OK) {
             assert(frame.count && timing.wall_us==first_wall && timing.has_cpu && timing.cpu_us==first_cpu);
-            assert(timing.quota_us==4500 && timing.templates==0 && engine.load.templates==4);
+            assert(timing.quota_us==SCRIPT_FIRST_CPU_US && timing.templates==0 && engine.load.templates==4);
             assert(script_engine_prepare_frame(&engine,&initial,saved,&frame,true,&timing)==LUA_APP_STARTUP_EFFECT);
             if (cases[i].cpu==3249) {
                 first_probes=0;

@@ -63,7 +63,10 @@ typedef struct { char id[XAP_ID_SIZE]; int32_t words[XAP_SAVE_WORDS]; } script_s
 static const char *const package_keys[SCRIPT_ROUTES][2]={
     {"local0","local1"}, {"companion0","companion1"}
 };
-static script_record_t s_cached[SCRIPT_ROUTES], s_upload, fixture[2], slots[2];
+static script_record_t s_cached[SCRIPT_ROUTES], s_upload, fixture[3], slots[2];
+static const uint8_t *aquarium_default_start,*aquarium_default_end;
+enum { SCRIPT_DETAIL_SPARSE, SCRIPT_DETAIL_ALL, SCRIPT_DETAIL_OFF };
+static atomic_uint s_frame_detail;
 static size_t slot_size[2];
 static uint32_t s_max_generation[SCRIPT_ROUTES];
 static unsigned s_slot[SCRIPT_ROUTES], queued, writes, boots;
@@ -93,7 +96,7 @@ static queue_fixture_t save_writes[SCRIPT_ROUTES],save_reads,save_replies;
 static void *s_save_queue[SCRIPT_ROUTES]={&save_writes[0],&save_writes[1]}, *s_save_task=&stored_save;
 typedef void *QueueHandle_t;
 static unsigned saves,reads,save_notices;
-static bool psram_stack,fail_read,fail_write,truncate_read;
+static bool psram_stack,fail_read,fail_write,truncate_read,fail_package_write;
 static bool esp_ptr_internal(const void *data) {return data==&s_upload;}
 static bool esp_task_stack_is_sane_cache_disabled(void) {return !psram_stack;}
 static const char *esp_err_to_name(esp_err_t code) {(void)code;return "fixture";}
@@ -166,18 +169,34 @@ void starter_script_profile_end(void) {injected_work_wall=injected_work_cpu=0;}
 static size_t app_used(active_app_t *app) {return script_engine_used(&app->engine);}
 static unsigned app_peak(active_app_t *app) {return script_engine_peak(&app->engine);}
 static void close_app(active_app_t *app) {script_engine_close(&app->engine);}
+static bool service_package_trial(void);
+static bool expire_trial,expire_running_trial;
+static void vTaskDelay(unsigned ticks)
+{
+    assert(ticks==1 && !psram_stack);
+    if (expire_trial) {
+        clock_us+=600000;
+        return;
+    }
+    psram_stack=true;
+    assert(service_package_trial());
+    psram_stack=false;
+}
 static lua_app_result_t open_app(active_app_t *app,const app_package_t *package)
 {
+    assert(psram_stack);
+    if (expire_running_trial) clock_us+=600000;
+    app->engine.compile_cpu_us=package->builtin_bytecode?0:SCRIPT_PACKAGE_COMPILE_US;
     return script_engine_open(&app->engine,package,now_us,NULL,heap,stack_top);
 }
-static bool load_default_package(script_record_t *record) {*record=fixture[0];return true;}
+static bool load_default_package(script_record_t *record) {*record=fixture[2];return true;}
 static bool quarantined(const script_record_t *record) {(void)record;return false;}
 static void esp_sha(int type,const uint8_t *data,size_t length,uint8_t *result)
 {
     assert(type==SHA2_256);
     /* Exact-byte oracle from the Python SHA-256 of the source packages. */
     memset(result,0,32);
-    for (unsigned i=0;i<2;++i)
+    for (unsigned i=0;i<3;++i)
         if (length==fixture[i].size && !memcmp(data,fixture[i].bytes,length))
             memcpy(result,fixture[i].digest,32);
 }
@@ -225,6 +244,7 @@ static esp_err_t store(const char *key,const void *data,size_t size)
         return ESP_OK;
     }
     assert(!starter_script_available(SCRIPT_COMPANION));
+    if (fail_package_write) return ESP_ERR_TIMEOUT;
     unsigned slot=slot_index(key);
     assert(size<=sizeof(slots[slot]));
     memcpy(&slots[slot],data,size);
@@ -365,11 +385,11 @@ static void boot(void)
     memset(s_slot,0,sizeof(s_slot));
     memset(s_max_generation,0,sizeof(s_max_generation));
     load_cached_package(1,SCRIPT_COMPANION);
-    s_active_rom_entry=!s_cached[SCRIPT_COMPANION].generation;
-    if (s_active_rom_entry) {
-        s_cached[SCRIPT_COMPANION]=fixture[0];
+    if (!s_cached[SCRIPT_COMPANION].generation) {
+        s_cached[SCRIPT_COMPANION]=fixture[2];
         s_max_generation[SCRIPT_COMPANION]=1;
     }
+    s_active_rom_entry=is_rom_package(&s_cached[SCRIPT_COMPANION]);
 }
 
 static void frame(unsigned engine,bool builtin,uint32_t generation)
@@ -580,13 +600,18 @@ static size_t read_bytes(const char *path,void *output,size_t capacity)
 
 int main(int argc,char **argv)
 {
-    assert(argc==7);
+    assert(argc==9);
     stack_top=__builtin_frame_address(0);
     for (unsigned i=0;i<2;++i) {
         fixture[i].generation=1;
         fixture[i].size=read_bytes(argv[1+i*2],fixture[i].bytes,sizeof(fixture[i].bytes));
         assert(decode_hex(argv[2+i*2],fixture[i].digest,32));
     }
+    fixture[2].generation=1;
+    fixture[2].size=read_bytes(argv[7],fixture[2].bytes,sizeof(fixture[2].bytes));
+    assert(decode_hex(argv[8],fixture[2].digest,32));
+    aquarium_default_start=fixture[2].bytes;
+    aquarium_default_end=aquarium_default_start+fixture[2].size;
     rom_size=read_bytes(argv[5],aquarium_builtin_start,sizeof(aquarium_builtin_start));
     aquarium_builtin_end=aquarium_builtin_start+rom_size;
     for (unsigned route=0;route<SCRIPT_ROUTES;++route) save_writes[route].size=sizeof(script_save_t);
@@ -612,6 +637,18 @@ int main(int argc,char **argv)
         assert(count);
         if (!strcmp(args[0],"script-app")) {
             assert(command_script_app(count,args)==ESP_OK);
+        } else if (!strcmp(args[0],"expire-install") || !strcmp(args[0],"expire-running-install") ||
+                   !strcmp(args[0],"fail-store-install")) {
+            const unsigned before=writes;
+            const uint32_t generation=s_cached[SCRIPT_COMPANION].generation;
+            char *install[]={"script-app","install"};
+            expire_trial=!strcmp(args[0],"expire-install");
+            expire_running_trial=!strcmp(args[0],"expire-running-install");
+            fail_package_write=!strcmp(args[0],"fail-store-install");
+            assert(command_script_app(2,install)==ESP_ERR_TIMEOUT && writes==before);
+            assert(s_cached[SCRIPT_COMPANION].generation==generation);
+            assert(!service_package_trial());
+            expire_trial=expire_running_trial=fail_package_write=false;
         } else if (!strcmp(args[0],"reject-install")) {
             unsigned before=writes;
             char *install[]={"script-app","install"};

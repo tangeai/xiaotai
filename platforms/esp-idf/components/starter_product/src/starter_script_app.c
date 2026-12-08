@@ -51,6 +51,8 @@ enum {
     SCRIPT_LOADER_ACTIVE, SCRIPT_FRAME_QUEUED, SCRIPT_FRAME_RUNNING, SCRIPT_FRAME_READY,
 };
 enum { SCRIPT_STACK_BYTES=16*1024 };
+enum { SCRIPT_DETAIL_SPARSE, SCRIPT_DETAIL_ALL, SCRIPT_DETAIL_OFF };
+static atomic_uint s_frame_detail;
 static TaskHandle_t s_loader_task;
 static atomic_uint s_loader;
 /* The display owns cached package pointers until detach. The loader may
@@ -251,6 +253,8 @@ static lua_app_result_t open_app(active_app_t *app,const lua_app_package_t *pack
 #endif
     bool sampled=starter_script_profile_begin();
     app->engine.probe_cpu=sampled?starter_script_profile_us:NULL;
+    app->engine.compile_cpu_us=package->engine==SCRIPT_HOST_LUA && !package->builtin_bytecode
+        ? SCRIPT_PACKAGE_COMPILE_US:0;
 #ifdef XIAOTAI_SCRIPT_LUA_ONLY
     lua_app_result_t result=script_engine_open(&app->engine,package,now_us,NULL,NULL,NULL);
 #else
@@ -424,6 +428,10 @@ static void save_key(char key[9], const char id[XAP_ID_SIZE])
     key[8] = 0;
 }
 
+static uint64_t startup_wait_us(void)
+{
+    return s_active_rom_entry?SCRIPT_LOAD_WAIT_US:450000U;
+}
 #include "starter_script_save.inc"
 
 static bool load_default_package(script_record_t *record)
@@ -437,6 +445,21 @@ static bool load_default_package(script_record_t *record)
     esp_sha(SHA2_256,record->bytes,length,record->digest);
     return true;
 }
+
+static bool is_rom_package(const script_record_t *record)
+{
+    const size_t length=(size_t)(aquarium_default_end-aquarium_default_start);
+    return record->size==length && !memcmp(record->bytes,aquarium_default_start,length);
+}
+
+static void select_rom_program(lua_app_package_t *program)
+{
+    program->source=(const char *)aquarium_builtin_start;
+    program->length=(size_t)(aquarium_builtin_end-aquarium_builtin_start);
+    program->expanded_length=0;
+    program->builtin_bytecode=true;
+}
+
 #endif
 
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
@@ -494,10 +517,11 @@ static void prepare_steady_frame(void)
         input.names=s_frame_job.names;
         const bool sampled=starter_script_profile_begin();
         s_vm.engine.probe_cpu=sampled?starter_script_profile_us:NULL;
-        /* Start details before execution so a near-limit result retains its
-         * own sections, not a later sample of an unrelated frame. */
+        const unsigned detail=atomic_load(&s_frame_detail);
+        const bool sections=sampled && (detail==SCRIPT_DETAIL_ALL ||
+            (detail==SCRIPT_DETAIL_SPARSE && s_frame_job.scope.sequence%32==1));
         s_frame_result.result=script_engine_worker_step(&s_vm.engine,&input,s_frame_job.words,
-            &s_prepared_frame,s_frame_job.deadline,sampled,&s_frame_result.timing);
+            &s_prepared_frame,s_frame_job.deadline,sections,&s_frame_result.timing);
         if (sampled) {
             s_worker_dispatch.clock=starter_script_profile_report();
             starter_script_profile_end();
@@ -520,12 +544,15 @@ static lua_app_result_t prepare_first_frame(void)
     return result;
 }
 
+#include "starter_script_trial.inc"
+
 static void script_loader(void *unused)
 {
     (void)unused;
     const unsigned caps=MALLOC_CAP_8BIT|MALLOC_CAP_INTERNAL;
     for (;;) {
         ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
+        if (service_package_trial()) continue;
         const unsigned stage=atomic_load(&s_loader);
         if (stage==SCRIPT_LOADER_CANCELED) {
             close_worker_vm();
@@ -546,7 +573,7 @@ static void script_loader(void *unused)
         size_t min_before=heap_caps_get_minimum_free_size(caps);
         s_vm.engine.load=(script_load_stats_t){0};
         s_vm.engine.is_canceled=loader_canceled;
-        s_vm.engine.deadline_us=s_load_queued+SCRIPT_LOAD_WAIT_US;
+        s_vm.engine.deadline_us=s_load_queued+startup_wait_us();
         if (start>=s_vm.engine.deadline_us) s_load_result=LUA_APP_EXPIRED;
         else s_load_result=(free_before>=12288U && largest>=4096U)
             ? open_app(&s_vm,&s_load_program):LUA_APP_MEMORY;
@@ -673,6 +700,7 @@ esp_err_t starter_script_init(void)
     }
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
     s_save_owner=SCRIPT_ROUTES;
+    s_active_rom_entry=is_rom_package(&s_cached[SCRIPT_COMPANION]);
     if (!s_cached[SCRIPT_COMPANION].generation) {
         /* Keep the SHA inputs and output in internal RAM; only the cached
          * copy is allowed to live in PSRAM. */
@@ -945,12 +973,8 @@ static void submit_startup(const script_startup_input_t *sample)
 {
     memcpy(&s_startup_input,sample,sizeof(s_startup_input));
     s_load_program=s_program;
-    if (s_route==SCRIPT_COMPANION && s_active_rom_entry && s_program.engine==SCRIPT_HOST_LUA) {
-        s_load_program.source=(const char *)aquarium_builtin_start;
-        s_load_program.length=(size_t)(aquarium_builtin_end-aquarium_builtin_start);
-        s_load_program.expanded_length=0;
-        s_load_program.builtin_bytecode=true;
-    }
+    if (s_route==SCRIPT_COMPANION && s_active_rom_entry && s_program.engine==SCRIPT_HOST_LUA)
+        select_rom_program(&s_load_program);
     s_load_queued=s_started_us;
     s_load_retry=s_startup_retried;
     atomic_store(&s_exit_requested,false);
@@ -961,7 +985,7 @@ static void submit_startup(const script_startup_input_t *sample)
 static bool finish_startup(void)
 {
     const unsigned stage=atomic_load(&s_loader);
-    if (now_us(NULL)-s_started_us>=SCRIPT_LOAD_WAIT_US) {
+    if (now_us(NULL)-s_started_us>=startup_wait_us()) {
         ESP_LOGW(TAG,"script-load waited too long for renderer, keeping native stage=%u",stage);
         starter_script_detach();
         return false;
@@ -993,7 +1017,7 @@ static bool finish_startup(void)
         return false;
     }
     if (native_key || memcmp(&current,&s_startup_input,sizeof(current))) {
-        if (!s_startup_retried && now_us(NULL)-s_started_us<SCRIPT_LOAD_WAIT_US) {
+        if (!s_startup_retried && now_us(NULL)-s_started_us<startup_wait_us()) {
             s_startup_retried=true;
             ESP_LOGI(TAG,"script-first-discard reason=input retry=1");
             submit_startup(&current);
@@ -1005,7 +1029,7 @@ static bool finish_startup(void)
     }
 
     const uint64_t now=now_us(NULL);
-    if (now-s_started_us>=SCRIPT_LOAD_WAIT_US) {
+    if (now-s_started_us>=startup_wait_us()) {
         starter_script_detach();
         return false;
     }
@@ -1319,6 +1343,9 @@ static bool decode_hex(const char *text, uint8_t *bytes, size_t size)
 esp_err_t starter_script_begin(starter_script_route_t route, const char *digest)
 {
     if (!s_ready) return ESP_ERR_INVALID_STATE;
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    if (atomic_load(&s_trial_state)!=SCRIPT_TRIAL_IDLE) return ESP_ERR_INVALID_STATE;
+#endif
 #ifdef CONFIG_STARTER_LUA_APP
     s_rollback_upload = false;
 #endif
@@ -1330,6 +1357,9 @@ esp_err_t starter_script_begin(starter_script_route_t route, const char *digest)
 
 esp_err_t starter_script_append(const char *offset, const char *hex)
 {
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    if (atomic_load(&s_trial_state)!=SCRIPT_TRIAL_IDLE) return ESP_ERR_INVALID_STATE;
+#endif
     size_t chars = strlen(hex);
     if (!s_upload_open || !offset[0] || strspn(offset, "0123456789") != strlen(offset) ||
         strtoul(offset, NULL, 10) != s_upload.size || !chars || chars % 2 || chars > 256 ||
@@ -1354,7 +1384,7 @@ static bool unsupported_upload(size_t bytes)
 static esp_err_t install_package(void)
 {
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
-    const uint64_t deadline_us=now_us(NULL)+SCRIPT_LOAD_WAIT_US;
+    const uint64_t deadline_us=now_us(NULL)+SCRIPT_TRIAL_WAIT_US;
 #endif
     app_package_t program;
     size_t bytes = offsetof(script_record_t, bytes) + s_upload.size;
@@ -1366,54 +1396,40 @@ static esp_err_t install_package(void)
 #endif
     if (!verify(&s_upload, bytes, &program)) return ESP_ERR_INVALID_CRC;
 #ifdef CONFIG_STARTER_LUA_APP
-#ifndef CONFIG_STARTER_DUAL_SCRIPT_APP
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    const bool rom=s_upload_route==SCRIPT_COMPANION && is_rom_package(&s_upload);
+    if (rom) select_rom_program(&program);
+    const lua_app_result_t result=run_package_trial(&program,deadline_us);
+    if (result!=LUA_APP_OK) {
+        ESP_LOGW(TAG,"install-rejected %.6s reason=%s",program.id,lua_app_result_name(result));
+        return result==LUA_APP_TIME || result==LUA_APP_CPU_TIME || result==LUA_APP_EXPIRED
+            ? ESP_ERR_TIMEOUT : ESP_ERR_INVALID_ARG;
+    }
+#else
     if (!lvgl_port_lock(100)) return ESP_ERR_TIMEOUT;
     if (s_canvas) {
         lvgl_port_unlock();
         return ESP_ERR_INVALID_STATE;
     }
-    atomic_store(&s_lua_trial, true);
+    atomic_store(&s_lua_trial,true);
     lvgl_port_unlock();
-#endif
     active_app_t trial={0};
-#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
-    trial.engine.deadline_us=deadline_us;
-#endif
     lua_app_result_t result=open_app(&trial,&program);
-#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
-    ESP_LOGI(TAG,"script-install-load engine=%u result=%s compile-us=%" PRIu64
-             " cpu-compile-us=%" PRIu64 " peak=%zu repl-stack-min=%u",program.engine,lua_app_result_name(result),
-             trial.engine.load.us[SCRIPT_LOAD_COMPILE],trial.engine.load.cpu_us[SCRIPT_LOAD_COMPILE],
-             trial.engine.load.peak,(unsigned)uxTaskGetStackHighWaterMark(NULL));
-#endif
-    if (result == LUA_APP_OK) {
+    if (result==LUA_APP_OK) {
         app_frame_t frame;
-        const int32_t words[LUA_APP_SAVE_WORDS] = {0};
-        const app_input_t in = {.x = -1, .y = -1};
-#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
-        bool sampled=starter_script_profile_begin();
-        trial.engine.probe_cpu=sampled?starter_script_profile_us:NULL;
-        script_frame_timing_t timing;
-        result=script_engine_prepare_frame(&trial.engine,&in,words,&frame,true,&timing);
-        if (sampled) starter_script_profile_end();
-        ESP_LOGI(TAG,"script-install-first engine=%u result=%s vm-wall-us=%" PRIu64
-                 " vm-cpu-valid=%u vm-cpu-us=%" PRIu64 " quota-us=%u templates=%u",
-                 program.engine,lua_app_result_name(result),timing.wall_us,timing.has_cpu,timing.cpu_us,
-                 timing.quota_us,timing.templates);
-#else
-        result = step_app(&trial,&in,words,&frame);
-#endif
+        const int32_t words[LUA_APP_SAVE_WORDS]={0};
+        const app_input_t in={.x=-1,.y=-1};
+        result=step_app(&trial,&in,words,&frame);
     }
     close_app(&trial);
-#ifndef CONFIG_STARTER_DUAL_SCRIPT_APP
-    atomic_store(&s_lua_trial, false);
-#endif
+    atomic_store(&s_lua_trial,false);
     if (result != LUA_APP_OK) {
         ESP_LOGW(TAG, "install-rejected %.6s reason=%s peak-bytes=%zu",
                  program.id, lua_app_result_name(result), app_peak(&trial));
         return result==LUA_APP_TIME || result==LUA_APP_CPU_TIME || result==LUA_APP_EXPIRED
             ? ESP_ERR_TIMEOUT : ESP_ERR_INVALID_ARG;
     }
+#endif
 #else
     xap_state_t state = {0};
     xap_frame_t frame;
@@ -1463,7 +1479,7 @@ static esp_err_t install_package(void)
         s_slot[s_upload_route] = slot;
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
         s_max_generation[s_upload_route]=s_upload.generation;
-        if (s_upload_route==SCRIPT_COMPANION) s_active_rom_entry=false;
+        if (s_upload_route==SCRIPT_COMPANION) s_active_rom_entry=rom;
 #endif
     }
 #ifndef CONFIG_STARTER_DUAL_SCRIPT_APP
@@ -1477,6 +1493,7 @@ static esp_err_t install_package(void)
 static bool reserve_package_writer(void)
 {
     if (!esp_task_stack_is_sane_cache_disabled() || !esp_ptr_internal(&s_upload)) return false;
+    if (atomic_load(&s_trial_state)!=SCRIPT_TRIAL_IDLE) return false;
     unsigned expected=SCRIPT_PACKAGE_IDLE;
     if (!atomic_compare_exchange_strong(&s_package_owner,&expected,SCRIPT_PACKAGE_WRITER))
         return false;
@@ -1524,53 +1541,84 @@ bool starter_script_consent(lua_app_action_t action, uint32_t handle)
     return true;
 }
 
-static esp_err_t rollback_package(starter_script_route_t route)
+static esp_err_t rollback_package(starter_script_route_t route,bool force_rom)
 {
-    s_upload_open = false;
+    s_upload_open=false;
     if (!s_ready || !s_cached[route].generation) return ESP_ERR_INVALID_STATE;
+    const script_record_t *current=&s_cached[route];
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    if (force_rom && is_rom_package(current)) return ESP_OK;
+#endif
     nvs_handle_t handle;
-    esp_err_t status = nvs_open(SCRIPT_NAMESPACE, NVS_READONLY, &handle);
-    size_t size = sizeof(s_upload);
-    if (status == ESP_OK) {
-        status = nvs_get_blob(handle, package_keys[route][s_slot[route] ^ 1U], &s_upload, &size);
+    esp_err_t status=force_rom?ESP_ERR_NVS_NOT_FOUND:nvs_open(SCRIPT_NAMESPACE,NVS_READONLY,&handle);
+    size_t size=sizeof(s_upload);
+    if (status==ESP_OK) {
+        status=nvs_get_blob(handle,package_keys[route][s_slot[route]^1U],&s_upload,&size);
         nvs_close(handle);
     }
 #ifdef XIAOTAI_SCRIPT_LUA_ONLY
     if (status==ESP_OK && unsupported_upload(size)) status=ESP_ERR_NVS_NOT_FOUND;
 #endif
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
-    if (status == ESP_ERR_NVS_NOT_FOUND && route == SCRIPT_COMPANION &&
-        load_default_package(&s_upload)) {
-        size = offsetof(script_record_t, bytes) + s_upload.size;
-        status = ESP_OK;
+    if (status==ESP_ERR_NVS_NOT_FOUND && route==SCRIPT_COMPANION && load_default_package(&s_upload)) {
+        size=offsetof(script_record_t,bytes)+s_upload.size;
+        status=ESP_OK;
     }
 #endif
-    if (status != ESP_OK) return status;
+    if (status!=ESP_OK) return status;
     app_package_t program;
-    if (!verify(&s_upload, size, &program) ||
-        !s_upload.generation || s_upload.generation >= s_cached[route].generation
+    if (!verify(&s_upload,size,&program) || !s_upload.generation || s_upload.generation>=current->generation
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
         || quarantined(&s_upload)
 #endif
-    )
-        return ESP_ERR_INVALID_CRC;
-    s_upload_route = route;
-    s_upload_open = true;
-    s_rollback_upload = true;
-    status = install_package();
-    s_rollback_upload = false;
+    ) return ESP_ERR_INVALID_CRC;
+    if (!memcmp(s_upload.digest,current->digest,sizeof(s_upload.digest))) return ESP_OK;
+    s_upload_route=route;
+    s_upload_open=true;
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    /* A ROM recovery also preserves the previously installed user package. */
+    s_rollback_upload=!is_rom_package(&s_upload);
+#else
+    s_rollback_upload=true;
+#endif
+    status=install_package();
+    s_rollback_upload=false;
     return status;
 }
+
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+static esp_err_t rollback_with_writer(starter_script_route_t route,bool force_rom)
+{
+    s_upload_open=false;
+    if (!reserve_package_writer()) return ESP_ERR_INVALID_STATE;
+    const esp_err_t status=rollback_package(route,force_rom);
+    atomic_store(&s_package_owner,SCRIPT_PACKAGE_IDLE);
+    return status;
+}
+
+esp_err_t starter_script_rollback_rom(void)
+{
+    return rollback_with_writer(SCRIPT_COMPANION,true);
+}
+
+esp_err_t starter_script_set_frame_detail(const char *mode)
+{
+    unsigned detail;
+    if (!strcmp(mode,"sparse")) detail=SCRIPT_DETAIL_SPARSE;
+    else if (!strcmp(mode,"all")) detail=SCRIPT_DETAIL_ALL;
+    else if (!strcmp(mode,"off")) detail=SCRIPT_DETAIL_OFF;
+    else return ESP_ERR_INVALID_ARG;
+    atomic_store(&s_frame_detail,detail);
+    return ESP_OK;
+}
+#endif
+
 esp_err_t starter_script_rollback(starter_script_route_t route)
 {
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
-    s_upload_open=false;
-    if (!reserve_package_writer()) return ESP_ERR_INVALID_STATE;
-    const esp_err_t status=rollback_package(route);
-    atomic_store(&s_package_owner,SCRIPT_PACKAGE_IDLE);
-    return status;
+    return rollback_with_writer(route,false);
 #else
-    return rollback_package(route);
+    return rollback_package(route,false);
 #endif
 }
 

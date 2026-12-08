@@ -144,7 +144,7 @@ int main(void) {
     def test_dual_startup_handoff_and_quarantine_scope(self):
         source = (ESP / "starter_product/src/starter_script_app.c").read_text()
         funcs = ("quarantined", "publish_worker_result", "publish_startup", "starter_script_detach", "sample_startup_input",
-                 "submit_startup", "finish_startup")
+                 "select_rom_program", "startup_wait_us", "submit_startup", "finish_startup")
         implementation = "\n".join(function(source, name) for name in funcs)
         run_c(r'''
 #include "xiaotai_script_host.h"
@@ -281,9 +281,9 @@ int main(void)
     s_program.permissions=5;
     assert(!finish_startup() && queues==3);
     assert(s_load_program.builtin_bytecode && s_load_program.permissions==5);
-    s_active_rom_entry=false;
-    tick+=SCRIPT_LOAD_WAIT_US;
+    tick+=startup_wait_us();
     assert(!finish_startup() && atomic_load(&s_loader)==SCRIPT_LOADER_CANCELED);
+    s_active_rom_entry=false;
     publish_startup();
     assert(closes==3);
 
@@ -308,7 +308,7 @@ int main(void)
     s_load_result=LUA_APP_OK;
     s_load_done=tick;
     publish_startup();
-    tick+=SCRIPT_LOAD_WAIT_US;
+    tick+=startup_wait_us();
     assert(!finish_startup());
     close_worker_vm();
     assert(closes==5);

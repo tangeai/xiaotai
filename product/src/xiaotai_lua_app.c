@@ -56,6 +56,10 @@ static void *allocate(void *context, void *pointer, size_t old, size_t size)
     if (!next) return NULL;
     app->bytes = app->bytes - old + size;
     if (app->peak < app->bytes) app->peak = app->bytes;
+    if (app->load && !app->output && app->load->phase==SCRIPT_LOAD_COMPILE) {
+        ++app->load->compile_allocations;
+        if (app->bytes>app->load->compile_peak) app->load->compile_peak=app->bytes;
+    }
     return next;
 }
 
@@ -295,6 +299,15 @@ static int storage(lua_State *vm)
     return 1;
 }
 
+static int saved_words(lua_State *vm)
+{
+    lua_app_t *app=current(vm);
+    SCRIPT_CPU_SECTION(app->load,SCRIPT_CPU_BINDINGS);
+    if (!app->output) return 0;
+    for (unsigned i=0;i<LUA_APP_SAVE_WORDS;++i) lua_pushinteger(vm,app->output->state[i]);
+    return LUA_APP_SAVE_WORDS;
+}
+
 static int send(lua_State *vm)
 {
     lua_app_t *app=current(vm);
@@ -402,7 +415,7 @@ static const char *read_source(lua_State *vm,void *context,size_t *size)
 {
     lua_app_t *app=current(vm);
     script_reader_t *reader=context;
-    lua_app_result_t budget=execution_budget(app,SCRIPT_LOAD_COMPILE_US);
+    lua_app_result_t budget=execution_budget(app,script_compile_quota(app->load));
     if (budget!=LUA_APP_OK) {
         app->fault=budget;
         *size=0;
@@ -424,7 +437,7 @@ static int bootstrap(lua_State *vm)
     const lua_app_package_t *package = lua_touserdata(vm, 1);
     static const luaL_Reg methods[] = {
         {"rect",shape}, {"rect_batch",rect_batch}, {"rect_template",rect_template}, {"rect_layer",rect_layer}, {"rect_strip",rect_strip},
-        {"sprite",sprite}, {"text",text}, {"input",input}, {"store",storage},
+        {"sprite",sprite}, {"text",text}, {"input",input}, {"store",storage}, {"saved",saved_words},
         {"send",send}, {"env",environment}, {"event",event}, {"hit",hit}, {"request",operation}, {NULL,NULL}
     };
     luaL_newlib(vm, methods);
@@ -556,6 +569,7 @@ lua_app_result_t lua_app_step_measured(lua_app_t *app, const lua_app_input_t *in
     const int call_status=lua_pcall(vm,0,0,0);
     script_cpu_section_end(&run);
     lua_app_result_t status=result(app,call_status,SCRIPT_STEP_US);
+    if (budget) budget->hook_checks=app->checks;
     script_cpu_finish(budget,status!=LUA_APP_OK);
     app->load = NULL;
     app->output = NULL;
