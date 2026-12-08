@@ -7,12 +7,14 @@
 #include "script_scene_plan.inc"
 #include "script_scene_reverse.inc"
 #include "script_scene_indexed_damage.inc"
+#include "script_scene_timeline.inc"
 
 enum { COST_STEPS=14000, COST_ROUNDS=3 };
 enum { INPUT, LUA, COMMIT, NODES, DAMAGE, RECEIPT, PHASES };
-enum { LEGACY, SCENE_BASE, SCENE_BACK, SCENE_PLAN, SCENE_DELTA, SCENE_REVERSE, SCENE_REUSE, SCENE_INDEXED, MODES };
+enum { LEGACY, SCENE_BASE, SCENE_BACK, SCENE_PLAN, SCENE_DELTA, SCENE_REVERSE, SCENE_REUSE, SCENE_INDEXED,
+       SCENE_TIMELINE, MODES };
 static const char *const labels[]={"lifecycle","lua","scene-commit","nodes","damage","receipt"};
-static const char *const lanes[]={"legacy","scene","back-buffer","prepared","delta","reverse","reuse","indexed"};
+static const char *const lanes[]={"legacy","scene","back-buffer","prepared","delta","reverse","reuse","indexed","timeline"};
 
 typedef struct {
     lua_app_package_t business;
@@ -33,18 +35,19 @@ typedef struct {
     scene_plan_t plan;
     scene_reverse_t reverse;
     indexed_scene_t indexed;
+    scene_timeline_t timeline;
 } cost_lane_t;
 
 #ifdef SCENE_COST_PIXELS
 #include "script_scene_pixel_replay.inc"
 #endif
 
-static scene_bundle_t load_scene_bundle(const char *path)
+enum { BUNDLE_CAPACITY=2*LUA_APP_COMPILED_MAX+12 };
+static scene_bundle_t load_scene_bundle(const char *path,uint8_t bytes[BUNDLE_CAPACITY])
 {
-    static uint8_t bytes[2*LUA_APP_COMPILED_MAX+12];
     FILE *file=fopen(path,"rb");
     assert(file);
-    size_t size=fread(bytes,1,sizeof(bytes),file);
+    size_t size=fread(bytes,1,BUNDLE_CAPACITY,file);
     assert(size>=12 && !fclose(file) && !memcmp(bytes,"SCP1",4));
     size_t business=plan_u32(bytes+4),asset=plan_u32(bytes+8);
     assert(business && asset && business<LUA_APP_COMPILED_MAX && asset<LUA_APP_COMPILED_MAX && business+asset+12==size);
@@ -63,7 +66,8 @@ static void load_plan_from_lua(cost_lane_t *lane,const scene_bundle_t *bundle)
     assert(lua_pcall(vm,0,1,0)==LUA_OK && lua_type(vm,-1)==LUA_TSTRING);
     size_t size=0;
     const uint8_t *bytes=(const uint8_t *)lua_tolstring(vm,-1,&size);
-    assert(prepare_scene_plan(&lane->plan,bytes,size));
+    assert(lane->mode==SCENE_TIMELINE?load_timeline(&lane->timeline,&lane->plan,bytes,size):
+        prepare_scene_plan(&lane->plan,bytes,size));
     lua_settop(vm,top);
 }
 
@@ -124,6 +128,16 @@ static bool render_back(cost_lane_t *lane,script_frame_scope_t incoming,script_f
             const lv_area_t viewport={0,0,(int)lane->reverse.width-1,(int)lane->reverse.height-1};
             indexed_damage(&lane->indexed,lane->frames[0].scene,&lane->reverse,&viewport);
         }
+    } else if (lane->mode==SCENE_TIMELINE) {
+        lua_app_checkpoint_t effective;
+#ifdef SCENE_COST_DETAIL
+        const uint64_t time_start=clock_ns(CLOCK_THREAD_CPUTIME_ID);
+#endif
+        resolve_timeline(&lane->timeline,&lane->scene,&effective);
+#ifdef SCENE_COST_DETAIL
+        lane->timeline.cpu_ns+=clock_ns(CLOCK_THREAD_CPUTIME_ID)-time_start;
+#endif
+        rendered=reverse_render(&lane->plan,&lane->reverse,&effective,input,next);
     } else {
         rendered=reverse_render(&lane->plan,&lane->reverse,&lane->scene,input,next);
     }
@@ -202,7 +216,7 @@ static void init_lane(cost_lane_t *lane,const lua_app_package_t *package,const s
     const uint64_t wall_start=wall_clock(NULL);
     open_engine(&lane->engine,mode==LEGACY?LUA_APP_CHECKPOINT_LEGACY:LUA_APP_CHECKPOINT_BUSINESS,package,&opening);
     if (mode>=SCENE_PLAN) load_plan_from_lua(lane,bundle);
-    if (mode>=SCENE_REVERSE) prepare_reverse(&lane->reverse,&lane->plan,mode>=SCENE_REUSE);
+    if (mode>=SCENE_REVERSE) prepare_reverse(&lane->reverse,&lane->plan,mode==SCENE_REUSE || mode==SCENE_INDEXED);
     run_lane(lane,&start,1);
     lane->cold_ns=clock_ns(CLOCK_THREAD_CPUTIME_ID)-began;
     assert(wall_clock(NULL)-wall_start<SCRIPT_LOAD_WAIT_US);
@@ -214,6 +228,7 @@ static void init_lane(cost_lane_t *lane,const lua_app_package_t *package,const s
     lane->plan.observed=lane->plan.possible=lane->plan.effective=lane->plan.stable=0;
     lane->plan.appeared=lane->plan.vanished=lane->plan.time_visits=0;
     lane->reverse.scanned=lane->reverse.rebuilt=0;
+    lane->timeline.evaluated=lane->timeline.unchanged=lane->timeline.cpu_ns=0;
 #endif
 }
 
@@ -311,12 +326,13 @@ static void print_lane(const char *name,const cost_lane_t *lane,unsigned round)
 {
     printf("lane=%s round=%u total-ns=%" PRIu64 " worker-max-us=%" PRIu64 " work-max-us=%" PRIu64
            " heap=%zu rtc=%u cold-ns=%" PRIu64 " plan-bytes=%zu evaluated=%" PRIu64 " cached=%" PRIu64
-           " expr-ns=%" PRIu64 " placement-ns=%" PRIu64 " reverse-bytes=%zu indexed-bytes=%zu",
+           " expr-ns=%" PRIu64 " placement-ns=%" PRIu64 " reverse-bytes=%zu indexed-bytes=%zu timeline-bytes=%zu",
            name,round,lane->total,lane->max_worker_cpu,lane->max_work_cpu,script_engine_peak(&lane->engine),lane->requests,
            lane->cold_ns,lane->mode>=SCENE_PLAN?sizeof(lane->plan):0,lane->plan.evaluated,lane->plan.used_cache,
            lane->plan.expression_ns,lane->plan.placement_ns,
            lane->mode>=SCENE_REVERSE?sizeof(lane->reverse)+lane->reverse.bytes:0,
-           lane->mode==SCENE_INDEXED?sizeof(lane->indexed):0);
+           lane->mode==SCENE_INDEXED?sizeof(lane->indexed):0,
+           lane->mode==SCENE_TIMELINE?sizeof(lane->timeline):0);
     for (unsigned i=0;i<PHASES;++i)
         printf(" %s-ns=%" PRIu64,labels[i],lane->stages[i]);
     putchar('\n');
@@ -335,7 +351,50 @@ static void print_lane(const char *name,const cost_lane_t *lane,unsigned round)
         printf("node-reuse round=%u scanned=%" PRIu64 " rebuilt=%" PRIu64 "\n",
             round,lane->reverse.scanned,lane->reverse.rebuilt);
     }
+    if (lane->mode==SCENE_TIMELINE) {
+        printf("timeline-activity round=%u evaluated=%" PRIu64 " phase-reused=%" PRIu64
+               " timeline-ns=%" PRIu64 " expr=%zu scheduled=%zu\n",round,lane->timeline.evaluated,
+            lane->timeline.unchanged,lane->timeline.cpu_ns,lane->plan.expr_count,lane->plan.dynamic_count);
+    }
 #endif
+}
+
+static void time_boundaries(const cost_lane_t *plain,const cost_lane_t *optimized)
+{
+    scene_plan_t reference=plain->plan,candidate=optimized->plan;
+    scene_timeline_t timeline=optimized->timeline;
+    lua_app_checkpoint_t checkpoint=plain->scene,effective;
+    assert(timeline.count && reference.expr_count>candidate.expr_count);
+    const lua_app_input_t input={0};
+    /* Jump forward, backward, and across whole periods at the exact tick
+     * and either side. Also exercise floor/remainder for signed checkpoints. */
+    const int32_t jumps[]={0,1,-1,7,-19,103,0};
+    for (unsigned i=0;i<timeline.count;++i) {
+        const timeline_group_t *group=&timeline.groups[i];
+        for (unsigned tick=0;tick<=group->period;++tick) {
+            for (unsigned j=0;j<COUNT(jumps);++j) {
+                for (int offset=-1;offset<=1;++offset) {
+                    const int64_t time=(int64_t)jumps[j]*group->cycle+tick*group->step+offset;
+                    if (time<INT32_MIN || time>INT32_MAX) continue;
+                    checkpoint.words[timeline.source]=(int32_t)time;
+                    resolve_timeline(&timeline,&checkpoint,&effective);
+                    lua_app_frame_t expected,actual;
+                    assert(plan_render(&reference,true,&checkpoint,&input,&expected));
+                    assert(plan_render(&candidate,true,&effective,&input,&actual));
+                    same_frame(&expected,&actual);
+                }
+            }
+        }
+    }
+    const int32_t extremes[]={INT32_MIN,INT32_MAX,INT32_MIN,0,0};
+    for (unsigned i=0;i<COUNT(extremes);++i) {
+        lua_app_frame_t expected,actual;
+        checkpoint.words[timeline.source]=extremes[i];
+        resolve_timeline(&timeline,&checkpoint,&effective);
+        assert(plan_render(&reference,true,&checkpoint,&input,&expected));
+        assert(plan_render(&candidate,true,&effective,&input,&actual));
+        same_frame(&expected,&actual);
+    }
 }
 
 static void reuse_viewport(void)
@@ -404,16 +463,22 @@ static void reuse_viewport(void)
 
 int main(int argc,char **argv)
 {
-    assert(argc==4);
+    assert(argc==5);
     static char sources[2][LUA_APP_COMPILED_MAX];
+    static uint8_t packages_bytes[2][BUNDLE_CAPACITY];
     const lua_app_package_t legacy=read_source(argv[1],sources[0],sizeof(sources[0]));
     const lua_app_package_t business=read_source(argv[2],sources[1],sizeof(sources[1]));
-    const scene_bundle_t bundle=load_scene_bundle(argv[3]);
+    const scene_bundle_t bundle=load_scene_bundle(argv[3],packages_bytes[0]);
+    const scene_bundle_t timeline=load_scene_bundle(argv[4],packages_bytes[1]);
     assert(bundle.business.length==business.length &&
         !memcmp(bundle.business.source,business.source,business.length));
+    assert(timeline.business.length==business.length &&
+        !memcmp(timeline.business.source,business.source,business.length));
+    printf("timeline-assets original-luac=%zu timeline-luac=%zu overlay-stack=%zu\n",
+        bundle.asset_length,timeline.asset_length,sizeof(lua_app_checkpoint_t));
     static cost_lane_t run[MODES];
     const lua_app_package_t *const packages[]={&legacy,&business,&business,&bundle.business,
-        &bundle.business,&bundle.business,&bundle.business,&bundle.business};
+        &bundle.business,&bundle.business,&bundle.business,&bundle.business,&timeline.business};
     static const uint8_t invalid[8]={'S','C','N','1',1,0,1,0};
     assert(!prepare_scene_plan(&run[SCENE_PLAN].plan,invalid,sizeof(invalid)));
     reuse_viewport();
@@ -424,9 +489,9 @@ int main(int argc,char **argv)
     assert(!pthread_create(&audio,NULL,pcm,NULL));
     for (unsigned round=1;round<=COST_ROUNDS;++round) {
         for (unsigned i=0;i<MODES;++i)
-            init_lane(&run[i],packages[i],&bundle,i);
+            init_lane(&run[i],packages[i],i==SCENE_TIMELINE?&timeline:&bundle,i);
 #ifdef SCENE_COST_PIXELS
-        pixel_start(&run[LEGACY],&run[SCENE_INDEXED]);
+        pixel_start(&run[LEGACY],&run[SCENE_INDEXED],&run[SCENE_TIMELINE]);
 #endif
         for (uint32_t i=1;i<=COST_STEPS;++i) {
             lua_app_input_t input=cost_input(i);
@@ -453,7 +518,7 @@ int main(int argc,char **argv)
                 assert(old->receipt==alt->receipt);
             }
 #ifdef SCENE_COST_PIXELS
-            pixel_frame(&run[LEGACY],&run[SCENE_INDEXED],damage[LEGACY],areas[LEGACY],
+            pixel_frame(&run[LEGACY],&run[SCENE_INDEXED],&run[SCENE_TIMELINE],damage[LEGACY],areas[LEGACY],
                 damage[SCENE_INDEXED],areas[SCENE_INDEXED]);
 #endif
         }
@@ -461,6 +526,7 @@ int main(int argc,char **argv)
         pixel_report(round);
 #endif
         assert(run[LEGACY].requests==28 && run[LEGACY].saved[1]>2434);
+        time_boundaries(&run[SCENE_REVERSE],&run[SCENE_TIMELINE]);
         for (unsigned i=0;i<MODES;++i) {
             print_lane(lanes[i],&run[i],round);
             if (i!=LEGACY) late_scene(&run[i],&business);
@@ -472,7 +538,7 @@ int main(int argc,char **argv)
     for (unsigned i=0;i<COLD_OPEN_REPETITIONS;++i) {
         for (unsigned lane=0;lane<MODES;++lane) {
             const unsigned mode=i%2?MODES-1-lane:lane;
-            init_lane(&run[mode],packages[mode],&bundle,mode);
+            init_lane(&run[mode],packages[mode],mode==SCENE_TIMELINE?&timeline:&bundle,mode);
             cold_total[mode]+=run[mode].cold_ns;
             close_lane(&run[mode]);
         }

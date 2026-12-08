@@ -11,6 +11,7 @@ typedef struct {
 
 static uint32_t full_pixels[LUA_APP_WIDTH*LUA_APP_HEIGHT];
 static uint32_t legacy_pixels[COUNT(full_pixels)],indexed_pixels[COUNT(full_pixels)];
+static uint32_t timeline_pixels[COUNT(full_pixels)];
 static draw_work_t legacy_work,indexed_work;
 static uint64_t different_pixels;
 
@@ -58,27 +59,32 @@ static void pixel_compare(void)
 {
     assert(!memcmp(full_pixels,legacy_pixels,sizeof(full_pixels)));
     assert(!memcmp(full_pixels,indexed_pixels,sizeof(full_pixels)));
+    assert(!memcmp(full_pixels,timeline_pixels,sizeof(full_pixels)));
 }
 
-static void pixel_start(const cost_lane_t *old,const cost_lane_t *stable)
+static void pixel_start(const cost_lane_t *old,const cost_lane_t *stable,const cost_lane_t *timed)
 {
     legacy_work=(draw_work_t){0};
     indexed_work=(draw_work_t){0};
     different_pixels=0;
     raster_t full={full_pixels,NULL},legacy={legacy_pixels,NULL},indexed={indexed_pixels,NULL};
+    raster_t timeline={timeline_pixels,NULL};
     raster_clear(&full,&canvas);
     raster_clear(&legacy,&canvas);
     raster_clear(&indexed,&canvas);
+    raster_clear(&timeline,&canvas);
     compact_clip(&old->frames[old->front],&canvas,&canvas,&full);
     compact_clip(&old->frames[old->front],&canvas,&canvas,&legacy);
     indexed_draw(&stable->indexed,stable->frames[0].scene,&canvas,&canvas,raster_rect,&indexed);
+    compact_clip(&timed->frames[timed->front],&canvas,&canvas,&timeline);
     pixel_compare();
 }
 
-static void pixel_frame(const cost_lane_t *old,const cost_lane_t *stable,const lv_area_t *old_damage,
-    unsigned old_count,const lv_area_t *node_damage,unsigned node_count)
+static void pixel_frame(const cost_lane_t *old,const cost_lane_t *stable,const cost_lane_t *timed,
+    const lv_area_t *old_damage,unsigned old_count,const lv_area_t *node_damage,unsigned node_count)
 {
     raster_t full={full_pixels,NULL},legacy={legacy_pixels,&legacy_work},indexed={indexed_pixels,&indexed_work};
+    raster_t timeline={timeline_pixels,NULL};
     const lua_app_frame_t *frame=&old->frames[old->front];
     raster_clear(&full,&canvas);
     compact_clip(frame,&canvas,&canvas,&full);
@@ -89,6 +95,10 @@ static void pixel_frame(const cost_lane_t *old,const cost_lane_t *stable,const l
         legacy_work.visits+=frame->count;
         raster_clear(&legacy,&old_damage[i]);
         compact_clip(frame,&canvas,&old_damage[i],&legacy);
+        /* The frame replay verifies the timeline's own dirty rectangles are
+         * byte-for-byte identical before reaching this raster check. */
+        raster_clear(&timeline,&old_damage[i]);
+        compact_clip(&timed->frames[timed->front],&canvas,&old_damage[i],&timeline);
     }
     for (unsigned i=0;i<node_count;++i) {
         ++indexed_work.areas;

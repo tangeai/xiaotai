@@ -32,8 +32,9 @@ class AquariumSceneSlice(unittest.TestCase):
                             APPS/"aquarium_checkpoint.lua",work/"checkpoint.xsa",
                             "--business",business,"--render",render],check=True)
             asset=work/"scene-asset.lua"
+            timeline_asset=work/"timeline-asset.lua"
             subprocess.run([sys.executable,TOOLS/"tests/aquarium_scene_spec.py",work/"scene-data.inc",
-                            "--lua-asset",asset],check=True)
+                            "--lua-asset",asset,"--timeline-asset",timeline_asset],check=True)
             adapter=ROOT/"platforms/esp-idf/components/starter_product/src"
             app=(adapter/"starter_script_app.c").read_text()
             (work/"scene-damage.inc").write_text("\n".join(
@@ -51,6 +52,12 @@ class AquariumSceneSlice(unittest.TestCase):
             bundle=work/"scene-experiment.luapack"
             bundle.write_bytes(struct.pack("<4sII",b"SCP1",len(business_chunk),len(asset_chunk))
                                +business_chunk+asset_chunk)
+            compiled_timeline=timeline_asset.with_suffix(".luac")
+            subprocess.run([compiler,timeline_asset,compiled_timeline],check=True)
+            timeline_chunk=compiled_timeline.read_bytes()
+            timeline_bundle=work/"timeline-experiment.luapack"
+            timeline_bundle.write_bytes(struct.pack("<4sII",b"SCP1",len(business_chunk),len(timeline_chunk))
+                                        +business_chunk+timeline_chunk)
 
             runtime=[SOURCE/f"xiaotai_{component}.c" for component in ("lua_app","script_host","script_engine")]
             target=TOOLS/"tests/test_aquarium_scene_slice.c"
@@ -78,7 +85,7 @@ class AquariumSceneSlice(unittest.TestCase):
                 subprocess.run([*cc,*options,*defines,*lua,*runtime,TOOLS/"tests/test_aquarium_scene_costs.c",
                                 "-pthread","-lm","-o",replay],check=True)
                 print(f"scene cost pass={label}",flush=True)
-                subprocess.run([replay,*chunks[:2],bundle],check=True,timeout=30)
+                subprocess.run([replay,*chunks[:2],bundle,timeline_bundle],check=True,timeout=30)
 
 
 if __name__=="__main__":

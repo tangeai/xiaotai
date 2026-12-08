@@ -7,6 +7,7 @@ import sys
 def aquarium():
     expressions = {}
     nodes = []
+    timeline = {}
 
     def op(kind, a=0, b=0, c=0):
         return expressions.setdefault((kind,a,b,c), len(expressions))
@@ -62,15 +63,20 @@ def aquarium():
         anchor=v(20+i*54)
         sway=sub(wave(add(t,v(3+i*3)),18),v(4))
         shifted=add(anchor,sway)
+        timeline[shifted]=(120,18,3+i*3,9,1,20+i*54-4)
         rect(on,anchor,sub(v(158),growth),v(5),add(v(18),growth),v(0x335e53))
         rect(on,shifted,sub(v(145),growth),v(5),add(v(21),growth),v(0x4b9975))
         rect(on,add(shifted,v(6)),sub(v(150),growth),v(10),v(4),v(0x6aae81))
+        timeline[add(shifted,v(6))]=(120,18,3+i*3,9,1,20+i*54+2)
         rect(on,add(anchor,v(5)),v(177),v(16),v(7),v(0x3d6e70))
 
     bx,by=div(ms,v(70)),div(ms,v(65))
     for i in range(1,5):
-        rect(on,mod(add(v(i*67),bx),v(290)),sub(v(120),mod(add(by,v(i*13)),v(80))),
-             v(3+i%2),v(4),v(0x3e7791))
+        x=mod(add(v(i*67),bx),v(290))
+        y=sub(v(120),mod(add(by,v(i*13)),v(80)))
+        timeline[x]=(70,290,i*67,0,1,0)
+        timeline[y]=(65,80,i*13,0,-1,120)
+        rect(on,x,y,v(3+i%2),v(4),v(0x3e7791))
 
     def fish(show, x, y, facing, progress_word, blue):
         clipped=choose(lt(progress_word,v(0)),v(0),choose(lt(v(60),progress_word),v(60),progress_word))
@@ -88,6 +94,7 @@ def aquarium():
         rect(show,eye_x,eye_y,v(2),v(1),v(0xffffff),False)
 
     fish(on,w(2),w(3),w(4),progress,visiting)
+    timeline[mod(bx,v(4))]=(70,4,0,0,1,0)
 
     def food(show,word,color_value):
         rect(show,sub(mask(word,v(511)),v(2)),sub(div(word,v(512)),v(2)),v(5),v(5),v(color_value))
@@ -98,17 +105,59 @@ def aquarium():
     fish(all_of(w(38),visible),w(38),w(39),w(40),w(41),choose(guest,v(0),v(1)))
     box(on,22,176,68,4,v(0x1c414a))
     rect(on,v(22),v(176),add(v(8),progress),v(4),v(0xffd28a))
-    return expressions,nodes
+    return expressions,nodes,timeline
+
+
+OPS=("CONST","WORD","ADD","SUB","MUL","DIV","MOD","MASK","LT","CHOOSE")
+
+
+def scene_binary(expressions,nodes):
+    data=b"SCN1"+struct.pack("<HH",len(expressions),len(nodes))
+    data+=b"".join(struct.pack("<Biii",OPS.index(op),a,b,c) for op,a,b,c in expressions)
+    return data+b"".join(struct.pack("<6HB",*node) for node in nodes)
+
+
+def timeline_binary(expressions,nodes,timeline):
+    ordered=list(expressions)
+    occupied={a for op,a,_,_ in ordered if op=="WORD"}
+    unused=iter(sorted(set(range(64))-occupied))
+    graph={}
+    groups={}
+    bindings={}
+    for index,(step,period,offset,fold,slope,bias) in sorted(timeline.items()):
+        slot=next(unused)
+        groups.setdefault((step,period),[]).append((slot,offset,fold,slope,bias))
+        bindings[index]=slot
+
+    def remap(index):
+        op,a,b,c=ordered[index]
+        if index in bindings:
+            item=("WORD",bindings[index],0,0)
+        elif op in ("CONST","WORD"):
+            item=(op,a,b,c)
+        else:
+            item=(op,remap(a),remap(b),remap(c) if op=="CHOOSE" else c)
+        return graph.setdefault(item,len(graph))
+
+    optimized=[tuple(remap(i) for i in node[:6])+node[6:] for node in nodes]
+    assert len(bindings)==19
+    data=b"TML1"+struct.pack("<BB",4,len(groups))
+    for (step,period),channels in groups.items():
+        data+=struct.pack("<HHB",step,period,len(channels))
+        data+=b"".join(struct.pack("<BHHbi",*channel) for channel in channels)
+    return data+scene_binary(graph,optimized)
+
+
+def lua_asset(path,data):
+    Path(path).write_text('return "'+"".join(f"\\{byte:03d}" for byte in data)+'"\n')
 
 
 if __name__ == "__main__":
-    expressions,nodes=aquarium()
-    if len(sys.argv)==4 and sys.argv[2]=="--lua-asset":
-        ops=("CONST","WORD","ADD","SUB","MUL","DIV","MOD","MASK","LT","CHOOSE")
-        data=b"SCN1"+struct.pack("<HH",len(expressions),len(nodes))
-        data+=b"".join(struct.pack("<Biii",ops.index(op),a,b,c) for op,a,b,c in expressions)
-        data+=b"".join(struct.pack("<6HB",*node) for node in nodes)
-        Path(sys.argv[3]).write_text('return "'+"".join(f"\\{byte:03d}" for byte in data)+'"\n')
+    expressions,nodes,timeline=aquarium()
+    if len(sys.argv)>=4 and sys.argv[2]=="--lua-asset":
+        lua_asset(sys.argv[3],scene_binary(expressions,nodes))
+    if len(sys.argv)==6 and sys.argv[4]=="--timeline-asset":
+        lua_asset(sys.argv[5],timeline_binary(expressions,nodes,timeline))
     expr = "".join(f"    {{SC_{op}, {a}, {b}, {c}}},\n" for op,a,b,c in expressions)
     rects = "".join("    {"+", ".join(map(str,node))+"},\n" for node in nodes)
     Path(sys.argv[1]).write_text(f"static const scene_expr_t aquarium_expr[]={{\n{expr}}};\n"
