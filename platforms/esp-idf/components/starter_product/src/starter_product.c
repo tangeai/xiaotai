@@ -240,6 +240,21 @@ typedef struct {
 static const char *TAG = "starter_product";
 static bool s_started;
 static QueueHandle_t s_voice_queue;
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+typedef enum { SCRIPT_UI_NATIVE, SCRIPT_UI_COMPANION, SCRIPT_UI_AQUARIUM } script_ui_action_t;
+typedef struct {
+    int64_t submitted_us;
+    uint32_t generation, page_epoch, session_generation;
+    script_ui_action_t action;
+} script_ui_request_t;
+typedef struct {
+    bool script;
+    union {
+        starter_voice_result_t voice;
+        script_ui_request_t request;
+    };
+} product_ui_event_t;
+#endif
 #if !CONFIG_IDF_TARGET_ESP32P4
 static esp_lcd_panel_io_handle_t s_lcd_io;
 static esp_lcd_panel_handle_t s_lcd_panel;
@@ -3167,6 +3182,9 @@ static void sync_room_foreground(void)
 
 static void render_page(void)
 {
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    script_ui_note_page(s_page);
+#endif
 #if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
     starter_script_detach();
 #endif
@@ -3847,6 +3865,19 @@ static void product_tick(lv_timer_t *timer)
             voice_state_changed = true;
         }
     }
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    script_ui_request_t script_requests[PRODUCT_VOICE_QUEUE_LENGTH];
+    unsigned script_request_count=0;
+    product_ui_event_t event;
+    for (uint8_t i=0;i<PRODUCT_VOICE_QUEUE_LENGTH &&
+                        xQueueReceive(s_voice_queue,&event,0)==pdTRUE;++i) {
+        if (event.script) script_requests[script_request_count++]=event.request;
+        else {
+            handle_voice_result(&event.voice,now);
+            voice_state_changed=true;
+        }
+    }
+#else
     starter_voice_result_t voice_result;
     for (uint8_t i = 0; i < PRODUCT_VOICE_QUEUE_LENGTH &&
                         xQueueReceive(s_voice_queue, &voice_result, 0) == pdTRUE;
@@ -3854,6 +3885,7 @@ static void product_tick(lv_timer_t *timer)
         handle_voice_result(&voice_result, now);
         voice_state_changed = true;
     }
+#endif
     if (s_voice_feedback[0] != '\0' && now >= s_voice_feedback_hide_ms) {
         s_voice_feedback[0] = '\0';
         refresh_room_input_feedback();
@@ -4444,6 +4476,10 @@ static void product_tick(lv_timer_t *timer)
         s_page = PAGE_NETWORK;
         render_page();
     }
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    script_ui_apply_batch(script_requests,script_request_count,
+                          product.call_incoming || product.ai_start_pending);
+#endif
     s_previous_wifi_connected = wifi_connected;
     s_previous_wifi_failed = wifi_failed;
     s_previous_runtime_state = runtime.state;
@@ -4794,8 +4830,11 @@ esp_err_t starter_product_start(void)
         }
     }
     if (s_voice_queue == NULL) {
-        s_voice_queue = xQueueCreate(PRODUCT_VOICE_QUEUE_LENGTH,
-                                     sizeof(starter_voice_result_t));
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+        s_voice_queue = xQueueCreate(PRODUCT_VOICE_QUEUE_LENGTH,sizeof(product_ui_event_t));
+#else
+        s_voice_queue = xQueueCreate(PRODUCT_VOICE_QUEUE_LENGTH,sizeof(starter_voice_result_t));
+#endif
         ESP_RETURN_ON_FALSE(s_voice_queue != NULL, ESP_ERR_NO_MEM, TAG,
                             "voice intent queue");
     }
@@ -4836,6 +4875,11 @@ esp_err_t starter_product_submit_voice(const starter_voice_result_t *result)
     if (!s_started || s_voice_queue == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    const product_ui_event_t event={.voice=*result};
+    return xQueueSend(s_voice_queue,&event,0)==pdTRUE
+#else
     return xQueueSend(s_voice_queue, result, 0) == pdTRUE
+#endif
                ? ESP_OK : ESP_ERR_TIMEOUT;
 }

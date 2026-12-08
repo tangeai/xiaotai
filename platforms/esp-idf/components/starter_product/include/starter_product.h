@@ -20,6 +20,9 @@ bool starter_product_script_ready(void);
 esp_err_t starter_product_show_script(bool companion);
 esp_err_t starter_product_script_status(bool reset_metrics);
 esp_err_t starter_product_script_companion(bool enabled);
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+void starter_product_script_switch_status(void);
+#endif
 #endif
 
 /** Credentials persisted: queue success feedback until platform startup finishes. */

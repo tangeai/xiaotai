@@ -1329,17 +1329,30 @@ static void render_aquarium(lv_obj_t *screen)
         s_aqua_draw_view.fish_count,(unsigned)s_aqua_draw_view.phase,s_aqua_draw_view.mic_enabled);
 }
 
+static esp_err_t product_open_aquarium_ui(void)
+{
+    esp_err_t result=starter_runtime_aquarium_action(STARTER_AQUARIUM_OPEN,0);
+    if (result!=ESP_OK) return result;
+    s_page=PAGE_AQUARIUM;render_page();
+    return ESP_OK;
+}
+
+#ifndef CONFIG_STARTER_DUAL_SCRIPT_APP
 static void aqua_open_async(void *unused)
 {
     (void)unused;
-    if (starter_runtime_aquarium_action(STARTER_AQUARIUM_OPEN,0)!=ESP_OK) return;
-    s_page=PAGE_AQUARIUM;render_page();
+    (void)product_open_aquarium_ui();
 }
+#endif
 
 esp_err_t starter_product_show_aquarium(void)
 {
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    return script_ui_submit(SCRIPT_UI_AQUARIUM);
+#else
     if (!lvgl_port_lock(100)) return ESP_ERR_TIMEOUT;
     lv_res_t result=lv_async_call(aqua_open_async,NULL);
     lvgl_port_unlock();
     return result==LV_RES_OK?ESP_OK:ESP_ERR_NO_MEM;
+#endif
 }

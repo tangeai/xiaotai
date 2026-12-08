@@ -445,11 +445,15 @@ int main(void)
 }
 ''', include_dirs=[ROOT / "product/include"])
 
-    def test_cycle_display_switch_logs_lock_timeout_and_deferred_apply(self):
+    def test_cycle_display_switch_queues_while_lvgl_busy_and_respects_scope(self):
         source = (ESP / "starter_product/src/starter_script_page.inc").read_text()
+        start = source.index("enum { SCRIPT_UI_WAIT_US")
+        end = source.index("#else\nstatic void script_companion_async", start)
+        implementation = source[start:end]
         run_c(r'''
 #include <assert.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -457,49 +461,126 @@ int main(void)
 #define CONFIG_STARTER_AQUARIUM 1
 #define ESP_OK 0
 #define ESP_ERR_TIMEOUT 1
-#define ESP_ERR_NO_MEM 2
-#define LV_RES_OK 0
+#define ESP_ERR_INVALID_STATE 2
+#define pdTRUE 1
 #define ESP_LOGI(tag, ...) log_line(__VA_ARGS__)
 #define ESP_LOGW(tag, ...) log_line(__VA_ARGS__)
 typedef int esp_err_t;
-typedef int lv_res_t;
-enum { PAGE_AQUARIUM };
-static int s_page = PAGE_AQUARIUM;
-static bool lock_ok, enabled;
-static unsigned renders, queued, events;
+typedef enum { PAGE_AQUARIUM, PAGE_CALL, PAGE_MENU } product_page_t;
+typedef enum { SCRIPT_UI_NATIVE, SCRIPT_UI_COMPANION, SCRIPT_UI_AQUARIUM } script_ui_action_t;
+typedef struct {
+    int64_t submitted_us;
+    uint32_t generation, page_epoch, session_generation;
+    script_ui_action_t action;
+} script_ui_request_t;
+typedef struct { bool script; script_ui_request_t request; } product_ui_event_t;
+enum { STARTER_RUNTIME_WAITING, STARTER_RUNTIME_CALL_ACTIVE };
+typedef struct { int state; uint32_t session_generation; } starter_runtime_status_t;
+static starter_runtime_status_t runtime;
+static product_page_t s_page=PAGE_AQUARIUM;
+static void *s_voice_queue=&s_page;
+static bool lock_busy=true, enabled, ready=true;
+static int64_t clock_us;
+static unsigned renders, queued;
+static product_ui_event_t queue[2];
 static char last[256];
 static void log_line(const char *format, ...)
 {
-    ++events;
     va_list args;
-    va_start(args, format);
-    vsnprintf(last, sizeof(last), format, args);
+    va_start(args,format);
+    vsnprintf(last,sizeof(last),format,args);
     va_end(args);
 }
-static int64_t esp_timer_get_time(void) { static int64_t t; return t += 100; }
-static bool lvgl_port_lock(unsigned timeout) { assert(timeout == 100); return lock_ok; }
-static void lvgl_port_unlock(void) { assert(lock_ok); }
-static void starter_script_companion_enabled(bool value) { enabled = value; }
-static void render_page(void) { ++renders; }
-static void (*async_callback)(void *);
-static void *async_arg;
-static lv_res_t lv_async_call(void (*callback)(void *), void *arg)
+static int64_t esp_timer_get_time(void) { return clock_us; }
+static bool starter_product_script_ready(void) { return ready; }
+static starter_runtime_status_t starter_runtime_status_snapshot(void) { return runtime; }
+static int xQueueSend(void *q,const product_ui_event_t *event,unsigned ticks)
 {
-    async_callback = callback;
-    async_arg = arg;
-    ++queued;
-    return LV_RES_OK;
+    assert(q==s_voice_queue && !ticks && event->script);
+    if (queued==2) return 0;
+    queue[queued++]=*event;
+    return pdTRUE;
 }
-''' + function(source, "script_companion_async") + function(source, "starter_product_script_companion") + r'''
+static void starter_script_companion_enabled(bool value)
+{
+    assert(!lock_busy);
+    enabled=value;
+}
+static void render_page(void);
+''' + implementation + r'''
+static void render_page(void)
+{
+    assert(!lock_busy);
+    ++renders;
+    script_ui_note_page(s_page);
+}
+static esp_err_t product_open_aquarium_ui(void)
+{
+    s_page=PAGE_AQUARIUM;
+    render_page();
+    return ESP_OK;
+}
+static void drain(bool blocked)
+{
+    script_ui_request_t batch[2];
+    for (unsigned i=0;i<queued;++i) batch[i]=queue[i].request;
+    script_ui_apply_batch(batch,queued,blocked);
+    queued=0;
+}
 int main(void)
 {
-    assert(starter_product_script_companion(false) == ESP_ERR_TIMEOUT);
-    assert(!queued && !renders && events == 1 && strstr(last, "lock-timeout"));
-    lock_ok = true;
-    assert(starter_product_script_companion(true) == ESP_OK);
-    assert(queued == 1 && !renders && events == 2 && strstr(last, "queued"));
-    async_callback(async_arg);
-    assert(enabled && renders == 1 && events == 3 && strstr(last, "applied"));
+    script_ui_note_page(s_page);
+    assert(starter_product_script_companion(true)==ESP_OK);
+    assert(queued==1 && !renders && !enabled && strstr(last,"result=queued generation=1"));
+    clock_us=116273;
+    lock_busy=false;
+    drain(false);
+    assert(enabled && renders==1 && strstr(last,"result=applied generation=1 queue-wall-us=116273"));
+    starter_product_script_switch_status();
+
+    assert(starter_product_script_companion(false)==ESP_OK);
+    assert(starter_product_script_companion(true)==ESP_OK);
+    assert(starter_product_script_companion(false)==ESP_ERR_TIMEOUT);
+    drain(false);
+    assert(enabled && renders==2 && strstr(last,"result=applied generation=3"));
+
+    assert(starter_product_script_companion(false)==ESP_OK);
+    s_page=PAGE_MENU;
+    render_page();
+    s_page=PAGE_AQUARIUM;
+    render_page();
+    drain(false);
+    assert(enabled && renders==4 && strstr(last,"result=cancelled generation=5"));
+
+    assert(starter_product_script_companion(false)==ESP_OK);
+    ++runtime.session_generation;
+    drain(false);
+    assert(enabled && strstr(last,"result=cancelled generation=6"));
+    assert(starter_product_script_companion(false)==ESP_OK);
+    drain(true);
+    assert(enabled && strstr(last,"result=cancelled generation=7"));
+
+    assert(starter_product_script_companion(false)==ESP_OK);
+    clock_us+=SCRIPT_UI_WAIT_US;
+    drain(false);
+    assert(enabled && renders==4 && strstr(last,"result=timeout generation=8"));
+
+    s_page=PAGE_MENU;
+    render_page();
+    assert(starter_product_script_companion(false)==ESP_OK);
+    drain(false);
+    assert(!enabled && renders==5);
+    assert(script_ui_submit(SCRIPT_UI_AQUARIUM)==ESP_OK);
+    drain(false);
+    assert(s_page==PAGE_AQUARIUM && renders==6 && !enabled);
+    ready=false;
+    assert(starter_product_script_companion(true)==ESP_ERR_INVALID_STATE && !queued);
+    assert(starter_product_script_companion(false)==ESP_OK);
+    drain(false);
+    assert(!enabled);
+    assert(script_ui_submit(SCRIPT_UI_AQUARIUM)==ESP_OK);
+    drain(false);
+    assert(s_page==PAGE_AQUARIUM && !enabled);
 }
 ''')
 

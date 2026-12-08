@@ -1021,6 +1021,12 @@ static int command_script_app(int argc, char **argv)
     } else if (argc == 4 && !strcmp(argv[1], "append")) {
         result = starter_script_append(argv[2], argv[3]);
     } else if (argc == 2) {
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+        if (!strcmp(argv[1], "switch-status")) {
+            starter_product_script_switch_status();
+            return 0;
+        }
+#endif
         if (!strcmp(argv[1], "install")) result = starter_script_install();
 #ifndef CONFIG_STARTER_DUAL_SCRIPT_APP
         else if (!strcmp(argv[1], "open")) result = starter_product_show_script(false);

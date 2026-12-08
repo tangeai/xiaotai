@@ -65,6 +65,106 @@ esp_err_t starter_product_show_script(bool companion)
     return status;
 }
 
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+enum { SCRIPT_UI_WAIT_US=300000, SCRIPT_UI_RECEIPT_BITS=3 };
+enum { SCRIPT_UI_APPLIED=1, SCRIPT_UI_EXPIRED, SCRIPT_UI_CANCELLED, SCRIPT_UI_REJECTED };
+static atomic_uint s_script_page_epoch, s_script_generation, s_script_receipt;
+#ifdef CONFIG_STARTER_AQUARIUM
+static esp_err_t product_open_aquarium_ui(void);
+#endif
+
+static const char *script_ui_mode(script_ui_action_t action)
+{
+    if (action==SCRIPT_UI_AQUARIUM) return "aquarium";
+    return action==SCRIPT_UI_COMPANION?"script":"native";
+}
+
+static const char *script_ui_result(unsigned result)
+{
+    static const char *const names[]={"none","applied","timeout","cancelled","rejected"};
+    return names[result];
+}
+
+static void script_ui_note_page(product_page_t page)
+{
+    static int previous=-1;
+    if (page==(product_page_t)previous) return;
+    previous=page;
+    atomic_fetch_add(&s_script_page_epoch,1);
+}
+
+static esp_err_t script_ui_submit(script_ui_action_t action)
+{
+    if (!s_voice_queue ||
+        (action==SCRIPT_UI_COMPANION && !starter_product_script_ready())) return ESP_ERR_INVALID_STATE;
+    const starter_runtime_status_t runtime=starter_runtime_status_snapshot();
+    uint32_t generation=(atomic_fetch_add(&s_script_generation,1)+1U) &
+                        (UINT32_MAX>>SCRIPT_UI_RECEIPT_BITS);
+    const product_ui_event_t event={.script=true,.request={
+        .action=action,.generation=generation,.submitted_us=esp_timer_get_time(),
+        .page_epoch=atomic_load(&s_script_page_epoch),.session_generation=runtime.session_generation,
+    }};
+    if (xQueueSend(s_voice_queue,&event,0)!=pdTRUE) {
+        ESP_LOGW(TAG,"script-switch mode=%s result=queue-full generation=%lu",
+                 script_ui_mode(action),(unsigned long)generation);
+        return ESP_ERR_TIMEOUT;
+    }
+    ESP_LOGI(TAG,"script-switch mode=%s result=queued generation=%lu",
+             script_ui_mode(action),(unsigned long)generation);
+    return ESP_OK;
+}
+
+static void script_ui_finish(const script_ui_request_t *request,unsigned result,int64_t start)
+{
+    unsigned receipt=(request->generation<<SCRIPT_UI_RECEIPT_BITS)|result;
+    atomic_store(&s_script_receipt,receipt);
+    ESP_LOGI(TAG,"script-switch mode=%s result=%s generation=%lu queue-wall-us=%lld apply-wall-us=%lld",
+        script_ui_mode(request->action),script_ui_result(result),(unsigned long)request->generation,
+        (long long)(start-request->submitted_us),(long long)(esp_timer_get_time()-start));
+}
+
+static void script_ui_apply_batch(const script_ui_request_t *requests,unsigned count,bool blocked)
+{
+    for (unsigned i=0;i<count;++i) {
+        const script_ui_request_t *request=&requests[i];
+        int64_t start=esp_timer_get_time();
+        unsigned result=SCRIPT_UI_CANCELLED;
+        const starter_runtime_status_t runtime=starter_runtime_status_snapshot();
+        if (start-request->submitted_us>=SCRIPT_UI_WAIT_US) result=SCRIPT_UI_EXPIRED;
+        else if (!(i+1<count && request->action!=SCRIPT_UI_AQUARIUM &&
+                   requests[i+1].action!=SCRIPT_UI_AQUARIUM) &&
+                 !blocked && runtime.state==STARTER_RUNTIME_WAITING &&
+                 runtime.session_generation==request->session_generation &&
+                 atomic_load(&s_script_page_epoch)==request->page_epoch) {
+#ifdef CONFIG_STARTER_AQUARIUM
+            if (request->action==SCRIPT_UI_AQUARIUM) {
+                result=product_open_aquarium_ui()==ESP_OK?SCRIPT_UI_APPLIED:SCRIPT_UI_REJECTED;
+            } else
+#endif
+            {
+                starter_script_companion_enabled(request->action==SCRIPT_UI_COMPANION);
+#ifdef CONFIG_STARTER_AQUARIUM
+                if (s_page==PAGE_AQUARIUM) render_page();
+#endif
+                result=SCRIPT_UI_APPLIED;
+            }
+        }
+        script_ui_finish(request,result,start);
+    }
+}
+
+void starter_product_script_switch_status(void)
+{
+    unsigned receipt=atomic_load(&s_script_receipt);
+    printf("script-switch-status generation=%u result=%s\n",receipt>>SCRIPT_UI_RECEIPT_BITS,
+           script_ui_result(receipt&((1U<<SCRIPT_UI_RECEIPT_BITS)-1U)));
+}
+
+esp_err_t starter_product_script_companion(bool enabled)
+{
+    return script_ui_submit(enabled?SCRIPT_UI_COMPANION:SCRIPT_UI_NATIVE);
+}
+#else
 static void script_companion_async(void *enabled)
 {
     const int64_t started = esp_timer_get_time();
@@ -97,3 +197,4 @@ esp_err_t starter_product_script_companion(bool enabled)
              mode, status == LV_RES_OK ? "queued" : "queue-failed", waited);
     return status == LV_RES_OK ? ESP_OK : ESP_ERR_NO_MEM;
 }
+#endif

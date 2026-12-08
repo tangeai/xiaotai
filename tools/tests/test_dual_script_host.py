@@ -11,6 +11,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 from script_package import pack, verify
+from script_app import console_commands, USB_APPEND_BYTES
+from test_s3_product_regressions import function
 
 
 class DualScriptHost(unittest.TestCase):
@@ -60,6 +62,42 @@ class DualScriptHost(unittest.TestCase):
                 file.write_bytes(pack(engine, "aquarm", 1, source.read_bytes(), 1))
                 files.append(file)
             subprocess.run([binary, *files, built_in], check=True, timeout=30)
+            self.replay_console(work, c, flags, lua, python, sources[:-1], files, built_in)
+
+    def replay_console(self, work, cc, flags, lua, python, sources, files, built_in):
+        components = ROOT / "platforms/esp-idf/components"
+        switch = (components / "starter_product/src/starter_script_page.inc").read_text()
+        app = (components / "starter_product/src/starter_script_app.c").read_text()
+        console = (components / "starter_console/src/starter_console.c").read_text()
+        start = switch.index("enum { SCRIPT_UI_WAIT_US")
+        end = switch.index("#else\nstatic void script_companion_async", start)
+        app_functions = ("parse", "verify", "load_cached_package", "decode_hex", "starter_script_begin",
+                         "starter_script_append", "starter_script_install", "starter_script_rollback")
+        generated = work / "script_console_production.inc"
+        generated.write_text("\n".join([switch[start:end],
+            *(function(app, name) for name in app_functions), function(console, "command_script_app")]))
+        binary = work / "console-lifecycle"
+        subprocess.run([*cc, *flags, "-DLUAI_MAXCCALLS=24",
+                       *(f"-I{path}" for path in (work, lua, python, python / "port")),
+                       *map(str, sources), str(ROOT / "product/tests/test_script_console_lifecycle.c"),
+                       "-pthread", "-lm", "-o", str(binary)], check=True)
+        commands = ["script-app native", "drain", "aquarium-open", "drain",
+                    "busy", "script-app companion", "drain", "frame 1 1 1", "script-app native", "drain"]
+        identities = []
+        for index, file in enumerate(files):
+            data = file.read_bytes()
+            digest = hashlib.sha256(data).hexdigest()
+            identities.extend((file, digest))
+            commands.extend(console_commands(data, digest, "companion", append_bytes=USB_APPEND_BYTES))
+            commands.extend(("script-app companion", "drain", f"frame {index+1} 0 {index+2}",
+                             "script-app native", "drain"))
+        commands.extend(("restart", "aquarium-open", "drain", "frame 2 0 3",
+                         "script-app native", "drain", "script-app rollback companion",
+                         "script-app companion", "drain", "frame 1 0 4",
+                         "script-app native", "drain", "restart", "aquarium-open", "drain", "frame 1 0 4"))
+        sequence = work / "replay.commands"
+        sequence.write_text("\n".join(commands) + "\n")
+        subprocess.run([binary, *identities, built_in, sequence], check=True, timeout=30)
 
 
 if __name__ == "__main__":
