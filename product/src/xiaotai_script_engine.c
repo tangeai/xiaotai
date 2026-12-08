@@ -15,7 +15,8 @@ lua_app_result_t script_engine_open(script_engine_t *engine,const lua_app_packag
                                       .deadline_us=engine->deadline_us,.compile_cpu_us=engine->compile_cpu_us,
                                       .compiled_output=engine->compiled_output,
                                       .resolve_rom_source=engine->resolve_rom_source,
-                                      .checkpoint_role=engine->checkpoint_role};
+                                      .checkpoint_role=engine->checkpoint_role,
+                                      .total_cpu_limit=engine->checkpoint_reopen_cpu_us};
     lua_app_result_t result=LUA_APP_INVALID;
     if (package->engine==SCRIPT_HOST_LUA)
         result=lua_app_open_measured(&engine->lua,package,clock,context,&engine->load);
@@ -240,8 +241,10 @@ lua_app_result_t script_engine_checkpoint_step(script_engine_t *engine,const lua
     if (!engine || engine->language!=SCRIPT_HOST_LUA || !committed || committed==proposal ||
         !input || !saved || !frame || !timing || engine->checkpoint_role==LUA_APP_CHECKPOINT_LEGACY)
         return LUA_APP_INVALID;
+    const unsigned quota=engine->checkpoint_cpu_us && engine->checkpoint_cpu_us<SCRIPT_WORK_CPU_US
+        ? engine->checkpoint_cpu_us:SCRIPT_WORK_CPU_US;
     const lua_app_result_t result=timed_step(engine,input,saved,frame,script_frame_commit_deadline(deadline),
-        deadline,engine->is_canceled,SCRIPT_WORK_CPU_US,SCRIPT_WORK_CPU_US,true,false,timing,committed,proposal);
+        deadline,engine->is_canceled,quota,quota,true,false,timing,committed,proposal);
     if (result!=LUA_APP_OK) {
         *frame=(lua_app_frame_t){0};
         if (proposal) *proposal=(lua_app_checkpoint_t){0};

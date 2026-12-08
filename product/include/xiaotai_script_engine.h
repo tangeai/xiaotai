@@ -18,6 +18,8 @@ typedef struct {
     unsigned language;
     bool first_frame_pending;
     lua_app_checkpoint_role_t checkpoint_role;
+    unsigned checkpoint_cpu_us; /* zero uses the ordinary worker limit */
+    unsigned checkpoint_reopen_cpu_us;
 } script_engine_t;
 
 /* The worker may complete until the input expires. UI admission leaves

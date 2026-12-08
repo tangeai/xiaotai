@@ -104,6 +104,29 @@ if(CONFIG_STARTER_DUAL_SCRIPT_APP)
         DEPENDS "${script_luac}" "${aquarium_source}" VERBATIM)
     target_add_binary_data(${COMPONENT_LIB} "${aquarium_builtin}" BINARY)
     target_add_binary_data(${COMPONENT_LIB} "${aquarium_bundle}" BINARY)
+    if(CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM)
+        set(checkpoint_source "${XIAOTAI_REPO_ROOT}/product/lua_apps/aquarium_checkpoint.lua")
+        set(checkpoint_pack "${XIAOTAI_REPO_ROOT}/tools/firmware/aquarium_checkpoint_package.py")
+        set(checkpoint_bundle "${CMAKE_CURRENT_BINARY_DIR}/aquarium_checkpoint.xsa")
+        set(checkpoint_business "${CMAKE_CURRENT_BINARY_DIR}/aquarium_business.lua")
+        set(checkpoint_render "${CMAKE_CURRENT_BINARY_DIR}/aquarium_render.lua")
+        add_custom_command(OUTPUT "${checkpoint_bundle}" "${checkpoint_business}" "${checkpoint_render}"
+            COMMAND "${PYTHON}" "${checkpoint_pack}" "${checkpoint_source}" "${checkpoint_bundle}"
+                --business "${checkpoint_business}" --render "${checkpoint_render}"
+            DEPENDS "${checkpoint_source}" "${checkpoint_pack}"
+                "${XIAOTAI_REPO_ROOT}/tools/script_package.py"
+                "${XIAOTAI_REPO_ROOT}/tools/lua_app.py"
+            VERBATIM)
+        foreach(role business render)
+            set(role_source "${checkpoint_${role}}")
+            set(role_chunk "${CMAKE_CURRENT_BINARY_DIR}/aquarium_${role}.luac")
+            add_custom_command(OUTPUT "${role_chunk}"
+                COMMAND "${script_luac}" "${role_source}" "${role_chunk}"
+                DEPENDS "${script_luac}" "${role_source}" VERBATIM)
+            target_add_binary_data(${COMPONENT_LIB} "${role_chunk}" BINARY)
+        endforeach()
+        target_add_binary_data(${COMPONENT_LIB} "${checkpoint_bundle}" BINARY)
+    endif()
 endif()
 
 foreach(asset IN LISTS product_assets)

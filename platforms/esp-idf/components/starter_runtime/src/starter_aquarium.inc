@@ -333,25 +333,92 @@ static void aqua_checkpoint(uint32_t now)
         atomic_store(&s_aqua_save_state,AQUA_SAVE_FAILED);
 }
 
-static void aqua_action(const runtime_event_t *event)
+#ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
+static portMUX_TYPE s_script_receipt_lock=portMUX_INITIALIZER_UNLOCKED;
+static uint32_t s_script_mount_entry,s_script_mount_package,s_script_mount_first;
+static struct {
+    starter_aquarium_script_scope_t scope;
+    uint32_t ticket;
+    bool applied;
+} s_script_receipt;
+
+void starter_runtime_aquarium_script_mount(uint32_t entry,uint32_t package,uint32_t first_sequence)
 {
+    portENTER_CRITICAL(&s_script_receipt_lock);
+    if (first_sequence) {
+        s_script_mount_entry=entry;
+        s_script_mount_package=package;
+        s_script_mount_first=first_sequence;
+        s_script_receipt.ticket=0;
+    } else if (entry==s_script_mount_entry && package==s_script_mount_package) {
+        s_script_mount_entry=s_script_mount_package=s_script_mount_first=s_script_receipt.ticket=0;
+    }
+    portEXIT_CRITICAL(&s_script_receipt_lock);
+}
+
+static bool aqua_script_scope_live(starter_aquarium_script_scope_t scope)
+{
+    portENTER_CRITICAL(&s_script_receipt_lock);
+    const bool live=scope.entry && scope.entry==s_script_mount_entry && scope.package==s_script_mount_package &&
+        (uint32_t)(scope.sequence-s_script_mount_first)<UINT32_C(0x80000000);
+    portEXIT_CRITICAL(&s_script_receipt_lock);
+    return live && scope.session==starter_runtime_status_snapshot().session_generation;
+}
+
+static void publish_aqua_receipt(const runtime_event_t *event,bool applied)
+{
+    portENTER_CRITICAL(&s_script_receipt_lock);
+    s_script_receipt.scope=event->script_scope;
+    s_script_receipt.ticket=event->script_ticket;
+    s_script_receipt.applied=applied;
+    portEXIT_CRITICAL(&s_script_receipt_lock);
+}
+
+bool starter_runtime_aquarium_script_receipt(starter_aquarium_script_scope_t scope,uint32_t ticket,bool *applied)
+{
+    if (!ticket || !applied) return false;
+    portENTER_CRITICAL(&s_script_receipt_lock);
+    const bool matches=ticket==s_script_receipt.ticket &&
+        scope.sequence==s_script_receipt.scope.sequence && scope.entry==s_script_receipt.scope.entry &&
+        scope.package==s_script_receipt.scope.package && scope.session==s_script_receipt.scope.session;
+    if (matches) {
+        *applied=s_script_receipt.applied;
+        s_script_receipt.ticket=0;
+    }
+    portEXIT_CRITICAL(&s_script_receipt_lock);
+    return matches;
+}
+#endif
+
+static bool aqua_action(const runtime_event_t *event)
+{
+#ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
+    if (event->script_deadline_us &&
+        ((uint64_t)esp_timer_get_time()>=event->script_deadline_us ||
+         !aqua_script_scope_live(event->script_scope)))
+        return false;
+#endif
     unsigned action=event->command;
     if (action==STARTER_AQUARIUM_OPEN || action==STARTER_AQUARIUM_VISIT) {
         if (!s_aqua_open) {
-            if (session_state()!=STARTER_RUNTIME_WAITING || session_incoming_pending()) return;
+            if (session_state()!=STARTER_RUNTIME_WAITING || session_incoming_pending()) return false;
             s_aqua_saved_mute=starter_media_status().microphone_muted;
             s_aqua_open=true;
             starter_tirtc_accept_h5(false);
         }
     }
-    if (!s_aqua_open) return;
+    if (!s_aqua_open) return false;
     if (action==STARTER_AQUARIUM_CLOSE) {
         aquarium_return(&s_aqua);s_aqua_open=false;
         starter_media_set_microphone_muted(s_aqua_saved_mute);
         if (session_state()==STARTER_RUNTIME_WAITING) starter_tirtc_accept_h5(true);
     } else if (action==STARTER_AQUARIUM_VISIT) {
         char peer[65]="";
-        if (xSemaphoreTake(s_product_mutex,pdMS_TO_TICKS(50))==pdTRUE) {
+        if (xSemaphoreTake(s_product_mutex,
+#ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
+                           event->script_ticket?0:
+#endif
+                           pdMS_TO_TICKS(50))==pdTRUE) {
             if (event->text && event->length==sizeof(starter_product_contact_t)) {
                 const starter_product_contact_t *selected=(const void *)event->text;
                 if (selected->source==STARTER_CONTACT_DEVICE)
@@ -360,35 +427,43 @@ static void aqua_action(const runtime_event_t *event)
             xSemaphoreGive(s_product_mutex);
         }
         char request[32];snprintf(request,sizeof(request),"request-%08lx",(unsigned long)esp_random());
+#ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
+        if (event->script_ticket && (uint64_t)esp_timer_get_time()>=event->script_deadline_us)
+            return false;
+#endif
         s_aqua_contact_verified=(uint32_t)now_ms();
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
-        if (aquarium_request(&s_aqua,peer,request,aqua_contact_index(peer)>=0) &&
-            !++s_aqua_outgoing_sequence) ++s_aqua_outgoing_sequence;
+        if (!aquarium_request(&s_aqua,peer,request,aqua_contact_index(peer)>=0)) return false;
+        if (!++s_aqua_outgoing_sequence) ++s_aqua_outgoing_sequence;
     } else if (action==STARTER_AQUARIUM_CANCEL) {
-        if (s_aqua.phase==AQUARIUM_REQUESTING && event->request_tag &&
-            event->request_tag==s_aqua_outgoing_sequence) aquarium_return(&s_aqua);
+        if (s_aqua.phase!=AQUARIUM_REQUESTING || !event->request_tag ||
+            event->request_tag!=s_aqua_outgoing_sequence) return false;
+        aquarium_return(&s_aqua);
 #else
-        (void)aquarium_request(&s_aqua,peer,request,aqua_contact_index(peer)>=0);
+        return aquarium_request(&s_aqua,peer,request,aqua_contact_index(peer)>=0);
 #endif
     } else if (action==STARTER_AQUARIUM_ACCEPT||action==STARTER_AQUARIUM_REJECT) {
         if (aqua_pending_matches() && event->request_tag==s_aqua_offer_sequence &&
             (int32_t)((uint32_t)now_ms()-s_aqua.deadline)<0 &&
             platform_client_mqtt_connected())
-            (void)aquarium_decide(&s_aqua,action==STARTER_AQUARIUM_ACCEPT);
+            return aquarium_decide(&s_aqua,action==STARTER_AQUARIUM_ACCEPT);
+        return false;
     }
     else if (action==STARTER_AQUARIUM_RETURN) {
-        if (!event->request_tag || event->request_tag == s_aqua.generation)
-            aquarium_return(&s_aqua);
+        if (event->request_tag && event->request_tag!=s_aqua.generation) return false;
+        aquarium_return(&s_aqua);
     }
     else if (action==STARTER_AQUARIUM_MIC) {
         if (event->request_tag && event->request_tag == s_aqua.generation && s_aqua.linked) {
             const bool enabled = event->generation ? event->flag : !event->flag && !s_aqua.mic_enabled;
-            (void)aquarium_local_mic(&s_aqua, enabled);
+            return aquarium_local_mic(&s_aqua, enabled);
         }
+        return false;
     }
     else if (action==STARTER_AQUARIUM_FEED&&event->flag)
         (void)aquarium_feed_at(&s_aqua,(uint16_t)(event->request_tag>>16),(uint16_t)event->request_tag);
     else if (action==STARTER_AQUARIUM_FEED) (void)aquarium_feed(&s_aqua);
+    return true;
 }
 
 esp_err_t starter_runtime_aquarium_feed_at(uint16_t x,uint16_t y)
@@ -553,3 +628,26 @@ esp_err_t starter_runtime_aquarium_visit_target(const starter_product_contact_t 
     if (queue_event(&event)) return ESP_OK;
     release_event(&event);return ESP_ERR_TIMEOUT;
 }
+
+#ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
+esp_err_t starter_runtime_aquarium_script_control(starter_aquarium_action_t action,uint32_t handle,
+    bool enabled,const starter_product_contact_t *target,starter_aquarium_script_scope_t scope,
+    uint32_t ticket,uint64_t deadline_us)
+{
+    if (action==STARTER_AQUARIUM_VISIT) {
+        if (!target || target->source!=STARTER_CONTACT_DEVICE || !memchr(target->id,0,sizeof(target->id)))
+            return ESP_ERR_INVALID_ARG;
+    } else if (!handle || (action!=STARTER_AQUARIUM_ACCEPT && action!=STARTER_AQUARIUM_REJECT &&
+               action!=STARTER_AQUARIUM_RETURN && action!=STARTER_AQUARIUM_MIC &&
+               action!=STARTER_AQUARIUM_CANCEL)) return ESP_ERR_INVALID_ARG;
+    if (!ticket || !scope.sequence || (uint64_t)esp_timer_get_time()>=deadline_us ||
+        !aqua_script_scope_live(scope)) return ESP_ERR_INVALID_STATE;
+    runtime_event_t event={.type=EVENT_AQUARIUM,.command=action,.request_tag=handle,
+        .generation=action==STARTER_AQUARIUM_MIC?handle:0,.flag=enabled,
+        .script_deadline_us=deadline_us,.script_scope=scope,.script_ticket=ticket};
+    if (target && !copy_event_text(&event,target,sizeof(*target))) return ESP_ERR_NO_MEM;
+    if (queue_event(&event)) return ESP_OK;
+    release_event(&event);
+    return ESP_ERR_TIMEOUT;
+}
+#endif

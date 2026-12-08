@@ -200,6 +200,11 @@ typedef struct {
     bool flag;                  /* started/connected 等布尔结果。 */
     int error;                  /* ESP-IDF 或 TiRTC 错误码。 */
     char *text;                 /* 可选堆内存，消费后必须释放。 */
+#ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
+    uint64_t script_deadline_us;
+    starter_aquarium_script_scope_t script_scope;
+    uint32_t script_ticket;
+#endif
 } runtime_event_t;
 
 /* WHIP URL 和 token 较大，不能与 TiRtcWhipConnect 的大栈帧叠加。 */
@@ -257,7 +262,7 @@ static bool s_aqua_open, s_aqua_visible, s_aqua_saved_mute;
 static uint32_t s_aqua_contacts_due, s_aqua_contact_verified;
 static void aqua_init(void);
 static void aqua_tick(uint32_t now);
-static void aqua_action(const runtime_event_t *event);
+static bool aqua_action(const runtime_event_t *event);
 #if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
 enum {AQUA_SCRIPT_COMMAND = 0x18001U};
 static void aqua_script_receive(uint32_t generation, const void *data, uint32_t length);
@@ -4418,7 +4423,16 @@ static void runtime_task(void *argument)
                 handle_contacts_result(&event);
                 break;
 #ifdef CONFIG_STARTER_AQUARIUM
-            case EVENT_AQUARIUM: aqua_action(&event);break;
+            case EVENT_AQUARIUM:
+#ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
+                if (event.script_ticket) {
+                    const bool applied=aqua_action(&event);
+                    publish_aqua_receipt(&event,applied);
+                    break;
+                }
+#endif
+                (void)aqua_action(&event);
+                break;
 #endif
             case EVENT_CALL_DIAL:
                 if (event.text != NULL && event.length == sizeof(starter_product_contact_t))

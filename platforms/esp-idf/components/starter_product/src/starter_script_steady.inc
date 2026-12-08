@@ -30,6 +30,25 @@ static unsigned input_flags(const app_input_t *input)
            (input->lifecycle!=SCRIPT_RESUME?32U:0U);
 }
 
+static void notify_steady_worker(void)
+{
+    atomic_store(&s_frame_trace.claimed,0);
+    atomic_store(&s_frame_trace.entered,0);
+    atomic_store(&s_frame_trace.returned,0);
+    atomic_store(&s_frame_trace.cutoff,0);
+    atomic_store(&s_frame_trace.released,0);
+    atomic_store(&s_loader,SCRIPT_FRAME_QUEUED);
+    xTaskNotifyGive(s_loader_task);
+    arm_steady_handoff();
+}
+
+#ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
+static starter_aquarium_script_scope_t checkpoint_rtc_scope(script_frame_scope_t scope)
+{
+    return (starter_aquarium_script_scope_t){scope.sequence,scope.entry,scope.package,scope.session};
+}
+#endif
+
 static void queue_steady_frame(uint64_t now)
 {
     script_frame_job_t *job=&s_frame_job;
@@ -38,6 +57,12 @@ static void queue_steady_frame(uint64_t now)
                                     s_cached[s_route].generation,runtime.session_generation};
     job->queued=now;
     job->deadline=now+SCRIPT_PUBLISH_US;
+#ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
+    job->checkpoint_job=s_checkpoint_entry;
+    if (job->checkpoint_job && !job->scope.sequence) job->scope.sequence=++s_frame_sequence;
+    job->render_only=job->has_touch=false;
+    job->cpu_remaining=SCRIPT_WORK_CPU_US;
+#endif
     memcpy(job->words,s_words,sizeof(job->words));
     if (s_pause_pending) {
         job->input=(lua_app_input_t){.x=-1,.y=-1,.remote=-1,.lifecycle=SCRIPT_PAUSE,
@@ -80,7 +105,19 @@ static void queue_steady_frame(uint64_t now)
             });
         }
         script_host_touch_t touch;
-        if (script_host_take_touch(&s_touch_queue,&touch)) {
+        bool has_touch;
+#ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
+        if (job->checkpoint_job) {
+            has_touch=s_touch_queue.count!=0;
+            if (has_touch) {
+                touch=s_touch_queue.items[s_touch_queue.head];
+                job->touch=touch;
+                job->has_touch=true;
+            }
+        } else
+#endif
+        has_touch=script_host_take_touch(&s_touch_queue,&touch);
+        if (has_touch) {
             input->gesture=touch.kind;
             input->pointer=touch.id;
             input->pointer_x=touch.x;
@@ -89,14 +126,20 @@ static void queue_steady_frame(uint64_t now)
         }
         input->can_send=input->online && now>=s_next_send_us;
         job->input=*input;
+#ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
+        if (!job->checkpoint_job)
+#endif
+        {
         if (input->intent) {
             s_last_consent=(lua_app_request_t){.action=input->intent,.handle=input->consent};
             if (input->intent==LUA_APP_INVITE) s_dispatched_invite=input->consent;
         }
         input->intent=LUA_APP_NO_ACTION;
         input->consent=0;
+        input->key=input->platform_event=0;
+        }
         input->x=input->y=-1;
-        input->gesture=input->key=input->platform_event=0;
+        input->gesture=0;
     }
     if (job->input.names && job->input.contacts) {
         const unsigned capacity=sizeof(job->names)/sizeof(job->names[0]);
@@ -115,21 +158,25 @@ static void queue_steady_frame(uint64_t now)
         --s_frame_sequence;
         return;
     }
+#ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
+    if (job->checkpoint_job &&
+        !script_checkpoint_offer(&s_checkpoint_input,job->scope,&job->input,job->deadline)) {
+        --s_frame_sequence;
+        return;
+    }
+#endif
 #ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
+#ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
+    if (job->checkpoint_job) job->comparison_mode=0;
+    else
+#endif
     compare_input(job,now);
 #endif
     s_input_tail[job->scope.sequence%SCRIPT_INPUT_TAIL]=(script_input_sample_t){
         job->scope.sequence,job->input.ms,job->words[1],job->input.x,job->input.y,input_flags(&job->input)
     };
     s_last_step_us=now;
-    atomic_store(&s_frame_trace.claimed,0);
-    atomic_store(&s_frame_trace.entered,0);
-    atomic_store(&s_frame_trace.returned,0);
-    atomic_store(&s_frame_trace.cutoff,0);
-    atomic_store(&s_frame_trace.released,0);
-    atomic_store(&s_loader,SCRIPT_FRAME_QUEUED);
-    xTaskNotifyGive(s_loader_task);
-    arm_steady_handoff();
+    notify_steady_worker();
 }
 
 static bool frame_effects_current(void)
@@ -349,6 +396,144 @@ static void report_ready_switches(bool failed)
 #endif
 }
 
+#ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
+static bool checkpoint_touch_current(void)
+{
+    if (!s_frame_job.has_touch) return true;
+    if (!s_touch_queue.count) return false;
+    const script_host_touch_t a=s_frame_job.touch,b=s_touch_queue.items[s_touch_queue.head];
+    return a.kind==b.kind && a.id==b.id && a.x==b.x && a.y==b.y && a.click==b.click;
+}
+
+static void cancel_expired_checkpoint_input(uint64_t now)
+{
+    if (s_checkpoint_input.phase!=SCRIPT_CHECKPOINT_UNSENT || now<s_checkpoint_input.deadline)
+        return;
+    if (s_frame_job.has_touch && checkpoint_touch_current()) {
+        script_host_touch_t expired;
+        (void)script_host_take_touch(&s_touch_queue,&expired);
+    }
+    const lua_app_input_t *input=&s_checkpoint_input.input;
+    if (input->intent && input->intent==s_input.intent && input->consent==s_input.consent) {
+        /* An expired gesture has not run. Keep the token closed to an
+         * automatic native fallback; a subsequent gesture gets its own input. */
+        s_last_consent=(lua_app_request_t){.action=input->intent,.handle=input->consent};
+        if (input->intent==LUA_APP_INVITE) s_dispatched_invite=input->consent;
+        s_input.intent=LUA_APP_NO_ACTION;
+        s_input.consent=0;
+        s_input.receipt=s_checkpoint_input.input_scope.sequence;
+        s_input.receipt_status=SCRIPT_HOST_STALE;
+    }
+    if ((s_frame_job.has_touch && s_frame_job.touch.click) || input->intent)
+        ESP_LOGW(TAG,"script-input-canceled seq=%" PRIu32 " entry=%" PRIu32 " reason=deadline",
+                 s_checkpoint_input.input_scope.sequence,s_checkpoint_input.input_scope.entry);
+}
+
+static bool drop_checkpoint_display(void)
+{
+    ++s_wall_drops;
+    if (++s_checkpoint_visual_misses>SCRIPT_FRAME_HOLD_LIMIT)
+        return stop_steady_frame("checkpoint-display-miss");
+    atomic_store(&s_loader,SCRIPT_LOADER_ACTIVE);
+    return s_has_frame;
+}
+
+/* Called only after the UI acquired READY. The worker owns no output while
+ * the UI publishes either the business state or the display of that state. */
+static bool receive_checkpoint_frame(uint64_t now)
+{
+    script_frame_job_t *job=&s_frame_job;
+    const uint32_t session=starter_runtime_status_snapshot().session_generation;
+    const script_frame_scope_t current={s_frame_sequence,s_script_entry,s_cached[s_route].generation,session};
+    const lua_app_result_t result=s_frame_result.result;
+    const bool scope=frame_scope_current() && current.entry==job->scope.entry &&
+        current.package==job->scope.package && current.session==job->scope.session &&
+        current.sequence==job->scope.sequence &&
+        (uint32_t)(job->scope.sequence-s_checkpoint_first_sequence)<UINT32_C(0x80000000);
+    if (!scope || s_script_paused || result!=LUA_APP_OK ||
+        now>=script_frame_commit_deadline(job->deadline)) {
+        report_ready_switches(true);
+        trace_frame_stage(job->render_only?"checkpoint-display-rejected":"checkpoint-business-rejected",
+                          SCRIPT_FRAME_READY);
+        trace_steady_cost(true);
+        if (result!=LUA_APP_OK && result!=LUA_APP_EXPIRED && result!=LUA_APP_TIME)
+            return stop_steady_frame(lua_app_result_name(result));
+        return job->render_only?drop_checkpoint_display():hold_steady_frame("checkpoint-business-miss");
+    }
+    if (job->render_only) {
+        app_frame_t *old=&s_frames[s_front],*next=&s_frames[s_front^1U];
+        *next=s_prepared_frame;
+        if (now_us(NULL)>=script_frame_commit_deadline(job->deadline) || !frame_layout_current() ||
+            starter_runtime_status_snapshot().session_generation!=job->scope.session)
+            return drop_checkpoint_display();
+        invalidate_frame_diff(old,next);
+        s_front^=1U;
+        ++s_steps;
+        s_checkpoint_visual_misses=0;
+        const uint32_t age=now-job->queued;
+        if (age>s_frame_profile.publish_max_us) s_frame_profile.publish_max_us=age;
+        sample_complete_frame(now);
+        atomic_store(&s_loader,SCRIPT_LOADER_ACTIVE);
+        return true;
+    }
+    const lua_app_input_t *input=&job->input;
+    const lua_app_request_t request=s_prepared_frame.request;
+    if (!checkpoint_touch_current() || input->intent!=s_input.intent ||
+        input->consent!=s_input.consent || (request.ticket && s_prepared_frame.send) ||
+        !script_checkpoint_commit(&s_checkpoint_input,s_frame_result.scope,current,now_us(NULL),
+            &s_checkpoint_proposal,&s_checkpoint_scene,&s_prepared_frame))
+        return hold_steady_frame("checkpoint-input-changed");
+
+    if (job->has_touch) {
+        script_host_touch_t consumed;
+        (void)script_host_take_touch(&s_touch_queue,&consumed);
+    }
+    if (input->intent) {
+        s_last_consent=(lua_app_request_t){.action=input->intent,.handle=input->consent};
+        if (input->intent==LUA_APP_INVITE) s_dispatched_invite=input->consent;
+    }
+    s_input.intent=LUA_APP_NO_ACTION;
+    s_input.consent=0;
+    s_input.key=s_input.platform_event=0;
+    memcpy(s_words,s_prepared_frame.state,sizeof(s_words));
+    checkpoint(now,false);
+
+    /* An ESP_OK here means the bounded runtime adapter accepted the offer.
+     * Without a completion witness it stays pending and expires unknown. */
+    if (request.ticket) {
+        const esp_err_t offered=frame_effects_current() && s_channel && s_channel->control_until
+            ? s_channel->control_until(&request,checkpoint_rtc_scope(current),job->deadline):ESP_ERR_INVALID_STATE;
+        s_input.receipt=request.ticket;
+        s_input.receipt_status=offered==ESP_OK?SCRIPT_HOST_SUBMITTED:
+            (offered==ESP_ERR_INVALID_STATE?SCRIPT_HOST_STALE:SCRIPT_HOST_BUSY);
+        if (offered!=ESP_OK)
+            (void)script_checkpoint_receipt(&s_checkpoint_input,current,SCRIPT_CHECKPOINT_RTC,request.ticket,false);
+    }
+    if (s_prepared_frame.send) {
+        const esp_err_t offered=frame_effects_current() && s_channel && s_channel->offer
+            ? s_channel->offer(s_program.id,s_prepared_frame.message,checkpoint_rtc_scope(current),job->deadline)
+            :ESP_ERR_INVALID_STATE;
+        s_next_send_us=now+SCRIPT_SEND_US;
+        /* Offer is a terminal local disposition for a best-effort message.
+         * An accepted slot may expire or drop under SDK pressure. It cannot
+         * be overwritten by another offer or used to infer peer delivery. */
+        (void)offered;
+        (void)script_checkpoint_receipt(&s_checkpoint_input,current,SCRIPT_CHECKPOINT_MESSAGE,0,false);
+    }
+    s_wall_streak=0;
+    if (s_frame_result.timing.wall_us>s_max_step_us) s_max_step_us=s_frame_result.timing.wall_us;
+    const uint64_t spent=s_frame_result.timing.has_cpu?s_frame_result.timing.cpu_us:
+        s_frame_result.timing.wall_us;
+    if (spent>=SCRIPT_WORK_CPU_US || now_us(NULL)>=script_frame_commit_deadline(job->deadline))
+        return drop_checkpoint_display();
+    memcpy(job->words,s_words,sizeof(job->words));
+    job->render_only=true;
+    job->cpu_remaining=SCRIPT_WORK_CPU_US-spent;
+    notify_steady_worker();
+    return true;
+}
+#endif
+
 static bool receive_steady_frame(void)
 {
     const uint64_t now=now_us(NULL);
@@ -356,6 +541,9 @@ static bool receive_steady_frame(void)
     if (compare_is_replay(s_frame_job.comparison_mode)) return receive_compare_replay(now);
 #endif
     record_worker_profile(now);
+#ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
+    if (s_frame_job.checkpoint_job) return receive_checkpoint_frame(now);
+#endif
     const lua_app_result_t result=s_frame_result.result;
     if (result!=LUA_APP_OK && !s_frame_result.skipped) {
         if (now>=s_frame_job.deadline && !atomic_load(&s_frame_trace.cutoff))
@@ -460,6 +648,10 @@ static bool service_steady_frame(void)
     unsigned stage=atomic_load(&s_loader);
     if (stage==SCRIPT_FRAME_QUEUED && now>=script_frame_commit_deadline(s_frame_job.deadline) &&
         atomic_compare_exchange_strong(&s_loader,&stage,SCRIPT_LOADER_ACTIVE)) {
+#ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
+        if (s_frame_job.checkpoint_job)
+            return s_frame_job.render_only?drop_checkpoint_display():hold_steady_frame("checkpoint-queue-miss");
+#endif
 #ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
         if (compare_is_replay(s_frame_job.comparison_mode)) {
             compare_finish("queue");
@@ -486,6 +678,9 @@ static bool service_steady_frame(void)
         if (atomic_compare_exchange_strong(&s_loader,&stage,SCRIPT_FRAME_REVOKED)) {
             atomic_store(&s_frame_trace.cutoff,frame_stamp(now));
             trace_frame_stage("cutoff-pre-vm",SCRIPT_FRAME_REVOKED);
+#ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
+            if (s_frame_job.checkpoint_job) return s_has_frame;
+#endif
 #ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
             if (compare_is_replay(s_frame_job.comparison_mode)) {
                 compare_finish("worker-deadline");
@@ -514,6 +709,15 @@ static bool service_steady_frame(void)
     }
     if (stage==SCRIPT_FRAME_RUNNING) {
         if (now>=s_frame_job.deadline && atomic_load(&s_loader)==SCRIPT_FRAME_RUNNING) {
+#ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
+            if (s_frame_job.checkpoint_job && now-s_frame_job.deadline<SCRIPT_PUBLISH_US) {
+                if (!atomic_load(&s_frame_trace.cutoff)) {
+                    atomic_store(&s_frame_trace.cutoff,frame_stamp(now));
+                    trace_frame_stage("checkpoint-cutoff-running",SCRIPT_FRAME_RUNNING);
+                }
+                return s_has_frame;
+            }
+#endif
 #ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
             if (compare_is_replay(s_frame_job.comparison_mode)) {
                 compare_finish("worker-deadline");
@@ -547,6 +751,26 @@ bool starter_script_step(void)
     if (s_loading) return finish_startup();
     if (!service_steady_frame()) return false;
     const uint64_t now=now_us(NULL);
+#ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
+    if (s_checkpoint_entry && atomic_load(&s_loader)==SCRIPT_LOADER_ACTIVE) {
+        bool applied;
+        if ((s_checkpoint_input.awaiting&SCRIPT_CHECKPOINT_RTC) &&
+            now<s_checkpoint_input.deadline &&
+            starter_runtime_aquarium_script_receipt(checkpoint_rtc_scope(s_checkpoint_input.input_scope),
+                s_checkpoint_input.request_ticket,&applied) &&
+            script_checkpoint_receipt(&s_checkpoint_input,s_checkpoint_input.input_scope,
+                SCRIPT_CHECKPOINT_RTC,s_checkpoint_input.request_ticket,applied))
+            s_input.receipt_status=applied?SCRIPT_HOST_OK:SCRIPT_HOST_STALE;
+        const unsigned awaiting=s_checkpoint_input.awaiting;
+        cancel_expired_checkpoint_input(now);
+        if (script_checkpoint_retire(&s_checkpoint_input,now) &&
+            (awaiting&SCRIPT_CHECKPOINT_RTC) && s_input.receipt==s_checkpoint_input.request_ticket &&
+            s_input.receipt_status==SCRIPT_HOST_SUBMITTED)
+            s_input.receipt_status=SCRIPT_HOST_OUTCOME_UNKNOWN;
+        s_pause_pending=false;
+        if (s_checkpoint_input.phase!=SCRIPT_CHECKPOINT_EMPTY) return s_has_frame;
+    }
+#endif
     unsigned period=SCRIPT_MIN_UPDATE_US;
 #ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
     if (compare_replay_requested()) period=COMPARE_REPLAY_PERIOD_US;

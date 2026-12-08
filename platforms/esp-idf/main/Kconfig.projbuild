@@ -17,6 +17,14 @@ config STARTER_SCRIPT_DISPLAY_COMPARE
         Enable short local comparison windows and post-window frame export.
         Production display and script behavior remains the startup default.
 
+config STARTER_SCRIPT_CHECKPOINT_AQUARIUM
+    bool "Enable the verified aquarium revision 6 checkpoint package"
+    default n
+    depends on STARTER_DUAL_SCRIPT_APP
+    help
+        Only the exact firmware-owned source package enables the two-role
+        aquarium. Previously installed Lua packages keep their existing path.
+
 config STARTER_SCRIPT_MICROPYTHON
     bool "Optional MicroPython compatibility interpreter"
     default n

@@ -24,6 +24,24 @@ static bool service_package_trial(void)
     trial.engine.deadline_us=s_trial.deadline;
     trial.engine.is_canceled=trial_canceled;
     lua_compiled_output_t output={0};
+#ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
+    if (is_checkpoint_source(&s_trial.program)) {
+        script_engine_t render={0};
+        lua_app_checkpoint_t proposed;
+        const int32_t words[LUA_APP_SAVE_WORDS]={0};
+        const app_input_t in={.x=-1,.y=-1,.remote=-1,.lifecycle=SCRIPT_START};
+        app_frame_t frame;
+        s_trial.result=prepare_checkpoint_pair(&trial.engine,&render,&s_trial.program,&in,words,
+            &proposed,&frame,s_trial.deadline,trial_canceled);
+        script_engine_close(&render);
+        close_app(&trial);
+        s_trial.compiled_size=0;
+        state=SCRIPT_TRIAL_RUNNING;
+        if (!atomic_compare_exchange_strong(&s_trial_state,&state,SCRIPT_TRIAL_DONE))
+            atomic_store(&s_trial_state,SCRIPT_TRIAL_IDLE);
+        return true;
+    }
+#endif
     if (s_trial.program.engine==SCRIPT_HOST_LUA && !s_trial.program.builtin_bytecode) {
         output=begin_compiled();
         trial.engine.compiled_output=&output;

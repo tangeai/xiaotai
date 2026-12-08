@@ -7,6 +7,9 @@
 #ifdef CONFIG_STARTER_LUA_APP
 #include "xiaotai_lua_app.h"
 #endif
+#ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
+#include "starter_runtime.h"
+#endif
 
 typedef enum {SCRIPT_LOCAL, SCRIPT_COMPANION, SCRIPT_ROUTES} starter_script_route_t;
 typedef struct {
@@ -17,6 +20,12 @@ typedef struct {
     esp_err_t (*control)(const lua_app_request_t *request);
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
     bool (*current)(const lua_app_input_t *input);
+#ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
+    esp_err_t (*offer)(const char id[XAP_ID_SIZE],int32_t value,starter_aquarium_script_scope_t scope,
+                       uint64_t deadline_us);
+    esp_err_t (*control_until)(const lua_app_request_t *request,starter_aquarium_script_scope_t scope,
+                              uint64_t deadline_us);
+#endif
 #endif
 #endif
 } starter_script_channel_t;

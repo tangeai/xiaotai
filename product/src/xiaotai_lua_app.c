@@ -638,7 +638,10 @@ lua_app_result_t lua_app_open_measured(lua_app_t *app,const lua_app_package_t *p
         .checkpoint_role=stats->checkpoint_role};
     lua_app_package_t source=*package;
     char *expanded=NULL;
-    script_load_begin(stats,SCRIPT_LOAD_UNPACK,clock(context));
+    const uint64_t start=clock(context);
+    script_load_begin(stats,SCRIPT_LOAD_UNPACK,start);
+    stats->total_cpu_start=stats->cpu_started;
+    stats->total_wall_start=start;
     lua_app_result_t status=script_load_check(stats,stats->started,8000);
     if (status==LUA_APP_OK && package->expanded_length) {
         expanded=allocate(app,NULL,0,package->expanded_length);

@@ -498,6 +498,49 @@ static bool aqua_script_current(const lua_app_input_t *input)
     return input->session==view->visit_generation && input->invite==view->approval_generation &&
            input->phase==view->phase && input->mic==view->mic_enabled;
 }
+#ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
+static esp_err_t aqua_script_offer(const char id[XAP_ID_SIZE],int32_t value,
+                                    starter_aquarium_script_scope_t scope,uint64_t deadline_us)
+{
+    return starter_runtime_aquarium_script_offer(s_aqua_latest_view.visit_generation,id,value,scope,deadline_us);
+}
+
+static esp_err_t aqua_script_control_until(const lua_app_request_t *request,starter_aquarium_script_scope_t scope,
+                                          uint64_t deadline_us)
+{
+    aquarium_view_t view;
+    if (!starter_runtime_aquarium_snapshot(&view)) return ESP_ERR_INVALID_STATE;
+    const starter_product_contact_t *target=NULL;
+    starter_aquarium_action_t action;
+    bool mic=false;
+    switch (request->action) {
+    case LUA_APP_INVITE:
+        if (!s_script_visit.token || request->handle!=s_script_visit.token ||
+            monotonic_ms()>s_script_visit.deadline || view.phase!=AQUARIUM_HOME)
+            return ESP_ERR_INVALID_STATE;
+        s_script_visit.token=0;
+        target=&s_script_visit.target;
+        action=STARTER_AQUARIUM_VISIT;
+        break;
+    case LUA_APP_ACCEPT:
+    case LUA_APP_REJECT:
+        if (request->handle!=view.approval_generation) return ESP_ERR_INVALID_STATE;
+        action=request->action==LUA_APP_ACCEPT?STARTER_AQUARIUM_ACCEPT:STARTER_AQUARIUM_REJECT;
+        break;
+    case LUA_APP_CANCEL: action=STARTER_AQUARIUM_CANCEL; break;
+    case LUA_APP_LEAVE:
+    case LUA_APP_MUTE:
+    case LUA_APP_UNMUTE:
+        if (request->handle!=view.visit_generation) return ESP_ERR_INVALID_STATE;
+        action=request->action==LUA_APP_LEAVE?STARTER_AQUARIUM_RETURN:STARTER_AQUARIUM_MIC;
+        mic=request->action==LUA_APP_UNMUTE;
+        break;
+    default: return ESP_ERR_NOT_SUPPORTED;
+    }
+    return starter_runtime_aquarium_script_control(action,request->handle,mic,target,
+                                                   scope,request->ticket,deadline_us);
+}
+#endif
 #endif
 
 static const starter_script_channel_t s_aqua_script_channel = {
@@ -507,6 +550,10 @@ static const starter_script_channel_t s_aqua_script_channel = {
     .session = aqua_script_session, .control = aqua_script_control,
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
     .current = aqua_script_current,
+#ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
+    .offer = aqua_script_offer,
+    .control_until = aqua_script_control_until,
+#endif
 #endif
 #endif
 };

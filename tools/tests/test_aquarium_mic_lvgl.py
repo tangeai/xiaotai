@@ -15,6 +15,16 @@ class AquariumMicLvgl(unittest.TestCase):
     def test_touch_and_visit_lifecycle(self):
         self.run_replay()
 
+    def test_checkpoint_channel_is_bounded_and_never_retries(self):
+        runtime = ROOT / "platforms/esp-idf/components/starter_runtime/src"
+        source = Path(__file__).with_name("test_aquarium_checkpoint_channel.c")
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / "channel"
+            subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=gnu11",
+                            "-Wall", "-Wextra", "-Werror", "-I" + str(runtime),
+                            source, "-o", binary], check=True)
+            subprocess.run([binary], check=True)
+
     def test_lua_and_native_production_draw_capture(self):
         with tempfile.TemporaryDirectory() as directory:
             destination = Path(directory)

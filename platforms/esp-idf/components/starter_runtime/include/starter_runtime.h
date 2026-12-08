@@ -36,6 +36,17 @@ bool starter_runtime_aquarium_snapshot(aquarium_view_t *view);
 #if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
 bool starter_runtime_aquarium_script_read(uint32_t generation, const char id[6], int32_t *value);
 void starter_runtime_aquarium_script_write(uint32_t generation, const char id[6], int32_t value);
+#ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
+typedef struct {
+    uint32_t sequence,entry,package,session;
+} starter_aquarium_script_scope_t;
+/* ESP_OK is local admission only. Neither API acknowledges peer delivery. */
+void starter_runtime_aquarium_script_mount(uint32_t entry,uint32_t package,uint32_t first_sequence);
+esp_err_t starter_runtime_aquarium_script_offer(uint32_t generation,const char id[6],int32_t value,
+    starter_aquarium_script_scope_t scope,uint64_t deadline_us);
+bool starter_runtime_aquarium_script_receipt(starter_aquarium_script_scope_t scope,
+                                             uint32_t ticket,bool *applied);
+#endif
 #endif
 #endif
 
@@ -72,6 +83,11 @@ typedef struct {
     char wx_model_id[65];
 } starter_product_contact_t;
 #ifdef CONFIG_STARTER_AQUARIUM
+#ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
+esp_err_t starter_runtime_aquarium_script_control(starter_aquarium_action_t action,uint32_t handle,
+    bool enabled,const starter_product_contact_t *target,starter_aquarium_script_scope_t scope,
+    uint32_t ticket,uint64_t deadline_us);
+#endif
 esp_err_t starter_runtime_aquarium_visit_target(const starter_product_contact_t *target);
 esp_err_t starter_runtime_aquarium_feed_at(uint16_t x,uint16_t y);
 #endif

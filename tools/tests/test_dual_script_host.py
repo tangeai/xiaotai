@@ -71,12 +71,45 @@ class DualScriptHost(unittest.TestCase):
                 file = work / f"aquarium-{engine}.xsa"
                 file.write_bytes(pack(engine, "aquarm", 5 if engine == "lua" else 2, source.read_bytes(), 1))
                 files.append(file)
+            self.replay_aquarium_checkpoint(work, c, flags, lua, src, tests, compiler, files[0])
             subprocess.run([binary, *files, built_in], check=True, timeout=30)
             self.replay_console(work, c, flags, lua, python, sources[:-1], files, built_in)
             lua_sources = [path for path in sources[:-1]
                            if python not in path.parents and path.name != "xiaotai_python_app.c"]
             self.replay_console(work, c, [*flags, "-DXIAOTAI_SCRIPT_LUA_ONLY"], lua, python,
                                 lua_sources, files, built_in, lua_only=True)
+
+    def replay_aquarium_checkpoint(self, work, cc, flags, lua, src, tests, compiler, legacy):
+        source = ROOT / "product/lua_apps/aquarium_checkpoint.lua"
+        package = work / "aquarium-checkpoint.xsa"
+        business, render = (work / f"aquarium-{role}.lua" for role in ("business", "render"))
+        subprocess.run([sys.executable, ROOT / "tools/firmware/aquarium_checkpoint_package.py",
+                        source, package, "--business", business, "--render", render], check=True)
+        verify(package.read_bytes(), hashlib.sha256(package.read_bytes()).hexdigest())
+        chunks = []
+        for module in (business, render):
+            chunk = module.with_suffix(".luac")
+            subprocess.run([compiler, module, chunk], check=True)
+            chunks.append(chunk)
+        fixture = work / "aquarium-checkpoint"
+        subprocess.run([*cc, *flags, "-DLUAI_MAXCCALLS=24", "-DXIAOTAI_SCRIPT_LUA_ONLY",
+                        "-I" + str(lua), *sorted(lua.glob("*.c")),
+                        src / "xiaotai_lua_app.c", src / "xiaotai_script_host.c",
+                        src / "xiaotai_script_engine.c", tests / "test_aquarium_checkpoint.c",
+                        "-pthread", "-lm", "-o", fixture], check=True)
+        subprocess.run([fixture, legacy, package, *chunks], check=True, timeout=30)
+
+        steady = (ROOT / "platforms/esp-idf/components/starter_product/src/starter_script_steady.inc").read_text()
+        (work / "ui-production.inc").write_text("\n".join(function(steady, name) for name in (
+            "checkpoint_rtc_scope", "checkpoint_touch_current", "cancel_expired_checkpoint_input",
+            "drop_checkpoint_display", "receive_checkpoint_frame")))
+        ui_fixture = work / "aquarium-checkpoint-ui"
+        subprocess.run([*cc, *flags, "-DLUAI_MAXCCALLS=24", "-DXIAOTAI_SCRIPT_LUA_ONLY",
+                        "-I" + str(lua), "-I" + str(work), *sorted(lua.glob("*.c")),
+                        src / "xiaotai_lua_app.c", src / "xiaotai_script_host.c",
+                        src / "xiaotai_script_engine.c", ROOT / "tools/tests/test_aquarium_checkpoint_ui.c",
+                        "-lm", "-o", ui_fixture], check=True)
+        subprocess.run([ui_fixture], check=True, timeout=30)
 
     def replay_console(self, work, cc, flags, lua, python, sources, files, built_in, lua_only=False):
         components = ROOT / "platforms/esp-idf/components"

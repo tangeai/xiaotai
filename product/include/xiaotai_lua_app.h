@@ -139,6 +139,8 @@ typedef struct {
     size_t peak, compile_peak;
     bool cpu_missing, hook_expired, time_sections, rom_source_reused, vm_not_entered;
     lua_app_checkpoint_role_t checkpoint_role;
+    unsigned total_cpu_limit;
+    uint64_t total_cpu_start,total_wall_start;
 } script_load_stats_t;
 
 typedef struct {
@@ -200,6 +202,8 @@ static inline lua_app_result_t script_load_wait_check(const script_load_stats_t 
     if ((stats->deadline_us && now>=stats->deadline_us) ||
         (stats->is_canceled && stats->is_canceled())) return LUA_APP_EXPIRED;
     if (stats->probe_cpu && !stats->cpu_missing) return LUA_APP_OK;
+    if (stats->total_cpu_limit && now-stats->total_wall_start>stats->total_cpu_limit)
+        return LUA_APP_TIME;
     const unsigned wall_quota=stats->step_wall_us?stats->step_wall_us:quota;
     return now-stats->started>wall_quota?LUA_APP_TIME:LUA_APP_OK;
 }
@@ -214,7 +218,9 @@ static inline lua_app_result_t script_load_budget(script_load_stats_t *stats,
     const lua_app_result_t wait=script_load_wait_check(stats,now,quota);
     if (wait!=LUA_APP_OK) return wait;
     if (stats->probe_cpu && !stats->cpu_missing)
-        return stats->cpu_elapsed>quota?LUA_APP_CPU_TIME:LUA_APP_OK;
+        return stats->cpu_elapsed>quota ||
+            (stats->total_cpu_limit && cpu-stats->total_cpu_start>stats->total_cpu_limit)
+            ? LUA_APP_CPU_TIME:LUA_APP_OK;
     return LUA_APP_OK;
 }
 
