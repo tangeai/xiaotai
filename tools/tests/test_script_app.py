@@ -23,6 +23,104 @@ from script_app import USBConsole, build, console_commands, install_usb, verify
 
 
 class ScriptAppTest(unittest.TestCase):
+    def test_dual_startup_handoff_and_quarantine_scope(self):
+        source = (ESP / "starter_product/src/starter_script_app.c").read_text()
+        funcs = ("quarantined", "publish_startup", "starter_script_detach", "finish_startup")
+        implementation = "\n".join(function(source, name) for name in funcs)
+        run_c(r'''
+#include "xiaotai_lua_app.h"
+#include <assert.h>
+#include <stdatomic.h>
+#include <inttypes.h>
+#include <string.h>
+#define CONFIG_STARTER_DUAL_SCRIPT_APP 1
+#define ESP_LOGI(...) ((void)0)
+#define ESP_LOGW(...) ((void)0)
+#define SCRIPT_HOST_PYTHON 2
+enum { SCRIPT_LOADER_IDLE, SCRIPT_LOADER_QUEUED, SCRIPT_LOADER_READY, SCRIPT_LOADER_CANCELED };
+typedef struct {char version[32];} description_t;
+static description_t fw={"build.240"};
+static description_t *esp_app_get_description(void) {return &fw;}
+typedef struct {uint8_t digest[32]; uint32_t generation;} script_record_t;
+static struct {char version[32];uint8_t digest[32];uint32_t generation;} s_quarantine;
+typedef struct {int engine;} vm_t;
+static vm_t s_vm;
+static lua_app_package_t s_program,s_load_program;
+static atomic_uint s_loader;
+static void *s_canvas,*s_channel,*s_script_task,*s_loader_task;
+static bool s_loading,s_has_frame;
+static unsigned s_route,s_steps,s_failures;
+static uint64_t tick,s_started_us,s_load_done,s_load_queued,s_load_handoff_us;
+static lua_app_result_t s_load_result;
+static unsigned queues,closes,rejected,checkpoints,stack_binds;
+static uint64_t now_us(void *unused) {(void)unused;return tick;}
+static void xTaskNotifyGive(void *unused) {(void)unused;++queues;}
+static void notify_lifecycle(unsigned lifecycle) {(void)lifecycle;}
+#define SCRIPT_EXIT 3
+static void checkpoint(uint64_t now,bool leaving) {(void)now;assert(leaving);++checkpoints;}
+static void close_app(vm_t *app) {(void)app;++closes;}
+static void *script_stack_top(void) {return &tick;}
+static void script_engine_set_stack_top(const int *engine,void *top)
+    {(void)engine;assert(top==&tick);++stack_binds;}
+static void reject_package(unsigned r,lua_app_result_t value)
+    {(void)r;assert(value==LUA_APP_MEMORY);++rejected;}
+static void attach(unsigned language) {
+    s_canvas=&tick;
+    s_program.engine=language;
+    s_loading=true;
+    s_started_us=tick;
+}
+''' + implementation + r'''
+int main(void)
+{
+    script_record_t record={.generation=1,.digest={42}};
+    s_quarantine.generation=1;
+    strcpy(s_quarantine.version,"build.237");
+    memcpy(s_quarantine.digest,record.digest,32);
+    assert(!quarantined(&record));
+    strcpy(s_quarantine.version,fw.version);
+    assert(quarantined(&record));
+    record.digest[0]=43;
+    assert(!quarantined(&record));
+
+    /* A busy worker must not make the rendering tick wait or consume the VM. */
+    tick=100;
+    attach(1);
+    assert(!finish_startup() && queues==1 && s_load_queued==100);
+    assert(!finish_startup() && !closes);
+    starter_script_detach();
+    assert(atomic_load(&s_loader)==SCRIPT_LOADER_CANCELED && !closes && !checkpoints);
+    attach(2);
+    assert(!finish_startup() && queues==1);
+    publish_startup(); /* stale result is discarded before accepting the swap */
+    assert(closes==1 && atomic_load(&s_loader)==SCRIPT_LOADER_IDLE);
+    assert(!finish_startup() && queues==2 && s_load_program.engine==2);
+
+    s_load_result=LUA_APP_MEMORY;
+    s_load_done=tick;
+    publish_startup();
+    assert(!finish_startup() && s_failures==1 && rejected==1 && !s_canvas);
+    assert(closes==2 && !checkpoints);
+
+    attach(2);
+    assert(!finish_startup() && queues==3);
+    tick+=300001;
+    assert(!finish_startup() && atomic_load(&s_loader)==SCRIPT_LOADER_CANCELED);
+    publish_startup();
+    assert(closes==3 && !stack_binds);
+
+    attach(2);
+    assert(!finish_startup() && queues==4);
+    s_load_result=LUA_APP_OK;
+    s_load_done=tick;
+    publish_startup();
+    tick+=20;
+    assert(finish_startup() && stack_binds==1 && s_load_handoff_us==20);
+    return 0;
+}
+''',
+              include_dirs=[ROOT / "product/include"], cflags=["-Wno-unused-variable"])
+
     def test_product_metrics_use_task_context_and_identify_unavailable_cpu_time(self):
         source = (ESP / "starter_product/src/starter_product.c").read_text()
         metrics_start = source.index("enum { SCRIPT_METRIC_BUCKET_MS")

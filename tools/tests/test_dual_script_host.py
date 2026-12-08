@@ -46,7 +46,7 @@ class DualScriptHost(unittest.TestCase):
             binary = work / "dual"
             subprocess.run([*c, *flags, "-DLUAI_MAXCCALLS=24", "-DXIAOTAI_SCRIPT_TEST_DIAGNOSTIC",
                            *("-I" + str(path) for path in (lua, python, python / "port")),
-                           *map(str, sources), "-lm", "-o", str(binary)], check=True)
+                           *map(str, sources), "-pthread", "-lm", "-o", str(binary)], check=True)
             files = []
             for engine, extension in (("lua", "lua"), ("python", "py")):
                 source = ROOT / f"product/{engine}_apps/aquarium.{extension}"

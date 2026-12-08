@@ -20,6 +20,8 @@
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
 #include "esp_heap_caps.h"
 #include "esp_cpu.h"
+#include "esp_app_desc.h"
+#include "freertos/idf_additions.h"
 #include "xiaotai_script_engine.h"
 #define SCRIPT_NAMESPACE "scriptdual"
 extern const uint8_t aquarium_default_start[] asm("_binary_aquarium_default_xsa_start");
@@ -31,7 +33,15 @@ typedef struct {
 static script_host_pointer_t s_pointer;
 static script_host_input_queue_t s_touch_queue;
 static TaskHandle_t s_script_task;
-static bool s_script_paused,s_script_fault;
+static bool s_script_paused,s_script_fault,s_loading;
+enum { SCRIPT_LOADER_IDLE, SCRIPT_LOADER_QUEUED, SCRIPT_LOADER_READY, SCRIPT_LOADER_CANCELED };
+enum { SCRIPT_STACK_BYTES=16*1024 };
+static TaskHandle_t s_loader_task;
+static atomic_uint s_loader;
+static uint64_t s_load_queued,s_load_done,s_load_wait_us,s_load_handoff_us;
+static lua_app_result_t s_load_result;
+static lua_app_package_t s_load_program;
+static script_load_stats_t s_last_load;
 #else
 #define SCRIPT_NAMESPACE "luaapp"
 typedef lua_app_t active_app_t;
@@ -80,7 +90,13 @@ static script_record_t s_cached[SCRIPT_ROUTES], s_upload;
 static uint32_t s_rejected_generation[SCRIPT_ROUTES];
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
 static uint32_t s_max_generation[SCRIPT_ROUTES];
-static atomic_uint s_rejection_due;
+typedef struct {
+    char version[32];
+    uint8_t digest[32];
+    uint32_t generation;
+} script_quarantine_t;
+static script_quarantine_t s_quarantine;
+static QueueHandle_t s_quarantine_queue;
 #endif
 static uint8_t s_slot[SCRIPT_ROUTES];
 static starter_script_route_t s_upload_route;
@@ -119,24 +135,27 @@ static uint64_t now_us(void *unused)
     return esp_timer_get_time();
 }
 
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+static void *script_stack_top(void)
+{
+    uintptr_t low=(uintptr_t)xTaskGetStackStart(NULL);
+    uintptr_t sp=(uintptr_t)esp_cpu_get_sp();
+    uintptr_t high=low+SCRIPT_STACK_BYTES;
+    return sp>low && sp<high?(void *)high:NULL;
+}
+#endif
+
 #ifdef CONFIG_STARTER_LUA_APP
 static lua_app_result_t open_app(active_app_t *app,const lua_app_package_t *package)
 {
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    app->engine.load=(script_load_stats_t){0};
     void *top=NULL;
     if (package->engine==SCRIPT_HOST_PYTHON) {
+        top=script_stack_top();
+        if (!top) return LUA_APP_INVALID;
         app->arena=heap_caps_malloc(LUA_APP_MEMORY_MAX,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
         if (!app->arena) return LUA_APP_MEMORY;
-        // Only the 16 KiB LVGL and console tasks call this path.
-        uintptr_t low=(uintptr_t)xTaskGetStackStart(NULL);
-        uintptr_t sp=(uintptr_t)esp_cpu_get_sp();
-        uintptr_t high=low+(16U*1024U)-64U;
-        if (sp<=low || sp>=high) {
-            free(app->arena);
-            app->arena=NULL;
-            return LUA_APP_INVALID;
-        }
-        top=(void *)high;
     }
     lua_app_result_t result=script_engine_open(&app->engine,package,now_us,NULL,app->arena,top);
     if (result!=LUA_APP_OK) {
@@ -252,6 +271,15 @@ static bool verify(const script_record_t *record, size_t bytes, app_package_t *p
     return !memcmp(record->digest, digest, sizeof(digest));
 }
 
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+static bool quarantined(const script_record_t *record)
+{
+    return record->generation && record->generation==s_quarantine.generation &&
+        !strncmp(s_quarantine.version,esp_app_get_description()->version,sizeof(s_quarantine.version)) &&
+        !memcmp(record->digest,s_quarantine.digest,sizeof(record->digest));
+}
+#endif
+
 static void load_cached_package(nvs_handle_t handle, starter_script_route_t route)
 {
     for (unsigned slot = 0; slot < 2; ++slot) {
@@ -261,7 +289,7 @@ static void load_cached_package(nvs_handle_t handle, starter_script_route_t rout
             !verify(&s_upload, bytes, &program)) continue;
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
         if (s_upload.generation>s_max_generation[route]) s_max_generation[route]=s_upload.generation;
-        if (s_upload.generation==s_rejected_generation[route]) continue;
+        if (quarantined(&s_upload)) continue;
 #endif
         if (s_upload.generation<=s_cached[route].generation) continue;
         s_cached[route] = s_upload;
@@ -317,12 +345,55 @@ static bool load_default_package(script_record_t *record)
 #endif
 
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
-static void reject_package(starter_script_route_t route)
+static void reject_package(starter_script_route_t route,lua_app_result_t reason)
 {
     s_rejected_generation[route]=s_cached[route].generation;
-    if (route==SCRIPT_COMPANION) {
-        atomic_store(&s_rejection_due,s_cached[route].generation);
-        xTaskNotifyGive(s_save_task);
+    /* Heap admission or a wall miss may be temporary. Stay native for this
+     * boot without quarantining a package across reboots. */
+    if (route!=SCRIPT_COMPANION || reason==LUA_APP_MEMORY || reason==LUA_APP_TIME) return;
+    const script_record_t *record=&s_cached[route];
+    snprintf(s_quarantine.version,sizeof(s_quarantine.version),"%s",esp_app_get_description()->version);
+    memcpy(s_quarantine.digest,record->digest,sizeof(record->digest));
+    s_quarantine.generation=record->generation;
+    xQueueOverwrite(s_quarantine_queue,&s_quarantine);
+    xTaskNotifyGive(s_save_task);
+}
+
+static void publish_startup(void)
+{
+    unsigned expected=SCRIPT_LOADER_QUEUED;
+    if (!atomic_compare_exchange_strong(&s_loader,&expected,SCRIPT_LOADER_READY)) {
+        close_app(&s_vm);
+        atomic_store(&s_loader,SCRIPT_LOADER_IDLE);
+    }
+}
+
+static void script_loader(void *unused)
+{
+    (void)unused;
+    const unsigned caps=MALLOC_CAP_8BIT|MALLOC_CAP_INTERNAL;
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
+        uint64_t start=now_us(NULL);
+        s_load_wait_us=start-s_load_queued;
+        unsigned free_before=heap_caps_get_free_size(caps);
+        unsigned largest=heap_caps_get_largest_free_block(caps);
+        size_t min_before=heap_caps_get_minimum_free_size(caps);
+        s_vm.engine.load=(script_load_stats_t){0};
+        s_load_result=(free_before>=12288U && largest>=4096U)
+            ? open_app(&s_vm,&s_load_program):LUA_APP_MEMORY;
+        s_load_done=now_us(NULL);
+        s_last_load=s_vm.engine.load;
+        ESP_LOGI(TAG,"script-load engine=%u result=%s queue-us=%" PRIu64
+                 " unpack-us=%" PRIu64 " vm-us=%" PRIu64 " compile-us=%" PRIu64
+                 " top-us=%" PRIu64 " wall-us=%" PRIu64 " peak=%zu"
+                 " internal-before=%u largest-before=%u internal-after=%zu boot-min-before=%zu boot-min-after=%zu",
+                 s_load_program.engine,lua_app_result_name(s_load_result),s_load_wait_us,
+                 s_last_load.us[SCRIPT_LOAD_UNPACK],s_last_load.us[SCRIPT_LOAD_VM],
+                 s_last_load.us[SCRIPT_LOAD_COMPILE],s_last_load.us[SCRIPT_LOAD_TOP],
+                 s_load_done-start,s_last_load.peak,free_before,largest,
+                 heap_caps_get_free_size(caps),min_before,heap_caps_get_minimum_free_size(caps));
+        publish_startup();
     }
 }
 #endif
@@ -333,11 +404,11 @@ static void save_task(void *unused)
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
-        uint32_t generation=atomic_exchange(&s_rejection_due,0U);
-        if (generation) {
-            esp_err_t result=store("quarantine",&generation,sizeof(generation));
+        script_quarantine_t rejection;
+        if (xQueueReceive(s_quarantine_queue,&rejection,0)==pdTRUE) {
+            esp_err_t result=store("quarantine2",&rejection,sizeof(rejection));
             ESP_LOGI(TAG,"script-quarantine generation=%" PRIu32 " status=%s",
-                     generation,esp_err_to_name(result));
+                     rejection.generation,esp_err_to_name(result));
         }
 #endif
         for (unsigned route = 0; route < SCRIPT_ROUTES; ++route) {
@@ -369,8 +440,11 @@ esp_err_t starter_script_init(void)
     nvs_handle_t handle;
     if (nvs_open(SCRIPT_NAMESPACE, NVS_READONLY, &handle) == ESP_OK) {
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
-        size_t size=sizeof(s_rejected_generation[SCRIPT_COMPANION]);
-        (void)nvs_get_blob(handle,"quarantine",&s_rejected_generation[SCRIPT_COMPANION],&size);
+        /* A legacy generation-only marker belongs to build.237. Leave it
+         * intact for firmware rollback and use only scoped records here. */
+        size_t size=sizeof(s_quarantine);
+        if (nvs_get_blob(handle,"quarantine2",&s_quarantine,&size)!=ESP_OK ||
+            size!=sizeof(s_quarantine)) s_quarantine=(script_quarantine_t){0};
 #endif
         for (unsigned route = 0; route < SCRIPT_ROUTES; ++route) {
             load_cached_package(handle, route);
@@ -384,8 +458,8 @@ esp_err_t starter_script_init(void)
     }
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
     if (!s_cached[SCRIPT_COMPANION].generation) {
-        if (s_rejected_generation[SCRIPT_COMPANION]!=1)
-            (void)load_default_package(&s_cached[SCRIPT_COMPANION]);
+        if (load_default_package(&s_cached[SCRIPT_COMPANION]) &&
+            quarantined(&s_cached[SCRIPT_COMPANION])) s_cached[SCRIPT_COMPANION].generation=0;
         if (s_max_generation[SCRIPT_COMPANION]<1) s_max_generation[SCRIPT_COMPANION]=1;
     }
 #endif
@@ -393,6 +467,13 @@ esp_err_t starter_script_init(void)
         if (!s_save_queue[route]) s_save_queue[route] = xQueueCreate(1, sizeof(script_save_t));
         if (!s_save_queue[route]) return ESP_ERR_NO_MEM;
     }
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    if (!s_quarantine_queue) s_quarantine_queue=xQueueCreate(1,sizeof(script_quarantine_t));
+    if (!s_quarantine_queue) return ESP_ERR_NO_MEM;
+    if (!s_loader_task && xTaskCreateWithCaps(script_loader,"script_load",SCRIPT_STACK_BYTES,NULL,
+                             tskIDLE_PRIORITY+1,&s_loader_task,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)!=pdPASS)
+        return ESP_ERR_NO_MEM;
+#endif
     if (xTaskCreate(save_task, "script_save", 3072, NULL, 2, &s_save_task) != pdPASS)
         return ESP_ERR_NO_MEM;
     s_ready = true;
@@ -426,7 +507,7 @@ static void checkpoint(uint64_t now, bool leaving)
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
 static void notify_lifecycle(unsigned lifecycle)
 {
-    if (!s_canvas || !s_has_frame || s_script_fault || s_script_task!=xTaskGetCurrentTaskHandle())
+    if (!s_canvas || s_loading || !s_has_frame || s_script_fault || s_script_task!=xTaskGetCurrentTaskHandle())
         return;
     lua_app_input_t input=s_input;
     input.lifecycle=lifecycle;
@@ -455,10 +536,21 @@ void starter_script_detach(void)
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
     notify_lifecycle(SCRIPT_EXIT);
     s_script_task=NULL;
-#endif
-    if (s_canvas) checkpoint(now_us(NULL), true);
+    bool pending=s_loading;
+    s_loading=false;
+    unsigned expected=SCRIPT_LOADER_QUEUED;
+    const bool canceled=pending &&
+        atomic_compare_exchange_strong(&s_loader,&expected,SCRIPT_LOADER_CANCELED);
+    if (!pending && s_canvas) checkpoint(now_us(NULL),true);
+    if (!canceled && atomic_load(&s_loader)!=SCRIPT_LOADER_CANCELED) {
+        close_app(&s_vm);
+        atomic_store(&s_loader,SCRIPT_LOADER_IDLE);
+    }
+#else
+    if (s_canvas) checkpoint(now_us(NULL),true);
 #ifdef CONFIG_STARTER_LUA_APP
     close_app(&s_vm);
+#endif
 #endif
     s_canvas = NULL;
     s_channel = NULL;
@@ -479,15 +571,11 @@ bool starter_script_attach(starter_script_route_t route, lv_obj_t *canvas,
 {
     if (!starter_script_available(route) ||
         !parse(&s_program, s_cached[route].bytes, s_cached[route].size)) return false;
-#ifdef CONFIG_STARTER_LUA_APP
-    lua_app_result_t result = open_app(&s_vm,&s_program);
-    if (result != LUA_APP_OK) {
-#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
-        reject_package(route);
-#else
-        s_rejected_generation[route] = s_cached[route].generation;
-#endif
-        ESP_LOGW(TAG, "open-rejected %.6s reason=%s", s_program.id, lua_app_result_name(result));
+#if defined(CONFIG_STARTER_LUA_APP) && !defined(CONFIG_STARTER_DUAL_SCRIPT_APP)
+    lua_app_result_t result=open_app(&s_vm,&s_program);
+    if (result!=LUA_APP_OK) {
+        s_rejected_generation[route]=s_cached[route].generation;
+        ESP_LOGW(TAG,"open-rejected %.6s reason=%s",s_program.id,lua_app_result_name(result));
         return false;
     }
 #endif
@@ -515,12 +603,18 @@ bool starter_script_attach(starter_script_route_t route, lv_obj_t *canvas,
     s_input.lifecycle=SCRIPT_START;
     s_script_task=xTaskGetCurrentTaskHandle();
     s_script_fault=s_script_paused=false;
+    s_loading=true;
 #endif
     s_started_us = now_us(NULL);
     s_last_step_us = s_next_send_us = s_steps = s_max_step_us = 0;
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    (void)starter_script_step();
+    return true;
+#else
     ESP_LOGI(TAG, "opened %.6s slot=%u generation=%" PRIu32 " value=%" PRId32,
              s_program.id, s_slot[route], s_cached[route].generation, s_words[0]);
     return starter_script_step();
+#endif
 }
 
 static lv_area_t shape_area(const app_shape_t *shape, const lv_area_t *canvas)
@@ -536,11 +630,58 @@ static bool same_shape(const app_shape_t *a, const app_shape_t *b)
            a->color == b->color && a->rounded == b->rounded;
 }
 
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+static bool finish_startup(void)
+{
+    uint64_t now=now_us(NULL);
+    unsigned stage=atomic_load(&s_loader);
+    if (now-s_started_us>300000U) {
+        ESP_LOGW(TAG,"script-load waited too long for renderer, keeping native stage=%u",stage);
+        starter_script_detach();
+        return false;
+    }
+    if (stage==SCRIPT_LOADER_IDLE) {
+        s_load_program=s_program;
+        s_load_queued=s_started_us;
+        atomic_store(&s_loader,SCRIPT_LOADER_QUEUED);
+        xTaskNotifyGive(s_loader_task);
+        return false;
+    }
+    if (stage!=SCRIPT_LOADER_READY) return false;
+    s_load_handoff_us=now_us(NULL)-s_load_done;
+    if (s_load_result!=LUA_APP_OK) {
+        reject_package(s_route,s_load_result);
+        ++s_failures;
+        ESP_LOGW(TAG,"open-rejected %.6s reason=%s phase=%u ui-handoff-us=%" PRIu64,
+                 s_program.id,lua_app_result_name(s_load_result),s_last_load.phase,s_load_handoff_us);
+        starter_script_detach();
+        return false;
+    }
+    if (s_program.engine==SCRIPT_HOST_PYTHON) {
+        void *top=script_stack_top();
+        if (!top) {
+            ++s_failures;
+            starter_script_detach();
+            return false;
+        }
+        script_engine_set_stack_top(&s_vm.engine,top);
+    }
+    s_loading=false;
+    atomic_store(&s_loader,SCRIPT_LOADER_IDLE);
+    s_started_us=now;
+    ESP_LOGI(TAG,"opened %.6s slot=%u generation=%" PRIu32
+             " value=%" PRId32 " ui-handoff-us=%" PRIu64,
+             s_program.id,s_slot[s_route],s_cached[s_route].generation,s_words[0],s_load_handoff_us);
+    return true;
+}
+#endif
+
 bool starter_script_step(void)
 {
     if (!s_canvas) return false;
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
-    if (s_script_paused || s_script_task!=xTaskGetCurrentTaskHandle()) return true;
+    if (s_script_paused || s_script_task!=xTaskGetCurrentTaskHandle()) return s_has_frame;
+    if (s_loading && !finish_startup()) return false;
 #endif
     uint64_t now = now_us(NULL);
     if (s_last_step_us && now - s_last_step_us < SCRIPT_MIN_UPDATE_US) return true;
@@ -598,7 +739,7 @@ bool starter_script_step(void)
     if (result != LUA_APP_OK) {
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
         s_script_fault=true;
-        reject_package(s_route);
+        reject_package(s_route,result);
 #else
         s_rejected_generation[s_route] = s_cached[s_route].generation;
 #endif
@@ -716,6 +857,9 @@ bool starter_script_draw(lv_event_t *event)
 bool starter_script_touch(lv_event_t *event)
 {
     if (!s_canvas || lv_event_get_target(event) != s_canvas) return false;
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    if (s_loading) return false;
+#endif
     lv_indev_t *pointer = lv_indev_get_act();
     if (!pointer || lv_indev_get_type(pointer) != LV_INDEV_TYPE_POINTER) return true;
     lv_area_t canvas;
@@ -738,7 +882,7 @@ bool starter_script_touch(lv_event_t *event)
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
 void starter_script_pointer(lv_event_t *event)
 {
-    if (!s_canvas || s_script_paused || lv_event_get_target(event)!=s_canvas) return;
+    if (!s_canvas || s_loading || s_script_paused || lv_event_get_target(event)!=s_canvas) return;
     lv_event_code_t code=lv_event_get_code(event);
     unsigned gesture=SCRIPT_TOUCH_NONE;
     if (code==LV_EVENT_PRESSED) gesture=SCRIPT_TOUCH_DOWN;
@@ -764,12 +908,17 @@ void starter_script_status(void)
 {
     printf("script active=%u id=%.6s route=%u slot=%u steps=%" PRIu32
            " vm-max-us=%" PRIu32 " failures=%" PRIu32 " state0=%" PRId32
-           " vm-bss=%zu\n", s_canvas != NULL, s_canvas ? s_program.id : "",
+           " vm-bss=%zu\n", s_has_frame, s_canvas ? s_program.id : "",
            s_route, s_slot[s_route], s_steps, s_max_step_us, s_failures, s_words[0],
            sizeof(s_cached) + sizeof(s_upload) + sizeof(s_words) + sizeof(s_frames));
 #ifdef CONFIG_STARTER_LUA_APP
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    const bool owned=!s_loading && atomic_load(&s_loader)==SCRIPT_LOADER_IDLE;
+#else
+    const bool owned=true;
+#endif
     printf("script-vm engine=%u memory-bytes=%zu peak-bytes=%zu cap-bytes=%u max-wall-us=%" PRIu32 "\n",
-           s_program.engine,app_used(&s_vm),app_peak(&s_vm),LUA_APP_MEMORY_MAX,s_max_attempt_us);
+           s_program.engine,owned?app_used(&s_vm):0,owned?app_peak(&s_vm):0,LUA_APP_MEMORY_MAX,s_max_attempt_us);
 #endif
     printf("script-budget wall-drops=%" PRIu32 " wall-streak=%" PRIu32 " wall-miss-limit=%u"
            " vm-wall-attempt-max-us=%" PRIu32 " vm-cpu-us=na\n",
@@ -825,7 +974,11 @@ esp_err_t starter_script_install(void)
     if (!verify(&s_upload, bytes, &program)) return ESP_ERR_INVALID_CRC;
 #ifdef CONFIG_STARTER_LUA_APP
     if (!lvgl_port_lock(100)) return ESP_ERR_TIMEOUT;
-    if (s_canvas) {
+    if (s_canvas
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+        || atomic_load(&s_loader)!=SCRIPT_LOADER_IDLE
+#endif
+    ) {
         lvgl_port_unlock();
         return ESP_ERR_INVALID_STATE;
     }
@@ -896,6 +1049,9 @@ esp_err_t starter_script_install(void)
 #ifdef CONFIG_STARTER_LUA_APP
 bool starter_script_consent(lua_app_action_t action, uint32_t handle)
 {
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    if (s_loading) return false;
+#endif
     if (!handle || !s_canvas || !s_program.rtc || !s_channel || !s_channel->control) return false;
     if (s_input.intent != LUA_APP_NO_ACTION) return true;
     s_input.intent = action;
@@ -926,7 +1082,7 @@ esp_err_t starter_script_rollback(starter_script_route_t route)
     if (!verify(&s_upload, size, &program) ||
         !s_upload.generation || s_upload.generation >= s_cached[route].generation
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
-        || s_upload.generation == s_rejected_generation[route]
+        || quarantined(&s_upload)
 #endif
     )
         return ESP_ERR_INVALID_CRC;

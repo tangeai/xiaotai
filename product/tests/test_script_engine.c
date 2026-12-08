@@ -1,6 +1,9 @@
 #include "xiaotai_script_engine.h"
 #include <assert.h>
 #include <stdio.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <time.h>
 #include <string.h>
 
 static _Alignas(16) uint8_t heap[LUA_APP_MEMORY_MAX];
@@ -18,7 +21,7 @@ static void open_source(script_engine_t *engine,unsigned language,const char *so
 }
 
 static void load_file(const char *path,script_engine_t *engine,uint8_t data[LUA_APP_PACKAGE_MAX+1],
-                      uint64_t *clock)
+                      uint64_t *clock,void *top)
 {
     FILE *source=fopen(path,"rb");
     assert(source);
@@ -26,9 +29,52 @@ static void load_file(const char *path,script_engine_t *engine,uint8_t data[LUA_
     assert(fclose(source)==0);
     lua_app_package_t package;
     assert(script_host_parse(&package,data,size));
-    lua_app_result_t result=script_engine_open(engine,&package,clock_now,clock,heap,stack_top);
+    lua_app_result_t result=script_engine_open(engine,&package,clock_now,clock,heap,top);
     if (result!=LUA_APP_OK) fprintf(stderr,"%s: %s\n",path,lua_app_result_name(result));
     assert(result==LUA_APP_OK);
+}
+
+typedef struct {
+    const script_load_stats_t *stats;
+    script_load_phase_t slow;
+    uint64_t elapsed;
+} startup_clock_t;
+
+static uint64_t startup_clock(void *context)
+{
+    startup_clock_t *clock=context;
+    if (clock->stats->phase==clock->slow && clock->stats->started)
+        clock->elapsed+=50000;
+    return ++clock->elapsed;
+}
+
+static void startup_stages(unsigned language)
+{
+    const char *text=language==SCRIPT_HOST_LUA?"return function() end":"def step():\n pass\n";
+    const lua_app_package_t package={.source=text,.length=strlen(text),.engine=language};
+    script_engine_t engine={0};
+    uint64_t clock=0;
+    assert(script_engine_open(&engine,&package,clock_now,&clock,heap,stack_top)==LUA_APP_OK);
+    assert(engine.load.us[SCRIPT_LOAD_VM]>0 && engine.load.us[SCRIPT_LOAD_COMPILE]>0);
+    assert(engine.load.us[SCRIPT_LOAD_TOP]>0);
+    script_engine_close(&engine);
+    for (script_load_phase_t phase=SCRIPT_LOAD_VM;phase<SCRIPT_LOAD_PHASES;++phase) {
+        startup_clock_t slowed={.stats=&engine.load,.slow=phase};
+        assert(script_engine_open(&engine,&package,startup_clock,&slowed,heap,stack_top)==LUA_APP_TIME);
+        assert(engine.load.phase==phase && engine.load.us[phase]>=50000);
+        script_engine_close(&engine);
+    }
+    const char *large=language==SCRIPT_HOST_LUA
+        ? "local x='abcdef' for i=1,30 do x=x..x end return function() end"
+        : "a='ab'*420000\ndef step():\n pass\n";
+    lua_app_package_t excessive=package;
+    excessive.source=large;
+    excessive.length=strlen(large);
+    assert(script_engine_open(&engine,&excessive,clock_now,&clock,heap,stack_top)==LUA_APP_MEMORY);
+    assert(engine.load.phase==SCRIPT_LOAD_TOP);
+    script_engine_close(&engine);
+    assert(script_engine_open(&engine,&package,clock_now,&clock,heap,stack_top)==LUA_APP_OK);
+    script_engine_close(&engine);
 }
 
 static void fixture(unsigned language)
@@ -142,8 +188,8 @@ static void aquarium(const char *lua,const char *python)
     static uint8_t sources[2][LUA_APP_PACKAGE_MAX+1];
     script_engine_t engines[2]={{0}};
     uint64_t clocks[2]={0};
-    load_file(lua,&engines[0],sources[0],&clocks[0]);
-    load_file(python,&engines[1],sources[1],&clocks[1]);
+    load_file(lua,&engines[0],sources[0],&clocks[0],stack_top);
+    load_file(python,&engines[1],sources[1],&clocks[1],stack_top);
     int32_t saves[2][4]={{0,0,1,0},{0,0,1,0}};
     unsigned fed=0;
     for (unsigned i=0;i<1500;++i) {
@@ -167,7 +213,7 @@ static void aquarium(const char *lua,const char *python)
     script_engine_close(&engines[0]);
     assert(script_engine_open(&engines[0],&(lua_app_package_t){0},clock_now,&clocks[0],heap,stack_top)==LUA_APP_INVALID);
     // The same package and save can be reopened after an invalid switch.
-    load_file(python,&engines[0],sources[1],&clocks[1]);
+    load_file(python,&engines[0],sources[1],&clocks[1],stack_top);
     lua_app_frame_t frame;
     assert(script_engine_step(&engines[0],&(lua_app_input_t){.x=-1,.y=-1},saves[0],&frame)==LUA_APP_OK);
     assert(frame.state[0]==(int32_t)fed);
@@ -184,7 +230,7 @@ static void visit(const char *lua,const char *python,bool reverse)
     uint32_t local[2]={0};
     bool queued[2]={false};
     unsigned fed=0;
-    for (unsigned side=0;side<2;++side) load_file(paths[side],&app[side],sources[side],&clock[side]);
+    for (unsigned side=0;side<2;++side) load_file(paths[side],&app[side],sources[side],&clock[side],stack_top);
     for (unsigned tick=0;tick<450;++tick) {
         if (tick==235 || tick==420) queued[0]=queued[1]=false;
         for (unsigned side=0;side<2;++side) {
@@ -224,6 +270,67 @@ static void visit(const char *lua,const char *python,bool reverse)
            reverse?"python":"lua");
 }
 
+typedef struct {
+    const char *path;
+    script_engine_t engine;
+    uint8_t bytes[LUA_APP_PACKAGE_MAX+1];
+    uint64_t clock;
+} threaded_start_t;
+
+static void *load_on_thread(void *context)
+{
+    threaded_start_t *job=context;
+    load_file(job->path,&job->engine,job->bytes,&job->clock,__builtin_frame_address(0));
+    return NULL;
+}
+
+typedef struct {
+    atomic_bool stop;
+    atomic_uint blocks;
+} audio_load_t;
+
+static void *synthetic_audio(void *context)
+{
+    audio_load_t *load=context;
+    uint32_t pcm=1;
+    do {
+        for (unsigned i=0;i<160;++i) pcm=pcm*1664525U+1013904223U;
+        atomic_fetch_add(&load->blocks,1);
+        nanosleep(&(struct timespec){.tv_nsec=1000000L},NULL);
+    } while (!atomic_load(&load->stop));
+    return (void *)(uintptr_t)(pcm|1U);
+}
+
+static void cold_swap_concurrent(const char *lua,const char *python)
+{
+    pthread_t audio,loader;
+    audio_load_t pressure={0};
+    assert(!pthread_create(&audio,NULL,synthetic_audio,&pressure));
+    while (!atomic_load(&pressure.blocks))
+        nanosleep(&(struct timespec){.tv_nsec=1000000L},NULL);
+    for (unsigned i=0;i<8;++i) {
+        threaded_start_t job={.path=i%2?python:lua};
+        assert(!pthread_create(&loader,NULL,load_on_thread,&job));
+        assert(!pthread_join(loader,NULL));
+        script_engine_set_stack_top(&job.engine,stack_top);
+        int32_t saved[4]={0};
+        lua_app_frame_t frame;
+        for (unsigned tick=0;tick<120;++tick) {
+            lua_app_input_t input={.ms=tick*33,.x=-1,.y=-1};
+            assert(script_engine_step(&job.engine,&input,saved,&frame)==LUA_APP_OK);
+            assert(frame.count);
+            memcpy(saved,frame.state,sizeof(saved));
+        }
+        assert(job.engine.load.us[SCRIPT_LOAD_UNPACK] && job.engine.load.us[SCRIPT_LOAD_COMPILE]);
+        script_engine_close(&job.engine);
+    }
+    atomic_store(&pressure.stop,true);
+    void *checksum;
+    assert(!pthread_join(audio,&checksum) && checksum);
+    printf("cold Lua/Python swaps and cross-thread startup handoff with %u synthetic audio blocks\n",
+           atomic_load(&pressure.blocks));
+}
+
 static void failures(unsigned language)
 {
     const char *lua[]={"return function() while true do end end",
@@ -249,6 +356,7 @@ int main(int argc,char **argv)
     assert(argc==3);
     stack_top=__builtin_frame_address(0);
     for (unsigned i=SCRIPT_HOST_LUA;i<=SCRIPT_HOST_PYTHON;++i) {
+        startup_stages(i);
         fixture(i);
         controls(i);
         failures(i);
@@ -256,5 +364,6 @@ int main(int argc,char **argv)
     aquarium(argv[1],argv[2]);
     visit(argv[1],argv[2],false);
     visit(argv[1],argv[2],true);
+    cold_swap_concurrent(argv[1],argv[2]);
     puts("shared env, input, hit, text, sprite, contacts, permissions, consent, video fixture and rollback passed");
 }

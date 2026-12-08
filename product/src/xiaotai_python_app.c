@@ -303,6 +303,7 @@ static lua_app_result_t abandoned(int reason)
 {
     armed=false;
     live=false;
+    MP_STATE_THREAD(nlr_top)=NULL;
     input=NULL;
     output=NULL;
     return reason==2?LUA_APP_DRAW_LIMIT:reason==3?LUA_APP_TIME:LUA_APP_INSTRUCTIONS;
@@ -317,12 +318,18 @@ void python_app_close(void)
     output=NULL;
 }
 
+void python_app_set_stack_top(void *top)
+{
+    mp_stack_set_top(top);
+}
+
 lua_app_result_t python_app_open(void *arena,void *stack_top,const lua_app_package_t *package,
-                                 lua_app_clock_t clock,void *context)
+                                 lua_app_clock_t clock,void *context,script_load_stats_t *stats)
 {
     if (live || !arena || !stack_top || !package || !package->source || !package->length ||
-        package->length>LUA_APP_SOURCE_MAX || package->expanded_length>LUA_APP_SOURCE_MAX || !clock)
-        return LUA_APP_INVALID;
+        package->length>LUA_APP_SOURCE_MAX || package->expanded_length>LUA_APP_SOURCE_MAX ||
+        !clock || !stats) return LUA_APP_INVALID;
+    *stats=(script_load_stats_t){0};
     clock_us=clock;
     clock_context=context;
     peak=0;
@@ -332,40 +339,63 @@ lua_app_result_t python_app_open(void *arena,void *stack_top,const lua_app_packa
     char *end=(char *)arena+LUA_APP_MEMORY_MAX-expanded;
     const char *volatile source=package->source;
     volatile size_t length=package->length;
+    script_load_begin(stats,SCRIPT_LOAD_UNPACK,clock_us(clock_context));
+    bool unpacked=!expanded || script_host_unpack(package,end,expanded);
+    uint64_t now=clock_us(clock_context);
+    bool timely=script_load_end(stats,now);
+    if (!unpacked) return LUA_APP_INVALID;
+    if (!timely) return LUA_APP_TIME;
     if (expanded) {
-        if (!script_host_unpack(package,end,expanded)) return LUA_APP_INVALID;
         source=end;
         length=expanded;
     }
+    script_load_begin(stats,SCRIPT_LOAD_VM,now);
     mp_stack_set_top(stack_top);
     mp_stack_set_limit(12288);
     gc_init(arena,end);
-    mp_init();
-    live=true;
     int stop=setjmp(abort_vm);
-    if (stop) return abandoned(stop);
-    ticks=0;
-    deadline=clock_us(clock_context)+40000;
-    armed=true;
+    if (stop) {
+        (void)script_load_end(stats,clock_us(clock_context));
+        sample();
+        stats->peak=peak;
+        return abandoned(stop);
+    }
     nlr_buf_t nlr;
+    volatile lua_app_result_t result=LUA_APP_OK;
     if (nlr_push(&nlr)==0) {
+        mp_init();
+        live=true;
         bind_host();
-        mp_lexer_t *lex=mp_lexer_new_from_str_len(MP_QSTR__lt_stdin_gt_,source,length,0);
-        qstr name=lex->source_name;
-        mp_parse_tree_t tree=mp_parse(lex,MP_PARSE_FILE_INPUT);
-        mp_call_function_0(mp_compile(&tree,name,true));
-        if (!mp_obj_is_callable(mp_load_global(qstr_from_str("step"))))
-            mp_raise_ValueError(MP_ERROR_TEXT("expected callable step"));
+        now=clock_us(clock_context);
+        if (!script_load_end(stats,now)) result=LUA_APP_TIME;
+        if (result==LUA_APP_OK) {
+            script_load_begin(stats,SCRIPT_LOAD_COMPILE,now);
+            mp_lexer_t *lex=mp_lexer_new_from_str_len(MP_QSTR__lt_stdin_gt_,source,length,0);
+            qstr name=lex->source_name;
+            mp_parse_tree_t tree=mp_parse(lex,MP_PARSE_FILE_INPUT);
+            mp_obj_t compiled=mp_compile(&tree,name,true);
+            now=clock_us(clock_context);
+            if (!script_load_end(stats,now)) result=LUA_APP_TIME;
+            if (result==LUA_APP_OK) {
+                script_load_begin(stats,SCRIPT_LOAD_TOP,now);
+                ticks=0;
+                deadline=now+SCRIPT_LOAD_TOP_US;
+                armed=true;
+                mp_call_function_0(compiled);
+                if (!mp_obj_is_callable(mp_load_global(qstr_from_str("step"))))
+                    mp_raise_ValueError(MP_ERROR_TEXT("expected callable step"));
+            }
+        }
         nlr_pop();
     } else {
-        lua_app_result_t result=exception(nlr.ret_val);
-        python_app_close();
-        return result;
+        result=exception(nlr.ret_val);
     }
     armed=false;
+    if (!script_load_end(stats,clock_us(clock_context)) && result==LUA_APP_OK) result=LUA_APP_TIME;
     sample();
-    if (clock_us(clock_context)>deadline) {python_app_close();return LUA_APP_TIME;}
-    return LUA_APP_OK;
+    stats->peak=peak;
+    if (result!=LUA_APP_OK) python_app_close();
+    return result;
 }
 
 lua_app_result_t python_app_step(const lua_app_input_t *in,const int32_t saved[LUA_APP_SAVE_WORDS],

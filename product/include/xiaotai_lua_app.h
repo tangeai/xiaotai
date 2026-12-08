@@ -75,6 +75,28 @@ typedef enum {
 } lua_app_result_t;
 
 typedef uint64_t (*lua_app_clock_t)(void *);
+typedef enum { SCRIPT_LOAD_VM, SCRIPT_LOAD_UNPACK, SCRIPT_LOAD_COMPILE, SCRIPT_LOAD_TOP,
+               SCRIPT_LOAD_PHASES } script_load_phase_t;
+enum { SCRIPT_LOAD_TOP_US=12000 };
+typedef struct {
+    uint64_t us[SCRIPT_LOAD_PHASES], started;
+    script_load_phase_t phase;
+    size_t peak;
+} script_load_stats_t;
+
+static inline bool script_load_end(script_load_stats_t *stats, uint64_t now)
+{
+    const unsigned limit[]={20000,8000,40000,SCRIPT_LOAD_TOP_US};
+    stats->us[stats->phase]=now-stats->started;
+    return stats->us[stats->phase]<=limit[stats->phase];
+}
+
+static inline void script_load_begin(script_load_stats_t *stats,script_load_phase_t phase,uint64_t now)
+{
+    stats->phase=phase;
+    stats->started=now;
+}
+
 typedef struct {
     void *vm;
     lua_app_clock_t clock;
@@ -82,6 +104,7 @@ typedef struct {
     const lua_app_input_t *input;
     lua_app_frame_t *output;
     size_t bytes, peak;
+    script_load_stats_t *load;
     uint64_t started;
     unsigned checks;
     uint32_t ticket;
@@ -93,6 +116,8 @@ typedef struct {
 bool lua_app_package(lua_app_package_t *package, const uint8_t *data, size_t size);
 lua_app_result_t lua_app_open(lua_app_t *app, const lua_app_package_t *package,
                               lua_app_clock_t clock, void *context);
+lua_app_result_t lua_app_open_measured(lua_app_t *app,const lua_app_package_t *package,
+                                      lua_app_clock_t clock,void *context,script_load_stats_t *stats);
 lua_app_result_t lua_app_step(lua_app_t *app, const lua_app_input_t *input,
                               const int32_t saved[LUA_APP_SAVE_WORDS], lua_app_frame_t *frame);
 void lua_app_close(lua_app_t *app);
