@@ -311,6 +311,7 @@ static size_t app_used(vm_t *app) {(void)app;return 1;}
 static size_t app_peak(vm_t *app) {(void)app;return 2;}
 static void reject_package(unsigned r,lua_app_result_t value)
     {(void)r;assert(value==LUA_APP_MEMORY);++rejected;}
+static bool allow_cold_reopen(lua_app_result_t result) {(void)result;return false;}
 static bool finish_startup(void);
 static bool startup_save_ready(void) {return true;}
 static void attach(unsigned language) {

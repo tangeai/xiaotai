@@ -485,6 +485,28 @@ static void select_rom_program(lua_app_package_t *program)
     program->builtin_bytecode=true;
 }
 
+/* Match normalized source only. The copied installed package still owns its
+ * identity, revision and permissions. No external bytes become bytecode. */
+static bool resolve_aquarium_rom(lua_app_package_t *expanded)
+{
+    const unsigned rom_permissions=SCRIPT_HOST_RTC | SCRIPT_HOST_AUDIO | SCRIPT_HOST_AI |
+                                   SCRIPT_HOST_EVENTS | SCRIPT_HOST_KEYS;
+    if (expanded->engine!=SCRIPT_HOST_LUA || expanded->entry!=SCRIPT_HOST_AQUARIUM ||
+        memcmp(expanded->id,"aquarm",sizeof(expanded->id)) ||
+        expanded->length!=XIAOTAI_AQUARIUM_SOURCE_BYTES ||
+        (expanded->permissions & ~rom_permissions)) return false;
+    static const char expected[]=XIAOTAI_AQUARIUM_SOURCE_SHA256;
+    static const char hex[]="0123456789abcdef";
+    uint8_t digest[32]={0};
+    _Static_assert(sizeof(expected)==2*sizeof(digest)+1,"SHA-256 hex digest");
+    esp_sha(SHA2_256,(const uint8_t *)expanded->source,expanded->length,digest);
+    for (unsigned i=0;i<sizeof(digest);++i)
+        if (hex[digest[i]>>4]!=expected[2*i] || hex[digest[i]&15]!=expected[2*i+1])
+            return false;
+    select_rom_program(expanded);
+    return true;
+}
+
 #endif
 
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
@@ -601,18 +623,36 @@ static lua_app_result_t prepare_first_frame(void)
 static script_compiled_key_t s_load_key;
 static bool s_load_compiled;
 
+static uint32_t s_cold_reopen_generation[SCRIPT_ROUTES];
+
+static bool allow_cold_reopen(lua_app_result_t result)
+{
+    const uint32_t generation=s_startup_input.package;
+    if (result!=LUA_APP_CPU_TIME || s_load_program.engine!=SCRIPT_HOST_LUA ||
+        s_load_program.builtin_bytecode || s_last_load.rom_source_reused ||
+        s_last_load.phase!=SCRIPT_LOAD_COMPILE || !generation ||
+        s_cold_reopen_generation[s_route]==generation) return false;
+    /* The rejected VM has never published. The next explicit page entry may
+     * try once; reopening again after a second miss remains quarantined
+     * for this boot. No retry occurs within the current entry deadline. */
+    s_cold_reopen_generation[s_route]=generation;
+    return true;
+}
+
 static lua_app_result_t open_startup_app(void)
 {
     const bool cold=s_load_program.engine==SCRIPT_HOST_LUA && !s_load_program.builtin_bytecode;
     lua_compiled_output_t output={0};
     s_vm.engine.compile_cpu_us=cold?SCRIPT_SOURCE_COLD_CPU_US:0;
     s_vm.engine.compiled_output=NULL;
+    s_vm.engine.resolve_rom_source=cold?resolve_aquarium_rom:NULL;
     if (cold) {
         output=begin_compiled();
         s_vm.engine.compiled_output=&output;
     }
     const lua_app_result_t result=open_app(&s_vm,&s_load_program);
     s_vm.engine.compiled_output=NULL;
+    s_vm.engine.resolve_rom_source=NULL;
     if (result==LUA_APP_OK && output.size)
         publish_compiled(s_load_key,output.size);
     return result;
@@ -666,11 +706,11 @@ static void script_loader(void *unused)
                  heap_caps_get_free_size(caps),min_before,heap_caps_get_minimum_free_size(caps));
         ESP_LOGI(TAG,"script-load-profile builtin=%u cached=%u cpu-unpack-us=%" PRIu64
                  " cpu-vm-us=%" PRIu64 " cpu-compile-us=%" PRIu64 " cpu-top-us=%" PRIu64
-                 " start-core=%u end-core=%u cpu-mhz=%d priority=%u templates=%u",
+                 " start-core=%u end-core=%u cpu-mhz=%d priority=%u templates=%u rom-source-match=%u",
                  s_load_program.builtin_bytecode,s_load_compiled,s_last_load.cpu_us[SCRIPT_LOAD_UNPACK],
                  s_last_load.cpu_us[SCRIPT_LOAD_VM],s_last_load.cpu_us[SCRIPT_LOAD_COMPILE],
                  s_last_load.cpu_us[SCRIPT_LOAD_TOP],start_core,esp_cpu_get_core_id(),
-                 esp_clk_cpu_freq()/1000000,(unsigned)uxTaskPriorityGet(NULL),s_last_load.templates);
+                 esp_clk_cpu_freq()/1000000,(unsigned)uxTaskPriorityGet(NULL),s_last_load.templates,s_last_load.rom_source_reused);
         if (opened==LUA_APP_OK)
             ESP_LOGI(TAG,"script-first-prepare result=%s vm-wall-us=%" PRIu64
                      " vm-cpu-valid=%u vm-cpu-us=%" PRIu64 " entry=%" PRIu32 " quota-us=%u templates=%u",
@@ -1098,10 +1138,11 @@ static bool finish_startup(void)
         return false;
     }
     if (s_load_result!=LUA_APP_OK) {
-        reject_package(s_route,s_load_result);
+        const bool reopen=allow_cold_reopen(s_load_result);
+        if (!reopen) reject_package(s_route,s_load_result);
         ++s_failures;
-        ESP_LOGW(TAG,"open-rejected %.6s reason=%s phase=%u ui-handoff-us=%" PRIu64,
-                 s_program.id,lua_app_result_name(s_load_result),s_last_load.phase,s_load_handoff_us);
+        ESP_LOGW(TAG,"open-rejected %.6s reason=%s phase=%u ui-handoff-us=%" PRIu64 " reopen=%u",
+                 s_program.id,lua_app_result_name(s_load_result),s_last_load.phase,s_load_handoff_us,reopen);
         starter_script_detach();
         return false;
     }

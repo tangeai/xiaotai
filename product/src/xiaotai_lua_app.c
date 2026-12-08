@@ -599,6 +599,7 @@ lua_app_result_t lua_app_open_measured(lua_app_t *app,const lua_app_package_t *p
         !clock || !stats || (package->builtin_bytecode && package->expanded_length))
         return LUA_APP_INVALID;
     if (stats->compiled_output) stats->compiled_output->size=0;
+    stats->rom_source_reused=false;
     *app=(lua_app_t){.clock=clock,.clock_context=context,.rtc=package->rtc,.load=stats,
         .permissions=package->permissions | (package->rtc?SCRIPT_HOST_RTC:0)};
     lua_app_package_t source=*package;
@@ -611,6 +612,17 @@ lua_app_result_t lua_app_open_measured(lua_app_t *app,const lua_app_package_t *p
         else if (!script_host_unpack(package,expanded,package->expanded_length)) status=LUA_APP_INVALID;
         source.source=expanded;
         source.length=package->expanded_length;
+        source.expanded_length=0;
+    }
+    if (status==LUA_APP_OK)
+        status=script_load_wait_check(stats,clock(context),8000);
+    if (status==LUA_APP_OK && !source.builtin_bytecode && stats->resolve_rom_source &&
+        stats->resolve_rom_source(&source)) {
+        stats->rom_source_reused=true;
+        /* Decoding trusted chunks keeps the same budget as native ROM. */
+        stats->compile_cpu_us=0;
+        if (!source.builtin_bytecode || source.expanded_length || !source.length ||
+            source.length>LUA_APP_COMPILED_MAX) status=LUA_APP_INVALID;
     }
     uint64_t now=clock(context);
     lua_app_result_t budget=script_load_end(stats,now);

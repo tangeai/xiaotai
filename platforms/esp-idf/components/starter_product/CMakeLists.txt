@@ -72,6 +72,12 @@ if(CONFIG_STARTER_DUAL_SCRIPT_APP)
     target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=vTaskSwitchContext"
                           "-Wl,--wrap=xTaskIncrementTick" "-Wl,--wrap=xTaskIncrementTickOtherCores")
     set(aquarium_source "${XIAOTAI_REPO_ROOT}/product/lua_apps/aquarium.lua")
+    # The hash and ROM chunk derive from the same source in this firmware.
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${aquarium_source}")
+    file(SHA256 "${aquarium_source}" aquarium_source_digest)
+    file(SIZE "${aquarium_source}" aquarium_source_size)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE
+        XIAOTAI_AQUARIUM_SOURCE_SHA256="${aquarium_source_digest}" XIAOTAI_AQUARIUM_SOURCE_BYTES=${aquarium_source_size})
     set(aquarium_bundle "${CMAKE_CURRENT_BINARY_DIR}/aquarium_default.xsa")
     add_custom_command(OUTPUT "${aquarium_bundle}"
         COMMAND "${PYTHON}" "${XIAOTAI_REPO_ROOT}/tools/script_package.py"

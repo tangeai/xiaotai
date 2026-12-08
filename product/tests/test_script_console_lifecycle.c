@@ -80,6 +80,14 @@ static const char *const package_keys[SCRIPT_ROUTES][2]={
 };
 static script_record_t s_cached[SCRIPT_ROUTES], s_upload, fixture[3], slots[2];
 static const uint8_t *aquarium_default_start,*aquarium_default_end;
+static char rom_source[LUA_APP_SOURCE_MAX];
+static size_t rom_source_size;
+static uint8_t generic_bytes[APP_PACKAGE_MAX+1];
+static lua_app_package_t generic_program;
+static size_t generic_size;
+static uint8_t generic_digest[32];
+static script_load_stats_t s_last_load;
+static bool decode_hex(const char *text,uint8_t *bytes,size_t size);
 enum { SCRIPT_DETAIL_SPARSE, SCRIPT_DETAIL_ALL, SCRIPT_DETAIL_OFF };
 static atomic_uint s_frame_detail;
 static size_t slot_size[2];
@@ -157,7 +165,7 @@ static int64_t esp_timer_get_time(void) {return (int64_t)clock_us;}
 static uint64_t now_us(void *unused)
 {
     (void)unused;
-    if (opening && opening->phase==SCRIPT_LOAD_COMPILE && !compile_delay_added) {
+    if (opening && opening->phase==SCRIPT_LOAD_COMPILE && !opening->rom_source_reused && !compile_delay_added) {
         clock_us+=compile_wall;
         compile_delay_added=true;
     }
@@ -249,6 +257,14 @@ static void esp_sha(int type,const uint8_t *data,size_t length,uint8_t *result)
     assert(type==SHA2_256);
     /* Exact-byte oracle from the Python SHA-256 of the source packages. */
     memset(result,0,32);
+    if (length==rom_source_size && !memcmp(data,rom_source,length)) {
+        assert(decode_hex(XIAOTAI_AQUARIUM_SOURCE_SHA256,result,32));
+        return;
+    }
+    if (length==generic_size && !memcmp(data,generic_bytes,length)) {
+        memcpy(result,generic_digest,32);
+        return;
+    }
     for (unsigned i=0;i<3;++i)
         if (length==fixture[i].size && !memcmp(data,fixture[i].bytes,length))
             memcpy(result,fixture[i].digest,32);
@@ -366,7 +382,11 @@ static void render_page(void);
 
 static void close_worker_vm(void) {assert(false);}
 static unsigned starter_runtime_take_script_key(void) {return 0;}
-static void reject_package(unsigned route,lua_app_result_t reason) {(void)route;(void)reason;assert(false);}
+static void reject_package(unsigned route,lua_app_result_t reason)
+{
+    assert(reason==LUA_APP_CPU_TIME);
+    s_rejected_generation[route]=s_cached[route].generation;
+}
 static void starter_script_detach(void) {release_canvas();}
 static void *xTaskGetCurrentTaskHandle(void) {return s_script_task;}
 static lv_disp_t *lv_obj_get_disp(void *obj) {return obj;}
@@ -553,6 +573,8 @@ static void boot(void)
     s_page=PAGE_HOME;
     render_page();
     memset(s_cached,0,sizeof(s_cached));
+    memset(s_cold_reopen_generation,0,sizeof(s_cold_reopen_generation));
+    memset(s_rejected_generation,0,sizeof(s_rejected_generation));
     memset(&s_compiled,0,sizeof(s_compiled));
     memset(s_slot,0,sizeof(s_slot));
     memset(s_max_generation,0,sizeof(s_max_generation));
@@ -590,6 +612,7 @@ static void frame(unsigned engine,bool builtin,uint32_t generation)
     s_vm.engine.deadline_us=s_started_us+startup_wait_us();
     if (replay_cold) {
         assert(stored_save.words[1]>0);
+        s_load_program=generic_program;
         clock_us=s_started_us+139556;
         compile_wall=402544;
         compile_cpu=105607;
@@ -753,19 +776,52 @@ static void frame(unsigned engine,bool builtin,uint32_t generation)
     script_publish_observation(&media);
 }
 
+static void queue_test_source(void)
+{
+    psram_stack=true;
+    assert(starter_script_attach(SCRIPT_COMPANION,&s_page,&channel));
+    psram_stack=false;
+    assert(service_script_saves());
+    psram_stack=true;
+    assert(!starter_script_step() && !s_load_compiled);
+    s_vm.engine.deadline_us=s_started_us+startup_wait_us();
+}
+
+static void reuse_cold_source(void)
+{
+    static const unsigned wall[]={418357,454000}, cpu[]={121662,123552};
+    const unsigned saved_before=saves, written_before=writes;
+    assert(!s_compiled.size && stored_save.words[1]>0);
+    for (unsigned i=0;i<2;++i) {
+        queue_test_source();
+        assert(!s_load_program.builtin_bytecode && s_load_program.revision==5 && s_load_program.permissions==SCRIPT_HOST_RTC);
+        compile_wall=wall[i];
+        compile_cpu=cpu[i];
+        assert(open_startup_app()==LUA_APP_OK && s_vm.engine.load.rom_source_reused);
+        assert(!s_compiled.size && s_vm.engine.lua.permissions==SCRIPT_HOST_RTC);
+        assert(s_vm.engine.load.cpu_us[SCRIPT_LOAD_COMPILE]<SCRIPT_LOAD_COMPILE_US);
+        assert(prepare_first_frame()==LUA_APP_OK && !s_prepared_frame.request.ticket && !s_prepared_frame.send);
+        release_canvas();
+        psram_stack=false;
+    }
+    assert(saves==saved_before && writes==written_before);
+    lua_app_package_t candidate=generic_program;
+    candidate.source=rom_source;
+    candidate.length=rom_source_size;
+    candidate.expanded_length=0;
+    candidate.permissions|=SCRIPT_HOST_VIDEO;
+    assert(!resolve_aquarium_rom(&candidate) && !candidate.builtin_bytecode);
+    puts("captured 121662/123552 us parser path bypassed on cold official source, metadata and saves preserved");
+}
+
 static void refuse_cold_overruns(void)
 {
     assert(!s_compiled.size);
     const unsigned saved_before=saves, installed_before=writes;
     const script_save_t old_save=stored_save;
     for (unsigned wall=0;wall<2;++wall) {
-        psram_stack=true;
-        assert(starter_script_attach(SCRIPT_COMPANION,&s_page,&channel));
-        psram_stack=false;
-        assert(service_script_saves());
-        psram_stack=true;
-        assert(!starter_script_step() && !s_load_compiled);
-        s_vm.engine.deadline_us=s_started_us+startup_wait_us();
+        queue_test_source();
+        s_load_program=generic_program;
         compile_wall=wall?SCRIPT_SOURCE_COLD_WAIT_US:402544;
         compile_cpu=wall?105607:SCRIPT_SOURCE_COLD_CPU_US+1;
         assert(open_startup_app()==(wall?LUA_APP_EXPIRED:LUA_APP_CPU_TIME));
@@ -773,8 +829,47 @@ static void refuse_cold_overruns(void)
         release_canvas();
         psram_stack=false;
     }
+    for (unsigned retry=0;retry<2;++retry) {
+        queue_test_source();
+        s_load_program=generic_program;
+        compile_wall=retry?461000:418357;
+        compile_cpu=retry?123552:121662;
+        s_load_result=open_startup_app();
+        assert(s_load_result==LUA_APP_CPU_TIME && !s_vm.engine.load.rom_source_reused);
+        s_last_load=s_vm.engine.load;
+        s_load_done=clock_us;
+        publish_startup();
+        assert(!starter_script_step());
+        assert(starter_script_available(SCRIPT_COMPANION)==(retry==0));
+        assert(!s_canvas && !s_has_frame);
+        psram_stack=false;
+    }
+    s_rejected_generation[SCRIPT_COMPANION]=0;
+    s_cold_reopen_generation[SCRIPT_COMPANION]=0;
     assert(writes==installed_before && saves==saved_before &&
            !memcmp(&stored_save,&old_save,sizeof(old_save)));
+    puts("nonmatching cold source rejects CPU/deadline overrun and permits only one new page entry");
+}
+
+static void verify_generic_cold_startup(void)
+{
+    assert(!s_compiled.size && stored_save.words[1]>0);
+    queue_test_source();
+    assert(s_load_program.revision==6 && !s_load_program.builtin_bytecode);
+    const uint32_t generation=s_startup_input.package;
+    compile_wall=402544;
+    compile_cpu=105607;
+    assert(open_startup_app()==LUA_APP_OK && !s_vm.engine.load.rom_source_reused);
+    assert(s_vm.engine.load.cpu_us[SCRIPT_LOAD_COMPILE]==105607);
+    assert(s_compiled.size && s_compiled.key.generation==generation);
+    s_load_result=prepare_first_frame();
+    assert(s_load_result==LUA_APP_OK && !s_prepared_frame.request.ticket && !s_prepared_frame.send);
+    s_load_done=clock_us;
+    publish_startup();
+    assert(starter_script_step() && s_has_frame && s_steps==1);
+    release_canvas();
+    psram_stack=false;
+    puts("distinct USB source first frame survives reset with no retained bytecode");
 }
 
 static void save_faults(void)
@@ -867,7 +962,11 @@ static size_t read_bytes(const char *path,void *output,size_t capacity)
 
 int main(int argc,char **argv)
 {
-    assert(argc==9);
+    assert(argc==12);
+    rom_source_size=read_bytes(argv[9],rom_source,sizeof(rom_source));
+    generic_size=read_bytes(argv[10],generic_bytes,sizeof(generic_bytes));
+    assert(decode_hex(argv[11],generic_digest,32));
+    assert(script_host_parse(&generic_program,generic_bytes,generic_size));
     stack_top=__builtin_frame_address(0);
     for (unsigned i=0;i<2;++i) {
         fixture[i].generation=1;
@@ -925,6 +1024,12 @@ int main(int argc,char **argv)
             char *install[]={"script-app","install"};
             assert(command_script_app(2,install)==ESP_OK && writes==before+1);
             /* The host sees no receipt. It can only re-observe and reboot. */
+        } else if (!strcmp(args[0],"reuse-cold-source")) {
+            reuse_cold_source();
+        } else if (!strcmp(args[0],"legacy-lua-replay-complete")) {
+            assert(writes==2 && boots==3 && saves==5 && words[1]>=5);
+        } else if (!strcmp(args[0],"generic-cold-source")) {
+            verify_generic_cold_startup();
         } else if (!strcmp(args[0],"refuse-cold-overruns")) {
             refuse_cold_overruns();
         } else if (!strcmp(args[0],"check-compiled-cache")) {
@@ -998,7 +1103,7 @@ int main(int argc,char **argv)
         }
     }
 #ifdef XIAOTAI_SCRIPT_LUA_ONLY
-    assert(!fclose(sequence) && writes==2 && boots==3 && saves==5 && words[1]>=5);
+    assert(!fclose(sequence) && writes==3 && boots==4 && saves==5 && words[1]>=5);
     puts("Lua-only console replay: nonempty save, real Lua upload, MicroPython rejected before write, restart and rollback");
 #else
     assert(!fclose(sequence) && writes==3 && boots==3 && saves==6 && words[1]>=5);

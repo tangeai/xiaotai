@@ -12,6 +12,7 @@ typedef struct {
     uint64_t deadline_us;
     unsigned compile_cpu_us;
     lua_compiled_output_t *compiled_output;
+    bool (*resolve_rom_source)(lua_app_package_t *expanded);
     unsigned language;
     bool first_frame_pending;
 } script_engine_t;

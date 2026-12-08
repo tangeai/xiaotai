@@ -116,15 +116,23 @@ class DualScriptHost(unittest.TestCase):
         if lua_only:
             app_sources.insert(0, function(app, "unsupported_upload"))
         generated.write_text("\n".join([owner, function(app,"is_rom_package"),
-            function(app,"select_rom_program"), function(app,"startup_wait_us"),
+            function(app,"select_rom_program"), function(app,"resolve_aquarium_rom"), function(app,"startup_wait_us"),
             (product_src / "starter_script_compiled.inc").read_text(),
             "static script_compiled_key_t s_load_key; static bool s_load_compiled;",
-            function(app,"open_startup_app"),
+            "static uint32_t s_cold_reopen_generation[SCRIPT_ROUTES];",
+            function(app,"allow_cold_reopen"), function(app,"open_startup_app"),
             (product_src / "starter_script_trial.inc").read_text(),
             app_sample, compare_load if lua_only else "", switch[start:end], metrics, observation,
             *app_sources, function(console, "command_script_app")]))
         binary = work / "console-lifecycle"
+        lua_source = ROOT / "product/lua_apps/aquarium.lua"
+        source_bytes = lua_source.read_bytes()
+        generic = work / "aquarium-distinct.xsa"
+        assert source_bytes.endswith(b"\n")
+        generic.write_bytes(pack("lua", "aquarm", 6, source_bytes[:-1] + b" ", 1))
         subprocess.run([*cc, *flags, "-DLUAI_MAXCCALLS=24", "-DXIAOTAI_LUA_GC_PROFILE",
+                       f'-DXIAOTAI_AQUARIUM_SOURCE_SHA256="{hashlib.sha256(source_bytes).hexdigest()}"',
+                       f"-DXIAOTAI_AQUARIUM_SOURCE_BYTES={len(source_bytes)}",
                        *(["-DCONFIG_STARTER_SCRIPT_DISPLAY_COMPARE=1"] if lua_only else []),
                        *(f"-I{path}" for path in (work, lua, python, python / "port", product_src.parent / "include")),
                        *map(str, sources), str(ROOT / "product/tests/test_script_console_lifecycle.c"),
@@ -156,19 +164,25 @@ class DualScriptHost(unittest.TestCase):
         rolled_back = "frame 1 1 3" if lua_only else "frame 1 0 4"
         rollback = "script-app rollback companion rom" if lua_only else "script-app rollback companion"
         commands.extend(("restart", "observe missing", "aquarium-open", "drain",
-                         *(["refuse-cold-overruns"] if lua_only else []), installed,
+                         *(["reuse-cold-source", "refuse-cold-overruns"] if lua_only else []), installed,
                          "script-app native", "drain", "busy", rollback,
                          rollback,
                          *(["script-app profile all", "script-app profile off", "script-app profile sparse"] if lua_only else []),
                          "script-app companion", "drain", rolled_back,
                          "script-app native", "drain", "restart", "aquarium-open", "drain", rolled_back))
+        generic_data = generic.read_bytes()
+        generic_digest = hashlib.sha256(generic_data).hexdigest()
+        if lua_only:
+            commands.extend(("legacy-lua-replay-complete", "script-app native", "drain",
+                             *console_commands(generic_data, generic_digest, "companion", append_bytes=USB_APPEND_BYTES),
+                             "restart", "aquarium-open", "drain", "generic-cold-source"))
         sequence = work / "replay.commands"
         sequence.write_text("\n".join(commands) + "\n")
         rom_bundle=work / "aquarium-default.xsa"
         data=pack("lua","aquarm",1,(ROOT / "product/lua_apps/aquarium.lua").read_bytes(),1)
         rom_bundle.write_bytes(data)
         subprocess.run([binary, *identities, built_in, sequence, rom_bundle,
-                        hashlib.sha256(data).hexdigest()],check=True,timeout=30)
+                        hashlib.sha256(data).hexdigest(), lua_source, generic, generic_digest],check=True,timeout=30)
 
 
 if __name__ == "__main__":
