@@ -9,6 +9,8 @@ typedef struct {
     lua_app_clock_t clock;
     void *clock_context;
     bool (*is_canceled)(void);
+    bool (*enter_vm)(void);
+    void (*leave_vm)(void);
     uint64_t deadline_us;
     unsigned compile_cpu_us;
     lua_compiled_output_t *compiled_output;

@@ -48,7 +48,8 @@ static lua_app_request_t s_last_consent;
 static uint32_t s_dispatched_invite;
 enum {
     SCRIPT_LOADER_IDLE, SCRIPT_LOADER_QUEUED, SCRIPT_LOADER_READY, SCRIPT_LOADER_CANCELED,
-    SCRIPT_LOADER_ACTIVE, SCRIPT_FRAME_QUEUED, SCRIPT_FRAME_RUNNING, SCRIPT_FRAME_READY,
+    SCRIPT_LOADER_ACTIVE, SCRIPT_FRAME_QUEUED, SCRIPT_FRAME_CLAIMED, SCRIPT_FRAME_RUNNING,
+    SCRIPT_FRAME_REVOKED, SCRIPT_FRAME_READY,
 };
 enum { SCRIPT_STACK_BYTES=16*1024 };
 enum { SCRIPT_DETAIL_SPARSE, SCRIPT_DETAIL_ALL, SCRIPT_DETAIL_OFF };
@@ -89,6 +90,15 @@ typedef struct {
 } script_frame_job_t;
 static script_frame_job_t s_frame_job;
 static uint32_t s_frame_sequence;
+/* One owner in each stage. The queue cannot be reused before worker release.
+ * Stamps are microseconds since submission plus one; zero means unobserved. */
+static struct {
+    atomic_uint claimed, entered, returned, cutoff, released;
+} s_frame_trace;
+typedef struct {
+    uint32_t sequence, entry;
+    unsigned claimed, entered, returned, cutoff, released;
+} script_frame_trace_sample_t;
 static EXT_RAM_BSS_ATTR struct {
     script_frame_scope_t scope;
     script_frame_timing_t timing;
@@ -571,10 +581,88 @@ static void publish_startup(void)
     publish_worker_result(SCRIPT_LOADER_QUEUED,SCRIPT_LOADER_READY);
 }
 
+static unsigned frame_stamp(uint64_t now)
+{
+    return (unsigned)(now-s_frame_job.queued)+1;
+}
+
+static script_frame_trace_sample_t frame_trace_sample(void)
+{
+    return (script_frame_trace_sample_t){
+        s_frame_job.scope.sequence,s_frame_job.scope.entry,
+        atomic_load(&s_frame_trace.claimed),atomic_load(&s_frame_trace.entered),
+        atomic_load(&s_frame_trace.returned),atomic_load(&s_frame_trace.cutoff),
+        atomic_load(&s_frame_trace.released),
+    };
+}
+
+static void log_frame_stage(const char *event,unsigned stage,script_frame_trace_sample_t trace)
+{
+    ESP_LOGW(TAG,"script-frame-stage seq=%" PRIu32 " entry=%" PRIu32 " event=%s stage=%u"
+             " claim=%u enter=%u return=%u cutoff=%u release=%u (us+1)",
+             trace.sequence,trace.entry,event,stage,trace.claimed,trace.entered,trace.returned,
+             trace.cutoff,trace.released);
+}
+
+static void trace_frame_stage(const char *event,unsigned stage)
+{
+    log_frame_stage(event,stage,frame_trace_sample());
+}
+
+static bool admit_steady_vm(void)
+{
+    const uint64_t before=now_us(NULL);
+    const uint64_t cutoff=script_frame_commit_deadline(s_frame_job.deadline);
+    if (before>=cutoff) return false;
+    unsigned expected=SCRIPT_FRAME_CLAIMED;
+    if (!atomic_compare_exchange_strong(&s_loader,&expected,SCRIPT_FRAME_RUNNING)) return false;
+    /* A scheduler switch may separate the first clock read and the CAS. */
+    const uint64_t entered=now_us(NULL);
+    if (entered>=cutoff || atomic_load(&s_loader)!=SCRIPT_FRAME_RUNNING) return false;
+    atomic_store(&s_frame_trace.entered,frame_stamp(entered));
+    return true;
+}
+
+static void left_steady_vm(void)
+{
+    atomic_store(&s_frame_trace.returned,frame_stamp(now_us(NULL)));
+}
+
+static void publish_steady_result(void)
+{
+    s_worker_memory=app_used(&s_vm);
+    s_worker_peak=app_peak(&s_vm);
+    atomic_store(&s_frame_trace.released,frame_stamp(now_us(NULL)));
+    unsigned stage=atomic_load(&s_loader);
+    for (;;) {
+        if (stage!=SCRIPT_FRAME_CLAIMED && stage!=SCRIPT_FRAME_RUNNING && stage!=SCRIPT_FRAME_REVOKED) {
+            /* Preserve this record even if a new entry starts once the old
+             * worker has closed its VM and relinquished the mailbox. */
+            const uint64_t queued=s_frame_job.queued;
+            script_frame_trace_sample_t trace=frame_trace_sample();
+            close_worker_vm();
+            trace.released=(unsigned)(now_us(NULL)-queued)+1;
+            log_frame_stage("worker-closed",stage,trace);
+            return;
+        }
+        if (stage==SCRIPT_FRAME_REVOKED) {
+            const script_frame_trace_sample_t trace=frame_trace_sample();
+            if (atomic_compare_exchange_strong(&s_loader,&stage,SCRIPT_FRAME_READY)) {
+                log_frame_stage("worker-release",SCRIPT_FRAME_REVOKED,trace);
+                return;
+            }
+        } else if (atomic_compare_exchange_strong(&s_loader,&stage,SCRIPT_FRAME_READY)) {
+            return;
+        }
+    }
+}
+
 static void prepare_steady_frame(void)
 {
     unsigned expected=SCRIPT_FRAME_QUEUED;
-    if (!atomic_compare_exchange_strong(&s_loader,&expected,SCRIPT_FRAME_RUNNING)) return;
+    if (!atomic_compare_exchange_strong(&s_loader,&expected,SCRIPT_FRAME_CLAIMED)) return;
+    s_frame_result.started=now_us(NULL);
+    atomic_store(&s_frame_trace.claimed,frame_stamp(s_frame_result.started));
     s_worker_dispatch.start_core=esp_cpu_get_core_id();
     const uint32_t sequence=s_frame_job.scope.sequence;
     const bool previous_near=s_frame_result.scope.entry==s_frame_job.scope.entry &&
@@ -582,17 +670,19 @@ static void prepare_steady_frame(void)
     if (sequence==1) s_last_frame_detail=0;
     s_worker_dispatch.near_detail=false;
     s_frame_result.scope=s_frame_job.scope;
-    s_frame_result.started=now_us(NULL);
     s_frame_result.skipped=s_frame_result.started>=script_frame_commit_deadline(s_frame_job.deadline);
     s_frame_result.timing=(script_frame_timing_t){0};
     s_frame_result.result=LUA_APP_EXPIRED;
     s_worker_dispatch.clock=(starter_script_profile_report_t){0};
 #ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
     if (compare_is_replay(s_frame_job.comparison_mode)) {
-        if (!s_frame_result.skipped) compare_replay_step();
+        if (!s_frame_result.skipped && admit_steady_vm()) {
+            compare_replay_step();
+            left_steady_vm();
+        }
         s_worker_dispatch.end_core=esp_cpu_get_core_id();
         s_worker_dispatch.done=now_us(NULL);
-        publish_worker_result(SCRIPT_FRAME_RUNNING,SCRIPT_FRAME_READY);
+        publish_steady_result();
         return;
     }
     if (s_compare_replay.language) script_engine_close(&s_compare_replay);
@@ -609,8 +699,12 @@ static void prepare_steady_frame(void)
         const bool sections=sampled && (detail==SCRIPT_DETAIL_ALL ||
             (sparse_due && (sequence%32==1 || s_worker_dispatch.near_detail)));
         if (sections) s_last_frame_detail=sequence;
+        s_vm.engine.enter_vm=admit_steady_vm;
+        s_vm.engine.leave_vm=left_steady_vm;
         s_frame_result.result=script_engine_worker_step(&s_vm.engine,&input,s_frame_job.words,
             &s_prepared_frame,s_frame_job.deadline,sections,&s_frame_result.timing);
+        s_vm.engine.enter_vm=NULL;
+        s_vm.engine.leave_vm=NULL;
         s_frame_result.skipped=s_frame_result.timing.expiry==SCRIPT_EXPIRY_BEFORE_CALL;
         if (sampled) {
             s_worker_dispatch.clock=starter_script_profile_report();
@@ -622,7 +716,7 @@ static void prepare_steady_frame(void)
 #ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
     compare_empty_probe();
 #endif
-    publish_worker_result(SCRIPT_FRAME_RUNNING,SCRIPT_FRAME_READY);
+    publish_steady_result();
 }
 
 static lua_app_result_t prepare_first_frame(void)

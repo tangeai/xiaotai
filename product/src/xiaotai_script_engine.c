@@ -75,6 +75,7 @@ static lua_app_result_t timed_step(script_engine_t *engine,const lua_app_input_t
     script_load_stats_t budget={.probe_cpu=engine->probe_cpu,.deadline_us=cutoff,
                                 .is_canceled=canceled,.step_cpu_us=quota,.step_wall_us=missing_quota,
                                 .sections=count_sections?&timing->sections:NULL,.time_sections=detail,
+                                .enter_vm=engine->enter_vm,.leave_vm=engine->leave_vm,
                                 .observation=in->observe_budget?&timing->observation:NULL};
     lua_app_result_t result=measured_step(engine,in,saved,frame,&budget);
     uint64_t done=engine->clock(engine->clock_context);
@@ -86,8 +87,14 @@ static lua_app_result_t timed_step(script_engine_t *engine,const lua_app_input_t
     timing->wait_only_hooks=budget.wait_only_hooks;
     timing->observation.reject_at=budget.reject_at;
     timing->observation.reject_us=budget.reject_us;
-    if (result==LUA_APP_EXPIRED)
-        timing->expiry=budget.hook_expired?SCRIPT_EXPIRY_HOOK:SCRIPT_EXPIRY_VM_RETURN;
+    if (result==LUA_APP_EXPIRED) {
+        if (budget.vm_not_entered) {
+            timing->expiry=SCRIPT_EXPIRY_BEFORE_CALL;
+            *frame=(lua_app_frame_t){0};
+        } else {
+            timing->expiry=budget.hook_expired?SCRIPT_EXPIRY_HOOK:SCRIPT_EXPIRY_VM_RETURN;
+        }
+    }
     if (result==LUA_APP_OK && (done>=cutoff || (canceled && canceled()))) {
         timing->expiry=SCRIPT_EXPIRY_AFTER_CALL;
         *frame=(lua_app_frame_t){0};

@@ -122,6 +122,11 @@ static void queue_steady_frame(uint64_t now)
         job->scope.sequence,job->input.ms,job->words[1],job->input.x,job->input.y,input_flags(&job->input)
     };
     s_last_step_us=now;
+    atomic_store(&s_frame_trace.claimed,0);
+    atomic_store(&s_frame_trace.entered,0);
+    atomic_store(&s_frame_trace.returned,0);
+    atomic_store(&s_frame_trace.cutoff,0);
+    atomic_store(&s_frame_trace.released,0);
     atomic_store(&s_loader,SCRIPT_FRAME_QUEUED);
     xTaskNotifyGive(s_loader_task);
     arm_steady_handoff();
@@ -383,6 +388,10 @@ static bool receive_steady_frame(void)
             s_frame_job.deadline,scope,quiet,s_script_paused);
     }
     if (decision!=SCRIPT_COMMIT) {
+        if (publish>=s_frame_job.deadline && !atomic_load(&s_frame_trace.cutoff)) {
+            atomic_store(&s_frame_trace.cutoff,frame_stamp(publish));
+            trace_frame_stage("late-result",SCRIPT_FRAME_READY);
+        }
         trace_steady_handoff(now,quiet);
         ESP_LOGI(TAG,"script-publication seq=%" PRIu32 " decision=%s age-us=%" PRIu64 " scope=%u",
                  s_frame_job.scope.sequence,decision==SCRIPT_KEEP?"hold":"reject",
@@ -445,6 +454,36 @@ static bool service_steady_frame(void)
         return hold_steady_frame("queue-miss-streak");
     }
     if (stage==SCRIPT_FRAME_QUEUED) return s_has_frame;
+    if (stage==SCRIPT_FRAME_CLAIMED && now>=s_frame_job.deadline) {
+        atomic_store(&s_frame_trace.cutoff,frame_stamp(now));
+        if (atomic_compare_exchange_strong(&s_loader,&stage,SCRIPT_FRAME_REVOKED)) {
+            trace_frame_stage("cutoff-pre-vm",SCRIPT_FRAME_REVOKED);
+#ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
+            if (compare_is_replay(s_frame_job.comparison_mode)) {
+                compare_finish("worker-deadline");
+                return s_has_frame;
+            }
+#endif
+            const script_frame_scope_t *scope=&s_frame_job.scope;
+            if (scope->sequence!=s_frame_sequence || scope->entry!=s_script_entry ||
+                scope->package!=s_cached[s_route].generation ||
+                scope->session!=starter_runtime_status_snapshot().session_generation ||
+                !frame_layout_current())
+                return stop_steady_frame("frame-conflict");
+            if (!script_frame_input_is_quiet(&s_frame_job.input))
+                return stop_steady_frame("pre-vm-expired-transaction");
+            /* Keep the preceding frame. The next job cannot overwrite this
+             * one before the worker publishes its skip acknowledgement. */
+            return s_has_frame;
+        }
+    }
+    if (stage==SCRIPT_FRAME_REVOKED) {
+        /* Bound the wait for ownership release. No new frame may publish
+         * against the expired input, even during this cleanup interval. */
+        if (now-s_frame_job.deadline>=SCRIPT_PUBLISH_US)
+            return stop_steady_frame("pre-vm-release-timeout");
+        stage=atomic_load(&s_loader);
+    }
     if (stage==SCRIPT_FRAME_RUNNING) {
         if (now>=s_frame_job.deadline && atomic_load(&s_loader)==SCRIPT_FRAME_RUNNING) {
 #ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
@@ -453,6 +492,8 @@ static bool service_steady_frame(void)
                 return s_has_frame;
             }
 #endif
+            atomic_store(&s_frame_trace.cutoff,frame_stamp(now));
+            trace_frame_stage("cutoff-running",SCRIPT_FRAME_RUNNING);
             trace_unavailable_cost("worker-in-flight");
             return stop_steady_frame("worker-deadline");
         }
@@ -467,8 +508,8 @@ static void poll_steady_result(lv_timer_t *timer)
     if (s_canvas && !s_loading && s_script_task==xTaskGetCurrentTaskHandle())
         (void)service_steady_frame();
     const unsigned stage=atomic_load(&s_loader);
-    if (stage!=SCRIPT_FRAME_QUEUED && stage!=SCRIPT_FRAME_RUNNING && stage!=SCRIPT_FRAME_READY)
-        lv_timer_pause(timer);
+    if (stage!=SCRIPT_FRAME_QUEUED && stage!=SCRIPT_FRAME_CLAIMED && stage!=SCRIPT_FRAME_RUNNING &&
+        stage!=SCRIPT_FRAME_REVOKED && stage!=SCRIPT_FRAME_READY) lv_timer_pause(timer);
 }
 
 bool starter_script_step(void)

@@ -673,9 +673,17 @@ lua_app_result_t lua_app_step_measured(lua_app_t *app, const lua_app_input_t *in
     app->load = budget;
     if (budget) script_load_begin(budget,SCRIPT_LOAD_TOP,app->started);
     app->checks = 0;
+    if (budget && budget->enter_vm && !budget->enter_vm()) {
+        budget->vm_not_entered=true;
+        app->load=NULL;
+        app->input=NULL;
+        app->output=NULL;
+        return LUA_APP_EXPIRED;
+    }
     lua_pushvalue(vm, 1);
     script_cpu_section_t run=script_cpu_section(budget,SCRIPT_CPU_VM);
     const int call_status=lua_pcall(vm,0,0,0);
+    if (budget && budget->leave_vm) budget->leave_vm();
     script_cpu_section_end(&run);
     lua_app_result_t status=result(app,call_status,SCRIPT_STEP_US);
     if (status==LUA_APP_CPU_TIME && budget && call_status==LUA_OK && budget->reject_at==SCRIPT_REJECT_NONE) {

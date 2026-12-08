@@ -113,6 +113,8 @@ typedef struct {
     uint64_t deadline_us;
     lua_app_clock_t probe_cpu;
     bool (*is_canceled)(void);
+    bool (*enter_vm)(void);
+    void (*leave_vm)(void);
     script_load_phase_t phase;
     unsigned step_cpu_us, step_wall_us, compile_cpu_us, templates, hook_checks, compile_allocations;
     unsigned wait_only_hooks;
@@ -123,7 +125,7 @@ typedef struct {
     lua_compiled_output_t *compiled_output;
     bool (*resolve_rom_source)(lua_app_package_t *expanded);
     size_t peak, compile_peak;
-    bool cpu_missing, hook_expired, time_sections, rom_source_reused;
+    bool cpu_missing, hook_expired, time_sections, rom_source_reused, vm_not_entered;
 } script_load_stats_t;
 
 typedef struct {

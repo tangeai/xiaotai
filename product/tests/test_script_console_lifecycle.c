@@ -172,9 +172,11 @@ static _Alignas(16) uint8_t heap[LUA_APP_MEMORY_MAX];
 static size_t rom_size;
 static product_ui_event_t queue[2];
 static int64_t esp_timer_get_time(void) {return (int64_t)clock_us;}
+static void (*at_fixture_clock)(void);
 static uint64_t now_us(void *unused)
 {
     (void)unused;
+    if (at_fixture_clock) at_fixture_clock();
     if (opening && opening->phase==SCRIPT_LOAD_COMPILE && !opening->rom_source_reused && !compile_delay_added) {
         clock_us+=compile_wall;
         compile_delay_added=true;
@@ -213,17 +215,32 @@ static unsigned esp_clk_cpu_freq(void) {return 240000000;}
 esp_err_t starter_script_compare(const char *mode,unsigned seconds);
 esp_err_t starter_script_compare_dump(unsigned offset);
 #endif
-bool starter_script_profile_begin(void) {cpu_probes=0;return injected_work_wall!=0 || observe_empty_fixture;}
+static void (*before_worker_profile)(void);
+static void (*before_first_worker_probe)(void);
+static void (*in_worker_probe)(void);
+static void (*after_worker_profile)(void);
+bool starter_script_profile_begin(void)
+{
+    if (before_worker_profile) before_worker_profile();
+    cpu_probes=0;
+    return injected_work_wall!=0 || observe_empty_fixture;
+}
 uint64_t starter_script_profile_us(void *unused)
 {
     (void)unused;
+    if (!cpu_probes && before_first_worker_probe) before_first_worker_probe();
+    if (in_worker_probe && cpu_probes) in_worker_probe();
     if (cpu_probes++) return injected_work_cpu;
     clock_us+=injected_work_wall;
     return 0;
 }
 starter_script_profile_report_t starter_script_profile_report(void)
     {return (starter_script_profile_report_t){.residency_us=injected_work_cpu};}
-void starter_script_profile_end(void) {injected_work_wall=injected_work_cpu=0;}
+void starter_script_profile_end(void)
+{
+    if (after_worker_profile) after_worker_profile();
+    injected_work_wall=injected_work_cpu=0;
+}
 static size_t app_used(active_app_t *app) {return script_engine_used(&app->engine);}
 static unsigned app_peak(active_app_t *app) {return script_engine_peak(&app->engine);}
 static void close_app(active_app_t *app) {script_engine_close(&app->engine);}
@@ -352,7 +369,7 @@ static script_host_input_queue_t s_touch_queue;
 static lua_app_request_t s_last_consent;
 static uint32_t s_dispatched_invite,s_pending_approval;
 static const starter_script_channel_t *s_channel;
-enum {SCRIPT_LOADER_QUEUED=1,SCRIPT_LOADER_READY,SCRIPT_LOADER_ACTIVE,SCRIPT_FRAME_QUEUED,SCRIPT_FRAME_RUNNING,SCRIPT_FRAME_READY,
+enum {SCRIPT_LOADER_QUEUED=1,SCRIPT_LOADER_READY,SCRIPT_LOADER_ACTIVE,SCRIPT_FRAME_QUEUED,SCRIPT_FRAME_CLAIMED,SCRIPT_FRAME_RUNNING,SCRIPT_FRAME_REVOKED,SCRIPT_FRAME_READY,
       SCRIPT_LOADER_CANCELED,SCRIPT_MIN_UPDATE_US=30000,SCRIPT_SEND_US=80000};
 #define s_words words
 #include "script_steady_mailbox.inc"
@@ -392,14 +409,34 @@ static void render_page(void);
 #include "script_console_production.inc"
 #undef printf
 
-static void close_worker_vm(void) {assert(false);}
+static bool defer_worker_close;
+static unsigned worker_closes;
+static void close_worker_vm(void)
+{
+    assert(defer_worker_close && atomic_load(&s_loader)==SCRIPT_LOADER_CANCELED);
+    ++worker_closes;
+    close_app(&s_vm);
+    atomic_store(&s_loader,SCRIPT_LOADER_IDLE);
+}
 static unsigned starter_runtime_take_script_key(void) {return 0;}
 static void reject_package(unsigned route,lua_app_result_t reason)
 {
     assert(reason==LUA_APP_CPU_TIME);
     s_rejected_generation[route]=s_cached[route].generation;
 }
-static void starter_script_detach(void) {release_canvas();}
+static void starter_script_detach(void)
+{
+    if (!defer_worker_close) {
+        release_canvas();
+        return;
+    }
+    s_canvas=NULL;
+    s_has_frame=false;
+    s_loading=false;
+    s_channel=NULL;
+    atomic_store(&s_loader,SCRIPT_LOADER_CANCELED);
+    atomic_store(&s_package_owner,SCRIPT_PACKAGE_IDLE);
+}
 static void *xTaskGetCurrentTaskHandle(void) {return s_script_task;}
 static lv_disp_t *lv_obj_get_disp(void *obj) {return obj;}
 static unsigned lv_obj_get_width(void *obj) {(void)obj;return LUA_APP_WIDTH;}
@@ -939,6 +976,137 @@ static void verify_generic_cold_startup(void)
     puts("distinct USB source first frame survives reset with no retained bytecode");
 }
 
+static void inject_1450_before_vm(void)
+{
+    before_first_worker_probe=NULL;
+    assert(atomic_load(&s_loader)==SCRIPT_FRAME_CLAIMED && !atomic_load(&s_frame_trace.entered));
+    clock_us=s_frame_job.deadline;
+    if (!starter_script_step())
+        fprintf(stderr,"frame 1450: old UI stops an in-flight job before VM admission\n");
+    assert(s_canvas && s_has_frame && atomic_load(&s_loader)==SCRIPT_FRAME_REVOKED);
+    assert(s_frame_sequence==1450);
+}
+
+static void stall_1450_at_admission(void)
+{
+    if (atomic_load(&s_loader)!=SCRIPT_FRAME_RUNNING || atomic_load(&s_frame_trace.entered)) return;
+    at_fixture_clock=NULL;
+    clock_us=s_frame_job.deadline;
+}
+
+static void replay_1450_before_vm(bool stall_after_cas)
+{
+    s_pending_approval=0;
+    s_compiled.size=0;
+    queue_test_source();
+    assert(open_startup_app()==LUA_APP_OK);
+    assert(prepare_first_frame()==LUA_APP_OK);
+    s_load_result=LUA_APP_OK;
+    s_load_done=clock_us;
+    publish_startup();
+    assert(starter_script_step() && s_steps==1);
+    const unsigned front=s_front, saves_before=saves, sends_before=sends, controls_before=controls;
+    words[1]=694;
+    const int32_t state_before=words[1];
+    s_frame_sequence=1449;
+    clock_us+=77906000;
+    s_started_us=clock_us-77906000;
+    queue_steady_frame(clock_us);
+    assert(s_frame_job.scope.sequence==1450 && script_frame_input_is_quiet(&s_frame_job.input));
+    assert(s_frame_job.input.ms==77906 && s_frame_job.words[1]==694);
+    injected_work_wall=1;
+    injected_work_cpu=500;
+    if (stall_after_cas) at_fixture_clock=stall_1450_at_admission;
+    else before_first_worker_probe=inject_1450_before_vm;
+    prepare_steady_frame();
+    assert(!at_fixture_clock && !before_first_worker_probe);
+    assert(s_frame_result.skipped && atomic_load(&s_frame_trace.claimed) &&
+           atomic_load(&s_frame_trace.released) && !atomic_load(&s_frame_trace.entered) &&
+           !atomic_load(&s_frame_trace.returned));
+    if (!stall_after_cas) assert(atomic_load(&s_frame_trace.cutoff));
+    assert(starter_script_step() && s_front==front && s_steps==1 && s_vm.engine.language);
+    assert(words[1]==state_before && saves==saves_before && sends==sends_before && controls==controls_before);
+    release_canvas();
+    psram_stack=false;
+    puts("frame 1450 pre-VM expiry preserved committed state and never entered the VM");
+}
+
+static void stop_1450_after_vm(void)
+{
+    after_worker_profile=NULL;
+    clock_us=s_frame_job.deadline;
+    assert(atomic_load(&s_frame_trace.entered) && atomic_load(&s_frame_trace.returned));
+    assert(s_prepared_frame.request.ticket && s_prepared_frame.request.handle==250);
+    assert(!starter_script_step() && atomic_load(&s_loader)==SCRIPT_LOADER_CANCELED);
+}
+
+static void stop_1450_inside_vm(void)
+{
+    /* The synthetic clock's first read precedes admission. This probe must
+     * occur inside the actual interpreter (before the return stamp). */
+    if (!atomic_load(&s_frame_trace.entered) || atomic_load(&s_frame_trace.returned)) return;
+    in_worker_probe=NULL;
+    clock_us=s_frame_job.deadline;
+    assert(!starter_script_step() && atomic_load(&s_loader)==SCRIPT_LOADER_CANCELED);
+}
+
+static void stop_1450_before_vm(void)
+{
+    before_worker_profile=NULL;
+    clock_us=s_frame_job.deadline;
+    assert(!starter_script_step() && atomic_load(&s_loader)==SCRIPT_LOADER_CANCELED);
+}
+
+static void run_1450_cancel_boundaries(void)
+{
+    for (unsigned phase=0;phase<3;++phase) {
+        s_pending_approval=0;
+        s_compiled.size=0;
+        queue_test_source();
+        assert(open_startup_app()==LUA_APP_OK && prepare_first_frame()==LUA_APP_OK);
+        s_load_result=LUA_APP_OK;
+        s_load_done=clock_us;
+        publish_startup();
+        assert(starter_script_step() && s_steps==1);
+        const unsigned front=s_front, sends_before=sends, controls_before=controls, saves_before=saves;
+        const int32_t age=words[1];
+        s_frame_sequence=1449;
+        clock_us+=33000;
+        if (phase==0) s_pending_approval=250; /* Hidden from the compact log flags. */
+        if (phase==2) {
+            s_pending_approval=250;
+            assert(starter_script_consent(LUA_APP_ACCEPT,s_pending_approval));
+            s_input.x=120;
+            s_input.y=80;
+        }
+        queue_steady_frame(clock_us);
+        if (phase==0) {
+            assert(input_flags(&s_frame_job.input)==0 && !script_frame_input_is_quiet(&s_frame_job.input));
+            before_worker_profile=stop_1450_before_vm;
+        } else {
+            injected_work_wall=1;
+            injected_work_cpu=500;
+            if (phase==1) in_worker_probe=stop_1450_inside_vm;
+            else after_worker_profile=stop_1450_after_vm;
+        }
+        const unsigned closed=worker_closes;
+        defer_worker_close=true;
+        prepare_steady_frame();
+        defer_worker_close=false;
+        assert(!before_worker_profile && !in_worker_probe && !after_worker_profile);
+        assert(worker_closes==closed+1 && atomic_load(&s_loader)==SCRIPT_LOADER_IDLE);
+        assert(!s_canvas && !s_has_frame && !s_vm.engine.language && s_script_fault);
+        assert(atomic_load(&s_frame_trace.claimed) && atomic_load(&s_frame_trace.cutoff) &&
+               atomic_load(&s_frame_trace.released));
+        assert((atomic_load(&s_frame_trace.entered)!=0)==(phase!=0));
+        assert(words[1]==age && s_front==front && s_steps==1 &&
+               saves==saves_before && sends==sends_before && controls==controls_before);
+        s_pending_approval=0;
+        psram_stack=false;
+    }
+    puts("frame 1450 hidden approval, in-VM and returned-worker cancellation discard output and close once");
+}
+
 static void reject_damaged_slot(void)
 {
     const unsigned current=s_slot[SCRIPT_COMPANION], older=current^1U;
@@ -1202,6 +1370,9 @@ int main(int argc,char **argv)
     }
 #ifdef XIAOTAI_SCRIPT_LUA_ONLY
     assert(!fclose(sequence) && writes==3 && boots==4 && saves==5 && words[1]>=5);
+    replay_1450_before_vm(false);
+    replay_1450_before_vm(true);
+    run_1450_cancel_boundaries();
     puts("Lua-only console replay: nonempty save, real Lua upload, MicroPython rejected before write, restart and rollback");
 #else
     assert(!fclose(sequence) && writes==3 && boots==3 && saves==6 && words[1]>=5);

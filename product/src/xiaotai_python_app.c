@@ -501,6 +501,7 @@ lua_app_result_t python_app_step(const lua_app_input_t *in,const int32_t saved[L
     output=out;
     int stop=setjmp(abort_vm);
     if (stop) {
+        if (budget && budget->leave_vm) budget->leave_vm();
         memset(out,0,sizeof(*out));
         return abandoned(stop);
     }
@@ -509,12 +510,21 @@ lua_app_result_t python_app_step(const lua_app_input_t *in,const int32_t saved[L
     deadline=now+SCRIPT_STEP_US;
     armed_budget=budget;
     if (budget) script_load_begin(budget,SCRIPT_LOAD_TOP,now);
+    if (budget && budget->enter_vm && !budget->enter_vm()) {
+        budget->vm_not_entered=true;
+        armed_budget=NULL;
+        input=NULL;
+        output=NULL;
+        return LUA_APP_EXPIRED;
+    }
     armed=true;
     nlr_buf_t nlr;
     if (nlr_push(&nlr)==0) {
         mp_call_function_0(mp_load_global(qstr_from_str("step")));
         nlr_pop();
+        if (budget && budget->leave_vm) budget->leave_vm();
     } else {
+        if (budget && budget->leave_vm) budget->leave_vm();
         lua_app_result_t result=exception(nlr.ret_val);
         memset(out,0,sizeof(*out));
         python_app_close();
