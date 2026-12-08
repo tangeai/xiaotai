@@ -81,6 +81,10 @@ typedef struct {
     char names[8][32];
     int32_t words[LUA_APP_SAVE_WORDS];
     uint64_t queued, deadline;
+#ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
+    unsigned comparison_mode;
+    uint32_t comparison_id;
+#endif
 } script_frame_job_t;
 static script_frame_job_t s_frame_job;
 static uint32_t s_frame_sequence;
@@ -90,6 +94,9 @@ static EXT_RAM_BSS_ATTR struct {
     lua_app_result_t result;
     uint64_t started;
     bool skipped;
+#ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
+    uint32_t empty_cpu_us, empty_wall_us;
+#endif
 } s_frame_result;
 static EXT_RAM_BSS_ATTR struct {
     uint64_t done;
@@ -233,6 +240,10 @@ static uint64_t now_us(void *unused)
     (void)unused;
     return esp_timer_get_time();
 }
+
+#ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
+#include "starter_script_compare.inc"
+#endif
 
 #if defined(CONFIG_STARTER_DUAL_SCRIPT_APP) && !defined(XIAOTAI_SCRIPT_LUA_ONLY)
 static void *script_stack_top(void)
@@ -493,6 +504,9 @@ static void reject_package(starter_script_route_t route,lua_app_result_t reason)
 
 static void close_worker_vm(void)
 {
+#ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
+    script_engine_close(&s_compare_empty);
+#endif
     if (atomic_exchange(&s_exit_requested,false) && s_vm.engine.language) {
         const lua_app_input_t input={.x=-1,.y=-1,.remote=-1,.lifecycle=SCRIPT_EXIT};
         const int32_t words[LUA_APP_SAVE_WORDS]={0};
@@ -552,6 +566,9 @@ static void prepare_steady_frame(void)
     }
     s_worker_dispatch.end_core=esp_cpu_get_core_id();
     s_worker_dispatch.done=now_us(NULL);
+#ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
+    compare_empty_probe();
+#endif
     publish_worker_result(SCRIPT_FRAME_RUNNING,SCRIPT_FRAME_READY);
 }
 
@@ -852,6 +869,9 @@ void starter_script_detach(void)
 {
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
     if (!s_canvas) return;
+#ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
+    compare_finish("detach");
+#endif
     if (s_has_frame) checkpoint(now_us(NULL),true);
     atomic_store(&s_exit_requested,s_has_frame && !s_script_fault);
     unsigned stage=atomic_load(&s_loader);

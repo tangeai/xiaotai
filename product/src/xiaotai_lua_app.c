@@ -101,6 +101,11 @@ static lua_app_result_t execution_budget(const lua_app_t *app,unsigned quota)
     return now-app->started>quota?LUA_APP_TIME:LUA_APP_OK;
 }
 
+static uint16_t budget_sample(uint64_t us)
+{
+    return us>=SCRIPT_BUDGET_NO_SAMPLE?SCRIPT_BUDGET_NO_SAMPLE-1:(uint16_t)us;
+}
+
 static void check_budget(lua_State *vm, lua_Debug *debug)
 {
     (void)debug;
@@ -117,9 +122,19 @@ static void check_budget(lua_State *vm, lua_Debug *debug)
         budget=script_load_wait_check(load,app->clock(app->clock_context),load->step_cpu_us);
     } else {
         budget=execution_budget(app,app->output?SCRIPT_STEP_US:SCRIPT_LOAD_TOP_US);
+        if (load && load->observation && load->probe_cpu && !load->cpu_missing &&
+            app->checks<=SCRIPT_HOOK_SAMPLES) {
+            const unsigned index=app->checks-1;
+            load->observation->hook_us[index]=budget_sample(load->cpu_elapsed);
+            load->observation->hook_mask|=1U<<index;
+        }
     }
     if (budget!=LUA_APP_OK) {
         if (budget==LUA_APP_EXPIRED && load) load->hook_expired=true;
+        if (budget==LUA_APP_CPU_TIME && load) {
+            load->reject_at=SCRIPT_REJECT_HOOK;
+            load->reject_us=budget_sample(load->cpu_elapsed);
+        }
         fail(vm,budget);
     }
 }
@@ -238,6 +253,18 @@ static int defer_draw(lua_State *vm)
         app->load && app->load->sections && app->load->probe_cpu && !app->load->cpu_missing &&
         app->load->step_cpu_us && app->load->cpu_elapsed>=3500 &&
         app->output && !app->output->count && !app->output->text_count;
+    script_load_stats_t *load=app->load;
+    if (load && load->observation && !load->observation->defer_seen) {
+        script_budget_observation_t *seen=load->observation;
+        seen->defer_seen=true;
+        seen->defer_cached_us=seen->defer_measured_us=SCRIPT_BUDGET_NO_SAMPLE;
+        if (load->probe_cpu && !load->cpu_missing) {
+            seen->defer_cached_us=budget_sample(load->cpu_elapsed);
+            const uint64_t cpu=load->probe_cpu(NULL);
+            if (cpu!=SCRIPT_CPU_UNAVAILABLE && cpu>=load->cpu_started)
+                seen->defer_measured_us=budget_sample(cpu-load->cpu_started);
+        }
+    }
     if (defer) app->output->visual_deferred=true;
     lua_pushboolean(vm,defer);
     return 1;
@@ -639,6 +666,10 @@ lua_app_result_t lua_app_step_measured(lua_app_t *app, const lua_app_input_t *in
     const int call_status=lua_pcall(vm,0,0,0);
     script_cpu_section_end(&run);
     lua_app_result_t status=result(app,call_status,SCRIPT_STEP_US);
+    if (status==LUA_APP_CPU_TIME && budget && call_status==LUA_OK && budget->reject_at==SCRIPT_REJECT_NONE) {
+        budget->reject_at=SCRIPT_REJECT_RETURN;
+        budget->reject_us=budget_sample(budget->cpu_elapsed);
+    }
     if (status==LUA_APP_OK && frame->visual_deferred && (frame->count || frame->text_count))
         status=LUA_APP_INVALID;
     if (budget) budget->hook_checks=app->checks;

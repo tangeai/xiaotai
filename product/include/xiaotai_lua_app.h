@@ -37,7 +37,7 @@ typedef struct {
     int32_t ms, x, y, remote;
     uint32_t generation;
     bool online, has_remote, guest, can_send;
-    bool mic, authorized, allow_visual_defer;
+    bool mic, authorized, allow_visual_defer, observe_budget;
     unsigned phase;
     uint32_t invite, session, consent, receipt;
     lua_app_action_t intent;
@@ -96,6 +96,16 @@ typedef struct {
     size_t capacity, size;
 } lua_compiled_output_t;
 
+typedef enum { SCRIPT_REJECT_NONE, SCRIPT_REJECT_HOOK, SCRIPT_REJECT_RETURN } script_reject_at_t;
+enum { SCRIPT_HOOK_SAMPLES=8, SCRIPT_BUDGET_NO_SAMPLE=UINT16_MAX };
+typedef struct {
+    uint16_t defer_cached_us, defer_measured_us, reject_us;
+    uint16_t hook_us[SCRIPT_HOOK_SAMPLES];
+    uint8_t hook_mask;
+    bool defer_seen;
+    script_reject_at_t reject_at;
+} script_budget_observation_t;
+
 typedef struct {
     uint64_t us[SCRIPT_LOAD_PHASES], started;
     uint64_t cpu_us[SCRIPT_LOAD_PHASES], cpu_started;
@@ -106,7 +116,10 @@ typedef struct {
     script_load_phase_t phase;
     unsigned step_cpu_us, step_wall_us, compile_cpu_us, templates, hook_checks, compile_allocations;
     unsigned wait_only_hooks;
+    script_reject_at_t reject_at;
+    uint16_t reject_us;
     script_cpu_sections_t *sections;
+    script_budget_observation_t *observation;
     lua_compiled_output_t *compiled_output;
     size_t peak, compile_peak;
     bool cpu_missing, hook_expired, time_sections;

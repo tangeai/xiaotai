@@ -46,6 +46,10 @@ typedef struct {
     bool active, loading;
 } starter_script_observation_t;
 starter_script_observation_t starter_script_observe(void);
+#ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
+esp_err_t starter_script_compare(const char *mode,unsigned seconds);
+esp_err_t starter_script_compare_dump(unsigned offset);
+#endif
 void starter_script_print_observation(const starter_script_observation_t *sample);
 #endif
 bool starter_script_available(starter_script_route_t route);

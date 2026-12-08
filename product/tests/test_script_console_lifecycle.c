@@ -189,6 +189,11 @@ static void starter_script_companion_enabled(bool mode)
 }
 static unsigned injected_work_wall,injected_work_cpu,cpu_probes;
 static unsigned esp_cpu_get_core_id(void) {return 1;}
+#ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
+static unsigned esp_clk_cpu_freq(void) {return 240000000;}
+esp_err_t starter_script_compare(const char *mode,unsigned seconds);
+esp_err_t starter_script_compare_dump(unsigned offset);
+#endif
 bool starter_script_profile_begin(void) {cpu_probes=0;return injected_work_wall!=0;}
 uint64_t starter_script_profile_us(void *unused)
 {
@@ -392,6 +397,47 @@ static esp_err_t control(const lua_app_request_t *request)
 static const starter_script_channel_t channel={.receive=receive,.send=send,.control=control,.session=session};
 bool starter_script_step(void);
 #include "script_steady_production.inc"
+
+#ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
+static void compare_window_fixture(void)
+{
+    assert(s_has_frame && s_canvas);
+    assert(starter_script_compare("still",11)==ESP_ERR_INVALID_ARG);
+    assert(starter_script_compare("still",1)==ESP_OK);
+    assert(starter_script_compare("normal",1)==ESP_ERR_INVALID_STATE);
+    assert(starter_script_compare_dump(0)==ESP_ERR_INVALID_STATE);
+    assert(atomic_load(&s_loader)==SCRIPT_LOADER_ACTIVE);
+    const unsigned front=s_front,steps=s_steps;
+    clock_us=s_last_step_us+33000;
+    queue_steady_frame(clock_us);
+    assert(s_frame_job.comparison_mode==COMPARE_STILL);
+    prepare_steady_frame();
+    assert(receive_steady_frame() && s_front==front && s_steps==steps);
+    assert(s_compare.count==1 && s_compare_frames[0].presentation==COMPARE_SUPPRESSED);
+    clock_us=s_compare.until;
+    compare_expire(clock_us);
+    assert(starter_script_compare_dump(0)==ESP_OK);
+    assert(!strcmp(s_compare.reason,"elapsed"));
+    queue_steady_frame(clock_us);
+    prepare_steady_frame();
+    assert(receive_steady_frame() && s_front!=(front) && s_steps==steps+1);
+
+    assert(starter_script_compare("empty",1)==ESP_OK);
+    clock_us=s_last_step_us+33000;
+    queue_steady_frame(clock_us);
+    prepare_steady_frame();
+    assert(receive_steady_frame() && s_compare_empty.language==SCRIPT_HOST_LUA);
+    const unsigned old_controls=controls;
+    s_pending_approval=987;
+    assert(starter_script_consent(LUA_APP_ACCEPT,987));
+    clock_us=s_last_step_us+33000;
+    queue_steady_frame(clock_us);
+    assert(!s_frame_job.comparison_mode && !strcmp(s_compare.reason,"interaction"));
+    prepare_steady_frame();
+    assert(s_prepared_frame.request.handle==987 && s_prepared_frame.request.ticket);
+    assert(receive_steady_frame() && controls==old_controls+1 && !s_compare_empty.language);
+}
+#endif
 
 static void release_canvas(void)
 {
@@ -827,6 +873,10 @@ int main(int argc,char **argv)
             assert(select_compiled(&program,SCRIPT_COMPANION,record));
         } else if (!strcmp(args[0],"save-faults")) {
             save_faults();
+#ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
+        } else if (!strcmp(args[0],"compare-window")) {
+            compare_window_fixture();
+#endif
         } else if (!strcmp(args[0],"reattach-pending")) {
             reattach_pending();
         } else if (!strcmp(args[0],"observe")) {

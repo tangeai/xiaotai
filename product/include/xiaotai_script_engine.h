@@ -32,6 +32,7 @@ typedef struct {
     bool has_cpu;
     unsigned quota_us, templates, hook_checks, wait_only_hooks;
     script_cpu_sections_t sections;
+    script_budget_observation_t observation;
 } script_frame_timing_t;
 
 // Python uses a caller-owned 64 KiB arena and may only run one instance.

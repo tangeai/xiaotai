@@ -100,6 +100,7 @@ class DualScriptHost(unittest.TestCase):
         (work / "script_startup_mailbox.inc").write_text(
             app[app.index("static uint64_t s_load_queued"):app.index("typedef struct {\n    script_frame_scope_t scope;")])
         (work / "script_steady_production.inc").write_text("\n".join([
+            (product_src / "starter_script_compare.inc").read_text() if lua_only else "",
             (product_src / "starter_script_save.inc").read_text(),
             *(function(app, name) for name in (
                 "flush_script_saves", "service_script_saves", "sample_startup_input", "submit_startup",
@@ -121,11 +122,13 @@ class DualScriptHost(unittest.TestCase):
             *app_sources, function(console, "command_script_app")]))
         binary = work / "console-lifecycle"
         subprocess.run([*cc, *flags, "-DLUAI_MAXCCALLS=24", "-DXIAOTAI_LUA_GC_PROFILE",
+                       *(["-DCONFIG_STARTER_SCRIPT_DISPLAY_COMPARE=1"] if lua_only else []),
                        *(f"-I{path}" for path in (work, lua, python, python / "port", product_src.parent / "include")),
                        *map(str, sources), str(ROOT / "product/tests/test_script_console_lifecycle.c"),
                        "-pthread", "-lm", "-o", str(binary)], check=True)
         commands = ["observe missing", "script-app native", "drain", "aquarium-open", "drain",
                     "busy", "script-app companion", "observe ready", "drain", "save-faults", "frame 1 1 1",
+                    *(["compare-window"] if lua_only else []),
                     "reattach-pending", "script-app metrics-reset", "drain", "stale", "observe stale",
                     "drain-empty", "observe ready", "script-app native", "drain"]
         identities = []

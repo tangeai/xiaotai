@@ -885,6 +885,66 @@ static void visual_deferral_with_transaction(const char *path)
     puts("formal Lua: a pre-draw hold preserves feed/save/RTC; real CPU failures erase partial VM outputs");
 }
 
+/* The board logged six hooks, one wait-only and six completed probes.
+ * This fixture models a late ramp consistent with those counts, not a
+ * reconstruction of the unknown actual per-hook times. */
+static unsigned late_reads, late_reject_at;
+static uint64_t late_wall(void *unused) {(void)unused;return late_reads?40882:0;}
+static uint64_t late_cpu(void *unused)
+{
+    (void)unused;
+    static const uint64_t ramp[]={0,700,2050,2450,3350,4550,5650,5950,5980};
+    const unsigned index=late_reads++;
+    if (late_reject_at && late_reads>=late_reject_at) return 6331;
+    return ramp[index<9?index:8];
+}
+
+static void late_board_overrun(const char *path)
+{
+    static uint8_t bytes[LUA_APP_PACKAGE_MAX+1];
+    const lua_app_package_t package=package_from_file(path,bytes);
+    unsigned return_read=0;
+    for (unsigned variant=0;variant<3;++variant) {
+        script_engine_t engine={0};
+        late_reads=late_reject_at=0;
+        assert(script_engine_open(&engine,&package,late_wall,NULL,heap,stack_top)==LUA_APP_OK);
+        lua_app_input_t in={.x=-1,.y=-1,.remote=-1,.lifecycle=SCRIPT_RESUME};
+        int32_t saved[4]={0,41,0,0};
+        lua_app_frame_t frame;
+        script_frame_timing_t timing;
+        const int stamps[]={3153,3266,3394,3529,3652,3775,3898,4016};
+        for (unsigned i=0;i<sizeof(stamps)/sizeof(*stamps);++i) {
+            in.ms=stamps[i];
+            assert(script_engine_worker_step(&engine,&in,saved,&frame,SCRIPT_PUBLISH_US,false,&timing)==LUA_APP_OK);
+            memcpy(saved,frame.state,sizeof(saved));
+        }
+        assert(saved[1]>41 && frame.count);
+        engine.probe_cpu=late_cpu;
+        late_reject_at=variant==1?return_read:variant==2?2:0;
+        in.ms=4129; in.allow_visual_defer=in.observe_budget=true;
+        const lua_app_result_t result=script_engine_worker_step(&engine,&in,saved,&frame,SCRIPT_PUBLISH_US,false,&timing);
+        printf("late frame: result=%u hooks=%u wait=%u reads=%u cached=%u boundary=%u reject=%u at=%u\n",
+               result,timing.hook_checks,timing.wait_only_hooks,late_reads,timing.observation.defer_cached_us,
+               timing.observation.defer_measured_us,timing.observation.reject_us,timing.observation.reject_at);
+        if (variant<2) {
+            assert(timing.observation.defer_seen && timing.observation.defer_cached_us<3500);
+            assert(timing.observation.defer_measured_us>=timing.observation.defer_cached_us &&
+                   timing.hook_checks==6 && timing.wait_only_hooks==1);
+            assert(late_reads==2+timing.hook_checks-timing.wait_only_hooks+1);
+        }
+        if (!variant) {
+            assert(result==LUA_APP_OK && frame.count && !frame.visual_deferred);
+            return_read=late_reads;
+        } else {
+            assert(result==LUA_APP_CPU_TIME && !engine.lua.vm);
+            assert(timing.observation.reject_at==(variant==1?SCRIPT_REJECT_RETURN:SCRIPT_REJECT_HOOK) &&
+                   timing.observation.reject_us==6331);
+            assert(!frame.count && !frame.request.ticket && !frame.send);
+        }
+        script_engine_close(&engine);
+    }
+}
+
 static void worker_faults(const char *path)
 {
     static const struct {
@@ -1195,6 +1255,7 @@ int main(int argc,char **argv)
     cold_swap_concurrent(argv[1],argv[2]);
     expiry_stages();
     visual_deferral_with_transaction(argv[1]);
+    late_board_overrun(argv[1]);
     worker_faults(argv[1]);
     worker_faults(argv[2]);
     retry_age_checkpoint(argv[1]);

@@ -1002,6 +1002,20 @@ static int command_script_app(int argc, char **argv)
     esp_err_t result = ESP_ERR_INVALID_ARG;
 #ifdef CONFIG_STARTER_LUA_APP
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+#ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
+    if (argc==3 && !strcmp(argv[1],"compare") && !strcmp(argv[2],"off"))
+        return request_result(argv[0],starter_script_compare("off",0));
+    if ((argc==4 && !strcmp(argv[1],"compare")) ||
+        (argc==3 && !strcmp(argv[1],"compare-dump"))) {
+        const char *arg=argv[argc-1];
+        char *end;
+        unsigned long value=strtoul(arg,&end,10);
+        if (*arg<'0' || *arg>'9' || *end || value>384)
+            return request_result(argv[0],ESP_ERR_INVALID_ARG);
+        return request_result(argv[0],argc==4?starter_script_compare(argv[2],value):
+                                                       starter_script_compare_dump(value));
+    }
+#endif
     if (argc==4 && !strcmp(argv[1],"rollback") && !strcmp(argv[2],"companion") && !strcmp(argv[3],"rom"))
         return request_result(argv[0],starter_script_rollback_rom());
     if (argc==3 && !strcmp(argv[1],"profile")) return request_result(argv[0],starter_script_set_frame_detail(argv[2]));

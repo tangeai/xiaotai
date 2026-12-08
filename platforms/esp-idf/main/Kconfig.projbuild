@@ -9,6 +9,14 @@ config STARTER_DUAL_SCRIPT_APP
     default n
     depends on STARTER_LUA_APP && STARTER_AQUARIUM
 
+config STARTER_SCRIPT_DISPLAY_COMPARE
+    bool "Bounded diagnostic comparison of Lua aquarium display load"
+    default n
+    depends on STARTER_DUAL_SCRIPT_APP
+    help
+        Enable short local comparison windows and post-window frame export.
+        Production display and script behavior remains the startup default.
+
 config STARTER_SCRIPT_MICROPYTHON
     bool "Optional MicroPython compatibility interpreter"
     default n

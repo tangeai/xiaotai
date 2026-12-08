@@ -112,6 +112,9 @@ static void queue_steady_frame(uint64_t now)
         --s_frame_sequence;
         return;
     }
+#ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
+    compare_input(job,now);
+#endif
     s_input_tail[job->scope.sequence%SCRIPT_INPUT_TAIL]=(script_input_sample_t){
         job->scope.sequence,job->input.ms,job->words[1],job->input.x,job->input.y,input_flags(&job->input)
     };
@@ -128,7 +131,7 @@ static bool frame_effects_current(void)
         now_us(NULL)<s_frame_job.deadline;
 }
 
-static void commit_steady_frame(uint64_t now)
+static unsigned commit_steady_frame(uint64_t now)
 {
     app_frame_t *old=&s_frames[s_front],*next=&s_frames[s_front^1U];
     const lua_app_input_t *input=&s_frame_job.input;
@@ -152,8 +155,11 @@ static void commit_steady_frame(uint64_t now)
     s_visual_deferred_last=next->visual_deferred;
     if (next->visual_deferred) {
         ++s_frame_profile.visual_deferrals;
-        return;
+        return 2;
     }
+#ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
+    if (compare_suppresses_display(now)) return COMPARE_SUPPRESSED;
+#endif
     ++s_steps;
     const uint64_t draw_started=now_us(NULL);
     lv_area_t canvas;
@@ -176,6 +182,7 @@ static void commit_steady_frame(uint64_t now)
     const uint32_t draw=now_us(NULL)-draw_started;
     if (draw>s_frame_profile.draw_max_us) s_frame_profile.draw_max_us=draw;
     sample_complete_frame(now);
+    return 1;
 }
 
 static bool stop_steady_frame(const char *reason)
@@ -273,11 +280,13 @@ static void trace_steady_cost(bool failed)
     const starter_script_profile_report_t *clock=&s_worker_dispatch.clock;
     ESP_LOGI(TAG,"script-cost seq=%" PRIu32 " ms=%" PRId32 " flags=%u failed=%u"
              " residency-us=%" PRIu32 " tick-us=%" PRIu32 " probe-cycles=%" PRIu32 " reads=%" PRIu32
-             " cpu-us=%" PRIu64 " hooks=%u detail=%u expiry-stage=%u vm=%" PRIu64 "/%u binds=%" PRIu64 "/%u"
+             " cpu-us=%" PRIu64 " hooks=%u detail=%u expiry-stage=%u reject-at=%s reject-us=%u vm=%" PRIu64 "/%u binds=%" PRIu64 "/%u"
              " templates=%" PRIu64 "/%u gc=%" PRIu64 "/%u alloc=%" PRIu64 "/%u",
              s_frame_job.scope.sequence,s_frame_job.input.ms,input_flags(&s_frame_job.input),failed,
              clock->residency_us,clock->tick_us,clock->probe_cycles,clock->probe_reads,t->cpu_us,
              t->hook_checks,s->samples[SCRIPT_CPU_VM]!=0,(unsigned)t->expiry,
+             t->observation.reject_at==SCRIPT_REJECT_HOOK?"hook":
+             t->observation.reject_at==SCRIPT_REJECT_RETURN?"return":"none",t->observation.reject_us,
              s->us[SCRIPT_CPU_VM],s->samples[SCRIPT_CPU_VM],
              s->us[SCRIPT_CPU_BINDINGS],s->samples[SCRIPT_CPU_BINDINGS],
              s->us[SCRIPT_CPU_TEMPLATES],s->samples[SCRIPT_CPU_TEMPLATES],
@@ -297,6 +306,9 @@ static bool receive_steady_frame(void)
     record_worker_profile(now);
     const lua_app_result_t result=s_frame_result.result;
     if (result!=LUA_APP_OK && !s_frame_result.skipped) {
+#ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
+        compare_record(now,COMPARE_REJECTED);
+#endif
         trace_steady_handoff(now,false);
         trace_steady_cost(true);
         if (result!=LUA_APP_TIME && result!=LUA_APP_EXPIRED && result!=LUA_APP_CPU_TIME)
@@ -312,6 +324,9 @@ static bool receive_steady_frame(void)
                                   s_cached[s_route].generation,runtime.session_generation};
     if (current.sequence!=s_frame_result.scope.sequence || current.entry!=s_frame_result.scope.entry ||
         current.package!=s_frame_result.scope.package || current.session!=s_frame_result.scope.session) {
+#ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
+        compare_record(now,COMPARE_REJECTED);
+#endif
         trace_steady_handoff(now,false);
         trace_steady_cost(true);
         return stop_steady_frame("frame-conflict");
@@ -346,15 +361,26 @@ static bool receive_steady_frame(void)
                  publish-s_frame_job.queued,scope);
     }
     if (decision==SCRIPT_STOP) trace_steady_cost(true);
+#ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
+    if (decision!=SCRIPT_COMMIT)
+        compare_record(now,decision==SCRIPT_STOP?COMPARE_REJECTED:COMPARE_HELD);
+#endif
     if (decision==SCRIPT_STOP) return stop_steady_frame(scope?"publication-expired-transaction":"frame-conflict");
     if (decision==SCRIPT_KEEP) return hold_steady_frame("publication-miss-streak");
 
     s_wall_streak=0;
     if (s_frame_result.timing.wall_us>s_max_step_us) s_max_step_us=s_frame_result.timing.wall_us;
-    commit_steady_frame(publish);
-    if (s_frame_job.scope.sequence%128==1) trace_steady_handoff(now,quiet);
-    if (s_frame_result.timing.cpu_us>=SCRIPT_COST_NEAR_US || s_worker_dispatch.near_detail)
-        trace_steady_cost(false);
+    const unsigned presentation=commit_steady_frame(publish);
+#ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
+    compare_record(now,presentation);
+    if (!s_frame_job.comparison_mode)
+#endif
+    {
+        if (s_frame_job.scope.sequence%128==1) trace_steady_handoff(now,quiet);
+        if (s_frame_result.timing.cpu_us>=SCRIPT_COST_NEAR_US || s_worker_dispatch.near_detail)
+            trace_steady_cost(false);
+    }
+    (void)presentation;
     atomic_store(&s_loader,SCRIPT_LOADER_ACTIVE);
     return true;
 }
@@ -363,6 +389,9 @@ static bool service_steady_frame(void)
 {
     if (s_touch_overflow) return stop_steady_frame("click-queue-full");
     const uint64_t now=now_us(NULL);
+#ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
+    compare_expire(now);
+#endif
     unsigned stage=atomic_load(&s_loader);
     if (stage==SCRIPT_FRAME_QUEUED && now>=script_frame_commit_deadline(s_frame_job.deadline) &&
         atomic_compare_exchange_strong(&s_loader,&stage,SCRIPT_LOADER_ACTIVE)) {
