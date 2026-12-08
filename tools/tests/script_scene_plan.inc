@@ -92,7 +92,7 @@ static bool plan_render(scene_plan_t *plan,bool delta,const lua_app_checkpoint_t
     const lua_app_input_t *input,lua_app_frame_t *back)
 {
     assert(plan->node_count);
-#ifdef SCENE_COST_STAGES
+#ifdef SCENE_COST_DETAIL
     const uint64_t start=clock_ns(CLOCK_THREAD_CPUTIME_ID);
 #endif
     uint64_t changed=0;
@@ -110,12 +110,12 @@ static bool plan_render(scene_plan_t *plan,bool delta,const lua_app_checkpoint_t
     for (size_t j=0;j<plan->dynamic_count;++j) {
         const size_t i=plan->schedule[j];
         if (!(changed&plan->depends[i])) {
-#ifdef SCENE_COST_STAGES
+#ifdef SCENE_COST_DETAIL
             ++plan->used_cache;
 #endif
             continue;
         }
-#ifdef SCENE_COST_STAGES
+#ifdef SCENE_COST_DETAIL
         ++plan->evaluated;
 #endif
         if (plan->expr[i].op==SC_WORD) {
@@ -126,7 +126,7 @@ static bool plan_render(scene_plan_t *plan,bool delta,const lua_app_checkpoint_t
         }
     }
     plan->valid=true;
-#ifdef SCENE_COST_STAGES
+#ifdef SCENE_COST_DETAIL
     const uint64_t evaluated=clock_ns(CLOCK_THREAD_CPUTIME_ID);
     plan->expression_ns+=evaluated-start;
 #endif
@@ -137,7 +137,7 @@ static bool plan_render(scene_plan_t *plan,bool delta,const lua_app_checkpoint_t
         if (v[n->visible] && script_host_rect(input,back,v[n->x],v[n->y],v[n->w],v[n->h],v[n->color],
             n->rounded)!=SCRIPT_HOST_OK) return false;
     }
-#ifdef SCENE_COST_STAGES
+#ifdef SCENE_COST_DETAIL
     plan->placement_ns+=clock_ns(CLOCK_THREAD_CPUTIME_ID)-evaluated;
 #endif
     return true;
