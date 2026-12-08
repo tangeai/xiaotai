@@ -67,32 +67,49 @@ class DualScriptHost(unittest.TestCase):
     def replay_console(self, work, cc, flags, lua, python, sources, files, built_in):
         components = ROOT / "platforms/esp-idf/components"
         switch = (components / "starter_product/src/starter_script_page.inc").read_text()
+        product_src = components / "starter_product/src"
+        product = (product_src / "starter_product.c").read_text()
+        observation = (product_src / "starter_script_observation.inc").read_text()
+        header = (product_src.parent / "include/starter_script_app.h").read_text()
+        app_sample = header[header.index("typedef struct {\n    char id[") :
+                            header.index("starter_script_observation_t starter_script_observe(")]
+        app_sample = app_sample.replace("typedef struct {", "typedef struct starter_script_observation {", 1)
+        metrics = product[product.index("enum { SCRIPT_METRIC_BUCKET_MS") :
+                          product.index('#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP\n#include "starter_script_observation.inc"')]
         app = (components / "starter_product/src/starter_script_app.c").read_text()
         console = (components / "starter_console/src/starter_console.c").read_text()
         start = switch.index("enum { SCRIPT_UI_WAIT_US")
         end = switch.index("#else\nstatic void script_companion_async", start)
+        owner = app[app.index("enum { SCRIPT_PACKAGE_IDLE") : app.index("static uint64_t s_load_queued")]
         app_functions = ("parse", "verify", "load_cached_package", "decode_hex", "starter_script_begin",
-                         "starter_script_append", "starter_script_install", "starter_script_rollback")
+                         "starter_script_append", "install_package", "reserve_package_writer",
+                         "starter_script_install", "rollback_package", "starter_script_rollback",
+                         "package_available", "starter_script_available", "starter_script_observe",
+                         "starter_script_print_observation", "checkpoint", "save_key", "load_app_save")
         generated = work / "script_console_production.inc"
-        generated.write_text("\n".join([switch[start:end],
+        generated.write_text("\n".join([owner, app_sample, switch[start:end], metrics, observation,
             *(function(app, name) for name in app_functions), function(console, "command_script_app")]))
         binary = work / "console-lifecycle"
         subprocess.run([*cc, *flags, "-DLUAI_MAXCCALLS=24",
                        *(f"-I{path}" for path in (work, lua, python, python / "port")),
                        *map(str, sources), str(ROOT / "product/tests/test_script_console_lifecycle.c"),
                        "-pthread", "-lm", "-o", str(binary)], check=True)
-        commands = ["script-app native", "drain", "aquarium-open", "drain",
-                    "busy", "script-app companion", "drain", "frame 1 1 1", "script-app native", "drain"]
+        commands = ["observe missing", "script-app native", "drain", "aquarium-open", "drain",
+                    "busy", "script-app companion", "observe ready", "drain", "frame 1 1 1",
+                    "script-app metrics-reset", "drain", "stale", "observe stale",
+                    "drain-empty", "observe ready", "script-app native", "drain"]
         identities = []
         for index, file in enumerate(files):
             data = file.read_bytes()
             digest = hashlib.sha256(data).hexdigest()
             identities.extend((file, digest))
-            commands.extend(console_commands(data, digest, "companion", append_bytes=USB_APPEND_BYTES))
+            upload = list(console_commands(data, digest, "companion", append_bytes=USB_APPEND_BYTES))
+            commands.extend(("busy", *upload[:-1], "lost-install" if index else upload[-1],
+                             "observe ready"))
             commands.extend(("script-app companion", "drain", f"frame {index+1} 0 {index+2}",
                              "script-app native", "drain"))
-        commands.extend(("restart", "aquarium-open", "drain", "frame 2 0 3",
-                         "script-app native", "drain", "script-app rollback companion",
+        commands.extend(("restart", "observe missing", "aquarium-open", "drain", "frame 2 0 3",
+                         "script-app native", "drain", "busy", "script-app rollback companion",
                          "script-app companion", "drain", "frame 1 0 4",
                          "script-app native", "drain", "restart", "aquarium-open", "drain", "frame 1 0 4"))
         sequence = work / "replay.commands"

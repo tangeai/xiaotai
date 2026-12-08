@@ -130,7 +130,8 @@ static struct {char version[32];uint8_t digest[32];uint32_t generation;} s_quara
 typedef struct {int engine;} vm_t;
 static vm_t s_vm;
 static lua_app_package_t s_program,s_load_program;
-static atomic_uint s_loader;
+static atomic_uint s_loader, s_package_owner;
+enum { SCRIPT_PACKAGE_IDLE };
 static void *s_canvas,*s_channel,*s_script_task,*s_loader_task;
 static bool s_loading,s_has_frame;
 static unsigned s_route,s_steps,s_failures;
@@ -467,7 +468,7 @@ int main(void)
 #define ESP_LOGW(tag, ...) log_line(__VA_ARGS__)
 typedef int esp_err_t;
 typedef enum { PAGE_AQUARIUM, PAGE_CALL, PAGE_MENU } product_page_t;
-typedef enum { SCRIPT_UI_NATIVE, SCRIPT_UI_COMPANION, SCRIPT_UI_AQUARIUM } script_ui_action_t;
+typedef enum { SCRIPT_UI_NATIVE, SCRIPT_UI_COMPANION, SCRIPT_UI_AQUARIUM, SCRIPT_UI_METRICS } script_ui_action_t;
 typedef struct {
     int64_t submitted_us;
     uint32_t generation, page_epoch, session_generation;
@@ -506,6 +507,8 @@ static void starter_script_companion_enabled(bool value)
     assert(!lock_busy);
     enabled=value;
 }
+static void script_reset_metrics(uint32_t generation) {assert(generation && !lock_busy);}
+typedef int starter_media_status_t;
 static void render_page(void);
 ''' + implementation + r'''
 static void render_page(void)

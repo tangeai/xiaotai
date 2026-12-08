@@ -30,10 +30,24 @@ bool starter_script_touch(lv_event_t *event);
 void starter_script_pointer(lv_event_t *event);
 void starter_script_suspend(bool paused);
 bool starter_script_waiting(void);
+typedef struct {
+    char id[XAP_ID_SIZE+1];
+    uint32_t generation, steps, vm_max_us, failures, max_attempt_us;
+    uint32_t wall_drops, wall_streak, cpu_samples, cpu_missing;
+    uint32_t cpu_max_us, draw_max_us, frame_max_us;
+    size_t memory, peak;
+    int32_t state0, state1;
+    uint8_t route, slot, engine;
+    bool active, loading;
+} starter_script_observation_t;
+starter_script_observation_t starter_script_observe(void);
+void starter_script_print_observation(const starter_script_observation_t *sample);
 #endif
 bool starter_script_available(starter_script_route_t route);
 void starter_script_companion_enabled(bool enabled);
+#ifndef CONFIG_STARTER_DUAL_SCRIPT_APP
 void starter_script_status(void);
+#endif
 /* Download staging runs on the local console task. */
 esp_err_t starter_script_begin(starter_script_route_t route, const char *digest);
 esp_err_t starter_script_append(const char *offset, const char *hex);

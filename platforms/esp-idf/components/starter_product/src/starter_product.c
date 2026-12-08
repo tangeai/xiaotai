@@ -34,6 +34,9 @@
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+#include "esp_random.h"
+#endif
 #include "esp_lvgl_port.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -241,7 +244,7 @@ static const char *TAG = "starter_product";
 static bool s_started;
 static QueueHandle_t s_voice_queue;
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
-typedef enum { SCRIPT_UI_NATIVE, SCRIPT_UI_COMPANION, SCRIPT_UI_AQUARIUM } script_ui_action_t;
+typedef enum { SCRIPT_UI_NATIVE, SCRIPT_UI_COMPANION, SCRIPT_UI_AQUARIUM, SCRIPT_UI_METRICS } script_ui_action_t;
 typedef struct {
     int64_t submitted_us;
     uint32_t generation, page_epoch, session_generation;
@@ -4479,6 +4482,7 @@ static void product_tick(lv_timer_t *timer)
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
     script_ui_apply_batch(script_requests,script_request_count,
                           product.call_incoming || product.ai_start_pending);
+    script_publish_observation(&media);
 #endif
     s_previous_wifi_connected = wifi_connected;
     s_previous_wifi_failed = wifi_failed;
@@ -4569,6 +4573,9 @@ static unsigned script_gap_percentile(unsigned percentile)
     return (SCRIPT_METRIC_BUCKETS - 1) * SCRIPT_METRIC_BUCKET_MS;
 }
 
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+#include "starter_script_observation.inc"
+#else
 esp_err_t starter_product_script_status(bool reset_metrics)
 {
     if (!lvgl_port_lock(100)) return ESP_ERR_TIMEOUT;
@@ -4626,6 +4633,7 @@ esp_err_t starter_product_script_status(bool reset_metrics)
     lvgl_port_unlock();
     return ESP_OK;
 }
+#endif
 #endif
 
 static void product_render_monitor(lv_disp_drv_t *driver, uint32_t elapsed_ms,

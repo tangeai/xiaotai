@@ -41,6 +41,7 @@ static void render_script_page(lv_obj_t *screen)
     (void)starter_script_attach(s_script_page_route, canvas, NULL);
 }
 
+#ifndef CONFIG_STARTER_DUAL_SCRIPT_APP
 static void script_open_async(void *companion)
 {
     starter_script_route_t route = companion ? SCRIPT_COMPANION : SCRIPT_LOCAL;
@@ -65,10 +66,14 @@ esp_err_t starter_product_show_script(bool companion)
     return status;
 }
 
+#endif
+
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
 enum { SCRIPT_UI_WAIT_US=300000, SCRIPT_UI_RECEIPT_BITS=3 };
 enum { SCRIPT_UI_APPLIED=1, SCRIPT_UI_EXPIRED, SCRIPT_UI_CANCELLED, SCRIPT_UI_REJECTED };
 static atomic_uint s_script_page_epoch, s_script_generation, s_script_receipt;
+static void script_reset_metrics(uint32_t generation);
+static void script_publish_observation(const starter_media_status_t *media);
 #ifdef CONFIG_STARTER_AQUARIUM
 static esp_err_t product_open_aquarium_ui(void);
 #endif
@@ -76,6 +81,7 @@ static esp_err_t product_open_aquarium_ui(void);
 static const char *script_ui_mode(script_ui_action_t action)
 {
     if (action==SCRIPT_UI_AQUARIUM) return "aquarium";
+    if (action==SCRIPT_UI_METRICS) return "metrics";
     return action==SCRIPT_UI_COMPANION?"script":"native";
 }
 
@@ -131,8 +137,11 @@ static void script_ui_apply_batch(const script_ui_request_t *requests,unsigned c
         unsigned result=SCRIPT_UI_CANCELLED;
         const starter_runtime_status_t runtime=starter_runtime_status_snapshot();
         if (start-request->submitted_us>=SCRIPT_UI_WAIT_US) result=SCRIPT_UI_EXPIRED;
-        else if (!(i+1<count && request->action!=SCRIPT_UI_AQUARIUM &&
-                   requests[i+1].action!=SCRIPT_UI_AQUARIUM) &&
+        else if (request->action==SCRIPT_UI_METRICS) {
+            script_reset_metrics(request->generation);
+            result=SCRIPT_UI_APPLIED;
+        } else if (!(i+1<count && request->action<=SCRIPT_UI_COMPANION &&
+                     requests[i+1].action<=SCRIPT_UI_COMPANION) &&
                  !blocked && runtime.state==STARTER_RUNTIME_WAITING &&
                  runtime.session_generation==request->session_generation &&
                  atomic_load(&s_script_page_epoch)==request->page_epoch) {

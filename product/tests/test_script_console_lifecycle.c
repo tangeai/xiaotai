@@ -5,6 +5,7 @@
 #include <assert.h>
 #include <inttypes.h>
 #include <stdatomic.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,13 +21,14 @@
 enum {
     ESP_OK, ESP_ERR_INVALID_ARG, ESP_ERR_INVALID_STATE, ESP_ERR_INVALID_CRC,
     ESP_ERR_TIMEOUT, ESP_ERR_NVS_NOT_FOUND, pdTRUE=1, NVS_READONLY=0, SHA2_256=0,
-    SCRIPT_LOADER_IDLE=0, STARTER_RUNTIME_WAITING=0,
+    SCRIPT_LOADER_IDLE=0, STARTER_RUNTIME_WAITING=0, XAP_ID_SIZE=6,
+    XAP_SAVE_WORDS=LUA_APP_SAVE_WORDS, SCRIPT_SAVE_US=5000000,
 };
 typedef int esp_err_t;
 typedef int nvs_handle_t;
 typedef enum { SCRIPT_LOCAL, SCRIPT_COMPANION, SCRIPT_ROUTES } starter_script_route_t;
 typedef enum { PAGE_HOME, PAGE_AQUARIUM } product_page_t;
-typedef enum { SCRIPT_UI_NATIVE, SCRIPT_UI_COMPANION, SCRIPT_UI_AQUARIUM } script_ui_action_t;
+typedef enum { SCRIPT_UI_NATIVE, SCRIPT_UI_COMPANION, SCRIPT_UI_AQUARIUM, SCRIPT_UI_METRICS } script_ui_action_t;
 typedef struct {
     int64_t submitted_us;
     uint32_t generation, page_epoch, session_generation;
@@ -43,6 +45,7 @@ typedef struct {
     uint16_t size;
     uint8_t digest[32], bytes[APP_PACKAGE_MAX];
 } script_record_t;
+typedef struct { char id[XAP_ID_SIZE]; int32_t words[XAP_SAVE_WORDS]; } script_save_t;
 
 static const char *const package_keys[SCRIPT_ROUTES][2]={
     {"local0","local1"}, {"companion0","companion1"}
@@ -51,15 +54,28 @@ static script_record_t s_cached[SCRIPT_ROUTES], s_upload, fixture[2], slots[2];
 static size_t slot_size[2];
 static uint32_t s_max_generation[SCRIPT_ROUTES];
 static unsigned s_slot[SCRIPT_ROUTES], queued, writes, boots;
-static bool s_ready=true, s_upload_open, s_rollback_upload, s_installing[SCRIPT_ROUTES];
-static bool s_active_rom_entry, enabled, busy;
-static atomic_bool s_lua_trial;
+static bool s_ready=true, s_upload_open, s_rollback_upload;
+static bool s_active_rom_entry, s_companion_enabled, busy, s_has_frame, s_loading;
+static uint32_t s_rejected_generation[SCRIPT_ROUTES];
+static app_package_t s_program;
+static active_app_t s_vm;
+static uint32_t s_steps, s_failures, s_max_step_us, s_max_attempt_us, s_wall_drops, s_wall_streak;
+static struct {uint32_t samples, missing, cpu_max_us, draw_max_us, frame_max_us;} s_frame_profile;
+static void release_canvas(void);
 static atomic_uint s_loader;
-static starter_script_route_t s_upload_route,s_route=SCRIPT_COMPANION;
+static starter_script_route_t s_upload_route, s_route=SCRIPT_COMPANION;
 static void *s_canvas,*s_voice_queue=&s_ready,*stack_top;
 static product_page_t s_page=PAGE_HOME;
 static uint64_t clock_us;
-static int32_t saved[LUA_APP_SAVE_WORDS];
+static int32_t words[LUA_APP_SAVE_WORDS];
+static script_save_t s_saved[SCRIPT_ROUTES], pending_save, stored_save;
+static uint64_t s_next_save_us[SCRIPT_ROUTES];
+static void *s_save_queue[SCRIPT_ROUTES]={NULL,&pending_save}, *s_save_task=&stored_save;
+static unsigned saves;
+static void xQueueOverwrite(void *queue,const script_save_t *state)
+    {assert(queue==&pending_save);pending_save=*state;}
+static void xTaskNotifyGive(void *task)
+    {assert(task==s_save_task);stored_save=pending_save;++saves;}
 static _Alignas(16) uint8_t heap[LUA_APP_MEMORY_MAX];
 static char rom[LUA_APP_SOURCE_MAX];
 static size_t rom_size;
@@ -78,15 +94,13 @@ static int xQueueSend(void *handle,const product_ui_event_t *event,unsigned wait
 static void starter_script_companion_enabled(bool mode)
 {
     assert(!busy);
-    enabled=mode;
-    if (!mode) s_canvas=NULL;
+    s_companion_enabled=mode;
+    if (!mode) release_canvas();
 }
-static bool lvgl_port_lock(unsigned wait) {(void)wait;return !busy;}
-static void lvgl_port_unlock(void) {assert(!busy);}
-static void vTaskDelay(unsigned ticks) {(void)ticks;assert(false);}
 static bool starter_script_profile_begin(void) {return false;}
 static uint64_t starter_script_profile_us(void *unused) {return now_us(unused);}
 static void starter_script_profile_end(void) {assert(false);}
+static size_t app_used(active_app_t *app) {return script_engine_used(&app->engine);}
 static unsigned app_peak(active_app_t *app) {return script_engine_peak(&app->engine);}
 static void close_app(active_app_t *app) {script_engine_close(&app->engine);}
 static lua_app_result_t open_app(active_app_t *app,const app_package_t *package)
@@ -118,16 +132,25 @@ static esp_err_t nvs_open(const char *name,int access,nvs_handle_t *handle)
 static void nvs_close(nvs_handle_t handle) {assert(handle==1);}
 static esp_err_t nvs_get_blob(nvs_handle_t handle,const char *key,void *out,size_t *size)
 {
-    unsigned slot=slot_index(key);
     assert(handle==1);
+    if (!strcmp(key,"s_aquarm")) {
+        if (!saves) return ESP_ERR_NVS_NOT_FOUND;
+        assert(*size>=sizeof(stored_save));
+        *size=sizeof(stored_save);
+        memcpy(out,&stored_save,*size);
+        return ESP_OK;
+    }
+    unsigned slot=slot_index(key);
     if (!slot_size[slot]) return ESP_ERR_NVS_NOT_FOUND;
     assert(*size>=slot_size[slot]);
     *size=slot_size[slot];
     memcpy(out,&slots[slot],*size);
     return ESP_OK;
 }
+bool starter_script_available(starter_script_route_t route);
 static esp_err_t store(const char *key,const void *data,size_t size)
 {
+    assert(!starter_script_available(SCRIPT_COMPANION));
     unsigned slot=slot_index(key);
     assert(size<=sizeof(slots[slot]));
     memcpy(&slots[slot],data,size);
@@ -137,11 +160,53 @@ static esp_err_t store(const char *key,const void *data,size_t size)
 }
 static int request_result(const char *name,esp_err_t result)
     {assert(!strcmp(name,"script-app"));return result;}
-static esp_err_t starter_product_script_status(bool clear) {(void)clear;return ESP_OK;}
+enum { SCRIPT_WALL_MISS_LIMIT=3 };
+static uint8_t s_frames[2];
+#define s_words words
+typedef struct {
+    uint32_t generation, audio_played, audio_dropped, audio_write_failed;
+    uint32_t call_dma_gap_count, call_dma_gap_us;
+} starter_media_status_t;
+static starter_media_status_t media;
+typedef struct { bool locked; } portMUX_TYPE;
+#define portMUX_INITIALIZER_UNLOCKED {false}
+#define MALLOC_CAP_INTERNAL 1
+#define MALLOC_CAP_8BIT 2
+static void portENTER_CRITICAL(portMUX_TYPE *mux) {assert(!mux->locked); mux->locked=true;}
+static void portEXIT_CRITICAL(portMUX_TYPE *mux) {assert(mux->locked); mux->locked=false;}
+static size_t heap_caps_get_free_size(unsigned caps) {return caps;}
+static size_t heap_caps_get_largest_free_block(unsigned caps) {return caps;}
+static size_t heap_caps_get_minimum_free_size(unsigned caps) {return caps;}
+static uint32_t esp_random(void) {return boots;}
+static char reply[2048];
+static int capture(const char *format, ...)
+{
+    va_list args;
+    va_start(args,format);
+    const size_t size=strlen(reply);
+    const int n=vsnprintf(reply+size,sizeof(reply)-size,format,args);
+    va_end(args);
+    assert(n>=0 && size+(size_t)n<sizeof(reply));
+    return n;
+}
+#define printf capture
+typedef struct starter_script_observation starter_script_observation_t;
+starter_script_observation_t starter_script_observe(void);
+void starter_script_print_observation(const starter_script_observation_t *sample);
 static esp_err_t product_open_aquarium_ui(void);
 static void render_page(void);
 
 #include "script_console_production.inc"
+#undef printf
+
+static void release_canvas(void)
+{
+    if (s_canvas) checkpoint(clock_us,true);
+    if (s_canvas) close_app(&s_vm);
+    s_canvas=NULL;
+    s_has_frame=false;
+    atomic_store(&s_package_owner,SCRIPT_PACKAGE_IDLE);
+}
 
 static void render_page(void) {script_ui_note_page(s_page);}
 static esp_err_t product_open_aquarium_ui(void)
@@ -154,8 +219,14 @@ static esp_err_t product_open_aquarium_ui(void)
 static void boot(void)
 {
     ++boots;
-    enabled=true;
-    s_canvas=NULL;
+    s_companion_enabled=true;
+    release_canvas();
+    memset(s_saved,0,sizeof(s_saved));
+    memset(words,0,sizeof(words));
+    s_script_observation=(script_observation_t){0};
+    s_script_observation_boot=s_script_observation_seq=s_script_metrics_generation=0;
+    atomic_store(&s_script_generation,0);
+    atomic_store(&s_script_receipt,0);
     s_page=PAGE_HOME;
     render_page();
     memset(s_cached,0,sizeof(s_cached));
@@ -171,29 +242,34 @@ static void boot(void)
 
 static void frame(unsigned engine,bool builtin,uint32_t generation)
 {
-    assert(enabled && s_page==PAGE_AQUARIUM && s_active_rom_entry==builtin);
+    assert(s_companion_enabled && s_page==PAGE_AQUARIUM && s_active_rom_entry==builtin);
     script_record_t *record=&s_cached[SCRIPT_COMPANION];
-    app_package_t package;
-    assert(record->generation==generation && parse(&package,record->bytes,record->size));
-    assert(package.engine==engine);
+    assert(starter_script_available(SCRIPT_COMPANION));
+    assert(record->generation==generation && parse(&s_program,record->bytes,record->size));
+    assert(s_program.engine==engine);
     if (builtin) {
-        package.source=rom;
-        package.length=rom_size;
-        package.expanded_length=0;
-        package.builtin_bytecode=true;
+        s_program.source=rom;
+        s_program.length=rom_size;
+        s_program.expanded_length=0;
+        s_program.builtin_bytecode=true;
     }
-    active_app_t app={0};
-    assert(open_app(&app,&package)==LUA_APP_OK);
-    int32_t old_age=saved[1];
+    assert(open_app(&s_vm,&s_program)==LUA_APP_OK);
+    load_app_save(&s_saved[SCRIPT_COMPANION],s_program.id);
+    memcpy(words,s_saved[SCRIPT_COMPANION].words,sizeof(words));
+    assert(words[1]==stored_save.words[1]);
+    int32_t old_age=words[1];
     for (unsigned i=0;i<60;++i) {
         lua_app_input_t input={.ms=(int32_t)i*33,.x=-1,.y=-1};
         app_frame_t out;
-        assert(script_engine_step(&app.engine,&input,saved,&out)==LUA_APP_OK && out.count);
-        memcpy(saved,out.state,sizeof(saved));
+        assert(script_engine_step(&s_vm.engine,&input,words,&out)==LUA_APP_OK && out.count);
+        memcpy(words,out.state,sizeof(words));
     }
-    assert(saved[1]>old_age && saved[0]==0);
-    close_app(&app);
+    assert(words[1]>old_age && words[0]==0);
+    s_has_frame=true;
+    s_steps=60;
     s_canvas=&s_page;
+    atomic_store(&s_package_owner,SCRIPT_PACKAGE_DISPLAY);
+    script_publish_observation(&media);
 }
 
 static size_t read_bytes(const char *path,void *output,size_t capacity)
@@ -230,10 +306,29 @@ int main(int argc,char **argv)
         assert(count);
         if (!strcmp(args[0],"script-app")) {
             assert(command_script_app(count,args)==ESP_OK);
+        } else if (!strcmp(args[0],"lost-install")) {
+            unsigned before=writes;
+            char *install[]={"script-app","install"};
+            assert(command_script_app(2,install)==ESP_OK && writes==before+1);
+            /* The host sees no receipt. It can only re-observe and reboot. */
+        } else if (!strcmp(args[0],"observe")) {
+            char *status[]={"script-app","status"};
+            reply[0]=0;
+            assert(command_script_app(2,status)==ESP_OK);
+            char expected[64];
+            snprintf(expected,sizeof(expected),"script-observation sample=%s",args[1]);
+            assert(strstr(reply,expected));
+            assert((strstr(reply,"script-metrics ")!=NULL)==!strcmp(args[1],"ready"));
+        } else if (!strcmp(args[0],"stale")) {
+            busy=true;
+            clock_us+=SCRIPT_OBSERVATION_STALE_US;
+        } else if (!strcmp(args[0],"drain-empty")) {
+            busy=false;
+            script_publish_observation(&media);
         } else if (!strcmp(args[0],"aquarium-open")) {
             assert(script_ui_submit(SCRIPT_UI_AQUARIUM)==ESP_OK);
         } else if (!strcmp(args[0],"restart")) {
-            assert(!enabled && !s_canvas && !queued);
+            assert(!s_companion_enabled && !s_canvas && !queued);
             boot();
         } else if (!strcmp(args[0],"busy")) {
             busy=true;
@@ -244,11 +339,12 @@ int main(int argc,char **argv)
             script_ui_apply_batch(&queue[0].request,1,false);
             assert((atomic_load(&s_script_receipt)&7U)==SCRIPT_UI_APPLIED);
             queued=0;
+            script_publish_observation(&media);
         } else {
             assert(!strcmp(args[0],"frame") && count==4);
             frame(atoi(args[1]),atoi(args[2]),atoi(args[3]));
         }
     }
-    assert(!fclose(sequence) && writes==3 && boots==3 && saved[1]>=5);
+    assert(!fclose(sequence) && writes==3 && boots==3 && saves==5 && words[1]>=5);
     puts("continuous console replay: busy LVGL, ROM, USB Lua/Python, restart, rollback and restart");
 }
