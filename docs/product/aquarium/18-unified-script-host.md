@@ -1,13 +1,13 @@
 # 鱼缸脚本应用开发
 
-Lua 5.4.9 是推荐开发语言，也是固件内置的鱼缸 Demo。MicroPython 1.29.0
-Embed 使用同一固件、API 1、安装格式、权限和回退机制。当前本地候选为 CoreS3-Lite ILI9342C `2.1.2+build.242`，只开放鱼缸入口，一次运行一个包。
-两套应用各自实现鱼、水草、游动、投喂、成长以及跨设备的房主场景同步。
-[Lua 鱼缸源码](../../../product/lua_apps/aquarium.lua) · [MicroPython 鱼缸源码](../../../product/python_apps/aquarium.py)
+CoreS3-Lite ILI9342C 本地候选使用 Lua 5.4.9。内置鱼缸与 USB 安装共用 API 1、权限、四字存档与回退接口，一次运行一个包。
+鱼、水草、游动、投喂、成长和房主场景同步仍在脚本中实现。 [Lua 鱼缸源码](../../../product/lua_apps/aquarium.lua)
+
+历史双解释器版本和宿主兼容回归保留了 MicroPython 1.29.0 实现。兼容配置是单独的开发选项。 [MicroPython 鱼缸源码](../../../product/python_apps/aquarium.py)
 
 ## 写程序和换包
 
-Lua 返回一帧函数，Python 定义 `step()`。例如，下列两个程序在画布中心绘制方块。
+Lua 返回一帧函数。下列程序在画布中心绘制方块。
 
 ```lua
 return function()
@@ -16,23 +16,14 @@ return function()
 end
 ```
 
-```python
-def step():
-    _,w,h,_,_,_,_,_=host.env()
-    host.rect(w//2-12,h//2-12,24,24,0x67d499)
-```
-
 应用包 `XSA1` 声明解释器、API、入口、6 字节应用 ID、修订版和权限。SHA-256 校验传输完整性。
-`aquarm` 的两套源码共享四字存档结构。独立实验应用应选择不同 ID，比如 `blocks`。
+`aquarm` 保持四字存档结构。独立实验应用应选择不同 ID，比如 `blocks`。
 
 ```sh
 mkdir -p .local/script-apps
-for language in lua python; do
-    if [ "$language" = lua ]; then extension=lua; else extension=py; fi
-    python3 tools/script_package.py pack "$language" aquarm 1 \
-      "product/${language}_apps/aquarium.${extension}" ".local/script-apps/${language}.xsa" \
-      --permission rtc --permission audio --permission ai --permission events --permission keys
-done
+python3 tools/script_package.py pack lua aquarm 1 \
+  product/lua_apps/aquarium.lua .local/script-apps/lua.xsa \
+  --permission rtc --permission audio --permission ai --permission events --permission keys
 python3 tools/tests/test_dual_script_host.py
 ```
 
@@ -101,7 +92,7 @@ UI 和解释器任务通过定长的值传递存档请求、回复和已提交�
 切到不同应用或路由前先处理待写请求。只有存档键不存在才从空档启动，读失败、短记录或旧代次回复都不能产生覆盖写入。
 
 内置 Lua 由构建所用的同版 Lua 编译为 ESP32-S3 对应格式，固件只为 ROM 记录启用这个路径。
-USB 仍只接收 Lua 或 MicroPython 源码，普通 Lua 包在安装时试编译，挂载时重新建立 VM。
+Lua 候选的 USB 入口只接收 Lua 源码，先试编译和运行首帧，挂载时重新建立 VM。
 取消时 Lua 源码读取会中止，MicroPython 仍在相应的阶段边界检查取消和时间。
 
 串口的 `script-load` 行给出各阶段、排队等待、VM 峰值和前后内部堆。
