@@ -17,6 +17,7 @@ typedef struct {
     bool (*resolve_rom_source)(lua_app_package_t *expanded);
     unsigned language;
     bool first_frame_pending;
+    lua_app_checkpoint_role_t checkpoint_role;
 } script_engine_t;
 
 /* The worker may complete until the input expires. UI admission leaves
@@ -54,6 +55,39 @@ lua_app_result_t script_engine_live_step(script_engine_t *engine,const lua_app_i
 typedef struct {
     uint32_t sequence,entry,package,session;
 } script_frame_scope_t;
+
+/* Single UI-owner slot. The worker receives copies. The sequence identifies
+ * the input; the same sequence cannot acquire another dispatch right. */
+typedef enum {
+    SCRIPT_CHECKPOINT_EMPTY, SCRIPT_CHECKPOINT_UNSENT,
+    SCRIPT_CHECKPOINT_AWAITING_RECEIPT, SCRIPT_CHECKPOINT_SETTLED,
+} script_checkpoint_phase_t;
+enum { SCRIPT_CHECKPOINT_RTC=1, SCRIPT_CHECKPOINT_MESSAGE=2 };
+typedef struct {
+    script_frame_scope_t input_scope;
+    lua_app_input_t input;
+    char names[8][32];
+    uint64_t deadline;
+    uint32_t request_ticket;
+    unsigned awaiting, uncertain;
+    script_checkpoint_phase_t phase;
+} script_checkpoint_pending_t;
+
+bool script_checkpoint_offer(script_checkpoint_pending_t *pending,script_frame_scope_t scope,
+                             const lua_app_input_t *input,uint64_t deadline);
+/* Commit the snapshot and grant exactly one right to dispatch the proposed
+ * effects. The caller must settle each dispatched effect, including unknown
+ * outcome, without resending it. */
+bool script_checkpoint_commit(script_checkpoint_pending_t *pending,script_frame_scope_t submitted,
+    script_frame_scope_t current,
+    uint64_t now,const lua_app_checkpoint_t *proposal,lua_app_checkpoint_t *committed,
+    const lua_app_frame_t *effects);
+bool script_checkpoint_receipt(script_checkpoint_pending_t *pending,script_frame_scope_t scope,
+    unsigned effect,uint32_t ticket,bool confirmed);
+/* Expiry may retire an unsent input or close an unresolved dispatch as
+ * uncertain. Neither path grants a right to replay an effect. */
+bool script_checkpoint_retire(script_checkpoint_pending_t *pending,uint64_t now);
+
 static inline uint64_t script_frame_commit_deadline(uint64_t deadline)
 {
     return deadline>=SCRIPT_UI_COMMIT_RESERVE_US?deadline-SCRIPT_UI_COMMIT_RESERVE_US:0;
@@ -67,6 +101,11 @@ script_frame_decision_t script_frame_decision(const script_frame_scope_t *submit
 lua_app_result_t script_engine_worker_step(script_engine_t *engine,const lua_app_input_t *input,
                                           const int32_t saved[LUA_APP_SAVE_WORDS],lua_app_frame_t *frame,
                                           uint64_t deadline,bool detail,script_frame_timing_t *timing);
+/* Invoke one isolated role with an already committed RAM checkpoint. Only
+ * the business role writes a proposal. The UI still owns commit and effects. */
+lua_app_result_t script_engine_checkpoint_step(script_engine_t *engine,const lua_app_input_t *input,
+    const int32_t saved[LUA_APP_SAVE_WORDS],const lua_app_checkpoint_t *committed,
+    lua_app_checkpoint_t *proposal,lua_app_frame_t *frame,uint64_t deadline,script_frame_timing_t *timing);
 bool script_frame_input_is_quiet(const lua_app_input_t *input);
 bool script_frame_is_quiet(const lua_app_input_t *input,const int32_t saved[LUA_APP_SAVE_WORDS],
                            const lua_app_frame_t *frame);

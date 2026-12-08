@@ -15,6 +15,7 @@
 #include <string.h>
 
 enum { HOOK_INTERVAL = 64, STEP_CHECKS = 64 };
+_Static_assert(sizeof(lua_app_checkpoint_t)==260,"fixed RAM checkpoint size");
 
 bool lua_app_package(lua_app_package_t *package, const uint8_t *data, size_t size)
 {
@@ -47,7 +48,9 @@ static void *allocate(void *context, void *pointer, size_t old, size_t size)
         app->bytes -= old;
         return NULL;
     }
-    if (size > LUA_APP_MEMORY_MAX - app->bytes + old) return NULL;
+    const size_t limit=app->checkpoint_role==LUA_APP_CHECKPOINT_LEGACY
+        ? LUA_APP_MEMORY_MAX : LUA_APP_MEMORY_MAX/2;
+    if (size > limit - app->bytes + old) return NULL;
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
     void *next = heap_caps_realloc(pointer, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 #else
@@ -517,18 +520,8 @@ static int dump_chunk(lua_State *vm,const void *bytes,size_t size,void *context)
     return 0;
 }
 
-static int bootstrap(lua_State *vm)
+static void register_services(lua_State *vm)
 {
-    const lua_app_package_t *package = lua_touserdata(vm, 1);
-    static const luaL_Reg methods[] = {
-        {"rect",shape}, {"rect_batch",rect_batch}, {"rect_template",rect_template}, {"rect_layer",rect_layer}, {"rect_strip",rect_strip},
-        {"defer_draw",defer_draw},
-        {"sprite",sprite}, {"text",text}, {"input",input}, {"store",storage}, {"saved",saved_words},
-        {"send",send}, {"env",environment}, {"event",event}, {"hit",hit}, {"request",operation}, {NULL,NULL}
-    };
-    luaL_newlib(vm, methods);
-    lua_pushinteger(vm, LUA_APP_API);
-    lua_setfield(vm, -2, "version");
     static const luaL_Reg rtc[] = {
         {"state", session}, {"respond", respond}, {"leave", leave}, {"contacts", contacts}, {NULL,NULL}
     };
@@ -546,8 +539,38 @@ static int bootstrap(lua_State *vm)
     static const luaL_Reg ai[]={{"state",ai_state},{NULL,NULL}};
     luaL_newlib(vm,ai);
     lua_setfield(vm,-2,"ai");
-    lua_setglobal(vm, "host");
+}
+
+static int bootstrap(lua_State *vm)
+{
+    const lua_app_package_t *package = lua_touserdata(vm, 1);
     lua_app_t *app=current(vm);
+    static const luaL_Reg drawing[] = {
+        {"rect",shape}, {"rect_batch",rect_batch}, {"rect_template",rect_template}, {"rect_layer",rect_layer}, {"rect_strip",rect_strip},
+        {"sprite",sprite}, {"text",text}, {NULL,NULL}
+    };
+    static const luaL_Reg business[] = {
+        {"input",input}, {"store",storage}, {"saved",saved_words}, {"send",send},
+        {"event",event}, {"hit",hit}, {"request",operation}, {NULL,NULL}
+    };
+    lua_newtable(vm);
+    if (app->checkpoint_role!=LUA_APP_CHECKPOINT_BUSINESS) luaL_setfuncs(vm,drawing,0);
+    if (app->checkpoint_role!=LUA_APP_CHECKPOINT_RENDER) luaL_setfuncs(vm,business,0);
+    lua_pushcfunction(vm,environment);
+    lua_setfield(vm,-2,"env");
+    lua_pushinteger(vm, LUA_APP_API);
+    lua_setfield(vm, -2, "version");
+    if (app->checkpoint_role==LUA_APP_CHECKPOINT_LEGACY) {
+        lua_pushcfunction(vm,defer_draw);
+        lua_setfield(vm,-2,"defer_draw");
+    } else {
+        lua_pushinteger(vm,app->checkpoint_role);
+        lua_setfield(vm,-2,"checkpoint_role");
+        lua_pushinteger(vm,LUA_APP_CHECKPOINT_VERSION);
+        lua_setfield(vm,-2,"checkpoint_version");
+    }
+    if (app->checkpoint_role!=LUA_APP_CHECKPOINT_RENDER) register_services(vm);
+    lua_setglobal(vm, "host");
     uint64_t now=app->clock(app->clock_context);
     lua_app_result_t budget=script_load_end(app->load,now);
     if (budget!=LUA_APP_OK) return fail(vm,budget);
@@ -574,8 +597,14 @@ static int bootstrap(lua_State *vm)
     script_load_begin(app->load,SCRIPT_LOAD_TOP,now);
     app->started=now;
     app->checks=0;
-    lua_call(vm, 0, 1);
-    if (!lua_isfunction(vm, -1)) return fail(vm, LUA_APP_INVALID);
+    const bool checkpoint=app->checkpoint_role!=LUA_APP_CHECKPOINT_LEGACY;
+    lua_call(vm,0,checkpoint?2:1);
+    if (checkpoint) {
+        if (!lua_isinteger(vm,-1) || lua_tointeger(vm,-1)!=LUA_APP_CHECKPOINT_VERSION)
+            return fail(vm,LUA_APP_INVALID);
+        lua_pop(vm,1);
+    }
+    if (!lua_isfunction(vm,-1)) return fail(vm,LUA_APP_INVALID);
     return 1;
 }
 
@@ -599,12 +628,14 @@ lua_app_result_t lua_app_open_measured(lua_app_t *app,const lua_app_package_t *p
     if (!app || app->vm || !package || !package->source || !package->length ||
         package->length>(package->builtin_bytecode?LUA_APP_COMPILED_MAX:LUA_APP_SOURCE_MAX) ||
         package->expanded_length>LUA_APP_SOURCE_MAX ||
-        !clock || !stats || (package->builtin_bytecode && package->expanded_length))
+        !clock || !stats || (package->builtin_bytecode && package->expanded_length) ||
+        stats->checkpoint_role>LUA_APP_CHECKPOINT_RENDER)
         return LUA_APP_INVALID;
     if (stats->compiled_output) stats->compiled_output->size=0;
     stats->rom_source_reused=false;
     *app=(lua_app_t){.clock=clock,.clock_context=context,.rtc=package->rtc,.load=stats,
-        .permissions=package->permissions | (package->rtc?SCRIPT_HOST_RTC:0)};
+        .permissions=package->permissions | (package->rtc?SCRIPT_HOST_RTC:0),
+        .checkpoint_role=stats->checkpoint_role};
     lua_app_package_t source=*package;
     char *expanded=NULL;
     script_load_begin(stats,SCRIPT_LOAD_UNPACK,clock(context));
@@ -662,7 +693,38 @@ lua_app_result_t lua_app_open(lua_app_t *app,const lua_app_package_t *package,
     return lua_app_open_measured(app,package,clock,context,&stats);
 }
 
-lua_app_result_t lua_app_step_measured(lua_app_t *app, const lua_app_input_t *in,
+static int run_checkpoint(lua_State *vm)
+{
+    lua_app_t *app=current(vm);
+    lua_pushvalue(vm,1);
+    lua_createtable(vm,LUA_APP_CHECKPOINT_WORDS,0);
+    for (int i=0;i<LUA_APP_CHECKPOINT_WORDS;++i) {
+        lua_pushinteger(vm,app->checkpoint_input->words[i]);
+        lua_rawseti(vm,-2,i+1);
+    }
+    lua_app_checkpoint_t *out=app->checkpoint_output;
+    lua_call(vm,1,out?1:0);
+    if (!out) return 0;
+    if (!lua_istable(vm,-1) || lua_getmetatable(vm,-1))
+        return fail(vm,LUA_APP_INVALID);
+    unsigned fields=0;
+    lua_pushnil(vm);
+    while (lua_next(vm,2)) {
+        if (!lua_isinteger(vm,-2) || !lua_isinteger(vm,-1))
+            return fail(vm,LUA_APP_INVALID);
+        lua_Integer key=lua_tointeger(vm,-2), value=lua_tointeger(vm,-1);
+        if (key<1 || key>LUA_APP_CHECKPOINT_WORDS || value<INT32_MIN || value>INT32_MAX)
+            return fail(vm,LUA_APP_INVALID);
+        out->words[key-1]=(int32_t)value;
+        ++fields;
+        lua_pop(vm,1);
+    }
+    if (fields!=LUA_APP_CHECKPOINT_WORDS) return fail(vm,LUA_APP_INVALID);
+    out->version=LUA_APP_CHECKPOINT_VERSION;
+    return 0;
+}
+
+static lua_app_result_t step_measured(lua_app_t *app, const lua_app_input_t *in,
                                       const int32_t saved[LUA_APP_SAVE_WORDS], lua_app_frame_t *frame,
                                       script_load_stats_t *budget)
 {
@@ -683,9 +745,11 @@ lua_app_result_t lua_app_step_measured(lua_app_t *app, const lua_app_input_t *in
         app->output=NULL;
         return LUA_APP_EXPIRED;
     }
+    const bool checkpoint=app->checkpoint_role!=LUA_APP_CHECKPOINT_LEGACY;
+    if (checkpoint) lua_pushcfunction(vm,run_checkpoint);
     lua_pushvalue(vm, 1);
     script_cpu_section_t run=script_cpu_section(budget,SCRIPT_CPU_VM);
-    const int call_status=lua_pcall(vm,0,0,0);
+    const int call_status=lua_pcall(vm,checkpoint?1:0,0,0);
     if (budget && budget->leave_vm) budget->leave_vm();
     script_cpu_section_end(&run);
     lua_app_result_t status=result(app,call_status,SCRIPT_STEP_US);
@@ -704,6 +768,33 @@ lua_app_result_t lua_app_step_measured(lua_app_t *app, const lua_app_input_t *in
         *frame = (lua_app_frame_t){0};
         lua_app_close(app);
     }
+    return status;
+}
+
+lua_app_result_t lua_app_step_measured(lua_app_t *app,const lua_app_input_t *in,
+    const int32_t saved[LUA_APP_SAVE_WORDS],lua_app_frame_t *frame,script_load_stats_t *budget)
+{
+    if (!app || app->checkpoint_role!=LUA_APP_CHECKPOINT_LEGACY) return LUA_APP_INVALID;
+    return step_measured(app,in,saved,frame,budget);
+}
+
+lua_app_result_t lua_app_checkpoint_step_measured(lua_app_t *app,const lua_app_input_t *in,
+    const int32_t saved[LUA_APP_SAVE_WORDS],const lua_app_checkpoint_t *committed,
+    lua_app_checkpoint_t *proposal,lua_app_frame_t *frame,script_load_stats_t *budget)
+{
+    if (!app || !committed || committed==proposal || !in || !saved || !frame || !budget ||
+        app->checkpoint_role==LUA_APP_CHECKPOINT_LEGACY ||
+        ((app->checkpoint_role==LUA_APP_CHECKPOINT_BUSINESS)!=(proposal!=NULL)))
+        return LUA_APP_INVALID;
+    *frame=(lua_app_frame_t){0};
+    if (proposal) *proposal=(lua_app_checkpoint_t){0};
+    if (committed->version!=LUA_APP_CHECKPOINT_VERSION) return LUA_APP_INVALID;
+    app->checkpoint_input=committed;
+    app->checkpoint_output=proposal;
+    lua_app_result_t status=step_measured(app,in,saved,frame,budget);
+    app->checkpoint_input=NULL;
+    app->checkpoint_output=NULL;
+    if (proposal && status!=LUA_APP_OK) *proposal=(lua_app_checkpoint_t){0};
     return status;
 }
 

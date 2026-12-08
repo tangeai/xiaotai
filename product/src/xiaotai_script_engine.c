@@ -1,4 +1,5 @@
 #include "xiaotai_script_engine.h"
+#include <string.h>
 #ifndef XIAOTAI_SCRIPT_LUA_ONLY
 #include "xiaotai_python_app.h"
 static script_engine_t *python_owner;
@@ -7,11 +8,14 @@ static script_engine_t *python_owner;
 lua_app_result_t script_engine_open(script_engine_t *engine,const lua_app_package_t *package,
                                     lua_app_clock_t clock,void *context,void *heap,void *stack_top)
 {
-    if (!engine || engine->language || !package) return LUA_APP_INVALID;
+    if (!engine || engine->language || !package ||
+        (engine->checkpoint_role!=LUA_APP_CHECKPOINT_LEGACY && package->engine!=SCRIPT_HOST_LUA))
+        return LUA_APP_INVALID;
     engine->load=(script_load_stats_t){.probe_cpu=engine->probe_cpu,.is_canceled=engine->is_canceled,
                                       .deadline_us=engine->deadline_us,.compile_cpu_us=engine->compile_cpu_us,
                                       .compiled_output=engine->compiled_output,
-                                      .resolve_rom_source=engine->resolve_rom_source};
+                                      .resolve_rom_source=engine->resolve_rom_source,
+                                      .checkpoint_role=engine->checkpoint_role};
     lua_app_result_t result=LUA_APP_INVALID;
     if (package->engine==SCRIPT_HOST_LUA)
         result=lua_app_open_measured(&engine->lua,package,clock,context,&engine->load);
@@ -62,7 +66,8 @@ static lua_app_result_t timed_step(script_engine_t *engine,const lua_app_input_t
                                   const int32_t saved[LUA_APP_SAVE_WORDS],lua_app_frame_t *frame,
                                   uint64_t latest_start,uint64_t cutoff,bool (*canceled)(void),
                                   unsigned quota,unsigned missing_quota,
-                                  bool count_sections,bool detail,script_frame_timing_t *timing)
+                                      bool count_sections,bool detail,script_frame_timing_t *timing,
+                                      const lua_app_checkpoint_t *committed,lua_app_checkpoint_t *proposal)
 {
     *timing=(script_frame_timing_t){.quota_us=quota};
     if (!engine->language) return LUA_APP_INVALID;
@@ -77,7 +82,9 @@ static lua_app_result_t timed_step(script_engine_t *engine,const lua_app_input_t
                                 .sections=count_sections?&timing->sections:NULL,.time_sections=detail,
                                 .enter_vm=engine->enter_vm,.leave_vm=engine->leave_vm,
                                 .observation=in->observe_budget?&timing->observation:NULL};
-    lua_app_result_t result=measured_step(engine,in,saved,frame,&budget);
+    lua_app_result_t result=committed
+        ? lua_app_checkpoint_step_measured(&engine->lua,in,saved,committed,proposal,frame,&budget)
+        : measured_step(engine,in,saved,frame,&budget);
     uint64_t done=engine->clock(engine->clock_context);
     timing->wall_us=done-started;
     timing->has_cpu=budget.probe_cpu && !budget.cpu_missing;
@@ -99,6 +106,7 @@ static lua_app_result_t timed_step(script_engine_t *engine,const lua_app_input_t
     if (result==LUA_APP_OK && (done>=cutoff || (canceled && canceled()))) {
         timing->expiry=SCRIPT_EXPIRY_AFTER_CALL;
         *frame=(lua_app_frame_t){0};
+        if (committed) script_engine_close(engine);
         return LUA_APP_EXPIRED;
     }
     return result;
@@ -116,7 +124,7 @@ lua_app_result_t script_engine_prepare_frame(script_engine_t *engine,const lua_a
     }
     lua_app_result_t result=timed_step(engine,in,saved,frame,engine->deadline_us,engine->deadline_us,
                                        engine->is_canceled,cold?SCRIPT_FIRST_CPU_US:SCRIPT_STEP_US,
-                                       SCRIPT_STEP_US,false,false,timing);
+                                       SCRIPT_STEP_US,false,false,timing,NULL,NULL);
     if (result==LUA_APP_OK && (frame->send || frame->request.action || frame->request.ticket))
         result=LUA_APP_STARTUP_EFFECT;
     if (result!=LUA_APP_OK) *frame=(lua_app_frame_t){0};
@@ -128,7 +136,82 @@ lua_app_result_t script_engine_live_step(script_engine_t *engine,const lua_app_i
                                         uint64_t frame_started,script_frame_timing_t *timing)
 {
     const uint64_t cutoff=frame_started+SCRIPT_FRAME_STOP_US;
-    return timed_step(engine,in,saved,frame,cutoff,cutoff,NULL,SCRIPT_STEP_US,SCRIPT_STEP_US,false,false,timing);
+    return timed_step(engine,in,saved,frame,cutoff,cutoff,NULL,SCRIPT_STEP_US,SCRIPT_STEP_US,false,false,timing,NULL,NULL);
+}
+
+static bool same_scope(script_frame_scope_t a,script_frame_scope_t b)
+{
+    return a.sequence==b.sequence && a.entry==b.entry && a.package==b.package && a.session==b.session;
+}
+
+bool script_checkpoint_offer(script_checkpoint_pending_t *pending,script_frame_scope_t scope,
+                             const lua_app_input_t *input,uint64_t deadline)
+{
+    if (!input || !scope.sequence || !deadline || pending->phase!=SCRIPT_CHECKPOINT_EMPTY)
+        return false;
+    const uint32_t distance=scope.sequence-pending->input_scope.sequence;
+    if (pending->input_scope.sequence && (!distance || distance>=UINT32_C(0x80000000)))
+        return false;
+    pending->input_scope=scope;
+    pending->input=*input;
+    pending->input.names=NULL;
+    if (input->names) {
+        if (pending->input.contacts>8) pending->input.contacts=8;
+        memcpy(pending->names,input->names,pending->input.contacts*sizeof(pending->names[0]));
+    } else {
+        pending->input.contacts=0;
+    }
+    pending->deadline=deadline;
+    pending->phase=SCRIPT_CHECKPOINT_UNSENT;
+    pending->request_ticket=0;
+    pending->awaiting=pending->uncertain=0;
+    return true;
+}
+
+bool script_checkpoint_commit(script_checkpoint_pending_t *pending,script_frame_scope_t submitted,
+    script_frame_scope_t current,
+    uint64_t now,const lua_app_checkpoint_t *proposal,lua_app_checkpoint_t *committed,
+    const lua_app_frame_t *effects)
+{
+    if (pending->phase!=SCRIPT_CHECKPOINT_UNSENT || !same_scope(current,submitted) ||
+        !same_scope(submitted,pending->input_scope) ||
+        now>=script_frame_commit_deadline(pending->deadline) || !proposal || !committed || !effects ||
+        proposal==committed || proposal->version!=LUA_APP_CHECKPOINT_VERSION ||
+        effects->count || effects->text_count || effects->visual_deferred ||
+        (effects->send && (!pending->input.online || !pending->input.can_send)) ||
+        (effects->request.ticket && (!pending->input.authorized ||
+         effects->request.handle!=pending->input.consent || effects->request.action!=pending->input.intent)))
+        return false;
+    *committed=*proposal;
+    pending->request_ticket=effects->request.ticket;
+    pending->awaiting=(effects->request.ticket?SCRIPT_CHECKPOINT_RTC:0) |
+                      (effects->send?SCRIPT_CHECKPOINT_MESSAGE:0);
+    pending->phase=pending->awaiting?SCRIPT_CHECKPOINT_AWAITING_RECEIPT:SCRIPT_CHECKPOINT_SETTLED;
+    return true;
+}
+
+bool script_checkpoint_receipt(script_checkpoint_pending_t *pending,script_frame_scope_t scope,
+    unsigned effect,uint32_t ticket,bool confirmed)
+{
+    if (pending->phase!=SCRIPT_CHECKPOINT_AWAITING_RECEIPT || !same_scope(scope,pending->input_scope) ||
+        (effect!=SCRIPT_CHECKPOINT_RTC && effect!=SCRIPT_CHECKPOINT_MESSAGE) ||
+        !(pending->awaiting&effect) || ticket!=(effect==SCRIPT_CHECKPOINT_RTC?pending->request_ticket:0))
+        return false;
+    pending->awaiting&=~effect;
+    if (!confirmed) pending->uncertain|=effect;
+    if (!pending->awaiting) pending->phase=SCRIPT_CHECKPOINT_SETTLED;
+    return true;
+}
+
+bool script_checkpoint_retire(script_checkpoint_pending_t *pending,uint64_t now)
+{
+    if (pending->phase==SCRIPT_CHECKPOINT_EMPTY ||
+        (pending->phase!=SCRIPT_CHECKPOINT_SETTLED && now<pending->deadline))
+        return false;
+    pending->uncertain|=pending->awaiting;
+    pending->awaiting=0;
+    pending->phase=SCRIPT_CHECKPOINT_EMPTY;
+    return true;
 }
 
 script_frame_decision_t script_frame_decision(const script_frame_scope_t *submitted,
@@ -136,9 +219,7 @@ script_frame_decision_t script_frame_decision(const script_frame_scope_t *submit
                                                uint64_t now,uint64_t deadline,
                                                bool completed,bool quiet,bool paused)
 {
-    if (submitted->sequence!=current->sequence || submitted->entry!=current->entry ||
-        submitted->package!=current->package || submitted->session!=current->session ||
-        !completed) return SCRIPT_STOP;
+    if (!same_scope(*submitted,*current) || !completed) return SCRIPT_STOP;
     if (paused || now>=script_frame_commit_deadline(deadline))
         return quiet?SCRIPT_KEEP:SCRIPT_STOP;
     return SCRIPT_COMMIT;
@@ -149,7 +230,23 @@ lua_app_result_t script_engine_worker_step(script_engine_t *engine,const lua_app
                                           uint64_t deadline,bool detail,script_frame_timing_t *timing)
 {
     return timed_step(engine,input,saved,frame,script_frame_commit_deadline(deadline),deadline,
-                      engine->is_canceled,SCRIPT_WORK_CPU_US,SCRIPT_WORK_CPU_US,true,detail,timing);
+                      engine->is_canceled,SCRIPT_WORK_CPU_US,SCRIPT_WORK_CPU_US,true,detail,timing,NULL,NULL);
+}
+
+lua_app_result_t script_engine_checkpoint_step(script_engine_t *engine,const lua_app_input_t *input,
+    const int32_t saved[LUA_APP_SAVE_WORDS],const lua_app_checkpoint_t *committed,
+    lua_app_checkpoint_t *proposal,lua_app_frame_t *frame,uint64_t deadline,script_frame_timing_t *timing)
+{
+    if (!engine || engine->language!=SCRIPT_HOST_LUA || !committed || committed==proposal ||
+        !input || !saved || !frame || !timing || engine->checkpoint_role==LUA_APP_CHECKPOINT_LEGACY)
+        return LUA_APP_INVALID;
+    const lua_app_result_t result=timed_step(engine,input,saved,frame,script_frame_commit_deadline(deadline),
+        deadline,engine->is_canceled,SCRIPT_WORK_CPU_US,SCRIPT_WORK_CPU_US,true,false,timing,committed,proposal);
+    if (result!=LUA_APP_OK) {
+        *frame=(lua_app_frame_t){0};
+        if (proposal) *proposal=(lua_app_checkpoint_t){0};
+    }
+    return result;
 }
 
 bool script_frame_input_is_quiet(const lua_app_input_t *in)

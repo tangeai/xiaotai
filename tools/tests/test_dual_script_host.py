@@ -49,6 +49,13 @@ class DualScriptHost(unittest.TestCase):
                        src / "xiaotai_script_host.c", src / "xiaotai_script_engine.c",
                        tests / "test_script_engine.c"]
             binary = work / "dual"
+            checkpoint = work / "checkpoint"
+            subprocess.run([*c, *flags, "-DLUAI_MAXCCALLS=24", "-DXIAOTAI_SCRIPT_LUA_ONLY",
+                            "-I" + str(lua), *map(str, sorted(lua.glob("*.c"))),
+                            str(src / "xiaotai_lua_app.c"), str(src / "xiaotai_script_host.c"),
+                            str(src / "xiaotai_script_engine.c"), str(tests / "test_lua_checkpoint.c"),
+                            "-lm", "-o", str(checkpoint)], check=True)
+            subprocess.run([checkpoint], check=True, timeout=30)
             subprocess.run([*c, *flags, "-DLUAI_MAXCCALLS=24", "-DXIAOTAI_LUA_GC_PROFILE", "-DXIAOTAI_SCRIPT_TEST_DIAGNOSTIC",
                            *("-I" + str(path) for path in (lua, python, python / "port")),
                            *map(str, sources), "-pthread", "-lm", "-o", str(binary)], check=True)

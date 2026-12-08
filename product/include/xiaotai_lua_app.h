@@ -77,6 +77,17 @@ typedef enum {
     LUA_APP_STARTUP_EFFECT,
 } lua_app_result_t;
 
+/* RAM-only, scoped by the caller to one package/entry/session. Persistence
+ * continues to use the existing four save words. */
+enum { LUA_APP_CHECKPOINT_VERSION=1, LUA_APP_CHECKPOINT_WORDS=64 };
+typedef struct {
+    uint32_t version;
+    int32_t words[LUA_APP_CHECKPOINT_WORDS];
+} lua_app_checkpoint_t;
+typedef enum {
+    LUA_APP_CHECKPOINT_LEGACY, LUA_APP_CHECKPOINT_BUSINESS, LUA_APP_CHECKPOINT_RENDER,
+} lua_app_checkpoint_role_t;
+
 typedef uint64_t (*lua_app_clock_t)(void *);
 #define SCRIPT_CPU_UNAVAILABLE UINT64_MAX
 typedef enum { SCRIPT_LOAD_VM, SCRIPT_LOAD_UNPACK, SCRIPT_LOAD_COMPILE, SCRIPT_LOAD_TOP, SCRIPT_LOAD_DUMP,
@@ -127,6 +138,7 @@ typedef struct {
     bool (*resolve_rom_source)(lua_app_package_t *expanded);
     size_t peak, compile_peak;
     bool cpu_missing, hook_expired, time_sections, rom_source_reused, vm_not_entered;
+    lua_app_checkpoint_role_t checkpoint_role;
 } script_load_stats_t;
 
 typedef struct {
@@ -250,6 +262,9 @@ typedef struct {
     bool rtc;
     uint8_t permissions;
     lua_app_result_t fault;
+    lua_app_checkpoint_role_t checkpoint_role;
+    const lua_app_checkpoint_t *checkpoint_input;
+    lua_app_checkpoint_t *checkpoint_output;
 } lua_app_t;
 
 bool lua_app_package(lua_app_package_t *package, const uint8_t *data, size_t size);
@@ -262,6 +277,9 @@ lua_app_result_t lua_app_step(lua_app_t *app, const lua_app_input_t *input,
 lua_app_result_t lua_app_step_measured(lua_app_t *app, const lua_app_input_t *input,
                                       const int32_t saved[LUA_APP_SAVE_WORDS], lua_app_frame_t *frame,
                                       script_load_stats_t *budget);
+lua_app_result_t lua_app_checkpoint_step_measured(lua_app_t *app,const lua_app_input_t *input,
+    const int32_t saved[LUA_APP_SAVE_WORDS],const lua_app_checkpoint_t *committed,
+    lua_app_checkpoint_t *proposal,lua_app_frame_t *frame,script_load_stats_t *budget);
 void lua_app_close(lua_app_t *app);
 const char *lua_app_result_name(lua_app_result_t result);
 #endif
