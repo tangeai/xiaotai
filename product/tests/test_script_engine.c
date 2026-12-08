@@ -374,6 +374,30 @@ static void controls(unsigned language)
     script_engine_close(&app);
 }
 
+static void draw_batches(unsigned language)
+{
+    const char *lua=
+        "return function() "
+        "host.rect_batch(0,1,4,5,0x12,false, 302,191,5,2,0x34,true); "
+        "local code=host.rect_batch(1,1,4,5,0x56,false, 0,0,305,1,0x78,false); "
+        "host.store(1,code) end";
+    const char *python=
+        "def step():\n"
+        " host.rect_batch(0,1,4,5,0x12,False, 302,191,5,2,0x34,True)\n"
+        " code=host.rect_batch(1,1,4,5,0x56,False, 0,0,305,1,0x78,False)\n"
+        " host.store(1,code)\n";
+    uint64_t clock=0;
+    script_engine_t engine={0};
+    open_source(&engine,language,language==SCRIPT_HOST_LUA?lua:python,0,&clock);
+    lua_app_frame_t frame;
+    const lua_app_input_t input={0};
+    assert(script_engine_step(&engine,&input,(int32_t[4]){0},&frame)==LUA_APP_OK);
+    assert(frame.count==2 && frame.state[0]==SCRIPT_HOST_INVALID && frame.pixels==22);
+    assert(frame.scene[0].x==0 && frame.scene[0].color==0x12 && !frame.scene[0].rounded);
+    assert(frame.scene[1].x==302 && frame.scene[1].w==2 && frame.scene[1].h==1 && frame.scene[1].rounded);
+    script_engine_close(&engine);
+}
+
 static void same_frame(const lua_app_frame_t *a,const lua_app_frame_t *b)
 {
     assert(a->pixels==b->pixels && a->count==b->count && a->text_count==b->text_count);
@@ -725,6 +749,7 @@ int main(int argc,char **argv)
         startup_stages(i);
         fixture(i);
         controls(i);
+        draw_batches(i);
         failures(i);
     }
     aquarium(argv[1],argv[2]);

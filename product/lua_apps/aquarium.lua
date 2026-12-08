@@ -1,5 +1,9 @@
--- Procedural artwork and aquarium rules. A visit shares the latest fish position.
-local rect=host.rect
+-- Aquarium artwork, motion and visit behavior.
+local rect,batch,store=host.rect,host.rect_batch,host.store
+local rtc=host.rtc
+local template,layer=host.rect_template,host.rect_layer
+local landscape,last_landscape,weeds,last_growth
+local fish_templates,fish_keys={},{}
 local function clamp(v,lo,hi)
   if v<lo then return lo end
   if v>hi then return hi end
@@ -14,7 +18,7 @@ local x,y,dir=110,92,1
 local food={}
 local last,carry,next_food=0,0,1
 local peer_x,peer_y,peer_dir,peer_growth=nil,92,1,0
-local home_x,home_y,home_dir,home_food,home_next
+local home
 local generation,serial,round=0,0,0
 local accepted,remote_scene,remote_food,remote_ack={},nil,nil,nil
 local pending_food,food_id,repeats=nil,0,0
@@ -59,21 +63,24 @@ local function receive(word,guest,ms)
     end
   end
 end
-local function fish(px,py,facing,progress,beat,guest)
+local function fish(px,py,facing,progress,beat,guest,slot)
   local g=clamp(progress,0,60)//6
-  local body,fin=0xfbc178,0xef844f
-  if guest then body,fin=0x9ae1de,0x497fd8 end
-  local tail=px-10-facing*(8+g//2)
-  rect(tail,py-8+(beat%4),10,16,fin,true)
-  rect(tail-facing*3,py-4,7,8,fin,true)
-  rect(px-16-g//2,py-8-g//2,32+g,16+g,body,true)
-  rect(px-5,py+5,11,6,fin,true)
-  rect(px+facing*8,py-5,4,4,0x172736,true)
-  host.sprite(px+facing*8,py-5,2,2,1,0xffffff,"##..")
+  local index=slot+(facing>0 and 0 or 1)
+  local key=g+(guest and 11 or 0)
+  if fish_keys[index]~=key then
+    local body,fin=0xfbc178,0xef844f
+    if guest then body,fin=0x9ae1de,0x497fd8 end
+    local tail=-10-facing*(8+g//2)
+    fish_templates[index]=template(tail,-8,10,16,fin,true,
+      tail-facing*3,-4,7,8,fin,true,-16-g//2,-8-g//2,32+g,16+g,body,true,
+      -5,5,11,6,fin,true,facing*8,-5,4,4,0x172736,true,
+      facing*8,-5,2,1,0xffffff,false)
+    fish_keys[index]=key
+  end
+  layer(fish_templates[index],px,py,0,beat%4,1)
 end
 return function()
-  local rtc=host.rtc
-  local phase,invite,call,mic,intent,token,receipt,status=rtc.state()
+  local _,invite,call,mic,intent,token,receipt,status=rtc.state()
   if intent==rtc.ACCEPT or intent==rtc.REJECT then rtc.respond(token,intent==rtc.ACCEPT)
   elseif intent==rtc.MUTE or intent==rtc.UNMUTE then host.audio.set_mic(token,intent==rtc.UNMUTE)
   elseif intent==rtc.LEAVE then rtc.leave(token)
@@ -81,10 +88,8 @@ return function()
   local ms,tx,ty,visit,peer,epoch,guest,ready=host.input()
   if not visit then epoch=0 end
   if epoch~=generation then
-    if home_x then
-      x,y,dir,food,next_food=home_x,home_y,home_dir,home_food,home_next
-    end
-    home_x,home_y,home_dir,home_food,home_next=nil,nil,nil,nil,nil
+    if home then x,y,dir,food,next_food=home[1],home[2],home[3],home[4],home[5] end
+    home=nil
     generation,serial,round=epoch,0,0
     accepted,remote_scene,remote_food,remote_ack={},nil,nil,nil
     peer_x,peer_y,peer_dir,peer_growth=nil,92,1,0
@@ -92,27 +97,27 @@ return function()
   end
   if epoch~=0 then receive(peer,guest,ms) end
   local visiting=guest and remote_scene~=nil
-  if visiting and not home_x then
-    home_x,home_y,home_dir,home_food,home_next=x,y,dir,food,next_food
+  if visiting and not home then
+    home={x,y,dir,food,next_food}
     x,y,dir=266,92,-1
     food={}
   end
-  local own_palette=clamp(host.store(3),0,3)
+  local own_palette=clamp(store(3),0,3)
   local event_x,event_y
-  local progress=clamp(host.store(1),0,60)
+  local progress=clamp(store(1),0,60)
   local dt=clamp(ms-last,0,80)
   last=ms
   carry=carry+dt
-  local age=host.store(2)
+  local age=store(2)
   if carry>=1000 then
     age=clamp(age+1,0,864000)
-    host.store(2,age)
+    store(2,age)
     carry=carry-1000
   end
   if tx>=0 and tx<24 and ty<18 then
     if epoch==0 then
       own_palette=(own_palette+1)%4
-      host.store(3,own_palette)
+      store(3,own_palette)
     end
   elseif tx>=0 then
     event_x,event_y=clamp(tx,38,266),clamp(ty,14,146)
@@ -137,7 +142,7 @@ return function()
   if target_x~=x then dir=target_x>x and 1 or -1 end
   if target and x>=target_x-5 and x<=target_x+5 and y>=target_y-5 and y<=target_y+5 then
     progress=clamp(progress+1,0,60)
-    host.store(1,progress)
+    store(1,progress)
     food[target]=nil
   end
 
@@ -145,34 +150,38 @@ return function()
   local night=age%86400>=43200
   local scene=own_palette | (night and 4 or 0) | growth<<3
   local shown=visiting and remote_scene or scene
-  local colors=palette[(shown&3)+1]
-  if shown&4~=0 then
-    rect(0,0,304,192,0x10263d)
-    rect(0,0,304,60,0x172e49)
-  else
-    rect(0,0,304,192,colors[1])
-    rect(0,0,304,60,colors[2])
+  local backdrop=shown&7
+  if last_landscape~=backdrop then
+    local colors=palette[(shown&3)+1]
+    local night=backdrop&4~=0
+    landscape=template(0,0,304,192,night and 0x10263d or colors[1],false,
+      0,0,304,60,night and 0x172e49 or colors[2],false,
+      0,150,304,42,colors[3],false,
+      0,174,304,18,colors[4],true,
+      6,5,12,8,colors[4],true)
+    last_landscape=backdrop
   end
-  rect(0,150,304,42,colors[3])
-  rect(0,174,304,18,colors[4],true)
-  rect(6,5,12,8,colors[4],true)
+  layer(landscape,0,0,0,0,0)
   if invite and invite>0 then rect(140,7,24,6,0xf7ca71,true) end
   if call and call>0 then rect(281,7,15,6,mic and 0x67d499 or 0x536676,true) end
   if receipt and receipt>0 and status~=0 then rect(135,18,32,4,0xec877a,true) end
   growth=(shown>>3)&15
+  if last_growth~=growth then
+    weeds=template(0,158-growth,5,18+growth,0x335e53,true,
+      0,145-growth,5,21+growth,0x4b9975,true,
+      6,150-growth,10,4,0x6aae81,true,
+      5,177,16,7,0x3d6e70,true)
+    last_growth=growth
+  end
+  local sway_tick=ms//120
   for i=1,5 do
-    local gx=20+54*(i-1)
-    local sway=wave(ms//120+i*3,18)-4
-    rect(gx,158-growth,5,18+growth,0x335e53,true)
-    rect(gx+sway,145-growth,5,21+growth,0x4b9975,true)
-    rect(gx+sway+6,150-growth,10,4,0x6aae81,true)
-    rect(gx+5,177,16,7,0x3d6e70,true)
+    layer(weeds,20+54*(i-1),0,wave(sway_tick+i*3,18)-4,0,6)
   end
+  local bx,by=ms//70,ms//65
   for i=1,4 do
-    local bx=(i*67+ms//70)%290
-    rect(bx,120-(ms//65+i*13)%80,3+i%2,4,0x3e7791,true)
+    rect((i*67+bx)%290,120-(by+i*13)%80,3+i%2,4,0x3e7791,true)
   end
-  fish(x,y,dir,progress,ms//70,visiting)
+  fish(x,y,dir,progress,bx,visiting,1)
   for i=1,3 do
     local f=food[i]
     if f then rect(f.x-2,f.y-2,5,5,0xffd28a,true) end
@@ -182,7 +191,7 @@ return function()
     rect(remote_food.x-2,remote_food.y-2,5,5,0x91edcc,true)
   end
   if peer_x and (not guest or visiting) then
-    fish(peer_x,peer_y,peer_dir,peer_growth,ms//70,not guest)
+    fish(peer_x,peer_y,peer_dir,peer_growth,bx,not guest,3)
   end
   if event_x and epoch~=0 and (not guest or visiting) then
     food_id=(food_id+1)%32
@@ -203,6 +212,5 @@ return function()
     end
   end
 
-  rect(22,176,68,4,0x1c414a,true)
-  rect(22,176,8+progress,4,0xffd28a,true)
+  batch(22,176,68,4,0x1c414a,true,22,176,8+progress,4,0xffd28a,true)
 end

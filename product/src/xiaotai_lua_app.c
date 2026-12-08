@@ -107,6 +107,52 @@ static int shape(lua_State *vm)
         integer(vm,4,1,INT16_MAX),integer(vm,5,0,0xffffff),lua_toboolean(vm,6)));
 }
 
+static unsigned read_rects(lua_State *vm,lua_app_shape_t *shapes,bool relative)
+{
+    const int count=lua_gettop(vm);
+    if (count<SCRIPT_RECT_BATCH_FIELDS || count%SCRIPT_RECT_BATCH_FIELDS ||
+        count>SCRIPT_RECT_BATCH_FIELDS*SCRIPT_RECT_BATCH_MAX) return 0;
+    const int min=relative?INT16_MIN:0;
+    for (int i=1;i<=count;i+=SCRIPT_RECT_BATCH_FIELDS) {
+        shapes[(i-1)/SCRIPT_RECT_BATCH_FIELDS]=(lua_app_shape_t){
+            integer(vm,i,min,INT16_MAX),integer(vm,i+1,min,INT16_MAX),
+            integer(vm,i+2,1,INT16_MAX),integer(vm,i+3,1,INT16_MAX),
+            integer(vm,i+4,0,0xffffff),lua_toboolean(vm,i+5),
+        };
+    }
+    return count/SCRIPT_RECT_BATCH_FIELDS;
+}
+
+static int rect_batch(lua_State *vm)
+{
+    lua_app_shape_t shapes[SCRIPT_RECT_BATCH_MAX];
+    unsigned count=read_rects(vm,shapes,false);
+    lua_app_t *app=current(vm);
+    return draw_result(vm,script_host_rect_batch(app->input,app->output,shapes,count));
+}
+
+static int rect_template(lua_State *vm)
+{
+    lua_app_shape_t shapes[SCRIPT_RECT_BATCH_MAX];
+    unsigned count=read_rects(vm,shapes,true);
+    if (!count) {lua_pushnil(vm);return 1;}
+    uint8_t data[SCRIPT_RECT_BATCH_MAX*SCRIPT_RECT_WIRE_SIZE];
+    script_host_pack_rects(data,shapes,count);
+    lua_pushlstring(vm,(const char *)data,count*SCRIPT_RECT_WIRE_SIZE);
+    return 1;
+}
+
+static int rect_layer(lua_State *vm)
+{
+    lua_app_t *app=current(vm);
+    size_t length;
+    const char *data=luaL_checklstring(vm,1,&length);
+    return draw_result(vm,script_host_rect_layer(app->input,app->output,(const uint8_t *)data,length,
+        integer(vm,2,INT16_MIN,INT16_MAX),integer(vm,3,INT16_MIN,INT16_MAX),
+        integer(vm,4,INT16_MIN,INT16_MAX),integer(vm,5,INT16_MIN,INT16_MAX),
+        integer(vm,6,0,(1U<<SCRIPT_RECT_BATCH_MAX)-1U)));
+}
+
 static int text(lua_State *vm)
 {
     lua_app_t *app=current(vm);
@@ -319,7 +365,8 @@ static int bootstrap(lua_State *vm)
 {
     const lua_app_package_t *package = lua_touserdata(vm, 1);
     static const luaL_Reg methods[] = {
-        {"rect",shape}, {"sprite",sprite}, {"text",text}, {"input",input}, {"store",storage},
+        {"rect",shape}, {"rect_batch",rect_batch}, {"rect_template",rect_template}, {"rect_layer",rect_layer},
+        {"sprite",sprite}, {"text",text}, {"input",input}, {"store",storage},
         {"send",send}, {"env",environment}, {"event",event}, {"hit",hit}, {"request",operation}, {NULL,NULL}
     };
     luaL_newlib(vm, methods);

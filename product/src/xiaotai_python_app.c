@@ -70,7 +70,7 @@ size_t python_app_used(void)
 {
     gc_info_t info;
     if (!live) return 0;
-    gc_info(&info);
+    gc_info_fast(&info);
     return info.used+expanded;
 }
 
@@ -121,6 +121,57 @@ static mp_obj_t rect(size_t count,const mp_obj_t *v)
         mp_obj_get_int(v[2]),mp_obj_get_int(v[3]),mp_obj_get_int(v[4]),count==6&&mp_obj_is_true(v[5])));
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(rect_obj,5,6,rect);
+
+static bool read_rects(lua_app_shape_t *shapes,size_t count,const mp_obj_t *v,bool relative)
+{
+    if (count%SCRIPT_RECT_BATCH_FIELDS) return false;
+    const int min=relative?INT16_MIN:0;
+    for (size_t i=0;i<count;i+=SCRIPT_RECT_BATCH_FIELDS) {
+        mp_int_t x=mp_obj_get_int(v[i]),y=mp_obj_get_int(v[i+1]);
+        mp_int_t w=mp_obj_get_int(v[i+2]),h=mp_obj_get_int(v[i+3]);
+        mp_int_t color=mp_obj_get_int(v[i+4]);
+        if (x<min || x>INT16_MAX || y<min || y>INT16_MAX || w<=0 || w>INT16_MAX ||
+            h<=0 || h>INT16_MAX || color<0 || color>0xffffff) return false;
+        shapes[i/SCRIPT_RECT_BATCH_FIELDS]=(lua_app_shape_t){x,y,w,h,color,mp_obj_is_true(v[i+5])};
+    }
+    return true;
+}
+
+static mp_obj_t rect_batch(size_t count,const mp_obj_t *v)
+{
+    lua_app_shape_t shapes[SCRIPT_RECT_BATCH_MAX];
+    if (!read_rects(shapes,count,v,false)) return status(SCRIPT_HOST_INVALID);
+    return status(script_host_rect_batch(input,output,shapes,count/SCRIPT_RECT_BATCH_FIELDS));
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(rect_batch_obj,SCRIPT_RECT_BATCH_FIELDS,
+                                         SCRIPT_RECT_BATCH_FIELDS*SCRIPT_RECT_BATCH_MAX,rect_batch);
+
+static mp_obj_t rect_template(size_t count,const mp_obj_t *v)
+{
+    lua_app_shape_t shapes[SCRIPT_RECT_BATCH_MAX];
+    if (!read_rects(shapes,count,v,true)) return mp_const_none;
+    uint8_t data[SCRIPT_RECT_BATCH_MAX*SCRIPT_RECT_WIRE_SIZE];
+    count/=SCRIPT_RECT_BATCH_FIELDS;
+    script_host_pack_rects(data,shapes,count);
+    return mp_obj_new_bytes(data,count*SCRIPT_RECT_WIRE_SIZE);
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(rect_template_obj,SCRIPT_RECT_BATCH_FIELDS,
+                                         SCRIPT_RECT_BATCH_FIELDS*SCRIPT_RECT_BATCH_MAX,rect_template);
+
+static mp_obj_t rect_layer(size_t count,const mp_obj_t *v)
+{
+    (void)count;
+    size_t length;
+    const char *data=mp_obj_str_get_data(v[0],&length);
+    mp_int_t x=mp_obj_get_int(v[1]),y=mp_obj_get_int(v[2]);
+    mp_int_t dx=mp_obj_get_int(v[3]),dy=mp_obj_get_int(v[4]);
+    mp_int_t mask=mp_obj_get_int(v[5]);
+    if (x<INT16_MIN || x>INT16_MAX || y<INT16_MIN || y>INT16_MAX ||
+        dx<INT16_MIN || dx>INT16_MAX || dy<INT16_MIN || dy>INT16_MAX ||
+        mask<0 || mask>=(1U<<SCRIPT_RECT_BATCH_MAX)) return status(SCRIPT_HOST_INVALID);
+    return status(script_host_rect_layer(input,output,(const uint8_t *)data,length,x,y,dx,dy,mask));
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(rect_layer_obj,6,6,rect_layer);
 
 static mp_obj_t text(size_t count,const mp_obj_t *v)
 {
@@ -277,6 +328,9 @@ static void bind_host(void)
     member(host,"version",mp_obj_new_int(SCRIPT_HOST_API));
     member(host,"input",MP_OBJ_FROM_PTR(&input_obj));
     member(host,"rect",MP_OBJ_FROM_PTR(&rect_obj));
+    member(host,"rect_batch",MP_OBJ_FROM_PTR(&rect_batch_obj));
+    member(host,"rect_template",MP_OBJ_FROM_PTR(&rect_template_obj));
+    member(host,"rect_layer",MP_OBJ_FROM_PTR(&rect_layer_obj));
     member(host,"text",MP_OBJ_FROM_PTR(&text_obj));
     member(host,"sprite",MP_OBJ_FROM_PTR(&sprite_obj));
     member(host,"store",MP_OBJ_FROM_PTR(&store_obj));

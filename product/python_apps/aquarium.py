@@ -1,4 +1,8 @@
 # Same aquarium package rules as the Lua reference.
+rect,batch=host.rect,host.rect_batch
+template,layer=host.rect_template,host.rect_layer
+landscape,last_landscape,weeds,last_growth=(None,)*4
+fish_templates,fish_keys=[None]*4,[None]*4
 food = [None, None, None]
 accepted = [None, None, None, None]
 x,y,direction = 110,92,1
@@ -46,20 +50,24 @@ def receive(word,guest,ms):
             last_food=ident
             remote_food=(clamp((p&255)*2,38,266),clamp(((p>>8)&127)*2,14,154),ms+900)
 
-def fish(x,y,facing,n,beat,guest):
+def fish(x,y,facing,n,beat,guest,slot):
     g=clamp(n,0,60)//6
-    body,fin=(0x9ae1de,0x497fd8) if guest else (0xfbc178,0xef844f)
-    tail=x-10-facing*(8+g//2)
-    host.rect(tail,y-8+beat%4,10,16,fin,True)
-    host.rect(tail-facing*3,y-4,7,8,fin,True)
-    host.rect(x-16-g//2,y-8-g//2,32+g,16+g,body,True)
-    host.rect(x-5,y+5,11,6,fin,True)
-    host.rect(x+facing*8,y-5,4,4,0x172736,True)
-    host.sprite(x+facing*8,y-5,2,2,1,0xffffff,"##..")
+    index=slot+(0 if facing>0 else 1)
+    key=g+(11 if guest else 0)
+    if fish_keys[index]!=key:
+        body,fin=(0x9ae1de,0x497fd8) if guest else (0xfbc178,0xef844f)
+        tail=-10-facing*(8+g//2)
+        fish_templates[index]=template(tail,-8,10,16,fin,True,
+            tail-facing*3,-4,7,8,fin,True,-16-g//2,-8-g//2,32+g,16+g,body,True,
+            -5,5,11,6,fin,True,facing*8,-5,4,4,0x172736,True,
+            facing*8,-5,2,1,0xffffff,False)
+        fish_keys[index]=key
+    layer(fish_templates[index],x,y,0,beat%4,1)
 
 def step():
     global x,y,direction,last,carry,next_food,epoch,serial,turn,food_id,repeats
     global home,peer,room,remote_food,ack,pending,last_food,food,accepted
+    global landscape,last_landscape,weeds,last_growth
     rtc=host.rtc
     state=rtc.state()
     invite=call=intent=token=receipt=status=0
@@ -126,32 +134,36 @@ def step():
     scene=own | (4 if age%86400>=43200 else 0) | growth<<3
     shown=room if visiting else scene
     colors=palettes[shown&3]
-    host.rect(0,0,304,192,0x10263d if shown&4 else colors[0])
-    host.rect(0,0,304,60,0x172e49 if shown&4 else colors[1])
-    host.rect(0,150,304,42,colors[2])
-    host.rect(0,174,304,18,colors[3],True)
-    host.rect(6,5,12,8,colors[3],True)
-    if invite: host.rect(140,7,24,6,0xf7ca71,True)
-    if call: host.rect(281,7,15,6,0x67d499 if mic else 0x536676,True)
-    if receipt and status: host.rect(135,18,32,4,0xec877a,True)
+    backdrop=shown&7
+    if last_landscape!=backdrop:
+        landscape=template(0,0,304,192,0x10263d if backdrop&4 else colors[0],False,
+            0,0,304,60,0x172e49 if backdrop&4 else colors[1],False,
+            0,150,304,42,colors[2],False,0,174,304,18,colors[3],True,
+            6,5,12,8,colors[3],True)
+        last_landscape=backdrop
+    layer(landscape,0,0,0,0,0)
+    if invite: rect(140,7,24,6,0xf7ca71,True)
+    if call: rect(281,7,15,6,0x67d499 if mic else 0x536676,True)
+    if receipt and status: rect(135,18,32,4,0xec877a,True)
     growth=(shown>>3)&15
+    if last_growth!=growth:
+        weeds=template(0,158-growth,5,18+growth,0x335e53,True,
+            0,145-growth,5,21+growth,0x4b9975,True,
+            6,150-growth,10,4,0x6aae81,True,5,177,16,7,0x3d6e70,True)
+        last_growth=growth
+    sway_tick=ms//120
     for i in range(1,6):
-        gx=20+54*(i-1)
-        sway=wave(ms//120+i*3,18)-4
-        host.rect(gx,158-growth,5,18+growth,0x335e53,True)
-        host.rect(gx+sway,145-growth,5,21+growth,0x4b9975,True)
-        host.rect(gx+sway+6,150-growth,10,4,0x6aae81,True)
-        host.rect(gx+5,177,16,7,0x3d6e70,True)
+        layer(weeds,20+54*(i-1),0,wave(sway_tick+i*3,18)-4,0,6)
+    bx,by=ms//70,ms//65
     for i in range(1,5):
-        bx=(i*67+ms//70)%290
-        host.rect(bx,120-(ms//65+i*13)%80,3+i%2,4,0x3e7791,True)
-    fish(x,y,direction,progress,ms//70,visiting)
+        rect((i*67+bx)%290,120-(by+i*13)%80,3+i%2,4,0x3e7791,True)
+    fish(x,y,direction,progress,bx,visiting,0)
     for f in food:
-        if f is not None: host.rect(f[0]-2,f[1]-2,5,5,0xffd28a,True)
+        if f is not None: rect(f[0]-2,f[1]-2,5,5,0xffd28a,True)
     if remote_food is not None and ms<remote_food[2] and (not guest or visiting):
-        host.rect(remote_food[0]-2,remote_food[1]-2,5,5,0x91edcc,True)
+        rect(remote_food[0]-2,remote_food[1]-2,5,5,0x91edcc,True)
     if peer is not None and (not guest or visiting):
-        fish(peer[0],peer[1],peer[2],peer[3],ms//70,not guest)
+        fish(peer[0],peer[1],peer[2],peer[3],bx,not guest,2)
     if ex is not None and epoch and (not guest or visiting):
         food_id=(food_id+1)%32
         pending=ex//2 | ey//2<<8 | food_id<<15
@@ -164,5 +176,4 @@ def step():
             send(2,pending)
             repeats-=1
         else: send(0,x//2 | y//2<<8 | (1 if direction>0 else 0)<<15 | (progress//4)<<16)
-    host.rect(22,176,68,4,0x1c414a,True)
-    host.rect(22,176,8+progress,4,0xffd28a,True)
+    batch(22,176,68,4,0x1c414a,True,22,176,8+progress,4,0xffd28a,True)

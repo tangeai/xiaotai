@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import struct
 
-from lua_app import compress, unpack, validate_source
+from lua_app import compress, compress_compact, unpack, validate_source
 from script_app import install_usb_path
 
 HEADER = struct.Struct("<4sBBBB6sHB3s")
@@ -24,6 +24,8 @@ def pack(engine, app_id, revision, source, permissions=0):
         raise ValueError("invalid permissions")
     validate_source(source)
     packed = compress(source)
+    if min(len(packed), len(source)) > MAX_PAYLOAD:
+        packed = compress_compact(source)
     flag = int(len(packed) < len(source))
     payload = packed if flag else source
     if len(payload) > MAX_PAYLOAD:

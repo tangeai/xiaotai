@@ -56,20 +56,103 @@ bool script_host_unpack(const lua_app_package_t *package, char *dest, size_t siz
 static unsigned width(const lua_app_input_t *in) { return in && in->width ? in->width : LUA_APP_WIDTH; }
 static unsigned height(const lua_app_input_t *in) { return in && in->height ? in->height : LUA_APP_HEIGHT; }
 
-int script_host_rect(const lua_app_input_t *in,lua_app_frame_t *frame,
-                     int x,int y,int w,int h,uint32_t color,bool round)
+static inline int append_rect(lua_app_frame_t *frame, int width, int height,
+                              unsigned pixel_limit, int x, int y, int w, int h,
+                              uint32_t color, bool round)
 {
-    int limit_x=(int)width(in),limit_y=(int)height(in);
-    if (!frame || x<0 || y<0 || w<=0 || h<=0 || w>limit_x || h>limit_y || color>0xffffff)
+    if (x<0 || y<0 || w<=0 || h<=0 || w>width || h>height || color>0xffffff)
         return SCRIPT_HOST_INVALID;
-    if (x>=limit_x || y>=limit_y) return SCRIPT_HOST_OK;
-    if (w>limit_x-x) w=limit_x-x;
-    if (h>limit_y-y) h=limit_y-y;
+    if (x>=width || y>=height) return SCRIPT_HOST_OK;
+    if (w>width-x) w=width-x;
+    if (h>height-y) h=height-y;
     unsigned pixels=(unsigned)(w*h);
-    if (frame->count==LUA_APP_SHAPES || pixels>2U*width(in)*height(in)-frame->pixels)
+    if (frame->count==LUA_APP_SHAPES || pixels>pixel_limit-frame->pixels)
         return SCRIPT_HOST_DRAW_LIMIT;
     frame->scene[frame->count++]=(lua_app_shape_t){x,y,w,h,color,round};
     frame->pixels+=pixels;
+    return SCRIPT_HOST_OK;
+}
+
+int script_host_rect(const lua_app_input_t *in,lua_app_frame_t *frame,
+                     int x,int y,int w,int h,uint32_t color,bool round)
+{
+    if (!frame) return SCRIPT_HOST_INVALID;
+    const unsigned canvas_width=width(in),canvas_height=height(in);
+    return append_rect(frame,canvas_width,canvas_height,2U*canvas_width*canvas_height,
+                       x,y,w,h,color,round);
+}
+
+int script_host_rect_batch(const lua_app_input_t *in,lua_app_frame_t *frame,
+                            const lua_app_shape_t *shapes,size_t count)
+{
+    if (!frame || !shapes || !count || count>SCRIPT_RECT_BATCH_MAX) return SCRIPT_HOST_INVALID;
+    const unsigned canvas_width=width(in),canvas_height=height(in);
+    const unsigned pixel_limit=2U*canvas_width*canvas_height;
+    const unsigned old_count=frame->count,old_pixels=frame->pixels;
+    for (size_t i=0;i<count;++i) {
+        const lua_app_shape_t *shape=&shapes[i];
+        int result=append_rect(frame,canvas_width,canvas_height,pixel_limit,shape->x,shape->y,
+                               shape->w,shape->h,shape->color,shape->rounded);
+        if (result!=SCRIPT_HOST_OK) {
+            frame->count=old_count;
+            frame->pixels=old_pixels;
+            return result;
+        }
+    }
+    return SCRIPT_HOST_OK;
+}
+
+static void put16(uint8_t *p,uint16_t value)
+{
+    p[0]=value&255U;
+    p[1]=value>>8;
+}
+
+static int get16(const uint8_t *p)
+{
+    return (int16_t)(p[0] | p[1]<<8);
+}
+
+void script_host_pack_rects(uint8_t *out,const lua_app_shape_t *shapes,size_t count)
+{
+    for (size_t i=0;i<count;++i,out+=SCRIPT_RECT_WIRE_SIZE) {
+        const lua_app_shape_t *s=&shapes[i];
+        put16(out,s->x);
+        put16(out+2,s->y);
+        put16(out+4,s->w);
+        put16(out+6,s->h);
+        out[8]=s->color&255U;
+        out[9]=(s->color>>8)&255U;
+        out[10]=s->color>>16;
+        out[11]=s->rounded;
+    }
+}
+
+int script_host_rect_layer(const lua_app_input_t *in,lua_app_frame_t *frame,
+                            const uint8_t *data,size_t length,int x,int y,int dx,int dy,unsigned mask)
+{
+    if (!frame || !data || !length || length%SCRIPT_RECT_WIRE_SIZE ||
+        length>SCRIPT_RECT_WIRE_SIZE*SCRIPT_RECT_BATCH_MAX || mask>>(length/SCRIPT_RECT_WIRE_SIZE) ||
+        x<INT16_MIN || x>INT16_MAX || y<INT16_MIN || y>INT16_MAX ||
+        dx<INT16_MIN || dx>INT16_MAX || dy<INT16_MIN || dy>INT16_MAX)
+        return SCRIPT_HOST_INVALID;
+    const unsigned canvas_width=width(in),canvas_height=height(in);
+    const unsigned pixel_limit=2U*canvas_width*canvas_height;
+    const unsigned old_count=frame->count,old_pixels=frame->pixels;
+    for (size_t i=0;i<length;i+=SCRIPT_RECT_WIRE_SIZE,mask>>=1) {
+        const uint8_t *p=data+i;
+        const unsigned color=p[8] | p[9]<<8 | p[10]<<16;
+        const bool shifted=mask&1U;
+        int result=p[11]>1?SCRIPT_HOST_INVALID:
+            append_rect(frame,canvas_width,canvas_height,pixel_limit,
+                        x+get16(p)+(shifted?dx:0),y+get16(p+2)+(shifted?dy:0),
+                        get16(p+4),get16(p+6),color,p[11]);
+        if (result!=SCRIPT_HOST_OK) {
+            frame->count=old_count;
+            frame->pixels=old_pixels;
+            return result;
+        }
+    }
     return SCRIPT_HOST_OK;
 }
 

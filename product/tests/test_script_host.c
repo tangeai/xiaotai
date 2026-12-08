@@ -3,8 +3,33 @@
 #include <assert.h>
 #include <string.h>
 
+static void draw_layers(void)
+{
+    lua_app_frame_t frame={0};
+    const lua_app_shape_t shapes[]={{-2,-1,4,2,0x123456,false},{2,3,4,5,0xabcdef,true}};
+    uint8_t bytes[2*SCRIPT_RECT_WIRE_SIZE];
+    script_host_pack_rects(bytes,shapes,2);
+    assert(script_host_rect_layer(NULL,&frame,bytes,sizeof(bytes),10,20,-3,2,2)==SCRIPT_HOST_OK);
+    assert(frame.count==2 && frame.pixels==28);
+    assert(frame.scene[0].x==8 && frame.scene[0].y==19 && frame.scene[0].color==0x123456);
+    assert(frame.scene[1].x==9 && frame.scene[1].y==25 && frame.scene[1].rounded);
+
+    assert(script_host_rect_layer(NULL,&frame,bytes,sizeof(bytes)-1,10,20,0,0,0)==SCRIPT_HOST_INVALID);
+    assert(script_host_rect_layer(NULL,&frame,bytes,sizeof(bytes),10,20,0,0,4)==SCRIPT_HOST_INVALID);
+    bytes[sizeof(bytes)-1]=2;
+    assert(script_host_rect_layer(NULL,&frame,bytes,sizeof(bytes),10,20,0,0,0)==SCRIPT_HOST_INVALID);
+    assert(frame.count==2 && frame.pixels==28);
+
+    const lua_app_shape_t fill[]={{0,0,LUA_APP_WIDTH,LUA_APP_HEIGHT,0,false},
+                                 {0,0,LUA_APP_WIDTH,LUA_APP_HEIGHT,0,false}};
+    script_host_pack_rects(bytes,fill,2);
+    assert(script_host_rect_layer(NULL,&frame,bytes,sizeof(bytes),0,0,0,0,0)==SCRIPT_HOST_DRAW_LIMIT);
+    assert(frame.count==2 && frame.pixels==28);
+}
+
 int main(void)
 {
+    draw_layers();
     const uint8_t initial[]={
         'X','S','A','1', 1,1,0,1, 'a','q','u','a','r','m',1,0, 1,0,0,0, 'x',
     };

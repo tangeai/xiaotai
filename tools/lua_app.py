@@ -56,6 +56,50 @@ def compress(source):
     return len(source).to_bytes(2, "little") + encoded
 
 
+def compress_compact(source):
+    """Fit a tight payload using the same literal and backreference format."""
+    end = len(source)
+    cost = [0] * (end + 1)
+    choices = [None] * end
+    for at in range(end - 1, -1, -1):
+        # Least encoded bytes from each position to the end.
+        literal = min(range(at + 1, min(at + 128, end) + 1),
+                      key=lambda stop: stop - at + cost[stop])
+        best = 1 + literal - at + cost[literal]
+        choices[at] = (literal, 0)
+        limit = min(130, end - at)
+        if limit >= 3 and at > 0:
+            prefix = source[at:at + 3]
+            candidate = source.rfind(prefix, 0, at + 2)
+            length = distance = 0
+            # Longer references also cover every shorter prefix.
+            while candidate >= 0 and length < limit:
+                span = 3
+                while span < limit and source[candidate + span] == source[at + span]:
+                    span += 1
+                if span > length:
+                    length, distance = span, at - candidate
+                candidate = source.rfind(prefix, 0, candidate + 2)
+            if length >= 3:
+                stop = min(range(at + 3, at + length + 1), key=cost.__getitem__)
+                if 3 + cost[stop] < best:
+                    best = 3 + cost[stop]
+                    choices[at] = (stop, distance)
+        cost[at] = best
+    encoded = bytearray(end.to_bytes(2, "little"))
+    at = 0
+    while at < end:
+        stop, distance = choices[at]
+        if distance:
+            encoded.append(0x80 | (stop - at - 3))
+            encoded.extend(distance.to_bytes(2, "little"))
+        else:
+            encoded.append(stop - at - 1)
+            encoded.extend(source[at:stop])
+        at = stop
+    return bytes(encoded)
+
+
 def unpack(payload):
     if len(payload) < 3:
         raise ValueError("truncated compressed source")
@@ -101,6 +145,8 @@ def pack(app_id, source, *, rtc=False):
     if len(source) <= MAX_PAYLOAD:
         return header + bytes([flags]) + source
     compressed = compress(source)
+    if len(compressed) > MAX_PAYLOAD:
+        compressed = compress_compact(source)
     if len(compressed) > MAX_PAYLOAD:
         raise ValueError("compressed source exceeds 4096-byte storage limit")
     return header + bytes([flags | 1]) + compressed
