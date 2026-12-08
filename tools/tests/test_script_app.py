@@ -67,6 +67,50 @@ static void portCLEAR_INTERRUPT_MASK_FROM_ISR(UBaseType_t previous) {masked=prev
 static void __real_vTaskSwitchContext(void)
     {pxCurrentTCBs[active_core]=next_task;}
 """ + implementation + r"""
+static void replay_steady_clock(uint32_t wall,uint32_t residency,uint32_t probes,
+                                uint32_t cycles,uint32_t cpu,unsigned uncounted)
+{
+    int loader,other;
+    active_core=1;
+    pxCurrentTCBs[1]=&loader;
+    tick=2000000;
+    const uint64_t start=tick;
+    tick_cost=12;
+    assert(starter_script_profile_begin());
+
+    /* The measured CPU uses a phase delta. Choose a consistent modeled
+     * starting stamp from the retained summary, not a reconstruction. */
+    const uint32_t phase_start=residency-tick_cost-cycles/240-cpu;
+    tick+=phase_start;
+    probe_cycle_cost=cycles/probes;
+    const uint64_t baseline=starter_script_profile_us(NULL);
+    for (unsigned i=1;i<probes;++i) {
+        ++tick;
+        if (i+1==probes) probe_cycle_cost+=cycles%probes;
+        assert(starter_script_profile_us(NULL)!=UINT64_MAX);
+    }
+    probe_cycle_cost=0;
+    next_task=&other;
+    __wrap_vTaskSwitchContext();
+    tick+=wall-residency;
+    next_task=&loader;
+    __wrap_vTaskSwitchContext();
+    in_isr=true;
+    assert(__wrap_xTaskIncrementTickOtherCores()==1);
+    /* Model a separate interrupt without a context switch. The production
+     * profile has no wrapper for it, even when the true task CPU is lower. */
+    tick+=uncounted;
+    in_isr=false;
+    assert(tick<=start+wall);
+    tick=start+wall;
+    assert(starter_script_profile_us(NULL)-baseline==cpu);
+    const starter_script_profile_report_t r=starter_script_profile_report();
+    assert(r.residency_us==residency && r.tick_us==tick_cost &&
+           r.probe_reads==probes && r.probe_cycles==cycles);
+    assert((cpu-uncounted>6000)==(uncounted==0));
+    starter_script_profile_end();
+}
+
 int main(void) {
     int other, loader;
     pxCurrentTCBs[0]=&loader;
@@ -158,6 +202,13 @@ int main(void) {
     assert(starter_script_profile_us(NULL)==69113);
     assert(starter_script_profile_report().residency_us==69120);
     starter_script_profile_end();
+
+    /* Same raw result admits both a true CPU excess and an untracked
+     * IRQ large enough to push an otherwise conforming frame over 6 ms. */
+    replay_steady_clock(57635,6648,7,39086,6088,0);
+    replay_steady_clock(57635,6648,7,39086,6088,150);
+    replay_steady_clock(62919,6353,5,35853,6046,0);
+    replay_steady_clock(62919,6353,5,35853,6046,150);
     return 0;
 }
 """)
