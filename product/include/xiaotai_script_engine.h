@@ -18,7 +18,7 @@ typedef struct {
  * lets a preempted idle tick return normally so the VM can be retained. */
 enum {
     SCRIPT_FRAME_STOP_US=8000, SCRIPT_FRAME_HOLD_LIMIT=2,
-    SCRIPT_WORK_CPU_US=6000, SCRIPT_WORK_WALL_US=50000, SCRIPT_PUBLISH_US=150000,
+    SCRIPT_WORK_CPU_US=6000, SCRIPT_PUBLISH_US=150000, SCRIPT_UI_COMMIT_RESERVE_US=4000,
 };
 typedef struct {
     uint64_t wall_us, cpu_us;
@@ -51,6 +51,7 @@ script_frame_decision_t script_frame_decision(const script_frame_scope_t *submit
 lua_app_result_t script_engine_worker_step(script_engine_t *engine,const lua_app_input_t *input,
                                           const int32_t saved[LUA_APP_SAVE_WORDS],lua_app_frame_t *frame,
                                           uint64_t deadline,bool detail,script_frame_timing_t *timing);
+bool script_frame_input_is_quiet(const lua_app_input_t *input);
 bool script_frame_is_quiet(const lua_app_input_t *input,const int32_t saved[LUA_APP_SAVE_WORDS],
                            const lua_app_frame_t *frame);
 bool script_frame_can_hold(const lua_app_input_t *input,const int32_t saved[LUA_APP_SAVE_WORDS],

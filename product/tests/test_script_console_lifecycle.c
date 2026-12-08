@@ -146,9 +146,17 @@ static void starter_script_companion_enabled(bool mode)
     s_companion_enabled=mode;
     if (!mode) release_canvas();
 }
-static bool starter_script_profile_begin(void) {return false;}
-static uint64_t starter_script_profile_us(void *unused) {return now_us(unused);}
-static void starter_script_profile_end(void) {assert(false);}
+static unsigned injected_work_wall,injected_work_cpu,cpu_probes;
+static unsigned esp_cpu_get_core_id(void) {return 1;}
+static bool starter_script_profile_begin(void) {cpu_probes=0;return injected_work_wall!=0;}
+static uint64_t starter_script_profile_us(void *unused)
+{
+    (void)unused;
+    if (cpu_probes++) return injected_work_cpu;
+    clock_us+=injected_work_wall;
+    return 0;
+}
+static void starter_script_profile_end(void) {injected_work_wall=injected_work_cpu=0;}
 static size_t app_used(active_app_t *app) {return script_engine_used(&app->engine);}
 static unsigned app_peak(active_app_t *app) {return script_engine_peak(&app->engine);}
 static void close_app(active_app_t *app) {script_engine_close(&app->engine);}
@@ -237,7 +245,7 @@ static script_host_input_queue_t s_touch_queue;
 static lua_app_request_t s_last_consent;
 static uint32_t s_dispatched_invite,s_pending_approval;
 static const starter_script_channel_t *s_channel;
-enum {SCRIPT_LOADER_QUEUED=1,SCRIPT_LOADER_READY,SCRIPT_LOADER_ACTIVE,SCRIPT_FRAME_QUEUED,SCRIPT_FRAME_READY,
+enum {SCRIPT_LOADER_QUEUED=1,SCRIPT_LOADER_READY,SCRIPT_LOADER_ACTIVE,SCRIPT_FRAME_QUEUED,SCRIPT_FRAME_RUNNING,SCRIPT_FRAME_READY,
       SCRIPT_MIN_UPDATE_US=30000,SCRIPT_SEND_US=80000};
 #define s_words words
 #include "script_steady_mailbox.inc"
@@ -385,21 +393,62 @@ static void frame(unsigned engine,bool builtin,uint32_t generation)
     s_next_save_us[SCRIPT_COMPANION]=clock_us+3000000;
     const unsigned starting_controls=controls;
     for (unsigned i=1;i<60;++i) {
-        clock_us=s_started_us+i*33000;
+        const bool already_queued=atomic_load(&s_loader)==SCRIPT_FRAME_QUEUED;
+        if (!already_queued && clock_us<s_last_step_us+33000) clock_us=s_last_step_us+33000;
         unsigned notifications=loader_notices;
         if (i==12) {
             s_pending_approval=42+controls;
             assert(starter_script_consent(LUA_APP_ACCEPT,s_pending_approval));
         }
         assert(starter_script_step() && atomic_load(&s_loader)==SCRIPT_FRAME_QUEUED);
-        assert(starter_script_step() && loader_notices==notifications+1);
+        assert(starter_script_step() && loader_notices==notifications+(!already_queued));
         if (i==12) assert(starter_script_consent(LUA_APP_ACCEPT,s_pending_approval));
-        if (i==8 || i==12) clock_us+=17000;
+        if (i==8) clock_us+=17000;
+        if (i==12) {
+            clock_us+=12463;
+            injected_work_wall=56718;
+            injected_work_cpu=3776;
+        }
         prepare_steady_frame();
         assert(atomic_load(&s_loader)==SCRIPT_FRAME_READY && s_steps==i);
+        if (i==12) {
+            assert(s_frame_result.result==LUA_APP_OK && s_frame_result.timing.cpu_us==3776);
+            assert(s_prepared_frame.request.ticket && controls==starting_controls);
+            clock_us=s_frame_job.queued+113321;
+        }
         assert(starter_script_step() && s_steps==i+1);
+        if (i==12) assert(controls==starting_controls+1);
     }
     assert(words[1]>old_age && words[0]==0 && controls==starting_controls+1 && !sends);
+
+    assert(atomic_load(&s_loader)==SCRIPT_LOADER_ACTIVE);
+    /* A worker that has not claimed a quiet input can miss twice without
+     * publishing or invalidating the VM. A fresh completion clears the streak. */
+    const unsigned entered=s_steps, previous_drops=s_wall_drops;
+    for (unsigned i=0;i<SCRIPT_FRAME_HOLD_LIMIT;++i) {
+        queue_steady_frame(clock_us);
+        clock_us=s_frame_job.deadline;
+        assert(starter_script_step() && atomic_load(&s_loader)==SCRIPT_LOADER_ACTIVE);
+        prepare_steady_frame(); /* The stale wake cannot acquire the revoked input. */
+        assert(s_steps==entered && s_wall_drops==previous_drops+i+1);
+    }
+    queue_steady_frame(clock_us);
+    prepare_steady_frame();
+    assert(starter_script_step() && s_steps==entered+1 && !s_wall_streak);
+
+    if (generation==2 || (generation==3 && boots==2)) {
+        s_pending_approval=99;
+        assert(starter_script_consent(LUA_APP_ACCEPT,s_pending_approval));
+        queue_steady_frame(clock_us);
+        prepare_steady_frame();
+        assert(s_prepared_frame.request.ticket && s_prepared_frame.request.handle==99);
+        clock_us=s_frame_job.deadline-SCRIPT_UI_COMMIT_RESERVE_US+1;
+        const unsigned committed=s_steps;
+        const int32_t age=words[1];
+        assert(!starter_script_step() && s_steps==committed && !s_canvas);
+        assert(s_script_fault && controls==starting_controls+1 && !sends && words[1]==age);
+        s_pending_approval=0;
+    }
     if (generation==4 && boots==3) {
         clock_us+=33000;
         s_pending_approval=100;

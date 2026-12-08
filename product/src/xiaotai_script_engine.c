@@ -107,7 +107,10 @@ script_frame_decision_t script_frame_decision(const script_frame_scope_t *submit
     if (submitted->sequence!=current->sequence || submitted->entry!=current->entry ||
         submitted->package!=current->package || submitted->session!=current->session ||
         !completed) return SCRIPT_STOP;
-    if (paused || now>=deadline) return quiet?SCRIPT_KEEP:SCRIPT_STOP;
+    /* Reserve UI work inside the single input-to-publication window. This
+     * does not shorten the worker's execution deadline. */
+    if (paused || now>=deadline || deadline-now<=SCRIPT_UI_COMMIT_RESERVE_US)
+        return quiet?SCRIPT_KEEP:SCRIPT_STOP;
     return SCRIPT_COMMIT;
 }
 
@@ -115,22 +118,25 @@ lua_app_result_t script_engine_worker_step(script_engine_t *engine,const lua_app
                                           const int32_t saved[LUA_APP_SAVE_WORDS],lua_app_frame_t *frame,
                                           uint64_t deadline,bool detail,script_frame_timing_t *timing)
 {
-    uint64_t cutoff=engine->clock(engine->clock_context)+SCRIPT_WORK_WALL_US;
-    if (deadline<cutoff) cutoff=deadline;
-    return timed_step(engine,input,saved,frame,cutoff,engine->is_canceled,
+    return timed_step(engine,input,saved,frame,deadline,engine->is_canceled,
                       SCRIPT_WORK_CPU_US,SCRIPT_WORK_CPU_US,detail,timing);
+}
+
+bool script_frame_input_is_quiet(const lua_app_input_t *in)
+{
+    return in->lifecycle==SCRIPT_RESUME && in->x<0 && in->y<0 && !in->gesture &&
+        !in->key && !in->platform_event && !in->receipt && !in->consent && !in->intent &&
+        !in->online && !in->guest && !in->has_remote && !in->can_send && !in->mic && !in->phase &&
+        !in->invite && !in->session && !in->generation && !in->ai_state &&
+        !in->local_audio && !in->peer_audio;
 }
 
 bool script_frame_is_quiet(const lua_app_input_t *in,const int32_t saved[LUA_APP_SAVE_WORDS],
                            const lua_app_frame_t *frame)
 {
-    /* Mutable interpreter globals cannot be rolled back. Only a completed
-     * local animation tick with no delivery, interaction or save can survive. */
-    return in->lifecycle==SCRIPT_RESUME && in->x<0 && in->y<0 && !in->gesture &&
-        !in->key && !in->platform_event && !in->receipt && !in->consent && !in->intent &&
-        !in->online && !in->guest && !in->has_remote && !in->can_send && !in->mic && !in->phase &&
-        !in->invite && !in->session && !in->generation && !in->ai_state &&
-        !in->local_audio && !in->peer_audio && !frame->send &&
+    /* A completed animation tick may keep its private VM state when none
+     * of its changes require external delivery or persistence. */
+    return script_frame_input_is_quiet(in) && !frame->send &&
         !frame->request.ticket && !frame->request.action &&
         !memcmp(saved,frame->state,sizeof(frame->state));
 }

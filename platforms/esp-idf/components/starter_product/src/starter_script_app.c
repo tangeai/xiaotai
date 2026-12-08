@@ -45,7 +45,7 @@ static lua_app_request_t s_last_consent;
 static uint32_t s_dispatched_invite;
 enum {
     SCRIPT_LOADER_IDLE, SCRIPT_LOADER_QUEUED, SCRIPT_LOADER_READY, SCRIPT_LOADER_CANCELED,
-    SCRIPT_LOADER_ACTIVE, SCRIPT_FRAME_QUEUED, SCRIPT_FRAME_READY,
+    SCRIPT_LOADER_ACTIVE, SCRIPT_FRAME_QUEUED, SCRIPT_FRAME_RUNNING, SCRIPT_FRAME_READY,
 };
 enum { SCRIPT_STACK_BYTES=16*1024 };
 static TaskHandle_t s_loader_task;
@@ -86,6 +86,10 @@ static struct {
     uint64_t started;
     bool skipped;
 } s_frame_result;
+static EXT_RAM_BSS_ATTR struct {
+    uint64_t done;
+    unsigned start_core,end_core;
+} s_worker_dispatch;
 static size_t s_worker_memory,s_worker_peak;
 /* Worker output is separate from the display buffers. A canceled worker can
  * still be finishing after the UI cleared or replaced its canvas. */
@@ -447,6 +451,9 @@ static void publish_startup(void)
 
 static void prepare_steady_frame(void)
 {
+    unsigned expected=SCRIPT_FRAME_QUEUED;
+    if (!atomic_compare_exchange_strong(&s_loader,&expected,SCRIPT_FRAME_RUNNING)) return;
+    s_worker_dispatch.start_core=esp_cpu_get_core_id();
     s_frame_result.scope=s_frame_job.scope;
     s_frame_result.started=now_us(NULL);
     s_frame_result.skipped=s_frame_result.started>=s_frame_job.deadline;
@@ -464,7 +471,9 @@ static void prepare_steady_frame(void)
             &s_prepared_frame,s_frame_job.deadline,detail,&s_frame_result.timing);
         if (sampled) starter_script_profile_end();
     }
-    publish_worker_result(SCRIPT_FRAME_QUEUED,SCRIPT_FRAME_READY);
+    s_worker_dispatch.end_core=esp_cpu_get_core_id();
+    s_worker_dispatch.done=now_us(NULL);
+    publish_worker_result(SCRIPT_FRAME_RUNNING,SCRIPT_FRAME_READY);
 }
 
 static lua_app_result_t prepare_first_frame(void)

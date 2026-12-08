@@ -508,7 +508,7 @@ typedef struct {
     uint8_t bytes[LUA_APP_PACKAGE_MAX+1];
     audio_load_t *audio;
     uint64_t clock;
-    unsigned inject_after;
+    unsigned inject_after,injected_wall_us;
     bool paused,live;
     lua_app_frame_t first_frame;
 } threaded_start_t;
@@ -530,7 +530,8 @@ static uint64_t thread_wall(void *context)
 {
     threaded_start_t *job=context;
     if (job->live) {
-        if (job->inject_after && --job->inject_after==0) job->clock+=5054;
+        if (job->inject_after && --job->inject_after==0)
+            job->clock+=job->injected_wall_us?job->injected_wall_us:5054;
         return ++job->clock;
     }
     if (!job->paused && job->engine.load.phase==SCRIPT_LOAD_TOP) {
@@ -712,9 +713,11 @@ static void worker_faults(const char *path)
     } cases[]={
         {6218,3011,LUA_APP_OK,false},
         {37000,4100,LUA_APP_OK,false},
+        {56718,3776,LUA_APP_OK,false},
         {6218,6001,LUA_APP_CPU_TIME,false},
         {6218,SCRIPT_CPU_UNAVAILABLE,LUA_APP_TIME,false},
-        {50001,2000,LUA_APP_EXPIRED,false},
+        {50001,2000,LUA_APP_OK,false},
+        {SCRIPT_PUBLISH_US,2000,LUA_APP_EXPIRED,false},
         {6218,3011,LUA_APP_EXPIRED,true},
     };
     static uint8_t bytes[LUA_APP_PACKAGE_MAX+1];
@@ -738,7 +741,7 @@ static void worker_faults(const char *path)
         else assert(!frame.count && !frame.request.ticket && !frame.send && !frame.state[0]);
         script_engine_close(&engine);
     }
-    printf("worker rejects true CPU, missing samples with slow wall, deadline and cancel; 6218/3011 us accepted\n");
+    printf("worker rejects true CPU, missing samples with slow wall, deadline and cancel; 56718/3776 us accepted\n");
 }
 
 typedef struct {
@@ -754,6 +757,7 @@ static void *run_worker_pressure(void *context)
     /* The MicroPython collector's upper bound must belong to the live
      * worker frame, including after the startup helper has returned. */
     prepare_on_thread(&run->start,__builtin_frame_address(0));
+    run->start.injected_wall_us=56718;
     const uint32_t generation=6;
     memcpy(run->saved,run->start.first_frame.state,sizeof(run->saved));
     for (unsigned tick=1;tick<=4000;++tick) {
@@ -874,6 +878,13 @@ static void failures(unsigned language)
         script_engine_close(&engine);
         clock=0;
         open_source(&engine,language,language==SCRIPT_HOST_LUA?lua[i]:python[i],0,&clock);
+        script_frame_timing_t worker_timing;
+        assert(script_engine_worker_step(&engine,&(lua_app_input_t){.x=-1,.y=-1},
+            (int32_t[4]){0},&frame,clock+SCRIPT_PUBLISH_US,false,&worker_timing)==result);
+        assert(!frame.count && !frame.state[0] && !frame.request.ticket);
+        script_engine_close(&engine);
+        clock=0;
+        open_source(&engine,language,language==SCRIPT_HOST_LUA?lua[i]:python[i],0,&clock);
         engine.deadline_us=SCRIPT_LOAD_WAIT_US;
         script_frame_timing_t timing;
         const lua_app_input_t first={.x=-1,.y=-1,.lifecycle=SCRIPT_START};
@@ -897,9 +908,12 @@ int main(int argc,char **argv)
         failures(i);
     }
     const script_frame_scope_t scope={.sequence=29,.entry=3,.package=4,.session=8};
-    assert(script_frame_decision(&scope,&scope,130,150,true,false,false)==SCRIPT_COMMIT);
-    assert(script_frame_decision(&scope,&scope,150,150,true,true,false)==SCRIPT_KEEP);
-    assert(script_frame_decision(&scope,&scope,150,150,true,false,false)==SCRIPT_STOP);
+    assert(script_frame_decision(&scope,&scope,113321,SCRIPT_PUBLISH_US,true,false,false)==SCRIPT_COMMIT);
+    assert(script_frame_decision(&scope,&scope,SCRIPT_PUBLISH_US,SCRIPT_PUBLISH_US,true,true,false)==SCRIPT_KEEP);
+    assert(script_frame_decision(&scope,&scope,SCRIPT_PUBLISH_US,SCRIPT_PUBLISH_US,true,false,false)==SCRIPT_STOP);
+    const uint64_t reserve=SCRIPT_PUBLISH_US-SCRIPT_UI_COMMIT_RESERVE_US;
+    assert(script_frame_decision(&scope,&scope,reserve-1,SCRIPT_PUBLISH_US,true,false,false)==SCRIPT_COMMIT);
+    assert(script_frame_decision(&scope,&scope,reserve,SCRIPT_PUBLISH_US,true,false,false)==SCRIPT_STOP);
     script_frame_scope_t changed=scope;
     ++changed.session;
     assert(script_frame_decision(&scope,&changed,130,150,true,true,false)==SCRIPT_STOP);
