@@ -449,7 +449,12 @@ static void frame(unsigned engine,bool builtin,uint32_t generation)
         assert(s_script_fault && controls==starting_controls+1 && !sends && words[1]==age);
         s_pending_approval=0;
     }
-    if (generation==4 && boots==3) {
+#ifdef XIAOTAI_SCRIPT_LUA_ONLY
+    const unsigned rollback_generation=3;
+#else
+    const unsigned rollback_generation=4;
+#endif
+    if (generation==rollback_generation && boots==3) {
         clock_us+=33000;
         s_pending_approval=100;
         assert(starter_script_consent(LUA_APP_ACCEPT,s_pending_approval));
@@ -588,6 +593,10 @@ int main(int argc,char **argv)
         assert(count);
         if (!strcmp(args[0],"script-app")) {
             assert(command_script_app(count,args)==ESP_OK);
+        } else if (!strcmp(args[0],"reject-install")) {
+            unsigned before=writes;
+            char *install[]={"script-app","install"};
+            assert(command_script_app(2,install)==ESP_ERR_NOT_SUPPORTED && writes==before);
         } else if (!strcmp(args[0],"lost-install")) {
             unsigned before=writes;
             char *install[]={"script-app","install"};
@@ -634,6 +643,11 @@ int main(int argc,char **argv)
             frame(atoi(args[1]),atoi(args[2]),atoi(args[3]));
         }
     }
+#ifdef XIAOTAI_SCRIPT_LUA_ONLY
+    assert(!fclose(sequence) && writes==2 && boots==3 && saves==5 && words[1]>=5);
+    puts("Lua-only console replay: nonempty save, real Lua upload, MicroPython rejected before write, restart and rollback");
+#else
     assert(!fclose(sequence) && writes==3 && boots==3 && saves==6 && words[1]>=5);
     puts("continuous console replay: nonempty save, read errors, stale/late entry, pending save, busy LVGL, ROM, USB Lua/Python, restart and rollback");
+#endif
 }

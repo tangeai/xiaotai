@@ -1,8 +1,9 @@
 #include "xiaotai_script_engine.h"
-#include "xiaotai_python_app.h"
 #include <string.h>
-
+#ifndef XIAOTAI_SCRIPT_LUA_ONLY
+#include "xiaotai_python_app.h"
 static script_engine_t *python_owner;
+#endif
 
 lua_app_result_t script_engine_open(script_engine_t *engine,const lua_app_package_t *package,
                                     lua_app_clock_t clock,void *context,void *heap,void *stack_top)
@@ -13,10 +14,15 @@ lua_app_result_t script_engine_open(script_engine_t *engine,const lua_app_packag
     lua_app_result_t result=LUA_APP_INVALID;
     if (package->engine==SCRIPT_HOST_LUA)
         result=lua_app_open_measured(&engine->lua,package,clock,context,&engine->load);
+#ifndef XIAOTAI_SCRIPT_LUA_ONLY
     else if (package->engine==SCRIPT_HOST_PYTHON && !package->builtin_bytecode && !python_owner) {
         result=python_app_open(heap,stack_top,package,clock,context,&engine->load);
         if (result==LUA_APP_OK) python_owner=engine;
     }
+#else
+    (void)heap;
+    (void)stack_top;
+#endif
     if (result==LUA_APP_OK) {
         engine->language=package->engine;
         engine->first_frame_pending=true;
@@ -31,7 +37,9 @@ lua_app_result_t script_engine_step(script_engine_t *engine,const lua_app_input_
 {
     engine->first_frame_pending=false;
     if (engine->language==SCRIPT_HOST_LUA) return lua_app_step(&engine->lua,in,saved,frame);
+#ifndef XIAOTAI_SCRIPT_LUA_ONLY
     if (engine==python_owner) return python_app_step(in,saved,frame,NULL);
+#endif
     return LUA_APP_INVALID;
 }
 
@@ -41,7 +49,9 @@ static lua_app_result_t measured_step(script_engine_t *engine,const lua_app_inpu
 {
     engine->first_frame_pending=false;
     if (engine->language==SCRIPT_HOST_LUA) return lua_app_step_measured(&engine->lua,in,saved,frame,budget);
+#ifndef XIAOTAI_SCRIPT_LUA_ONLY
     if (engine==python_owner) return python_app_step(in,saved,frame,budget);
+#endif
     return LUA_APP_INVALID;
 }
 
@@ -152,27 +162,38 @@ bool script_frame_can_hold(const lua_app_input_t *in,const int32_t saved[LUA_APP
 
 void script_engine_set_stack_top(const script_engine_t *engine,void *top)
 {
+#ifndef XIAOTAI_SCRIPT_LUA_ONLY
     if (engine==python_owner) python_app_set_stack_top(top);
+#else
+    (void)engine;
+    (void)top;
+#endif
 }
 
 void script_engine_close(script_engine_t *engine)
 {
     if (engine->language==SCRIPT_HOST_LUA) lua_app_close(&engine->lua);
+#ifndef XIAOTAI_SCRIPT_LUA_ONLY
     if (engine==python_owner) {
         python_app_close();
         python_owner=NULL;
     }
+#endif
     engine->language=0;
     engine->first_frame_pending=false;
 }
 
 size_t script_engine_used(const script_engine_t *engine)
 {
+#ifndef XIAOTAI_SCRIPT_LUA_ONLY
     if (engine==python_owner) return python_app_used();
+#endif
     return engine->lua.bytes;
 }
 size_t script_engine_peak(const script_engine_t *engine)
 {
+#ifndef XIAOTAI_SCRIPT_LUA_ONLY
     if (engine==python_owner) return python_app_peak();
+#endif
     return engine->lua.peak;
 }

@@ -54,14 +54,21 @@ elseif(CONFIG_STARTER_SCRIPT_APP)
 endif()
 
 if(CONFIG_STARTER_DUAL_SCRIPT_APP)
-    set(python_dir "${XIAOTAI_REPO_ROOT}/product/third_party/micropython")
-    include("${python_dir}/core.cmake")
     target_sources(${COMPONENT_LIB} PRIVATE
-        "${XIAOTAI_REPO_ROOT}/product/src/xiaotai_python_app.c"
         "${XIAOTAI_REPO_ROOT}/product/src/xiaotai_script_engine.c"
-        "${CMAKE_CURRENT_LIST_DIR}/src/starter_script_profile.c"
-        ${xiaotai_python_core})
-    target_include_directories(${COMPONENT_LIB} PRIVATE "${python_dir}" "${python_dir}/port")
+        "${CMAKE_CURRENT_LIST_DIR}/src/starter_script_profile.c")
+    set(script_optimized_sources ${xiaotai_lua_core}
+        "${XIAOTAI_REPO_ROOT}/product/src/xiaotai_lua_app.c")
+    if(CONFIG_STARTER_SCRIPT_MICROPYTHON)
+        set(python_dir "${XIAOTAI_REPO_ROOT}/product/third_party/micropython")
+        include("${python_dir}/core.cmake")
+        set(python_adapter "${XIAOTAI_REPO_ROOT}/product/src/xiaotai_python_app.c")
+        target_sources(${COMPONENT_LIB} PRIVATE "${python_adapter}" ${xiaotai_python_core})
+        target_include_directories(${COMPONENT_LIB} PRIVATE "${python_dir}" "${python_dir}/port")
+        list(APPEND script_optimized_sources "${python_adapter}" ${xiaotai_python_core})
+    else()
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE XIAOTAI_SCRIPT_LUA_ONLY)
+    endif()
     target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=vTaskSwitchContext")
     set(aquarium_source "${XIAOTAI_REPO_ROOT}/product/lua_apps/aquarium.lua")
     set(aquarium_bundle "${CMAKE_CURRENT_BINARY_DIR}/aquarium_default.xsa")
@@ -74,10 +81,7 @@ if(CONFIG_STARTER_DUAL_SCRIPT_APP)
         VERBATIM)
     # Keep BSP/media/SDK flags untouched. These options override IDF's -Og
     # only for interpreter/VM-host source files.
-    set_source_files_properties(${xiaotai_lua_core} ${xiaotai_python_core}
-        "${XIAOTAI_REPO_ROOT}/product/src/xiaotai_lua_app.c"
-        "${XIAOTAI_REPO_ROOT}/product/src/xiaotai_python_app.c"
-        PROPERTIES COMPILE_OPTIONS "-O2")
+    set_source_files_properties(${script_optimized_sources} PROPERTIES COMPILE_OPTIONS "-O2")
     find_program(script_native_cc NAMES cc clang gcc NO_CMAKE_FIND_ROOT_PATH REQUIRED)
     set(script_luac "${CMAKE_CURRENT_BINARY_DIR}/script_luac_host")
     set(script_luac_src "${XIAOTAI_REPO_ROOT}/tools/firmware/lua_builtin_compiler.c")

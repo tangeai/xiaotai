@@ -38,6 +38,9 @@ class DualScriptHost(unittest.TestCase):
             subprocess.run([*c, *flags, str(src / "xiaotai_script_host.c"),
                             str(tests / "test_script_host.c"), "-o", str(parser)], check=True)
             subprocess.run([parser], check=True)
+            subprocess.run([*c, *flags, "-DXIAOTAI_SCRIPT_LUA_ONLY", str(src / "xiaotai_script_host.c"),
+                            str(tests / "test_script_host.c"), "-o", str(parser)], check=True)
+            subprocess.run([parser], check=True)
             lua = vendor / "lua"
             python = vendor / "micropython"
             sources = [*sorted(lua.glob("*.c")), *sorted((python / "py").glob("*.c")),
@@ -63,8 +66,12 @@ class DualScriptHost(unittest.TestCase):
                 files.append(file)
             subprocess.run([binary, *files, built_in], check=True, timeout=30)
             self.replay_console(work, c, flags, lua, python, sources[:-1], files, built_in)
+            lua_sources = [path for path in sources[:-1]
+                           if python not in path.parents and path.name != "xiaotai_python_app.c"]
+            self.replay_console(work, c, [*flags, "-DXIAOTAI_SCRIPT_LUA_ONLY"], lua, python,
+                                lua_sources, files, built_in, lua_only=True)
 
-    def replay_console(self, work, cc, flags, lua, python, sources, files, built_in):
+    def replay_console(self, work, cc, flags, lua, python, sources, files, built_in, lua_only=False):
         components = ROOT / "platforms/esp-idf/components"
         switch = (components / "starter_product/src/starter_script_page.inc").read_text()
         product_src = components / "starter_product/src"
@@ -100,8 +107,11 @@ class DualScriptHost(unittest.TestCase):
             (product_src / "starter_script_steady.inc").read_text(),
         ]))
         generated = work / "script_console_production.inc"
+        app_sources = [function(app, name) for name in app_functions]
+        if lua_only:
+            app_sources.insert(0, function(app, "unsupported_upload"))
         generated.write_text("\n".join([owner, app_sample, switch[start:end], metrics, observation,
-            *(function(app, name) for name in app_functions), function(console, "command_script_app")]))
+            *app_sources, function(console, "command_script_app")]))
         binary = work / "console-lifecycle"
         subprocess.run([*cc, *flags, "-DLUAI_MAXCCALLS=24", "-DXIAOTAI_LUA_GC_PROFILE",
                        *(f"-I{path}" for path in (work, lua, python, python / "port")),
@@ -117,14 +127,19 @@ class DualScriptHost(unittest.TestCase):
             digest = hashlib.sha256(data).hexdigest()
             identities.extend((file, digest))
             upload = list(console_commands(data, digest, "companion", append_bytes=USB_APPEND_BYTES))
+            if lua_only and index:
+                commands.extend((*upload[:-1], "reject-install", "observe ready"))
+                continue
             commands.extend(("busy", *upload[:-1], "lost-install" if index else upload[-1],
                              "observe ready"))
             commands.extend(("script-app companion", "drain", f"frame {index+1} 0 {index+2}",
                              "script-app native", "drain"))
-        commands.extend(("restart", "observe missing", "aquarium-open", "drain", "frame 2 0 3",
+        installed = "frame 1 0 2" if lua_only else "frame 2 0 3"
+        rolled_back = "frame 1 0 3" if lua_only else "frame 1 0 4"
+        commands.extend(("restart", "observe missing", "aquarium-open", "drain", installed,
                          "script-app native", "drain", "busy", "script-app rollback companion",
-                         "script-app companion", "drain", "frame 1 0 4",
-                         "script-app native", "drain", "restart", "aquarium-open", "drain", "frame 1 0 4"))
+                         "script-app companion", "drain", rolled_back,
+                         "script-app native", "drain", "restart", "aquarium-open", "drain", rolled_back))
         sequence = work / "replay.commands"
         sequence.write_text("\n".join(commands) + "\n")
         subprocess.run([binary, *identities, built_in, sequence], check=True, timeout=30)

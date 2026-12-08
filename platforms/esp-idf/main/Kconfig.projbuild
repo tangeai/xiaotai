@@ -5,9 +5,17 @@ config STARTER_LUA_APP
     depends on IDF_TARGET_ESP32S3
 
 config STARTER_DUAL_SCRIPT_APP
-    bool "Unified source packages with Lua and MicroPython"
+    bool "Unified script host with built-in Lua and USB source packages"
     default n
     depends on STARTER_LUA_APP && STARTER_AQUARIUM
+
+config STARTER_SCRIPT_MICROPYTHON
+    bool "Optional MicroPython compatibility interpreter"
+    default n
+    depends on STARTER_DUAL_SCRIPT_APP
+    help
+        Development option for the historical dual-interpreter configuration.
+        Leave disabled for the Lua firmware candidate.
 
 config STARTER_SCRIPT_APP
     bool "Legacy local XAP1 experiment"

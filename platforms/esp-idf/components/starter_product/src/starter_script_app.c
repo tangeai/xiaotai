@@ -34,7 +34,9 @@ extern const uint8_t aquarium_builtin_start[] asm("_binary_aquarium_builtin_luac
 extern const uint8_t aquarium_builtin_end[] asm("_binary_aquarium_builtin_luac_end");
 typedef struct {
     script_engine_t engine;
+#ifndef XIAOTAI_SCRIPT_LUA_ONLY
     void *arena;
+#endif
 } active_app_t;
 static script_host_pointer_t s_pointer;
 static script_host_input_queue_t s_touch_queue;
@@ -206,7 +208,7 @@ static uint64_t now_us(void *unused)
     return esp_timer_get_time();
 }
 
-#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+#if defined(CONFIG_STARTER_DUAL_SCRIPT_APP) && !defined(XIAOTAI_SCRIPT_LUA_ONLY)
 static void *script_stack_top(void)
 {
     uintptr_t low=(uintptr_t)xTaskGetStackStart(NULL);
@@ -221,6 +223,7 @@ static lua_app_result_t open_app(active_app_t *app,const lua_app_package_t *pack
 {
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
     app->engine.load=(script_load_stats_t){0};
+#ifndef XIAOTAI_SCRIPT_LUA_ONLY
     void *top=NULL;
     if (package->engine==SCRIPT_HOST_PYTHON) {
         top=script_stack_top();
@@ -228,14 +231,21 @@ static lua_app_result_t open_app(active_app_t *app,const lua_app_package_t *pack
         app->arena=heap_caps_malloc(LUA_APP_MEMORY_MAX,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
         if (!app->arena) return LUA_APP_MEMORY;
     }
+#endif
     bool sampled=starter_script_profile_begin();
     app->engine.probe_cpu=sampled?starter_script_profile_us:NULL;
+#ifdef XIAOTAI_SCRIPT_LUA_ONLY
+    lua_app_result_t result=script_engine_open(&app->engine,package,now_us,NULL,NULL,NULL);
+#else
     lua_app_result_t result=script_engine_open(&app->engine,package,now_us,NULL,app->arena,top);
+#endif
     if (sampled) starter_script_profile_end();
+#ifndef XIAOTAI_SCRIPT_LUA_ONLY
     if (result!=LUA_APP_OK) {
         free(app->arena);
         app->arena=NULL;
     }
+#endif
     return result;
 #else
     return lua_app_open(app,package,now_us,NULL);
@@ -256,8 +266,10 @@ static void close_app(active_app_t *app)
 {
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
     script_engine_close(&app->engine);
+#ifndef XIAOTAI_SCRIPT_LUA_ONLY
     free(app->arena);
     app->arena=NULL;
+#endif
 #else
     lua_app_close(app);
 #endif
@@ -1299,6 +1311,15 @@ esp_err_t starter_script_append(const char *offset, const char *hex)
     return ESP_OK;
 }
 
+#ifdef XIAOTAI_SCRIPT_LUA_ONLY
+static bool unsupported_upload(size_t bytes)
+{
+    return s_upload.size>SCRIPT_HOST_HEADER && s_upload.size<=APP_PACKAGE_MAX &&
+        bytes==offsetof(script_record_t,bytes)+s_upload.size &&
+        !memcmp(s_upload.bytes,"XSA1",4) && s_upload.bytes[4]==SCRIPT_HOST_PYTHON;
+}
+#endif
+
 static esp_err_t install_package(void)
 {
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
@@ -1309,6 +1330,9 @@ static esp_err_t install_package(void)
     bool pending = s_upload_open;
     s_upload_open = false;
     if (!pending) return ESP_ERR_INVALID_STATE;
+#ifdef XIAOTAI_SCRIPT_LUA_ONLY
+    if (unsupported_upload(bytes)) return ESP_ERR_NOT_SUPPORTED;
+#endif
     if (!verify(&s_upload, bytes, &program)) return ESP_ERR_INVALID_CRC;
 #ifdef CONFIG_STARTER_LUA_APP
 #ifndef CONFIG_STARTER_DUAL_SCRIPT_APP
@@ -1476,6 +1500,9 @@ static esp_err_t rollback_package(starter_script_route_t route)
         status = nvs_get_blob(handle, package_keys[route][s_slot[route] ^ 1U], &s_upload, &size);
         nvs_close(handle);
     }
+#ifdef XIAOTAI_SCRIPT_LUA_ONLY
+    if (status==ESP_OK && unsupported_upload(size)) status=ESP_ERR_NVS_NOT_FOUND;
+#endif
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
     if (status == ESP_ERR_NVS_NOT_FOUND && route == SCRIPT_COMPANION &&
         load_default_package(&s_upload)) {

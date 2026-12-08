@@ -4,7 +4,12 @@
 bool script_host_parse(lua_app_package_t *package, const uint8_t *data, size_t size)
 {
     if (!package || !data || size <= SCRIPT_HOST_HEADER || size > LUA_APP_PACKAGE_MAX ||
-        memcmp(data,"XSA1",4) || (data[4]!=SCRIPT_HOST_LUA && data[4]!=SCRIPT_HOST_PYTHON) ||
+        memcmp(data,"XSA1",4) ||
+#ifdef XIAOTAI_SCRIPT_LUA_ONLY
+        data[4]!=SCRIPT_HOST_LUA ||
+#else
+        (data[4]!=SCRIPT_HOST_LUA && data[4]!=SCRIPT_HOST_PYTHON) ||
+#endif
         data[5]!=SCRIPT_HOST_API || data[6]>1 || data[7]!=SCRIPT_HOST_AQUARIUM ||
         !(data[14] || data[15]) || (data[16] & ~SCRIPT_HOST_PERMISSION_MASK) ||
         data[17] || data[18] || data[19]) return false;

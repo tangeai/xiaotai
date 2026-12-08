@@ -39,7 +39,11 @@ int main(void)
     assert(script_host_parse(&pack,data,sizeof(data)));
     assert(pack.engine==SCRIPT_HOST_LUA && pack.revision==1 && pack.entry==SCRIPT_HOST_AQUARIUM);
     data[4]=2;
+#ifdef XIAOTAI_SCRIPT_LUA_ONLY
+    assert(!script_host_parse(&pack,data,sizeof(data)));
+#else
     assert(script_host_parse(&pack,data,sizeof(data)) && pack.engine==SCRIPT_HOST_PYTHON);
+#endif
     data[4]=3;
     assert(!script_host_parse(&pack,data,sizeof(data)));
     data[4]=1;
