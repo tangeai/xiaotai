@@ -34,7 +34,7 @@ static jmp_buf abort_vm;
 static bool armed,live;
 static unsigned ticks,permissions;
 static uint64_t deadline;
-static const script_load_stats_t *armed_budget;
+static script_load_stats_t *armed_budget;
 static lua_app_result_t timeout_result;
 static lua_app_clock_t clock_us;
 static void *clock_context;

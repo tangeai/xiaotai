@@ -1,5 +1,6 @@
 #include "xiaotai_script_engine.h"
 #include "xiaotai_python_app.h"
+#include <string.h>
 
 static script_engine_t *python_owner;
 
@@ -16,7 +17,11 @@ lua_app_result_t script_engine_open(script_engine_t *engine,const lua_app_packag
         result=python_app_open(heap,stack_top,package,clock,context,&engine->load);
         if (result==LUA_APP_OK) python_owner=engine;
     }
-    if (result==LUA_APP_OK) engine->language=package->engine;
+    if (result==LUA_APP_OK) {
+        engine->language=package->engine;
+        engine->clock=clock;
+        engine->clock_context=context;
+    }
     return result;
 }
 
@@ -28,14 +33,63 @@ lua_app_result_t script_engine_step(script_engine_t *engine,const lua_app_input_
     return LUA_APP_INVALID;
 }
 
+static lua_app_result_t measured_step(script_engine_t *engine,const lua_app_input_t *in,
+                                      const int32_t saved[LUA_APP_SAVE_WORDS],lua_app_frame_t *frame,
+                                      script_load_stats_t *budget)
+{
+    if (engine->language==SCRIPT_HOST_LUA) return lua_app_step_measured(&engine->lua,in,saved,frame,budget);
+    if (engine==python_owner) return python_app_step(in,saved,frame,budget);
+    return LUA_APP_INVALID;
+}
+
 lua_app_result_t script_engine_trial_step(script_engine_t *engine,const lua_app_input_t *in,
                                          const int32_t saved[LUA_APP_SAVE_WORDS],lua_app_frame_t *frame)
 {
     script_load_stats_t budget={.probe_cpu=engine->probe_cpu,.is_canceled=engine->is_canceled,
                                 .deadline_us=engine->deadline_us};
-    if (engine->language==SCRIPT_HOST_LUA) return lua_app_step_measured(&engine->lua,in,saved,frame,&budget);
-    if (engine==python_owner) return python_app_step(in,saved,frame,&budget);
-    return LUA_APP_INVALID;
+    return measured_step(engine,in,saved,frame,&budget);
+}
+
+lua_app_result_t script_engine_live_step(script_engine_t *engine,const lua_app_input_t *in,
+                                        const int32_t saved[LUA_APP_SAVE_WORDS],lua_app_frame_t *frame,
+                                        uint64_t frame_started,script_frame_timing_t *timing)
+{
+    *timing=(script_frame_timing_t){0};
+    if (!engine->language) return LUA_APP_INVALID;
+    uint64_t started=engine->clock(engine->clock_context);
+    uint64_t cutoff=frame_started+SCRIPT_FRAME_STOP_US;
+    if (started>=cutoff) {
+        *frame=(lua_app_frame_t){0};
+        return LUA_APP_EXPIRED;
+    }
+    script_load_stats_t budget={.probe_cpu=engine->probe_cpu,.deadline_us=cutoff};
+    lua_app_result_t result=measured_step(engine,in,saved,frame,&budget);
+    uint64_t done=engine->clock(engine->clock_context);
+    timing->wall_us=done-started;
+    timing->has_cpu=budget.probe_cpu && !budget.cpu_missing;
+    timing->cpu_us=budget.cpu_elapsed;
+    if (result==LUA_APP_OK && done>=cutoff) {
+        *frame=(lua_app_frame_t){0};
+        return LUA_APP_EXPIRED;
+    }
+    return result;
+}
+
+bool script_frame_can_hold(const lua_app_input_t *in,const int32_t saved[LUA_APP_SAVE_WORDS],
+                           const lua_app_frame_t *frame,const script_frame_timing_t *timing,
+                           uint64_t elapsed,unsigned consecutive)
+{
+    if (!timing->has_cpu || timing->cpu_us>SCRIPT_STEP_US ||
+        elapsed>=SCRIPT_FRAME_STOP_US || consecutive>=SCRIPT_FRAME_HOLD_LIMIT) return false;
+    /* Mutable interpreter globals cannot be rolled back. Only a completed
+     * local animation tick with no delivery, interaction or save can survive. */
+    return in->lifecycle==SCRIPT_RESUME && in->x<0 && in->y<0 && !in->gesture &&
+        !in->key && !in->platform_event && !in->receipt && !in->consent && !in->intent &&
+        !in->online && !in->guest && !in->has_remote && !in->can_send && !in->mic && !in->phase &&
+        !in->invite && !in->session && !in->generation && !in->ai_state &&
+        !in->local_audio && !in->peer_audio && !frame->send &&
+        !frame->request.ticket && !frame->request.action &&
+        !memcmp(saved,frame->state,sizeof(frame->state));
 }
 
 void script_engine_set_stack_top(const script_engine_t *engine,void *top)

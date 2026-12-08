@@ -46,7 +46,10 @@ static lua_app_result_t s_load_result;
 static lua_app_package_t s_load_program;
 static script_load_stats_t s_last_load;
 static bool s_active_rom_entry;
-void starter_script_profile_begin(void);
+static struct {
+    uint32_t samples, missing, cpu_max_us, draw_max_us, frame_max_us;
+} s_frame_profile;
+bool starter_script_profile_begin(void);
 uint64_t starter_script_profile_us(void *unused);
 void starter_script_profile_end(void);
 
@@ -169,10 +172,10 @@ static lua_app_result_t open_app(active_app_t *app,const lua_app_package_t *pack
         app->arena=heap_caps_malloc(LUA_APP_MEMORY_MAX,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
         if (!app->arena) return LUA_APP_MEMORY;
     }
-    app->engine.probe_cpu=starter_script_profile_us;
-    starter_script_profile_begin();
+    bool sampled=starter_script_profile_begin();
+    app->engine.probe_cpu=sampled?starter_script_profile_us:NULL;
     lua_app_result_t result=script_engine_open(&app->engine,package,now_us,NULL,app->arena,top);
-    starter_script_profile_end();
+    if (sampled) starter_script_profile_end();
     if (result!=LUA_APP_OK) {
         free(app->arena);
         app->arena=NULL;
@@ -537,10 +540,10 @@ static void checkpoint(uint64_t now, bool leaving)
 }
 
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
-static void notify_lifecycle(unsigned lifecycle)
+static lua_app_result_t notify_lifecycle(unsigned lifecycle)
 {
     if (!s_canvas || s_loading || !s_has_frame || s_script_fault || s_script_task!=xTaskGetCurrentTaskHandle())
-        return;
+        return LUA_APP_OK;
     lua_app_input_t input=s_input;
     input.lifecycle=lifecycle;
     input.gesture=SCRIPT_TOUCH_CANCEL;
@@ -548,7 +551,7 @@ static void notify_lifecycle(unsigned lifecycle)
     input.online=input.authorized=input.can_send=input.has_remote=false;
     input.key=input.platform_event=input.receipt=input.consent=0;
     input.intent=LUA_APP_NO_ACTION;
-    (void)step_app(&s_vm,&input,s_words,&s_frames[s_front^1U]);
+    return step_app(&s_vm,&input,s_words,&s_frames[s_front^1U]);
 }
 
 void starter_script_suspend(bool paused)
@@ -558,7 +561,10 @@ void starter_script_suspend(bool paused)
     if (paused) {
         s_pointer=(script_host_pointer_t){0};
         s_touch_queue=(script_host_input_queue_t){0};
-        notify_lifecycle(SCRIPT_PAUSE);
+        if (notify_lifecycle(SCRIPT_PAUSE)!=LUA_APP_OK) {
+            s_script_fault=true;
+            starter_script_detach();
+        }
     }
 }
 #endif
@@ -639,6 +645,7 @@ bool starter_script_attach(starter_script_route_t route, lv_obj_t *canvas,
     s_script_task=xTaskGetCurrentTaskHandle();
     s_script_fault=s_script_paused=false;
     s_loading=true;
+    memset(&s_frame_profile,0,sizeof(s_frame_profile));
 #endif
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
     s_started_us=attach_us;
@@ -739,6 +746,12 @@ static bool first_frame_expired(void)
     starter_script_detach();
     return true;
 }
+
+static void sample_complete_frame(uint64_t started)
+{
+    uint32_t elapsed=now_us(NULL)-started;
+    if (elapsed>s_frame_profile.frame_max_us) s_frame_profile.frame_max_us=elapsed;
+}
 #endif
 
 bool starter_script_step(void)
@@ -800,14 +813,45 @@ bool starter_script_step(void)
     }
 #endif
     s_input.can_send = s_input.online && now >= s_next_send_us;
-    lua_app_result_t result = step_app(&s_vm,&s_input,s_words,next);
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    bool sampled=starter_script_profile_begin();
+    s_vm.engine.probe_cpu=sampled?starter_script_profile_us:NULL;
+    script_frame_timing_t timing;
+    lua_app_result_t result=script_engine_live_step(&s_vm.engine,&s_input,s_words,next,now,&timing);
+    if (sampled) starter_script_profile_end();
+    uint32_t wall=timing.wall_us;
+    uint64_t elapsed=now_us(NULL)-now;
+    if (timing.has_cpu) {
+        ++s_frame_profile.samples;
+        if (timing.cpu_us>s_frame_profile.cpu_max_us) s_frame_profile.cpu_max_us=timing.cpu_us;
+    } else ++s_frame_profile.missing;
+    if (wall>s_max_attempt_us) s_max_attempt_us=wall;
+    if (result==LUA_APP_OK && (wall>SCRIPT_STEP_US || elapsed>=SCRIPT_FRAME_STOP_US)) {
+        ++s_wall_drops;
+        if (s_has_frame && script_frame_can_hold(&s_input,s_words,next,&timing,elapsed,s_wall_streak)) {
+            if (s_wall_drops==1)
+                ESP_LOGI(TAG,"frame-held %.6s vm-wall-us=%" PRIu32 " vm-cpu-us=%" PRIu64
+                         " draw-submit-us=0 frame-us=%" PRIu64,s_program.id,wall,timing.cpu_us,elapsed);
+            ++s_wall_streak;
+            sample_complete_frame(now);
+            return true;
+        }
+        result=LUA_APP_TIME;
+    } else if (result==LUA_APP_TIME || result==LUA_APP_EXPIRED) ++s_wall_drops;
+#else
+    lua_app_result_t result=step_app(&s_vm,&s_input,s_words,next);
     uint32_t wall = now_us(NULL) - now;
     if (wall > s_max_attempt_us) s_max_attempt_us = wall;
+#endif
     if (result != LUA_APP_OK) {
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
-        if (result==LUA_APP_TIME) ++s_wall_drops;
         s_script_fault=true;
-        reject_package(s_route,result);
+        /* A fresh entry can retry with a clean interpreter. */
+        if (result!=LUA_APP_TIME && result!=LUA_APP_EXPIRED && result!=LUA_APP_CPU_TIME)
+            reject_package(s_route,result);
+        ESP_LOGW(TAG,"frame-profile vm-wall-us=%" PRIu32 " vm-cpu-valid=%u vm-cpu-us=%" PRIu64
+                 " draw-submit-us=0 frame-us=%" PRIu64 " streak=%" PRIu32,
+                 wall,timing.has_cpu,timing.cpu_us,elapsed,s_wall_streak);
 #else
         s_rejected_generation[s_route] = s_cached[s_route].generation;
 #endif
@@ -816,10 +860,14 @@ bool starter_script_step(void)
                  s_program.id, lua_app_result_name(result), app_peak(&s_vm), wall);
         lv_obj_invalidate(s_canvas);
         starter_script_detach();
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+        sample_complete_frame(now);
+#endif
         return false;
     }
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
     if (first_frame_expired()) return false;
+    s_wall_streak=0;
 #endif
     if (wall > s_max_step_us) s_max_step_us = wall;
     memcpy(s_words, next->state, sizeof(s_words));
@@ -869,6 +917,9 @@ bool starter_script_step(void)
         s_channel->send(s_program.id, next->message);
     }
     checkpoint(now, false);
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    uint64_t draw_started=now_us(NULL);
+#endif
     lv_area_t canvas;
     lv_obj_get_coords(s_canvas, &canvas);
     size_t count = old->count > next->count ? old->count : next->count;
@@ -888,6 +939,11 @@ bool starter_script_step(void)
         lv_obj_invalidate(s_canvas);
 #endif
     s_front ^= 1U;
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    uint32_t draw_us=now_us(NULL)-draw_started;
+    if (draw_us>s_frame_profile.draw_max_us) s_frame_profile.draw_max_us=draw_us;
+    sample_complete_frame(now);
+#endif
     return true;
 }
 
@@ -992,8 +1048,15 @@ void starter_script_status(void)
            s_program.engine,owned?app_used(&s_vm):0,owned?app_peak(&s_vm):0,LUA_APP_MEMORY_MAX,s_max_attempt_us);
 #endif
     printf("script-budget wall-drops=%" PRIu32 " wall-streak=%" PRIu32 " wall-miss-limit=%u"
-           " vm-wall-attempt-max-us=%" PRIu32 " vm-cpu-us=na\n",
+           " vm-wall-attempt-max-us=%" PRIu32 "\n",
            s_wall_drops, s_wall_streak, SCRIPT_WALL_MISS_LIMIT, s_max_attempt_us);
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    printf("script-frame cpu-samples=%" PRIu32 " cpu-missing=%" PRIu32
+           " vm-cpu-max-us=%" PRIu32 " draw-submit-max-us=%" PRIu32 " frame-max-us=%" PRIu32
+           " hold-limit=%u\n",s_frame_profile.samples,s_frame_profile.missing,
+           s_frame_profile.cpu_max_us,s_frame_profile.draw_max_us,s_frame_profile.frame_max_us,
+           SCRIPT_FRAME_HOLD_LIMIT);
+#endif
 }
 
 static bool decode_hex(const char *text, uint8_t *bytes, size_t size)
@@ -1074,9 +1137,10 @@ esp_err_t starter_script_install(void)
         const int32_t words[LUA_APP_SAVE_WORDS] = {0};
         const app_input_t in = {.x = -1, .y = -1};
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
-        starter_script_profile_begin();
+        bool sampled=starter_script_profile_begin();
+        trial.engine.probe_cpu=sampled?starter_script_profile_us:NULL;
         result = script_engine_trial_step(&trial.engine,&in,words,&frame);
-        starter_script_profile_end();
+        if (sampled) starter_script_profile_end();
 #else
         result = step_app(&trial,&in,words,&frame);
 #endif
