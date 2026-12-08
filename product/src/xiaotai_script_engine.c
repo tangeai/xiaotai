@@ -245,6 +245,11 @@ lua_app_result_t script_engine_checkpoint_step(script_engine_t *engine,const lua
         ? engine->checkpoint_cpu_us:SCRIPT_WORK_CPU_US;
     const lua_app_result_t result=timed_step(engine,input,saved,frame,script_frame_commit_deadline(deadline),
         deadline,engine->is_canceled,quota,quota,true,false,timing,committed,proposal);
+    timing->render_cpu_aborted=result==LUA_APP_CPU_TIME &&
+        engine->checkpoint_role==LUA_APP_CHECKPOINT_RENDER && !engine->lua.vm &&
+        timing->has_cpu && timing->cpu_us>quota &&
+        (timing->observation.reject_at==SCRIPT_REJECT_HOOK ||
+         timing->observation.reject_at==SCRIPT_REJECT_RETURN);
     if (result!=LUA_APP_OK) {
         *frame=(lua_app_frame_t){0};
         if (proposal) *proposal=(lua_app_checkpoint_t){0};

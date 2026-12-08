@@ -49,6 +49,32 @@ static bool admit(void)
     return true;
 }
 
+static lua_app_result_t checkpoint_cpu_sample(script_engine_t *engine,const lua_app_input_t *input,
+    const int32_t saved[4],const lua_app_checkpoint_t *scene,lua_app_checkpoint_t *proposal,
+    lua_app_frame_t *frame,unsigned quota,unsigned cpu,uint64_t deadline,script_frame_timing_t *timing)
+{
+    reject_age=0; /* The sampled CPU value, not the wall clock, drives the rejection. */
+    cpu_sample=cpu;
+    measured=engine;
+    engine->probe_cpu=oncore;
+    engine->enter_vm=admit;
+    engine->checkpoint_cpu_us=quota;
+    const lua_app_result_t result=script_engine_checkpoint_step(engine,input,saved,scene,proposal,
+                                                               frame,deadline,timing);
+    in_call=false;
+    measured=NULL;
+    engine->probe_cpu=NULL;
+    engine->enter_vm=NULL;
+    engine->checkpoint_cpu_us=0;
+    assert(timing->has_cpu && timing->cpu_us==cpu && timing->quota_us==quota);
+    if (result!=LUA_APP_OK) {
+        assert(!engine->lua.vm && !frame->count && !frame->text_count && !frame->request.ticket &&
+               !frame->send && !frame->state[0]);
+        if (proposal) assert(!proposal->version);
+    }
+    return result;
+}
+
 static void replay_expiry(script_engine_t *engine,const lua_app_package_t *module,
     const lua_app_input_t *input,const int32_t saved[4],const lua_app_checkpoint_t *scene,
     unsigned hook,uint64_t hook_age,uint64_t cpu)
@@ -132,6 +158,8 @@ int main(int argc,char **argv)
     lua_app_frame_t expected,proposed,shown;
     script_frame_timing_t t1,t2,t3;
     unsigned feeds=0,offline_saves=0,visit_frames=0;
+    unsigned held=0,fresh=0,reopened=0,streak=0,longest_streak=0;
+    size_t render_peak=script_engine_peak(&display);
     pthread_t media;
     assert(!pthread_create(&media,NULL,synthetic_media,NULL));
     while (!atomic_load(&media_blocks)) {
@@ -159,7 +187,8 @@ int main(int argc,char **argv)
         assert(script_engine_worker_step(&old,&in,saved,&expected,deadline,false,&t1)==LUA_APP_OK);
         const script_frame_scope_t identity={step,1,6,in.generation};
         assert(script_checkpoint_offer(&slot,identity,&in,deadline));
-        lua_app_result_t b=script_engine_checkpoint_step(&business,&slot.input,saved,&scene,&next,&proposed,deadline,&t2);
+        lua_app_result_t b=checkpoint_cpu_sample(&business,&slot.input,saved,&scene,&next,&proposed,
+            SCRIPT_WORK_CPU_US,3700,deadline,&t2);
         if (b!=LUA_APP_OK) fprintf(stderr,"business failed step=%u code=%s\n", step,lua_app_result_name(b));
         assert(b==LUA_APP_OK);
         assert(script_checkpoint_commit(&slot,identity,identity,at,&next,&scene,&proposed));
@@ -167,9 +196,27 @@ int main(int argc,char **argv)
         if (memcmp(saved,proposed.state,sizeof(saved))) ++offline_saves;
         memcpy(saved,proposed.state,sizeof(saved));
         assert(script_checkpoint_retire(&slot,at));
-        lua_app_result_t r=script_engine_checkpoint_step(&display,&in,saved,&scene,NULL,&shown,deadline,&t3);
+        if (!display.lua.vm) {
+            script_engine_close(&display);
+            assert(script_engine_open(&display,&paired,tick,NULL,NULL,NULL)==LUA_APP_OK);
+            ++reopened;
+        }
+        const bool inject=step==8 || step%101==50 || step%101==51;
+        const unsigned remainder=SCRIPT_WORK_CPU_US-t2.cpu_us;
+        lua_app_result_t r=checkpoint_cpu_sample(&display,&in,saved,&scene,NULL,&shown,
+            remainder,inject?2316:2110,deadline,&t3);
+        if (script_engine_peak(&display)>render_peak) render_peak=script_engine_peak(&display);
+        if (inject) {
+            assert(r==LUA_APP_CPU_TIME && t3.render_cpu_aborted);
+            assert(t3.observation.reject_at==SCRIPT_REJECT_HOOK);
+            ++held;
+            if (++streak>longest_streak) longest_streak=streak;
+            continue; /* The business commit above is final. */
+        }
         if (r!=LUA_APP_OK) fprintf(stderr,"render failed step=%u code=%s\n",step,lua_app_result_name(r));
         assert(r==LUA_APP_OK);
+        ++fresh;
+        streak=0;
         assert(shown.count==expected.count && shown.pixels==expected.pixels);
         for (unsigned i=0;i<shown.count;++i) {
             if (!same_rect(shown.scene[i],expected.scene[i]))
@@ -180,13 +227,15 @@ int main(int argc,char **argv)
     }
     atomic_store(&media_stop,true);
     assert(!pthread_join(media,NULL));
-    printf("frames=14000 simulated-sec=672 visits=%u feed-inputs=%u save-changes=%u host-cpu=%.3fs peaks=%zu/%zu pcm-blocks=%u\n",
+    assert(held==reopened && fresh+held==14000 && longest_streak==SCRIPT_FRAME_HOLD_LIMIT);
+    printf("frames=14000 fresh=%u visual-holds=%u reopen=%u max-streak=%u simulated-sec=672 visits=%u feed-inputs=%u save-changes=%u host-cpu=%.3fs peaks=%zu/%zu pcm-blocks=%u\n",
+        fresh,held,reopened,longest_streak,
         visit_frames,feeds,offline_saves,(double)(clock()-begin)/CLOCKS_PER_SEC,
-        script_engine_peak(&business),script_engine_peak(&display),atomic_load(&media_blocks));
+        script_engine_peak(&business),render_peak,atomic_load(&media_blocks));
 
     /* An action takes the single external proposal slot even when there is
      * an outgoing motion sample ready on the same input. */
-    in=(lua_app_input_t){.ms=670000,.x=155,.y=90,.online=true,.authorized=true,
+    in=(lua_app_input_t){.ms=673100,.x=155,.y=90,.online=true,.authorized=true,
         .can_send=true,.session=18,.generation=18,.phase=4,.intent=LUA_APP_UNMUTE,.consent=18};
     const script_frame_scope_t scope={14001,1,6,18};
     uint64_t deadline=at+SCRIPT_PUBLISH_US;
@@ -195,11 +244,28 @@ int main(int argc,char **argv)
     assert(proposed.request.action==LUA_APP_UNMUTE && proposed.request.ticket && !proposed.send);
     assert(script_checkpoint_commit(&slot,scope,scope,at,&next,&scene,&proposed));
     assert(!script_checkpoint_commit(&slot,scope,scope,at,&next,&scene,&proposed));
+    memcpy(saved,proposed.state,sizeof(saved));
+    const lua_app_checkpoint_t before_visual_abort=scene;
+    assert(checkpoint_cpu_sample(&display,&in,saved,&scene,NULL,&shown,2300,2316,deadline,&t3)==LUA_APP_CPU_TIME);
+    assert(t3.render_cpu_aborted && !memcmp(&before_visual_abort,&scene,sizeof(scene)));
     assert(!script_checkpoint_receipt(&slot,(script_frame_scope_t){14001,2,6,18},
         SCRIPT_CHECKPOINT_RTC,proposed.request.ticket,true));
     assert(script_checkpoint_retire(&slot,deadline));
     assert(slot.uncertain==SCRIPT_CHECKPOINT_RTC);
     assert(!script_checkpoint_receipt(&slot,scope,SCRIPT_CHECKPOINT_RTC,proposed.request.ticket,true));
+    script_engine_close(&display);
+    assert(script_engine_open(&display,&paired,tick,NULL,NULL,NULL)==LUA_APP_OK);
+    assert(script_engine_checkpoint_step(&display,&in,saved,&scene,NULL,&shown,
+                                        at+SCRIPT_PUBLISH_US,&t3)==LUA_APP_OK);
+    assert(shown.count>0 && !shown.request.ticket && !shown.send && !memcmp(shown.state,saved,sizeof(saved)));
+
+    const script_frame_scope_t refused={14002,1,6,18};
+    deadline=at+SCRIPT_PUBLISH_US;
+    assert(script_checkpoint_offer(&slot,refused,&in,deadline));
+    assert(checkpoint_cpu_sample(&business,&slot.input,saved,&scene,&next,&proposed,
+                                 SCRIPT_WORK_CPU_US,6316,deadline,&t2)==LUA_APP_CPU_TIME);
+    assert(!t2.render_cpu_aborted && !script_checkpoint_commit(&slot,refused,refused,at,&next,&scene,&proposed));
+    assert(slot.phase==SCRIPT_CHECKPOINT_UNSENT && !memcmp(&before_visual_abort,&scene,sizeof(scene)));
     /* Power loss discards the role heaps, pending input and scene. The
      * historical four persisted words remain the sole cold-start seed. */
     script_engine_close(&business);

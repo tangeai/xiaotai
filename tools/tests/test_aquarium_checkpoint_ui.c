@@ -27,7 +27,7 @@ static script_host_input_queue_t s_touch_queue;
 static unsigned s_wall_drops,s_checkpoint_visual_misses,s_front,s_steps,s_wall_streak;
 static unsigned s_route,s_script_entry=4,s_frame_sequence=10,s_max_step_us;
 static const struct { uint32_t generation; } s_cached[]={{6}};
-static struct { lua_app_result_t result; script_frame_scope_t scope; script_frame_timing_t timing; } s_frame_result;
+static struct { lua_app_result_t result; script_frame_scope_t scope; script_frame_timing_t timing; bool skipped; } s_frame_result;
 static struct { unsigned publish_max_us; } s_frame_profile;
 static script_checkpoint_pending_t s_checkpoint_input;
 static lua_app_checkpoint_t s_checkpoint_proposal,s_checkpoint_scene={.version=1,.words={90}};
@@ -88,6 +88,20 @@ static const struct {
 static uint32_t s_checkpoint_first_sequence=1;
 #include "ui-production.inc"
 
+static void prepare_visual_overrun(void)
+{
+    const script_frame_scope_t scope={++s_frame_sequence,s_script_entry,6,session};
+    s_frame_job=(script_frame_job_t){.scope=scope,.queued=clock_age,.deadline=clock_age+SCRIPT_PUBLISH_US,
+        .render_only=true,.cpu_remaining=2300};
+    s_frame_result.scope=scope;
+    s_frame_result.result=LUA_APP_CPU_TIME;
+    s_frame_result.timing=(script_frame_timing_t){
+        .has_cpu=true,.render_cpu_aborted=true,.cpu_us=2316,.quota_us=2300};
+    s_checkpoint_input.phase=SCRIPT_CHECKPOINT_SETTLED;
+    s_checkpoint_input.input_scope=scope;
+    s_prepared_frame=(app_frame_t){0};
+}
+
 int main(void)
 {
     script_host_touch_t touch={.kind=SCRIPT_TOUCH_UP,.id=2,.x=150,.y=75,.click=true};
@@ -116,23 +130,78 @@ int main(void)
     assert(script_checkpoint_offer(&s_checkpoint_input,s_frame_job.scope,&s_input,s_frame_job.deadline));
     s_frame_result.result=LUA_APP_OK;
     s_frame_result.timing.has_cpu=true;
-    s_frame_result.timing.cpu_us=1165;
+    s_frame_result.timing.cpu_us=3700;
     s_checkpoint_proposal=(lua_app_checkpoint_t){.version=1,.words={91}};
     s_prepared_frame=(app_frame_t){.state={2,91,0,0},.request={LUA_APP_UNMUTE,7,22}};
     assert(receive_checkpoint_frame(clock_age));
     assert(!s_touch_queue.count && !s_input.intent && offered==1 && saved==1 && !s_steps);
     assert(s_input.receipt_status==SCRIPT_HOST_SUBMITTED);
-    assert(s_checkpoint_scene.words[0]==91 && s_frame_job.cpu_remaining==4835);
+    assert(s_checkpoint_scene.words[0]==91 && s_frame_job.cpu_remaining==2300);
     assert(s_frame_job.render_only && atomic_load(&s_loader)==SCRIPT_FRAME_QUEUED);
 
+    s_frame_result.result=LUA_APP_CPU_TIME;
+    s_frame_result.timing.cpu_us=2316;
+    s_frame_result.timing.render_cpu_aborted=true;
+    s_prepared_frame=(app_frame_t){0};
+    assert(receive_checkpoint_frame(++clock_age));
+    assert(!s_steps && !invalidated && offered==1 && saved==1 && !stopped);
+    assert(s_checkpoint_visual_misses==1 && atomic_load(&s_loader)==SCRIPT_LOADER_ACTIVE);
+    assert(s_checkpoint_scene.words[0]==91);
+    assert(script_checkpoint_receipt(&s_checkpoint_input,s_frame_job.scope,SCRIPT_CHECKPOINT_RTC,22,true));
+    assert(script_checkpoint_retire(&s_checkpoint_input,clock_age));
+
+    /* The next queued sample has its own input identity. It cannot reuse
+     * the original action or publish the dropped render's commands. */
+    ++s_frame_sequence;
+    ++s_frame_job.scope.sequence;
+    s_frame_job.has_touch=false;
+    s_frame_job.render_only=false;
+    s_frame_job.input=(lua_app_input_t){.x=-1,.y=-1};
+    s_frame_job.queued=clock_age;
+    s_frame_job.deadline=clock_age+SCRIPT_PUBLISH_US;
+    s_frame_result.scope=s_frame_job.scope;
+    s_input=s_frame_job.input;
+    s_frame_result.result=LUA_APP_OK;
+    s_frame_result.timing.render_cpu_aborted=false;
+    s_prepared_frame=(app_frame_t){.state={2,91,0,0}};
+    assert(script_checkpoint_offer(&s_checkpoint_input,s_frame_job.scope,&s_input,s_frame_job.deadline));
+    assert(receive_checkpoint_frame(clock_age));
+    assert(!s_steps && offered==1 && saved==2);
     s_prepared_frame=(app_frame_t){.count=1};
     assert(receive_checkpoint_frame(++clock_age));
-    assert(s_steps==1 && invalidated==1 && offered==1 && saved==1);
-    assert(s_checkpoint_input.phase==SCRIPT_CHECKPOINT_AWAITING_RECEIPT);
+    assert(s_steps==1 && invalidated==1 && offered==1 && saved==2);
+    assert(!s_checkpoint_visual_misses && s_checkpoint_input.phase==SCRIPT_CHECKPOINT_SETTLED);
     assert(!script_checkpoint_receipt(&s_checkpoint_input,(script_frame_scope_t){11,3,6,7},
                                       SCRIPT_CHECKPOINT_RTC,22,true));
-    s_checkpoint_first_sequence=12; /* The old frame is canceled by suspend/remount. */
+    s_checkpoint_first_sequence=13; /* The old frame is canceled by suspend/remount. */
     assert(receive_checkpoint_frame(++clock_age));
     assert(s_steps==1 && offered==1 && invalidated==1 && !stopped);
-    puts("production UI receive: late business explicitly cancels input, valid commit consumes once, stale render cannot publish");
+    s_checkpoint_visual_misses=0;
+    for (unsigned attempt=0;attempt<=SCRIPT_FRAME_HOLD_LIMIT;++attempt) {
+        prepare_visual_overrun();
+        assert(receive_checkpoint_frame(++clock_age)==(attempt<SCRIPT_FRAME_HOLD_LIMIT));
+        assert(s_steps==1 && invalidated==1 && offered==1 && saved==2);
+    }
+    assert(stopped==1);
+
+    /* A business rejection, missing proof, or stale scope never gets the
+     * extra pure-display tolerance, even if the numeric sample looks right. */
+    for (unsigned failure=0;failure<8;++failure) {
+        prepare_visual_overrun();
+        switch (failure) {
+        case 0: s_frame_job.render_only=false; break;
+        case 1: s_frame_result.timing.has_cpu=false; break;
+        case 2: s_frame_result.timing.render_cpu_aborted=false; break;
+        case 3: s_checkpoint_input.phase=SCRIPT_CHECKPOINT_UNSENT; break;
+        case 4: ++s_frame_result.scope.session; break;
+        case 5: s_prepared_frame.count=1; break;
+        case 6: clock_age=s_frame_job.deadline; break;
+        case 7: s_prepared_frame.request.action=LUA_APP_UNMUTE; break;
+        }
+        const unsigned drops=s_wall_drops;
+        assert(!receive_checkpoint_frame(++clock_age));
+        assert(stopped==2+failure && s_wall_drops==drops);
+    }
+    puts("production UI: 3700+2316 us holds once, no effect replay, next fresh frame publishes");
+    puts("production UI: two consecutive holds maximum; business, stale, missing or unsafe proof stops");
 }

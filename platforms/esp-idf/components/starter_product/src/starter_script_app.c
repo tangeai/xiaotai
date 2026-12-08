@@ -794,7 +794,19 @@ static void step_checkpoint_worker(lua_app_input_t *input,bool sampled)
         reopen=sampled?starter_script_profile_us(NULL):now_us(NULL)-begin;
         if (opened!=LUA_APP_OK || reopen>=quota) {
             script_engine_close(engine);
+            s_prepared_frame=(lua_app_frame_t){0};
             s_frame_result.result=opened!=LUA_APP_OK?opened:LUA_APP_CPU_TIME;
+            /* A verified CPU overrun during a renderer reopen is also pure
+             * visual work. A missing sample or other load error is different. */
+            if (render && sampled && !engine->load.cpu_missing &&
+                engine->load.total_cpu_start!=SCRIPT_CPU_UNAVAILABLE &&
+                reopen!=SCRIPT_CPU_UNAVAILABLE && reopen>quota &&
+                s_frame_result.result==LUA_APP_CPU_TIME) {
+                s_frame_result.timing=(script_frame_timing_t){
+                    .has_cpu=true,.cpu_us=reopen,.wall_us=now_us(NULL)-begin,
+                    .quota_us=quota,.render_cpu_aborted=true
+                };
+            }
             return;
         }
         quota-=reopen;

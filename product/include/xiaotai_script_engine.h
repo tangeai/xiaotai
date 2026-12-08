@@ -36,6 +36,7 @@ typedef struct {
     uint64_t wall_us, cpu_us, hook_expired_us;
     script_frame_expiry_t expiry;
     bool has_cpu;
+    bool render_cpu_aborted;
     unsigned quota_us, templates, hook_checks, wait_only_hooks;
     script_cpu_sections_t sections;
     script_budget_observation_t observation;

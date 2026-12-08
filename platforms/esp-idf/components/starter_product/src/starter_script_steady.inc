@@ -438,6 +438,21 @@ static bool drop_checkpoint_display(void)
     return s_has_frame;
 }
 
+static bool checkpoint_can_hold_render_cpu(script_frame_scope_t current,uint64_t now)
+{
+    const script_frame_job_t *job=&s_frame_job;
+    const script_frame_timing_t *timing=&s_frame_result.timing;
+    return job->render_only && s_has_frame && !s_frame_result.skipped &&
+        timing->render_cpu_aborted && timing->has_cpu && timing->cpu_us>job->cpu_remaining &&
+        s_checkpoint_scene.version==LUA_APP_CHECKPOINT_VERSION &&
+        (s_checkpoint_input.phase==SCRIPT_CHECKPOINT_SETTLED ||
+         s_checkpoint_input.phase==SCRIPT_CHECKPOINT_AWAITING_RECEIPT) &&
+        !s_prepared_frame.count && !s_prepared_frame.text_count &&
+        !s_prepared_frame.send && !s_prepared_frame.request.ticket && !s_prepared_frame.request.action &&
+        script_frame_decision(&s_frame_result.scope,&current,now,job->deadline,true,false,false)==SCRIPT_COMMIT &&
+        script_frame_decision(&s_checkpoint_input.input_scope,&current,now,job->deadline,true,false,false)==SCRIPT_COMMIT;
+}
+
 /* Called only after the UI acquired READY. The worker owns no output while
  * the UI publishes either the business state or the display of that state. */
 static bool receive_checkpoint_frame(uint64_t now)
@@ -456,6 +471,14 @@ static bool receive_checkpoint_frame(uint64_t now)
         trace_frame_stage(job->render_only?"checkpoint-display-rejected":"checkpoint-business-rejected",
                           SCRIPT_FRAME_READY);
         trace_steady_cost(true);
+        if (result==LUA_APP_CPU_TIME && scope && !s_script_paused &&
+            checkpoint_can_hold_render_cpu(current,now)) {
+            ESP_LOGW(TAG,"script-visual-cpu seq=%" PRIu32 " entry=%" PRIu32
+                     " used-us=%" PRIu64 " available-us=%u streak=%u",
+                     current.sequence,current.entry,s_frame_result.timing.cpu_us,
+                     job->cpu_remaining,s_checkpoint_visual_misses+1);
+            return drop_checkpoint_display();
+        }
         if (result!=LUA_APP_OK && result!=LUA_APP_EXPIRED && result!=LUA_APP_TIME)
             return stop_steady_frame(lua_app_result_name(result));
         return job->render_only?drop_checkpoint_display():hold_steady_frame("checkpoint-business-miss");
