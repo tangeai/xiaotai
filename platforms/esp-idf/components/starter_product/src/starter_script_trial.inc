@@ -32,7 +32,7 @@ static bool service_package_trial(void)
         const app_input_t in={.x=-1,.y=-1,.remote=-1,.lifecycle=SCRIPT_START};
         app_frame_t frame;
         s_trial.result=prepare_checkpoint_pair(&trial.engine,&render,&s_trial.program,&in,words,
-            &proposed,&frame,s_trial.deadline,trial_canceled);
+            &proposed,&frame,s_trial.deadline,trial_canceled,NULL);
         script_engine_close(&render);
         close_app(&trial);
         s_trial.compiled_size=0;

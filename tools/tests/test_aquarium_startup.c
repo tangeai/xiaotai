@@ -44,7 +44,7 @@ lua_app_result_t script_engine_checkpoint_step(script_engine_t *engine,const lua
 
 #include "startup-production.inc"
 
-static lua_app_result_t prepare(void)
+static lua_app_result_t prepare(bool witness)
 {
     script_engine_t business={0},visual={0};
     const lua_app_input_t in={0};
@@ -52,13 +52,19 @@ static lua_app_result_t prepare(void)
     lua_app_frame_t frame={0};
     lua_app_checkpoint_t proposal={0};
     opened_roles=stepped_roles=render_quota=0;
+#ifdef SCRIPT_CHECKPOINT_STARTUP_WITNESS
+    return prepare_checkpoint_pair(&business,&visual,NULL,&in,words,&proposal,&frame,150000,NULL,
+        witness?&s_checkpoint_startup:NULL);
+#else
+    (void)witness;
     return prepare_checkpoint_pair(&business,&visual,NULL,&in,words,&proposal,&frame,150000,NULL);
+#endif
 }
 
 int main(void)
 {
     business_cost=3700;
-    assert(prepare()==LUA_APP_CPU_TIME);
+    assert(prepare(true)==LUA_APP_CPU_TIME);
     assert(opened_roles==2 && stepped_roles==2 && render_quota==2300);
 #ifdef SCRIPT_CHECKPOINT_STARTUP_WITNESS
     assert(s_checkpoint_startup.count==4);
@@ -68,16 +74,20 @@ int main(void)
     assert(stages[3].quota_us==2300 && stages[3].cpu_us==2301 && stages[3].result==LUA_APP_CPU_TIME);
 #endif
     business_cpu=true;
-    assert(prepare()==LUA_APP_CPU_TIME && render_quota==2300);
+    assert(prepare(true)==LUA_APP_CPU_TIME && render_quota==2300);
     business_cost=6000;
-    assert(prepare()==LUA_APP_CPU_TIME && stepped_roles==1);
+    assert(prepare(true)==LUA_APP_CPU_TIME && stepped_roles==1);
     business_cpu=false;
-    assert(prepare()==LUA_APP_TIME && stepped_roles==1);
+    assert(prepare(true)==LUA_APP_TIME && stepped_roles==1);
     denied_open=LUA_APP_CHECKPOINT_RENDER;
-    assert(prepare()==LUA_APP_CPU_TIME && opened_roles==2 && !stepped_roles);
+    assert(prepare(true)==LUA_APP_CPU_TIME && opened_roles==2 && !stepped_roles);
 #ifdef SCRIPT_CHECKPOINT_STARTUP_WITNESS
     assert(s_checkpoint_startup.count==2);
     assert(s_checkpoint_startup.stages[1].result==LUA_APP_CPU_TIME);
+    denied_open=LUA_APP_CHECKPOINT_LEGACY;
+    business_cost=3000;
+    assert(prepare(false)==LUA_APP_OK && opened_roles==2 && stepped_roles==2);
+    assert(s_checkpoint_startup.count==2 && s_checkpoint_startup.stages[1].result==LUA_APP_CPU_TIME);
 #endif
     puts("checkpoint startup: stage witnesses and paired CPU/wall fallback verified");
 }

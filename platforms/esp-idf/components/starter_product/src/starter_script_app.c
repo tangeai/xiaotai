@@ -1029,7 +1029,7 @@ static void script_loader(void *unused)
             input.names=s_startup_input.names;
             s_load_result=prepare_checkpoint_pair(&s_vm.engine,&s_checkpoint_renderer,&s_load_program,
                 &input,s_startup_input.words,&s_checkpoint_proposal,&s_prepared_frame,
-                s_vm.engine.deadline_us,loader_canceled);
+                s_vm.engine.deadline_us,loader_canceled,&s_checkpoint_startup);
             s_load_done=now_us(NULL);
             s_last_load=s_vm.engine.load;
             publish_startup();
