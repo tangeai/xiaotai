@@ -6,12 +6,13 @@
 #include <stdlib.h>
 #include "script_scene_plan.inc"
 #include "script_scene_reverse.inc"
+#include "script_scene_indexed_damage.inc"
 
 enum { COST_STEPS=14000, COST_ROUNDS=3 };
 enum { INPUT, LUA, COMMIT, NODES, DAMAGE, RECEIPT, PHASES };
-enum { LEGACY, SCENE_BASE, SCENE_BACK, SCENE_PLAN, SCENE_DELTA, SCENE_REVERSE, SCENE_REUSE, MODES };
+enum { LEGACY, SCENE_BASE, SCENE_BACK, SCENE_PLAN, SCENE_DELTA, SCENE_REVERSE, SCENE_REUSE, SCENE_INDEXED, MODES };
 static const char *const labels[]={"lifecycle","lua","scene-commit","nodes","damage","receipt"};
-static const char *const lanes[]={"legacy","scene","back-buffer","prepared","delta","reverse","reuse"};
+static const char *const lanes[]={"legacy","scene","back-buffer","prepared","delta","reverse","reuse","indexed"};
 
 typedef struct {
     lua_app_package_t business;
@@ -31,7 +32,12 @@ typedef struct {
     uint64_t stages[PHASES],total,max_worker_cpu,max_work_cpu,cold_ns;
     scene_plan_t plan;
     scene_reverse_t reverse;
+    indexed_scene_t indexed;
 } cost_lane_t;
+
+#ifdef SCENE_COST_PIXELS
+#include "script_scene_pixel_replay.inc"
+#endif
 
 static scene_bundle_t load_scene_bundle(const char *path)
 {
@@ -112,6 +118,12 @@ static bool render_back(cost_lane_t *lane,script_frame_scope_t incoming,script_f
             aquarium_nodes,COUNT(aquarium_nodes),scene_scratch,input,back);
     } else if (lane->mode<SCENE_REVERSE) {
         rendered=plan_render(&lane->plan,lane->mode==SCENE_DELTA,&lane->scene,input,next);
+    } else if (lane->mode==SCENE_INDEXED) {
+        rendered=reverse_render_nodes(&lane->plan,&lane->reverse,&lane->scene,input,next,&lane->indexed.pending);
+        if (rendered) {
+            const lv_area_t viewport={0,0,(int)lane->reverse.width-1,(int)lane->reverse.height-1};
+            indexed_damage(&lane->indexed,lane->frames[0].scene,&lane->reverse,&viewport);
+        }
     } else {
         rendered=reverse_render(&lane->plan,&lane->reverse,&lane->scene,input,next);
     }
@@ -159,8 +171,12 @@ static void run_lane(cost_lane_t *lane,const lua_app_input_t *original,uint32_t 
     if (work>lane->max_work_cpu) lane->max_work_cpu=work;
     stamp(lane,NODES,&boundary);
     dirty_count=0;
-    invalidate_frame_diff(old,next);
-    lane->front^=1U;
+    if (lane->mode==SCENE_INDEXED) {
+        indexed_publish(&lane->indexed,lane->frames[0].scene,&lane->reverse);
+    } else {
+        invalidate_frame_diff(old,next);
+        lane->front^=1U;
+    }
     stamp(lane,DAMAGE,&boundary);
 
     lane->receipt=effects->request.ticket;
@@ -186,7 +202,7 @@ static void init_lane(cost_lane_t *lane,const lua_app_package_t *package,const s
     const uint64_t wall_start=wall_clock(NULL);
     open_engine(&lane->engine,mode==LEGACY?LUA_APP_CHECKPOINT_LEGACY:LUA_APP_CHECKPOINT_BUSINESS,package,&opening);
     if (mode>=SCENE_PLAN) load_plan_from_lua(lane,bundle);
-    if (mode>=SCENE_REVERSE) prepare_reverse(&lane->reverse,&lane->plan,mode==SCENE_REUSE);
+    if (mode>=SCENE_REVERSE) prepare_reverse(&lane->reverse,&lane->plan,mode>=SCENE_REUSE);
     run_lane(lane,&start,1);
     lane->cold_ns=clock_ns(CLOCK_THREAD_CPUTIME_ID)-began;
     assert(wall_clock(NULL)-wall_start<SCRIPT_LOAD_WAIT_US);
@@ -208,11 +224,28 @@ static void close_lane(cost_lane_t *lane)
     free(lane->reverse.shapes);
 }
 
+static void ordered_snapshot(const cost_lane_t *lane,lua_app_frame_t *frame)
+{
+    frame->count=frame->pixels=frame->text_count=0;
+    for (uint64_t bits=lane->indexed.visible;bits;bits&=bits-1) {
+        const lua_app_shape_t shape=lane->frames[0].scene[__builtin_ctzll(bits)];
+        frame->scene[frame->count++]=shape;
+        frame->pixels+=shape.w*shape.h;
+    }
+}
+
+static void view_snapshot(const cost_lane_t *lane,lua_app_frame_t *frame)
+{
+    if (lane->mode==SCENE_INDEXED) ordered_snapshot(lane,frame);
+    else *frame=lane->frames[lane->front];
+}
+
 static void late_scene(cost_lane_t *lane,const lua_app_package_t *business)
 {
     const script_frame_scope_t scope={COST_STEPS+2,1,6,0},stale={COST_STEPS+2,1,6,1};
     const lua_app_input_t input=cost_input(COST_STEPS+1U);
-    const lua_app_frame_t before=lane->frames[lane->front];
+    lua_app_frame_t before={0};
+    view_snapshot(lane,&before);
     lua_app_frame_t candidate=before;
     const lua_app_checkpoint_t committed=lane->scene;
     const uint64_t now=wall_clock(NULL);
@@ -253,10 +286,19 @@ static void late_scene(cost_lane_t *lane,const lua_app_package_t *business)
     assert(ticket && lane->effects.request.action==LUA_APP_UNMUTE);
     assert(script_checkpoint_commit(&lane->pending,action_scope,action_scope,wall_clock(NULL),
         &lane->proposal,&lane->scene,&lane->effects));
-    const lua_app_frame_t published=lane->frames[lane->front];
+    lua_app_frame_t published={0};
+    view_snapshot(lane,&published);
     candidate=published;
     assert(!render_back(lane,action_scope,action_scope,&action,wall_clock(NULL),measured.cpu_us,&candidate,NULL));
     same_frame(&published,&candidate);
+    if (lane->mode==SCENE_INDEXED) {
+        /* Stage new geometry, then hold it without publishing. The next
+         * accepted presentation must still cover the held old boundaries. */
+        assert(render_back(lane,action_scope,action_scope,&action,deadline,measured.cpu_us,&candidate,NULL));
+        assert(lane->indexed.pending && lane->indexed.changed);
+        view_snapshot(lane,&candidate);
+        same_frame(&published,&candidate);
+    }
     assert(!script_checkpoint_commit(&lane->pending,action_scope,action_scope,wall_clock(NULL),
         &lane->proposal,&lane->scene,&lane->effects));
     assert(script_checkpoint_retire(&lane->pending,deadline));
@@ -269,11 +311,12 @@ static void print_lane(const char *name,const cost_lane_t *lane,unsigned round)
 {
     printf("lane=%s round=%u total-ns=%" PRIu64 " worker-max-us=%" PRIu64 " work-max-us=%" PRIu64
            " heap=%zu rtc=%u cold-ns=%" PRIu64 " plan-bytes=%zu evaluated=%" PRIu64 " cached=%" PRIu64
-           " expr-ns=%" PRIu64 " placement-ns=%" PRIu64 " reverse-bytes=%zu",
+           " expr-ns=%" PRIu64 " placement-ns=%" PRIu64 " reverse-bytes=%zu indexed-bytes=%zu",
            name,round,lane->total,lane->max_worker_cpu,lane->max_work_cpu,script_engine_peak(&lane->engine),lane->requests,
            lane->cold_ns,lane->mode>=SCENE_PLAN?sizeof(lane->plan):0,lane->plan.evaluated,lane->plan.used_cache,
            lane->plan.expression_ns,lane->plan.placement_ns,
-           lane->mode>=SCENE_REVERSE?sizeof(lane->reverse)+lane->reverse.bytes:0);
+           lane->mode>=SCENE_REVERSE?sizeof(lane->reverse)+lane->reverse.bytes:0,
+           lane->mode==SCENE_INDEXED?sizeof(lane->indexed):0);
     for (unsigned i=0;i<PHASES;++i)
         printf(" %s-ns=%" PRIu64,labels[i],lane->stages[i]);
     putchar('\n');
@@ -370,15 +413,21 @@ int main(int argc,char **argv)
         !memcmp(bundle.business.source,business.source,business.length));
     static cost_lane_t run[MODES];
     const lua_app_package_t *const packages[]={&legacy,&business,&business,&bundle.business,
-        &bundle.business,&bundle.business,&bundle.business};
+        &bundle.business,&bundle.business,&bundle.business,&bundle.business};
     static const uint8_t invalid[8]={'S','C','N','1',1,0,1,0};
     assert(!prepare_scene_plan(&run[SCENE_PLAN].plan,invalid,sizeof(invalid)));
     reuse_viewport();
+#ifdef SCENE_COST_PIXELS
+    indexed_geometry();
+#endif
     pthread_t audio;
     assert(!pthread_create(&audio,NULL,pcm,NULL));
     for (unsigned round=1;round<=COST_ROUNDS;++round) {
         for (unsigned i=0;i<MODES;++i)
             init_lane(&run[i],packages[i],&bundle,i);
+#ifdef SCENE_COST_PIXELS
+        pixel_start(&run[LEGACY],&run[SCENE_INDEXED]);
+#endif
         for (uint32_t i=1;i<=COST_STEPS;++i) {
             lua_app_input_t input=cost_input(i);
             lv_area_t damage[MODES][COUNT(dirty)];
@@ -391,13 +440,26 @@ int main(int argc,char **argv)
             }
             for (unsigned mode=1;mode<MODES;++mode) {
                 const cost_lane_t *old=&run[LEGACY],*alt=&run[mode];
-                same_frame(&old->frames[old->front],&alt->frames[alt->front]);
+                lua_app_frame_t snapshot;
+                if (mode==SCENE_INDEXED) {
+                    ordered_snapshot(alt,&snapshot);
+                    same_frame(&old->frames[old->front],&snapshot);
+                } else {
+                    same_frame(&old->frames[old->front],&alt->frames[alt->front]);
+                    assert(areas[mode]==areas[LEGACY] &&
+                        !memcmp(damage[mode],damage[LEGACY],areas[mode]*sizeof(dirty[0])));
+                }
                 assert(!memcmp(old->saved,alt->saved,sizeof(old->saved)) && old->requests==alt->requests);
                 assert(old->receipt==alt->receipt);
-                assert(areas[mode]==areas[LEGACY] &&
-                    !memcmp(damage[mode],damage[LEGACY],areas[mode]*sizeof(dirty[0])));
             }
+#ifdef SCENE_COST_PIXELS
+            pixel_frame(&run[LEGACY],&run[SCENE_INDEXED],damage[LEGACY],areas[LEGACY],
+                damage[SCENE_INDEXED],areas[SCENE_INDEXED]);
+#endif
         }
+#ifdef SCENE_COST_PIXELS
+        pixel_report(round);
+#endif
         assert(run[LEGACY].requests==28 && run[LEGACY].saved[1]>2434);
         for (unsigned i=0;i<MODES;++i) {
             print_lane(lanes[i],&run[i],round);

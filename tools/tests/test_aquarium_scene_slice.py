@@ -72,7 +72,8 @@ class AquariumSceneSlice(unittest.TestCase):
                 print(f"scene replay pass={label}",flush=True)
                 subprocess.run([replay,*chunks],check=True,timeout=30)
             for label,defines in (("unified-total",[]),("unified-stages",["-DSCENE_COST_STAGES"]),
-                                  ("unified-node-detail",["-DSCENE_COST_DETAIL"])):
+                                  ("unified-node-detail",["-DSCENE_COST_DETAIL"]),
+                                  ("indexed-pixels",["-DSCENE_COST_PIXELS"])):
                 replay=work/label
                 subprocess.run([*cc,*options,*defines,*lua,*runtime,TOOLS/"tests/test_aquarium_scene_costs.c",
                                 "-pthread","-lm","-o",replay],check=True)

@@ -47,13 +47,13 @@ static bool expr_changed(const uint64_t *changes,unsigned i)
 }
 
 static bool reuse_shapes(const scene_plan_t *plan,scene_reverse_t *reverse,uint64_t nodes,
-    const uint64_t *changes,const lua_app_input_t *input,lua_app_frame_t *back)
+    const uint64_t *changes,const lua_app_input_t *input,lua_app_frame_t *back,uint64_t *pending)
 {
     const unsigned width=input->width?input->width:LUA_APP_WIDTH;
     const unsigned height=input->height?input->height:LUA_APP_HEIGHT;
     if (width>INT16_MAX || height>INT16_MAX) {
         reverse->placed=false;
-        return place_scene(plan,input,back);
+        return !pending && place_scene(plan,input,back);
     }
     const bool fresh=!reverse->placed || width!=reverse->width || height!=reverse->height;
     if (fresh) {
@@ -75,6 +75,7 @@ static bool reuse_shapes(const scene_plan_t *plan,scene_reverse_t *reverse,uint6
 #ifdef SCENE_COST_DETAIL
         ++reverse->rebuilt;
 #endif
+        if (pending) *pending|=bit;
         lua_app_shape_t *shape=&reverse->shapes[i];
         if (reverse->visible&bit) reverse->pixels-=shape->w*shape->h;
         back->count=back->pixels=0;
@@ -88,13 +89,14 @@ static bool reuse_shapes(const scene_plan_t *plan,scene_reverse_t *reverse,uint6
         }
     }
     if (reverse->pixels>2U*width*height) goto failed;
+    reverse->width=width;
+    reverse->height=height;
+    reverse->placed=true;
+    if (pending) return true;
     back->count=back->text_count=0;
     back->pixels=reverse->pixels;
     for (uint64_t shown=reverse->visible;shown;shown&=shown-1)
         back->scene[back->count++]=reverse->shapes[__builtin_ctzll(shown)];
-    reverse->width=width;
-    reverse->height=height;
-    reverse->placed=true;
     return true;
 
 failed:
@@ -102,8 +104,8 @@ failed:
     return false;
 }
 
-static bool reverse_render(scene_plan_t *plan,scene_reverse_t *reverse,
-    const lua_app_checkpoint_t *committed,const lua_app_input_t *input,lua_app_frame_t *back)
+static bool reverse_render_nodes(scene_plan_t *plan,scene_reverse_t *reverse,
+    const lua_app_checkpoint_t *committed,const lua_app_input_t *input,lua_app_frame_t *back,uint64_t *pending)
 {
 #ifdef SCENE_COST_DETAIL
     const uint64_t start=clock_ns(CLOCK_THREAD_CPUTIME_ID);
@@ -143,9 +145,15 @@ static bool reverse_render(scene_plan_t *plan,scene_reverse_t *reverse,
     plan->evaluated+=evaluated_count;
     plan->used_cache+=plan->dynamic_count-evaluated_count;
 #endif
-    const bool ok=reverse->shapes?reuse_shapes(plan,reverse,nodes,changes,input,back):place_scene(plan,input,back);
+    const bool ok=reverse->shapes?reuse_shapes(plan,reverse,nodes,changes,input,back,pending):place_scene(plan,input,back);
 #ifdef SCENE_COST_DETAIL
     plan->placement_ns+=clock_ns(CLOCK_THREAD_CPUTIME_ID)-evaluated;
 #endif
     return ok;
+}
+
+static bool reverse_render(scene_plan_t *plan,scene_reverse_t *reverse,
+    const lua_app_checkpoint_t *committed,const lua_app_input_t *input,lua_app_frame_t *back)
+{
+    return reverse_render_nodes(plan,reverse,committed,input,back,NULL);
 }
