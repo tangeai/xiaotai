@@ -325,7 +325,7 @@ static lua_app_request_t s_last_consent;
 static uint32_t s_dispatched_invite,s_pending_approval;
 static const starter_script_channel_t *s_channel;
 enum {SCRIPT_LOADER_QUEUED=1,SCRIPT_LOADER_READY,SCRIPT_LOADER_ACTIVE,SCRIPT_FRAME_QUEUED,SCRIPT_FRAME_RUNNING,SCRIPT_FRAME_READY,
-      SCRIPT_MIN_UPDATE_US=30000,SCRIPT_SEND_US=80000};
+      SCRIPT_LOADER_CANCELED,SCRIPT_MIN_UPDATE_US=30000,SCRIPT_SEND_US=80000};
 #define s_words words
 #include "script_steady_mailbox.inc"
 typedef struct {
@@ -450,6 +450,59 @@ static void compare_window_fixture(void)
     prepare_steady_frame();
     assert(s_prepared_frame.request.handle==987 && s_prepared_frame.request.ticket);
     assert(receive_steady_frame() && controls==old_controls+1 && !s_compare_empty.language);
+}
+
+static void replay_window_fixture(void)
+{
+    int32_t before[4];
+    memcpy(before,s_words,sizeof(before));
+    const unsigned steps=s_steps,front=s_front,stored=saves,sent=sends,accepted=controls;
+    const unsigned n=sizeof(compare_replay_times)/sizeof(*compare_replay_times);
+    uint32_t work[10];
+    int32_t inputs[10][4];
+    assert(n==10 && s_has_frame && atomic_load(&s_loader)==SCRIPT_LOADER_ACTIVE);
+    for (unsigned pass=0;pass<2;++pass) {
+        assert(starter_script_compare(pass?"replay-still":"replay-normal",10)==ESP_OK);
+        for (unsigned i=0;i<n;++i) {
+            clock_us=s_last_step_us+COMPARE_REPLAY_PERIOD_US;
+            queue_steady_frame(clock_us);
+            assert(s_frame_job.replay_index==i && s_frame_job.input.ms==compare_replay_times[i]);
+            prepare_steady_frame();
+            assert(s_frame_result.result==LUA_APP_OK);
+            if (i==1) {
+                s_prepared_frame.send=true;
+                s_prepared_frame.request=(lua_app_request_t){.action=LUA_APP_ACCEPT,.handle=88,.ticket=99};
+            }
+            assert(receive_steady_frame());
+            assert(s_steps==steps && s_front==front && !memcmp(before,s_words,sizeof(before)));
+            assert(saves==stored && sends==sent && controls==accepted);
+            const script_compare_frame_t *row=&s_compare_frames[i];
+            assert(row->presentation==(pass && i?COMPARE_SUPPRESSED:COMPARE_SHOWN));
+            if (!i) assert(!memcmp(row->saved,compare_replay_seed,sizeof(inputs[0])));
+            assert(row->work);
+            if (!pass) {
+                work[i]=row->work;
+                memcpy(inputs[i],row->saved,sizeof(inputs[i]));
+            } else {
+                assert(work[i]==row->work && !memcmp(inputs[i],row->saved,sizeof(inputs[i])));
+            }
+        }
+        assert(!strcmp(s_compare.reason,"trajectory") && !s_compare_preview_visible);
+        for (unsigned offset=0;offset<n;offset+=3)
+            assert(starter_script_compare_dump(offset)==ESP_OK);
+    }
+    assert(starter_script_compare("replay-normal",10)==ESP_OK);
+    clock_us=s_last_step_us+COMPARE_REPLAY_PERIOD_US;
+    queue_steady_frame(clock_us);
+    prepare_steady_frame();
+    assert(receive_steady_frame() && s_compare_preview_visible);
+    assert(starter_script_compare("off",0)==ESP_OK);
+    compare_expire(clock_us);
+    assert(!s_compare_preview_visible);
+    clock_us=s_last_step_us+SCRIPT_MIN_UPDATE_US;
+    queue_steady_frame(clock_us);
+    prepare_steady_frame();
+    assert(receive_steady_frame() && s_steps==steps+1 && !s_compare_replay.language);
 }
 #endif
 
@@ -651,6 +704,9 @@ static void frame(unsigned engine,bool builtin,uint32_t generation)
                words[1]==age && saves==before && !sends);
     }
 
+#ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
+    if (generation==2 && boots==1) replay_window_fixture();
+#endif
     if (generation==2 || (generation==3 && boots==2)) {
         s_pending_approval=99;
         assert(starter_script_consent(LUA_APP_ACCEPT,s_pending_approval));

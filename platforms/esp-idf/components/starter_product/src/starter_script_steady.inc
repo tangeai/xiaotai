@@ -106,6 +106,9 @@ static void queue_steady_frame(uint64_t now)
     job->input.names=NULL;
     job->input.allow_visual_defer=s_has_frame && !s_visual_deferred_last;
     if (s_worker_pressure>=SCRIPT_PRESSURE_STREAK && now-s_last_step_us<SCRIPT_IDLE_PRESSURE_US &&
+#ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
+        !compare_replay_requested() &&
+#endif
         script_frame_input_is_quiet(&job->input)) {
         /* These transient fields were empty, so the next poll still sees
          * the next touch, authorization, packet or lifecycle intent. */
@@ -129,6 +132,26 @@ static bool frame_effects_current(void)
     return starter_runtime_status_snapshot().session_generation==s_frame_job.scope.session &&
         (!s_channel || !s_channel->current || s_channel->current(&s_frame_job.input)) &&
         now_us(NULL)<s_frame_job.deadline;
+}
+
+static void invalidate_frame_diff(const app_frame_t *old,const app_frame_t *next)
+{
+    lv_area_t canvas;
+    lv_obj_get_coords(s_canvas,&canvas);
+    const unsigned count=old->count>next->count?old->count:next->count;
+    for (unsigned i=0;i<count;++i) {
+        if (i<old->count && i<next->count && same_shape(&old->scene[i],&next->scene[i])) continue;
+        if (i<old->count) {
+            const lv_area_t area=shape_area(&old->scene[i],&canvas);
+            lv_obj_invalidate_area(s_canvas,&area);
+        }
+        if (i<next->count) {
+            const lv_area_t area=shape_area(&next->scene[i],&canvas);
+            lv_obj_invalidate_area(s_canvas,&area);
+        }
+    }
+    if (old->text_count!=next->text_count || memcmp(old->texts,next->texts,sizeof(next->texts)))
+        lv_obj_invalidate(s_canvas);
 }
 
 static unsigned commit_steady_frame(uint64_t now)
@@ -162,22 +185,7 @@ static unsigned commit_steady_frame(uint64_t now)
 #endif
     ++s_steps;
     const uint64_t draw_started=now_us(NULL);
-    lv_area_t canvas;
-    lv_obj_get_coords(s_canvas,&canvas);
-    const unsigned count=old->count>next->count?old->count:next->count;
-    for (unsigned i=0;i<count;++i) {
-        if (i<old->count && i<next->count && same_shape(&old->scene[i],&next->scene[i])) continue;
-        if (i<old->count) {
-            const lv_area_t area=shape_area(&old->scene[i],&canvas);
-            lv_obj_invalidate_area(s_canvas,&area);
-        }
-        if (i<next->count) {
-            const lv_area_t area=shape_area(&next->scene[i],&canvas);
-            lv_obj_invalidate_area(s_canvas,&area);
-        }
-    }
-    if (old->text_count!=next->text_count || memcmp(old->texts,next->texts,sizeof(next->texts)))
-        lv_obj_invalidate(s_canvas);
+    invalidate_frame_diff(old,next);
     s_front^=1U;
     const uint32_t draw=now_us(NULL)-draw_started;
     if (draw>s_frame_profile.draw_max_us) s_frame_profile.draw_max_us=draw;
@@ -195,16 +203,51 @@ static bool stop_steady_frame(const char *reason)
     return false;
 }
 
-static bool frame_scope_current(void)
+static bool frame_layout_current(void)
 {
     const lua_app_input_t *input=&s_frame_job.input;
     const unsigned width=lv_obj_get_width(s_canvas),height=lv_obj_get_height(s_canvas);
     return input->width==(width && height?width:LUA_APP_WIDTH) &&
         input->height==(width && height?height:LUA_APP_HEIGHT) &&
-        input->rotation==lv_disp_get_rotation(lv_obj_get_disp(s_canvas)) &&
+        input->rotation==lv_disp_get_rotation(lv_obj_get_disp(s_canvas));
+}
+
+static bool frame_scope_current(void)
+{
+    const lua_app_input_t *input=&s_frame_job.input;
+    return frame_layout_current() &&
         (!s_channel || !s_channel->current || s_frame_result.skipped ||
          (!s_prepared_frame.request.ticket && !s_prepared_frame.send) || s_channel->current(input));
 }
+
+#ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
+static bool receive_compare_replay(uint64_t now)
+{
+    compare_expire(now);
+    if (atomic_load(&s_compare_stage)==COMPARE_ACTIVE && s_frame_job.comparison_id==s_compare.id) {
+        const script_frame_scope_t *scope=&s_frame_result.scope;
+        const bool valid=s_frame_result.result==LUA_APP_OK && !s_frame_result.skipped &&
+            !s_script_paused && scope->sequence==s_frame_sequence && scope->entry==s_script_entry &&
+            scope->package==s_cached[s_route].generation &&
+            scope->session==starter_runtime_status_snapshot().session_generation &&
+            frame_layout_current() && now<script_frame_commit_deadline(s_frame_job.deadline);
+        if (valid) {
+            /* Effects go only to the shadow state. Do not call the live commit. */
+            memcpy(s_compare_replay_state,s_prepared_frame.state,sizeof(s_compare_replay_state));
+            const bool shown=s_frame_job.comparison_mode==COMPARE_REPLAY_NORMAL || !s_frame_job.replay_index;
+            if (shown) {
+                const app_frame_t *old=s_compare_preview_visible?&s_compare_preview:&s_frames[s_front];
+                invalidate_frame_diff(old,&s_prepared_frame);
+                s_compare_preview=s_prepared_frame;
+                s_compare_preview_visible=true;
+            }
+            compare_record(now,shown?COMPARE_SHOWN:COMPARE_SUPPRESSED);
+        } else compare_record(now,COMPARE_REJECTED);
+    }
+    atomic_store(&s_loader,SCRIPT_LOADER_ACTIVE);
+    return s_has_frame;
+}
+#endif
 
 static void record_worker_profile(uint64_t now)
 {
@@ -303,6 +346,9 @@ static void trace_steady_cost(bool failed)
 static bool receive_steady_frame(void)
 {
     const uint64_t now=now_us(NULL);
+#ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
+    if (compare_is_replay(s_frame_job.comparison_mode)) return receive_compare_replay(now);
+#endif
     record_worker_profile(now);
     const lua_app_result_t result=s_frame_result.result;
     if (result!=LUA_APP_OK && !s_frame_result.skipped) {
@@ -395,6 +441,12 @@ static bool service_steady_frame(void)
     unsigned stage=atomic_load(&s_loader);
     if (stage==SCRIPT_FRAME_QUEUED && now>=script_frame_commit_deadline(s_frame_job.deadline) &&
         atomic_compare_exchange_strong(&s_loader,&stage,SCRIPT_LOADER_ACTIVE)) {
+#ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
+        if (compare_is_replay(s_frame_job.comparison_mode)) {
+            compare_finish("queue");
+            return s_has_frame;
+        }
+#endif
         /* The worker never acquired this input. Only discard a pure
          * animation sample, leaving newer UI events queued for the next job. */
         const starter_runtime_status_t runtime=starter_runtime_status_snapshot();
@@ -413,6 +465,12 @@ static bool service_steady_frame(void)
     if (stage==SCRIPT_FRAME_QUEUED) return s_has_frame;
     if (stage==SCRIPT_FRAME_RUNNING) {
         if (now>=s_frame_job.deadline && atomic_load(&s_loader)==SCRIPT_FRAME_RUNNING) {
+#ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
+            if (compare_is_replay(s_frame_job.comparison_mode)) {
+                compare_finish("worker-deadline");
+                return s_has_frame;
+            }
+#endif
             trace_unavailable_cost("worker-in-flight");
             return stop_steady_frame("worker-deadline");
         }
@@ -438,8 +496,12 @@ bool starter_script_step(void)
     if (s_loading) return finish_startup();
     if (!service_steady_frame()) return false;
     const uint64_t now=now_us(NULL);
+    unsigned period=SCRIPT_MIN_UPDATE_US;
+#ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
+    if (compare_replay_requested()) period=COMPARE_REPLAY_PERIOD_US;
+#endif
     if (atomic_load(&s_loader)==SCRIPT_LOADER_ACTIVE &&
-        (s_pause_pending || (!s_script_paused && now-s_last_step_us>=SCRIPT_MIN_UPDATE_US)))
+        (s_pause_pending || (!s_script_paused && now-s_last_step_us>=period)))
         queue_steady_frame(now_us(NULL));
     return s_has_frame;
 }

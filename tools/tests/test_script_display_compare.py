@@ -22,6 +22,28 @@ def capture(mode=1, saved_age=41, final="return"):
     ])
 
 
+def replay_capture(mode, *, stop=False, change=False):
+    times = (0, 3153, 3266, 3394, 3529, 3652, 3775, 3898, 4016, 4129)
+    if stop:
+        times = times[:3]
+    header = f"compare v=1 id=1 mode={mode} entry=2 gen=7 mhz=240 n={len(times)}"
+    lines = [header + (" reason=reject" if stop else " reason=trajectory"),
+             "compare-load id=1 edge=start stamp=100 metrics=1 lcd=5 pixels=30 call=0 "
+             "played=0 drop=0 write-fail=0 dma-gap=0"]
+    for i, ms in enumerate(times):
+        failed = stop and i == 2
+        presentation = 0 if failed else (3 if mode == 5 and i else 1)
+        lines.append(
+            f"compare-row id=1 i={i} seq={i+1} ms={ms} 0,41,0,0 w=9000 c=4000 age=10000 "
+            f"v=1 r={7 if failed else 0} p={presentation} d=0 nr=1 tick=1 res=4200 probe=600 "
+            f"h=2 wait=0 mask=1 draw=8 defer=0,65535,65535 "
+            f"reject-at={'return' if failed else 'none'} reject-us={6331 if failed else 0} "
+            f"empty=4294967295,4294967295 work={24 if change and i==1 else 23} samples=1,0,0,0,0,0,0,0")
+    lines.append(f"compare-load id=1 edge=end stamp=200 metrics=1 lcd={9 if mode==4 else 6} "
+                 "pixels=300 call=0 played=0 drop=0 write-fail=0 dma-gap=0")
+    return decode("\n".join(lines))
+
+
 class ScriptDisplayCompare(unittest.TestCase):
     def test_real_shape_of_partial_window(self):
         data = capture()
@@ -44,6 +66,22 @@ class ScriptDisplayCompare(unittest.TestCase):
         self.assertEqual(paired(normal, still)[1]["suppressed"], 1)
         with self.assertRaisesRegex(ValueError, "save trajectory"):
             paired(normal, decode(capture(mode=2, saved_age=42)))
+
+
+    def test_ram_replay_pairs_prepared_work_and_exports_load(self):
+        result = paired(replay_capture(4), replay_capture(5))
+        self.assertTrue(result["diagnostic_only"])
+        self.assertTrue(result["complete"])
+        self.assertEqual(result["paired_frames"], 9)
+        self.assertEqual([w["lcd_media_delta"]["lcd"] for w in result["windows"]], [4, 1])
+
+    def test_ram_replay_uses_only_successful_common_prefix(self):
+        result = paired(replay_capture(4), replay_capture(5, stop=True))
+        self.assertFalse(result["complete"])
+        self.assertEqual(result["paired_frames"], 1)
+        self.assertEqual(result["windows"][1]["rejects"][0]["reject-at"], "return")
+        with self.assertRaisesRegex(ValueError, "prepared work differs"):
+            paired(replay_capture(4), replay_capture(5, change=True))
 
 
 if __name__ == "__main__":

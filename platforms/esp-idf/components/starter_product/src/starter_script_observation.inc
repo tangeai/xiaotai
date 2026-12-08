@@ -8,6 +8,9 @@ typedef struct {
     uint32_t frames, pixels, max_render_ms, p50_ms, p95_ms, max_gap_us;
     uint32_t call_generation, played, dropped, write_failed, dma_gaps, dma_gap_us;
     bool cpu_valid;
+#ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
+    bool diagnostic_replay;
+#endif
 } script_observation_t;
 
 static portMUX_TYPE s_script_observation_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -44,6 +47,9 @@ static void script_publish_observation(const starter_media_status_t *media)
     if (s_script_metrics_reset) script_metrics_begin(now,media);
     script_observation_t sample={
         .app=starter_script_observe(),
+#ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
+        .diagnostic_replay=starter_script_compare_replaying(),
+#endif
         .sampled_us=now,
         .window_us=s_script_metrics_generation?now-s_script_metrics.start_us:0,
         .boot=s_script_observation_boot,.sequence=++s_script_observation_seq,
@@ -73,6 +79,13 @@ static void script_publish_observation(const starter_media_status_t *media)
         }
     }
 #endif
+#ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
+    starter_script_compare_load((starter_script_compare_load_t){
+        .sampled_us=now,.metrics_generation=sample.metrics_generation,
+        .frames=sample.frames,.pixels=sample.pixels,.call_generation=sample.call_generation,
+        .played=sample.played,.dropped=sample.dropped,.write_failed=sample.write_failed,.dma_gaps=sample.dma_gaps,
+    });
+#endif
     portENTER_CRITICAL(&s_script_observation_mux);
     s_script_observation=sample;
     portEXIT_CRITICAL(&s_script_observation_mux);
@@ -98,6 +111,9 @@ esp_err_t starter_product_script_status(bool reset_metrics)
     if (!ready) return ESP_OK;
 
     starter_script_print_observation(&sample.app);
+#ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
+    printf("script-replay active=%u\n",sample.diagnostic_replay);
+#endif
     const unsigned caps=MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT;
     char cpu_us[24]="na";
     if (sample.cpu_valid)

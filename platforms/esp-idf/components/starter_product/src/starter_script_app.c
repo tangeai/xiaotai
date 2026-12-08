@@ -84,6 +84,7 @@ typedef struct {
 #ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
     unsigned comparison_mode;
     uint32_t comparison_id;
+    unsigned replay_index;
 #endif
 } script_frame_job_t;
 static script_frame_job_t s_frame_job;
@@ -506,6 +507,7 @@ static void close_worker_vm(void)
 {
 #ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
     script_engine_close(&s_compare_empty);
+    script_engine_close(&s_compare_replay);
 #endif
     if (atomic_exchange(&s_exit_requested,false) && s_vm.engine.language) {
         const lua_app_input_t input={.x=-1,.y=-1,.remote=-1,.lifecycle=SCRIPT_EXIT};
@@ -544,6 +546,16 @@ static void prepare_steady_frame(void)
     s_frame_result.timing=(script_frame_timing_t){0};
     s_frame_result.result=LUA_APP_EXPIRED;
     s_worker_dispatch.clock=(starter_script_profile_report_t){0};
+#ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
+    if (compare_is_replay(s_frame_job.comparison_mode)) {
+        if (!s_frame_result.skipped) compare_replay_step();
+        s_worker_dispatch.end_core=esp_cpu_get_core_id();
+        s_worker_dispatch.done=now_us(NULL);
+        publish_worker_result(SCRIPT_FRAME_RUNNING,SCRIPT_FRAME_READY);
+        return;
+    }
+    if (s_compare_replay.language) script_engine_close(&s_compare_replay);
+#endif
     if (!s_frame_result.skipped) {
         lua_app_input_t input=s_frame_job.input;
         input.names=s_frame_job.names;
@@ -1240,6 +1252,9 @@ bool starter_script_draw(lv_event_t *event)
     lv_draw_rect_dsc_init(&style);
     style.bg_opa = LV_OPA_COVER;
     const app_frame_t *frame = &s_frames[s_front];
+#ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
+    if (s_compare_preview_visible) frame=&s_compare_preview;
+#endif
     for (size_t i = 0; i < frame->count; ++i) {
         const app_shape_t *shape = &frame->scene[i];
         lv_area_t area = shape_area(shape, &canvas);
@@ -1306,6 +1321,9 @@ void starter_script_pointer(lv_event_t *event)
     }
     lv_indev_t *pointer=lv_indev_get_act();
     if (!pointer || lv_indev_get_type(pointer)!=LV_INDEV_TYPE_POINTER) return;
+#ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
+    if (compare_replay_requested()) compare_finish("touch");
+#endif
     lv_point_t point;
     lv_area_t area;
     lv_indev_get_point(pointer,&point);

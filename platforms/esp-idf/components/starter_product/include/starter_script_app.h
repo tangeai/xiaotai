@@ -47,6 +47,12 @@ typedef struct {
 } starter_script_observation_t;
 starter_script_observation_t starter_script_observe(void);
 #ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
+typedef struct {
+    uint64_t sampled_us;
+    uint32_t metrics_generation, frames, pixels, call_generation, played, dropped, write_failed, dma_gaps;
+} starter_script_compare_load_t;
+bool starter_script_compare_replaying(void);
+void starter_script_compare_load(starter_script_compare_load_t sample);
 esp_err_t starter_script_compare(const char *mode,unsigned seconds);
 esp_err_t starter_script_compare_dump(unsigned offset);
 #endif

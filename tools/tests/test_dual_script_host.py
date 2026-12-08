@@ -109,6 +109,8 @@ class DualScriptHost(unittest.TestCase):
             (product_src / "starter_script_steady.inc").read_text(),
         ]))
         generated = work / "script_console_production.inc"
+        compare_load = header[header.index("typedef struct {\n    uint64_t sampled_us;"):
+                              header.index("esp_err_t starter_script_compare(const char *mode")]
         app_sources = [function(app, name) for name in app_functions]
         if lua_only:
             app_sources.insert(0, function(app, "unsupported_upload"))
@@ -118,7 +120,7 @@ class DualScriptHost(unittest.TestCase):
             "static script_compiled_key_t s_load_key; static bool s_load_compiled;",
             function(app,"open_startup_app"),
             (product_src / "starter_script_trial.inc").read_text(),
-            app_sample, switch[start:end], metrics, observation,
+            app_sample, compare_load if lua_only else "", switch[start:end], metrics, observation,
             *app_sources, function(console, "command_script_app")]))
         binary = work / "console-lifecycle"
         subprocess.run([*cc, *flags, "-DLUAI_MAXCCALLS=24", "-DXIAOTAI_LUA_GC_PROFILE",
