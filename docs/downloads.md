@@ -2,16 +2,15 @@
 
 [中文](downloads.md) · [English](downloads.en.md)
 
-当前统一发行：**v2.1.3 — 正式版**。历史归档见下方的 `v1.0.0` 和 `v1.1.0`。
-请从本页下载。按板卡命名的旧 Release 已删除。
+**v2.1.4** 提供 CoreS3-Lite 和立创实战派 ESP32-S3 原生鱼缸的手动下载，发布整片待实板复测。其余三板继续使用 **v2.1.3**。
 
-[发布说明、SHA-256 与已知问题](https://github.com/tangeai/xiaotai/releases/tag/v2.1.3) · [发布规范](development/release-policy.md)
+[v2.1.4 发布说明与 SHA-256](https://github.com/tangeai/xiaotai/releases/tag/v2.1.4) · [v2.1.3 五板发行](https://github.com/tangeai/xiaotai/releases/tag/v2.1.3) · [发布规范](development/release-policy.md)
 
-在电脑上用 Chrome 或 Edge 打开[小钛网页烧录工具](https://xiaotai.chat/web-flasher/)，选中开发板型号，再选与下载页一致的 `xiaotai` 发行版本。也可以从下表下载与板型、屏幕匹配的完整镜像，再用 **本地 BIN** 打开。
+在电脑上用 Chrome 或 Edge 打开[小钛网页烧录工具](https://xiaotai.chat/web-flasher/)。安装 v2.1.4 时，下载下表中与板型、屏幕匹配的完整镜像，再用 **本地 BIN** 打开。在线烧录目录和平台 OTA 保持现行版本。
 
 ESP32 镜像以 `_merged.bin` 结尾，BK7258 镜像以 `_all-app.bin` 结尾，两者都从 `0x0` 写入。ESP32 完整镜像会覆盖 NVS 中的 Wi-Fi 和绑定信息。BK7258 烧录前请备份原厂校准数据，避免全片擦除。
 
-五板均使用 TiRTC SDK 2.6.3，固件基础版本为 2.1.3。请按各板的内嵌版本核对启动日志。
+五板均使用 TiRTC SDK 2.6.3。请按各板的内嵌版本核对启动日志。
 
 <a id="lckfb-bk7258"></a>
 
@@ -37,7 +36,7 @@ ESP32 镜像以 `_merged.bin` 结尾，BK7258 镜像以 `_all-app.bin` 结尾，
 
 | 变体 | 内嵌固件版本 | 完整烧录 BIN |
 |---|---|---|
-| 默认 | `2.1.3+build.130` | [v2.1.3_lckfb-esp32s3_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v2.1.3/v2.1.3_lckfb-esp32s3_merged.bin) |
+| V1.0.1 / N16R8 / ST7789 | `2.1.4+build.133` | [v2.1.4_lckfb-esp32s3_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v2.1.4/v2.1.4_lckfb-esp32s3_merged.bin) |
 
 [烧录步骤与开发板指南](boards/lckfb-esp32s3/README.md)
 
@@ -69,7 +68,7 @@ M5Stack CoreS3-Lite / M5Stack CoreS3-Lite
 
 | 变体 | 内嵌固件版本 | 完整烧录 BIN |
 |---|---|---|
-| ILI9342C | `2.1.3+build.132` | [v2.1.3_m5stack-cores3-lite_ili9342c_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v2.1.3/v2.1.3_m5stack-cores3-lite_ili9342c_merged.bin) |
+| ILI9342C | `2.1.4+build.283` | [v2.1.4_m5stack-cores3-lite_ili9342c_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v2.1.4/v2.1.4_m5stack-cores3-lite_ili9342c_merged.bin) |
 
 [烧录步骤与开发板指南](boards/m5stack-cores3-lite/README.md)
 
@@ -106,7 +105,7 @@ M5Stack CoreS3-Lite / M5Stack CoreS3-Lite
 - [v1.0.0：五板历史完整 BIN](https://github.com/tangeai/xiaotai/releases/tag/v1.0.0)。
 - [v1.1.0：五板历史完整 BIN](https://github.com/tangeai/xiaotai/releases/tag/v1.1.0)。立创 S3 的 build.68 有已知 AI SDK 问题，已标记为预发布。
 
-归档保留实际内嵌版本与哈希，供复现历史使用；当前使用上方 v2.1.3。
+归档保留实际内嵌版本与哈希，供复现历史使用。请按上表选择对应板卡的固件版本。
 
 ## 二次开发
 

@@ -2,17 +2,17 @@
 
 [中文](downloads.md) · [English](downloads.en.md)
 
-Current distribution: **v2.1.3 — stable**. See the historical archives below for `v1.0.0` and `v1.1.0`. Download from this page. Older per-board Releases have been removed.
+**v2.1.4** provides manual downloads for the native aquarium on CoreS3-Lite and LCKFB ShiZhanPai ESP32-S3. The released full images await hardware retesting. The other three boards continue to use **v2.1.3**.
 
-[Release notes, SHA-256 and known issues](https://github.com/tangeai/xiaotai/releases/tag/v2.1.3) · [Release policy](development/release-policy.en.md)
+[v2.1.4 release notes and SHA-256](https://github.com/tangeai/xiaotai/releases/tag/v2.1.4) · [v2.1.3 five-board release](https://github.com/tangeai/xiaotai/releases/tag/v2.1.3) · [Release policy](development/release-policy.en.md)
 
-Open the [XiaoTai Web Flasher](https://xiaotai.chat/web-flasher/) in desktop Chrome or Edge. Select your board and the matching `xiaotai` release listed below, or choose **本地 BIN** (local BIN) to load a file from the table below.
+Open the [XiaoTai Web Flasher](https://xiaotai.chat/web-flasher/) in desktop Chrome or Edge. For v2.1.4, download the full image for your board and display from the tables, then choose **本地 BIN** (local BIN). The online flashing catalog and platform OTA remain unchanged.
 
 Use the complete image for your board and display variant. ESP32 files end in `_merged.bin` and BK7258 files in `_all-app.bin`. Both start at `0x0`.
 
 An ESP32 full image overwrites Wi-Fi and binding settings in NVS. For BK7258, back up the factory calibration data before flashing and avoid a full-chip erase.
 
-All five boards use TiRTC SDK 2.6.3 and firmware base version 2.1.3. Check the boot log against the embedded version for your board.
+All five boards use TiRTC SDK 2.6.3. Check the boot log against the embedded version for your board.
 
 <a id="lckfb-bk7258"></a>
 
@@ -38,7 +38,7 @@ All five boards use TiRTC SDK 2.6.3 and firmware base version 2.1.3. Check the b
 
 | Variant | Embedded firmware identity | Complete BIN |
 |---|---|---|
-| Default | `2.1.3+build.130` | [v2.1.3_lckfb-esp32s3_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v2.1.3/v2.1.3_lckfb-esp32s3_merged.bin) |
+| V1.0.1 / N16R8 / ST7789 | `2.1.4+build.133` | [v2.1.4_lckfb-esp32s3_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v2.1.4/v2.1.4_lckfb-esp32s3_merged.bin) |
 
 [Flashing and board guide](boards/lckfb-esp32s3/README.en.md)
 
@@ -70,7 +70,7 @@ For CoreS3-Lite **K128-Lite / ILI9342C**. Download the single complete image bel
 
 | Variant | Embedded firmware identity | Complete BIN |
 |---|---|---|
-| ILI9342C | `2.1.3+build.132` | [v2.1.3_m5stack-cores3-lite_ili9342c_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v2.1.3/v2.1.3_m5stack-cores3-lite_ili9342c_merged.bin) |
+| ILI9342C | `2.1.4+build.283` | [v2.1.4_m5stack-cores3-lite_ili9342c_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v2.1.4/v2.1.4_m5stack-cores3-lite_ili9342c_merged.bin) |
 
 [Flashing and board guide](boards/m5stack-cores3-lite/README.en.md)
 
@@ -107,7 +107,7 @@ For the **8 MiB Flash, dual-eye-display** board.
 - [v1.0.0: five historical complete BINs](https://github.com/tangeai/xiaotai/releases/tag/v1.0.0).
 - [v1.1.0: five historical complete BINs](https://github.com/tangeai/xiaotai/releases/tag/v1.1.0). LCKFB S3 build.68 has a known AI SDK issue; marked as a pre-release.
 
-Archives retain actual embedded versions and hashes. They are for historical reproduction; current use is v2.1.3 above.
+Archives retain actual embedded versions and hashes for historical reproduction. Use the table for your board when choosing firmware.
 
 ## Development
 
