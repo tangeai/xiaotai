@@ -91,9 +91,8 @@ static int fail(lua_State *vm, lua_app_result_t fault)
     return luaL_error(vm, "%s", lua_app_result_name(fault));
 }
 
-static lua_app_result_t execution_budget(const lua_app_t *app,unsigned quota)
+static lua_app_result_t execution_budget(const lua_app_t *app,unsigned quota,uint64_t now)
 {
-    uint64_t now=app->clock(app->clock_context);
     if (app->load) {
         unsigned limit=app->output && app->load->step_cpu_us?app->load->step_cpu_us:quota;
         return script_load_check(app->load,now,limit);
@@ -113,15 +112,16 @@ static void check_budget(lua_State *vm, lua_Debug *debug)
     if (++app->checks > STEP_CHECKS) fail(vm, LUA_APP_INSTRUCTIONS);
     script_load_stats_t *load=app->load;
     lua_app_result_t budget;
+    const uint64_t now=app->clock(app->clock_context);
     if (app->output && load && load->sections && load->step_cpu_us && load->probe_cpu && !load->cpu_missing &&
         load->cpu_elapsed<load->step_cpu_us/3 && !(app->checks&1U)) {
         /* Keep the instruction, cancellation and wall checks at every hook.
          * With measured headroom, defer only the CPU probe by 64 instructions.
          * The VM return still samples and enforces the full CPU limit. */
         ++load->wait_only_hooks;
-        budget=script_load_wait_check(load,app->clock(app->clock_context),load->step_cpu_us);
+        budget=script_load_wait_check(load,now,load->step_cpu_us);
     } else {
-        budget=execution_budget(app,app->output?SCRIPT_STEP_US:SCRIPT_LOAD_TOP_US);
+        budget=execution_budget(app,app->output?SCRIPT_STEP_US:SCRIPT_LOAD_TOP_US,now);
         if (load && load->observation && load->probe_cpu && !load->cpu_missing &&
             app->checks<=SCRIPT_HOOK_SAMPLES) {
             const unsigned index=app->checks-1;
@@ -130,7 +130,10 @@ static void check_budget(lua_State *vm, lua_Debug *debug)
         }
     }
     if (budget!=LUA_APP_OK) {
-        if (budget==LUA_APP_EXPIRED && load) load->hook_expired=true;
+        if (budget==LUA_APP_EXPIRED && load) {
+            load->hook_expired=true;
+            load->hook_expired_us=now;
+        }
         if (budget==LUA_APP_CPU_TIME && load) {
             load->reject_at=SCRIPT_REJECT_HOOK;
             load->reject_us=budget_sample(load->cpu_elapsed);
@@ -587,7 +590,7 @@ static lua_app_result_t result(lua_app_t *app, int rc, unsigned limit)
 #endif
         return LUA_APP_ERROR;
     }
-    return execution_budget(app,limit);
+    return execution_budget(app,limit,app->clock(app->clock_context));
 }
 
 lua_app_result_t lua_app_open_measured(lua_app_t *app,const lua_app_package_t *package,

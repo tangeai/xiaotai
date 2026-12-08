@@ -84,6 +84,7 @@ static lua_app_result_t timed_step(script_engine_t *engine,const lua_app_input_t
     timing->cpu_us=budget.cpu_elapsed;
     timing->templates=budget.templates;
     timing->hook_checks=budget.hook_checks;
+    timing->hook_expired_us=budget.hook_expired_us;
     timing->wait_only_hooks=budget.wait_only_hooks;
     timing->observation.reject_at=budget.reject_at;
     timing->observation.reject_us=budget.reject_us;

@@ -30,7 +30,7 @@ typedef enum {
     SCRIPT_EXPIRY_VM_RETURN, SCRIPT_EXPIRY_AFTER_CALL,
 } script_frame_expiry_t;
 typedef struct {
-    uint64_t wall_us, cpu_us;
+    uint64_t wall_us, cpu_us, hook_expired_us;
     script_frame_expiry_t expiry;
     bool has_cpu;
     unsigned quota_us, templates, hook_checks, wait_only_hooks;

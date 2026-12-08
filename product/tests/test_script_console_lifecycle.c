@@ -101,7 +101,7 @@ static app_package_t s_program;
 static active_app_t s_vm;
 static uint32_t s_steps, s_failures, s_max_step_us, s_max_attempt_us, s_wall_drops, s_wall_streak;
 static struct {uint32_t samples, missing, cpu_max_us, draw_max_us, frame_max_us;
-    uint32_t queue_max_us,publish_max_us,above_target,detail_frames;
+    uint32_t queue_max_us,ready_max_us,receive_max_us,publish_max_us,above_target,detail_frames;
     uint32_t binding_max_us,gc_max_us,template_max_us,template_builds;
     uint32_t visual_deferrals;
     size_t memory,peak;} s_frame_profile;
@@ -173,6 +173,19 @@ static size_t rom_size;
 static product_ui_event_t queue[2];
 static int64_t esp_timer_get_time(void) {return (int64_t)clock_us;}
 static void (*at_fixture_clock)(void);
+static bool admission_masked;
+typedef unsigned UBaseType_t;
+static UBaseType_t portSET_INTERRUPT_MASK_FROM_ISR(void)
+{
+    assert(!admission_masked);
+    admission_masked=true;
+    return 0;
+}
+static void portCLEAR_INTERRUPT_MASK_FROM_ISR(UBaseType_t mask)
+{
+    assert(admission_masked && mask==0);
+    admission_masked=false;
+}
 static uint64_t now_us(void *unused)
 {
     (void)unused;
@@ -219,6 +232,13 @@ static void (*before_worker_profile)(void);
 static void (*before_first_worker_probe)(void);
 static void (*in_worker_probe)(void);
 static void (*after_worker_profile)(void);
+void starter_script_profile_trace_prime(void) {}
+void starter_script_profile_trace_start(void) {}
+starter_script_switch_trace_t starter_script_profile_trace_snapshot(void)
+    {return (starter_script_switch_trace_t){0};}
+const char *starter_script_profile_task_label(uintptr_t handle)
+    {(void)handle;return "unknown";}
+
 bool starter_script_profile_begin(void)
 {
     if (before_worker_profile) before_worker_profile();
@@ -780,11 +800,14 @@ static void frame(unsigned engine,bool builtin,uint32_t generation)
         prepare_steady_frame();
         assert(s_frame_result.result==LUA_APP_OK);
         const unsigned steps=s_steps, before=saves;
+        const unsigned published=s_frame_profile.publish_max_us;
         const int32_t age=words[1];
         clock_us=s_frame_job.deadline-SCRIPT_UI_COMMIT_RESERVE_US;
         handoff_timer.callback(&handoff_timer);
         assert(handoff_timer.paused && s_steps==steps && s_wall_streak==1 &&
                words[1]==age && saves==before && !sends);
+        assert(s_frame_profile.publish_max_us==published &&
+               s_frame_profile.receive_max_us>=SCRIPT_PUBLISH_US-SCRIPT_UI_COMMIT_RESERVE_US);
     }
 
 #ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
@@ -980,7 +1003,7 @@ static void inject_1450_before_vm(void)
 {
     before_first_worker_probe=NULL;
     assert(atomic_load(&s_loader)==SCRIPT_FRAME_CLAIMED && !atomic_load(&s_frame_trace.entered));
-    clock_us=s_frame_job.deadline;
+    clock_us=script_frame_commit_deadline(s_frame_job.deadline);
     if (!starter_script_step())
         fprintf(stderr,"frame 1450: old UI stops an in-flight job before VM admission\n");
     assert(s_canvas && s_has_frame && atomic_load(&s_loader)==SCRIPT_FRAME_REVOKED);
@@ -989,12 +1012,13 @@ static void inject_1450_before_vm(void)
 
 static void stall_1450_at_admission(void)
 {
-    if (atomic_load(&s_loader)!=SCRIPT_FRAME_RUNNING || atomic_load(&s_frame_trace.entered)) return;
+    if (!admission_masked) return;
+    assert(atomic_load(&s_loader)==SCRIPT_FRAME_CLAIMED && !atomic_load(&s_frame_trace.entered));
     at_fixture_clock=NULL;
-    clock_us=s_frame_job.deadline;
+    clock_us=script_frame_commit_deadline(s_frame_job.deadline);
 }
 
-static void replay_1450_before_vm(bool stall_after_cas)
+static void replay_1450_before_vm(bool stall_at_final_sample)
 {
     s_pending_approval=0;
     s_compiled.size=0;
@@ -1016,19 +1040,65 @@ static void replay_1450_before_vm(bool stall_after_cas)
     assert(s_frame_job.input.ms==77906 && s_frame_job.words[1]==694);
     injected_work_wall=1;
     injected_work_cpu=500;
-    if (stall_after_cas) at_fixture_clock=stall_1450_at_admission;
+    if (stall_at_final_sample) at_fixture_clock=stall_1450_at_admission;
     else before_first_worker_probe=inject_1450_before_vm;
     prepare_steady_frame();
     assert(!at_fixture_clock && !before_first_worker_probe);
     assert(s_frame_result.skipped && atomic_load(&s_frame_trace.claimed) &&
            atomic_load(&s_frame_trace.released) && !atomic_load(&s_frame_trace.entered) &&
            !atomic_load(&s_frame_trace.returned));
-    if (!stall_after_cas) assert(atomic_load(&s_frame_trace.cutoff));
+    if (!stall_at_final_sample) assert(atomic_load(&s_frame_trace.cutoff));
     assert(starter_script_step() && s_front==front && s_steps==1 && s_vm.engine.language);
     assert(words[1]==state_before && saves==saves_before && sends==sends_before && controls==controls_before);
     release_canvas();
     psram_stack=false;
     puts("frame 1450 pre-VM expiry preserved committed state and never entered the VM");
+}
+
+static void inject_1649_lua_hook(void)
+{
+    if (atomic_load(&s_loader)!=SCRIPT_FRAME_RUNNING || s_vm.engine.lua.checks!=4) return;
+    assert(atomic_load(&s_frame_trace.entered) && !atomic_load(&s_frame_trace.returned));
+    at_fixture_clock=NULL;
+    clock_us=s_frame_job.deadline;
+}
+
+static void ready_1649_hook_expiry(void)
+{
+    s_pending_approval=0;
+    s_compiled.size=0;
+    queue_test_source();
+    assert(open_startup_app()==LUA_APP_OK && prepare_first_frame()==LUA_APP_OK);
+    s_load_result=LUA_APP_OK;
+    s_load_done=clock_us;
+    publish_startup();
+    assert(starter_script_step() && s_steps==1);
+    const unsigned front=s_front, sends_before=sends, controls_before=controls, saves_before=saves;
+    words[1]=1485;
+    s_frame_sequence=1648;
+    clock_us+=86649000;
+    s_started_us=clock_us-86649000;
+    queue_steady_frame(clock_us);
+    assert(s_frame_job.scope.sequence==1649 && s_frame_job.input.ms==86649);
+    assert(input_flags(&s_frame_job.input)==0);
+    clock_us=s_frame_job.queued+27299;
+    injected_work_wall=1;
+    injected_work_cpu=3444;
+    at_fixture_clock=inject_1649_lua_hook;
+    prepare_steady_frame();
+    assert(!at_fixture_clock && atomic_load(&s_loader)==SCRIPT_FRAME_READY);
+    assert(s_frame_result.result==LUA_APP_EXPIRED && s_frame_result.timing.expiry==SCRIPT_EXPIRY_HOOK &&
+           s_frame_result.timing.hook_expired_us>s_frame_job.deadline && s_frame_result.timing.cpu_us==3444);
+    const script_frame_trace_sample_t trace=frame_trace_sample();
+    assert(trace.claimed && trace.entered && trace.returned>trace.entered && trace.released>trace.returned);
+    clock_us=s_frame_job.queued+159355;
+    assert(!starter_script_step() && !s_canvas && s_script_fault);
+    assert(s_frame_profile.queue_max_us==27300 && s_frame_profile.receive_max_us>=159356 &&
+           s_frame_profile.ready_max_us>150000 && s_frame_profile.publish_max_us==0);
+    assert(s_front==front && s_steps==1 && words[1]==1485 &&
+           sends==sends_before && controls==controls_before && saves==saves_before);
+    psram_stack=false;
+    puts("frame 1649: fourth Lua hook expiry retains READY timestamps and discards all outputs");
 }
 
 static void stop_1450_after_vm(void)
@@ -1373,6 +1443,7 @@ int main(int argc,char **argv)
     replay_1450_before_vm(false);
     replay_1450_before_vm(true);
     run_1450_cancel_boundaries();
+    ready_1649_hook_expiry();
     puts("Lua-only console replay: nonempty save, real Lua upload, MicroPython rejected before write, restart and rollback");
 #else
     assert(!fclose(sequence) && writes==3 && boots==3 && saves==6 && words[1]>=5);

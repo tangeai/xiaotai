@@ -114,6 +114,9 @@ static EXT_RAM_BSS_ATTR struct {
     unsigned start_core,end_core;
     bool near_detail;
     starter_script_profile_report_t clock;
+#ifdef XIAOTAI_SCRIPT_LUA_ONLY
+    starter_script_switch_trace_t switches;
+#endif
 } s_worker_dispatch;
 enum {
     SCRIPT_COST_NEAR_US=5000, SCRIPT_COST_ARM_US=4500, SCRIPT_COST_DETAIL_SPACING=8,
@@ -136,7 +139,7 @@ static bool s_active_rom_entry;
 static bool s_visual_deferred_last;
 static struct {
     uint32_t samples, missing, cpu_max_us, draw_max_us, frame_max_us;
-    uint32_t queue_max_us,publish_max_us,above_target,detail_frames;
+    uint32_t queue_max_us,ready_max_us,receive_max_us,publish_max_us,above_target,detail_frames;
     uint32_t binding_max_us,gc_max_us,template_max_us,template_builds;
     uint32_t visual_deferrals;
     size_t memory,peak;
@@ -606,27 +609,58 @@ static void log_frame_stage(const char *event,unsigned stage,script_frame_trace_
 
 static void trace_frame_stage(const char *event,unsigned stage)
 {
-    log_frame_stage(event,stage,frame_trace_sample());
+    script_frame_trace_sample_t trace=frame_trace_sample();
+    if (stage==SCRIPT_FRAME_REVOKED) trace.entered=0;
+    log_frame_stage(event,stage,trace);
 }
 
 static bool admit_steady_vm(void)
 {
-    const uint64_t before=now_us(NULL);
     const uint64_t cutoff=script_frame_commit_deadline(s_frame_job.deadline);
-    if (before>=cutoff) return false;
-    unsigned expected=SCRIPT_FRAME_CLAIMED;
-    if (!atomic_compare_exchange_strong(&s_loader,&expected,SCRIPT_FRAME_RUNNING)) return false;
-    /* A scheduler switch may separate the first clock read and the CAS. */
+    /* Prevent a local task switch between the final clock sample and the
+     * ownership transfer. The other core can still win revocation via CAS. */
+    const UBaseType_t mask=portSET_INTERRUPT_MASK_FROM_ISR();
     const uint64_t entered=now_us(NULL);
-    if (entered>=cutoff || atomic_load(&s_loader)!=SCRIPT_FRAME_RUNNING) return false;
-    atomic_store(&s_frame_trace.entered,frame_stamp(entered));
-    return true;
+    bool admitted=false;
+    if (entered<cutoff) {
+        unsigned expected=SCRIPT_FRAME_CLAIMED;
+        /* A RUNNING witness must already include its admission stamp. A
+         * revocation log never treats this staged value as admission. */
+        atomic_store(&s_frame_trace.entered,frame_stamp(entered));
+        admitted=atomic_compare_exchange_strong(&s_loader,&expected,SCRIPT_FRAME_RUNNING);
+        if (!admitted) atomic_store(&s_frame_trace.entered,0);
+    }
+    portCLEAR_INTERRUPT_MASK_FROM_ISR(mask);
+    return admitted;
 }
 
 static void left_steady_vm(void)
 {
     atomic_store(&s_frame_trace.returned,frame_stamp(now_us(NULL)));
 }
+
+#ifdef XIAOTAI_SCRIPT_LUA_ONLY
+static void log_worker_switches(uint32_t sequence,uint32_t entry,
+                                const starter_script_switch_trace_t *trace)
+{
+    char spans[580]={0};
+    size_t used=0;
+    for (unsigned i=0;i<trace->count;++i) {
+        const starter_script_switch_span_t *span=&trace->span[i];
+        const int added=snprintf(spans+used,sizeof(spans)-used,
+            "%s%s@%" PRIxPTR ":%" PRIu32 "+%" PRIu32,
+            i?",":"",starter_script_profile_task_label(span->handle),span->handle,span->at_us,span->span_us);
+        if (added<0 || (size_t)added>=sizeof(spans)-used) break;
+        used+=(size_t)added;
+    }
+    ESP_LOGW(TAG,"script-switch-trace seq=%" PRIu32 " entry=%" PRIu32
+        " core=1 window-us=%" PRIu32 " count=%u overflow=%" PRIu32 " overflow-us=%" PRIu32
+        " longest=%s@%" PRIxPTR ":%" PRIu32 "+%" PRIu32 " spans=%s",
+        sequence,entry,trace->window_us,trace->count,trace->overflow,trace->overflow_us,
+        starter_script_profile_task_label(trace->longest.handle),trace->longest.handle,
+        trace->longest.at_us,trace->longest.span_us,spans);
+}
+#endif
 
 static void publish_steady_result(void)
 {
@@ -640,9 +674,15 @@ static void publish_steady_result(void)
              * worker has closed its VM and relinquished the mailbox. */
             const uint64_t queued=s_frame_job.queued;
             script_frame_trace_sample_t trace=frame_trace_sample();
+#ifdef XIAOTAI_SCRIPT_LUA_ONLY
+            const starter_script_switch_trace_t switches=s_worker_dispatch.switches;
+#endif
             close_worker_vm();
             trace.released=(unsigned)(now_us(NULL)-queued)+1;
             log_frame_stage("worker-closed",stage,trace);
+#ifdef XIAOTAI_SCRIPT_LUA_ONLY
+            log_worker_switches(trace.sequence,trace.entry,&switches);
+#endif
             return;
         }
         if (stage==SCRIPT_FRAME_REVOKED) {
@@ -674,6 +714,11 @@ static void prepare_steady_frame(void)
     s_frame_result.timing=(script_frame_timing_t){0};
     s_frame_result.result=LUA_APP_EXPIRED;
     s_worker_dispatch.clock=(starter_script_profile_report_t){0};
+#ifdef XIAOTAI_SCRIPT_LUA_ONLY
+    s_worker_dispatch.switches.count=s_worker_dispatch.switches.window_us=0;
+    s_worker_dispatch.switches.overflow=s_worker_dispatch.switches.overflow_us=0;
+    s_worker_dispatch.switches.longest=(starter_script_switch_span_t){0};
+#endif
 #ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
     if (compare_is_replay(s_frame_job.comparison_mode)) {
         if (!s_frame_result.skipped && admit_steady_vm()) {
@@ -692,6 +737,9 @@ static void prepare_steady_frame(void)
         input.names=s_frame_job.names;
         const bool sampled=starter_script_profile_begin();
         s_vm.engine.probe_cpu=sampled?starter_script_profile_us:NULL;
+#ifdef XIAOTAI_SCRIPT_LUA_ONLY
+        if (sampled) starter_script_profile_trace_start();
+#endif
         const unsigned detail=atomic_load(&s_frame_detail);
         const bool sparse_due=detail==SCRIPT_DETAIL_SPARSE &&
             (sequence==1 || sequence-s_last_frame_detail>=SCRIPT_COST_DETAIL_SPACING);
@@ -708,6 +756,10 @@ static void prepare_steady_frame(void)
         s_frame_result.skipped=s_frame_result.timing.expiry==SCRIPT_EXPIRY_BEFORE_CALL;
         if (sampled) {
             s_worker_dispatch.clock=starter_script_profile_report();
+#ifdef XIAOTAI_SCRIPT_LUA_ONLY
+            if (s_frame_result.result!=LUA_APP_OK || s_frame_result.timing.wall_us>=80000)
+                s_worker_dispatch.switches=starter_script_profile_trace_snapshot();
+#endif
             starter_script_profile_end();
         }
     }
@@ -754,6 +806,9 @@ static bool allow_cold_reopen(lua_app_result_t result)
 
 static lua_app_result_t open_startup_app(void)
 {
+#ifdef XIAOTAI_SCRIPT_LUA_ONLY
+    starter_script_profile_trace_prime();
+#endif
     lua_app_package_t program=s_load_program;
     const bool packed_match=match_packed_aquarium_rom(&program);
     if (packed_match) select_rom_program(&program);
@@ -1522,7 +1577,8 @@ starter_script_observation_t starter_script_observe(void)
         .visual_deferrals=s_frame_profile.visual_deferrals,
         .cpu_max_us=s_frame_profile.cpu_max_us,.draw_max_us=s_frame_profile.draw_max_us,
         .frame_max_us=s_frame_profile.frame_max_us,.state0=s_words[0],.state1=s_words[1],
-        .queue_max_us=s_frame_profile.queue_max_us,.publish_max_us=s_frame_profile.publish_max_us,
+        .queue_max_us=s_frame_profile.queue_max_us,.ready_max_us=s_frame_profile.ready_max_us,
+        .receive_max_us=s_frame_profile.receive_max_us,.publish_max_us=s_frame_profile.publish_max_us,
         .above_target=s_frame_profile.above_target,.detail_frames=s_frame_profile.detail_frames,
         .binding_max_us=s_frame_profile.binding_max_us,.gc_max_us=s_frame_profile.gc_max_us,
         .template_max_us=s_frame_profile.template_max_us,.template_builds=s_frame_profile.template_builds,
@@ -1558,10 +1614,11 @@ void starter_script_print_observation(const starter_script_observation_t *sample
            sample->cpu_max_us,sample->draw_max_us,sample->frame_max_us,SCRIPT_FRAME_HOLD_LIMIT);
     printf("script-visual deferred=%" PRIu32 "\n",sample->visual_deferrals);
     printf("script-worker queue-max-us=%" PRIu32 " publish-max-us=%" PRIu32
+           " ready-max-us=%" PRIu32 " receive-max-us=%" PRIu32
            " above-3ms=%" PRIu32 " detail=%" PRIu32 " binding-max-us=%" PRIu32
            " gc-max-us=%" PRIu32 " template-max-us=%" PRIu32 " templates=%" PRIu32
            " hard-cpu-us=%u publish-limit-us=%u\n",sample->queue_max_us,sample->publish_max_us,
-           sample->above_target,sample->detail_frames,sample->binding_max_us,sample->gc_max_us,
+           sample->ready_max_us,sample->receive_max_us,sample->above_target,sample->detail_frames,sample->binding_max_us,sample->gc_max_us,
            sample->template_max_us,sample->template_builds,SCRIPT_WORK_CPU_US,SCRIPT_PUBLISH_US);
 }
 #else

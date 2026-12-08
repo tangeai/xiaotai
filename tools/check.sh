@@ -11,6 +11,7 @@ python3 "$repo_dir/tools/tests/test_script_app.py"
 python3 "$repo_dir/tools/tests/test_script_display_compare.py"
 python3 "$repo_dir/tools/tests/test_lua_app.py"
 python3 "$repo_dir/tools/tests/test_dual_script_host.py"
+python3 "$repo_dir/tools/tests/test_esp_script_profile.py"
 
 bash "$repo_dir/tools/tests/test_esp_idf_activation.sh"
 python3 "$repo_dir/tools/tests/test_board_registry.py"

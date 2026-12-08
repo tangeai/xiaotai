@@ -40,13 +40,17 @@ class ScriptAppTest(unittest.TestCase):
 #define portNUM_PROCESSORS 2
 #define CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ 240
 typedef int BaseType_t;
-typedef struct {uint32_t residency_us,tick_us,probe_cycles,probe_reads;} starter_script_profile_report_t;
+typedef struct {uint32_t residency_us,tick_us,probe_cycles,probe_reads,offcore_us,switch_boundaries;} starter_script_profile_report_t;
 typedef void *TaskHandle_t;
 typedef unsigned UBaseType_t;
 static TaskHandle_t volatile pxCurrentTCBs[2];
 static _Atomic(TaskHandle_t) s_owner;
 static _Atomic uint32_t s_run_us[2];
-static uint32_t s_since[2];
+static uint32_t s_since[2],s_profile_started;
+static _Atomic uint32_t s_switch_boundaries[2];
+static bool s_trace_active;
+static void trace_switch(TaskHandle_t before,TaskHandle_t after,TaskHandle_t owner,uint32_t out,uint32_t in)
+    {(void)before;(void)after;(void)owner;(void)out;(void)in;assert(!s_trace_active);}
 static _Atomic uint32_t s_tick_us[2],s_probe_cycles[2],s_probe_reads[2];
 static starter_script_profile_report_t s_recent;
 static unsigned active_core,masked,tick_cost;
@@ -106,7 +110,8 @@ static void replay_steady_clock(uint32_t wall,uint32_t residency,uint32_t probes
     assert(starter_script_profile_us(NULL)-baseline==cpu);
     const starter_script_profile_report_t r=starter_script_profile_report();
     assert(r.residency_us==residency && r.tick_us==tick_cost &&
-           r.probe_reads==probes && r.probe_cycles==cycles);
+           r.probe_reads==probes && r.probe_cycles==cycles &&
+           r.offcore_us==wall-residency && r.switch_boundaries==1);
     assert((cpu-uncounted>6000)==(uncounted==0));
     starter_script_profile_end();
 }

@@ -118,6 +118,7 @@ typedef struct {
     script_load_phase_t phase;
     unsigned step_cpu_us, step_wall_us, compile_cpu_us, templates, hook_checks, compile_allocations;
     unsigned wait_only_hooks;
+    uint64_t hook_expired_us;
     script_reject_at_t reject_at;
     uint16_t reject_us;
     script_cpu_sections_t *sections;

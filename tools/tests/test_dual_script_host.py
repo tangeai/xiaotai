@@ -105,8 +105,10 @@ class DualScriptHost(unittest.TestCase):
             *(function(app, name) for name in (
                 "flush_script_saves", "service_script_saves", "sample_startup_input", "submit_startup",
                 "finish_startup", "publish_worker_result", "publish_startup", "prepare_first_frame",
-                "frame_stamp", "frame_trace_sample", "log_frame_stage", "trace_frame_stage", "admit_steady_vm", "left_steady_vm", "publish_steady_result",
-                "prepare_steady_frame", "starter_script_consent", "starter_script_attach")),
+                "frame_stamp", "frame_trace_sample", "log_frame_stage", "trace_frame_stage", "admit_steady_vm", "left_steady_vm")),
+            "#ifdef XIAOTAI_SCRIPT_LUA_ONLY", function(app, "log_worker_switches"), "#endif",
+            *(function(app, name) for name in (
+                "publish_steady_result", "prepare_steady_frame", "starter_script_consent", "starter_script_attach")),
             (product_src / "starter_script_steady.inc").read_text().replace(
                 '#include "starter_script_damage.inc"', (product_src / "starter_script_damage.inc").read_text()),
         ]))

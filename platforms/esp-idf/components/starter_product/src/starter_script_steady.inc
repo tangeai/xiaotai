@@ -171,6 +171,8 @@ static unsigned commit_steady_frame(uint64_t now)
     if (compare_suppresses_display(now)) return COMPARE_SUPPRESSED;
 #endif
     ++s_steps;
+    const uint32_t age=now-s_frame_job.queued;
+    if (age>s_frame_profile.publish_max_us) s_frame_profile.publish_max_us=age;
     const uint64_t draw_started=now_us(NULL);
     invalidate_frame_diff(old,next);
     s_front^=1U;
@@ -243,7 +245,9 @@ static void record_worker_profile(uint64_t now)
     s_frame_profile.memory=s_worker_memory;
     s_frame_profile.peak=s_worker_peak;
     if (queue>s_frame_profile.queue_max_us) s_frame_profile.queue_max_us=queue;
-    if (age>s_frame_profile.publish_max_us) s_frame_profile.publish_max_us=age;
+    const unsigned ready=atomic_load(&s_frame_trace.released);
+    if (ready && ready-1>s_frame_profile.ready_max_us) s_frame_profile.ready_max_us=ready-1;
+    if (age>s_frame_profile.receive_max_us) s_frame_profile.receive_max_us=age;
     if (timing->wall_us>s_max_attempt_us) s_max_attempt_us=timing->wall_us;
     if (s_frame_result.skipped) return;
     if (timing->has_cpu) {
@@ -321,6 +325,11 @@ static void trace_steady_cost(bool failed)
              s->us[SCRIPT_CPU_BINDINGS],s->samples[SCRIPT_CPU_BINDINGS],
              s->us[SCRIPT_CPU_TEMPLATES],s->samples[SCRIPT_CPU_TEMPLATES],
              s->us[SCRIPT_CPU_GC],s->samples[SCRIPT_CPU_GC],s->us[SCRIPT_CPU_ALLOC],s->samples[SCRIPT_CPU_ALLOC]);
+    if (failed)
+        ESP_LOGI(TAG,"script-worker-clock seq=%" PRIu32 " hook-expired-age-us=%" PRIu64
+                 " offcore-us=%" PRIu32 " switch-boundaries=%" PRIu32 " cpu-valid=%u",
+                 s_frame_job.scope.sequence,t->hook_expired_us?t->hook_expired_us-s_frame_job.queued:0,
+                 clock->offcore_us,clock->switch_boundaries,t->has_cpu);
     ESP_LOGI(TAG,"script-cost-work seq=%" PRIu32 " draw-us=%" PRIu64 "/%u"
              " calls vm=%u draw=%u binds=%u templates=%u gc=%u alloc=%u near-detail=%u wait-only-hooks=%u",
              s_frame_job.scope.sequence,s->us[SCRIPT_CPU_DRAW],s->samples[SCRIPT_CPU_DRAW],
@@ -328,6 +337,16 @@ static void trace_steady_cost(bool failed)
              s->calls[SCRIPT_CPU_TEMPLATES],s->calls[SCRIPT_CPU_GC],s->calls[SCRIPT_CPU_ALLOC],
              s_worker_dispatch.near_detail,t->wait_only_hooks);
     if (failed) trace_input_tail();
+}
+
+static void report_ready_switches(bool failed)
+{
+#ifdef XIAOTAI_SCRIPT_LUA_ONLY
+    if (!s_frame_result.skipped && (failed || s_frame_result.timing.wall_us>=80000))
+        log_worker_switches(s_frame_result.scope.sequence,s_frame_result.scope.entry,&s_worker_dispatch.switches);
+#else
+    (void)failed;
+#endif
 }
 
 static bool receive_steady_frame(void)
@@ -339,6 +358,10 @@ static bool receive_steady_frame(void)
     record_worker_profile(now);
     const lua_app_result_t result=s_frame_result.result;
     if (result!=LUA_APP_OK && !s_frame_result.skipped) {
+        if (now>=s_frame_job.deadline && !atomic_load(&s_frame_trace.cutoff))
+            atomic_store(&s_frame_trace.cutoff,frame_stamp(now));
+        trace_frame_stage(result==LUA_APP_EXPIRED?"ready-expired":"ready-error",SCRIPT_FRAME_READY);
+        report_ready_switches(true);
 #ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
         compare_record(now,COMPARE_REJECTED);
 #endif
@@ -360,12 +383,14 @@ static bool receive_steady_frame(void)
 #ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
         compare_record(now,COMPARE_REJECTED);
 #endif
+        report_ready_switches(true);
         trace_steady_handoff(now,false);
         trace_steady_cost(true);
         return stop_steady_frame("frame-conflict");
     }
     if (s_frame_job.input.lifecycle==SCRIPT_PAUSE && !s_frame_result.skipped) {
         /* A matching lifecycle notification has no commit-side effects. */
+        report_ready_switches(false);
         atomic_store(&s_loader,SCRIPT_LOADER_ACTIVE);
         return true;
     }
@@ -388,10 +413,12 @@ static bool receive_steady_frame(void)
             s_frame_job.deadline,scope,quiet,s_script_paused);
     }
     if (decision!=SCRIPT_COMMIT) {
-        if (publish>=s_frame_job.deadline && !atomic_load(&s_frame_trace.cutoff)) {
+        if (publish>=script_frame_commit_deadline(s_frame_job.deadline) &&
+                !atomic_load(&s_frame_trace.cutoff)) {
             atomic_store(&s_frame_trace.cutoff,frame_stamp(publish));
             trace_frame_stage("late-result",SCRIPT_FRAME_READY);
         }
+        report_ready_switches(decision==SCRIPT_STOP);
         trace_steady_handoff(now,quiet);
         ESP_LOGI(TAG,"script-publication seq=%" PRIu32 " decision=%s age-us=%" PRIu64 " scope=%u",
                  s_frame_job.scope.sequence,decision==SCRIPT_KEEP?"hold":"reject",
@@ -408,6 +435,7 @@ static bool receive_steady_frame(void)
     s_wall_streak=0;
     if (s_frame_result.timing.wall_us>s_max_step_us) s_max_step_us=s_frame_result.timing.wall_us;
     const unsigned presentation=commit_steady_frame(publish);
+    report_ready_switches(false);
 #ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
     compare_record(now,presentation);
     if (!s_frame_job.comparison_mode)
@@ -454,9 +482,9 @@ static bool service_steady_frame(void)
         return hold_steady_frame("queue-miss-streak");
     }
     if (stage==SCRIPT_FRAME_QUEUED) return s_has_frame;
-    if (stage==SCRIPT_FRAME_CLAIMED && now>=s_frame_job.deadline) {
-        atomic_store(&s_frame_trace.cutoff,frame_stamp(now));
+    if (stage==SCRIPT_FRAME_CLAIMED && now>=script_frame_commit_deadline(s_frame_job.deadline)) {
         if (atomic_compare_exchange_strong(&s_loader,&stage,SCRIPT_FRAME_REVOKED)) {
+            atomic_store(&s_frame_trace.cutoff,frame_stamp(now));
             trace_frame_stage("cutoff-pre-vm",SCRIPT_FRAME_REVOKED);
 #ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
             if (compare_is_replay(s_frame_job.comparison_mode)) {
