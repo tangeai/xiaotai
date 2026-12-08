@@ -326,4 +326,5 @@ int main(int argc,char **argv)
     print_measurement("legacy-touch-step",touch_legacy);
     print_measurement("pair-touch-steps",touch_pair);
     print_measurement("slice-touch-commit-node",touch_slice);
+    return 0;
 }

@@ -1,5 +1,6 @@
 """Offline aquarium scene asset compiled into host renderer data."""
 from pathlib import Path
+import struct
 import sys
 
 
@@ -102,6 +103,12 @@ def aquarium():
 
 if __name__ == "__main__":
     expressions,nodes=aquarium()
+    if len(sys.argv)==4 and sys.argv[2]=="--lua-asset":
+        ops=("CONST","WORD","ADD","SUB","MUL","DIV","MOD","MASK","LT","CHOOSE")
+        data=b"SCN1"+struct.pack("<HH",len(expressions),len(nodes))
+        data+=b"".join(struct.pack("<Biii",ops.index(op),a,b,c) for op,a,b,c in expressions)
+        data+=b"".join(struct.pack("<6HB",*node) for node in nodes)
+        Path(sys.argv[3]).write_text('return "'+"".join(f"\\{byte:03d}" for byte in data)+'"\n')
     expr = "".join(f"    {{SC_{op}, {a}, {b}, {c}}},\n" for op,a,b,c in expressions)
     rects = "".join("    {"+", ".join(map(str,node))+"},\n" for node in nodes)
     Path(sys.argv[1]).write_text(f"static const scene_expr_t aquarium_expr[]={{\n{expr}}};\n"

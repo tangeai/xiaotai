@@ -2,6 +2,7 @@
 from pathlib import Path
 import os
 import shlex
+import struct
 import subprocess
 import sys
 import tempfile
@@ -30,7 +31,9 @@ class AquariumSceneSlice(unittest.TestCase):
             subprocess.run([sys.executable,TOOLS/"firmware/aquarium_checkpoint_package.py",
                             APPS/"aquarium_checkpoint.lua",work/"checkpoint.xsa",
                             "--business",business,"--render",render],check=True)
-            subprocess.run([sys.executable,TOOLS/"tests/aquarium_scene_spec.py",work/"scene-data.inc"],check=True)
+            asset=work/"scene-asset.lua"
+            subprocess.run([sys.executable,TOOLS/"tests/aquarium_scene_spec.py",work/"scene-data.inc",
+                            "--lua-asset",asset],check=True)
             adapter=ROOT/"platforms/esp-idf/components/starter_product/src"
             app=(adapter/"starter_script_app.c").read_text()
             (work/"scene-damage.inc").write_text("\n".join(
@@ -41,6 +44,13 @@ class AquariumSceneSlice(unittest.TestCase):
                 chunk=module.with_suffix(".luac")
                 subprocess.run([compiler,module,chunk],check=True)
                 chunks.append(chunk)
+            compiled_asset=asset.with_suffix(".luac")
+            subprocess.run([compiler,asset,compiled_asset],check=True)
+            business_chunk=chunks[1].read_bytes()
+            asset_chunk=compiled_asset.read_bytes()
+            bundle=work/"scene-experiment.luapack"
+            bundle.write_bytes(struct.pack("<4sII",b"SCP1",len(business_chunk),len(asset_chunk))
+                               +business_chunk+asset_chunk)
 
             runtime=[SOURCE/f"xiaotai_{component}.c" for component in ("lua_app","script_host","script_engine")]
             target=TOOLS/"tests/test_aquarium_scene_slice.c"
@@ -61,6 +71,12 @@ class AquariumSceneSlice(unittest.TestCase):
                 subprocess.run([*cc,*options,*defines,*inputs,*runtime,target,"-pthread","-lm","-o",replay],check=True)
                 print(f"scene replay pass={label}",flush=True)
                 subprocess.run([replay,*chunks],check=True,timeout=30)
+            for label,defines in (("unified-total",[]),("unified-stages",["-DSCENE_COST_STAGES"])):
+                replay=work/label
+                subprocess.run([*cc,*options,*defines,*lua,*runtime,TOOLS/"tests/test_aquarium_scene_costs.c",
+                                "-pthread","-lm","-o",replay],check=True)
+                print(f"scene cost pass={label}",flush=True)
+                subprocess.run([replay,*chunks[:2],bundle],check=True,timeout=30)
 
 
 if __name__=="__main__":
