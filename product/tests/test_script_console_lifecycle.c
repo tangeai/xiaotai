@@ -14,6 +14,7 @@
 #define CONFIG_STARTER_LUA_APP 1
 #define CONFIG_STARTER_AQUARIUM 1
 #define SCRIPT_NAMESPACE "scriptdual"
+#define EXT_RAM_BSS_ATTR
 #define APP_PACKAGE_MAX LUA_APP_PACKAGE_MAX
 #define ESP_LOGI(tag, ...) ((void)0)
 #define ESP_LOGE(tag, ...) ((void)0)
@@ -92,6 +93,7 @@ static void *s_save_queue[SCRIPT_ROUTES]={&save_writes[0],&save_writes[1]}, *s_s
 typedef void *QueueHandle_t;
 static unsigned saves,reads,save_notices;
 static bool psram_stack,fail_read,fail_write,truncate_read;
+static bool esp_ptr_internal(const void *data) {return data==&s_upload;}
 static bool esp_task_stack_is_sane_cache_disabled(void) {return !psram_stack;}
 static const char *esp_err_to_name(esp_err_t code) {(void)code;return "fixture";}
 static void xQueueOverwrite(void *handle,const void *value)

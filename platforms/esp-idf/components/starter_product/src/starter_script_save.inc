@@ -13,10 +13,10 @@ typedef struct {
     esp_err_t status;
 } script_save_reply_t;
 
-static QueueHandle_t s_save_reads,s_save_replies;
-static bool s_save_ready;
-static starter_script_route_t s_save_owner=SCRIPT_ROUTES;
-static script_save_request_t s_save_request;
+static EXT_RAM_BSS_ATTR QueueHandle_t s_save_reads,s_save_replies;
+static EXT_RAM_BSS_ATTR bool s_save_ready;
+static EXT_RAM_BSS_ATTR starter_script_route_t s_save_owner;
+static EXT_RAM_BSS_ATTR script_save_request_t s_save_request;
 
 static esp_err_t read_app_save(script_save_t *save,const char id[XAP_ID_SIZE])
 {

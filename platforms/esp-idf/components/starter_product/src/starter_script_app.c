@@ -149,12 +149,7 @@ static const char *const package_keys[SCRIPT_ROUTES][2] = {
 static const char *const state_keys[SCRIPT_ROUTES] = {"localstate", "peerstate"};
 #endif
 static const char *const TAG = "script_app";
-static script_record_t s_cached[SCRIPT_ROUTES];
-#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
-static DRAM_ATTR script_record_t s_upload;
-#else
-static script_record_t s_upload;
-#endif
+static script_record_t s_cached[SCRIPT_ROUTES],s_upload;
 static uint32_t s_rejected_generation[SCRIPT_ROUTES];
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
 static uint32_t s_max_generation[SCRIPT_ROUTES];
@@ -163,7 +158,7 @@ typedef struct {
     uint8_t digest[32];
     uint32_t generation;
 } script_quarantine_t;
-static DRAM_ATTR script_quarantine_t s_quarantine;
+static script_quarantine_t s_quarantine;
 static QueueHandle_t s_quarantine_queue;
 #endif
 static uint8_t s_slot[SCRIPT_ROUTES];
@@ -612,7 +607,9 @@ esp_err_t starter_script_init(void)
 {
     if (s_ready) return ESP_OK;
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
-    if (!esp_task_stack_is_sane_cache_disabled()) return ESP_ERR_INVALID_STATE;
+    if (!esp_task_stack_is_sane_cache_disabled() ||
+        !esp_ptr_internal(&s_upload) || !esp_ptr_internal(&s_quarantine))
+        return ESP_ERR_INVALID_STATE;
 #endif
     nvs_handle_t handle;
     if (nvs_open(SCRIPT_NAMESPACE, NVS_READONLY, &handle) == ESP_OK) {
@@ -648,21 +645,20 @@ esp_err_t starter_script_init(void)
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
     if (!s_quarantine_queue) s_quarantine_queue=xQueueCreate(1,sizeof(script_quarantine_t));
     if (!s_quarantine_queue) return ESP_ERR_NO_MEM;
-    if (!s_save_reads) s_save_reads=xQueueCreate(1,sizeof(script_save_request_t));
-    if (!s_save_replies) s_save_replies=xQueueCreate(1,sizeof(script_save_reply_t));
+    /* Mailbox operations stay outside the Flash calls. Keep their storage
+     * out of the contiguous internal heap used by the realtime connection. */
+    const UBaseType_t mail_caps=MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT;
+    if (!s_save_reads) s_save_reads=xQueueCreateWithCaps(1,sizeof(script_save_request_t),mail_caps);
+    if (!s_save_replies) s_save_replies=xQueueCreateWithCaps(1,sizeof(script_save_reply_t),mail_caps);
     if (!s_save_reads || !s_save_replies) return ESP_ERR_NO_MEM;
     if (!s_loader_task && xTaskCreateWithCaps(script_loader,"script_load",SCRIPT_STACK_BYTES,NULL,
                              tskIDLE_PRIORITY+1,&s_loader_task,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)!=pdPASS)
         return ESP_ERR_NO_MEM;
 #endif
-#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
-    if (!s_save_task && xTaskCreateWithCaps(save_task,"script_save",3072,NULL,2,&s_save_task,
-                                           MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)!=pdPASS)
+    /* IDF's standard task allocator uses an internal stack. The Flash
+     * functions independently verify the executing stack before every I/O. */
+    if (!s_save_task && xTaskCreate(save_task,"script_save",3072,NULL,2,&s_save_task)!=pdPASS)
         return ESP_ERR_NO_MEM;
-#else
-    if (xTaskCreate(save_task,"script_save",3072,NULL,2,&s_save_task)!=pdPASS)
-        return ESP_ERR_NO_MEM;
-#endif
     s_ready = true;
     return ESP_OK;
 }
@@ -1412,7 +1408,7 @@ static esp_err_t install_package(void)
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
 static bool reserve_package_writer(void)
 {
-    if (!esp_task_stack_is_sane_cache_disabled()) return false;
+    if (!esp_task_stack_is_sane_cache_disabled() || !esp_ptr_internal(&s_upload)) return false;
     unsigned expected=SCRIPT_PACKAGE_IDLE;
     if (!atomic_compare_exchange_strong(&s_package_owner,&expected,SCRIPT_PACKAGE_WRITER))
         return false;
