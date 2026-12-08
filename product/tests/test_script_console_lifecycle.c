@@ -939,6 +939,27 @@ static void verify_generic_cold_startup(void)
     puts("distinct USB source first frame survives reset with no retained bytecode");
 }
 
+static void reject_damaged_slot(void)
+{
+    const unsigned current=s_slot[SCRIPT_COMPANION], older=current^1U;
+    const script_record_t resident=s_cached[SCRIPT_COMPANION];
+    const uint32_t maximum=s_max_generation[SCRIPT_COMPANION];
+    const unsigned saved_before=saves, written_before=writes;
+    assert(!psram_stack && resident.generation==4 && slot_size[older]);
+    assert(slots[older].generation && slots[older].generation<resident.generation);
+    slots[current].digest[0]^=1;
+    s_cached[SCRIPT_COMPANION]=(script_record_t){0};
+    s_max_generation[SCRIPT_COMPANION]=0;
+    load_cached_package(1,SCRIPT_COMPANION);
+    assert(s_slot[SCRIPT_COMPANION]==older && s_cached[SCRIPT_COMPANION].generation==slots[older].generation);
+    assert(saves==saved_before && writes==written_before);
+    slots[current].digest[0]^=1;
+    s_cached[SCRIPT_COMPANION]=resident;
+    s_slot[SCRIPT_COMPANION]=current;
+    s_max_generation[SCRIPT_COMPANION]=maximum;
+    puts("damaged installed Lua record rejected by production slot scan without a write");
+}
+
 static void save_faults(void)
 {
     const script_save_t known=stored_save;
@@ -1082,6 +1103,14 @@ int main(int argc,char **argv)
             assert(s_cached[SCRIPT_COMPANION].generation==generation);
             assert(!service_package_trial());
             expire_trial=expire_running_trial=fail_package_write=false;
+        } else if (!strcmp(args[0],"reject-corrupt-custom")) {
+            const unsigned before=writes,saved_before=saves;
+            const uint32_t generation=s_cached[SCRIPT_COMPANION].generation;
+            char *install[]={"script-app","install"};
+            assert(command_script_app(2,install)==ESP_ERR_INVALID_CRC);
+            assert(writes==before && saves==saved_before && s_cached[SCRIPT_COMPANION].generation==generation);
+        } else if (!strcmp(args[0],"reject-damaged-slot")) {
+            reject_damaged_slot();
         } else if (!strcmp(args[0],"reject-install")) {
             unsigned before=writes;
             char *install[]={"script-app","install"};

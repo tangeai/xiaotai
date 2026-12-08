@@ -178,9 +178,14 @@ class DualScriptHost(unittest.TestCase):
         generic_data = generic.read_bytes()
         generic_digest = hashlib.sha256(generic_data).hexdigest()
         if lua_only:
-            commands.extend(("legacy-lua-replay-complete", "script-app native", "drain",
-                             *console_commands(generic_data, generic_digest, "companion", append_bytes=USB_APPEND_BYTES),
-                             "restart", "aquarium-open", "drain", "generic-cold-source"))
+            commands.extend(("legacy-lua-replay-complete", "script-app native", "drain"))
+            for corrupt_index in (16, len(generic_data)-1):
+                damaged = bytearray(generic_data)
+                damaged[corrupt_index] ^= 0x80
+                upload = console_commands(bytes(damaged), generic_digest, "companion", append_bytes=USB_APPEND_BYTES)
+                commands.extend((*list(upload)[:-1], "reject-corrupt-custom"))
+            commands.extend((*console_commands(generic_data, generic_digest, "companion", append_bytes=USB_APPEND_BYTES),
+                             "restart", "aquarium-open", "drain", "generic-cold-source", "reject-damaged-slot"))
         sequence = work / "replay.commands"
         sequence.write_text("\n".join(commands) + "\n")
         rom_bundle=work / "aquarium-default.xsa"
