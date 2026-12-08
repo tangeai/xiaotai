@@ -60,7 +60,10 @@ void xiaotai_mp_hook(void)
     if (++ticks>4096) longjmp(abort_vm,1);
     if ((ticks % 32)==0) {
         timeout_result=execution_budget();
-        if (timeout_result!=LUA_APP_OK) longjmp(abort_vm,3);
+        if (timeout_result!=LUA_APP_OK) {
+            if (timeout_result==LUA_APP_EXPIRED && armed_budget) armed_budget->hook_expired=true;
+            longjmp(abort_vm,3);
+        }
     }
 }
 

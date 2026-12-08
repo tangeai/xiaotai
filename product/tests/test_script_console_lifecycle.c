@@ -45,6 +45,21 @@ typedef lua_app_frame_t app_frame_t;
 typedef struct {int x1,y1,x2,y2;} lv_area_t;
 typedef int lv_disp_t;
 typedef product_page_t lv_obj_t;
+typedef struct lv_timer_t {
+    void (*callback)(struct lv_timer_t *);
+    bool paused;
+} lv_timer_t;
+static lv_timer_t handoff_timer;
+static lv_timer_t *lv_timer_create(void (*callback)(lv_timer_t *),unsigned period,void *data)
+{
+    assert(!data && period==10);
+    handoff_timer=(lv_timer_t){.callback=callback};
+    return &handoff_timer;
+}
+static void lv_timer_reset(lv_timer_t *timer) {assert(timer==&handoff_timer);}
+static void lv_timer_resume(lv_timer_t *timer) {timer->paused=false;}
+static void lv_timer_pause(lv_timer_t *timer) {timer->paused=true;}
+
 typedef struct {
     bool (*receive)(const char *,int32_t *);
     void (*send)(const char *,int32_t);
@@ -467,32 +482,55 @@ static void frame(unsigned engine,bool builtin,uint32_t generation)
     assert(!sends && !s_prepared_frame.request.action);
     s_next_save_us[SCRIPT_COMPANION]=clock_us+3000000;
     const unsigned starting_controls=controls;
+    const bool recorded=engine==SCRIPT_HOST_LUA && generation==2 && boots==1;
+    const unsigned approval_frame=recorded?32:12;
+    static const unsigned captured_ms[]={110,149,287,324,441,481,596,716,751,859,916,1035,
+                                         1072,1185,1223,1332,1446,1561,1678,1791,1825,1941,
+                                         2055,2178,2293,2410,2521};
     for (unsigned i=1;i<60;++i) {
         const bool already_queued=atomic_load(&s_loader)==SCRIPT_FRAME_QUEUED;
-        if (!already_queued && clock_us<s_last_step_us+33000) clock_us=s_last_step_us+33000;
+        if (recorded && i<=sizeof(captured_ms)/sizeof(*captured_ms)) {
+            assert(!already_queued);
+            clock_us=s_started_us+(uint64_t)captured_ms[i-1]*1000;
+        } else if (!already_queued && clock_us<s_last_step_us+33000) clock_us=s_last_step_us+33000;
         unsigned notifications=loader_notices;
-        if (i==12) {
+        if (i==approval_frame) {
             s_pending_approval=42+controls;
             assert(starter_script_consent(LUA_APP_ACCEPT,s_pending_approval));
         }
         assert(starter_script_step() && atomic_load(&s_loader)==SCRIPT_FRAME_QUEUED);
         assert(starter_script_step() && loader_notices==notifications+(!already_queued));
-        if (i==12) assert(starter_script_consent(LUA_APP_ACCEPT,s_pending_approval));
-        if (i==8) clock_us+=17000;
-        if (i==12) {
+        if (i==approval_frame) assert(starter_script_consent(LUA_APP_ACCEPT,s_pending_approval));
+        if (i==8 && !recorded) clock_us+=17000;
+        if (recorded && i==27) {
+            clock_us=s_frame_job.queued+282;
+            injected_work_wall=117481;
+            injected_work_cpu=4525;
+        }
+        if (i==approval_frame) {
             clock_us+=12463;
             injected_work_wall=56718;
             injected_work_cpu=3776;
         }
         prepare_steady_frame();
         assert(atomic_load(&s_loader)==SCRIPT_FRAME_READY && s_steps==i);
-        if (i==12) {
+        if (i==approval_frame) {
             assert(s_frame_result.result==LUA_APP_OK && s_frame_result.timing.cpu_us==3776);
             assert(s_prepared_frame.request.ticket && controls==starting_controls);
             clock_us=s_frame_job.queued+113321;
         }
-        assert(starter_script_step() && s_steps==i+1);
-        if (i==12) assert(controls==starting_controls+1);
+        if (recorded && i==27) {
+            assert(s_frame_job.scope.sequence==27 && s_frame_job.input.ms==2521);
+            assert(s_frame_result.result==LUA_APP_OK && s_frame_result.timing.cpu_us==4525);
+            assert(s_frame_result.started-s_frame_job.queued==283);
+            clock_us=s_frame_job.queued+126172;
+            assert(!handoff_timer.paused);
+            handoff_timer.callback(&handoff_timer);
+            assert(handoff_timer.paused && s_steps==i+1 && controls==starting_controls);
+        } else {
+            assert(starter_script_step() && s_steps==i+1);
+        }
+        if (i==approval_frame) assert(controls==starting_controls+1);
     }
     assert(words[1]>old_age && words[0]==0 && controls==starting_controls+1 && !sends);
 
@@ -523,6 +561,17 @@ static void frame(unsigned engine,bool builtin,uint32_t generation)
     queue_steady_frame(clock_us);
     prepare_steady_frame();
     assert(starter_script_step() && s_steps==entered+1 && !s_wall_streak);
+    if (recorded) {
+        if (atomic_load(&s_loader)==SCRIPT_LOADER_ACTIVE) queue_steady_frame(clock_us);
+        prepare_steady_frame();
+        assert(s_frame_result.result==LUA_APP_OK);
+        const unsigned steps=s_steps, before=saves;
+        const int32_t age=words[1];
+        clock_us=s_frame_job.deadline-SCRIPT_UI_COMMIT_RESERVE_US;
+        handoff_timer.callback(&handoff_timer);
+        assert(handoff_timer.paused && s_steps==steps && s_wall_streak==1 &&
+               words[1]==age && saves==before && !sends);
+    }
 
     if (generation==2 || (generation==3 && boots==2)) {
         s_pending_approval=99;

@@ -514,7 +514,7 @@ static void prepare_steady_frame(void)
     s_worker_dispatch.start_core=esp_cpu_get_core_id();
     s_frame_result.scope=s_frame_job.scope;
     s_frame_result.started=now_us(NULL);
-    s_frame_result.skipped=s_frame_result.started>=script_frame_work_deadline(s_frame_job.deadline);
+    s_frame_result.skipped=s_frame_result.started>=script_frame_commit_deadline(s_frame_job.deadline);
     s_frame_result.timing=(script_frame_timing_t){0};
     s_frame_result.result=LUA_APP_EXPIRED;
     s_worker_dispatch.clock=(starter_script_profile_report_t){0};
@@ -528,6 +528,7 @@ static void prepare_steady_frame(void)
             (detail==SCRIPT_DETAIL_SPARSE && s_frame_job.scope.sequence%32==1));
         s_frame_result.result=script_engine_worker_step(&s_vm.engine,&input,s_frame_job.words,
             &s_prepared_frame,s_frame_job.deadline,sections,&s_frame_result.timing);
+        s_frame_result.skipped=s_frame_result.timing.expiry==SCRIPT_EXPIRY_BEFORE_CALL;
         if (sampled) {
             s_worker_dispatch.clock=starter_script_profile_report();
             starter_script_profile_end();

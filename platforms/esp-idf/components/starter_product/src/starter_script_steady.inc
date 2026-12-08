@@ -1,6 +1,24 @@
 /* UI owns input collection, rendered frames and effects. The worker owns the
  * VM and its result. The atomic loader state transfers access to the mailbox. */
-enum { SCRIPT_PRESSURE_CPU_US=4500, SCRIPT_PRESSURE_STREAK=3, SCRIPT_IDLE_PRESSURE_US=66000 };
+enum {
+    SCRIPT_PRESSURE_CPU_US=4500, SCRIPT_PRESSURE_STREAK=3, SCRIPT_IDLE_PRESSURE_US=66000,
+    SCRIPT_RESULT_POLL_MS=10,
+};
+
+static lv_timer_t *s_frame_handoff_timer;
+static void poll_steady_result(lv_timer_t *timer);
+
+static void arm_steady_handoff(void)
+{
+    /* LVGL8 has no task wake API. Run just the mailbox consumer on the UI
+     * owner, between normal aquarium ticks, and sleep when no job is pending. */
+    if (!s_frame_handoff_timer)
+        s_frame_handoff_timer=lv_timer_create(poll_steady_result,SCRIPT_RESULT_POLL_MS,NULL);
+    else {
+        lv_timer_reset(s_frame_handoff_timer);
+        lv_timer_resume(s_frame_handoff_timer);
+    }
+}
 
 static unsigned input_flags(const app_input_t *input)
 {
@@ -99,6 +117,7 @@ static void queue_steady_frame(uint64_t now)
     s_last_step_us=now;
     atomic_store(&s_loader,SCRIPT_FRAME_QUEUED);
     xTaskNotifyGive(s_loader_task);
+    arm_steady_handoff();
 }
 
 static bool frame_effects_current(void)
@@ -216,11 +235,11 @@ static void trace_steady_handoff(uint64_t now,bool quiet)
     const script_frame_timing_t *timing=&s_frame_result.timing;
     ESP_LOGI(TAG,"script-dispatch seq=%" PRIu32 " queue-us=%" PRIu64 " work-wall-us=%" PRIu64
              " work-cpu-us=%" PRIu64 " cpu-valid=%u handoff-us=%" PRIu64 " age-us=%" PRIu64
-             " worker-core=%u/%u ui-core=%u commit-reserve-us=%u quiet=%u handoff-reserve-us=%u",
+             " worker-core=%u/%u ui-core=%u commit-reserve-us=%u quiet=%u result-poll-ms=%u",
              s_frame_job.scope.sequence,s_frame_result.started-s_frame_job.queued,
              timing->wall_us,timing->cpu_us,timing->has_cpu,now-s_worker_dispatch.done,
              now-s_frame_job.queued,s_worker_dispatch.start_core,s_worker_dispatch.end_core,
-             esp_cpu_get_core_id(),SCRIPT_UI_COMMIT_RESERVE_US,quiet,SCRIPT_UI_HANDOFF_RESERVE_US);
+             esp_cpu_get_core_id(),SCRIPT_UI_COMMIT_RESERVE_US,quiet,SCRIPT_RESULT_POLL_MS);
 }
 
 static void trace_input_tail(void)
@@ -248,11 +267,11 @@ static void trace_steady_cost(bool failed)
     const starter_script_profile_report_t *clock=&s_worker_dispatch.clock;
     ESP_LOGI(TAG,"script-cost seq=%" PRIu32 " ms=%" PRId32 " flags=%u failed=%u"
              " residency-us=%" PRIu32 " tick-us=%" PRIu32 " probe-cycles=%" PRIu32 " reads=%" PRIu32
-             " cpu-us=%" PRIu64 " hooks=%u detail=%u vm=%" PRIu64 "/%u binds=%" PRIu64 "/%u"
+             " cpu-us=%" PRIu64 " hooks=%u detail=%u expiry-stage=%u vm=%" PRIu64 "/%u binds=%" PRIu64 "/%u"
              " templates=%" PRIu64 "/%u gc=%" PRIu64 "/%u alloc=%" PRIu64 "/%u",
              s_frame_job.scope.sequence,s_frame_job.input.ms,input_flags(&s_frame_job.input),failed,
              clock->residency_us,clock->tick_us,clock->probe_cycles,clock->probe_reads,t->cpu_us,
-             t->hook_checks,s->samples[SCRIPT_CPU_VM]!=0,
+             t->hook_checks,s->samples[SCRIPT_CPU_VM]!=0,(unsigned)t->expiry,
              s->us[SCRIPT_CPU_VM],s->samples[SCRIPT_CPU_VM],
              s->us[SCRIPT_CPU_BINDINGS],s->samples[SCRIPT_CPU_BINDINGS],
              s->us[SCRIPT_CPU_TEMPLATES],s->samples[SCRIPT_CPU_TEMPLATES],
@@ -308,7 +327,12 @@ static bool receive_steady_frame(void)
         decision=script_frame_decision(&s_frame_result.scope,&current,publish,
             s_frame_job.deadline,scope,quiet,s_script_paused);
     }
-    if (decision!=SCRIPT_COMMIT) trace_steady_handoff(now,quiet);
+    if (decision!=SCRIPT_COMMIT) {
+        trace_steady_handoff(now,quiet);
+        ESP_LOGI(TAG,"script-publication seq=%" PRIu32 " decision=%s age-us=%" PRIu64 " scope=%u",
+                 s_frame_job.scope.sequence,decision==SCRIPT_KEEP?"hold":"reject",
+                 publish-s_frame_job.queued,scope);
+    }
     if (decision==SCRIPT_STOP) trace_steady_cost(true);
     if (decision==SCRIPT_STOP) return stop_steady_frame(scope?"publication-expired-transaction":"frame-conflict");
     if (decision==SCRIPT_KEEP) return hold_steady_frame("publication-miss-streak");
@@ -322,15 +346,12 @@ static bool receive_steady_frame(void)
     return true;
 }
 
-bool starter_script_step(void)
+static bool service_steady_frame(void)
 {
-    if (!s_canvas) return false;
-    if (s_script_task!=xTaskGetCurrentTaskHandle()) return s_has_frame;
-    if (s_loading) return finish_startup();
     if (s_touch_overflow) return stop_steady_frame("click-queue-full");
     const uint64_t now=now_us(NULL);
     unsigned stage=atomic_load(&s_loader);
-    if (stage==SCRIPT_FRAME_QUEUED && now>=script_frame_work_deadline(s_frame_job.deadline) &&
+    if (stage==SCRIPT_FRAME_QUEUED && now>=script_frame_commit_deadline(s_frame_job.deadline) &&
         atomic_compare_exchange_strong(&s_loader,&stage,SCRIPT_LOADER_ACTIVE)) {
         /* The worker never acquired this input. Only discard a pure
          * animation sample, leaving newer UI events queued for the next job. */
@@ -343,6 +364,8 @@ bool starter_script_step(void)
             trace_unavailable_cost("queue-expired");
             return stop_steady_frame("queue-expired-transaction");
         }
+        /* Keep the ordinary admission cadence after revoking a sample. */
+        s_last_step_us=now;
         return hold_steady_frame("queue-miss-streak");
     }
     if (stage==SCRIPT_FRAME_QUEUED) return s_has_frame;
@@ -353,7 +376,26 @@ bool starter_script_step(void)
         }
         stage=atomic_load(&s_loader);
     }
-    if (stage==SCRIPT_FRAME_READY && !receive_steady_frame()) return false;
+    if (stage==SCRIPT_FRAME_READY) return receive_steady_frame();
+    return s_has_frame;
+}
+
+static void poll_steady_result(lv_timer_t *timer)
+{
+    if (s_canvas && !s_loading && s_script_task==xTaskGetCurrentTaskHandle())
+        (void)service_steady_frame();
+    const unsigned stage=atomic_load(&s_loader);
+    if (stage!=SCRIPT_FRAME_QUEUED && stage!=SCRIPT_FRAME_RUNNING && stage!=SCRIPT_FRAME_READY)
+        lv_timer_pause(timer);
+}
+
+bool starter_script_step(void)
+{
+    if (!s_canvas) return false;
+    if (s_script_task!=xTaskGetCurrentTaskHandle()) return s_has_frame;
+    if (s_loading) return finish_startup();
+    if (!service_steady_frame()) return false;
+    const uint64_t now=now_us(NULL);
     if (atomic_load(&s_loader)==SCRIPT_LOADER_ACTIVE &&
         (s_pause_pending || (!s_script_paused && now-s_last_step_us>=SCRIPT_MIN_UPDATE_US)))
         queue_steady_frame(now_us(NULL));

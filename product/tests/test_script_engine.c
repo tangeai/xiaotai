@@ -817,11 +817,12 @@ static void worker_faults(const char *path)
         {6218,3011,LUA_APP_OK,false},
         {37000,4100,LUA_APP_OK,false},
         {56718,3776,LUA_APP_OK,false},
+        /* build.265 steady input 27, excluding 0.283 ms queue time. */
+        {117481,4525,LUA_APP_OK,false},
         {6218,6001,LUA_APP_CPU_TIME,false},
         {6218,SCRIPT_CPU_UNAVAILABLE,LUA_APP_TIME,false},
         {50001,2000,LUA_APP_OK,false},
-        {SCRIPT_PUBLISH_US-SCRIPT_UI_COMMIT_RESERVE_US-SCRIPT_UI_HANDOFF_RESERVE_US-1,2000,LUA_APP_OK,false},
-        {SCRIPT_PUBLISH_US-SCRIPT_UI_COMMIT_RESERVE_US-SCRIPT_UI_HANDOFF_RESERVE_US,2000,LUA_APP_EXPIRED,false},
+        {SCRIPT_PUBLISH_US-1,2000,LUA_APP_OK,false},
         {SCRIPT_PUBLISH_US,2000,LUA_APP_EXPIRED,false},
         {6218,3011,LUA_APP_EXPIRED,true},
     };
@@ -844,9 +845,46 @@ static void worker_faults(const char *path)
         assert(timing.has_cpu==(cases[i].cpu!=SCRIPT_CPU_UNAVAILABLE));
         if (cases[i].expected==LUA_APP_OK) assert(frame.count);
         else assert(!frame.count && !frame.request.ticket && !frame.send && !frame.state[0]);
+        if (cases[i].wall==SCRIPT_PUBLISH_US)
+            assert(timing.expiry==SCRIPT_EXPIRY_HOOK &&
+                   (package.engine!=SCRIPT_HOST_LUA || timing.hook_checks));
+
         script_engine_close(&engine);
     }
     printf("worker rejects true CPU, missing samples with slow wall, deadline and cancel; 56718/3776 us accepted\n");
+}
+
+typedef struct {
+    unsigned reads, expire_at;
+} deadline_clock_t;
+
+static uint64_t step_deadline_clock(void *context)
+{
+    deadline_clock_t *clock=context;
+    if (clock->expire_at && ++clock->reads>=clock->expire_at) return SCRIPT_PUBLISH_US;
+    return 0;
+}
+
+static void expiry_stages(void)
+{
+    static const char text[]="return function() end";
+    const lua_app_package_t package={.source=text,.length=sizeof(text)-1,.engine=SCRIPT_HOST_LUA};
+    const script_frame_expiry_t stages[]={SCRIPT_EXPIRY_BEFORE_CALL,SCRIPT_EXPIRY_VM_RETURN,SCRIPT_EXPIRY_AFTER_CALL};
+    const unsigned reads[]={1,3,4};
+    for (unsigned i=0;i<sizeof(stages)/sizeof(*stages);++i) {
+        deadline_clock_t clock={0};
+        script_engine_t engine={0};
+        assert(script_engine_open(&engine,&package,step_deadline_clock,&clock,NULL,NULL)==LUA_APP_OK);
+        clock.expire_at=reads[i];
+        const lua_app_input_t input={.x=-1,.y=-1,.lifecycle=SCRIPT_RESUME};
+        const int32_t saved[4]={0};
+        lua_app_frame_t frame;
+        script_frame_timing_t timing;
+        assert(script_engine_worker_step(&engine,&input,saved,&frame,SCRIPT_PUBLISH_US,false,&timing)==LUA_APP_EXPIRED);
+        assert(timing.expiry==stages[i] && !timing.hook_checks && !frame.count && !frame.send);
+        assert((engine.lua.vm!=NULL)==(i!=1));
+        script_engine_close(&engine);
+    }
 }
 
 static void retry_age_checkpoint(const char *path)
@@ -1067,6 +1105,7 @@ int main(int argc,char **argv)
     startup_on_clock(argv[1]);
     startup_on_clock(argv[2]);
     cold_swap_concurrent(argv[1],argv[2]);
+    expiry_stages();
     worker_faults(argv[1]);
     worker_faults(argv[2]);
     retry_age_checkpoint(argv[1]);

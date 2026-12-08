@@ -16,15 +16,19 @@ typedef struct {
     bool first_frame_pending;
 } script_engine_t;
 
-/* The publish deadline stays at SCRIPT_STEP_US. The bounded execution tail
- * lets a preempted idle tick return normally so the VM can be retained. */
+/* The worker may complete until the input expires. UI admission leaves
+ * time for its own commit; scheduling does not consume the CPU quota. */
 enum {
     SCRIPT_FRAME_STOP_US=8000, SCRIPT_FRAME_HOLD_LIMIT=2,
     SCRIPT_WORK_CPU_US=6000, SCRIPT_PUBLISH_US=150000, SCRIPT_UI_COMMIT_RESERVE_US=4000,
-    SCRIPT_UI_HANDOFF_RESERVE_US=50000,
 };
+typedef enum {
+    SCRIPT_EXPIRY_NONE, SCRIPT_EXPIRY_BEFORE_CALL, SCRIPT_EXPIRY_HOOK,
+    SCRIPT_EXPIRY_VM_RETURN, SCRIPT_EXPIRY_AFTER_CALL,
+} script_frame_expiry_t;
 typedef struct {
     uint64_t wall_us, cpu_us;
+    script_frame_expiry_t expiry;
     bool has_cpu;
     unsigned quota_us, templates, hook_checks;
     script_cpu_sections_t sections;
@@ -49,12 +53,6 @@ typedef struct {
 static inline uint64_t script_frame_commit_deadline(uint64_t deadline)
 {
     return deadline>=SCRIPT_UI_COMMIT_RESERVE_US?deadline-SCRIPT_UI_COMMIT_RESERVE_US:0;
-}
-
-static inline uint64_t script_frame_work_deadline(uint64_t deadline)
-{
-    const uint64_t commit=script_frame_commit_deadline(deadline);
-    return commit>=SCRIPT_UI_HANDOFF_RESERVE_US?commit-SCRIPT_UI_HANDOFF_RESERVE_US:0;
 }
 
 typedef enum { SCRIPT_COMMIT, SCRIPT_KEEP, SCRIPT_STOP } script_frame_decision_t;

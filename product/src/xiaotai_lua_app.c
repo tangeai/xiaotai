@@ -107,7 +107,10 @@ static void check_budget(lua_State *vm, lua_Debug *debug)
     lua_app_t *app = current(vm);
     if (++app->checks > STEP_CHECKS) fail(vm, LUA_APP_INSTRUCTIONS);
     lua_app_result_t budget=execution_budget(app,app->output?SCRIPT_STEP_US:SCRIPT_LOAD_TOP_US);
-    if (budget!=LUA_APP_OK) fail(vm,budget);
+    if (budget!=LUA_APP_OK) {
+        if (budget==LUA_APP_EXPIRED && app->load) app->load->hook_expired=true;
+        fail(vm,budget);
+    }
 }
 
 static int integer(lua_State *vm, int arg, int min, int max)

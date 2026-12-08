@@ -108,7 +108,7 @@ typedef struct {
     script_cpu_sections_t *sections;
     lua_compiled_output_t *compiled_output;
     size_t peak, compile_peak;
-    bool cpu_missing;
+    bool cpu_missing, hook_expired;
 } script_load_stats_t;
 
 typedef struct {
