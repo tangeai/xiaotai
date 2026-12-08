@@ -1,9 +1,6 @@
 /* Offline renderer for an immutable graph and a committed input vector.
  * Positions come from absolute time and input words in the scene asset. */
-enum { SC_CONST,SC_WORD,SC_ADD,SC_SUB,SC_MUL,SC_DIV,SC_MOD,SC_MASK,SC_LT,SC_CHOOSE };
-enum { SC_EXPR_LIMIT=384 };
-typedef struct { uint8_t op; int32_t a,b,c; } scene_expr_t;
-typedef struct { uint16_t visible,x,y,w,h,color; bool rounded; } scene_node_t;
+#include "xiaotai_script_scene.h"
 
 static bool evaluate_scene(const script_frame_scope_t *scope,const script_frame_scope_t *current,
     const lua_app_checkpoint_t *committed,const scene_expr_t *expr,size_t expr_count,

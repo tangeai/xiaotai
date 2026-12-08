@@ -8,13 +8,14 @@
 #include "script_scene_reverse.inc"
 #include "script_scene_indexed_damage.inc"
 #include "script_scene_timeline.inc"
+#include "../../product/src/xiaotai_script_scene.c"
 
 enum { COST_STEPS=14000, COST_ROUNDS=3 };
 enum { INPUT, LUA, COMMIT, NODES, DAMAGE, RECEIPT, PHASES };
 enum { LEGACY, SCENE_BASE, SCENE_BACK, SCENE_PLAN, SCENE_DELTA, SCENE_REVERSE, SCENE_REUSE, SCENE_INDEXED,
-       SCENE_TIMELINE, MODES };
+       SCENE_TIMELINE, SCENE_PRODUCT, MODES };
 static const char *const labels[]={"lifecycle","lua","scene-commit","nodes","damage","receipt"};
-static const char *const lanes[]={"legacy","scene","back-buffer","prepared","delta","reverse","reuse","indexed","timeline"};
+static const char *const lanes[]={"legacy","scene","back-buffer","prepared","delta","reverse","reuse","indexed","timeline","product"};
 
 typedef struct {
     lua_app_package_t business;
@@ -61,6 +62,10 @@ static scene_bundle_t load_scene_bundle(const char *path,uint8_t bytes[BUNDLE_CA
 static void load_plan_from_lua(cost_lane_t *lane,const scene_bundle_t *bundle)
 {
     lua_State *vm=lane->engine.lua.vm;
+    if (lane->mode==SCENE_PRODUCT) {
+        assert(script_scene_load(&lane->plan,vm,bundle->asset,bundle->asset_length)==LUA_APP_OK);
+        return;
+    }
     const int top=lua_gettop(vm);
     assert(luaL_loadbufferx(vm,bundle->asset,bundle->asset_length,"scene-asset","b")==LUA_OK);
     assert(lua_pcall(vm,0,1,0)==LUA_OK && lua_type(vm,-1)==LUA_TSTRING);
@@ -108,6 +113,14 @@ static bool render_back(cost_lane_t *lane,script_frame_scope_t incoming,script_f
     if (spent>=SCRIPT_WORK_CPU_US || lane->scene.version!=LUA_APP_CHECKPOINT_VERSION ||
         script_frame_decision(&incoming,&current,wall_clock(NULL),deadline,true,false,false)!=SCRIPT_COMMIT)
         return false;
+    if (lane->mode==SCENE_PRODUCT) {
+        script_frame_timing_t timing;
+        if (script_scene_render_bounded(&lane->plan,&lane->scene,input,next,deadline,
+                SCRIPT_WORK_CPU_US-spent,wall_clock,cpu_clock,NULL,&timing)!=LUA_APP_OK)
+            return false;
+        if (work) *work=spent+timing.cpu_us;
+        return true;
+    }
     const uint64_t start=cpu_clock(NULL);
     lua_app_frame_t candidate;
     bool rendered;
@@ -216,7 +229,8 @@ static void init_lane(cost_lane_t *lane,const lua_app_package_t *package,const s
     const uint64_t wall_start=wall_clock(NULL);
     open_engine(&lane->engine,mode==LEGACY?LUA_APP_CHECKPOINT_LEGACY:LUA_APP_CHECKPOINT_BUSINESS,package,&opening);
     if (mode>=SCENE_PLAN) load_plan_from_lua(lane,bundle);
-    if (mode>=SCENE_REVERSE) prepare_reverse(&lane->reverse,&lane->plan,mode==SCENE_REUSE || mode==SCENE_INDEXED);
+    if (mode>=SCENE_REVERSE && mode!=SCENE_PRODUCT)
+        prepare_reverse(&lane->reverse,&lane->plan,mode==SCENE_REUSE || mode==SCENE_INDEXED);
     run_lane(lane,&start,1);
     lane->cold_ns=clock_ns(CLOCK_THREAD_CPUTIME_ID)-began;
     assert(wall_clock(NULL)-wall_start<SCRIPT_LOAD_WAIT_US);
@@ -478,7 +492,7 @@ int main(int argc,char **argv)
         bundle.asset_length,timeline.asset_length,sizeof(lua_app_checkpoint_t));
     static cost_lane_t run[MODES];
     const lua_app_package_t *const packages[]={&legacy,&business,&business,&bundle.business,
-        &bundle.business,&bundle.business,&bundle.business,&bundle.business,&timeline.business};
+        &bundle.business,&bundle.business,&bundle.business,&bundle.business,&timeline.business,&bundle.business};
     static const uint8_t invalid[8]={'S','C','N','1',1,0,1,0};
     assert(!prepare_scene_plan(&run[SCENE_PLAN].plan,invalid,sizeof(invalid)));
     reuse_viewport();

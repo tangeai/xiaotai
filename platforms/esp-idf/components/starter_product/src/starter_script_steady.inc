@@ -471,7 +471,11 @@ static void record_checkpoint_cost(const script_frame_timing_t *timing,bool publ
                  " published=%u cpu-valid=%u business-valid=%u render-valid=%u"
                  " business-us=%" PRIu64 " reopened=%u reopen-valid=%u reopen-us=%" PRIu64
                  " reopen-wall-us=%" PRIu64 " draw-us=%" PRIu64 " total-us=%" PRIu64 " wall-us=%" PRIu64
-                 " available-us=%u",
+                 " available-us=%u"
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+                 " renderer=host-scene"
+#endif
+                 ,
                  job->scope.sequence,job->scope.entry,published,valid,job->business_has_cpu,timing->has_cpu,
                  business,timing->reopened,timing->reopen_has_cpu,timing->reopen_cpu_us,timing->reopen_wall_us,
                  render-timing->reopen_cpu_us,valid?total:0,wall,job->cpu_remaining);

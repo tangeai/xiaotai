@@ -106,6 +106,8 @@ class DualScriptHost(unittest.TestCase):
             "drop_checkpoint_display", "checkpoint_can_hold_render_cpu", "receive_checkpoint_frame")))
         app = (ROOT / "platforms/esp-idf/components/starter_product/src/starter_script_app.c").read_text()
         (work / "checkpoint-worker.inc").write_text(function(app, "step_checkpoint_worker"))
+        startup = ROOT / "platforms/esp-idf/components/starter_product/src/starter_script_checkpoint_startup.inc"
+        (work / "checkpoint-startup.inc").write_text(startup.read_text())
         ui_fixture = work / "aquarium-checkpoint-ui"
         subprocess.run([*cc, *flags, "-DLUAI_MAXCCALLS=24", "-DXIAOTAI_SCRIPT_LUA_ONLY",
                         "-I" + str(lua), "-I" + str(work), *sorted(lua.glob("*.c")),
@@ -113,6 +115,17 @@ class DualScriptHost(unittest.TestCase):
                         src / "xiaotai_script_engine.c", ROOT / "tools/tests/test_aquarium_checkpoint_ui.c",
                         "-lm", "-o", ui_fixture], check=True)
         subprocess.run([ui_fixture], check=True, timeout=30)
+        scene_ui = work / "aquarium-scene-ui"
+        scene_source, scene_chunk = work / "scene.lua", work / "scene.luac"
+        subprocess.run([sys.executable, ROOT / "product/lua_apps/aquarium_scene_spec.py",
+                        work / "scene-data.inc", "--lua-asset", scene_source], check=True)
+        subprocess.run([compiler, scene_source, scene_chunk], check=True)
+        subprocess.run([*cc, *flags, "-DLUAI_MAXCCALLS=24", "-DXIAOTAI_SCRIPT_LUA_ONLY",
+                        "-DCONFIG_STARTER_SCRIPT_SCENE_AQUARIUM", "-I" + str(lua), "-I" + str(work),
+                        *sorted(lua.glob("*.c")), src / "xiaotai_lua_app.c", src / "xiaotai_script_host.c",
+                        src / "xiaotai_script_engine.c", src / "xiaotai_script_scene.c",
+                        ROOT / "tools/tests/test_aquarium_checkpoint_ui.c", "-lm", "-o", scene_ui], check=True)
+        subprocess.run([scene_ui, chunks[0], scene_chunk], check=True, timeout=30)
 
     def replay_console(self, work, cc, flags, lua, python, sources, files, built_in, lua_only=False):
         components = ROOT / "platforms/esp-idf/components"

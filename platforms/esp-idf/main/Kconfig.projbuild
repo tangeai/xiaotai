@@ -25,6 +25,14 @@ config STARTER_SCRIPT_CHECKPOINT_AQUARIUM
         Only the exact firmware-owned source package enables the two-role
         aquarium. Previously installed Lua packages keep their existing path.
 
+config STARTER_SCRIPT_SCENE_AQUARIUM
+    bool "Render the verified Lua checkpoint package as a bounded host scene"
+    default n
+    depends on STARTER_SCRIPT_CHECKPOINT_AQUARIUM && !STARTER_SCRIPT_MICROPYTHON
+    help
+        Replace only the exact bundled package's visual Lua role with its
+        package-owned declarative scene. The business VM stays on the script worker.
+
 config STARTER_SCRIPT_MICROPYTHON
     bool "Optional MicroPython compatibility interpreter"
     default n

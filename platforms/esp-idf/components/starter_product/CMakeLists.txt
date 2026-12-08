@@ -117,7 +117,25 @@ if(CONFIG_STARTER_DUAL_SCRIPT_APP)
                 "${XIAOTAI_REPO_ROOT}/tools/script_package.py"
                 "${XIAOTAI_REPO_ROOT}/tools/lua_app.py"
             VERBATIM)
-        foreach(role business render)
+        set(checkpoint_roles business)
+        if(CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM)
+            set(scene_generator "${XIAOTAI_REPO_ROOT}/product/lua_apps/aquarium_scene_spec.py")
+            set(scene_source "${CMAKE_CURRENT_BINARY_DIR}/aquarium_scene.lua")
+            set(scene_chunk "${CMAKE_CURRENT_BINARY_DIR}/aquarium_scene.luac")
+            set(scene_core "${XIAOTAI_REPO_ROOT}/product/src/xiaotai_script_scene.c")
+            add_custom_command(OUTPUT "${scene_chunk}"
+                COMMAND "${PYTHON}" "${scene_generator}" "${CMAKE_CURRENT_BINARY_DIR}/scene-data.inc"
+                    --lua-asset "${scene_source}"
+                COMMAND "${script_luac}" "${scene_source}" "${scene_chunk}"
+                DEPENDS "${script_luac}" "${scene_generator}" "${checkpoint_source}"
+                VERBATIM)
+            target_add_binary_data(${COMPONENT_LIB} "${scene_chunk}" BINARY)
+            target_sources(${COMPONENT_LIB} PRIVATE "${scene_core}")
+            set_source_files_properties("${scene_core}" PROPERTIES COMPILE_OPTIONS "-O2")
+        else()
+            list(APPEND checkpoint_roles render)
+        endif()
+        foreach(role IN LISTS checkpoint_roles)
             set(role_source "${checkpoint_${role}}")
             set(role_chunk "${CMAKE_CURRENT_BINARY_DIR}/aquarium_${role}.luac")
             add_custom_command(OUTPUT "${role_chunk}"

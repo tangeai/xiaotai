@@ -33,7 +33,7 @@ class AquariumSceneSlice(unittest.TestCase):
                             "--business",business,"--render",render],check=True)
             asset=work/"scene-asset.lua"
             timeline_asset=work/"timeline-asset.lua"
-            subprocess.run([sys.executable,TOOLS/"tests/aquarium_scene_spec.py",work/"scene-data.inc",
+            subprocess.run([sys.executable,APPS/"aquarium_scene_spec.py",work/"scene-data.inc",
                             "--lua-asset",asset,"--timeline-asset",timeline_asset],check=True)
             adapter=ROOT/"platforms/esp-idf/components/starter_product/src"
             app=(adapter/"starter_script_app.c").read_text()

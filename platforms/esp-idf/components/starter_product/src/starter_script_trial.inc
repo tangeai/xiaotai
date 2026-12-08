@@ -26,14 +26,24 @@ static bool service_package_trial(void)
     lua_compiled_output_t output={0};
 #ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
     if (is_checkpoint_source(&s_trial.program)) {
-        script_engine_t render={0};
         lua_app_checkpoint_t proposed;
         const int32_t words[LUA_APP_SAVE_WORDS]={0};
         const app_input_t in={.x=-1,.y=-1,.remote=-1,.lifecycle=SCRIPT_START};
         app_frame_t frame;
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+        /* Installation holds the package write lease. Do not overwrite the
+         * worker-owned scene plan if a previous display still owns it. */
+        const uint64_t first_deadline=now_us(NULL)+SCRIPT_PUBLISH_US;
+        const uint64_t deadline=first_deadline<s_trial.deadline?first_deadline:s_trial.deadline;
+        s_trial.result=atomic_load(&s_loader)==SCRIPT_LOADER_IDLE
+            ?prepare_checkpoint_scene(&trial.engine,&s_trial.program,&in,words,&proposed,&frame,
+                deadline,trial_canceled,NULL):LUA_APP_EXPIRED;
+#else
+        script_engine_t render={0};
         s_trial.result=prepare_checkpoint_pair(&trial.engine,&render,&s_trial.program,&in,words,
             &proposed,&frame,s_trial.deadline,trial_canceled,NULL);
         script_engine_close(&render);
+#endif
         close_app(&trial);
         s_trial.compiled_size=0;
         state=SCRIPT_TRIAL_RUNNING;

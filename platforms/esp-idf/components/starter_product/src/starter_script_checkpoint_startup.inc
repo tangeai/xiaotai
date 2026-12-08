@@ -43,6 +43,55 @@ static void checkpoint_first_step_sample(checkpoint_startup_profile_t *profile,
     };
 }
 
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+static lua_app_result_t prepare_checkpoint_scene(script_engine_t *business,
+    const lua_app_package_t *program,const lua_app_input_t *input,const int32_t words[LUA_APP_SAVE_WORDS],
+    lua_app_checkpoint_t *ready,lua_app_frame_t *frame,uint64_t deadline,bool (*canceled)(void),
+    checkpoint_startup_profile_t *profile)
+{
+    const lua_app_checkpoint_t empty={.version=LUA_APP_CHECKPOINT_VERSION};
+    const bool sampled=starter_script_profile_begin();
+    lua_app_clock_t cpu=sampled?starter_script_profile_us:NULL;
+    if (profile) profile->count=0;
+    business->probe_cpu=cpu;
+    business->checkpoint_cpu_us=0;
+    lua_app_result_t result=checkpoint_first_open(business,program,LUA_APP_CHECKPOINT_BUSINESS,
+        deadline,canceled,sampled,profile);
+    script_frame_timing_t timing={0};
+    if (result==LUA_APP_OK) {
+        const uint64_t start=now_us(NULL),first=cpu?cpu(NULL):SCRIPT_CPU_UNAVAILABLE;
+        if (first==SCRIPT_CPU_UNAVAILABLE) result=LUA_APP_CPU_TIME;
+        else if ((canceled && canceled()) || start>=script_frame_commit_deadline(deadline))
+            result=LUA_APP_EXPIRED;
+        else result=script_scene_load(&s_checkpoint_plan,business->lua.vm,(const char *)checkpoint_asset_start,
+            checkpoint_asset_end-checkpoint_asset_start);
+        const uint64_t last=cpu?cpu(NULL):SCRIPT_CPU_UNAVAILABLE,done=now_us(NULL);
+        timing.has_cpu=first!=SCRIPT_CPU_UNAVAILABLE && last!=SCRIPT_CPU_UNAVAILABLE && last>=first;
+        timing.cpu_us=timing.has_cpu?last-first:0;
+        timing.wall_us=done-start;
+        timing.quota_us=SCRIPT_LOAD_TOP_US;
+        if (result==LUA_APP_OK && (!timing.has_cpu || timing.cpu_us>SCRIPT_LOAD_TOP_US)) result=LUA_APP_CPU_TIME;
+        if (result==LUA_APP_OK && ((canceled && canceled()) || done>=script_frame_commit_deadline(deadline)))
+            result=LUA_APP_EXPIRED;
+        checkpoint_first_step_sample(profile,&timing,result);
+    }
+    if (result==LUA_APP_OK) {
+        result=script_engine_checkpoint_step(business,input,words,&empty,ready,frame,deadline,&timing);
+        if (result==LUA_APP_OK && (frame->request.ticket || frame->send))
+            result=LUA_APP_STARTUP_EFFECT;
+        if (result==LUA_APP_OK && (!timing.has_cpu || timing.cpu_us>=SCRIPT_WORK_CPU_US))
+            result=LUA_APP_CPU_TIME;
+        checkpoint_first_step_sample(profile,&timing,result);
+        if (result==LUA_APP_OK) {
+            result=script_scene_render_bounded(&s_checkpoint_plan,ready,input,frame,deadline,
+                SCRIPT_WORK_CPU_US-timing.cpu_us,now_us,cpu,canceled,&timing);
+            checkpoint_first_step_sample(profile,&timing,result);
+        }
+    }
+    if (sampled) starter_script_profile_end();
+    return result;
+}
+#else
 static lua_app_result_t prepare_checkpoint_pair(script_engine_t *business,script_engine_t *render,
     const lua_app_package_t *program,const lua_app_input_t *input,const int32_t words[LUA_APP_SAVE_WORDS],
     lua_app_checkpoint_t *ready,lua_app_frame_t *frame,uint64_t deadline,bool (*canceled)(void),
@@ -76,10 +125,15 @@ static lua_app_result_t prepare_checkpoint_pair(script_engine_t *business,script
     if (sampled) starter_script_profile_end();
     return result;
 }
+#endif
 
 static void log_checkpoint_startup(uint32_t entry)
 {
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+    static const char *const names[]={"business-open","asset-load","business-first","host-first"};
+#else
     static const char *const names[]={"business-open","render-open","business-first","render-first"};
+#endif
     for (unsigned i=0;i<s_checkpoint_startup.count;++i) {
         const checkpoint_startup_sample_t *sample=&s_checkpoint_startup.stages[i];
         ESP_LOGI(TAG,"script-checkpoint-startup entry=%" PRIu32 " stage=%s result=%s last-load-phase=%d"

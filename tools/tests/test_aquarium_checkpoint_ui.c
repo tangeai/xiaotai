@@ -1,4 +1,7 @@
 #include "xiaotai_script_engine.h"
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+#include "xiaotai_script_scene.h"
+#endif
 #include <assert.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -91,17 +94,51 @@ static const struct {
 static uint32_t s_checkpoint_first_sequence=1;
 #include "ui-production.inc"
 
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+static scene_plan_t s_checkpoint_plan={
+    .expr={{SC_CONST,1,0,0},{SC_CONST,0,0,0}},
+    .nodes={{0,1,1,0,0,1,false}},.values={1,0},.expr_count=2,.node_count=1,
+};
+#else
 static script_engine_t s_checkpoint_renderer;
+#endif
 static struct { script_engine_t engine; } s_vm;
 static lua_app_package_t s_load_program;
 static uint64_t reopen_cpu;
-static uint64_t starter_script_profile_us(void *context) { (void)context; return reopen_cpu; }
+static uint64_t starter_script_profile_us(void *context)
+{
+    (void)context;
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+    static unsigned reads;
+    if (reopen_cpu!=SCRIPT_CPU_UNAVAILABLE)
+        return reads++%2?reopen_cpu:0;
+#endif
+    return reopen_cpu;
+}
 static bool checkpoint_worker_canceled(void) { return false; }
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+static bool startup_sample;
+static const uint8_t *checkpoint_asset_start,*checkpoint_asset_end;
+static bool starter_script_profile_begin(void) { assert(startup_sample);return true; }
+static void starter_script_profile_end(void) { assert(startup_sample); }
+static bool admit_steady_vm(void) { return true; }
+static void left_steady_vm(void) {}
+#else
 static bool admit_steady_vm(void) { assert(false); return false; }
 static void left_steady_vm(void) { assert(false); }
+#endif
 static lua_app_result_t open_checkpoint_role(script_engine_t *engine,const lua_app_package_t *package,
     lua_app_checkpoint_role_t role,uint64_t deadline,bool (*canceled)(void))
 {
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+    if (startup_sample) {
+        assert(role==LUA_APP_CHECKPOINT_BUSINESS);
+        engine->checkpoint_role=role;
+        engine->deadline_us=deadline;
+        engine->is_canceled=canceled;
+        return script_engine_open(engine,package,now_us,NULL,NULL,NULL);
+    }
+#endif
     (void)package;
     assert(role==LUA_APP_CHECKPOINT_RENDER && deadline==s_frame_job.deadline && !canceled());
     assert(engine->checkpoint_reopen_cpu_us==2300);
@@ -109,6 +146,56 @@ static lua_app_result_t open_checkpoint_role(script_engine_t *engine,const lua_a
     return LUA_APP_OK;
 }
 #include "checkpoint-worker.inc"
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+#include "checkpoint-startup.inc"
+
+static size_t read_chunk(const char *path,uint8_t *bytes,size_t capacity)
+{
+    FILE *file=fopen(path,"rb");
+    assert(file);
+    const size_t size=fread(bytes,1,capacity,file);
+    assert(size && size<capacity && !fclose(file));
+    return size;
+}
+
+static void run_scene_startup(const char *business,const char *asset)
+{
+    static uint8_t program_bytes[LUA_APP_COMPILED_MAX],asset_bytes[LUA_APP_COMPILED_MAX];
+    const lua_app_package_t program={.source=(const char *)program_bytes,
+        .length=read_chunk(business,program_bytes,sizeof(program_bytes)),.builtin_bytecode=true,
+        .engine=SCRIPT_HOST_LUA,.rtc=true,.permissions=SCRIPT_HOST_RTC};
+    checkpoint_asset_start=asset_bytes;
+    checkpoint_asset_end=asset_bytes+read_chunk(asset,asset_bytes,sizeof(asset_bytes));
+    const lua_app_input_t input={.x=-1,.y=-1,.remote=-1,.lifecycle=SCRIPT_START,.authorized=true};
+    const int32_t words[LUA_APP_SAVE_WORDS]={4,2434,2,0};
+    lua_app_checkpoint_t ready;
+    lua_app_frame_t frame={0};
+    script_engine_t engine={0};
+    startup_sample=true;
+    reopen_cpu=0;
+    assert(prepare_checkpoint_scene(&engine,&program,&input,words,&ready,&frame,clock_age+SCRIPT_PUBLISH_US,
+        checkpoint_worker_canceled,&s_checkpoint_startup)==LUA_APP_OK);
+    assert(engine.lua.vm && ready.version==LUA_APP_CHECKPOINT_VERSION && frame.count &&
+        !memcmp(words,frame.state,sizeof(words)) && !frame.send && !frame.request.ticket);
+    assert(s_checkpoint_startup.count==4 && s_checkpoint_startup.stages[3].has_cpu);
+    log_checkpoint_startup(1);
+    script_engine_close(&engine);
+    engine=(script_engine_t){0};
+    uint8_t header=asset_bytes[0];
+    asset_bytes[0]=0;
+    assert(prepare_checkpoint_scene(&engine,&program,&input,words,&ready,&frame,clock_age+SCRIPT_PUBLISH_US,
+        checkpoint_worker_canceled,&s_checkpoint_startup)==LUA_APP_INVALID);
+    assert(s_checkpoint_startup.count==2);
+    asset_bytes[0]=header;
+    script_engine_close(&engine);
+    engine=(script_engine_t){0};
+    assert(prepare_checkpoint_scene(&engine,&program,&input,words,&ready,&frame,clock_age+SCRIPT_PUBLISH_US,
+        checkpoint_worker_canceled,NULL)==LUA_APP_OK);
+    script_engine_close(&engine);
+    startup_sample=false;
+    puts("production scene startup: one business VM, asset validation, nonempty saved state and budgeted first frame");
+}
+#endif
 
 static void prepare_visual_overrun(void)
 {
@@ -124,8 +211,11 @@ static void prepare_visual_overrun(void)
     s_prepared_frame=(app_frame_t){0};
 }
 
-int main(void)
+int main(int argc,char **argv)
 {
+#ifndef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+    (void)argc;(void)argv;
+#endif
     script_host_touch_t touch={.kind=SCRIPT_TOUCH_UP,.id=2,.x=150,.y=75,.click=true};
     assert(script_host_push_touch(&s_touch_queue,touch));
     s_frame_job=(script_frame_job_t){.scope={10,4,6,7},.queued=900,.deadline=150900,.has_touch=true,.touch=touch,
@@ -242,10 +332,21 @@ int main(void)
     assert(!receive_checkpoint_frame(++clock_age));
     s_wall_streak=0;
     prepare_visual_overrun();
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+    reopen_cpu=2300;
+    step_checkpoint_worker(&s_frame_job.input,true);
+    assert(s_frame_result.result==LUA_APP_OK && s_frame_result.timing.cpu_us==2300 && s_prepared_frame.count==1);
+    prepare_visual_overrun();
+    reopen_cpu=2316;
+    step_checkpoint_worker(&s_frame_job.input,true);
+    assert(s_frame_result.result==LUA_APP_CPU_TIME && s_frame_result.timing.render_cpu_aborted &&
+           s_frame_result.timing.cpu_us==2316 && !s_prepared_frame.count);
+#else
     reopen_cpu=2300;
     step_checkpoint_worker(&s_frame_job.input,true);
     assert(s_frame_result.result==LUA_APP_CPU_TIME && !s_checkpoint_renderer.lua.vm);
     assert(s_frame_result.timing.reopen_cpu_us==2300 && s_frame_result.timing.render_cpu_aborted);
+#endif
     assert(receive_checkpoint_frame(++clock_age));
     assert(s_wall_streak==1 && s_frame_profile.cpu_max_us==5900 && s_frame_profile.checkpoint_cpu_max_us==6016);
     prepare_visual_overrun();
@@ -254,6 +355,10 @@ int main(void)
     assert(!s_frame_result.timing.has_cpu && !s_frame_result.timing.render_cpu_aborted);
     assert(!receive_checkpoint_frame(++clock_age));
     assert(s_wall_streak==1);
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+    assert(argc==3);
+    run_scene_startup(argv[1],argv[2]);
+#endif
     puts("production UI: 3700+2316 us holds once, no effect replay, next fresh frame publishes");
     puts("production UI: two consecutive holds maximum; business, stale, missing or unsafe proof stops");
 }
