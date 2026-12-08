@@ -121,6 +121,54 @@ int main(void)
 ''',
               include_dirs=[ROOT / "product/include"], cflags=["-Wno-unused-variable"])
 
+    def test_visit_waits_for_startup_or_uses_native_once(self):
+        source = (ESP / "starter_product/src/starter_aquarium_ui.inc").read_text()
+        run_c(r'''
+#include <stdbool.h>
+#include <stdint.h>
+#include <assert.h>
+typedef struct {unsigned phase;} aquarium_view_t;
+enum { AQUARIUM_HOME, AQUARIUM_CONNECTING, LUA_APP_INVITE };
+static struct {unsigned token; int64_t deadline; unsigned target;} s_script_visit;
+static unsigned sends, offers;
+static bool loading, ready;
+static int64_t now;
+static int64_t monotonic_ms(void) {return now;}
+static bool starter_script_waiting(void) {return loading;}
+static bool starter_script_consent(unsigned action,unsigned token) {
+    assert(action==LUA_APP_INVITE && token==7);
+    if (ready) ++offers;
+    return ready;
+}
+static int starter_runtime_aquarium_visit_target(const unsigned *target) {
+    assert(*target==42);
+    ++sends;
+    return 0;
+}
+''' + function(source, "aqua_dispatch_script_visit") + r'''
+int main(void) {
+    const aquarium_view_t home={AQUARIUM_HOME};
+    s_script_visit.target=42;
+    s_script_visit.deadline=1500;
+    s_script_visit.token=7;
+    loading=true;
+    aqua_dispatch_script_visit(&home);
+    assert(s_script_visit.token==7 && !sends && !offers);
+    loading=false;
+    aqua_dispatch_script_visit(&home);
+    aqua_dispatch_script_visit(&home);
+    assert(!s_script_visit.token && sends==1 && !offers);
+    s_script_visit.token=7;
+    ready=true;
+    aqua_dispatch_script_visit(&home);
+    assert(s_script_visit.token==7 && sends==1 && offers==1);
+    now=1501;
+    aqua_dispatch_script_visit(&home);
+    assert(!s_script_visit.token && sends==1 && offers==1);
+    return 0;
+}
+''')
+
     def test_product_metrics_use_task_context_and_identify_unavailable_cpu_time(self):
         source = (ESP / "starter_product/src/starter_product.c").read_text()
         metrics_start = source.index("enum { SCRIPT_METRIC_BUCKET_MS")

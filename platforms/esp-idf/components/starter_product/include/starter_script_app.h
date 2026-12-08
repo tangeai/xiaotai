@@ -29,6 +29,7 @@ bool starter_script_touch(lv_event_t *event);
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
 void starter_script_pointer(lv_event_t *event);
 void starter_script_suspend(bool paused);
+bool starter_script_waiting(void);
 #endif
 bool starter_script_available(starter_script_route_t route);
 void starter_script_companion_enabled(bool enabled);

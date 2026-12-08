@@ -1,7 +1,7 @@
 # 鱼缸脚本应用开发
 
 Lua 5.4.9 是推荐开发语言，也是固件内置的鱼缸 Demo。MicroPython 1.29.0
-Embed 使用同一固件、API 1、安装格式、权限和回退机制。当前本地候选为 CoreS3-Lite ILI9342C `2.1.2+build.240`，只开放鱼缸入口，一次运行一个包。
+Embed 使用同一固件、API 1、安装格式、权限和回退机制。当前本地候选为 CoreS3-Lite ILI9342C `2.1.2+build.241`，只开放鱼缸入口，一次运行一个包。
 两套应用各自实现鱼、水草、游动、投喂、成长以及跨设备的房主场景同步。
 [Lua 鱼缸源码](../../../product/lua_apps/aquarium.lua) · [MicroPython 鱼缸源码](../../../product/python_apps/aquarium.py)
 

@@ -631,6 +631,11 @@ static bool same_shape(const app_shape_t *a, const app_shape_t *b)
 }
 
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+bool starter_script_waiting(void)
+{
+    return s_loading;
+}
+
 static bool finish_startup(void)
 {
     uint64_t now=now_us(NULL);

@@ -885,6 +885,22 @@ static void aqua_wait_pointer_release(void)
     s_aqua_menu_held=false;
 }
 
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+static void aqua_dispatch_script_visit(const aquarium_view_t *view)
+{
+    if (!s_script_visit.token) return;
+    if (monotonic_ms()>s_script_visit.deadline || view->phase!=AQUARIUM_HOME) {
+        s_script_visit.token=0;
+        return;
+    }
+    if (starter_script_waiting() || starter_script_consent(LUA_APP_INVITE,s_script_visit.token)) return;
+    /* The user already selected this contact. Reuse the native path once if
+     * the script was unavailable, within the original confirmation window. */
+    s_script_visit.token=0;
+    (void)starter_runtime_aquarium_visit_target(&s_script_visit.target);
+}
+#endif
+
 static void aqua_ui_refresh(void)
 {
     static aquarium_cruise_t cruise;
@@ -940,11 +956,7 @@ static void aqua_ui_refresh(void)
         s_aqua_script_attach_tried=true;
         (void)starter_script_attach(SCRIPT_COMPANION,s_aqua_canvas,&s_aqua_script_channel);
     }
-    if (s_script_visit.token) {
-        bool valid=monotonic_ms()<=s_script_visit.deadline && view->phase==AQUARIUM_HOME;
-        if (!valid || !starter_script_consent(LUA_APP_INVITE,s_script_visit.token))
-            s_script_visit.token=0;
-    }
+    aqua_dispatch_script_visit(view);
 #endif
     bool script_active=starter_script_step();
     if (!script_active)
