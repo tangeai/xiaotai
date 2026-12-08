@@ -961,7 +961,7 @@ static int command_aquarium(int argc,char **argv)
     bool visible=starter_runtime_aquarium_snapshot(&view);
     printf("aquarium visible=%u phase=%u fish=%u microphone=%u elements=%u x0=%u y0=%u x1=%u y1=%u"
            " color0=%06lx shape0=%u/%u/%u color1=%06lx shape1=%u/%u/%u"
-           " feed=%u fx=%u fy=%u snapshots=%lu gap_min_ms=%lu gap_max_ms=%lu\n",
+           " feed=%u fx=%u fy=%u eaten0=%u eaten1=%u snapshots=%lu gap_min_ms=%lu gap_max_ms=%lu\n",
         visible,(unsigned)view.phase,view.fish_count,view.mic_enabled,view.scene.count,
         view.positions[0],view.positions[1],view.positions[2],view.positions[3],
         (unsigned long)view.fish[0].color,view.fish[0].outline[0].y,
@@ -969,6 +969,7 @@ static int command_aquarium(int argc,char **argv)
         (unsigned long)view.fish[1].color,view.fish[1].outline[0].y,
         view.fish[1].outline[2].x,view.fish[1].outline[2].y,
         view.feed_visible,view.feed_point.x,view.feed_point.y,
+        view.eaten[0],view.eaten[1],
         (unsigned long)view.snapshots.count,(unsigned long)view.snapshots.min_gap_ms,
         (unsigned long)view.snapshots.max_gap_ms);
     return 0;
@@ -1041,7 +1042,7 @@ static esp_err_t register_console_commands(void)
 #ifdef CONFIG_STARTER_AQUARIUM
     ESP_RETURN_ON_ERROR(register_command("aquarium-open", "Open local aquarium", command_aquarium),
                         "starter_console", "register aquarium-open");
-    ESP_RETURN_ON_ERROR(register_command("aquarium-status", "Show aquarium phase and microphone", command_aquarium),
+    ESP_RETURN_ON_ERROR(register_command("aquarium-status", "Show aquarium phase, microphone, and growth", command_aquarium),
                         "starter_console", "register aquarium-status");
     ESP_RETURN_ON_ERROR(register_command("aquarium-return", "Return to own aquarium", command_aquarium),
                         "starter_console", "register aquarium-return");

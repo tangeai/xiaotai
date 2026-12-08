@@ -1,5 +1,7 @@
 # 立创·实战派 ESP32-S3
 
+原生鱼缸专用构建的硬件核对、当前状态和验收步骤见[原生鱼缸候选](NATIVE_AQUARIUM.md)。
+
 [ESP32 与 BK7258 串口命令](../../development/SERIAL_COMMANDS.md)
 
 [返回开发板目录](../README.md) · [固件下载与发布说明](../../downloads.md#lckfb-esp32s3)

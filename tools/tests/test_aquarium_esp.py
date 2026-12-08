@@ -7,6 +7,52 @@ from test_s3_product_regressions import function, run_c
 ROOT=Path(__file__).resolve().parents[2]
 
 class AquariumEspTest(unittest.TestCase):
+    def test_native_aquarium_enabled_on_both_s3_release_boards(self):
+        esp32s3 = ROOT / 'firmware/esp-idf/esp32s3'
+        for project in ('m5stack-cores3-lite', 'lckfb-esp32s3-xiaotai'):
+            with self.subTest(project=project):
+                defaults = (esp32s3 / project / 'sdkconfig.defaults').read_text()
+                self.assertIn('CONFIG_STARTER_AQUARIUM=y', defaults.splitlines())
+
+    def test_status_reports_growth_from_the_runtime_snapshot(self):
+        console = ROOT / 'platforms/esp-idf/components/starter_console/src/starter_console.c'
+        command = function(console.read_text(), 'command_aquarium')
+        run_c(r'''
+#include <assert.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+#include "xiaotai_aquarium.h"
+
+enum {ESP_ERR_INVALID_ARG = 1, STARTER_AQUARIUM_RETURN = 2};
+static char output[512];
+static int request_result(const char *name, int error) { return error; }
+static int starter_product_show_aquarium(void) { return 0; }
+static int starter_runtime_aquarium_action(int action, int value) { return 0; }
+static bool starter_runtime_aquarium_snapshot(aquarium_view_t *view)
+{
+    view->eaten[0] = 7;
+    view->eaten[1] = 13;
+    return true;
+}
+static int record_output(const char *format, ...)
+{
+    va_list args;
+    va_start(args, format);
+    int length = vsnprintf(output, sizeof(output), format, args);
+    va_end(args);
+    return length;
+}
+#define printf record_output
+''' + command + r'''
+int main(void)
+{
+    char *argv[] = {"aquarium-status"};
+    assert(command_aquarium(1, argv) == 0);
+    assert(strstr(output, "eaten0=7 eaten1=13 "));
+}
+''', include_dirs=[ROOT / 'product/include'])
+
     def test_seaweed_curves_keep_roots_and_lengths_and_follow_the_same_flow(self):
         source=(ROOT/'platforms/esp-idf/components/starter_product/src/starter_aquarium_ui.inc').read_text()
         code=r'''

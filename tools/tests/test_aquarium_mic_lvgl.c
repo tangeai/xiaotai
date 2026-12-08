@@ -7,7 +7,7 @@
 #include "starter_speech_envelope.h"
 
 #if LVGL_VERSION_MAJOR != 8 || LVGL_VERSION_MINOR != 3 || LVGL_VERSION_PATCH != 11
-#error Replay requires the ESP project's LVGL 8.3.11
+#error Replay requires LVGL 8.3.11 as pinned by the ESP project
 #endif
 #define CONFIG_IDF_TARGET_ESP32S3 1
 #define CONFIG_STARTER_AQUARIUM 1
