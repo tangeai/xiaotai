@@ -19,6 +19,12 @@ list(APPEND EXTRA_COMPONENT_DIRS "${XIAOTAI_REPO_ROOT}/platforms/esp-idf/compone
 list(APPEND EXTRA_COMPONENT_DIRS "${XIAOTAI_REPO_ROOT}/platforms/esp-idf/components/starter_ota")
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(m5stack_cores3_lite_xiaotai)
+if(CONFIG_APP_REPRODUCIBLE_BUILD)
+    # Shared source and board files also live outside the IDF project directory.
+    idf_build_set_property(COMPILE_OPTIONS "-fdebug-prefix-map=${XIAOTAI_REPO_ROOT}=/XIAOTAI" APPEND)
+    file(APPEND "${CMAKE_BINARY_DIR}/gdbinit/prefix_map"
+        "set substitute-path /XIAOTAI ${XIAOTAI_REPO_ROOT}\n")
+endif()
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/check_memory_config.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/xiaotai_camera_performance.cmake")
 xiaotai_optimize_camera_jpeg()
