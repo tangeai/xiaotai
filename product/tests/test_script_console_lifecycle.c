@@ -20,7 +20,7 @@
 
 enum {
     ESP_OK, ESP_ERR_INVALID_ARG, ESP_ERR_INVALID_STATE, ESP_ERR_INVALID_CRC,
-    ESP_ERR_TIMEOUT, ESP_ERR_NVS_NOT_FOUND, pdTRUE=1, NVS_READONLY=0, SHA2_256=0,
+    ESP_ERR_TIMEOUT, ESP_ERR_NVS_NOT_FOUND, ESP_ERR_NOT_SUPPORTED, ESP_ERR_NO_MEM, pdTRUE=1, NVS_READONLY=0, SHA2_256=0,
     SCRIPT_LOADER_IDLE=0, STARTER_RUNTIME_WAITING=0, XAP_ID_SIZE=6,
     XAP_SAVE_WORDS=LUA_APP_SAVE_WORDS, SCRIPT_SAVE_US=5000000,
 };
@@ -39,6 +39,15 @@ typedef struct { int state; uint32_t session_generation; } starter_runtime_statu
 typedef lua_app_package_t app_package_t;
 typedef lua_app_input_t app_input_t;
 typedef lua_app_frame_t app_frame_t;
+typedef struct {int x1,y1,x2,y2;} lv_area_t;
+typedef int lv_disp_t;
+typedef struct {
+    bool (*receive)(const char *,int32_t *);
+    void (*send)(const char *,int32_t);
+    esp_err_t (*control)(const lua_app_request_t *);
+    void (*session)(lua_app_input_t *);
+    bool (*current)(const lua_app_input_t *);
+} script_channel_t;
 typedef struct { script_engine_t engine; } active_app_t;
 typedef struct {
     uint32_t generation;
@@ -60,11 +69,16 @@ static uint32_t s_rejected_generation[SCRIPT_ROUTES];
 static app_package_t s_program;
 static active_app_t s_vm;
 static uint32_t s_steps, s_failures, s_max_step_us, s_max_attempt_us, s_wall_drops, s_wall_streak;
-static struct {uint32_t samples, missing, cpu_max_us, draw_max_us, frame_max_us;} s_frame_profile;
+static struct {uint32_t samples, missing, cpu_max_us, draw_max_us, frame_max_us;
+    uint32_t queue_max_us,publish_max_us,above_target,detail_frames;
+    uint32_t binding_max_us,gc_max_us,template_max_us,template_builds;
+    size_t memory,peak;} s_frame_profile;
 static void release_canvas(void);
 static atomic_uint s_loader;
 static starter_script_route_t s_upload_route, s_route=SCRIPT_COMPANION;
 static void *s_canvas,*s_voice_queue=&s_ready,*stack_top;
+static void *s_script_task=&s_canvas,*s_loader_task=&s_loader;
+static unsigned loader_notices,controls,sends,s_generation;
 static product_page_t s_page=PAGE_HOME;
 static uint64_t clock_us;
 static int32_t words[LUA_APP_SAVE_WORDS];
@@ -75,7 +89,12 @@ static unsigned saves;
 static void xQueueOverwrite(void *queue,const script_save_t *state)
     {assert(queue==&pending_save);pending_save=*state;}
 static void xTaskNotifyGive(void *task)
-    {assert(task==s_save_task);stored_save=pending_save;++saves;}
+{
+    if (task==s_loader_task) {++loader_notices;return;}
+    assert(task==s_save_task);
+    stored_save=pending_save;
+    ++saves;
+}
 static _Alignas(16) uint8_t heap[LUA_APP_MEMORY_MAX];
 static char rom[LUA_APP_SOURCE_MAX];
 static size_t rom_size;
@@ -84,7 +103,7 @@ static int64_t esp_timer_get_time(void) {return (int64_t)clock_us;}
 static uint64_t now_us(void *unused) {(void)unused;return ++clock_us;}
 static bool starter_product_script_ready(void) {return true;}
 static starter_runtime_status_t starter_runtime_status_snapshot(void)
-    {return (starter_runtime_status_t){.state=STARTER_RUNTIME_WAITING};}
+    {return (starter_runtime_status_t){.state=STARTER_RUNTIME_WAITING,.session_generation=s_generation};}
 static int xQueueSend(void *handle,const product_ui_event_t *event,unsigned wait)
 {
     assert(handle==s_voice_queue && !wait && event->script && queued<2);
@@ -161,8 +180,21 @@ static esp_err_t store(const char *key,const void *data,size_t size)
 static int request_result(const char *name,esp_err_t result)
     {assert(!strcmp(name,"script-app"));return result;}
 enum { SCRIPT_WALL_MISS_LIMIT=3 };
-static uint8_t s_frames[2];
+static lua_app_frame_t s_frames[2],s_prepared_frame;
+static lua_app_input_t s_input;
+static unsigned s_front,s_script_entry;
+static bool s_pause_pending,s_script_paused,s_script_fault,s_touch_overflow;
+static uint64_t s_started_us,s_last_step_us,s_next_send_us;
+static size_t s_worker_memory,s_worker_peak;
+static script_host_pointer_t s_pointer;
+static script_host_input_queue_t s_touch_queue;
+static lua_app_request_t s_last_consent;
+static uint32_t s_dispatched_invite,s_pending_approval;
+static const script_channel_t *s_channel;
+enum {SCRIPT_LOADER_ACTIVE=1,SCRIPT_FRAME_QUEUED,SCRIPT_FRAME_READY,
+      SCRIPT_MIN_UPDATE_US=30000,SCRIPT_SEND_US=80000};
 #define s_words words
+#include "script_steady_mailbox.inc"
 typedef struct {
     uint32_t generation, audio_played, audio_dropped, audio_write_failed;
     uint32_t call_dma_gap_count, call_dma_gap_us;
@@ -199,12 +231,48 @@ static void render_page(void);
 #include "script_console_production.inc"
 #undef printf
 
+static void close_worker_vm(void) {assert(false);}
+static bool finish_startup(void) {assert(false);return false;}
+static void reject_package(unsigned route,lua_app_result_t reason) {(void)route;(void)reason;assert(false);}
+static void starter_script_detach(void) {release_canvas();}
+static void *xTaskGetCurrentTaskHandle(void) {return s_script_task;}
+static lv_disp_t *lv_obj_get_disp(void *obj) {return obj;}
+static unsigned lv_obj_get_width(void *obj) {(void)obj;return LUA_APP_WIDTH;}
+static unsigned lv_obj_get_height(void *obj) {(void)obj;return LUA_APP_HEIGHT;}
+static unsigned lv_disp_get_rotation(lv_disp_t *disp) {(void)disp;return 0;}
+static unsigned lv_disp_get_physical_hor_res(lv_disp_t *disp) {(void)disp;return LUA_APP_WIDTH;}
+static unsigned lv_disp_get_physical_ver_res(lv_disp_t *disp) {(void)disp;return LUA_APP_HEIGHT;}
+static void lv_obj_invalidate(void *obj) {assert(obj==s_canvas);}
+static void lv_obj_invalidate_area(void *obj,const lv_area_t *area) {(void)area;lv_obj_invalidate(obj);}
+static void lv_obj_get_coords(void *obj,lv_area_t *area) {assert(obj==s_canvas);*area=(lv_area_t){0};}
+static bool same_shape(const lua_app_shape_t *a,const lua_app_shape_t *b)
+    {return !memcmp(a,b,sizeof(*a));}
+static lv_area_t shape_area(const lua_app_shape_t *shape,const lv_area_t *area)
+    {(void)shape;return *area;}
+static void sample_complete_frame(uint64_t now) {(void)now;}
+static bool receive(const char *id,int32_t *value)
+    {assert(!strncmp(id,"aquarm",6));*value=-1;return false;}
+static void session(lua_app_input_t *input)
+    {input->capabilities=SCRIPT_HOST_RTC;input->invite=s_pending_approval;}
+static void send(const char *id,int32_t value) {(void)id;(void)value;++sends;}
+static esp_err_t control(const lua_app_request_t *request)
+{
+    assert(request->action==LUA_APP_ACCEPT && request->handle==s_pending_approval);
+    ++controls;
+    s_pending_approval=0;
+    return ESP_OK;
+}
+static const script_channel_t channel={.receive=receive,.send=send,.control=control,.session=session};
+#include "script_steady_production.inc"
+
 static void release_canvas(void)
 {
     if (s_canvas) checkpoint(clock_us,true);
     if (s_canvas) close_app(&s_vm);
     s_canvas=NULL;
     s_has_frame=false;
+    s_channel=NULL;
+    atomic_store(&s_loader,SCRIPT_LOADER_IDLE);
     atomic_store(&s_package_owner,SCRIPT_PACKAGE_IDLE);
 }
 
@@ -265,17 +333,47 @@ static void frame(unsigned engine,bool builtin,uint32_t generation)
     assert(script_engine_prepare_frame(&s_vm.engine,&first,words,&prepared,true,&timing)==LUA_APP_OK);
     assert(prepared.count && !prepared.send && !prepared.request.ticket);
     memcpy(words,prepared.state,sizeof(words));
-    for (unsigned i=1;i<60;++i) {
-        lua_app_input_t input={.ms=(int32_t)i*33,.x=-1,.y=-1,.lifecycle=SCRIPT_RESUME};
-        app_frame_t out;
-        assert(script_engine_live_step(&s_vm.engine,&input,words,&out,clock_us,&timing)==LUA_APP_OK && out.count);
-        memcpy(words,out.state,sizeof(words));
-    }
-    assert(words[1]>old_age && words[0]==0);
-    s_has_frame=true;
-    s_steps=60;
+    s_frames[s_front]=prepared;
+    s_steps=1;
     s_canvas=&s_page;
+    s_channel=&channel;
+    s_input=(lua_app_input_t){.x=-1,.y=-1,.lifecycle=SCRIPT_RESUME,
+        .width=LUA_APP_WIDTH,.height=LUA_APP_HEIGHT};
+    s_has_frame=true;
+    s_started_us=s_last_step_us=clock_us;
+    ++s_script_entry;
     atomic_store(&s_package_owner,SCRIPT_PACKAGE_DISPLAY);
+    atomic_store(&s_loader,SCRIPT_LOADER_ACTIVE);
+    s_next_save_us[SCRIPT_COMPANION]=clock_us+3000000;
+    const unsigned starting_controls=controls;
+    for (unsigned i=1;i<60;++i) {
+        clock_us=s_started_us+i*33000;
+        unsigned notifications=loader_notices;
+        if (i==12) {
+            s_pending_approval=42+controls;
+            assert(starter_script_consent(LUA_APP_ACCEPT,s_pending_approval));
+        }
+        assert(starter_script_step() && atomic_load(&s_loader)==SCRIPT_FRAME_QUEUED);
+        assert(starter_script_step() && loader_notices==notifications+1);
+        if (i==12) assert(starter_script_consent(LUA_APP_ACCEPT,s_pending_approval));
+        if (i==8 || i==12) clock_us+=17000;
+        prepare_steady_frame();
+        assert(atomic_load(&s_loader)==SCRIPT_FRAME_READY && s_steps==i);
+        assert(starter_script_step() && s_steps==i+1);
+    }
+    assert(words[1]>old_age && words[0]==0 && controls==starting_controls+1 && !sends);
+    if (generation==4 && boots==3) {
+        clock_us+=33000;
+        s_pending_approval=100;
+        assert(starter_script_consent(LUA_APP_ACCEPT,s_pending_approval));
+        queue_steady_frame(clock_us);
+        prepare_steady_frame();
+        assert(s_prepared_frame.request.ticket && s_prepared_frame.request.handle==100);
+        ++s_generation; /* A queued old frame cannot alter rendering or state. */
+        const unsigned committed=s_steps,saved_before=saves;
+        assert(!starter_script_step() && s_steps==committed && !s_canvas);
+        assert(s_script_fault && controls==starting_controls+1 && !sends && saves==saved_before+1);
+    }
     script_publish_observation(&media);
 }
 
@@ -352,6 +450,6 @@ int main(int argc,char **argv)
             frame(atoi(args[1]),atoi(args[2]),atoi(args[3]));
         }
     }
-    assert(!fclose(sequence) && writes==3 && boots==3 && saves==5 && words[1]>=5);
+    assert(!fclose(sequence) && writes==3 && boots==3 && saves==6 && words[1]>=5);
     puts("continuous console replay: busy LVGL, ROM, USB Lua/Python, restart, rollback and restart");
 }

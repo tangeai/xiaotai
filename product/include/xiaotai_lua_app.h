@@ -82,6 +82,12 @@ typedef enum { SCRIPT_LOAD_VM, SCRIPT_LOAD_UNPACK, SCRIPT_LOAD_COMPILE, SCRIPT_L
                SCRIPT_LOAD_PHASES } script_load_phase_t;
 enum { SCRIPT_LOAD_TOP_US=12000, SCRIPT_LOAD_COMPILE_US=40000,
        SCRIPT_LOAD_WAIT_US=300000, SCRIPT_STEP_US=3000, SCRIPT_FIRST_CPU_US=4500 };
+enum { SCRIPT_CPU_BINDINGS, SCRIPT_CPU_GC, SCRIPT_CPU_TEMPLATES, SCRIPT_CPU_GROUPS };
+typedef struct {
+    uint64_t us[SCRIPT_CPU_GROUPS];
+    unsigned samples[SCRIPT_CPU_GROUPS];
+} script_cpu_sections_t;
+
 typedef struct {
     uint64_t us[SCRIPT_LOAD_PHASES], started;
     uint64_t cpu_us[SCRIPT_LOAD_PHASES], cpu_started;
@@ -90,10 +96,39 @@ typedef struct {
     lua_app_clock_t probe_cpu;
     bool (*is_canceled)(void);
     script_load_phase_t phase;
-    unsigned step_cpu_us, templates;
+    unsigned step_cpu_us, step_wall_us, templates;
+    script_cpu_sections_t *sections;
     size_t peak;
     bool cpu_missing;
 } script_load_stats_t;
+
+typedef struct {
+    script_load_stats_t *stats;
+    uint64_t started;
+    unsigned group;
+} script_cpu_section_t;
+
+static inline script_cpu_section_t script_cpu_section(script_load_stats_t *stats,unsigned group)
+{
+    return (script_cpu_section_t){stats,
+        stats && stats->sections && stats->probe_cpu?stats->probe_cpu(NULL):SCRIPT_CPU_UNAVAILABLE,group};
+}
+
+static inline void script_cpu_section_end(script_cpu_section_t *section)
+{
+    if (section->started==SCRIPT_CPU_UNAVAILABLE) return;
+    script_load_stats_t *stats=section->stats;
+    const uint64_t now=stats->probe_cpu(NULL);
+    if (now==SCRIPT_CPU_UNAVAILABLE || now<section->started) return;
+    stats->sections->us[section->group]+=now-section->started;
+    ++stats->sections->samples[section->group];
+}
+
+/* Used only on adapters built with GCC or Clang. A failed VM call can
+ * longjmp past the scope; detail samples describe completed binding calls. */
+#define SCRIPT_CPU_SECTION(stats,group) \
+    script_cpu_section_t profile __attribute__((cleanup(script_cpu_section_end))) = \
+        script_cpu_section(stats,group)
 
 static inline lua_app_result_t script_load_budget(script_load_stats_t *stats,
                                                   uint64_t now, unsigned quota, uint64_t cpu)
@@ -107,7 +142,7 @@ static inline lua_app_result_t script_load_budget(script_load_stats_t *stats,
     if (stats->probe_cpu && !stats->cpu_missing)
         return stats->cpu_elapsed>quota?LUA_APP_CPU_TIME:LUA_APP_OK;
     /* Only grant the cold CPU allowance when the on-core sample is valid. */
-    const unsigned wall_quota=stats->step_cpu_us?SCRIPT_STEP_US:quota;
+    const unsigned wall_quota=stats->step_wall_us?stats->step_wall_us:quota;
     return now-stats->started>wall_quota?LUA_APP_TIME:LUA_APP_OK;
 }
 

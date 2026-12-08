@@ -700,6 +700,116 @@ static void cold_swap_concurrent(const char *lua,const char *python)
            (unsigned long long)max_cpu[SCRIPT_HOST_LUA],(unsigned long long)max_cpu[SCRIPT_HOST_PYTHON]);
 }
 
+static void worker_faults(const char *path)
+{
+    static const struct {
+        uint64_t wall,cpu;
+        lua_app_result_t expected;
+        bool cancel;
+    } cases[]={
+        {6218,3011,LUA_APP_OK,false},
+        {37000,4100,LUA_APP_OK,false},
+        {6218,6001,LUA_APP_CPU_TIME,false},
+        {6218,SCRIPT_CPU_UNAVAILABLE,LUA_APP_TIME,false},
+        {50001,2000,LUA_APP_EXPIRED,false},
+        {6218,3011,LUA_APP_EXPIRED,true},
+    };
+    static uint8_t bytes[LUA_APP_PACKAGE_MAX+1];
+    const lua_app_package_t package=package_from_file(path,bytes);
+    for (unsigned i=0;i<sizeof(cases)/sizeof(*cases);++i) {
+        script_engine_t engine={0};
+        first_probes=0;
+        assert(script_engine_open(&engine,&package,first_wall_us,NULL,heap,stack_top)==LUA_APP_OK);
+        engine.probe_cpu=first_cpu_us;
+        if (cases[i].cancel) engine.is_canceled=cancel_first;
+        first_wall=cases[i].wall;
+        first_cpu=cases[i].cpu;
+        lua_app_input_t click={.x=110,.y=87,.lifecycle=SCRIPT_RESUME};
+        lua_app_frame_t frame;
+        script_frame_timing_t timing;
+        assert(script_engine_worker_step(&engine,&click,(int32_t[4]){0},&frame,SCRIPT_PUBLISH_US,false,
+                                         &timing)==cases[i].expected);
+        assert(timing.wall_us==cases[i].wall && timing.quota_us==SCRIPT_WORK_CPU_US);
+        assert(timing.has_cpu==(cases[i].cpu!=SCRIPT_CPU_UNAVAILABLE));
+        if (cases[i].expected==LUA_APP_OK) assert(frame.count);
+        else assert(!frame.count && !frame.request.ticket && !frame.send && !frame.state[0]);
+        script_engine_close(&engine);
+    }
+    printf("worker rejects true CPU, missing samples with slow wall, deadline and cancel; 6218/3011 us accepted\n");
+}
+
+typedef struct {
+    threaded_start_t start;
+    uint64_t max_cpu,max_wall,groups[SCRIPT_CPU_GROUPS];
+    unsigned over_target,commits,holds;
+    int32_t saved[4];
+} steady_run_t;
+
+static void *run_worker_pressure(void *context)
+{
+    steady_run_t *run=context;
+    load_on_thread(&run->start);
+    const uint32_t generation=6;
+    memcpy(run->saved,run->start.first_frame.state,sizeof(run->saved));
+    for (unsigned tick=1;tick<=4000;++tick) {
+        const bool lost=tick%257==0;
+        lua_app_input_t input={.ms=tick*33,.x=-1,.y=-1,.lifecycle=SCRIPT_RESUME};
+        if (tick%127==1) {input.x=112;input.y=90;}
+        if (tick%256==0) run->start.inject_after=4;
+        if (tick%100==0) nanosleep(&(struct timespec){.tv_nsec=1000000L},NULL);
+        script_frame_scope_t scope={tick,1,3,generation};
+        lua_app_frame_t frame;
+        script_frame_timing_t timing;
+        uint64_t expires=run->start.clock+SCRIPT_PUBLISH_US;
+        assert(script_engine_worker_step(&run->start.engine,&input,run->saved,&frame,expires,
+                                         tick%16==1,&timing)==LUA_APP_OK);
+        assert(timing.has_cpu && frame.count && !frame.request.ticket && !frame.send);
+        if (timing.cpu_us>run->max_cpu) run->max_cpu=timing.cpu_us;
+        if (timing.wall_us>run->max_wall) run->max_wall=timing.wall_us;
+        if (timing.cpu_us>SCRIPT_STEP_US) ++run->over_target;
+        for (unsigned i=0;i<SCRIPT_CPU_GROUPS;++i) run->groups[i]+=timing.sections.us[i];
+        const bool quiet=script_frame_is_quiet(&input,run->saved,&frame);
+        if (lost && quiet) {
+            assert(script_frame_decision(&scope,&scope,expires,expires,true,quiet,false)==SCRIPT_KEEP);
+            ++run->holds;
+        } else {
+            assert(script_frame_decision(&scope,&scope,run->start.clock,expires,true,quiet,false)==SCRIPT_COMMIT);
+            memcpy(run->saved,frame.state,sizeof(run->saved));
+            ++run->commits;
+        }
+    }
+    script_engine_close(&run->start.engine);
+    return NULL;
+}
+
+static void long_worker_pressure(const char *lua,const char *python)
+{
+    audio_load_t pressure={0};
+    pthread_t audio,worker;
+    assert(!pthread_create(&audio,NULL,synthetic_audio,&pressure));
+    static steady_run_t runs[2];
+    runs[0].start.path=lua;
+    runs[1].start.path=python;
+    runs[0].start.audio=runs[1].start.audio=&pressure;
+    for (unsigned i=0;i<2;++i) {
+        assert(!pthread_create(&worker,NULL,run_worker_pressure,&runs[i]));
+        assert(!pthread_join(worker,NULL));
+        const steady_run_t *run=&runs[i];
+        assert(run->groups[SCRIPT_CPU_BINDINGS]>0 && run->commits==4000-run->holds && run->holds>0);
+        printf("background %s: commits=%u held=%u cpu-max=%llu us wall-max=%llu us above-target=%u "
+               "sampled binding/gc/template=%llu/%llu/%llu us\n",
+               i?"Python":"Lua",run->commits,run->holds,(unsigned long long)run->max_cpu,
+               (unsigned long long)run->max_wall,run->over_target,
+               (unsigned long long)run->groups[SCRIPT_CPU_BINDINGS],(unsigned long long)run->groups[SCRIPT_CPU_GC],
+               (unsigned long long)run->groups[SCRIPT_CPU_TEMPLATES]);
+    }
+    assert(!memcmp(runs[0].saved,runs[1].saved,sizeof(runs[0].saved)));
+    atomic_store(&pressure.stop,true);
+    void *checksum;
+    assert(!pthread_join(audio,&checksum) && checksum);
+    printf("steady audio pressure: %u synthetic PCM blocks and matching committed saves\n",atomic_load(&pressure.blocks));
+}
+
 static void compare_rom(const char *source,const char *bytecode)
 {
     script_engine_t apps[2]={{0}};
@@ -776,12 +886,22 @@ int main(int argc,char **argv)
         draw_batches(i);
         failures(i);
     }
+    const script_frame_scope_t scope={.sequence=29,.entry=3,.package=4,.session=8};
+    assert(script_frame_decision(&scope,&scope,130,150,true,false,false)==SCRIPT_COMMIT);
+    assert(script_frame_decision(&scope,&scope,150,150,true,true,false)==SCRIPT_KEEP);
+    assert(script_frame_decision(&scope,&scope,150,150,true,false,false)==SCRIPT_STOP);
+    script_frame_scope_t changed=scope;
+    ++changed.session;
+    assert(script_frame_decision(&scope,&changed,130,150,true,true,false)==SCRIPT_STOP);
     aquarium(argv[1],argv[2]);
     visit(argv[1],argv[2],false);
     visit(argv[1],argv[2],true);
     startup_on_clock(argv[1]);
     startup_on_clock(argv[2]);
     cold_swap_concurrent(argv[1],argv[2]);
+    worker_faults(argv[1]);
+    worker_faults(argv[2]);
+    long_worker_pressure(argv[1],argv[2]);
     compare_rom(argv[1],argv[3]);
     puts("shared env, input, hit, text, sprite, contacts, permissions, consent, video fixture and rollback passed");
 }

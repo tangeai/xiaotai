@@ -88,6 +88,7 @@ size_t python_app_peak(void) { return peak; }
 
 void gc_collect(void)
 {
+    SCRIPT_CPU_SECTION(armed_budget,SCRIPT_CPU_GC);
     sample();
     gc_collect_start();
 #ifdef __XTENSA__
@@ -106,6 +107,7 @@ static mp_obj_t status(int result)
 
 static mp_obj_t input_args(void)
 {
+    SCRIPT_CPU_SECTION(armed_budget,SCRIPT_CPU_BINDINGS);
     if (!input) mp_raise_ValueError(MP_ERROR_TEXT("input outside frame"));
     bool rtc=(permissions&SCRIPT_HOST_RTC)!=0;
     const mp_obj_t result[]={
@@ -121,6 +123,7 @@ static MP_DEFINE_CONST_FUN_OBJ_0(input_obj,input_args);
 
 static mp_obj_t rect(size_t count,const mp_obj_t *v)
 {
+    SCRIPT_CPU_SECTION(armed_budget,SCRIPT_CPU_BINDINGS);
     return status(script_host_rect(input,output,mp_obj_get_int(v[0]),mp_obj_get_int(v[1]),
         mp_obj_get_int(v[2]),mp_obj_get_int(v[3]),mp_obj_get_int(v[4]),count==6&&mp_obj_is_true(v[5])));
 }
@@ -143,6 +146,7 @@ static bool read_rects(lua_app_shape_t *shapes,size_t count,const mp_obj_t *v,bo
 
 static mp_obj_t rect_batch(size_t count,const mp_obj_t *v)
 {
+    SCRIPT_CPU_SECTION(armed_budget,SCRIPT_CPU_BINDINGS);
     lua_app_shape_t shapes[SCRIPT_RECT_BATCH_MAX];
     if (!read_rects(shapes,count,v,false)) return status(SCRIPT_HOST_INVALID);
     return status(script_host_rect_batch(input,output,shapes,count/SCRIPT_RECT_BATCH_FIELDS));
@@ -152,6 +156,7 @@ static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(rect_batch_obj,SCRIPT_RECT_BATCH_FIEL
 
 static mp_obj_t rect_template(size_t count,const mp_obj_t *v)
 {
+    SCRIPT_CPU_SECTION(armed_budget,SCRIPT_CPU_TEMPLATES);
     lua_app_shape_t shapes[SCRIPT_RECT_BATCH_MAX];
     if (!read_rects(shapes,count,v,true)) return mp_const_none;
     uint8_t data[SCRIPT_RECT_BATCH_MAX*SCRIPT_RECT_WIRE_SIZE];
@@ -165,6 +170,7 @@ static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(rect_template_obj,SCRIPT_RECT_BATCH_F
 
 static mp_obj_t rect_layer(size_t count,const mp_obj_t *v)
 {
+    SCRIPT_CPU_SECTION(armed_budget,SCRIPT_CPU_BINDINGS);
     (void)count;
     size_t length;
     const char *data=mp_obj_str_get_data(v[0],&length);
@@ -190,6 +196,7 @@ static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(text_obj,4,4,text);
 
 static mp_obj_t sprite(size_t count,const mp_obj_t *v)
 {
+    SCRIPT_CPU_SECTION(armed_budget,SCRIPT_CPU_BINDINGS);
     (void)count;
     size_t length;
     const char *value=mp_obj_str_get_data(v[6],&length);
@@ -200,6 +207,7 @@ static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(sprite_obj,7,7,sprite);
 
 static mp_obj_t store(size_t count,const mp_obj_t *v)
 {
+    SCRIPT_CPU_SECTION(armed_budget,SCRIPT_CPU_BINDINGS);
     int32_t word=count==2?mp_obj_get_int(v[1]):0;
     int result=script_host_store(output,mp_obj_get_int(v[0]),count==2,&word);
     return mp_obj_new_int(result?result:word);
@@ -251,6 +259,7 @@ static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(hit_obj,6,6,hit);
 
 static mp_obj_t session(void)
 {
+    SCRIPT_CPU_SECTION(armed_budget,SCRIPT_CPU_BINDINGS);
     if (!input || !input->authorized || !(permissions&SCRIPT_HOST_RTC)) return mp_const_none;
     const mp_obj_t result[]={
         mp_obj_new_int(input->phase),mp_obj_new_int_from_uint(input->invite),
@@ -286,7 +295,11 @@ static mp_obj_t request(lua_app_action_t action,mp_obj_t value)
     return result>0 ? mp_obj_new_int_from_uint((uint32_t)result) : mp_obj_new_int((mp_int_t)result);
 }
 
-static mp_obj_t operation(mp_obj_t action,mp_obj_t handle) {return request(mp_obj_get_int(action),handle);}
+static mp_obj_t operation(mp_obj_t action,mp_obj_t handle)
+{
+    SCRIPT_CPU_SECTION(armed_budget,SCRIPT_CPU_BINDINGS);
+    return request(mp_obj_get_int(action),handle);
+}
 static MP_DEFINE_CONST_FUN_OBJ_2(operation_obj,operation);
 static mp_obj_t respond(mp_obj_t handle,mp_obj_t accept)
 {

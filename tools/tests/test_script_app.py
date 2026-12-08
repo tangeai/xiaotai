@@ -103,7 +103,7 @@ int main(void) {
 
     def test_dual_startup_handoff_and_quarantine_scope(self):
         source = (ESP / "starter_product/src/starter_script_app.c").read_text()
-        funcs = ("quarantined", "publish_startup", "starter_script_detach", "sample_startup_input",
+        funcs = ("quarantined", "publish_worker_result", "publish_startup", "starter_script_detach", "sample_startup_input",
                  "submit_startup", "finish_startup")
         implementation = "\n".join(function(source, name) for name in funcs)
         run_c(r'''
@@ -121,7 +121,7 @@ int main(void) {
 static bool s_active_rom_entry;
 static const uint8_t aquarium_builtin_start[8]={0};
 static const uint8_t *aquarium_builtin_end=aquarium_builtin_start+sizeof(aquarium_builtin_start);
-enum { SCRIPT_LOADER_IDLE, SCRIPT_LOADER_QUEUED, SCRIPT_LOADER_READY, SCRIPT_LOADER_CANCELED };
+enum { SCRIPT_LOADER_IDLE, SCRIPT_LOADER_QUEUED, SCRIPT_LOADER_READY, SCRIPT_LOADER_CANCELED, SCRIPT_LOADER_ACTIVE };
 typedef struct {char version[32];} description_t;
 static description_t fw={"candidate-current"};
 static description_t *esp_app_get_description(void) {return &fw;}
@@ -141,7 +141,10 @@ typedef struct {
 } test_channel_t;
 static const test_channel_t *s_channel;
 static void *s_canvas,*s_script_task,*s_loader_task;
-static bool s_loading,s_has_frame,s_startup_retried,s_load_retry;
+static bool s_loading,s_has_frame,s_startup_retried,s_load_retry,s_script_fault;
+static atomic_bool s_exit_requested;
+static size_t s_worker_memory,s_worker_peak;
+static struct {size_t memory,peak;} s_frame_profile;
 static unsigned s_route,s_steps,s_failures,s_front,draws,width=304,key;
 static uint32_t s_script_entry,s_startup_touch_epoch;
 static uint64_t tick,s_started_us,s_load_done,s_load_queued,s_load_handoff_us,s_last_step_us;
@@ -174,18 +177,21 @@ static unsigned lv_disp_get_physical_hor_res(void *obj) {(void)obj;return 320;}
 static unsigned lv_disp_get_physical_ver_res(void *obj) {(void)obj;return 240;}
 static void lv_obj_invalidate(void *obj) {assert(obj==s_canvas);++draws;}
 static lua_app_result_t s_load_result;
-static unsigned queues,closes,rejected,checkpoints,stack_binds;
+static unsigned queues,closes,rejected,checkpoints;
 static uint64_t now_us(void *unused) {(void)unused;return tick;}
-static void xTaskNotifyGive(void *unused) {(void)unused;++queues;}
-static void notify_lifecycle(unsigned lifecycle) {(void)lifecycle;}
-#define SCRIPT_EXIT 3
+static void xTaskNotifyGive(void *unused)
+    {(void)unused;if (atomic_load(&s_loader)==SCRIPT_LOADER_QUEUED) ++queues;}
 static void checkpoint(uint64_t now,bool leaving) {(void)now;assert(leaving);++checkpoints;}
-static void close_app(vm_t *app) {(void)app;++closes;}
-static void *script_stack_top(void) {return &tick;}
-static void script_engine_set_stack_top(const int *engine,void *top)
-    {(void)engine;assert(top==&tick);++stack_binds;}
+static void close_worker_vm(void) {
+    atomic_store(&s_exit_requested,false);
+    ++closes;
+    atomic_store(&s_loader,SCRIPT_LOADER_IDLE);
+}
+static size_t app_used(vm_t *app) {(void)app;return 1;}
+static size_t app_peak(vm_t *app) {(void)app;return 2;}
 static void reject_package(unsigned r,lua_app_result_t value)
     {(void)r;assert(value==LUA_APP_MEMORY);++rejected;}
+static bool finish_startup(void);
 static void attach(unsigned language) {
     s_startup_retried=false;
     ++s_script_entry;
@@ -225,6 +231,7 @@ int main(void)
     s_load_done=tick;
     publish_startup();
     assert(!finish_startup() && s_failures==1 && rejected==1 && !s_canvas);
+    close_worker_vm();
     assert(closes==2 && !checkpoints);
 
     s_route=SCRIPT_COMPANION;
@@ -237,7 +244,7 @@ int main(void)
     tick+=SCRIPT_LOAD_WAIT_US;
     assert(!finish_startup() && atomic_load(&s_loader)==SCRIPT_LOADER_CANCELED);
     publish_startup();
-    assert(closes==3 && !stack_binds);
+    assert(closes==3);
 
     attach(2);
     assert(!finish_startup() && queues==4);
@@ -247,10 +254,12 @@ int main(void)
     tick+=20;
     s_prepared_frame.count=1;
     s_prepared_frame.state[0]=17;
-    assert(finish_startup() && stack_binds==1 && s_load_handoff_us==20);
+    assert(finish_startup() && s_load_handoff_us==20);
     assert(s_steps==1 && s_has_frame && !s_loading && draws==1 &&
            s_input.lifecycle==SCRIPT_RESUME && s_words[0]==17 && checkpoints==0);
     starter_script_detach();
+    assert(atomic_load(&s_exit_requested));
+    close_worker_vm();
     assert(!s_canvas && closes==4 && checkpoints==1);
 
     attach(2);
@@ -259,41 +268,52 @@ int main(void)
     s_load_done=tick;
     publish_startup();
     tick+=SCRIPT_LOAD_WAIT_US;
-    assert(!finish_startup() && closes==5 && stack_binds==1);
+    assert(!finish_startup());
+    close_worker_vm();
+    assert(closes==5);
 
     attach(1);
     assert(!finish_startup() && queues==6);
     publish_startup();
     ++runtime.session_generation;
-    assert(!finish_startup() && !s_canvas && draws==1 && closes==6);
+    assert(!finish_startup() && !s_canvas && draws==1);
+    close_worker_vm();
+    assert(closes==6);
     attach(1);
     assert(!finish_startup() && queues==7);
     publish_startup();
     ++s_cached[s_route].generation;
-    assert(!finish_startup() && !s_canvas && draws==1 && closes==7);
+    assert(!finish_startup() && !s_canvas && draws==1);
+    close_worker_vm();
+    assert(closes==7);
     attach(1);
     assert(!finish_startup() && queues==8);
     publish_startup();
     ++s_script_entry;
-    assert(!finish_startup() && !s_canvas && draws==1 && closes==8);
+    assert(!finish_startup() && !s_canvas && draws==1);
+    close_worker_vm();
+    assert(closes==8);
 
     attach(1);
     assert(!finish_startup() && queues==9);
     const uint64_t original_deadline=s_load_queued+SCRIPT_LOAD_WAIT_US;
     publish_startup();
     ++width;
-    assert(!finish_startup() && queues==10 && draws==1 && closes==9 && s_startup_retried);
+    assert(!finish_startup() && queues==10 && draws==1 && s_startup_retried);
     assert(s_load_queued+SCRIPT_LOAD_WAIT_US==original_deadline && s_startup_input.input.width==width && s_load_retry);
+    ++closes; /* A retry discards its previous VM on the worker. */
     publish_startup();
     ++s_startup_touch_epoch;
-    assert(!finish_startup() && !s_canvas && queues==10 && closes==10);
+    assert(!finish_startup() && !s_canvas && queues==10);
+    close_worker_vm();
+    assert(closes==10);
     assert(checkpoints==1 && draws==1 && s_words[0]==17);
 
     attach(1);
     assert(!finish_startup() && queues==11);
     publish_startup();
     ++width;
-    assert(!finish_startup() && queues==12 && closes==11);
+    assert(!finish_startup() && queues==12);
     publish_startup();
     assert(finish_startup() && draws==2 && s_steps==1);
     return 0;

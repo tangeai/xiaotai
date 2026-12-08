@@ -46,7 +46,7 @@ class DualScriptHost(unittest.TestCase):
                        src / "xiaotai_script_host.c", src / "xiaotai_script_engine.c",
                        tests / "test_script_engine.c"]
             binary = work / "dual"
-            subprocess.run([*c, *flags, "-DLUAI_MAXCCALLS=24", "-DXIAOTAI_SCRIPT_TEST_DIAGNOSTIC",
+            subprocess.run([*c, *flags, "-DLUAI_MAXCCALLS=24", "-DXIAOTAI_LUA_GC_PROFILE", "-DXIAOTAI_SCRIPT_TEST_DIAGNOSTIC",
                            *("-I" + str(path) for path in (lua, python, python / "port")),
                            *map(str, sources), "-pthread", "-lm", "-o", str(binary)], check=True)
             compiler = work / "builtin-compiler"
@@ -86,11 +86,18 @@ class DualScriptHost(unittest.TestCase):
                          "starter_script_install", "rollback_package", "starter_script_rollback",
                          "package_available", "starter_script_available", "starter_script_observe",
                          "starter_script_print_observation", "checkpoint", "save_key", "load_app_save")
+        (work / "script_steady_mailbox.inc").write_text(
+            app[app.index("typedef struct {\n    script_frame_scope_t scope;"):
+                app.index("static size_t s_worker_memory")])
+        (work / "script_steady_production.inc").write_text("\n".join([
+            *(function(app, name) for name in ("publish_worker_result", "prepare_steady_frame", "starter_script_consent")),
+            (product_src / "starter_script_steady.inc").read_text(),
+        ]))
         generated = work / "script_console_production.inc"
         generated.write_text("\n".join([owner, app_sample, switch[start:end], metrics, observation,
             *(function(app, name) for name in app_functions), function(console, "command_script_app")]))
         binary = work / "console-lifecycle"
-        subprocess.run([*cc, *flags, "-DLUAI_MAXCCALLS=24",
+        subprocess.run([*cc, *flags, "-DLUAI_MAXCCALLS=24", "-DXIAOTAI_LUA_GC_PROFILE",
                        *(f"-I{path}" for path in (work, lua, python, python / "port")),
                        *map(str, sources), str(ROOT / "product/tests/test_script_console_lifecycle.c"),
                        "-pthread", "-lm", "-o", str(binary)], check=True)

@@ -63,6 +63,23 @@ static lua_app_t *current(lua_State *vm)
     return *(lua_app_t **)lua_getextraspace(vm);
 }
 
+#ifdef XIAOTAI_LUA_GC_PROFILE
+uint64_t xiaotai_lua_gc_start(lua_State *vm)
+{
+    void *owner;
+    if (lua_getallocf(vm,&owner)!=allocate) return SCRIPT_CPU_UNAVAILABLE;
+    lua_app_t *app=owner;
+    return script_cpu_section(app->load,SCRIPT_CPU_GC).started;
+}
+
+void xiaotai_lua_gc_end(lua_State *vm,uint64_t started)
+{
+    if (started==SCRIPT_CPU_UNAVAILABLE) return;
+    script_cpu_section_t profile={current(vm)->load,started,SCRIPT_CPU_GC};
+    script_cpu_section_end(&profile);
+}
+#endif
+
 static int fail(lua_State *vm, lua_app_result_t fault)
 {
     current(vm)->fault = fault;
@@ -104,6 +121,7 @@ static int draw_result(lua_State *vm,int status)
 
 static int shape(lua_State *vm)
 {
+    SCRIPT_CPU_SECTION(current(vm)->load,SCRIPT_CPU_BINDINGS);
     lua_app_t *app=current(vm);
     return draw_result(vm,script_host_rect(app->input,app->output,
         integer(vm,1,0,INT16_MAX),integer(vm,2,0,INT16_MAX),integer(vm,3,1,INT16_MAX),
@@ -128,6 +146,7 @@ static unsigned read_rects(lua_State *vm,lua_app_shape_t *shapes,bool relative)
 
 static int rect_batch(lua_State *vm)
 {
+    SCRIPT_CPU_SECTION(current(vm)->load,SCRIPT_CPU_BINDINGS);
     lua_app_shape_t shapes[SCRIPT_RECT_BATCH_MAX];
     unsigned count=read_rects(vm,shapes,false);
     lua_app_t *app=current(vm);
@@ -136,6 +155,7 @@ static int rect_batch(lua_State *vm)
 
 static int rect_template(lua_State *vm)
 {
+    SCRIPT_CPU_SECTION(current(vm)->load,SCRIPT_CPU_TEMPLATES);
     lua_app_shape_t shapes[SCRIPT_RECT_BATCH_MAX];
     unsigned count=read_rects(vm,shapes,true);
     if (!count) {lua_pushnil(vm);return 1;}
@@ -148,6 +168,7 @@ static int rect_template(lua_State *vm)
 
 static int rect_layer(lua_State *vm)
 {
+    SCRIPT_CPU_SECTION(current(vm)->load,SCRIPT_CPU_BINDINGS);
     lua_app_t *app=current(vm);
     size_t length;
     const char *data=luaL_checklstring(vm,1,&length);
@@ -169,6 +190,7 @@ static int text(lua_State *vm)
 
 static int sprite(lua_State *vm)
 {
+    SCRIPT_CPU_SECTION(current(vm)->load,SCRIPT_CPU_BINDINGS);
     lua_app_t *app=current(vm);
     size_t length;
     const char *mask=luaL_checklstring(vm,7,&length);
@@ -218,6 +240,7 @@ static int hit(lua_State *vm)
 
 static int input(lua_State *vm)
 {
+    SCRIPT_CPU_SECTION(current(vm)->load,SCRIPT_CPU_BINDINGS);
     const lua_app_input_t *in = current(vm)->input;
     if (!in) return luaL_error(vm, "input outside frame");
     lua_pushinteger(vm, in->ms);
@@ -234,6 +257,7 @@ static int input(lua_State *vm)
 
 static int storage(lua_State *vm)
 {
+    SCRIPT_CPU_SECTION(current(vm)->load,SCRIPT_CPU_BINDINGS);
     lua_app_t *app=current(vm);
     unsigned slot=integer(vm,1,1,LUA_APP_SAVE_WORDS);
     bool write=lua_gettop(vm)>=2;
@@ -253,6 +277,7 @@ static int send(lua_State *vm)
 
 static int session(lua_State *vm)
 {
+    SCRIPT_CPU_SECTION(current(vm)->load,SCRIPT_CPU_BINDINGS);
     const lua_app_t *app = current(vm);
     const lua_app_input_t *in = app->input;
     if (!in || !app->rtc || !in->authorized) return 0;
@@ -279,6 +304,7 @@ static int request(lua_State *vm,lua_app_action_t action)
 
 static int operation(lua_State *vm)
 {
+    SCRIPT_CPU_SECTION(current(vm)->load,SCRIPT_CPU_BINDINGS);
     lua_app_t *app=current(vm);
     lua_app_action_t action=integer(vm,1,LUA_APP_ACCEPT,LUA_APP_AI_STOP);
     lua_Integer handle=luaL_checkinteger(vm,2);

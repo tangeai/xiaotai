@@ -46,7 +46,7 @@ if(CONFIG_STARTER_LUA_APP)
         "${XIAOTAI_REPO_ROOT}/product/src/xiaotai_script_host.c"
         ${xiaotai_lua_core})
     target_include_directories(${COMPONENT_LIB} PRIVATE "${lua_dir}")
-    target_compile_definitions(${COMPONENT_LIB} PRIVATE LUAI_MAXCCALLS=24)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE LUAI_MAXCCALLS=24 XIAOTAI_LUA_GC_PROFILE)
 elseif(CONFIG_STARTER_SCRIPT_APP)
     target_sources(${COMPONENT_LIB} PRIVATE
         "${CMAKE_CURRENT_LIST_DIR}/src/starter_script_app.c"

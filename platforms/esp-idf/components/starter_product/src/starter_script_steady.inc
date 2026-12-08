@@ -1,0 +1,227 @@
+/* UI owns input collection, rendered frames and effects. The worker owns the
+ * VM and its result. The atomic loader state transfers access to the mailbox. */
+static void queue_steady_frame(uint64_t now)
+{
+    script_frame_job_t *job=&s_frame_job;
+    const starter_runtime_status_t runtime=starter_runtime_status_snapshot();
+    job->scope=(script_frame_scope_t){++s_frame_sequence,s_script_entry,
+                                    s_cached[s_route].generation,runtime.session_generation};
+    job->queued=now;
+    job->deadline=now+SCRIPT_PUBLISH_US;
+    memcpy(job->words,s_words,sizeof(job->words));
+    if (s_pause_pending) {
+        job->input=(lua_app_input_t){.x=-1,.y=-1,.remote=-1,.lifecycle=SCRIPT_PAUSE};
+        s_pause_pending=false;
+    } else {
+        lua_app_input_t *input=&s_input;
+        input->ms=(int32_t)(((now-s_started_us)/1000U)%INT32_MAX);
+        input->remote=-1;
+        input->online=s_channel && s_channel->receive(s_program.id,&input->remote);
+        input->has_remote=input->online && input->remote!=-1;
+        input->guest=false;
+        input->generation=0;
+        input->authorized=s_channel && s_channel->control && s_channel->session;
+        lv_disp_t *display=lv_obj_get_disp(s_canvas);
+        unsigned width=lv_obj_get_width(s_canvas),height=lv_obj_get_height(s_canvas);
+        const unsigned rotation=lv_disp_get_rotation(display);
+        if (!width || !height) {width=LUA_APP_WIDTH;height=LUA_APP_HEIGHT;}
+        if (width!=input->width || height!=input->height || rotation!=input->rotation) {
+            ++input->layout_epoch;
+            input->platform_event|=SCRIPT_EVENT_LAYOUT;
+            input->width=width;
+            input->height=height;
+            input->rotation=rotation;
+            s_pointer=(script_host_pointer_t){0};
+            s_touch_queue=(script_host_input_queue_t){0};
+            (void)script_host_push_touch(&s_touch_queue,(script_host_touch_t){
+                .kind=SCRIPT_TOUCH_CANCEL,.id=1
+            });
+        }
+        input->physical_width=lv_disp_get_physical_hor_res(display);
+        input->physical_height=lv_disp_get_physical_ver_res(display);
+        if (input->authorized) s_channel->session(input);
+        const bool input_enabled=!input->authorized || input->phase==0 || input->phase==4;
+        if (!input_enabled && s_pointer.active) {
+            s_pointer.active=false;
+            s_touch_queue=(script_host_input_queue_t){0};
+            (void)script_host_push_touch(&s_touch_queue,(script_host_touch_t){
+                .kind=SCRIPT_TOUCH_CANCEL,.id=1
+            });
+        }
+        script_host_touch_t touch;
+        if (script_host_take_touch(&s_touch_queue,&touch)) {
+            input->gesture=touch.kind;
+            input->pointer=touch.id;
+            input->pointer_x=touch.x;
+            input->pointer_y=touch.y;
+            if (touch.click && input_enabled) {input->x=touch.x;input->y=touch.y;}
+        }
+        input->can_send=input->online && now>=s_next_send_us;
+        job->input=*input;
+        if (input->intent) {
+            s_last_consent=(lua_app_request_t){.action=input->intent,.handle=input->consent};
+            if (input->intent==LUA_APP_INVITE) s_dispatched_invite=input->consent;
+        }
+        input->intent=LUA_APP_NO_ACTION;
+        input->consent=0;
+        input->x=input->y=-1;
+        input->gesture=input->key=input->platform_event=0;
+    }
+    if (job->input.names && job->input.contacts) {
+        const unsigned capacity=sizeof(job->names)/sizeof(job->names[0]);
+        if (job->input.contacts>capacity) job->input.contacts=capacity;
+        memcpy(job->names,job->input.names,job->input.contacts*sizeof(job->names[0]));
+    }
+    job->input.names=NULL;
+    s_last_step_us=now;
+    atomic_store(&s_loader,SCRIPT_FRAME_QUEUED);
+    xTaskNotifyGive(s_loader_task);
+}
+
+static void commit_steady_frame(uint64_t now)
+{
+    app_frame_t *old=&s_frames[s_front],*next=&s_frames[s_front^1U];
+    *next=s_prepared_frame;
+    const lua_app_input_t *input=&s_frame_job.input;
+    memcpy(s_words,next->state,sizeof(s_words));
+    ++s_steps;
+    s_input.receipt=next->request.ticket;
+    const esp_err_t receipt=next->request.ticket && input->authorized && s_channel && s_channel->control
+        ? s_channel->control(&next->request) : ESP_OK;
+    switch (receipt) {
+    case ESP_OK: s_input.receipt_status=SCRIPT_HOST_OK; break;
+    case ESP_ERR_INVALID_STATE: s_input.receipt_status=SCRIPT_HOST_STALE; break;
+    case ESP_ERR_NOT_SUPPORTED: s_input.receipt_status=SCRIPT_HOST_UNSUPPORTED; break;
+    case ESP_ERR_TIMEOUT: case ESP_ERR_NO_MEM: s_input.receipt_status=SCRIPT_HOST_BUSY; break;
+    default: s_input.receipt_status=SCRIPT_HOST_INVALID; break;
+    }
+    if (next->send && input->can_send && s_channel && now>=s_next_send_us) {
+        s_next_send_us=now+SCRIPT_SEND_US;
+        s_channel->send(s_program.id,next->message);
+    }
+    checkpoint(now,false);
+    const uint64_t draw_started=now_us(NULL);
+    lv_area_t canvas;
+    lv_obj_get_coords(s_canvas,&canvas);
+    const unsigned count=old->count>next->count?old->count:next->count;
+    for (unsigned i=0;i<count;++i) {
+        if (i<old->count && i<next->count && same_shape(&old->scene[i],&next->scene[i])) continue;
+        if (i<old->count) {
+            const lv_area_t area=shape_area(&old->scene[i],&canvas);
+            lv_obj_invalidate_area(s_canvas,&area);
+        }
+        if (i<next->count) {
+            const lv_area_t area=shape_area(&next->scene[i],&canvas);
+            lv_obj_invalidate_area(s_canvas,&area);
+        }
+    }
+    if (old->text_count!=next->text_count || memcmp(old->texts,next->texts,sizeof(next->texts)))
+        lv_obj_invalidate(s_canvas);
+    s_front^=1U;
+    const uint32_t draw=now_us(NULL)-draw_started;
+    if (draw>s_frame_profile.draw_max_us) s_frame_profile.draw_max_us=draw;
+    sample_complete_frame(now);
+}
+
+static bool stop_steady_frame(const char *reason)
+{
+    s_script_fault=true;
+    ++s_failures;
+    if (s_canvas) lv_obj_invalidate(s_canvas);
+    ESP_LOGW(TAG,"stopped %.6s reason=%s",s_program.id,reason);
+    starter_script_detach();
+    return false;
+}
+
+static bool frame_scope_current(void)
+{
+    const lua_app_input_t *input=&s_frame_job.input;
+    const unsigned width=lv_obj_get_width(s_canvas),height=lv_obj_get_height(s_canvas);
+    return input->width==(width && height?width:LUA_APP_WIDTH) &&
+        input->height==(width && height?height:LUA_APP_HEIGHT) &&
+        input->rotation==lv_disp_get_rotation(lv_obj_get_disp(s_canvas)) &&
+        (!s_channel || !s_channel->current ||
+         (!s_prepared_frame.request.ticket && !s_prepared_frame.send) || s_channel->current(input));
+}
+
+static void record_worker_profile(uint64_t now)
+{
+    const script_frame_timing_t *timing=&s_frame_result.timing;
+    const uint32_t age=now-s_frame_job.queued, queue=s_frame_result.started-s_frame_job.queued;
+    s_frame_profile.memory=s_worker_memory;
+    s_frame_profile.peak=s_worker_peak;
+    if (queue>s_frame_profile.queue_max_us) s_frame_profile.queue_max_us=queue;
+    if (age>s_frame_profile.publish_max_us) s_frame_profile.publish_max_us=age;
+    if (timing->wall_us>s_max_attempt_us) s_max_attempt_us=timing->wall_us;
+    if (s_frame_result.skipped) return;
+    if (timing->has_cpu) {
+        ++s_frame_profile.samples;
+        if (timing->cpu_us>s_frame_profile.cpu_max_us) s_frame_profile.cpu_max_us=timing->cpu_us;
+        if (timing->cpu_us>SCRIPT_STEP_US) ++s_frame_profile.above_target;
+    } else ++s_frame_profile.missing;
+    if (s_frame_job.scope.sequence%16==1 && timing->has_cpu) ++s_frame_profile.detail_frames;
+    if (timing->sections.us[SCRIPT_CPU_BINDINGS]>s_frame_profile.binding_max_us)
+        s_frame_profile.binding_max_us=timing->sections.us[SCRIPT_CPU_BINDINGS];
+    if (timing->sections.us[SCRIPT_CPU_GC]>s_frame_profile.gc_max_us)
+        s_frame_profile.gc_max_us=timing->sections.us[SCRIPT_CPU_GC];
+    if (timing->sections.us[SCRIPT_CPU_TEMPLATES]>s_frame_profile.template_max_us)
+        s_frame_profile.template_max_us=timing->sections.us[SCRIPT_CPU_TEMPLATES];
+    s_frame_profile.template_builds+=timing->templates;
+}
+
+static bool receive_steady_frame(uint64_t now)
+{
+    record_worker_profile(now);
+    const lua_app_result_t result=s_frame_result.result;
+    if (result!=LUA_APP_OK && !s_frame_result.skipped) {
+        if (result!=LUA_APP_TIME && result!=LUA_APP_EXPIRED && result!=LUA_APP_CPU_TIME)
+            reject_package(s_route,result);
+        ESP_LOGW(TAG,"frame-profile vm-wall-us=%" PRIu64 " vm-cpu-valid=%u vm-cpu-us=%" PRIu64
+                 " draw-submit-us=0 frame-us=%" PRIu64 " seq=%" PRIu32 " templates=%u",
+                 s_frame_result.timing.wall_us,s_frame_result.timing.has_cpu,s_frame_result.timing.cpu_us,
+                 now-s_frame_job.queued,s_frame_result.scope.sequence,s_frame_result.timing.templates);
+        return stop_steady_frame(lua_app_result_name(result));
+    }
+    if (s_frame_job.input.lifecycle==SCRIPT_PAUSE && !s_frame_result.skipped) {
+        /* A lifecycle notification has no commit-side effects. */
+        atomic_store(&s_loader,SCRIPT_LOADER_ACTIVE);
+        return true;
+    }
+    const starter_runtime_status_t runtime=starter_runtime_status_snapshot();
+    const script_frame_scope_t current={s_frame_sequence,s_script_entry,
+                                       s_cached[s_route].generation,runtime.session_generation};
+    const bool quiet=!s_frame_result.skipped &&
+        script_frame_is_quiet(&s_frame_job.input,s_frame_job.words,&s_prepared_frame);
+    const script_frame_decision_t decision=script_frame_decision(&s_frame_result.scope,&current,
+        now_us(NULL),s_frame_job.deadline,frame_scope_current(),quiet,s_script_paused);
+    if (decision==SCRIPT_STOP) return stop_steady_frame("stale-or-expired");
+    if (decision==SCRIPT_KEEP) {
+        ++s_wall_drops;
+        if (++s_wall_streak>SCRIPT_FRAME_HOLD_LIMIT) return stop_steady_frame("publish-streak");
+    } else {
+        s_wall_streak=0;
+        if (s_frame_result.timing.wall_us>s_max_step_us) s_max_step_us=s_frame_result.timing.wall_us;
+        commit_steady_frame(now);
+    }
+    atomic_store(&s_loader,SCRIPT_LOADER_ACTIVE);
+    return true;
+}
+
+bool starter_script_step(void)
+{
+    if (!s_canvas) return false;
+    if (s_script_task!=xTaskGetCurrentTaskHandle()) return s_has_frame;
+    if (s_loading) return finish_startup();
+    if (s_touch_overflow) return stop_steady_frame("click-queue-full");
+    const uint64_t now=now_us(NULL);
+    const unsigned stage=atomic_load(&s_loader);
+    if (stage==SCRIPT_FRAME_QUEUED) {
+        if (now>=s_frame_job.deadline) return stop_steady_frame("worker-expired");
+        return s_has_frame;
+    }
+    if (stage==SCRIPT_FRAME_READY && !receive_steady_frame(now)) return false;
+    if (atomic_load(&s_loader)==SCRIPT_LOADER_ACTIVE &&
+        (s_pause_pending || (!s_script_paused && now-s_last_step_us>=SCRIPT_MIN_UPDATE_US)))
+        queue_steady_frame(now_us(NULL));
+    return s_has_frame;
+}

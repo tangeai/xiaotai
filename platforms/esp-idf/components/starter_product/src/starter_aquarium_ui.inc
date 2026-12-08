@@ -491,11 +491,23 @@ static esp_err_t aqua_script_control(const lua_app_request_t *request)
 }
 #endif
 
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+static bool aqua_script_current(const lua_app_input_t *input)
+{
+    const aquarium_view_t *view=&s_aqua_latest_view;
+    return input->session==view->visit_generation && input->invite==view->approval_generation &&
+           input->phase==view->phase && input->mic==view->mic_enabled;
+}
+#endif
+
 static const starter_script_channel_t s_aqua_script_channel = {
     .receive = aqua_script_receive,
     .send = aqua_script_send,
 #ifdef CONFIG_STARTER_LUA_APP
     .session = aqua_script_session, .control = aqua_script_control,
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    .current = aqua_script_current,
+#endif
 #endif
 };
 static bool s_aqua_script_controls_ready;

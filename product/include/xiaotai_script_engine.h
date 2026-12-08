@@ -16,11 +16,15 @@ typedef struct {
 
 /* The publish deadline stays at SCRIPT_STEP_US. The bounded execution tail
  * lets a preempted idle tick return normally so the VM can be retained. */
-enum { SCRIPT_FRAME_STOP_US=8000, SCRIPT_FRAME_HOLD_LIMIT=2 };
+enum {
+    SCRIPT_FRAME_STOP_US=8000, SCRIPT_FRAME_HOLD_LIMIT=2,
+    SCRIPT_WORK_CPU_US=6000, SCRIPT_WORK_WALL_US=50000, SCRIPT_PUBLISH_US=150000,
+};
 typedef struct {
     uint64_t wall_us, cpu_us;
     bool has_cpu;
     unsigned quota_us, templates;
+    script_cpu_sections_t sections;
 } script_frame_timing_t;
 
 // Python uses a caller-owned 64 KiB arena and may only run one instance.
@@ -36,6 +40,19 @@ lua_app_result_t script_engine_prepare_frame(script_engine_t *engine,const lua_a
 lua_app_result_t script_engine_live_step(script_engine_t *engine,const lua_app_input_t *input,
                                         const int32_t saved[LUA_APP_SAVE_WORDS],lua_app_frame_t *frame,
                                         uint64_t frame_started,script_frame_timing_t *timing);
+typedef struct {
+    uint32_t sequence,entry,package,session;
+} script_frame_scope_t;
+typedef enum { SCRIPT_COMMIT, SCRIPT_KEEP, SCRIPT_STOP } script_frame_decision_t;
+script_frame_decision_t script_frame_decision(const script_frame_scope_t *submitted,
+                                               const script_frame_scope_t *current,
+                                               uint64_t now,uint64_t deadline,
+                                               bool completed,bool quiet,bool paused);
+lua_app_result_t script_engine_worker_step(script_engine_t *engine,const lua_app_input_t *input,
+                                          const int32_t saved[LUA_APP_SAVE_WORDS],lua_app_frame_t *frame,
+                                          uint64_t deadline,bool detail,script_frame_timing_t *timing);
+bool script_frame_is_quiet(const lua_app_input_t *input,const int32_t saved[LUA_APP_SAVE_WORDS],
+                           const lua_app_frame_t *frame);
 bool script_frame_can_hold(const lua_app_input_t *input,const int32_t saved[LUA_APP_SAVE_WORDS],
                            const lua_app_frame_t *frame,const script_frame_timing_t *timing,
                            uint64_t elapsed,unsigned consecutive);

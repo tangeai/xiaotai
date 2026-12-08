@@ -1692,7 +1692,16 @@ static void incstep (lua_State *L, global_State *g) {
 ** not running, set a reasonable debt to avoid it being called at
 ** every single check.)
 */
+#ifdef XIAOTAI_LUA_GC_PROFILE
+#include <stdint.h>
+extern uint64_t xiaotai_lua_gc_start(lua_State *L);
+extern void xiaotai_lua_gc_end(lua_State *L,uint64_t started);
+#endif
+
 void luaC_step (lua_State *L) {
+#ifdef XIAOTAI_LUA_GC_PROFILE
+  uint64_t started = xiaotai_lua_gc_start(L);
+#endif
   global_State *g = G(L);
   if (!gcrunning(g))  /* not running? */
     luaE_setdebt(g, -2000);
@@ -1702,6 +1711,9 @@ void luaC_step (lua_State *L) {
     else
       incstep(L, g);
   }
+#ifdef XIAOTAI_LUA_GC_PROFILE
+  xiaotai_lua_gc_end(L, started);
+#endif
 }
 
 
@@ -1733,6 +1745,9 @@ static void fullinc (lua_State *L, global_State *g) {
 ** unexpected ways (running finalizers and shrinking some structures).
 */
 void luaC_fullgc (lua_State *L, int isemergency) {
+#ifdef XIAOTAI_LUA_GC_PROFILE
+  uint64_t started = xiaotai_lua_gc_start(L);
+#endif
   global_State *g = G(L);
   lua_assert(!g->gcemergency);
   g->gcemergency = isemergency;  /* set flag */
@@ -1741,6 +1756,9 @@ void luaC_fullgc (lua_State *L, int isemergency) {
   else
     fullgen(L, g);
   g->gcemergency = 0;
+#ifdef XIAOTAI_LUA_GC_PROFILE
+  xiaotai_lua_gc_end(L, started);
+#endif
 }
 
 /* }====================================================== */
