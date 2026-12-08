@@ -34,13 +34,15 @@ class ScriptAppTest(unittest.TestCase):
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <stdatomic.h>
 #define IRAM_ATTR
 #define portNUM_PROCESSORS 2
 typedef void *TaskHandle_t;
 typedef unsigned UBaseType_t;
 static TaskHandle_t volatile pxCurrentTCBs[2];
-static TaskHandle_t volatile s_owner;
-static volatile uint32_t s_run_us[2],s_since[2];
+static _Atomic(TaskHandle_t) s_owner;
+static _Atomic uint32_t s_run_us[2];
+static uint32_t s_since[2];
 static unsigned active_core,masked;
 static TaskHandle_t next_task;
 static uint64_t tick;
@@ -84,7 +86,8 @@ int main(void) {
 
     def test_dual_startup_handoff_and_quarantine_scope(self):
         source = (ESP / "starter_product/src/starter_script_app.c").read_text()
-        funcs = ("quarantined", "publish_startup", "starter_script_detach", "finish_startup")
+        funcs = ("quarantined", "publish_startup", "starter_script_detach", "finish_startup",
+                 "first_frame_expired")
         implementation = "\n".join(function(source, name) for name in funcs)
         run_c(r'''
 #include "xiaotai_lua_app.h"
@@ -103,7 +106,7 @@ static const uint8_t aquarium_builtin_start[8]={0};
 static const uint8_t *aquarium_builtin_end=aquarium_builtin_start+sizeof(aquarium_builtin_start);
 enum { SCRIPT_LOADER_IDLE, SCRIPT_LOADER_QUEUED, SCRIPT_LOADER_READY, SCRIPT_LOADER_CANCELED };
 typedef struct {char version[32];} description_t;
-static description_t fw={"build.240"};
+static description_t fw={"candidate-current"};
 static description_t *esp_app_get_description(void) {return &fw;}
 typedef struct {uint8_t digest[32]; uint32_t generation;} script_record_t;
 static struct {char version[32];uint8_t digest[32];uint32_t generation;} s_quarantine;
@@ -139,7 +142,7 @@ int main(void)
 {
     script_record_t record={.generation=1,.digest={42}};
     s_quarantine.generation=1;
-    strcpy(s_quarantine.version,"build.237");
+    strcpy(s_quarantine.version,"candidate-stale");
     memcpy(s_quarantine.digest,record.digest,32);
     assert(!quarantined(&record));
     strcpy(s_quarantine.version,fw.version);
@@ -173,7 +176,7 @@ int main(void)
     assert(!finish_startup() && queues==3);
     assert(s_load_program.builtin_bytecode && s_load_program.permissions==5);
     s_active_rom_entry=false;
-    tick+=300001;
+    tick+=SCRIPT_LOAD_WAIT_US;
     assert(!finish_startup() && atomic_load(&s_loader)==SCRIPT_LOADER_CANCELED);
     publish_startup();
     assert(closes==3 && !stack_binds);
@@ -185,10 +188,55 @@ int main(void)
     publish_startup();
     tick+=20;
     assert(finish_startup() && stack_binds==1 && s_load_handoff_us==20);
+    assert(!first_frame_expired());
+    tick=s_load_queued+SCRIPT_LOAD_WAIT_US;
+    assert(first_frame_expired() && !s_canvas && closes==4);
+
+    attach(2);
+    assert(!finish_startup() && queues==5);
+    s_load_result=LUA_APP_OK;
+    s_load_done=tick;
+    publish_startup();
+    tick+=SCRIPT_LOAD_WAIT_US;
+    assert(!finish_startup() && closes==5 && stack_binds==1);
     return 0;
 }
 ''',
               include_dirs=[ROOT / "product/include"], cflags=["-Wno-unused-variable"])
+
+    def test_transient_script_budget_failures_do_not_persist_quarantine(self):
+        source = (ESP / "starter_product/src/starter_script_app.c").read_text()
+        run_c(r'''
+#include "xiaotai_lua_app.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#define SCRIPT_COMPANION 1
+typedef unsigned starter_script_route_t;
+static struct {char version[32];} fw={"candidate"};
+static void *s_quarantine_queue,*s_save_task;
+static unsigned writes,notifies;
+static uint32_t s_rejected_generation[2];
+typedef struct {uint8_t digest[32]; uint32_t generation;} script_record_t;
+static const script_record_t s_cached[2]={[SCRIPT_COMPANION]={.digest={42},.generation=3}};
+static struct {char version[32]; uint8_t digest[32]; uint32_t generation;} s_quarantine;
+#define esp_app_get_description() (&fw)
+static void xQueueOverwrite(void *queue,const void *value)
+    {(void)queue;assert(value==&s_quarantine);++writes;}
+static void xTaskNotifyGive(void *task) {(void)task;++notifies;}
+''' + function(source, "reject_package") + r'''
+int main(void) {
+    reject_package(SCRIPT_COMPANION,LUA_APP_TIME);
+    reject_package(SCRIPT_COMPANION,LUA_APP_CPU_TIME);
+    reject_package(SCRIPT_COMPANION,LUA_APP_EXPIRED);
+    reject_package(SCRIPT_COMPANION,LUA_APP_MEMORY);
+    assert(s_rejected_generation[SCRIPT_COMPANION]==3 && !writes && !notifies);
+    reject_package(SCRIPT_COMPANION,LUA_APP_INSTRUCTIONS);
+    assert(writes==1 && notifies==1 && s_quarantine.generation==3 &&
+           s_quarantine.digest[0]==42 && !strcmp(s_quarantine.version,fw.version));
+    return 0;
+}
+''', include_dirs=[ROOT / "product/include"])
 
     def test_visit_waits_for_startup_or_uses_native_once(self):
         source = (ESP / "starter_product/src/starter_aquarium_ui.inc").read_text()

@@ -34,6 +34,8 @@ static jmp_buf abort_vm;
 static bool armed,live;
 static unsigned ticks,permissions;
 static uint64_t deadline;
+static const script_load_stats_t *armed_budget;
+static lua_app_result_t timeout_result;
 static lua_app_clock_t clock_us;
 static void *clock_context;
 static size_t peak,expanded;
@@ -41,11 +43,21 @@ static uint32_t ticket;
 static const lua_app_input_t *input;
 static lua_app_frame_t *output;
 
+static lua_app_result_t execution_budget(void)
+{
+    uint64_t now=clock_us(clock_context);
+    if (armed_budget) return script_load_check(armed_budget,now,output?SCRIPT_STEP_US:SCRIPT_LOAD_TOP_US);
+    return now>deadline?LUA_APP_TIME:LUA_APP_OK;
+}
+
 void xiaotai_mp_hook(void)
 {
     if (!armed) return;
     if (++ticks>4096) longjmp(abort_vm,1);
-    if ((ticks % 32)==0 && clock_us(clock_context)>deadline) longjmp(abort_vm,3);
+    if ((ticks % 32)==0) {
+        timeout_result=execution_budget();
+        if (timeout_result!=LUA_APP_OK) longjmp(abort_vm,3);
+    }
 }
 
 void nlr_jump_fail(void *value)
@@ -302,16 +314,18 @@ static lua_app_result_t exception(void *value)
 static lua_app_result_t abandoned(int reason)
 {
     armed=false;
+    armed_budget=NULL;
     live=false;
     MP_STATE_THREAD(nlr_top)=NULL;
     input=NULL;
     output=NULL;
-    return reason==2?LUA_APP_DRAW_LIMIT:reason==3?LUA_APP_TIME:LUA_APP_INSTRUCTIONS;
+    return reason==2?LUA_APP_DRAW_LIMIT:reason==3?timeout_result:LUA_APP_INSTRUCTIONS;
 }
 
 void python_app_close(void)
 {
     armed=false;
+    armed_budget=NULL;
     if (live) mp_deinit();
     live=false;
     input=NULL;
@@ -339,11 +353,13 @@ lua_app_result_t python_app_open(void *arena,void *stack_top,const lua_app_packa
     const char *volatile source=package->source;
     volatile size_t length=package->length;
     script_load_begin(stats,SCRIPT_LOAD_UNPACK,clock_us(clock_context));
+    lua_app_result_t admission=script_load_check(stats,stats->started,8000);
+    if (admission!=LUA_APP_OK) return admission;
     bool unpacked=!expanded || script_host_unpack(package,end,expanded);
     uint64_t now=clock_us(clock_context);
-    bool timely=script_load_end(stats,now);
+    lua_app_result_t budget=script_load_end(stats,now);
     if (!unpacked) return LUA_APP_INVALID;
-    if (!timely) return LUA_APP_TIME;
+    if (budget!=LUA_APP_OK) return budget;
     if (expanded) {
         source=end;
         length=expanded;
@@ -366,7 +382,7 @@ lua_app_result_t python_app_open(void *arena,void *stack_top,const lua_app_packa
         live=true;
         bind_host();
         now=clock_us(clock_context);
-        if (!script_load_end(stats,now)) result=LUA_APP_TIME;
+        result=script_load_end(stats,now);
         if (result==LUA_APP_OK) {
             script_load_begin(stats,SCRIPT_LOAD_COMPILE,now);
             mp_lexer_t *lex=mp_lexer_new_from_str_len(MP_QSTR__lt_stdin_gt_,source,length,0);
@@ -374,11 +390,11 @@ lua_app_result_t python_app_open(void *arena,void *stack_top,const lua_app_packa
             mp_parse_tree_t tree=mp_parse(lex,MP_PARSE_FILE_INPUT);
             mp_obj_t compiled=mp_compile(&tree,name,true);
             now=clock_us(clock_context);
-            if (!script_load_end(stats,now)) result=LUA_APP_TIME;
+            result=script_load_end(stats,now);
             if (result==LUA_APP_OK) {
                 script_load_begin(stats,SCRIPT_LOAD_TOP,now);
                 ticks=0;
-                deadline=now+SCRIPT_LOAD_TOP_US;
+                armed_budget=stats;
                 armed=true;
                 mp_call_function_0(compiled);
                 if (!mp_obj_is_callable(mp_load_global(qstr_from_str("step"))))
@@ -390,7 +406,9 @@ lua_app_result_t python_app_open(void *arena,void *stack_top,const lua_app_packa
         result=exception(nlr.ret_val);
     }
     armed=false;
-    if (!script_load_end(stats,clock_us(clock_context)) && result==LUA_APP_OK) result=LUA_APP_TIME;
+    armed_budget=NULL;
+    budget=script_load_end(stats,clock_us(clock_context));
+    if (result==LUA_APP_OK) result=budget;
     sample();
     stats->peak=peak;
     if (result!=LUA_APP_OK) python_app_close();
@@ -398,7 +416,7 @@ lua_app_result_t python_app_open(void *arena,void *stack_top,const lua_app_packa
 }
 
 lua_app_result_t python_app_step(const lua_app_input_t *in,const int32_t saved[LUA_APP_SAVE_WORDS],
-                                lua_app_frame_t *out)
+                                lua_app_frame_t *out,script_load_stats_t *budget)
 {
     if (!live || !in || !out || !saved) return LUA_APP_INVALID;
     *out=(lua_app_frame_t){0};
@@ -411,7 +429,10 @@ lua_app_result_t python_app_step(const lua_app_input_t *in,const int32_t saved[L
         return abandoned(stop);
     }
     ticks=0;
-    deadline=clock_us(clock_context)+3000;
+    uint64_t now=clock_us(clock_context);
+    deadline=now+SCRIPT_STEP_US;
+    armed_budget=budget;
+    if (budget) script_load_begin(budget,SCRIPT_LOAD_TOP,now);
     armed=true;
     nlr_buf_t nlr;
     if (nlr_push(&nlr)==0) {
@@ -424,13 +445,15 @@ lua_app_result_t python_app_step(const lua_app_input_t *in,const int32_t saved[L
         return result;
     }
     armed=false;
+    sample();
+    lua_app_result_t timing=execution_budget();
+    armed_budget=NULL;
     input=NULL;
     output=NULL;
-    sample();
-    if (clock_us(clock_context)>deadline) {
+    if (timing!=LUA_APP_OK) {
         memset(out,0,sizeof(*out));
         python_app_close();
-        return LUA_APP_TIME;
+        return timing;
     }
     return LUA_APP_OK;
 }

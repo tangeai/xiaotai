@@ -14,7 +14,7 @@
 #endif
 #include <string.h>
 
-enum { HOOK_INTERVAL = 64, STEP_CHECKS = 64, STEP_US = 3000 };
+enum { HOOK_INTERVAL = 64, STEP_CHECKS = 64 };
 
 bool lua_app_package(lua_app_package_t *package, const uint8_t *data, size_t size)
 {
@@ -69,13 +69,20 @@ static int fail(lua_State *vm, lua_app_result_t fault)
     return luaL_error(vm, "%s", lua_app_result_name(fault));
 }
 
+static lua_app_result_t execution_budget(const lua_app_t *app,unsigned quota)
+{
+    uint64_t now=app->clock(app->clock_context);
+    if (app->load) return script_load_check(app->load,now,quota);
+    return now-app->started>quota?LUA_APP_TIME:LUA_APP_OK;
+}
+
 static void check_budget(lua_State *vm, lua_Debug *debug)
 {
     (void)debug;
     lua_app_t *app = current(vm);
     if (++app->checks > STEP_CHECKS) fail(vm, LUA_APP_INSTRUCTIONS);
-    if (app->clock(app->clock_context) - app->started >
-        (app->output ? STEP_US : SCRIPT_LOAD_TOP_US)) fail(vm, LUA_APP_TIME);
+    lua_app_result_t budget=execution_budget(app,app->output?SCRIPT_STEP_US:SCRIPT_LOAD_TOP_US);
+    if (budget!=LUA_APP_OK) fail(vm,budget);
 }
 
 static int integer(lua_State *vm, int arg, int min, int max)
@@ -291,10 +298,9 @@ static const char *read_source(lua_State *vm,void *context,size_t *size)
 {
     lua_app_t *app=current(vm);
     script_reader_t *reader=context;
-    script_load_stats_t *stats=app->load;
-    if ((stats->is_canceled && stats->is_canceled()) ||
-        app->clock(app->clock_context)-stats->started>SCRIPT_LOAD_COMPILE_US) {
-        app->fault=LUA_APP_TIME;
+    lua_app_result_t budget=execution_budget(app,SCRIPT_LOAD_COMPILE_US);
+    if (budget!=LUA_APP_OK) {
+        app->fault=budget;
         *size=0;
         return NULL;
     }
@@ -339,7 +345,8 @@ static int bootstrap(lua_State *vm)
     lua_setglobal(vm, "host");
     lua_app_t *app=current(vm);
     uint64_t now=app->clock(app->clock_context);
-    if (!script_load_end(app->load,now)) return fail(vm,LUA_APP_TIME);
+    lua_app_result_t budget=script_load_end(app->load,now);
+    if (budget!=LUA_APP_OK) return fail(vm,budget);
     script_load_begin(app->load,SCRIPT_LOAD_COMPILE,now);
     script_reader_t reader={.next=package->source,.remaining=package->length};
     int status=lua_load(vm,read_source,&reader,"=app",package->builtin_bytecode?"b":"t");
@@ -349,7 +356,8 @@ static int bootstrap(lua_State *vm)
         return lua_error(vm);
     }
     now=app->clock(app->clock_context);
-    if (!script_load_end(app->load,now)) return fail(vm,LUA_APP_TIME);
+    budget=script_load_end(app->load,now);
+    if (budget!=LUA_APP_OK) return fail(vm,budget);
     script_load_begin(app->load,SCRIPT_LOAD_TOP,now);
     app->started=now;
     app->checks=0;
@@ -369,7 +377,7 @@ static lua_app_result_t result(lua_app_t *app, int rc, unsigned limit)
 #endif
         return LUA_APP_ERROR;
     }
-    return app->clock(app->clock_context) - app->started > limit ? LUA_APP_TIME : LUA_APP_OK;
+    return execution_budget(app,limit);
 }
 
 lua_app_result_t lua_app_open_measured(lua_app_t *app,const lua_app_package_t *package,
@@ -383,9 +391,9 @@ lua_app_result_t lua_app_open_measured(lua_app_t *app,const lua_app_package_t *p
         .permissions=package->permissions | (package->rtc?SCRIPT_HOST_RTC:0)};
     lua_app_package_t source=*package;
     char *expanded=NULL;
-    lua_app_result_t status=LUA_APP_OK;
     script_load_begin(stats,SCRIPT_LOAD_UNPACK,clock(context));
-    if (package->expanded_length) {
+    lua_app_result_t status=script_load_check(stats,stats->started,8000);
+    if (status==LUA_APP_OK && package->expanded_length) {
         expanded=allocate(app,NULL,0,package->expanded_length);
         if (!expanded) status=LUA_APP_MEMORY;
         else if (!script_host_unpack(package,expanded,package->expanded_length)) status=LUA_APP_INVALID;
@@ -393,7 +401,8 @@ lua_app_result_t lua_app_open_measured(lua_app_t *app,const lua_app_package_t *p
         source.length=package->expanded_length;
     }
     uint64_t now=clock(context);
-    if (!script_load_end(stats,now) && status==LUA_APP_OK) status=LUA_APP_TIME;
+    lua_app_result_t budget=script_load_end(stats,now);
+    if (status==LUA_APP_OK) status=budget;
     if (status==LUA_APP_OK) {
         script_load_begin(stats,SCRIPT_LOAD_VM,now);
         lua_State *vm=lua_newstate(allocate,app);
@@ -406,7 +415,8 @@ lua_app_result_t lua_app_open_measured(lua_app_t *app,const lua_app_package_t *p
             lua_pushlightuserdata(vm,&source);
             status=result(app,lua_pcall(vm,1,1,0),SCRIPT_LOAD_TOP_US);
         }
-        if (!script_load_end(stats,clock(context)) && status==LUA_APP_OK) status=LUA_APP_TIME;
+        budget=script_load_end(stats,clock(context));
+        if (status==LUA_APP_OK) status=budget;
     }
     if (expanded) allocate(app,expanded,package->expanded_length,0);
     stats->peak=app->peak;
@@ -422,8 +432,9 @@ lua_app_result_t lua_app_open(lua_app_t *app,const lua_app_package_t *package,
     return lua_app_open_measured(app,package,clock,context,&stats);
 }
 
-lua_app_result_t lua_app_step(lua_app_t *app, const lua_app_input_t *in,
-                              const int32_t saved[LUA_APP_SAVE_WORDS], lua_app_frame_t *frame)
+lua_app_result_t lua_app_step_measured(lua_app_t *app, const lua_app_input_t *in,
+                                      const int32_t saved[LUA_APP_SAVE_WORDS], lua_app_frame_t *frame,
+                                      script_load_stats_t *budget)
 {
     if (!app || !app->vm || !in || !saved || !frame || app->fault) return LUA_APP_INVALID;
     lua_State *vm = app->vm;
@@ -432,9 +443,12 @@ lua_app_result_t lua_app_step(lua_app_t *app, const lua_app_input_t *in,
     app->input = in;
     app->output = frame;
     app->started = app->clock(app->clock_context);
+    app->load = budget;
+    if (budget) script_load_begin(budget,SCRIPT_LOAD_TOP,app->started);
     app->checks = 0;
     lua_pushvalue(vm, 1);
-    lua_app_result_t status = result(app, lua_pcall(vm, 0, 0, 0), STEP_US);
+    lua_app_result_t status = result(app, lua_pcall(vm, 0, 0, 0), SCRIPT_STEP_US);
+    app->load = NULL;
     app->output = NULL;
     app->input = NULL;
     if (status != LUA_APP_OK) {
@@ -442,6 +456,12 @@ lua_app_result_t lua_app_step(lua_app_t *app, const lua_app_input_t *in,
         lua_app_close(app);
     }
     return status;
+}
+
+lua_app_result_t lua_app_step(lua_app_t *app, const lua_app_input_t *in,
+                             const int32_t saved[LUA_APP_SAVE_WORDS],lua_app_frame_t *frame)
+{
+    return lua_app_step_measured(app,in,saved,frame,NULL);
 }
 
 void lua_app_close(lua_app_t *app)
@@ -453,7 +473,8 @@ void lua_app_close(lua_app_t *app)
 const char *lua_app_result_name(lua_app_result_t result)
 {
     static const char *const names[] = {
-        "ok", "invalid-source", "lua-error", "lua-memory", "instructions", "wall-time", "draw-limit"
+        "ok", "invalid-source", "lua-error", "lua-memory", "instructions", "wall-time", "draw-limit",
+        "cpu-time", "load-expired"
     };
     return names[result];
 }

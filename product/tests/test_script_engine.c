@@ -21,8 +21,7 @@ static void open_source(script_engine_t *engine,unsigned language,const char *so
     assert(script_engine_open(engine,&package,clock_now,clock,heap,stack_top)==LUA_APP_OK);
 }
 
-static void load_file(const char *path,script_engine_t *engine,uint8_t data[LUA_APP_PACKAGE_MAX+1],
-                      uint64_t *clock,void *top)
+static lua_app_package_t package_from_file(const char *path,uint8_t data[LUA_APP_PACKAGE_MAX+1])
 {
     FILE *source=fopen(path,"rb");
     assert(source);
@@ -30,6 +29,13 @@ static void load_file(const char *path,script_engine_t *engine,uint8_t data[LUA_
     assert(fclose(source)==0);
     lua_app_package_t package;
     assert(script_host_parse(&package,data,size));
+    return package;
+}
+
+static void load_file(const char *path,script_engine_t *engine,uint8_t data[LUA_APP_PACKAGE_MAX+1],
+                      uint64_t *clock,void *top)
+{
+    lua_app_package_t package=package_from_file(path,data);
     lua_app_result_t result=script_engine_open(engine,&package,clock_now,clock,heap,top);
     if (result!=LUA_APP_OK) fprintf(stderr,"%s: %s\n",path,lua_app_result_name(result));
     assert(result==LUA_APP_OK);
@@ -40,6 +46,83 @@ typedef struct {
     script_load_phase_t slow;
     uint64_t elapsed;
 } startup_clock_t;
+
+typedef struct {
+    const script_load_stats_t *stats;
+    uint64_t wall, cpu;
+    uint64_t extra_wall, extra_cpu;
+    unsigned calls_until_pause;
+    bool injected;
+} preemption_clock_t;
+
+static uint64_t preempted_wall(void *context)
+{
+    preemption_clock_t *clock=context;
+    bool pause=clock->calls_until_pause?--clock->calls_until_pause==0
+                                     : clock->stats->phase==SCRIPT_LOAD_TOP;
+    if (pause && !clock->injected) {
+        clock->injected=true;
+        clock->wall+=clock->extra_wall;
+        clock->cpu+=clock->extra_cpu;
+    }
+    return ++clock->wall;
+}
+
+static preemption_clock_t *sampled_clock;
+
+static uint64_t scheduled_cpu(void *unused)
+{
+    (void)unused;
+    return ++sampled_clock->cpu;
+}
+
+static bool canceled_during_top(void)
+{
+    return sampled_clock->injected;
+}
+
+static void replay_budget(script_engine_t *engine,const lua_app_package_t *package,
+                          uint64_t wall,uint64_t cpu,lua_app_result_t expected,bool cancel)
+{
+    preemption_clock_t clock={.stats=&engine->load,.extra_wall=wall,.extra_cpu=cpu};
+    sampled_clock=&clock;
+    engine->probe_cpu=scheduled_cpu;
+    engine->deadline_us=SCRIPT_LOAD_WAIT_US;
+    engine->is_canceled=cancel?canceled_during_top:NULL;
+    assert(script_engine_open(engine,package,preempted_wall,&clock,heap,stack_top)==expected);
+    assert(engine->load.us[SCRIPT_LOAD_TOP]>=wall && engine->load.cpu_us[SCRIPT_LOAD_TOP]>=cpu);
+    if (expected!=LUA_APP_OK) assert(!engine->language);
+    script_engine_close(engine);
+    engine->probe_cpu=NULL;
+    engine->is_canceled=NULL;
+    engine->deadline_us=0;
+}
+
+static void trial_budget(script_engine_t *engine,const lua_app_package_t *package)
+{
+    preemption_clock_t clock={.stats=&engine->load};
+    sampled_clock=&clock;
+    engine->probe_cpu=scheduled_cpu;
+    engine->deadline_us=SCRIPT_LOAD_WAIT_US;
+    assert(script_engine_open(engine,package,preempted_wall,&clock,heap,stack_top)==LUA_APP_OK);
+    int32_t words[4]={0};
+    lua_app_frame_t frame;
+    const lua_app_input_t input={0};
+    clock.extra_wall=24369;
+    clock.extra_cpu=2064;
+    clock.injected=false;
+    clock.calls_until_pause=2;
+    assert(script_engine_trial_step(engine,&input,words,&frame)==LUA_APP_OK);
+
+    /* The live UI frame still has a separate hard wall budget. */
+    clock.injected=false;
+    clock.calls_until_pause=2;
+    assert(script_engine_step(engine,&input,words,&frame)==LUA_APP_TIME);
+    assert(!frame.count && !frame.request.ticket && !frame.send);
+    script_engine_close(engine);
+    engine->probe_cpu=NULL;
+    engine->deadline_us=0;
+}
 
 static uint64_t startup_clock(void *context)
 {
@@ -54,6 +137,11 @@ static void startup_stages(unsigned language)
     const char *text=language==SCRIPT_HOST_LUA?"return function() end":"def step():\n pass\n";
     const lua_app_package_t package={.source=text,.length=strlen(text),.engine=language};
     script_engine_t engine={0};
+    replay_budget(&engine,&package,24369,2064,LUA_APP_OK,false);
+    replay_budget(&engine,&package,24369,13000,LUA_APP_CPU_TIME,false);
+    replay_budget(&engine,&package,301001,2064,LUA_APP_EXPIRED,false);
+    replay_budget(&engine,&package,24369,2064,LUA_APP_EXPIRED,true);
+    trial_budget(&engine,&package);
     uint64_t clock=0;
     assert(script_engine_open(&engine,&package,clock_now,&clock,heap,stack_top)==LUA_APP_OK);
     assert(engine.load.us[SCRIPT_LOAD_VM]>0 && engine.load.us[SCRIPT_LOAD_COMPILE]>0);
@@ -74,6 +162,12 @@ static void startup_stages(unsigned language)
     assert(script_engine_open(&engine,&excessive,clock_now,&clock,heap,stack_top)==LUA_APP_MEMORY);
     assert(engine.load.phase==SCRIPT_LOAD_TOP);
     script_engine_close(&engine);
+    const char *loop=language==SCRIPT_HOST_LUA?"while true do end"
+                                             :"while True: pass\ndef step(): pass\n";
+    excessive.source=loop;
+    excessive.length=strlen(loop);
+    assert(script_engine_open(&engine,&excessive,clock_now,&clock,heap,stack_top)==LUA_APP_INSTRUCTIONS);
+    assert(!engine.language);
     assert(script_engine_open(&engine,&package,clock_now,&clock,heap,stack_top)==LUA_APP_OK);
     script_engine_close(&engine);
 }
@@ -312,23 +406,59 @@ static void visit(const char *lua,const char *python,bool reverse)
 }
 
 typedef struct {
+    atomic_bool stop;
+    atomic_uint blocks;
+} audio_load_t;
+
+typedef struct {
     const char *path;
     script_engine_t engine;
     uint8_t bytes[LUA_APP_PACKAGE_MAX+1];
+    audio_load_t *audio;
     uint64_t clock;
+    bool paused,live;
 } threaded_start_t;
+
+static uint64_t clock_us(clockid_t type)
+{
+    struct timespec time;
+    assert(!clock_gettime(type,&time));
+    return (uint64_t)time.tv_sec*1000000U+(uint64_t)time.tv_nsec/1000U;
+}
+
+static uint64_t thread_cpu(void *unused)
+{
+    (void)unused;
+    return clock_us(CLOCK_THREAD_CPUTIME_ID);
+}
+
+static uint64_t thread_wall(void *context)
+{
+    threaded_start_t *job=context;
+    if (job->live) return ++job->clock;
+    if (!job->paused && job->engine.load.phase==SCRIPT_LOAD_TOP) {
+        job->paused=true;
+        unsigned blocks=atomic_load(&job->audio->blocks);
+        assert(!nanosleep(&(struct timespec){.tv_nsec=24000000L},NULL));
+        assert(atomic_load(&job->audio->blocks)>blocks);
+    }
+    job->clock=clock_us(CLOCK_MONOTONIC);
+    return job->clock;
+}
 
 static void *load_on_thread(void *context)
 {
     threaded_start_t *job=context;
-    load_file(job->path,&job->engine,job->bytes,&job->clock,__builtin_frame_address(0));
+    lua_app_package_t package=package_from_file(job->path,job->bytes);
+    job->engine.probe_cpu=thread_cpu;
+    job->engine.deadline_us=clock_us(CLOCK_MONOTONIC)+SCRIPT_LOAD_WAIT_US;
+    assert(script_engine_open(&job->engine,&package,thread_wall,job,heap,
+                              __builtin_frame_address(0))==LUA_APP_OK);
+    assert(job->engine.load.us[SCRIPT_LOAD_TOP]>=20000);
+    assert(job->engine.load.cpu_us[SCRIPT_LOAD_TOP]<SCRIPT_LOAD_TOP_US);
+    job->live=true;
     return NULL;
 }
-
-typedef struct {
-    atomic_bool stop;
-    atomic_uint blocks;
-} audio_load_t;
 
 static void *synthetic_audio(void *context)
 {
@@ -350,7 +480,7 @@ static void cold_swap_concurrent(const char *lua,const char *python)
     while (!atomic_load(&pressure.blocks))
         nanosleep(&(struct timespec){.tv_nsec=1000000L},NULL);
     for (unsigned i=0;i<8;++i) {
-        threaded_start_t job={.path=i%2?python:lua};
+        threaded_start_t job={.path=i%2?python:lua,.audio=&pressure};
         assert(!pthread_create(&loader,NULL,load_on_thread,&job));
         assert(!pthread_join(loader,NULL));
         script_engine_set_stack_top(&job.engine,stack_top);
@@ -385,6 +515,8 @@ static void compare_rom(const char *source,const char *bytecode)
     assert(!memcmp(dump,"\x1b" "Lua",4) && dump[12]==4 && dump[13]==8 && dump[14]==8);
     lua_app_package_t package={.source=(const char *)dump,.length=bytes,
         .engine=SCRIPT_HOST_LUA,.builtin_bytecode=true,.rtc=true,.permissions=SCRIPT_HOST_RTC};
+    replay_budget(&apps[1],&package,24369,2064,LUA_APP_OK,false);
+    replay_budget(&apps[1],&package,24369,13000,LUA_APP_CPU_TIME,false);
     assert(script_engine_open(&apps[1],&package,clock_now,&clocks[1],heap,stack_top)==LUA_APP_OK);
     int32_t words[2][4]={{0,0,1},{0,0,1}};
     for (unsigned i=0;i<300;++i) {

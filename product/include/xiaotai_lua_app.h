@@ -72,29 +72,47 @@ typedef struct {
 
 typedef enum {
     LUA_APP_OK, LUA_APP_INVALID, LUA_APP_ERROR, LUA_APP_MEMORY,
-    LUA_APP_INSTRUCTIONS, LUA_APP_TIME, LUA_APP_DRAW_LIMIT,
+    LUA_APP_INSTRUCTIONS, LUA_APP_TIME, LUA_APP_DRAW_LIMIT, LUA_APP_CPU_TIME, LUA_APP_EXPIRED,
 } lua_app_result_t;
 
 typedef uint64_t (*lua_app_clock_t)(void *);
 typedef enum { SCRIPT_LOAD_VM, SCRIPT_LOAD_UNPACK, SCRIPT_LOAD_COMPILE, SCRIPT_LOAD_TOP,
                SCRIPT_LOAD_PHASES } script_load_phase_t;
-enum { SCRIPT_LOAD_TOP_US=12000, SCRIPT_LOAD_COMPILE_US=40000 };
+enum { SCRIPT_LOAD_TOP_US=12000, SCRIPT_LOAD_COMPILE_US=40000,
+       SCRIPT_LOAD_WAIT_US=300000, SCRIPT_STEP_US=3000 };
 typedef struct {
     uint64_t us[SCRIPT_LOAD_PHASES], started;
     uint64_t cpu_us[SCRIPT_LOAD_PHASES], cpu_started;
+    uint64_t deadline_us;
     lua_app_clock_t probe_cpu;
     bool (*is_canceled)(void);
     script_load_phase_t phase;
     size_t peak;
 } script_load_stats_t;
 
-static inline bool script_load_end(script_load_stats_t *stats, uint64_t now)
+static inline lua_app_result_t script_load_budget(const script_load_stats_t *stats,
+                                                  uint64_t now, unsigned quota, uint64_t cpu)
+{
+    if ((stats->deadline_us && now>=stats->deadline_us) ||
+        (stats->is_canceled && stats->is_canceled())) return LUA_APP_EXPIRED;
+    if (stats->probe_cpu)
+        return cpu-stats->cpu_started>quota?LUA_APP_CPU_TIME:LUA_APP_OK;
+    return now-stats->started>quota?LUA_APP_TIME:LUA_APP_OK;
+}
+
+static inline lua_app_result_t script_load_check(const script_load_stats_t *stats,
+                                                 uint64_t now, unsigned quota)
+{
+    return script_load_budget(stats,now,quota,stats->probe_cpu?stats->probe_cpu(NULL):0);
+}
+
+static inline lua_app_result_t script_load_end(script_load_stats_t *stats, uint64_t now)
 {
     const unsigned limit[]={20000,8000,SCRIPT_LOAD_COMPILE_US,SCRIPT_LOAD_TOP_US};
+    uint64_t cpu=stats->probe_cpu?stats->probe_cpu(NULL):0;
     stats->us[stats->phase]=now-stats->started;
-    if (stats->probe_cpu) stats->cpu_us[stats->phase]=stats->probe_cpu(NULL)-stats->cpu_started;
-    return stats->us[stats->phase]<=limit[stats->phase] &&
-           (!stats->is_canceled || !stats->is_canceled());
+    if (stats->probe_cpu) stats->cpu_us[stats->phase]=cpu-stats->cpu_started;
+    return script_load_budget(stats,now,limit[stats->phase],cpu);
 }
 
 static inline void script_load_begin(script_load_stats_t *stats,script_load_phase_t phase,uint64_t now)
@@ -127,6 +145,9 @@ lua_app_result_t lua_app_open_measured(lua_app_t *app,const lua_app_package_t *p
                                       lua_app_clock_t clock,void *context,script_load_stats_t *stats);
 lua_app_result_t lua_app_step(lua_app_t *app, const lua_app_input_t *input,
                               const int32_t saved[LUA_APP_SAVE_WORDS], lua_app_frame_t *frame);
+lua_app_result_t lua_app_step_measured(lua_app_t *app, const lua_app_input_t *input,
+                                      const int32_t saved[LUA_APP_SAVE_WORDS], lua_app_frame_t *frame,
+                                      script_load_stats_t *budget);
 void lua_app_close(lua_app_t *app);
 const char *lua_app_result_name(lua_app_result_t result);
 #endif
