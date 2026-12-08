@@ -7,11 +7,11 @@ lua_app_result_t script_engine_open(script_engine_t *engine,const lua_app_packag
                                     lua_app_clock_t clock,void *context,void *heap,void *stack_top)
 {
     if (!engine || engine->language || !package) return LUA_APP_INVALID;
-    engine->load=(script_load_stats_t){0};
+    engine->load=(script_load_stats_t){.probe_cpu=engine->probe_cpu,.is_canceled=engine->is_canceled};
     lua_app_result_t result=LUA_APP_INVALID;
     if (package->engine==SCRIPT_HOST_LUA)
         result=lua_app_open_measured(&engine->lua,package,clock,context,&engine->load);
-    else if (package->engine==SCRIPT_HOST_PYTHON && !python_owner) {
+    else if (package->engine==SCRIPT_HOST_PYTHON && !package->builtin_bytecode && !python_owner) {
         result=python_app_open(heap,stack_top,package,clock,context,&engine->load);
         if (result==LUA_APP_OK) python_owner=engine;
     }

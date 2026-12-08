@@ -17,6 +17,7 @@ typedef struct {
     size_t expanded_length;
     char id[LUA_APP_ID];
     bool rtc;
+    bool builtin_bytecode; /* Set only for a firmware-owned payload, never on package input. */
     uint8_t engine, entry, permissions;
     uint16_t revision;
 } lua_app_package_t;
@@ -77,24 +78,30 @@ typedef enum {
 typedef uint64_t (*lua_app_clock_t)(void *);
 typedef enum { SCRIPT_LOAD_VM, SCRIPT_LOAD_UNPACK, SCRIPT_LOAD_COMPILE, SCRIPT_LOAD_TOP,
                SCRIPT_LOAD_PHASES } script_load_phase_t;
-enum { SCRIPT_LOAD_TOP_US=12000 };
+enum { SCRIPT_LOAD_TOP_US=12000, SCRIPT_LOAD_COMPILE_US=40000 };
 typedef struct {
     uint64_t us[SCRIPT_LOAD_PHASES], started;
+    uint64_t cpu_us[SCRIPT_LOAD_PHASES], cpu_started;
+    lua_app_clock_t probe_cpu;
+    bool (*is_canceled)(void);
     script_load_phase_t phase;
     size_t peak;
 } script_load_stats_t;
 
 static inline bool script_load_end(script_load_stats_t *stats, uint64_t now)
 {
-    const unsigned limit[]={20000,8000,40000,SCRIPT_LOAD_TOP_US};
+    const unsigned limit[]={20000,8000,SCRIPT_LOAD_COMPILE_US,SCRIPT_LOAD_TOP_US};
     stats->us[stats->phase]=now-stats->started;
-    return stats->us[stats->phase]<=limit[stats->phase];
+    if (stats->probe_cpu) stats->cpu_us[stats->phase]=stats->probe_cpu(NULL)-stats->cpu_started;
+    return stats->us[stats->phase]<=limit[stats->phase] &&
+           (!stats->is_canceled || !stats->is_canceled());
 }
 
 static inline void script_load_begin(script_load_stats_t *stats,script_load_phase_t phase,uint64_t now)
 {
     stats->phase=phase;
     stats->started=now;
+    if (stats->probe_cpu) stats->cpu_started=stats->probe_cpu(NULL);
 }
 
 typedef struct {

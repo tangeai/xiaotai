@@ -23,6 +23,65 @@ from script_app import USBConsole, build, console_commands, install_usb, verify
 
 
 class ScriptAppTest(unittest.TestCase):
+
+    def test_startup_cpu_accounting_excludes_preemption_and_tracks_migration(self):
+        source = (ESP / "starter_product/src/starter_script_profile.c").read_text()
+        funcs = ("__wrap_vTaskSwitchContext", "starter_script_profile_begin",
+                 "starter_script_profile_us", "starter_script_profile_end")
+        implementation = "\n".join(function(source, name) for name in funcs)
+        run_c(r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stddef.h>
+#define IRAM_ATTR
+#define portNUM_PROCESSORS 2
+typedef void *TaskHandle_t;
+typedef unsigned UBaseType_t;
+static TaskHandle_t volatile pxCurrentTCBs[2];
+static TaskHandle_t volatile s_owner;
+static volatile uint32_t s_run_us[2],s_since[2];
+static unsigned active_core,masked;
+static TaskHandle_t next_task;
+static uint64_t tick;
+static unsigned esp_cpu_get_core_id(void) {return active_core;}
+static uint64_t esp_timer_get_time(void) {return tick;}
+static TaskHandle_t xTaskGetCurrentTaskHandle(void) {return pxCurrentTCBs[active_core];}
+static UBaseType_t portSET_INTERRUPT_MASK_FROM_ISR(void) {return masked++;}
+static void portCLEAR_INTERRUPT_MASK_FROM_ISR(UBaseType_t previous) {masked=previous;}
+static void __real_vTaskSwitchContext(void)
+    {pxCurrentTCBs[active_core]=next_task;}
+""" + implementation + r"""
+int main(void) {
+    int other, loader;
+    pxCurrentTCBs[0]=&loader;
+    pxCurrentTCBs[1]=&other;
+    tick=10;
+    starter_script_profile_begin();
+    tick=30;
+    next_task=&other;
+    __wrap_vTaskSwitchContext();
+    active_core=1;
+    tick=110;
+    next_task=&loader;
+    __wrap_vTaskSwitchContext();
+    tick=125;
+    assert(starter_script_profile_us(NULL)==35);
+    next_task=&loader;
+    __wrap_vTaskSwitchContext();
+    tick=130;
+    assert(starter_script_profile_us(NULL)==40);
+    starter_script_profile_end();
+    tick=UINT32_MAX-3ULL;
+    starter_script_profile_begin();
+    tick+=12;
+    assert(starter_script_profile_us(NULL)==12);
+    starter_script_profile_end();
+    assert(!s_owner && !masked);
+    return 0;
+}
+""")
+
     def test_dual_startup_handoff_and_quarantine_scope(self):
         source = (ESP / "starter_product/src/starter_script_app.c").read_text()
         funcs = ("quarantined", "publish_startup", "starter_script_detach", "finish_startup")
@@ -37,6 +96,11 @@ class ScriptAppTest(unittest.TestCase):
 #define ESP_LOGI(...) ((void)0)
 #define ESP_LOGW(...) ((void)0)
 #define SCRIPT_HOST_PYTHON 2
+#define SCRIPT_HOST_LUA 1
+#define SCRIPT_COMPANION 1
+static bool s_active_rom_entry;
+static const uint8_t aquarium_builtin_start[8]={0};
+static const uint8_t *aquarium_builtin_end=aquarium_builtin_start+sizeof(aquarium_builtin_start);
 enum { SCRIPT_LOADER_IDLE, SCRIPT_LOADER_QUEUED, SCRIPT_LOADER_READY, SCRIPT_LOADER_CANCELED };
 typedef struct {char version[32];} description_t;
 static description_t fw={"build.240"};
@@ -102,8 +166,13 @@ int main(void)
     assert(!finish_startup() && s_failures==1 && rejected==1 && !s_canvas);
     assert(closes==2 && !checkpoints);
 
-    attach(2);
+    s_route=SCRIPT_COMPANION;
+    s_active_rom_entry=true;
+    attach(SCRIPT_HOST_LUA);
+    s_program.permissions=5;
     assert(!finish_startup() && queues==3);
+    assert(s_load_program.builtin_bytecode && s_load_program.permissions==5);
+    s_active_rom_entry=false;
     tick+=300001;
     assert(!finish_startup() && atomic_load(&s_loader)==SCRIPT_LOADER_CANCELED);
     publish_startup();

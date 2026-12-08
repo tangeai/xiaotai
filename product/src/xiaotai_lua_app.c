@@ -282,6 +282,33 @@ static int ai_state(lua_State *vm)
     return 1;
 }
 
+typedef struct {
+    const char *next;
+    size_t remaining;
+} script_reader_t;
+
+static const char *read_source(lua_State *vm,void *context,size_t *size)
+{
+    lua_app_t *app=current(vm);
+    script_reader_t *reader=context;
+    script_load_stats_t *stats=app->load;
+    if ((stats->is_canceled && stats->is_canceled()) ||
+        app->clock(app->clock_context)-stats->started>SCRIPT_LOAD_COMPILE_US) {
+        app->fault=LUA_APP_TIME;
+        *size=0;
+        return NULL;
+    }
+    if (!reader->remaining) {
+        *size=0;
+        return NULL;
+    }
+    const char *start=reader->next;
+    *size=reader->remaining<128U?reader->remaining:128U;
+    reader->remaining-=*size;
+    reader->next+=*size;
+    return start;
+}
+
 static int bootstrap(lua_State *vm)
 {
     const lua_app_package_t *package = lua_touserdata(vm, 1);
@@ -314,7 +341,9 @@ static int bootstrap(lua_State *vm)
     uint64_t now=app->clock(app->clock_context);
     if (!script_load_end(app->load,now)) return fail(vm,LUA_APP_TIME);
     script_load_begin(app->load,SCRIPT_LOAD_COMPILE,now);
-    int status = luaL_loadbufferx(vm, package->source, package->length, "=app", "t");
+    script_reader_t reader={.next=package->source,.remaining=package->length};
+    int status=lua_load(vm,read_source,&reader,"=app",package->builtin_bytecode?"b":"t");
+    if (app->fault) return fail(vm,app->fault);
     if (status != LUA_OK) {
         current(vm)->fault = status == LUA_ERRMEM ? LUA_APP_MEMORY : LUA_APP_INVALID;
         return lua_error(vm);
@@ -348,8 +377,8 @@ lua_app_result_t lua_app_open_measured(lua_app_t *app,const lua_app_package_t *p
 {
     if (!app || app->vm || !package || !package->source || !package->length ||
         package->length>LUA_APP_SOURCE_MAX || package->expanded_length>LUA_APP_SOURCE_MAX ||
-        !clock || !stats) return LUA_APP_INVALID;
-    *stats=(script_load_stats_t){0};
+        !clock || !stats || (package->builtin_bytecode && package->expanded_length))
+        return LUA_APP_INVALID;
     *app=(lua_app_t){.clock=clock,.clock_context=context,.rtc=package->rtc,.load=stats,
         .permissions=package->permissions | (package->rtc?SCRIPT_HOST_RTC:0)};
     lua_app_package_t source=*package;
@@ -389,7 +418,7 @@ lua_app_result_t lua_app_open_measured(lua_app_t *app,const lua_app_package_t *p
 lua_app_result_t lua_app_open(lua_app_t *app,const lua_app_package_t *package,
                               lua_app_clock_t clock,void *context)
 {
-    script_load_stats_t stats;
+    script_load_stats_t stats={0};
     return lua_app_open_measured(app,package,clock,context,&stats);
 }
 

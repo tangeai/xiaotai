@@ -47,13 +47,19 @@ class DualScriptHost(unittest.TestCase):
             subprocess.run([*c, *flags, "-DLUAI_MAXCCALLS=24", "-DXIAOTAI_SCRIPT_TEST_DIAGNOSTIC",
                            *("-I" + str(path) for path in (lua, python, python / "port")),
                            *map(str, sources), "-pthread", "-lm", "-o", str(binary)], check=True)
+            compiler = work / "builtin-compiler"
+            subprocess.run([*c, "-std=c99", "-O2", "-DLUAI_MAXCCALLS=24", "-I" + str(lua),
+                            str(ROOT / "tools/firmware/lua_builtin_compiler.c"),
+                            *map(str, sorted(lua.glob("*.c"))), "-lm", "-o", str(compiler)], check=True)
+            built_in = work / "aquarium.luac"
+            subprocess.run([compiler, ROOT / "product/lua_apps/aquarium.lua", built_in], check=True)
             files = []
             for engine, extension in (("lua", "lua"), ("python", "py")):
                 source = ROOT / f"product/{engine}_apps/aquarium.{extension}"
                 file = work / f"aquarium-{engine}.xsa"
                 file.write_bytes(pack(engine, "aquarm", 1, source.read_bytes(), 1))
                 files.append(file)
-            subprocess.run([binary, *files], check=True, timeout=30)
+            subprocess.run([binary, *files, built_in], check=True, timeout=30)
 
 
 if __name__ == "__main__":

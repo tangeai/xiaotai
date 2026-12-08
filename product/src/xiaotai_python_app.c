@@ -329,7 +329,6 @@ lua_app_result_t python_app_open(void *arena,void *stack_top,const lua_app_packa
     if (live || !arena || !stack_top || !package || !package->source || !package->length ||
         package->length>LUA_APP_SOURCE_MAX || package->expanded_length>LUA_APP_SOURCE_MAX ||
         !clock || !stats) return LUA_APP_INVALID;
-    *stats=(script_load_stats_t){0};
     clock_us=clock;
     clock_context=context;
     peak=0;

@@ -20,12 +20,15 @@
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
 #include "esp_heap_caps.h"
 #include "esp_cpu.h"
+#include "esp_private/esp_clk.h"
 #include "esp_app_desc.h"
 #include "freertos/idf_additions.h"
 #include "xiaotai_script_engine.h"
 #define SCRIPT_NAMESPACE "scriptdual"
 extern const uint8_t aquarium_default_start[] asm("_binary_aquarium_default_xsa_start");
 extern const uint8_t aquarium_default_end[] asm("_binary_aquarium_default_xsa_end");
+extern const uint8_t aquarium_builtin_start[] asm("_binary_aquarium_builtin_luac_start");
+extern const uint8_t aquarium_builtin_end[] asm("_binary_aquarium_builtin_luac_end");
 typedef struct {
     script_engine_t engine;
     void *arena;
@@ -42,6 +45,15 @@ static uint64_t s_load_queued,s_load_done,s_load_wait_us,s_load_handoff_us;
 static lua_app_result_t s_load_result;
 static lua_app_package_t s_load_program;
 static script_load_stats_t s_last_load;
+static bool s_active_rom_entry;
+void starter_script_profile_begin(void);
+uint64_t starter_script_profile_us(void *unused);
+void starter_script_profile_end(void);
+
+static bool loader_canceled(void)
+{
+    return atomic_load(&s_loader)==SCRIPT_LOADER_CANCELED;
+}
 #else
 #define SCRIPT_NAMESPACE "luaapp"
 typedef lua_app_t active_app_t;
@@ -157,7 +169,10 @@ static lua_app_result_t open_app(active_app_t *app,const lua_app_package_t *pack
         app->arena=heap_caps_malloc(LUA_APP_MEMORY_MAX,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
         if (!app->arena) return LUA_APP_MEMORY;
     }
+    app->engine.probe_cpu=starter_script_profile_us;
+    starter_script_profile_begin();
     lua_app_result_t result=script_engine_open(&app->engine,package,now_us,NULL,app->arena,top);
+    starter_script_profile_end();
     if (result!=LUA_APP_OK) {
         free(app->arena);
         app->arena=NULL;
@@ -374,12 +389,18 @@ static void script_loader(void *unused)
     const unsigned caps=MALLOC_CAP_8BIT|MALLOC_CAP_INTERNAL;
     for (;;) {
         ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
+        if (loader_canceled()) {
+            atomic_store(&s_loader,SCRIPT_LOADER_IDLE);
+            continue;
+        }
+        unsigned start_core=esp_cpu_get_core_id();
         uint64_t start=now_us(NULL);
         s_load_wait_us=start-s_load_queued;
         unsigned free_before=heap_caps_get_free_size(caps);
         unsigned largest=heap_caps_get_largest_free_block(caps);
         size_t min_before=heap_caps_get_minimum_free_size(caps);
         s_vm.engine.load=(script_load_stats_t){0};
+        s_vm.engine.is_canceled=loader_canceled;
         s_load_result=(free_before>=12288U && largest>=4096U)
             ? open_app(&s_vm,&s_load_program):LUA_APP_MEMORY;
         s_load_done=now_us(NULL);
@@ -393,6 +414,13 @@ static void script_loader(void *unused)
                  s_last_load.us[SCRIPT_LOAD_COMPILE],s_last_load.us[SCRIPT_LOAD_TOP],
                  s_load_done-start,s_last_load.peak,free_before,largest,
                  heap_caps_get_free_size(caps),min_before,heap_caps_get_minimum_free_size(caps));
+        ESP_LOGI(TAG,"script-load-profile builtin=%u cpu-unpack-us=%" PRIu64
+                 " cpu-vm-us=%" PRIu64 " cpu-compile-us=%" PRIu64 " cpu-top-us=%" PRIu64
+                 " start-core=%u end-core=%u cpu-mhz=%d priority=%u",
+                 s_load_program.builtin_bytecode,s_last_load.cpu_us[SCRIPT_LOAD_UNPACK],
+                 s_last_load.cpu_us[SCRIPT_LOAD_VM],s_last_load.cpu_us[SCRIPT_LOAD_COMPILE],
+                 s_last_load.cpu_us[SCRIPT_LOAD_TOP],start_core,esp_cpu_get_core_id(),
+                 esp_clk_cpu_freq()/1000000,(unsigned)uxTaskPriorityGet(NULL));
         publish_startup();
     }
 }
@@ -458,8 +486,9 @@ esp_err_t starter_script_init(void)
     }
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
     if (!s_cached[SCRIPT_COMPANION].generation) {
-        if (load_default_package(&s_cached[SCRIPT_COMPANION]) &&
-            quarantined(&s_cached[SCRIPT_COMPANION])) s_cached[SCRIPT_COMPANION].generation=0;
+        s_active_rom_entry=load_default_package(&s_cached[SCRIPT_COMPANION]) &&
+            !quarantined(&s_cached[SCRIPT_COMPANION]);
+        if (!s_active_rom_entry) s_cached[SCRIPT_COMPANION].generation=0;
         if (s_max_generation[SCRIPT_COMPANION]<1) s_max_generation[SCRIPT_COMPANION]=1;
     }
 #endif
@@ -647,6 +676,14 @@ static bool finish_startup(void)
     }
     if (stage==SCRIPT_LOADER_IDLE) {
         s_load_program=s_program;
+        /* Only the policy selected at boot for the ROM record can use this binary. */
+        if (s_route==SCRIPT_COMPANION && s_active_rom_entry &&
+            s_program.engine==SCRIPT_HOST_LUA) {
+            s_load_program.source=(const char *)aquarium_builtin_start;
+            s_load_program.length=(size_t)(aquarium_builtin_end-aquarium_builtin_start);
+            s_load_program.expanded_length=0;
+            s_load_program.builtin_bytecode=true;
+        }
         s_load_queued=s_started_us;
         atomic_store(&s_loader,SCRIPT_LOADER_QUEUED);
         xTaskNotifyGive(s_loader_task);
@@ -991,6 +1028,12 @@ esp_err_t starter_script_install(void)
     lvgl_port_unlock();
     active_app_t trial={0};
     lua_app_result_t result=open_app(&trial,&program);
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    ESP_LOGI(TAG,"script-install-load engine=%u result=%s compile-us=%" PRIu64
+             " cpu-compile-us=%" PRIu64 " peak=%zu",program.engine,lua_app_result_name(result),
+             trial.engine.load.us[SCRIPT_LOAD_COMPILE],trial.engine.load.cpu_us[SCRIPT_LOAD_COMPILE],
+             trial.engine.load.peak);
+#endif
     if (result == LUA_APP_OK) {
         app_frame_t frame;
         const int32_t words[LUA_APP_SAVE_WORDS] = {0};
@@ -1043,6 +1086,7 @@ esp_err_t starter_script_install(void)
         s_slot[s_upload_route] = slot;
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
         s_max_generation[s_upload_route]=s_upload.generation;
+        if (s_upload_route==SCRIPT_COMPANION) s_active_rom_entry=false;
 #endif
     }
     s_installing[s_upload_route] = false;

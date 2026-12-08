@@ -1,4 +1,5 @@
 #include "xiaotai_script_engine.h"
+#include "lauxlib.h"
 #include <assert.h>
 #include <stdio.h>
 #include <pthread.h>
@@ -74,6 +75,46 @@ static void startup_stages(unsigned language)
     assert(engine.load.phase==SCRIPT_LOAD_TOP);
     script_engine_close(&engine);
     assert(script_engine_open(&engine,&package,clock_now,&clock,heap,stack_top)==LUA_APP_OK);
+    script_engine_close(&engine);
+}
+
+typedef struct {char bytes[1024]; size_t used;} dumped_chunk_t;
+
+static int record_chunk(lua_State *state,const void *bytes,size_t size,void *context)
+{
+    (void)state;
+    dumped_chunk_t *chunk=context;
+    if (size>sizeof(chunk->bytes)-chunk->used) return 1;
+    memcpy(chunk->bytes+chunk->used,bytes,size);
+    chunk->used+=size;
+    return 0;
+}
+
+static void trusted_mode_is_explicit(void)
+{
+    const char source[]="return function() host.store(1,host.request(6,42)) end";
+    lua_app_package_t package={.source=source,.length=sizeof(source)-1,
+        .engine=SCRIPT_HOST_LUA,.builtin_bytecode=true};
+    script_engine_t engine={0};
+    uint64_t clock=0;
+    assert(script_engine_open(&engine,&package,clock_now,&clock,heap,stack_top)==LUA_APP_INVALID);
+    dumped_chunk_t data={0};
+    lua_State *state=luaL_newstate();
+    assert(state && luaL_loadbufferx(state,source,sizeof(source)-1,"fixture","t")==LUA_OK);
+    assert(lua_dump(state,record_chunk,&data,1)==LUA_OK);
+    lua_close(state);
+
+    package.source=data.bytes;
+    package.length=data.used;
+    package.builtin_bytecode=false;
+    assert(script_engine_open(&engine,&package,clock_now,&clock,heap,stack_top)==LUA_APP_INVALID);
+    package.builtin_bytecode=true;
+    assert(script_engine_open(&engine,&package,clock_now,&clock,heap,stack_top)==LUA_APP_OK);
+    lua_app_input_t scope={.authorized=true,.intent=LUA_APP_INVITE,.consent=42,
+        .capabilities=SCRIPT_HOST_RTC};
+    lua_app_frame_t frame;
+    assert(script_engine_step(&engine,&scope,(int32_t[4]){0},&frame)==LUA_APP_OK);
+    assert(frame.state[0]==SCRIPT_HOST_DENIED && !frame.request.ticket);
     script_engine_close(&engine);
 }
 
@@ -331,6 +372,39 @@ static void cold_swap_concurrent(const char *lua,const char *python)
            atomic_load(&pressure.blocks));
 }
 
+static void compare_rom(const char *source,const char *bytecode)
+{
+    script_engine_t apps[2]={{0}};
+    uint64_t clocks[2]={0};
+    static uint8_t package_bytes[LUA_APP_PACKAGE_MAX+1],dump[LUA_APP_SOURCE_MAX+1];
+    load_file(source,&apps[0],package_bytes,&clocks[0],stack_top);
+    FILE *file=fopen(bytecode,"rb");
+    assert(file);
+    size_t bytes=fread(dump,1,sizeof(dump),file);
+    assert(!fclose(file) && bytes>31 && bytes<=LUA_APP_SOURCE_MAX);
+    assert(!memcmp(dump,"\x1b" "Lua",4) && dump[12]==4 && dump[13]==8 && dump[14]==8);
+    lua_app_package_t package={.source=(const char *)dump,.length=bytes,
+        .engine=SCRIPT_HOST_LUA,.builtin_bytecode=true,.rtc=true,.permissions=SCRIPT_HOST_RTC};
+    assert(script_engine_open(&apps[1],&package,clock_now,&clocks[1],heap,stack_top)==LUA_APP_OK);
+    int32_t words[2][4]={{0,0,1},{0,0,1}};
+    for (unsigned i=0;i<300;++i) {
+        lua_app_input_t input={.ms=i*33,.x=-1,.y=-1};
+        if (i%30==0) {input.x=120;input.y=88;}
+        lua_app_frame_t frames[2];
+        for (unsigned side=0;side<2;++side) {
+            assert(script_engine_step(&apps[side],&input,words[side],&frames[side])==LUA_APP_OK);
+            memcpy(words[side],frames[side].state,sizeof(words[side]));
+        }
+        same_frame(&frames[0],&frames[1]);
+        assert(!memcmp(words[0],words[1],sizeof(words[0])));
+    }
+    script_engine_close(&apps[0]);
+    script_engine_close(&apps[1]);
+    dump[13]=4;
+    assert(script_engine_open(&apps[1],&package,clock_now,&clocks[1],heap,stack_top)==LUA_APP_INVALID);
+    printf("ROM and Lua source match for 300 frames; wrong target ABI rejected\n");
+}
+
 static void failures(unsigned language)
 {
     const char *lua[]={"return function() while true do end end",
@@ -353,8 +427,10 @@ static void failures(unsigned language)
 
 int main(int argc,char **argv)
 {
-    assert(argc==3);
+    assert(argc==4);
+    setvbuf(stdout,NULL,_IONBF,0);
     stack_top=__builtin_frame_address(0);
+    trusted_mode_is_explicit();
     for (unsigned i=SCRIPT_HOST_LUA;i<=SCRIPT_HOST_PYTHON;++i) {
         startup_stages(i);
         fixture(i);
@@ -365,5 +441,6 @@ int main(int argc,char **argv)
     visit(argv[1],argv[2],false);
     visit(argv[1],argv[2],true);
     cold_swap_concurrent(argv[1],argv[2]);
+    compare_rom(argv[1],argv[3]);
     puts("shared env, input, hit, text, sprite, contacts, permissions, consent, video fixture and rollback passed");
 }

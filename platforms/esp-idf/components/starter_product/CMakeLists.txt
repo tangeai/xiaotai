@@ -59,8 +59,10 @@ if(CONFIG_STARTER_DUAL_SCRIPT_APP)
     target_sources(${COMPONENT_LIB} PRIVATE
         "${XIAOTAI_REPO_ROOT}/product/src/xiaotai_python_app.c"
         "${XIAOTAI_REPO_ROOT}/product/src/xiaotai_script_engine.c"
+        "${CMAKE_CURRENT_LIST_DIR}/src/starter_script_profile.c"
         ${xiaotai_python_core})
     target_include_directories(${COMPONENT_LIB} PRIVATE "${python_dir}" "${python_dir}/port")
+    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=vTaskSwitchContext")
     set(aquarium_source "${XIAOTAI_REPO_ROOT}/product/lua_apps/aquarium.lua")
     set(aquarium_bundle "${CMAKE_CURRENT_BINARY_DIR}/aquarium_default.xsa")
     add_custom_command(OUTPUT "${aquarium_bundle}"
@@ -70,6 +72,26 @@ if(CONFIG_STARTER_DUAL_SCRIPT_APP)
         DEPENDS "${aquarium_source}" "${XIAOTAI_REPO_ROOT}/tools/script_package.py"
             "${XIAOTAI_REPO_ROOT}/tools/lua_app.py"
         VERBATIM)
+    # Keep BSP/media/SDK flags untouched. These options override IDF's -Og
+    # only for interpreter/VM-host source files.
+    set_source_files_properties(${xiaotai_lua_core} ${xiaotai_python_core}
+        "${XIAOTAI_REPO_ROOT}/product/src/xiaotai_lua_app.c"
+        "${XIAOTAI_REPO_ROOT}/product/src/xiaotai_python_app.c"
+        PROPERTIES COMPILE_OPTIONS "-O2")
+    find_program(script_native_cc NAMES cc clang gcc NO_CMAKE_FIND_ROOT_PATH REQUIRED)
+    set(script_luac "${CMAKE_CURRENT_BINARY_DIR}/script_luac_host")
+    set(script_luac_src "${XIAOTAI_REPO_ROOT}/tools/firmware/lua_builtin_compiler.c")
+    file(GLOB script_lua_headers "${lua_dir}/*.h")
+    add_custom_command(OUTPUT "${script_luac}"
+        COMMAND "${script_native_cc}" -std=c99 -O2 -DLUAI_MAXCCALLS=24
+            "-I${lua_dir}" "${script_luac_src}" ${xiaotai_lua_core} -lm -o "${script_luac}"
+        DEPENDS "${script_luac_src}" ${xiaotai_lua_core} ${script_lua_headers}
+        VERBATIM)
+    set(aquarium_builtin "${CMAKE_CURRENT_BINARY_DIR}/aquarium_builtin.luac")
+    add_custom_command(OUTPUT "${aquarium_builtin}"
+        COMMAND "${script_luac}" "${aquarium_source}" "${aquarium_builtin}"
+        DEPENDS "${script_luac}" "${aquarium_source}" VERBATIM)
+    target_add_binary_data(${COMPONENT_LIB} "${aquarium_builtin}" BINARY)
     target_add_binary_data(${COMPONENT_LIB} "${aquarium_bundle}" BINARY)
 endif()
 

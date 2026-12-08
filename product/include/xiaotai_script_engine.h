@@ -5,6 +5,8 @@
 typedef struct {
     lua_app_t lua;
     script_load_stats_t load;
+    lua_app_clock_t probe_cpu;
+    bool (*is_canceled)(void);
     unsigned language;
 } script_engine_t;
 
