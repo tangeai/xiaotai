@@ -152,6 +152,10 @@ ntp-reset
 |---|---|
 | `task-diag` | ESP samples selected tasks for five seconds. BK reports its latest task, CPU and stack sample. |
 | `voice-config <50..990>`, `voice-diag [5..30]`, `voice-test self-test` | ESP voice threshold, audio levels, and text-injection self-test. |
+
+On ESP32-S3, use `audio-control volume-up|volume-down|mic-off|mic-on` for reduced or headless operation.
+The command queues a product intent for the existing audio controls and preferences. Use `wifi-change` for Wi-Fi provisioning.
+
 | `face-animation [on/off]` | ESP temporary face-animation control. Use on or off as one argument. |
 | `media-diag`, `video-submit` | ESP development probes. Media accepts on/off/show/reset. Video accepts pause/resume/show and needs a connected P4 device call for control. |
 | `audio-trace`, `audio-capture` | S3 debug images with packet trace enabled. Both accept arm/stop/status/dump/clear. Arm while idle; captures may contain private audio. |

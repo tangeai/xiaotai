@@ -243,7 +243,7 @@ static QueueHandle_t s_voice_queue;
 static esp_lcd_panel_io_handle_t s_lcd_io;
 static esp_lcd_panel_handle_t s_lcd_panel;
 static szpi_board_display_t s_board_display;
-static starter_s3_display_mode_t s_display_mode;
+static _Atomic starter_s3_display_mode_t s_display_mode;
 static esp_lcd_touch_handle_t s_touch;
 static lv_indev_t *s_lvgl_touch;
 #endif

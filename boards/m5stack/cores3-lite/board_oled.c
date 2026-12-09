@@ -56,6 +56,7 @@ esp_err_t cores3_board_oled_start(void)
             .lcd_cmd_bits = 8,
             .lcd_param_bits = 8,
             .scl_speed_hz = BOARD_STATUS_OLED_I2C_HZ,
+            .transaction_timeout_ms = 50,
         };
         err = esp_lcd_new_panel_io_i2c(s_port_a, &io, &s_io);
     }
