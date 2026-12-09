@@ -126,8 +126,10 @@ static atomic_bool s_initializing;
 static starter_media_worker_t s_media_workers[4];
 static const xiaotai_board_audio_adapter_t *s_audio_adapter;
 static xiaotai_board_audio_format_t s_board_audio_format;
+#if !XIAOTAI_S3_CAMERA_DISABLED
 static const xiaotai_board_camera_adapter_t *s_camera_adapter;
-static bool s_camera_available; /* Published with s_ready, immutable after init. */
+#endif
+static atomic_bool s_camera_available;
 static atomic_bool s_wake_allowed = true;
 static SemaphoreHandle_t s_preroll_mutex;
 static starter_preroll_t s_preroll;
@@ -1296,7 +1298,7 @@ static void audio_sink_task(void *argument)
 bool starter_media_camera_available(void)
 {
     return atomic_load_explicit(&s_ready, memory_order_acquire) &&
-           s_camera_available;
+           atomic_load_explicit(&s_camera_available, memory_order_acquire);
 }
 
 void starter_media_set_call_video(bool video)
@@ -1313,10 +1315,59 @@ static bool video_enabled_for_mode(starter_tirtc_mode_t mode)
 }
 
 #if !XIAOTAI_S3_CAMERA_DISABLED
+static bool camera_frame_valid(const xiaotai_board_camera_frame_t *frame)
+{
+    return xiaotai_board_camera_frame_is_valid(frame) &&
+           frame->format == XIAOTAI_CAMERA_FRAME_RGB565 &&
+           frame->width == 320 && frame->height == 240 &&
+           frame->size == 320U * 240U * sizeof(uint16_t);
+}
+
+/* Boot runs this once on the configured board. A real first frame, not a
+ * sensor handle or a bus ACK, distinguishes an operable camera. */
+static esp_err_t camera_probe(void)
+{
+    const xiaotai_board_camera_adapter_t *camera = s_camera_adapter;
+    esp_err_t err = camera->start(camera->context);
+    if (err != ESP_OK) return err;
+
+    xiaotai_board_camera_frame_t frame = {0};
+    err = camera->acquire(camera->context, &frame);
+    if (err == ESP_OK && !camera_frame_valid(&frame)) err = ESP_ERR_INVALID_RESPONSE;
+    if (frame.token != NULL) camera->release(camera->context, &frame);
+    szpi_board_camera_stop();
+    return err;
+}
+
+static void camera_stream_stop(void)
+{
+    szpi_board_camera_stop();
+    heap_caps_free(s_jpeg_buffer);
+    s_jpeg_buffer = NULL;
+}
+
+static bool camera_stream_start(void)
+{
+    s_jpeg_buffer = heap_caps_malloc(JPEG_BUFFER_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (s_jpeg_buffer == NULL || !esp_ptr_external_ram(s_jpeg_buffer)) {
+        heap_caps_free(s_jpeg_buffer);
+        s_jpeg_buffer = NULL;
+        return false;
+    }
+    if (s_camera_adapter->start(s_camera_adapter->context) != ESP_OK) {
+        heap_caps_free(s_jpeg_buffer);
+        s_jpeg_buffer = NULL;
+        return false;
+    }
+    return true;
+}
+
 static void camera_task(void *argument)
 {
     (void)argument;
     int64_t last_frame_ms = 0;
+    uint32_t capture_generation = 0;
+    unsigned consecutive_bad_frames = 0;
     for (;;) {
         starter_tirtc_mode_t mode = (starter_tirtc_mode_t)atomic_load_explicit(
             &s_mode, memory_order_acquire);
@@ -1326,10 +1377,25 @@ static void camera_task(void *argument)
                                                  false,
                                                  memory_order_acq_rel);
         int64_t now_ms = esp_timer_get_time() / 1000;
-        if (!same_session(mode, generation) || !video_enabled_for_mode(mode) ||
-            !starter_tirtc_video_ready()) {
+        const bool wanted = generation != 0U && same_session(mode, generation) &&
+                            video_enabled_for_mode(mode) && starter_tirtc_video_ready();
+        if (capture_generation != 0U && (!wanted || capture_generation != generation)) {
+            camera_stream_stop();
+            capture_generation = 0;
+        }
+        if (!wanted) {
             vTaskDelay(pdMS_TO_TICKS(20));
             continue;
+        }
+        if (capture_generation == 0U) {
+            if (!camera_stream_start()) {
+                ESP_LOGW(TAG, "camera could not start for video; audio retained");
+                atomic_store(&s_camera_available, false);
+                continue;
+            }
+            capture_generation = generation;
+            consecutive_bad_frames = 0;
+            refresh = true;
         }
         if (!refresh && now_ms - last_frame_ms < CAMERA_FRAME_INTERVAL_MS) {
             /* Keep the 20 ms cancellation polling bound, but do not sleep
@@ -1347,19 +1413,18 @@ static void camera_task(void *argument)
         }
 
         xiaotai_board_camera_frame_t frame = {0};
-        if (s_camera_adapter == NULL ||
-            s_camera_adapter->acquire(s_camera_adapter->context, &frame) != ESP_OK) {
-            ESP_LOGW(TAG, "camera frame acquisition timed out");
+        esp_err_t err = s_camera_adapter->acquire(s_camera_adapter->context, &frame);
+        if (err != ESP_OK || !camera_frame_valid(&frame)) {
+            if (frame.token != NULL) s_camera_adapter->release(s_camera_adapter->context, &frame);
+            if (++consecutive_bad_frames >= 3U && same_session(mode, generation) &&
+                video_enabled_for_mode(mode) && starter_tirtc_video_ready()) {
+                ESP_LOGW(TAG, "camera stopped after repeated acquisition failures; audio retained");
+                atomic_store(&s_camera_available, false);
+            }
             vTaskDelay(pdMS_TO_TICKS(20));
             continue;
         }
-        if (!xiaotai_board_camera_frame_is_valid(&frame) ||
-            frame.format != XIAOTAI_CAMERA_FRAME_RGB565) {
-            s_camera_adapter->release(s_camera_adapter->context, &frame);
-            ESP_LOGW(TAG, "camera returned unsupported frame");
-            vTaskDelay(pdMS_TO_TICKS(20));
-            continue;
-        }
+        consecutive_bad_frames = 0;
         camera_fb_t native_frame = {
             .buf = (uint8_t *)frame.data,
             .len = frame.size,
@@ -1599,34 +1664,30 @@ esp_err_t starter_media_init(void)
      * last so audio queues and workers have already reserved their memory. */
 #if !XIAOTAI_S3_CAMERA_DISABLED
     s_camera_adapter = szpi_board_camera_adapter();
-    esp_err_t camera_err = s_camera_adapter->start(s_camera_adapter->context);
+    esp_err_t camera_err = camera_probe();
     if (camera_err == ESP_OK) {
-        s_jpeg_buffer = heap_caps_malloc(JPEG_BUFFER_BYTES,
-                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         s_media_workers[3].function = camera_task;
-        if (s_jpeg_buffer == NULL || !esp_ptr_external_ram(s_jpeg_buffer) ||
-            xTaskCreatePinnedToCoreWithCaps(starter_media_worker_entry,
+        if (xTaskCreatePinnedToCoreWithCaps(starter_media_worker_entry,
                                 "board_mjpeg", 8192, &s_media_workers[3], 5,
                                 &s_media_workers[3].handle, MEDIA_REALTIME_CORE,
                                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
-            heap_caps_free(s_jpeg_buffer);
-            s_jpeg_buffer = NULL;
-            szpi_board_camera_stop();
             camera_err = ESP_ERR_NO_MEM;
         }
     }
-    s_camera_available = camera_err == ESP_OK;
-    if (!s_camera_available) {
-        s_camera_adapter = NULL;
+    atomic_store(&s_camera_available, camera_err == ESP_OK);
+    if (camera_err != ESP_OK) {
         ESP_LOGW(TAG, "camera unavailable: %s", esp_err_to_name(camera_err));
     }
 #endif
     atomic_store_explicit(&s_ready, true, memory_order_release);
+#if CONFIG_IDF_TARGET_ESP32S3
+    starter_tirtc_set_video_admission(video_enabled_for_mode);
+#endif
     starter_media_workers_commit(s_media_workers, s_camera_available ? 4 : 3);
     atomic_store(&s_initializing, false);
     ESP_LOGI(TAG,
              "S3 media ready: camera=%s MJPEG target=%u fps, "
-             "PSRAM audio pools rx/tx=%u/%u bytes, JPEG=%u bytes, "
+             "PSRAM audio pools rx/tx=%u/%u bytes, active-video JPEG budget=%u bytes, "
 #if CONFIG_STARTER_AI_UPLINK_G711A
 #if CONFIG_STARTER_AI_UPLINK_G711A_16K
              "AI up=G711A/16k down=Opus/16k mono/20ms, "

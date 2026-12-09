@@ -4,4 +4,5 @@ set(XIAOTAI_BOARD_BUTTON_INCLUDE_DIR
     "${XIAOTAI_REPO_ROOT}/boards/lckfb/esp32s3")
 set(XIAOTAI_BOARD_BUTTON_SOURCE
     "${XIAOTAI_BOARD_BUTTON_INCLUDE_DIR}/board_button.c")
+set(XIAOTAI_BOARD_BUTTON_EXTRA_REQUIRES starter_product)
 include("${XIAOTAI_REPO_ROOT}/platforms/esp-idf/components/starter_button/CMakeLists.txt")

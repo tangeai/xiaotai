@@ -1,4 +1,6 @@
 #include "xiaotai_board_button.h"
+#include "starter_product.h"
+#include <stddef.h>
 
 #include "board_config.h"
 #include "driver/gpio.h"
@@ -31,5 +33,6 @@ static const xiaotai_board_button_adapter_t s_adapter = {
 
 const xiaotai_board_button_adapter_t *xiaotai_board_button_adapter(void)
 {
-    return &s_adapter;
+    /* Keep the existing LCD SKU mapping. Reduced variants reserve BOOT. */
+    return starter_product_full_ui_available() ? &s_adapter : NULL;
 }

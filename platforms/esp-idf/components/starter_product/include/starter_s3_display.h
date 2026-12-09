@@ -7,6 +7,7 @@ typedef enum {
     S3_DISPLAY_HEADLESS,
     S3_DISPLAY_LIGHT,
     S3_DISPLAY_FULL,
+    S3_DISPLAY_OLED_TEXT,
 } starter_s3_display_mode_t;
 
 typedef struct {

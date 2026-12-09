@@ -90,7 +90,7 @@ list=[];quickFirstContactCall();assert.equal(state,'wechat-auth');
 
     def test_polling_handles_boot_hold_bounce_double_click_and_queue_failure(self):
         source=BUTTON.read_text()
-        run_c(r'''
+        fixture = r'''
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -122,11 +122,15 @@ int main(void){
     memset(input,0,sizeof(input));hold(40,49);hold(60,69);
     replay();assert(calls==1 && doubles==1);
     memset(input,0,sizeof(input));hold(10,100);hold(180,200);
-    replay();assert(calls==2 && doubles==0);
+    replay();assert(calls==(XIAOTAI_S3_ACCESSORY_KEY ? 1 : 2) && doubles==0);
     memset(input,0,sizeof(input));hold(10,100);queue_error=-1;
-    replay();assert(calls==1 && doubles==0);
+    replay();assert(calls==(XIAOTAI_S3_ACCESSORY_KEY ? 0 : 1) && doubles==0);
+    memset(input,0,sizeof(input));hold(40,50);hold(140,150);
+    replay();assert(calls==2 && doubles==0);
 }
-''')
+'''
+        for accessory in (0, 1):
+            run_c(f'#define XIAOTAI_S3_ACCESSORY_KEY {accessory}\n' + fixture)
 
     def test_main_key_resolves_pending_incoming_before_current_media(self):
         source = RUNTIME.read_text()

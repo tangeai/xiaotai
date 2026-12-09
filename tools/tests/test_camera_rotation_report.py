@@ -152,7 +152,7 @@ class CameraRotationReportTest(unittest.TestCase):
         for board in ("lckfb", "m5stack"):
             profiles = requests(board, camera=False)["/v1/device/profile"]["profiles"]
             self.assertNotIn("up_video_streamid", profiles["stream"])
-            self.assertNotIn("up_video_mt", profiles["stream"])
+            self.assertEqual(profiles["stream"]["up_video_mt"], [])
             self.assertNotIn("camera_rotation", profiles["call"])
             self.assertEqual(profiles["voip"]["up_video_mt"], "none")
             for profile in profiles.values():

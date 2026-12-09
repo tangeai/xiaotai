@@ -23,4 +23,5 @@ idf_component_register(
         freertos
         log
         starter_runtime
+        ${XIAOTAI_BOARD_BUTTON_EXTRA_REQUIRES}
 )

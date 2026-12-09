@@ -27,3 +27,14 @@ GPIO37 双向数据线执行一次低速 RDDID 读取，再按 ILI9342 的已知
 `no-camera` 跳过摄像头，`no-display` 跳过 LCD 和触摸，`audio-only` 同时跳过三者。
 `light-display` 用原屏展示联网、语音、音量、闭麦和连接错误，触摸输入不启用。
 无屏与轻量模式使用语音和手机端入口。所有变体都依赖 ES7210 与 AW88298 双向音频。
+
+### Port A 参考配件
+
+- `audio-only-key` 启用外接常开按键。用干接点连接 Port A 黄色 G2 与黑色 GND。
+  按键使用内部上拉；红色 5 V 和白色 G1 留空。单击沿用产品主键的开始/结束对话，
+  双击沿用首联系人/拒接；上电按住与长按不触发动作。
+- `oled-status` 仅选 SSD1306、128×64、I²C 地址 `0x3c`。Port A 黄色 G2 为 SDA，
+  白色 G1 为 SCL，黑色 GND 共地。使用 3.3 V 供电及 3.3 V 总线上拉的模块，
+  红色 5 V 不接。两种变体共用 Port A，单次构建只选一种。
+- OLED 用英文短状态显示 Wi-Fi、对话、音量和闭麦；I²C ACK 仅确认地址有设备响应。
+  配件均待实板验证。 [Port A 依据](https://docs.m5stack.com/en/core/CoreS3-Lite#pinmap)

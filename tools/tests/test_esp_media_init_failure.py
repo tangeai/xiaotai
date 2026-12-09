@@ -53,7 +53,7 @@ typedef int esp_err_t;
 #define ESP_LOGE(...) ((void)0)
 #define ESP_LOGW(...) ((void)0)
 #define szpi_board_camera_stop() ((void)0)
-static bool s_camera_available;
+static atomic_bool s_camera_available;
 #define ESP_LOGI(...) ((void)0)
 #define CONFIG_STARTER_AI_UPLINK_G711A_16K 1
 #define XIAOTAI_S3_RAW_RECOGNITION 1
@@ -117,6 +117,7 @@ static xiaotai_board_audio_format_t format(void*p){return (xiaotai_board_audio_f
 static struct {void*context;int(*start)(void*);bool(*ready)(void*);xiaotai_board_audio_format_t(*format)(void*);} s_p4_audio_adapter={0,ok,ready,format},*s_audio_adapter,*s_camera_adapter;
 #define szpi_board_audio_adapter() (&s_p4_audio_adapter)
 #define szpi_board_camera_adapter() (&s_p4_audio_adapter)
+#define camera_probe() s_camera_adapter->start(s_camera_adapter->context)
 #define szpi_board_init() ESP_OK
 #define board_i2c_init() ESP_OK
 static int g711_init(void){

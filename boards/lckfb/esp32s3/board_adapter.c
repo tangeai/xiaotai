@@ -206,7 +206,11 @@ esp_err_t szpi_board_camera_init(void)
     }
     ESP_LOGI(TAG, "accepted camera sensor %s, PID=0x%04x",
              starter_media_camera_sensor_name(sensor->id.PID), sensor->id.PID);
-    (void)sensor->set_hmirror(sensor, 1);
+    if (sensor->set_hmirror == NULL || sensor->set_hmirror(sensor, 1) != 0) {
+        ESP_LOGW(TAG, "camera mirror setup failed");
+        szpi_board_camera_stop();
+        return ESP_FAIL;
+    }
     return ESP_OK;
 }
 

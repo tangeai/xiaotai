@@ -58,6 +58,10 @@
 #include "board_config.h"
 #include "board_display.h"
 #include "starter_s3_display.h"
+#if XIAOTAI_S3_OLED_STATUS
+#include "board_oled.h"
+#include "starter_oled_text.h"
+#endif
 #endif
 
 #if XIAOTAI_S3_DISPLAY_DISABLED || XIAOTAI_S3_LIGHT_DISPLAY
@@ -282,6 +286,9 @@ typedef enum {
     WIFI_NOTICE_FAILED,
 } wifi_notice_t;
 static atomic_uint s_call_ring_kind;
+#if !CONFIG_IDF_TARGET_ESP32P4
+static atomic_bool s_reduced_feedback_tone;
+#endif
 typedef struct {
     int64_t expires_ms;
     bool male;
@@ -462,7 +469,7 @@ static void backlight_set(bool awake)
 #if CONFIG_IDF_TARGET_ESP32P4
     (void)bsp_display_brightness_set(awake ? 100 : 0);
 #else
-    if (s_display_mode == S3_DISPLAY_HEADLESS) return;
+    if (s_display_mode != S3_DISPLAY_FULL && s_display_mode != S3_DISPLAY_LIGHT) return;
     (void)szpi_board_display_set_awake(awake);
 #endif
     s_display_awake = awake;
@@ -1792,6 +1799,23 @@ static void ringtone_report_result(esp_err_t err)
     vTaskDelay(pdMS_TO_TICKS(100));
 }
 
+#if !CONFIG_IDF_TARGET_ESP32P4
+static void play_reduced_feedback_tone(void)
+{
+    /* One quiet, descending cue through the same mute/volume and epoch gate
+     * as spoken acknowledgements. Never play over a new media owner. */
+    uint32_t epoch = starter_media_playback_epoch();
+    if (starter_runtime_status_snapshot().state != STARTER_RUNTIME_WAITING) return;
+    int16_t pcm[480];
+    for (unsigned i = 0; i < sizeof(pcm) / sizeof(pcm[0]); ++i) {
+        unsigned period = i < 240U ? 16U : 24U;
+        int16_t amplitude = (480U - i) * 2U;
+        pcm[i] = i % period < period / 2U ? amplitude : -amplitude;
+    }
+    ringtone_report_result(starter_media_play_pcm8k_at_epoch(pcm, 480U, epoch));
+}
+#endif
+
 static void call_ring_task(void *argument)
 {
     (void)argument;
@@ -1813,6 +1837,11 @@ static void call_ring_task(void *argument)
                 starter_media_finish_ai_ack(ack.wake_token);
             }
         }
+#if !CONFIG_IDF_TARGET_ESP32P4
+        if (atomic_exchange(&s_reduced_feedback_tone, false) && ring_kind == CALL_RING_NONE) {
+            play_reduced_feedback_tone();
+        }
+#endif
         if (ring_kind != logged_kind) {
             ESP_LOGI(TAG, "call ringtone %s",
                      ring_kind == CALL_RING_OUTGOING ? "outgoing" :
@@ -3831,10 +3860,16 @@ static void reduced_product_tick(lv_timer_t *timer)
     (void)timer;
     const int64_t now = monotonic_ms();
     preferences_poll();
+    uint8_t previous_volume = s_preferences.volume;
+    bool previous_mic_mute = s_preferences.microphone_muted;
     starter_voice_result_t result;
     for (uint8_t i = 0; i < PRODUCT_VOICE_QUEUE_LENGTH &&
                         xQueueReceive(s_voice_queue, &result, 0) == pdTRUE; ++i) {
         handle_voice_result(&result, now);
+    }
+    if (s_preferences.volume != previous_volume ||
+        s_preferences.microphone_muted != previous_mic_mute) {
+        atomic_store(&s_reduced_feedback_tone, true);
     }
     const starter_runtime_status_t runtime = starter_runtime_status_snapshot();
     starter_service_status_t service = {0};
@@ -3844,9 +3879,24 @@ static void reduced_product_tick(lv_timer_t *timer)
     const bool call = incoming || connecting || runtime.state == STARTER_RUNTIME_CALL_ACTIVE;
     s_call_ring_kind = incoming ? CALL_RING_INCOMING :
                        connecting ? CALL_RING_OUTGOING : CALL_RING_NONE;
+    static starter_runtime_state_t previous_state;
+    if (runtime.state == STARTER_RUNTIME_AI_CONNECTING && runtime.state != previous_state &&
+        s_pending_ai_ack.expires_ms == 0) {
+        s_pending_ai_ack = (ai_ack_t){
+            .expires_ms = now + 1000,
+            .male = s_preferences.acknowledgement_male,
+            .expected_session = runtime.session_generation,
+        };
+    }
+    if (runtime.state == STARTER_RUNTIME_WAITING &&
+        (previous_state == STARTER_RUNTIME_AI_CONNECTING ||
+         previous_state == STARTER_RUNTIME_AI_ACTIVE)) {
+        atomic_store(&s_reduced_feedback_tone, true);
+    }
+    previous_state = runtime.state;
     dispatch_voice_ack(runtime, call, now);
 
-    if (s_display_mode != S3_DISPLAY_LIGHT) return;
+    if (s_display_mode == S3_DISPLAY_HEADLESS) return;
     const starter_runtime_face_snapshot_t face = starter_runtime_face_snapshot();
     const starter_media_status_t media = starter_media_status();
     const char *activity = "Ready";
@@ -3858,11 +3908,28 @@ static void reduced_product_tick(lv_timer_t *timer)
     }
     char volume[28];
     snprintf(volume, sizeof(volume), "Vol %u/10%s", (unsigned)s_preferences.volume,
-             s_preferences.speaker_muted ? " (mute)" : "");
-    label_set_text_if_changed(s_light_labels[0], wifi_manager_connected() ? "Wi-Fi online" : "Wi-Fi offline");
-    label_set_text_if_changed(s_light_labels[1], runtime.last_error ? "Connection error" : activity);
-    label_set_text_if_changed(s_light_labels[2], volume);
-    label_set_text_if_changed(s_light_labels[3], media.microphone_muted ? "Mic muted" : "Mic on");
+             s_preferences.speaker_muted ? " mute" : "");
+    const char *lines[] = {
+        wifi_manager_connected() ? "Wi-Fi online" :
+            wifi_manager_provisioning() ? "Wi-Fi setup" : "Wi-Fi offline",
+        runtime.state == STARTER_RUNTIME_WAITING && runtime.last_error ? "Connection error" : activity,
+        volume,
+        media.microphone_muted ? "Mic muted" : "Mic on",
+    };
+#if XIAOTAI_S3_OLED_STATUS
+    if (s_display_mode == S3_DISPLAY_OLED_TEXT) {
+        static starter_oled_text_t view;
+        if (starter_oled_text_update(&view, lines, cores3_board_oled_write_page, NULL) != ESP_OK) {
+            ESP_LOGW(TAG, "OLED disconnected; voice retained");
+            cores3_board_oled_stop();
+            s_display_mode = S3_DISPLAY_HEADLESS;
+        }
+        return;
+    }
+#endif
+    for (unsigned i = 0; i < sizeof(lines) / sizeof(lines[0]); ++i) {
+        label_set_text_if_changed(s_light_labels[i], lines[i]);
+    }
 }
 
 static void headless_product_task(void *argument)
@@ -4857,10 +4924,21 @@ esp_err_t starter_product_start(void)
         return ESP_ERR_NO_MEM;
     }
     start_s3_display();
-    if (s_display_mode == S3_DISPLAY_HEADLESS) {
+#if XIAOTAI_S3_OLED_STATUS
+    const esp_err_t oled_err = cores3_board_oled_start();
+    if (oled_err == ESP_OK) {
+        s_display_mode = S3_DISPLAY_OLED_TEXT;
+    } else {
+        ESP_LOGW(TAG, "OLED unavailable: %s", esp_err_to_name(oled_err));
+    }
+#endif
+    if (s_display_mode != S3_DISPLAY_FULL && s_display_mode != S3_DISPLAY_LIGHT) {
         if (xTaskCreateWithCaps(headless_product_task, "voice_intents",
                                6144, NULL, 4, NULL,
                                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+#if XIAOTAI_S3_OLED_STATUS
+            if (s_display_mode == S3_DISPLAY_OLED_TEXT) cores3_board_oled_stop();
+#endif
             return ESP_ERR_NO_MEM;
         }
     }
@@ -4878,9 +4956,19 @@ esp_err_t starter_product_start(void)
     ESP_LOGI(TAG,
              "S3 interaction ready: presentation=%s",
              s_display_mode == S3_DISPLAY_FULL ? "full" :
-             s_display_mode == S3_DISPLAY_LIGHT ? "light" : "headless");
+             s_display_mode == S3_DISPLAY_LIGHT ? "light" :
+             s_display_mode == S3_DISPLAY_OLED_TEXT ? "oled-text" : "headless");
 #endif
     return ESP_OK;
+}
+
+bool starter_product_full_ui_available(void)
+{
+#if CONFIG_IDF_TARGET_ESP32P4
+    return s_started;
+#else
+    return s_started && s_display_mode == S3_DISPLAY_FULL;
+#endif
 }
 
 esp_err_t starter_product_submit_voice(const starter_voice_result_t *result)

@@ -567,6 +567,20 @@ static int on_subscribe_audio(tirtc_conn_t connection, uint8_t stream_id)
     return accepted ? 0 : -1;
 }
 
+#if CONFIG_IDF_TARGET_ESP32S3
+static bool (*s_video_admission)(starter_tirtc_mode_t mode);
+
+void starter_tirtc_set_video_admission(bool (*allowed)(starter_tirtc_mode_t mode))
+{
+    s_video_admission = allowed;
+}
+
+static bool video_admitted(void)
+{
+    return s_video_admission != NULL && s_video_admission(starter_tirtc_mode());
+}
+#endif
+
 static int on_subscribe_video(tirtc_conn_t connection, uint8_t stream_id)
 {
     starter_tirtc_mode_t mode = starter_tirtc_mode();
@@ -654,6 +668,16 @@ static void h5_fanout_unlock(unsigned token) { (void)token; portEXIT_CRITICAL(&s
 #define H5_FANOUT_LAST_CLOSED() atomic_store(&s_accept_h5, false)
 #define H5_FANOUT_UPLINK_CHANGED() ((void)0)
 #include "h5_fanout_impl.h"
+#if CONFIG_IDF_TARGET_ESP32S3
+static int s3_on_subscribe_video(tirtc_conn_t connection, uint8_t stream_id)
+{
+    /* Reject before fanout records interest, including older H5 clients
+     * that subscribe to their default video stream on audio-only devices. */
+    if (!video_admitted()) return -1;
+    return h5_fanout_on_subscribe_video(connection, stream_id);
+}
+#endif
+
 
 static const TIRTCCALLBACKS s_callbacks = {
     /* SDK 在自己的线程调用这些函数；每个函数都必须快速返回。 */
@@ -665,7 +689,11 @@ static const TIRTCCALLBACKS s_callbacks = {
     .on_video = on_video,
     .on_command = h5_fanout_on_command,
     .on_request_key_frame = h5_fanout_on_request_key_frame,
+#if CONFIG_IDF_TARGET_ESP32S3
+    .on_subscribe_video = s3_on_subscribe_video,
+#else
     .on_subscribe_video = h5_fanout_on_subscribe_video,
+#endif
     .on_unsubscribe_video = h5_fanout_on_unsubscribe_video,
     .on_subscribe_audio = h5_fanout_on_subscribe_audio,
     .on_unsubscribe_audio = h5_fanout_on_unsubscribe_audio,
@@ -1106,6 +1134,9 @@ bool starter_tirtc_audio_ready(void)
 
 bool starter_tirtc_video_ready(void)
 {
+#if CONFIG_IDF_TARGET_ESP32S3
+    if (!video_admitted()) return false;
+#endif
     starter_tirtc_mode_t mode = starter_tirtc_mode();
     if (mode == STARTER_TIRTC_VOIP) return starter_tirtc_connected();
     return starter_tirtc_connected() &&

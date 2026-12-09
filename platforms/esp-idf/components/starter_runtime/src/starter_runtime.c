@@ -1390,10 +1390,10 @@ static void request_device_profile(void)
         XIAOTAI_BUILD_NUMBER_FIELD
         "\"firmware_family\":\"" XIAOTAI_FIRMWARE_FAMILY "\","
         "\"firmware_version\":\"" XIAOTAI_PROFILE_VERSION "\",\"profiles\":{"
-        "\"stream\":{\"up_audio_streamid\":10,\"down_audio_streamid\":14,"
+        "\"stream\":{\"up_audio_streamid\":10,\"down_audio_streamid\":14,\"up_video_mt\":[],\"down_video_mt\":[],"
         "\"up_audio_mt\":[\"alaw\"],\"down_audio_mt\":[\"alaw\"],"
         "\"audio_rate\":8000,\"audio_channels\":1},"
-        "\"call\":{\"up_audio_mt\":[\"alaw\"],\"down_audio_mt\":[\"alaw\"],"
+        "\"call\":{\"up_video_mt\":[],\"down_video_mt\":[],\"up_audio_mt\":[\"alaw\"],\"down_audio_mt\":[\"alaw\"],"
         "\"audio_rate\":8000,\"audio_channels\":1},"
         "\"voip\":{\"up_video_mt\":\"none\",\"down_video_mt\":\"none\","
         "\"up_audio_mt\":\"alaw\",\"down_audio_mt\":\"alaw\","
@@ -1708,7 +1708,7 @@ static void dial_contact(uint8_t index, bool video)
         return;
     }
 #if !CONFIG_IDF_TARGET_ESP32P4
-    video = video && s_call_wechat;
+    video = video && s_call_wechat && starter_media_camera_available();
 #endif
     starter_media_set_call_video(video);
     s_call_video = video;
@@ -4523,6 +4523,18 @@ static void runtime_task(void *argument)
         if (s_room_start_at_ms != 0 && current_ms >= s_room_start_at_ms) {
             send_room_join();
         }
+#if CONFIG_IDF_TARGET_ESP32S3
+        /* Camera loss is latched for this boot. Publish once more after any
+         * in-flight profile completes so a stale response cannot hide it. */
+        static bool camera_was_available;
+        if (starter_media_camera_available()) {
+            camera_was_available = true;
+        } else if (camera_was_available && !s_voip_profile_inflight) {
+            camera_was_available = false;
+            s_voip_profile_ready = false;
+            s_voip_profile_retry_at_ms = current_ms;
+        }
+#endif
         if (!s_voip_profile_ready && !s_voip_profile_inflight &&
             s_voip_profile_retry_at_ms != 0 &&
             current_ms >= s_voip_profile_retry_at_ms) {

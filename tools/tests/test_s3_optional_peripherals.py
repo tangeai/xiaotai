@@ -49,6 +49,7 @@ int main(void) {
 #define TIRTC_INTERNAL_RESERVE_BYTES 12000
 #define S3_DISPLAY_HEADLESS 0
 #define S3_DISPLAY_LIGHT 1
+#define S3_DISPLAY_FULL 2
 #define PRODUCT_VOICE_QUEUE_LENGTH 8
 typedef int starter_voice_result_t;
 typedef int ai_ack_t;
