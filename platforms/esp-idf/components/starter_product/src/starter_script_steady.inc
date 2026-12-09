@@ -491,35 +491,97 @@ static bool drop_checkpoint_display(void)
 }
 
 #ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
-static bool checkpoint_job_current(void)
+static bool checkpoint_job_layout_current(void)
 {
     const script_frame_scope_t *scope=&s_frame_job.scope;
     return scope->sequence==s_frame_sequence && scope->entry==s_script_entry &&
         scope->package==s_cached[s_route].generation &&
-        scope->session==starter_runtime_status_snapshot().session_generation &&
         (uint32_t)(scope->sequence-s_checkpoint_first_sequence)<UINT32_C(0x80000000) &&
         frame_layout_current();
+}
+
+static bool checkpoint_job_current(void)
+{
+    return s_frame_job.scope.session==starter_runtime_status_snapshot().session_generation &&
+        checkpoint_job_layout_current();
+}
+
+static bool checkpoint_pending_matches(void)
+{
+    const script_frame_job_t *job=&s_frame_job;
+    const script_frame_scope_t *input=&s_checkpoint_input.input_scope;
+    return s_checkpoint_input.deadline==job->deadline &&
+        input->sequence==job->scope.sequence && input->entry==job->scope.entry &&
+        input->package==job->scope.package && input->session==job->scope.session;
 }
 
 static bool checkpoint_can_abandon(void)
 {
     const script_frame_job_t *job=&s_frame_job;
-    const script_frame_scope_t *input=&s_checkpoint_input.input_scope;
-    if (!s_has_frame || s_script_paused || !checkpoint_job_current() ||
-        s_checkpoint_input.deadline!=job->deadline ||
-        input->sequence!=job->scope.sequence || input->entry!=job->scope.entry ||
-        input->package!=job->scope.package || input->session!=job->scope.session)
+    if (!s_has_frame || s_script_paused || !checkpoint_job_layout_current() ||
+        !checkpoint_pending_matches())
         return false;
-    /* Drawing consumes the already committed snapshot. Its loss must not
-     * retire an attached RTC receipt or cause the business step to rerun. */
+    /* Drawing consumes the already committed snapshot. A new RTC scope
+     * does not invalidate the original commit or its outstanding receipt. */
     if (job->render_only)
         return s_checkpoint_scene.version==LUA_APP_CHECKPOINT_VERSION &&
             (s_checkpoint_input.phase==SCRIPT_CHECKPOINT_SETTLED ||
              s_checkpoint_input.phase==SCRIPT_CHECKPOINT_AWAITING_RECEIPT);
-    return s_checkpoint_input.phase==SCRIPT_CHECKPOINT_UNSENT &&
+    return job->scope.session==starter_runtime_status_snapshot().session_generation &&
+        s_checkpoint_input.phase==SCRIPT_CHECKPOINT_UNSENT &&
         !job->has_touch && !s_checkpoint_input.request_ticket && !s_checkpoint_input.awaiting &&
         script_frame_input_is_quiet(&job->input) &&
         script_frame_input_is_quiet(&s_checkpoint_input.input);
+}
+
+static bool checkpoint_stale_display(uint32_t session)
+{
+    const script_frame_job_t *job=&s_frame_job;
+    const script_frame_timing_t *timing=&s_frame_result.timing;
+    if (!job->render_only || job->scope.session==session || !checkpoint_can_abandon())
+        return false;
+    if (s_frame_result.skipped) return s_frame_result.result==LUA_APP_EXPIRED;
+    return (s_frame_result.result==LUA_APP_OK || s_frame_result.result==LUA_APP_EXPIRED) &&
+        (s_frame_result.result!=LUA_APP_OK ||
+         (job->business_has_cpu && timing->has_cpu && timing->cpu_us<=job->cpu_remaining)) &&
+        !s_prepared_frame.send && !s_prepared_frame.request.ticket &&
+        !s_prepared_frame.request.action && !s_prepared_frame.request.handle;
+}
+
+static bool drop_stale_checkpoint_display(uint32_t session)
+{
+    ESP_LOGI(TAG,"script-checkpoint-display-stale-session seq=%" PRIu32 " entry=%" PRIu32
+             " old-session=%" PRIu32 " session=%" PRIu32 " result=%s",
+             s_frame_job.scope.sequence,s_frame_job.scope.entry,s_frame_job.scope.session,
+             session,lua_app_result_name(s_frame_result.result));
+    (void)session;
+    return drop_checkpoint_display();
+}
+
+static bool discard_overtaken_approval_observation(uint64_t now)
+{
+    const script_frame_job_t *job=&s_frame_job;
+    const lua_app_input_t *input=&job->input;
+    const app_frame_t *frame=&s_prepared_frame;
+    if ((s_input.intent!=LUA_APP_ACCEPT && s_input.intent!=LUA_APP_REJECT) ||
+        !s_input.consent || s_input.consent!=input->invite || input->phase!=AQUARIUM_PENDING ||
+        !input->authorized || !s_channel || !s_channel->current || !s_channel->current(input) ||
+        !s_has_frame || s_script_paused || !checkpoint_job_current() || !checkpoint_pending_matches() ||
+        now>=script_frame_commit_deadline(job->deadline))
+        return false;
+    /* Only discard an observation preceding this approval. Touches,
+     * incoming events, ordinary saves and any outgoing effects still fail closed. */
+    if (job->has_touch || input->lifecycle!=SCRIPT_RESUME || input->x>=0 || input->y>=0 ||
+        input->gesture || input->key || input->platform_event || input->intent ||
+        input->consent || input->has_remote || input->receipt!=s_input.receipt ||
+        input->receipt_status!=s_input.receipt_status || input->receipt_status==SCRIPT_HOST_SUBMITTED ||
+        frame->count || frame->text_count || frame->visual_deferred || frame->send ||
+        frame->request.ticket || frame->request.action || frame->request.handle ||
+        s_checkpoint_proposal.version!=LUA_APP_CHECKPOINT_VERSION)
+        return false;
+    for (unsigned i=0;i<LUA_APP_SAVE_WORDS;++i)
+        if (frame->state[i]!=job->words[i] && !(frame->recomputable_save & (1U<<i))) return false;
+    return script_checkpoint_discard_unsent(&s_checkpoint_input,job->scope);
 }
 
 static bool settle_checkpoint_miss(const char *reason)
@@ -638,7 +700,16 @@ static bool receive_checkpoint_frame(uint64_t now)
             return drop_checkpoint_display();
         }
 #ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
-        if (!scope || s_script_paused) return stop_steady_frame("checkpoint-frame-conflict");
+        if (!scope || s_script_paused) {
+            if (same_result && checkpoint_stale_display(session))
+                return drop_stale_checkpoint_display(session);
+            ESP_LOGW(TAG,"script-checkpoint-scope-conflict seq=%" PRIu32 " entry=%" PRIu32
+                     " same-result=%u same-layout=%u old-session=%" PRIu32 " session=%" PRIu32
+                     " paused=%u render=%u transaction=%u",job->scope.sequence,job->scope.entry,
+                     same_result,checkpoint_job_layout_current(),job->scope.session,session,
+                     s_script_paused,job->render_only,s_checkpoint_input.phase);
+            return stop_steady_frame("checkpoint-frame-conflict");
+        }
         if (!job->render_only) {
             ESP_LOGW(TAG,"script-checkpoint-business-failure seq=%" PRIu32
                      " outcome=%s sample=%u reopened=%u reopen-sample=%u"
@@ -663,10 +734,15 @@ static bool receive_checkpoint_frame(uint64_t now)
     if (job->render_only) {
         app_frame_t *old=&s_frames[s_front],*next=&s_frames[s_front^1U];
         *next=s_prepared_frame;
+        const uint32_t fresh_session=starter_runtime_status_snapshot().session_generation;
         if (now_us(NULL)>=script_frame_commit_deadline(job->deadline) || !frame_layout_current() ||
-            starter_runtime_status_snapshot().session_generation!=job->scope.session) {
+            fresh_session!=job->scope.session) {
             record_checkpoint_cost(timing,false);
 #ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+            if (fresh_session!=job->scope.session) {
+                if (checkpoint_stale_display(fresh_session)) return drop_stale_checkpoint_display(fresh_session);
+                return stop_steady_frame("checkpoint-frame-conflict");
+            }
             return settle_checkpoint_miss("checkpoint-display-miss");
 #else
             return drop_checkpoint_display();
@@ -688,12 +764,32 @@ static bool receive_checkpoint_frame(uint64_t now)
     }
     const lua_app_input_t *input=&job->input;
     const lua_app_request_t request=s_prepared_frame.request;
-    if (!checkpoint_touch_current() || input->intent!=s_input.intent ||
-        input->consent!=s_input.consent || (request.ticket && s_prepared_frame.send) ||
-        !script_checkpoint_commit(&s_checkpoint_input,s_frame_result.scope,current,now_us(NULL),
+    const bool same_touch=checkpoint_touch_current();
+    const bool same_intent=input->intent==s_input.intent;
+    const bool same_consent=input->consent==s_input.consent;
+    const bool mixed=request.ticket && s_prepared_frame.send;
+    const bool may_commit=same_touch && same_intent && same_consent && !mixed;
+    if (!may_commit || !script_checkpoint_commit(&s_checkpoint_input,s_frame_result.scope,current,now_us(NULL),
             &s_checkpoint_proposal,&s_checkpoint_scene,&s_prepared_frame)) {
         record_checkpoint_cost(timing,false);
 #ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+        if (same_touch && (!same_intent || !same_consent) && !mixed && discard_overtaken_approval_observation(now_us(NULL))) {
+            ESP_LOGI(TAG,"script-checkpoint-approval-deferred seq=%" PRIu32 " entry=%" PRIu32 " action=%u",
+                     job->scope.sequence,job->scope.entry,s_input.intent);
+            return hold_steady_frame("checkpoint-input-changed");
+        }
+        ESP_LOGW(TAG,"script-checkpoint-input-rejected seq=%" PRIu32 " entry=%" PRIu32
+                 " touch=%u intent=%u consent=%u mixed=%u commit-attempt=%u phase=%u"
+                 " job-action=%u live-action=%u approval-match=%u view-current=%u deadline=%u"
+                 " pending-match=%u pending-phase=%u proposal=%u rtc=%u send=%u",
+                 job->scope.sequence,job->scope.entry,same_touch,same_intent,same_consent,mixed,
+                 may_commit,input->phase,input->intent,s_input.intent,
+                 s_input.consent && s_input.consent==input->invite,
+                 s_channel && s_channel->current && s_channel->current(input),
+                 now_us(NULL)>=script_frame_commit_deadline(job->deadline),
+                 checkpoint_pending_matches(),s_checkpoint_input.phase,
+                 s_checkpoint_proposal.version==LUA_APP_CHECKPOINT_VERSION,request.ticket!=0,
+                 s_prepared_frame.send);
         if (!script_frame_is_quiet(input,job->words,&s_prepared_frame))
             return stop_steady_frame("checkpoint-input-conflict");
         return settle_checkpoint_miss("checkpoint-input-changed");

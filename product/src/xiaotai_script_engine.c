@@ -207,6 +207,16 @@ bool script_checkpoint_receipt(script_checkpoint_pending_t *pending,script_frame
     return true;
 }
 
+bool script_checkpoint_discard_unsent(script_checkpoint_pending_t *pending,script_frame_scope_t scope)
+{
+    if (pending->phase!=SCRIPT_CHECKPOINT_UNSENT || !same_scope(scope,pending->input_scope) ||
+        pending->awaiting || pending->request_ticket)
+        return false;
+    /* Retain the mailbox sequence fence even though nothing was committed. */
+    pending->phase=SCRIPT_CHECKPOINT_EMPTY;
+    return true;
+}
+
 bool script_checkpoint_retire(script_checkpoint_pending_t *pending,uint64_t now)
 {
     if (pending->phase==SCRIPT_CHECKPOINT_EMPTY ||

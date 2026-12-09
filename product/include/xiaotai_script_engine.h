@@ -92,6 +92,8 @@ bool script_checkpoint_commit(script_checkpoint_pending_t *pending,script_frame_
     const lua_app_frame_t *effects);
 bool script_checkpoint_receipt(script_checkpoint_pending_t *pending,script_frame_scope_t scope,
     unsigned effect,uint32_t ticket,bool confirmed);
+/* The UI has proved the completed proposal contains no committed effects. */
+bool script_checkpoint_discard_unsent(script_checkpoint_pending_t *pending,script_frame_scope_t scope);
 /* Expiry may retire an unsent input or close an unresolved dispatch as
  * uncertain. Neither path grants a right to replay an effect. */
 bool script_checkpoint_retire(script_checkpoint_pending_t *pending,uint64_t now);

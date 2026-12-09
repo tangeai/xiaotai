@@ -104,14 +104,17 @@ class DualScriptHost(unittest.TestCase):
         (work / "checkpoint-recovery-state.inc").write_text(
             app[app.index("enum {\n    SCRIPT_RECOVERY_ATTEMPTS"):app.index("static EXT_RAM_BSS_ATTR scene_plan_t")])
         (work / "ui-production.inc").write_text("\n".join(function(steady, name) for name in (
-            "checkpoint_rtc_scope", "checkpoint_touch_current", "cancel_expired_checkpoint_input",
+            "frame_effects_current", "frame_scope_current", "checkpoint_rtc_scope", "checkpoint_touch_current", "cancel_expired_checkpoint_input",
             "record_cpu_pressure", "record_cpu_sample", "hold_steady_frame", "record_checkpoint_cost",
             "drop_checkpoint_display")) + "\n#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM\n" +
             "\n".join(function(steady, name) for name in (
-                "checkpoint_job_current", "checkpoint_can_abandon", "settle_checkpoint_miss",
+                "checkpoint_job_layout_current", "checkpoint_job_current", "checkpoint_pending_matches",
+                "checkpoint_can_abandon", "checkpoint_stale_display", "drop_stale_checkpoint_display",
+                "discard_overtaken_approval_observation", "settle_checkpoint_miss",
                 "request_checkpoint_recovery", "schedule_checkpoint_recovery", "finish_checkpoint_recovery")) +
             "\n#endif\n" + "\n".join(function(steady, name) for name in (
                 "checkpoint_can_hold_render_cpu", "receive_checkpoint_frame", "service_steady_frame")))
+        (work / "checkpoint-consent.inc").write_text(function(app, "starter_script_consent"))
         (work / "checkpoint-worker.inc").write_text(
             "#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM\n" +
             "\n".join(function(app, name) for name in (

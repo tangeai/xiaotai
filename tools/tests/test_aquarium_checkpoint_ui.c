@@ -1,6 +1,7 @@
 #include "xiaotai_script_engine.h"
 #ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
 #include "xiaotai_script_scene.h"
+#include "xiaotai_aquarium.h"
 #endif
 #include <assert.h>
 #include <stdatomic.h>
@@ -56,10 +57,10 @@ static bool s_script_paused,s_has_frame=true;
 static atomic_uint s_loader;
 static uint64_t s_next_send_us;
 enum { SCRIPT_SEND_US=200000 };
-static const struct { char id[6]; } s_program={{'a','q','u','a','r','m'}};
+static const struct { char id[6];bool rtc; } s_program={{'a','q','u','a','r','m'},true};
 static lua_app_request_t s_last_consent;
 static uint32_t s_dispatched_invite;
-static const unsigned session=7;
+static unsigned session=7,advance_session_at;
 static uint64_t clock_age=1000;
 static uint64_t s_last_step_us;
 static unsigned stopped,saved,offered,invalidated;
@@ -68,7 +69,8 @@ static struct { atomic_uint entered,returned,cutoff; } s_frame_trace;
 #ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
 #define SCRIPT_MIN_UPDATE_US 30000U
 #include "checkpoint-recovery-state.inc"
-static bool s_checkpoint_entry=true;
+static bool s_checkpoint_entry=true,s_loading;
+static const bool s_canvas=true;
 static const char *stop_reason;
 typedef unsigned UBaseType_t;
 #define portSET_INTERRUPT_MASK_FROM_ISR() 0U
@@ -79,11 +81,10 @@ static unsigned frame_stamp(uint64_t now) { return (unsigned)(now-s_frame_job.qu
 typedef struct { uint32_t session_generation; } starter_runtime_status_t;
 static starter_runtime_status_t starter_runtime_status_snapshot(void)
 {
+    if (advance_session_at && !--advance_session_at) ++session;
     return (starter_runtime_status_t){session};
 }
-static bool frame_scope_current(void) { return true; }
 static bool frame_layout_current(void) { return true; }
-static bool frame_effects_current(void) { return clock_age<s_frame_job.deadline; }
 static void checkpoint(uint64_t now,bool leaving) { (void)now;(void)leaving;++saved; }
 static void invalidate_frame_diff(const app_frame_t *old,const app_frame_t *next)
 {
@@ -127,13 +128,26 @@ static esp_err_t control_until(const lua_app_request_t *request,starter_aquarium
     ++offered;
     return ESP_OK;
 }
+static bool enforce_view;
+static lua_app_input_t latest_view;
+static bool channel_current(const lua_app_input_t *input)
+{
+    return !enforce_view || (input->phase==latest_view.phase && input->mic==latest_view.mic &&
+        input->invite==latest_view.invite && input->session==latest_view.session);
+}
 static const struct {
+    bool control;
+    bool (*current)(const lua_app_input_t *);
     esp_err_t (*offer)(const char *,int32_t,starter_aquarium_script_scope_t,uint64_t);
     esp_err_t (*control_until)(const lua_app_request_t *,starter_aquarium_script_scope_t,uint64_t);
-} channel={offer,control_until},*s_channel=&channel;
+} channel={true,channel_current,offer,control_until},*s_channel=&channel;
 
 static uint32_t s_checkpoint_first_sequence=1;
 #include "ui-production.inc"
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+#define CONFIG_STARTER_DUAL_SCRIPT_APP
+#include "checkpoint-consent.inc"
+#endif
 
 #ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
 static scene_plan_t s_checkpoint_plan={
@@ -337,6 +351,172 @@ static void capture_business(lua_app_input_t input)
     atomic_store(&s_frame_trace.cutoff,0);
     atomic_store(&s_frame_trace.entered,0);
     atomic_store(&s_loader,SCRIPT_FRAME_READY);
+}
+
+static void ready_proposal(lua_app_input_t input, unsigned cpu)
+{
+    capture_business(input);
+    s_input=input;
+    memcpy(s_frame_job.words,s_words,sizeof(s_words));
+    s_checkpoint_proposal=s_checkpoint_scene;
+    ++s_checkpoint_proposal.words[0];
+    s_frame_result.result=LUA_APP_OK;
+    s_frame_result.timing=(script_frame_timing_t){.has_cpu=true,.cpu_us=cpu,.wall_us=cpu};
+    s_prepared_frame=(app_frame_t){0};
+    memcpy(s_prepared_frame.state,s_words,sizeof(s_words));
+}
+
+static void replay_scope_conflicts(void)
+{
+    unsigned failures=0;
+    s_checkpoint_recovery=(script_checkpoint_recovery_t){0};
+    const lua_app_input_t invite={.x=-1,.y=-1,.remote=-1,.lifecycle=SCRIPT_RESUME,
+        .intent=LUA_APP_INVITE,.consent=26,.authorized=true};
+    ready_proposal(invite,1983);
+    const unsigned before_front=s_front,before_steps=s_steps,before_saved=saved,before_offered=offered;
+    s_prepared_frame.request=(lua_app_request_t){LUA_APP_INVITE,26,22};
+    assert(service_steady_frame() && s_frame_job.render_only);
+    const script_frame_scope_t old=s_frame_job.scope;
+    assert(s_checkpoint_input.phase==SCRIPT_CHECKPOINT_AWAITING_RECEIPT);
+    ++session; /* Accepted dial changed the runtime scope before old drawing arrived. */
+    s_prepared_frame=(app_frame_t){.count=1};
+    s_frame_result.timing=(script_frame_timing_t){.has_cpu=true,.cpu_us=826,.wall_us=826};
+    clock_age+=54783;
+    atomic_store(&s_loader,SCRIPT_FRAME_READY);
+    if (!service_steady_frame()) {
+        fprintf(stderr,"RED caller: %s\n",stop_reason);
+        ++failures;
+    }
+    assert(s_front==before_front && s_steps==before_steps && saved==before_saved+1 && offered==before_offered+1);
+    assert(!script_checkpoint_receipt(&s_checkpoint_input,(script_frame_scope_t){
+        old.sequence,old.entry,old.package,session},SCRIPT_CHECKPOINT_RTC,22,true));
+    assert(script_checkpoint_receipt(&s_checkpoint_input,old,SCRIPT_CHECKPOINT_RTC,22,true));
+    assert(!script_checkpoint_receipt(&s_checkpoint_input,old,SCRIPT_CHECKPOINT_RTC,22,true));
+    assert(script_checkpoint_retire(&s_checkpoint_input,clock_age));
+
+    const lua_app_input_t waiting={.x=-1,.y=-1,.remote=-1,.lifecycle=SCRIPT_RESUME,
+        .phase=AQUARIUM_PENDING,.invite=27,.online=true,.authorized=true};
+    ready_proposal(waiting,1900);
+    const uint32_t old_word=s_checkpoint_scene.words[0];
+    assert(starter_script_consent(LUA_APP_ACCEPT,waiting.invite));
+    /* Approval tapped while an older observation was in flight. */
+    if (!service_steady_frame()) {
+        fprintf(stderr,"RED receiver: %s\n",stop_reason);
+        ++failures;
+    }
+    assert(s_input.intent==LUA_APP_ACCEPT && s_input.consent==27 && s_checkpoint_scene.words[0]==old_word);
+    assert(saved==before_saved+1 && offered==before_offered+1);
+    assert(!failures);
+}
+
+static void replay_display_scope_checks(void)
+{
+    const lua_app_input_t idle={.x=-1,.y=-1,.remote=-1,.lifecycle=SCRIPT_RESUME};
+    for (unsigned change=0;change<6;++change) {
+        ready_proposal(idle,1983);
+        assert(service_steady_frame() && s_frame_job.render_only);
+        const unsigned before_front=s_front,before_steps=s_steps,before_saved=saved,before_offered=offered;
+        s_prepared_frame=(app_frame_t){.count=1};
+        s_frame_result.timing=(script_frame_timing_t){.has_cpu=true,.cpu_us=826,.wall_us=826};
+        if (!change) advance_session_at=2; /* Generation changes after initial READY scope check. */
+        else ++session;
+        switch (change) {
+        case 1: s_prepared_frame.request.action=LUA_APP_ACCEPT;break;
+        case 2: s_checkpoint_input.phase=SCRIPT_CHECKPOINT_UNSENT;break;
+        case 3: ++s_frame_result.scope.sequence;break;
+        case 4: s_frame_result.timing.has_cpu=false;break;
+        case 5: s_frame_result.timing.cpu_us=s_frame_job.cpu_remaining+1;break;
+        }
+        atomic_store(&s_loader,SCRIPT_FRAME_READY);
+        assert(service_steady_frame()==(change==0));
+        assert(s_front==before_front && s_steps==before_steps && saved==before_saved && offered==before_offered);
+    }
+}
+
+static void finish_lua_proposal(void)
+{
+    atomic_store(&s_loader,SCRIPT_FRAME_CLAIMED);
+    recovery_sampling=true;
+    recovery_cpu=0;
+    step_checkpoint_worker(&s_frame_job.input,true);
+    recovery_sampling=false;
+    assert(s_frame_result.result==LUA_APP_OK);
+    atomic_store(&s_loader,SCRIPT_FRAME_READY);
+}
+
+static void replay_approval_order(void)
+{
+    script_engine_close(&s_vm.engine);
+    s_vm.engine=(script_engine_t){.checkpoint_role=LUA_APP_CHECKPOINT_BUSINESS};
+    assert(script_engine_open(&s_vm.engine,&s_load_program,now_us,NULL,NULL,NULL)==LUA_APP_OK);
+    const lua_app_input_t waiting={.x=-1,.y=-1,.remote=-1,.lifecycle=SCRIPT_RESUME,
+        .phase=AQUARIUM_PENDING,.invite=29,.online=true,.authorized=true};
+    enforce_view=true;
+    for (unsigned i=0;i<2;++i) {
+        const lua_app_action_t action=i?LUA_APP_REJECT:LUA_APP_ACCEPT;
+        lua_app_input_t input=waiting;
+        input.invite+=i;
+        if (i) { input.receipt=22; input.receipt_status=SCRIPT_HOST_OK; }
+        latest_view=input;
+        const unsigned before_offered=offered,before_saved=saved,before_front=s_front,before_steps=s_steps;
+        ready_proposal(input,1900);
+        const script_frame_scope_t overtaken=s_frame_job.scope;
+        assert(starter_script_consent(action,input.invite));
+        assert(starter_script_consent(action,input.invite));
+        assert(!starter_script_consent(LUA_APP_CANCEL,input.invite));
+        finish_lua_proposal();
+        assert(service_steady_frame() && s_checkpoint_input.phase==SCRIPT_CHECKPOINT_EMPTY);
+        assert(!script_checkpoint_offer(&s_checkpoint_input,overtaken,&input,s_frame_job.deadline));
+        assert(offered==before_offered && saved==before_saved && s_front==before_front);
+
+        ready_proposal(s_input,1950);
+        s_vm.engine.lua.ticket=21;
+        finish_lua_proposal();
+        const script_frame_scope_t applied=s_frame_job.scope;
+        assert(s_prepared_frame.request.action==action && s_prepared_frame.request.handle==input.invite &&
+               s_prepared_frame.request.ticket==22);
+        assert(service_steady_frame() && !s_input.intent && offered==before_offered+1 && saved==before_saved+1);
+        assert(starter_script_consent(action,input.invite) && !s_input.intent);
+        const uint64_t deadline=s_checkpoint_input.deadline;
+        assert(!script_checkpoint_receipt(&s_checkpoint_input,overtaken,SCRIPT_CHECKPOINT_RTC,22,true));
+        s_frame_result.timing=(script_frame_timing_t){.has_cpu=true,.cpu_us=821};
+        s_prepared_frame=(app_frame_t){.count=1};
+        atomic_store(&s_loader,SCRIPT_FRAME_READY);
+        assert(service_steady_frame() && s_steps==before_steps+1 && s_front!=before_front);
+        if (i) {
+            clock_age=deadline;
+            assert(script_checkpoint_retire(&s_checkpoint_input,clock_age));
+            assert(s_checkpoint_input.uncertain==SCRIPT_CHECKPOINT_RTC);
+        } else {
+            assert(script_checkpoint_receipt(&s_checkpoint_input,applied,SCRIPT_CHECKPOINT_RTC,22,true));
+            assert(script_checkpoint_retire(&s_checkpoint_input,clock_age));
+        }
+        assert(!script_checkpoint_receipt(&s_checkpoint_input,applied,SCRIPT_CHECKPOINT_RTC,22,true));
+        assert(offered==before_offered+1 && saved==before_saved+1);
+    }
+    for (unsigned conflict=0;conflict<10;++conflict) {
+        latest_view=waiting;
+        ready_proposal(waiting,1900);
+        assert(starter_script_consent(LUA_APP_ACCEPT,waiting.invite));
+        const unsigned before_offered=offered,before_saved=saved,before_front=s_front;
+        switch (conflict) {
+        case 0: ++s_input.consent; break; /* Different approval generation. */
+        case 1: latest_view.phase=AQUARIUM_HOME;break; /* Canceled/expired in real view. */
+        case 2: ++session;break; /* Scope changed before the old business committed. */
+        case 3: ++s_prepared_frame.state[0];break; /* Ordinary feed/save proposal. */
+        case 4: s_prepared_frame.send=true;break;
+        case 5: s_prepared_frame.request=(lua_app_request_t){LUA_APP_ACCEPT,waiting.invite,22};break;
+        case 6: s_frame_job.has_touch=true;break;
+        case 7: s_input.intent=LUA_APP_CANCEL;break;
+        case 8: clock_age=s_frame_job.deadline;break;
+        case 9: s_checkpoint_first_sequence=s_frame_sequence+1;break;
+        }
+        assert(!service_steady_frame());
+        assert(offered==before_offered && saved==before_saved && s_front==before_front);
+    }
+    enforce_view=false;
+    script_engine_close(&s_vm.engine);
+    puts("production scope: stale committed display retained, accept/reject once, wrong/canceled/expired/effectful proposals rejected");
 }
 
 static void replay_captured_render_budget(void)
@@ -727,6 +907,9 @@ int main(int argc,char **argv)
     replay_captured_render_budget();
     run_scene_startup(argv[1],argv[2]);
     replay_captured_recovery();
+    replay_scope_conflicts();
+    replay_display_scope_checks();
+    replay_approval_order();
 #endif
     puts("production UI: 3700+2316 us holds once, no effect replay, next fresh frame publishes");
     puts("production UI: two consecutive holds maximum; business, stale, missing or unsafe proof stops");
