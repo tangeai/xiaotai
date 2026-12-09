@@ -1009,9 +1009,9 @@ typedef struct {
     esp_console_cmd_func_t function;
 } console_entry_t;
 #ifdef CONFIG_STARTER_AQUARIUM
-static console_entry_t s_command_entries[45];
+static console_entry_t s_command_entries[46];
 #else
-static console_entry_t s_command_entries[42];
+static console_entry_t s_command_entries[43];
 #endif
 static size_t s_command_count;
 static atomic_bool s_runtime_ready;
