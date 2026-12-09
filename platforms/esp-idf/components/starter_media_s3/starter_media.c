@@ -762,6 +762,7 @@ static void audio_capture_task(void *argument)
     uint8_t candidate_level = 0;
     int64_t candidate_since_ms = 0;
     unsigned mute_epoch = 0;
+    int64_t last_audio_diag_ms = 0;
 #if defined(XIAOTAI_S3_RAW_RECOGNITION)
     starter_raw_recognition_t raw_recognition = {0};
 #endif
@@ -831,6 +832,38 @@ static void audio_capture_task(void *argument)
         }
         if (update_audio_observation(&observation_begin, &observation_end, &clean)) {
             update_audio_diagnostics(&clean, aec_elapsed_us, observation_end.at_ms);
+        }
+        /* 5s 间隔:这条日志在实时采集任务里以 115200 波特率同步打印,一条约
+         * 17ms。1s 间隔会在播放时把 AEC 推过 32ms 帧预算(实测 aecmiss 2次/秒)。 */
+        if (captured_ms - last_audio_diag_ms >= 5000) {
+            last_audio_diag_ms = captured_ms;
+            starter_voice_status_t wake = starter_voice_status();
+            ESP_LOGI(TAG,
+                     "audio live mode=%d gen=%lu muted=%d ready=%d mic(rms=%lu peak=%lu dc=%ld) ref(rms=%lu peak=%lu dc=%ld) clean(rms=%lu peak=%lu dc=%ld) aec-us=%lu aecmiss=%lu aecerr=%lu wake(listen=%d fed=%lu drop=%lu stale=%lu rejage=%lu frames=%lu det=%lu prob=%lu th=%u)",
+                     (int)mode, (unsigned long)generation,
+                     atomic_load(&s_microphone_muted) ? 1 : 0,
+                     session_ready ? 1 : 0,
+                     (unsigned long)clean.level[0].rms,
+                     (unsigned long)clean.level[0].peak,
+                     (long)clean.level[0].dc,
+                     (unsigned long)clean.level[1].rms,
+                     (unsigned long)clean.level[1].peak,
+                     (long)clean.level[1].dc,
+                     (unsigned long)clean.level[2].rms,
+                     (unsigned long)clean.level[2].peak,
+                     (long)clean.level[2].dc,
+                     (unsigned long)aec_elapsed_us,
+                     (unsigned long)atomic_load(&s_aec_deadline_misses),
+                     (unsigned long)atomic_load(&s_aec_errors),
+                     wake.listening ? 1 : 0,
+                     (unsigned long)wake.fed,
+                     (unsigned long)wake.dropped,
+                     (unsigned long)wake.stale,
+                     (unsigned long)wake.reject_age,
+                     (unsigned long)wake.model_frames,
+                     (unsigned long)wake.detections,
+                     (unsigned long)wake.last_raw_probability_milli,
+                     wake.threshold_milli);
         }
         if (mute_epoch != atomic_load(&s_mute_epoch) ||
             capture_epoch != atomic_load(&s_capture_epoch)) continue;
@@ -1534,12 +1567,19 @@ esp_err_t starter_media_init(void)
     s_media_workers[1].function = audio_uplink_task;
     s_media_workers[2].function = audio_capture_task;
     s_media_workers[3].function = camera_task;
-    if (xTaskCreateWithCaps(starter_media_worker_entry,
+    /* The AI downlink sink decodes Opus at prio 8. Unpinned, it migrates onto
+     * the media core and preempts the 32 ms AEC frames mid-computation
+     * (measured on phone-xiaotai: aecmiss grows ~2.5/s only while audio is
+     * playing). Keep the realtime capture/AEC core free of the decode path;
+     * core 0 only hosts WiFi and the UI, and the 64-packet AI queue absorbs
+     * their scheduling noise. */
+    if (xTaskCreatePinnedToCoreWithCaps(starter_media_worker_entry,
                             "board_audio_rx",
                             OPUS_WORKER_TASK_STACK_BYTES,
                             &s_media_workers[0],
                             8,
                             &s_media_workers[0].handle,
+                            0,
                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS ||
         xTaskCreateWithCaps(starter_media_worker_entry,
                             "rtc_audio_tx",
