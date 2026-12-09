@@ -3552,7 +3552,8 @@ static void handle_platform_signal(const runtime_event_t *event)
 #ifdef CONFIG_STARTER_AQUARIUM
     const char *channel_name = cJSON_GetStringValue(channel);
     bool device_audio = channel_name && !strcmp(channel_name, "device") &&
-                        (!strcmp(room_type, "audio") || !strcmp(room_type, "voice"));
+                        (room_type[0] == '\0' || !strcmp(room_type, "audio") ||
+                         !strcmp(room_type, "voice"));
     if (device_audio && aqua_room_seen(room)) {
         cJSON_Delete(root);
         return;

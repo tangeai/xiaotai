@@ -1220,8 +1220,8 @@ static void on_action(lv_event_t *event)
     product_action_t action = (product_action_t)(uintptr_t)lv_event_get_user_data(event);
     product_page_t previous_page = s_page;
 #ifdef CONFIG_STARTER_AQUARIUM
-    if (s_page==PAGE_AQUARIUM && action==ACTION_CONTACTS)
-        s_aqua_contact_origin = true;
+    if (action == ACTION_CONTACTS)
+        s_aqua_contact_origin = s_page == PAGE_AQUARIUM;
     else if (action==ACTION_MENU || action==ACTION_HOME || action==ACTION_AI ||
              action==ACTION_EMOJIS || action==ACTION_SETTINGS || action==ACTION_AQUARIUM)
         s_aqua_contact_origin = false;
@@ -1513,49 +1513,19 @@ static void on_action(lv_event_t *event)
         starter_runtime_product_snapshot_t room = starter_runtime_product_snapshot();
         if ((s_room_members_page + 1U) * 3U < room.room_member_count)
             ++s_room_members_page;
-    } else if (action == ACTION_VOICE_CALL) {
+    } else if (action == ACTION_VOICE_CALL || action == ACTION_VIDEO_CALL) {
+        const bool video = action == ACTION_VIDEO_CALL;
 #ifdef CONFIG_STARTER_AQUARIUM
-        if (s_aqua_contact_origin && s_selected_target.source == STARTER_CONTACT_DEVICE) {
-            s_aqua_contact_origin = false;
-#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
-            if (
-#ifndef CONFIG_STARTER_AQUARIUM_LUA_ONLY
-                starter_script_available(SCRIPT_COMPANION)
-#else
-                true
-#endif
-            ) {
-                if (starter_runtime_aquarium_action(STARTER_AQUARIUM_OPEN, 0) == ESP_OK) {
-                    if (!++s_script_visit_token) ++s_script_visit_token;
-                    s_script_visit.target = s_selected_target;
-                    s_script_visit.token = s_script_visit_token;
-                    s_script_visit.deadline = monotonic_ms() + 1500;
-                    s_page = PAGE_AQUARIUM;
-                } else {
-                    (void)starter_runtime_call_target(&s_selected_target, false);
-                }
-            } else
-#endif
-#ifndef CONFIG_STARTER_AQUARIUM_LUA_ONLY
-            if (starter_runtime_aquarium_visit_target(&s_selected_target) == ESP_OK) {
-                s_page = PAGE_AQUARIUM;
-            } else
-#endif
-            {
-                (void)starter_runtime_call_target(&s_selected_target, false);
-            }
-        } else {
-            s_aqua_contact_origin = false;
-            (void)starter_runtime_call_target(&s_selected_target, false);
-        }
-#else
-        (void)starter_runtime_call_target(&s_selected_target, false);
-#endif
-    } else if (action == ACTION_VIDEO_CALL) {
-#ifdef CONFIG_STARTER_AQUARIUM
+        const bool from_aquarium = s_aqua_contact_origin;
         s_aqua_contact_origin = false;
+        if (!video && from_aquarium && s_selected_target.source == STARTER_CONTACT_DEVICE &&
+            starter_runtime_aquarium_visit_target(&s_selected_target) == ESP_OK) {
+            s_page = PAGE_AQUARIUM;
+        } else
 #endif
-        (void)starter_runtime_call_target(&s_selected_target, true);
+        {
+            (void)starter_runtime_call_target(&s_selected_target, video);
+        }
     } else if (action >= ACTION_CONTACT_CALL_BASE &&
                action < ACTION_CONTACT_CALL_BASE + STARTER_PRODUCT_CONTACTS_MAX) {
         s_selected_contact = (uint8_t)(action - ACTION_CONTACT_CALL_BASE);
@@ -2681,10 +2651,6 @@ static void render_contact_detail(lv_obj_t *screen)
     lv_obj_t *name = make_label(screen, contact->name, 35, 55, 250,
                                 lv_color_hex(0xFFFFFF));
     lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_CENTER, 0);
-#ifdef CONFIG_STARTER_AQUARIUM
-    if (contact->source==STARTER_CONTACT_DEVICE)
-        (void)make_button(screen,"申请鱼缸到访",50,185,220,34,ACTION_AQUARIUM_VISIT);
-#endif
     const char *source = contact->source == STARTER_CONTACT_WECHAT
                              ? "来源：微信" : "来源：智能设备";
     lv_obj_t *source_label = make_label(screen, source, 55, 88, 210,
@@ -4083,7 +4049,7 @@ static void product_tick(lv_timer_t *timer)
         !product.call_video &&
         s_aqua_latest_view.phase != AQUARIUM_HOME &&
         (!aquarium_pending || s_aqua_latest_view.approval_generation);
-    if (aquarium_pending && !aquarium_call) call_now = false;
+    if (aquarium_pending && !aquarium_call && !product.call_video) call_now = false;
     if (aquarium_call) {
         s_call_ring_kind=CALL_RING_NONE;
     } else

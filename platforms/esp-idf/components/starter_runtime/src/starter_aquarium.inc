@@ -117,7 +117,7 @@ static aqua_call_route_t aqua_offer_route(bool device_audio, const char *media,
     uint32_t *remaining)
 {
     if (!device_audio || !(receipt_page & 1U) ||
-        (strcmp(media, "audio") && strcmp(media, "voice")) ||
+        (media[0] && strcmp(media, "audio") && strcmp(media, "voice")) ||
         aqua_contact_index(peer) < 0)
         return AQUA_CALL_NORMAL;
     uint32_t age = now - received;

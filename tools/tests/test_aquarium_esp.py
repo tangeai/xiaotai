@@ -468,6 +468,7 @@ int main(void){
  s_aqua_open=true;
  assert(aqua_offer_route(false,"audio","room_1","known",1,1,100,103,NULL,utc,&remaining)==AQUA_CALL_NORMAL);
  assert(aqua_offer_route(true,"video","room_1","known",1,1,100,103,NULL,utc,&remaining)==AQUA_CALL_NORMAL);
+ assert(aqua_offer_route(true,"","room_1","known",1,1,100,103,NULL,utc,&remaining)==AQUA_CALL_VISIT&&remaining==29997);
  assert(aqua_offer_route(true,"audio","room_1","unknown",1,1,100,103,NULL,utc,&remaining)==AQUA_CALL_NORMAL);
  assert(aqua_offer_route(true,"audio","room/1","known",1,1,100,103,NULL,utc,&remaining)==AQUA_CALL_DROP);
  assert(aqua_offer_route(true,"audio","room_1","known",1,1,100,30100,NULL,utc,&remaining)==AQUA_CALL_DROP);
