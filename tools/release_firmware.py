@@ -11,16 +11,16 @@ import re
 import sys
 import zipfile
 
+from firmware.board_registry import find_board, load_boards
 from firmware.firmware_version import FirmwareVersion
 from merge_esp_firmware import verify_merged
 
-BOARDS = {
-    'm5stack-cores3-lite': ('M5Stack CoreS3-Lite', 'm5stack-cores3-lite'),
-    'lckfb-bk7258': ('立创·实战派 BK7258', 'bk7258'),
-    'mgkfb-bk7258': ('觅感 AI 玩具开发板 BK7258', 'mgkfb-bk7258'),
-    'lckfb-esp32s3': ('立创·实战派 ESP32-S3', 'lckfb-esp32s3'),
-    'waveshare-esp32p4-touch-lcd-43c-v10': ('微雪 ESP32-P4-WIFI6-Touch-LCD-4.3', 'waveshare-esp32p4-touch-lcd-43c-v10'),
+# Published identities that predate the registry defaults.
+PUBLISHED_RELEASE_LABELS = {
+    'm5stack-cores3-lite': 'M5Stack CoreS3-Lite',
+    'waveshare-esp32p4-touch-lcd-43c-v10': '微雪 ESP32-P4-WIFI6-Touch-LCD-4.3',
 }
+PUBLISHED_TAG_PREFIXES = {'lckfb-bk7258': 'bk7258'}
 
 
 RELEASE_NOTE_SECTIONS = {
@@ -47,13 +47,16 @@ def validate_release_notes(body: str) -> None:
                 raise ValueError(f'release notes section is empty: {title}')
 
 
-def release_plan(package: Path, merged: Path | None = None) -> dict:
+def release_plan(package: Path, merged: Path | None = None, *,
+                 root: Path = Path(__file__).resolve().parents[1]) -> dict:
     with zipfile.ZipFile(package) as archive:
         if len(archive.namelist()) != len(set(archive.namelist())):
             raise ValueError('duplicate archive entries')
         manifest = json.loads(archive.read('MANIFEST.json'))
         board = manifest['board_id']
-        label, prefix = BOARDS[board]
+        registered = find_board(load_boards(root), board)
+        label = PUBLISHED_RELEASE_LABELS.get(board, registered.data["model"])
+        prefix = PUBLISHED_TAG_PREFIXES.get(board, board)
         version = manifest['project_version']
         match = re.fullmatch(r'(.+)\+build\.([1-9][0-9]*)', version)
         if not match:

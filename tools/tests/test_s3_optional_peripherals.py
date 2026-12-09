@@ -281,79 +281,14 @@ int main(void) {
 }
 """)
 
-    def test_core_s3_id_probe_reads_once_and_releases_bus_on_unknown_and_failure(self):
-        source = (ROOT / "boards/m5stack/cores3-lite/board_display.c").read_text()
-        run_c(r"""
-#include <assert.h>
-#include <stdint.h>
-#include <stdbool.h>
-#define ESP_OK 0
-#define ESP_ERR_NOT_SUPPORTED -2
-#define ESP_LOGW(...) ((void)0)
-#define ESP_RETURN_ON_ERROR(expr, ...) do { int e=(expr); if(e) return e; } while (0)
-#define LCD_PIN_DC 35
-#define LCD_PIN_CS 3
-#define LCD_HOST 2
-#define GPIO_MODE_OUTPUT 1
-#define portMAX_DELAY 1000
-#define SPI_DEVICE_HALFDUPLEX 1
-#define SPI_DEVICE_3WIRE 2
-#define SPI_DEVICE_NO_DUMMY 4
-#define SPI_TRANS_USE_TXDATA 1
-#define SPI_TRANS_CS_KEEP_ACTIVE 2
-#define SPI_TRANS_VARIABLE_DUMMY 4
-#define SPI_TRANS_USE_RXDATA 8
-typedef int esp_err_t;
-typedef void *spi_device_handle_t;
-typedef struct {
-    unsigned clock_speed_hz, mode, spics_io_num, queue_size, flags;
-} spi_device_interface_config_t;
-typedef struct {
-    unsigned flags, length, rxlength;
-    uint8_t tx_data[4], rx_data[4];
-} spi_transaction_t;
-typedef struct {spi_transaction_t base; unsigned dummy_bits;} spi_transaction_ext_t;
-static bool device, owns;
-static int failure, transfers, dc;
-static uint8_t id;
-static int gpio_set_direction(int pin,int direction){assert(pin==35);return 0;}
-static int gpio_set_level(int pin,int level){assert(pin==35);dc=level;return 0;}
-static int spi_bus_add_device(int bus,const spi_device_interface_config_t *cfg,void **out){
-    assert(!device && bus==2 && cfg->spics_io_num==3 && cfg->clock_speed_hz==1000000);
-    assert(cfg->flags==(SPI_DEVICE_HALFDUPLEX|SPI_DEVICE_3WIRE|SPI_DEVICE_NO_DUMMY));
-    device=true; *out=(void *)1; return 0;
-}
-static int spi_device_acquire_bus(void *d,int timeout){assert(device);owns=true;return 0;}
-static void spi_device_release_bus(void *d){assert(owns);owns=false;}
-static int spi_bus_remove_device(void *d){assert(!owns && device);device=false;return 0;}
-static int spi_device_polling_transmit(void *d,spi_transaction_t *transaction) {
-    assert(owns && device);
-    ++transfers;
-    if (transfers==1) {
-        assert(!dc && transaction->tx_data[0]==0x04 && transaction->length==8);
-        assert(transaction->flags & SPI_TRANS_CS_KEEP_ACTIVE);
-    } else {
-        assert(transfers==2 && dc && transaction->rxlength==32);
-        assert(((spi_transaction_ext_t *)transaction)->dummy_bits==1);
-        transaction->rx_data[0]=id;
-    }
-    return transfers==failure ? -3 : 0;
-}
-""" + function(source, "probe_ili9342c") + r"""
-int main(void) {
-    id=0xe3;
-    assert(probe_ili9342c()==ESP_OK && transfers==2 && !device && !owns);
-    for (unsigned unknown=0; unknown<=0xff; ++unknown) {
-        if (unknown==0xe3) continue;
-        id=unknown;transfers=0;
-        assert(probe_ili9342c()==ESP_ERR_NOT_SUPPORTED && transfers==2 && !device && !owns);
-    }
-    for (failure=1;failure<=2;++failure) {
-        id=0xe3;transfers=0;
-        assert(probe_ili9342c()==-3 && transfers==failure && !device && !owns);
-    }
-}
-""")
+    def test_stock_boards_use_fixed_lcd_drivers(self):
+        for board, driver in (("lckfb/esp32s3", "st7789"), ("m5stack/cores3-lite", "ili9341")):
+            source = (ROOT / "boards" / board / "board_display.c").read_text()
+            start = function(source, "display_start")
+            self.assertIn(f"esp_lcd_new_panel_{driver}(", start)
+            self.assertIn(".miso_io_num = GPIO_NUM_NC", start)
+            self.assertNotIn("spi_device_polling_transmit", source)
+            self.assertNotIn("esp_lcd_panel_io_rx_param", source)
 
 
 if __name__ == "__main__":

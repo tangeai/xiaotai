@@ -1,8 +1,10 @@
+import hashlib
 import json
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -44,7 +46,7 @@ class BoardRegistryTest(unittest.TestCase):
     def make_root(self) -> Path:
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        root = Path(temp.name)
+        root = Path(temp.name).resolve()
         (root / "product" / "interaction").mkdir(parents=True)
         (root / "product" / "interaction" / "profiles.json").write_text(
             json.dumps(
@@ -100,6 +102,31 @@ class BoardRegistryTest(unittest.TestCase):
     def write_manifest(self, root: Path, data) -> None:
         path = root / "boards" / "vendor" / "model" / "board.json"
         path.write_text(json.dumps(data), encoding="utf-8")
+
+    def test_registered_headless_board_supplies_version_and_release_identity(self):
+        from firmware.firmware_version import read_board_version
+        from release_firmware import release_plan
+
+        root = self.make_root()
+        self.write_manifest(root, self.manifest())
+        (root / "project/CMakeLists.txt").write_text('set(PROJECT_VER "3.2.1")\n')
+        self.assertEqual(str(read_board_version(root, "vendor-model")), "3.2.1")
+
+        payload = b"app"
+        record = {"path": "app.bin", "size_bytes": len(payload),
+                  "sha256": hashlib.sha256(payload).hexdigest()}
+        package = root / "vendor-model-3.2.1+build.2-validation.zip"
+        manifest = {"board_id": "vendor-model", "project_version": "3.2.1+build.2",
+                    "application": record, "files": [record],
+                    "verification_status": "BUILD_VERIFIED_HIL_PENDING"}
+        with zipfile.ZipFile(package, "w") as archive:
+            archive.writestr("MANIFEST.json", json.dumps(manifest))
+            archive.writestr("app.bin", payload)
+
+        plan = release_plan(package, root=root)
+        self.assertEqual(plan["tag"], "vendor-model-v3.2.1")
+        self.assertEqual(plan["title"], "Model v3.2.1 · build.2")
+        self.assertEqual(plan["asset"], package.name)
 
     def test_loads_valid_manifest_and_selects_esp_idf(self):
         root = self.make_root()

@@ -1,3 +1,4 @@
+import json
 import re
 import os
 import subprocess
@@ -168,6 +169,17 @@ class FirmwareVersionTests(unittest.TestCase):
             profile = root / "platforms/esp-idf/components/starter_runtime/src"
             project.mkdir(parents=True)
             profile.mkdir(parents=True)
+            board_dir = root / "boards/lckfb/esp32s3"
+            board_dir.mkdir(parents=True)
+            manifest = json.loads((REPO_ROOT / "boards/lckfb/esp32s3/board.json").read_text())
+            manifest.pop("evidence", None)
+            (board_dir / "board.json").write_text(json.dumps(manifest))
+            (board_dir / "README.md").write_text("# Test board\n")
+            interaction = root / "product/interaction"
+            interaction.mkdir(parents=True)
+            (interaction / "profiles.json").write_text(
+                (REPO_ROOT / "product/interaction/profiles.json").read_text()
+            )
             (project / "CMakeLists.txt").write_text(
                 'set(PROJECT_VER "1.0.0")\n', encoding="utf-8"
             )

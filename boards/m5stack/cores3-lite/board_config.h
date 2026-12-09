@@ -41,6 +41,7 @@
 #define BOARD_HAS_COLOR_LCD 1
 #define BOARD_HAS_TOUCH 1
 #define BOARD_HAS_CAMERA 1
+#define BOARD_CAMERA_FRAME_SIZE FRAMESIZE_QVGA
 #define LCD_HOST SPI3_HOST
 #define LCD_H_RES 320
 #define LCD_V_RES 240
@@ -61,8 +62,6 @@
 #define TOUCH_I2C_HZ 400000U
 
 /* LCD readback and the Port A SSD1306 are optional board integrations. */
-#define BOARD_LCD_ID_READBACK 0
-#define BOARD_HAS_SSD1306_TEXT 0
 #define BOARD_PORT_A_SCL GPIO_NUM_1
 #define BOARD_PORT_A_SDA GPIO_NUM_2
 #define BOARD_PORT_A_I2C I2C_NUM_1

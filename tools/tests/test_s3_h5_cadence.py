@@ -18,6 +18,7 @@ class S3H5Cadence(unittest.TestCase):
 #define STARTER_TIRTC_VOIP 3
 #define XIAOTAI_CAMERA_FRAME_RGB565 1
 #define PIXFORMAT_RGB565 1
+#define BOARD_CAMERA_FRAME_SIZE 0
 #define CAMERA_FRAME_INTERVAL_MS 125U
 #define VIDEO_BACKPRESSURE_BYTES 196608U
 #define JPEG_BUFFER_BYTES 131072U
@@ -26,6 +27,8 @@ class S3H5Cadence(unittest.TestCase):
 typedef unsigned TickType_t;
 typedef int esp_err_t;
 typedef int starter_tirtc_mode_t;
+typedef struct {unsigned width,height;} resolution_info_t;
+static resolution_info_t resolution[] = {{320,240}};
 typedef struct {const void *data;size_t size,width,height;int format;void *token;} xiaotai_board_camera_frame_t;
 typedef struct {uint8_t *buf;size_t len,width,height;int format;} camera_fb_t;
 typedef struct {uint8_t *buffer;size_t capacity,length;bool overflow;} starter_jpeg_collector_t;
@@ -78,6 +81,14 @@ static int starter_tirtc_send_mjpeg(uint32_t timestamp,const void *data,size_t s
 }
 ''' + function(MEDIA.read_text(),'starter_media_set_call_video') + function(MEDIA.read_text(),'video_enabled_for_mode') + function(MEDIA.read_text(),'camera_frame_valid') + function(MEDIA.read_text(),'camera_task') + r'''
 int main(void){
+    xiaotai_board_camera_frame_t frame = {.width=160,.height=120,.size=38400,.format=1};
+    assert(!camera_frame_valid(&frame));
+    resolution[0]=(resolution_info_t){160,120};
+    assert(camera_frame_valid(&frame));
+    frame.size--;
+    assert(!camera_frame_valid(&frame));
+    resolution[0]=(resolution_info_t){320,240};
+
     s_mode=1;s_generation=7;
     const unsigned durations[]={90,110,124,200};
     for(unsigned i=0;i<4;i++){

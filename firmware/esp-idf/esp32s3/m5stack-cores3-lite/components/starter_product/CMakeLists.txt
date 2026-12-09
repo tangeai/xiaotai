@@ -4,9 +4,7 @@ set(board_dir "${XIAOTAI_REPO_ROOT}/boards/m5stack/cores3-lite")
 set(XIAOTAI_STARTER_PRODUCT_EXTRA_REQUIRES esp_lcd_ili9341)
 set(XIAOTAI_STARTER_PRODUCT_LAYOUT_PROFILE compact)
 set(XIAOTAI_STARTER_PRODUCT_ASSET_DIR "${XIAOTAI_REPO_ROOT}/product/assets/audio")
-set(XIAOTAI_STARTER_PRODUCT_EXTRA_SRCS "${board_dir}/board_display.c" "${board_dir}/board_oled.c"
-    "${XIAOTAI_REPO_ROOT}/platforms/esp-idf/components/starter_product/src/starter_oled_text.c")
-
+set(XIAOTAI_STARTER_PRODUCT_EXTRA_SRCS "${board_dir}/board_display.c")
 set(XIAOTAI_STARTER_PRODUCT_EXTRA_PRIV_INCLUDE_DIRS "${board_dir}")
 include("${XIAOTAI_REPO_ROOT}/platforms/esp-idf/components/starter_product/CMakeLists.txt")
 

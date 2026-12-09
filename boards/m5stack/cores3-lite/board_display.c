@@ -3,13 +3,9 @@
 #include "board_display.h"
 #include "starter_s3_text_display.h"
 #include "board_config.h"
-#if BOARD_HAS_SSD1306_TEXT
-#include "board_oled.h"
-#endif
 #include "board_power.h"
 #include "board_bus.h"
 #include "esp_check.h"
-#include "freertos/FreeRTOS.h"
 #include "esp_lcd_ili9341.h"
 #include "esp_lcd_io_i2c.h"
 #include "esp_lcd_touch_ft5x06.h"
@@ -31,57 +27,6 @@ static const ili9341_lcd_init_cmd_t s_panel_init[] = {
     {0x38, NULL, 0, 0}, {0x11, NULL, 0, 120},
 };
 
-
-
-#if BOARD_LCD_ID_READBACK
-/* CoreS3 uses GPIO37 as bidirectional LCD SDA, with GPIO35 as D/C.
- * M5GFX 0.2.19 reads RDDID (0x04) with one turnaround clock, checking ID1
- * 0xe3 for ILI9342. Keep this opt-in on the board with that known wiring. */
-static esp_err_t probe_ili9342c(void)
-{
-    const spi_device_interface_config_t probe = {
-        .clock_speed_hz = 1000000,
-        .mode = 0,
-        .spics_io_num = LCD_PIN_CS,
-        .queue_size = 1,
-        .flags = SPI_DEVICE_HALFDUPLEX | SPI_DEVICE_3WIRE | SPI_DEVICE_NO_DUMMY,
-    };
-    spi_device_handle_t device;
-    ESP_RETURN_ON_ERROR(gpio_set_direction(LCD_PIN_DC, GPIO_MODE_OUTPUT),
-                        TAG, "probe D/C direction");
-    ESP_RETURN_ON_ERROR(spi_bus_add_device(LCD_HOST, &probe, &device),
-                        TAG, "probe SPI device");
-    esp_err_t err = spi_device_acquire_bus(device, portMAX_DELAY);
-    if (err == ESP_OK) {
-        // Isolated bus during boot. A single fixed-length command and read
-        // use the master's own clock and cannot wait on the LCD to respond.
-        spi_transaction_t command = {
-            .flags = SPI_TRANS_USE_TXDATA | SPI_TRANS_CS_KEEP_ACTIVE,
-            .length = 8,
-            .tx_data = {0x04},
-        };
-        spi_transaction_ext_t response = {
-            .base = {
-                .flags = SPI_TRANS_VARIABLE_DUMMY | SPI_TRANS_USE_RXDATA,
-                .rxlength = 32,
-            },
-            .dummy_bits = 1,
-        };
-        gpio_set_level(LCD_PIN_DC, 0);
-        err = spi_device_polling_transmit(device, &command);
-        gpio_set_level(LCD_PIN_DC, 1);
-        if (err == ESP_OK) err = spi_device_polling_transmit(device, &response.base);
-        spi_device_release_bus(device);
-        if (err == ESP_OK && response.base.rx_data[0] != 0xe3) {
-            ESP_LOGW(TAG, "unsupported LCD ID1=0x%02x", response.base.rx_data[0]);
-            err = ESP_ERR_NOT_SUPPORTED;
-        }
-    }
-    esp_err_t remove_err = spi_bus_remove_device(device);
-    return err != ESP_OK ? err : remove_err;
-}
-#endif
-
 static esp_err_t display_start(szpi_board_display_t *display)
 {
     ESP_RETURN_ON_ERROR(cores3_board_backlight(false), TAG, "backlight off");
@@ -98,9 +43,6 @@ static esp_err_t display_start(szpi_board_display_t *display)
     ESP_RETURN_ON_ERROR(spi_bus_initialize(LCD_HOST, &bus, SPI_DMA_CH_AUTO),
                         TAG, "LCD SPI bus");
     display->spi_initialized = true;
-#if BOARD_LCD_ID_READBACK
-    ESP_RETURN_ON_ERROR(probe_ili9342c(), TAG, "LCD ID probe");
-#endif
     const esp_lcd_panel_io_spi_config_t io = {
         .dc_gpio_num = LCD_PIN_DC,
         .cs_gpio_num = LCD_PIN_CS,
@@ -210,9 +152,5 @@ esp_err_t szpi_board_display_init(szpi_board_display_t *display)
 
 const starter_s3_text_display_t *starter_s3_board_text_display(void)
 {
-#if BOARD_HAS_SSD1306_TEXT
-    return cores3_ssd1306_text_display();
-#else
     return NULL;
-#endif
 }

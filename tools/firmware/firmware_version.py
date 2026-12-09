@@ -8,6 +8,8 @@ import fcntl
 from pathlib import Path
 import re
 
+from .board_registry import find_board, load_boards
+
 
 VERSION_PATTERN = re.compile(
     r"(?P<major>0|[1-9][0-9]*)\."
@@ -87,23 +89,15 @@ class FirmwareVersion:
 
 def read_board_version(root: Path, board_id: str) -> FirmwareVersion:
     """Return the selected board's version; builds never allocate versions."""
-    projects = {
-        "m5stack-cores3-lite":
-            "firmware/esp-idf/esp32s3/m5stack-cores3-lite",
-        "lckfb-esp32s3":
-            "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai",
-        "waveshare-esp32p4-touch-lcd-43c-v10":
-            "firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c",
-    }
-    if board_id in ("lckfb-bk7258", "mgkfb-bk7258"):
-        path = root / f"firmware/beken/bk7258/{board_id}-xiaotai/VERSION.md"
+    board = find_board(load_boards(root), board_id)
+    project = board.project_path(root)
+    if board.data["platform"] == "beken":
+        path = project / "VERSION.md"
         match = re.search(r"`([^`]+)`", path.read_text(encoding="utf-8"))
-    elif board_id in projects:
-        path = root / projects[board_id] / "CMakeLists.txt"
+    else:
+        path = project / "CMakeLists.txt"
         match = re.search(r'set\(PROJECT_VER\s+"([^"]+)"\)',
                           path.read_text(encoding="utf-8"))
-    else:
-        raise ValueError(f"no firmware version source registered for {board_id}")
     if match is None:
         raise ValueError(f"cannot locate firmware version in {path}")
     return FirmwareVersion.parse(match.group(1))

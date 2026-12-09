@@ -172,7 +172,7 @@ int main(void) {
         legacy_guard = "#if defined(XIAOTAI_PANEL_ILI9342C)"
         start = source.index(legacy_guard if legacy_guard in source else
                              "static const ili9341_lcd_init_cmd_t s_panel_init")
-        tables = source[start:source.index("#if BOARD_LCD_ID_READBACK", start)]
+        tables = source[start:source.index("static esp_err_t display_start", start)]
         run_c(r'''
 #include <assert.h>
 #include <stddef.h>

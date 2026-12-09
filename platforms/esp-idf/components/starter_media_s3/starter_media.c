@@ -1317,10 +1317,11 @@ static bool video_enabled_for_mode(starter_tirtc_mode_t mode)
 #if BOARD_HAS_CAMERA
 static bool camera_frame_valid(const xiaotai_board_camera_frame_t *frame)
 {
+    const resolution_info_t *geometry = &resolution[BOARD_CAMERA_FRAME_SIZE];
     return xiaotai_board_camera_frame_is_valid(frame) &&
            frame->format == XIAOTAI_CAMERA_FRAME_RGB565 &&
-           frame->width == 320 && frame->height == 240 &&
-           frame->size == 320U * 240U * sizeof(uint16_t);
+           frame->width == geometry->width && frame->height == geometry->height &&
+           frame->size == (size_t)geometry->width * geometry->height * sizeof(uint16_t);
 }
 
 static void camera_stream_stop(void)
