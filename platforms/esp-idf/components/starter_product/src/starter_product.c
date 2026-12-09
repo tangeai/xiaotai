@@ -95,11 +95,16 @@ LV_FONT_DECLARE(ui_font_cn_16);
 #define PRODUCT_REST_AUDIO_GUARD_MS 2500
 #define PRODUCT_VOICE_QUEUE_LENGTH 8
 #define WAV_PCM_OFFSET 44U
-/* CPU1 is reserved for the capture/AEC/camera path (priority 7/8).  Keeping
- * LVGL on CPU0 prevents a full UI refresh or touch burst from stealing an
- * audio deadline, while priority 6 keeps it ahead of ordinary controls. */
+/* Audio/AEC tasks run at priority 7/8, strictly above LVGL priority 6, so an
+ * unpinned LVGL task (-1 / tskNO_AFFINITY) on hybrid aquarium builds avoids
+ * 60-160 ms starvation on CPU0 during Wi-Fi/LwIP/TiRTC bursts without stealing
+ * audio deadlines. Non-hybrid boards keep CPU0 affinity. */
 #define PRODUCT_UI_TASK_PRIORITY 6
+#ifdef CONFIG_STARTER_SCRIPT_HYBRID_AQUARIUM
+#define PRODUCT_UI_TASK_CORE (-1)
+#else
 #define PRODUCT_UI_TASK_CORE 0
+#endif
 #define PRODUCT_UI_TASK_STACK_BYTES (16 * 1024)
 #define PRODUCT_VIDEO_TICK_MS 30U
 #define PRODUCT_UI_REFRESH_SLOW_US (20LL * 1000LL)

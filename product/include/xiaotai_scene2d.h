@@ -20,7 +20,7 @@ enum {
     SCENE2D_MIN_TICK_MS      = 100U,
     SCENE2D_MAX_TICK_MS      = 250U,
     SCENE2D_EXTRAP_MAX_MS    = 600U,
-    SCENE2D_BLEND_MS         = 180U, /* Smooth snapshot reconciliation window */
+    SCENE2D_BLEND_MS         = 260U, /* Smooth snapshot reconciliation window (bridges 4Hz call & remote updates) */
     SCENE2D_HOST_MIN_FRAME_US = 25000U, /* Avoid 33ms LVGL timer aliasing skips */
     SCENE2D_LUA_CPU_US       = 15000U, /* Async logic-lane runaway CPU cap */
     SCENE2D_LUA_WALL_US      = 1000000U, /* Async logic-lane wall deadline under audio preemption */

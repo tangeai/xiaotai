@@ -434,7 +434,7 @@ void scene2d_commit_words(scene2d_runtime_t *rt, const lua_app_checkpoint_t *com
                 (int32_t)(((int64_t)tr->vy_q8 * prev_extrap) / 1000LL) + old_err_y;
             const int32_t ex = disp_x_q8 - (nx << 8);
             const int32_t ey = disp_y_q8 - (ny << 8);
-            const int32_t max_err = 32 << 8;
+            const int32_t max_err = 48 << 8;
             tr->err_x_q8 = (ex > max_err || ex < -max_err) ? 0 : ex;
             tr->err_y_q8 = (ey > max_err || ey < -max_err) ? 0 : ey;
 
