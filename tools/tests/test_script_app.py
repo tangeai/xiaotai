@@ -265,7 +265,7 @@ static size_t s_worker_memory,s_worker_peak;
 static struct {size_t memory,peak;} s_frame_profile;
 static unsigned s_route,s_steps,s_failures,s_front,draws,width=304,key;
 static uint32_t s_script_entry,s_startup_touch_epoch;
-static uint64_t tick,s_started_us,s_load_done,s_load_queued,s_load_handoff_us,s_last_step_us;
+static uint64_t tick,s_started_us,s_load_done,s_load_queued,s_load_submit_us,s_load_handoff_us,s_last_step_us;
 static uint64_t s_startup_limit_us=300000;
 static int32_t s_words[LUA_APP_SAVE_WORDS];
 static lua_app_frame_t s_frames[2],s_prepared_frame;

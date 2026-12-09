@@ -570,6 +570,15 @@ static void aqua_draw(lv_event_t *event)
     const aquarium_view_t *v=&s_aqua_draw_view;
     lv_draw_rect_dsc_t style;lv_draw_rect_dsc_init(&style);
     style.bg_opa=LV_OPA_COVER;style.border_width=0;
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+    /* The same UI task consumes the mailbox and draws the native habitat.
+     * Keep the first paint cheap during the bounded handoff. */
+    if (starter_script_waiting_for_scene()) {
+        style.bg_color=lv_color_hex(0x122c3e);
+        lv_draw_rect(draw,&style,&area);
+        return;
+    }
+#endif
     aqua_habitat(draw,&style,&area,&v->scene,v->scene.background,s_aqua_grass_ms,255);
     aqua_caustics(draw,&area,v,s_aqua_grass_ms,255);
     for(unsigned i=0;i<2;i++){

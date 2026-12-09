@@ -1342,6 +1342,18 @@ int main(int argc,char **argv)
     _Static_assert(sizeof(stored_save)==sizeof(nonempty),"serialized save format");
     memcpy(&stored_save,nonempty,sizeof(nonempty));
     boot();
+    /* The captured cold entry only had 6.936 ms left when its worker
+       started. A trusted boot save must be available before page entry. */
+    const unsigned reads_before_prime=reads;
+    prime_startup_save(stored_save.id);
+    assert(reads==reads_before_prime+1 && s_save_owner==SCRIPT_COMPANION);
+    psram_stack=true;
+    assert(starter_script_attach(SCRIPT_COMPANION,&s_page,&channel));
+    assert(atomic_load(&s_loader)==SCRIPT_LOADER_QUEUED && !save_reads.full);
+    assert(s_startup_input.words[1]==stored_save.words[1]);
+    release_canvas();
+    psram_stack=false;
+    s_save_owner=SCRIPT_ROUTES;
     char line[256];
     while (fgets(line,sizeof(line),sequence)) {
         char *context;

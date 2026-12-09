@@ -64,6 +64,7 @@ static atomic_uint s_loader;
 enum { SCRIPT_PACKAGE_IDLE, SCRIPT_PACKAGE_DISPLAY, SCRIPT_PACKAGE_WRITER };
 static atomic_uint s_package_owner;
 static uint64_t s_load_queued,s_load_done,s_load_wait_us,s_load_handoff_us,s_startup_limit_us;
+static uint64_t s_load_submit_us;
 static void arm_script_handoff(void);
 static uint32_t s_script_entry,s_startup_touch_epoch;
 static bool s_startup_retried, s_load_retry;
@@ -1222,6 +1223,13 @@ esp_err_t starter_script_init(void)
     }
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
     s_save_owner=SCRIPT_ROUTES;
+    /* Read only a valid installed companion's state on the internal boot
+     * stack, before the UI starts. Missing or bad records still take the
+     * ordinary scoped save request path at entry. */
+    app_package_t resident;
+    if (s_cached[SCRIPT_COMPANION].generation &&
+        parse(&resident,s_cached[SCRIPT_COMPANION].bytes,s_cached[SCRIPT_COMPANION].size))
+        prime_startup_save(resident.id);
     s_active_rom_entry=is_rom_package(&s_cached[SCRIPT_COMPANION]);
     if (!s_cached[SCRIPT_COMPANION].generation) {
         /* Keep the SHA inputs and output in internal RAM; only the cached
@@ -1337,6 +1345,9 @@ void starter_script_detach(void)
 {
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
     if (!s_canvas) return;
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+    if (s_loading && s_checkpoint_entry) lv_obj_invalidate(s_canvas);
+#endif
 #ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
     if (s_checkpoint_entry)
         starter_runtime_aquarium_script_mount(s_script_entry,s_cached[s_route].generation,0);
@@ -1494,6 +1505,13 @@ bool starter_script_waiting(void)
     return s_loading;
 }
 
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+bool starter_script_waiting_for_scene(void)
+{
+    return s_loading && s_checkpoint_entry && s_route==SCRIPT_COMPANION;
+}
+#endif
+
 static void sample_startup_input(script_startup_input_t *sample)
 {
     memset(sample,0,sizeof(*sample));
@@ -1547,6 +1565,7 @@ static void submit_startup(const script_startup_input_t *sample)
         s_load_compiled=select_compiled(&s_load_program,s_route,&s_cached[s_route]);
     }
     s_load_queued=s_started_us;
+    s_load_submit_us=now_us(NULL);
     s_load_retry=s_startup_retried;
     atomic_store(&s_exit_requested,false);
     atomic_store(&s_loader,SCRIPT_LOADER_QUEUED);
@@ -1562,9 +1581,11 @@ static bool finish_startup(void)
 #ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
         if (s_checkpoint_entry && stage==SCRIPT_LOADER_READY && s_load_done>=s_started_us &&
             observed>=s_load_done) {
+            const uint64_t submit_age=s_load_submit_us-s_started_us;
             ESP_LOGW(TAG,"script-scene-startup-timeout entry=%" PRIu32 " queue-us=%" PRIu64
+                     " submit-age-us=%" PRIu64 " dispatch-us=%" PRIu64
                      " prepared-age-us=%" PRIu64 " ui-handoff-us=%" PRIu64 " age-us=%" PRIu64,
-                     s_script_entry,s_load_wait_us,s_load_done-s_started_us,
+                     s_script_entry,s_load_wait_us,submit_age,s_load_wait_us-submit_age,s_load_done-s_started_us,
                      observed-s_load_done,observed-s_started_us);
             log_checkpoint_startup(s_script_entry);
         }
@@ -1651,7 +1672,15 @@ static bool finish_startup(void)
              " draw-submit-us=%" PRIu64 " ui-commit-us=%" PRIu64,
              s_script_entry,draw_done-s_load_queued,draw_done-draw_start,draw_done-now);
 #ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
-    if (s_checkpoint_entry) log_checkpoint_startup(s_script_entry);
+    if (s_checkpoint_entry) {
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+        const uint64_t submit_age=s_load_submit_us-s_load_queued;
+        ESP_LOGI(TAG,"script-scene-startup-handoff entry=%" PRIu32 " submit-age-us=%" PRIu64
+                 " dispatch-us=%" PRIu64 " prepared-age-us=%" PRIu64 " ui-handoff-us=%" PRIu64,
+                 s_script_entry,submit_age,s_load_wait_us-submit_age,s_load_done-s_load_queued,s_load_handoff_us);
+#endif
+        log_checkpoint_startup(s_script_entry);
+    }
 #endif
     return true;
 }

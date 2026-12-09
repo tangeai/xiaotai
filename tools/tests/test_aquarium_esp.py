@@ -7,6 +7,53 @@ from test_s3_product_regressions import function, run_c
 ROOT=Path(__file__).resolve().parents[2]
 
 class AquariumEspTest(unittest.TestCase):
+    def test_pending_formal_frame_avoids_native_draw_on_ui_owner(self):
+        source=(ROOT/'platforms/esp-idf/components/starter_product/src/starter_aquarium_ui.inc').read_text()
+        draw=function(source,"aqua_draw").split("    aqua_habitat(",1)[0]
+        run_c(r'''
+#include <assert.h>
+#include <stdbool.h>
+#define CONFIG_STARTER_LUA_APP 1
+#define CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM 1
+typedef int lv_event_t, lv_draw_ctx_t, lv_area_t;
+typedef struct { int bg_opa, border_width, bg_color; } lv_draw_rect_dsc_t;
+typedef struct { int scene; } aquarium_view_t;
+static aquarium_view_t s_aqua_draw_view;
+static bool pending, published;
+static unsigned fills, native;
+enum { LV_OPA_COVER=255 };
+static bool starter_script_waiting_for_scene(void) { return pending; }
+static bool starter_script_draw(lv_event_t *event) { return published; }
+static lv_draw_ctx_t *lv_event_get_draw_ctx(lv_event_t *event) { return event; }
+static lv_event_t *lv_event_get_target(lv_event_t *event) { return event; }
+static void lv_obj_get_coords(lv_event_t *obj, lv_area_t *area) { *area=*obj; }
+static void lv_draw_rect_dsc_init(lv_draw_rect_dsc_t *d) { *d=(lv_draw_rect_dsc_t){0}; }
+static int lv_color_hex(int color) { return color; }
+static void lv_draw_rect(lv_draw_ctx_t *draw, const lv_draw_rect_dsc_t *style, const lv_area_t *area)
+{
+    assert(*draw==*area && style->bg_opa==LV_OPA_COVER);
+    ++fills;
+}
+''' + draw + r'''
+    (void)draw; (void)area; (void)v; (void)style;
+    ++native;
+}
+int main(void)
+{
+    lv_event_t canvas=1;
+    pending=true;
+    aqua_draw(&canvas);
+    assert(fills==1 && native==0);
+    pending=false;
+    published=true;
+    aqua_draw(&canvas);
+    assert(fills==1 && native==0);
+    published=false;
+    aqua_draw(&canvas);
+    assert(fills==1 && native==1);
+}
+''')
+
     def test_seaweed_curves_keep_roots_and_lengths_and_follow_the_same_flow(self):
         source=(ROOT/'platforms/esp-idf/components/starter_product/src/starter_aquarium_ui.inc').read_text()
         code=r'''

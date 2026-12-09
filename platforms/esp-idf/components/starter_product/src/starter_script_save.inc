@@ -35,6 +35,14 @@ static esp_err_t read_app_save(script_save_t *save,const char id[XAP_ID_SIZE])
     return status;
 }
 
+static void prime_startup_save(const char id[XAP_ID_SIZE])
+{
+    script_save_t saved;
+    if (read_app_save(&saved,id)!=ESP_OK) return;
+    s_saved[SCRIPT_COMPANION]=saved;
+    s_save_owner=SCRIPT_COMPANION;
+}
+
 static void request_startup_save(void)
 {
     s_save_ready=s_save_owner==s_route &&

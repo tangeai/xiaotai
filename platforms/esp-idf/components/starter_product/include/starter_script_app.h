@@ -42,6 +42,9 @@ bool starter_script_touch(lv_event_t *event);
 void starter_script_pointer(lv_event_t *event);
 void starter_script_suspend(bool paused);
 bool starter_script_waiting(void);
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+bool starter_script_waiting_for_scene(void);
+#endif
 typedef struct {
     char id[XAP_ID_SIZE+1];
     uint32_t generation, steps, vm_max_us, failures, max_attempt_us;
