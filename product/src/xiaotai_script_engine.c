@@ -106,8 +106,11 @@ static lua_app_result_t timed_step(script_engine_t *engine,const lua_app_input_t
     }
     if (result==LUA_APP_OK && (done>=cutoff || (canceled && canceled()))) {
         timing->expiry=SCRIPT_EXPIRY_AFTER_CALL;
+        timing->expired_proposal_has_effects=committed && proposal &&
+            !script_frame_is_quiet(in,saved,frame);
         *frame=(lua_app_frame_t){0};
-        if (committed) script_engine_close(engine);
+        if (committed && !(engine->checkpoint_retain_clean_vm && timing->has_cpu))
+            script_engine_close(engine);
         return LUA_APP_EXPIRED;
     }
     return result;

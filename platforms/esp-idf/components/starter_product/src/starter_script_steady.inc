@@ -487,6 +487,51 @@ static bool drop_checkpoint_display(void)
     return hold_steady_frame("checkpoint-display-miss");
 }
 
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+static bool checkpoint_job_current(void)
+{
+    const script_frame_scope_t *scope=&s_frame_job.scope;
+    return scope->sequence==s_frame_sequence && scope->entry==s_script_entry &&
+        scope->package==s_cached[s_route].generation &&
+        scope->session==starter_runtime_status_snapshot().session_generation &&
+        (uint32_t)(scope->sequence-s_checkpoint_first_sequence)<UINT32_C(0x80000000) &&
+        frame_layout_current();
+}
+
+static bool checkpoint_can_abandon(void)
+{
+    const script_frame_job_t *job=&s_frame_job;
+    const script_frame_scope_t *input=&s_checkpoint_input.input_scope;
+    if (!s_has_frame || s_script_paused || !checkpoint_job_current() ||
+        s_checkpoint_input.deadline!=job->deadline ||
+        input->sequence!=job->scope.sequence || input->entry!=job->scope.entry ||
+        input->package!=job->scope.package || input->session!=job->scope.session)
+        return false;
+    /* Drawing consumes the already committed snapshot. Its loss must not
+     * retire an attached RTC receipt or cause the business step to rerun. */
+    if (job->render_only)
+        return s_checkpoint_scene.version==LUA_APP_CHECKPOINT_VERSION &&
+            (s_checkpoint_input.phase==SCRIPT_CHECKPOINT_SETTLED ||
+             s_checkpoint_input.phase==SCRIPT_CHECKPOINT_AWAITING_RECEIPT);
+    return s_checkpoint_input.phase==SCRIPT_CHECKPOINT_UNSENT &&
+        !job->has_touch && !s_checkpoint_input.request_ticket && !s_checkpoint_input.awaiting &&
+        script_frame_input_is_quiet(&job->input) &&
+        script_frame_input_is_quiet(&s_checkpoint_input.input);
+}
+
+static bool settle_checkpoint_miss(const char *reason)
+{
+    if (!checkpoint_can_abandon())
+        return stop_steady_frame("checkpoint-expired-transaction");
+    if (s_frame_job.render_only) return drop_checkpoint_display();
+    /* Keep the committed state and the existing transaction deadline. The
+     * next mailbox slot is also paced from release, so it cannot immediately
+     * spend another frame's budget rebuilding a VM in the same contention. */
+    s_last_step_us=now_us(NULL);
+    return hold_steady_frame(reason);
+}
+#endif
+
 static bool checkpoint_can_hold_render_cpu(script_frame_scope_t current,uint64_t now)
 {
     const script_frame_job_t *job=&s_frame_job;
@@ -535,6 +580,25 @@ static bool receive_checkpoint_frame(uint64_t now)
                      job->cpu_remaining,s_wall_streak+1);
             return drop_checkpoint_display();
         }
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+        if (!scope || s_script_paused) return stop_steady_frame("checkpoint-frame-conflict");
+        if (!job->render_only) {
+            ESP_LOGW(TAG,"script-checkpoint-business-failure seq=%" PRIu32
+                     " outcome=%s sample=%u reopened=%u reopen-sample=%u"
+                     " reopen-us=%" PRIu64 " reopen-wall-us=%" PRIu64 " expiry=%u",
+                     job->scope.sequence,lua_app_result_name(result),timing->has_cpu,timing->reopened,
+                     timing->reopen_has_cpu,timing->reopen_cpu_us,timing->reopen_wall_us,timing->expiry);
+            if (result==LUA_APP_CPU_TIME && !timing->has_cpu)
+                return stop_steady_frame("checkpoint-cpu-unverified");
+            if (result==LUA_APP_CPU_TIME && timing->reopened && timing->reopen_has_cpu)
+                return settle_checkpoint_miss("checkpoint-reopen-miss-streak");
+            if (timing->expired_proposal_has_effects ||
+                (result==LUA_APP_OK && !script_frame_is_quiet(&job->input,job->words,&s_prepared_frame)))
+                return stop_steady_frame("checkpoint-expired-proposal");
+        }
+        if (result==LUA_APP_OK || result==LUA_APP_EXPIRED || result==LUA_APP_TIME)
+            return settle_checkpoint_miss("checkpoint-business-miss");
+#endif
         if (result!=LUA_APP_OK && result!=LUA_APP_EXPIRED && result!=LUA_APP_TIME)
             return stop_steady_frame(lua_app_result_name(result));
         return job->render_only?drop_checkpoint_display():hold_steady_frame("checkpoint-business-miss");
@@ -545,7 +609,11 @@ static bool receive_checkpoint_frame(uint64_t now)
         if (now_us(NULL)>=script_frame_commit_deadline(job->deadline) || !frame_layout_current() ||
             starter_runtime_status_snapshot().session_generation!=job->scope.session) {
             record_checkpoint_cost(timing,false);
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+            return settle_checkpoint_miss("checkpoint-display-miss");
+#else
             return drop_checkpoint_display();
+#endif
         }
         invalidate_frame_diff(old,next);
         s_front^=1U;
@@ -565,7 +633,13 @@ static bool receive_checkpoint_frame(uint64_t now)
         !script_checkpoint_commit(&s_checkpoint_input,s_frame_result.scope,current,now_us(NULL),
             &s_checkpoint_proposal,&s_checkpoint_scene,&s_prepared_frame)) {
         record_checkpoint_cost(timing,false);
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+        if (!script_frame_is_quiet(input,job->words,&s_prepared_frame))
+            return stop_steady_frame("checkpoint-input-conflict");
+        return settle_checkpoint_miss("checkpoint-input-changed");
+#else
         return hold_steady_frame("checkpoint-input-changed");
+#endif
     }
 
     if (job->has_touch) {
@@ -607,7 +681,12 @@ static bool receive_checkpoint_frame(uint64_t now)
     const uint64_t spent=timing->has_cpu?timing->cpu_us:timing->wall_us;
     if (spent>=SCRIPT_WORK_CPU_US || now_us(NULL)>=script_frame_commit_deadline(job->deadline)) {
         record_checkpoint_cost(timing,false);
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+        job->render_only=true; /* Business is committed; only the display expired. */
+        return settle_checkpoint_miss("checkpoint-display-miss");
+#else
         return drop_checkpoint_display();
+#endif
     }
     job->business_has_cpu=timing->has_cpu;
     job->business_cpu_us=timing->cpu_us;
@@ -737,7 +816,11 @@ static bool service_steady_frame(void)
 #ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
         if (s_frame_job.checkpoint_job) {
             record_checkpoint_cost(NULL,false);
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+            return settle_checkpoint_miss("checkpoint-queue-miss");
+#else
             return s_frame_job.render_only?drop_checkpoint_display():hold_steady_frame("checkpoint-queue-miss");
+#endif
         }
 #endif
 #ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
@@ -791,11 +874,20 @@ static bool service_steady_frame(void)
     if (stage==SCRIPT_FRAME_REVOKED) {
         /* Bound the wait for ownership release. No new frame may publish
          * against the expired input, even during this cleanup interval. */
-        if (now-s_frame_job.deadline>=SCRIPT_PUBLISH_US)
+        if (now>=s_frame_job.deadline && now-s_frame_job.deadline>=SCRIPT_PUBLISH_US)
             return stop_steady_frame("pre-vm-release-timeout");
         stage=atomic_load(&s_loader);
     }
     if (stage==SCRIPT_FRAME_RUNNING) {
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+        if (s_frame_job.checkpoint_job && now>=script_frame_commit_deadline(s_frame_job.deadline) &&
+            checkpoint_can_abandon() &&
+            atomic_compare_exchange_strong(&s_loader,&stage,SCRIPT_FRAME_REVOKED)) {
+            atomic_store(&s_frame_trace.cutoff,frame_stamp(now));
+            trace_frame_stage("checkpoint-cutoff-revoked",SCRIPT_FRAME_RUNNING);
+            return s_has_frame;
+        }
+#endif
         if (now>=s_frame_job.deadline && atomic_load(&s_loader)==SCRIPT_FRAME_RUNNING) {
 #ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
             if (s_frame_job.checkpoint_job && now-s_frame_job.deadline<SCRIPT_PUBLISH_US) {

@@ -103,9 +103,17 @@ class DualScriptHost(unittest.TestCase):
         (work / "ui-production.inc").write_text("\n".join(function(steady, name) for name in (
             "checkpoint_rtc_scope", "checkpoint_touch_current", "cancel_expired_checkpoint_input",
             "record_cpu_pressure", "record_cpu_sample", "hold_steady_frame", "record_checkpoint_cost",
-            "drop_checkpoint_display", "checkpoint_can_hold_render_cpu", "receive_checkpoint_frame")))
+            "drop_checkpoint_display")) + "\n#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM\n" +
+            "\n".join(function(steady, name) for name in (
+                "checkpoint_job_current", "checkpoint_can_abandon", "settle_checkpoint_miss")) +
+            "\n#endif\n" + "\n".join(function(steady, name) for name in (
+                "checkpoint_can_hold_render_cpu", "receive_checkpoint_frame", "service_steady_frame")))
         app = (ROOT / "platforms/esp-idf/components/starter_product/src/starter_script_app.c").read_text()
-        (work / "checkpoint-worker.inc").write_text(function(app, "step_checkpoint_worker"))
+        (work / "checkpoint-worker.inc").write_text(
+            "#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM\n" +
+            "\n".join(function(app, name) for name in (
+                "checkpoint_business_can_start", "admit_steady_vm", "left_steady_vm")) +
+            "\n#endif\n" + function(app, "step_checkpoint_worker"))
         startup = ROOT / "platforms/esp-idf/components/starter_product/src/starter_script_checkpoint_startup.inc"
         (work / "checkpoint-startup.inc").write_text(startup.read_text())
         ui_fixture = work / "aquarium-checkpoint-ui"
@@ -121,7 +129,8 @@ class DualScriptHost(unittest.TestCase):
                         work / "scene-data.inc", "--lua-asset", scene_source], check=True)
         subprocess.run([compiler, scene_source, scene_chunk], check=True)
         subprocess.run([*cc, *flags, "-DLUAI_MAXCCALLS=24", "-DXIAOTAI_SCRIPT_LUA_ONLY",
-                        "-DCONFIG_STARTER_SCRIPT_SCENE_AQUARIUM", "-I" + str(lua), "-I" + str(work),
+                        "-DCONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM", "-DCONFIG_STARTER_SCRIPT_SCENE_AQUARIUM",
+                        "-I" + str(lua), "-I" + str(work),
                         *sorted(lua.glob("*.c")), src / "xiaotai_lua_app.c", src / "xiaotai_script_host.c",
                         src / "xiaotai_script_engine.c", src / "xiaotai_script_scene.c",
                         ROOT / "tools/tests/test_aquarium_checkpoint_ui.c", "-lm", "-o", scene_ui], check=True)

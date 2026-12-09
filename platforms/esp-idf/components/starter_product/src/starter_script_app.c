@@ -717,6 +717,16 @@ static void trace_frame_stage(const char *event,unsigned stage)
     log_frame_stage(event,stage,trace);
 }
 
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+static bool checkpoint_business_can_start(uint64_t now,uint64_t cutoff)
+{
+    /* Business must hand off to the UI and then the renderer. Do not start
+     * a new business proposal with less than one normal update interval
+     * left. The CPU quota and the original publication deadline still apply. */
+    return now<cutoff && cutoff-now>=SCRIPT_MIN_UPDATE_US;
+}
+#endif
+
 static bool admit_steady_vm(void)
 {
     const uint64_t cutoff=script_frame_commit_deadline(s_frame_job.deadline);
@@ -725,7 +735,12 @@ static bool admit_steady_vm(void)
     const UBaseType_t mask=portSET_INTERRUPT_MASK_FROM_ISR();
     const uint64_t entered=now_us(NULL);
     bool admitted=false;
-    if (entered<cutoff) {
+    if (entered<cutoff
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+        && (!s_frame_job.checkpoint_job || s_frame_job.render_only ||
+            checkpoint_business_can_start(entered,cutoff))
+#endif
+       ) {
         unsigned expected=SCRIPT_FRAME_CLAIMED;
         /* A RUNNING witness must already include its admission stamp. A
          * revocation log never treats this staged value as admission. */
@@ -828,6 +843,12 @@ static void step_checkpoint_worker(lua_app_input_t *input,bool sampled)
         return;
     }
     script_engine_t *engine=&s_vm.engine;
+    if (!checkpoint_business_can_start(now_us(NULL),script_frame_commit_deadline(s_frame_job.deadline))) {
+        s_prepared_frame=(lua_app_frame_t){0};
+        s_frame_result.result=LUA_APP_EXPIRED;
+        s_frame_result.timing=(script_frame_timing_t){.expiry=SCRIPT_EXPIRY_BEFORE_CALL};
+        return;
+    }
 #else
     script_engine_t *engine=render?&s_checkpoint_renderer:&s_vm.engine;
 #endif
@@ -871,6 +892,12 @@ static void step_checkpoint_worker(lua_app_input_t *input,bool sampled)
     engine->enter_vm=admit_steady_vm;
     engine->leave_vm=left_steady_vm;
     engine->checkpoint_cpu_us=quota;
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+    /* This path selects only the exact bundled business bytecode. It keeps
+     * its mutable application state in the checkpoint words, and effects
+     * stay in the proposal until the UI accepts them. */
+    engine->checkpoint_retain_clean_vm=true;
+#endif
     s_frame_result.result=script_engine_checkpoint_step(engine,input,s_frame_job.words,
         &s_checkpoint_scene,render?NULL:&s_checkpoint_proposal,&s_prepared_frame,s_frame_job.deadline,
         &s_frame_result.timing);
@@ -890,6 +917,9 @@ static void step_checkpoint_worker(lua_app_input_t *input,bool sampled)
 #endif
     engine->enter_vm=NULL;
     engine->leave_vm=NULL;
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+    engine->checkpoint_retain_clean_vm=false;
+#endif
 }
 #endif
 

@@ -20,6 +20,9 @@ typedef struct {
     lua_app_checkpoint_role_t checkpoint_role;
     unsigned checkpoint_cpu_us; /* zero uses the ordinary worker limit */
     unsigned checkpoint_reopen_cpu_us;
+    /* Only for a verified checkpoint role whose persistent Lua state is
+     * confined to the words supplied by the host on each call. */
+    bool checkpoint_retain_clean_vm;
 } script_engine_t;
 
 /* The worker may complete until the input expires. UI admission leaves
@@ -37,6 +40,7 @@ typedef struct {
     uint64_t reopen_wall_us, reopen_cpu_us;
     script_frame_expiry_t expiry;
     bool has_cpu;
+    bool expired_proposal_has_effects;
     bool render_cpu_aborted, reopened, reopen_has_cpu;
     unsigned quota_us, templates, hook_checks, wait_only_hooks;
     script_cpu_sections_t sections;

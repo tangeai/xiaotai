@@ -164,7 +164,9 @@ int main(void)
     assert(script_engine_checkpoint_step(&business,&in,saves,&committed,&proposed,&frame,now+SCRIPT_PUBLISH_US,&timing)==LUA_APP_OK);
     assert(committed.words[0]==40 && proposed.words[0]==41 && frame.state[0]==41 && frame.count==0);
     assert(frame.request.ticket && frame.send && frame.message==31);
-    verify_stall(&business,&in,saves,&committed,&proposed,2,47260,152636,1165);
+    business.checkpoint_retain_clean_vm=true; /* A hook abort still closes it. */
+    verify_stall(&business,&in,saves,&committed,&proposed,1,128770,151552,1163);
+    business.checkpoint_retain_clean_vm=false;
     verify_stall(&render,&in,saves,&committed,NULL,4,27299,150001,3444);
     assert(open_role(&business,program,LUA_APP_CHECKPOINT_BUSINESS)==LUA_APP_OK);
     assert(open_role(&render,program,LUA_APP_CHECKPOINT_RENDER)==LUA_APP_OK);
