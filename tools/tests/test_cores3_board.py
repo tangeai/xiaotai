@@ -195,13 +195,13 @@ int main(void) {
         source = (BOARD / "board_button.c").read_text()
         run_c(r'''
 #include <assert.h>
-#define ESP_OK 0
-typedef int esp_err_t;
-''' + function(source, "starter_button_start") + r'''
+#include "xiaotai_board_button.h"
+#define XIAOTAI_S3_ACCESSORY_KEY 0
+''' + function(source, "xiaotai_board_button_adapter") + r'''
 int main(void) {
-    assert(starter_button_start()==ESP_OK);
+    assert(xiaotai_board_button_adapter()==NULL);
 }
-''')
+''', [ROOT / "platforms/common/include"])
 
     def test_platform_profile_reports_selected_board(self):
         source = (ROOT / "platforms/esp-idf/components/starter_runtime/src/starter_runtime.c").read_text()

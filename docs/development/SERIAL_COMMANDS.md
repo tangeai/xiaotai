@@ -155,14 +155,14 @@ ntp-reset
 |---|---|
 | `task-diag` | ESP 采样指定任务 5 秒；BK 返回最近一次任务数、CPU 和栈余量采样。 |
 | `voice-config <50..990>`、`voice-diag [5..30]`、`voice-test self-test` | ESP 的唤醒阈值、音频电平观察、文字注入自检。 |
-
-ESP32-S3 的轻量或无屏前端可用 `audio-control volume-up|volume-down|mic-off|mic-on`。
-命令向产品任务排队，沿用音量、麦克风状态和持久化设置。配网继续用 `wifi-change`。
-
 | `face-animation [on/off]` | ESP 临时人脸动画开关，实际输入 on 或 off。 |
 | `media-diag`、`video-submit` | ESP 开发诊断。前者接 on/off/show/reset；后者接 pause/resume/show，控制视频提交需要微雪 P4 设备通话和诊断构建。 |
 | `audio-trace`、`audio-capture` | S3 开启逐包抓取的调试构建。均接 arm/stop/status/dump/clear，空闲时 arm，采集内容可能含私人语音。 |
 | `camera-snapshot`、`video-capture`、`downlink-capture` | 微雪 P4 的相机和视频开发抓取，按本机注册情况使用。 |
+
+ESP32-S3 的轻量或无屏前端可用 `audio-control volume-up|volume-down|mic-off|mic-on`。
+命令向产品任务排队，沿用音量、麦克风状态和持久化设置。配网继续用 `wifi-change`。
+
 
 ESP 的 app 日志级别调整 ESP-IDF 默认过滤器，编译上限会限制可输出的调试信息；TiRTC 有独立级别。BK 的 METRICS 等计数按平台解释。一次 AI 验收可依次执行 `version`、`status`、`ai-start`，连续对话几轮后执行 `ai-stop`、`status`，保留会话结束摘要。
 
