@@ -788,9 +788,9 @@ static void log_worker_switches(uint32_t sequence,uint32_t entry,
         used+=(size_t)added;
     }
     ESP_LOGW(TAG,"script-switch-trace seq=%" PRIu32 " entry=%" PRIu32
-        " core=1 window-us=%" PRIu32 " count=%u overflow=%" PRIu32 " overflow-us=%" PRIu32
+        " core=%u window-us=%" PRIu32 " count=%u overflow=%" PRIu32 " overflow-us=%" PRIu32
         " longest=%s@%" PRIxPTR ":%" PRIu32 "+%" PRIu32 " spans=%s",
-        sequence,entry,trace->window_us,trace->count,trace->overflow,trace->overflow_us,
+        sequence,entry,trace->core,trace->window_us,trace->count,trace->overflow,trace->overflow_us,
         starter_script_profile_task_label(trace->longest.handle),trace->longest.handle,
         trace->longest.at_us,trace->longest.span_us,spans);
 }
@@ -1097,6 +1097,10 @@ static lua_app_result_t prepare_first_frame(void)
 #include "starter_script_checkpoint_startup.inc"
 #endif
 
+#ifdef CONFIG_STARTER_SCRIPT_DUAL_LEASE
+#include "starter_script_lease_runtime.inc"
+#endif
+
 #include "starter_script_compiled.inc"
 
 static script_compiled_key_t s_load_key;
@@ -1378,6 +1382,9 @@ esp_err_t starter_script_init(void)
     if (!s_loader_task && xTaskCreatePinnedToCoreWithCaps(script_loader,"script_load",SCRIPT_STACK_BYTES,
             NULL,tskIDLE_PRIORITY+1,&s_loader_task,1,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)!=pdPASS)
         return ESP_ERR_NO_MEM;
+#ifdef CONFIG_STARTER_SCRIPT_DUAL_LEASE
+    if (init_script_lease_workers()!=ESP_OK) return ESP_ERR_NO_MEM;
+#endif
 #else
     if (!s_loader_task && xTaskCreateWithCaps(script_loader,"script_load",SCRIPT_STACK_BYTES,NULL,
                              tskIDLE_PRIORITY+1,&s_loader_task,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)!=pdPASS)
@@ -1481,6 +1488,11 @@ void starter_script_detach(void)
 #ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
     compare_finish("detach");
 #endif
+#ifdef CONFIG_STARTER_SCRIPT_DUAL_LEASE
+    (void)script_lease_retire_active(&s_lease_pool,&s_checkpoint_input);
+    s_lease_active_render=false;
+    s_script_degraded_paused=false;
+#endif
     if (s_has_frame) checkpoint(now_us(NULL),true);
     s_loading=false;
     s_script_task=NULL;
@@ -1517,6 +1529,14 @@ bool starter_script_attach(starter_script_route_t route, lv_obj_t *canvas,
         ESP_LOGW(TAG,"script-attach-busy reason=worker-draining");
         return false;
     }
+#ifdef CONFIG_STARTER_SCRIPT_DUAL_LEASE
+    if (!script_lease_has_free_slot(&s_lease_pool)) {
+        ESP_LOGW(TAG,"script-attach-busy reason=lease-slots-draining");
+        return false;
+    }
+    s_lease_active_render=false;
+    s_script_degraded_paused=false;
+#endif
     const uint64_t attach_us=now_us(NULL);
     unsigned expected=SCRIPT_PACKAGE_IDLE;
     if (!atomic_compare_exchange_strong(&s_package_owner,&expected,SCRIPT_PACKAGE_DISPLAY))
@@ -1645,6 +1665,12 @@ bool starter_script_waiting_for_scene(void)
 {
     return s_loading && s_checkpoint_entry && s_route==SCRIPT_COMPANION;
 }
+#ifndef CONFIG_STARTER_SCRIPT_DUAL_LEASE
+bool starter_script_paused_degraded(void)
+{
+    return false;
+}
+#endif
 #endif
 
 static void sample_startup_input(script_startup_input_t *sample)

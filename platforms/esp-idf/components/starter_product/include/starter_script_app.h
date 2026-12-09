@@ -44,6 +44,7 @@ void starter_script_suspend(bool paused);
 bool starter_script_waiting(void);
 #ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
 bool starter_script_waiting_for_scene(void);
+bool starter_script_paused_degraded(void);
 #endif
 typedef struct {
     char id[XAP_ID_SIZE+1];

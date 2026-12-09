@@ -53,4 +53,13 @@ script_lease_slot_t *script_lease_claim(script_lease_pool_t *pool,script_lease_t
 bool script_lease_worker_revoked(const script_lease_pool_t *pool,script_lease_t lease);
 void script_lease_worker_finish(script_lease_pool_t *pool,script_lease_t lease);
 
+bool script_lease_has_free_slot(const script_lease_pool_t *pool);
+bool script_lease_is_active(const script_lease_pool_t *pool);
+bool script_lease_retire_active(script_lease_pool_t *pool,script_checkpoint_pending_t *pending);
+bool script_lease_submit_render(script_lease_pool_t *pool,script_frame_scope_t scope,
+    const lua_app_input_t *input,uint64_t deadline,const lua_app_checkpoint_t *committed,
+    script_lease_t *lease);
+script_lease_result_t script_lease_receive_render(script_lease_pool_t *pool,script_lease_t lease,
+    script_frame_scope_t live,uint64_t now,lua_app_frame_t *frame);
+
 #endif

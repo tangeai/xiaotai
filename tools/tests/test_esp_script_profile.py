@@ -105,9 +105,66 @@ int main(void)
         __wrap_vTaskSwitchContext();
     }
     trace=starter_script_profile_trace_snapshot();
-    assert(trace.count==STARTER_SCRIPT_SWITCH_SLOTS && trace.overflow==2 && trace.overflow_us==122008);
+    assert(trace.core==1 && trace.count==STARTER_SCRIPT_SWITCH_SLOTS && trace.overflow==2 && trace.overflow_us==122008);
     assert(trace.longest.span_us==122000 && trace.longest.handle==(uintptr_t)&dynamic);
     assert(!strcmp(starter_script_profile_task_label(trace.span[0].handle),"unknown"));
+    starter_script_profile_end();
+
+    /* Concurrent two-worker attribution across cores (Core 1 stalled while Core 0 runs). */
+    int vm2, vm3;
+    core=1;
+    pxCurrentTCBs[1]=&vm;
+    assert(starter_script_profile_begin());
+    assert(!starter_script_profile_begin()); /* same task cannot double-begin */
+    starter_script_profile_trace_start();
+    now+=400;
+    next=&other;
+    __wrap_vTaskSwitchContext(); /* vm switched out on Core 1 */
+
+    core=0;
+    pxCurrentTCBs[0]=&vm2;
+    assert(starter_script_profile_begin()); /* second worker acquires slot 1 independently */
+    starter_script_profile_trace_start();
+    now+=1500;
+    assert(starter_script_profile_us(0)==1500);
+    sample=starter_script_profile_report();
+    assert(sample.residency_us==1500 && sample.offcore_us==0 && sample.switch_boundaries==0);
+    trace=starter_script_profile_trace_snapshot();
+    assert(trace.core==0 && trace.count==0);
+
+    /* Third worker exceeds STARTER_SCRIPT_PROFILE_SLOTS and gets UINT64_MAX. */
+    next=&vm3;
+    __wrap_vTaskSwitchContext();
+    assert(!starter_script_profile_begin());
+    assert(starter_script_profile_us(0)==UINT64_MAX);
+    starter_script_profile_end(); /* non-owner cannot release vm or vm2 */
+    now+=200;
+    next=&vm2;
+    __wrap_vTaskSwitchContext();
+    now+=500;
+    assert(starter_script_profile_us(0)==2000);
+    sample=starter_script_profile_report();
+    assert(sample.residency_us==2000 && sample.offcore_us==206 && sample.switch_boundaries==1);
+    starter_script_profile_end();
+
+    /* Same-core concurrency: vm still stalled on Core 1, vm2 runs on Core 1. */
+    core=1;
+    next=&vm2;
+    __wrap_vTaskSwitchContext();
+    assert(starter_script_profile_begin());
+    now+=900;
+    assert(starter_script_profile_us(0)==900);
+    starter_script_profile_end();
+
+    /* Original vm resumes on Core 1 and sees only its own residency and offcore time. */
+    next=&vm;
+    __wrap_vTaskSwitchContext();
+    now+=600;
+    assert(starter_script_profile_us(0)==1000);
+    sample=starter_script_profile_report();
+    assert(sample.residency_us==1000 && sample.switch_boundaries==1 && sample.offcore_us>=3100);
+    trace=starter_script_profile_trace_snapshot();
+    assert(trace.core==1 && trace.count>=2);
     starter_script_profile_end();
     return 0;
 }

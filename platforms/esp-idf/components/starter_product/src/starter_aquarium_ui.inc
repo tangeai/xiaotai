@@ -1107,10 +1107,17 @@ static void aqua_lua_ui_refresh(void)
         s_aqua_menu_deadline=0;
         aqua_menu_visibility();
     }
-    const char *message=state==AQUA_SCRIPT_FAILED ? "鱼缸加载失败，请返回后重试" : "正在加载鱼缸";
-    if (state!=AQUA_SCRIPT_VISIBLE && strcmp(lv_label_get_text(s_aqua_script_message),message))
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+    const bool degraded_paused=state==AQUA_SCRIPT_VISIBLE && starter_script_paused_degraded();
+#else
+    const bool degraded_paused=false;
+#endif
+    const char *message=state==AQUA_SCRIPT_FAILED ? "鱼缸加载失败，请返回后重试" :
+                        degraded_paused ? "动画已暂停" : "正在加载鱼缸";
+    const bool show_message=state!=AQUA_SCRIPT_VISIBLE || degraded_paused;
+    if (show_message && strcmp(lv_label_get_text(s_aqua_script_message),message))
         lv_label_set_text(s_aqua_script_message,message);
-    set_object_visible(s_aqua_script_message,state!=AQUA_SCRIPT_VISIBLE);
+    set_object_visible(s_aqua_script_message,show_message);
 }
 #define aqua_ui_refresh aqua_lua_ui_refresh
 #else

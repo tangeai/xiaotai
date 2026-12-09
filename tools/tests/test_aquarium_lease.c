@@ -261,6 +261,109 @@ static void late_and_mixed(void)
     puts("1000 mixed READY results: late nonquiet, stale tickets, missing/overlimit CPU and mixed effects do not commit");
 }
 
+static void replay_build302_timelines_and_lifecycle(void)
+{
+    reset();
+    lua_app_frame_t effects={0}, rendered={0};
+
+    /* 1) 21201 frame 32: worker READY at 3.751 ms (CPU 2.626 ms), UI observes at 257 ms. */
+    const script_frame_scope_t f32={32,2,6,1};
+    const script_lease_t l32=submit(f32,&feed,5066021000ULL);
+    script_lease_slot_t *s32=script_lease_claim(&pool,l32);
+    assert(s32);
+    s32->proposal=scene;
+    ++s32->proposal.words[1];
+    s32->frame=(lua_app_frame_t){.state={5,123,0,0}};
+    s32->result=LUA_APP_OK;
+    s32->timing=(script_frame_timing_t){.wall_us=2564,.cpu_us=2626,.has_cpu=true};
+    script_lease_worker_finish(&pool,l32);
+    const lua_app_checkpoint_t before_32=scene;
+    assert(script_lease_receive(&pool,&ledger,l32,f32,&feed,5066021000ULL+257000ULL,&scene,&effects)==
+        SCRIPT_LEASE_EXPIRED_UNCOMMITTED);
+    assert(memcmp(&scene,&before_32,sizeof(scene))==0);
+    assert(ledger.phase==SCRIPT_CHECKPOINT_EMPTY);
+    assert(script_lease_has_free_slot(&pool));
+
+    /* 2) 31201 frame 63985: 25.857 ms enter VM, still running at 173.191 / 337.949 ms,
+     * returns at 423.707 ms, releases at 516.669 ms. Standby slot advances immediately. */
+    const script_frame_scope_t f63985={63985,1,6,1};
+    const script_frame_scope_t f63986={63986,1,6,1};
+    worker_t stalled, standby;
+    const script_lease_t l_old=submit(f63985,&feed,4330456000ULL);
+    start(&stalled,l_old,4330456000ULL+25857ULL,true,false);
+    /* At 173.191 ms: past 146 ms commit cutoff -> expired uncommitted, slot retired. */
+    assert(script_lease_receive(&pool,&ledger,l_old,f63985,&feed,4330456000ULL+173191ULL,&scene,&effects)==
+        SCRIPT_LEASE_EXPIRED_UNCOMMITTED);
+    assert(script_lease_worker_revoked(&pool,l_old));
+    assert(script_lease_has_free_slot(&pool));
+
+    /* Standby slot runs and commits while old worker is still stalled at 338 ms. */
+    const script_lease_t l_new=submit(f63986,&approve,4330456000ULL+174000ULL);
+    assert(l_new.slot!=l_old.slot);
+    start(&standby,l_new,4330456000ULL+174500ULL,false,false);
+    join(&standby);
+    assert(script_lease_receive(&pool,&ledger,l_new,f63986,&approve,4330456000ULL+180000ULL,&scene,&effects)==
+        SCRIPT_LEASE_COMMITTED);
+    assert(effects.request.action==LUA_APP_ACCEPT && effects.request.handle==27 && effects.request.ticket);
+    const uint32_t active_ticket=effects.request.ticket;
+
+    /* Render-only lease commits on the free standby slot without mutating ledger. */
+    script_lease_t l_ren={0};
+    assert(script_lease_submit_render(&pool,f63986,&approve,4330456000ULL+174000ULL+SCRIPT_PUBLISH_US,
+                                      &scene,&l_ren));
+    script_lease_slot_t *s_ren=script_lease_claim(&pool,l_ren);
+    assert(s_ren);
+    s_ren->frame=(lua_app_frame_t){.count=3};
+    s_ren->result=LUA_APP_OK;
+    s_ren->timing=(script_frame_timing_t){.cpu_us=650,.has_cpu=true};
+    script_lease_worker_finish(&pool,l_ren);
+    assert(script_lease_receive_render(&pool,l_ren,f63986,4330456000ULL+182000ULL,&rendered)==
+        SCRIPT_LEASE_COMMITTED);
+    assert(rendered.count==3);
+
+    /* Stale scope render is rejected cleanly. */
+    const script_frame_scope_t stale_scope={63986,1,6,99};
+    assert(script_lease_submit_render(&pool,f63986,&approve,4330456000ULL+300000ULL,&scene,&l_ren));
+    s_ren=script_lease_claim(&pool,l_ren);
+    assert(s_ren);
+    s_ren->frame=(lua_app_frame_t){.count=4};
+    s_ren->result=LUA_APP_OK;
+    s_ren->timing=(script_frame_timing_t){.cpu_us=500,.has_cpu=true};
+    script_lease_worker_finish(&pool,l_ren);
+    assert(script_lease_receive_render(&pool,l_ren,stale_scope,4330456000ULL+185000ULL,&rendered)==
+        SCRIPT_LEASE_REJECTED);
+    assert(rendered.count==3);
+
+    /* Single-settlement of RTC receipt; duplicate or old-scope receipt rejected. */
+    assert(!script_checkpoint_receipt(&ledger,f63985,SCRIPT_CHECKPOINT_RTC,active_ticket,true));
+    assert(script_checkpoint_receipt(&ledger,f63986,SCRIPT_CHECKPOINT_RTC,active_ticket,true));
+    assert(!script_checkpoint_receipt(&ledger,f63986,SCRIPT_CHECKPOINT_RTC,active_ticket,true));
+    assert(script_checkpoint_retire(&ledger,4330456000ULL+186000ULL));
+
+    /* 3) Concurrent detach/re-entry & dual-slot exhaustion + auto-resume. */
+    const script_frame_scope_t f_entry2={63987,2,6,2};
+    worker_t second_stalled;
+    const script_lease_t l_second=submit(f_entry2,&feed,4330456000ULL+337949ULL);
+    start(&second_stalled,l_second,4330456000ULL+338000ULL,true,false);
+    /* Detach retires active slot into DRAINING because slot 0 is still RETIRED. */
+    assert(script_lease_retire_active(&pool,&ledger));
+    assert(!script_lease_has_free_slot(&pool));
+    assert(!script_lease_submit(&pool,&ledger,(script_frame_scope_t){63988,3,6,3},&idle,
+                                4330456000ULL+423707ULL,&scene,saved,&(script_lease_t){0}));
+
+    /* Old worker finally returns at 424/517 ms and second drains -> pool auto-recovers. */
+    unpause(&stalled);
+    join(&stalled);
+    unpause(&second_stalled);
+    join(&second_stalled);
+    assert(script_lease_has_free_slot(&pool));
+    const script_lease_t l_resumed=submit((script_frame_scope_t){63988,3,6,3},&idle,4330456000ULL+516669ULL);
+    assert(l_resumed.tag!=0);
+    assert(script_lease_retire_active(&pool,&ledger));
+    assert(script_lease_has_free_slot(&pool));
+    puts("build.302 257/173/338/424/517 ms timelines, render lease, stale scope, detach/re-entry and auto-resume verified");
+}
+
 int main(int argc,char **argv)
 {
     assert(argc==2);
@@ -276,6 +379,7 @@ int main(int argc,char **argv)
         max_overlap,(unsigned long long)max_standby_wall,(unsigned long long)max_standby_cpu);
     shared_wait();
     late_and_mixed();
+    replay_build302_timelines_and_lifecycle();
     reset();
     printf("host ABI control=%zu B one-slot storage=%zu B ledger=%zu B\n",
         sizeof(pool),sizeof(slots[0]),sizeof(ledger));

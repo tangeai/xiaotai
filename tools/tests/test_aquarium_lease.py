@@ -31,9 +31,12 @@ class AquariumLease(unittest.TestCase):
             runtime = [SOURCE / f"xiaotai_{part}.c" for part in ("lua_app", "script_host", "script_engine", "script_lease")]
             adapter = ROOT / "platforms/esp-idf/components/starter_product/src/starter_script_profile.c"
             profile = adapter.read_text()
-            state = profile[profile.index("static DRAM_ATTR _Atomic(TaskHandle_t) s_owner;"):
-                            profile.index("/* This witness is armed")]
-            (work / "profile-owner.inc").write_text(state + function(profile, "starter_script_profile_begin"))
+            state = profile[profile.index("typedef struct {"):
+                            profile.index("/* Published media/network/UI workers")]
+            (work / "profile-owner.inc").write_text(
+                state + function(profile, "find_profile_slot") +
+                function(profile, "starter_script_profile_begin") +
+                function(profile, "starter_script_profile_end"))
             test = work / "leases"
             subprocess.run([*cc, *lua, *runtime, Path(__file__).with_suffix(".c"),
                             "-pthread", "-lm", "-o", test], check=True)

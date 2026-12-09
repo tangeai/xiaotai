@@ -1180,15 +1180,31 @@ static bool service_steady_frame(void)
     return s_has_frame;
 }
 
+#ifdef CONFIG_STARTER_SCRIPT_DUAL_LEASE
+#include "starter_script_lease_steady.inc"
+#endif
+
 static void poll_script_handoff(lv_timer_t *timer)
 {
     if (s_canvas && s_script_task==xTaskGetCurrentTaskHandle()) {
         if (s_loading && !s_script_paused)
             (void)finish_startup();
-        else if (!s_loading)
+        else if (!s_loading) {
+#ifdef CONFIG_STARTER_SCRIPT_DUAL_LEASE
+            if (s_checkpoint_entry) (void)lease_service_steady_frame();
+            else
+#endif
             (void)service_steady_frame();
+        }
     }
     if (s_canvas && s_loading) return;
+#ifdef CONFIG_STARTER_SCRIPT_DUAL_LEASE
+    if (s_checkpoint_entry) {
+        if (!script_lease_is_active(&s_lease_pool) && !s_script_degraded_paused)
+            lv_timer_pause(timer);
+        return;
+    }
+#endif
     const unsigned stage=atomic_load(&s_loader);
     if (stage!=SCRIPT_FRAME_QUEUED && stage!=SCRIPT_FRAME_CLAIMED && stage!=SCRIPT_FRAME_RUNNING &&
         stage!=SCRIPT_FRAME_REVOKED && stage!=SCRIPT_FRAME_READY) lv_timer_pause(timer);
@@ -1199,6 +1215,32 @@ bool starter_script_step(void)
     if (!s_canvas) return false;
     if (s_script_task!=xTaskGetCurrentTaskHandle()) return s_has_frame;
     if (s_loading) return finish_startup();
+#ifdef CONFIG_STARTER_SCRIPT_DUAL_LEASE
+    if (s_checkpoint_entry) {
+        if (!lease_service_steady_frame()) return false;
+        const uint64_t now=now_us(NULL);
+        if (!script_lease_is_active(&s_lease_pool)) {
+            bool applied;
+            if ((s_checkpoint_input.awaiting&SCRIPT_CHECKPOINT_RTC) &&
+                now<s_checkpoint_input.deadline &&
+                starter_runtime_aquarium_script_receipt(checkpoint_rtc_scope(s_checkpoint_input.input_scope),
+                    s_checkpoint_input.request_ticket,&applied) &&
+                script_checkpoint_receipt(&s_checkpoint_input,s_checkpoint_input.input_scope,
+                    SCRIPT_CHECKPOINT_RTC,s_checkpoint_input.request_ticket,applied))
+                s_input.receipt_status=applied?SCRIPT_HOST_OK:SCRIPT_HOST_STALE;
+            const unsigned awaiting=s_checkpoint_input.awaiting;
+            if (script_checkpoint_retire(&s_checkpoint_input,now) &&
+                (awaiting&SCRIPT_CHECKPOINT_RTC) && s_input.receipt==s_checkpoint_input.request_ticket &&
+                s_input.receipt_status==SCRIPT_HOST_SUBMITTED)
+                s_input.receipt_status=SCRIPT_HOST_OUTCOME_UNKNOWN;
+            s_pause_pending=false;
+            if (s_checkpoint_input.phase!=SCRIPT_CHECKPOINT_EMPTY) return s_has_frame;
+            if (!s_script_paused && now-s_last_step_us>=SCRIPT_MIN_UPDATE_US)
+                lease_queue_steady_frame(now_us(NULL));
+        }
+        return s_has_frame;
+    }
+#endif
     if (!service_steady_frame()) return false;
     const uint64_t now=now_us(NULL);
 #ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM

@@ -26,10 +26,13 @@ class ScriptAppTest(unittest.TestCase):
 
     def test_startup_cpu_accounting_excludes_preemption_and_tracks_migration(self):
         source = (ESP / "starter_product/src/starter_script_profile.c").read_text()
-        funcs = ("measure_kernel_tick", "__wrap_xTaskIncrementTick", "__wrap_xTaskIncrementTickOtherCores",
+        state = source[source.index("typedef struct {"):
+                       source.index("/* Published media/network/UI workers")]
+        funcs = ("find_profile_slot", "trace_switch", "measure_kernel_tick",
+                 "__wrap_xTaskIncrementTick", "__wrap_xTaskIncrementTickOtherCores",
                  "__wrap_vTaskSwitchContext", "starter_script_profile_begin",
                  "starter_script_profile_us", "starter_script_profile_report", "starter_script_profile_end")
-        implementation = "\n".join(function(source, name) for name in funcs)
+        implementation = state + "\n" + "\n".join(function(source, name) for name in funcs)
         run_c(r"""
 #include <assert.h>
 #include <stdbool.h>
@@ -37,22 +40,22 @@ class ScriptAppTest(unittest.TestCase):
 #include <stddef.h>
 #include <stdatomic.h>
 #define IRAM_ATTR
+#define DRAM_ATTR
 #define portNUM_PROCESSORS 2
 #define CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ 240
+enum { STARTER_SCRIPT_PROFILE_SLOTS=2, STARTER_SCRIPT_SWITCH_SLOTS=10 };
 typedef int BaseType_t;
 typedef struct {uint32_t residency_us,tick_us,probe_cycles,probe_reads,offcore_us,switch_boundaries;} starter_script_profile_report_t;
+typedef struct {uint32_t at_us,span_us; uintptr_t handle;} starter_script_switch_span_t;
+typedef struct {
+    uint32_t window_us,overflow,overflow_us;
+    unsigned core,count;
+    starter_script_switch_span_t longest;
+    starter_script_switch_span_t span[STARTER_SCRIPT_SWITCH_SLOTS];
+} starter_script_switch_trace_t;
 typedef void *TaskHandle_t;
 typedef unsigned UBaseType_t;
 static TaskHandle_t volatile pxCurrentTCBs[2];
-static _Atomic(TaskHandle_t) s_owner;
-static _Atomic uint32_t s_run_us[2];
-static uint32_t s_since[2],s_profile_started;
-static _Atomic uint32_t s_switch_boundaries[2];
-static bool s_trace_active;
-static void trace_switch(TaskHandle_t before,TaskHandle_t after,TaskHandle_t owner,uint32_t out,uint32_t in)
-    {(void)before;(void)after;(void)owner;(void)out;(void)in;assert(!s_trace_active);}
-static _Atomic uint32_t s_tick_us[2],s_probe_cycles[2],s_probe_reads[2];
-static starter_script_profile_report_t s_recent;
 static unsigned active_core,masked,tick_cost;
 static bool in_isr;
 static uint32_t cycle,probe_cycle_cost;
@@ -125,9 +128,12 @@ int main(void) {
     assert(starter_script_profile_begin());
     assert(!starter_script_profile_begin());
     active_core=1;
-    assert(!starter_script_profile_begin());
     assert(starter_script_profile_us(NULL)==UINT64_MAX);
-    starter_script_profile_end(); /* a non-owner cannot clear the active scope */
+    starter_script_profile_end(); /* a non-owner cannot clear another task's active scope */
+    assert(starter_script_profile_begin()); /* second worker acquires its own independent slot */
+    assert(!starter_script_profile_begin());
+    starter_script_profile_end();
+    assert(starter_script_profile_us(NULL)==UINT64_MAX);
     active_core=0;
     tick=20;
     assert(starter_script_profile_us(NULL)==10);
@@ -158,7 +164,7 @@ int main(void) {
     tick+=12;
     assert(starter_script_profile_us(NULL)==12);
     starter_script_profile_end();
-    assert(!s_owner && !masked);
+    assert(!find_profile_slot(&loader) && !find_profile_slot(&other) && !masked);
 
     tick=100;
     assert(starter_script_profile_begin());
