@@ -8,7 +8,7 @@ Flash open-source firmware from your desktop browser to turn a dev board into a 
 
 ![XiaoTai features: AI chat, WeChat calls, device intercom, and remote real-time audio and video](docs/images/xiaotai.gif)
 
-▶ [Watch demo video on Bilibili (Chinese)](https://www.bilibili.com/video/BV1JpsP63EhY/) · **Quick start**: choose a board → open the [XiaoTai Web Flasher](https://xiaotai.chat/web-flasher/) → configure Wi-Fi → bind the device.
+▶ [Watch demo video on Bilibili (Chinese)](https://www.bilibili.com/video/BV1JpsP63EhY/) · **Quick start** · Choose a board → [find and flash its latest stable release](#flash-the-firmware) → configure Wi-Fi → bind the device.
 
 **Online service**: Individuals can self-register and bind devices on [xiaotai.chat](https://xiaotai.chat) with no usage or time cap for test devices. WeChat voice calls work via the Tange XiaoTai Mini Program with no extra credentials required; custom model APIs and self-hosted backends are also supported.
 
@@ -32,15 +32,13 @@ Example pictures:
 
 ## Flash the firmware
 
-Flash directly from desktop Chrome or Edge (typically 2–3 minutes) without installing a build toolchain:
+1. **Find the latest stable release for your board.** Use its Downloads link above or match its model, PCB revision, and display variant on the [firmware downloads page](docs/downloads.en.md). Release versions can differ by board.
+2. **Select the chip family and connect.** Connect the board with a data-capable USB cable and close any software using the serial port. Open the [XiaoTai Web Flasher](https://xiaotai.chat/web-flasher/) in desktop Chrome or Edge. Select **Espressif (ESP32 family)** for ESP32-S3 or ESP32-P4, or **Beken (BK7258)** for BK7258. Click **Connect device** and follow your board's flashing guide above to select the serial port and enter download mode. For a first flash on BK7258, back up factory calibration data and avoid full-chip erase.
+3. **Select the firmware and flash.** Under **Xiaotai firmware**, match **Board model** to your hardware. For example, select the 4.3-inch model for the Waveshare P4. Under **Firmware version**, choose the stable version listed on the downloads page with the `· xiaotai` suffix. If the online catalog lacks your board or that version, download the full image from your board's entry and open it under **Local BIN**. Use `_merged.bin` for ESP32-S3 or ESP32-P4, or `_all-app.bin` for BK7258. Verify the full image starts at `0x0`, then click **Start flashing**. ESP32 full images overwrite Wi-Fi and binding settings.
 
-1. Connect the board to your computer with a data-capable USB cable and close any serial monitor using that port.
-2. Open the [XiaoTai Web Flasher](https://xiaotai.chat/web-flasher/), select the chip family, and click **Connect device** to pick the board's serial port.
-3. Under **Xiaotai firmware**, choose your board and the current `xiaotai` release (such as `v1.2.0`), verify address `0x0`, and click **Start flashing**.
+![Local BIN in the production web flasher showing the full image start address 0x0](docs/images/flashing/web-flasher-local-bin.en.png)
 
-![XiaoTai Web Flasher and serial console (LCKFB ESP32-S3 with v1.2.0 · xiaotai selected)](docs/images/flashing/xiaotai-lckfb-esp32s3.en.png)
-
-See each board's flashing guide above for USB ports and download mode. For a downloaded release, choose **Local BIN** with `_merged.bin` for ESP32 or `_all-app.bin` for BK7258 at `0x0`. ESP32 full images overwrite Wi-Fi and binding settings; for BK7258, back up factory calibration first and avoid full-chip erase.
+The screenshot shows the ESP32 family as an example. Get your full image from your board's entry on the [firmware downloads page](docs/downloads.en.md).
 
 ## First use
 
@@ -53,9 +51,11 @@ See each board's flashing guide above for USB ports and download mode. For a dow
 
 Pick the entry point that fits you:
 
-- **Flash and try it**: If you have one of the boards above, flash it from the [XiaoTai Web Flasher](https://xiaotai.chat/web-flasher/). Share photos or ask setup questions in [GitHub Discussions](https://github.com/tangeai/xiaotai/discussions) rather than opening an issue for usage help.
+- **Flash and try it.** Follow the [flashing steps](#flash-the-firmware) to select firmware for your board. Use [GitHub Discussions](https://github.com/tangeai/xiaotai/discussions) to share photos or ask setup questions.
 - **Help without writing firmware**: Submit serial logs, board photos matching the exact PCB revision, flashing troubleshooting notes, or fixes for Chinese/English documentation mismatches.
 - **Write code or add a board**: Start with issues labeled [`good first issue`](https://github.com/tangeai/xiaotai/labels/good%20first%20issue), or follow [Adding a board](CONTRIBUTING.en.md#adding-a-board) to register new hardware.
+
+Please follow the [community Code of Conduct](CODE_OF_CONDUCT.md#english) when participating. See the [Security Policy](SECURITY.md#english) for vulnerability reporting.
 
 ## Build from source
 
@@ -76,9 +76,16 @@ python3 tools/build.py --board <board-id> --dry-run
 python3 tools/build.py --board <board-id>
 ```
 
-ESP32-S3 / ESP32-P4 use **ESP-IDF v6.1.1**. Run `. tools/activate_esp_idf.sh` before building and check the version with `idf.py --version`. For M5, also select the display variant as described in its guide.
+The native projects in this repository use the following SDKs and compilers.
 
-`tools/build.py` is the shared build entry point and dispatches to each board's native project. ESP-IDF and Beken use separate SDKs (software development kits) and toolchains. See [Contributing](CONTRIBUTING.en.md) for testing, packaging, and release requirements.
+| Platform | Boards | SDK and pinned commit | Compiler |
+|---|---|---|---|
+| ESP32-S3 | LCKFB ShiZhanPai ESP32-S3, M5Stack CoreS3-Lite | Espressif ESP-IDF v6.1.1 ([`051e4c4`](https://github.com/espressif/esp-idf/commit/051e4c4eb20346e043cdd47bc388fde75ff8af63)) | `xtensa-esp-elf-gcc 15.2.0` |
+| ESP32-P4 | Waveshare ESP32-P4 4.3-inch V1.0 | Espressif ESP-IDF v6.1.1 ([`051e4c4`](https://github.com/espressif/esp-idf/commit/051e4c4eb20346e043cdd47bc388fde75ff8af63)) | `riscv32-esp-elf-gcc 15.2.0` |
+| BK7258 | LCKFB ShiZhanPai BK7258, MGKFB BK7258 AI toy board | Beken BK-AVDK SMP `release/v3.1.1.10` ([`398cab2`](https://github.com/bekencorp/bk_avdk_smp/commit/398cab28b938e69ba2071a597daf00845dd080b6)) | `arm-none-eabi-gcc 10.3.1` (`10.3-2021.10`) |
+
+Before building for ESP32-S3 or ESP32-P4, run `. tools/activate_esp_idf.sh` and check the version with `idf.py --version`. For M5, also select the display variant documented in its guide.
+`tools/build.py` dispatches to each board's native project. See [Contributing](CONTRIBUTING.en.md) for testing, packaging, and release requirements.
 
 ## Related repositories
 
