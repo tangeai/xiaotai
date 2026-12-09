@@ -11,6 +11,7 @@
 #include "app_video.h"
 #include "app_recognition.h"
 #include "app_wakeword.h"
+#include "vision_monitor.h"
 #include "ui_platform.h"
 #include "ui_fonts.h"
 #include "ui_expression.h"
@@ -83,6 +84,7 @@ typedef struct {
     lv_obj_t *recognition_alert, *recognition_alert_title, *recognition_ack, *recognition_caption;
     lv_obj_t *recognition_updated, *recognition_speech_status, *recognition_replay, *recognition_cooldown;
     lv_obj_t *recognition_sheet, *recognition_options[3], *recognition_note, *recognition_speech_note;
+    lv_obj_t *vision_toggle, *vision_status, *vision_flame, *vision_fall;
     uint64_t recognition_shown_revision, recognition_shown_second;
     int recognition_icon_key, header_ai_key, recognition_net, recognition_error;
     unsigned recognition_cooldown_draft;
@@ -1619,7 +1621,7 @@ static void monitor_switch_cb(lv_event_t *event)
     else u.recognition.requested_enabled=value;
     refresh_recognition(true);
 }
-static lv_obj_t *monitor_switch(lv_obj_t *parent,int x,int y,bool speech)
+static lv_obj_t *monitor_switch(lv_obj_t *parent,int x,int y,lv_event_cb_t callback,intptr_t data)
 {
     lv_obj_t *o=lv_switch_create(parent);lv_obj_remove_style_all(o);geometry(o,x,y,64,34);
     /* Explicit local styles keep consent visible on the first frame without
@@ -1636,7 +1638,7 @@ static lv_obj_t *monitor_switch(lv_obj_t *parent,int x,int y,bool speech)
     lv_obj_set_style_pad_all(o,-3,LV_PART_KNOB);
     lv_obj_set_ext_click_area(o,8);
     lv_obj_clear_flag(o,LV_OBJ_FLAG_GESTURE_BUBBLE);
-    lv_obj_add_event_cb(o,monitor_switch_cb,LV_EVENT_VALUE_CHANGED,(void *)(intptr_t)speech);
+    lv_obj_add_event_cb(o,callback,LV_EVENT_VALUE_CHANGED,(void *)data);
     return o;
 }
 static void monitor_ack_cb(lv_event_t *event)
@@ -1705,11 +1707,11 @@ static void render_sound_monitor(void)
     header("声音监测",true);
     lv_obj_t *capture=panel(u.screen,24,98,326,92,SURFACE);
     label(capture,"声音监测",14,13,210,32,&ui_font_24,TEXT);
-    u.recognition_toggle=monitor_switch(capture,246,14,false);
+    u.recognition_toggle=monitor_switch(capture,246,14,monitor_switch_cb,0);
     u.recognition_note=label(capture,"",14,55,300,30,&ui_font_24,MUTED);
     lv_obj_t *speech=panel(u.screen,370,98,326,92,SURFACE);
     label(speech,"语音播报",14,13,210,32,&ui_font_24,TEXT);
-    u.recognition_speech=monitor_switch(speech,246,14,true);
+    u.recognition_speech=monitor_switch(speech,246,14,monitor_switch_cb,1);
     u.recognition_speech_note=label(speech,"",14,55,300,30,&ui_font_24,MUTED);
     u.recognition_state=label(u.screen,"",28,202,664,32,&ui_font_24,MUTED);
     lv_obj_t *card=panel(u.screen,24,244,672,330,SURFACE);
@@ -1844,14 +1846,86 @@ static void refresh_recognition(bool force)
     text_if_changed(lv_obj_get_child(u.recognition_replay,0),r->speech_playing?"停止播报":"再听一遍");
     enabled(u.recognition_replay,on && r->speech_enabled && (r->speech_playing || r->speech_available));
 }
+static void vision_result(lv_obj_t *result, const VisionMonitorSnapshot *snapshot, bool flame)
+{
+    bool available = flame ? snapshot->flame_available : snapshot->fall_available;
+    bool detected = flame ? snapshot->flame_detected : snapshot->fall_suspected;
+    unsigned percent = flame ? snapshot->flame_percent : snapshot->fall_percent;
+    char text[100];
+    uint32_t foreground = MUTED;
+
+    if (!snapshot->enabled || snapshot->state == VISION_OFF) {
+        copy_text(text, sizeof(text), "未检测");
+    } else if (snapshot->state == VISION_STARTING) {
+        copy_text(text, sizeof(text), "等待检测");
+    } else if (snapshot->state == VISION_ACTIVE && !available) {
+        snprintf(text, sizeof(text), "模型不可用（%d）", snapshot->error);
+    } else if (snapshot->state == VISION_ACTIVE) {
+        const char *alert = flame ? "疑似明火" : "疑似跌倒";
+        const char *summary = detected ? alert : "未检测到";
+        snprintf(text, sizeof(text), "%s  ·  评分 %u%%", summary, percent);
+        foreground = detected ? 0xFF9D9D : TEXT;
+    } else {
+        copy_text(text, sizeof(text), "暂无结果");
+    }
+    if (strcmp(lv_label_get_text(result), text)) {
+        lv_obj_set_style_text_color(result, color(foreground), 0);
+        lv_label_set_text(result, text);
+    }
+}
+
+static void refresh_vision_monitor(void)
+{
+    if (u.page != VIDEO_MONITOR || !u.vision_toggle) return;
+    VisionMonitorSnapshot snapshot = {0};
+    vision_monitor_snapshot(&snapshot);
+    char error_text[100];
+    const char *status = "监测已关闭";
+
+    if (snapshot.enabled) {
+        switch (snapshot.state) {
+        case VISION_OFF: break;
+        case VISION_STARTING: status = "正在启动检测"; break;
+        case VISION_ACTIVE: status = "正在本地检测"; break;
+        case VISION_PAUSED: status = "摄像头忙，监测已暂停"; break;
+        case VISION_ERROR:
+            snprintf(error_text, sizeof(error_text), "监测异常，错误码 %d", snapshot.error);
+            status = error_text;
+            break;
+        }
+    }
+    monitor_set_switch(u.vision_toggle, snapshot.enabled != 0);
+    text_if_changed(u.vision_status, status);
+    vision_result(u.vision_flame, &snapshot, true);
+    vision_result(u.vision_fall, &snapshot, false);
+}
+
+static void vision_switch_cb(lv_event_t *event)
+{
+    if (u.page != VIDEO_MONITOR) return;
+    bool enable = lv_obj_has_state(lv_event_get_target(event), LV_STATE_CHECKED);
+    vision_monitor_set_enabled(enable);
+    refresh_vision_monitor();
+}
+
 static void render_video_monitor(void)
 {
     header("视频监测",true);
-    lv_obj_t *card=panel(u.screen,24,142,672,372,SURFACE);
-    label(card,"视频监测尚未启用",24,40,624,52,&ui_font_36,TEXT);
-    label(card,"暂未接入视频监测算法。",24,140,624,50,&ui_font_28,MUTED);
-    label(card,"开启 AI 对讲后，可使用右上角\nAI 图标识别对话中的摄像头画面。",24,230,624,100,&ui_font_24,MUTED);
-    button(u.screen,"返回菜单",24,598,672,72,BUTTON,navigate_cb,MENU);
+    lv_obj_t *controls = panel(u.screen, 24, 98, 672, 126, SURFACE);
+    label(controls, "本地视频监测", 24, 17, 480, 36, &ui_font_28, TEXT);
+    u.vision_toggle = monitor_switch(controls, 574, 22, vision_switch_cb, 0);
+    u.vision_status = label(controls, "", 24, 73, 624, 36, &ui_font_24, ACCENT);
+
+    lv_obj_t *flame = panel(u.screen, 24, 246, 672, 126, SURFACE);
+    label(flame, "明火检测", 24, 17, 624, 36, &ui_font_28, TEXT);
+    u.vision_flame = label(flame, "", 24, 72, 624, 40, &ui_font_24, MUTED);
+
+    lv_obj_t *fall = panel(u.screen, 24, 394, 672, 126, SURFACE);
+    label(fall, "跌倒检测", 24, 17, 624, 36, &ui_font_28, TEXT);
+    u.vision_fall = label(fall, "", 24, 72, 624, 40, &ui_font_24, MUTED);
+
+    label(u.screen, "画面在本地处理，离开此页自动关闭。", 28, 542, 664, 44, &ui_font_24, MUTED);
+    button(u.screen, "返回菜单", 24, 612, 672, 72, BUTTON, navigate_cb, MENU);
 }
 
 static void render_algorithms(void)
@@ -1860,13 +1934,14 @@ static void render_algorithms(void)
     lv_obj_t *card=panel(u.screen,24,125,672,440,SURFACE);
     label(card,"NPU 扩展能力",24,28,624,50,&ui_font_36,TEXT);
     label(card,"设备具备 1 TOPS NPU，后续可接入\n目标检测、人脸检测等轻量模型。",24,108,624,100,&ui_font_24,MUTED);
-    label(card,"当前尚未安装视觉算法",24,244,624,46,&ui_font_28,ACCENT);
-    label(card,"此页面仅介绍扩展能力，\n不会显示未运行的检测结果。",24,314,624,84,&ui_font_24,MUTED);
+    label(card,"从功能菜单打开视频监测",24,244,624,46,&ui_font_28,ACCENT);
+    label(card,"启用后显示明火和跌倒的本地检测结果。",24,314,624,84,&ui_font_24,MUTED);
     button(u.screen,"返回设置",24,598,672,72,BUTTON,navigate_cb,SETTINGS);
 }
 static void render(Page page)
 {
     if(page<0 || page>=PAGE_COUNT)return;
+    if(u.page==VIDEO_MONITOR && page!=VIDEO_MONITOR)vision_monitor_set_enabled(0);
     if(page!=WIFI)u.wifi_requested_ssid[0]=0;
     /* An asynchronous incoming page must not inherit a held press from the old page. */
     release_held_pointer();
@@ -1885,6 +1960,7 @@ static void render(Page page)
     u.recognition_alert=u.recognition_alert_title=u.recognition_ack=u.recognition_caption=NULL;
     u.recognition_updated=u.recognition_speech_status=u.recognition_replay=u.recognition_cooldown=NULL;
     u.recognition_sheet=u.recognition_note=u.recognition_speech_note=NULL;
+    u.vision_toggle=u.vision_status=u.vision_flame=u.vision_fall=NULL;
     for(unsigned i=0;i<3;i++)u.recognition_options[i]=NULL;
     u.hero_status=u.caption=u.subtitle_view=u.home_end=NULL;
     u.subtitle_text[0]=u.expression_shown_key[0]=0;
@@ -2013,7 +2089,7 @@ static void refresh(bool force)
         text_if_changed(lv_obj_get_child(u.expression_variant_button,0),variants?"切换形态 A/B":"仅有形态 A");
     }
     if(u.page==STATUS && u.detail){
-        snprintf(text,sizeof(text),"Wi-Fi    %s\n网络地址    %s\n小钛服务    %s\n设备绑定    %s\n当前会话    %s\n视觉算法    尚未启用\n声音监测    %s",u.net.has_ip?(u.net.current_ssid[0]?u.net.current_ssid:"已连接"):"未连接",u.net.has_ip?u.net.ipv4:"--",u.app.online?"在线":"未连接",u.app.bound?(u.app.online?"已绑定":"本地身份已保存，待云端确认"):"待绑定",u.app.session==APP_UI_AI?"AI 聊天":u.app.session==APP_UI_WECHAT?"微信通话":u.app.session==APP_UI_CALL?"设备通话":u.app.session==APP_UI_ROOM?"多人对讲":u.app.session==APP_UI_STREAM?"实时查看":"空闲",u.recognition_error?"状态不可用":recognition_state_text(u.recognition.state));
+        snprintf(text,sizeof(text),"Wi-Fi    %s\n网络地址    %s\n小钛服务    %s\n设备绑定    %s\n当前会话    %s\n视频监测    需手动开启\n声音监测    %s",u.net.has_ip?(u.net.current_ssid[0]?u.net.current_ssid:"已连接"):"未连接",u.net.has_ip?u.net.ipv4:"--",u.app.online?"在线":"未连接",u.app.bound?(u.app.online?"已绑定":"本地身份已保存，待云端确认"):"待绑定",u.app.session==APP_UI_AI?"AI 聊天":u.app.session==APP_UI_WECHAT?"微信通话":u.app.session==APP_UI_CALL?"设备通话":u.app.session==APP_UI_ROOM?"多人对讲":u.app.session==APP_UI_STREAM?"实时查看":"空闲",u.recognition_error?"状态不可用":recognition_state_text(u.recognition.state));
         text_if_changed(u.detail,text);
     }
     if(u.page==WIFI){
@@ -2069,6 +2145,7 @@ static void refresh(bool force)
         refresh_call_control(u.call_microphone,u.app.microphone_muted!=0,u.app.microphone_muted?"麦克风已关":"麦克风");
     }
     refresh_recognition(force);
+    refresh_vision_monitor();
     refresh_room();
     if(u.page==SETTINGS && !pointer_busy()){
         refresh_wakeword();
@@ -2195,6 +2272,7 @@ static void *ui_main(void *unused)
         struct timespec pause={0,(long)wait_ms*1000000L};nanosleep(&pause,NULL);
     }
     app_recognition_set_page_visible(0);
+    if(u.page==VIDEO_MONITOR)vision_monitor_set_enabled(0);
     app_model_set_room_page_visible(0);
     stop_ptt();clear_password();release_call_video();ui_expression_destroy();
     ui_platform_close();u.screen=NULL;return NULL;

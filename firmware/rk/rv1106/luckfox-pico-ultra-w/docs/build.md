@@ -165,3 +165,13 @@ python3 scripts/package.py --build-dir build-customer-kws-001 --release customer
 ```
 
 唤醒模型和分类权重会进入生成的可执行文件。对外分发此版本前，请确认模型授权涵盖这一用途。更换唤醒词或模型结构，需要同步适配前处理、输出及阈值。见[可选模型说明](../assets/kws/README.md)和[第三方条款](../THIRD_PARTY_NOTICES.md)。
+
+## 本地视频监测
+
+明火筛查随应用编译。启用跌倒检测时，从[幸狐 RKNN 官方示例](https://github.com/LuckfoxTECH/luckfox_pico_rknn_example/tree/16ef54a2ad56211287d6064d5a5cd52570f50746/example/luckfox_pico_yolov5)准备 RV1106 的 `yolov5.rknn` 示例模型，并使用同一仓库 `include/rknn/` 下配套的 `rknn_api.h`。从总仓库根目录构建应用包：
+
+```sh
+RKNN_INCLUDE=/path/to/luckfox_pico_rknn_example/include/rknn python3 tools/build.py --board rv1106
+```
+
+按[应用安装与更新](deploy.md)安装应用包。将该模型部署到设备上的 `/userdata/tirtc/vision/yolov5.rknn`，由设备服务读取。此示例模型的 SHA-256 为 `7e72c8caa060ea15d69109e4af6c1f80005cbd1be14bbe1f6f2af9175861c44a`。运行时使用板上 `/oem/usr/lib/librknnmrt.so`。模型和 RKNN 头文件从各自来源准备。没有头文件构建或没有安装模型时，页面仍可运行明火筛查，并提示跌倒模型不可用。

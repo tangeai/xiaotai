@@ -8,6 +8,7 @@
 #include "device_reference.h"
 #include "linux_device_adapter.h"
 #include "rv1106_media.h"
+#include "vision_monitor.h"
 #ifdef APP_WITH_UI
 #include "app_video.h"
 #endif
@@ -218,6 +219,7 @@ finish:
     app_model_stop();
     app_wakeword_shutdown();
     app_recognition_shutdown();
+    vision_monitor_shutdown();
     rv1106_media_shutdown();
 #ifdef APP_WITH_UI
     app_video_stop();

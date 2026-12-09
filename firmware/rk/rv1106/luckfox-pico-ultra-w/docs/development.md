@@ -10,7 +10,7 @@
 
 ## 2. 改一个可以立即试用的功能
 
-打开 [src/ui/app_ui.c](../src/ui/app_ui.c)，找到 `render_menu()`。页面右下方原先放着预留的“视频监测”入口。假设你的产品需要用户经常换网，可以把这个位置改成“Wi-Fi 网络”。
+打开 [src/ui/app_ui.c](../src/ui/app_ui.c)，找到 `render_menu()`。页面右下方放着“视频监测”入口。假设你的产品需要用户经常换网，可以把这个位置改成“Wi-Fi 网络”。
 
 ```diff
 -    button(u.screen,"视频监测",372,570,310,132,BUTTON,navigate_cb,VIDEO_MONITOR);

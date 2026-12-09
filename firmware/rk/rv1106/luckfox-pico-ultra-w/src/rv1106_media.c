@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #endif
 #include "rv1106_media.h"
+#include "vision_camera.h"
 #include "media_black_h264.h"
 #ifdef APP_WITH_UI
 #include "app_video.h"
@@ -82,7 +83,7 @@ typedef struct {
     unsigned prompt_serial; /* g.lock; never reused during process lifetime. */
     int lock_fd, sys, ai_dev, ai_chn, vqe, ao_dev, ao_chn, transitioning;
     atomic_int aed_enabled;
-    int vi_dev, vi_chn, venc, receiving, bound, worker_started;
+    int vi_dev, vi_chn, vision_chn, vision_sys, venc, receiving, bound, worker_started;
     int loopback_saved, rkipc_stopped, rkipc_pid;
     AudioOutputRoute output_route; /* g.lock; one snapshot per physical AO lifetime. */
     char old_loopback[128], rkipc_args[2048], rkipc_exe[512];
@@ -798,7 +799,7 @@ static int validate_rkipc(int pid) {
     return 0;
 }
 
-static int stop_rkipc(void) {
+static int stop_rkipc_with_wait(unsigned attempts) {
     RestoreLease old_lease;
     int result = lease_read(&old_lease);
     if (result < 0) return result;
@@ -816,7 +817,7 @@ static int stop_rkipc(void) {
     }
     g.rkipc_stopped = 1;
     g.rkipc_pid = pid;
-    for (unsigned i = 0; i < 200; ++i) {
+    for (unsigned i = 0; i < attempts; ++i) {
         int live = process_is_live(pid);
         if (live < 0) return live;
         if (!live) {
@@ -827,6 +828,8 @@ static int stop_rkipc(void) {
     }
     return -EBUSY;
 }
+
+static int stop_rkipc(void) { return stop_rkipc_with_wait(200); }
 
 static int restore_rkipc(void) {
     if (!g.rkipc_stopped) return 0;
@@ -1415,13 +1418,120 @@ static void stop_video_hardware(void) {
     if (g.bound) { RK_MPI_SYS_UnBind(&source, &dest); g.bound = 0; }
     if (g.receiving) { RK_MPI_VENC_StopRecvFrame(0); g.receiving = 0; }
     if (g.venc) { RK_MPI_VENC_DestroyChn(0); g.venc = 0; }
-    if (g.vi_chn) { RK_MPI_VI_DisableChn(0, 0); g.vi_chn = 0; }
+    if (g.vi_chn || g.vision_chn) {
+        RK_MPI_VI_DisableChn(0, 0);
+        g.vi_chn = g.vision_chn = 0;
+    }
     if (g.vi_dev) { RK_MPI_VI_DisableDev(0); g.vi_dev = 0; }
     if (g.isp) {
         if (g.isp_started) rk_aiq_uapi2_sysctl_stop(g.isp, false);
         rk_aiq_uapi2_sysctl_deinit(g.isp); g.isp = NULL; g.isp_started = 0;
     }
 }
+static int start_vision_camera(void) {
+    if (g.vision_chn) return 0;
+    int rc = start_isp();
+    if (rc) return rc;
+    if (!g.sys) {
+        CHECK_RK(RK_MPI_SYS_Init());
+        g.sys = g.vision_sys = 1;
+    }
+    VI_DEV_ATTR_S dev = {0};
+    rc = RK_MPI_VI_GetDevAttr(0, &dev);
+    if (rc == RK_ERR_VI_NOT_CONFIG) {
+        CHECK_RK(RK_MPI_VI_SetDevAttr(0, &dev));
+    } else if (rc) return -EIO;
+    CHECK_RK(RK_MPI_VI_EnableDev(0));
+    g.vi_dev = 1;
+    VI_DEV_BIND_PIPE_S pipes = {.u32Num = 1, .PipeId = {0}};
+    CHECK_RK(RK_MPI_VI_SetDevBindPipe(0, &pipes));
+    VI_CHN_ATTR_S channel = {0};
+    channel.stSize.u32Width = VISION_CAMERA_WIDTH;
+    channel.stSize.u32Height = VISION_CAMERA_HEIGHT;
+    channel.stIspOpt.u32BufCount = 3;
+    channel.stIspOpt.enMemoryType = VI_V4L2_MEMORY_TYPE_DMABUF;
+    channel.enPixelFormat = RK_FMT_YUV420SP;
+    channel.enCompressMode = COMPRESS_MODE_NONE;
+    channel.u32Depth = 1;
+    channel.stFrameRate.s32SrcFrameRate = -1;
+    channel.stFrameRate.s32DstFrameRate = -1;
+    CHECK_RK(RK_MPI_VI_SetChnAttr(0, 0, &channel));
+    CHECK_RK(RK_MPI_VI_EnableChn(0, 0));
+    g.vision_chn = 1;
+    return 0;
+}
+
+static void stop_vision_camera(void) {
+    stop_video_hardware();
+    if (g.vision_sys && g.sys && !g.ai_dev && !g.ao_dev) {
+        RK_MPI_SYS_Exit();
+        g.sys = 0;
+    }
+    g.vision_sys = 0;
+}
+
+int rv1106_vision_camera_frame(uint8_t buffer[VISION_NV12_BYTES]) {
+    if (pthread_mutex_trylock(&g.lock)) return -EAGAIN;
+    int rc = -EBUSY;
+    if (g.transitioning || atomic_load(&g.business) > DEVICE_BUSINESS_STREAM || g.vi_chn) goto done;
+    if (stream_sources_active()) {
+        /* An audio-only viewer will not enter the video read path. */
+        if (g.vision_chn) stop_vision_camera();
+        goto done;
+    }
+    if (g.lock_fd < 0) {
+        g.lock_fd = open_media_lock();
+        if (g.lock_fd < 0) { rc = g.lock_fd; g.lock_fd = -1; goto done; }
+        /* Limit how long startup can defer an incoming media lease. */
+        rc = stop_rkipc_with_wait(8);
+        if (rc) {
+            (void)restore_rkipc();
+            close(g.lock_fd);
+            g.lock_fd = -1;
+            if (rc == -EBUSY) rc = -ETIMEDOUT;
+            goto done;
+        }
+    }
+    rc = start_vision_camera();
+    if (rc) {
+        stop_vision_camera();
+        goto done;
+    }
+    VIDEO_FRAME_INFO_S info = {0};
+    /* Keep the lease lock across acquire/copy/release. A call never sees a
+     * borrowed VI buffer. Poll rather than delaying a high-priority lease. */
+    if (RK_MPI_VI_GetChnFrame(0, 0, &info, 0)) { rc = -EAGAIN; goto done; }
+    VIDEO_FRAME_S *frame = &info.stVFrame;
+    size_t stride = frame->u32VirWidth;
+    size_t rows = frame->u32VirHeight;
+    const uint8_t *src = frame->pMbBlk ? RK_MPI_MB_Handle2VirAddr(frame->pMbBlk) : NULL;
+    if (!src || frame->u32Width != VISION_CAMERA_WIDTH || frame->u32Height != VISION_CAMERA_HEIGHT ||
+        frame->enPixelFormat != RK_FMT_YUV420SP || stride < VISION_CAMERA_WIDTH ||
+        stride > 4096 || rows < VISION_CAMERA_HEIGHT || rows > 4096 ||
+        RK_MPI_MB_GetSize(frame->pMbBlk) <
+            (rows + VISION_CAMERA_HEIGHT / 2u - 1u) * stride + VISION_CAMERA_WIDTH) {
+        rc = -EIO;
+    } else {
+        for (size_t y = 0; y < VISION_CAMERA_HEIGHT; y++)
+            memcpy(buffer + y * VISION_CAMERA_WIDTH, src + y * stride, VISION_CAMERA_WIDTH);
+        buffer += VISION_CAMERA_WIDTH * VISION_CAMERA_HEIGHT;
+        src += rows * stride;
+        for (size_t y = 0; y < VISION_CAMERA_HEIGHT / 2; y++)
+            memcpy(buffer + y * VISION_CAMERA_WIDTH, src + y * stride, VISION_CAMERA_WIDTH);
+        rc = 0;
+    }
+    if (RK_MPI_VI_ReleaseChnFrame(0, 0, &info) && !rc) rc = -EIO;
+done:
+    pthread_mutex_unlock(&g.lock);
+    return rc;
+}
+
+void rv1106_vision_camera_close(void) {
+    pthread_mutex_lock(&g.lock);
+    if (!g.transitioning && g.vision_chn) stop_vision_camera();
+    pthread_mutex_unlock(&g.lock);
+}
+
 static void stop_hardware(void) {
     g.transitioning=1;
     atomic_store(&g.ai_output_ready,0);
@@ -1456,6 +1566,7 @@ static void stop_hardware(void) {
     if (g.sys) (void)output_route_restore();
     if (g.loopback_saved) { RK_MPI_AMIX_SetControl(0, "I2STDM Digital Loopback Mode", g.old_loopback); g.loopback_saved = 0; }
     if (g.sys) { RK_MPI_SYS_Exit(); g.sys = 0; }
+    g.vision_sys = 0;
     atomic_store(&hub.playback_block,0);
     g.playback_prepared_resource=g.playback_prepared_generation=0;
     g.transitioning=0;pthread_cond_broadcast(&g.transition_done);
@@ -1539,6 +1650,7 @@ static int acquire(void *context, DeviceBusiness business) {
     int result = -EBUSY;
     if(g.transitioning)goto done;
     if (atomic_load(&g.business)) goto done;
+    if (g.vision_chn) stop_vision_camera();
     result = 0;
     if (g.lock_fd < 0) {
         g.lock_fd = open_media_lock();
@@ -1793,6 +1905,7 @@ static int next_video(void *context, void *handle, int force_key, DeviceMediaPac
     int result = -EPERM;
     if (g.transitioning || atomic_load(&g.business) != source->business || g.lock_fd < 0) goto done;
     if ((result = capture_owner(source))) goto done;
+    if (g.vision_chn) stop_vision_camera();
     if ((result = start_isp())) { if(source->business==DEVICE_BUSINESS_AI)stop_video_hardware();else stop_hardware(); goto done; }
     if (!g.sys) { result = RK_MPI_SYS_Init() ? -EIO : 0; if (result) { if(source->business==DEVICE_BUSINESS_AI)stop_video_hardware();else stop_hardware(); goto done; } g.sys = 1; }
     result = start_video();

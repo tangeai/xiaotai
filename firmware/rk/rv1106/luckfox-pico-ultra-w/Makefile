@@ -10,6 +10,8 @@ TIRTC ?= $(abspath ../tirtc-rv1103)
 BUILD ?= build
 UI ?= 1
 KWS ?= 0
+# Optional official RKNN SDK headers. Runtime is supplied by the board image.
+RKNN_INCLUDE ?=
 KWS_RUNTIME ?= $(CURDIR)/.deps/kws-runtime
 # Use CPU/NEON by default. The optional CMA/RGA path handles the rotated
 # 320x240 downlink in the 720x512 call viewport.
@@ -32,6 +34,9 @@ SOURCES := $(filter-out src/kws_model_stub.c,$(SOURCES))
 SOURCES += src/services/kws_features.c src/services/wakeword_service.c
 endif
 SOURCES += src/platform/video_rga.c
+ifneq ($(strip $(RKNN_INCLUDE)),)
+CPPFLAGS += -DAPP_WITH_RKNN=1 -isystem $(RKNN_INCLUDE)
+endif
 ifeq ($(VIDEO_RGA),1)
 CPPFLAGS += -DAPP_VIDEO_RGA=1 -I$(RGA_DIR)/include/rga
 LDLIBS += -L$(RGA_DIR)/lib -lrga
@@ -80,7 +85,7 @@ $(BUILD)/luckfox-tirtc: $(OBJECTS) $(TIRTC)/lib/libTiRTC.a $(KWS_LIBRARY)
 	$(APP_LINKER) $(APP_LINK_FLAGS) -o $@ $(OBJECTS) $(LDLIBS)
 	@python3 -c 'import hashlib, json, os, pathlib, sys; print(json.dumps({ \
 		"app_version": os.environ["RV_APP_VERSION"], "app_sha256": hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest(), \
-		"wakeword": $(if $(filter 1,$(KWS)),True,False)}))' "$@" > $(BUILD)/features.json.tmp
+		"wakeword": $(if $(filter 1,$(KWS)),True,False), "vision_rknn": $(if $(strip $(RKNN_INCLUDE)),True,False)}))' "$@" > $(BUILD)/features.json.tmp
 	@mv $(BUILD)/features.json.tmp $(BUILD)/features.json
 $(BUILD)/tirtcctl: $(BUILD)/luckfox-tirtc
 	ln -sf luckfox-tirtc $@

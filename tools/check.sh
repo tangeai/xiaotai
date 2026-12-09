@@ -84,6 +84,8 @@ python3 "$repo_dir/tools/tests/test_esp_ai_playout.py"
 python3 "$repo_dir/tools/tests/test_esp_uplink_freshness.py"
 python3 "$repo_dir/tools/tests/test_serial_command_parity.py"
 python3 "$repo_dir/tools/tests/test_media_queue_policy.py"
+python3 "$repo_dir/tools/tests/test_rv1106_vision_flame.py"
+python3 "$repo_dir/tools/tests/test_rv1106_vision_rules.py"
 python3 "$repo_dir/tools/tests/test_bk_ai_timing.py"
 # AI audio timestamps plus INFO/DEBUG filtering through the public logger.
 python3 "$repo_dir/tools/tests/test_bk_audio_timing.py"
