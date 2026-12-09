@@ -757,17 +757,19 @@ static bool suspend_mqtt_for_external_connect(void)
 
 static void resume_mqtt_after_external_connect(void)
 {
-    if (!s_mqtt_suspended_for_connect && !s_external_reserve_deferred) {
-        return;
-    }
     const starter_runtime_state_t state = session_state();
     const bool native_voice_call = !s_call_wechat && !s_call_video &&
         (state == STARTER_RUNTIME_CALL_CONNECTING || state == STARTER_RUNTIME_CALL_ACTIVE);
     if (native_voice_call) {
         /* Keep the released internal block available to the live call's Wi-Fi DMA.
          * MQTT still resumes for the active device call's control messages. */
-        s_external_reserve_deferred = s_external_connect_reserve == NULL;
+        if (s_external_connect_reserve != NULL) {
+            heap_caps_free(s_external_connect_reserve);
+            s_external_connect_reserve = NULL;
+        }
+        s_external_reserve_deferred = true;
     } else {
+        if (!s_mqtt_suspended_for_connect && !s_external_reserve_deferred) return;
         const esp_err_t reserve_err = starter_runtime_arm_external_connect_reserve();
         if (reserve_err != ESP_OK) {
             s_mqtt_resume_due_ms = now_ms() + 1000;

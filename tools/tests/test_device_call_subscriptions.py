@@ -32,7 +32,7 @@ static bool s_call_video,s_call_wechat,s_external_reserve_deferred;
 static bool s_mqtt_suspended_for_connect=true;
 static int64_t s_mqtt_resume_due_ms;
 static void *s_external_connect_reserve;
-static unsigned reserved,resumed;
+static unsigned reserved,resumed,released;
 static int reserve_error;
 static int64_t now_ms(void){return 200;}
 static int starter_runtime_arm_external_connect_reserve(void){
@@ -41,6 +41,7 @@ static int starter_runtime_arm_external_connect_reserve(void){
     return reserve_error;
 }
 static int platform_client_resume_mqtt_after_realtime(void){resumed++;return 0;}
+static void heap_caps_free(void *ptr){assert(ptr==&reserved);released++;}
 ''' + function(source, "resume_mqtt_after_external_connect") + r'''
 int main(void){
     /* The mixed-page HIL callee has already released 17 KiB for this connection. */
@@ -58,6 +59,14 @@ int main(void){
     resume_mqtt_after_external_connect();
     assert(reserved==2 && s_external_connect_reserve && !s_external_reserve_deferred);
     assert(resumed==1 && !s_mqtt_resume_due_ms);
+    /* The inbound P2P transport used by a native caller did not suspend MQTT. */
+    state=STARTER_RUNTIME_CALL_CONNECTING;
+    resume_mqtt_after_external_connect();
+    assert(released==1 && !s_external_connect_reserve && s_external_reserve_deferred);
+    assert(resumed==1);
+    state=STARTER_RUNTIME_WAITING;
+    resume_mqtt_after_external_connect();
+    assert(reserved==3 && s_external_connect_reserve && !s_external_reserve_deferred);
     for (int video=0;video<=1;video++) {
         state=STARTER_RUNTIME_CALL_CONNECTING;
         s_call_video=video;
@@ -67,7 +76,7 @@ int main(void){
         resume_mqtt_after_external_connect();
         assert(s_external_connect_reserve && !s_external_reserve_deferred);
     }
-    assert(reserved==4 && resumed==3);
+    assert(reserved==5 && resumed==3);
 }
 ''')
 
