@@ -1,4 +1,4 @@
-"""Replay the ESP32-S3 boot camera probe and change-only OLED page output."""
+"""Replay the ESP32-S3 deferred camera startup and change-only OLED page output."""
 
 import unittest
 

@@ -27,6 +27,13 @@ class BoardRegistryTest(unittest.TestCase):
                               cmake.read_text())
         self.assertFalse(catalog)
 
+    def test_layout_registry_matches_manifest_schema(self):
+        root = Path(__file__).resolve().parents[2]
+        profiles = json.loads((root / "product/interaction/profiles.json").read_text())
+        schema = json.loads((root / "boards/schema/board.schema.json").read_text())
+        variant = schema["properties"]["variants"]["items"]["properties"]
+        self.assertEqual(set(profiles["layouts"]), set(variant["layout_profile"]["enum"]))
+
     def test_layout_requires_matching_font_size(self):
         for size in (None, 24, True, '16'):
             with self.subTest(size=size):
