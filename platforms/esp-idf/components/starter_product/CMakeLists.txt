@@ -123,6 +123,7 @@ if(CONFIG_STARTER_DUAL_SCRIPT_APP)
             set(scene_source "${CMAKE_CURRENT_BINARY_DIR}/aquarium_scene.lua")
             set(scene_chunk "${CMAKE_CURRENT_BINARY_DIR}/aquarium_scene.luac")
             set(scene_core "${XIAOTAI_REPO_ROOT}/product/src/xiaotai_script_scene.c")
+            set(scene2d_core "${XIAOTAI_REPO_ROOT}/product/src/xiaotai_scene2d.c")
             add_custom_command(OUTPUT "${scene_chunk}"
                 COMMAND "${PYTHON}" "${scene_generator}" "${CMAKE_CURRENT_BINARY_DIR}/scene-data.inc"
                     --lua-asset "${scene_source}"
@@ -130,8 +131,9 @@ if(CONFIG_STARTER_DUAL_SCRIPT_APP)
                 DEPENDS "${script_luac}" "${scene_generator}" "${checkpoint_source}"
                 VERBATIM)
             target_add_binary_data(${COMPONENT_LIB} "${scene_chunk}" BINARY)
-            target_sources(${COMPONENT_LIB} PRIVATE "${scene_core}")
-            set_source_files_properties("${scene_core}" PROPERTIES COMPILE_OPTIONS "-O2")
+            target_sources(${COMPONENT_LIB} PRIVATE "${scene_core}" "${scene2d_core}")
+            target_compile_definitions(${COMPONENT_LIB} PRIVATE CONFIG_STARTER_SCRIPT_HYBRID_AQUARIUM=1)
+            set_source_files_properties("${scene_core}" "${scene2d_core}" PROPERTIES COMPILE_OPTIONS "-O2")
         else()
             list(APPEND checkpoint_roles render)
         endif()

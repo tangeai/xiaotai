@@ -1180,13 +1180,24 @@ static bool service_steady_frame(void)
     return s_has_frame;
 }
 
+#ifdef CONFIG_STARTER_SCRIPT_HYBRID_AQUARIUM
+#include "starter_script_hybrid.inc"
+#endif
+
 static void poll_script_handoff(lv_timer_t *timer)
 {
     if (s_canvas && s_script_task==xTaskGetCurrentTaskHandle()) {
         if (s_loading && !s_script_paused)
             (void)finish_startup();
-        else if (!s_loading)
+        else if (!s_loading) {
+#ifdef CONFIG_STARTER_SCRIPT_HYBRID_AQUARIUM
+            if (s_checkpoint_entry) {
+                if (atomic_load(&s_loader)==SCRIPT_FRAME_READY)
+                    scene2d_receive_lua_tick(now_us(NULL));
+            } else
+#endif
             (void)service_steady_frame();
+        }
     }
     if (s_canvas && s_loading) return;
     const unsigned stage=atomic_load(&s_loader);
@@ -1199,6 +1210,9 @@ bool starter_script_step(void)
     if (!s_canvas) return false;
     if (s_script_task!=xTaskGetCurrentTaskHandle()) return s_has_frame;
     if (s_loading) return finish_startup();
+#ifdef CONFIG_STARTER_SCRIPT_HYBRID_AQUARIUM
+    if (s_checkpoint_entry) return scene2d_hybrid_step();
+#endif
     if (!service_steady_frame()) return false;
     const uint64_t now=now_us(NULL);
 #ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM

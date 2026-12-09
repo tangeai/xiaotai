@@ -1,0 +1,247 @@
+#include "xiaotai_scene2d.h"
+#include "xiaotai_script_scene.h"
+#include "xiaotai_script_engine.h"
+#include "lua.h"
+#include "lauxlib.h"
+#include "lualib.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static uint64_t s_now_us = 1000000ULL;
+static uint64_t mock_clock(void *u) { (void)u; return s_now_us; }
+static uint64_t mock_cpu(void *u) { (void)u; return 1800ULL; }
+
+static void test_car_game_reuse(const char *car_lua_path)
+{
+    enum { TAG_PLAYER = 1, TAG_OBSTACLE = 2, SPR_CAR = 0, SPR_OBS = 1 };
+    scene2d_runtime_t rt;
+    scene2d_init(&rt, 200, 200); /* 5 Hz Lua tick */
+
+    /* Register car & obstacle sprites and scrolling road background. */
+    assert(scene2d_register_sprite(&rt, SPR_CAR, &(scene2d_sprite_t){
+        .part_count = 2,
+        .parts = {
+            {-10, -14, 20, 28, 0x38bdf8, true},
+            {-8, -8, 16, 8, 0xe0f2fe, false},
+        },
+        .anim_dy = {0, 1, 0, -1},
+    }));
+    assert(scene2d_register_sprite(&rt, SPR_OBS, &(scene2d_sprite_t){
+        .part_count = 1,
+        .parts = {{-12, -10, 24, 20, 0xef4444, true}},
+    }));
+    assert(scene2d_set_bg_layer(&rt, 0, &(scene2d_bg_layer_t){
+        .active = true, .x = 40, .y = 0, .w = 224, .h = 192,
+        .color = 0x1e293b, .stripe_color = 0xfacc15,
+        .stripe_w = 6, .stripe_h = 20, .stripe_spacing = 40,
+        .scroll_vy_q8 = 120 * 256,
+    }));
+    assert(scene2d_register_hook(&rt, &(scene2d_feedback_hook_t){
+        .kind = SCENE2D_HOOK_STEER_TAG, .target_tag = TAG_PLAYER, .param_vx_q8 = 240 * 256,
+    }));
+    scene2d_watch_overlap(&rt, TAG_PLAYER, TAG_OBSTACLE);
+    assert(scene2d_set_timer(&rt, 0, 77, 100));
+
+    /* Load real Lua 5.4 car_demo.lua (sandboxed core, zero stdlib required) */
+    lua_State *L = luaL_newstate();
+    assert(L);
+    assert(luaL_dofile(L, car_lua_path) == LUA_OK);
+
+    /* Initial versioned snapshot (v1) */
+    scene2d_snapshot_t snap = {.version = SCENE2D_VERSION, .seq = 1, .timestamp_ms = 0, .entity_count = 2, .hud_count = 1};
+    snap.entities[0] = (scene2d_entity_t){
+        .id = 1, .tag = TAG_PLAYER, .layer = 2, .sprite_id = SPR_CAR, .visible = true,
+        .x_q8 = 152 << 8, .y_q8 = 150 << 8, .scale_q8 = 256, .w = 20, .h = 28,
+        .anim_speed_q8 = 8 * 256, .motion = SCENE2D_MOTION_STATIC,
+        .bounds_mode = SCENE2D_BOUNDS_CLAMP, .min_x = 56, .min_y = 20, .max_x = 248, .max_y = 172,
+    };
+    snap.entities[1] = (scene2d_entity_t){
+        .id = 2, .tag = TAG_OBSTACLE, .layer = 1, .sprite_id = SPR_OBS, .visible = true,
+        .x_q8 = 152 << 8, .y_q8 = 20 << 8, .vy_q8 = 100 * 256, .scale_q8 = 256, .w = 24, .h = 20,
+        .motion = SCENE2D_MOTION_LINEAR,
+        .bounds_mode = SCENE2D_BOUNDS_WRAP, .min_x = 56, .min_y = 10, .max_x = 248, .max_y = 188,
+    };
+    snap.hud[0] = (scene2d_hud_text_t){.active = true, .x = 8, .y = 6, .color = 0xffffff, .text = "SCR:0 HIT:0"};
+    assert(scene2d_apply_snapshot(&rt, &snap));
+
+    /* Verify bad snapshot version rejected */
+    scene2d_snapshot_t bad = snap;
+    bad.version = 99;
+    assert(!scene2d_apply_snapshot(&rt, &bad));
+
+    /* Simulate 60 host frames (2 seconds at 30 FPS) with Lua running only at 5 Hz (every 6th frame). */
+    bool steered_in_one_frame = false;
+    int total_hits = 0;
+    unsigned timer_events = 0;
+    lua_app_frame_t frame = {0};
+    for (unsigned f = 1; f <= 60; ++f) {
+        const uint32_t now_ms = f * 33U;
+        if (f == 10) {
+            /* Player taps x=96 between Lua ticks -> immediate 1-frame steering response! */
+            const int32_t before_x = rt.entities[0].x_q8 >> 8;
+            scene2d_on_touch(&rt, 96, 150, now_ms);
+            scene2d_step_host(&rt, 33);
+            const int32_t after_x = rt.entities[0].x_q8 >> 8;
+            assert(after_x < before_x); /* steered left on the VERY FIRST host frame! */
+            steered_in_one_frame = true;
+        } else {
+            scene2d_step_host(&rt, 33);
+        }
+        assert(scene2d_render_frame(&rt, &frame));
+        assert(frame.count >= 4 && frame.text_count == 1);
+
+        if (f == 25) {
+            /* Steer back to x=152 to collide with obstacle coming down center lane */
+            scene2d_on_touch(&rt, 152, 150, now_ms);
+        }
+
+        if (f % 6 == 0) {
+            /* Low-frequency 5 Hz Lua tick consumes queued host events */
+            lua_getglobal(L, "step");
+            lua_pushinteger(L, now_ms);
+            lua_newtable(L);
+            int idx = 1;
+            scene2d_event_t ev;
+            while (scene2d_pop_event(&rt, &ev)) {
+                if (ev.kind == SCENE2D_EV_TIMER) ++timer_events;
+                lua_newtable(L);
+                const char *kname = ev.kind == SCENE2D_EV_TOUCH ? "touch"
+                    : ev.kind == SCENE2D_EV_OVERLAP ? "overlap"
+                    : ev.kind == SCENE2D_EV_OUT_OF_BOUNDS ? "oob"
+                    : ev.kind == SCENE2D_EV_REACHED_TARGET ? "target" : "timer";
+                lua_pushstring(L, kname); lua_setfield(L, -2, "kind");
+                lua_pushinteger(L, ev.entity_a); lua_setfield(L, -2, "entity");
+                lua_pushinteger(L, ev.x); lua_setfield(L, -2, "x");
+                lua_pushinteger(L, ev.y); lua_setfield(L, -2, "y");
+                lua_rawseti(L, -2, idx++);
+            }
+            assert(lua_pcall(L, 2, 1, 0) == LUA_OK);
+            lua_getfield(L, -1, "hud");
+            const char *hud = lua_tostring(L, -1);
+            strncpy(snap.hud[0].text, hud, sizeof(snap.hud[0].text) - 1);
+            lua_pop(L, 1);
+            lua_getfield(L, -1, "hits");
+            total_hits = (int)lua_tointeger(L, -1);
+            lua_pop(L, 1);
+            lua_getfield(L, -1, "obs_x");
+            int32_t ox = (int32_t)lua_tointeger(L, -1);
+            lua_pop(L, 1);
+            lua_getfield(L, -1, "obs_y");
+            int32_t oy = (int32_t)lua_tointeger(L, -1);
+            lua_pop(L, 2);
+
+            snap.seq = f;
+            snap.timestamp_ms = now_ms;
+            snap.entities[0] = rt.entities[0]; /* preserve steered car transform */
+            snap.entities[1] = rt.entities[1];
+            if (oy == 16) { snap.entities[1].x_q8 = ox << 8; snap.entities[1].y_q8 = oy << 8; }
+            assert(scene2d_apply_snapshot(&rt, &snap));
+        }
+    }
+    assert(steered_in_one_frame && total_hits >= 1 && timer_events >= 10);
+    lua_close(L);
+    printf("car_demo Lua 5Hz + C 30FPS host: 1-frame steer=ok hits=%d timers=%u hud=\"%s\"\n",
+           total_hits, timer_events, snap.hud[0].text);
+}
+
+static void test_aquarium_hybrid_and_exactly_once(const char *business_luac, const char *scene_luac)
+{
+    /* Load real bundled rev.6 aquarium business + SCN1 scene asset */
+    static char bbytes[8192], sbytes[16384];
+    FILE *fb = fopen(business_luac, "rb"), *fs = fopen(scene_luac, "rb");
+    assert(fb && fs);
+    size_t blen = fread(bbytes, 1, sizeof(bbytes), fb);
+    size_t slen = fread(sbytes, 1, sizeof(sbytes), fs);
+    assert(blen > 0 && slen > 0 && !fclose(fb) && !fclose(fs));
+
+    lua_app_package_t pkg = {
+        .source = bbytes, .length = blen, .builtin_bytecode = true,
+        .engine = SCRIPT_HOST_LUA, .rtc = true, .permissions = SCRIPT_HOST_RTC,
+    };
+    script_engine_t eng = {.checkpoint_role = LUA_APP_CHECKPOINT_BUSINESS, .probe_cpu = mock_cpu};
+    assert(script_engine_open(&eng, &pkg, mock_clock, NULL, NULL, NULL) == LUA_APP_OK);
+
+    scene_plan_t plan = {0};
+    assert(script_scene_load(&plan, eng.lua.vm, sbytes, slen) == LUA_APP_OK);
+
+    /* Non-empty rev.6 save compatibility: {4, 123, 0, 0} */
+    int32_t saved[LUA_APP_SAVE_WORDS] = {4, 123, 0, 0};
+    lua_app_checkpoint_t committed = {.version = LUA_APP_CHECKPOINT_VERSION};
+    lua_app_checkpoint_t proposal = {0};
+    lua_app_frame_t effects = {0}, rendered = {0};
+    script_frame_timing_t timing = {0};
+    lua_app_input_t in = {.x = -1, .y = -1, .remote = -1, .lifecycle = SCRIPT_START, .authorized = true};
+    assert(script_engine_checkpoint_step(&eng, &in, saved, &committed, &proposal, &effects,
+                                         s_now_us + SCRIPT_PUBLISH_US, &timing) == LUA_APP_OK);
+    assert(effects.state[0] == 4 && effects.state[1] >= 123); /* non-empty save cold-read intact */
+    committed = proposal;
+    memcpy(saved, effects.state, sizeof(saved));
+
+    /* Initialize generic scene2d runtime with data-driven word bindings */
+    scene2d_runtime_t rt;
+    scene2d_init(&rt, SCENE2D_IDLE_TICK_MS, SCENE2D_BUSY_TICK_MS);
+    scene2d_bind_word_track(&rt, 0, 1, 2, 3, 38, 14, 266, 154);
+    scene2d_bind_word_track(&rt, 1, 37, 38, 39, 38, 14, 266, 154);
+    scene2d_bind_word_clock(&rt, 4, 8, 10, 450U);
+    scene2d_register_hook(&rt, &(scene2d_feedback_hook_t){.kind = SCENE2D_HOOK_SPAWN_AT_TOUCH, .ttl_ms = 450U});
+    scene2d_commit_words(&rt, &committed, 0);
+
+    /* Simulate late Lua tick (300 ms delay): C host keeps animating 10 frames smoothly with zero Lua calls */
+    lua_app_checkpoint_t prev_interp = {0}, interp = {0};
+    unsigned moving_frames = 0;
+    for (unsigned f = 1; f <= 10; ++f) {
+        const uint32_t now_ms = f * 33U;
+        if (f == 3) {
+            /* Touch during late Lua tick -> immediate local pellet feedback on same frame! */
+            scene2d_on_touch(&rt, 120, 60, now_ms);
+        }
+        scene2d_synthesize_words(&rt, now_ms, &interp);
+        if (f == 3) assert(interp.words[8] != 0); /* optimistic pellet visible immediately (<33 ms) */
+        assert(script_scene_render(&plan, &interp, &in, &rendered));
+        assert(rendered.count > 10);
+        if (f > 1 && interp.words[4] != prev_interp.words[4]) ++moving_frames;
+        prev_interp = interp;
+    }
+    assert(moving_frames == 9);
+
+    /* Exactly-once ledger settlement for feed + RTC ticket across a late/discarded tick */
+    script_checkpoint_pending_t ledger = {0};
+    const script_frame_scope_t sc_late = {10, 1, 6, 1}, sc_ok = {11, 1, 6, 1};
+    lua_app_input_t feed_mic = {.x = 120, .y = 60, .remote = -1, .lifecycle = SCRIPT_RESUME,
+                                .authorized = true, .intent = LUA_APP_UNMUTE, .consent = 7, .session = 7, .phase = 4, .ms = 350};
+    assert(script_checkpoint_offer(&ledger, sc_late, &feed_mic, s_now_us + SCRIPT_PUBLISH_US));
+    /* Late tick arrives past 146 ms -> discarded uncommitted, input NOT lost */
+    assert(script_checkpoint_discard_unsent(&ledger, sc_late));
+    assert(ledger.phase == SCRIPT_CHECKPOINT_EMPTY);
+
+    /* Next Lua tick commits feed + unmute exactly once */
+    s_now_us += 200000ULL;
+    assert(script_checkpoint_offer(&ledger, sc_ok, &feed_mic, s_now_us + SCRIPT_PUBLISH_US));
+    assert(script_engine_checkpoint_step(&eng, &feed_mic, saved, &committed, &proposal, &effects,
+                                         s_now_us + SCRIPT_PUBLISH_US, &timing) == LUA_APP_OK);
+    assert(script_checkpoint_commit(&ledger, sc_ok, sc_ok, s_now_us + 4000ULL,
+                                    &proposal, &committed, &effects));
+    /* Duplicate commit of same scope rejected */
+    assert(!script_checkpoint_commit(&ledger, sc_ok, sc_ok, s_now_us + 5000ULL,
+                                     &proposal, &committed, &effects));
+    scene2d_commit_words(&rt, &committed, 350);
+    assert(!rt.feedback_point_active); /* optimistic pellet reconciled with Lua snapshot */
+    assert(effects.request.action == LUA_APP_UNMUTE && effects.request.handle == 7 && effects.request.ticket);
+    assert(script_checkpoint_receipt(&ledger, sc_ok, SCRIPT_CHECKPOINT_RTC, effects.request.ticket, true));
+    assert(!script_checkpoint_receipt(&ledger, sc_ok, SCRIPT_CHECKPOINT_RTC, effects.request.ticket, true));
+    assert(script_checkpoint_retire(&ledger, s_now_us + 6000ULL));
+
+    script_engine_close(&eng);
+    printf("aquarium rev.6 hybrid: save=%d/%d moving_during_late=%u immediate_pellet=ok exactly_once_unmute=ok\n",
+           effects.state[0], effects.state[1], moving_frames);
+}
+
+int main(int argc, char **argv)
+{
+    assert(argc == 4);
+    test_car_game_reuse(argv[1]);
+    test_aquarium_hybrid_and_exactly_once(argv[2], argv[3]);
+    return 0;
+}

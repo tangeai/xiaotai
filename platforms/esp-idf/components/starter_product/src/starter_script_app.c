@@ -29,6 +29,11 @@
 #ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
 #include "xiaotai_script_scene.h"
 #endif
+#ifdef CONFIG_STARTER_SCRIPT_HYBRID_AQUARIUM
+#include "xiaotai_scene2d.h"
+static EXT_RAM_BSS_ATTR scene2d_runtime_t s_scene2d;
+static void scene2d_seed_package_tracks(const lua_app_checkpoint_t *initial);
+#endif
 #include "starter_runtime.h"
 #include "starter_script_profile.h"
 #define SCRIPT_NAMESPACE "scriptdual"
@@ -79,7 +84,11 @@ typedef struct {
     uint32_t entry, package, session, touch;
     unsigned runtime_state;
 } script_startup_input_t;
+#ifdef XIAOTAI_SCRIPT_LUA_ONLY
+static EXT_RAM_BSS_ATTR script_startup_input_t s_startup_input;
+#else
 static script_startup_input_t s_startup_input;
+#endif
 
 typedef struct {
     script_frame_scope_t scope;
@@ -105,7 +114,11 @@ typedef struct {
     unsigned replay_index;
 #endif
 } script_frame_job_t;
+#ifdef XIAOTAI_SCRIPT_LUA_ONLY
+static EXT_RAM_BSS_ATTR script_frame_job_t s_frame_job;
+#else
 static script_frame_job_t s_frame_job;
+#endif
 static uint32_t s_frame_sequence;
 /* One owner in each stage. The queue cannot be reused before worker release.
  * Stamps are microseconds since submission plus one; zero means unobserved. */
@@ -1373,7 +1386,14 @@ esp_err_t starter_script_init(void)
     if (!s_save_reads) s_save_reads=xQueueCreateWithCaps(1,sizeof(script_save_request_t),mail_caps);
     if (!s_save_replies) s_save_replies=xQueueCreateWithCaps(1,sizeof(script_save_reply_t),mail_caps);
     if (!s_save_reads || !s_save_replies) return ESP_ERR_NO_MEM;
-#ifdef XIAOTAI_SCRIPT_LUA_ONLY
+#ifdef CONFIG_STARTER_SCRIPT_HYBRID_AQUARIUM
+    /* Single unpinned Lua logic lane: FreeRTOS places it on Core 1 while idle
+     * (Voicute on Core 0) and on Core 0 during active TiRTC calls (Voicute paused,
+     * audio on Core 1), with zero extra TCB or stack overhead. */
+    if (!s_loader_task && xTaskCreateWithCaps(script_loader,"script_load",SCRIPT_STACK_BYTES,
+            NULL,tskIDLE_PRIORITY+1,&s_loader_task,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)!=pdPASS)
+        return ESP_ERR_NO_MEM;
+#elif defined(XIAOTAI_SCRIPT_LUA_ONLY)
     /* Keep the Lua worker below media priority and off the LVGL core. */
     if (!s_loader_task && xTaskCreatePinnedToCoreWithCaps(script_loader,"script_load",SCRIPT_STACK_BYTES,
             NULL,tskIDLE_PRIORITY+1,&s_loader_task,1,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)!=pdPASS)
@@ -1789,6 +1809,9 @@ static bool finish_startup(void)
 #ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
     if (s_checkpoint_entry) {
         s_checkpoint_scene=s_checkpoint_proposal;
+#ifdef CONFIG_STARTER_SCRIPT_HYBRID_AQUARIUM
+        scene2d_seed_package_tracks(&s_checkpoint_scene);
+#endif
         starter_runtime_aquarium_script_mount(s_script_entry,s_cached[s_route].generation,s_checkpoint_first_sequence);
     }
 #endif
@@ -2024,6 +2047,12 @@ void starter_script_pointer(lv_event_t *event)
         }
     }
     (void)script_host_push_touch(&s_touch_queue,touch);
+#ifdef CONFIG_STARTER_SCRIPT_HYBRID_AQUARIUM
+    if (s_checkpoint_entry && touch.click && inside) {
+        const uint32_t now_ms=(uint32_t)(((now_us(NULL)-s_started_us)/1000U)%INT32_MAX);
+        scene2d_on_touch(&s_scene2d,(int16_t)x,(int16_t)y,now_ms);
+    }
+#endif
 }
 #endif
 
@@ -2319,7 +2348,8 @@ bool starter_script_consent(lua_app_action_t action, uint32_t handle)
 #endif
     if (!handle || !s_canvas || !s_program.rtc || !s_channel || !s_channel->control) return false;
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
-    if (s_last_consent.action==action && s_last_consent.handle==handle) return true;
+    if (action!=LUA_APP_MUTE && action!=LUA_APP_UNMUTE &&
+        s_last_consent.action==action && s_last_consent.handle==handle) return true;
     if (s_input.intent!=LUA_APP_NO_ACTION)
         return s_input.intent==action && s_input.consent==handle;
 #else
