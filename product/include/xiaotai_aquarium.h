@@ -98,7 +98,7 @@ typedef struct {
     uint32_t growth_clock, growth_seq, growth_received, exit_deadline;
     uint16_t guest_eaten, remote_host_eaten;
     uint8_t growth_offers;
-    bool growth_enabled, growth_peer, growth_synced, quitting, solo_call;
+    bool growth_enabled, growth_peer, growth_synced, quitting, solo_call, follows_call;
 } aquarium_t;
 typedef struct {
     aquarium_scene_t scene;

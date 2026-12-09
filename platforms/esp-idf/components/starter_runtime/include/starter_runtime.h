@@ -23,6 +23,8 @@ typedef enum {
     STARTER_AQUARIUM_MIC, STARTER_AQUARIUM_FEED, STARTER_AQUARIUM_CANCEL
 } starter_aquarium_action_t;
 esp_err_t starter_runtime_aquarium_action(starter_aquarium_action_t action, uint8_t argument);
+/** Display the specified established device voice call through the local aquarium. */
+esp_err_t starter_runtime_aquarium_follow_call(uint32_t generation);
 esp_err_t starter_runtime_aquarium_decision(bool accept, uint32_t approval_generation);
 esp_err_t starter_runtime_aquarium_microphone(uint32_t visit_generation, bool mute_only);
 #ifdef CONFIG_STARTER_LUA_APP

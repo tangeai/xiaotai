@@ -1518,14 +1518,12 @@ static void on_action(lv_event_t *event)
 #ifdef CONFIG_STARTER_AQUARIUM
         const bool from_aquarium = s_aqua_contact_origin;
         s_aqua_contact_origin = false;
-        if (!video && from_aquarium && s_selected_target.source == STARTER_CONTACT_DEVICE &&
-            starter_runtime_aquarium_visit_target(&s_selected_target) == ESP_OK) {
+        if (starter_runtime_call_target(&s_selected_target, video) == ESP_OK &&
+            !video && from_aquarium && s_selected_target.source == STARTER_CONTACT_DEVICE)
             s_page = PAGE_AQUARIUM;
-        } else
+#else
+        (void)starter_runtime_call_target(&s_selected_target, video);
 #endif
-        {
-            (void)starter_runtime_call_target(&s_selected_target, video);
-        }
     } else if (action >= ACTION_CONTACT_CALL_BASE &&
                action < ACTION_CONTACT_CALL_BASE + STARTER_PRODUCT_CONTACTS_MAX) {
         s_selected_contact = (uint8_t)(action - ACTION_CONTACT_CALL_BASE);
@@ -3872,6 +3870,28 @@ static void update_ota_notice(void)
     }
 }
 
+#ifdef CONFIG_STARTER_AQUARIUM
+static bool aqua_restore_connected_call(starter_runtime_status_t runtime,
+                                        const starter_runtime_product_snapshot_t *product)
+{
+    if (s_page != PAGE_CALL || s_call_return_page != PAGE_AQUARIUM ||
+        runtime.state != STARTER_RUNTIME_CALL_ACTIVE || product->call_wechat ||
+        product->call_video)
+        return false;
+    aquarium_view_t aquarium;
+    if (!starter_runtime_aquarium_snapshot(&aquarium) || aquarium.phase != AQUARIUM_ACTIVE) {
+        static uint32_t requested_generation;
+        if (requested_generation != runtime.session_generation &&
+            starter_runtime_aquarium_follow_call(runtime.session_generation) == ESP_OK)
+            requested_generation = runtime.session_generation;
+        return false;
+    }
+    s_page = PAGE_AQUARIUM;
+    render_page();
+    return true;
+}
+#endif
+
 static void product_tick(lv_timer_t *timer)
 {
     const int64_t refresh_started_us = esp_timer_get_time();
@@ -4043,12 +4063,13 @@ static void product_tick(lv_timer_t *timer)
         s_page = PAGE_AI_CHAT;
         render_page();
     }
+    const bool restored_aquarium = call_now && aqua_restore_connected_call(runtime, &product);
     bool aquarium_open = starter_runtime_aquarium_snapshot(&s_aqua_latest_view);
     bool aquarium_pending = aquarium_open && s_aqua_latest_view.phase == AQUARIUM_PENDING;
-    bool aquarium_call = s_page == PAGE_AQUARIUM && aquarium_open &&
+    bool aquarium_call = restored_aquarium || (s_page == PAGE_AQUARIUM && aquarium_open &&
         !product.call_video &&
         s_aqua_latest_view.phase != AQUARIUM_HOME &&
-        (!aquarium_pending || s_aqua_latest_view.approval_generation);
+        (!aquarium_pending || s_aqua_latest_view.approval_generation));
     if (aquarium_pending && !aquarium_call && !product.call_video) call_now = false;
     if (aquarium_call) {
         s_call_ring_kind=CALL_RING_NONE;

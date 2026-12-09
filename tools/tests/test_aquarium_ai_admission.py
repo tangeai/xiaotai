@@ -36,7 +36,8 @@ insertions = [
     extract(aqua, "aqua_action aqua_voice_only_due aqua_tick"),
     ui[ui.index("    bool pending=aqua_has_approval"):ui.index("    set_object_visible(s_aqua_contacts,home);")],
     product[product.index("    if (ai_now && s_page == PAGE_AQUARIUM"):
-            product.index("        s_call_ring_kind=CALL_RING_NONE;", product.index("    if (ai_now && s_page == PAGE_AQUARIUM"))],
+            product.index("        s_call_ring_kind=CALL_RING_NONE;", product.index("    if (ai_now && s_page == PAGE_AQUARIUM"))].replace(
+                "call_now && aqua_restore_connected_call(runtime, &product)", "false"),
     extract(aqua, "starter_runtime_aquarium_snapshot"),
     extract(runtime, "handle_main_key starter_runtime_ai_start_from_wake"),
     extract(ui, "aqua_has_approval"),

@@ -436,7 +436,7 @@ int main(void){
         self.assertNotIn('visit_expires_at_ms',runtime)
         self.assertNotIn('CALL_HTTP_AQUARIUM_ROOM',runtime)
         self.assertIn('aqua_offer_route(',runtime)
-        self.assertIn('s_aqua_offer_page=event->generation',runtime)
+        self.assertNotIn('aquarium_incoming(&s_aqua',runtime)
         self.assertIn('if (!wechat&&got_room) aqua_remember_room(room)',runtime)
         code=r'''
 #include <assert.h>
@@ -1214,6 +1214,62 @@ int main(void){
 }
 '''
         run_c(code)
+
+    def test_call_page_follows_local_voice_context_and_supported_video(self):
+        source = (ROOT / 'platforms/esp-idf/components/starter_product/src/starter_product.c').read_text()
+        tick = function(source, 'product_tick')
+        route = tick[tick.index('    bool aquarium_open = starter_runtime_aquarium_snapshot'):
+                     tick.index('    if (aquarium_call) {')]
+        run_c(r'''
+#include <assert.h>
+#include "xiaotai_aquarium.h"
+
+typedef enum {PAGE_AQUARIUM, PAGE_CONTACTS, PAGE_CALL, PAGE_HOME} product_page_t;
+static product_page_t s_page;
+static bool open;
+static aquarium_view_t snapshot, s_aqua_latest_view;
+static bool starter_runtime_aquarium_snapshot(aquarium_view_t *out)
+{
+    *out = snapshot;
+    return open;
+}
+
+static product_page_t page_for_call(bool video)
+{
+    bool call_now = true;
+    const bool restored_aquarium = false;
+    struct {bool call_video;} product = {video};
+''' + route + r'''
+    return call_now && !aquarium_call ? PAGE_CALL : s_page;
+}
+
+int main(void)
+{
+    /* Caller and callee apply the same view rule independently. */
+    open = true;
+    snapshot.phase = AQUARIUM_ACTIVE;
+    s_page = PAGE_AQUARIUM;
+    assert(page_for_call(false) == PAGE_AQUARIUM);
+    s_page = PAGE_CONTACTS;
+    assert(page_for_call(false) == PAGE_CALL);
+    s_page = PAGE_HOME;
+    assert(page_for_call(false) == PAGE_CALL);
+    s_page = PAGE_AQUARIUM;
+    assert(page_for_call(true) == PAGE_CALL);
+
+    /* A published approval must be current for the foreground audio UI. A
+     * stale aquarium result cannot hide an incoming or connected video call. */
+    snapshot.phase = AQUARIUM_PENDING;
+    snapshot.approval_generation = 0;
+    assert(page_for_call(false) == PAGE_AQUARIUM);
+    assert(page_for_call(true) == PAGE_CALL);
+    snapshot.approval_generation = 5;
+    assert(page_for_call(false) == PAGE_AQUARIUM);
+    assert(page_for_call(true) == PAGE_CALL);
+    open = false;
+    assert(page_for_call(false) == PAGE_CALL);
+}
+''', include_dirs=[ROOT / 'product/include'])
 
     def test_contact_list_wording_and_video_call_exits_aquarium(self):
         product=(ROOT/'platforms/esp-idf/components/starter_product/src/starter_product.c').read_text()

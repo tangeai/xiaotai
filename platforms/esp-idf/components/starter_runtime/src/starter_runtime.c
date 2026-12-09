@@ -1525,7 +1525,7 @@ static void handle_contacts_result(const runtime_event_t *event)
             !strcmp(kind->valuestring,"device") && !strcmp(id->valuestring,s_aqua.peer))
             aqua_peer_present=true;
     }
-    if (s_aqua.phase!=AQUARIUM_HOME) {
+    if (s_aqua.phase!=AQUARIUM_HOME && !s_aqua.follows_call) {
         if (!aqua_peer_present) aquarium_contact_removed(&s_aqua,s_aqua.peer,true);
         else s_aqua_contact_verified=(uint32_t)now_ms();
     }
@@ -3570,11 +3570,8 @@ static void handle_platform_signal(const runtime_event_t *event)
         cJSON_Delete(root);
         return;
     }
-    bool aquarium_offer = route == AQUA_CALL_VISIT && s_aqua_open;
-    if (aquarium_offer) pending_timeout = visit_remaining;
-    /* A replacement offer may follow a page change before the next tick. */
-    if (aqua_pending_room_matches() && !aqua_pending_matches())
-        reject_or_hangup_call(true);
+    if (route == AQUA_CALL_VISIT && visit_remaining < pending_timeout)
+        pending_timeout = visit_remaining;
 #endif
 
     /* 微信外呼的 MQTT 回铃是同一流程，不再弹一次“来电”。 */
@@ -3703,19 +3700,6 @@ static void handle_platform_signal(const runtime_event_t *event)
             finish_call_session(ESP_ERR_TIMEOUT, "呼叫繁忙");
         }
     } else {
-#ifdef CONFIG_STARTER_AQUARIUM
-        if (aquarium_offer) {
-            s_aqua_contact_verified=(uint32_t)now_ms();
-            if (!aquarium_incoming(&s_aqua,s_call_peer_id,s_call_room_id,true)) {
-                reject_or_hangup_call(true);return;
-            }
-            s_aqua_offer_page=event->generation;
-            s_aqua.deadline=now+pending_timeout;
-            if (++s_aqua_offer_sequence==0) ++s_aqua_offer_sequence;
-            ESP_LOGI(TAG,"aquarium approval pending sequence=%lu",(unsigned long)s_aqua_offer_sequence);
-            aqua_publish();
-        }
-#endif
         product_set_call(true, wechat, s_call_peer_name, false);
         diagnostic_event("incoming call", wechat);
     }
