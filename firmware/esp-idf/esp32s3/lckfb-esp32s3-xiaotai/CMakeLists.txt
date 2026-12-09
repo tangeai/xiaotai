@@ -30,9 +30,10 @@ xiaotai_s3_lvgl_rollback()
 # BEGIN JPEG PERFORMANCE
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/xiaotai_camera_performance.cmake")
 xiaotai_optimize_camera_jpeg()
+# END JPEG PERFORMANCE
+
 include("${XIAOTAI_REPO_ROOT}/platforms/esp-idf/cmake/xiaotai_s3_camera_probe.cmake")
 xiaotai_s3_camera_probe(TRUE)
-# END JPEG PERFORMANCE
 
 # This Kconfig symbol is hidden when trace support is off, so confgen omits its
 # explicit "not set" line even though the value is correct. Device Kit Doctor
