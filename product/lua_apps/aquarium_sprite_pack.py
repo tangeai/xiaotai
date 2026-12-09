@@ -82,6 +82,18 @@ def make_fish_frames():
     ]
     return [f0, f1, f2]
 
+def make_speech_bubbles():
+    """Two bright rings travel up and away from the speaker's mouth."""
+    frames = []
+    for phase in range(3):
+        grid = [list("..........") for _ in range(11)]
+        for x, y, ring in ((phase, 8 - phase, (".w.", "c.c", ".c.")),
+                           (4 + phase, 4 - phase, (".ww.", "c..w", "c..c", ".cc."))):
+            for row, pixels in enumerate(ring, y):
+                grid[row][x:x + len(pixels)] = pixels
+        frames.append(["".join(row) for row in grid])
+    return frames
+
 
 def make_crab_frames():
     """14x9 cute pixel crab, 2-frame walk & claw wave."""
@@ -257,6 +269,7 @@ def build_pack():
 
     bub_cmap = {'.': 0, 'c': 1, 'w': 2}
     pal_bub  = [0x000000, 0x4EA6C8, 0xD8F8FF]
+    pal_speech = [0x000000, 0x6EE9FF, 0xE7FFFF]
 
     pel_cmap = {'.': 0, 'k': 1, 'd': 2, 'g': 3, 'l': 4}
     pal_pel  = [0x000000, 0x5A3408, 0xD4821A, 0xFFBA38, 0xFFF098]
@@ -273,6 +286,7 @@ def build_pack():
         (pal_weed2,  pack_frames(make_seaweed(16), weed_cmap)), # 8: Med Seaweed
         (pal_bub,    pack_frames(make_bubble(), bub_cmap)),     # 9: Bubble
         (pal_pel,    pack_frames(make_pellet(), pel_cmap)),     # 10: Pellet
+        (pal_speech, pack_frames(make_speech_bubbles(), bub_cmap)), # 11: Speech bubbles
     ]
 
     # 4 per-device scenery variants (bits 0..3): rockery, coral, castle, varied seaweed
@@ -318,7 +332,8 @@ def build_pack():
     # Dynamic rules: (kind, variant_mask, sprite_id, species_count, species_bias, scale_q4,
     #                 word_a, word_b, word_c, word_d, p0, p1, p2, p3, frame_ms)
     # kind: 1=WORD_TRACK (p0=growth_word, p1=growth_q4_max, p2=species_step_q4, p3=vis_mask),
-    #       2=WANDER, 3=RISE, 4=PACKED_POS, 5=WORD_VARIANT (selector word in species_bias)
+    #       2=WANDER, 3=RISE, 4=PACKED_POS, 5=WORD_VARIANT (selector word in species_bias),
+    #       6=SPRITE_ANCHOR (parent rule, activity word, anchor x/y and threshold)
     dyn_rules = [
         # 4 subtle rising pixel bubbles (1.0x = 16)
         (3, 0x0F, 9, 1, 0, 16, 1, 0, 0, 0,  44, 18, 148, 18, 200),
@@ -335,6 +350,9 @@ def build_pack():
         (5, 0x0F, 0, 3, 52, 42, 54, 2, 55, 255, 42, 12, 6, 0, 140),
         # Remote fish: presentation x/dir, peer species and growth, visibility flag.
         (5, 0x0F, 0, 3, 47, 42, 56, 38, 57, 46, 40, 12, 6, 1, 140),
+        # Fish atlas mouth pixel (17,8), mirrored with the parent instance.
+        (6, 0x0F, 11, 1, 0, 20, 8, 59, 0, 0, 17, 8, 0, 32, 110),
+        (6, 0x0F, 11, 1, 0, 20, 9, 60, 0, 0, 17, 8, 0, 32, 110),
     ]
 
     out = bytearray()

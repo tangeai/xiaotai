@@ -12,6 +12,65 @@ BK = ROOT / "platforms/beken/runtime/src/xiaotai_tirtc.c"
 
 
 class DeviceCallSubscriptions(unittest.TestCase):
+    def test_native_voice_releases_next_connect_reserve_until_hangup(self):
+        source = RUNTIME.read_text()
+        run_c(r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stddef.h>
+#define ESP_OK 0
+#define ESP_LOGW(...) ((void)0)
+typedef int esp_err_t;
+typedef enum {
+    STARTER_RUNTIME_WAITING, STARTER_RUNTIME_CALL_CONNECTING, STARTER_RUNTIME_CALL_ACTIVE,
+    STARTER_RUNTIME_AI_ACTIVE,
+} starter_runtime_state_t;
+static starter_runtime_state_t state=STARTER_RUNTIME_CALL_CONNECTING;
+static starter_runtime_state_t session_state(void){return state;}
+static bool s_call_video,s_call_wechat,s_external_reserve_deferred;
+static bool s_mqtt_suspended_for_connect=true;
+static int64_t s_mqtt_resume_due_ms;
+static void *s_external_connect_reserve;
+static unsigned reserved,resumed;
+static int reserve_error;
+static int64_t now_ms(void){return 200;}
+static int starter_runtime_arm_external_connect_reserve(void){
+    reserved++;
+    if (!reserve_error) s_external_connect_reserve=&reserved;
+    return reserve_error;
+}
+static int platform_client_resume_mqtt_after_realtime(void){resumed++;return 0;}
+''' + function(source, "resume_mqtt_after_external_connect") + r'''
+int main(void){
+    /* The mixed-page HIL callee has already released 17 KiB for this connection. */
+    resume_mqtt_after_external_connect();
+    assert(resumed==1 && reserved==0 && !s_mqtt_suspended_for_connect);
+    assert(!s_external_connect_reserve && s_external_reserve_deferred && !s_mqtt_resume_due_ms);
+    state=STARTER_RUNTIME_CALL_ACTIVE;
+    resume_mqtt_after_external_connect();
+    assert(resumed==1 && reserved==0);
+    state=STARTER_RUNTIME_WAITING;
+    reserve_error=-1;
+    resume_mqtt_after_external_connect();
+    assert(reserved==1 && s_external_reserve_deferred && s_mqtt_resume_due_ms==1200);
+    reserve_error=0;
+    resume_mqtt_after_external_connect();
+    assert(reserved==2 && s_external_connect_reserve && !s_external_reserve_deferred);
+    assert(resumed==1 && !s_mqtt_resume_due_ms);
+    for (int video=0;video<=1;video++) {
+        state=STARTER_RUNTIME_CALL_CONNECTING;
+        s_call_video=video;
+        s_call_wechat=!video;
+        s_mqtt_suspended_for_connect=true;
+        s_external_connect_reserve=NULL;
+        resume_mqtt_after_external_connect();
+        assert(s_external_connect_reserve && !s_external_reserve_deferred);
+    }
+    assert(reserved==4 && resumed==3);
+}
+''')
+
     def test_bk_device_call_audio_requires_both_subscription_directions(self):
         source = BK.read_text()
         subscribe = function(source, "subscribe_device_call_audio")

@@ -166,6 +166,7 @@ static void scene2d_render_host_frame(uint64_t now)
     const uint32_t now_ms = (uint32_t)(((now - s_started_us) / 1000U) % INT32_MAX);
     lua_app_checkpoint_t interp;
     scene2d_synthesize_words(&s_scene2d, now_ms, &interp);
+    if (s_channel && s_channel->present_words) s_channel->present_words(&interp);
 
     app_frame_t *old = &s_frames[s_front], *next = &s_frames[s_front ^ 1U];
     *next = (app_frame_t){0};

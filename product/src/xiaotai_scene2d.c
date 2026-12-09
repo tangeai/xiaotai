@@ -919,6 +919,10 @@ bool scene2d_pack_load(scene2d_pack_t *pack, const uint8_t *data, size_t len, bo
         if (pack->dyn_rules[i].kind == SCENE2D_RULE_WORD_VARIANT &&
             pack->dyn_rules[i].species_bias >= LUA_APP_CHECKPOINT_WORDS)
             return false;
+        if (pack->dyn_rules[i].kind == SCENE2D_RULE_SPRITE_ANCHOR &&
+            (pack->dyn_rules[i].word_a >= i || pack->dyn_rules[i].word_b >= LUA_APP_CHECKPOINT_WORDS ||
+             pack->dyn_rules[i].p0 < 0 || pack->dyn_rules[i].p1 < 0 || pack->dyn_rules[i].p3 <= 0))
+            return false;
         off += 20U;
     }
 
@@ -1016,6 +1020,7 @@ static uint8_t evaluate_pack_sprites(const scene2d_pack_t *pack, const lua_app_c
                                      uint32_t now_ms, scene2d_sprite_inst_t out[SCENE2D_MAX_DYN_SPRITES])
 {
     uint8_t count = 0;
+    uint8_t parent_instances[SCENE2D_MAX_DYN_RULES] = {0};
     const uint32_t environment = pack_environment_seed(pack, words);
     const uint8_t vbit = (uint8_t)(1U << (environment % pack->variant_count));
     for (unsigned i = 0; i < pack->dyn_rule_count && count < SCENE2D_MAX_DYN_SPRITES; ++i) {
@@ -1055,9 +1060,26 @@ static uint8_t evaluate_pack_sprites(const scene2d_pack_t *pack, const lua_app_c
             const int32_t dh = ((int32_t)sp->height * eff_q4 + 8) >> 4;
             const int16_t draw_x = (int16_t)(cx - dw / 2);
             const int16_t draw_y = (int16_t)(cy - dh / 2);
+            parent_instances[i] = count + 1U;
             out[count++] = (scene2d_sprite_inst_t){
                 .sprite_id = sid, .x = draw_x, .y = draw_y, .frame = f,
                 .scale = (uint8_t)eff_q4, .flip_x = dir < 0,
+            };
+        } else if (r->kind == SCENE2D_RULE_SPRITE_ANCHOR) {
+            const uint8_t parent_index = parent_instances[r->word_a];
+            if (!parent_index || !words || words->words[r->word_b] < r->p3) continue;
+            const scene2d_sprite_inst_t *parent = &out[parent_index - 1U];
+            const scene2d_atlas_sprite_t *asset = &pack->sprites[parent->sprite_id];
+            if (r->p0 >= asset->width || r->p1 >= asset->height) continue;
+            const int32_t anchor_x = parent->flip_x ? asset->width - 1 - r->p0 : r->p0;
+            const int32_t width = ((int32_t)sp->width * r->scale + 8) >> 4;
+            const int32_t height = ((int32_t)sp->height * r->scale + 8) >> 4;
+            out[count++] = (scene2d_sprite_inst_t){
+                .sprite_id = sid,
+                .x = (int16_t)(parent->x + (anchor_x * parent->scale + 8) / 16 -
+                               (parent->flip_x ? width : 0)),
+                .y = (int16_t)(parent->y + (r->p1 * parent->scale + 8) / 16 - height),
+                .frame = f, .scale = r->scale, .flip_x = parent->flip_x,
             };
         } else if (r->kind == SCENE2D_RULE_WANDER) {
             /* p0=min_x, p1=max_x, p2=y, p3=speed_px_s; word_a=phase_sec_offset */

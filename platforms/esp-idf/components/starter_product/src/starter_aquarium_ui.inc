@@ -562,6 +562,19 @@ static esp_err_t aqua_script_control_until(const lua_app_request_t *request,star
 #endif
 #endif
 
+#ifdef CONFIG_STARTER_SCRIPT_HYBRID_AQUARIUM
+static void aqua_script_present_words(lua_app_checkpoint_t *words)
+{
+    /* The scene tracks always place the viewer's fish first, including while visiting. */
+    enum { LOCAL_SPEECH_WORD = 59, PEER_SPEECH_WORD = 60 };
+    const aquarium_view_t *view = &s_aqua_latest_view;
+    const bool active = view->phase == AQUARIUM_ACTIVE && view->visit_generation;
+    const unsigned own = view->remote_motion ? 1U : 0U;
+    words->words[LOCAL_SPEECH_WORD] = active && view->mic_enabled ? view->speaking[own] : 0;
+    words->words[PEER_SPEECH_WORD] = active ? view->speaking[own ^ 1U] : 0;
+}
+#endif
+
 static const starter_script_channel_t s_aqua_script_channel = {
     .receive = aqua_script_receive,
     .send = aqua_script_send,
@@ -572,6 +585,9 @@ static const starter_script_channel_t s_aqua_script_channel = {
 #ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
     .offer = aqua_script_offer,
     .control_until = aqua_script_control_until,
+#ifdef CONFIG_STARTER_SCRIPT_HYBRID_AQUARIUM
+    .present_words = aqua_script_present_words,
+#endif
 #endif
 #endif
 #endif

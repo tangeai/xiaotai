@@ -298,6 +298,7 @@ typedef enum {
     SCENE2D_RULE_RISE       = 3, /* Autonomous rising/swaying particle */
     SCENE2D_RULE_PACKED_POS = 4, /* Packed (x | (y << 9)) word slots */
     SCENE2D_RULE_WORD_VARIANT = 5, /* WORD_TRACK with a one-based sprite selector */
+    SCENE2D_RULE_SPRITE_ANCHOR = 6, /* Attach at a parent sprite pixel while an input is active */
 } scene2d_dyn_rule_kind_t;
 
 typedef struct {

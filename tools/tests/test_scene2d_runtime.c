@@ -573,7 +573,7 @@ static void test_sprite_pack_blitter_and_equivalence(const char *pack_path)
 
     scene2d_pack_t pack;
     assert(scene2d_pack_load(&pack, blob, len, true));
-    assert(pack.sprite_count == 11 && pack.variant_count == 4 && pack.dyn_rule_count == 10);
+    assert(pack.sprite_count == 12 && pack.variant_count == 4 && pack.dyn_rule_count == 12);
 
     scene2d_fb_t fb_dirty, fb_ref;
     scene2d_fb_init(&fb_dirty, dirty_px, bg_px, W, H, true);
@@ -607,6 +607,26 @@ static void test_sprite_pack_blitter_and_equivalence(const char *pack_path)
     }
     const double pack_dirty_pct = 100.0 * (double)steady_dirty_sum / ((double)steady_frames * (double)n_px);
     assert(pack_dirty_pct < 18.0);
+
+    words.words[55] = 1;
+    words.words[57] = -1;
+    for (unsigned sample = 0; sample < 4; ++sample) {
+        words.words[59] = sample == 0 ? 255 : 0;
+        words.words[60] = sample == 1 || sample == 2 ? 240 : 0;
+        if (sample == 2) words.words[56] = 0; /* A hidden fish cannot emit. */
+        if (sample == 3) words.words[56] = 210;
+        scene2d_fb_render_pack_dirty(&fb_dirty, &pack, &words, 900 + sample * 110, NULL);
+        scene2d_fb_render_pack_full(&fb_ref, &pack, &words, 900 + sample * 110);
+        assert(memcmp(dirty_px, ref_px, n_px * sizeof(uint16_t)) == 0);
+        const scene2d_sprite_inst_t tip = pack.prev_sprites[pack.prev_sprite_count - 1];
+        if (sample < 2) {
+            assert(tip.sprite_id == 11 && tip.flip_x == (sample == 1));
+            const int x = sample == 0 ? words.words[54] : words.words[56];
+            assert(sample == 0 ? tip.x > x : tip.x < x);
+        } else {
+            assert(tip.sprite_id != 11);
+        }
+    }
 
     /* Board 31201 seed (0xcfa7fb8f): Coral Clownfish + Variant 3 -> must differ visually! */
     scene2d_fb_t fb_b2;

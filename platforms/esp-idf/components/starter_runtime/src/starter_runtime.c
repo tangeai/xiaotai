@@ -291,6 +291,7 @@ static int64_t s_room_start_at_ms;
 static xiaotai_runtime_t s_session;
 static uint32_t s_connection_generation;
 static bool s_mqtt_suspended_for_connect;
+static bool s_external_reserve_deferred;
 static int64_t s_mqtt_resume_due_ms;
 static char s_call_room_id[129];
 /* Runtime owns room/due; HTTP callbacks only complete their atomic ticket. */
@@ -728,6 +729,8 @@ static bool suspend_mqtt_for_external_connect(void)
     if (s_mqtt_suspended_for_connect) {
         return true;
     }
+    if (s_external_reserve_deferred && starter_runtime_arm_external_connect_reserve() == ESP_OK)
+        s_external_reserve_deferred = false;
     if (s_external_connect_reserve == NULL) {
         ESP_LOGE(TAG, "external connect reserve is not armed");
         return false;
@@ -754,14 +757,27 @@ static bool suspend_mqtt_for_external_connect(void)
 
 static void resume_mqtt_after_external_connect(void)
 {
-    if (!s_mqtt_suspended_for_connect) {
+    if (!s_mqtt_suspended_for_connect && !s_external_reserve_deferred) {
         return;
     }
-    esp_err_t reserve_err = starter_runtime_arm_external_connect_reserve();
-    if (reserve_err != ESP_OK) {
-        s_mqtt_resume_due_ms = now_ms() + 1000;
-        ESP_LOGW(TAG, "MQTT resume waits for external-connect reserve: %s",
-                 esp_err_to_name(reserve_err));
+    const starter_runtime_state_t state = session_state();
+    const bool native_voice_call = !s_call_wechat && !s_call_video &&
+        (state == STARTER_RUNTIME_CALL_CONNECTING || state == STARTER_RUNTIME_CALL_ACTIVE);
+    if (native_voice_call) {
+        /* Keep the released internal block available to the live call's Wi-Fi DMA.
+         * MQTT still resumes for the active device call's control messages. */
+        s_external_reserve_deferred = s_external_connect_reserve == NULL;
+    } else {
+        const esp_err_t reserve_err = starter_runtime_arm_external_connect_reserve();
+        if (reserve_err != ESP_OK) {
+            s_mqtt_resume_due_ms = now_ms() + 1000;
+            ESP_LOGW(TAG, "external-connect reserve retry: %s", esp_err_to_name(reserve_err));
+            return;
+        }
+        s_external_reserve_deferred = false;
+    }
+    if (!s_mqtt_suspended_for_connect) {
+        s_mqtt_resume_due_ms = 0;
         return;
     }
     esp_err_t err = platform_client_resume_mqtt_after_realtime();
@@ -4353,8 +4369,7 @@ static void runtime_task(void *argument)
         if (s_call_peer_media_due_ms && now_ms() >= s_call_peer_media_due_ms)
             maybe_activate_outgoing_device_call("peer-media-timeout");
         service_ai_end_drain();
-        if (s_mqtt_suspended_for_connect && s_mqtt_resume_due_ms != 0 &&
-            now_ms() >= s_mqtt_resume_due_ms) {
+        if (s_mqtt_resume_due_ms != 0 && now_ms() >= s_mqtt_resume_due_ms) {
             resume_mqtt_after_external_connect();
         }
 

@@ -1284,6 +1284,37 @@ int main(void)
 }
 ''')
 
+    def test_speech_levels_follow_the_viewer_and_peer_fish(self):
+        ui = (ROOT / 'platforms/esp-idf/components/starter_product/src/starter_aquarium_ui.inc').read_text()
+        run_c(r'''
+#include <assert.h>
+#include "xiaotai_aquarium.h"
+#include "xiaotai_lua_app.h"
+static aquarium_view_t s_aqua_latest_view;
+''' + function(ui, 'aqua_script_present_words') + r'''
+int main(void)
+{
+    lua_app_checkpoint_t words={0};
+    s_aqua_latest_view=(aquarium_view_t){
+        .phase=AQUARIUM_ACTIVE,.visit_generation=7,.mic_enabled=true,.speaking={250,42},
+    };
+    aqua_script_present_words(&words);
+    assert(words.words[59]==250 && words.words[60]==42);
+    s_aqua_latest_view.standard_role=AQUARIUM_STANDARD_GUEST;
+    aqua_script_present_words(&words);
+    assert(words.words[59]==250 && words.words[60]==42);
+    s_aqua_latest_view.remote_motion=true; /* Original visit protocol orders the host first. */
+    aqua_script_present_words(&words);
+    assert(words.words[59]==42 && words.words[60]==250);
+    s_aqua_latest_view.mic_enabled=false;
+    aqua_script_present_words(&words);
+    assert(!words.words[59] && words.words[60]==250);
+    s_aqua_latest_view.visit_generation=0;
+    aqua_script_present_words(&words);
+    assert(!words.words[59] && !words.words[60]);
+}
+''', include_dirs=[ROOT / 'product/include'])
+
     def test_lua_only_boot_uses_bundled_checkpoint_with_previous_valid_install(self):
         app = (ROOT / 'platforms/esp-idf/components/starter_product/src/starter_script_app.c').read_text()
         run_c(r'''
