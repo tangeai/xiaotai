@@ -43,6 +43,10 @@ bool script_lease_submit(script_lease_pool_t *pool,script_checkpoint_pending_t *
     script_frame_scope_t scope,const lua_app_input_t *input,uint64_t now,
     const lua_app_checkpoint_t *committed,const int32_t words[LUA_APP_SAVE_WORDS],
     script_lease_t *lease);
+bool script_lease_submit_preferred(script_lease_pool_t *pool,script_checkpoint_pending_t *pending,
+    script_frame_scope_t scope,const lua_app_input_t *input,uint64_t now,
+    const lua_app_checkpoint_t *committed,const int32_t words[LUA_APP_SAVE_WORDS],
+    unsigned preferred_slot,script_lease_t *lease);
 /* The effects buffer is written only on COMMITTED. The caller must explicitly
  * disposition a rejected or expired input before submitting another intent. */
 script_lease_result_t script_lease_receive(script_lease_pool_t *pool,script_checkpoint_pending_t *pending,

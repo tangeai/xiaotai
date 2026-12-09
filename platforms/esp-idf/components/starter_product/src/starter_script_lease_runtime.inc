@@ -94,7 +94,7 @@ static void run_lease_business_slot(unsigned idx, script_lease_slot_t *slot,
         script_engine_close(engine);
         const uint64_t start = now_us(NULL);
         engine->probe_cpu = starter_script_profile_us;
-        engine->checkpoint_reopen_cpu_us = quota;
+        engine->checkpoint_reopen_cpu_us = SCRIPT_LOAD_TOP_US;
         const lua_app_result_t opened = open_checkpoint_role(
             engine, &meta->program, LUA_APP_CHECKPOINT_BUSINESS, cutoff, s_lane_revoked[idx]);
         engine->checkpoint_reopen_cpu_us = 0;
@@ -109,10 +109,23 @@ static void run_lease_business_slot(unsigned idx, script_lease_slot_t *slot,
             .reopen_cpu_us = valid ? cpu : 0, .reopen_wall_us = now_us(NULL) - start,
             .quota_us = quota,
         };
-        if (opened != LUA_APP_OK || !valid || cpu >= quota) {
+        if (opened != LUA_APP_OK || !valid) {
             script_engine_close(engine);
             slot->frame = (lua_app_frame_t){0};
             slot->result = opened != LUA_APP_OK ? opened : LUA_APP_CPU_TIME;
+            reopen.has_cpu = valid;
+            reopen.cpu_us = reopen.reopen_cpu_us;
+            reopen.wall_us = reopen.reopen_wall_us;
+            slot->timing = reopen;
+            return;
+        }
+        /* Retain the clean newly opened VM instead of closing and thrashing if
+         * reopening consumed the frame's 6 ms steady budget. The next frame
+         * enters step() directly on this warm VM. */
+        if (cpu + SCRIPT_SCENE_RENDER_MIN_US >= quota) {
+            slot->frame = (lua_app_frame_t){0};
+            slot->result = LUA_APP_EXPIRED;
+            reopen.expiry = SCRIPT_EXPIRY_BEFORE_CALL;
             reopen.has_cpu = valid;
             reopen.cpu_us = reopen.reopen_cpu_us;
             reopen.wall_us = reopen.reopen_wall_us;
@@ -204,15 +217,20 @@ static void script_lease_worker(void *arg)
         const bool was_revoked = script_lease_worker_revoked(&s_lease_pool, lease);
         script_lease_worker_finish(&s_lease_pool, lease);
         if (was_revoked) {
-            ESP_LOGW(TAG, "script-lease-retired lane=%u seq=%" PRIu32 " entry=%" PRIu32
-                     " claim=%u enter=%u return=%u release=%u core=%u/%u cpu-valid=%u cpu-us=%" PRIu64,
-                     idx, slot->scope.sequence, slot->scope.entry,
-                     atomic_load(&meta->claimed), atomic_load(&meta->entered),
-                     atomic_load(&meta->returned), atomic_load(&meta->released),
-                     meta->start_core, meta->end_core,
-                     slot->timing.has_cpu, slot->timing.cpu_us);
-            if (meta->switches.count || meta->switches.overflow)
-                log_worker_switches(slot->scope.sequence, slot->scope.entry, &meta->switches);
+            static atomic_uint s_retired_log_count;
+            const unsigned count = atomic_fetch_add(&s_retired_log_count, 1) + 1;
+            const unsigned released = atomic_load(&meta->released);
+            if (count <= 4 || (count & 15U) == 0 || released >= 250000U) {
+                ESP_LOGW(TAG, "script-lease-retired lane=%u seq=%" PRIu32 " entry=%" PRIu32
+                         " count=%u claim=%u enter=%u return=%u release=%u core=%u/%u cpu-valid=%u cpu-us=%" PRIu64,
+                         idx, slot->scope.sequence, slot->scope.entry, count,
+                         atomic_load(&meta->claimed), atomic_load(&meta->entered),
+                         atomic_load(&meta->returned), released,
+                         meta->start_core, meta->end_core,
+                         slot->timing.has_cpu, slot->timing.cpu_us);
+                if (meta->switches.count || meta->switches.overflow)
+                    log_worker_switches(slot->scope.sequence, slot->scope.entry, &meta->switches);
+            }
         }
     }
 }

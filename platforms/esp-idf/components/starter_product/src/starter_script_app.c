@@ -79,7 +79,11 @@ typedef struct {
     uint32_t entry, package, session, touch;
     unsigned runtime_state;
 } script_startup_input_t;
+#ifdef XIAOTAI_SCRIPT_LUA_ONLY
+static EXT_RAM_BSS_ATTR script_startup_input_t s_startup_input;
+#else
 static script_startup_input_t s_startup_input;
+#endif
 
 typedef struct {
     script_frame_scope_t scope;
@@ -105,7 +109,11 @@ typedef struct {
     unsigned replay_index;
 #endif
 } script_frame_job_t;
+#ifdef XIAOTAI_SCRIPT_LUA_ONLY
+static EXT_RAM_BSS_ATTR script_frame_job_t s_frame_job;
+#else
 static script_frame_job_t s_frame_job;
+#endif
 static uint32_t s_frame_sequence;
 /* One owner in each stage. The queue cannot be reused before worker release.
  * Stamps are microseconds since submission plus one; zero means unobserved. */

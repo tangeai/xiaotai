@@ -17,7 +17,7 @@ void starter_script_profile_end(void);
 
 /* Selected-timestamp intervals on the profiled worker's core, relative to arming.
  * A task handle is captured as an opaque value; its TCB is never read. */
-enum { STARTER_SCRIPT_SWITCH_SLOTS=10 };
+enum { STARTER_SCRIPT_SWITCH_SLOTS=6 };
 typedef struct {
     uint32_t at_us, span_us;
     uintptr_t handle;

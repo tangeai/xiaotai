@@ -364,6 +364,64 @@ static void replay_build302_timelines_and_lifecycle(void)
     puts("build.302 257/173/338/424/517 ms timelines, render lease, stale scope, detach/re-entry and auto-resume verified");
 }
 
+static void replay_31201_reopen_thrash_and_mic_toggle(void)
+{
+    reset();
+    lua_app_frame_t effects={0};
+    worker_t lane0, lane1;
+
+    /* 1) Lane 0 (Core 1) stalls under downlink audio and retires -> closes VM on finish. */
+    const script_frame_scope_t s1={100,2,6,1};
+    const script_lease_t l0=submit(s1,&idle,2000000ULL);
+    assert(l0.slot==0);
+    start(&lane0,l0,2020000ULL,true,false);
+    assert(script_lease_receive(&pool,&ledger,l0,s1,&idle,2175000ULL,&scene,&effects)==
+        SCRIPT_LEASE_EXPIRED_UNCOMMITTED);
+    assert(script_lease_worker_revoked(&pool,l0));
+
+    /* 2) Active TiRTC call prefers Core 0 (lane 1), opens warm VM, commits mic/action intent. */
+    const script_frame_scope_t s2={101,2,6,1};
+    script_lease_t l1={0};
+    assert(script_lease_submit_preferred(&pool,&ledger,s2,&approve,2176000ULL,&scene,saved,1U,&l1));
+    assert(l1.slot==1);
+    start(&lane1,l1,2176500ULL,false,false);
+    join(&lane1);
+    assert(script_lease_receive(&pool,&ledger,l1,s2,&approve,2182000ULL,&scene,&effects)==
+        SCRIPT_LEASE_COMMITTED);
+    assert(effects.request.action==LUA_APP_ACCEPT && effects.request.handle==27 && effects.request.ticket);
+    assert(slots[1].engine.lua.vm!=NULL); /* lane 1 stays warm */
+    assert(script_checkpoint_receipt(&ledger,s2,SCRIPT_CHECKPOINT_RTC,effects.request.ticket,true));
+    assert(script_checkpoint_retire(&ledger,2182500ULL));
+
+    /* 3) Lane 0 finally finishes and closes its VM (now SLOT_FREE & cold).
+     * Even when preferred_slot=0, submit MUST choose warm lane 1 and NOT thrash cold lane 0! */
+    unpause(&lane0);
+    join(&lane0);
+    assert(slots[0].engine.lua.vm==NULL && slots[1].engine.lua.vm!=NULL);
+    lua_app_input_t unmute=approve;
+    unmute.intent=LUA_APP_UNMUTE;
+    for (unsigned step=0;step<8;++step) {
+        const script_frame_scope_t sc={102+step,2,6,1};
+        const uint64_t t=2200000ULL+(uint64_t)step*40000ULL;
+        script_lease_t next={0};
+        assert(script_lease_submit_preferred(&pool,&ledger,sc,&unmute,t,&scene,saved,0U,&next));
+        assert(next.slot==1); /* warm lane 1 selected every time; zero cold reopen thrash */
+        script_lease_slot_t *slot=script_lease_claim(&pool,next);
+        assert(slot && slot->engine.lua.vm!=NULL);
+        slot->proposal=scene;
+        slot->frame=(lua_app_frame_t){.state={4,123,0,0},.request={LUA_APP_UNMUTE,27,102+step}};
+        slot->result=LUA_APP_OK;
+        slot->timing=(script_frame_timing_t){.cpu_us=2400,.has_cpu=true};
+        script_lease_worker_finish(&pool,next);
+        assert(script_lease_receive(&pool,&ledger,next,sc,&unmute,t+6000ULL,&scene,&effects)==
+            SCRIPT_LEASE_COMMITTED);
+        assert(effects.request.action==LUA_APP_UNMUTE && effects.request.ticket==102+step);
+        assert(script_checkpoint_receipt(&ledger,sc,SCRIPT_CHECKPOINT_RTC,102+step,true));
+        assert(script_checkpoint_retire(&ledger,t+7000ULL));
+    }
+    puts("31201 reopen-thrash eliminated: warm lane 1 reused across 8 consecutive frames with mic toggle committed");
+}
+
 int main(int argc,char **argv)
 {
     assert(argc==2);
@@ -380,6 +438,7 @@ int main(int argc,char **argv)
     shared_wait();
     late_and_mixed();
     replay_build302_timelines_and_lifecycle();
+    replay_31201_reopen_thrash_and_mic_toggle();
     reset();
     printf("host ABI control=%zu B one-slot storage=%zu B ledger=%zu B\n",
         sizeof(pool),sizeof(slots[0]),sizeof(ledger));

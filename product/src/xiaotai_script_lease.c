@@ -33,37 +33,56 @@ void script_lease_init(script_lease_pool_t *pool,script_lease_slot_t slots[SCRIP
     pool->serial=0;
 }
 
-bool script_lease_submit(script_lease_pool_t *pool,script_checkpoint_pending_t *pending,
+bool script_lease_submit_preferred(script_lease_pool_t *pool,script_checkpoint_pending_t *pending,
     script_frame_scope_t scope,const lua_app_input_t *input,uint64_t now,
     const lua_app_checkpoint_t *committed,const int32_t words[LUA_APP_SAVE_WORDS],
-    script_lease_t *lease)
+    unsigned preferred_slot,script_lease_t *lease)
 {
     if (pool->active.tag && atomic_load(&pool->slots[pool->active.slot])!=SLOT_FREE)
         return false;
     if (pool->serial>UINT32_MAX-SLOT_TAG_INCREMENT || now>UINT64_MAX-SCRIPT_PUBLISH_US)
         return false;
-    for (unsigned i=0;i<SCRIPT_LEASE_SLOTS;++i) {
-        if (atomic_load(&pool->slots[i])!=SLOT_FREE) continue;
-        const uint64_t deadline=now+SCRIPT_PUBLISH_US;
-        if (!script_checkpoint_offer(pending,scope,input,deadline)) return false;
-        script_lease_slot_t *slot=&pool->buffers[i];
-        slot->scope=scope;
-        slot->input=pending->input;
-        memcpy(slot->names,pending->names,sizeof(slot->names));
-        slot->input.names=input->names?(const char (*)[32])slot->names:NULL;
-        slot->snapshot=*committed;
-        memcpy(slot->words,words,sizeof(slot->words));
-        slot->deadline=deadline;
-        slot->result=LUA_APP_INVALID;
-        slot->timing=(script_frame_timing_t){0};
-        slot->proposal=(lua_app_checkpoint_t){0};
-        slot->frame=(lua_app_frame_t){0};
-        pool->serial+=SLOT_TAG_INCREMENT;
-        *lease=pool->active=(script_lease_t){pool->serial,i};
-        atomic_store(&pool->slots[i],lease->tag|SLOT_QUEUED);
-        return true;
+    const unsigned first=preferred_slot<SCRIPT_LEASE_SLOTS?preferred_slot:0;
+    const unsigned order[SCRIPT_LEASE_SLOTS]={first,first^1U};
+    /* Prefer a free slot that already holds a warm open Lua VM (checking
+     * preferred_slot first) so a recently retired cold slot does not thrash. */
+    unsigned chosen=SCRIPT_LEASE_SLOTS;
+    for (unsigned pass=0;pass<2 && chosen==SCRIPT_LEASE_SLOTS;++pass) {
+        for (unsigned k=0;k<SCRIPT_LEASE_SLOTS;++k) {
+            const unsigned i=order[k];
+            if (atomic_load(&pool->slots[i])!=SLOT_FREE) continue;
+            if (pass==0 && !pool->buffers[i].engine.lua.vm) continue;
+            chosen=i;
+            break;
+        }
     }
-    return false;
+    if (chosen==SCRIPT_LEASE_SLOTS) return false;
+    const uint64_t deadline=now+SCRIPT_PUBLISH_US;
+    if (!script_checkpoint_offer(pending,scope,input,deadline)) return false;
+    script_lease_slot_t *slot=&pool->buffers[chosen];
+    slot->scope=scope;
+    slot->input=pending->input;
+    memcpy(slot->names,pending->names,sizeof(slot->names));
+    slot->input.names=input->names?(const char (*)[32])slot->names:NULL;
+    slot->snapshot=*committed;
+    memcpy(slot->words,words,sizeof(slot->words));
+    slot->deadline=deadline;
+    slot->result=LUA_APP_INVALID;
+    slot->timing=(script_frame_timing_t){0};
+    slot->proposal=(lua_app_checkpoint_t){0};
+    slot->frame=(lua_app_frame_t){0};
+    pool->serial+=SLOT_TAG_INCREMENT;
+    *lease=pool->active=(script_lease_t){pool->serial,chosen};
+    atomic_store(&pool->slots[chosen],lease->tag|SLOT_QUEUED);
+    return true;
+}
+
+bool script_lease_submit(script_lease_pool_t *pool,script_checkpoint_pending_t *pending,
+    script_frame_scope_t scope,const lua_app_input_t *input,uint64_t now,
+    const lua_app_checkpoint_t *committed,const int32_t words[LUA_APP_SAVE_WORDS],
+    script_lease_t *lease)
+{
+    return script_lease_submit_preferred(pool,pending,scope,input,now,committed,words,0,lease);
 }
 
 script_lease_slot_t *script_lease_claim(script_lease_pool_t *pool,script_lease_t lease)

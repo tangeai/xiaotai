@@ -200,28 +200,46 @@ static bool lease_service_steady_frame(void)
         const uint64_t queued = meta->queued;
         const uint64_t render_deadline = slot->deadline;
         const lua_app_input_t render_input = slot->input;
-        if (spent <= SCRIPT_WORK_CPU_US - SCRIPT_SCENE_RENDER_MIN_US &&
-            now_us(NULL) < script_frame_commit_deadline(render_deadline)) {
-            script_lease_t render_lease = {0};
-            if (script_lease_submit_render(&s_lease_pool, live, &render_input, render_deadline,
-                                           &s_checkpoint_scene, &render_lease)) {
-                script_lease_lane_meta_t *rmeta = &s_lease_meta[render_lease.slot];
-                rmeta->pending_lease = render_lease;
-                rmeta->render_only = true;
-                rmeta->has_touch = false;
-                rmeta->cpu_remaining = (unsigned)(SCRIPT_WORK_CPU_US - spent);
-                rmeta->business_has_cpu = business_has_cpu;
-                rmeta->business_cpu_us = spent;
-                rmeta->business_wall_us = business_wall_us;
-                rmeta->queued = queued;
-                atomic_store(&rmeta->claimed, 0);
-                atomic_store(&rmeta->entered, 0);
-                atomic_store(&rmeta->returned, 0);
-                atomic_store(&rmeta->cutoff, 0);
-                atomic_store(&rmeta->released, 0);
-                s_lease_active_render = true;
-                xTaskNotifyGive(s_lease_tasks[render_lease.slot]);
-                arm_script_handoff();
+        const unsigned remaining_cpu = spent < SCRIPT_WORK_CPU_US
+            ? (unsigned)(SCRIPT_WORK_CPU_US - spent) : 0;
+        /* Run pure-C host scene rendering (~0.5 ms, no Lua VM) directly in the
+         * commit pass instead of queuing a second prio-1 worker round-trip. */
+        if (business_has_cpu && remaining_cpu >= SCRIPT_SCENE_RENDER_MIN_US &&
+            now_us(NULL) < script_frame_commit_deadline(render_deadline) && !s_script_paused) {
+            app_frame_t *old = &s_frames[s_front], *next = &s_frames[s_front ^ 1U];
+            script_frame_timing_t rtiming = {0};
+            const lua_app_result_t rres = script_scene_render_bounded(
+                &s_checkpoint_plan, &s_checkpoint_scene, &render_input, next,
+                render_deadline, remaining_cpu, now_us, NULL, NULL, &rtiming);
+            const uint32_t fresh_session = starter_runtime_status_snapshot().session_generation;
+            const uint64_t total_cpu = spent + rtiming.wall_us;
+            if (rres == LUA_APP_OK && total_cpu <= SCRIPT_WORK_CPU_US &&
+                now_us(NULL) < script_frame_commit_deadline(render_deadline) &&
+                fresh_session == live.session && !s_script_paused) {
+                const uint64_t draw_start = now_us(NULL);
+                invalidate_frame_diff(old, next);
+                const uint32_t draw_us = (uint32_t)(now_us(NULL) - draw_start);
+                if (draw_us > s_frame_profile.draw_max_us) s_frame_profile.draw_max_us = draw_us;
+                s_front ^= 1U;
+                ++s_steps;
+                s_wall_streak = 0;
+                s_script_degraded_paused = false;
+                const uint64_t done = now_us(NULL);
+                const uint32_t age = done >= queued ? (uint32_t)(done - queued) : 0;
+                const uint64_t total_wall = business_wall_us + rtiming.wall_us;
+                if (total_wall > s_frame_profile.checkpoint_wall_max_us)
+                    s_frame_profile.checkpoint_wall_max_us = total_wall;
+                ++s_frame_profile.checkpoint_samples;
+                if (total_cpu > s_frame_profile.checkpoint_cpu_max_us)
+                    s_frame_profile.checkpoint_cpu_max_us = total_cpu;
+                if (total_cpu >= SCRIPT_PRESSURE_CPU_US)
+                    ++s_frame_profile.checkpoint_pressure_frames;
+                record_cpu_pressure(total_cpu);
+                record_cpu_sample(true, total_cpu);
+                if (total_wall > s_max_step_us) s_max_step_us = total_wall;
+                if (age > s_frame_profile.publish_max_us) s_frame_profile.publish_max_us = age;
+                if (age > s_frame_profile.receive_max_us) s_frame_profile.receive_max_us = age;
+                sample_complete_frame(now);
                 return true;
             }
         }
@@ -232,7 +250,10 @@ static bool lease_service_steady_frame(void)
     ++s_wall_drops;
     if (res == SCRIPT_LEASE_EXPIRED_UNCOMMITTED) {
         ++s_lease_retirements;
-        lease_cancel_uncommitted_input(slot, meta, now);
+        /* Keep user touch/mic intent intact when the worker only warmed up a
+         * cold VM before entering step(); otherwise explicitly cancel it. */
+        if (slot->timing.expiry != SCRIPT_EXPIRY_BEFORE_CALL)
+            lease_cancel_uncommitted_input(slot, meta, now);
     }
     lease_record_timing(slot, meta, now, false);
     s_last_step_us = now;
@@ -317,9 +338,12 @@ static void lease_queue_steady_frame(uint64_t now)
         return;
     }
 
+    /* During active TiRTC (Voicute paused on Core 0, audio busy on Core 1),
+     * prefer Core 0 (lane 1); during idle (Voicute active on Core 0), prefer Core 1 (lane 0). */
+    const unsigned preferred = job_input.phase == AQUARIUM_ACTIVE ? 1U : 0U;
     script_lease_t lease = {0};
-    if (!script_lease_submit(&s_lease_pool, &s_checkpoint_input, scope, &job_input, now,
-                             &s_checkpoint_scene, s_words, &lease)) {
+    if (!script_lease_submit_preferred(&s_lease_pool, &s_checkpoint_input, scope, &job_input, now,
+                                       &s_checkpoint_scene, s_words, preferred, &lease)) {
         --s_frame_sequence;
         if (!script_lease_has_free_slot(&s_lease_pool))
             (void)lease_enter_degraded_pause("submit-slots-busy");
