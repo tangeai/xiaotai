@@ -2681,6 +2681,10 @@ static void render_contact_detail(lv_obj_t *screen)
     lv_obj_t *name = make_label(screen, contact->name, 35, 55, 250,
                                 lv_color_hex(0xFFFFFF));
     lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_CENTER, 0);
+#ifdef CONFIG_STARTER_AQUARIUM
+    if (contact->source==STARTER_CONTACT_DEVICE)
+        (void)make_button(screen,"申请鱼缸到访",50,185,220,34,ACTION_AQUARIUM_VISIT);
+#endif
     const char *source = contact->source == STARTER_CONTACT_WECHAT
                              ? "来源：微信" : "来源：智能设备";
     lv_obj_t *source_label = make_label(screen, source, 55, 88, 210,

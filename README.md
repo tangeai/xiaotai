@@ -8,7 +8,7 @@
 
 ![探鸽小钛功能示意：运行小钛固件的设备可接入 AI 聊天、微信通话、设备对讲和远程实时音视频](docs/images/xiaotai.gif)
 
-▶ [观看 B 站演示视频](https://www.bilibili.com/video/BV1JpsP63EhY/) · **快速开始**：选择开发板 → 打开[小钛网页烧录工具](https://xiaotai.chat/web-flasher/) → 配置 Wi-Fi → 绑定设备。
+▶ [观看 B 站演示视频](https://www.bilibili.com/video/BV1JpsP63EhY/) · **快速开始** · 选开发板 → [按板型查看最新正式版并烧录](#烧录) → 配置 Wi-Fi → 绑定设备。
 
 **在线服务说明**：个人可在 [xiaotai.chat](https://xiaotai.chat) 自助注册并绑定设备，测试设备当前暂无用量与时长限制；微信语音通话已由「探鸽小钛」小程序接入，无需个人额外申请资质；也支持更换自有模型接口或自建业务服务器。
 
@@ -32,15 +32,13 @@
 
 ## 烧录
 
-使用电脑上的 Chrome 或 Edge 浏览器即可直接烧录（通常约 2~3 分钟），无需安装编译工具链：
+1. **查找本板最新正式版。** 从上表点对应的「下载固件」，或打开[固件下载页](docs/downloads.md)按型号、PCB 版本和屏幕变体查找。不同板卡可能对应不同的发行版本。
+2. **选择芯片平台并连接。** 用支持数据传输的 USB 线连接开发板，关闭占用串口的软件。在电脑上的 Chrome 或 Edge 打开[小钛网页烧录工具](https://xiaotai.chat/web-flasher/)。ESP32-S3／ESP32-P4 选 **乐鑫 Espressif（ESP32 系列）**，BK7258 选 **博通集成 Beken（BK7258）**。点击 **连接设备**，按上表烧录指南选择串口、进入下载模式。BK7258 首刷前先备份原厂校准数据，避免全片擦除。
+3. **选择固件并烧录。** 在 **小钛固件** 中按实物选择 **开发板型号**，例如微雪 P4 选 4.3 寸屏。在 **固件版本** 中选择与下载页一致、带 `· xiaotai` 的正式版。若在线目录缺少本板或对应版本，则从本板下载条目取整片，切到 **本地 BIN** 导入。ESP32-S3／ESP32-P4 选 `_merged.bin`，BK7258 选 `_all-app.bin`。确认整片起始地址为 `0x0`，点击 **开始烧录**。ESP32 整片会覆盖 Wi-Fi 和绑定信息。
 
-1. 用支持数据传输的 USB 线连接开发板与电脑，关闭占用串口的终端软件。
-2. 打开[小钛网页烧录工具](https://xiaotai.chat/web-flasher/)，选择芯片平台并点击 **连接设备** 选中串口。
-3. 在 **小钛固件** 中选中对应板型与当前正式版（如 `v1.2.0`），确认起始地址为 `0x0` 后点击 **开始烧录**。
+![生产网页烧录工具的本地 BIN 界面，显示整片起始地址 0x0](docs/images/flashing/web-flasher-local-bin.png)
 
-![小钛网页烧录与串口日志工作台（以立创·实战派 ESP32-S3 选择 v1.2.0 · xiaotai 为例）](docs/images/flashing/xiaotai-lckfb-esp32s3.png)
-
-各板 USB 接口与进入下载模式的方法见上表烧录指南。已有发布镜像时可选 **本地 BIN**（ESP32 选 `_merged.bin`，BK7258 选 `_all-app.bin`，均从 `0x0` 写入）。ESP32 完整镜像会覆盖 Wi-Fi 和绑定信息；BK7258 首次烧录前请备份原厂校准资料，避免全片擦除。
+图中以 ESP32 系列为例。整片文件从[固件下载页](docs/downloads.md)对应的板卡条目获取。
 
 ## 首次体验
 
@@ -53,9 +51,11 @@
 
 欢迎按自己的方式参与小钛项目：
 
-- **直接烧录体验**：手里有上表开发板时，打开[小钛网页烧录工具](https://xiaotai.chat/web-flasher/)即可体验。欢迎在 [GitHub Discussions](https://github.com/tangeai/xiaotai/discussions) 晒出你的设备或发帖求助；使用问题请优先发在 Discussions，不要直接堆进 Issues。
+- **直接烧录体验。** 手里有上表开发板时，可按[烧录步骤](#烧录)选择对应固件。欢迎在 [GitHub Discussions](https://github.com/tangeai/xiaotai/discussions) 晒出你的设备或发帖求助；使用问题请优先发在 Discussions，不要直接堆进 Issues。
 - **不改代码也能帮忙**：欢迎补充串口日志、与 PCB 版本一致的板卡实拍照片、烧录排查步骤，或修正中英文文档不一致的地方。
 - **提交代码或适配新板**：想改代码可先看标有 [`good first issue`](https://github.com/tangeai/xiaotai/labels/good%20first%20issue) 的任务；想接入新开发板，请按[新增开发板](CONTRIBUTING.md#新增开发板)准备资料并提交登记。
+
+参与项目时请遵守[社区行为准则](CODE_OF_CONDUCT.md#中文)。如需报告安全漏洞，请查看[安全政策](SECURITY.md#中文)。
 
 ## 从源码编译
 
@@ -76,11 +76,16 @@ python3 tools/build.py --board <board-id> --dry-run
 python3 tools/build.py --board <board-id>
 ```
 
-ESP32-S3 / ESP32-P4 使用 **ESP-IDF v6.1.1**；构建前执行 `. tools/activate_esp_idf.sh`，
-用 `idf.py --version` 核对。M5 还需按板卡指南选择屏幕变体。
+本仓库各板原生工程使用以下 SDK 和编译器。
 
-`tools/build.py` 是统一构建入口，转调各板原生工程；ESP-IDF 与 Beken 使用独立的
-SDK（软件开发工具包）和工具链。测试、打包与发布要求见[参与开发](CONTRIBUTING.md)。
+| 平台 | 适用开发板 | SDK 与固定提交 | 编译器 |
+|---|---|---|---|
+| ESP32-S3 | 立创·实战派 ESP32-S3、M5Stack CoreS3-Lite | Espressif ESP-IDF v6.1.1（[`051e4c4`](https://github.com/espressif/esp-idf/commit/051e4c4eb20346e043cdd47bc388fde75ff8af63)） | `xtensa-esp-elf-gcc 15.2.0` |
+| ESP32-P4 | 微雪 ESP32-P4 4.3 寸屏 V1.0 | Espressif ESP-IDF v6.1.1（[`051e4c4`](https://github.com/espressif/esp-idf/commit/051e4c4eb20346e043cdd47bc388fde75ff8af63)） | `riscv32-esp-elf-gcc 15.2.0` |
+| BK7258 | 立创·实战派 BK7258、觅感 AI 玩具开发板 BK7258 | Beken BK-AVDK SMP `release/v3.1.1.10`（[`398cab2`](https://github.com/bekencorp/bk_avdk_smp/commit/398cab28b938e69ba2071a597daf00845dd080b6)） | `arm-none-eabi-gcc 10.3.1`（`10.3-2021.10`） |
+
+构建 ESP32-S3 或 ESP32-P4 前执行 `. tools/activate_esp_idf.sh`，用 `idf.py --version` 核对。M5 还需按板卡指南选择屏幕变体。
+`tools/build.py` 转调对应的原生工程。测试、打包与发布要求见[参与开发](CONTRIBUTING.md)。
 
 ## 相关仓库
 

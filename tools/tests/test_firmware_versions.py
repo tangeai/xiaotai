@@ -82,8 +82,7 @@ class FirmwareVersionTests(unittest.TestCase):
     def test_boards_select_the_expected_product_version(self):
         for board in build.load_boards(REPO_ROOT):
             with self.subTest(board=board.id):
-                # The local CoreS3 aquarium archive retains its historical identity.
-                expected = "2.1.2" if board.id == "m5stack-cores3-lite" else "2.1.3"
+                expected = "2.1.4"
                 self.assertEqual(str(read_board_version(REPO_ROOT, board.id)), expected)
 
     def dispatch(self, *, release=False, dry_run=False, return_code=0):

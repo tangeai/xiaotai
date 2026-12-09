@@ -163,7 +163,7 @@ ntp-reset
 
 ESP 的 app 日志级别调整 ESP-IDF 默认过滤器，编译上限会限制可输出的调试信息；TiRTC 有独立级别。BK 的 METRICS 等计数按平台解释。一次 AI 验收可依次执行 `version`、`status`、`ai-start`，连续对话几轮后执行 `ai-stop`、`status`，保留会话结束摘要。
 
-启用鱼缸实验的 ESP 固件提供 `aquarium-open`、`aquarium-status` 和 `aquarium-return`，用于打开、查看和离开到访。启用 XAP1 的 CoreS3-Lite 候选另提供 `script-app`，用于 USB 安装、离线打开和采集对照指标。见 [XAP1 候选验收](../product/aquarium/13-script-app-candidate.md)。
+启用鱼缸的固件提供 `aquarium-open`、`aquarium-status` 和 `aquarium-return`，分别打开鱼缸、查看状态和结束到访。启用脚本运行时的 CoreS3-Lite 候选另提供 `script-app`，用于 USB 安装和采集对照指标。见 [XAP1 候选验收](../product/aquarium/13-script-app-candidate.md)。
 
 ## 实现与验证入口
 

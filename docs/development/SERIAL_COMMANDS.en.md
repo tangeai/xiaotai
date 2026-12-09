@@ -160,11 +160,11 @@ ntp-reset
 
 ESP app log control changes the ESP-IDF default filter. Its compiled maximum can limit debug output; the TiRTC level is set separately. BK metrics names and counters are platform-specific.
 
-ESP firmware with the aquarium experiment enabled provides `aquarium-open`, `aquarium-status`, and `aquarium-return` to open the aquarium, inspect it, and leave a visit.
-
 CoreS3-Lite candidates with XAP1 also provide `script-app` for USB installation, offline launch, and measurements. See the [XAP1 validation procedure](../product/aquarium/13-script-app-candidate.md).
 
 For one AI test, run `version`, `status`, `ai-start`, speak several short replies, then run `ai-stop` and `status`. Save the session-end summary.
+
+Firmware with the aquarium enabled provides `aquarium-open`, `aquarium-status`, and `aquarium-return` to open the aquarium, inspect its state, and leave a visit.
 
 ## Implementation and validation entry points
 

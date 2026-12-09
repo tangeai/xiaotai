@@ -55,7 +55,8 @@ config STARTER_SCRIPT_APP
     depends on IDF_TARGET_ESP32S3 && !STARTER_LUA_APP
 
 config STARTER_AQUARIUM
-    bool "Experimental one-to-one aquarium"
+    bool "One-to-one aquarium"
+    depends on IDF_TARGET_ESP32S3
     default n
     help
         Basic local scenes and explicit per-visit approval on device audio calls.
