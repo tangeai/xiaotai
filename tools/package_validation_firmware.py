@@ -18,7 +18,7 @@ from pathlib import Path
 from firmware.board_registry import Board, find_board, load_boards
 from firmware.esp_validation_package import (add_file, git_output, package_board, sha256,
                                     VERIFICATION_STATUSES, verification_readme_status)
-from firmware.firmware_version import FirmwareVersion, read_board_version
+from firmware.firmware_version import FirmwareVersion, read_registered_board_version
 from merge_esp_firmware import merge_package
 
 
@@ -225,7 +225,7 @@ def package_candidates(root: Path, boards: list[Board], selected: list[Board],
         with tempfile.TemporaryDirectory(prefix="firmware-packaging-", dir=local) as temp:
             staging = Path(temp)
             destinations = [
-                (board, staging / f"{read_board_version(root, board.id)}-candidate" / board.id)
+                (board, staging / f"{read_registered_board_version(root, board)}-candidate" / board.id)
                 for board in selected
             ]
             artifacts = package_boards(root, destinations, args)

@@ -8,7 +8,7 @@ import fcntl
 from pathlib import Path
 import re
 
-from .board_registry import find_board, load_boards
+from .board_registry import Board, find_board, load_boards
 
 
 VERSION_PATTERN = re.compile(
@@ -89,7 +89,10 @@ class FirmwareVersion:
 
 def read_board_version(root: Path, board_id: str) -> FirmwareVersion:
     """Return the selected board's version; builds never allocate versions."""
-    board = find_board(load_boards(root), board_id)
+    return read_registered_board_version(root, find_board(load_boards(root), board_id))
+
+
+def read_registered_board_version(root: Path, board: Board) -> FirmwareVersion:
     project = board.project_path(root)
     if board.data["platform"] == "beken":
         path = project / "VERSION.md"
