@@ -12,6 +12,12 @@
   },
   "sources": [
     {
+      "id": "lckfb-multifunction-expansion",
+      "kind": "official-vendor-example-documentation",
+      "location": "https://wiki.lckfb.com/zh-hans/szpi-esp32s3/beginner/introduction.html",
+      "revision": "V1.0.1 board tutorial, section 1.2 multifunction expansion connector GPIO10 and GPIO11"
+    },
+    {
       "id": "user-board-description",
       "kind": "user-supplied-board-description",
       "location": "user-supplied://2026-08-27/board-description",
@@ -461,6 +467,14 @@
     "promotion_to_full_duplex": "Full-duplex transport and AEC are implemented. HIL acceptance requires simultaneous audio-tx/audio-rx/AEC growth, zero processing errors/reference clipping, far-end single-talk echo attenuation, intelligible double-talk, and AI reply-time barge-in without self-triggering."
   },
   "auxiliary_components": {
+    "optional_product_button": {
+      "part": "externally fitted normally open dry contact",
+      "variant": "audio-only-key",
+      "connector": "V1.0.1 multifunction expansion connector",
+      "signal": "GPIO10 to GND; internal pull-up",
+      "verification": "vendor-documented pin; accessory hardware test pending",
+      "source_refs": ["lckfb-multifunction-expansion"]
+    },
     "usb_uart": {
       "part": "CH340K",
       "current_media_path_relevance": "debug/serial fallback only",

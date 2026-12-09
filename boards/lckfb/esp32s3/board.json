@@ -18,7 +18,8 @@
     {"name": "light-display", "default": false, "interaction_profile": "display-key", "layout_profile": "compact"},
     {"name": "no-camera", "default": false, "interaction_profile": "touch-full", "layout_profile": "compact"},
     {"name": "no-display", "default": false, "interaction_profile": "headless-key", "layout_profile": "none"},
-    {"name": "audio-only", "default": false, "interaction_profile": "headless-key", "layout_profile": "none"}
+    {"name": "audio-only", "default": false, "interaction_profile": "headless-key", "layout_profile": "none"},
+    {"name": "audio-only-key", "default": false, "interaction_profile": "headless-key", "layout_profile": "none"}
   ],
   "migration": {"stage": "platform-project"}
 }

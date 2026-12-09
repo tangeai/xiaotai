@@ -13,6 +13,8 @@
 #define BOARD_I2C_HZ 100000U
 
 #define BOARD_AI_BUTTON_GPIO GPIO_NUM_0
+/* V1.0.1 multifunction expansion connector, normally open to GND. */
+#define BOARD_ACCESSORY_BUTTON_GPIO GPIO_NUM_10
 
 #define PCA9557_ADDRESS 0x19U
 #define PCA9557_INPUT_REG 0x00U
