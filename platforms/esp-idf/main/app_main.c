@@ -303,6 +303,7 @@ static void starter_start_task(void *argument)
         return;
     }
 
+    starter_product_set_aquarium_bootstrap_busy(wifi_manager_connected());
     starter_console_set_runtime_ready(true);
 
     const platform_client_config_t platform = {
@@ -322,8 +323,10 @@ static void starter_start_task(void *argument)
     bool wake_submitted = false;
     for (;;) {
         while (!wifi_manager_connected()) {
+            starter_product_set_aquarium_bootstrap_busy(false);
             vTaskDelay(pdMS_TO_TICKS(250));
         }
+        starter_product_set_aquarium_bootstrap_busy(true);
 
         /*
          * TIRTC_FIRST_CONTIGUOUS_HEAP: TiRtcStart needs one 16+ KiB internal
@@ -342,6 +345,7 @@ static void starter_start_task(void *argument)
                 }
             }
             if (identity_err != ESP_OK) {
+                starter_product_set_aquarium_bootstrap_busy(false);
                 vTaskDelay(pdMS_TO_TICKS(START_RETRY_DELAY_MS));
                 continue;
             }
@@ -350,6 +354,7 @@ static void starter_start_task(void *argument)
             if (endpoint_err != ESP_OK) {
                 ESP_LOGE(TAG, "TiRTC service discovery unavailable: %s",
                          esp_err_to_name(endpoint_err));
+                starter_product_set_aquarium_bootstrap_busy(false);
                 vTaskDelay(pdMS_TO_TICKS(START_RETRY_DELAY_MS));
                 continue;
             }
@@ -387,6 +392,7 @@ static void starter_start_task(void *argument)
             ESP_LOGW(TAG,
                      "startup incomplete; retrying in %u ms",
                      START_RETRY_DELAY_MS);
+            starter_product_set_aquarium_bootstrap_busy(false);
             vTaskDelay(pdMS_TO_TICKS(START_RETRY_DELAY_MS));
             continue;
         }
@@ -397,6 +403,7 @@ static void starter_start_task(void *argument)
             if (esp_timer_get_time() / 1000 >= tirtc_start_deadline) {
                 ESP_LOGE(TAG, "TiRTC startup timed out; recovery console available; run restart");
                 starter_console_set_runtime_ready(false);
+                starter_product_set_aquarium_bootstrap_busy(false);
                 vTaskDelete(NULL);
                 return;
             }
@@ -411,6 +418,7 @@ static void starter_start_task(void *argument)
          */
         if (starter_runtime_arm_external_connect_reserve() != ESP_OK) {
             ESP_LOGW(TAG, "external-connect reserve unavailable; retrying startup");
+            starter_product_set_aquarium_bootstrap_busy(false);
             vTaskDelay(pdMS_TO_TICKS(START_RETRY_DELAY_MS));
             continue;
         }
@@ -466,8 +474,10 @@ static void starter_start_task(void *argument)
             ESP_LOGE(TAG, "cannot create PSRAM platform request task");
         }
         ESP_LOGW(TAG, "startup incomplete; retrying in %u ms", START_RETRY_DELAY_MS);
+        starter_product_set_aquarium_bootstrap_busy(false);
         vTaskDelay(pdMS_TO_TICKS(START_RETRY_DELAY_MS));
     }
+    starter_product_set_aquarium_bootstrap_busy(false);
     vTaskDelete(NULL);
 }
 

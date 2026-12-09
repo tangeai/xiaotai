@@ -7,6 +7,67 @@ from test_s3_product_regressions import function, run_c
 ROOT=Path(__file__).resolve().parents[2]
 
 class AquariumEspTest(unittest.TestCase):
+    def test_first_aquarium_entry_waits_for_local_bootstrap_once(self):
+        source=(ROOT/'platforms/esp-idf/components/starter_product/src/starter_aquarium_ui.inc').read_text()
+        run_c(r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdatomic.h>
+#include <inttypes.h>
+#define CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM 1
+#define ESP_LOGI(...) ((void)0)
+static bool s_aqua_script_attach_tried, voice_busy;
+static atomic_bool s_aqua_script_bootstrap_busy;
+static int64_t s_aqua_script_deferred_us, clock_us;
+static int canvas, calls, s_aqua_script_channel;
+static int *s_aqua_canvas=&canvas;
+enum { SCRIPT_COMPANION=1 };
+static int64_t esp_timer_get_time(void) { return clock_us; }
+static bool starter_voice_bootstrap_pending(void) { return voice_busy; }
+static bool starter_script_attach(int route, int *obj, const int *channel)
+{
+    assert(route==SCRIPT_COMPANION && obj==s_aqua_canvas && channel==&s_aqua_script_channel);
+    ++calls;
+    return true;
+}
+''' + function(source,"aqua_try_script_attach") + r'''
+int main(void)
+{
+    clock_us=9297000;
+    atomic_store(&s_aqua_script_bootstrap_busy,true);
+    aqua_try_script_attach();
+    clock_us=9568000;
+    aqua_try_script_attach();
+    assert(!calls && !s_aqua_script_attach_tried);
+    atomic_store(&s_aqua_script_bootstrap_busy,false);
+    voice_busy=true;
+    clock_us=9910000;
+    aqua_try_script_attach();
+    assert(!calls && !s_aqua_script_attach_tried);
+    voice_busy=false;
+    clock_us=11019000;
+    aqua_try_script_attach();
+    aqua_try_script_attach();
+    assert(calls==1 && s_aqua_script_attach_tried);
+
+    s_aqua_script_deferred_us=0;
+    s_aqua_script_attach_tried=false;
+    voice_busy=true;
+    aqua_try_script_attach();
+    clock_us+=2500000;
+    aqua_try_script_attach();
+    voice_busy=false;
+    aqua_try_script_attach();
+    assert(calls==1 && s_aqua_script_attach_tried);
+
+    s_aqua_script_deferred_us=0;
+    s_aqua_script_attach_tried=false;
+    aqua_try_script_attach();
+    assert(calls==2);
+}
+''')
+
     def test_pending_formal_frame_avoids_native_draw_on_ui_owner(self):
         source=(ROOT/'platforms/esp-idf/components/starter_product/src/starter_aquarium_ui.inc').read_text()
         draw=function(source,"aqua_draw").split("    aqua_habitat(",1)[0]

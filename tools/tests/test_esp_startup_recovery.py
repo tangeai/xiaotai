@@ -41,6 +41,7 @@ class Regression(unittest.TestCase):
         typedef struct {const char *device_id,*device_secret,*client_id,*service_endpoint;unsigned max_send_buffer_bytes;int log_level;} starter_tirtc_config_t;
         static jmp_buf done;
         static int scenario,delays,starts,platform_checks,rebinds;
+        static bool aquarium_bootstrap_busy;
         static int64_t now;
         static int64_t esp_timer_get_time(void){return now;}
         static bool wifi_manager_connected(void){return true;}
@@ -55,6 +56,7 @@ class Regression(unittest.TestCase):
         static int starter_runtime_start(const char *id){return 0;}
         static void vTaskDelete(void*p){longjmp(done,3);}
         static void starter_console_set_runtime_ready(bool b){}
+        static void starter_product_set_aquarium_bootstrap_busy(bool busy){aquarium_bootstrap_busy=busy;}
         static int platform_client_discover_tirtc_endpoint(const char*u,char*p,size_t n){strcpy(p,"endpoint");return 0;}
         static void log_heap_snapshot(const char *p){}
         static void heap_caps_free(void*p){}
@@ -73,12 +75,12 @@ class Regression(unittest.TestCase):
         ''' + function(s,'starter_start_task') + r'''
         int main(void){
          for(scenario=0;scenario<3;scenario++){
-          delays=starts=platform_checks=rebinds=0;now=0;
+          delays=starts=platform_checks=rebinds=0;now=0;aquarium_bootstrap_busy=false;
           if(setjmp(done)==0)starter_start_task(NULL);
           printf("scenario=%d TiRTC attempts=%d platform credential checks=%d rebinds=%d\n",scenario,starts,platform_checks,rebinds);
           assert(platform_checks>0);
           if(scenario<2)assert(rebinds==1 && starts==0);
-          else assert(rebinds==0 && starts==1 && now>=30000000 && delays<400);
+          else assert(rebinds==0 && starts==1 && now>=30000000 && delays<400 && !aquarium_bootstrap_busy);
          }
         }
         ''')

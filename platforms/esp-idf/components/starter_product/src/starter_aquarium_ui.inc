@@ -350,6 +350,15 @@ static void aqua_script_send(const char id[XAP_ID_SIZE], int32_t value)
 
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
 static bool s_aqua_script_attach_tried;
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+static atomic_bool s_aqua_script_bootstrap_busy;
+static int64_t s_aqua_script_deferred_us;
+
+void starter_product_set_aquarium_bootstrap_busy(bool busy)
+{
+    atomic_store(&s_aqua_script_bootstrap_busy,busy);
+}
+#endif
 static lv_obj_t *s_aqua_ai_button,*s_aqua_tone_button;
 static uint32_t s_aqua_service_token,s_aqua_ai_generation;
 static int64_t s_aqua_service_deadline,s_aqua_ai_deadline;
@@ -963,6 +972,33 @@ static void aqua_dispatch_script_visit(const aquarium_view_t *view)
     s_script_visit.token=0;
     (void)starter_runtime_aquarium_visit_target(&s_script_visit.target);
 }
+
+static void aqua_try_script_attach(void)
+{
+    if (s_aqua_script_attach_tried) return;
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+    /* Keep the native page responsive while boot owns the same resources.
+     * The entry stays pending once, without changing the attach deadline. */
+    const bool busy=atomic_load(&s_aqua_script_bootstrap_busy) || starter_voice_bootstrap_pending();
+    const int64_t now=esp_timer_get_time();
+    if (busy && !s_aqua_script_deferred_us) {
+        s_aqua_script_deferred_us=now;
+        ESP_LOGI(TAG,"script-aquarium-bootstrap waiting");
+    }
+    if (s_aqua_script_deferred_us) {
+        const int64_t waited=now-s_aqua_script_deferred_us;
+        if (waited>=2500000) {
+            s_aqua_script_attach_tried=true;
+            ESP_LOGI(TAG,"script-aquarium-bootstrap native wait-us=%" PRId64,waited);
+            return;
+        }
+        if (busy) return;
+        ESP_LOGI(TAG,"script-aquarium-bootstrap attach wait-us=%" PRId64,waited);
+    }
+#endif
+    s_aqua_script_attach_tried=true;
+    (void)starter_script_attach(SCRIPT_COMPANION,s_aqua_canvas,&s_aqua_script_channel);
+}
 #endif
 
 static void aqua_ui_refresh(void)
@@ -1016,10 +1052,7 @@ static void aqua_ui_refresh(void)
     uint32_t old_entry_generation=s_aqua_entry.generation;
 #if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
-    if (!s_aqua_script_attach_tried) {
-        s_aqua_script_attach_tried=true;
-        (void)starter_script_attach(SCRIPT_COMPANION,s_aqua_canvas,&s_aqua_script_channel);
-    }
+    aqua_try_script_attach();
     aqua_dispatch_script_visit(view);
 #endif
     bool script_active=starter_script_step();
@@ -1296,6 +1329,9 @@ static void render_aquarium(lv_obj_t *screen)
     s_aqua_script_controls_ready = false;
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
     s_aqua_script_attach_tried=false;
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+    s_aqua_script_deferred_us=0;
+#endif
 #else
     if (starter_runtime_aquarium_snapshot(&s_aqua_latest_view))
         (void)starter_script_attach(SCRIPT_COMPANION, s_aqua_canvas, &s_aqua_script_channel);
