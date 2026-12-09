@@ -133,5 +133,11 @@ esp_err_t starter_product_script_status(bool reset_metrics)
            (unsigned long)sample.call_generation,(unsigned long)sample.played,
            (unsigned long)sample.dropped,(unsigned long)sample.write_failed,
            (unsigned long)sample.dma_gaps,(unsigned long)sample.dma_gap_us);
+#ifdef CONFIG_STARTER_AQUARIUM_LUA_ONLY
+    printf("script-spiram free=%zu largest=%zu boot-min=%zu\n",
+           heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+           heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM),
+           heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM));
+#endif
     return ESP_OK;
 }

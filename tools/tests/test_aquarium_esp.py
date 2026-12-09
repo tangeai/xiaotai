@@ -7,6 +7,68 @@ from test_s3_product_regressions import function, run_c
 ROOT=Path(__file__).resolve().parents[2]
 
 class AquariumEspTest(unittest.TestCase):
+    def test_lua_only_page_distinguishes_pending_ready_and_terminal(self):
+        source=(ROOT/'platforms/esp-idf/components/starter_product/src/starter_aquarium_ui.inc').read_text()
+        run_c(r'''
+#include <stdbool.h>
+#include <assert.h>
+typedef enum {AQUA_SCRIPT_STARTING, AQUA_SCRIPT_VISIBLE, AQUA_SCRIPT_FAILED} aqua_script_page_t;
+''' + function(source,"aqua_script_page_state") + r'''
+int main(void)
+{
+    assert(aqua_script_page_state(false,false,false)==AQUA_SCRIPT_STARTING);
+    assert(aqua_script_page_state(true,true,true)==AQUA_SCRIPT_STARTING);
+    assert(aqua_script_page_state(true,true,false)==AQUA_SCRIPT_VISIBLE);
+    assert(aqua_script_page_state(true,false,false)==AQUA_SCRIPT_FAILED);
+}
+''')
+
+    def test_lua_only_rtc_exposes_session_without_native_scene_or_feed(self):
+        run_c(r'''
+#include <assert.h>
+#include <string.h>
+#include "xiaotai_aquarium.h"
+static aquarium_t host, guest;
+static uint8_t packet[AQUARIUM_PACKET_MAX];
+static size_t length;
+static int call(aquarium_call_action_t action,const char *peer,const char *visit,void *ctx)
+{
+    assert(!strcmp(visit,"room"));
+    return 0;
+}
+static int send(uint32_t generation,const void *bytes,size_t n,void *ctx)
+{
+    assert(n<=sizeof(packet));memcpy(packet,bytes,n);length=n;
+    return 1;
+}
+int main(void)
+{
+    const aquarium_port_t port={.call=call,.send=send};
+    aquarium_transport_init(&host,"host",&port);aquarium_transport_init(&guest,"guest",&port);
+    assert(host.local.count==0 && host.local.fish.color==0 && !host.growth_enabled);
+    assert(aquarium_request(&guest,"host","room",true));
+    assert(aquarium_incoming(&host,"guest","room",true));
+    assert(aquarium_decide(&host,true));
+    aquarium_connected(&host,8);aquarium_connected(&guest,9);
+    assert(length>8 && packet[4]==1);
+    assert(!aquarium_receive(&host,7,"guest",packet,length));
+    assert(aquarium_receive(&host,8,"guest",packet,length));
+    assert(packet[4]==2 && aquarium_receive(&guest,9,"host",packet,length));
+    aquarium_view_t view;
+    aquarium_view(&guest,&view);
+    assert(view.phase==AQUARIUM_ACTIVE && view.remote_motion && view.visiting);
+    assert(view.visit_generation==9 && view.fish_count==0 && !view.feed_visible && !view.scene.count);
+    uint8_t feed[]={'A','Q','V','1',4,4,'r','o','o','m',1,0,0,0};
+    assert(!aquarium_receive(&host,8,"guest",feed,sizeof(feed)) && !host.feed_count);
+    aquarium_return(&guest);
+    assert(packet[4]==6 && aquarium_receive(&host,8,"guest",packet,length));
+    aquarium_view(&host,&view);
+    assert(view.phase==AQUARIUM_HOME && !view.visit_generation);
+}
+''', include_dirs=[ROOT/"product/include"],
+             sources=[ROOT/"product/src/xiaotai_aquarium.c"],
+             cflags=["-DXIAOTAI_AQUARIUM_TRANSPORT_ONLY"])
+
     def test_scene_ready_is_released_before_blocking_admission_log(self):
         source=(ROOT/'platforms/esp-idf/components/starter_product/src/starter_script_app.c').read_text()
         run_c(r'''

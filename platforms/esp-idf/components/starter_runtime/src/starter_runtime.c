@@ -238,6 +238,7 @@ static void *s_external_connect_reserve;
 #include <sys/time.h>
 static aquarium_t s_aqua;
 static aquarium_view_t s_aqua_view;
+#ifndef CONFIG_STARTER_AQUARIUM_LUA_ONLY
 static aquarium_progress_t s_aqua_saved_progress;
 enum { AQUA_SAVE_IDLE, AQUA_SAVE_WRITING, AQUA_SAVE_DONE, AQUA_SAVE_FAILED };
 static atomic_int s_aqua_save_state;
@@ -247,6 +248,8 @@ static struct {
     uint8_t bytes[AQUARIUM_SAVE_MAX];
 } s_aqua_save_request;
 static uint32_t s_aqua_save_due,s_aqua_clock_due;
+static bool s_aqua_save_needed,s_aqua_can_save,s_aqua_was_visiting;
+#endif
 static uint32_t s_aqua_offer_sequence;
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
 static uint32_t s_aqua_outgoing_sequence;
@@ -255,12 +258,15 @@ static atomic_uint s_aqua_page;
 static uint32_t s_aqua_offer_page;
 static void aqua_cancel_pending(void);
 static void aqua_remember_room(const char *room);
-static bool s_aqua_save_needed,s_aqua_can_save,s_aqua_was_visiting;
 typedef struct {uint32_t generation,length;uint8_t bytes[6+64+AQUARIUM_STATE_PAYLOAD];} aqua_motion_event_t;
 static QueueHandle_t s_aqua_motion_queue;
 static bool s_aqua_open, s_aqua_visible, s_aqua_saved_mute;
 static uint32_t s_aqua_contacts_due, s_aqua_contact_verified;
+#ifdef CONFIG_STARTER_AQUARIUM_LUA_ONLY
+static void aqua_transport_initialize(void);
+#else
 static void aqua_init(void);
+#endif
 static void aqua_tick(uint32_t now);
 static bool aqua_action(const runtime_event_t *event);
 #if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
@@ -4606,7 +4612,11 @@ esp_err_t starter_runtime_start(const char *device_id)
 #ifdef CONFIG_STARTER_AQUARIUM
     s_aqua_motion_queue=xQueueCreate(1,sizeof(aqua_motion_event_t));
     if (!s_aqua_motion_queue) return ESP_ERR_NO_MEM;
+#ifdef CONFIG_STARTER_AQUARIUM_LUA_ONLY
+    aqua_transport_initialize();
+#else
     aqua_init();
+#endif
 #endif
 #if XIAOTAI_BOARD_HAS_RECOGNITION
     starter_recognition_init();

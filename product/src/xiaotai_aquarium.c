@@ -14,6 +14,7 @@ static bool id_valid(const char*s,size_t max){
  }return false;
 }
 static bool fish_valid(const aquarium_fish_t*f){return id_valid(f->id,sizeof(f->id))&&f->color<=0xffffffU;}
+#ifndef XIAOTAI_AQUARIUM_TRANSPORT_ONLY
 static int64_t turn(aquarium_point_t a,aquarium_point_t b,aquarium_point_t c){
  return ((int64_t)b.x-a.x)*((int64_t)c.y-a.y)-((int64_t)b.y-a.y)*((int64_t)c.x-a.x);
 }
@@ -61,6 +62,8 @@ unsigned aquarium_fish_triangles(const aquarium_fish_t*f,uint8_t out[6][3]){
  for(unsigned j=0;j<3;j++)out[count][j]=ids[j];
  return count+1;
 }
+#endif
+
 bool aquarium_scene_valid(const aquarium_scene_t*s){
  if(!s||s->count>AQUARIUM_ELEMENTS_MAX||s->background>0xffffffU||!fish_valid(&s->fish))return false;
  for(unsigned i=0;i<s->count;i++){
@@ -70,6 +73,7 @@ bool aquarium_scene_valid(const aquarium_scene_t*s){
   for(unsigned j=0;j<i;j++)if(s->elements[j].id==e->id)return false;
  }return true;
 }
+#ifndef XIAOTAI_AQUARIUM_TRANSPORT_ONLY
 static const aquarium_point_t builtin_outline[8]={
  {0,10000},{16000,26000},{38000,8000},{65535,32768},
  {38000,57000},{16000,39000},{0,55000},{7000,32768}
@@ -141,6 +145,8 @@ bool aquarium_personalize_default_fish(aquarium_fish_t *fish)
  memcpy(fish->outline,outline,sizeof(outline));
  return true;
 }
+#endif
+
 static void fish_write(const aquarium_fish_t*f,uint8_t*p){
  memset(p,0,73);memcpy(p,f->id,strlen(f->id));put32(p+33,f->seed);put32(p+37,f->color);
  for(unsigned i=0;i<8;i++){put16(p+41+i*4,f->outline[i].x);put16(p+43+i*4,f->outline[i].y);}
@@ -171,12 +177,15 @@ bool aquarium_scene_decode(aquarium_scene_t*s,const uint8_t*p,size_t n){
  *s=t;return true;
 }
 enum { SAVE_HEADER=24, GRASS_MAX_SECONDS=14*86400, LIGHT_UNKNOWN=65535 };
+#ifndef XIAOTAI_AQUARIUM_TRANSPORT_ONLY
 static uint32_t device_seed(const char *id)
 {
  uint32_t hash=2166136261U;
  if(id)for(;*id;id++)hash=(hash^(uint8_t)*id)*16777619U;
  return hash?hash:1U;
 }
+
+#endif
 
 void aquarium_peer_caption(char *out,size_t size,const char *remark,const char *peer_id)
 {
@@ -192,6 +201,7 @@ void aquarium_peer_caption(char *out,size_t size,const char *remark,const char *
  memcpy(out,text,n);out[n]='\0';
 }
 
+#ifndef XIAOTAI_AQUARIUM_TRANSPORT_ONLY
 static const uint32_t default_fish_palette[]={0xf7a35c,0x65dfb0,0xff92b7,0xaeb4ff,
                                               0x86e26e,0xff957d,0xf5de6b,0x58d6ff};
 
@@ -376,6 +386,8 @@ void aquarium_clock(aquarium_t *a,uint32_t uptime_ms,uint32_t epoch,uint16_t loc
  if(local&&(minute!=a->progress.light_minute||old/900U!=next/900U))update_habitat(a);
 }
 
+#endif
+
 static bool send_packet(aquarium_t*a,unsigned type,const uint8_t*data,size_t n){
  uint8_t p[AQUARIUM_PACKET_MAX];size_t idn=strlen(a->visit),header=6+idn;
  if(!a->linked||!a->port.send||header+n>sizeof(p))return false;
@@ -386,6 +398,7 @@ static bool send_packet(aquarium_t*a,unsigned type,const uint8_t*data,size_t n){
 static void mic_off(aquarium_t*a){a->mic_enabled=false;if(a->port.mic)a->port.mic(false,a->port.ctx);}
 enum { SWIM_STEP_MS=40, SWIM_LEFT=7000, SWIM_RIGHT=58500, SWIM_TOP=14000, SWIM_BOTTOM=53500 };
 
+#ifndef XIAOTAI_AQUARIUM_TRANSPORT_ONLY
 static uint32_t swim_random(aquarium_swimmer_t *fish)
 {
  uint32_t state=fish->random;
@@ -582,20 +595,37 @@ static void swim_feed(aquarium_t *a,const aquarium_point_t *point)
  a->feed_point=point?*point:(aquarium_point_t){32768,25500};
  if(a->growth_enabled&&(a->phase==AQUARIUM_HOME||a->host))food_birth(a);
 }
+#endif
+
 static void end(aquarium_t*a,bool notify){
  if(a->phase==AQUARIUM_HOME)return;
  a->linked=false;mic_off(a);
  a->phase=AQUARIUM_HOME;a->display=a->local;a->guest_known=false;a->pending_feed=0;
  a->swim_feed_active=false;a->quitting=false;
  memset(a->food,0,sizeof(a->food));
+#ifndef XIAOTAI_AQUARIUM_TRANSPORT_ONLY
  if(a->growth_enabled)update_habitat(a);
+#endif
  if(notify&&a->port.call)a->port.call(AQUARIUM_HANGUP,a->peer,a->visit,a->port.ctx);
 }
+#ifdef XIAOTAI_AQUARIUM_TRANSPORT_ONLY
+void aquarium_transport_init(aquarium_t *a,const char *id,const aquarium_port_t *p)
+{
+ memset(a,0,sizeof(*a));a->port=*p;
+ /* AQV1 still requires an endpoint ID in its HELLO/SNAPSHOT envelope. The
+  * script supplies its own scene and receives only the RTC session state. */
+ if(id_valid(id,sizeof(a->local.fish.id)))strcpy(a->local.fish.id,id);
+ a->display=a->local;
+ mic_off(a);
+}
+#else
 void aquarium_init(aquarium_t*a,const aquarium_scene_t*s,const aquarium_port_t*p){
  memset(a,0,sizeof(*a));if(p)a->port=*p;
  if(aquarium_scene_valid(s))a->local=*s;else aquarium_default_scene(&a->local,"local-fish",1);
  a->display=a->local;swim_init(&a->swimmers[0],&a->local.fish,0,false);mic_off(a);
 }
+#endif
+
 static bool begin(aquarium_t*a,const char*peer,const char*visit,bool contact,bool host){
  if(a->phase!=AQUARIUM_HOME||!contact||!id_valid(peer,65)||!id_valid(visit,65))return false;
  if(!strcmp(visit,a->visit))return false; /* retired call IDs never recreate an approval */
@@ -644,6 +674,7 @@ static bool snapshot(aquarium_t*a){
  return send_packet(a,SNAPSHOT,p,(size_t)n+89);
 }
 
+#ifndef XIAOTAI_AQUARIUM_TRANSPORT_ONLY
 static bool send_growth_state(aquarium_t *a)
 {
  uint8_t p[AQUARIUM_STATE_PAYLOAD];
@@ -699,10 +730,13 @@ static bool receive_growth_state(aquarium_t *a,const uint8_t *p)
  return true;
 }
 
+#endif
+
 bool aquarium_receive(aquarium_t*a,uint32_t generation,const char*peer,const uint8_t*p,size_t n){
  if(!a||!a->linked||generation!=a->generation||!peer||strcmp(peer,a->peer)||!p||n<6||n>AQUARIUM_PACKET_MAX)return false;
  size_t v=p[5];if(memcmp(p,"AQV1",4)||v!=strlen(a->visit)||n<6+v||memcmp(p+6,a->visit,v)){a->bad_packets++;return false;}
  unsigned type=p[4];p+=6+v;n-=6+v;bool ok=false;
+#ifndef XIAOTAI_AQUARIUM_TRANSPORT_ONLY
  if(type==GROWTH_CAPS&&a->growth_enabled&&a->host&&a->phase==AQUARIUM_ACTIVE&&n==3&&p[0]==1){
   uint16_t base=get16(p+1);
   if(base>AQUARIUM_GROWTH_CAP)return false;
@@ -712,12 +746,16 @@ bool aquarium_receive(aquarium_t*a,uint32_t generation,const char*peer,const uin
   ok=receive_growth_state(a,p);
  }else if(type==GROWTH_EXIT&&a->growth_peer&&a->host&&a->phase==AQUARIUM_ACTIVE&&!n){
   begin_growth_exit(a);ok=true;
- }else if(type==HELLO&&a->host&&n==73){
+ }else
+#endif
+ if(type==HELLO&&a->host&&n==73){
   aquarium_fish_t guest;if(!fish_read(&guest,p)||!strcmp(guest.id,a->local.fish.id))return false;
   if(!a->guest_known){
    a->guest=guest;a->guest_known=true;
+#ifndef XIAOTAI_AQUARIUM_TRANSPORT_ONLY
    swim_init(&a->swimmers[1],&a->guest,a->now,true);
    swim_positions(a);
+#endif
   }
   ok=snapshot(a);
   if(ok)a->phase=AQUARIUM_ACTIVE;
@@ -741,6 +779,7 @@ bool aquarium_receive(aquarium_t*a,uint32_t generation,const char*peer,const uin
   uint32_t seq=get32(p);if(a->growth_synced||seq<=a->rx_motion)return true;a->rx_motion=seq;
   for(unsigned i=0;i<4;i++)a->positions[i]=get16(p+4+i*2);
   ok=true;
+#ifndef XIAOTAI_AQUARIUM_TRANSPORT_ONLY
  }else if(type==FEED&&a->host&&a->phase==AQUARIUM_ACTIVE&&(n==4||n==8)){
   uint32_t id=get32(p);if(!id||id>a->last_feed+1U)return false;
   if(id>a->last_feed){
@@ -761,6 +800,7 @@ bool aquarium_receive(aquarium_t*a,uint32_t generation,const char*peer,const uin
    a->remote_feed_count=count;a->feed_count=count;swim_feed(a,&point);
   }
   ok=true;
+#endif
  }else if(type==LEAVE&&n==0){end(a,true);return true;}
  if(ok)a->last_rx=a->now;else a->bad_packets++;
  return ok;
@@ -771,9 +811,11 @@ void aquarium_cancelled(aquarium_t*a,const char*peer,const char*visit){
 }
 void aquarium_return(aquarium_t*a){
  if(a->phase==AQUARIUM_HOME)return;
+#ifndef XIAOTAI_AQUARIUM_TRANSPORT_ONLY
  if(a->phase==AQUARIUM_ACTIVE&&a->growth_peer){
   begin_growth_exit(a);return;
  }
+#endif
  (void)send_packet(a,LEAVE,NULL,0);end(a,true);
 }
 void aquarium_contact_removed(aquarium_t*a,const char*peer,bool authoritative){
@@ -788,6 +830,7 @@ bool aquarium_local_mic(aquarium_t*a,bool on){
  if(a->phase!=AQUARIUM_ACTIVE||a->quitting)return false;
  if(a->mic_enabled!=on){a->mic_enabled=on;if(a->port.mic)a->port.mic(on,a->port.ctx);}return true;
 }
+#ifndef XIAOTAI_AQUARIUM_TRANSPORT_ONLY
 static bool send_feed_request(aquarium_t *a)
 {
  uint8_t p[8];put32(p,a->pending_feed);
@@ -822,15 +865,29 @@ bool aquarium_feed_at(aquarium_t *a,uint16_t x,uint16_t y)
  aquarium_point_t point={x,y};
  return feed_at(a,&point);
 }
+#endif
+
 void aquarium_tick(aquarium_t*a,uint32_t now){
  a->now=now;
+#ifndef XIAOTAI_AQUARIUM_TRANSPORT_ONLY
  swim_tick(a,now);
+#endif
  if(a->phase==AQUARIUM_HOME)return;
  if(a->phase!=AQUARIUM_ACTIVE){
   if((int32_t)(now-a->deadline)>=0){aquarium_return(a);return;}
   if(a->linked&&!a->host&&now-a->last_tx>=500U){uint8_t p[73];fish_write(&a->local.fish,p);(void)send_packet(a,HELLO,p,73);a->last_tx=now;}
   return;
  }
+#ifdef XIAOTAI_AQUARIUM_TRANSPORT_ONLY
+ if(now-a->last_rx>5000U){end(a,true);return;}
+ if(now-a->last_tx<200U)return;
+ a->last_tx=now;
+ if(a->host){
+  uint8_t p[12]={0};put32(p,++a->motion_seq);(void)send_packet(a,MOTION,p,sizeof(p));
+ }else{
+  uint8_t p[73];fish_write(&a->local.fish,p);(void)send_packet(a,HELLO,p,sizeof(p));
+ }
+#else
  if(a->quitting&&(int32_t)(now-a->exit_deadline)>=0){
   (void)send_packet(a,LEAVE,NULL,0);end(a,true);return;
  }
@@ -851,9 +908,17 @@ void aquarium_tick(aquarium_t*a,uint32_t now){
   a->growth_offers++;(void)send_packet(a,GROWTH_CAPS,caps,sizeof(caps));
  }
  else {uint8_t p[73];fish_write(&a->local.fish,p);(void)send_packet(a,HELLO,p,73);}
+#endif
 }
 void aquarium_view(const aquarium_t*a,aquarium_view_t*v){
- memset(v,0,sizeof(*v));v->scene=a->display;v->fish[0]=a->display.fish;
+ memset(v,0,sizeof(*v));
+#ifdef XIAOTAI_AQUARIUM_TRANSPORT_ONLY
+ v->phase=a->phase;v->mic_enabled=a->mic_enabled;v->snapshots=a->snapshots;
+ v->remote_motion=a->phase==AQUARIUM_ACTIVE&&!a->host;
+ v->visiting=a->phase==AQUARIUM_ACTIVE&&a->guest_known;
+ if(a->linked&&a->phase==AQUARIUM_ACTIVE)v->visit_generation=a->generation;
+#else
+ v->scene=a->display;v->fish[0]=a->display.fish;
  v->fish_count=1;v->positions[0]=(uint16_t)a->swimmers[0].x;v->positions[1]=(uint16_t)a->swimmers[0].y;
  v->cruise=(aquarium_cruise_t){a->swimmers[0],a->swim_at};
  v->phase=a->phase;v->mic_enabled=a->mic_enabled;v->snapshots=a->snapshots;
@@ -881,4 +946,5 @@ void aquarium_view(const aquarium_t*a,aquarium_view_t*v){
    }
   }
  }
+#endif
 }

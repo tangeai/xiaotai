@@ -143,7 +143,11 @@ bool aquarium_scene_valid(const aquarium_scene_t *scene);
 unsigned aquarium_fish_triangles(const aquarium_fish_t *fish, uint8_t out[6][3]);
 int aquarium_scene_encode(const aquarium_scene_t *scene, uint8_t *out, size_t size);
 bool aquarium_scene_decode(aquarium_scene_t *scene, const uint8_t *data, size_t size);
+#ifdef XIAOTAI_AQUARIUM_TRANSPORT_ONLY
+void aquarium_transport_init(aquarium_t *a, const char *id, const aquarium_port_t *port);
+#else
 void aquarium_init(aquarium_t *a, const aquarium_scene_t *local, const aquarium_port_t *port);
+#endif
 bool aquarium_request(aquarium_t *a, const char *peer, const char *visit, bool accepted_contact);
 /* The existing call/request assigns room_id asynchronously. Bind its trusted
  * response before admitting RTC; request_id correlates the local dial intent. */

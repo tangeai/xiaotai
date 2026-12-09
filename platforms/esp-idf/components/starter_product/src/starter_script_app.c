@@ -1412,6 +1412,13 @@ bool starter_script_attach(starter_script_route_t route, lv_obj_t *canvas,
         atomic_store(&s_package_owner,SCRIPT_PACKAGE_IDLE);
         return false;
     }
+#ifdef CONFIG_STARTER_AQUARIUM_LUA_ONLY
+    if (route==SCRIPT_COMPANION && !is_checkpoint_source(&s_program)) {
+        ESP_LOGW(TAG,"script-aquarium-rejected reason=package-identity revision=%u",s_program.revision);
+        atomic_store(&s_package_owner,SCRIPT_PACKAGE_IDLE);
+        return false;
+    }
+#endif
 #else
     if (!starter_script_available(route) ||
         !parse(&s_program, s_cached[route].bytes, s_cached[route].size)) return false;
@@ -1590,7 +1597,11 @@ static bool finish_startup(void)
     const unsigned stage=atomic_load(&s_loader);
     const uint64_t observed=now_us(NULL);
     if (observed-s_started_us>=startup_wait_us()) {
+#ifdef CONFIG_STARTER_AQUARIUM_LUA_ONLY
+        ESP_LOGW(TAG,"script-load waited too long for renderer, stage=%u",stage);
+#else
         ESP_LOGW(TAG,"script-load waited too long for renderer, keeping native stage=%u",stage);
+#endif
 #ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
         if (s_checkpoint_entry && stage==SCRIPT_LOADER_READY && s_load_done>=s_started_us &&
             observed>=s_load_done) {

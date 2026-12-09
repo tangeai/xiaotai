@@ -33,6 +33,14 @@ config STARTER_SCRIPT_SCENE_AQUARIUM
         Replace only the exact bundled package's visual Lua role with its
         package-owned declarative scene. The business VM stays on the script worker.
 
+config STARTER_AQUARIUM_LUA_ONLY
+    bool "Only offer the verified Lua aquarium"
+    default n
+    depends on STARTER_SCRIPT_SCENE_AQUARIUM
+    help
+        Build the product aquarium page without native simulation, assets,
+        rendering or fallback. Keep the scoped RTC transport and Lua saves.
+
 config STARTER_SCRIPT_MICROPYTHON
     bool "Optional MicroPython compatibility interpreter"
     default n

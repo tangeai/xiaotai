@@ -242,6 +242,7 @@ static int aqua_call(aquarium_call_action_t action, const char *peer,
     return 0;
 }
 
+#ifndef CONFIG_STARTER_AQUARIUM_LUA_ONLY
 static void aqua_save_task(void *argument)
 {
     (void)argument;
@@ -332,6 +333,18 @@ static void aqua_checkpoint(uint32_t now)
     if (xTaskCreate(aqua_save_task,"aqua_nvs",4096,NULL,1,NULL)!=pdPASS)
         atomic_store(&s_aqua_save_state,AQUA_SAVE_FAILED);
 }
+#else
+static void aqua_transport_initialize(void)
+{
+    char id[33];
+    for (unsigned i=0;i<4;i++) snprintf(id+i*8,9,"%08lx",(unsigned long)esp_random());
+    const aquarium_port_t port={aqua_call,aqua_send,aqua_mic,NULL};
+    s_aqua_saved_mute=starter_media_status().microphone_muted;
+    aquarium_transport_init(&s_aqua,id,&port);
+    starter_media_set_microphone_muted(s_aqua_saved_mute);
+    aqua_publish();
+}
+#endif
 
 #ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
 static portMUX_TYPE s_script_receipt_lock=portMUX_INITIALIZER_UNLOCKED;
@@ -460,17 +473,27 @@ static bool aqua_action(const runtime_event_t *event)
         }
         return false;
     }
+#ifdef CONFIG_STARTER_AQUARIUM_LUA_ONLY
+    else if (action==STARTER_AQUARIUM_FEED) return false;
+#else
     else if (action==STARTER_AQUARIUM_FEED&&event->flag)
         (void)aquarium_feed_at(&s_aqua,(uint16_t)(event->request_tag>>16),(uint16_t)event->request_tag);
     else if (action==STARTER_AQUARIUM_FEED) (void)aquarium_feed(&s_aqua);
+#endif
     return true;
 }
 
 esp_err_t starter_runtime_aquarium_feed_at(uint16_t x,uint16_t y)
 {
+#ifdef CONFIG_STARTER_AQUARIUM_LUA_ONLY
+    (void)x;
+    (void)y;
+    return ESP_ERR_NOT_SUPPORTED;
+#else
     runtime_event_t event={.type=EVENT_AQUARIUM,.command=STARTER_AQUARIUM_FEED,
         .request_tag=((uint32_t)x<<16)|y,.flag=true};
     return queue_event(&event)?ESP_OK:ESP_ERR_TIMEOUT;
+#endif
 }
 
 static bool aqua_voice_only_due(uint32_t now)
@@ -482,6 +505,7 @@ static bool aqua_voice_only_due(uint32_t now)
 
 static void aqua_tick(uint32_t now)
 {
+#ifndef CONFIG_STARTER_AQUARIUM_LUA_ONLY
     if ((int32_t)(now-s_aqua_clock_due)>=0) {
         uint32_t epoch=0;
         uint16_t minute=0;
@@ -495,6 +519,7 @@ static void aqua_tick(uint32_t now)
         aquarium_clock(&s_aqua,now,epoch,minute);
         s_aqua_clock_due=now+10000U;
     }
+#endif
     if (s_aqua.phase==AQUARIUM_PENDING) {
         if (!aqua_pending_room_matches()) aquarium_cancelled(&s_aqua,s_aqua.peer,s_aqua.visit);
         else if (!aqua_pending_matches() || !platform_client_mqtt_connected() ||
@@ -526,7 +551,9 @@ static void aqua_tick(uint32_t now)
         if (s_aqua.phase!=AQUARIUM_HOME && now-s_aqua_contact_verified>15000U)
             aquarium_return(&s_aqua);
     }
+#ifndef CONFIG_STARTER_AQUARIUM_LUA_ONLY
     aqua_checkpoint(now);
+#endif
     aqua_publish();
 }
 

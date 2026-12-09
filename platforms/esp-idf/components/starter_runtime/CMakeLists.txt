@@ -29,6 +29,10 @@ if(CONFIG_STARTER_AQUARIUM)
         "${xiaotai_starter_runtime_dir}/../../../../product/src/xiaotai_aquarium.c")
 endif()
 
+if(CONFIG_STARTER_AQUARIUM_LUA_ONLY)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE XIAOTAI_AQUARIUM_TRANSPORT_ONLY)
+endif()
+
 if(NOT CMAKE_BUILD_EARLY_EXPANSION)
     if(NOT XIAOTAI_BOARD_MODEL)
         message(FATAL_ERROR "Board configuration requires XIAOTAI_BOARD_MODEL")

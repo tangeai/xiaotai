@@ -1244,8 +1244,11 @@ static void on_action(lv_event_t *event)
         }
         if (action==ACTION_AQUARIUM_VISIT) {
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
-            if (s_selected_target.source==STARTER_CONTACT_DEVICE &&
-                starter_script_available(SCRIPT_COMPANION)) {
+            if (s_selected_target.source==STARTER_CONTACT_DEVICE
+#ifndef CONFIG_STARTER_AQUARIUM_LUA_ONLY
+                && starter_script_available(SCRIPT_COMPANION)
+#endif
+            ) {
                 if (starter_runtime_aquarium_action(STARTER_AQUARIUM_OPEN,0)!=ESP_OK) return;
                 if (!++s_script_visit_token) ++s_script_visit_token;
                 s_script_visit.target=s_selected_target;
@@ -1254,8 +1257,12 @@ static void on_action(lv_event_t *event)
                 s_page=PAGE_AQUARIUM;
             } else
 #endif
+#ifndef CONFIG_STARTER_AQUARIUM_LUA_ONLY
             if (starter_runtime_aquarium_visit_target(&s_selected_target)==ESP_OK)
                 s_page=PAGE_AQUARIUM;
+#else
+            return;
+#endif
         } else {
             static const starter_aquarium_action_t intents[]={
                 STARTER_AQUARIUM_OPEN,STARTER_AQUARIUM_CLOSE,STARTER_AQUARIUM_VISIT,
