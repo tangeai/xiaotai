@@ -1601,7 +1601,7 @@ static void render_aquarium(lv_obj_t *screen)
     s_aqua_prompt=make_label(panel,"申请到访",12,15,248,lv_color_hex(0xf2f7fb));
     lv_obj_set_style_text_align(s_aqua_prompt,LV_TEXT_ALIGN_CENTER,0);
     lv_obj_set_style_bg_color(s_aqua_prompt,lv_color_hex(0x122c3e),0);
-    lv_obj_set_style_bg_opa(s_aqua_prompt,LV_OPA_COVER,0);
+    lv_obj_set_style_bg_opa(s_aqua_prompt,LV_OPA_TRANSP,0);
     s_aqua_reject_button=aqua_decision_button(panel,"拒绝",14,ACTION_AQUARIUM_REJECT);
     s_aqua_accept_button=aqua_decision_button(panel,"同意",146,ACTION_AQUARIUM_ACCEPT);
     aqua_ui_refresh();

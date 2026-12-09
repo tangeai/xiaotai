@@ -1323,6 +1323,50 @@ int main(void)
 }
 ''', cflags=['-Wno-unused-const-variable'])
 
+    def test_foreground_aquarium_buttons_send_one_standard_call_decision(self):
+        ui = (ROOT / 'platforms/esp-idf/components/starter_product/src/starter_aquarium_ui.inc').read_text()
+        decision = function(ui, 'aqua_standard_decision')
+        run_c(r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <string.h>
+typedef enum {PAGE_OTHER, PAGE_AQUARIUM} page_t;
+typedef enum {ACTION_OTHER, ACTION_AQUARIUM_ACCEPT, ACTION_AQUARIUM_REJECT} product_action_t;
+typedef int lv_obj_t;
+typedef int lv_event_t;
+typedef int esp_err_t;
+enum {ESP_OK};
+typedef struct {bool call_incoming;} product_t;
+static page_t s_page = PAGE_AQUARIUM;
+static bool s_aqua_standard_incoming, s_aqua_standard_decision_sent, incoming;
+static int answers, rejects;
+static lv_obj_t *s_aqua_prompt;
+static bool aqua_released_inside(lv_event_t *event) {return *event != 0;}
+static product_t starter_runtime_product_snapshot(void) {return (product_t){incoming};}
+static esp_err_t starter_runtime_call_accept(void) {answers++;return ESP_OK;}
+static esp_err_t starter_runtime_call_reject(void) {rejects++;return ESP_OK;}
+static void lv_label_set_text(lv_obj_t *label, const char *text)
+{(void)label;assert(!strcmp(text,"正在处理"));}
+''' + decision + r'''
+int main(void)
+{
+    int button_release=1, released_outside=0;
+    assert(!aqua_standard_decision(&button_release, ACTION_AQUARIUM_ACCEPT));
+    incoming=s_aqua_standard_incoming=true;
+    assert(aqua_standard_decision(&released_outside, ACTION_AQUARIUM_ACCEPT) && !answers);
+    assert(aqua_standard_decision(&button_release, ACTION_AQUARIUM_ACCEPT) && answers==1);
+    assert(aqua_standard_decision(&button_release, ACTION_AQUARIUM_ACCEPT) && answers==1);
+    s_aqua_standard_decision_sent=false;
+    incoming=false;
+    assert(aqua_standard_decision(&button_release, ACTION_AQUARIUM_REJECT) && !rejects);
+    incoming=true;
+    assert(aqua_standard_decision(&button_release, ACTION_AQUARIUM_REJECT) && rejects==1);
+    assert(aqua_standard_decision(&button_release, ACTION_AQUARIUM_REJECT) && rejects==1);
+    s_page=PAGE_OTHER;
+    assert(!aqua_standard_decision(&button_release, ACTION_AQUARIUM_ACCEPT));
+}
+''')
+
     def test_standard_call_stays_on_each_local_aquarium_until_video_connects(self):
         source = (ROOT / 'platforms/esp-idf/components/starter_product/src/starter_product.c').read_text()
         run_c(r'''

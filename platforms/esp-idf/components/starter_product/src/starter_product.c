@@ -4046,6 +4046,7 @@ static void product_tick(lv_timer_t *timer)
         note_interaction();
     }
 
+    bool show_call_page = call_now;
 #ifdef CONFIG_STARTER_AQUARIUM
     if (ai_now && s_page == PAGE_AQUARIUM
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
@@ -4067,9 +4068,9 @@ static void product_tick(lv_timer_t *timer)
                 followed_generation = runtime.session_generation;
         }
     }
-    if (!aquarium_call)
+    show_call_page = call_now && !aquarium_call;
 #endif
-    if (call_now) {
+    if (show_call_page) {
         if (s_ai_ack_queue != NULL) {
             (void)xQueueReset(s_ai_ack_queue);
         }
@@ -4098,7 +4099,7 @@ static void product_tick(lv_timer_t *timer)
                    ) {
             refresh_call_controls(runtime, &product);
         }
-    } else if (call_before && s_page == PAGE_CALL) {
+    } else if (!call_now && call_before && s_page == PAGE_CALL) {
 #if CONFIG_IDF_TARGET_ESP32P4
         s_call_rotation_hint = 0U;
         s_call_rotation_hint_hide_ms = 0;
