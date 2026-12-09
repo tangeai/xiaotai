@@ -832,6 +832,7 @@ static lv_obj_t *make_button(lv_obj_t *parent,
 static void set_object_visible(lv_obj_t *object, bool visible);
 #ifdef CONFIG_STARTER_AQUARIUM
 static bool aqua_handle_decision(lv_event_t *event,product_action_t action);
+static bool aqua_standard_decision(lv_event_t *event, product_action_t action);
 #endif
 static void refresh_room_input_feedback(void);
 static void refresh_room_controls(const starter_runtime_product_snapshot_t *room);
@@ -1230,7 +1231,7 @@ static void on_action(lv_event_t *event)
 #endif
     note_interaction();
 #ifdef CONFIG_STARTER_AQUARIUM
-    if (aqua_handle_decision(event,action)) return;
+    if (aqua_standard_decision(event, action) || aqua_handle_decision(event,action)) return;
 #endif
     if (action == ACTION_AI) {
         s_page = PAGE_AI_CHAT;
@@ -1518,9 +1519,11 @@ static void on_action(lv_event_t *event)
 #ifdef CONFIG_STARTER_AQUARIUM
         const bool from_aquarium = s_aqua_contact_origin;
         s_aqua_contact_origin = false;
-        if (starter_runtime_call_target(&s_selected_target, video) == ESP_OK &&
-            !video && from_aquarium && s_selected_target.source == STARTER_CONTACT_DEVICE)
+        if (starter_runtime_call_target(&s_selected_target, video) == ESP_OK && from_aquarium) {
+            /* Runtime consumes the ordinary dial before opening its aquarium view. */
+            (void)starter_runtime_aquarium_action(STARTER_AQUARIUM_OPEN, 0);
             s_page = PAGE_AQUARIUM;
+        }
 #else
         (void)starter_runtime_call_target(&s_selected_target, video);
 #endif
@@ -3871,25 +3874,14 @@ static void update_ota_notice(void)
 }
 
 #ifdef CONFIG_STARTER_AQUARIUM
-static bool aqua_restore_connected_call(starter_runtime_status_t runtime,
-                                        const starter_runtime_product_snapshot_t *product)
+static bool aqua_shows_standard_call(bool in_aquarium, bool incoming, bool video,
+                                     starter_runtime_state_t state)
 {
-    if (s_page != PAGE_CALL || s_call_return_page != PAGE_AQUARIUM ||
-        runtime.state != STARTER_RUNTIME_CALL_ACTIVE || product->call_wechat ||
-        product->call_video)
-        return false;
-    aquarium_view_t aquarium;
-    if (!starter_runtime_aquarium_snapshot(&aquarium) || aquarium.phase != AQUARIUM_ACTIVE) {
-        static uint32_t requested_generation;
-        if (requested_generation != runtime.session_generation &&
-            starter_runtime_aquarium_follow_call(runtime.session_generation) == ESP_OK)
-            requested_generation = runtime.session_generation;
-        return false;
-    }
-    s_page = PAGE_AQUARIUM;
-    render_page();
-    return true;
+    return in_aquarium && (incoming || state == STARTER_RUNTIME_CALL_INCOMING ||
+        state == STARTER_RUNTIME_CALL_CONNECTING ||
+        (state == STARTER_RUNTIME_CALL_ACTIVE && !video));
 }
+
 #endif
 
 static void product_tick(lv_timer_t *timer)
@@ -4063,17 +4055,19 @@ static void product_tick(lv_timer_t *timer)
         s_page = PAGE_AI_CHAT;
         render_page();
     }
-    const bool restored_aquarium = call_now && aqua_restore_connected_call(runtime, &product);
-    bool aquarium_open = starter_runtime_aquarium_snapshot(&s_aqua_latest_view);
-    bool aquarium_pending = aquarium_open && s_aqua_latest_view.phase == AQUARIUM_PENDING;
-    bool aquarium_call = restored_aquarium || (s_page == PAGE_AQUARIUM && aquarium_open &&
-        !product.call_video &&
-        s_aqua_latest_view.phase != AQUARIUM_HOME &&
-        (!aquarium_pending || s_aqua_latest_view.approval_generation));
-    if (aquarium_pending && !aquarium_call && !product.call_video) call_now = false;
-    if (aquarium_call) {
-        s_call_ring_kind=CALL_RING_NONE;
-    } else
+    const bool aquarium_call = aqua_shows_standard_call(s_page == PAGE_AQUARIUM,
+        product.call_incoming, product.call_video, runtime.state);
+    if (s_page == PAGE_AQUARIUM) {
+        aqua_sync_standard_call(product.call_incoming,
+            !product.call_incoming && runtime.state == STARTER_RUNTIME_CALL_CONNECTING);
+        if (aquarium_call && runtime.state == STARTER_RUNTIME_CALL_ACTIVE) {
+            static uint32_t followed_generation;
+            if (followed_generation != runtime.session_generation &&
+                starter_runtime_aquarium_follow_call(runtime.session_generation) == ESP_OK)
+                followed_generation = runtime.session_generation;
+        }
+    }
+    if (!aquarium_call)
 #endif
     if (call_now) {
         if (s_ai_ack_queue != NULL) {
@@ -4085,11 +4079,12 @@ static void product_tick(lv_timer_t *timer)
             s_call_rotation_hint = 0U;
             s_call_rotation_hint_hide_ms = 0;
 #endif
-            s_call_return_page =
 #ifdef CONFIG_STARTER_AQUARIUM
-                (product.call_video && s_page == PAGE_AQUARIUM) ? PAGE_HOME_FACE :
+            s_call_return_page = (product.call_video && s_page == PAGE_AQUARIUM)
+                ? PAGE_HOME_FACE : s_page;
+#else
+            s_call_return_page = s_page;
 #endif
-                s_page;
             s_page = PAGE_CALL;
             starter_media_set_microphone_muted(s_preferences.microphone_muted);
             (void)starter_runtime_call_set_microphone_muted(
@@ -4102,19 +4097,6 @@ static void product_tick(lv_timer_t *timer)
 #endif
                    ) {
             refresh_call_controls(runtime, &product);
-        }
-        /*
-         * CALL_CONNECTING 同时涵盖“主动拨号”和“被叫已点接听后的建连”。
-         * 铃声由阶段和角色共同决定：接通后无论主被叫都必须停止，不能让
-         * 回铃任务与通话下行 I2S 竞争。
-         */
-        if (product.call_incoming) {
-            s_call_ring_kind = CALL_RING_INCOMING;
-        } else if (runtime.state == STARTER_RUNTIME_CALL_CONNECTING &&
-                   !product.call_incoming) {
-            s_call_ring_kind = CALL_RING_OUTGOING;
-        } else {
-            s_call_ring_kind = CALL_RING_NONE;
         }
     } else if (call_before && s_page == PAGE_CALL) {
 #if CONFIG_IDF_TARGET_ESP32P4
@@ -4133,7 +4115,11 @@ static void product_tick(lv_timer_t *timer)
         }
         render_page();
     }
-    if (!call_now) {
+    if (call_now && product.call_incoming) {
+        s_call_ring_kind = CALL_RING_INCOMING;
+    } else if (call_now && runtime.state == STARTER_RUNTIME_CALL_CONNECTING) {
+        s_call_ring_kind = CALL_RING_OUTGOING;
+    } else {
         s_call_ring_kind = CALL_RING_NONE;
     }
 #if CONFIG_IDF_TARGET_ESP32P4

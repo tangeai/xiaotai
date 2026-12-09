@@ -79,6 +79,8 @@ static int64_t s_call_cleanup_due_ms;
 static unsigned s_call_cleanup_sequence;
 static bool s_call_wechat, s_call_video, s_call_outgoing, s_call_waiting_confirm;
 static bool s_voip_profile_ready, s_voip_connect_inflight, s_call_peer_answered, s_call_p2p_connected;
+static int64_t s_call_peer_media_due_ms;
+static void log_device_call_audio(void) {}
 static uint32_t s_connection_generation;
 static char s_ai_role_id[65], s_ai_request_id[24], s_room_id[65], s_room_code[16];
 static bool s_ai_start_pending, s_ai_media_pending, s_ai_transport_closed, s_room_page_active;
@@ -209,10 +211,7 @@ static void render_page(void) { starter_runtime_aquarium_foreground(s_page==PAGE
 static bool ui_approval(void) {
     /* Evaluate the two production UI gates, without compiling LVGL. */
     bool ai_now=session_state()==STARTER_RUNTIME_AI_CONNECTING || session_state()==STARTER_RUNTIME_AI_ACTIVE;
-    bool call_now=ringing;
-    struct { bool call_video; } product={.call_video=s_call_video};
     /* INSERT 7 */
-    }
     if (s_page!=PAGE_AQUARIUM) return false;
     if (!starter_runtime_aquarium_snapshot(&s_aqua_draw_view)) return false;
     unsigned phase=s_aqua_draw_view.phase;

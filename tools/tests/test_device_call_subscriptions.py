@@ -224,6 +224,7 @@ int main(void) {
 #define STARTER_RUNTIME_CALL_CONNECTING 1
 #define STARTER_TIRTC_CALL 4
 #define CALL_COMMAND_CONNECT 0x2000
+#define CALL_PEER_MEDIA_SETTLE_MS 300
 #define ESP_OK 0
 #define ESP_FAIL -1
 #define ESP_ERR_INVALID_STATE -2
@@ -234,6 +235,8 @@ struct event { int mode; };
 static bool s_call_wechat, s_call_outgoing, s_call_peer_answered, s_call_p2p_connected;
 static bool s_call_waiting_confirm, s_call_video;
 static int s_session, order, failure, finished;
+static int64_t clock_ms, s_call_peer_media_due_ms;
+static int64_t now_ms(void) { return clock_ms; }
 static uint32_t s_connection_generation = 7;
 static const char s_call_room_id[] = "room";
 static void expect_step(int step) { assert(order++ == step); }
@@ -269,19 +272,40 @@ int main(void) {
         for (int video = 0; video <= 1; ++video) {
             for (failure = 0; failure <= 1 + video; ++failure) {
                 order = finished = 0;
+                clock_ms = 100;
+                s_call_peer_media_due_ms = 0;
                 s_call_outgoing = outgoing;
                 s_call_video = video;
                 s_call_waiting_confirm = true;
                 s_call_peer_answered = true;
                 s_call_p2p_connected = true;
-                if (outgoing) maybe_activate_outgoing_device_call("test");
-                else connect_callee(&event);
+                if (outgoing) {
+                    maybe_activate_outgoing_device_call("p2p");
+                    assert(order == 0 && finished == 0);
+                    s_call_waiting_confirm = false;
+                    maybe_activate_outgoing_device_call("command");
+                } else {
+                    connect_callee(&event);
+                }
                 assert(order == (failure ? failure : 2 + video + !outgoing));
-                assert(s_call_waiting_confirm == (failure != 0));
+                assert(s_call_waiting_confirm == (!outgoing && failure != 0));
                 assert(finished == (failure != 0));
             }
         }
     }
+    order = finished = failure = 0;
+    s_call_outgoing = s_call_peer_answered = s_call_p2p_connected = s_call_waiting_confirm = true;
+    s_call_video = false;
+    s_call_peer_media_due_ms = 0;
+    clock_ms = 1000;
+    maybe_activate_outgoing_device_call("p2p");
+    assert(order == 0 && s_call_peer_media_due_ms == 1300);
+    clock_ms = 1299;
+    maybe_activate_outgoing_device_call("cloud-answer");
+    assert(order == 0);
+    clock_ms = 1300;
+    maybe_activate_outgoing_device_call("peer-media-timeout");
+    assert(order == 2 && !finished && !s_call_waiting_confirm && !s_call_peer_media_due_ms);
 }
 ''')
 

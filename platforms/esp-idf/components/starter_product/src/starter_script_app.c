@@ -559,11 +559,23 @@ static uint64_t scene_startup_wait_us(bool active_call)
     return active_call ? SCRIPT_LOAD_WAIT_US : SCRIPT_PUBLISH_US;
 }
 
+static bool scene_startup_call_state(starter_runtime_state_t state)
+{
+    return state == STARTER_RUNTIME_CALL_CONNECTING || state == STARTER_RUNTIME_CALL_ACTIVE;
+}
+
 static uint64_t scene_startup_worker_deadline(uint64_t queued, uint64_t started, uint64_t budget)
 {
     const uint64_t wall_deadline = queued + budget;
     const uint64_t execution_deadline = started + SCRIPT_PUBLISH_US;
     return wall_deadline < execution_deadline ? wall_deadline : execution_deadline;
+}
+
+static bool scene_startup_retry_allowed(bool active_call, bool retried,
+                                        lua_app_result_t result, bool late)
+{
+    return active_call && !retried &&
+           (result == LUA_APP_EXPIRED || (late && result == LUA_APP_OK));
 }
 #endif
 
@@ -1707,7 +1719,7 @@ bool starter_script_attach(starter_script_route_t route, lv_obj_t *canvas,
 #ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
     if (s_checkpoint_entry)
         s_startup_limit_us=scene_startup_wait_us(
-            starter_runtime_status_snapshot().state==STARTER_RUNTIME_CALL_ACTIVE);
+            scene_startup_call_state(starter_runtime_status_snapshot().state));
 #else
     if (s_checkpoint_entry) s_startup_limit_us=SCRIPT_LOAD_WAIT_US;
 #endif
@@ -1815,11 +1827,39 @@ static void submit_startup(const script_startup_input_t *sample)
     xTaskNotifyGive(s_loader_task);
 }
 
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+static bool retry_connected_scene_startup(uint64_t now, bool late)
+{
+    if (!s_checkpoint_entry || !scene_startup_call_state(s_startup_input.runtime_state))
+        return false;
+    script_startup_input_t current;
+    sample_startup_input(&current);
+    if (current.entry != s_startup_input.entry || current.package != s_startup_input.package ||
+        current.session != s_startup_input.session)
+        return false;
+    const bool connected = s_startup_input.runtime_state == STARTER_RUNTIME_CALL_CONNECTING &&
+                           current.runtime_state == STARTER_RUNTIME_CALL_ACTIVE;
+    if ((current.runtime_state != s_startup_input.runtime_state && !connected) ||
+        !scene_startup_retry_allowed(true, s_startup_retried, s_load_result, late || connected))
+        return false;
+    ESP_LOGI(TAG, "script-call-startup-retry entry=%" PRIu32 " age-us=%" PRIu64 " result=%s",
+             current.entry, now - s_started_us, lua_app_result_name(s_load_result));
+    s_startup_retried = true;
+    s_started_us = now_us(NULL);
+    submit_startup(&current);
+    return true;
+}
+#endif
+
 static bool finish_startup(void)
 {
     const unsigned stage=atomic_load(&s_loader);
     const uint64_t observed=now_us(NULL);
     if (observed-s_started_us>=startup_wait_us()) {
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+        if (stage == SCRIPT_LOADER_READY && retry_connected_scene_startup(observed, true))
+            return false;
+#endif
 #ifdef CONFIG_STARTER_AQUARIUM_LUA_ONLY
         const char *waiting_for = stage == SCRIPT_LOADER_IDLE ? "save" :
             stage == SCRIPT_LOADER_QUEUED ? "dispatch" :
@@ -1858,11 +1898,17 @@ static bool finish_startup(void)
     s_load_handoff_us=now_us(NULL)-s_load_done;
     if (current.entry!=s_startup_input.entry || current.package!=s_startup_input.package ||
         current.session!=s_startup_input.session || current.runtime_state!=s_startup_input.runtime_state) {
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+        if (retry_connected_scene_startup(observed, false)) return false;
+#endif
         ESP_LOGI(TAG,"script-first-discard reason=scope");
         starter_script_detach();
         return false;
     }
     if (s_load_result!=LUA_APP_OK) {
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+        if (retry_connected_scene_startup(observed, false)) return false;
+#endif
 #ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
         if (s_checkpoint_entry) log_checkpoint_startup(s_script_entry);
 #endif

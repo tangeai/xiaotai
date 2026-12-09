@@ -423,29 +423,28 @@ static bool aqua_action(const runtime_event_t *event)
 #endif
     unsigned action=event->command;
     if (action==STARTER_AQUARIUM_OPEN || action==STARTER_AQUARIUM_VISIT) {
-        if (s_call_video && (session_state()==STARTER_RUNTIME_CALL_INCOMING ||
-                             session_state()==STARTER_RUNTIME_CALL_CONNECTING ||
-                             session_state()==STARTER_RUNTIME_CALL_ACTIVE))
-            return false;
-        const bool active_device_audio = action == STARTER_AQUARIUM_OPEN &&
-            session_state() == STARTER_RUNTIME_CALL_ACTIVE &&
-            !s_call_wechat && !s_call_video && s_connection_generation != 0;
+        const starter_runtime_state_t state = session_state();
+        const bool opening = action == STARTER_AQUARIUM_OPEN;
+        if (s_call_video && state == STARTER_RUNTIME_CALL_ACTIVE) return false;
+        const bool active_voice_call = opening && state == STARTER_RUNTIME_CALL_ACTIVE &&
+            !s_call_video && s_connection_generation != 0;
+        const bool waiting_for_call = opening && state == STARTER_RUNTIME_CALL_CONNECTING;
         if (action == STARTER_AQUARIUM_OPEN && event->generation &&
-            (!active_device_audio || event->generation != session_generation()))
+            (!active_voice_call || event->generation != session_generation()))
             return false;
-        if (active_device_audio && s_aqua.phase == AQUARIUM_HOME) {
+        if (active_voice_call && s_aqua.phase == AQUARIUM_HOME) {
             s_aqua_saved_mute = starter_media_status().microphone_muted;
             if (!aquarium_attach_audio_call(&s_aqua, s_call_peer_id, s_call_room_id,
                                             s_connection_generation, !s_aqua_saved_mute))
                 return false;
             s_aqua_contact_verified = (uint32_t)now_ms();
             s_aqua_mic_owned = true;
-        } else if (!s_aqua_open &&
-                   (session_state() != STARTER_RUNTIME_WAITING || session_incoming_pending())) {
+        } else if (!s_aqua_open && !waiting_for_call &&
+                   (state != STARTER_RUNTIME_WAITING || session_incoming_pending())) {
             return false;
         }
         if (!s_aqua_open) {
-            if (!active_device_audio)
+            if (!active_voice_call)
                 s_aqua_saved_mute = starter_media_status().microphone_muted;
             s_aqua_open = true;
             starter_tirtc_accept_h5(false);
@@ -561,12 +560,13 @@ static void aqua_tick(uint32_t now)
             reject_or_hangup_call(true);
     }
     if (s_call_video && (s_aqua_open || s_aqua.phase!=AQUARIUM_HOME) &&
-        (session_state()==STARTER_RUNTIME_CALL_CONNECTING ||
-         session_state()==STARTER_RUNTIME_CALL_ACTIVE)) {
+        session_state()==STARTER_RUNTIME_CALL_ACTIVE) {
         aqua_exit_for_video_call();
     }
     if (s_aqua_open && s_aqua.phase==AQUARIUM_HOME &&
-        session_state()!=STARTER_RUNTIME_WAITING && !session_incoming_pending()) {
+        session_state()!=STARTER_RUNTIME_WAITING &&
+        session_state()!=STARTER_RUNTIME_CALL_CONNECTING &&
+        session_state()!=STARTER_RUNTIME_CALL_ACTIVE && !session_incoming_pending()) {
         s_aqua_open=false;starter_media_set_microphone_muted(s_aqua_saved_mute);
     }
     if (s_aqua_open) {

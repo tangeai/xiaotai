@@ -5,6 +5,7 @@ static lv_obj_t *s_aqua_script_message;
 #endif
 static lv_obj_t *s_aqua_menu, *s_aqua_menu_handle, *s_aqua_open_mic;
 static lv_obj_t *s_aqua_prompt,*s_aqua_reject_button,*s_aqua_accept_button;
+static bool s_aqua_standard_incoming, s_aqua_standard_waiting, s_aqua_standard_decision_sent;
 static bool s_aqua_decision_sent;
 static bool s_aqua_menu_held;
 static int64_t s_aqua_menu_deadline;
@@ -790,7 +791,12 @@ static void aqua_header_click(lv_event_t *event)
     product_action_t action=(product_action_t)(uintptr_t)lv_event_get_user_data(event);
     aquarium_phase_t expected=action==ACTION_CONTACTS?AQUARIUM_HOME:AQUARIUM_ACTIVE;
     aquarium_view_t view;
-    if (!s_aqua_menu_deadline || !aqua_released_inside(event)) return;
+    if (!aqua_released_inside(event) || s_aqua_standard_incoming) return;
+    if (s_aqua_standard_waiting) {
+        if (action == ACTION_AQUARIUM_CLOSE) (void)starter_runtime_call_hangup();
+        return;
+    }
+    if (!s_aqua_menu_deadline) return;
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
     starter_runtime_status_t runtime=starter_runtime_status_snapshot();
     if (aqua_script_owns_ai(&runtime)) {
@@ -924,7 +930,7 @@ static void aqua_refresh_controls(void)
     aqua_menu_visibility();
     if (!pending&&s_aqua_decision_sent) {
         s_aqua_decision_sent=false;
-        lv_label_set_text(s_aqua_prompt,"语音来电");
+        lv_label_set_text(s_aqua_prompt,"申请到访");
     }
     lv_obj_invalidate(s_aqua_mic);
 }
@@ -1201,7 +1207,7 @@ static void aqua_ui_refresh(void)
         lv_obj_clear_state(s_aqua_accept_button,LV_STATE_PRESSED);
         if (s_aqua_decision_sent) {
             s_aqua_decision_sent=false;
-            lv_label_set_text(s_aqua_prompt,"语音来电");
+            lv_label_set_text(s_aqua_prompt,"申请到访");
         }
     }
 #if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
@@ -1398,9 +1404,56 @@ static void aqua_ui_refresh(void)
 
 #endif
 
+static void aqua_present_standard_call(void)
+{
+    if (s_aqua_standard_incoming) {
+        set_object_visible(s_aqua_popup, true);
+        set_object_visible(s_aqua_menu, false);
+        set_object_visible(s_aqua_menu_handle, false);
+    } else if (s_aqua_standard_waiting) {
+        if (strcmp(lv_label_get_text(s_header_title), "呼叫中"))
+            lv_label_set_text(s_header_title, "呼叫中");
+        set_object_visible(s_aqua_contacts, false);
+        set_object_visible(s_aqua_menu, true);
+        set_object_visible(s_aqua_menu_handle, false);
+    }
+}
+
+static void aqua_sync_standard_call(bool incoming, bool waiting)
+{
+    if (incoming != s_aqua_standard_incoming || waiting != s_aqua_standard_waiting) {
+        aqua_wait_pointer_release();
+        s_aqua_standard_incoming = incoming;
+        s_aqua_standard_waiting = waiting;
+        s_aqua_standard_decision_sent = false;
+        aqua_refresh_controls();
+        lv_label_set_text(s_aqua_prompt, "申请到访");
+    }
+    aqua_present_standard_call();
+}
+
+static bool aqua_standard_decision(lv_event_t *event, product_action_t action)
+{
+    if (!s_aqua_standard_incoming || s_page != PAGE_AQUARIUM ||
+        (action != ACTION_AQUARIUM_ACCEPT && action != ACTION_AQUARIUM_REJECT))
+        return false;
+    if (!s_aqua_standard_decision_sent && aqua_released_inside(event) &&
+        starter_runtime_product_snapshot().call_incoming) {
+        const esp_err_t result = action == ACTION_AQUARIUM_ACCEPT
+            ? starter_runtime_call_accept() : starter_runtime_call_reject();
+        if (result == ESP_OK) {
+            s_aqua_standard_decision_sent = true;
+            lv_label_set_text(s_aqua_prompt, "正在处理");
+        }
+    }
+    return true;
+}
+
 static void aqua_ui_timer(lv_timer_t *timer)
 {
-    (void)timer;aqua_ui_refresh();
+    (void)timer;
+    aqua_ui_refresh();
+    if (s_page == PAGE_AQUARIUM) aqua_present_standard_call();
 }
 
 static lv_obj_t *aqua_decision_button(lv_obj_t *panel,const char *text,int x,product_action_t action)
@@ -1429,6 +1482,9 @@ static void render_aquarium(lv_obj_t *screen)
     s_aqua_draw_view=(aquarium_view_t){0};
 #endif
     s_aqua_decision_sent=false;
+    s_aqua_standard_incoming=false;
+    s_aqua_standard_waiting=false;
+    s_aqua_standard_decision_sent=false;
     s_aqua_menu_held=false;
     s_aqua_menu_deadline=0;
     s_aqua_canvas=lv_obj_create(screen);lv_obj_remove_style_all(s_aqua_canvas);
@@ -1542,12 +1598,12 @@ static void render_aquarium(lv_obj_t *screen)
     lv_obj_set_style_text_align(s_aqua_script_message,LV_TEXT_ALIGN_CENTER,0);
     lv_obj_clear_flag(s_aqua_script_message,LV_OBJ_FLAG_CLICKABLE);
 #endif
-    s_aqua_prompt=make_label(panel,"语音来电",12,15,248,lv_color_hex(0xf2f7fb));
+    s_aqua_prompt=make_label(panel,"申请到访",12,15,248,lv_color_hex(0xf2f7fb));
     lv_obj_set_style_text_align(s_aqua_prompt,LV_TEXT_ALIGN_CENTER,0);
     lv_obj_set_style_bg_color(s_aqua_prompt,lv_color_hex(0x122c3e),0);
     lv_obj_set_style_bg_opa(s_aqua_prompt,LV_OPA_COVER,0);
     s_aqua_reject_button=aqua_decision_button(panel,"拒绝",14,ACTION_AQUARIUM_REJECT);
-    s_aqua_accept_button=aqua_decision_button(panel,"接听",146,ACTION_AQUARIUM_ACCEPT);
+    s_aqua_accept_button=aqua_decision_button(panel,"同意",146,ACTION_AQUARIUM_ACCEPT);
     aqua_ui_refresh();
 #ifndef CONFIG_STARTER_AQUARIUM_LUA_ONLY
     ESP_LOGI(TAG,"aquarium view shown fish=%u phase=%u mic=%u",

@@ -1220,7 +1220,8 @@ int main(void){
         run_c(r'''
 #include <assert.h>
 #include "xiaotai_script_engine.h"
-''' + ''.join(function(app, name) for name in ('scene_startup_wait_us', 'scene_startup_worker_deadline')) + r'''
+''' + ''.join(function(app, name) for name in
+              ('scene_startup_wait_us', 'scene_startup_worker_deadline', 'scene_startup_retry_allowed')) + r'''
 static bool publishes(bool active_call, uint64_t dispatched, uint64_t prepared, uint64_t observed)
 {
     const uint64_t wall_budget = scene_startup_wait_us(active_call);
@@ -1236,6 +1237,14 @@ int main(void)
     assert(!publishes(true, 100000, 250000, 260000));
     assert(!publishes(true, 299900, 300000, 300000));
     assert(!publishes(true, 130000, 190000, 300000));
+    /* On the reversed physical call, a cold asset load expired. One fresh
+     * start is allowed without changing the first execution deadline. */
+    assert(scene_startup_retry_allowed(true, false, LUA_APP_EXPIRED, false));
+    assert(scene_startup_retry_allowed(true, false, LUA_APP_OK, true));
+    assert(!scene_startup_retry_allowed(true, true, LUA_APP_EXPIRED, false));
+    assert(!scene_startup_retry_allowed(true, false, LUA_APP_CPU_TIME, true));
+    assert(!scene_startup_retry_allowed(true, false, LUA_APP_INVALID, true));
+    assert(!scene_startup_retry_allowed(false, false, LUA_APP_EXPIRED, false));
 }
 ''', include_dirs=[ROOT / 'product/include'])
 
@@ -1314,61 +1323,37 @@ int main(void)
 }
 ''', cflags=['-Wno-unused-const-variable'])
 
-    def test_call_page_follows_local_voice_context_and_supported_video(self):
+    def test_standard_call_stays_on_each_local_aquarium_until_video_connects(self):
         source = (ROOT / 'platforms/esp-idf/components/starter_product/src/starter_product.c').read_text()
-        tick = function(source, 'product_tick')
-        route = tick[tick.index('    bool aquarium_open = starter_runtime_aquarium_snapshot'):
-                     tick.index('    if (aquarium_call) {')]
         run_c(r'''
 #include <assert.h>
-#include "xiaotai_aquarium.h"
-
-typedef enum {PAGE_AQUARIUM, PAGE_CONTACTS, PAGE_CALL, PAGE_HOME} product_page_t;
-static product_page_t s_page;
-static bool open;
-static aquarium_view_t snapshot, s_aqua_latest_view;
-static bool starter_runtime_aquarium_snapshot(aquarium_view_t *out)
-{
-    *out = snapshot;
-    return open;
-}
-
-static product_page_t page_for_call(bool video)
-{
-    bool call_now = true;
-    const bool restored_aquarium = false;
-    struct {bool call_video;} product = {video};
-''' + route + r'''
-    return call_now && !aquarium_call ? PAGE_CALL : s_page;
-}
-
+#include <stdbool.h>
+typedef enum {
+    STARTER_RUNTIME_WAITING, STARTER_RUNTIME_CALL_INCOMING,
+    STARTER_RUNTIME_CALL_CONNECTING, STARTER_RUNTIME_CALL_ACTIVE
+} starter_runtime_state_t;
+''' + function(source, 'aqua_shows_standard_call') + r'''
 int main(void)
 {
-    /* Caller and callee apply the same view rule independently. */
-    open = true;
-    snapshot.phase = AQUARIUM_ACTIVE;
-    s_page = PAGE_AQUARIUM;
-    assert(page_for_call(false) == PAGE_AQUARIUM);
-    s_page = PAGE_CONTACTS;
-    assert(page_for_call(false) == PAGE_CALL);
-    s_page = PAGE_HOME;
-    assert(page_for_call(false) == PAGE_CALL);
-    s_page = PAGE_AQUARIUM;
-    assert(page_for_call(true) == PAGE_CALL);
-
-    /* A published approval must be current for the foreground audio UI. A
-     * stale aquarium result cannot hide an incoming or connected video call. */
-    snapshot.phase = AQUARIUM_PENDING;
-    snapshot.approval_generation = 0;
-    assert(page_for_call(false) == PAGE_AQUARIUM);
-    assert(page_for_call(true) == PAGE_CALL);
-    snapshot.approval_generation = 5;
-    assert(page_for_call(false) == PAGE_AQUARIUM);
-    assert(page_for_call(true) == PAGE_CALL);
-    open = false;
-    assert(page_for_call(false) == PAGE_CALL);
+    for (unsigned mask = 0; mask < 4; ++mask) {
+        bool caller_aquarium = (mask & 1) != 0;
+        bool callee_aquarium = (mask & 2) != 0;
+        assert(aqua_shows_standard_call(caller_aquarium, false, false,
+                                       STARTER_RUNTIME_CALL_CONNECTING) == caller_aquarium);
+        assert(aqua_shows_standard_call(callee_aquarium, true, false,
+                                       STARTER_RUNTIME_WAITING) == callee_aquarium);
+        assert(aqua_shows_standard_call(caller_aquarium, false, false,
+                                       STARTER_RUNTIME_CALL_ACTIVE) == caller_aquarium);
+        assert(aqua_shows_standard_call(callee_aquarium, false, false,
+                                       STARTER_RUNTIME_CALL_ACTIVE) == callee_aquarium);
+        assert(!aqua_shows_standard_call(callee_aquarium, false, false,
+                                        STARTER_RUNTIME_WAITING));
+    }
+    assert(aqua_shows_standard_call(true, true, true, STARTER_RUNTIME_WAITING));
+    assert(aqua_shows_standard_call(true, false, true, STARTER_RUNTIME_CALL_CONNECTING));
+    assert(!aqua_shows_standard_call(true, false, true, STARTER_RUNTIME_CALL_ACTIVE));
 }
-''', include_dirs=[ROOT / 'product/include'])
+''')
 
     def test_contact_list_wording_and_video_call_exits_aquarium(self):
         product=(ROOT/'platforms/esp-idf/components/starter_product/src/starter_product.c').read_text()
@@ -1384,13 +1369,13 @@ int main(void)
         self.assertIn('"语音通话"',detail)
         self.assertIn('"视频通话"',detail)
         self.assertNotIn('有鱼缸到访申请',ui)
-        self.assertNotIn('同意到访',ui)
-        self.assertNotIn('申请到访',ui)
+        self.assertIn('"申请到访"',ui)
+        self.assertIn('"同意"',ui)
 
-        # 2. Both dial_contact and accept_call must exit aquarium on video calls.
-        self.assertIn('aqua_exit_for_video_call()',function(runtime,'dial_contact'))
-        self.assertIn('aqua_exit_for_video_call()',function(runtime,'accept_call'))
-        self.assertIn('!product.call_video',product)
+        # Both roles keep the aquarium beneath setup and release it on video active.
+        self.assertNotIn('aqua_exit_for_video_call()',function(runtime,'dial_contact'))
+        self.assertNotIn('aqua_exit_for_video_call()',function(runtime,'accept_call'))
+        self.assertIn('aqua_exit_for_video_call()',function(aqua,'aqua_tick'))
 
         # 3. Replay aqua_exit_for_video_call and video call admission through production C.
         code=r'''

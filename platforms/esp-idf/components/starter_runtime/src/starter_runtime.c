@@ -123,6 +123,7 @@
 #define ROOM_START_SETTLE_MS 300
 #define CALL_PENDING_TIMEOUT_MS 45000
 #define CALL_CONNECT_TIMEOUT_MS 30000
+#define CALL_PEER_MEDIA_SETTLE_MS 300
 #define VOIP_CONNECTED_WAIT_TIMEOUT_MS 35000
 #define VOIP_PROFILE_RETRY_MS 15000
 #define CALL_COMMAND_CONNECT 0x2000U
@@ -258,7 +259,6 @@ static atomic_uint s_aqua_page;
 static uint32_t s_aqua_offer_page;
 static void aqua_cancel_pending(void);
 static void aqua_remember_room(const char *room);
-static void aqua_exit_for_video_call(void);
 typedef struct {uint32_t generation,length;uint8_t bytes[6+64+AQUARIUM_STATE_PAYLOAD];} aqua_motion_event_t;
 static QueueHandle_t s_aqua_motion_queue;
 static bool s_aqua_open, s_aqua_visible, s_aqua_saved_mute;
@@ -319,11 +319,12 @@ static bool s_call_waiting_confirm;
 static bool s_voip_connect_inflight;
 /*
  * 设备互呼的业务接听通知（MQTT callee_answered）与 P2P 入站连接是两条
- * 独立的异步链路。不能把 0x2000 当成唯一的开通条件：该命令只是兼容性
- * 确认，可靠的建立条件是“同一代次的 P2P 已连接 + 对端已业务接听”。
+ * 独立链路。主叫等 0x2000 确认被叫已经登记本地连接；旧端在有界等待后
+ * 仍可用同一代次的 P2P 连通和业务接听进入通话。
  */
 static bool s_call_peer_answered;
 static bool s_call_p2p_connected;
+static int64_t s_call_peer_media_due_ms;
 
 static void reset_call_media_state(bool keep_pending_call)
 {
@@ -792,9 +793,25 @@ esp_err_t starter_runtime_arm_external_connect_reserve(void)
     return ESP_OK;
 }
 
+static void log_device_call_audio(void)
+{
+    if (s_call_wechat || session_state() != STARTER_RUNTIME_CALL_ACTIVE) return;
+    const starter_media_status_t media = starter_media_status();
+    if (media.mode != STARTER_TIRTC_CALL || media.generation != s_connection_generation) return;
+    ESP_LOGI(TAG, "call audio end role=%s generation=%lu tx=%lu rx=%lu decoded=%lu played=%lu "
+             "decode-fail=%lu blocked=%lu write-fail=%lu aec=%lu mic-muted=%u speaker-muted=%u volume=%u",
+             s_call_outgoing ? "caller" : "callee", (unsigned long)media.generation,
+             (unsigned long)media.audio_sent, (unsigned long)media.audio_received,
+             (unsigned long)media.audio_decoded, (unsigned long)media.audio_played,
+             (unsigned long)media.audio_decode_failed, (unsigned long)media.audio_playback_blocked,
+             (unsigned long)media.audio_write_failed, (unsigned long)media.aec_processed,
+             media.microphone_muted, media.speaker_muted, media.speaker_volume);
+}
+
 static void finish_session(int error)
 {
     bool keep_pending_call = session_incoming_pending();
+    log_device_call_audio();
 #ifdef CONFIG_STARTER_AQUARIUM
     if (!keep_pending_call) aquarium_cancelled(&s_aqua,s_aqua.peer,s_aqua.visit);
 #endif
@@ -836,6 +853,7 @@ static void finish_session(int error)
     s_voip_connect_inflight = false;
     s_call_peer_answered = false;
     s_call_p2p_connected = false;
+    s_call_peer_media_due_ms = 0;
     atomic_store_explicit(&s_last_error, error, memory_order_release);
     product_snapshot_reset();
     product_set_call(keep_pending_call, keep_pending_call && s_call_wechat,
@@ -1717,9 +1735,6 @@ static void dial_contact(uint8_t index, bool video)
 #endif
     starter_media_set_call_video(video);
     s_call_video = video;
-#ifdef CONFIG_STARTER_AQUARIUM
-    if (s_call_video) aqua_exit_for_video_call();
-#endif
 #if CONFIG_IDF_TARGET_ESP32P4
     s_call_camera_enabled = video;
     if (video) configure_remote_video_presentation(NULL, s_call_wechat);
@@ -1778,9 +1793,6 @@ static void accept_call(void)
     starter_tirtc_accept_h5(false);
 #if !CONFIG_IDF_TARGET_ESP32P4
     s_call_video = s_call_video && s_call_wechat;
-#endif
-#ifdef CONFIG_STARTER_AQUARIUM
-    if (s_call_video) aqua_exit_for_video_call();
 #endif
     starter_media_set_call_video(s_call_video);
     product_set_call(false, s_call_wechat, s_call_peer_name, false);
@@ -2504,6 +2516,13 @@ static void maybe_activate_outgoing_device_call(const char *source)
         s_connection_generation == 0U) {
         return;
     }
+    if (s_call_waiting_confirm) {
+        const int64_t now = now_ms();
+        if (!s_call_peer_media_due_ms)
+            s_call_peer_media_due_ms = now + CALL_PEER_MEDIA_SETTLE_MS;
+        if (now < s_call_peer_media_due_ms) return;
+    }
+    s_call_peer_media_due_ms = 0;
     int subscribe_rc = subscribe_device_call_media();
     if (subscribe_rc < 0) {
         finish_call_session(subscribe_rc, "网络中断");
@@ -2774,8 +2793,8 @@ static void handle_call_command(const runtime_event_t *event)
         }
     }
     if (!s_call_wechat && s_call_outgoing) {
-        /* 0x2000 保持兼容，但不再成为唯一的通话开通条件。 */
         s_call_peer_answered = true;
+        s_call_waiting_confirm = false;
         maybe_activate_outgoing_device_call("command");
         return;
     }
@@ -4331,6 +4350,8 @@ static void runtime_task(void *argument)
         }
         recover_product_http_delivery_failures();
         service_call_cleanup();
+        if (s_call_peer_media_due_ms && now_ms() >= s_call_peer_media_due_ms)
+            maybe_activate_outgoing_device_call("peer-media-timeout");
         service_ai_end_drain();
         if (s_mqtt_suspended_for_connect && s_mqtt_resume_due_ms != 0 &&
             now_ms() >= s_mqtt_resume_due_ms) {
