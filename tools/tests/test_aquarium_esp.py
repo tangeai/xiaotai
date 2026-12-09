@@ -1215,6 +1215,81 @@ int main(void){
 '''
         run_c(code)
 
+    def test_lua_only_boot_uses_bundled_checkpoint_with_previous_valid_install(self):
+        app = (ROOT / 'platforms/esp-idf/components/starter_product/src/starter_script_app.c').read_text()
+        run_c(r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+#define CONFIG_STARTER_DUAL_SCRIPT_APP 1
+#define CONFIG_STARTER_AQUARIUM_LUA_ONLY 1
+#define ESP_OK 0
+#define SHA2_256 0
+#define APP_PACKAGE_MAX 32
+#define ESP_LOGI(...)
+typedef enum {SCRIPT_COMPANION} starter_script_route_t;
+typedef unsigned nvs_handle_t;
+typedef struct {
+    unsigned engine, entry, revision, permissions, expanded_length;
+    size_t length;
+    bool builtin_bytecode;
+    char id[7];
+    const char *source;
+} lua_app_package_t, app_package_t;
+typedef struct {unsigned generation; size_t size; uint8_t digest[32], bytes[32];} script_record_t;
+static script_record_t slots[2], s_cached[1], s_upload;
+static unsigned s_max_generation[1], s_slot[1];
+static const char *package_keys[1][2] = {{"slot0", "slot1"}};
+static const uint8_t aquarium_default_start[] = {1};
+#define aquarium_default_end (aquarium_default_start + 1)
+static const uint8_t checkpoint_package_start[] = {6, 42};
+#define checkpoint_package_end (checkpoint_package_start + 2)
+static bool script_host_parse(app_package_t *app, const uint8_t *bytes, size_t size)
+{
+    *app = (app_package_t){.engine=1,.entry=1,.revision=bytes[0],.permissions=7,
+                          .length=size,.id="aquarm",.source=(const char *)bytes};
+    return size > 0;
+}
+#define parse script_host_parse
+static void esp_sha(int algorithm, const uint8_t *bytes, size_t size, uint8_t digest[32])
+{
+    (void)algorithm;
+    memset(digest, 0, 32);
+    digest[0] = size == 2 ? bytes[1] : bytes[0];
+}
+static int nvs_get_blob(nvs_handle_t handle, const char *key, void *bytes, size_t *size)
+{
+    (void)handle;
+    const script_record_t *slot = &slots[!strcmp(key,"slot1")];
+    if (!slot->generation) return 1;
+    *size = offsetof(script_record_t, bytes) + slot->size;
+    memcpy(bytes, slot, *size);
+    return ESP_OK;
+}
+static bool quarantined(const script_record_t *record) { (void)record; return false; }
+''' + ''.join(function(app, name) for name in
+                 ('verify', 'is_checkpoint_source', 'load_cached_package', 'load_default_package',
+                  'is_rom_package')) + r'''
+int main(void)
+{
+    slots[0] = (script_record_t){.generation=7,.size=2,.digest={24},.bytes={6,24}};
+    const script_record_t previously_installed = slots[0];
+    load_cached_package(1, SCRIPT_COMPANION);
+    assert(!s_cached[SCRIPT_COMPANION].generation && s_max_generation[SCRIPT_COMPANION]==7);
+    assert(load_default_package(&s_upload) && is_rom_package(&s_upload));
+    app_package_t bundled;
+    assert(parse(&bundled, s_upload.bytes, s_upload.size) && is_checkpoint_source(&bundled));
+    assert(!memcmp(&slots[0], &previously_installed, sizeof(previously_installed)));
+
+    slots[1] = (script_record_t){.generation=5,.size=2,.digest={42},.bytes={6,42}};
+    load_cached_package(1, SCRIPT_COMPANION);
+    assert(s_cached[SCRIPT_COMPANION].generation==5 && s_slot[SCRIPT_COMPANION]==1);
+    assert(s_max_generation[SCRIPT_COMPANION]==7);
+}
+''', cflags=['-Wno-unused-const-variable'])
+
     def test_call_page_follows_local_voice_context_and_supported_video(self):
         source = (ROOT / 'platforms/esp-idf/components/starter_product/src/starter_product.c').read_text()
         tick = function(source, 'product_tick')

@@ -493,6 +493,10 @@ static bool quarantined(const script_record_t *record)
 }
 #endif
 
+#ifdef CONFIG_STARTER_AQUARIUM_LUA_ONLY
+static bool is_checkpoint_source(const lua_app_package_t *program);
+#endif
+
 static void load_cached_package(nvs_handle_t handle, starter_script_route_t route)
 {
     for (unsigned slot = 0; slot < 2; ++slot) {
@@ -503,6 +507,13 @@ static void load_cached_package(nvs_handle_t handle, starter_script_route_t rout
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
         if (s_upload.generation>s_max_generation[route]) s_max_generation[route]=s_upload.generation;
         if (quarantined(&s_upload)) continue;
+#endif
+#ifdef CONFIG_STARTER_AQUARIUM_LUA_ONLY
+        if (route == SCRIPT_COMPANION && !is_checkpoint_source(&program)) {
+            ESP_LOGI(TAG, "retained aquarium slot=%u generation=%" PRIu32 " revision=%u; different checkpoint package",
+                     slot, s_upload.generation, program.revision);
+            continue;
+        }
 #endif
         if (s_upload.generation<=s_cached[route].generation) continue;
         s_cached[route] = s_upload;
@@ -542,20 +553,32 @@ static uint64_t startup_wait_us(void)
 
 static bool load_default_package(script_record_t *record)
 {
-    size_t length=(size_t)(aquarium_default_end-aquarium_default_start);
+#ifdef CONFIG_STARTER_AQUARIUM_LUA_ONLY
+    const uint8_t *source = checkpoint_package_start;
+    const size_t length = (size_t)(checkpoint_package_end - source);
+#else
+    const uint8_t *source = aquarium_default_start;
+    const size_t length = (size_t)(aquarium_default_end - source);
+#endif
     app_package_t package;
-    if (!parse(&package,aquarium_default_start,length)) return false;
+    if (length > sizeof(record->bytes) || !parse(&package, source, length)) return false;
     record->generation=1;
     record->size=length;
-    memcpy(record->bytes,aquarium_default_start,length);
+    memcpy(record->bytes,source,length);
     esp_sha(SHA2_256,record->bytes,length,record->digest);
     return true;
 }
 
 static bool is_rom_package(const script_record_t *record)
 {
-    const size_t length=(size_t)(aquarium_default_end-aquarium_default_start);
-    return record->size==length && !memcmp(record->bytes,aquarium_default_start,length);
+#ifdef CONFIG_STARTER_AQUARIUM_LUA_ONLY
+    const uint8_t *source = checkpoint_package_start;
+    const size_t length = (size_t)(checkpoint_package_end - source);
+#else
+    const uint8_t *source = aquarium_default_start;
+    const size_t length = (size_t)(aquarium_default_end - source);
+#endif
+    return record->size == length && !memcmp(record->bytes, source, length);
 }
 
 static void select_rom_program(lua_app_package_t *program)
@@ -1401,13 +1424,6 @@ esp_err_t starter_script_init(void)
     }
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
     s_save_owner=SCRIPT_ROUTES;
-    /* Read only a valid installed companion's state on the internal boot
-     * stack, before the UI starts. Missing or bad records still take the
-     * ordinary scoped save request path at entry. */
-    app_package_t resident;
-    if (s_cached[SCRIPT_COMPANION].generation &&
-        parse(&resident,s_cached[SCRIPT_COMPANION].bytes,s_cached[SCRIPT_COMPANION].size))
-        prime_startup_save(resident.id);
     s_active_rom_entry=is_rom_package(&s_cached[SCRIPT_COMPANION]);
     if (!s_cached[SCRIPT_COMPANION].generation) {
         /* Keep the SHA inputs and output in internal RAM; only the cached
@@ -1416,6 +1432,12 @@ esp_err_t starter_script_init(void)
         if (s_active_rom_entry) s_cached[SCRIPT_COMPANION]=s_upload;
         if (s_max_generation[SCRIPT_COMPANION]<1) s_max_generation[SCRIPT_COMPANION]=1;
     }
+    /* Prime the selected package's save on the internal boot stack, including
+     * when the bundled checkpoint replaces an older installed app in RAM. */
+    app_package_t resident;
+    if (s_cached[SCRIPT_COMPANION].generation &&
+        parse(&resident,s_cached[SCRIPT_COMPANION].bytes,s_cached[SCRIPT_COMPANION].size))
+        prime_startup_save(resident.id);
 #endif
     for (unsigned route = 0; route < SCRIPT_ROUTES; ++route) {
         if (!s_save_queue[route]) s_save_queue[route] = xQueueCreate(1, sizeof(script_save_t));
@@ -2276,7 +2298,12 @@ static esp_err_t install_package(void)
 #ifdef CONFIG_STARTER_LUA_APP
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
     const bool rom=s_upload_route==SCRIPT_COMPANION && is_rom_package(&s_upload);
+#ifdef CONFIG_STARTER_AQUARIUM_LUA_ONLY
+    if (s_upload_route == SCRIPT_COMPANION && !is_checkpoint_source(&program))
+        return ESP_ERR_NOT_SUPPORTED;
+#else
     if (rom) select_rom_program(&program);
+#endif
     const lua_app_result_t result=run_package_trial(&program,deadline_us);
     if (result!=LUA_APP_OK) {
         ESP_LOGW(TAG,"install-rejected %.6s reason=%s",program.id,lua_app_result_name(result));
