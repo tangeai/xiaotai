@@ -8,6 +8,9 @@
 static uint64_t s_scene2d_log_us;
 static uint32_t s_scene2d_log_frames;
 static uint32_t s_scene2d_window_gap_max_us;
+static uint32_t s_scene2d_reopens;
+static uint32_t s_scene2d_reopen_fails;
+static uint64_t s_scene2d_reopen_backoff_until_us;
 
 static void scene2d_seed_package_tracks(const lua_app_checkpoint_t *initial)
 {
@@ -23,6 +26,9 @@ static void scene2d_seed_package_tracks(const lua_app_checkpoint_t *initial)
     s_scene2d_log_us = 0;
     s_scene2d_log_frames = 0;
     s_scene2d_window_gap_max_us = 0;
+    s_scene2d_reopens = 0;
+    s_scene2d_reopen_fails = 0;
+    s_scene2d_reopen_backoff_until_us = 0;
 }
 
 static void scene2d_log_periodic_stats(uint64_t now)
@@ -40,11 +46,13 @@ static void scene2d_log_periodic_stats(uint64_t now)
     const unsigned int_caps = MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL;
     const unsigned ps_caps = MALLOC_CAP_8BIT | MALLOC_CAP_SPIRAM;
     ESP_LOGI(TAG, "script-scene2d-stats steps=%" PRIu32 " fps=%u.%u gap-max-us=%" PRIu32
-             " lua-commits=%" PRIu32 " lua-late=%" PRIu32 " lua-cpu-max-us=%" PRIu32
-             " cpu-missing=%" PRIu32 " phase=%u mic=%u state0=%" PRId32 " state1=%" PRId32
+             " lua-commits=%" PRIu32 " lua-late=%" PRIu32 " reopens=%" PRIu32 " reopen-fails=%" PRIu32
+             " lua-cpu-max-us=%" PRIu32 " cpu-missing=%" PRIu32
+             " phase=%u mic=%u state0=%" PRId32 " state1=%" PRId32
              " internal-free=%zu internal-largest=%zu internal-min=%zu psram-free=%zu",
              s_steps, (unsigned)(fps_x10 / 10U), (unsigned)(fps_x10 % 10U),
              s_scene2d_window_gap_max_us, s_scene2d.lua_commits, s_scene2d.lua_late_discards,
+             s_scene2d_reopens, s_scene2d_reopen_fails,
              s_frame_profile.cpu_max_us, s_frame_profile.missing,
              (unsigned)s_input.phase, (unsigned)s_input.mic, s_words[0], s_words[1],
              heap_caps_get_free_size(int_caps), heap_caps_get_largest_free_block(int_caps),
@@ -157,9 +165,26 @@ static void scene2d_receive_lua_tick(uint64_t now)
         }
     } else {
         /* Late, over-budget, or stale Lua tick: discard uncommitted proposal
-         * without canceling user touch/mic input, without retiring/reopening VM,
-         * and without exiting the page. Host keeps animating smoothly. */
+         * without canceling user touch/mic input, without exiting the page.
+         * If the Lua VM was closed by a hook expiry, step_checkpoint_worker
+         * transparently reopens it on the next tick (with backoff on failure). */
         (void)script_checkpoint_discard_unsent(&s_checkpoint_input, job->scope);
+        if (timing->reopened) {
+            if (!s_frame_result.vm_closed) {
+                ++s_scene2d_reopens;
+                s_scene2d_reopen_backoff_until_us = 0;
+                ESP_LOGI(TAG, "script-scene2d-reopen ok count=%" PRIu32 " wall-us=%" PRIu64 " cpu-us=%" PRIu64,
+                         s_scene2d_reopens, timing->reopen_wall_us, timing->reopen_cpu_us);
+            } else {
+                ++s_scene2d_reopen_fails;
+                s_scene2d_reopen_backoff_until_us = now + 500000ULL;
+                ESP_LOGW(TAG, "script-scene2d-reopen failed=%d count=%" PRIu32 " wall-us=%" PRIu64,
+                         (int)result, s_scene2d_reopen_fails, timing->reopen_wall_us);
+            }
+        } else if (s_frame_result.vm_closed) {
+            ESP_LOGW(TAG, "script-scene2d-vm-closed result=%d expiry=%u wall-us=%" PRIu64 " cpu-us=%" PRIu64,
+                     (int)result, (unsigned)timing->expiry, timing->wall_us, timing->cpu_us);
+        }
         ++s_scene2d.lua_late_discards;
         ++s_wall_drops;
         record_worker_profile(now);
@@ -201,7 +226,8 @@ static bool scene2d_hybrid_step(void)
             s_input.receipt_status = SCRIPT_HOST_OUTCOME_UNKNOWN;
         s_pause_pending = false;
 
-        if (s_checkpoint_input.phase == SCRIPT_CHECKPOINT_EMPTY && !s_script_paused) {
+        if (s_checkpoint_input.phase == SCRIPT_CHECKPOINT_EMPTY && !s_script_paused &&
+            (!s_scene2d_reopen_backoff_until_us || t >= s_scene2d_reopen_backoff_until_us)) {
             const bool has_urgent = s_touch_queue.count != 0 || s_input.intent != LUA_APP_NO_ACTION;
             const bool busy_mode = s_input.phase == AQUARIUM_ACTIVE;
             if (scene2d_lua_due(&s_scene2d, t, busy_mode, has_urgent)) {

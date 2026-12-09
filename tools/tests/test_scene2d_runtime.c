@@ -238,10 +238,117 @@ static void test_aquarium_hybrid_and_exactly_once(const char *business_luac, con
            effects.state[0], effects.state[1], moving_frames);
 }
 
+static uint64_t s_wedge_clock_us = 1000000ULL;
+static unsigned s_wedge_clock_calls = 0;
+static uint64_t wedge_clock_us(void *ctx)
+{
+    (void)ctx;
+    /* Jump past deadline inside the Lua hook (after VM entry) so the VM
+     * aborts mid-call and closes engine->lua.vm (reproducing the Step 4 wedge). */
+    ++s_wedge_clock_calls;
+    if (s_wedge_clock_calls >= 4) s_wedge_clock_us += 200000ULL;
+    return s_wedge_clock_us;
+}
+
+static void test_vm_closed_reopen_recovery(const char *business_luac, const char *scene_luac)
+{
+    static char bbytes[8192], sbytes[16384];
+    FILE *fb = fopen(business_luac, "rb"), *fs = fopen(scene_luac, "rb");
+    assert(fb && fs);
+    size_t blen = fread(bbytes, 1, sizeof(bbytes), fb);
+    size_t slen = fread(sbytes, 1, sizeof(sbytes), fs);
+    assert(blen > 0 && slen > 0 && !fclose(fb) && !fclose(fs));
+
+    lua_app_package_t pkg = {
+        .source = bbytes, .length = blen, .builtin_bytecode = true,
+        .engine = SCRIPT_HOST_LUA, .rtc = true, .permissions = SCRIPT_HOST_RTC,
+    };
+    script_engine_t eng = {
+        .checkpoint_role = LUA_APP_CHECKPOINT_BUSINESS,
+        .checkpoint_retain_clean_vm = true,
+        .probe_cpu = mock_cpu,
+        .deadline_us = s_now_us + 500000ULL,
+    };
+    assert(script_engine_open(&eng, &pkg, mock_clock, NULL, NULL, NULL) == LUA_APP_OK);
+
+    scene_plan_t plan = {0};
+    assert(script_scene_load(&plan, eng.lua.vm, sbytes, slen) == LUA_APP_OK);
+
+    int32_t saved[LUA_APP_SAVE_WORDS] = {5, 19807, 0, 0};
+    lua_app_checkpoint_t committed = {.version = LUA_APP_CHECKPOINT_VERSION};
+    lua_app_checkpoint_t proposal = {0};
+    lua_app_frame_t effects = {0}, rendered = {0};
+    script_frame_timing_t timing = {0};
+    lua_app_input_t start_in = {.x = -1, .y = -1, .remote = -1, .lifecycle = SCRIPT_START, .authorized = true};
+    assert(script_engine_checkpoint_step(&eng, &start_in, saved, &committed, &proposal, &effects,
+                                         s_now_us + SCRIPT_PUBLISH_US, &timing) == LUA_APP_OK);
+    committed = proposal;
+    memcpy(saved, effects.state, sizeof(saved));
+
+    scene2d_runtime_t rt;
+    scene2d_init(&rt, SCENE2D_IDLE_TICK_MS, SCENE2D_BUSY_TICK_MS);
+    scene2d_bind_word_track(&rt, 0, 1, 2, 3, 38, 14, 266, 154);
+    scene2d_bind_word_clock(&rt, 4, 8, 10, 450U);
+    scene2d_commit_words(&rt, &committed, 0);
+    assert(rt.lua_commits == 1);
+
+    /* Force mid-call hook deadline expiry during active call -> closes eng.lua.vm */
+    s_wedge_clock_us = s_now_us;
+    s_wedge_clock_calls = 0;
+    eng.clock = wedge_clock_us;
+    eng.lua.clock = wedge_clock_us;
+    lua_app_input_t call_in = {.x = -1, .y = -1, .remote = -1, .lifecycle = SCRIPT_RESUME,
+                               .authorized = true, .phase = 4, .session = 2, .ms = 200};
+    lua_app_result_t exp = script_engine_checkpoint_step(&eng, &call_in, saved, &committed, &proposal,
+                                                         &effects, s_wedge_clock_us + SCRIPT_PUBLISH_US, &timing);
+    assert(exp == LUA_APP_EXPIRED);
+    assert(eng.lua.vm == NULL); /* Exact root cause of Step 4 permanent wedge */
+
+    /* Without reopen, subsequent steps fail forever with LUA_APP_INVALID */
+    eng.clock = mock_clock;
+    eng.lua.clock = mock_clock;
+    assert(script_engine_checkpoint_step(&eng, &call_in, saved, &committed, &proposal, &effects,
+                                         s_now_us + SCRIPT_PUBLISH_US, &timing) == LUA_APP_INVALID);
+
+    /* Host continues smooth rendering while VM is closed */
+    lua_app_checkpoint_t interp = {0};
+    scene2d_synthesize_words(&rt, 250, &interp);
+    assert(script_scene_render(&plan, &interp, &call_in, &rendered));
+
+    /* Hybrid recovery reopens business VM with normal load budget (checkpoint_reopen_cpu_us = 0) */
+    script_engine_close(&eng);
+    eng.checkpoint_role = LUA_APP_CHECKPOINT_BUSINESS;
+    eng.checkpoint_reopen_cpu_us = 0;
+    eng.probe_cpu = mock_cpu;
+    eng.deadline_us = s_now_us + SCRIPT_PUBLISH_US;
+    assert(script_engine_open(&eng, &pkg, mock_clock, NULL, NULL, NULL) == LUA_APP_OK);
+    assert(eng.lua.vm != NULL);
+
+    /* Next Lua tick immediately resumes commits and settles pending LUA_APP_UNMUTE */
+    script_checkpoint_pending_t ledger = {0};
+    const script_frame_scope_t sc = {20, 2, 6, 2};
+    lua_app_input_t unmute_in = {.x = -1, .y = -1, .remote = -1, .lifecycle = SCRIPT_RESUME,
+                                 .authorized = true, .intent = LUA_APP_UNMUTE, .consent = 9,
+                                 .session = 9, .phase = 4, .ms = 400};
+    assert(script_checkpoint_offer(&ledger, sc, &unmute_in, s_now_us + SCRIPT_PUBLISH_US));
+    assert(script_engine_checkpoint_step(&eng, &unmute_in, saved, &committed, &proposal, &effects,
+                                         s_now_us + SCRIPT_PUBLISH_US, &timing) == LUA_APP_OK);
+    assert(script_checkpoint_commit(&ledger, sc, sc, s_now_us + 3000ULL, &proposal, &committed, &effects));
+    scene2d_commit_words(&rt, &committed, 400);
+    assert(rt.lua_commits == 2);
+    assert(effects.request.action == LUA_APP_UNMUTE && effects.request.handle == 9 && effects.request.ticket);
+    assert(effects.state[0] == 5 && effects.state[1] >= 19807);
+
+    script_engine_close(&eng);
+    printf("vm-closed reopen recovery: expired->closed->reopen->unmute_commit=ok lua_commits=%u\n",
+           rt.lua_commits);
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 4);
     test_car_game_reuse(argv[1]);
     test_aquarium_hybrid_and_exactly_once(argv[2], argv[3]);
+    test_vm_closed_reopen_recovery(argv[2], argv[3]);
     return 0;
 }

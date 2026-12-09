@@ -930,8 +930,46 @@ static void step_checkpoint_worker(lua_app_input_t *input,bool sampled)
         return;
     }
     if (!engine->lua.vm) {
+#ifdef CONFIG_STARTER_SCRIPT_HYBRID_AQUARIUM
+        const uint64_t start=now_us(NULL);
+        const uint64_t cutoff=script_frame_commit_deadline(s_frame_job.deadline);
+        s_prepared_frame=(lua_app_frame_t){0};
+        if (!admit_steady_vm()) {
+            s_frame_result.result=LUA_APP_EXPIRED;
+            s_frame_result.vm_closed=true;
+            s_frame_result.timing=(script_frame_timing_t){.reopened=true,.expiry=SCRIPT_EXPIRY_BEFORE_CALL};
+            return;
+        }
+        script_engine_close(engine);
+        engine->probe_cpu=sampled?starter_script_profile_us:NULL;
+        engine->checkpoint_reopen_cpu_us=0;
+        const lua_app_result_t opened=open_checkpoint_role(engine,&s_load_program,
+            LUA_APP_CHECKPOINT_BUSINESS,cutoff,checkpoint_worker_canceled);
+        const uint64_t cpu=sampled?starter_script_profile_us(NULL):SCRIPT_CPU_UNAVAILABLE;
+        bool valid=sampled && !engine->load.cpu_missing &&
+            engine->load.total_cpu_start!=SCRIPT_CPU_UNAVAILABLE &&
+            cpu!=SCRIPT_CPU_UNAVAILABLE && cpu>=engine->load.total_cpu_start;
+        for (unsigned phase=0;phase<SCRIPT_LOAD_PHASES;++phase)
+            valid=valid && engine->load.cpu_us[phase]!=SCRIPT_CPU_UNAVAILABLE;
+        if (opened!=LUA_APP_OK) script_engine_close(engine);
+        left_steady_vm();
+        s_frame_result.timing=(script_frame_timing_t){
+            .reopened=true,
+            .reopen_has_cpu=valid,
+            .reopen_cpu_us=valid?cpu:0,
+            .reopen_wall_us=now_us(NULL)-start,
+            .has_cpu=valid,
+            .cpu_us=valid?cpu:0,
+            .wall_us=now_us(NULL)-start,
+            .expiry=SCRIPT_EXPIRY_BEFORE_CALL,
+        };
+        s_frame_result.vm_closed=!engine->lua.vm;
+        s_frame_result.result=(opened==LUA_APP_OK && engine->lua.vm)?LUA_APP_EXPIRED:opened;
+        return;
+#else
         s_frame_result.result=LUA_APP_INVALID;
         return;
+#endif
     }
 #else
     script_engine_t *engine=render?&s_checkpoint_renderer:&s_vm.engine;
