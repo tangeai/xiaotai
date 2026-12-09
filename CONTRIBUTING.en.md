@@ -148,12 +148,19 @@ Prepare the full sales model, PCB revision, front and back photos, schematics, k
 
 Do not infer them from a similar-looking board or the same chip.
 
-1. Create `boards/<vendor>/<board>/board.json` with a permanent unique board ID.
+1. Create `boards/<vendor>/<board>/board.json` and assign an ID using the [board naming and duplicate checks](#board-naming-and-duplicate-checks) below.
 2. Create Hardware IR or a probe report, preserving sources and evidence grades for hardware facts.
 3. Implement the board adapter. GPIO, buses, DMA, clocks, and power sequencing must not enter product business logic.
 4. Write a self-contained guide covering specifications, dependencies, building, flashing, first use, tests, and troubleshooting.
 5. Run manifest validation, host tests, and a full target firmware build, then hardware-in-the-loop (HIL) tests.
 6. Record board ID, PCB revision, source commit, SDK/TiRTC versions, and SHA-256 checksums in the release package.
+
+### Board naming and duplicate checks
+
+- Register branded boards under `boards/<vendor>/<board>/` and prefer a brand-and-model ID such as `m5stack-cores3-lite`. Community boards can use a project or team as the directory prefix and namespace. For example, use `deskvoice-s3-audio` in `boards/deskvoice/s3-audio/board.json`. A contributor's username is optional.
+- Use lowercase ASCII letters and digits, with single hyphens between segments. Each ID must be unique across the repository, including across vendor directories.
+- Keep registered IDs stable. Reuse the ID for compatible configuration changes. If wiring, components, or a PCB revision make the firmware incompatible, register a new board and ID and assign a distinct OTA board identity. See [Firmware versions and releases](#firmware-versions-and-releases) for how OTA identities are configured.
+- Run `python3 tools/build.py --validate` from the repository root. It scans all board manifests and reports both manifest paths if an ID is duplicated. When multiple PRs add boards concurrently, validate the proposed changes together with the latest target branch before merging.
 
 ## Adding a chip platform
 
