@@ -194,21 +194,26 @@ static bool lease_service_steady_frame(void)
             (void)script_checkpoint_receipt(&s_checkpoint_input, live, SCRIPT_CHECKPOINT_MESSAGE, 0, false);
         }
 
+        const bool business_has_cpu = slot->timing.has_cpu;
         const uint64_t spent = slot->timing.cpu_us;
+        const uint64_t business_wall_us = slot->timing.wall_us;
+        const uint64_t queued = meta->queued;
+        const uint64_t render_deadline = slot->deadline;
+        const lua_app_input_t render_input = slot->input;
         if (spent <= SCRIPT_WORK_CPU_US - SCRIPT_SCENE_RENDER_MIN_US &&
-            now_us(NULL) < script_frame_commit_deadline(slot->deadline)) {
+            now_us(NULL) < script_frame_commit_deadline(render_deadline)) {
             script_lease_t render_lease = {0};
-            if (script_lease_submit_render(&s_lease_pool, live, &slot->input, slot->deadline,
+            if (script_lease_submit_render(&s_lease_pool, live, &render_input, render_deadline,
                                            &s_checkpoint_scene, &render_lease)) {
                 script_lease_lane_meta_t *rmeta = &s_lease_meta[render_lease.slot];
                 rmeta->pending_lease = render_lease;
                 rmeta->render_only = true;
                 rmeta->has_touch = false;
                 rmeta->cpu_remaining = (unsigned)(SCRIPT_WORK_CPU_US - spent);
-                rmeta->business_has_cpu = slot->timing.has_cpu;
+                rmeta->business_has_cpu = business_has_cpu;
                 rmeta->business_cpu_us = spent;
-                rmeta->business_wall_us = slot->timing.wall_us;
-                rmeta->queued = meta->queued;
+                rmeta->business_wall_us = business_wall_us;
+                rmeta->queued = queued;
                 atomic_store(&rmeta->claimed, 0);
                 atomic_store(&rmeta->entered, 0);
                 atomic_store(&rmeta->returned, 0);
