@@ -665,6 +665,8 @@ static void frame(unsigned engine,bool builtin,uint32_t generation)
     psram_stack=true;
     assert(starter_script_attach(SCRIPT_COMPANION,&s_page,&channel));
     assert(s_loading && !s_has_frame);
+    const bool replay_ready_handoff=engine==SCRIPT_HOST_LUA && builtin && boots==1;
+    if (replay_ready_handoff) s_startup_limit_us=SCRIPT_PUBLISH_US;
     psram_stack=false;
     assert(service_script_saves());
     psram_stack=true;
@@ -693,9 +695,20 @@ static void frame(unsigned engine,bool builtin,uint32_t generation)
     }
     s_load_result=prepare_first_frame();
     assert(s_load_result==LUA_APP_OK && s_prepared_frame.count && !s_prepared_frame.request.ticket);
+    if (replay_ready_handoff) clock_us=s_started_us+110000;
     s_load_done=clock_us;
     publish_startup();
     if (replay_cold) clock_us+=84000;
+    if (replay_ready_handoff) {
+        /* READY well before the deadline, but the normal page tick is
+         * delayed until after it. The UI mailbox poll can still publish. */
+        clock_us=s_started_us+120000;
+        assert(handoff_timer.callback && !handoff_timer.paused);
+        handoff_timer.callback(&handoff_timer);
+        assert(handoff_timer.paused && s_has_frame);
+        clock_us+=41000;
+        puts("startup READY=110ms, mailbox poll=120ms, ordinary UI tick=161ms");
+    }
     assert(starter_script_step() && s_steps==1 && s_frames[s_front].count);
     assert(!sends && !s_prepared_frame.request.action);
     s_next_save_us[SCRIPT_COMPANION]=clock_us+3000000;
@@ -1202,7 +1215,7 @@ static void save_faults(void)
 {
     const script_save_t known=stored_save;
     const unsigned prior_saves=saves;
-    for (unsigned fault=0;fault<6;++fault) {
+    for (unsigned fault=0;fault<7;++fault) {
         psram_stack=true;
         assert(starter_script_attach(SCRIPT_COMPANION,&s_page,&channel));
         if (fault==0 || fault==1) {
@@ -1226,6 +1239,17 @@ static void save_faults(void)
             release_canvas();
         } else if (fault==5) {
             clock_us+=SCRIPT_LOAD_WAIT_US; /* The valid answer arrived too late to display. */
+        } else if (fault==6) {
+            s_startup_limit_us=SCRIPT_PUBLISH_US;
+            assert(!starter_script_step() && atomic_load(&s_loader)==SCRIPT_LOADER_QUEUED);
+            clock_us=s_started_us+110000;
+            s_load_done=clock_us;
+            s_load_result=LUA_APP_OK;
+            s_prepared_frame=(lua_app_frame_t){.count=1};
+            publish_startup();
+            clock_us=s_started_us+SCRIPT_PUBLISH_US;
+            handoff_timer.callback(&handoff_timer);
+            assert(handoff_timer.paused && !s_canvas && !s_has_frame && !s_steps);
         } else {
             assert(!starter_script_step() && !s_canvas);
         }
@@ -1238,6 +1262,7 @@ static void save_faults(void)
     /* A missing key is a legitimate empty save, subject to the regular
        first-frame and checkpoint rules. Restore the fixture for the run. */
     stored_save=(script_save_t){0};
+    s_save_owner=SCRIPT_ROUTES;
     psram_stack=true;
     assert(starter_script_attach(SCRIPT_COMPANION,&s_page,&channel));
     psram_stack=false;

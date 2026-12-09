@@ -6,14 +6,14 @@ enum {
 };
 
 static lv_timer_t *s_frame_handoff_timer;
-static void poll_steady_result(lv_timer_t *timer);
+static void poll_script_handoff(lv_timer_t *timer);
 
-static void arm_steady_handoff(void)
+static void arm_script_handoff(void)
 {
     /* LVGL8 has no task wake API. Run just the mailbox consumer on the UI
      * owner, between normal aquarium ticks, and sleep when no job is pending. */
     if (!s_frame_handoff_timer)
-        s_frame_handoff_timer=lv_timer_create(poll_steady_result,SCRIPT_RESULT_POLL_MS,NULL);
+        s_frame_handoff_timer=lv_timer_create(poll_script_handoff,SCRIPT_RESULT_POLL_MS,NULL);
     else {
         lv_timer_reset(s_frame_handoff_timer);
         lv_timer_resume(s_frame_handoff_timer);
@@ -39,7 +39,7 @@ static void notify_steady_worker(void)
     atomic_store(&s_frame_trace.released,0);
     atomic_store(&s_loader,SCRIPT_FRAME_QUEUED);
     xTaskNotifyGive(s_loader_task);
-    arm_steady_handoff();
+    arm_script_handoff();
 }
 
 #ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
@@ -823,10 +823,15 @@ static bool service_steady_frame(void)
     return s_has_frame;
 }
 
-static void poll_steady_result(lv_timer_t *timer)
+static void poll_script_handoff(lv_timer_t *timer)
 {
-    if (s_canvas && !s_loading && s_script_task==xTaskGetCurrentTaskHandle())
-        (void)service_steady_frame();
+    if (s_canvas && s_script_task==xTaskGetCurrentTaskHandle()) {
+        if (s_loading && !s_script_paused)
+            (void)finish_startup();
+        else if (!s_loading)
+            (void)service_steady_frame();
+    }
+    if (s_canvas && s_loading) return;
     const unsigned stage=atomic_load(&s_loader);
     if (stage!=SCRIPT_FRAME_QUEUED && stage!=SCRIPT_FRAME_CLAIMED && stage!=SCRIPT_FRAME_RUNNING &&
         stage!=SCRIPT_FRAME_REVOKED && stage!=SCRIPT_FRAME_READY) lv_timer_pause(timer);

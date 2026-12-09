@@ -64,6 +64,7 @@ static atomic_uint s_loader;
 enum { SCRIPT_PACKAGE_IDLE, SCRIPT_PACKAGE_DISPLAY, SCRIPT_PACKAGE_WRITER };
 static atomic_uint s_package_owner;
 static uint64_t s_load_queued,s_load_done,s_load_wait_us,s_load_handoff_us,s_startup_limit_us;
+static void arm_script_handoff(void);
 static uint32_t s_script_entry,s_startup_touch_epoch;
 static bool s_startup_retried, s_load_retry;
 static lua_app_result_t s_load_result;
@@ -1465,6 +1466,7 @@ bool starter_script_attach(starter_script_route_t route, lv_obj_t *canvas,
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
     request_startup_save();
     (void)starter_script_step();
+    if (s_loading) arm_script_handoff();
     return true;
 #else
     ESP_LOGI(TAG, "opened %.6s slot=%u generation=%" PRIu32 " value=%" PRId32,
@@ -1554,8 +1556,19 @@ static void submit_startup(const script_startup_input_t *sample)
 static bool finish_startup(void)
 {
     const unsigned stage=atomic_load(&s_loader);
-    if (now_us(NULL)-s_started_us>=startup_wait_us()) {
+    const uint64_t observed=now_us(NULL);
+    if (observed-s_started_us>=startup_wait_us()) {
         ESP_LOGW(TAG,"script-load waited too long for renderer, keeping native stage=%u",stage);
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+        if (s_checkpoint_entry && stage==SCRIPT_LOADER_READY && s_load_done>=s_started_us &&
+            observed>=s_load_done) {
+            ESP_LOGW(TAG,"script-scene-startup-timeout entry=%" PRIu32 " queue-us=%" PRIu64
+                     " prepared-age-us=%" PRIu64 " ui-handoff-us=%" PRIu64 " age-us=%" PRIu64,
+                     s_script_entry,s_load_wait_us,s_load_done-s_started_us,
+                     observed-s_load_done,observed-s_started_us);
+            log_checkpoint_startup(s_script_entry);
+        }
+#endif
         starter_script_detach();
         return false;
     }
