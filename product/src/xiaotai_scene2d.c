@@ -504,3 +504,310 @@ void scene2d_synthesize_words(const scene2d_runtime_t *rt, uint32_t now_ms, lua_
         }
     }
 }
+
+/* --- Generic Dirty-Rect Partial Redraw + Static Background Cache --- */
+
+uint16_t scene2d_rgb888_to_565(uint32_t rgb888, bool swap)
+{
+    const uint16_t r = (uint16_t)((rgb888 >> 16) & 0xFFU);
+    const uint16_t g = (uint16_t)((rgb888 >> 8) & 0xFFU);
+    const uint16_t b = (uint16_t)(rgb888 & 0xFFU);
+    const uint16_t c = (uint16_t)(((r & 0xF8U) << 8) | ((g & 0xFCU) << 3) | (b >> 3));
+    return swap ? (uint16_t)((c >> 8) | (c << 8)) : c;
+}
+
+void scene2d_fb_init(scene2d_fb_t *fb, uint16_t *pixels, uint16_t *bg_cache,
+                     int16_t width, int16_t height, bool rgb565_swap)
+{
+    if (!fb) return;
+    memset(fb, 0, sizeof(*fb));
+    fb->pixels = pixels;
+    fb->bg_cache = bg_cache;
+    fb->width = width;
+    fb->height = height;
+    fb->rgb565_swap = rgb565_swap;
+}
+
+void scene2d_fb_invalidate(scene2d_fb_t *fb)
+{
+    if (!fb) return;
+    fb->bg_valid = false;
+    fb->static_prefix = 0;
+    fb->static_hash = 0;
+}
+
+static uint32_t rect_area(scene2d_rect_t r)
+{
+    if (r.x2 < r.x1 || r.y2 < r.y1) return 0;
+    return (uint32_t)(r.x2 - r.x1 + 1) * (uint32_t)(r.y2 - r.y1 + 1);
+}
+
+static scene2d_rect_t rect_union(scene2d_rect_t a, scene2d_rect_t b)
+{
+    return (scene2d_rect_t){
+        .x1 = a.x1 < b.x1 ? a.x1 : b.x1,
+        .y1 = a.y1 < b.y1 ? a.y1 : b.y1,
+        .x2 = a.x2 > b.x2 ? a.x2 : b.x2,
+        .y2 = a.y2 > b.y2 ? a.y2 : b.y2,
+    };
+}
+
+void scene2d_dirty_add(scene2d_dirty_list_t *list, scene2d_rect_t r, int16_t w, int16_t h)
+{
+    if (!list || w <= 0 || h <= 0) return;
+    if (r.x1 < 0) r.x1 = 0;
+    if (r.y1 < 0) r.y1 = 0;
+    if (r.x2 >= w) r.x2 = (int16_t)(w - 1);
+    if (r.y2 >= h) r.y2 = (int16_t)(h - 1);
+    if (r.x2 < r.x1 || r.y2 < r.y1) return;
+
+    for (;;) {
+        unsigned best = 0;
+        uint32_t best_growth = UINT32_MAX;
+        bool economical = false;
+        const uint32_t area = rect_area(r);
+        scene2d_rect_t best_u = r;
+        for (unsigned i = 0; i < list->count; ++i) {
+            const scene2d_rect_t u = rect_union(r, list->rects[i]);
+            const uint32_t extra = rect_area(u) - rect_area(list->rects[i]);
+            if (extra >= best_growth) continue;
+            best_growth = extra;
+            best = i;
+            best_u = u;
+            economical = extra <= area;
+        }
+        if (!economical && list->count < SCENE2D_MAX_DIRTY_RECTS) {
+            list->rects[list->count++] = r;
+            return;
+        }
+        r = best_u;
+        list->rects[best] = list->rects[--list->count];
+    }
+}
+
+static bool shapes_equal(const lua_app_shape_t *a, const lua_app_shape_t *b)
+{
+    return a->x == b->x && a->y == b->y && a->w == b->w && a->h == b->h &&
+           a->color == b->color && a->rounded == b->rounded;
+}
+
+static uint32_t hash_shapes(const lua_app_shape_t *shapes, unsigned count)
+{
+    uint32_t h = 2166136261U;
+    for (unsigned i = 0; i < count; ++i) {
+        const uint32_t v[4] = {
+            ((uint32_t)(uint16_t)shapes[i].x << 16) | (uint16_t)shapes[i].y,
+            ((uint32_t)(uint16_t)shapes[i].w << 16) | (uint16_t)shapes[i].h,
+            shapes[i].color,
+            shapes[i].rounded ? 1U : 0U,
+        };
+        for (unsigned k = 0; k < 4U; ++k) {
+            h ^= v[k];
+            h *= 16777619U;
+        }
+    }
+    return h;
+}
+
+static void fill_span(uint16_t *row, int32_t x1, int32_t x2, uint16_t color)
+{
+    for (int32_t x = x1; x <= x2; ++x) row[x] = color;
+}
+
+static void raster_shape_clipped(uint16_t *buf, int16_t w, int16_t h, bool swap,
+                                 const lua_app_shape_t *s, scene2d_rect_t clip)
+{
+    if (s->w <= 0 || s->h <= 0) return;
+    const int32_t sx1 = s->x, sy1 = s->y;
+    const int32_t sx2 = (int32_t)s->x + s->w - 1, sy2 = (int32_t)s->y + s->h - 1;
+    int32_t x1 = sx1 > clip.x1 ? sx1 : clip.x1;
+    int32_t y1 = sy1 > clip.y1 ? sy1 : clip.y1;
+    int32_t x2 = sx2 < clip.x2 ? sx2 : clip.x2;
+    int32_t y2 = sy2 < clip.y2 ? sy2 : clip.y2;
+    if (x1 < 0) x1 = 0;
+    if (y1 < 0) y1 = 0;
+    if (x2 >= w) x2 = w - 1;
+    if (y2 >= h) y2 = h - 1;
+    if (x2 < x1 || y2 < y1) return;
+
+    const uint16_t color = scene2d_rgb888_to_565(s->color, swap);
+    if (!s->rounded || s->w <= 2 || s->h <= 2) {
+        for (int32_t y = y1; y <= y2; ++y) fill_span(buf + y * w, x1, x2, color);
+        return;
+    }
+
+    /* Pill / circle shape (matches LV_RADIUS_CIRCLE). */
+    const int32_t min_dim = s->w < s->h ? s->w : s->h;
+    const int32_t r2 = min_dim; /* diameter = 2*radius */
+    const int32_t r_sq = r2 * r2; /* (2*r)^2 */
+    const int32_t left_cx2 = 2 * sx1 + min_dim;
+    const int32_t right_cx2 = 2 * (sx2 + 1) - min_dim;
+    const int32_t top_cy2 = 2 * sy1 + min_dim;
+    const int32_t bot_cy2 = 2 * (sy2 + 1) - min_dim;
+
+    for (int32_t y = y1; y <= y2; ++y) {
+        const int32_t py2 = 2 * y + 1;
+        int32_t dy2 = 0;
+        if (py2 < top_cy2) dy2 = top_cy2 - py2;
+        else if (py2 > bot_cy2) dy2 = py2 - bot_cy2;
+
+        if (dy2 == 0) {
+            fill_span(buf + y * w, x1, x2, color);
+            continue;
+        }
+        const int32_t rem = r_sq - dy2 * dy2;
+        if (rem < 0) continue;
+        /* Integer floor(sqrt(rem)) for exact symmetric horizontal span. */
+        int32_t dx2 = 0;
+        int32_t step = r2;
+        while (step > 0) {
+            while ((dx2 + step) * (dx2 + step) <= rem) dx2 += step;
+            step >>= 1;
+        }
+        int32_t rx1 = (left_cx2 - dx2) / 2;
+        int32_t rx2 = (right_cx2 + dx2 - 1) / 2;
+        if (rx1 < x1) rx1 = x1;
+        if (rx2 > x2) rx2 = x2;
+        if (rx1 <= rx2) fill_span(buf + y * w, rx1, rx2, color);
+    }
+}
+
+void scene2d_fb_render_full(scene2d_fb_t *fb, const lua_app_frame_t *frame)
+{
+    if (!fb || !fb->pixels || !frame || fb->width <= 0 || fb->height <= 0) return;
+    memset(fb->pixels, 0, (size_t)fb->width * (size_t)fb->height * sizeof(uint16_t));
+    const scene2d_rect_t full = {0, 0, (int16_t)(fb->width - 1), (int16_t)(fb->height - 1)};
+    for (unsigned i = 0; i < frame->count; ++i)
+        raster_shape_clipped(fb->pixels, fb->width, fb->height, fb->rgb565_swap, &frame->scene[i], full);
+}
+
+void scene2d_fb_render_dirty(scene2d_fb_t *fb, const lua_app_frame_t *prev,
+                             const lua_app_frame_t *next, scene2d_dirty_list_t *dirty_out)
+{
+    if (!fb || !fb->pixels || !next || fb->width <= 0 || fb->height <= 0) return;
+    scene2d_dirty_list_t local_dirty = {0};
+    scene2d_dirty_list_t *dirty = dirty_out ? dirty_out : &local_dirty;
+    memset(dirty, 0, sizeof(*dirty));
+
+    const scene2d_rect_t full = {0, 0, (int16_t)(fb->width - 1), (int16_t)(fb->height - 1)};
+    const uint32_t full_pixels = (uint32_t)fb->width * (uint32_t)fb->height;
+
+    /* Determine identical leading static background prefix. */
+    unsigned prefix = 0;
+    if (prev) {
+        const unsigned common = prev->count < next->count ? prev->count : next->count;
+        while (prefix < common && shapes_equal(&prev->scene[prefix], &next->scene[prefix])) ++prefix;
+    }
+
+    if (!prev || !fb->bg_cache || prefix == 0) {
+        /* First frame, no cache buffer, or scrolling/changed background -> full fallback. */
+        scene2d_fb_render_full(fb, next);
+        fb->bg_valid = false;
+        fb->static_prefix = 0;
+        fb->static_hash = 0;
+        dirty->rects[0] = full;
+        dirty->count = 1;
+        dirty->full_redraw = true;
+        dirty->dirty_pixels = full_pixels;
+        ++fb->full_fallbacks;
+        fb->last_dirty_pixels = full_pixels;
+        if (full_pixels > fb->max_dirty_pixels) fb->max_dirty_pixels = full_pixels;
+        fb->total_dirty_pixels += full_pixels;
+        ++fb->fb_frames;
+        return;
+    }
+
+    const uint32_t prefix_hash = hash_shapes(next->scene, prefix);
+    if (!fb->bg_valid || prefix < fb->static_prefix || prefix_hash != fb->static_hash) {
+        /* Rebuild static background cache once for the discovered static prefix.
+         * Note: if prefix > fb->static_prefix on a later frame when a dynamic
+         * shape momentarily stood still, keep the smaller cached static_prefix
+         * so we do not thrash the cache! */
+        if (!fb->bg_valid || prefix < fb->static_prefix ||
+            hash_shapes(next->scene, fb->static_prefix) != fb->static_hash) {
+            memset(fb->bg_cache, 0, (size_t)full_pixels * sizeof(uint16_t));
+            for (unsigned i = 0; i < prefix; ++i)
+                raster_shape_clipped(fb->bg_cache, fb->width, fb->height, fb->rgb565_swap,
+                                     &next->scene[i], full);
+            fb->static_prefix = (uint16_t)prefix;
+            fb->static_hash = prefix_hash;
+            fb->bg_valid = true;
+
+            memcpy(fb->pixels, fb->bg_cache, (size_t)full_pixels * sizeof(uint16_t));
+            for (unsigned i = prefix; i < next->count; ++i)
+                raster_shape_clipped(fb->pixels, fb->width, fb->height, fb->rgb565_swap,
+                                     &next->scene[i], full);
+            dirty->rects[0] = full;
+            dirty->count = 1;
+            dirty->full_redraw = true;
+            dirty->dirty_pixels = full_pixels;
+            ++fb->full_fallbacks;
+            fb->last_dirty_pixels = full_pixels;
+            if (full_pixels > fb->max_dirty_pixels) fb->max_dirty_pixels = full_pixels;
+            fb->total_dirty_pixels += full_pixels;
+            ++fb->fb_frames;
+            return;
+        }
+    }
+
+    /* Steady-state partial dirty-rect path: static_prefix is cached in bg_cache. */
+    const unsigned dyn_start = fb->static_prefix;
+    const unsigned max_count = prev->count > next->count ? prev->count : next->count;
+    for (unsigned i = dyn_start; i < max_count; ++i) {
+        if (i < prev->count && i < next->count && shapes_equal(&prev->scene[i], &next->scene[i]))
+            continue;
+        if (i < prev->count && prev->scene[i].w > 0 && prev->scene[i].h > 0) {
+            const lua_app_shape_t *s = &prev->scene[i];
+            scene2d_dirty_add(dirty, (scene2d_rect_t){
+                s->x, s->y, (int16_t)(s->x + s->w - 1), (int16_t)(s->y + s->h - 1)
+            }, fb->width, fb->height);
+        }
+        if (i < next->count && next->scene[i].w > 0 && next->scene[i].h > 0) {
+            const lua_app_shape_t *s = &next->scene[i];
+            scene2d_dirty_add(dirty, (scene2d_rect_t){
+                s->x, s->y, (int16_t)(s->x + s->w - 1), (int16_t)(s->y + s->h - 1)
+            }, fb->width, fb->height);
+        }
+    }
+
+    /* Partial text damage: only invalidate changed text bands instead of full screen. */
+    const unsigned max_texts = prev->text_count > next->text_count ? prev->text_count : next->text_count;
+    for (unsigned i = 0; i < max_texts; ++i) {
+        const bool same = i < prev->text_count && i < next->text_count &&
+            prev->texts[i].x == next->texts[i].x && prev->texts[i].y == next->texts[i].y &&
+            prev->texts[i].color == next->texts[i].color &&
+            strcmp(prev->texts[i].text, next->texts[i].text) == 0;
+        if (same) continue;
+        if (i < prev->text_count) {
+            scene2d_dirty_add(dirty, (scene2d_rect_t){
+                prev->texts[i].x, prev->texts[i].y,
+                (int16_t)(fb->width - 1), (int16_t)(prev->texts[i].y + 24)
+            }, fb->width, fb->height);
+        }
+        if (i < next->text_count) {
+            scene2d_dirty_add(dirty, (scene2d_rect_t){
+                next->texts[i].x, next->texts[i].y,
+                (int16_t)(fb->width - 1), (int16_t)(next->texts[i].y + 24)
+            }, fb->width, fb->height);
+        }
+    }
+
+    uint32_t total_px = 0;
+    for (unsigned d = 0; d < dirty->count; ++d) {
+        const scene2d_rect_t r = dirty->rects[d];
+        const size_t row_bytes = (size_t)(r.x2 - r.x1 + 1) * sizeof(uint16_t);
+        for (int16_t y = r.y1; y <= r.y2; ++y) {
+            const size_t off = (size_t)y * (size_t)fb->width + (size_t)r.x1;
+            memcpy(fb->pixels + off, fb->bg_cache + off, row_bytes);
+        }
+        for (unsigned i = dyn_start; i < next->count; ++i)
+            raster_shape_clipped(fb->pixels, fb->width, fb->height, fb->rgb565_swap, &next->scene[i], r);
+        total_px += rect_area(r);
+    }
+
+    dirty->dirty_pixels = total_px;
+    fb->last_dirty_pixels = total_px;
+    if (total_px > fb->max_dirty_pixels) fb->max_dirty_pixels = total_px;
+    fb->total_dirty_pixels += total_px;
+    ++fb->fb_frames;
+}

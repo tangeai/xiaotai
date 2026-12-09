@@ -8,9 +8,46 @@
 static uint64_t s_scene2d_log_us;
 static uint32_t s_scene2d_log_frames;
 static uint32_t s_scene2d_window_gap_max_us;
+static uint64_t s_scene2d_window_dirty_px;
 static uint32_t s_scene2d_reopens;
 static uint32_t s_scene2d_reopen_fails;
 static uint64_t s_scene2d_reopen_backoff_until_us;
+static uint16_t *s_scene2d_fb_pixels;
+static uint16_t *s_scene2d_fb_bg;
+static scene2d_fb_t s_scene2d_fb;
+static bool s_scene2d_fb_has_prev;
+
+static bool scene2d_ensure_fb(int16_t w, int16_t h)
+{
+    if (w <= 0 || h <= 0) return false;
+    if (s_scene2d_fb_pixels && s_scene2d_fb_bg &&
+        s_scene2d_fb.width == w && s_scene2d_fb.height == h)
+        return true;
+    heap_caps_free(s_scene2d_fb_pixels);
+    heap_caps_free(s_scene2d_fb_bg);
+    s_scene2d_fb_pixels = NULL;
+    s_scene2d_fb_bg = NULL;
+    const size_t bytes = (size_t)w * (size_t)h * sizeof(uint16_t);
+    const unsigned caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    s_scene2d_fb_pixels = heap_caps_malloc(bytes, caps);
+    s_scene2d_fb_bg = heap_caps_malloc(bytes, caps);
+    if (!s_scene2d_fb_pixels || !s_scene2d_fb_bg) {
+        heap_caps_free(s_scene2d_fb_pixels);
+        heap_caps_free(s_scene2d_fb_bg);
+        s_scene2d_fb_pixels = s_scene2d_fb_bg = NULL;
+        scene2d_fb_init(&s_scene2d_fb, NULL, NULL, 0, 0, true);
+        return false;
+    }
+    scene2d_fb_init(&s_scene2d_fb, s_scene2d_fb_pixels, s_scene2d_fb_bg, w, h,
+#if defined(CONFIG_LV_COLOR_16_SWAP) && CONFIG_LV_COLOR_16_SWAP
+                    true
+#else
+                    false
+#endif
+    );
+    s_scene2d_fb_has_prev = false;
+    return true;
+}
 
 static void scene2d_seed_package_tracks(const lua_app_checkpoint_t *initial)
 {
@@ -26,9 +63,22 @@ static void scene2d_seed_package_tracks(const lua_app_checkpoint_t *initial)
     s_scene2d_log_us = 0;
     s_scene2d_log_frames = 0;
     s_scene2d_window_gap_max_us = 0;
+    s_scene2d_window_dirty_px = 0;
     s_scene2d_reopens = 0;
     s_scene2d_reopen_fails = 0;
     s_scene2d_reopen_backoff_until_us = 0;
+    scene2d_fb_invalidate(&s_scene2d_fb);
+    s_scene2d_fb_has_prev = false;
+    if (s_canvas) {
+        int16_t cw = (int16_t)lv_obj_get_width(s_canvas);
+        int16_t ch = (int16_t)lv_obj_get_height(s_canvas);
+        if (cw <= 0 || ch <= 0) { cw = LUA_APP_WIDTH; ch = LUA_APP_HEIGHT; }
+        if (scene2d_ensure_fb(cw, ch)) {
+            scene2d_dirty_list_t first_dirty = {0};
+            scene2d_fb_render_dirty(&s_scene2d_fb, NULL, &s_frames[s_front], &first_dirty);
+            s_scene2d_fb_has_prev = true;
+        }
+    }
 }
 
 static void scene2d_log_periodic_stats(uint64_t now)
@@ -37,22 +87,31 @@ static void scene2d_log_periodic_stats(uint64_t now)
         s_scene2d_log_us = now;
         s_scene2d_log_frames = s_scene2d.host_frames;
         s_scene2d_window_gap_max_us = 0;
+        s_scene2d_window_dirty_px = 0;
         return;
     }
     const uint64_t elapsed_us = now - s_scene2d_log_us;
     if (elapsed_us < 10000000ULL) return;
     const uint32_t df = s_scene2d.host_frames - s_scene2d_log_frames;
     const uint32_t fps_x10 = (uint32_t)(((uint64_t)df * 10000000ULL) / elapsed_us);
+    const uint64_t full_px = (uint64_t)(s_scene2d_fb.width > 0 ? s_scene2d_fb.width : LUA_APP_WIDTH) *
+                             (uint64_t)(s_scene2d_fb.height > 0 ? s_scene2d_fb.height : LUA_APP_HEIGHT);
+    const uint32_t dirty_pct_x10 = (df && full_px)
+        ? (uint32_t)((s_scene2d_window_dirty_px * 1000ULL) / ((uint64_t)df * full_px))
+        : 0U;
     const unsigned int_caps = MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL;
     const unsigned ps_caps = MALLOC_CAP_8BIT | MALLOC_CAP_SPIRAM;
     ESP_LOGI(TAG, "script-scene2d-stats steps=%" PRIu32 " fps=%u.%u gap-max-us=%" PRIu32
-             " draw-max-us=%" PRIu32 " lua-commits=%" PRIu32 " lua-late=%" PRIu32
+             " draw-max-us=%" PRIu32 " dirty-pct=%u.%u dirty-px=%" PRIu32 " full-fb=%" PRIu32
+             " lua-commits=%" PRIu32 " lua-late=%" PRIu32
              " reopens=%" PRIu32 " reopen-fails=%" PRIu32
              " lua-cpu-max-us=%" PRIu32 " cpu-missing=%" PRIu32
              " phase=%u mic=%u state0=%" PRId32 " state1=%" PRId32
              " internal-free=%zu internal-largest=%zu internal-min=%zu psram-free=%zu",
              s_steps, (unsigned)(fps_x10 / 10U), (unsigned)(fps_x10 % 10U),
              s_scene2d_window_gap_max_us, s_frame_profile.draw_max_us,
+             (unsigned)(dirty_pct_x10 / 10U), (unsigned)(dirty_pct_x10 % 10U),
+             s_scene2d_fb.last_dirty_pixels, s_scene2d_fb.full_fallbacks,
              s_scene2d.lua_commits, s_scene2d.lua_late_discards,
              s_scene2d_reopens, s_scene2d_reopen_fails,
              s_frame_profile.cpu_max_us, s_frame_profile.missing,
@@ -62,6 +121,7 @@ static void scene2d_log_periodic_stats(uint64_t now)
     s_scene2d_log_us = now;
     s_scene2d_log_frames = s_scene2d.host_frames;
     s_scene2d_window_gap_max_us = 0;
+    s_scene2d_window_dirty_px = 0;
 }
 
 static void scene2d_render_host_frame(uint64_t now)
@@ -77,7 +137,32 @@ static void scene2d_render_host_frame(uint64_t now)
     *next = (app_frame_t){0};
     const uint64_t draw_start = now_us(NULL);
     if (!script_scene_render(&s_checkpoint_plan, &interp, &s_input, next)) return;
-    invalidate_frame_diff(old, next);
+    int16_t cw = (int16_t)lv_obj_get_width(s_canvas);
+    int16_t ch = (int16_t)lv_obj_get_height(s_canvas);
+    if (cw <= 0 || ch <= 0) { cw = LUA_APP_WIDTH; ch = LUA_APP_HEIGHT; }
+    if (scene2d_ensure_fb(cw, ch)) {
+        scene2d_dirty_list_t dirty = {0};
+        scene2d_fb_render_dirty(&s_scene2d_fb, s_scene2d_fb_has_prev ? old : NULL, next, &dirty);
+        s_scene2d_fb_has_prev = true;
+        s_scene2d_window_dirty_px += dirty.dirty_pixels;
+        if (dirty.full_redraw) {
+            lv_obj_invalidate(s_canvas);
+        } else if (dirty.count > 0) {
+            lv_area_t canvas;
+            lv_obj_get_coords(s_canvas, &canvas);
+            for (unsigned i = 0; i < dirty.count; ++i) {
+                lv_area_t area = {
+                    .x1 = (lv_coord_t)(canvas.x1 + dirty.rects[i].x1),
+                    .y1 = (lv_coord_t)(canvas.y1 + dirty.rects[i].y1),
+                    .x2 = (lv_coord_t)(canvas.x1 + dirty.rects[i].x2),
+                    .y2 = (lv_coord_t)(canvas.y1 + dirty.rects[i].y2),
+                };
+                lv_obj_invalidate_area(s_canvas, &area);
+            }
+        }
+    } else {
+        invalidate_frame_diff(old, next);
+    }
     const uint64_t draw_done = now_us(NULL);
     const uint32_t draw_us = (uint32_t)(draw_done - draw_start);
     if (draw_us > s_frame_profile.draw_max_us) s_frame_profile.draw_max_us = draw_us;

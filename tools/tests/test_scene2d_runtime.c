@@ -435,6 +435,126 @@ static void test_smooth_blend_and_async_budget(const char *business_luac)
            before_snap.words[1], after_snap.words[1], (unsigned long long)timing.cpu_us);
 }
 
+static void test_dirty_rect_pixel_equivalence(const char *business_luac, const char *scene_luac)
+{
+    const int16_t W = LUA_APP_WIDTH, H = LUA_APP_HEIGHT;
+    const size_t n_px = (size_t)W * (size_t)H;
+    uint16_t *dirty_px = calloc(n_px, sizeof(uint16_t));
+    uint16_t *bg_px = calloc(n_px, sizeof(uint16_t));
+    uint16_t *ref_px = calloc(n_px, sizeof(uint16_t));
+    assert(dirty_px && bg_px && ref_px);
+
+    scene2d_fb_t fb_dirty, fb_ref;
+    scene2d_fb_init(&fb_dirty, dirty_px, bg_px, W, H, true);
+    scene2d_fb_init(&fb_ref, ref_px, NULL, W, H, true);
+
+    /* Part 1: Synthetic multi-frame motion, overlap, spawn, despawn, and scrolling-BG fallback */
+    lua_app_frame_t prev = {0}, curr = {0};
+    bool has_prev = false;
+    uint64_t steady_dirty_sum = 0;
+    unsigned steady_frames = 0;
+    for (unsigned f = 0; f < 24; ++f) {
+        curr = (lua_app_frame_t){0};
+        /* Static background layers (3 shapes); on f=20-21 shape 1 scrolls, on f=22-23 shape 0 changes */
+        const int16_t scroll = (f >= 20) ? (int16_t)((f - 19) * 8) : 0;
+        const uint32_t sky = (f >= 22) ? (0x103050U + (f - 21U) * 0x040404U) : 0x103050U;
+        curr.scene[curr.count++] = (lua_app_shape_t){.x = 0, .y = 0, .w = W, .h = H, .color = sky};
+        curr.scene[curr.count++] = (lua_app_shape_t){.x = scroll, .y = 180, .w = (int16_t)(W - scroll), .h = 60, .color = 0xC0A060};
+        curr.scene[curr.count++] = (lua_app_shape_t){.x = 20, .y = 160, .w = 40, .h = 25, .color = 0x406050, .rounded = true};
+        /* Dynamic entity A (moving right, rounded) */
+        curr.scene[curr.count++] = (lua_app_shape_t){.x = (int16_t)(40 + f * 6), .y = 70, .w = 34, .h = 20, .color = 0xFF8822, .rounded = true};
+        /* Dynamic entity B (moving left, overlapping A mid-sequence) */
+        curr.scene[curr.count++] = (lua_app_shape_t){.x = (int16_t)(220 - f * 5), .y = 74, .w = 28, .h = 18, .color = 0x22CCFF, .rounded = true};
+        /* Spawn entity C on frames 5..14, then despawn on frame 15 */
+        if (f >= 5 && f <= 14) {
+            curr.scene[curr.count++] = (lua_app_shape_t){.x = 150, .y = (int16_t)(30 + (f - 5) * 8), .w = 8, .h = 8, .color = 0xFFEE44, .rounded = true};
+        }
+
+        scene2d_dirty_list_t dirty = {0};
+        scene2d_fb_render_dirty(&fb_dirty, has_prev ? &prev : NULL, &curr, &dirty);
+        scene2d_fb_render_full(&fb_ref, &curr);
+        assert(memcmp(dirty_px, ref_px, n_px * sizeof(uint16_t)) == 0);
+
+        if (f >= 2 && f < 20) {
+            assert(!dirty.full_redraw);
+            assert(fb_dirty.bg_valid && fb_dirty.static_prefix == 3);
+            steady_dirty_sum += dirty.dirty_pixels;
+            ++steady_frames;
+        }
+        if (f == 20 || f >= 22) {
+            /* Background change / scrolling fallback -> clean full redraw, bit-identical */
+            assert(dirty.full_redraw);
+        }
+        prev = curr;
+        has_prev = true;
+    }
+    const double synth_dirty_pct = 100.0 * (double)steady_dirty_sum / ((double)steady_frames * (double)n_px);
+    assert(synth_dirty_pct < 10.0);
+
+    /* Part 2: Real bundled rev.6 aquarium SCN1 frames */
+    static char bbytes[8192], sbytes[16384];
+    FILE *fb = fopen(business_luac, "rb"), *fs = fopen(scene_luac, "rb");
+    assert(fb && fs);
+    size_t blen = fread(bbytes, 1, sizeof(bbytes), fb);
+    size_t slen = fread(sbytes, 1, sizeof(sbytes), fs);
+    assert(blen > 0 && slen > 0 && !fclose(fb) && !fclose(fs));
+
+    lua_app_package_t pkg = {
+        .source = bbytes, .length = blen, .builtin_bytecode = true,
+        .engine = SCRIPT_HOST_LUA, .rtc = true, .permissions = SCRIPT_HOST_RTC,
+    };
+    script_engine_t eng = {.checkpoint_role = LUA_APP_CHECKPOINT_BUSINESS, .probe_cpu = mock_cpu};
+    assert(script_engine_open(&eng, &pkg, mock_clock, NULL, NULL, NULL) == LUA_APP_OK);
+    scene_plan_t plan = {0};
+    assert(script_scene_load(&plan, eng.lua.vm, sbytes, slen) == LUA_APP_OK);
+
+    int32_t saved[LUA_APP_SAVE_WORDS] = {5, 20000, 0, 0};
+    lua_app_checkpoint_t committed = {.version = LUA_APP_CHECKPOINT_VERSION};
+    lua_app_checkpoint_t proposal = {0};
+    lua_app_frame_t effects = {0};
+    script_frame_timing_t timing = {0};
+    lua_app_input_t in = {.x = -1, .y = -1, .remote = -1, .lifecycle = SCRIPT_START, .authorized = true};
+    assert(script_engine_checkpoint_step(&eng, &in, saved, &committed, &proposal, &effects,
+                                         s_now_us + SCRIPT_PUBLISH_US, &timing) == LUA_APP_OK);
+    committed = proposal;
+
+    scene2d_runtime_t rt;
+    scene2d_init(&rt, SCENE2D_IDLE_TICK_MS, SCENE2D_BUSY_TICK_MS);
+    scene2d_bind_word_track(&rt, 0, 1, 2, 3, 38, 14, 266, 154);
+    scene2d_bind_word_clock(&rt, 4, 8, 10, 450U);
+    scene2d_commit_words(&rt, &committed, 0);
+
+    scene2d_fb_invalidate(&fb_dirty);
+    has_prev = false;
+    uint64_t aq_dirty_sum = 0;
+    unsigned aq_steady = 0;
+    for (unsigned f = 0; f < 15; ++f) {
+        lua_app_checkpoint_t interp = {0};
+        scene2d_synthesize_words(&rt, f * 40U, &interp);
+        curr = (lua_app_frame_t){0};
+        assert(script_scene_render(&plan, &interp, &in, &curr));
+        scene2d_dirty_list_t dirty = {0};
+        scene2d_fb_render_dirty(&fb_dirty, has_prev ? &prev : NULL, &curr, &dirty);
+        scene2d_fb_render_full(&fb_ref, &curr);
+        assert(memcmp(dirty_px, ref_px, n_px * sizeof(uint16_t)) == 0);
+        if (f >= 2) {
+            aq_dirty_sum += dirty.dirty_pixels;
+            ++aq_steady;
+        }
+        prev = curr;
+        has_prev = true;
+    }
+    const double aq_dirty_pct = 100.0 * (double)aq_dirty_sum / ((double)aq_steady * (double)n_px);
+    assert(aq_dirty_pct < 35.0);
+
+    script_engine_close(&eng);
+    free(dirty_px);
+    free(bg_px);
+    free(ref_px);
+    printf("dirty-rect pixel-equivalence: bit_identical=ok synth_dirty=%.1f%% aq_dirty=%.1f%% prefix=%u\n",
+           synth_dirty_pct, aq_dirty_pct, (unsigned)fb_dirty.static_prefix);
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 4);
@@ -442,5 +562,6 @@ int main(int argc, char **argv)
     test_aquarium_hybrid_and_exactly_once(argv[2], argv[3]);
     test_vm_closed_reopen_recovery(argv[2], argv[3]);
     test_smooth_blend_and_async_budget(argv[2]);
+    test_dirty_rect_pixel_equivalence(argv[2], argv[3]);
     return 0;
 }

@@ -1996,6 +1996,26 @@ bool starter_script_draw(lv_event_t *event)
 #ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
     if (s_compare_preview_visible) frame=&s_compare_preview;
 #endif
+#ifdef CONFIG_STARTER_SCRIPT_HYBRID_AQUARIUM
+    if (s_checkpoint_entry && s_scene2d_fb.pixels && s_scene2d_fb.fb_frames > 0 &&
+        draw->buf && draw->buf_area && draw->clip_area) {
+        lv_area_t clip;
+        if (_lv_area_intersect(&clip, draw->clip_area, &canvas)) {
+            const int32_t buf_w = lv_area_get_width(draw->buf_area);
+            const int32_t copy_w = lv_area_get_width(&clip);
+            uint16_t *dst_base = (uint16_t *)draw->buf;
+            for (int32_t y = clip.y1; y <= clip.y2; ++y) {
+                const int32_t sy = y - canvas.y1;
+                const int32_t sx = clip.x1 - canvas.x1;
+                if (sy < 0 || sy >= s_scene2d_fb.height || sx < 0 || sx + copy_w > s_scene2d_fb.width)
+                    continue;
+                uint16_t *dst = dst_base + (y - draw->buf_area->y1) * buf_w + (clip.x1 - draw->buf_area->x1);
+                const uint16_t *src = s_scene2d_fb.pixels + sy * s_scene2d_fb.width + sx;
+                memcpy(dst, src, (size_t)copy_w * sizeof(uint16_t));
+            }
+        }
+    } else
+#endif
     for (size_t i = 0; i < frame->count; ++i) {
         const app_shape_t *shape = &frame->scene[i];
         lv_area_t area = shape_area(shape, &canvas);

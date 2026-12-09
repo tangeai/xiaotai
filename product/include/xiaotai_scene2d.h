@@ -222,4 +222,43 @@ void scene2d_bind_word_clock(scene2d_runtime_t *rt, uint8_t clock_word,
 void scene2d_commit_words(scene2d_runtime_t *rt, const lua_app_checkpoint_t *committed, uint32_t now_ms);
 void scene2d_synthesize_words(const scene2d_runtime_t *rt, uint32_t now_ms, lua_app_checkpoint_t *out);
 
+/* Generic dirty-rect partial redraw + static background cache (RGB565).
+ * Caller supplies pixel buffers (PSRAM on ESP32-S3, heap in offline tests). */
+enum { SCENE2D_MAX_DIRTY_RECTS = 12U };
+
+typedef struct {
+    int16_t x1, y1, x2, y2; /* Inclusive pixel bounds */
+} scene2d_rect_t;
+
+typedef struct {
+    scene2d_rect_t rects[SCENE2D_MAX_DIRTY_RECTS];
+    uint8_t count;
+    bool full_redraw;
+    uint32_t dirty_pixels;
+} scene2d_dirty_list_t;
+
+typedef struct {
+    uint16_t *pixels;
+    uint16_t *bg_cache;
+    int16_t width, height;
+    bool rgb565_swap;
+    bool bg_valid;
+    uint16_t static_prefix;
+    uint32_t static_hash;
+    uint32_t last_dirty_pixels;
+    uint32_t max_dirty_pixels;
+    uint64_t total_dirty_pixels;
+    uint32_t fb_frames;
+    uint32_t full_fallbacks;
+} scene2d_fb_t;
+
+uint16_t scene2d_rgb888_to_565(uint32_t rgb888, bool swap);
+void scene2d_fb_init(scene2d_fb_t *fb, uint16_t *pixels, uint16_t *bg_cache,
+                     int16_t width, int16_t height, bool rgb565_swap);
+void scene2d_fb_invalidate(scene2d_fb_t *fb);
+void scene2d_dirty_add(scene2d_dirty_list_t *list, scene2d_rect_t r, int16_t w, int16_t h);
+void scene2d_fb_render_full(scene2d_fb_t *fb, const lua_app_frame_t *frame);
+void scene2d_fb_render_dirty(scene2d_fb_t *fb, const lua_app_frame_t *prev,
+                             const lua_app_frame_t *next, scene2d_dirty_list_t *dirty_out);
+
 #endif
