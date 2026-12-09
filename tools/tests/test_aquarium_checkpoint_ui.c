@@ -398,7 +398,7 @@ static void replay_visit_deadlines(void)
     const unsigned initial_saved=saved,initial_offered=offered,initial_front=s_front;
     s_checkpoint_first_sequence=1;
 
-    for (unsigned variant=0;variant<13;++variant) {
+    for (unsigned variant=0;variant<14;++variant) {
         ready_proposal(visit,2626);
         s_checkpoint_scene=(lua_app_checkpoint_t){.version=LUA_APP_CHECKPOINT_VERSION};
         s_checkpoint_proposal=s_checkpoint_scene;
@@ -419,6 +419,7 @@ static void replay_visit_deadlines(void)
         case 10: s_frame_job.input.receipt_status=s_input.receipt_status=SCRIPT_HOST_SUBMITTED;break;
         case 11: ++s_input.receipt;break;
         case 12: s_frame_job.has_touch=true;break;
+        case 13: ++s_checkpoint_proposal.words[6];break; /* Next pellet slot. */
         }
         clock_age=s_frame_job.queued+257000;
         const bool keep=service_steady_frame();
