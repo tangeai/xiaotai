@@ -41,8 +41,8 @@ static jmp_buf done;
 static int64_t esp_timer_get_time(void){return (int64_t)now_ms*1000;}
 static void vTaskDelay(unsigned ticks){assert(ticks>0);now_ms+=ticks;yields++;if(now_ms>5000)longjmp(done,1);}
 static bool same_session(int m,uint32_t g){return m==s_mode && g==s_generation && !stopped;}
-static bool subscribed = true, capture_live, start_fails, bad_frame;
-static unsigned starts, stops;
+static bool subscribed = true, capture_live, start_fails, bad_frame, bad_jpeg;
+static unsigned starts, stops, valid_before_failure;
 static bool starter_tirtc_video_ready(void){return subscribed;}
 static bool camera_stream_start(void){
     assert(!capture_live);
@@ -53,7 +53,7 @@ static void camera_stream_stop(void){assert(capture_live);++stops;capture_live=f
 static size_t starter_tirtc_send_buffer_used(void){return 0;}
 static bool xiaotai_board_camera_frame_is_valid(const xiaotai_board_camera_frame_t *f){return true;}
 static int acquire(void *ctx,xiaotai_board_camera_frame_t *f){
-    assert(capture_live);acquired++;*f=(xiaotai_board_camera_frame_t){.data=s_jpeg_buffer,.size=153600,.width=320,.height=240,.format=1,.token=(void*)1};return bad_frame ? -1 : 0;
+    assert(capture_live);acquired++;*f=(xiaotai_board_camera_frame_t){.data=s_jpeg_buffer,.size=153600,.width=320,.height=240,.format=1,.token=(void*)1};return bad_frame && acquired > valid_before_failure ? -1 : 0;
 }
 static void release(void *ctx,xiaotai_board_camera_frame_t *f){released++;}
 static struct {void *context;int (*acquire)(void *,xiaotai_board_camera_frame_t *);
@@ -64,7 +64,7 @@ static bool frame2jpg_cb(camera_fb_t *f,unsigned quality,void (*cb)(void),starte
     now_ms+=encoding_ms;jpg->length=100;
     if(invalidate_during_encode){s_generation++;stopped=true;}
     if(disable_during_encode)s_call_video=false;
-    return true;
+    return !bad_jpeg;
 }
 static void update_max_counter(atomic_uint_fast32_t *p,uint32_t v){if(v>*p)*p=v;}
 static int starter_tirtc_send_mjpeg(uint32_t timestamp,const void *data,size_t size){
@@ -117,7 +117,16 @@ int main(void){
 
     start_fails=false;bad_frame=true;now_ms=0;s_camera_available=true;
     if(!setjmp(done))camera_task(NULL);
-    assert(acquired==3 && released==3 && !sends && !capture_live && !s_camera_available);
+    assert(acquired==1 && released==1 && !sends && !capture_live && !s_camera_available);
+    bad_frame=false;bad_jpeg=true;now_ms=0;s_camera_available=true;
+    acquired=released=0;
+    if(!setjmp(done))camera_task(NULL);
+    assert(acquired==1 && released==1 && !sends && !capture_live && !s_camera_available);
+
+    bad_frame=true;bad_jpeg=false;now_ms=0;s_camera_available=true;
+    acquired=released=0;valid_before_failure=1;
+    if(!setjmp(done))camera_task(NULL);
+    assert(acquired==4 && released==4 && sends==1 && !capture_live && !s_camera_available);
 }
 ''')
 

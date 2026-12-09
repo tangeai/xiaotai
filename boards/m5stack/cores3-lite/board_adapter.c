@@ -382,8 +382,12 @@ static esp_err_t audio_codecs_init(void)
         .bits_per_sample = 16,
         .channel = 2,
     };
-    if (esp_codec_dev_open(s_speaker_dev, &speaker_format) != ESP_CODEC_DEV_OK ||
-        esp_codec_dev_set_out_vol(s_speaker_dev, 70) != ESP_CODEC_DEV_OK ||
+    int speaker_open = esp_codec_dev_open(s_speaker_dev, &speaker_format);
+    if (speaker_open != ESP_CODEC_DEV_OK) {
+        ESP_LOGE(TAG, "AW88298 speaker open failed: %d", speaker_open);
+        return ESP_FAIL;
+    }
+    if (esp_codec_dev_set_out_vol(s_speaker_dev, 70) != ESP_CODEC_DEV_OK ||
         esp_codec_dev_set_out_mute(s_speaker_dev, true) != ESP_CODEC_DEV_OK) {
         return ESP_FAIL;
     }
@@ -427,8 +431,12 @@ static esp_err_t audio_codecs_init(void)
                         ESP_CODEC_DEV_MAKE_CHANNEL_MASK(2) |
                         ESP_CODEC_DEV_MAKE_CHANNEL_MASK(3),
     };
-    if (esp_codec_dev_open(s_microphone_dev, &microphone_format) != ESP_CODEC_DEV_OK ||
-        esp_codec_dev_set_in_channel_gain(s_microphone_dev,
+    int microphone_open = esp_codec_dev_open(s_microphone_dev, &microphone_format);
+    if (microphone_open != ESP_CODEC_DEV_OK) {
+        ESP_LOGE(TAG, "ES7210 microphone open failed: %d", microphone_open);
+        return ESP_FAIL;
+    }
+    if (esp_codec_dev_set_in_channel_gain(s_microphone_dev,
                                           ESP_CODEC_DEV_MAKE_CHANNEL_MASK(0),
                                           30.0f) != ESP_CODEC_DEV_OK ||
         esp_codec_dev_set_in_channel_gain(s_microphone_dev,

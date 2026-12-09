@@ -318,6 +318,11 @@ static void reset_call_media_state(bool keep_pending_call)
     }
 }
 static bool s_voip_profile_ready;
+#if CONFIG_IDF_TARGET_ESP32S3
+static bool s_profile_requested_camera;
+static uint16_t s_screen_width;
+static uint16_t s_screen_height;
+#endif
 static bool s_voip_profile_inflight;
 static int64_t s_voip_profile_retry_at_ms;
 static atomic_bool s_voip_profile_delivery_failed;
@@ -1319,6 +1324,14 @@ static void refresh_contacts(void)
     }
 }
 
+#if CONFIG_IDF_TARGET_ESP32S3
+void starter_runtime_set_screen_size(uint16_t width, uint16_t height)
+{
+    s_screen_width = width;
+    s_screen_height = height;
+}
+#endif
+
 static void request_device_profile(void)
 {
     if (s_voip_profile_inflight || !platform_client_ready() ||
@@ -1372,7 +1385,7 @@ static void request_device_profile(void)
         "\"call\":{\"up_audio_mt\":[\"alaw\"],\"down_audio_mt\":[\"alaw\"],"
         XIAOTAI_CAMERA_PROFILE_FIELDS
         "\"audio_rate\":8000,\"audio_channels\":1},"
-        "\"voip\":{\"screen_width\":320,\"screen_height\":240,"
+        "\"voip\":{%s"
         XIAOTAI_VOIP_CAMERA_PROFILE_FIELDS
         XIAOTAI_VOIP_FIT_PROFILE_FIELDS
         "\"audio_rate\":8000,\"audio_channels\":1,"
@@ -1395,16 +1408,28 @@ static void request_device_profile(void)
         "\"audio_rate\":8000,\"audio_channels\":1},"
         "\"call\":{\"up_video_mt\":[],\"down_video_mt\":[],\"up_audio_mt\":[\"alaw\"],\"down_audio_mt\":[\"alaw\"],"
         "\"audio_rate\":8000,\"audio_channels\":1},"
-        "\"voip\":{\"up_video_mt\":\"none\",\"down_video_mt\":\"none\","
+        "\"voip\":{%s\"up_video_mt\":\"none\",\"down_video_mt\":\"none\","
         "\"up_audio_mt\":\"alaw\",\"down_audio_mt\":\"alaw\","
         "\"audio_rate\":8000,\"audio_channels\":1,\"calling_timeout_sec\":30}}}";
-    const char *selected_profile = starter_media_camera_available() ? profile : audio_only_profile;
+    const bool camera_available = starter_media_camera_available();
+    char screen[56] = "";
+    if (s_screen_width != 0 && s_screen_height != 0) {
+        snprintf(screen, sizeof(screen), "\"screen_width\":%u,\"screen_height\":%u,",
+                 (unsigned)s_screen_width, (unsigned)s_screen_height);
+    }
+    char selected_profile[(sizeof(profile) > sizeof(audio_only_profile)
+                          ? sizeof(profile) : sizeof(audio_only_profile)) + sizeof(screen)];
+    snprintf(selected_profile, sizeof(selected_profile),
+             camera_available ? profile : audio_only_profile, screen);
 #endif
     esp_err_t err = platform_client_request_timeout(
         PLATFORM_SERVICE_DEVICE, "/v1/device/profile", selected_profile,
         10000U, voip_profile_response, NULL);
     if (err == ESP_OK) {
         s_voip_profile_inflight = true;
+#if CONFIG_IDF_TARGET_ESP32S3
+        s_profile_requested_camera = camera_available;
+#endif
         ESP_LOGI(TAG, "device capability submission queued (stream/call/voip)");
 #if CONFIG_IDF_TARGET_ESP32P4
         ESP_LOGI(TAG, "video presentation capability: stream_rotation=270 "
@@ -1416,6 +1441,19 @@ static void request_device_profile(void)
         ESP_LOGW(TAG, "device capability submission deferred: %s", esp_err_to_name(err));
     }
 }
+
+#if CONFIG_IDF_TARGET_ESP32S3
+static void service_camera_profile_change(int64_t current_ms)
+{
+    /* Finish the in-flight request before replacing the advertised snapshot.
+     * Clear the latch once so any transport retry uses its normal backoff. */
+    if (!s_profile_requested_camera || s_voip_profile_inflight ||
+        starter_media_camera_available()) return;
+    s_profile_requested_camera = false;
+    s_voip_profile_ready = false;
+    s_voip_profile_retry_at_ms = current_ms;
+}
+#endif
 
 static void ota_check_response(const char *body, void *context)
 {
@@ -4524,16 +4562,7 @@ static void runtime_task(void *argument)
             send_room_join();
         }
 #if CONFIG_IDF_TARGET_ESP32S3
-        /* Camera loss is latched for this boot. Publish once more after any
-         * in-flight profile completes so a stale response cannot hide it. */
-        static bool camera_was_available;
-        if (starter_media_camera_available()) {
-            camera_was_available = true;
-        } else if (camera_was_available && !s_voip_profile_inflight) {
-            camera_was_available = false;
-            s_voip_profile_ready = false;
-            s_voip_profile_retry_at_ms = current_ms;
-        }
+        service_camera_profile_change(current_ms);
 #endif
         if (!s_voip_profile_ready && !s_voip_profile_inflight &&
             s_voip_profile_retry_at_ms != 0 &&

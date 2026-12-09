@@ -43,17 +43,11 @@ static void button_task(void *argument)
     bool candidate_pressed = stable_pressed;
     bool armed = !stable_pressed;
     uint32_t candidate_ms = 0;
-#if XIAOTAI_S3_ACCESSORY_KEY
-    uint32_t held_ms = 0;
-#endif
     bool click_pending = false;
     uint32_t click_ms = 0;
 
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(BUTTON_POLL_MS));
-#if XIAOTAI_S3_ACCESSORY_KEY
-        if (stable_pressed && held_ms < 650U) held_ms += BUTTON_POLL_MS;
-#endif
         if (click_pending) {
             click_ms += BUTTON_POLL_MS;
             if (click_ms >= BUTTON_DOUBLE_CLICK_MS) {
@@ -76,21 +70,6 @@ static void button_task(void *argument)
         }
 
         stable_pressed = candidate_pressed;
-#if XIAOTAI_S3_ACCESSORY_KEY
-        if (stable_pressed) {
-            held_ms = 0;
-        } else if (!armed) {
-            armed = true; /* An accessory held at power-on never starts AI. */
-        } else if (held_ms < 650U) {
-            if (click_pending) {
-                post_main_key(true);
-                click_pending = false;
-            } else {
-                click_pending = true;
-                click_ms = 0;
-            }
-        }
-#else
         if (!stable_pressed) {
             armed = true;
         } else if (armed) {
@@ -103,7 +82,6 @@ static void button_task(void *argument)
                 click_ms = 0;
             }
         }
-#endif
     }
 }
 

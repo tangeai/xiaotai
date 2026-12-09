@@ -21,7 +21,7 @@ if(font_error OR NOT XIAOTAI_STARTER_PRODUCT_FONT_SIZE MATCHES "^(0|16|24)$")
     message(FATAL_ERROR "Select product font size 0 (none), 16 (compact) or 24 (large)")
 endif()
 
-if(XIAOTAI_STARTER_PRODUCT_FONT_SIZE GREATER 0 AND NOT XIAOTAI_S3_LIGHT_DISPLAY)
+if(XIAOTAI_STARTER_PRODUCT_FONT_SIZE GREATER 0)
     set(product_font_source "${CMAKE_CURRENT_LIST_DIR}/src/ui_font_cn_${XIAOTAI_STARTER_PRODUCT_FONT_SIZE}.c")
 endif()
 

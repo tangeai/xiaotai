@@ -1,7 +1,11 @@
 /* Panel command tables adapted from M5GFX / LovyanGFX (FreeBSD).
  * Copyright and license: boards/m5stack/cores3-lite/THIRD_PARTY.md. */
 #include "board_display.h"
+#include "starter_s3_text_display.h"
 #include "board_config.h"
+#if BOARD_HAS_SSD1306_TEXT
+#include "board_oled.h"
+#endif
 #include "board_power.h"
 #include "board_bus.h"
 #include "esp_check.h"
@@ -29,7 +33,7 @@ static const ili9341_lcd_init_cmd_t s_panel_init[] = {
 
 
 
-#if XIAOTAI_S3_PROBE_LCD_ID
+#if BOARD_LCD_ID_READBACK
 /* CoreS3 uses GPIO37 as bidirectional LCD SDA, with GPIO35 as D/C.
  * M5GFX 0.2.19 reads RDDID (0x04) with one turnaround clock, checking ID1
  * 0xe3 for ILI9342. Keep this opt-in on the board with that known wiring. */
@@ -94,7 +98,7 @@ static esp_err_t display_start(szpi_board_display_t *display)
     ESP_RETURN_ON_ERROR(spi_bus_initialize(LCD_HOST, &bus, SPI_DMA_CH_AUTO),
                         TAG, "LCD SPI bus");
     display->spi_initialized = true;
-#if XIAOTAI_S3_PROBE_LCD_ID
+#if BOARD_LCD_ID_READBACK
     ESP_RETURN_ON_ERROR(probe_ili9342c(), TAG, "LCD ID probe");
 #endif
     const esp_lcd_panel_io_spi_config_t io = {
@@ -195,11 +199,20 @@ esp_err_t szpi_board_display_init(szpi_board_display_t *display)
         szpi_board_display_deinit(display);
         return err;
     }
-    if (XIAOTAI_S3_LIGHT_DISPLAY) return ESP_OK;
+    if (!BOARD_HAS_TOUCH) return ESP_OK;
     err = touch_start(display);
     if (err != ESP_OK) {
         szpi_board_display_release_touch(display);
         ESP_LOGW(TAG, "touch unavailable: %s", esp_err_to_name(err));
     }
     return ESP_OK;
+}
+
+const starter_s3_text_display_t *starter_s3_board_text_display(void)
+{
+#if BOARD_HAS_SSD1306_TEXT
+    return cores3_ssd1306_text_display();
+#else
+    return NULL;
+#endif
 }

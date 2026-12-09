@@ -13,8 +13,6 @@
 #define BOARD_I2C_HZ 100000U
 
 #define BOARD_AI_BUTTON_GPIO GPIO_NUM_0
-/* V1.0.1 multifunction expansion connector, normally open to GND. */
-#define BOARD_ACCESSORY_BUTTON_GPIO GPIO_NUM_10
 
 #define PCA9557_ADDRESS 0x19U
 #define PCA9557_INPUT_REG 0x00U
@@ -52,6 +50,10 @@
 #define AUDIO_MCLK_MULTIPLE 256U
 #define NS4150B_STARTUP_MS 120U
 
+/* Stock PCB assemblies. Optional drivers are selected by the board adapter. */
+#define BOARD_HAS_COLOR_LCD 1
+#define BOARD_HAS_TOUCH 1
+#define BOARD_HAS_CAMERA 1
 #define LCD_HOST SPI3_HOST
 #define LCD_H_RES 320
 #define LCD_V_RES 240

@@ -1,4 +1,5 @@
 #include "board_display.h"
+#include "starter_s3_text_display.h"
 #include "board_config.h"
 #include "board_bus.h"
 
@@ -128,11 +129,16 @@ esp_err_t szpi_board_display_init(szpi_board_display_t *display)
         szpi_board_display_deinit(display);
         return err;
     }
-    if (XIAOTAI_S3_LIGHT_DISPLAY) return ESP_OK;
+    if (!BOARD_HAS_TOUCH) return ESP_OK;
     err = touch_start(display);
     if (err != ESP_OK) {
         szpi_board_display_release_touch(display);
         ESP_LOGW(TAG, "touch unavailable: %s", esp_err_to_name(err));
     }
     return ESP_OK;
+}
+
+const starter_s3_text_display_t *starter_s3_board_text_display(void)
+{
+    return NULL;
 }

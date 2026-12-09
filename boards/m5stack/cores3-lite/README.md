@@ -14,27 +14,16 @@ python3 tools/build.py --board m5stack-cores3-lite --variant ili9342c
 当前发行与精确固件身份见下载页；本次构建验证不代表实板验收。
 验证来源和遗留事项见[验证记录](VALIDATION.md)，不能使用立创板或 CoreS3-SE 的固件与验证结论。
 
-## 可选外围设备
+## 原配与可选外围设备
 
-`ili9342c` 保持既有 320×240 RGB565 和 180° 旋转。可选的 `lcd-probe` 先在
-GPIO37 双向数据线执行一次低速 RDDID 读取，再按 ILI9342 的已知响应选择驱动。
-读错或响应未知时跳过 LCD 和触摸，不发送面板初始化序列。
+`ili9342c` 对应 K128-Lite 原配硬件，固定 ILI9342C 驱动，逻辑 320×240 RGB565、
+180° 旋转。默认不读取 ID。板级保留已知 GPIO37 双向总线上的单次 RDDID 读回实现，
+供明确使用该接线的硬件选用。触控初始化失败时可退到轻量状态，显示不可用时语音继续。
 
-接线与读取方式来自
-[M5GFX 0.2.19 的 CoreS3 探测](https://github.com/m5stack/M5GFX/blob/53a7184601f3667b030ba141c58b87ce2acfaa2a/src/M5GFX.cpp#L1293-L1319)。
-本项目仍只声明 ILI9342C 面板支持，`lcd-probe` 的 Lite 实板读回待验证。
+ES7210 麦克风与 AW88298 扬声器必需。AEC 使用 MIC1 与扬声器电气回采。
+GC0308 仅在获准的视频会话启动，验证 320×240 RGB565 首帧后才发送最多 8 fps
+的 MJPEG。初始化或验帧失败时撤回视频支持，语音继续。
 
-`no-camera` 跳过摄像头，`no-display` 跳过 LCD 和触摸，`audio-only` 同时跳过三者。
-`light-display` 用原屏展示联网、语音、音量、闭麦和连接错误，触摸输入不启用。
-无屏与轻量模式使用语音和手机端入口。所有变体都依赖 ES7210 与 AW88298 双向音频。
-
-### Port A 参考配件
-
-- `audio-only-key` 启用外接常开按键。用干接点连接 Port A 黄色 G2 与黑色 GND。
-  按键使用内部上拉；红色 5 V 和白色 G1 留空。单击沿用产品主键的开始/结束对话，
-  双击沿用首联系人/拒接；上电按住与长按不触发动作。
-- `oled-status` 仅选 SSD1306、128×64、I²C 地址 `0x3c`。Port A 黄色 G2 为 SDA，
-  白色 G1 为 SCL，黑色 GND 共地。使用 3.3 V 供电及 3.3 V 总线上拉的模块，
-  红色 5 V 不接。两种变体共用 Port A，单次构建只选一种。
-- OLED 用英文短状态显示 Wi-Fi、对话、音量和闭麦；I²C ACK 仅确认地址有设备响应。
-  配件均待实板验证。 [Port A 依据](https://docs.m5stack.com/en/core/CoreS3-Lite#pinmap)
+板级 SSD1306 参考驱动实现通用的四行文字状态接口，适用 128×64 和已声明的 I²C
+地址 `0x3c`。原配板未配置此附件。Port A 的 SSD1306 和外接业务键原型均待实板验收，
+两者不可同时占用 Port A。 [Port A 依据](https://docs.m5stack.com/en/core/CoreS3-Lite#pinmap)

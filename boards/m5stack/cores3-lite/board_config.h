@@ -37,6 +37,10 @@
 #define AUDIO_I2S_DMA_DESC_NUM 6U
 #define AUDIO_I2S_DMA_FRAME_NUM 240U
 #define AUDIO_MCLK_MULTIPLE 256U
+/* Stock PCB assemblies. Optional drivers are selected by the board adapter. */
+#define BOARD_HAS_COLOR_LCD 1
+#define BOARD_HAS_TOUCH 1
+#define BOARD_HAS_CAMERA 1
 #define LCD_HOST SPI3_HOST
 #define LCD_H_RES 320
 #define LCD_V_RES 240
@@ -56,7 +60,9 @@
 #define LCD_PIXEL_CLOCK_HZ 40000000U
 #define TOUCH_I2C_HZ 400000U
 
-/* CoreS3-Lite Port A. The two variants use it exclusively. */
+/* LCD readback and the Port A SSD1306 are optional board integrations. */
+#define BOARD_LCD_ID_READBACK 0
+#define BOARD_HAS_SSD1306_TEXT 0
 #define BOARD_PORT_A_SCL GPIO_NUM_1
 #define BOARD_PORT_A_SDA GPIO_NUM_2
 #define BOARD_PORT_A_I2C I2C_NUM_1

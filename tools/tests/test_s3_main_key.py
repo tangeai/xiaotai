@@ -8,18 +8,16 @@ BUTTON = ROOT / 'platforms/esp-idf/components/starter_button/src/starter_button.
 
 
 class MainKeyRegressions(unittest.TestCase):
-    def test_lckfb_accessory_key_is_opt_in_and_never_uses_boot(self):
+    def test_lckfb_headless_does_not_claim_boot(self):
         adapter = (ROOT/'boards/lckfb/esp32s3/board_button.c').read_text()
         adapter = '\n'.join(line for line in adapter.splitlines()
                             if not line.startswith('#include '))
-        for accessory in (0, 1):
-            run_c(f'#define XIAOTAI_S3_ACCESSORY_KEY {accessory}\n' + r'''
+        run_c(r'''
 #include <assert.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include "xiaotai_board_button.h"
 #define BOARD_AI_BUTTON_GPIO 0
-#define BOARD_ACCESSORY_BUTTON_GPIO 10
 #define GPIO_MODE_INPUT 1
 #define GPIO_PULLUP_ENABLE 1
 #define GPIO_PULLDOWN_DISABLE 0
@@ -37,14 +35,10 @@ static int gpio_get_level(int pin) { last_pin = pin; return level; }
 ''' + adapter + r'''
 int main(void) {
     const xiaotai_board_button_adapter_t *button = xiaotai_board_button_adapter();
-#if XIAOTAI_S3_ACCESSORY_KEY
-    const int expected = 10;
-#else
     assert(button == NULL && configured.pin_bit_mask == 0);
     full = true;
     button = xiaotai_board_button_adapter();
     const int expected = 0;
-#endif
     assert(button && button->initialize(button->context) == 0);
     assert(configured.pin_bit_mask == (1ULL << expected));
     assert(configured.mode == GPIO_MODE_INPUT && configured.pull_up_en == GPIO_PULLUP_ENABLE);
@@ -168,15 +162,14 @@ int main(void){
     memset(input,0,sizeof(input));hold(40,49);hold(60,69);
     replay();assert(calls==1 && doubles==1);
     memset(input,0,sizeof(input));hold(10,100);hold(180,200);
-    replay();assert(calls==(XIAOTAI_S3_ACCESSORY_KEY ? 1 : 2) && doubles==0);
+    replay();assert(calls==2 && doubles==0);
     memset(input,0,sizeof(input));hold(10,100);queue_error=-1;
-    replay();assert(calls==(XIAOTAI_S3_ACCESSORY_KEY ? 0 : 1) && doubles==0);
+    replay();assert(calls==1 && doubles==0);
     memset(input,0,sizeof(input));hold(40,50);hold(140,150);
     replay();assert(calls==2 && doubles==0);
 }
 '''
-        for accessory in (0, 1):
-            run_c(f'#define XIAOTAI_S3_ACCESSORY_KEY {accessory}\n' + fixture)
+        run_c(fixture)
 
     def test_main_key_resolves_pending_incoming_before_current_media(self):
         source = RUNTIME.read_text()

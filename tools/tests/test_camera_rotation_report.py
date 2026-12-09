@@ -104,13 +104,15 @@ static int platform_client_request_timeout(int service,const char *url,
 '''
 
 
-def requests(board, build_number=112, camera=True):
+def requests(board, build_number=112, camera=True, screen=(320, 240)):
     source = RUNTIME.read_text()
     build = "" if build_number is None else f"#define XIAOTAI_PROFILE_BUILD_NUMBER {build_number}\n"
     code = selected_defines(board) + build + runtime_config(source) + FAKES
+    code += "static bool s_profile_requested_camera; static uint16_t s_screen_width, s_screen_height;\n"
     code += "\n".join(function(source, n) for n in
                       ("request_device_profile", "check_firmware_update", "dial_contact", "accept_call"))
-    code += 'int main(void){\n    camera_available = '+str(int(camera))+';\n' + r'''
+    code += 'int main(void){\n    camera_available = '+str(int(camera))+';\n'
+    code += f'    s_screen_width = {screen[0]}; s_screen_height = {screen[1]};\n' + r'''
     request_device_profile();
     assert(s_voip_profile_inflight);
     request_device_profile(); /* No duplicate while submission is pending. */
@@ -158,6 +160,15 @@ class CameraRotationReportTest(unittest.TestCase):
             for profile in profiles.values():
                 self.assertEqual(profile["audio_rate"], 8000)
                 self.assertEqual(profile["audio_channels"], 1)
+
+    def test_screen_dimensions_follow_display_independently_of_camera(self):
+        for camera in (False, True):
+            voip = requests("lckfb", camera=camera, screen=(320, 240))["/v1/device/profile"]["profiles"]["voip"]
+            self.assertEqual((voip["screen_width"], voip["screen_height"]), (320, 240))
+            headless = requests("lckfb", camera=camera, screen=(0, 0))["/v1/device/profile"]["profiles"]["voip"]
+            self.assertNotIn("screen_width", headless)
+            self.assertNotIn("screen_height", headless)
+            self.assertEqual(headless["up_video_mt"], "mjpeg" if camera else "none")
 
     def test_cores3_wechat_reports_90_without_changing_other_scenes(self):
         result = requests("m5stack")

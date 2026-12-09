@@ -4,8 +4,6 @@ xiaotai_find_repository_root(XIAOTAI_REPO_ROOT)
 set(PROJECT_VER "2.1.4")
 include("${XIAOTAI_REPO_ROOT}/platforms/esp-idf/cmake/xiaotai_build_version.cmake")
 set(XIAOTAI_BOARD_VARIANT "ili9342c" CACHE STRING "Selected board variant")
-set(XIAOTAI_S3_VARIANTS ili9342c no-camera no-display audio-only light-display lcd-probe audio-only-key oled-status)
-include("${XIAOTAI_REPO_ROOT}/platforms/esp-idf/cmake/xiaotai_s3_peripherals.cmake")
 # Migrate only the former board-local default; preserve explicit SDK overrides.
 if(TIRTC_SDK_DIR STREQUAL "${CMAKE_CURRENT_LIST_DIR}/third_party/tirtc")
     unset(TIRTC_SDK_DIR CACHE)

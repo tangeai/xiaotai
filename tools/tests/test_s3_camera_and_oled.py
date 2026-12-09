@@ -8,55 +8,38 @@ COMPONENTS = ROOT / "platforms/esp-idf/components"
 
 
 class S3CameraAndOled(unittest.TestCase):
-    def test_boot_camera_requires_real_frame_and_powers_down_probe(self):
+    def test_audio_boot_stages_camera_worker_without_start_or_acquire(self):
         source = (COMPONENTS / "starter_media_s3/starter_media.c").read_text()
+        boot = function(source, "starter_media_init")
+        self.assertIn("camera_task", boot)
+        self.assertNotIn("camera_probe()", boot)
+        self.assertNotIn("camera_stream_start()", boot)
+
+    def test_camera_failure_replaces_inflight_profile_once(self):
+        source = (COMPONENTS / "starter_runtime/src/starter_runtime.c").read_text()
         run_c(r'''
 #include <assert.h>
-#include "xiaotai_board_camera.h"
-#define ESP_OK 0
-#define ESP_ERR_INVALID_RESPONSE -5
-typedef int esp_err_t;
-static bool live, started, grabbed, released;
-static int start_err, read_err;
-static size_t frame_size;
-static uint8_t pixels;
-static int camera_start(void *context) {
-    assert(!live);
-    started=true;
-    live=start_err==0;
-    return start_err;
-}
-static int camera_acquire(void *context, xiaotai_board_camera_frame_t *frame) {
-    assert(live);
-    grabbed=true;
-    if (read_err) return read_err;
-    *frame=(xiaotai_board_camera_frame_t) {
-        .token=&pixels,.data=&pixels,.size=frame_size,.width=320,.height=240,
-        .format=XIAOTAI_CAMERA_FRAME_RGB565,
-    };
-    return 0;
-}
-static void release(void *context, xiaotai_board_camera_frame_t *frame) {
-    assert(live && frame->token==&pixels);
-    released=true;
-}
-static void szpi_board_camera_stop(void) {assert(live);live=false;}
-static const xiaotai_board_camera_adapter_t adapter = {
-    .start=camera_start, .acquire=camera_acquire, .release=release,
-};
-static const xiaotai_board_camera_adapter_t *s_camera_adapter=&adapter;
-''' + function(source, "camera_frame_valid") + function(source, "camera_probe") + r'''
+#include <stdbool.h>
+#include <stdint.h>
+static bool s_profile_requested_camera = true, camera = true;
+static bool s_voip_profile_inflight = true, s_voip_profile_ready = true;
+static int64_t s_voip_profile_retry_at_ms;
+static bool starter_media_camera_available(void) { return camera; }
+''' + function(source, "service_camera_profile_change") + r'''
 int main(void) {
-    start_err=-6;
-    assert(camera_probe()==-6 && started && !grabbed && !released && !live);
-    start_err=0;read_err=-7;
-    assert(camera_probe()==-7 && grabbed && !released && !live);
-    read_err=0;frame_size=42;
-    assert(camera_probe()==ESP_ERR_INVALID_RESPONSE && released && !live);
-    frame_size=320*240*2;released=false;
-    assert(camera_probe()==0 && released && !live);
+    service_camera_profile_change(10);
+    assert(s_voip_profile_ready && s_voip_profile_retry_at_ms == 0);
+    camera = false;
+    service_camera_profile_change(20);
+    assert(s_voip_profile_ready && s_voip_profile_retry_at_ms == 0);
+    s_voip_profile_inflight = false;
+    service_camera_profile_change(30);
+    assert(!s_voip_profile_ready && s_voip_profile_retry_at_ms == 30);
+    s_voip_profile_retry_at_ms = 9000; /* normal transport backoff */
+    service_camera_profile_change(40);
+    assert(s_voip_profile_retry_at_ms == 9000);
 }
-''', [ROOT / "platforms/common/include"])
+''')
 
     def test_subscription_refuses_missing_camera_before_fanout(self):
         source = (COMPONENTS / "starter_tirtc/src/starter_tirtc.c").read_text()

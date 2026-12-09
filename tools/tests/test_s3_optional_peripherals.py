@@ -8,7 +8,7 @@ MEDIA = ROOT / "platforms/esp-idf/components/starter_media_s3/starter_media.c"
 
 
 class OptionalPeripherals(unittest.TestCase):
-    def test_real_audio_start_error_is_fatal_but_camera_start_error_is_optional(self):
+    def test_real_audio_start_error_is_fatal_and_camera_is_not_opened(self):
         source = MEDIA.read_text()
         fixture = FIXTURE.replace(
             "#define szpi_board_camera_adapter() (&s_p4_audio_adapter)",
@@ -19,7 +19,7 @@ static __typeof__(s_p4_audio_adapter) camera={0,camera_start,ready,format};
 #define szpi_board_camera_adapter() (&camera)
 """,
         )
-        run_c(fixture +
+        run_c("#define BOARD_HAS_CAMERA 1\n" + fixture +
               function(source, "media_init_rollback") +
               function(source, "starter_media_init") + r"""
 int main(void) {
@@ -30,8 +30,8 @@ int main(void) {
     audio_error=0;
     camera_error=-18;
     assert(starter_media_init()==ESP_OK && s_ready && !s_initializing);
-    assert(camera_attempts==1);
-    assert(!s_jpeg_buffer && !s_media_workers[3].handle);
+    assert(camera_attempts==0 && s_camera_available);
+    assert(!s_jpeg_buffer && s_media_workers[3].handle);
     for (unsigned i=0;i<3;++i) assert(s_media_workers[i].handle);
     media_init_rollback();
     assert(live==0);
@@ -44,12 +44,16 @@ int main(void) {
         source = MEDIA.read_text()
         run_c(FIXTURE + r"""
 #define CONFIG_IDF_TARGET_ESP32P4 0
-#define XIAOTAI_S3_CAMERA_DISABLED 1
+#define BOARD_HAS_CAMERA 0
 #define STARTER_TASK_STACK_BYTES 8192
 #define TIRTC_INTERNAL_RESERVE_BYTES 12000
 #define S3_DISPLAY_HEADLESS 0
 #define S3_DISPLAY_LIGHT 1
 #define S3_DISPLAY_FULL 2
+#define S3_DISPLAY_OLED_TEXT 3
+#define LCD_H_RES 320
+#define LCD_V_RES 240
+#define starter_runtime_set_screen_size(...) ((void)0)
 #define PRODUCT_VOICE_QUEUE_LENGTH 8
 typedef int starter_voice_result_t;
 typedef int ai_ack_t;
@@ -58,6 +62,14 @@ typedef int esp_chip_info_t;
 static bool s_started;
 static void *s_voice_queue,*s_ai_ack_queue,*s_call_ring_task,*s_tirtc_internal_reserve;
 static int s_display_mode,requested_mode,s_last_interaction_ms,s_hint_due_ms;
+static int text_starts;
+static int text_start(void){++text_starts;return 0;}
+static void text_stop(void){}
+static struct {int (*start)(void); void (*stop)(void);}
+    text_display={text_start,text_stop}, *s_text_display;
+static void *starter_s3_board_text_display(void){
+    return requested_mode==S3_DISPLAY_OLED_TEXT ? &text_display : NULL;
+}
 static void starter_start_task(void *p){}
 static void call_ring_task(void *p){}
 static void headless_product_task(void *p){}
@@ -87,7 +99,9 @@ static int create_boot_task(void (*task)(void*), void **handle) {
 #define preferences_load() ((void)0)
 #define backlight_set(...) ((void)0)
 #define monotonic_ms() 0
-static void start_s3_display(void){s_display_mode=requested_mode;}
+static void start_s3_display(void){
+    s_display_mode=requested_mode==S3_DISPLAY_OLED_TEXT ? S3_DISPLAY_HEADLESS : requested_mode;
+}
 static int wifi_manager_start(void){
     assert(s_started && (voice_worker || s_display_mode==S3_DISPLAY_LIGHT));
     ++network;return ESP_OK;
@@ -104,10 +118,13 @@ int main(void) {
     app_main();
     assert(!s_ready && !s_started && !boot_worker && !voice_worker && !network && !live);
     audio_error=0;
-    for (requested_mode=S3_DISPLAY_HEADLESS; requested_mode<=S3_DISPLAY_LIGHT; ++requested_mode) {
+    const int modes[] = {S3_DISPLAY_HEADLESS, S3_DISPLAY_LIGHT, S3_DISPLAY_OLED_TEXT};
+    for (size_t i=0;i<sizeof(modes)/sizeof(modes[0]);++i) {
+        requested_mode=modes[i];
         app_main();
         assert(s_ready && s_started && boot_worker==1 && network==1 && ring_worker==1);
-        assert(voice_worker==(requested_mode==S3_DISPLAY_HEADLESS));
+        assert(voice_worker==(requested_mode!=S3_DISPLAY_LIGHT));
+        assert(text_starts==(requested_mode==S3_DISPLAY_OLED_TEXT));
         assert(!s_jpeg_buffer && !s_media_workers[3].handle);
         media_init_rollback();
         release(s_voice_queue); s_voice_queue=NULL;
@@ -138,8 +155,7 @@ typedef int esp_err_t;
 #define LCD_COLOR_BITS color
 #define LCD_DRAW_LINES 10
 #define LCD_CANVAS_PIXEL_BUDGET budget
-#define XIAOTAI_S3_DISPLAY_DISABLED disabled
-#define XIAOTAI_S3_LIGHT_DISPLAY 0
+#define BOARD_HAS_COLOR_LCD (!disabled)
 static unsigned width, height, color, budget;
 static bool disabled, touch, panel_fails, full_fails, light_fails;
 static unsigned port, locked, full, light, released, stopped;

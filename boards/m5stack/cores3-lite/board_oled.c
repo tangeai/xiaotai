@@ -10,8 +10,9 @@
 static i2c_master_bus_handle_t s_port_a;
 static esp_lcd_panel_io_handle_t s_io;
 static esp_lcd_panel_handle_t s_panel;
+static starter_oled_text_t s_view;
 
-void cores3_board_oled_stop(void)
+static void oled_stop(void)
 {
     if (s_panel != NULL) {
         (void)esp_lcd_panel_disp_on_off(s_panel, false);
@@ -28,13 +29,13 @@ void cores3_board_oled_stop(void)
     }
 }
 
-int cores3_board_oled_write_page(void *context, unsigned y, const uint8_t *pixels)
+static int oled_write_page(void *context, unsigned y, const uint8_t *pixels)
 {
     (void)context;
     return esp_lcd_panel_draw_bitmap(s_panel, 0, y, STARTER_OLED_WIDTH, y + 8U, pixels);
 }
 
-esp_err_t cores3_board_oled_start(void)
+static esp_err_t oled_start(void)
 {
     const i2c_master_bus_config_t bus = {
         .i2c_port = BOARD_PORT_A_I2C,
@@ -75,9 +76,23 @@ esp_err_t cores3_board_oled_start(void)
     /* Skip alternate pages during status updates. Clear them once here. */
     const uint8_t blank[STARTER_OLED_WIDTH] = {0};
     for (unsigned y = 0; err == ESP_OK && y < STARTER_OLED_HEIGHT; y += 8U) {
-        err = cores3_board_oled_write_page(NULL, y, blank);
+        err = oled_write_page(NULL, y, blank);
     }
     if (err == ESP_OK) err = esp_lcd_panel_disp_on_off(s_panel, true);
-    if (err != ESP_OK) cores3_board_oled_stop();
+    if (err != ESP_OK) oled_stop();
+    s_view = (starter_oled_text_t){0};
     return err;
+}
+
+static esp_err_t oled_render(const char *const lines[4])
+{
+    return starter_oled_text_update(&s_view, lines, oled_write_page, NULL);
+}
+
+const starter_s3_text_display_t *cores3_ssd1306_text_display(void)
+{
+    static const starter_s3_text_display_t display = {
+        .start = oled_start, .render = oled_render, .stop = oled_stop,
+    };
+    return &display;
 }

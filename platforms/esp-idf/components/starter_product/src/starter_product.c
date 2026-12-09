@@ -58,13 +58,10 @@
 #include "board_config.h"
 #include "board_display.h"
 #include "starter_s3_display.h"
-#if XIAOTAI_S3_OLED_STATUS
-#include "board_oled.h"
-#include "starter_oled_text.h"
-#endif
+#include "starter_s3_text_display.h"
 #endif
 
-#if XIAOTAI_S3_DISPLAY_DISABLED || XIAOTAI_S3_LIGHT_DISPLAY
+#if XIAOTAI_PRODUCT_FONT_SIZE == 0
 #define XIAOTAI_PRODUCT_FONT (*LV_FONT_DEFAULT)
 #elif XIAOTAI_PRODUCT_FONT_SIZE == 24
 LV_FONT_DECLARE(ui_font_cn_24);
@@ -244,6 +241,7 @@ static esp_lcd_panel_io_handle_t s_lcd_io;
 static esp_lcd_panel_handle_t s_lcd_panel;
 static szpi_board_display_t s_board_display;
 static _Atomic starter_s3_display_mode_t s_display_mode;
+static const starter_s3_text_display_t *s_text_display;
 static esp_lcd_touch_handle_t s_touch;
 static lv_indev_t *s_lvgl_touch;
 #endif
@@ -3182,8 +3180,7 @@ static void sync_room_foreground(void)
 static void render_page(void)
 {
 #if !CONFIG_IDF_TARGET_ESP32P4
-    if (XIAOTAI_S3_DISPLAY_DISABLED || XIAOTAI_S3_LIGHT_DISPLAY ||
-        s_display_mode != S3_DISPLAY_FULL) return;
+    if (s_display_mode != S3_DISPLAY_FULL) return;
 #endif
 #ifdef CONFIG_STARTER_AQUARIUM
     starter_runtime_aquarium_foreground(s_page == PAGE_AQUARIUM);
@@ -3916,17 +3913,14 @@ static void reduced_product_tick(lv_timer_t *timer)
         volume,
         media.microphone_muted ? "Mic muted" : "Mic on",
     };
-#if XIAOTAI_S3_OLED_STATUS
     if (s_display_mode == S3_DISPLAY_OLED_TEXT) {
-        static starter_oled_text_t view;
-        if (starter_oled_text_update(&view, lines, cores3_board_oled_write_page, NULL) != ESP_OK) {
-            ESP_LOGW(TAG, "OLED disconnected; voice retained");
-            cores3_board_oled_stop();
+        if (s_text_display->render(lines) != ESP_OK) {
+            ESP_LOGW(TAG, "text display unavailable; voice retained");
+            s_text_display->stop();
             s_display_mode = S3_DISPLAY_HEADLESS;
         }
         return;
     }
-#endif
     for (unsigned i = 0; i < sizeof(lines) / sizeof(lines[0]); ++i) {
         label_set_text_if_changed(s_light_labels[i], lines[i]);
     }
@@ -4837,7 +4831,7 @@ static void unregister_s3_view(void)
 
 static void start_s3_display(void)
 {
-    if (XIAOTAI_S3_DISPLAY_DISABLED) return;
+    if (!BOARD_HAS_COLOR_LCD) return;
     esp_err_t err = display_hardware_init();
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "display unavailable: %s", esp_err_to_name(err));
@@ -4848,7 +4842,7 @@ static void start_s3_display(void)
         .height = LCD_V_RES,
         .bits_per_pixel = LCD_COLOR_BITS,
         .stripe_rows = LCD_DRAW_LINES,
-        .touch = !XIAOTAI_S3_LIGHT_DISPLAY && s_touch != NULL,
+        .touch = s_touch != NULL,
         .canvas_pixel_budget = LCD_CANVAS_PIXEL_BUDGET,
     };
     starter_s3_display_mode_t mode = starter_s3_display_mode(&caps);
@@ -4924,21 +4918,27 @@ esp_err_t starter_product_start(void)
         return ESP_ERR_NO_MEM;
     }
     start_s3_display();
-#if XIAOTAI_S3_OLED_STATUS
-    const esp_err_t oled_err = cores3_board_oled_start();
-    if (oled_err == ESP_OK) {
-        s_display_mode = S3_DISPLAY_OLED_TEXT;
+    if (s_display_mode == S3_DISPLAY_HEADLESS) {
+        s_text_display = starter_s3_board_text_display();
+        if (s_text_display != NULL) {
+            esp_err_t err = s_text_display->start();
+            if (err == ESP_OK) {
+                s_display_mode = S3_DISPLAY_OLED_TEXT;
+            } else {
+                ESP_LOGW(TAG, "text display unavailable: %s", esp_err_to_name(err));
+            }
+        }
     } else {
-        ESP_LOGW(TAG, "OLED unavailable: %s", esp_err_to_name(oled_err));
+        starter_runtime_set_screen_size(LCD_H_RES, LCD_V_RES);
     }
-#endif
     if (s_display_mode != S3_DISPLAY_FULL && s_display_mode != S3_DISPLAY_LIGHT) {
         if (xTaskCreateWithCaps(headless_product_task, "voice_intents",
                                6144, NULL, 4, NULL,
                                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
-#if XIAOTAI_S3_OLED_STATUS
-            if (s_display_mode == S3_DISPLAY_OLED_TEXT) cores3_board_oled_stop();
-#endif
+            if (s_display_mode == S3_DISPLAY_OLED_TEXT) {
+                s_text_display->stop();
+                s_display_mode = S3_DISPLAY_HEADLESS;
+            }
             return ESP_ERR_NO_MEM;
         }
     }

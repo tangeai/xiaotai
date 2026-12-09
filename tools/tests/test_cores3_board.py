@@ -74,6 +74,7 @@ typedef int esp_err_t;
 #define I2S_AUDIO_PORT 0
 #define BOARD_I2C_PORT 0
 #define BOARD_I2C_HZ 400000
+#define ESP_LOGE(...) ((void)0)
 #define AW88298_CODEC_DEFAULT_ADDR 0x6c
 #define ES7210_CODEC_DEFAULT_ADDR 0x80
 #define ESP_CODEC_DEV_TYPE_OUT 1
@@ -171,7 +172,7 @@ int main(void) {
         legacy_guard = "#if defined(XIAOTAI_PANEL_ILI9342C)"
         start = source.index(legacy_guard if legacy_guard in source else
                              "static const ili9341_lcd_init_cmd_t s_panel_init")
-        tables = source[start:source.index("#if XIAOTAI_S3_PROBE_LCD_ID", start)]
+        tables = source[start:source.index("#if BOARD_LCD_ID_READBACK", start)]
         run_c(r'''
 #include <assert.h>
 #include <stddef.h>
@@ -196,7 +197,6 @@ int main(void) {
         run_c(r'''
 #include <assert.h>
 #include "xiaotai_board_button.h"
-#define XIAOTAI_S3_ACCESSORY_KEY 0
 ''' + function(source, "xiaotai_board_button_adapter") + r'''
 int main(void) {
     assert(xiaotai_board_button_adapter()==NULL);
@@ -208,6 +208,8 @@ int main(void) {
         model = "m5stack-esp32s3-cores3-lite"
         run_c(f'#define XIAOTAI_BOARD_MODEL {json.dumps(model)}\n' + r'''
 #include <assert.h>
+#include <stdio.h>
+#include <stdint.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
@@ -222,6 +224,7 @@ int main(void) {
 #define VOIP_PROFILE_RETRY_MS 1000
 typedef int esp_err_t;
 static bool s_voip_profile_inflight;
+static uint16_t s_screen_width, s_screen_height;
 static unsigned s_voip_profile_retry_at_ms;
 static bool starter_media_camera_available(void){return true;}
 static bool platform_client_ready(void){return true;}

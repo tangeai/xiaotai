@@ -35,10 +35,6 @@
       "required_capabilities": [],
       "font_size_px": 0
     },
-    "oled-text": {
-      "required_capabilities": ["display"],
-      "font_size_px": 0
-    },
     "compact": {
       "required_capabilities": [
         "display"
