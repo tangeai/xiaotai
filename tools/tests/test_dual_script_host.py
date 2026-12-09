@@ -109,12 +109,15 @@ class DualScriptHost(unittest.TestCase):
             "drop_checkpoint_display")) + "\n#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM\n" +
             "\n".join(function(steady, name) for name in (
                 "checkpoint_job_layout_current", "checkpoint_job_current", "checkpoint_pending_matches",
-                "checkpoint_can_abandon", "checkpoint_stale_display", "drop_stale_checkpoint_display",
+                "checkpoint_can_abandon", "checkpoint_disposable_state", "discard_late_checkpoint_observation",
+                "checkpoint_stale_display", "drop_stale_checkpoint_display",
                 "discard_overtaken_approval_observation", "settle_checkpoint_miss",
                 "request_checkpoint_recovery", "schedule_checkpoint_recovery", "finish_checkpoint_recovery")) +
             "\n#endif\n" + "\n".join(function(steady, name) for name in (
                 "checkpoint_can_hold_render_cpu", "receive_checkpoint_frame", "service_steady_frame")))
         (work / "checkpoint-consent.inc").write_text(function(app, "starter_script_consent"))
+        (work / "checkpoint-publish.inc").write_text("\n".join(function(app, name) for name in (
+            "frame_trace_sample", "publish_steady_result")))
         (work / "checkpoint-worker.inc").write_text(
             "#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM\n" +
             "\n".join(function(app, name) for name in (

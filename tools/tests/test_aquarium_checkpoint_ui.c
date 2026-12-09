@@ -14,7 +14,7 @@
 #define ESP_LOGI(tag, ...) ((void)(tag))
 
 enum { SCRIPT_LOADER_ACTIVE, SCRIPT_FRAME_READY, SCRIPT_FRAME_QUEUED,
-    SCRIPT_FRAME_CLAIMED,SCRIPT_FRAME_RUNNING,SCRIPT_FRAME_REVOKED };
+    SCRIPT_FRAME_CLAIMED,SCRIPT_FRAME_RUNNING,SCRIPT_FRAME_REVOKED,SCRIPT_LOADER_CANCELED,SCRIPT_LOADER_IDLE };
 enum { ESP_OK, ESP_ERR_INVALID_STATE };
 typedef int esp_err_t;
 typedef script_frame_scope_t starter_aquarium_script_scope_t;
@@ -65,7 +65,7 @@ static uint64_t clock_age=1000;
 static uint64_t s_last_step_us;
 static unsigned stopped,saved,offered,invalidated;
 static bool s_touch_overflow;
-static struct { atomic_uint entered,returned,cutoff; } s_frame_trace;
+static struct { atomic_uint claimed,entered,returned,cutoff,released; } s_frame_trace;
 #ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
 #define SCRIPT_MIN_UPDATE_US 30000U
 #include "checkpoint-recovery-state.inc"
@@ -161,6 +161,30 @@ static struct { script_engine_t engine; } s_vm;
 static lua_app_package_t s_load_program;
 static uint64_t reopen_cpu;
 #ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+typedef struct {
+    uint32_t sequence,entry;
+    unsigned claimed,entered,returned,cutoff,released;
+} script_frame_trace_sample_t;
+typedef struct { unsigned unused; } starter_script_switch_trace_t;
+static struct { starter_script_switch_trace_t switches; } s_worker_dispatch;
+static unsigned s_worker_memory,s_worker_peak,worker_closed;
+#define app_used(app) script_engine_used(&(app)->engine)
+#define app_peak(app) script_engine_peak(&(app)->engine)
+static void close_worker_vm(void)
+{
+    script_engine_close(&s_vm.engine);
+    ++worker_closed;
+    atomic_store(&s_loader,SCRIPT_LOADER_IDLE);
+}
+static void log_frame_stage(const char *event,unsigned stage,script_frame_trace_sample_t trace)
+{
+    (void)event;(void)stage;(void)trace;
+}
+static void log_worker_switches(uint32_t seq,uint32_t entry,const starter_script_switch_trace_t *trace)
+{
+    (void)seq;(void)entry;(void)trace;
+}
+#include "checkpoint-publish.inc"
 static bool recovery_sampling;
 static uint64_t recovery_cpu,recovery_cpu_target;
 #endif
@@ -350,6 +374,7 @@ static void capture_business(lua_app_input_t input)
     s_frame_result.vm_closed=false;
     atomic_store(&s_frame_trace.cutoff,0);
     atomic_store(&s_frame_trace.entered,0);
+    atomic_store(&s_frame_trace.released,0);
     atomic_store(&s_loader,SCRIPT_FRAME_READY);
 }
 
@@ -364,6 +389,92 @@ static void ready_proposal(lua_app_input_t input, unsigned cpu)
     s_frame_result.timing=(script_frame_timing_t){.has_cpu=true,.cpu_us=cpu,.wall_us=cpu};
     s_prepared_frame=(app_frame_t){0};
     memcpy(s_prepared_frame.state,s_words,sizeof(s_words));
+}
+
+static void replay_visit_deadlines(void)
+{
+    const lua_app_input_t visit={.x=-1,.y=-1,.remote=-1,.lifecycle=SCRIPT_RESUME,
+        .online=true,.authorized=true,.session=7,.receipt=22,.phase=AQUARIUM_REQUESTING};
+    const unsigned initial_saved=saved,initial_offered=offered,initial_front=s_front;
+    s_checkpoint_first_sequence=1;
+
+    for (unsigned variant=0;variant<13;++variant) {
+        ready_proposal(visit,2626);
+        s_checkpoint_scene=(lua_app_checkpoint_t){.version=LUA_APP_CHECKPOINT_VERSION};
+        s_checkpoint_proposal=s_checkpoint_scene;
+        /* Lua words 2..6 are fish motion and time. No pellet is present. */
+        s_checkpoint_proposal.words[1]=3;
+        s_checkpoint_proposal.words[4]=2145;
+        switch (variant) {
+        case 1: s_checkpoint_proposal.words[8]=17; break; /* Feed bank. */
+        case 2: ++s_prepared_frame.state[0]; break;
+        case 3: s_prepared_frame.request=(lua_app_request_t){LUA_APP_ACCEPT,27,22}; break;
+        case 4: s_prepared_frame.send=true; break;
+        case 5: s_frame_result.timing.has_cpu=false; break;
+        case 6: s_frame_result.timing.cpu_us=6001; break;
+        case 7: s_frame_job.input.receipt_status=s_input.receipt_status=SCRIPT_HOST_OUTCOME_UNKNOWN; break;
+        case 8: s_frame_job.input.intent=LUA_APP_ACCEPT; s_frame_job.input.consent=27; break;
+        case 9: s_checkpoint_input.phase=SCRIPT_CHECKPOINT_AWAITING_RECEIPT;
+                s_checkpoint_input.request_ticket=22;s_checkpoint_input.awaiting=SCRIPT_CHECKPOINT_RTC;break;
+        case 10: s_frame_job.input.receipt_status=s_input.receipt_status=SCRIPT_HOST_SUBMITTED;break;
+        case 11: ++s_input.receipt;break;
+        case 12: s_frame_job.has_touch=true;break;
+        }
+        clock_age=s_frame_job.queued+257000;
+        const bool keep=service_steady_frame();
+        if (!variant && !keep) fprintf(stderr,"late proven observation: %s\n",stop_reason);
+        assert(keep==(variant==0));
+        assert(saved==initial_saved && offered==initial_offered && s_front==initial_front);
+        assert(!s_checkpoint_scene.words[1] && !s_checkpoint_scene.words[4]);
+        if (keep) assert(s_checkpoint_input.phase==SCRIPT_CHECKPOINT_EMPTY);
+    }
+
+    for (unsigned variant=0;variant<4;++variant) {
+        lua_app_input_t input=visit;
+        if (variant==1) input.x=input.y=130;
+        if (variant==2) input.intent=LUA_APP_ACCEPT,input.consent=27;
+        if (variant==3) input.has_remote=true;
+        capture_business(input);
+        s_input=input;
+        const uint64_t queued=s_frame_job.queued;
+        const script_frame_scope_t old=s_frame_job.scope;
+        atomic_store(&s_loader,SCRIPT_FRAME_RUNNING);
+        atomic_store(&s_frame_trace.entered,25858);
+        clock_age=queued+173191;
+        assert(service_steady_frame() && atomic_load(&s_loader)==SCRIPT_FRAME_REVOKED);
+        assert(atomic_load(&s_frame_trace.cutoff)==173192);
+        clock_age=queued+337949;
+        assert(!service_steady_frame() && !strcmp(stop_reason,"checkpoint-worker-release-timeout"));
+        assert(saved==initial_saved && offered==initial_offered && s_front==initial_front);
+        assert(s_checkpoint_input.phase==SCRIPT_CHECKPOINT_UNSENT &&
+               s_checkpoint_input.input_scope.sequence==old.sequence && s_input.intent==input.intent);
+        assert(atomic_load(&s_loader)==SCRIPT_LOADER_CANCELED);
+        clock_age=queued+423707;
+        atomic_store(&s_frame_trace.returned,423708);
+        /* Even a nominal result with staged save/RTC effects cannot
+         * reclaim READY after the UI has fenced the old owner. */
+        s_frame_result.result=LUA_APP_OK;
+        s_prepared_frame=(app_frame_t){.state={99},.request={LUA_APP_ACCEPT,27,22}};
+        clock_age=queued+516669;
+        const unsigned closed=worker_closed;
+        publish_steady_result();
+        assert(atomic_load(&s_loader)==SCRIPT_LOADER_IDLE && worker_closed==closed+1);
+        assert(saved==initial_saved && offered==initial_offered && s_front==initial_front);
+        ++session;
+    }
+    /* A release that reaches READY after the cleanup ceiling cannot
+     * bypass the timeout just because the UI missed an intermediate poll. */
+    capture_business(visit);
+    const uint64_t queued=s_frame_job.queued;
+    atomic_store(&s_loader,SCRIPT_FRAME_RUNNING);
+    clock_age=queued+173191;
+    assert(service_steady_frame() && atomic_load(&s_loader)==SCRIPT_FRAME_REVOKED);
+    clock_age=queued+516669;
+    publish_steady_result();
+    assert(atomic_load(&s_loader)==SCRIPT_FRAME_READY);
+    assert(!service_steady_frame() && !strcmp(stop_reason,"checkpoint-worker-release-timeout"));
+    assert(saved==initial_saved && offered==initial_offered && s_front==initial_front);
+    puts("visit deadline replay: stale proof, effects and authoritative receipts fenced across both device timelines");
 }
 
 static void replay_scope_conflicts(void)
@@ -442,6 +553,38 @@ static void finish_lua_proposal(void)
     recovery_sampling=false;
     assert(s_frame_result.result==LUA_APP_OK);
     atomic_store(&s_loader,SCRIPT_FRAME_READY);
+}
+
+static void replay_late_bundled_proposal(void)
+{
+    script_engine_close(&s_vm.engine);
+    s_vm.engine=(script_engine_t){.checkpoint_role=LUA_APP_CHECKPOINT_BUSINESS};
+    assert(script_engine_open(&s_vm.engine,&s_load_program,now_us,NULL,NULL,NULL)==LUA_APP_OK);
+    s_checkpoint_scene=(lua_app_checkpoint_t){.version=LUA_APP_CHECKPOINT_VERSION,
+        .words={1,125,90,1,0,0,9,0}};
+    memset(s_words,0,sizeof(s_words));
+    lua_app_input_t observation={.x=-1,.y=-1,.remote=-1,.lifecycle=SCRIPT_RESUME,
+        .online=true,.authorized=true,.session=7,.receipt=22,.phase=AQUARIUM_REQUESTING};
+    const unsigned before_saves=saved,before_offers=offered,before_steps=s_steps;
+    for (unsigned sample=0;sample<64;++sample) {
+        observation.ms+=33;
+        ready_proposal(observation,2626);
+        finish_lua_proposal();
+        assert(!s_prepared_frame.send && !s_prepared_frame.request.ticket);
+        if (!(sample%2)) {
+            clock_age=s_frame_job.queued+257000;
+            assert(service_steady_frame() && s_checkpoint_input.phase==SCRIPT_CHECKPOINT_EMPTY);
+            continue;
+        }
+        assert(service_steady_frame() && s_frame_job.render_only);
+        finish_lua_proposal();
+        assert(service_steady_frame() && s_wall_streak==0);
+        assert(script_checkpoint_retire(&s_checkpoint_input,clock_age));
+    }
+    assert(saved==before_saves+32 && offered==before_offers && s_steps==before_steps+32);
+    assert(s_checkpoint_scene.words[4]==observation.ms && s_words[0]==0 && s_words[1]==2);
+    script_engine_close(&s_vm.engine);
+    puts("visit deadline replay: bundled Lua alternates 32 observation drops with 32 real commits and renders");
 }
 
 static void replay_approval_order(void)
@@ -717,7 +860,7 @@ static void replay_captured_expiry(void)
     atomic_store(&s_loader,SCRIPT_FRAME_CLAIMED);
     assert(admit_steady_vm());
     clock_age=s_frame_job.queued+225643;
-    assert(service_steady_frame() && atomic_load(&s_loader)==SCRIPT_FRAME_RUNNING);
+    assert(service_steady_frame() && atomic_load(&s_loader)==SCRIPT_FRAME_REVOKED);
     clock_age=s_frame_job.queued+270903;
     s_frame_result.result=LUA_APP_EXPIRED;
     s_frame_result.timing=(script_frame_timing_t){.expiry=SCRIPT_EXPIRY_HOOK};
@@ -910,6 +1053,8 @@ int main(int argc,char **argv)
     replay_scope_conflicts();
     replay_display_scope_checks();
     replay_approval_order();
+    replay_visit_deadlines();
+    replay_late_bundled_proposal();
 #endif
     puts("production UI: 3700+2316 us holds once, no effect replay, next fresh frame publishes");
     puts("production UI: two consecutive holds maximum; business, stale, missing or unsafe proof stops");

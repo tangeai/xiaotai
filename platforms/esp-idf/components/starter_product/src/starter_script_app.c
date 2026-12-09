@@ -1466,6 +1466,11 @@ void starter_script_detach(void)
 {
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
     if (!s_canvas) return;
+    atomic_store(&s_exit_requested,s_has_frame && !s_script_fault);
+    unsigned stage=atomic_load(&s_loader);
+    while (stage!=SCRIPT_LOADER_IDLE && stage!=SCRIPT_LOADER_CANCELED &&
+           !atomic_compare_exchange_weak(&s_loader,&stage,SCRIPT_LOADER_CANCELED)) {}
+    if (stage!=SCRIPT_LOADER_IDLE) xTaskNotifyGive(s_loader_task);
 #ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
     if (s_loading && s_checkpoint_entry) lv_obj_invalidate(s_canvas);
 #endif
@@ -1477,11 +1482,6 @@ void starter_script_detach(void)
     compare_finish("detach");
 #endif
     if (s_has_frame) checkpoint(now_us(NULL),true);
-    atomic_store(&s_exit_requested,s_has_frame && !s_script_fault);
-    unsigned stage=atomic_load(&s_loader);
-    while (stage!=SCRIPT_LOADER_IDLE && stage!=SCRIPT_LOADER_CANCELED &&
-           !atomic_compare_exchange_weak(&s_loader,&stage,SCRIPT_LOADER_CANCELED)) {}
-    if (stage!=SCRIPT_LOADER_IDLE) xTaskNotifyGive(s_loader_task);
     s_loading=false;
     s_script_task=NULL;
 #else
@@ -1511,6 +1511,12 @@ bool starter_script_attach(starter_script_route_t route, lv_obj_t *canvas,
                            const starter_script_channel_t *channel)
 {
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    /* A detached worker still owns the singleton VM and mailbox until it
+     * closes. Fail immediately instead of queuing a load behind an unknown wait. */
+    if (atomic_load(&s_loader)==SCRIPT_LOADER_CANCELED) {
+        ESP_LOGW(TAG,"script-attach-busy reason=worker-draining");
+        return false;
+    }
     const uint64_t attach_us=now_us(NULL);
     unsigned expected=SCRIPT_PACKAGE_IDLE;
     if (!atomic_compare_exchange_strong(&s_package_owner,&expected,SCRIPT_PACKAGE_DISPLAY))

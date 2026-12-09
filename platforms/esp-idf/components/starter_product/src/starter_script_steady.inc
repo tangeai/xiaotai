@@ -534,6 +534,62 @@ static bool checkpoint_can_abandon(void)
         script_frame_input_is_quiet(&s_checkpoint_input.input);
 }
 
+/* These words belong to the exact bundled aquarium checkpoint ABI. The
+ * next step recomputes time from the retained clock and render values from
+ * its inputs. Fish motion is disposable only while no pellet can be eaten. */
+static bool checkpoint_disposable_state(const app_frame_t *frame)
+{
+    enum { FISH_X=1, FISH_FACING=3, CLOCK_MS=4, FISH_AGE=7, FIRST_PELLET=8, LAST_PELLET=10,
+           FIRST_DRAW_WORD=41, LAST_DRAW_WORD=46, SAVED_AGE=1 };
+    const lua_app_checkpoint_t *proposal=&s_checkpoint_proposal,*live=&s_checkpoint_scene;
+    if (proposal->version!=LUA_APP_CHECKPOINT_VERSION || live->version!=proposal->version)
+        return false;
+    bool no_feed=true;
+    for (unsigned i=FIRST_PELLET;i<=LAST_PELLET;++i)
+        no_feed=no_feed && !live->words[i] && !proposal->words[i];
+    for (unsigned i=0;i<LUA_APP_CHECKPOINT_WORDS;++i) {
+        if (proposal->words[i]==live->words[i] || (i>=CLOCK_MS && i<=FISH_AGE) ||
+            (no_feed && i>=FISH_X && i<=FISH_FACING) || (i>=FIRST_DRAW_WORD && i<=LAST_DRAW_WORD))
+            continue;
+        return false;
+    }
+    for (unsigned i=0;i<LUA_APP_SAVE_WORDS;++i) {
+        if (frame->state[i]==s_words[i]) continue;
+        if (i!=SAVED_AGE || !(frame->recomputable_save&(1U<<i)) ||
+            frame->state[i]<s_words[i] || frame->state[i]!=proposal->words[FISH_AGE])
+            return false;
+    }
+    return true;
+}
+
+static bool discard_late_checkpoint_observation(uint64_t now)
+{
+    const script_frame_job_t *job=&s_frame_job;
+    const lua_app_input_t *input=&job->input;
+    const app_frame_t *frame=&s_prepared_frame;
+    const script_frame_timing_t *timing=&s_frame_result.timing;
+    if (job->render_only || !s_has_frame || s_script_paused || !checkpoint_job_current() ||
+        !checkpoint_pending_matches() || s_checkpoint_input.phase!=SCRIPT_CHECKPOINT_UNSENT ||
+        s_frame_result.result!=LUA_APP_OK || s_frame_result.skipped || !timing->has_cpu ||
+        timing->cpu_us>SCRIPT_WORK_CPU_US || now<script_frame_commit_deadline(job->deadline))
+        return false;
+    /* A receipt here is a stable observation of an already settled ticket.
+     * Pending, replaced and uncertain receipts cannot establish that proof. */
+    if (job->has_touch || input->lifecycle!=SCRIPT_RESUME || input->x>=0 || input->y>=0 ||
+        input->gesture || input->key || input->platform_event || input->intent ||
+        input->consent || input->has_remote || input->receipt!=s_input.receipt ||
+        input->receipt_status!=s_input.receipt_status ||
+        (input->receipt && input->receipt_status!=SCRIPT_HOST_OK &&
+         input->receipt_status!=SCRIPT_HOST_STALE && input->receipt_status!=SCRIPT_HOST_BUSY) ||
+        frame->count || frame->text_count || frame->visual_deferred || frame->send ||
+        frame->request.ticket || frame->request.action || frame->request.handle ||
+        memcmp(job->words,s_words,sizeof(job->words)) || !checkpoint_disposable_state(frame))
+        return false;
+    if (!script_checkpoint_discard_unsent(&s_checkpoint_input,job->scope)) return false;
+    s_last_step_us=now;
+    return true;
+}
+
 static bool checkpoint_stale_display(uint32_t session)
 {
     const script_frame_job_t *job=&s_frame_job;
@@ -684,6 +740,22 @@ static bool receive_checkpoint_frame(uint64_t now)
         current.package==job->scope.package && current.session==job->scope.session &&
         current.sequence==job->scope.sequence &&
         (uint32_t)(job->scope.sequence-s_checkpoint_first_sequence)<UINT32_C(0x80000000);
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+    const unsigned worker_release=atomic_load(&s_frame_trace.released);
+    if (same_result && atomic_load(&s_frame_trace.cutoff) && worker_release &&
+        worker_release-1>=job->deadline-job->queued+SCRIPT_PUBLISH_US) {
+        record_checkpoint_cost(timing,false);
+        trace_frame_stage("checkpoint-release-past-window",SCRIPT_FRAME_READY);
+        return stop_steady_frame("checkpoint-worker-release-timeout");
+    }
+    if (scope && discard_late_checkpoint_observation(now)) {
+        record_checkpoint_cost(timing,false);
+        ESP_LOGW(TAG,"script-checkpoint-late-discard seq=%" PRIu32 " entry=%" PRIu32
+                 " age-us=%" PRIu64 " release-us=%u cpu-us=%" PRIu64,
+                 job->scope.sequence,job->scope.entry,now-job->queued,worker_release,timing->cpu_us);
+        return hold_steady_frame("checkpoint-business-miss");
+    }
+#endif
     if (!scope || s_script_paused || result!=LUA_APP_OK ||
         now>=script_frame_commit_deadline(job->deadline)) {
         record_checkpoint_cost(same_result?timing:NULL,false);
@@ -713,9 +785,12 @@ static bool receive_checkpoint_frame(uint64_t now)
         if (!job->render_only) {
             ESP_LOGW(TAG,"script-checkpoint-business-failure seq=%" PRIu32
                      " outcome=%s sample=%u reopened=%u reopen-sample=%u"
-                     " reopen-us=%" PRIu64 " reopen-wall-us=%" PRIu64 " expiry=%u",
+                     " reopen-us=%" PRIu64 " reopen-wall-us=%" PRIu64 " expiry=%u age-us=%" PRIu64
+                     " proposal=%u rtc=%u send=%u pending=%u",
                      job->scope.sequence,lua_app_result_name(result),timing->has_cpu,timing->reopened,
-                     timing->reopen_has_cpu,timing->reopen_cpu_us,timing->reopen_wall_us,timing->expiry);
+                     timing->reopen_has_cpu,timing->reopen_cpu_us,timing->reopen_wall_us,timing->expiry,
+                     now-job->queued,s_checkpoint_proposal.version,s_prepared_frame.request.ticket!=0,
+                     s_prepared_frame.send,s_checkpoint_input.phase);
             if (result==LUA_APP_CPU_TIME && !timing->has_cpu)
                 return stop_steady_frame("checkpoint-cpu-unverified");
             if (timing->expired_proposal_has_effects ||
@@ -1048,14 +1123,30 @@ static bool service_steady_frame(void)
     if (stage==SCRIPT_FRAME_REVOKED) {
         /* Bound the wait for ownership release. No new frame may publish
          * against the expired input, even during this cleanup interval. */
-        if (now>=s_frame_job.deadline && now-s_frame_job.deadline>=SCRIPT_PUBLISH_US)
-            return stop_steady_frame("pre-vm-release-timeout");
+        if (now>=s_frame_job.deadline && now-s_frame_job.deadline>=SCRIPT_PUBLISH_US &&
+            atomic_compare_exchange_strong(&s_loader,&stage,SCRIPT_LOADER_CANCELED)) {
+            trace_frame_stage("cancel-unacknowledged",SCRIPT_LOADER_CANCELED);
+            ESP_LOGW(TAG,"script-cancel-unacknowledged seq=%" PRIu32 " entry=%" PRIu32
+                     " age-us=%" PRIu64,s_frame_job.scope.sequence,s_frame_job.scope.entry,
+                     now-s_frame_job.queued);
+            return stop_steady_frame(
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+                s_frame_job.checkpoint_job && atomic_load(&s_frame_trace.entered)?
+                "checkpoint-worker-release-timeout":
+#endif
+                "pre-vm-release-timeout");
+        }
         stage=atomic_load(&s_loader);
     }
     if (stage==SCRIPT_FRAME_RUNNING) {
 #ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+        /* Revoking the mailbox fences staged effects; it does not claim
+         * that this VM has returned or that an effectful input is replayable. */
         if (s_frame_job.checkpoint_job && now>=script_frame_commit_deadline(s_frame_job.deadline) &&
-            (s_frame_job.recovery_only || checkpoint_can_abandon()) &&
+            (s_frame_job.recovery_only || checkpoint_can_abandon() ||
+             (!s_frame_job.render_only && checkpoint_pending_matches() &&
+              s_checkpoint_input.phase==SCRIPT_CHECKPOINT_UNSENT &&
+              !s_checkpoint_input.request_ticket && !s_checkpoint_input.awaiting)) &&
             atomic_compare_exchange_strong(&s_loader,&stage,SCRIPT_FRAME_REVOKED)) {
             atomic_store(&s_frame_trace.cutoff,frame_stamp(now));
             trace_frame_stage("checkpoint-cutoff-revoked",SCRIPT_FRAME_RUNNING);
