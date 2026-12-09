@@ -100,19 +100,22 @@ class DualScriptHost(unittest.TestCase):
         subprocess.run([fixture, legacy, package, *chunks], check=True, timeout=30)
 
         steady = (ROOT / "platforms/esp-idf/components/starter_product/src/starter_script_steady.inc").read_text()
+        app = (ROOT / "platforms/esp-idf/components/starter_product/src/starter_script_app.c").read_text()
+        (work / "checkpoint-recovery-state.inc").write_text(
+            app[app.index("enum {\n    SCRIPT_RECOVERY_ATTEMPTS"):app.index("static EXT_RAM_BSS_ATTR scene_plan_t")])
         (work / "ui-production.inc").write_text("\n".join(function(steady, name) for name in (
             "checkpoint_rtc_scope", "checkpoint_touch_current", "cancel_expired_checkpoint_input",
             "record_cpu_pressure", "record_cpu_sample", "hold_steady_frame", "record_checkpoint_cost",
             "drop_checkpoint_display")) + "\n#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM\n" +
             "\n".join(function(steady, name) for name in (
-                "checkpoint_job_current", "checkpoint_can_abandon", "settle_checkpoint_miss")) +
+                "checkpoint_job_current", "checkpoint_can_abandon", "settle_checkpoint_miss",
+                "request_checkpoint_recovery", "schedule_checkpoint_recovery", "finish_checkpoint_recovery")) +
             "\n#endif\n" + "\n".join(function(steady, name) for name in (
                 "checkpoint_can_hold_render_cpu", "receive_checkpoint_frame", "service_steady_frame")))
-        app = (ROOT / "platforms/esp-idf/components/starter_product/src/starter_script_app.c").read_text()
         (work / "checkpoint-worker.inc").write_text(
             "#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM\n" +
             "\n".join(function(app, name) for name in (
-                "checkpoint_business_can_start", "admit_steady_vm", "left_steady_vm")) +
+                "checkpoint_business_can_start", "admit_steady_vm", "left_steady_vm", "recover_checkpoint_worker")) +
             "\n#endif\n" + function(app, "step_checkpoint_worker"))
         startup = ROOT / "platforms/esp-idf/components/starter_product/src/starter_script_checkpoint_startup.inc"
         (work / "checkpoint-startup.inc").write_text(startup.read_text())

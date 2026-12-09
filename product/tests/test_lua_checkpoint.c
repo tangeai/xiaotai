@@ -166,6 +166,9 @@ int main(void)
     assert(frame.request.ticket && frame.send && frame.message==31);
     business.checkpoint_retain_clean_vm=true; /* A hook abort still closes it. */
     verify_stall(&business,&in,saves,&committed,&proposed,1,128770,151552,1163);
+    assert(open_role(&business,program,LUA_APP_CHECKPOINT_BUSINESS)==LUA_APP_OK);
+    const lua_app_input_t idle={.x=-1,.y=-1,.remote=-1,.lifecycle=SCRIPT_RESUME};
+    verify_stall(&business,&idle,saves,&committed,&proposed,1,41215,159256,1270);
     business.checkpoint_retain_clean_vm=false;
     verify_stall(&render,&in,saves,&committed,NULL,4,27299,150001,3444);
     assert(open_role(&business,program,LUA_APP_CHECKPOINT_BUSINESS)==LUA_APP_OK);

@@ -21,7 +21,7 @@ typedef lua_app_frame_t app_frame_t;
 typedef struct {
     script_frame_scope_t scope;
     lua_app_input_t input;
-    bool checkpoint_job,render_only,has_touch;
+    bool checkpoint_job,render_only,has_touch,recovery_only;
     script_host_touch_t touch;
     uint64_t queued,deadline;
     unsigned cpu_remaining;
@@ -34,7 +34,12 @@ static script_host_input_queue_t s_touch_queue;
 static unsigned s_wall_drops,s_front,s_steps,s_wall_streak;
 static unsigned s_route,s_script_entry=4,s_frame_sequence=10,s_max_step_us;
 static const struct { uint32_t generation; } s_cached[]={{6}};
-static struct { lua_app_result_t result; script_frame_scope_t scope; script_frame_timing_t timing; bool skipped; } s_frame_result;
+static struct {
+    lua_app_result_t result;
+    script_frame_scope_t scope;
+    script_frame_timing_t timing;
+    bool skipped,vm_closed;
+} s_frame_result;
 static struct {
     unsigned samples,missing,cpu_max_us,above_target,publish_max_us;
     unsigned checkpoint_samples,checkpoint_missing,checkpoint_pressure_frames;
@@ -62,6 +67,8 @@ static bool s_touch_overflow;
 static struct { atomic_uint entered,returned,cutoff; } s_frame_trace;
 #ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
 #define SCRIPT_MIN_UPDATE_US 30000U
+#include "checkpoint-recovery-state.inc"
+static bool s_checkpoint_entry=true;
 static const char *stop_reason;
 typedef unsigned UBaseType_t;
 #define portSET_INTERRUPT_MASK_FROM_ISR() 0U
@@ -89,7 +96,17 @@ static void trace_frame_stage(const char *reason,unsigned stage) { (void)reason;
 static void trace_steady_cost(bool failed) { (void)failed; }
 static void trace_unavailable_cost(const char *stage) { (void)stage; }
 static bool receive_checkpoint_frame(uint64_t now);
-static bool receive_steady_frame(void) { return receive_checkpoint_frame(clock_age); }
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+static bool finish_checkpoint_recovery(uint64_t now,const script_frame_timing_t *timing,lua_app_result_t result);
+#endif
+static bool receive_steady_frame(void)
+{
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+    if (s_frame_job.recovery_only)
+        return finish_checkpoint_recovery(clock_age,&s_frame_result.timing,s_frame_result.result);
+#endif
+    return receive_checkpoint_frame(clock_age);
+}
 static void notify_steady_worker(void) { atomic_store(&s_loader,SCRIPT_FRAME_QUEUED); }
 static bool stop_steady_frame(const char *reason)
 {
@@ -129,10 +146,15 @@ static script_engine_t s_checkpoint_renderer;
 static struct { script_engine_t engine; } s_vm;
 static lua_app_package_t s_load_program;
 static uint64_t reopen_cpu;
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+static bool recovery_sampling;
+static uint64_t recovery_cpu,recovery_cpu_target;
+#endif
 static uint64_t starter_script_profile_us(void *context)
 {
     (void)context;
 #ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+    if (recovery_sampling) return recovery_cpu;
     static unsigned reads;
     if (reopen_cpu!=SCRIPT_CPU_UNAVAILABLE)
         return reads++%2?reopen_cpu:0;
@@ -153,6 +175,16 @@ static lua_app_result_t open_checkpoint_role(script_engine_t *engine,const lua_a
     lua_app_checkpoint_role_t role,uint64_t deadline,bool (*canceled)(void))
 {
 #ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+    if (recovery_sampling) {
+        assert(role==LUA_APP_CHECKPOINT_BUSINESS && deadline==script_frame_commit_deadline(s_frame_job.deadline));
+        engine->checkpoint_role=role;
+        engine->deadline_us=deadline;
+        engine->is_canceled=canceled;
+        const lua_app_result_t result=script_engine_open(engine,package,now_us,NULL,NULL,NULL);
+        recovery_cpu=recovery_cpu_target;
+        clock_age+=5703;
+        return result;
+    }
     if (startup_sample) {
         assert(role==LUA_APP_CHECKPOINT_BUSINESS);
         engine->checkpoint_role=role;
@@ -238,6 +270,7 @@ static void run_scene_startup(const char *business,const char *asset)
     const lua_app_package_t program={.source=(const char *)program_bytes,
         .length=read_chunk(business,program_bytes,sizeof(program_bytes)),.builtin_bytecode=true,
         .engine=SCRIPT_HOST_LUA,.rtc=true,.permissions=SCRIPT_HOST_RTC};
+    s_load_program=program;
     checkpoint_asset_start=asset_bytes;
     checkpoint_asset_end=asset_bytes+read_chunk(asset,asset_bytes,sizeof(asset_bytes));
     const lua_app_input_t input={.x=-1,.y=-1,.remote=-1,.lifecycle=SCRIPT_START,.authorized=true};
@@ -293,16 +326,175 @@ static void capture_business(lua_app_input_t input)
 {
     s_checkpoint_input=(script_checkpoint_pending_t){0};
     s_wall_streak=0;
-    clock_age+=SCRIPT_PUBLISH_US*3;
+    if (!s_checkpoint_recovery.expires) clock_age+=SCRIPT_PUBLISH_US*3;
     s_frame_job=(script_frame_job_t){.scope={++s_frame_sequence,s_script_entry,6,session},
         .checkpoint_job=true,.input=input,.queued=clock_age,.deadline=clock_age+SCRIPT_PUBLISH_US,
         .cpu_remaining=SCRIPT_WORK_CPU_US};
     assert(script_checkpoint_offer(&s_checkpoint_input,s_frame_job.scope,&input,s_frame_job.deadline));
     s_frame_result.scope=s_frame_job.scope;
     s_frame_result.skipped=false;
+    s_frame_result.vm_closed=false;
     atomic_store(&s_frame_trace.cutoff,0);
     atomic_store(&s_frame_trace.entered,0);
     atomic_store(&s_loader,SCRIPT_FRAME_READY);
+}
+
+static void replay_captured_render_budget(void)
+{
+    const lua_app_input_t idle={.x=-1,.y=-1,.remote=-1,.lifecycle=SCRIPT_RESUME};
+    capture_business(idle);
+    const unsigned before_steps=s_steps,before_saved=saved,before_offered=offered,before_front=s_front;
+    s_input=idle;
+    s_frame_result.result=LUA_APP_OK;
+    s_frame_result.timing=(script_frame_timing_t){.has_cpu=true,.cpu_us=5747,.wall_us=5990};
+    s_checkpoint_proposal=(lua_app_checkpoint_t){.version=LUA_APP_CHECKPOINT_VERSION,.words={123}};
+    s_prepared_frame=(app_frame_t){.state={4,2434}};
+    assert(service_steady_frame());
+    assert(s_checkpoint_scene.words[0]==123 && s_words[0]==4 && saved==before_saved+1);
+    assert(s_front==before_front && s_steps==before_steps && offered==before_offered);
+    /* The captured frame had 253 us left for a draw which cost 534 us.
+     * It must settle the accepted business without dispatching that draw. */
+    assert(atomic_load(&s_loader)==SCRIPT_LOADER_ACTIVE && s_wall_streak==1);
+}
+
+static void replay_expired_business(void)
+{
+    const lua_app_input_t idle={.x=-1,.y=-1,.remote=-1,.lifecycle=SCRIPT_RESUME};
+    const unsigned before_front=s_front,before_steps=s_steps,before_saved=saved,before_offered=offered;
+    capture_business(idle);
+    const uint64_t start=s_frame_job.queued;
+    clock_age=start+41215;
+    atomic_store(&s_loader,SCRIPT_FRAME_CLAIMED);
+    assert(admit_steady_vm());
+    clock_age=start+156228;
+    assert(service_steady_frame() && atomic_load(&s_loader)==SCRIPT_FRAME_REVOKED);
+    clock_age=start+163602;
+    script_engine_close(&s_vm.engine);
+    s_frame_result.vm_closed=true;
+    s_frame_result.result=LUA_APP_EXPIRED;
+    s_frame_result.timing=(script_frame_timing_t){.expiry=SCRIPT_EXPIRY_HOOK,.cpu_us=1270,.has_cpu=true,
+        .hook_expired_us=start+159256};
+    atomic_store(&s_loader,SCRIPT_FRAME_READY);
+    assert(service_steady_frame() && s_wall_streak==1 && s_checkpoint_recovery.needed);
+    assert(s_checkpoint_recovery.expires==clock_age+450000);
+    assert(s_front==before_front && s_steps==before_steps && saved==before_saved && offered==before_offered);
+    assert(script_checkpoint_retire(&s_checkpoint_input,clock_age));
+    clock_age+=SCRIPT_MIN_UPDATE_US-1;
+    assert(schedule_checkpoint_recovery(clock_age) && atomic_load(&s_loader)==SCRIPT_LOADER_ACTIVE);
+    assert(schedule_checkpoint_recovery(++clock_age) && s_frame_job.recovery_only &&
+        atomic_load(&s_loader)==SCRIPT_FRAME_QUEUED);
+}
+
+static void run_recovery_attempt(uint64_t cpu)
+{
+    atomic_store(&s_loader,SCRIPT_FRAME_CLAIMED);
+    clock_age+=1947;
+    recovery_sampling=true;
+    recovery_cpu=0;
+    recovery_cpu_target=cpu;
+    step_checkpoint_worker(&s_frame_job.input,true);
+    recovery_sampling=false;
+    assert(s_frame_result.timing.cpu_us==cpu && s_frame_result.timing.reopened);
+    atomic_store(&s_loader,SCRIPT_FRAME_READY);
+}
+
+static void replay_captured_recovery(void)
+{
+    for (unsigned trial=0;trial<64;++trial) {
+        const unsigned start_steps=s_steps,start_saved=saved,start_offered=offered;
+        replay_expired_business();
+        const unsigned before_work=s_frame_profile.checkpoint_samples;
+        run_recovery_attempt(5505);
+        assert(service_steady_frame() && !s_checkpoint_recovery.needed && s_checkpoint_recovery.attempts==1);
+        assert(s_last_step_us==clock_age && s_frame_profile.checkpoint_samples==before_work+1 &&
+            s_frame_profile.checkpoint_cpu_max_us>=5505 && s_wall_streak==1);
+        assert(s_steps==start_steps && saved==start_saved && offered==start_offered);
+        /* 2503 spent another 1,012 us in the same dispatch on the old
+         * firmware. Recovery has already returned without running a step. */
+        assert(s_vm.engine.lua.vm && s_frame_result.timing.cpu_us==5505);
+        clock_age+=SCRIPT_MIN_UPDATE_US;
+        if (!trial) {
+            const lua_app_input_t input={.x=150,.y=75,.remote=-1,.lifecycle=SCRIPT_RESUME,
+                .intent=LUA_APP_UNMUTE,.authorized=true,.session=7,.consent=7};
+            const script_host_touch_t touch={.kind=SCRIPT_TOUCH_UP,.id=2,.x=150,.y=75,.click=true};
+            capture_business(input);
+            s_wall_streak=1;
+            assert(script_host_push_touch(&s_touch_queue,touch));
+            s_frame_job.has_touch=true;
+            s_frame_job.touch=touch;
+            s_input=input;
+            const int32_t words[4]={4,2434,0,0};
+            memcpy(s_frame_job.words,words,sizeof(words));
+            s_checkpoint_scene=(lua_app_checkpoint_t){.version=LUA_APP_CHECKPOINT_VERSION,
+                .words={1,150,75,1,0,0,9,2434}};
+            s_vm.engine.lua.ticket=21;
+            atomic_store(&s_loader,SCRIPT_FRAME_CLAIMED);
+            recovery_sampling=true;
+            recovery_cpu=0;
+            step_checkpoint_worker(&s_frame_job.input,true);
+            recovery_sampling=false;
+            assert(s_frame_result.result==LUA_APP_OK && s_prepared_frame.state[0]==5 &&
+                s_prepared_frame.request.ticket==22);
+            s_frame_result.timing.cpu_us=5747; /* Replay the measured 2504 rendering remainder. */
+            atomic_store(&s_loader,SCRIPT_FRAME_READY);
+            assert(service_steady_frame() && s_wall_streak==2 && atomic_load(&s_loader)==SCRIPT_LOADER_ACTIVE);
+            assert(s_words[0]==5 && saved==start_saved+1 && offered==start_offered+1 && !s_touch_queue.count);
+            assert(!s_input.intent && s_input.receipt_status==SCRIPT_HOST_SUBMITTED);
+            assert(script_checkpoint_receipt(&s_checkpoint_input,s_frame_job.scope,SCRIPT_CHECKPOINT_RTC,22,true));
+            assert(!script_checkpoint_receipt(&s_checkpoint_input,s_frame_job.scope,SCRIPT_CHECKPOINT_RTC,22,true));
+            assert(script_checkpoint_retire(&s_checkpoint_input,clock_age));
+        }
+        if (trial) {
+            const lua_app_input_t idle={.x=-1,.y=-1,.remote=-1,.lifecycle=SCRIPT_RESUME};
+            capture_business(idle);
+            s_wall_streak=1;
+            memcpy(s_frame_job.words,s_words,sizeof(s_words));
+            s_input=idle;
+            atomic_store(&s_loader,SCRIPT_FRAME_CLAIMED);
+            recovery_sampling=true;
+            recovery_cpu=0;
+            step_checkpoint_worker(&s_frame_job.input,true);
+            recovery_sampling=false;
+            assert(s_frame_result.result==LUA_APP_OK && !s_frame_result.timing.reopened);
+            atomic_store(&s_loader,SCRIPT_FRAME_READY);
+            assert(service_steady_frame() && s_frame_job.render_only && atomic_load(&s_loader)==SCRIPT_FRAME_QUEUED);
+        } else {
+            /* Use the already committed scene without submitting the prior
+             * feed and RTC input again. */
+            const lua_app_input_t input={.x=-1,.y=-1,.remote=-1,.lifecycle=SCRIPT_RESUME};
+            capture_business(input);
+            s_checkpoint_input.phase=SCRIPT_CHECKPOINT_SETTLED;
+            s_frame_job.render_only=true;
+            s_frame_job.business_has_cpu=true;
+            s_frame_job.business_cpu_us=3700;
+            s_frame_job.cpu_remaining=2300;
+        }
+        /* A completed display clears the episode, not the reopen itself. */
+        s_frame_result.timing=(script_frame_timing_t){.has_cpu=true,.cpu_us=2300};
+        s_frame_result.result=LUA_APP_OK;
+        s_prepared_frame=(app_frame_t){.count=1};
+        atomic_store(&s_loader,SCRIPT_FRAME_READY);
+        assert(service_steady_frame() && s_steps==start_steps+1 && !s_wall_streak && !s_checkpoint_recovery.expires);
+        assert(saved==start_saved+1 && offered==start_offered+(!trial));
+    }
+    replay_expired_business();
+    const unsigned failed=stopped;
+    run_recovery_attempt(6517);
+    assert(service_steady_frame() && s_checkpoint_recovery.needed && !s_vm.engine.lua.vm);
+    clock_age+=SCRIPT_MIN_UPDATE_US;
+    assert(schedule_checkpoint_recovery(clock_age) && s_checkpoint_recovery.attempts==2);
+    const unsigned missing=s_frame_profile.checkpoint_missing;
+    atomic_store(&s_loader,SCRIPT_FRAME_CLAIMED);
+    step_checkpoint_worker(&s_frame_job.input,false);
+    assert(s_frame_result.result==LUA_APP_CPU_TIME && !s_vm.engine.lua.vm);
+    atomic_store(&s_loader,SCRIPT_FRAME_READY);
+    assert(!service_steady_frame() && stopped==failed+1 && !strcmp(stop_reason,"checkpoint-recovery-exhausted"));
+    assert(s_frame_profile.checkpoint_missing==missing+1);
+    s_checkpoint_recovery=(script_checkpoint_recovery_t){0};
+    replay_expired_business();
+    clock_age=s_checkpoint_recovery.expires;
+    assert(!service_steady_frame() && !strcmp(stop_reason,"checkpoint-recovery-timeout"));
+    puts("2502–2504: 64 actual bytecode reopens left committed effects alone, paced recovery, and bounded CPU, age and attempts");
 }
 
 static void replay_captured_expiry(void)
@@ -340,14 +532,6 @@ static void replay_captured_expiry(void)
     assert(s_last_step_us==clock_age && s_checkpoint_input.phase==SCRIPT_CHECKPOINT_UNSENT);
     assert(s_front==before_front && s_steps==before_steps && saved==before_saved);
 
-    capture_business(idle);
-    clock_age+=26699;
-    s_frame_result.result=LUA_APP_CPU_TIME;
-    s_frame_result.timing=(script_frame_timing_t){.has_cpu=true,.cpu_us=6108,
-        .reopened=true,.reopen_has_cpu=true,.reopen_cpu_us=5139,.observation={.reject_at=SCRIPT_REJECT_HOOK}};
-    assert(receive_checkpoint_frame(clock_age));
-    assert(s_last_step_us==clock_age && s_frame_profile.checkpoint_cpu_max_us==6108);
-
     capture_business(visit);
     clock_age+=8878;
     atomic_store(&s_loader,SCRIPT_FRAME_CLAIMED);
@@ -357,6 +541,7 @@ static void replay_captured_expiry(void)
     clock_age=s_frame_job.queued+270903;
     s_frame_result.result=LUA_APP_EXPIRED;
     s_frame_result.timing=(script_frame_timing_t){.expiry=SCRIPT_EXPIRY_HOOK};
+    s_frame_result.vm_closed=true;
     atomic_store(&s_loader,SCRIPT_FRAME_READY);
     assert(!service_steady_frame());
     assert(!strcmp(stop_reason,"checkpoint-expired-transaction"));
@@ -539,7 +724,9 @@ int main(int argc,char **argv)
 #ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
     assert(argc==3);
     replay_captured_expiry();
+    replay_captured_render_budget();
     run_scene_startup(argv[1],argv[2]);
+    replay_captured_recovery();
 #endif
     puts("production UI: 3700+2316 us holds once, no effect replay, next fresh frame publishes");
     puts("production UI: two consecutive holds maximum; business, stale, missing or unsafe proof stops");

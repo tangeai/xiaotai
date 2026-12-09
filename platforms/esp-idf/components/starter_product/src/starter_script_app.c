@@ -90,6 +90,9 @@ typedef struct {
 #ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
     bool checkpoint_job;
     bool render_only;
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+    bool recovery_only;
+#endif
     bool has_touch;
     script_host_touch_t touch;
     unsigned cpu_remaining;
@@ -119,6 +122,9 @@ static EXT_RAM_BSS_ATTR struct {
     lua_app_result_t result;
     uint64_t started;
     bool skipped;
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+    bool vm_closed;
+#endif
 #ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
     uint32_t empty_cpu_us, empty_wall_us;
 #endif
@@ -153,6 +159,16 @@ static EXT_RAM_BSS_ATTR lua_app_frame_t s_prepared_frame;
 static bool s_checkpoint_entry;
 static uint32_t s_checkpoint_first_sequence;
 #ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+enum {
+    SCRIPT_RECOVERY_ATTEMPTS=2, SCRIPT_RECOVERY_WINDOW_US=3*SCRIPT_PUBLISH_US,
+    SCRIPT_SCENE_RENDER_MIN_US=500,
+};
+typedef struct {
+    uint64_t expires;
+    unsigned attempts;
+    bool needed;
+} script_checkpoint_recovery_t;
+static script_checkpoint_recovery_t s_checkpoint_recovery;
 static EXT_RAM_BSS_ATTR scene_plan_t s_checkpoint_plan;
 extern const uint8_t checkpoint_asset_start[] asm("_binary_aquarium_scene_luac_start");
 extern const uint8_t checkpoint_asset_end[] asm("_binary_aquarium_scene_luac_end");
@@ -737,7 +753,7 @@ static bool admit_steady_vm(void)
     bool admitted=false;
     if (entered<cutoff
 #ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
-        && (!s_frame_job.checkpoint_job || s_frame_job.render_only ||
+        && (!s_frame_job.checkpoint_job || s_frame_job.render_only || s_frame_job.recovery_only ||
             checkpoint_business_can_start(entered,cutoff))
 #endif
        ) {
@@ -825,10 +841,61 @@ static void publish_steady_result(void)
 }
 
 #ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+static void recover_checkpoint_worker(bool sampled)
+{
+    script_frame_timing_t *timing=&s_frame_result.timing;
+    *timing=(script_frame_timing_t){.reopened=true,.quota_us=SCRIPT_WORK_CPU_US};
+    s_frame_result.result=LUA_APP_EXPIRED;
+    if (!sampled) {
+        s_frame_result.result=LUA_APP_CPU_TIME;
+        return;
+    }
+    if (!admit_steady_vm()) {
+        timing->expiry=SCRIPT_EXPIRY_BEFORE_CALL;
+        return;
+    }
+    const uint64_t start=now_us(NULL);
+    const uint64_t cutoff=script_frame_commit_deadline(s_frame_job.deadline);
+    script_engine_t *engine=&s_vm.engine;
+    script_engine_close(engine);
+    engine->probe_cpu=starter_script_profile_us;
+    engine->checkpoint_reopen_cpu_us=SCRIPT_WORK_CPU_US;
+    lua_app_result_t result=open_checkpoint_role(engine,&s_load_program,LUA_APP_CHECKPOINT_BUSINESS,
+        cutoff,checkpoint_worker_canceled);
+    engine->checkpoint_reopen_cpu_us=0;
+    uint64_t cpu=starter_script_profile_us(NULL);
+    bool valid=!engine->load.cpu_missing &&
+        engine->load.total_cpu_start!=SCRIPT_CPU_UNAVAILABLE && cpu!=SCRIPT_CPU_UNAVAILABLE &&
+        cpu>=engine->load.total_cpu_start;
+    for (unsigned phase=0;phase<SCRIPT_LOAD_PHASES;++phase)
+        valid=valid && engine->load.cpu_us[phase]!=SCRIPT_CPU_UNAVAILABLE;
+    if (result==LUA_APP_OK && (!valid || cpu>SCRIPT_WORK_CPU_US)) result=LUA_APP_CPU_TIME;
+    if (result==LUA_APP_OK && (now_us(NULL)>=cutoff || checkpoint_worker_canceled())) result=LUA_APP_EXPIRED;
+    if (result!=LUA_APP_OK) {
+        script_engine_close(engine);
+        if (valid) {
+            const uint64_t finished=starter_script_profile_us(NULL);
+            valid=finished!=SCRIPT_CPU_UNAVAILABLE && finished>=cpu;
+            cpu=finished;
+        }
+    }
+    timing->has_cpu=timing->reopen_has_cpu=valid;
+    timing->cpu_us=timing->reopen_cpu_us=valid?cpu:0;
+    timing->wall_us=timing->reopen_wall_us=now_us(NULL)-start;
+    s_frame_result.result=result;
+    left_steady_vm();
+}
+#endif
+
 static void step_checkpoint_worker(lua_app_input_t *input,bool sampled)
 {
     const bool render=s_frame_job.render_only;
 #ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+    if (s_frame_job.recovery_only) {
+        recover_checkpoint_worker(sampled);
+        return;
+    }
     if (render) {
         s_prepared_frame=(lua_app_frame_t){0};
         if (!admit_steady_vm()) {
@@ -849,11 +916,16 @@ static void step_checkpoint_worker(lua_app_input_t *input,bool sampled)
         s_frame_result.timing=(script_frame_timing_t){.expiry=SCRIPT_EXPIRY_BEFORE_CALL};
         return;
     }
+    if (!engine->lua.vm) {
+        s_frame_result.result=LUA_APP_INVALID;
+        return;
+    }
 #else
     script_engine_t *engine=render?&s_checkpoint_renderer:&s_vm.engine;
 #endif
     engine->probe_cpu=sampled?starter_script_profile_us:NULL;
     unsigned quota=s_frame_job.cpu_remaining;
+#ifndef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
     script_frame_timing_t load={0};
     if (!engine->lua.vm) {
         script_engine_close(engine);
@@ -889,6 +961,7 @@ static void step_checkpoint_worker(lua_app_input_t *input,bool sampled)
         }
         quota-=reopen;
     }
+#endif
     engine->enter_vm=admit_steady_vm;
     engine->leave_vm=left_steady_vm;
     engine->checkpoint_cpu_us=quota;
@@ -901,6 +974,7 @@ static void step_checkpoint_worker(lua_app_input_t *input,bool sampled)
     s_frame_result.result=script_engine_checkpoint_step(engine,input,s_frame_job.words,
         &s_checkpoint_scene,render?NULL:&s_checkpoint_proposal,&s_prepared_frame,s_frame_job.deadline,
         &s_frame_result.timing);
+#ifndef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
     if (load.reopened) {
         script_frame_timing_t *timing=&s_frame_result.timing;
         timing->reopened=true;
@@ -911,7 +985,8 @@ static void step_checkpoint_worker(lua_app_input_t *input,bool sampled)
         timing->cpu_us+=load.reopen_cpu_us;
         if (timing->expiry==SCRIPT_EXPIRY_BEFORE_CALL) timing->has_cpu=load.reopen_has_cpu;
     }
-#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+#else
+    s_frame_result.vm_closed=!engine->lua.vm;
     if (s_frame_result.result==LUA_APP_OK && !s_frame_result.timing.has_cpu)
         s_frame_result.result=LUA_APP_CPU_TIME;
 #endif
@@ -937,6 +1012,9 @@ static void prepare_steady_frame(void)
     s_worker_dispatch.near_detail=false;
     s_frame_result.scope=s_frame_job.scope;
     s_frame_result.skipped=s_frame_result.started>=script_frame_commit_deadline(s_frame_job.deadline);
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+    s_frame_result.vm_closed=false;
+#endif
     s_frame_result.timing=(script_frame_timing_t){0};
     s_frame_result.result=LUA_APP_EXPIRED;
     s_worker_dispatch.clock=(starter_script_profile_report_t){0};
@@ -1476,6 +1554,7 @@ bool starter_script_attach(starter_script_route_t route, lv_obj_t *canvas,
 #ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
     if (route==SCRIPT_COMPANION && !s_checkpoint_entry)
         ESP_LOGI(TAG,"script-scene-unavailable reason=package-identity route=legacy revision=%u",s_program.revision);
+    s_checkpoint_recovery=(script_checkpoint_recovery_t){0};
 #endif
     s_checkpoint_input=(script_checkpoint_pending_t){0};
     s_checkpoint_first_sequence=1;

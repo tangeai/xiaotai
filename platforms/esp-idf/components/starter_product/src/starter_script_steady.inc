@@ -59,6 +59,9 @@ static void queue_steady_frame(uint64_t now)
     job->deadline=now+SCRIPT_PUBLISH_US;
 #ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
     job->checkpoint_job=s_checkpoint_entry;
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+    job->recovery_only=false;
+#endif
     if (job->checkpoint_job && !job->scope.sequence) job->scope.sequence=++s_frame_sequence;
     job->render_only=job->has_touch=false;
     job->cpu_remaining=SCRIPT_WORK_CPU_US;
@@ -530,6 +533,60 @@ static bool settle_checkpoint_miss(const char *reason)
     s_last_step_us=now_us(NULL);
     return hold_steady_frame(reason);
 }
+
+static bool request_checkpoint_recovery(void)
+{
+    if (!settle_checkpoint_miss("checkpoint-recovery-miss-streak")) return false;
+    if (!s_checkpoint_recovery.expires)
+        s_checkpoint_recovery.expires=s_last_step_us+SCRIPT_RECOVERY_WINDOW_US;
+    s_checkpoint_recovery.needed=true;
+    return true;
+}
+
+/* The timed job gets the worker by itself, with no offered input, no save,
+ * and no render. Pace the slots before and after it using the normal cadence. */
+static bool schedule_checkpoint_recovery(uint64_t now)
+{
+    if (!s_checkpoint_recovery.needed || s_script_paused ||
+        now-s_last_step_us<SCRIPT_MIN_UPDATE_US)
+        return true;
+    if (!checkpoint_job_current() || s_checkpoint_input.phase!=SCRIPT_CHECKPOINT_EMPTY ||
+        s_checkpoint_recovery.attempts>=SCRIPT_RECOVERY_ATTEMPTS)
+        return stop_steady_frame("checkpoint-recovery-unavailable");
+    script_frame_job_t *job=&s_frame_job;
+    if (!(++s_frame_sequence)) ++s_frame_sequence;
+    job->scope.sequence=s_frame_sequence;
+    job->queued=now;
+    job->deadline=now+SCRIPT_PUBLISH_US;
+    if (job->deadline>s_checkpoint_recovery.expires)
+        job->deadline=s_checkpoint_recovery.expires;
+    job->render_only=false;
+    job->recovery_only=true;
+    ++s_checkpoint_recovery.attempts;
+    notify_steady_worker();
+    return true;
+}
+
+static bool finish_checkpoint_recovery(uint64_t now,const script_frame_timing_t *timing,lua_app_result_t result)
+{
+    const script_frame_job_t *job=&s_frame_job;
+    record_checkpoint_cost(timing,false);
+    ESP_LOGW(TAG,"script-checkpoint-recovery seq=%" PRIu32 " entry=%" PRIu32
+             " attempt=%u result=%s valid=%u cpu-us=%" PRIu64 " wall-us=%" PRIu64 " age-us=%" PRIu64,
+             job->scope.sequence,job->scope.entry,s_checkpoint_recovery.attempts,
+             lua_app_result_name(result),timing && timing->has_cpu,timing?timing->cpu_us:0,
+             timing?timing->wall_us:0,now-job->queued);
+    if (!checkpoint_job_current() || s_script_paused)
+        return stop_steady_frame("checkpoint-recovery-conflict");
+    if (result==LUA_APP_OK && timing && timing->has_cpu && timing->cpu_us<=SCRIPT_WORK_CPU_US &&
+        now<script_frame_commit_deadline(job->deadline))
+        s_checkpoint_recovery.needed=false;
+    if (s_checkpoint_recovery.needed && s_checkpoint_recovery.attempts>=SCRIPT_RECOVERY_ATTEMPTS)
+        return stop_steady_frame("checkpoint-recovery-exhausted");
+    s_last_step_us=now_us(NULL);
+    atomic_store(&s_loader,SCRIPT_LOADER_ACTIVE);
+    return true;
+}
 #endif
 
 static bool checkpoint_can_hold_render_cpu(script_frame_scope_t current,uint64_t now)
@@ -590,11 +647,11 @@ static bool receive_checkpoint_frame(uint64_t now)
                      timing->reopen_has_cpu,timing->reopen_cpu_us,timing->reopen_wall_us,timing->expiry);
             if (result==LUA_APP_CPU_TIME && !timing->has_cpu)
                 return stop_steady_frame("checkpoint-cpu-unverified");
-            if (result==LUA_APP_CPU_TIME && timing->reopened && timing->reopen_has_cpu)
-                return settle_checkpoint_miss("checkpoint-reopen-miss-streak");
             if (timing->expired_proposal_has_effects ||
                 (result==LUA_APP_OK && !script_frame_is_quiet(&job->input,job->words,&s_prepared_frame)))
                 return stop_steady_frame("checkpoint-expired-proposal");
+            if (s_frame_result.vm_closed && (result==LUA_APP_EXPIRED || result==LUA_APP_TIME))
+                return request_checkpoint_recovery();
         }
         if (result==LUA_APP_OK || result==LUA_APP_EXPIRED || result==LUA_APP_TIME)
             return settle_checkpoint_miss("checkpoint-business-miss");
@@ -619,6 +676,9 @@ static bool receive_checkpoint_frame(uint64_t now)
         s_front^=1U;
         ++s_steps;
         s_wall_streak=0;
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+        s_checkpoint_recovery=(script_checkpoint_recovery_t){0};
+#endif
         record_checkpoint_cost(timing,true);
         const uint32_t age=now-job->queued;
         if (age>s_frame_profile.publish_max_us) s_frame_profile.publish_max_us=age;
@@ -679,9 +739,16 @@ static bool receive_checkpoint_frame(uint64_t now)
         (void)script_checkpoint_receipt(&s_checkpoint_input,current,SCRIPT_CHECKPOINT_MESSAGE,0,false);
     }
     const uint64_t spent=timing->has_cpu?timing->cpu_us:timing->wall_us;
-    if (spent>=SCRIPT_WORK_CPU_US || now_us(NULL)>=script_frame_commit_deadline(job->deadline)) {
+    if (spent>=SCRIPT_WORK_CPU_US || now_us(NULL)>=script_frame_commit_deadline(job->deadline)
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+        || spent>SCRIPT_WORK_CPU_US-SCRIPT_SCENE_RENDER_MIN_US
+#endif
+        ) {
         record_checkpoint_cost(timing,false);
 #ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+        if (spent>SCRIPT_WORK_CPU_US-SCRIPT_SCENE_RENDER_MIN_US)
+            ESP_LOGW(TAG,"script-checkpoint-draw-deferred seq=%" PRIu32 " business-us=%" PRIu64
+                     " draw-min-us=%u",job->scope.sequence,spent,SCRIPT_SCENE_RENDER_MIN_US);
         job->render_only=true; /* Business is committed; only the display expired. */
         return settle_checkpoint_miss("checkpoint-display-miss");
 #else
@@ -706,6 +773,10 @@ static bool receive_steady_frame(void)
     if (compare_is_replay(s_frame_job.comparison_mode)) return receive_compare_replay(now);
 #endif
     record_worker_profile(now);
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+    if (s_frame_job.recovery_only)
+        return finish_checkpoint_recovery(now,&s_frame_result.timing,s_frame_result.result);
+#endif
 #ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
     if (s_frame_job.checkpoint_job) return receive_checkpoint_frame(now);
 #endif
@@ -807,12 +878,19 @@ static bool service_steady_frame(void)
 {
     if (s_touch_overflow) return stop_steady_frame("click-queue-full");
     const uint64_t now=now_us(NULL);
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+    if (s_checkpoint_entry && s_checkpoint_recovery.expires && now>=s_checkpoint_recovery.expires)
+        return stop_steady_frame("checkpoint-recovery-timeout");
+#endif
 #ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
     compare_expire(now);
 #endif
     unsigned stage=atomic_load(&s_loader);
     if (stage==SCRIPT_FRAME_QUEUED && now>=script_frame_commit_deadline(s_frame_job.deadline) &&
         atomic_compare_exchange_strong(&s_loader,&stage,SCRIPT_LOADER_ACTIVE)) {
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+        if (s_frame_job.recovery_only) return finish_checkpoint_recovery(now,NULL,LUA_APP_EXPIRED);
+#endif
 #ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
         if (s_frame_job.checkpoint_job) {
             record_checkpoint_cost(NULL,false);
@@ -881,7 +959,7 @@ static bool service_steady_frame(void)
     if (stage==SCRIPT_FRAME_RUNNING) {
 #ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
         if (s_frame_job.checkpoint_job && now>=script_frame_commit_deadline(s_frame_job.deadline) &&
-            checkpoint_can_abandon() &&
+            (s_frame_job.recovery_only || checkpoint_can_abandon()) &&
             atomic_compare_exchange_strong(&s_loader,&stage,SCRIPT_FRAME_REVOKED)) {
             atomic_store(&s_frame_trace.cutoff,frame_stamp(now));
             trace_frame_stage("checkpoint-cutoff-revoked",SCRIPT_FRAME_RUNNING);
@@ -954,6 +1032,9 @@ bool starter_script_step(void)
             s_input.receipt_status=SCRIPT_HOST_OUTCOME_UNKNOWN;
         s_pause_pending=false;
         if (s_checkpoint_input.phase!=SCRIPT_CHECKPOINT_EMPTY) return s_has_frame;
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+        if (s_checkpoint_recovery.needed) return schedule_checkpoint_recovery(now);
+#endif
     }
 #endif
     unsigned period=SCRIPT_MIN_UPDATE_US;
