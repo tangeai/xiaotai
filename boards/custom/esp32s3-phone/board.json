@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "custom-esp32s3-phone",
+  "vendor": "custom",
+  "model": "自组板 ESP32-S3 (INMP441 + MAX98357A + SSD1306)",
+  "revision": "V1",
+  "platform": "esp-idf",
+  "target": "esp32s3",
+  "sdk": {"name": "ESP-IDF", "version": "6.1.1"},
+  "project_dir": "firmware/esp-idf/esp32s3/phone-xiaotai",
+  "capabilities": ["aec", "audio", "buttons", "wifi"],
+  "resources": {"flash_bytes": 16777216, "psram_bytes": 8388608},
+  "variants": [{"name": "default", "default": true, "interaction_profile": "headless-key", "layout_profile": "none"}],
+  "migration": {"stage": "platform-project"},
+  "notes": "无摄像头/触摸;产品层要求的显示屏以虚拟 ST7789(引脚悬空)满足,交互走语音+按键+Web"
+}

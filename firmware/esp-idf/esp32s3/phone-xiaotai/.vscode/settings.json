@@ -1,0 +1,5 @@
+{
+    "idf.currentSetup": "E:\\esp\\v6.1.1\\esp-idf",
+    "idf.flashType": "UART",
+    "idf.port": "COM3"
+}

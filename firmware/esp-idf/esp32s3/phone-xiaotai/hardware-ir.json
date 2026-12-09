@@ -1,0 +1,11 @@
+{
+  "board": "custom-esp32s3-phone",
+  "evidence": {
+    "wiring": {
+      "id": "user-wiring",
+      "description": "自组板接线:INMP441(BCLK=5,WS=4,DIN=6)、MAX98357A(BCLK=15,LRC=16,DIN=7)、SSD1306(SDA=41,SCL=42)、BOOT(GPIO0)、WS2812(GPIO48)",
+      "location": "user-supplied"
+    },
+    "notes": "无摄像头/触摸;显示为虚拟屏(引脚悬空)。参考接线经 D:/esp-idf/phone 项目实板验证。"
+  }
+}
