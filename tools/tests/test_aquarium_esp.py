@@ -55,7 +55,7 @@ static atomic_bool s_aqua_script_bootstrap_busy;
 static int64_t s_aqua_script_deferred_us, clock_us;
 static int canvas, calls, s_aqua_script_channel;
 static int *s_aqua_canvas=&canvas;
-enum { SCRIPT_COMPANION=1 };
+enum { SCRIPT_COMPANION=1, AQUA_SCRIPT_BOOTSTRAP_MAX_WAIT_US=4000000 };
 static int64_t esp_timer_get_time(void) { return clock_us; }
 static bool starter_voice_bootstrap_pending(void) { return voice_busy; }
 static bool starter_script_attach(int route, int *obj, const int *channel)
@@ -88,7 +88,7 @@ int main(void)
     s_aqua_script_attach_tried=false;
     voice_busy=true;
     aqua_try_script_attach();
-    clock_us+=2500000;
+    clock_us+=4000000;
     aqua_try_script_attach();
     voice_busy=false;
     aqua_try_script_attach();

@@ -353,6 +353,7 @@ static bool s_aqua_script_attach_tried;
 #ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
 static atomic_bool s_aqua_script_bootstrap_busy;
 static int64_t s_aqua_script_deferred_us;
+enum { AQUA_SCRIPT_BOOTSTRAP_MAX_WAIT_US=4000000 };
 
 void starter_product_set_aquarium_bootstrap_busy(bool busy)
 {
@@ -987,7 +988,7 @@ static void aqua_try_script_attach(void)
     }
     if (s_aqua_script_deferred_us) {
         const int64_t waited=now-s_aqua_script_deferred_us;
-        if (waited>=2500000) {
+        if (waited>=AQUA_SCRIPT_BOOTSTRAP_MAX_WAIT_US) {
             s_aqua_script_attach_tried=true;
             ESP_LOGI(TAG,"script-aquarium-bootstrap native wait-us=%" PRId64,waited);
             return;
