@@ -427,6 +427,9 @@ static bool aqua_action(const runtime_event_t *event)
     if (action==STARTER_AQUARIUM_OPEN || action==STARTER_AQUARIUM_VISIT) {
         const starter_runtime_state_t state = session_state();
         const bool opening = action == STARTER_AQUARIUM_OPEN;
+        if (s_call_wechat && (session_incoming_pending() ||
+            state == STARTER_RUNTIME_CALL_CONNECTING || state == STARTER_RUNTIME_CALL_ACTIVE))
+            return false;
         if (s_call_video && state == STARTER_RUNTIME_CALL_ACTIVE) return false;
         const bool active_voice_call = opening && state == STARTER_RUNTIME_CALL_ACTIVE &&
             !s_call_video && s_connection_generation != 0;

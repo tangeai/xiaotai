@@ -42,7 +42,7 @@ static int starter_runtime_arm_external_connect_reserve(void){
 }
 static int platform_client_resume_mqtt_after_realtime(void){resumed++;return 0;}
 static void heap_caps_free(void *ptr){assert(ptr==&reserved);released++;}
-''' + function(source, "resume_mqtt_after_external_connect") + r'''
+''' + function(source, "resume_suspended_mqtt") + function(source, "resume_mqtt_after_external_connect") + r'''
 int main(void){
     /* The mixed-page HIL callee has already released 17 KiB for this connection. */
     resume_mqtt_after_external_connect();
@@ -77,6 +77,71 @@ int main(void){
         assert(s_external_connect_reserve && !s_external_reserve_deferred);
     }
     assert(reserved==5 && resumed==3);
+}
+''')
+
+    def test_immediate_external_reconnect_rearms_after_mqtt_yields_heap(self):
+        source = RUNTIME.read_text()
+        run_c(r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stddef.h>
+#define ESP_OK 0
+#define ESP_LOGW(...) ((void)0)
+#define ESP_LOGE(...) ((void)0)
+#define ESP_LOGI(...) ((void)0)
+typedef int esp_err_t;
+static bool s_external_reserve_deferred=true,s_mqtt_suspended_for_connect,mqtt_running=true;
+static int64_t s_mqtt_resume_due_ms=1200;
+static void *s_external_connect_reserve;
+static bool heap_available=true, can_suspend=true;
+static unsigned allocations,suspends,resumes,releases;
+static int64_t now_ms(void){return 200;}
+static int starter_runtime_arm_external_connect_reserve(void)
+{
+    allocations++;
+    if (mqtt_running || !heap_available) return -1;
+    s_external_connect_reserve=&allocations;
+    return ESP_OK;
+}
+static int platform_client_suspend_mqtt_for_realtime(void)
+{
+    assert(mqtt_running);
+    suspends++;
+    if (!can_suspend) return -1;
+    mqtt_running=false;
+    return ESP_OK;
+}
+static int platform_client_resume_mqtt_after_realtime(void)
+{
+    assert(!mqtt_running);
+    resumes++;
+    mqtt_running=true;
+    return ESP_OK;
+}
+static void heap_caps_free(void *ptr)
+{
+    assert(!mqtt_running && ptr==&allocations);
+    releases++;
+}
+''' + function(source, "resume_suspended_mqtt") + function(source, "suspend_mqtt_for_external_connect") + r'''
+int main(void)
+{
+    can_suspend=false;
+    assert(!suspend_mqtt_for_external_connect());
+    assert(mqtt_running && !allocations && !releases && suspends==1);
+    can_suspend=true;
+    heap_available=false;
+    assert(!suspend_mqtt_for_external_connect());
+    assert(mqtt_running && resumes==1 && s_external_reserve_deferred);
+    assert(!s_mqtt_suspended_for_connect && s_mqtt_resume_due_ms==1200 && !releases);
+    heap_available=true;
+    assert(suspend_mqtt_for_external_connect());
+    assert(!mqtt_running && s_mqtt_suspended_for_connect && !s_mqtt_resume_due_ms);
+    assert(allocations==2 && releases==1 && !s_external_connect_reserve);
+    assert(!s_external_reserve_deferred && suspends==3);
+    assert(suspend_mqtt_for_external_connect() && allocations==2 && releases==1);
 }
 ''')
 

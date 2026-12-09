@@ -724,27 +724,52 @@ static void release_event(runtime_event_t *event)
     }
 }
 
-static bool suspend_mqtt_for_external_connect(void)
+static void resume_suspended_mqtt(void)
 {
     if (s_mqtt_suspended_for_connect) {
-        return true;
+        const esp_err_t err = platform_client_resume_mqtt_after_realtime();
+        if (err != ESP_OK) {
+            s_mqtt_resume_due_ms = now_ms() + 1000;
+            ESP_LOGW(TAG, "MQTT resume deferred: %s", esp_err_to_name(err));
+            return;
+        }
+        s_mqtt_suspended_for_connect = false;
     }
-    if (s_external_reserve_deferred && starter_runtime_arm_external_connect_reserve() == ESP_OK)
-        s_external_reserve_deferred = false;
-    if (s_external_connect_reserve == NULL) {
+    s_mqtt_resume_due_ms = s_external_reserve_deferred ? now_ms() + 1000 : 0;
+}
+
+static bool suspend_mqtt_for_external_connect(void)
+{
+    if (!s_mqtt_suspended_for_connect &&
+        !s_external_reserve_deferred && s_external_connect_reserve == NULL) {
         ESP_LOGE(TAG, "external connect reserve is not armed");
         return false;
     }
-    esp_err_t err = platform_client_suspend_mqtt_for_realtime();
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "cannot reserve realtime connect memory: %s",
-                 esp_err_to_name(err));
-        return false;
+    if (!s_mqtt_suspended_for_connect) {
+        const esp_err_t err = platform_client_suspend_mqtt_for_realtime();
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "cannot reserve realtime connect memory: %s",
+                     esp_err_to_name(err));
+            return false;
+        }
+        s_mqtt_suspended_for_connect = true;
+    } else if (!s_external_reserve_deferred) {
+        return true;
+    }
+    /* Hangup may have deferred the reserve while MQTT still owned the heap.
+     * Check that the full block is available after MQTT has released it. */
+    if (s_external_reserve_deferred) {
+        const esp_err_t err = starter_runtime_arm_external_connect_reserve();
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "external-connect reserve retry: %s", esp_err_to_name(err));
+            resume_suspended_mqtt();
+            return false;
+        }
+        s_external_reserve_deferred = false;
     }
     /* MQTT 已完全销毁；立即交还启动期保留的连续块给 TiRtc*Connect。 */
     heap_caps_free(s_external_connect_reserve);
     s_external_connect_reserve = NULL;
-    s_mqtt_suspended_for_connect = true;
     s_mqtt_resume_due_ms = 0;
     ESP_LOGI(TAG,
              "realtime connect gate opened: internal-free=%u largest=%u",
@@ -768,28 +793,22 @@ static void resume_mqtt_after_external_connect(void)
             s_external_connect_reserve = NULL;
         }
         s_external_reserve_deferred = true;
+        /* A live call can release the reserve until its next state change. */
+        resume_suspended_mqtt();
+        if (!s_mqtt_suspended_for_connect) s_mqtt_resume_due_ms = 0;
+        return;
     } else {
         if (!s_mqtt_suspended_for_connect && !s_external_reserve_deferred) return;
         const esp_err_t reserve_err = starter_runtime_arm_external_connect_reserve();
         if (reserve_err != ESP_OK) {
             s_mqtt_resume_due_ms = now_ms() + 1000;
             ESP_LOGW(TAG, "external-connect reserve retry: %s", esp_err_to_name(reserve_err));
+            if (s_external_reserve_deferred) resume_suspended_mqtt();
             return;
         }
         s_external_reserve_deferred = false;
     }
-    if (!s_mqtt_suspended_for_connect) {
-        s_mqtt_resume_due_ms = 0;
-        return;
-    }
-    esp_err_t err = platform_client_resume_mqtt_after_realtime();
-    if (err == ESP_OK) {
-        s_mqtt_suspended_for_connect = false;
-        s_mqtt_resume_due_ms = 0;
-        return;
-    }
-    s_mqtt_resume_due_ms = now_ms() + 1000;
-    ESP_LOGW(TAG, "MQTT resume deferred: %s", esp_err_to_name(err));
+    resume_suspended_mqtt();
 }
 
 esp_err_t starter_runtime_arm_external_connect_reserve(void)

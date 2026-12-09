@@ -1517,7 +1517,8 @@ static void on_action(lv_event_t *event)
     } else if (action == ACTION_VOICE_CALL || action == ACTION_VIDEO_CALL) {
         const bool video = action == ACTION_VIDEO_CALL;
 #ifdef CONFIG_STARTER_AQUARIUM
-        const bool from_aquarium = s_aqua_contact_origin;
+        const bool from_aquarium = s_aqua_contact_origin &&
+                                   s_selected_target.source == STARTER_CONTACT_DEVICE;
         s_aqua_contact_origin = false;
         if (starter_runtime_call_target(&s_selected_target, video) == ESP_OK && from_aquarium) {
             /* Runtime consumes the ordinary dial before opening its aquarium view. */
@@ -3874,10 +3875,10 @@ static void update_ota_notice(void)
 }
 
 #ifdef CONFIG_STARTER_AQUARIUM
-static bool aqua_shows_standard_call(bool in_aquarium, bool incoming, bool video,
+static bool aqua_shows_standard_call(bool in_aquarium, bool incoming, bool wechat, bool video,
                                      starter_runtime_state_t state)
 {
-    return in_aquarium && (incoming || state == STARTER_RUNTIME_CALL_INCOMING ||
+    return in_aquarium && !wechat && (incoming || state == STARTER_RUNTIME_CALL_INCOMING ||
         state == STARTER_RUNTIME_CALL_CONNECTING ||
         (state == STARTER_RUNTIME_CALL_ACTIVE && !video));
 }
@@ -4057,10 +4058,10 @@ static void product_tick(lv_timer_t *timer)
         render_page();
     }
     const bool aquarium_call = aqua_shows_standard_call(s_page == PAGE_AQUARIUM,
-        product.call_incoming, product.call_video, runtime.state);
+        product.call_incoming, product.call_wechat, product.call_video, runtime.state);
     if (s_page == PAGE_AQUARIUM) {
-        aqua_sync_standard_call(product.call_incoming,
-            !product.call_incoming && runtime.state == STARTER_RUNTIME_CALL_CONNECTING);
+        aqua_sync_standard_call(aquarium_call && product.call_incoming,
+            aquarium_call && !product.call_incoming && runtime.state == STARTER_RUNTIME_CALL_CONNECTING);
         if (aquarium_call && runtime.state == STARTER_RUNTIME_CALL_ACTIVE) {
             static uint32_t followed_generation;
             if (followed_generation != runtime.session_generation &&

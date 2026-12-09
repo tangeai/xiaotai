@@ -1934,7 +1934,15 @@ static bool finish_startup(void)
 #ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
         if (s_checkpoint_entry) log_checkpoint_startup(s_script_entry);
 #endif
-        const bool reopen=allow_cold_reopen(s_load_result);
+        bool reopen=allow_cold_reopen(s_load_result);
+#if defined(CONFIG_STARTER_AQUARIUM_LUA_ONLY) && defined(CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM)
+        /* Each explicit reentry gets a fresh budget. Deterministic failures
+         * still reject this generation, and the current entry still closes. */
+        if (s_checkpoint_entry &&
+            (s_load_result==LUA_APP_MEMORY || s_load_result==LUA_APP_TIME ||
+             s_load_result==LUA_APP_CPU_TIME || s_load_result==LUA_APP_EXPIRED))
+            reopen=true;
+#endif
         if (!reopen) reject_package(s_route,s_load_result);
         ++s_failures;
         ESP_LOGW(TAG,"open-rejected %.6s reason=%s phase=%u ui-handoff-us=%" PRIu64 " reopen=%u",

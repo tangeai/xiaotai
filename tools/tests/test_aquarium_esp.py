@@ -1,6 +1,7 @@
 """Replay the actual ESP aquarium port functions with bounded SDK fakes."""
 from pathlib import Path
 import re
+import tempfile
 import unittest
 from test_s3_product_regressions import function, run_c
 
@@ -20,6 +21,74 @@ int main(void)
     assert(aqua_script_page_state(true,true,true)==AQUA_SCRIPT_STARTING);
     assert(aqua_script_page_state(true,true,false)==AQUA_SCRIPT_VISIBLE);
     assert(aqua_script_page_state(true,false,false)==AQUA_SCRIPT_FAILED);
+}
+''')
+
+    def test_formal_lua_companion_available_after_transient_startup_failure(self):
+        source = (ROOT / 'platforms/esp-idf/components/starter_product/src/starter_script_app.c').read_text()
+        # Run the actual startup failure branch and the admission check used by the next attach.
+        failure = function(source, 'finish_startup').split('if (s_load_result!=LUA_APP_OK) {', 1)[1]
+        failure = failure.split('    if (native_key', 1)[0]
+        run_c(r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <string.h>
+#define CONFIG_STARTER_DUAL_SCRIPT_APP 1
+#define CONFIG_STARTER_AQUARIUM_LUA_ONLY 1
+#define CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM 1
+#define ESP_LOGW(...) ((void)0)
+typedef enum {SCRIPT_LOCAL, SCRIPT_COMPANION, SCRIPT_ROUTES} starter_script_route_t;
+typedef enum {LUA_APP_OK,LUA_APP_MEMORY,LUA_APP_TIME,LUA_APP_CPU_TIME,LUA_APP_EXPIRED,
+              LUA_APP_STARTUP_EFFECT,LUA_APP_FORMAT} lua_app_result_t;
+enum {SCRIPT_PACKAGE_IDLE, SCRIPT_PACKAGE_DISPLAY};
+typedef struct {unsigned generation; char digest[4], version[10];} script_record_t;
+static script_record_t s_cached[SCRIPT_ROUTES]={{.generation=4},{.generation=6}},s_quarantine;
+static const struct {char version[4];} app={"ok"};
+static unsigned s_rejected_generation[SCRIPT_ROUTES],s_failures,detached,s_script_entry,quarantined;
+static bool s_ready=true,s_companion_enabled=true,s_checkpoint_entry=true;
+static atomic_uint s_package_owner;
+static starter_script_route_t s_route=SCRIPT_COMPANION;
+static lua_app_result_t s_load_result;
+#define esp_app_get_description() (&app)
+#define xQueueOverwrite(q, v) (++quarantined)
+#define xTaskNotifyGive(...) ((void)0)
+static bool allow_cold_reopen(lua_app_result_t reason){return false;}
+static void log_checkpoint_startup(unsigned entry){}
+static void starter_script_detach(void){detached++;}
+''' + function(source, 'reject_package') + function(source, 'package_available') +
+              function(source, 'starter_script_available') + r'''
+static bool fail_startup(lua_app_result_t reason)
+{
+    s_load_result=reason;
+    if (s_load_result!=LUA_APP_OK) {
+''' + failure + r'''
+    return true;
+}
+int main(void)
+{
+    const lua_app_result_t transient[] = {
+        LUA_APP_MEMORY,LUA_APP_TIME,LUA_APP_CPU_TIME,LUA_APP_EXPIRED
+    };
+    for (unsigned i=0;i<sizeof(transient)/sizeof(transient[0]);++i) {
+        assert(starter_script_available(SCRIPT_COMPANION));
+        assert(!fail_startup(transient[i]));
+        assert(starter_script_available(SCRIPT_COMPANION));
+        assert(!quarantined && !s_rejected_generation[SCRIPT_COMPANION]);
+    }
+    assert(detached==4 && s_failures==4);
+    assert(!fail_startup(LUA_APP_STARTUP_EFFECT));
+    assert(!starter_script_available(SCRIPT_COMPANION));
+    ++s_cached[SCRIPT_COMPANION].generation;
+    assert(starter_script_available(SCRIPT_COMPANION));
+    assert(!fail_startup(LUA_APP_FORMAT));
+    assert(!starter_script_available(SCRIPT_COMPANION) && quarantined==1);
+    s_route=SCRIPT_LOCAL;
+    s_checkpoint_entry=false;
+    assert(!fail_startup(LUA_APP_MEMORY));
+    assert(!starter_script_available(SCRIPT_LOCAL) && quarantined==1);
 }
 ''')
 
@@ -1449,20 +1518,150 @@ int main(void)
     for (unsigned mask = 0; mask < 4; ++mask) {
         bool caller_aquarium = (mask & 1) != 0;
         bool callee_aquarium = (mask & 2) != 0;
-        assert(aqua_shows_standard_call(caller_aquarium, false, false,
+        assert(aqua_shows_standard_call(caller_aquarium, false, false, false,
                                        STARTER_RUNTIME_CALL_CONNECTING) == caller_aquarium);
-        assert(aqua_shows_standard_call(callee_aquarium, true, false,
+        assert(aqua_shows_standard_call(callee_aquarium, true, false, false,
                                        STARTER_RUNTIME_WAITING) == callee_aquarium);
-        assert(aqua_shows_standard_call(caller_aquarium, false, false,
+        assert(aqua_shows_standard_call(caller_aquarium, false, false, false,
                                        STARTER_RUNTIME_CALL_ACTIVE) == caller_aquarium);
-        assert(aqua_shows_standard_call(callee_aquarium, false, false,
+        assert(aqua_shows_standard_call(callee_aquarium, false, false, false,
                                        STARTER_RUNTIME_CALL_ACTIVE) == callee_aquarium);
-        assert(!aqua_shows_standard_call(callee_aquarium, false, false,
+        assert(!aqua_shows_standard_call(callee_aquarium, false, false, false,
                                         STARTER_RUNTIME_WAITING));
     }
-    assert(aqua_shows_standard_call(true, true, true, STARTER_RUNTIME_WAITING));
-    assert(aqua_shows_standard_call(true, false, true, STARTER_RUNTIME_CALL_CONNECTING));
-    assert(!aqua_shows_standard_call(true, false, true, STARTER_RUNTIME_CALL_ACTIVE));
+    assert(aqua_shows_standard_call(true, true, false, true, STARTER_RUNTIME_WAITING));
+    assert(aqua_shows_standard_call(true, false, false, true, STARTER_RUNTIME_CALL_CONNECTING));
+    assert(!aqua_shows_standard_call(true, false, false, true, STARTER_RUNTIME_CALL_ACTIVE));
+    for (unsigned video = 0; video < 2; video++) {
+        assert(!aqua_shows_standard_call(true, true, true, video, STARTER_RUNTIME_WAITING));
+        assert(!aqua_shows_standard_call(true, false, true, video, STARTER_RUNTIME_CALL_INCOMING));
+        assert(!aqua_shows_standard_call(true, false, true, video, STARTER_RUNTIME_CALL_CONNECTING));
+        assert(!aqua_shows_standard_call(true, false, true, video, STARTER_RUNTIME_CALL_ACTIVE));
+    }
+}
+''')
+
+    def test_wechat_cannot_attach_the_aquarium_runtime(self):
+        source = (ROOT / 'platforms/esp-idf/components/starter_runtime/src/starter_aquarium.inc').read_text()
+        admission = function(source, 'aqua_action').split('unsigned action=event->command;', 1)[1]
+        admission = admission.split('    if (!s_aqua_open) return false;', 1)[0]
+        run_c(r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+enum {STARTER_AQUARIUM_OPEN,STARTER_AQUARIUM_VISIT};
+enum {AQUARIUM_HOME};
+typedef enum {STARTER_RUNTIME_WAITING,STARTER_RUNTIME_CALL_CONNECTING,
+              STARTER_RUNTIME_CALL_ACTIVE} starter_runtime_state_t;
+typedef struct {unsigned command,generation;} runtime_event_t;
+static struct {unsigned phase;} s_aqua;
+static bool s_call_video,s_call_wechat,s_aqua_open,s_aqua_saved_mute,s_aqua_mic_owned,pending;
+static uint32_t s_connection_generation=8,s_aqua_contact_verified;
+static const char *s_call_peer_id="peer",*s_call_room_id="room";
+static starter_runtime_state_t state;
+static unsigned attached;
+static starter_runtime_state_t session_state(void){return state;}
+static unsigned session_generation(void){return 8;}
+static unsigned now_ms(void){return 100;}
+static bool session_incoming_pending(void){return pending;}
+typedef struct {bool microphone_muted;} media_status_t;
+static media_status_t starter_media_status(void){return (media_status_t){0};}
+#define aquarium_attach_audio_call(aqua, peer, room, generation, mic) \
+    ((void)(aqua), (peer) && (room) && (generation) && (mic) && ++attached != 0)
+static void starter_tirtc_accept_h5(bool enabled){}
+static bool admit(const runtime_event_t *event)
+{
+    unsigned action=event->command;
+''' + admission + r'''
+    return s_aqua_open;
+}
+int main(void)
+{
+    const runtime_event_t open={.command=STARTER_AQUARIUM_OPEN};
+    const runtime_event_t follow={.command=STARTER_AQUARIUM_OPEN,.generation=8};
+    s_call_wechat=true;
+    pending=true;
+    s_aqua_open=true;
+    assert(!admit(&open));
+    pending=false;
+    state=STARTER_RUNTIME_CALL_CONNECTING;
+    assert(!admit(&open));
+    state=STARTER_RUNTIME_CALL_ACTIVE;
+    assert(!admit(&follow) && !attached && !s_aqua_mic_owned);
+    s_call_wechat=false;
+    assert(admit(&follow) && attached==1 && s_aqua_mic_owned);
+}
+''')
+
+    def test_checkpoint_channel_public_layout_without_private_macro(self):
+        component = ROOT / 'platforms/esp-idf/components/starter_product'
+        with tempfile.TemporaryDirectory(prefix='script-channel-') as tmp:
+            headers = Path(tmp)
+            (headers / 'esp_err.h').write_text('typedef int esp_err_t;\n')
+            (headers / 'lvgl.h').write_text('typedef struct lv_obj lv_obj_t; typedef struct lv_event lv_event_t;\n')
+            (headers / 'starter_runtime.h').write_text('typedef unsigned starter_aquarium_script_scope_t;\n')
+            code = r'''
+#include <stddef.h>
+#include "starter_script_app.h"
+int main(void)
+{
+    starter_script_channel_t channel={.present_words=NULL};
+    return channel.present_words!=NULL;
+}
+'''
+            cflags = ['-DCONFIG_STARTER_LUA_APP', '-DCONFIG_STARTER_DUAL_SCRIPT_APP',
+                      '-DCONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM']
+            for private_flags in ([], ['-DCONFIG_STARTER_SCRIPT_HYBRID_AQUARIUM']):
+                run_c(code, include_dirs=[headers, component / 'include', ROOT / 'product/include'],
+                      cflags=cflags + private_flags)
+
+    def test_aquarium_contact_dial_only_reopens_for_device_targets(self):
+        source = (ROOT / 'platforms/esp-idf/components/starter_product/src/starter_product.c').read_text()
+        dial = source.split('const bool video = action == ACTION_VIDEO_CALL;', 1)[1]
+        dial = dial.split('} else if (action >= ACTION_CONTACT_CALL_BASE', 1)[0]
+        run_c(r'''
+#include <assert.h>
+#include <stdbool.h>
+#define CONFIG_STARTER_AQUARIUM 1
+#define ESP_OK 0
+enum {STARTER_CONTACT_DEVICE, STARTER_CONTACT_WECHAT};
+enum {PAGE_CONTACT_DETAIL, PAGE_AQUARIUM, STARTER_AQUARIUM_OPEN};
+typedef struct {int source;} target_t;
+static target_t s_selected_target;
+static int s_page;
+static bool s_aqua_contact_origin, last_video;
+static unsigned dials,opens;
+static int starter_runtime_call_target(const target_t *target,bool video)
+{
+    assert(target==&s_selected_target);
+    dials++;
+    last_video=video;
+    return ESP_OK;
+}
+static void starter_runtime_aquarium_action(int action,int arg)
+{
+    assert(action==STARTER_AQUARIUM_OPEN && arg==0);
+    opens++;
+}
+static void dial(bool video)
+{
+''' + dial + r'''
+}
+int main(void)
+{
+    for (unsigned flags=0;flags<8;flags++) {
+        const bool video=(flags&1)!=0;
+        const bool from_aquarium=(flags&2)!=0;
+        const bool wechat=(flags&4)!=0;
+        const bool reopens=from_aquarium && !wechat;
+        s_page=PAGE_CONTACT_DETAIL;
+        s_selected_target.source=wechat ? STARTER_CONTACT_WECHAT : STARTER_CONTACT_DEVICE;
+        s_aqua_contact_origin=from_aquarium;
+        dials=opens=0;
+        dial(video);
+        assert(dials==1 && last_video==video && !s_aqua_contact_origin);
+        assert(opens==reopens && s_page==(reopens ? PAGE_AQUARIUM : PAGE_CONTACT_DETAIL));
+    }
 }
 ''')
 

@@ -25,9 +25,7 @@ typedef struct {
                        uint64_t deadline_us);
     esp_err_t (*control_until)(const lua_app_request_t *request,starter_aquarium_script_scope_t scope,
                               uint64_t deadline_us);
-#ifdef CONFIG_STARTER_SCRIPT_HYBRID_AQUARIUM
     void (*present_words)(lua_app_checkpoint_t *words);
-#endif
 #endif
 #endif
 #endif
