@@ -12,7 +12,7 @@
 
 ### 私下报告漏洞
 
-**请勿在公开 Issues、Discussions 或 PR 中披露漏洞细节。** 本仓库须在本政策合并前启用 GitHub 私密漏洞报告。启用后，请登录 GitHub，在 [`tangeai/xiaotai` 的 Security Advisories 页面](https://github.com/tangeai/xiaotai/security/advisories)选择 **Report a vulnerability**。
+**请勿在公开 Issues、Discussions 或 PR 中披露漏洞细节。** 请登录 GitHub，在 [`tangeai/xiaotai` 的 Security Advisories 页面](https://github.com/tangeai/xiaotai/security/advisories)选择 **Report a vulnerability**，也可直接打开[本仓库的私密漏洞报告表单](https://github.com/tangeai/xiaotai/security/advisories/new)。
 
 若问题也影响独立的 `tangeai/xiaotai-esp32` 固件，可按[该仓库的安全政策](https://github.com/tangeai/xiaotai-esp32/security/policy)使用 [`tangeai/xiaotai-esp32` 的私密报告入口](https://github.com/tangeai/xiaotai-esp32/security/advisories/new)。请列明受影响的仓库及各自的版本，包括同时受影响的 `tangeai/xiaotai` 版本（如有）。仅影响 `tangeai/xiaotai` 固件的问题请使用本仓库入口。
 
@@ -34,7 +34,7 @@ If you can safely check, say whether the issue also affects the latest stable re
 
 ### Reporting a vulnerability privately
 
-**Keep vulnerability details out of public Issues, Discussions, and pull requests.** GitHub private vulnerability reporting must be enabled for this repository before this policy is merged. Once enabled, sign in to GitHub and select **Report a vulnerability** on the [`tangeai/xiaotai` Security Advisories page](https://github.com/tangeai/xiaotai/security/advisories).
+**Keep vulnerability details out of public Issues, Discussions, and pull requests.** Sign in to GitHub and select **Report a vulnerability** on the [`tangeai/xiaotai` Security Advisories page](https://github.com/tangeai/xiaotai/security/advisories), or open [this repository's private vulnerability reporting form](https://github.com/tangeai/xiaotai/security/advisories/new) directly.
 
 If the issue also affects the separate `tangeai/xiaotai-esp32` firmware, follow [its security policy](https://github.com/tangeai/xiaotai-esp32/security/policy) and use [the `tangeai/xiaotai-esp32` private reporting form](https://github.com/tangeai/xiaotai-esp32/security/advisories/new). Identify each affected repository and version, including any affected `tangeai/xiaotai` versions. For issues specific to `tangeai/xiaotai` firmware, use this repository's reporting form.
 
