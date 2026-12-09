@@ -38,6 +38,88 @@ int main(void) {
 }
 """, cflags=["-Wno-unused-variable"])
 
+    def test_app_main_reaches_network_and_voice_start_task_with_reduced_product(self):
+        app = ROOT / "platforms/esp-idf/main/app_main.c"
+        product = ROOT / "platforms/esp-idf/components/starter_product/src/starter_product.c"
+        source = MEDIA.read_text()
+        run_c(FIXTURE + r"""
+#define CONFIG_IDF_TARGET_ESP32P4 0
+#define XIAOTAI_S3_CAMERA_DISABLED 1
+#define STARTER_TASK_STACK_BYTES 8192
+#define TIRTC_INTERNAL_RESERVE_BYTES 12000
+#define S3_DISPLAY_HEADLESS 0
+#define S3_DISPLAY_LIGHT 1
+#define PRODUCT_VOICE_QUEUE_LENGTH 8
+typedef int starter_voice_result_t;
+typedef int ai_ack_t;
+typedef int esp_app_desc_t;
+typedef int esp_chip_info_t;
+static bool s_started;
+static void *s_voice_queue,*s_ai_ack_queue,*s_call_ring_task,*s_tirtc_internal_reserve;
+static int s_display_mode,requested_mode,s_last_interaction_ms,s_hint_due_ms;
+static void starter_start_task(void *p){}
+static void call_ring_task(void *p){}
+static void headless_product_task(void *p){}
+static unsigned boot_worker, voice_worker, ring_worker, network;
+static int create_boot_task(void (*task)(void*), void **handle) {
+    if (task==starter_start_task) {assert(network);++boot_worker;}
+    if (task==headless_product_task) {assert(s_ready && ring_worker);++voice_worker;}
+    if (task==call_ring_task) {assert(s_ready);++ring_worker;}
+    if (handle) *handle=(void*)1;
+    return pdPASS;
+}
+#undef xTaskCreateWithCaps
+#define xTaskCreateWithCaps(fn,n,s,a,p,h,c) ((fn)==headless_product_task ? \
+    create_boot_task(fn,h) : create_task(h))
+#define xTaskCreate(fn,n,s,a,p,h) create_boot_task(fn,h)
+#define ESP_RETURN_ON_FALSE(condition, err, ...) do {if (!(condition)) return err;} while(0)
+#define PRODUCT_HINT_FIRST_MS 600
+#define heap_caps_register_failed_alloc_callback(...) ((void)0)
+#define init_nvs() ESP_OK
+#define starter_console_start() ESP_OK
+#define setenv(...) 0
+#define tzset() ((void)0)
+#define esp_app_get_description() NULL
+#define esp_app_get_elf_sha256(...) ((void)0)
+#define esp_chip_info(...) ((void)0)
+#define log_heap_snapshot(...) ((void)0)
+#define preferences_load() ((void)0)
+#define backlight_set(...) ((void)0)
+#define monotonic_ms() 0
+static void start_s3_display(void){s_display_mode=requested_mode;}
+static int wifi_manager_start(void){
+    assert(s_started && (voice_worker || s_display_mode==S3_DISPLAY_LIGHT));
+    ++network;return ESP_OK;
+}
+static int audio_error;
+static int board_audio_start(void *context){return audio_error;}
+""" + function(source, "media_init_rollback")
+    + function(source, "starter_media_init")
+    + function(product.read_text(), "starter_product_start")
+    + function(app.read_text(), "app_main") + r"""
+int main(void) {
+    s_p4_audio_adapter.start=board_audio_start;
+    audio_error=-17;
+    app_main();
+    assert(!s_ready && !s_started && !boot_worker && !voice_worker && !network && !live);
+    audio_error=0;
+    for (requested_mode=S3_DISPLAY_HEADLESS; requested_mode<=S3_DISPLAY_LIGHT; ++requested_mode) {
+        app_main();
+        assert(s_ready && s_started && boot_worker==1 && network==1 && ring_worker==1);
+        assert(voice_worker==(requested_mode==S3_DISPLAY_HEADLESS));
+        assert(!s_jpeg_buffer && !s_media_workers[3].handle);
+        media_init_rollback();
+        release(s_voice_queue); s_voice_queue=NULL;
+        release(s_ai_ack_queue); s_ai_ack_queue=NULL;
+        release(s_tirtc_internal_reserve);
+        assert(!live);
+        s_call_ring_task=NULL;
+        s_ready=s_started=false;
+        boot_worker=voice_worker=ring_worker=network=0;
+    }
+}
+""", cflags=["-Wno-unused-variable"])
+
     def test_display_start_selects_full_light_or_headless_from_board_and_allocations(self):
         product = ROOT / "platforms/esp-idf/components/starter_product"
         source = (product / "src/starter_product.c").read_text()
