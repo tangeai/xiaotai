@@ -30,3 +30,8 @@ idf_component_register(
 if(NOT CMAKE_BUILD_EARLY_EXPANSION)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE XIAOTAI_S3_RAW_RECOGNITION=1)
 endif()
+
+if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE
+        XIAOTAI_S3_CAMERA_DISABLED=${XIAOTAI_S3_CAMERA_DISABLED})
+endif()

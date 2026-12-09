@@ -136,10 +136,31 @@ esp_err_t szpi_board_power_amplifier(bool enabled)
     return err;
 }
 
+static bool s_camera_started;
+
+void szpi_board_camera_stop(void)
+{
+    if (s_camera_started) {
+        esp_err_t err = esp_camera_deinit();
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "camera driver cleanup: %s", esp_err_to_name(err));
+        }
+        s_camera_started = false;
+    }
+    esp_err_t err = szpi_board_power_camera(false);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "camera power off: %s", esp_err_to_name(err));
+    }
+}
+
 esp_err_t szpi_board_camera_init(void)
 {
+    if (s_camera_started) {
+        return ESP_OK;
+    }
     esp_err_t err = szpi_board_power_camera(true);
     if (err != ESP_OK) {
+        szpi_board_camera_stop();
         return err;
     }
     const camera_config_t config = {
@@ -172,13 +193,15 @@ esp_err_t szpi_board_camera_init(void)
     };
     err = esp_camera_init(&config);
     if (err != ESP_OK) {
+        szpi_board_camera_stop();
         return err;
     }
+    s_camera_started = true;
     sensor_t *sensor = esp_camera_sensor_get();
     if (sensor == NULL || !starter_media_camera_sensor_supported(sensor->id.PID)) {
         ESP_LOGE(TAG, "unsupported camera sensor PID=0x%04x",
                  sensor == NULL ? 0U : sensor->id.PID);
-        (void)esp_camera_deinit();
+        szpi_board_camera_stop();
         return ESP_ERR_NOT_FOUND;
     }
     ESP_LOGI(TAG, "accepted camera sensor %s, PID=0x%04x",

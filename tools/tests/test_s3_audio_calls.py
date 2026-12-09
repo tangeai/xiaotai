@@ -82,6 +82,7 @@ int main(void){
 #define STARTER_TIRTC_ROOM 5
 typedef int starter_tirtc_mode_t;
 static atomic_bool s_call_video;
+static bool starter_media_camera_available(void){return true;}
 ''' + function(source,'starter_media_set_call_video') + function(source,'video_enabled_for_mode') + r'''
 int main(void){
     for(int video=0;video<=1;video++) {

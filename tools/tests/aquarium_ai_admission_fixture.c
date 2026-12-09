@@ -127,6 +127,7 @@ static int starter_media_stop_for_ai(uint32_t token) { captured_wake=token; retu
 static void starter_media_cancel_ai_preroll(uint32_t token) {}
 static void starter_media_set_wake_allowed(bool allowed) {}
 static void starter_media_set_call_video(bool video) {}
+static bool starter_media_camera_available(void) { return true; }
 static void starter_media_set_microphone_muted(bool muted) {}
 static void starter_media_set_uplink_enabled(bool enabled) {}
 static struct {bool microphone_muted;} starter_media_status(void) { return (typeof(starter_media_status())){muted}; }

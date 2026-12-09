@@ -8,6 +8,9 @@ xiaotai_find_repository_root(XIAOTAI_REPO_ROOT)
 set(PROJECT_VER "2.1.4")
 include("${XIAOTAI_REPO_ROOT}/platforms/esp-idf/cmake/xiaotai_build_version.cmake")
 
+set(XIAOTAI_BOARD_VARIANT "default" CACHE STRING "Selected board variant")
+set(XIAOTAI_S3_VARIANTS default no-camera no-display audio-only light-display)
+include("${XIAOTAI_REPO_ROOT}/platforms/esp-idf/cmake/xiaotai_s3_peripherals.cmake")
 # Migrate only the former board-local default; preserve explicit SDK overrides.
 if(TIRTC_SDK_DIR STREQUAL "${CMAKE_CURRENT_LIST_DIR}/third_party/tirtc")
     unset(TIRTC_SDK_DIR CACHE)
@@ -20,6 +23,9 @@ list(APPEND EXTRA_COMPONENT_DIRS "${XIAOTAI_REPO_ROOT}/platforms/esp-idf/compone
 list(APPEND EXTRA_COMPONENT_DIRS "${XIAOTAI_REPO_ROOT}/platforms/esp-idf/components/starter_ota")
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(lckfb_esp32s3_xiaotai)
+include("${XIAOTAI_REPO_ROOT}/platforms/esp-idf/cmake/xiaotai_s3_lvgl_rollback.cmake")
+xiaotai_s3_lvgl_rollback()
+
 
 # BEGIN JPEG PERFORMANCE
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/xiaotai_camera_performance.cmake")

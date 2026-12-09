@@ -72,7 +72,7 @@ class SzpiBoardAdapterTest(unittest.TestCase):
         display = (BOARD / "board_display.c").read_text()
         cmake = (PROJECT / "components/starter_product/CMakeLists.txt").read_text()
         self.assertIn('"${board_dir}/board_display.c"', cmake)
-        self.assertIn("szpi_board_display_init(&handles)", product)
+        self.assertIn("szpi_board_display_init(&s_board_display)", product)
         self.assertIn("szpi_board_display_set_awake(awake)", product)
         for call in (
             "esp_lcd_new_panel_st7789(",

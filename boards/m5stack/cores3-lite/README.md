@@ -13,3 +13,15 @@ python3 tools/build.py --board m5stack-cores3-lite --variant ili9342c
 公共产品代码负责配网、绑定、AI、通话和房间。GPIO0 是音频时钟，不是业务按键。
 当前发行与精确固件身份见下载页；本次构建验证不代表实板验收。
 验证来源和遗留事项见[验证记录](VALIDATION.md)，不能使用立创板或 CoreS3-SE 的固件与验证结论。
+
+## 可选外围设备
+
+`ili9342c` 保持既有 320×240 RGB565 和 180° 旋转。可选的 `lcd-probe` 先在
+GPIO37 双向数据线执行一次低速 RDDID 读取，再按 ILI9342 的已知响应选择驱动。
+读错或响应未知时跳过 LCD 和触摸，不发送面板初始化序列。接线与读取方式来自
+[M5GFX 0.2.19 的 CoreS3 探测](https://github.com/m5stack/M5GFX/blob/53a7184601f3667b030ba141c58b87ce2acfaa2a/src/M5GFX.cpp#L1293-L1319)。
+本项目仍只声明 ILI9342C 面板支持，`lcd-probe` 的 Lite 实板读回待验证。
+
+`no-camera` 跳过摄像头，`no-display` 跳过 LCD 和触摸，`audio-only` 同时跳过三者。
+`light-display` 用原屏展示联网、语音、音量、闭麦和连接错误，触摸输入不启用。
+无屏与轻量模式使用语音和手机端入口。所有变体都依赖 ES7210 与 AW88298 双向音频。

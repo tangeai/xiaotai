@@ -35,6 +35,7 @@
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/idf_additions.h"
 #include "freertos/task.h"
 #include "lvgl.h"
 #include "nvs.h"
@@ -56,9 +57,12 @@
 #else
 #include "board_config.h"
 #include "board_display.h"
+#include "starter_s3_display.h"
 #endif
 
-#if XIAOTAI_PRODUCT_FONT_SIZE == 24
+#if XIAOTAI_S3_DISPLAY_DISABLED || XIAOTAI_S3_LIGHT_DISPLAY
+#define XIAOTAI_PRODUCT_FONT (*LV_FONT_DEFAULT)
+#elif XIAOTAI_PRODUCT_FONT_SIZE == 24
 LV_FONT_DECLARE(ui_font_cn_24);
 #define XIAOTAI_PRODUCT_FONT ui_font_cn_24
 #elif XIAOTAI_PRODUCT_FONT_SIZE == 16
@@ -234,7 +238,10 @@ static QueueHandle_t s_voice_queue;
 #if !CONFIG_IDF_TARGET_ESP32P4
 static esp_lcd_panel_io_handle_t s_lcd_io;
 static esp_lcd_panel_handle_t s_lcd_panel;
+static szpi_board_display_t s_board_display;
+static starter_s3_display_mode_t s_display_mode;
 static esp_lcd_touch_handle_t s_touch;
+static lv_indev_t *s_lvgl_touch;
 #endif
 static lv_disp_t *s_display;
 static product_page_t s_page = PAGE_HOME_FACE;
@@ -455,6 +462,7 @@ static void backlight_set(bool awake)
 #if CONFIG_IDF_TARGET_ESP32P4
     (void)bsp_display_brightness_set(awake ? 100 : 0);
 #else
+    if (s_display_mode == S3_DISPLAY_HEADLESS) return;
     (void)szpi_board_display_set_awake(awake);
 #endif
     s_display_awake = awake;
@@ -890,6 +898,9 @@ static void format_wake_debug(char *text, size_t size, const starter_voice_resul
 
 static void show_wake_debug(const starter_voice_result_t *result, int64_t now)
 {
+#if !CONFIG_IDF_TARGET_ESP32P4
+    if (s_display_mode != S3_DISPLAY_FULL) return;
+#endif
     char text[80];
     format_wake_debug(text, sizeof(text), result);
     if (s_wake_debug_label == NULL) {
@@ -990,6 +1001,9 @@ static void handle_voice_result(const starter_voice_result_t *result,
         }
         break;
     case STARTER_VOICE_INTENT_OPEN_SETTINGS:
+#if !CONFIG_IDF_TARGET_ESP32P4
+        if (s_display_mode != S3_DISPLAY_FULL) break;
+#endif
         enter_settings_page();
         render_page();
         break;
@@ -1045,6 +1059,9 @@ static void handle_voice_result(const starter_voice_result_t *result,
         render_page();
         break;
     case STARTER_VOICE_INTENT_OPEN_CONTACTS:
+#if !CONFIG_IDF_TARGET_ESP32P4
+        if (s_display_mode != S3_DISPLAY_FULL) break;
+#endif
         (void)enter_page(PAGE_CONTACTS);
         (void)starter_runtime_contacts_refresh();
         render_page();
@@ -3135,6 +3152,10 @@ static void sync_room_foreground(void)
 
 static void render_page(void)
 {
+#if !CONFIG_IDF_TARGET_ESP32P4
+    if (XIAOTAI_S3_DISPLAY_DISABLED || XIAOTAI_S3_LIGHT_DISPLAY ||
+        s_display_mode != S3_DISPLAY_FULL) return;
+#endif
 #ifdef CONFIG_STARTER_AQUARIUM
     starter_runtime_aquarium_foreground(s_page == PAGE_AQUARIUM);
 #endif
@@ -3785,6 +3806,75 @@ static void update_ota_notice(void)
     }
 }
 
+static void dispatch_voice_ack(starter_runtime_status_t runtime, bool call_now, int64_t now)
+{
+    if (s_pending_ai_ack.expires_ms != 0) {
+        if (now > s_pending_ai_ack.expires_ms || call_now ||
+            runtime.state == STARTER_RUNTIME_AI_ACTIVE) {
+            starter_media_finish_ai_ack(s_pending_ai_ack.wake_token);
+            s_pending_ai_ack.expires_ms = 0;
+        } else if (runtime.state == STARTER_RUNTIME_AI_CONNECTING &&
+                   runtime.session_generation == s_pending_ai_ack.expected_session) {
+            s_pending_ai_ack.playback_epoch = starter_media_playback_epoch();
+            if (xQueueOverwrite(s_ai_ack_queue, &s_pending_ai_ack) != pdTRUE)
+                starter_media_finish_ai_ack(s_pending_ai_ack.wake_token);
+            s_pending_ai_ack.expires_ms = 0;
+        }
+    }
+}
+
+#if !CONFIG_IDF_TARGET_ESP32P4
+static lv_obj_t *s_light_labels[4];
+
+static void reduced_product_tick(lv_timer_t *timer)
+{
+    (void)timer;
+    const int64_t now = monotonic_ms();
+    preferences_poll();
+    starter_voice_result_t result;
+    for (uint8_t i = 0; i < PRODUCT_VOICE_QUEUE_LENGTH &&
+                        xQueueReceive(s_voice_queue, &result, 0) == pdTRUE; ++i) {
+        handle_voice_result(&result, now);
+    }
+    const starter_runtime_status_t runtime = starter_runtime_status_snapshot();
+    starter_service_status_t service = {0};
+    (void)starter_runtime_service_status(&service);
+    const bool incoming = service.incoming || runtime.state == STARTER_RUNTIME_CALL_INCOMING;
+    const bool connecting = runtime.state == STARTER_RUNTIME_CALL_CONNECTING;
+    const bool call = incoming || connecting || runtime.state == STARTER_RUNTIME_CALL_ACTIVE;
+    s_call_ring_kind = incoming ? CALL_RING_INCOMING :
+                       connecting ? CALL_RING_OUTGOING : CALL_RING_NONE;
+    dispatch_voice_ack(runtime, call, now);
+
+    if (s_display_mode != S3_DISPLAY_LIGHT) return;
+    const starter_runtime_face_snapshot_t face = starter_runtime_face_snapshot();
+    const starter_media_status_t media = starter_media_status();
+    const char *activity = "Ready";
+    if (call) activity = "Call";
+    else if (runtime.state == STARTER_RUNTIME_AI_CONNECTING) activity = "Connecting";
+    else if (runtime.state == STARTER_RUNTIME_AI_ACTIVE) {
+        activity = face.ai_phase == STARTER_AI_UI_SPEAKING ? "Answering" :
+                   face.ai_phase == STARTER_AI_UI_THINKING ? "Thinking" : "Listening";
+    }
+    char volume[28];
+    snprintf(volume, sizeof(volume), "Vol %u/10%s", (unsigned)s_preferences.volume,
+             s_preferences.speaker_muted ? " (mute)" : "");
+    label_set_text_if_changed(s_light_labels[0], wifi_manager_connected() ? "Wi-Fi online" : "Wi-Fi offline");
+    label_set_text_if_changed(s_light_labels[1], runtime.last_error ? "Connection error" : activity);
+    label_set_text_if_changed(s_light_labels[2], volume);
+    label_set_text_if_changed(s_light_labels[3], media.microphone_muted ? "Mic muted" : "Mic on");
+}
+
+static void headless_product_task(void *argument)
+{
+    (void)argument;
+    for (;;) {
+        reduced_product_tick(NULL);
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+}
+#endif
+
 static void product_tick(lv_timer_t *timer)
 {
     const int64_t refresh_started_us = esp_timer_get_time();
@@ -3886,19 +3976,7 @@ static void product_tick(lv_timer_t *timer)
     if (s_wake_debug_label != NULL && (now >= s_wake_debug_hide_ms || call_now)) {
         lv_obj_add_flag(s_wake_debug_label, LV_OBJ_FLAG_HIDDEN);
     }
-    if (s_pending_ai_ack.expires_ms != 0) {
-        if (now > s_pending_ai_ack.expires_ms || call_now ||
-            runtime.state == STARTER_RUNTIME_AI_ACTIVE) {
-            starter_media_finish_ai_ack(s_pending_ai_ack.wake_token);
-            s_pending_ai_ack.expires_ms = 0;
-        } else if (runtime.state == STARTER_RUNTIME_AI_CONNECTING &&
-                   runtime.session_generation == s_pending_ai_ack.expected_session) {
-            s_pending_ai_ack.playback_epoch = starter_media_playback_epoch();
-            if (xQueueOverwrite(s_ai_ack_queue, &s_pending_ai_ack) != pdTRUE)
-                starter_media_finish_ai_ack(s_pending_ai_ack.wake_token);
-            s_pending_ai_ack.expires_ms = 0;
-        }
-    }
+    dispatch_voice_ack(runtime, call_now, now);
 
     /* 产品文档要求：Web 端远程查看时，两个首页均持续显示隐私状态。
      * 不能让此前定时出现的唤醒提示覆盖这一状态，也不能在查看期间自动
@@ -4535,18 +4613,21 @@ static esp_err_t display_hardware_init(void)
     s_display = handles.display;
     return ret;
 #else
-    szpi_board_display_t handles = {0};
-    ESP_RETURN_ON_ERROR(szpi_board_display_init(&handles), TAG, "board display");
-    s_lcd_io = handles.io;
-    s_lcd_panel = handles.panel;
-    s_touch = handles.touch;
+    ESP_RETURN_ON_ERROR(szpi_board_display_init(&s_board_display), TAG, "board display");
+    s_lcd_io = s_board_display.io;
+    s_lcd_panel = s_board_display.panel;
+    s_touch = s_board_display.touch;
     return ESP_OK;
 #endif
 }
 
-static esp_err_t lvgl_init(void)
-{
 #if !CONFIG_IDF_TARGET_ESP32P4
+static esp_err_t start_lvgl_port(void)
+{
+    /*
+     * Port initialization is shared across full and light registration.
+     * Keeping it alive permits retrying with a stripe buffer.
+     */
     const lvgl_port_cfg_t port = {
         .task_priority = PRODUCT_UI_TASK_PRIORITY,
         .task_stack = PRODUCT_UI_TASK_STACK_BYTES,
@@ -4557,7 +4638,47 @@ static esp_err_t lvgl_init(void)
         .task_stack_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT,
         .timer_period_ms = 5,
     };
-    ESP_RETURN_ON_ERROR(lvgl_port_init(&port), TAG, "LVGL port");
+    return lvgl_port_init(&port);
+}
+
+static esp_err_t light_lvgl_init(void)
+{
+    const lvgl_port_display_cfg_t display = {
+        .io_handle = s_lcd_io,
+        .panel_handle = s_lcd_panel,
+        .buffer_size = LCD_H_RES * LCD_DRAW_LINES,
+        .hres = LCD_H_RES,
+        .vres = LCD_V_RES,
+        .rotation = {.swap_xy = LCD_SWAP_XY,
+                     .mirror_x = LCD_MIRROR_X, .mirror_y = LCD_MIRROR_Y},
+        .flags = {.buff_dma = true},
+    };
+    s_display = lvgl_port_add_disp(&display);
+    if (s_display == NULL) return ESP_ERR_NO_MEM;
+    if (!lvgl_port_lock(1000)) return ESP_ERR_TIMEOUT;
+    lv_obj_t *screen = lv_disp_get_scr_act(s_display);
+    lv_obj_set_style_bg_color(screen, lv_color_black(), 0);
+    lv_obj_clear_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
+    for (unsigned i = 0; i < sizeof(s_light_labels) / sizeof(s_light_labels[0]); ++i) {
+        s_light_labels[i] = lv_label_create(screen);
+        if (s_light_labels[i] == NULL) {
+            lvgl_port_unlock();
+            return ESP_ERR_NO_MEM;
+        }
+        lv_obj_set_style_text_font(s_light_labels[i], LV_FONT_DEFAULT, 0);
+        lv_obj_set_style_text_color(s_light_labels[i], lv_color_white(), 0);
+        lv_obj_set_pos(s_light_labels[i], 1, i * 16);
+        lv_label_set_text_static(s_light_labels[i], "");
+    }
+    lv_timer_t *tick = lv_timer_create(reduced_product_tick, 100, NULL);
+    lvgl_port_unlock();
+    return tick == NULL ? ESP_ERR_NO_MEM : ESP_OK;
+}
+#endif
+
+static esp_err_t lvgl_init(void)
+{
+#if !CONFIG_IDF_TARGET_ESP32P4
     /*
      * The LCKFB ST7789 reference uses a complete canvas in PSRAM and sends
      * it in bounded SPI chunks. Keep this shared S3 buffering policy.
@@ -4587,7 +4708,8 @@ static esp_err_t lvgl_init(void)
         return ESP_ERR_NO_MEM;
     }
     const lvgl_port_touch_cfg_t touch = {.disp = s_display, .handle = s_touch};
-    if (lvgl_port_add_touch(&touch) == NULL) {
+    s_lvgl_touch = lvgl_port_add_touch(&touch);
+    if (s_lvgl_touch == NULL) {
         return ESP_ERR_NO_MEM;
     }
 #endif
@@ -4600,8 +4722,8 @@ static esp_err_t lvgl_init(void)
     /* The screen survives page rebuilds; lv_obj_clean removes children only.
      * Re-registering here on every render wraps LVGL's 6-bit event count. */
     lv_obj_add_event_cb(lv_scr_act(), on_screen_event, LV_EVENT_ALL, NULL);
-    render_page();
 #if CONFIG_IDF_TARGET_ESP32P4
+    render_page();
     s_video_timer = lv_timer_create(product_video_tick, PRODUCT_VIDEO_TICK_MS, NULL);
     if (s_video_timer == NULL) {
         lvgl_port_unlock();
@@ -4609,19 +4731,102 @@ static esp_err_t lvgl_init(void)
     }
     lv_timer_pause(s_video_timer);
 #endif
+#if CONFIG_IDF_TARGET_ESP32P4
     (void)lv_timer_create(product_tick, 100, NULL);
+#else
+    if (lv_timer_create(product_tick, 100, NULL) == NULL) {
+        lvgl_port_unlock();
+        return ESP_ERR_NO_MEM;
+    }
+    render_page();
+#endif
 #ifdef CONFIG_STARTER_AQUARIUM
     (void)lv_timer_create(aqua_ui_timer,33,NULL);
 #endif
+#if CONFIG_IDF_TARGET_ESP32P4
     if (s_call_ring_task == NULL &&
         xTaskCreate(call_ring_task, "call_ring", 4096, NULL, 4,
                     &s_call_ring_task) != pdPASS) {
         lvgl_port_unlock();
         return ESP_ERR_NO_MEM;
     }
+#endif
     lvgl_port_unlock();
     return ESP_OK;
 }
+
+#if !CONFIG_IDF_TARGET_ESP32P4
+static void unregister_s3_view(void)
+{
+    if (s_lvgl_touch != NULL) {
+        lvgl_port_remove_touch(s_lvgl_touch);
+        s_lvgl_touch = NULL;
+    }
+    if (s_display != NULL) {
+        lvgl_port_remove_disp(s_display);
+        s_display = NULL;
+    }
+}
+
+static void start_s3_display(void)
+{
+    if (XIAOTAI_S3_DISPLAY_DISABLED) return;
+    esp_err_t err = display_hardware_init();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "display unavailable: %s", esp_err_to_name(err));
+        return;
+    }
+    const starter_s3_display_capabilities_t caps = {
+        .width = LCD_H_RES,
+        .height = LCD_V_RES,
+        .bits_per_pixel = LCD_COLOR_BITS,
+        .stripe_rows = LCD_DRAW_LINES,
+        .touch = !XIAOTAI_S3_LIGHT_DISPLAY && s_touch != NULL,
+        .canvas_pixel_budget = LCD_CANVAS_PIXEL_BUDGET,
+    };
+    starter_s3_display_mode_t mode = starter_s3_display_mode(&caps);
+    if (mode != S3_DISPLAY_HEADLESS) {
+        err = start_lvgl_port();
+        if (err == ESP_OK) {
+            /* No refresh or SPI flush can race the initial registrations and
+             * rollback. The port lock is recursive for the view initializers. */
+            if (lvgl_port_lock(1000)) {
+                if (mode == S3_DISPLAY_FULL) {
+                    s_display_mode = S3_DISPLAY_FULL;
+                    err = lvgl_init();
+                    if (err == ESP_OK) {
+                        lvgl_port_unlock();
+                        return;
+                    }
+                    ESP_LOGW(TAG, "full display unavailable: %s", esp_err_to_name(err));
+                    unregister_s3_view();
+                }
+                szpi_board_display_release_touch(&s_board_display);
+                s_touch = NULL;
+                s_display_mode = S3_DISPLAY_LIGHT;
+                err = light_lvgl_init();
+                if (err == ESP_OK) {
+                    lvgl_port_unlock();
+                    return;
+                }
+                unregister_s3_view();
+                lvgl_port_unlock();
+            } else {
+                err = ESP_ERR_TIMEOUT;
+            }
+            (void)lvgl_port_deinit();
+        }
+    } else {
+        err = ESP_ERR_NOT_SUPPORTED;
+    }
+    s_display_mode = S3_DISPLAY_HEADLESS;
+    szpi_board_display_deinit(&s_board_display);
+    s_lcd_io = NULL;
+    s_lcd_panel = NULL;
+    s_touch = NULL;
+    ESP_LOGW(TAG, "display disabled after setup: %s", esp_err_to_name(err));
+}
+#endif
 
 esp_err_t starter_product_start(void)
 {
@@ -4640,9 +4845,26 @@ esp_err_t starter_product_start(void)
         ESP_RETURN_ON_FALSE(s_voice_queue != NULL, ESP_ERR_NO_MEM, TAG,
                             "voice intent queue");
     }
+#if CONFIG_IDF_TARGET_ESP32P4
     ESP_RETURN_ON_ERROR(display_hardware_init(), TAG, "display hardware");
     preferences_load();
     ESP_RETURN_ON_ERROR(lvgl_init(), TAG, "product UI");
+#else
+    preferences_load();
+    if (s_call_ring_task == NULL &&
+        xTaskCreate(call_ring_task, "call_ring", 4096, NULL, 4,
+                    &s_call_ring_task) != pdPASS) {
+        return ESP_ERR_NO_MEM;
+    }
+    start_s3_display();
+    if (s_display_mode == S3_DISPLAY_HEADLESS) {
+        if (xTaskCreateWithCaps(headless_product_task, "voice_intents",
+                               6144, NULL, 4, NULL,
+                               MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+            return ESP_ERR_NO_MEM;
+        }
+    }
+#endif
     s_last_interaction_ms = monotonic_ms();
     s_hint_due_ms = s_last_interaction_ms + PRODUCT_HINT_FIRST_MS;
     backlight_set(true);
@@ -4654,8 +4876,9 @@ esp_err_t starter_product_start(void)
              s_sleep_names[s_preferences.sleep_index]);
 #else
     ESP_LOGI(TAG,
-             "AIROBOT S3 UI ready: 320x240 touch, voice-only contacts, sleep=%s",
-             s_sleep_names[s_preferences.sleep_index]);
+             "S3 interaction ready: presentation=%s",
+             s_display_mode == S3_DISPLAY_FULL ? "full" :
+             s_display_mode == S3_DISPLAY_LIGHT ? "light" : "headless");
 #endif
     return ESP_OK;
 }

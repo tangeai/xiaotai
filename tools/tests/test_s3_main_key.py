@@ -17,6 +17,7 @@ class MainKeyRegressions(unittest.TestCase):
 #include <stddef.h>
 #include <string.h>
 #define CONFIG_IDF_TARGET_ESP32P4 0
+static bool starter_media_camera_available(void){return true;}
 #define pdTRUE 1
 #define pdMS_TO_TICKS(x) (x)
 #define STARTER_CONTACT_WECHAT 2

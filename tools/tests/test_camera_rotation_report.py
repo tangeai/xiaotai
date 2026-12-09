@@ -66,6 +66,8 @@ static int s_session;
 static atomic_int s_last_error;
 static char s_device_id[]="test",s_call_wx_app_id[]="test",s_call_peer_id[]="peer";
 static char s_call_wx_model_id[]="test",s_call_peer_name[]="peer",s_call_room_id[]="room";
+static bool camera_available = true;
+static bool starter_media_camera_available(void){return camera_available;}
 static bool platform_client_ready(void){return true;}
 static bool platform_client_mqtt_connected(void){return true;}
 static unsigned now_ms(void){return 1;}
@@ -102,14 +104,13 @@ static int platform_client_request_timeout(int service,const char *url,
 '''
 
 
-def requests(board, build_number=112):
+def requests(board, build_number=112, camera=True):
     source = RUNTIME.read_text()
     build = "" if build_number is None else f"#define XIAOTAI_PROFILE_BUILD_NUMBER {build_number}\n"
     code = selected_defines(board) + build + runtime_config(source) + FAKES
     code += "\n".join(function(source, n) for n in
                       ("request_device_profile", "check_firmware_update", "dial_contact", "accept_call"))
-    code += r'''
-int main(void){
+    code += 'int main(void){\n    camera_available = '+str(int(camera))+';\n' + r'''
     request_device_profile();
     assert(s_voip_profile_inflight);
     request_device_profile(); /* No duplicate while submission is pending. */
@@ -146,6 +147,17 @@ class CameraRotationReportTest(unittest.TestCase):
                                    if k in profile}}
                     self.assertEqual(identity, expected)
                     self.assertEqual(result["/v1/device/ota/check"], expected)
+
+    def test_no_camera_profile_keeps_all_audio_scenes_and_omits_video(self):
+        for board in ("lckfb", "m5stack"):
+            profiles = requests(board, camera=False)["/v1/device/profile"]["profiles"]
+            self.assertNotIn("up_video_streamid", profiles["stream"])
+            self.assertNotIn("up_video_mt", profiles["stream"])
+            self.assertNotIn("camera_rotation", profiles["call"])
+            self.assertEqual(profiles["voip"]["up_video_mt"], "none")
+            for profile in profiles.values():
+                self.assertEqual(profile["audio_rate"], 8000)
+                self.assertEqual(profile["audio_channels"], 1)
 
     def test_cores3_wechat_reports_90_without_changing_other_scenes(self):
         result = requests("m5stack")

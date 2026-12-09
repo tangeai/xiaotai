@@ -11,6 +11,7 @@
 
 /* Media-specific board operations; I2C/selection controls live in board_bus.h. */
 esp_err_t szpi_board_camera_init(void);
+void szpi_board_camera_stop(void);
 esp_err_t szpi_board_audio_init(void);
 bool szpi_board_audio_ready(void);
 xiaotai_board_audio_format_t szpi_board_audio_format(void);

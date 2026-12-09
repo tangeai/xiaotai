@@ -51,6 +51,9 @@ typedef int esp_err_t;
 #define ESP_ERR_NO_MEM -2
 #define ESP_ERR_INVALID_STATE -3
 #define ESP_LOGE(...) ((void)0)
+#define ESP_LOGW(...) ((void)0)
+#define szpi_board_camera_stop() ((void)0)
+static bool s_camera_available;
 #define ESP_LOGI(...) ((void)0)
 #define CONFIG_STARTER_AI_UPLINK_G711A_16K 1
 #define XIAOTAI_S3_RAW_RECOGNITION 1

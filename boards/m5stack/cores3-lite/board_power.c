@@ -42,16 +42,15 @@ esp_err_t cores3_board_init(i2c_master_bus_handle_t bus)
     }
     s_control = xSemaphoreCreateMutexStatic(&s_control_storage);
     /* Keep USB as a device: USB_OTG_EN and BUS_OUT_EN remain off. */
-    /* CAM_RST stays low until viewing; LCD_RST and BOOST_EN stay unchanged. */
+    /* CAM_RST stays low until camera startup. Keep the LCD backlight off. */
     static const uint8_t aw[][2] = {{0x02,0x05},{0x03,0x82},{0x04,0x18},
         {0x05,0x0c},{0x11,0x10},{0x12,0xff},{0x13,0xff}};
     static const uint8_t axp[][2] = {{0x92,13},{0x93,28},{0x95,28},
-        {0x99,23},{0x90,0xab},{0x27,0x00},{0x69,0x11},{0x10,0x30},{0x30,0x0f}};
+        {0x99,23},{0x90,0x2b},{0x27,0x00},{0x69,0x11},{0x10,0x30},{0x30,0x0f}};
     for (size_t i=0; err == ESP_OK && i<sizeof(aw)/sizeof(aw[0]); ++i)
         err = write_reg(s_aw, aw[i][0], aw[i][1]);
     for (size_t i=0; err == ESP_OK && i<sizeof(axp)/sizeof(axp[0]); ++i)
         err = write_reg(s_axp, axp[i][0], axp[i][1]);
-    if (err == ESP_OK) err = cores3_board_lcd_reset();
     if (err == ESP_OK) s_power_ready = true;
     else {
         i2c_master_bus_rm_device(s_axp);

@@ -11,6 +11,7 @@
 
 /* Media-specific board operations; I2C/selection controls live in board_bus.h. */
 esp_err_t cores3_camera_init(void);
+void cores3_camera_stop(void);
 esp_err_t cores3_audio_init(void);
 bool cores3_audio_ready(void);
 xiaotai_board_audio_format_t cores3_audio_format(void);
@@ -32,3 +33,4 @@ const xiaotai_board_camera_adapter_t *cores3_camera_adapter(void);
 #define szpi_board_audio_set_volume cores3_audio_set_volume
 #define szpi_board_camera_adapter cores3_camera_adapter
 #define szpi_board_camera_init cores3_camera_init
+#define szpi_board_camera_stop cores3_camera_stop

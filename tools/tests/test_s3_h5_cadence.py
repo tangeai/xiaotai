@@ -30,6 +30,7 @@ typedef struct {uint8_t *buf;size_t len,width,height;int format;} camera_fb_t;
 typedef struct {uint8_t *buffer;size_t capacity,length;bool overflow;} starter_jpeg_collector_t;
 static atomic_uint s_mode,s_generation,s_video_sent,s_jpeg_deadline_misses;
 static atomic_bool s_video_refresh_requested, s_call_video;
+static bool starter_media_camera_available(void){return true;}
 static bool invalidate_during_encode, disable_during_encode, stopped;
 static atomic_uint_fast32_t s_jpeg_max_encode_us;
 static uint8_t s_jpeg_buffer[JPEG_BUFFER_BYTES];

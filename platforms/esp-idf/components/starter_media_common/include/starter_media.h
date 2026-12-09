@@ -227,6 +227,9 @@ void starter_media_audio_capture_status(size_t *bytes, uint32_t *frames,
                                         bool *armed, uint32_t *reason);
 size_t starter_media_audio_capture_read(size_t offset, void *out, size_t capacity);
 #endif
+/** S3: true after a supported camera and its video worker start successfully. */
+bool starter_media_camera_available(void);
+
 /** Select call video before starting a confirmed media session. */
 void starter_media_set_call_video(bool video);
 #if CONFIG_IDF_TARGET_ESP32P4

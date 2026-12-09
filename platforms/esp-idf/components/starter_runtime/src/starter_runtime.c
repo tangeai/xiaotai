@@ -1381,8 +1381,27 @@ static void request_device_profile(void)
         "\"up_audio_mt\":\"alaw\",\"down_audio_mt\":\"alaw\","
         "\"calling_timeout_sec\":30}}}";
 #endif
+#if CONFIG_IDF_TARGET_ESP32P4
+    const char *selected_profile = profile;
+#else
+    static const char audio_only_profile[] =
+        "{\"hardware\":{\"chip_model\":\"ESP32-S3\","
+        "\"board_model\":\"" XIAOTAI_BOARD_MODEL "\"},"
+        XIAOTAI_BUILD_NUMBER_FIELD
+        "\"firmware_family\":\"" XIAOTAI_FIRMWARE_FAMILY "\","
+        "\"firmware_version\":\"" XIAOTAI_PROFILE_VERSION "\",\"profiles\":{"
+        "\"stream\":{\"up_audio_streamid\":10,\"down_audio_streamid\":14,"
+        "\"up_audio_mt\":[\"alaw\"],\"down_audio_mt\":[\"alaw\"],"
+        "\"audio_rate\":8000,\"audio_channels\":1},"
+        "\"call\":{\"up_audio_mt\":[\"alaw\"],\"down_audio_mt\":[\"alaw\"],"
+        "\"audio_rate\":8000,\"audio_channels\":1},"
+        "\"voip\":{\"up_video_mt\":\"none\",\"down_video_mt\":\"none\","
+        "\"up_audio_mt\":\"alaw\",\"down_audio_mt\":\"alaw\","
+        "\"audio_rate\":8000,\"audio_channels\":1,\"calling_timeout_sec\":30}}}";
+    const char *selected_profile = starter_media_camera_available() ? profile : audio_only_profile;
+#endif
     esp_err_t err = platform_client_request_timeout(
-        PLATFORM_SERVICE_DEVICE, "/v1/device/profile", profile,
+        PLATFORM_SERVICE_DEVICE, "/v1/device/profile", selected_profile,
         10000U, voip_profile_response, NULL);
     if (err == ESP_OK) {
         s_voip_profile_inflight = true;
@@ -2944,7 +2963,7 @@ static void send_device_action_result(const cJSON *request_id,
 static bool call_video_for_request(const char *media, bool wechat)
 {
 #if !CONFIG_IDF_TARGET_ESP32P4
-    if (!wechat) return false;
+    if (!wechat || !starter_media_camera_available()) return false;
 #endif
     return (media != NULL && strcmp(media, "video") == 0) ||
            (wechat && (media == NULL || media[0] == '\0'));
@@ -3632,6 +3651,9 @@ static void handle_platform_signal(const runtime_event_t *event)
     s_call_wechat = wechat;
     s_call_video = wechat ? xiaotai_voip_room_uses_video(room_type)
                           : call_video_for_request(room_type, false);
+#if !CONFIG_IDF_TARGET_ESP32P4
+    s_call_video = s_call_video && starter_media_camera_available();
+#endif
 #if CONFIG_IDF_TARGET_ESP32P4
     s_call_camera_enabled = s_call_video;
     if (s_call_video) configure_remote_video_presentation(payload, wechat);

@@ -171,7 +171,7 @@ int main(void) {
         legacy_guard = "#if defined(XIAOTAI_PANEL_ILI9342C)"
         start = source.index(legacy_guard if legacy_guard in source else
                              "static const ili9341_lcd_init_cmd_t s_panel_init")
-        tables = source[start:source.index("esp_err_t szpi_board_display_init")]
+        tables = source[start:source.index("#if XIAOTAI_S3_PROBE_LCD_ID", start)]
         run_c(r'''
 #include <assert.h>
 #include <stddef.h>
@@ -223,6 +223,7 @@ int main(void) {
 typedef int esp_err_t;
 static bool s_voip_profile_inflight;
 static unsigned s_voip_profile_retry_at_ms;
+static bool starter_media_camera_available(void){return true;}
 static bool platform_client_ready(void){return true;}
 static bool platform_client_mqtt_connected(void){return true;}
 static unsigned now_ms(void){return 1;}
