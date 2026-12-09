@@ -7,20 +7,23 @@ UI = ROOT / 'platforms/esp-idf/components/starter_product/src/starter_product.c'
 class CallCameraFeedback(unittest.TestCase):
     def test_runtime_camera_changes_refresh_without_changing_call_state(self):
         source = UI.read_text()
-        start = source.index('        } else if (runtime_changed', source.index('    if (call_now) {'))
-        end = source.index('        /*', start)
+        page_gate = '    if (show_call_page) {'
+        start = source.index('        } else if (runtime_changed', source.index(page_gate))
+        end = source.index('\n    } else if (!call_now', start)
         branch = source[start + len('        } else '):end].rstrip()
         run_c(r'''
 #include <assert.h>
 #include <stdbool.h>
 #define CONFIG_IDF_TARGET_ESP32P4 1
 static bool runtime_changed,s_previous_call_camera_enabled=true,s_previous_call_microphone_muted;
+static bool show_call_page=true;
 static struct {bool call_camera_enabled,call_microphone_muted;} product={true,false};
 static int runtime,refreshes;
 static bool shown_camera;
 static void refresh_call_controls(int r,void *p){refreshes++;shown_camera=product.call_camera_enabled;}
 static void tick(void){
-''' + branch + r'''
+''' + page_gate + '\n' + branch + r'''
+    }
 }
 int main(void){
  (void)s_previous_call_camera_enabled;
@@ -32,6 +35,7 @@ int main(void){
  product.call_microphone_muted=true;tick();assert(refreshes==3);
  s_previous_call_microphone_muted=true;tick();assert(refreshes==3);
  runtime_changed=true;tick();assert(refreshes==4);
+ show_call_page=false;tick();assert(refreshes==4);
 }
 ''')
 
