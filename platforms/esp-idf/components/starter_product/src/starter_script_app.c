@@ -1038,6 +1038,21 @@ static lua_app_result_t open_startup_app(void)
 
 #include "starter_script_trial.inc"
 
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+static void publish_checkpoint_scene_startup(unsigned free_before,unsigned largest,unsigned caps)
+{
+    const lua_app_result_t result=s_load_result;
+    const uint32_t entry=s_startup_input.entry;
+    s_load_done=now_us(NULL);
+    s_last_load=s_vm.engine.load;
+    publish_startup();
+    /* A diagnostic can wait on the console or heap lock. The UI must be
+     * able to consume READY while either is busy. */
+    ESP_LOGI(TAG,"script-scene-admission result=%s plan-bytes=%zu internal-before=%u largest-before=%u internal-after=%zu entry=%" PRIu32,
+        lua_app_result_name(result),sizeof(s_checkpoint_plan),free_before,largest,heap_caps_get_free_size(caps),entry);
+}
+#endif
+
 static void script_loader(void *unused)
 {
     (void)unused;
@@ -1084,17 +1099,15 @@ static void script_loader(void *unused)
             s_load_result=prepare_checkpoint_scene(&s_vm.engine,&s_load_program,
                 &input,s_startup_input.words,&s_checkpoint_proposal,&s_prepared_frame,
                 s_vm.engine.deadline_us,loader_canceled,&s_checkpoint_startup);
-            ESP_LOGI(TAG,"script-scene-admission result=%s plan-bytes=%zu internal-before=%u largest-before=%u internal-after=%zu",
-                lua_app_result_name(s_load_result),sizeof(s_checkpoint_plan),free_before,largest,
-                heap_caps_get_free_size(caps));
+            publish_checkpoint_scene_startup(free_before,largest,caps);
 #else
             s_load_result=prepare_checkpoint_pair(&s_vm.engine,&s_checkpoint_renderer,&s_load_program,
                 &input,s_startup_input.words,&s_checkpoint_proposal,&s_prepared_frame,
                 s_vm.engine.deadline_us,loader_canceled,&s_checkpoint_startup);
-#endif
             s_load_done=now_us(NULL);
             s_last_load=s_vm.engine.load;
             publish_startup();
+#endif
             continue;
         }
 #endif

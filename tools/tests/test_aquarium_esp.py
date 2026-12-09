@@ -7,6 +7,39 @@ from test_s3_product_regressions import function, run_c
 ROOT=Path(__file__).resolve().parents[2]
 
 class AquariumEspTest(unittest.TestCase):
+    def test_scene_ready_is_released_before_blocking_admission_log(self):
+        source=(ROOT/'platforms/esp-idf/components/starter_product/src/starter_script_app.c').read_text()
+        run_c(r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <inttypes.h>
+#include <stddef.h>
+typedef int lua_app_result_t;
+static uint64_t now=93000,s_load_done;
+static unsigned s_last_load,s_checkpoint_plan;
+static lua_app_result_t s_load_result;
+static struct {unsigned entry;} s_startup_input={1};
+static struct {struct {unsigned load;} engine;} s_vm={{7}};
+static bool ready;
+static uint64_t now_us(void *p) { return now; }
+static const char *lua_app_result_name(lua_app_result_t r) { return "ok"; }
+static size_t heap_caps_get_free_size(unsigned caps) { return caps; }
+static void publish_startup(void) { assert(s_last_load==7); ready=true; }
+static void log_admission(const char *format, ...)
+{
+    assert(ready && s_load_done==93000);
+    now+=21630;
+}
+#define ESP_LOGI(tag,...) log_admission(__VA_ARGS__)
+''' + function(source,"publish_checkpoint_scene_startup") + r'''
+int main(void)
+{
+    publish_checkpoint_scene_startup(27771,10752,27763);
+    assert(ready && now==114630 && s_load_done+42867<150000);
+}
+''')
+
     def test_first_aquarium_entry_waits_for_local_bootstrap_once(self):
         source=(ROOT/'platforms/esp-idf/components/starter_product/src/starter_aquarium_ui.inc').read_text()
         run_c(r'''
