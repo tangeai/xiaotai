@@ -127,6 +127,8 @@ def test_ack():
 typedef enum { CALL_RING_NONE, CALL_RING_OUTGOING, CALL_RING_INCOMING, CALL_RING_AI_ACK } call_ring_kind_t;
 typedef struct { int64_t expires_ms; bool male; uint32_t expected_session, playback_epoch, wake_token; } ai_ack_t;
 static atomic_uint s_call_ring_kind;
+static atomic_bool s_reduced_feedback_tone;
+static void play_reduced_feedback_tone(void) { assert(!"unexpected feedback tone"); }
 static void *s_ai_ack_queue = (void *)1;
 static bool pending;
 static ai_ack_t request;
