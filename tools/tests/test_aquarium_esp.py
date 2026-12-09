@@ -1215,6 +1215,30 @@ int main(void){
 '''
         run_c(code)
 
+    def test_connected_call_first_frame_survives_captured_dispatch_wait(self):
+        app = (ROOT / 'platforms/esp-idf/components/starter_product/src/starter_script_app.c').read_text()
+        run_c(r'''
+#include <assert.h>
+#include "xiaotai_script_engine.h"
+''' + ''.join(function(app, name) for name in ('scene_startup_wait_us', 'scene_startup_worker_deadline')) + r'''
+static bool publishes(bool active_call, uint64_t dispatched, uint64_t prepared, uint64_t observed)
+{
+    const uint64_t wall_budget = scene_startup_wait_us(active_call);
+    return prepared < scene_startup_worker_deadline(0, dispatched, wall_budget) &&
+           observed < wall_budget;
+}
+int main(void)
+{
+    /* Device-clock offsets from build.296, caller and callee respectively. */
+    assert(publishes(true, 103300, 158212, 241771));
+    assert(publishes(true, 137650, 175749, 263412));
+    assert(!publishes(false, 103300, 158212, 241771));
+    assert(!publishes(true, 100000, 250000, 260000));
+    assert(!publishes(true, 299900, 300000, 300000));
+    assert(!publishes(true, 130000, 190000, 300000));
+}
+''', include_dirs=[ROOT / 'product/include'])
+
     def test_lua_only_boot_uses_bundled_checkpoint_with_previous_valid_install(self):
         app = (ROOT / 'platforms/esp-idf/components/starter_product/src/starter_script_app.c').read_text()
         run_c(r'''

@@ -551,6 +551,22 @@ static uint64_t startup_wait_us(void)
 }
 #include "starter_script_save.inc"
 
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+static uint64_t scene_startup_wait_us(bool active_call)
+{
+    /* Starting an aquarium after TiRTC connects competes with initial media
+     * work. Bound the complete cold load with the existing startup window. */
+    return active_call ? SCRIPT_LOAD_WAIT_US : SCRIPT_PUBLISH_US;
+}
+
+static uint64_t scene_startup_worker_deadline(uint64_t queued, uint64_t started, uint64_t budget)
+{
+    const uint64_t wall_deadline = queued + budget;
+    const uint64_t execution_deadline = started + SCRIPT_PUBLISH_US;
+    return wall_deadline < execution_deadline ? wall_deadline : execution_deadline;
+}
+#endif
+
 static bool load_default_package(script_record_t *record)
 {
 #ifdef CONFIG_STARTER_AQUARIUM_LUA_ONLY
@@ -1277,6 +1293,10 @@ static void script_loader(void *unused)
         s_vm.engine.load=(script_load_stats_t){0};
         s_vm.engine.is_canceled=loader_canceled;
         s_vm.engine.deadline_us=s_load_queued+startup_wait_us();
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+        if (s_checkpoint_entry)
+            s_vm.engine.deadline_us=scene_startup_worker_deadline(s_load_queued,start,startup_wait_us());
+#endif
         if (start>=s_vm.engine.deadline_us) s_load_result=LUA_APP_EXPIRED;
 #ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
         else if (s_route==SCRIPT_COMPANION && free_before>=12288U && largest>=4096U &&
@@ -1685,7 +1705,9 @@ bool starter_script_attach(starter_script_route_t route, lv_obj_t *canvas,
         s_program.engine==SCRIPT_HOST_LUA?SCRIPT_SOURCE_COLD_WAIT_US:550000U;
 #ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
 #ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
-    if (s_checkpoint_entry) s_startup_limit_us=SCRIPT_PUBLISH_US;
+    if (s_checkpoint_entry)
+        s_startup_limit_us=scene_startup_wait_us(
+            starter_runtime_status_snapshot().state==STARTER_RUNTIME_CALL_ACTIVE);
 #else
     if (s_checkpoint_entry) s_startup_limit_us=SCRIPT_LOAD_WAIT_US;
 #endif
@@ -1799,7 +1821,11 @@ static bool finish_startup(void)
     const uint64_t observed=now_us(NULL);
     if (observed-s_started_us>=startup_wait_us()) {
 #ifdef CONFIG_STARTER_AQUARIUM_LUA_ONLY
-        ESP_LOGW(TAG,"script-load waited too long for renderer, stage=%u",stage);
+        const char *waiting_for = stage == SCRIPT_LOADER_IDLE ? "save" :
+            stage == SCRIPT_LOADER_QUEUED ? "dispatch" :
+            stage == SCRIPT_LOADER_READY ? "publication" : "worker";
+        ESP_LOGW(TAG, "script-startup timeout entry=%" PRIu32 " waiting-for=%s stage=%u budget-us=%" PRIu64,
+                 s_script_entry, waiting_for, stage, startup_wait_us());
 #else
         ESP_LOGW(TAG,"script-load waited too long for renderer, keeping native stage=%u",stage);
 #endif
