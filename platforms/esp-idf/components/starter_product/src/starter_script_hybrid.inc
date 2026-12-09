@@ -46,12 +46,14 @@ static void scene2d_log_periodic_stats(uint64_t now)
     const unsigned int_caps = MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL;
     const unsigned ps_caps = MALLOC_CAP_8BIT | MALLOC_CAP_SPIRAM;
     ESP_LOGI(TAG, "script-scene2d-stats steps=%" PRIu32 " fps=%u.%u gap-max-us=%" PRIu32
-             " lua-commits=%" PRIu32 " lua-late=%" PRIu32 " reopens=%" PRIu32 " reopen-fails=%" PRIu32
+             " draw-max-us=%" PRIu32 " lua-commits=%" PRIu32 " lua-late=%" PRIu32
+             " reopens=%" PRIu32 " reopen-fails=%" PRIu32
              " lua-cpu-max-us=%" PRIu32 " cpu-missing=%" PRIu32
              " phase=%u mic=%u state0=%" PRId32 " state1=%" PRId32
              " internal-free=%zu internal-largest=%zu internal-min=%zu psram-free=%zu",
              s_steps, (unsigned)(fps_x10 / 10U), (unsigned)(fps_x10 % 10U),
-             s_scene2d_window_gap_max_us, s_scene2d.lua_commits, s_scene2d.lua_late_discards,
+             s_scene2d_window_gap_max_us, s_frame_profile.draw_max_us,
+             s_scene2d.lua_commits, s_scene2d.lua_late_discards,
              s_scene2d_reopens, s_scene2d_reopen_fails,
              s_frame_profile.cpu_max_us, s_frame_profile.missing,
              (unsigned)s_input.phase, (unsigned)s_input.mic, s_words[0], s_words[1],
@@ -65,7 +67,7 @@ static void scene2d_log_periodic_stats(uint64_t now)
 static void scene2d_render_host_frame(uint64_t now)
 {
     if (!s_has_frame || s_script_paused || !s_scene2d.initialized) return;
-    if (s_scene2d.last_host_frame_us && now - s_scene2d.last_host_frame_us < SCRIPT_MIN_UPDATE_US)
+    if (s_scene2d.last_host_frame_us && now - s_scene2d.last_host_frame_us < SCENE2D_HOST_MIN_FRAME_US)
         return;
     const uint32_t now_ms = (uint32_t)(((now - s_started_us) / 1000U) % INT32_MAX);
     lua_app_checkpoint_t interp;
@@ -115,7 +117,7 @@ static void scene2d_receive_lua_tick(uint64_t now)
     const bool same_intent = input->intent == s_input.intent;
     const bool same_consent = input->consent == s_input.consent;
     const bool mixed = request.ticket && s_prepared_frame.send;
-    const bool cpu_ok = timing->has_cpu && timing->cpu_us <= SCRIPT_WORK_CPU_US;
+    const bool cpu_ok = timing->has_cpu && timing->cpu_us <= SCENE2D_LUA_CPU_US;
 
     if (scope_ok && !s_script_paused && result == LUA_APP_OK && on_time && cpu_ok &&
         same_touch && same_intent && same_consent && !mixed &&

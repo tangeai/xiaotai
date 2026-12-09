@@ -16,10 +16,14 @@ enum {
     SCENE2D_MAX_EVENTS       = 16U,
     SCENE2D_MAX_TIMERS       = 4U,
     SCENE2D_IDLE_TICK_MS     = 125U, /* 8 Hz default Lua logic tick (5-10 Hz) */
-    SCENE2D_BUSY_TICK_MS     = 200U, /* 5 Hz lower Lua logic tick under call/load */
+    SCENE2D_BUSY_TICK_MS     = 250U, /* 4 Hz lower Lua logic tick under call/load */
     SCENE2D_MIN_TICK_MS      = 100U,
     SCENE2D_MAX_TICK_MS      = 250U,
     SCENE2D_EXTRAP_MAX_MS    = 600U,
+    SCENE2D_BLEND_MS         = 180U, /* Smooth snapshot reconciliation window */
+    SCENE2D_HOST_MIN_FRAME_US = 25000U, /* Avoid 33ms LVGL timer aliasing skips */
+    SCENE2D_LUA_CPU_US       = 15000U, /* Async logic-lane runaway CPU cap */
+    SCENE2D_LUA_WALL_US      = 1000000U, /* Async logic-lane wall deadline under audio preemption */
 };
 
 typedef enum {
@@ -152,6 +156,7 @@ typedef struct {
     int16_t min_x, min_y, max_x, max_y;
     int32_t vx_q8, vy_q8;
     int32_t last_x, last_y;
+    int32_t err_x_q8, err_y_q8;
 } scene2d_word_track_t;
 
 typedef struct {

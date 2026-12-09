@@ -254,8 +254,10 @@ lua_app_result_t script_engine_checkpoint_step(script_engine_t *engine,const lua
     if (!engine || engine->language!=SCRIPT_HOST_LUA || !committed || committed==proposal ||
         !input || !saved || !frame || !timing || engine->checkpoint_role==LUA_APP_CHECKPOINT_LEGACY)
         return LUA_APP_INVALID;
-    const unsigned quota=engine->checkpoint_cpu_us && engine->checkpoint_cpu_us<SCRIPT_WORK_CPU_US
-        ? engine->checkpoint_cpu_us:SCRIPT_WORK_CPU_US;
+    const unsigned quota=engine->async_cpu_us
+        ? engine->async_cpu_us
+        : (engine->checkpoint_cpu_us && engine->checkpoint_cpu_us<SCRIPT_WORK_CPU_US
+            ? engine->checkpoint_cpu_us:SCRIPT_WORK_CPU_US);
     const lua_app_result_t result=timed_step(engine,input,saved,frame,script_frame_commit_deadline(deadline),
         deadline,engine->is_canceled,quota,quota,true,false,timing,committed,proposal);
     timing->render_cpu_aborted=result==LUA_APP_CPU_TIME &&

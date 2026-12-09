@@ -417,15 +417,34 @@ void scene2d_commit_words(scene2d_runtime_t *rt, const lua_app_checkpoint_t *com
 {
     if (!rt || !committed) return;
     const uint32_t dt_ms = rt->has_word_snapshot && now_ms >= rt->curr_snap_ms ? now_ms - rt->curr_snap_ms : 0;
+    const uint32_t prev_extrap = dt_ms > SCENE2D_EXTRAP_MAX_MS ? SCENE2D_EXTRAP_MAX_MS : dt_ms;
     for (unsigned i = 0; i < 2U; ++i) {
         scene2d_word_track_t *tr = &rt->tracks[i];
         if (!tr->active) continue;
         const int32_t nx = committed->words[tr->x_word], ny = committed->words[tr->y_word];
         if (rt->has_word_snapshot && tr->last_x > 0 && nx > 0) {
-            tr->vx_q8 = compute_track_vel_q8(tr->last_x, nx, dt_ms);
-            tr->vy_q8 = compute_track_vel_q8(tr->last_y, ny, dt_ms);
+            /* Compute where the C host was currently displaying this track so
+             * the new Lua snapshot blends smoothly without snapping backwards. */
+            const int32_t rem_blend = dt_ms < SCENE2D_BLEND_MS ? (int32_t)(SCENE2D_BLEND_MS - dt_ms) : 0;
+            const int32_t old_err_x = (int32_t)(((int64_t)tr->err_x_q8 * rem_blend) / SCENE2D_BLEND_MS);
+            const int32_t old_err_y = (int32_t)(((int64_t)tr->err_y_q8 * rem_blend) / SCENE2D_BLEND_MS);
+            const int32_t disp_x_q8 = (tr->last_x << 8) +
+                (int32_t)(((int64_t)tr->vx_q8 * prev_extrap) / 1000LL) + old_err_x;
+            const int32_t disp_y_q8 = (tr->last_y << 8) +
+                (int32_t)(((int64_t)tr->vy_q8 * prev_extrap) / 1000LL) + old_err_y;
+            const int32_t ex = disp_x_q8 - (nx << 8);
+            const int32_t ey = disp_y_q8 - (ny << 8);
+            const int32_t max_err = 32 << 8;
+            tr->err_x_q8 = (ex > max_err || ex < -max_err) ? 0 : ex;
+            tr->err_y_q8 = (ey > max_err || ey < -max_err) ? 0 : ey;
+
+            const int32_t mvx = compute_track_vel_q8(tr->last_x, nx, dt_ms);
+            const int32_t mvy = compute_track_vel_q8(tr->last_y, ny, dt_ms);
+            tr->vx_q8 = tr->vx_q8 ? ((tr->vx_q8 * 3 + mvx) / 4) : mvx;
+            tr->vy_q8 = tr->vy_q8 ? ((tr->vy_q8 * 3 + mvy) / 4) : mvy;
         } else {
             tr->vx_q8 = tr->vy_q8 = 0;
+            tr->err_x_q8 = tr->err_y_q8 = 0;
         }
         tr->last_x = nx;
         tr->last_y = ny;
@@ -455,6 +474,7 @@ void scene2d_synthesize_words(const scene2d_runtime_t *rt, uint32_t now_ms, lua_
 
     const uint32_t elapsed_ms = now_ms >= rt->curr_snap_ms ? now_ms - rt->curr_snap_ms : 0;
     const uint32_t extrap_ms = elapsed_ms > SCENE2D_EXTRAP_MAX_MS ? SCENE2D_EXTRAP_MAX_MS : elapsed_ms;
+    const int32_t rem_blend = elapsed_ms < SCENE2D_BLEND_MS ? (int32_t)(SCENE2D_BLEND_MS - elapsed_ms) : 0;
     out->words[rt->clock_word] = (int32_t)now_ms;
 
     for (unsigned i = 0; i < 2U; ++i) {
@@ -463,8 +483,12 @@ void scene2d_synthesize_words(const scene2d_runtime_t *rt, uint32_t now_ms, lua_
         int32_t dir = out->words[tr->dir_word] >= 0 ? 1 : -1;
         int32_t vx = tr->vx_q8;
         if (!vx && i == 0 && elapsed_ms > 200U) vx = dir * (18 * 256);
-        const int32_t dx = (int32_t)(((int64_t)vx * extrap_ms) / (1000LL * 256LL));
-        const int32_t dy = (int32_t)(((int64_t)tr->vy_q8 * extrap_ms) / (1000LL * 256LL));
+        const int32_t blend_x_q8 = (int32_t)(((int64_t)tr->err_x_q8 * rem_blend) / SCENE2D_BLEND_MS);
+        const int32_t blend_y_q8 = (int32_t)(((int64_t)tr->err_y_q8 * rem_blend) / SCENE2D_BLEND_MS);
+        const int32_t dx_q8 = (int32_t)(((int64_t)vx * extrap_ms) / 1000LL) + blend_x_q8;
+        const int32_t dy_q8 = (int32_t)(((int64_t)tr->vy_q8 * extrap_ms) / 1000LL) + blend_y_q8;
+        const int32_t dx = (dx_q8 >= 0 ? (dx_q8 + 128) : (dx_q8 - 128)) / 256;
+        const int32_t dy = (dy_q8 >= 0 ? (dy_q8 + 128) : (dy_q8 - 128)) / 256;
         out->words[tr->x_word] = bounce_track(out->words[tr->x_word] + dx, tr->min_x, tr->max_x, &dir);
         out->words[tr->y_word] = clamp_i32(out->words[tr->y_word] + dy, tr->min_y, tr->max_y);
         out->words[tr->dir_word] = dir;

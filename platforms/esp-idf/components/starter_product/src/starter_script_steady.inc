@@ -56,7 +56,11 @@ static void queue_steady_frame(uint64_t now)
     job->scope=(script_frame_scope_t){++s_frame_sequence,s_script_entry,
                                     s_cached[s_route].generation,runtime.session_generation};
     job->queued=now;
+#ifdef CONFIG_STARTER_SCRIPT_HYBRID_AQUARIUM
+    job->deadline=now+(s_checkpoint_entry?SCENE2D_LUA_WALL_US:SCRIPT_PUBLISH_US);
+#else
     job->deadline=now+SCRIPT_PUBLISH_US;
+#endif
 #ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
     job->checkpoint_job=s_checkpoint_entry;
 #ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
@@ -64,7 +68,11 @@ static void queue_steady_frame(uint64_t now)
 #endif
     if (job->checkpoint_job && !job->scope.sequence) job->scope.sequence=++s_frame_sequence;
     job->render_only=job->has_touch=false;
+#ifdef CONFIG_STARTER_SCRIPT_HYBRID_AQUARIUM
+    job->cpu_remaining=s_checkpoint_entry?SCENE2D_LUA_CPU_US:SCRIPT_WORK_CPU_US;
+#else
     job->cpu_remaining=SCRIPT_WORK_CPU_US;
+#endif
 #endif
     memcpy(job->words,s_words,sizeof(job->words));
     if (s_pause_pending) {

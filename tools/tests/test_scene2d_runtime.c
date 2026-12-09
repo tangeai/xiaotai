@@ -344,11 +344,103 @@ static void test_vm_closed_reopen_recovery(const char *business_luac, const char
            rt.lua_commits);
 }
 
+static uint64_t s_jitter_cpu_us = 0;
+static uint64_t jitter_cpu_us(void *ctx)
+{
+    (void)ctx;
+    s_jitter_cpu_us += 2200ULL; /* Accumulates ~6.6 ms CPU over 3 reads (> 6 ms, < 15 ms) */
+    return s_jitter_cpu_us;
+}
+
+static void test_smooth_blend_and_async_budget(const char *business_luac)
+{
+    /* 1) Verify smooth reconciliation: zero backward snap when a new Lua
+     *    snapshot arrives behind the extrapolated host display position. */
+    scene2d_runtime_t rt;
+    scene2d_init(&rt, SCENE2D_IDLE_TICK_MS, SCENE2D_BUSY_TICK_MS);
+    scene2d_bind_word_track(&rt, 0, 1, 2, 3, 38, 14, 266, 154);
+    scene2d_bind_word_clock(&rt, 4, 8, 10, 450U);
+
+    lua_app_checkpoint_t s0 = {.version = LUA_APP_CHECKPOINT_VERSION};
+    s0.words[1] = 100; s0.words[2] = 80; s0.words[3] = 1;
+    scene2d_commit_words(&rt, &s0, 0);
+
+    lua_app_checkpoint_t s1 = s0;
+    s1.words[1] = 110; /* +10 px in 200 ms -> vx = +50 px/s */
+    scene2d_commit_words(&rt, &s1, 200);
+
+    /* At t=400 ms, host extrapolates forward to ~120 px */
+    lua_app_checkpoint_t before_snap = {0};
+    scene2d_synthesize_words(&rt, 400, &before_snap);
+    assert(before_snap.words[1] >= 118);
+
+    /* New Lua snapshot arrives at t=400 ms with x=114 (6 px behind display!) */
+    lua_app_checkpoint_t s2 = s1;
+    s2.words[1] = 114;
+    scene2d_commit_words(&rt, &s2, 400);
+
+    /* Immediately after commit (t=400 ms), host must NOT snap backwards to 114 */
+    lua_app_checkpoint_t after_snap = {0};
+    scene2d_synthesize_words(&rt, 400, &after_snap);
+    assert(after_snap.words[1] >= before_snap.words[1] - 1);
+
+    /* 2) Verify Plan B async logic-lane budget absorbs 6.6 ms CPU jitter and
+     *    250 ms audio preemption without closing/reopening the Lua VM. */
+    static char bbytes[8192];
+    FILE *fb = fopen(business_luac, "rb");
+    assert(fb);
+    size_t blen = fread(bbytes, 1, sizeof(bbytes), fb);
+    assert(blen > 0 && !fclose(fb));
+
+    lua_app_package_t pkg = {
+        .source = bbytes, .length = blen, .builtin_bytecode = true,
+        .engine = SCRIPT_HOST_LUA, .rtc = true, .permissions = SCRIPT_HOST_RTC,
+    };
+    script_engine_t eng = {
+        .checkpoint_role = LUA_APP_CHECKPOINT_BUSINESS,
+        .checkpoint_retain_clean_vm = true,
+        .async_cpu_us = SCENE2D_LUA_CPU_US,
+        .probe_cpu = mock_cpu,
+        .deadline_us = s_now_us + SCENE2D_LUA_WALL_US,
+    };
+    assert(script_engine_open(&eng, &pkg, mock_clock, NULL, NULL, NULL) == LUA_APP_OK);
+
+    int32_t saved[LUA_APP_SAVE_WORDS] = {6, 20112, 0, 0};
+    lua_app_checkpoint_t committed = {.version = LUA_APP_CHECKPOINT_VERSION};
+    lua_app_checkpoint_t proposal = {0};
+    lua_app_frame_t effects = {0};
+    script_frame_timing_t timing = {0};
+    lua_app_input_t start_in = {.x = -1, .y = -1, .remote = -1, .lifecycle = SCRIPT_START, .authorized = true};
+    assert(script_engine_checkpoint_step(&eng, &start_in, saved, &committed, &proposal, &effects,
+                                         s_now_us + SCENE2D_LUA_WALL_US, &timing) == LUA_APP_OK);
+    committed = proposal;
+
+    /* Simulate 6.6 ms CPU jitter under PSRAM contention + 250 ms audio preemption */
+    s_jitter_cpu_us = 0;
+    eng.probe_cpu = jitter_cpu_us;
+    s_wedge_clock_us = s_now_us;
+    s_wedge_clock_calls = 0;
+    eng.clock = wedge_clock_us;
+    eng.lua.clock = wedge_clock_us;
+    lua_app_input_t call_in = {.x = -1, .y = -1, .remote = -1, .lifecycle = SCRIPT_RESUME,
+                               .authorized = true, .phase = 4, .session = 2, .ms = 400};
+    lua_app_result_t r = script_engine_checkpoint_step(&eng, &call_in, saved, &committed, &proposal,
+                                                       &effects, s_wedge_clock_us + SCENE2D_LUA_WALL_US, &timing);
+    assert(r == LUA_APP_OK);
+    assert(eng.lua.vm != NULL); /* Zero VM close/reopen! */
+    assert(timing.has_cpu && timing.cpu_us <= SCENE2D_LUA_CPU_US);
+
+    script_engine_close(&eng);
+    printf("smooth blend & async budget: before=%d after=%d async_cpu_us=%llu vm_kept=ok\n",
+           before_snap.words[1], after_snap.words[1], (unsigned long long)timing.cpu_us);
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 4);
     test_car_game_reuse(argv[1]);
     test_aquarium_hybrid_and_exactly_once(argv[2], argv[3]);
     test_vm_closed_reopen_recovery(argv[2], argv[3]);
+    test_smooth_blend_and_async_budget(argv[2]);
     return 0;
 }

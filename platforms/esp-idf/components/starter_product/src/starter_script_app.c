@@ -1016,6 +1016,9 @@ static void step_checkpoint_worker(lua_app_input_t *input,bool sampled)
     engine->enter_vm=admit_steady_vm;
     engine->leave_vm=left_steady_vm;
     engine->checkpoint_cpu_us=quota;
+#ifdef CONFIG_STARTER_SCRIPT_HYBRID_AQUARIUM
+    engine->async_cpu_us=SCENE2D_LUA_CPU_US;
+#endif
 #ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
     /* This path selects only the exact bundled business bytecode. It keeps
      * its mutable application state in the checkpoint words, and effects
@@ -1043,6 +1046,9 @@ static void step_checkpoint_worker(lua_app_input_t *input,bool sampled)
 #endif
     engine->enter_vm=NULL;
     engine->leave_vm=NULL;
+#ifdef CONFIG_STARTER_SCRIPT_HYBRID_AQUARIUM
+    engine->async_cpu_us=0;
+#endif
 #ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
     engine->checkpoint_retain_clean_vm=false;
 #endif

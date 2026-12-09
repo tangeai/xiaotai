@@ -20,6 +20,8 @@ typedef struct {
     lua_app_checkpoint_role_t checkpoint_role;
     unsigned checkpoint_cpu_us; /* zero uses the ordinary worker limit */
     unsigned checkpoint_reopen_cpu_us;
+    /* Optional async logic-lane runaway CPU cap (0 = clamp to SCRIPT_WORK_CPU_US). */
+    unsigned async_cpu_us;
     /* Only for a verified checkpoint role whose persistent Lua state is
      * confined to the words supplied by the host on each call. */
     bool checkpoint_retain_clean_vm;
