@@ -275,7 +275,7 @@ typedef struct {unsigned source;bool has_remark;char name[65],id[65];} starter_p
 static struct {unsigned contact_count;starter_product_contact_t contacts[2];} s_product_snapshot;
 static aquarium_t s_aqua;
 static aquarium_view_t s_aqua_view;
-static bool s_aqua_open=true,s_aqua_visible;
+static bool s_aqua_open=true,s_aqua_visible,s_call_outgoing;
 static uint32_t s_aqua_offer_sequence=17,s_aqua_offer_page,s_aqua_view_page;
 static uint32_t s_aqua_page;
 #define atomic_load(p) (*(p))
@@ -1247,6 +1247,42 @@ int main(void)
     assert(!scene_startup_retry_allowed(false, false, LUA_APP_EXPIRED, false));
 }
 ''', include_dirs=[ROOT / 'product/include'])
+
+    def test_aquarium_cold_start_retries_only_its_call_scope_changes(self):
+        app = (ROOT / 'platforms/esp-idf/components/starter_product/src/starter_script_app.c').read_text()
+        run_c(r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+typedef enum {
+    STARTER_RUNTIME_WAITING, STARTER_RUNTIME_AI_ACTIVE, STARTER_RUNTIME_CALL_INCOMING,
+    STARTER_RUNTIME_CALL_CONNECTING, STARTER_RUNTIME_CALL_ACTIVE,
+} starter_runtime_state_t;
+''' + ''.join(function(app, name) for name in
+              ('scene_startup_call_state', 'scene_startup_call_scope_changed')) + r'''
+int main(void)
+{
+    /* 31201's first dial was retired by the cloud before its frame could publish. */
+    assert(scene_startup_call_scope_changed(STARTER_RUNTIME_CALL_CONNECTING, 2,
+                                           STARTER_RUNTIME_WAITING, 2));
+    /* A cold callee may accept while its waiting-page frame is preparing. */
+    assert(scene_startup_call_scope_changed(STARTER_RUNTIME_WAITING, 1,
+                                           STARTER_RUNTIME_CALL_CONNECTING, 2));
+    assert(scene_startup_call_scope_changed(STARTER_RUNTIME_WAITING, 1,
+                                           STARTER_RUNTIME_CALL_ACTIVE, 2));
+    assert(scene_startup_call_scope_changed(STARTER_RUNTIME_CALL_CONNECTING, 2,
+                                           STARTER_RUNTIME_CALL_ACTIVE, 2));
+    /* A hot callee with no transition needs no cold retry. */
+    assert(!scene_startup_call_scope_changed(STARTER_RUNTIME_CALL_ACTIVE, 2,
+                                            STARTER_RUNTIME_CALL_ACTIVE, 2));
+    assert(!scene_startup_call_scope_changed(STARTER_RUNTIME_CALL_CONNECTING, 2,
+                                            STARTER_RUNTIME_CALL_ACTIVE, 3));
+    assert(!scene_startup_call_scope_changed(STARTER_RUNTIME_WAITING, 1,
+                                            STARTER_RUNTIME_CALL_ACTIVE, 4));
+    assert(!scene_startup_call_scope_changed(STARTER_RUNTIME_CALL_CONNECTING, 2,
+                                            STARTER_RUNTIME_AI_ACTIVE, 3));
+}
+''')
 
     def test_lua_only_boot_uses_bundled_checkpoint_with_previous_valid_install(self):
         app = (ROOT / 'platforms/esp-idf/components/starter_product/src/starter_script_app.c').read_text()

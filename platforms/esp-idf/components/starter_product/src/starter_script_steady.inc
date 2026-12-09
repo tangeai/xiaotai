@@ -548,7 +548,8 @@ static bool checkpoint_can_abandon(void)
 static bool checkpoint_disposable_state(const app_frame_t *frame)
 {
     enum { FISH_X=1, FISH_FACING=3, CLOCK_MS=4, AGE_CARRY=5, FISH_AGE=7, FIRST_PELLET=8, LAST_PELLET=10,
-           FIRST_DRAW_WORD=41, LAST_DRAW_WORD=46, SAVED_AGE=1 };
+           FIRST_DRAW_WORD=41, LAST_DRAW_WORD=46, FIRST_VISIT_DRAW_WORD=52, LAST_VISIT_DRAW_WORD=57,
+           SAVED_AGE=1 };
     const lua_app_checkpoint_t *proposal=&s_checkpoint_proposal,*live=&s_checkpoint_scene;
     if (proposal->version!=LUA_APP_CHECKPOINT_VERSION || live->version!=proposal->version)
         return false;
@@ -557,7 +558,8 @@ static bool checkpoint_disposable_state(const app_frame_t *frame)
         no_feed=no_feed && !live->words[i] && !proposal->words[i];
     for (unsigned i=0;i<LUA_APP_CHECKPOINT_WORDS;++i) {
         if (proposal->words[i]==live->words[i] || i==CLOCK_MS || i==AGE_CARRY || i==FISH_AGE ||
-            (no_feed && i>=FISH_X && i<=FISH_FACING) || (i>=FIRST_DRAW_WORD && i<=LAST_DRAW_WORD))
+            (no_feed && i>=FISH_X && i<=FISH_FACING) || (i>=FIRST_DRAW_WORD && i<=LAST_DRAW_WORD) ||
+            (i>=FIRST_VISIT_DRAW_WORD && i<=LAST_VISIT_DRAW_WORD))
             continue;
         return false;
     }

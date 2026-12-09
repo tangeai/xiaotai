@@ -8,8 +8,8 @@ local function wave(t,p)
   local n=t%p
   return n<h and n or p-n
 end
--- Version 1 checkpoint words. The first 41 are business state, the
--- rest are values for rendering the committed step.
+-- Checkpoint words 48–54 identify the fish, the shared habitat, and arrival.
+-- Words 55–58 carry the displayed positions and directions during crossing.
 if host.checkpoint_role == 2 then
 local rect,batch=host.rect,host.rect_batch
 local template,layer=host.rect_template,host.rect_layer
@@ -69,7 +69,7 @@ return function(w)
   for i=1,4 do
     rect((i*67+bx)%290,120-(by+i*13)%80,3+i%2,4,0x3e7791,true)
   end
-  fish(w[2],w[3],w[4],progress,bx,visiting,1)
+  fish(w[55],w[3],w[56],progress,bx,visiting,1)
   for i=9,11 do
     local f=w[i]
     if f~=0 then rect((f&511)-2,(f>>9)-2,5,5,0xffd28a,true) end
@@ -78,8 +78,8 @@ return function(w)
     local f=w[32]
     rect((f&511)-2,(f>>9)-2,5,5,0x91edcc,true)
   end
-  if w[38]~=0 and visible then
-    fish(w[38],w[39],w[40],w[41],bx,not guest,3)
+  if w[57]~=0 and visible then
+    fish(w[57],w[39],w[58],w[41],bx,not guest,3)
   end
   batch(22,176,68,4,0x1c414a,true,22,176,8+progress,4,0xffd28a,true)
 end,1
@@ -92,8 +92,17 @@ local function send(w,kind,payload)
   host.send(0x40000000 | kind<<28 | w[20]<<20 | payload)
 end
 
-local function receive(w,word,guest,ms)
-  if word==nil or word<0x40000000 or word>0x7fffffff then return end
+local function receive(w,word,guest,ms,role)
+  if not word then return end
+  -- The optional appearance word is outside the legacy motion/scene range.
+  if role~=0 and word>>25==16 then
+    local species,progress=word&3,(word>>2)&63
+    if species>2 or progress>60 then return end
+    if w[48]==0 then w[51],w[59]=ms,w[2] end
+    w[41],w[48],w[49],w[50]=progress,species+1,(word>>8)&1023,(word>>18)&127
+    return
+  end
+  if word>>30~=1 then return end
   local kind=(word>>28)&3
   if kind==1 and not guest or kind==3 and guest then return end
   local seq=(word>>20)&255
@@ -113,7 +122,7 @@ local function receive(w,word,guest,ms)
     w[38]=clamp((pl&255)*2,38,266)
     w[39]=clamp(((pl>>8)&127)*2,14,154)
     w[40]=((pl>>15)&1)==1 and 1 or -1
-    w[41]=((pl>>16)&15)*4
+    if w[48]==0 then w[41]=((pl>>16)&15)*4 end
   else
     local id=(pl>>15)&31
     local dl=w[34]>0 and ((id-(w[34]-1))&31) or 1
@@ -127,7 +136,7 @@ end
 
 return function(w)
   local _,invite,call,mic,intent,token,receipt,status=host.rtc.state()
-  local ms,tx,ty,visit,wire,epoch,guest,ready=host.input()
+  local ms,tx,ty,visit,wire,epoch,guest,ready,seed,role=host.input()
   if not visit then epoch=0 end
   if epoch>=2147483648 then epoch=epoch-4294967296 end
   local progress,age_saved,pal=host.saved()
@@ -142,14 +151,15 @@ return function(w)
     end
     w[19],w[20],w[21]=epoch,0,0
     for i=22,41 do w[i]=0 end
+    for i=48,51 do w[i]=0 end
   end
-  if epoch~=0 then receive(w,wire,guest,ms) end
+  if epoch~=0 then receive(w,wire,guest,ms,role) end
   local visiting=guest and w[30]~=0
   local visible=not guest or visiting
   if epoch~=0 and visible and w[22]==0 then
     local vx=clamp(266-wave(ms//35,408),38,266)
     w[40]=vx<w[38] and -1 or 1
-    w[38],w[39],w[41]=vx,clamp(67+wave(ms//44,128),14,154),0
+    w[38],w[39]=vx,clamp(67+wave(ms//44,128),14,154)
   end
   if visiting and w[15]==0 then
     w[15],w[16],w[17],w[18]=w[2],w[3],w[4],w[7]
@@ -208,12 +218,32 @@ return function(w)
   local growth=clamp(age//86400+progress//20,0,15)
   local scene=pal | (age%86400>=43200 and 4 or 0) | growth<<3
   local shown=visiting and w[30]-1 or scene
+  -- The host provides the habitat. Each fish keeps the appearance and growth
+  -- last reported by its owning device. A call with an older peer stays local.
+  w[53],w[54]=seed%3+1,0
+  w[55],w[56],w[57],w[58]=x,w[4],w[38],w[40]
+  if w[48]~=0 then
+    local crossing=650
+    local elapsed=ms-w[51]
+    local arrival=clamp(elapsed-crossing,0,crossing)
+    if role==2 and elapsed<crossing then
+      w[55],w[56],w[57]=w[59]+(360-w[59])*elapsed//crossing,1,0
+    else
+      if role==2 then w[54],shown=w[49]+1,w[50] end
+      local slot=role==2 and 55 or 57
+      if arrival<crossing then
+        w[slot],w[slot+1]=360-(360-w[slot])*arrival//crossing,-1
+      end
+    end
+  end
   if intent and intent>0 then
     host.request(intent,token)
   elseif ready and epoch~=0 and visible then
     local round=(w[21]+1)%12
     w[21]=round
-    if not guest and ((w[31]~=scene+1 and round%3~=0) or round==0) then
+    if role~=0 and round%6==1 then
+      host.send(0x20000000 | (w[53]-1) | progress<<2 | (seed&1023)<<8 | scene<<18)
+    elseif role==0 and not guest and ((w[31]~=scene+1 and round%3~=0) or round==0) then
       send(w,1,scene)
     elseif guest and round%3==0 then
       send(w,3,shown)

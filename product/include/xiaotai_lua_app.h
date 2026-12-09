@@ -48,6 +48,8 @@ typedef struct {
     unsigned layout_epoch, gesture, pointer, key, lifecycle;
     int32_t pointer_x, pointer_y, event_value;
     unsigned platform_event, ai_state, local_audio, peer_audio;
+    uint32_t scene_seed;
+    unsigned standard_call_role;
 } lua_app_input_t;
 
 typedef struct {

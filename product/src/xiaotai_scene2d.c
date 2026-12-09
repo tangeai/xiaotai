@@ -840,9 +840,11 @@ bool scene2d_pack_load(scene2d_pack_t *pack, const uint8_t *data, size_t len, bo
     const uint8_t static_place_count = data[7];
     const uint8_t variant_count = data[8];
     const uint8_t dyn_rule_count = data[9];
+    const uint8_t environment_word = data[10];
     if (version != 1U || sprite_count > SCENE2D_MAX_ATLAS_SPRITES ||
         bg_band_count > SCENE2D_MAX_BG_BANDS || static_place_count > SCENE2D_MAX_STATIC_PLACES ||
-        dyn_rule_count > SCENE2D_MAX_DYN_RULES || variant_count == 0U)
+        dyn_rule_count > SCENE2D_MAX_DYN_RULES || variant_count == 0U || variant_count > 8U ||
+        environment_word > LUA_APP_CHECKPOINT_WORDS)
         return false;
 
     size_t off = 12U;
@@ -914,6 +916,9 @@ bool scene2d_pack_load(scene2d_pack_t *pack, const uint8_t *data, size_t len, bo
         };
         if ((unsigned)pack->dyn_rules[i].sprite_id + pack->dyn_rules[i].species_count > sprite_count)
             return false;
+        if (pack->dyn_rules[i].kind == SCENE2D_RULE_WORD_VARIANT &&
+            pack->dyn_rules[i].species_bias >= LUA_APP_CHECKPOINT_WORDS)
+            return false;
         off += 20U;
     }
 
@@ -922,6 +927,7 @@ bool scene2d_pack_load(scene2d_pack_t *pack, const uint8_t *data, size_t len, bo
     pack->bg_band_count = bg_band_count;
     pack->static_place_count = static_place_count;
     pack->dyn_rule_count = dyn_rule_count;
+    pack->environment_word = environment_word;
     pack->valid = true;
     return true;
 }
@@ -977,8 +983,18 @@ void scene2d_fb_blit_sprite(uint16_t *buf, int16_t w, int16_t h, const scene2d_a
     }
 }
 
+static uint32_t pack_environment_seed(const scene2d_pack_t *pack,
+                                      const lua_app_checkpoint_t *words)
+{
+    if (words && pack->environment_word) {
+        const int32_t choice = words->words[pack->environment_word - 1U];
+        if (choice > 0) return (uint32_t)(choice - 1);
+    }
+    return pack->seed;
+}
+
 static void bake_pack_background(uint16_t *dst, int16_t w, int16_t h, bool swap,
-                                 const scene2d_pack_t *pack)
+                                 const scene2d_pack_t *pack, uint8_t variant)
 {
     const scene2d_rect_t full = {0, 0, (int16_t)(w - 1), (int16_t)(h - 1)};
     memset(dst, 0, (size_t)w * (size_t)h * sizeof(uint16_t));
@@ -987,7 +1003,7 @@ static void bake_pack_background(uint16_t *dst, int16_t w, int16_t h, bool swap,
         const lua_app_shape_t band = {.x = 0, .y = b->y, .w = w, .h = b->h, .color = b->color};
         raster_shape_clipped(dst, w, h, swap, &band, full);
     }
-    const uint8_t vbit = (uint8_t)(1U << (pack->seed % pack->variant_count));
+    const uint8_t vbit = (uint8_t)(1U << variant);
     for (unsigned i = 0; i < pack->static_place_count; ++i) {
         const scene2d_static_place_t *p = &pack->static_places[i];
         if (!(p->variant_mask & vbit)) continue;
@@ -1000,14 +1016,22 @@ static uint8_t evaluate_pack_sprites(const scene2d_pack_t *pack, const lua_app_c
                                      uint32_t now_ms, scene2d_sprite_inst_t out[SCENE2D_MAX_DYN_SPRITES])
 {
     uint8_t count = 0;
-    const uint8_t vbit = (uint8_t)(1U << (pack->seed % pack->variant_count));
+    const uint32_t environment = pack_environment_seed(pack, words);
+    const uint8_t vbit = (uint8_t)(1U << (environment % pack->variant_count));
     for (unsigned i = 0; i < pack->dyn_rule_count && count < SCENE2D_MAX_DYN_SPRITES; ++i) {
         const scene2d_dyn_rule_t *r = &pack->dyn_rules[i];
         if (!(r->variant_mask & vbit)) continue;
-        const uint8_t sid = (uint8_t)(r->sprite_id + ((pack->seed + r->species_bias) % r->species_count));
+        unsigned sp_idx;
+        if (r->kind == SCENE2D_RULE_WORD_VARIANT) {
+            const int32_t choice = words ? words->words[r->species_bias] : 0;
+            sp_idx = choice > 0 && choice <= r->species_count ? (unsigned)(choice - 1) : 0U;
+        } else {
+            sp_idx = (pack->seed + r->species_bias) % r->species_count;
+        }
+        const uint8_t sid = (uint8_t)(r->sprite_id + sp_idx);
         const scene2d_atlas_sprite_t *sp = &pack->sprites[sid];
         const uint8_t f = r->frame_ms ? (uint8_t)((now_ms / r->frame_ms) % sp->frames) : 0U;
-        if (r->kind == SCENE2D_RULE_WORD_TRACK) {
+        if (r->kind == SCENE2D_RULE_WORD_TRACK || r->kind == SCENE2D_RULE_WORD_VARIANT) {
             if (!words || r->word_a >= LUA_APP_CHECKPOINT_WORDS || r->word_b >= LUA_APP_CHECKPOINT_WORDS)
                 continue;
             if (r->word_d < LUA_APP_CHECKPOINT_WORDS && (words->words[r->word_d] & r->p3) == 0)
@@ -1017,8 +1041,7 @@ static uint8_t evaluate_pack_sprites(const scene2d_pack_t *pack, const lua_app_c
             if (cx <= 0) continue;
             const int32_t dir = r->word_c < LUA_APP_CHECKPOINT_WORDS ? words->words[r->word_c] : 1;
             /* Generic per-species + growth-word Q4 scale modulation:
-             * p0 = growth_word (1-based? 0=none, else index < 64), p1 = growth_q4_max, p2 = species_step_q4. */
-            const uint32_t sp_idx = (pack->seed + r->species_bias) % r->species_count;
+             * p0 = zero-based growth word (0 disables), p1 = max growth Q4, p2 = variant step Q4. */
             int32_t eff_q4 = (int32_t)r->scale + (int32_t)sp_idx * (int32_t)r->p2;
             if (r->p0 > 0 && r->p0 < (int16_t)LUA_APP_CHECKPOINT_WORDS && r->p1 > 0) {
                 int32_t prog = words->words[r->p0];
@@ -1044,7 +1067,7 @@ static uint8_t evaluate_pack_sprites(const scene2d_pack_t *pack, const lua_app_c
             const uint32_t pause_ms = 1800U;
             const uint32_t half_cycle = walk_ms + pause_ms;
             const uint32_t cycle = half_cycle * 2U;
-            const uint32_t t = (now_ms + (uint32_t)r->word_a * 1000U + (pack->seed & 1023U)) % cycle;
+            const uint32_t t = (now_ms + (uint32_t)r->word_a * 1000U + (environment & 1023U)) % cycle;
             int32_t x;
             bool flip = false;
             bool paused = false;
@@ -1120,7 +1143,8 @@ void scene2d_fb_render_pack_full(scene2d_fb_t *fb, const scene2d_pack_t *pack,
 {
     if (!fb || !fb->pixels || !pack || !pack->valid || fb->width <= 0 || fb->height <= 0) return;
     const scene2d_rect_t full = {0, 0, (int16_t)(fb->width - 1), (int16_t)(fb->height - 1)};
-    bake_pack_background(fb->pixels, fb->width, fb->height, fb->rgb565_swap, pack);
+    const uint8_t variant = pack_environment_seed(pack, words) % pack->variant_count;
+    bake_pack_background(fb->pixels, fb->width, fb->height, fb->rgb565_swap, pack, variant);
     scene2d_sprite_inst_t insts[SCENE2D_MAX_DYN_SPRITES];
     const uint8_t count = evaluate_pack_sprites(pack, words, now_ms, insts);
     for (unsigned i = 0; i < count; ++i)
@@ -1144,13 +1168,15 @@ void scene2d_fb_render_pack_dirty(scene2d_fb_t *fb, scene2d_pack_t *pack,
     scene2d_sprite_inst_t curr[SCENE2D_MAX_DYN_SPRITES];
     const uint8_t curr_count = evaluate_pack_sprites(pack, words, now_ms, curr);
 
-    if (!fb->bg_cache || !pack->bg_baked || !pack->has_prev) {
+    const uint8_t variant = pack_environment_seed(pack, words) % pack->variant_count;
+    if (!fb->bg_cache || !pack->bg_baked || !pack->has_prev || pack->baked_variant != variant) {
         if (fb->bg_cache) {
-            bake_pack_background(fb->bg_cache, fb->width, fb->height, fb->rgb565_swap, pack);
+            bake_pack_background(fb->bg_cache, fb->width, fb->height, fb->rgb565_swap, pack, variant);
             memcpy(fb->pixels, fb->bg_cache, (size_t)full_pixels * sizeof(uint16_t));
             pack->bg_baked = true;
+            pack->baked_variant = variant;
         } else {
-            bake_pack_background(fb->pixels, fb->width, fb->height, fb->rgb565_swap, pack);
+            bake_pack_background(fb->pixels, fb->width, fb->height, fb->rgb565_swap, pack, variant);
         }
         for (unsigned i = 0; i < curr_count; ++i)
             scene2d_fb_blit_sprite(fb->pixels, fb->width, fb->height, &pack->sprites[curr[i].sprite_id],

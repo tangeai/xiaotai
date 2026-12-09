@@ -297,6 +297,7 @@ typedef enum {
     SCENE2D_RULE_WANDER     = 2, /* Autonomous patrol with pause + walk animation */
     SCENE2D_RULE_RISE       = 3, /* Autonomous rising/swaying particle */
     SCENE2D_RULE_PACKED_POS = 4, /* Packed (x | (y << 9)) word slots */
+    SCENE2D_RULE_WORD_VARIANT = 5, /* WORD_TRACK with a one-based sprite selector */
 } scene2d_dyn_rule_kind_t;
 
 typedef struct {
@@ -304,7 +305,7 @@ typedef struct {
     uint8_t variant_mask;
     uint8_t sprite_id;
     uint8_t species_count; /* >1 selects sprite_id + ((seed + species_bias) % species_count) */
-    uint8_t species_bias;
+    uint8_t species_bias; /* Selector word index for WORD_VARIANT, seed offset otherwise */
     uint8_t scale;
     uint8_t word_a, word_b, word_c, word_d;
     int16_t p0, p1, p2, p3; /* Generic numeric params (bounds/speed/pause/phase) */
@@ -323,6 +324,8 @@ typedef struct {
     bool valid;
     bool bg_baked;
     uint32_t seed;
+    uint8_t environment_word; /* Optional one-based word index. Zero uses the local seed. */
+    uint8_t baked_variant;
     uint8_t variant_count;
     uint8_t sprite_count;
     uint8_t bg_band_count;

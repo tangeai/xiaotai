@@ -161,6 +161,8 @@ static void aqua_publish(void)
 {
     static aquarium_view_t next;
     aquarium_view(&s_aqua,&next);
+    if (s_aqua.follows_call && next.phase==AQUARIUM_ACTIVE)
+        next.standard_role=s_call_outgoing?AQUARIUM_STANDARD_GUEST:AQUARIUM_STANDARD_HOST;
     if (aqua_pending_matches()) next.approval_generation=s_aqua_offer_sequence;
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
     if (s_aqua.phase==AQUARIUM_REQUESTING) next.outgoing_generation=s_aqua_outgoing_sequence;

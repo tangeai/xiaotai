@@ -2,6 +2,7 @@
 static lv_obj_t *s_aqua_canvas, *s_aqua_popup, *s_aqua_mic, *s_aqua_contacts;
 #ifdef CONFIG_STARTER_AQUARIUM_LUA_ONLY
 static lv_obj_t *s_aqua_script_message;
+static bool s_aqua_script_failed;
 #endif
 static lv_obj_t *s_aqua_menu, *s_aqua_menu_handle, *s_aqua_open_mic;
 static lv_obj_t *s_aqua_prompt,*s_aqua_reject_button,*s_aqua_accept_button;
@@ -432,6 +433,7 @@ static void aqua_script_session(lua_app_input_t *state)
 #endif
     state->guest = s_aqua_latest_view.remote_motion;
     state->phase = s_aqua_latest_view.phase;
+    state->standard_call_role = s_aqua_latest_view.standard_role;
     state->invite = s_aqua_latest_view.approval_generation;
     state->session = s_aqua_latest_view.visit_generation;
     state->generation = state->online ? state->session : 0;
@@ -1078,6 +1080,12 @@ static void aqua_lua_ui_refresh(void)
     const bool active=starter_script_step();
     const aqua_script_page_t state=aqua_script_page_state(s_aqua_script_attach_tried,active,
                                                           starter_script_waiting());
+    if (state==AQUA_SCRIPT_FAILED && !s_aqua_script_failed) {
+        ESP_LOGW(TAG,"aquarium screen load failed state=%u session=%" PRIu32 " phase=%u incoming=%u",
+                 (unsigned)runtime.state,runtime.session_generation,
+                 (unsigned)s_aqua_latest_view.phase,s_aqua_standard_incoming);
+    }
+    s_aqua_script_failed=state==AQUA_SCRIPT_FAILED;
     if (owns_ai && state==AQUA_SCRIPT_FAILED) {
         s_aqua_ai_generation=0;
         s_page=PAGE_AI_CHAT;
@@ -1594,6 +1602,7 @@ static void render_aquarium(lv_obj_t *screen)
     lv_obj_clear_flag(panel,LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(panel,LV_OBJ_FLAG_PRESS_LOCK);
 #ifdef CONFIG_STARTER_AQUARIUM_LUA_ONLY
+    s_aqua_script_failed=false;
     s_aqua_script_message=make_label(s_aqua_canvas,"正在加载鱼缸",16,84,272,lv_color_hex(0xe6f1f5));
     lv_obj_set_style_text_align(s_aqua_script_message,LV_TEXT_ALIGN_CENTER,0);
     lv_obj_clear_flag(s_aqua_script_message,LV_OBJ_FLAG_CLICKABLE);

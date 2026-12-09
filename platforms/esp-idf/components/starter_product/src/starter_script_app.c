@@ -32,6 +32,7 @@
 #ifdef CONFIG_STARTER_SCRIPT_HYBRID_AQUARIUM
 #include "xiaotai_scene2d.h"
 static EXT_RAM_BSS_ATTR scene2d_runtime_t s_scene2d;
+static uint32_t scene2d_device_seed(void);
 static void scene2d_seed_package_tracks(const lua_app_checkpoint_t *initial);
 #endif
 #include "starter_runtime.h"
@@ -561,7 +562,21 @@ static uint64_t scene_startup_wait_us(bool active_call)
 
 static bool scene_startup_call_state(starter_runtime_state_t state)
 {
-    return state == STARTER_RUNTIME_CALL_CONNECTING || state == STARTER_RUNTIME_CALL_ACTIVE;
+    return state == STARTER_RUNTIME_CALL_INCOMING ||
+           state == STARTER_RUNTIME_CALL_CONNECTING || state == STARTER_RUNTIME_CALL_ACTIVE;
+}
+
+static bool scene_startup_call_scope_changed(starter_runtime_state_t before, uint32_t old_session,
+                                             starter_runtime_state_t after, uint32_t new_session)
+{
+    if (before == after) return false;
+    if (before == STARTER_RUNTIME_WAITING && scene_startup_call_state(after)) {
+        const uint32_t next = old_session == UINT32_MAX ? 1U : old_session + 1U;
+        return new_session == old_session || new_session == next;
+    }
+    return scene_startup_call_state(before) && old_session == new_session &&
+           (after == STARTER_RUNTIME_WAITING ||
+            (before != STARTER_RUNTIME_CALL_ACTIVE && scene_startup_call_state(after)));
 }
 
 static uint64_t scene_startup_worker_deadline(uint64_t queued, uint64_t started, uint64_t budget)
@@ -1779,6 +1794,9 @@ static void sample_startup_input(script_startup_input_t *sample)
     memcpy(sample->words,s_words,sizeof(sample->words));
 
     app_input_t *input=&sample->input;
+#ifdef CONFIG_STARTER_SCRIPT_HYBRID_AQUARIUM
+    if (s_checkpoint_entry) input->scene_seed=scene2d_device_seed();
+#endif
     input->x=input->y=input->remote=-1;
     input->lifecycle=SCRIPT_START;
     input->online=s_channel && s_channel->receive(s_program.id,&input->remote);
@@ -1830,21 +1848,25 @@ static void submit_startup(const script_startup_input_t *sample)
 #ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
 static bool retry_connected_scene_startup(uint64_t now, bool late)
 {
-    if (!s_checkpoint_entry || !scene_startup_call_state(s_startup_input.runtime_state))
-        return false;
+    if (!s_checkpoint_entry || s_startup_retried) return false;
     script_startup_input_t current;
     sample_startup_input(&current);
-    if (current.entry != s_startup_input.entry || current.package != s_startup_input.package ||
-        current.session != s_startup_input.session)
+    if (current.entry != s_startup_input.entry || current.package != s_startup_input.package)
         return false;
-    const bool connected = s_startup_input.runtime_state == STARTER_RUNTIME_CALL_CONNECTING &&
-                           current.runtime_state == STARTER_RUNTIME_CALL_ACTIVE;
-    if ((current.runtime_state != s_startup_input.runtime_state && !connected) ||
-        !scene_startup_retry_allowed(true, s_startup_retried, s_load_result, late || connected))
+    const bool same_scope = current.session == s_startup_input.session &&
+                            current.runtime_state == s_startup_input.runtime_state;
+    const bool call_changed = scene_startup_call_scope_changed(
+        s_startup_input.runtime_state, s_startup_input.session, current.runtime_state, current.session);
+    if ((!same_scope && !call_changed) ||
+        !scene_startup_retry_allowed(call_changed || scene_startup_call_state(current.runtime_state),
+                                     s_startup_retried, s_load_result, late || call_changed))
         return false;
-    ESP_LOGI(TAG, "script-call-startup-retry entry=%" PRIu32 " age-us=%" PRIu64 " result=%s",
-             current.entry, now - s_started_us, lua_app_result_name(s_load_result));
+    ESP_LOGI(TAG, "script-call-startup-retry entry=%" PRIu32 " age-us=%" PRIu64
+             " state=%u->%u session=%" PRIu32 "->%" PRIu32 " result=%s",
+             current.entry, now - s_started_us, s_startup_input.runtime_state, current.runtime_state,
+             s_startup_input.session, current.session, lua_app_result_name(s_load_result));
     s_startup_retried = true;
+    s_startup_limit_us = scene_startup_wait_us(scene_startup_call_state(current.runtime_state));
     s_started_us = now_us(NULL);
     submit_startup(&current);
     return true;

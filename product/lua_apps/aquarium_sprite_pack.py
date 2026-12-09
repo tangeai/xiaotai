@@ -318,7 +318,7 @@ def build_pack():
     # Dynamic rules: (kind, variant_mask, sprite_id, species_count, species_bias, scale_q4,
     #                 word_a, word_b, word_c, word_d, p0, p1, p2, p3, frame_ms)
     # kind: 1=WORD_TRACK (p0=growth_word, p1=growth_q4_max, p2=species_step_q4, p3=vis_mask),
-    #       2=WANDER, 3=RISE, 4=PACKED_POS
+    #       2=WANDER, 3=RISE, 4=PACKED_POS, 5=WORD_VARIANT (selector word in species_bias)
     dyn_rules = [
         # 4 subtle rising pixel bubbles (1.0x = 16)
         (3, 0x0F, 9, 1, 0, 16, 1, 0, 0, 0,  44, 18, 148, 18, 200),
@@ -331,16 +331,16 @@ def build_pack():
         # 1-2 cute pixel crabs patrolling the sand bottom (different sizes: 2.0x=32 & 1.625x=26)
         (2, 0x0F, 3, 1, 0, 32, 0, 0, 0, 0,  20, 140, 162, 14, 220),
         (2, 0x0A, 3, 1, 0, 26, 5, 0, 0, 0, 164, 262, 168, 12, 240),
-        # Local fish: words (1=x, 2=y, 3=dir), base 2.625x=42, +6/species (2.6x/3.0x/3.4x), +12 from growth word 42
-        (1, 0x0F, 0, 3, 0, 42, 1, 2, 3, 255, 42, 12, 6, 0, 140),
-        # Visitor fish: words (37=x, 38=y, 39=dir, 46=flags bit 0), always distinct species & size, growth word 40
-        (1, 0x0F, 0, 3, 1, 42, 37, 38, 39, 46, 40, 12, 6, 1, 140),
+        # Local fish: presentation x/dir, owner species, local growth.
+        (5, 0x0F, 0, 3, 52, 42, 54, 2, 55, 255, 42, 12, 6, 0, 140),
+        # Remote fish: presentation x/dir, peer species and growth, visibility flag.
+        (5, 0x0F, 0, 3, 47, 42, 56, 38, 57, 46, 40, 12, 6, 1, 140),
     ]
 
     out = bytearray()
     out += b"SPK1"
-    out += struct.pack("<BBBBBBH", 1, len(sprites), len(bg_bands),
-                       len(static_places), 4, len(dyn_rules), 0)
+    out += struct.pack("<BBBBBBBB", 1, len(sprites), len(bg_bands),
+                       len(static_places), 4, len(dyn_rules), 54, 0)
     for y, h, color in bg_bands:
         out += struct.pack("<hhI", y, h, color)
     for pal, (w, h, frames, nibbles) in sprites:

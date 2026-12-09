@@ -351,7 +351,9 @@ static int input(lua_State *vm)
     lua_pushinteger(vm, current(vm)->rtc ? in->generation : 0);
     lua_pushboolean(vm, current(vm)->rtc && in->guest);
     lua_pushboolean(vm, current(vm)->rtc && in->can_send);
-    return 8;
+    lua_pushinteger(vm, in->scene_seed);
+    lua_pushinteger(vm, current(vm)->rtc ? in->standard_call_role : 0);
+    return 10;
 }
 
 static int storage(lua_State *vm)

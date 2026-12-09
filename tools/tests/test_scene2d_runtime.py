@@ -1,4 +1,4 @@
-"""Verify the generic 2D scene runtime (Plan B) with both a Lua car demo and rev.6 aquarium."""
+"""Verify the generic 2D scene runtime with a Lua car demo and the bundled aquarium."""
 import os
 from pathlib import Path
 import shlex
@@ -11,6 +11,9 @@ ROOT = Path(__file__).resolve().parents[2]
 LUA = ROOT / "product/third_party/lua"
 SOURCE = ROOT / "product/src"
 TOOLS = ROOT / "tools"
+sys.path.insert(0, str(TOOLS))
+from lua_app import unpack
+from script_package import HEADER
 
 
 class Scene2DRuntimeTest(unittest.TestCase):
@@ -28,6 +31,10 @@ class Scene2DRuntimeTest(unittest.TestCase):
                             ROOT / "product/lua_apps/aquarium_checkpoint.lua", work / "app.xsa",
                             "--business", work / "business.lua", "--render", work / "render.lua"], check=True)
             subprocess.run([compiler, work / "business.lua", work / "business.luac"], check=True)
+            bundle = (work / "app.xsa").read_bytes()
+            payload = bundle[HEADER.size:]
+            (work / "bundled.lua").write_bytes(unpack(payload) if bundle[6] else payload)
+            subprocess.run([compiler, work / "bundled.lua", work / "bundled.luac"], check=True)
             subprocess.run([sys.executable, ROOT / "product/lua_apps/aquarium_scene_spec.py",
                             work / "scene-data.inc", "--lua-asset", work / "scene.lua"], check=True)
             subprocess.run([compiler, work / "scene.lua", work / "scene.luac"], check=True)
@@ -39,7 +46,8 @@ class Scene2DRuntimeTest(unittest.TestCase):
             subprocess.run([*cc, *lua, *runtime, Path(__file__).with_suffix(".c"),
                             "-lm", "-o", binary], check=True)
             subprocess.run([binary, ROOT / "product/lua_apps/car_demo.lua",
-                            work / "business.luac", work / "scene.luac", work / "sprites.bin"],
+                            work / "business.luac", work / "scene.luac", work / "sprites.bin",
+                            work / "bundled.luac"],
                            check=True, timeout=20)
 
 

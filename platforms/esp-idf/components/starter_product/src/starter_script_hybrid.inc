@@ -70,8 +70,8 @@ static void scene2d_seed_package_tracks(const lua_app_checkpoint_t *initial)
 {
     scene2d_init(&s_scene2d, SCENE2D_IDLE_TICK_MS, SCENE2D_BUSY_TICK_MS);
     /* Data-driven binding for the bundled SCN1 checkpoint package word slots. */
-    scene2d_bind_word_track(&s_scene2d, 0, 1, 2, 3, 38, 14, 266, 154);
-    scene2d_bind_word_track(&s_scene2d, 1, 37, 38, 39, 38, 14, 266, 154);
+    scene2d_bind_word_track(&s_scene2d, 0, 54, 2, 55, 38, 14, 360, 154);
+    scene2d_bind_word_track(&s_scene2d, 1, 56, 38, 57, 38, 14, 360, 154);
     scene2d_bind_word_clock(&s_scene2d, 4, 8, 10, 450U);
     scene2d_register_hook(&s_scene2d, &(scene2d_feedback_hook_t){
         .kind = SCENE2D_HOOK_SPAWN_AT_TOUCH, .ttl_ms = 450U,

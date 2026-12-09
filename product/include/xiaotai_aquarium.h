@@ -52,6 +52,8 @@ typedef struct {
 } aquarium_pellet_t;
 typedef enum { AQUARIUM_HOME, AQUARIUM_REQUESTING, AQUARIUM_PENDING,
                AQUARIUM_CONNECTING, AQUARIUM_ACTIVE } aquarium_phase_t;
+typedef enum { AQUARIUM_NO_STANDARD_CALL, AQUARIUM_STANDARD_HOST,
+               AQUARIUM_STANDARD_GUEST } aquarium_standard_role_t;
 typedef enum { AQUARIUM_DIAL, AQUARIUM_ACCEPT, AQUARIUM_REJECT, AQUARIUM_HANGUP } aquarium_call_action_t;
 typedef struct {
     /* Adapter reuses the existing device audio-call control plane. Never auto-answer. */
@@ -107,6 +109,7 @@ typedef struct {
     uint8_t fish_count;
     bool visiting, mic_enabled, remote_motion;
     aquarium_phase_t phase;
+    aquarium_standard_role_t standard_role;
     uint32_t visit_generation, approval_generation, outgoing_generation;
     aquarium_snapshot_stats_t snapshots;
     aquarium_point_t feed_point;
