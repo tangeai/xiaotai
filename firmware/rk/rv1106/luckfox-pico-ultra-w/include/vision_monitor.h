@@ -7,7 +7,7 @@ typedef enum {
 typedef struct {
     VisionMonitorState state;
     int enabled, flame_available, fall_available, flame_detected, fall_suspected;
-    unsigned flame_percent, fall_percent;
+    unsigned flame_candidate_percent, fall_percent;
     int error;
 } VisionMonitorSnapshot;
 

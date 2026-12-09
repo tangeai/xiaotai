@@ -149,7 +149,8 @@ static void run_monitor(unsigned generation) {
             vision_rules_update(&rules, now, people, (size_t)count, flame_score);
             if (!publish(generation, (VisionMonitorSnapshot){
                     .state = VISION_ACTIVE, .flame_available = 1, .fall_available = model != NULL,
-                    .flame_percent = percent(rules.flame_score), .fall_percent = percent(rules.fall_score),
+                    .flame_candidate_percent = percent(flame.candidate_score),
+                    .fall_percent = percent(rules.fall_score),
                     .flame_detected = rules.flame_detected, .fall_suspected = rules.fall_suspected,
                     .error = model_error
                 })) break;

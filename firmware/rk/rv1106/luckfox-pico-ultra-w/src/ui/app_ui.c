@@ -1850,7 +1850,7 @@ static void vision_result(lv_obj_t *result, const VisionMonitorSnapshot *snapsho
 {
     bool available = flame ? snapshot->flame_available : snapshot->fall_available;
     bool detected = flame ? snapshot->flame_detected : snapshot->fall_suspected;
-    unsigned percent = flame ? snapshot->flame_percent : snapshot->fall_percent;
+    unsigned percent = flame ? snapshot->flame_candidate_percent : snapshot->fall_percent;
     char text[100];
     uint32_t foreground = MUTED;
 
@@ -1861,9 +1861,10 @@ static void vision_result(lv_obj_t *result, const VisionMonitorSnapshot *snapsho
     } else if (snapshot->state == VISION_ACTIVE && !available) {
         snprintf(text, sizeof(text), "模型不可用（%d）", snapshot->error);
     } else if (snapshot->state == VISION_ACTIVE) {
-        const char *alert = flame ? "疑似明火" : "疑似跌倒";
-        const char *summary = detected ? alert : "未检测到";
-        snprintf(text, sizeof(text), "%s  ·  评分 %u%%", summary, percent);
+        const char *summary = "未检测到";
+        if (detected) summary = flame ? "疑似明火" : "疑似跌倒";
+        else if (flame && percent) summary = "待确认";
+        snprintf(text, sizeof(text), "%s  ·  %s %u%%", summary, flame ? "候选评分" : "评分", percent);
         foreground = detected ? 0xFF9D9D : TEXT;
     } else {
         copy_text(text, sizeof(text), "暂无结果");

@@ -39,6 +39,23 @@ static void visit(unsigned cell, const uint8_t *warm, uint8_t *seen,
     }
 }
 
+static void add_warm_cell(WarmRegion *region, unsigned i, const uint8_t *warm,
+                          const uint8_t *intensity, const VisionFlame *previous)
+{
+    unsigned x = i % VISION_FLAME_COLUMNS, y = i / VISION_FLAME_COLUMNS;
+    ++region->area;
+    region->core += warm[i] == 2;
+    if (x < region->left) region->left = x;
+    if (x > region->right) region->right = x;
+    if (y < region->top) region->top = y;
+    if (y > region->bottom) region->bottom = y;
+    if (previous->warm[i]) {
+        ++region->overlap;
+        region->brighter += intensity[i] >= previous->intensity[i] + 15u;
+        region->darker += previous->intensity[i] >= intensity[i] + 15u;
+    }
+}
+
 static WarmRegion warm_region(unsigned start, const uint8_t *warm,
                               const uint8_t *intensity, uint8_t *seen,
                               const VisionFlame *previous)
@@ -50,23 +67,92 @@ static WarmRegion warm_region(unsigned start, const uint8_t *warm,
     while (count) {
         unsigned i = pending[--count];
         unsigned x = i % VISION_FLAME_COLUMNS, y = i / VISION_FLAME_COLUMNS;
-        ++region.area;
-        region.core += warm[i] == 2;
-        if (x < region.left) region.left = x;
-        if (x > region.right) region.right = x;
-        if (y < region.top) region.top = y;
-        if (y > region.bottom) region.bottom = y;
-        if (previous->warm[i]) {
-            ++region.overlap;
-            region.brighter += intensity[i] >= previous->intensity[i] + 15u;
-            region.darker += previous->intensity[i] >= intensity[i] + 15u;
-        }
+        add_warm_cell(&region, i, warm, intensity, previous);
         if (x) visit(i - 1, warm, seen, pending, &count);
         if (x + 1 < VISION_FLAME_COLUMNS) visit(i + 1, warm, seen, pending, &count);
         if (y) visit(i - VISION_FLAME_COLUMNS, warm, seen, pending, &count);
         if (y + 1 < VISION_FLAME_ROWS) visit(i + VISION_FLAME_COLUMNS, warm, seen, pending, &count);
     }
     return region;
+}
+
+static float spatial_score(const WarmRegion *region)
+{
+    if (!region->area) return 0.0f;
+    unsigned outer = region->area - region->core;
+    unsigned minority = region->core < outer ? region->core : outer;
+    float extent = (float)region->area / (float)(region->area + 24u);
+    float balance = (float)(2u * minority) / (float)region->area;
+    return 0.7f * extent + 0.3f * balance;
+}
+
+typedef struct {
+    unsigned samples;
+    unsigned changed;
+} WarmDifference;
+
+static WarmDifference warm_difference(const VisionFlame *previous, const uint8_t *warm,
+                                       const uint8_t *intensity, int dx, int dy)
+{
+    WarmDifference result = {0};
+    int first_x = dx < 0 ? -dx : 0;
+    int first_y = dy < 0 ? -dy : 0;
+    int last_x = (int)VISION_FLAME_COLUMNS - (dx > 0 ? dx : 0);
+    int last_y = (int)VISION_FLAME_ROWS - (dy > 0 ? dy : 0);
+    for (int y = first_y; y < last_y; ++y) {
+        for (int x = first_x + ((y + first_x) & 1); x < last_x; x += 2) {
+            unsigned i = y * VISION_FLAME_COLUMNS + x;
+            unsigned j = (y + dy) * VISION_FLAME_COLUMNS + x + dx;
+            if (!warm[i] && !previous->warm[j]) continue;
+            ++result.samples;
+            result.changed += !warm[i] || !previous->warm[j] ||
+                              difference(intensity[i], previous->intensity[j]) >= 12;
+        }
+    }
+    return result;
+}
+
+static int rigid_shift(const VisionFlame *previous, const WarmRegion *current,
+                       const uint8_t *warm, const uint8_t *intensity)
+{
+    WarmDifference fixed = warm_difference(previous, warm, intensity, 0, 0);
+    if (!fixed.changed) return 0;
+    int move_x = ((int)(previous->left + previous->right) -
+                  (int)(current->left + current->right)) / 2;
+    int move_y = ((int)(previous->top + previous->bottom) -
+                  (int)(current->top + current->bottom)) / 2;
+    const int x_center[] = {0, move_x};
+    const int y_center[] = {0, move_y};
+    unsigned windows = move_x < -4 || move_x > 4 || move_y < -4 || move_y > 4 ? 2u : 1u;
+    /* Test small movements on each axis. For larger motion, also check near
+     * the displacement of the warm region's bounding box. */
+    for (unsigned window = 0; window < windows; ++window) {
+        int radius = window ? 1 : 4;
+        for (int dy = y_center[window] - radius; dy <= y_center[window] + radius; ++dy) {
+            for (int dx = x_center[window] - radius; dx <= x_center[window] + radius; ++dx) {
+                if (!dx && !dy) continue;
+                WarmDifference shifted = warm_difference(previous, warm, intensity, dx, dy);
+                /* Resolving a shift shrinks the union of the two masks.
+                 * Their unshifted overlap has already covered both masks by at least half. */
+                if (shifted.samples * 3u >= fixed.samples * 2u &&
+                    shifted.changed * 4u * fixed.samples < fixed.changed * shifted.samples)
+                    return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static unsigned broad_activity(const VisionFlame *previous, const WarmRegion *region)
+{
+    /* A close fire can split across several regions as the flames flicker.
+     * Require persistent overlap and opposing changes inside that overlap. */
+    if (!previous->broad || 2u * region->overlap < previous->area ||
+        2u * region->overlap < region->area ||
+        region->brighter * 10u < region->overlap ||
+        region->darker * 10u < region->overlap)
+        return 0;
+    return region->brighter + region->darker;
 }
 
 static int known_source(const VisionFlame *previous, const WarmRegion *region)
@@ -113,27 +199,46 @@ float vision_flame_update(VisionFlame *flame, const uint8_t *rgb,
     uint8_t intensity[VISION_FLAME_CELLS], warm[VISION_FLAME_CELLS];
     uint8_t seen[VISION_FLAME_CELLS] = {0};
     sample_frame(rgb, width, height, intensity, warm);
-    unsigned changed = 0;
-    for (unsigned i = 0; i < VISION_FLAME_CELLS; ++i)
+    unsigned changed = 0, background = 0;
+    WarmRegion broad = {.left = VISION_FLAME_COLUMNS, .top = VISION_FLAME_ROWS};
+    for (unsigned i = 0; i < VISION_FLAME_CELLS; ++i) {
+        if (warm[i]) add_warm_cell(&broad, i, warm, intensity, flame);
+        /* Ignore the fire region and pixels that are black in both frames.
+         * Neither fire flicker nor black image borders describe camera motion. */
+        if (warm[i] || flame->warm[i] || (intensity[i] <= 16 && flame->intensity[i] <= 16))
+            continue;
+        ++background;
         changed += difference(intensity[i], flame->intensity[i]) >= 24;
-    int continuous = flame->width && changed <= VISION_FLAME_CELLS / 4;
+    }
+    int enough_background = background >= VISION_FLAME_CELLS / 8;
+    int continuous = flame->width && (!enough_background || changed <= background / 4);
 
     WarmRegion best = {0};
     int matched = 0;
     for (unsigned i = 0; i < VISION_FLAME_CELLS; ++i) {
         if (!warm[i] || seen[i]) continue;
         WarmRegion region = warm_region(i, warm, intensity, seen, flame);
-        if (region.area < 4 || region.area > VISION_FLAME_CELLS / 6 ||
+        if (region.area < 4 ||
             region.left == region.right || region.top == region.bottom ||
             !region.core || region.core == region.area) continue;
-        int same = continuous && known_source(flame, &region);
+        int same = continuous && !flame->broad && known_source(flame, &region);
         if (same > matched || (same == matched && region.area > best.area)) {
             best = region;
             matched = same;
         }
     }
 
+    int use_broad = broad.area >= VISION_FLAME_CELLS / 10 &&
+        broad.core >= broad.area / 10 && broad.area - broad.core >= broad.area / 10;
     unsigned activity = matched ? local_activity(flame, &best) : 0;
+    if (use_broad) {
+        best = broad;
+        activity = continuous ? broad_activity(flame, &best) : 0;
+        if (activity && rigid_shift(flame, &best, warm, intensity)) activity = 0;
+        matched = activity != 0;
+    }
+    flame->broad = use_broad;
+    flame->candidate_score = spatial_score(&best);
     flame->activity = matched ? ((flame->activity << 1) | (activity != 0)) & 7u : 0;
     flame->width = width;
     flame->height = height;

@@ -11,12 +11,15 @@
 typedef struct {
     uint8_t intensity[VISION_FLAME_CELLS], warm[VISION_FLAME_CELLS];
     unsigned width, height, area, left, right, top, bottom, activity;
+    unsigned broad;
+    float candidate_score;
 } VisionFlame;
 
 void vision_flame_reset(VisionFlame *flame);
-/* Tightly packed RGB888 in a fixed view. Returns local color and flicker evidence,
- * not a model output or a probability. Small, distant or nearly static flames
- * may be missed. Reset between camera sessions. */
+/* Tightly packed RGB888 in a fixed view. Updates candidate_score with the
+ * current spatial evidence and returns separate temporal alarm evidence.
+ * Scores are heuristic. Small, distant or nearly static flames may be missed.
+ * Reset between camera sessions. */
 float vision_flame_update(VisionFlame *flame, const uint8_t *rgb,
                           unsigned width, unsigned height);
 
