@@ -6,7 +6,9 @@
 
 [v2.1.4 release notes and SHA-256](https://github.com/tangeai/xiaotai/releases/tag/v2.1.4) · [v2.1.3 five-board release](https://github.com/tangeai/xiaotai/releases/tag/v2.1.3) · [Release policy](development/release-policy.en.md)
 
-Open the [XiaoTai Web Flasher](https://xiaotai.chat/web-flasher/) in desktop Chrome or Edge. For v2.1.4, download the full image for your board and display from the tables, then choose **本地 BIN** (local BIN). The online flashing catalog and platform OTA remain unchanged.
+Open the [XiaoTai Web Flasher](https://xiaotai.chat/web-flasher/) in desktop Chrome or Edge. For **Xiaotai firmware**, select the board and version listed in your board's entry below.
+
+If the online catalog lacks that version, download the full image for your board and display and open it under **Local BIN**. The platform distributes OTA versions separately.
 
 Use the complete image for your board and display variant. ESP32 files end in `_merged.bin` and BK7258 files in `_all-app.bin`. Both start at `0x0`.
 
