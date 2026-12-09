@@ -78,6 +78,7 @@ static int s_product_mutex;
 static int xSemaphoreTake(int mutex, int ticks) { (void)mutex; (void)ticks; return 0; }
 static void xSemaphoreGive(int mutex) { (void)mutex; }
 static int session_state(void) { return STARTER_RUNTIME_CALL_ACTIVE; }
+static uint32_t session_generation(void) { return 1; }
 static bool session_incoming_pending(void) { return false; }
 static void starter_tirtc_accept_h5(bool value) { (void)value; }
 static uint32_t esp_random(void) { return 0; }
