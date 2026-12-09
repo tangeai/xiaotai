@@ -37,28 +37,28 @@ local function receive(word,guest,ms)
   local kind=(word>>28)&3
   if kind==1 and not guest or kind==3 and guest then return end
   local seq=(word>>20)&255
-  local previous=accepted[kind]
-  if previous then
-    local delta=(seq-previous.seq)&255
-    if delta==0 or (delta>=128 and ms-previous.at<3000) then return end
+  local pv=accepted[kind]
+  if pv then
+    local dl=(seq-pv.seq)&255
+    if dl==0 or (dl>=128 and ms-pv.at<3000) then return end
   end
   accepted[kind]={seq=seq,at=ms}
-  local payload=word&0xfffff
+  local pl=word&0xfffff
   if kind==1 then
-    remote_scene=payload
+    remote_scene=pl
   elseif kind==3 then
-    remote_ack=payload
+    remote_ack=pl
   elseif kind==0 then
-    peer.x=clamp((payload&255)*2,38,266)
-    peer.y=clamp(((payload>>8)&127)*2,14,154)
-    peer.dir=((payload>>15)&1)==1 and 1 or -1
-    peer.growth=((payload>>16)&15)*4
+    peer.x=clamp((pl&255)*2,38,266)
+    peer.y=clamp(((pl>>8)&127)*2,14,154)
+    peer.dir=((pl>>15)&1)==1 and 1 or -1
+    peer.growth=((pl>>16)&15)*4
   elseif kind==2 then
-    local id=(payload>>15)&31
-    local delta=last_food and ((id-last_food)&31) or 1
-    if delta>0 and delta<16 then
+    local id=(pl>>15)&31
+    local dl=last_food and ((id-last_food)&31) or 1
+    if dl>0 and dl<16 then
       last_food=id
-      remote_food={x=clamp((payload&255)*2,38,266),y=clamp(((payload>>8)&127)*2,14,154),expires=ms+900}
+      remote_food={x=clamp((pl&255)*2,38,266),y=clamp(((pl>>8)&127)*2,14,154),expires=ms+900}
     end
   end
 end
@@ -82,16 +82,14 @@ local function fish_shape(g,facing,guest)
     -5,5,11,6,fin,true,facing*8,-5,4,4,0x172736,true,
     facing*8,-5,2,1,0xffffff,false)
 end
-local landscape,weeds,last_landscape,last_growth=backdrop(0),plants(0),0,0
-local fish_templates,fish_keys={fish_shape(0,1,false),fish_shape(0,-1,false)},{0,0}
+local landscape,weeds,ll,lg=backdrop(0),plants(0),0,0
+local ft,fk={fish_shape(0,1,false),fish_shape(0,-1,false)},{0,0}
 local function fish(px,py,facing,progress,beat,guest,slot)
   local g=clamp(progress,0,60)//6
-  local index=slot+(facing>0 and 0 or 1)
+  local idx=slot+(facing>0 and 0 or 1)
   local key=g+(guest and 11 or 0)
-  if fish_keys[index]~=key then
-    fish_templates[index],fish_keys[index]=fish_shape(g,facing,guest),key
-  end
-  layer(fish_templates[index],px,py,0,beat%4,1)
+  if fk[idx]~=key then ft[idx],fk[idx]=fish_shape(g,facing,guest),key end
+  layer(ft[idx],px,py,0,beat%4,1)
 end
 local defer=host.defer_draw
 return function()
@@ -110,6 +108,11 @@ return function()
   if epoch~=0 then receive(wire,guest,ms) end
   local visiting=guest and remote_scene~=nil
   local visible=not guest or visiting
+  if epoch~=0 and visible and not accepted[0] then
+    local vx=clamp(266-wave(ms//35,408),38,266)
+    peer.dir=vx<(peer.x or 0) and -1 or 1
+    peer.x,peer.y,peer.growth=vx,clamp(67+wave(ms//44,128),14,154),0
+  end
   if visiting and not home then
     home={x,y,dir,food,next_food}
     x,y,dir=266,92,-1
@@ -140,27 +143,27 @@ return function()
     food[next_food]={x=event_x,y=event_y}
     next_food=next_food%3+1
   end
-  local target_x,target_y=50+wave(ms//35,408),67+wave(ms//44,128)
-  local target,best=nil,1000
+  local ux,uy=50+wave(ms//35,408),67+wave(ms//44,128)
+  local tg,best=nil,1000
   for i=1,3 do
     local f=food[i]
     if f then
       f.y=clamp(f.y+dt//18,14,154)
       local dx,dy=x-f.x,y-f.y
-      local distance=(dx<0 and -dx or dx)+(dy<0 and -dy or dy)
-      if distance<best then target,best=i,distance end
+      local d=(dx<0 and -dx or dx)+(dy<0 and -dy or dy)
+      if d<best then tg,best=i,d end
     end
   end
-  local pellet=food[target]
-  if pellet then target_x,target_y=pellet.x,pellet.y end
-  local move=dt//15
-  x=x+clamp(target_x-x,-move,move)
-  y=y+clamp(target_y-y,-move,move)
-  if target_x~=x then dir=target_x>x and 1 or -1 end
-  if target and x>=target_x-5 and x<=target_x+5 and y>=target_y-5 and y<=target_y+5 then
+  local pellet=food[tg]
+  if pellet then ux,uy=pellet.x,pellet.y end
+  local mv=dt//15
+  x=x+clamp(ux-x,-mv,mv)
+  y=y+clamp(uy-y,-mv,mv)
+  if ux~=x then dir=ux>x and 1 or -1 end
+  if tg and x>=ux-5 and x<=ux+5 and y>=uy-5 and y<=uy+5 then
     progress=clamp(progress+1,0,60)
     store(1,progress)
-    food[target]=nil
+    food[tg]=nil
   end
   local growth=clamp(age//86400+progress//20,0,15)
   local scene=own_palette | (age%86400>=43200 and 4 or 0) | growth<<3
@@ -185,13 +188,13 @@ return function()
   end
   if defer() then return end
   local key=shown&7
-  if last_landscape~=key then landscape,last_landscape=backdrop(key),key end
+  if ll~=key then landscape,ll=backdrop(key),key end
   layer(landscape,0,0,0,0,0)
   if invite and invite>0 then rect(140,7,24,6,0xf7ca71,true) end
   if call and call>0 then rect(281,7,15,6,mic and 0x67d499 or 0x536676,true) end
   if receipt and receipt>0 and status~=0 then rect(135,18,32,4,0xec877a,true) end
   local growth=(shown>>3)&15
-  if last_growth~=growth then weeds,last_growth=plants(growth),growth end
+  if lg~=growth then weeds,lg=plants(growth),growth end
   local t=ms//120%18
   host.rect_strip(weeds,20,0,54,6,sway[t+3],sway[t+6],sway[t+9],sway[t+12],sway[t+15])
   local bx,by=ms//70,ms//65

@@ -210,6 +210,7 @@ static bool ui_approval(void) {
     /* Evaluate the two production UI gates, without compiling LVGL. */
     bool ai_now=session_state()==STARTER_RUNTIME_AI_CONNECTING || session_state()==STARTER_RUNTIME_AI_ACTIVE;
     bool call_now=ringing;
+    struct { bool call_video; } product={.call_video=s_call_video};
     /* INSERT 7 */
     }
     if (s_page!=PAGE_AQUARIUM) return false;
@@ -500,8 +501,8 @@ int main(void) {
     clock_ms=s_aqua.deadline;
     s_aqua_contact_verified=clock_ms;
     aqua_tick(clock_ms);
-    assert(s_aqua.phase==AQUARIUM_HOME && !s_aqua_open && session_state()==XIAOTAI_STATE_CALL_ACTIVE);
-    seen("fresh incoming room after cancel: explicit answer; missing AQV1 falls back to active voice");
+    assert(s_aqua.phase==AQUARIUM_ACTIVE && s_aqua_open && s_aqua.solo_call && s_aqua.guest_known && session_state()==XIAOTAI_STATE_CALL_ACTIVE);
+    seen("fresh incoming room after cancel: explicit answer; missing AQV1 enters solo active with default visitor fish");
 
     fresh(true);
     request(true);

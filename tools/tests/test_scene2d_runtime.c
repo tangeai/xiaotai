@@ -622,6 +622,74 @@ static void test_sprite_pack_blitter_and_equivalence(const char *pack_path)
            len, pack_dirty_pct);
 }
 
+static void test_default_visitor_fish_without_peer_telemetry(const char *business_path)
+{
+    size_t blen = 0;
+    char *bsrc = read_text(business_path, &blen);
+    script_engine_t eng = {0};
+    script_engine_init(&eng, SCRIPT_ENGINE_LUA);
+    assert(script_engine_checkpoint_open(&eng, LUA_APP_CHECKPOINT_BUSINESS, bsrc, blen, 200000U, NULL) == LUA_APP_OK);
+
+    lua_app_checkpoint_t state = {.version = LUA_APP_CHECKPOINT_VERSION};
+    lua_app_checkpoint_t next = {0};
+    lua_app_saved_t saved = {.values = {4, 100, 0}, .version = 1};
+    lua_app_checkpoint_effects_t eff = {0};
+    lua_app_input_t in = {
+        .phase = 0, .online = false, .guest = false, .generation = 0,
+        .ms = 100, .touch_x = -1, .touch_y = -1, .lifecycle = SCRIPT_START,
+    };
+    /* 1. Idle (no call): only 1 fish (visitor word 37 == 0). */
+    assert(script_engine_checkpoint_step(&eng, &state, &in, &saved, &next, &eff, NULL) == LUA_APP_OK);
+    state = next;
+    assert(state.words[1] > 0 && state.words[37] == 0);
+
+    /* 2. Active audio call with ZERO peer telemetry (old FW or peer outside aquarium):
+     * visitor fish (words 37..39) must appear and swim automatically with visible bit set! */
+    in.lifecycle = SCRIPT_RUN;
+    in.phase = 4; /* AQUARIUM_ACTIVE */
+    in.online = true;
+    in.guest = false;
+    in.generation = 77;
+    in.session = 77;
+    in.has_wire = false;
+    in.ms = 500;
+    assert(script_engine_checkpoint_step(&eng, &state, &in, &saved, &next, &eff, NULL) == LUA_APP_OK);
+    state = next;
+    const int32_t vx1 = state.words[37];
+    const int32_t vy1 = state.words[38];
+    assert(vx1 >= 38 && vx1 <= 266 && vy1 >= 14 && vy1 <= 154);
+    assert((state.words[46] & 1) != 0); /* visible bit set -> 2 fish total */
+
+    in.ms = 1500;
+    assert(script_engine_checkpoint_step(&eng, &state, &in, &saved, &next, &eff, NULL) == LUA_APP_OK);
+    state = next;
+    assert(state.words[37] != vx1); /* default visitor fish is swimming */
+
+    /* 3. If peer later sends real XAM1 fish telemetry (kind=0), live coords take over. */
+    in.ms = 1700;
+    in.has_wire = true;
+    /* kind=0, seq=1, x/2=100 (200), y/2=40 (80), dir=1, prog/4=5 (20) */
+    in.wire = (int32_t)(0x40000000U | (1U << 20) | (5U << 16) | (1U << 15) | (40U << 8) | 100U);
+    assert(script_engine_checkpoint_step(&eng, &state, &in, &saved, &next, &eff, NULL) == LUA_APP_OK);
+    state = next;
+    assert(state.words[37] == 200 && state.words[38] == 80 && state.words[39] == 1 && state.words[40] == 20);
+
+    /* 4. Call ends -> cleanly returns to 1 fish (words[37] == 0). */
+    in.ms = 2000;
+    in.phase = 0;
+    in.online = false;
+    in.generation = 0;
+    in.session = 0;
+    in.has_wire = false;
+    assert(script_engine_checkpoint_step(&eng, &state, &in, &saved, &next, &eff, NULL) == LUA_APP_OK);
+    state = next;
+    assert(state.words[37] == 0);
+
+    script_engine_close(&eng);
+    free(bsrc);
+    puts("default visitor fish without peer telemetry: idle=1fish solo_call=2fish_swimming live_upgrade=ok hangup=1fish");
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 5);
@@ -631,5 +699,6 @@ int main(int argc, char **argv)
     test_smooth_blend_and_async_budget(argv[2]);
     test_dirty_rect_pixel_equivalence(argv[2], argv[3]);
     test_sprite_pack_blitter_and_equivalence(argv[4]);
+    test_default_visitor_fish_without_peer_telemetry(argv[2]);
     return 0;
 }

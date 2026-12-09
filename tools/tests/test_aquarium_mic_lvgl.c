@@ -85,6 +85,9 @@ static uint32_t now_ms(void) { return clock_ms; }
 static int aqua_contact_index(const char *id) { (void)id; return -1; }
 static bool aqua_pending_matches(void) { return false; }
 static bool platform_client_mqtt_connected(void) { return false; }
+static bool s_call_video, s_call_wechat;
+static char s_call_room_id[65], s_call_peer_id[65];
+static uint32_t s_connection_generation;
 #include "runtime_helpers.h"
 
 bool starter_runtime_aquarium_snapshot(aquarium_view_t *view)

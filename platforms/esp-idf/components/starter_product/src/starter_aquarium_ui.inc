@@ -902,7 +902,7 @@ static void aqua_visit_title(const char *peer)
 
 static void aqua_refresh_controls(void)
 {
-    static const char *phases[]={"","申请中","","同步中",""};
+    static const char *phases[]={"","呼叫中","","同步中",""};
     unsigned phase=(unsigned)s_aqua_draw_view.phase;
 #ifndef CONFIG_STARTER_AQUARIUM_LUA_ONLY
     if (s_aqua_entry.departing) phase=AQUARIUM_CONNECTING;
@@ -924,7 +924,7 @@ static void aqua_refresh_controls(void)
     aqua_menu_visibility();
     if (!pending&&s_aqua_decision_sent) {
         s_aqua_decision_sent=false;
-        lv_label_set_text(s_aqua_prompt,"有鱼缸到访申请");
+        lv_label_set_text(s_aqua_prompt,"语音来电");
     }
     lv_obj_invalidate(s_aqua_mic);
 }
@@ -1201,7 +1201,7 @@ static void aqua_ui_refresh(void)
         lv_obj_clear_state(s_aqua_accept_button,LV_STATE_PRESSED);
         if (s_aqua_decision_sent) {
             s_aqua_decision_sent=false;
-            lv_label_set_text(s_aqua_prompt,"有鱼缸到访申请");
+            lv_label_set_text(s_aqua_prompt,"语音来电");
         }
     }
 #if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
@@ -1542,12 +1542,12 @@ static void render_aquarium(lv_obj_t *screen)
     lv_obj_set_style_text_align(s_aqua_script_message,LV_TEXT_ALIGN_CENTER,0);
     lv_obj_clear_flag(s_aqua_script_message,LV_OBJ_FLAG_CLICKABLE);
 #endif
-    s_aqua_prompt=make_label(panel,"有鱼缸到访申请",12,15,248,lv_color_hex(0xf2f7fb));
+    s_aqua_prompt=make_label(panel,"语音来电",12,15,248,lv_color_hex(0xf2f7fb));
     lv_obj_set_style_text_align(s_aqua_prompt,LV_TEXT_ALIGN_CENTER,0);
     lv_obj_set_style_bg_color(s_aqua_prompt,lv_color_hex(0x122c3e),0);
     lv_obj_set_style_bg_opa(s_aqua_prompt,LV_OPA_COVER,0);
     s_aqua_reject_button=aqua_decision_button(panel,"拒绝",14,ACTION_AQUARIUM_REJECT);
-    s_aqua_accept_button=aqua_decision_button(panel,"同意到访",146,ACTION_AQUARIUM_ACCEPT);
+    s_aqua_accept_button=aqua_decision_button(panel,"接听",146,ACTION_AQUARIUM_ACCEPT);
     aqua_ui_refresh();
 #ifndef CONFIG_STARTER_AQUARIUM_LUA_ONLY
     ESP_LOGI(TAG,"aquarium view shown fish=%u phase=%u mic=%u",

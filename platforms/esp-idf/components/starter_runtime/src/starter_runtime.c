@@ -258,6 +258,7 @@ static atomic_uint s_aqua_page;
 static uint32_t s_aqua_offer_page;
 static void aqua_cancel_pending(void);
 static void aqua_remember_room(const char *room);
+static void aqua_exit_for_video_call(void);
 typedef struct {uint32_t generation,length;uint8_t bytes[6+64+AQUARIUM_STATE_PAYLOAD];} aqua_motion_event_t;
 static QueueHandle_t s_aqua_motion_queue;
 static bool s_aqua_open, s_aqua_visible, s_aqua_saved_mute;
@@ -1716,6 +1717,9 @@ static void dial_contact(uint8_t index, bool video)
 #endif
     starter_media_set_call_video(video);
     s_call_video = video;
+#ifdef CONFIG_STARTER_AQUARIUM
+    if (s_call_video) aqua_exit_for_video_call();
+#endif
 #if CONFIG_IDF_TARGET_ESP32P4
     s_call_camera_enabled = video;
     if (video) configure_remote_video_presentation(NULL, s_call_wechat);
@@ -1774,6 +1778,9 @@ static void accept_call(void)
     starter_tirtc_accept_h5(false);
 #if !CONFIG_IDF_TARGET_ESP32P4
     s_call_video = s_call_video && s_call_wechat;
+#endif
+#ifdef CONFIG_STARTER_AQUARIUM
+    if (s_call_video) aqua_exit_for_video_call();
 #endif
     starter_media_set_call_video(s_call_video);
     product_set_call(false, s_call_wechat, s_call_peer_name, false);

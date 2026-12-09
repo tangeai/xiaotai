@@ -601,7 +601,7 @@ static void end(aquarium_t*a,bool notify){
  if(a->phase==AQUARIUM_HOME)return;
  a->linked=false;mic_off(a);
  a->phase=AQUARIUM_HOME;a->display=a->local;a->guest_known=false;a->pending_feed=0;
- a->swim_feed_active=false;a->quitting=false;
+ a->swim_feed_active=false;a->quitting=false;a->solo_call=false;
  memset(a->food,0,sizeof(a->food));
 #ifndef XIAOTAI_AQUARIUM_TRANSPORT_ONLY
  if(a->growth_enabled)update_habitat(a);
@@ -634,7 +634,7 @@ static bool begin(aquarium_t*a,const char*peer,const char*visit,bool contact,boo
  a->feed_count=0;a->last_feed=0;a->next_feed=0;a->pending_feed=0;a->motion_seq=0;a->rx_motion=0;
  a->snapshots=(aquarium_snapshot_stats_t){0};
  a->remote_feed_count=0;
- a->growth_peer=a->growth_synced=a->quitting=false;
+ a->growth_peer=a->growth_synced=a->quitting=a->solo_call=false;
  a->growth_offers=0;a->growth_seq=a->growth_received=0;
  a->guest_eaten=a->remote_host_eaten=0;
  memset(a->food,0,sizeof(a->food));
@@ -660,6 +660,53 @@ bool aquarium_decide(aquarium_t*a,bool accept){
  int rc=a->port.call?a->port.call(accept?AQUARIUM_ACCEPT:AQUARIUM_REJECT,a->peer,a->visit,a->port.ctx):-1;
  if(!accept||rc!=0){a->phase=AQUARIUM_PENDING;end(a,false);}
  return rc==0;
+}
+static void init_default_visitor(aquarium_t *a){
+#ifdef XIAOTAI_AQUARIUM_TRANSPORT_ONLY
+ memset(&a->guest,0,sizeof(a->guest));
+ strcpy(a->guest.id,"visitor-fish");
+ a->guest.seed=a->local.fish.seed^0x5a5a5a5aU;
+ a->guest.color=0x9ae1deU;
+ a->guest_known=true;
+#else
+ aquarium_scene_t fallback;
+ aquarium_default_scene(&fallback,"visitor-fish",a->local.fish.seed^0x5a5a5a5aU);
+ a->guest=fallback.fish;
+ a->guest.color=0x9ae1deU;
+ a->guest_known=true;
+ swim_init(&a->swimmers[1],&a->guest,a->now,true);
+ swim_positions(a);
+#endif
+}
+bool aquarium_enter_solo_active(aquarium_t *a){
+ if(!a||a->phase!=AQUARIUM_CONNECTING||!a->linked)return false;
+ a->host=true;a->solo_call=true;a->phase=AQUARIUM_ACTIVE;a->display=a->local;
+ a->last_rx=a->now;
+ init_default_visitor(a);
+ return true;
+}
+bool aquarium_attach_audio_call(aquarium_t *a,const char *peer,const char *visit,
+                                uint32_t generation,bool mic_enabled){
+ if(!a||a->phase!=AQUARIUM_HOME||!generation||!id_valid(peer,65)||!id_valid(visit,65))return false;
+ strcpy(a->peer,peer);strcpy(a->visit,visit);
+ a->generation=generation;a->linked=true;a->host=true;a->solo_call=true;
+ a->phase=AQUARIUM_ACTIVE;a->display=a->local;
+ a->last_rx=a->now;a->last_tx=a->now;
+ a->feed_count=0;a->last_feed=0;a->next_feed=0;a->pending_feed=0;a->motion_seq=0;a->rx_motion=0;
+ a->snapshots=(aquarium_snapshot_stats_t){0};
+ a->remote_feed_count=0;
+ a->growth_peer=a->growth_synced=a->quitting=false;
+ a->growth_offers=0;a->growth_seq=a->growth_received=0;
+ a->guest_eaten=a->remote_host_eaten=0;
+ memset(a->food,0,sizeof(a->food));
+ a->swim_feed_active=false;
+ a->mic_enabled=mic_enabled;
+ init_default_visitor(a);
+ return true;
+}
+void aquarium_detach_keep_call(aquarium_t *a){
+ if(!a)return;
+ end(a,false);
 }
 void aquarium_connected(aquarium_t*a,uint32_t generation){
  if((a->phase!=AQUARIUM_REQUESTING&&a->phase!=AQUARIUM_CONNECTING)||a->linked||!generation)return;
@@ -750,8 +797,8 @@ bool aquarium_receive(aquarium_t*a,uint32_t generation,const char*peer,const uin
 #endif
  if(type==HELLO&&a->host&&n==73){
   aquarium_fish_t guest;if(!fish_read(&guest,p)||!strcmp(guest.id,a->local.fish.id))return false;
-  if(!a->guest_known){
-   a->guest=guest;a->guest_known=true;
+  if(!a->guest_known||a->solo_call){
+   a->guest=guest;a->guest_known=true;a->solo_call=false;
 #ifndef XIAOTAI_AQUARIUM_TRANSPORT_ONLY
    swim_init(&a->swimmers[1],&a->guest,a->now,true);
    swim_positions(a);
@@ -879,8 +926,8 @@ void aquarium_tick(aquarium_t*a,uint32_t now){
   return;
  }
 #ifdef XIAOTAI_AQUARIUM_TRANSPORT_ONLY
- if(now-a->last_rx>5000U){end(a,true);return;}
- if(now-a->last_tx<200U)return;
+ if(!a->solo_call&&now-a->last_rx>5000U){end(a,true);return;}
+ if(a->solo_call||now-a->last_tx<200U)return;
  a->last_tx=now;
  if(a->host){
   uint8_t p[12]={0};put32(p,++a->motion_seq);(void)send_packet(a,MOTION,p,sizeof(p));
@@ -891,7 +938,8 @@ void aquarium_tick(aquarium_t*a,uint32_t now){
  if(a->quitting&&(int32_t)(now-a->exit_deadline)>=0){
   (void)send_packet(a,LEAVE,NULL,0);end(a,true);return;
  }
- if(now-a->last_rx>5000U){end(a,true);return;}
+ if(!a->solo_call&&now-a->last_rx>5000U){end(a,true);return;}
+ if(a->solo_call)return;
  if(a->pending_feed&&now-a->feed_started>3000U){aquarium_return(a);return;}
  if(now-a->last_tx<200U)return;
  a->last_tx=now;

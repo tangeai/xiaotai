@@ -211,6 +211,16 @@ static void aqua_leave_for_ai(void)
     aqua_publish();
 }
 
+static void aqua_exit_for_video_call(void)
+{
+    starter_runtime_aquarium_foreground(false);
+    if (!s_aqua_open && s_aqua.phase == AQUARIUM_HOME) return;
+    aquarium_detach_keep_call(&s_aqua);
+    s_aqua_open = false;
+    s_aqua_mic_owned = false;
+    aqua_publish();
+}
+
 static void aqua_cancel_late_dial(const char *room)
 {
     if (!aqua_room_id_valid(room) || !strcmp(room, s_call_room_id) ||
@@ -413,11 +423,28 @@ static bool aqua_action(const runtime_event_t *event)
 #endif
     unsigned action=event->command;
     if (action==STARTER_AQUARIUM_OPEN || action==STARTER_AQUARIUM_VISIT) {
+        if (s_call_video && (session_state()==STARTER_RUNTIME_CALL_INCOMING ||
+                             session_state()==STARTER_RUNTIME_CALL_CONNECTING ||
+                             session_state()==STARTER_RUNTIME_CALL_ACTIVE))
+            return false;
         if (!s_aqua_open) {
-            if (session_state()!=STARTER_RUNTIME_WAITING || session_incoming_pending()) return false;
+            bool active_device_audio = action==STARTER_AQUARIUM_OPEN &&
+                session_state()==STARTER_RUNTIME_CALL_ACTIVE &&
+                !s_call_wechat && !s_call_video &&
+                s_call_room_id[0]!='\0' && s_call_peer_id[0]!='\0' &&
+                s_connection_generation!=0;
+            if ((session_state()!=STARTER_RUNTIME_WAITING || session_incoming_pending()) &&
+                !active_device_audio)
+                return false;
             s_aqua_saved_mute=starter_media_status().microphone_muted;
             s_aqua_open=true;
             starter_tirtc_accept_h5(false);
+            if (active_device_audio) {
+                s_aqua_contact_verified=(uint32_t)now_ms();
+                if (aquarium_attach_audio_call(&s_aqua,s_call_peer_id,s_call_room_id,
+                                               s_connection_generation,!s_aqua_saved_mute))
+                    s_aqua_mic_owned=true;
+            }
         }
     }
     if (!s_aqua_open) return false;
@@ -498,9 +525,12 @@ esp_err_t starter_runtime_aquarium_feed_at(uint16_t x,uint16_t y)
 
 static bool aqua_voice_only_due(uint32_t now)
 {
+    enum { AQUA_SOLO_PROMOTE_MS = 1500U };
     return s_aqua.phase == AQUARIUM_CONNECTING && s_aqua.linked &&
         !s_call_wechat && !s_call_video && session_state() == STARTER_RUNTIME_CALL_ACTIVE &&
-        !strcmp(s_aqua.visit, s_call_room_id) && (int32_t)(now - s_aqua.deadline) >= 0;
+        !strcmp(s_aqua.visit, s_call_room_id) &&
+        ((int32_t)(now - s_aqua.last_rx) >= (int32_t)AQUA_SOLO_PROMOTE_MS ||
+         (int32_t)(now - s_aqua.deadline) >= 0);
 }
 
 static void aqua_tick(uint32_t now)
@@ -526,19 +556,25 @@ static void aqua_tick(uint32_t now)
                  (int32_t)(now - s_aqua.deadline) >= 0)
             reject_or_hangup_call(true);
     }
+    if (s_call_video && (s_aqua_open || s_aqua.phase!=AQUARIUM_HOME) &&
+        (session_state()==STARTER_RUNTIME_CALL_CONNECTING ||
+         session_state()==STARTER_RUNTIME_CALL_ACTIVE)) {
+        aqua_exit_for_video_call();
+    }
     if (s_aqua_open && s_aqua.phase==AQUARIUM_HOME &&
         session_state()!=STARTER_RUNTIME_WAITING && !session_incoming_pending()) {
         s_aqua_open=false;starter_media_set_microphone_muted(s_aqua_saved_mute);
     }
     if (s_aqua_open) {
         starter_tirtc_accept_h5(false);
-        if (!s_call_wechat && session_state()==STARTER_RUNTIME_CALL_ACTIVE &&
+        if (!s_call_wechat && !s_call_video && session_state()==STARTER_RUNTIME_CALL_ACTIVE &&
             !strcmp(s_aqua.visit,s_call_room_id)) aquarium_connected(&s_aqua,s_connection_generation);
         if (aqua_voice_only_due(now)) {
-            /* An ordinary peer never completes AQV1. Keep the established call. */
-            aquarium_cancelled(&s_aqua,s_call_peer_id,s_call_room_id);
-            s_aqua_open=false;
-            ESP_LOGI(TAG,"aquarium negotiation ended; ordinary voice continues");
+            /* Peer is outside the aquarium or on older firmware without AQV1.
+             * Keep this device in the aquarium with a default visitor fish while
+             * the ordinary audio call continues uninterrupted. */
+            if (aquarium_enter_solo_active(&s_aqua))
+                ESP_LOGI(TAG,"aquarium solo-active started; default visitor fish active");
         }
         aqua_motion_event_t motion;
         if (xQueueReceive(s_aqua_motion_queue,&motion,0)==pdTRUE && s_aqua_open)

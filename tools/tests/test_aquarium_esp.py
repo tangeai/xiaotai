@@ -1091,7 +1091,7 @@ int main(void){
                          function(runtime,'subscribe_device_call_media'))
         tick=function(source,'aqua_tick')
         fallback=tick[tick.index('if (aqua_voice_only_due(now))'):tick.index('aqua_motion_event_t motion;')]
-        fallback=fallback.replace('ESP_LOGI(TAG,"aquarium negotiation ended; ordinary voice continues");','')
+        fallback=fallback.replace('ESP_LOGI(TAG,"aquarium solo-active started; default visitor fish active");','(void)0;')
         code=r'''
 #include <assert.h>
 #include <string.h>
@@ -1101,7 +1101,6 @@ static bool s_call_wechat,s_call_video,s_aqua_open;
 static int state=STARTER_RUNTIME_CALL_ACTIVE;
 static int session_state(void){return state;}
 static char s_call_room_id[65]="room";
-static char s_call_peer_id[65]="peer";
 static unsigned hangups;
 static aquarium_t s_aqua;
 static int call(aquarium_call_action_t action,const char *peer,const char *room,void *ctx)
@@ -1122,16 +1121,23 @@ int main(void){
      }else assert(aquarium_request(&s_aqua,"peer","room",true));
      aquarium_connected(&s_aqua,37);
      s_aqua_open=true;
-     fallback(s_aqua.deadline-1);
+     fallback(s_aqua.last_rx+1499);
      assert(s_aqua_open&&s_aqua.phase==AQUARIUM_CONNECTING);
      strcpy(s_call_room_id,"other");
-     fallback(s_aqua.deadline);
+     fallback(s_aqua.last_rx+1500);
      assert(s_aqua_open&&s_aqua.phase==AQUARIUM_CONNECTING);
      strcpy(s_call_room_id,"room");
-     fallback(s_aqua.deadline);
-     aquarium_tick(&s_aqua,10000);
-     assert(!s_aqua_open&&s_aqua.phase==AQUARIUM_HOME&&!hangups);
+     fallback(s_aqua.last_rx+1500);
+     assert(s_aqua_open&&s_aqua.phase==AQUARIUM_ACTIVE&&s_aqua.solo_call&&s_aqua.guest_known);
+     /* Solo active must keep 2 fish and never hang up even with zero peer AQV1 packets. */
+     aquarium_tick(&s_aqua,15000);
+     aquarium_view_t view;
+     aquarium_view(&s_aqua,&view);
+     assert(s_aqua_open&&s_aqua.phase==AQUARIUM_ACTIVE&&view.fish_count==2&&view.visiting&&!hangups);
      assert(session_state()==STARTER_RUNTIME_CALL_ACTIVE);
+     /* Cleanly detaches without hanging up when transitioning to video call. */
+     aquarium_detach_keep_call(&s_aqua);
+     assert(s_aqua.phase==AQUARIUM_HOME&&!s_aqua.solo_call&&!hangups);
  }
 }
 '''
@@ -1207,5 +1213,63 @@ int main(void){
 }
 '''
         run_c(code)
+
+    def test_contact_list_wording_and_video_call_exits_aquarium(self):
+        product=(ROOT/'platforms/esp-idf/components/starter_product/src/starter_product.c').read_text()
+        ui=(ROOT/'platforms/esp-idf/components/starter_product/src/starter_aquarium_ui.inc').read_text()
+        aqua=(ROOT/'platforms/esp-idf/components/starter_runtime/src/starter_aquarium.inc').read_text()
+        runtime=(ROOT/'platforms/esp-idf/components/starter_runtime/src/starter_runtime.c').read_text()
+
+        # 1. Contact list & detail UI must NOT alter call wording into visit-request UI.
+        detail=function(product,'render_contact_detail')
+        self.assertNotIn('申请鱼缸到访',detail)
+        self.assertNotIn('申请到访',detail)
+        self.assertNotIn('ACTION_AQUARIUM_VISIT',detail)
+        self.assertIn('"语音通话"',detail)
+        self.assertIn('"视频通话"',detail)
+        self.assertNotIn('有鱼缸到访申请',ui)
+        self.assertNotIn('同意到访',ui)
+        self.assertNotIn('申请到访',ui)
+
+        # 2. Both dial_contact and accept_call must exit aquarium on video calls.
+        self.assertIn('aqua_exit_for_video_call()',function(runtime,'dial_contact'))
+        self.assertIn('aqua_exit_for_video_call()',function(runtime,'accept_call'))
+        self.assertIn('!product.call_video',product)
+
+        # 3. Replay aqua_exit_for_video_call and video call admission through production C.
+        code=r'''
+#include <assert.h>
+#include <string.h>
+#include <stdatomic.h>
+#include "xiaotai_aquarium.h"
+static aquarium_t s_aqua;
+static bool s_aqua_open,s_aqua_mic_owned;
+static atomic_uint s_aqua_page;
+static unsigned published,hangups;
+static void aqua_publish(void){published++;}
+static int call_cb(aquarium_call_action_t a,const char*p,const char*v,void*c){
+    (void)p;(void)v;(void)c;hangups+=a==AQUARIUM_HANGUP;return 0;
+}
+'''
+        code+=function(aqua,'starter_runtime_aquarium_foreground')
+        code+=function(aqua,'aqua_exit_for_video_call')
+        code+=r'''
+int main(void){
+    const aquarium_port_t port={.call=call_cb};
+    /* Caller in aquarium accepts/starts video call -> exits cleanly with 0 hangups. */
+    aquarium_init(&s_aqua,NULL,&port);
+    assert(aquarium_request(&s_aqua,"peer","v-video-1",true));
+    s_aqua_open=true;s_aqua_mic_owned=true;starter_runtime_aquarium_foreground(true);
+    aqua_exit_for_video_call();
+    assert(!s_aqua_open&&!s_aqua_mic_owned&&s_aqua.phase==AQUARIUM_HOME&&!(atomic_load(&s_aqua_page)&1U)&&!hangups&&published==1);
+
+    /* Callee in aquarium (even mid-active or pending) accepts video call -> exits cleanly with 0 hangups. */
+    assert(aquarium_attach_audio_call(&s_aqua,"peer","v-video-2",99,true));
+    s_aqua_open=true;s_aqua_mic_owned=true;starter_runtime_aquarium_foreground(true);
+    aqua_exit_for_video_call();
+    assert(!s_aqua_open&&!s_aqua_mic_owned&&s_aqua.phase==AQUARIUM_HOME&&!(atomic_load(&s_aqua_page)&1U)&&!hangups&&published==2);
+}
+'''
+        run_c(code,include_dirs=[ROOT/'product/include'],sources=[ROOT/'product/src/xiaotai_aquarium.c'])
 
 if __name__=='__main__': unittest.main()
