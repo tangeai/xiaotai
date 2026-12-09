@@ -147,10 +147,14 @@ static void independent(void)
     reset();
     worker_t old,active;
     lua_app_frame_t effects={0};
-    const script_lease_t old_lease=submit(a,&feed,1000000);
+    lua_app_input_t old_input=approve;
+    old_input.x=125;
+    old_input.y=90;
+    old_input.consent=old_input.invite=19;
+    const script_lease_t old_lease=submit(a,&old_input,1000000);
     start(&old,old_lease,1025857,true,false);
     assert(!script_lease_submit(&pool,&ledger,b,&approve,1025858,&scene,saved,&(script_lease_t){0}));
-    assert(script_lease_receive(&pool,&ledger,old_lease,a,&feed,1173191,&scene,&effects)==
+    assert(script_lease_receive(&pool,&ledger,old_lease,a,&old_input,1173191,&scene,&effects)==
         SCRIPT_LEASE_EXPIRED_UNCOMMITTED);
     assert(script_lease_worker_revoked(&pool,old_lease));
     const script_lease_t new_lease=submit(b,&approve,1173200);
@@ -173,6 +177,9 @@ static void independent(void)
     assert(!old.continue_work && atomic_load(&pool.slots[old_lease.slot])!=0);
     unpause(&old);
     join(&old);
+    const lua_app_frame_t *late=&slots[old_lease.slot].frame;
+    assert(late->state[0]==5 && late->request.action==LUA_APP_ACCEPT &&
+        late->request.handle==19 && late->request.ticket==ticket);
     assert(script_lease_receive(&pool,&ledger,old_lease,b,&approve,1516669,&scene,&effects)==SCRIPT_LEASE_REJECTED);
     assert(memcmp(&scene,&committed,sizeof(scene))==0);
     assert(!script_checkpoint_receipt(&ledger,a,SCRIPT_CHECKPOINT_RTC,ticket,true));
