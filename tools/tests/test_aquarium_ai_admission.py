@@ -30,7 +30,8 @@ insertions = [
     extract(aqua, "aqua_contact_index aqua_room_id_valid aqua_room_seen aqua_remember_room aqua_trusted_utc_ms aqua_mic"),
     aqua[aqua.index("typedef enum { AQUA_CALL_NORMAL"):aqua.index("static bool aqua_pending_room_matches")],
     extract(aqua, "aqua_pending_room_matches aqua_pending_matches") +
-    aqua[aqua.index("static portMUX_TYPE s_aqua_view_lock"):aqua.index("static void aqua_save_task")],
+    aqua[aqua.index("static portMUX_TYPE s_aqua_view_lock"):
+         aqua.rfind("#ifndef CONFIG_STARTER_AQUARIUM_LUA_ONLY", 0, aqua.index("static void aqua_save_task"))],
     extract(runtime, "preempt_for_call begin_call_common dial_contact accept_call reject_or_hangup_call begin_ai_session handle_call_http handle_platform_signal"),
     extract(aqua, "aqua_action aqua_voice_only_due aqua_tick"),
     ui[ui.index("    bool pending=aqua_has_approval"):ui.index("    set_object_visible(s_aqua_contacts,home);")],
