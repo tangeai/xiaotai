@@ -12,6 +12,7 @@ python3 "$repo_dir/tools/tests/test_script_display_compare.py"
 python3 "$repo_dir/tools/tests/test_lua_app.py"
 # Includes the formal Lua checkpoint replay, worker/UI deadlines and visit scope ordering.
 python3 "$repo_dir/tools/tests/test_dual_script_host.py"
+python3 "$repo_dir/tools/tests/test_aquarium_lease.py"
 python3 "$repo_dir/tools/tests/test_aquarium_startup.py"
 python3 "$repo_dir/tools/tests/test_aquarium_scene_slice.py"
 python3 "$repo_dir/tools/tests/test_esp_script_profile.py"
