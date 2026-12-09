@@ -1823,6 +1823,8 @@ static int next_audio(void *context, void *handle, DeviceMediaPacket *packet) {
     int result = -EPERM;
     if (g.transitioning || atomic_load(&g.business) != source->business || g.lock_fd < 0) goto done;
     if ((result = capture_owner(source))) goto done;
+    /* A viewer can read audio first and open the shared video channel below. */
+    if (g.vision_chn) stop_vision_camera();
     /* ISP and video must be ready before capture starts, avoiding an AI
      * backlog while the sensor initializes. Preflight open stays hardware-free. */
     if (source->video && (result = start_isp())) { stop_hardware(); goto done; }
