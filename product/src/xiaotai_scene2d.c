@@ -811,3 +811,397 @@ void scene2d_fb_render_dirty(scene2d_fb_t *fb, const lua_app_frame_t *prev,
     fb->total_dirty_pixels += total_px;
     ++fb->fb_frames;
 }
+
+/* --- Generic 4-bit Indexed-Palette Sprite Blitter & SPK1 Pack Renderer --- */
+
+static uint16_t rd_u16(const uint8_t *p)
+{
+    return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+}
+
+static int16_t rd_i16(const uint8_t *p)
+{
+    return (int16_t)rd_u16(p);
+}
+
+static uint32_t rd_u32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+bool scene2d_pack_load(scene2d_pack_t *pack, const uint8_t *data, size_t len, bool rgb565_swap)
+{
+    if (!pack || !data || len < 12U) return false;
+    memset(pack, 0, sizeof(*pack));
+    if (memcmp(data, "SPK1", 4) != 0) return false;
+    const uint8_t version = data[4];
+    const uint8_t sprite_count = data[5];
+    const uint8_t bg_band_count = data[6];
+    const uint8_t static_place_count = data[7];
+    const uint8_t variant_count = data[8];
+    const uint8_t dyn_rule_count = data[9];
+    if (version != 1U || sprite_count > SCENE2D_MAX_ATLAS_SPRITES ||
+        bg_band_count > SCENE2D_MAX_BG_BANDS || static_place_count > SCENE2D_MAX_STATIC_PLACES ||
+        dyn_rule_count > SCENE2D_MAX_DYN_RULES || variant_count == 0U)
+        return false;
+
+    size_t off = 12U;
+    if (off + (size_t)bg_band_count * 8U > len) return false;
+    for (unsigned i = 0; i < bg_band_count; ++i) {
+        pack->bg_bands[i] = (scene2d_bg_band_t){
+            .y = rd_i16(data + off),
+            .h = rd_i16(data + off + 2),
+            .color = rd_u32(data + off + 4),
+        };
+        off += 8U;
+    }
+
+    for (unsigned i = 0; i < sprite_count; ++i) {
+        if (off + 4U > len) return false;
+        const uint8_t w = data[off], h = data[off + 1], frames = data[off + 2], pal_n = data[off + 3];
+        off += 4U;
+        if (!w || !h || !frames || pal_n > SCENE2D_MAX_PALETTE) return false;
+        if (off + (size_t)pal_n * 4U > len) return false;
+        scene2d_atlas_sprite_t *sp = &pack->sprites[i];
+        sp->width = w;
+        sp->height = h;
+        sp->frames = frames;
+        sp->pal_count = pal_n;
+        for (unsigned c = 0; c < pal_n; ++c) {
+            sp->palette[c] = scene2d_rgb888_to_565(rd_u32(data + off), rgb565_swap);
+            off += 4U;
+        }
+        const size_t row_bytes = ((size_t)w + 1U) / 2U;
+        const size_t px_bytes = row_bytes * (size_t)h * (size_t)frames;
+        if (off + px_bytes > len) return false;
+        sp->pixels = data + off;
+        off += px_bytes;
+    }
+
+    if (off + (size_t)static_place_count * 10U > len) return false;
+    for (unsigned i = 0; i < static_place_count; ++i) {
+        pack->static_places[i] = (scene2d_static_place_t){
+            .variant_mask = data[off],
+            .sprite_id = data[off + 1],
+            .x = rd_i16(data + off + 2),
+            .y = rd_i16(data + off + 4),
+            .frame = data[off + 6],
+            .scale = data[off + 7] ? data[off + 7] : 16U,
+            .flip_x = data[off + 8],
+        };
+        if (pack->static_places[i].sprite_id >= sprite_count) return false;
+        off += 10U;
+    }
+
+    if (off + (size_t)dyn_rule_count * 20U > len) return false;
+    for (unsigned i = 0; i < dyn_rule_count; ++i) {
+        pack->dyn_rules[i] = (scene2d_dyn_rule_t){
+            .kind = data[off],
+            .variant_mask = data[off + 1],
+            .sprite_id = data[off + 2],
+            .species_count = data[off + 3] ? data[off + 3] : 1U,
+            .species_bias = data[off + 4],
+            .scale = data[off + 5] ? data[off + 5] : 16U,
+            .word_a = data[off + 6],
+            .word_b = data[off + 7],
+            .word_c = data[off + 8],
+            .word_d = data[off + 9],
+            .p0 = rd_i16(data + off + 10),
+            .p1 = rd_i16(data + off + 12),
+            .p2 = rd_i16(data + off + 14),
+            .p3 = rd_i16(data + off + 16),
+            .frame_ms = rd_u16(data + off + 18),
+        };
+        if ((unsigned)pack->dyn_rules[i].sprite_id + pack->dyn_rules[i].species_count > sprite_count)
+            return false;
+        off += 20U;
+    }
+
+    pack->variant_count = variant_count;
+    pack->sprite_count = sprite_count;
+    pack->bg_band_count = bg_band_count;
+    pack->static_place_count = static_place_count;
+    pack->dyn_rule_count = dyn_rule_count;
+    pack->valid = true;
+    return true;
+}
+
+void scene2d_pack_set_seed(scene2d_pack_t *pack, uint32_t seed)
+{
+    if (!pack) return;
+    if (pack->seed != seed) {
+        pack->seed = seed;
+        pack->bg_baked = false;
+        pack->has_prev = false;
+        pack->prev_sprite_count = 0;
+    }
+}
+
+void scene2d_fb_blit_sprite(uint16_t *buf, int16_t w, int16_t h, const scene2d_atlas_sprite_t *sp,
+                            int16_t x, int16_t y, uint8_t frame, uint8_t scale, bool flip_x,
+                            scene2d_rect_t clip)
+{
+    if (!buf || !sp || !sp->pixels || !sp->width || !sp->height || !sp->frames) return;
+    /* scale is Q4 fixed-point (16 = 1.0x, 32 = 2.0x, 48 = 3.0x). */
+    const int32_t sc_q4 = scale > 0 ? (int32_t)scale : 16;
+    const int32_t dw = ((int32_t)sp->width * sc_q4 + 8) >> 4;
+    const int32_t dh = ((int32_t)sp->height * sc_q4 + 8) >> 4;
+    if (dw <= 0 || dh <= 0) return;
+    int32_t x1 = x > clip.x1 ? x : clip.x1;
+    int32_t y1 = y > clip.y1 ? y : clip.y1;
+    int32_t x2 = (int32_t)x + dw - 1 < clip.x2 ? (int32_t)x + dw - 1 : clip.x2;
+    int32_t y2 = (int32_t)y + dh - 1 < clip.y2 ? (int32_t)y + dh - 1 : clip.y2;
+    if (x1 < 0) x1 = 0;
+    if (y1 < 0) y1 = 0;
+    if (x2 >= w) x2 = w - 1;
+    if (y2 >= h) y2 = h - 1;
+    if (x2 < x1 || y2 < y1) return;
+
+    const size_t row_bytes = ((size_t)sp->width + 1U) / 2U;
+    const uint8_t f = (uint8_t)(frame % sp->frames);
+    const uint8_t *fbase = sp->pixels + (size_t)f * row_bytes * (size_t)sp->height;
+
+    for (int32_t dy = y1; dy <= y2; ++dy) {
+        int32_t sy = ((dy - y) * (int32_t)sp->height) / dh;
+        if (sy >= (int32_t)sp->height) sy = (int32_t)sp->height - 1;
+        const uint8_t *srow = fbase + (size_t)sy * row_bytes;
+        uint16_t *drow = buf + (size_t)dy * (size_t)w;
+        for (int32_t dx = x1; dx <= x2; ++dx) {
+            int32_t sx = ((dx - x) * (int32_t)sp->width) / dw;
+            if (sx >= (int32_t)sp->width) sx = (int32_t)sp->width - 1;
+            if (flip_x) sx = (int32_t)sp->width - 1 - sx;
+            const uint8_t byte = srow[(size_t)sx >> 1];
+            const uint8_t idx = (sx & 1) ? (byte & 0x0FU) : (uint8_t)(byte >> 4);
+            if (idx && idx < sp->pal_count) drow[dx] = sp->palette[idx];
+        }
+    }
+}
+
+static void bake_pack_background(uint16_t *dst, int16_t w, int16_t h, bool swap,
+                                 const scene2d_pack_t *pack)
+{
+    const scene2d_rect_t full = {0, 0, (int16_t)(w - 1), (int16_t)(h - 1)};
+    memset(dst, 0, (size_t)w * (size_t)h * sizeof(uint16_t));
+    for (unsigned i = 0; i < pack->bg_band_count; ++i) {
+        const scene2d_bg_band_t *b = &pack->bg_bands[i];
+        const lua_app_shape_t band = {.x = 0, .y = b->y, .w = w, .h = b->h, .color = b->color};
+        raster_shape_clipped(dst, w, h, swap, &band, full);
+    }
+    const uint8_t vbit = (uint8_t)(1U << (pack->seed % pack->variant_count));
+    for (unsigned i = 0; i < pack->static_place_count; ++i) {
+        const scene2d_static_place_t *p = &pack->static_places[i];
+        if (!(p->variant_mask & vbit)) continue;
+        scene2d_fb_blit_sprite(dst, w, h, &pack->sprites[p->sprite_id],
+                               p->x, p->y, p->frame, p->scale, p->flip_x != 0, full);
+    }
+}
+
+static uint8_t evaluate_pack_sprites(const scene2d_pack_t *pack, const lua_app_checkpoint_t *words,
+                                     uint32_t now_ms, scene2d_sprite_inst_t out[SCENE2D_MAX_DYN_SPRITES])
+{
+    uint8_t count = 0;
+    const uint8_t vbit = (uint8_t)(1U << (pack->seed % pack->variant_count));
+    for (unsigned i = 0; i < pack->dyn_rule_count && count < SCENE2D_MAX_DYN_SPRITES; ++i) {
+        const scene2d_dyn_rule_t *r = &pack->dyn_rules[i];
+        if (!(r->variant_mask & vbit)) continue;
+        const uint8_t sid = (uint8_t)(r->sprite_id + ((pack->seed + r->species_bias) % r->species_count));
+        const scene2d_atlas_sprite_t *sp = &pack->sprites[sid];
+        const uint8_t f = r->frame_ms ? (uint8_t)((now_ms / r->frame_ms) % sp->frames) : 0U;
+        if (r->kind == SCENE2D_RULE_WORD_TRACK) {
+            if (!words || r->word_a >= LUA_APP_CHECKPOINT_WORDS || r->word_b >= LUA_APP_CHECKPOINT_WORDS)
+                continue;
+            if (r->word_d < LUA_APP_CHECKPOINT_WORDS && (words->words[r->word_d] & r->p3) == 0)
+                continue;
+            const int32_t cx = words->words[r->word_a];
+            const int32_t cy = words->words[r->word_b];
+            if (cx <= 0) continue;
+            const int32_t dir = r->word_c < LUA_APP_CHECKPOINT_WORDS ? words->words[r->word_c] : 1;
+            /* Generic per-species + growth-word Q4 scale modulation:
+             * p0 = growth_word (1-based? 0=none, else index < 64), p1 = growth_q4_max, p2 = species_step_q4. */
+            const uint32_t sp_idx = (pack->seed + r->species_bias) % r->species_count;
+            int32_t eff_q4 = (int32_t)r->scale + (int32_t)sp_idx * (int32_t)r->p2;
+            if (r->p0 > 0 && r->p0 < (int16_t)LUA_APP_CHECKPOINT_WORDS && r->p1 > 0) {
+                int32_t prog = words->words[r->p0];
+                if (prog < 0) prog = 0;
+                if (prog > 60) prog = 60;
+                eff_q4 += (prog * (int32_t)r->p1) / 60;
+            }
+            if (eff_q4 < 8) eff_q4 = 8;
+            if (eff_q4 > 80) eff_q4 = 80;
+            const int32_t dw = ((int32_t)sp->width * eff_q4 + 8) >> 4;
+            const int32_t dh = ((int32_t)sp->height * eff_q4 + 8) >> 4;
+            const int16_t draw_x = (int16_t)(cx - dw / 2);
+            const int16_t draw_y = (int16_t)(cy - dh / 2);
+            out[count++] = (scene2d_sprite_inst_t){
+                .sprite_id = sid, .x = draw_x, .y = draw_y, .frame = f,
+                .scale = (uint8_t)eff_q4, .flip_x = dir < 0,
+            };
+        } else if (r->kind == SCENE2D_RULE_WANDER) {
+            /* p0=min_x, p1=max_x, p2=y, p3=speed_px_s; word_a=phase_sec_offset */
+            const int32_t span = r->p1 > r->p0 ? (int32_t)(r->p1 - r->p0) : 1;
+            const int32_t spd = r->p3 > 0 ? r->p3 : 12;
+            const uint32_t walk_ms = (uint32_t)((span * 1000LL) / spd);
+            const uint32_t pause_ms = 1800U;
+            const uint32_t half_cycle = walk_ms + pause_ms;
+            const uint32_t cycle = half_cycle * 2U;
+            const uint32_t t = (now_ms + (uint32_t)r->word_a * 1000U + (pack->seed & 1023U)) % cycle;
+            int32_t x;
+            bool flip = false;
+            bool paused = false;
+            if (t < walk_ms) {
+                x = r->p0 + (int32_t)(((int64_t)t * span) / walk_ms);
+            } else if (t < half_cycle) {
+                x = r->p1;
+                paused = true;
+            } else if (t < half_cycle + walk_ms) {
+                const uint32_t back = t - half_cycle;
+                x = r->p1 - (int32_t)(((int64_t)back * span) / walk_ms);
+                flip = true;
+            } else {
+                x = r->p0;
+                flip = true;
+                paused = true;
+            }
+            const uint8_t wf = paused
+                ? (uint8_t)(((now_ms / 320U) % sp->frames))
+                : f;
+            out[count++] = (scene2d_sprite_inst_t){
+                .sprite_id = sid, .x = (int16_t)x, .y = r->p2, .frame = wf,
+                .scale = r->scale, .flip_x = flip,
+            };
+        } else if (r->kind == SCENE2D_RULE_RISE) {
+            /* p0=base_x, p1=min_y, p2=max_y, p3=speed_px_s; word_a=phase_offset */
+            const int32_t span = r->p2 > r->p1 ? (int32_t)(r->p2 - r->p1) : 1;
+            const int32_t spd = r->p3 > 0 ? r->p3 : 16;
+            const uint32_t travel = (uint32_t)((((uint64_t)now_ms * (uint64_t)spd) / 1000ULL +
+                                                (uint32_t)r->word_a * 19U) % (uint32_t)span);
+            const int16_t y = (int16_t)(r->p2 - (int32_t)travel);
+            const int16_t sway = (int16_t)(((now_ms / 240U + r->word_a) % 4U) < 2U ? 1 : -1);
+            out[count++] = (scene2d_sprite_inst_t){
+                .sprite_id = sid, .x = (int16_t)(r->p0 + sway), .y = y, .frame = f,
+                .scale = r->scale, .flip_x = false,
+            };
+        } else if (r->kind == SCENE2D_RULE_PACKED_POS) {
+            if (!words) continue;
+            const int32_t dw = ((int32_t)sp->width * (int32_t)r->scale + 8) >> 4;
+            const int32_t dh = ((int32_t)sp->height * (int32_t)r->scale + 8) >> 4;
+            for (unsigned w = r->word_a; w <= r->word_b && w < LUA_APP_CHECKPOINT_WORDS &&
+                 count < SCENE2D_MAX_DYN_SPRITES; ++w) {
+                const int32_t val = words->words[w];
+                if (!val) continue;
+                const int16_t px = (int16_t)((val & 511) - dw / 2);
+                const int16_t py = (int16_t)((val >> 9) - dh / 2);
+                out[count++] = (scene2d_sprite_inst_t){
+                    .sprite_id = sid, .x = px, .y = py, .frame = f,
+                    .scale = r->scale, .flip_x = false,
+                };
+            }
+        }
+    }
+    return count;
+}
+
+static scene2d_rect_t sprite_inst_rect(const scene2d_pack_t *pack, const scene2d_sprite_inst_t *inst)
+{
+    const scene2d_atlas_sprite_t *sp = &pack->sprites[inst->sprite_id];
+    const int32_t sw = ((int32_t)sp->width * (int32_t)inst->scale + 8) >> 4;
+    const int32_t sh = ((int32_t)sp->height * (int32_t)inst->scale + 8) >> 4;
+    return (scene2d_rect_t){inst->x, inst->y, (int16_t)(inst->x + sw - 1), (int16_t)(inst->y + sh - 1)};
+}
+
+static bool sprite_inst_equal(const scene2d_sprite_inst_t *a, const scene2d_sprite_inst_t *b)
+{
+    return a->sprite_id == b->sprite_id && a->x == b->x && a->y == b->y &&
+           a->frame == b->frame && a->scale == b->scale && a->flip_x == b->flip_x;
+}
+
+void scene2d_fb_render_pack_full(scene2d_fb_t *fb, const scene2d_pack_t *pack,
+                                 const lua_app_checkpoint_t *words, uint32_t now_ms)
+{
+    if (!fb || !fb->pixels || !pack || !pack->valid || fb->width <= 0 || fb->height <= 0) return;
+    const scene2d_rect_t full = {0, 0, (int16_t)(fb->width - 1), (int16_t)(fb->height - 1)};
+    bake_pack_background(fb->pixels, fb->width, fb->height, fb->rgb565_swap, pack);
+    scene2d_sprite_inst_t insts[SCENE2D_MAX_DYN_SPRITES];
+    const uint8_t count = evaluate_pack_sprites(pack, words, now_ms, insts);
+    for (unsigned i = 0; i < count; ++i)
+        scene2d_fb_blit_sprite(fb->pixels, fb->width, fb->height, &pack->sprites[insts[i].sprite_id],
+                               insts[i].x, insts[i].y, insts[i].frame, insts[i].scale,
+                               insts[i].flip_x, full);
+}
+
+void scene2d_fb_render_pack_dirty(scene2d_fb_t *fb, scene2d_pack_t *pack,
+                                  const lua_app_checkpoint_t *words, uint32_t now_ms,
+                                  scene2d_dirty_list_t *dirty_out)
+{
+    if (!fb || !fb->pixels || !pack || !pack->valid || fb->width <= 0 || fb->height <= 0) return;
+    scene2d_dirty_list_t local_dirty = {0};
+    scene2d_dirty_list_t *dirty = dirty_out ? dirty_out : &local_dirty;
+    memset(dirty, 0, sizeof(*dirty));
+
+    const scene2d_rect_t full = {0, 0, (int16_t)(fb->width - 1), (int16_t)(fb->height - 1)};
+    const uint32_t full_pixels = (uint32_t)fb->width * (uint32_t)fb->height;
+
+    scene2d_sprite_inst_t curr[SCENE2D_MAX_DYN_SPRITES];
+    const uint8_t curr_count = evaluate_pack_sprites(pack, words, now_ms, curr);
+
+    if (!fb->bg_cache || !pack->bg_baked || !pack->has_prev) {
+        if (fb->bg_cache) {
+            bake_pack_background(fb->bg_cache, fb->width, fb->height, fb->rgb565_swap, pack);
+            memcpy(fb->pixels, fb->bg_cache, (size_t)full_pixels * sizeof(uint16_t));
+            pack->bg_baked = true;
+        } else {
+            bake_pack_background(fb->pixels, fb->width, fb->height, fb->rgb565_swap, pack);
+        }
+        for (unsigned i = 0; i < curr_count; ++i)
+            scene2d_fb_blit_sprite(fb->pixels, fb->width, fb->height, &pack->sprites[curr[i].sprite_id],
+                                   curr[i].x, curr[i].y, curr[i].frame, curr[i].scale,
+                                   curr[i].flip_x, full);
+        memcpy(pack->prev_sprites, curr, sizeof(curr[0]) * curr_count);
+        pack->prev_sprite_count = curr_count;
+        pack->has_prev = true;
+        dirty->rects[0] = full;
+        dirty->count = 1;
+        dirty->full_redraw = true;
+        dirty->dirty_pixels = full_pixels;
+        ++fb->full_fallbacks;
+        fb->last_dirty_pixels = full_pixels;
+        if (full_pixels > fb->max_dirty_pixels) fb->max_dirty_pixels = full_pixels;
+        fb->total_dirty_pixels += full_pixels;
+        ++fb->fb_frames;
+        return;
+    }
+
+    const unsigned max_n = pack->prev_sprite_count > curr_count ? pack->prev_sprite_count : curr_count;
+    for (unsigned i = 0; i < max_n; ++i) {
+        if (i < pack->prev_sprite_count && i < curr_count &&
+            sprite_inst_equal(&pack->prev_sprites[i], &curr[i]))
+            continue;
+        if (i < pack->prev_sprite_count)
+            scene2d_dirty_add(dirty, sprite_inst_rect(pack, &pack->prev_sprites[i]), fb->width, fb->height);
+        if (i < curr_count)
+            scene2d_dirty_add(dirty, sprite_inst_rect(pack, &curr[i]), fb->width, fb->height);
+    }
+
+    uint32_t total_px = 0;
+    for (unsigned d = 0; d < dirty->count; ++d) {
+        const scene2d_rect_t r = dirty->rects[d];
+        const size_t row_bytes = (size_t)(r.x2 - r.x1 + 1) * sizeof(uint16_t);
+        for (int16_t y = r.y1; y <= r.y2; ++y) {
+            const size_t off = (size_t)y * (size_t)fb->width + (size_t)r.x1;
+            memcpy(fb->pixels + off, fb->bg_cache + off, row_bytes);
+        }
+        for (unsigned i = 0; i < curr_count; ++i)
+            scene2d_fb_blit_sprite(fb->pixels, fb->width, fb->height, &pack->sprites[curr[i].sprite_id],
+                                   curr[i].x, curr[i].y, curr[i].frame, curr[i].scale,
+                                   curr[i].flip_x, r);
+        total_px += rect_area(r);
+    }
+
+    memcpy(pack->prev_sprites, curr, sizeof(curr[0]) * curr_count);
+    pack->prev_sprite_count = curr_count;
+    dirty->dirty_pixels = total_px;
+    fb->last_dirty_pixels = total_px;
+    if (total_px > fb->max_dirty_pixels) fb->max_dirty_pixels = total_px;
+    fb->total_dirty_pixels += total_px;
+    ++fb->fb_frames;
+}

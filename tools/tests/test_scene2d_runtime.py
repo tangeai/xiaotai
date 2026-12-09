@@ -31,13 +31,16 @@ class Scene2DRuntimeTest(unittest.TestCase):
             subprocess.run([sys.executable, ROOT / "product/lua_apps/aquarium_scene_spec.py",
                             work / "scene-data.inc", "--lua-asset", work / "scene.lua"], check=True)
             subprocess.run([compiler, work / "scene.lua", work / "scene.luac"], check=True)
+            subprocess.run([sys.executable, ROOT / "product/lua_apps/aquarium_sprite_pack.py",
+                            "--raw", work / "sprites.bin"], check=True)
 
             runtime = [SOURCE / f"xiaotai_{p}.c" for p in ("lua_app", "script_host", "script_engine", "script_scene", "scene2d")]
             binary = work / "scene2d_test"
             subprocess.run([*cc, *lua, *runtime, Path(__file__).with_suffix(".c"),
                             "-lm", "-o", binary], check=True)
             subprocess.run([binary, ROOT / "product/lua_apps/car_demo.lua",
-                            work / "business.luac", work / "scene.luac"], check=True, timeout=20)
+                            work / "business.luac", work / "scene.luac", work / "sprites.bin"],
+                           check=True, timeout=20)
 
 
 if __name__ == "__main__":

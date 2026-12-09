@@ -261,4 +261,91 @@ void scene2d_fb_render_full(scene2d_fb_t *fb, const lua_app_frame_t *frame);
 void scene2d_fb_render_dirty(scene2d_fb_t *fb, const lua_app_frame_t *prev,
                              const lua_app_frame_t *next, scene2d_dirty_list_t *dirty_out);
 
+/* Generic 4-bit indexed-palette sprite primitive & data-driven SPK1 pack.
+ * Index 0 is transparent. Pixel nibbles stay in caller/Flash/PSRAM memory. */
+enum {
+    SCENE2D_MAX_ATLAS_SPRITES = 24U,
+    SCENE2D_MAX_BG_BANDS      = 12U,
+    SCENE2D_MAX_STATIC_PLACES = 48U,
+    SCENE2D_MAX_DYN_RULES     = 16U,
+    SCENE2D_MAX_DYN_SPRITES   = 24U,
+    SCENE2D_MAX_PALETTE       = 16U,
+};
+
+typedef struct {
+    uint8_t width, height, frames, pal_count;
+    uint16_t palette[SCENE2D_MAX_PALETTE];
+    const uint8_t *pixels; /* 4-bit packed nibbles, row stride = (width + 1) / 2 */
+} scene2d_atlas_sprite_t;
+
+typedef struct {
+    int16_t y, h;
+    uint32_t color;
+} scene2d_bg_band_t;
+
+typedef struct {
+    uint8_t variant_mask;
+    uint8_t sprite_id;
+    int16_t x, y;
+    uint8_t frame;
+    uint8_t scale;
+    uint8_t flip_x;
+} scene2d_static_place_t;
+
+typedef enum {
+    SCENE2D_RULE_WORD_TRACK = 1, /* Bind to checkpoint word slots (x, y, dir, vis) */
+    SCENE2D_RULE_WANDER     = 2, /* Autonomous patrol with pause + walk animation */
+    SCENE2D_RULE_RISE       = 3, /* Autonomous rising/swaying particle */
+    SCENE2D_RULE_PACKED_POS = 4, /* Packed (x | (y << 9)) word slots */
+} scene2d_dyn_rule_kind_t;
+
+typedef struct {
+    uint8_t kind;
+    uint8_t variant_mask;
+    uint8_t sprite_id;
+    uint8_t species_count; /* >1 selects sprite_id + ((seed + species_bias) % species_count) */
+    uint8_t species_bias;
+    uint8_t scale;
+    uint8_t word_a, word_b, word_c, word_d;
+    int16_t p0, p1, p2, p3; /* Generic numeric params (bounds/speed/pause/phase) */
+    uint16_t frame_ms;
+} scene2d_dyn_rule_t;
+
+typedef struct {
+    uint8_t sprite_id;
+    int16_t x, y;
+    uint8_t frame;
+    uint8_t scale;
+    bool flip_x;
+} scene2d_sprite_inst_t;
+
+typedef struct {
+    bool valid;
+    bool bg_baked;
+    uint32_t seed;
+    uint8_t variant_count;
+    uint8_t sprite_count;
+    uint8_t bg_band_count;
+    uint8_t static_place_count;
+    uint8_t dyn_rule_count;
+    scene2d_atlas_sprite_t sprites[SCENE2D_MAX_ATLAS_SPRITES];
+    scene2d_bg_band_t bg_bands[SCENE2D_MAX_BG_BANDS];
+    scene2d_static_place_t static_places[SCENE2D_MAX_STATIC_PLACES];
+    scene2d_dyn_rule_t dyn_rules[SCENE2D_MAX_DYN_RULES];
+    scene2d_sprite_inst_t prev_sprites[SCENE2D_MAX_DYN_SPRITES];
+    uint8_t prev_sprite_count;
+    bool has_prev;
+} scene2d_pack_t;
+
+bool scene2d_pack_load(scene2d_pack_t *pack, const uint8_t *data, size_t len, bool rgb565_swap);
+void scene2d_pack_set_seed(scene2d_pack_t *pack, uint32_t seed);
+void scene2d_fb_blit_sprite(uint16_t *buf, int16_t w, int16_t h, const scene2d_atlas_sprite_t *sp,
+                            int16_t x, int16_t y, uint8_t frame, uint8_t scale, bool flip_x,
+                            scene2d_rect_t clip);
+void scene2d_fb_render_pack_full(scene2d_fb_t *fb, const scene2d_pack_t *pack,
+                                 const lua_app_checkpoint_t *words, uint32_t now_ms);
+void scene2d_fb_render_pack_dirty(scene2d_fb_t *fb, scene2d_pack_t *pack,
+                                  const lua_app_checkpoint_t *words, uint32_t now_ms,
+                                  scene2d_dirty_list_t *dirty_out);
+
 #endif

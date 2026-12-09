@@ -4,6 +4,10 @@
  * - Immediate-feedback hooks (<33 ms visible touch feedback), zero canceled inputs,
  *   never retires/reopens VM or exits to load-failed on a late Lua tick. */
 #ifdef CONFIG_STARTER_SCRIPT_HYBRID_AQUARIUM
+#include "esp_mac.h"
+
+extern const uint8_t scene2d_pack_start[] asm("_binary_aquarium_sprites_bin_start");
+extern const uint8_t scene2d_pack_end[] asm("_binary_aquarium_sprites_bin_end");
 
 static uint64_t s_scene2d_log_us;
 static uint32_t s_scene2d_log_frames;
@@ -15,7 +19,20 @@ static uint64_t s_scene2d_reopen_backoff_until_us;
 static uint16_t *s_scene2d_fb_pixels;
 static uint16_t *s_scene2d_fb_bg;
 static scene2d_fb_t s_scene2d_fb;
+static EXT_RAM_BSS_ATTR scene2d_pack_t s_scene2d_pack;
 static bool s_scene2d_fb_has_prev;
+
+static uint32_t scene2d_device_seed(void)
+{
+    uint8_t mac[6] = {0};
+    if (esp_read_mac(mac, ESP_MAC_WIFI_STA) != ESP_OK) return 1U;
+    uint32_t h = 2166136261U;
+    for (unsigned i = 0; i < 6U; ++i) {
+        h ^= mac[i];
+        h *= 16777619U;
+    }
+    return h;
+}
 
 static bool scene2d_ensure_fb(int16_t w, int16_t h)
 {
@@ -69,13 +86,30 @@ static void scene2d_seed_package_tracks(const lua_app_checkpoint_t *initial)
     s_scene2d_reopen_backoff_until_us = 0;
     scene2d_fb_invalidate(&s_scene2d_fb);
     s_scene2d_fb_has_prev = false;
+    const size_t pack_bytes = (size_t)(scene2d_pack_end - scene2d_pack_start);
+    const bool rgb_swap =
+#if defined(CONFIG_LV_COLOR_16_SWAP) && CONFIG_LV_COLOR_16_SWAP
+        true;
+#else
+        false;
+#endif
+    if (scene2d_pack_load(&s_scene2d_pack, scene2d_pack_start, pack_bytes, rgb_swap)) {
+        const uint32_t seed = scene2d_device_seed();
+        scene2d_pack_set_seed(&s_scene2d_pack, seed);
+        ESP_LOGI(TAG, "script-scene2d-pack loaded bytes=%zu seed=0x%08" PRIx32 " variant=%u species=%u",
+                 pack_bytes, seed, (unsigned)(seed % s_scene2d_pack.variant_count), (unsigned)(seed % 3U));
+    }
     if (s_canvas) {
         int16_t cw = (int16_t)lv_obj_get_width(s_canvas);
         int16_t ch = (int16_t)lv_obj_get_height(s_canvas);
         if (cw <= 0 || ch <= 0) { cw = LUA_APP_WIDTH; ch = LUA_APP_HEIGHT; }
         if (scene2d_ensure_fb(cw, ch)) {
             scene2d_dirty_list_t first_dirty = {0};
-            scene2d_fb_render_dirty(&s_scene2d_fb, NULL, &s_frames[s_front], &first_dirty);
+            if (s_scene2d_pack.valid) {
+                scene2d_fb_render_pack_dirty(&s_scene2d_fb, &s_scene2d_pack, initial, 0, &first_dirty);
+            } else {
+                scene2d_fb_render_dirty(&s_scene2d_fb, NULL, &s_frames[s_front], &first_dirty);
+            }
             s_scene2d_fb_has_prev = true;
         }
     }
@@ -136,13 +170,12 @@ static void scene2d_render_host_frame(uint64_t now)
     app_frame_t *old = &s_frames[s_front], *next = &s_frames[s_front ^ 1U];
     *next = (app_frame_t){0};
     const uint64_t draw_start = now_us(NULL);
-    if (!script_scene_render(&s_checkpoint_plan, &interp, &s_input, next)) return;
     int16_t cw = (int16_t)lv_obj_get_width(s_canvas);
     int16_t ch = (int16_t)lv_obj_get_height(s_canvas);
     if (cw <= 0 || ch <= 0) { cw = LUA_APP_WIDTH; ch = LUA_APP_HEIGHT; }
-    if (scene2d_ensure_fb(cw, ch)) {
+    if (s_scene2d_pack.valid && scene2d_ensure_fb(cw, ch)) {
         scene2d_dirty_list_t dirty = {0};
-        scene2d_fb_render_dirty(&s_scene2d_fb, s_scene2d_fb_has_prev ? old : NULL, next, &dirty);
+        scene2d_fb_render_pack_dirty(&s_scene2d_fb, &s_scene2d_pack, &interp, now_ms, &dirty);
         s_scene2d_fb_has_prev = true;
         s_scene2d_window_dirty_px += dirty.dirty_pixels;
         if (dirty.full_redraw) {
@@ -161,7 +194,30 @@ static void scene2d_render_host_frame(uint64_t now)
             }
         }
     } else {
-        invalidate_frame_diff(old, next);
+        if (!script_scene_render(&s_checkpoint_plan, &interp, &s_input, next)) return;
+        if (scene2d_ensure_fb(cw, ch)) {
+            scene2d_dirty_list_t dirty = {0};
+            scene2d_fb_render_dirty(&s_scene2d_fb, s_scene2d_fb_has_prev ? old : NULL, next, &dirty);
+            s_scene2d_fb_has_prev = true;
+            s_scene2d_window_dirty_px += dirty.dirty_pixels;
+            if (dirty.full_redraw) {
+                lv_obj_invalidate(s_canvas);
+            } else if (dirty.count > 0) {
+                lv_area_t canvas;
+                lv_obj_get_coords(s_canvas, &canvas);
+                for (unsigned i = 0; i < dirty.count; ++i) {
+                    lv_area_t area = {
+                        .x1 = (lv_coord_t)(canvas.x1 + dirty.rects[i].x1),
+                        .y1 = (lv_coord_t)(canvas.y1 + dirty.rects[i].y1),
+                        .x2 = (lv_coord_t)(canvas.x1 + dirty.rects[i].x2),
+                        .y2 = (lv_coord_t)(canvas.y1 + dirty.rects[i].y2),
+                    };
+                    lv_obj_invalidate_area(s_canvas, &area);
+                }
+            }
+        } else {
+            invalidate_frame_diff(old, next);
+        }
     }
     const uint64_t draw_done = now_us(NULL);
     const uint32_t draw_us = (uint32_t)(draw_done - draw_start);

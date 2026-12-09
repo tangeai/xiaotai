@@ -555,13 +555,81 @@ static void test_dirty_rect_pixel_equivalence(const char *business_luac, const c
            synth_dirty_pct, aq_dirty_pct, (unsigned)fb_dirty.static_prefix);
 }
 
+static void test_sprite_pack_blitter_and_equivalence(const char *pack_path)
+{
+    static uint8_t blob[16384];
+    FILE *fp = fopen(pack_path, "rb");
+    assert(fp);
+    size_t len = fread(blob, 1, sizeof(blob), fp);
+    assert(len > 0 && !fclose(fp));
+
+    const int16_t W = 304, H = 192;
+    const size_t n_px = (size_t)W * (size_t)H;
+    uint16_t *dirty_px = calloc(n_px, sizeof(uint16_t));
+    uint16_t *bg_px = calloc(n_px, sizeof(uint16_t));
+    uint16_t *ref_px = calloc(n_px, sizeof(uint16_t));
+    uint16_t *board2_px = calloc(n_px, sizeof(uint16_t));
+    assert(dirty_px && bg_px && ref_px && board2_px);
+
+    scene2d_pack_t pack;
+    assert(scene2d_pack_load(&pack, blob, len, true));
+    assert(pack.sprite_count == 11 && pack.variant_count == 4 && pack.dyn_rule_count == 10);
+
+    scene2d_fb_t fb_dirty, fb_ref;
+    scene2d_fb_init(&fb_dirty, dirty_px, bg_px, W, H, true);
+    scene2d_fb_init(&fb_ref, ref_px, NULL, W, H, true);
+
+    /* Board 21201 seed (0x6837b10d): Mint Neon fish (well-fed prog=45) + Visitor (young prog=5) */
+    scene2d_pack_set_seed(&pack, 0x6837b10dU);
+    lua_app_checkpoint_t words = {.version = LUA_APP_CHECKPOINT_VERSION};
+    words.words[1] = 80;  words.words[2] = 74;  words.words[3] = 1;  words.words[42] = 45;
+    words.words[37] = 210; words.words[38] = 96; words.words[39] = -1; words.words[40] = 5;
+    words.words[46] = 1; /* Visitor visible */
+    words.words[8] = (140 & 511) | (60 << 9); /* Active pellet */
+
+    uint64_t steady_dirty_sum = 0;
+    unsigned steady_frames = 0;
+    for (unsigned f = 0; f < 20; ++f) {
+        const uint32_t now_ms = f * 40U;
+        words.words[1] = (int32_t)(80 + f * 4);
+        words.words[3] = (f < 10) ? 1 : -1; /* Test both normal & horizontal flip */
+        words.words[37] = (int32_t)(210 - f * 3);
+        scene2d_dirty_list_t dirty = {0};
+        scene2d_fb_render_pack_dirty(&fb_dirty, &pack, &words, now_ms, &dirty);
+        scene2d_fb_render_pack_full(&fb_ref, &pack, &words, now_ms);
+        assert(memcmp(dirty_px, ref_px, n_px * sizeof(uint16_t)) == 0);
+        if (f >= 1) {
+            assert(!dirty.full_redraw);
+            steady_dirty_sum += dirty.dirty_pixels;
+            ++steady_frames;
+        }
+    }
+    const double pack_dirty_pct = 100.0 * (double)steady_dirty_sum / ((double)steady_frames * (double)n_px);
+    assert(pack_dirty_pct < 18.0);
+
+    /* Board 31201 seed (0xcfa7fb8f): Coral Clownfish + Variant 3 -> must differ visually! */
+    scene2d_fb_t fb_b2;
+    scene2d_fb_init(&fb_b2, board2_px, NULL, W, H, true);
+    scene2d_pack_set_seed(&pack, 0xcfa7fb8fU);
+    scene2d_fb_render_pack_full(&fb_b2, &pack, &words, 0);
+    assert(memcmp(dirty_px, board2_px, n_px * sizeof(uint16_t)) != 0);
+
+    free(dirty_px);
+    free(bg_px);
+    free(ref_px);
+    free(board2_px);
+    printf("SPK1 cyber sprite pack: bytes=%zu bit_identical=ok dirty=%.1f%% dual_board_variety=ok\n",
+           len, pack_dirty_pct);
+}
+
 int main(int argc, char **argv)
 {
-    assert(argc == 4);
+    assert(argc == 5);
     test_car_game_reuse(argv[1]);
     test_aquarium_hybrid_and_exactly_once(argv[2], argv[3]);
     test_vm_closed_reopen_recovery(argv[2], argv[3]);
     test_smooth_blend_and_async_budget(argv[2]);
     test_dirty_rect_pixel_equivalence(argv[2], argv[3]);
+    test_sprite_pack_blitter_and_equivalence(argv[4]);
     return 0;
 }
