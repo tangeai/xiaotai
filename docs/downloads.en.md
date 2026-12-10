@@ -4,7 +4,9 @@
 
 **v2.1.5** provides full images with the Lua aquarium for CoreS3-Lite and LCKFB ShiZhanPai ESP32-S3. The other three boards continue to use **v2.1.3**.
 
-[v2.1.5 release notes, hardware acceptance, and SHA-256](https://github.com/tangeai/xiaotai/releases/tag/v2.1.5) · [v2.1.4 release archive](https://github.com/tangeai/xiaotai/releases/tag/v2.1.4) · [v2.1.3 five-board release](https://github.com/tangeai/xiaotai/releases/tag/v2.1.3) · [Release policy](development/release-policy.en.md)
+[v2.1.5 release notes, hardware acceptance, and SHA-256](https://github.com/tangeai/xiaotai/releases/tag/v2.1.5)
+
+[v2.1.4 release archive](https://github.com/tangeai/xiaotai/releases/tag/v2.1.4) · [v2.1.3 five-board release](https://github.com/tangeai/xiaotai/releases/tag/v2.1.3) · [Release policy](development/release-policy.en.md)
 
 Open the [XiaoTai Web Flasher](https://xiaotai.chat/web-flasher/) in desktop Chrome or Edge. For **Xiaotai firmware**, select the board and version listed in your board's entry below.
 

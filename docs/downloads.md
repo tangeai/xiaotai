@@ -4,7 +4,9 @@
 
 **v2.1.5** 提供 CoreS3-Lite 和立创·实战派 ESP32-S3 的 Lua 鱼缸完整镜像。其余三板继续使用 **v2.1.3**。
 
-[v2.1.5 发布说明、实板验收与 SHA-256](https://github.com/tangeai/xiaotai/releases/tag/v2.1.5) · [v2.1.4 历史发行](https://github.com/tangeai/xiaotai/releases/tag/v2.1.4) · [v2.1.3 五板发行](https://github.com/tangeai/xiaotai/releases/tag/v2.1.3) · [发布规范](development/release-policy.md)
+[v2.1.5 发布说明、实板验收与 SHA-256](https://github.com/tangeai/xiaotai/releases/tag/v2.1.5)
+
+[v2.1.4 历史发行](https://github.com/tangeai/xiaotai/releases/tag/v2.1.4) · [v2.1.3 五板发行](https://github.com/tangeai/xiaotai/releases/tag/v2.1.3) · [发布规范](development/release-policy.md)
 
 在电脑上用 Chrome 或 Edge 打开[小钛网页烧录工具](https://xiaotai.chat/web-flasher/)。以各板条目为准，在烧录工具里选相同板型和版本的 **小钛固件**。若在线目录缺少对应版本，下载与板型、屏幕匹配的完整镜像，再用 **本地 BIN** 打开。OTA 版本由平台单独提供。
 
