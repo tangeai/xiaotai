@@ -53,6 +53,10 @@ bash tools/check.sh
 
 ## 子目录
 
+本地鱼缸首版使用 [aquarium.py](aquarium.py) 导入/导出数据文件和运行实际 C 核心的双端模拟；操作与真实硬件边界见[首版说明](../docs/product/aquarium/11-local-mvp.md)。它不连接真实 RTC，也不刷写设备。
+
+[script_app.py](script_app.py) 构建和校验 XAP1 应用包，并经本地 USB 控制台分块安装。启动、回退及双板测量步骤见[脚本候选](../docs/product/aquarium/13-script-app-candidate.md)。
+
 | 目录 | 内容 |
 | --- | --- |
 | [firmware/](firmware/) | 板卡注册、构建号及镜像校验模块，由编译和打包入口调用。 |

@@ -1,0 +1,2 @@
+*.c whitespace=-blank-at-eof,-blank-at-eol,-space-before-tab
+*.h whitespace=-blank-at-eof,-blank-at-eol,-space-before-tab

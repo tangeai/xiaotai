@@ -182,6 +182,11 @@ void starter_voice_set_listening(bool enabled)
 }
 bool starter_voice_ready(void) { return atomic_load(&s_ready); }
 
+bool starter_voice_bootstrap_pending(void)
+{
+    return atomic_load(&s_started) && !atomic_load(&s_ready) && atomic_load(&s_init_error)==ESP_OK;
+}
+
 starter_voice_status_t starter_voice_status(void)
 {
     if (!atomic_load(&s_ready)) return (starter_voice_status_t){.threshold_milli = CONFIG_XIAOTAI_WAKE_THRESHOLD_MILLI,

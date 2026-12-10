@@ -117,6 +117,10 @@ typedef struct {
     unsigned mute_epoch;
     size_t sample_count;
     int16_t pcm[AUDIO_PACKET_SAMPLES_MAX];
+#if CONFIG_STARTER_CALL_WIDEBAND_TRIAL
+    bool has_wide_pcm;
+    int16_t wide_pcm[OPUS_PACKET_SAMPLES];
+#endif
 } audio_tx_item_t;
 
 static const char *TAG = "starter_media";
@@ -156,6 +160,27 @@ static atomic_uint_fast32_t s_audio_rx_last_ms;
 static portMUX_TYPE s_playback_timing_lock = portMUX_INITIALIZER_UNLOCKED;
 static uint64_t s_audio_pcm_frames;
 static int64_t s_audio_dma_until_us;
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
+static atomic_uint s_call_dma_gap_count, s_call_dma_gap_us;
+static int64_t s_call_dma_until_us;
+static uint32_t s_call_dma_generation;
+
+static void audio_call_write_probe(uint32_t generation, int64_t started_us)
+{
+    /* Compare the next write start with the previous write's latest possible
+     * exhaustion. This is a lower bound and deliberately excludes pauses
+     * within a blocking codec write. The probe never changes pacing. */
+    int64_t now = esp_timer_get_time();
+    const int64_t capacity_us = (int64_t)AUDIO_I2S_DMA_DESC_NUM *
+        AUDIO_I2S_DMA_FRAME_NUM * 1000000 / AUDIO_HW_SAMPLE_RATE_HZ;
+    if (generation == s_call_dma_generation && started_us > s_call_dma_until_us) {
+        atomic_fetch_add(&s_call_dma_gap_count, 1);
+        atomic_fetch_add(&s_call_dma_gap_us, (uint32_t)(started_us - s_call_dma_until_us));
+    }
+    s_call_dma_generation = generation;
+    s_call_dma_until_us = now + capacity_us;
+}
+#endif
 
 /* Caller holds the output mutex, excluding an old in-flight PCM write. */
 static void audio_playback_timing_reset(bool reset_total)
@@ -622,7 +647,11 @@ static bool uplink_allowed(starter_tirtc_mode_t mode)
 static bool enqueue_uplink_pcm(starter_tirtc_mode_t mode,
                                uint32_t generation,
                                uint32_t timestamp_ms,
-                               const int16_t *pcm, size_t sample_count, unsigned mute_epoch)
+                               const int16_t *pcm, size_t sample_count, unsigned mute_epoch
+#if CONFIG_STARTER_CALL_WIDEBAND_TRIAL
+                               , const int16_t *wide_pcm
+#endif
+                               )
 {
     if (mute_epoch != atomic_load(&s_mute_epoch) || atomic_load(&s_microphone_muted) ||
         !uplink_allowed(mode)) return false;
@@ -657,6 +686,10 @@ static bool enqueue_uplink_pcm(starter_tirtc_mode_t mode,
     item->mute_epoch = mute_epoch;
     item->sample_count = sample_count;
     memcpy(item->pcm, pcm, sample_count * sizeof(*pcm));
+#if CONFIG_STARTER_CALL_WIDEBAND_TRIAL
+    item->has_wide_pcm = wide_pcm != NULL;
+    if (wide_pcm) memcpy(item->wide_pcm, wide_pcm, sizeof(item->wide_pcm));
+#endif
     if (xQueueSend(s_audio_tx_ready_queue, &slot, 0) != pdTRUE) {
         memset(item, 0, sizeof(*item));
         (void)xQueueSend(s_audio_tx_free_queue, &slot, 0);
@@ -668,6 +701,7 @@ static bool enqueue_uplink_pcm(starter_tirtc_mode_t mode,
 
 /* Keep TiRTC calls outside the real-time I2S/AEC task, as in device-monitor's
  * rtc_audio_tx worker. The producer only hands off a bounded 20 ms PCM frame. */
+
 static void audio_uplink_task(void *argument)
 {
     starter_send_log_t send_log = {0};
@@ -717,6 +751,15 @@ static void audio_uplink_task(void *argument)
 #if CONFIG_STARTER_AI_UPLINK_G711A_16K
             if (item->mode == STARTER_TIRTC_AI) g711_encoder = s_ai_g711_encoder;
 #endif
+#if CONFIG_STARTER_CALL_WIDEBAND_TRIAL
+            bool wide = item->mode == STARTER_TIRTC_CALL && item->has_wide_pcm &&
+                        starter_tirtc_call_wideband_ready(item->generation);
+            if (wide) {
+                g711_encoder = s_ai_g711_encoder;
+                input.buffer = (uint8_t *)item->wide_pcm;
+                input.len = sizeof(item->wide_pcm);
+            }
+#endif
             esp_err_t encoded = use_opus
                 ? esp_opus_enc_process(s_opus_encoder, &input, &output)
                 : esp_g711_enc_process(g711_encoder, &input, &output);
@@ -727,6 +770,9 @@ static void audio_uplink_task(void *argument)
             size_t expected_alaw_bytes = AUDIO_PACKET_SAMPLES;
 #if CONFIG_STARTER_AI_UPLINK_G711A_16K
             if (item->mode == STARTER_TIRTC_AI) expected_alaw_bytes = OPUS_PACKET_SAMPLES;
+#endif
+#if CONFIG_STARTER_CALL_WIDEBAND_TRIAL
+            if (wide) expected_alaw_bytes = CALL_WIDE_FRAME_BYTES;
 #endif
             bool encoded_ok = encoded == ESP_AUDIO_ERR_OK && output.encoded_bytes > 0U &&
                 output.encoded_bytes <= sizeof(encoded_packet) &&
@@ -742,7 +788,12 @@ static void audio_uplink_task(void *argument)
                 item->mute_epoch == atomic_load(&s_mute_epoch) &&
                 !atomic_load_explicit(&s_microphone_muted, memory_order_acquire) &&
                 uplink_allowed(item->mode) && starter_tirtc_audio_ready()) {
-                int ret = use_opus
+                int ret =
+#if CONFIG_STARTER_CALL_WIDEBAND_TRIAL
+                    wide ? starter_tirtc_send_call_wideband(item->generation, item->timestamp_ms,
+                                                          encoded_packet, output.encoded_bytes) :
+#endif
+                    use_opus
                     ? starter_tirtc_send_opus(item->timestamp_ms, encoded_packet,
                                               output.encoded_bytes)
                     : starter_tirtc_send_alaw(item->timestamp_ms, encoded_packet,
@@ -791,6 +842,9 @@ static void audio_capture_task(void *argument)
     size_t packet_samples = 0;
     uint32_t packet_generation = 0;
     uint32_t next_timestamp_ms = 0;
+#if CONFIG_STARTER_CALL_WIDEBAND_TRIAL
+    static EXT_RAM_BSS_ATTR int16_t packet_wide_pcm[OPUS_PACKET_SAMPLES];
+#endif
     uint32_t smoothed_energy = 0;
     uint8_t candidate_level = 0;
     int64_t candidate_since_ms = 0;
@@ -1009,7 +1063,11 @@ static void audio_capture_task(void *argument)
                     size_t replay_samples = prepare_ai_preroll_pcm(
                         preroll_pcm, preroll_packet_samples, packet_pcm);
                     if (!enqueue_uplink_pcm(mode, generation, timestamp, packet_pcm,
-                                              replay_samples, mute_epoch)) break;
+                                              replay_samples, mute_epoch
+#if CONFIG_STARTER_CALL_WIDEBAND_TRIAL
+                                              , NULL
+#endif
+                                              )) break;
                     starter_preroll_consume(&s_preroll, preroll_packet_samples);
                 }
                 if (starter_preroll_finish_replay(&s_preroll, generation, preroll_pcm,
@@ -1030,7 +1088,17 @@ static void audio_capture_task(void *argument)
         const int16_t *live_pcm = ai_16k ? clean.pcm_16k : clean.pcm_8k;
         size_t live_samples = ai_16k ? clean.samples_16k : clean.samples;
         size_t packet_target = ai_16k ? OPUS_PACKET_SAMPLES : AUDIO_PACKET_SAMPLES;
+#if CONFIG_STARTER_CALL_WIDEBAND_TRIAL
+        bool keep_wide = mode == STARTER_TIRTC_CALL &&
+                         starter_tirtc_call_wideband_enabled();
+#endif
         for (size_t i = 0; i < live_samples; ++i) {
+#if CONFIG_STARTER_CALL_WIDEBAND_TRIAL
+            if (keep_wide) {
+                packet_wide_pcm[2U * packet_samples] = clean.pcm_16k[2U * i];
+                packet_wide_pcm[2U * packet_samples + 1U] = clean.pcm_16k[2U * i + 1U];
+            }
+#endif
             packet_pcm[packet_samples++] = live_pcm[i];
             if (packet_samples != packet_target) {
                 continue;
@@ -1042,7 +1110,12 @@ static void audio_capture_task(void *argument)
             if (next_timestamp_ms == 0U) {
                 next_timestamp_ms = (uint32_t)(esp_timer_get_time() / 1000);
             }
-            (void)enqueue_uplink_pcm(mode, generation, next_timestamp_ms, packet_pcm, packet_target, mute_epoch);
+            (void)enqueue_uplink_pcm(mode, generation, next_timestamp_ms, packet_pcm,
+                                     packet_target, mute_epoch
+#if CONFIG_STARTER_CALL_WIDEBAND_TRIAL
+                                     , keep_wide ? packet_wide_pcm : NULL
+#endif
+                                     );
             next_timestamp_ms += AUDIO_PACKET_MS;
         }
     }
@@ -1128,8 +1201,18 @@ static bool play_audio_item(const audio_rx_item_t *item)
     atomic_fetch_add_explicit(&s_audio_decoded, 1, memory_order_relaxed);
 
     size_t mono_samples = output.decoded_size / sizeof(int16_t);
+#if CONFIG_STARTER_CALL_WIDEBAND_TRIAL
+    bool wide = item->mode == STARTER_TIRTC_CALL && item->frame.stream_id == CALL_WIDE_AUDIO_STREAM;
+    if (wide && (mono_samples != OPUS_PACKET_SAMPLES || input.consumed != item->frame.length)) {
+        atomic_fetch_add_explicit(&s_audio_decode_failed, 1, memory_order_relaxed);
+        return false;
+    }
+    bool upsample = item->mode != STARTER_TIRTC_AI && !wide;
+#else
+    bool upsample = item->mode != STARTER_TIRTC_AI;
+#endif
     atomic_store_explicit(&s_audio_pcm_last_samples, mono_samples, memory_order_relaxed);
-    size_t expansion = item->mode == STARTER_TIRTC_AI ? 2U : AUDIO_PLAYBACK_I2S_VALUES_PER_INPUT;
+    size_t expansion = upsample ? AUDIO_PLAYBACK_I2S_VALUES_PER_INPUT : 2U;
     if (mono_samples > sizeof(s_play_stereo) / sizeof(s_play_stereo[0]) / expansion) {
         atomic_fetch_add_explicit(&s_audio_decode_failed, 1, memory_order_relaxed);
         return false;
@@ -1160,7 +1243,10 @@ static bool play_audio_item(const audio_rx_item_t *item)
              item->received_at_ms, XIAOTAI_LIVE_RX_MS)) &&
         same_session(item->mode, item->generation) && s_amp_enabled &&
         !atomic_load_explicit(&s_speaker_muted, memory_order_acquire)) {
-        bool needs_upsample = item->mode != STARTER_TIRTC_AI;
+        bool needs_upsample = upsample;
+#if CONFIG_STARTER_CALL_WIDEBAND_TRIAL
+        if (wide) s_playback_resampler_generation = 0;
+#endif
         if (needs_upsample && s_playback_resampler_generation != item->generation) {
             s_playback_resampler_generation = item->generation;
             s_playback_previous = s_decode_pcm[0];
@@ -1192,6 +1278,10 @@ static bool play_audio_item(const audio_rx_item_t *item)
         update_timing_average(&s_write_average, item->generation,
                               &s_audio_write_avg_us, write_us);
         if (played) {
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
+            if (item->mode == STARTER_TIRTC_CALL)
+                audio_call_write_probe(item->generation, write_start_us);
+#endif
             if (item->mode == STARTER_TIRTC_AI)
                 starter_ai_playout_written(item->generation, mono_samples,
                                           (uint32_t)(esp_timer_get_time() / 1000));
@@ -2276,6 +2366,10 @@ starter_media_status_t starter_media_status(void)
         .audio_rx_overflow = (uint32_t)atomic_load(&s_audio_rx_overflow),
         .audio_rx_prefill_waits = playout.waits,
         .audio_rx_rebuffers = playout.underruns,
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
+        .call_dma_gap_count = atomic_load(&s_call_dma_gap_count),
+        .call_dma_gap_us = atomic_load(&s_call_dma_gap_us),
+#endif
         .audio_rx_prefill_target_ms = playout.target_ms,
         .audio_rx_buffered_ms = playout.queued_samples / 16U,
         .audio_rx_timeout_releases = playout.timeout_releases,

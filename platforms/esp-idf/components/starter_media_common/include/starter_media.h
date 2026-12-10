@@ -67,6 +67,10 @@ typedef struct {
     uint32_t audio_decode_failed; /**< 解码失败或空输出的帧数。 */
     uint32_t audio_playback_blocked; /**< 静音、功放或会话门禁拒绝的帧数。 */
     uint32_t audio_write_failed; /**< I2S 写入失败或部分写入的帧数。 */
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
+    uint32_t call_dma_gap_count; /**< Gaps exceeding the entire DMA ring capacity between live call writes. */
+    uint32_t call_dma_gap_us;
+#endif
     uint32_t audio_playback_pending; /**< 已入队但尚未完成播放的帧数。 */
     bool audio_playback_active;  /**< 正在处理下行或 I2S/DMA 尚有待播 PCM。 */
     uint32_t audio_rx_last_ms;   /**< 最近下行入队时刻，单调时钟毫秒。 */

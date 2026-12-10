@@ -155,13 +155,16 @@ ntp-reset
 | `face-animation [on/off]` | ESP temporary face-animation control. Use on or off as one argument. |
 | `media-diag`, `video-submit` | ESP development probes. Media accepts on/off/show/reset. Video accepts pause/resume/show and needs a connected P4 device call for control. |
 | `audio-trace`, `audio-capture` | S3 debug images with packet trace enabled. Both accept arm/stop/status/dump/clear. Arm while idle; captures may contain private audio. |
+| `call-wideband [on/off]` | S3 local CALL wideband trial images. Change the setting while idle. It defaults to off after reboot. CALL uses 16 kHz A-law when both sides subscribe to the trial stream and 8 kHz otherwise. Run without arguments to check the transmit selection. |
 | `camera-snapshot`, `video-capture`, `downlink-capture` | Waveshare P4 development capture when registered. Consult local help for capture formats. |
 
 ESP app log control changes the ESP-IDF default filter. Its compiled maximum can limit debug output; the TiRTC level is set separately. BK metrics names and counters are platform-specific.
 
+CoreS3-Lite candidates with XAP1 also provide `script-app` for USB installation, offline launch, and measurements. See the [XAP1 validation procedure](../product/aquarium/13-script-app-candidate.md).
+
 For one AI test, run `version`, `status`, `ai-start`, speak several short replies, then run `ai-stop` and `status`. Save the session-end summary.
 
-Firmware with the native aquarium enabled provides `aquarium-open`, `aquarium-status`, and `aquarium-return` to open the aquarium, inspect its state, and leave a visit.
+Firmware with the aquarium enabled provides `aquarium-open`, `aquarium-status`, and `aquarium-return` to open the aquarium, inspect its state, and leave a visit.
 
 ## Implementation and validation entry points
 

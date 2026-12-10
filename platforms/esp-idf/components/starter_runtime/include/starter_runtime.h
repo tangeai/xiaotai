@@ -20,13 +20,36 @@
 typedef enum {
     STARTER_AQUARIUM_OPEN, STARTER_AQUARIUM_CLOSE, STARTER_AQUARIUM_VISIT,
     STARTER_AQUARIUM_ACCEPT, STARTER_AQUARIUM_REJECT, STARTER_AQUARIUM_RETURN,
-    STARTER_AQUARIUM_MIC, STARTER_AQUARIUM_FEED
+    STARTER_AQUARIUM_MIC, STARTER_AQUARIUM_FEED, STARTER_AQUARIUM_CANCEL
 } starter_aquarium_action_t;
 esp_err_t starter_runtime_aquarium_action(starter_aquarium_action_t action, uint8_t argument);
+/** Display the specified established device voice call through the local aquarium. */
+esp_err_t starter_runtime_aquarium_follow_call(uint32_t generation);
 esp_err_t starter_runtime_aquarium_decision(bool accept, uint32_t approval_generation);
 esp_err_t starter_runtime_aquarium_microphone(uint32_t visit_generation, bool mute_only);
+#ifdef CONFIG_STARTER_LUA_APP
+esp_err_t starter_runtime_aquarium_set_mic(uint32_t visit_generation, bool on);
+esp_err_t starter_runtime_aquarium_leave(uint32_t visit_generation);
+esp_err_t starter_runtime_aquarium_cancel(uint32_t outgoing_generation);
+bool starter_runtime_aquarium_contact_names(char names[8][32], unsigned *count);
+#endif
 void starter_runtime_aquarium_foreground(bool visible);
 bool starter_runtime_aquarium_snapshot(aquarium_view_t *view);
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
+bool starter_runtime_aquarium_script_read(uint32_t generation, const char id[6], int32_t *value);
+void starter_runtime_aquarium_script_write(uint32_t generation, const char id[6], int32_t value);
+#ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
+typedef struct {
+    uint32_t sequence,entry,package,session;
+} starter_aquarium_script_scope_t;
+/* ESP_OK is local admission only. Neither API acknowledges peer delivery. */
+void starter_runtime_aquarium_script_mount(uint32_t entry,uint32_t package,uint32_t first_sequence);
+esp_err_t starter_runtime_aquarium_script_offer(uint32_t generation,const char id[6],int32_t value,
+    starter_aquarium_script_scope_t scope,uint64_t deadline_us);
+bool starter_runtime_aquarium_script_receipt(starter_aquarium_script_scope_t scope,
+                                             uint32_t ticket,bool *applied);
+#endif
+#endif
 #endif
 
 #ifdef __cplusplus
@@ -62,6 +85,11 @@ typedef struct {
     char wx_model_id[65];
 } starter_product_contact_t;
 #ifdef CONFIG_STARTER_AQUARIUM
+#ifdef CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM
+esp_err_t starter_runtime_aquarium_script_control(starter_aquarium_action_t action,uint32_t handle,
+    bool enabled,const starter_product_contact_t *target,starter_aquarium_script_scope_t scope,
+    uint32_t ticket,uint64_t deadline_us);
+#endif
 esp_err_t starter_runtime_aquarium_visit_target(const starter_product_contact_t *target);
 esp_err_t starter_runtime_aquarium_feed_at(uint16_t x,uint16_t y);
 #endif
@@ -171,6 +199,12 @@ esp_err_t starter_runtime_ai_stop(void);
 
 /** Physical main-key gesture; the runtime resolves its current business state. */
 esp_err_t starter_runtime_main_key(bool double_click);
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+unsigned starter_runtime_take_script_key(void);
+uint32_t starter_runtime_script_ai_owner(void);
+esp_err_t starter_runtime_script_ai_start(void);
+esp_err_t starter_runtime_script_ai_stop(uint32_t generation);
+#endif
 
 /** 联系人同步与呼叫控制，均只把意图投递给统一状态任务。 */
 esp_err_t starter_runtime_contacts_refresh(void);

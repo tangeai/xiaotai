@@ -16,8 +16,9 @@ class SerialCommandParity(unittest.TestCase):
         self.assertFalse(PORTABLE - esp, sorted(PORTABLE - esp))
         self.assertFalse(PORTABLE - bk, sorted(PORTABLE - bk))
         esp_probes = set('video-submit media-diag audio-trace audio-capture face-animation voice-config voice-diag voice-test'.split())
-        esp_aquarium = {'aquarium-open', 'aquarium-status', 'aquarium-return'}
-        self.assertEqual(esp - bk, esp_probes | esp_aquarium)
+        esp_experimental = {'aquarium-open', 'aquarium-status', 'aquarium-return',
+                            'script-app', 'call-wideband'}
+        self.assertEqual(esp - bk, esp_probes | esp_experimental)
         self.assertEqual(bk - esp, set())
         for suffix in ('md', 'en.md'):
             text = (ROOT / f'docs/development/SERIAL_COMMANDS.{suffix}').read_text()
@@ -41,6 +42,8 @@ typedef struct {const char *name;esp_console_cmd_func_t function;} console_entry
 static size_t s_command_count;
 #define CONFIG_STARTER_AUDIO_PACKET_TRACE 1
 #define CONFIG_STARTER_AQUARIUM 1
+#define CONFIG_STARTER_SCRIPT_APP 1
+#define CONFIG_STARTER_CALL_WIDEBAND_TRIAL 1
 #define ESP_OK 0
 #define ESP_ERR_NO_MEM 1
 #define ESP_RETURN_ON_ERROR(expr,tag,msg) do {int rc=(expr);if(rc)return rc;} while(0)

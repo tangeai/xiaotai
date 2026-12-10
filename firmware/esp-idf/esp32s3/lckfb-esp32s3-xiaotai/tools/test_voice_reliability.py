@@ -844,6 +844,7 @@ static char s_call_wx_payload[2], s_call_id[2];
 static bool s_call_wechat, s_call_outgoing, s_call_waiting_confirm, s_call_video;
 static bool s_voip_connect_inflight;
 static bool s_call_peer_answered, s_call_p2p_connected;
+static int64_t s_call_peer_media_due_ms;
 static atomic_int s_last_error;
 typedef struct { bool pending; } xiaotai_ai_end_drain_t;
 static xiaotai_ai_end_drain_t s_ai_end_drain;
@@ -856,6 +857,7 @@ static void xiaotai_ai_end_drain_cancel(xiaotai_ai_end_drain_t *drain) {
 static bool session_incoming_pending(void) { return xiaotai_runtime_has_incoming(&s_session); }
 static uint32_t session_generation(void) { return s_session.generation; }
 static void diagnostic_event(const char *s,int e) {(void)s;(void)e;}
+static void log_device_call_audio(void) {}
 static void starter_media_stop(void) {}
 static bool starter_tirtc_connected(void) {return connected;}
 static int starter_tirtc_disconnect(void) {pending=false;++disconnects;return -1;}
@@ -876,9 +878,10 @@ int main(void) {
     finish_session(0);
     assert(!pending && !s_ai_media_pending && disconnects==1);
     pending=true;connected=true;
-    assert(xiaotai_runtime_begin(&s_session, XIAOTAI_OWNER_AI, false));
+    assert(xiaotai_runtime_begin(&s_session, XIAOTAI_OWNER_DEVICE_CALL, false));
+    s_call_peer_media_due_ms=300;
     finish_session(0);
-    assert(!pending && disconnects==2);
+    assert(!pending && disconnects==2 && s_call_peer_media_due_ms==0);
     return 0;
 }
 '''

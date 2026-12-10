@@ -7,7 +7,7 @@ import sys
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from aquarium.assets import basic, encode, decode, load_json
-from aquarium.host_replay import NativeDemo
+from aquarium.cli import NativeDemo
 from test_s3_product_regressions import function, run_c
 import test_s3_voip_audio as voip_audio
 import json

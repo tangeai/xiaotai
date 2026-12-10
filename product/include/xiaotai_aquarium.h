@@ -52,6 +52,8 @@ typedef struct {
 } aquarium_pellet_t;
 typedef enum { AQUARIUM_HOME, AQUARIUM_REQUESTING, AQUARIUM_PENDING,
                AQUARIUM_CONNECTING, AQUARIUM_ACTIVE } aquarium_phase_t;
+typedef enum { AQUARIUM_NO_STANDARD_CALL, AQUARIUM_STANDARD_HOST,
+               AQUARIUM_STANDARD_GUEST } aquarium_standard_role_t;
 typedef enum { AQUARIUM_DIAL, AQUARIUM_ACCEPT, AQUARIUM_REJECT, AQUARIUM_HANGUP } aquarium_call_action_t;
 typedef struct {
     /* Adapter reuses the existing device audio-call control plane. Never auto-answer. */
@@ -98,7 +100,7 @@ typedef struct {
     uint32_t growth_clock, growth_seq, growth_received, exit_deadline;
     uint16_t guest_eaten, remote_host_eaten;
     uint8_t growth_offers;
-    bool growth_enabled, growth_peer, growth_synced, quitting;
+    bool growth_enabled, growth_peer, growth_synced, quitting, solo_call, follows_call;
 } aquarium_t;
 typedef struct {
     aquarium_scene_t scene;
@@ -107,7 +109,8 @@ typedef struct {
     uint8_t fish_count;
     bool visiting, mic_enabled, remote_motion;
     aquarium_phase_t phase;
-    uint32_t visit_generation, approval_generation;
+    aquarium_standard_role_t standard_role;
+    uint32_t visit_generation, approval_generation, outgoing_generation;
     aquarium_snapshot_stats_t snapshots;
     aquarium_point_t feed_point;
     bool feed_visible;
@@ -143,7 +146,11 @@ bool aquarium_scene_valid(const aquarium_scene_t *scene);
 unsigned aquarium_fish_triangles(const aquarium_fish_t *fish, uint8_t out[6][3]);
 int aquarium_scene_encode(const aquarium_scene_t *scene, uint8_t *out, size_t size);
 bool aquarium_scene_decode(aquarium_scene_t *scene, const uint8_t *data, size_t size);
+#ifdef XIAOTAI_AQUARIUM_TRANSPORT_ONLY
+void aquarium_transport_init(aquarium_t *a, const char *id, const aquarium_port_t *port);
+#else
 void aquarium_init(aquarium_t *a, const aquarium_scene_t *local, const aquarium_port_t *port);
+#endif
 bool aquarium_request(aquarium_t *a, const char *peer, const char *visit, bool accepted_contact);
 /* The existing call/request assigns room_id asynchronously. Bind its trusted
  * response before admitting RTC; request_id correlates the local dial intent. */
@@ -152,6 +159,16 @@ bool aquarium_bind_visit(aquarium_t *a, const char *peer, const char *request_id
 bool aquarium_incoming(aquarium_t *a, const char *peer, const char *visit, bool accepted_contact);
 bool aquarium_decide(aquarium_t *a, bool accept);
 void aquarium_connected(aquarium_t *a, uint32_t generation);
+/* Keep the local device in the aquarium with a default visitor fish when an
+ * active audio call peer does not speak AQV1 (outside aquarium or older FW). */
+bool aquarium_enter_solo_active(aquarium_t *a);
+/* Attach the aquarium to an already-active device audio call (mid-call entry)
+ * without re-dialing or dropping audio. */
+bool aquarium_attach_audio_call(aquarium_t *a, const char *peer, const char *visit,
+                                uint32_t generation, bool mic_enabled);
+/* Cleanly return the aquarium to HOME without hanging up the underlying call
+ * (e.g., when transitioning to a video call). */
+void aquarium_detach_keep_call(aquarium_t *a);
 bool aquarium_receive(aquarium_t *a, uint32_t generation, const char *authenticated_peer,
                       const uint8_t *data, size_t length);
 void aquarium_disconnected(aquarium_t *a, uint32_t generation);

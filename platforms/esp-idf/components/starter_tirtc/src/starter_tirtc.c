@@ -103,6 +103,11 @@ static atomic_uint_fast32_t s_pending_tag;
 static atomic_bool s_audio_subscribed;
 static atomic_bool s_video_subscribed;
 static atomic_uint_fast32_t s_call_audio_rx_generation;
+#if CONFIG_STARTER_CALL_WIDEBAND_TRIAL
+static atomic_bool s_call_wide_enabled;
+static atomic_uint_fast32_t s_call_wide_rx_generation;
+static atomic_uint_fast32_t s_call_wide_tx_generation;
+#endif
 static atomic_uint_fast32_t s_call_video_rx_generation;
 static atomic_uint_fast32_t s_downlink_audio_accepted;
 static atomic_uint_fast32_t s_downlink_audio_rejected;
@@ -201,6 +206,10 @@ static void clear_subscriptions(void)
     atomic_store_explicit(&s_audio_subscribed, false, memory_order_release);
     atomic_store_explicit(&s_video_subscribed, false, memory_order_release);
     atomic_store_explicit(&s_call_audio_rx_generation, 0, memory_order_release);
+#if CONFIG_STARTER_CALL_WIDEBAND_TRIAL
+    atomic_store(&s_call_wide_rx_generation, 0);
+    atomic_store(&s_call_wide_tx_generation, 0);
+#endif
     atomic_store_explicit(&s_call_video_rx_generation, 0, memory_order_release);
 }
 
@@ -426,7 +435,14 @@ static void on_audio(tirtc_conn_t connection,
         &s_mode, memory_order_acquire);
     uint32_t generation = (uint32_t)atomic_load_explicit(
         &s_active_generation, memory_order_acquire);
+    bool wide = false;
+#if CONFIG_STARTER_CALL_WIDEBAND_TRIAL
+    wide = mode == STARTER_TIRTC_CALL && frame->stream_id == CALL_WIDE_AUDIO_STREAM;
+    if (wide && (!generation || !starter_tirtc_call_wideband_enabled() ||
+                 atomic_load(&s_call_wide_rx_generation) != generation)) return;
+#endif
     if (mode == STARTER_TIRTC_CALL &&
+        !wide &&
         !xiaotai_call_media_receive(generation, atomic_load(&s_call_audio_rx_generation),
                                     CALL_AUDIO_STREAM, frame->stream_id)) return;
 #if CONFIG_STARTER_AUDIO_PACKET_TRACE
@@ -438,7 +454,10 @@ static void on_audio(tirtc_conn_t connection,
                         ? frame->media == TIRTC_AUDIO_OPUS &&
                               frame->flags == TIRTC_AUDIOSAMPLE_16K16B1C
                         : frame->media == TIRTC_AUDIO_ALAW &&
-                              frame->flags == TIRTC_AUDIOSAMPLE_8K16B1C;
+                              (wide
+                               ? frame->flags == TIRTC_AUDIOSAMPLE_16K16B1C &&
+                                     frame->length == 320U
+                               : frame->flags == TIRTC_AUDIOSAMPLE_8K16B1C);
     if (!expected) {
         uint32_t rejected = (uint32_t)atomic_fetch_add_explicit(
                                 &s_downlink_audio_rejected, 1,
@@ -554,6 +573,15 @@ static int on_subscribe_audio(tirtc_conn_t connection, uint8_t stream_id)
     }
     starter_tirtc_mode_t mode = (starter_tirtc_mode_t)atomic_load_explicit(
         &s_mode, memory_order_acquire);
+#if CONFIG_STARTER_CALL_WIDEBAND_TRIAL
+    if (mode == STARTER_TIRTC_CALL && stream_id == CALL_WIDE_AUDIO_STREAM) {
+        uint32_t generation = starter_tirtc_generation();
+        if (!generation || !starter_tirtc_call_wideband_enabled() ||
+            !connection_matches(connection)) return -1;
+        atomic_store(&s_call_wide_tx_generation, generation);
+        return 0;
+    }
+#endif
     bool accepted = mode >= STARTER_TIRTC_H5 && mode <= STARTER_TIRTC_ROOM &&
                     stream_id == audio_stream_for_mode(mode);
     if (accepted) {
@@ -586,6 +614,14 @@ static int on_subscribe_video(tirtc_conn_t connection, uint8_t stream_id)
 
 static void on_unsubscribe_audio(tirtc_conn_t connection, uint8_t stream_id)
 {
+#if CONFIG_STARTER_CALL_WIDEBAND_TRIAL
+    if (connection_matches(connection) && starter_tirtc_mode() == STARTER_TIRTC_CALL &&
+        stream_id == CALL_WIDE_AUDIO_STREAM) {
+        uint_fast32_t generation = starter_tirtc_generation();
+        atomic_compare_exchange_strong(&s_call_wide_tx_generation, &generation, 0);
+        return;
+    }
+#endif
     if (connection_matches(connection) &&
         stream_id == audio_stream_for_mode(starter_tirtc_mode())) {
         atomic_store_explicit(&s_audio_subscribed, false, memory_order_release);
@@ -1156,6 +1192,54 @@ int starter_tirtc_subscribe_h5_audio(void)
     return rc;
 }
 
+#if CONFIG_STARTER_CALL_WIDEBAND_TRIAL
+bool starter_tirtc_call_wideband_enabled(void)
+{
+    return atomic_load(&s_call_wide_enabled);
+}
+
+bool starter_tirtc_call_wideband_set(bool enabled)
+{
+    if (starter_tirtc_mode() != STARTER_TIRTC_NONE || atomic_load(&s_connection))
+        return false;
+    atomic_store(&s_call_wide_enabled, enabled);
+    return true;
+}
+
+bool starter_tirtc_call_wideband_ready(uint32_t generation)
+{
+    return generation && starter_tirtc_mode() == STARTER_TIRTC_CALL &&
+           starter_tirtc_call_wideband_enabled() &&
+           atomic_load(&s_call_audio_rx_generation) == generation &&
+           atomic_load(&s_call_wide_rx_generation) == generation &&
+           atomic_load(&s_call_wide_tx_generation) == generation &&
+           starter_tirtc_generation() == generation && atomic_load(&s_audio_subscribed);
+}
+
+int starter_tirtc_send_call_wideband(uint32_t generation, uint32_t timestamp_ms,
+                                     const void *data, uint32_t length)
+{
+    tirtc_conn_t conn = (tirtc_conn_t)atomic_load(&s_connection);
+    if (!conn || !data || length != CALL_WIDE_FRAME_BYTES ||
+        !starter_tirtc_call_wideband_ready(generation) || !connection_matches(conn))
+        return TIRTC_E_INVALID_PARAMETER;
+    TIRTCFRAMEINFO frame = {
+        .stream_id = CALL_WIDE_AUDIO_STREAM,
+        .media = TIRTC_AUDIO_ALAW,
+        .flags = TIRTC_AUDIOSAMPLE_16K16B1C,
+        .ts = timestamp_ms,
+        .length = length,
+    };
+    int rc = TiRtcSendAudioStream(conn, &frame, data);
+    if (rc < 0) {
+        /* The next frame returns to stream 10; do not retransmit this timestamp. */
+        uint_fast32_t subscribed = generation;
+        atomic_compare_exchange_strong(&s_call_wide_tx_generation, &subscribed, 0);
+    }
+    return rc;
+}
+#endif
+
 int starter_tirtc_subscribe_call_audio(void)
 {
     tirtc_conn_t conn = (tirtc_conn_t)atomic_load(&s_connection);
@@ -1169,6 +1253,16 @@ int starter_tirtc_subscribe_call_audio(void)
         if (!generation || generation != starter_tirtc_generation() ||
             !connection_matches(conn)) return TIRTC_E_INVALID_PARAMETER;
         atomic_store_explicit(&s_call_audio_rx_generation, generation, memory_order_release);
+#if CONFIG_STARTER_CALL_WIDEBAND_TRIAL
+        if (starter_tirtc_call_wideband_enabled()) {
+            atomic_store(&s_call_wide_rx_generation, generation);
+            if (TiRtcSubscribeAudio(conn, CALL_WIDE_AUDIO_STREAM) < 0 ||
+                !connection_matches(conn) || starter_tirtc_generation() != generation) {
+                uint_fast32_t subscribed = generation;
+                atomic_compare_exchange_strong(&s_call_wide_rx_generation, &subscribed, 0);
+            }
+        }
+#endif
     }
     return rc;
 }

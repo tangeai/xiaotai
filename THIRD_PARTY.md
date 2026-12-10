@@ -15,6 +15,8 @@
 | BK7258 的 `platforms/beken/runtime/assets/xiaotai_ui_assets.c` 内生成字体 | SIL OFL 1.1 | Noto Sans CJK 字体子集，见[生成说明](platforms/beken/runtime/assets/README.md)。分发时保留[许可原文与版权声明](platforms/beken/runtime/assets/OFL-1.1.txt) |
 | `product/assets/audio/` 及固件工程中保留的提示音、铃声副本 | 自有，允许再分发 | 工程内嵌提示音和铃声 |
 | ESP32-P4 工程中的预编译 H.264 库及配套组件 | 按组件许可证分发 | 板卡工程携带的二进制和头文件，组件目录含 Apache-2.0 LICENSE |
+| `product/third_party/lua/` | MIT | Lua 5.4.9 解释器和辅助 API。固定来源、SHA-256 和许可见 [Lua 随包说明](product/third_party/lua/README.md) |
+| `product/third_party/micropython/` | MIT | MicroPython 1.29.0 Embed，固定来源、摘要及许可见 [MicroPython 随包说明](product/third_party/micropython/README.md)。 |
 | IDF managed components | 遵循各组件许可证 | `dependencies.lock` 锁定的供应商组件。保留各组件 LICENSE 和 NOTICE |
 
 Voicute 本地参考源码提交：`61e76c5a12ac33da0def7bceba2e07228ad03e63`。

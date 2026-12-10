@@ -915,6 +915,25 @@ static int command_call_control(int argc, char **argv)
         !strcmp(argv[0], "wechat-answer") ? STARTER_CONTACT_WECHAT : STARTER_CONTACT_DEVICE));
 }
 
+#if CONFIG_STARTER_CALL_WIDEBAND_TRIAL
+static int command_call_wideband(int argc, char **argv)
+{
+    if (argc > 2 || (argc == 2 && strcmp(argv[1], "on") && strcmp(argv[1], "off"))) {
+        puts("Usage: call-wideband [on/off]");
+        return 1;
+    }
+    if (argc == 2 &&
+        (starter_runtime_status_snapshot().state != STARTER_RUNTIME_WAITING ||
+         !starter_tirtc_call_wideband_set(!strcmp(argv[1], "on")))) {
+        puts("Change CALL wideband only while idle.");
+        return 1;
+    }
+    printf("CALL wideband: opt-in=%s tx=%s (volatile)\n",
+           starter_tirtc_call_wideband_enabled() ? "on" : "off",
+           starter_tirtc_call_wideband_ready(starter_tirtc_generation()) ? "16k" : "8k");
+    return 0;
+}
+#endif
 
 static int command_room_control(int argc, char **argv)
 {
@@ -969,22 +988,101 @@ static int command_aquarium(int argc,char **argv)
         (unsigned long)view.fish[1].color,view.fish[1].outline[0].y,
         view.fish[1].outline[2].x,view.fish[1].outline[2].y,
         view.feed_visible,view.feed_point.x,view.feed_point.y,
-        view.eaten[0],view.eaten[1],
+           view.eaten[0],view.eaten[1],
         (unsigned long)view.snapshots.count,(unsigned long)view.snapshots.min_gap_ms,
         (unsigned long)view.snapshots.max_gap_ms);
     return 0;
 }
 #endif
 
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
+#include "starter_script_app.h"
+
+static int command_script_app(int argc, char **argv)
+{
+    esp_err_t result = ESP_ERR_INVALID_ARG;
+#ifdef CONFIG_STARTER_LUA_APP
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+#ifdef CONFIG_STARTER_SCRIPT_DISPLAY_COMPARE
+    if (argc==3 && !strcmp(argv[1],"compare") && !strcmp(argv[2],"off"))
+        return request_result(argv[0],starter_script_compare("off",0));
+    if ((argc==4 && !strcmp(argv[1],"compare")) ||
+        (argc==3 && !strcmp(argv[1],"compare-dump"))) {
+        const char *arg=argv[argc-1];
+        char *end;
+        unsigned long value=strtoul(arg,&end,10);
+        if (*arg<'0' || *arg>'9' || *end || value>384)
+            return request_result(argv[0],ESP_ERR_INVALID_ARG);
+        return request_result(argv[0],argc==4?starter_script_compare(argv[2],value):
+                                                       starter_script_compare_dump(value));
+    }
+#endif
+    if (argc==4 && !strcmp(argv[1],"rollback") && !strcmp(argv[2],"companion") && !strcmp(argv[3],"rom"))
+        return request_result(argv[0],starter_script_rollback_rom());
+    if (argc==3 && !strcmp(argv[1],"profile")) return request_result(argv[0],starter_script_set_frame_detail(argv[2]));
+#endif
+    if (argc == 3 && !strcmp(argv[1], "rollback")) {
+#ifndef CONFIG_STARTER_DUAL_SCRIPT_APP
+        if (!strcmp(argv[2], "local")) result = starter_script_rollback(SCRIPT_LOCAL);
+        else
+#endif
+        if (!strcmp(argv[2], "companion")) result = starter_script_rollback(SCRIPT_COMPANION);
+        return request_result(argv[0], result);
+    }
+#endif
+    if (argc == 4 && !strcmp(argv[1], "begin")) {
+#ifndef CONFIG_STARTER_DUAL_SCRIPT_APP
+        if (!strcmp(argv[2], "local"))
+            result = starter_script_begin(SCRIPT_LOCAL, argv[3]);
+        else
+#endif
+        if (!strcmp(argv[2], "companion"))
+            result = starter_script_begin(SCRIPT_COMPANION, argv[3]);
+    } else if (argc == 4 && !strcmp(argv[1], "append")) {
+        result = starter_script_append(argv[2], argv[3]);
+    } else if (argc == 2) {
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+        if (!strcmp(argv[1], "switch-status")) {
+            starter_product_script_switch_status();
+            return 0;
+        }
+#endif
+        if (!strcmp(argv[1], "install")) result = starter_script_install();
+#ifndef CONFIG_STARTER_DUAL_SCRIPT_APP
+        else if (!strcmp(argv[1], "open")) result = starter_product_show_script(false);
+        else if (!strcmp(argv[1], "open-companion")) result = starter_product_show_script(true);
+#endif
+        else if (!strcmp(argv[1], "status")) result = starter_product_script_status(false);
+        else if (!strcmp(argv[1], "metrics-reset")) result = starter_product_script_status(true);
+        else if (!strcmp(argv[1], "native")) result = starter_product_script_companion(false);
+        else if (!strcmp(argv[1], "companion")) result = starter_product_script_companion(true);
+    }
+    return request_result(argv[0], result);
+}
+#endif
 
 typedef struct {
     const char *name;
     esp_console_cmd_func_t function;
 } console_entry_t;
-#ifdef CONFIG_STARTER_AQUARIUM
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
+#if CONFIG_STARTER_CALL_WIDEBAND_TRIAL
+static console_entry_t s_command_entries[47];
+#else
+static console_entry_t s_command_entries[46];
+#endif
+#elif defined(CONFIG_STARTER_AQUARIUM)
+#if CONFIG_STARTER_CALL_WIDEBAND_TRIAL
+static console_entry_t s_command_entries[46];
+#else
 static console_entry_t s_command_entries[45];
+#endif
+#else
+#if CONFIG_STARTER_CALL_WIDEBAND_TRIAL
+static console_entry_t s_command_entries[43];
 #else
 static console_entry_t s_command_entries[42];
+#endif
 #endif
 static size_t s_command_count;
 static atomic_bool s_runtime_ready;
@@ -998,6 +1096,12 @@ void starter_console_set_runtime_ready(bool ready)
 static int dispatch_command(int argc, char **argv)
 {
     if (argc < 1 || argv == NULL || argv[0] == NULL) return 1;
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
+    /* A verified local package can run before Wi-Fi, TiRTC, or MQTT start. */
+    if (!strcmp(argv[0], "script-app"))
+        return starter_product_script_ready() ? command_script_app(argc, argv)
+                                              : request_result(argv[0], ESP_ERR_INVALID_STATE);
+#endif
     if (!atomic_load_explicit(&s_runtime_ready, memory_order_acquire) &&
         !xiaotai_console_recovery_command(argv[0])) {
         printf("Local runtime not ready; recovery configuration commands remain available.\n");
@@ -1039,6 +1143,10 @@ static esp_err_t register_command(const char *name,
 
 static esp_err_t register_console_commands(void)
 {
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
+    ESP_RETURN_ON_ERROR(register_command("script-app", "Install, open or inspect a script app", command_script_app),
+                        "starter_console", "register script-app");
+#endif
 #ifdef CONFIG_STARTER_AQUARIUM
     ESP_RETURN_ON_ERROR(register_command("aquarium-open", "Open local aquarium", command_aquarium),
                         "starter_console", "register aquarium-open");
@@ -1073,6 +1181,10 @@ static esp_err_t register_console_commands(void)
                         "starter_console", "register device-answer");
     ESP_RETURN_ON_ERROR(register_command("call-hangup", "call-hangup", command_call_control),
                         "starter_console", "register call-hangup");
+#if CONFIG_STARTER_CALL_WIDEBAND_TRIAL
+    ESP_RETURN_ON_ERROR(register_command("call-wideband", "Volatile CALL-wideband opt-in", command_call_wideband),
+                        "starter_console", "register call-wideband");
+#endif
     ESP_RETURN_ON_ERROR(register_command("room-join", "room-join <code> [password]", command_room_control),
                         "starter_console", "register room-join");
     ESP_RETURN_ON_ERROR(register_command("room-sync", "room-sync", command_room_control),
@@ -1171,6 +1283,13 @@ esp_err_t starter_console_start(void)
     esp_console_repl_config_t repl = ESP_CONSOLE_REPL_CONFIG_DEFAULT();
     repl.prompt = "starter> ";
     repl.max_cmdline_length = 512;
+#ifdef CONFIG_STARTER_LUA_APP
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    repl.task_stack_size = 16384;
+#else
+    repl.task_stack_size = 8192;
+#endif
+#endif
 #if defined(CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG)
     err = create_usb_repl(&repl);
 #elif defined(CONFIG_ESP_CONSOLE_UART_DEFAULT) || defined(CONFIG_ESP_CONSOLE_UART_CUSTOM)

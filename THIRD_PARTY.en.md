@@ -15,6 +15,8 @@ The maintainer confirms that the TiRTC SDK, the `nihaoxiaotai` wake model, and t
 | BK7258 font generated in `platforms/beken/runtime/assets/xiaotai_ui_assets.c` | SIL OFL 1.1 | Noto Sans CJK subset. See the [generation notes](platforms/beken/runtime/assets/README.md). Keep the [license and copyright notice](platforms/beken/runtime/assets/OFL-1.1.txt) with distributions |
 | `product/assets/audio/` and retained prompt and ringtone copies in firmware projects | Project-owned; redistribution allowed | Prompts and ringtones embedded in the project |
 | Precompiled H.264 libraries and associated components in the ESP32-P4 project | Distributed under the component license | Binaries and headers carried by the board project. The component directory includes an Apache-2.0 LICENSE |
+| `product/third_party/lua/` | MIT | Lua 5.4.9 interpreter and auxiliary API. See [vendored Lua notes](product/third_party/lua/README.md) for the hash and license. |
+| `product/third_party/micropython/` | MIT | MicroPython 1.29.0 Embed, with the pinned source, checksum and license in the [vendor notes](product/third_party/micropython/README.md). |
 | IDF managed components | Subject to each component license | Vendor components pinned by `dependencies.lock`. Keep each component's LICENSE and NOTICE |
 
 The locally referenced Voicute source is commit `61e76c5a12ac33da0def7bceba2e07228ad03e63`.

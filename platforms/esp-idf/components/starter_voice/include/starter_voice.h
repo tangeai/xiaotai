@@ -117,6 +117,8 @@ esp_err_t starter_voice_configure(unsigned threshold_milli, bool ns_vad);
 
 /** 模型已完成分配和张量验证；不代表已经通过声学准确率测试。 */
 bool starter_voice_ready(void);
+/** True until the first submitted wake initialization succeeds or fails. */
+bool starter_voice_bootstrap_pending(void);
 
 /** 返回用于日志和开发控制台的静态意图名称。 */
 const char *starter_voice_intent_name(starter_voice_intent_t intent);

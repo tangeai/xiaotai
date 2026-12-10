@@ -2,20 +2,25 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "lvgl.h"
 #include "xiaotai_aquarium.h"
 #include "starter_speech_envelope.h"
 
 #if LVGL_VERSION_MAJOR != 8 || LVGL_VERSION_MINOR != 3 || LVGL_VERSION_PATCH != 11
-#error Replay requires LVGL 8.3.11 as pinned by the ESP project
+#error Replay requires the ESP project LVGL 8.3.11
 #endif
 #define CONFIG_IDF_TARGET_ESP32S3 1
 #define CONFIG_STARTER_AQUARIUM 1
+#ifdef XIAOTAI_LUA_VISUAL
+#define CONFIG_STARTER_LUA_APP 1
+#endif
 #define ESP_LOGI(...) ((void)0)
 #define ESP_OK 0
 #define ESP_ERR_TIMEOUT 1
 #define ESP_ERR_NO_MEM 2
 #define ESP_ERR_INVALID_ARG 3
+#define ESP_ERR_INVALID_STATE 4
 #include "starter_runtime.h"
 enum { PAGE_AQUARIUM, PAGE_MENU };
 static int s_page = PAGE_AQUARIUM;
@@ -50,7 +55,7 @@ static struct { bool microphone_muted; } media_status;
 enum { EVENT_AQUARIUM };
 typedef struct {
     unsigned type, command;
-    uint32_t request_tag;
+    uint32_t request_tag, generation;
     bool flag;
     const char *text;
     size_t length;
@@ -73,6 +78,7 @@ static int s_product_mutex;
 static int xSemaphoreTake(int mutex, int ticks) { (void)mutex; (void)ticks; return 0; }
 static void xSemaphoreGive(int mutex) { (void)mutex; }
 static int session_state(void) { return STARTER_RUNTIME_CALL_ACTIVE; }
+static uint32_t session_generation(void) { return 1; }
 static bool session_incoming_pending(void) { return false; }
 static void starter_tirtc_accept_h5(bool value) { (void)value; }
 static uint32_t esp_random(void) { return 0; }
@@ -80,6 +86,10 @@ static uint32_t now_ms(void) { return clock_ms; }
 static int aqua_contact_index(const char *id) { (void)id; return -1; }
 static bool aqua_pending_matches(void) { return false; }
 static bool platform_client_mqtt_connected(void) { return false; }
+esp_err_t starter_runtime_call_hangup(void) { return ESP_OK; }
+static bool s_call_video, s_call_wechat;
+static char s_call_room_id[65], s_call_peer_id[65];
+static uint32_t s_connection_generation;
 #include "runtime_helpers.h"
 
 bool starter_runtime_aquarium_snapshot(aquarium_view_t *view)
@@ -108,6 +118,126 @@ static const lv_font_t *product_button_font(void) { return LV_FONT_DEFAULT; }
 static const lv_font_t *product_symbol_font(void) { return LV_FONT_DEFAULT; }
 static int64_t monotonic_ms(void) { return clock_ms; }
 #include "product_helpers.h"
+#ifdef XIAOTAI_LUA_VISUAL
+#include "starter_script_app.h"
+static bool visual_lua, s_has_frame;
+static uint8_t visual_package[LUA_APP_PACKAGE_MAX];
+static size_t visual_length;
+static int32_t visual_message[2];
+static unsigned s_front;
+static lua_app_t visual_vm[2];
+static lua_app_package_t s_program;
+static lua_app_input_t s_input;
+static const starter_script_channel_t *s_channel;
+static unsigned accepted_by_lua, mic_by_lua;
+static lua_app_frame_t s_frames[2];
+static lv_obj_t *s_canvas;
+typedef lua_app_shape_t app_shape_t;
+typedef lua_app_frame_t app_frame_t;
+#include "xiaotai_script_host.h"
+#include "production_script_draw.h"
+
+static uint64_t visual_clock(void *context)
+{
+    uint64_t *clock = context;
+    return (*clock)++;
+}
+static uint64_t clocks[2], lua_us, draw_us[2];
+static unsigned lua_frames, draw_frames[2];
+
+static uint64_t elapsed_us(void)
+{
+    struct timespec now;
+    assert(clock_gettime(CLOCK_MONOTONIC,&now) == 0);
+    return (uint64_t)now.tv_sec*1000000 + now.tv_nsec/1000;
+}
+bool starter_runtime_aquarium_script_read(uint32_t g, const char id[6], int32_t *value)
+{
+    (void)id;
+    *value = visual_message[1];
+    return g != 0;
+}
+void starter_runtime_aquarium_script_write(uint32_t g, const char id[6], int32_t value)
+{
+    (void)g;
+    (void)id;
+    visual_message[0] = value;
+}
+bool starter_runtime_aquarium_contact_names(char names[8][32], unsigned *count)
+{
+    (void)names;
+    *count = 0;
+    return true;
+}
+esp_err_t starter_runtime_aquarium_set_mic(uint32_t generation, bool enabled)
+{
+    runtime_event_t event={.type=EVENT_AQUARIUM,.command=STARTER_AQUARIUM_MIC,
+        .request_tag=generation,.generation=generation,.flag=enabled};
+    return xQueueSend(queue,&event,0) ? ESP_OK : ESP_ERR_INVALID_STATE;
+}
+esp_err_t starter_runtime_aquarium_leave(uint32_t generation)
+{
+    aqua_action(&(runtime_event_t){.command=STARTER_AQUARIUM_RETURN,.request_tag=generation});
+    return ESP_OK;
+}
+bool starter_script_touch(lv_event_t *event) { (void)event; return s_canvas != NULL; }
+bool starter_script_attach(starter_script_route_t route, lv_obj_t *canvas,
+                           const starter_script_channel_t *channel)
+{
+    (void)route;
+    if (!visual_lua) return false;
+    lua_app_package_t program;
+    assert(lua_app_package(&program, visual_package, visual_length));
+    s_canvas = canvas;
+    s_channel = channel;
+    s_program = program;
+    s_input = (lua_app_input_t){0};
+    for (unsigned i=0;i<2;++i) {
+        lua_app_close(&visual_vm[i]);
+        assert(lua_app_open(&visual_vm[i], &program, visual_clock, &clocks[i]) == LUA_APP_OK);
+        visual_message[i] = -1;
+    }
+    return true;
+}
+bool starter_script_step(void)
+{
+    if (!visual_lua || !s_canvas) return false;
+    bool connected = published.phase == AQUARIUM_ACTIVE;
+    for (unsigned side=0;side<2;++side) {
+        lua_app_input_t state={.ms=clock_ms,.x=-1,.y=-1,.online=connected,.can_send=true,
+            .has_remote=connected && visual_message[side^1U]!=-1,
+            .remote=visual_message[side^1U],.generation=published.visit_generation,
+            .guest=published.remote_motion != (side != 0)};
+        if (!side) {
+            state.authorized=true;
+            state.intent=s_input.intent;
+            state.consent=s_input.consent;
+            state.receipt=s_input.receipt;
+            state.receipt_status=s_input.receipt_status;
+            s_channel->session(&state);
+        }
+        lua_app_frame_t scratch;
+        lua_app_frame_t *frame=side ? &scratch : &s_frames[0];
+        const int32_t save[4]={0,0,state.guest?2:1,0};
+        uint64_t started=elapsed_us();
+        assert(lua_app_step(&visual_vm[side],&state,save,frame)==LUA_APP_OK);
+        if (!side) {
+            lua_us+=elapsed_us()-started;
+            ++lua_frames;
+            s_input.intent=LUA_APP_NO_ACTION;
+            s_input.consent=0;
+            s_input.receipt=frame->request.ticket;
+            s_input.receipt_status=frame->request.ticket ? s_channel->control(&frame->request) : 0;
+            if (frame->request.action==LUA_APP_ACCEPT && !s_input.receipt_status) ++accepted_by_lua;
+            if (frame->request.action==LUA_APP_UNMUTE && !s_input.receipt_status) ++mic_by_lua;
+        }
+        if (frame->send) visual_message[side]=frame->message;
+    }
+    s_has_frame=true;
+    lv_obj_invalidate(s_canvas);
+    return true;
+}
+#endif
 #include "starter_aquarium_ui.inc"
 
 static void on_action(lv_event_t *event)
@@ -146,7 +276,14 @@ static void refresh(unsigned elapsed)
     if (s_aqua.phase == AQUARIUM_PENDING) published.approval_generation = 3;
     aqua_ui_refresh();
     lv_obj_update_layout(lv_scr_act());
+#ifdef XIAOTAI_LUA_VISUAL
+    uint64_t started=elapsed_us();
+#endif
     lv_refr_now(NULL);
+#ifdef XIAOTAI_LUA_VISUAL
+    draw_us[visual_lua]+=elapsed_us()-started;
+    ++draw_frames[visual_lua];
+#endif
 }
 static void drain(void)
 {
@@ -200,6 +337,9 @@ static void activate(bool host, uint32_t generation)
         tap(250, 39);
         assert(feeds == feed_before && shown(s_aqua_popup) && !shown(s_aqua_menu_handle));
         tap(224, 143);
+#ifdef XIAOTAI_LUA_VISUAL
+        if (visual_lua) refresh(33);
+#endif
     } else {
         assert(aquarium_decide(&peer, true));
     }
@@ -362,19 +502,153 @@ static void test_stale_approval_recovery(void)
     assert(!shown(s_aqua_popup) && shown(s_aqua_menu_handle) && rejects == 1);
 }
 
+#ifdef XIAOTAI_LUA_VISUAL
+static unsigned char screen_rgb[320*240*3];
+static unsigned flush_pixels;
+
+static void capture(const char *directory, const char *name)
+{
+    char path[1024];
+    assert(snprintf(path,sizeof(path),"%s/%s",directory,name) < (int)sizeof(path));
+    lv_obj_invalidate(lv_scr_act());
+    lv_refr_now(NULL);
+    FILE *out=fopen(path,"wb");
+    assert(out);
+    assert(fputs("P6\n320 240\n255\n",out)>=0);
+    assert(fwrite(screen_rgb,1,sizeof(screen_rgb),out)==sizeof(screen_rgb));
+    assert(fclose(out)==0);
+}
+#endif
+
+#ifdef XIAOTAI_LUA_VISUAL
+static void script_test_draw(lv_event_t *event) { assert(starter_script_draw(event)); }
+
+static uint64_t thread_ns(void)
+{
+    struct timespec ts;
+    assert(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&ts)==0);
+    return (uint64_t)ts.tv_sec*1000000000+ts.tv_nsec;
+}
+
+static int sample_order(const void *left,const void *right)
+{
+    const uint64_t a=*(const uint64_t *)left,b=*(const uint64_t *)right;
+    return (a>b)-(a<b);
+}
+
+static void report_samples(const char *name,unsigned stress,uint64_t *samples,unsigned count)
+{
+    qsort(samples,count,sizeof(*samples),sample_order);
+    printf("damage %s stress=%u ns-p50=%llu ns-p95=%llu ns-max=%llu\n",name,stress,
+           (unsigned long long)samples[(count+1)/2-1],
+           (unsigned long long)samples[(count*95+99)/100-1],(unsigned long long)samples[count-1]);
+}
+
+static void damage_replay(void)
+{
+    static unsigned char incremental[sizeof(screen_rgb)];
+    static const unsigned captured[]={3153,3266,3394,3529,3652,3775,3898,4016,4129};
+    uint64_t full_frames=0;
+    uint64_t pixels[2]={0};
+    for (unsigned stress=0;stress<2;++stress) {
+        lv_obj_clean(lv_scr_act());
+        s_canvas=lv_obj_create(lv_scr_act());
+        lv_obj_remove_style_all(s_canvas);
+        lv_obj_set_pos(s_canvas,8,39);
+        lv_obj_set_size(s_canvas,304,192);
+        lv_obj_add_event_cb(s_canvas,script_test_draw,LV_EVENT_DRAW_MAIN,NULL);
+        s_front=0;
+        s_has_frame=true;
+        lua_app_package_t pkg;
+        assert(lua_app_package(&pkg,visual_package,visual_length));
+        lua_app_t vm={0};
+        uint64_t vm_clock=0;
+        assert(lua_app_open(&vm,&pkg,visual_clock,&vm_clock)==LUA_APP_OK);
+        int32_t saved[4]={0,41,0,0};
+        const unsigned count=180U;
+        uint64_t submit[180],render[180];
+        unsigned rendered=0,full_pending=0,dirty_peak=0;
+        for (unsigned i=0;i<=count;++i) {
+            lua_app_input_t input={
+                .ms=!i?0:i<=9?captured[i-1]:captured[8]+(i-9)*120,
+                .x=i>9 && i%21==0?140:-1,.y=i>9 && i%21==0?110:-1,
+                .remote=-1,.width=304,.height=192,.lifecycle=i?SCRIPT_RESUME:SCRIPT_START,
+            };
+            lua_app_frame_t *next=&s_frames[s_front^1U];
+            assert(lua_app_step(&vm,&input,saved,next)==LUA_APP_OK);
+            memcpy(saved,next->state,sizeof(saved));
+            if (i==120) {
+                next->text_count=1;
+                next->texts[0].x=24; next->texts[0].y=12;
+                next->texts[0].color=0xffffff;
+                strcpy(next->texts[0].text,"Hello");
+            }
+            if (i) {
+                const uint64_t start=thread_ns();
+                invalidate_frame_diff(&s_frames[s_front],next);
+                submit[i-1]=thread_ns()-start;
+            }
+            s_front^=1U;
+            if (stress && i%3) continue;
+            const lv_disp_t *display=lv_disp_get_default();
+            if (i) {
+                if (display->inv_p>dirty_peak) dirty_peak=display->inv_p;
+                for (unsigned j=0;j<display->inv_p;++j)
+                    if (lv_area_get_size(&display->inv_areas[j])==320*240) ++full_pending;
+            }
+            const uint64_t started=thread_ns();
+            flush_pixels=0;
+            lv_refr_now(NULL);
+            const unsigned sent=flush_pixels;
+            if (i) render[rendered++]=thread_ns()-started;
+            memcpy(incremental,screen_rgb,sizeof(incremental));
+            lv_obj_invalidate(lv_scr_act());
+            lv_refr_now(NULL);
+            assert(memcmp(incremental,screen_rgb,sizeof(incremental))==0);
+            if (!i) continue;
+            pixels[stress]+=sent;
+            if (sent==320*240) ++full_frames;
+            if (i<=9) printf("damage capture stress=%u ms=%d pixels=%u\n",stress,input.ms,sent);
+        }
+        lua_app_close(&vm);
+        printf("damage stress=%u pixels=%llu avg=%llu dirty-peak=%u full-pending=%u\n",stress,
+               (unsigned long long)pixels[stress],(unsigned long long)pixels[stress]/rendered,
+               dirty_peak,full_pending);
+        report_samples("submit",stress,submit,count);
+        report_samples("render",stress,render,rendered);
+    }
+    printf("damage full=%llu\n",(unsigned long long)full_frames);
+    fflush(stdout);
+    assert(pixels[0] < 180U*40000 && pixels[1] < 60U*48000);
+}
+#endif
+
 static void flush(lv_disp_drv_t *driver, const lv_area_t *area, lv_color_t *pixels)
 {
+#ifdef XIAOTAI_LUA_VISUAL
+    flush_pixels+=lv_area_get_size(area);
+    for (int y=area->y1;y<=area->y2;++y) {
+        for (int x=area->x1;x<=area->x2;++x) {
+            uint32_t rgb=lv_color_to32(*pixels++);
+            unsigned at=(y*320+x)*3;
+            screen_rgb[at]=(uint8_t)(rgb>>16);
+            screen_rgb[at+1]=(uint8_t)(rgb>>8);
+            screen_rgb[at+2]=(uint8_t)rgb;
+        }
+    }
+#else
     (void)area;
     (void)pixels;
+#endif
     lv_disp_flush_ready(driver);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     lv_init();
-    static lv_color_t pixels[320 * 16];
+    static lv_color_t pixels[320 * 240];
     static lv_disp_draw_buf_t buffer;
-    lv_disp_draw_buf_init(&buffer, pixels, NULL, 320 * 16);
+    lv_disp_draw_buf_init(&buffer, pixels, NULL, 320 * 240);
     static lv_disp_drv_t display;
     lv_disp_drv_init(&display);
     display.hor_res = 320;
@@ -392,10 +666,54 @@ int main(void)
     aquarium_view(&s_aqua, &published);
     render_aquarium(lv_scr_act());
     refresh(33);
+#ifdef XIAOTAI_LUA_VISUAL
+    assert(argc==3);
+    FILE *bundle=fopen(argv[2],"rb");
+    assert(bundle);
+    visual_length=fread(visual_package,1,sizeof(visual_package),bundle);
+    fclose(bundle);
+    capture(argv[1],"native-home.ppm");
+    activate(true,11);
+    for (unsigned i=0;i<25;++i) refresh(33);
+    capture(argv[1],"native-host.ppm");
+    activate(false,12);
+    for (unsigned i=0;i<25;++i) refresh(33);
+    capture(argv[1],"native-guest.ppm");
+    visual_lua=true;
+    lv_obj_clean(lv_scr_act());
+    aquarium_init(&s_aqua,NULL,NULL);
+    aquarium_view(&s_aqua,&published);
+    render_aquarium(lv_scr_act());
+    refresh(33);
+    capture(argv[1],"lua-home.ppm");
+    activate(true,13);
+    for (unsigned i=0;i<25;++i) refresh(33);
+    capture(argv[1],"lua-host.ppm");
+    assert(accepted_by_lua==1);
+    tap(160,12);
+    tap(298,19);
+    refresh(33);
+    assert(mic_by_lua==1 && !published.mic_enabled);
+    drain();
+    assert(published.mic_enabled && !muted);
+    puts("Lua approved the real LVGL consent button; core AQV1 linked, then Lua queued microphone enable.");
+    activate(false,14);
+    for (unsigned i=0;i<25;++i) refresh(33);
+    capture(argv[1],"lua-guest.ppm");
+    for (unsigned i=0;i<2;++i) lua_app_close(&visual_vm[i]);
+    printf("Host only: Lua mean %.1f us (%u); LVGL native mean %.1f us (%u); Lua LVGL mean %.1f us (%u)\n",
+           (double)lua_us/lua_frames,lua_frames,(double)draw_us[0]/draw_frames[0],draw_frames[0],
+           (double)draw_us[1]/draw_frames[1],draw_frames[1]);
+    damage_replay();
+    return 0;
+#else
+    (void)argc;
+    (void)argv;
     visit(true, 11);
     visit(false, 12);
     test_return_and_stale_action();
     test_stale_approval_recovery();
     assert(decisions == 1);
     puts("LVGL 8.3.11: host and visitor mute, edges, stale modal cleanup and live reject passed");
+#endif
 }

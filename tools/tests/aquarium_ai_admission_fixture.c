@@ -79,6 +79,8 @@ static int64_t s_call_cleanup_due_ms;
 static unsigned s_call_cleanup_sequence;
 static bool s_call_wechat, s_call_video, s_call_outgoing, s_call_waiting_confirm;
 static bool s_voip_profile_ready, s_voip_connect_inflight, s_call_peer_answered, s_call_p2p_connected;
+static int64_t s_call_peer_media_due_ms;
+static void log_device_call_audio(void) {}
 static uint32_t s_connection_generation;
 static char s_ai_role_id[65], s_ai_request_id[24], s_room_id[65], s_room_code[16];
 static bool s_ai_start_pending, s_ai_media_pending, s_ai_transport_closed, s_room_page_active;
@@ -209,9 +211,7 @@ static void render_page(void) { starter_runtime_aquarium_foreground(s_page==PAGE
 static bool ui_approval(void) {
     /* Evaluate the two production UI gates, without compiling LVGL. */
     bool ai_now=session_state()==STARTER_RUNTIME_AI_CONNECTING || session_state()==STARTER_RUNTIME_AI_ACTIVE;
-    bool call_now=ringing;
     /* INSERT 7 */
-    }
     if (s_page!=PAGE_AQUARIUM) return false;
     if (!starter_runtime_aquarium_snapshot(&s_aqua_draw_view)) return false;
     unsigned phase=s_aqua_draw_view.phase;
@@ -295,6 +295,15 @@ static int reverse_dial(aquarium_call_action_t action, const char *peer, const c
 }
 
 int main(void) {
+    fresh(true);
+    incoming("standard-call", "remote-B", s_aqua_page, clock_ms);
+    assert(ringing && session_incoming_pending());
+    assert(s_aqua.phase == AQUARIUM_HOME && !ui_approval() && !answered);
+    accept_call();
+    accept_call();
+    assert(answered == 1 && session_state() == XIAOTAI_STATE_CALL_CONNECTING);
+    seen("incoming aquarium context uses one ordinary accept without a separate invitation");
+
     fresh(true);
     request(true);
     incoming("room-out","remote-B",1,100);
@@ -387,44 +396,19 @@ int main(void) {
 
     fresh(true);
     incoming("room-shown","remote-B",1,clock_ms);
-    assert(ui_approval());
-    unsigned first_offer=s_aqua_view.approval_generation;
-    starter_runtime_aquarium_foreground(false); /* menu or wake navigation intent */
-    assert(!ui_approval());
-    decision(true,first_offer);
-    assert(!answered);
-    s_page=PAGE_AI_CHAT; render_page(); begin_ai_session(0);
-    assert(rejected==1 && !ringing && !ui_approval() && !s_aqua_open);
-    assert(session_state()==XIAOTAI_STATE_AI_CONNECTING);
-    seen("menu navigation invalidates the published approval before starting AI");
-
-    fresh(true);
-    incoming("room-old","remote-B",1,clock_ms);
-    assert(ui_approval());
-    first_offer=s_aqua_view.approval_generation;
-    s_page=PAGE_AI_CHAT; render_page();
-    assert(!ui_approval());
-    s_page=PAGE_AQUARIUM; render_page();
-    assert(!ui_approval());
-    incoming("room-stale-page","remote-B",1,clock_ms);
-    assert(!ui_approval());
-    incoming("room-reverse","remote-B",3,clock_ms);
-    assert(rejected==1 && ui_approval() && s_aqua_view.approval_generation!=first_offer);
-    decision(true,first_offer);
-    decision(false,first_offer);
-    assert(!answered && rejected==1 && !cancelled && !hungup && ui_approval());
-    incoming("room-reverse","remote-B",3,clock_ms);
-    assert(s_aqua_offer_sequence==2);
-    decision(false,s_aqua_view.approval_generation);
-    aqua_tick(clock_ms);
-    assert(rejected==2 && strstr(last_body,"room-reverse") && !answered && !cancelled && !hungup);
-    incoming("room-reverse","remote-B",3,clock_ms);
-    assert(!ui_approval() && !ringing);
-    seen("reentering aquarium drops old approval and queued delivery, admits fresh reverse offer and ignores stale click and repeat");
+    assert(ringing && !ui_approval());
+    starter_runtime_aquarium_foreground(false);
+    s_page=PAGE_AI_CHAT;
+    render_page();
+    decision(true,1);
+    assert(ringing && !answered && !rejected);
+    accept_call();
+    assert(answered==1 && !session_incoming_pending());
+    seen("navigation never exposes a second aquarium approval for an ordinary incoming call");
 
     fresh(true);
     incoming("room-cleared","remote-B",1,clock_ms);
-    first_offer=s_aqua_view.approval_generation;
+    const unsigned first_offer=1;
     signal("{\"type\":\"call_cancel\",\"channel\":\"device\",\"payload\":{\"room_id\":\"room-cleared\"}}",1,clock_ms);
     assert(!session_incoming_pending() && !ringing && session_state()==XIAOTAI_STATE_WAITING);
     aqua_tick(clock_ms);
@@ -446,8 +430,8 @@ int main(void) {
     outgoing=request(true);
     aquarium_return(&s_aqua);
     incoming("room-other","remote-B",1,clock_ms);
-    assert(ui_approval());
-    decision(false,s_aqua_view.approval_generation);
+    assert(ringing && !ui_approval());
+    reject_or_hangup_call(true);
     aqua_tick(clock_ms);
     incoming("room-out","remote-B",1,clock_ms);
     assert(!ui_approval() && !ringing);
@@ -475,33 +459,27 @@ int main(void) {
     assert(session_state()==XIAOTAI_STATE_CALL_CONNECTING);
     fresh(true);
     incoming("ordinary-room","remote-B",1,100);
-    assert(ringing && ui_approval() && s_aqua.host && !answered);
-    clock_ms=30100;
+    assert(ringing && !ui_approval() && s_aqua.phase==AQUARIUM_HOME && !answered);
+    accept_call();
+    assert(answered==1 && session_state()==XIAOTAI_STATE_CALL_CONNECTING);
+    unsigned call_generation=session_generation();
+    assert(xiaotai_runtime_connected(&s_session,call_generation));
+    assert(xiaotai_runtime_media_started(&s_session,call_generation));
+    s_connection_generation=call_generation;
+    assert(!aqua_action(&(runtime_event_t){.command=STARTER_AQUARIUM_OPEN,.generation=call_generation+1}));
+    assert(aqua_action(&(runtime_event_t){.command=STARTER_AQUARIUM_OPEN,.generation=call_generation}));
     s_aqua_contact_verified=clock_ms;
     aqua_tick(clock_ms);
-    assert(rejected==1 && !ringing && !ui_approval());
-    seen("same ordinary audio notification: normal CALL over AI outside tank, aquarium approval and timeout inside tank");
-
-    fresh(true);
-    request(true);
-    aquarium_return(&s_aqua);
-    incoming("room-reverse","remote-B",1,100);
-    assert(ui_approval() && s_aqua.host && !s_call_outgoing && !answered);
-    assert(!strcmp(s_aqua.visit,"room-reverse") && !strcmp(s_aqua.peer,"remote-B"));
-    assert(s_aqua_view.approval_generation==1);
-    decision(true,s_aqua_view.approval_generation);
-    assert(answered==1 && strstr(last_body,"room-reverse") && strstr(last_body,"remote-B"));
-    assert(s_aqua.phase==AQUARIUM_CONNECTING && !ui_approval());
-    aquarium_connected(&s_aqua,session_generation());
-    assert(s_aqua.host && s_aqua.linked && s_aqua.generation==session_generation());
-    assert(xiaotai_runtime_connected(&s_session,session_generation()));
-    assert(xiaotai_runtime_media_started(&s_session,session_generation()));
-    s_connection_generation=session_generation();
-    clock_ms=s_aqua.deadline;
-    s_aqua_contact_verified=clock_ms;
+    aquarium_view_t ordinary_view;
+    aquarium_view(&s_aqua,&ordinary_view);
+    assert(ordinary_view.fish_count==2 && ordinary_view.visiting);
+    assert(!strcmp(ordinary_view.fish[1].id,"visitor-fish"));
+    assert(answered==1 && session_state()==XIAOTAI_STATE_CALL_ACTIVE && !hungup);
+    clock_ms+=16000;
     aqua_tick(clock_ms);
-    assert(s_aqua.phase==AQUARIUM_HOME && !s_aqua_open && session_state()==XIAOTAI_STATE_CALL_ACTIVE);
-    seen("fresh incoming room after cancel: explicit answer; missing AQV1 falls back to active voice");
+    aquarium_view(&s_aqua,&ordinary_view);
+    assert(ordinary_view.fish_count==2 && session_state()==XIAOTAI_STATE_CALL_ACTIVE && !hungup);
+    seen("ordinary audio keeps two fish without waiting for AQV1 or a contact refresh");
 
     fresh(true);
     request(true);
@@ -515,10 +493,14 @@ int main(void) {
     assert(aquarium_request(&remote,"local-A","request-B",true));
     assert(aquarium_bind_visit(&remote,"local-A","request-B","room-reverse"));
     incoming(remote.visit,"remote-B",s_aqua_page,clock_ms);
-    assert(ui_approval() && s_aqua.host && !remote.host);
+    assert(ringing && !ui_approval() && !remote.host);
     unsigned previous_gen=session_generation();
-    decision(true,s_aqua_view.approval_generation);
+    accept_call();
     unsigned host_gen=session_generation();
+    assert(xiaotai_runtime_connected(&s_session,host_gen));
+    assert(xiaotai_runtime_media_started(&s_session,host_gen));
+    s_connection_generation=host_gen;
+    assert(aqua_action(&(runtime_event_t){.command=STARTER_AQUARIUM_OPEN}));
     assert(host_gen!=previous_gen);
     s_aqua.port.send=capture_packet;
     s_aqua.port.ctx=&from_host;
@@ -551,7 +533,7 @@ int main(void) {
     incoming("room-reverse","remote-B",1,100);
     assert(!ringing && !ui_approval());
     incoming("room-new","remote-B",1,100);
-    assert(ui_approval());
+    assert(ringing && !ui_approval());
     seen("tracked cleanup rejects device room busy and retires it; confirmation permits a new room");
 
     fresh(true);
@@ -587,6 +569,6 @@ int main(void) {
     s_product_snapshot.contacts[1]=(starter_product_contact_t){.id="local-A"};
     s_product_snapshot.contact_count=2;
     incoming("self-room","local-A",1,100);
-    assert(ui_approval() && !strcmp(s_aqua.peer,"local-A"));
-    seen("synthetic self caller ID needs a matching device contact; runtime does not compare caller_id with self");
+    assert(ringing && !ui_approval() && !strcmp(s_call_peer_id,"local-A"));
+    seen("contact identity does not create a separate incoming approval");
 }

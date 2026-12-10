@@ -23,7 +23,7 @@ Current shared modules:
   diagnostics supplied to the platform adapter.
 - `xiaotai_signal`: MQTT platform notification decoding into borrowed,
   typed views shared by every chip adapter.
-- `xiaotai_aquarium`: native one-to-one visit state, bounded basic-scene
+- `xiaotai_aquarium`: experimental one-to-one visit state, bounded basic-scene
   codec, authoritative host snapshots and guest persistence isolation. Native
   host simulation is available; ESP links it only with CONFIG_STARTER_AQUARIUM.
   CoreS3-Lite has a local candidate; other adapters still need validation.

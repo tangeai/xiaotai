@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 1,
+  "appId": "org.xiaotai.aquarium",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "hostApiVersion": 1,
+  "capabilities": {
+    "required": [
+      "display",
+      "rtc.session.app-data.v1"
+    ],
+    "optional": [
+      "audio.input",
+      "audio.output",
+      "audio.aec",
+      "storage.asset-cache"
+    ]
+  },
+  "domainProtocols": [
+    "aquarium/1"
+  ],
+  "capacity": {
+    "maxParticipants": 4,
+    "maxVisitors": 3
+  },
+  "deliveryPhase": 1,
+  "transportProfiles": [
+    "peer-call",
+    "room"
+  ],
+  "defaultTransportProfile": "peer-call",
+  "features": {
+    "voice": {
+      "defaultMic": false,
+      "reconnectMic": false
+    },
+    "camera": false,
+    "scripts": false,
+    "rtcAssetTransfer": false,
+    "builtinAssetsOnly": true
+  },
+  "build": {
+    "sources": [
+      "src/aquarium.c"
+    ],
+    "assetPackages": [
+      "org.xiaotai.fixture@1.0.0"
+    ],
+    "requires": [
+      "app_host",
+      "rtc_session_transport"
+    ],
+    "entry": "aquarium_app_descriptor"
+  }
+}

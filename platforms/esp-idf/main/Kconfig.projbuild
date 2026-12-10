@@ -1,6 +1,61 @@
 menu "XiaoTai application"
+config STARTER_LUA_APP
+    bool "Local source-only Lua 5.4 applications"
+    default n
+    depends on IDF_TARGET_ESP32S3
+
+config STARTER_DUAL_SCRIPT_APP
+    bool "Unified script host with built-in Lua and USB source packages"
+    default n
+    depends on STARTER_LUA_APP && STARTER_AQUARIUM
+
+config STARTER_SCRIPT_DISPLAY_COMPARE
+    bool "Bounded diagnostic comparison of Lua aquarium display load"
+    default n
+    depends on STARTER_DUAL_SCRIPT_APP
+    help
+        Enable short local comparison windows and post-window frame export.
+        Production display and script behavior remains the startup default.
+
+config STARTER_SCRIPT_CHECKPOINT_AQUARIUM
+    bool "Enable the verified aquarium revision 6 checkpoint package"
+    default n
+    depends on STARTER_DUAL_SCRIPT_APP
+    help
+        Only the exact firmware-owned source package enables the two-role
+        aquarium. Previously installed Lua packages keep their existing path.
+
+config STARTER_SCRIPT_SCENE_AQUARIUM
+    bool "Render the verified Lua checkpoint package as a bounded host scene"
+    default n
+    depends on STARTER_SCRIPT_CHECKPOINT_AQUARIUM && !STARTER_SCRIPT_MICROPYTHON
+    help
+        Replace only the exact bundled package's visual Lua role with its
+        package-owned declarative scene. The business VM stays on the script worker.
+
+config STARTER_AQUARIUM_LUA_ONLY
+    bool "Only offer the verified Lua aquarium"
+    default n
+    depends on STARTER_SCRIPT_SCENE_AQUARIUM
+    help
+        Build the product aquarium page without native simulation, assets,
+        rendering or fallback. Keep the scoped RTC transport and Lua saves.
+
+config STARTER_SCRIPT_MICROPYTHON
+    bool "Optional MicroPython compatibility interpreter"
+    default n
+    depends on STARTER_DUAL_SCRIPT_APP
+    help
+        Development option for the historical dual-interpreter configuration.
+        Leave disabled for the Lua firmware candidate.
+
+config STARTER_SCRIPT_APP
+    bool "Legacy local XAP1 experiment"
+    default n
+    depends on IDF_TARGET_ESP32S3 && !STARTER_LUA_APP
+
 config STARTER_AQUARIUM
-    bool "Native one-to-one aquarium"
+    bool "One-to-one aquarium"
     depends on IDF_TARGET_ESP32S3
     default n
     help
@@ -30,6 +85,14 @@ config STARTER_AUDIO_PACKET_TRACE
         Opt-in console capture of raw audio, decoded PCM and packet fingerprints.
         Capture uses up to 256 KiB and trace up to 160 KiB, allocated on arm.
         No serial logging from the audio or SDK callback tasks.
+
+config STARTER_CALL_WIDEBAND_TRIAL
+    bool "Local device CALL wideband trial"
+    depends on IDF_TARGET_ESP32S3 && STARTER_AI_UPLINK_G711A_16K
+    default n
+    help
+        Add an idle-console opt-in for a mutually subscribed 16 kHz A-law
+        device CALL stream. Normal CALL audio remains 8 kHz until subscribed.
 
 config XIAOTAI_DISCOVERY_URL
     string "ThingConnect service discovery URL"

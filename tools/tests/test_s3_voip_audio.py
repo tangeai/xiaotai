@@ -93,8 +93,8 @@ int main(void){
     def test_voip_media_waits_for_confirmation_and_subscription(self):
         runtime=(ROOT/'platforms/esp-idf/components/starter_runtime/src/starter_runtime.c').read_text()
         product=(ROOT/'platforms/esp-idf/components/starter_product/src/starter_product.c').read_text()
-        start=product.index('        if (product.call_incoming) {', product.index('CALL_CONNECTING 同时涵盖'))
-        end=product.index('    } else if (call_before',start)
+        start=product.index('    if (call_now && product.call_incoming) {')
+        end=product.index('\n#if CONFIG_IDF_TARGET_ESP32P4',start)
         selector=product[start:end]
         connected=runtime[runtime.index('        if (event->mode == STARTER_TIRTC_VOIP) {',runtime.index('WHIP 成功仅表示')):]
         connected=connected[:connected.index('        s_call_waiting_confirm = true;',connected.index('            return;'))]
@@ -138,6 +138,7 @@ static void transport_ready(runtime_event_t *event){
 static void refresh_ring(void){
  struct {int state;} runtime={state};
  struct {bool call_incoming;} product={false};
+ bool call_now=runtime.state==STARTER_RUNTIME_CALL_CONNECTING || runtime.state==2;
 '''+selector+r'''
 }
 '''+function(runtime,'handle_call_command')+r'''

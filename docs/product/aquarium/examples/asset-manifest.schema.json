@@ -1,0 +1,300 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Aquarium runtime package manifest v1 (design draft)",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "packageId",
+    "version",
+    "license",
+    "capabilities",
+    "logicalCanvas",
+    "resources",
+    "scene"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "packageId": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 96,
+      "pattern": "^[a-z0-9]+(?:[.][a-z0-9_-]+)+$"
+    },
+    "version": {
+      "type": "string",
+      "maxLength": 32,
+      "pattern": "^[0-9]+[.][0-9]+[.][0-9]+$"
+    },
+    "license": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "required",
+        "optional"
+      ],
+      "properties": {
+        "required": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "maxLength": 96
+          }
+        },
+        "optional": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "maxLength": 96
+          }
+        }
+      }
+    },
+    "logicalCanvas": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "width",
+        "height"
+      ],
+      "properties": {
+        "width": {
+          "const": 65535
+        },
+        "height": {
+          "const": 65535
+        }
+      }
+    },
+    "resources": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "$ref": "#/$defs/resource"
+      }
+    },
+    "scene": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "backgroundColor",
+        "elements"
+      ],
+      "properties": {
+        "backgroundColor": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "elements": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/element"
+          }
+        }
+      }
+    },
+    "extensions": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "$ref": "#/$defs/extension"
+      }
+    }
+  },
+  "$defs": {
+    "q": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 65535
+    },
+    "resource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "assetId",
+        "sha256",
+        "byteLength",
+        "decodedBytes",
+        "format",
+        "width",
+        "height",
+        "stride",
+        "required"
+      ],
+      "properties": {
+        "assetId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "byteLength": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 262144
+        },
+        "decodedBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1048576
+        },
+        "format": {
+          "enum": [
+            "rgb565le",
+            "rgb565le+a8",
+            "a4"
+          ]
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 512
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 512
+        },
+        "stride": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2048
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "frames": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "x",
+              "y",
+              "width",
+              "height",
+              "durationMs"
+            ],
+            "properties": {
+              "x": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 511
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 511
+              },
+              "width": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 512
+              },
+              "height": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 512
+              },
+              "durationMs": {
+                "type": "integer",
+                "minimum": 50,
+                "maximum": 60000
+              }
+            }
+          }
+        }
+      }
+    },
+    "element": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "type",
+        "assetId",
+        "xq",
+        "yq",
+        "scaleQ8",
+        "rotationQ16",
+        "z"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "type": {
+          "const": "sprite"
+        },
+        "assetId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "xq": {
+          "$ref": "#/$defs/q"
+        },
+        "yq": {
+          "$ref": "#/$defs/q"
+        },
+        "scaleQ8": {
+          "type": "integer",
+          "minimum": 16,
+          "maximum": 1024
+        },
+        "rotationQ16": {
+          "$ref": "#/$defs/q"
+        },
+        "z": {
+          "type": "integer",
+          "minimum": -128,
+          "maximum": 127
+        }
+      }
+    },
+    "extension": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "namespace",
+        "version",
+        "required",
+        "data"
+      ],
+      "properties": {
+        "namespace": {
+          "type": "string",
+          "maxLength": 96
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "data": {
+          "type": "object"
+        }
+      }
+    }
+  }
+}

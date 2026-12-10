@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>鱼缸素材编辑器</title>
+<style>
+  :root { font-family: system-ui, sans-serif; color: #172e3b; background: #eef4f3; }
+  body { margin: 0 auto; padding: 1.25rem; max-width: 60rem; }
+  main { display: grid; grid-template-columns: 2fr 1fr; gap: 1rem; }
+  section { background: white; border-radius: .8rem; padding: 1rem; }
+  h1, h2 { margin: 0 0 .75rem; }
+  h2 { font-size: 1.1rem; }
+  svg { display: block; width: 100%; border-radius: .45rem; touch-action: none; }
+  #outline { background: #e9f2f3; cursor: crosshair; }
+  label { display: flex; align-items: center; gap: .5rem; margin: .45rem 0; }
+  button, input, select { font: inherit; }
+  input[type=number] { width: 6em; }
+  button { margin: .25rem .2rem .25rem 0; padding: .35rem .6rem; cursor: pointer; }
+  #save { background: #175f55; color: white; border: 0; border-radius: .3rem; padding: .65rem .9rem; }
+  #status { min-height: 1.5em; }
+  @media (max-width: 680px) { main { grid-template-columns: 1fr; } }
+</style>
+<h1>鱼缸素材编辑器</h1>
+<main>
+  <section>
+    <h2>鱼缸预览</h2>
+    <svg id="scene" viewBox="0 0 1000 600" role="img" aria-label="鱼缸预览"></svg>
+    <p>点击预览可移动选中的元素。坐标与尺寸以百分比表示。</p>
+    <button id="save">下载场景 JSON</button>
+    <label>打开已有场景 <input id="open" type="file" accept=".json,application/json"></label>
+    <p id="status" role="status"></p>
+  </section>
+  <section>
+    <h2>鱼与环境</h2>
+    <label>鱼 ID <input id="fish-id" maxlength="32" required></label>
+    <label>鱼色 <input id="fish-color" type="color"></label>
+    <label>背景 <input id="background" type="color"></label>
+    <p>按轮廓顺序点击八个点，最后一条边自动闭合。</p>
+    <svg id="outline" viewBox="0 0 200 120" role="img" aria-label="鱼轮廓绘图区"></svg>
+    <button id="draw">重画鱼形</button><button id="undo" disabled>撤销一点</button><button id="cancel" disabled>取消重画</button>
+    <h2>布局元素</h2>
+    <label>当前元素 <select id="element"></select></label>
+    <button id="add">添加元素</button><button id="remove">删除元素</button>
+    <fieldset id="properties">
+      <legend>元素参数</legend>
+      <label>类型 <select id="kind"><option value="seaweed">水草</option><option value="rock">石头</option><option value="ellipse">椭圆</option><option value="rectangle">方块</option></select></label>
+      <label>颜色 <input id="element-color" type="color"></label>
+      <label>横坐标 <input id="x" type="number" min="0" max="100" step="any"></label>
+      <label>纵坐标 <input id="y" type="number" min="0" max="100" step="any"></label>
+      <label>宽度 <input id="w" type="number" min="0.001" max="100" step="any"></label>
+      <label>高度 <input id="h" type="number" min="0.001" max="100" step="any"></label>
+    </fieldset>
+  </section>
+</main>
+<script type="module">
+const $ = id => document.getElementById(id);
+const max = 65535;
+const hex = n => '#' + n.toString(16).padStart(6, '0');
+const color = id => Number.parseInt($(id).value.slice(1), 16);
+const kind = $('kind');
+const fields = ['x', 'y', 'w', 'h'];
+let scene, drawing = null, selectedId = 0;
+
+function position(svg, event) {
+  const rect = svg.getBoundingClientRect();
+  return [(event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height]
+    .map(value => Math.round(Math.max(0, Math.min(1, value)) * max));
+}
+
+function addSvg(root, name, attributes) {
+  const node = document.createElementNS('http://www.w3.org/2000/svg', name);
+  for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+  root.append(node);
+  return node;
+}
+
+function points(vertices, x, y, w, h) {
+  return vertices.map(([px, py]) => [x + px / max * w, y + py / max * h].join(',')).join(' ');
+}
+
+function render() {
+  const preview = $('scene');
+  preview.replaceChildren();
+  addSvg(preview, 'rect', {width: 1000, height: 600, fill: hex(scene.background)});
+  for (const element of scene.elements) {
+    const [x, y, w, h] = fields.map((key, i) => element[key] / max * (i % 2 ? 600 : 1000));
+    const fill = hex(element.color);
+    if (element.kind === 'seaweed') {
+      for (const f of [.15, .42, .70]) {
+        addSvg(preview, 'ellipse', {cx: x + w * f, cy: y + h * (.5 + f / 3), rx: w * .14, ry: h * .38, fill});
+      }
+    } else if (element.kind === 'rectangle') {
+      addSvg(preview, 'rect', {x, y, width: w, height: h, fill});
+    } else {
+      addSvg(preview, 'ellipse', {cx: x + w / 2, cy: y + h / 2, rx: w / 2, ry: h / 2, fill});
+    }
+  }
+  addSvg(preview, 'polygon', {points: points(scene.fish.outline, 435, 260, 130, 78), fill: hex(scene.fish.color)});
+  const outline = $('outline');
+  outline.replaceChildren();
+  const vertices = drawing ?? scene.fish.outline;
+  addSvg(outline, drawing ? 'polyline' : 'polygon', {
+    points: points(vertices, 0, 0, 200, 120), fill: drawing ? 'none' : hex(scene.fish.color), stroke: '#355664'
+  });
+  for (const [x, y] of vertices) addSvg(outline, 'circle', {cx: x / max * 200, cy: y / max * 120, r: 2.5, fill: '#172e3b'});
+  $('undo').disabled = !drawing?.length;
+  $('cancel').disabled = drawing === null;
+}
+
+function selected() {
+  return scene.elements.find(element => element.id === selectedId);
+}
+
+function refreshFields() {
+  const picker = $('element');
+  picker.replaceChildren(...scene.elements.map(element => new Option(
+    kind.querySelector('option[value=' + element.kind + ']').text + ' ' + element.id, element.id)));
+  picker.value = selectedId || '';
+  const element = selected();
+  $('properties').disabled = $('remove').disabled = !element;
+  $('add').disabled = scene.elements.length >= 16;
+  $('fish-id').value = scene.fish.id;
+  $('fish-color').value = hex(scene.fish.color);
+  $('background').value = hex(scene.background);
+  if (element) {
+    kind.value = element.kind;
+    $('element-color').value = hex(element.color);
+    for (const key of fields) $(key).value = (element[key] / max * 100).toFixed(4);
+  }
+  render();
+}
+
+function selectScene(data) {
+  scene = data;
+  drawing = null;
+  selectedId = scene.elements[0]?.id ?? 0;
+  refreshFields();
+}
+
+function updateDimensions(element) {
+  element.w = Math.min(element.w, max - element.x);
+  element.h = Math.min(element.h, max - element.y);
+  refreshFields();
+}
+
+async function validate(raw) {
+  const response = await fetch('/author/validate', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: raw});
+  if (!response.ok) throw new Error(await response.text());
+  return response.json();
+}
+
+$('fish-id').oninput = () => { scene.fish.id = $('fish-id').value; };
+$('fish-color').oninput = () => { scene.fish.color = color('fish-color'); render(); };
+$('background').oninput = () => { scene.background = color('background'); render(); };
+$('element').onchange = () => { selectedId = Number($('element').value); refreshFields(); };
+kind.onchange = () => { selected().kind = kind.value; refreshFields(); };
+$('element-color').oninput = () => { selected().color = color('element-color'); render(); };
+for (const key of fields) {
+  $(key).onchange = () => {
+    const input = $(key);
+    const element = selected();
+    const size = key === 'w' || key === 'h';
+    if (Number.isFinite(input.valueAsNumber)) {
+      element[key] = Math.max(size ? 1 : 0, Math.min(size ? max : max - 1, Math.round(input.valueAsNumber / 100 * max)));
+    }
+    updateDimensions(element);
+  };
+}
+$('scene').onclick = event => {
+  const element = selected();
+  if (!element) return;
+  const [x, y] = position($('scene'), event);
+  element.x = Math.min(x, max - element.w);
+  element.y = Math.min(y, max - element.h);
+  refreshFields();
+};
+$('add').onclick = () => {
+  const id = Array.from({length: 16}, (_, index) => index + 1).find(candidate => !scene.elements.some(element => element.id === candidate));
+  if (!id) return;
+  scene.elements.push({id, kind: 'seaweed', x: 28000, y: 46000, w: 7000, h: 16000, color: 0x35a877});
+  selectedId = id;
+  refreshFields();
+};
+$('remove').onclick = () => {
+  scene.elements = scene.elements.filter(element => element.id !== selectedId);
+  selectedId = scene.elements[0]?.id ?? 0;
+  refreshFields();
+};
+$('draw').onclick = () => { drawing = []; $('status').textContent = '请在绘图区依次点出八个轮廓点。'; render(); };
+$('undo').onclick = () => { drawing.pop(); render(); };
+$('cancel').onclick = () => { drawing = null; $('status').textContent = '已保留原轮廓。'; render(); };
+$('outline').onclick = event => {
+  if (drawing === null) return;
+  drawing.push(position($('outline'), event));
+  if (drawing.length === 8) {
+    scene.fish.outline = drawing;
+    drawing = null;
+    $('status').textContent = '已更新鱼形。';
+  }
+  render();
+};
+$('open').onchange = async () => {
+  try {
+    const file = $('open').files[0];
+    if (!file) return;
+    if (file.size > 16384) throw new Error('场景文件须小于或等于 16 KiB。');
+    selectScene(await validate(await file.text()));
+    $('status').textContent = '已打开场景。';
+  } catch (error) { $('status').textContent = error.message; }
+  finally { $('open').value = ''; }
+};
+$('save').onclick = async () => {
+  try {
+    if (drawing !== null) throw new Error('请完成或取消正在绘制的轮廓。');
+    if (!$('fish-id').reportValidity()) return;
+    const data = await validate(JSON.stringify(scene));
+    const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2) + '\n'], {type: 'application/json'}));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = data.fish.id.replaceAll(':', '-') + '.scene.v1.json';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    $('status').textContent = '场景已通过校验并下载。';
+  } catch (error) { $('status').textContent = error.message; }
+};
+try {
+  const response = await fetch('/author/template');
+  if (!response.ok) throw new Error('无法载入示例。');
+  selectScene(await response.json());
+} catch (error) { $('status').textContent = error.message; }
+</script>

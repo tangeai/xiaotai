@@ -15,6 +15,24 @@ esp_err_t starter_product_start(void);
 /** Local console requests the same aquarium page through the LVGL task. */
 esp_err_t starter_product_show_aquarium(void);
 
+#ifdef CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM
+/** Marks the local startup task's competing allocations and dispatch work. */
+void starter_product_set_aquarium_bootstrap_busy(bool busy);
+#else
+static inline void starter_product_set_aquarium_bootstrap_busy(bool busy) { (void)busy; }
+#endif
+
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
+bool starter_product_script_ready(void);
+#ifndef CONFIG_STARTER_DUAL_SCRIPT_APP
+esp_err_t starter_product_show_script(bool companion);
+#endif
+esp_err_t starter_product_script_status(bool reset_metrics);
+esp_err_t starter_product_script_companion(bool enabled);
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+void starter_product_script_switch_status(void);
+#endif
+#endif
 
 /** Credentials persisted: queue success feedback until platform startup finishes. */
 void starter_product_binding_saved(void);

@@ -1,0 +1,2 @@
+*.c whitespace=-blank-at-eof
+*.h whitespace=-blank-at-eof

@@ -256,5 +256,32 @@ int main(void){
  assert(aquarium_decide(&h,true));aquarium_connected(&h,30);aquarium_connected(&g,40);
  assert(aquarium_receive(&h,30,"guest",gf.packet,gf.len));assert(hf.len==497);
  assert(aquarium_receive(&g,40,"host",hf.packet,hf.len));assert(g.display.count==16);
- puts("aquarium: codec, per-visit approval, two fish, persistence isolation, mute, idempotent feed, removal/return/drop cleanup passed");
+
+ /* Solo active audio call (peer outside aquarium or older FW without AQV1):
+  * local aquarium shows 2 fish (own + default visitor), survives >10s with no
+  * peer packets, upgrades seamlessly if HELLO arrives later, and detaches cleanly
+  * without hanging up when transitioning to video call. */
+ aquarium_init(&h,&s,&hp);
+ unsigned pre_hangups=hf.calls[AQUARIUM_HANGUP];
+ assert(aquarium_incoming(&h,"guest","solo-v1",true));
+ assert(aquarium_decide(&h,true));
+ aquarium_connected(&h,50);
+ assert(h.phase==AQUARIUM_CONNECTING);
+ assert(aquarium_enter_solo_active(&h));
+ assert(h.phase==AQUARIUM_ACTIVE&&h.solo_call&&h.guest_known);
+ aquarium_tick(&h,20000); /* >5s with zero peer AQV1 packets: must stay active */
+ assert(h.phase==AQUARIUM_ACTIVE&&hf.calls[AQUARIUM_HANGUP]==pre_hangups);
+ aquarium_view(&h,&v);
+ assert(v.fish_count==2&&v.visiting&&!v.remote_motion&&v.visit_generation==50);
+ /* Detach without hanging up (e.g. video call acceptance): */
+ aquarium_detach_keep_call(&h);
+ assert(h.phase==AQUARIUM_HOME&&!h.solo_call&&hf.calls[AQUARIUM_HANGUP]==pre_hangups);
+ aquarium_view(&h,&v);assert(v.fish_count==1&&!v.visiting);
+ /* Mid-call entry into aquarium during an already-active device audio call: */
+ assert(aquarium_attach_audio_call(&h,"guest","mid-v2",51,true));
+ assert(h.phase==AQUARIUM_ACTIVE&&h.solo_call&&h.mic_enabled&&h.generation==51);
+ aquarium_view(&h,&v);assert(v.fish_count==2&&v.visiting&&v.mic_enabled);
+ aquarium_disconnected(&h,51);
+ assert(h.phase==AQUARIUM_HOME&&!h.solo_call&&!h.mic_enabled);
+ puts("aquarium: codec, per-visit approval, two fish, persistence isolation, mute, idempotent feed, solo-active/mid-call/detach cleanup passed");
 }

@@ -7,6 +7,12 @@
  * 持有。屏幕休眠使用单调时间，触摸和持续声音活动均可唤醒。
  */
 #include "starter_product.h"
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
+#include "starter_script_app.h"
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+#include "xiaotai_script_host.h"
+#endif
+#endif
 #include "xiaotai_ui_copy.h"
 #include "xiaotai_verification_code.h"
 #include "icon_small.h"
@@ -28,6 +34,9 @@
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+#include "esp_random.h"
+#endif
 #include "esp_lvgl_port.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -86,11 +95,16 @@ LV_FONT_DECLARE(ui_font_cn_16);
 #define PRODUCT_REST_AUDIO_GUARD_MS 2500
 #define PRODUCT_VOICE_QUEUE_LENGTH 8
 #define WAV_PCM_OFFSET 44U
-/* CPU1 is reserved for the capture/AEC/camera path (priority 7/8).  Keeping
- * LVGL on CPU0 prevents a full UI refresh or touch burst from stealing an
- * audio deadline, while priority 6 keeps it ahead of ordinary controls. */
+/* Audio/AEC tasks run at priority 7/8, strictly above LVGL priority 6, so an
+ * unpinned LVGL task (-1 / tskNO_AFFINITY) on hybrid aquarium builds avoids
+ * 60-160 ms starvation on CPU0 during Wi-Fi/LwIP/TiRTC bursts without stealing
+ * audio deadlines. Non-hybrid boards keep CPU0 affinity. */
 #define PRODUCT_UI_TASK_PRIORITY 6
+#ifdef CONFIG_STARTER_SCRIPT_HYBRID_AQUARIUM
+#define PRODUCT_UI_TASK_CORE (-1)
+#else
 #define PRODUCT_UI_TASK_CORE 0
+#endif
 #define PRODUCT_UI_TASK_STACK_BYTES (16 * 1024)
 #define PRODUCT_VIDEO_TICK_MS 30U
 #define PRODUCT_UI_REFRESH_SLOW_US (20LL * 1000LL)
@@ -143,6 +157,9 @@ typedef enum {
     PAGE_ROOM_CODE,
     PAGE_ROOM_PASSWORD,
     PAGE_ROOM_LEAVE_CONFIRM,
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
+    PAGE_SCRIPT,
+#endif
 #ifdef CONFIG_STARTER_AQUARIUM
     PAGE_AQUARIUM,
 #endif
@@ -231,6 +248,21 @@ typedef struct {
 static const char *TAG = "starter_product";
 static bool s_started;
 static QueueHandle_t s_voice_queue;
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+typedef enum { SCRIPT_UI_NATIVE, SCRIPT_UI_COMPANION, SCRIPT_UI_AQUARIUM, SCRIPT_UI_METRICS } script_ui_action_t;
+typedef struct {
+    int64_t submitted_us;
+    uint32_t generation, page_epoch, session_generation;
+    script_ui_action_t action;
+} script_ui_request_t;
+typedef struct {
+    bool script;
+    union {
+        starter_voice_result_t voice;
+        script_ui_request_t request;
+    };
+} product_ui_event_t;
+#endif
 #if !CONFIG_IDF_TARGET_ESP32P4
 static esp_lcd_panel_io_handle_t s_lcd_io;
 static esp_lcd_panel_handle_t s_lcd_panel;
@@ -800,9 +832,19 @@ static lv_obj_t *make_button(lv_obj_t *parent,
 static void set_object_visible(lv_obj_t *object, bool visible);
 #ifdef CONFIG_STARTER_AQUARIUM
 static bool aqua_handle_decision(lv_event_t *event,product_action_t action);
+static bool aqua_standard_decision(lv_event_t *event, product_action_t action);
 #endif
 static void refresh_room_input_feedback(void);
 static void refresh_room_controls(const starter_runtime_product_snapshot_t *room);
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+static struct {
+    starter_product_contact_t target;
+    uint32_t token;
+    int64_t deadline;
+} s_script_visit;
+static uint32_t s_script_visit_token;
+static bool aqua_script_owns_ai(const starter_runtime_status_t *status);
+#endif
 static void render_page(void);
 #if CONFIG_IDF_TARGET_ESP32P4
 static lv_timer_t *s_video_timer;
@@ -1171,17 +1213,25 @@ static void start_home_wechat_quick_call(void)
     if (snapshot.wechat_contact_count == 0U) s_page = PAGE_WECHAT_QR;
 }
 
+#ifdef CONFIG_STARTER_AQUARIUM
+static bool s_aqua_contact_origin;
+#endif
 static void on_action(lv_event_t *event)
 {
     product_action_t action = (product_action_t)(uintptr_t)lv_event_get_user_data(event);
     product_page_t previous_page = s_page;
 #ifdef CONFIG_STARTER_AQUARIUM
+    if (action == ACTION_CONTACTS)
+        s_aqua_contact_origin = s_page == PAGE_AQUARIUM;
+    else if (action==ACTION_MENU || action==ACTION_HOME || action==ACTION_AI ||
+             action==ACTION_EMOJIS || action==ACTION_SETTINGS || action==ACTION_AQUARIUM)
+        s_aqua_contact_origin = false;
     if (s_page==PAGE_AQUARIUM && (action==ACTION_MENU || action==ACTION_HOME || action==ACTION_CONTACTS))
         (void)starter_runtime_aquarium_action(STARTER_AQUARIUM_CLOSE,0);
 #endif
     note_interaction();
 #ifdef CONFIG_STARTER_AQUARIUM
-    if (aqua_handle_decision(event,action)) return;
+    if (aqua_standard_decision(event, action) || aqua_handle_decision(event,action)) return;
 #endif
     if (action == ACTION_AI) {
         s_page = PAGE_AI_CHAT;
@@ -1207,8 +1257,26 @@ static void on_action(lv_event_t *event)
             }
         }
         if (action==ACTION_AQUARIUM_VISIT) {
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+            if (s_selected_target.source==STARTER_CONTACT_DEVICE
+#ifndef CONFIG_STARTER_AQUARIUM_LUA_ONLY
+                && starter_script_available(SCRIPT_COMPANION)
+#endif
+            ) {
+                if (starter_runtime_aquarium_action(STARTER_AQUARIUM_OPEN,0)!=ESP_OK) return;
+                if (!++s_script_visit_token) ++s_script_visit_token;
+                s_script_visit.target=s_selected_target;
+                s_script_visit.token=s_script_visit_token;
+                s_script_visit.deadline=monotonic_ms()+1500;
+                s_page=PAGE_AQUARIUM;
+            } else
+#endif
+#ifndef CONFIG_STARTER_AQUARIUM_LUA_ONLY
             if (starter_runtime_aquarium_visit_target(&s_selected_target)==ESP_OK)
                 s_page=PAGE_AQUARIUM;
+#else
+            return;
+#endif
         } else {
             static const starter_aquarium_action_t intents[]={
                 STARTER_AQUARIUM_OPEN,STARTER_AQUARIUM_CLOSE,STARTER_AQUARIUM_VISIT,
@@ -1446,10 +1514,20 @@ static void on_action(lv_event_t *event)
         starter_runtime_product_snapshot_t room = starter_runtime_product_snapshot();
         if ((s_room_members_page + 1U) * 3U < room.room_member_count)
             ++s_room_members_page;
-    } else if (action == ACTION_VOICE_CALL) {
-        (void)starter_runtime_call_target(&s_selected_target, false);
-    } else if (action == ACTION_VIDEO_CALL) {
-        (void)starter_runtime_call_target(&s_selected_target, true);
+    } else if (action == ACTION_VOICE_CALL || action == ACTION_VIDEO_CALL) {
+        const bool video = action == ACTION_VIDEO_CALL;
+#ifdef CONFIG_STARTER_AQUARIUM
+        const bool from_aquarium = s_aqua_contact_origin &&
+                                   s_selected_target.source == STARTER_CONTACT_DEVICE;
+        s_aqua_contact_origin = false;
+        if (starter_runtime_call_target(&s_selected_target, video) == ESP_OK && from_aquarium) {
+            /* Runtime consumes the ordinary dial before opening its aquarium view. */
+            (void)starter_runtime_aquarium_action(STARTER_AQUARIUM_OPEN, 0);
+            s_page = PAGE_AQUARIUM;
+        }
+#else
+        (void)starter_runtime_call_target(&s_selected_target, video);
+#endif
     } else if (action >= ACTION_CONTACT_CALL_BASE &&
                action < ACTION_CONTACT_CALL_BASE + STARTER_PRODUCT_CONTACTS_MAX) {
         s_selected_contact = (uint8_t)(action - ACTION_CONTACT_CALL_BASE);
@@ -2434,6 +2512,9 @@ static void render_room_input(lv_obj_t *screen)
     refresh_room_input_feedback();
 }
 
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
+#include "starter_script_page.inc"
+#endif
 #ifdef CONFIG_STARTER_AQUARIUM
 #include "starter_aquarium_ui.inc"
 #endif
@@ -2572,10 +2653,6 @@ static void render_contact_detail(lv_obj_t *screen)
     lv_obj_t *name = make_label(screen, contact->name, 35, 55, 250,
                                 lv_color_hex(0xFFFFFF));
     lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_CENTER, 0);
-#ifdef CONFIG_STARTER_AQUARIUM
-    if (contact->source==STARTER_CONTACT_DEVICE)
-        (void)make_button(screen,"申请鱼缸到访",50,185,220,34,ACTION_AQUARIUM_VISIT);
-#endif
     const char *source = contact->source == STARTER_CONTACT_WECHAT
                              ? "来源：微信" : "来源：智能设备";
     lv_obj_t *source_label = make_label(screen, source, 55, 88, 210,
@@ -3135,7 +3212,16 @@ static void sync_room_foreground(void)
 
 static void render_page(void)
 {
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    script_ui_note_page(s_page);
+#endif
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
+    starter_script_detach();
+#endif
 #ifdef CONFIG_STARTER_AQUARIUM
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    if (s_page!=PAGE_AQUARIUM) s_script_visit.token=0;
+#endif
     starter_runtime_aquarium_foreground(s_page == PAGE_AQUARIUM);
 #endif
     sync_room_foreground();
@@ -3216,6 +3302,9 @@ static void render_page(void)
     case PAGE_HOME_CLOCK: render_home(content); break;
     case PAGE_AI_CHAT: render_ai_chat(content); break;
     case PAGE_MENU: render_menu(content); break;
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
+    case PAGE_SCRIPT: render_script_page(content); break;
+#endif
 #ifdef CONFIG_STARTER_AQUARIUM
     case PAGE_AQUARIUM: render_aquarium(content);break;
 #endif
@@ -3785,6 +3874,17 @@ static void update_ota_notice(void)
     }
 }
 
+#ifdef CONFIG_STARTER_AQUARIUM
+static bool aqua_shows_standard_call(bool in_aquarium, bool incoming, bool wechat, bool video,
+                                     starter_runtime_state_t state)
+{
+    return in_aquarium && !wechat && (incoming || state == STARTER_RUNTIME_CALL_INCOMING ||
+        state == STARTER_RUNTIME_CALL_CONNECTING ||
+        (state == STARTER_RUNTIME_CALL_ACTIVE && !video));
+}
+
+#endif
+
 static void product_tick(lv_timer_t *timer)
 {
     const int64_t refresh_started_us = esp_timer_get_time();
@@ -3806,6 +3906,19 @@ static void product_tick(lv_timer_t *timer)
             voice_state_changed = true;
         }
     }
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    script_ui_request_t script_requests[PRODUCT_VOICE_QUEUE_LENGTH];
+    unsigned script_request_count=0;
+    product_ui_event_t event;
+    for (uint8_t i=0;i<PRODUCT_VOICE_QUEUE_LENGTH &&
+                        xQueueReceive(s_voice_queue,&event,0)==pdTRUE;++i) {
+        if (event.script) script_requests[script_request_count++]=event.request;
+        else {
+            handle_voice_result(&event.voice,now);
+            voice_state_changed=true;
+        }
+    }
+#else
     starter_voice_result_t voice_result;
     for (uint8_t i = 0; i < PRODUCT_VOICE_QUEUE_LENGTH &&
                         xQueueReceive(s_voice_queue, &voice_result, 0) == pdTRUE;
@@ -3813,6 +3926,7 @@ static void product_tick(lv_timer_t *timer)
         handle_voice_result(&voice_result, now);
         voice_state_changed = true;
     }
+#endif
     if (s_voice_feedback[0] != '\0' && now >= s_voice_feedback_hide_ms) {
         s_voice_feedback[0] = '\0';
         refresh_room_input_feedback();
@@ -3844,6 +3958,10 @@ static void product_tick(lv_timer_t *timer)
     bool ai_now = runtime.state == STARTER_RUNTIME_AI_CONNECTING ||
                   runtime.state == STARTER_RUNTIME_AI_ACTIVE;
     bool home = s_page == PAGE_HOME_FACE || s_page == PAGE_HOME_CLOCK;
+    bool local_app = false;
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
+    local_app = s_page == PAGE_SCRIPT;
+#endif
     bool wifi_connected = wifi_manager_connected();
     bool wifi_failed = wifi_manager_connection_failed();
     if (s_page == PAGE_RESET_CONFIRM &&
@@ -3864,7 +3982,7 @@ static void product_tick(lv_timer_t *timer)
         note_interaction();
     }
     if (s_pending_wifi_notice == WIFI_NOTICE_FAILED &&
-        wifi_failed && session_idle && !call_now) {
+        wifi_failed && session_idle && !call_now && !local_app) {
         /* 失败后先在首页给出明确结果，再进入可执行的配网页。 */
         if (!home) {
             s_page = PAGE_HOME_FACE;
@@ -3929,22 +4047,31 @@ static void product_tick(lv_timer_t *timer)
         note_interaction();
     }
 
+    bool show_call_page = call_now;
 #ifdef CONFIG_STARTER_AQUARIUM
-    if (ai_now && s_page == PAGE_AQUARIUM) {
+    if (ai_now && s_page == PAGE_AQUARIUM
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+        && !aqua_script_owns_ai(&runtime)
+#endif
+    ) {
         s_page = PAGE_AI_CHAT;
         render_page();
     }
-    bool aquarium_open = starter_runtime_aquarium_snapshot(&s_aqua_latest_view);
-    bool aquarium_pending = aquarium_open && s_aqua_latest_view.phase == AQUARIUM_PENDING;
-    bool aquarium_call = s_page == PAGE_AQUARIUM && aquarium_open &&
-        s_aqua_latest_view.phase != AQUARIUM_HOME &&
-        (!aquarium_pending || s_aqua_latest_view.approval_generation);
-    if (aquarium_pending && !aquarium_call) call_now = false;
-    if (aquarium_call) {
-        s_call_ring_kind=CALL_RING_NONE;
-    } else
+    const bool aquarium_call = aqua_shows_standard_call(s_page == PAGE_AQUARIUM,
+        product.call_incoming, product.call_wechat, product.call_video, runtime.state);
+    if (s_page == PAGE_AQUARIUM) {
+        aqua_sync_standard_call(aquarium_call && product.call_incoming,
+            aquarium_call && !product.call_incoming && runtime.state == STARTER_RUNTIME_CALL_CONNECTING);
+        if (aquarium_call && runtime.state == STARTER_RUNTIME_CALL_ACTIVE) {
+            static uint32_t followed_generation;
+            if (followed_generation != runtime.session_generation &&
+                starter_runtime_aquarium_follow_call(runtime.session_generation) == ESP_OK)
+                followed_generation = runtime.session_generation;
+        }
+    }
+    show_call_page = call_now && !aquarium_call;
 #endif
-    if (call_now) {
+    if (show_call_page) {
         if (s_ai_ack_queue != NULL) {
             (void)xQueueReset(s_ai_ack_queue);
         }
@@ -3954,7 +4081,12 @@ static void product_tick(lv_timer_t *timer)
             s_call_rotation_hint = 0U;
             s_call_rotation_hint_hide_ms = 0;
 #endif
+#ifdef CONFIG_STARTER_AQUARIUM
+            s_call_return_page = (product.call_video && s_page == PAGE_AQUARIUM)
+                ? PAGE_HOME_FACE : s_page;
+#else
             s_call_return_page = s_page;
+#endif
             s_page = PAGE_CALL;
             starter_media_set_microphone_muted(s_preferences.microphone_muted);
             (void)starter_runtime_call_set_microphone_muted(
@@ -3968,20 +4100,7 @@ static void product_tick(lv_timer_t *timer)
                    ) {
             refresh_call_controls(runtime, &product);
         }
-        /*
-         * CALL_CONNECTING 同时涵盖“主动拨号”和“被叫已点接听后的建连”。
-         * 铃声由阶段和角色共同决定：接通后无论主被叫都必须停止，不能让
-         * 回铃任务与通话下行 I2S 竞争。
-         */
-        if (product.call_incoming) {
-            s_call_ring_kind = CALL_RING_INCOMING;
-        } else if (runtime.state == STARTER_RUNTIME_CALL_CONNECTING &&
-                   !product.call_incoming) {
-            s_call_ring_kind = CALL_RING_OUTGOING;
-        } else {
-            s_call_ring_kind = CALL_RING_NONE;
-        }
-    } else if (call_before && s_page == PAGE_CALL) {
+    } else if (!call_now && call_before && s_page == PAGE_CALL) {
 #if CONFIG_IDF_TARGET_ESP32P4
         s_call_rotation_hint = 0U;
         s_call_rotation_hint_hide_ms = 0;
@@ -3998,7 +4117,11 @@ static void product_tick(lv_timer_t *timer)
         }
         render_page();
     }
-    if (!call_now) {
+    if (call_now && product.call_incoming) {
+        s_call_ring_kind = CALL_RING_INCOMING;
+    } else if (call_now && runtime.state == STARTER_RUNTIME_CALL_CONNECTING) {
+        s_call_ring_kind = CALL_RING_OUTGOING;
+    } else {
         s_call_ring_kind = CALL_RING_NONE;
     }
 #if CONFIG_IDF_TARGET_ESP32P4
@@ -4391,10 +4514,15 @@ static void product_tick(lv_timer_t *timer)
     /* 无网络时产品页优先给出可执行的 AP 配网指引。 */
     if (!wifi_connected && wifi_manager_provisioning() &&
         s_page != PAGE_NETWORK && s_page != PAGE_DIAGNOSTICS && session_idle &&
-        !wifi_notice_visible) {
+        !wifi_notice_visible && !local_app) {
         s_page = PAGE_NETWORK;
         render_page();
     }
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    script_ui_apply_batch(script_requests,script_request_count,
+                          product.call_incoming || product.ai_start_pending);
+    script_publish_observation(&media);
+#endif
     s_previous_wifi_connected = wifi_connected;
     s_previous_wifi_failed = wifi_failed;
     s_previous_runtime_state = runtime.state;
@@ -4455,6 +4583,98 @@ static void product_tick(lv_timer_t *timer)
  * Pixel counts come from LVGL after dirty-area joining, not canvas capacity. */
 static void (*s_previous_render_monitor)(lv_disp_drv_t *, uint32_t, uint32_t);
 
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
+enum { SCRIPT_METRIC_BUCKET_MS = 5, SCRIPT_METRIC_BUCKETS = 51 };
+#if defined(CONFIG_FREERTOS_RUN_TIME_STATS_USING_ESP_TIMER) && \
+    configGENERATE_RUN_TIME_STATS && configUSE_TRACE_FACILITY
+#define SCRIPT_LVGL_TASK_STATS
+static TaskHandle_t s_script_lvgl_task;
+#endif
+static struct {
+    uint64_t start_us, last_us, render_ms;
+    uint32_t frames, intervals, pixels, max_gap_us, max_render_ms;
+    uint32_t buckets[SCRIPT_METRIC_BUCKETS];
+    starter_media_status_t media;
+#ifdef SCRIPT_LVGL_TASK_STATS
+    uint64_t task_cpu_us;
+    bool task_cpu_valid;
+#endif
+} s_script_metrics;
+
+static unsigned script_gap_percentile(unsigned percentile)
+{
+    if (!s_script_metrics.intervals) return 0;
+    uint32_t remaining = (s_script_metrics.intervals * percentile + 99U) / 100U;
+    for (unsigned i = 0; i < SCRIPT_METRIC_BUCKETS; ++i) {
+        if (remaining <= s_script_metrics.buckets[i]) return i * SCRIPT_METRIC_BUCKET_MS;
+        remaining -= s_script_metrics.buckets[i];
+    }
+    return (SCRIPT_METRIC_BUCKETS - 1) * SCRIPT_METRIC_BUCKET_MS;
+}
+
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+#include "starter_script_observation.inc"
+#else
+esp_err_t starter_product_script_status(bool reset_metrics)
+{
+    if (!lvgl_port_lock(100)) return ESP_ERR_TIMEOUT;
+    const starter_media_status_t media = starter_media_status();
+    uint64_t now = esp_timer_get_time();
+#ifdef SCRIPT_LVGL_TASK_STATS
+    /* The console and LVGL monitor serialize the handle with the LVGL lock.
+     * TiRTC configurations disable collection and do not enter this path. */
+    TaskStatus_t task_info = {0};
+    const bool have_task = s_script_lvgl_task != NULL;
+    if (have_task) vTaskGetInfo(s_script_lvgl_task, &task_info, pdFALSE, eInvalid);
+#endif
+    if (reset_metrics) {
+        memset(&s_script_metrics, 0, sizeof(s_script_metrics));
+        s_script_metrics.start_us = now;
+        s_script_metrics.media = media;
+#ifdef SCRIPT_LVGL_TASK_STATS
+        s_script_metrics.task_cpu_us = task_info.ulRunTimeCounter;
+        s_script_metrics.task_cpu_valid = have_task;
+#endif
+    } else {
+        const unsigned caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+        char cpu_us[24] = "na";
+#ifdef SCRIPT_LVGL_TASK_STATS
+        /* A 32-bit ESP Timer counter can roll over within a long window. */
+        const bool same_epoch = sizeof(task_info.ulRunTimeCounter) > sizeof(uint32_t) ||
+                                (now >> 32) == (s_script_metrics.start_us >> 32);
+        if (have_task && s_script_metrics.task_cpu_valid && same_epoch &&
+            task_info.ulRunTimeCounter >= s_script_metrics.task_cpu_us) {
+            snprintf(cpu_us, sizeof(cpu_us), "%llu",
+                     (unsigned long long)(task_info.ulRunTimeCounter - s_script_metrics.task_cpu_us));
+        }
+#endif
+        starter_script_status();
+        printf("script-metrics wall-us=%llu lvgl-cpu-us=%s frames=%lu pixels=%lu "
+               "render-wall-ms=%llu render-wall-max-ms=%lu "
+               "gap-p50-ms-floor=%u gap-p95-ms-floor=%u gap-max-us=%lu "
+               "internal-free=%zu internal-largest=%zu internal-boot-min=%zu "
+               "call-gen=%lu played=%lu rx-drop=%lu audio-write-fail=%lu "
+               "call-dma-gap-count=%lu call-dma-gap-us=%lu\n",
+               (unsigned long long)(now - s_script_metrics.start_us),
+               cpu_us,
+               (unsigned long)s_script_metrics.frames, (unsigned long)s_script_metrics.pixels,
+               (unsigned long long)s_script_metrics.render_ms, (unsigned long)s_script_metrics.max_render_ms,
+               script_gap_percentile(50), script_gap_percentile(95),
+               (unsigned long)s_script_metrics.max_gap_us,
+               heap_caps_get_free_size(caps), heap_caps_get_largest_free_block(caps),
+               heap_caps_get_minimum_free_size(caps), (unsigned long)media.generation,
+               (unsigned long)(media.audio_played - s_script_metrics.media.audio_played),
+               (unsigned long)(media.audio_dropped - s_script_metrics.media.audio_dropped),
+               (unsigned long)(media.audio_write_failed - s_script_metrics.media.audio_write_failed),
+               (unsigned long)(media.call_dma_gap_count - s_script_metrics.media.call_dma_gap_count),
+               (unsigned long)(media.call_dma_gap_us - s_script_metrics.media.call_dma_gap_us));
+    }
+    lvgl_port_unlock();
+    return ESP_OK;
+}
+#endif
+#endif
+
 static void product_render_monitor(lv_disp_drv_t *driver, uint32_t elapsed_ms,
                                    uint32_t pixels)
 {
@@ -4463,6 +4683,25 @@ static void product_render_monitor(lv_disp_drv_t *driver, uint32_t elapsed_ms,
     static uint32_t refreshes, max_pixels, max_render_ms;
     static uint64_t total_pixels, total_render_ms;
     const int64_t now_us = esp_timer_get_time();
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
+#ifdef SCRIPT_LVGL_TASK_STATS
+    if (!s_script_lvgl_task) s_script_lvgl_task = xTaskGetCurrentTaskHandle();
+#endif
+    if (s_script_metrics.start_us && pixels) {
+        ++s_script_metrics.frames;
+        s_script_metrics.pixels += pixels;
+        s_script_metrics.render_ms += elapsed_ms;
+        if (elapsed_ms > s_script_metrics.max_render_ms) s_script_metrics.max_render_ms = elapsed_ms;
+        if (s_script_metrics.last_us) {
+            uint32_t gap = now_us - s_script_metrics.last_us;
+            unsigned bucket = gap / (SCRIPT_METRIC_BUCKET_MS * 1000U);
+            ++s_script_metrics.buckets[LV_MIN(bucket, SCRIPT_METRIC_BUCKETS - 1U)];
+            ++s_script_metrics.intervals;
+            if (gap > s_script_metrics.max_gap_us) s_script_metrics.max_gap_us = gap;
+        }
+        s_script_metrics.last_us = now_us;
+    }
+#endif
     if (!window_started) {
         window_started_us = now_us;
         window_started = true;
@@ -4597,6 +4836,9 @@ static esp_err_t lvgl_init(void)
 #if !CONFIG_IDF_TARGET_ESP32P4
     product_render_probe_install(s_display);
 #endif
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
+    (void)lv_timer_create(script_page_tick, 33, NULL);
+#endif
     /* The screen survives page rebuilds; lv_obj_clean removes children only.
      * Re-registering here on every render wraps LVGL's 6-bit event count. */
     lv_obj_add_event_cb(lv_scr_act(), on_screen_event, LV_EVENT_ALL, NULL);
@@ -4635,14 +4877,25 @@ esp_err_t starter_product_start(void)
         }
     }
     if (s_voice_queue == NULL) {
-        s_voice_queue = xQueueCreate(PRODUCT_VOICE_QUEUE_LENGTH,
-                                     sizeof(starter_voice_result_t));
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+        s_voice_queue = xQueueCreate(PRODUCT_VOICE_QUEUE_LENGTH,sizeof(product_ui_event_t));
+#else
+        s_voice_queue = xQueueCreate(PRODUCT_VOICE_QUEUE_LENGTH,sizeof(starter_voice_result_t));
+#endif
         ESP_RETURN_ON_FALSE(s_voice_queue != NULL, ESP_ERR_NO_MEM, TAG,
                             "voice intent queue");
     }
     ESP_RETURN_ON_ERROR(display_hardware_init(), TAG, "display hardware");
     preferences_load();
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
+    esp_err_t script_status = starter_script_init();
+    if (script_status != ESP_OK)
+        ESP_LOGW(TAG, "script apps unavailable: %s", esp_err_to_name(script_status));
+#endif
     ESP_RETURN_ON_ERROR(lvgl_init(), TAG, "product UI");
+#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
+    atomic_store_explicit(&s_script_ui_ready, script_status == ESP_OK, memory_order_release);
+#endif
     s_last_interaction_ms = monotonic_ms();
     s_hint_due_ms = s_last_interaction_ms + PRODUCT_HINT_FIRST_MS;
     backlight_set(true);
@@ -4669,6 +4922,11 @@ esp_err_t starter_product_submit_voice(const starter_voice_result_t *result)
     if (!s_started || s_voice_queue == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+    const product_ui_event_t event={.voice=*result};
+    return xQueueSend(s_voice_queue,&event,0)==pdTRUE
+#else
     return xQueueSend(s_voice_queue, result, 0) == pdTRUE
+#endif
                ? ESP_OK : ESP_ERR_TIMEOUT;
 }
