@@ -2,9 +2,9 @@
 
 [中文](downloads.md) · [English](downloads.en.md)
 
-**v2.1.4** provides manual downloads for the native aquarium on CoreS3-Lite and LCKFB ShiZhanPai ESP32-S3. The released full images await hardware retesting. The other three boards continue to use **v2.1.3**.
+**v2.1.5** provides full images with the Lua aquarium for CoreS3-Lite and LCKFB ShiZhanPai ESP32-S3. The other three boards continue to use **v2.1.3**.
 
-[v2.1.4 release notes and SHA-256](https://github.com/tangeai/xiaotai/releases/tag/v2.1.4) · [v2.1.3 five-board release](https://github.com/tangeai/xiaotai/releases/tag/v2.1.3) · [Release policy](development/release-policy.en.md)
+[v2.1.5 release notes, hardware acceptance, and SHA-256](https://github.com/tangeai/xiaotai/releases/tag/v2.1.5) · [v2.1.4 release archive](https://github.com/tangeai/xiaotai/releases/tag/v2.1.4) · [v2.1.3 five-board release](https://github.com/tangeai/xiaotai/releases/tag/v2.1.3) · [Release policy](development/release-policy.en.md)
 
 Open the [XiaoTai Web Flasher](https://xiaotai.chat/web-flasher/) in desktop Chrome or Edge. For **Xiaotai firmware**, select the board and version listed in your board's entry below.
 
@@ -40,7 +40,7 @@ All five boards use TiRTC SDK 2.6.3. Check the boot log against the embedded ver
 
 | Variant | Embedded firmware identity | Complete BIN |
 |---|---|---|
-| V1.0.1 / N16R8 / ST7789 | `2.1.4+build.133` | [v2.1.4_lckfb-esp32s3_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v2.1.4/v2.1.4_lckfb-esp32s3_merged.bin) |
+| V1.0.1 / N16R8 / ST7789 | `2.1.5+build.167` | [v2.1.5_lckfb-esp32s3_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v2.1.5/v2.1.5_lckfb-esp32s3_merged.bin) |
 
 [Flashing and board guide](boards/lckfb-esp32s3/README.en.md)
 
@@ -72,7 +72,7 @@ For CoreS3-Lite **K128-Lite / ILI9342C**. Download the single complete image bel
 
 | Variant | Embedded firmware identity | Complete BIN |
 |---|---|---|
-| ILI9342C | `2.1.4+build.283` | [v2.1.4_m5stack-cores3-lite_ili9342c_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v2.1.4/v2.1.4_m5stack-cores3-lite_ili9342c_merged.bin) |
+| ILI9342C | `2.1.5+build.308` | [v2.1.5_m5stack-cores3-lite_ili9342c_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v2.1.5/v2.1.5_m5stack-cores3-lite_ili9342c_merged.bin) |
 
 [Flashing and board guide](boards/m5stack-cores3-lite/README.en.md)
 
