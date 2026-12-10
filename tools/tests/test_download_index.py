@@ -64,6 +64,14 @@ class DownloadIndexTests(unittest.TestCase):
         validate_release_notes(data["body"])
         return validate_release(data["tag_name"], data, self.boards)
 
+    def test_source_only_rv1106_keeps_its_guide_outside_the_bin_index(self):
+        pages = apply_release(self.pages, self.checked(release()), self.boards)
+        for before, after in zip(self.pages, pages):
+            guide, = (line for line in before.splitlines() if "boards/rv1106/" in line)
+            self.assertIn(guide, after.splitlines())
+        with self.assertRaisesRegex(ValueError, "unknown or duplicate firmware attachment"):
+            self.checked(release(boards=(("rv1106", "merged", 170),)))
+
     def test_partial_release_and_idempotent_rerun(self):
         stable = self.checked(release())
         pages = apply_release(self.pages, stable, self.boards)
