@@ -189,7 +189,8 @@ int device_product_vision_alarm_check(const DeviceProductAction *action,int phas
         VisionMonitorSnapshot view;
         vision_monitor_snapshot(&view);
         allowed=vision_alarm_can_dispatch(&model.vision_alarm,ticket,model_monotonic_ms(),
-                                          view.sample_ms,vision_confirmed(&view));
+                                          view.sample_ms,vision_confirmed(&view),
+                                          view.same_source_fire_ms);
         if (allowed) model.vision_alarm.claimed=1;
     } else if (allowed) allowed=vision_alarm_can_continue(&model.vision_alarm,ticket,model_monotonic_ms());
     pthread_mutex_unlock(&model.lock);

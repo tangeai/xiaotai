@@ -61,8 +61,13 @@ uint64_t vision_alarm_observe(VisionAlarm *alarm, uint64_t now, uint64_t sample_
 }
 
 int vision_alarm_can_dispatch(const VisionAlarm *alarm, uint64_t ticket, uint64_t now,
-                              uint64_t sample_ms, unsigned confirmed)
+                              uint64_t sample_ms, unsigned confirmed, uint64_t same_source_fire_ms)
 {
+    /* The detector may publish a quiet frame between observation and claim.
+     * Only the same source's recent confirmation can keep that ticket valid. */
+    if (same_source_fire_ms >= alarm->incident_at && same_source_fire_ms <= sample_ms &&
+        within(now, same_source_fire_ms, SAMPLE_AGE_MS))
+        confirmed |= VISION_ALARM_FIRE;
     return alarm->armed && ticket && ticket == alarm->serial &&
         alarm->status == VISION_ALARM_PENDING && !alarm->claimed &&
         sample_ms >= alarm->incident_at && (confirmed & alarm->kind) &&

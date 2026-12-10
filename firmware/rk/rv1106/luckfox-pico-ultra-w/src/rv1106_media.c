@@ -83,7 +83,7 @@ typedef struct {
     unsigned prompt_serial; /* g.lock; never reused during process lifetime. */
     int lock_fd, sys, ai_dev, ai_chn, vqe, ao_dev, ao_chn, transitioning;
     atomic_int aed_enabled;
-    int vi_dev, vi_chn, vision_chn, vision_sys, venc, receiving, bound, worker_started;
+    int vi_dev, vi_chn, vision_chn, vision_sys, vision_lock_owned, venc, receiving, bound, worker_started;
     int loopback_saved, rkipc_stopped, rkipc_pid;
     AudioOutputRoute output_route; /* g.lock; one snapshot per physical AO lifetime. */
     char old_loopback[128], rkipc_args[2048], rkipc_exe[512];
@@ -1301,6 +1301,7 @@ int rv1106_media_listen_set(int enabled,Rv1106PcmObserver observer,void *context
         /* Detection is prepared before the audio channel starts. This only
          * attaches a consumer; no hot DSP reconfiguration on a live call. */
         rc=start_audio();
+        if (!rc) g.vision_lock_owned = 0;
     } else if(atomic_load(&g.business)==DEVICE_BUSINESS_NONE ||
               (atomic_load(&g.business)==DEVICE_BUSINESS_STREAM && !stream_sources_active()))stop_hardware();
 done:
@@ -1491,6 +1492,7 @@ int rv1106_vision_camera_frame(uint8_t buffer[VISION_NV12_BYTES]) {
             if (rc == -EBUSY) rc = -ETIMEDOUT;
             goto done;
         }
+        g.vision_lock_owned = 1;
     }
     rc = start_vision_camera();
     if (rc) {
@@ -1526,9 +1528,19 @@ done:
     return rc;
 }
 
-void rv1106_vision_camera_close(void) {
+void rv1106_vision_camera_close(int release_lease) {
     pthread_mutex_lock(&g.lock);
+    if (release_lease) {
+        while (g.transitioning) pthread_cond_wait(&g.transition_done, &g.lock);
+    }
     if (!g.transitioning && g.vision_chn) stop_vision_camera();
+    if (release_lease && g.vision_lock_owned) {
+        int restored = restore_rkipc();
+        if (restored) fprintf(stderr, "media: rkipc restore after video monitoring incomplete (%d)\n", restored);
+        close(g.lock_fd);
+        g.lock_fd = -1;
+        g.vision_lock_owned = 0;
+    }
     pthread_mutex_unlock(&g.lock);
 }
 
@@ -1662,6 +1674,7 @@ static int acquire(void *context, DeviceBusiness business) {
     } else {
         uint64_t generation=device_adapter_session_generation(business);
         ++g.resource_serial;
+        g.vision_lock_owned = 0;
         g.stream_sources=0;g.stream_source_generation=0;
         atomic_store(&g.ai_output_ready,0);
         pthread_mutex_lock(&g.queue_lock);
@@ -1726,6 +1739,7 @@ static void release(void *context, DeviceBusiness business) {
             int restored = restore_rkipc();
             if (restored) fprintf(stderr, "media: rkipc restore incomplete (%d), run --recover-media\n", restored);
             if (g.lock_fd >= 0) { close(g.lock_fd); g.lock_fd = -1; }
+            g.vision_lock_owned = 0;
         }
     }
     pthread_mutex_unlock(&g.lock);

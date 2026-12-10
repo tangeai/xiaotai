@@ -19,10 +19,10 @@ static struct {
     pthread_mutex_t lock;
     pthread_cond_t wake;
     pthread_t thread;
-    int started, stopping;
+    int started, stopping, wake_ready;
     unsigned generation;
     VisionMonitorSnapshot view;
-} monitor = {.lock = PTHREAD_MUTEX_INITIALIZER, .wake = PTHREAD_COND_INITIALIZER};
+} monitor = {.lock = PTHREAD_MUTEX_INITIALIZER};
 
 static uint64_t monotonic_ms(void) {
     struct timespec t;
@@ -47,7 +47,7 @@ static int publish(unsigned generation, VisionMonitorSnapshot view) {
 
 static int wait_session(unsigned generation, unsigned ms) {
     struct timespec deadline;
-    clock_gettime(CLOCK_REALTIME, &deadline);
+    clock_gettime(CLOCK_MONOTONIC, &deadline);
     deadline.tv_sec += ms / 1000;
     deadline.tv_nsec += (long)(ms % 1000) * 1000000;
     if (deadline.tv_nsec >= 1000000000L) {
@@ -102,6 +102,7 @@ static void run_monitor(unsigned generation) {
     uint64_t frame_deadline = monotonic_ms() + CAMERA_START_MS;
     uint64_t first = 0, last = 0, compute_ms = 0;
     uint64_t flame_motion_frames = 0, flame_evidence_frames = 0, flame_confirmed_frames = 0;
+    uint64_t same_source_fire_ms = 0;
     unsigned samples = 0, camera_failures = 0;
     for (;;) {
         int rc = rv1106_vision_camera_frame(frames);
@@ -110,13 +111,14 @@ static void run_monitor(unsigned generation) {
         if (rc == -EBUSY) {
             vision_rules_reset(&rules);
             vision_flame_reset(&flame);
+            same_source_fire_ms = 0;
             if (!publish(generation, (VisionMonitorSnapshot){.state = VISION_PAUSED})) break;
             frame_deadline = now + CAMERA_START_MS;
             camera_failures = 0;
             delay = SAMPLE_MS;
         } else if (rc) {
             if (rc != -EAGAIN || now >= frame_deadline) {
-                rv1106_vision_camera_close();
+                rv1106_vision_camera_close(0);
                 if (++camera_failures >= 2) {
                     publish(generation, (VisionMonitorSnapshot){
                         .state = VISION_ERROR, .error = rc == -EAGAIN ? -ETIMEDOUT : rc
@@ -125,6 +127,7 @@ static void run_monitor(unsigned generation) {
                 }
                 vision_rules_reset(&rules);
                 vision_flame_reset(&flame);
+                same_source_fire_ms = 0;
                 if (!publish(generation, (VisionMonitorSnapshot){.state = VISION_STARTING})) break;
                 frame_deadline = now + CAMERA_START_MS;
                 delay = SAMPLE_MS;
@@ -149,6 +152,8 @@ static void run_monitor(unsigned generation) {
             float flame_score = vision_flame_update(&flame, rgb, VISION_CAMERA_WIDTH, VISION_CAMERA_HEIGHT);
             vision_rules_update(&rules, now, people, (size_t)count, flame_score);
             int flame_confirmed = vision_flame_confirm_alarm(&flame, now);
+            if (!flame.alarm_same_source) same_source_fire_ms = 0;
+            if (flame_confirmed) same_source_fire_ms = now;
             flame_motion_frames += (flame.activity & 1u) != 0;
             flame_evidence_frames += flame_score > 0.0f;
             flame_confirmed_frames += flame_confirmed;
@@ -163,6 +168,7 @@ static void run_monitor(unsigned generation) {
                     .flame_confirmed = flame_confirmed,
                     .fall_confirmed = model != NULL && rules.fall_confirmed,
                     .sample_ms = now,
+                    .same_source_fire_ms = same_source_fire_ms,
                     .frames = (uint64_t)samples + 1,
                     .flame_motion_frames = flame_motion_frames,
                     .flame_evidence_frames = flame_evidence_frames,
@@ -178,7 +184,7 @@ static void run_monitor(unsigned generation) {
         }
         if (!wait_session(generation, delay)) break;
     }
-    rv1106_vision_camera_close();
+    rv1106_vision_camera_close(1);
     if (samples) fprintf(stderr, "vision: frames=%u span_ms=%llu compute_avg_ms=%llu person_result=%d\n",
                          samples, (unsigned long long)(last - first),
                          (unsigned long long)(compute_ms / samples), model_error);
@@ -206,6 +212,20 @@ static void *monitor_thread(void *unused) {
 void vision_monitor_set_enabled(int enabled) {
     pthread_mutex_lock(&monitor.lock);
     if (monitor.stopping || !!enabled == monitor.view.enabled) goto done;
+    if (enabled && !monitor.wake_ready) {
+        pthread_condattr_t attr;
+        int rc = pthread_condattr_init(&attr);
+        if (!rc) {
+            rc = pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+            if (!rc) rc = pthread_cond_init(&monitor.wake, &attr);
+            pthread_condattr_destroy(&attr);
+        }
+        if (rc) {
+            monitor.view = (VisionMonitorSnapshot){.state = VISION_ERROR, .error = -rc};
+            goto done;
+        }
+        monitor.wake_ready = 1;
+    }
     monitor.generation++;
     monitor.view = (VisionMonitorSnapshot){.state = enabled ? VISION_STARTING : VISION_OFF,
                                           .enabled = !!enabled};
@@ -214,7 +234,7 @@ void vision_monitor_set_enabled(int enabled) {
         if (rc) monitor.view = (VisionMonitorSnapshot){.state = VISION_ERROR, .error = -rc};
         else monitor.started = 1;
     }
-    pthread_cond_broadcast(&monitor.wake);
+    if (monitor.wake_ready) pthread_cond_broadcast(&monitor.wake);
 done:
     pthread_mutex_unlock(&monitor.lock);
 }
@@ -230,7 +250,7 @@ void vision_monitor_shutdown(void) {
     monitor.stopping = 1;
     monitor.generation++;
     monitor.view = (VisionMonitorSnapshot){0};
-    pthread_cond_broadcast(&monitor.wake);
+    if (monitor.wake_ready) pthread_cond_broadcast(&monitor.wake);
     pthread_mutex_unlock(&monitor.lock);
     if (monitor.started) pthread_join(monitor.thread, NULL);
 }

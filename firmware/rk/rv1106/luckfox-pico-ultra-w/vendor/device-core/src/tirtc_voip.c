@@ -107,6 +107,9 @@ struct VoipState {
     int64_t         ignored_call_until_ms;
     int             active_alarm;
     char            active_alarm_call_id[64];
+    char            retired_alarm_call_id[64];
+    uint64_t        retired_alarm_dial_generation;
+    int64_t         retired_alarm_until_ms;
     char            active_room_id[128];
 
     /* Authorized callers list (JSON array) */
@@ -1210,8 +1213,20 @@ int voip_start_session(VoipState *vs, const char *peer_id, const char *token,
     return rc;
 }
 
+/* Alarm retirement must not overwrite a regular call's suppression state. */
+static void remember_alarm_dial_locked(VoipState *vs, const char *call_id,
+                                       uint64_t dial_generation) {
+    if (call_id[0]) STR_COPY(vs->retired_alarm_call_id, call_id);
+    vs->retired_alarm_dial_generation = dial_generation;
+    vs->retired_alarm_until_ms = now_ms() + 60000;
+}
+
 /* The MQTT ringback can precede the HTTP response containing the call ID. */
 static void remember_cancelled_dial_locked(VoipState *vs, uint64_t dial_generation) {
+    if (vs->outgoing_alarm) {
+        remember_alarm_dial_locked(vs, vs->outgoing_call_id, dial_generation);
+        return;
+    }
     if (vs->outgoing_call_id[0]) STR_COPY(vs->ignored_call_id, vs->outgoing_call_id);
     vs->ignored_dial_generation = dial_generation;
     vs->ignored_call_until_ms = now_ms() + 60000;
@@ -1227,11 +1242,8 @@ static void clear_outgoing_locked(VoipState *vs) {
 }
 
 static void retire_active_alarm_locked(VoipState *vs) {
-    if (vs->active_alarm_call_id[0]) {
-        STR_COPY(vs->ignored_call_id, vs->active_alarm_call_id);
-        vs->ignored_dial_generation = 0;
-        vs->ignored_call_until_ms = now_ms() + 60000;
-    }
+    if (vs->active_alarm_call_id[0])
+        remember_alarm_dial_locked(vs, vs->active_alarm_call_id, 0);
     vs->active_alarm = 0;
     vs->active_alarm_call_id[0] = '\0';
 }
@@ -1735,21 +1747,28 @@ static int _voip_do_outgoing_call(VoipState *vs, const cJSON *caller,
         if (http_code == 200 && c == 0) {
             cJSON *data = cJSON_GetObjectItem(r, "data");
             cJSON *call_id = data ? cJSON_GetObjectItem(data, "call_id") : NULL;
-            LOG_I("外呼已发起 -> 联系人=%s openid=%s",
-                  (remark && cJSON_IsString(remark) && remark->valuestring[0])
-                      ? remark->valuestring : "未命名",
-                  openid->valuestring);
-            pthread_mutex_lock(&vs->lock);
-            if (vs->connect_generation == dial_generation && vs->outgoing_call &&
-                strcmp(vs->outgoing_openid, openid->valuestring) == 0) {
-                if (call_id && cJSON_IsString(call_id))
-                    STR_COPY(vs->outgoing_call_id, call_id->valuestring);
-                vs->outgoing_deadline_ms = now_ms() + VOIP_OUTGOING_TIMEOUT_MS;
-            } else if (vs->ignored_dial_generation == dial_generation &&
-                       cJSON_IsString(call_id) && call_id->valuestring[0]) {
-                STR_COPY(vs->ignored_call_id, call_id->valuestring);
+            int usable_id = cJSON_IsString(call_id) && call_id->valuestring[0];
+            if (alarm && usable_id && strlen(call_id->valuestring) >= sizeof(vs->outgoing_call_id)) {
+                LOG_W("告警外呼回执标识超出缓冲区限制");
+                ret = -EINVAL;
+            } else {
+                LOG_I("外呼已发起 -> 联系人=%s openid=%s",
+                      (remark && cJSON_IsString(remark) && remark->valuestring[0])
+                          ? remark->valuestring : "未命名",
+                      openid->valuestring);
+                pthread_mutex_lock(&vs->lock);
+                if (vs->connect_generation == dial_generation && vs->outgoing_call &&
+                    strcmp(vs->outgoing_openid, openid->valuestring) == 0) {
+                    if (call_id && cJSON_IsString(call_id))
+                        STR_COPY(vs->outgoing_call_id, call_id->valuestring);
+                    vs->outgoing_deadline_ms = now_ms() + VOIP_OUTGOING_TIMEOUT_MS;
+                } else if (alarm && vs->retired_alarm_dial_generation == dial_generation && usable_id) {
+                    STR_COPY(vs->retired_alarm_call_id, call_id->valuestring);
+                } else if (!alarm && vs->ignored_dial_generation == dial_generation && usable_id) {
+                    STR_COPY(vs->ignored_call_id, call_id->valuestring);
+                }
+                pthread_mutex_unlock(&vs->lock);
             }
-            pthread_mutex_unlock(&vs->lock);
         } else {
             const cJSON *details = cJSON_GetObjectItem(r, "data");
             const cJSON *failed_call = cJSON_GetObjectItem(details, "call_id");
@@ -1814,6 +1833,21 @@ static const char *json_string_or_empty(const cJSON *object, const char *key) {
     return cJSON_IsString(item) && item->valuestring ? item->valuestring : "";
 }
 
+/* Caller holds vs->lock. The HTTP receipt can arrive between checks. */
+static int _voip_alarm_ringback_matches_locked(const VoipState *vs, const char *call_id,
+                                               const char *room_id, const char *openid,
+                                               const char *wx_from) {
+    if (!call_id[0] || strlen(call_id) >= sizeof(vs->active_alarm_call_id) ||
+        !room_id[0] || strlen(room_id) >= sizeof(vs->active_room_id) ||
+        !openid[0] || strcmp(openid, vs->outgoing_openid) ||
+        now_ms() >= vs->outgoing_deadline_ms)
+        return 0;
+    int own_sender = wx_from[0] &&
+        (!strcmp(wx_from, vs->device_id) || !strcmp(wx_from, "device"));
+    if (!vs->outgoing_call_id[0]) return own_sender;
+    return !strcmp(call_id, vs->outgoing_call_id) && (!wx_from[0] || own_sender);
+}
+
 static void voip_incoming_remark(VoipState *vs, const cJSON *payload,
                                  const char *openid, char *out, size_t out_cap) {
     if (!out || out_cap == 0) return;
@@ -1864,6 +1898,9 @@ void voip_on_call_incoming(void *ctx, const struct cJSON *payload) {
     uint64_t observed_generation = vs->connect_generation;
     uint64_t observed_incoming = vs->incoming_generation;
     int is_outgoing     = vs->outgoing_call;
+    int outgoing_alarm  = vs->outgoing_alarm;
+    int alarm_ringback = outgoing_alarm &&
+        _voip_alarm_ringback_matches_locked(vs, call_id, room_id, openid, wx_from);
     int outgoing_with_video = vs->outgoing_with_video;
     int has_pending     = vs->pending_call;
     int is_active       = vs->active_hconn_set || vs->connect_pending;
@@ -1872,8 +1909,12 @@ void voip_on_call_incoming(void *ctx, const struct cJSON *payload) {
     char out_call_id[64];
     STR_COPY(out_openid, vs->outgoing_openid);
     STR_COPY(out_call_id, vs->outgoing_call_id);
-    int ignored = call_id[0] && vs->ignored_call_id[0] &&
-                  !strcmp(call_id, vs->ignored_call_id) && now_ms() < vs->ignored_call_until_ms;
+    int64_t now = now_ms();
+    int ignored = call_id[0] &&
+        ((vs->ignored_call_id[0] && !strcmp(call_id, vs->ignored_call_id) &&
+          now < vs->ignored_call_until_ms) ||
+         (vs->retired_alarm_call_id[0] && !strcmp(call_id, vs->retired_alarm_call_id) &&
+          now < vs->retired_alarm_until_ms));
     int duplicate_alarm = is_active && call_id[0] &&
                           !strcmp(call_id, vs->active_alarm_call_id);
     pthread_mutex_unlock(&vs->lock);
@@ -1894,7 +1935,7 @@ void voip_on_call_incoming(void *ctx, const struct cJSON *payload) {
 
     int openid_matches = !openid[0] || strcmp(openid, out_openid) == 0;
     int matches_outgoing = is_outgoing &&
-        (out_call_id[0]
+        (outgoing_alarm ? alarm_ringback : out_call_id[0]
              ? (call_id[0] && strcmp(call_id, out_call_id) == 0 && openid_matches)
              : (call_id[0]
                     ? (strcmp(wx_from, vs->device_id) == 0 && openid_matches)
@@ -1935,16 +1976,20 @@ void voip_on_call_incoming(void *ctx, const struct cJSON *payload) {
                       !vs->pending_call && !vs->connect_pending && !vs->active_hconn_set &&
                       vs->session_state != SESS_DISCONNECTING &&
                       vs->outgoing_call == is_outgoing;
-        if (current && matches_outgoing && vs->outgoing_call_id[0])
-            current = strcmp(call_id, vs->outgoing_call_id) == 0;
+        if (current && matches_outgoing) {
+            if (vs->outgoing_alarm)
+                current = _voip_alarm_ringback_matches_locked(vs, call_id, room_id, openid, wx_from);
+            else if (vs->outgoing_call_id[0])
+                current = strcmp(call_id, vs->outgoing_call_id) == 0;
+        }
         if (!current) {
             pthread_mutex_unlock(&vs->lock);
             pthread_mutex_unlock(&vs->control_lock);
             return;
         }
-        vs->active_dial_generation = matches_outgoing && call_id[0] && room_id[0] &&
-            openid[0] && !strcmp(openid, out_openid) && !strcmp(wx_from, vs->device_id)
-            ? observed_generation : 0;
+        vs->active_dial_generation = matches_outgoing && (vs->outgoing_alarm ||
+            (call_id[0] && room_id[0] && openid[0] && !strcmp(openid, out_openid) &&
+             !strcmp(wx_from, vs->device_id))) ? observed_generation : 0;
         int64_t alarm_ring_until_ms = matches_outgoing && vs->outgoing_alarm
             ? vs->outgoing_deadline_ms : 0;
         if (matches_outgoing) clear_outgoing_locked(vs);

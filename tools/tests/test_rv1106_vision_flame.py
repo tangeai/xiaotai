@@ -101,6 +101,22 @@ int main(void)
         assert(update(&flame) == 0.0f);
         assert(flame.candidate_score > 0.0f && !flame.broad);
     }
+
+    /* Changing only the edges does not establish an emergency. The warm
+     * rectangular surface never changes brightness where frames overlap. */
+    vision_flame_reset(&flame);
+    for (unsigned frame = 0; frame < 24; ++frame) {
+        memset(pixels, 12, sizeof(pixels));
+        for (unsigned y = 10; y < 18; ++y) {
+            for (unsigned x = 10; x < 18 + 2 * (frame % 2); ++x) {
+                if ((x + y) % 2) pixel(x, y, 245, 185, 60);
+                else pixel(x, y, 204, 105, 22);
+            }
+        }
+        update(&flame);
+        assert(flame.candidate_score > 0.0f && !flame.broad);
+        assert(!vision_flame_confirm_alarm(&flame, frame * 250u));
+    }
     vision_flame_reset(&flame);
     warm_object(10, 8, 0, 12);
     assert(update(&flame) == 0.0f);

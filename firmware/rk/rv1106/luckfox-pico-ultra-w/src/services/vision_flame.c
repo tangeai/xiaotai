@@ -270,6 +270,10 @@ float vision_flame_update(VisionFlame *flame, const uint8_t *rgb,
         activity = 0;
     }
     flame->alarm_same_source = same_source;
+    /* A warm object's edges can grow or shrink without any internal flicker. */
+    flame->alarm_flicker = activity && best.brighter && best.darker &&
+        best.brighter * 100u >= 5u * best.overlap &&
+        best.darker * 100u >= 5u * best.overlap;
     flame->broad = use_broad;
     flame->candidate_score = spatial_score(&best);
     flame->activity = matched ? ((flame->activity << 1) | (activity != 0)) & 7u : 0;
@@ -294,9 +298,10 @@ int vision_flame_confirm_alarm(VisionFlame *flame, uint64_t now_ms)
     enum { ALARM_FRAMES = 5, ALARM_DURATION_MS = 1000, ALARM_GAP_MS = 750, ALARM_WINDOW_MS = 2000 };
     uint64_t *hits = flame->alarm_hits;
     unsigned count = flame->alarm_frames;
+    unsigned flicker = flame->alarm_flicker_mask;
     if (!flame->alarm_same_source ||
         (count && (now_ms < hits[count - 1] || now_ms - hits[count - 1] > ALARM_GAP_MS)))
-        count = 0;
+        count = flicker = 0;
 
     /* Quiet samples can separate changes in the same region. They can keep
      * their recent history but can never supply a new hit or trigger a call. */
@@ -307,9 +312,16 @@ int vision_flame_confirm_alarm(VisionFlame *flame, uint64_t now_ms)
     if (!expired && append && count == sizeof(flame->alarm_hits) / sizeof(*hits)) ++expired;
     if (expired) {
         count -= expired;
+        flicker >>= expired;
         memmove(hits, hits + expired, count * sizeof(*hits));
     }
-    if (append) hits[count++] = now_ms;
+    if (append) {
+        /* Keep one bit per hit, in the same order as the timestamps. */
+        if (flame->alarm_flicker) flicker |= 1u << count;
+        hits[count++] = now_ms;
+    }
+    flame->alarm_flicker_mask = flicker;
     flame->alarm_frames = count;
-    return append && count >= ALARM_FRAMES && now_ms - hits[0] >= ALARM_DURATION_MS;
+    return append && count >= ALARM_FRAMES && now_ms - hits[0] >= ALARM_DURATION_MS &&
+           (flicker & (flicker - 1u)); /* At least two hits show opposing changes. */
 }

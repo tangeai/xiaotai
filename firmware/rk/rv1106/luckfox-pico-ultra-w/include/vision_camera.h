@@ -9,5 +9,6 @@
 /* Called only by the monitor worker. The existing media owner can preempt
  * this camera at any time. A successful call copies one complete NV12 frame. */
 int rv1106_vision_camera_frame(uint8_t buffer[VISION_NV12_BYTES]);
-void rv1106_vision_camera_close(void);
+/* Keep the standalone lease for an in-session camera restart. */
+void rv1106_vision_camera_close(int release_lease);
 #endif

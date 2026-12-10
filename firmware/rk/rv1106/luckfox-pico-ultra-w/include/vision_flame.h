@@ -14,8 +14,8 @@ typedef struct {
     unsigned broad;
     float candidate_score;
     uint64_t alarm_hits[16];
-    unsigned alarm_frames;
-    int alarm_same_source;
+    unsigned alarm_frames, alarm_flicker_mask;
+    int alarm_same_source, alarm_flicker;
 } VisionFlame;
 
 void vision_flame_reset(VisionFlame *flame);
