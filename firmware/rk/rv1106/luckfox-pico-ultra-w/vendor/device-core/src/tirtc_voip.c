@@ -906,6 +906,7 @@ static void *_voip_push_thread(void *arg) {
     uint64_t generation = vs->media_generation;
     uint64_t connection_generation = vs->connect_generation;
     tirtc_conn_t source_connection = vs->active_hconn;
+    int retry_alarm_video_start = vs->active_alarm;
     pthread_mutex_unlock(&vs->lock);
 
     LOG_D("VoIP 上行媒体线程启动 audio=%s video=%s",
@@ -976,8 +977,20 @@ static void *_voip_push_thread(void *arg) {
             pthread_mutex_unlock(&vs->lock);
             DeviceMediaPacket packet;
             source_result = device_media_source_next_video(&source, force_key, &packet);
+            if (source_result == -ETIMEDOUT && retry_alarm_video_start) {
+                /* Keep the same call, but give the encoder one more chance
+                 * to produce its first IDR after audio has caught up. */
+                retry_alarm_video_start = 0;
+                force_key = 1;
+                (void)stream_media_timeline_rebase_after_read(&audio_pts_ms,&video_pts_ms,
+                                                             1,has_video,now_ms()-wall_start);
+                video_pts_ms = audio_pts_ms;
+                LOG_W("告警微信通话视频首帧超时，重新请求关键帧一次");
+                continue;
+            }
             if (source_result <= 0)
                 break;
+            retry_alarm_video_start = 0;
             (void)stream_media_timeline_rebase_after_read(&audio_pts_ms,&video_pts_ms,
                                                          1,has_video,now_ms()-wall_start);
             force_key = 0;

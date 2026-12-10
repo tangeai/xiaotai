@@ -231,5 +231,194 @@ int main(void)
 ''')
 
 
+    def test_alarm_first_video_timeout_gets_one_retry_on_same_call(self):
+        voip = (CORE / "tirtc_voip.c").read_text(encoding="utf-8")
+        code = [function(voip, name) for name in ("_voip_record_media_failure", "_voip_push_thread")]
+        run_c(r'''
+#include <assert.h>
+#include <errno.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "stream_media_timeline.h"
+
+#define LOG_D(...) ((void)0)
+#define LOG_E(...) ((void)0)
+#define LOG_W(...) ((void)0)
+#define STR_COPY(dst, src) snprintf(dst, sizeof(dst), "%s", src)
+
+enum {
+    AUDIO_PKT_MS_VOIP = 20, VIDEO_FPS = 15,
+    DEVICE_BUSINESS_VOIP = 2, STREAM_ID_AUDIO = 1, STREAM_ID_VIDEO = 0,
+    TIRTC_FRAME_FLAG_KEY_FRAME = 1,
+    TIRTC_E_CONN_TIMEOUTCLOSE = -1000, TIRTC_E_CONN_REMOTECLOSE, TIRTC_E_CONN_OTHER_ERROR,
+    TIRTC_E_INVALID_HANDLE, TIRTC_E_BUSY
+};
+
+typedef void *tirtc_conn_t;
+typedef struct { const char *name; unsigned media, flags; } AudioFormat, VideoFormat;
+typedef struct { const char *audio_locator, *audio_format, *video_locator, *video_format;
+                 unsigned audio_packet_ms, business; } DeviceMediaSourceConfig;
+typedef struct { int open; } DeviceMediaSource;
+typedef struct { const void *data; size_t length; double duration_ms; int key_frame; } DeviceMediaPacket;
+typedef struct { unsigned stream_id, media, flags; uint32_t ts, length; } TIRTCFRAMEINFO;
+typedef struct {
+    pthread_mutex_t lock;
+    const char *audio_path, *voip_video;
+    const AudioFormat *up_audio_format;
+    const VideoFormat *up_video_format;
+    uint64_t media_generation, connect_generation;
+    tirtc_conn_t active_hconn;
+    int session_with_video, active_alarm, push_running, force_key;
+    int service_active, active_hconn_set, media_failure;
+} VoipState;
+
+static enum { ACTIVE, STOP_ON_TIMEOUT } stop_mode;
+static VoipState *active;
+static int g_stop, remote, payload;
+static int64_t test_clock;
+static int opened, closed, first_audio_error;
+static unsigned audio_sent, video_sent, video_read, video_steps;
+static unsigned audio_before_video[4];
+static int video_force_key[4];
+static uint32_t audio_stamp, video_stamp;
+static const int *video_returns;
+
+static int64_t now_ms(void) { return test_clock; }
+
+static void sleep_ms(int delay)
+{
+    assert(delay > 0 && delay <= 50 && test_clock < 20000);
+    test_clock += delay;
+}
+
+static int device_media_source_open(DeviceMediaSource *source, const DeviceMediaSourceConfig *config)
+{
+    assert(!opened && config->business == DEVICE_BUSINESS_VOIP && config->audio_packet_ms == 20);
+    assert(!strcmp(config->audio_locator, "microphone") && !strcmp(config->video_locator, "camera"));
+    ++opened;
+    source->open = 1;
+    return 0;
+}
+
+static int device_media_source_has_video(DeviceMediaSource *source) { return source->open; }
+
+static int device_media_source_next_audio(DeviceMediaSource *source, DeviceMediaPacket *packet)
+{
+    assert(source->open && audio_sent < 50);
+    if (first_audio_error && !audio_sent) return first_audio_error;
+    *packet = (DeviceMediaPacket){&payload, sizeof(payload), 20.0, 0};
+    return 1;
+}
+
+static int device_media_source_next_video(DeviceMediaSource *source, int force_key,
+                                          DeviceMediaPacket *packet)
+{
+    assert(source->open && video_read < video_steps && video_read < 4);
+    const unsigned index = video_read++;
+    audio_before_video[index] = audio_sent;
+    video_force_key[index] = force_key;
+    const int result = video_returns[index];
+    if (result == -ETIMEDOUT) {
+        test_clock += 1600;
+        if (stop_mode == STOP_ON_TIMEOUT) {
+            pthread_mutex_lock(&active->lock);
+            active->push_running = active->active_hconn_set = 0;
+            active->active_hconn = NULL;
+            pthread_mutex_unlock(&active->lock);
+        }
+    }
+    if (result > 0) *packet = (DeviceMediaPacket){&payload, sizeof(payload), 1000.0/15, force_key};
+    return result;
+}
+
+static void device_media_source_close(DeviceMediaSource *source)
+{
+    assert(source->open && !closed);
+    ++closed;
+    source->open = 0;
+}
+
+static int device_tirtc_send_audio(DeviceMediaSource *source, tirtc_conn_t hconn,
+                                   TIRTCFRAMEINFO *fi, const void *data)
+{
+    assert(source->open && hconn == &remote && data == &payload);
+    assert(fi->stream_id == STREAM_ID_AUDIO && fi->length == sizeof(payload));
+    assert(fi->ts >= audio_stamp);
+    audio_stamp = fi->ts;
+    ++audio_sent;
+    return 1;
+}
+
+static int device_tirtc_send_video(DeviceMediaSource *source, tirtc_conn_t hconn,
+                                   TIRTCFRAMEINFO *fi, const void *data)
+{
+    assert(source->open && hconn == &remote && data == &payload);
+    assert(fi->stream_id == STREAM_ID_VIDEO && fi->length == sizeof(payload));
+    assert(fi->ts >= video_stamp && fi->flags == TIRTC_FRAME_FLAG_KEY_FRAME);
+    video_stamp = fi->ts;
+    ++video_sent;
+    return 1;
+}
+
+static int _voip_mark_terminal(VoipState *vs, tirtc_conn_t connection,
+                                uint64_t generation, int close_mode, void *unused)
+{
+    (void)vs; (void)connection; (void)generation; (void)close_mode; (void)unused;
+    assert(!"unexpected SDK terminal call");
+    return 0;
+}
+''' + '\n'.join(code) + r'''
+
+static void run(int alarm, const int *steps, unsigned count, int audio_error, int stop,
+                unsigned expected_video_reads, unsigned expected_video_sends, int expected_failure)
+{
+    static const AudioFormat audio = {"alaw", 1, 0};
+    static const VideoFormat video = {"h264", 2, 0};
+    VoipState vs = {.lock=PTHREAD_MUTEX_INITIALIZER, .audio_path="microphone", .voip_video="camera",
+                    .up_audio_format=&audio, .up_video_format=&video, .session_with_video=1,
+                    .media_generation=4, .connect_generation=7, .active_hconn=&remote,
+                    .push_running=1, .active_hconn_set=1, .service_active=1, .active_alarm=alarm};
+    active = &vs;
+    test_clock = 10000;
+    stop_mode = stop ? STOP_ON_TIMEOUT : ACTIVE;
+    first_audio_error = audio_error;
+    opened = closed = 0;
+    audio_sent = video_sent = video_read = audio_stamp = video_stamp = 0;
+    memset(audio_before_video, 0, sizeof(audio_before_video));
+    memset(video_force_key, 0, sizeof(video_force_key));
+    video_returns = steps;
+    video_steps = count;
+    _voip_push_thread(&vs);
+    assert(opened == 1 && closed == 1 && !vs.push_running);
+    assert(video_read == expected_video_reads && video_sent == expected_video_sends);
+    assert(vs.media_failure == expected_failure);
+    pthread_mutex_destroy(&vs.lock);
+}
+
+int main(void)
+{
+    const int recovery[] = {-ETIMEDOUT, 1, 0};
+    const int twice[] = {-ETIMEDOUT, -ETIMEDOUT};
+    const int running[] = {1, -ETIMEDOUT};
+    const int hard_failure[] = {-EIO};
+
+    run(1, recovery, 3, 0, 0, 3, 1, 0);
+    assert(video_force_key[0] && video_force_key[1] && !video_force_key[2]);
+    assert(audio_before_video[0] == 1 && audio_before_video[1] > audio_before_video[0]);
+    assert(video_stamp >= 1600);
+
+    run(1, twice, 2, 0, 0, 2, 0, -ETIMEDOUT);
+    run(0, recovery, 3, 0, 0, 1, 0, -ETIMEDOUT);
+    run(1, running, 2, 0, 0, 2, 1, -ETIMEDOUT);
+    run(1, hard_failure, 1, 0, 0, 1, 0, -EIO);
+    run(1, recovery, 3, -ETIMEDOUT, 0, 0, 0, -ETIMEDOUT);
+    run(1, recovery, 3, 0, 1, 1, 0, 0);
+    return 0;
+}
+''', include_dirs=[CORE], libraries=["pthread"], sources=[CORE / "stream_media_timeline.c"])
+
+
 if __name__ == "__main__":
     unittest.main()
