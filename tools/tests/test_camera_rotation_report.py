@@ -156,11 +156,13 @@ class CameraRotationReportTest(unittest.TestCase):
                     self.assertEqual(identity, expected)
                     self.assertEqual(result["/v1/device/ota/check"], expected)
 
-    def test_no_camera_profile_keeps_all_audio_scenes_and_omits_video(self):
+    def test_no_camera_profile_keeps_audio_and_explicitly_withdraws_video(self):
         for board in ("lckfb", "m5stack"):
             profiles = requests(board, camera=False)["/v1/device/profile"]["profiles"]
             self.assertNotIn("up_video_streamid", profiles["stream"])
-            self.assertNotIn("up_video_mt", profiles["stream"])
+            for scene in ("stream", "call"):
+                self.assertEqual(profiles[scene]["up_video_mt"], [])
+                self.assertEqual(profiles[scene]["down_video_mt"], [])
             self.assertNotIn("camera_rotation", profiles["call"])
             self.assertEqual(profiles["voip"]["up_video_mt"], "none")
             for profile in profiles.values():
@@ -169,7 +171,7 @@ class CameraRotationReportTest(unittest.TestCase):
 
     def test_undeclared_camera_codec_does_not_get_a_default(self):
         profile = requests("lckfb", declared=False)["/v1/device/profile"]
-        self.assertNotIn("up_video_mt", profile["profiles"]["stream"])
+        self.assertEqual(profile["profiles"]["stream"]["up_video_mt"], [])
         self.assertEqual(profile["profiles"]["voip"]["up_video_mt"], "none")
 
     def test_screen_dimensions_follow_display_independently_of_camera(self):
