@@ -5,7 +5,7 @@ xiaotai_find_repository_root(XIAOTAI_REPO_ROOT)
 
 # Diagnostic firmware identity. Keep this explicit so ESP-IDF embeds the same
 # human-readable version in the app descriptor and bootloader startup output.
-set(PROJECT_VER "2.1.5")
+set(PROJECT_VER "2.1.6")
 include("${XIAOTAI_REPO_ROOT}/platforms/esp-idf/cmake/xiaotai_build_version.cmake")
 
 set(XIAOTAI_BOARD_VARIANT "default" CACHE STRING "Selected board variant")

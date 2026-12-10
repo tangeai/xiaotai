@@ -1,3 +1,3 @@
 # Firmware version
 
-`2.1.5`
+`2.1.6`
