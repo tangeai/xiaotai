@@ -10,7 +10,7 @@ GitHub 自动生成的 Source code 压缩包不是固件，也不受固件附件
 ## 时间线与版本
 
 以下是按源码时间线整理的统一发行里程碑，不修改原有板卡版本历史。
-现行下载入口只使用下表中的统一版本 tag。按板卡命名的旧 Release 已从 GitHub 删除，旧附件地址失效。
+下表记录当时的统一版本 tag，现行固件见各板下载索引。按板卡命名的旧 Release 已从 GitHub 删除，旧附件地址失效。
 新增 tag 使用带说明的 annotated tag，说明补录时间和含义。
 不得将 tag 创建时间伪装成历史发布时间。
 
@@ -34,7 +34,7 @@ GitHub 自动生成的 Source code 压缩包不是固件，也不受固件附件
 
 ## 发行身份与固件身份
 
-历史发行 `1.2.0-beta.1` 是统一发行版本，不是重新编译后的固件内嵌版本。
+历史候选 `1.2.0-beta.1` 的统一版本标签与复用的固件内嵌版本分别记录。
 复用已验证构建时必须保留原始身份，不得声称设备会显示 `1.2.0`。
 
 | 板卡 / 变体 | 复用的内嵌固件身份 |
@@ -120,14 +120,57 @@ ESP 加 `--merged <原始名称的完整 BIN>`。校验后复制为公开名称�
 发布后读取 GitHub 的 tag 指向、Release 标题、发布状态和附件元数据。逐项比对附件集合、文件名、
 上传状态（`uploaded`）、字节数，以及 GitHub 提供的 `digest`（`sha256:<值>`）与本地发布清单。
 
-在本地计算 BIN 的 SHA-256。摘要和字节数一致即可确认上传内容，无需回下载固件或向附件地址发送 HTTP 请求。
-如果 GitHub 的摘要暂未生成，稍后重新查询。摘要缺失时记录待核验，摘要或字节数不一致时先排查并修正。
+在本地计算 BIN 的 SHA-256。摘要和字节数一致即可确认上传内容。GitHub 摘要尚未生成时标记为待核验并稍后重试。摘要或字节数不一致时先排查。
+正式索引切换前还要实际下载公开 BIN 并核对摘要与字节数。
 
-远端核验通过后更新下载入口或 beta 导航。`v1.0.0` 为历史正式归档，`v1.1.0` 因已知问题保持 pre-release，`v1.2.0-beta.*` 保持 pre-release。当前正式版见[固件下载](../downloads.md)。历史发布及附件不覆盖。
+`v1.0.0` 为历史正式归档，`v1.1.0` 因已知问题保持 pre-release。`v1.2.0-beta.1`、
+`v1.2.0-beta.2` 和 `v1.2.0-beta.3` 当前为仅源码标签。
+当前正式版、历史发行及源码入口见[固件下载](../downloads.md)。历史发布及附件不覆盖。
 
 实板验收绑定精确 BIN。通过后可复用同一 BIN 发布正式版本，外部改名不改变哈希；
 若更改内嵌版本或重新编译，必须重新验证。正式版仅收录已验收的板卡/变体，不能借用其他变体结论。
 测试中修复问题时发布 `beta.2` 等新候选，不覆盖 `beta.1`。
+
+## 正式发布与索引同步
+
+发布负责人在包含此工具的最新 `main` 检出中操作，使用已登录且能发布、推送普通分支和开 PR 的
+`gh` 账号、可推送到同一 GitHub 仓库的 Git 凭据和可访问公开附件的 `curl`。保持现有构建与实板门禁。
+
+先为已验证的主干提交推送 annotated tag，在 GitHub 建立正式草稿并上传已校验的公开 BIN。
+双语概览逐板列出准确的公开 BIN 链接和来自构建产物的内嵌身份，例如 `2.1.5+build.308`。
+双语正文还各提供一次同一文件的 SHA-256 校验记录。表格格式见[发布说明模板](../../.github/release_notes_template.md)。
+草稿可以先用预期的公开 URL 填写 BIN 链接。
+
+上传完成后，通过 GitHub 网页或 `gh release` 发布正式版。版本标签包含工作流后，
+`release.published` 会启动 Prepare firmware download index，检验正式状态、标签、
+双语构建身份，以及公开 BIN 的字节数、SHA-256 和内嵌身份。
+工作流读取最新 `main`，把中英文变更推到普通分支 `docs/download-index-vX.Y.Z`。
+在工作流摘要中打开 PR 链接，由发布者发起 PR，再按正常流程运行 `Host tests`、审查和 Squash 合并。
+
+仓库现有设置限制 Actions 令牌创建 PR。工作流只为本次任务声明分支写入和 PR 读取权限。
+发布者如已有授权，可用下面的命令发布草稿并在同一次操作中自动开 PR：
+
+```bash
+python3 tools/release_firmware.py --publish-draft vX.Y.Z
+```
+
+命令核对标签指向、正式状态、双语身份与附件清单，发布草稿后重新读取已发布记录，
+并沿用同一套 BIN 校验和索引生成逻辑。每个板型和变体按数字版本比较，旧版回放可补历史记录。
+较新的当前链接继续保留，索引随 PR 合并生效。
+
+若主干前进或已有待合并的索引 PR，发布者运行 `--sync-download-index vX.Y.Z` 更新该 PR。
+若发布事件到达时附件仍不可用，等待上传和摘要就绪后重跑工作流或使用相同命令。
+`--check-download-index vX.Y.Z` 只核验已发布记录、公开 BIN 和本地索引。
+旧标签尚无此工作流时，可通过发布者命令同步。
+
+若要网页发布后自动创建 PR，还需一个可供自动化使用的 PR 写入身份，例如具备相应权限的
+GitHub App 安装凭据。当前流程使用已登录的发布者创建 PR，保持现有主干保护。
+
+GitHub 的 `release.published` 也包括由草稿发布的预发布版本，事件本身不能判定正式资格。使用 Actions 的 `GITHUB_TOKEN` 发布时，GitHub 不会触发此工作流。
+本流程核对发布状态及 `published_at`，按板型和变体比较版本，不使用仓库级 `releases/latest`。
+
+[GitHub 发布事件](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#release)
+· [GitHub Actions 令牌触发规则](https://docs.github.com/en/actions/concepts/security/github_token#when-github_token-triggers-workflow-runs)
 
 ## 平台 OTA 文件
 

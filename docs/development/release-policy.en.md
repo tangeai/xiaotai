@@ -10,7 +10,9 @@ The Release title must exactly match its tag, for example `v1.2.0-beta.1`. Put b
 
 ## Timeline and versions
 
-These unified milestones follow source history without rewriting board version history. Current downloads use only the unified version tags in the table below. Older per-board Releases have been removed from GitHub, and their asset URLs no longer work.
+These unified milestones follow source history without rewriting board version history. The table records the unified version tags from that period.
+
+Use the per-board index for current downloads. Older per-board Releases have been removed from GitHub, and their asset URLs no longer work.
 
 Create annotated tags that state when and why a historical milestone was recorded; never backdate their creation to imply an original release date.
 
@@ -117,17 +119,59 @@ After publication, read back the tag target, Release title, publication status, 
 Compare the complete asset set, filenames, upload state (`uploaded`), byte counts, and GitHub-provided
 `digest` values (`sha256:<value>`) with the local release manifest.
 
-Compute the BIN's SHA-256 locally. Matching digests and byte counts verify the upload without downloading firmware or sending HTTP requests to the asset URL.
+Compute the BIN's SHA-256 locally. Matching digests and byte counts verify the upload. Before switching the stable index, also download the public BINs and verify their digests and sizes.
 
 If GitHub has yet to generate the digest, query the metadata again later. Record missing digests as pending verification and investigate any digest or size mismatch.
 
-Update the download index or beta navigation after remote verification. Do not overwrite historical releases or assets.
+`v1.0.0` is a historical stable archive, and `v1.1.0` stays a pre-release because of a known issue. The tags `v1.2.0-beta.1`, `v1.2.0-beta.2`, and `v1.2.0-beta.3` currently offer source only.
 
-`v1.0.0` is a historical stable archive, `v1.1.0` stays a pre-release because of a known issue, and `v1.2.0-beta.*` stay pre-releases. See [firmware downloads](../downloads.en.md) for the current stable release.
+See [firmware downloads](../downloads.en.md) for per-board stable firmware and release history. Do not overwrite historical releases or assets.
 
 Hardware acceptance applies to exact BIN bytes. An accepted BIN may be promoted to stable by external renaming without changing its hash. Changing embedded versions or recompiling requires new validation. Include only accepted boards/variants in stable releases; never borrow another variant's results.
 
 Publish fixes as `beta.2` or later without overwriting `beta.1`.
+
+## Stable publication and index sync
+
+From an up-to-date `main` checkout containing the tool, use the publisher's authenticated `gh` account with release and PR access, Git credentials that can push ordinary branches to the same repository, and `curl` access to public assets.
+
+Complete the existing build and hardware gates. Push the annotated tag for the verified main commit, then create a stable draft on GitHub and upload the verified public BINs.
+
+Both overview sections must pair each canonical BIN link with the embedded build identity from the actual artifact, such as `2.1.5+build.308`.
+
+Include one SHA-256 record per asset in each language. See the [release notes template](../../.github/release_notes_template.md) for the table format. The draft can use the expected public URL for each BIN.
+
+After uploading, publish through the GitHub UI or `gh release`. For tags containing the workflow,
+`release.published` starts Prepare firmware download index. It verifies the stable release, tag,
+bilingual build identities, and the size, SHA-256, and embedded identity of the public BINs.
+
+The workflow reads current `main` and pushes both pages to `docs/download-index-vX.Y.Z`.
+The publisher opens the PR from the run summary. The PR goes through `Host tests`, review, and Squash merge.
+
+Repository settings restrict PR creation by the Actions token. The job requests branch write
+and PR read access. A publisher can also publish a draft and open the PR in the same command:
+
+```bash
+python3 tools/release_firmware.py --publish-draft vX.Y.Z
+```
+
+The command checks the tag, stable status, bilingual build identities, and assets, publishes the draft,
+then reads back the release and reuses the same BIN verification and index generation.
+
+Versions are compared numerically per board and variant. An older release can add a history entry while
+newer board links stay current. The index goes live when the PR merges.
+
+If main advances or a PR is already open, use `--sync-download-index vX.Y.Z` to refresh it as the publisher.
+If assets are still propagating when the event runs, retry the run or use the same command when they
+are available. `--check-download-index vX.Y.Z` validates published metadata, public BINs, and local indexes.
+
+Tags predating the workflow can be synced with the publisher command. Opening PRs automatically from
+a UI publication would additionally require a PR-writing identity accessible to automation, such as a
+GitHub App installation with the required access. The current flow uses the publisher and retains main's protection.
+
+GitHub's `release.published` also fires for pre-releases published from drafts. GitHub does not trigger this workflow for publications made with the Actions `GITHUB_TOKEN`. The command checks the release flags and `published_at` and compares versions per board instead of reading repository-wide `releases/latest`.
+
+[GitHub release events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#release) · [GitHub Actions token trigger rules](https://docs.github.com/en/actions/concepts/security/github_token#when-github_token-triggers-workflow-runs)
 
 ## Platform OTA files
 

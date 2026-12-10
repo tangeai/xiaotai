@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""Validate a firmware package and print canonical GitHub release metadata.
-
-Read-only: this command never pushes, creates tags, uploads or replaces assets.
-"""
+"""Validate local firmware packages or publish a stable draft and sync its index."""
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
+import subprocess
 import re
 import sys
 import zipfile
 
 from firmware.firmware_version import FirmwareVersion
+from firmware.publish_release import event_release, process_release
 from merge_esp_firmware import verify_merged
 
 BOARDS = {
@@ -32,6 +32,8 @@ RELEASE_NOTE_SECTIONS = {
 
 def validate_release_notes(body: str) -> None:
     """Validate structure, not the factual equivalence of translations."""
+    if not isinstance(body, str):
+        raise ValueError('release notes must be text')
     if re.search(r'\{\{.*?\}\}', body, flags=re.S):
         raise ValueError('release notes contain an unfilled placeholder')
     body = re.sub(r'<!--.*?-->', '', body, flags=re.S)
@@ -92,18 +94,46 @@ def release_plan(package: Path, merged: Path | None = None) -> dict:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--package', required=True, type=Path)
+    operation = parser.add_mutually_exclusive_group(required=True)
+    operation.add_argument('--package', type=Path, help='validate a local firmware package')
+    operation.add_argument('--stage-published-release', action='store_true',
+                           help='stage the validated release event’s index branch in GitHub Actions')
+    operation.add_argument('--publish-draft', metavar='TAG',
+                           help='publish a stable draft and create or update its download index PR')
+    operation.add_argument('--sync-download-index', metavar='TAG',
+                           help='create or update the index PR for an already published stable release')
+    operation.add_argument('--check-download-index', metavar='TAG',
+                           help='check an already published stable release against local indexes')
     parser.add_argument('--merged', type=Path, help='verify a sibling ESP merged BIN against the ZIP')
     parser.add_argument('--notes-file', type=Path, help='validate bilingual release notes; required before publication')
     args = parser.parse_args()
+    if args.package is None and (args.merged is not None or args.notes_file is not None):
+        parser.error('--merged and --notes-file require --package')
     try:
+        root = Path(__file__).resolve().parents[1]
+        if args.stage_published_release:
+            event_path = Path(os.environ['GITHUB_EVENT_PATH'])
+            selected = event_release(json.loads(event_path.read_text(encoding='utf-8')))
+            if selected is None:
+                print('No stable release to synchronize.')
+                return 0
+            tag, release_id = selected
+            process_release(root, tag, 'stage', validate_release_notes, event_id=release_id)
+            return 0
+        if args.package is None:
+            for action, tag in (('publish', args.publish_draft), ('sync', args.sync_download_index),
+                                ('check', args.check_download_index)):
+                if tag is not None:
+                    process_release(root, tag, action, validate_release_notes)
+                    return 0
         if args.notes_file is not None:
             validate_release_notes(args.notes_file.read_text(encoding='utf-8'))
         plan = release_plan(args.package, args.merged)
         plan['notes_validated'] = args.notes_file is not None
         print(json.dumps(plan, ensure_ascii=False, indent=2))
         return 0
-    except (OSError, ValueError, KeyError, zipfile.BadZipFile) as exc:
+    except (OSError, ValueError, KeyError, TypeError, IndexError, zipfile.BadZipFile,
+            subprocess.CalledProcessError) as exc:
         print(f'release validation failed: {exc}', file=sys.stderr)
         return 1
 

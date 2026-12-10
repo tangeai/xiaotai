@@ -409,11 +409,16 @@ Without notes, the tool checks artifacts only and reports `notes_validated: fals
 
 ### Maintaining download links
 
-[Firmware downloads](docs/downloads.en.md) is the unified index for test candidates and historical versions. Root README, board directory, and guides link to `docs/downloads.md#<board-id>` rather than duplicating versions or versioned URLs. Use full board names for section headings and explicit HTML anchors for board IDs.
+[Firmware downloads](docs/downloads.en.md) is the unified index for per-board stable firmware and historical versions. Root README, board directory, and guides link to `docs/downloads.md#<board-id>` rather than duplicating versions or versioned URLs. Use full board names for section headings and explicit HTML anchors for board IDs.
 
 List only the supported ILI9342C variant for M5; MGKFB uses one firmware entry.
 
-After checking remote assets and public downloads, update only the released board's version, complete BIN links, and Release link. The release owner maintains the index manually; automatic updates are not implemented. Do not switch links for failed or draft releases, or overwrite historical releases, tags, and assets.
+Follow the [stable publication workflow](docs/development/release-policy.en.md#stable-publication-and-index-sync).
+After checking the public BINs, the release workflow prepares both language updates on one branch.
+Open the PR from the run summary, or publish through the CLI to open the PR in the same command.
+
+Each board keeps its highest stable version, and older stable releases stay archived.
+The index PR goes through main's required CI and review.
 
 Each release adds board validation records with exact versions, hashes, and scope. Do not replace fixed historical links with current-version links. Update guides and product docs when features, buttons, flashing methods, or limitations change; a new build alone does not require bulk README version changes.
 
@@ -430,7 +435,7 @@ Old versions in screenshots are examples; update screenshots when UI or actions 
 
 `tools/release_firmware.py` verifies internal package sizes, SHA-256, and release-note structure.
 Its legacy board tag/title output is not public naming; check public names against the unified policy.
-The tool reads local artifacts only and does not operate GitHub.
+The `--package` mode reads local artifacts. Separate commands handle stable publication and index synchronization.
 
 CI covers naming for all five boards and rejection of invalid artifacts. The tool permits inspecting HIL-pending packages, so a generated plan or passing `tools/check.sh` does not complete release acceptance. The selected channel’s build, HIL or beta-label requirements and remote checks still apply.
 

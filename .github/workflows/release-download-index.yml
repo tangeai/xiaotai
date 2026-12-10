@@ -1,0 +1,34 @@
+name: Prepare firmware download index
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+  pull-requests: read
+
+concurrency:
+  group: release-download-index-${{ github.event.release.id }}
+  cancel-in-progress: false
+
+jobs:
+  prepare-index:
+    if: github.repository == 'tangeai/xiaotai'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out trusted main
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Check the published release and prepare its index PR branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          python3 tools/release_firmware.py --stage-published-release | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash

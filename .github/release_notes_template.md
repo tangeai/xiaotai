@@ -24,7 +24,7 @@ This file is a project convention, not an automatically applied GitHub feature.
 
 | 开发板（中文） | Board (English) | 开发板实物图 | BIN 下载链接 | 内嵌固件身份 |
 | --- | --- | --- | --- | --- |
-| {{中文型号}} | {{English model}} | {{主页对应开发板图片}} | {{实际 BIN 链接}} | {{实际产品版本与 build}} |
+| {{中文型号}} | {{English model}} | {{主页对应开发板图片}} | {{实际 BIN 链接}} | {{内嵌身份，使用反引号包裹的 X.Y.Z+build.N}} |
 
 ### 新增
 
@@ -48,6 +48,10 @@ This file is a project convention, not an automatically applied GitHub feature.
 - 实板：{{精确镜像、板卡/变体、测试来源、场景和结果；用户反馈与自动化/HIL 测量分开。}}
 - 待验证：{{未覆盖的场景、弱网/AEC/长时间运行等；没有证据不能填“通过”。}}
 
+| 整片文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `{{准确附件名}}` | {{实际字节数}} | `{{实际 SHA-256}}` |
+
 ### 下载与升级
 
 - 附件：{{每个板卡/变体一个 BIN；使用实际资产名称与 SHA-256，无固件 ZIP。}}
@@ -68,7 +72,7 @@ This file is a project convention, not an automatically applied GitHub feature.
 
 | 开发板（中文） | Board (English) | Board photo | BIN download link | Embedded firmware identity |
 | --- | --- | --- | --- | --- |
-| {{Chinese model}} | {{English model}} | {{Matching board image from the homepage}} | {{Actual BIN link}} | {{Actual product version and build}} |
+| {{Chinese model}} | {{English model}} | {{Matching board image from the homepage}} | {{Actual BIN link}} | {{Embedded identity as X.Y.Z+build.N in backticks}} |
 
 ### Added
 
@@ -91,6 +95,10 @@ This file is a project convention, not an automatically applied GitHub feature.
 - Automated: {{Builds and tests actually run, with results; compilation alone is not feature acceptance.}}
 - Hardware: {{Exact image, board/variant, evidence source, scenarios, and results; distinguish user feedback from measured HIL.}}
 - Pending: {{Unverified scenarios, weak-network/AEC/long-run checks; never claim success without evidence.}}
+
+| Full image | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `{{Exact asset filename}}` | {{Actual byte count}} | `{{Actual SHA-256}}` |
 
 ### Downloads and upgrade
 

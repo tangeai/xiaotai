@@ -41,7 +41,7 @@ bash tools/check.sh
 | [product_coverage.py](product_coverage.py) | 用产品公开接口的测试衡量核心代码覆盖率。 |
 | [check_esp_idf_i2c_driver_family.sh](check_esp_idf_i2c_driver_family.sh) | 由 ESP 工程构建调用，检查最终镜像是否混用了两套 I²C 驱动。 |
 | [merge_esp_firmware.py](merge_esp_firmware.py) | 从已有的 ESP 验证 ZIP 重新生成完整烧录 BIN。常规打包自动执行合并。 |
-| [release_firmware.py](release_firmware.py) | 校验候选包和可选的双语发布说明，输出发布元数据。 |
+| [release_firmware.py](release_firmware.py) | 校验候选包及双语说明，或发布现有正式草稿并同步下载索引。参见[正式发布流程](../docs/development/release-policy.md#正式发布与索引同步)。 |
 
 ## 生成资源
 
