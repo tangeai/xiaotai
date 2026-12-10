@@ -1,6 +1,7 @@
 import json
 import re
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -31,6 +32,31 @@ class BoardRegistryTest(unittest.TestCase):
                     self.assertNotIn("CONFIG_STARTER_SCRIPT_MICROPYTHON=y", defaults)
                 else:
                     self.assertNotIn("CONFIG_STARTER_AQUARIUM_LUA_ONLY=y", defaults)
+
+    def test_rv1106_uses_native_application_build(self):
+        root = Path(__file__).resolve().parents[2]
+
+        def describe(*options):
+            return subprocess.run(
+                [sys.executable, str(root / "tools/build.py"), *options],
+                cwd=root, check=True, capture_output=True, text=True,
+            ).stdout
+
+        listing = describe("--list-boards")
+        self.assertRegex(listing, r"(?m)^rv1106\s+rk\s+rv1106\s+")
+        automatic = describe("--board", "rv1106", "--dry-run")
+        self.assertRegex(automatic, r"command: bash scripts/build-release\.sh dev-\d{8}-\d{6}-\d{6}")
+        explicit = describe("--board", "rv1106", "--app-version", "dev-001", "--dry-run")
+        self.assertIn("command: bash scripts/build-release.sh dev-001", explicit)
+        self.assertIn("firmware/rk/rv1106/luckfox-pico-ultra-w",
+                      explicit.replace("\\", "/"))
+        self.assertIn("dist/dev-001.tar", explicit.replace("\\", "/"))
+
+    def test_rv1106_app_version_cannot_select_a_path(self):
+        root = Path(__file__).resolve().parents[2]
+        board = next(board for board in load_boards(root) if board.id == "rv1106")
+        with self.assertRaisesRegex(ManifestError, "application version"):
+            build_command(root, board, "default", app_version="../elsewhere")
 
     def test_registered_models_match_catalog(self):
         catalog = {"lckfb-bk7258": "lckfb-bk7258", "mgkfb-bk7258": "mgkfb-bk7258",

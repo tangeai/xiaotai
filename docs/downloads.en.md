@@ -16,6 +16,8 @@ An ESP32 full image overwrites Wi-Fi and binding settings in NVS. For BK7258, ba
 
 Check the boot log against the embedded version for your board.
 
+Build the Linux application package from source for Luckfox Pico Ultra W (RV1106). [RV1106 build and installation guide](boards/rv1106/README.en.md)
+
 <a id="lckfb-bk7258"></a>
 
 ## LCKFB ShiZhanPai BK7258

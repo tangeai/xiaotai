@@ -4,10 +4,14 @@ import re
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from firmware.board_registry import load_boards
+from firmware.board_registry import MCU_PLATFORMS, find_board, load_boards
 from test_s3_product_regressions import ROOT, MEDIA, function
 from test_esp_ai_playout import run_media_c
 P4=ROOT/'firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/components/starter_media/src/starter_media.c'
+
+def mcu_audio_boards():
+ return [board for board in load_boards(ROOT)
+         if board.data['platform'] in MCU_PLATFORMS and 'audio' in board.data['capabilities']]
 
 class MediaQueuePolicy(unittest.TestCase):
  def test_gc0308_wechat_qvga_scales_the_full_sensor_window(self):
@@ -32,11 +36,10 @@ class MediaQueuePolicy(unittest.TestCase):
   self.assertEqual(registers[1, 0x55] & 1, 1)
   self.assertEqual(registers[1, 0x54], 0x22)
 
- def test_registered_audio_boards_reuse_replayed_adapters(self):
+ def test_registered_mcu_audio_boards_reuse_replayed_adapters(self):
   bk=ROOT/'platforms/beken/runtime/src/xiaotai_audio.c'
   replayed={MEDIA.resolve(),P4.resolve(),bk.resolve()}
-  for board in load_boards(ROOT):
-   if 'audio' not in board.data['capabilities']: continue
+  for board in mcu_audio_boards():
    with self.subTest(board=board.id):
     project=ROOT/board.project_dir
     if board.data['platform']=='beken':
@@ -117,10 +120,9 @@ int main(void){
 }
 ''',[ROOT/'platforms/beken/runtime/include'])
 
- def test_recovery_capability_replays_for_every_audio_board(self):
+ def test_recovery_capability_replays_for_every_mcu_audio_board(self):
   from test_s3_product_regressions import run_c
-  for board in load_boards(ROOT):
-   if 'audio' not in board.data['capabilities']: continue
+  for board in mcu_audio_boards():
    capable = board.data['platform'] == 'beken'
    with self.subTest(board=board.id):
     run_c('#define RECOVERY_CAPABLE '+str(int(capable))+r'''
@@ -155,8 +157,8 @@ int main(void){
      adapter=MEDIA if 'starter_media_s3/starter_media.c' in cmake else P4
      self.assertNotIn('xiaotai_opus_plc_decode(',adapter.read_text())
 
- def test_sender_pauses_replay_for_every_audio_board(self):
-  """Same captured sender timeline on each board; only decoder capability differs."""
+ def test_sender_pauses_replay_for_every_mcu_audio_board(self):
+  """Replay the same captured sender timeline on the shared MCU call adapters."""
   from test_s3_product_regressions import run_c
   # (start_ms, gap_ms) from a 2026-11-23 lckfb-esp32s3 capture: the sender omits
   # silent frames, so its media clock leaves these holes between words.
@@ -170,8 +172,7 @@ int main(void){
    stamps.append(ts)
    ts+=20
    if ts in holes: ts+=holes[ts]
-  for board in load_boards(ROOT):
-   if 'audio' not in board.data['capabilities']: continue
+  for board in mcu_audio_boards():
    capable = board.data['platform'] == 'beken'
    concealed = 40 if capable else 0
    floor = concealed + 20 if concealed >= 20 else 20
@@ -207,6 +208,78 @@ int main(void){
     source=(ROOT/'platforms/esp-idf/components/starter_media_common/src/starter_ai_playout.c').read_text()
     self.assertIn('xiaotai_audio_pause_plan(&s_pause, media_ms, stream, samples, 0U)',source)
    self.assertIn('xiaotai_audio_pause_plan(',source)
+
+ def test_rv1106_ai_prefix_keeps_order_under_native_sink_backpressure(self):
+  from test_s3_product_regressions import run_c
+  project = find_board(load_boards(ROOT), 'rv1106').project_path(ROOT)
+  source = (project / 'vendor/device-core/src/tirtc_ai.c').read_text(encoding='utf-8')
+  limits = '\n'.join(line for line in source.splitlines()
+                    if line.startswith('#define AI_START_AUDIO_'))
+  queue = '\n'.join(function(source, name) for name in (
+      '_ai_start_audio_clear_locked', '_ai_start_audio_enqueue_locked',
+      '_ai_start_audio_temporary', '_ai_start_audio_check_locked',
+      '_ai_start_audio_drain_locked'))
+  run_c(limits + r'''
+#include <assert.h>
+#include <errno.h>
+#include <stdint.h>
+#include <string.h>
+enum { DEVICE_BUSINESS_AI, SESS_IN_CALL };
+typedef struct { unsigned length, ts; } TIRTCFRAMEINFO;
+typedef struct {
+ TIRTCFRAMEINFO frame;
+ uint64_t generation, media_generation, received_order;
+ int64_t received_ms;
+} AiStartAudio;
+typedef struct {
+ AiStartAudio startup_audio[AI_START_AUDIO_PACKETS];
+ unsigned char startup_audio_data[AI_START_AUDIO_STORAGE];
+ unsigned startup_audio_head, startup_audio_count;
+ unsigned startup_audio_data_head, startup_audio_data_used;
+ int startup_audio_gate, startup_audio_error;
+ uint64_t startup_audio_generation, connect_generation, received_order;
+ int terminal_pending, active, rx_blocked, session_state;
+} AiState;
+static int g_stop, sink_busy;
+static unsigned sink_count, sink_pts[2];
+static uint64_t media_generation;
+static int64_t time_ms;
+static int64_t now_ms(void){return time_ms;}
+static uint64_t device_adapter_session_generation(int business){return media_generation;}
+static int _ai_submit_audio_locked(const TIRTCFRAMEINFO *frame,const void *data){
+ if(sink_busy)return -EAGAIN;
+ assert(sink_count < 2 && *(const unsigned char *)data == frame->ts);
+ sink_pts[sink_count++]=frame->ts;
+ return 0;
+}
+''' + queue + r'''
+int main(void){
+ static AiState state={.connect_generation=1,.active=1,.session_state=SESS_IN_CALL};
+ const TIRTCFRAMEINFO first={1,20}, second={1,40};
+ const unsigned char data1=20, data2=40, replacement=99;
+ sink_busy=1;
+ _ai_start_audio_enqueue_locked(&state,&first,&data1);
+ _ai_start_audio_enqueue_locked(&state,&second,&data2);
+ assert(_ai_start_audio_drain_locked(&state)==0 && state.startup_audio_count==2 && sink_count==0);
+ sink_busy=0;
+ assert(_ai_start_audio_drain_locked(&state)==0 && !state.startup_audio_gate);
+ assert(sink_count==2 && sink_pts[0]==20 && sink_pts[1]==40);
+ _ai_start_audio_clear_locked(&state);
+ for(unsigned i=0;i<AI_START_AUDIO_PACKETS;i++)
+  _ai_start_audio_enqueue_locked(&state,&first,&data1);
+ _ai_start_audio_enqueue_locked(&state,&second,&replacement);
+ assert(state.startup_audio_error==-ENOBUFS && state.startup_audio_count==AI_START_AUDIO_PACKETS);
+ assert(state.startup_audio_data[0]==data1 && state.startup_audio[0].frame.ts==first.ts);
+ _ai_start_audio_clear_locked(&state);
+ _ai_start_audio_enqueue_locked(&state,&first,&data1);
+ ++media_generation;
+ assert(_ai_start_audio_drain_locked(&state)==-ESTALE && sink_count==2);
+ _ai_start_audio_clear_locked(&state);
+ _ai_start_audio_enqueue_locked(&state,&first,&data1);
+ time_ms+=AI_START_AUDIO_MAX_AGE_MS+1;
+ assert(_ai_start_audio_drain_locked(&state)==-ETIMEDOUT && sink_count==2);
+}
+''')
 
  def test_short_gap_after_successful_write_keeps_playout_running(self):
   from test_esp_ai_playout import run_playout

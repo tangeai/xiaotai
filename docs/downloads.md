@@ -12,6 +12,8 @@ ESP32 镜像以 `_merged.bin` 结尾，BK7258 镜像以 `_all-app.bin` 结尾，
 
 请按各板条目中的内嵌版本核对启动日志。
 
+幸狐 Pico Ultra W（RV1106）从源码构建 Linux 应用包。 [RV1106 编译与安装指南](boards/rv1106/README.md)
+
 <a id="lckfb-bk7258"></a>
 
 ## 立创·实战派 BK7258

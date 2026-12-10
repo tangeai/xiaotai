@@ -4,11 +4,11 @@
 
 [中文](README.md) · [English](README.en.md)
 
-Flash open-source firmware from your desktop browser to turn a dev board into a device for **WeChat calls, browser live view and two-way audio, device intercom, and AI (artificial intelligence) chat**. No local toolchain is required to try a release; you can also build from source.
+XiaoTai provides **WeChat calls, browser live view and two-way audio, device intercom, and AI (artificial intelligence) chat**. Flash released firmware for ESP32 and BK7258 in a desktop browser. Build the XiaoTai application from source for Luckfox Pico Ultra W (RV1106) and install it on Buildroot Linux.
 
 ![XiaoTai features: AI chat, WeChat calls, device intercom, and remote real-time audio and video](docs/images/xiaotai.gif)
 
-▶ [Watch demo video on Bilibili (Chinese)](https://www.bilibili.com/video/BV1JpsP63EhY/) · **Quick start** · Choose a board → [find and flash its latest stable release](#flash-the-firmware) → configure Wi-Fi → bind the device.
+▶ [Watch demo video on Bilibili (Chinese)](https://www.bilibili.com/video/BV1JpsP63EhY/) · **Quick start** · Choose a board → [find and flash its latest stable release](#flash-the-firmware) → configure Wi-Fi → bind the device. · [RV1106 installation](docs/boards/rv1106/README.en.md#flashing)
 
 **Online service**: Individuals can self-register and bind devices on [xiaotai.chat](https://xiaotai.chat) with no usage or time cap for test devices. WeChat voice calls work via the Tange XiaoTai Mini Program with no extra credentials required; custom model APIs and self-hosted backends are also supported.
 
@@ -23,6 +23,7 @@ Match the physical model, PCB (printed circuit board) revision, and display vari
 | <img src="docs/images/boards/waveshare-esp32p4-touch-lcd-43c-v10.webp" alt="Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 board" width="180"> | Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3<br>PCB V1.0<br>`waveshare-esp32p4-touch-lcd-43c-v10` | 4.3" 800×480 touchscreen<br>WeChat audio/video calls, browser live view & intercom, AI chat | [Downloads](docs/downloads.en.md#waveshare-esp32p4-touch-lcd-43c-v10)<br>[Flashing guide](docs/boards/waveshare-esp32p4-touch-lcd-43c-v10/README.en.md#flashing) |
 | <img src="docs/images/boards/m5stack-cores3-lite.webp" alt="M5Stack CoreS3-Lite board" width="180"> | M5Stack CoreS3-Lite<br>K128-Lite · ILI9342C display<br>`m5stack-cores3-lite` | 320×240 touchscreen<br>WeChat voice calls, browser live view & intercom, AI chat, group intercom | [Downloads](docs/downloads.en.md#m5stack-cores3-lite)<br>[Flashing guide](docs/boards/m5stack-cores3-lite/README.en.md#flashing) |
 | <img src="docs/images/boards/mgkfb-bk7258.webp" alt="MGKFB BK7258 AI toy board with dual-eye displays" width="180"> | MGKFB BK7258 AI toy board<br>Dual-eye displays · 8 MiB Flash<br>`mgkfb-bk7258` | Dual-eye displays + physical buttons<br>WeChat voice calls, browser live view & intercom, AI chat | [Downloads](docs/downloads.en.md#mgkfb-bk7258)<br>[Flashing guide](docs/boards/mgkfb-bk7258/README.en.md#flashing) |
+| <img src="firmware/rk/rv1106/luckfox-pico-ultra-w/docs/assets/luckfox-pico-ultra-w.png" alt="Luckfox Pico Ultra W hardware" width="180"> | Luckfox Pico Ultra W<br>Rockchip RV1106<br>`rv1106` | 720×720 touchscreen, MIS5001 camera<br>Browser live view, AI chat | [Build from source](docs/boards/rv1106/README.en.md#build)<br>[Flashing and installation](docs/boards/rv1106/README.en.md#flashing) |
 
 See the [complete board catalog](docs/boards/README.en.md) and [Firmware downloads](docs/downloads.en.md) for full specs and archives.
 
@@ -31,6 +32,10 @@ Example pictures:
 <img src="docs/images/boards/example-av-1.webp" alt="Remote picture during a WeChat video call" width="240"> <img src="docs/images/boards/example-av-2.webp" alt="WeChat voice call" width="240"> <img src="docs/images/boards/example-av-3.webp" alt="AI reply" width="240">
 
 ## Flash the firmware
+
+For RV1106, use the Luckfox tools to flash Buildroot Linux first, then use USB ADB to install and update the XiaoTai application. [RV1106 flashing and installation](docs/boards/rv1106/README.en.md#flashing)
+
+For ESP32 and BK7258 boards:
 
 1. **Find the latest stable release for your board.** Use its Downloads link above or match its model, PCB revision, and display variant on the [firmware downloads page](docs/downloads.en.md). Release versions can differ by board.
 2. **Select the chip family and connect.** Connect the board with a data-capable USB cable and close any software using the serial port. Open the [XiaoTai Web Flasher](https://xiaotai.chat/web-flasher/) in desktop Chrome or Edge. Select **Espressif (ESP32 family)** for ESP32-S3 or ESP32-P4, or **Beken (BK7258)** for BK7258. Click **Connect device** and follow your board's flashing guide above to select the serial port and enter download mode. For a first flash on BK7258, back up factory calibration data and avoid full-chip erase.
@@ -42,10 +47,10 @@ The screenshot shows the ESP32 family as an example. Get your full image from yo
 
 ## First use
 
-1. **Configure Wi-Fi**: After reboot, connect to the open `XiaoTai-XXXX` hotspot ("no internet" is expected). Visit `http://192.168.6.1` if the portal does not open, then submit your 2.4 GHz Wi-Fi credentials.
+1. **Configure Wi-Fi.** For ESP32 and BK7258, connect to the board's `XiaoTai-XXXX` hotspot after boot ("no internet" is expected). Visit `http://192.168.6.1` if the portal does not open, then enter your 2.4 GHz Wi-Fi credentials. On RV1106, tap the Wi-Fi icon on the touchscreen home screen. [RV1106 first use](docs/boards/rv1106/README.en.md#first-use)
 2. **Bind the device**: Reconnect to the internet, open the [XiaoTai devices page](https://xiaotai.chat/devices), and enter the six-digit code shown or spoken by the device under Add device.
 3. **Start using**: Start AI chat or WeChat calls on the device, and open live view and two-way audio on the web page. Boards such as LCKFB ESP32-S3 use WeChat voice calls while streaming camera video to browser live view; see each board guide for details.
-4. **Reset and troubleshoot**: To change Wi-Fi or rebind, use Device settings → Reset device on touchscreens (see the board guide for button/serial reset) and avoid arbitrary full-chip erase. Check the board guide's troubleshooting section first; include board ID, firmware version, audio/video direction, and serial logs when reporting issues.
+4. **Reset and troubleshoot.** Follow your board guide to change Wi-Fi, rebind, or diagnose a problem. Report the board ID, firmware or application version, steps to reproduce, media direction, and device logs.
 
 ## Get involved
 
@@ -59,7 +64,7 @@ Please follow the [community Code of Conduct](CODE_OF_CONDUCT.md#english) when p
 
 ## Build from source
 
-You do not need a development environment to use prebuilt firmware. For development, clone the source and inspect the board registry:
+Clone the source and inspect the board registry:
 
 ```bash
 git clone https://github.com/tangeai/xiaotai.git
@@ -83,13 +88,16 @@ The native projects in this repository use the following SDKs and compilers.
 | ESP32-S3 | LCKFB ShiZhanPai ESP32-S3, M5Stack CoreS3-Lite | Espressif ESP-IDF v6.1.1 ([`051e4c4`](https://github.com/espressif/esp-idf/commit/051e4c4eb20346e043cdd47bc388fde75ff8af63)) | `xtensa-esp-elf-gcc 15.2.0` |
 | ESP32-P4 | Waveshare ESP32-P4 4.3-inch V1.0 | Espressif ESP-IDF v6.1.1 ([`051e4c4`](https://github.com/espressif/esp-idf/commit/051e4c4eb20346e043cdd47bc388fde75ff8af63)) | `riscv32-esp-elf-gcc 15.2.0` |
 | BK7258 | LCKFB ShiZhanPai BK7258, MGKFB BK7258 AI toy board | Beken BK-AVDK SMP `release/v3.1.1.10` ([`398cab2`](https://github.com/bekencorp/bk_avdk_smp/commit/398cab28b938e69ba2071a597daf00845dd080b6)) | `arm-none-eabi-gcc 10.3.1` (`10.3-2021.10`) |
+| RV1106 | Luckfox Pico Ultra W | Luckfox Pico Buildroot ([`824b817`](https://github.com/LuckfoxTECH/luckfox-pico/commit/824b817f889c2cbff1d48fcdb18ab494a68f69d1)) | `arm-rockchip830-linux-uclibcgnueabihf-gcc` |
+
+For RV1106, prepare the SDKs using the [RV1106 build guide](docs/boards/rv1106/README.en.md#environment-and-dependencies), then run `python3 tools/build.py --board rv1106` to create an application package for ADB installation.
 
 Before building for ESP32-S3 or ESP32-P4, run `. tools/activate_esp_idf.sh` and check the version with `idf.py --version`. For M5, also select the display variant documented in its guide.
 `tools/build.py` dispatches to each board's native project. See [Contributing](CONTRIBUTING.en.md) for testing, packaging, and release requirements.
 
 ## Related repositories
 
-The repositories below cover other hardware lines of the same product; firmware and development for the five boards above stay in this repository (`tangeai/xiaotai`):
+Use this repository to develop for the boards above. The following repositories cover other hardware lines.
 
 - XiaoTai ESP32: [tangeai/xiaotai-esp32](https://github.com/tangeai/xiaotai-esp32)
 - XiaoTai Lierda: [tangeai/xiaotai-lierda](https://github.com/tangeai/xiaotai-lierda)

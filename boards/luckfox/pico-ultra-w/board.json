@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "id": "rv1106",
+  "vendor": "Luckfox",
+  "model": "Luckfox Pico Ultra W",
+  "revision": null,
+  "platform": "rk",
+  "target": "rv1106",
+  "sdk": {
+    "name": "luckfox-pico-buildroot",
+    "version": "824b817f889c2cbff1d48fcdb18ab494a68f69d1"
+  },
+  "project_dir": "firmware/rk/rv1106/luckfox-pico-ultra-w",
+  "capabilities": ["audio", "camera-h264", "display", "touch", "wifi"],
+  "resources": {"flash_bytes": null, "psram_bytes": null},
+  "variants": [{"name": "default", "default": true, "interaction_profile": "touch-full", "layout_profile": "large"}],
+  "migration": {"stage": "platform-project"}
+}
