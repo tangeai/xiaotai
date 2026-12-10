@@ -37,6 +37,11 @@ idf_component_register(
         ${XIAOTAI_STARTER_PRODUCT_EXTRA_REQUIRES}
 )
 
+if(CONFIG_STARTER_AQUARIUM_LUA_ONLY)
+    target_sources(${COMPONENT_LIB} PRIVATE
+        "${CMAKE_CURRENT_LIST_DIR}/src/starter_aquarium_save.c")
+endif()
+
 if(CONFIG_STARTER_LUA_APP)
     set(lua_dir "${XIAOTAI_REPO_ROOT}/product/third_party/lua")
     include("${lua_dir}/core.cmake")

@@ -9,6 +9,9 @@
 #include "starter_product.h"
 #if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
 #include "starter_script_app.h"
+#ifdef CONFIG_STARTER_AQUARIUM_LUA_ONLY
+#include "starter_aquarium_save.h"
+#endif
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
 #include "xiaotai_script_host.h"
 #endif
@@ -4888,7 +4891,11 @@ esp_err_t starter_product_start(void)
     ESP_RETURN_ON_ERROR(display_hardware_init(), TAG, "display hardware");
     preferences_load();
 #if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
-    esp_err_t script_status = starter_script_init();
+#ifdef CONFIG_STARTER_AQUARIUM_LUA_ONLY
+    esp_err_t script_status = starter_script_init(starter_aquarium_seed_save);
+#else
+    esp_err_t script_status = starter_script_init(NULL);
+#endif
     if (script_status != ESP_OK)
         ESP_LOGW(TAG, "script apps unavailable: %s", esp_err_to_name(script_status));
 #endif

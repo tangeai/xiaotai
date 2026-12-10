@@ -17,6 +17,7 @@ static EXT_RAM_BSS_ATTR QueueHandle_t s_save_reads,s_save_replies;
 static EXT_RAM_BSS_ATTR bool s_save_ready;
 static EXT_RAM_BSS_ATTR starter_script_route_t s_save_owner;
 static EXT_RAM_BSS_ATTR script_save_request_t s_save_request;
+static starter_script_save_seed_t s_seed_save;
 
 static esp_err_t read_app_save(script_save_t *save,const char id[XAP_ID_SIZE])
 {
@@ -28,9 +29,38 @@ static esp_err_t read_app_save(script_save_t *save,const char id[XAP_ID_SIZE])
         save_key(key,id);
         size_t size=sizeof(*save);
         status=nvs_get_blob(handle,key,save,&size);
+        if (status==ESP_ERR_NVS_NOT_FOUND && s_seed_save) {
+            /* Typed NVS reads can report NOT_FOUND for an occupied key. */
+            status=nvs_find_key(handle,key,NULL);
+            if (status==ESP_OK) status=ESP_ERR_INVALID_CRC;
+        }
         nvs_close(handle);
         if (status==ESP_OK && (size!=sizeof(*save) || memcmp(save->id,id,XAP_ID_SIZE)))
             status=ESP_ERR_INVALID_CRC;
+    }
+    return status;
+}
+
+static esp_err_t load_app_save(script_save_t *save,const char id[XAP_ID_SIZE])
+{
+    esp_err_t status=read_app_save(save,id);
+    if (status!=ESP_ERR_NVS_NOT_FOUND || !s_seed_save) return status;
+
+    script_save_t initial={0};
+    status=s_seed_save(id,initial.words);
+    if (status!=ESP_OK) return status;
+
+    /* The save task drains prior writes and owns both the read and the
+     * creation. Only admit the initial words after committing the record. */
+    char key[9];
+    save_key(key,id);
+    memcpy(initial.id,id,sizeof(initial.id));
+    if (!config_store_write_begin()) return ESP_ERR_INVALID_STATE;
+    status=store(key,&initial,sizeof(initial));
+    config_store_write_end();
+    if (status==ESP_OK) {
+        *save=initial;
+        ESP_LOGI(TAG,"script-save-initialized %.6s",id);
     }
     return status;
 }

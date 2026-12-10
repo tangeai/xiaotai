@@ -29,6 +29,7 @@ enum {
 };
 typedef int esp_err_t;
 typedef int nvs_handle_t;
+typedef esp_err_t (*starter_script_save_seed_t)(const char *, int32_t *);
 typedef enum { SCRIPT_LOCAL, SCRIPT_COMPANION, SCRIPT_ROUTES } starter_script_route_t;
 typedef enum { PAGE_HOME, PAGE_AQUARIUM } product_page_t;
 typedef enum { SCRIPT_UI_NATIVE, SCRIPT_UI_COMPANION, SCRIPT_UI_AQUARIUM, SCRIPT_UI_METRICS } script_ui_action_t;
@@ -331,6 +332,13 @@ static esp_err_t nvs_open(const char *name,int access,nvs_handle_t *handle)
     return ESP_OK;
 }
 static void nvs_close(nvs_handle_t handle) {assert(handle==1);}
+static esp_err_t nvs_find_key(nvs_handle_t handle,const char *key,void *type)
+{
+    assert(!"this fixture has no initial-save callback");
+    return ESP_ERR_NVS_NOT_FOUND;
+}
+static bool config_store_write_begin(void) {return true;}
+static void config_store_write_end(void) {}
 static esp_err_t nvs_get_blob(nvs_handle_t handle,const char *key,void *out,size_t *size)
 {
     assert(handle==1);
