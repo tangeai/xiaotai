@@ -66,8 +66,9 @@
 
 ## 下载与烧录
 
-发布入口：<https://github.com/tangeai/xiaotai/releases/tag/bk7258-v1.0.0>。
-固定下载附件名为 `lckfb-bk7258-1.0.0-validation.zip`，是本次带构建号验证包
+历史标签名为 `bk7258-v1.0.0`，对应附件当前不可下载。
+现行镜像见[立创 BK7258 固件索引](../../../../docs/downloads.md#lckfb-bk7258)。
+历史附件名为 `lckfb-bk7258-1.0.0-validation.zip`，是本次带构建号验证包
 的副本；解压后按 `MANIFEST.json` 核对具体构建号与文件 SHA-256。
 
 将包内 `lckfb-bk7258-1.0.0+build.N-all-app.bin` 从地址 `0x00000000`

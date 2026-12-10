@@ -15,6 +15,10 @@ RELEASE_ROOT = f"{REPO_URL}/releases"
 ROW = r"(?m)^\| ([^|\n]+?) \| `([^\n`]+)` \| \[([^\n\]]+)\]\(([^\n)]+)\) \| \[([^\n\]]+)\]\(([^\n)]+)\) \|$"
 
 
+class PendingReleaseAssets(ValueError):
+    """GitHub has yet to finish publishing the uploaded asset metadata."""
+
+
 @dataclass(frozen=True)
 class Image:
     name: str
@@ -22,6 +26,8 @@ class Image:
     identity: str
     size: int
     digest: str
+    target: str
+    project_dir: str
 
 
 @dataclass(frozen=True)
@@ -53,7 +59,9 @@ def filenames(tag, boards):
 def release_note_identity(body, name, url, tag, variant, size, digest):
     # Read the board row in each real overview, excluding unrelated version
     # mentions such as comparison baselines, and bind it to the image digest.
-    body = sub(r"<!--.*?-->", "", body, flags=DOTALL)
+    if not isinstance(body, str):
+        raise ValueError("release notes must be text")
+    body = sub(r"<!--.*?-->", "", body.replace("\r\n", "\n").replace("\r", "\n"), flags=DOTALL)
     chinese, english = body.split("\n## English\n")
     link = f"[{name}]({url})"
     identities = []
@@ -105,15 +113,20 @@ def validate_release(tag, data, boards, *, allow_draft=False):
             raise ValueError("release has no valid publication timestamp")
         datetime.strptime(published, "%Y-%m-%dT%H:%M:%SZ")
     assets = data["assets"]
-    if not isinstance(assets, list) or not assets:
-        raise ValueError("release must include at least one full BIN")
+    if not isinstance(assets, list):
+        raise ValueError("release assets must be a list")
+    if not assets:
+        raise PendingReleaseAssets("release must include at least one full BIN")
     names = filenames(tag, boards)
+    board_by_id = {board.id: board for board in boards}
     images = {}
     for asset in assets:
         name, size, digest = asset["name"], asset["size"], asset["digest"]
         if not isinstance(name, str) or name not in names or names[name] in images:
             raise ValueError("unknown or duplicate firmware attachment")
         url = f"{RELEASE_ROOT}/download/{tag}/{name}"
+        if digest is None or asset["state"] == "new":
+            raise PendingReleaseAssets(f"GitHub asset upload or digest is pending for {name}")
         # Draft URLs are not public. Validate canonical links against the notes
         # and require GitHub's URLs to agree after publication.
         if ((not data["draft"] and asset["browser_download_url"] != url)
@@ -123,21 +136,30 @@ def validate_release(tag, data, boards, *, allow_draft=False):
             raise ValueError(f"invalid attachment metadata for {name}")
         digest = digest.removeprefix("sha256:")
         key = names[name]
+        board = board_by_id[key[0]]
+        if size > board.data["resources"]["flash_bytes"]:
+            raise ValueError(f"attachment exceeds board flash size for {name}")
         identity = release_note_identity(data["body"], name, url, tag, key[1], size, digest)
-        images[key] = Image(name, url, identity, size, digest)
+        images[key] = Image(name, url, identity, size, digest, board.data["target"], board.project_dir)
     return Release(tag, images)
 
 
 def verify_downloads(release, read_asset):
     for image in release.images.values():
-        if read_asset(image.url) != (image.size, image.digest):
+        if read_asset(image) != (image.size, image.digest):
             raise ValueError(f"public download does not match metadata for {image.name}")
 
 
 def read_page(page, boards):
     rows = {}
-    for section in page.split('<a id="')[1:]:
+    for section in page.split(HISTORY_START, 1)[0].split('<a id="')[1:]:
         board_id = section.split('"></a>', 1)[0]
+        # Only the first H2 after the anchor belongs to this board.
+        section = section.split("\n## ", 2)
+        if len(section) >= 2:
+            section = section[1]
+        else:
+            raise ValueError(f"missing download section for {board_id}")
         for row in finditer(ROW, section):
             label, identity, name, url, release_label, release_url = row.groups()
             url_tag = search(r"/releases/download/([^/]+)/", url)

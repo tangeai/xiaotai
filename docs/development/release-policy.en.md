@@ -141,23 +141,35 @@ Both overview sections must pair each canonical BIN link with the embedded build
 
 Include one SHA-256 record per asset in each language. See the [release notes template](../../.github/release_notes_template.md) for the table format. The draft can use the expected public URL for each BIN.
 
-After upload, use this command in place of GitHub's Publish button:
+After uploading, publish through the GitHub UI or `gh release`. For tags containing the workflow,
+`release.published` starts Prepare firmware download index. It verifies the stable release, tag,
+bilingual build identities, and the size, SHA-256, and embedded identity of the public BINs.
+
+The workflow reads current `main` and pushes both pages to `docs/download-index-vX.Y.Z`.
+The publisher opens the PR from the run summary. The PR goes through `Host tests`, review, and Squash merge.
+
+Repository settings restrict PR creation by the Actions token. The job requests branch write
+and PR read access. A publisher can also publish a draft and open the PR in the same command:
 
 ```bash
 python3 tools/release_firmware.py --publish-draft vX.Y.Z
 ```
 
-The command checks the tag, stable status, bilingual build identities, and assets, then publishes the draft and reads back the published release.
+The command checks the tag, stable status, bilingual build identities, and assets, publishes the draft,
+then reads back the release and reuses the same BIN verification and index generation.
 
-After checking public BIN sizes and digests, it opens or updates the regular `docs/download-index-vX.Y.Z` PR from current `origin/main`.
+Versions are compared numerically per board and variant. An older release can add a history entry while
+newer board links stay current. The index goes live when the PR merges.
 
-An older release can add a history entry while newer board links stay current. The index goes live when the PR merges. Rerun the command to regenerate the PR if main has advanced.
+If main advances or a PR is already open, use `--sync-download-index vX.Y.Z` to refresh it as the publisher.
+If assets are still propagating when the event runs, retry the run or use the same command when they
+are available. `--check-download-index vX.Y.Z` validates published metadata, public BINs, and local indexes.
 
-For a release already published, including one published in the UI, use `--sync-download-index vX.Y.Z` to retry. Use `--check-download-index vX.Y.Z` to validate published metadata, public BINs, and the local index without applying the change.
+Tags predating the workflow can be synced with the publisher command. Opening PRs automatically from
+a UI publication would additionally require a PR-writing identity accessible to automation, such as a
+GitHub App installation with the required access. The current flow uses the publisher and retains main's protection.
 
-The publisher command triggers index synchronization. Drafts and pre-releases cannot switch the index. The publisher's PR runs existing `Host tests` and goes through main's normal review, without an Actions PR permission change or additional secrets.
-
-GitHub's `release.published` also fires for pre-releases published from drafts. The command checks the release flags and `published_at` and compares versions per board instead of reading repository-wide `releases/latest`.
+GitHub's `release.published` also fires for pre-releases published from drafts. GitHub does not trigger this workflow for publications made with the Actions `GITHUB_TOKEN`. The command checks the release flags and `published_at` and compares versions per board instead of reading repository-wide `releases/latest`.
 
 [GitHub release events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#release) · [GitHub Actions token trigger rules](https://docs.github.com/en/actions/concepts/security/github_token#when-github_token-triggers-workflow-runs)
 

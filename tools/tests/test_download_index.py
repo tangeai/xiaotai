@@ -4,6 +4,10 @@ import copy
 from contextlib import redirect_stdout
 import hashlib
 import io
+import json
+import os
+import struct
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -105,7 +109,7 @@ class DownloadIndexTests(unittest.TestCase):
                            ("name", "wrong"), ("assets", []), ("html_url", "https://example.org")):
             with self.subTest(key=key, value=value), self.assertRaises(ValueError):
                 self.checked(dict(original, **{key: value}))
-        for key, value in (("state", "new"), ("size", True), ("size", 0),
+        for key, value in (("state", "new"), ("size", True), ("size", 0), ("size", 2**30),
                            ("name", "v2.1.6_unregistered_merged.bin"),
                            ("name", "v2.1.5_lckfb-esp32s3_merged.bin"),
                            ("browser_download_url", "https://example.org"),
@@ -140,6 +144,82 @@ class DownloadIndexTests(unittest.TestCase):
                 verify_downloads(stable, lambda _: actual)
 
 
+    def test_crlf_body_and_false_build_claims(self):
+        data = release()
+        crlf = dict(data, body=data["body"].replace("\n", "\r\n"))
+        self.assertEqual(self.checked(crlf), self.checked(data))
+        image = next(iter(self.checked(data).images.values()))
+        merged = bytearray(0x10120)
+        merged[0x10000:0x10002] = b"\xe9\x01"
+        struct.pack_into("<H", merged, 0x1000c, 9)
+        struct.pack_into("<I", merged, 0x1001c, 256)
+        struct.pack_into("<I", merged, 0x10020, 0xabcd5432)
+        merged[0x10030:0x10030 + len(image.identity)] = image.identity.encode()
+        merged[0x10050:0x10053] = b"app"
+        publish_release.verify_embedded_identity(merged, image, "app")
+        with self.assertRaisesRegex(ValueError, "embedded identity"):
+            publish_release.verify_embedded_identity(merged, image, "other")
+        merged[0x10030 + len(image.identity) - 1] = ord("1")
+        with self.assertRaisesRegex(ValueError, "embedded identity"):
+            publish_release.verify_embedded_identity(merged, image, "app")
+
+    def test_p4_product_identity_with_separate_factory_updater(self):
+        stable = self.checked(release(boards=(
+            ("waveshare-esp32p4-touch-lcd-43c-v10", "merged", 102),)))
+        image = next(iter(stable.images.values()))
+        merged = bytearray(0x20120)
+        for slot, name, version in (
+            (0x10000, b"xiaotai_c6_upgrade", b"2.0.0-rc.factory1"),
+            (0x20000, b"xiaotai_esp32p4", image.identity.encode()),
+        ):
+            merged[slot:slot + 2] = b"\xe9\x01"
+            struct.pack_into("<H", merged, slot + 12, 18)
+            struct.pack_into("<I", merged, slot + 28, 256)
+            struct.pack_into("<I", merged, slot + 32, 0xabcd5432)
+            merged[slot + 48:slot + 48 + len(version)] = version
+            merged[slot + 80:slot + 80 + len(name)] = name
+        publish_release.verify_embedded_identity(merged, image, "xiaotai_esp32p4")
+        with self.assertRaisesRegex(ValueError, "embedded identity"):
+            publish_release.verify_embedded_identity(merged[:0x20000], image, "xiaotai_esp32p4")
+
+    def test_bk_identity_across_crc_boundary(self):
+        stable = self.checked(release(boards=(("lckfb-bk7258", "all-app", 140),)))
+        image = next(iter(stable.images.values()))
+        payload = b"\xff" * 29 + image.identity.encode() + b"\x00" + b"\xff" * 32
+        encoded = b"".join(payload[i:i + 32] + b"\xaa\xaa"
+                           for i in range(0, len(payload), 32))
+        publish_release.verify_embedded_identity(encoded, image)
+        with self.assertRaisesRegex(ValueError, "embedded identity"):
+            publish_release.verify_embedded_identity(encoded.replace(b"140", b"141"), image)
+
+    def test_event_selects_only_matching_stable_publication(self):
+        data = release()
+        event = {"action": "published", "repository": {"full_name": "tangeai/xiaotai"},
+                 "release": data}
+        self.assertEqual(publish_release.event_release(event), ("v2.1.6", 123))
+        for flag in ("draft", "prerelease"):
+            self.assertIsNone(publish_release.event_release(dict(event, release=dict(data, **{flag: True}))))
+        for invalid in (
+            dict(event, action="edited"),
+            dict(event, repository={"full_name": "other/xiaotai"}),
+            dict(event, release=dict(data, tag_name="v2.1.6; echo literal")),
+            dict(event, release=dict(data, id=True)),
+        ):
+            with self.assertRaises(ValueError):
+                publish_release.event_release(invalid)
+
+    def test_cli_rejects_event_before_running_commands(self):
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "event.json"
+            path.write_text(json.dumps({"action": "edited"}))
+            env = dict(os.environ, GITHUB_EVENT_PATH=str(path))
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "tools/release_firmware.py"), "--stage-published-release"],
+                env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("release published", result.stderr)
+
     def test_publish_then_sync_and_retry_without_republishing(self):
         stable = release()
         draft = copy.deepcopy(stable)
@@ -149,7 +229,7 @@ class DownloadIndexTests(unittest.TestCase):
             with (
                 self.subTest(draft=data["draft"]),
                 TemporaryDirectory() as tmp,
-                patch.object(publish_release, "target"),
+                patch.object(publish_release, "verify_origin"),
                 patch.object(publish_release, "verify_tag"),
                 patch.object(publish_release, "load_boards", return_value=self.boards),
                 patch.object(publish_release, "run", return_value='{"databaseId": 123}'),
@@ -168,7 +248,44 @@ class DownloadIndexTests(unittest.TestCase):
                                      (root, "releases/123", "--method", "PATCH", "-F", "draft=false"))
                 else:
                     self.assertEqual(api.call_count, 1)
-                sync.assert_called_once_with(root, "main", self.checked(stable), self.boards)
+                sync.assert_called_once_with(root, "main", self.checked(stable), self.boards, stage_only=False)
+
+    def test_stage_uses_event_id_and_read_only_check_does_not_push(self):
+        data = release()
+        for action in ("stage", "check"):
+            with (self.subTest(action=action), TemporaryDirectory() as temp,
+                  patch.object(publish_release, "verify_origin"),
+                  patch.object(publish_release, "verify_tag"),
+                  patch.object(publish_release, "load_boards", return_value=self.boards),
+                  patch.object(publish_release, "refresh_main", return_value="main"),
+                  patch.object(publish_release, "pages_at", return_value=self.pages),
+                  patch.object(publish_release, "api", return_value=data) as api,
+                  patch.object(publish_release, "download", return_value=(len(PAYLOAD), DIGEST)),
+                  patch.object(publish_release, "sync_pr") as sync,
+                  redirect_stdout(io.StringIO())):
+                root = Path(temp)
+                for path, page in zip(INDEX_PATHS, self.pages):
+                    (root / path).parent.mkdir(exist_ok=True)
+                    (root / path).write_text(page, encoding="utf-8")
+                publish_release.process_release(root, data["tag_name"], action, validate_release_notes,
+                                                event_id=123 if action == "stage" else None)
+                api.assert_called_once_with(root, "releases/tags/v2.1.6")
+                if action == "stage":
+                    sync.assert_called_once_with(root, "main", self.checked(data), self.boards,
+                                                 stage_only=True)
+                    pending = copy.deepcopy(data)
+                    pending["assets"][0]["digest"] = None
+                    api.side_effect = [pending, data]
+                    with patch.object(publish_release, "sleep") as delay:
+                        publish_release.process_release(root, data["tag_name"], action,
+                                                        validate_release_notes, event_id=123)
+                    delay.assert_called_once_with(4)
+                    api.side_effect = None
+                    with self.assertRaisesRegex(ValueError, "different release ID"):
+                        publish_release.process_release(root, data["tag_name"], action,
+                                                        validate_release_notes, event_id=456)
+                else:
+                    sync.assert_not_called()
 
     def test_git_pr_branch_is_reused_and_regenerated_from_new_main(self):
         stable = self.checked(release())
@@ -195,27 +312,56 @@ class DownloadIndexTests(unittest.TestCase):
             run("commit", "-m", "Initial indexes")
             run("push", "origin", "main")
             main = run("rev-parse", "HEAD")
-            with (patch.object(publish_release, "open_prs", side_effect=[
-                    [], [{"html_url": "example"}], [{"html_url": "example"}]]),
-                  patch.object(publish_release, "create_pr", return_value="example") as create):
-                publish_release.sync_pr(root, main, stable, self.boards)
-                first = run("ls-remote", "origin", f"refs/heads/{branch}").split()[0]
+            staged = io.StringIO()
+            with (patch.object(publish_release, "open_prs", return_value=[]),
+                  patch.object(publish_release, "create_pr") as create,
+                  redirect_stdout(staged)):
+                publish_release.sync_pr(root, main, stable, self.boards, stage_only=True)
+                create.assert_not_called()
+            self.assertIn(f"/compare/main...{branch}?expand=1", staged.getvalue())
+            first = run("ls-remote", "origin", f"refs/heads/{branch}").split()[0]
+            with (patch.object(publish_release, "open_prs", return_value=[{"html_url": "example"}]),
+                  patch.object(publish_release, "create_pr") as create):
                 publish_release.sync_pr(root, main, stable, self.boards)
                 self.assertEqual(run("ls-remote", "origin", f"refs/heads/{branch}").split()[0], first)
                 (root / "other-file").write_text("A later main change.", encoding="utf-8")
                 run("add", "other-file")
                 run("commit", "-m", "Advance main")
                 main = run("rev-parse", "HEAD")
-                branch_name = run("symbolic-ref", "--short", "HEAD")
+
+                # Simulate GitHub's Update branch button on the existing PR.
+                run("switch", "-c", "simulate-update-branch", first)
+                run("merge", "--no-ff", "main", "-m", "Merge branch main into download index PR")
+                merged = run("rev-parse", "HEAD")
+                run("push", "origin", f"HEAD:refs/heads/{branch}")
+                run("switch", "main")
+                publish_release.sync_pr(root, main, stable, self.boards)
+                unchanged = run("ls-remote", "origin", f"refs/heads/{branch}").split()[0]
+                self.assertEqual(merged, unchanged)
+
+                (root / "other-file").write_text("Another main change.", encoding="utf-8")
+                run("add", "other-file")
+                run("commit", "-m", "Advance main again")
+                main = run("rev-parse", "HEAD")
                 publish_release.sync_pr(root, main, stable, self.boards)
                 head = run("ls-remote", "origin", f"refs/heads/{branch}").split()[0]
-                self.assertNotEqual(head, first)
-                run("merge-base", "--is-ancestor", first, head)
+                self.assertNotEqual(head, merged)
+                run("merge-base", "--is-ancestor", merged, head)
                 run("merge-base", "--is-ancestor", main, head)
-                self.assertEqual(run("symbolic-ref", "--short", "HEAD"), branch_name)
+                self.assertEqual(run("symbolic-ref", "--short", "HEAD"), "main")
                 self.assertEqual(run("diff", "--name-only", f"{main}...{head}").splitlines(),
                                  sorted(INDEX_PATHS))
-                create.assert_called_once()
+                create.assert_not_called()
+
+                run("switch", "-c", "unrelated-edit", head)
+                (root / "other-file").write_text("Unrelated edits on reserved branch.", encoding="utf-8")
+                run("add", "other-file")
+                run("commit", "-m", "Unrelated change")
+                run("push", "origin", f"HEAD:refs/heads/{branch}")
+                run("switch", "main")
+                with self.assertRaisesRegex(ValueError, "unexpected content"):
+                    publish_release.sync_pr(root, main, stable, self.boards)
+
 
 
 if __name__ == "__main__":

@@ -120,7 +120,7 @@ ESP 加 `--merged <原始名称的完整 BIN>`。校验后复制为公开名称�
 发布后读取 GitHub 的 tag 指向、Release 标题、发布状态和附件元数据。逐项比对附件集合、文件名、
 上传状态（`uploaded`）、字节数，以及 GitHub 提供的 `digest`（`sha256:<值>`）与本地发布清单。
 
-在本地计算 BIN 的 SHA-256。摘要和字节数一致即可确认上传内容。GitHub 摘要尚未生成时稍后重试。
+在本地计算 BIN 的 SHA-256。摘要和字节数一致即可确认上传内容。GitHub 摘要尚未生成时标记为待核验并稍后重试。摘要或字节数不一致时先排查。
 正式索引切换前还要实际下载公开 BIN 并核对摘要与字节数。
 
 `v1.0.0` 为历史正式归档，`v1.1.0` 因已知问题保持 pre-release。`v1.2.0-beta.1`、
@@ -141,25 +141,32 @@ ESP 加 `--merged <原始名称的完整 BIN>`。校验后复制为公开名称�
 双语正文还各提供一次同一文件的 SHA-256 校验记录。表格格式见[发布说明模板](../../.github/release_notes_template.md)。
 草稿可以先用预期的公开 URL 填写 BIN 链接。
 
-上传完成后，用下面的命令代替 GitHub 网页的 Publish 按钮：
+上传完成后，通过 GitHub 网页或 `gh release` 发布正式版。版本标签包含工作流后，
+`release.published` 会启动 Prepare firmware download index，检验正式状态、标签、
+双语构建身份，以及公开 BIN 的字节数、SHA-256 和内嵌身份。
+工作流读取最新 `main`，把中英文变更推到普通分支 `docs/download-index-vX.Y.Z`。
+在工作流摘要中打开 PR 链接，由发布者发起 PR，再按正常流程运行 `Host tests`、审查和 Squash 合并。
+
+仓库现有设置限制 Actions 令牌创建 PR。工作流只为本次任务声明分支写入和 PR 读取权限。
+发布者如已有授权，可用下面的命令发布草稿并在同一次操作中自动开 PR：
 
 ```bash
 python3 tools/release_firmware.py --publish-draft vX.Y.Z
 ```
 
-命令核对标签指向、正式状态、双语身份与附件清单，发布草稿后重新读取已发布记录。
-公开下载的字节数和 SHA-256 均核验后，从最新 `origin/main` 为该版本开或更新
-`docs/download-index-vX.Y.Z` 普通 PR。每个板型和变体按数字版本比较，旧版回放可补历史记录，
-较新的当前链接继续保留。索引随 PR 合并生效。
+命令核对标签指向、正式状态、双语身份与附件清单，发布草稿后重新读取已发布记录，
+并沿用同一套 BIN 校验和索引生成逻辑。每个板型和变体按数字版本比较，旧版回放可补历史记录。
+较新的当前链接继续保留，索引随 PR 合并生效。
 
-若主干在等待期间变化，可重跑生成最新的 PR。
-若 Release 已发布但索引未同步（包括网页发布），重跑 `--sync-download-index vX.Y.Z`。
-`--check-download-index vX.Y.Z` 只核验已发布记录、公开 BIN 和本地索引，可用于预检已有正式版。
+若主干前进或已有待合并的索引 PR，发布者运行 `--sync-download-index vX.Y.Z` 更新该 PR。
+若发布事件到达时附件仍不可用，等待上传和摘要就绪后重跑工作流或使用相同命令。
+`--check-download-index vX.Y.Z` 只核验已发布记录、公开 BIN 和本地索引。
+旧标签尚无此工作流时，可通过发布者命令同步。
 
-本流程由发布命令触发，草稿和预发布不会切换索引。索引 PR 由发布者身份提交，走现有
-`Host tests` 和主干审查。无需给 Actions 增加创建 PR 的权限或 secrets。
+若要网页发布后自动创建 PR，还需一个可供自动化使用的 PR 写入身份，例如具备相应权限的
+GitHub App 安装凭据。当前流程使用已登录的发布者创建 PR，保持现有主干保护。
 
-GitHub 的 `release.published` 也包括由草稿发布的预发布版本，事件本身不能判定正式资格。
+GitHub 的 `release.published` 也包括由草稿发布的预发布版本，事件本身不能判定正式资格。使用 Actions 的 `GITHUB_TOKEN` 发布时，GitHub 不会触发此工作流。
 本流程核对发布状态及 `published_at`，按板型和变体比较版本，不使用仓库级 `releases/latest`。
 
 [GitHub 发布事件](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#release)

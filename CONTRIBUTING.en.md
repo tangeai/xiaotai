@@ -413,7 +413,12 @@ Without notes, the tool checks artifacts only and reports `notes_validated: fals
 
 List only the supported ILI9342C variant for M5; MGKFB uses one firmware entry.
 
-Use the [stable publication command](docs/development/release-policy.en.md#stable-publication-and-index-sync) to publish the verified draft. After checking the public BINs, it proposes both language updates in one standard PR. Each board keeps its highest stable version, and older stable releases stay archived. The index PR goes through main's required CI and review.
+Follow the [stable publication workflow](docs/development/release-policy.en.md#stable-publication-and-index-sync).
+After checking the public BINs, the release workflow prepares both language updates on one branch.
+Open the PR from the run summary, or publish through the CLI to open the PR in the same command.
+
+Each board keeps its highest stable version, and older stable releases stay archived.
+The index PR goes through main's required CI and review.
 
 Each release adds board validation records with exact versions, hashes, and scope. Do not replace fixed historical links with current-version links. Update guides and product docs when features, buttons, flashing methods, or limitations change; a new build alone does not require bulk README version changes.
 

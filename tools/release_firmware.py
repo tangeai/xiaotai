@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import re
@@ -10,7 +11,7 @@ import sys
 import zipfile
 
 from firmware.firmware_version import FirmwareVersion
-from firmware.publish_release import process_release
+from firmware.publish_release import event_release, process_release
 from merge_esp_firmware import verify_merged
 
 BOARDS = {
@@ -31,6 +32,8 @@ RELEASE_NOTE_SECTIONS = {
 
 def validate_release_notes(body: str) -> None:
     """Validate structure, not the factual equivalence of translations."""
+    if not isinstance(body, str):
+        raise ValueError('release notes must be text')
     if re.search(r'\{\{.*?\}\}', body, flags=re.S):
         raise ValueError('release notes contain an unfilled placeholder')
     body = re.sub(r'<!--.*?-->', '', body, flags=re.S)
@@ -93,6 +96,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     operation = parser.add_mutually_exclusive_group(required=True)
     operation.add_argument('--package', type=Path, help='validate a local firmware package')
+    operation.add_argument('--stage-published-release', action='store_true',
+                           help='stage the validated release event’s index branch in GitHub Actions')
     operation.add_argument('--publish-draft', metavar='TAG',
                            help='publish a stable draft and create or update its download index PR')
     operation.add_argument('--sync-download-index', metavar='TAG',
@@ -105,11 +110,21 @@ def main():
     if args.package is None and (args.merged is not None or args.notes_file is not None):
         parser.error('--merged and --notes-file require --package')
     try:
+        root = Path(__file__).resolve().parents[1]
+        if args.stage_published_release:
+            event_path = Path(os.environ['GITHUB_EVENT_PATH'])
+            selected = event_release(json.loads(event_path.read_text(encoding='utf-8')))
+            if selected is None:
+                print('No stable release to synchronize.')
+                return 0
+            tag, release_id = selected
+            process_release(root, tag, 'stage', validate_release_notes, event_id=release_id)
+            return 0
         if args.package is None:
             for action, tag in (('publish', args.publish_draft), ('sync', args.sync_download_index),
                                 ('check', args.check_download_index)):
                 if tag is not None:
-                    process_release(Path(__file__).resolve().parents[1], tag, action, validate_release_notes)
+                    process_release(root, tag, action, validate_release_notes)
                     return 0
         if args.notes_file is not None:
             validate_release_notes(args.notes_file.read_text(encoding='utf-8'))
