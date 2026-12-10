@@ -119,6 +119,14 @@ static void wake_task(void *arg)
             }
         }
         xSemaphoreGive(s_mutex);
+        /* Event-driven level debug: see what the model actually scores while
+         * someone is speaking. Only fires above a meaningful floor, so it
+         * stays quiet in silence and cannot flood the realtime paths. */
+        if (err == ESP_OK && probability >= 0.10f) {
+            ESP_LOGI("starter_voice", "wake prob=%.3f (threshold 0.%03u) inference=%lu ms",
+                     probability, s_status.threshold_milli,
+                     (unsigned long)(elapsed_us / 1000));
+        }
         if (dispatch) {
             ESP_LOGI("starter_voice", "Voicute wake detected: 你好小钛 probability=%.3f inference=%lu ms",
                      probability, (unsigned long)(elapsed_us / 1000));

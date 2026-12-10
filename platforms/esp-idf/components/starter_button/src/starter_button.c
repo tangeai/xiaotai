@@ -20,7 +20,7 @@
 
 #define BUTTON_POLL_MS 10U
 #define BUTTON_DEBOUNCE_MS 50U
-#define BUTTON_DOUBLE_CLICK_MS 300U
+#define BUTTON_DOUBLE_CLICK_MS 400U
 #define BUTTON_TASK_STACK_BYTES 3072U
 #define BUTTON_TASK_PRIORITY 4U
 
@@ -30,6 +30,7 @@ static const xiaotai_board_button_adapter_t *s_button;
 
 static void post_main_key(bool double_click)
 {
+    ESP_LOGI(TAG, "main key event: %s-click", double_click ? "double" : "single");
     esp_err_t err = starter_runtime_main_key(double_click);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "main key intent not queued: %s", esp_err_to_name(err));
@@ -49,10 +50,16 @@ static void button_task(void *argument)
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(BUTTON_POLL_MS));
         if (click_pending) {
-            click_ms += BUTTON_POLL_MS;
-            if (click_ms >= BUTTON_DOUBLE_CLICK_MS) {
-                post_main_key(false);
-                click_pending = false;
+            /* 双击窗口从第一次"松开"起算,按住时长不计入。原实现从第一次
+             * 按下起算 300ms 且包含按住时间:正常按压(每次 100~250ms)留给
+             * 第二次按下的间隔不足 150ms,双击几乎无法触发,被识别成两个
+             * 单击(先开 AI 再关 AI)。松开起算 400ms 覆盖自然双击节奏。 */
+            if (!stable_pressed) {
+                click_ms += BUTTON_POLL_MS;
+                if (click_ms >= BUTTON_DOUBLE_CLICK_MS) {
+                    post_main_key(false);
+                    click_pending = false;
+                }
             }
         }
         bool pressed = s_button->read_pressed(s_button->context);

@@ -903,7 +903,7 @@ static void log_ai_playback_status(const char *stage)
 {
     starter_media_status_t media = starter_media_status();
     ESP_LOGI(TAG,
-             "AI playback stage=%s generation=%lu rx=%lu decoded=%lu written=%lu overflow=%lu pending=%lu active=%d pcm-ms=%lu dma-ms=%lu queued-ms=%lu target-ms=%lu underruns=%lu timeout-releases=%lu last-rx-age-ms=%lu peak=%lu decode-fail=%lu blocked=%lu write-fail=%lu pause-ms=%lu pauses=%lu pause-max-ms=%lu",
+             "AI playback stage=%s generation=%lu rx=%lu decoded=%lu written=%lu overflow=%lu pending=%lu active=%d pcm-ms=%lu dma-ms=%lu queued-ms=%lu target-ms=%lu underruns=%lu timeout-releases=%lu last-rx-age-ms=%lu peak=%lu burst-max=%lu decode-fail=%lu blocked=%lu write-fail=%lu pause-ms=%lu pauses=%lu pause-max-ms=%lu decode-us-max/avg=%lu/%lu lock-us-max/avg=%lu/%lu write-us-max/avg=%lu/%lu",
              stage, (unsigned long)session_generation(),
              (unsigned long)media.audio_received,
              (unsigned long)media.audio_decoded,
@@ -920,12 +920,19 @@ static void log_ai_playback_status(const char *stage)
              (unsigned long)(media.audio_rx_last_ms != 0U
                  ? (uint32_t)now_ms() - media.audio_rx_last_ms : 0U),
              (unsigned long)media.audio_rx_queue_peak,
+             (unsigned long)media.audio_rx_burst_max,
              (unsigned long)media.audio_decode_failed,
              (unsigned long)media.audio_playback_blocked,
              (unsigned long)media.audio_write_failed,
              (unsigned long)media.audio_pause_ms,
              (unsigned long)media.audio_pause_count,
-             (unsigned long)media.audio_pause_max_ms);
+             (unsigned long)media.audio_pause_max_ms,
+             (unsigned long)media.audio_decode_max_us,
+             (unsigned long)media.audio_decode_avg_us,
+             (unsigned long)media.audio_lock_max_us,
+             (unsigned long)media.audio_lock_avg_us,
+             (unsigned long)media.audio_write_max_us,
+             (unsigned long)media.audio_write_avg_us);
 }
 
 static void begin_ai_end_drain(uint32_t arrival_grace_ms,
@@ -3032,11 +3039,19 @@ static void send_device_action_result(const cJSON *request_id,
 /* WeChat defaults to video. P4 also allows explicit device video calls. */
 static bool call_video_for_request(const char *media, bool wechat)
 {
+#if XIAOTAI_BOARD_VOIP_AUDIO_ONLY
+    /* 交互规范(快捷呼叫):仅支持音频的板卡始终发起语音呼叫,不发送视频
+     * 呼叫信令。本板相机为桩、永不产出视频帧,不能承诺视频上行。 */
+    (void)media;
+    (void)wechat;
+    return false;
+#else
 #if !CONFIG_IDF_TARGET_ESP32P4
     if (!wechat) return false;
 #endif
     return (media != NULL && strcmp(media, "video") == 0) ||
            (wechat && (media == NULL || media[0] == '\0'));
+#endif
 }
 
 static contact_match_t parse_ai_call_action(const cJSON *params,
