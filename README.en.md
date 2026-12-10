@@ -8,7 +8,7 @@ XiaoTai provides **WeChat calls, browser live view and two-way audio, device int
 
 ![XiaoTai features: AI chat, WeChat calls, device intercom, and remote real-time audio and video](docs/images/xiaotai.gif)
 
-▶ [Watch demo video on Bilibili (Chinese)](https://www.bilibili.com/video/BV1JpsP63EhY/) · **Quick start** · Choose a board → [find and flash its latest stable release](#flash-the-firmware) → configure Wi-Fi → bind the device. · [RV1106 installation](docs/boards/rv1106/README.en.md#flashing)
+▶ [Watch demo video on Bilibili (Chinese)](https://www.bilibili.com/video/BV1JpsP63EhY/) · **Quick start** · Choose a board → [find and flash its latest stable release](#flash-the-firmware) or [install the RV1106 application](docs/boards/rv1106/README.en.md#flashing) → configure Wi-Fi → bind the device.
 
 **Online service**: Individuals can self-register and bind devices on [xiaotai.chat](https://xiaotai.chat) with no usage or time cap for test devices. WeChat voice calls work via the Tange XiaoTai Mini Program with no extra credentials required; custom model APIs and self-hosted backends are also supported.
 
@@ -50,7 +50,7 @@ The screenshot shows the ESP32 family as an example. Get your full image from yo
 1. **Configure Wi-Fi.** For ESP32 and BK7258, connect to the board's `XiaoTai-XXXX` hotspot after boot ("no internet" is expected). Visit `http://192.168.6.1` if the portal does not open, then enter your 2.4 GHz Wi-Fi credentials. On RV1106, tap the Wi-Fi icon on the touchscreen home screen. [RV1106 first use](docs/boards/rv1106/README.en.md#first-use)
 2. **Bind the device**: Reconnect to the internet, open the [XiaoTai devices page](https://xiaotai.chat/devices), and enter the six-digit code shown or spoken by the device under Add device.
 3. **Start using**: Start AI chat or WeChat calls on the device, and open live view and two-way audio on the web page. Boards such as LCKFB ESP32-S3 use WeChat voice calls while streaming camera video to browser live view; see each board guide for details.
-4. **Reset and troubleshoot.** Follow your board guide to change Wi-Fi, rebind, or diagnose a problem. Report the board ID, firmware or application version, steps to reproduce, media direction, and device logs.
+4. **Reset and troubleshoot**: On ESP32 and BK7258, to change Wi-Fi or rebind, use Device settings → Reset device on touchscreens (see the board guide for button/serial reset) and avoid arbitrary full-chip erase. Check the board guide's troubleshooting section first; include board ID, firmware version, audio/video direction, and serial logs when reporting issues. On RV1106, use the [board guide](docs/boards/rv1106/README.en.md#first-use).
 
 ## Get involved
 
@@ -64,7 +64,7 @@ Please follow the [community Code of Conduct](CODE_OF_CONDUCT.md#english) when p
 
 ## Build from source
 
-Clone the source and inspect the board registry:
+You do not need a development environment to use prebuilt firmware. For development, clone the source and inspect the board registry:
 
 ```bash
 git clone https://github.com/tangeai/xiaotai.git
