@@ -30,7 +30,8 @@ class AquariumMicLvgl(unittest.TestCase):
             destination = Path(directory)
             self.run_replay(destination)
             images = [destination / name for name in ("native-home.ppm", "native-host.ppm",
-                      "native-guest.ppm", "lua-home.ppm", "lua-host.ppm", "lua-guest.ppm")]
+                      "native-guest.ppm", "lua-home.ppm", "lua-host.ppm", "lua-guest.ppm",
+                      "native-ai-caption.ppm", "lua-ai-caption.ppm", "lua-ai-scroll.ppm")]
             digests = set()
             for image in images:
                 data = image.read_bytes()
@@ -56,7 +57,7 @@ class AquariumMicLvgl(unittest.TestCase):
             (work / 'lv_conf.h').write_text(
                 '#ifndef LV_CONF_H\n#define LV_CONF_H\n'
                 '#define LV_COLOR_DEPTH 16\n#define LV_COLOR_16_SWAP 1\n'
-                '#define LV_FONT_FMT_TXT_LARGE 1\n#endif\n')
+                '#define LV_FONT_FMT_TXT_LARGE 1\n#define LV_USE_FONT_COMPRESSED 1\n#endif\n')
             helpers = ('set_bg', 'make_label', 'make_button', 'set_object_visible',
                        'make_header_back_button')
             (work / 'product_helpers.h').write_text(''.join(function(product, name) for name in helpers))
@@ -92,6 +93,7 @@ class AquariumMicLvgl(unittest.TestCase):
             subprocess.run([*shlex.split(os.environ.get('CC', 'cc')), '-std=gnu11',
                            '-O2', '-DLV_CONF_INCLUDE_SIMPLE', *flags, *extra, str(fixture),
                            str(ROOT / 'product/src/xiaotai_aquarium.c'),
+                           str(ui / 'ui_font_cn_16.c'),
                            *map(str, sorted((lvgl / 'src').rglob('*.c'))),
                            '-lm', '-o', str(binary)], check=True)
             subprocess.run([str(binary), *args], check=True)

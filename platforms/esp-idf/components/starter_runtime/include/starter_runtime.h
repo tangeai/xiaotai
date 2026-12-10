@@ -15,6 +15,7 @@
 
 #include "esp_err.h"
 #include "xiaotai_runtime.h"
+#define STARTER_AI_SUBTITLE_SIZE 193
 #ifdef CONFIG_STARTER_AQUARIUM
 #include "xiaotai_aquarium.h"
 typedef enum {
@@ -35,6 +36,20 @@ bool starter_runtime_aquarium_contact_names(char names[8][32], unsigned *count);
 #endif
 void starter_runtime_aquarium_foreground(bool visible);
 bool starter_runtime_aquarium_snapshot(aquarium_view_t *view);
+typedef enum {
+    STARTER_AQUARIUM_AI_NONE,
+    STARTER_AQUARIUM_AI_BUSY,
+    STARTER_AQUARIUM_AI_MUTED,
+    STARTER_AQUARIUM_AI_UNAVAILABLE,
+    STARTER_AQUARIUM_AI_FAILED,
+} starter_aquarium_ai_feedback_t;
+esp_err_t starter_runtime_aquarium_ai_start(void);
+esp_err_t starter_runtime_aquarium_ai_stop(uint32_t generation);
+uint32_t starter_runtime_aquarium_ai_owner(void);
+starter_aquarium_ai_feedback_t starter_runtime_aquarium_ai_feedback(void);
+/** Nonblocking read. False leaves the caller's cursor and text unchanged. */
+bool starter_runtime_aquarium_caption(uint32_t generation, uint32_t *sequence, uint32_t *segment,
+                                      char text[STARTER_AI_SUBTITLE_SIZE]);
 #if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
 bool starter_runtime_aquarium_script_read(uint32_t generation, const char id[6], int32_t *value);
 void starter_runtime_aquarium_script_write(uint32_t generation, const char id[6], int32_t value);
@@ -143,7 +158,10 @@ typedef struct {
     bool ai_start_pending; /**< 用户已请求 AI，正在等待平台和 TiRTC 就绪。 */
     bool caption_is_ai;
     bool caption_final;
-    char subtitle[193];
+    char subtitle[STARTER_AI_SUBTITLE_SIZE];
+#ifdef CONFIG_STARTER_AQUARIUM
+    uint32_t caption_sequence, caption_generation, caption_segment;
+#endif
     char emotion[16];
     bool emotion_tag_present;
     bool call_incoming;
