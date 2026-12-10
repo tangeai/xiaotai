@@ -35,8 +35,10 @@
 #define ESP_ERR_INVALID_RESPONSE -3
 #define ESP_ERR_NO_MEM -4
 #define CALL_COMMAND_HANGUP 42
+#define AI_COMMAND 43
 #define CALL_HANGUP_FLUSH_MS 50
 #define STARTER_AI_UI_LISTENING 1
+#define STARTER_AI_SUBTITLE_SIZE 193
 #define ESP_LOGI(...)
 #define ESP_LOGW(...)
 #define ESP_LOGE(...)
@@ -53,7 +55,11 @@ typedef xiaotai_runtime_state_t starter_runtime_state_t;
 typedef enum {CALL_HTTP_DEVICE_DIAL, CALL_HTTP_VOIP_DIAL, CALL_HTTP_DEVICE_INFO} call_http_stage_t;
 enum {PLATFORM_SERVICE_CALL, PLATFORM_SERVICE_VOIP, PLATFORM_SERVICE_AI};
 enum {STARTER_CONTACT_DEVICE, STARTER_CONTACT_WECHAT};
-enum {STARTER_ROOM_NONE, STARTER_ROOM_ASSIGNED, EVENT_VOIP_CONNECT, EVENT_AI_START};
+enum {STARTER_ROOM_NONE, STARTER_ROOM_ASSIGNED, EVENT_VOIP_CONNECT, EVENT_AI_START, EVENT_AI_STOP};
+typedef enum {
+    STARTER_AQUARIUM_AI_NONE, STARTER_AQUARIUM_AI_BUSY, STARTER_AQUARIUM_AI_MUTED,
+    STARTER_AQUARIUM_AI_UNAVAILABLE, STARTER_AQUARIUM_AI_FAILED,
+} starter_aquarium_ai_feedback_t;
 typedef struct {unsigned source; char id[65], name[65], wx_app_id[65], wx_model_id[65]; bool has_remark;} starter_product_contact_t;
 typedef struct {char *text; size_t length; uint32_t generation, request_tag, command; int type; bool flag;} runtime_event_t;
 enum {STARTER_AQUARIUM_OPEN, STARTER_AQUARIUM_VISIT, STARTER_AQUARIUM_CLOSE,
@@ -67,6 +73,8 @@ static aquarium_t s_aqua;
 static aquarium_view_t s_aqua_view;
 static unsigned s_aqua_seen_next, s_aqua_offer_sequence, s_aqua_offer_page;
 static atomic_uint s_aqua_page, s_call_cleanup_result;
+static atomic_uint s_aqua_ai_owner;
+static atomic_int s_aqua_ai_feedback;
 static char s_aqua_seen_rooms[8][65];
 static bool s_aqua_open, s_aqua_visible, s_aqua_saved_mute, s_aqua_mic_owned;
 static uint32_t s_aqua_contacts_due, s_aqua_contact_verified, s_aqua_clock_due;
@@ -94,7 +102,7 @@ static xiaotai_ota_notification_t s_ota_notification;
 static const char s_device_id[] = "local-A";
 static int64_t clock_ms;
 static uint64_t wall_ms;
-static bool mqtt_connected = true, ringing, ready = true, muted;
+static bool mqtt_connected = true, ringing, ready = true, muted, h5_allowed;
 static uint32_t captured_wake;
 static runtime_event_t queued_ai;
 static int dialed, ai_requested, answered, rejected, cancelled, hungup;
@@ -105,6 +113,9 @@ static void *s_product_mutex = &s_product_mutex;
 static struct {
     unsigned contact_count;
     starter_product_contact_t contacts[2];
+    bool caption_is_ai, caption_final;
+    uint32_t caption_sequence, caption_generation;
+    char subtitle[STARTER_AI_SUBTITLE_SIZE], emotion[16];
 } s_product_snapshot = {.contact_count=1, .contacts={{.id="remote-B", .name="B"}}};
 
 static int64_t now_ms(void) { return clock_ms; }
@@ -121,7 +132,7 @@ static bool starter_tirtc_started(void) { return true; }
 static bool starter_tirtc_connected(void) { return false; }
 static void starter_tirtc_expect_call(uint32_t gen) {}
 static int starter_tirtc_disconnect(void) { return 0; }
-static void starter_tirtc_accept_h5(bool enabled) {}
+static void starter_tirtc_accept_h5(bool enabled) { h5_allowed = enabled; }
 static int starter_tirtc_send_command(int c, const char *d, size_t n) { return 0; }
 static int starter_tirtc_call_connect(const char *p, const char *t, uint32_t g) { return 0; }
 static void starter_media_stop(void) {}
@@ -142,7 +153,12 @@ static void product_set_call_result(const char *msg) {}
 static void product_set_ai_start_pending(bool pending, const char *msg) {}
 static void product_set_phase(unsigned phase) {}
 static void product_set_room(unsigned phase, const char *msg) {}
-static void product_snapshot_reset(void) {}
+static void product_snapshot_reset(void)
+{
+    s_product_snapshot.caption_sequence = s_product_snapshot.caption_generation = 0;
+    s_product_snapshot.subtitle[0] = '\0';
+}
+static bool supported_emotion(const char *emotion) { return false; }
 static void publish_state(void) {}
 static void diagnostic_event(const char *msg, int value) {}
 static void xiaotai_ai_end_drain_cancel(int *drain) {}
@@ -168,11 +184,11 @@ static void maybe_activate_outgoing_device_call(const char *source) {}
 static bool call_video_for_request(const char *media, bool wx) { return false; }
 static bool xiaotai_voip_room_uses_video(const char *media) { return false; }
 static bool queue_event(const runtime_event_t *event) {
-    if (event->type==EVENT_AI_START) queued_ai=*event;
+    if (event->type==EVENT_AI_START || event->type==EVENT_AI_STOP) queued_ai=*event;
     return true;
 }
 static void dial_first_contact(void) { assert(false); }
-static void end_ai_session(void) { assert(false); }
+static bool aqua_ai_running(void);
 static void aqua_checkpoint(uint32_t now) {}
 static int record_http(const char *path, const char *body) {
     if (body) snprintf(last_body, sizeof(last_body), "%s", body);
@@ -228,6 +244,9 @@ static void fresh(bool tank) {
     wall_ms=0;
     captured_wake=0;
     muted=false;
+    ready=true;
+    s_aqua_ai_owner=0;
+    s_aqua_ai_feedback=STARTER_AQUARIUM_AI_NONE;
     s_aqua_saved_mute=false;
     dialed=ai_requested=answered=rejected=cancelled=hungup=0;
     memset(s_aqua_seen_rooms,0,sizeof(s_aqua_seen_rooms));
@@ -297,6 +316,62 @@ static int reverse_dial(aquarium_call_action_t action, const char *peer, const c
 
 int main(void) {
     fresh(true);
+    assert(starter_runtime_aquarium_ai_start() == ESP_OK && queued_ai.flag);
+    starter_runtime_aquarium_foreground(false);
+    starter_runtime_aquarium_foreground(true);
+    begin_aquarium_ai(&queued_ai);
+    assert(!ai_requested && session_state() == STARTER_RUNTIME_WAITING);
+    assert(starter_runtime_aquarium_ai_start() == ESP_OK);
+    muted = true;
+    begin_aquarium_ai(&queued_ai);
+    assert(!ai_requested && starter_runtime_aquarium_ai_feedback() == STARTER_AQUARIUM_AI_MUTED);
+    muted = false;
+    ready = false;
+    begin_aquarium_ai(&queued_ai);
+    assert(!ai_requested && starter_runtime_aquarium_ai_feedback() == STARTER_AQUARIUM_AI_UNAVAILABLE);
+    ready = true;
+    assert(xiaotai_runtime_offer_incoming(&s_session, XIAOTAI_OWNER_DEVICE_CALL, clock_ms, 1000));
+    begin_aquarium_ai(&queued_ai);
+    assert(!ai_requested && starter_runtime_aquarium_ai_feedback() == STARTER_AQUARIUM_AI_BUSY);
+    assert(xiaotai_runtime_cancel_incoming(&s_session, NULL));
+    begin_aquarium_ai(&queued_ai);
+    begin_aquarium_ai(&queued_ai);
+    unsigned aquarium_ai_generation = starter_runtime_aquarium_ai_owner();
+    assert(aquarium_ai_generation && ai_requested == 1 && !h5_allowed && s_aqua_open);
+    aqua_tick(clock_ms);
+    assert(s_aqua_visible && !h5_allowed && s_aqua_view.phase == AQUARIUM_HOME);
+    assert(xiaotai_runtime_connected(&s_session, aquarium_ai_generation));
+    assert(xiaotai_runtime_media_started(&s_session, aquarium_ai_generation));
+    uint32_t sequence = 0;
+    char subtitle[STARTER_AI_SUBTITLE_SIZE];
+    product_set_caption(false, false, "你好", false, NULL);
+    assert(!starter_runtime_aquarium_caption(aquarium_ai_generation + 1, &sequence, subtitle));
+    assert(starter_runtime_aquarium_caption(aquarium_ai_generation, &sequence, subtitle));
+    assert(!strcmp(subtitle, "你：你好"));
+    assert(!starter_runtime_aquarium_caption(aquarium_ai_generation, &sequence, subtitle));
+    char long_reply[256] = "";
+    for (unsigned i = 0; i < 80; ++i) strcat(long_reply, "鱼");
+    product_set_caption(true, true, long_reply, false, NULL);
+    assert(starter_runtime_aquarium_caption(aquarium_ai_generation, &sequence, subtitle));
+    assert(strlen(subtitle) == 191 && !strcmp(subtitle + 188, "鱼"));
+    product_set_caption(true, true, "", false, NULL);
+    assert(starter_runtime_aquarium_caption(aquarium_ai_generation, &sequence, subtitle) && !subtitle[0]);
+    assert(starter_runtime_aquarium_ai_stop(aquarium_ai_generation + 1) == ESP_OK);
+    end_aquarium_ai(&queued_ai);
+    assert(session_state() == STARTER_RUNTIME_AI_ACTIVE);
+    assert(starter_runtime_aquarium_ai_stop(aquarium_ai_generation) == ESP_OK);
+    end_aquarium_ai(&queued_ai);
+    assert(session_state() == STARTER_RUNTIME_WAITING && s_aqua_open && !h5_allowed);
+    sequence = 0;
+    assert(!starter_runtime_aquarium_caption(aquarium_ai_generation, &sequence, subtitle));
+    assert(starter_runtime_aquarium_ai_start() == ESP_OK);
+    begin_aquarium_ai(&queued_ai);
+    assert(ai_requested == 2 && starter_runtime_aquarium_ai_owner() != aquarium_ai_generation);
+    finish_session(ESP_ERR_TIMEOUT);
+    assert(starter_runtime_aquarium_ai_feedback() == STARTER_AQUARIUM_AI_FAILED && s_aqua_open);
+    seen("aquarium click intents survive normal start, failures, stale stop, retry and session finish");
+
+    fresh(true);
     incoming("standard-call", "remote-B", s_aqua_page, clock_ms);
     assert(ringing && session_incoming_pending());
     assert(s_aqua.phase == AQUARIUM_HOME && !ui_approval() && !answered);
@@ -337,7 +412,7 @@ int main(void) {
     unsigned outgoing=request(false);
     aquarium_return(&s_aqua);
     assert(!cancelled && !hungup && !s_call_room_id[0] && !s_call_cleanup_room[0]);
-    s_page=PAGE_AI_CHAT; render_page(); begin_ai_session(0);
+    s_page=PAGE_AI_CHAT; render_page(); begin_ai_session(0, false);
     assert(ai_requested==1 && session_state()==XIAOTAI_STATE_AI_CONNECTING && session_generation()!=outgoing);
     dial_reply("room-out",outgoing);
     assert(!s_call_room_id[0] && !s_call_cleanup_room[0] && !ui_approval());
@@ -384,14 +459,14 @@ int main(void) {
 
     fresh(true);
     assert(starter_runtime_ai_start_from_wake(37)==ESP_OK && queued_ai.generation==37);
-    begin_ai_session(queued_ai.generation);
+    begin_ai_session(queued_ai.generation, false);
     assert(captured_wake==37 && ai_requested==1 && !s_aqua_open && s_aqua_page==2);
     assert(!ui_approval() && s_page==PAGE_AI_CHAT);
     seen("wake event carries acoustic preroll token and leaves the aquarium");
 
     fresh(true);
     muted=true;
-    begin_ai_session(0);
+    begin_ai_session(0, false);
     assert(!ai_requested && s_aqua_page==1 && s_aqua_open);
     seen("rejected muted AI start leaves current aquarium open");
 
@@ -452,7 +527,7 @@ int main(void) {
     seen("30 s local queue age, terminal-before-incoming and old trusted timestamp guard");
 
     fresh(false);
-    begin_ai_session(0);
+    begin_ai_session(0, false);
     incoming("ordinary-room","remote-B",0,100);
     assert(ringing && !ui_approval() && !answered && session_state()==XIAOTAI_STATE_AI_CONNECTING);
     accept_call();

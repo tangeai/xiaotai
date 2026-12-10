@@ -213,6 +213,14 @@ static void aqua_leave_for_ai(void)
     aqua_publish();
 }
 
+static bool aqua_ai_running(void)
+{
+    const uint32_t owner = atomic_load(&s_aqua_ai_owner);
+    return owner && owner == session_generation() &&
+        (session_state() == STARTER_RUNTIME_AI_CONNECTING ||
+         session_state() == STARTER_RUNTIME_AI_ACTIVE);
+}
+
 static void aqua_exit_for_video_call(void)
 {
     starter_runtime_aquarium_foreground(false);
@@ -571,7 +579,8 @@ static void aqua_tick(uint32_t now)
     if (s_aqua_open && s_aqua.phase==AQUARIUM_HOME &&
         session_state()!=STARTER_RUNTIME_WAITING &&
         session_state()!=STARTER_RUNTIME_CALL_CONNECTING &&
-        session_state()!=STARTER_RUNTIME_CALL_ACTIVE && !session_incoming_pending()) {
+        session_state()!=STARTER_RUNTIME_CALL_ACTIVE && !session_incoming_pending() &&
+        !aqua_ai_running()) {
         s_aqua_open=false;starter_media_set_microphone_muted(s_aqua_saved_mute);
     }
     if (s_aqua_open) {

@@ -116,7 +116,7 @@ static bool queue_event(const runtime_event_t *e){queued=*e;return true;}
               function(source,'begin_ai_session') + r'''
 int main(void){
  assert(starter_runtime_ai_start_from_wake(42)==0 && queued.type==EVENT_AI_START);
- begin_ai_session(queued.generation);
+ begin_ai_session(queued.generation, false);
  assert(requests==1 && state==2 && ack_pending);
  return 0;
 }

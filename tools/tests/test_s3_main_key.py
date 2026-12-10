@@ -218,7 +218,7 @@ static bool session_incoming_pending(void){return pending;}
 static starter_runtime_status_t starter_runtime_status(void){return (starter_runtime_status_t){state};}
 static int starter_runtime_ai_start(void){starts++;return 0;}
 static int starter_runtime_ai_stop(void){ends++;return 0;}
-static void begin_ai_session(uint32_t token){assert(token==0);starts++;}
+static void begin_ai_session(uint32_t token, bool aquarium){assert(token==0 && !aquarium);starts++;}
 static void end_ai_session(void){ends++;}
 static void accept_call(void){accepts++;}
 static void reject_or_hangup_call(bool reject){if(reject)rejects++;else hangups++;}

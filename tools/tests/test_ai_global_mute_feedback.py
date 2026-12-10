@@ -49,7 +49,7 @@ static int enqueue_simple(int event,const char *action){queued=event;return ESP_
 ''' + function(source, 'starter_runtime_ai_start') + start + r'''
 static void request(void){
  assert(starter_runtime_ai_start()==ESP_OK && queued==EVENT_AI_START);
- begin_ai_session(0);
+ begin_ai_session(0, false);
 }
 int main(void){
  int states[]={STARTER_RUNTIME_WAITING,STARTER_RUNTIME_H5_ACTIVE,STARTER_RUNTIME_ROOM_ACTIVE};

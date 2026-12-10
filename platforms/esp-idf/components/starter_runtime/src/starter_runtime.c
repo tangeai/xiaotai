@@ -227,7 +227,7 @@ typedef struct {
 } voip_connect_request_t;
 
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
-static atomic_uint s_script_key,s_script_ai_owner;
+static atomic_uint s_script_key;
 #endif
 static const char *TAG = "starter_runtime";
 static QueueHandle_t s_queue;
@@ -260,6 +260,8 @@ static uint32_t s_aqua_offer_sequence;
 static uint32_t s_aqua_outgoing_sequence;
 #endif
 static atomic_uint s_aqua_page;
+static atomic_uint s_aqua_ai_owner;
+static atomic_int s_aqua_ai_feedback;
 static uint32_t s_aqua_offer_page;
 static void aqua_cancel_pending(void);
 static void aqua_remember_room(const char *room);
@@ -273,6 +275,7 @@ static void aqua_transport_initialize(void);
 static void aqua_init(void);
 #endif
 static void aqua_tick(uint32_t now);
+static bool aqua_ai_running(void);
 static bool aqua_action(const runtime_event_t *event);
 #if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
 enum {AQUA_SCRIPT_COMMAND = 0x18001U};
@@ -614,12 +617,29 @@ static void product_set_caption(bool is_ai,
     }
     s_product_snapshot.caption_is_ai = is_ai;
     s_product_snapshot.caption_final = final;
+#ifdef CONFIG_STARTER_AQUARIUM
+    const bool aquarium_ai = aqua_ai_running();
+    if (aquarium_ai) {
+        s_product_snapshot.caption_generation = atomic_load(&s_aqua_ai_owner);
+        if (++s_product_snapshot.caption_sequence == 0U) ++s_product_snapshot.caption_sequence;
+    }
+#endif
     if (!append) {
+        const char *prefix = is_ai ? "AI：" : "你：";
+        size_t length = strlen(text);
+#ifdef CONFIG_STARTER_AQUARIUM
+        if (aquarium_ai) {
+            if (!length) prefix = "";
+            size_t limit = sizeof(s_product_snapshot.subtitle) - strlen(prefix) - 1U;
+            if (length > limit) {
+                length = limit;
+                while (length && ((unsigned char)text[length] & 0xc0U) == 0x80U) --length;
+            }
+        }
+#endif
         (void)snprintf(s_product_snapshot.subtitle,
                        sizeof(s_product_snapshot.subtitle),
-                       "%s%s",
-                       is_ai ? "AI：" : "你：",
-                       text);
+                       "%s%.*s", prefix, (int)length, text);
     } else {
         size_t used = strlen(s_product_snapshot.subtitle);
         if (used < sizeof(s_product_snapshot.subtitle) - 1U) {
@@ -859,6 +879,8 @@ static void finish_session(int error)
     bool keep_pending_call = session_incoming_pending();
     log_device_call_audio();
 #ifdef CONFIG_STARTER_AQUARIUM
+    if (error != 0 && aqua_ai_running())
+        atomic_store(&s_aqua_ai_feedback, STARTER_AQUARIUM_AI_FAILED);
     if (!keep_pending_call) aquarium_cancelled(&s_aqua,s_aqua.peer,s_aqua.visit);
 #endif
     uint32_t generation = session_generation();
@@ -870,7 +892,11 @@ static void finish_session(int error)
     /* Also invalidates pending external requests / inbound call expectations.
      * No established handle is normal while cancelling a connecting session. */
     (void)starter_tirtc_disconnect();
+#ifdef CONFIG_STARTER_AQUARIUM
+    starter_tirtc_accept_h5(!s_aqua_open);
+#else
     starter_tirtc_accept_h5(true);
+#endif
     s_connection_generation = 0;
     if (s_session.owner != XIAOTAI_OWNER_NONE) {
         (void)xiaotai_runtime_finish(&s_session, generation);
@@ -2127,7 +2153,7 @@ static void reject_or_hangup_call(bool reject)
 #endif
 #endif
 
-static void begin_ai_session(uint32_t wake_token)
+static void begin_ai_session(uint32_t wake_token, bool keep_aquarium)
 {
     /*
      * AI 优先于 H5：先关闭 H5 入站门禁并结束当前媒体/连接，再开启新会话代次。
@@ -2157,6 +2183,8 @@ static void begin_ai_session(uint32_t wake_token)
         return;
     }
     if (!platform_ready || !tirtc_ready) {
+        /* The aquarium reports its own result and retries only on a new tap. */
+        if (keep_aquarium) return;
         ESP_LOGI(TAG,
                  "AI start waiting: platform_ready=%d tirtc_ready=%d microphone_muted=%d",
                  platform_ready ? 1 : 0, tirtc_ready ? 1 : 0,
@@ -2193,13 +2221,21 @@ static void begin_ai_session(uint32_t wake_token)
         (void)starter_tirtc_disconnect();
     }
 #ifdef CONFIG_STARTER_AQUARIUM
-    aqua_leave_for_ai();
+    if (!keep_aquarium) {
+        atomic_store(&s_aqua_ai_owner, 0U);
+        aqua_leave_for_ai();
+    }
+#else
+    (void)keep_aquarium;
 #endif
     s_connection_generation = 0;
     if (!xiaotai_runtime_begin(&s_session, XIAOTAI_OWNER_AI, false)) {
         starter_media_cancel_ai_preroll(wake_token);
         return;
     }
+#ifdef CONFIG_STARTER_AQUARIUM
+    if (keep_aquarium) atomic_store(&s_aqua_ai_owner, session_generation());
+#endif
     arm_session_timeout(AI_REQUEST_TIMEOUT_MS);
     atomic_store_explicit(&s_last_error, 0, memory_order_release);
     product_snapshot_reset();
@@ -2226,6 +2262,36 @@ static void begin_ai_session(uint32_t wake_token)
     }
 }
 
+#ifdef CONFIG_STARTER_AQUARIUM
+static void begin_aquarium_ai(const runtime_event_t *event)
+{
+    const unsigned page = atomic_load(&s_aqua_page);
+    if (!(page & 1U) || page != event->request_tag) return;
+    if (aqua_ai_running()) return;
+
+    starter_aquarium_ai_feedback_t feedback = STARTER_AQUARIUM_AI_NONE;
+    if (!s_aqua_open || s_aqua.phase != AQUARIUM_HOME || session_incoming_pending() ||
+        session_state() != STARTER_RUNTIME_WAITING || s_room_page_active ||
+        s_ai_start_pending) {
+        feedback = STARTER_AQUARIUM_AI_BUSY;
+    } else if (starter_media_status().microphone_muted) {
+        feedback = STARTER_AQUARIUM_AI_MUTED;
+    } else if (!platform_client_ready() || !starter_tirtc_started()) {
+        feedback = STARTER_AQUARIUM_AI_UNAVAILABLE;
+    }
+    atomic_store(&s_aqua_ai_feedback, feedback);
+    if (feedback != STARTER_AQUARIUM_AI_NONE) {
+        ESP_LOGW(TAG, "aquarium AI start rejected: feedback=%d state=%s",
+                 (int)feedback, starter_runtime_state_name(session_state()));
+        return;
+    }
+
+    begin_ai_session(0U, true);
+    if (!aqua_ai_running())
+        atomic_store(&s_aqua_ai_feedback, STARTER_AQUARIUM_AI_FAILED);
+}
+#endif
+
 static void retry_pending_ai_start(int64_t current_ms)
 {
     if (!s_ai_start_pending) return;
@@ -2248,7 +2314,7 @@ static void retry_pending_ai_start(int64_t current_ms)
     if (platform_client_ready() && starter_tirtc_started()) {
         ESP_LOGI(TAG, "AI readiness reached; starting pending manual request");
         s_ai_start_pending = false;
-        begin_ai_session(0U);
+        begin_ai_session(0U, false);
     }
 }
 
@@ -3342,10 +3408,18 @@ static void handle_ai_command(const runtime_event_t *event)
                     bool is_ai = caption_type->valueint == 1;
                     bool is_final = cJSON_IsBool(final) && cJSON_IsTrue(final);
                     bool append = cJSON_IsNumber(mode) && mode->valueint == 1;
+                    const char *caption_text = text->valuestring;
+#ifdef CONFIG_STARTER_AQUARIUM
+                    if (aqua_ai_running()) {
+                        /* The AI view already merges deltas by speaker and utterance. */
+                        caption_text = s_ai_view.caption;
+                        append = false;
+                    }
+#endif
                     if (is_final) diagnostic_event(is_ai ? "AI caption final" : "ASR caption final", 0);
                     product_set_caption(is_ai,
                                         is_final,
-                                        text->valuestring,
+                                        caption_text,
                                         append,
                                         cJSON_IsString(emotion) ? emotion->valuestring : NULL);
                     product_set_phase(is_ai ? STARTER_AI_UI_SPEAKING :
@@ -3455,6 +3529,14 @@ static void end_ai_session(void)
     }
     finish_session(0);
 }
+
+#ifdef CONFIG_STARTER_AQUARIUM
+static void end_aquarium_ai(const runtime_event_t *event)
+{
+    if (aqua_ai_running() && event->generation == session_generation() &&
+        event->request_tag == atomic_load(&s_aqua_page)) end_ai_session();
+}
+#endif
 
 static void handle_platform_signal(const runtime_event_t *event)
 {
@@ -4376,7 +4458,7 @@ static void handle_main_key(bool double_click)
                state == STARTER_RUNTIME_AI_ACTIVE) {
         end_ai_session();
     } else {
-        begin_ai_session(0);
+        begin_ai_session(0, false);
     }
 }
 
@@ -4484,18 +4566,13 @@ static void runtime_task(void *argument)
                 }
                 break;
             case EVENT_AI_START:
-#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+#ifdef CONFIG_STARTER_AQUARIUM
                 if (event.flag) {
-                    if (!s_aqua_open || s_aqua.phase!=AQUARIUM_HOME || session_incoming_pending() ||
-                        session_state()!=STARTER_RUNTIME_WAITING || !platform_client_ready() ||
-                        !starter_tirtc_started()) break;
-                    begin_ai_session(0);
-                    if (session_state()==STARTER_RUNTIME_AI_CONNECTING)
-                        atomic_store(&s_script_ai_owner,session_generation());
+                    begin_aquarium_ai(&event);
                     break;
                 }
 #endif
-                begin_ai_session(event.generation);
+                begin_ai_session(event.generation, false);
                 break;
             case EVENT_MAIN_KEY:
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
@@ -4504,11 +4581,11 @@ static void runtime_task(void *argument)
                 handle_main_key(event.flag);
                 break;
             case EVENT_AI_STOP:
-#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
-                if (event.generation && (event.generation!=session_generation() ||
-                    event.generation!=atomic_load(&s_script_ai_owner) ||
-                    (session_state()!=STARTER_RUNTIME_AI_ACTIVE &&
-                     session_state()!=STARTER_RUNTIME_AI_CONNECTING))) break;
+#ifdef CONFIG_STARTER_AQUARIUM
+                if (event.generation) {
+                    end_aquarium_ai(&event);
+                    break;
+                }
 #endif
                 s_ai_start_pending = false;
                 s_ai_ready_deadline_ms = 0;
@@ -4552,7 +4629,8 @@ static void runtime_task(void *argument)
                     break;
                 }
 #endif
-                (void)aqua_action(&event);
+                if (aqua_action(&event) && event.command == STARTER_AQUARIUM_OPEN)
+                    atomic_store(&s_aqua_ai_feedback, STARTER_AQUARIUM_AI_NONE);
                 break;
 #endif
             case EVENT_CALL_DIAL:
@@ -4796,24 +4874,54 @@ esp_err_t starter_runtime_ai_stop(void)
     return enqueue_simple(EVENT_AI_STOP, __func__);
 }
 
-#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
-uint32_t starter_runtime_script_ai_owner(void)
+#ifdef CONFIG_STARTER_AQUARIUM
+uint32_t starter_runtime_aquarium_ai_owner(void)
 {
-    return atomic_load(&s_script_ai_owner);
+    return atomic_load(&s_aqua_ai_owner);
 }
 
-esp_err_t starter_runtime_script_ai_start(void)
+starter_aquarium_ai_feedback_t starter_runtime_aquarium_ai_feedback(void)
 {
-    const runtime_event_t event={.type=EVENT_AI_START,.flag=true};
-    return queue_event(&event)?ESP_OK:ESP_ERR_TIMEOUT;
+    return atomic_load(&s_aqua_ai_feedback);
 }
 
-esp_err_t starter_runtime_script_ai_stop(uint32_t generation)
+esp_err_t starter_runtime_aquarium_ai_start(void)
+{
+    const unsigned page = atomic_load(&s_aqua_page);
+    if (!(page & 1U)) return ESP_ERR_INVALID_STATE;
+    const runtime_event_t event = {.type = EVENT_AI_START, .flag = true, .request_tag = page};
+    return queue_event(&event) ? ESP_OK : ESP_ERR_TIMEOUT;
+}
+
+esp_err_t starter_runtime_aquarium_ai_stop(uint32_t generation)
 {
     if (!generation) return ESP_ERR_INVALID_ARG;
-    const runtime_event_t event={.type=EVENT_AI_STOP,.generation=generation};
-    return queue_event(&event)?ESP_OK:ESP_ERR_TIMEOUT;
+    const unsigned page = atomic_load(&s_aqua_page);
+    if (!(page & 1U)) return ESP_ERR_INVALID_STATE;
+    const runtime_event_t event = {.type = EVENT_AI_STOP, .generation = generation, .request_tag = page};
+    return queue_event(&event) ? ESP_OK : ESP_ERR_TIMEOUT;
 }
+
+bool starter_runtime_aquarium_caption(uint32_t generation, uint32_t *sequence,
+                                      char text[STARTER_AI_SUBTITLE_SIZE])
+{
+    if (!generation || s_product_mutex == NULL || xSemaphoreTake(s_product_mutex, 0) != pdTRUE)
+        return false;
+    const bool changed = s_product_snapshot.caption_generation == generation &&
+        s_product_snapshot.caption_sequence != *sequence;
+    if (changed) {
+        *sequence = s_product_snapshot.caption_sequence;
+        memcpy(text, s_product_snapshot.subtitle, sizeof(s_product_snapshot.subtitle));
+    }
+    xSemaphoreGive(s_product_mutex);
+    return changed;
+}
+#endif
+
+#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+uint32_t starter_runtime_script_ai_owner(void) { return starter_runtime_aquarium_ai_owner(); }
+esp_err_t starter_runtime_script_ai_start(void) { return starter_runtime_aquarium_ai_start(); }
+esp_err_t starter_runtime_script_ai_stop(uint32_t generation) { return starter_runtime_aquarium_ai_stop(generation); }
 
 unsigned starter_runtime_take_script_key(void)
 {
