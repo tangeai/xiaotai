@@ -2,9 +2,11 @@
 
 [中文](downloads.md) · [English](downloads.en.md)
 
-**v2.1.4** 提供 CoreS3-Lite 和立创实战派 ESP32-S3 原生鱼缸的手动下载，发布整片待实板复测。其余三板继续使用 **v2.1.3**。
+**v2.1.5** 提供 CoreS3-Lite 和立创·实战派 ESP32-S3 的 Lua 鱼缸完整镜像。其余三板继续使用 **v2.1.3**。
 
-[v2.1.4 发布说明与 SHA-256](https://github.com/tangeai/xiaotai/releases/tag/v2.1.4) · [v2.1.3 五板发行](https://github.com/tangeai/xiaotai/releases/tag/v2.1.3) · [发布规范](development/release-policy.md)
+[v2.1.5 发布说明、实板验收与 SHA-256](https://github.com/tangeai/xiaotai/releases/tag/v2.1.5)
+
+[v2.1.4 历史发行](https://github.com/tangeai/xiaotai/releases/tag/v2.1.4) · [v2.1.3 五板发行](https://github.com/tangeai/xiaotai/releases/tag/v2.1.3) · [发布规范](development/release-policy.md)
 
 在电脑上用 Chrome 或 Edge 打开[小钛网页烧录工具](https://xiaotai.chat/web-flasher/)。以各板条目为准，在烧录工具里选相同板型和版本的 **小钛固件**。若在线目录缺少对应版本，下载与板型、屏幕匹配的完整镜像，再用 **本地 BIN** 打开。OTA 版本由平台单独提供。
 
@@ -36,7 +38,7 @@ ESP32 镜像以 `_merged.bin` 结尾，BK7258 镜像以 `_all-app.bin` 结尾，
 
 | 变体 | 内嵌固件版本 | 完整烧录 BIN |
 |---|---|---|
-| V1.0.1 / N16R8 / ST7789 | `2.1.4+build.133` | [v2.1.4_lckfb-esp32s3_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v2.1.4/v2.1.4_lckfb-esp32s3_merged.bin) |
+| V1.0.1 / N16R8 / ST7789 | `2.1.5+build.167` | [v2.1.5_lckfb-esp32s3_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v2.1.5/v2.1.5_lckfb-esp32s3_merged.bin) |
 
 [烧录步骤与开发板指南](boards/lckfb-esp32s3/README.md)
 
@@ -68,7 +70,7 @@ M5Stack CoreS3-Lite / M5Stack CoreS3-Lite
 
 | 变体 | 内嵌固件版本 | 完整烧录 BIN |
 |---|---|---|
-| ILI9342C | `2.1.4+build.283` | [v2.1.4_m5stack-cores3-lite_ili9342c_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v2.1.4/v2.1.4_m5stack-cores3-lite_ili9342c_merged.bin) |
+| ILI9342C | `2.1.5+build.308` | [v2.1.5_m5stack-cores3-lite_ili9342c_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v2.1.5/v2.1.5_m5stack-cores3-lite_ili9342c_merged.bin) |
 
 [烧录步骤与开发板指南](boards/m5stack-cores3-lite/README.md)
 
