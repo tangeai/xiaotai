@@ -234,6 +234,10 @@ bool xiaotai_ai_view_apply(xiaotai_ai_view_t *view, const char *json,
         if (type == 1) view->emotion_tag_pending_caption = false;
         bool append = same_group && cJSON_IsNumber(mode) &&
                       mode->valueint == 1;
+        if (!same_group || (view->caption_final && !append &&
+                            (!cJSON_IsTrue(final) || strcmp(value->valuestring, view->caption)))) {
+            if (++view->caption_segment == 0) ++view->caption_segment;
+        }
         caption_copy(view->caption, sizeof(view->caption),
                      value->valuestring, append);
         view->caption_type = type;

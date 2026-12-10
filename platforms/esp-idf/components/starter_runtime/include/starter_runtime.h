@@ -48,7 +48,7 @@ esp_err_t starter_runtime_aquarium_ai_stop(uint32_t generation);
 uint32_t starter_runtime_aquarium_ai_owner(void);
 starter_aquarium_ai_feedback_t starter_runtime_aquarium_ai_feedback(void);
 /** Nonblocking read. False leaves the caller's cursor and text unchanged. */
-bool starter_runtime_aquarium_caption(uint32_t generation, uint32_t *sequence,
+bool starter_runtime_aquarium_caption(uint32_t generation, uint32_t *sequence, uint32_t *segment,
                                       char text[STARTER_AI_SUBTITLE_SIZE]);
 #if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
 bool starter_runtime_aquarium_script_read(uint32_t generation, const char id[6], int32_t *value);
@@ -160,7 +160,7 @@ typedef struct {
     bool caption_final;
     char subtitle[STARTER_AI_SUBTITLE_SIZE];
 #ifdef CONFIG_STARTER_AQUARIUM
-    uint32_t caption_sequence, caption_generation;
+    uint32_t caption_sequence, caption_generation, caption_segment;
 #endif
     char emotion[16];
     bool emotion_tag_present;

@@ -609,7 +609,8 @@ static void product_set_caption(bool is_ai,
                                 bool final,
                                 const char *text,
                                 bool append,
-                                const char *emotion)
+                                const char *emotion,
+                                uint32_t segment)
 {
     if (text == NULL || s_product_mutex == NULL ||
         xSemaphoreTake(s_product_mutex, pdMS_TO_TICKS(50)) != pdTRUE) {
@@ -621,8 +622,11 @@ static void product_set_caption(bool is_ai,
     const bool aquarium_ai = aqua_ai_running();
     if (aquarium_ai) {
         s_product_snapshot.caption_generation = atomic_load(&s_aqua_ai_owner);
+        s_product_snapshot.caption_segment = segment;
         if (++s_product_snapshot.caption_sequence == 0U) ++s_product_snapshot.caption_sequence;
     }
+#else
+    (void)segment;
 #endif
     if (!append) {
         const char *prefix = is_ai ? "AI：" : "你：";
@@ -3421,7 +3425,8 @@ static void handle_ai_command(const runtime_event_t *event)
                                         is_final,
                                         caption_text,
                                         append,
-                                        cJSON_IsString(emotion) ? emotion->valuestring : NULL);
+                                        cJSON_IsString(emotion) ? emotion->valuestring : NULL,
+                                        s_ai_view.caption_segment);
                     product_set_phase(is_ai ? STARTER_AI_UI_SPEAKING :
                                       (is_final ? STARTER_AI_UI_THINKING :
                                                   STARTER_AI_UI_LISTENING));
@@ -3485,7 +3490,7 @@ static void handle_ai_command(const runtime_event_t *event)
                                                       ? "ambiguous" : "not_found",
                                                   feedback);
                     }
-                    product_set_caption(true, true, feedback, false, "confused");
+                    product_set_caption(true, true, feedback, false, "confused", 0);
                     product_set_phase(STARTER_AI_UI_LISTENING);
                     ESP_LOGW(TAG,
                              "AI call intent rejected by local contacts: match=%d",
@@ -4902,7 +4907,7 @@ esp_err_t starter_runtime_aquarium_ai_stop(uint32_t generation)
     return queue_event(&event) ? ESP_OK : ESP_ERR_TIMEOUT;
 }
 
-bool starter_runtime_aquarium_caption(uint32_t generation, uint32_t *sequence,
+bool starter_runtime_aquarium_caption(uint32_t generation, uint32_t *sequence, uint32_t *segment,
                                       char text[STARTER_AI_SUBTITLE_SIZE])
 {
     if (!generation || s_product_mutex == NULL || xSemaphoreTake(s_product_mutex, 0) != pdTRUE)
@@ -4911,6 +4916,7 @@ bool starter_runtime_aquarium_caption(uint32_t generation, uint32_t *sequence,
         s_product_snapshot.caption_sequence != *sequence;
     if (changed) {
         *sequence = s_product_snapshot.caption_sequence;
+        *segment = s_product_snapshot.caption_segment;
         memcpy(text, s_product_snapshot.subtitle, sizeof(s_product_snapshot.subtitle));
     }
     xSemaphoreGive(s_product_mutex);

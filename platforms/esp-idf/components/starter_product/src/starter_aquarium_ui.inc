@@ -2,14 +2,34 @@
 #include "xiaotai_ai_feedback.h"
 
 static lv_obj_t *s_aqua_canvas, *s_aqua_popup, *s_aqua_mic, *s_aqua_contacts;
-static lv_obj_t *s_aqua_ai_button, *s_aqua_caption_window, *s_aqua_caption_label;
+enum {
+    AQUA_CAPTION_LINES = 3, AQUA_CAPTION_SLOTS = AQUA_CAPTION_LINES + 1,
+    AQUA_CAPTION_WIDTH = 288, AQUA_CAPTION_HOLD_MS = 2400, AQUA_CAPTION_ROW_MS = 375,
+};
+_Static_assert(STARTER_AI_SUBTITLE_SIZE <= UINT8_MAX + 1, "Caption line offsets are bytes");
+
+typedef struct {
+    char text[STARTER_AI_SUBTITLE_SIZE];
+    uint8_t ends[STARTER_AI_SUBTITLE_SIZE - 1];
+    uint8_t next, count;
+    uint32_t segment;
+} aqua_caption_text_t;
+
+typedef struct {
+    aqua_caption_text_t previous, current;
+    uint32_t row_segment[AQUA_CAPTION_SLOTS];
+    uint8_t row_line[AQUA_CAPTION_SLOTS];
+    unsigned first, count;
+    enum { AQUA_CAPTION_STILL, AQUA_CAPTION_ENTER, AQUA_CAPTION_EXIT } motion;
+    int64_t motion_ms, hold_until;
+    const char *notice;
+} aqua_caption_state_t;
+
+static lv_obj_t *s_aqua_ai_button, *s_aqua_caption_window;
+static lv_obj_t *s_aqua_caption_rows[AQUA_CAPTION_SLOTS];
+static aqua_caption_state_t s_aqua_caption;
 static bool s_aqua_ai_queue_error;
 static uint32_t s_aqua_caption_generation, s_aqua_caption_sequence;
-static int64_t s_aqua_caption_scroll_ms;
-static char s_aqua_caption_text[STARTER_AI_SUBTITLE_SIZE];
-static const char *s_aqua_caption_notice;
-static size_t s_aqua_caption_offset, s_aqua_caption_next;
-static unsigned s_aqua_caption_lines;
 #ifdef CONFIG_STARTER_AQUARIUM_LUA_ONLY
 static lv_obj_t *s_aqua_script_message;
 static bool s_aqua_script_failed;
@@ -1387,31 +1407,148 @@ static bool aqua_standard_decision(lv_event_t *event, product_action_t action)
     return true;
 }
 
-enum {
-    AQUA_CAPTION_LINES = 3, AQUA_CAPTION_WIDTH = 288,
-    AQUA_CAPTION_HOLD_MS = 2800, AQUA_CAPTION_EXIT_MS = 1300,
-};
-
-static size_t aqua_caption_set(const char *text)
+static void aqua_caption_clear(void)
 {
-    /* Use the same glyph widths and line stops as LVGL's label, so the next
-     * page starts at a complete code point even without spaces in Chinese. */
-    const lv_font_t *font = lv_obj_get_style_text_font(s_aqua_caption_label, LV_PART_MAIN);
-    const lv_coord_t spacing = lv_obj_get_style_text_letter_space(s_aqua_caption_label, LV_PART_MAIN);
-    size_t next = 0;
-    s_aqua_caption_lines = 0;
-    while (text[next] && s_aqua_caption_lines < AQUA_CAPTION_LINES) {
-        next += _lv_txt_get_next_line(text + next, font, spacing, AQUA_CAPTION_WIDTH, NULL, LV_TEXT_FLAG_NONE);
-        ++s_aqua_caption_lines;
+    while (s_aqua_caption.count) {
+        --s_aqua_caption.count;
+        set_object_visible(s_aqua_caption_rows[(s_aqua_caption.first + s_aqua_caption.count) %
+                                                AQUA_CAPTION_SLOTS], false);
     }
-    size_t length = next;
-    while (length && (text[length - 1] == '\n' || text[length - 1] == '\r')) --length;
-    char visible[STARTER_AI_SUBTITLE_SIZE];
-    memcpy(visible, text, length);
-    visible[length] = '\0';
-    if (strcmp(lv_label_get_text(s_aqua_caption_label), visible))
-        lv_label_set_text(s_aqua_caption_label, visible);
-    return text[next] ? next : 0;
+    s_aqua_caption = (aqua_caption_state_t){0};
+    set_object_visible(s_aqua_caption_window, false);
+}
+
+static void aqua_caption_layout(aqua_caption_text_t *layout, const char *text)
+{
+    const lv_obj_t *row = s_aqua_caption_rows[0];
+    const lv_font_t *font = lv_obj_get_style_text_font(row, LV_PART_MAIN);
+    const lv_coord_t spacing = lv_obj_get_style_text_letter_space(row, LV_PART_MAIN);
+    size_t end = 0;
+    layout->count = 0;
+    strcpy(layout->text, text);
+    while (text[end]) {
+        end += _lv_txt_get_next_line(text + end, font, spacing, AQUA_CAPTION_WIDTH,
+                                     NULL, LV_TEXT_FLAG_NONE);
+        layout->ends[layout->count++] = (uint8_t)end;
+    }
+}
+
+static void aqua_caption_set_row(unsigned slot, const aqua_caption_text_t *layout, unsigned line)
+{
+    const size_t start = line ? layout->ends[line - 1] : 0;
+    size_t end = layout->ends[line];
+    while (end > start && (layout->text[end - 1] == '\n' || layout->text[end - 1] == '\r')) --end;
+    char text[STARTER_AI_SUBTITLE_SIZE];
+    memcpy(text, layout->text + start, end - start);
+    text[end - start] = '\0';
+    lv_obj_t *row = s_aqua_caption_rows[slot];
+    if (strcmp(lv_label_get_text(row), text)) lv_label_set_text(row, text);
+}
+
+static void aqua_caption_push(aqua_caption_text_t *layout)
+{
+    const unsigned slot = (s_aqua_caption.first + s_aqua_caption.count++) % AQUA_CAPTION_SLOTS;
+    s_aqua_caption.row_segment[slot] = layout->segment;
+    s_aqua_caption.row_line[slot] = layout->next;
+    aqua_caption_set_row(slot, layout, layout->next++);
+    set_object_visible(s_aqua_caption_rows[slot], true);
+}
+
+static void aqua_caption_pop(void)
+{
+    set_object_visible(s_aqua_caption_rows[s_aqua_caption.first], false);
+    s_aqua_caption.first = (s_aqua_caption.first + 1) % AQUA_CAPTION_SLOTS;
+    --s_aqua_caption.count;
+}
+
+static void aqua_caption_update(uint32_t segment, const char *text, int64_t now)
+{
+    aqua_caption_text_t *current = &s_aqua_caption.current;
+    if (!*text) {
+        aqua_caption_clear();
+        return;
+    }
+    if (current->text[0] && current->segment == segment && !strcmp(current->text, text)) return;
+    if (s_aqua_caption.motion == AQUA_CAPTION_EXIT) {
+        /* A fresh update must never resurrect rows that already left the clip. */
+        const int64_t shifted = (now - s_aqua_caption.motion_ms) / AQUA_CAPTION_ROW_MS;
+        const int64_t expired = shifted - (AQUA_CAPTION_LINES - s_aqua_caption.count);
+        for (int64_t i = 0; i < expired && s_aqua_caption.count; ++i) aqua_caption_pop();
+        s_aqua_caption.motion = AQUA_CAPTION_STILL;
+    }
+
+    if (!current->text[0] || current->segment != segment) {
+        if (current->next < current->count) s_aqua_caption.previous = *current;
+        current->segment = segment;
+        current->next = 0;
+    } else if (!s_aqua_caption.count && current->next == current->count) {
+        current->next = 0;
+    }
+    if (strcmp(current->text, text)) aqua_caption_layout(current, text);
+    /* Reflow a streaming revision in place. The cursor includes clipped rows,
+     * so revisions cannot append a second copy of what's already played. */
+    while (s_aqua_caption.count) {
+        const unsigned slot = (s_aqua_caption.first + s_aqua_caption.count - 1) % AQUA_CAPTION_SLOTS;
+        if (s_aqua_caption.row_segment[slot] != segment ||
+            s_aqua_caption.row_line[slot] < current->count) break;
+        set_object_visible(s_aqua_caption_rows[slot], false);
+        --s_aqua_caption.count;
+        s_aqua_caption.motion = AQUA_CAPTION_STILL;
+    }
+    if (current->next > current->count) current->next = current->count;
+    for (unsigned i = 0; i < s_aqua_caption.count; ++i) {
+        const unsigned slot = (s_aqua_caption.first + i) % AQUA_CAPTION_SLOTS;
+        if (s_aqua_caption.row_segment[slot] == segment)
+            aqua_caption_set_row(slot, current, s_aqua_caption.row_line[slot]);
+    }
+    s_aqua_caption.hold_until = now + AQUA_CAPTION_HOLD_MS;
+}
+
+static void aqua_ai_set_visible(lv_obj_t *object, bool visible)
+{
+    if (lv_obj_has_flag(object, LV_OBJ_FLAG_HIDDEN) == visible)
+        set_object_visible(object, visible);
+}
+
+static void aqua_caption_tick(int64_t now)
+{
+    const lv_coord_t height = lv_font_get_line_height(product_ui_font());
+    int64_t elapsed = now - s_aqua_caption.motion_ms;
+    if (s_aqua_caption.motion == AQUA_CAPTION_ENTER && elapsed >= AQUA_CAPTION_ROW_MS) {
+        if (s_aqua_caption.count == AQUA_CAPTION_SLOTS) aqua_caption_pop();
+        s_aqua_caption.motion = AQUA_CAPTION_STILL;
+        s_aqua_caption.hold_until = now + AQUA_CAPTION_HOLD_MS;
+    }
+    if (s_aqua_caption.motion == AQUA_CAPTION_STILL && !s_aqua_caption.notice) {
+        aqua_caption_text_t *next = &s_aqua_caption.previous;
+        if (next->next == next->count) next = &s_aqua_caption.current;
+        if (next->next < next->count) {
+            aqua_caption_push(next);
+            s_aqua_caption.motion = AQUA_CAPTION_ENTER;
+            s_aqua_caption.motion_ms = now;
+        } else if (s_aqua_caption.count && now >= s_aqua_caption.hold_until) {
+            s_aqua_caption.motion = AQUA_CAPTION_EXIT;
+            s_aqua_caption.motion_ms = s_aqua_caption.hold_until;
+        }
+    }
+
+    elapsed = now - s_aqua_caption.motion_ms;
+    lv_coord_t y = (AQUA_CAPTION_LINES - (int)s_aqua_caption.count) * height;
+    if (s_aqua_caption.motion == AQUA_CAPTION_ENTER) {
+        y += height - (lv_coord_t)(elapsed * height / AQUA_CAPTION_ROW_MS);
+    } else if (s_aqua_caption.motion == AQUA_CAPTION_EXIT) {
+        if (elapsed >= AQUA_CAPTION_LINES * AQUA_CAPTION_ROW_MS) {
+            while (s_aqua_caption.count) aqua_caption_pop();
+            s_aqua_caption.motion = AQUA_CAPTION_STILL;
+        } else {
+            y -= (lv_coord_t)(elapsed * height / AQUA_CAPTION_ROW_MS);
+        }
+    }
+    for (unsigned i = 0; i < s_aqua_caption.count; ++i, y += height) {
+        lv_obj_t *row = s_aqua_caption_rows[(s_aqua_caption.first + i) % AQUA_CAPTION_SLOTS];
+        if (lv_obj_get_y(row) != y) lv_obj_set_y(row, y);
+    }
+    aqua_ai_set_visible(s_aqua_caption_window, s_aqua_caption.count > 0);
 }
 
 static void aqua_ai_refresh(const starter_runtime_status_t *runtime, int64_t now)
@@ -1423,20 +1560,17 @@ static void aqua_ai_refresh(const starter_runtime_status_t *runtime, int64_t now
 #endif
     const bool call_overlay = s_aqua_standard_incoming || s_aqua_standard_waiting ||
         aqua_has_approval(&s_aqua_draw_view);
-    set_object_visible(s_aqua_ai_button, (home || owns) && !call_overlay);
-    set_object_visible(s_aqua_contacts, home && !owns && !call_overlay);
+    aqua_ai_set_visible(s_aqua_ai_button, (home || owns) && !call_overlay);
+    aqua_ai_set_visible(s_aqua_contacts, home && !owns && !call_overlay);
     lv_obj_t *button_text = lv_obj_get_child(s_aqua_ai_button, 0);
     const char *action = owns ? "结束" : "AI";
     if (strcmp(lv_label_get_text(button_text), action)) lv_label_set_text(button_text, action);
 
     const uint32_t generation = owns ? runtime->session_generation : 0U;
-    const bool generation_changed = generation != s_aqua_caption_generation;
-    if (generation_changed) {
+    if (generation != s_aqua_caption_generation) {
         s_aqua_caption_generation = generation;
         s_aqua_caption_sequence = 0;
-        s_aqua_caption_scroll_ms = 0;
-        s_aqua_caption_text[0] = '\0';
-        s_aqua_caption_offset = s_aqua_caption_next = 0;
+        aqua_caption_clear();
     }
 
     const char *notice = NULL;
@@ -1456,40 +1590,21 @@ static void aqua_ai_refresh(const starter_runtime_status_t *runtime, int64_t now
         }
     }
     char updated_caption[STARTER_AI_SUBTITLE_SIZE];
+    uint32_t segment;
     const bool updated = generation && starter_runtime_aquarium_caption(
-        generation, &s_aqua_caption_sequence, updated_caption);
-    if (updated) {
-        if (!s_aqua_caption_scroll_ms || strlen(updated_caption) <= s_aqua_caption_offset ||
-            strncmp(updated_caption, s_aqua_caption_text, s_aqua_caption_offset)) {
-            s_aqua_caption_offset = 0;
+        generation, &s_aqua_caption_sequence, &segment, updated_caption);
+    if (call_overlay || notice != s_aqua_caption.notice) {
+        aqua_caption_clear();
+        s_aqua_caption.notice = notice;
+        if (notice) {
+            aqua_caption_text_t layout = {0};
+            aqua_caption_layout(&layout, notice);
+            while (layout.next < layout.count && layout.next < AQUA_CAPTION_LINES)
+                aqua_caption_push(&layout);
         }
-        memcpy(s_aqua_caption_text, updated_caption, sizeof(s_aqua_caption_text));
-        s_aqua_caption_scroll_ms = *updated_caption ? now + AQUA_CAPTION_HOLD_MS : 0;
     }
-    if (call_overlay) s_aqua_caption_scroll_ms = 0;
-    const bool expired = s_aqua_caption_scroll_ms && now - s_aqua_caption_scroll_ms >= AQUA_CAPTION_EXIT_MS;
-    const bool next_page = !notice && expired && s_aqua_caption_next;
-    if (next_page) {
-        s_aqua_caption_offset += s_aqua_caption_next;
-        s_aqua_caption_scroll_ms = now + AQUA_CAPTION_HOLD_MS;
-    } else if (expired) {
-        s_aqua_caption_scroll_ms = 0;
-    }
-    if (updated || generation_changed || next_page || notice != s_aqua_caption_notice) {
-        size_t next = aqua_caption_set(notice ? notice : s_aqua_caption_text + s_aqua_caption_offset);
-        if (!notice) s_aqua_caption_next = next;
-        s_aqua_caption_notice = notice;
-    }
-
-    int64_t elapsed = now - s_aqua_caption_scroll_ms;
-    bool visible = notice || (s_aqua_caption_scroll_ms && elapsed < AQUA_CAPTION_EXIT_MS);
-    if (visible) {
-        const lv_coord_t height = s_aqua_caption_lines * lv_font_get_line_height(product_ui_font());
-        lv_coord_t y = lv_obj_get_height(s_aqua_caption_window) - height;
-        if (!notice && elapsed > 0) y += (lv_coord_t)(height * elapsed / AQUA_CAPTION_EXIT_MS);
-        if (lv_obj_get_y(s_aqua_caption_label) != y) lv_obj_set_y(s_aqua_caption_label, y);
-    }
-    set_object_visible(s_aqua_caption_window, visible);
+    if (updated && !call_overlay && !notice) aqua_caption_update(segment, updated_caption, now);
+    aqua_caption_tick(now);
 }
 
 static void aqua_ui_timer(lv_timer_t *timer)
@@ -1540,11 +1655,7 @@ static void render_aquarium(lv_obj_t *screen)
     s_aqua_ai_queue_error = false;
     s_aqua_caption_generation = 0;
     s_aqua_caption_sequence = 0;
-    s_aqua_caption_scroll_ms = 0;
-    s_aqua_caption_text[0] = '\0';
-    s_aqua_caption_notice = NULL;
-    s_aqua_caption_offset = s_aqua_caption_next = 0;
-    s_aqua_caption_lines = 0;
+    s_aqua_caption = (aqua_caption_state_t){0};
     s_aqua_canvas=lv_obj_create(screen);lv_obj_remove_style_all(s_aqua_canvas);
     lv_obj_set_pos(s_aqua_canvas,8,AQUA_MENU_HEIGHT);lv_obj_set_size(s_aqua_canvas,304,192);
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
@@ -1578,14 +1689,18 @@ static void render_aquarium(lv_obj_t *screen)
     lv_obj_set_pos(s_aqua_caption_window, 12, 226 - caption_height);
     lv_obj_set_size(s_aqua_caption_window, 296, caption_height);
     set_object_visible(s_aqua_caption_window, false);
-    s_aqua_caption_label = make_label(s_aqua_caption_window, "", 4, 0, AQUA_CAPTION_WIDTH,
-                                     lv_color_hex(0xf2f7fb));
-    lv_label_set_long_mode(s_aqua_caption_label, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_align(s_aqua_caption_label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_line_space(s_aqua_caption_label, 0, 0);
-    lv_obj_set_style_bg_color(s_aqua_caption_label, lv_color_hex(0x071727), 0);
-    lv_obj_set_style_bg_opa(s_aqua_caption_label, LV_OPA_80, 0);
-    lv_obj_clear_flag(s_aqua_caption_label, LV_OBJ_FLAG_CLICKABLE);
+    for (unsigned i = 0; i < AQUA_CAPTION_SLOTS; ++i) {
+        lv_obj_t *row = make_label(s_aqua_caption_window, "", 4, 0, AQUA_CAPTION_WIDTH,
+                                   lv_color_hex(0xf2f7fb));
+        s_aqua_caption_rows[i] = row;
+        lv_obj_set_height(row, caption_height / AQUA_CAPTION_LINES);
+        lv_label_set_long_mode(row, LV_LABEL_LONG_CLIP);
+        lv_obj_set_style_text_align(row, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_bg_color(row, lv_color_hex(0x071727), 0);
+        lv_obj_set_style_bg_opa(row, LV_OPA_80, 0);
+        lv_obj_clear_flag(row, LV_OBJ_FLAG_CLICKABLE);
+        set_object_visible(row, false);
+    }
 
     s_aqua_menu=lv_obj_create(screen);
     lv_obj_remove_style_all(s_aqua_menu);

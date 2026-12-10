@@ -51,7 +51,10 @@ static unsigned ai_starts, ai_stops;
 static bool ai_queue_full;
 static starter_runtime_status_t ai_runtime;
 static starter_aquarium_ai_feedback_t ai_feedback;
-static uint32_t ai_owner, caption_revision;
+static uint32_t ai_owner, caption_revision, caption_segment;
+static unsigned flush_pixels;
+static bool check_caption_damage;
+static lv_area_t caption_clip;
 static const char *caption_text;
 esp_err_t starter_runtime_aquarium_ai_start(void)
 {
@@ -67,11 +70,12 @@ esp_err_t starter_runtime_aquarium_ai_stop(uint32_t generation)
 starter_runtime_status_t starter_runtime_status_snapshot(void) { return ai_runtime; }
 uint32_t starter_runtime_aquarium_ai_owner(void) { return ai_owner; }
 starter_aquarium_ai_feedback_t starter_runtime_aquarium_ai_feedback(void) { return ai_feedback; }
-bool starter_runtime_aquarium_caption(uint32_t generation, uint32_t *sequence,
+bool starter_runtime_aquarium_caption(uint32_t generation, uint32_t *sequence, uint32_t *segment,
                                       char text[STARTER_AI_SUBTITLE_SIZE])
 {
     if (generation != ai_owner || *sequence == caption_revision) return false;
     *sequence = caption_revision;
+    *segment = caption_segment;
     snprintf(text, STARTER_AI_SUBTITLE_SIZE, "%s", caption_text);
     return true;
 }
@@ -347,6 +351,28 @@ static bool shown(lv_obj_t *object) { return !lv_obj_has_flag(object, LV_OBJ_FLA
 static void capture(const char *directory, const char *name);
 #endif
 
+static lv_obj_t *caption_row(unsigned index)
+{
+    assert(index < s_aqua_caption.count);
+    return s_aqua_caption_rows[(s_aqua_caption.first + index) % AQUA_CAPTION_SLOTS];
+}
+
+static void advance_caption(unsigned ms)
+{
+    clock_ms += ms;
+    aqua_ai_refresh(&ai_runtime, clock_ms);
+    lv_obj_update_layout(lv_scr_act());
+    lv_refr_now(NULL);
+}
+
+static void show_caption(uint32_t segment, const char *text)
+{
+    caption_segment = segment;
+    caption_text = text;
+    ++caption_revision;
+    advance_caption(0);
+}
+
 static void test_ai_tap_and_captions(const char *capture_dir)
 {
     const unsigned starts = ai_starts, stops = ai_stops;
@@ -362,7 +388,7 @@ static void test_ai_tap_and_captions(const char *capture_dir)
     ai_feedback = STARTER_AQUARIUM_AI_MUTED;
     refresh(33);
     assert(ai_starts == starts + 2 && shown(s_aqua_caption_window));
-    assert(!strcmp(lv_label_get_text(s_aqua_caption_label), XIAOTAI_AI_GLOBAL_MUTE_MESSAGE));
+    assert(!strcmp(lv_label_get_text(caption_row(0)), XIAOTAI_AI_GLOBAL_MUTE_MESSAGE));
 
     tap(90, 19);
     ai_feedback = STARTER_AQUARIUM_AI_NONE;
@@ -373,55 +399,111 @@ static void test_ai_tap_and_captions(const char *capture_dir)
     assert(!strcmp(lv_label_get_text(lv_obj_get_child(s_aqua_ai_button, 0)), "结束"));
     assert(!shown(s_aqua_contacts));
     ai_runtime.state = STARTER_RUNTIME_AI_ACTIVE;
-    caption_text = "你：今天";
-    ++caption_revision;
-    refresh(33);
-    assert(!strcmp(lv_label_get_text(s_aqua_caption_label), caption_text));
-    caption_text = "你：今天天气怎么样？";
-    ++caption_revision;
-    refresh(33);
-    assert(!strcmp(lv_label_get_text(s_aqua_caption_label), caption_text));
-    caption_text = "AI：第一行\n第二行\n第三行\n第四行";
-    ++caption_revision;
-    refresh(33);
-    assert(!strcmp(lv_label_get_text(s_aqua_caption_label), "AI：第一行\n第二行\n第三行"));
+    const lv_coord_t height = lv_font_get_line_height(&ui_font_cn_16);
+    show_caption(1, "你：今天");
+    assert(lv_obj_get_y(caption_row(0)) == 3 * height);
+    advance_caption(AQUA_CAPTION_ROW_MS);
+    lv_obj_t *asr_row = caption_row(0);
+    assert(lv_obj_get_y(asr_row) == 2 * height);
+    show_caption(1, "你：今天天气怎么样？");
+    assert(s_aqua_caption.count == 1 && caption_row(0) == asr_row);
+    assert(!strcmp(lv_label_get_text(asr_row), caption_text));
 
-    caption_text = "AI：鱼缸里的鱼儿正在游泳，水草随着水流轻轻摇摆。"
-                   "如果你靠近，就能看到鱼身上的纹路和缓缓冒出的气泡。"
-                   "轻点水面，给鱼儿喂一点食物。";
-    assert(strlen(caption_text) < STARTER_AI_SUBTITLE_SIZE);
-    ++caption_revision;
-    refresh(33);
-    const char *visible_caption = lv_label_get_text(s_aqua_caption_label);
-    const size_t first_page_bytes = strlen(visible_caption);
-    assert(first_page_bytes < strlen(caption_text));
-    assert(!strncmp(visible_caption, caption_text, first_page_bytes));
-    assert(lv_obj_get_height(s_aqua_caption_label) == 3 * lv_font_get_line_height(&ui_font_cn_16));
+    show_caption(2, "AI：第一行\n第二行\n第三行\n第四行");
+    advance_caption(AQUA_CAPTION_ROW_MS);
+    advance_caption(AQUA_CAPTION_ROW_MS);
+    assert(s_aqua_caption.count == 4);
+    assert(lv_obj_get_y(asr_row) == 0);
+    lv_obj_t *incoming = caption_row(3);
+    const char *line = lv_label_get_text(incoming);
+    lv_obj_get_coords(s_aqua_caption_window, &caption_clip);
+    /* LVGL includes a five-pixel guard in transformed invalidation bounds. */
+    lv_area_increase(&caption_clip, 5, 5);
+    check_caption_damage = true;
+    flush_pixels = 0;
+#ifdef XIAOTAI_LUA_VISUAL
+    const uint64_t motion_started = elapsed_us();
+#endif
+    advance_caption(AQUA_CAPTION_ROW_MS / 2);
+#ifdef XIAOTAI_LUA_VISUAL
+    const uint64_t motion_us = elapsed_us() - motion_started;
+#endif
+    const unsigned motion_pixels = flush_pixels;
+    assert(motion_pixels > 0 && motion_pixels <= lv_area_get_size(&caption_clip));
+    flush_pixels = 0;
+#ifdef XIAOTAI_LUA_VISUAL
+    const uint64_t still_started = elapsed_us();
+#endif
+    advance_caption(0);
+    assert(flush_pixels == 0);
+#ifdef XIAOTAI_LUA_VISUAL
+    printf("Host caption update only: Lua=%d stationary=%llu us moving=%llu us pixels=%u\n",
+           visual_lua, (unsigned long long)(elapsed_us() - still_started),
+           (unsigned long long)motion_us, motion_pixels);
+#endif
+    check_caption_damage = false;
+    assert(lv_obj_get_y(asr_row) < 0 && lv_obj_get_y(asr_row) > -height);
+    assert(lv_obj_get_y(incoming) < 3 * height && lv_obj_get_y(incoming) > 2 * height);
+    assert(lv_label_get_text(incoming) == line);
+#ifdef XIAOTAI_LUA_VISUAL
+    if (capture_dir && visual_lua) capture(capture_dir, "lua-ai-scroll.ppm");
+#endif
+    advance_caption(AQUA_CAPTION_ROW_MS);
+    assert(!shown(asr_row) || caption_row(3) == asr_row); /* Slot may be reused for line four. */
+    advance_caption(AQUA_CAPTION_ROW_MS);
+    assert(s_aqua_caption.count == 3);
+    assert(!strcmp(lv_label_get_text(caption_row(0)), "第二行"));
+    assert(!strcmp(lv_label_get_text(caption_row(2)), "第四行"));
+    const int64_t hold = s_aqua_caption.hold_until;
+    show_caption(2, "AI：第一行\n第二行\n第三行\n第四行");
+    assert(s_aqua_caption.hold_until == hold);
+    advance_caption(AQUA_CAPTION_HOLD_MS + AQUA_CAPTION_ROW_MS / 2);
+    assert(shown(s_aqua_caption_window) && lv_obj_get_y(caption_row(0)) < 0);
+    advance_caption(3 * AQUA_CAPTION_ROW_MS);
+    assert(!shown(s_aqua_caption_window));
+
+    show_caption(2, "AI：缩短后的修订");
+    advance_caption(AQUA_CAPTION_ROW_MS);
+    assert(s_aqua_caption.count == 1);
+    assert(!strcmp(lv_label_get_text(caption_row(0)), caption_text));
+    show_caption(2, "");
+    assert(!shown(s_aqua_caption_window));
+    const char *long_caption = "AI：鱼缸里的鱼儿正在游泳，水草随着水流轻轻摇摆。"
+                               "如果你靠近，就能看到鱼身上的纹路和缓缓冒出的气泡。"
+                               "轻点水面，给鱼儿喂一点食物。";
+    assert(strlen(long_caption) < STARTER_AI_SUBTITLE_SIZE);
+    show_caption(3, long_caption);
+    char unpacked[STARTER_AI_SUBTITLE_SIZE] = "";
+    unsigned lines = 0;
+    while (s_aqua_caption.motion == AQUA_CAPTION_ENTER) {
+        assert(++lines < 8);
+        strcat(unpacked, lv_label_get_text(caption_row(s_aqua_caption.count - 1)));
+        advance_caption(AQUA_CAPTION_ROW_MS);
+    }
+    assert(lines > 3 && !strcmp(unpacked, long_caption));
 #ifdef XIAOTAI_LUA_VISUAL
     if (capture_dir) capture(capture_dir, visual_lua ? "lua-ai-caption.ppm" : "native-ai-caption.ppm");
 #else
     (void)capture_dir;
 #endif
-    refresh(AQUA_CAPTION_HOLD_MS + AQUA_CAPTION_EXIT_MS / 2);
-    assert(shown(s_aqua_caption_window) && lv_obj_get_y(s_aqua_caption_label) > 0);
-#ifdef XIAOTAI_LUA_VISUAL
-    if (capture_dir && visual_lua) capture(capture_dir, "lua-ai-scroll.ppm");
-#endif
-    refresh(AQUA_CAPTION_EXIT_MS);
-    assert(shown(s_aqua_caption_window) &&
-           !strcmp(lv_label_get_text(s_aqua_caption_label), caption_text + first_page_bytes));
-    refresh(AQUA_CAPTION_HOLD_MS + AQUA_CAPTION_EXIT_MS);
+    show_caption(4, "你：下一轮");
+    advance_caption(AQUA_CAPTION_ROW_MS);
+    lv_obj_t *revision_row = caption_row(s_aqua_caption.count - 1);
+    show_caption(4, "你：修订后\n追加一行");
+    assert(!strcmp(lv_label_get_text(revision_row), "你：修订后"));
+    show_caption(4, "你：回来");
+    assert(!strcmp(lv_label_get_text(revision_row), "你：回来"));
+    s_aqua_standard_incoming = true;
+    advance_caption(0);
     assert(!shown(s_aqua_caption_window));
-    refresh(100);
+    show_caption(5, "不可盖住来电");
     assert(!shown(s_aqua_caption_window));
-    caption_text = "你：下一轮";
-    ++caption_revision;
-    refresh(33);
+    s_aqua_standard_incoming = false;
+    advance_caption(0);
+    assert(!shown(s_aqua_caption_window));
+    show_caption(6, "AI：结束立即清屏");
+    advance_caption(AQUA_CAPTION_ROW_MS);
     assert(shown(s_aqua_caption_window));
-    caption_text = "";
-    ++caption_revision;
-    refresh(33);
-    assert(!shown(s_aqua_caption_window));
 
     tap(90, 19);
     assert(ai_stops == stops + 1 && s_page == PAGE_AQUARIUM);
@@ -624,7 +706,6 @@ static void test_stale_approval_recovery(void)
 
 #ifdef XIAOTAI_LUA_VISUAL
 static unsigned char screen_rgb[320*240*3];
-static unsigned flush_pixels;
 
 static void capture(const char *directory, const char *name)
 {
@@ -745,8 +826,17 @@ static void damage_replay(void)
 
 static void flush(lv_disp_drv_t *driver, const lv_area_t *area, lv_color_t *pixels)
 {
-#ifdef XIAOTAI_LUA_VISUAL
     flush_pixels+=lv_area_get_size(area);
+    if (check_caption_damage) {
+        if (area->x1 < caption_clip.x1 || area->x2 > caption_clip.x2 ||
+            area->y1 < caption_clip.y1 || area->y2 > caption_clip.y2)
+            fprintf(stderr, "flush=%d,%d,%d,%d bounds=%d,%d,%d,%d\n",
+                    area->x1, area->y1, area->x2, area->y2,
+                    caption_clip.x1, caption_clip.y1, caption_clip.x2, caption_clip.y2);
+        assert(area->x1 >= caption_clip.x1 && area->x2 <= caption_clip.x2 &&
+               area->y1 >= caption_clip.y1 && area->y2 <= caption_clip.y2);
+    }
+#ifdef XIAOTAI_LUA_VISUAL
     for (int y=area->y1;y<=area->y2;++y) {
         for (int x=area->x1;x<=area->x2;++x) {
             uint32_t rgb=lv_color_to32(*pixels++);
