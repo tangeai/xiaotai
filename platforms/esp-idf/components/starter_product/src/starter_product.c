@@ -859,7 +859,6 @@ static struct {
     int64_t deadline;
 } s_script_visit;
 static uint32_t s_script_visit_token;
-static bool aqua_script_owns_ai(const starter_runtime_status_t *status);
 #endif
 static void render_page(void);
 #if CONFIG_IDF_TARGET_ESP32P4
@@ -4247,11 +4246,7 @@ static void product_tick(lv_timer_t *timer)
 
     bool show_call_page = call_now;
 #ifdef CONFIG_STARTER_AQUARIUM
-    if (ai_now && s_page == PAGE_AQUARIUM
-#ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
-        && !aqua_script_owns_ai(&runtime)
-#endif
-    ) {
+    if (ai_now && s_page == PAGE_AQUARIUM && !starter_runtime_aquarium_ai_owner()) {
         s_page = PAGE_AI_CHAT;
         render_page();
     }

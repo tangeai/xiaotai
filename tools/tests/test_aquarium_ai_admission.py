@@ -32,13 +32,13 @@ insertions = [
     extract(aqua, "aqua_pending_room_matches aqua_pending_matches") +
     aqua[aqua.index("static portMUX_TYPE s_aqua_view_lock"):
          aqua.rfind("#ifndef CONFIG_STARTER_AQUARIUM_LUA_ONLY", 0, aqua.index("static void aqua_save_task"))],
-    extract(runtime, "preempt_for_call begin_call_common dial_contact accept_call reject_or_hangup_call begin_ai_session handle_call_http handle_platform_signal"),
+    extract(runtime, "preempt_for_call begin_call_common dial_contact accept_call reject_or_hangup_call begin_ai_session begin_aquarium_ai end_ai_session end_aquarium_ai handle_call_http handle_platform_signal product_set_caption"),
     extract(aqua, "aqua_action aqua_voice_only_due aqua_tick"),
     ui[ui.index("    bool pending=aqua_has_approval"):ui.index("    set_object_visible(s_aqua_contacts,home);")],
     product[product.index("    if (ai_now && s_page == PAGE_AQUARIUM"):
             product.index("    const bool aquarium_call = aqua_shows_standard_call")],
     extract(aqua, "starter_runtime_aquarium_snapshot"),
-    extract(runtime, "handle_main_key starter_runtime_ai_start_from_wake"),
+    extract(runtime, "handle_main_key starter_runtime_ai_start_from_wake starter_runtime_aquarium_ai_start starter_runtime_aquarium_ai_stop starter_runtime_aquarium_ai_owner starter_runtime_aquarium_ai_feedback starter_runtime_aquarium_caption"),
     extract(ui, "aqua_has_approval"),
 ]
 for number, snippet in enumerate(insertions):

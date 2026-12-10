@@ -209,9 +209,9 @@ static void room_set_foreground(bool active){
 }
 ''' + function(source, "room_token_is_current") + start + r'''
 int main(void){
-    ready=false;begin_ai_session(0);assert(closes==0 && room_token_is_current());
-    ready=true;muted=true;begin_ai_session(0);assert(closes==0);
-    muted=false;begin_ai_session(0);
+    ready=false;begin_ai_session(0, false);assert(closes==0 && room_token_is_current());
+    ready=true;muted=true;begin_ai_session(0, false);assert(closes==0);
+    muted=false;begin_ai_session(0, false);
     assert(closes==1 && !room_token_is_current());
 }
 ''')

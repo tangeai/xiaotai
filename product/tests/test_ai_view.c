@@ -16,6 +16,30 @@ static void apply_caption(xiaotai_ai_view_t *view, const char *text, int mode)
     assert(xiaotai_ai_view_apply(view, json, 100U));
 }
 
+static void test_caption_segment(void)
+{
+    xiaotai_ai_view_t view;
+    xiaotai_ai_view_init(&view);
+    (void)xiaotai_ai_view_apply(&view,
+        "{\"method\":\"caption\",\"params\":{\"caption_type\":0,"
+        "\"utterance_id\":\"request\",\"text\":\"今\"}}", 10U);
+    const uint32_t request = view.caption_segment;
+    assert(request);
+    (void)xiaotai_ai_view_apply(&view,
+        "{\"method\":\"caption\",\"params\":{\"caption_type\":0,"
+        "\"utterance_id\":\"request\",\"text\":\"今天\",\"is_final\":true}}", 20U);
+    assert(view.caption_segment == request);
+    apply_caption(&view, "你好", 0);
+    const uint32_t reply = view.caption_segment;
+    assert(reply != request);
+    apply_caption(&view, "你好", 0);
+    assert(view.caption_segment == reply);
+    apply_caption(&view, "。", 1);
+    assert(view.caption_segment == reply && strcmp(view.caption, "你好。") == 0);
+    apply_caption(&view, "下一段", 0);
+    assert(view.caption_segment != reply);
+}
+
 /* Use the protocol entry point, including replacement and streamed append.
  * At every byte alignment, retain the longest complete UTF-8 prefix that fits. */
 static void test_caption_utf8_capacity(void)
@@ -250,6 +274,7 @@ int main(void)
     test_music_segments_do_not_inherit_completed_tag();
     test_default_face_is_not_a_server_tag();
     test_caption_utf8_capacity();
+    test_caption_segment();
     test_history_protocol_sequences();
     static const char *const emotions[] = {
         "neutral", "happy", "laughing", "funny", "sad", "angry",

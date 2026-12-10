@@ -6,6 +6,7 @@ repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 python3 "$repo_dir/tools/tests/test_aquarium.py"
 python3 "$repo_dir/tools/tests/test_aquarium_esp.py"
 python3 "$repo_dir/tools/tests/test_aquarium_save_upgrade.py"
+# Aquarium AI entry, RTC ownership, live caption layout and touch replay.
 python3 "$repo_dir/tools/tests/test_aquarium_ai_admission.py"
 python3 "$repo_dir/tools/tests/test_aquarium_mic_lvgl.py"
 python3 "$repo_dir/tools/tests/test_script_app.py"

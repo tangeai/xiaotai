@@ -20,6 +20,7 @@ typedef struct {
     bool emotion_tag_present; /**< Valid server TAG for this segment, not a default. */
     bool emotion_tag_pending_caption; /**< Independent TAG awaiting one AI caption. */
     bool caption_final; /**< Previous accepted caption completed its segment. */
+    uint32_t caption_segment;
     char caption[256];
     uint32_t last_present_ms;
 } xiaotai_ai_view_t;
