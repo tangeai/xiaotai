@@ -168,10 +168,40 @@ python3 scripts/package.py --build-dir build-customer-kws-001 --release customer
 
 ## 本地视频监测
 
-明火筛查随应用编译。启用跌倒检测时，从[幸狐 RKNN 官方示例](https://github.com/LuckfoxTECH/luckfox_pico_rknn_example/tree/16ef54a2ad56211287d6064d5a5cd52570f50746/example/luckfox_pico_yolov5)准备 RV1106 的 `yolov5.rknn` 示例模型，并使用同一仓库 `include/rknn/` 下配套的 `rknn_api.h`。从总仓库根目录构建应用包：
+明火筛查随应用编译。启用跌倒筛查时，自行取得有权使用的 RV1106 人体模型和 `rknn_api.h`。参考配置使用[幸狐 RKNN 示例的固定版本](https://github.com/LuckfoxTECH/luckfox_pico_rknn_example/tree/16ef54a2ad56211287d6064d5a5cd52570f50746/example/luckfox_pico_yolov5)，配套头文件位于该仓库的 `include/rknn/`。头文件仅在构建时使用，运行时从板上的 `/oem/usr/lib/librknnmrt.so` 加载 RKNN。参考模型单独部署，使用和分发须遵循原权利人的条款。详见[第三方说明](../THIRD_PARTY_NOTICES.md)。
+
+从总仓库根目录构建带 RKNN 支持的应用包，然后按[应用安装与更新](deploy.md)安装。
 
 ```sh
-RKNN_INCLUDE=/path/to/luckfox_pico_rknn_example/include/rknn python3 tools/build.py --board rv1106
+RKNN_INCLUDE=/path/to/luckfox_pico_rknn_example/include/rknn \
+  python3 tools/build.py --board rv1106 --app-version customer-vision-001
 ```
 
-按[应用安装与更新](deploy.md)安装应用包。将该模型部署到设备上的 `/userdata/tirtc/vision/yolov5.rknn`，由设备服务读取。此示例模型的 SHA-256 为 `7e72c8caa060ea15d69109e4af6c1f80005cbd1be14bbe1f6f2af9175861c44a`。运行时使用板上 `/oem/usr/lib/librknnmrt.so`。模型和 RKNN 头文件从各自来源准备。没有头文件构建或没有安装模型时，页面仍可运行明火筛查，并提示跌倒模型不可用。
+在电脑上核对[参考模型](https://raw.githubusercontent.com/LuckfoxTECH/luckfox_pico_rknn_example/16ef54a2ad56211287d6064d5a5cd52570f50746/example/luckfox_pico_yolov5/model/yolov5.rknn)的 SHA-256。执行 ADB 命令前确保板子空闲、视频监测关闭，并按安装指南确认目标序列号和 root 权限。检查 `/tmp` 和 `/userdata` 各有约 8 MiB 可用空间。
+
+```sh
+sha256sum yolov5.rknn
+# 应输出 7e72c8caa060ea15d69109e4af6c1f80005cbd1be14bbe1f6f2af9175861c44a
+adb shell 'test -r /oem/usr/lib/librknnmrt.so && mkdir -m 700 /tmp/rv1106-model-setup' &&
+  adb push yolov5.rknn /tmp/rv1106-model-setup/yolov5.rknn
+```
+
+上传成功后输入 `adb shell`。在板端再次校验，再用同一文件系统上的临时文件替换模型。
+
+```sh
+umask 077
+cd /tmp/rv1106-model-setup &&
+  printf '%s  %s\n' 7e72c8caa060ea15d69109e4af6c1f80005cbd1be14bbe1f6f2af9175861c44a yolov5.rknn |
+    sha256sum -c - &&
+  model_dir=/userdata/tirtc/vision &&
+  mkdir -p "$model_dir" &&
+  test ! -d "$model_dir/yolov5.rknn" &&
+  test ! -L "$model_dir/yolov5.rknn" &&
+  model_tmp=$(mktemp "$model_dir/.yolov5.rknn.XXXXXX") &&
+  cp yolov5.rknn "$model_tmp" &&
+  mv -f "$model_tmp" "$model_dir/yolov5.rknn" &&
+  rm -f yolov5.rknn &&
+  cd / && rmdir /tmp/rv1106-model-setup
+```
+
+完成后在屏幕开启视频监测，检查跌倒筛查状态。缺少构建时的 RKNN 头文件、板端运行库或模型时，页面仍可运行明火筛查，并提示跌倒模型不可用。

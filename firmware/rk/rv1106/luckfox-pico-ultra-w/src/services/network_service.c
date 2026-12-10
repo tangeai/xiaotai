@@ -110,6 +110,7 @@ typedef struct {
     uint64_t dhcp_start;
     pid_t managed_dhcp_pid;
     unsigned dhcp_attempts;
+    int dhcp_recovery_error;
     int64_t dhcp_retry_at, dhcp_reconcile_at;
     int64_t offline_since, gateway_probe_at, gateway_last_attempt;
     unsigned online_epoch, intent_epoch, gateway_failures, gateway_attempts;
@@ -1832,9 +1833,14 @@ static void *run(void *unused) {
             if(fd==-ESRCH && connected && w.command>=0 && w.events>=0) {
                 int owner=dhcp_select(&w,&pid,&start,1);
                 if(owner>=0) close(owner);
-                else fprintf(stderr,"[wifi] DHCP owner recovery failed: %d; retrying\n",-owner);
+                else if(owner!=w.dhcp_recovery_error)
+                    fprintf(stderr,"[wifi] DHCP owner recovery failed: %d; retrying\n",-owner);
+                w.dhcp_recovery_error=owner<0?owner:0;
                 w.dhcp_reconcile_at=now+5000;
-            } else w.dhcp_reconcile_at=now+1000;
+            } else {
+                if(fd>=0 || !connected)w.dhcp_recovery_error=0;
+                w.dhcp_reconcile_at=now+1000;
+            }
         }
         gateway_recovery(&w);
         struct pollfd fds[2] = {{net.wake[0], POLLIN, 0}, {w.events, POLLIN, 0}};

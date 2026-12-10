@@ -198,7 +198,7 @@ int main(void)
     def test_active_alarm_terminal_remembers_call_id_for_duplicate_room_notices(self):
         voip = (CORE / "tirtc_voip.c").read_text(encoding="utf-8")
         room = function(voip, "voip_on_call_incoming")
-        self.assertLess(room.index("if (ignored)"), room.index("int own_outgoing_recovery"))
+        self.assertLess(room.index("if (ignored || ignored_alarm)"), room.index("int own_outgoing_recovery"))
         self.assertIn("retire_active_alarm_locked(vs)", function(voip, "_voip_stop_locked"))
         run_c(r'''
 #include <assert.h>
@@ -252,6 +252,7 @@ int main(void)
 #include <string.h>
 
 #define STR_COPY(dst, src) snprintf(dst, sizeof(dst), "%s", src)
+#define LOG_D(...) ((void)0)
 #define LOG_I(...) ((void)0)
 #define LOG_W(...) ((void)0)
 #define C_YELLOW ""
@@ -267,12 +268,13 @@ typedef struct {
     uint64_t connect_generation, incoming_generation, pending_generation;
     uint64_t active_dial_generation, ignored_dial_generation, retired_alarm_dial_generation;
     int64_t outgoing_deadline_ms, ignored_call_until_ms, pending_deadline_ms, retired_alarm_until_ms;
+    int64_t rejected_alarm_receipt_until_ms;
     int service_active, session_state, outgoing_call, outgoing_with_video, outgoing_alarm;
     int pending_call, pending_with_video, active_hconn_set, connect_pending, session_with_video;
     int active_alarm;
     const void *up_video_format;
     char device_id[64], active_room_id[128], active_alarm_call_id[64], ignored_call_id[64];
-    char retired_alarm_call_id[64];
+    char retired_alarm_call_id[64], rejected_alarm_receipt_id[64];
     char outgoing_openid[64], outgoing_call_id[64], voip_video[24], voip_audio[24];
     char pending_peer_id[24], pending_token[24], pending_room_id[24], pending_openid[64];
     char pending_app_id[24], pending_model_id[24], pending_session_token[24], pending_payload[24];
@@ -386,19 +388,129 @@ int main(void)
 
     VoipState vs = {.lock=PTHREAD_MUTEX_INITIALIZER, .control_lock=PTHREAD_MUTEX_INITIALIZER,
                     .service_active=1, .device_id="unit-1", .ignored_call_id="manual",
-                    .ignored_call_until_ms=30000, .active_alarm=1, .active_alarm_call_id="alarm"};
+                    .ignored_call_until_ms=30000, .active_alarm=1, .active_alarm_call_id="alarm",
+                    .rejected_alarm_receipt_id="different-receipt",
+                    .rejected_alarm_receipt_until_ms=30000};
     calls = rejects = 0;
     retire_active_alarm_locked(&vs);
     voip_on_call_incoming(&vs, &(cJSON){"manual", "manual-room", "authorized", "unit-1"});
     assert(!calls && rejects == 1);
     voip_on_call_incoming(&vs, &(cJSON){"alarm", "alarm-room", "authorized", "unit-1"});
     assert(!calls && rejects == 2);
+    voip_on_call_incoming(&vs, &(cJSON){"different-receipt", "invalid-room", "authorized", "unit-1"});
+    assert(!calls && rejects == 3);
     pthread_mutex_destroy(&vs.lock);
     pthread_mutex_destroy(&vs.control_lock);
     return 0;
 }
 ''', libraries=["pthread"])
 
+
+    def test_late_alarm_http_receipt_must_match_the_active_room(self):
+        voip = (CORE / "tirtc_voip.c").read_text(encoding="utf-8")
+        names = ("remember_alarm_dial_locked", "retire_active_alarm_locked", "clear_outgoing_locked",
+                 "_voip_do_outgoing_call")
+        code = [function(voip, name) for name in names]
+        run_c(r'''
+#include <assert.h>
+#include <errno.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#define LOG_I(...) do { if (0) fprintf(stderr, __VA_ARGS__); } while (0)
+#define LOG_W(...) LOG_I(__VA_ARGS__)
+#define STR_COPY(dst, src) snprintf(dst, sizeof(dst), "%s", src)
+#define VOIP_OUTGOING_TIMEOUT_MS 30000
+
+enum { SESS_CONNECTING = 1, SESS_IN_CALL };
+typedef struct cJSON { int type, valueint; const char *valuestring; } cJSON;
+typedef struct {
+    pthread_mutex_t lock;
+    int service_active, session_state, terminal_pending, active_alarm;
+    int outgoing_call, outgoing_alarm, outgoing_with_video, active_hconn_set, pending_call, connect_pending;
+    uint64_t connect_generation, active_dial_generation, ignored_dial_generation, retired_alarm_dial_generation;
+    int64_t outgoing_deadline_ms, retired_alarm_until_ms, rejected_alarm_receipt_until_ms;
+    char outgoing_openid[64], outgoing_call_id[64], active_room_id[128], active_alarm_call_id[64];
+    char ignored_call_id[64], retired_alarm_call_id[64], rejected_alarm_receipt_id[64];
+    char device_id[64], voip_video[64], voip_server[96], mqtt_token[48];
+    const char *up_video_format;
+} VoipState;
+
+enum { MATCHED, DIFFERENT, STALE_GENERATION, MISSING, TRANSIENT, MANUAL };
+static int scenario;
+static VoipState *state;
+static cJSON user = {1,0,"authorized"}, root, data, caller, field = {1,0,"field"};
+static cJSON receipt = {1,0,"receipt"}, code = {2,0,""};
+static int64_t now_ms(void) { return 1000; }
+static int cJSON_IsString(const cJSON *node) { return node && node->type == 1; }
+static int cJSON_IsNumber(const cJSON *node) { return node && node->type == 2; }
+static cJSON *cJSON_GetObjectItem(const cJSON *node, const char *key)
+{
+    if (node == &caller) return !strcmp(key,"wx_open_id") ? &user : &field;
+    if (node == &root) return !strcmp(key,"code") ? &code : &data;
+    if (node == &data && !strcmp(key,"call_id")) return scenario == MISSING ? NULL : &receipt;
+    return NULL;
+}
+static cJSON *cJSON_CreateObject(void) { return &data; }
+static cJSON *cJSON_AddStringToObject(cJSON *obj, const char *key, const char *value)
+{ (void)key; assert(value); return obj; }
+static cJSON *cJSON_AddNumberToObject(cJSON *obj, const char *key, int value)
+{ (void)key; (void)value; return obj; }
+static char *cJSON_PrintUnformatted(cJSON *obj) { (void)obj; return calloc(1,1); }
+static void cJSON_Delete(cJSON *obj) { (void)obj; }
+static cJSON *cJSON_Parse(const char *input) { (void)input; return &root; }
+static void voip_on_callers_update(VoipState *ptr) { (void)ptr; assert(!"unexpected auth refresh"); }
+
+''' + '\n'.join(code[:-1]) + r'''
+
+static int _http_post_auth(const char *url, const char *token, const char *json,
+                           char *response, size_t capacity, long *http_code)
+{
+    assert(url && token && json && response && capacity);
+    assert(!pthread_mutex_lock(&state->lock));
+    state->active_dial_generation = state->connect_generation;
+    if (scenario == STALE_GENERATION) ++state->active_dial_generation;
+    ++state->connect_generation;
+    state->active_alarm = state->outgoing_alarm;
+    state->connect_pending = 1;
+    state->session_state = SESS_CONNECTING;
+    STR_COPY(state->active_room_id, "active-room");
+    STR_COPY(state->active_alarm_call_id, "active-call");
+    clear_outgoing_locked(state);
+    assert(!pthread_mutex_unlock(&state->lock));
+    receipt.valuestring = scenario == MATCHED ? "active-call" : "different-receipt";
+    *http_code = 200;
+    return scenario == TRANSIENT ? -EIO : 0;
+}
+
+''' + code[-1] + r'''
+
+int main(void)
+{
+    for (scenario = MATCHED; scenario <= MANUAL; ++scenario) {
+        VoipState vs = {.lock=PTHREAD_MUTEX_INITIALIZER, .service_active=1,
+                        .up_video_format="h264", .voip_video="camera",
+                        .voip_server="https://mock", .device_id="test", .ignored_call_id="manual"};
+        state = &vs;
+        int result = _voip_do_outgoing_call(&vs, &caller, "video", scenario != MANUAL);
+        if (scenario == DIFFERENT) {
+            assert(result == -ESTALE);
+            assert(!strcmp(vs.rejected_alarm_receipt_id,"different-receipt"));
+            assert(vs.rejected_alarm_receipt_until_ms == 61000);
+            /* The alarm action releases the lease on a failed receipt. */
+            retire_active_alarm_locked(&vs);
+            assert(!strcmp(vs.retired_alarm_call_id,"active-call"));
+            assert(!strcmp(vs.ignored_call_id,"manual"));
+        } else {
+            assert(result == 0 && !vs.rejected_alarm_receipt_id[0]);
+        }
+        pthread_mutex_destroy(&vs.lock);
+    }
+    return 0;
+}
+''', libraries=["pthread"])
 
     def test_alarm_first_video_timeout_gets_one_retry_on_same_call(self):
         voip = (CORE / "tirtc_voip.c").read_text(encoding="utf-8")

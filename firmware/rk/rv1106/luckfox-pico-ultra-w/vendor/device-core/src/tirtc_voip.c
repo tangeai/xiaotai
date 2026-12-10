@@ -110,6 +110,8 @@ struct VoipState {
     char            retired_alarm_call_id[64];
     uint64_t        retired_alarm_dial_generation;
     int64_t         retired_alarm_until_ms;
+    char            rejected_alarm_receipt_id[64];
+    int64_t         rejected_alarm_receipt_until_ms;
     char            active_room_id[128];
 
     /* Authorized callers list (JSON array) */
@@ -1752,10 +1754,6 @@ static int _voip_do_outgoing_call(VoipState *vs, const cJSON *caller,
                 LOG_W("告警外呼回执标识超出缓冲区限制");
                 ret = -EINVAL;
             } else {
-                LOG_I("外呼已发起 -> 联系人=%s openid=%s",
-                      (remark && cJSON_IsString(remark) && remark->valuestring[0])
-                          ? remark->valuestring : "未命名",
-                      openid->valuestring);
                 pthread_mutex_lock(&vs->lock);
                 if (vs->connect_generation == dial_generation && vs->outgoing_call &&
                     strcmp(vs->outgoing_openid, openid->valuestring) == 0) {
@@ -1764,10 +1762,26 @@ static int _voip_do_outgoing_call(VoipState *vs, const cJSON *caller,
                     vs->outgoing_deadline_ms = now_ms() + VOIP_OUTGOING_TIMEOUT_MS;
                 } else if (alarm && vs->retired_alarm_dial_generation == dial_generation && usable_id) {
                     STR_COPY(vs->retired_alarm_call_id, call_id->valuestring);
+                } else if (alarm && usable_id && vs->active_alarm &&
+                           vs->active_dial_generation == dial_generation &&
+                           vs->active_alarm_call_id[0] &&
+                           strcmp(vs->active_alarm_call_id, call_id->valuestring)) {
+                    /* Signal the alarm action to release its existing lease.
+                     * Mark the conflicting receipt separately from the active
+                     * ID, which the normal lease cleanup will retire. */
+                    STR_COPY(vs->rejected_alarm_receipt_id, call_id->valuestring);
+                    vs->rejected_alarm_receipt_until_ms = now_ms() + 60000;
+                    ret = -ESTALE;
                 } else if (!alarm && vs->ignored_dial_generation == dial_generation && usable_id) {
                     STR_COPY(vs->ignored_call_id, call_id->valuestring);
                 }
                 pthread_mutex_unlock(&vs->lock);
+                if (ret == -ESTALE) LOG_W("告警外呼回执与回铃不匹配，结束本次呼叫");
+                else if (alarm) LOG_I("告警微信视频外呼已获平台回执");
+                else LOG_I("外呼已发起 -> 联系人=%s openid=%s",
+                           (remark && cJSON_IsString(remark) && remark->valuestring[0])
+                               ? remark->valuestring : "未命名",
+                           openid->valuestring);
             }
         } else {
             const cJSON *details = cJSON_GetObjectItem(r, "data");
@@ -1910,11 +1924,13 @@ void voip_on_call_incoming(void *ctx, const struct cJSON *payload) {
     STR_COPY(out_openid, vs->outgoing_openid);
     STR_COPY(out_call_id, vs->outgoing_call_id);
     int64_t now = now_ms();
-    int ignored = call_id[0] &&
-        ((vs->ignored_call_id[0] && !strcmp(call_id, vs->ignored_call_id) &&
-          now < vs->ignored_call_until_ms) ||
-         (vs->retired_alarm_call_id[0] && !strcmp(call_id, vs->retired_alarm_call_id) &&
-          now < vs->retired_alarm_until_ms));
+    int ignored = call_id[0] && vs->ignored_call_id[0] &&
+        !strcmp(call_id, vs->ignored_call_id) && now < vs->ignored_call_until_ms;
+    int ignored_alarm = call_id[0] &&
+        ((vs->retired_alarm_call_id[0] && !strcmp(call_id, vs->retired_alarm_call_id) &&
+          now < vs->retired_alarm_until_ms) ||
+         (vs->rejected_alarm_receipt_id[0] && !strcmp(call_id, vs->rejected_alarm_receipt_id) &&
+          now < vs->rejected_alarm_receipt_until_ms));
     int duplicate_alarm = is_active && call_id[0] &&
                           !strcmp(call_id, vs->active_alarm_call_id);
     pthread_mutex_unlock(&vs->lock);
@@ -1926,8 +1942,9 @@ void voip_on_call_incoming(void *ctx, const struct cJSON *payload) {
     room_with_video = room_with_video && video_configured;
 
     if (duplicate_alarm) return;
-    if (ignored) {
-        LOG_W("忽略已经取消或超时的外呼回铃 call_id=%s room=%s", call_id, room_id);
+    if (ignored || ignored_alarm) {
+        if (ignored_alarm) LOG_D("忽略已结束的告警外呼回铃");
+        else LOG_W("忽略已经取消或超时的外呼回铃 call_id=%s room=%s", call_id, room_id);
         if (app_id[0] && model_id[0])
             (void)voip_reject_incoming_payload_async(vs, payload, 7);
         return;
@@ -1943,7 +1960,8 @@ void voip_on_call_incoming(void *ctx, const struct cJSON *payload) {
 
     /* Conflict: an unrelated room arrived while an outbound call is pending. */
     if (is_outgoing && !matches_outgoing) {
-        LOG_W("外呼进行中，自动拒接不匹配来电 room=%s call_id=%s", room_id, call_id);
+        if (outgoing_alarm) LOG_W("告警外呼进行中，自动拒接不匹配来电");
+        else LOG_W("外呼进行中，自动拒接不匹配来电 room=%s call_id=%s", room_id, call_id);
         if (app_id[0] && model_id[0])
             (void)voip_reject_incoming_payload_async(vs, payload, 5);
         return;
@@ -2005,6 +2023,8 @@ void voip_on_call_incoming(void *ctx, const struct cJSON *payload) {
             else LOG_I("外呼已接听 room=%s，自动连接", room_id);
             rc = voip_start_session_locked(vs, peer_id, token, vs->voip_audio,
                                            alarm_ring_until_ms, alarm_ring_until_ms ? call_id : NULL);
+        } else if (alarm_ring_until_ms) {
+            LOG_W("告警外呼回铃缺少连接参数");
         } else {
             LOG_W("外呼回铃缺少 peer_id/token，无法连接 room=%s", room_id);
         }

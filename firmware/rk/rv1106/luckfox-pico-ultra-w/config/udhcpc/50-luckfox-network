@@ -3,8 +3,7 @@
 case "$1" in bound|renew) ;; *) exit 0 ;; esac
 case "${interface:-}" in ''|*[!a-zA-Z0-9_.-]*) exit 0 ;; esac
 case "${ip:-}" in ''|*[!0-9.]*) exit 0 ;; esac
-# The override is only used by isolated native tests. Firmware uses the default.
-base=${LUCKFOX_NETWORK_RUN:-/run/luckfox-tirtc}
+base=/run/luckfox-tirtc
 request="$base/dhcp-$interface.request"
 ack="$base/dhcp-$interface.ack"
 [ -d "$base" ] && [ ! -L "$base" ] && [ -f "$request" ] && [ ! -L "$request" ] || exit 0

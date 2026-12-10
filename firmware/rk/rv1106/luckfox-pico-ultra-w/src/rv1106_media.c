@@ -862,8 +862,6 @@ static int restore_rkipc(void) {
         if (fd < 0) _exit(126);
         if (dup2(fd, 0) < 0 || dup2(fd, 1) < 0 || dup2(fd, 2) < 0) _exit(126);
         if (fd > 2) close(fd);
-        fd = open("/tmp/luckfox-rkipc-restore.log", O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
-        if (fd >= 0) { dup2(fd, 1); dup2(fd, 2); if (fd > 2) close(fd); }
         /* SDK-owned sockets are not necessarily CLOEXEC. Close all inherited
          * descriptors; the parent keeps the flock until exec is observed. */
         for (int inherited = 3; inherited < fd_limit; ++inherited) close(inherited);
@@ -1073,7 +1071,7 @@ int rv1106_media_prompt_end(uint64_t token) {
 static void *playback_worker(void *unused) {
     (void)unused;
     AudioItem item;
-    int decode_error_reported = 0;
+    int64_t decode_error_log_at = 0;
     int16_t pcm[1920];
     while (atomic_load(&g.running)) {
         pthread_mutex_lock(&g.queue_lock);
@@ -1123,7 +1121,6 @@ static void *playback_worker(void *unused) {
                 }
             }
             if (samples > 0) {
-                decode_error_reported = 0;
                 for (int at = 0; at < samples; at += SAMPLES) {
                     if(item.prompt_token && atomic_load(&g.prompt_token)!=item.prompt_token)break;
                     unsigned take = samples - at > SAMPLES ? SAMPLES : samples - at;
@@ -1136,9 +1133,12 @@ static void *playback_worker(void *unused) {
                     if(!item.prompt_token)playback_clock_delivered(atomic_load(&g.business),item.generation,item.epoch,
                         item.timestamp_ms+(uint32_t)((at+take)*1000u/RATE));
                 }
-            } else if (!decode_error_reported) {
-                fprintf(stderr, "media: invalid audio packet (%d)\n", samples);
-                decode_error_reported = 1;
+            } else {
+                int64_t now = now_ms();
+                if (now >= decode_error_log_at) {
+                    fprintf(stderr, "media: invalid audio packet (%d)\n", samples);
+                    decode_error_log_at = now + 5000;
+                }
             }
         }
         atomic_store(&g.prompt_inflight,0);

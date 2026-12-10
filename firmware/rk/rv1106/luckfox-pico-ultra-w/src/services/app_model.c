@@ -1407,6 +1407,7 @@ static void prepare_ai_playback_tick(AiPlaybackPreparation *attempt,int requeste
 static void *worker(void *unused) {
     (void)unused;
     time_t retry_after=0, expression_retry_after=0, monitor_after=0;
+    int settings_error=0, expression_error=0;
     int network_interrupt_sent=0, observed_offline=0;
     uint64_t media_reconnect_deadline=0;
     AiPlaybackPreparation playback_preparation={0};
@@ -1460,15 +1461,23 @@ static void *worker(void *unused) {
         if(volume!=model.applied_volume) {
             if(rv1106_media_set_volume(volume)==0) model.applied_volume=volume;
         }
-        if(dirty && save_settings(volume,brightness)) {
-            pthread_mutex_lock(&model.lock); model.settings_dirty=1; pthread_mutex_unlock(&model.lock);
-            retry_after=now.tv_sec+2;
-            fprintf(stderr,"[ui] settings could not be persisted\n");
+        if(dirty) {
+            int result=save_settings(volume,brightness);
+            if(result) {
+                pthread_mutex_lock(&model.lock); model.settings_dirty=1; pthread_mutex_unlock(&model.lock);
+                retry_after=now.tv_sec+2;
+                if(result!=settings_error)fprintf(stderr,"[ui] settings could not be persisted (%d)\n",result);
+            }
+            settings_error=result;
         }
-        if(expression_dirty && save_expression(expression_key,expression_variant)) {
-            pthread_mutex_lock(&model.lock); model.expression_dirty=1; pthread_mutex_unlock(&model.lock);
-            expression_retry_after=now.tv_sec+2;
-            fprintf(stderr,"[ui] expression preference could not be persisted\n");
+        if(expression_dirty) {
+            int result=save_expression(expression_key,expression_variant);
+            if(result) {
+                pthread_mutex_lock(&model.lock); model.expression_dirty=1; pthread_mutex_unlock(&model.lock);
+                expression_retry_after=now.tv_sec+2;
+                if(result!=expression_error)fprintf(stderr,"[ui] expression preference could not be persisted (%d)\n",result);
+            }
+            expression_error=result;
         }
         usleep(100000);
     }

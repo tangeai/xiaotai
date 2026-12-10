@@ -6,7 +6,6 @@
 #include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
 
@@ -100,7 +99,6 @@ static void run_monitor(unsigned generation) {
     VisionPerson *model = NULL;
     int model_error = 0, model_attempted = 0;
     uint64_t frame_deadline = monotonic_ms() + CAMERA_START_MS;
-    uint64_t first = 0, last = 0, compute_ms = 0;
     uint64_t flame_motion_frames = 0, flame_evidence_frames = 0, flame_confirmed_frames = 0;
     uint64_t same_source_fire_ms = 0;
     unsigned samples = 0, camera_failures = 0;
@@ -175,19 +173,13 @@ static void run_monitor(unsigned generation) {
                     .flame_confirmed_frames = flame_confirmed_frames,
                     .error = model_error
                 })) break;
-            if (!samples) first = now;
-            last = now;
             samples++;
             uint64_t elapsed = monotonic_ms() - now;
-            compute_ms += elapsed;
             delay = elapsed < SAMPLE_MS ? SAMPLE_MS - (unsigned)elapsed : 1;
         }
         if (!wait_session(generation, delay)) break;
     }
     rv1106_vision_camera_close(1);
-    if (samples) fprintf(stderr, "vision: frames=%u span_ms=%llu compute_avg_ms=%llu person_result=%d\n",
-                         samples, (unsigned long long)(last - first),
-                         (unsigned long long)(compute_ms / samples), model_error);
     vision_person_close(model);
     free(frames);
 }
