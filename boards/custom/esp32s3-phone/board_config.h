@@ -71,7 +71,7 @@
 /* 内部采集乘数 ×mult/8:初值 16 即 ×2(实测电平健康)。
  * 上游 set_capture_gain 传来 ES7210 模拟 dB 档(18/24/30/33/36),
  * board_adapter.c 里换算成 8/11/14/16/19,默认 33dB→16 保持 ×2。 */
-#define AUDIO_MIC_DEFAULT_GAIN 32U
+#define AUDIO_MIC_DEFAULT_GAIN 64U
 /* 恒定前导抖动缓冲:播放队列攒够 80ms 才开播,保证播放延迟恒定 */
 #define AUDIO_SPK_LEAD_SAMPLES (AUDIO_HW_SAMPLE_RATE_HZ / 1000U * 80U)
 #define AUDIO_SPK_RING_SAMPLES (AUDIO_HW_SAMPLE_RATE_HZ / 2U) /* 播放缓冲 500ms */
