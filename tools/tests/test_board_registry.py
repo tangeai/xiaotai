@@ -10,6 +10,27 @@ from firmware.board_registry import ManifestError, build_command, load_boards  #
 
 
 class BoardRegistryTest(unittest.TestCase):
+    def test_s3_with_display_defaults_to_shared_lua_aquarium(self):
+        root = Path(__file__).resolve().parents[2]
+        required = {
+            "CONFIG_STARTER_AQUARIUM=y",
+            "CONFIG_STARTER_LUA_APP=y",
+            "CONFIG_STARTER_DUAL_SCRIPT_APP=y",
+            "CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM=y",
+            "CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM=y",
+            "CONFIG_STARTER_AQUARIUM_LUA_ONLY=y",
+        }
+        for board in load_boards(root):
+            if board.data["target"] != "esp32s3":
+                continue
+            with self.subTest(board=board.id):
+                defaults = set((board.project_path(root) / "sdkconfig.defaults").read_text().splitlines())
+                if "display" in board.data["capabilities"]:
+                    self.assertFalse(required - defaults)
+                    self.assertNotIn("CONFIG_STARTER_SCRIPT_MICROPYTHON=y", defaults)
+                else:
+                    self.assertNotIn("CONFIG_STARTER_AQUARIUM_LUA_ONLY=y", defaults)
+
     def test_registered_models_match_catalog(self):
         catalog = {"lckfb-bk7258": "lckfb-bk7258", "mgkfb-bk7258": "mgkfb-bk7258",
                    "lckfb-esp32s3": "lckfb-esp32s3",

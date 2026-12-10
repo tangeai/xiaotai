@@ -18,6 +18,7 @@
 #include "xiaotai_lua_app.h"
 #include <stdatomic.h>
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
+#include "config_store.h"
 #include "esp_heap_caps.h"
 #include "esp_memory_utils.h"
 #include "esp_attr.h"
@@ -1414,7 +1415,7 @@ static bool service_script_saves(void)
     if (reading && now_us(NULL)<reply.request.deadline) {
         /* Take the read request before draining writes. Detach queues the
          * latest checkpoint before publishing the next application's read. */
-        reply.status=clean?read_app_save(&reply.save,reply.request.id):ESP_ERR_INVALID_STATE;
+        reply.status=clean?load_app_save(&reply.save,reply.request.id):ESP_ERR_INVALID_STATE;
         if (now_us(NULL)<reply.request.deadline) xQueueOverwrite(s_save_replies,&reply);
     }
     return clean;
@@ -1442,13 +1443,16 @@ static void save_task(void *unused)
     }
 }
 
-esp_err_t starter_script_init(void)
+esp_err_t starter_script_init(starter_script_save_seed_t seed_save)
 {
     if (s_ready) return ESP_OK;
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
     if (!esp_task_stack_is_sane_cache_disabled() ||
         !esp_ptr_internal(&s_upload) || !esp_ptr_internal(&s_quarantine))
         return ESP_ERR_INVALID_STATE;
+    s_seed_save=seed_save;
+#else
+    (void)seed_save;
 #endif
     nvs_handle_t handle;
     if (nvs_open(SCRIPT_NAMESPACE, NVS_READONLY, &handle) == ESP_OK) {

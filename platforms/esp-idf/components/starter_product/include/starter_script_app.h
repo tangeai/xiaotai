@@ -31,7 +31,12 @@ typedef struct {
 #endif
 } starter_script_channel_t;
 
-esp_err_t starter_script_init(void);
+/* Optional initial save for a missing application record. Return ESP_OK
+ * with the initial words, ESP_ERR_NVS_NOT_FOUND for an empty start, or an
+ * I/O error to retry on the next entry. Runs on the save task. */
+typedef esp_err_t (*starter_script_save_seed_t)(const char id[XAP_ID_SIZE],
+                                                int32_t words[XAP_SAVE_WORDS]);
+esp_err_t starter_script_init(starter_script_save_seed_t seed_save);
 /* UI entry points are serialized by the LVGL lock. */
 bool starter_script_attach(starter_script_route_t route, lv_obj_t *canvas,
                            const starter_script_channel_t *channel);

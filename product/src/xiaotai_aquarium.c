@@ -293,6 +293,7 @@ int aquarium_save_encode(const aquarium_scene_t *scene,const aquarium_progress_t
  put16(out+22,progress->light_minute);
  return length+SAVE_HEADER;
 }
+#endif
 
 bool aquarium_save_decode(aquarium_scene_t *scene,aquarium_progress_t *progress,
                           const uint8_t *data,size_t length)
@@ -308,6 +309,7 @@ bool aquarium_save_decode(aquarium_scene_t *scene,aquarium_progress_t *progress,
  *progress=parsed;return true;
 }
 
+#ifndef XIAOTAI_AQUARIUM_TRANSPORT_ONLY
 static uint32_t tint_water(uint32_t color,uint16_t minute)
 {
  static const uint8_t tone[]={76,76,76,83,96,102,102,102,102,97,87,77,76};
