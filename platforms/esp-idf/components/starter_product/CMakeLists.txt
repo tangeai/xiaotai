@@ -32,6 +32,7 @@ idf_component_register(
         ${XIAOTAI_STARTER_PRODUCT_EXTRA_SRCS}
     INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/include"
     PRIV_INCLUDE_DIRS "${XIAOTAI_REPO_ROOT}/product/assets/icons/wechat_call"
+        "${XIAOTAI_REPO_ROOT}/platforms/common/include"
         ${XIAOTAI_STARTER_PRODUCT_EXTRA_PRIV_INCLUDE_DIRS}
     PRIV_REQUIRES starter_ota esp_driver_i2s mbedtls
     REQUIRES

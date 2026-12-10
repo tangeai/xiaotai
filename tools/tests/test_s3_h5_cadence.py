@@ -45,7 +45,7 @@ static jmp_buf done;
 static int64_t esp_timer_get_time(void){return (int64_t)now_ms*1000;}
 static void vTaskDelay(unsigned ticks){assert(ticks>0);now_ms+=ticks;yields++;if(now_ms>5000)longjmp(done,1);}
 static bool same_session(int m,uint32_t g){return m==s_mode && g==s_generation && !stopped;}
-static bool subscribed = true, capture_live, start_fails, bad_frame, bad_jpeg;
+static bool subscribed = true, capture_live, start_fails, first_frame_timeout, bad_frame, bad_jpeg;
 static unsigned starts, stops, valid_before_failure;
 static bool starter_tirtc_video_ready(void){return subscribed;}
 static bool camera_stream_start(void){
@@ -57,7 +57,11 @@ static void camera_stream_stop(void){assert(capture_live);++stops;capture_live=f
 static size_t starter_tirtc_send_buffer_used(void){return 0;}
 static bool xiaotai_board_camera_frame_is_valid(const xiaotai_board_camera_frame_t *f){return true;}
 static int acquire(void *ctx,xiaotai_board_camera_frame_t *f){
-    assert(capture_live);acquired++;*f=(xiaotai_board_camera_frame_t){.data=s_jpeg_buffer,.size=153600,.width=320,.height=240,.format=1,.token=(void*)1};return bad_frame && acquired > valid_before_failure ? -1 : 0;
+    assert(capture_live);
+    acquired++;
+    if (first_frame_timeout) return -1;
+    *f=(xiaotai_board_camera_frame_t){.data=s_jpeg_buffer,.size=153600,.width=320,.height=240,.format=1,.token=(void*)1};
+    return bad_frame && acquired > valid_before_failure ? -1 : 0;
 }
 static void release(void *ctx,xiaotai_board_camera_frame_t *f){released++;}
 static struct {void *context;int (*acquire)(void *,xiaotai_board_camera_frame_t *);
@@ -127,7 +131,12 @@ int main(void){
     if(!setjmp(done))camera_task(NULL);
     assert(starts==1 && !s_camera_available && !sends && !capture_live);
 
-    start_fails=false;bad_frame=true;now_ms=0;s_camera_available=true;
+    start_fails=false;first_frame_timeout=true;now_ms=0;s_camera_available=true;
+    if(!setjmp(done))camera_task(NULL);
+    assert(acquired==1 && released==0 && !sends && !capture_live && !s_camera_available);
+
+    first_frame_timeout=false;bad_frame=true;now_ms=0;s_camera_available=true;
+    acquired=0;
     if(!setjmp(done))camera_task(NULL);
     assert(acquired==1 && released==1 && !sends && !capture_live && !s_camera_available);
     bad_frame=false;bad_jpeg=true;now_ms=0;s_camera_available=true;

@@ -31,11 +31,15 @@ static const uint8_t *glyph(char ch)
     static const uint8_t blank[5];
     static const uint8_t hyphen[] = {8,8,8,8,8};
     static const uint8_t slash[] = {0x20,0x10,8,4,2};
+    static const uint8_t period[] = {0,0x60,0x60,0,0};
+    static const uint8_t colon[] = {0,0x36,0x36,0,0};
     if (ch >= 'a' && ch <= 'z') ch -= 'a' - 'A';
     if (ch >= 'A' && ch <= 'Z') return letters[ch - 'A'];
     if (ch >= '0' && ch <= '9') return digits[ch - '0'];
     if (ch == '-') return hyphen;
     if (ch == '/') return slash;
+    if (ch == '.') return period;
+    if (ch == ':') return colon;
     return blank;
 }
 

@@ -94,9 +94,10 @@ static int write_page(void *context,unsigned y,const uint8_t *data) {
 }
 int main(void) {
     starter_oled_text_t view={0};
-    const char *lines[]={"Wi-Fi online","listening","vol 7/10","mic muted"};
+    const char *lines[]={"xiaotai.chat","Code: 001234","vol 7/10","mic muted"};
     assert(starter_oled_text_update(&view,lines,write_page,NULL)==0 && writes==4);
     assert(pages[0][0] && pages[1][0] && pages[2][0] && pages[3][0]);
+    assert(pages[0][7*6+2] == 0x60 && pages[1][4*6+2] == 0x36);
     assert(starter_oled_text_update(&view,lines,write_page,NULL)==0 && writes==4);
     lines[1]="ANSWERING";
     fail=true;

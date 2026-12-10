@@ -70,7 +70,7 @@
 #include "board_config.h"
 #include "board_display.h"
 #include "starter_s3_display.h"
-#include "starter_s3_text_display.h"
+#include "xiaotai_board_text_display.h"
 #endif
 
 #if XIAOTAI_PRODUCT_FONT_SIZE == 0
@@ -276,7 +276,7 @@ static esp_lcd_panel_io_handle_t s_lcd_io;
 static esp_lcd_panel_handle_t s_lcd_panel;
 static szpi_board_display_t s_board_display;
 static _Atomic starter_s3_display_mode_t s_display_mode;
-static const starter_s3_text_display_t *s_text_display;
+static const xiaotai_board_text_display_t *s_text_display;
 static esp_lcd_touch_handle_t s_touch;
 static lv_indev_t *s_lvgl_touch;
 #endif
@@ -3218,6 +3218,15 @@ void starter_product_binding_saved(void)
     atomic_store(&s_binding_saved, true);
 }
 
+static bool binding_saved_pending(void)
+{
+    if (!atomic_load(&s_binding_saved)) return false;
+    if (!platform_client_ready()) return true;
+    atomic_store(&s_binding_saved, false);
+    s_binding_saved_displayed = false;
+    return false;
+}
+
 static void render_binding(lv_obj_t *screen)
 {
     render_header(screen, XIAOTAI_UI_BIND_TITLE);
@@ -4039,7 +4048,7 @@ static void reduced_product_tick(lv_timer_t *timer)
     };
     char code_line[22];
     char expiry_line[22];
-    if (atomic_load(&s_binding_saved)) {
+    if (binding_saved_pending()) {
         lines[0] = s_display_mode == S3_DISPLAY_OLED_TEXT ? "Binding saved" : XIAOTAI_UI_BIND_SUCCESS;
         lines[1] = "";
         lines[2] = "";
@@ -4326,11 +4335,7 @@ static void product_tick(lv_timer_t *timer)
     }
 
     /* Wi-Fi 已连但尚未绑定时，验证码页优先于所有空闲产品页。 */
-    bool binding_saved = atomic_load(&s_binding_saved) && !platform_client_ready();
-    if (atomic_load(&s_binding_saved) && platform_client_ready()) {
-        atomic_store(&s_binding_saved, false);
-        s_binding_saved_displayed = false;
-    }
+    bool binding_saved = binding_saved_pending();
     if (binding_saved && !s_binding_saved_displayed) {
         s_binding_saved_displayed = true;
         s_page = PAGE_BINDING;
@@ -5235,7 +5240,7 @@ esp_err_t starter_product_start(void)
     if (s_display_mode == S3_DISPLAY_FULL) init_script_ui();
 #endif
     if (s_display_mode == S3_DISPLAY_HEADLESS) {
-        s_text_display = starter_s3_board_text_display();
+        s_text_display = xiaotai_board_text_display();
         if (s_text_display != NULL) {
             esp_err_t err = s_text_display->start();
             if (err == ESP_OK) {

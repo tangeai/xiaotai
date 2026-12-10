@@ -1654,6 +1654,7 @@ static void aqua_open_async(void *unused)
 
 esp_err_t starter_product_show_aquarium(void)
 {
+    if (!starter_product_full_ui_available()) return ESP_ERR_INVALID_STATE;
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
     return script_ui_submit(SCRIPT_UI_AQUARIUM);
 #else

@@ -1,7 +1,7 @@
 /* Panel command tables adapted from M5GFX / LovyanGFX (FreeBSD).
  * Copyright and license: boards/m5stack/cores3-lite/THIRD_PARTY.md. */
 #include "board_display.h"
-#include "starter_s3_text_display.h"
+#include "xiaotai_board_text_display.h"
 #include "board_config.h"
 #include "board_power.h"
 #include "board_bus.h"
@@ -150,7 +150,7 @@ esp_err_t szpi_board_display_init(szpi_board_display_t *display)
     return ESP_OK;
 }
 
-const starter_s3_text_display_t *starter_s3_board_text_display(void)
+const xiaotai_board_text_display_t *xiaotai_board_text_display(void)
 {
     return NULL;
 }

@@ -24,6 +24,7 @@
 #include "starter_runtime.h"
 enum { PAGE_AQUARIUM, PAGE_MENU };
 static int s_page = PAGE_AQUARIUM;
+static bool starter_product_full_ui_available(void) { return true; }
 static bool lvgl_port_lock(int wait) { (void)wait; return true; }
 static void lvgl_port_unlock(void) {}
 static void render_page(void) {}

@@ -69,7 +69,7 @@ static int text_start(void){++text_starts;return 0;}
 static void text_stop(void){}
 static struct {int (*start)(void); void (*stop)(void);}
     text_display={text_start,text_stop}, *s_text_display;
-static void *starter_s3_board_text_display(void){
+static void *xiaotai_board_text_display(void){
     return requested_mode==S3_DISPLAY_OLED_TEXT ? &text_display : NULL;
 }
 static void starter_start_task(void *p){}
@@ -171,12 +171,20 @@ static struct {unsigned char volume; bool microphone_muted, speaker_muted, ackno
     s_preferences={7,true,false,false};
 static int s_call_ring_kind, s_display_mode=S3_DISPLAY_LIGHT;
 static atomic_bool s_binding_saved, s_reduced_feedback_tone;
-static bool bound, media_muted;
-static int resets, runtime_mutes;
+static bool bound, platform_ready, media_muted, s_binding_saved_displayed;
+static int resets, runtime_mutes, text_stops;
+static bool text_write_fails;
 static void *s_voice_queue, *s_ai_ack_queue;
 static void *s_light_labels[4]={(void*)0,(void*)1,(void*)2,(void*)3};
 static char labels[4][96];
-static const struct {int (*render)(const char **); void (*stop)(void);} *s_text_display;
+static int render_text(const char **lines) {
+    if (text_write_fails) return -1;
+    for (unsigned i=0; i<4; ++i) snprintf(labels[i], sizeof(labels[i]), "%s", lines[i]);
+    return 0;
+}
+static void stop_text(void){++text_stops;}
+static const struct {int (*render)(const char **); void (*stop)(void);}
+    text_display={render_text,stop_text}, *s_text_display=&text_display;
 static starter_runtime_status_t runtime;
 #define PRODUCT_VOICE_QUEUE_LENGTH 4
 #define pdTRUE 1
@@ -194,6 +202,7 @@ static int starter_runtime_service_status(starter_service_status_t *service){ret
 static starter_runtime_face_snapshot_t starter_runtime_face_snapshot(void){return (starter_runtime_face_snapshot_t){0};}
 static starter_media_status_t starter_media_status(void){return (starter_media_status_t){media_muted};}
 static bool platform_client_binding_required(void){return !bound;}
+static bool platform_client_ready(void){return platform_ready;}
 static const char *platform_client_verification_code(void){return "001234";}
 static unsigned platform_client_verification_seconds_left(void){return 15;}
 static void dispatch_voice_ack(starter_runtime_status_t status, bool call, int now){
@@ -206,24 +215,69 @@ static bool wifi_manager_provisioning(void){return false;}
 static void label_set_text_if_changed(void *label,const char *text){
     (void)snprintf(labels[(uintptr_t)label],sizeof(labels[0]),"%s",text);
 }
-""" + function(product.read_text(), "reduced_product_tick") + r"""
+""" + function(product.read_text(), "starter_product_binding_saved")
+    + function(product.read_text(), "binding_saved_pending")
+    + function(product.read_text(), "reduced_product_tick") + r"""
 int main(void) {
-    reduced_product_tick(NULL);
-    assert(!strcmp(labels[0], "Open xiaotai.chat") && strstr(labels[1], "001234"));
-    atomic_store(&s_binding_saved, true);
-    reduced_product_tick(NULL);
-    assert(!strcmp(labels[0], "Binding saved"));
-    atomic_store(&s_binding_saved, false);
-    bound=true;
+    const int modes[] = {S3_DISPLAY_LIGHT, S3_DISPLAY_OLED_TEXT};
+    for (size_t i=0; i<sizeof(modes)/sizeof(modes[0]); ++i) {
+        s_display_mode=modes[i];
+        bound=false;
+        platform_ready=false;
+        reduced_product_tick(NULL);
+        assert(strstr(labels[0], "xiaotai.chat") && strstr(labels[1], "001234"));
+        starter_product_binding_saved();
+        bound=true;
+        reduced_product_tick(NULL);
+        assert(!strcmp(labels[0], "Binding saved"));
+        platform_ready=true;
+        reduced_product_tick(NULL);
+        assert(!strcmp(labels[0], "Wi-Fi online") && !strcmp(labels[1], "Ready"));
+        platform_ready=false;
+        reduced_product_tick(NULL);
+        assert(strcmp(labels[0], "Binding saved"));
+    }
     runtime.state=STARTER_RUNTIME_AI_CONNECTING;
     reduced_product_tick(NULL);
-    s_display_mode=S3_DISPLAY_HEADLESS;
+    s_display_mode=S3_DISPLAY_OLED_TEXT;
+    text_write_fails=true;
+    reduced_product_tick(NULL);
+    assert(text_stops==1 && s_display_mode==S3_DISPLAY_HEADLESS);
     runtime.state=STARTER_RUNTIME_CALL_CONNECTING;
     reduced_product_tick(NULL);
     reduced_product_tick(NULL);
     assert(media_muted && runtime_mutes==1 && resets==1);
 }
 """, cflags=["-Wno-unused-function", "-Wno-unused-variable"])
+
+    def test_serial_aquarium_entry_requires_full_ui(self):
+        component = ROOT / "platforms/esp-idf/components/starter_product/src"
+        source = (component / "starter_aquarium_ui.inc").read_text()
+        for dual in ("", "#define CONFIG_STARTER_DUAL_SCRIPT_APP 1\n"):
+            run_c(dual + r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
+typedef int esp_err_t;
+typedef int lv_res_t;
+enum {ESP_OK, ESP_ERR_INVALID_STATE, ESP_ERR_TIMEOUT, ESP_ERR_NO_MEM};
+enum {LV_RES_OK, SCRIPT_UI_AQUARIUM};
+static bool full_ui;
+static unsigned requests, locks, unlocks;
+static bool starter_product_full_ui_available(void){return full_ui;}
+static bool lvgl_port_lock(int timeout){++locks;return true;}
+static void lvgl_port_unlock(void){++unlocks;}
+static void aqua_open_async(void *unused){}
+static int lv_async_call(void (*open)(void *), void *data){++requests;return LV_RES_OK;}
+static int script_ui_submit(int command){assert(command==SCRIPT_UI_AQUARIUM);++requests;return ESP_OK;}
+""" + function(source, "starter_product_show_aquarium") + r"""
+int main(void) {
+    assert(starter_product_show_aquarium()==ESP_ERR_INVALID_STATE);
+    assert(!requests && !locks && !unlocks);
+    full_ui=true;
+    assert(starter_product_show_aquarium()==ESP_OK && requests==1);
+}
+""")
 
     def test_display_start_selects_full_light_or_headless_from_board_and_allocations(self):
         product = ROOT / "platforms/esp-idf/components/starter_product"
