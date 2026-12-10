@@ -85,7 +85,7 @@ class FirmwareVersionTests(unittest.TestCase):
             if board.data["platform"] not in MCU_PLATFORMS:
                 continue
             with self.subTest(board=board.id):
-                expected = "2.1.5"
+                expected = "2.1.6"
                 self.assertEqual(str(read_board_version(REPO_ROOT, board.id)), expected)
 
     def test_dispatches_rk_application_with_its_own_version(self):
