@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.16)
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/xiaotai_repository.cmake")
 xiaotai_find_repository_root(XIAOTAI_REPO_ROOT)
 
-set(PROJECT_VER "2.1.4")
+set(PROJECT_VER "2.1.5")
 include("${XIAOTAI_REPO_ROOT}/platforms/esp-idf/cmake/xiaotai_build_version.cmake")
 if(PROJECT_VER VERSION_GREATER_EQUAL "2.0.0")
     if(NOT SDKCONFIG_DEFAULTS)
