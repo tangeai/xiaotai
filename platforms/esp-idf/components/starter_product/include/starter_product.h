@@ -2,6 +2,7 @@
 #define STARTER_PRODUCT_H
 
 /** @file starter_product.h AIROBOT S3 本地产品屏幕、触摸、设置与休眠控制。 */
+#include <stdbool.h>
 #include "esp_err.h"
 #include "starter_voice.h"
 
@@ -11,6 +12,9 @@ extern "C" {
 
 /** 初始化 ST7789、FT6336/FT5x06 兼容触摸、LVGL 和产品 UI；重复调用安全。 */
 esp_err_t starter_product_start(void);
+
+/** The legacy touch-product controls are available after full UI startup. */
+bool starter_product_full_ui_available(void);
 
 /** Local console requests the same aquarium page through the LVGL task. */
 esp_err_t starter_product_show_aquarium(void);

@@ -169,6 +169,10 @@ int starter_tirtc_send_mjpeg(uint32_t timestamp_ms,
  */
 bool starter_tirtc_audio_ready(void);
 bool starter_tirtc_video_ready(void);
+#if CONFIG_IDF_TARGET_ESP32S3
+/** Register the S3 media owner's video admission policy before SDK startup. */
+void starter_tirtc_set_video_admission(bool (*allowed)(starter_tirtc_mode_t mode));
+#endif
 /** Development-only P4 device-call probe. Never controls camera/encoder.
  * State: 0 submitting, 1 paused, 2 waiting for a keyframe after resume.
  * Pause/resume rejected outside a connected device call or compiled-out build.

@@ -8,6 +8,50 @@ BUTTON = ROOT / 'platforms/esp-idf/components/starter_button/src/starter_button.
 
 
 class MainKeyRegressions(unittest.TestCase):
+    def test_lckfb_headless_does_not_claim_boot(self):
+        adapter = (ROOT/'boards/lckfb/esp32s3/board_button.c').read_text()
+        adapter = '\n'.join(line for line in adapter.splitlines()
+                            if not line.startswith('#include '))
+        run_c(r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include "xiaotai_board_button.h"
+#define BOARD_AI_BUTTON_GPIO 0
+#define GPIO_MODE_INPUT 1
+#define GPIO_PULLUP_ENABLE 1
+#define GPIO_PULLDOWN_DISABLE 0
+#define GPIO_INTR_DISABLE 0
+typedef struct {
+    unsigned long long pin_bit_mask;
+    int mode, pull_up_en, pull_down_en, intr_type;
+} gpio_config_t;
+static gpio_config_t configured;
+static bool level = true;
+static int last_pin;
+enum {ESP_OK, ESP_ERR_INVALID_STATE, ESP_ERR_NO_MEM};
+typedef int esp_err_t;
+#define pdPASS 1
+#define xTaskCreateWithCaps(...) 1
+#define ESP_LOGI(...) ((void)0)
+static void *s_button_task;
+static const xiaotai_board_button_adapter_t *s_button;
+static int gpio_config(const gpio_config_t *config) { configured = *config; return 0; }
+static int gpio_get_level(int pin) { last_pin = pin; return level; }
+''' + adapter + function(BUTTON.read_text(), 'starter_button_start') + r'''
+int main(void) {
+    const xiaotai_board_button_adapter_t *button = xiaotai_board_button_adapter();
+    assert(button && starter_button_start(false) == ESP_OK && configured.pin_bit_mask == 0);
+    assert(starter_button_start(true) == ESP_OK);
+    const int expected = 0;
+    assert(configured.pin_bit_mask == (1ULL << expected));
+    assert(configured.mode == GPIO_MODE_INPUT && configured.pull_up_en == GPIO_PULLUP_ENABLE);
+    assert(!button->read_pressed(button->context) && last_pin == expected);
+    level = false;
+    assert(button->read_pressed(button->context) && last_pin == expected);
+}
+''', [ROOT/'platforms/common/include'])
+
     def test_key_and_home_share_first_wechat_and_missing_contact_refresh(self):
         source=RUNTIME.read_text()
         run_c(r'''
@@ -17,6 +61,7 @@ class MainKeyRegressions(unittest.TestCase):
 #include <stddef.h>
 #include <string.h>
 #define CONFIG_IDF_TARGET_ESP32P4 0
+static bool starter_media_camera_available(void){return true;}
 #define pdTRUE 1
 #define pdMS_TO_TICKS(x) (x)
 #define STARTER_CONTACT_WECHAT 2
@@ -89,7 +134,7 @@ list=[];quickFirstContactCall();assert.equal(state,'wechat-auth');
 
     def test_polling_handles_boot_hold_bounce_double_click_and_queue_failure(self):
         source=BUTTON.read_text()
-        run_c(r'''
+        fixture = r'''
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -124,8 +169,11 @@ int main(void){
     replay();assert(calls==2 && doubles==0);
     memset(input,0,sizeof(input));hold(10,100);queue_error=-1;
     replay();assert(calls==1 && doubles==0);
+    memset(input,0,sizeof(input));hold(40,50);hold(140,150);
+    replay();assert(calls==2 && doubles==0);
 }
-''')
+'''
+        run_c(fixture)
 
     def test_main_key_resolves_pending_incoming_before_current_media(self):
         source = RUNTIME.read_text()

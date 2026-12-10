@@ -1,6 +1,7 @@
 /* Panel command tables adapted from M5GFX / LovyanGFX (FreeBSD).
  * Copyright and license: boards/m5stack/cores3-lite/THIRD_PARTY.md. */
 #include "board_display.h"
+#include "xiaotai_board_text_display.h"
 #include "board_config.h"
 #include "board_power.h"
 #include "board_bus.h"
@@ -26,13 +27,10 @@ static const ili9341_lcd_init_cmd_t s_panel_init[] = {
     {0x38, NULL, 0, 0}, {0x11, NULL, 0, 120},
 };
 
-
-
-esp_err_t szpi_board_display_init(szpi_board_display_t *display)
+static esp_err_t display_start(szpi_board_display_t *display)
 {
-    if (!display) return ESP_ERR_INVALID_ARG;
-    *display = (szpi_board_display_t){0};
     ESP_RETURN_ON_ERROR(cores3_board_backlight(false), TAG, "backlight off");
+    ESP_RETURN_ON_ERROR(cores3_board_lcd_reset(), TAG, "LCD hardware reset");
 
     const spi_bus_config_t bus = {
         .sclk_io_num = LCD_PIN_SCLK,
@@ -44,6 +42,7 @@ esp_err_t szpi_board_display_init(szpi_board_display_t *display)
     };
     ESP_RETURN_ON_ERROR(spi_bus_initialize(LCD_HOST, &bus, SPI_DMA_CH_AUTO),
                         TAG, "LCD SPI bus");
+    display->spi_initialized = true;
     const esp_lcd_panel_io_spi_config_t io = {
         .dc_gpio_num = LCD_PIN_DC,
         .cs_gpio_num = LCD_PIN_CS,
@@ -63,7 +62,7 @@ esp_err_t szpi_board_display_init(szpi_board_display_t *display)
     const esp_lcd_panel_dev_config_t panel = {
         .reset_gpio_num = GPIO_NUM_NC,
         .rgb_ele_order = LCD_RGB_ELEMENT_ORDER_BGR,
-        .bits_per_pixel = 16,
+        .bits_per_pixel = LCD_COLOR_BITS,
         .vendor_config = &vendor,
     };
     ESP_RETURN_ON_ERROR(esp_lcd_new_panel_ili9341(display->io, &panel, &display->panel),
@@ -77,14 +76,18 @@ esp_err_t szpi_board_display_init(szpi_board_display_t *display)
     ESP_RETURN_ON_ERROR(esp_lcd_panel_mirror(display->panel, LCD_MIRROR_X, LCD_MIRROR_Y), TAG, "panel mirror");
     ESP_RETURN_ON_ERROR(esp_lcd_panel_disp_on_off(display->panel, true), TAG, "panel on");
 
-    esp_lcd_panel_io_handle_t touch_io = NULL;
+    return ESP_OK;
+}
+
+static esp_err_t touch_start(szpi_board_display_t *display)
+{
     esp_lcd_panel_io_i2c_config_t touch_io_config =
         ESP_LCD_TOUCH_IO_I2C_FT5x06_CONFIG();
     /* Reuse the board's sole driver_ng I2C0 master.  Touch must never create
      * the deprecated panel-IO v1 path because it conflicts before app_main. */
     touch_io_config.scl_speed_hz = TOUCH_I2C_HZ;
     ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_i2c(
-                            szpi_board_i2c_bus(), &touch_io_config, &touch_io),
+                            szpi_board_i2c_bus(), &touch_io_config, &display->touch_io),
                         TAG, "touch I2C IO");
     const esp_lcd_touch_config_t touch = {
         /* esp_lcd_touch 1.2.1 mirrors as max - raw: maxima are inclusive. */
@@ -95,12 +98,59 @@ esp_err_t szpi_board_display_init(szpi_board_display_t *display)
         .levels = {.reset = 0, .interrupt = 0},
         .flags = {.swap_xy = LCD_SWAP_XY, .mirror_x = LCD_MIRROR_X, .mirror_y = LCD_MIRROR_Y},
     };
-    ESP_RETURN_ON_ERROR(esp_lcd_touch_new_i2c_ft5x06(touch_io, &touch, &display->touch),
+    ESP_RETURN_ON_ERROR(esp_lcd_touch_new_i2c_ft5x06(display->touch_io, &touch, &display->touch),
                         TAG, "FT6336 touch");
-    const char *panel_model = "ILI9342C";
 
     ESP_LOGI(TAG, "LCD %s native=%dx%d UI=%dx%d swap_xy=%d mirror=%d/%d",
-             panel_model, LCD_NATIVE_H_RES, LCD_NATIVE_V_RES,
+             "ILI9342C", LCD_NATIVE_H_RES, LCD_NATIVE_V_RES,
              LCD_H_RES, LCD_V_RES, LCD_SWAP_XY, LCD_MIRROR_X, LCD_MIRROR_Y);
     return ESP_OK;
+}
+
+void szpi_board_display_release_touch(szpi_board_display_t *display)
+{
+    if (display->touch != NULL) {
+        (void)esp_lcd_touch_del(display->touch);
+        display->touch = NULL;
+    }
+    if (display->touch_io != NULL) {
+        (void)esp_lcd_panel_io_del(display->touch_io);
+        display->touch_io = NULL;
+    }
+}
+
+void szpi_board_display_deinit(szpi_board_display_t *display)
+{
+    szpi_board_display_release_touch(display);
+    (void)szpi_board_display_set_awake(false);
+    if (display->panel != NULL) (void)esp_lcd_panel_del(display->panel);
+    if (display->io != NULL) (void)esp_lcd_panel_io_del(display->io);
+    if (display->spi_initialized) {
+        (void)spi_bus_free(LCD_HOST);
+        (void)gpio_reset_pin(LCD_PIN_DC);
+    }
+    *display = (szpi_board_display_t){0};
+}
+
+esp_err_t szpi_board_display_init(szpi_board_display_t *display)
+{
+    if (display == NULL) return ESP_ERR_INVALID_ARG;
+    *display = (szpi_board_display_t){0};
+    esp_err_t err = display_start(display);
+    if (err != ESP_OK) {
+        szpi_board_display_deinit(display);
+        return err;
+    }
+    if (!BOARD_HAS_TOUCH) return ESP_OK;
+    err = touch_start(display);
+    if (err != ESP_OK) {
+        szpi_board_display_release_touch(display);
+        ESP_LOGW(TAG, "touch unavailable: %s", esp_err_to_name(err));
+    }
+    return ESP_OK;
+}
+
+const xiaotai_board_text_display_t *xiaotai_board_text_display(void)
+{
+    return NULL;
 }

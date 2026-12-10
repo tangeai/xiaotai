@@ -13,6 +13,16 @@
   "evidence": {
     "hardware_ir": "firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/hardware-ir.json"
   },
-  "variants": [{"name": "default", "default": true, "interaction_profile": "touch-full", "layout_profile": "large"}],
+  "variants": [
+    {"name": "default", "default": true, "interaction_profile": "touch-full", "layout_profile": "large",
+      "peripherals": {
+        "display": {"presence": "required", "kind": "color-lcd", "part": "ST7701", "width": 800, "height": 480},
+        "camera": {"presence": "required", "codec": "h264", "width": 1280, "height": 960},
+        "microphone": {"presence": "required", "part": "ES7210"},
+        "speaker": {"presence": "required", "part": "ES8311"},
+        "touch": {"presence": "required"}
+      }
+    }
+  ],
   "migration": {"stage": "platform-project"}
 }

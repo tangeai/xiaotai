@@ -9,6 +9,8 @@
  * TiRTC 会话状态仍由 starter_runtime 串行管理。
  */
 
+#include <stdbool.h>
+
 #include "esp_err.h"
 
 #ifdef __cplusplus
@@ -16,7 +18,7 @@ extern "C" {
 #endif
 
 /** 配置 BOOT/用户按键并启动消抖任务；重复调用安全。 */
-esp_err_t starter_button_start(void);
+esp_err_t starter_button_start(bool full_ui_available);
 
 #ifdef __cplusplus
 }

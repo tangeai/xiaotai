@@ -28,19 +28,26 @@ class FontSelection(unittest.TestCase):
             self.assertGreaterEqual(viewport_h * scale, line_height)
             self.assertLessEqual(result_y + viewport_h, 222)
 
-    def test_board_layout_selects_exactly_one_font(self):
+    def test_board_layout_matches_manifest(self):
         for board in ('boards/lckfb/esp32s3/board.json',
                       'boards/waveshare/esp32p4-touch-lcd-43c/board.json',
                       'boards/m5stack/cores3-lite/board.json'):
             manifest = json.loads((ROOT / board).read_text())
             layout = manifest['variants'][0]['layout_profile']
-            size = 24 if layout == 'large' else 16
             wrapper = ROOT / manifest['project_dir'] / 'components/starter_product/CMakeLists.txt'
             self.assertIn(f'set(XIAOTAI_STARTER_PRODUCT_LAYOUT_PROFILE {layout})', wrapper.read_text())
-            with tempfile.TemporaryDirectory() as directory:
-                output = Path(directory) / 'sources'
-                script = Path(directory) / 'test.cmake'
-                script.write_text(f'''
+
+    def test_layout_selects_declared_font_or_none(self):
+        layouts = json.loads((ROOT / 'product/interaction/profiles.json').read_text())['layouts']
+        for layout, profile in layouts.items():
+            with self.subTest(layout=layout):
+                self.assert_layout_font(layout, profile['font_size_px'])
+
+    def assert_layout_font(self, layout, size):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'sources'
+            script = Path(directory) / 'test.cmake'
+            script.write_text(f'''
 set(XIAOTAI_STARTER_PRODUCT_ASSET_DIR "{ROOT}/product/assets/audio")
 set(XIAOTAI_REPO_ROOT "{ROOT}")
 set(XIAOTAI_STARTER_PRODUCT_LAYOUT_PROFILE {layout})
@@ -54,10 +61,10 @@ function(target_compile_definitions)
 endfunction()
 include("{COMPONENT}/CMakeLists.txt")
 ''')
-                subprocess.run(['cmake', '-P', str(script)], check=True, capture_output=True)
-                sources = output.read_text().split(';')
-                fonts = [Path(s).name for s in sources if '/ui_font_cn_' in s]
-                self.assertEqual(fonts, [f'ui_font_cn_{size}.c'])
+            subprocess.run(['cmake', '-P', str(script)], check=True, capture_output=True)
+            sources = output.read_text().split(';')
+            fonts = [Path(s).name for s in sources if '/ui_font_cn_' in s]
+            self.assertEqual(fonts, [f'ui_font_cn_{size}.c'] if size else [])
 
     def test_no_direct_small_font_or_cross_size_fallback(self):
         source = (COMPONENT / 'src/starter_product.c').read_text()

@@ -47,7 +47,8 @@ class Regression(unittest.TestCase):
         static int xSemaphoreTake(void *m,int t){return 1;}
         static void xSemaphoreGive(void *m){}
         static bool begin_call_common(const starter_product_contact_t *c){strcpy(selected,c->id);return false;}
-        static void starter_media_set_call_video(bool b){}
+        static bool starter_media_camera_available(void){return true;}
+static void starter_media_set_call_video(bool b){}
         static void product_set_call(bool a,bool b,const char*c,bool d){}
         static void starter_tirtc_expect_call(unsigned n){}
         static unsigned session_generation(void){return 1;}

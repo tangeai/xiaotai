@@ -1,8 +1,7 @@
-#include "starter_button.h"
+#include "xiaotai_board_button.h"
 
-/* Touch-only product: GPIO0 is I2S MCLK; power/RST stay hardware controls.
- * Satisfy the optional controls startup without creating a polling task. */
-esp_err_t starter_button_start(void)
+const xiaotai_board_button_adapter_t *xiaotai_board_button_adapter(void)
 {
-    return ESP_OK;
+    /* GPIO0 belongs to I2S MCLK. Power and reset stay hardware controls. */
+    return NULL;
 }

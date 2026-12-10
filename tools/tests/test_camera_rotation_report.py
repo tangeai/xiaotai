@@ -66,6 +66,8 @@ static int s_session;
 static atomic_int s_last_error;
 static char s_device_id[]="test",s_call_wx_app_id[]="test",s_call_peer_id[]="peer";
 static char s_call_wx_model_id[]="test",s_call_peer_name[]="peer",s_call_room_id[]="room";
+static bool camera_available = true;
+static bool starter_media_camera_available(void){return camera_available;}
 static bool platform_client_ready(void){return true;}
 static bool platform_client_mqtt_connected(void){return true;}
 static unsigned now_ms(void){return 1;}
@@ -102,14 +104,21 @@ static int platform_client_request_timeout(int service,const char *url,
 '''
 
 
-def requests(board, build_number=112):
+def requests(board, build_number=112, camera=True, screen=(320, 240), declared=True):
     source = RUNTIME.read_text()
     build = "" if build_number is None else f"#define XIAOTAI_PROFILE_BUILD_NUMBER {build_number}\n"
-    code = selected_defines(board) + build + runtime_config(source) + FAKES
+    manifest_board = {"lckfb": "lckfb/esp32s3", "m5stack": "m5stack/cores3-lite"}.get(board)
+    codec = ""
+    if manifest_board and declared:
+        manifest = json.loads((ROOT / "boards" / manifest_board / "board.json").read_text())
+        codec = manifest["variants"][0]["peripherals"]["camera"]["codec"]
+    spec = f'#define XIAOTAI_BOARD_CAMERA_CODEC "{codec}"\n'
+    code = selected_defines(board) + build + spec + runtime_config(source) + FAKES
+    code += "static bool s_profile_requested_camera; static uint16_t s_screen_width, s_screen_height;\n"
     code += "\n".join(function(source, n) for n in
                       ("request_device_profile", "check_firmware_update", "dial_contact", "accept_call"))
-    code += r'''
-int main(void){
+    code += 'int main(void){\n    camera_available = '+str(int(camera))+';\n'
+    code += f'    s_screen_width = {screen[0]}; s_screen_height = {screen[1]};\n' + r'''
     request_device_profile();
     assert(s_voip_profile_inflight);
     request_device_profile(); /* No duplicate while submission is pending. */
@@ -146,6 +155,33 @@ class CameraRotationReportTest(unittest.TestCase):
                                    if k in profile}}
                     self.assertEqual(identity, expected)
                     self.assertEqual(result["/v1/device/ota/check"], expected)
+
+    def test_no_camera_profile_keeps_audio_and_explicitly_withdraws_video(self):
+        for board in ("lckfb", "m5stack"):
+            profiles = requests(board, camera=False)["/v1/device/profile"]["profiles"]
+            self.assertNotIn("up_video_streamid", profiles["stream"])
+            for scene in ("stream", "call"):
+                self.assertEqual(profiles[scene]["up_video_mt"], [])
+                self.assertEqual(profiles[scene]["down_video_mt"], [])
+            self.assertNotIn("camera_rotation", profiles["call"])
+            self.assertEqual(profiles["voip"]["up_video_mt"], "none")
+            for profile in profiles.values():
+                self.assertEqual(profile["audio_rate"], 8000)
+                self.assertEqual(profile["audio_channels"], 1)
+
+    def test_undeclared_camera_codec_does_not_get_a_default(self):
+        profile = requests("lckfb", declared=False)["/v1/device/profile"]
+        self.assertEqual(profile["profiles"]["stream"]["up_video_mt"], [])
+        self.assertEqual(profile["profiles"]["voip"]["up_video_mt"], "none")
+
+    def test_screen_dimensions_follow_display_independently_of_camera(self):
+        for camera in (False, True):
+            voip = requests("lckfb", camera=camera, screen=(320, 240))["/v1/device/profile"]["profiles"]["voip"]
+            self.assertEqual((voip["screen_width"], voip["screen_height"]), (320, 240))
+            headless = requests("lckfb", camera=camera, screen=(0, 0))["/v1/device/profile"]["profiles"]["voip"]
+            self.assertNotIn("screen_width", headless)
+            self.assertNotIn("screen_height", headless)
+            self.assertEqual(headless["up_video_mt"], "mjpeg" if camera else "none")
 
     def test_cores3_wechat_reports_90_without_changing_other_scenes(self):
         result = requests("m5stack")

@@ -14,6 +14,7 @@ typedef struct {
     const char *name;
     int (*initialize)(void *context);
     bool (*read_pressed)(void *context);
+    bool requires_full_ui;
 } xiaotai_board_button_adapter_t;
 
 /** Return the single user-button adapter selected by the board build. */

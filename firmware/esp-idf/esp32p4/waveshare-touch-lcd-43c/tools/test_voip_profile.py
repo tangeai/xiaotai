@@ -12,12 +12,19 @@ repo_root = Path(__file__).resolve().parents[5]
 source = (repo_root / "platforms/esp-idf/components/starter_runtime/src/starter_runtime.c").read_text()
 start = source.index("static void request_device_profile(void)")
 profiles = re.findall(r"static const char profile\[\] =\s*(.*?);", source[start:], re.S)
-def decode(text, version="", board_model=""):
+def decode(text, version="", board_model="", peripherals=None):
     text = text.replace("XIAOTAI_BOARD_MODEL", json.dumps(board_model))
     text = text.replace("XIAOTAI_FIRMWARE_FAMILY", '"xiaotai"')
     text = text.replace("XIAOTAI_PROFILE_VERSION", json.dumps(version))
     text = text.replace("XIAOTAI_BUILD_ID", '"112"')
-    return json.loads("".join(ast.literal_eval(s) for s in re.findall(r'"(?:\\.|[^"\\])*"', text)))
+    if peripherals is not None:
+        text = text.replace("XIAOTAI_BOARD_CAMERA_CODEC", json.dumps(peripherals["camera"]["codec"]))
+    payload = "".join(ast.literal_eval(s) for s in re.findall(r'"(?:\\.|[^"\\])*"', text))
+    if peripherals is not None:
+        display = peripherals["display"]
+        dimensions = f'"screen_width":{display["width"]},"screen_height":{display["height"]},'
+        payload = payload.replace("%s", dimensions, 1)
+    return json.loads(payload)
 p4_manifest = json.loads((repo_root / "boards/waveshare/esp32p4-touch-lcd-43c/board.json").read_text())
 s3_manifest = json.loads((repo_root / "boards/lckfb/esp32s3/board.json").read_text())
 def project_version(project_dir):
@@ -27,8 +34,9 @@ def project_version(project_dir):
     assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",
                         match.group(1))
     return match.group(1)
-p4, s3 = (decode(text, project_version(repo_root / manifest["project_dir"]), model)
-          for text, manifest, model in zip(profiles, (p4_manifest, s3_manifest), ("waveshare-p4-4.3", "lckfb-esp32s3")))
+s3_peripherals = next(variant["peripherals"] for variant in s3_manifest["variants"] if variant["default"])
+p4 = decode(profiles[0], project_version(repo_root / p4_manifest["project_dir"]), "waveshare-p4-4.3")
+s3 = decode(profiles[1], project_version(repo_root / s3_manifest["project_dir"]), "lckfb-esp32s3", s3_peripherals)
 assert p4["hardware"] == {
     "chip_model": "ESP32-P4",
     "board_model": "waveshare-p4-4.3",

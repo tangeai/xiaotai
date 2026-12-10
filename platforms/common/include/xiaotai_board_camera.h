@@ -24,6 +24,7 @@ typedef struct {
 typedef struct {
     void *context;
     int (*start)(void *context);
+    void (*stop)(void *context);
     bool (*ready)(void *context);
     int (*acquire)(void *context, xiaotai_board_camera_frame_t *frame);
     void (*release)(void *context, xiaotai_board_camera_frame_t *frame);
@@ -33,7 +34,7 @@ static inline bool xiaotai_board_camera_adapter_is_valid(
     const xiaotai_board_camera_adapter_t *adapter)
 {
     return adapter != NULL && adapter->start != NULL &&
-           adapter->ready != NULL && adapter->acquire != NULL &&
+           adapter->stop != NULL && adapter->ready != NULL && adapter->acquire != NULL &&
            adapter->release != NULL;
 }
 

@@ -136,10 +136,31 @@ esp_err_t szpi_board_power_amplifier(bool enabled)
     return err;
 }
 
+static bool s_camera_started;
+
+static void camera_stop(void)
+{
+    if (s_camera_started) {
+        esp_err_t err = esp_camera_deinit();
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "camera driver cleanup: %s", esp_err_to_name(err));
+        }
+        s_camera_started = false;
+    }
+    esp_err_t err = szpi_board_power_camera(false);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "camera power off: %s", esp_err_to_name(err));
+    }
+}
+
 esp_err_t szpi_board_camera_init(void)
 {
+    if (s_camera_started) {
+        return ESP_OK;
+    }
     esp_err_t err = szpi_board_power_camera(true);
     if (err != ESP_OK) {
+        camera_stop();
         return err;
     }
     const camera_config_t config = {
@@ -163,7 +184,7 @@ esp_err_t szpi_board_camera_init(void)
         .ledc_timer = LEDC_TIMER_0,
         .ledc_channel = LEDC_CHANNEL_1,
         .pixel_format = PIXFORMAT_RGB565,
-        .frame_size = FRAMESIZE_QVGA,
+        .frame_size = BOARD_CAMERA_FRAME_SIZE,
         .jpeg_quality = 12,
         .fb_count = 2,
         .fb_location = CAMERA_FB_IN_PSRAM,
@@ -172,18 +193,24 @@ esp_err_t szpi_board_camera_init(void)
     };
     err = esp_camera_init(&config);
     if (err != ESP_OK) {
+        camera_stop();
         return err;
     }
+    s_camera_started = true;
     sensor_t *sensor = esp_camera_sensor_get();
     if (sensor == NULL || !starter_media_camera_sensor_supported(sensor->id.PID)) {
         ESP_LOGE(TAG, "unsupported camera sensor PID=0x%04x",
                  sensor == NULL ? 0U : sensor->id.PID);
-        (void)esp_camera_deinit();
+        camera_stop();
         return ESP_ERR_NOT_FOUND;
     }
     ESP_LOGI(TAG, "accepted camera sensor %s, PID=0x%04x",
              starter_media_camera_sensor_name(sensor->id.PID), sensor->id.PID);
-    (void)sensor->set_hmirror(sensor, 1);
+    if (sensor->set_hmirror == NULL || sensor->set_hmirror(sensor, 1) != 0) {
+        ESP_LOGW(TAG, "camera mirror setup failed");
+        camera_stop();
+        return ESP_FAIL;
+    }
     return ESP_OK;
 }
 
@@ -237,8 +264,15 @@ static void camera_adapter_release(void *context,
     *frame = (xiaotai_board_camera_frame_t) {0};
 }
 
+static void camera_adapter_stop(void *context)
+{
+    (void)context;
+    camera_stop();
+}
+
 static const xiaotai_board_camera_adapter_t s_camera_adapter = {
     .start = camera_adapter_start,
+    .stop = camera_adapter_stop,
     .ready = camera_adapter_ready,
     .acquire = camera_adapter_acquire,
     .release = camera_adapter_release,
@@ -363,8 +397,12 @@ static esp_err_t audio_codecs_init(void)
         .bits_per_sample = 16,
         .channel = 2,
     };
-    if (esp_codec_dev_open(s_speaker_dev, &speaker_format) != ESP_CODEC_DEV_OK ||
-        esp_codec_dev_set_out_vol(s_speaker_dev, 70) != ESP_CODEC_DEV_OK ||
+    int speaker_open = esp_codec_dev_open(s_speaker_dev, &speaker_format);
+    if (speaker_open != ESP_CODEC_DEV_OK) {
+        ESP_LOGE(TAG, "ES8311 speaker open failed: %d", speaker_open);
+        return ESP_FAIL;
+    }
+    if (esp_codec_dev_set_out_vol(s_speaker_dev, 70) != ESP_CODEC_DEV_OK ||
         esp_codec_dev_set_out_mute(s_speaker_dev, false) != ESP_CODEC_DEV_OK) {
         return ESP_FAIL;
     }
@@ -407,8 +445,12 @@ static esp_err_t audio_codecs_init(void)
         .channel_mask = ESP_CODEC_DEV_MAKE_CHANNEL_MASK(0) |
                         ESP_CODEC_DEV_MAKE_CHANNEL_MASK(1),
     };
-    if (esp_codec_dev_open(s_microphone_dev, &microphone_format) != ESP_CODEC_DEV_OK ||
-        esp_codec_dev_set_in_channel_gain(s_microphone_dev,
+    int microphone_open = esp_codec_dev_open(s_microphone_dev, &microphone_format);
+    if (microphone_open != ESP_CODEC_DEV_OK) {
+        ESP_LOGE(TAG, "ES7210 microphone open failed: %d", microphone_open);
+        return ESP_FAIL;
+    }
+    if (esp_codec_dev_set_in_channel_gain(s_microphone_dev,
                                           ESP_CODEC_DEV_MAKE_CHANNEL_MASK(0),
                                           30.0f) != ESP_CODEC_DEV_OK ||
         esp_codec_dev_set_in_channel_gain(s_microphone_dev,

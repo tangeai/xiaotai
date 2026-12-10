@@ -115,6 +115,8 @@ static void lv_obj_align(lv_obj_t *o,int align,int x,int y) { (void)align;o->x=(
 static void lv_label_set_text(lv_obj_t *o,const char *text) { snprintf(o->text,sizeof(o->text),"%s",text); }
 static void lv_obj_set_style_text_align(lv_obj_t *o,int align,int selector) { (void)selector;o->align=align; }
 #define LV_ALIGN_TOP_MID 1
+#define S3_DISPLAY_FULL 2
+enum { s_display_mode = S3_DISPLAY_FULL };
 #define LV_TEXT_ALIGN_CENTER 1
 #define lv_color_hex(c) (c)
 #define lv_label_set_long_mode(...) ((void)0)

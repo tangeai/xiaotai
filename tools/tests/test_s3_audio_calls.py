@@ -82,6 +82,7 @@ int main(void){
 #define STARTER_TIRTC_ROOM 5
 typedef int starter_tirtc_mode_t;
 static atomic_bool s_call_video;
+static bool starter_media_camera_available(void){return true;}
 ''' + function(source,'starter_media_set_call_video') + function(source,'video_enabled_for_mode') + r'''
 int main(void){
     for(int video=0;video<=1;video++) {
@@ -132,7 +133,7 @@ int main(void){
 }
 ''')
 
-    def test_contact_ui_offers_video_only_for_wechat(self):
+    def test_contact_ui_offers_video_only_for_wechat_with_camera_admission(self):
         source=(BASE / 'starter_product/src/starter_product.c').read_text()
         run_c(defines('starter_product', self.board) + r'''
 #include <assert.h>
@@ -151,6 +152,8 @@ typedef struct {int source;char name[32],id[65],wx_app_id[65],wx_model_id[65];} 
 typedef struct {unsigned contact_count;starter_product_contact_t contacts[1];} starter_runtime_product_snapshot_t;
 static starter_runtime_product_snapshot_t snapshot={.contact_count=1};
 static unsigned voice,video;
+static bool camera_available = true, s_contact_video_visible;
+static bool starter_media_camera_available(void){return camera_available;}
 static starter_product_contact_t s_selected_target;
 static starter_runtime_product_snapshot_t starter_runtime_product_snapshot(void){return snapshot;}
 static void make_header_back_button(lv_obj_t*s,int a){}
@@ -163,12 +166,14 @@ static void make_button(lv_obj_t*s,const char*t,int x,int y,int w,int h,int a){
  if(a==ACTION_VIDEO_CALL) video++;
  else {assert(a==ACTION_VOICE_CALL);voice++;}
 }
-''' + function(source,'render_contact_detail') + r'''
+''' + function(source,'contact_video_available') + function(source,'render_contact_detail') + r'''
 int main(void){
  s_selected_target.source=STARTER_CONTACT_WECHAT;snapshot.contacts[0]=s_selected_target;render_contact_detail(NULL);
  assert(voice==1 && video==1);
- s_selected_target.source=0;snapshot.contacts[0]=s_selected_target;render_contact_detail(NULL);assert(voice==2 && video==1);
- snapshot.contact_count=0;render_contact_detail(NULL);assert(voice==2 && video==1); /* Removed target is visibly unavailable and cannot be dialled. */
+ camera_available=false;render_contact_detail(NULL);assert(voice==2 && video==1);
+ camera_available=true;
+ s_selected_target.source=0;snapshot.contacts[0]=s_selected_target;render_contact_detail(NULL);assert(voice==3 && video==1);
+ snapshot.contact_count=0;render_contact_detail(NULL);assert(voice==3 && video==1); /* Removed target is visibly unavailable and cannot be dialled. */
 }
 ''')
 

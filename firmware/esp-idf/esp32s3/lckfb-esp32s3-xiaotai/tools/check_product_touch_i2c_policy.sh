@@ -29,7 +29,7 @@ if grep -Eq '\(uint32_t\)[[:space:]]*TOUCH_I2C_PORT|driver/i2c\.h' "$source_path
     exit 1
 fi
 
-if ! grep -Fq 'szpi_board_display_init(&handles)' "$source_path"; then
+if ! grep -Fq 'szpi_board_display_init(&s_board_display)' "$source_path"; then
     echo "FAIL: product UI must consume the selected board display" >&2
     exit 1
 fi

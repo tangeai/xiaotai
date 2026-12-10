@@ -25,9 +25,15 @@ if(CONFIG_APP_REPRODUCIBLE_BUILD)
     file(APPEND "${CMAKE_BINARY_DIR}/gdbinit/prefix_map"
         "set substitute-path /XIAOTAI ${XIAOTAI_REPO_ROOT}\n")
 endif()
+
+include("${XIAOTAI_REPO_ROOT}/platforms/esp-idf/cmake/xiaotai_s3_lvgl_rollback.cmake")
+xiaotai_s3_lvgl_rollback()
+
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/check_memory_config.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/xiaotai_camera_performance.cmake")
 xiaotai_optimize_camera_jpeg()
+include("${XIAOTAI_REPO_ROOT}/platforms/esp-idf/cmake/xiaotai_s3_camera_probe.cmake")
+xiaotai_s3_camera_probe(FALSE)
 add_custom_target(cores3_board_contract ALL
     COMMAND "${PYTHON}" "${XIAOTAI_REPO_ROOT}/tools/tests/test_cores3_board.py"
     COMMAND "${PYTHON}" "${XIAOTAI_REPO_ROOT}/tools/tests/test_s3_display_geometry.py"

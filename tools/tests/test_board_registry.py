@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 import sys
 import tempfile
@@ -46,6 +47,36 @@ class BoardRegistryTest(unittest.TestCase):
                               cmake.read_text())
         self.assertFalse(catalog)
 
+    def test_stock_s3_spec_matches_board_driver_configuration(self):
+        root = Path(__file__).resolve().parents[2]
+        for board in load_boards(root):
+            if board.data["target"] != "esp32s3":
+                continue
+            with self.subTest(board=board.id):
+                variant, = board.data["variants"]
+                spec = variant["peripherals"]
+                config = (board.manifest_path.parent / "board_config.h").read_text()
+                values = dict(re.findall(r"^#define (\w+) ([^\s]+)", config, re.M))
+                for peripheral, macro in (("display", "BOARD_HAS_COLOR_LCD"),
+                                          ("touch", "BOARD_HAS_TOUCH"),
+                                          ("camera", "BOARD_HAS_CAMERA")):
+                    self.assertEqual(values[macro], str(int(spec[peripheral]["presence"] != "absent")))
+                for field, macro in (("width", "LCD_H_RES"), ("height", "LCD_V_RES"),
+                                     ("color_bits", "LCD_COLOR_BITS")):
+                    self.assertEqual(spec["display"][field], int(values[macro]))
+                self.assertEqual(values["BOARD_CAMERA_FRAME_SIZE"], "FRAMESIZE_QVGA")
+                self.assertEqual((spec["camera"]["width"], spec["camera"]["height"]), (320, 240))
+                for peripheral in ("microphone", "speaker"):
+                    self.assertEqual(spec[peripheral]["sample_rate_hz"],
+                                     int(values["AUDIO_HW_SAMPLE_RATE_HZ"].rstrip("U")))
+
+    def test_layout_registry_matches_manifest_schema(self):
+        root = Path(__file__).resolve().parents[2]
+        profiles = json.loads((root / "product/interaction/profiles.json").read_text())
+        schema = json.loads((root / "boards/schema/board.schema.json").read_text())
+        variant = schema["properties"]["variants"]["items"]["properties"]
+        self.assertEqual(set(profiles["layouts"]), set(variant["layout_profile"]["enum"]))
+
     def test_layout_requires_matching_font_size(self):
         for size in (None, 24, True, '16'):
             with self.subTest(size=size):
@@ -65,7 +96,7 @@ class BoardRegistryTest(unittest.TestCase):
     def make_root(self) -> Path:
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        root = Path(temp.name)
+        root = Path(temp.name).resolve()
         (root / "product" / "interaction").mkdir(parents=True)
         (root / "product" / "interaction" / "profiles.json").write_text(
             json.dumps(
@@ -121,6 +152,23 @@ class BoardRegistryTest(unittest.TestCase):
     def write_manifest(self, root: Path, data) -> None:
         path = root / "boards" / "vendor" / "model" / "board.json"
         path.write_text(json.dumps(data), encoding="utf-8")
+
+    def test_variant_peripherals_declare_display_and_camera_independently(self):
+        root = self.make_root()
+        data = self.manifest()
+        data["variants"][0]["peripherals"] = {
+            "display": {"presence": "optional", "kind": "text-oled",
+                        "width": 128, "height": 32, "color_bits": 1},
+            "camera": {"presence": "absent"},
+        }
+        self.write_manifest(root, data)
+        board, = load_boards(root)
+        self.assertEqual(board.data["variants"][0]["peripherals"]["camera"],
+                         {"presence": "absent"})
+        data["variants"][0]["peripherals"]["display"].pop("height")
+        self.write_manifest(root, data)
+        with self.assertRaisesRegex(ManifestError, "width and height"):
+            load_boards(root)
 
     def test_loads_valid_manifest_and_selects_esp_idf(self):
         root = self.make_root()

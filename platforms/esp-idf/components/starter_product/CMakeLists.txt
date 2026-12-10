@@ -17,17 +17,22 @@ endforeach()
 file(READ "${XIAOTAI_REPO_ROOT}/product/interaction/profiles.json" product_profiles)
 string(JSON XIAOTAI_STARTER_PRODUCT_FONT_SIZE ERROR_VARIABLE font_error
     GET "${product_profiles}" layouts "${XIAOTAI_STARTER_PRODUCT_LAYOUT_PROFILE}" font_size_px)
-if(font_error OR NOT XIAOTAI_STARTER_PRODUCT_FONT_SIZE MATCHES "^(16|24)$")
-    message(FATAL_ERROR "Select product font size 16 (compact) or 24 (large)")
+if(font_error OR NOT XIAOTAI_STARTER_PRODUCT_FONT_SIZE MATCHES "^(0|16|24)$")
+    message(FATAL_ERROR "Select product font size 0 (none), 16 (compact) or 24 (large)")
+endif()
+
+if(XIAOTAI_STARTER_PRODUCT_FONT_SIZE GREATER 0)
+    set(product_font_source "${CMAKE_CURRENT_LIST_DIR}/src/ui_font_cn_${XIAOTAI_STARTER_PRODUCT_FONT_SIZE}.c")
 endif()
 
 idf_component_register(
     SRCS
         "${CMAKE_CURRENT_LIST_DIR}/src/starter_product.c"
-        "${CMAKE_CURRENT_LIST_DIR}/src/ui_font_cn_${XIAOTAI_STARTER_PRODUCT_FONT_SIZE}.c"
+        ${product_font_source}
         ${XIAOTAI_STARTER_PRODUCT_EXTRA_SRCS}
     INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/include"
     PRIV_INCLUDE_DIRS "${XIAOTAI_REPO_ROOT}/product/assets/icons/wechat_call"
+        "${XIAOTAI_REPO_ROOT}/platforms/common/include"
         ${XIAOTAI_STARTER_PRODUCT_EXTRA_PRIV_INCLUDE_DIRS}
     PRIV_REQUIRES starter_ota esp_driver_i2s mbedtls
     REQUIRES

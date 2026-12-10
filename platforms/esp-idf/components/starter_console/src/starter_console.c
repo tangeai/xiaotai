@@ -615,6 +615,33 @@ static int command_voice_test(int argc, char **argv)
     return 0;
 }
 
+#if CONFIG_IDF_TARGET_ESP32S3
+static int command_audio_control(int argc, char **argv)
+{
+    static const struct {
+        const char *name;
+        starter_voice_intent_t intent;
+    } commands[] = {
+        {"volume-up", STARTER_VOICE_INTENT_VOLUME_UP},
+        {"volume-down", STARTER_VOICE_INTENT_VOLUME_DOWN},
+        {"mic-off", STARTER_VOICE_INTENT_MUTE_UPLINK},
+        {"mic-on", STARTER_VOICE_INTENT_UNMUTE_UPLINK},
+    };
+    if (argc == 2) {
+        for (unsigned i = 0; i < sizeof(commands) / sizeof(commands[0]); ++i) {
+            if (strcmp(argv[1], commands[i].name) == 0) {
+                starter_voice_result_t intent = {.intent = commands[i].intent};
+                esp_err_t err = starter_product_submit_voice(&intent);
+                printf("audio-control queue: %s\n", esp_err_to_name(err));
+                return err == ESP_OK ? 0 : 1;
+            }
+        }
+    }
+    printf("usage: audio-control volume-up|volume-down|mic-off|mic-on\n");
+    return 1;
+}
+#endif
+
 static int command_wifi_set(int argc, char **argv)
 {
     /* 保存后重启，让 wifi_manager 从单一的正常启动路径应用新配置。 */
@@ -1065,25 +1092,7 @@ typedef struct {
     const char *name;
     esp_console_cmd_func_t function;
 } console_entry_t;
-#if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
-#if CONFIG_STARTER_CALL_WIDEBAND_TRIAL
-static console_entry_t s_command_entries[47];
-#else
-static console_entry_t s_command_entries[46];
-#endif
-#elif defined(CONFIG_STARTER_AQUARIUM)
-#if CONFIG_STARTER_CALL_WIDEBAND_TRIAL
-static console_entry_t s_command_entries[46];
-#else
-static console_entry_t s_command_entries[45];
-#endif
-#else
-#if CONFIG_STARTER_CALL_WIDEBAND_TRIAL
-static console_entry_t s_command_entries[43];
-#else
-static console_entry_t s_command_entries[42];
-#endif
-#endif
+static console_entry_t s_command_entries[48];
 static size_t s_command_count;
 static atomic_bool s_runtime_ready;
 static bool s_repl_started;
@@ -1228,6 +1237,10 @@ static esp_err_t register_console_commands(void)
                             "Manual text injection only; not acoustic recognition",
                             command_voice_test),
                         "starter_console", "register voice-test");
+#if CONFIG_IDF_TARGET_ESP32S3
+    ESP_RETURN_ON_ERROR(register_command("audio-control", "Queue a local audio setting", command_audio_control),
+                        "starter_console", "register audio-control");
+#endif
     ESP_RETURN_ON_ERROR(register_command("wifi-set", "wifi-set <ssid> <password>", command_wifi_set),
                         "starter_console", "register wifi-set");
     ESP_RETURN_ON_ERROR(register_command("wifi-clear", "Clear Wi-Fi and use SoftAP", command_wifi_clear),

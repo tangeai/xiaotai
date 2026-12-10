@@ -161,6 +161,10 @@ ntp-reset
 | `call-wideband [on/off]` | S3 本地 CALL 宽带试验镜像。空闲时可切换，重启默认关闭。两端订阅试验流时发送 16 kHz A-law，否则保持 8 kHz。当前发送选择可用无参数命令查询。 |
 | `camera-snapshot`、`video-capture`、`downlink-capture` | 微雪 P4 的相机和视频开发抓取，按本机注册情况使用。 |
 
+ESP32-S3 的轻量或无屏前端可用 `audio-control volume-up|volume-down|mic-off|mic-on`。
+命令向产品任务排队，沿用音量、麦克风状态和持久化设置。配网继续用 `wifi-change`。
+
+
 ESP 的 app 日志级别调整 ESP-IDF 默认过滤器，编译上限会限制可输出的调试信息；TiRTC 有独立级别。BK 的 METRICS 等计数按平台解释。一次 AI 验收可依次执行 `version`、`status`、`ai-start`，连续对话几轮后执行 `ai-stop`、`status`，保留会话结束摘要。
 
 启用鱼缸的固件提供 `aquarium-open`、`aquarium-status` 和 `aquarium-return`，分别打开鱼缸、查看状态和结束到访。启用脚本运行时的 CoreS3-Lite 候选另提供 `script-app`，用于 USB 安装和采集对照指标。见 [XAP1 候选验收](../product/aquarium/13-script-app-candidate.md)。

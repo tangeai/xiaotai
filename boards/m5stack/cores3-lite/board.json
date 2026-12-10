@@ -31,7 +31,14 @@
       "name": "ili9342c",
       "default": true,
       "interaction_profile": "touch-full",
-      "layout_profile": "compact"
+      "layout_profile": "compact",
+      "peripherals": {
+        "display": {"presence": "required", "kind": "color-lcd", "part": "ILI9342C", "width": 320, "height": 240, "color_bits": 16},
+        "camera": {"presence": "required", "codec": "mjpeg", "part": "GC0308", "width": 320, "height": 240},
+        "microphone": {"presence": "required", "part": "ES7210", "sample_rate_hz": 16000},
+        "speaker": {"presence": "required", "part": "AW88298", "sample_rate_hz": 16000},
+        "touch": {"presence": "required"}
+      }
     }
   ],
   "migration": {

@@ -449,7 +449,7 @@ static void starter_start_task(void *argument)
         }
         if (platform_client_ready() && tirtc_submitted) {
             if (!controls_started) {
-                esp_err_t button_err = starter_button_start();
+                esp_err_t button_err = starter_button_start(starter_product_full_ui_available());
                 controls_started = button_err == ESP_OK;
                 if (!controls_started) {
                     ESP_LOGW(TAG,

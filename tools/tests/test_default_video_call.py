@@ -21,6 +21,8 @@ class DefaultVideoCall(unittest.TestCase):
 #include <stdbool.h>
 #include <string.h>
 #define CONFIG_IDF_TARGET_ESP32P4 {p4}
+static bool camera_available = true;
+static bool starter_media_camera_available(void) {{ return camera_available; }}
 {selector}
 int main(void) {{
     assert(call_video_for_request(NULL, true));
@@ -30,6 +32,9 @@ int main(void) {{
     assert(call_video_for_request("video", false) == {expected});
     assert(call_video_for_request("voice", true) == false);
     assert(call_video_for_request("audio", true) == false);
+    camera_available = false;
+    assert(call_video_for_request(NULL, true) == {p4});
+    assert(call_video_for_request("video", true) == {p4});
 }}
 ''')
 

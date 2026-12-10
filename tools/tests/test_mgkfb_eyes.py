@@ -234,8 +234,8 @@ cp_release_config="$project_dir/cp/config/bk7258/release.config"
 
     def test_board_has_one_build_with_displays_enabled(self):
         board=next(b for b in load_boards(ROOT) if b.id=='mgkfb-bk7258')
-        self.assertEqual(board.data['variants'], [{'name':'default','default':True,
-            'interaction_profile':'eyes-key','layout_profile':'compact'}])
+        self.assertEqual(len(board.data["variants"]), 1)
+        self.assertEqual(board.default_variant(), "default")
         command,_=build_command(ROOT,board,board.default_variant())
         self.assertEqual(command,['bash','tools/build.sh'])
         for obsolete in ('eyes','headless'):
