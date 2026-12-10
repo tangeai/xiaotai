@@ -1,8 +1,10 @@
 # 觅感 AI 玩具开发板 BK7258 验证记录
 
-## 当前发布固件：build.30
+build.26、build.30 和 build.34 的历史附件当前不可下载。现行镜像见[觅感 BK7258 固件索引](../../downloads.md#mgkfb-bk7258)。
 
-2026-11-06 发布 [觅感 AI 玩具开发板 BK7258 v1.0.3 · build.30](https://github.com/tangeai/xiaotai/releases/tag/mgkfb-bk7258-v1.0.3-build.30)。
+## 历史发布固件：build.30
+
+2026-11-06 发布觅感 AI 玩具开发板 BK7258 v1.0.3 · build.30（历史标签名 `mgkfb-bk7258-v1.0.3-build.30`）。
 用户确认该镜像已通过实板验证，状态 `HIL_VERIFIED`；使用统一双屏眼睛固件，default 变体。
 移除 AI 建连后 300 ms 等待，本地结束／切换可取消尾音排空；INFO 保留耗时汇总，周期明细降为 DEBUG。
 详细变更及验证边界见 [build.30 记录](RELEASE_NOTES_1.0.3_BUILD30.md)。
@@ -32,7 +34,7 @@
 
 ## 历史发布记录：build.26
 
-2026-10-24 发布 [觅感 AI 玩具开发板 BK7258 v1.0.3 · build.26](https://github.com/tangeai/xiaotai/releases/tag/mgkfb-bk7258-v1.0.3-build.26)。
+2026-10-24 发布觅感 AI 玩具开发板 BK7258 v1.0.3 · build.26（历史标签名 `mgkfb-bk7258-v1.0.3-build.26`）。
 修复设备解绑后收到 `HTTP 410 / 6006` 时无限重试，改为保留旧身份并签名重绑。觅感统一为一套包含双屏眼睛显示的固件。
 
 | 项目 | 记录 |
@@ -110,7 +112,7 @@ OTA、长期运行、弱网恢复、双讲 AEC、音量边界与重启保存、�
 
 ## 2026-11-11：v1.0.3 build.34 预发布
 
-应用户要求发布为 [GitHub pre-release](https://github.com/tangeai/xiaotai/releases/tag/mgkfb-bk7258-v1.0.3-build.34)，
+应用户要求发布为 GitHub pre-release（历史标签名 `mgkfb-bk7258-v1.0.3-build.34`），
 正式下载入口不变。本次 AI 下行增加轻量自适应缓冲，以及单包短回复、400 ms 缓冲等待上限、
 轮次结束释放和旧会话清理保护。具体策略见[媒体处理合同](../../product/MEDIA_CONTRACT.md#bk7258-ai-下行自适应缓冲)。
 

@@ -2,7 +2,7 @@
 
 日期：2026-11-06。板卡 `mgkfb-bk7258`，变体 `default`，配置 `release`。
 用户于 2026-11-06 确认 build.30 已完成实板验证，状态 `HIL_VERIFIED`。
-已发布至 [GitHub Release](https://github.com/tangeai/xiaotai/releases/tag/mgkfb-bk7258-v1.0.3-build.30)，下载入口见[固件索引](../../downloads.md#mgkfb-bk7258)。
+本构建曾通过 GitHub Release（历史标签名 `mgkfb-bk7258-v1.0.3-build.30`）发布，历史附件当前不可下载。现行镜像见[觅感 BK7258 固件索引](../../downloads.md#mgkfb-bk7258)。
 
 继承 [build.29 的优化与日志分析](RELEASE_NOTES_1.0.3_BUILD29.md)：移除建连后 300 ms
 固定等待、本地结束／切换时可取消旧会话尾音排空、增加各阶段毫秒计时。

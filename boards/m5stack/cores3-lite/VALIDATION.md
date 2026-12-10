@@ -3,13 +3,13 @@
 本项目仅支持 ILI9342C。维护者于 2026-11-21 确认硬件范围后，移除其他面板配置及其验证记录；
 旧记录保留在 Git 历史，不改写为 ILI9342C 的实板证据。
 
-## 当前公开测试镜像
+## 历史测试镜像：build.91
 
 - 内嵌版本：`1.1.0+build.91`；统一发行：`v1.2.0-beta.1`。
 - 完整 merged BIN SHA-256：`702e1166bab0f7a5ab85a6af144d9b158a87c859278b40fcb13df7c00c556c95`。
 - 应用 BIN SHA-256：`324c697ae2326f97301f548a7c4c519d22300fdaeba1c08dda65cb89651a8eb2`。
 - 状态：原生构建及主机检查通过，`BUILD_VERIFIED_HIL_PENDING`。
-- [下载与双语说明](https://github.com/tangeai/xiaotai/releases/tag/v1.2.0-beta.1)。
+- [v1.2.0-beta.1 源码标签](https://github.com/tangeai/xiaotai/tree/v1.2.0-beta.1)。该标签当前仅提供源码，未提供 Release 或固件 BIN。现行镜像见 [CoreS3-Lite 固件索引](../../../docs/downloads.md#m5stack-cores3-lite)。
 
 ## 仅保留 C 面板的代码验证
 
