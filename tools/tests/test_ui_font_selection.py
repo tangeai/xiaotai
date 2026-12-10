@@ -31,7 +31,8 @@ class FontSelection(unittest.TestCase):
     def test_board_layout_matches_manifest(self):
         for board in ('boards/lckfb/esp32s3/board.json',
                       'boards/waveshare/esp32p4-touch-lcd-43c/board.json',
-                      'boards/m5stack/cores3-lite/board.json'):
+                      'boards/m5stack/cores3-lite/board.json',
+                      'boards/custom/esp32s3-phone/board.json'):
             manifest = json.loads((ROOT / board).read_text())
             layout = manifest['variants'][0]['layout_profile']
             wrapper = ROOT / manifest['project_dir'] / 'components/starter_product/CMakeLists.txt'

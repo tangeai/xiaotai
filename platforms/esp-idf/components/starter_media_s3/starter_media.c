@@ -13,7 +13,6 @@
 #include "starter_recognition_player.h"
 #include "starter_playback_scope.h"
 #include "starter_aec.h"
-#include "starter_jpeg_collector.h"
 #include "starter_voice.h"
 #include "starter_preroll.h"
 #if defined(XIAOTAI_S3_RAW_RECOGNITION)
@@ -34,7 +33,6 @@
 #include "encoder/impl/esp_g711_enc.h"
 #include "encoder/impl/esp_opus_enc.h"
 #include "esp_attr.h"
-#include "esp_camera.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "starter_send_log.h"
@@ -44,7 +42,11 @@
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#if BOARD_HAS_CAMERA
+#include "esp_camera.h"
 #include "img_converters.h"
+#include "starter_jpeg_collector.h"
+#endif
 
 #if CONFIG_STARTER_AQUARIUM
 #include "starter_speech_envelope.h"
@@ -81,8 +83,10 @@ _Static_assert(AUDIO_HW_SAMPLE_RATE_HZ == STARTER_AEC_SAMPLE_RATE_HZ,
 _Static_assert(AUDIO_TRANSPORT_SAMPLE_RATE_HZ ==
                    STARTER_AEC_TRANSPORT_RATE_HZ,
                "AEC output and TiRTC sample rates must match");
+#if !BOARD_AUDIO_STANDARD_I2S
 _Static_assert(AUDIO_TDM_SLOTS == 4U,
                "ES7210 physical TDM wire layout must remain four-slot");
+#endif
 _Static_assert(STARTER_AEC_CAPTURE_DMA_CHANNELS == 2U,
                "selected ES7210 slot mask must be compacted to MIC1/MIC3 DMA pairs");
 

@@ -68,7 +68,9 @@
 #include "bsp/display.h"
 #else
 #include "board_config.h"
+#if BOARD_HAS_COLOR_LCD
 #include "board_display.h"
+#endif
 #include "starter_s3_display.h"
 #include "xiaotai_board_text_display.h"
 #endif
@@ -272,13 +274,15 @@ typedef struct {
 } product_ui_event_t;
 #endif
 #if !CONFIG_IDF_TARGET_ESP32P4
+#if BOARD_HAS_COLOR_LCD
 static esp_lcd_panel_io_handle_t s_lcd_io;
 static esp_lcd_panel_handle_t s_lcd_panel;
 static szpi_board_display_t s_board_display;
-static _Atomic starter_s3_display_mode_t s_display_mode;
-static const xiaotai_board_text_display_t *s_text_display;
 static esp_lcd_touch_handle_t s_touch;
 static lv_indev_t *s_lvgl_touch;
+#endif
+static _Atomic starter_s3_display_mode_t s_display_mode;
+static const xiaotai_board_text_display_t *s_text_display;
 #endif
 static lv_disp_t *s_display;
 static product_page_t s_page = PAGE_HOME_FACE;
@@ -503,7 +507,9 @@ static void backlight_set(bool awake)
     (void)bsp_display_brightness_set(awake ? 100 : 0);
 #else
     if (s_display_mode != S3_DISPLAY_FULL && s_display_mode != S3_DISPLAY_LIGHT) return;
+#if BOARD_HAS_COLOR_LCD
     (void)szpi_board_display_set_awake(awake);
+#endif
 #endif
     s_display_awake = awake;
 }
@@ -4048,7 +4054,14 @@ static void reduced_product_tick(lv_timer_t *timer)
     };
     char code_line[22];
     char expiry_line[22];
-    if (binding_saved_pending()) {
+    char ap_line[22];
+    if (s_display_mode == S3_DISPLAY_OLED_TEXT && wifi_manager_provisioning()) {
+        snprintf(ap_line, sizeof(ap_line), "AP: %.17s", wifi_manager_provisioning_ssid());
+        lines[0] = "Wi-Fi setup";
+        lines[1] = ap_line;
+        lines[2] = wifi_manager_provisioning_url();
+        lines[3] = "";
+    } else if (binding_saved_pending()) {
         lines[0] = s_display_mode == S3_DISPLAY_OLED_TEXT ? "Binding saved" : XIAOTAI_UI_BIND_SUCCESS;
         lines[1] = "";
         lines[2] = "";
@@ -4960,6 +4973,7 @@ static void product_video_tick(lv_timer_t *timer)
 }
 #endif
 
+#if CONFIG_IDF_TARGET_ESP32P4 || BOARD_HAS_COLOR_LCD
 static esp_err_t display_hardware_init(void)
 {
 #if CONFIG_IDF_TARGET_ESP32P4
@@ -5186,6 +5200,7 @@ static void start_s3_display(void)
     ESP_LOGW(TAG, "display disabled after setup: %s", esp_err_to_name(err));
 }
 #endif
+#endif /* Color display setup */
 
 #if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
 static void init_script_ui(void)
@@ -5235,7 +5250,9 @@ esp_err_t starter_product_start(void)
                     &s_call_ring_task) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
+#if BOARD_HAS_COLOR_LCD
     start_s3_display();
+#endif
 #if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
     if (s_display_mode == S3_DISPLAY_FULL) init_script_ui();
 #endif
@@ -5249,8 +5266,10 @@ esp_err_t starter_product_start(void)
                 ESP_LOGW(TAG, "text display unavailable: %s", esp_err_to_name(err));
             }
         }
+#if BOARD_HAS_COLOR_LCD
     } else {
         starter_runtime_set_screen_size(LCD_H_RES, LCD_V_RES);
+#endif
     }
     if (s_display_mode != S3_DISPLAY_FULL && s_display_mode != S3_DISPLAY_LIGHT) {
         if (xTaskCreateWithCaps(headless_product_task, "voice_intents",

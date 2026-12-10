@@ -19,6 +19,7 @@ USB ports, download mode, flash addresses, and image counts are board-specific.
 | `lckfb-bk7258` | LCKFB BK7258 | BK7258 / Beken AVDK | 8 MiB Flash / 16 MiB PSRAM / 640 KiB SRAM (build configuration) | Audio, display, touch, H.264 camera, Wi-Fi | Hardware validation recorded | [Firmware and release notes](../downloads.en.md#lckfb-bk7258) · [Guide](lckfb-bk7258/README.en.md) |
 | `m5stack-cores3-lite` | M5Stack CoreS3-Lite (K128-Lite / ILI9342C display) | ESP32-S3 / ESP-IDF 6.1.1 | 16 MB Flash / 8 MB PSRAM | AEC, audio, touchscreen, GC0308, Wi-Fi | Hardware validation recorded | [Firmware and release notes](../downloads.en.md#m5stack-cores3-lite) · [Guide](m5stack-cores3-lite/README.en.md) |
 | `mgkfb-bk7258` | MGKFB AI Toy Development Board BK7258 (PCB revision unconfirmed) | BK7258 / AVDK SMP | 8 MiB Flash (user-confirmed) / PSRAM capacity pending measurement | Dual eye displays, buttons, audio, H.264 camera, Wi-Fi | Dual eye displays validated on hardware | [Firmware and release notes](../downloads.en.md#mgkfb-bk7258) · [Guide](mgkfb-bk7258/README.en.md) |
+| `custom-esp32s3-phone` | Custom ESP32-S3 Phone | ESP32-S3 / ESP-IDF 6.1.1 | 16 MB Flash / 8 MB PSRAM (build configuration) | AEC, audio, optional text OLED, Wi-Fi | Contributor wiring record, hardware validation pending | [Guide](custom-esp32s3-phone/README.en.md) |
 
 See release notes for downloads, feature scope, and known issues, and board guides for flashing, setup, and development. Hardware validation applies only to the recorded firmware and scope, not arbitrary source builds.
 

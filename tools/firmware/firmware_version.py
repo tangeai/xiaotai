@@ -88,6 +88,8 @@ class FirmwareVersion:
 def read_board_version(root: Path, board_id: str) -> FirmwareVersion:
     """Return the selected board's version; builds never allocate versions."""
     projects = {
+        "custom-esp32s3-phone":
+            "firmware/esp-idf/esp32s3/phone-xiaotai",
         "m5stack-cores3-lite":
             "firmware/esp-idf/esp32s3/m5stack-cores3-lite",
         "lckfb-esp32s3":

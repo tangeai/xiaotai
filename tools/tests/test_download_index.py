@@ -75,6 +75,17 @@ class DownloadIndexTests(unittest.TestCase):
             self.assertIn(f"{REPO_URL}/releases/tag/v2.1.5", after)
         self.assertEqual(pages, apply_release(pages, stable, self.boards))
 
+    def test_source_only_board_has_no_fabricated_download(self):
+        stable = self.checked(release())
+        pages = apply_release(self.pages, stable, self.boards)
+        for page in pages:
+            self.assertIn('<a id="custom-esp32s3-phone"></a>', page)
+            self.assertIn('<!-- source-only -->', page)
+            self.assertNotRegex(page, r'/releases/download/[^/]+/[^)]+custom-esp32s3-phone')
+        with self.assertRaisesRegex(ValueError, "must cover every registered board"):
+            apply_release((pages[0].replace('<!-- source-only -->', ''), pages[1]),
+                          stable, self.boards)
+
     def test_old_replay_can_fill_history_and_update_only_older_boards(self):
         stable = self.checked(release("v2.1.4", (("lckfb-esp32s3", "merged", 133),
                                                   ("lckfb-bk7258", "all-app", 140))))

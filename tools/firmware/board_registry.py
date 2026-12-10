@@ -248,12 +248,15 @@ def validate_manifest(
                 f"layout profile {layout_profile} requires capabilities: "
                 f"{', '.join(missing_layout_capabilities)}"
             )
+        peripherals = variant.get("peripherals", {})
+        if "peripherals" in variant:
+            _validate_peripherals(peripherals, set(capabilities), layout_profile)
+        text_display = peripherals.get("display", {}).get("kind") == "text-oled"
         if interaction_profile == "headless-key" and layout_profile != "none":
             raise ManifestError("headless-key interaction requires the none layout")
-        if interaction_profile != "headless-key" and layout_profile == "none":
+        if (interaction_profile != "headless-key" and layout_profile == "none" and
+                not (interaction_profile == "display-key" and text_display)):
             raise ManifestError(f"{interaction_profile} interaction requires a display layout")
-        if "peripherals" in variant:
-            _validate_peripherals(variant["peripherals"], set(capabilities), layout_profile)
         variant_names.append(name)
         default_count += int(variant["default"])
     if len(variant_names) != len(set(variant_names)):

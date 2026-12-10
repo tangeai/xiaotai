@@ -75,6 +75,101 @@ int main(void) {
 }
 ''')
 
+    def test_phone_oled_releases_bus_and_retries_then_writes_four_rows(self):
+        board = ROOT / "boards/custom/esp32s3-phone"
+        source = (board / "board_oled.c").read_text()
+        source = "\n".join(line for line in source.splitlines() if not line.startswith("#include"))
+        run_c(r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+#include "xiaotai_board_text_display.h"
+#define ESP_OK 0
+#define ESP_ERR_INVALID_STATE -2
+#define BOARD_I2C_PORT 0
+#define BOARD_I2C_SDA 41
+#define BOARD_I2C_SCL 42
+#define I2C_CLK_SRC_DEFAULT 0
+#define I2C_ADDR_BIT_LEN_7 0
+#define ESP_RETURN_ON_ERROR(call, ...) do { int rc = (call); if (rc) return rc; } while (0)
+typedef int esp_err_t;
+typedef void *i2c_master_bus_handle_t;
+typedef void *i2c_master_dev_handle_t;
+typedef struct {
+    int i2c_port, sda_io_num, scl_io_num, clk_source, glitch_ignore_cnt;
+    struct { bool enable_internal_pullup; } flags;
+} i2c_master_bus_config_t;
+typedef struct { int dev_addr_length, device_address, scl_speed_hz; } i2c_device_config_t;
+static int buses, devices, step, fail_at, frame_count;
+static uint8_t frame[512];
+static int fail(void) { return ++step == fail_at ? -3 : ESP_OK; }
+static int i2c_new_master_bus(const i2c_master_bus_config_t *cfg, void **handle)
+{
+    assert(cfg->i2c_port == 0 && cfg->sda_io_num == 41 && cfg->scl_io_num == 42);
+    int rc = fail();
+    if (!rc) *handle = (void *)(uintptr_t)++buses;
+    return rc;
+}
+static int i2c_master_bus_add_device(void *bus, const i2c_device_config_t *cfg, void **handle)
+{
+    assert(bus == (void *)1 && cfg->device_address == 0x3c);
+    int rc = fail();
+    if (!rc) *handle = (void *)(uintptr_t)++devices;
+    return rc;
+}
+static int i2c_master_transmit(void *device, const uint8_t *data, size_t size, int timeout)
+{
+    assert(device == (void *)1 && devices == 1 && timeout > 0);
+    int rc = fail();
+    if (!rc && data[0] == 0x40) {
+        assert(size == 513);
+        memcpy(frame, data + 1, sizeof(frame));
+        ++frame_count;
+    }
+    return rc;
+}
+static int i2c_master_bus_rm_device(void *device)
+{
+    assert(device == (void *)1 && devices == 1);
+    --devices;
+    return ESP_OK;
+}
+static int i2c_del_master_bus(void *bus)
+{
+    assert(bus == (void *)1 && buses == 1 && devices == 0);
+    --buses;
+    return ESP_OK;
+}
+""" + source + r"""
+int main(void)
+{
+    const xiaotai_board_text_display_t *display = xiaotai_board_text_display();
+    for (fail_at = 1; fail_at <= 6; ++fail_at) {
+        step = 0;
+        assert(display->start() == -3);
+        assert(!buses && !devices);
+    }
+    step = fail_at = frame_count = 0;
+    assert(display->start() == 0 && display->start() == 0);
+    assert(buses == 1 && devices == 1 && frame_count == 1);
+    const char *lines[] = {"Ready", "Code: 001234", "Vol 7/10", "Mic on"};
+    assert(display->render(lines) == 0 && frame_count == 2);
+    assert(frame[0] && frame[128] && frame[256] && frame[384]);
+    assert(frame[128 + 6 * 6] == 0x3e);
+    assert(display->render(lines) == 0 && frame_count == 2);
+    lines[2] = NULL;
+    fail_at = step + 2;
+    assert(display->render(lines) == -3 && frame_count == 2);
+    assert(display->render(lines) == 0 && frame_count == 3);
+    assert(frame[256] == 0);
+    display->stop();
+    display->stop();
+    assert(!buses && !devices);
+    assert(display->render(lines) == ESP_ERR_INVALID_STATE);
+}
+""", [ROOT / "platforms/common/include"], cflags=["-Wno-unused-variable"])
+
     def test_oled_draws_clipped_pixel_columns_and_sends_only_dirty_rows(self):
         component = COMPONENTS / "starter_product"
         run_c(r'''

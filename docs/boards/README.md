@@ -20,6 +20,7 @@
 | `lckfb-bk7258` | 立创·实战派 BK7258 | BK7258 / Beken AVDK | 8 MiB Flash / 16 MiB PSRAM / 640 KiB SRAM（构建配置） | 音频、屏幕、触摸、H.264 摄像头、Wi-Fi | 已实板验证 | [下载固件与发布说明](../downloads.md#lckfb-bk7258) · [开发板指南](lckfb-bk7258/README.md) |
 | `m5stack-cores3-lite` | M5Stack CoreS3-Lite（K128-Lite / ILI9342C 屏幕） | ESP32-S3 / ESP-IDF 6.1.1 | 16 MB Flash / 8 MB PSRAM | AEC、音频、触摸屏、GC0308、Wi-Fi | 已实板验证 | [下载固件与发布说明](../downloads.md#m5stack-cores3-lite) · [开发板指南](m5stack-cores3-lite/README.md) |
 | `mgkfb-bk7258` | 觅感 AI 玩具开发板 BK7258（PCB 版本待核对） | BK7258 / AVDK SMP | 8 MiB Flash（用户确认）/ PSRAM 待测 | 双屏眼睛、按键、音频、H.264 摄像头、Wi-Fi | 双屏眼睛已实板验证 | [下载固件与发布说明](../downloads.md#mgkfb-bk7258) · [开发板指南](mgkfb-bk7258/README.md) |
+| `custom-esp32s3-phone` | 自组 ESP32-S3 Phone | ESP32-S3 / ESP-IDF 6.1.1 | 16 MB Flash / 8 MB PSRAM（构建配置） | AEC、音频、可选文字 OLED、Wi-Fi | 作者接线记录，待实测 | [开发板指南](custom-esp32s3-phone/README.md) |
 
 固件下载、功能范围和已知问题见各板发布说明；烧录、配网和开发步骤见对应开发板指南。
 “已实板验证”仅指已有记录中的固件与测试范围，不表示任意源码构建均已验收。
