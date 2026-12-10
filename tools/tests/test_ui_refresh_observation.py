@@ -43,6 +43,7 @@ typedef int starter_runtime_product_snapshot_t;
 typedef int starter_media_status_t;
 #include <stdatomic.h>
 #define PREFERENCES_FAILED 3
+#define CONFIG_IDF_TARGET_ESP32P4 1
 #define PAGE_SETTINGS 10
 #define PAGE_ROOM 11
 #define PAGE_ROOM_LEAVE_CONFIRM 12

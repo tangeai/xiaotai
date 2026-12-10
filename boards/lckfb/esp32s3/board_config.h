@@ -50,6 +50,11 @@
 #define AUDIO_MCLK_MULTIPLE 256U
 #define NS4150B_STARTUP_MS 120U
 
+/* Stock PCB assemblies. Optional drivers are selected by the board adapter. */
+#define BOARD_HAS_COLOR_LCD 1
+#define BOARD_HAS_TOUCH 1
+#define BOARD_HAS_CAMERA 1
+#define BOARD_CAMERA_FRAME_SIZE FRAMESIZE_QVGA
 #define LCD_HOST SPI3_HOST
 #define LCD_H_RES 320
 #define LCD_V_RES 240
@@ -65,5 +70,7 @@
 #define LCD_BACKLIGHT_ON_LEVEL 0
 #define LCD_BACKLIGHT_OFF_LEVEL 1
 #define LCD_DRAW_LINES 10
+#define LCD_COLOR_BITS 16
+#define LCD_CANVAS_PIXEL_BUDGET (LCD_H_RES * LCD_V_RES)
 #define LCD_PIXEL_CLOCK_HZ (80U * 1000U * 1000U)
 #define TOUCH_I2C_HZ 100000U

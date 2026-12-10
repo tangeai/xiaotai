@@ -17,7 +17,8 @@ def decode(text, version="", board_model=""):
     text = text.replace("XIAOTAI_FIRMWARE_FAMILY", '"xiaotai"')
     text = text.replace("XIAOTAI_PROFILE_VERSION", json.dumps(version))
     text = text.replace("XIAOTAI_BUILD_ID", '"112"')
-    return json.loads("".join(ast.literal_eval(s) for s in re.findall(r'"(?:\\.|[^"\\])*"', text)))
+    payload = "".join(ast.literal_eval(s) for s in re.findall(r'"(?:\\.|[^"\\])*"', text))
+    return json.loads(payload.replace("%s", '"screen_width":320,"screen_height":240,', 1))
 p4_manifest = json.loads((repo_root / "boards/waveshare/esp32p4-touch-lcd-43c/board.json").read_text())
 s3_manifest = json.loads((repo_root / "boards/lckfb/esp32s3/board.json").read_text())
 def project_version(project_dir):

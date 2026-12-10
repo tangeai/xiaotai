@@ -69,7 +69,8 @@ class Regression(unittest.TestCase):
         static int platform_client_check_identity(const platform_client_config_t*c){platform_checks++;return scenario<2?ESP_ERR_NOT_FOUND:ESP_OK;}
         static int platform_client_start(const platform_client_config_t*c){return ESP_ERR_NOT_FOUND;}
         static void esp_restart(void){longjmp(done,2);}
-        static int starter_button_start(void){return 0;}
+        static bool starter_product_full_ui_available(void){return true;}
+        static int starter_button_start(bool full_ui){return 0;}
         static void platform_request_task(void*p){}
         static int xTaskCreateWithCaps(void(*f)(void*),const char*n,int size,void*p,int priority,void*h,int flags){return pdPASS;}
         ''' + function(s,'starter_start_task') + r'''

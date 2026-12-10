@@ -30,7 +30,14 @@
       "name": "default",
       "default": true,
       "interaction_profile": "eyes-key",
-      "layout_profile": "compact"
+      "layout_profile": "compact",
+      "peripherals": {
+        "display": {"presence": "required", "kind": "color-lcd", "part": "GC9D01", "width": 160, "height": 160, "count": 2},
+        "camera": {"presence": "optional", "codec": "h264", "part": "GC2145"},
+        "microphone": {"presence": "required"},
+        "speaker": {"presence": "required"},
+        "touch": {"presence": "absent"}
+      }
     }
   ],
   "migration": {

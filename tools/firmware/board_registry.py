@@ -114,6 +114,44 @@ def load_layout_profiles(root: Path) -> dict[str, dict[str, Any]]:
     return layouts
 
 
+PERIPHERAL_FIELDS = {
+    "display": {"kind", "width", "height", "color_bits", "count", "part"},
+    "touch": {"part"},
+    "camera": {"width", "height", "codec", "part"},
+    "microphone": {"sample_rate_hz", "channels", "part"},
+    "speaker": {"sample_rate_hz", "channels", "part"},
+}
+
+
+def _validate_peripherals(spec: Any, capabilities: set[str], layout: str) -> None:
+    if not isinstance(spec, dict) or not set(spec) <= PERIPHERAL_FIELDS.keys():
+        raise ManifestError("peripherals requires known peripheral names")
+    for name, device in spec.items():
+        if not isinstance(device, dict) or not set(device) <= PERIPHERAL_FIELDS[name] | {"presence"}:
+            raise ManifestError(f"peripherals.{name} contains invalid fields")
+        presence = device.get("presence")
+        if presence not in ("required", "optional", "absent"):
+            raise ManifestError(f"peripherals.{name} requires required, optional, or absent presence")
+        if presence == "absent" and len(device) != 1:
+            raise ManifestError(f"peripherals.{name}: absent devices cannot have specifications")
+        if ("width" in device) != ("height" in device):
+            raise ManifestError(f"peripherals.{name} requires both width and height")
+        for key in {"width", "height", "color_bits", "count", "sample_rate_hz", "channels"} & device.keys():
+            if type(device[key]) is not int or device[key] <= 0:
+                raise ManifestError(f"peripherals.{name}.{key} must be a positive integer")
+        if "part" in device and (not isinstance(device["part"], str) or not device["part"].strip()):
+            raise ManifestError(f"peripherals.{name}.part must be a non-empty string")
+        if name == "display" and presence != "absent":
+            if device.get("kind") not in ("color-lcd", "text-oled"):
+                raise ManifestError("peripherals.display requires color-lcd or text-oled kind")
+            if device["kind"] == "color-lcd" and ("display" not in capabilities or layout == "none"):
+                raise ManifestError("peripherals.display requires a color display layout")
+        if "codec" in device:
+            codec = device["codec"]
+            if codec not in ("h264", "mjpeg") or f"camera-{codec}" not in capabilities:
+                raise ManifestError("peripherals.camera.codec disagrees with board capabilities")
+
+
 def validate_manifest(
     root: Path,
     path: Path,
@@ -176,10 +214,10 @@ def validate_manifest(
         raise ManifestError("variants must not be empty")
     variant_names: list[str] = []
     default_count = 0
+    variant_required = {"name", "default", "interaction_profile", "layout_profile"}
     for variant in variants:
-        if not isinstance(variant, dict) or set(variant) != {
-            "name", "default", "interaction_profile", "layout_profile"
-        }:
+        if (not isinstance(variant, dict) or not variant_required <= variant.keys() or
+                not variant.keys() <= variant_required | {"peripherals"}):
             raise ManifestError(
                 "each variant requires name, default, interaction_profile, and layout_profile"
             )
@@ -214,6 +252,8 @@ def validate_manifest(
             raise ManifestError("headless-key interaction requires the none layout")
         if interaction_profile != "headless-key" and layout_profile == "none":
             raise ManifestError(f"{interaction_profile} interaction requires a display layout")
+        if "peripherals" in variant:
+            _validate_peripherals(variant["peripherals"], set(capabilities), layout_profile)
         variant_names.append(name)
         default_count += int(variant["default"])
     if len(variant_names) != len(set(variant_names)):

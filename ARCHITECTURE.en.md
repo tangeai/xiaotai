@@ -181,6 +181,15 @@ The project distinguishes three kinds of facts:
 
 `board.json` establishes build selection, not correct wiring. Hardware findings must reference Hardware IR or probe reports. On-board conclusions must identify the source commit, firmware SHA-256, and tested scope.
 
+A board variant can declare display, touch, camera, microphone, and speaker specifications under
+`peripherals`. Use `required` for expected hardware, `optional` for optional hardware, and `absent`
+for hardware the variant lacks. Older manifests may omit `peripherals`.
+
+Display dimensions use the product orientation and describe one panel when the board has multiple
+identical panels. Camera `codec` describes the H5 uplink. Hardware and transport audio rates follow
+their respective contracts. Omit unknown specifications. Host checks compare declarations with
+driver configuration.
+
 ## Development paths
 
 ### Change product behavior

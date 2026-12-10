@@ -46,8 +46,9 @@ typedef struct {
     struct { bool buff_dma, buff_spiram; } flags;
 } lvgl_port_display_cfg_t;
 typedef struct { void *disp, *handle; } lvgl_port_touch_cfg_t;
+static void *s_lvgl_touch;
 static void *s_display, *s_lcd_io=(void *)1, *s_lcd_panel=(void *)2;
-static void *s_touch=(void *)3, *s_call_ring_task;
+static void *s_touch=(void *)3;
 static unsigned registered, touch_registered, probe_installed;
 static bool locked;
 static int lvgl_port_init(const lvgl_port_cfg_t *p){return ESP_OK;}
@@ -62,7 +63,7 @@ static void call_ring_task(void *arg){}
 static void *lv_scr_act(void){return NULL;}
 static void lv_obj_add_event_cb(void *o,void (*cb)(void),int e,void *ctx){}
 static void render_page(void){}
-static void *lv_timer_create(void (*cb)(void),int ms,void *ctx){return NULL;}
+static void *lv_timer_create(void (*cb)(void),int ms,void *ctx){return (void *)7;}
 static int xTaskCreate(void (*fn)(void *),const char *name,int stack,void *ctx,
                        int priority,void **task){*task=(void *)4;return pdPASS;}
 ''' + config + f'''
@@ -110,7 +111,7 @@ int main(void) {
         source = (board / "board_display.c").read_text()
         touch_config = re.search(
             r"const esp_lcd_touch_config_t touch = \{.*?\n    \};",
-            function(source, "szpi_board_display_init"), re.S).group(0)
+            function(source, "touch_start"), re.S).group(0)
         run_c(r'''
 #include <assert.h>
 #include <stdbool.h>

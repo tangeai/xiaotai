@@ -25,6 +25,9 @@ selector = source[start:source.index("\n}", start) + 2]
 code = r'''
 #include <assert.h>
 #include <stdbool.h>
+#if !CONFIG_IDF_TARGET_ESP32P4
+static bool starter_media_camera_available(void) { return true; }
+#endif
 #include <stdio.h>
 #include <string.h>
 #include "xiaotai_call_protocol.h"

@@ -37,6 +37,11 @@
 #define AUDIO_I2S_DMA_DESC_NUM 6U
 #define AUDIO_I2S_DMA_FRAME_NUM 240U
 #define AUDIO_MCLK_MULTIPLE 256U
+/* Stock PCB assemblies. Optional drivers are selected by the board adapter. */
+#define BOARD_HAS_COLOR_LCD 1
+#define BOARD_HAS_TOUCH 1
+#define BOARD_HAS_CAMERA 1
+#define BOARD_CAMERA_FRAME_SIZE FRAMESIZE_QVGA
 #define LCD_HOST SPI3_HOST
 #define LCD_H_RES 320
 #define LCD_V_RES 240
@@ -51,5 +56,7 @@
 #define LCD_PIN_DC GPIO_NUM_35
 #define LCD_PIN_CS GPIO_NUM_3
 #define LCD_DRAW_LINES 10
+#define LCD_COLOR_BITS 16
+#define LCD_CANVAS_PIXEL_BUDGET (LCD_H_RES * LCD_V_RES)
 #define LCD_PIXEL_CLOCK_HZ 40000000U
 #define TOUCH_I2C_HZ 400000U

@@ -74,6 +74,7 @@ typedef int esp_err_t;
 #define I2S_AUDIO_PORT 0
 #define BOARD_I2C_PORT 0
 #define BOARD_I2C_HZ 400000
+#define ESP_LOGE(...) ((void)0)
 #define AW88298_CODEC_DEFAULT_ADDR 0x6c
 #define ES7210_CODEC_DEFAULT_ADDR 0x80
 #define ESP_CODEC_DEV_TYPE_OUT 1
@@ -171,7 +172,7 @@ int main(void) {
         legacy_guard = "#if defined(XIAOTAI_PANEL_ILI9342C)"
         start = source.index(legacy_guard if legacy_guard in source else
                              "static const ili9341_lcd_init_cmd_t s_panel_init")
-        tables = source[start:source.index("esp_err_t szpi_board_display_init")]
+        tables = source[start:source.index("static esp_err_t display_start", start)]
         run_c(r'''
 #include <assert.h>
 #include <stddef.h>
@@ -195,24 +196,26 @@ int main(void) {
         source = (BOARD / "board_button.c").read_text()
         run_c(r'''
 #include <assert.h>
-#define ESP_OK 0
-typedef int esp_err_t;
-''' + function(source, "starter_button_start") + r'''
+#include "xiaotai_board_button.h"
+''' + function(source, "xiaotai_board_button_adapter") + r'''
 int main(void) {
-    assert(starter_button_start()==ESP_OK);
+    assert(xiaotai_board_button_adapter()==NULL);
 }
-''')
+''', [ROOT / "platforms/common/include"])
 
     def test_platform_profile_reports_selected_board(self):
         source = (ROOT / "platforms/esp-idf/components/starter_runtime/src/starter_runtime.c").read_text()
         model = "m5stack-esp32s3-cores3-lite"
         run_c(f'#define XIAOTAI_BOARD_MODEL {json.dumps(model)}\n' + r'''
 #include <assert.h>
+#include <stdio.h>
+#include <stdint.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 #include <stddef.h>
 #define CONFIG_IDF_TARGET_ESP32P4 0
+#define XIAOTAI_BOARD_CAMERA_CODEC "mjpeg"
 #define XIAOTAI_FIRMWARE_FAMILY "xiaotai"
 #define XIAOTAI_PROFILE_VERSION "1.0.1"
 #define PLATFORM_SERVICE_DEVICE 1
@@ -222,7 +225,9 @@ int main(void) {
 #define VOIP_PROFILE_RETRY_MS 1000
 typedef int esp_err_t;
 static bool s_voip_profile_inflight;
+static uint16_t s_screen_width, s_screen_height;
 static unsigned s_voip_profile_retry_at_ms;
+static bool starter_media_camera_available(void){return true;}
 static bool platform_client_ready(void){return true;}
 static bool platform_client_mqtt_connected(void){return true;}
 static unsigned now_ms(void){return 1;}

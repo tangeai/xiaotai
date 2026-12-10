@@ -158,6 +158,10 @@ ntp-reset
 | `call-wideband [on/off]` | S3 local CALL wideband trial images. Change the setting while idle. It defaults to off after reboot. CALL uses 16 kHz A-law when both sides subscribe to the trial stream and 8 kHz otherwise. Run without arguments to check the transmit selection. |
 | `camera-snapshot`, `video-capture`, `downlink-capture` | Waveshare P4 development capture when registered. Consult local help for capture formats. |
 
+On ESP32-S3, use `audio-control volume-up|volume-down|mic-off|mic-on` for reduced or headless operation.
+The command queues a product intent for the existing audio controls and preferences. Use `wifi-change` for Wi-Fi provisioning.
+
+
 ESP app log control changes the ESP-IDF default filter. Its compiled maximum can limit debug output; the TiRTC level is set separately. BK metrics names and counters are platform-specific.
 
 CoreS3-Lite candidates with XAP1 also provide `script-app` for USB installation, offline launch, and measurements. See the [XAP1 validation procedure](../product/aquarium/13-script-app-candidate.md).

@@ -1,4 +1,5 @@
 #include "xiaotai_board_button.h"
+#include <stddef.h>
 
 #include "board_config.h"
 #include "driver/gpio.h"
@@ -27,6 +28,7 @@ static const xiaotai_board_button_adapter_t s_adapter = {
     .name = "BOOT GPIO0",
     .initialize = initialize,
     .read_pressed = read_pressed,
+    .requires_full_ui = true,
 };
 
 const xiaotai_board_button_adapter_t *xiaotai_board_button_adapter(void)

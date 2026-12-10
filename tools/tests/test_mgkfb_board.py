@@ -377,8 +377,11 @@ endfunction()
         self.assertEqual(board.data['platform'], 'beken')
         data = json.loads((ROOT / 'boards/mgkfb/bk7258/board.json').read_text())
         self.assertEqual(data['sdk'], {'name': 'bk_avdk_smp', 'version': 'release/v3.1.1.10'})
-        self.assertIn({'name': 'default', 'default': True,
-            'interaction_profile': 'eyes-key', 'layout_profile': 'compact'}, data['variants'])
+        variant, = data["variants"]
+        self.assertEqual(variant["name"], "default")
+        self.assertTrue(variant["default"])
+        self.assertEqual(variant["interaction_profile"], "eyes-key")
+        self.assertEqual(variant["layout_profile"], "compact")
         self.assertNotIn('touch', data['capabilities'])
         self.assertIn('camera-h264', data['capabilities'])
         self.assertEqual(str(read_board_version(ROOT, board.id)),

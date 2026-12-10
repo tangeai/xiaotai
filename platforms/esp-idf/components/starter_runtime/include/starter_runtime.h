@@ -226,6 +226,11 @@ typedef struct {
     char room_code[7];
 } starter_service_status_t;
 bool starter_runtime_service_status(starter_service_status_t *out);
+
+#if CONFIG_IDF_TARGET_ESP32S3
+/* Set the color display geometry before starting the runtime. */
+void starter_runtime_set_screen_size(uint16_t width, uint16_t height);
+#endif
 esp_err_t starter_runtime_call_reject(void);
 esp_err_t starter_runtime_call_hangup(void);
 esp_err_t starter_runtime_call_set_microphone_muted(bool muted);

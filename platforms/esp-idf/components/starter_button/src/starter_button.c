@@ -85,13 +85,14 @@ static void button_task(void *argument)
     }
 }
 
-esp_err_t starter_button_start(void)
+esp_err_t starter_button_start(bool full_ui_available)
 {
     if (s_button_task != NULL) {
         return ESP_OK;
     }
     s_button = xiaotai_board_button_adapter();
-    if (s_button == NULL || s_button->initialize == NULL ||
+    if (s_button == NULL || (s_button->requires_full_ui && !full_ui_available)) return ESP_OK;
+    if (s_button->initialize == NULL ||
         s_button->read_pressed == NULL) {
         return ESP_ERR_INVALID_STATE;
     }

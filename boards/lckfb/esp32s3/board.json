@@ -13,6 +13,16 @@
   "evidence": {
     "hardware_ir": "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/hardware-ir.json"
   },
-  "variants": [{"name": "default", "default": true, "interaction_profile": "touch-full", "layout_profile": "compact"}],
+  "variants": [
+    {"name": "default", "default": true, "interaction_profile": "touch-full", "layout_profile": "compact",
+      "peripherals": {
+        "display": {"presence": "required", "kind": "color-lcd", "part": "ST7789", "width": 320, "height": 240, "color_bits": 16},
+        "camera": {"presence": "optional", "codec": "mjpeg", "part": "GC0308/GC2145", "width": 320, "height": 240},
+        "microphone": {"presence": "required", "part": "ES7210", "sample_rate_hz": 16000},
+        "speaker": {"presence": "required", "part": "ES8311", "sample_rate_hz": 16000},
+        "touch": {"presence": "required"}
+      }
+    }
+  ],
   "migration": {"stage": "platform-project"}
 }

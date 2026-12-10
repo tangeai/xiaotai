@@ -75,7 +75,8 @@
           },
           "layout_profile": {
             "enum": ["none", "compact", "large"]
-          }
+          },
+          "peripherals": {"$ref": "#/$defs/peripherals"}
         }
       }
     },
@@ -85,6 +86,61 @@
       "required": ["stage"],
       "properties": {
         "stage": {"enum": ["legacy-project", "platform-project", "board-adapter"]}
+      }
+    }
+  },
+  "$defs": {
+    "peripherals": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "display": {"$ref": "#/$defs/display"},
+        "touch": {"$ref": "#/$defs/touch"},
+        "camera": {"$ref": "#/$defs/camera"},
+        "microphone": {"$ref": "#/$defs/audio"},
+        "speaker": {"$ref": "#/$defs/audio"}
+      }
+    },
+    "device": {
+      "type": "object",
+      "required": ["presence"],
+      "properties": {
+        "presence": {"enum": ["required", "optional", "absent"]},
+        "part": {"type": "string", "minLength": 1}
+      },
+      "dependentRequired": {"width": ["height"], "height": ["width"]},
+      "if": {"properties": {"presence": {"const": "absent"}}},
+      "then": {"maxProperties": 1}
+    },
+    "display": {
+      "$ref": "#/$defs/device",
+      "unevaluatedProperties": false,
+      "properties": {
+        "kind": {"enum": ["color-lcd", "text-oled"]},
+        "width": {"type": "integer", "minimum": 1},
+        "height": {"type": "integer", "minimum": 1},
+        "color_bits": {"type": "integer", "minimum": 1},
+        "count": {"type": "integer", "minimum": 1}
+      },
+      "if": {"properties": {"presence": {"enum": ["required", "optional"]}}},
+      "then": {"required": ["kind"]}
+    },
+    "touch": {"$ref": "#/$defs/device", "unevaluatedProperties": false},
+    "camera": {
+      "$ref": "#/$defs/device",
+      "unevaluatedProperties": false,
+      "properties": {
+        "width": {"type": "integer", "minimum": 1},
+        "height": {"type": "integer", "minimum": 1},
+        "codec": {"enum": ["h264", "mjpeg"]}
+      }
+    },
+    "audio": {
+      "$ref": "#/$defs/device",
+      "unevaluatedProperties": false,
+      "properties": {
+        "sample_rate_hz": {"type": "integer", "minimum": 1},
+        "channels": {"type": "integer", "minimum": 1}
       }
     }
   }

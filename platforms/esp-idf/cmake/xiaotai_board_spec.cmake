@@ -1,0 +1,21 @@
+# The native project and tools/build.py both select the manifest variant.
+# Missing specifications in older manifests produce an empty value.
+function(xiaotai_board_camera_codec manifest variant out_var)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${manifest}")
+    file(READ "${manifest}" board)
+    string(JSON count LENGTH "${board}" variants)
+    math(EXPR last "${count} - 1")
+    foreach(index RANGE ${last})
+        string(JSON name GET "${board}" variants ${index} name)
+        if(name STREQUAL variant)
+            string(JSON codec ERROR_VARIABLE missing GET "${board}"
+                variants ${index} peripherals camera codec)
+            if(missing)
+                set(codec "")
+            endif()
+            set(${out_var} "${codec}" PARENT_SCOPE)
+            return()
+        endif()
+    endforeach()
+    message(FATAL_ERROR "Variant '${variant}' is missing from ${manifest}")
+endfunction()

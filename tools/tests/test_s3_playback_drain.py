@@ -74,6 +74,7 @@ static atomic_uint_fast32_t s_call_loud[2] = {10, 20};
 static int s_preroll_mutex=1,s_audio_output_mutex=2,s_preroll;
 static unsigned s_expected_wake_token,canceled,timing_resets;
 static bool amp,timeout,locked;
+static bool starter_media_camera_available(void){return true;}
 static int64_t esp_timer_get_time(void){return 1;}
 static bool starter_preroll_bind(int*a,unsigned b,unsigned c,int64_t d){return true;}
 static void starter_preroll_clear(int*a){}
