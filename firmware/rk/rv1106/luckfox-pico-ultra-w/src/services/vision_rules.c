@@ -2,12 +2,17 @@
 
 enum {
     TRACK_GAP_MS = 700,
+    FALL_TRACK_GAP_MS = 1050,
     UPRIGHT_CONFIRM_MS = 200,
     UPRIGHT_CONFIRM_FRAMES = 2,
     FALL_TRANSITION_MS = 900,
     DESCENT_TO_LOW_MS = 750,
+    DESCENT_WITH_GAP_MS = 1250,
     FALL_CONFIRM_MS = 800,
     FALL_CONFIRM_FRAMES = 3,
+    FALL_STRONG_MS = 1200,
+    FALL_STRONG_FRAMES = 5,
+    FALL_STRONG_FRAME_GAP_MS = 375,
     FLAME_CONFIRM_MS = 350,
     FLAME_CONFIRM_FRAMES = 3,
     FLAME_MISS_MS = 500
@@ -23,7 +28,7 @@ static float center_y(VisionBox box) { return (box.y0 + box.y1) * 0.5f; }
 
 static int valid_person(VisionBox box)
 {
-    return box.score >= 0.35f && box.score <= 1.0f &&
+    return box.score >= 0.30f && box.score <= 1.0f &&
            box.x0 >= 0.0f && box.y0 >= 0.0f && box.x1 <= 1.0f && box.y1 <= 1.0f &&
            width(box) >= 0.015f && height(box) >= 0.04f;
 }
@@ -96,8 +101,12 @@ static void remember_upright(VisionTrack *track, VisionBox box, uint64_t now)
 static int descending_pose(VisionBox reference, VisionBox box)
 {
     float base_h = height(reference);
-    return center_y(box) - center_y(reference) >= 0.18f * base_h &&
-           height(box) <= 0.80f * base_h;
+    float drop = center_y(box) - center_y(reference);
+    float current_h = height(box), current_w = width(box);
+    return (drop >= 0.18f * base_h && current_h <= 0.80f * base_h) ||
+           (drop >= 0.14f * base_h && current_h <= 0.82f * base_h &&
+            current_w >= 0.70f * current_h &&
+            current_w * base_h >= 1.40f * width(reference) * current_h);
 }
 
 static int low_pose(VisionBox reference, VisionBox box, int holding)
@@ -111,28 +120,83 @@ static int low_pose(VisionBox reference, VisionBox box, int holding)
            current_w * base_h >= 1.55f * base_w * current_h;
 }
 
+static int can_bridge_gap(const VisionTrack *track)
+{
+    return track->descent_observed || track->low_frames >= 2;
+}
+
+static float person_match(const VisionTrack *track, VisionBox box)
+{
+    float score = association(track->last_box, box);
+    if (score > 0.0f && !track->missed && box.score >= 0.35f) return score;
+    if (!can_bridge_gap(track)) return box.score >= 0.35f ? score : 0.0f;
+
+    /* A prone box can be wider and much shorter than the last visible box.
+     * Retain a falling track only when the returning box lies over the same floor area. */
+    VisionBox previous = track->last_box;
+    float common_w = minimum(previous.x1, box.x1) - maximum(previous.x0, box.x0);
+    float base_h = height(track->upright_box);
+    if (!whole_body(box) || !low_pose(track->upright_box, box, track->low_frames != 0) ||
+        common_w < 0.45f * minimum(width(previous), width(box)) ||
+        magnitude(previous.y1 - box.y1) > 0.20f * base_h ||
+        magnitude(center_x(previous) - center_x(box)) > 0.40f * base_h)
+        return track->missed ? 0.0f : (box.score >= 0.35f ? score : 0.0f);
+    return maximum(score, 0.25f * common_w / minimum(width(previous), width(box)));
+}
+
+static void update_fall_confirmation(VisionTrack *track, VisionBox previous, VisionBox box,
+                                     uint64_t now, uint64_t seen_ms, int missed)
+{
+    float base_h = height(track->upright_box);
+    int strong = box.score >= 0.40f && width(box) >= 0.95f * height(box) &&
+                 center_y(box) - center_y(track->upright_box) >= 0.29f * base_h &&
+                 height(box) <= 0.68f * base_h;
+    if (!strong) {
+        track->strong_low_frames = 0;
+        track->fall_confirmed = 0;
+        return;
+    }
+    if (!track->strong_low_frames || missed || now - seen_ms > FALL_STRONG_FRAME_GAP_MS ||
+        !stable_pose(previous, box) || magnitude(center_x(previous) - center_x(box)) > 0.15f * base_h) {
+        track->strong_low_since_ms = now;
+        track->strong_low_frames = 1;
+    } else if (track->strong_low_frames < FALL_STRONG_FRAMES) {
+        ++track->strong_low_frames;
+    }
+    track->fall_confirmed = track->strong_low_frames >= FALL_STRONG_FRAMES &&
+                            now - track->strong_low_since_ms >= FALL_STRONG_MS;
+}
+
 static void observe_person(VisionTrack *track, VisionBox box, uint64_t now)
 {
+    VisionBox previous = track->last_box;
+    uint64_t seen_ms = track->seen_ms;
+    int missed = track->missed;
     track->active = 1;
     track->last_box = box;
     track->seen_ms = now;
+    track->missed = 0;
     int upright_confirmed = track->upright_frames >= UPRIGHT_CONFIRM_FRAMES &&
                             track->upright_ms - track->upright_since_ms >= UPRIGHT_CONFIRM_MS;
     int recent_upright = upright_confirmed && now - track->upright_ms <= FALL_TRANSITION_MS;
     int visible = whole_body(box);
     int drop = visible && recent_upright && descending_pose(track->upright_box, box);
+    int low = visible && low_pose(track->upright_box, box, track->low_frames != 0);
     if (!track->descending && !track->low_frames && drop) {
         track->descending = 1;
+        track->descent_observed = !low;
         track->descent_ms = now;
     }
     if (track->descending && !track->low_frames &&
-        (!visible || !descending_pose(track->upright_box, box) || now - track->descent_ms > DESCENT_TO_LOW_MS)) {
+        (!visible || !descending_pose(track->upright_box, box) ||
+         now - track->descent_ms > (missed && track->descent_observed && low ?
+                                    DESCENT_WITH_GAP_MS : DESCENT_TO_LOW_MS))) {
         track->descending = 0;
+        track->descent_observed = 0;
         track->upright_frames = 0;
         recent_upright = 0;
     }
-    if ((track->descending || track->low_frames) && visible &&
-        low_pose(track->upright_box, box, track->low_frames != 0)) {
+    if ((track->descending || track->low_frames) && low) {
         if (!track->low_frames) track->low_since_ms = now;
         if (track->low_frames < FALL_CONFIRM_FRAMES) ++track->low_frames;
         uint64_t low_ms = now - track->low_since_ms;
@@ -141,6 +205,7 @@ static void observe_person(VisionTrack *track, VisionBox box, uint64_t now)
         track->fall_score = 0.60f * minimum(1.0f, drop_ratio / 0.40f) + 0.40f * duration;
         if (track->low_frames >= FALL_CONFIRM_FRAMES && low_ms >= FALL_CONFIRM_MS)
             track->fall_suspected = 1;
+        update_fall_confirmation(track, previous, box, now, seen_ms, missed);
         return;
     }
 
@@ -148,13 +213,16 @@ static void observe_person(VisionTrack *track, VisionBox box, uint64_t now)
         track->upright_frames = 0;
         track->low_frames = 0;
         track->descending = 0;
+        track->descent_observed = 0;
         recent_upright = 0;
     }
+    track->strong_low_frames = 0;
+    track->fall_confirmed = 0;
     track->fall_score = 0.0f;
     track->fall_suspected = 0;
     /* A shrinking standing box may be the first instant of a fall. Keep
      * the stable reference briefly instead of relearning a lower baseline. */
-    if (!track->descending && visible && height(box) >= 0.12f &&
+    if (!track->descending && visible && box.score >= 0.35f && height(box) >= 0.12f &&
         width(box) <= 0.70f * height(box) &&
         (!recent_upright || stable_pose(track->upright_box, box)))
         remember_upright(track, box, now);
@@ -165,16 +233,18 @@ static void update_people(VisionRules *rules, uint64_t now, const VisionBox *peo
 {
     float matches[VISION_RULES_MAX_TRACKS][VISION_RULES_MAX_BOXES] = {{0}};
     int used_track[VISION_RULES_MAX_TRACKS] = {0};
+    int ambiguous_track[VISION_RULES_MAX_TRACKS] = {0};
     int used_box[VISION_RULES_MAX_BOXES] = {0};
     for (size_t i = 0; i < VISION_RULES_MAX_TRACKS; ++i) {
         VisionTrack *track = &rules->tracks[i];
         if (!track->active) continue;
-        if (now - track->seen_ms > TRACK_GAP_MS) {
+        unsigned max_gap = !track->fall_suspected && can_bridge_gap(track) ? FALL_TRACK_GAP_MS : TRACK_GAP_MS;
+        if (now - track->seen_ms > max_gap) {
             *track = (VisionTrack){0};
             continue;
         }
         for (size_t j = 0; j < count; ++j)
-            if (valid_person(people[j])) matches[i][j] = association(track->last_box, people[j]);
+            if (valid_person(people[j])) matches[i][j] = person_match(track, people[j]);
     }
 
     /* Equally plausible overlapping tracks do not establish an identity. */
@@ -189,7 +259,12 @@ static void update_people(VisionRules *rules, uint64_t now, const VisionBox *peo
                 next = score;
             }
         }
-        if (next > 0.0f && best - next < 0.05f) used_box[j] = 1;
+        if (next > 0.0f && best - next < 0.05f) {
+            used_box[j] = 1;
+            for (size_t i = 0; i < VISION_RULES_MAX_TRACKS; ++i)
+                if (matches[i][j] > 0.0f && best - matches[i][j] < 0.05f)
+                    ambiguous_track[i] = 1;
+        }
     }
 
     for (size_t pair = 0; pair < VISION_RULES_MAX_TRACKS; ++pair) {
@@ -211,7 +286,7 @@ static void update_people(VisionRules *rules, uint64_t now, const VisionBox *peo
     }
 
     for (size_t j = 0, i = 0; j < count && i < VISION_RULES_MAX_TRACKS; ++j) {
-        if (used_box[j] || !valid_person(people[j])) continue;
+        if (used_box[j] || people[j].score < 0.35f || !valid_person(people[j])) continue;
         while (i < VISION_RULES_MAX_TRACKS && rules->tracks[i].active) ++i;
         if (i < VISION_RULES_MAX_TRACKS) {
             used_track[i] = 1;
@@ -222,16 +297,27 @@ static void update_people(VisionRules *rules, uint64_t now, const VisionBox *peo
 
     rules->fall_score = 0.0f;
     rules->fall_suspected = 0;
+    rules->fall_confirmed = 0;
     for (size_t i = 0; i < VISION_RULES_MAX_TRACKS; ++i) {
         VisionTrack *track = &rules->tracks[i];
-        if (!used_track[i] && !track->fall_suspected) {
-            track->upright_frames = 0;
-            track->low_frames = 0;
-            track->descending = 0;
-            track->fall_score = 0.0f;
+        if (ambiguous_track[i] || !used_track[i]) {
+            track->strong_low_frames = 0;
+            track->fall_confirmed = 0;
+        }
+        if (!used_track[i] && track->active) {
+            track->missed = 1;
+            if (ambiguous_track[i] || !can_bridge_gap(track)) {
+                track->upright_frames = 0;
+                track->low_frames = 0;
+                track->descending = 0;
+                track->descent_observed = 0;
+                track->fall_suspected = 0;
+                track->fall_score = 0.0f;
+            }
         }
         rules->fall_score = maximum(rules->fall_score, track->fall_score);
         rules->fall_suspected |= track->fall_suspected;
+        rules->fall_confirmed |= track->fall_confirmed;
     }
 }
 

@@ -143,13 +143,11 @@ static int rigid_shift(const VisionFlame *previous, const WarmRegion *current,
     return 0;
 }
 
-static unsigned broad_activity(const VisionFlame *previous, const WarmRegion *region)
+static unsigned broad_activity(const WarmRegion *region)
 {
     /* A close fire can split across several regions as the flames flicker.
      * Require persistent overlap and opposing changes inside that overlap. */
-    if (!previous->broad || 2u * region->overlap < previous->area ||
-        2u * region->overlap < region->area ||
-        region->brighter * 10u < region->overlap ||
+    if (region->brighter * 10u < region->overlap ||
         region->darker * 10u < region->overlap)
         return 0;
     return region->brighter + region->darker;
@@ -162,6 +160,30 @@ static int known_source(const VisionFlame *previous, const WarmRegion *region)
         return 0;
     return difference(region->left + region->right, previous->left + previous->right) <= 3 &&
            difference(region->top + region->bottom, previous->top + previous->bottom) <= 3;
+}
+
+static int local_translation(const VisionFlame *previous, const WarmRegion *region,
+                             const uint8_t *warm, const uint8_t *intensity)
+{
+    int dx = (int)previous->left - (int)region->left;
+    int dy = (int)previous->top - (int)region->top;
+    if ((!dx && !dy) || previous->right - previous->left != region->right - region->left ||
+        previous->bottom - previous->top != region->bottom - region->top)
+        return 0;
+
+    /* A patterned surface can produce opposing brightness changes when moved.
+     * Align just this region so unrelated warm objects cannot hide its motion. */
+    unsigned fixed = 0, shifted = 0;
+    for (unsigned y = region->top; y <= region->bottom; ++y) {
+        for (unsigned x = region->left; x <= region->right; ++x) {
+            unsigned i = y * VISION_FLAME_COLUMNS + x;
+            if (!warm[i]) continue;
+            unsigned j = ((int)y + dy) * VISION_FLAME_COLUMNS + ((int)x + dx);
+            fixed += !previous->warm[i] || difference(intensity[i], previous->intensity[i]) >= 12u;
+            shifted += !previous->warm[j] || difference(intensity[i], previous->intensity[j]) >= 12u;
+        }
+    }
+    return shifted * 4u < fixed;
 }
 
 static unsigned local_activity(const VisionFlame *previous, const WarmRegion *region)
@@ -231,12 +253,23 @@ float vision_flame_update(VisionFlame *flame, const uint8_t *rgb,
     int use_broad = broad.area >= VISION_FLAME_CELLS / 10 &&
         broad.core >= broad.area / 10 && broad.area - broad.core >= broad.area / 10;
     unsigned activity = matched ? local_activity(flame, &best) : 0;
+    int same_source = matched;
     if (use_broad) {
         best = broad;
-        activity = continuous ? broad_activity(flame, &best) : 0;
-        if (activity && rigid_shift(flame, &best, warm, intensity)) activity = 0;
+        same_source = continuous && flame->broad &&
+                      2u * best.overlap >= flame->area && 2u * best.overlap >= best.area;
+        activity = same_source ? broad_activity(&best) : 0;
+        if (activity && rigid_shift(flame, &best, warm, intensity)) {
+            activity = 0;
+            same_source = 0;
+        }
         matched = activity != 0;
+    } else if (activity && local_translation(flame, &best, warm, intensity)) {
+        matched = 0;
+        same_source = 0;
+        activity = 0;
     }
+    flame->alarm_same_source = same_source;
     flame->broad = use_broad;
     flame->candidate_score = spatial_score(&best);
     flame->activity = matched ? ((flame->activity << 1) | (activity != 0)) & 7u : 0;
@@ -254,4 +287,29 @@ float vision_flame_update(VisionFlame *flame, const uint8_t *rgb,
     if (flame->activity < 3u || flame->activity == 4u) return 0.0f;
     unsigned strength = activity > 8 ? 8 : activity;
     return 0.60f + 0.40f * (float)strength / 8.0f;
+}
+
+int vision_flame_confirm_alarm(VisionFlame *flame, uint64_t now_ms)
+{
+    enum { ALARM_FRAMES = 5, ALARM_DURATION_MS = 1000, ALARM_GAP_MS = 750, ALARM_WINDOW_MS = 2000 };
+    uint64_t *hits = flame->alarm_hits;
+    unsigned count = flame->alarm_frames;
+    if (!flame->alarm_same_source ||
+        (count && (now_ms < hits[count - 1] || now_ms - hits[count - 1] > ALARM_GAP_MS)))
+        count = 0;
+
+    /* Quiet samples can separate changes in the same region. They can keep
+     * their recent history but can never supply a new hit or trigger a call. */
+    int fresh = flame->alarm_same_source && (flame->activity & 1u);
+    int append = fresh && (!count || now_ms > hits[count - 1]);
+    unsigned expired = 0;
+    while (expired < count && now_ms - hits[expired] > ALARM_WINDOW_MS) ++expired;
+    if (!expired && append && count == sizeof(flame->alarm_hits) / sizeof(*hits)) ++expired;
+    if (expired) {
+        count -= expired;
+        memmove(hits, hits + expired, count * sizeof(*hits));
+    }
+    if (append) hits[count++] = now_ms;
+    flame->alarm_frames = count;
+    return append && count >= ALARM_FRAMES && now_ms - hits[0] >= ALARM_DURATION_MS;
 }

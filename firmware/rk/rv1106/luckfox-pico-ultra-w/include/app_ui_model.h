@@ -2,6 +2,7 @@
 #define APP_UI_MODEL_H
 #include <stdint.h>
 #include "device_action_scope.h"
+#include "vision_alarm.h"
 #define APP_UI_CONTACTS_MAX 48
 #define APP_UI_ROOM_MEMBERS_MAX 100
 typedef enum { APP_UI_STARTING, APP_UI_OFFLINE, APP_UI_TIME_SYNC,
@@ -89,6 +90,17 @@ void app_model_set_room_page_visible(int visible);
  * This one small-file fsync is synchronous; no SDK calls are made by the UI.
  * -EIO means persistence was not confirmed and the caller must show an error. */
 int app_model_set_monitor_enabled(int enabled);
+typedef struct {
+    int armed;
+    VisionAlarmStatus status;
+    unsigned kind;
+    char name[96];
+} AppVisionAlarmSnapshot;
+void app_model_vision_enable(int enabled);
+void app_model_vision_leave(void);
+int app_model_vision_alarm_arm(const char *id, uint64_t contact_owner_epoch);
+void app_model_vision_alarm_disarm(void);
+void app_model_vision_alarm_snapshot(AppVisionAlarmSnapshot *out);
 int app_ui_start(void);
 void app_ui_stop(void);
 #endif

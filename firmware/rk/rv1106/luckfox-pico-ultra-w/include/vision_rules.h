@@ -14,10 +14,11 @@ typedef struct {
 
 typedef struct {
     VisionBox last_box, upright_box;
-    uint64_t seen_ms, upright_since_ms, upright_ms, descent_ms, low_since_ms;
-    unsigned upright_frames, low_frames;
+    uint64_t seen_ms, upright_since_ms, upright_ms, descent_ms, low_since_ms, strong_low_since_ms;
+    unsigned upright_frames, low_frames, strong_low_frames;
     float fall_score;
-    int active, descending, fall_suspected;
+    int active, descending, descent_observed, missed;
+    int fall_suspected, fall_confirmed;
 } VisionTrack;
 
 /* Single worker owns this state. Reset when capture stops or changes scene. */
@@ -29,6 +30,7 @@ typedef struct {
     float flame_score; /* Latest local visual evidence, 0 when unavailable. */
     float fall_score;  /* Normalized motion/pose evidence, not probability. */
     int flame_detected, fall_suspected;
+    int fall_confirmed; /* Sustained, directly observed low pose after a tracked drop. */
 } VisionRules;
 
 void vision_rules_reset(VisionRules *rules);

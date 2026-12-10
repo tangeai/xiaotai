@@ -8,6 +8,7 @@
  */
 
 #include <getopt.h>
+#include <errno.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,6 +23,7 @@
 #include "common.h"
 #include "device_adapter.h"
 #include "device_wake_action.h"
+#include "device_vision_alarm_action.h"
 #include "device_ai_start_action.h"
 #include "device_reference.h"
 #include "device_flow.h"
@@ -41,6 +43,8 @@
 #define EXPERIENCE_PLATFORM_URL "https://xiaotai.chat"
 /* Optional application-owned wake permission; standalone adapters deny it. */
 extern int device_product_wake_check(const DeviceProductAction *,int) __attribute__((weak));
+extern int device_product_vision_alarm_check(const DeviceProductAction *,int) __attribute__((weak));
+extern void device_product_vision_alarm_result(const DeviceProductAction *,int) __attribute__((weak));
 extern int device_product_ai_start_scope(const DeviceActionScope *,int) __attribute__((weak));
 extern int device_product_room_foreground(void) __attribute__((weak));
 
@@ -899,10 +903,53 @@ static void _handle_wake_ai(DeviceRuntime *rt,const DeviceProductAction *action)
                                    _claim_wake_ai,(void *)action))return;
     _start_ai_after_lease(rt,&lease,action);
 }
+typedef struct {
+    const DeviceProductAction *action;
+    int result, reserved;
+} VisionAlarmAdmission;
+
+static int _claim_vision_alarm(void *opaque) {
+    VisionAlarmAdmission *admission = opaque;
+    if (g_stop || !device_product_vision_alarm_check(admission->action,DEVICE_VISION_ALARM_CLAIM)) {
+        admission->result = -ESTALE;
+        return 0;
+    }
+    admission->reserved = stream_service_reserve_idle();
+    return admission->reserved;
+}
+
+static void _handle_vision_alarm(DeviceRuntime *rt,const DeviceProductAction *action) {
+    if (!device_product_vision_alarm_check || !device_product_vision_alarm_result) return;
+    int result = -EACCES;
+    cJSON *contact = voip_find_authorized(rt->voip, action->target);
+    if (contact) {
+        VisionAlarmAdmission admission = {.action=action,.result=-EBUSY};
+        SessionLease lease = {0};
+        int begun = session_arbiter_begin_idle_voip(&rt->arbiter,&lease,_publish_lease,rt,
+                                                   _claim_vision_alarm,&admission);
+        if (admission.reserved) stream_service_release_idle();
+        if (begun) result = admission.result;
+        else {
+            /* Re-read authorization after the idle media handoff. */
+            cJSON_Delete(contact);
+            contact = voip_find_authorized(rt->voip, action->target);
+            if (!contact) result = -EACCES;
+            else if (g_stop || !device_product_vision_alarm_check(action,DEVICE_VISION_ALARM_CONTINUE))
+                result = -ESTALE;
+            else if (voip_do_outgoing_call_ex(rt->voip,contact,"video")) result = -EIO;
+            else result = 0;
+            if (result) session_arbiter_finish_lease(&rt->arbiter,&lease);
+        }
+    }
+    cJSON_Delete(contact);
+    device_product_vision_alarm_result(action,result);
+}
+
 static void _handle_product_action(DeviceRuntime *rt,
                                    const DeviceProductAction *action) {
     if (!rt || !action) return;
     if(action->type==DEVICE_ACTION_WAKE_AI){_handle_wake_ai(rt,action);return;}
+    if(action->type==DEVICE_ACTION_VISION_ALARM){_handle_vision_alarm(rt,action);return;}
     if(_try_scoped_product_action(rt,action))return;
     char command[1024];
     command[0] = '\0';

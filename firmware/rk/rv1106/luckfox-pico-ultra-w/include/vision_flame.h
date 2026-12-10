@@ -13,6 +13,9 @@ typedef struct {
     unsigned width, height, area, left, right, top, bottom, activity;
     unsigned broad;
     float candidate_score;
+    uint64_t alarm_hits[16];
+    unsigned alarm_frames;
+    int alarm_same_source;
 } VisionFlame;
 
 void vision_flame_reset(VisionFlame *flame);
@@ -22,5 +25,8 @@ void vision_flame_reset(VisionFlame *flame);
  * Reset between camera sessions. */
 float vision_flame_update(VisionFlame *flame, const uint8_t *rgb,
                           unsigned width, unsigned height);
+/* Call once after vision_flame_update for each processed frame. The independent
+ * alarm requires repeated changes in a continuous source. */
+int vision_flame_confirm_alarm(VisionFlame *flame, uint64_t now_ms);
 
 #endif

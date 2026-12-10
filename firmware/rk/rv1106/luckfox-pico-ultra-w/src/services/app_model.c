@@ -11,11 +11,13 @@
 #include "app_network.h"
 #include "device_observer.h"
 #include "device_reference.h"
+#include "device_vision_alarm_action.h"
 #include "rv1106_media.h"
 #include "app_recognition.h"
 #include "app_recognition_speech.h"
 #include "app_wakeword.h"
 #include "tirtc_stream.h"
+#include "vision_monitor.h"
 #ifdef APP_WITH_UI
 #include "app_video.h"
 #endif
@@ -33,6 +35,7 @@
 #define CAPTION_QUEUE_CAPACITY 16u
 #define CAPTION_MAX_AGE_MS 15000u
 #define CAPTION_MIN_VISIBLE_MS 700u
+#define VISION_RETRY_MS 10000u
 typedef struct {
     char text[512];
     uint64_t generation, queued_ms, queued_ns, serial, segment;
@@ -81,6 +84,9 @@ static struct {
     unsigned monitor_saved_cooldown;
     int monitor_saved_speech, monitor_saved_enabled;
     char monitor_identity[65]; /* Recorded only on an explicit enable or verified restore. */
+    VisionAlarm vision_alarm;
+    char vision_contact_id[96], vision_contact_name[96];
+    uint64_t vision_owner_epoch, vision_retry_at;
 } model = {.lock = PTHREAD_MUTEX_INITIALIZER, .monitor_lock = PTHREAD_MUTEX_INITIALIZER,
     .dirfd = -1, .applied_volume = -1};
 
@@ -93,6 +99,149 @@ static void copy(char *dst, size_t cap, const char *src) {
     size_t n = strlen(src);
     if (n >= cap) { n = cap-1; while (n && ((unsigned char)src[n]&0xc0)==0x80) --n; }
     memcpy(dst, src, n); dst[n] = 0;
+}
+static const AppUiContact *vision_contact_locked(const char *id) {
+    for (int i=0; i<model.state.contact_count; ++i) {
+        const AppUiContact *contact=&model.state.contacts[i];
+        if (contact->wechat && !strcmp(contact->id,id)) return contact;
+    }
+    return NULL;
+}
+static void vision_disarm_locked(VisionAlarmStatus reason) {
+    vision_alarm_disarm(&model.vision_alarm);
+    model.vision_alarm.status=reason;
+    model_erase(model.vision_contact_id,sizeof(model.vision_contact_id));
+    model_erase(model.vision_contact_name,sizeof(model.vision_contact_name));
+    model.vision_owner_epoch=0;
+    model.vision_retry_at=0;
+}
+void app_model_vision_enable(int enabled) {
+    pthread_mutex_lock(&model.lock);
+    if (!enabled) vision_disarm_locked(VISION_ALARM_OFF);
+    vision_monitor_set_enabled(enabled);
+    pthread_mutex_unlock(&model.lock);
+}
+void app_model_vision_leave(void) {
+    pthread_mutex_lock(&model.lock);
+    if (!model.vision_alarm.armed) vision_monitor_set_enabled(0);
+    pthread_mutex_unlock(&model.lock);
+}
+int app_model_vision_alarm_arm(const char *id,uint64_t contact_owner_epoch) {
+    if (!id || !*id || strnlen(id,sizeof(model.vision_contact_id))==sizeof(model.vision_contact_id))
+        return -EINVAL;
+    pthread_mutex_lock(&model.lock);
+    const AppUiContact *contact=vision_contact_locked(id);
+    int result=0;
+    if (!model.state.online || !model.state.bound || atomic_load(&model.binding_invalid)) result=-ENETDOWN;
+    else if (!contact || model.contacts_blocked || contact_owner_epoch!=model.state.contact_owner_epoch)
+        result=-ESTALE;
+    else if (model.vision_alarm.armed) result=-EALREADY;
+    else {
+        copy(model.vision_contact_id,sizeof(model.vision_contact_id),contact->id);
+        copy(model.vision_contact_name,sizeof(model.vision_contact_name),contact->name);
+        model.vision_owner_epoch=contact_owner_epoch;
+        vision_alarm_arm(&model.vision_alarm,model_monotonic_ms());
+        vision_monitor_set_enabled(1);
+        VisionMonitorSnapshot view;
+        vision_monitor_snapshot(&view);
+        if (!view.enabled) {
+            vision_disarm_locked(VISION_ALARM_OFF);
+            result=view.error ? view.error : -EIO;
+        }
+    }
+    pthread_mutex_unlock(&model.lock);
+    return result;
+}
+void app_model_vision_alarm_disarm(void) {
+    pthread_mutex_lock(&model.lock);
+    vision_disarm_locked(VISION_ALARM_OFF);
+    pthread_mutex_unlock(&model.lock);
+}
+void app_model_vision_alarm_snapshot(AppVisionAlarmSnapshot *out) {
+    if (!out) return;
+    pthread_mutex_lock(&model.lock);
+    *out=(AppVisionAlarmSnapshot){.armed=model.vision_alarm.armed,
+        .status=model.vision_alarm.status,.kind=model.vision_alarm.kind};
+    copy(out->name,sizeof(out->name),model.vision_contact_name);
+    pthread_mutex_unlock(&model.lock);
+}
+static unsigned vision_confirmed(const VisionMonitorSnapshot *view) {
+    return (view->flame_confirmed ? VISION_ALARM_FIRE : 0) |
+           (view->fall_confirmed ? VISION_ALARM_FALL : 0);
+}
+static uint64_t vision_matching_ticket_locked(const DeviceProductAction *action) {
+    if (!model.vision_alarm.armed || model.vision_alarm.status!=VISION_ALARM_PENDING ||
+        !action || action->type!=DEVICE_ACTION_VISION_ALARM ||
+        strcmp(action->target,model.vision_contact_id)) return 0;
+    char ticket[24];
+    snprintf(ticket,sizeof(ticket),"%llu",(unsigned long long)model.vision_alarm.serial);
+    return !strcmp(ticket,action->reason) ? model.vision_alarm.serial : 0;
+}
+int device_product_vision_alarm_check(const DeviceProductAction *action,int phase) {
+    if (phase!=DEVICE_VISION_ALARM_CLAIM && phase!=DEVICE_VISION_ALARM_CONTINUE) return 0;
+    pthread_mutex_lock(&model.lock);
+    uint64_t ticket=vision_matching_ticket_locked(action);
+    int allowed=ticket && model.state.online && model.state.bound && !model.contacts_blocked &&
+        !atomic_load(&model.stop) && !atomic_load(&model.binding_invalid) &&
+        model.vision_owner_epoch==model.state.contact_owner_epoch &&
+        vision_contact_locked(model.vision_contact_id);
+    if (allowed && phase==DEVICE_VISION_ALARM_CLAIM) {
+        VisionMonitorSnapshot view;
+        vision_monitor_snapshot(&view);
+        allowed=vision_alarm_can_dispatch(&model.vision_alarm,ticket,model_monotonic_ms(),
+                                          view.sample_ms,vision_confirmed(&view));
+        if (allowed) model.vision_alarm.claimed=1;
+    } else if (allowed) allowed=vision_alarm_can_continue(&model.vision_alarm,ticket,model_monotonic_ms());
+    pthread_mutex_unlock(&model.lock);
+    return allowed;
+}
+void device_product_vision_alarm_result(const DeviceProductAction *action,int result) {
+    pthread_mutex_lock(&model.lock);
+    uint64_t ticket=vision_matching_ticket_locked(action);
+    if (ticket && result==-EACCES) {
+        vision_disarm_locked(VISION_ALARM_AUTH_LOST);
+        vision_monitor_set_enabled(0);
+    } else if (ticket) {
+        VisionAlarmStatus status=!result ? VISION_ALARM_REQUESTED :
+            result==-EBUSY ? VISION_ALARM_BUSY :
+            result==-ESTALE ? VISION_ALARM_EXPIRED : VISION_ALARM_FAILED;
+        vision_alarm_finish(&model.vision_alarm,ticket,status);
+    }
+    pthread_mutex_unlock(&model.lock);
+}
+static void vision_alarm_tick(int stream_busy) {
+    pthread_mutex_lock(&model.lock);
+    if (!model.vision_alarm.armed) goto done;
+    VisionMonitorSnapshot view;
+    vision_monitor_snapshot(&view);
+    uint64_t now=model_monotonic_ms();
+    if (view.state!=VISION_ERROR) model.vision_retry_at=0;
+    else if (!model.vision_retry_at) model.vision_retry_at=now+VISION_RETRY_MS;
+    else if (now>=model.vision_retry_at) {
+        model.vision_retry_at=0;
+        vision_monitor_set_enabled(0);
+        vision_monitor_set_enabled(1);
+    }
+    unsigned candidates=(view.flame_detected ? VISION_ALARM_FIRE : 0) |
+                        (view.fall_suspected ? VISION_ALARM_FALL : 0);
+    uint64_t ticket=vision_alarm_observe(&model.vision_alarm,now,
+                                        view.sample_ms,candidates,vision_confirmed(&view));
+    if (!ticket) goto done;
+    VisionAlarmStatus status=VISION_ALARM_PENDING;
+    if (!model.state.online || !model.state.bound || atomic_load(&model.binding_invalid))
+        status=VISION_ALARM_UNAVAILABLE;
+    else if (stream_busy || model.state.session!=APP_UI_IDLE || model.state.incoming ||
+             model.state.connected) status=VISION_ALARM_BUSY;
+    else {
+        DeviceProductAction action={.type=DEVICE_ACTION_VISION_ALARM};
+        copy(action.target,sizeof(action.target),model.vision_contact_id);
+        snprintf(action.reason,sizeof(action.reason),"%llu",(unsigned long long)ticket);
+        if (app_control_submit(&action)) status=VISION_ALARM_UNAVAILABLE;
+        model_erase(&action,sizeof(action));
+    }
+    if (status!=VISION_ALARM_PENDING) vision_alarm_finish(&model.vision_alarm,ticket,status);
+done:
+    pthread_mutex_unlock(&model.lock);
 }
 static void caption_set_locked(AppUiAiSpeaker speaker,const char *text) {
     char value[sizeof(model.state.ai_text)];
@@ -177,6 +326,10 @@ static void observed_phase(DeviceObservedPhase phase, const char *status, const 
     app_model_phase((AppUiPhase)phase,text,error && error[0]?failure:NULL);
 }
 static void revoke_contacts_locked(void) {
+    if (model.vision_alarm.armed) {
+        vision_disarm_locked(VISION_ALARM_AUTH_LOST);
+        vision_monitor_set_enabled(0);
+    }
     if(model.contacts_blocked)return;
     model.contacts_blocked=1;
     ++model.state.contact_owner_epoch;
@@ -206,6 +359,14 @@ static void observed_contacts(int wechat, const DeviceObservedContact *items, si
     }
     memset(model.state.contacts+n,0,(APP_UI_CONTACTS_MAX-(size_t)n)*sizeof(model.state.contacts[0]));
     model.state.contact_count=n; model.state.contacts_loading=0;
+    if (wechat && model.vision_alarm.armed) {
+        const AppUiContact *contact=vision_contact_locked(model.vision_contact_id);
+        if (contact) copy(model.vision_contact_name,sizeof(model.vision_contact_name),contact->name);
+        else {
+            vision_disarm_locked(VISION_ALARM_AUTH_LOST);
+            vision_monitor_set_enabled(0);
+        }
+    }
     ++model.state.revision; pthread_mutex_unlock(&model.lock);
 }
 static void observed_ai_caption(DeviceObservedAiSpeaker speaker,const char *text,
@@ -1030,6 +1191,29 @@ static void write_status(cJSON *root) {
     cJSON_AddStringToObject(root,"wifi_status",network.status);
     cJSON_AddStringToObject(root,"wifi_error",network.error);
     recognition_status_json(root,0);
+    VisionMonitorSnapshot vision;
+    AppVisionAlarmSnapshot alarm;
+    vision_monitor_snapshot(&vision);
+    app_model_vision_alarm_snapshot(&alarm);
+    cJSON *video_monitor=cJSON_AddObjectToObject(root,"video_monitor");
+    if (video_monitor) {
+        cJSON_AddBoolToObject(video_monitor,"enabled",vision.enabled);
+        cJSON_AddNumberToObject(video_monitor,"state",vision.state);
+        cJSON_AddNumberToObject(video_monitor,"frames",(double)vision.frames);
+        cJSON_AddNumberToObject(video_monitor,"flame_candidate_percent",vision.flame_candidate_percent);
+        cJSON_AddNumberToObject(video_monitor,"flame_evidence_percent",vision.flame_evidence_percent);
+        cJSON_AddNumberToObject(video_monitor,"flame_alarm_frames",vision.flame_alarm_frames);
+        cJSON_AddNumberToObject(video_monitor,"flame_motion_frames",(double)vision.flame_motion_frames);
+        cJSON_AddNumberToObject(video_monitor,"flame_evidence_frames",(double)vision.flame_evidence_frames);
+        cJSON_AddNumberToObject(video_monitor,"flame_confirmed_frames",(double)vision.flame_confirmed_frames);
+        cJSON_AddBoolToObject(video_monitor,"flame_detected",vision.flame_detected);
+        cJSON_AddBoolToObject(video_monitor,"flame_confirmed",vision.flame_confirmed);
+        cJSON_AddBoolToObject(video_monitor,"fall_suspected",vision.fall_suspected);
+        cJSON_AddBoolToObject(video_monitor,"fall_confirmed",vision.fall_confirmed);
+        cJSON_AddBoolToObject(video_monitor,"alarm_armed",alarm.armed);
+        cJSON_AddNumberToObject(video_monitor,"alarm_status",alarm.status);
+        cJSON_AddNumberToObject(video_monitor,"alarm_kind",alarm.kind);
+    }
     /* Read-only upstream counters. SDK acceptance does not prove remote
      * delivery/decoding; per-peer sends require a stable subscriber count. */
     StreamServiceStats stream_stats;
@@ -1247,6 +1431,7 @@ static void *worker(void *unused) {
         pthread_mutex_unlock(&model.lock);
         StreamServiceStats stream_stats;
         stream_service_get_stats(&stream_stats);
+        vision_alarm_tick(stream_stats.connection_count>0);
         app_wakeword_set_context(online,bound,!media_active && !stream_stats.connection_count);
         int active_transport=media_active || stream_stats.connection_count>0;
         app_network_report_runtime(online,active_transport);
@@ -1356,6 +1541,7 @@ int app_model_start(const char *directory) {
 void app_model_stop(void) {
     if(!model.started) return;
     atomic_store(&model.stop,1); pthread_join(model.thread,NULL);
+    app_model_vision_enable(0);
     monitor_preferences_tick();
     pthread_mutex_lock(&model.lock);
     caption_reset_locked();

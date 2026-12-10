@@ -217,7 +217,8 @@ void app_control_set_exit_handler(void (*callback)(void)) {
 }
 
 int app_control_submit(const DeviceProductAction *action) {
-    if (!action || action->type <= DEVICE_ACTION_NONE || action->type > DEVICE_ACTION_INTERRUPT_AI ||
+    if (!action || action->type <= DEVICE_ACTION_NONE ||
+        (action->type > DEVICE_ACTION_INTERRUPT_AI && action->type != DEVICE_ACTION_VISION_ALARM) ||
         !memchr(action->target,0,sizeof(action->target)) ||
         !memchr(action->call_type,0,sizeof(action->call_type)) ||
         !memchr(action->reason,0,sizeof(action->reason)) ||

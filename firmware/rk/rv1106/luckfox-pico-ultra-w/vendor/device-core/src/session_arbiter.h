@@ -116,6 +116,9 @@ int session_arbiter_begin_ticket(SessionArbiter *arbiter, SessionKind kind,
 int session_arbiter_begin_idle_ai(SessionArbiter *arbiter,SessionLease *lease_out,
     session_arbiter_lease_ready_fn ready,void *ready_user,
     session_arbiter_action_fn guard,void *guard_user);
+int session_arbiter_begin_idle_voip(SessionArbiter *arbiter,SessionLease *lease_out,
+    session_arbiter_lease_ready_fn ready,void *ready_user,
+    session_arbiter_action_fn guard,void *guard_user);
 int session_arbiter_clear_ticket(SessionArbiter *arbiter,SessionKind kind,
     const char *session_id,uint64_t pending_generation);
 void session_arbiter_action_snapshot(SessionArbiter *arbiter,SessionLease *active,

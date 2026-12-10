@@ -59,6 +59,10 @@ typedef struct {
 /* Safe before service initialization. Takes only the short connection-state
  * mutex; does not access SDK handles or call media/SDK functions. NULL is a no-op. */
 void stream_service_get_stats(StreamServiceStats *out);
+/* Returns false if a viewer is active or starting. Release a successful
+ * reservation after the foreground arbiter's begin has returned. */
+int stream_service_reserve_idle(void);
+void stream_service_release_idle(void);
 
 /* Control thread: finish retained peer cleanup when the deferred queue was full,
  * then consume one runtime media failure for this generation. Peer cleanup may

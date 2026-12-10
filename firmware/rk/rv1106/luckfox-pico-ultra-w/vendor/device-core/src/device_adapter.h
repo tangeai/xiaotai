@@ -68,6 +68,7 @@ typedef enum {
     DEVICE_ACTION_ROOM_PTT_UP,
     DEVICE_ACTION_INTERRUPT_AI,
     DEVICE_ACTION_WAKE_AI, /* Product-private, guarded idle-only automatic AI. */
+    DEVICE_ACTION_VISION_ALARM, /* Product-private, guarded idle-only WX video. */
 } DeviceActionType;
 
 typedef struct {

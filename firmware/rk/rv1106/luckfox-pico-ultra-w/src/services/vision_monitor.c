@@ -101,6 +101,7 @@ static void run_monitor(unsigned generation) {
     int model_error = 0, model_attempted = 0;
     uint64_t frame_deadline = monotonic_ms() + CAMERA_START_MS;
     uint64_t first = 0, last = 0, compute_ms = 0;
+    uint64_t flame_motion_frames = 0, flame_evidence_frames = 0, flame_confirmed_frames = 0;
     unsigned samples = 0, camera_failures = 0;
     for (;;) {
         int rc = rv1106_vision_camera_frame(frames);
@@ -147,11 +148,25 @@ static void run_monitor(unsigned generation) {
             }
             float flame_score = vision_flame_update(&flame, rgb, VISION_CAMERA_WIDTH, VISION_CAMERA_HEIGHT);
             vision_rules_update(&rules, now, people, (size_t)count, flame_score);
+            int flame_confirmed = vision_flame_confirm_alarm(&flame, now);
+            flame_motion_frames += (flame.activity & 1u) != 0;
+            flame_evidence_frames += flame_score > 0.0f;
+            flame_confirmed_frames += flame_confirmed;
             if (!publish(generation, (VisionMonitorSnapshot){
                     .state = VISION_ACTIVE, .flame_available = 1, .fall_available = model != NULL,
                     .flame_candidate_percent = percent(flame.candidate_score),
+                    .flame_evidence_percent = percent(flame_score),
+                    .flame_alarm_frames = flame.alarm_frames,
                     .fall_percent = percent(rules.fall_score),
-                    .flame_detected = rules.flame_detected, .fall_suspected = rules.fall_suspected,
+                    .flame_detected = rules.flame_detected || flame_confirmed,
+                    .fall_suspected = rules.fall_suspected,
+                    .flame_confirmed = flame_confirmed,
+                    .fall_confirmed = model != NULL && rules.fall_confirmed,
+                    .sample_ms = now,
+                    .frames = (uint64_t)samples + 1,
+                    .flame_motion_frames = flame_motion_frames,
+                    .flame_evidence_frames = flame_evidence_frames,
+                    .flame_confirmed_frames = flame_confirmed_frames,
                     .error = model_error
                 })) break;
             if (!samples) first = now;

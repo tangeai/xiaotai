@@ -158,6 +158,48 @@ static void test_fall_towards_camera(void)
     assert(rules.fall_suspected);
 }
 
+static void test_fall_confirmation(void)
+{
+    VisionRules rules;
+    vision_rules_reset(&rules);
+    stand(&rules, 0);
+    stay_prone(&rules, 600);
+    assert(rules.fall_suspected && !rules.fall_confirmed);
+    observe(&rules, 1800, prone);
+    assert(rules.fall_confirmed);
+    observe(&rules, 2000, upright);
+    assert(!rules.fall_suspected && !rules.fall_confirmed);
+}
+
+static void test_dropout_during_fall(void)
+{
+    const VisionBox descent = {0.25f, 0.39f, 0.47f, 0.72f, 0.85f};
+    const VisionBox weak_prone = {0.20f, 0.52f, 0.51f, 0.73f, 0.32f};
+    VisionRules rules;
+    vision_rules_reset(&rules);
+    stand(&rules, 0);
+    observe(&rules, 600, descent);
+    vision_rules_update(&rules, 850, NULL, 0, 0.0f);
+    observe(&rules, 1100, weak_prone);
+    assert(rules.fall_score > 0.0f && !rules.fall_confirmed);
+    for (uint64_t now = 1350; now <= 2350; now += 500) {
+        observe(&rules, now, prone);
+        vision_rules_update(&rules, now + 250, NULL, 0, 0.0f);
+    }
+    assert(rules.fall_suspected && !rules.fall_confirmed);
+    for (uint64_t now = 2850; now <= 4350; now += 250) observe(&rules, now, prone);
+    assert(rules.fall_confirmed);
+
+    vision_rules_reset(&rules);
+    stand(&rules, 0);
+    observe(&rules, 600, descent);
+    /* A distant horizontal box that replaces a missing person must not inherit the track. */
+    const VisionBox other = {0.59f, 0.52f, 0.90f, 0.73f, 0.90f};
+    vision_rules_update(&rules, 850, NULL, 0, 0.0f);
+    for (uint64_t now = 1100; now <= 3100; now += 250) observe(&rules, now, other);
+    assert(!rules.fall_suspected && !rules.fall_confirmed);
+}
+
 int main(void)
 {
     test_flame();
@@ -165,6 +207,8 @@ int main(void)
     test_nonfall();
     test_two_people();
     test_fall_towards_camera();
+    test_fall_confirmation();
+    test_dropout_during_fall();
 }
 """, include_dirs=[PROJECT / "include"], sources=[PROJECT / "src/services/vision_rules.c"])
 

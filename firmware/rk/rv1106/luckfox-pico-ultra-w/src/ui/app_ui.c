@@ -42,7 +42,8 @@
 #define VIDEO_UI_POLL_MS 20u
 
 typedef enum { HOME, CONTACTS, CONTACT, WIFI, WIFI_EDIT, BIND, CALL,
-               ROOM, ROOM_FORM, SETTINGS, ALGORITHMS, CLOCK, MENU, EXPRESSIONS, STATUS, SOUND_MONITOR, VIDEO_MONITOR, PAGE_COUNT } Page;
+               ROOM, ROOM_FORM, SETTINGS, ALGORITHMS, CLOCK, MENU, EXPRESSIONS, STATUS,
+               SOUND_MONITOR, VIDEO_MONITOR, VIDEO_ALARM, PAGE_COUNT } Page;
 typedef struct {
     AppUiSnapshot app;
     AppNetworkSnapshot net;
@@ -85,6 +86,9 @@ typedef struct {
     lv_obj_t *recognition_updated, *recognition_speech_status, *recognition_replay, *recognition_cooldown;
     lv_obj_t *recognition_sheet, *recognition_options[3], *recognition_note, *recognition_speech_note;
     lv_obj_t *vision_toggle, *vision_status, *vision_flame, *vision_fall;
+    lv_obj_t *vision_alarm_name, *vision_alarm_state, *vision_alarm_enable, *vision_alarm_disable;
+    AppUiContact vision_alarm_selected;
+    uint64_t vision_alarm_selection_epoch;
     uint64_t recognition_shown_revision, recognition_shown_second;
     int recognition_icon_key, header_ai_key, recognition_net, recognition_error;
     unsigned recognition_cooldown_draft;
@@ -293,7 +297,7 @@ static void navigate_cb(lv_event_t *e)
     render(page);
 }
 static void back_cb(lv_event_t *e)
-{ (void)e; render(u.page==SOUND_MONITOR?u.recognition_return:u.page==WIFI_EDIT?WIFI:u.page==CONTACT?CONTACTS:u.page==ROOM_FORM?ROOM:(u.page==MENU || (u.page==CONTACTS && u.wechat_only))?HOME:MENU); }
+{ (void)e; render(u.page==VIDEO_ALARM?VIDEO_MONITOR:u.page==SOUND_MONITOR?u.recognition_return:u.page==WIFI_EDIT?WIFI:u.page==CONTACT?CONTACTS:u.page==ROOM_FORM?ROOM:(u.page==MENU || (u.page==CONTACTS && u.wechat_only))?HOME:MENU); }
 static void ai_vision_cb(lv_event_t *e)
 {
     (void)e;
@@ -1850,6 +1854,7 @@ static void vision_result(lv_obj_t *result, const VisionMonitorSnapshot *snapsho
 {
     bool available = flame ? snapshot->flame_available : snapshot->fall_available;
     bool detected = flame ? snapshot->flame_detected : snapshot->fall_suspected;
+    bool confirmed = flame ? snapshot->flame_confirmed : snapshot->fall_confirmed;
     unsigned percent = flame ? snapshot->flame_candidate_percent : snapshot->fall_percent;
     char text[100];
     uint32_t foreground = MUTED;
@@ -1862,16 +1867,32 @@ static void vision_result(lv_obj_t *result, const VisionMonitorSnapshot *snapsho
         snprintf(text, sizeof(text), "模型不可用（%d）", snapshot->error);
     } else if (snapshot->state == VISION_ACTIVE) {
         const char *summary = "未检测到";
-        if (detected) summary = flame ? "疑似明火" : "疑似跌倒";
+        if (confirmed) summary = flame ? "确认明火" : "确认跌倒";
+        else if (detected) summary = flame ? "疑似明火" : "疑似跌倒";
         else if (flame && percent) summary = "待确认";
         snprintf(text, sizeof(text), "%s  ·  %s %u%%", summary, flame ? "候选评分" : "评分", percent);
-        foreground = detected ? 0xFF9D9D : TEXT;
+        foreground = confirmed ? 0xFF9D9D : detected ? 0xF6C36B : TEXT;
     } else {
         copy_text(text, sizeof(text), "暂无结果");
     }
     if (strcmp(lv_label_get_text(result), text)) {
         lv_obj_set_style_text_color(result, color(foreground), 0);
         lv_label_set_text(result, text);
+    }
+}
+
+static const char *vision_alarm_state_text(VisionAlarmStatus state)
+{
+    switch (state) {
+    case VISION_ALARM_ARMED: return "自动呼叫已开启，离开页面仍监测";
+    case VISION_ALARM_PENDING: return "已确认告警，准备呼叫";
+    case VISION_ALARM_REQUESTED: return "已提交微信视频呼叫";
+    case VISION_ALARM_BUSY: return "设备忙，未发起呼叫";
+    case VISION_ALARM_UNAVAILABLE: return "服务暂不可用，未发起呼叫";
+    case VISION_ALARM_FAILED: return "微信视频呼叫失败";
+    case VISION_ALARM_EXPIRED: return "告警已过期，未发起呼叫";
+    case VISION_ALARM_AUTH_LOST: return "联系人授权失效，请重新选择";
+    default: return "自动呼叫已关闭";
     }
 }
 
@@ -1883,7 +1904,7 @@ static void refresh_vision_monitor(void)
     char error_text[100];
     const char *status = "监测已关闭";
 
-    if (snapshot.enabled) {
+    if (snapshot.enabled || snapshot.state == VISION_ERROR) {
         switch (snapshot.state) {
         case VISION_OFF: break;
         case VISION_STARTING: status = "正在启动检测"; break;
@@ -1899,34 +1920,142 @@ static void refresh_vision_monitor(void)
     text_if_changed(u.vision_status, status);
     vision_result(u.vision_flame, &snapshot, true);
     vision_result(u.vision_fall, &snapshot, false);
+
+    AppVisionAlarmSnapshot alarm = {0};
+    app_model_vision_alarm_snapshot(&alarm);
+    char text[160];
+    if (alarm.name[0]) snprintf(text, sizeof(text), "联系人  %s", alarm.name);
+    else copy_text(text, sizeof(text), "尚未选择联系人");
+    text_if_changed(u.vision_alarm_name, text);
+    const char *reason = alarm.kind == (VISION_ALARM_FIRE | VISION_ALARM_FALL) ? "明火与跌倒" :
+                         alarm.kind == VISION_ALARM_FIRE ? "明火" : alarm.kind == VISION_ALARM_FALL ? "跌倒" : "";
+    snprintf(text, sizeof(text), "%s%s%s", reason, reason[0] ? " · " : "", vision_alarm_state_text(alarm.status));
+    text_if_changed(u.vision_alarm_state, text);
+    enabled(u.vision_alarm_enable, !alarm.armed);
+    enabled(u.vision_alarm_disable, alarm.armed);
 }
 
 static void vision_switch_cb(lv_event_t *event)
 {
     if (u.page != VIDEO_MONITOR) return;
     bool enable = lv_obj_has_state(lv_event_get_target(event), LV_STATE_CHECKED);
-    vision_monitor_set_enabled(enable);
+    app_model_vision_enable(enable);
+    refresh_vision_monitor();
+}
+
+static void vision_alarm_disarm_cb(lv_event_t *event)
+{
+    (void)event;
+    if (u.page != VIDEO_MONITOR) return;
+    app_model_vision_alarm_disarm();
     refresh_vision_monitor();
 }
 
 static void render_video_monitor(void)
 {
     header("视频监测",true);
-    lv_obj_t *controls = panel(u.screen, 24, 98, 672, 126, SURFACE);
-    label(controls, "本地视频监测", 24, 17, 480, 36, &ui_font_28, TEXT);
-    u.vision_toggle = monitor_switch(controls, 574, 22, vision_switch_cb, 0);
-    u.vision_status = label(controls, "", 24, 73, 624, 36, &ui_font_24, ACCENT);
+    lv_obj_t *controls = panel(u.screen, 24, 98, 672, 104, SURFACE);
+    label(controls, "本地视频监测", 24, 12, 480, 36, &ui_font_28, TEXT);
+    u.vision_toggle = monitor_switch(controls, 574, 16, vision_switch_cb, 0);
+    u.vision_status = label(controls, "", 24, 58, 624, 36, &ui_font_24, ACCENT);
 
-    lv_obj_t *flame = panel(u.screen, 24, 246, 672, 126, SURFACE);
-    label(flame, "明火检测", 24, 17, 624, 36, &ui_font_28, TEXT);
-    u.vision_flame = label(flame, "", 24, 72, 624, 40, &ui_font_24, MUTED);
+    lv_obj_t *flame = panel(u.screen, 24, 216, 672, 78, SURFACE);
+    label(flame, "明火检测", 24, 20, 164, 36, &ui_font_28, TEXT);
+    u.vision_flame = label(flame, "", 206, 22, 442, 40, &ui_font_24, MUTED);
 
-    lv_obj_t *fall = panel(u.screen, 24, 394, 672, 126, SURFACE);
-    label(fall, "跌倒检测", 24, 17, 624, 36, &ui_font_28, TEXT);
-    u.vision_fall = label(fall, "", 24, 72, 624, 40, &ui_font_24, MUTED);
+    lv_obj_t *fall = panel(u.screen, 24, 308, 672, 78, SURFACE);
+    label(fall, "跌倒检测", 24, 20, 164, 36, &ui_font_28, TEXT);
+    u.vision_fall = label(fall, "", 206, 22, 442, 40, &ui_font_24, MUTED);
 
-    label(u.screen, "画面在本地处理，离开此页自动关闭。", 28, 542, 664, 44, &ui_font_24, MUTED);
-    button(u.screen, "返回菜单", 24, 612, 672, 72, BUTTON, navigate_cb, MENU);
+    lv_obj_t *alarm = panel(u.screen, 24, 400, 672, 219, SURFACE);
+    label(alarm, "微信告警", 24, 14, 624, 38, &ui_font_28, TEXT);
+    u.vision_alarm_name = label(alarm, "", 24, 60, 624, 33, &ui_font_24, TEXT);
+    lv_label_set_long_mode(u.vision_alarm_name, LV_LABEL_LONG_DOT);
+    u.vision_alarm_state = label(alarm, "", 24, 101, 624, 40, &ui_font_24, MUTED);
+    u.vision_alarm_enable = button(alarm, "设置自动呼叫", 24, 150, 304, 54, BUTTON, navigate_cb, VIDEO_ALARM);
+    u.vision_alarm_disable = button(alarm, "关闭自动呼叫", 344, 150, 304, 54, DANGER, vision_alarm_disarm_cb, 0);
+
+    button(u.screen, "返回菜单", 24, 640, 672, 62, BUTTON, navigate_cb, MENU);
+}
+
+static const AppUiContact *vision_alarm_selected_contact(void)
+{
+    if (!u.app.bound || !u.app.online || u.app.contacts_loading || !u.vision_alarm_selected.id[0] ||
+        u.vision_alarm_selection_epoch != u.app.contact_owner_epoch) return NULL;
+    for (int i = 0; i < u.app.contact_count && i < APP_UI_CONTACTS_MAX; ++i) {
+        const AppUiContact *contact = &u.app.contacts[i];
+        if (contact->wechat && !strcmp(contact->id, u.vision_alarm_selected.id)) return contact;
+    }
+    return NULL;
+}
+
+static void refresh_vision_alarm_selection(void)
+{
+    const AppUiContact *contact = vision_alarm_selected_contact();
+    char text[120];
+    if (contact) snprintf(text, sizeof(text), "已选  %s", contact->name[0] ? contact->name : "未命名联系人");
+    else copy_text(text, sizeof(text), "请选择接收告警的联系人");
+    text_if_changed(u.vision_alarm_name, text);
+    enabled(u.vision_alarm_enable, contact != NULL);
+}
+
+static void vision_alarm_select_cb(lv_event_t *event)
+{
+    int index = (int)(intptr_t)lv_event_get_user_data(event);
+    if (u.page != VIDEO_ALARM || index < 0 || index >= u.shown_contact_count ||
+        index >= APP_UI_CONTACTS_MAX || !u.shown_contacts[index].wechat) return;
+    u.vision_alarm_selected = u.shown_contacts[index];
+    u.vision_alarm_selection_epoch = u.shown_contact_epoch;
+    refresh_vision_alarm_selection();
+}
+
+static void vision_alarm_arm_cb(lv_event_t *event)
+{
+    (void)event;
+    if (u.page != VIDEO_ALARM) return;
+    const AppUiContact *contact = vision_alarm_selected_contact();
+    if (!contact || app_model_vision_alarm_arm(contact->id, u.vision_alarm_selection_epoch) < 0) {
+        notify("自动呼叫未开启，请刷新联系人后重试");
+        return;
+    }
+    render(VIDEO_MONITOR);
+}
+
+static void render_vision_alarm(void)
+{
+    header("设置微信告警", true);
+    label(u.screen, "确认明火或跌倒后，自动发起微信视频。\n开启后离开页面仍会监测。", 24, 108, 672, 68, &ui_font_24, MUTED);
+    label(u.screen, "已授权联系人", 24, 192, 480, 40, &ui_font_28, TEXT);
+    lv_obj_t *refresh_contacts = button(u.screen, "刷新", 562, 183, 134, 54, BUTTON, contacts_refresh_cb, 0);
+    enabled(refresh_contacts, u.app.bound && u.app.online);
+    u.body = panel(u.screen, 24, 250, 672, 299, BG);
+    lv_obj_add_flag(u.body, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(u.body, LV_DIR_VER);
+
+    u.shown_contact_epoch = u.app.contact_owner_epoch;
+    memcpy(u.shown_contacts, u.app.contacts, sizeof(u.shown_contacts));
+    u.shown_contact_count = u.app.contact_count;
+    u.contacts_dirty = false;
+    int row = 0;
+    if (u.app.bound && u.app.online && !u.app.contacts_loading) {
+        for (int i = 0; i < u.shown_contact_count && i < APP_UI_CONTACTS_MAX; ++i) {
+            const AppUiContact *contact = &u.shown_contacts[i];
+            if (!contact->wechat || !contact->id[0]) continue;
+            lv_obj_t *target = button(u.body, contact->name[0] ? contact->name : "未命名联系人",
+                                      0, row++ * 76, 664, 68, SURFACE, vision_alarm_select_cb, i);
+            lv_label_set_long_mode(lv_obj_get_child(target, 0), LV_LABEL_LONG_DOT);
+        }
+    }
+    if (!row) {
+        const char *message = !u.app.bound ? "请先绑定设备" : !u.app.online ? "设备离线，无法确认联系人" :
+                              u.app.contacts_loading ? "正在同步联系人…" : "请先在小钛微信小程序中授权联系人";
+        centered(label(u.body, message, 24, 70, 624, 100, &ui_font_24, MUTED));
+    }
+    u.vision_alarm_name = label(u.screen, "", 28, 564, 664, 40, &ui_font_24, ACCENT);
+    lv_label_set_long_mode(u.vision_alarm_name, LV_LABEL_LONG_DOT);
+    button(u.screen, "取消", 24, 620, 264, 68, BUTTON, navigate_cb, VIDEO_MONITOR);
+    u.vision_alarm_enable = button(u.screen, "开启自动呼叫", 308, 620, 388, 68, ACCEPT, vision_alarm_arm_cb, 0);
+    refresh_vision_alarm_selection();
 }
 
 static void render_algorithms(void)
@@ -1942,7 +2071,12 @@ static void render_algorithms(void)
 static void render(Page page)
 {
     if(page<0 || page>=PAGE_COUNT)return;
-    if(u.page==VIDEO_MONITOR && page!=VIDEO_MONITOR)vision_monitor_set_enabled(0);
+    if((u.page==VIDEO_MONITOR || u.page==VIDEO_ALARM) && page!=VIDEO_MONITOR && page!=VIDEO_ALARM)
+        app_model_vision_leave();
+    if(page!=VIDEO_ALARM || u.page!=VIDEO_ALARM) {
+        memset(&u.vision_alarm_selected,0,sizeof(u.vision_alarm_selected));
+        u.vision_alarm_selection_epoch=0;
+    }
     if(page!=WIFI)u.wifi_requested_ssid[0]=0;
     /* An asynchronous incoming page must not inherit a held press from the old page. */
     release_held_pointer();
@@ -1962,6 +2096,7 @@ static void render(Page page)
     u.recognition_updated=u.recognition_speech_status=u.recognition_replay=u.recognition_cooldown=NULL;
     u.recognition_sheet=u.recognition_note=u.recognition_speech_note=NULL;
     u.vision_toggle=u.vision_status=u.vision_flame=u.vision_fall=NULL;
+    u.vision_alarm_name=u.vision_alarm_state=u.vision_alarm_enable=u.vision_alarm_disable=NULL;
     for(unsigned i=0;i<3;i++)u.recognition_options[i]=NULL;
     u.hero_status=u.caption=u.subtitle_view=u.home_end=NULL;
     u.subtitle_text[0]=u.expression_shown_key[0]=0;
@@ -1987,6 +2122,7 @@ static void render(Page page)
     case BIND:render_binding();break;case CALL:render_call();break;case ROOM:render_room();break;
     case ROOM_FORM:render_room_form();break;case SETTINGS:render_settings();break;case ALGORITHMS:render_algorithms();break;
     case SOUND_MONITOR:render_sound_monitor();break;case VIDEO_MONITOR:render_video_monitor();break;
+    case VIDEO_ALARM:render_vision_alarm();break;
     default:break;}
     lv_scr_load(u.screen);
     if(previous_screen)lv_obj_del(previous_screen);
@@ -2186,10 +2322,13 @@ static void update_snapshot(void)
         !app.room.foreground || app.room.pending || room_ticket_changed))stop_ptt();
     if(owner_changed){
         memset(&u.selected,0,sizeof(u.selected));
+        memset(&u.vision_alarm_selected,0,sizeof(u.vision_alarm_selected));
+        u.vision_alarm_selection_epoch=0;
         memset(u.shown_contacts,0,sizeof(u.shown_contacts));u.shown_contact_count=0;
         u.shown_contact_epoch=0;
     }
     u.contacts_dirty|=contacts_changed || owner_changed;u.aps_dirty|=aps_changed;u.room_dirty|=room_ticket_changed;
+    if(u.page==VIDEO_ALARM && app.online!=u.app.online)u.contacts_dirty=true;
     bool wrong_key=net.manual_wrong_key_generation>u.net.manual_wrong_key_generation;
     u.app=app;u.net=net;
     if(u.wifi_requested_ssid[0]){
@@ -2229,7 +2368,7 @@ static void update_snapshot(void)
             lv_coord_t bottom=lv_obj_get_scroll_bottom(u.body);
             if(bottom>0)lv_obj_scroll_to_y(u.body,y<bottom?y:bottom,LV_ANIM_OFF);
         }
-    }else if((u.page==CONTACTS && u.contacts_dirty)||(u.page==ROOM && u.room_dirty))render(u.page);
+    }else if(((u.page==CONTACTS || u.page==VIDEO_ALARM) && u.contacts_dirty)||(u.page==ROOM && u.room_dirty))render(u.page);
     if(u.wifi_forget_pending && (net.forget_generation!=u.wifi_forget_generation || net.state==APP_NETWORK_STOPPED)){
         u.wifi_forget_pending=false;
         wifi_forget_response(net.forget_generation!=u.wifi_forget_generation?net.forget_result:-ESHUTDOWN);
@@ -2273,7 +2412,7 @@ static void *ui_main(void *unused)
         struct timespec pause={0,(long)wait_ms*1000000L};nanosleep(&pause,NULL);
     }
     app_recognition_set_page_visible(0);
-    if(u.page==VIDEO_MONITOR)vision_monitor_set_enabled(0);
+    if(u.page==VIDEO_MONITOR || u.page==VIDEO_ALARM)app_model_vision_leave();
     app_model_set_room_page_visible(0);
     stop_ptt();clear_password();release_call_video();ui_expression_destroy();
     ui_platform_close();u.screen=NULL;return NULL;

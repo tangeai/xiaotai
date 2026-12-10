@@ -22,6 +22,7 @@
 extern volatile sig_atomic_t g_stop;
 
 static int s_service_active;
+static int s_idle_reserved;
 
 static pthread_mutex_t s_conn_mtx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t s_handoff_mtx = PTHREAD_MUTEX_INITIALIZER;
@@ -74,6 +75,24 @@ void stream_service_get_stats(StreamServiceStats *out) {
         if (media_subscription_policy_video_enabled(&client->send_policy))
             ++out->video_subscriber_count;
     }
+    pthread_mutex_unlock(&s_conn_mtx);
+}
+
+int stream_service_reserve_idle(void) {
+    pthread_mutex_lock(&s_conn_mtx);
+    int idle = !s_idle_reserved;
+    for (size_t i = 0; idle && i < STREAM_MAX_CONNECTIONS; ++i) {
+        StreamConnectionState state = s_connections.clients[i].state;
+        idle = state != STREAM_CONNECTION_ACTIVE && state != STREAM_CONNECTION_PENDING;
+    }
+    if (idle) s_idle_reserved = 1;
+    pthread_mutex_unlock(&s_conn_mtx);
+    return idle;
+}
+
+void stream_service_release_idle(void) {
+    pthread_mutex_lock(&s_conn_mtx);
+    s_idle_reserved = 0;
     pthread_mutex_unlock(&s_conn_mtx);
 }
 
@@ -503,7 +522,7 @@ static void _on_conn_accepted(tirtc_conn_t hconn) {
     pthread_mutex_lock(&s_conn_mtx);
     StreamPeerToken token = _token_locked(hconn);
     int duplicate = token.serial != 0;
-    int added = s_service_active && !duplicate &&
+    int added = s_service_active && !s_idle_reserved && !duplicate &&
                 stream_connection_add_pending(&s_connections, hconn);
     if (added) token = _token_locked(hconn);
     else if (!duplicate) token = _remember_rejected_locked(hconn);

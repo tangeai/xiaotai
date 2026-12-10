@@ -368,6 +368,12 @@ int session_arbiter_begin_idle_ai(SessionArbiter *arbiter,SessionLease *out,
     if(!guard)return -1;
     return _begin_id_checked(arbiter,SESSION_AI,0,"",out,ready,user,0,1,guard,guard_user);
 }
+int session_arbiter_begin_idle_voip(SessionArbiter *arbiter,SessionLease *out,
+    session_arbiter_lease_ready_fn ready,void *user,
+    session_arbiter_action_fn guard,void *guard_user) {
+    if(!guard)return -1;
+    return _begin_id_checked(arbiter,SESSION_VOIP,0,"",out,ready,user,0,1,guard,guard_user);
+}
 int session_arbiter_clear_ticket(SessionArbiter *a,SessionKind kind,const char *id,uint64_t gen) {
     if(!a || !gen || !id || !*id)return -1;
     pthread_mutex_lock(&a->state_lock);_expire_pending_locked(a);
