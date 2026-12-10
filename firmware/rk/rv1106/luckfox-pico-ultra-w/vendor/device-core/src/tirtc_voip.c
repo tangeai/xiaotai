@@ -66,6 +66,7 @@ static int voip_env_positive_int(const char *name, int default_value) {
 
 #define VOIP_CONNECT_TIMEOUT_MS 10000
 #define VOIP_ACCEPT_TIMEOUT_MS  10000
+#define VOIP_OUTGOING_TIMEOUT_MS 30000
 #define VOIP_REJECT_QUEUE_CAPACITY 16
 
 enum { VOIP_MEDIA_START_QUEUED = 1, VOIP_MEDIA_START_POLL };
@@ -96,6 +97,7 @@ struct VoipState {
 
     int             outgoing_call;   /* currently dialing out */
     int             outgoing_with_video;
+    int             outgoing_alarm;
     char            outgoing_openid[64];
     char            outgoing_call_id[64];
     int64_t         outgoing_deadline_ms;
@@ -103,6 +105,8 @@ struct VoipState {
     uint64_t        ignored_dial_generation;
     uint64_t        active_dial_generation; /* Only a matched local outgoing ringback. */
     int64_t         ignored_call_until_ms;
+    int             active_alarm;
+    char            active_alarm_call_id[64];
     char            active_room_id[128];
 
     /* Authorized callers list (JSON array) */
@@ -650,7 +654,8 @@ static int _voip_hconn_matches(VoipState *vs, tirtc_conn_t hconn) {
     if (vs) {
         pthread_mutex_lock(&vs->lock);
         matched = vs->active_hconn_set && vs->active_hconn == hconn &&
-                  !vs->terminal_pending;
+                  !vs->terminal_pending &&
+                  (!vs->active_alarm || vs->session_state == SESS_IN_CALL);
         pthread_mutex_unlock(&vs->lock);
     }
     return matched;
@@ -1028,7 +1033,13 @@ static void *_voip_push_thread(void *arg) {
 typedef struct {
     VoipState *vs;
     uint64_t generation;
+    int64_t alarm_ring_until_ms;
 } VoipConnectContext;
+
+static int64_t _voip_answer_deadline_ms(int64_t now, int64_t ring_until_ms) {
+    int64_t ordinary = now + VOIP_ACCEPT_TIMEOUT_MS;
+    return ring_until_ms > ordinary ? ring_until_ms : ordinary;
+}
 
 /* WHIP connect callback */
 static void _voip_disconnect_orphan(void *opaque,tirtc_conn_t hconn,uint64_t generation) {
@@ -1049,6 +1060,7 @@ static void _voip_connect_cb(int error, tirtc_conn_t hconn, void *user_data) {
     VoipConnectContext *connect_ctx = (VoipConnectContext *)user_data;
     VoipState *vs = connect_ctx->vs;
     uint64_t generation = connect_ctx->generation;
+    int64_t alarm_ring_until_ms = connect_ctx->alarm_ring_until_ms;
     free(connect_ctx);
 
     pthread_mutex_lock(&vs->lock);
@@ -1104,7 +1116,7 @@ static void _voip_connect_cb(int error, tirtc_conn_t hconn, void *user_data) {
     vs->active_hconn = hconn;
     vs->active_hconn_set = 1;
     vs->session_state = SESS_CONNECTING;
-    vs->accept_deadline_ms = now_ms() + VOIP_ACCEPT_TIMEOUT_MS;
+    vs->accept_deadline_ms = _voip_answer_deadline_ms(now_ms(), alarm_ring_until_ms);
     pthread_mutex_unlock(&vs->lock);
     LOG_I("WHIP 连接成功，等待平台下发 cmdw=0x2000");
     sdk_callback_leave(&s_voip_callback_guard);
@@ -1112,7 +1124,8 @@ static void _voip_connect_cb(int error, tirtc_conn_t hconn, void *user_data) {
 
 /* Caller holds control_lock until the new connection has been submitted. */
 static int voip_start_session_locked(VoipState *vs, const char *peer_id, const char *token,
-                                     const char *audio_file) {
+                                     const char *audio_file, int64_t alarm_ring_until_ms,
+                                     const char *alarm_call_id) {
     if (!peer_id || !*peer_id || !token || !*token) return -EINVAL;
     pthread_mutex_lock(&vs->lock);
     if (!vs->service_active || vs->active_hconn_set || vs->connect_pending ||
@@ -1129,6 +1142,8 @@ static int voip_start_session_locked(VoipState *vs, const char *peer_id, const c
     vs->connect_pending = 1;
     vs->connect_deadline_ms = 0;
     vs->accept_deadline_ms = 0;
+    vs->active_alarm = alarm_ring_until_ms > 0;
+    STR_COPY(vs->active_alarm_call_id, alarm_call_id ? alarm_call_id : "");
     vs->session_state = SESS_CONNECTING;
     vs->media_start_pending = 0;
     pthread_mutex_unlock(&vs->lock);
@@ -1146,6 +1161,7 @@ static int voip_start_session_locked(VoipState *vs, const char *peer_id, const c
     }
     connect_ctx->vs = vs;
     connect_ctx->generation = generation;
+    connect_ctx->alarm_ring_until_ms = alarm_ring_until_ms;
 
     device_resource_prepare_call_audio(DEVICE_BUSINESS_VOIP, media_generation);
     LOG_I("正在 WHIP 连接…");
@@ -1176,7 +1192,7 @@ int voip_start_session(VoipState *vs, const char *peer_id, const char *token,
                        const char *audio_file) {
     if (!vs) return -EINVAL;
     pthread_mutex_lock(&vs->control_lock);
-    int rc = voip_start_session_locked(vs, peer_id, token, audio_file);
+    int rc = voip_start_session_locked(vs, peer_id, token, audio_file, 0, NULL);
     pthread_mutex_unlock(&vs->control_lock);
     return rc;
 }
@@ -1186,6 +1202,25 @@ static void remember_cancelled_dial_locked(VoipState *vs, uint64_t dial_generati
     if (vs->outgoing_call_id[0]) STR_COPY(vs->ignored_call_id, vs->outgoing_call_id);
     vs->ignored_dial_generation = dial_generation;
     vs->ignored_call_until_ms = now_ms() + 60000;
+}
+
+static void clear_outgoing_locked(VoipState *vs) {
+    vs->outgoing_call = 0;
+    vs->outgoing_with_video = 0;
+    vs->outgoing_alarm = 0;
+    vs->outgoing_openid[0] = '\0';
+    vs->outgoing_call_id[0] = '\0';
+    vs->outgoing_deadline_ms = 0;
+}
+
+static void retire_active_alarm_locked(VoipState *vs) {
+    if (vs->active_alarm_call_id[0]) {
+        STR_COPY(vs->ignored_call_id, vs->active_alarm_call_id);
+        vs->ignored_dial_generation = 0;
+        vs->ignored_call_until_ms = now_ms() + 60000;
+    }
+    vs->active_alarm = 0;
+    vs->active_alarm_call_id[0] = '\0';
 }
 
 static int _voip_stop_locked(VoipState *vs, tirtc_conn_t expected_hconn,
@@ -1214,6 +1249,7 @@ static int _voip_stop_locked(VoipState *vs, tirtc_conn_t expected_hconn,
     /* Claim the exact generation before dropping the state lock. A queued old
      * event cannot close a new WHIP connection at the same handle address. */
     if (vs->outgoing_call) remember_cancelled_dial_locked(vs, vs->connect_generation);
+    retire_active_alarm_locked(vs);
     vs->connect_generation++;
     vs->active_dial_generation = 0;
     vs->active_hconn = NULL;
@@ -1233,11 +1269,7 @@ static int _voip_stop_locked(VoipState *vs, tirtc_conn_t expected_hconn,
     vs->push_thread_created = 0;
     vs->pending_call = 0;
     vs->pending_with_video = 0;
-    vs->outgoing_call = 0;
-    vs->outgoing_with_video = 0;
-    vs->outgoing_openid[0] = '\0';
-    vs->outgoing_call_id[0] = '\0';
-    vs->outgoing_deadline_ms = 0;
+    clear_outgoing_locked(vs);
     vs->active_room_id[0] = '\0';
     vs->session_with_video = 0;
     voip_session_end_cb callback = had_session ? vs->on_session_end : NULL;
@@ -1362,11 +1394,7 @@ int voip_expire_outgoing(VoipState *vs) {
                   now_ms() >= vs->outgoing_deadline_ms;
     if (expired) {
         remember_cancelled_dial_locked(vs, vs->connect_generation);
-        vs->outgoing_call = 0;
-        vs->outgoing_with_video = 0;
-        vs->outgoing_openid[0] = '\0';
-        vs->outgoing_call_id[0] = '\0';
-        vs->outgoing_deadline_ms = 0;
+        clear_outgoing_locked(vs);
     }
     voip_session_end_cb callback = vs->on_session_end;
     void *callback_user = vs->on_session_end_user;
@@ -1470,7 +1498,7 @@ int voip_accept_pending_checked(VoipState *vs,uint64_t expected,const char *expe
         LOG_W("没有待处理的来电");
         rc = expected ? -ESTALE : -1;
     } else {
-        rc = voip_start_session_locked(vs, peer_id, token, vs->voip_audio);
+        rc = voip_start_session_locked(vs, peer_id, token, vs->voip_audio, 0, NULL);
     }
     pthread_mutex_unlock(&vs->control_lock);
     return rc;
@@ -1607,8 +1635,8 @@ int voip_reject_session(const char *wx_app_id, const char *wx_model_id,
 
 /* ── Outgoing call ───────────────────────────────────────────────────────── */
 
-int voip_do_outgoing_call_ex(VoipState *vs, const cJSON *caller,
-                             const char *call_type) {
+static int _voip_do_outgoing_call(VoipState *vs, const cJSON *caller,
+                                  const char *call_type, int alarm) {
     cJSON *app_id   = cJSON_GetObjectItem(caller, "wx_app_id");
     cJSON *model_id = cJSON_GetObjectItem(caller, "wx_model_id");
     cJSON *openid   = cJSON_GetObjectItem(caller, "wx_open_id");
@@ -1672,9 +1700,12 @@ int voip_do_outgoing_call_ex(VoipState *vs, const cJSON *caller,
     vs->active_dial_generation = 0;
     vs->outgoing_call = 1;
     vs->outgoing_with_video = video_call;
+    vs->outgoing_alarm = alarm;
     STR_COPY(vs->outgoing_openid, openid->valuestring);
     vs->outgoing_call_id[0] = '\0';
-    vs->outgoing_deadline_ms = 0;
+    /* A ringback may arrive before the HTTP response. Reserve its answer
+     * window here so an early callback can carry it into that exact WHIP. */
+    vs->outgoing_deadline_ms = alarm ? now_ms() + VOIP_OUTGOING_TIMEOUT_MS : 0;
     pthread_mutex_unlock(&vs->lock);
 
     char resp_buf[4096];
@@ -1700,7 +1731,7 @@ int voip_do_outgoing_call_ex(VoipState *vs, const cJSON *caller,
                 strcmp(vs->outgoing_openid, openid->valuestring) == 0) {
                 if (call_id && cJSON_IsString(call_id))
                     STR_COPY(vs->outgoing_call_id, call_id->valuestring);
-                vs->outgoing_deadline_ms = now_ms() + 30000;
+                vs->outgoing_deadline_ms = now_ms() + VOIP_OUTGOING_TIMEOUT_MS;
             } else if (vs->ignored_dial_generation == dial_generation &&
                        cJSON_IsString(call_id) && call_id->valuestring[0]) {
                 STR_COPY(vs->ignored_call_id, call_id->valuestring);
@@ -1728,25 +1759,35 @@ int voip_do_outgoing_call_ex(VoipState *vs, const cJSON *caller,
     }
     if (ret != 0) {
         pthread_mutex_lock(&vs->lock);
-        /* A late gateway failure may carry no request ID. Only preserve the
-         * live, confirmed transport admitted by this exact local dial. */
+        /* An exact alarm ringback can already be waiting for the recipient
+         * when the HTTP reply is lost. Ordinary calls keep their existing
+         * requirement for an established transport in this branch. */
+        int waiting_alarm = vs->active_alarm && vs->active_alarm_call_id[0] &&
+             vs->session_state == SESS_CONNECTING &&
+             (vs->connect_pending || vs->active_hconn_set);
+        int established = vs->active_hconn_set && vs->session_state == SESS_IN_CALL;
         if (transient_failure && vs->active_dial_generation == dial_generation &&
-            vs->service_active && vs->active_hconn_set && !vs->terminal_pending &&
-            vs->session_state == SESS_IN_CALL && vs->active_room_id[0]) {
+            vs->service_active && !vs->terminal_pending && vs->active_room_id[0] &&
+            (established || waiting_alarm)) {
             ret = 0;
-            LOG_W("微信外呼 HTTP 回执异常，保留本次已接通的通话");
+            if (waiting_alarm) LOG_W("告警外呼 HTTP 回执异常，保留本次确认等待");
+            else LOG_W("微信外呼 HTTP 回执异常，保留本次已接通的通话");
         }
         if (vs->connect_generation == dial_generation && vs->outgoing_call &&
             strcmp(vs->outgoing_openid, openid->valuestring) == 0) {
-            vs->outgoing_call = 0;
-            vs->outgoing_with_video = 0;
-            vs->outgoing_openid[0] = '\0';
-            vs->outgoing_call_id[0] = '\0';
-            vs->outgoing_deadline_ms = 0;
+            clear_outgoing_locked(vs);
         }
         pthread_mutex_unlock(&vs->lock);
     }
     return ret;
+}
+
+int voip_do_outgoing_call_ex(VoipState *vs, const cJSON *caller, const char *call_type) {
+    return _voip_do_outgoing_call(vs, caller, call_type, 0);
+}
+
+int voip_do_outgoing_alarm_call(VoipState *vs, const cJSON *caller) {
+    return _voip_do_outgoing_call(vs, caller, "video", 1);
 }
 
 int voip_do_outgoing_call(VoipState *vs, const cJSON *caller) {
@@ -1820,6 +1861,8 @@ void voip_on_call_incoming(void *ctx, const struct cJSON *payload) {
     STR_COPY(out_call_id, vs->outgoing_call_id);
     int ignored = call_id[0] && vs->ignored_call_id[0] &&
                   !strcmp(call_id, vs->ignored_call_id) && now_ms() < vs->ignored_call_until_ms;
+    int duplicate_alarm = is_active && call_id[0] &&
+                          !strcmp(call_id, vs->active_alarm_call_id);
     pthread_mutex_unlock(&vs->lock);
 
     int room_with_video = is_outgoing
@@ -1828,6 +1871,7 @@ void voip_on_call_incoming(void *ctx, const struct cJSON *payload) {
                                  strcmp(room_type, "voice") != 0);
     room_with_video = room_with_video && video_configured;
 
+    if (duplicate_alarm) return;
     if (ignored) {
         LOG_W("忽略已经取消或超时的外呼回铃 call_id=%s room=%s", call_id, room_id);
         if (app_id[0] && model_id[0])
@@ -1888,13 +1932,9 @@ void voip_on_call_incoming(void *ctx, const struct cJSON *payload) {
         vs->active_dial_generation = matches_outgoing && call_id[0] && room_id[0] &&
             openid[0] && !strcmp(openid, out_openid) && !strcmp(wx_from, vs->device_id)
             ? observed_generation : 0;
-        if (matches_outgoing) {
-            vs->outgoing_call = 0;
-            vs->outgoing_with_video = 0;
-            vs->outgoing_openid[0] = '\0';
-            vs->outgoing_call_id[0] = '\0';
-            vs->outgoing_deadline_ms = 0;
-        }
+        int64_t alarm_ring_until_ms = matches_outgoing && vs->outgoing_alarm
+            ? vs->outgoing_deadline_ms : 0;
+        if (matches_outgoing) clear_outgoing_locked(vs);
         STR_COPY(vs->active_room_id, room_id);
         vs->session_with_video = room_with_video;
         voip_session_end_cb end = vs->on_session_end;
@@ -1903,14 +1943,18 @@ void voip_on_call_incoming(void *ctx, const struct cJSON *payload) {
 
         int rc = -EINVAL;
         if (peer_id[0] && token[0]) {
-            LOG_I("外呼已接听 room=%s，自动连接", room_id);
-            rc = voip_start_session_locked(vs, peer_id, token, vs->voip_audio);
+            if (alarm_ring_until_ms) LOG_I("告警外呼收到平台回铃，等待接通确认");
+            else LOG_I("外呼已接听 room=%s，自动连接", room_id);
+            rc = voip_start_session_locked(vs, peer_id, token, vs->voip_audio,
+                                           alarm_ring_until_ms, alarm_ring_until_ms ? call_id : NULL);
         } else {
             LOG_W("外呼回铃缺少 peer_id/token，无法连接 room=%s", room_id);
         }
         if (rc != 0) {
             pthread_mutex_lock(&vs->lock);
             vs->active_room_id[0] = '\0';
+            if (alarm_ring_until_ms) STR_COPY(vs->active_alarm_call_id, call_id);
+            retire_active_alarm_locked(vs);
             pthread_mutex_unlock(&vs->lock);
             if (end) end(end_user);
         }
@@ -2165,11 +2209,7 @@ void voip_cmd_loop(VoipState *vs) {
             } else if (outgo) {
                 pthread_mutex_lock(&vs->lock);
                 remember_cancelled_dial_locked(vs, vs->connect_generation);
-                vs->outgoing_call = 0;
-                vs->outgoing_with_video = 0;
-                vs->outgoing_openid[0] = '\0';
-                vs->outgoing_call_id[0] = '\0';
-                vs->outgoing_deadline_ms = 0;
+                clear_outgoing_locked(vs);
                 pthread_mutex_unlock(&vs->lock);
                 LOG_W("外呼已取消 (本地)");
             } else {

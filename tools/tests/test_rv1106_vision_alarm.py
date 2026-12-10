@@ -161,10 +161,10 @@ static void session_arbiter_finish_lease(SessionArbiter *arbiter, const SessionL
     ++ended;
 }
 
-static int voip_do_outgoing_call_ex(void *unused, const cJSON *contact, const char *type)
+static int voip_do_outgoing_alarm_call(void *unused, const cJSON *contact)
 {
     (void)unused;
-    assert(contact && !strcmp(type, "video"));
+    assert(contact);
     ++requests;
     return failed;
 }

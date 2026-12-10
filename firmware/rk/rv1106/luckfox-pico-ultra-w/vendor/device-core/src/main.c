@@ -936,7 +936,7 @@ static void _handle_vision_alarm(DeviceRuntime *rt,const DeviceProductAction *ac
             if (!contact) result = -EACCES;
             else if (g_stop || !device_product_vision_alarm_check(action,DEVICE_VISION_ALARM_CONTINUE))
                 result = -ESTALE;
-            else if (voip_do_outgoing_call_ex(rt->voip,contact,"video")) result = -EIO;
+            else if (voip_do_outgoing_alarm_call(rt->voip,contact)) result = -EIO;
             else result = 0;
             if (result) session_arbiter_finish_lease(&rt->arbiter,&lease);
         }

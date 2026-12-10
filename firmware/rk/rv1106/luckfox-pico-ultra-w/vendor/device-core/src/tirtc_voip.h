@@ -71,6 +71,8 @@ int  voip_reject_session(const char *wx_app_id, const char *wx_model_id,
 int  voip_do_outgoing_call(VoipState *vs, const cJSON *caller);
 int  voip_do_outgoing_call_ex(VoipState *vs, const cJSON *caller,
                               const char *call_type);
+/* An alarm dials video and preserves the ringing window through early WHIP. */
+int  voip_do_outgoing_alarm_call(VoipState *vs, const cJSON *caller);
 int  voip_accept_pending(VoipState *vs);
 int  voip_reject_pending(VoipState *vs);
 int voip_pending_ticket(VoipState *vs,uint64_t *generation,char *room,size_t capacity);
