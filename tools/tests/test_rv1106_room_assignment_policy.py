@@ -138,6 +138,7 @@ int main(void) {
     apply_room_close(&room); apply_room_close(&room);
     refresh_requested_assignment(&room);
     assert(!room.assigned && clears==1 && reads==6);
+    assert(room.version == 8);
     assert(room_closed_locked(&room,"room-B",7));
     assert(!room_closed_locked(&room,"room-B",9));
 }
@@ -148,6 +149,148 @@ int main(void) {
             source.write_text(harness, encoding="utf-8")
             subprocess.run(["cc", "-std=c11", "-Wall", "-Werror", "-pthread", str(source), "-o", str(binary)], check=True)
             subprocess.run([str(binary)], check=True)
+
+
+    @unittest.skipUnless(shutil.which("cc"), "requires a host C compiler")
+    def test_assignment_snapshot_preserves_last_valid_relationship(self):
+        harness = r"""
+#include <assert.h>
+#include <cjson/cJSON.h>
+#include <errno.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+enum { DEVICE_OBS_ROOM_OP_LEAVE = 1 };
+typedef struct {
+    pthread_mutex_t lock;
+    int assigned, assignment_confirmed, assignment_error, operation, operation_error, sync_pending;
+    int connect_error, presence_error;
+    char room_id[65], room_code[7], closed_room_id[65], session_id[65];
+    char assignment_message[160], operation_message[160], connect_message[160], presence_message[160];
+    int64_t version, closed_assignment_version;
+    uint64_t action_generation;
+} RoomState;
+typedef struct { int code; char message[160]; } RoomRequestError;
+static int finishes;
+static const char *next_response;
+static void str_copy(char *dst, size_t size, const char *s) { snprintf(dst, size, "%s", s); }
+static void finish(RoomState *r) { (void)r; ++finishes; }
+static uint64_t next_action_generation(void) { static uint64_t id; return ++id; }
+static cJSON *request_ex(RoomState *r, const char *path, cJSON *body, RoomRequestError *error) {
+    (void)r;
+    assert(!strcmp(path, "assignment") && !body);
+    if (next_response) {
+        cJSON *data = cJSON_Parse(next_response);
+        assert(data);
+        return data;
+    }
+    error->code = -ETIMEDOUT;
+    str_copy(error->message, sizeof(error->message), "assignment query timed out");
+    return NULL;
+}
+"""
+        read_assignment = function(self.room, "read_assignment")
+        entries = ["string_field", "room_text", "room_digits", "room_closed_locked"]
+        if "number_field(" in read_assignment:
+            entries.append("number_field")
+        for entry in entries:
+            harness += "\n" + function(self.room, entry)
+        harness += "\n" + read_assignment
+        harness += r"""
+#define JOIN_A "{\"desired_state\":\"joined\",\"assignment_version\":7,\"room_id\":\"A\",\"room_code\":\"001234\"}"
+#define JOIN_B "{\"desired_state\":\"joined\",\"assignment_version\":8,\"room_id\":\"B\",\"room_code\":\"007654\"}"
+#define EMPTY "{\"desired_state\":\"\",\"assignment_version\":0,\"room_id\":\"\",\"room_code\":\"\"}"
+#define LEFT "{\"desired_state\":\"left\",\"assignment_version\":9}"
+static int read(RoomState *r, const char *response) {
+    next_response = response;
+    return read_assignment(r);
+}
+static void expect_assigned(const RoomState *r, int64_t version, const char *id, const char *code) {
+    assert(r->assigned && r->version == version);
+    assert(!strcmp(r->room_id, id) && !strcmp(r->room_code, code));
+}
+int main(int argc, char **argv) {
+    RoomState room = {.lock=PTHREAD_MUTEX_INITIALIZER};
+    assert(argc == 2);
+    if (!strcmp(argv[1], "first_invalid")) {
+        const char *bad[] = {
+            "{}",
+            "null",
+            "{\"assignment_version\":0,\"room_id\":\"\",\"room_code\":\"\"}",
+            "{\"desired_state\":\"left\"}",
+            "{\"desired_state\":\"left\",\"assignment_version\":0}",
+            "{\"desired_state\":\"\",\"assignment_version\":0}",
+            "{\"desired_state\":\"unknown\",\"assignment_version\":0}",
+            "{\"desired_state\":\"left\",\"assignment_version\":\"9\"}",
+            "{\"desired_state\":\"left\",\"assignment_version\":9.5}",
+            "{\"desired_state\":\"left\",\"assignment_version\":9007199254740992}",
+            "{\"desired_state\":\"joined\",\"assignment_version\":1,\"room_id\":\"A\"}",
+            "{\"desired_state\":\"joined\",\"assignment_version\":1,\"room_id\":\"A\",\"room_code\":\"12a456\"}"
+        };
+        for (size_t i=0; i<sizeof(bad)/sizeof(bad[0]); ++i) {
+            assert(read(&room, bad[i]) < 0);
+            assert(room.assignment_error == -EPROTO && !room.assignment_confirmed && !room.assigned && room.version == 0);
+            assert(finishes == 0);
+        }
+        assert(read(&room, EMPTY) == 0 && room.assignment_error == 0);
+        assert(room.assignment_confirmed && !room.assigned && room.version == 0);
+    } else if (!strcmp(argv[1], "current_unavailable") || !strcmp(argv[1], "current_invalid")) {
+        assert(read(&room, JOIN_A) == 0);
+        expect_assigned(&room, 7, "A", "001234");
+        int before = finishes;
+        const int unavailable = !strcmp(argv[1], "current_unavailable");
+        assert(read(&room, unavailable ? NULL : "{}") < 0);
+        assert(room.assignment_error == (unavailable ? -ETIMEDOUT : -EPROTO) && finishes == before);
+        expect_assigned(&room, 7, "A", "001234");
+        assert(read(&room, JOIN_A) == 0 && room.assignment_error == 0 && finishes == before);
+    } else if (!strcmp(argv[1], "late_joined") || !strcmp(argv[1], "late_unassigned")) {
+        assert(read(&room, JOIN_B) == 0);
+        const int before = finishes;
+        const int joined = !strcmp(argv[1], "late_joined");
+        assert(read(&room, joined ? JOIN_A : EMPTY) == 0);
+        expect_assigned(&room, 8, "B", "007654");
+        assert(finishes == before && room.assignment_error == 0);
+        assert(read(&room, LEFT) == 0 && !room.assigned && room.version == 9);
+        assert(read(&room, JOIN_B) == 0 && !room.assigned && room.version == 9);
+    } else if (!strcmp(argv[1], "conflicting_version")) {
+        assert(read(&room, JOIN_B) == 0);
+        const int before = finishes;
+        assert(read(&room, "{\"desired_state\":\"left\",\"assignment_version\":8}") < 0);
+        expect_assigned(&room, 8, "B", "007654");
+        assert(finishes == before && room.assignment_error == -EPROTO);
+        assert(read(&room, "{\"desired_state\":\"joined\",\"assignment_version\":8,\"room_id\":\"C\",\"room_code\":\"123456\"}") < 0);
+        expect_assigned(&room, 8, "B", "007654");
+        assert(finishes == before);
+        assert(read(&room, JOIN_B) == 0 && room.assignment_error == 0);
+    } else if (!strcmp(argv[1], "late_closed_room")) {
+        assert(read(&room, JOIN_A) == 0);
+        const int before = finishes;
+        strcpy(room.closed_room_id, "B");
+        room.closed_assignment_version = 9;
+        assert(read(&room, JOIN_B) == 0);
+        expect_assigned(&room, 7, "A", "001234");
+        assert(finishes == before);
+        assert(read(&room, LEFT) == 0 && !room.assigned && room.version == 9);
+    } else {
+        return 2;
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "assignment.c"
+            binary = Path(tmp) / "assignment"
+            source.write_text(harness, encoding="utf-8")
+            subprocess.run(
+                ["cc", "-std=c11", "-Wall", "-Werror", "-pthread", str(source), "-lcjson", "-o", str(binary)],
+                check=True,
+            )
+            for scenario in (
+                "first_invalid", "current_unavailable", "current_invalid", "late_joined",
+                "late_unassigned", "conflicting_version", "late_closed_room",
+            ):
+                with self.subTest(scenario=scenario):
+                    subprocess.run([str(binary), scenario], check=True)
 
 
 if __name__ == "__main__":

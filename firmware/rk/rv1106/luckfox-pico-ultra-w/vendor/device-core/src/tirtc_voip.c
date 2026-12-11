@@ -69,7 +69,6 @@ extern int device_product_vision_alarm_ring_allowed(const char *, const char *) 
 
 typedef struct {
     char call_id[64], room_id[128], peer_id[1024], token[1024];
-    int legacy_allowed;
 } EarlyRingback;
 
 #define VOIP_CONNECT_TIMEOUT_MS 10000
@@ -111,9 +110,6 @@ struct VoipState {
     char            outgoing_alarm_ticket[64];
     /* MQTT may beat the HTTP receipt. Never connect based on arrival order. */
     EarlyRingback   early_rooms[4];
-    /* Unresolved POSTs can still produce local MQTT after a timeout. Coalesce
-     * by contact; an unidentifiable callback can never authorize a new dial. */
-    struct { char openid[64]; uint64_t generation; } unconfirmed_alarms[48];
     int64_t         outgoing_deadline_ms;
     char            ignored_call_id[64];
     uint64_t        active_dial_generation; /* Only a matched local outgoing ringback. */
@@ -1661,47 +1657,10 @@ int voip_reject_session(const char *wx_app_id, const char *wx_model_id,
 
 /* ── Outgoing call ───────────────────────────────────────────────────────── */
 
-/* Caller holds lock. A definitive receipt releases only its own generation.
- * If multiple unknown requests target the same contact, keep the ambiguity. */
-static int track_alarm_request_locked(VoipState *vs, const char *openid, uint64_t generation) {
-    size_t count = sizeof(vs->unconfirmed_alarms) / sizeof(vs->unconfirmed_alarms[0]);
-    size_t free_slot = count;
-    for (size_t i = 0; i < count; ++i) {
-        if (!strcmp(vs->unconfirmed_alarms[i].openid, openid)) {
-            vs->unconfirmed_alarms[i].generation = 0;
-            return 1;
-        }
-        if (!vs->unconfirmed_alarms[i].openid[0]) free_slot = i;
-    }
-    if (free_slot == count) return 0;
-    STR_COPY(vs->unconfirmed_alarms[free_slot].openid, openid);
-    vs->unconfirmed_alarms[free_slot].generation = generation;
-    return 1;
-}
-
-static int legacy_ring_allowed_locked(const VoipState *vs, const char *openid) {
-    for (size_t i = 0; i < sizeof(vs->unconfirmed_alarms)/sizeof(vs->unconfirmed_alarms[0]); ++i) {
-        const char *unconfirmed = vs->unconfirmed_alarms[i].openid;
-        if (unconfirmed[0] && (!openid[0] || !strcmp(unconfirmed, openid))) return 0;
-    }
-    return 1;
-}
-
-static void resolve_alarm_request_locked(VoipState *vs, uint64_t generation) {
-    for (size_t i = 0; i < sizeof(vs->unconfirmed_alarms)/sizeof(vs->unconfirmed_alarms[0]); ++i) {
-        if (vs->unconfirmed_alarms[i].generation == generation) {
-            vs->unconfirmed_alarms[i].openid[0] = '\0';
-            vs->unconfirmed_alarms[i].generation = 0;
-            return;
-        }
-    }
-}
-
 /* All entries belong to the currently reserved generation; clearing the
  * reservation wipes their credentials. Keep distinct IDs for reordered MQTT. */
 static void remember_early_room_locked(VoipState *vs, const char *call_id,
-                                       const char *room_id, const char *peer, const char *token,
-                                       int legacy_allowed) {
+                                       const char *room_id, const char *peer, const char *token) {
     if (!*peer || strlen(peer) >= sizeof(vs->early_rooms[0].peer_id) ||
         !*token || strlen(token) >= sizeof(vs->early_rooms[0].token) ||
         !*room_id || strlen(room_id) >= sizeof(vs->early_rooms[0].room_id) ||
@@ -1716,7 +1675,6 @@ static void remember_early_room_locked(VoipState *vs, const char *call_id,
         STR_COPY(slot->room_id, room_id);
         STR_COPY(slot->peer_id, peer);
         STR_COPY(slot->token, token);
-        slot->legacy_allowed = legacy_allowed;
         return;
     }
 }
@@ -1731,9 +1689,9 @@ static int connect_outgoing_room(VoipState *vs, uint64_t generation, const char 
                   !vs->pending_call && !vs->connect_pending && !vs->active_hconn_set &&
                   vs->session_state != SESS_DISCONNECTING &&
                   (!vs->outgoing_deadline_ms || now_ms() < vs->outgoing_deadline_ms) &&
-                  !strcmp(call_id, vs->outgoing_call_id);
+                  call_id[0] && !strcmp(call_id, vs->outgoing_call_id);
     if (current && vs->outgoing_alarm)
-        current = call_id[0] && device_product_vision_alarm_ring_allowed &&
+        current = device_product_vision_alarm_ring_allowed &&
                   device_product_vision_alarm_ring_allowed(vs->outgoing_openid, vs->outgoing_alarm_ticket);
     if (!current) {
         int already_started = vs->active_dial_generation == generation && vs->active_room_id[0] &&
@@ -1833,12 +1791,6 @@ static int _voip_do_outgoing_call(VoipState *vs, const cJSON *caller,
         return -1;
     }
     uint64_t dial_generation = ++vs->connect_generation;
-    if (alarm && !track_alarm_request_locked(vs, openid->valuestring, dial_generation)) {
-        pthread_mutex_unlock(&vs->lock);
-        free(json_str);
-        LOG_W("未确认的告警联系人过多，本次外呼未提交");
-        return -ENOSPC;
-    }
     vs->active_dial_generation = 0;
     vs->outgoing_call = 1;
     vs->outgoing_with_video = video_call;
@@ -1856,7 +1808,6 @@ static int _voip_do_outgoing_call(VoipState *vs, const cJSON *caller,
                               resp_buf, sizeof(resp_buf), &http_code);
     free(json_str);
 
-    int transient_failure = ret != 0;
     if (ret == 0) {
         cJSON *r = cJSON_Parse(resp_buf);
         cJSON *code = r ? cJSON_GetObjectItem(r, "code") : NULL;
@@ -1864,44 +1815,36 @@ static int _voip_do_outgoing_call(VoipState *vs, const cJSON *caller,
         if (http_code == 200 && c == 0) {
             cJSON *data = cJSON_GetObjectItem(r, "data");
             cJSON *call_id = data ? cJSON_GetObjectItem(data, "call_id") : NULL;
-            int usable_id = cJSON_IsString(call_id) && call_id->valuestring[0];
+            int usable_id = cJSON_IsString(call_id) && call_id->valuestring &&
+                            call_id->valuestring[0] &&
+                            strlen(call_id->valuestring) < sizeof(vs->outgoing_call_id);
             EarlyRingback early = {0};
             pthread_mutex_lock(&vs->lock);
             int current = vs->connect_generation == dial_generation && vs->outgoing_call;
-            if (alarm && (!usable_id || strlen(call_id->valuestring) >= sizeof(vs->outgoing_call_id)))
-                ret = -EINVAL;
-            else if (current && alarm && (now_ms() >= vs->outgoing_deadline_ms ||
+            /* A server-issued ID is the only proof that the room belongs to
+             * this dial. A contact can have an older alarm even after a reboot. */
+            if (!usable_id) {
+                LOG_W("外呼回执缺少有效的 call_id");
+                ret = -EPROTO;
+            } else if (current && alarm && (now_ms() >= vs->outgoing_deadline_ms ||
                      !device_product_vision_alarm_ring_allowed ||
-                     !device_product_vision_alarm_ring_allowed(vs->outgoing_openid, alarm_ticket)))
+                     !device_product_vision_alarm_ring_allowed(vs->outgoing_openid, alarm_ticket))) {
                 ret = -ESTALE;
-            else if (current) {
+            } else if (current) {
                 if (!alarm) vs->outgoing_deadline_ms = now_ms() + VOIP_OUTGOING_TIMEOUT_MS;
-                if (usable_id && strlen(call_id->valuestring) < sizeof(vs->outgoing_call_id)) {
-                    STR_COPY(vs->outgoing_call_id, call_id->valuestring);
-                    for (size_t i = 0; i < sizeof(vs->early_rooms) / sizeof(vs->early_rooms[0]); ++i) {
-                        if (!strcmp(call_id->valuestring, vs->early_rooms[i].call_id)) {
-                            early = vs->early_rooms[i];
-                            break;
-                        }
+                STR_COPY(vs->outgoing_call_id, call_id->valuestring);
+                for (size_t i = 0; i < sizeof(vs->early_rooms) / sizeof(vs->early_rooms[0]); ++i) {
+                    if (!strcmp(call_id->valuestring, vs->early_rooms[i].call_id)) {
+                        early = vs->early_rooms[i];
+                        break;
                     }
-                } else if (usable_id) ret = -EINVAL;
-                else if (!alarm && !legacy_ring_allowed_locked(vs, vs->outgoing_openid)) ret = -ESTALE;
-                else if (!alarm && vs->early_rooms[0].legacy_allowed && vs->early_rooms[0].call_id[0] &&
-                         !vs->early_rooms[1].call_id[0]) {
-                    /* Legacy manual reply without an ID. Only one room is eligible
-                     * and no alarm from this service could be supplying it. */
-                    early = vs->early_rooms[0];
-                    STR_COPY(vs->outgoing_call_id, early.call_id);
                 }
                 memset(vs->early_rooms, 0, sizeof(vs->early_rooms));
             } else if (alarm || vs->active_dial_generation != dial_generation) {
                 /* Cancellation or replacement while HTTP was running. */
                 ret = -ESTALE;
             }
-            if (alarm && usable_id && strlen(call_id->valuestring) < sizeof(vs->outgoing_call_id)) {
-                resolve_alarm_request_locked(vs, dial_generation);
-                if (ret) remember_alarm_dial_locked(vs, call_id->valuestring);
-            }
+            if (alarm && usable_id && ret) remember_alarm_dial_locked(vs, call_id->valuestring);
             pthread_mutex_unlock(&vs->lock);
             if (early.call_id[0])
                 ret = connect_outgoing_room(vs, dial_generation, early.call_id, early.room_id,
@@ -1911,16 +1854,6 @@ static int _voip_do_outgoing_call(VoipState *vs, const cJSON *caller,
                        (remark && cJSON_IsString(remark) && remark->valuestring[0])
                            ? remark->valuestring : "未命名");
         } else {
-            const cJSON *details = cJSON_GetObjectItem(r, "data");
-            const cJSON *failed_call = cJSON_GetObjectItem(details, "call_id");
-            transient_failure = http_code >= 500 && http_code <= 599 &&
-                                (!cJSON_IsNumber(code) || c == 0 || (c >= 500 && c <= 599)) &&
-                                (!cJSON_IsString(failed_call) || !failed_call->valuestring[0]);
-            if (alarm && (http_code == 401 || c == 40205 || c == 6006)) {
-                pthread_mutex_lock(&vs->lock);
-                resolve_alarm_request_locked(vs, dial_generation);
-                pthread_mutex_unlock(&vs->lock);
-            }
             if (http_code == 401) {
                 LOG_W("设备登录凭证无效或已过期，请重新获取 mqtt_token");
             } else if (c == 40205) {
@@ -1937,12 +1870,6 @@ static int _voip_do_outgoing_call(VoipState *vs, const cJSON *caller,
     }
     if (ret != 0) {
         pthread_mutex_lock(&vs->lock);
-        if (!alarm && transient_failure && vs->active_dial_generation == dial_generation &&
-            vs->service_active && !vs->terminal_pending && vs->active_room_id[0] &&
-            vs->active_hconn_set && vs->session_state == SESS_IN_CALL) {
-            ret = 0;
-            LOG_W("微信外呼 HTTP 回执异常，保留本次已接通的通话");
-        }
         if (vs->connect_generation == dial_generation && vs->outgoing_call &&
             strcmp(vs->outgoing_openid, openid->valuestring) == 0) {
             clear_outgoing_locked(vs);
@@ -2058,18 +1985,8 @@ void voip_on_call_incoming(void *ctx, const struct cJSON *payload) {
                     (is_active && call_id[0] && !strcmp(call_id, vs->active_alarm_call_id));
     int early = is_outgoing && !out_call_id[0] && local_sender && call_id[0] &&
                 (outgoing_alarm ? alarm_ringback : !openid[0] || !strcmp(openid, out_openid));
-    int legacy_allowed = !outgoing_alarm && legacy_ring_allowed_locked(vs, openid);
-    if (early && legacy_allowed && vs->outgoing_deadline_ms &&
-        now < vs->outgoing_deadline_ms && strlen(call_id) < sizeof(out_call_id) &&
-        !ignored && !ignored_alarm && !duplicate) {
-        /* Legacy manual room arrived after the matching contact's ID-less HTTP
-         * receipt. The deadline is set only after that receipt succeeds. */
-        STR_COPY(vs->outgoing_call_id, call_id);
-        STR_COPY(out_call_id, call_id);
-        early = 0;
-    }
     if (early && !ignored && !ignored_alarm && !duplicate) {
-        remember_early_room_locked(vs, call_id, room_id, peer_id, token, legacy_allowed);
+        remember_early_room_locked(vs, call_id, room_id, peer_id, token);
         pthread_mutex_unlock(&vs->lock);
         return;
     }
@@ -2088,11 +2005,9 @@ void voip_on_call_incoming(void *ctx, const struct cJSON *payload) {
 
     int openid_matches = !openid[0] || strcmp(openid, out_openid) == 0;
     int matches_outgoing = is_outgoing &&
-        (outgoing_alarm ? alarm_ringback : out_call_id[0]
-             ? (call_id[0] && strcmp(call_id, out_call_id) == 0 && openid_matches)
-             : (call_id[0]
-                    ? (strcmp(wx_from, vs->device_id) == 0 && openid_matches)
-                    : openid_matches && legacy_allowed));
+        (outgoing_alarm ? alarm_ringback
+                        : call_id[0] && !strcmp(call_id, out_call_id) && openid_matches &&
+                          (!wx_from[0] || local_sender));
 
     /* Conflict: an unrelated room arrived while an outbound call is pending. */
     if (is_outgoing && !matches_outgoing) {

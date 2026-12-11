@@ -48,7 +48,7 @@ struct RoomState {
     DeviceObservedRoomOperation operation;
     int pending, operation_error;
     char operation_message[160];
-    int assignment_error, assignment_requested;
+    int assignment_confirmed, assignment_error, assignment_requested;
     char closed_room_id[65];
     int64_t closed_assignment_version;
     char assignment_message[160];
@@ -186,6 +186,7 @@ static void publish_snapshot(RoomState *r) {
     if(s.pending){s.phase=DEVICE_OBS_ROOM_PENDING;status="正在处理房间请求";}
     else if(s.error_code){s.phase=DEVICE_OBS_ROOM_ERROR;status="房间操作未完成";}
     else if(r->sync_pending){s.phase=DEVICE_OBS_ROOM_CONNECTING;status="等待分配通知，可重新打开多人对讲页确认";}
+    else if(!r->assignment_confirmed){s.phase=DEVICE_OBS_ROOM_CONNECTING;status="尚未确认房间分配";}
     else if(!s.assigned){s.phase=DEVICE_OBS_ROOM_IDLE;}
     else if(!s.foreground || r->pause_pending || r->suspended) {
         s.phase=DEVICE_OBS_ROOM_PAUSED;
@@ -772,6 +773,7 @@ static void clear_assignment_after_leave(RoomState *r) {
     finish(r);
     pthread_mutex_lock(&r->lock);
     r->assigned=r->sync_pending=r->suspended=r->recovering=0;
+    r->assignment_confirmed=1;
     r->room_id[0]=r->room_code[0]=r->session_id[0]=0;
     r->ptt=0;r->ptt_deadline=0;
     r->connect_error=r->presence_error=0;r->connect_message[0]=r->presence_message[0]=0;
@@ -972,23 +974,43 @@ static int read_assignment(RoomState *r) {
         pthread_mutex_unlock(&r->lock);
         return -1;
     }
+    const cJSON *state_field = cJSON_GetObjectItemCaseSensitive(a, "desired_state");
+    const cJSON *version_field = cJSON_GetObjectItemCaseSensitive(a, "assignment_version");
+    const cJSON *id_field = cJSON_GetObjectItemCaseSensitive(a, "room_id");
+    const cJSON *code_field = cJSON_GetObjectItemCaseSensitive(a, "room_code");
+    if (!cJSON_IsObject(a) || !cJSON_IsString(state_field) || !cJSON_IsNumber(version_field) ||
+        !(version_field->valuedouble >= 0 && version_field->valuedouble <= 9007199254740991.0) ||
+        (id_field && !cJSON_IsString(id_field)) || (code_field && !cJSON_IsString(code_field)))
+        goto invalid;
+
+    int64_t version = (int64_t)version_field->valuedouble;
+    const char *state = state_field->valuestring;
     const char *id = string_field(a, "room_id"), *code = string_field(a, "room_code");
-    int64_t version = number_field(a, "assignment_version");
-    int desired = strcmp(string_field(a, "desired_state"), "joined") == 0;
-    if (strlen(id)>64 || strlen(code)>6 || version<0 ||
-        (desired && (!id[0] || !room_digits(code,6) || version<1))) {
-        pthread_mutex_lock(&r->lock);r->assignment_error=-EPROTO;
-        room_text(r->assignment_message,sizeof(r->assignment_message),"房间状态格式异常，请稍后重试");
+    int desired = !strcmp(state, "joined");
+    int left = !strcmp(state, "left");
+    int never_assigned = !state[0] && version == 0 && id_field && code_field && !id[0] && !code[0];
+    if ((double)version != version_field->valuedouble || strlen(id) >= sizeof(r->room_id) ||
+        (code[0] && !room_digits(code,6)) || (desired && (!id[0] || !code[0])) ||
+        ((desired || left) ? version == 0 : !never_assigned))
+        goto invalid;
+
+    pthread_mutex_lock(&r->lock);
+    /* Preserve the current room on eventual-consistency reads. A close for
+     * that room is processed independently by apply_room_close. */
+    if (version < r->version || (desired && room_closed_locked(r,id,version))) {
         pthread_mutex_unlock(&r->lock);
         cJSON_Delete(a);
-        return -1;
+        return 0;
     }
-    pthread_mutex_lock(&r->lock);
-    if(desired && room_closed_locked(r,id,version))desired=0;
-    int changed = version != r->version || desired!=r->assigned ||
+    int different_room = desired != r->assigned ||
         (desired && (strcmp(id,r->room_id) || strcmp(code,r->room_code)));
+    if (r->assignment_confirmed && version == r->version && different_room) {
+        pthread_mutex_unlock(&r->lock);
+        goto invalid;
+    }
+    int changed = version != r->version || different_room;
     pthread_mutex_unlock(&r->lock);
-    if (changed || !desired)
+    if (changed)
         finish(r);
     if (changed) {
         pthread_mutex_lock(&r->lock);
@@ -998,7 +1020,7 @@ static int read_assignment(RoomState *r) {
         pthread_mutex_unlock(&r->lock);
     }
     pthread_mutex_lock(&r->lock);
-    r->assignment_error=0;r->assignment_message[0]=0;
+    r->assignment_confirmed=1;r->assignment_error=0;r->assignment_message[0]=0;
     str_copy(r->room_id, sizeof(r->room_id), desired?id:"");
     str_copy(r->room_code, sizeof(r->room_code), desired?code:"");
     r->assigned=desired;
@@ -1016,6 +1038,14 @@ static int read_assignment(RoomState *r) {
     pthread_mutex_unlock(&r->lock);
     cJSON_Delete(a);
     return 0;
+
+invalid:
+    pthread_mutex_lock(&r->lock);
+    r->assignment_error=-EPROTO;
+    room_text(r->assignment_message,sizeof(r->assignment_message),"房间状态格式异常，请稍后重试");
+    pthread_mutex_unlock(&r->lock);
+    cJSON_Delete(a);
+    return -1;
 }
 static void refresh_requested_assignment(RoomState *r) {
     pthread_mutex_lock(&r->lock);
@@ -1027,11 +1057,13 @@ static void refresh_requested_assignment(RoomState *r) {
 static void apply_room_close(RoomState *r) {
     pthread_mutex_lock(&r->lock);
     int closed=r->assigned && room_closed_locked(r,r->room_id,r->version);
+    int64_t closed_version=r->closed_assignment_version;
     pthread_mutex_unlock(&r->lock);
     if(!closed)return;
     clear_assignment_after_leave(r);
     pthread_mutex_lock(&r->lock);
     r->action_generation=next_action_generation();
+    r->version=closed_version;
     r->connect_error=-ECONNRESET;
     room_text(r->connect_message,sizeof(r->connect_message),"房间已关闭");
     pthread_mutex_unlock(&r->lock);
