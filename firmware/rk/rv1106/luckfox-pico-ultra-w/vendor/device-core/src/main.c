@@ -107,6 +107,10 @@ typedef struct {
 } DeviceRuntime;
 
 static void _mqtt_room_sync(void *ctx){DeviceRuntime *rt=ctx;room_sync(rt->room);}
+static void _mqtt_room_closed(void *ctx,const char *room_id,int64_t version) {
+    DeviceRuntime *rt=ctx;
+    room_notify_closed(rt->room,room_id,version);
+}
 static void _mqtt_product_unbind(void *ctx) {
     (void)ctx; device_observe_binding_invalidated();
 }
@@ -234,12 +238,6 @@ static void _finish_kind(void *ctx, SessionKind kind) {
 
 static void _finish_voip(void *ctx) { _finish_kind(ctx, SESSION_VOIP); }
 static void _finish_ai(void *ctx) { _finish_kind(ctx, SESSION_AI); }
-static int _recover_voip(void *ctx) {
-    DeviceRuntime *rt = ctx;
-    SessionKind current = session_arbiter_current(&rt->arbiter);
-    if (current == SESSION_VOIP) return 0;
-    return _begin_session(rt, SESSION_VOIP, 1, NULL, NULL);
-}
 static int _begin_call(void *ctx, int consume_pending) {
     DeviceRuntime *rt = ctx;
     if(consume_pending && s_pending_action_scope) {
@@ -563,7 +561,7 @@ static void _product_ptt_expire(DeviceRuntime *rt) {
 }
 static int _start_room_with_product_intent(DeviceRuntime *rt) {
     if(device_product_room_foreground) {
-        int result=room_set_foreground(rt->room,device_product_room_foreground());
+        int result=room_set_foreground(rt->room,device_product_room_foreground(),0);
         if(result)return result;
     }
     return room_start(rt->room,&rt->arbiter,&rt->coordinator);
@@ -936,8 +934,7 @@ static void _handle_vision_alarm(DeviceRuntime *rt,const DeviceProductAction *ac
             if (!contact) result = -EACCES;
             else if (g_stop || !device_product_vision_alarm_check(action,DEVICE_VISION_ALARM_CONTINUE))
                 result = -ESTALE;
-            else if (voip_do_outgoing_alarm_call(rt->voip,contact)) result = -EIO;
-            else result = 0;
+            else result = voip_do_outgoing_alarm_call(rt->voip,contact,action->reason);
             if (result) session_arbiter_finish_lease(&rt->arbiter,&lease);
         }
     }
@@ -1635,7 +1632,6 @@ static int _reference_round(int argc, char *argv[]) {
         return 1;
     }
     voip_set_session_end_callback(rt.voip, _finish_voip, &rt);
-    voip_set_recovered_start_callback(rt.voip, _recover_voip, &rt);
     ai_set_session_end_callback(rt.ai, _finish_ai, &rt);
     call_set_runtime_callbacks_ex(rt.call, _begin_call, _finish_call, &rt);
     call_set_runtime_action_callback(rt.call, _run_call_action);
@@ -1679,6 +1675,7 @@ static int _reference_round(int argc, char *argv[]) {
     handler.on_recognition_notify = _mqtt_product_recognition;
     handler.on_notification_overflow = _mqtt_product_notification_overflow;
     handler.on_room_assignment_changed = _mqtt_room_sync;
+    handler.on_room_closed = _mqtt_room_closed;
     handler.on_call_incoming = _mqtt_voip_incoming;
     handler.on_callers_update = _mqtt_voip_callers;
     handler.on_call_cancel = _mqtt_voip_cancel;

@@ -878,7 +878,6 @@ static void _perm_on_connect(struct mosquitto *mq, void *obj, int rc) {
             *ctx->stop_flag = 1;
             return;
         }
-        if(ctx->handler && ctx->handler->on_room_assignment_changed)ctx->handler->on_room_assignment_changed(ctx->ctx);
         LOG_I("step 3/4  设备已上线，长连接已建立 (Ctrl+C 退出)");
         device_observe_phase(DEVICE_OBS_ONLINE, "Online", "");
     } else {
@@ -939,8 +938,16 @@ static void _perm_on_message(struct mosquitto *mq, void *obj,
     const char *t = type    && cJSON_IsString(type)    ? type->valuestring    : "";
     const char *ch = channel && cJSON_IsString(channel) ? channel->valuestring : "";
 
-    if (strcmp(t,"room_assignment_changed")==0 || strcmp(t,"room_closed")==0) {
+    if (strcmp(t,"room_assignment_changed")==0) {
         if(ctx->handler && ctx->handler->on_room_assignment_changed)ctx->handler->on_room_assignment_changed(ctx->ctx);
+    } else if (strcmp(t,"room_closed")==0) {
+        const cJSON *id=cJSON_GetObjectItemCaseSensitive(root,"room_id");
+        const cJSON *version=cJSON_GetObjectItemCaseSensitive(root,"assignment_version");
+        if(ctx->handler && ctx->handler->on_room_closed && cJSON_IsString(id) &&
+           cJSON_IsNumber(version) && version->valuedouble>=1 &&
+           version->valuedouble<=9007199254740991.0 &&
+           (double)(int64_t)version->valuedouble==version->valuedouble)
+            ctx->handler->on_room_closed(ctx->ctx,id->valuestring,(int64_t)version->valuedouble);
     } else if (strcmp(t, "unbind") == 0) {
         LOG_W("收到解绑通知，断开连接（凭证已保留）...");
         if(ctx->handler && ctx->handler->on_unbind)ctx->handler->on_unbind(ctx->ctx);

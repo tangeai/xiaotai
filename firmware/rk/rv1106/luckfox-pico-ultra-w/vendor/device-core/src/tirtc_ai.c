@@ -867,10 +867,13 @@ static void _ai_handle_message(AiState *as, tirtc_conn_t hconn, const char *json
                 TiRtcSendCommand(hconn,CMD_AI,response,(uint32_t)strlen(response));
             }
         }
-    } else if(!strcmp(m,"round_start")) {
+    } else if(!strcmp(m,"round_start") || !strcmp(m,"round_end")) {
+        int ended = !strcmp(m,"round_end");
         pthread_mutex_lock(&as->lock);
-        int reopen=as->active && as->hconn==hconn && received_order>as->rx_reopen_after;
-        if(reopen) as->rx_blocked=0;
+        if (as->active && as->hconn == hconn && received_order > as->rx_reopen_after) {
+            if (!ended) as->rx_blocked = 0;
+            if (!as->rx_blocked) device_media_ai_round(media_generation, ended);
+        }
         pthread_mutex_unlock(&as->lock);
     } else if(!strcmp(m,"end_session")) {
         ai_stop_session(as);

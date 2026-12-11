@@ -19,7 +19,7 @@ VIDEO_RGA ?= 0
 RGA_DIR ?= $(SDK_ROOT)/media/rga/out
 APP_VERSION ?= xiaotai-rv1106-dev
 CORE := vendor/device-core/src
-CPPFLAGS += -D_GNU_SOURCE -Iinclude -I$(CORE) -I$(TIRTC)/include -I$(DEPS)/include -I$(SYSROOT)/usr/include -I$(MEDIA)/include
+CPPFLAGS += -D_GNU_SOURCE -I../../../../platforms/common/include -Iinclude -I$(CORE) -I$(TIRTC)/include -I$(DEPS)/include -I$(SYSROOT)/usr/include -I$(MEDIA)/include
 CPPFLAGS += $(addprefix -I,$(shell find $(MEDIA)/include/rkaiq -type d))
 CPPFLAGS += -DDEVICE_SIM_CHIP_MODEL=\"RV1106\" -DDEVICE_SIM_BOARD_MODEL=\"Luckfox-Pico-Ultra-W\" -DDEVICE_SIM_FIRMWARE_VERSION=\"$(APP_VERSION)\"
 CFLAGS += --sysroot=$(SYSROOT) -std=gnu11 -mcpu=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard -O2 -g -Wall -Wextra -pthread -fstack-protector-strong -ffunction-sections -fdata-sections

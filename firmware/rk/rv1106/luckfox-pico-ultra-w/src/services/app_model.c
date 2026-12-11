@@ -79,7 +79,7 @@ static struct {
     int contacts_blocked;
     atomic_bool binding_invalid, monitor_binding_reset;
     int started, observer_installed, dirfd, settings_dirty, expression_dirty, applied_volume;
-    int room_page_visible, room_visibility_dirty;
+    int room_page_visible, room_visibility_dirty, room_entry_pending;
     uint64_t room_visibility_serial;
     unsigned monitor_saved_cooldown;
     int monitor_saved_speech, monitor_saved_enabled;
@@ -169,22 +169,34 @@ static unsigned vision_confirmed(const VisionMonitorSnapshot *view) {
     return (view->flame_confirmed ? VISION_ALARM_FIRE : 0) |
            (view->fall_confirmed ? VISION_ALARM_FALL : 0);
 }
+static int vision_ticket_matches_locked(const char *target, const char *ticket) {
+    char serial[24];
+    snprintf(serial,sizeof(serial),"%llu",(unsigned long long)model.vision_alarm.serial);
+    return model.vision_alarm.armed && !strcmp(target,model.vision_contact_id) && !strcmp(ticket,serial);
+}
+static int vision_contact_allowed_locked(void) {
+    return model.state.online && model.state.bound && !model.contacts_blocked &&
+        !atomic_load(&model.stop) && !atomic_load(&model.binding_invalid) &&
+        model.vision_owner_epoch==model.state.contact_owner_epoch && vision_contact_locked(model.vision_contact_id);
+}
 static uint64_t vision_matching_ticket_locked(const DeviceProductAction *action) {
-    if (!model.vision_alarm.armed || model.vision_alarm.status!=VISION_ALARM_PENDING ||
-        !action || action->type!=DEVICE_ACTION_VISION_ALARM ||
-        strcmp(action->target,model.vision_contact_id)) return 0;
-    char ticket[24];
-    snprintf(ticket,sizeof(ticket),"%llu",(unsigned long long)model.vision_alarm.serial);
-    return !strcmp(ticket,action->reason) ? model.vision_alarm.serial : 0;
+    return action && action->type==DEVICE_ACTION_VISION_ALARM &&
+        model.vision_alarm.status==VISION_ALARM_PENDING && vision_ticket_matches_locked(action->target,action->reason)
+        ? model.vision_alarm.serial : 0;
+}
+int device_product_vision_alarm_ring_allowed(const char *target,const char *ticket) {
+    pthread_mutex_lock(&model.lock);
+    int allowed=vision_ticket_matches_locked(target,ticket) && vision_contact_allowed_locked() &&
+        ((model.vision_alarm.status==VISION_ALARM_PENDING && model.vision_alarm.claimed) ||
+          model.vision_alarm.status==VISION_ALARM_REQUESTED);
+    pthread_mutex_unlock(&model.lock);
+    return allowed;
 }
 int device_product_vision_alarm_check(const DeviceProductAction *action,int phase) {
     if (phase!=DEVICE_VISION_ALARM_CLAIM && phase!=DEVICE_VISION_ALARM_CONTINUE) return 0;
     pthread_mutex_lock(&model.lock);
     uint64_t ticket=vision_matching_ticket_locked(action);
-    int allowed=ticket && model.state.online && model.state.bound && !model.contacts_blocked &&
-        !atomic_load(&model.stop) && !atomic_load(&model.binding_invalid) &&
-        model.vision_owner_epoch==model.state.contact_owner_epoch &&
-        vision_contact_locked(model.vision_contact_id);
+    int allowed=ticket && vision_contact_allowed_locked();
     if (allowed && phase==DEVICE_VISION_ALARM_CLAIM) {
         VisionMonitorSnapshot view;
         vision_monitor_snapshot(&view);
@@ -540,7 +552,7 @@ void app_model_set_room_page_visible(int visible) {
     visible=!!visible;
     pthread_mutex_lock(&model.lock);
     if(model.room_page_visible!=visible) {
-        model.room_page_visible=visible;model.room_visibility_dirty=1;
+        model.room_page_visible=visible;model.room_visibility_dirty=1;model.room_entry_pending=visible;
         ++model.room_visibility_serial;
     }
     pthread_mutex_unlock(&model.lock);
@@ -553,17 +565,20 @@ int device_product_room_foreground(void) {
 }
 static void room_visibility_tick(void) {
     pthread_mutex_lock(&model.lock);
-    int visible=model.room_page_visible;
+    int visible=model.room_page_visible,entered=model.room_entry_pending;
     int dirty=model.room_visibility_dirty &&
         (model.state.online || (!visible && model.state.room.known)) && !atomic_load(&model.stop);
     uint64_t serial=model.room_visibility_serial;
     pthread_mutex_unlock(&model.lock);
     if(!dirty)return;
     DeviceProductAction action={.type=DEVICE_ACTION_RAW_COMMAND};
-    copy(action.raw_command,sizeof(action.raw_command),visible?"room view on":"room view off");
+    copy(action.raw_command,sizeof(action.raw_command),visible?(entered?"room view on":"room view restore"):"room view off");
     if(!app_control_submit(&action)) {
         pthread_mutex_lock(&model.lock);
-        if(model.room_visibility_serial==serial)model.room_visibility_dirty=0;
+        if(model.room_visibility_serial==serial) {
+            model.room_visibility_dirty=0;
+            model.room_entry_pending=0;
+        }
         pthread_mutex_unlock(&model.lock);
     }
 }
@@ -1495,7 +1510,7 @@ int app_model_start(const char *directory) {
     memset(&model.playback_clock,0,sizeof(model.playback_clock)); model.playback_result=-EAGAIN;
     for(int i=1;i<=5;++i) model.seen[i]=atomic_load(&model.events[i]);
     model.applied_volume=-1; atomic_store(&model.stop,0);
-    model.room_page_visible=0;model.room_visibility_dirty=1;++model.room_visibility_serial;
+    model.room_page_visible=0;model.room_visibility_dirty=1;model.room_entry_pending=0;++model.room_visibility_serial;
     model.state.room.total_members=-1;
     model.state.phase=APP_UI_STARTING; model.state.volume=rv1106_media_get_volume();
     if(model.state.volume<0) model.state.volume=90;

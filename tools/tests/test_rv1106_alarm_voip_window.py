@@ -46,7 +46,8 @@ int main(void)
         self.assertIn("_voip_answer_deadline_ms", connect)
         self.assertIn("connect_ctx->alarm_ring_until_ms = alarm_ring_until_ms", start)
         self.assertIn("= connect_ctx->alarm_ring_until_ms", connect)
-        self.assertIn("matches_outgoing && vs->outgoing_alarm", room)
+        self.assertIn("connect_outgoing_room", room)
+        room = function(voip, "connect_outgoing_room")
         self.assertIn("alarm_ring_until_ms, alarm_ring_until_ms ? call_id : NULL", room)
         self.assertIn("SESS_CONNECTING", connect)
         self.assertNotIn("SESS_IN_CALL", connect)
@@ -198,7 +199,7 @@ int main(void)
     def test_active_alarm_terminal_remembers_call_id_for_duplicate_room_notices(self):
         voip = (CORE / "tirtc_voip.c").read_text(encoding="utf-8")
         room = function(voip, "voip_on_call_incoming")
-        self.assertLess(room.index("if (ignored || ignored_alarm)"), room.index("int own_outgoing_recovery"))
+        self.assertLess(room.index("if (ignored || ignored_alarm)"), room.index("if (local_sender)"))
         self.assertIn("retire_active_alarm_locked(vs)", function(voip, "_voip_stop_locked"))
         run_c(r'''
 #include <assert.h>
@@ -208,7 +209,6 @@ int main(void)
 
 #define STR_COPY(field, value) snprintf(field, sizeof(field), "%s", value)
 typedef struct {
-    uint64_t ignored_dial_generation, retired_alarm_dial_generation;
     int64_t ignored_call_until_ms, retired_alarm_until_ms;
     char active_alarm_call_id[64], ignored_call_id[64], retired_alarm_call_id[64], outgoing_call_id[64];
     int active_alarm, outgoing_alarm;
@@ -218,21 +218,22 @@ static int64_t now_ms(void) { return 42000; }
     "remember_alarm_dial_locked", "remember_cancelled_dial_locked", "retire_active_alarm_locked")) + r'''
 int main(void)
 {
-    VoipState vs = {.ignored_call_id="older", .ignored_dial_generation=8, .ignored_call_until_ms=88000};
+    VoipState vs = {.ignored_call_id="older", .ignored_call_until_ms=88000};
     retire_active_alarm_locked(&vs);
-    assert(!strcmp(vs.ignored_call_id,"older") && vs.ignored_dial_generation == 8);
+    assert(!strcmp(vs.ignored_call_id,"older"));
     assert(vs.ignored_call_until_ms == 88000);
     STR_COPY(vs.active_alarm_call_id, "this-alarm");
     vs.active_alarm = 1;
     retire_active_alarm_locked(&vs);
-    assert(!strcmp(vs.ignored_call_id,"older") && vs.ignored_dial_generation == 8);
+    assert(!strcmp(vs.ignored_call_id,"older"));
     assert(vs.ignored_call_until_ms == 88000);
     assert(!strcmp(vs.retired_alarm_call_id,"this-alarm") && vs.retired_alarm_until_ms == 102000);
     assert(!vs.active_alarm && !vs.active_alarm_call_id[0]);
     vs.outgoing_alarm = 1;
-    remember_cancelled_dial_locked(&vs, 9);
-    assert(vs.retired_alarm_dial_generation == 9);
-    assert(!strcmp(vs.ignored_call_id,"older") && vs.ignored_dial_generation == 8);
+    STR_COPY(vs.outgoing_call_id, "cancelled");
+    remember_cancelled_dial_locked(&vs);
+    assert(!strcmp(vs.retired_alarm_call_id,"cancelled"));
+    assert(!strcmp(vs.ignored_call_id,"older"));
     assert(vs.ignored_call_until_ms == 88000);
     return 0;
 }
@@ -240,8 +241,9 @@ int main(void)
 
     def test_alarm_ringback_matches_recipient_and_local_call(self):
         voip = (CORE / "tirtc_voip.c").read_text(encoding="utf-8")
-        names = ("_voip_alarm_ringback_matches_locked", "clear_outgoing_locked", "remember_alarm_dial_locked",
-                 "retire_active_alarm_locked", "voip_on_call_incoming")
+        names = ("track_alarm_request_locked", "legacy_ring_allowed_locked", "resolve_alarm_request_locked",
+                 "remember_early_room_locked", "_voip_alarm_ringback_matches_locked", "clear_outgoing_locked", "remember_alarm_dial_locked",
+                 "retire_active_alarm_locked", "connect_outgoing_room", "voip_on_call_incoming")
         code = [function(voip, name) for name in names]
         run_c(r'''
 #include <assert.h>
@@ -249,41 +251,51 @@ int main(void)
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
+#define VOIP_OUTGOING_TIMEOUT_MS 30000
 #include <string.h>
 
 #define STR_COPY(dst, src) snprintf(dst, sizeof(dst), "%s", src)
 #define LOG_D(...) ((void)0)
-#define LOG_I(...) ((void)0)
+#define LOG_I(...) do { if (0) fprintf(stderr, __VA_ARGS__); } while (0)
 #define LOG_W(...) ((void)0)
 #define C_YELLOW ""
 #define C_RESET ""
 
-enum { SESS_DISCONNECTING = 3 };
+enum { SESS_CONNECTING = 1, SESS_IN_CALL, SESS_DISCONNECTING };
 typedef struct cJSON {
     const char *id, *room, *openid, *sender;
+    int type, valueint;
+    const char *valuestring;
 } cJSON;
 typedef void (*voip_session_end_cb)(void *);
+typedef struct { char call_id[64], room_id[128], peer_id[1024], token[1024]; int legacy_allowed; } EarlyRingback;
 typedef struct {
+    int terminal_pending;
+    struct { char openid[64]; uint64_t generation; } unconfirmed_alarms[48];
+    char voip_server[96], mqtt_token[64], outgoing_alarm_ticket[64];
+    EarlyRingback early_rooms[4];
     pthread_mutex_t lock, control_lock;
     uint64_t connect_generation, incoming_generation, pending_generation;
-    uint64_t active_dial_generation, ignored_dial_generation, retired_alarm_dial_generation;
+    uint64_t active_dial_generation;
     int64_t outgoing_deadline_ms, ignored_call_until_ms, pending_deadline_ms, retired_alarm_until_ms;
-    int64_t rejected_alarm_receipt_until_ms;
     int service_active, session_state, outgoing_call, outgoing_with_video, outgoing_alarm;
     int pending_call, pending_with_video, active_hconn_set, connect_pending, session_with_video;
     int active_alarm;
     const void *up_video_format;
     char device_id[64], active_room_id[128], active_alarm_call_id[64], ignored_call_id[64];
-    char retired_alarm_call_id[64], rejected_alarm_receipt_id[64];
+    char retired_alarm_call_id[64];
     char outgoing_openid[64], outgoing_call_id[64], voip_video[24], voip_audio[24];
     char pending_peer_id[24], pending_token[24], pending_room_id[24], pending_openid[64];
     char pending_app_id[24], pending_model_id[24], pending_session_token[24], pending_payload[24];
-    int (*before_recovered_start)(void *);
-    void *before_recovered_start_user;
     voip_session_end_cb on_session_end;
     void *on_session_end_user;
 } VoipState;
 
+static int armed = 1;
+static int ring_allowed(const char *openid, const char *ticket)
+{ return armed && !strcmp(openid, "authorized") && !strcmp(ticket, "7"); }
+static int (*device_product_vision_alarm_ring_allowed)(const char *, const char *) = ring_allowed;
 static int calls, rejects;
 static int64_t clock_ms, connected_deadline;
 static char connected_call[64];
@@ -331,20 +343,22 @@ static int lock_after_receipt(pthread_mutex_t *lock)
 #define pthread_mutex_lock lock_after_receipt
 ''' + '\n'.join(code) + r'''
 
-enum { REJECT, ALLOW, RECEIPT_CHANGED };
+enum { REJECT, ALLOW, STAGE, RECEIPT_CHANGED, DISARMED };
 static void check(int alarm, const char *expected_id, cJSON message, int64_t now, int outcome)
 {
     static const int format;
     VoipState vs = {.lock=PTHREAD_MUTEX_INITIALIZER, .control_lock=PTHREAD_MUTEX_INITIALIZER,
                     .connect_generation=7, .service_active=1, .outgoing_call=1,
                     .outgoing_with_video=1, .outgoing_alarm=alarm, .outgoing_deadline_ms=40000,
-                    .outgoing_openid="authorized", .device_id="unit-1", .voip_video="camera",
+                    .outgoing_alarm_ticket="7", .outgoing_openid="authorized", .device_id="unit-1", .voip_video="camera",
                     .voip_audio="microphone", .up_video_format=&format};
     STR_COPY(vs.outgoing_call_id, expected_id);
     calls = rejects = 0;
     clock_ms = now;
     if (outcome == RECEIPT_CHANGED) receiving_receipt = &vs;
+    armed = outcome != DISARMED;
     voip_on_call_incoming(&vs, &message);
+    armed = 1;
     assert(!receiving_receipt);
     if (outcome == ALLOW) {
         assert(calls == 1 && rejects == 0 && !vs.outgoing_call);
@@ -354,12 +368,13 @@ static void check(int alarm, const char *expected_id, cJSON message, int64_t now
     } else {
         assert(calls == 0 && rejects == (outcome == REJECT));
         assert(vs.outgoing_call && !vs.active_room_id[0]);
+        assert((vs.early_rooms[0].call_id[0] != 0) == (outcome == STAGE));
     }
     pthread_mutex_destroy(&vs.lock);
     pthread_mutex_destroy(&vs.control_lock);
 }
 
-int main(void)
+static void ringback_cases(void)
 {
     char max_id[64], oversized_id[65], oversized_room[129];
     memset(max_id, 'a', sizeof(max_id) - 1);
@@ -367,7 +382,7 @@ int main(void)
     memset(oversized_room, 'a', sizeof(oversized_room) - 1);
     max_id[sizeof(max_id) - 1] = oversized_id[sizeof(oversized_id) - 1] =
         oversized_room[sizeof(oversized_room) - 1] = 0;
-    check(1, "", (cJSON){max_id, "room", "authorized", "unit-1"}, 13000, ALLOW);
+    check(1, "", (cJSON){max_id, "room", "authorized", "unit-1"}, 13000, STAGE);
     check(1, "", (cJSON){oversized_id, "room", "authorized", "unit-1"}, 13000, REJECT);
     check(1, "", (cJSON){"id", oversized_room, "authorized", "unit-1"}, 13000, REJECT);
     check(1, "", (cJSON){"", "foreign-room", "authorized", "miniapp"}, 13000, REJECT);
@@ -376,9 +391,10 @@ int main(void)
     check(1, "", (cJSON){"id", "", "authorized", "device"}, 13000, REJECT);
     check(1, "", (cJSON){"id", "room", "other", "unit-1"}, 13000, REJECT);
     check(1, "", (cJSON){"id", "room", "authorized", "unit-1"}, 40000, REJECT);
-    check(1, "", (cJSON){"id", "room", "authorized", "unit-1"}, 39999, ALLOW);
-    check(1, "", (cJSON){"id", "room", "authorized", "device"}, 13000, ALLOW);
-    check(1, "", (cJSON){"id", "room", "authorized", "device"}, 13000, RECEIPT_CHANGED);
+    check(1, "", (cJSON){"id", "room", "authorized", "unit-1"}, 39999, STAGE);
+    check(1, "", (cJSON){"id", "room", "authorized", "device"}, 13000, STAGE);
+    check(1, "id", (cJSON){"id", "room", "authorized", "device"}, 13000, RECEIPT_CHANGED);
+    check(1, "id", (cJSON){"id", "room", "authorized", "device"}, 13000, DISARMED);
     check(1, "id", (cJSON){"id", "room", "authorized", ""}, 13000, ALLOW);
     check(1, "id", (cJSON){"mismatch", "room", "authorized", "unit-1"}, 13000, REJECT);
     check(1, "id", (cJSON){"id", "room", "authorized", "miniapp"}, 13000, REJECT);
@@ -388,9 +404,7 @@ int main(void)
 
     VoipState vs = {.lock=PTHREAD_MUTEX_INITIALIZER, .control_lock=PTHREAD_MUTEX_INITIALIZER,
                     .service_active=1, .device_id="unit-1", .ignored_call_id="manual",
-                    .ignored_call_until_ms=30000, .active_alarm=1, .active_alarm_call_id="alarm",
-                    .rejected_alarm_receipt_id="different-receipt",
-                    .rejected_alarm_receipt_until_ms=30000};
+                    .ignored_call_until_ms=30000, .active_alarm=1, .active_alarm_call_id="alarm"};
     calls = rejects = 0;
     retire_active_alarm_locked(&vs);
     voip_on_call_incoming(&vs, &(cJSON){"manual", "manual-room", "authorized", "unit-1"});
@@ -398,59 +412,27 @@ int main(void)
     voip_on_call_incoming(&vs, &(cJSON){"alarm", "alarm-room", "authorized", "unit-1"});
     assert(!calls && rejects == 2);
     voip_on_call_incoming(&vs, &(cJSON){"different-receipt", "invalid-room", "authorized", "unit-1"});
-    assert(!calls && rejects == 3);
+    assert(!calls && rejects == 3 && !vs.pending_call);
+    voip_on_call_incoming(&vs, &(cJSON){"unknown", "late", "authorized", "device"});
+    assert(!calls && rejects == 4 && !vs.pending_call);
+    voip_on_call_incoming(&vs, &(cJSON){"inbound", "real", "authorized", "miniapp"});
+    assert(!calls && rejects == 4 && vs.pending_call);
     pthread_mutex_destroy(&vs.lock);
     pthread_mutex_destroy(&vs.control_lock);
-    return 0;
 }
-''', libraries=["pthread"])
 
-
-    def test_late_alarm_http_receipt_must_match_the_active_room(self):
-        voip = (CORE / "tirtc_voip.c").read_text(encoding="utf-8")
-        names = ("remember_alarm_dial_locked", "retire_active_alarm_locked", "clear_outgoing_locked",
-                 "_voip_do_outgoing_call")
-        code = [function(voip, name) for name in names]
-        run_c(r'''
-#include <assert.h>
-#include <errno.h>
-#include <pthread.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#define LOG_I(...) do { if (0) fprintf(stderr, __VA_ARGS__); } while (0)
-#define LOG_W(...) LOG_I(__VA_ARGS__)
-#define STR_COPY(dst, src) snprintf(dst, sizeof(dst), "%s", src)
-#define VOIP_OUTGOING_TIMEOUT_MS 30000
-
-enum { SESS_CONNECTING = 1, SESS_IN_CALL };
-typedef struct cJSON { int type, valueint; const char *valuestring; } cJSON;
-typedef struct {
-    pthread_mutex_t lock;
-    int service_active, session_state, terminal_pending, active_alarm;
-    int outgoing_call, outgoing_alarm, outgoing_with_video, active_hconn_set, pending_call, connect_pending;
-    uint64_t connect_generation, active_dial_generation, ignored_dial_generation, retired_alarm_dial_generation;
-    int64_t outgoing_deadline_ms, retired_alarm_until_ms, rejected_alarm_receipt_until_ms;
-    char outgoing_openid[64], outgoing_call_id[64], active_room_id[128], active_alarm_call_id[64];
-    char ignored_call_id[64], retired_alarm_call_id[64], rejected_alarm_receipt_id[64];
-    char device_id[64], voip_video[64], voip_server[96], mqtt_token[48];
-    const char *up_video_format;
-} VoipState;
-
-enum { MATCHED, DIFFERENT, STALE_GENERATION, MISSING, TRANSIENT, MANUAL };
+enum { EXACT, OLD_FIRST, OLD_LAST, EXPIRED, DISARM, CANCEL, NO_ID, HTTP_LOST, NEW_DIAL, MANUAL_CANCEL, MANUAL, LEGACY_BEFORE, LEGACY_AFTER, MANUAL_AMBIGUOUS, LEGACY_OTHER_CONTACT, LEGACY_AFTER_KNOWN_ALARM };
 static int scenario;
 static VoipState *state;
-static cJSON user = {1,0,"authorized"}, root, data, caller, field = {1,0,"field"};
-static cJSON receipt = {1,0,"receipt"}, code = {2,0,""};
-static int64_t now_ms(void) { return 1000; }
+static cJSON user = {.type=1,.valuestring="authorized"}, root, data, caller, field = {.type=1,.valuestring="field"};
+static cJSON receipt = {.type=1,.valuestring="new-id"}, code = {.type=2,.valueint=0};
 static int cJSON_IsString(const cJSON *node) { return node && node->type == 1; }
 static int cJSON_IsNumber(const cJSON *node) { return node && node->type == 2; }
 static cJSON *cJSON_GetObjectItem(const cJSON *node, const char *key)
 {
     if (node == &caller) return !strcmp(key,"wx_open_id") ? &user : &field;
     if (node == &root) return !strcmp(key,"code") ? &code : &data;
-    if (node == &data && !strcmp(key,"call_id")) return scenario == MISSING ? NULL : &receipt;
+    if (node == &data && !strcmp(key,"call_id")) return (scenario == NO_ID || scenario >= LEGACY_BEFORE) ? NULL : &receipt;
     return NULL;
 }
 static cJSON *cJSON_CreateObject(void) { return &data; }
@@ -463,49 +445,72 @@ static void cJSON_Delete(cJSON *obj) { (void)obj; }
 static cJSON *cJSON_Parse(const char *input) { (void)input; return &root; }
 static void voip_on_callers_update(VoipState *ptr) { (void)ptr; assert(!"unexpected auth refresh"); }
 
-''' + '\n'.join(code[:-1]) + r'''
 
-static int _http_post_auth(const char *url, const char *token, const char *json,
-                           char *response, size_t capacity, long *http_code)
-{
-    assert(url && token && json && response && capacity);
-    assert(!pthread_mutex_lock(&state->lock));
-    state->active_dial_generation = state->connect_generation;
-    if (scenario == STALE_GENERATION) ++state->active_dial_generation;
-    ++state->connect_generation;
-    state->active_alarm = state->outgoing_alarm;
-    state->connect_pending = 1;
-    state->session_state = SESS_CONNECTING;
-    STR_COPY(state->active_room_id, "active-room");
-    STR_COPY(state->active_alarm_call_id, "active-call");
-    clear_outgoing_locked(state);
-    assert(!pthread_mutex_unlock(&state->lock));
-    receipt.valuestring = scenario == MATCHED ? "active-call" : "different-receipt";
-    *http_code = 200;
-    return scenario == TRANSIENT ? -EIO : 0;
+static void room(const char *id) {
+    cJSON msg = {id, id, "authorized", "unit-1"};
+    voip_on_call_incoming(state, &msg);
 }
-
-''' + code[-1] + r'''
-
-int main(void)
-{
-    for (scenario = MATCHED; scenario <= MANUAL; ++scenario) {
-        VoipState vs = {.lock=PTHREAD_MUTEX_INITIALIZER, .service_active=1,
-                        .up_video_format="h264", .voip_video="camera",
-                        .voip_server="https://mock", .device_id="test", .ignored_call_id="manual"};
-        state = &vs;
-        int result = _voip_do_outgoing_call(&vs, &caller, "video", scenario != MANUAL);
-        if (scenario == DIFFERENT) {
-            assert(result == -ESTALE);
-            assert(!strcmp(vs.rejected_alarm_receipt_id,"different-receipt"));
-            assert(vs.rejected_alarm_receipt_until_ms == 61000);
-            /* The alarm action releases the lease on a failed receipt. */
-            retire_active_alarm_locked(&vs);
-            assert(!strcmp(vs.retired_alarm_call_id,"active-call"));
-            assert(!strcmp(vs.ignored_call_id,"manual"));
-        } else {
-            assert(result == 0 && !vs.rejected_alarm_receipt_id[0]);
+static int _http_post_auth(const char *url, const char *token, const char *json,
+                           char *response, size_t capacity, long *http_code) {
+    assert(url && token && json && response && capacity);
+    *http_code = 200;
+    if (scenario == OLD_FIRST) room("old-id");
+    if (scenario != LEGACY_AFTER) room("new-id");
+    if (scenario == OLD_LAST) room("old-id");
+    assert(calls == 0); /* An early room alone cannot claim the call. */
+    if (scenario == EXPIRED) clock_ms += VOIP_OUTGOING_TIMEOUT_MS;
+    if (scenario == DISARM) armed = 0;
+    if (scenario == CANCEL || scenario == NEW_DIAL || scenario == MANUAL_CANCEL) {
+        clear_outgoing_locked(state);
+        ++state->connect_generation;
+        if (scenario == NEW_DIAL) {
+            state->outgoing_call = state->outgoing_alarm = 1;
+            STR_COPY(state->outgoing_alarm_ticket, "next-ticket");
+            STR_COPY(state->outgoing_call_id, "next-id");
         }
+    }
+    return scenario == HTTP_LOST ? -EIO : 0;
+}
+''' + function(voip, "_voip_do_outgoing_call") + r'''
+int main(void) {
+    ringback_cases();
+    for (scenario = EXACT; scenario <= LEGACY_AFTER_KNOWN_ALARM; ++scenario) {
+        VoipState vs = {.lock=PTHREAD_MUTEX_INITIALIZER, .control_lock=PTHREAD_MUTEX_INITIALIZER,
+                        .service_active=1, .device_id="unit-1", .voip_audio="mic",
+                        .voip_video="cam", .up_video_format="h264"};
+        state = &vs;
+        if (scenario == MANUAL_AMBIGUOUS) track_alarm_request_locked(&vs, "authorized", 88);
+        if (scenario == LEGACY_OTHER_CONTACT) track_alarm_request_locked(&vs, "other", 88);
+        if (scenario == LEGACY_AFTER_KNOWN_ALARM) {
+            track_alarm_request_locked(&vs, "authorized", 88);
+            resolve_alarm_request_locked(&vs, 88);
+            remember_alarm_dial_locked(&vs, "old-id");
+        }
+        clock_ms=1000; armed=1; calls=rejects=0;
+        int result = _voip_do_outgoing_call(&vs, &caller, "video", scenario < MANUAL_CANCEL ? "7" : NULL);
+        if (scenario == LEGACY_AFTER) room("new-id");
+        if (scenario <= OLD_LAST || scenario == MANUAL || scenario == LEGACY_BEFORE || scenario == LEGACY_AFTER ||
+            scenario == LEGACY_OTHER_CONTACT || scenario == LEGACY_AFTER_KNOWN_ALARM) {
+            assert(result == 0 && calls == 1 && !strcmp(vs.active_room_id,"new-id"));
+            assert(connected_deadline == (scenario >= MANUAL ? 0 : 31000));
+            room("new-id");
+            assert(calls == 1 && !rejects); /* Duplicate must not reject an established room. */
+        } else if (scenario == MANUAL_AMBIGUOUS) {
+            room("old-id"); /* No receipt ID to distinguish a late alarm from this manual dial. */
+            assert(result == -ESTALE && !calls && !vs.outgoing_call && !vs.pending_call);
+        } else {
+            assert(result != 0 && !calls && !vs.pending_call);
+            if (scenario == EXPIRED || scenario == DISARM || scenario == CANCEL || scenario == NEW_DIAL)
+                assert(!strcmp(vs.retired_alarm_call_id,"new-id"));
+            if (scenario == NEW_DIAL) {
+                room("new-id");
+                assert(!strcmp(vs.outgoing_call_id,"next-id") && !calls && vs.outgoing_call);
+            } else {
+                room("new-id");
+                assert(!calls && !vs.outgoing_call && !vs.pending_call);
+            }
+        }
+        pthread_mutex_destroy(&vs.control_lock);
         pthread_mutex_destroy(&vs.lock);
     }
     return 0;

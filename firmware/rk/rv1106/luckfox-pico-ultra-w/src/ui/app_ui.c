@@ -1291,7 +1291,7 @@ static const char *room_state_text(void)
     if(r->pending)return "正在处理房间请求";
     switch(r->phase){
     case APP_UI_ROOM_CONNECTED:return r->connected?"已连接 · 松开收听":"等待连接确认";
-    case APP_UI_ROOM_CONNECTING:return "正在连接房间";
+    case APP_UI_ROOM_CONNECTING:return r->status[0]?r->status:"正在连接房间";
     case APP_UI_ROOM_PAUSED:return "收听已暂停";
     case APP_UI_ROOM_RECOVERING:return "连接中断，正在恢复";
     case APP_UI_ROOM_ERROR:return "房间暂不可用";

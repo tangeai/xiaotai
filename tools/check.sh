@@ -109,6 +109,7 @@ python3 "$repo_dir/tools/tests/test_rv1106_vision_monitor.py"
 python3 "$repo_dir/tools/tests/test_rv1106_log_cleanup.py"
 python3 "$repo_dir/tools/tests/test_rv1106_vision_alarm.py"
 python3 "$repo_dir/tools/tests/test_rv1106_alarm_voip_window.py"
+python3 "$repo_dir/tools/tests/test_rv1106_room_assignment_policy.py"
 python3 "$repo_dir/tools/tests/test_bk_ai_timing.py"
 # AI audio timestamps plus INFO/DEBUG filtering through the public logger.
 python3 "$repo_dir/tools/tests/test_bk_audio_timing.py"

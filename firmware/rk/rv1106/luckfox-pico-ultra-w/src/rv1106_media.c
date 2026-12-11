@@ -2,6 +2,8 @@
 #define _GNU_SOURCE
 #endif
 #include "rv1106_media.h"
+#include "xiaotai_audio_buffer.h"
+#include "xiaotai_media_policy.h"
 #include "vision_camera.h"
 #include "media_black_h264.h"
 #ifdef APP_WITH_UI
@@ -38,7 +40,7 @@
 
 #define RATE 16000
 #define SAMPLES 320
-#define QUEUE_COUNT 32
+#define QUEUE_COUNT XIAOTAI_AI_PACKET_CAPACITY
 #define QUEUE_SAMPLES_MAX 10240u /* At most 640ms at 16kHz, regardless of codec packet size. */
 #define AUDIO_MAX_AGE_MS 250
 #define VIDEO_MAX_AGE_MS 500
@@ -60,7 +62,8 @@ typedef struct {
     unsigned media, flags;
     uint64_t epoch;
     unsigned samples;
-    uint32_t timestamp_ms;
+    uint32_t timestamp_ms, received_ms;
+    DeviceBusiness business;
     uint64_t generation;
     unsigned prompt_token;
 } AudioItem;
@@ -102,6 +105,9 @@ typedef struct {
     uint64_t stream_source_generation;
     unsigned stream_sources;
     unsigned queued_samples;
+    xiaotai_audio_buffer_t ai_buffer; /* queue_lock */
+    uint32_t ai_tail_ms;
+    int ai_round_ended;
     Rv1106PlaybackClock playback_clock; /* clock_lock; lifecycle also holds lock. */
     int64_t clock_sample_ms; /* clock_lock; no hardware wait in readers. */
 } Media;
@@ -384,7 +390,7 @@ static void playback_clock_reset(unsigned business, uint64_t generation, uint64_
 /* Called by the playback worker while it owns AO. Querying the hardware here
  * avoids starving readers behind SendFrame's blocking play_lock. */
 static void playback_clock_delivered(unsigned business, uint64_t generation,
-                                     uint64_t epoch, uint32_t submitted_end) {
+                                     uint64_t epoch, uint32_t submitted_end, unsigned samples) {
     AO_CHN_STATE_S state={0};
     int valid=!RK_MPI_AO_QueryChnStat(0,0,&state) && state.u32ChnBusyNum<=64;
     pthread_mutex_lock(&g.clock_lock);
@@ -393,7 +399,17 @@ static void playback_clock_delivered(unsigned business, uint64_t generation,
     g.playback_clock.queued_ms=valid ? state.u32ChnBusyNum*20u : 0;
     g.playback_clock.consumed_end_ms=submitted_end>=g.playback_clock.queued_ms ? submitted_end-g.playback_clock.queued_ms : 0;
     g.playback_clock.valid=valid;g.clock_sample_ms=now_ms();
+    uint32_t written_ms = (uint32_t)g.clock_sample_ms;
+    uint32_t tail_ms = written_ms + (valid ? g.playback_clock.queued_ms : samples * 1000u / RATE);
     pthread_mutex_unlock(&g.clock_lock);
+    if (business == DEVICE_BUSINESS_AI) {
+        pthread_mutex_lock(&g.queue_lock);
+        if (epoch == g.epoch && generation == g.generation) {
+            xiaotai_audio_buffer_written(&g.ai_buffer, samples * 1000u / RATE, written_ms);
+            g.ai_tail_ms = tail_ms;
+        }
+        pthread_mutex_unlock(&g.queue_lock);
+    }
 }
 
 int rv1106_media_playback_clock(Rv1106PlaybackClock *out) {
@@ -947,7 +963,7 @@ static void pack_ao_stereo(int16_t *stereo, const int16_t *mono, unsigned count,
     }
 }
 
-static int ao_send(const int16_t *mono, unsigned count) {
+static int ao_send(const int16_t *mono, unsigned count, int live, uint32_t received_ms) {
     AUDIO_FRAME_S frame = {0};
     MB_BLK block = NULL;
     unsigned bytes = count * 2 * sizeof(int16_t);
@@ -959,10 +975,23 @@ static int ao_send(const int16_t *mono, unsigned count) {
     frame.u32Len = bytes;
     frame.enBitWidth = AUDIO_BIT_WIDTH_16;
     frame.enSoundMode = AUDIO_SOUND_MODE_STEREO;
-    frame.u64TimeStamp = (RK_U64)now_ms() * 1000;
-    int result = RK_MPI_AO_SendFrame(0, 0, &frame, 100);
+    int64_t now = now_ms();
+    int wait_ms = 100;
+    if (live) {
+        if (xiaotai_media_expired((uint32_t)now, received_ms, XIAOTAI_LIVE_RX_MS)) {
+            RK_MPI_MB_ReleaseMB(block);
+            return -ETIME;
+        }
+        /* At age budget-1 the frame can still be accepted immediately. */
+        uint32_t remaining = XIAOTAI_LIVE_RX_MS - 1u - ((uint32_t)now - received_ms);
+        if (remaining < (uint32_t)wait_ms) wait_ms = (int)remaining;
+    }
+    frame.u64TimeStamp = (RK_U64)now * 1000;
+    int result = RK_MPI_AO_SendFrame(0, 0, &frame, wait_ms);
     /* SendFrame retains a reference while AO consumes the asynchronous frame. */
     RK_MPI_MB_ReleaseMB(block);
+    if (live && (result == RK_ERR_AO_BUF_FULL || result == RK_ERR_AO_BUSY ||
+                 result == -EAGAIN || result == -ETIMEDOUT)) return -EAGAIN;
     return result ? -EIO : 0;
 }
 /* g.lock: publish AI callback acceptance only after graph and a silent first
@@ -972,7 +1001,7 @@ static int finish_ai_output_prepare(void) {
     if(atomic_load(&g.business)!=DEVICE_BUSINESS_AI || atomic_load(&g.ai_output_ready))return 0;
     pthread_mutex_lock(&g.play_lock);
     const int16_t silence[SAMPLES]={0};
-    int result=ao_send(silence,SAMPLES);
+    int result=ao_send(silence,SAMPLES,0,0);
     if(!result)atomic_store(&g.ai_output_ready,1);
     pthread_mutex_unlock(&g.play_lock);return result;
 }
@@ -1035,6 +1064,7 @@ int rv1106_media_prompt_write(uint64_t token,const int16_t *pcm,size_t samples) 
         AudioItem *item=&g.queue[(g.head+g.count)%QUEUE_COUNT];
         item->length=samples*2;item->media=TIRTC_AUDIO_PCM;item->flags=TIRTC_AUDIOSAMPLE_16K16B1C;
         item->epoch=g.epoch;item->generation=0;item->timestamp_ms=0;item->prompt_token=(unsigned)token;
+        item->business=DEVICE_BUSINESS_NONE;item->received_ms=0;
         item->samples=(unsigned)samples;
         for(size_t i=0;i<samples;++i){item->data[2*i]=(unsigned char)pcm[i];item->data[2*i+1]=(unsigned char)((uint16_t)pcm[i]>>8);}
         ++g.count;g.queued_samples+=(unsigned)samples;
@@ -1068,6 +1098,53 @@ int rv1106_media_prompt_end(uint64_t token) {
     rv1106_media_prompt_cancel(token);return -ETIMEDOUT;
 }
 
+/* queue_lock owns the FIFO and AI watermarks. The worker copies its packet
+ * before releasing the lock; ingress may only reclaim pending packets. */
+static void playback_queue_reset(void) {
+    ++g.epoch;
+    g.head = g.count = g.queued_samples = 0;
+    xiaotai_audio_buffer_reset(&g.ai_buffer);
+    g.ai_round_ended = 0;
+    g.ai_tail_ms = (uint32_t)now_ms();
+}
+
+static void playback_ai_round(uint64_t generation, int ended) {
+    pthread_mutex_lock(&g.queue_lock);
+    if (generation && generation == g.generation && atomic_load(&g.business) == DEVICE_BUSINESS_AI) {
+        if (!ended && g.ai_round_ended) xiaotai_audio_buffer_begin_round(&g.ai_buffer);
+        g.ai_round_ended = ended;
+        pthread_cond_signal(&g.queue_ready);
+    }
+    pthread_mutex_unlock(&g.queue_lock);
+}
+
+static int playback_queue_ready(void) {
+    if (atomic_load(&g.business) != DEVICE_BUSINESS_AI) return g.count != 0;
+    uint32_t now = (uint32_t)now_ms();
+    return xiaotai_audio_buffer_ready(&g.ai_buffer, now, g.queued_samples * 1000u / RATE,
+        g.count ? g.queue[g.head].received_ms : now, g.ai_tail_ms, g.ai_round_ended,
+        g.count == QUEUE_COUNT || g.queued_samples >= QUEUE_SAMPLES_MAX);
+}
+
+static void playback_pop(void) {
+    g.queued_samples -= g.queue[g.head].samples;
+    g.head = (g.head + 1) % QUEUE_COUNT;
+    --g.count;
+}
+
+static int playback_admit(DeviceBusiness business, unsigned samples) {
+    if (xiaotai_media_overflow(business == DEVICE_BUSINESS_AI) == XIAOTAI_QUEUE_REJECT_NEW) {
+        return g.count == QUEUE_COUNT || samples > QUEUE_SAMPLES_MAX - g.queued_samples ? -ENOBUFS : 0;
+    }
+    uint32_t now = (uint32_t)now_ms();
+    while (g.count && (g.count >= XIAOTAI_LIVE_RX_SLOTS ||
+           (g.queued_samples + samples) * 1000u > XIAOTAI_LIVE_RX_MS * RATE ||
+           xiaotai_media_expired(now, g.queue[g.head].received_ms, XIAOTAI_LIVE_RX_MS))) {
+        playback_pop();
+    }
+    return 0;
+}
+
 static void *playback_worker(void *unused) {
     (void)unused;
     AudioItem item;
@@ -1075,7 +1152,7 @@ static void *playback_worker(void *unused) {
     int16_t pcm[1920];
     while (atomic_load(&g.running)) {
         pthread_mutex_lock(&g.queue_lock);
-        while (!g.count && atomic_load(&g.running)) {
+        while (atomic_load(&g.running) && !playback_queue_ready()) {
             struct timespec wait;clock_gettime(CLOCK_MONOTONIC,&wait);
             wait.tv_nsec+=20000000;if(wait.tv_nsec>=1000000000){++wait.tv_sec;wait.tv_nsec-=1000000000;}
             pthread_cond_timedwait(&g.queue_ready,&g.queue_lock,&wait);
@@ -1095,9 +1172,7 @@ static void *playback_worker(void *unused) {
         if (!atomic_load(&g.running)) { pthread_mutex_unlock(&g.queue_lock); break; }
         item = g.queue[g.head];
         atomic_store(&g.prompt_inflight,item.prompt_token);
-        g.head = (g.head + 1) % QUEUE_COUNT;
-        --g.count;
-        g.queued_samples -= item.samples;
+        playback_pop();
         pthread_mutex_unlock(&g.queue_lock);
         /* flush holds this lock until AO and decoder reset are complete. */
         pthread_mutex_lock(&g.play_lock);
@@ -1106,7 +1181,9 @@ static void *playback_worker(void *unused) {
         int stale = item.epoch != g.epoch ||
             (item.prompt_token && atomic_load(&g.prompt_token)!=item.prompt_token);
         pthread_mutex_unlock(&g.queue_lock);
-        if (!stale && atomic_load(&g.running)) {
+        int live = !item.prompt_token && item.business != DEVICE_BUSINESS_AI;
+        if (!stale && atomic_load(&g.running) &&
+            !(live && xiaotai_media_expired((uint32_t)now_ms(), item.received_ms, XIAOTAI_LIVE_RX_MS))) {
             int samples = -1;
             if (item.media == TIRTC_AUDIO_OPUS) samples = opus_decode(g.decoder, item.data, item.length, pcm, 1920, 0);
             else if (item.media == TIRTC_AUDIO_PCM) {
@@ -1124,14 +1201,15 @@ static void *playback_worker(void *unused) {
                 for (int at = 0; at < samples; at += SAMPLES) {
                     if(item.prompt_token && atomic_load(&g.prompt_token)!=item.prompt_token)break;
                     unsigned take = samples - at > SAMPLES ? SAMPLES : samples - at;
-                    int sent = ao_send(pcm + at, take);
+                    int sent = ao_send(pcm + at, take, live, item.received_ms);
+                    if (sent == -ETIME || sent == -EAGAIN) break;
                     if (sent) {
                         if (!atomic_exchange(&g.playback_error, sent))
                             fprintf(stderr, "media: AO playback failed %d\n", sent);
                         break;
                     }
-                    if(!item.prompt_token)playback_clock_delivered(atomic_load(&g.business),item.generation,item.epoch,
-                        item.timestamp_ms+(uint32_t)((at+take)*1000u/RATE));
+                    if(!item.prompt_token)playback_clock_delivered(item.business,item.generation,item.epoch,
+                        item.timestamp_ms+(uint32_t)((at+take)*1000u/RATE),take);
                 }
             } else {
                 int64_t now = now_ms();
@@ -1553,8 +1631,7 @@ static void stop_hardware(void) {
     pthread_cond_broadcast(&hub.ready);pthread_mutex_unlock(&hub.lock);
     atomic_store(&g.running, 0);
     pthread_mutex_lock(&g.queue_lock);
-    g.queued_samples = 0;
-    ++g.epoch; g.count = g.head = 0;
+    playback_queue_reset();
     pthread_cond_broadcast(&g.queue_ready);
     pthread_mutex_unlock(&g.queue_lock);
     /* No lifecycle lock across GetFrame/SendFrame worker joins. Other callers
@@ -1677,18 +1754,18 @@ static int acquire(void *context, DeviceBusiness business) {
         g.vision_lock_owned = 0;
         g.stream_sources=0;g.stream_source_generation=0;
         atomic_store(&g.ai_output_ready,0);
+        pthread_mutex_lock(&g.play_lock);
         pthread_mutex_lock(&g.queue_lock);
         /* Bind the sink to the lease before accepting its first packet. */
-        g.generation=generation;++g.epoch;g.count=g.head=g.queued_samples=0;
+        g.generation=generation;playback_queue_reset();
         atomic_store(&g.business, business);
         pthread_mutex_unlock(&g.queue_lock);
         prompt_preempt();
-        if(business>DEVICE_BUSINESS_STREAM)hub_business_boundary(1,&notice);
-        privacy_reset(business,generation);
-        pthread_mutex_lock(&g.play_lock);
         prompt_flush_cancelled();
         playback_clock_reset(business,generation,g.epoch);
         pthread_mutex_unlock(&g.play_lock);
+        if(business>DEVICE_BUSINESS_STREAM)hub_business_boundary(1,&notice);
+        privacy_reset(business,generation);
 #ifdef APP_WITH_UI
         if(business==DEVICE_BUSINESS_VOIP || business==DEVICE_BUSINESS_CALL)
             app_video_reset_fitted(business,generation,
@@ -1726,7 +1803,7 @@ static void release(void *context, DeviceBusiness business) {
             stop_video_hardware();
             pthread_mutex_lock(&g.play_lock);pthread_mutex_lock(&g.queue_lock);
             prompt_flush_cancelled();
-            ++g.epoch;g.count=g.head=g.queued_samples=0;
+            playback_queue_reset();
             if(g.ao_chn)RK_MPI_AO_ClearChnBuf(0,0);
             if(g.decoder)opus_decoder_ctl(g.decoder,OPUS_RESET_STATE);
             playback_clock_reset(DEVICE_BUSINESS_NONE,0,g.epoch);
@@ -2108,6 +2185,8 @@ static int sink_submit(void *context, const DeviceDownlinkFrame *frame) {
     if (atomic_load(&g.business) != frame->business) result = -ECANCELED;
     else if(frame->business==DEVICE_BUSINESS_AI && !atomic_load(&g.ai_output_ready))result=-EAGAIN;
     else if (g.generation && frame->generation != g.generation) result = -ESTALE;
+    else if (frame->business != DEVICE_BUSINESS_AI &&
+             xiaotai_media_expired((uint32_t)now_ms(), frame->received_ms, XIAOTAI_LIVE_RX_MS)) result = -ETIME;
     if(!result && atomic_load(&g.prompt_token)) {
         prompt_preempt();
         /* Keep any RTC packets already accepted during cancellation. */
@@ -2121,17 +2200,15 @@ static int sink_submit(void *context, const DeviceDownlinkFrame *frame) {
         }
         g.count=kept;g.queued_samples=samples;
     }
-    if (!result && (g.count == QUEUE_COUNT || packet_samples > QUEUE_SAMPLES_MAX - g.queued_samples)) {
-        result = -ENOBUFS;
-    }
-    else if(!result) {
+    if (!result) result = playback_admit(frame->business, packet_samples);
+    if (!result) {
         /* Accepted downlink is the playback boundary, even before AO starts. */
         if(!atomic_exchange(&hub.playback_block,1))atomic_fetch_add(&hub.playback_started,1);
         g.generation = frame->generation;
         AudioItem *item = &g.queue[(g.head + g.count) % QUEUE_COUNT];
         item->length = frame->length; item->media = frame->media; item->flags = frame->flags; item->epoch = g.epoch;
         item->timestamp_ms=frame->timestamp_ms; item->generation=frame->generation;
-        item->prompt_token=0;
+        item->prompt_token=0; item->received_ms=frame->received_ms; item->business=frame->business;
         item->samples = packet_samples;
         memcpy(item->data, frame->data, frame->length);
         ++g.count;
@@ -2153,8 +2230,7 @@ static void sink_flush(void *context, DeviceBusiness business, uint64_t generati
     pthread_mutex_lock(&g.play_lock);
     pthread_mutex_lock(&g.queue_lock);
     if (!g.generation || !generation || generation == g.generation) {
-        g.queued_samples = 0;
-        ++g.epoch; g.head = g.count = 0;
+        playback_queue_reset();
         playback_clock_reset(business,g.generation,g.epoch);
         if (g.decoder) opus_decoder_ctl(g.decoder, OPUS_RESET_STATE);
         if (g.ao_chn) RK_MPI_AO_ClearChnBuf(0, 0);
@@ -2179,6 +2255,8 @@ int rv1106_media_install(DeviceAdapterV1 *adapter) {
     if(privacy_result && privacy_result!=-EALREADY)return privacy_result;
     adapter->media_source = (DeviceMediaSourceOps){&g, source_open, has_video, next_audio, next_video, source_close};
     adapter->media_sink = (DeviceMediaSinkOps){&g, sink_enabled, sink_submit, sink_flush};
+    int round_result=device_media_set_ai_round_handler(playback_ai_round);
+    if(round_result)return round_result;
     int prepare_result=device_resource_set_call_audio_preparer(prepare_call_audio);
     if(prepare_result)return prepare_result;
     adapter->resource = (DeviceResourceOps){&g, acquire, release};

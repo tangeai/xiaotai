@@ -14,6 +14,170 @@ def mcu_audio_boards():
          if board.data['platform'] in MCU_PLATFORMS and 'audio' in board.data['capabilities']]
 
 class MediaQueuePolicy(unittest.TestCase):
+ def test_rv1106_live_eviction_deadlines_and_ai_session_gate(self):
+  from test_s3_product_regressions import run_c
+  project = ROOT / "firmware/rk/rv1106/luckfox-pico-ultra-w"
+  media = (project / "src/rv1106_media.c").read_text(encoding="utf-8")
+  # Replay the production sink using PCM. Hold the consumer's packet while
+  # replacing pending packets and advance the local clock independently of PTS.
+  helpers = ("playback_queue_reset", "playback_ai_round", "playback_queue_ready",
+             "playback_pop", "playback_admit")
+  production = "\n".join(function(media, name) for name in helpers if name + "(" in media)
+  item = re.search(r"typedef struct \{\s*unsigned char data\[PAYLOAD_MAX\];.*?\} AudioItem;", media, re.S)[0]
+  run_c(r'''
+#include <assert.h>
+#include <errno.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <string.h>
+#include "device_adapter.h"
+#include "xiaotai_audio_buffer.h"
+#include "xiaotai_media_policy.h"
+enum { RATE=16000, PAYLOAD_MAX=4096, QUEUE_SAMPLES_MAX=10240, QUEUE_COUNT=XIAOTAI_AI_PACKET_CAPACITY };
+enum { TIRTC_AUDIO_ALAW=1, TIRTC_AUDIO_PCM, TIRTC_AUDIO_OPUS,
+       TIRTC_AUDIOSAMPLE_8K16B1C=1, TIRTC_AUDIOSAMPLE_16K16B1C };
+''' + item + r'''
+static struct {
+ pthread_mutex_t queue_lock; pthread_cond_t queue_ready;
+ atomic_uint business, ai_output_ready, playback_error, prompt_token;
+ unsigned head, count, queued_samples; uint64_t epoch, generation;
+ AudioItem queue[QUEUE_COUNT]; xiaotai_audio_buffer_t ai_buffer;
+ uint32_t ai_tail_ms; int ai_round_ended;
+} g={.queue_lock=PTHREAD_MUTEX_INITIALIZER,.queue_ready=PTHREAD_COND_INITIALIZER};
+static struct {atomic_uint playback_block,playback_started;} hub;
+static uint32_t clock_ms;
+static int64_t now_ms(void) { return clock_ms; }
+static void prompt_preempt(void) { assert(0); }
+static int opus_packet_get_nb_samples(const void *p,size_t len,int rate) { return 320; }
+''' + production + function(media, "sink_submit") + r'''
+static int offer(DeviceBusiness business, uint64_t generation, unsigned sequence, unsigned samples, uint32_t rx) {
+ unsigned char data[3840] = {sequence};
+ DeviceDownlinkFrame f={.business=business,.generation=generation,.media=TIRTC_AUDIO_PCM,
+  .flags=TIRTC_AUDIOSAMPLE_16K16B1C,.timestamp_ms=0xffff0000u-sequence,
+  .received_ms=rx,.data=data,.length=samples*2};
+ return sink_submit(NULL, &f);
+}
+int main(void) {
+ DeviceBusiness live[] = {DEVICE_BUSINESS_STREAM,DEVICE_BUSINESS_ROOM,DEVICE_BUSINESS_VOIP,DEVICE_BUSINESS_CALL};
+ for(unsigned b=0;b<sizeof(live)/sizeof(live[0]);++b) {
+  clock_ms=UINT32_MAX-40; g.business=live[b]; g.generation=1; playback_queue_reset();
+  assert(!offer(live[b],1,0,320,clock_ms));
+  AudioItem held=g.queue[g.head]; playback_pop();
+  for(unsigned i=1;i<=12;++i) assert(!offer(live[b],1,i,320,clock_ms));
+  assert(g.count==8 && g.queued_samples==2560 && g.queue[g.head].data[0]==5);
+  assert(held.data[0]==0 && g.queue[(g.head+7)%QUEUE_COUNT].data[0]==12);
+  uint32_t rx=clock_ms; clock_ms+=159;
+  assert(!offer(live[b],1,13,320,rx));
+  ++clock_ms;
+  assert(offer(live[b],1,14,320,rx)==-ETIME);
+  assert(!offer(live[b],1,15,320,clock_ms) && g.count==1);
+  assert(!offer(live[b],1,16,1920,clock_ms) && g.count==2);
+  assert(!offer(live[b],1,17,1920,clock_ms) && g.count==1);
+  uint64_t previous=g.epoch; playback_queue_reset(); g.generation=2;
+  assert(g.epoch!=previous && !g.count && !g.queued_samples);
+  assert(offer(live[b],1,18,320,clock_ms)==-ESTALE && !g.count);
+  assert(!offer(live[b],2,19,320,clock_ms) && playback_queue_ready());
+ }
+ playback_queue_reset(); g.business=DEVICE_BUSINESS_AI; g.generation=3; g.ai_output_ready=1;
+ for(unsigned i=0;i<QUEUE_COUNT;++i) assert(!offer(DEVICE_BUSINESS_AI,3,i,40,clock_ms));
+ assert(offer(DEVICE_BUSINESS_AI,3,99,40,clock_ms)==-ENOBUFS && !g.queue[g.head].data[0]);
+ assert(playback_queue_ready());
+ playback_queue_reset();
+ assert(!offer(DEVICE_BUSINESS_AI,3,1,320,clock_ms) && !playback_queue_ready());
+ clock_ms+=399; assert(!playback_queue_ready()); ++clock_ms; assert(playback_queue_ready());
+ playback_queue_reset(); g.generation=4;
+ for(unsigned i=0;i<9;++i) assert(!offer(DEVICE_BUSINESS_AI,4,i,320,clock_ms));
+ playback_ai_round(3,1); assert(!playback_queue_ready());
+ assert(!offer(DEVICE_BUSINESS_AI,4,9,320,clock_ms) && playback_queue_ready());
+ playback_queue_reset(); assert(!offer(DEVICE_BUSINESS_AI,4,1,320,clock_ms));
+ playback_ai_round(4,1); assert(playback_queue_ready()); playback_pop();
+ playback_ai_round(4,0); assert(!offer(DEVICE_BUSINESS_AI,4,1,320,clock_ms) && !playback_queue_ready());
+}
+''', include_dirs=[project / "vendor/device-core/src", ROOT / "platforms/common/include"], libraries=["pthread"])
+
+ def test_rv1106_room_ingress_holds_latest_eight_before_sink(self):
+  from test_s3_product_regressions import run_c
+  project = ROOT / "firmware/rk/rv1106/luckfox-pico-ultra-w"
+  room = (project / "vendor/device-core/src/tirtc_room.c").read_text(encoding="utf-8")
+  run_c(r'''
+#include <assert.h>
+#include <pthread.h>
+#include <string.h>
+#include "xiaotai_media_policy.h"
+enum {ROOM_QUEUE=32};
+typedef void *tirtc_conn_t;
+typedef struct {unsigned length, stream_id, media, flags, ts;} TIRTCFRAMEINFO;
+typedef struct {uint64_t generation; uint32_t received_ms; tirtc_conn_t conn;
+ TIRTCFRAMEINFO frame; unsigned char data[8192];} RoomAudio;
+typedef struct {unsigned media, flags;} Format;
+static Format fmt={1,1};
+typedef struct {pthread_mutex_t queue_lock; int foreground,closing,terminal_mode;
+ unsigned generation, terminal_generation, audio_head,audio_count; tirtc_conn_t terminal_conn;
+ RoomAudio audio_queue[ROOM_QUEUE]; Format *down;} RoomState;
+static RoomState state={.foreground=1,.generation=1,.terminal_generation=1,.terminal_conn=(void*)1,
+ .queue_lock=PTHREAD_MUTEX_INITIALIZER,.down=&fmt}, *s_room=&state;
+static uint32_t tick;
+static int64_t now_ms(void) {return tick;}
+''' + function(room,"audio_cb") + r'''
+int main(void) {
+ unsigned char byte=42;
+ TIRTCFRAMEINFO f={.length=1,.stream_id=1,.media=1,.flags=1};
+ for(unsigned i=0;i<12;++i) {f.ts=i;tick=500+i; audio_cb((void*)1,&f,&byte);}
+ assert(state.audio_count==8 && state.audio_queue[state.audio_head].frame.ts==4);
+ audio_cb((void*)2,&f,&byte);
+ RoomAudio oldest=state.audio_queue[state.audio_head];
+ assert(oldest.frame.ts==4 && oldest.received_ms==504);
+}
+''', include_dirs=[ROOT/"platforms/common/include"], libraries=["pthread"])
+  worker = function(room,"media_worker")
+  self.assertIn(".received_ms = audio.received_ms", worker)
+  self.assertIn(".generation = business_generation", worker)
+
+ def test_rv1106_expiry_at_the_hardware_submission_boundary(self):
+  from test_s3_product_regressions import run_c
+  project = ROOT / "firmware/rk/rv1106/luckfox-pico-ultra-w"
+  media = (project / "src/rv1106_media.c").read_text(encoding="utf-8")
+  run_c(r'''
+#include <assert.h>
+#include <errno.h>
+#include <stddef.h>
+#include <stdatomic.h>
+#include "xiaotai_media_policy.h"
+typedef void *MB_BLK;
+typedef uint64_t RK_U64;
+typedef struct {MB_BLK pMbBlk; unsigned u32Len,enBitWidth,enSoundMode; RK_U64 u64TimeStamp;} AUDIO_FRAME_S;
+enum {AUDIO_BIT_WIDTH_16=16,AUDIO_SOUND_MODE_STEREO=2,RK_ERR_AO_BUF_FULL=-100,RK_ERR_AO_BUSY=-101};
+#define CHECK_RK(expr) assert(!(expr))
+static struct {atomic_uint business;} g;
+static int16_t stereo[640];
+static uint32_t clock_ms, alloc_delay;
+static unsigned releases,writes;
+static int last_wait, ao_status;
+static int64_t now_ms(void) {return clock_ms;}
+static int RK_MPI_SYS_MmzAlloc(MB_BLK *b,void *x,void *y,unsigned size) {
+ *b=stereo; clock_ms+=alloc_delay; return 0;
+}
+static void *RK_MPI_MB_Handle2VirAddr(MB_BLK b) {return b;}
+static void RK_MPI_MB_ReleaseMB(MB_BLK b) {assert(b==stereo); ++releases;}
+static void pack_ao_stereo(int16_t *dst,const int16_t *src,unsigned n,unsigned business) {}
+static int RK_MPI_AO_SendFrame(int x,int y,const AUDIO_FRAME_S *f,int timeout) {last_wait=timeout;++writes;return ao_status;}
+''' + function(media,"ao_send") + r'''
+int main(void) {
+ int16_t pcm[320]={0}; clock_ms=UINT32_MAX-40; uint32_t rx=clock_ms; alloc_delay=159;
+ assert(!ao_send(pcm,320,1,rx) && writes==1 && last_wait==0);
+ alloc_delay=1; assert(ao_send(pcm,320,1,rx)==-ETIME && writes==1);
+ assert(!ao_send(pcm,320,0,rx) && writes==2 && releases==3 && last_wait==100);
+ assert(!ao_send(pcm,320,1,clock_ms) && writes==3 && releases==4 && last_wait==100);
+ ao_status=RK_ERR_AO_BUSY; rx=clock_ms; alloc_delay=120;
+ assert(ao_send(pcm,320,1,rx)==-EAGAIN && last_wait==39);
+ ao_status=RK_ERR_AO_BUF_FULL; assert(ao_send(pcm,320,1,clock_ms)==-EAGAIN);
+ ao_status=-ETIMEDOUT; assert(ao_send(pcm,320,1,clock_ms)==-EAGAIN);
+ assert(ao_send(pcm,320,0,clock_ms)==-EIO && last_wait==100);
+ ao_status=-200; assert(ao_send(pcm,320,1,clock_ms)==-EIO);
+ ao_status=0; assert(!ao_send(pcm,320,1,clock_ms));
+}
+''', include_dirs=[ROOT/"platforms/common/include"])
+
  def test_gc0308_wechat_qvga_scales_the_full_sensor_window(self):
   patch_name = 'bk-avdk-gc0308-qvga-full-frame.patch'
   tools = ROOT / 'platforms/beken/tools'

@@ -115,6 +115,7 @@ typedef struct {
     uint32_t timestamp_ms;
     const void *data;
     size_t length;
+    uint32_t received_ms; /* Local monotonic ingress, including any transport-side queue. */
 } DeviceDownlinkFrame;
 
 typedef struct {
@@ -260,6 +261,10 @@ int device_media_sink_submit(DeviceBusiness business, int video,
                              uint8_t stream_id, uint8_t media, uint8_t flags,
                              uint32_t timestamp_ms,
                              const void *data, size_t length);
+int device_media_sink_submit_frame(const DeviceDownlinkFrame *frame);
+typedef void (*DeviceAiRoundHandler)(uint64_t generation, int ended);
+int device_media_set_ai_round_handler(DeviceAiRoundHandler handler);
+void device_media_ai_round(uint64_t generation, int ended);
 int device_media_sink_is_enabled(DeviceBusiness business, int video);
 void device_media_sink_flush(DeviceBusiness business, uint64_t generation);
 

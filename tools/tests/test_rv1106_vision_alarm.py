@@ -81,6 +81,56 @@ int main(void)
 }
 ''', include_dirs=[PROJECT / "include"], sources=[PROJECT / "src/services/vision_alarm.c"])
 
+    def test_ringback_rechecks_the_product_ticket_after_dispatch(self):
+        model = (PROJECT / "src/services/app_model.c").read_text(encoding="utf-8")
+        predicates = ("vision_ticket_matches_locked", "vision_contact_allowed_locked",
+                      "device_product_vision_alarm_ring_allowed")
+        run_c(r"""
+#include "vision_alarm.h"
+#include <assert.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+static struct {
+    pthread_mutex_t lock;
+    VisionAlarm vision_alarm;
+    atomic_int binding_invalid,stop;
+    int contacts_blocked;
+    uint64_t vision_owner_epoch;
+    struct { int online,bound; uint64_t contact_owner_epoch; } state;
+    char vision_contact_id[64];
+} model = {.lock=PTHREAD_MUTEX_INITIALIZER, .state={1,1,4},
+           .vision_owner_epoch=4,.vision_contact_id="chosen"};
+static int vision_contact_locked(const char *id) { return !strcmp(id, "chosen"); }
+""" + "\n".join(function(model, name) for name in predicates) + r"""
+int main(void) {
+    VisionAlarm *alarm = &model.vision_alarm;
+    vision_alarm_arm(alarm, 100);
+    assert(vision_alarm_observe(alarm, 200, 200, VISION_ALARM_FIRE, VISION_ALARM_FIRE) == 1);
+    assert(!device_product_vision_alarm_ring_allowed("chosen","1"));
+    alarm->claimed = 1;
+    assert(device_product_vision_alarm_ring_allowed("chosen","1"));
+    vision_alarm_finish(alarm, 1, VISION_ALARM_REQUESTED);
+    assert(device_product_vision_alarm_ring_allowed("chosen","1"));
+    ++model.state.contact_owner_epoch;
+    assert(!device_product_vision_alarm_ring_allowed("chosen","1"));
+    --model.state.contact_owner_epoch;
+    vision_alarm_disarm(alarm);
+    assert(!device_product_vision_alarm_ring_allowed("chosen","1"));
+    vision_alarm_arm(alarm, 300);
+    assert(!device_product_vision_alarm_ring_allowed("chosen","1"));
+    assert(vision_alarm_observe(alarm, 400, 400, VISION_ALARM_FIRE, VISION_ALARM_FIRE) == 2);
+    alarm->claimed = 1;
+    assert(!device_product_vision_alarm_ring_allowed("chosen","1"));
+    assert(!device_product_vision_alarm_ring_allowed("other","2"));
+    assert(device_product_vision_alarm_ring_allowed("chosen","2"));
+    return 0;
+}
+""", include_dirs=[PROJECT / "include"], sources=[PROJECT / "src/services/vision_alarm.c"],
+              libraries=["pthread"])
+
     def test_dispatch_checks_before_outbound_request(self):
         core = PROJECT / "vendor/device-core/src"
         source = (core / "main.c").read_text(encoding="utf-8")
@@ -167,12 +217,13 @@ static void session_arbiter_finish_lease(SessionArbiter *arbiter, const SessionL
     ++ended;
 }
 
-static int voip_do_outgoing_alarm_call(void *unused, const cJSON *contact)
+static int voip_do_outgoing_alarm_call(void *unused, const cJSON *contact, const char *ticket)
 {
+    assert(!strcmp(ticket, "7"));
     (void)unused;
     assert(contact);
     ++requests;
-    return failed;
+    return failed ? -EIO : 0;
 }
 
 ''' + admission + function(source, "_claim_vision_alarm") +
@@ -180,7 +231,7 @@ static int voip_do_outgoing_alarm_call(void *unused, const cJSON *contact)
 int main(void)
 {
     DeviceRuntime runtime = {0};
-    const DeviceProductAction action = {.type = DEVICE_ACTION_VISION_ALARM, .target = "selected"};
+    const DeviceProductAction action = {.type = DEVICE_ACTION_VISION_ALARM, .target = "selected", .reason="7"};
     busy = 1;
     _handle_vision_alarm(&runtime, &action);
     assert(outcome == -EBUSY && !reserves && !requests);

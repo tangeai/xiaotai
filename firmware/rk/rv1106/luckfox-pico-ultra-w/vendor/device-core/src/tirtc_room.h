@@ -10,6 +10,7 @@ void room_shutdown(RoomState *room);
 /* Destroy only after tirtc_runtime_stop has drained SDK callbacks. */
 void room_destroy(RoomState *room);
 void room_sync(RoomState *room);
+void room_notify_closed(RoomState *room,const char *room_id,int64_t version);
 int room_command(RoomState *room, const char *line);
 /* User assignment actions are checked even while the RTC lease is paused.
  * Use action_generation and room_code from the same observed snapshot.
@@ -18,7 +19,7 @@ int room_command_checked(RoomState *room, const char *line,
                          uint64_t action_generation,const char *room_code);
 /* Headless default is foreground=1. GUI hide/show only changes local intent;
  * the control worker stops/recovers media without leaving cloud membership. */
-int room_set_foreground(RoomState *room,int foreground);
+int room_set_foreground(RoomState *room,int foreground,int page_entered);
 void room_ptt(RoomState *room, int pressed);
 uint64_t room_action_generation(RoomState *room);
 int room_ptt_checked(RoomState *room,uint64_t action_generation,int pressed);

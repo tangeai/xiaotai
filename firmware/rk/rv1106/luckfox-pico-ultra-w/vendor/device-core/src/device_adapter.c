@@ -12,6 +12,7 @@ static DeviceAdapterV1 s_adapter;
 static int s_installed;
 static uint64_t s_generations[DEVICE_BUSINESS_ROOM + 1];
 static DeviceCallAudioPrepare s_call_audio_prepare;
+static DeviceAiRoundHandler s_ai_round_handler;
 static DeviceMediaPrivacyOps s_privacy;
 int device_media_privacy_install(const DeviceMediaPrivacyOps *ops) {
     if(!ops || !ops->begin || !ops->end)return -EINVAL;
@@ -211,9 +212,7 @@ int device_media_sink_submit(DeviceBusiness business, int video,
                              uint8_t stream_id, uint8_t media, uint8_t flags,
                              uint32_t timestamp_ms,
                              const void *data, size_t length) {
-    DeviceAdapterV1 adapter = _adapter_snapshot();
-    if (!adapter.media_sink.submit) return DEVICE_ADAPTER_NOT_HANDLED;
-    if (!data || length == 0) return -1;
+    uint32_t received_ms = (uint32_t)device_platform_monotonic_ms();
     DeviceDownlinkFrame frame = {
         .business = business,
         .generation = device_adapter_session_generation(business),
@@ -222,10 +221,34 @@ int device_media_sink_submit(DeviceBusiness business, int video,
         .media = media,
         .flags = flags,
         .timestamp_ms = timestamp_ms,
+        .received_ms = received_ms,
         .data = data,
         .length = length,
     };
-    return adapter.media_sink.submit(adapter.media_sink.context, &frame);
+    return device_media_sink_submit_frame(&frame);
+}
+
+int device_media_sink_submit_frame(const DeviceDownlinkFrame *frame) {
+    DeviceAdapterV1 adapter = _adapter_snapshot();
+    if (!adapter.media_sink.submit) return DEVICE_ADAPTER_NOT_HANDLED;
+    if (!frame || !frame->data || !frame->length) return -EINVAL;
+    return adapter.media_sink.submit(adapter.media_sink.context, frame);
+}
+
+int device_media_set_ai_round_handler(DeviceAiRoundHandler handler) {
+    if (!handler) return -EINVAL;
+    pthread_rwlock_wrlock(&s_adapter_lock);
+    int result = s_ai_round_handler && s_ai_round_handler != handler ? -EALREADY : 0;
+    if (!result) s_ai_round_handler = handler;
+    pthread_rwlock_unlock(&s_adapter_lock);
+    return result;
+}
+
+void device_media_ai_round(uint64_t generation, int ended) {
+    pthread_rwlock_rdlock(&s_adapter_lock);
+    DeviceAiRoundHandler handler = s_ai_round_handler;
+    pthread_rwlock_unlock(&s_adapter_lock);
+    if (handler) handler(generation, ended);
 }
 
 int device_media_sink_is_enabled(DeviceBusiness business, int video) {

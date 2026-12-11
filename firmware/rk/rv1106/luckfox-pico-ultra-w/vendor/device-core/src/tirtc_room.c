@@ -15,6 +15,8 @@
 #include <string.h>
 
 #define ROOM_CMD 0x2200u
+#include "xiaotai_media_policy.h"
+
 #define ROOM_QUEUE 32
 #define ROOM_JSON_CAP 32768
 #define ROOM_OWNER_TERMINAL 1
@@ -33,6 +35,7 @@ typedef struct {
     uint64_t generation;
     tirtc_conn_t conn;
     TIRTCFRAMEINFO frame;
+    uint32_t received_ms;
     unsigned char data[8192];
 } RoomAudio;
 struct RoomState {
@@ -45,7 +48,9 @@ struct RoomState {
     DeviceObservedRoomOperation operation;
     int pending, operation_error;
     char operation_message[160];
-    int assignment_error;
+    int assignment_error, assignment_requested;
+    char closed_room_id[65];
+    int64_t closed_assignment_version;
     char assignment_message[160];
     int connect_error, presence_error;
     char connect_message[160], presence_message[160];
@@ -72,7 +77,7 @@ struct RoomState {
     SessionLease lease;
     RoomEvent queue[ROOM_QUEUE];
     unsigned head, count;
-    RoomAudio audio_queue[ROOM_QUEUE];
+    RoomAudio audio_queue[XIAOTAI_LIVE_RX_SLOTS];
     unsigned audio_head, audio_count;
     _Atomic int closing;
     cJSON *members;
@@ -180,7 +185,7 @@ static void publish_snapshot(RoomState *r) {
     const char *status="尚未加入房间";
     if(s.pending){s.phase=DEVICE_OBS_ROOM_PENDING;status="正在处理房间请求";}
     else if(s.error_code){s.phase=DEVICE_OBS_ROOM_ERROR;status="房间操作未完成";}
-    else if(r->sync_pending){s.phase=DEVICE_OBS_ROOM_CONNECTING;status="正在确认房间状态";}
+    else if(r->sync_pending){s.phase=DEVICE_OBS_ROOM_CONNECTING;status="等待分配通知，可重新打开多人对讲页确认";}
     else if(!s.assigned){s.phase=DEVICE_OBS_ROOM_IDLE;}
     else if(!s.foreground || r->pause_pending || r->suspended) {
         s.phase=DEVICE_OBS_ROOM_PAUSED;
@@ -536,9 +541,16 @@ static void audio_cb(tirtc_conn_t conn, const TIRTCFRAMEINFO *frame, void *data)
         frame->stream_id != 1 || frame->media != r->down->media ||
         frame->flags != r->down->flags)
         return;
+    uint32_t received_ms = (uint32_t)now_ms();
     pthread_mutex_lock(&r->queue_lock);
-    if (!r->closing && r->foreground && r->audio_count < ROOM_QUEUE) {
-        RoomAudio *audio = &r->audio_queue[(r->audio_head + r->audio_count) % ROOM_QUEUE];
+    if (!r->closing && r->foreground && conn && conn == r->terminal_conn &&
+        r->generation == r->terminal_generation && !r->terminal_mode) {
+        if (r->audio_count == XIAOTAI_LIVE_RX_SLOTS) {
+            r->audio_head = (r->audio_head + 1) % XIAOTAI_LIVE_RX_SLOTS;
+            --r->audio_count;
+        }
+        RoomAudio *audio = &r->audio_queue[(r->audio_head + r->audio_count) % XIAOTAI_LIVE_RX_SLOTS];
+        audio->received_ms = received_ms;
         audio->generation = r->generation;
         audio->conn = conn;
         audio->frame = *frame;
@@ -597,6 +609,24 @@ static int matches_room(RoomState *r, const char *id) {
     return 0;
 }
 
+/* Assignment versions are ordered per device. Retain the newest close across
+ * an in-flight assignment read so an older snapshot cannot revive the room. */
+static void record_room_close_locked(RoomState *r,const char *id,int64_t version) {
+    if(version>0 && version>=r->closed_assignment_version && id && id[0] &&
+       strlen(id)<sizeof(r->closed_room_id)) {
+        str_copy(r->closed_room_id,sizeof(r->closed_room_id),id);
+        r->closed_assignment_version=version;
+    }
+}
+static int room_closed_locked(RoomState *r,const char *id,int64_t version) {
+    return id[0] && r->closed_assignment_version>=version && !strcmp(id,r->closed_room_id);
+}
+void room_notify_closed(RoomState *r,const char *id,int64_t version) {
+    if(!r)return;
+    pthread_mutex_lock(&r->lock);
+    record_room_close_locked(r,id,version);
+    pthread_mutex_unlock(&r->lock);
+}
 static int signal_locked(RoomState *r, const cJSON *msg) {
     if (strcmp(string_field(msg, "jsonrpc"), "2.0") != 0)
         return 0;
@@ -639,8 +669,8 @@ static int signal_locked(RoomState *r, const cJSON *msg) {
     if (!matches_room(r, room_id))
         return 0;
     if (strcmp(method, "room_closed") == 0) {
-        connection_failure_locked(r,"room_closed",-ECONNRESET,"房间已被关闭");
-        return -1;
+        record_room_close_locked(r,r->room_id,r->version);
+        return 0;
     }
     if (strcmp(method, "room_snapshot") == 0) {
         const cJSON *members = cJSON_GetObjectItemCaseSensitive(params, "participants");
@@ -807,7 +837,7 @@ static int perform_operation(RoomState *r,const RoomEvent *event) {
         }
     }
     operation_result(r,event->generation,error.code?&error:NULL);
-    room_sync(r);return 0;
+    return 0;
 }
 typedef struct { RoomState *room;const RoomEvent *event;int left; } ScopedRoomLeave;
 static int scoped_leave_action(void *opaque) {
@@ -828,7 +858,7 @@ static int scoped_leave_action(void *opaque) {
     r->operation=DEVICE_OBS_ROOM_OP_LEAVE;r->operation_error=rc?error.code:0;
     room_text(r->operation_message,sizeof(r->operation_message),rc?error.message:"");
     pthread_mutex_unlock(&r->lock);
-    room_sync(r);return 0;
+    return 0;
 }
 static int process_event(RoomState *r, RoomEvent *event) {
     if(event->type==6) {
@@ -913,8 +943,8 @@ static int connect_action(void *ctx) {
     RoomConnect *connect = ctx;
     RoomState *r = connect->room;
     pthread_mutex_lock(&r->lock);
-    if(!r->foreground || r->pause_pending || r->closed ||
-       r->view_generation!=connect->view_generation) {
+    if(!r->foreground || r->pause_pending || r->closed || r->assignment_requested ||
+       room_closed_locked(r,r->room_id,r->version) || r->view_generation!=connect->view_generation) {
         pthread_mutex_unlock(&r->lock);return -ECANCELED;
     }
     uint64_t gen = ++r->generation;
@@ -928,10 +958,7 @@ static int connect_action(void *ctx) {
     }
     return rc;
 }
-static int reconcile(RoomState *r) {
-    /* Do not overwrite the cancelled session with a new token request while
-     * its reservation may still be live. Failure uses normal worker backoff. */
-    if(release_cancelled_reservation(r))return -1;
+static int read_assignment(RoomState *r) {
     RoomRequestError error={0};
     cJSON *a = request_ex(r,"assignment",NULL,&error);
     if (!a) {
@@ -940,7 +967,7 @@ static int reconcile(RoomState *r) {
         room_text(r->assignment_message,sizeof(r->assignment_message),error.message);
         if(r->sync_pending) {
             r->operation_error=error.code;
-            room_text(r->operation_message,sizeof(r->operation_message),"房间请求已受理，但状态尚未同步，请刷新");
+            room_text(r->operation_message,sizeof(r->operation_message),"房间请求已受理，请重新打开多人对讲页确认");
         }
         pthread_mutex_unlock(&r->lock);
         return -1;
@@ -957,6 +984,7 @@ static int reconcile(RoomState *r) {
         return -1;
     }
     pthread_mutex_lock(&r->lock);
+    if(desired && room_closed_locked(r,id,version))desired=0;
     int changed = version != r->version || desired!=r->assigned ||
         (desired && (strcmp(id,r->room_id) || strcmp(code,r->room_code)));
     pthread_mutex_unlock(&r->lock);
@@ -978,19 +1006,46 @@ static int reconcile(RoomState *r) {
         r->sync_pending=0;r->operation_error=0;r->operation_message[0]=0;
         if(!desired && r->operation!=DEVICE_OBS_ROOM_OP_LEAVE) {
             r->operation_error=-EAGAIN;
-            room_text(r->operation_message,sizeof(r->operation_message),"尚未查到加入状态，请刷新后重试");
+            room_text(r->operation_message,sizeof(r->operation_message),"尚未查到加入状态，请重新打开多人对讲页");
         }
     }
     if(!desired && r->operation==DEVICE_OBS_ROOM_OP_LEAVE) {
         r->operation_error=0;r->operation_message[0]=0;
     }
     r->version = version;
-    int active = r->active;
-    int foreground=r->foreground && !r->pause_pending;
-    uint64_t view_generation=r->view_generation;
     pthread_mutex_unlock(&r->lock);
     cJSON_Delete(a);
-    if (!desired || active || !foreground)
+    return 0;
+}
+static void refresh_requested_assignment(RoomState *r) {
+    pthread_mutex_lock(&r->lock);
+    int requested=r->assignment_requested;
+    r->assignment_requested=0;
+    pthread_mutex_unlock(&r->lock);
+    if(requested)read_assignment(r);
+}
+static void apply_room_close(RoomState *r) {
+    pthread_mutex_lock(&r->lock);
+    int closed=r->assigned && room_closed_locked(r,r->room_id,r->version);
+    pthread_mutex_unlock(&r->lock);
+    if(!closed)return;
+    clear_assignment_after_leave(r);
+    pthread_mutex_lock(&r->lock);
+    r->action_generation=next_action_generation();
+    r->connect_error=-ECONNRESET;
+    room_text(r->connect_message,sizeof(r->connect_message),"房间已关闭");
+    pthread_mutex_unlock(&r->lock);
+}
+static int reconcile(RoomState *r) {
+    /* A cancelled token reservation is released even after the view closes. */
+    if(release_cancelled_reservation(r))return -1;
+    pthread_mutex_lock(&r->lock);
+    int wanted=r->assigned && !r->active && r->foreground && !r->pause_pending &&
+        !r->assignment_error && !r->assignment_requested && !r->sync_pending &&
+        !room_closed_locked(r,r->room_id,r->version);
+    uint64_t view_generation=r->view_generation;
+    pthread_mutex_unlock(&r->lock);
+    if (!wanted)
         return 0;
     if (!audio_format_ai_codec(r->up) || !audio_format_ai_codec(r->down))
         return -1;
@@ -1026,7 +1081,8 @@ static int reconcile(RoomState *r) {
         return -1;
     }
     pthread_mutex_lock(&r->lock);
-    int wanted=r->foreground && !r->pause_pending && r->view_generation==view_generation;
+    wanted=r->foreground && !r->pause_pending && r->view_generation==view_generation &&
+        !r->assignment_requested && !room_closed_locked(r,r->room_id,r->version);
     pthread_mutex_unlock(&r->lock);
     if(!wanted) {
         /* p is the exact room/version/session used to reserve this token,
@@ -1070,7 +1126,7 @@ static void *media_worker(void *ctx) {
         int have_audio = r->audio_count > 0;
         if (have_audio) {
             audio = r->audio_queue[r->audio_head];
-            r->audio_head = (r->audio_head + 1) % ROOM_QUEUE;
+            r->audio_head = (r->audio_head + 1) % XIAOTAI_LIVE_RX_SLOTS;
             r->audio_count--;
         }
         pthread_mutex_unlock(&r->queue_lock);
@@ -1084,10 +1140,15 @@ static void *media_worker(void *ctx) {
         uint64_t business_generation = r->media_generation;
         tirtc_conn_t source_connection = r->conn;
         pthread_mutex_unlock(&r->lock);
-        if (current)
-            device_media_sink_submit(DEVICE_BUSINESS_ROOM, 0, audio.frame.stream_id,
-                                     audio.frame.media, audio.frame.flags, audio.frame.ts,
-                                     audio.data, audio.frame.length);
+        if (current && !xiaotai_media_expired((uint32_t)now_ms(), audio.received_ms, XIAOTAI_LIVE_RX_MS)) {
+            DeviceDownlinkFrame frame = {
+                .business = DEVICE_BUSINESS_ROOM, .generation = business_generation,
+                .stream_id = audio.frame.stream_id, .media = audio.frame.media,
+                .flags = audio.frame.flags, .timestamp_ms = audio.frame.ts,
+                .data = audio.data, .length = audio.frame.length, .received_ms = audio.received_ms
+            };
+            device_media_sink_submit_frame(&frame);
+        }
         if (speaking) {
             if (!r->source_open) {
                 DeviceMediaSourceConfig cfg = {.audio_locator = r->audio,
@@ -1199,6 +1260,7 @@ static void *control_worker(void *ctx) {
         publish_snapshot(r);
         if(has_event)sdk_callback_wait_idle(&s_guard);
         int rc=has_event?process_event(r,event):0;
+        apply_room_close(r);
         pthread_mutex_lock(&r->lock);
         int64_t now=now_ms();
         int terminal=terminal_mode_locked(r);
@@ -1229,6 +1291,7 @@ static void *control_worker(void *ctx) {
             }
             cJSON_Delete(data);
         }
+        refresh_requested_assignment(r);
         if(!rc && synchronization_due(r,wake,now,next_sync,retry_not_before,retry_wake_serial)) {
             retry_not_before=0;
             rc=reconcile(r);
@@ -1259,7 +1322,7 @@ RoomState *room_create(const char *server, const char *device, const char *beare
         return NULL;
     r->action_generation=next_action_generation();
     if(!r->action_generation){free(r);return NULL;}
-    r->foreground=1;r->member_total=-1;r->view_generation=1;
+    r->member_total=-1;r->view_generation=1;
     r->up = audio_format_find(up);
     r->down = audio_format_find(down);
     if (!r->up || !r->down) {
@@ -1303,6 +1366,7 @@ void room_sync(RoomState *r) {
     if (!r)
         return;
     pthread_mutex_lock(&r->lock);
+    r->assignment_requested=1;
     r->wake = 1;++r->wake_serial;
     pthread_mutex_unlock(&r->lock);
 }
@@ -1348,11 +1412,14 @@ int room_is_connected(RoomState *r) {
         r->foreground && !r->pause_pending;
     pthread_mutex_unlock(&r->lock);return connected;
 }
-int room_set_foreground(RoomState *r,int foreground) {
+int room_set_foreground(RoomState *r,int foreground,int page_entered) {
     if(!r)return -EINVAL;
     foreground=!!foreground;
     pthread_mutex_lock(&r->lock);
     if(r->closed || r->closing){pthread_mutex_unlock(&r->lock);return -ESHUTDOWN;}
+    /* Runtime/MQTT restoration carries visibility only. An explicit revisit
+     * can be coalesced with a rapid page exit by the UI action queue. */
+    if(foreground && page_entered)r->assignment_requested=1;
     if(r->foreground!=foreground) {
         r->foreground=foreground;++r->view_generation;
         r->action_generation=next_action_generation();
@@ -1449,8 +1516,9 @@ int room_command(RoomState *r, const char *line) {
         room_ptt(r, 1);
     else if (strcmp(line, "room ptt up") == 0)
         room_ptt(r, 0);
-    else if(!strcmp(line,"room view on"))rc=room_set_foreground(r,1);
-    else if(!strcmp(line,"room view off"))rc=room_set_foreground(r,0);
+    else if(!strcmp(line,"room view on"))rc=room_set_foreground(r,1,1);
+    else if(!strcmp(line,"room view restore"))rc=room_set_foreground(r,1,0);
+    else if(!strcmp(line,"room view off"))rc=room_set_foreground(r,0,0);
     else if(!strcmp(line,"room refresh"))rc=refresh_room(r);
     else if (strcmp(line, "room status") == 0) {
         pthread_mutex_lock(&r->lock);

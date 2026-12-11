@@ -19,6 +19,7 @@ class Rv1106RetryLogTest(unittest.TestCase):
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <errno.h>
 
 enum { SAMPLES=320, RATE=16000 };
 static struct {
@@ -29,13 +30,13 @@ static unsigned delivered, warnings;
 static int64_t clock_ms;
 
 static int64_t now_ms(void) { return clock_ms; }
-static int ao_send(const int16_t *pcm, unsigned count) {
+static int ao_send(const int16_t *pcm, unsigned count, int live, uint32_t rx) {
     assert(pcm && count == SAMPLES);
     return 0;
 }
 static void playback_clock_delivered(unsigned business, uint64_t generation,
-                                      uint64_t epoch, uint32_t time) {
-    assert(!business && !generation && !epoch && time == 20);
+                                      uint64_t epoch, uint32_t time, unsigned samples) {
+    assert(!business && !generation && !epoch && time == 20 && samples == SAMPLES);
     ++delivered;
 }
 static void warn(FILE *file, const char *format, ...) {
@@ -44,7 +45,8 @@ static void warn(FILE *file, const char *format, ...) {
 }
 
 int main(void) {
-    struct {unsigned prompt_token, generation, epoch, timestamp_ms;} item = {0};
+    struct {unsigned prompt_token, generation, epoch, timestamp_ms, business, received_ms;} item = {0};
+    int live = 1;
     int16_t pcm[SAMPLES] = {0};
     const int inputs[] = {320, -1, 320, -3, -1, 320, -3};
     const int64_t times[] = {0, 0, 20, 40, 4999, 4999, 5000};

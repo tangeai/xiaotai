@@ -23,9 +23,6 @@ void voip_destroy(VoipState *vs);
 void voip_set_auth_list(VoipState *vs, cJSON *auth_list);
 typedef void (*voip_session_end_cb)(void *user);
 void voip_set_session_end_callback(VoipState *vs, voip_session_end_cb cb, void *user);
-void voip_set_recovered_start_callback(VoipState *vs,
-                                       int (*callback)(void *user),
-                                       void *user);
 void voip_configure_video(VoipState *vs, const char *video_path);
 int  voip_configure_media(VoipState *vs, const char *audio_path,
                           const char *audio_format, const char *video_path,
@@ -72,7 +69,7 @@ int  voip_do_outgoing_call(VoipState *vs, const cJSON *caller);
 int  voip_do_outgoing_call_ex(VoipState *vs, const cJSON *caller,
                               const char *call_type);
 /* An alarm dials video and preserves the ringing window through early WHIP. */
-int  voip_do_outgoing_alarm_call(VoipState *vs, const cJSON *caller);
+int  voip_do_outgoing_alarm_call(VoipState *vs, const cJSON *caller, const char *ticket);
 int  voip_accept_pending(VoipState *vs);
 int  voip_reject_pending(VoipState *vs);
 int voip_pending_ticket(VoipState *vs,uint64_t *generation,char *room,size_t capacity);
