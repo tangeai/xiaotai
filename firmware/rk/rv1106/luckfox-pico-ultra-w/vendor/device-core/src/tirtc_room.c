@@ -770,18 +770,20 @@ static void operation_result(RoomState *r,uint64_t generation,const RoomRequestE
     }
     pthread_mutex_unlock(&r->lock);
 }
-static void clear_assignment_after_leave(RoomState *r,int64_t version) {
+static int clear_assignment_after_leave(RoomState *r,int64_t version) {
     finish(r);
     pthread_mutex_lock(&r->lock);
     r->assigned=r->sync_pending=r->suspended=r->recovering=0;
     r->version=version;
     r->assignment_confirmed=1;
-    if(version>=r->minimum_assignment_version){r->assignment_error=0;r->assignment_message[0]=0;}
+    int current=version>=r->minimum_assignment_version;
+    if(current){r->assignment_error=0;r->assignment_message[0]=0;}
     r->room_id[0]=r->room_code[0]=r->session_id[0]=0;
     r->ptt=0;r->ptt_deadline=0;
     r->connect_error=r->presence_error=0;r->connect_message[0]=r->presence_message[0]=0;
     cJSON_Delete(r->members);r->members=NULL;r->member_total=-1;
     pthread_mutex_unlock(&r->lock);
+    return current;
 }
 /* The server accepts {} as an unconditional leave. Only release the
  * relationship the device actually observed, including during a room switch. */
@@ -825,10 +827,16 @@ static int64_t request_leave_assignment(RoomState *r,RoomRequestError *error) {
     }
     return left_version;
 }
-static int leave_assignment(RoomState *r,RoomRequestError *error) {
+static int leave_assignment(RoomState *r,RoomRequestError *error,int switching) {
     int64_t version=request_leave_assignment(r,error);
     if(version<0)return -1;
-    clear_assignment_after_leave(r,version);return 0;
+    /* A newer notice during RTC teardown supersedes the pending switch. */
+    if(!clear_assignment_after_leave(r,version) && switching) {
+        error->code=-ESTALE;
+        room_text(error->message,sizeof(error->message),"房间已变化，请重新打开多人对讲页确认");
+        return -1;
+    }
+    return 0;
 }
 static void record_join_result(RoomState *r,const cJSON *data,RoomRequestError *error) {
     int64_t version=device_protocol_assignment_version(data);
@@ -874,7 +882,7 @@ static int perform_operation(RoomState *r,const RoomEvent *event) {
     RoomRequestError error={0};
     int left=0;
     if(op.kind==DEVICE_OBS_ROOM_OP_LEAVE || (op.kind==DEVICE_OBS_ROOM_OP_SWITCH && assigned)) {
-        if(leave_assignment(r,&error)) {
+        if(leave_assignment(r,&error,op.kind==DEVICE_OBS_ROOM_OP_SWITCH)) {
             operation_result(r,event->generation,&error);return 0;
         }
         left=1;

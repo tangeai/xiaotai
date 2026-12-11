@@ -354,17 +354,23 @@ int main(int argc, char **argv) {
             record_join_result(&room,receipt,&error); cJSON_Delete(receipt);
             assert(error.code==-EPROTO && !room.sync_pending && room.minimum_assignment_version==0);
         }
+    } else if (!strcmp(argv[1],"switch_notice_during_teardown")) {
+        assert(read(&room,JOIN_A)==0);
+        RoomRequestError error={0}; next_response=LEFT; notice_during_finish="10";
+        /* The leave RPC succeeded. The switch must stop before its join RPC. */
+        assert(leave_assignment(&room,&error,1)<0 && error.code==-ESTALE);
+        assert(!room.assigned && room.version==9 && room.minimum_assignment_version==10);
     } else if (!strcmp(argv[1],"bad_leave_receipt") || !strcmp(argv[1],"notice_during_leave")) {
         assert(read(&room,JOIN_A)==0);
         RoomRequestError error={0};
         if (!strcmp(argv[1],"notice_during_leave")) {
             next_response=LEFT; notice_during_http="10";
-            assert(leave_assignment(&room,&error)<0 && error.code==-ESTALE);
+            assert(leave_assignment(&room,&error,0)<0 && error.code==-ESTALE);
         } else {
             next_response="{\"desired_state\":\"left\",\"assignment_version\":7}";
-            assert(leave_assignment(&room,&error)<0 && error.code==-EPROTO);
+            assert(leave_assignment(&room,&error,0)<0 && error.code==-EPROTO);
             next_response="{\"desired_state\":\"left\",\"assignment_version\":8,\"room_id\":\"B\"}";
-            assert(leave_assignment(&room,&error)<0 && error.code==-EPROTO);
+            assert(leave_assignment(&room,&error,0)<0 && error.code==-EPROTO);
         }
         expect_assigned(&room,7,"A","001234");
     } else if (!strcmp(argv[1],"already_joined") || !strcmp(argv[1],"repeat_after_http_error")) {
@@ -394,10 +400,10 @@ int main(int argc, char **argv) {
         RoomRequestError error={0};
         next_response=!strcmp(argv[1],"leave_current") ? LEFT : NULL;
         if (next_response) {
-            assert(leave_assignment(&room,&error)==0);
+            assert(leave_assignment(&room,&error,0)==0);
             assert(!room.assigned && room.version==9 && finishes==before+1);
         } else {
-            assert(leave_assignment(&room,&error)<0 && error.code==40921);
+            assert(leave_assignment(&room,&error,0)<0 && error.code==40921);
             expect_assigned(&room,7,"A","001234");
             assert(finishes==before);
         }
@@ -430,7 +436,7 @@ int main(int argc, char **argv) {
                 "late_unassigned", "conflicting_version", "late_closed_room", "leave_reassigned", "leave_current",
                 "notice_before_query", "notice_during_query", "notice_during_teardown",
                 "invalid_notice", "join_receipt_floor", "already_joined", "repeat_after_http_error",
-                "bad_join_receipts", "bad_leave_receipt", "notice_during_leave",
+                "bad_join_receipts", "bad_leave_receipt", "notice_during_leave", "switch_notice_during_teardown",
             ):
                 with self.subTest(scenario=scenario):
                     subprocess.run([str(binary), scenario], check=True)
