@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from re import DOTALL, escape, finditer, fullmatch, search, sub
 
+from firmware.board_registry import MCU_PLATFORMS
 from firmware.firmware_version import FirmwareVersion, require_build_identity
 
 REPO = "tangeai/xiaotai"
@@ -46,6 +47,8 @@ def version_key(tag):
 def filenames(tag, boards):
     names = {}
     for board in boards:
+        if board.data["platform"] not in MCU_PLATFORMS:
+            continue
         image = {"esp-idf": "merged", "beken": "all-app"}[board.data["platform"]]
         for variant in board.data["variants"]:
             name = variant["name"]
@@ -174,8 +177,9 @@ def read_page(page, boards):
                     or release_url != f"{RELEASE_ROOT}/tag/{tag}"):
                 raise ValueError(f"invalid or duplicate download row for {board_id}")
             rows[key] = (tag, name, identity, label, release_label, row[0])
-    if {key[0] for key in rows} != {board.id for board in boards}:
-        raise ValueError("download page must cover every registered board")
+    mcu_ids = {board.id for board in boards if board.data["platform"] in MCU_PLATFORMS}
+    if {key[0] for key in rows} != mcu_ids:
+        raise ValueError("download page must cover every registered MCU board")
     if page.count(HISTORY_START) != 1 or page.count(HISTORY_END) != 1:
         raise ValueError("expected one stable history section on each download page")
     history = page.split(HISTORY_START)[1].split(HISTORY_END)[0]

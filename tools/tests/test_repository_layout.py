@@ -123,7 +123,7 @@ class RepositoryLayoutTests(unittest.TestCase):
         for manifest in (ROOT / "boards").glob("*/*/board.json"):
             board_id = json.loads(manifest.read_text(encoding="utf-8"))["id"]
             self.assertIn(board_id, catalog, board_id)
-            if board_id in featured:
+            if board_id in featured or board_id == "rv1106":
                 self.assertIn(board_id, readme, board_id)
             else:
                 self.assertNotIn(board_id, readme, board_id)
@@ -144,6 +144,25 @@ class RepositoryLayoutTests(unittest.TestCase):
                 self.assertTrue(any(board in filename for _, filename in links), board)
             for variant in ("ili9342c",):
                 self.assertTrue(any("m5stack-cores3-lite_" + variant in filename for _, filename in links))
+
+    def test_rv1106_homepage_row_links_to_source_build_and_installation(self):
+        for language, build_section, install_section in (
+            ("", "编译", "烧录"),
+            (".en", "build", "flashing"),
+        ):
+            with self.subTest(language=language or "zh"):
+                readme = (ROOT / f"README{language}.md").read_text(encoding="utf-8")
+                rows = [line for line in readme.splitlines()
+                        if line.startswith("|") and "`rv1106`" in line]
+                self.assertEqual(len(rows), 1)
+                row = rows[0]
+                image = re.search(r'<img src="([^"]+)"', row)
+                self.assertIsNotNone(image, row)
+                self.assertTrue((ROOT / image.group(1)).is_file(), image.group(1))
+                guide = f"docs/boards/rv1106/README{language}.md"
+                self.assertIn(f"]({guide}#{build_section})", row)
+                self.assertIn(f"]({guide}#{install_section})", row)
+                self.assertNotIn("downloads", row)
 
     def test_root_documents_keep_reader_focused_section_order(self):
         expected_sections = {

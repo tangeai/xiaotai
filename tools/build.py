@@ -11,7 +11,7 @@ import shlex
 import subprocess
 import sys
 
-from firmware.board_registry import ManifestError, build_command, find_board, load_boards
+from firmware.board_registry import MCU_PLATFORMS, ManifestError, build_command, find_board, load_boards
 from firmware.firmware_version import read_board_version, reserve_esp_build
 
 
@@ -69,8 +69,11 @@ def parse_args() -> argparse.Namespace:
     action.add_argument("--list-boards", action="store_true", help="list registered boards")
     action.add_argument("--validate", action="store_true", help="validate manifests")
     action.add_argument("--board", metavar="ID", help="build one registered board")
-    action.add_argument("--all", action="store_true", help="build every registered board")
+    action.add_argument("--all", action="store_true",
+                        help="build every registered board (MCU boards only with --release)")
     parser.add_argument("--variant", help="build variant; defaults to the manifest default")
+    parser.add_argument("--app-version", metavar="VERSION",
+                        help="RK application version; defaults to a timestamped development version")
     parser.add_argument("--dry-run", action="store_true", help="print the selected command only")
     parser.add_argument(
         "--release",
@@ -82,11 +85,15 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="with --all, continue after a board build fails",
     )
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.app_version is not None and not args.board:
+        parser.error("--app-version requires --board")
+    return args
 
 
-def print_build(root: Path, board, variant: str) -> tuple[list[str], Path]:
-    command, cwd = build_command(root, board, variant)
+def print_build(root: Path, board, variant: str,
+                app_version: str | None = None) -> tuple[list[str], Path]:
+    command, cwd = build_command(root, board, variant, app_version)
     variant_data = next(item for item in board.data["variants"] if item["name"] == variant)
     print(f"board: {board.id}")
     print(f"variant: {variant}")
@@ -94,6 +101,8 @@ def print_build(root: Path, board, variant: str) -> tuple[list[str], Path]:
     print(f"layout: {variant_data['layout_profile']}")
     print(f"project: {cwd.relative_to(root)}")
     print(f"command: {shlex.join(command)}")
+    if board.data["platform"] == "rk":
+        print(f"application-package: {cwd.relative_to(root) / 'dist' / (command[-1] + '.tar')}")
     return command, cwd
 
 
@@ -122,19 +131,27 @@ def main() -> int:
             raise ManifestError("--variant can only be used with --board")
         if args.release and args.dry_run:
             raise ManifestError("--release cannot be combined with --dry-run")
+        if args.release:
+            if args.board and selected[0].data["platform"] == "rk":
+                raise ManifestError("RK applications use --app-version for an explicit package version")
+            selected = [board for board in selected if board.data["platform"] in MCU_PLATFORMS]
 
         failures: list[tuple[str, int]] = []
         for index, board in enumerate(selected):
             if index:
                 print()
             variant = args.variant or board.default_variant()
-            command, cwd = print_build(root, board, variant)
+            command, cwd = print_build(root, board, variant, args.app_version)
             if args.dry_run:
                 continue
-            version = read_board_version(root, board.id)
-            label = "product-version" if board.data["platform"] == "beken" else "firmware-version"
-            print(f"{label}: {version}")
-            is_esp = board.data["platform"] == "esp-idf"
+            platform = board.data["platform"]
+            is_esp = platform == "esp-idf"
+            if platform == "rk":
+                print(f"app-version: {command[-1]}")
+            else:
+                version = read_board_version(root, board.id)
+                label = "product-version" if platform == "beken" else "firmware-version"
+                print(f"{label}: {version}")
             if is_esp:
                 command = ["bash", "-c", 'XIAOTAI_PRODUCT_VERSION="$2" source "$1" && shift 2 && exec "$IDF_PATH/tools/idf.py" "$@"',
                            "xiaotai-build", str(root / "tools/activate_esp_idf.sh"), str(version), *command[1:]]

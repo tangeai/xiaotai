@@ -1,0 +1,16 @@
+* text=auto eol=lf
+*.sh text eol=lf
+scripts/S95luckfox-tirtc text eol=lf
+config/udhcpc/* text eol=lf
+*.py text eol=lf
+Makefile text eol=lf
+*.pem text eol=lf
+*.ttf binary
+*.tflite binary
+*.gif binary
+*.png binary
+
+# Preserve the original formatting of the bundled font licenses.
+assets/ui/fonts/OFL-FontAwesome-5.9.0.txt whitespace=-blank-at-eof
+assets/ui/fonts/OFL-Montserrat-7.200.txt whitespace=-blank-at-eol
+assets/ui/fonts/OFL-NotoSansSC.txt whitespace=-blank-at-eol
