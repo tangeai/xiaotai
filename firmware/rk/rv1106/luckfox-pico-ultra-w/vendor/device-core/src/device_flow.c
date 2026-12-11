@@ -939,15 +939,14 @@ static void _perm_on_message(struct mosquitto *mq, void *obj,
     const char *ch = channel && cJSON_IsString(channel) ? channel->valuestring : "";
 
     if (strcmp(t,"room_assignment_changed")==0) {
-        if(ctx->handler && ctx->handler->on_room_assignment_changed)ctx->handler->on_room_assignment_changed(ctx->ctx);
+        int64_t version=device_protocol_assignment_version(root);
+        if(ctx->handler && ctx->handler->on_room_assignment_changed && version>0)
+            ctx->handler->on_room_assignment_changed(ctx->ctx,version);
     } else if (strcmp(t,"room_closed")==0) {
         const cJSON *id=cJSON_GetObjectItemCaseSensitive(root,"room_id");
-        const cJSON *version=cJSON_GetObjectItemCaseSensitive(root,"assignment_version");
-        if(ctx->handler && ctx->handler->on_room_closed && cJSON_IsString(id) &&
-           cJSON_IsNumber(version) && version->valuedouble>=1 &&
-           version->valuedouble<=9007199254740991.0 &&
-           (double)(int64_t)version->valuedouble==version->valuedouble)
-            ctx->handler->on_room_closed(ctx->ctx,id->valuestring,(int64_t)version->valuedouble);
+        int64_t version=device_protocol_assignment_version(root);
+        if(ctx->handler && ctx->handler->on_room_closed && cJSON_IsString(id) && version>0)
+            ctx->handler->on_room_closed(ctx->ctx,id->valuestring,version);
     } else if (strcmp(t, "unbind") == 0) {
         LOG_W("收到解绑通知，断开连接（凭证已保留）...");
         if(ctx->handler && ctx->handler->on_unbind)ctx->handler->on_unbind(ctx->ctx);

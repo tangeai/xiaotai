@@ -36,8 +36,8 @@ class RoomAssignmentPolicy(unittest.TestCase):
         main = (CORE / "main.c").read_text(encoding="utf-8")
         self.assertIn("device_product_room_foreground(),0", function(main, "_start_room_with_product_intent"))
         self.assertIn("room view restore", function(self.room, "room_command"))
-        self.assertIn("version->valuedouble>=1", following)
-        self.assertIn("version->valuedouble<=9007199254740991.0", following)
+        self.assertIn("device_protocol_assignment_version(root)", following)
+        self.assertIn("version>0", following)
 
     def test_idle_recovery_and_presence_have_no_assignment_request(self):
         control = function(self.room, "control_worker")
@@ -47,7 +47,7 @@ class RoomAssignmentPolicy(unittest.TestCase):
         self.assertNotIn("read_assignment(", control)
         self.assertNotIn("assignment_requested=1", control)
         self.assertIn("!r->assignment_error", function(self.room, "reconcile"))
-        self.assertIn("room_closed_locked(r,id,version)", function(self.room, "read_assignment"))
+        self.assertIn("room_closed_locked(r,id,version)", function(self.room, "stale_assignment_locked"))
         self.assertEqual(self.room.count('request_ex(r,"assignment",'), 1)
         self.assertEqual(self.room.count("read_assignment(r)"), 1)
         for entry in ("reconcile", "perform_operation", "scoped_leave_action", "refresh_room"):
@@ -69,22 +69,22 @@ class RoomAssignmentPolicy(unittest.TestCase):
 typedef struct {
     pthread_mutex_t lock, queue_lock;
     char room_id[65], closed_room_id[65], connect_message[160];
-    int64_t version, closed_assignment_version;
-    int assigned, connect_error;
+    int64_t version, closed_assignment_version, minimum_assignment_version;
+    int assigned, connect_error, assignment_error, sync_pending;
     int foreground, closed, closing, assignment_requested, pause_pending, ptt,
         ptt_deadline, conn, generation, audio_count, audio_head, wake, wake_serial,
         view_generation, action_generation;
 } RoomState;
 static int reads, notify_during_read, clears;
-void room_sync(RoomState *r);
+void room_sync(RoomState *r,int64_t version);
 static int read_assignment(RoomState *r) {
     ++reads;
-    if (notify_during_read) { notify_during_read=0; room_sync(r); }
+    if (notify_during_read) { notify_during_read=0; room_sync(r,5); }
     return -1;
 }
 static void str_copy(char *dst, size_t size, const char *s) { snprintf(dst, size, "%s", s); }
 static void room_text(char *dst, size_t size, const char *s) { str_copy(dst,size,s); }
-static void clear_assignment_after_leave(RoomState *r) { ++clears; r->assigned=0; }
+static void clear_assignment_after_leave(RoomState *r,int64_t version) { ++clears; r->assigned=0; r->version=version; }
 static int next_action_generation(void) { static int id; return ++id; }
 """
         for entry in (
@@ -108,12 +108,12 @@ int main(void) {
     assert(reads == 1);
     for (int i=0; i<100; ++i) refresh_requested_assignment(&room);
     assert(reads == 1);
-    room_sync(&room); room_sync(&room);
+    room_sync(&room,1); room_sync(&room,1);
     refresh_requested_assignment(&room);
     assert(reads == 2);
     room_set_foreground(&room, 0, 0);
     refresh_requested_assignment(&room);
-    room_sync(&room);
+    room_sync(&room,2);
     refresh_requested_assignment(&room);
     assert(reads == 3);
     room_set_foreground(&room, 1, 1);
@@ -121,7 +121,7 @@ int main(void) {
     assert(reads == 4);
 
     /* A notification arriving inside a failed HTTP read survives for the next tick. */
-    room_sync(&room);
+    room_sync(&room,4);
     notify_during_read=1;
     refresh_requested_assignment(&room);
     refresh_requested_assignment(&room);
@@ -155,7 +155,7 @@ int main(void) {
     def test_assignment_snapshot_preserves_last_valid_relationship(self):
         harness = r"""
 #include <assert.h>
-#include <cjson/cJSON.h>
+#include "device_flow.h"
 #include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -165,21 +165,53 @@ enum { DEVICE_OBS_ROOM_OP_LEAVE = 1 };
 typedef struct {
     pthread_mutex_t lock;
     int assigned, assignment_confirmed, assignment_error, operation, operation_error, sync_pending;
-    int connect_error, presence_error;
+    int connect_error, presence_error, suspended, recovering, ptt, ptt_deadline, member_total;
+    int assignment_requested, wake, wake_serial;
+    cJSON *members;
     char room_id[65], room_code[7], closed_room_id[65], session_id[65];
     char assignment_message[160], operation_message[160], connect_message[160], presence_message[160];
-    int64_t version, closed_assignment_version;
+    int64_t version, closed_assignment_version, minimum_assignment_version;
     uint64_t action_generation;
 } RoomState;
 typedef struct { int code; char message[160]; } RoomRequestError;
-static int finishes;
+static int finishes, leave_requests, reads;
+static const char *notice_during_http, *notice_during_finish;
+static void notify(RoomState *r, const char *version);
+typedef struct { RoomState *room; } DeviceRuntime;
+typedef struct { const MqttMsgHandler *handler; void *ctx; const char *device_id; volatile sig_atomic_t *stop_flag; } PermMqttCtx;
+struct mosquitto;
+struct mosquitto_message { const char *topic; const void *payload; int payloadlen; };
+#define LOG_E(...) ((void)0)
+#define LOG_W(...) ((void)0)
+static int mosquitto_publish(struct mosquitto *mq,int *mid,const char *topic,int len,const void *payload,int qos,int retain) {
+    (void)mq; (void)mid; (void)topic; (void)len; (void)payload; (void)qos; (void)retain; return 0;
+}
+void device_auth_request_restart(void) {}
+
 static const char *next_response;
 static void str_copy(char *dst, size_t size, const char *s) { snprintf(dst, size, "%s", s); }
-static void finish(RoomState *r) { (void)r; ++finishes; }
+static void finish(RoomState *r) {
+    ++finishes;
+    if (notice_during_finish) { const char *v=notice_during_finish; notice_during_finish=NULL; notify(r,v); }
+}
 static uint64_t next_action_generation(void) { static uint64_t id; return ++id; }
 static cJSON *request_ex(RoomState *r, const char *path, cJSON *body, RoomRequestError *error) {
     (void)r;
+    if (!strcmp(path, "leave")) {
+        ++leave_requests;
+        if (notice_during_http) { const char *v=notice_during_http; notice_during_http=NULL; notify(r,v); }
+        const char *id = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(body, "room_id"));
+        const cJSON *version = cJSON_GetObjectItemCaseSensitive(body, "assignment_version");
+        if (id && cJSON_IsNumber(version)) {
+            assert(!strcmp(id,"A") && version->valuedouble==7);
+            if (!next_response) { error->code=40921; return NULL; }
+        }
+        /* The platform accepts {} as an unconditional leave of the NEW room. */
+        return cJSON_Parse(next_response ? next_response : "{\"desired_state\":\"left\",\"assignment_version\":11}");
+    }
     assert(!strcmp(path, "assignment") && !body);
+    ++reads;
+    if (notice_during_http) { const char *v=notice_during_http; notice_during_http=NULL; notify(r,v); }
     if (next_response) {
         cJSON *data = cJSON_Parse(next_response);
         assert(data);
@@ -191,13 +223,27 @@ static cJSON *request_ex(RoomState *r, const char *path, cJSON *body, RoomReques
 }
 """
         read_assignment = function(self.room, "read_assignment")
-        entries = ["string_field", "room_text", "room_digits", "room_closed_locked"]
+        entries = ["string_field", "room_text", "room_digits", "room_closed_locked",
+                   "room_sync", "clear_assignment_after_leave", "request_leave_assignment", "leave_assignment",
+                   "record_join_result", "stale_assignment_locked"]
         if "number_field(" in read_assignment:
             entries.append("number_field")
         for entry in entries:
             harness += "\n" + function(self.room, entry)
         harness += "\n" + read_assignment
+        harness += "\n" + function(self.room, "refresh_requested_assignment")
+        harness += "\n" + function((CORE / "main.c").read_text(encoding="utf-8"), "_mqtt_room_sync")
+        harness += "\n" + function(self.mqtt, "_perm_on_message")
         harness += r"""
+static void notify(RoomState *r, const char *version) {
+    DeviceRuntime rt={r};
+    MqttMsgHandler handler={.on_room_assignment_changed=_mqtt_room_sync};
+    PermMqttCtx ctx={.handler=&handler,.ctx=&rt,.device_id="local"};
+    char json[200];
+    int n=snprintf(json,sizeof(json),"{\"type\":\"room_assignment_changed\",\"assignment_version\":%s}",version);
+    struct mosquitto_message msg={.topic="device/local/cmd",.payload=json,.payloadlen=n};
+    _perm_on_message(NULL,&ctx,&msg);
+}
 #define JOIN_A "{\"desired_state\":\"joined\",\"assignment_version\":7,\"room_id\":\"A\",\"room_code\":\"001234\"}"
 #define JOIN_B "{\"desired_state\":\"joined\",\"assignment_version\":8,\"room_id\":\"B\",\"room_code\":\"007654\"}"
 #define EMPTY "{\"desired_state\":\"\",\"assignment_version\":0,\"room_id\":\"\",\"room_code\":\"\"}"
@@ -263,6 +309,99 @@ int main(int argc, char **argv) {
         expect_assigned(&room, 8, "B", "007654");
         assert(finishes == before);
         assert(read(&room, JOIN_B) == 0 && room.assignment_error == 0);
+    } else if (!strcmp(argv[1], "notice_before_query") || !strcmp(argv[1], "notice_during_query") ||
+               !strcmp(argv[1],"notice_during_teardown")) {
+        assert(read(&room, JOIN_A)==0);
+        const int before=finishes;
+        if (!strcmp(argv[1],"notice_before_query")) {
+            notify(&room,"9"); notify(&room,"8");
+        } else {
+            notify(&room,"8");
+            if (!strcmp(argv[1],"notice_during_query")) notice_during_http="9";
+            else notice_during_finish="9";
+        }
+        next_response=JOIN_B;
+        refresh_requested_assignment(&room);
+        expect_assigned(&room,7,"A","001234");
+        assert(room.minimum_assignment_version==9 && room.assignment_error==-EAGAIN);
+        assert(finishes==before+!strcmp(argv[1],"notice_during_teardown"));
+        /* An in-flight notice queues exactly one further read. A stale reply alone
+         * does not start periodic polls; a repeated notification can request it. */
+        int queued=room.assignment_requested;
+        assert(queued==!!strcmp(argv[1],"notice_before_query"));
+        if(!queued) {
+            for(int i=0;i<10;++i)refresh_requested_assignment(&room);
+            assert(reads==2);
+            notify(&room,"9");
+        }
+        next_response=LEFT; refresh_requested_assignment(&room);
+        assert(!room.assigned && room.version==9 && !room.assignment_error);
+        notify(&room,"8"); notify(&room,"9");
+        refresh_requested_assignment(&room);
+        assert(reads==3);
+    } else if (!strcmp(argv[1],"invalid_notice")) {
+        const char *bad[]={"0","-1","null","9.5","\"9\"","9007199254740992"};
+        for(size_t i=0;i<sizeof(bad)/sizeof(bad[0]);++i)notify(&room,bad[i]);
+        refresh_requested_assignment(&room);
+        assert(reads==0 && room.minimum_assignment_version==0);
+    } else if (!strcmp(argv[1],"bad_join_receipts")) {
+        assert(read(&room,JOIN_A)==0);
+        const char *bad[]={"{\"desired_state\":\"joined\",\"assignment_version\":8}",
+            "{\"desired_state\":\"joined\",\"assignment_version\":7,\"room_id\":\"B\",\"room_code\":\"007654\"}"};
+        for(size_t i=0;i<sizeof(bad)/sizeof(bad[0]);++i) {
+            RoomRequestError error={0};
+            cJSON *receipt=cJSON_Parse(bad[i]);
+            record_join_result(&room,receipt,&error); cJSON_Delete(receipt);
+            assert(error.code==-EPROTO && !room.sync_pending && room.minimum_assignment_version==0);
+        }
+    } else if (!strcmp(argv[1],"bad_leave_receipt") || !strcmp(argv[1],"notice_during_leave")) {
+        assert(read(&room,JOIN_A)==0);
+        RoomRequestError error={0};
+        if (!strcmp(argv[1],"notice_during_leave")) {
+            next_response=LEFT; notice_during_http="10";
+            assert(leave_assignment(&room,&error)<0 && error.code==-ESTALE);
+        } else {
+            next_response="{\"desired_state\":\"left\",\"assignment_version\":7}";
+            assert(leave_assignment(&room,&error)<0 && error.code==-EPROTO);
+            next_response="{\"desired_state\":\"left\",\"assignment_version\":8,\"room_id\":\"B\"}";
+            assert(leave_assignment(&room,&error)<0 && error.code==-EPROTO);
+        }
+        expect_assigned(&room,7,"A","001234");
+    } else if (!strcmp(argv[1],"already_joined") || !strcmp(argv[1],"repeat_after_http_error")) {
+        assert(read(&room,JOIN_B)==0);
+        if (!strcmp(argv[1],"already_joined")) {
+            RoomRequestError error={0};
+            cJSON *receipt=cJSON_Parse(JOIN_B);
+            record_join_result(&room,receipt,&error); cJSON_Delete(receipt);
+            assert(!error.code && !room.sync_pending && !room.assignment_requested);
+        } else {
+            assert(read(&room,NULL)<0 && room.assignment_error==-ETIMEDOUT);
+            next_response=JOIN_B; notify(&room,"8"); refresh_requested_assignment(&room);
+            assert(reads==3 && !room.assignment_error);
+        }
+    } else if (!strcmp(argv[1],"join_receipt_floor")) {
+        cJSON *receipt=cJSON_Parse(JOIN_B);
+        RoomRequestError error={0};
+        record_join_result(&room,receipt,&error); cJSON_Delete(receipt);
+        assert(room.sync_pending && !error.code && !room.assignment_requested);
+        assert(read(&room,EMPTY)==0 && room.sync_pending && !room.assignment_confirmed);
+        notify(&room,"8"); next_response=JOIN_B; refresh_requested_assignment(&room);
+        expect_assigned(&room,8,"B","007654");
+        assert(!room.sync_pending && !room.assignment_error);
+    } else if (!strcmp(argv[1], "leave_reassigned") || !strcmp(argv[1], "leave_current")) {
+        assert(read(&room, JOIN_A)==0);
+        int before=finishes;
+        RoomRequestError error={0};
+        next_response=!strcmp(argv[1],"leave_current") ? LEFT : NULL;
+        if (next_response) {
+            assert(leave_assignment(&room,&error)==0);
+            assert(!room.assigned && room.version==9 && finishes==before+1);
+        } else {
+            assert(leave_assignment(&room,&error)<0 && error.code==40921);
+            expect_assigned(&room,7,"A","001234");
+            assert(finishes==before);
+        }
+        assert(leave_requests==1);
     } else if (!strcmp(argv[1], "late_closed_room")) {
         assert(read(&room, JOIN_A) == 0);
         const int before = finishes;
@@ -282,12 +421,16 @@ int main(int argc, char **argv) {
             binary = Path(tmp) / "assignment"
             source.write_text(harness, encoding="utf-8")
             subprocess.run(
-                ["cc", "-std=c11", "-Wall", "-Werror", "-pthread", str(source), "-lcjson", "-o", str(binary)],
+                ["cc", "-std=c11", "-Wall", "-Werror", "-pthread", "-I", str(CORE), str(source),
+                 str(CORE / "device_protocol.c"), "-lcjson", "-lm", "-o", str(binary)],
                 check=True,
             )
             for scenario in (
                 "first_invalid", "current_unavailable", "current_invalid", "late_joined",
-                "late_unassigned", "conflicting_version", "late_closed_room",
+                "late_unassigned", "conflicting_version", "late_closed_room", "leave_reassigned", "leave_current",
+                "notice_before_query", "notice_during_query", "notice_during_teardown",
+                "invalid_notice", "join_receipt_floor", "already_joined", "repeat_after_http_error",
+                "bad_join_receipts", "bad_leave_receipt", "notice_during_leave",
             ):
                 with self.subTest(scenario=scenario):
                     subprocess.run([str(binary), scenario], check=True)

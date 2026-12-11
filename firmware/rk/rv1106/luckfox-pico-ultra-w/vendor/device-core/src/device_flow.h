@@ -67,7 +67,7 @@ typedef struct {
     void (*on_device_callers_update)(void *ctx);
     void (*on_device_callers_update_ex)(void *ctx, const cJSON *payload);
     void (*on_device_callee_answered)(void *ctx, const cJSON *payload);
-    void (*on_room_assignment_changed)(void *ctx);
+    void (*on_room_assignment_changed)(void *ctx,int64_t version);
     void (*on_room_closed)(void *ctx,const char *room_id,int64_t version);
     void (*on_recognition_notify)(void *ctx,const char *type,const cJSON *payload);
     void (*on_notification_overflow)(void *ctx);

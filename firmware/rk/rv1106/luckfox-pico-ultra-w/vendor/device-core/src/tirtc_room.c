@@ -3,6 +3,7 @@
 #include "tirtc_room.h"
 #include "common.h"
 #include "device_adapter.h"
+#include "device_protocol.h"
 #include "device_observer.h"
 #include "http_tls.h"
 #include "media_format.h"
@@ -50,7 +51,7 @@ struct RoomState {
     char operation_message[160];
     int assignment_confirmed, assignment_error, assignment_requested;
     char closed_room_id[65];
-    int64_t closed_assignment_version;
+    int64_t closed_assignment_version, minimum_assignment_version;
     char assignment_message[160];
     int connect_error, presence_error;
     char connect_message[160], presence_message[160];
@@ -769,27 +770,85 @@ static void operation_result(RoomState *r,uint64_t generation,const RoomRequestE
     }
     pthread_mutex_unlock(&r->lock);
 }
-static void clear_assignment_after_leave(RoomState *r) {
+static void clear_assignment_after_leave(RoomState *r,int64_t version) {
     finish(r);
     pthread_mutex_lock(&r->lock);
     r->assigned=r->sync_pending=r->suspended=r->recovering=0;
+    r->version=version;
     r->assignment_confirmed=1;
+    if(version>=r->minimum_assignment_version){r->assignment_error=0;r->assignment_message[0]=0;}
     r->room_id[0]=r->room_code[0]=r->session_id[0]=0;
     r->ptt=0;r->ptt_deadline=0;
     r->connect_error=r->presence_error=0;r->connect_message[0]=r->presence_message[0]=0;
     cJSON_Delete(r->members);r->members=NULL;r->member_total=-1;
     pthread_mutex_unlock(&r->lock);
 }
-static int request_leave_assignment(RoomState *r,RoomRequestError *error) {
+/* The server accepts {} as an unconditional leave. Only release the
+ * relationship the device actually observed, including during a room switch. */
+static int64_t request_leave_assignment(RoomState *r,RoomRequestError *error) {
+    pthread_mutex_lock(&r->lock);
+    int64_t version=r->version;
+    if(!r->assigned || !r->room_id[0] || version<=0 || version<r->minimum_assignment_version) {
+        pthread_mutex_unlock(&r->lock);
+        error->code=-ESTALE;
+        room_text(error->message,sizeof(error->message),"房间已变化，请重新打开多人对讲页确认");
+        return -1;
+    }
     cJSON *body=cJSON_CreateObject();
-    if(!body){error->code=-ENOMEM;room_text(error->message,sizeof(error->message),"内存不足，请稍后重试");return -ENOMEM;}
+    int ready=body && cJSON_AddStringToObject(body,"room_id",r->room_id) &&
+        cJSON_AddNumberToObject(body,"assignment_version",(double)version);
+    pthread_mutex_unlock(&r->lock);
+    if(!ready) {
+        cJSON_Delete(body);
+        error->code=-ENOMEM;room_text(error->message,sizeof(error->message),"内存不足，请稍后重试");
+        return -1;
+    }
     cJSON *data=request_ex(r,"leave",body,error);cJSON_Delete(body);
     if(!data)return -1;
-    cJSON_Delete(data);return 0;
+    int64_t left_version=device_protocol_assignment_version(data);
+    const cJSON *id=cJSON_GetObjectItemCaseSensitive(data,"room_id");
+    pthread_mutex_lock(&r->lock);
+    int left=!strcmp(string_field(data,"desired_state"),"left") && left_version>version &&
+        (!id || (cJSON_IsString(id) && (!id->valuestring[0] || !strcmp(id->valuestring,r->room_id))));
+    int stale=left_version<r->minimum_assignment_version;
+    pthread_mutex_unlock(&r->lock);
+    cJSON_Delete(data);
+    if(!left) {
+        error->code=-EPROTO;
+        room_text(error->message,sizeof(error->message),"退出状态尚未确认，请重新打开多人对讲页");
+        return -1;
+    }
+    if(stale) {
+        error->code=-ESTALE;
+        room_text(error->message,sizeof(error->message),"房间已变化，请重新打开多人对讲页确认");
+        return -1;
+    }
+    return left_version;
 }
 static int leave_assignment(RoomState *r,RoomRequestError *error) {
-    if(request_leave_assignment(r,error))return -1;
-    clear_assignment_after_leave(r);return 0;
+    int64_t version=request_leave_assignment(r,error);
+    if(version<0)return -1;
+    clear_assignment_after_leave(r,version);return 0;
+}
+static void record_join_result(RoomState *r,const cJSON *data,RoomRequestError *error) {
+    int64_t version=device_protocol_assignment_version(data);
+    const char *id=string_field(data,"room_id"), *code=string_field(data,"room_code");
+    pthread_mutex_lock(&r->lock);
+    int same_room=r->assigned && !strcmp(id,r->room_id) && !strcmp(code,r->room_code);
+    if(version<=0 || strcmp(string_field(data,"desired_state"),"joined") ||
+       !id[0] || strlen(id)>=sizeof(r->room_id) || !room_digits(code,6) ||
+       (r->assignment_confirmed && version==r->version && !same_room)) {
+        error->code=-EPROTO;
+        room_text(error->message,sizeof(error->message),"加入状态尚未确认，请重新打开多人对讲页");
+    } else if(version<r->version) {
+        error->code=-ESTALE;
+        room_text(error->message,sizeof(error->message),"房间已变化，请重新打开多人对讲页确认");
+    } else {
+        if(version>r->minimum_assignment_version)r->minimum_assignment_version=version;
+        /* An idempotent join may emit no new MQTT notice. */
+        r->sync_pending=!(same_room && version==r->version && version==r->minimum_assignment_version);
+    }
+    pthread_mutex_unlock(&r->lock);
 }
 static int perform_operation(RoomState *r,const RoomEvent *event) {
     RoomOperation op;
@@ -829,8 +888,8 @@ static int perform_operation(RoomState *r,const RoomEvent *event) {
             if(op.kind!=DEVICE_OBS_ROOM_OP_CREATE)cJSON_AddStringToObject(body,"room_code",op.code);
             cJSON *data=request_ex(r,kind,body,&error);cJSON_Delete(body);
             if(data) {
+                record_join_result(r,data,&error);
                 cJSON_Delete(data);
-                pthread_mutex_lock(&r->lock);r->sync_pending=1;pthread_mutex_unlock(&r->lock);
             }
         }
         if(error.code && left) {
@@ -841,7 +900,7 @@ static int perform_operation(RoomState *r,const RoomEvent *event) {
     operation_result(r,event->generation,error.code?&error:NULL);
     return 0;
 }
-typedef struct { RoomState *room;const RoomEvent *event;int left; } ScopedRoomLeave;
+typedef struct { RoomState *room;const RoomEvent *event;int64_t left_version; } ScopedRoomLeave;
 static int scoped_leave_action(void *opaque) {
     ScopedRoomLeave *action=opaque;RoomState *r=action->room;
     pthread_mutex_lock(&r->lock);
@@ -854,11 +913,10 @@ static int scoped_leave_action(void *opaque) {
     RoomRequestError error={0};
     /* run_action owns the arbiter transition lock. HTTP/state intent is scoped
      * here, but lease teardown must wait until run_action releases that lock. */
-    int rc=request_leave_assignment(r,&error);
-    action->left=rc==0;
+    action->left_version=request_leave_assignment(r,&error);
     pthread_mutex_lock(&r->lock);
-    r->operation=DEVICE_OBS_ROOM_OP_LEAVE;r->operation_error=rc?error.code:0;
-    room_text(r->operation_message,sizeof(r->operation_message),rc?error.message:"");
+    r->operation=DEVICE_OBS_ROOM_OP_LEAVE;r->operation_error=error.code;
+    room_text(r->operation_message,sizeof(r->operation_message),error.message);
     pthread_mutex_unlock(&r->lock);
     return 0;
 }
@@ -866,7 +924,7 @@ static int process_event(RoomState *r, RoomEvent *event) {
     if(event->type==6) {
         ScopedRoomLeave action={.room=r,.event=event};
         if(r->arbiter)(void)session_arbiter_run_action(r->arbiter,&event->action_lease,scoped_leave_action,&action);
-        if(action.left)clear_assignment_after_leave(r);
+        if(action.left_version>0)clear_assignment_after_leave(r,action.left_version);
         return 0;
     }
     if (event->type == 4) {
@@ -960,6 +1018,14 @@ static int connect_action(void *ctx) {
     }
     return rc;
 }
+static int stale_assignment_locked(RoomState *r,const char *id,int desired,int64_t version) {
+    if (version < r->minimum_assignment_version && r->version < r->minimum_assignment_version) {
+        r->assignment_error=-EAGAIN;
+        room_text(r->assignment_message,sizeof(r->assignment_message),"房间状态尚未同步，请重新打开多人对讲页");
+        return 1;
+    }
+    return version < r->version || (desired && room_closed_locked(r,id,version));
+}
 static int read_assignment(RoomState *r) {
     RoomRequestError error={0};
     cJSON *a = request_ex(r,"assignment",NULL,&error);
@@ -975,21 +1041,19 @@ static int read_assignment(RoomState *r) {
         return -1;
     }
     const cJSON *state_field = cJSON_GetObjectItemCaseSensitive(a, "desired_state");
-    const cJSON *version_field = cJSON_GetObjectItemCaseSensitive(a, "assignment_version");
+    int64_t version = device_protocol_assignment_version(a);
     const cJSON *id_field = cJSON_GetObjectItemCaseSensitive(a, "room_id");
     const cJSON *code_field = cJSON_GetObjectItemCaseSensitive(a, "room_code");
-    if (!cJSON_IsObject(a) || !cJSON_IsString(state_field) || !cJSON_IsNumber(version_field) ||
-        !(version_field->valuedouble >= 0 && version_field->valuedouble <= 9007199254740991.0) ||
+    if (!cJSON_IsObject(a) || !cJSON_IsString(state_field) || version < 0 ||
         (id_field && !cJSON_IsString(id_field)) || (code_field && !cJSON_IsString(code_field)))
         goto invalid;
 
-    int64_t version = (int64_t)version_field->valuedouble;
     const char *state = state_field->valuestring;
     const char *id = string_field(a, "room_id"), *code = string_field(a, "room_code");
     int desired = !strcmp(state, "joined");
     int left = !strcmp(state, "left");
     int never_assigned = !state[0] && version == 0 && id_field && code_field && !id[0] && !code[0];
-    if ((double)version != version_field->valuedouble || strlen(id) >= sizeof(r->room_id) ||
+    if (strlen(id) >= sizeof(r->room_id) ||
         (code[0] && !room_digits(code,6)) || (desired && (!id[0] || !code[0])) ||
         ((desired || left) ? version == 0 : !never_assigned))
         goto invalid;
@@ -997,11 +1061,7 @@ static int read_assignment(RoomState *r) {
     pthread_mutex_lock(&r->lock);
     /* Preserve the current room on eventual-consistency reads. A close for
      * that room is processed independently by apply_room_close. */
-    if (version < r->version || (desired && room_closed_locked(r,id,version))) {
-        pthread_mutex_unlock(&r->lock);
-        cJSON_Delete(a);
-        return 0;
-    }
+    if (stale_assignment_locked(r,id,desired,version)) goto done_locked;
     int different_room = desired != r->assigned ||
         (desired && (strcmp(id,r->room_id) || strcmp(code,r->room_code)));
     if (r->assignment_confirmed && version == r->version && different_room) {
@@ -1009,17 +1069,17 @@ static int read_assignment(RoomState *r) {
         goto invalid;
     }
     int changed = version != r->version || different_room;
-    pthread_mutex_unlock(&r->lock);
-    if (changed)
-        finish(r);
     if (changed) {
+        pthread_mutex_unlock(&r->lock);
+        finish(r);
         pthread_mutex_lock(&r->lock);
+        /* MQTT may advance the version or close the room while the old
+         * media lease is being released. Commit only under this lock. */
+        if (stale_assignment_locked(r,id,desired,version)) goto done_locked;
         r->action_generation=next_action_generation();
         r->session_id[0] = 0;
         r->connect_error=r->presence_error=0;r->connect_message[0]=r->presence_message[0]=0;
-        pthread_mutex_unlock(&r->lock);
     }
-    pthread_mutex_lock(&r->lock);
     r->assignment_confirmed=1;r->assignment_error=0;r->assignment_message[0]=0;
     str_copy(r->room_id, sizeof(r->room_id), desired?id:"");
     str_copy(r->room_code, sizeof(r->room_code), desired?code:"");
@@ -1035,6 +1095,7 @@ static int read_assignment(RoomState *r) {
         r->operation_error=0;r->operation_message[0]=0;
     }
     r->version = version;
+done_locked:
     pthread_mutex_unlock(&r->lock);
     cJSON_Delete(a);
     return 0;
@@ -1060,10 +1121,9 @@ static void apply_room_close(RoomState *r) {
     int64_t closed_version=r->closed_assignment_version;
     pthread_mutex_unlock(&r->lock);
     if(!closed)return;
-    clear_assignment_after_leave(r);
+    clear_assignment_after_leave(r,closed_version);
     pthread_mutex_lock(&r->lock);
     r->action_generation=next_action_generation();
-    r->version=closed_version;
     r->connect_error=-ECONNRESET;
     room_text(r->connect_message,sizeof(r->connect_message),"房间已关闭");
     pthread_mutex_unlock(&r->lock);
@@ -1074,6 +1134,7 @@ static int reconcile(RoomState *r) {
     pthread_mutex_lock(&r->lock);
     int wanted=r->assigned && !r->active && r->foreground && !r->pause_pending &&
         !r->assignment_error && !r->assignment_requested && !r->sync_pending &&
+        r->version>=r->minimum_assignment_version &&
         !room_closed_locked(r,r->room_id,r->version);
     uint64_t view_generation=r->view_generation;
     pthread_mutex_unlock(&r->lock);
@@ -1394,12 +1455,15 @@ int room_start(RoomState *r, SessionArbiter *arbiter, SessionCoordinator *coordi
     r->media_started = 1;
     return 0;
 }
-void room_sync(RoomState *r) {
-    if (!r)
-        return;
+void room_sync(RoomState *r,int64_t version) {
+    if (!r || version<=0) return;
     pthread_mutex_lock(&r->lock);
-    r->assignment_requested=1;
-    r->wake = 1;++r->wake_serial;
+    int retry_current=version==r->version && (r->assignment_error || r->sync_pending);
+    if ((version>r->version || retry_current) && version>=r->minimum_assignment_version) {
+        r->minimum_assignment_version=version;
+        r->assignment_requested=1;
+        r->wake=1;++r->wake_serial;
+    }
     pthread_mutex_unlock(&r->lock);
 }
 uint64_t room_action_generation(RoomState *r) {

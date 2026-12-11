@@ -106,7 +106,10 @@ typedef struct {
     uint64_t action_epoch;
 } DeviceRuntime;
 
-static void _mqtt_room_sync(void *ctx){DeviceRuntime *rt=ctx;room_sync(rt->room);}
+static void _mqtt_room_sync(void *ctx,int64_t version) {
+    DeviceRuntime *rt=ctx;
+    room_sync(rt->room,version);
+}
 static void _mqtt_room_closed(void *ctx,const char *room_id,int64_t version) {
     DeviceRuntime *rt=ctx;
     room_notify_closed(rt->room,room_id,version);
@@ -334,6 +337,7 @@ static void _mqtt_voip_callers(void *ctx) { DeviceRuntime *rt = ctx; voip_on_cal
 static void _mqtt_voip_cancel(void *ctx, const cJSON *p) {
     DeviceRuntime *rt = ctx;
     const char *room_id = _payload_string(p, "wx_room_id");
+    if (!room_id[0]) return;
     voip_on_call_cancel(rt->voip, p);
     if (!voip_has_pending(rt->voip)) {
         int cancelled = session_arbiter_cancel_id(

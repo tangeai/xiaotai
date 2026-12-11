@@ -9,7 +9,7 @@ int room_start(RoomState *room, SessionArbiter *arbiter, SessionCoordinator *coo
 void room_shutdown(RoomState *room);
 /* Destroy only after tirtc_runtime_stop has drained SDK callbacks. */
 void room_destroy(RoomState *room);
-void room_sync(RoomState *room);
+void room_sync(RoomState *room,int64_t version);
 void room_notify_closed(RoomState *room,const char *room_id,int64_t version);
 int room_command(RoomState *room, const char *line);
 /* User assignment actions are checked even while the RTC lease is paused.

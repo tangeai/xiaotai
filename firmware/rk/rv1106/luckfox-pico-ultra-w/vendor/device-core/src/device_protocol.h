@@ -39,6 +39,8 @@ int device_protocol_caption_diagnostic(const cJSON *root, DeviceAiCaptionState *
                             int *caption_type, const char **text, const char **reason);
 
 cJSON *device_protocol_parse(const char *data, size_t length);
+/* Non-negative, exactly representable JSON integer; -1 for missing/invalid. */
+int64_t device_protocol_assignment_version(const cJSON *object);
 int device_protocol_rpc(const cJSON *root);
 int device_protocol_id(const cJSON *root, char *out, size_t capacity);
 /* 0: unrelated response, 1: accepted, -1: invalid/error matching response. */

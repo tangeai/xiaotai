@@ -61,11 +61,15 @@ int device_protocol_rpc(const cJSON *root) {
     const char *version = string(item(root, "jsonrpc"));
     return cJSON_IsObject(root) && version && !strcmp(version,"2.0");
 }
-static int caption_integer(const cJSON *value, uint64_t *out) {
+static int json_unsigned_integer(const cJSON *value, uint64_t *out) {
     if(!cJSON_IsNumber(value) || !isfinite(value->valuedouble) ||
        value->valuedouble<0 || value->valuedouble>9007199254740991.0 ||
        floor(value->valuedouble)!=value->valuedouble) return 0;
     *out=(uint64_t)value->valuedouble;return 1;
+}
+int64_t device_protocol_assignment_version(const cJSON *object) {
+    uint64_t version;
+    return json_unsigned_integer(item(object, "assignment_version"), &version) ? (int64_t)version : -1;
 }
 static int caption_utf8(const char *text) {
     const unsigned char *p=(const unsigned char *)text;
@@ -118,11 +122,11 @@ int device_protocol_caption_diagnostic(const cJSON *root, DeviceAiCaptionState *
     uint64_t type,mode,sequence,id_number;
     if(!state || !caption_type || !text || !device_protocol_rpc(root) || item(root,"id") ||
        !cJSON_IsObject(params) || !body || !caption_utf8(body) ||
-       !caption_integer(item(params,"caption_type"),&type) || type>1 ||
-       !caption_integer(item(params,"mode"),&mode) || mode>1 || !cJSON_IsBool(final) ||
-       !caption_integer(item(params,"seq_num"),&sequence)) return -1;
+       !json_unsigned_integer(item(params,"caption_type"),&type) || type>1 ||
+       !json_unsigned_integer(item(params,"mode"),&mode) || mode>1 || !cJSON_IsBool(final) ||
+       !json_unsigned_integer(item(params,"seq_num"),&sequence)) return -1;
     char key[100];
-    if(caption_integer(utterance,&id_number)) snprintf(key,sizeof(key),"n:%.0f",utterance->valuedouble);
+    if(json_unsigned_integer(utterance,&id_number)) snprintf(key,sizeof(key),"n:%.0f",utterance->valuedouble);
     else {
         const char *id=string(utterance);
         if(!text_ok(id,sizeof(key)-2) || !caption_utf8(id)) return -1;

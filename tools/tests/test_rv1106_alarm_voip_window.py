@@ -243,8 +243,11 @@ int main(void)
         voip = (CORE / "tirtc_voip.c").read_text(encoding="utf-8")
         names = ("remember_early_room_locked", "_voip_alarm_ringback_matches_locked",
                  "clear_outgoing_locked", "remember_alarm_dial_locked",
-                 "retire_active_alarm_locked", "connect_outgoing_room", "voip_on_call_incoming")
+                 "retire_active_alarm_locked", "remember_cancelled_dial_locked",
+                 "outgoing_room_cancelled_locked", "connect_outgoing_room", "voip_on_call_incoming",
+                 "voip_on_call_cancel", "voip_has_pending")
         code = [function(voip, name) for name in names]
+        code.append(function((CORE / "main.c").read_text(encoding="utf-8"), "_mqtt_voip_cancel"))
         run_c(r'''
 #include <assert.h>
 #include <errno.h>
@@ -273,6 +276,8 @@ typedef struct { char call_id[64], room_id[128], peer_id[1024], token[1024]; } E
 typedef struct {
     char voip_server[96], mqtt_token[64], outgoing_alarm_ticket[64];
     EarlyRingback early_rooms[4];
+    char cancelled_rooms[8][128];
+    size_t cancelled_room_count;
     pthread_mutex_t lock, control_lock;
     uint64_t connect_generation, incoming_generation, pending_generation;
     uint64_t active_dial_generation;
@@ -294,10 +299,30 @@ static int armed = 1;
 static int ring_allowed(const char *openid, const char *ticket)
 { return armed && !strcmp(openid, "authorized") && !strcmp(ticket, "7"); }
 static int (*device_product_vision_alarm_ring_allowed)(const char *, const char *) = ring_allowed;
-static int calls, rejects;
+static int calls, rejects, ends;
 static int64_t clock_ms, connected_deadline;
 static char connected_call[64];
 static VoipState *receiving_receipt;
+static VoipState *cancel_before_connect;
+
+static int _voip_stop_locked(VoipState *vs, void *handle, uint64_t generation, int mode)
+{ (void)vs; (void)handle; (void)generation; (void)mode; assert(!"unexpected active call stop"); return 0; }
+typedef struct { VoipState *voip; int arbiter; } DeviceRuntime;
+enum { SESSION_VOIP = 1 };
+static void _mqtt_voip_cancel(void *ctx, const cJSON *p);
+static const char *_payload_string(const cJSON *p, const char *key)
+{ assert(!strcmp(key, "wx_room_id")); return p->room; }
+static int session_arbiter_cancel_id(int *arbiter, int kind, const char *room_id)
+{ assert(arbiter && kind == SESSION_VOIP && room_id[0]); return 0; }
+static void _finish_kind(DeviceRuntime *rt, int kind)
+{ (void)rt; (void)kind; assert(!"unexpected arbiter finish"); }
+static void session_ended(void *unused) { (void)unused; ++ends; }
+
+static void remote_cancel(VoipState *vs, const char *room_id)
+{
+    DeviceRuntime rt = {.voip=vs};
+    _mqtt_voip_cancel(&rt, &(cJSON){.room=room_id});
+}
 
 static int64_t now_ms(void) { return clock_ms; }
 
@@ -329,6 +354,11 @@ static int voip_start_session_locked(VoipState *vs, const char *peer, const char
 
 static int lock_after_receipt(pthread_mutex_t *lock)
 {
+    if (cancel_before_connect && lock == &cancel_before_connect->control_lock) {
+        VoipState *vs = cancel_before_connect;
+        cancel_before_connect = NULL;
+        remote_cancel(vs, "wx-room");
+    }
     if (receiving_receipt && lock == &receiving_receipt->control_lock) {
         /* Model the HTTP thread recording its receipt just before re-check. */
         assert(!pthread_mutex_lock(&receiving_receipt->lock));
@@ -424,7 +454,9 @@ static void ringback_cases(void)
 
 enum { EXACT, OLD_FIRST, OLD_LAST, EXPIRED, DISARM, CANCEL, NO_ID, HTTP_LOST, NEW_DIAL,
        MANUAL_CANCEL, MANUAL, EMPTY_ID, OVERSIZED_ID, NON_STRING_ID,
-       RESTART_OLD_BEFORE, RESTART_OLD_AFTER, RESTART_MATCHED_BEFORE, RESTART_MATCHED_AFTER };
+       RESTART_OLD_BEFORE, RESTART_OLD_AFTER, RESTART_MATCHED_BEFORE, RESTART_MATCHED_AFTER,
+       CANCEL_STAGED, CANCEL_BEFORE_RINGBACK, CANCEL_AT_HANDOFF, CANCEL_AFTER_RECEIPT,
+       CANCEL_OTHER_ROOM, CANCEL_TOO_MANY };
 static int scenario;
 static VoipState *state;
 static cJSON user = {.type=1,.valuestring="authorized"}, root, data, caller, field = {.type=1,.valuestring="field"};
@@ -468,6 +500,28 @@ static int _http_post_auth(const char *url, const char *token, const char *json,
                            char *response, size_t capacity, long *http_code) {
     assert(url && token && json && response && capacity);
     *http_code = 200;
+    if (scenario >= CANCEL_STAGED) {
+        cJSON ring = {receipt.valuestring, "wx-room", "authorized", "unit-1"};
+        if (scenario == CANCEL_BEFORE_RINGBACK) remote_cancel(state, ring.room);
+        if (scenario != CANCEL_AFTER_RECEIPT) voip_on_call_incoming(state, &ring);
+        if (scenario == CANCEL_STAGED) {
+            remote_cancel(state, ring.room);
+            voip_on_call_incoming(state, &ring); /* Duplicate delivery. */
+        }
+        if (scenario == CANCEL_OTHER_ROOM) {
+            remote_cancel(state, "old-room");
+            remote_cancel(state, "");
+        }
+        if (scenario == CANCEL_AT_HANDOFF) cancel_before_connect = state;
+        if (scenario == CANCEL_TOO_MANY) {
+            for (int i = 0; i < 20; ++i) {
+                char room_id[16];
+                snprintf(room_id, sizeof(room_id), "previous-%d", i);
+                remote_cancel(state, room_id);
+            }
+        }
+        return 0;
+    }
     if (scenario == OLD_FIRST || scenario == HTTP_LOST || scenario == RESTART_OLD_BEFORE ||
         scenario == RESTART_MATCHED_BEFORE) room("old-id");
     if (scenario < RESTART_OLD_BEFORE || scenario == RESTART_MATCHED_BEFORE) room("new-id");
@@ -524,7 +578,47 @@ static void restart_cases(void)
     }
 }
 
+static void remote_cancel_cases(void)
+{
+    for (int alarm = 0; alarm <= 1; ++alarm) {
+        for (scenario = CANCEL_STAGED; scenario <= CANCEL_TOO_MANY; ++scenario) {
+            VoipState vs = {.lock=PTHREAD_MUTEX_INITIALIZER, .control_lock=PTHREAD_MUTEX_INITIALIZER,
+                            .service_active=1, .device_id="unit-1", .voip_audio="mic",
+                            .voip_video="cam", .up_video_format="h264", .on_session_end=session_ended};
+            state = &vs;
+            calls = rejects = ends = 0;
+            armed = 1;
+            clock_ms = 1000;
+            int result = _voip_do_outgoing_call(state, &caller, "video", alarm ? "7" : NULL);
+            if (scenario == CANCEL_AFTER_RECEIPT) {
+                assert(!result && vs.outgoing_call && !calls);
+                remote_cancel(state, "wx-room");
+                voip_on_call_incoming(state, &(cJSON){"new-id", "wx-room", "authorized", "unit-1"});
+            } else if (scenario != CANCEL_OTHER_ROOM) {
+                assert(result < 0);
+            }
+            assert(!cancel_before_connect && !vs.outgoing_call);
+            assert(calls == (scenario == CANCEL_OTHER_ROOM));
+            assert(ends == (scenario != CANCEL_OTHER_ROOM));
+            if (scenario == CANCEL_TOO_MANY) {
+                /* A subsequent dial can use the same room name after the
+                 * previous reservation has been released. */
+                int old = scenario;
+                scenario = CANCEL_OTHER_ROOM;
+                receipt.valuestring = "next-id";
+                assert(!_voip_do_outgoing_call(state, &caller, "video", alarm ? "7" : NULL));
+                assert(calls == 1 && !strcmp(vs.active_room_id, "wx-room"));
+                receipt.valuestring = "new-id";
+                scenario = old;
+            }
+            pthread_mutex_destroy(&vs.control_lock);
+            pthread_mutex_destroy(&vs.lock);
+        }
+    }
+}
+
 int main(void) {
+    remote_cancel_cases();
     restart_cases();
     ringback_cases();
     for (scenario = EXACT; scenario <= NON_STRING_ID; ++scenario) {

@@ -110,6 +110,8 @@ struct VoipState {
     char            outgoing_alarm_ticket[64];
     /* MQTT may beat the HTTP receipt. Never connect based on arrival order. */
     EarlyRingback   early_rooms[4];
+    char            cancelled_rooms[8][128];
+    size_t          cancelled_room_count;
     int64_t         outgoing_deadline_ms;
     char            ignored_call_id[64];
     uint64_t        active_dial_generation; /* Only a matched local outgoing ringback. */
@@ -1229,6 +1231,7 @@ static void remember_cancelled_dial_locked(VoipState *vs) {
 
 static void clear_outgoing_locked(VoipState *vs) {
     memset(vs->early_rooms, 0, sizeof(vs->early_rooms));
+    vs->cancelled_room_count = 0;
     vs->outgoing_alarm_ticket[0] = '\0';
     vs->outgoing_call = 0;
     vs->outgoing_with_video = 0;
@@ -1679,6 +1682,17 @@ static void remember_early_room_locked(VoipState *vs, const char *call_id,
     }
 }
 
+/* A cancel carries a room ID, while the HTTP receipt carries a call ID.
+ * Keep the cancellations for this dial until a ringback links the two.
+ * If capacity was exceeded, fail closed for this reservation. */
+static int outgoing_room_cancelled_locked(const VoipState *vs, const char *room_id) {
+    if (vs->cancelled_room_count > sizeof(vs->cancelled_rooms) / sizeof(vs->cancelled_rooms[0]))
+        return 1;
+    for (size_t i = 0; i < vs->cancelled_room_count; ++i)
+        if (!strcmp(room_id, vs->cancelled_rooms[i])) return 1;
+    return 0;
+}
+
 /* The callers hold no VoIP lock. Re-check the exact reservation after taking
  * control_lock; a cancel, disarm or a new dial may have won the race. */
 static int connect_outgoing_room(VoipState *vs, uint64_t generation, const char *call_id,
@@ -1689,7 +1703,18 @@ static int connect_outgoing_room(VoipState *vs, uint64_t generation, const char 
                   !vs->pending_call && !vs->connect_pending && !vs->active_hconn_set &&
                   vs->session_state != SESS_DISCONNECTING &&
                   (!vs->outgoing_deadline_ms || now_ms() < vs->outgoing_deadline_ms) &&
-                  call_id[0] && !strcmp(call_id, vs->outgoing_call_id);
+                  call_id[0] && !strcmp(call_id, vs->outgoing_call_id) &&
+                  room_id[0] && strlen(room_id) < sizeof(vs->active_room_id);
+    if (current && outgoing_room_cancelled_locked(vs, room_id)) {
+        remember_cancelled_dial_locked(vs);
+        clear_outgoing_locked(vs);
+        voip_session_end_cb end = vs->on_session_end;
+        void *end_user = vs->on_session_end_user;
+        pthread_mutex_unlock(&vs->lock);
+        if (end) end(end_user);
+        pthread_mutex_unlock(&vs->control_lock);
+        return -ECANCELED;
+    }
     if (current && vs->outgoing_alarm)
         current = device_product_vision_alarm_ring_allowed &&
                   device_product_vision_alarm_ring_allowed(vs->outgoing_openid, vs->outgoing_alarm_ticket);
@@ -2169,11 +2194,17 @@ void voip_on_call_cancel(void *ctx, const struct cJSON *payload) {
     VoipState *vs = (VoipState *)ctx;
     if (!vs) return;
     const char *room_id = json_string_or_empty(payload, "wx_room_id");
+    if (!room_id[0] || strlen(room_id) >= sizeof(vs->active_room_id)) return;
 
     LOG_W("远端取消/拒接通话 room_id=%s", room_id);
 
     pthread_mutex_lock(&vs->control_lock);
     pthread_mutex_lock(&vs->lock);
+    if (vs->outgoing_call && !outgoing_room_cancelled_locked(vs, room_id)) {
+        if (vs->cancelled_room_count < sizeof(vs->cancelled_rooms) / sizeof(vs->cancelled_rooms[0]))
+            STR_COPY(vs->cancelled_rooms[vs->cancelled_room_count], room_id);
+        ++vs->cancelled_room_count;
+    }
     if (vs->pending_call && strcmp(vs->pending_room_id, room_id) == 0) {
         vs->pending_call = 0;
         vs->pending_with_video = 0;
