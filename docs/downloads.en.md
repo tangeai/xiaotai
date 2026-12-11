@@ -40,7 +40,7 @@ Check the boot log against the embedded version for your board.
 
 | Variant | Embedded firmware identity | Complete BIN | Release notes |
 |---|---|---|---|
-| V1.0.1 / N16R8 / ST7789 | `2.1.5+build.167` | [v2.1.5_lckfb-esp32s3_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v2.1.5/v2.1.5_lckfb-esp32s3_merged.bin) | [Release notes](https://github.com/tangeai/xiaotai/releases/tag/v2.1.5) |
+| V1.0.1 / N16R8 / ST7789 | `2.1.6+build.180` | [v2.1.6_lckfb-esp32s3_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v2.1.6/v2.1.6_lckfb-esp32s3_merged.bin) | [Release notes](https://github.com/tangeai/xiaotai/releases/tag/v2.1.6) |
 
 [Flashing and board guide](boards/lckfb-esp32s3/README.en.md)
 
@@ -72,7 +72,7 @@ For CoreS3-Lite **K128-Lite / ILI9342C**. Download the single complete image bel
 
 | Variant | Embedded firmware identity | Complete BIN | Release notes |
 |---|---|---|---|
-| ILI9342C | `2.1.5+build.308` | [v2.1.5_m5stack-cores3-lite_ili9342c_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v2.1.5/v2.1.5_m5stack-cores3-lite_ili9342c_merged.bin) | [Release notes](https://github.com/tangeai/xiaotai/releases/tag/v2.1.5) |
+| ILI9342C | `2.1.6+build.319` | [v2.1.6_m5stack-cores3-lite_ili9342c_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v2.1.6/v2.1.6_m5stack-cores3-lite_ili9342c_merged.bin) | [Release notes](https://github.com/tangeai/xiaotai/releases/tag/v2.1.6) |
 
 [Flashing and board guide](boards/m5stack-cores3-lite/README.en.md)
 
@@ -95,6 +95,7 @@ For the **8 MiB Flash, dual-eye-display** board.
 ## Historical firmware archives
 
 <!-- stable-releases:start -->
+- [v2.1.6](https://github.com/tangeai/xiaotai/releases/tag/v2.1.6)
 - [v2.1.5](https://github.com/tangeai/xiaotai/releases/tag/v2.1.5)
 - [v2.1.4](https://github.com/tangeai/xiaotai/releases/tag/v2.1.4)
 - [v2.1.3](https://github.com/tangeai/xiaotai/releases/tag/v2.1.3)

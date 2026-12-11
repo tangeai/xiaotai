@@ -19,13 +19,40 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 from firmware.board_registry import load_boards
 from firmware.download_index import (
-    INDEX_PATHS, REPO_URL, apply_release, validate_release, verify_downloads,
+    HISTORY_END, HISTORY_START, INDEX_PATHS, REPO_URL, apply_release, read_page,
+    validate_release, verify_downloads,
 )
 from firmware import publish_release
 from release_firmware import validate_release_notes
 
 PAYLOAD = b"firmware bytes"
 DIGEST = hashlib.sha256(PAYLOAD).hexdigest()
+
+
+def index_fixture(variant_label, release_label):
+    # Publication changes the live pages, so use a fixed pre-release baseline.
+    rows = (
+        ("lckfb-bk7258", "all-app", "2.1.3", 139),
+        ("lckfb-esp32s3", "merged", "2.1.5", 167),
+        ("waveshare-esp32p4-touch-lcd-43c-v10", "merged", "2.1.3", 99),
+        ("m5stack-cores3-lite", "ili9342c_merged", "2.1.5", 308),
+        ("mgkfb-bk7258", "all-app", "2.1.3", 81),
+    )
+    sections = []
+    for board, image, version, build in rows:
+        tag = f"v{version}"
+        name = f"{tag}_{board}_{image}.bin"
+        sections.append(
+            f'<a id="{board}"></a>\n\n## {board}\n\n'
+            f"| {variant_label} | `{version}+build.{build}` | "
+            f"[{name}]({REPO_URL}/releases/download/{tag}/{name}) | "
+            f"[{release_label}]({REPO_URL}/releases/tag/{tag}) |\n\n"
+        )
+    history = "".join(
+        f"- [{tag}]({REPO_URL}/releases/tag/{tag})\n"
+        for tag in ("v2.1.5", "v2.1.4", "v2.1.3")
+    )
+    return "".join(sections) + HISTORY_START + history + HISTORY_END
 
 
 def release(tag="v2.1.6", boards=(("lckfb-esp32s3", "merged", 170),)):
@@ -58,11 +85,21 @@ class DownloadIndexTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.boards = load_boards(ROOT)
-        cls.pages = tuple((ROOT / path).read_text() for path in INDEX_PATHS)
+        cls.pages = (index_fixture("默认", "发布说明"),
+                     index_fixture("Default", "Release notes"))
 
     def checked(self, data):
         validate_release_notes(data["body"])
         return validate_release(data["tag_name"], data, self.boards)
+
+    def test_repository_indexes_agree(self):
+        chinese, english = (
+            read_page((ROOT / path).read_text(encoding="utf-8"), self.boards)
+            for path in INDEX_PATHS
+        )
+        self.assertEqual(chinese[1], english[1])
+        self.assertEqual({key: row[:3] for key, row in chinese[0].items()},
+                         {key: row[:3] for key, row in english[0].items()})
 
     def test_partial_release_and_idempotent_rerun(self):
         stable = self.checked(release())
@@ -93,9 +130,10 @@ class DownloadIndexTests(unittest.TestCase):
         inconsistent = (self.pages[0], self.pages[1].replace("build.167", "build.168"))
         with self.assertRaises(ValueError):
             apply_release(inconsistent, stable, self.boards)
-        same_tag = self.checked(release("v2.1.5"))
-        with self.assertRaises(ValueError):
-            apply_release(self.pages, same_tag, self.boards)
+        published = apply_release(self.pages, stable, self.boards)
+        same_tag = self.checked(release(boards=(("lckfb-esp32s3", "merged", 171),)))
+        with self.assertRaisesRegex(ValueError, "published identity changed"):
+            apply_release(published, same_tag, self.boards)
 
     def test_newer_release_cannot_roll_back_build_number(self):
         with self.assertRaisesRegex(ValueError, "build number"):
