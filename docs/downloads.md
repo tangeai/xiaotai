@@ -36,7 +36,7 @@ ESP32 镜像以 `_merged.bin` 结尾，BK7258 镜像以 `_all-app.bin` 结尾，
 
 | 变体 | 内嵌固件版本 | 完整烧录 BIN | 发布说明 |
 |---|---|---|---|
-| V1.0.1 / N16R8 / ST7789 | `2.1.5+build.167` | [v2.1.5_lckfb-esp32s3_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v2.1.5/v2.1.5_lckfb-esp32s3_merged.bin) | [发布说明](https://github.com/tangeai/xiaotai/releases/tag/v2.1.5) |
+| V1.0.1 / N16R8 / ST7789 | `2.1.6+build.180` | [v2.1.6_lckfb-esp32s3_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v2.1.6/v2.1.6_lckfb-esp32s3_merged.bin) | [发布说明](https://github.com/tangeai/xiaotai/releases/tag/v2.1.6) |
 
 [烧录步骤与开发板指南](boards/lckfb-esp32s3/README.md)
 
@@ -68,7 +68,7 @@ M5Stack CoreS3-Lite / M5Stack CoreS3-Lite
 
 | 变体 | 内嵌固件版本 | 完整烧录 BIN | 发布说明 |
 |---|---|---|---|
-| ILI9342C | `2.1.5+build.308` | [v2.1.5_m5stack-cores3-lite_ili9342c_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v2.1.5/v2.1.5_m5stack-cores3-lite_ili9342c_merged.bin) | [发布说明](https://github.com/tangeai/xiaotai/releases/tag/v2.1.5) |
+| ILI9342C | `2.1.6+build.319` | [v2.1.6_m5stack-cores3-lite_ili9342c_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v2.1.6/v2.1.6_m5stack-cores3-lite_ili9342c_merged.bin) | [发布说明](https://github.com/tangeai/xiaotai/releases/tag/v2.1.6) |
 
 [烧录步骤与开发板指南](boards/m5stack-cores3-lite/README.md)
 
@@ -91,6 +91,7 @@ M5Stack CoreS3-Lite / M5Stack CoreS3-Lite
 ## 历史固件归档
 
 <!-- stable-releases:start -->
+- [v2.1.6](https://github.com/tangeai/xiaotai/releases/tag/v2.1.6)
 - [v2.1.5](https://github.com/tangeai/xiaotai/releases/tag/v2.1.5)
 - [v2.1.4](https://github.com/tangeai/xiaotai/releases/tag/v2.1.4)
 - [v2.1.3](https://github.com/tangeai/xiaotai/releases/tag/v2.1.3)
