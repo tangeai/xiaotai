@@ -141,6 +141,15 @@ static bool ui_replay(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture 
     DRAW(PAGE_SETTINGS);
     DRAW(PAGE_RESET_CONFIRM);
     DRAW(PAGE_NETWORK);
+    ui.cli_platform_mode = true;
+    DRAW(PAGE_NETWORK);
+    CHECK(hit_test(&ui, 100, 148) == ACT_NONE);
+    ui_action_t command = ACT_NONE;
+    char ep_set[] = "ep-set https://test.invalid", ep_reset[] = "ep-reset";
+    CHECK(strstr(maintenance(&ui, &devices, &store, NULL, &net, ep_set, &command), "--platform"));
+    CHECK(strstr(maintenance(&ui, &devices, &store, NULL, &net, ep_reset, &command), "--platform"));
+    CHECK(!ui.console.restart && !strcmp(old.endpoint, store.current.endpoint));
+    ui.cli_platform_mode = false;
     DRAW(PAGE_DIAGNOSTICS);
     DRAW(PAGE_WECHAT_QR);
     DRAW(PAGE_BINDING);

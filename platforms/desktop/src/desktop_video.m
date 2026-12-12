@@ -9,6 +9,8 @@
 @interface XTVideo : NSObject <AVCaptureVideoDataOutputSampleBufferDelegate>
 @property AVCaptureSession *camera;
 @property desktop_camera_state_t cameraState;
+@property dispatch_group_t sending;
+@property uint64_t epoch;
 @property NSData *pixels, *sps, *pps, *preview, *packet;
 @property VTDecompressionSessionRef decoder;
 @property CMVideoFormatDescriptionRef format;
@@ -248,13 +250,38 @@ static XTVideo *current(uint32_t g)
 }
 static dispatch_queue_t decoderQueue(void);
 static void releaseDecoder(XTVideo *v);
+// Admission and camera transitions are serialized, never the SDK call itself.
+static uint64_t nextEpoch;
+uint64_t desktop_video_epoch(uint32_t g)
+{
+    @synchronized([XTVideo class]) {
+        return active.generation == g ? active.epoch : 0;
+    }
+}
+
+void *desktop_video_begin_send(uint32_t g, uint64_t epoch)
+{
+    @synchronized([XTVideo class]) {
+        if (!epoch || active.generation != g || active.epoch != epoch ||
+            active.cameraState != DESKTOP_CAMERA_ON) return NULL;
+        dispatch_group_enter(active.sending);
+        return (__bridge_retained void *)active;
+    }
+}
+
+void desktop_video_end_send(void *lease)
+{
+    XTVideo *v = (__bridge_transfer XTVideo *)lease;
+    dispatch_group_leave(v.sending);
+}
+
 void desktop_video_stop(void)
 {
     @autoreleasepool {
         XTVideo *v;
         @synchronized([XTVideo class]) { v=active; active=nil; }
         if (v) dispatch_async(decoderQueue(), ^{ releaseDecoder(v); });
-        if (v) dispatch_async(videoQueue(), ^{ [v close]; });
+        if (v) dispatch_group_notify(v.sending, videoQueue(), ^{ [v close]; });
     }
 }
 // Keep the decoder and the network session alive while capture changes.
@@ -265,7 +292,7 @@ desktop_camera_state_t desktop_video_camera(uint32_t g)
 
 static void changeCamera(XTVideo *v, bool enabled)
 {
-    dispatch_async(videoQueue(), ^{
+    dispatch_group_notify(v.sending, videoQueue(), ^{
         if (current(v.generation) != v) return;
         if (enabled) [v open];
         if (!enabled || !v.camera.isRunning) [v close];
@@ -283,10 +310,13 @@ bool desktop_video_set_camera(uint32_t g, bool enabled)
 {
     XTVideo *v = current(g);
     if (!v || (enabled && !desktop_video_permission(true))) return false;
-    @synchronized(v) {
-        if (v.cameraState == DESKTOP_CAMERA_PENDING) return false;
+    @synchronized([XTVideo class]) {
+        if (active != v || v.cameraState == DESKTOP_CAMERA_PENDING) return false;
         if ((v.cameraState == DESKTOP_CAMERA_ON) == enabled) return true;
         v.cameraState = DESKTOP_CAMERA_PENDING;
+        v.epoch = ++nextEpoch;
+    }
+    @synchronized(v) {
         v.packet = nil;
         v.preview = nil;
     }
@@ -299,7 +329,11 @@ static void startVideo(uint32_t g, bool capture, bool mjpeg)
     desktop_video_stop();
     if (!g) return;
     XTVideo *v = [XTVideo new]; v.generation=g; v.mjpeg=mjpeg; v.needIDR=YES; v.waitIDR=YES;
-    @synchronized([XTVideo class]) { active=v; }
+    v.sending = dispatch_group_create();
+    @synchronized([XTVideo class]) {
+        v.epoch = ++nextEpoch;
+        active = v;
+    }
     if (capture) changeCamera(v, true);
     else v.cameraState = DESKTOP_CAMERA_OFF;
 }

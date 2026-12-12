@@ -1596,21 +1596,38 @@ static void poll_video(desktop_tirtc_t *rtc, const xiaotai_device_core_t *core)
     rtc->force_video_key = false;
     SDL_UnlockMutex(rtc->mutex);
     if (force) desktop_video_take(rtc->generation,NULL,NULL,true);
+    desktop_debug_video(!paused, !watch);
     if (paused || (device && desktop_debug_paused()) || now < rtc->resume_after) return;
-    size_t n = desktop_video_take(rtc->generation, rtc->packet, &key, false);
+    const uint32_t generation = rtc->generation;
+    const uint64_t epoch = desktop_video_epoch(generation);
+    size_t n = desktop_video_take(generation, rtc->packet, &key, false);
     if (!n) return;
     TIRTCFRAMEINFO frame = {.media=device ? TIRTC_VIDEO_JPEG : TIRTC_VIDEO_H264, .stream_id=rtc->media.up_video_stream_id,
         .flags=key ? TIRTC_FRAME_FLAG_KEY_FRAME : 0, .ts=(uint32_t)now, .length=(uint32_t)n};
-    desktop_debug_packet(DBG_VIDEO_TX,frame.media,rtc->packet,frame.length);
     if (watch) {
+        desktop_debug_packet(DBG_VIDEO_TX,frame.media,rtc->packet,frame.length);
         if (watch_send(rtc,&frame,rtc->packet,true)>=0 && ++rtc->video_tx==1)
             SDL_Log("Video first SDK tx stream=%u bytes=%zu",frame.stream_id,n);
         return;
     }
     // Bound video backlog separately. After a drop resume at an IDR, preserving voice.
-    size_t used = rtc->buffer_used(rtc->connection);
+    const tirtc_conn_t connection = rtc->connection;
+    size_t used = rtc->buffer_used(connection);
     const size_t limit=device ? DESKTOP_VIDEO_MAX : 65536;
-    if (used > limit || n > limit-used || rtc->send_video(rtc->connection, &frame, rtc->packet)<0) {
+    SDL_LockMutex(rtc->mutex);
+    bool valid = generation == rtc->generation && connection == rtc->connection &&
+                 rtc->video_on && !rtc->video_paused && !rtc->stopping;
+    SDL_UnlockMutex(rtc->mutex);
+    if (!valid) return;
+    void *lease = desktop_video_begin_send(generation, epoch);
+    if (!lease) return;
+    bool dropped = used > limit || n > limit-used;
+    if (!dropped) {
+        desktop_debug_packet(DBG_VIDEO_TX,frame.media,rtc->packet,frame.length);
+        dropped = rtc->send_video(connection, &frame, rtc->packet) < 0;
+    }
+    desktop_video_end_send(lease);
+    if (dropped) {
         ++rtc->video_dropped;
         rtc->resume_after=now+300;
         desktop_video_take(rtc->generation,NULL,NULL,true);
@@ -1705,6 +1722,7 @@ static void poll_watch(desktop_tirtc_t *rtc, desktop_thing_session_t *s, uint32_
         rtc->watch_subscribed=first->order==rtc->controller_order && !first->failed && !first->closed;
         SDL_UnlockMutex(rtc->mutex);
     }
+    desktop_debug_video(video, false);
     if (video) poll_video(rtc,core);
     else if (rtc->video_on) {
         SDL_LockMutex(rtc->mutex);

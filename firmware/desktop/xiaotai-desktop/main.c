@@ -1375,7 +1375,8 @@ static void draw_network(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *tex
                       COL_WHITE, 255, DESKTOP_TEXT_ALIGN_LEFT, false, true, false);
 
     /* Editable HTTPS service endpoint field */
-    desktop_text_draw(text, ui->editing_endpoint ? "服务地址（输入后回车保存，ESC 取消）" : "服务地址（点击可编辑）",
+    desktop_text_draw(text, ui->cli_platform_mode ? "服务地址（由 --platform 指定）" :
+                      ui->editing_endpoint ? "服务地址（输入后回车保存，ESC 取消）" : "服务地址（点击可编辑）",
                       18.0f, 118.0f, 284.0f, 18.0f, 10.5f,
                       COL_MUTED, 255, DESKTOP_TEXT_ALIGN_LEFT, true, false, false);
     const char *ep = ui->editing_endpoint ? ui->endpoint_draft :
@@ -1383,7 +1384,7 @@ static void draw_network(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *tex
     draw_s3_button(ui, gfx, text, 18.0f, 138.0f, 284.0f, 28.0f, 8.0f,
                    ep[0] ? ep : "https://...", 11.0f,
                    COL_BG, COL_CYAN, ui->editing_endpoint ? COL_GOLD : COL_HINT_BORDER,
-                   1.0f, ACT_EDIT_ENDPOINT, true);
+                   1.0f, ACT_EDIT_ENDPOINT, !ui->cli_platform_mode);
 
 #if XIAOTAI_MAC_VIDEO
     draw_s3_button(ui,gfx,text,18,168,284,24,8,
@@ -2221,6 +2222,7 @@ static void handle_action(ui_state_t *ui, ui_action_t action, SDL_Window *window
 #endif
         break;
     case ACT_EDIT_ENDPOINT:
+        if (ui->cli_platform_mode) break;
         ui->editing_endpoint = true;
         SDL_strlcpy(ui->endpoint_draft, prefs->current.endpoint, sizeof(ui->endpoint_draft));
         SDL_StartTextInput(window);
@@ -2437,7 +2439,6 @@ static bool save_endpoint(ui_state_t *ui, desktop_preferences_store_t *prefs)
     return false;
 }
 
-#include "tests/ui_replay.h"
 
 static bool smoke_test(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture *texture,
                        desktop_gfx_t *gfx, desktop_text_t *text)
@@ -2523,6 +2524,7 @@ static bool window_to_logical(SDL_Window *window, SDL_Renderer *renderer,
 }
 
 #include "desktop_commands.h"
+#include "tests/ui_replay.h"
 
 static void console_command(ui_state_t *ui, SDL_Window *window, desktop_devices_t *devices,
                             desktop_preferences_store_t *prefs, desktop_network_t **connection,

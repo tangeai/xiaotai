@@ -18,6 +18,7 @@ typedef struct {
 static recorder_t rec[RECORDERS];
 static SDL_SpinLock guard;
 static Uint32 session;
+static bool video_tx, video_rx;
 static Uint64 epoch;
 static bool wide, enabled = true, paused, sdk, levels;
 static int sdk_level = -1;
@@ -95,8 +96,20 @@ static void disarm_locked(void)
 {
     ++epoch;
     session = 0;
+    video_tx = video_rx = false;
     paused = false;
     for (unsigned i = 0; i < RECORDERS; i++) rec[i].armed = false;
+}
+
+void desktop_debug_video(bool tx, bool rx)
+{
+    SDL_LockSpinlock(&guard);
+    if (tx != video_tx || rx != video_rx) ++epoch;
+    video_tx = tx;
+    video_rx = rx;
+    if (!tx) rec[VIDEO].armed = false;
+    if (!rx) rec[DOWN].armed = false;
+    SDL_UnlockSpinlock(&guard);
 }
 
 void desktop_debug_begin(Uint32 generation)
@@ -259,7 +272,7 @@ static const char *control(const char *name, const char *arg, bool busy, bool de
             return result;
         } else if (i != SNAP && !strcmp(arg, i <= AUDIO ? "arm" : "start")) {
             if (i <= AUDIO && (busy || session)) return "arm while idle";
-            if (i > AUDIO && (!session || !busy)) return "requires active video";
+            if (i > AUDIO && (!session || !busy || !(i == VIDEO ? video_tx : video_rx))) return "requires active video";
             const Uint64 expected = epoch;
             if (r->data) return "clear previous capture first";
             size_t cap = i == TRACE ? 65536 : 4194304;

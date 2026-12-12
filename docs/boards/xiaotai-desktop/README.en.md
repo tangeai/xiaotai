@@ -105,7 +105,8 @@ command text, contact details, credentials, captions and audio.
 
 Invalid legacy endpoints keep audio settings but stay offline.
 Edit the HTTPS base in network settings before reconnecting.
-A runtime restart retains explicit launch arguments.
+Restarts retain launch arguments. With `--platform`,
+the service URL is read-only and `ep-set` and `ep-reset` are rejected.
 Quit and reopen the app if the media SDK fails to stop.
 
 ### WeChat video on Mac

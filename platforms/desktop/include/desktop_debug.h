@@ -4,6 +4,7 @@
 enum { DBG_AUDIO_TX, DBG_AUDIO_RX, DBG_VIDEO_TX, DBG_VIDEO_RX, DBG_KINDS };
 void desktop_debug_packet(int kind, unsigned codec, const void *data, unsigned bytes);
 bool desktop_debug_snapshot(SDL_Surface *frame, bool native);
+void desktop_debug_video(bool tx, bool rx);
 void desktop_debug_begin(Uint32 generation);
 void desktop_debug_finish(Uint32 generation);
 void desktop_debug_end(void);

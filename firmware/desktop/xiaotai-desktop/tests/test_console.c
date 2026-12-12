@@ -50,6 +50,7 @@ int main(void)
     assert(strstr(CMD("audio-trace","arm"),"armed=1"));
     assert(strstr(CMD("audio-capture","arm"),"armed=1"));
     desktop_debug_begin(11);
+    desktop_debug_video(true, true);
     desktop_debug_packet(DBG_AUDIO_TX,1,"abc",3);
     assert(strstr(CMD("audio-trace","status"),"bytes=16"));
     assert(strstr(CMD("audio-capture","status"),"bytes=19"));

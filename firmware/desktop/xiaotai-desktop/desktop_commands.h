@@ -238,6 +238,7 @@ static const char *maintenance(ui_state_t *ui, desktop_devices_t *devices, deskt
         return out;
     }
     if (!strcmp(name, "ep-set") || (!strcmp(name, "ep-reset") && !*arg)) {
+        if (ui->cli_platform_mode) return "endpoint fixed by --platform";
         if (!desktop_preferences_set_endpoint(&next, !strcmp(name, "ep-reset") ? DESKTOP_DEFAULT_ENDPOINT : arg))
             return "requires HTTPS base URL";
         return save_console_settings(c, prefs, next, true);

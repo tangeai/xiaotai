@@ -6,6 +6,8 @@
 #if XIAOTAI_MAC_VIDEO
 #include "desktop_video.h"
 static unsigned video_sent, video_subs, force_idr;
+static uint32_t close_camera_during_query;
+void test_camera_live(uint32_t generation);
 static size_t backlog;
 static bool ready_frame, delta_frame;
 static void *slow_peer;
@@ -13,6 +15,7 @@ static void capture_stub(uint32_t generation, bool capture)
 {
     assert(capture && generation);
     desktop_video_start(generation,false);
+    test_camera_live(generation);
 }
 static size_t take_stub(uint32_t generation, void *out, bool *key, bool lost)
 {
@@ -45,6 +48,10 @@ static tirtc_conn_t fail_query;
 static size_t video_used(tirtc_conn_t c)
 {
     assert(c);
+    if (close_camera_during_query) {
+        assert(desktop_video_set_camera(close_camera_during_query, false));
+        close_camera_during_query = 0;
+    }
     if (c==fail_query) sdk_connection_error(c,-1);
     return c==slow_peer ? 65536 : backlog;
 }
@@ -771,6 +778,25 @@ static void test_voice_channels(void)
     desktop_tirtc_poll(rtc,&session,87);
     desktop_tirtc_poll(rtc,&session,88);
     assert(rtc->video_on && rtc->video_tx==1);
+    const uint32_t camera_generation = rtc->generation;
+    const uint64_t old_epoch = desktop_video_epoch(camera_generation);
+    void *lease = desktop_video_begin_send(camera_generation, old_epoch);
+    assert(lease);
+    close_camera_during_query = camera_generation;
+    ready_frame = true;
+    poll_video(rtc, core);
+    assert(!close_camera_during_query && rtc->video_tx == 1);
+    assert(desktop_video_camera(camera_generation) == DESKTOP_CAMERA_PENDING);
+    assert(!desktop_video_begin_send(camera_generation, old_epoch));
+    desktop_video_end_send(lease);
+    for (int i = 0; i < 500 && desktop_video_camera(camera_generation) == DESKTOP_CAMERA_PENDING; ++i)
+        SDL_Delay(2);
+    assert(desktop_video_camera(camera_generation) == DESKTOP_CAMERA_OFF);
+    test_camera_live(camera_generation);
+    assert(!desktop_video_begin_send(camera_generation, old_epoch));
+    ready_frame = true;
+    poll_video(rtc, core);
+    assert(rtc->video_tx == 2);
     TIRTCFRAMEINFO jpg={.stream_id=11,.media=TIRTC_VIDEO_H264,.length=4};
     unsigned char bad_jpg[4]={0};
     sdk_video(camera_peer,&jpg,bad_jpg);
@@ -797,6 +823,22 @@ static void test_voice_channels(void)
     ready_frame=true;
     desktop_tirtc_poll(rtc,&session,91);
     assert(core->runtime.owner==XIAOTAI_OWNER_STREAM && rtc->video_on && video_sent==before+1);
+    assert(!desktop_video_begin_send(camera_generation, old_epoch));
+    const uint32_t watch_gen = rtc->generation;
+#define VIDEO_CMD(name, arg) desktop_debug_command(name, arg, true, false, reply, sizeof(reply))
+    assert(strstr(VIDEO_CMD("downlink-capture", "start"), "requires"));
+    assert(strstr(VIDEO_CMD("video-capture", "start"), "armed=1"));
+    callbacks.on_unsubscribe_video(peer, 11);
+    desktop_tirtc_poll(rtc, &session, 91);
+    assert(rtc->generation == watch_gen && session.watch_count == 1 && !rtc->video_on);
+    assert(strstr(VIDEO_CMD("video-capture", "status"), "armed=0"));
+    VIDEO_CMD("video-capture", "clear");
+    assert(strstr(VIDEO_CMD("video-capture", "start"), "requires"));
+    assert(!callbacks.on_subscribe_video(peer, 11));
+    desktop_tirtc_poll(rtc, &session, 91);
+    assert(rtc->generation == watch_gen && rtc->video_on);
+    assert(strstr(VIDEO_CMD("video-capture", "status"), "armed=0"));
+#undef VIDEO_CMD
     assert(xiaotai_runtime_offer_incoming(&core->runtime,XIAOTAI_OWNER_DEVICE_CALL,91,500));
     desktop_tirtc_poll(rtc,&session,91);
     assert(rtc->video_on && session.watch_count==1);

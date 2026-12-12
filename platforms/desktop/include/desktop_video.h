@@ -15,5 +15,9 @@ typedef enum {
 desktop_camera_state_t desktop_video_camera(uint32_t generation);
 bool desktop_video_set_camera(uint32_t generation, bool enabled);
 void desktop_video_draw(SDL_Renderer *renderer, float scale, uint32_t generation, unsigned angle);
+// Snapshot before taking a frame, reserve only after querying SDK backlog.
+uint64_t desktop_video_epoch(uint32_t generation);
+void *desktop_video_begin_send(uint32_t generation, uint64_t epoch);
+void desktop_video_end_send(void *lease);
 void desktop_video_clear(void);
 int desktop_video_probe(void);
