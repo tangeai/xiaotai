@@ -185,6 +185,33 @@ class BoardRegistryTest(unittest.TestCase):
         command, _ = build_command(root, board, "default")
         self.assertEqual(command, ["bash", "tools/build.sh"])
 
+    def test_desktop_selects_one_native_host_and_profile(self):
+        root = self.make_root()
+        data = self.manifest(platform="desktop", target="host",
+                             hosts=["macos-arm64", "windows-x64"])
+        self.write_manifest(root, data)
+        with self.assertRaisesRegex(ManifestError, "CMakePresets.json"):
+            load_boards(root)
+        (root / "project" / "CMakePresets.json").write_text("{}")
+        board, = load_boards(root)
+        commands, cwd = build_command(root, board, "default", host="windows-x64", release=True)
+        self.assertEqual(cwd, root / "project")
+        self.assertEqual(commands, [
+            ["cmake", "--preset", "windows-x64-release"],
+            ["cmake", "--build", "--preset", "windows-x64-release"],
+        ])
+
+    def test_rejects_invalid_desktop_hosts(self):
+        root = self.make_root()
+        for hosts in (None, [], ["linux-x64"], ["macos-arm64", "macos-arm64"]):
+            with self.subTest(hosts=hosts):
+                self.write_manifest(root, self.manifest(platform="desktop", target="host", hosts=hosts))
+                with self.assertRaisesRegex(ManifestError, "hosts"):
+                    load_boards(root)
+        self.write_manifest(root, self.manifest(hosts=["macos-arm64"]))
+        with self.assertRaisesRegex(ManifestError, "only supported for desktop"):
+            load_boards(root)
+
     def test_rejects_cross_platform_target(self):
         root = self.make_root()
         self.write_manifest(root, self.manifest(platform="beken", target="esp32s3"))

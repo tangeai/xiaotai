@@ -14,7 +14,9 @@ ID_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 PLATFORM_TARGETS = {
     "esp-idf": {"esp32s3", "esp32p4"},
     "beken": {"bk7258", "bk7259"},
+    "desktop": {"host"},
 }
+DESKTOP_HOSTS = {"macos-arm64", "windows-x64"}
 MIGRATION_STAGES = {"legacy-project", "platform-project", "board-adapter"}
 
 
@@ -34,6 +36,10 @@ class Board:
     @property
     def project_dir(self) -> str:
         return self.data["project_dir"]
+
+    @property
+    def is_desktop(self) -> bool:
+        return self.data["platform"] == "desktop"
 
     def default_variant(self) -> str:
         defaults = [item["name"] for item in self.data["variants"] if item["default"]]
@@ -164,7 +170,7 @@ def validate_manifest(
         "target", "sdk", "project_dir", "capabilities", "resources", "variants",
         "migration",
     }
-    optional = {"evidence"}
+    optional = {"evidence", "hosts"}
     missing = sorted(required - data.keys())
     unknown = sorted(data.keys() - required - optional)
     if missing:
@@ -189,6 +195,13 @@ def validate_manifest(
         raise ManifestError(f"unsupported platform: {platform}")
     if target not in PLATFORM_TARGETS[platform]:
         raise ManifestError(f"target {target} does not belong to platform {platform}")
+    if platform == "desktop":
+        hosts = _require_type(data, "hosts", list)
+        if (not hosts or not all(isinstance(host, str) and host in DESKTOP_HOSTS for host in hosts)
+                or len(set(hosts)) != len(hosts)):
+            raise ManifestError("hosts requires unique supported desktop hosts")
+    elif "hosts" in data:
+        raise ManifestError("hosts is only supported for desktop")
 
     sdk = _require_type(data, "sdk", dict)
     if set(sdk) != {"name", "version"} or not all(
@@ -260,6 +273,8 @@ def validate_manifest(
         raise ManifestError("variant names must be unique")
     if default_count != 1:
         raise ManifestError("exactly one variant must be default")
+    if platform == "desktop" and variant_names != ["default"]:
+        raise ManifestError("desktop requires exactly one variant named default")
 
     migration = _require_type(data, "migration", dict)
     if set(migration) != {"stage"} or migration["stage"] not in MIGRATION_STAGES:
@@ -273,6 +288,8 @@ def validate_manifest(
         raise ManifestError(f"project_dir is missing {required_marker}")
     if platform == "beken" and not (project_dir / "tools" / "build.sh").is_file():
         raise ManifestError("Beken project is missing tools/build.sh")
+    if platform == "desktop" and not (project_dir / "CMakePresets.json").is_file():
+        raise ManifestError("desktop project is missing CMakePresets.json")
     if not (path.parent / "README.md").is_file():
         raise ManifestError("board directory is missing README.md")
 
@@ -331,7 +348,7 @@ def find_board(boards: Iterable[Board], board_id: str) -> Board:
     return matches[0]
 
 
-def build_command(root: Path, board: Board, variant: str) -> tuple[list[str], Path]:
+def build_command(root: Path, board: Board, variant: str, *, host=None, release=False):
     if not board.has_variant(variant):
         raise ManifestError(f"{board.id}: unknown variant {variant}")
     project_dir = board.project_path(root)
@@ -342,4 +359,9 @@ def build_command(root: Path, board: Board, variant: str) -> tuple[list[str], Pa
         return ["idf.py", "build"], project_dir
     if board.data["platform"] == "beken":
         return ["bash", "tools/build.sh", *([variant] if len(board.data["variants"]) > 1 else [])], project_dir
+    if board.is_desktop:
+        if host not in board.data["hosts"]:
+            raise ManifestError(f"{board.id}: unsupported desktop host {host}")
+        preset = f"{host}-{'release' if release else 'debug'}"
+        return [["cmake", "--preset", preset], ["cmake", "--build", "--preset", preset]], project_dir
     raise ManifestError(f"unsupported platform: {board.data['platform']}")

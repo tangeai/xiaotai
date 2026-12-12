@@ -46,6 +46,8 @@ def version_key(tag):
 def filenames(tag, boards):
     names = {}
     for board in boards:
+        if board.data["platform"] == "desktop":
+            continue
         image = {"esp-idf": "merged", "beken": "all-app"}[board.data["platform"]]
         for variant in board.data["variants"]:
             name = variant["name"]
@@ -174,7 +176,7 @@ def read_page(page, boards):
                     or release_url != f"{RELEASE_ROOT}/tag/{tag}"):
                 raise ValueError(f"invalid or duplicate download row for {board_id}")
             rows[key] = (tag, name, identity, label, release_label, row[0])
-    if {key[0] for key in rows} != {board.id for board in boards}:
+    if {key[0] for key in rows} != {board.id for board in boards if not board.is_desktop}:
         raise ValueError("download page must cover every registered board")
     if page.count(HISTORY_START) != 1 or page.count(HISTORY_END) != 1:
         raise ValueError("expected one stable history section on each download page")

@@ -207,7 +207,7 @@ def event_release(event):
     data = event["release"]
     if type(data["draft"]) is not bool or type(data["prerelease"]) is not bool:
         raise ValueError("invalid release event flags")
-    if data["draft"] or data["prerelease"]:
+    if data["draft"] or data["prerelease"] or data["tag_name"].startswith("desktop-v"):
         return None
     version_key(data["tag_name"])
     if type(data["id"]) is not int or data["id"] <= 0:

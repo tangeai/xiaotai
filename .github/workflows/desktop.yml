@@ -1,0 +1,45 @@
+name: Desktop native
+
+on:
+  push:
+    paths:
+      - '.github/workflows/desktop.yml'
+      - 'boards/tangeai/desktop/**'
+      - 'firmware/desktop/**'
+      - 'platforms/desktop/**'
+      - 'product/**'
+      - 'tools/build.py'
+      - 'tools/firmware/board_registry.py'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos-arm64:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: brew install ninja sdl3
+      - run: python3 tools/build.py --board xiaotai-desktop --host macos-arm64
+      - run: ctest --test-dir firmware/desktop/xiaotai-desktop/build/macos-arm64-debug --output-on-failure
+  windows-x64:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-sdl3
+            mingw-w64-ucrt-x86_64-python
+      - shell: msys2 {0}
+        run: |
+          python tools/build.py --board xiaotai-desktop --host windows-x64
+          ctest --test-dir firmware/desktop/xiaotai-desktop/build/windows-x64-debug --output-on-failure
