@@ -117,6 +117,8 @@ static void lv_label_set_text(lv_obj_t *o,const char *t){strcpy(o->text,t);}
 static void set_button_text(lv_obj_t *o,const char *t){strcpy(o->text,t);}
 #define PAGE_SETTINGS 1
 static int s_page=PAGE_SETTINGS;
+#include "xiaotai_lv_settings.h"
+static void refresh_settings_controls(void);
 ''' + function(source, 'render_settings') + function(source, 'refresh_settings_controls') + r'''
 int main(void){
  s_preferences.volume=9;s_preferences.microphone_sensitivity=4;
@@ -133,7 +135,7 @@ int main(void){
  bool retry=false;for(unsigned i=0;i<count;i++)if(!strcmp(pool[i].text,"保存失败，重试"))retry=true;
  assert(retry);
 }
-''', include_dirs=(ROOT / 'product/include',))
+''', include_dirs=(ROOT / 'product/include', ROOT / 'platforms/common/include'))
 
 
 if __name__ == '__main__':

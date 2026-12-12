@@ -44,6 +44,7 @@ target_include_directories(xiaotai-desktop PRIVATE
     "${desktop}/include" "${product}/include" "${product}/third_party/lua"
     "${product}/assets/icons/wechat_call")
 target_link_libraries(xiaotai-desktop PRIVATE SDL3::SDL3 m)
+include(SharedPanel.cmake)
 if(XIAOTAI_DESKTOP_THING_CONNECT)
     find_package(CURL 7.85 REQUIRED)
     find_package(OpenSSL REQUIRED COMPONENTS Crypto)
@@ -161,6 +162,7 @@ foreach(voice IN ITEMS female male)
 endforeach()
 
 enable_testing()
+add_test(NAME desktop_board_panel_test COMMAND desktop_board_panel_test)
 add_test(NAME desktop_prompt_test COMMAND xiaotai-desktop --prompt-test)
 set_tests_properties(desktop_prompt_test PROPERTIES ENVIRONMENT "SDL_AUDIO_DRIVER=dummy")
 add_test(NAME desktop_ui_test COMMAND xiaotai-desktop --ui-test)

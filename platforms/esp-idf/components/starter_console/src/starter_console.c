@@ -1122,12 +1122,17 @@ static int dispatch_command(int argc, char **argv)
     return 1;
 }
 
+#include "starter_panel_commands.inc"
+
 static esp_err_t start_repl(void)
 {
     esp_err_t err = esp_console_start_repl(s_repl);
     /* The SDK task waits for the start notification. Its delete API does not
      * release that waiting task, so retain the object for a later retry. */
-    if (err == ESP_OK) s_repl_started = true;
+    if (err == ESP_OK) {
+        s_repl_started = true;
+        atomic_store(&panel_ready, true);
+    }
     return err;
 }
 

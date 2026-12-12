@@ -41,6 +41,9 @@ int main(void){
     assert(!open_launcher_item(1));
     assert(s_ui_page==UI_PAGE_CONTACTS && requests==1 && renders==1);
     assert(open_launcher_item(0));
+    assert(!open_launcher_item(3) && s_ui_page==UI_PAGE_SETTINGS);
+    assert(!open_launcher_item(4) && s_ui_page==UI_PAGE_DIAGNOSTICS && s_diagnostics_tab==0U);
+    assert(!open_launcher_item(5) && s_ui_page==UI_PAGE_DIAGNOSTICS && s_diagnostics_tab==2U);
     assert(!open_launcher_item(1));
     assert(s_ui_page==UI_PAGE_CONTACTS && requests==2 && renders==2);
 }

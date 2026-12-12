@@ -918,7 +918,7 @@ int main(void)
 #include <assert.h>
 #include <stdbool.h>
 #define CONFIG_STARTER_SCRIPT_APP 1
-enum {PAGE_HOME_FACE, PAGE_NETWORK, PAGE_DIAGNOSTICS, PAGE_SCRIPT};
+enum {PAGE_HOME_FACE, PAGE_NETWORK, PAGE_DIAGNOSTICS, PAGE_DEBUG, PAGE_SCRIPT};
 static unsigned s_page, renders;
 static bool wifi_manager_provisioning(void) { return true; }
 static void render_page(void) { ++renders; }
@@ -932,6 +932,9 @@ int main(void)
     s_page = PAGE_SCRIPT;
     tick();
     assert(s_page == PAGE_SCRIPT && renders == 0);
+    s_page = PAGE_DEBUG;
+    tick();
+    assert(s_page == PAGE_DEBUG && renders == 0);
     s_page = PAGE_HOME_FACE;
     tick();
     assert(s_page == PAGE_NETWORK && renders == 1);

@@ -64,6 +64,10 @@ For the connected Mac build, install Opus, Meson and pkgconf in addition to the
 network libraries. Run `bash tools/build_desktop_webrtc.sh` before configuring.
 The C adapter uses a static WebRTC AEC3 library with 10 ms audio blocks.
 
+The ESP-IDF touch boards and desktop share LVGL menu, clock, settings and debug controls. CMake fetches LVGL 8.3.11 and checks its hash. For offline builds set `FETCHCONTENT_SOURCE_DIR_XIAOTAI_LVGL` to a local copy of the same release.
+
+Pause freezes the view. Clear leaves log files intact. On ESP, tap the input field, type a supported command such as status, tap OK to hide the keyboard and tap Send. Credentials, exports and resets stay on the USB console.
+
 Open the debug console from the menu or press Tab or F2. Click Help to list commands, Enter to send and Esc to close. Scroll or copy the last 64 status entries, or open the log directory for the full file.
 
 On macOS the

@@ -171,6 +171,7 @@ typedef enum {
 #ifdef CONFIG_STARTER_AQUARIUM
     PAGE_AQUARIUM,
 #endif
+    PAGE_DEBUG,
 } product_page_t;
 
 typedef enum {
@@ -224,6 +225,7 @@ typedef enum {
     ACTION_ROOM_LEAVE_CANCEL,
     ACTION_ROOM_PREVIOUS,
     ACTION_ROOM_NEXT,
+    ACTION_DEBUG = 70,
     ACTION_ROOM_DIGIT_BASE = 80,
 #ifdef CONFIG_STARTER_AQUARIUM
     ACTION_AQUARIUM=90, ACTION_AQUARIUM_CLOSE, ACTION_AQUARIUM_VISIT,
@@ -1349,6 +1351,8 @@ static void on_action(lv_event_t *event)
     } else if (action == ACTION_NETWORK) {
         s_network_back_page = s_page == PAGE_SETTINGS ? PAGE_SETTINGS : PAGE_MENU;
         (void)enter_page(PAGE_NETWORK);
+    } else if (action == ACTION_DEBUG) {
+        (void)enter_page(PAGE_DEBUG);
     } else if (action == ACTION_DIAGNOSTICS) {
         (void)enter_page(PAGE_DIAGNOSTICS);
     } else if (action == ACTION_WECHAT_QUICK) {
@@ -1619,21 +1623,7 @@ static lv_obj_t *make_button(lv_obj_t *parent,
     return button;
 }
 
-static lv_obj_t *make_menu_button(lv_obj_t *parent,
-                                  const char *text,
-                                  lv_coord_t x,
-                                  lv_coord_t y,
-                                  lv_coord_t width,
-                                  lv_coord_t height,
-                                  product_action_t action)
-{
-    lv_obj_t *button = make_button(parent, text, x, y, width, height, action);
-    lv_obj_t *label = lv_obj_get_child(button, 0);
-    if (label != NULL) {
-        lv_obj_set_style_text_font(label, product_ui_font(), 0);
-    }
-    return button;
-}
+
 
 static lv_obj_t *make_settings_stepper(lv_obj_t *parent,
                                        const char *text,
@@ -1672,29 +1662,15 @@ static void set_object_visible(lv_obj_t *object, bool visible)
     }
 }
 
+#include "xiaotai_lv_settings.h"
 static void refresh_settings_controls(void)
 {
-    if (s_page != PAGE_SETTINGS || s_settings_volume == NULL) {
-        return;
-    }
-    char text[48];
-    (void)snprintf(text, sizeof(text), XIAOTAI_UI_VOLUME "  %u / 10", s_preferences.volume);
-    lv_label_set_text(s_settings_volume, text);
-    (void)snprintf(text, sizeof(text), "扬声器：%s",
-                   s_preferences.speaker_muted ? "已关闭" : "已开启");
-    set_button_text(s_settings_speaker, text);
-    (void)snprintf(text, sizeof(text), "麦克风：%s",
-                   s_preferences.microphone_muted ? "已关闭" : "已开启");
-    set_button_text(s_settings_microphone, text);
-    (void)snprintf(text, sizeof(text), XIAOTAI_UI_SENSITIVITY "  %u / 5",
-                   s_preferences.microphone_sensitivity);
-    lv_label_set_text(s_settings_microphone_sensitivity, text);
-    (void)snprintf(text, sizeof(text), "自动息屏  %s",
-                   s_sleep_names[s_preferences.sleep_index]);
-    set_button_text(s_settings_sleep, text);
-    (void)snprintf(text, sizeof(text), "回应声：%s",
-                   s_preferences.acknowledgement_male ? "男声" : "女声");
-    set_button_text(s_settings_acknowledgement, text);
+    if (s_page != PAGE_SETTINGS || s_settings_volume == NULL) return;
+    xt_settings_update((xt_settings_t){s_settings_volume,s_settings_microphone_sensitivity,
+        s_settings_speaker,s_settings_microphone,s_settings_sleep,s_settings_acknowledgement},
+        s_preferences.volume,s_preferences.microphone_sensitivity,
+        s_preferences.speaker_muted,s_preferences.microphone_muted,
+        s_sleep_names[s_preferences.sleep_index],s_preferences.acknowledgement_male);
 }
 
 static lv_obj_t *make_home_menu_button(lv_obj_t *parent)
@@ -2182,19 +2158,14 @@ static void start_recognition_result_scroll(const char *result)
     lv_anim_start(&anim);
 }
 
+#include "xiaotai_lv_panel.h"
+
 static void render_home(lv_obj_t *screen)
 {
     render_header(screen, "小钛");
     render_recognition_switch(screen);
     if (s_page == PAGE_HOME_CLOCK) {
-        s_face = make_label(screen, "--:--", 24, 70, 272, lv_color_hex(0xFFFFFF));
-        lv_obj_set_style_text_align(s_face, LV_TEXT_ALIGN_CENTER, 0);
-#if LV_FONT_MONTSERRAT_48
-        lv_obj_set_style_text_font(s_face, &lv_font_montserrat_48, 0);
-#endif
-        s_date = make_label(screen, "---- -- --", 85, 121, 150,
-                            lv_color_hex(0x91B0BC));
-        lv_obj_set_style_text_align(s_date, LV_TEXT_ALIGN_CENTER, 0);
+        xt_clock(screen,product_ui_font(),&s_face,&s_date);
     } else {
         create_expression_face(screen, 50, 38);
     }
@@ -2565,20 +2536,7 @@ static void render_room_input(lv_obj_t *screen)
 #include "starter_aquarium_ui.inc"
 #endif
 
-static void render_menu(lv_obj_t *screen)
-{
-    (void)make_header_back_button(screen, ACTION_HOME);
-    render_header(screen, "功能菜单");
-    (void)make_menu_button(screen, "AI 聊天", 18, 42, 132, 42, ACTION_AI);
-    (void)make_menu_button(screen, "通讯录", 170, 42, 132, 42, ACTION_CONTACTS);
-    (void)make_menu_button(screen, "多人对讲", 18, 94, 132, 42, ACTION_ROOM);
-    (void)make_menu_button(screen, "表情包", 170, 94, 132, 42, ACTION_EMOJIS);
-    (void)make_menu_button(screen, "设备设置", 18, 146, 132, 42, ACTION_SETTINGS);
-    (void)make_menu_button(screen, "运行状态", 170, 146, 132, 42, ACTION_DIAGNOSTICS);
-#ifdef CONFIG_STARTER_AQUARIUM
-    (void)make_menu_button(screen,"鱼缸",18,195,284,32,ACTION_AQUARIUM);
-#endif
-}
+#include "starter_panel.inc"
 
 static void render_contacts(lv_obj_t *screen)
 {
@@ -2935,42 +2893,20 @@ static void render_emoji_preview(lv_obj_t *screen)
 
 static void render_settings(lv_obj_t *screen)
 {
-    char volume[48];
-    char speaker[48];
-    char microphone[48];
-    (void)snprintf(volume, sizeof(volume), XIAOTAI_UI_VOLUME "  %u / 10", s_preferences.volume);
-    (void)snprintf(speaker, sizeof(speaker), "扬声器：%s",
-                   s_preferences.speaker_muted ? "已关闭" : "已开启");
-    (void)snprintf(microphone, sizeof(microphone), "麦克风：%s",
-                   s_preferences.microphone_muted ? "已关闭" : "已开启");
     (void)make_header_back_button(screen, ACTION_MENU);
     bool failed = atomic_load(&s_preferences_save_status) == PREFERENCES_FAILED;
     render_header(screen, failed ? "" : "设备设置");
     if (failed) (void)make_button(screen, XIAOTAI_UI_SAVE_RETRY, 50, 2, 158, 32,
                                  ACTION_PREFERENCES_RETRY);
-    s_settings_volume = make_settings_stepper(
-        screen, volume, 40, ACTION_VOLUME_DOWN, ACTION_VOLUME_UP);
-    s_settings_speaker = make_button(screen, speaker, 8, 124, 148, 30,
-                                     ACTION_SPEAKER_MUTE);
-    s_settings_microphone = make_button(screen, microphone, 164, 124, 148, 30,
-                                        ACTION_MIC_MUTE);
-    char sleep_text[48];
-    (void)snprintf(sleep_text, sizeof(sleep_text), "自动息屏  %s",
-                   s_sleep_names[s_preferences.sleep_index]);
-    char sensitivity[48];
-    (void)snprintf(sensitivity, sizeof(sensitivity), XIAOTAI_UI_SENSITIVITY "  %u / 5",
-                   s_preferences.microphone_sensitivity);
-    s_settings_microphone_sensitivity = make_settings_stepper(
-        screen, sensitivity, 82,
-        ACTION_MIC_SENSITIVITY_DOWN, ACTION_MIC_SENSITIVITY_UP);
-    s_settings_sleep = make_button(screen, sleep_text, 8, 160, 148, 30,
-                                   ACTION_SLEEP);
+    xt_settings_t controls=xt_settings_create(screen);
+    s_settings_volume=controls.volume;
+    s_settings_microphone_sensitivity=controls.sensitivity;
+    s_settings_speaker=controls.speaker;
+    s_settings_microphone=controls.microphone;
+    s_settings_sleep=controls.sleep;
+    s_settings_acknowledgement=controls.ack;
+    refresh_settings_controls();
     (void)make_button(screen, "网络信息", 8, 196, 148, 30, ACTION_NETWORK);
-    char acknowledgement[48];
-    (void)snprintf(acknowledgement, sizeof(acknowledgement), "回应声：%s",
-                   s_preferences.acknowledgement_male ? "男声" : "女声");
-    s_settings_acknowledgement = make_button(screen, acknowledgement, 164, 160, 148, 30,
-                                              ACTION_ACK_VOICE);
     (void)make_button(screen, "重置设备", 164, 196, 148, 30,
                       ACTION_FACTORY_RESET);
 }
@@ -3374,6 +3310,7 @@ static void render_page(void)
     case PAGE_HOME_CLOCK: render_home(content); break;
     case PAGE_AI_CHAT: render_ai_chat(content); break;
     case PAGE_MENU: render_menu(content); break;
+    case PAGE_DEBUG: render_debug(content); break;
 #if defined(CONFIG_STARTER_SCRIPT_APP) || defined(CONFIG_STARTER_LUA_APP)
     case PAGE_SCRIPT: render_script_page(content); break;
 #endif
@@ -4702,7 +4639,7 @@ static void product_tick(lv_timer_t *timer)
 
     /* 无网络时产品页优先给出可执行的 AP 配网指引。 */
     if (!wifi_connected && wifi_manager_provisioning() &&
-        s_page != PAGE_NETWORK && s_page != PAGE_DIAGNOSTICS && session_idle &&
+        s_page != PAGE_NETWORK && s_page != PAGE_DIAGNOSTICS && s_page != PAGE_DEBUG && session_idle &&
         !wifi_notice_visible && !local_app) {
         s_page = PAGE_NETWORK;
         render_page();
@@ -4720,6 +4657,7 @@ static void product_tick(lv_timer_t *timer)
     s_previous_call_camera_enabled = product.call_camera_enabled;
 #endif
     s_previous_call_incoming = product.call_incoming;
+    if (s_page == PAGE_DEBUG && now >= panel_state.due) panel_refresh(now);
     if (s_page == PAGE_DIAGNOSTICS && now >= s_diagnostics_due_ms) {
         refresh_diagnostics(now);
     }

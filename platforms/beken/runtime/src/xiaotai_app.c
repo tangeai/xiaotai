@@ -790,16 +790,12 @@ static bool open_launcher_item(unsigned item)
         room_render();
         break;
     case 3:
-        navigate_to(UI_PAGE_EXPRESSIONS);
-        render_expressions();
-        break;
-    case 4:
         navigate_to(UI_PAGE_SETTINGS);
         render_settings();
         break;
     default:
         navigate_to(UI_PAGE_DIAGNOSTICS);
-        s_diagnostics_tab = 0U;
+        s_diagnostics_tab = item % 6U == 5U ? 2U : 0U;
         render_diagnostics();
         break;
     }

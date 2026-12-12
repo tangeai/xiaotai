@@ -16,7 +16,8 @@
 typedef struct {
     bool open, stdin_done, discard, composing, unfocused, invalid_input;
     char line[768], pending[768], reply[512];
-    bool restart, face_off;
+    bool restart, face_off, paused;
+    char frozen[5][96];
     SDL_Thread *wifi_thread;
     char ssid[33], password[64];
     SDL_AtomicInt wifi_result;
@@ -50,6 +51,7 @@ static double console_cpu_seconds(void)
 
 static void console_toggle(desktop_console_t *c, SDL_Window *window)
 {
+    c->paused=false;
     c->open=!c->open;
     c->invalid_input=c->unfocused=false;
     c->composing=false;

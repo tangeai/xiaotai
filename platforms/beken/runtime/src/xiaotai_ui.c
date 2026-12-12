@@ -1051,8 +1051,8 @@ void xiaotai_ui_show_launcher(unsigned selected)
     frame_buffer_t *frame = page_frame("功能菜单");
     if (frame == NULL) return;
     const char *labels[6] = {
-        "AI 聊天", "通讯录", "多人对讲", "表情包",
-        "设备设置", "运行状态"
+        "AI 聊天", "通讯录", "多人对讲", "设备设置",
+        "运行状态", "调试信息"
     };
     for (int i = 0; i < 6; ++i) {
         int x = 10 + (i % 2) * 155;

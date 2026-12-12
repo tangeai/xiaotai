@@ -1,3 +1,16 @@
+/* Optional capture of the synthetic test frame only. Never called on real sessions. */
+static bool panel_fixture(const char *name)
+{
+    const char *dir = SDL_getenv("XIAOTAI_PANEL_FIXTURES");
+    if (!dir || !*dir) return true;
+    SDL_Surface *surface = SDL_CreateSurfaceFrom(320,240,SDL_PIXELFORMAT_RGB565,panel_pixels,640);
+    char path[4096];
+    SDL_snprintf(path,sizeof(path),"%s/%s.png",dir,name);
+    bool ok = surface && SDL_SavePNG(surface,path);
+    SDL_DestroySurface(surface);
+    return ok;
+}
+
 // Render synthetic device states through the real SDL pages without opening a network or camera.
 static bool ui_replay(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture *texture,
                       desktop_gfx_t *gfx, desktop_text_t *text)
@@ -12,9 +25,15 @@ static bool ui_replay(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture 
 #define DRAW(pg) do { ui.page = pg; CHECK(draw_app(&ui, renderer, texture, gfx, text, aquarium, &devices, &store, &net)); } while (0)
 #define ACT(a) handle_action(&ui, a, NULL, &devices, &store, NULL, &net)
     CHECK(aquarium_tick(aquarium, 0, &devices));
+    DRAW(PAGE_HOME_CLOCK);
+    CHECK(lv_obj_is_valid(panel_time) && strlen(lv_label_get_text(panel_time))==5);
+    CHECK(panel_fixture("clock"));
     DRAW(PAGE_MENU);
     CHECK(hit_test(&ui, 240, 115) == ACT_MENU_AQUARIUM);
     CHECK(hit_test(&ui, 100, 210) == ACT_DEBUG);
+    CHECK(panel_fixture("menu"));
+    CHECK(!strcmp(lv_label_get_text(lv_obj_get_child(shared_panel.buttons[XT_PLAY],0)), "玩一玩"));
+    CHECK(!strcmp(lv_label_get_text(lv_obj_get_child(shared_panel.buttons[XT_DEBUG],0)), "调试信息"));
     net.room.assigned = net.room.joined = true;
     net.room.participant_count = net.room.members = 7;
     ui.member_page = 1;
@@ -37,9 +56,33 @@ static bool ui_replay(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture 
     CHECK(hit_test(&ui, 256, 210) == ACT_ROOM_OK);
     DRAW(PAGE_CONTACTS);
     CHECK(hit_test(&ui, 70, 196) == ACT_NONE);
-    ui.console.open = true;
+    DRAW(PAGE_MENU);
+    CHECK(!pointer_action(&ui,true,100,210));
+    ACT(pointer_action(&ui,false,100,210));
+    CHECK(ui.console.open);
     DRAW(PAGE_MENU);
     CHECK(hit_test(&ui, 240, 115) == ACT_NONE);
+    CHECK(hit_test(&ui, 280, 216) == ACT_DEBUG_SEND);
+    CHECK(hit_test(&ui, 36, 185) == ACT_DEBUG_HELP);
+    CHECK(hit_test(&ui, 198, 185) == ACT_DEBUG_PAUSE);
+    CHECK(hit_test(&ui, 273, 185) == ACT_DEBUG_CLEAR);
+    CHECK(lv_obj_is_valid(shared_panel.prompt));
+    CHECK(lv_obj_get_width(shared_panel.prompt) > 200);
+    desktop_network_t *offline = NULL;
+    CHECK(console_append(&ui.console, "status") && console_submit(&ui.console));
+    CHECK(pointer_action(&ui,true,280,216) == ACT_NONE);
+    CHECK(pointer_action(&ui,false,280,216) == ACT_DEBUG_SEND);
+    console_command(&ui, NULL, &devices, &store, &offline, &net);
+    CHECK(!*ui.console.line && strstr(ui.console.reply,"mqtt=1"));
+    ui.console.app_level = 3;
+    console_monitor(&ui.console, &net, 10000);
+    CHECK(console_append(&ui.console,"wifi-set test private"));
+    DRAW(PAGE_MENU);
+    CHECK(!strstr(lv_label_get_text(shared_panel.prompt), "private"));
+    CHECK(strstr(lv_label_get_text(shared_panel.reply[0]),"mqtt=1"));
+    CHECK(panel_fixture("debug"));
+    console_toggle(&ui.console,NULL);
+    CHECK(!ui.console.open && !ui.console.line[0]);
     ui.console.open = false;
     DRAW(PAGE_MENU);
     CHECK(!pointer_action(&ui, true, 240, 115));
@@ -139,6 +182,10 @@ static bool ui_replay(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture 
     CHECK(hit_test(&ui, 150, 185) == ACT_OPEN_NETWORK);
     store.current = old;
     DRAW(PAGE_SETTINGS);
+    CHECK(hit_test(&ui, 100, 135)==ACT_TOGGLE_SPEAKER);
+    CHECK(hit_test(&ui, 230, 135)==ACT_TOGGLE_MIC);
+    CHECK(hit_test(&ui, 230, 176)==ACT_TOGGLE_ACK_VOICE);
+    CHECK(panel_fixture("settings"));
     DRAW(PAGE_RESET_CONFIRM);
     DRAW(PAGE_NETWORK);
     ui.cli_platform_mode = true;

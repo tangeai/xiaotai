@@ -8,7 +8,7 @@
 
 ## 首次使用
 
-首页可切换表情与时钟，右下角菜单可进入设备设置、运行状态、玩一玩或调试台。「玩一玩」当前打开鱼缸。联网功能需要按下文开启 Thing Connect 并提供匹配的 TiRTC 库。进入鱼缸后点击水面投喂，进度保存在当前操作系统用户的应用数据目录。
+首页可切换表情与时钟，右下角菜单可进入设备设置、运行状态、玩一玩或调试信息。「玩一玩」当前打开鱼缸。联网功能需要按下文开启 Thing Connect 并提供匹配的 TiRTC 库。进入鱼缸后点击水面投喂，进度保存在当前操作系统用户的应用数据目录。
 
 ## 规格
 
@@ -22,7 +22,7 @@
 
 - macOS ARM64 需要 Xcode Command Line Tools、CMake、Ninja 和 SDL 3.4。可运行 `brew install cmake ninja sdl3`。
 - Windows x64 在 MSYS2 的 UCRT64 终端运行 `pacman -S --needed mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,sdl3,python}`。
-- Python 3 用于仓库构建入口。运行时由 C、Lua 和 SDL 组成。
+- Python 3 用于仓库构建入口。运行时由 C、LVGL、Lua 和 SDL 组成。首次配置下载校验过的 LVGL 8.3.11，离线 CMake 构建可指定 `-DFETCHCONTENT_SOURCE_DIR_XIAOTAI_LVGL=/path/to/lvgl-8.3.11`。
 
 ## 外设与权限
 
@@ -99,7 +99,9 @@ Windows 用相同的构建开关和 `--host windows-x64`。从取得许可的渠
 
 ## 桌面控制台与日志
 
-从功能菜单打开「调试台」，或按 Tab 或 F2。点击「帮助」查看命令，输入后按回车或点「发送」，Esc 关闭。
+桌面与 ESP-IDF 触屏版共用 LVGL 菜单、时钟、设置主控件和调试控件。暂停只冻结屏幕，清屏不删除日志文件。桌面用滚轮翻阅状态记录。真机读取最近的运行事件，按上页或下页翻阅，点输入框打开软键盘，OK 收起，发送提交。真机只开放部分串口命令，可先试 status、version 和 call-status。凭据、数据导出与重置请用 USB 串口。
+
+从功能菜单打开「调试信息」，或按 Tab 或 F2。点击「帮助」查看命令，输入后按回车或点「发送」，Esc 关闭。
 滚轮可浏览最近 64 条状态记录。「复制」复制近期日志，「日志目录」打开完整日志所在文件夹。Mac 也可以从终端运行
 `xiaotai-desktop.app/Contents/MacOS/xiaotai-desktop`，每行一条指令。
 控制台只接收支持的设备命令，不执行系统命令，也不要求连接物理串口。

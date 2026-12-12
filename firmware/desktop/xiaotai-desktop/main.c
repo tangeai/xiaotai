@@ -110,7 +110,7 @@ typedef enum {
     ACT_MENU_SETTINGS,
     ACT_MENU_DIAGNOSTICS,
     ACT_MENU_AQUARIUM,
-    ACT_DEBUG, ACT_DEBUG_COPY, ACT_DEBUG_FOLDER, ACT_DEBUG_HELP, ACT_DEBUG_SEND, ACT_DEBUG_STATUS,
+    ACT_DEBUG, ACT_DEBUG_COPY, ACT_DEBUG_FOLDER, ACT_DEBUG_HELP, ACT_DEBUG_PAUSE, ACT_DEBUG_CLEAR, ACT_DEBUG_SEND, ACT_DEBUG_STATUS,
     ACT_WECHAT_QUICK,
     ACT_AI_START,
     ACT_AI_STOP,
@@ -691,24 +691,7 @@ static void draw_home(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text,
     const bool ambient = ui->monitoring && now < ui->sound_until;
 
     /* Center area: exact S3 (50, 38, 220x108) expressive face OR clock */
-    if (ui->page == PAGE_HOME_CLOCK) {
-        time_t now_t = desktop_clock_now();
-        struct tm lt;
-        memset(&lt, 0, sizeof(lt));
-#if defined(_WIN32)
-        localtime_s(&lt, &now_t);
-#else
-        localtime_r(&now_t, &lt);
-#endif
-        char tbuf[8], dbuf[16];
-        SDL_snprintf(tbuf, sizeof(tbuf), "%02d:%02d", lt.tm_hour, lt.tm_min);
-        SDL_snprintf(dbuf, sizeof(dbuf), "%04d-%02d-%02d",
-                     lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday);
-        desktop_text_draw(text, tbuf, 24.0f, 44.0f, 272.0f, 68.0f, 46.0f,
-                          COL_WHITE, 255, DESKTOP_TEXT_ALIGN_CENTER, true, false, true);
-        desktop_text_draw(text, dbuf, 85.0f, 114.0f, 150.0f, 22.0f, 13.0f,
-                          COL_MUTED, 255, DESKTOP_TEXT_ALIGN_CENTER, true, false, false);
-    } else {
+    if (ui->page == PAGE_HOME_FACE) {
         const bool default_ai = !ui->console.face_off && ai_active && net && !net->ai_emotion_tag_present;
         const char *emotion = desktop_ui_emoji_key(store->current.emoji_index);
         if (ambient) emotion="ambient";
@@ -841,39 +824,7 @@ static void draw_home(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text,
     (void)devices;
 }
 
-static void draw_menu(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text,
-                      const desktop_ui_gate_input_t *gate_in)
-{
-    /* Desktop adds a debug entry beside the aquarium. */
-    draw_header(ui, gfx, text, "功能菜单", ACT_HOME, gate_in);
-
-    const desktop_ai_gate_t ai_gate = desktop_ui_ai_gate(gate_in);
-    const bool ai_enabled = desktop_ui_ai_button_enabled(ai_gate);
-
-    draw_s3_button(ui, gfx, text, 18.0f, 42.0f, 132.0f, 42.0f, 12.0f,
-                   ai_gate == DESKTOP_AI_ACTIVE ? "AI 聊天中" : "AI 聊天",
-                   14.0f, ai_gate == DESKTOP_AI_ACTIVE ? COL_ACCEPT : COL_BTN,
-                   COL_WHITE, ai_gate == DESKTOP_AI_ACTIVE ? COL_CYAN : 0,
-                   ai_gate == DESKTOP_AI_ACTIVE ? 1.0f : 0.0f,
-                   ACT_MENU_AI, ai_enabled);
-    draw_s3_button(ui, gfx, text, 170.0f, 42.0f, 132.0f, 42.0f, 12.0f,
-                   "通讯录", 14.0f, COL_BTN, COL_WHITE, 0, 0.0f,
-                   ACT_MENU_CONTACTS, true);
-    draw_s3_button(ui, gfx, text, 18.0f, 94.0f, 132.0f, 42.0f, 12.0f,
-                   "多人对讲", 14.0f, COL_BTN, COL_WHITE, 0, 0.0f,
-                   ACT_MENU_ROOM, gate_in->network_enabled);
-    draw_s3_button(ui, gfx, text, 170.0f, 94.0f, 132.0f, 42.0f, 12.0f,
-                   "玩一玩", 14.0f, COL_BTN, COL_WHITE, 0, 0.0f,
-                   ACT_MENU_AQUARIUM, true);
-    draw_s3_button(ui, gfx, text, 18.0f, 146.0f, 132.0f, 42.0f, 12.0f,
-                   "设备设置", 14.0f, COL_BTN, COL_WHITE, 0, 0.0f,
-                   ACT_MENU_SETTINGS, true);
-    draw_s3_button(ui, gfx, text, 170.0f, 146.0f, 132.0f, 42.0f, 12.0f,
-                   "运行状态", 14.0f, COL_BTN, COL_WHITE, 0, 0.0f,
-                   ACT_MENU_DIAGNOSTICS, true);
-    draw_s3_button(ui,gfx,text,18,195,284,34,12,"调试台   ·   指令与日志   F2",13,
-                   COL_BTN,COL_CYAN,0,0,ACT_DEBUG,true);
-}
+#include "desktop_lv_panel.h"
 
 static void draw_binding(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text,
                          const desktop_network_view_t *net,
@@ -1302,54 +1253,6 @@ static void draw_settings(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *te
                        ACT_PREFS_RETRY, true);
     }
 
-    char buf[48];
-    /* Row 1: Speaker volume 0..10 (bounded, endpoints dimmed) */
-    draw_s3_button(ui, gfx, text, 8.0f, 40.0f, 42.0f, 38.0f, 12.0f, "-", 18.0f,
-                   COL_BTN, COL_WHITE, 0, 0.0f, ACT_VOL_DOWN,
-                   store->current.volume > DESKTOP_VOLUME_MIN);
-    SDL_snprintf(buf, sizeof(buf), XIAOTAI_UI_VOLUME "  %u / 10", (unsigned)store->current.volume);
-    desktop_text_draw(text, buf, 56.0f, 40.0f, 208.0f, 38.0f, 13.5f,
-                      COL_WHITE, 255, DESKTOP_TEXT_ALIGN_CENTER, true, false, false);
-    draw_s3_button(ui, gfx, text, 270.0f, 40.0f, 42.0f, 38.0f, 12.0f, "+", 18.0f,
-                   COL_BTN, COL_WHITE, 0, 0.0f, ACT_VOL_UP,
-                   store->current.volume < DESKTOP_VOLUME_MAX);
-
-    /* Row 2: Mic sensitivity 1..5 (bounded, endpoints dimmed) */
-    draw_s3_button(ui, gfx, text, 8.0f, 82.0f, 42.0f, 38.0f, 12.0f, "-", 18.0f,
-                   COL_BTN, COL_WHITE, 0, 0.0f, ACT_SENS_DOWN,
-                   store->current.mic_sensitivity > DESKTOP_MIC_SENS_MIN);
-    SDL_snprintf(buf, sizeof(buf), XIAOTAI_UI_SENSITIVITY "  %u / 5",
-                 (unsigned)store->current.mic_sensitivity);
-    desktop_text_draw(text, buf, 56.0f, 82.0f, 208.0f, 38.0f, 13.5f,
-                      COL_WHITE, 255, DESKTOP_TEXT_ALIGN_CENTER, true, false, false);
-    draw_s3_button(ui, gfx, text, 270.0f, 82.0f, 42.0f, 38.0f, 12.0f, "+", 18.0f,
-                   COL_BTN, COL_WHITE, 0, 0.0f, ACT_SENS_UP,
-                   store->current.mic_sensitivity < DESKTOP_MIC_SENS_MAX);
-
-    /* Row 3: Speaker & Microphone switches */
-    SDL_snprintf(buf, sizeof(buf), "扬声器：%s",
-                 store->current.speaker_muted ? "已关闭" : "已开启");
-    draw_s3_button(ui, gfx, text, 8.0f, 124.0f, 148.0f, 30.0f, 10.0f, buf, 12.5f,
-                   COL_BTN, store->current.speaker_muted ? COL_WIFI_WAIT : COL_WHITE,
-                   0, 0.0f, ACT_TOGGLE_SPEAKER, true);
-
-    SDL_snprintf(buf, sizeof(buf), "麦克风：%s",
-                 store->current.mic_muted ? "已关闭" : "已开启");
-    draw_s3_button(ui, gfx, text, 164.0f, 124.0f, 148.0f, 30.0f, 10.0f, buf, 12.5f,
-                   COL_BTN, store->current.mic_muted ? COL_WIFI_WAIT : COL_WHITE,
-                   0, 0.0f, ACT_TOGGLE_MIC, true);
-
-    /* Row 4: Auto-sleep & Response voice */
-    SDL_snprintf(buf, sizeof(buf), "自动息屏  %s",
-                 desktop_preferences_sleep_label(store->current.auto_sleep_index));
-    draw_s3_button(ui, gfx, text, 8.0f, 160.0f, 148.0f, 30.0f, 10.0f, buf, 12.5f,
-                   COL_BTN, COL_WHITE, 0, 0.0f, ACT_CYCLE_SLEEP, true);
-
-    SDL_snprintf(buf, sizeof(buf), "回应声：%s",
-                 store->current.response_tone ? "男声" : "女声");
-    draw_s3_button(ui, gfx, text, 164.0f, 160.0f, 148.0f, 30.0f, 10.0f, buf, 12.5f,
-                   COL_BTN, COL_WHITE, 0, 0.0f, ACT_TOGGLE_ACK_VOICE, true);
-
     /* Row 5: Network info, local sound wake and reset */
     draw_s3_button(ui,gfx,text,110,196,100,30,10,ui->sound_wake?"声唤醒：开":"声唤醒：关",
                    11.5f,COL_BTN,ui->sound_wake?COL_GOLD:COL_WHITE,0,0,ACT_SOUND_WAKE,true);
@@ -1702,9 +1605,11 @@ static bool draw_app(ui_state_t *ui, SDL_Renderer *renderer, SDL_Texture *textur
     case PAGE_HOME_FACE:
     case PAGE_HOME_CLOCK:
         draw_home(ui, gfx, text, devices, store, net, &gate_in, now);
+        if (ui->page == PAGE_HOME_CLOCK && !ui->console.open && !panel_draw(renderer, ui, &gate_in, &store->current)) return false;
         break;
     case PAGE_MENU:
-        draw_menu(ui, gfx, text, &gate_in);
+        draw_header(ui, gfx, text, "功能菜单", ACT_HOME, &gate_in);
+        if (!ui->console.open && !panel_draw(renderer, ui, &gate_in, &store->current)) return false;
         break;
     case PAGE_BINDING:
         draw_binding(ui, gfx, text, net, &gate_in);
@@ -1732,6 +1637,7 @@ static bool draw_app(ui_state_t *ui, SDL_Renderer *renderer, SDL_Texture *textur
         break;
     case PAGE_SETTINGS:
         draw_settings(ui, gfx, text, store, &gate_in);
+        if (!ui->console.open && !panel_draw(renderer, ui, &gate_in, &store->current)) return false;
         break;
     case PAGE_NETWORK:
         draw_network(ui, gfx, text, store, net, &gate_in);
@@ -1793,46 +1699,7 @@ static bool draw_app(ui_state_t *ui, SDL_Renderer *renderer, SDL_Texture *textur
     if (ui->console.open) {
         ui->button_count = 0;
         if (net && net->owner == XIAOTAI_OWNER_STREAM) register_hit(ui, 74, 2, 172, 25, ACT_WATCH_STOP, true);
-        const desktop_console_t *c = &ui->console;
-        desktop_gfx_rounded_rect(gfx,3,29,314,209,9,COL_BG,255,COL_CYAN,255,1);
-        desktop_text_draw(text,c->offset ? "历史日志" : "实时日志",12,33,62,20,12,COL_CYAN,255,
-                          DESKTOP_TEXT_ALIGN_LEFT,true,false,false);
-        draw_s3_button(ui,gfx,text,77,33,55,21,6,"复制",11,COL_BTN,COL_WHITE,0,0,ACT_DEBUG_COPY,true);
-        draw_s3_button(ui,gfx,text,137,33,92,21,6,"日志目录",11,COL_BTN,COL_WHITE,0,0,ACT_DEBUG_FOLDER,true);
-        draw_s3_button(ui,gfx,text,234,33,75,21,6,"关闭 Esc",11,COL_BTN,COL_WHITE,0,0,ACT_DEBUG,true);
-        for (unsigned row=0;row<5;row++) {
-            const char *entry=console_recent(c,c->offset+row);
-            if (!entry) break;
-            desktop_text_draw(text,entry,12,113-row*14,296,14,10,row ? COL_MUTED : COL_WHITE,255,
-                              DESKTOP_TEXT_ALIGN_LEFT,false,false,false);
-        }
-        /* Lay out the three reply lines explicitly. CoreText and GDI have different leading. */
-        char reply[sizeof(c->reply)];
-        SDL_strlcpy(reply,*c->reply ? c->reply : "输入设备指令或点帮助，滚轮查看历史日志",sizeof(reply));
-        char *line=reply;
-        for (int row=0;row<3 && line;row++) {
-            char *next=strchr(line,'\n');
-            if (next) *next++=0;
-            desktop_text_draw(text,line,12,129+row*15,296,15,11,COL_WHITE,255,
-                              DESKTOP_TEXT_ALIGN_LEFT,true,false,false);
-            line=next;
-        }
-        draw_s3_button(ui,gfx,text,11,177,65,22,6,"帮助",11,COL_BTN,COL_CYAN,0,0,ACT_DEBUG_HELP,true);
-        draw_s3_button(ui,gfx,text,81,177,65,22,6,"状态",11,COL_BTN,COL_CYAN,0,0,ACT_DEBUG_STATUS,true);
-        desktop_text_draw(text,"设备指令 · Enter 发送",151,177,157,22,11,COL_MUTED,255,
-                          DESKTOP_TEXT_ALIGN_RIGHT,false,false,false);
-        desktop_gfx_rounded_rect(gfx,10,203,238,28,6,COL_SURFACE,255,0,0,0);
-        char prompt[224];
-        const char *start=c->line;
-        if (strstr(start,"tirtc-set") || strstr(start,"wifi-set") || strstr(start,"room-join"))
-            start="••••••";
-        if (strlen(start)>30) {
-            start+=strlen(start)-30;
-            while ((*start & 0xc0)==0x80) ++start;
-        }
-        SDL_snprintf(prompt,sizeof(prompt),"> %s_",start);
-        desktop_text_draw(text,prompt,15,203,228,28,12,COL_CYAN,255,DESKTOP_TEXT_ALIGN_LEFT,true,false,false);
-        draw_s3_button(ui,gfx,text,253,203,56,28,6,"发送",12,COL_ACCEPT,COL_WHITE,0,0,ACT_DEBUG_SEND,true);
+        if (!panel_draw(renderer, ui, &gate_in, &store->current)) return false;
     }
     return SDL_RenderPresent(renderer);
 }
@@ -2563,7 +2430,6 @@ static bool window_to_logical(SDL_Window *window, SDL_Renderer *renderer,
 }
 
 #include "desktop_commands.h"
-#include "tests/ui_replay.h"
 
 static void console_command(ui_state_t *ui, SDL_Window *window, desktop_devices_t *devices,
                             desktop_preferences_store_t *prefs, desktop_network_t **connection,
@@ -2626,6 +2492,8 @@ static void console_command(ui_state_t *ui, SDL_Window *window, desktop_devices_
     fflush(stdout);
     memset(c->line, 0, sizeof(c->line));
 }
+
+#include "tests/ui_replay.h"
 
 static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *renderer, SDL_Texture *texture,
                        desktop_gfx_t *gfx, desktop_text_t *text, bool startup_test,
@@ -2715,6 +2583,8 @@ static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *r
                     continue;
                 }
                 if (event.type == SDL_EVENT_MOUSE_WHEEL) {
+                    if (console->paused) continue;
+                    console->reply[0]=0;
                     if (event.wheel.y>0 && console->offset+5<console->count) ++console->offset;
                     if (event.wheel.y<0 && console->offset) --console->offset;
                     continue;
@@ -2724,7 +2594,18 @@ static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *r
                     if (event.button.button!=SDL_BUTTON_LEFT ||
                         !window_to_logical(window,renderer,ui,event.button.x,event.button.y,&x,&y)) continue;
                     ui_action_t cmd = pointer_action(ui, event.type == SDL_EVENT_MOUSE_BUTTON_DOWN, x, y);
-                    if (cmd==ACT_DEBUG) {
+                    if (cmd==ACT_DEBUG_PAUSE) {
+                        console->paused = !console->paused;
+                        console->reply[0]=0;
+                        for (unsigned i=0; i<5; ++i) {
+                            const char *entry=console_recent(console,console->offset+i);
+                            SDL_strlcpy(console->frozen[i],entry ? entry : "",sizeof(console->frozen[i]));
+                        }
+                    } else if (cmd==ACT_DEBUG_CLEAR) {
+                        console->next=console->count=console->offset=0;
+                        console->reply[0]=0;
+                        console->paused=false;
+                    } else if (cmd==ACT_DEBUG) {
                         console_toggle(console,window);
                     } else if (cmd==ACT_WATCH_STOP) ui->allow_watch=false;
                     else if (cmd==ACT_DEBUG_FOLDER || cmd==ACT_DEBUG_COPY) {
@@ -3222,7 +3103,8 @@ int main(int argc, char **argv)
         SDL_Quit();
         return ok ? 0 : 1;
     }
-    const bool replay = argc == 2 && !SDL_strcmp(argv[1], "--ui-test");
+    const bool native_replay = argc == 2 && !SDL_strcmp(argv[1], "--ui-window-test");
+    const bool replay = native_replay || (argc == 2 && !SDL_strcmp(argv[1], "--ui-test"));
     const bool smoke = argc == 2 && SDL_strcmp(argv[1], "--smoke-test") == 0;
     const bool save_test = argc == 2 && SDL_strcmp(argv[1], "--save-test") == 0;
     const bool inspect = argc == 2 && SDL_strcmp(argv[1], "--inspect-devices") == 0;
@@ -3253,7 +3135,7 @@ int main(int argc, char **argv)
 #endif
     if (argc > 1 && !replay && !smoke && !save_test && !inspect && !probe_input && !startup && !platform) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                     "Usage: xiaotai-desktop [--ui-test | --smoke-test | --save-test | --startup-test | --inspect-devices | --probe-input]");
+                     "Usage: xiaotai-desktop [--ui-window-test | --ui-test | --smoke-test | --save-test | --startup-test | --inspect-devices | --probe-input]");
 #if XIAOTAI_DESKTOP_THING_CONNECT
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                      "Platform mode: xiaotai-desktop --platform HTTPS_ENDPOINT TIRTC_LIBRARY");
@@ -3264,7 +3146,7 @@ int main(int argc, char **argv)
 restart_board:
     SDL_ResetLogPriorities();
     const bool headless = replay || smoke || save_test;
-    if (headless) SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
+    if (headless && !native_replay) SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
     SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "SDL: %s", SDL_GetError());
@@ -3273,8 +3155,8 @@ restart_board:
     static aquarium_t aquarium;
     memset(&aquarium,0,sizeof(aquarium));
     SDL_Window *window = SDL_CreateWindow("小钛 XiaoTai", WIN_W, WIN_H,
-        headless ? SDL_WINDOW_HIDDEN : SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
-    SDL_Renderer *renderer = window ? SDL_CreateRenderer(window, headless ? "software" : NULL) : NULL;
+        headless && !native_replay ? SDL_WINDOW_HIDDEN : SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    SDL_Renderer *renderer = window ? SDL_CreateRenderer(window, headless && !native_replay ? "software" : NULL) : NULL;
     SDL_Texture *texture = renderer ? SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGB565,
         SDL_TEXTUREACCESS_STREAMING, LUA_APP_WIDTH, LUA_APP_HEIGHT) : NULL;
     desktop_gfx_t *gfx = renderer ? desktop_gfx_create(renderer, 2.0f) : NULL;
@@ -3333,6 +3215,7 @@ restart_board:
     desktop_clock_stop();
     desktop_preferences_store_close(&prefs);
     aquarium_close(&aquarium);
+    panel_close();
     desktop_text_destroy(text);
     desktop_gfx_destroy(gfx);
     if (texture) SDL_DestroyTexture(texture);
