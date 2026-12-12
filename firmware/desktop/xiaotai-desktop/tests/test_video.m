@@ -22,7 +22,7 @@ static bool rendered(SDL_Renderer *r, SDL_Surface *s, uint32_t g)
 {
     SDL_SetRenderDrawColor(r, 0, 0, 0, 255);
     SDL_RenderClear(r);
-    desktop_video_draw(r, 1, g);
+    desktop_video_draw(r, 1, g, 0);
     SDL_RenderPresent(r);
     Uint8 red, green, blue, alpha;
     assert(SDL_ReadSurfacePixel(s, 160, 90, &red, &green, &blue, &alpha));
@@ -36,6 +36,46 @@ static bool wait_red(SDL_Renderer *r,SDL_Surface *s,uint32_t g)
         SDL_Delay(5);
     }
     return false;
+}
+
+// A blue stripe at the left of a red JPEG must travel around the
+// viewport without re-encoding, cropping or changing the camera state.
+static void check_rotation(SDL_Renderer *r, SDL_Surface *s)
+{
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(NULL, 64, 48, 8, 256, space,
+                                             (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    assert(ctx);
+    CGContextSetRGBFillColor(ctx, 1, 0, 0, 1);
+    CGContextFillRect(ctx, CGRectMake(0, 0, 64, 48));
+    CGContextSetRGBFillColor(ctx, 0, 0, 1, 1);
+    CGContextFillRect(ctx, CGRectMake(0, 0, 16, 48));
+    CGImageRef image = CGBitmapContextCreateImage(ctx);
+    NSMutableData *data = [NSMutableData data];
+    CGImageDestinationRef dest = CGImageDestinationCreateWithData(
+        (__bridge CFMutableDataRef)data, CFSTR("public.jpeg"), 1, NULL);
+    assert(image && dest);
+    CGImageDestinationAddImage(dest, image, NULL);
+    assert(CGImageDestinationFinalize(dest));
+    CFRelease(dest);
+    CGImageRelease(image);
+    CGContextRelease(ctx);
+    CGColorSpaceRelease(space);
+
+    desktop_video_start_mjpeg(23, false);
+    desktop_video_receive(23, data.bytes, data.length);
+    assert(wait_red(r, s, 23));
+    const int stripe[][2] = {{90, 94}, {160, 42}, {230, 94}, {160, 145}};
+    for (unsigned i = 0; i < 4; ++i) {
+        SDL_RenderClear(r);
+        desktop_video_draw(r, 1, 23, i * 90);
+        SDL_RenderPresent(r);
+        Uint8 red, green, blue, alpha;
+        assert(SDL_ReadSurfacePixel(s, stripe[i][0], stripe[i][1], &red, &green, &blue, &alpha));
+        assert(blue > 210 && red < 25);
+        assert(desktop_video_camera(23) == DESKTOP_CAMERA_OFF);
+    }
+    desktop_video_stop();
 }
 
 // Local camera replay only. Reuse both production queues without recording.
@@ -57,7 +97,7 @@ static int camera_loop(void)
         SDL_Delay(50);
         SDL_SetRenderDrawColor(r,255,0,255,255);
         SDL_RenderClear(r);
-        desktop_video_draw(r,1,42);
+        desktop_video_draw(r,1,42,0);
         SDL_RenderPresent(r);
         Uint8 red,green,blue,alpha;
         assert(SDL_ReadSurfacePixel(s,90,90,&red,&green,&blue,&alpha));
@@ -82,6 +122,9 @@ int main(int argc,char **argv)
         assert(s && r);
         NSData *data = keyframe();
         desktop_video_start(21, false);
+        assert(desktop_video_camera(21) == DESKTOP_CAMERA_OFF);
+        assert(!desktop_video_set_camera(20, false));
+        assert(desktop_video_set_camera(21, false));
         desktop_video_receive(20, data.bytes, data.length);
         desktop_video_receive(21, data.bytes, DESKTOP_VIDEO_MAX+1);
         desktop_video_receive(21, "junk", 4);
@@ -105,6 +148,7 @@ int main(int argc,char **argv)
         desktop_video_receive(22,data.bytes,data.length);
         assert(wait_red(r,s,22));
         desktop_video_stop();
+        check_rotation(r, s);
         desktop_video_clear();
         SDL_DestroyRenderer(r);
         SDL_DestroySurface(s);

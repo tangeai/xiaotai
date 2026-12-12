@@ -9,6 +9,11 @@ void desktop_video_stop(void);
 bool desktop_video_needs_key(uint32_t generation);
 void desktop_video_receive(uint32_t generation, const void *data, size_t length);
 size_t desktop_video_take(uint32_t generation, void *out, bool *key, bool lost);
-void desktop_video_draw(SDL_Renderer *renderer, float scale, uint32_t generation);
+typedef enum {
+    DESKTOP_CAMERA_PENDING, DESKTOP_CAMERA_OFF, DESKTOP_CAMERA_ON
+} desktop_camera_state_t;
+desktop_camera_state_t desktop_video_camera(uint32_t generation);
+bool desktop_video_set_camera(uint32_t generation, bool enabled);
+void desktop_video_draw(SDL_Renderer *renderer, float scale, uint32_t generation, unsigned angle);
 void desktop_video_clear(void);
 int desktop_video_probe(void);

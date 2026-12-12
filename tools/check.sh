@@ -30,7 +30,7 @@ python3 "$repo_dir/tools/tests/test_desktop_ui_logic.py"
 # Replay the native SDK adapter only when a native Thing Connect build is supplied.
 if [[ -n "${XIAOTAI_DESKTOP_TEST_BUILD:-}" ]]; then
     SDL_AUDIO_DRIVER=dummy ctest --test-dir "$XIAOTAI_DESKTOP_TEST_BUILD" --output-on-failure \
-        --no-tests=error -R '^desktop_(thing_session|tirtc|console|commands|video|aec)_test$'
+        --no-tests=error -R '^desktop_(thing_session|tirtc|console|commands|ui|video|aec)_test$'
 fi
 python3 "$repo_dir/tools/tests/test_desktop_voice_profile.py"
 python3 "$repo_dir/tools/tests/test_retired_board.py"

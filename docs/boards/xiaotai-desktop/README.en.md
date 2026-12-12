@@ -104,7 +104,15 @@ command text, contact details, credentials, captions and audio.
 ### WeChat video on Mac
 
 In the connected build, select a WeChat contact and choose video.
-After granting camera permission, tap again. Home and console calls remain voice only.
+After granting camera permission, tap again. Home calls the first WeChat contact.
+With a camera, the Mac shortcut shows a video label and requests video.
+Without a camera it uses voice. Console dialing remains audio only.
+
+Toggle local capture without stopping incoming media. On device calls,
+rotate the remote view clockwise in 90 degree steps. Each call starts at zero.
+
+Swipe on Home to switch clocks. Back from contacts restores the game when opened there.
+Run `--ui-test` to replay synthetic pages without a camera or call.
 Enable the phone camera to test the return path.
 
 Stream 1 carries H.264 (640×480) upstream and H.264 downstream.

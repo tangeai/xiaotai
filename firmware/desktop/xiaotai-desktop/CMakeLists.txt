@@ -162,6 +162,7 @@ endforeach()
 enable_testing()
 add_test(NAME desktop_prompt_test COMMAND xiaotai-desktop --prompt-test)
 set_tests_properties(desktop_prompt_test PROPERTIES ENVIRONMENT "SDL_AUDIO_DRIVER=dummy")
+add_test(NAME desktop_ui_test COMMAND xiaotai-desktop --ui-test)
 add_test(NAME desktop_aquarium_smoke COMMAND xiaotai-desktop --smoke-test)
 add_test(NAME desktop_aquarium_save COMMAND xiaotai-desktop --save-test)
 add_test(NAME desktop_aquarium_restart

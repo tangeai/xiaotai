@@ -8,6 +8,7 @@
 // The network and renderer consume only the newest frame; no waiting on codecs.
 @interface XTVideo : NSObject <AVCaptureVideoDataOutputSampleBufferDelegate>
 @property AVCaptureSession *camera;
+@property desktop_camera_state_t cameraState;
 @property NSData *pixels, *sps, *pps, *preview, *packet;
 @property VTDecompressionSessionRef decoder;
 @property CMVideoFormatDescriptionRef format;
@@ -147,6 +148,7 @@ static void decodeJPEG(XTVideo *v, NSData *data)
        fromConnection:(AVCaptureConnection *)connection
 {
     @autoreleasepool {
+        if (self.cameraState != DESKTOP_CAMERA_ON || ![_camera.outputs containsObject:output]) return;
         uint64_t now = SDL_GetTicks();
         if (_lastCapture && now - _lastCapture < 120) return;
         _lastCapture = now;
@@ -255,13 +257,51 @@ void desktop_video_stop(void)
         if (v) dispatch_async(videoQueue(), ^{ [v close]; });
     }
 }
+// Keep the decoder and the network session alive while capture changes.
+desktop_camera_state_t desktop_video_camera(uint32_t g)
+{
+    return current(g).cameraState;
+}
+
+static void changeCamera(XTVideo *v, bool enabled)
+{
+    dispatch_async(videoQueue(), ^{
+        if (current(v.generation) != v) return;
+        if (enabled) [v open];
+        if (!enabled || !v.camera.isRunning) [v close];
+        @synchronized(v) {
+            v.preview = nil;
+            v.packet = nil;
+            v.lastCapture = 0;
+            v.needIDR = YES;
+            v.cameraState = v.camera.isRunning ? DESKTOP_CAMERA_ON : DESKTOP_CAMERA_OFF;
+        }
+    });
+}
+
+bool desktop_video_set_camera(uint32_t g, bool enabled)
+{
+    XTVideo *v = current(g);
+    if (!v || (enabled && !desktop_video_permission(true))) return false;
+    @synchronized(v) {
+        if (v.cameraState == DESKTOP_CAMERA_PENDING) return false;
+        if ((v.cameraState == DESKTOP_CAMERA_ON) == enabled) return true;
+        v.cameraState = DESKTOP_CAMERA_PENDING;
+        v.packet = nil;
+        v.preview = nil;
+    }
+    changeCamera(v, enabled);
+    return true;
+}
+
 static void startVideo(uint32_t g, bool capture, bool mjpeg)
 {
     desktop_video_stop();
     if (!g) return;
     XTVideo *v = [XTVideo new]; v.generation=g; v.mjpeg=mjpeg; v.needIDR=YES; v.waitIDR=YES;
     @synchronized([XTVideo class]) { active=v; }
-    if (capture) dispatch_async(videoQueue(), ^{ [v open]; });
+    if (capture) changeCamera(v, true);
+    else v.cameraState = DESKTOP_CAMERA_OFF;
 }
 void desktop_video_start(uint32_t g,bool capture) { startVideo(g,capture,false); }
 void desktop_video_start_mjpeg(uint32_t g,bool capture) { startVideo(g,capture,true); }
@@ -419,7 +459,7 @@ size_t desktop_video_take(uint32_t g, void *out, bool *key, bool lost)
         if (!v) return 0;
         @synchronized(v) {
             if (lost || (v.packet && SDL_GetTicks()-v.encodedAt>300)) { v.needIDR=YES; v.packet=nil; }
-            if (!v.packet) return 0;
+            if (v.cameraState != DESKTOP_CAMERA_ON || !v.packet) return 0;
             size_t n=v.packet.length;
             memcpy(out,v.packet.bytes,n); *key=v.key; v.packet=nil;
             return n;
@@ -438,7 +478,7 @@ void desktop_video_clear(void)
     remote=local=NULL; displayed=0;
 }
 static bool paint(SDL_Renderer *r, SDL_Texture **tex, NSData *pixels, int w, int h, int pitch,
-                  float scale,float x,float y,float width,float height,bool phone)
+                  float scale,float x,float y,float width,float height,unsigned angle)
 {
     if (pixels) {
         if (*tex && ((*tex)->w!=w || (*tex)->h!=h)) { SDL_DestroyTexture(*tex); *tex=NULL; }
@@ -449,12 +489,12 @@ static bool paint(SDL_Renderer *r, SDL_Texture **tex, NSData *pixels, int w, int
     w=(*tex)->w; h=(*tex)->h;
     // Like P4, rotate the WeChat downlink clockwise locally. Keep the
     // camera preview native and center the rotated bounds without cropping.
-    float fit=phone ? SDL_min(width/h,height/w) : SDL_min(width/w,height/h);
+    float fit=angle % 180 ? SDL_min(width/h,height/w) : SDL_min(width/w,height/h);
     SDL_FRect box={(x+(width-w*fit)/2)*scale,(y+(height-h*fit)/2)*scale,w*fit*scale,h*fit*scale};
-    if (phone) return SDL_RenderTextureRotated(r,*tex,NULL,&box,90.0,NULL,SDL_FLIP_NONE);
+    if (angle) return SDL_RenderTextureRotated(r,*tex,NULL,&box,angle,NULL,SDL_FLIP_NONE);
     return SDL_RenderTexture(r,*tex,NULL,&box);
 }
-void desktop_video_draw(SDL_Renderer *renderer,float scale,uint32_t g)
+void desktop_video_draw(SDL_Renderer *renderer,float scale,uint32_t g,unsigned angle)
 {
     @autoreleasepool {
         XTVideo *v=current(g);
@@ -468,12 +508,17 @@ void desktop_video_draw(SDL_Renderer *renderer,float scale,uint32_t g)
             if (pixels) remoteTime=v.receivedAt;
             if (preview) localTime=SDL_GetTicks();
         }
-        if (SDL_GetTicks()-remoteTime<1500 && paint(renderer,&remote,pixels,rw,rh,rpitch,scale,0,30,320,129,!v.mjpeg)
+        if (SDL_GetTicks()-remoteTime<1500 && paint(renderer,&remote,pixels,rw,rh,rpitch,scale,0,30,320,129,v.mjpeg ? angle : 90)
             && pixels) {
             v.rendered += 1;
             if (v.rendered==1) SDL_Log("Video first remote %s rendered %dx%d",v.mjpeg?"MJPEG":"H264",rw,rh);
         }
-        if (SDL_GetTicks()-localTime<1500) paint(renderer,&local,preview,w,h,stride,scale,250,32,68,51,false);
+        if (v.cameraState != DESKTOP_CAMERA_ON) {
+            if (local) SDL_DestroyTexture(local);
+            local = NULL;
+        } else if (SDL_GetTicks()-localTime<1500) {
+            paint(renderer,&local,preview,w,h,stride,scale,250,v.mjpeg ? 96 : 32,68,51,0);
+        }
     }
 }
 
