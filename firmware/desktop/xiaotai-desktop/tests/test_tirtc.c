@@ -142,7 +142,7 @@ static int fake_disconnect(tirtc_conn_t connection)
 
 static int fake_subscribe(tirtc_conn_t connection, uint8_t stream)
 {
-    assert(connection && (stream == 14 || stream == 0 || stream == 10 || stream == 1));
+    assert(connection && (stream == 12 || stream == 14 || stream == 0 || stream == 10 || stream == 1));
     if (stream == 1) ++ai_subscribes;
     if (subscribe_result >= 0 && stream == 10) assert(sdk_subscribe(connection, 10) == 0);
     return subscribe_result;
@@ -193,10 +193,10 @@ static bool prepare_audio(void *context, uint32_t generation)
     desktop_tirtc_t *rtc = context;
     assert(generation == rtc->generation);
 #ifdef __APPLE__
-    rtc->aec = desktop_aec_create(8000);
+    rtc->aec = desktop_aec_create(rtc->wide && rtc->channel==XIAOTAI_MEDIA_MODE_DEVICE_CALL ? 16000 : 8000);
     assert(rtc->aec);
 #endif
-    const SDL_AudioSpec format = {SDL_AUDIO_S16, 1, 8000};
+    const SDL_AudioSpec format = {SDL_AUDIO_S16, 1, rtc->wide && rtc->channel==XIAOTAI_MEDIA_MODE_DEVICE_CALL ? 16000 : 8000};
     rtc->input = SDL_CreateAudioStream(&format, &format);
     rtc->output = SDL_CreateAudioStream(&format, &format);
     return rtc->input && rtc->output;
@@ -571,6 +571,8 @@ static void test_voice_channels(void)
     subscribe_result = 1;
 
     assert(xiaotai_device_core_dial(core, false, "remote", 2));
+    char reply[128];
+    assert(desktop_debug_command("call-wideband","on",false,false,reply,sizeof(reply)));
     tirtc_conn_t peer = (tirtc_conn_t)(uintptr_t)41;
     assert(port.await_device(rtc, core->runtime.generation));
     sdk_accepted(peer);
@@ -583,8 +585,26 @@ static void test_voice_channels(void)
     desktop_tirtc_poll(rtc, &session, 5);
     desktop_tirtc_poll(rtc, &session, 6);
     assert(core->runtime.state == XIAOTAI_STATE_CALL_ACTIVE && rtc->media.up_audio_stream_id == 10);
+    assert(rtc->wide_local && !rtc->wide_peer);
+    int16_t wide_samples[320]={0};
+    assert(SDL_PutAudioStreamData(rtc->input,wide_samples,sizeof(wide_samples)));
+    run_call_audio(rtc,core,6);
+    assert(last_voice.stream_id==10 && last_voice.length==160);
+    assert(!sdk_subscribe(peer,12));
+    assert(SDL_PutAudioStreamData(rtc->input,wide_samples,sizeof(wide_samples)));
+    run_call_audio(rtc,core,6);
+    assert(last_voice.stream_id==12 && last_voice.length==320 && last_voice.flags==TIRTC_AUDIOSAMPLE_16K16B1C);
+    sdk_audio(peer,&last_voice,wide_samples);
+    run_call_audio(rtc,core,6);
+    assert(SDL_GetAudioStreamQueued(rtc->output)==sizeof(wide_samples));
+    sdk_unsubscribe(peer,12);
+    assert(SDL_PutAudioStreamData(rtc->input,wide_samples,sizeof(wide_samples)));
+    run_call_audio(rtc,core,6);
+    assert(last_voice.stream_id==10 && last_voice.length==160);
+    transmissions=0;
     sdk_disconnected(peer);
     desktop_tirtc_poll(rtc, &session, 7);
+    desktop_debug_reset();
     assert(!rtc->input && !rtc->output);
 
     for (unsigned channel = 0; channel < 2; ++channel) {

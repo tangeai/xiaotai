@@ -72,8 +72,29 @@ executable also reads one command per line on standard input. Use `help`,
 
 Bare `wechat-call` dials the first
 WeChat contact in platform order. Follow `room-talk-start` with `room-talk-stop`.
-Room passwords are visible while typing. A request still needs confirmation in
+The console masks secrets. Terminal history may retain input. A request still needs confirmation in
 the status display.
+
+Windows accepts piped input. Both systems accept the `ap_cmd` prefix.
+See [serial commands](../../development/SERIAL_COMMANDS.en.md) for syntax.
+
+- `help status` covers the SDK version, log levels, process CPU and media counters.
+- `help call` includes type-specific answers. Enable `call-wideband on` while idle
+  to negotiate 16 kHz on stream 12 for device calls. Stream 10 remains the fallback.
+- `help audio` covers local level detection, wake text tests, volume and mute.
+- `help video` covers BMP snapshots and Mac device video submission.
+- `help capture` covers audio traces and packet captures. Get consent before capture.
+  Arm audio while idle. Use start for video on Mac. Stop before dumping.
+  A dump goes to the user preference directory. Clearing memory leaves files intact.
+  Each packet starts with four little-endian 32-bit fields for milliseconds,
+  direction, codec and byte count. Only traces omit the payload.
+- `help network` covers temporary Wi-Fi association with confirmation.
+  Windows uses the first adapter with open or WPA2 personal networks.
+  Clearing disconnects only a network joined by the app. OS profiles are retained.
+  Use trusted HTTPS endpoints. NTP only adjusts the board display clock.
+- `help system` covers local identity and runtime restart. MCU OTA is disabled.
+- `help app` covers the local aquarium. The built-in script supports open
+  and status. The USB installation protocol is unavailable.
 
 The app writes status transitions and frame counts to `logs/xiaotai.log` beside
 the application or under the user preference directory if that location is

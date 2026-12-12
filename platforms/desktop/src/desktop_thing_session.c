@@ -397,6 +397,7 @@ static bool save_pending_grant(desktop_thing_session_t *session, const char *id,
 {
     desktop_thing_identity_t next = session->identity;
     if (strlen(id) >= sizeof(next.id) || strlen(key) >= sizeof(next.key)) return false;
+    if (strcmp(next.id,id)) OPENSSL_cleanse(next.rtc_client,sizeof(next.rtc_client));
     SDL_strlcpy(next.id, id, sizeof(next.id));
     SDL_strlcpy(next.key, key, sizeof(next.key));
     SDL_strlcpy(next.pending_client, session->report.client, sizeof(next.pending_client));
@@ -725,7 +726,8 @@ bool desktop_thing_session_dial_media(desktop_thing_session_t *s, const xiaotai_
             break;
         }
     }
-    if (!target || !valid_id(target->id) || !valid_id(target->app_id) ||
+    if (!target || (target->type == XIAOTAI_CONTACT_DEVICE && !target->online) ||
+        !valid_id(target->id) || !valid_id(target->app_id) ||
         !valid_id(target->model_id) || !valid_id(s->identity.id)) return false;
     const bool wx = target->type == XIAOTAI_CONTACT_VOIP;
     http_request_t request = {.kind = REQUEST_SERVICE, .wechat = wx,

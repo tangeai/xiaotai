@@ -109,7 +109,29 @@ Windows 用相同的构建开关和 `--host windows-x64`。从取得许可的渠
 - 设备语音用 `device-call "名称"`。来电用 `call-answer`、`call-hangup`。
 - 房间用 `room-sync`、`room-create`、`room-join 房间号 [密码]`、`room-leave`。
   发送 `room-talk-start` 后必须用 `room-talk-stop` 停止发言。
-- `requested` 只表示提交了请求，连接结果以界面和状态为准。房间密码可见，请勿在共享屏幕上输入。
+- `requested` 只表示提交了请求，连接结果以界面和状态为准。调试台遮挡密码和密钥输入，终端仍可能保留输入记录。
+
+Windows 也可通过标准输入管道逐行发送。命令兼容 `ap_cmd ` 前缀。参数参见[串口命令](../../development/SERIAL_COMMANDS.md)。
+在调试台输入 `help` 后按组查询。
+
+| 帮助 | 桌面行为 |
+|---|---|
+| `help status` | `version` 显示应用版本与已加载的 SDK。日志分应用与 SDK 两级，重启恢复默认。任务诊断采样 5 秒进程 CPU 和主循环。媒体计数按音视频方向统计，视频上行按编码器出帧计。 |
+| `help call` | `wechat-answer` 和 `device-answer` 校验来电类型。空闲时 `call-wideband on` 仅对设备互呼启用试验。双方订阅流 12 后发送 16 kHz，否则保留流 10 的 8 kHz。 |
+| `help audio` | `voice-config` 设置本次运行的本地电平阈值。`voice-diag` 按指定秒数采样，闭麦或通话中拒绝。`voice-test self-test` 检查唤醒文本，非语音识别测试。`audio-control` 音量与闭麦会保存。 |
+| `help video` | `camera-snapshot capture` 拍一帧，宽度上限 640。用 `capture-native` 或 `capture-full` 保留系统相机帧尺寸。`video-submit` 仅控制 Mac 设备视频通话。 |
+| `help capture` | 音频用 `arm`，视频用 `start`，再用 `status`、`stop`、`dump`、`clear`。音频需空闲时开启。Windows 暂无视频通话抓包。 |
+| `help network` | `wifi-change` 打开系统设置。`wifi-set` 经确认临时连接，Windows 使用首个无线网卡，支持开放或 WPA2 个人网络。`wifi-clear` 或 `wificlear` 仅断开小钛发起的连接。系统管理无线配置，桌面不开放配网热点。 |
+| `help system` | `restart` 重启应用运行时。`tirtc-set` 可指定 SDK client ID。`tirtc-clear` 清除本机身份。桌面不参与 MCU OTA，`ota-check` 明确返回不可用。 |
+| `help app` | `aquarium-open`、`aquarium-status`、`aquarium-return` 操作本地鱼缸。`script-app` 提供内置应用的 open 和 status，不运行 USB 安装协议。 |
+
+`ep-set` 只接受受信任的 HTTPS 基址，不带用户信息、查询参数或片段。切换前确认平台归属。
+`ntp-set` 使用主服务器和备用服务器校时，仅影响桌面板显示时间。通过 `ep-show`、`ntp-show` 查询，使用 `ep-reset`、`ntp-reset` 恢复默认。
+保存成功后重启桌面运行时，原有通话会结束。
+
+只在参与者同意后抓取。每次抓取最多 4 MiB，`audio-trace` 仅记录包头，最多 64 KiB。
+`dump` 导出到用户应用数据目录。快照为 BMP，包文件每条记录按小端 32 位整数依次保存毫秒时间、方向（0 音频发、1 音频收、2 视频发、3 视频收）、媒体类型和字节数，随后是载荷。包头跟踪省略载荷。
+`clear` 清理内存，已导出的文件需自行删除。
 
 应用旁的 `logs/xiaotai.log` 记录联网、媒体状态、错误和帧计数。
 不可写时使用用户应用数据目录下的 `logs`。启动时超过 1 MiB 会轮换并保留上一份。

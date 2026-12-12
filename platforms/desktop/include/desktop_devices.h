@@ -33,6 +33,7 @@ typedef struct {
     SDL_AudioStream *capture, *playback;
     SDL_Camera *camera;
     SDL_CameraID camera_id, denied_camera;
+    unsigned threshold, level, peak;
     Uint64 last_sound_ms, captured_bytes, next_audio_poll;
 } desktop_devices_t;
 

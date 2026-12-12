@@ -34,6 +34,7 @@ typedef struct {
     uint8_t auto_sleep_index;
     bool response_tone;
     uint8_t emoji_index;
+    char ntp[254];
     char endpoint[DESKTOP_ENDPOINT_MAX];
 } desktop_preferences_t;
 

@@ -19,6 +19,10 @@ int main(void)
     assert(desktop_identity_decode(&read, &saved, sizeof(saved)) && read.broker_confirmed == 1);
     assert(strcmp(read.pending_token, "token") == 0);
 
+    strcpy(saved.rtc_client,"board-client");
+    assert(desktop_identity_decode(&read,&saved,offsetof(desktop_thing_identity_t, rtc_client)));
+    assert(!read.rtc_client[0] && read.broker_confirmed);
+    assert(desktop_identity_decode(&read,&saved,sizeof(saved)) && !strcmp(read.rtc_client,"board-client"));
     const desktop_thing_identity_t prior = read;
     saved.pending_client[0] = '\0';
     assert(!desktop_identity_decode(&read, &saved, sizeof(saved)));

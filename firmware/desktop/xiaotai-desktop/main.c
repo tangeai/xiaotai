@@ -17,6 +17,7 @@
 #include "desktop_video.h"
 #endif
 #include "desktop_console.h"
+#include "desktop_clock.h"
 #include "desktop_preferences.h"
 #include "desktop_text.h"
 #include "desktop_ui_logic.h"
@@ -567,7 +568,7 @@ static void draw_header(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text
     }
 
     /* Real local clock HH:MM at exact S3 position (224, 8, 58) */
-    time_t now_t = time(NULL);
+    time_t now_t = desktop_clock_now();
     struct tm lt;
     memset(&lt, 0, sizeof(lt));
 #if defined(_WIN32)
@@ -636,7 +637,7 @@ static void draw_home(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text,
 
     /* Center area: exact S3 (50, 38, 220x108) expressive face OR clock */
     if (ui->page == PAGE_HOME_CLOCK) {
-        time_t now_t = time(NULL);
+        time_t now_t = desktop_clock_now();
         struct tm lt;
         memset(&lt, 0, sizeof(lt));
 #if defined(_WIN32)
@@ -653,12 +654,12 @@ static void draw_home(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text,
         desktop_text_draw(text, dbuf, 85.0f, 114.0f, 150.0f, 22.0f, 13.0f,
                           COL_MUTED, 255, DESKTOP_TEXT_ALIGN_CENTER, true, false, false);
     } else {
-        const bool default_ai = ai_active && net && !net->ai_emotion_tag_present;
+        const bool default_ai = !ui->console.face_off && ai_active && net && !net->ai_emotion_tag_present;
         const char *emotion = desktop_ui_emoji_key(store->current.emoji_index);
         if (ambient) emotion="ambient";
         else if (ui->idle==DESKTOP_RELAXED) emotion="relaxed";
         else if (ui->idle==DESKTOP_DROWSY) emotion="sleepy";
-        if (ai_active && net && net->ai_emotion_tag_present && net->ai_emotion[0]) {
+        if (!ui->console.face_off && ai_active && net && net->ai_emotion_tag_present && net->ai_emotion[0]) {
             emotion = net->ai_emotion;
         }
         const xiaotai_ai_ui_phase_t phase = (ai_active && net) ? net->ai_phase : XIAOTAI_AI_UI_LISTENING;
@@ -1685,6 +1686,8 @@ static bool draw_app(ui_state_t *ui, SDL_Renderer *renderer, SDL_Texture *textur
         desktop_gfx_rounded_rect(gfx,10,203,238,28,6,COL_SURFACE,255,0,0,0);
         char prompt[224];
         const char *start=c->line;
+        if (strstr(start,"tirtc-set") || strstr(start,"wifi-set") || strstr(start,"room-join"))
+            start="••••••";
         if (strlen(start)>30) {
             start+=strlen(start)-30;
             while ((*start & 0xc0)==0x80) ++start;
@@ -2335,6 +2338,8 @@ static bool window_to_logical(SDL_Window *window, SDL_Renderer *renderer,
     return true;
 }
 
+#include "desktop_commands.h"
+
 static void console_command(ui_state_t *ui, SDL_Window *window, desktop_devices_t *devices,
                             desktop_preferences_store_t *prefs, desktop_network_t **connection,
                             const desktop_network_view_t *net)
@@ -2343,51 +2348,63 @@ static void console_command(ui_state_t *ui, SDL_Window *window, desktop_devices_
     char *line = c->line;
     if (!strncmp(line, "ap_cmd ", 7)) line += 7;
     ui_action_t act = ACT_NONE;
-    const char *message = NULL;
     c->reply[0] = 0;
-    if (!strcmp(line, "help"))
-        message = "version status call-status media-diag\nai-start ai-stop call-answer call-hangup\nhelp call / help room";
-    else if (!strcmp(line, "help call"))
-        message = "wechat-call [名称]   device-call 名称\ncall-answer   call-hangup";
-    else if (!strcmp(line, "help room"))
-        message = "room-status room-sync room-create\nroom-join 房间号 [密码]  room-leave\nroom-talk-start   room-talk-stop";
-    else if (!strcmp(line, "version"))
-        message = "XiaoTai Desktop 0.1.0";
-    else if (!strcmp(line, "status") || !strcmp(line, "call-status") || !strcmp(line, "media-diag"))
-        SDL_snprintf(c->reply, sizeof(c->reply),
-                     "online=%d mqtt=%d rtc=%d error=%d\nowner=%d state=%d gen=%u\naudio=%d ai_tx=%u ai_rx=%u",
-                     net->binding == XIAOTAI_BINDING_ONLINE, net->mqtt_ready, net->rtc_ready, net->error,
-                     net->owner, net->call, net->call_generation, net->audio_available, net->ai_tx_frames, net->ai_rx_frames);
-    else if (!strcmp(line, "ai-start")) act = ACT_AI_START;
-    else if (!strcmp(line, "ai-stop") && net->owner == XIAOTAI_OWNER_AI) act = ACT_AI_STOP;
-    else if (!strcmp(line, "call-answer") && net->offer_generation) act = ACT_CALL_ACCEPT;
-    else if (!strcmp(line, "call-hangup") && net->call_generation) act = ACT_CALL_HANGUP;
+    const char *message = maintenance(ui, devices, prefs, connection, net, line, &act);
+    if (!message && act == ACT_NONE) {
+        if (!strcmp(line, "status"))
+            SDL_snprintf(c->reply, sizeof(c->reply),
+                         "online=%d mqtt=%d rtc=%d error=%d\nowner=%d state=%d gen=%u\naudio=%d ai_tx=%u ai_rx=%u",
+                         net->binding == XIAOTAI_BINDING_ONLINE, net->mqtt_ready, net->rtc_ready, net->error,
+                         net->owner, net->call, net->call_generation, net->audio_available, net->ai_tx_frames,
+                         net->ai_rx_frames);
+        else if (!strcmp(line, "ai-start"))
+            act = ACT_AI_START;
+        else if (!strcmp(line, "ai-stop") && net->owner == XIAOTAI_OWNER_AI)
+            act = ACT_AI_STOP;
+        else if (!strcmp(line, "call-answer") && net->offer_generation)
+            act = ACT_CALL_ACCEPT;
+        else if (!strcmp(line, "call-hangup") && net->offer_generation)
+            act = ACT_CALL_REJECT;
+        else if (!strcmp(line, "call-hangup") && net->call_generation &&
+                 (net->owner == XIAOTAI_OWNER_DEVICE_CALL || net->owner == XIAOTAI_OWNER_WECHAT_VOIP))
+            act = ACT_CALL_HANGUP;
 #if XIAOTAI_DESKTOP_THING_CONNECT
-    else if (!strcmp(line, "room-status")) {
-        SDL_snprintf(c->reply, sizeof(c->reply), "assigned=%d joined=%d talking=%d members=%u",
-                     net->room.assigned, net->room.joined, net->room.talking, net->room.members);
-    } else {
-        bool enter_room = false;
-        message = console_network(line, *connection, net, &enter_room);
-        if (enter_room) ui->page = PAGE_ROOM;
-    }
+        else if (!strcmp(line, "room-status")) {
+            SDL_snprintf(c->reply, sizeof(c->reply),
+                         "assigned=%d pending=%d connecting=%d\njoined=%d talking=%d members=%u",
+                         net->room.assigned, net->room.request_pending, net->room.connecting, net->room.joined,
+                         net->room.talking, net->room.members);
+        } else {
+            bool enter_room = false;
+            message = console_network(line, *connection, net, &enter_room);
+            if (enter_room) ui->page = PAGE_ROOM;
+        }
 #else
-    else message = "此构建未启用联网";
+        else
+            message = "此构建未启用联网";
 #endif
+    }
+    if (act == ACT_AI_START) {
+        const desktop_ui_gate_input_t gi = make_gate_input(devices, prefs, *connection ? net : NULL);
+        const desktop_ai_gate_t gate = desktop_ui_ai_gate(&gi);
+        if (gate != DESKTOP_AI_READY) {
+            act = ACT_NONE;
+            message = gate == DESKTOP_AI_ACTIVE ? "already active" : desktop_ui_ai_gate_reason(gate);
+        }
+    }
     if (act != ACT_NONE) {
         handle_action(ui, act, window, devices, prefs, connection, *connection ? net : NULL);
         message = "requested";
     }
-    if (message) SDL_strlcpy(c->reply, message, sizeof(c->reply));
+    if (message && message != c->reply) SDL_strlcpy(c->reply, message, sizeof(c->reply));
     fprintf(stdout, "%s\n", c->reply);
     fflush(stdout);
     memset(c->line, 0, sizeof(c->line));
 }
 
-static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *renderer,
-                       SDL_Texture *texture, desktop_gfx_t *gfx, desktop_text_t *text,
-                       bool startup_test, desktop_preferences_store_t *prefs,
-                       desktop_network_t **connection, ui_state_t *ui)
+static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *renderer, SDL_Texture *texture,
+                       desktop_gfx_t *gfx, desktop_text_t *text, bool startup_test,
+                       desktop_preferences_store_t *prefs, desktop_network_t **connection, ui_state_t *ui)
 {
     desktop_devices_t devices;
     desktop_devices_init(&devices);
@@ -2400,9 +2417,9 @@ static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *r
     if (!startup_test) console_init(console);
     log_ui_event(ui, "应用启动完成");
 
-    while (running) {
+    while (running && !console->restart) {
         SDL_Event event;
-        while (SDL_PollEvent(&event)) {
+        while (!console->restart && SDL_PollEvent(&event)) {
             desktop_devices_event(&devices, &event);
             if (event.type==SDL_EVENT_MOUSE_BUTTON_UP && ui->consume_release) {
                 ui->consume_release=false;
@@ -2648,7 +2665,30 @@ static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *r
             }
         }
 
+        if (console->wifi_thread && SDL_GetAtomicInt(&console->wifi_result)) {
+            SDL_WaitThread(console->wifi_thread,NULL);
+            console->wifi_thread=NULL;
+            console->restart=SDL_GetAtomicInt(&console->wifi_result)>0;
+            SDL_strlcpy(console->reply,console->restart?"Wi-Fi updated, restarting":"Wi-Fi operation failed",sizeof(console->reply));
+            puts(console->reply);
+            fflush(stdout);
+        }
+        if (console->snapshot_end) {
+            bool stop=SDL_GetTicks()>=console->snapshot_end || network_view.owner!=XIAOTAI_OWNER_NONE ||
+                      network_view.offer_generation || !devices.requested[DESKTOP_CAMERA] || console->restart;
+            SDL_Surface *frame=!stop && devices.camera?SDL_AcquireCameraFrame(devices.camera,NULL):NULL;
+            if (frame || stop) {
+                bool ok=frame && desktop_debug_snapshot(frame,console->snapshot_native);
+                if (frame) SDL_ReleaseCameraFrame(devices.camera,frame);
+                if (devices.requested[DESKTOP_CAMERA]) desktop_devices_toggle(&devices,DESKTOP_CAMERA);
+                console->snapshot_end=0;
+                SDL_strlcpy(console->reply,ok?"snapshot ready":"snapshot failed",sizeof(console->reply));
+                puts(console->reply);
+                fflush(stdout);
+            }
+        }
         desktop_devices_update(&devices);
+        if (console->restart) break;
         const Uint64 now = SDL_GetTicks();
 
 #if XIAOTAI_DESKTOP_THING_CONNECT
@@ -2793,7 +2833,29 @@ static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *r
             if (paused) SDL_RestoreWindow(window);
         }
         if (prefs->current.mic_muted) ui->sound_wake=false;
-        bool listen = idle_home && ui->sound_wake && !paused;
+        if (console->sample_tick) {
+            ++console->sample_frames;
+            if (now>=console->sample_tick) {
+                double elapsed=(now-console->sample_tick+5000)/1000.0;
+                SDL_snprintf(console->reply,sizeof(console->reply),
+                    "CPU %.1f%% loops/s %.1f hardware threads %d",
+                    100.0*(console_cpu_seconds()-console->sample_cpu)/elapsed,
+                    console->sample_frames/elapsed,SDL_GetNumLogicalCPUCores());
+                console->sample_tick=0;
+                puts(console->reply);
+                fflush(stdout);
+            }
+        }
+        if (console->voice_end && (now>=console->voice_end || paused || prefs->current.mic_muted ||
+            network_view.owner!=XIAOTAI_OWNER_NONE || network_view.offer_generation)) {
+            SDL_snprintf(console->reply,sizeof(console->reply),"voice level=%u peak=%u\nmic=%s threshold=%u",
+                devices.level,devices.peak,desktop_device_status_name(devices.info[DESKTOP_MICROPHONE].status),
+                devices.threshold?devices.threshold:900);
+            console->voice_end=0;
+            puts(console->reply);
+            fflush(stdout);
+        }
+        bool listen = (idle_home && ui->sound_wake && !paused) || console->voice_end;
         if (listen != ui->monitoring) {
             ui->monitoring=listen;
             if (devices.requested[DESKTOP_MICROPHONE]!=listen)
@@ -2846,6 +2908,8 @@ static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *r
     desktop_network_close(*connection);
     *connection = NULL;
 #endif
+    if (console->wifi_thread) SDL_WaitThread(console->wifi_thread,NULL);
+    desktop_debug_reset();
     if (console->log) {
         fputs("window closed\n", console->log);
         fclose(console->log);
@@ -2940,6 +3004,8 @@ int main(int argc, char **argv)
         return 2;
     }
     if (inspect || probe_input) return inspect_devices(probe_input);
+restart_board:
+    SDL_ResetLogPriorities();
     const bool headless = smoke || save_test;
     if (headless) SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
     SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
@@ -2948,6 +3014,7 @@ int main(int argc, char **argv)
         return 1;
     }
     static aquarium_t aquarium;
+    memset(&aquarium,0,sizeof(aquarium));
     SDL_Window *window = SDL_CreateWindow("小钛 XiaoTai", WIN_W, WIN_H,
         headless ? SDL_WINDOW_HIDDEN : SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
     SDL_Renderer *renderer = window ? SDL_CreateRenderer(window, headless ? "software" : NULL) : NULL;
@@ -2960,6 +3027,7 @@ int main(int argc, char **argv)
     aquarium_open(&aquarium, test_profile || (!headless && !startup), test_profile);
     desktop_preferences_store_t prefs;
     desktop_preferences_store_open(&prefs, test_profile);
+    if (!headless && !startup && !test_profile) desktop_clock_start(prefs.current.ntp);
 
     ui_state_t ui = {
         .page = PAGE_HOME_FACE,
@@ -3000,6 +3068,7 @@ int main(int argc, char **argv)
 #if XIAOTAI_DESKTOP_THING_CONNECT
     desktop_network_close(network);
 #endif
+    desktop_clock_stop();
     desktop_preferences_store_close(&prefs);
     aquarium_close(&aquarium);
     desktop_text_destroy(text);
@@ -3011,5 +3080,6 @@ int main(int argc, char **argv)
     if (renderer) SDL_DestroyRenderer(renderer);
     if (window) SDL_DestroyWindow(window);
     SDL_Quit();
+    if (success && ui.console.restart) { platform=false; goto restart_board; }
     return success ? 0 : 1;
 }

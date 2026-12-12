@@ -223,7 +223,12 @@ void desktop_devices_update(desktop_devices_t *devices)
             int count = bytes / (int)sizeof(samples[0]);
             for (int i=0; i<count; ++i)
                 magnitude += (unsigned)(samples[i]<0 ? -samples[i] : samples[i]);
-            if (count >= 80 && magnitude > (unsigned)count * 900U) devices->last_sound_ms = now;
+            if (count >= 80) {
+                devices->level = magnitude / (unsigned)count;
+                if (devices->level > devices->peak) devices->peak = devices->level;
+                if (devices->level > (devices->threshold ? devices->threshold : 900U))
+                    devices->last_sound_ms = now;
+            }
         }
         else if (bytes < 0) {
             close_audio(&devices->capture);

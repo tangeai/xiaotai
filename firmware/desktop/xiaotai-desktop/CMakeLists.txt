@@ -27,6 +27,8 @@ set(XIAOTAI_DESKTOP_SCRIPT_COMPILER "" CACHE FILEPATH "Optional host-native desk
 
 add_executable(xiaotai-desktop MACOSX_BUNDLE
     main.c
+    "${desktop}/src/desktop_debug.c"
+    "${desktop}/src/desktop_clock.c"
     desktop_gfx.c
     "${desktop}/src/desktop_devices.c"
     "${desktop}/src/desktop_preferences.c"
@@ -37,7 +39,7 @@ add_executable(xiaotai-desktop MACOSX_BUNDLE
     "${product}/src/xiaotai_scene2d.c"
     ${xiaotai_lua_core})
 target_compile_features(xiaotai-desktop PRIVATE c_std_11)
-target_compile_definitions(xiaotai-desktop PRIVATE XIAOTAI_SCRIPT_LUA_ONLY LUAI_MAXCCALLS=24)
+target_compile_definitions(xiaotai-desktop PRIVATE XIAOTAI_SCRIPT_LUA_ONLY LUAI_MAXCCALLS=24 DESKTOP_VERSION="${PROJECT_VERSION}")
 target_include_directories(xiaotai-desktop PRIVATE
     "${desktop}/include" "${product}/include" "${product}/third_party/lua"
     "${product}/assets/icons/wechat_call")
@@ -87,17 +89,18 @@ if(XIAOTAI_DESKTOP_THING_CONNECT)
 endif()
 if(APPLE)
     target_sources(xiaotai-desktop PRIVATE
+        "${desktop}/src/macos_wifi.m"
         "${desktop}/src/macos_permissions.m"
         "${desktop}/src/desktop_text_macos.m")
     target_link_libraries(xiaotai-desktop PRIVATE
-        "-framework AVFoundation" "-framework Foundation"
+        "-framework AVFoundation" "-framework Foundation" "-framework CoreWLAN"
         "-framework CoreText" "-framework CoreGraphics")
     set_target_properties(xiaotai-desktop PROPERTIES
         MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/Info.plist.in")
     set(desktop_host macos-arm64)
 else()
-    target_sources(xiaotai-desktop PRIVATE "${desktop}/src/desktop_text_win32.c")
-    target_link_libraries(xiaotai-desktop PRIVATE gdi32)
+    target_sources(xiaotai-desktop PRIVATE "${desktop}/src/desktop_text_win32.c" "${desktop}/src/windows_wifi.c")
+    target_link_libraries(xiaotai-desktop PRIVATE gdi32 ws2_32 wlanapi)
     set(desktop_host windows-x64)
 endif()
 
@@ -166,7 +169,7 @@ add_test(NAME desktop_aquarium_restart
         "$<TARGET_FILE:xiaotai-desktop>")
 
 if(XIAOTAI_DESKTOP_THING_CONNECT)
-    add_executable(desktop_thing_test tests/test_thing_session.c tests/test_tirtc.c
+    add_executable(desktop_thing_test tests/test_thing_session.c tests/test_tirtc.c "${desktop}/src/desktop_debug.c"
         "${desktop}/src/desktop_ui_logic.c"
         "${desktop}/src/desktop_thing_session.c"
         "${desktop}/src/desktop_network.c"
@@ -219,7 +222,7 @@ if(XIAOTAI_DESKTOP_THING_CONNECT)
             target_link_libraries(${target} PRIVATE desktop_aec)
         endforeach()
     endif()
-    add_executable(desktop_console_test tests/test_console.c "${product}/src/xiaotai_contacts.c")
+    add_executable(desktop_console_test tests/test_console.c "${desktop}/src/desktop_debug.c" "${product}/src/xiaotai_contacts.c")
     target_compile_definitions(desktop_console_test PRIVATE XIAOTAI_DESKTOP_THING_CONNECT=1)
     target_include_directories(desktop_console_test PRIVATE "${desktop}/include" "${product}/include"
         "${repo}/platforms/common/include" "${cjson_include}")
@@ -314,3 +317,11 @@ set(XIAOTAI_DESKTOP_VERSION_SUFFIX "" CACHE STRING "Optional package filename ve
 set(CPACK_GENERATOR ZIP)
 set(CPACK_PACKAGE_FILE_NAME "XiaoTai-Desktop-v${PROJECT_VERSION}${XIAOTAI_DESKTOP_VERSION_SUFFIX}-${desktop_host}")
 include(CPack)
+
+# Never use a production identity or network for command/restart tests.
+if(NOT XIAOTAI_DESKTOP_THING_CONNECT)
+    add_test(NAME desktop_commands_test
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_commands.py"
+            "$<TARGET_FILE:xiaotai-desktop>")
+    set_tests_properties(desktop_commands_test PROPERTIES TIMEOUT 45)
+endif()

@@ -5,6 +5,8 @@
 #ifndef _WIN32
 #include <poll.h>
 #include <unistd.h>
+#else
+#include <windows.h>
 #endif
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
@@ -13,7 +15,16 @@
 
 typedef struct {
     bool open, stdin_done, discard, composing, unfocused, invalid_input;
-    char line[192], pending[192], reply[320];
+    char line[768], pending[768], reply[512];
+    bool restart, face_off;
+    SDL_Thread *wifi_thread;
+    char ssid[33], password[64];
+    SDL_AtomicInt wifi_result;
+    int app_level;
+    Uint64 voice_end, sample_tick, snapshot_end;
+    bool snapshot_native;
+    double sample_cpu;
+    unsigned sample_frames;
     size_t used;
     FILE *log;
     char directory[4096], recent[64][96];
@@ -23,6 +34,19 @@ typedef struct {
     int last_wx_result;
     Uint64 next_stats;
 } desktop_console_t;
+
+static double console_cpu_seconds(void)
+{
+#ifdef _WIN32
+    FILETIME start, exit_time, kernel, user;
+    if (!GetProcessTimes(GetCurrentProcess(),&start,&exit_time,&kernel,&user)) return 0;
+    ULARGE_INTEGER k={.LowPart=kernel.dwLowDateTime,.HighPart=kernel.dwHighDateTime};
+    ULARGE_INTEGER u={.LowPart=user.dwLowDateTime,.HighPart=user.dwHighDateTime};
+    return (k.QuadPart+u.QuadPart)*1e-7;
+#else
+    return (double)clock()/CLOCKS_PER_SEC;
+#endif
+}
 
 static void console_toggle(desktop_console_t *c, SDL_Window *window)
 {
@@ -64,6 +88,30 @@ static void console_focus(desktop_console_t *c, SDL_Window *window, bool focused
     if (!c->open || !window) return;
     if (focused) SDL_StartTextInput(window);
     else SDL_StopTextInput(window);
+}
+
+/* Quoted SSIDs and empty passwords are valid. Reject incomplete commands. */
+static char *console_token(char **cursor)
+{
+    char *s=*cursor;
+    while (*s==' ') ++s;
+    if (!*s) return NULL;
+    bool quoted=*s=='"';
+    if (quoted) ++s;
+    char *end=strchr(s,quoted?'"':' ');
+    if (quoted && (!end || (end[1] && end[1]!=' '))) return NULL;
+    *cursor=end?end+1:s+strlen(s);
+    if (end) *end=0;
+    return s;
+}
+
+static bool console_wifi_args(char *args, char **ssid, char **password)
+{
+    *ssid=console_token(&args);
+    *password=console_token(&args);
+    return *ssid && **ssid && strlen(*ssid)<=32 && *password &&
+        (!**password || (strlen(*password)>=8 && strlen(*password)<=63)) &&
+        strspn(args," ")==strlen(args);
 }
 
 static const char *console_recent(const desktop_console_t *c, unsigned age)
@@ -128,6 +176,7 @@ static bool console_log_open(desktop_console_t *c, const char *root)
 
 static void console_init(desktop_console_t *c)
 {
+    c->app_level = 3;
     c->last_binding = -1;
 #ifdef __APPLE__
     char path[4096];
@@ -158,6 +207,7 @@ static void console_init(desktop_console_t *c)
 static void console_monitor(desktop_console_t *c, const desktop_network_view_t *net, Uint64 now)
 {
 
+    if (c->app_level < (net->error ? 1 : 3)) return;
     const unsigned flags = net->mqtt_ready | (net->rtc_ready << 1) | (net->dial_error << 2) |
         (net->room_error << 3) | (net->room.joined << 4) | (net->room.talking << 5) |
         (net->contacts_error << 6) | (net->audio_available << 7) | (net->watch_count << 8);
@@ -171,7 +221,7 @@ static void console_monitor(desktop_console_t *c, const desktop_network_view_t *
     c->last_owner = net->owner;
     c->last_state = net->call;
     c->last_error = net->error;
-    c->next_stats = now + (net->owner == XIAOTAI_OWNER_AI ? 5000 : 60000);
+    c->next_stats = now + (net->owner == XIAOTAI_OWNER_AI ? 5000 : c->app_level==4 ? 1000 : 60000);
     time_t stamp = time(NULL);
     char date[40] = "";
     struct tm *local = localtime(&stamp);
@@ -196,15 +246,23 @@ static void console_monitor(desktop_console_t *c, const desktop_network_view_t *
 /* Poll without a reader thread so closing the window never waits for stdin. */
 static bool console_read(desktop_console_t *c)
 {
-#ifndef _WIN32
     if (c->stdin_done || c->open) return false;
-    struct pollfd fd = {STDIN_FILENO, POLLIN, 0};
-    for (unsigned n = 0; n < 256 && poll(&fd, 1, 0) > 0; ++n) {
+    for (unsigned n = 0; n < 256; ++n) {
         char ch;
+#ifdef _WIN32
+        HANDLE input=GetStdHandle(STD_INPUT_HANDLE);
+        DWORD available=0, got=0;
+        if (!input || input==INVALID_HANDLE_VALUE || GetFileType(input)!=FILE_TYPE_PIPE ||
+            !PeekNamedPipe(input,NULL,0,NULL,&available,NULL) || !available) return false;
+        if (!ReadFile(input,&ch,1,&got,NULL) || got!=1) return false;
+#else
+        struct pollfd fd = {STDIN_FILENO, POLLIN, 0};
+        if (poll(&fd,1,0)<=0) return false;
         if (!(fd.revents & POLLIN) || read(STDIN_FILENO, &ch, 1) != 1) {
             c->stdin_done = true;
             return false;
         }
+#endif
         if (ch == '\r') continue;
         if (ch == '\n') {
             c->pending[c->used] = 0;
@@ -217,9 +275,6 @@ static bool console_read(desktop_console_t *c)
         if (!ch || c->used + 1 >= sizeof(c->pending)) c->discard = true;
         else c->pending[c->used++] = ch;
     }
-#else
-    (void)c;
-#endif
     return false;
 }
 
@@ -256,6 +311,7 @@ static const char *console_network(char *line, desktop_network_t *network,
             wx ? "wechat" : "device", &target) :
             xiaotai_contacts_first_of_type(&view->contacts, XIAOTAI_CONTACT_VOIP, &target);
         if (match != XIAOTAI_CONTACT_MATCH_OK) return "没有唯一匹配的联系人";
+        if (!wx && !target.online) return "设备离线";
         return desktop_network_dial(network, &target) ? "requested" : "呼叫请求失败";
     }
     xiaotai_room_action_t action;

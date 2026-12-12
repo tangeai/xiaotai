@@ -119,6 +119,9 @@ int main(void)
     store.current.auto_sleep_index = 4;
     store.current.response_tone = true;
     store.current.emoji_index = 12;
+    assert(!desktop_preferences_set_endpoint(&store.current,"https://example.com/?token=a"));
+    assert(!desktop_preferences_set_endpoint(&store.current,"https://user@example.com"));
+    strcpy(store.current.ntp,"time.example.com");
     assert(desktop_preferences_set_endpoint(&store.current, "https://ep.test.local"));
     assert(desktop_preferences_store_save(&store));
     assert(store.save_status == DESKTOP_PREF_SAVE_SAVED);
@@ -130,6 +133,7 @@ int main(void)
            store.current.auto_sleep_index == 4 && store.current.response_tone &&
            store.current.emoji_index == 12 &&
            strcmp(store.current.endpoint, "https://ep.test.local") == 0);
+    assert(!strcmp(store.current.ntp,"time.example.com"));
 
     char *saved_path = store.path;
     store.path = SDL_strdup("nonexistent_dir_xyz/preferences.cfg");

@@ -8,7 +8,8 @@ enum { DESKTOP_CALL_AUDIO_SAMPLES = 160 };
 
 typedef struct {
     uint32_t received_at, generation;
-    uint8_t bytes[DESKTOP_CALL_AUDIO_SAMPLES];
+    bool wide;
+    uint8_t bytes[2 * DESKTOP_CALL_AUDIO_SAMPLES];
 } desktop_audio_packet_t;
 
 typedef struct {
@@ -16,8 +17,8 @@ typedef struct {
     unsigned head, count;
 } desktop_call_audio_queue_t;
 
-static inline void desktop_call_audio_push(desktop_call_audio_queue_t *queue,
-    uint32_t generation, uint32_t now_ms, const uint8_t pcm_alaw[DESKTOP_CALL_AUDIO_SAMPLES])
+static inline void desktop_call_audio_block(desktop_call_audio_queue_t *queue,
+    uint32_t generation, uint32_t now_ms, const uint8_t *pcm_alaw, bool wide)
 {
     if (queue->count == XIAOTAI_LIVE_RX_SLOTS) {
         if (xiaotai_media_overflow(false) != XIAOTAI_QUEUE_REPLACE_OLDEST) return;
@@ -27,7 +28,14 @@ static inline void desktop_call_audio_push(desktop_call_audio_queue_t *queue,
     desktop_audio_packet_t *packet = &queue->packets[(queue->head + queue->count++) % XIAOTAI_LIVE_RX_SLOTS];
     packet->generation = generation;
     packet->received_at = now_ms;
-    memcpy(packet->bytes, pcm_alaw, sizeof(packet->bytes));
+    packet->wide = wide;
+    memcpy(packet->bytes, pcm_alaw, wide ? sizeof(packet->bytes) : DESKTOP_CALL_AUDIO_SAMPLES);
+}
+
+static inline void desktop_call_audio_push(desktop_call_audio_queue_t *queue,
+    uint32_t generation, uint32_t now_ms, const uint8_t pcm_alaw[DESKTOP_CALL_AUDIO_SAMPLES])
+{
+    desktop_call_audio_block(queue, generation, now_ms, pcm_alaw, false);
 }
 
 /* Preserve the original arrival time and live queue budget for both

@@ -17,6 +17,7 @@ typedef struct {
     char mac[18], id[65], key[256];
     char pending_client[65], pending_token[2048];
     char broker_confirmed;
+    char rtc_client[65]; /* Optional serial provisioning override. */
 } desktop_thing_identity_t;
 
 void desktop_thing_http_cancel_with(bool (*cancelled)(void *), void *context);

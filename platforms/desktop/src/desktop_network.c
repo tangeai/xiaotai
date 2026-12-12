@@ -340,7 +340,7 @@ bool desktop_network_dial_media(desktop_network_t *network, const xiaotai_contac
 #endif
     if (video && (!contact || (contact->type != XIAOTAI_CONTACT_VOIP &&
                               (contact->type != XIAOTAI_CONTACT_DEVICE || !contact->online)))) return false;
-    if (!network || !contact || !contact->id[0]) return false;
+    if (!network || !contact || !contact->id[0] || (contact->type == XIAOTAI_CONTACT_DEVICE && !contact->online)) return false;
     SDL_LockMutex(network->lock);
     const desktop_network_view_t *v = &network->view;
     bool ok = v->binding == XIAOTAI_BINDING_ONLINE && v->audio_available && v->rtc_ready &&

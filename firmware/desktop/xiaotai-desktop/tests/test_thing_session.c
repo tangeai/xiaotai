@@ -491,6 +491,10 @@ int main(int argc, char **argv)
     assert(session.dial_error && session.wx_result==50002);
     xiaotai_device_core_call_event(core,core->runtime.generation,XIAOTAI_DEVICE_CALL_CLOSED,10);
     fail_wx=false;
+    xiaotai_contact_t stale = session.contacts.entries[0];
+    session.contacts.entries[0].online=false;
+    assert(!desktop_thing_session_dial(&session, &stale, 10));
+    session.contacts.entries[0].online=true;
     for (int channel = 0; channel < 2; ++channel) {
         assert(desktop_thing_session_dial(&session, &session.contacts.entries[channel], 10));
         for (int i = 0; i < 500 && !(channel ? core->call.voip.call_id[0] : core->call.device.room_id[0]); ++i) {

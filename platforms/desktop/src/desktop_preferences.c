@@ -1,4 +1,5 @@
 #include "desktop_preferences.h"
+#include "../../common/include/xiaotai_ntp_config.h"
 
 #include <SDL3/SDL.h>
 #include <stdio.h>
@@ -23,7 +24,7 @@ void desktop_preferences_defaults(desktop_preferences_t *prefs)
 
 bool desktop_preferences_endpoint_valid(const char *endpoint)
 {
-    if (!endpoint || strncmp(endpoint, "https://", 8) != 0 || !endpoint[8]) return false;
+    if (!endpoint || strncmp(endpoint, "https://", 8) != 0 || !endpoint[8] || endpoint[8]=='/' || strpbrk(endpoint, "@?#")) return false;
     const size_t len = strlen(endpoint);
     if (len >= DESKTOP_ENDPOINT_MAX) return false;
     for (size_t i = 0; i < len; ++i) {
@@ -36,7 +37,8 @@ bool desktop_preferences_endpoint_valid(const char *endpoint)
 bool desktop_preferences_valid(const desktop_preferences_t *prefs)
 {
     if (!prefs) return false;
-    return prefs->volume <= DESKTOP_VOLUME_MAX &&
+    return (!prefs->ntp[0] || xiaotai_ntp_server_valid(prefs->ntp)) &&
+           prefs->volume <= DESKTOP_VOLUME_MAX &&
            prefs->mic_sensitivity >= DESKTOP_MIC_SENS_MIN &&
            prefs->mic_sensitivity <= DESKTOP_MIC_SENS_MAX &&
            prefs->auto_sleep_index < DESKTOP_SLEEP_COUNT &&
@@ -108,6 +110,9 @@ static bool decode_preferences(const char *text, desktop_preferences_t *out)
                 saw_tone = true;
             } else if (strcmp(key, "emoji_index") == 0) {
                 if (!parse_u8_range(val, 0, DESKTOP_EMOJI_COUNT - 1, &candidate.emoji_index)) return false;
+            } else if (strcmp(key, "ntp") == 0) {
+                if (*val && !xiaotai_ntp_server_valid(val)) return false;
+                SDL_strlcpy(candidate.ntp, val, sizeof(candidate.ntp));
             } else if (strcmp(key, "endpoint") == 0) {
                 if (!desktop_preferences_endpoint_valid(val)) return false;
                 SDL_strlcpy(candidate.endpoint, val, sizeof(candidate.endpoint));
@@ -179,11 +184,11 @@ bool desktop_preferences_store_save(desktop_preferences_store_t *store)
         store->save_status = DESKTOP_PREF_SAVE_FAILED;
         return false;
     }
-    char buffer[512];
+    char buffer[1024];
     const int n = SDL_snprintf(
         buffer, sizeof(buffer),
         "version=%u\nvolume=%u\nmic_sensitivity=%u\nspeaker_muted=%u\n"
-        "mic_muted=%u\nauto_sleep_index=%u\nresponse_tone=%u\nemoji_index=%u\nendpoint=%s\n",
+        "mic_muted=%u\nauto_sleep_index=%u\nresponse_tone=%u\nemoji_index=%u\nendpoint=%s\nntp=%s\n",
         DESKTOP_PREFS_VERSION,
         (unsigned)store->current.volume,
         (unsigned)store->current.mic_sensitivity,
@@ -192,7 +197,7 @@ bool desktop_preferences_store_save(desktop_preferences_store_t *store)
         (unsigned)store->current.auto_sleep_index,
         store->current.response_tone ? 1U : 0U,
         (unsigned)store->current.emoji_index,
-        store->current.endpoint);
+        store->current.endpoint, store->current.ntp);
     if (n <= 0 || (size_t)n >= sizeof(buffer)) {
         store->save_status = DESKTOP_PREF_SAVE_FAILED;
         return false;

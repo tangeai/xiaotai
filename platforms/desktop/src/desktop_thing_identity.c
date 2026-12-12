@@ -7,6 +7,8 @@ bool desktop_identity_valid(const desktop_thing_identity_t *identity)
 {
     if (!identity || identity->mac[17] || !memchr(identity->id, 0, sizeof(identity->id)) ||
         !memchr(identity->key, 0, sizeof(identity->key)) || (!!identity->id[0] != !!identity->key[0]) ||
+        !memchr(identity->rtc_client, 0, sizeof(identity->rtc_client)) ||
+        (identity->rtc_client[0] && !identity->id[0]) ||
         !memchr(identity->pending_client, 0, sizeof(identity->pending_client)) ||
         !memchr(identity->pending_token, 0, sizeof(identity->pending_token)) ||
         (!!identity->pending_client[0] != !!identity->pending_token[0]) ||
@@ -27,8 +29,9 @@ bool desktop_identity_valid(const desktop_thing_identity_t *identity)
 
 bool desktop_identity_decode(desktop_thing_identity_t *identity, const void *bytes, size_t size)
 {
-    /* The original protected record ended after key. */
-    if (size != offsetof(desktop_thing_identity_t, pending_client) && size != sizeof(*identity))
+    /* Older protected records ended after key or broker_confirmed. */
+    if (size != offsetof(desktop_thing_identity_t, pending_client) &&
+        size != offsetof(desktop_thing_identity_t, rtc_client) && size != sizeof(*identity))
         return false;
     desktop_thing_identity_t record = {0};
     memcpy(&record, bytes, size);
