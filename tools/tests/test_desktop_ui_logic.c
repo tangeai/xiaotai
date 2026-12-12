@@ -56,13 +56,15 @@ int main(void)
     desktop_ui_transcript(&history, display, sizeof(display));
     assert(strcmp(display, "七加九等于几\n十六") == 0);
     bool pending = false;
-    assert(!desktop_ui_binding_completed(&pending, XIAOTAI_BINDING_WAITING_GRANT));
-    assert(!desktop_ui_binding_completed(&pending, XIAOTAI_BINDING_WAITING_ACK));
-    assert(!desktop_ui_binding_completed(&pending, XIAOTAI_BINDING_CONNECTING));
-    assert(!desktop_ui_binding_completed(&pending, XIAOTAI_BINDING_CONNECTING));
-    assert(desktop_ui_binding_completed(&pending, XIAOTAI_BINDING_ONLINE));
+    assert(!desktop_ui_binding_completed(&pending, XIAOTAI_BINDING_WAITING_GRANT, false));
+    assert(!desktop_ui_binding_completed(&pending, XIAOTAI_BINDING_WAITING_ACK, false));
+    assert(!desktop_ui_binding_completed(&pending, XIAOTAI_BINDING_CONNECTING, false));
+    assert(!desktop_ui_binding_completed(&pending, XIAOTAI_BINDING_CONNECTING, false));
+    assert(!desktop_ui_binding_completed(&pending, XIAOTAI_BINDING_ONLINE, true));
+    assert(pending);
+    assert(desktop_ui_binding_completed(&pending, XIAOTAI_BINDING_ONLINE, false));
     /* Opening the manual confirmation page while already online must stay there. */
-    assert(!desktop_ui_binding_completed(&pending, XIAOTAI_BINDING_ONLINE));
+    assert(!desktop_ui_binding_completed(&pending, XIAOTAI_BINDING_ONLINE, false));
     desktop_ui_gate_input_t in = make_ready_input();
 
     /* Fully ready: AI and WeChat quick-call enabled, Wi-Fi online. */

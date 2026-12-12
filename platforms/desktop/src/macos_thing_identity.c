@@ -7,16 +7,6 @@
 #include <string.h>
 #include <unistd.h>
 
-static bool test_identity_path(char *out, size_t capacity)
-{
-    const char *dir = getenv("XIAOTAI_DESKTOP_TEST_PROFILE");
-    if (!dir || !*dir) return false;
-    const size_t len = strlen(dir);
-    const int n = snprintf(out, capacity, "%s%sidentity.bin", dir,
-                           (len > 0 && dir[len - 1] == '/') ? "" : "/");
-    return n > 0 && (size_t)n < capacity;
-}
-
 static CFMutableDictionaryRef query_identity(void)
 {
     CFMutableDictionaryRef query = CFDictionaryCreateMutable(NULL, 0,
@@ -31,17 +21,6 @@ static CFMutableDictionaryRef query_identity(void)
 
 desktop_identity_result_t desktop_identity_load(desktop_thing_identity_t *identity)
 {
-    char test_path[1024];
-    if (test_identity_path(test_path, sizeof(test_path))) {
-        FILE *fp = fopen(test_path, "rb");
-        if (!fp) return DESKTOP_IDENTITY_MISSING;
-        uint8_t buf[sizeof(*identity) + 16];
-        const size_t rd = fread(buf, 1, sizeof(buf), fp);
-        fclose(fp);
-        const bool ok = desktop_identity_decode(identity, buf, rd);
-        OPENSSL_cleanse(buf, sizeof(buf));
-        return ok ? DESKTOP_IDENTITY_FOUND : DESKTOP_IDENTITY_ERROR;
-    }
     CFMutableDictionaryRef query = query_identity();
     if (!query) return DESKTOP_IDENTITY_ERROR;
     CFDictionarySetValue(query, kSecReturnData, kCFBooleanTrue);
@@ -70,13 +49,6 @@ desktop_identity_result_t desktop_identity_load(desktop_thing_identity_t *identi
 bool desktop_identity_save(const desktop_thing_identity_t *identity)
 {
     if (!desktop_identity_valid(identity)) return false;
-    char test_path[1024];
-    if (test_identity_path(test_path, sizeof(test_path))) {
-        FILE *fp = fopen(test_path, "wb");
-        if (!fp) return false;
-        const size_t wr = fwrite(identity, 1, sizeof(*identity), fp);
-        return fclose(fp) == 0 && wr == sizeof(*identity);
-    }
     CFMutableDictionaryRef query = query_identity();
     if (!query) return false;
     CFDataRef record = CFDataCreateWithBytesNoCopy(NULL,
@@ -109,10 +81,6 @@ bool desktop_identity_save(const desktop_thing_identity_t *identity)
 
 bool desktop_identity_clear(void)
 {
-    char test_path[1024];
-    if (test_identity_path(test_path, sizeof(test_path))) {
-        return unlink(test_path) == 0 || access(test_path, F_OK) != 0;
-    }
     CFMutableDictionaryRef query = query_identity();
     if (!query) return false;
 #pragma clang diagnostic push

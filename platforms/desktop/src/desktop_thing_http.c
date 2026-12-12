@@ -86,9 +86,13 @@ static int progress(void *context, curl_off_t download_total, curl_off_t downloa
 
 static const char *test_ca_file(void)
 {
+#ifdef XIAOTAI_TEST_CA
     const char *profile = getenv("XIAOTAI_DESKTOP_TEST_PROFILE");
     const char *ca = getenv("XIAOTAI_DESKTOP_TEST_CA_FILE");
     return (profile && *profile && ca && *ca) ? ca : NULL;
+#else
+    return NULL;
+#endif
 }
 
 static bool request(const char *base, const char *path, const char *body,

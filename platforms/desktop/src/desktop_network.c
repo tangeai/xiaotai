@@ -182,12 +182,15 @@ static int run_network(void *context)
                 if (has_intent) {
                     switch (intent) {
                     case DESKTOP_NETWORK_ACCEPT:
+                        xiaotai_device_core_tick(&session->core,now);
                         if (!xiaotai_runtime_has_incoming(&session->core.runtime) ||
                             generation != session->core.runtime.pending_generation || !capture || !playback) break;
                         if (session->room.foreground)
                             xiaotai_room_action(&session->room, XIAOTAI_ROOM_ACTION_END, NULL);
                         if (session->core.runtime.owner == XIAOTAI_OWNER_AI)
                             desktop_thing_session_ai_stop(session, session->core.runtime.generation, now);
+                        if (session->core.runtime.owner==XIAOTAI_OWNER_STREAM)
+                            desktop_tirtc_end_watch(rtc,session);
                         xiaotai_device_core_accept(&session->core, generation, now);
                         break;
                     case DESKTOP_NETWORK_REJECT:

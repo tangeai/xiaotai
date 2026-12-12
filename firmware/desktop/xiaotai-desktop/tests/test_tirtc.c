@@ -529,6 +529,21 @@ static void test_ai_voice_session_and_drain(void)
     SDL_Log("AI 2-round replay PASS: round1(tx=%u rx=%u end=remote_normal released=1) round2(tx=%u rx=%u end=local released=1)",
             (unsigned)r1_tx, (unsigned)r1_rx, (unsigned)r2_tx, (unsigned)r2_rx);
 
+    connect_scope=NULL;
+    assert(desktop_thing_session_ai_start(&session,2570)==XIAOTAI_AI_REJECT_NONE);
+    const Uint64 until=SDL_GetTicks()+1000;
+    while (!connect_scope && SDL_GetTicks()<until) {
+        desktop_thing_session_poll(&session,2571,121);
+        SDL_Delay(1);
+    }
+    assert(connect_scope);
+    sdk_connected(0,handle2,connect_scope);
+    desktop_tirtc_poll(rtc,&session,2572);
+    int before_error=disconnects;
+    sdk_connection_error(handle2,-1);
+    sdk_connection_error(handle2,-1);
+    desktop_tirtc_poll(rtc,&session,2573);
+    assert(disconnects==before_error+1 && !rtc->connection);
     desktop_thing_session_close(&session, 2600);
     close_library_session(rtc);
     SDL_WaitThread(stop_notifier, NULL);
@@ -740,6 +755,14 @@ static void test_voice_channels(void)
     ready_frame=true;
     desktop_tirtc_poll(rtc,&session,91);
     assert(core->runtime.owner==XIAOTAI_OWNER_STREAM && rtc->video_on && video_sent==before+1);
+    assert(xiaotai_runtime_offer_incoming(&core->runtime,XIAOTAI_OWNER_DEVICE_CALL,91,500));
+    desktop_tirtc_poll(rtc,&session,91);
+    assert(rtc->video_on && session.watch_count==1);
+    assert(xiaotai_runtime_cancel_incoming(&core->runtime,NULL));
+    assert(xiaotai_runtime_offer_incoming(&core->runtime,XIAOTAI_OWNER_WECHAT_VOIP,91,1));
+    assert(xiaotai_runtime_expire_incoming(&core->runtime,92,NULL));
+    desktop_tirtc_poll(rtc,&session,92);
+    assert(rtc->video_on && session.watch_count==1);
     int16_t samples[320]={0};
     uint8_t audio[320]={0};
     TIRTCFRAMEINFO talk={.stream_id=14,.media=TIRTC_AUDIO_ALAW,.flags=TIRTC_AUDIOSAMPLE_8K16B1C,.length=320};
@@ -782,6 +805,30 @@ static void test_voice_channels(void)
     sdk_disconnected(peer);
     desktop_tirtc_poll(rtc,&session,98);
     assert(!rtc->video_on && !rtc->input && core->runtime.owner==XIAOTAI_OWNER_NONE);
+    int previous_disconnects=disconnects;
+    subscribe_result=-5;
+    sdk_accepted(peer);
+    assert(callbacks.on_subscribe_video(peer,11)==0);
+    desktop_tirtc_poll(rtc,&session,98);
+    assert(!rtc->connection && !rtc->input && !rtc->video_on && !session.watch_count);
+    assert(disconnects==previous_disconnects+1 && core->runtime.owner==XIAOTAI_OWNER_NONE);
+    subscribe_result=1;
+    sdk_accepted(peer);
+    assert(callbacks.on_subscribe_video(peer,11)==0);
+    desktop_tirtc_poll(rtc,&session,99);
+    sdk_connection_error(peer,-1);
+    sdk_connection_error(peer,-1);
+    desktop_tirtc_poll(rtc,&session,99);
+    assert(disconnects==previous_disconnects+2 && !rtc->connection);
+    sdk_accepted(peer);
+    assert(callbacks.on_subscribe_video(peer,11)==0);
+    desktop_tirtc_poll(rtc,&session,99);
+    assert(xiaotai_runtime_offer_incoming(&core->runtime,XIAOTAI_OWNER_DEVICE_CALL,99,500));
+    desktop_tirtc_end_watch(rtc,&session);
+    assert(!session.watch_count && !rtc->input && !rtc->video_on);
+    assert(xiaotai_runtime_has_incoming(&core->runtime));
+    assert(xiaotai_runtime_cancel_incoming(&core->runtime,NULL));
+    assert(disconnects==previous_disconnects+3);
     // A browser reload unsubscribes before its transport is destroyed.
     // Exercise repeated replacements without SDK disconnect callbacks.
     for (int i=0;i<12;i++) {

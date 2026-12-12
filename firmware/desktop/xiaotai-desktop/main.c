@@ -716,6 +716,9 @@ static void draw_home(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text,
         draw_s3_button(ui, gfx, text, 74.0f, 175.0f, 172.0f, 28.0f, 14.0f,
                        "重置本地凭据并重连", 12.0f, COL_SURFACE, COL_WIFI_WAIT,
                        COL_HINT_BORDER, 1.0f, ACT_RESET_OPEN, true);
+    } else if (net && net->pairing_pending && net->binding==XIAOTAI_BINDING_ONLINE) {
+        draw_s3_button(ui,gfx,text,64,175,192,28,14,"已上线 · 请核对手机绑定",12,
+                       COL_SURFACE,COL_GOLD,COL_HINT_BORDER,1,ACT_BINDING_OPEN,true);
     } else if (ai_gate == DESKTOP_AI_BLOCKED_UNBOUND) {
         draw_s3_button(ui, gfx, text, 74.0f, 175.0f, 172.0f, 28.0f, 14.0f,
                        "查看绑定验证码", 12.0f, COL_SURFACE, COL_CYAN,
@@ -812,11 +815,22 @@ static void draw_binding(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *tex
         return;
     }
     if (net && net->binding == XIAOTAI_BINDING_WAITING_ACK) {
-        desktop_text_draw(text, XIAOTAI_UI_BIND_SUCCESS, 8.0f, 108.0f, 304.0f, 28.0f, 15.0f,
+        desktop_text_draw(text, "等待平台确认绑定…", 8.0f, 108.0f, 304.0f, 28.0f, 15.0f,
                           COL_CYAN, 255, DESKTOP_TEXT_ALIGN_CENTER, true, false, false);
         return;
     }
 
+    if (net && net->binding==XIAOTAI_BINDING_ONLINE && net->pairing_pending) {
+        desktop_text_draw(text,"设备已上线，请核对手机绑定结果",8,66,304,26,15,
+                          COL_CYAN,255,DESKTOP_TEXT_ALIGN_CENTER,true,false,false);
+        desktop_text_draw(text,"若手机提示超时，请重新获取验证码",8,98,304,22,12,
+                          COL_WHITE,255,DESKTOP_TEXT_ALIGN_CENTER,true,false,false);
+        draw_s3_button(ui,gfx,text,20,154,136,35,10,"手机已确认",13,COL_ACCEPT,COL_WHITE,0,0,
+                       ACT_BINDING_CONFIRM,true);
+        draw_s3_button(ui,gfx,text,164,154,136,35,10,"重新获取验证码",13,COL_BTN,COL_WHITE,0,0,
+                       ACT_BINDING_RETRY,true);
+        return;
+    }
     const char *steps[3] = {
         XIAOTAI_UI_BIND_URL,
         XIAOTAI_UI_BIND_ACCOUNT,
@@ -840,14 +854,7 @@ static void draw_binding(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *tex
     desktop_text_draw(text, countdown, 8.0f, 182.0f, 304.0f, 20.0f, 13.0f,
                       COL_CYAN, 255, DESKTOP_TEXT_ALIGN_CENTER, true, false, false);
 
-    if (net && net->pairing_pending) {
-        draw_s3_button(ui, gfx, text, 42.0f, 206.0f, 112.0f, 28.0f, 10.0f,
-                       "确认重新绑定", 12.0f, COL_ACCEPT, COL_WHITE, 0, 0.0f,
-                       ACT_BINDING_CONFIRM, true);
-        draw_s3_button(ui, gfx, text, 166.0f, 206.0f, 112.0f, 28.0f, 10.0f,
-                       "刷新验证码", 12.0f, COL_BTN, COL_WHITE, 0, 0.0f,
-                       ACT_BINDING_RETRY, true);
-    } else if (net && (net->error != DESKTOP_BINDING_NO_ERROR || net->binding == XIAOTAI_BINDING_FAILED)) {
+    if (net && (net->error != DESKTOP_BINDING_NO_ERROR || net->binding == XIAOTAI_BINDING_FAILED)) {
         draw_s3_button(ui, gfx, text, 96.0f, 206.0f, 128.0f, 28.0f, 10.0f,
                        "重新获取验证码", 12.0f, COL_BTN, COL_WHITE, 0, 0.0f,
                        ACT_BINDING_RETRY, true);
@@ -1868,9 +1875,7 @@ static void handle_action(ui_state_t *ui, ui_action_t action, SDL_Window *window
         ui->page = PAGE_DIAGNOSTICS;
         break;
     case ACT_DEBUG:
-        ui->console.open=true;
-        ui->console.offset=0;
-        SDL_StartTextInput(window);
+        if (!ui->console.open) console_toggle(&ui->console,window);
         break;
     case ACT_MENU_AQUARIUM:
         ui->page = PAGE_AQUARIUM;
@@ -2425,27 +2430,38 @@ static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *r
 #endif
             if (!room_input && !ui->editing_endpoint && event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat &&
                 (event.key.key == SDLK_F2 || event.key.key == SDLK_TAB || (console->open && event.key.key == SDLK_ESCAPE))) {
-                console->open = !console->open;
-                if (console->open) { console->offset=0; SDL_StartTextInput(window); }
-                else {
-                    SDL_StopTextInput(window);
-                    memset(console->line, 0, sizeof(console->line));
-                }
+                console_toggle(console,window);
                 continue;
             }
             if (console->open) {
+                if (event.type==SDL_EVENT_WINDOW_FOCUS_LOST || event.type==SDL_EVENT_WINDOW_FOCUS_GAINED)
+                    console_focus(console,window,event.type==SDL_EVENT_WINDOW_FOCUS_GAINED);
+                if (event.type==SDL_EVENT_TEXT_EDITING) {
+                    console->composing=event.edit.text && *event.edit.text;
+                    continue;
+                }
                 if (event.type == SDL_EVENT_TEXT_INPUT) {
-                    const char *add = event.text.text;
-                    if (add && strlen(console->line) + strlen(add) < sizeof(console->line))
-                        SDL_strlcat(console->line, add, sizeof(console->line));
+                    console->composing=false;
+                    if (!console_append(console,event.text.text))
+                        SDL_strlcpy(console->reply,"请一次输入一条短指令",sizeof(console->reply));
                     continue;
                 }
                 if (event.type == SDL_EVENT_KEY_DOWN) {
+                    if (console->composing) continue;
+                    if (event.key.key==SDLK_V && (event.key.mod & (SDL_KMOD_CTRL|SDL_KMOD_GUI))) {
+                        if (!event.key.repeat) {
+                            char *paste=SDL_GetClipboardText();
+                            if (!console_append(console,paste))
+                                SDL_strlcpy(console->reply,"请一次粘贴一条短指令",sizeof(console->reply));
+                            SDL_free(paste);
+                        }
+                        continue;
+                    }
                     if (event.key.key == SDLK_BACKSPACE && *console->line) {
                         size_t i = strlen(console->line) - 1;
                         while (i && (console->line[i] & 0xc0) == 0x80) --i;
                         console->line[i] = 0;
-                    } else if (!event.key.repeat && (event.key.key == SDLK_RETURN || event.key.key == SDLK_KP_ENTER)) {
+                    } else if (console_submit(console) && !event.key.repeat && (event.key.key == SDLK_RETURN || event.key.key == SDLK_KP_ENTER)) {
                         console_command(ui, window, &devices, prefs, connection, &network_view);
                     }
                     continue;
@@ -2462,16 +2478,14 @@ static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *r
                         !window_to_logical(window,renderer,ui,event.button.x,event.button.y,&x,&y)) continue;
                     ui_action_t cmd=hit_test(ui,x,y);
                     if (cmd==ACT_DEBUG) {
-                        console->open=false;
-                        SDL_StopTextInput(window);
-                        memset(console->line,0,sizeof(console->line));
+                        console_toggle(console,window);
                     } else if (cmd==ACT_WATCH_STOP) ui->allow_watch=false;
                     else if (cmd==ACT_DEBUG_FOLDER || cmd==ACT_DEBUG_COPY) {
                         const char *msg=cmd==ACT_DEBUG_FOLDER ?
                             (console_folder(console) ? "已打开日志目录" : "日志目录不可用") :
                             (console_copy(console) ? "已复制近期日志" : "复制失败");
                         SDL_strlcpy(console->reply,msg,sizeof(console->reply));
-                    } else if (cmd==ACT_DEBUG_SEND && *console->line) {
+                    } else if (cmd==ACT_DEBUG_SEND && console_submit(console)) {
                         console_command(ui,window,&devices,prefs,connection,&network_view);
                     } else if (cmd==ACT_DEBUG_HELP || cmd==ACT_DEBUG_STATUS) {
                         char saved[sizeof(console->line)];
@@ -2729,7 +2743,7 @@ static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *r
              * matching starter_product.c without trapping the user if they press Back. */
             const bool need_bind = (network_view.binding == XIAOTAI_BINDING_WAITING_GRANT ||
                                     network_view.binding == XIAOTAI_BINDING_WAITING_ACK);
-            const bool completed = desktop_ui_binding_completed(&ui->binding_was_pending, network_view.binding);
+            const bool completed = desktop_ui_binding_completed(&ui->binding_was_pending, network_view.binding, network_view.pairing_pending);
             if (!in_call && need_bind && network_view.code[0] &&
                 strcmp(network_view.code, ui->last_auto_binding_code) != 0) {
                 SDL_strlcpy(ui->last_auto_binding_code, network_view.code,

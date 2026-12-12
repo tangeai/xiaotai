@@ -40,6 +40,17 @@ static bool send_line(const char *input)
 int main(void)
 {
     desktop_console_t console = {.last_binding=-1};
+    console_toggle(&console,NULL);
+    assert(console_append(&console,"status"));
+    assert(!console_append(&console,"\nwechat-call") && !strcmp(console.line,"status"));
+    console.composing=true;
+    assert(!console_submit(&console));
+    console_focus(&console,NULL,false);
+    console_focus(&console,NULL,true);
+    assert(console_submit(&console));
+    console_toggle(&console,NULL);
+    assert(!console.open && !console_submit(&console) && !*console.line);
+    assert(!console_append(&console,"status"));
     console_monitor(&console,&view,10);
     assert(console.count==1);
     console_monitor(&console,&view,11);

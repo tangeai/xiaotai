@@ -24,9 +24,13 @@ static void disable_sigpipe(struct mosquitto *client)
 
 static const char *test_ca_file(void)
 {
+#ifdef XIAOTAI_TEST_CA
     const char *profile = getenv("XIAOTAI_DESKTOP_TEST_PROFILE");
     const char *ca = getenv("XIAOTAI_DESKTOP_TEST_CA_FILE");
     return (profile && *profile && ca && *ca) ? ca : NULL;
+#else
+    return NULL;
+#endif
 }
 
 static bool valid_identity(const char *identity)

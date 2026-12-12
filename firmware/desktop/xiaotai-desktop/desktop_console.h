@@ -12,7 +12,7 @@
 #endif
 
 typedef struct {
-    bool open, stdin_done, discard;
+    bool open, stdin_done, discard, composing;
     char line[192], pending[192], reply[320];
     size_t used;
     FILE *log;
@@ -23,6 +23,40 @@ typedef struct {
     int last_wx_result;
     Uint64 next_stats;
 } desktop_console_t;
+
+static void console_toggle(desktop_console_t *c, SDL_Window *window)
+{
+    c->open=!c->open;
+    c->composing=false;
+    c->offset=0;
+    if (c->open) {
+        if (window) SDL_StartTextInput(window);
+    } else {
+        if (window) SDL_StopTextInput(window);
+        memset(c->line,0,sizeof(c->line));
+    }
+}
+
+static bool console_append(desktop_console_t *c, const char *text)
+{
+    if (!text || !*text || !c->open || strpbrk(text,"\r\n\t") ||
+        strlen(c->line)+strlen(text)>=sizeof(c->line)) return false;
+    SDL_strlcat(c->line,text,sizeof(c->line));
+    return true;
+}
+
+static bool console_submit(const desktop_console_t *c)
+{
+    return c->open && !c->composing && c->line[0];
+}
+
+static void console_focus(desktop_console_t *c, SDL_Window *window, bool focused)
+{
+    c->composing=false;
+    if (!c->open || !window) return;
+    if (focused) SDL_StartTextInput(window);
+    else SDL_StopTextInput(window);
+}
 
 static const char *console_recent(const desktop_console_t *c, unsigned age)
 {

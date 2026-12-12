@@ -58,7 +58,7 @@ typedef struct {
 
 bool desktop_ui_room_valid(bool joining, const char *code, const char *password);
 void desktop_ui_transcript(const xiaotai_ai_history_t *history, char *out, size_t size);
-bool desktop_ui_binding_completed(bool *pending, xiaotai_device_binding_state_t state);
+bool desktop_ui_binding_completed(bool *pending, xiaotai_device_binding_state_t state, bool needs_confirmation);
 desktop_ai_gate_t desktop_ui_ai_gate(const desktop_ui_gate_input_t *in);
 const char *desktop_ui_ai_gate_reason(desktop_ai_gate_t gate);
 bool desktop_ui_ai_button_enabled(desktop_ai_gate_t gate);

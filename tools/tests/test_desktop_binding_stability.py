@@ -44,6 +44,8 @@ class DesktopBindingStabilityTest(unittest.TestCase):
                       "desktop_thing_mqtt.c must enable SO_NOSIGPIPE on platforms that support it")
         self.assertIsNone(re.search(r"^\s*desktop_thing_session_t\s+session\s*;", net_c, re.M),
                           "run_network() must heap-allocate desktop_thing_session_t instead of putting ~80 KB on stack")
+        self.assertNotIn("XIAOTAI_DESKTOP_TEST_PROFILE", id_c)
+        self.assertNotIn("identity.bin", id_c)
         self.assertGreaterEqual(id_c.count("SecKeychainSetUserInteractionAllowed(false)"), 3,
                                 "macos_thing_identity.c must guard load, save, and clear against modal Keychain deadlocks")
         self.assertIn("strlen(value) + 1U", tirtc_c,
@@ -180,7 +182,7 @@ int main(int argc, char **argv) {
                 encoding="utf-8",
             )
             subprocess.check_call([
-                cc, "-std=c11",
+                cc, "-std=c11", "-DXIAOTAI_TEST_CA=1",
                 f"-I{REPO / 'platforms/desktop/include'}",
                 f"-I{inc}",
                 str(probe_c),

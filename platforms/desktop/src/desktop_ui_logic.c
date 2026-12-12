@@ -26,8 +26,12 @@ void desktop_ui_transcript(const xiaotai_ai_history_t *history, char *out, size_
              caption_tail(current, 60));
 }
 
-bool desktop_ui_binding_completed(bool *pending, xiaotai_device_binding_state_t state)
+bool desktop_ui_binding_completed(bool *pending, xiaotai_device_binding_state_t state, bool needs_confirmation)
 {
+    if (needs_confirmation && state==XIAOTAI_BINDING_ONLINE) {
+        *pending=true;
+        return false;
+    }
     const bool completed = *pending && state == XIAOTAI_BINDING_ONLINE;
     if (state == XIAOTAI_BINDING_WAITING_GRANT || state == XIAOTAI_BINDING_WAITING_ACK)
         *pending = true;
