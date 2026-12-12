@@ -9,6 +9,7 @@ import os
 import struct
 import subprocess
 import sys
+from types import SimpleNamespace
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -20,7 +21,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 from firmware.board_registry import load_boards
 from firmware.download_index import (
     HISTORY_END, HISTORY_START, INDEX_PATHS, REPO_URL, apply_release, read_page,
-    validate_release, verify_downloads,
+    filenames, validate_release, verify_downloads,
 )
 from firmware import publish_release
 from release_firmware import validate_release_notes
@@ -91,6 +92,15 @@ class DownloadIndexTests(unittest.TestCase):
     def checked(self, data):
         validate_release_notes(data["body"])
         return validate_release(data["tag_name"], data, self.boards)
+
+    def test_virtual_board_and_desktop_release_do_not_enter_firmware_index(self):
+        desktop = SimpleNamespace(id="xiaotai-desktop", data={"platform": "desktop"})
+        self.assertEqual(filenames("v2.1.6", [desktop]), {})
+        event = {
+            "action": "published", "repository": {"full_name": "tangeai/xiaotai"},
+            "release": {"draft": False, "prerelease": False, "tag_name": "desktop-v0.1.0", "id": 4},
+        }
+        self.assertIsNone(publish_release.event_release(event))
 
     def test_repository_indexes_agree(self):
         chinese, english = (
