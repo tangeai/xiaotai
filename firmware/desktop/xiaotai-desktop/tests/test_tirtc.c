@@ -838,6 +838,15 @@ static void test_voice_channels(void)
     desktop_tirtc_poll(rtc, &session, 91);
     assert(rtc->generation == watch_gen && rtc->video_on);
     assert(strstr(VIDEO_CMD("video-capture", "status"), "armed=0"));
+    // No poll between the last video unsubscribe and the next subscribe.
+    assert(strstr(VIDEO_CMD("video-capture", "start"), "armed=1"));
+    callbacks.on_unsubscribe_video(peer, 11);
+    assert(!callbacks.on_subscribe_video(peer, 11));
+    desktop_tirtc_poll(rtc, &session, 91);
+    desktop_debug_packet(DBG_VIDEO_TX, 1, "xyz", 3);
+    assert(strstr(VIDEO_CMD("video-capture", "status"), "armed=0"));
+    assert(strstr(VIDEO_CMD("video-capture", "status"), "frames=0"));
+    VIDEO_CMD("video-capture", "clear");
 #undef VIDEO_CMD
     assert(xiaotai_runtime_offer_incoming(&core->runtime,XIAOTAI_OWNER_DEVICE_CALL,91,500));
     desktop_tirtc_poll(rtc,&session,91);
@@ -943,6 +952,11 @@ static void test_voice_channels(void)
     ready_frame=true;
     desktop_tirtc_poll(rtc,&session,99);
     assert(video_sent==before+4 && rtc->connection==viewers[0] && session.watch_count==4);
+    assert(strstr(desktop_debug_command("video-capture", "start", true, false, reply, sizeof(reply)), "armed=1"));
+    callbacks.on_unsubscribe_video(viewers[3], 11);
+    assert(strstr(desktop_debug_command("video-capture", "status", true, false, reply, sizeof(reply)), "armed=1"));
+    assert(!callbacks.on_subscribe_video(viewers[3], 11));
+    desktop_debug_command("video-capture", "clear", true, false, reply, sizeof(reply));
     slow_peer=viewers[0];
     ready_frame=true;
     desktop_tirtc_poll(rtc,&session,99);

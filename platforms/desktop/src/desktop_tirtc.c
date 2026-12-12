@@ -289,6 +289,18 @@ static watch_peer_t *watch_reserve(desktop_tirtc_t *rtc, tirtc_conn_t handle, in
     return NULL;
 }
 
+// Called under rtc->mutex. A new subscription can arrive before the next
+// worker poll, so revoke capture at the edge, even when audio continues.
+static void revoke_last_video(desktop_tirtc_t *rtc)
+{
+    if (rtc->mode != RTC_MODE_CALL || rtc->channel != XIAOTAI_MEDIA_MODE_STREAM) return;
+    for (unsigned i = 0; i < WATCH_SLOTS; ++i) {
+        const watch_peer_t *peer = &rtc->viewers[i];
+        if (peer->handle && peer->admitted && peer->video && !peer->closed && !peer->failed) return;
+    }
+    desktop_debug_video(false, false);
+}
+
 static bool watch_subscribe(desktop_tirtc_t *rtc, watch_peer_t *peer, bool video)
 {
     if (!rtc->audio_settings.allow_watch || peer->closed || peer->failed) return false;
@@ -361,6 +373,7 @@ static void connection_event(sdk_event_kind_t kind, tirtc_conn_t connection, int
             if (stream < 0) {
                 if (kind==SDK_CLOSED) peer->closed=true;
                 else peer->failed=true;
+                revoke_last_video(rtc);
             }
             else if (stream == rtc->live.up_audio_stream_id) peer->audio=false;
             SDL_UnlockMutex(rtc->mutex);
@@ -450,7 +463,11 @@ static int video_control(tirtc_conn_t connection, uint8_t stream, bool pause, bo
             SDL_Log("H5 no eligible slot closed=%d allowed=%d waiting=%d mode=%d channel=%d",
                     peer && peer->closed,rtc->audio_settings.allow_watch,rtc->waiting_peer,rtc->mode,rtc->channel);
         if (peer && stream==rtc->live.up_video_stream_id && !peer->closed) {
-            if (pause) { peer->video=false; accepted=true; }
+            if (pause) {
+                peer->video = false;
+                accepted = true;
+                revoke_last_video(rtc);
+            }
             else if (key_only) {
                 if (peer->video) rtc->force_video_key=peer->waiting_idr=accepted=true;
             } else accepted=watch_subscribe(rtc,peer,true);
@@ -460,6 +477,7 @@ static int video_control(tirtc_conn_t connection, uint8_t stream, bool pause, bo
                 if (rtc->channel == XIAOTAI_MEDIA_MODE_DEVICE_CALL)
                     rtc->device_video_requested = !pause;
             }
+            if (pause && rtc->video_on) desktop_debug_video(false, true);
             if (!pause && rtc->video_on) rtc->force_video_key = true;
         }
         SDL_UnlockMutex(rtc->mutex);
@@ -730,6 +748,10 @@ static void set_audio_settings(void *context, const desktop_audio_settings_t *se
     desktop_tirtc_t *rtc = context;
     if (!rtc || !settings) return;
     SDL_LockMutex(rtc->mutex);
+#if XIAOTAI_MAC_VIDEO
+    if (!settings->allow_watch && rtc->mode == RTC_MODE_CALL && rtc->channel == XIAOTAI_MEDIA_MODE_STREAM)
+        desktop_debug_video(false, false);
+#endif
     rtc->audio_settings = *settings;
     SDL_UnlockMutex(rtc->mutex);
 }
@@ -1592,11 +1614,11 @@ static void poll_video(desktop_tirtc_t *rtc, const xiaotai_device_core_t *core)
     }
     SDL_LockMutex(rtc->mutex);
     const bool paused = rtc->video_paused;
+    if (!watch) desktop_debug_video(!paused, true);
     const bool force = rtc->force_video_key;
     rtc->force_video_key = false;
     SDL_UnlockMutex(rtc->mutex);
     if (force) desktop_video_take(rtc->generation,NULL,NULL,true);
-    desktop_debug_video(!paused, !watch);
     if (paused || (device && desktop_debug_paused()) || now < rtc->resume_after) return;
     const uint32_t generation = rtc->generation;
     const uint64_t epoch = desktop_video_epoch(generation);
@@ -1691,6 +1713,7 @@ static void poll_watch(desktop_tirtc_t *rtc, desktop_thing_session_t *s, uint32_
         active=true;
     }
     if (active) {
+        desktop_debug_video(video, false);
         rtc->watch_audio=audio;
         if (!first || handover) {
             rtc->watch_subscribed=false;
@@ -1722,7 +1745,6 @@ static void poll_watch(desktop_tirtc_t *rtc, desktop_thing_session_t *s, uint32_
         rtc->watch_subscribed=first->order==rtc->controller_order && !first->failed && !first->closed;
         SDL_UnlockMutex(rtc->mutex);
     }
-    desktop_debug_video(video, false);
     if (video) poll_video(rtc,core);
     else if (rtc->video_on) {
         SDL_LockMutex(rtc->mutex);
