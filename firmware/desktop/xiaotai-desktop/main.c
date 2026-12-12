@@ -87,13 +87,17 @@ static void aquarium_load_save(aquarium_t *aquarium)
     SDL_free(data);
 }
 
-static void aquarium_open(aquarium_t *aquarium, bool persist)
+static void aquarium_open(aquarium_t *aquarium, bool persist, const char *test_profile)
 {
     aquarium->checkpoint.version = LUA_APP_CHECKPOINT_VERSION;
     scene2d_fb_init(&aquarium->canvas, aquarium->pixels, NULL, LUA_APP_WIDTH, LUA_APP_HEIGHT, false);
     if (persist) {
-        char *directory = SDL_GetPrefPath("Tange", "XiaoTai Desktop");
-        if (directory) SDL_asprintf(&aquarium->save_path, "%saquarium-save", directory);
+        char *directory = test_profile ? SDL_strdup(test_profile) : SDL_GetPrefPath("Tange", "XiaoTai Desktop");
+        if (directory && *directory) {
+            const char last = directory[SDL_strlen(directory) - 1];
+            SDL_asprintf(&aquarium->save_path, "%s%saquarium-save", directory,
+                         last == '/' || last == '\\' ? "" : "/");
+        }
         SDL_free(directory);
         aquarium_load_save(aquarium);
     }
@@ -288,17 +292,26 @@ static bool smoke_save(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture
     aquarium_load_save(aquarium);
     bool success = aquarium->saved[0] == 7 && aquarium->saved[1] == 120 && aquarium->saved[2] == 2 &&
                    smoke_test(aquarium, renderer, texture);
-    if (success) aquarium_save(aquarium);
+    if (success) {
+        char *path_before_failure = aquarium->save_path;
+        SDL_asprintf(&aquarium->save_path, "%s/aquarium-save", path);
+        aquarium_save(aquarium);
+        success = aquarium->dirty;
+        SDL_free(aquarium->save_path);
+        aquarium->save_path = path_before_failure;
+        aquarium_save(aquarium);
+        success = success && !aquarium->dirty;
+    }
     aquarium_close(aquarium);
     success = success && !aquarium->business.lua.vm && !aquarium->renderer.lua.vm;
     *aquarium = (aquarium_t){0};
-    aquarium_open(aquarium, false);
+    aquarium_open(aquarium, false, NULL);
     aquarium->save_path = SDL_strdup(path);
     aquarium_load_save(aquarium);
     success = success && aquarium->saved[0] == 8 && aquarium->saved[1] >= 120 && aquarium->saved[2] == 3;
     aquarium_close(aquarium);
     *aquarium = (aquarium_t){0};
-    aquarium_open(aquarium, false);
+    aquarium_open(aquarium, false, NULL);
     aquarium->save_path = SDL_strdup(path);
     static const char corrupt[] = "8 9999999999999999999999999 3 0";
     success = SDL_SaveFile(path, corrupt, sizeof(corrupt) - 1) && success;
@@ -353,9 +366,9 @@ static bool run_window(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture
                       draw(renderer, texture, aquarium, &devices);
             if (!success) break;
             if (startup_test && aquarium->frame.count) {
-                SDL_Log("Native window presented. Camera: %s (%d)",
+                SDL_Log("Native window presented. Camera: %s (%d). Aquarium growth=%d palette=%d",
                         desktop_device_status_name(devices.info[DESKTOP_CAMERA].status),
-                        devices.info[DESKTOP_CAMERA].count);
+                        devices.info[DESKTOP_CAMERA].count, aquarium->saved[0], aquarium->saved[2]);
                 break;
             }
             next_frame = now + 30;
@@ -425,11 +438,16 @@ int main(int argc, char **argv)
     SDL_Renderer *renderer = window ? SDL_CreateRenderer(window, headless ? "software" : NULL) : NULL;
     SDL_Texture *texture = renderer ? SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGB565,
         SDL_TEXTUREACCESS_STREAMING, LUA_APP_WIDTH, LUA_APP_HEIGHT) : NULL;
-    aquarium_open(&aquarium, !headless && !startup);
+    const char *test_profile = (smoke || startup) ? SDL_getenv("XIAOTAI_DESKTOP_TEST_PROFILE") : NULL;
+    if (test_profile && !*test_profile) test_profile = NULL;
+    aquarium_open(&aquarium, test_profile || (!headless && !startup), test_profile);
     bool success = texture && SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST) &&
         SDL_SetRenderLogicalPresentation(renderer, WIDTH, HEIGHT, SDL_LOGICAL_PRESENTATION_LETTERBOX);
     if (success) {
-        if (smoke) success = smoke_test(&aquarium, renderer, texture);
+        if (smoke) {
+            success = smoke_test(&aquarium, renderer, texture);
+            if (success) aquarium_save(&aquarium);
+        }
         else if (save_test) success = smoke_save(&aquarium, renderer, texture);
         else success = run_window(&aquarium, renderer, texture, startup);
     }

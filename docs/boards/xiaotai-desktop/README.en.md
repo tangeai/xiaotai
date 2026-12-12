@@ -21,7 +21,7 @@ python tools/build.py --board xiaotai-desktop --host windows-x64
 ./firmware/desktop/xiaotai-desktop/build/windows-x64-debug/xiaotai-desktop.exe
 ```
 
-The native app uses C, Lua, and SDL. Python runs the build dispatcher. Run `ctest --test-dir firmware/desktop/xiaotai-desktop/build/<host>-debug --output-on-failure` to check pointer input, frame timeout recovery, and saved progress across an aquarium restart.
+The native app uses C, Lua, and SDL. Python runs the build dispatcher. Run `ctest --test-dir firmware/desktop/xiaotai-desktop/build/<host>-debug --output-on-failure` to check pointer input, recovery from frame timeouts, and preservation of saved progress after a failed write and a process restart.
 
 Pass `--inspect-devices` to print the real device inventory, `--startup-test` to present one frame in the native window, or `--probe-input` to open the default microphone and print the number of PCM bytes received within five seconds.
 

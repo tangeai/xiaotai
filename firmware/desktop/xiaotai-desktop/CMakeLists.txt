@@ -79,6 +79,9 @@ endif()
 enable_testing()
 add_test(NAME desktop_aquarium_smoke COMMAND xiaotai-desktop --smoke-test)
 add_test(NAME desktop_aquarium_save COMMAND xiaotai-desktop --save-test)
+add_test(NAME desktop_aquarium_restart
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_restart.py"
+        "$<TARGET_FILE:xiaotai-desktop>")
 
 get_filename_component(sdl_cmake_dir "${SDL3_DIR}" REALPATH)
 get_filename_component(sdl_prefix "${sdl_cmake_dir}/../../.." ABSOLUTE)
