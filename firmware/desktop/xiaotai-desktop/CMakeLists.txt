@@ -13,15 +13,24 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 get_filename_component(repo "../../.." ABSOLUTE)
 set(product "${repo}/product")
 set(desktop "${repo}/platforms/desktop")
+set(beken_assets "${repo}/platforms/beken/runtime/assets")
 include("${product}/third_party/lua/core.cmake")
 option(XIAOTAI_DESKTOP_THING_CONNECT "Build the desktop Thing Connect and TiRTC ports" OFF)
 if(DEFINED ENV{XIAOTAI_DESKTOP_THING_CONNECT})
     set(XIAOTAI_DESKTOP_THING_CONNECT "$ENV{XIAOTAI_DESKTOP_THING_CONNECT}")
 endif()
+set(XIAOTAI_DESKTOP_TIRTC_DIR "" CACHE PATH "Optional local TiRTC v2.6.3 lib directory for private packaging")
+if(NOT XIAOTAI_DESKTOP_TIRTC_DIR AND DEFINED ENV{XIAOTAI_DESKTOP_TIRTC_DIR})
+    set(XIAOTAI_DESKTOP_TIRTC_DIR "$ENV{XIAOTAI_DESKTOP_TIRTC_DIR}")
+endif()
+set(XIAOTAI_DESKTOP_SCRIPT_COMPILER "" CACHE FILEPATH "Optional host-native desktop_script_compiler for cross builds")
 
 add_executable(xiaotai-desktop MACOSX_BUNDLE
     main.c
+    desktop_font.c
+    "${beken_assets}/xiaotai_ui_assets.c"
     "${desktop}/src/desktop_devices.c"
+    "${desktop}/src/desktop_preferences.c"
     "${product}/src/xiaotai_lua_app.c"
     "${product}/src/xiaotai_script_host.c"
     "${product}/src/xiaotai_script_engine.c"
@@ -30,21 +39,24 @@ add_executable(xiaotai-desktop MACOSX_BUNDLE
 target_compile_features(xiaotai-desktop PRIVATE c_std_11)
 target_compile_definitions(xiaotai-desktop PRIVATE XIAOTAI_SCRIPT_LUA_ONLY LUAI_MAXCCALLS=24)
 target_include_directories(xiaotai-desktop PRIVATE
-    "${desktop}/include" "${product}/include" "${product}/third_party/lua")
+    "${desktop}/include" "${product}/include" "${product}/third_party/lua" "${beken_assets}")
 target_link_libraries(xiaotai-desktop PRIVATE SDL3::SDL3 m)
 if(XIAOTAI_DESKTOP_THING_CONNECT)
     find_package(CURL 7.85 REQUIRED)
     find_package(OpenSSL REQUIRED COMPONENTS Crypto)
     find_path(cjson_include cJSON.h PATH_SUFFIXES cjson REQUIRED)
     find_path(mosquitto_include mosquitto.h REQUIRED)
+    find_path(opus_include opus/opus.h REQUIRED)
     find_library(cjson_library cjson REQUIRED)
     find_library(mosquitto_library mosquitto REQUIRED)
+    find_library(opus_library opus REQUIRED)
     target_compile_definitions(xiaotai-desktop PRIVATE XIAOTAI_DESKTOP_THING_CONNECT=1)
-    target_include_directories(xiaotai-desktop PRIVATE "${cjson_include}" "${mosquitto_include}"
+    target_include_directories(xiaotai-desktop PRIVATE
+        "${cjson_include}" "${mosquitto_include}" "${opus_include}"
         "${repo}/platforms/common/include"
         "${repo}/platforms/esp-idf/third_party/tirtc/esp32s3/include")
     target_link_libraries(xiaotai-desktop PRIVATE CURL::libcurl OpenSSL::Crypto
-        "${cjson_library}" "${mosquitto_library}")
+        "${cjson_library}" "${mosquitto_library}" "${opus_library}")
     target_sources(xiaotai-desktop PRIVATE
         "${desktop}/src/desktop_network.c"
         "${desktop}/src/desktop_tirtc.c"
@@ -52,8 +64,12 @@ if(XIAOTAI_DESKTOP_THING_CONNECT)
         "${desktop}/src/desktop_thing_http.c"
         "${desktop}/src/desktop_thing_mqtt.c"
         "${desktop}/src/desktop_thing_session.c"
+        "${product}/src/xiaotai_ai_protocol.c"
+        "${product}/src/xiaotai_ai_view.c"
         "${product}/src/xiaotai_call_protocol.c"
         "${product}/src/xiaotai_call_state.c"
+        "${product}/src/xiaotai_contacts.c"
+        "${product}/src/xiaotai_device_ai.c"
         "${product}/src/xiaotai_device_binding.c"
         "${product}/src/xiaotai_device_core.c"
         "${product}/src/xiaotai_media_contract.c"
@@ -88,16 +104,23 @@ add_custom_command(OUTPUT "${aquarium}" "${aquarium_business}" "${aquarium_rende
     DEPENDS "${aquarium_source}" "${aquarium_packager}" "${repo}/tools/script_package.py"
             "${repo}/tools/lua_app.py"
     VERBATIM)
-add_executable(desktop_script_compiler "${repo}/tools/firmware/lua_builtin_compiler.c" ${xiaotai_lua_core})
-target_compile_definitions(desktop_script_compiler PRIVATE LUAI_MAXCCALLS=24)
-target_include_directories(desktop_script_compiler PRIVATE "${product}/third_party/lua")
-target_link_libraries(desktop_script_compiler PRIVATE m)
+if(XIAOTAI_DESKTOP_SCRIPT_COMPILER)
+    set(script_compiler_cmd "${XIAOTAI_DESKTOP_SCRIPT_COMPILER}")
+    set(script_compiler_dep "${XIAOTAI_DESKTOP_SCRIPT_COMPILER}")
+else()
+    add_executable(desktop_script_compiler "${repo}/tools/firmware/lua_builtin_compiler.c" ${xiaotai_lua_core})
+    target_compile_definitions(desktop_script_compiler PRIVATE LUAI_MAXCCALLS=24)
+    target_include_directories(desktop_script_compiler PRIVATE "${product}/third_party/lua")
+    target_link_libraries(desktop_script_compiler PRIVATE m)
+    set(script_compiler_cmd desktop_script_compiler)
+    set(script_compiler_dep desktop_script_compiler)
+endif()
 foreach(role IN ITEMS business render)
     set(chunk "${CMAKE_CURRENT_BINARY_DIR}/aquarium_${role}.luac")
     set(aquarium_${role}_chunk "${chunk}")
     add_custom_command(OUTPUT "${chunk}"
-        COMMAND desktop_script_compiler "${aquarium_${role}}" "${chunk}"
-        DEPENDS desktop_script_compiler "${aquarium_${role}}"
+        COMMAND ${script_compiler_cmd} "${aquarium_${role}}" "${chunk}"
+        DEPENDS ${script_compiler_dep} "${aquarium_${role}}"
         VERBATIM)
 endforeach()
 set(aquarium_header "${CMAKE_CURRENT_BINARY_DIR}/aquarium_assets.h")
@@ -109,7 +132,7 @@ add_custom_command(OUTPUT "${aquarium_header}"
     VERBATIM)
 target_sources(xiaotai-desktop PRIVATE "${aquarium_header}")
 target_include_directories(xiaotai-desktop PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
-if(WIN32)
+if(WIN32 AND NOT CMAKE_CROSSCOMPILING)
     add_custom_command(TARGET xiaotai-desktop POST_BUILD
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:SDL3::SDL3-shared>"
             "$<TARGET_FILE_DIR:xiaotai-desktop>")
@@ -126,7 +149,11 @@ if(XIAOTAI_DESKTOP_THING_CONNECT)
     add_executable(desktop_thing_test tests/test_thing_session.c tests/test_tirtc.c
         "${desktop}/src/desktop_thing_session.c"
         "${desktop}/src/desktop_network.c"
+        "${product}/src/xiaotai_ai_protocol.c"
+        "${product}/src/xiaotai_ai_view.c"
         "${product}/src/xiaotai_call_state.c"
+        "${product}/src/xiaotai_contacts.c"
+        "${product}/src/xiaotai_device_ai.c"
         "${product}/src/xiaotai_device_binding.c"
         "${product}/src/xiaotai_device_core.c"
         "${product}/src/xiaotai_media_contract.c"
@@ -134,10 +161,10 @@ if(XIAOTAI_DESKTOP_THING_CONNECT)
         "${product}/src/xiaotai_signal.c")
     target_compile_features(desktop_thing_test PRIVATE c_std_11)
     target_include_directories(desktop_thing_test PRIVATE "${desktop}/include" "${product}/include"
-        "${repo}/platforms/common/include" "${cjson_include}" "${mosquitto_include}"
+        "${repo}/platforms/common/include" "${cjson_include}" "${mosquitto_include}" "${opus_include}"
         "${repo}/platforms/esp-idf/third_party/tirtc/esp32s3/include")
     target_link_libraries(desktop_thing_test PRIVATE SDL3::SDL3 CURL::libcurl OpenSSL::Crypto
-        "${cjson_library}" "${mosquitto_library}")
+        "${cjson_library}" "${mosquitto_library}" "${opus_library}")
     add_test(NAME desktop_thing_session_test COMMAND desktop_thing_test)
     add_test(NAME desktop_tirtc_test COMMAND desktop_thing_test --rtc)
 endif()
@@ -153,8 +180,41 @@ else()
 endif()
 install(FILES "${repo}/LICENSE" DESTINATION licenses RENAME XiaoTai.txt)
 install(FILES "${product}/third_party/lua/LICENSE" DESTINATION licenses RENAME Lua.txt)
+install(FILES "${beken_assets}/OFL-1.1.txt" DESTINATION licenses RENAME NotoSansSC-OFL.txt)
+install(FILES "${product}/assets/fonts/noto-sans-sc/NOTICE.txt" DESTINATION licenses RENAME NotoSansSC-NOTICE.txt)
+if(XIAOTAI_DESKTOP_THING_CONNECT)
+    get_filename_component(opus_prefix "${opus_include}/.." ABSOLUTE)
+    get_filename_component(cjson_prefix "${cjson_include}/.." ABSOLUTE)
+    get_filename_component(mosq_prefix "${mosquitto_include}/.." ABSOLUTE)
+    find_file(desktop_opus_license NAMES COPYING LICENSE LICENSE.txt
+        HINTS "${opus_prefix}" "${opus_prefix}/share/licenses/opus" "${sdl_prefix}/share/licenses/opus" NO_DEFAULT_PATH)
+    find_file(desktop_cjson_license NAMES LICENSE LICENSE.txt
+        HINTS "${cjson_prefix}" "${cjson_prefix}/share/licenses/cjson" "${sdl_prefix}/share/licenses/cjson" NO_DEFAULT_PATH)
+    find_file(desktop_mosq_license NAMES LICENSE.txt LICENSE
+        HINTS "${mosq_prefix}" "${mosq_prefix}/share/licenses/mosquitto" "${sdl_prefix}/share/licenses/mosquitto" NO_DEFAULT_PATH)
+    find_file(desktop_openssl_license NAMES LICENSE.txt LICENSE
+        HINTS "${OPENSSL_INCLUDE_DIR}/.." "${sdl_prefix}/share/licenses/openssl" NO_DEFAULT_PATH)
+    if(desktop_opus_license)
+        install(FILES "${desktop_opus_license}" DESTINATION licenses RENAME Opus.txt)
+    endif()
+    if(desktop_cjson_license)
+        install(FILES "${desktop_cjson_license}" DESTINATION licenses RENAME cJSON.txt)
+    endif()
+    if(desktop_mosq_license)
+        install(FILES "${desktop_mosq_license}" DESTINATION licenses RENAME Mosquitto.txt)
+    endif()
+    if(desktop_openssl_license)
+        install(FILES "${desktop_openssl_license}" DESTINATION licenses RENAME OpenSSL.txt)
+    endif()
+endif()
 if(APPLE)
     install(TARGETS xiaotai-desktop BUNDLE DESTINATION ".")
+    if(XIAOTAI_DESKTOP_TIRTC_DIR)
+        install(FILES
+            "${XIAOTAI_DESKTOP_TIRTC_DIR}/libTiRTC.dylib"
+            "${XIAOTAI_DESKTOP_TIRTC_DIR}/libtgrtc.dylib"
+            DESTINATION "xiaotai-desktop.app/Contents/Resources/tirtc")
+    endif()
     install(CODE [[
         include(BundleUtilities)
         set(bundle "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/xiaotai-desktop.app")
@@ -168,16 +228,24 @@ if(APPLE)
     ]])
 else()
     install(TARGETS xiaotai-desktop RUNTIME_DEPENDENCY_SET desktop_runtime RUNTIME DESTINATION ".")
-    install(CODE [[
-        if(POLICY CMP0207)
-            cmake_policy(SET CMP0207 NEW)
-        endif()
-    ]])
-    install(RUNTIME_DEPENDENCY_SET desktop_runtime
-        DIRECTORIES "$<TARGET_FILE_DIR:SDL3::SDL3-shared>"
-        PRE_EXCLUDE_REGEXES "^(api|ext)-ms-"
-        POST_EXCLUDE_REGEXES [=[[/\\][Ss][Yy][Ss][Tt][Ee][Mm]32[/\\]]=] [=[[/\\][Ww][Ii][Nn][Ss][Xx][Ss][/\\]]=]
-        RUNTIME DESTINATION ".")
+    if(XIAOTAI_DESKTOP_TIRTC_DIR)
+        install(FILES
+            "${XIAOTAI_DESKTOP_TIRTC_DIR}/libTiRTC.dll"
+            "${XIAOTAI_DESKTOP_TIRTC_DIR}/webrtc.dll"
+            DESTINATION "tirtc")
+    endif()
+    if(NOT CMAKE_CROSSCOMPILING)
+        install(CODE [[
+            if(POLICY CMP0207)
+                cmake_policy(SET CMP0207 NEW)
+            endif()
+        ]])
+        install(RUNTIME_DEPENDENCY_SET desktop_runtime
+            DIRECTORIES "$<TARGET_FILE_DIR:SDL3::SDL3-shared>"
+            PRE_EXCLUDE_REGEXES "^(api|ext)-ms-"
+            POST_EXCLUDE_REGEXES [=[[/\\][Ss][Yy][Ss][Tt][Ee][Mm]32[/\\]]=] [=[[/\\][Ww][Ii][Nn][Ss][Xx][Ss][/\\]]=]
+            RUNTIME DESTINATION ".")
+    endif()
 endif()
 set(CPACK_GENERATOR ZIP)
 set(CPACK_PACKAGE_FILE_NAME "XiaoTai-Desktop-v${PROJECT_VERSION}-${desktop_host}")

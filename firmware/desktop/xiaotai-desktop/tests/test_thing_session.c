@@ -113,6 +113,34 @@ bool desktop_thing_call_end(const desktop_thing_services_t *services, const char
     return false;
 }
 
+bool desktop_thing_ai_token(const desktop_thing_services_t *services, const char *token,
+                            char *rtc_peer, unsigned peer_capacity,
+                            char *rtc_token, unsigned token_capacity,
+                            char *role_id, unsigned role_capacity)
+{
+    (void)services;
+    if (!token || strcmp(token, "formal") != 0) return false;
+    SDL_strlcpy(rtc_peer, "whip://ai.test/session?role_id=xiao", peer_capacity);
+    SDL_strlcpy(rtc_token, "ai-tok", token_capacity);
+    SDL_strlcpy(role_id, "xiao", role_capacity);
+    return true;
+}
+
+bool desktop_thing_contacts(const desktop_thing_services_t *services, const char *token,
+                            char *json_out, size_t json_capacity)
+{
+    (void)services;
+    if (!token || strcmp(token, "formal") != 0) return false;
+    static const char sample[] =
+        "{\"code\":200,\"data\":{\"contacts\":["
+        "{\"type\":\"device\",\"device_id\":\"dev-2\",\"name\":\"客厅小钛\",\"online\":true},"
+        "{\"type\":\"voip\",\"device_id\":\"wx-1\",\"name\":\"妈妈微信\"}"
+        "]}}";
+    if (sizeof(sample) > json_capacity) return false;
+    memcpy(json_out, sample, sizeof(sample));
+    return true;
+}
+
 bool desktop_thing_mqtt_open(desktop_thing_mqtt_t *mqtt, const desktop_thing_services_t *services,
     uint32_t generation, bool temporary, const char *identity, const char *token,
     void (*receive)(void *, uint32_t, const char *, size_t), void *context)
@@ -351,6 +379,16 @@ int main(int argc, char **argv)
 
     xiaotai_device_core_t *core = &session.core;
     xiaotai_device_core_audio(core, true, true, 10);
+    xiaotai_device_ai_audio(&session.ai, true, true, 10);
+    /* Verify real contacts snapshot loading from /v1/call/device/contacts. */
+    for (uint32_t i = 10; i < 600 && !session.contacts_loaded; ++i) {
+        desktop_thing_session_poll(&session, i, 100);
+        SDL_Delay(1);
+    }
+    assert(session.contacts_loaded && session.contacts.count == 2);
+    xiaotai_contact_t first_wx;
+    assert(xiaotai_contacts_first_of_type(&session.contacts, XIAOTAI_CONTACT_VOIP, &first_wx) == XIAOTAI_CONTACT_MATCH_OK);
+    assert(strcmp(first_wx.id, "wx-1") == 0);
     xiaotai_signal_view_t signal = {.type = XIAOTAI_SIGNAL_DEVICE_CALL_INCOMING,
         .room_id = "room-a", .caller_id = "caller", .call_type = "audio"};
     xiaotai_device_core_signal(core, &signal, 11);

@@ -57,3 +57,12 @@ bool desktop_identity_save(const desktop_thing_identity_t *identity)
     CFRelease(query);
     return status == errSecSuccess;
 }
+
+bool desktop_identity_clear(void)
+{
+    CFMutableDictionaryRef query = query_identity();
+    if (!query) return false;
+    const OSStatus status = SecItemDelete(query);
+    CFRelease(query);
+    return status == errSecSuccess || status == errSecItemNotFound;
+}

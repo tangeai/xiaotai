@@ -15,7 +15,7 @@
 #include <time.h>
 
 typedef struct {
-    char bytes[8192];
+    char bytes[16384];
     size_t size;
 } response_t;
 
@@ -106,10 +106,8 @@ static bool request(const char *base, const char *path, const char *body,
         curl_easy_setopt(client, CURLOPT_XFERINFOFUNCTION, progress);
         curl_easy_setopt(client, CURLOPT_NOPROGRESS, 0L);
     }
-    if (body) {
-        curl_easy_setopt(client, CURLOPT_POSTFIELDS, body);
-        curl_easy_setopt(client, CURLOPT_HTTPHEADER, headers);
-    }
+    if (headers) curl_easy_setopt(client, CURLOPT_HTTPHEADER, headers);
+    if (body) curl_easy_setopt(client, CURLOPT_POSTFIELDS, body);
     const CURLcode status = curl_easy_perform(client);
     long http_status = 0;
     curl_easy_getinfo(client, CURLINFO_RESPONSE_CODE, &http_status);
@@ -150,6 +148,7 @@ bool desktop_thing_discover(const char *endpoint, desktop_thing_services_t *serv
     cJSON *json = cJSON_ParseWithLengthOpts(response.bytes, response.size + 1, NULL, true);
     const bool success = secure_http_field(parsed.device, sizeof(parsed.device), json, "device-srv") &&
                          secure_http_field(parsed.call, sizeof(parsed.call), json, "call-srv") &&
+                         secure_http_field(parsed.ai, sizeof(parsed.ai), json, "ai-srv") &&
                          secure_http_field(parsed.rtc, sizeof(parsed.rtc), json, "tirtc-srv") &&
                          mqtt_endpoint(&parsed, json_string(json, "mqtt-srv"));
     cJSON_Delete(json);
@@ -251,7 +250,7 @@ static bool request_authorized(const char *service, const char *token, const cha
     struct curl_slist *headers = NULL;
     const bool success = length > 7 && (size_t)length < sizeof(bearer) &&
         append_header(&headers, "Authorization", bearer) &&
-        append_header(&headers, "Content-Type", "application/json") &&
+        (!body || append_header(&headers, "Content-Type", "application/json")) &&
         request(service, path, body, headers, response);
     OPENSSL_cleanse(bearer, sizeof(bearer));
     curl_slist_free_all(headers);
@@ -308,4 +307,74 @@ bool desktop_thing_call_end(const desktop_thing_services_t *services, const char
     const bool success = response_code(json) == 200;
     cJSON_Delete(json);
     return success;
+}
+
+static void extract_query_param(const char *url, const char *name, char *out, unsigned cap)
+{
+    if (!url || !name || !out || !cap) return;
+    out[0] = '\0';
+    const char *q = strchr(url, '?');
+    if (!q) return;
+    const size_t nlen = strlen(name);
+    const char *p = q + 1;
+    while (*p) {
+        if (strncmp(p, name, nlen) == 0 && p[nlen] == '=') {
+            const char *val = p + nlen + 1;
+            const char *end = strchr(val, '&');
+            const size_t vlen = end ? (size_t)(end - val) : strlen(val);
+            if (vlen > 0 && vlen < cap) {
+                memcpy(out, val, vlen);
+                out[vlen] = '\0';
+            }
+            return;
+        }
+        const char *next = strchr(p, '&');
+        if (!next) break;
+        p = next + 1;
+    }
+}
+
+bool desktop_thing_ai_token(const desktop_thing_services_t *services, const char *token,
+                            char *rtc_peer, unsigned peer_capacity,
+                            char *rtc_token, unsigned token_capacity,
+                            char *role_id, unsigned role_capacity)
+{
+    if (!services || !token || !rtc_peer || !rtc_token || !role_id || !role_capacity) return false;
+    response_t response;
+    const char *base = services->ai[0] ? services->ai : services->device;
+    if (!request_authorized(base, token, "/v1/ai/token", NULL, &response)) return false;
+    cJSON *json = cJSON_ParseWithLengthOpts(response.bytes, response.size + 1, NULL, true);
+    const int code = response_code(json);
+    const cJSON *data = cJSON_GetObjectItemCaseSensitive(json, "data");
+    const bool ok = (code == 0 || code == 200) && cJSON_IsObject(data) &&
+                    copy_field(rtc_peer, peer_capacity, json_string(data, "peer_id")) &&
+                    copy_field(rtc_token, token_capacity, json_string(data, "token"));
+    if (ok) {
+        role_id[0] = '\0';
+        extract_query_param(rtc_peer, "role_id", role_id, role_capacity);
+        if (!role_id[0]) {
+            const char *field = json_string(data, "role_id");
+            if (field && *field) copy_field(role_id, role_capacity, field);
+        }
+        if (!role_id[0]) copy_field(role_id, role_capacity, "default");
+    }
+    OPENSSL_cleanse(&response, sizeof(response));
+    cJSON_Delete(json);
+    return ok;
+}
+
+bool desktop_thing_contacts(const desktop_thing_services_t *services, const char *token,
+                            char *json_out, size_t json_capacity)
+{
+    if (!services || !token || !json_out || json_capacity == 0) return false;
+    response_t response;
+    if (!request_authorized(services->call, token, "/v1/call/device/contacts", NULL, &response))
+        return false;
+    cJSON *json = cJSON_ParseWithLengthOpts(response.bytes, response.size + 1, NULL, true);
+    const int code = response_code(json);
+    cJSON_Delete(json);
+    const bool ok = (code == 0 || code == 200) && response.size + 1 <= json_capacity;
+    if (ok) memcpy(json_out, response.bytes, response.size + 1);
+    OPENSSL_cleanse(&response, sizeof(response));
+    return ok;
 }

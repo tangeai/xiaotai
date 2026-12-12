@@ -7,8 +7,9 @@
 #include "../../../../platforms/desktop/src/desktop_tirtc.c"
 #undef desktop_tirtc_create
 
-static int subscribe_result, disconnects, uninitializations, transmissions;
+static int subscribe_result, disconnects, uninitializations, transmissions, whip_connects, ai_commands_sent;
 static void *connect_scope;
+static char last_ai_command[512];
 static SDL_Thread *stop_notifier;
 static SDL_AtomicInt stop_completed;
 
@@ -62,6 +63,15 @@ static int fake_connect(const char *peer, const char *token, TIRTCCONNECTCALLBAC
     return 0;
 }
 
+static int fake_whip_connect(const char *peer, const char *token, TIRTCCONNECTCALLBACK ready, void *scope)
+{
+    (void)peer; (void)token;
+    assert(ready == sdk_connected);
+    ++whip_connects;
+    connect_scope = scope;
+    return 0;
+}
+
 static int fake_disconnect(tirtc_conn_t connection)
 {
     assert(connection);
@@ -72,22 +82,44 @@ static int fake_disconnect(tirtc_conn_t connection)
 
 static int fake_subscribe(tirtc_conn_t connection, uint8_t stream)
 {
-    assert(connection && stream == 10);
-    if (subscribe_result >= 0) assert(sdk_subscribe(connection, 10) == 0);
+    assert(connection && (stream == 10 || stream == 1));
+    if (subscribe_result >= 0 && stream == 10) assert(sdk_subscribe(connection, 10) == 0);
     return subscribe_result;
 }
 
 static int fake_command(tirtc_conn_t connection, uint32_t command, const void *data, uint32_t length)
 {
-    assert(connection && command == ACCEPT_COMMAND && data && length);
+    assert(connection && data && length);
+    if (command == XIAOTAI_AI_COMMAND) {
+        ++ai_commands_sent;
+        const size_t n = length < sizeof(last_ai_command) - 1 ? length : sizeof(last_ai_command) - 1;
+        memcpy(last_ai_command, data, n);
+        last_ai_command[n] = '\0';
+        return 0;
+    }
+    assert(command == ACCEPT_COMMAND);
     return 0;
 }
 
 static int fake_send(tirtc_conn_t connection, const TIRTCFRAMEINFO *frame, const void *data)
 {
-    assert(connection && frame->length == AUDIO_SAMPLES && data);
+    assert(connection && (frame->length == AUDIO_SAMPLES || frame->length == DESKTOP_AI_AUDIO_FRAME_SAMPLES) && data);
     ++transmissions;
     return 0;
+}
+
+static bool prepare_ai_test_audio(void *context, uint32_t generation)
+{
+    desktop_tirtc_t *rtc = context;
+    assert(generation == rtc->generation);
+    int err = 0;
+    rtc->opus = opus_decoder_create(16000, 1, &err);
+    assert(rtc->opus && err == OPUS_OK);
+    const SDL_AudioSpec fmt = {SDL_AUDIO_S16, 1, 16000};
+    rtc->input = SDL_CreateAudioStream(&fmt, &fmt);
+    rtc->output = SDL_CreateAudioStream(&fmt, &fmt);
+    assert(rtc->input && rtc->output);
+    return rtc->subscribe_audio(rtc->connection, 1) >= 0;
 }
 
 static bool prepare_audio(void *context, uint32_t generation)
@@ -139,11 +171,14 @@ desktop_tirtc_t *desktop_tirtc_create(const char *library)
     rtc->start = fake_start;
     rtc->stop = fake_stop;
     rtc->connect = fake_connect;
+    rtc->whip_connect = fake_whip_connect;
     rtc->disconnect = fake_disconnect;
     rtc->subscribe_audio = fake_subscribe;
     rtc->send_command = fake_command;
     rtc->send_audio = fake_send;
+    rtc->audio_settings = (desktop_audio_settings_t){.volume = 7, .mic_sensitivity = 4};
     assert(xiaotai_media_contract_get(XIAOTAI_MEDIA_MODE_DEVICE_CALL, &rtc->media));
+    assert(xiaotai_media_contract_get(XIAOTAI_MEDIA_MODE_AI, &rtc->ai_media));
     return rtc;
 }
 
@@ -268,8 +303,93 @@ static void test_media_during_slow_http(void)
     desktop_tirtc_destroy(rtc);
 }
 
+static void test_ai_voice_session_and_drain(void)
+{
+    desktop_tirtc_t *rtc = desktop_tirtc_create(NULL);
+    desktop_thing_session_t session = {0};
+    connect_scope = NULL;
+    transmissions = 0;
+    whip_connects = 0;
+    ai_commands_sent = 0;
+    subscribe_result = 0;
+    assert(open_library_session(rtc, "simulated", &identity));
+    desktop_thing_rtc_port_t port = desktop_tirtc_port(rtc);
+    port.ai.prepare_media = prepare_ai_test_audio;
+    assert(desktop_thing_session_open(&session, "mock", &port));
+    session.binding.state = XIAOTAI_BINDING_ONLINE;
+    session.rtc_ready = true;
+    SDL_strlcpy(session.authorization, "formal", sizeof(session.authorization));
+    xiaotai_device_core_online(&session.core, true, 10);
+    xiaotai_device_ai_online(&session.ai, true, 10);
+    xiaotai_device_ai_audio(&session.ai, true, true, 10);
+
+    /* Global mic mute blocks AI start without requesting token. */
+    const desktop_audio_settings_t muted = {.volume = 7, .mic_sensitivity = 4, .mic_muted = true};
+    desktop_thing_session_audio_settings(&session, &muted);
+    assert(desktop_thing_session_ai_start(&session, 11) == XIAOTAI_AI_REJECT_MIC_MUTED);
+    assert(whip_connects == 0);
+    const desktop_audio_settings_t unmuted = {.volume = 7, .mic_sensitivity = 4, .mic_muted = false};
+    desktop_thing_session_audio_settings(&session, &unmuted);
+
+    /* Start AI session -> async token -> WHIP connect -> start_session -> accepted -> 16k A-law TX & Opus RX. */
+    assert(desktop_thing_session_ai_start(&session, 20) == XIAOTAI_AI_REJECT_NONE);
+    const Uint64 deadline = SDL_GetTicks() + 1000;
+    while (!connect_scope && SDL_GetTicks() < deadline) {
+        desktop_thing_session_poll(&session, 25, 100);
+        SDL_Delay(1);
+    }
+    assert(whip_connects == 1 && connect_scope);
+    tirtc_conn_t handle = (tirtc_conn_t)(uintptr_t)2;
+    sdk_connected(0, handle, connect_scope);
+    desktop_tirtc_poll(rtc, &session, 30);
+    assert(ai_commands_sent == 1 && strstr(last_ai_command, "start_session") != NULL);
+    assert(!rtc->ai_uplink_enabled); /* Must stay gated until server accepts. */
+
+    char accept_json[256];
+    SDL_snprintf(accept_json, sizeof(accept_json),
+        "{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"session_id\":\"ai-1\","
+        "\"input_audio\":{\"codec\":\"alaw\",\"sample_rate\":16000,\"channels\":1},"
+        "\"output_audio\":{\"codec\":\"opus\",\"sample_rate\":16000,\"channels\":1}}}",
+        session.ai.request_id);
+    sdk_command(handle, XIAOTAI_AI_COMMAND | RESPONSE_BIT, accept_json, (uint32_t)strlen(accept_json));
+    desktop_tirtc_poll(rtc, &session, 40);
+    assert(session.core.runtime.state == XIAOTAI_STATE_AI_ACTIVE && rtc->ai_uplink_enabled);
+
+    /* Inject 16 kHz PCM uplink and verify 320-byte A-law frame transmitted on stream 1. */
+    int16_t up_pcm[DESKTOP_AI_AUDIO_FRAME_SAMPLES] = {1000, -1000};
+    assert(SDL_PutAudioStreamData(rtc->input, up_pcm, sizeof(up_pcm)));
+    desktop_tirtc_poll(rtc, &session, 60);
+    assert(transmissions == 1 && rtc->ai_tx_frames == 1);
+
+    /* Inject valid 20ms Opus silence packet (TOC=0x08 + 2 zero bytes) and end_session -> verify drain & decode. */
+    uint8_t opus_pkt[3] = {0x08, 0x00, 0x00};
+    const TIRTCFRAMEINFO down_frame = {
+        .stream_id = 1, .media = TIRTC_AUDIO_OPUS, .flags = TIRTC_AUDIOSAMPLE_16K16B1C,
+        .ts = 100, .length = sizeof(opus_pkt),
+    };
+    sdk_audio(handle, &down_frame, opus_pkt);
+    static const char end_json[] = "{\"jsonrpc\":\"2.0\",\"method\":\"end_session\"}";
+    sdk_command(handle, XIAOTAI_AI_COMMAND, end_json, sizeof(end_json) - 1);
+    desktop_tirtc_poll(rtc, &session, 100);
+    assert(!rtc->ai_uplink_enabled && session.ai.end_drain.pending && rtc->ai_played_frames == 1);
+    /* Consume decoded PCM from output stream to simulate speaker drain. */
+    SDL_ClearAudioStream(rtc->output);
+    /* Before 1500 ms arrival grace: still open. At 1600 ms: disconnects and finishes cleanly. */
+    xiaotai_device_ai_tick(&session.ai, 1500);
+    assert(session.core.runtime.owner == XIAOTAI_OWNER_AI);
+    xiaotai_device_ai_tick(&session.ai, 1650);
+    desktop_tirtc_poll(rtc, &session, 1660);
+    assert(session.core.runtime.owner == XIAOTAI_OWNER_NONE && !rtc->input && !rtc->output && !rtc->opus);
+
+    desktop_thing_session_close(&session, 1700);
+    close_library_session(rtc);
+    SDL_WaitThread(stop_notifier, NULL);
+    desktop_tirtc_destroy(rtc);
+}
+
 void test_tirtc(void)
 {
     test_lifecycle_and_subscription();
     test_media_during_slow_http();
+    test_ai_voice_session_and_drain();
 }

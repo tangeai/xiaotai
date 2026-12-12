@@ -6,8 +6,14 @@
 #include <openssl/crypto.h>
 #include <string.h>
 
-enum { REQUEST_CAPACITY = 8 };
-typedef enum { REQUEST_INFO, REQUEST_PROFILE, REQUEST_END } request_kind_t;
+enum { REQUEST_CAPACITY = 12, CONTACTS_JSON_CAPACITY = 16384 };
+typedef enum {
+    REQUEST_INFO,
+    REQUEST_PROFILE,
+    REQUEST_END,
+    REQUEST_AI_TOKEN,
+    REQUEST_CONTACTS,
+} request_kind_t;
 
 typedef struct {
     request_kind_t kind;
@@ -19,8 +25,13 @@ typedef struct {
 typedef struct {
     http_request_t request;
     bool success;
-    char peer[XIAOTAI_CALL_PEER_ID_SIZE], token[XIAOTAI_VOIP_TOKEN_SIZE];
+    char peer[512], token[XIAOTAI_VOIP_TOKEN_SIZE], role_id[65];
 } http_result_t;
+
+typedef struct {
+    bool success;
+    char json[CONTACTS_JSON_CAPACITY];
+} contacts_result_t;
 
 struct desktop_thing_requests {
     SDL_Thread *thread;
@@ -30,9 +41,10 @@ struct desktop_thing_requests {
     desktop_thing_services_t services;
     char authorization[2048];
     http_request_t queue[REQUEST_CAPACITY];
-    http_result_t info, profile;
+    http_result_t info, profile, ai_token;
+    contacts_result_t contacts;
     unsigned count;
-    bool info_ready, profile_ready;
+    bool info_ready, profile_ready, ai_token_ready, contacts_ready;
 };
 
 static bool requests_stopping(void *context)
@@ -56,6 +68,7 @@ static int run_requests(void *context)
         memmove(worker->queue, worker->queue + 1, worker->count * sizeof(worker->queue[0]));
         SDL_UnlockMutex(worker->lock);
         http_result_t result = {.request = request};
+        contacts_result_t *contacts_res = NULL;
         switch (request.kind) {
         case REQUEST_INFO:
             result.success = desktop_thing_call_info(&worker->services, worker->authorization,
@@ -63,12 +76,24 @@ static int run_requests(void *context)
             break;
         case REQUEST_PROFILE:
             result.success = desktop_thing_voice_profile(&worker->services, worker->authorization,
-                                                        request.capture, request.playback);
+                                                         request.capture, request.playback);
             break;
         case REQUEST_END:
             if (!desktop_thing_call_end(&worker->services, worker->authorization,
-                                       request.room, request.reason, request.accepted) && !requests_stopping(worker))
+                                        request.room, request.reason, request.accepted) && !requests_stopping(worker))
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Device call end notification failed");
+            break;
+        case REQUEST_AI_TOKEN:
+            result.success = desktop_thing_ai_token(&worker->services, worker->authorization,
+                result.peer, sizeof(result.peer), result.token, sizeof(result.token),
+                result.role_id, sizeof(result.role_id));
+            break;
+        case REQUEST_CONTACTS:
+            contacts_res = SDL_calloc(1, sizeof(*contacts_res));
+            if (contacts_res) {
+                contacts_res->success = desktop_thing_contacts(&worker->services, worker->authorization,
+                    contacts_res->json, sizeof(contacts_res->json));
+            }
             break;
         }
         SDL_LockMutex(worker->lock);
@@ -79,8 +104,24 @@ static int run_requests(void *context)
         } else if (request.kind == REQUEST_PROFILE) {
             worker->profile = result;
             worker->profile_ready = true;
+        } else if (request.kind == REQUEST_AI_TOKEN) {
+            OPENSSL_cleanse(&worker->ai_token, sizeof(worker->ai_token));
+            worker->ai_token = result;
+            worker->ai_token_ready = true;
+        } else if (request.kind == REQUEST_CONTACTS) {
+            worker->contacts.success = contacts_res && contacts_res->success;
+            if (worker->contacts.success) {
+                memcpy(worker->contacts.json, contacts_res->json, sizeof(worker->contacts.json));
+            } else {
+                worker->contacts.json[0] = '\0';
+            }
+            worker->contacts_ready = true;
         }
         OPENSSL_cleanse(&result, sizeof(result));
+        if (contacts_res) {
+            OPENSSL_cleanse(contacts_res, sizeof(*contacts_res));
+            SDL_free(contacts_res);
+        }
     }
     SDL_UnlockMutex(worker->lock);
     return 0;
@@ -144,6 +185,21 @@ static void receive_http_results(desktop_thing_session_t *session, uint32_t now)
         OPENSSL_cleanse(&worker->info, sizeof(worker->info));
         worker->info_ready = false;
     }
+    const bool ai_ready = worker->ai_token_ready;
+    http_result_t ai_tok = {0};
+    if (ai_ready) {
+        ai_tok = worker->ai_token;
+        OPENSSL_cleanse(&worker->ai_token, sizeof(worker->ai_token));
+        worker->ai_token_ready = false;
+    }
+    const bool contacts_ready = worker->contacts_ready;
+    bool contacts_ok = false;
+    char *contacts_json = NULL;
+    if (contacts_ready) {
+        contacts_ok = worker->contacts.success;
+        if (contacts_ok) contacts_json = SDL_strdup(worker->contacts.json);
+        worker->contacts_ready = false;
+    }
     if (worker->profile_ready) {
         session->profile_pending = false;
         if (worker->profile.success) {
@@ -156,20 +212,39 @@ static void receive_http_results(desktop_thing_session_t *session, uint32_t now)
     SDL_UnlockMutex(worker->lock);
     if (info_ready) {
         xiaotai_device_core_call_info(&session->core, info.request.call_generation,
-                                     info.success ? info.peer : NULL, info.success ? info.token : NULL, now);
+                                      info.success ? info.peer : NULL, info.success ? info.token : NULL, now);
         OPENSSL_cleanse(&info, sizeof(info));
+    }
+    if (ai_ready) {
+        xiaotai_device_ai_token(&session->ai, ai_tok.request.call_generation,
+                                ai_tok.success ? ai_tok.peer : NULL,
+                                ai_tok.success ? ai_tok.token : NULL,
+                                ai_tok.success ? ai_tok.role_id : NULL, now);
+        OPENSSL_cleanse(&ai_tok, sizeof(ai_tok));
+    }
+    if (contacts_ready) {
+        session->contacts_loading = false;
+        if (contacts_ok && contacts_json &&
+            xiaotai_contacts_replace_all_json(&session->contacts, contacts_json) >= 0) {
+            session->contacts_loaded = true;
+            session->contacts_error = false;
+        } else {
+            session->contacts_error = true;
+        }
+        SDL_free(contacts_json);
     }
 }
 
 static void reset_transport(desktop_thing_session_t *session)
 {
     desktop_thing_mqtt_close(&session->mqtt);
-    if (session->rtc_open) session->rtc.close(session->rtc.call.context);
+    if (session->rtc_open && session->rtc.close) session->rtc.close(session->rtc.call.context);
     close_requests(session->requests);
     session->requests = NULL;
     session->rtc_open = false;
     session->rtc_ready = false;
     session->profile_confirmed = session->profile_pending = false;
+    session->contacts_loading = session->contacts_initial_requested = false;
     session->profile_at = session->heartbeat_at = session->heartbeat_sequence = 0;
     session->inbox_head = session->inbox_count = 0;
     OPENSSL_cleanse(session->authorization, sizeof(session->authorization));
@@ -212,7 +287,7 @@ static bool listen_grant(void *context, uint32_t generation, const char *client,
 {
     desktop_thing_session_t *session = context;
     const bool opened = desktop_thing_mqtt_open(&session->mqtt, &session->services, generation, true,
-                                               client, token, receive_mqtt, session);
+                                                client, token, receive_mqtt, session);
     if (!opened) session->error = DESKTOP_BINDING_GRANT_INTERRUPTED;
     return opened;
 }
@@ -224,6 +299,7 @@ static bool save_identity(desktop_thing_session_t *session, const desktop_thing_
         return false;
     }
     session->identity = *next;
+    xiaotai_device_ai_set_device_id(&session->ai, session->identity.id);
     return true;
 }
 
@@ -273,11 +349,9 @@ static bool connect_identity(void *context, uint32_t generation)
     desktop_thing_session_t *session = context;
     reset_transport(session);
     const int code = desktop_thing_token(&session->services, &session->identity,
-                                        session->authorization, sizeof(session->authorization));
+                                         session->authorization, sizeof(session->authorization));
     session->identity_revoked = code == 6006;
     if (session->identity_revoked) {
-        /* A broker PUBACK is not the service committing the grant. Retry the
-         * same temporary exchange while it is valid before signed recovery. */
         if (xiaotai_binding_token_expiry(session->identity.pending_token) > session->wall_seconds) {
             desktop_thing_identity_t retry = session->identity;
             retry.broker_confirmed = 0;
@@ -335,6 +409,76 @@ static void notify_call_end(void *context, const char *room, const char *reason,
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Device call end notification queue is full");
 }
 
+static bool request_ai_token(void *context, uint32_t generation)
+{
+    desktop_thing_session_t *session = context;
+    http_request_t request = {.kind = REQUEST_AI_TOKEN, .call_generation = generation};
+    return submit_request(session, &request);
+}
+
+static bool ai_connect_whip(void *context, uint32_t generation, const char *peer, const char *token)
+{
+    desktop_thing_session_t *session = context;
+    return session->rtc.ai.connect_whip &&
+           session->rtc.ai.connect_whip(session->rtc.ai.context, generation, peer, token);
+}
+
+static bool ai_prepare_media(void *context, uint32_t generation)
+{
+    desktop_thing_session_t *session = context;
+    return session->rtc.ai.prepare_media &&
+           session->rtc.ai.prepare_media(session->rtc.ai.context, generation);
+}
+
+static bool ai_send_command(void *context, uint32_t generation, const char *json, size_t length)
+{
+    desktop_thing_session_t *session = context;
+    return session->rtc.ai.send_command &&
+           session->rtc.ai.send_command(session->rtc.ai.context, generation, json, length);
+}
+
+static bool ai_start_uplink(void *context, uint32_t generation)
+{
+    desktop_thing_session_t *session = context;
+    return session->rtc.ai.start_uplink &&
+           session->rtc.ai.start_uplink(session->rtc.ai.context, generation);
+}
+
+static void ai_stop_uplink(void *context, uint32_t generation)
+{
+    desktop_thing_session_t *session = context;
+    if (session->rtc.ai.stop_uplink)
+        session->rtc.ai.stop_uplink(session->rtc.ai.context, generation);
+}
+
+static void ai_set_playback_end(void *context, uint32_t generation, bool ended)
+{
+    desktop_thing_session_t *session = context;
+    if (session->rtc.ai.set_playback_end)
+        session->rtc.ai.set_playback_end(session->rtc.ai.context, generation, ended);
+}
+
+static void ai_begin_round(void *context, uint32_t generation)
+{
+    desktop_thing_session_t *session = context;
+    if (session->rtc.ai.begin_round)
+        session->rtc.ai.begin_round(session->rtc.ai.context, generation);
+}
+
+static bool ai_playback_drained(void *context, uint32_t generation)
+{
+    desktop_thing_session_t *session = context;
+    return !session->rtc.ai.playback_drained ||
+           session->rtc.ai.playback_drained(session->rtc.ai.context, generation);
+}
+
+static void ai_close_rtc(void *context, uint32_t generation, bool immediate)
+{
+    desktop_thing_session_t *session = context;
+    if (session->rtc.ai.close_ai)
+        session->rtc.ai.close_ai(session->rtc.ai.context, generation, immediate);
+}
+
 static void receive_grant(desktop_thing_session_t *session, const desktop_thing_message_t *message)
 {
     cJSON *json = cJSON_ParseWithOpts(message->bytes, NULL, true);
@@ -368,6 +512,12 @@ static bool deadline_due(uint32_t now, uint32_t deadline)
     return !deadline || (int32_t)(now - deadline) >= 0;
 }
 
+static void set_online_state(desktop_thing_session_t *session, bool online, uint32_t now)
+{
+    xiaotai_device_core_online(&session->core, online, now);
+    xiaotai_device_ai_online(&session->ai, online, now);
+}
+
 static void maintain_online(desktop_thing_session_t *session, uint32_t now, uint32_t wall_seconds)
 {
     if (deadline_due(now, session->heartbeat_at)) {
@@ -383,13 +533,21 @@ static void maintain_online(desktop_thing_session_t *session, uint32_t now, uint
     }
     if (session->profile_confirmed)
         xiaotai_device_binding_connected(&session->binding, session->binding.generation, true, false);
-    xiaotai_device_core_online(&session->core, session->binding.state == XIAOTAI_BINDING_ONLINE, now);
+    const bool online = session->binding.state == XIAOTAI_BINDING_ONLINE;
+    set_online_state(session, online, now);
+    if (online && !session->contacts_initial_requested && !session->contacts_loading) {
+        session->contacts_initial_requested = desktop_thing_session_refresh_contacts(session);
+    }
 }
 
 bool desktop_thing_session_open(desktop_thing_session_t *session, const char *discovery,
                                 const desktop_thing_rtc_port_t *rtc)
 {
-    *session = (desktop_thing_session_t){.rtc = *rtc};
+    *session = (desktop_thing_session_t){
+        .rtc = *rtc,
+        .audio_settings = {.volume = 7, .mic_sensitivity = 4},
+    };
+    xiaotai_contacts_init(&session->contacts);
     const desktop_identity_result_t result = desktop_identity_load(&session->identity);
     if (result == DESKTOP_IDENTITY_ERROR) {
         session->error = DESKTOP_BINDING_STORAGE;
@@ -415,6 +573,21 @@ bool desktop_thing_session_open(desktop_thing_session_t *session, const char *di
         .start_audio = start_call_audio, .close_call = close_call_rtc, .notify_end = notify_call_end,
     };
     xiaotai_device_core_init(&session->core, &call);
+    const xiaotai_device_ai_port_t ai_port = {
+        .context = session,
+        .request_token = request_ai_token,
+        .connect_whip = ai_connect_whip,
+        .prepare_media = ai_prepare_media,
+        .send_command = ai_send_command,
+        .start_uplink = ai_start_uplink,
+        .stop_uplink = ai_stop_uplink,
+        .set_playback_end = ai_set_playback_end,
+        .begin_round = ai_begin_round,
+        .playback_drained = ai_playback_drained,
+        .close_ai = ai_close_rtc,
+    };
+    xiaotai_device_ai_init(&session->ai, &session->core.runtime, &ai_port);
+    xiaotai_device_ai_set_device_id(&session->ai, session->identity.id);
     return true;
 }
 
@@ -427,8 +600,6 @@ static void begin_binding(desktop_thing_session_t *session, uint32_t wall_second
         xiaotai_device_binding_begin(binding, identity->id[0] != '\0');
         return;
     }
-    /* The server commits ownership before it waits for the application
-     * ACK. Even a successful formal token cannot replace sending that ACK. */
     binding->generation = 1;
     binding->code_expiry = expiry;
     session->replay_grant = true;
@@ -457,7 +628,7 @@ void desktop_thing_session_poll(desktop_thing_session_t *session, uint32_t now, 
                 xiaotai_device_binding_listening(binding, binding->generation, false);
                 xiaotai_device_binding_tick(binding, binding->code_expiry);
             } else {
-                xiaotai_device_core_online(&session->core, false, now);
+                set_online_state(session, false, now);
                 xiaotai_device_binding_connected(binding, binding->generation, false, false);
                 reset_transport(session);
             }
@@ -499,19 +670,20 @@ void desktop_thing_session_poll(desktop_thing_session_t *session, uint32_t now, 
     }
     if (session->identity_revoked) {
         session->identity_revoked = false;
-        xiaotai_device_core_online(&session->core, false, now);
+        set_online_state(session, false, now);
         xiaotai_device_binding_connected(binding, binding->generation, false, true);
     } else if (session->mqtt.ready && !session->mqtt.temporary && session->rtc_ready) {
         maintain_online(session, now, wall_seconds);
     }
     xiaotai_device_core_tick(&session->core, now);
+    xiaotai_device_ai_tick(&session->ai, now);
 }
 
 void desktop_thing_session_rtc_ready(desktop_thing_session_t *session, bool ready, uint32_t now)
 {
     session->rtc_ready = ready;
     if (!ready) {
-        xiaotai_device_core_online(&session->core, false, now);
+        set_online_state(session, false, now);
         xiaotai_device_binding_connected(&session->binding, session->binding.generation, false, false);
     }
 }
@@ -521,11 +693,9 @@ void desktop_thing_session_pairing(desktop_thing_session_t *session, desktop_pai
     if (session->binding.state != XIAOTAI_BINDING_ONLINE || !session->identity.pending_client[0] ||
         !xiaotai_runtime_home_allowed(&session->core.runtime)) return;
     if (action == DESKTOP_PAIRING_RETRY) {
-        xiaotai_device_core_online(&session->core, false, now);
+        set_online_state(session, false, now);
         xiaotai_device_binding_pair_again(&session->binding);
     } else if (action == DESKTOP_PAIRING_USER_CONFIRMED) {
-        /* Only the pairing client received the binding response. The local
-         * marker is dismissed when the user confirms seeing that response. */
         desktop_thing_identity_t confirmed = session->identity;
         OPENSSL_cleanse(confirmed.pending_client, sizeof(confirmed.pending_client));
         OPENSSL_cleanse(confirmed.pending_token, sizeof(confirmed.pending_token));
@@ -535,9 +705,46 @@ void desktop_thing_session_pairing(desktop_thing_session_t *session, desktop_pai
     }
 }
 
+void desktop_thing_session_audio_settings(desktop_thing_session_t *session,
+                                          const desktop_audio_settings_t *settings)
+{
+    if (!session || !settings) return;
+    session->audio_settings = *settings;
+    xiaotai_device_ai_set_mic_muted(&session->ai, settings->mic_muted);
+    if (session->rtc.set_audio_settings)
+        session->rtc.set_audio_settings(session->rtc.call.context, settings);
+}
+
+bool desktop_thing_session_refresh_contacts(desktop_thing_session_t *session)
+{
+    if (!session || session->binding.state != XIAOTAI_BINDING_ONLINE ||
+        !session->authorization[0] || session->contacts_loading) return false;
+    const http_request_t request = {.kind = REQUEST_CONTACTS};
+    if (!submit_request(session, &request)) return false;
+    session->contacts_loading = true;
+    session->contacts_error = false;
+    return true;
+}
+
+xiaotai_ai_reject_t desktop_thing_session_ai_start(desktop_thing_session_t *session, uint32_t now_ms)
+{
+    if (!session) return XIAOTAI_AI_REJECT_PORT_FAILED;
+    if (session->binding.state != XIAOTAI_BINDING_ONLINE || !session->rtc_ready) {
+        session->ai.last_reject = XIAOTAI_AI_REJECT_OFFLINE;
+        return XIAOTAI_AI_REJECT_OFFLINE;
+    }
+    return xiaotai_device_ai_start(&session->ai, now_ms);
+}
+
+void desktop_thing_session_ai_stop(desktop_thing_session_t *session, uint32_t generation, uint32_t now_ms)
+{
+    if (!session) return;
+    xiaotai_device_ai_stop(&session->ai, generation, now_ms);
+}
+
 void desktop_thing_session_close(desktop_thing_session_t *session, uint32_t now)
 {
-    xiaotai_device_core_online(&session->core, false, now);
+    set_online_state(session, false, now);
     reset_transport(session);
     OPENSSL_cleanse(&session->identity, sizeof(session->identity));
     OPENSSL_cleanse(&session->report, sizeof(session->report));

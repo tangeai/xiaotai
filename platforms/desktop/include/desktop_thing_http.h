@@ -2,9 +2,10 @@
 #define XIAOTAI_DESKTOP_THING_HTTP_H
 
 #include <stdbool.h>
+#include <stddef.h>
 
 typedef struct {
-    char device[512], call[512], mqtt_host[256], rtc[512];
+    char device[512], call[512], ai[512], mqtt_host[256], rtc[512];
     unsigned mqtt_port;
 } desktop_thing_services_t;
 
@@ -37,5 +38,11 @@ bool desktop_thing_call_info(const desktop_thing_services_t *services, const cha
                              char *rtc_token, unsigned token_capacity);
 bool desktop_thing_call_end(const desktop_thing_services_t *services, const char *token,
                             const char *room, const char *reason, bool accepted);
+bool desktop_thing_ai_token(const desktop_thing_services_t *services, const char *token,
+                            char *rtc_peer, unsigned peer_capacity,
+                            char *rtc_token, unsigned token_capacity,
+                            char *role_id, unsigned role_capacity);
+bool desktop_thing_contacts(const desktop_thing_services_t *services, const char *token,
+                            char *json_out, size_t json_capacity);
 
 #endif

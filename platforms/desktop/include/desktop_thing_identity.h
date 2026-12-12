@@ -14,6 +14,7 @@ typedef enum {
  * as one record. MISSING permits creation, ERROR does not. */
 desktop_identity_result_t desktop_identity_load(desktop_thing_identity_t *identity);
 bool desktop_identity_save(const desktop_thing_identity_t *identity);
+bool desktop_identity_clear(void);
 bool desktop_identity_decode(desktop_thing_identity_t *identity, const void *bytes, size_t size);
 bool desktop_identity_valid(const desktop_thing_identity_t *identity);
 

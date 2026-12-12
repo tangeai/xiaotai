@@ -179,6 +179,39 @@ int main(void)
 }
 ''',[ROOT/'platforms/common/include',ROOT/'platforms/desktop/include'])
 
+ def test_desktop_ai_queue_replays_reject_new_adaptive_watermark_and_end_release(self):
+  from test_s3_product_regressions import run_c
+  run_c(r'''
+#include "desktop_ai_audio_queue.h"
+#include <assert.h>
+int main(void)
+{
+ desktop_ai_audio_queue_t q;
+ desktop_ai_audio_reset(&q);
+ uint8_t pkt[4] = {0x08, 0, 0, 0}; /* 20 ms SILK Opus frame */
+ desktop_ai_audio_packet_t out;
+ /* Short utterance (1 packet = 20 ms < 200 ms watermark): holds until ended or 400 ms wait limit. */
+ assert(desktop_ai_audio_push(&q, 1, 1000, 20, 1, pkt, sizeof(pkt)));
+ assert(!desktop_ai_audio_pop_ready(&q, 1, 1100, 1000, &out));
+ q.ended = true;
+ assert(desktop_ai_audio_pop_ready(&q, 1, 1100, 1000, &out) && out.media_ts_ms == 20);
+ /* Bounded 64-slot AI queue preserves received prefix and rejects new on overflow. */
+ desktop_ai_audio_reset(&q);
+ for (unsigned i = 0; i < XIAOTAI_AI_PACKET_CAPACITY + 5; ++i) {
+  pkt[1] = (uint8_t)i;
+  bool ok = desktop_ai_audio_push(&q, 2, 2000 + i * 20, i * 20, 1, pkt, sizeof(pkt));
+  assert(ok == (i < XIAOTAI_AI_PACKET_CAPACITY));
+ }
+ assert(q.count == XIAOTAI_AI_PACKET_CAPACITY && q.overflow_count == 5);
+ /* Stale generation 1 packets are dropped when popping for generation 2. */
+ assert(desktop_ai_audio_pop_ready(&q, 2, 2400, 2000, &out) && out.bytes[1] == 0);
+ /* Pause planner inserts sender word gaps up to 800 ms, 0 on first packet. */
+ assert(xiaotai_audio_pause_plan(&q.pause, 100, 1, 320, 0) == 0);
+ assert(xiaotai_audio_pause_plan(&q.pause, 260, 1, 320, 0) == 140);
+ assert(xiaotai_audio_pause_plan(&q.pause, 5000, 1, 320, 0) == XIAOTAI_AUDIO_PAUSE_MAX_MS);
+}
+''',[ROOT/'platforms/common/include',ROOT/'platforms/desktop/include'])
+
  def test_sender_pauses_replay_for_every_audio_board(self):
   """Same captured sender timeline on each board; only decoder capability differs."""
   from test_s3_product_regressions import run_c

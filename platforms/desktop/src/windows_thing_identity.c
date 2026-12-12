@@ -64,3 +64,14 @@ bool desktop_identity_save(const desktop_thing_identity_t *identity)
     LocalFree(encrypted.pbData);
     return saved;
 }
+
+bool desktop_identity_clear(void)
+{
+    char *path = identity_path();
+    if (!path) return false;
+    SDL_PathInfo info;
+    bool cleared = true;
+    if (SDL_GetPathInfo(path, &info)) cleared = SDL_RemovePath(path);
+    SDL_free(path);
+    return cleared;
+}
