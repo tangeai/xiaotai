@@ -17,6 +17,8 @@ typedef struct {
 } recorder_t;
 static recorder_t rec[RECORDERS];
 static SDL_SpinLock guard;
+static Uint32 session;
+static Uint64 epoch;
 static bool wide, enabled = true, paused, sdk, levels;
 static int sdk_level = -1;
 static unsigned packets[DBG_KINDS];
@@ -39,7 +41,7 @@ void desktop_debug_packet(int kind, unsigned codec, const void *data, unsigned b
     if (enabled) ++packets[kind];
     for (unsigned i = 0; i < SNAP; i++) {
         recorder_t *r = &rec[i];
-        if (!r->armed || (i <= AUDIO ? kind > DBG_AUDIO_RX : kind != (i == DOWN ? DBG_VIDEO_RX : DBG_VIDEO_TX)))
+        if (!session || !r->armed || (i <= AUDIO ? kind > DBG_AUDIO_RX : kind != (i == DOWN ? DBG_VIDEO_RX : DBG_VIDEO_TX)))
             continue;
         /* LE32 timestamp, direction, codec, payload size. Trace omits payload. */
         Uint32 header[] = {SDL_Swap32LE((Uint32)SDL_GetTicks()), SDL_Swap32LE(kind), SDL_Swap32LE(codec),
@@ -89,12 +91,35 @@ bool desktop_debug_snapshot(SDL_Surface *frame, bool native)
     return true;
 }
 
+static void disarm_locked(void)
+{
+    ++epoch;
+    session = 0;
+    paused = false;
+    for (unsigned i = 0; i < RECORDERS; i++) rec[i].armed = false;
+}
+
+void desktop_debug_begin(Uint32 generation)
+{
+    if (!generation) return;
+    SDL_LockSpinlock(&guard);
+    if (session && session != generation) disarm_locked();
+    ++epoch;
+    session = generation;
+    SDL_UnlockSpinlock(&guard);
+}
+
+void desktop_debug_finish(Uint32 generation)
+{
+    SDL_LockSpinlock(&guard);
+    if (generation && session == generation) disarm_locked();
+    SDL_UnlockSpinlock(&guard);
+}
+
 void desktop_debug_end(void)
 {
     SDL_LockSpinlock(&guard);
-    paused = false;
-    for (unsigned i = 0; i < RECORDERS; i++)
-        rec[i].armed = false;
+    disarm_locked();
     SDL_UnlockSpinlock(&guard);
 }
 
@@ -233,13 +258,21 @@ static const char *control(const char *name, const char *arg, bool busy, bool de
             SDL_LockSpinlock(&guard);
             return result;
         } else if (i != SNAP && !strcmp(arg, i <= AUDIO ? "arm" : "start")) {
-            if (i <= AUDIO && busy) return "arm while idle";
+            if (i <= AUDIO && (busy || session)) return "arm while idle";
+            if (i > AUDIO && (!session || !busy)) return "requires active video";
+            const Uint64 expected = epoch;
             if (r->data) return "clear previous capture first";
             size_t cap = i == TRACE ? 65536 : 4194304;
             SDL_UnlockSpinlock(&guard);
             Uint8 *mem = SDL_malloc(cap);
             SDL_LockSpinlock(&guard);
             if (!mem) return "allocation failed";
+            if (epoch != expected || r->data) {
+                SDL_UnlockSpinlock(&guard);
+                SDL_free(mem);
+                SDL_LockSpinlock(&guard);
+                return "session changed";
+            }
             *r = (recorder_t){.data = mem, .cap = cap, .armed = true};
         } else if (strcmp(arg, "status"))
             return "use arm/start/capture, stop, status, dump or clear";

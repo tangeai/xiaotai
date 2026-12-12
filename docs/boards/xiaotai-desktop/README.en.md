@@ -84,7 +84,9 @@ See [serial commands](../../development/SERIAL_COMMANDS.en.md) for syntax.
 - `help audio` covers local level detection, wake text tests, volume and mute.
 - `help video` covers BMP snapshots and Mac device video submission.
 - `help capture` covers audio traces and packet captures. Get consent before capture.
-  Arm audio while idle. Use start for video on Mac. Stop before dumping.
+  Arm audio while idle for one session. Failure or cancellation disarms it.
+  Start video capture only during active video on Mac. Stop before dumping.
+
   A dump goes to the user preference directory. Clearing memory leaves files intact.
   Each packet starts with four little-endian 32-bit fields for milliseconds,
   direction, codec and byte count. Only traces omit the payload.
@@ -100,6 +102,11 @@ The app writes status transitions and frame counts to `logs/xiaotai.log` beside
 the application or under the user preference directory if that location is
 unwritable. The next launch rotates files of at least 1 MiB. The file excludes
 command text, contact details, credentials, captions and audio.
+
+Invalid legacy endpoints keep audio settings but stay offline.
+Edit the HTTPS base in network settings before reconnecting.
+A runtime restart retains explicit launch arguments.
+Quit and reopen the app if the media SDK fails to stop.
 
 ### WeChat video on Mac
 

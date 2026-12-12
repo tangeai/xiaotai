@@ -13,6 +13,9 @@
 #include "desktop_devices.h"
 #include "desktop_gfx.h"
 #include "desktop_network.h"
+#if XIAOTAI_DESKTOP_THING_CONNECT
+#include "desktop_tirtc.h"
+#endif
 #if XIAOTAI_MAC_VIDEO
 #include "desktop_video.h"
 #endif
@@ -719,6 +722,12 @@ static void draw_home(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text,
         state_text = ai_phase_text(net);
     } else if (net && net->owner==XIAOTAI_OWNER_STREAM) {
         state_text = "● 远程查看中";
+#if XIAOTAI_DESKTOP_THING_CONNECT
+    } else if (desktop_tirtc_restart_required()) {
+        state_text = "音视频服务已停用";
+#endif
+    } else if (!store->current.endpoint[0]) {
+        state_text = "服务地址需要更新";
     } else if (storage_err) {
         state_text = "本地凭据需重置";
     } else if (net && net->error == DESKTOP_BINDING_PROFILE) {
@@ -751,6 +760,14 @@ static void draw_home(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text,
         draw_s3_button(ui, gfx, text, 14.0f, 206.0f, 78.0f, 24.0f, 12.0f,
                        "结束对话", 11.5f, COL_DANGER, COL_WHITE, 0, 0.0f,
                        ACT_AI_STOP, true);
+#if XIAOTAI_DESKTOP_THING_CONNECT
+    } else if (desktop_tirtc_restart_required()) {
+        draw_s3_button(ui, gfx, text, 32, 175, 224, 28, 12, "音视频异常，请完全退出并重开",
+                       12, COL_SURFACE, COL_GOLD, COL_HINT_BORDER, 1, ACT_OPEN_NETWORK, true);
+#endif
+    } else if (!store->current.endpoint[0]) {
+        draw_s3_button(ui, gfx, text, 32, 175, 224, 28, 12, "旧地址已停用，点击修改服务地址",
+                       12, COL_SURFACE, COL_GOLD, COL_HINT_BORDER, 1, ACT_OPEN_NETWORK, true);
     } else if (storage_err) {
         draw_s3_button(ui, gfx, text, 74.0f, 175.0f, 172.0f, 28.0f, 14.0f,
                        "重置本地凭据并重连", 12.0f, COL_SURFACE, COL_WIFI_WAIT,
@@ -1342,7 +1359,11 @@ static void draw_network(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *tex
     const char *api_str = (net && net->binding == XIAOTAI_BINDING_ONLINE) ? "已连接" :
                           (net && net->binding != XIAOTAI_BINDING_FAILED) ? "连接中" : "未连接";
     const char *mqtt_str = (net && net->mqtt_ready) ? "已连接" : "未连接";
-    const char *sdk_str = ui->sdk_found ? "TiRTC v2.6.3 已校验" : "未找到 TiRTC 库";
+    const char *sdk_str = ui->sdk_found ? "已找到 TiRTC 库" : "未找到 TiRTC 库";
+#if XIAOTAI_DESKTOP_THING_CONNECT
+    if (desktop_tirtc_restart_required()) sdk_str = "请完全退出并重开应用";
+    else if (net && net->rtc_ready) sdk_str = "TiRTC 已就绪";
+#endif
 
     char info[320];
     SDL_snprintf(info, sizeof(info),
@@ -1357,7 +1378,8 @@ static void draw_network(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *tex
     desktop_text_draw(text, ui->editing_endpoint ? "服务地址（输入后回车保存，ESC 取消）" : "服务地址（点击可编辑）",
                       18.0f, 118.0f, 284.0f, 18.0f, 10.5f,
                       COL_MUTED, 255, DESKTOP_TEXT_ALIGN_LEFT, true, false, false);
-    const char *ep = ui->editing_endpoint ? ui->endpoint_draft : store->current.endpoint;
+    const char *ep = ui->editing_endpoint ? ui->endpoint_draft :
+                     store->current.endpoint[0] ? store->current.endpoint : "地址需更新，请输入 HTTPS 基址";
     draw_s3_button(ui, gfx, text, 18.0f, 138.0f, 284.0f, 28.0f, 8.0f,
                    ep[0] ? ep : "https://...", 11.0f,
                    COL_BG, COL_CYAN, ui->editing_endpoint ? COL_GOLD : COL_HINT_BORDER,
@@ -1433,7 +1455,7 @@ static void draw_diagnostics(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t 
                      "服务地址  %s",
                      uptime_s, bind_str,
                      (net && net->mqtt_ready) ? "在线" : "离线",
-                     ui->sdk_found ? "v2.6.3 就绪" : "未找到",
+                     net && net->rtc_ready ? "就绪" : ui->sdk_found ? "未就绪" : "未找到",
                      (net && net->device_id[0]) ? net->device_id : "未绑定",
                      store->current.endpoint);
         desktop_text_draw(text, body, 16.0f, 82.0f, 288.0f, 142.0f, 11.5f,
@@ -2217,6 +2239,11 @@ static void handle_action(ui_state_t *ui, ui_action_t action, SDL_Window *window
         }
         desktop_network_close(*connection);
         ui->last_auto_binding_code[0] = '\0';
+        *connection = NULL;
+        if (desktop_tirtc_restart_required()) {
+            set_notice(ui, "请完全退出并重开应用", 6000);
+            break;
+        }
         *connection = desktop_network_open(prefs->current.endpoint, ui->sdk_path);
         ui->page = PAGE_HOME_FACE;
         set_notice(ui, *connection ? "正在重新连接小钛平台…" : "无法启动平台连接", 3000);
@@ -2395,7 +2422,7 @@ static bool smoke_hold(aquarium_t *aquarium, script_engine_t *role, int32_t elap
            SDL_SetError("Aquarium published a timed-out frame or lost its pending input");
 }
 
-static void save_endpoint(ui_state_t *ui, desktop_preferences_store_t *prefs)
+static bool save_endpoint(ui_state_t *ui, desktop_preferences_store_t *prefs)
 {
     const desktop_preferences_t old = prefs->current;
     if (!desktop_preferences_set_endpoint(&prefs->current, ui->endpoint_draft)) {
@@ -2405,7 +2432,9 @@ static void save_endpoint(ui_state_t *ui, desktop_preferences_store_t *prefs)
         set_notice(ui, "保存失败，仍使用原服务地址", 3200);
     } else {
         set_notice(ui, "服务地址已保存，点击「重新连接平台」生效", 3200);
+        return true;
     }
+    return false;
 }
 
 #include "tests/ui_replay.h"
@@ -2701,11 +2730,16 @@ static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *r
                 if (ui->editing_endpoint) {
                     if (event.key.key == SDLK_BACKSPACE) {
                         const size_t len = SDL_strlen(ui->endpoint_draft);
-                        if (len > 0) ui->endpoint_draft[len - 1] = '\0';
+                        if (len > 0) {
+                            size_t start = len - 1;
+                            while (start && (ui->endpoint_draft[start] & 0xc0) == 0x80) --start;
+                            ui->endpoint_draft[start] = 0;
+                        }
                     } else if (event.key.key == SDLK_RETURN || event.key.key == SDLK_KP_ENTER) {
-                        ui->editing_endpoint = false;
-                        SDL_StopTextInput(window);
-                        save_endpoint(ui, prefs);
+                        if (save_endpoint(ui, prefs)) {
+                            ui->editing_endpoint = false;
+                            SDL_StopTextInput(window);
+                        }
                     } else if (event.key.key == SDLK_ESCAPE) {
                         ui->editing_endpoint = false;
                         SDL_StopTextInput(window);
@@ -3153,6 +3187,10 @@ int main(int argc, char **argv)
     bool platform = false;
 #if XIAOTAI_DESKTOP_THING_CONNECT
     platform = argc == 4 && SDL_strcmp(argv[1], "--platform") == 0;
+    if (platform && !desktop_preferences_endpoint_valid(argv[2])) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Invalid HTTPS service base");
+        return 1;
+    }
     if (argc == 4 && SDL_strcmp(argv[1], "--platform-preflight") == 0) {
         if (desktop_network_preflight(argv[2], argv[3])) return 0;
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Platform preflight: %s", SDL_GetError());
@@ -3213,7 +3251,10 @@ restart_board:
     };
     desktop_network_t *network = NULL;
 #if XIAOTAI_DESKTOP_THING_CONNECT
-    if (platform && texture) {
+    if (desktop_tirtc_restart_required() && !headless && !startup) {
+        ui.page = PAGE_NETWORK;
+        set_notice(&ui, "音视频未能停止，请完全退出并重开应用", 12000);
+    } else if (platform && texture) {
         SDL_strlcpy(ui.sdk_path, argv[3], sizeof(ui.sdk_path));
         ui.sdk_found = true;
         desktop_preferences_set_endpoint(&prefs.current, argv[2]);
@@ -3227,7 +3268,7 @@ restart_board:
 #endif
     bool success = texture && gfx && text &&
         SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST) &&
-        (!platform || network);
+        (!platform || network || ui.page == PAGE_NETWORK);
     if (success) {
         if (replay) {
             success = ui_replay(&aquarium, renderer, texture, gfx, text);
@@ -3257,6 +3298,6 @@ restart_board:
     if (renderer) SDL_DestroyRenderer(renderer);
     if (window) SDL_DestroyWindow(window);
     SDL_Quit();
-    if (success && ui.console.restart) { platform=false; goto restart_board; }
+    if (success && ui.console.restart) goto restart_board;
     return success ? 0 : 1;
 }

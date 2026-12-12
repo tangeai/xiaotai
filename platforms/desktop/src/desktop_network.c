@@ -1,6 +1,7 @@
 #include "desktop_network.h"
 #include "desktop_ui_logic.h"
 #include "desktop_tirtc.h"
+#include "desktop_debug.h"
 
 #include <SDL3/SDL.h>
 #include <curl/curl.h>
@@ -88,6 +89,10 @@ static void publish_view(desktop_network_t *network, const desktop_thing_session
         view.code_remaining = session->binding.code_expiry - now;
     }
     SDL_LockMutex(network->lock);
+    // A cancelled offer or failed setup may never allocate an SDK stream.
+    if (view.owner == XIAOTAI_OWNER_NONE && !view.offer_generation &&
+        (network->view.owner != XIAOTAI_OWNER_NONE || network->view.offer_generation ||
+         view.call_generation != network->view.call_generation)) desktop_debug_end();
     network->view = view;
     SDL_UnlockMutex(network->lock);
 }
@@ -178,7 +183,8 @@ static int run_network(void *context)
                     if (xiaotai_room_action(&session->room, action, rooms[i].body) &&
                         action != XIAOTAI_ROOM_ACTION_TALK_STOP) session->room_error = true;
                 }
-                if (dial.id[0]) (void)desktop_thing_session_dial_media(session, &dial, now, video);
+                if (dial.id[0] && !desktop_thing_session_dial_media(session, &dial, now, video) &&
+                    session->core.runtime.owner == XIAOTAI_OWNER_NONE) desktop_debug_end();
                 if (has_intent) {
                     switch (intent) {
                     case DESKTOP_NETWORK_ACCEPT:
@@ -200,7 +206,8 @@ static int run_network(void *context)
                         xiaotai_device_core_hangup(&session->core, generation, now);
                         break;
                     case DESKTOP_NETWORK_AI_START:
-                        (void)desktop_thing_session_ai_start(session, now);
+                        if (desktop_thing_session_ai_start(session, now) != XIAOTAI_AI_REJECT_NONE &&
+                            session->core.runtime.owner == XIAOTAI_OWNER_NONE) desktop_debug_end();
                         break;
                     case DESKTOP_NETWORK_AI_STOP:
                         desktop_thing_session_ai_stop(session,
@@ -225,7 +232,8 @@ static int run_network(void *context)
             reconnect = !stopping && !network_stopping(network) && !storage_blocked;
             if (reconnect || storage_blocked) failed(network, session->error, reconnect, false);
             desktop_thing_session_close(session, (uint32_t)SDL_GetTicks());
-            reconnect = reconnect && wait_for_retry(network, retry_delay);
+            desktop_debug_end();
+            reconnect = reconnect && !desktop_tirtc_restart_required() && wait_for_retry(network, retry_delay);
             if (retry_delay < 16000) retry_delay *= 2;
         } while (reconnect);
         OPENSSL_cleanse(session, sizeof(*session));
@@ -246,7 +254,7 @@ desktop_network_t *desktop_network_open(const char *endpoint, const char *librar
 #if !defined(_WIN32)
     signal(SIGPIPE, SIG_IGN);
 #endif
-    if (!endpoint || !*endpoint || !library || !*library) return NULL;
+    if (desktop_tirtc_restart_required() || !endpoint || !*endpoint || !library || !*library) return NULL;
     desktop_network_t *network = SDL_calloc(1, sizeof(*network));
     if (!network) return NULL;
     SDL_strlcpy(network->endpoint, endpoint, sizeof(network->endpoint));

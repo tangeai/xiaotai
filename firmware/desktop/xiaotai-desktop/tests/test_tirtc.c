@@ -293,6 +293,8 @@ static void test_lifecycle_and_subscription(void)
     session.rtc_ready = false;
     desktop_tirtc_poll(rtc, &session, 8);
     assert(!session.rtc_ready);
+    char capture[128];
+    assert(strstr(desktop_debug_command("audio-capture", "arm", false, false, capture, sizeof(capture)), "armed=1"));
     prepare_call(&session, rtc, 9);
     assert(connect_scope != old_scope);
     sdk_connected(0, connection, old_scope);
@@ -305,6 +307,8 @@ static void test_lifecycle_and_subscription(void)
     assert(session.core.runtime.state == XIAOTAI_STATE_CALL_ENDING && disconnects == 2);
     desktop_tirtc_poll(rtc, &session, 12);
     assert(session.core.runtime.state == XIAOTAI_STATE_WAITING);
+    assert(strstr(desktop_debug_command("audio-capture", "status", false, false, capture, sizeof(capture)), "armed=0"));
+    desktop_debug_command("audio-capture", "clear", false, false, capture, sizeof(capture));
 
     for (unsigned i = 0; i <= SESSION_EVENTS; ++i)
         sdk_event(TIRTC_EVENT_SYS_STARTED, NULL, 0);
@@ -934,10 +938,25 @@ static void test_voice_channels(void)
     desktop_tirtc_destroy(rtc);
 }
 
+static int refuse_stop(void) { return -1; }
+
+static void test_process_restart_gate(void)
+{
+    desktop_tirtc_t *rtc = desktop_tirtc_create(NULL);
+    assert(!desktop_tirtc_restart_required());
+    assert(open_library_session(rtc, "simulated", &identity));
+    rtc->stop = refuse_stop;
+    close_library_session(rtc);
+    assert(desktop_tirtc_restart_required() && rtc->keep_library);
+    assert(!open_library_session(rtc, "simulated", &identity));
+    desktop_tirtc_destroy(rtc);
+}
+
 void test_tirtc(void)
 {
     test_lifecycle_and_subscription();
     test_media_during_slow_http();
     test_ai_voice_session_and_drain();
     test_voice_channels();
+    test_process_restart_gate();
 }

@@ -90,7 +90,7 @@ static bool ui_replay(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture 
     CHECK(!pointer_action(&ui, false, 288, 154));
     const desktop_preferences_t old = store.current;
     SDL_strlcpy(ui.endpoint_draft, "https://test.invalid", sizeof(ui.endpoint_draft));
-    save_endpoint(&ui, &store);
+    CHECK(!save_endpoint(&ui, &store));
     CHECK(store.save_status == DESKTOP_PREF_SAVE_FAILED && !strcmp(old.endpoint, store.current.endpoint));
     CHECK(strstr(ui.notice, "保存失败"));
     ui.notice[0] = 0;
@@ -134,6 +134,10 @@ static bool ui_replay(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture 
     CHECK(hit_test(&ui, 150, 190) == ACT_NONE);
     net.call = XIAOTAI_STATE_WAITING;
     DRAW(PAGE_HOME_CLOCK);
+    store.current.endpoint[0] = 0;
+    DRAW(PAGE_HOME_FACE);
+    CHECK(hit_test(&ui, 150, 185) == ACT_OPEN_NETWORK);
+    store.current = old;
     DRAW(PAGE_SETTINGS);
     DRAW(PAGE_RESET_CONFIRM);
     DRAW(PAGE_NETWORK);

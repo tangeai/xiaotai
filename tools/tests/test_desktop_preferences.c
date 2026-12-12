@@ -153,6 +153,16 @@ int main(void)
     assert(store.current.volume == 7 && store.current.mic_sensitivity == 4 &&
            strcmp(store.current.endpoint, DESKTOP_DEFAULT_ENDPOINT) == 0);
 
+    static const char legacy[] = "version=1\nvolume=2\nmic_sensitivity=3\nspeaker_muted=1\n"
+        "mic_muted=1\nauto_sleep_index=1\nresponse_tone=0\nemoji_index=0\nendpoint=https://old.invalid/?x=1\n";
+    assert(SDL_SaveFile(store.path, legacy, sizeof(legacy) - 1));
+    assert(desktop_preferences_store_load(&store));
+    assert(store.current.mic_muted && store.current.speaker_muted && store.current.volume == 2);
+    assert(!store.current.endpoint[0] && !desktop_preferences_store_save(&store));
+    assert(desktop_preferences_set_endpoint(&store.current, "https://new.invalid"));
+    assert(desktop_preferences_store_save(&store) && desktop_preferences_store_load(&store));
+    assert(store.current.mic_muted && !strcmp(store.current.endpoint, "https://new.invalid"));
+
     static const char corrupt[] = "version=1\nvolume=99\nmic_sensitivity=4\n";
     assert(SDL_SaveFile(store.path, corrupt, sizeof(corrupt) - 1));
     assert(!desktop_preferences_store_load(&store));

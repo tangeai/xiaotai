@@ -610,7 +610,6 @@ static bool set_string(desktop_tirtc_t *rtc, TIRTCOPTION option, const char *val
 
 static void stop_audio(desktop_tirtc_t *rtc)
 {
-    if (rtc->input || rtc->output) desktop_debug_end();
 #if XIAOTAI_MAC_VIDEO
     if (rtc->video_on) {
         SDL_LockMutex(rtc->mutex);
@@ -678,6 +677,7 @@ static void close_library_session(void *context)
     memset(rtc->viewers,0,sizeof(rtc->viewers));
 #endif
     rtc->mode = RTC_MODE_NONE;
+    desktop_debug_end();
     rtc->generation = 0;
     rtc->ticket = 0;
     rtc->event_head = rtc->event_count = rtc->downlink.head = rtc->downlink.count = 0;
@@ -687,6 +687,14 @@ static void close_library_session(void *context)
     desktop_ai_audio_reset(&rtc->ai_downlink);
     rtc->overflow = false;
     SDL_UnlockMutex(rtc->mutex);
+}
+
+bool desktop_tirtc_restart_required(void)
+{
+    SDL_LockSpinlock(&callback_gate);
+    const bool required = sdk_quarantined;
+    SDL_UnlockSpinlock(&callback_gate);
+    return required;
 }
 
 static bool open_library_session(void *context, const char *endpoint, const desktop_thing_identity_t *identity)
@@ -748,6 +756,7 @@ static bool await_device(void *context, uint32_t generation)
         rtc->channel = XIAOTAI_MEDIA_MODE_DEVICE_CALL;
         xiaotai_media_contract_get(rtc->channel, &rtc->media);
         rtc->generation = generation;
+        desktop_debug_begin(generation);
         rtc->wide = desktop_debug_wide();
         rtc->wide_local = rtc->wide_peer = false;
         rtc->waiting_peer = true;
@@ -788,6 +797,7 @@ static bool connect_voice(void *context, uint32_t generation, const char *peer, 
         xiaotai_media_contract_get(channel, &rtc->media);
         rtc->mode = RTC_MODE_CALL;
         rtc->generation = generation;
+        desktop_debug_begin(generation);
         rtc->ticket = ticket = ++last_ticket;
         SDL_strlcpy(rtc->pending_peer, peer, sizeof(rtc->pending_peer));
         SDL_strlcpy(rtc->pending_token, token, sizeof(rtc->pending_token));
@@ -798,6 +808,7 @@ static bool connect_voice(void *context, uint32_t generation, const char *peer, 
     SDL_LockMutex(rtc->mutex);
     if (rtc->generation == generation) {
         rtc->mode = RTC_MODE_NONE;
+        desktop_debug_finish(rtc->generation);
         rtc->generation = 0;
         rtc->ticket = 0;
         OPENSSL_cleanse(rtc->pending_peer, sizeof(rtc->pending_peer));
@@ -863,6 +874,7 @@ static bool connect_ai_whip(void *context, uint32_t generation, const char *peer
     if (available) {
         rtc->mode = RTC_MODE_AI;
         rtc->generation = generation;
+        desktop_debug_begin(generation);
         rtc->ticket = ticket = ++last_ticket;
         rtc->ai_tx_frames = rtc->ai_rx_frames = rtc->ai_played_frames = 0;
         rtc->ai_uplink_enabled = false;
@@ -878,6 +890,7 @@ static bool connect_ai_whip(void *context, uint32_t generation, const char *peer
     SDL_LockMutex(rtc->mutex);
     if (rtc->generation == generation) {
         rtc->mode = RTC_MODE_NONE;
+        desktop_debug_finish(rtc->generation);
         rtc->generation = 0;
         rtc->ticket = 0;
         OPENSSL_cleanse(rtc->pending_peer, sizeof(rtc->pending_peer));
@@ -1019,13 +1032,18 @@ static void ai_close(void *context, uint32_t generation, bool immediate)
     SDL_LockMutex(rtc->mutex);
     const bool matches = rtc->mode == RTC_MODE_AI && rtc->generation == generation;
     const tirtc_conn_t conn = matches ? rtc->connection : NULL;
+    if (!matches) {
+        SDL_UnlockMutex(rtc->mutex);
+        return;
+    }
     rtc->ai_uplink_enabled = false;
-    if (matches) rtc->connection=NULL;
-    if (matches && immediate) {
+    rtc->connection = NULL;
+    if (immediate) {
         rtc->connection = rtc->pending_connection = NULL;
         rtc->waiting_peer = false;
         rtc->mode = RTC_MODE_NONE;
         rtc->ticket = 0;
+        desktop_debug_finish(rtc->generation);
         rtc->generation = 0;
         rtc->ai_audio_subscribed = false;
         OPENSSL_cleanse(rtc->pending_peer, sizeof(rtc->pending_peer));
@@ -1035,7 +1053,7 @@ static void ai_close(void *context, uint32_t generation, bool immediate)
     SDL_UnlockMutex(rtc->mutex);
     if (immediate) stop_audio(rtc);
     if (conn) rtc->disconnect(conn);
-    if (!immediate && matches) {
+    if (!immediate) {
         enqueue((sdk_event_t){.kind = SDK_CLOSED, .generation = generation, .mode = RTC_MODE_AI});
     }
     SDL_Log("AI session generation=%u close immediate=%d tx=%u rx=%u played=%u",
@@ -1046,19 +1064,21 @@ static void close_call(void *context, uint32_t generation)
 {
     desktop_tirtc_t *rtc = context;
     SDL_LockMutex(rtc->mutex);
-    const bool room = rtc->mode == RTC_MODE_CALL && rtc->channel == XIAOTAI_MEDIA_MODE_ROOM;
-    const tirtc_conn_t connection = (rtc->mode == RTC_MODE_CALL && rtc->generation == generation) ?
-                                    rtc->connection : NULL;
-    if (rtc->mode == RTC_MODE_CALL && rtc->generation == generation) {
-        rtc->downlink.count = 0;
-        rtc->ticket = 0;
-        rtc->generation = 0;
-        rtc->connection = rtc->pending_connection = NULL;
-        rtc->waiting_peer = false;
-        rtc->mode = RTC_MODE_NONE;
-        OPENSSL_cleanse(rtc->pending_peer, sizeof(rtc->pending_peer));
-        OPENSSL_cleanse(rtc->pending_token, sizeof(rtc->pending_token));
+    if (rtc->mode != RTC_MODE_CALL || rtc->generation != generation) {
+        SDL_UnlockMutex(rtc->mutex);
+        return;
     }
+    const bool room = rtc->channel == XIAOTAI_MEDIA_MODE_ROOM;
+    const tirtc_conn_t connection = rtc->connection;
+    rtc->downlink.count = 0;
+    rtc->ticket = 0;
+    desktop_debug_finish(rtc->generation);
+    rtc->generation = 0;
+    rtc->connection = rtc->pending_connection = NULL;
+    rtc->waiting_peer = false;
+    rtc->mode = RTC_MODE_NONE;
+    OPENSSL_cleanse(rtc->pending_peer, sizeof(rtc->pending_peer));
+    OPENSSL_cleanse(rtc->pending_token, sizeof(rtc->pending_token));
     SDL_UnlockMutex(rtc->mutex);
     stop_audio(rtc);
     if (connection && !room) {
@@ -1647,6 +1667,7 @@ static void poll_watch(desktop_tirtc_t *rtc, desktop_thing_session_t *s, uint32_
         rtc->channel=XIAOTAI_MEDIA_MODE_STREAM;
         rtc->media=rtc->live;
         rtc->generation=core->runtime.generation;
+        desktop_debug_begin(rtc->generation);
         rtc->video_paused=rtc->force_video_key=false;
         rtc->voice_rx=rtc->voice_rejected=rtc->played_frames=rtc->sent_frames=0;
         active=true;
@@ -1662,6 +1683,7 @@ static void poll_watch(desktop_tirtc_t *rtc, desktop_thing_session_t *s, uint32_
         if (!first) {
             xiaotai_runtime_finish(&core->runtime,rtc->generation);
             rtc->mode=RTC_MODE_NONE;
+            desktop_debug_finish(rtc->generation);
             rtc->generation=0;
         }
     }
@@ -1855,6 +1877,7 @@ void desktop_tirtc_poll(desktop_tirtc_t *rtc, desktop_thing_session_t *session, 
                     rtc->connection = NULL;
                     rtc->mode = RTC_MODE_NONE;
                     rtc->ticket = 0;
+                    desktop_debug_finish(rtc->generation);
                     rtc->generation = rtc->downlink.head = rtc->downlink.count = 0;
                     SDL_UnlockMutex(rtc->mutex);
                     stop_audio(rtc);

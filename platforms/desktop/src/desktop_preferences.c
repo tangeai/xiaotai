@@ -69,6 +69,7 @@ static bool decode_preferences(const char *text, desktop_preferences_t *out)
     if (!text || !out) return false;
     desktop_preferences_t candidate;
     desktop_preferences_defaults(&candidate);
+    bool migrate_endpoint = false;
     bool saw_version = false, saw_volume = false, saw_sens = false;
     bool saw_spk = false, saw_mic = false, saw_sleep = false, saw_tone = false, saw_ep = false;
     const char *cursor = text;
@@ -114,8 +115,10 @@ static bool decode_preferences(const char *text, desktop_preferences_t *out)
                 if (*val && !xiaotai_ntp_server_valid(val)) return false;
                 SDL_strlcpy(candidate.ntp, val, sizeof(candidate.ntp));
             } else if (strcmp(key, "endpoint") == 0) {
-                if (!desktop_preferences_endpoint_valid(val)) return false;
-                SDL_strlcpy(candidate.endpoint, val, sizeof(candidate.endpoint));
+                // An old URL may contain sensitive query parameters. Keep audio
+                // preferences but do not connect to it or a different default.
+                if (!desktop_preferences_endpoint_valid(val)) migrate_endpoint = true;
+                else SDL_strlcpy(candidate.endpoint, val, sizeof(candidate.endpoint));
                 saw_ep = true;
             } else {
                 return false;
@@ -128,6 +131,7 @@ static bool decode_preferences(const char *text, desktop_preferences_t *out)
         !saw_sleep || !saw_tone || !saw_ep || !desktop_preferences_valid(&candidate)) {
         return false;
     }
+    if (migrate_endpoint) candidate.endpoint[0] = 0;
     *out = candidate;
     return true;
 }
