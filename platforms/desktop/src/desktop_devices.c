@@ -217,7 +217,14 @@ void desktop_devices_update(desktop_devices_t *devices)
     if (devices->capture) {
         Sint16 samples[320];
         const int bytes = SDL_GetAudioStreamData(devices->capture, samples, sizeof(samples));
-        if (bytes > 0) devices->captured_bytes += (Uint64)bytes;
+        if (bytes > 0) {
+            devices->captured_bytes += (Uint64)bytes;
+            unsigned magnitude = 0;
+            int count = bytes / (int)sizeof(samples[0]);
+            for (int i=0; i<count; ++i)
+                magnitude += (unsigned)(samples[i]<0 ? -samples[i] : samples[i]);
+            if (count >= 80 && magnitude > (unsigned)count * 900U) devices->last_sound_ms = now;
+        }
         else if (bytes < 0) {
             close_audio(&devices->capture);
             refresh_audio(devices, DESKTOP_MICROPHONE, false);

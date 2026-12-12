@@ -12,6 +12,12 @@
 typedef struct {
     xiaotai_device_call_port_t call;
     xiaotai_device_ai_port_t ai;
+    bool (*await_device)(void *, uint32_t);
+    bool (*connect_whip)(void *, uint32_t, const char *, const char *, bool room);
+    bool (*room_connected)(void *);
+    int (*room_send)(void *, uint32_t, const void *, uint32_t);
+    void (*room_uplink)(void *, bool);
+    void (*reject_voip)(void *, const char *);
     bool (*open)(void *context, const char *endpoint, const desktop_thing_identity_t *identity);
     void (*close)(void *context);
     void (*set_audio_settings)(void *context, const desktop_audio_settings_t *settings);
@@ -36,6 +42,15 @@ typedef struct {
     xiaotai_device_core_t core;
     xiaotai_device_ai_t ai;
     xiaotai_contacts_t contacts;
+    xiaotai_room_t room;
+    uint32_t now_ms;
+    unsigned watch_count, watch_denied;
+    unsigned wx_trace;
+    int wx_result;
+    bool room_error, dial_error;
+    char *voip_reject;
+    char cancelled_voip[XIAOTAI_CALL_ROOM_ID_SIZE];
+    uint32_t cancelled_until;
     desktop_audio_settings_t audio_settings;
     desktop_thing_report_t report;
     char authorization[2048];
@@ -62,6 +77,8 @@ void desktop_thing_session_audio_settings(desktop_thing_session_t *session,
 bool desktop_thing_session_refresh_contacts(desktop_thing_session_t *session);
 xiaotai_ai_reject_t desktop_thing_session_ai_start(desktop_thing_session_t *session, uint32_t now_ms);
 void desktop_thing_session_ai_stop(desktop_thing_session_t *session, uint32_t generation, uint32_t now_ms);
+bool desktop_thing_session_dial(desktop_thing_session_t *s, const xiaotai_contact_t *contact, uint32_t now);
+bool desktop_thing_session_dial_media(desktop_thing_session_t *s, const xiaotai_contact_t *contact, uint32_t now, bool video);
 void desktop_thing_session_close(desktop_thing_session_t *session, uint32_t now_ms);
 
 #endif

@@ -74,6 +74,7 @@ if(XIAOTAI_DESKTOP_THING_CONNECT)
         "${product}/src/xiaotai_device_binding.c"
         "${product}/src/xiaotai_device_core.c"
         "${product}/src/xiaotai_media_contract.c"
+        "${product}/src/xiaotai_room.c"
         "${product}/src/xiaotai_runtime.c"
         "${product}/src/xiaotai_signal.c")
     if(APPLE)
@@ -145,7 +146,19 @@ if(WIN32 AND NOT CMAKE_CROSSCOMPILING)
             "$<TARGET_FILE_DIR:xiaotai-desktop>")
 endif()
 
+set(prompt_header "${CMAKE_CURRENT_BINARY_DIR}/desktop_prompts.h")
+file(WRITE "${prompt_header}" "#include <stdint.h>\n")
+foreach(voice IN ITEMS female male)
+    set(wav "${product}/assets/audio/prompts/ai_ack_${voice}_8k.wav")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${wav}")
+    file(READ "${wav}" pcm HEX)
+    string(REGEX REPLACE "(..)" "0x\\1," data "${pcm}")
+    file(APPEND "${prompt_header}" "static const uint8_t ack_${voice}[] = {\n${data}\n};\n")
+endforeach()
+
 enable_testing()
+add_test(NAME desktop_prompt_test COMMAND xiaotai-desktop --prompt-test)
+set_tests_properties(desktop_prompt_test PROPERTIES ENVIRONMENT "SDL_AUDIO_DRIVER=dummy")
 add_test(NAME desktop_aquarium_smoke COMMAND xiaotai-desktop --smoke-test)
 add_test(NAME desktop_aquarium_save COMMAND xiaotai-desktop --save-test)
 add_test(NAME desktop_aquarium_restart
@@ -154,16 +167,19 @@ add_test(NAME desktop_aquarium_restart
 
 if(XIAOTAI_DESKTOP_THING_CONNECT)
     add_executable(desktop_thing_test tests/test_thing_session.c tests/test_tirtc.c
+        "${desktop}/src/desktop_ui_logic.c"
         "${desktop}/src/desktop_thing_session.c"
         "${desktop}/src/desktop_network.c"
         "${product}/src/xiaotai_ai_protocol.c"
         "${product}/src/xiaotai_ai_view.c"
+        "${product}/src/xiaotai_call_protocol.c"
         "${product}/src/xiaotai_call_state.c"
         "${product}/src/xiaotai_contacts.c"
         "${product}/src/xiaotai_device_ai.c"
         "${product}/src/xiaotai_device_binding.c"
         "${product}/src/xiaotai_device_core.c"
         "${product}/src/xiaotai_media_contract.c"
+        "${product}/src/xiaotai_room.c"
         "${product}/src/xiaotai_runtime.c"
         "${product}/src/xiaotai_signal.c")
     target_compile_features(desktop_thing_test PRIVATE c_std_11)
@@ -172,6 +188,43 @@ if(XIAOTAI_DESKTOP_THING_CONNECT)
         "${repo}/platforms/esp-idf/third_party/tirtc/esp32s3/include")
     target_link_libraries(desktop_thing_test PRIVATE SDL3::SDL3 CURL::libcurl OpenSSL::Crypto
         "${cjson_library}" "${mosquitto_library}" "${opus_library}")
+    if(APPLE)
+        enable_language(CXX)
+        add_library(desktop_video STATIC "${desktop}/src/desktop_video.m")
+        target_include_directories(desktop_video PUBLIC "${desktop}/include")
+        target_compile_options(desktop_video PRIVATE -fobjc-arc)
+        target_link_libraries(desktop_video PUBLIC SDL3::SDL3 "-framework Foundation"
+            "-framework AVFoundation" "-framework VideoToolbox" "-framework CoreMedia"
+            "-framework CoreGraphics" "-framework CoreVideo" "-framework ImageIO")
+        add_executable(desktop_video_test tests/test_video.m)
+        target_compile_options(desktop_video_test PRIVATE -fobjc-arc)
+        target_link_libraries(desktop_video_test PRIVATE desktop_video)
+        add_test(NAME desktop_video_test COMMAND desktop_video_test)
+        foreach(target xiaotai-desktop desktop_thing_test)
+            target_compile_definitions(${target} PRIVATE XIAOTAI_MAC_VIDEO=1)
+            target_link_libraries(${target} PRIVATE desktop_video)
+        endforeach()
+        set(apm_root "${repo}/.local/desktop-webrtc/native" CACHE PATH "Static WebRTC APM prefix")
+        set(ENV{PKG_CONFIG_PATH} "${apm_root}/lib/pkgconfig:$ENV{PKG_CONFIG_PATH}")
+        find_package(PkgConfig REQUIRED)
+        pkg_check_modules(APM REQUIRED IMPORTED_TARGET webrtc-audio-processing-1=1.3)
+        install(DIRECTORY "${apm_root}/share/licenses/" DESTINATION licenses)
+        add_library(desktop_aec STATIC "${desktop}/src/desktop_aec.cc")
+        target_compile_features(desktop_aec PRIVATE cxx_std_17)
+        target_link_libraries(desktop_aec PRIVATE PkgConfig::APM)
+        add_executable(desktop_aec_test tests/test_desktop_aec.c)
+        target_include_directories(desktop_aec_test PRIVATE "${desktop}/src")
+        add_test(NAME desktop_aec_test COMMAND desktop_aec_test)
+        foreach(target xiaotai-desktop desktop_thing_test desktop_aec_test)
+            target_link_libraries(${target} PRIVATE desktop_aec)
+        endforeach()
+    endif()
+    add_executable(desktop_console_test tests/test_console.c "${product}/src/xiaotai_contacts.c")
+    target_compile_definitions(desktop_console_test PRIVATE XIAOTAI_DESKTOP_THING_CONNECT=1)
+    target_include_directories(desktop_console_test PRIVATE "${desktop}/include" "${product}/include"
+        "${repo}/platforms/common/include" "${cjson_include}")
+    target_link_libraries(desktop_console_test PRIVATE SDL3::SDL3 "${cjson_library}")
+    add_test(NAME desktop_console_test COMMAND desktop_console_test)
     add_test(NAME desktop_thing_session_test COMMAND desktop_thing_test)
     add_test(NAME desktop_tirtc_test COMMAND desktop_thing_test --rtc)
 endif()

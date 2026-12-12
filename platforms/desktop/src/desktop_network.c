@@ -1,12 +1,26 @@
 #include "desktop_network.h"
+#include "desktop_ui_logic.h"
 #include "desktop_tirtc.h"
 
 #include <SDL3/SDL.h>
 #include <curl/curl.h>
 #include <mosquitto.h>
+#include <openssl/crypto.h>
+#if !defined(_WIN32)
+#include <signal.h>
+#endif
 #include <time.h>
 
+typedef struct {
+    xiaotai_room_action_t action;
+    char body[64];
+} room_intent_t;
+
 struct desktop_network {
+    room_intent_t room_queue[8];
+    unsigned room_count;
+    bool dial_video;
+    xiaotai_contact_t dial;
     SDL_Thread *thread;
     SDL_Mutex *lock;
     char endpoint[256], library[1024];
@@ -37,6 +51,14 @@ static void publish_view(desktop_network_t *network, const desktop_thing_session
         .ai_draining = session->ai.end_drain.pending || session->ai.remote_draining,
         .ai_reject = session->ai.last_reject,
         .ai_end_reason = session->ai.last_end_reason,
+        .watch_count=session->watch_count, .watch_denied=session->watch_denied,
+        .wx_trace = session->wx_trace, .wx_result = session->wx_result,
+#if XIAOTAI_MAC_VIDEO
+        .video = session->core.call.voip.video || !strcmp(session->core.call.device.type,"video"),
+#endif
+        .wechat = runtime->owner == XIAOTAI_OWNER_WECHAT_VOIP ||
+                  runtime->pending_incoming == XIAOTAI_OWNER_WECHAT_VOIP,
+        .room_error = session->room_error, .dial_error = session->dial_error,
         .contacts = session->contacts,
         .contacts_loaded = session->contacts_loaded,
         .contacts_loading = session->contacts_loading,
@@ -44,13 +66,22 @@ static void publish_view(desktop_network_t *network, const desktop_thing_session
     };
     SDL_strlcpy(view.device_id, session->identity.id, sizeof(view.device_id));
     SDL_strlcpy(view.ai_emotion, session->ai.view.emotion, sizeof(view.ai_emotion));
-    SDL_strlcpy(view.ai_caption, session->ai.view.caption, sizeof(view.ai_caption));
+    view.ai_view = session->ai.view;
     if (session->rtc.ai_stats) {
         session->rtc.ai_stats(session->rtc.call.context, &view.ai_tx_frames, &view.ai_rx_frames);
     }
     if (xiaotai_runtime_has_incoming(runtime)) {
         view.offer_generation = runtime->pending_generation;
-        SDL_strlcpy(view.caller, session->core.call.device.peer_id, sizeof(view.caller));
+    }
+    xiaotai_room_snapshot(&session->room, &view.room);
+    const char *id = view.wechat ? session->core.call.voip.outbound_openid : session->core.call.device.peer_id;
+    SDL_strlcpy(view.caller, view.wechat ? "微信联系人" : id, sizeof(view.caller));
+    for (size_t i = 0; i < view.contacts.count; ++i) {
+        const xiaotai_contact_t *c = &view.contacts.entries[i];
+        if ((c->type == XIAOTAI_CONTACT_VOIP) == view.wechat && !SDL_strcmp(c->id, id)) {
+            SDL_strlcpy(view.caller, c->name, sizeof(view.caller));
+            break;
+        }
     }
     if (view.binding == XIAOTAI_BINDING_WAITING_GRANT && session->binding.code_expiry > now) {
         SDL_strlcpy(view.code, session->binding.code, sizeof(view.code));
@@ -98,18 +129,18 @@ static int run_network(void *context)
     const bool curl_ready = curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK;
     const bool mqtt_ready = mosquitto_lib_init() == MOSQ_ERR_SUCCESS;
     desktop_tirtc_t *rtc = curl_ready && mqtt_ready ? desktop_tirtc_create(network->library) : NULL;
-    if (rtc) {
+    desktop_thing_session_t *session = rtc ? SDL_calloc(1, sizeof(*session)) : NULL;
+    if (rtc && session) {
         const desktop_thing_rtc_port_t port = desktop_tirtc_port(rtc);
-        desktop_thing_session_t session;
         unsigned retry_delay = 2000;
         uint32_t call_generation = 0, offer_generation = 0;
         desktop_thing_http_cancel_with(network_stopping, network);
         bool reconnect;
         do {
-            const bool opened = desktop_thing_session_open(&session, network->endpoint, &port);
+            const bool opened = desktop_thing_session_open(session, network->endpoint, &port);
             if (opened) {
-                session.core.runtime.generation = call_generation;
-                session.core.runtime.pending_generation = offer_generation;
+                session->core.runtime.generation = call_generation;
+                session->core.runtime.pending_generation = offer_generation;
             }
             bool stopping = false;
             while (opened) {
@@ -117,6 +148,14 @@ static int run_network(void *context)
                 stopping = network->stopping;
                 const bool capture = network->capture, playback = network->playback;
                 const desktop_audio_settings_t audio_cfg = network->audio_settings;
+                const bool video = network->dial_video;
+                const xiaotai_contact_t dial = network->dial;
+                network->dial = (xiaotai_contact_t){0};
+                room_intent_t rooms[SDL_arraysize(network->room_queue)];
+                const unsigned room_count = network->room_count;
+                SDL_memcpy(rooms, network->room_queue, sizeof(rooms));
+                SDL_memset(network->room_queue, 0, sizeof(rooms));
+                network->room_count = 0;
                 const bool has_intent = network->intent_pending;
                 const uint32_t generation = network->intent_generation;
                 const desktop_network_intent_t intent = network->intent;
@@ -127,53 +166,71 @@ static int run_network(void *context)
                 SDL_UnlockMutex(network->lock);
                 if (stopping) break;
                 const uint32_t now = (uint32_t)SDL_GetTicks(), wall = (uint32_t)time(NULL);
-                desktop_thing_session_audio_settings(&session, &audio_cfg);
-                xiaotai_device_core_audio(&session.core, capture, playback, now);
-                xiaotai_device_ai_audio(&session.ai, capture, playback, now);
+                desktop_thing_session_audio_settings(session, &audio_cfg);
+                xiaotai_device_core_audio(&session->core, capture, playback, now);
+                xiaotai_device_ai_audio(&session->ai, capture, playback, now);
+                session->now_ms = now;
+                for (unsigned i = 0; i < room_count; ++i) {
+                    const xiaotai_room_action_t action = rooms[i].action;
+                    if (action == XIAOTAI_ROOM_ACTION_SYNC || action == XIAOTAI_ROOM_ACTION_JOIN ||
+                        action == XIAOTAI_ROOM_ACTION_CREATE || action == XIAOTAI_ROOM_ACTION_LEAVE)
+                        session->room_error = false;
+                    if (xiaotai_room_action(&session->room, action, rooms[i].body) &&
+                        action != XIAOTAI_ROOM_ACTION_TALK_STOP) session->room_error = true;
+                }
+                if (dial.id[0]) (void)desktop_thing_session_dial_media(session, &dial, now, video);
                 if (has_intent) {
                     switch (intent) {
                     case DESKTOP_NETWORK_ACCEPT:
-                        if (session.core.runtime.owner == XIAOTAI_OWNER_AI)
-                            desktop_thing_session_ai_stop(&session, session.core.runtime.generation, now);
-                        xiaotai_device_core_accept(&session.core, generation, now);
+                        if (!xiaotai_runtime_has_incoming(&session->core.runtime) ||
+                            generation != session->core.runtime.pending_generation || !capture || !playback) break;
+                        if (session->room.foreground)
+                            xiaotai_room_action(&session->room, XIAOTAI_ROOM_ACTION_END, NULL);
+                        if (session->core.runtime.owner == XIAOTAI_OWNER_AI)
+                            desktop_thing_session_ai_stop(session, session->core.runtime.generation, now);
+                        xiaotai_device_core_accept(&session->core, generation, now);
                         break;
                     case DESKTOP_NETWORK_REJECT:
-                        xiaotai_device_core_reject(&session.core, generation);
+                        xiaotai_device_core_reject(&session->core, generation);
                         break;
                     case DESKTOP_NETWORK_HANGUP:
-                        xiaotai_device_core_hangup(&session.core, generation, now);
+                        xiaotai_device_core_hangup(&session->core, generation, now);
                         break;
                     case DESKTOP_NETWORK_AI_START:
-                        (void)desktop_thing_session_ai_start(&session, now);
+                        (void)desktop_thing_session_ai_start(session, now);
                         break;
                     case DESKTOP_NETWORK_AI_STOP:
-                        desktop_thing_session_ai_stop(&session,
-                            generation ? generation : session.core.runtime.generation, now);
+                        desktop_thing_session_ai_stop(session,
+                            generation ? generation : session->core.runtime.generation, now);
                         break;
                     case DESKTOP_NETWORK_REFRESH_CONTACTS:
-                        (void)desktop_thing_session_refresh_contacts(&session);
+                        (void)desktop_thing_session_refresh_contacts(session);
                         break;
                     }
                 }
-                if (pairing != DESKTOP_PAIRING_NONE) desktop_thing_session_pairing(&session, pairing, now);
-                desktop_tirtc_poll(rtc, &session, now);
-                desktop_thing_session_poll(&session, now, wall);
-                if (session.binding.state == XIAOTAI_BINDING_FAILED) break;
-                publish_view(network, &session, wall);
-                if (session.binding.state == XIAOTAI_BINDING_ONLINE) retry_delay = 2000;
+                if (pairing != DESKTOP_PAIRING_NONE) desktop_thing_session_pairing(session, pairing, now);
+                desktop_tirtc_poll(rtc, session, now);
+                desktop_thing_session_poll(session, now, wall);
+                if (session->binding.state == XIAOTAI_BINDING_FAILED) break;
+                publish_view(network, session, wall);
+                if (session->binding.state == XIAOTAI_BINDING_ONLINE) retry_delay = 2000;
                 SDL_Delay(5);
             }
-            call_generation = session.core.runtime.generation;
-            offer_generation = session.core.runtime.pending_generation;
-            const bool storage_blocked = !opened && session.error == DESKTOP_BINDING_STORAGE;
+            call_generation = session->core.runtime.generation;
+            offer_generation = session->core.runtime.pending_generation;
+            const bool storage_blocked = !opened && session->error == DESKTOP_BINDING_STORAGE;
             reconnect = !stopping && !network_stopping(network) && !storage_blocked;
-            if (reconnect || storage_blocked) failed(network, session.error, reconnect, false);
-            desktop_thing_session_close(&session, (uint32_t)SDL_GetTicks());
+            if (reconnect || storage_blocked) failed(network, session->error, reconnect, false);
+            desktop_thing_session_close(session, (uint32_t)SDL_GetTicks());
             reconnect = reconnect && wait_for_retry(network, retry_delay);
             if (retry_delay < 16000) retry_delay *= 2;
         } while (reconnect);
+        OPENSSL_cleanse(session, sizeof(*session));
+        SDL_free(session);
         desktop_tirtc_destroy(rtc);
     } else {
+        if (session) SDL_free(session);
+        if (rtc) desktop_tirtc_destroy(rtc);
         failed(network, DESKTOP_BINDING_NO_ERROR, false, curl_ready && mqtt_ready);
     }
     if (mqtt_ready) mosquitto_lib_cleanup();
@@ -183,6 +240,9 @@ static int run_network(void *context)
 
 desktop_network_t *desktop_network_open(const char *endpoint, const char *library)
 {
+#if !defined(_WIN32)
+    signal(SIGPIPE, SIG_IGN);
+#endif
     if (!endpoint || !*endpoint || !library || !*library) return NULL;
     desktop_network_t *network = SDL_calloc(1, sizeof(*network));
     if (!network) return NULL;
@@ -205,6 +265,9 @@ bool desktop_network_find_sdk(char *out, size_t capacity)
 
 bool desktop_network_preflight(const char *endpoint, const char *library)
 {
+#if !defined(_WIN32)
+    signal(SIGPIPE, SIG_IGN);
+#endif
     if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) return SDL_SetError("HTTP initialization failed");
     desktop_thing_services_t services;
     bool verified = desktop_thing_discover(endpoint, &services);
@@ -260,6 +323,56 @@ void desktop_network_intent(desktop_network_t *network, desktop_network_intent_t
 {
     if (!network || !generation) return;
     desktop_network_action(network, intent, generation);
+}
+
+bool desktop_network_dial(desktop_network_t *network, const xiaotai_contact_t *contact)
+{
+    return desktop_network_dial_media(network, contact, false);
+}
+
+bool desktop_network_dial_media(desktop_network_t *network, const xiaotai_contact_t *contact, bool video)
+{
+#if !XIAOTAI_MAC_VIDEO
+    if (video) return false;
+#endif
+    if (video && (!contact || (contact->type != XIAOTAI_CONTACT_VOIP &&
+                              (contact->type != XIAOTAI_CONTACT_DEVICE || !contact->online)))) return false;
+    if (!network || !contact || !contact->id[0]) return false;
+    SDL_LockMutex(network->lock);
+    const desktop_network_view_t *v = &network->view;
+    bool ok = v->binding == XIAOTAI_BINDING_ONLINE && v->audio_available && v->rtc_ready &&
+              v->mqtt_ready && v->owner == XIAOTAI_OWNER_NONE && !v->offer_generation &&
+              !network->dial.id[0] && (contact->type == XIAOTAI_CONTACT_DEVICE || contact->model_id[0]);
+    if (ok) { network->dial = *contact; network->dial_video = video; }
+    SDL_UnlockMutex(network->lock);
+    return ok;
+}
+
+bool desktop_network_room(desktop_network_t *network, xiaotai_room_action_t action,
+                          const char *code, const char *password)
+{
+    if (!network || action < XIAOTAI_ROOM_ACTION_CREATE || action > XIAOTAI_ROOM_ACTION_END ||
+        !desktop_ui_room_valid(action == XIAOTAI_ROOM_ACTION_JOIN, code, password)) return false;
+    room_intent_t intent = {.action = action};
+    if (action == XIAOTAI_ROOM_ACTION_JOIN) {
+        SDL_snprintf(intent.body, sizeof(intent.body), "{\"room_code\":\"%s\",\"password\":\"%s\"}",
+                     code, password ? password : "");
+    } else if (action == XIAOTAI_ROOM_ACTION_CREATE) {
+        SDL_snprintf(intent.body, sizeof(intent.body), "{\"password\":\"%s\"}", password ? password : "");
+    }
+    SDL_LockMutex(network->lock);
+    const bool stop = action == XIAOTAI_ROOM_ACTION_TALK_STOP || action == XIAOTAI_ROOM_ACTION_END;
+    const desktop_network_view_t *v = &network->view;
+    bool ok = stop || (v->binding == XIAOTAI_BINDING_ONLINE && v->mqtt_ready && v->rtc_ready &&
+                       (v->owner == XIAOTAI_OWNER_NONE || v->owner == XIAOTAI_OWNER_ROOM) &&
+                       (action != XIAOTAI_ROOM_ACTION_TALK_START || v->room.joined));
+    if (network->room_count == SDL_arraysize(network->room_queue)) {
+        if (stop) --network->room_count;
+        else ok = false;
+    }
+    if (ok) network->room_queue[network->room_count++] = intent;
+    SDL_UnlockMutex(network->lock);
+    return ok;
 }
 
 void desktop_network_pairing(desktop_network_t *network, desktop_pairing_action_t action)

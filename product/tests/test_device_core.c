@@ -107,4 +107,70 @@ int main(void)
     assert(fixture.ended == 2 && core.runtime.state == XIAOTAI_STATE_CALL_ENDING);
     xiaotai_device_core_tick(&core, 10000); /* Close callback lost. */
     assert(core.runtime.owner == XIAOTAI_OWNER_NONE && fixture.ended == 2);
+
+    xiaotai_device_core_audio(&core, true, true, 10001);
+    assert(xiaotai_device_core_dial(&core, false, "board-device", 10002));
+    fixture.generation = core.runtime.generation;
+    assert(!xiaotai_device_core_dial(&core, true, "wx", 10003));
+    assert(!xiaotai_device_core_dial_result(&core, first, "stale", 10004));
+    assert(xiaotai_device_core_dial_result(&core, fixture.generation, "third", 10005));
+    assert(core.call.device.outbound && core.rtc_requested);
+    xiaotai_device_core_call_event(&core, fixture.generation, XIAOTAI_DEVICE_CALL_CLOSED, 10006);
+    assert(xiaotai_device_core_dial(&core, true, "wx", 10007));
+    fixture.generation = core.runtime.generation;
+    assert(xiaotai_device_core_dial_result(&core, fixture.generation, "wx-call", 10008));
+    xiaotai_signal_view_t wx = {.type = XIAOTAI_SIGNAL_VOIP_CALL_INCOMING,
+        .peer_id = "rtc-peer", .token = "token", .wx_room_id = "wx-room",
+        .wx_call_id = "wrong", .wx_user_openid = "wx", .wx_from = "self"};
+    assert(!xiaotai_device_core_voip(&core, "self", &wx, 10009));
+    assert(!core.rtc_requested);
+    wx.wx_call_id = "wx-call";
+    assert(xiaotai_device_core_voip(&core, "self", &wx, 10010));
+    assert(core.rtc_requested && fixture.connected == 3);
+    assert(!xiaotai_device_core_voip(&core, "self", &wx, 10011));
+    xiaotai_device_core_call_event(&core, fixture.generation, XIAOTAI_DEVICE_CALL_CLOSED, 10012);
+    assert(!xiaotai_device_core_voip(&core, "self", &wx, 10013));
+    wx.wx_call_id = "late-self";
+    assert(!xiaotai_device_core_voip(&core, "self", &wx, 10014));
+    assert(!xiaotai_runtime_has_incoming(&core.runtime));
+    wx.wx_from = "user";
+    wx.wx_call_id = "incoming";
+    assert(xiaotai_device_core_voip(&core, "self", &wx, 10014));
+    assert(core.runtime.pending_incoming == XIAOTAI_OWNER_WECHAT_VOIP);
+    fixture.generation++;
+    assert(xiaotai_device_core_accept(&core, core.runtime.pending_generation, 10015));
+    assert(fixture.connected == 4 && fixture.requested == 2);
+
+    xiaotai_signal_view_t ended = {.type = XIAOTAI_SIGNAL_CALL_ENDED, .wx_room_id = "another"};
+    xiaotai_device_core_signal(&core, &ended, 10016);
+    assert(core.runtime.state == XIAOTAI_STATE_CALL_CONNECTING);
+    ended.wx_room_id = "wx-room";
+    xiaotai_device_core_signal(&core, &ended, 10017);
+    assert(core.runtime.state == XIAOTAI_STATE_CALL_ENDING);
+    xiaotai_device_core_call_event(&core, fixture.generation, XIAOTAI_DEVICE_CALL_CLOSED, 10018);
+    assert(xiaotai_device_core_dial(&core, true, "wx", 10020));
+    fixture.generation = core.runtime.generation;
+    assert(xiaotai_device_core_dial_result(&core, fixture.generation, "cancelled", 10021));
+    xiaotai_device_core_hangup(&core, fixture.generation, 10022);
+    xiaotai_device_core_call_event(&core, fixture.generation, XIAOTAI_DEVICE_CALL_CLOSED, 10023);
+    wx.wx_call_id = "cancelled";
+    wx.wx_from = "";
+    assert(!xiaotai_device_core_voip(&core, "self", &wx, 10024));
+    assert(xiaotai_device_core_dial(&core, true, "wx", 10025));
+    fixture.generation = core.runtime.generation;
+    assert(xiaotai_device_core_dial_result(&core, fixture.generation, "timed-out", 10026));
+    xiaotai_device_core_tick(&core, 50000);
+    xiaotai_device_core_tick(&core, 53000);
+    wx.wx_call_id = "timed-out";
+    assert(!xiaotai_device_core_voip(&core, "self", &wx, 53001));
+    assert(xiaotai_runtime_home_allowed(&core.runtime));
+
+    assert(xiaotai_device_core_dial(&core, true, "wx", 53002));
+    fixture.generation = core.runtime.generation;
+    wx.wx_call_id = "early-whip";
+    wx.wx_from = "self";
+    assert(xiaotai_device_core_voip(&core, "self", &wx, 53003));
+    const unsigned notifications = fixture.notified;
+    xiaotai_device_core_hangup(&core, fixture.generation, 53004);
+    assert(fixture.notified == notifications + 1);
 }

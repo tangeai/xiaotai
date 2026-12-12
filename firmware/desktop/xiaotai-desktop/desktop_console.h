@@ -1,0 +1,181 @@
+#pragma once
+#include <SDL3/SDL.h>
+#include <stdio.h>
+#include <time.h>
+#ifndef _WIN32
+#include <poll.h>
+#include <unistd.h>
+#endif
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+
+typedef struct {
+    bool open, stdin_done, discard;
+    char line[192], pending[192], reply[320];
+    size_t used;
+    FILE *log;
+    int last_binding, last_owner, last_state, last_error;
+    unsigned last_flags, last_wx;
+    int last_wx_result;
+    Uint64 next_stats;
+} desktop_console_t;
+
+static bool console_log_open(desktop_console_t *c, const char *root)
+{
+    char dir[4096], file[4096], old[4096];
+    if (!root || !*root || SDL_snprintf(dir, sizeof(dir), "%s/logs", root) >= (int)sizeof(dir) ||
+        !SDL_CreateDirectory(dir) ||
+        SDL_snprintf(file, sizeof(file), "%s/xiaotai.log", dir) >= (int)sizeof(file) ||
+        SDL_snprintf(old, sizeof(old), "%s/xiaotai.previous.log", dir) >= (int)sizeof(old)) return false;
+    SDL_PathInfo info;
+    if (SDL_GetPathInfo(file, &info) && info.size >= 1024 * 1024) {
+        SDL_RemovePath(old);
+        if (!SDL_RenamePath(file, old)) return false;
+    }
+    c->log = fopen(file, "a");
+    if (c->log) SDL_Log("Desktop log: %s", file);
+    return c->log != NULL;
+}
+
+static void console_init(desktop_console_t *c)
+{
+    c->last_binding = -1;
+#ifdef __APPLE__
+    char path[4096];
+    uint32_t size = sizeof(path);
+    if (_NSGetExecutablePath(path, &size) == 0) {
+        char *suffix = SDL_strstr(path, ".app/Contents/MacOS/");
+        if (suffix) {
+            *suffix = 0;
+            char *slash = SDL_strrchr(path, '/');
+            if (slash) {
+                *slash = 0;
+                if (console_log_open(c, path)) return;
+            }
+        }
+    }
+#else
+    if (console_log_open(c, SDL_GetBasePath())) return;
+#endif
+    char *fallback = SDL_GetPrefPath("Tange", "XiaoTai Desktop");
+    if (!console_log_open(c, fallback)) SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "File logging unavailable");
+    SDL_free(fallback);
+}
+
+/* Never write raw commands, server payloads, tokens, contacts or speech. */
+static void console_monitor(desktop_console_t *c, const desktop_network_view_t *net, Uint64 now)
+{
+    if (!c->log) return;
+    const unsigned flags = net->mqtt_ready | (net->rtc_ready << 1) | (net->dial_error << 2) |
+        (net->room_error << 3) | (net->room.joined << 4) | (net->room.talking << 5) |
+        (net->contacts_error << 6) | (net->audio_available << 7) | (net->watch_count << 8);
+    if (c->last_wx_result == net->wx_result && c->last_wx == net->wx_trace && c->last_flags == flags && c->last_binding == (int)net->binding && c->last_owner == (int)net->owner &&
+        c->last_state == (int)net->call && c->last_error == (int)net->error &&
+        now < c->next_stats) return;
+    c->last_wx_result = net->wx_result;
+    c->last_wx = net->wx_trace;
+    c->last_flags = flags;
+    c->last_binding = net->binding;
+    c->last_owner = net->owner;
+    c->last_state = net->call;
+    c->last_error = net->error;
+    c->next_stats = now + (net->owner == XIAOTAI_OWNER_AI ? 5000 : 60000);
+    time_t stamp = time(NULL);
+    char date[40] = "";
+    struct tm *local = localtime(&stamp);
+    if (local) strftime(date, sizeof(date), "%Y-%m-%d %H:%M:%S", local);
+    fprintf(c->log, "%s binding=%d mqtt=%d rtc=%d error=%d owner=%d state=%d generation=%u ai_tx=%u ai_rx=%u "
+            "dial_error=%d contacts_error=%d room_error=%d joined=%d talking=%d members=%u viewers=%u audio=%d wx_trace=0x%x wx_result=%d\n",
+            date, c->last_binding, net->mqtt_ready, net->rtc_ready, c->last_error, c->last_owner,
+            c->last_state, net->call_generation, net->ai_tx_frames, net->ai_rx_frames,
+            net->dial_error, net->contacts_error, net->room_error, net->room.joined,
+            net->room.talking, net->room.members, net->watch_count, net->audio_available, net->wx_trace, net->wx_result);
+    fflush(c->log);
+}
+
+/* Poll without a reader thread so closing the window never waits for stdin. */
+static bool console_read(desktop_console_t *c)
+{
+#ifndef _WIN32
+    if (c->stdin_done || c->open) return false;
+    struct pollfd fd = {STDIN_FILENO, POLLIN, 0};
+    for (unsigned n = 0; n < 256 && poll(&fd, 1, 0) > 0; ++n) {
+        char ch;
+        if (!(fd.revents & POLLIN) || read(STDIN_FILENO, &ch, 1) != 1) {
+            c->stdin_done = true;
+            return false;
+        }
+        if (ch == '\r') continue;
+        if (ch == '\n') {
+            c->pending[c->used] = 0;
+            c->used = 0;
+            if (c->discard) { c->discard = false; continue; }
+            SDL_strlcpy(c->line, c->pending, sizeof(c->line));
+            memset(c->pending, 0, sizeof(c->pending));
+            return true;
+        }
+        if (!ch || c->used + 1 >= sizeof(c->pending)) c->discard = true;
+        else c->pending[c->used++] = ch;
+    }
+#else
+    (void)c;
+#endif
+    return false;
+}
+
+#if XIAOTAI_DESKTOP_THING_CONNECT
+static bool console_digits(const char *s, size_t n)
+{
+    return strlen(s) == n && strspn(s, "0123456789") == n;
+}
+
+/* Match the firmware command grammar. Resolve against the latest snapshot,
+ * then let the networking thread revalidate it before dialing. */
+static const char *console_network(char *line, desktop_network_t *network,
+                                   const desktop_network_view_t *view, bool *room_page)
+{
+    if (!network || (view->binding != XIAOTAI_BINDING_ONLINE && strcmp(line, "room-talk-stop"))) return "设备未上线";
+    char *arg = strchr(line, ' ');
+    if (arg) {
+        *arg++ = 0;
+        while (*arg == ' ') ++arg;
+    }
+    const bool wx = !strcmp(line, "wechat-call");
+    if (wx || !strcmp(line, "device-call")) {
+        xiaotai_contact_t target;
+        if (!view->contacts_loaded) return "通讯录尚未加载";
+        if (arg && *arg == '"') {
+            const size_t n = strlen(arg);
+            if (n < 3 || arg[n - 1] != '"') return "联系人名称格式错误";
+            arg[n - 1] = 0;
+            ++arg;
+        }
+        if (arg && !*arg) return "缺少联系人名称";
+        if (!arg && !wx) return "请指定设备联系人";
+        const int match = arg ? xiaotai_contacts_match(&view->contacts, arg, NULL,
+            wx ? "wechat" : "device", &target) :
+            xiaotai_contacts_first_of_type(&view->contacts, XIAOTAI_CONTACT_VOIP, &target);
+        if (match != XIAOTAI_CONTACT_MATCH_OK) return "没有唯一匹配的联系人";
+        return desktop_network_dial(network, &target) ? "requested" : "呼叫请求失败";
+    }
+    xiaotai_room_action_t action;
+    char *pw = NULL;
+    if (!strcmp(line, "room-join")) {
+        if (!arg) return "缺少房间号";
+        pw = strchr(arg, ' ');
+        if (pw) *pw++ = 0;
+        if (!console_digits(arg, 6) || (pw && !console_digits(pw, 4))) return "房间号或密码格式错误";
+        action = XIAOTAI_ROOM_ACTION_JOIN;
+    } else if (arg) return "不支持此参数";
+    else if (!strcmp(line, "room-sync")) action = XIAOTAI_ROOM_ACTION_SYNC;
+    else if (!strcmp(line, "room-create")) action = XIAOTAI_ROOM_ACTION_CREATE;
+    else if (!strcmp(line, "room-talk-start")) action = XIAOTAI_ROOM_ACTION_TALK_START;
+    else if (!strcmp(line, "room-talk-stop")) action = XIAOTAI_ROOM_ACTION_TALK_STOP;
+    else if (!strcmp(line, "room-leave")) action = XIAOTAI_ROOM_ACTION_LEAVE;
+    else return "命令不支持或当前状态不允许";
+    if (!desktop_network_room(network, action, arg, pw)) return "房间请求失败";
+    *room_page = action != XIAOTAI_ROOM_ACTION_LEAVE;
+    return "requested";
+}
+#endif

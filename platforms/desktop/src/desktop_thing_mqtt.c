@@ -2,7 +2,32 @@
 
 #include <mosquitto.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#if !defined(_WIN32)
+#include <sys/socket.h>
+#endif
+
+static void disable_sigpipe(struct mosquitto *client)
+{
+#if defined(SO_NOSIGPIPE)
+    if (!client) return;
+    const int fd = mosquitto_socket(client);
+    if (fd >= 0) {
+        const int one = 1;
+        (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+    }
+#else
+    (void)client;
+#endif
+}
+
+static const char *test_ca_file(void)
+{
+    const char *profile = getenv("XIAOTAI_DESKTOP_TEST_PROFILE");
+    const char *ca = getenv("XIAOTAI_DESKTOP_TEST_CA_FILE");
+    return (profile && *profile && ca && *ca) ? ca : NULL;
+}
 
 static bool valid_identity(const char *identity)
 {
@@ -18,6 +43,7 @@ static void connected(struct mosquitto *client, void *context, int result)
         mqtt->error = result;
         return;
     }
+    disable_sigpipe(client);
     mqtt->pending_subscriptions = mqtt->temporary ? 1 : 2;
     mqtt->error = mosquitto_subscribe(client, &mqtt->subscription_ids[0], mqtt->command, 1);
     if (!mqtt->temporary && !mqtt->error)
@@ -93,12 +119,17 @@ bool desktop_thing_mqtt_open(desktop_thing_mqtt_t *mqtt, const desktop_thing_ser
     mosquitto_subscribe_callback_set(mqtt->client, subscribed);
     mosquitto_publish_callback_set(mqtt->client, published);
     mosquitto_message_callback_set(mqtt->client, received);
+    const char *ca_file = test_ca_file();
+    const int tls_rc = ca_file
+        ? mosquitto_tls_set(mqtt->client, ca_file, NULL, NULL, NULL, NULL)
+        : mosquitto_int_option(mqtt->client, MOSQ_OPT_TLS_USE_OS_CERTS, 1);
     if (mosquitto_username_pw_set(mqtt->client, identity, token) != MOSQ_ERR_SUCCESS ||
-        mosquitto_int_option(mqtt->client, MOSQ_OPT_TLS_USE_OS_CERTS, 1) != MOSQ_ERR_SUCCESS ||
+        tls_rc != MOSQ_ERR_SUCCESS ||
         mosquitto_connect(mqtt->client, services->mqtt_host, (int)services->mqtt_port, 30) != MOSQ_ERR_SUCCESS) {
         desktop_thing_mqtt_close(mqtt);
         return false;
     }
+    disable_sigpipe(mqtt->client);
     return true;
 }
 

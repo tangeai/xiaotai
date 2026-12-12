@@ -9,7 +9,9 @@
 static const char grant[] = "{\"type\":\"auth_grant\",\"payload\":{\"device_id\":\"device\",\"device_key\":\"key\"}}";
 static const char empty_grant[] = "{\"type\":\"auth_grant\",\"payload\":{}}";
 static desktop_thing_identity_t disk;
-static bool fail_read, fail_write, fail_ack, mqtt_lost, broker_reply, backend_bound;
+static bool expect_video, fail_wx;
+static bool reject_profile;
+static bool fail_read, fail_write, fail_ack, mqtt_lost, broker_reply, broker_close_after_ack, backend_bound;
 static bool test_network_retry, bind_waiter, pairing_retry;
 static unsigned reports, bind_responses;
 static unsigned acknowledgements, signed_reports, rtc_connects;
@@ -87,7 +89,45 @@ bool desktop_thing_voice_profile(const desktop_thing_services_t *services, const
     (void)services;
     (void)capture;
     (void)playback;
-    return strcmp(token, "formal") == 0;
+    return !reject_profile && strcmp(token, "formal") == 0;
+}
+
+bool desktop_thing_service(const desktop_thing_services_t *services, const char *token,
+                           const char *path, const char *body, char *out, size_t size)
+{
+    (void)services; (void)token;
+    const char *reply = "{\"code\":200}";
+    if (!strcmp(path, "/v1/call/request")) {
+        assert(strstr(body, "\"targets\":[\"dev-2\"]") && strstr(body, expect_video ? "\"video\"" : "\"audio\""));
+        reply = "{\"code\":200,\"data\":{\"room_id\":\"out-room\"}}";
+    } else if (!strcmp(path, "/v1/voip/device/call")) {
+        assert(strstr(body, expect_video ? "\"wx_room_type\":\"video\"" : "\"wx_room_type\":\"voice\"") && strstr(body, "wx-1"));
+        if (expect_video) assert(strstr(body, "\"wx_caller_camera_status\":0"));
+        reply = fail_wx ? "{\"code\":50002,\"msg\":\"do not log raw responses\"}" :
+            "{\"code\":200,\"data\":{\"call_id\":\"out-wx\"}}";
+    } else if (strstr(path, "/assignment")) {
+        assert(!body);
+        reply = "{\"code\":0,\"data\":{\"desired_state\":\"joined\",\"assignment_version\":1,"
+                "\"room_id\":\"room-1\",\"room_code\":\"123456\"}}";
+    } else if (!strcmp(path, "/v1/call/group/device/create")) {
+        assert(!strcmp(body, "{\"password\":\"0123\"}"));
+        reply = "{\"code\":200,\"data\":{\"desired_state\":\"joined\",\"assignment_version\":3,"
+                "\"room_id\":\"room-3\",\"room_code\":\"003456\"}}";
+    } else if (!strcmp(path, "/v1/call/group/device/join")) {
+        assert(!strcmp(body, "{\"room_code\":\"001234\",\"password\":\"\"}"));
+        reply = "{\"code\":200,\"data\":{\"desired_state\":\"joined\",\"assignment_version\":5,"
+                "\"room_id\":\"room-5\",\"room_code\":\"001234\"}}";
+    } else if (!strcmp(path, "/v1/call/group/device/leave")) {
+        assert(strstr(body, "room_id") && strstr(body, "assignment_version"));
+        reply = strstr(body, "room-1") ?
+            "{\"code\":200,\"data\":{\"desired_state\":\"left\",\"assignment_version\":2}}" :
+            "{\"code\":200,\"data\":{\"desired_state\":\"left\",\"assignment_version\":4}}";
+    } else if (!strcmp(path, "/v1/call/cancel")) {
+        assert(!strcmp(body, "{\"room_id\":\"out-room\"}"));
+    } else if (strstr(path, "/connect-token")) {
+        reply = "{\"code\":0,\"data\":{\"peer_id\":\"peer\",\"token\":\"token\"}}";
+    }
+    return SDL_strlcpy(out, reply, size) < size;
 }
 
 bool desktop_thing_call_info(const desktop_thing_services_t *services, const char *token,
@@ -134,7 +174,7 @@ bool desktop_thing_contacts(const desktop_thing_services_t *services, const char
     static const char sample[] =
         "{\"code\":200,\"data\":{\"contacts\":["
         "{\"type\":\"device\",\"device_id\":\"dev-2\",\"name\":\"客厅小钛\",\"online\":true},"
-        "{\"type\":\"voip\",\"device_id\":\"wx-1\",\"name\":\"妈妈微信\"}"
+        "{\"type\":\"voip\",\"device_id\":\"wx-1\",\"wx_model_id\":\"model\",\"remark\":\"\"}"
         "]}}";
     if (sizeof(sample) > json_capacity) return false;
     memcpy(json_out, sample, sizeof(sample));
@@ -160,7 +200,10 @@ bool desktop_thing_mqtt_poll(desktop_thing_mqtt_t *mqtt, int timeout_ms)
         mqtt->receive(mqtt->context, mqtt->generation, incoming, strlen(incoming));
         incoming = NULL;
     }
-    if (mqtt->temporary && broker_reply) mqtt->acknowledged = true;
+    if (mqtt->temporary && broker_reply) {
+        mqtt->acknowledged = true;
+        if (broker_close_after_ack) return false;
+    }
     return true;
 }
 
@@ -217,7 +260,18 @@ static void close_call(void *context, uint32_t generation)
     (void)context; (void)generation;
 }
 
+static unsigned wx_rejections;
+
+static void reject_voip(void *context, const char *body)
+{
+    (void)context;
+    assert(strstr(body, "\"wx_room_id\":\"wx-old\"") || strstr(body, "\"wx_room_id\":\"wx-new\""));
+    assert(strstr(body, "\"hangup_reason\":7"));
+    ++wx_rejections;
+}
+
 static const desktop_thing_rtc_port_t rtc = {
+    .reject_voip = reject_voip,
     .open = open_rtc, .close = stop_rtc,
     .call = {.connect_rtc = connect_rtc, .start_audio = start_audio, .close_call = close_call},
 };
@@ -377,6 +431,45 @@ int main(int argc, char **argv)
     await_online(&session, 100);
     assert(disk.pending_token[0] && signed_reports == 3);
 
+    /* Broker sends PUBACK and closes the temporary binding socket in the same
+     * poll cycle: session must still persist broker_confirmed and come online
+     * rather than dropping into GRANT_INTERRUPTED. */
+    {
+        desktop_thing_session_t close_session;
+        disk = (desktop_thing_identity_t){0};
+        broker_reply = false;
+        broker_close_after_ack = false;
+        backend_bound = true;
+        open_session(&close_session, 100);
+        assert(close_session.binding.state == XIAOTAI_BINDING_WAITING_GRANT);
+        incoming = grant;
+        desktop_thing_session_poll(&close_session, 2, 101);
+        assert(close_session.binding.state == XIAOTAI_BINDING_WAITING_ACK && disk.id[0] && !disk.broker_confirmed);
+        broker_reply = true;
+        broker_close_after_ack = true;
+        desktop_thing_session_poll(&close_session, 3, 101);
+        broker_reply = false;
+        broker_close_after_ack = false;
+        assert(disk.broker_confirmed == 1);
+        assert(close_session.binding.state == XIAOTAI_BINDING_CONNECTING);
+        reject_profile = true;
+        desktop_thing_session_rtc_ready(&close_session, true, 4);
+        for (unsigned i = 4; i < 500 && !close_session.error; ++i) {
+            desktop_thing_session_poll(&close_session, i, 101);
+            SDL_Delay(1);
+        }
+        assert(close_session.error == DESKTOP_BINDING_PROFILE);
+        assert(close_session.binding.state == XIAOTAI_BINDING_CONNECTING);
+        reject_profile = false;
+        for (unsigned i = 5010; i < 5510 && close_session.error; ++i) {
+            desktop_thing_session_poll(&close_session, i, 106);
+            SDL_Delay(1);
+        }
+        assert(close_session.error == DESKTOP_BINDING_NO_ERROR);
+        assert(close_session.binding.state == XIAOTAI_BINDING_ONLINE);
+        desktop_thing_session_close(&close_session, 10);
+    }
+
     xiaotai_device_core_t *core = &session.core;
     xiaotai_device_core_audio(core, true, true, 10);
     xiaotai_device_ai_audio(&session.ai, true, true, 10);
@@ -388,7 +481,100 @@ int main(int argc, char **argv)
     assert(session.contacts_loaded && session.contacts.count == 2);
     xiaotai_contact_t first_wx;
     assert(xiaotai_contacts_first_of_type(&session.contacts, XIAOTAI_CONTACT_VOIP, &first_wx) == XIAOTAI_CONTACT_MATCH_OK);
-    assert(strcmp(first_wx.id, "wx-1") == 0);
+    assert(strcmp(first_wx.id, "wx-1") == 0 && !strcmp(first_wx.name, "微信联系人"));
+    fail_wx=true;
+    assert(desktop_thing_session_dial(&session,&first_wx,10));
+    for (int i=0;i<500 && !session.dial_error;++i) {
+        desktop_thing_session_poll(&session,10,100);
+        SDL_Delay(1);
+    }
+    assert(session.dial_error && session.wx_result==50002);
+    xiaotai_device_core_call_event(core,core->runtime.generation,XIAOTAI_DEVICE_CALL_CLOSED,10);
+    fail_wx=false;
+    for (int channel = 0; channel < 2; ++channel) {
+        assert(desktop_thing_session_dial(&session, &session.contacts.entries[channel], 10));
+        for (int i = 0; i < 500 && !(channel ? core->call.voip.call_id[0] : core->call.device.room_id[0]); ++i) {
+            desktop_thing_session_poll(&session, 10, 100);
+            SDL_Delay(1);
+        }
+        assert(session.wx_result==0);
+        assert(!strcmp(channel ? core->call.voip.call_id : core->call.device.room_id,
+                       channel ? "out-wx" : "out-room"));
+        xiaotai_device_core_hangup(core, core->runtime.generation, 10);
+        xiaotai_device_core_call_event(core, core->runtime.generation, XIAOTAI_DEVICE_CALL_CLOSED, 10);
+    }
+#if XIAOTAI_MAC_VIDEO
+    expect_video = true;
+    assert(desktop_thing_session_dial_media(&session,&session.contacts.entries[0],10,true));
+    for (int i=0;i<500 && !core->call.device.room_id[0];++i) {
+        desktop_thing_session_poll(&session,10,100);
+        SDL_Delay(1);
+    }
+    assert(!strcmp(core->call.device.type,"video") && !strcmp(core->call.device.room_id,"out-room"));
+    xiaotai_device_core_hangup(core,core->runtime.generation,10);
+    xiaotai_device_core_call_event(core,core->runtime.generation,XIAOTAI_DEVICE_CALL_CLOSED,10);
+    assert(desktop_thing_session_dial_media(&session,&first_wx,10,true));
+    for (int i=0;i<500 && !core->call.voip.call_id[0];++i) {
+        desktop_thing_session_poll(&session,10,100);
+        SDL_Delay(1);
+    }
+    assert(core->call.voip.video && !strcmp(core->call.voip.call_id,"out-wx"));
+    assert(session.wx_trace==(WX_DIAL|WX_VIDEO|WX_HTTP_OK));
+    desktop_thing_session_poll(&session,35010,100);
+    assert(session.wx_trace & WX_TIMEOUT);
+    assert(!(session.wx_trace & WX_PUSH));
+    xiaotai_device_core_hangup(core,core->runtime.generation,10);
+    xiaotai_device_core_call_event(core,core->runtime.generation,XIAOTAI_DEVICE_CALL_CLOSED,10);
+    assert(!core->call.voip.video);
+    expect_video = false;
+#endif
+    /* A cancelled outbound notification may arrive after the HTTP worker or
+     * be delivered twice. It must never ring, or reject an unrelated caller. */
+    incoming = "{\"type\":\"call_incoming\",\"channel\":\"wx\",\"payload\":{"
+        "\"wx_room_id\":\"wx-old\",\"wx_call_id\":\"out-wx\",\"wx_user_openid\":\"wx-1\","
+        "\"peer_id\":\"peer\",\"token\":\"t\",\"wx_app_id\":\"a\",\"wx_model_id\":\"m\",\"wx_server_token\":\"s\"}}";
+    desktop_thing_session_poll(&session, 10, 100);
+    assert(wx_rejections == 1 && xiaotai_runtime_home_allowed(&core->runtime));
+    const char *wx = "{\"type\":\"call_incoming\",\"channel\":\"wx\",\"payload\":{"
+        "\"wx_room_type\":\"video\",\"wx_room_id\":\"wx-new\",\"wx_call_id\":\"in-wx\",\"wx_user_openid\":\"wx-1\","
+        "\"peer_id\":\"peer\",\"token\":\"t\",\"wx_app_id\":\"a\",\"wx_model_id\":\"m\",\"wx_server_token\":\"s\"}}";
+    incoming = wx;
+    desktop_thing_session_poll(&session, 10, 100);
+#if XIAOTAI_MAC_VIDEO
+    assert(core->call.voip.video);
+    assert(session.wx_trace==(WX_VIDEO|WX_PUSH|WX_MATCHED));
+#endif
+    const uint32_t ticket = core->runtime.pending_generation;
+    incoming = wx;
+    desktop_thing_session_poll(&session, 10, 100);
+    assert(core->runtime.pending_incoming == XIAOTAI_OWNER_WECHAT_VOIP &&
+           core->runtime.pending_generation == ticket && wx_rejections == 1);
+    incoming = "{\"type\":\"call_cancel\",\"channel\":\"wx\",\"payload\":{\"wx_room_id\":\"wx-old\"}}";
+    desktop_thing_session_poll(&session, 10, 100);
+    assert(xiaotai_device_core_reject(core, ticket));
+    assert(wx_rejections == 2 && xiaotai_runtime_home_allowed(&core->runtime));
+    assert(!xiaotai_room_action(&session.room, XIAOTAI_ROOM_ACTION_SYNC, NULL));
+    for (int i = 0; i < 500 && !session.room.assigned; ++i) {
+        desktop_thing_session_poll(&session, 10, 100);
+        SDL_Delay(1);
+    }
+    assert(session.room.assigned && !strcmp(session.room.room_code, "123456"));
+    assert(!xiaotai_room_action(&session.room, XIAOTAI_ROOM_ACTION_END, NULL));
+    assert(!session.room.foreground && session.room.assigned);
+    const xiaotai_room_action_t operations[] = {XIAOTAI_ROOM_ACTION_LEAVE, XIAOTAI_ROOM_ACTION_CREATE,
+                                               XIAOTAI_ROOM_ACTION_LEAVE, XIAOTAI_ROOM_ACTION_JOIN};
+    const char *payloads[] = {NULL, "{\"password\":\"0123\"}", NULL,
+                              "{\"room_code\":\"001234\",\"password\":\"\"}"};
+    for (unsigned i = 0; i < SDL_arraysize(operations); ++i) {
+        assert(!xiaotai_room_action(&session.room, operations[i], payloads[i]));
+        for (int j = 0; j < 500 && session.room.assignment_version < i + 2; ++j) {
+            desktop_thing_session_poll(&session, 10, 100);
+            SDL_Delay(1);
+        }
+        assert(session.room.assignment_version == i + 2 && session.room.assigned == (i % 2 == 1));
+        assert(!xiaotai_room_action(&session.room, XIAOTAI_ROOM_ACTION_END, NULL));
+    }
+    assert(!strcmp(session.room.room_code, "001234"));
     xiaotai_signal_view_t signal = {.type = XIAOTAI_SIGNAL_DEVICE_CALL_INCOMING,
         .room_id = "room-a", .caller_id = "caller", .call_type = "audio"};
     xiaotai_device_core_signal(core, &signal, 11);

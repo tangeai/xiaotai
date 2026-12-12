@@ -89,11 +89,18 @@ bool desktop_identity_save(const desktop_thing_identity_t *identity)
     const void *values[] = {record};
     CFDictionaryRef update = CFDictionaryCreate(NULL, keys, values, 1,
         &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    Boolean previous_allowed = true;
+    (void)SecKeychainGetUserInteractionAllowed(&previous_allowed);
+    (void)SecKeychainSetUserInteractionAllowed(false);
     OSStatus status = update ? SecItemUpdate(query, update) : errSecAllocate;
     if (status == errSecItemNotFound) {
         CFDictionarySetValue(query, kSecValueData, record);
         status = SecItemAdd(query, NULL);
     }
+    (void)SecKeychainSetUserInteractionAllowed(previous_allowed);
+#pragma clang diagnostic pop
     if (update) CFRelease(update);
     CFRelease(record);
     CFRelease(query);
@@ -108,7 +115,14 @@ bool desktop_identity_clear(void)
     }
     CFMutableDictionaryRef query = query_identity();
     if (!query) return false;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    Boolean previous_allowed = true;
+    (void)SecKeychainGetUserInteractionAllowed(&previous_allowed);
+    (void)SecKeychainSetUserInteractionAllowed(false);
     const OSStatus status = SecItemDelete(query);
+    (void)SecKeychainSetUserInteractionAllowed(previous_allowed);
+#pragma clang diagnostic pop
     CFRelease(query);
     return status == errSecSuccess || status == errSecItemNotFound;
 }

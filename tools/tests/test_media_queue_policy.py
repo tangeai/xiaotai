@@ -176,6 +176,18 @@ int main(void)
  desktop_call_audio_push(&queue, 2, 420, bytes);
  assert(desktop_call_audio_pop(&queue, 2, 430, &output) && output.generation == 2);
  assert(!desktop_call_audio_pop(&queue, 2, 430, &output));
+ /* 40 ms WeChat and room packets share the 20 ms replay and age budget. */
+ uint8_t frame[2 * DESKTOP_CALL_AUDIO_SAMPLES] = {1};
+ frame[DESKTOP_CALL_AUDIO_SAMPLES] = 2;
+ assert(!desktop_call_audio_receive(&queue, 3, 500, frame, sizeof(frame) - 1));
+ assert(queue.count == 0);
+ assert(desktop_call_audio_receive(&queue, 3, 500, frame, sizeof(frame)));
+ assert(desktop_call_audio_pop(&queue, 3, 505, &output) && output.bytes[0] == 1);
+ assert(desktop_call_audio_pop(&queue, 3, 510, &output) && output.bytes[0] == 2);
+ assert(desktop_call_audio_receive(&queue, 3, 520, frame, sizeof(frame)));
+ assert(!desktop_call_audio_pop(&queue, 4, 525, &output));
+ assert(desktop_call_audio_receive(&queue, 4, 550, frame, sizeof(frame)));
+ assert(!desktop_call_audio_pop(&queue, 4, 551 + XIAOTAI_LIVE_RX_MS, &output));
 }
 ''',[ROOT/'platforms/common/include',ROOT/'platforms/desktop/include'])
 

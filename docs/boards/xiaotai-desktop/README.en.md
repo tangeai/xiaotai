@@ -2,11 +2,9 @@
 
 [中文](README.md) · [English](README.en.md)
 
-XiaoTai Desktop runs the shared C script host and aquarium checkpoint package on macOS ARM64 and Windows x64. Click the water to feed the fish. Click the top-left corner of the aquarium to change its colors. The app saves progress in the current user's application data directory.
+The desktop board runs on macOS ARM64 and Windows x64. Its native C and SDL3 interface uses a 320 × 240 canvas. The bottom-right menu opens settings, diagnostics and the shared Lua aquarium. Click the water to feed the fish. Progress is saved locally.
 
-The device rows show the detected microphone, speaker, and optional camera separately. Click a row to start or stop its local check. The speaker check plays a short tone. The app uses the operating system's default input and output devices and probes the first enumerated camera.
-
-Press R after plugging or unplugging a camera to scan again. Refresh stops any open camera check, which you can restart by clicking Camera. The camera row shows Open once it receives the first frame.
+Press R to rescan cameras. Check audio devices and microphone permission under diagnostics. For binding and network calls, enable Thing Connect and supply the matching TiRTC libraries as described below.
 
 On macOS ARM64, install Xcode Command Line Tools and run `brew install cmake ninja sdl3`.
 
@@ -33,7 +31,9 @@ Build with `--release`, then run `cpack --config firmware/desktop/xiaotai-deskto
 
 ### Local Thing Connect validation
 
-Install libcurl, cJSON, OpenSSL, and libmosquitto for the native network build. Set `XIAOTAI_DESKTOP_THING_CONNECT=ON` when running the board build. Obtain the TiRTC-Nano standard v2.6.3 library and its companion for your host through an authorized channel.
+Install libcurl, cJSON, OpenSSL, Opus, and libmosquitto for the native network build. On macOS, install Meson and pkgconf and run `bash tools/build_desktop_webrtc.sh` for WebRTC AEC3.
+
+Set `XIAOTAI_DESKTOP_THING_CONNECT=ON` when running the board build. Obtain the TiRTC-Nano standard v2.6.3 library and its companion for your host through an authorized channel.
 
 Set `APP` to the executable, `ENDPOINT` to the HTTPS discovery endpoint, and `SDK_LIBRARY` to the absolute path of the SDK entry library. Run the read-only preflight first.
 
@@ -57,3 +57,61 @@ Check the binding result in the pairing app. If it failed or timed out, wait for
 to end and press `B` to request a signed pairing code. Submit that code in the pairing app.
 
 When the pairing app displays success, press `C` to confirm and dismiss the desktop prompt.
+
+## Audio, console and logs
+
+For the connected Mac build, install Opus, Meson and pkgconf in addition to the
+network libraries. Run `bash tools/build_desktop_webrtc.sh` before configuring.
+The C adapter uses a static WebRTC AEC3 library with 10 ms audio blocks.
+
+Press Tab or F2 to enter commands and Esc to close the console. On macOS the
+executable also reads one command per line on standard input. Use `help`,
+`help call` and `help room` for commands.
+
+Bare `wechat-call` dials the first
+WeChat contact in platform order. Follow `room-talk-start` with `room-talk-stop`.
+Room passwords are visible while typing. A request still needs confirmation in
+the status display.
+
+The app writes status transitions and frame counts to `logs/xiaotai.log` beside
+the application or under the user preference directory if that location is
+unwritable. The next launch rotates files of at least 1 MiB. The file excludes
+command text, contact details, credentials, captions and audio.
+
+### WeChat video on Mac
+
+In the connected build, select a WeChat contact and choose video.
+After granting camera permission, tap again. Home and console calls remain voice only.
+Enable the phone camera to test the return path.
+
+Stream 1 carries H.264 (640×480) upstream and H.264 downstream.
+Stream 0 retains voice and AEC3. AI, rooms and audio-only device calls do not open the camera.
+
+The local `--video-probe` opens the camera and writes live Annex B data to stdout.
+Pipe it directly into a decoder. It does not place a call.
+Verify both screens, audio, hangup and camera release on actual calls.
+
+### Mac web viewing and device video
+
+In the connected build, open Network under Settings. Allow web camera and
+microphone access for this session. Use the bound account to start live
+viewing.
+
+Up to four viewers share one encoder. The first active viewer controls talkback. Shared watch leases are disabled.
+Tap the banner to stop. Restart, minimize or disconnect to revoke access.
+
+Web viewing uses H.264 on stream 11 and A-law on streams 10 and 14.
+WeChat reports camera_rotation=270. Web and device calls use native camera
+orientation.
+
+Select video on an online device contact to call a P4 using
+MJPEG on stream 11 and voice on stream 10. Check both ends and hangup.
+
+### Idle display and prompts
+
+Home relaxes after 45 seconds and gets sleepy after three minutes.
+Choose 1, 5, 10 or 30 minutes, or never. Only the simulator display sleeps.
+
+The first click wakes it. Optional local sound wake measures microphone
+levels on Home. Muting or quitting stops listening. Changing the prompt
+voice previews the device audio without changing the cloud AI voice.

@@ -1,8 +1,40 @@
 #include "desktop_ui_logic.h"
 
 #include <string.h>
+#include <stdio.h>
 
 #include "xiaotai_ai_feedback.h"
+
+/* Keep the latest question and reply inside the four-line transcript card.
+ * Walk back by UTF-8 code points, never into a continuation byte. */
+static const char *caption_tail(const char *text, unsigned limit)
+{
+    const char *p = text + strlen(text);
+    while (p > text && limit--) {
+        --p;
+        while (p > text && ((unsigned char)*p & 0xc0U) == 0x80U) --p;
+    }
+    return p;
+}
+
+void desktop_ui_transcript(const xiaotai_ai_history_t *history, char *out, size_t size)
+{
+    const unsigned count = history->count;
+    const char *previous = count > 1 ? history->entries[count - 2].text : "";
+    const char *current = count ? history->entries[count - 1].text : "";
+    snprintf(out, size, "%s%s%s", caption_tail(previous, 20), *previous ? "\n" : "",
+             caption_tail(current, 60));
+}
+
+bool desktop_ui_binding_completed(bool *pending, xiaotai_device_binding_state_t state)
+{
+    const bool completed = *pending && state == XIAOTAI_BINDING_ONLINE;
+    if (state == XIAOTAI_BINDING_WAITING_GRANT || state == XIAOTAI_BINDING_WAITING_ACK)
+        *pending = true;
+    else if (state == XIAOTAI_BINDING_ONLINE || state == XIAOTAI_BINDING_IDLE)
+        *pending = false;
+    return completed;
+}
 
 #define RADIUS_PILL 999
 
@@ -262,4 +294,20 @@ desktop_expression_geometry_t desktop_ui_expression_geometry(
         g.mouth_h += (int)activity_level * 2;
     }
     return g;
+}
+
+bool desktop_ui_room_valid(bool joining, const char *code, const char *password)
+{
+    if (joining && (!code || strlen(code) != 6 || strspn(code, "0123456789") != 6)) return false;
+    return !password || !*password || (strlen(password) == 4 && strspn(password, "0123456789") == 4);
+}
+
+desktop_idle_t desktop_idle_stage(uint64_t quiet_ms, unsigned sleep_index, bool idle_home)
+{
+    static const unsigned minutes[] = {1, 5, 10, 30, 0};
+    if (!idle_home) return DESKTOP_AWAKE;
+    if (sleep_index < sizeof(minutes)/sizeof(minutes[0]) && minutes[sleep_index] &&
+        quiet_ms >= minutes[sleep_index]*60000U) return DESKTOP_ASLEEP;
+    if (quiet_ms >= 180000U) return DESKTOP_DROWSY;
+    return quiet_ms >= 45000U ? DESKTOP_RELAXED : DESKTOP_AWAKE;
 }

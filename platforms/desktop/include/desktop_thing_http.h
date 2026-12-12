@@ -5,7 +5,7 @@
 #include <stddef.h>
 
 typedef struct {
-    char device[512], call[512], ai[512], mqtt_host[256], rtc[512];
+    char device[512], call[512], voip[512], ai[512], mqtt_host[256], rtc[512];
     unsigned mqtt_port;
 } desktop_thing_services_t;
 
@@ -33,6 +33,8 @@ int desktop_thing_token(const desktop_thing_services_t *services, const desktop_
                         char *token, unsigned capacity);
 bool desktop_thing_voice_profile(const desktop_thing_services_t *services, const char *token,
                                  bool capture_available, bool playback_available);
+bool desktop_thing_service(const desktop_thing_services_t *services, const char *token,
+                           const char *path, const char *body, char *out, size_t size);
 bool desktop_thing_call_info(const desktop_thing_services_t *services, const char *token,
                              const char *caller, const char *room, char *rtc_peer, unsigned peer_capacity,
                              char *rtc_token, unsigned token_capacity);

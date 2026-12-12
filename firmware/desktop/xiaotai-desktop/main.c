@@ -1,14 +1,22 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include <math.h>
+#if !defined(_WIN32)
+#include <signal.h>
+#endif
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
 
 #include "aquarium_assets.h"
+#include "desktop_prompts.h"
 #include "desktop_devices.h"
 #include "desktop_gfx.h"
 #include "desktop_network.h"
+#if XIAOTAI_MAC_VIDEO
+#include "desktop_video.h"
+#endif
+#include "desktop_console.h"
 #include "desktop_preferences.h"
 #include "desktop_text.h"
 #include "desktop_ui_logic.h"
@@ -36,7 +44,6 @@ enum {
     EMOJIS_PER_PAGE = 9,
     MAX_BUTTONS = 36,
     MAX_EVENTS = 8,
-    AI_HISTORY_SIZE = 1024,
 };
 
 /* Exact starter_product.c color palette */
@@ -70,6 +77,7 @@ typedef enum {
     PAGE_HOME_CLOCK,
     PAGE_AI_CHAT,
     PAGE_MENU,
+    PAGE_ROOM,
     PAGE_CONTACTS,
     PAGE_CONTACT_DETAIL,
     PAGE_WECHAT_QR,
@@ -112,6 +120,7 @@ typedef enum {
     ACT_CONTACTS_BACK,
     ACT_CONTACTS_REFRESH,
     ACT_CONTACT_CALL_VOICE,
+    ACT_CONTACT_CALL_VIDEO,
     ACT_EMOJIS_PREV,
     ACT_EMOJIS_NEXT,
     ACT_EMOJI_APPLY,
@@ -122,7 +131,8 @@ typedef enum {
     ACT_SENS_UP,
     ACT_TOGGLE_SPEAKER,
     ACT_TOGGLE_MIC,
-    ACT_CYCLE_SLEEP,
+    ACT_WATCH_TOGGLE, ACT_WATCH_STOP,
+    ACT_SOUND_WAKE, ACT_CYCLE_SLEEP,
     ACT_TOGGLE_ACK_VOICE,
     ACT_OPEN_NETWORK,
     ACT_NETWORK_BACK,
@@ -143,6 +153,9 @@ typedef enum {
     ACT_CALL_ACCEPT,
     ACT_CALL_REJECT,
     ACT_CALL_HANGUP,
+    ACT_ROOM_BACK, ACT_ROOM_OPEN, ACT_ROOM_PRIVATE, ACT_ROOM_JOIN,
+    ACT_ROOM_DELETE, ACT_ROOM_OK, ACT_ROOM_EXIT, ACT_ROOM_CONFIRM, ACT_ROOM_PTT,
+    ACT_ROOM_PREV, ACT_ROOM_NEXT, ACT_ROOM_DIGIT = 150,
     ACT_CONTACT_ROW_BASE = 200,
     ACT_EMOJI_ITEM_BASE = 300,
 } ui_action_t;
@@ -173,6 +186,7 @@ typedef struct {
 } aquarium_t;
 
 typedef struct {
+    desktop_console_t console;
     ui_page_t page;
     ui_page_t return_page;
     ui_button_t buttons[MAX_BUTTONS];
@@ -181,6 +195,11 @@ typedef struct {
     bool mouse_inside;
     float vp_x, vp_y, scale;
 
+    enum { ROOM_MAIN, ROOM_CODE, ROOM_PASSWORD, ROOM_CREATE, ROOM_EXIT } room_step;
+    char room_input[7], room_code[7];
+    unsigned member_page;
+    bool ptt_held, room_visible, dial_error_seen;
+    xiaotai_contact_t selected_contact;
     int contacts_page;
     int selected_contact_idx;
     int emojis_page;
@@ -201,8 +220,7 @@ typedef struct {
     bool binding_was_pending;
 
     /* AI session transcript & feedback tracking */
-    char ai_history[AI_HISTORY_SIZE];
-    char last_caption[256];
+    xiaotai_ai_history_t ai_history;
     xiaotai_ai_end_reason_t seen_end_reason;
     xiaotai_ai_reject_t seen_reject;
     uint32_t last_rx_frames;
@@ -212,12 +230,18 @@ typedef struct {
     /* Call result banner */
     char call_result[96];
     Uint64 call_result_until_ms;
-    bool was_in_call;
+    bool was_in_call, call_was_wechat, call_was_active;
 
     /* Recent runtime events for Diagnostics -> 事件 */
     ui_event_t events[MAX_EVENTS];
     unsigned event_count;
     Uint64 start_ms;
+    desktop_idle_t idle;
+    Uint64 last_activity, sound_until, watch_hint_until;
+    unsigned watch_denied_seen;
+    bool allow_watch, sound_wake, monitoring, consume_release;
+    SDL_AudioStream *prompt;
+    Uint64 prompt_end;
 } ui_state_t;
 
 static uint64_t clock_us(void *context)
@@ -244,27 +268,6 @@ static void set_notice(ui_state_t *ui, const char *text, Uint64 duration_ms)
     SDL_strlcpy(ui->notice, text, sizeof(ui->notice));
     ui->notice_until_ms = SDL_GetTicks() + duration_ms;
     log_ui_event(ui, text);
-}
-
-static void append_ai_history(ui_state_t *ui, const char *line)
-{
-    if (!ui || !line || !*line) return;
-    if (strcmp(ui->last_caption, line) == 0) return;
-    SDL_strlcpy(ui->last_caption, line, sizeof(ui->last_caption));
-    size_t used = strlen(ui->ai_history);
-    size_t add = strlen(line) + (used ? 1U : 0U);
-    if (used + add + 1U >= sizeof(ui->ai_history)) {
-        /* Trim oldest lines so newest turns stay visible. */
-        const char *nl = strchr(ui->ai_history + sizeof(ui->ai_history) / 3U, '\n');
-        if (nl && nl[1]) {
-            memmove(ui->ai_history, nl + 1, strlen(nl + 1) + 1);
-        } else {
-            ui->ai_history[0] = '\0';
-        }
-        used = strlen(ui->ai_history);
-    }
-    SDL_snprintf(ui->ai_history + used, sizeof(ui->ai_history) - used,
-                 "%s%s", used ? "\n" : "", line);
 }
 
 /* ── Embedded Lua Aquarium (shared checkpoint package) ───────────────────── */
@@ -628,6 +631,7 @@ static void draw_home(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text,
     const bool ai_active = (ai_gate == DESKTOP_AI_ACTIVE);
     const bool ai_ready = (ai_gate == DESKTOP_AI_READY);
     const bool wechat_ready = desktop_ui_wechat_quick_enabled(gate_in);
+    const bool ambient = ui->monitoring && now < ui->sound_until;
 
     /* Center area: exact S3 (50, 38, 220x108) expressive face OR clock */
     if (ui->page == PAGE_HOME_CLOCK) {
@@ -650,6 +654,9 @@ static void draw_home(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text,
     } else {
         const bool default_ai = ai_active && net && !net->ai_emotion_tag_present;
         const char *emotion = desktop_ui_emoji_key(store->current.emoji_index);
+        if (ambient) emotion="ambient";
+        else if (ui->idle==DESKTOP_RELAXED) emotion="relaxed";
+        else if (ui->idle==DESKTOP_DROWSY) emotion="sleepy";
         if (ai_active && net && net->ai_emotion_tag_present && net->ai_emotion[0]) {
             emotion = net->ai_emotion;
         }
@@ -666,11 +673,16 @@ static void draw_home(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text,
 
     /* Primary status label (exact S3 x=45, y=150, w=230 -> centered at x=160) */
     const bool storage_err = (net && net->error == DESKTOP_BINDING_STORAGE);
-    const char *state_text = "小钛在这儿";
+    const char *state_text = ambient ? "听到一点声音…" :
+        ui->idle==DESKTOP_RELAXED ? "发会儿呆…" : ui->idle==DESKTOP_DROWSY ? "...zzZ" : "小钛在这儿";
     if (ai_active && net) {
         state_text = ai_phase_text(net);
+    } else if (net && net->owner==XIAOTAI_OWNER_STREAM) {
+        state_text = "● 远程查看中";
     } else if (storage_err) {
         state_text = "本地凭据需重置";
+    } else if (net && net->error == DESKTOP_BINDING_PROFILE) {
+        state_text = "设备能力上报失败，正在重试";
     } else if (ai_gate == DESKTOP_AI_BLOCKED_CONNECTING) {
         state_text = "正在连接服务…";
     } else if (ai_gate == DESKTOP_AI_BLOCKED_UNBOUND) {
@@ -691,8 +703,8 @@ static void draw_home(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text,
 
     /* Subtitle / contextual hint area (exact S3 y=173..214, aligned on center x=160) */
     if (ai_active && net) {
-        if (net->ai_caption[0]) {
-            desktop_text_draw(text, net->ai_caption, 16.0f, 171.0f, 236.0f, 34.0f, 12.0f,
+        if (net->ai_view.caption[0]) {
+            desktop_text_draw(text, net->ai_view.caption, 16.0f, 171.0f, 236.0f, 34.0f, 12.0f,
                               COL_SUBTITLE, 255, DESKTOP_TEXT_ALIGN_CENTER, false, true, false);
         }
         /* Clear local end button while AI is active on Home */
@@ -715,6 +727,9 @@ static void draw_home(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text,
         draw_s3_button(ui, gfx, text, 74.0f, 175.0f, 172.0f, 28.0f, 14.0f,
                        "检查网络信息", 12.0f, COL_BTN_DIM, COL_MUTED,
                        0x28404B, 1.0f, ACT_OPEN_NETWORK, true);
+    } else if (!ui->allow_watch && SDL_GetTicks()<ui->watch_hint_until) {
+        draw_s3_button(ui,gfx,text,64,175,192,28,14,"网页查看已关闭 · 去设置",12,
+                       COL_SURFACE,COL_GOLD,COL_HINT_BORDER,1,ACT_OPEN_NETWORK,true);
     } else if (ai_ready) {
         /* Exact S3 subtle hint pill (only when AI is genuinely ready!) */
         desktop_gfx_rounded_rect(gfx, 64.0f, 175.0f, 192.0f, 28.0f, 14.0f,
@@ -767,7 +782,7 @@ static void draw_menu(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text,
                    ACT_MENU_CONTACTS, true);
     draw_s3_button(ui, gfx, text, 18.0f, 94.0f, 132.0f, 42.0f, 12.0f,
                    "多人对讲", 14.0f, COL_BTN, COL_WHITE, 0, 0.0f,
-                   ACT_MENU_ROOM, false);
+                   ACT_MENU_ROOM, gate_in->network_enabled);
     draw_s3_button(ui, gfx, text, 170.0f, 94.0f, 132.0f, 42.0f, 12.0f,
                    "表情包", 14.0f, COL_BTN, COL_WHITE, 0, 0.0f,
                    ACT_MENU_EMOJIS, true);
@@ -789,6 +804,13 @@ static void draw_binding(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *tex
     /* Exact starter_product.c render_binding() with shared xiaotai_ui_copy.h & verification_code */
     draw_header(ui, gfx, text, XIAOTAI_UI_BIND_TITLE, ACT_BINDING_BACK, gate_in);
 
+    if (net && net->binding == XIAOTAI_BINDING_CONNECTING) {
+        const char *status = net->error == DESKTOP_BINDING_PROFILE ?
+            "设备能力上报失败，正在重试" : "正在连接服务…";
+        desktop_text_draw(text, status, 8.0f, 108.0f, 304.0f, 28.0f, 15.0f,
+                          COL_CYAN, 255, DESKTOP_TEXT_ALIGN_CENTER, true, false, false);
+        return;
+    }
     if (net && net->binding == XIAOTAI_BINDING_WAITING_ACK) {
         desktop_text_draw(text, XIAOTAI_UI_BIND_SUCCESS, 8.0f, 108.0f, 304.0f, 28.0f, 15.0f,
                           COL_CYAN, 255, DESKTOP_TEXT_ALIGN_CENTER, true, false, false);
@@ -850,7 +872,7 @@ static void draw_ai_chat(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *tex
 
     const char *title = ai_active && net
         ? ai_phase_text(net)
-        : (ui->ai_history[0] ? "AI 会话已结束" : "AI 聊天");
+        : (ui->ai_history.count ? "AI 会话已结束" : "AI 聊天");
     draw_header(ui, gfx, text, title, ACT_AI_BACK, gate_in);
 
     /* Compact live expression face (top of AI page) */
@@ -868,13 +890,9 @@ static void draw_ai_chat(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *tex
     /* Exact S3 transcript card (10, 110, 300x84, radius 10, bg 0x102832) */
     desktop_gfx_rounded_rect(gfx, 10.0f, 110.0f, 300.0f, 84.0f, 10.0f,
                              COL_SURFACE, 255, 0, 0, 0.0f);
-    char display_buf[AI_HISTORY_SIZE + 280];
-    if (ai_active && net && net->ai_caption[0] &&
-        strcmp(net->ai_caption, ui->last_caption) != 0) {
-        SDL_snprintf(display_buf, sizeof(display_buf), "%s%s%s",
-                     ui->ai_history, ui->ai_history[0] ? "\n" : "", net->ai_caption);
-    } else if (ui->ai_history[0]) {
-        SDL_strlcpy(display_buf, ui->ai_history, sizeof(display_buf));
+    char display_buf[512];
+    if (ui->ai_history.count) {
+        desktop_ui_transcript(&ui->ai_history, display_buf, sizeof(display_buf));
     } else if (ai_active) {
         SDL_strlcpy(display_buf, "请说，我在听。", sizeof(display_buf));
     } else if (ai_ready) {
@@ -883,7 +901,7 @@ static void draw_ai_chat(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *tex
         SDL_strlcpy(display_buf, desktop_ui_ai_gate_reason(ai_gate), sizeof(display_buf));
     }
     desktop_text_draw(text, display_buf, 18.0f, 115.0f, 284.0f, 74.0f, 12.0f,
-                      ai_active || ui->ai_history[0] ? COL_WHITE : COL_MUTED, 255,
+                      ai_active || ui->ai_history.count ? COL_WHITE : COL_MUTED, 255,
                       DESKTOP_TEXT_ALIGN_LEFT, false, true, false);
 
     /* Bottom controls: Start/Stop AI + Mic toggle */
@@ -980,13 +998,105 @@ static void draw_contacts(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *te
                    ACT_CONTACTS_NEXT, (unsigned)(ui->contacts_page + 1) < page_count);
 }
 
+static void room_label(desktop_text_t *text, const char *label, float x, float y, float w, uint32_t color)
+{
+    desktop_text_draw(text, label, x, y, w, 22, 13, color, 255,
+                      DESKTOP_TEXT_ALIGN_CENTER, true, false, false);
+}
+
+static void room_button(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text, float x, float y,
+                        float width, float height, const char *label, ui_action_t action, bool enabled)
+{
+    uint32_t fill = action == ACT_ROOM_CONFIRM ? COL_DANGER :
+                    action == ACT_ROOM_PTT && ui->ptt_held ? COL_ACCEPT : COL_BTN;
+    draw_s3_button(ui, gfx, text, x, y, width, height, 10, label, 13, fill, COL_WHITE, 0, 0, action, enabled);
+}
+
+static void draw_room(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text,
+                      const desktop_network_view_t *net, const desktop_ui_gate_input_t *gate)
+{
+    const xiaotai_room_snapshot_t empty = {0};
+    const xiaotai_room_snapshot_t *room = net ? &net->room : &empty;
+    const bool online = net && net->binding == XIAOTAI_BINDING_ONLINE && net->rtc_ready && net->mqtt_ready;
+    const bool ready = online && !room->request_pending;
+    if (room->assigned && ui->room_step != ROOM_EXIT) ui->room_step = ROOM_MAIN;
+    if (!room->assigned && ui->room_step == ROOM_EXIT) ui->room_step = ROOM_MAIN;
+    const bool code = ui->room_step == ROOM_CODE;
+    const bool join = ui->room_step == ROOM_PASSWORD;
+    const char *title = code ? "输入6位房间号" : join ? "输入房间密码" :
+                        ui->room_step == ROOM_CREATE ? "设置4位密码" : "多人对讲";
+    draw_header(ui, gfx, text, title, ACT_ROOM_BACK, gate);
+    if (ui->room_step == ROOM_EXIT) {
+        room_label(text, "确认退出房间？", 12, 56, 296, COL_WHITE);
+        room_label(text, "退出后，本设备将离开此房间。", 12, 98, 296, COL_CYAN);
+        room_label(text, "再次对讲需要重新加入。", 12, 122, 296, COL_CYAN);
+        room_button(ui, gfx, text, 14, 182, 140, 42, "取消", ACT_ROOM_BACK, true);
+        room_button(ui, gfx, text, 166, 182, 140, 42, "退出房间", ACT_ROOM_CONFIRM, ready);
+    } else if (ui->room_step != ROOM_MAIN) {
+        const size_t n = strlen(ui->room_input);
+        char masked[8] = {0};
+        memset(masked, '*', n);
+        room_label(text, code ? ui->room_input : masked, 10, 34, 300, COL_GOLD);
+        if (join) room_label(text, "无密码直接点击确定", 10, 54, 300, COL_CYAN);
+        const bool valid = code ? n == 6 : n == 4 || (join && n == 0);
+        static const char *keys[] = {"1","2","3","4","5","6","7","8","9","删除","0","确定"};
+        for (int i = 0; i < 12; ++i) {
+            ui_action_t action = i == 9 ? ACT_ROOM_DELETE : i == 11 ? ACT_ROOM_OK :
+                                 (ui_action_t)(ACT_ROOM_DIGIT + (i == 10 ? 0 : i + 1));
+            room_button(ui, gfx, text, 12 + 100 * (i % 3), 78 + 39 * (i / 3), 96, 35,
+                        keys[i], action, i == 11 ? ready && valid : i != 9 || n);
+        }
+    } else if (!online) {
+        room_label(text, "请先完成绑定并连接平台", 12, 90, 296, COL_CYAN);
+    } else if (!room->assigned) {
+        room_label(text, room->request_pending ? "正在获取房间信息…" :
+                   net->room_error ? "房间请求失败，请核对后重试" : "创建房间或输入房间号加入",
+                   12, 60, 296, COL_CYAN);
+        room_button(ui, gfx, text, 14, 104, 140, 44, "无密码创建", ACT_ROOM_OPEN, ready);
+        room_button(ui, gfx, text, 166, 104, 140, 44, "有密码创建", ACT_ROOM_PRIVATE, ready);
+        room_button(ui, gfx, text, 14, 160, 292, 44, "加入房间", ACT_ROOM_JOIN, ready);
+    } else {
+        char line[128];
+        const char *status = room->talking ? "发言中" : room->joined ? "收听中" :
+                             !net->audio_available ? "音频不可用" : net->room_error ? "请重新进入" : "连接中";
+        SDL_snprintf(line, sizeof(line), "房间号 %s   ·   %u 人在线   ·   %s", room->room_code, room->members, status);
+        room_label(text, line, 4, 36, 312, COL_CYAN);
+        const unsigned pages = room->participant_count ? ((unsigned)room->participant_count + 2) / 3 : 1;
+        if (ui->member_page >= pages) ui->member_page = pages - 1;
+        for (unsigned i = 0; i < 3; ++i) {
+            unsigned index = ui->member_page * 3 + i;
+            if (index >= room->participant_count) break;
+            const xiaotai_room_participant_t *person = &room->participants[index];
+            room_label(text, person->self ? "我" : person->name[0] ? person->name : person->id,
+                       12, 63 + i * 26, 202, COL_WHITE);
+            room_label(text, person->speaking ? "发言中" : "收听", 218, 63 + i * 26, 88,
+                       person->speaking ? COL_WIFI_ON : COL_HEADER);
+        }
+        if (pages > 1) {
+            room_button(ui, gfx, text, 14, 147, 75, 30, "上一页", ACT_ROOM_PREV, ui->member_page > 0);
+            room_button(ui, gfx, text, 231, 147, 75, 30, "下一页", ACT_ROOM_NEXT, ui->member_page + 1 < pages);
+        }
+        if (room->participant_count < room->members)
+            SDL_snprintf(line, sizeof(line), "%u/%u 显示 %u/%u 人", ui->member_page + 1, pages,
+                         (unsigned)room->participant_count, room->members);
+        else SDL_snprintf(line, sizeof(line), "%u / %u", ui->member_page + 1, pages);
+        if (pages > 1 || room->participant_count < room->members)
+            room_label(text, line, 90, 151, 140, COL_HEADER);
+        room_button(ui, gfx, text, 14, 184, 140, 42, "退出房间", ACT_ROOM_EXIT, ready);
+        room_button(ui, gfx, text, 166, 184, 140, 42, room->talking ? "松开停止" : "按住说话",
+                    ACT_ROOM_PTT, room->joined);
+    }
+}
+
 static void draw_contact_detail(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text,
                                 const desktop_network_view_t *net,
                                 const desktop_ui_gate_input_t *gate_in)
 {
     draw_header(ui, gfx, text, "联系人详情", ACT_CONTACTS_BACK, gate_in);
     if (!net || ui->selected_contact_idx < 0 ||
-        ui->selected_contact_idx >= (int)net->contacts.count) {
+        ui->selected_contact_idx >= (int)net->contacts.count ||
+        net->contacts.entries[ui->selected_contact_idx].type != ui->selected_contact.type ||
+        strcmp(net->contacts.entries[ui->selected_contact_idx].id, ui->selected_contact.id)) {
         desktop_text_draw(text, "联系人已更新，请返回重试", 48.0f, 88.0f, 224.0f, 28.0f, 13.5f,
                           0xABC0C9, 255, DESKTOP_TEXT_ALIGN_CENTER, true, false, false);
         return;
@@ -1004,6 +1114,12 @@ static void draw_contact_detail(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text
     draw_s3_button(ui, gfx, text, 50.0f, 128.0f, 220.0f, 46.0f, 12.0f,
                    "语音通话", 14.0f, COL_BTN, COL_WHITE, 0, 0.0f,
                    ACT_CONTACT_CALL_VOICE, callable);
+#if XIAOTAI_MAC_VIDEO
+    if (c->type == XIAOTAI_CONTACT_VOIP || c->type == XIAOTAI_CONTACT_DEVICE)
+        draw_s3_button(ui, gfx, text, 50, 182, 220, 44, 12,
+                       "视频通话", 14, COL_ACCEPT, COL_WHITE, 0, 0,
+                       ACT_CONTACT_CALL_VIDEO, callable);
+#endif
 }
 
 static void draw_wechat_qr(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text,
@@ -1136,10 +1252,12 @@ static void draw_settings(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *te
     draw_s3_button(ui, gfx, text, 164.0f, 160.0f, 148.0f, 30.0f, 10.0f, buf, 12.5f,
                    COL_BTN, COL_WHITE, 0, 0.0f, ACT_TOGGLE_ACK_VOICE, true);
 
-    /* Row 5: Network info & Reset device */
-    draw_s3_button(ui, gfx, text, 8.0f, 196.0f, 148.0f, 30.0f, 10.0f, "网络信息", 12.5f,
+    /* Row 5: Network info, local sound wake and reset */
+    draw_s3_button(ui,gfx,text,110,196,100,30,10,ui->sound_wake?"声唤醒：开":"声唤醒：关",
+                   11.5f,COL_BTN,ui->sound_wake?COL_GOLD:COL_WHITE,0,0,ACT_SOUND_WAKE,true);
+    draw_s3_button(ui, gfx, text, 8.0f, 196.0f, 96.0f, 30.0f, 10.0f, "网络信息", 12.5f,
                    COL_BTN, COL_WHITE, 0, 0.0f, ACT_OPEN_NETWORK, true);
-    draw_s3_button(ui, gfx, text, 164.0f, 196.0f, 148.0f, 30.0f, 10.0f, "重置设备", 12.5f,
+    draw_s3_button(ui, gfx, text, 216.0f, 196.0f, 96.0f, 30.0f, 10.0f, "重置设备", 12.5f,
                    COL_BTN, 0xFF9D9D, 0, 0.0f, ACT_RESET_OPEN, true);
 }
 
@@ -1178,6 +1296,11 @@ static void draw_network(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *tex
                    COL_BG, COL_CYAN, ui->editing_endpoint ? COL_GOLD : COL_HINT_BORDER,
                    1.0f, ACT_EDIT_ENDPOINT, true);
 
+#if XIAOTAI_MAC_VIDEO
+    draw_s3_button(ui,gfx,text,18,168,284,24,8,
+                   ui->allow_watch ? "关闭网页查看与对讲" : "本次允许网页访问摄像头和麦克风",
+                   11.5f,COL_BTN,ui->allow_watch ? COL_GOLD : COL_WHITE,0,0,ACT_WATCH_TOGGLE,true);
+#endif
     /* Bottom action buttons */
     draw_s3_button(ui, gfx, text, 10.0f, 198.0f, 144.0f, 32.0f, 10.0f,
                    "重新连接平台", 12.5f, COL_BTN, COL_WHITE, 0, 0.0f,
@@ -1338,7 +1461,7 @@ static bool draw_aquarium(ui_state_t *ui, SDL_Renderer *renderer, SDL_Texture *t
     /* Bottom 3-line AI caption overlay in aquarium (exact S3 s_aqua_caption_window) */
     const char *cap = NULL;
     if (ai_active && net) {
-        if (net->ai_caption[0]) cap = net->ai_caption;
+        if (net->ai_view.caption[0]) cap = net->ai_view.caption;
         else if (net->call == XIAOTAI_STATE_AI_CONNECTING) cap = "正在连接 AI…";
         else cap = ai_phase_text(net);
     } else if (ui->notice[0] && now < ui->notice_until_ms) {
@@ -1362,13 +1485,13 @@ static void draw_call(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text,
     const bool incoming = net && (net->offer_generation != 0 ||
                                   net->call == XIAOTAI_STATE_CALL_INCOMING);
     const bool active = net && net->call == XIAOTAI_STATE_CALL_ACTIVE;
-    draw_header(ui, gfx, text, incoming ? "设备语音 来电" : (active ? "设备语音 通话中" : "设备语音 连接中"),
+    draw_header(ui, gfx, text, net && net->wechat ? (net->video ? "微信视频" : "微信语音") : (net && net->video ? "设备视频" : "设备语音"),
                 ACT_NONE, gate_in);
     const char *peer = (net && net->caller[0]) ? net->caller : "未知联系人";
     desktop_text_draw(text, peer, 24.0f, 64.0f, 272.0f, 28.0f, 16.0f,
                       COL_WHITE, 255, DESKTOP_TEXT_ALIGN_CENTER, true, false, true);
     desktop_text_draw(text,
-                      incoming ? "语音来电" : (active ? "语音通话中" : "正在建立通话…"),
+                      incoming ? (net->video ? "视频来电 · 接听将开启摄像头" : "语音来电") : (active ? (net->video ? "等待对方画面" : "语音通话中") : "正在建立通话…"),
                       60.0f, 102.0f, 200.0f, 24.0f, 13.5f,
                       COL_CYAN, 255, DESKTOP_TEXT_ALIGN_CENTER, true, false, false);
     if (incoming) {
@@ -1385,6 +1508,21 @@ static void draw_call(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text,
     } else {
         draw_s3_button(ui, gfx, text, 110.0f, 162.0f, 100.0f, 52.0f, 26.0f,
                        "取消", 14.0f, COL_DANGER, COL_WHITE, 0, 0.0f, ACT_CALL_HANGUP, true);
+    }
+}
+
+static const char *wx_failure(int code)
+{
+    switch (code) {
+    case -1: return "微信呼叫服务未响应";
+    case -2: return "微信呼叫未返回有效编号";
+    case 40000: return "微信呼叫参数未通过校验";
+    case 40205: return "微信通话授权无效";
+    case 40900: return "呼叫冲突，请稍后再试";
+    case 50002: return "微信接口调用失败";
+    case 50003: return "音视频服务调用失败";
+    case 6006: return "设备已解绑";
+    default: return "微信呼叫请求失败";
     }
 }
 
@@ -1450,6 +1588,9 @@ static bool draw_app(ui_state_t *ui, SDL_Renderer *renderer, SDL_Texture *textur
     case PAGE_CONTACTS:
         draw_contacts(ui, gfx, text, net, &gate_in);
         break;
+    case PAGE_ROOM:
+        draw_room(ui, gfx, text, net, &gate_in);
+        break;
     case PAGE_CONTACT_DETAIL:
         draw_contact_detail(ui, gfx, text, net, &gate_in);
         break;
@@ -1480,6 +1621,14 @@ static bool draw_app(ui_state_t *ui, SDL_Renderer *renderer, SDL_Texture *textur
         break;
     case PAGE_CALL:
         draw_call(ui, gfx, text, store, net, &gate_in);
+#if XIAOTAI_MAC_VIDEO
+        if (net && net->video && net->call == XIAOTAI_STATE_CALL_ACTIVE) {
+            desktop_gfx_rounded_rect(gfx, 0, 30, 320, 129, 0, COL_BG, 255, 0, 0, 0);
+            desktop_text_draw(text, "等待对方画面", 80, 80, 160, 24, 13, COL_MUTED, 255,
+                              DESKTOP_TEXT_ALIGN_CENTER, true, false, false);
+            desktop_video_draw(renderer, ui->scale, net->call_generation);
+        }
+#endif
         break;
     case PAGE_CALL_RESULT:
         draw_call_result(ui, gfx, text, &gate_in);
@@ -1488,6 +1637,26 @@ static bool draw_app(ui_state_t *ui, SDL_Renderer *renderer, SDL_Texture *textur
 
     if (ui->page != PAGE_AQUARIUM) {
         draw_notice_toast(ui, gfx, text, now);
+    }
+#if XIAOTAI_MAC_VIDEO
+    if (net && net->owner == XIAOTAI_OWNER_STREAM) {
+        char status[80];
+        SDL_snprintf(status,sizeof(status),"● 远程查看 %u 路 · 停止",net->watch_count);
+        draw_s3_button(ui,gfx,text,74,2,172,25,8,status,12,
+                       COL_DANGER,COL_WHITE,0,0,ACT_WATCH_STOP,true);
+    }
+#endif
+    if (ui->console.open) {
+        const desktop_console_t *c = &ui->console;
+        desktop_gfx_rounded_rect(gfx, 4, 102, 312, 134, 10, COL_BG, 255, COL_CYAN, 255, 1);
+        desktop_text_draw(text, "小钛控制台   Tab / Esc 关闭", 14, 108, 290, 22, 13,
+                          COL_CYAN, 255, DESKTOP_TEXT_ALIGN_LEFT, true, false, false);
+        desktop_text_draw(text, *c->reply ? c->reply : "输入 help 查看命令", 14, 131, 292, 67, 11,
+                          COL_WHITE, 255, DESKTOP_TEXT_ALIGN_LEFT, false, true, false);
+        char prompt[224];
+        SDL_snprintf(prompt, sizeof(prompt), "starter> %s_", c->line);
+        desktop_text_draw(text, prompt, 14, 203, 290, 23, 12, COL_CYAN, 255,
+                          DESKTOP_TEXT_ALIGN_LEFT, true, false, false);
     }
     return SDL_RenderPresent(renderer);
 }
@@ -1519,8 +1688,7 @@ static void trigger_ai_start(ui_state_t *ui, desktop_devices_t *devices,
     }
 #if XIAOTAI_DESKTOP_THING_CONNECT
     stop_diagnostic_audio(devices);
-    ui->ai_history[0] = '\0';
-    ui->last_caption[0] = '\0';
+    ui->ai_history = (xiaotai_ai_history_t){0};
     ui->ai_started_from_aquarium = (ui->page == PAGE_AQUARIUM);
     desktop_network_action(network, DESKTOP_NETWORK_AI_START, 0);
     log_ui_event(ui, "发起 AI 语音对讲");
@@ -1529,6 +1697,33 @@ static void trigger_ai_start(ui_state_t *ui, desktop_devices_t *devices,
     (void)network;
     set_notice(ui, "当前构建未启用 Thing Connect 联网模块", 3200);
 #endif
+}
+
+static void stop_prompt(ui_state_t *ui)
+{
+    if (ui->prompt) SDL_DestroyAudioStream(ui->prompt);
+    ui->prompt=NULL;
+}
+
+static bool preview_prompt(ui_state_t *ui, bool male, unsigned volume)
+{
+    stop_prompt(ui);
+    if (!volume) return true;
+    SDL_IOStream *wav=SDL_IOFromConstMem(male ? ack_male : ack_female,
+                                        male ? sizeof(ack_male) : sizeof(ack_female));
+    SDL_AudioSpec spec;
+    Uint8 *pcm=NULL;
+    Uint32 bytes=0;
+    if (!wav || !SDL_LoadWAV_IO(wav,true,&spec,&pcm,&bytes)) return false;
+    if (spec.freq==8000 && spec.channels==1 && spec.format==SDL_AUDIO_S16LE && bytes && bytes<64000)
+        ui->prompt=SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,&spec,NULL,NULL);
+    bool ok=ui->prompt && SDL_SetAudioStreamGain(ui->prompt,volume/10.0f) &&
+        SDL_PutAudioStreamData(ui->prompt,pcm,(int)bytes) && SDL_FlushAudioStream(ui->prompt) &&
+        SDL_ResumeAudioStreamDevice(ui->prompt);
+    SDL_free(pcm);
+    if (!ok) stop_prompt(ui);
+    ui->prompt_end=SDL_GetTicks()+bytes/16+200;
+    return ok;
 }
 
 static void handle_action(ui_state_t *ui, ui_action_t action, SDL_Window *window,
@@ -1577,7 +1772,62 @@ static void handle_action(ui_state_t *ui, ui_action_t action, SDL_Window *window
 #endif
         break;
     case ACT_MENU_ROOM:
-        set_notice(ui, "桌面端暂未开放多人对讲", 2800);
+#if XIAOTAI_DESKTOP_THING_CONNECT
+        if (desktop_network_room(network, XIAOTAI_ROOM_ACTION_SYNC, NULL, NULL)) {
+            stop_diagnostic_audio(devices);
+            ui->page = PAGE_ROOM;
+            ui->room_step = ROOM_MAIN;
+            ui->member_page = 0;
+            ui->room_visible = true;
+        } else set_notice(ui, "请先连接平台并结束其他会话", 2400);
+#endif
+        break;
+    case ACT_ROOM_BACK:
+        if (ui->room_step == ROOM_MAIN) ui->page = PAGE_MENU;
+        ui->room_step = ROOM_MAIN;
+        memset(ui->room_input, 0, sizeof(ui->room_input));
+        break;
+    case ACT_ROOM_EXIT: ui->room_step = ROOM_EXIT; break;
+    case ACT_ROOM_PREV: if (ui->member_page) --ui->member_page; break;
+    case ACT_ROOM_NEXT: ++ui->member_page; break;
+    case ACT_ROOM_JOIN:
+    case ACT_ROOM_PRIVATE:
+        ui->room_step = action == ACT_ROOM_JOIN ? ROOM_CODE : ROOM_CREATE;
+        memset(ui->room_input, 0, sizeof(ui->room_input));
+        break;
+    case ACT_ROOM_DELETE: {
+        const size_t n = strlen(ui->room_input);
+        if (n) ui->room_input[n - 1] = 0;
+        break;
+    }
+    case ACT_ROOM_OPEN:
+    case ACT_ROOM_OK:
+    case ACT_ROOM_CONFIRM: {
+#if XIAOTAI_DESKTOP_THING_CONNECT
+        if (ui->room_step == ROOM_CODE) {
+            if (strlen(ui->room_input) != 6) break;
+            SDL_strlcpy(ui->room_code, ui->room_input, sizeof(ui->room_code));
+            memset(ui->room_input, 0, sizeof(ui->room_input));
+            ui->room_step = ROOM_PASSWORD;
+            break;
+        }
+        if (ui->room_step == ROOM_CREATE && strlen(ui->room_input) != 4) break;
+        const xiaotai_room_action_t intent = action == ACT_ROOM_CONFIRM ? XIAOTAI_ROOM_ACTION_LEAVE :
+            ui->room_step == ROOM_PASSWORD ? XIAOTAI_ROOM_ACTION_JOIN : XIAOTAI_ROOM_ACTION_CREATE;
+        if (desktop_network_room(network, intent, ui->room_code,
+                                 action == ACT_ROOM_OK ? ui->room_input : NULL)) {
+            ui->room_step = ROOM_MAIN;
+            memset(ui->room_input, 0, sizeof(ui->room_input));
+        } else set_notice(ui, "房间请求失败，请重试", 2400);
+#endif
+        break;
+    }
+    case ACT_ROOM_PTT:
+#if XIAOTAI_DESKTOP_THING_CONNECT
+        if (prefs->current.mic_muted) set_notice(ui, "请先打开麦克风", 1800);
+        else if (!ui->console.open && ui->page == PAGE_ROOM)
+            ui->ptt_held = desktop_network_room(network, XIAOTAI_ROOM_ACTION_TALK_START, NULL, NULL);
+#endif
         break;
     case ACT_MENU_EMOJIS:
         ui->page = PAGE_EMOJIS;
@@ -1606,19 +1856,16 @@ static void handle_action(ui_state_t *ui, ui_action_t action, SDL_Window *window
         }
 #if XIAOTAI_DESKTOP_THING_CONNECT
         xiaotai_contact_t first_wx;
-        if (!net || xiaotai_contacts_first_of_type(&net->contacts, XIAOTAI_CONTACT_VOIP, &first_wx) != XIAOTAI_CONTACT_MATCH_OK) {
+        if (!net || !net->contacts_loaded || net->contacts_error) {
+            desktop_network_action(network, DESKTOP_NETWORK_REFRESH_CONTACTS, 0);
+            set_notice(ui, "正在刷新通讯录，请稍后重试", 2200);
+        } else if (xiaotai_contacts_first_of_type(&net->contacts, XIAOTAI_CONTACT_VOIP, &first_wx) != XIAOTAI_CONTACT_MATCH_OK) {
             ui->page = PAGE_WECHAT_QR;
             log_ui_event(ui, "无微信联系人，显示扫码引导");
         } else {
-            /* Select the first WeChat contact in platform order -> show detail page. */
-            for (unsigned i = 0; i < net->contacts.count; ++i) {
-                if (net->contacts.entries[i].type == XIAOTAI_CONTACT_VOIP &&
-                    strcmp(net->contacts.entries[i].id, first_wx.id) == 0) {
-                    ui->selected_contact_idx = (int)i;
-                    ui->page = PAGE_CONTACT_DETAIL;
-                    break;
-                }
-            }
+            stop_diagnostic_audio(devices);
+            if (!desktop_network_dial(network, &first_wx))
+                set_notice(ui, "无法呼叫，请检查音频设备与微信授权", 2800);
         }
 #else
         ui->page = PAGE_WECHAT_QR;
@@ -1686,8 +1933,23 @@ static void handle_action(ui_state_t *ui, ui_action_t action, SDL_Window *window
         if (network) desktop_network_action(network, DESKTOP_NETWORK_REFRESH_CONTACTS, 0);
 #endif
         break;
+    case ACT_CONTACT_CALL_VIDEO:
+#if XIAOTAI_MAC_VIDEO
+        if (!desktop_video_permission(true)) {
+            set_notice(ui, "请连接摄像头并授权后重试", 3000);
+            break;
+        }
+        stop_diagnostic_audio(devices);
+        if (!desktop_network_dial_media(network, &ui->selected_contact, true))
+            set_notice(ui, "无法发起视频通话", 2800);
+#endif
+        break;
     case ACT_CONTACT_CALL_VOICE:
-        set_notice(ui, "桌面端暂仅支持接听呼入通话与 AI 对讲", 3200);
+#if XIAOTAI_DESKTOP_THING_CONNECT
+        stop_diagnostic_audio(devices);
+        if (!desktop_network_dial(network, &ui->selected_contact))
+            set_notice(ui, "无法呼叫，请检查音频设备与联系人", 2800);
+#endif
         break;
     case ACT_EMOJIS_PREV:
         if (ui->emojis_page > 0) --ui->emojis_page;
@@ -1728,6 +1990,14 @@ static void handle_action(ui_state_t *ui, ui_action_t action, SDL_Window *window
         prefs->current.mic_muted = !prefs->current.mic_muted;
         (void)desktop_preferences_store_save(prefs);
         break;
+    case ACT_SOUND_WAKE:
+        if (ui->sound_wake) ui->sound_wake=false;
+        else if (prefs->current.mic_muted) set_notice(ui,"请先开启麦克风",2200);
+        else {
+            ui->sound_wake=true;
+            set_notice(ui,"首页将使用麦克风，仅本机检测音量",3200);
+        }
+        break;
     case ACT_CYCLE_SLEEP:
         prefs->current.auto_sleep_index =
             (uint8_t)((prefs->current.auto_sleep_index + 1U) % DESKTOP_SLEEP_COUNT);
@@ -1735,6 +2005,10 @@ static void handle_action(ui_state_t *ui, ui_action_t action, SDL_Window *window
         break;
     case ACT_TOGGLE_ACK_VOICE:
         prefs->current.response_tone = !prefs->current.response_tone;
+        if ((!net || (!net->offer_generation && net->owner==XIAOTAI_OWNER_NONE)) &&
+            !preview_prompt(ui,prefs->current.response_tone,
+                            prefs->current.speaker_muted ? 0 : prefs->current.volume))
+            set_notice(ui,"无法试听，请检查扬声器",2500);
         (void)desktop_preferences_store_save(prefs);
         break;
     case ACT_PREFS_RETRY:
@@ -1747,12 +2021,26 @@ static void handle_action(ui_state_t *ui, ui_action_t action, SDL_Window *window
     case ACT_NETWORK_BACK:
         ui->page = (ui->return_page == PAGE_SETTINGS) ? PAGE_SETTINGS : PAGE_HOME_FACE;
         break;
+    case ACT_WATCH_STOP:
+        ui->allow_watch=false;
+        break;
+    case ACT_WATCH_TOGGLE:
+#if XIAOTAI_MAC_VIDEO
+        if (ui->allow_watch) ui->allow_watch=false;
+        else if (!net || net->binding!=XIAOTAI_BINDING_ONLINE || !net->audio_available)
+            set_notice(ui,"请先上线并检查音频设备",3000);
+        else if (!desktop_video_permission(true))
+            set_notice(ui,"请允许摄像头访问后重试",3000);
+        else ui->allow_watch=true;
+#endif
+        break;
     case ACT_EDIT_ENDPOINT:
         ui->editing_endpoint = true;
         SDL_strlcpy(ui->endpoint_draft, prefs->current.endpoint, sizeof(ui->endpoint_draft));
         SDL_StartTextInput(window);
         break;
     case ACT_RECONNECT_PLATFORM:
+        ui->allow_watch=false;
 #if XIAOTAI_DESKTOP_THING_CONNECT
         if (!ui->sdk_found) ui->sdk_found = desktop_network_find_sdk(ui->sdk_path, sizeof(ui->sdk_path));
         if (!ui->sdk_found) {
@@ -1779,6 +2067,7 @@ static void handle_action(ui_state_t *ui, ui_action_t action, SDL_Window *window
         ui->page = PAGE_SETTINGS;
         break;
     case ACT_RESET_CONFIRM:
+        ui->sound_wake=ui->allow_watch=false;
         if (desktop_preferences_store_begin_reset(prefs)) {
 #if XIAOTAI_DESKTOP_THING_CONNECT
             desktop_network_close(*connection);
@@ -1790,7 +2079,7 @@ static void handle_action(ui_state_t *ui, ui_action_t action, SDL_Window *window
             const bool pref_ok = id_ok && desktop_preferences_store_clear(prefs);
             desktop_preferences_store_end_reset(prefs);
             ui->last_auto_binding_code[0] = '\0';
-            ui->ai_history[0] = '\0';
+            ui->ai_history = (xiaotai_ai_history_t){0};
             ui->page = PAGE_HOME_FACE;
             if (pref_ok) {
                 set_notice(ui, "已重置设备设置与绑定凭据", 3500);
@@ -1853,6 +2142,12 @@ static void handle_action(ui_state_t *ui, ui_action_t action, SDL_Window *window
         ui->page = PAGE_CONTACTS;
         break;
     case ACT_CALL_ACCEPT:
+#if XIAOTAI_MAC_VIDEO
+        if (net && net->video && !desktop_video_permission(true)) {
+            set_notice(ui, "请连接摄像头并授权后接听视频", 3000);
+            break;
+        }
+#endif
 #if XIAOTAI_DESKTOP_THING_CONNECT
         if (network && net && net->offer_generation) {
             stop_diagnostic_audio(devices);
@@ -1873,8 +2168,16 @@ static void handle_action(ui_state_t *ui, ui_action_t action, SDL_Window *window
 #endif
         break;
     default:
-        if (action >= ACT_CONTACT_ROW_BASE && action < ACT_EMOJI_ITEM_BASE) {
+        if (action >= ACT_ROOM_DIGIT && action < ACT_ROOM_DIGIT + 10) {
+            const size_t n = strlen(ui->room_input);
+            if (n < (ui->room_step == ROOM_CODE ? 6U : 4U)) {
+                ui->room_input[n] = (char)('0' + action - ACT_ROOM_DIGIT);
+                ui->room_input[n + 1] = 0;
+            }
+        } else if (action >= ACT_CONTACT_ROW_BASE && action < ACT_EMOJI_ITEM_BASE) {
             ui->selected_contact_idx = (int)action - (int)ACT_CONTACT_ROW_BASE;
+            if (!net || (size_t)ui->selected_contact_idx >= net->contacts.count) break;
+            ui->selected_contact = net->contacts.entries[ui->selected_contact_idx];
             ui->page = PAGE_CONTACT_DETAIL;
         } else if (action >= ACT_EMOJI_ITEM_BASE &&
                    (unsigned)(action - ACT_EMOJI_ITEM_BASE) < desktop_ui_emoji_count()) {
@@ -1994,6 +2297,55 @@ static bool window_to_logical(SDL_Window *window, SDL_Renderer *renderer,
     return true;
 }
 
+static void console_command(ui_state_t *ui, SDL_Window *window, desktop_devices_t *devices,
+                            desktop_preferences_store_t *prefs, desktop_network_t **connection,
+                            const desktop_network_view_t *net)
+{
+    desktop_console_t *c = &ui->console;
+    char *line = c->line;
+    if (!strncmp(line, "ap_cmd ", 7)) line += 7;
+    ui_action_t act = ACT_NONE;
+    const char *message = NULL;
+    c->reply[0] = 0;
+    if (!strcmp(line, "help"))
+        message = "version status call-status media-diag\nai-start ai-stop call-answer call-hangup\nhelp call / help room";
+    else if (!strcmp(line, "help call"))
+        message = "wechat-call [名称]   device-call 名称\ncall-answer   call-hangup";
+    else if (!strcmp(line, "help room"))
+        message = "room-status room-sync room-create\nroom-join 房间号 [密码]  room-leave\nroom-talk-start   room-talk-stop";
+    else if (!strcmp(line, "version"))
+        message = "XiaoTai Desktop 0.1.0";
+    else if (!strcmp(line, "status") || !strcmp(line, "call-status") || !strcmp(line, "media-diag"))
+        SDL_snprintf(c->reply, sizeof(c->reply),
+                     "online=%d mqtt=%d rtc=%d error=%d\nowner=%d state=%d gen=%u\naudio=%d ai_tx=%u ai_rx=%u",
+                     net->binding == XIAOTAI_BINDING_ONLINE, net->mqtt_ready, net->rtc_ready, net->error,
+                     net->owner, net->call, net->call_generation, net->audio_available, net->ai_tx_frames, net->ai_rx_frames);
+    else if (!strcmp(line, "ai-start")) act = ACT_AI_START;
+    else if (!strcmp(line, "ai-stop") && net->owner == XIAOTAI_OWNER_AI) act = ACT_AI_STOP;
+    else if (!strcmp(line, "call-answer") && net->offer_generation) act = ACT_CALL_ACCEPT;
+    else if (!strcmp(line, "call-hangup") && net->call_generation) act = ACT_CALL_HANGUP;
+#if XIAOTAI_DESKTOP_THING_CONNECT
+    else if (!strcmp(line, "room-status")) {
+        SDL_snprintf(c->reply, sizeof(c->reply), "assigned=%d joined=%d talking=%d members=%u",
+                     net->room.assigned, net->room.joined, net->room.talking, net->room.members);
+    } else {
+        bool enter_room = false;
+        message = console_network(line, *connection, net, &enter_room);
+        if (enter_room) ui->page = PAGE_ROOM;
+    }
+#else
+    else message = "此构建未启用联网";
+#endif
+    if (act != ACT_NONE) {
+        handle_action(ui, act, window, devices, prefs, connection, *connection ? net : NULL);
+        message = "requested";
+    }
+    if (message) SDL_strlcpy(c->reply, message, sizeof(c->reply));
+    fprintf(stdout, "%s\n", c->reply);
+    fflush(stdout);
+    memset(c->line, 0, sizeof(c->line));
+}
+
 static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *renderer,
                        SDL_Texture *texture, desktop_gfx_t *gfx, desktop_text_t *text,
                        bool startup_test, desktop_preferences_store_t *prefs,
@@ -2004,14 +2356,70 @@ static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *r
     desktop_network_view_t network_view = {0};
     bool running = true, paused = false, success = true;
     const Uint64 start = SDL_GetTicks();
-    ui->start_ms = start;
+    ui->last_activity=ui->start_ms = start;
     Uint64 next_frame = start, next_save = start + 15000;
+    desktop_console_t *console = &ui->console;
+    if (!startup_test) console_init(console);
     log_ui_event(ui, "应用启动完成");
 
     while (running) {
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
             desktop_devices_event(&devices, &event);
+            if (event.type==SDL_EVENT_MOUSE_BUTTON_UP && ui->consume_release) {
+                ui->consume_release=false;
+                continue;
+            }
+            if (event.type==SDL_EVENT_MOUSE_BUTTON_DOWN || event.type==SDL_EVENT_KEY_DOWN ||
+                event.type==SDL_EVENT_WINDOW_RESTORED) {
+                ui->last_activity=SDL_GetTicks();
+                if (ui->idle==DESKTOP_ASLEEP && event.type!=SDL_EVENT_WINDOW_RESTORED) {
+                    ui->consume_release=event.type==SDL_EVENT_MOUSE_BUTTON_DOWN;
+                    ui->idle=DESKTOP_AWAKE;
+                    continue;
+                }
+            }
+            const bool room_input = ui->page == PAGE_ROOM && ui->room_step != ROOM_MAIN;
+#if XIAOTAI_DESKTOP_THING_CONNECT
+            if (ui->ptt_held && ((event.type == SDL_EVENT_MOUSE_BUTTON_UP && event.button.button == SDL_BUTTON_LEFT) ||
+                event.type == SDL_EVENT_WINDOW_FOCUS_LOST || event.type == SDL_EVENT_WINDOW_MOUSE_LEAVE ||
+                event.type == SDL_EVENT_WINDOW_MINIMIZED || event.type == SDL_EVENT_KEY_DOWN ||
+                (event.type == SDL_EVENT_MOUSE_MOTION && !(event.motion.state & SDL_BUTTON_LMASK)))) {
+                ui->ptt_held = false;
+                desktop_network_room(*connection, XIAOTAI_ROOM_ACTION_TALK_STOP, NULL, NULL);
+                if (event.type == SDL_EVENT_MOUSE_BUTTON_UP) continue;
+            }
+#endif
+            if (!room_input && !ui->editing_endpoint && event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat &&
+                (event.key.key == SDLK_F2 || event.key.key == SDLK_TAB || (console->open && event.key.key == SDLK_ESCAPE))) {
+                console->open = !console->open;
+                if (console->open) SDL_StartTextInput(window);
+                else {
+                    SDL_StopTextInput(window);
+                    memset(console->line, 0, sizeof(console->line));
+                }
+                continue;
+            }
+            if (console->open) {
+                if (event.type == SDL_EVENT_TEXT_INPUT) {
+                    const char *add = event.text.text;
+                    if (add && strlen(console->line) + strlen(add) < sizeof(console->line))
+                        SDL_strlcat(console->line, add, sizeof(console->line));
+                    continue;
+                }
+                if (event.type == SDL_EVENT_KEY_DOWN) {
+                    if (event.key.key == SDLK_BACKSPACE && *console->line) {
+                        size_t i = strlen(console->line) - 1;
+                        while (i && (console->line[i] & 0xc0) == 0x80) --i;
+                        console->line[i] = 0;
+                    } else if (!event.key.repeat && (event.key.key == SDLK_RETURN || event.key.key == SDLK_KP_ENTER)) {
+                        console_command(ui, window, &devices, prefs, connection, &network_view);
+                    }
+                    continue;
+                }
+                if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event.type == SDL_EVENT_MOUSE_BUTTON_UP)
+                    continue;
+            }
             switch (event.type) {
             case SDL_EVENT_QUIT:
             case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
@@ -2019,6 +2427,7 @@ static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *r
                 break;
             case SDL_EVENT_WINDOW_MINIMIZED:
                 paused = true;
+                ui->allow_watch=false;
                 aquarium_save(aquarium);
                 break;
             case SDL_EVENT_WINDOW_RESTORED:
@@ -2056,7 +2465,8 @@ static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *r
                 }
                 if (event.key.repeat) break;
                 if (event.key.key == SDLK_ESCAPE) {
-                    if (ui->page == PAGE_RESET_CONFIRM) handle_action(ui, ACT_RESET_CANCEL, window, &devices, prefs, connection, *connection ? &network_view : NULL);
+                    if (ui->page == PAGE_ROOM) handle_action(ui, ACT_ROOM_BACK, window, &devices, prefs, connection, *connection ? &network_view : NULL);
+                    else if (ui->page == PAGE_RESET_CONFIRM) handle_action(ui, ACT_RESET_CANCEL, window, &devices, prefs, connection, *connection ? &network_view : NULL);
                     else if (ui->page == PAGE_NETWORK) handle_action(ui, ACT_NETWORK_BACK, window, &devices, prefs, connection, *connection ? &network_view : NULL);
                     else if (ui->page == PAGE_CONTACT_DETAIL) handle_action(ui, ACT_CONTACTS_BACK, window, &devices, prefs, connection, *connection ? &network_view : NULL);
                     else if (ui->page == PAGE_EMOJI_PREVIEW) handle_action(ui, ACT_EMOJIS_BACK, window, &devices, prefs, connection, *connection ? &network_view : NULL);
@@ -2142,9 +2552,12 @@ static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *r
                             aquarium_canvas_pointer(aquarium,
                                 event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ? SCRIPT_TOUCH_DOWN : SCRIPT_TOUCH_UP,
                                 lx, ly);
+                        } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
+                                   ui->page == PAGE_ROOM && hit_test(ui, lx, ly) == ACT_ROOM_PTT) {
+                            handle_action(ui, ACT_ROOM_PTT, window, &devices, prefs, connection, &network_view);
                         } else if (event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
                             const ui_action_t act = hit_test(ui, lx, ly);
-                            if (act != ACT_NONE) {
+                            if (act != ACT_NONE && act != ACT_ROOM_PTT) {
                                 handle_action(ui, act, window, &devices, prefs, connection,
                                               *connection ? &network_view : NULL);
                             }
@@ -2166,6 +2579,7 @@ static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *r
                 mic == DESKTOP_DEVICE_DETECTED || mic == DESKTOP_DEVICE_OPEN,
                 spk == DESKTOP_DEVICE_DETECTED || spk == DESKTOP_DEVICE_OPEN);
             const desktop_audio_settings_t audio_cfg = {
+                .allow_watch = ui->allow_watch,
                 .volume = prefs->current.volume,
                 .mic_sensitivity = prefs->current.mic_sensitivity,
                 .speaker_muted = prefs->current.speaker_muted,
@@ -2173,7 +2587,20 @@ static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *r
             };
             desktop_network_settings(*connection, &audio_cfg);
             network_view = desktop_network_view(*connection);
+            if (network_view.watch_denied!=ui->watch_denied_seen) {
+                ui->watch_denied_seen=network_view.watch_denied;
+                if (network_view.watch_denied && !ui->allow_watch) {
+                    ui->watch_hint_until=SDL_GetTicks()+15000;
+                    ui->last_activity=SDL_GetTicks();
+                }
+            }
+            if (network_view.binding != XIAOTAI_BINDING_ONLINE || !network_view.mqtt_ready ||
+                !network_view.rtc_ready || !network_view.audio_available)
+                ui->allow_watch=false;
 
+            if (network_view.dial_error && !ui->dial_error_seen)
+                set_notice(ui, network_view.wx_result ? wx_failure(network_view.wx_result) : "呼叫未成功", 2800);
+            ui->dial_error_seen = network_view.dial_error;
             /* Track live downlink audio activity for S3 7-col dot mouth. */
             if (network_view.ai_rx_frames != ui->last_rx_frames) {
                 ui->last_rx_frames = network_view.ai_rx_frames;
@@ -2181,8 +2608,8 @@ static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *r
             }
 
             /* Append completed/new AI captions to transcript. */
-            if (network_view.owner == XIAOTAI_OWNER_AI && network_view.ai_caption[0]) {
-                append_ai_history(ui, network_view.ai_caption);
+            if (network_view.owner == XIAOTAI_OWNER_AI) {
+                xiaotai_ai_history_update(&ui->ai_history, &network_view.ai_view, network_view.call_generation);
             }
 
             /* Track AI end reasons for factual user feedback. */
@@ -2208,13 +2635,25 @@ static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *r
                                  network_view.call == XIAOTAI_STATE_CALL_CONNECTING ||
                                  network_view.call == XIAOTAI_STATE_CALL_ACTIVE;
             if (in_call) {
+                if (!ui->was_in_call) ui->call_was_active = false;
+                ui->call_was_wechat = network_view.wechat;
+                ui->call_was_active |= network_view.call == XIAOTAI_STATE_CALL_ACTIVE;
                 if (ui->page != PAGE_CALL) {
                     ui->return_page = ui->page;
                     ui->page = PAGE_CALL;
-                    log_ui_event(ui, "进入语音通话页");
+                    log_ui_event(ui, network_view.video ? "进入视频通话页" : "进入语音通话页");
                 }
             } else if (ui->was_in_call && ui->page == PAGE_CALL) {
-                SDL_strlcpy(ui->call_result, "通话已结束", sizeof(ui->call_result));
+                const unsigned wx=network_view.wx_trace;
+                const char *message=ui->call_was_active ? "通话已结束" : "通话未接通";
+                if (ui->call_was_wechat && !ui->call_was_active) {
+                    if (wx & WX_TIMEOUT) {
+                        message = !(wx & WX_PUSH) ? "等待微信回推超时" :
+                                  !(wx & WX_MATCHED) ? "微信回推未匹配" :
+                                  !(wx & WX_WHIP_READY) ? "媒体连接超时" : "等待接听确认超时";
+                    } else if (network_view.dial_error) message=wx_failure(network_view.wx_result);
+                }
+                SDL_strlcpy(ui->call_result, message, sizeof(ui->call_result));
                 ui->call_result_until_ms = now + 2600U;
                 ui->page = PAGE_CALL_RESULT;
             }
@@ -2227,6 +2666,7 @@ static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *r
              * matching starter_product.c without trapping the user if they press Back. */
             const bool need_bind = (network_view.binding == XIAOTAI_BINDING_WAITING_GRANT ||
                                     network_view.binding == XIAOTAI_BINDING_WAITING_ACK);
+            const bool completed = desktop_ui_binding_completed(&ui->binding_was_pending, network_view.binding);
             if (!in_call && need_bind && network_view.code[0] &&
                 strcmp(network_view.code, ui->last_auto_binding_code) != 0) {
                 SDL_strlcpy(ui->last_auto_binding_code, network_view.code,
@@ -2236,18 +2676,67 @@ static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *r
                     ui->page = PAGE_BINDING;
                     log_ui_event(ui, "收到绑定验证码");
                 }
-            } else if (!need_bind && ui->binding_was_pending && ui->page == PAGE_BINDING &&
-                       network_view.binding == XIAOTAI_BINDING_ONLINE) {
+            } else if (completed && ui->page == PAGE_BINDING) {
                 ui->page = PAGE_HOME_FACE;
                 set_notice(ui, "绑定成功，已上线", 2800);
             }
-            ui->binding_was_pending = need_bind;
         } else {
             network_view = (desktop_network_view_t){0};
         }
 #endif
 
-        if (!paused && now >= next_frame) {
+#if XIAOTAI_MAC_VIDEO
+        if (!network_view.video || network_view.call != XIAOTAI_STATE_CALL_ACTIVE) desktop_video_clear();
+#endif
+        if (!startup_test) {
+            console_monitor(console, &network_view, now);
+            if (!ui->editing_endpoint && (ui->page != PAGE_ROOM || ui->room_step == ROOM_MAIN) && console_read(console))
+                console_command(ui, window, &devices, prefs, connection, &network_view);
+        }
+#if XIAOTAI_DESKTOP_THING_CONNECT
+        if (ui->room_visible && ui->page != PAGE_ROOM) {
+            ui->ptt_held = false;
+            ui->room_step = ROOM_MAIN;
+            memset(ui->room_input, 0, sizeof(ui->room_input));
+            desktop_network_room(*connection, XIAOTAI_ROOM_ACTION_END, NULL, NULL);
+        }
+        ui->room_visible = ui->page == PAGE_ROOM;
+#endif
+        if (ui->prompt && (now>=ui->prompt_end || ui->page!=PAGE_SETTINGS ||
+            prefs->current.speaker_muted || !prefs->current.volume || network_view.offer_generation ||
+            network_view.owner!=XIAOTAI_OWNER_NONE)) stop_prompt(ui);
+        bool home = ui->page==PAGE_HOME_FACE || ui->page==PAGE_HOME_CLOCK;
+        bool idle_home = home && !console->open && !startup_test &&
+            !network_view.offer_generation && network_view.owner==XIAOTAI_OWNER_NONE;
+        if (!idle_home) ui->last_activity=now;
+        if (network_view.offer_generation || network_view.owner==XIAOTAI_OWNER_STREAM) {
+            if (paused) SDL_RestoreWindow(window);
+        }
+        if (prefs->current.mic_muted) ui->sound_wake=false;
+        bool listen = idle_home && ui->sound_wake && !paused;
+        if (listen != ui->monitoring) {
+            ui->monitoring=listen;
+            if (devices.requested[DESKTOP_MICROPHONE]!=listen)
+                desktop_devices_toggle(&devices,DESKTOP_MICROPHONE);
+        }
+        if (listen && (devices.info[DESKTOP_MICROPHONE].status==DESKTOP_DEVICE_DENIED ||
+                       devices.info[DESKTOP_MICROPHONE].status==DESKTOP_DEVICE_FAILED ||
+                       devices.info[DESKTOP_MICROPHONE].status==DESKTOP_DEVICE_MISSING)) {
+            ui->sound_wake=false;
+            set_notice(ui,"声音唤醒已停用，请检查麦克风权限和设备",3000);
+        }
+        if (listen && devices.last_sound_ms>ui->last_activity) {
+            ui->last_activity=devices.last_sound_ms;
+            ui->sound_until=now+1800;
+        }
+        desktop_idle_t previous=ui->idle;
+        ui->idle=desktop_idle_stage(now-ui->last_activity,prefs->current.auto_sleep_index,idle_home);
+        if (ui->idle==DESKTOP_ASLEEP && previous!=DESKTOP_ASLEEP) {
+            SDL_SetRenderDrawColor(renderer,0,0,0,255);
+            SDL_RenderClear(renderer);
+            SDL_RenderPresent(renderer);
+        }
+        if (!paused && ui->idle!=DESKTOP_ASLEEP && now >= next_frame) {
             const bool need_aquarium = (ui->page == PAGE_AQUARIUM || startup_test);
             if (need_aquarium && !aquarium_tick(aquarium, (int32_t)(now - start), &devices)) {
                 success = false;
@@ -2277,6 +2766,11 @@ static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *r
     desktop_network_close(*connection);
     *connection = NULL;
 #endif
+    if (console->log) {
+        fputs("window closed\n", console->log);
+        fclose(console->log);
+    }
+    stop_prompt(ui);
     desktop_devices_close(&devices);
     aquarium_save(aquarium);
     return success;
@@ -2313,6 +2807,25 @@ static int inspect_devices(bool probe_input)
 
 int main(int argc, char **argv)
 {
+#if !defined(_WIN32)
+    /* Ignore SIGPIPE process-wide: libmosquitto/OpenSSL and TiRTC write to TLS
+     * sockets that remote brokers close immediately after binding ACK/DISCONNECT. */
+    signal(SIGPIPE, SIG_IGN);
+#endif
+#if XIAOTAI_MAC_VIDEO
+    if (argc==2 && !strcmp(argv[1],"--video-probe")) return desktop_video_probe();
+#endif
+    if (argc==2 && !strcmp(argv[1],"--prompt-test")) {
+        if (!SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER,"dummy",SDL_HINT_OVERRIDE) || !SDL_Init(SDL_INIT_AUDIO)) return 1;
+        ui_state_t check={0};
+        bool ok=!strcmp(SDL_GetCurrentAudioDriver(),"dummy") &&
+            preview_prompt(&check,false,7) && check.prompt &&
+            preview_prompt(&check,true,7) && check.prompt &&
+            preview_prompt(&check,true,0) && !check.prompt;
+        stop_prompt(&check);
+        SDL_Quit();
+        return ok ? 0 : 1;
+    }
     const bool smoke = argc == 2 && SDL_strcmp(argv[1], "--smoke-test") == 0;
     const bool save_test = argc == 2 && SDL_strcmp(argv[1], "--save-test") == 0;
     const bool inspect = argc == 2 && SDL_strcmp(argv[1], "--inspect-devices") == 0;
@@ -2412,6 +2925,9 @@ int main(int argc, char **argv)
     desktop_text_destroy(text);
     desktop_gfx_destroy(gfx);
     if (texture) SDL_DestroyTexture(texture);
+#if XIAOTAI_MAC_VIDEO
+    desktop_video_clear();
+#endif
     if (renderer) SDL_DestroyRenderer(renderer);
     if (window) SDL_DestroyWindow(window);
     SDL_Quit();

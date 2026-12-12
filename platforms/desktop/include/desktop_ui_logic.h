@@ -5,9 +5,12 @@
 #include <stdint.h>
 
 #include "desktop_devices.h"
-#include "xiaotai_ai_view.h"
+#include "xiaotai_ai_history.h"
 #include "xiaotai_device_binding.h"
 #include "xiaotai_runtime.h"
+
+typedef enum { DESKTOP_AWAKE, DESKTOP_RELAXED, DESKTOP_DROWSY, DESKTOP_ASLEEP } desktop_idle_t;
+desktop_idle_t desktop_idle_stage(uint64_t quiet_ms, unsigned sleep_index, bool idle_home);
 
 typedef enum {
     DESKTOP_AI_READY = 0,
@@ -53,6 +56,9 @@ typedef struct {
     bool dot_mouth;
 } desktop_expression_geometry_t;
 
+bool desktop_ui_room_valid(bool joining, const char *code, const char *password);
+void desktop_ui_transcript(const xiaotai_ai_history_t *history, char *out, size_t size);
+bool desktop_ui_binding_completed(bool *pending, xiaotai_device_binding_state_t state);
 desktop_ai_gate_t desktop_ui_ai_gate(const desktop_ui_gate_input_t *in);
 const char *desktop_ui_ai_gate_reason(desktop_ai_gate_t gate);
 bool desktop_ui_ai_button_enabled(desktop_ai_gate_t gate);

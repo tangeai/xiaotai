@@ -3,12 +3,58 @@
 
 /* Exercise the real adapter with a deterministic SDK instead of loading a
  * vendor binary on CI runners. */
+#if XIAOTAI_MAC_VIDEO
+#include "desktop_video.h"
+static unsigned video_sent, video_subs, force_idr;
+static size_t backlog;
+static bool ready_frame, delta_frame;
+static void *slow_peer;
+static void capture_stub(uint32_t generation, bool capture)
+{
+    assert(capture && generation);
+    desktop_video_start(generation,false);
+}
+static size_t take_stub(uint32_t generation, void *out, bool *key, bool lost)
+{
+    assert(generation);
+    if (lost) { ++force_idr; return 0; }
+    if (!ready_frame) return 0;
+    ready_frame=false;
+    *key=!delta_frame;
+    SDL_memcpy(out,"test",4);
+    return 4;
+}
+#define desktop_video_start_mjpeg capture_stub
+#define desktop_video_start capture_stub
+#define desktop_video_take take_stub
+#endif
 #define desktop_tirtc_create desktop_tirtc_load_verified
 #include "../../../../platforms/desktop/src/desktop_tirtc.c"
 #undef desktop_tirtc_create
+#if XIAOTAI_MAC_VIDEO
+#undef desktop_video_start_mjpeg
+#undef desktop_video_start
+#undef desktop_video_take
+static int subscribe_camera(tirtc_conn_t c, uint8_t stream)
+{
+    assert(c && (stream==1 || stream==11));
+    ++video_subs;
+    return 0;
+}
+static size_t video_used(tirtc_conn_t c) { assert(c); return c==slow_peer ? 65536 : backlog; }
+static int send_camera(tirtc_conn_t c, const TIRTCFRAMEINFO *f, const void *data)
+{
+    assert(c && (f->stream_id==1 || f->stream_id==11) && f->length==4 &&
+           f->flags==(delta_frame ? 0 : TIRTC_FRAME_FLAG_KEY_FRAME) && !memcmp(data,"test",4));
+    assert(f->media==(c==(tirtc_conn_t)(uintptr_t)99 ? TIRTC_VIDEO_JPEG : TIRTC_VIDEO_H264));
+    ++video_sent;
+    return 4;
+}
+#endif
 
-static int subscribe_result, disconnects, uninitializations, transmissions, whip_connects, ai_commands_sent;
+static int subscribe_result, disconnects, uninitializations, transmissions, whip_connects, ai_commands_sent, ai_subscribes;
 static void *connect_scope;
+static const char *last_whip_peer_ptr, *last_whip_token_ptr;
 static char last_ai_command[512];
 static SDL_Thread *stop_notifier;
 static SDL_AtomicInt stop_completed;
@@ -26,7 +72,13 @@ static void fake_uninit(void)
 
 static int fake_option(TIRTCOPTION option, const void *data, uint32_t length)
 {
-    (void)option; (void)data; (void)length;
+    assert(data && length > 0);
+    if (option == TIRTC_OPT_SERVICE_ENDPOINT ||
+        option == TIRTC_OPT_DEVICE_SECRET_KEY ||
+        option == TIRTC_OPT_CLIENT_ID) {
+        const char *str = (const char *)data;
+        assert(length == strlen(str) + 1U && str[length - 1U] == '\0');
+    }
     return 0;
 }
 
@@ -65,8 +117,10 @@ static int fake_connect(const char *peer, const char *token, TIRTCCONNECTCALLBAC
 
 static int fake_whip_connect(const char *peer, const char *token, TIRTCCONNECTCALLBACK ready, void *scope)
 {
-    (void)peer; (void)token;
+    assert(peer && *peer && token && *token);
     assert(ready == sdk_connected);
+    last_whip_peer_ptr = peer;
+    last_whip_token_ptr = token;
     ++whip_connects;
     connect_scope = scope;
     return 0;
@@ -82,7 +136,8 @@ static int fake_disconnect(tirtc_conn_t connection)
 
 static int fake_subscribe(tirtc_conn_t connection, uint8_t stream)
 {
-    assert(connection && (stream == 10 || stream == 1));
+    assert(connection && (stream == 14 || stream == 0 || stream == 10 || stream == 1));
+    if (stream == 1) ++ai_subscribes;
     if (subscribe_result >= 0 && stream == 10) assert(sdk_subscribe(connection, 10) == 0);
     return subscribe_result;
 }
@@ -95,17 +150,20 @@ static int fake_command(tirtc_conn_t connection, uint32_t command, const void *d
         const size_t n = length < sizeof(last_ai_command) - 1 ? length : sizeof(last_ai_command) - 1;
         memcpy(last_ai_command, data, n);
         last_ai_command[n] = '\0';
-        return 0;
+        return (int)length;
     }
-    assert(command == ACCEPT_COMMAND);
-    return 0;
+    assert(command == ACCEPT_COMMAND || command == HANGUP_COMMAND || command == XIAOTAI_ROOM_COMMAND);
+    return (int)length;
 }
+
+static TIRTCFRAMEINFO last_voice;
 
 static int fake_send(tirtc_conn_t connection, const TIRTCFRAMEINFO *frame, const void *data)
 {
     assert(connection && (frame->length == AUDIO_SAMPLES || frame->length == DESKTOP_AI_AUDIO_FRAME_SAMPLES) && data);
+    last_voice = *frame;
     ++transmissions;
-    return 0;
+    return (int)frame->length;
 }
 
 static bool prepare_ai_test_audio(void *context, uint32_t generation)
@@ -119,13 +177,19 @@ static bool prepare_ai_test_audio(void *context, uint32_t generation)
     rtc->input = SDL_CreateAudioStream(&fmt, &fmt);
     rtc->output = SDL_CreateAudioStream(&fmt, &fmt);
     assert(rtc->input && rtc->output);
-    return rtc->subscribe_audio(rtc->connection, 1) >= 0;
+    if (rtc->subscribe_audio(rtc->connection, 1) < 0) return false;
+    rtc->ai_audio_subscribed = true;
+    return true;
 }
 
 static bool prepare_audio(void *context, uint32_t generation)
 {
     desktop_tirtc_t *rtc = context;
     assert(generation == rtc->generation);
+#ifdef __APPLE__
+    rtc->aec = desktop_aec_create(8000);
+    assert(rtc->aec);
+#endif
     const SDL_AudioSpec format = {SDL_AUDIO_S16, 1, 8000};
     rtc->input = SDL_CreateAudioStream(&format, &format);
     rtc->output = SDL_CreateAudioStream(&format, &format);
@@ -311,6 +375,8 @@ static void test_ai_voice_session_and_drain(void)
     transmissions = 0;
     whip_connects = 0;
     ai_commands_sent = 0;
+    ai_subscribes = 0;
+    last_whip_peer_ptr = last_whip_token_ptr = NULL;
     subscribe_result = 0;
     assert(open_library_session(rtc, "simulated", &identity));
     desktop_thing_rtc_port_t port = desktop_tirtc_port(rtc);
@@ -339,6 +405,9 @@ static void test_ai_voice_session_and_drain(void)
         SDL_Delay(1);
     }
     assert(whip_connects == 1 && connect_scope);
+    /* Async TiRtcWhipConnect pointers must survive session.c cleansing ai_tok. */
+    assert(last_whip_peer_ptr && strcmp(last_whip_peer_ptr, "whip://ai.test/session?role_id=xiao") == 0);
+    assert(last_whip_token_ptr && strcmp(last_whip_token_ptr, "ai-tok") == 0);
     tirtc_conn_t handle = (tirtc_conn_t)(uintptr_t)2;
     sdk_connected(0, handle, connect_scope);
     desktop_tirtc_poll(rtc, &session, 30);
@@ -354,6 +423,7 @@ static void test_ai_voice_session_and_drain(void)
     sdk_command(handle, XIAOTAI_AI_COMMAND | RESPONSE_BIT, accept_json, (uint32_t)strlen(accept_json));
     desktop_tirtc_poll(rtc, &session, 40);
     assert(session.core.runtime.state == XIAOTAI_STATE_AI_ACTIVE && rtc->ai_uplink_enabled);
+    assert(ai_subscribes == 1); /* Do not double-subscribe downlink audio stream. */
 
     /* Round 1: Inject 3 fixed 16 kHz PCM uplink frames and verify 320-byte A-law frames on stream 1. */
     int16_t up_pcm[DESKTOP_AI_AUDIO_FRAME_SAMPLES];
@@ -451,15 +521,325 @@ static void test_ai_voice_session_and_drain(void)
     const uint32_t r2_tx = rtc->ai_tx_frames, r2_rx = rtc->ai_played_frames;
 
     /* User local stop -> immediate teardown & resource release (zero leaked streams/decoder). */
-    desktop_thing_session_ai_stop(&session, session.core.runtime.generation, 1950);
-    desktop_tirtc_poll(rtc, &session, 1960);
+    desktop_thing_session_ai_stop(&session, session.core.runtime.generation, 2550);
+    desktop_tirtc_poll(rtc, &session, 2560);
     assert(session.core.runtime.owner == XIAOTAI_OWNER_NONE &&
            session.ai.last_end_reason == XIAOTAI_AI_END_LOCAL &&
            !rtc->input && !rtc->output && !rtc->opus && !rtc->connection);
     SDL_Log("AI 2-round replay PASS: round1(tx=%u rx=%u end=remote_normal released=1) round2(tx=%u rx=%u end=local released=1)",
             (unsigned)r1_tx, (unsigned)r1_rx, (unsigned)r2_tx, (unsigned)r2_rx);
 
-    desktop_thing_session_close(&session, 2000);
+    desktop_thing_session_close(&session, 2600);
+    close_library_session(rtc);
+    SDL_WaitThread(stop_notifier, NULL);
+    desktop_tirtc_destroy(rtc);
+}
+
+static void test_voice_channels(void)
+{
+    desktop_tirtc_t *rtc = desktop_tirtc_create(NULL);
+    desktop_thing_session_t session = {0};
+    assert(open_library_session(rtc, "simulated", &identity));
+    desktop_thing_rtc_port_t port = desktop_tirtc_port(rtc);
+    port.call.start_audio = prepare_audio;
+    assert(desktop_thing_session_open(&session, "mock", &port));
+    session.binding.state = XIAOTAI_BINDING_ONLINE;
+    xiaotai_device_core_t *core = &session.core;
+    xiaotai_device_core_online(core, true, 1);
+    xiaotai_device_core_audio(core, true, true, 1);
+    subscribe_result = 1;
+
+    assert(xiaotai_device_core_dial(core, false, "remote", 2));
+    tirtc_conn_t peer = (tirtc_conn_t)(uintptr_t)41;
+    assert(port.await_device(rtc, core->runtime.generation));
+    sdk_accepted(peer);
+    assert(sdk_subscribe(peer, 10) == 0);
+    const char ack[] = "{\"room_id\":\"p2p\"}";
+    sdk_command(peer, ACCEPT_COMMAND, ack, sizeof(ack)-1);
+    desktop_tirtc_poll(rtc, &session, 3);
+    assert(!rtc->input);
+    assert(xiaotai_device_core_dial_result(core, core->runtime.generation, "p2p", 4));
+    desktop_tirtc_poll(rtc, &session, 5);
+    desktop_tirtc_poll(rtc, &session, 6);
+    assert(core->runtime.state == XIAOTAI_STATE_CALL_ACTIVE && rtc->media.up_audio_stream_id == 10);
+    sdk_disconnected(peer);
+    desktop_tirtc_poll(rtc, &session, 7);
+    assert(!rtc->input && !rtc->output);
+
+    for (unsigned channel = 0; channel < 2; ++channel) {
+        const tirtc_conn_t handle = (tirtc_conn_t)(uintptr_t)(42 + channel);
+        if (!channel) {
+            assert(xiaotai_device_core_dial(core, true, "contact", 10));
+            assert(xiaotai_device_core_dial_result(core, core->runtime.generation, "id", 11));
+            const xiaotai_signal_view_t signal = {.type = XIAOTAI_SIGNAL_VOIP_CALL_INCOMING,
+                .wx_room_id = "wx", .wx_from = "self", .wx_call_id = "id", .wx_user_openid = "contact",
+                .peer_id = "whip", .token = "token"};
+            assert(xiaotai_device_core_voip(core, "self", &signal, 12));
+        } else {
+            assert(!xiaotai_room_action(&session.room, XIAOTAI_ROOM_ACTION_SYNC, NULL));
+            for (int i = 0; i < 500 && !session.room.connecting; ++i) {
+                desktop_thing_session_poll(&session, 13, 100);
+                SDL_Delay(1);
+            }
+            assert(session.room.connecting && core->runtime.owner == XIAOTAI_OWNER_ROOM);
+        }
+        sdk_connected(0, handle, connect_scope);
+#if XIAOTAI_MAC_VIDEO
+        assert(callbacks.on_subscribe_video && callbacks.on_request_key_frame && callbacks.on_unsubscribe_video);
+        assert(callbacks.on_subscribe_video(peer,1)<0);
+        assert(callbacks.on_subscribe_video(handle,11)<0);
+        assert(callbacks.on_subscribe_video(handle,1)==(channel ? -1 : 0));
+        assert(!rtc->video_on && video_sent == (channel ? 3U : 0U));
+#endif
+        desktop_tirtc_poll(rtc, &session, 14);
+        assert(!rtc->input && !rtc->output);
+        if (!channel) sdk_command(handle, ACCEPT_COMMAND, NULL, 0);
+        else {
+            const char join[] = "{\"id\":1,\"result\":{\"session_id\":\"s\","
+                "\"input_audio\":{\"codec\":\"g711a\",\"sample_rate\":8000,\"channels\":1},"
+                "\"output_audio\":{\"codec\":\"g711a\",\"sample_rate\":8000,\"channels\":1}}}";
+            sdk_command(handle, XIAOTAI_ROOM_COMMAND | 1, join, sizeof(join)-1);
+        }
+        desktop_tirtc_poll(rtc, &session, 15);
+        assert(rtc->input && rtc->output && rtc->media.up_audio_stream_id == channel);
+#if XIAOTAI_MAC_VIDEO
+        // No camera access during tests. Replay the actual SDK ingress gate.
+        assert(!rtc->video_on);
+        if (!channel) {
+            TIRTCFRAMEINFO image = {.stream_id=1,.media=TIRTC_VIDEO_H264,.length=4};
+            unsigned char nal[] = {0,0,1,0x65};
+            sdk_video(handle,&image,nal);
+            assert(!rtc->video_rx);
+            rtc->send_video=send_camera;
+            rtc->subscribe_video=subscribe_camera;
+            rtc->buffer_used=video_used;
+            ready_frame=true;
+            poll_video(rtc,core);
+            assert(!rtc->video_on && !video_subs && !video_sent);
+            core->call.voip.video=true;
+            poll_video(rtc,core);
+            assert(rtc->video_on && video_subs==1 && video_sent==1);
+            backlog=65534;
+            ready_frame=true;
+            poll_video(rtc,core);
+            assert(video_sent==1 && force_idr==1 && rtc->video_dropped==1);
+            backlog=0;
+            ready_frame=true;
+            assert(rtc->resume_after);
+            rtc->resume_after=0;
+            poll_video(rtc,core);
+            assert(video_sent==2 && video_subs==1);
+            callbacks.on_unsubscribe_video(handle,1);
+            ready_frame=true;
+            poll_video(rtc,core);
+            assert(video_sent==2);
+            assert(callbacks.on_subscribe_video(handle,1)==0);
+            callbacks.on_request_key_frame(handle,1);
+            poll_video(rtc,core);
+            assert(force_idr==2);
+            assert(video_sent==3);
+            sdk_video(peer,&image,nal);
+            image.stream_id = 11;
+            sdk_video(handle,&image,nal);
+            image.stream_id = 1;
+            image.media = TIRTC_VIDEO_JPEG;
+            sdk_video(handle,&image,nal);
+            assert(!rtc->video_rx);
+            image.media = TIRTC_VIDEO_H264;
+            sdk_video(handle,&image,nal);
+            assert(rtc->video_rx == 1);
+        }
+#endif
+        uint8_t encoded[320] = {0};
+        int16_t pcm[320] = {0};
+        TIRTCFRAMEINFO frame = {.stream_id = 10, .media = TIRTC_AUDIO_ALAW,
+            .flags = TIRTC_AUDIOSAMPLE_8K16B1C, .length = sizeof(encoded)};
+        sdk_audio(handle, &frame, encoded);
+        frame.stream_id = (uint8_t)channel;
+        sdk_audio(peer, &frame, encoded);
+        frame.flags = TIRTC_AUDIOSAMPLE_16K16B1C;
+        sdk_audio(handle, &frame, encoded);
+        frame.flags = TIRTC_AUDIOSAMPLE_8K16B1C;
+        assert(!rtc->downlink.count && rtc->voice_rejected == 2);
+        sdk_audio(handle, &frame, encoded);
+        transmissions = 0;
+        desktop_tirtc_poll(rtc, &session, 16);
+        desktop_tirtc_poll(rtc, &session, 21);
+        assert(SDL_GetAudioStreamQueued(rtc->output) == sizeof(pcm));
+        if (channel) {
+            assert(SDL_PutAudioStreamData(rtc->input, pcm, sizeof(pcm)));
+            desktop_tirtc_poll(rtc, &session, 22);
+            assert(!transmissions);
+            assert(!xiaotai_room_action(&session.room, XIAOTAI_ROOM_ACTION_TALK_START, NULL));
+        }
+        assert(SDL_PutAudioStreamData(rtc->input, pcm, sizeof(pcm) / 2));
+        desktop_tirtc_poll(rtc, &session, 42);
+        assert(!transmissions);
+        assert(SDL_PutAudioStreamData(rtc->input, pcm, sizeof(pcm) / 2));
+        desktop_tirtc_poll(rtc, &session, 62);
+        assert(transmissions == 1 && last_voice.length == 320 && last_voice.stream_id == channel &&
+               last_voice.media == TIRTC_AUDIO_ALAW && last_voice.flags == TIRTC_AUDIOSAMPLE_8K16B1C);
+        if (channel) {
+            assert(!xiaotai_room_action(&session.room, XIAOTAI_ROOM_ACTION_TALK_STOP, NULL));
+            assert(SDL_PutAudioStreamData(rtc->input, pcm, sizeof(pcm)));
+            desktop_tirtc_poll(rtc, &session, 82);
+            assert(transmissions == 1 && !session.room.ptt && session.room.joined);
+            assert(!xiaotai_room_action(&session.room, XIAOTAI_ROOM_ACTION_END, NULL));
+            assert(session.room.assigned && !session.room.joined && !session.room.foreground);
+        } else {
+            sdk_command(handle, HANGUP_COMMAND, NULL, 0);
+            desktop_tirtc_poll(rtc, &session, 83);
+            desktop_tirtc_poll(rtc, &session, 84);
+        }
+        assert(!rtc->input && !rtc->output && !rtc->aec && core->runtime.owner == XIAOTAI_OWNER_NONE);
+#if XIAOTAI_MAC_VIDEO
+        assert(!rtc->video_on && !rtc->packet);
+        assert(callbacks.on_subscribe_video(handle,1)<0);
+#endif
+        sdk_audio(handle, &frame, encoded);
+        assert(!rtc->downlink.count);
+    }
+#if XIAOTAI_MAC_VIDEO
+    tirtc_conn_t camera_peer=(tirtc_conn_t)(uintptr_t)99;
+    assert(xiaotai_device_core_dial(core,false,"remote",85));
+    memcpy(core->call.device.type,"video",6);
+    assert(port.await_device(rtc,core->runtime.generation));
+    sdk_accepted(camera_peer);
+    assert(sdk_subscribe(camera_peer,10)==0);
+    assert(callbacks.on_subscribe_video(camera_peer,11)==0);
+    assert(!rtc->video_on);
+    sdk_command(camera_peer,ACCEPT_COMMAND,ack,sizeof(ack)-1);
+    assert(xiaotai_device_core_dial_result(core,core->runtime.generation,"p2p",86));
+    ready_frame=true;
+    desktop_tirtc_poll(rtc,&session,87);
+    desktop_tirtc_poll(rtc,&session,88);
+    assert(rtc->video_on && rtc->video_tx==1);
+    TIRTCFRAMEINFO jpg={.stream_id=11,.media=TIRTC_VIDEO_H264,.length=4};
+    unsigned char bad_jpg[4]={0};
+    sdk_video(camera_peer,&jpg,bad_jpg);
+    assert(!rtc->video_rx);
+    jpg.media=TIRTC_VIDEO_JPEG;
+    sdk_video(camera_peer,&jpg,bad_jpg);
+    assert(rtc->video_rx==1);
+    sdk_disconnected(camera_peer);
+    desktop_tirtc_poll(rtc,&session,89);
+    assert(!rtc->video_on && !rtc->input);
+    // H5 may subscribe before the network worker consumes the inbound event.
+    sdk_accepted(peer);
+    assert(sdk_subscribe(peer,10)<0);
+    desktop_tirtc_poll(rtc,&session,90);
+    assert(!rtc->connection && !rtc->input);
+    desktop_audio_settings_t prefs = {.volume=7,.mic_sensitivity=4,.allow_watch=true};
+    set_audio_settings(rtc,&prefs);
+    session.rtc_ready=session.mqtt.ready=true;
+    session.mqtt.temporary=false;
+    sdk_accepted(peer);
+    assert(sdk_subscribe(peer,1)<0 && callbacks.on_subscribe_video(peer,1)<0);
+    assert(sdk_subscribe(peer,10)==0 && callbacks.on_subscribe_video(peer,11)==0);
+    unsigned before=video_sent;
+    ready_frame=true;
+    desktop_tirtc_poll(rtc,&session,91);
+    assert(core->runtime.owner==XIAOTAI_OWNER_STREAM && rtc->video_on && video_sent==before+1);
+    int16_t samples[320]={0};
+    uint8_t audio[320]={0};
+    TIRTCFRAMEINFO talk={.stream_id=14,.media=TIRTC_AUDIO_ALAW,.flags=TIRTC_AUDIOSAMPLE_8K16B1C,.length=320};
+    sdk_audio(peer,&talk,audio);
+    assert(SDL_PutAudioStreamData(rtc->input,samples,sizeof(samples)));
+    desktop_tirtc_poll(rtc,&session,92);
+    desktop_tirtc_poll(rtc,&session,93);
+    assert(last_voice.stream_id==10 && last_voice.length==320 && rtc->played_frames==2);
+    sdk_unsubscribe(peer,10);
+    before=transmissions;
+    assert(SDL_PutAudioStreamData(rtc->input,samples,sizeof(samples)));
+    desktop_tirtc_poll(rtc,&session,94);
+    assert(before==transmissions && rtc->video_on);
+    prefs.allow_watch=false;
+    set_audio_settings(rtc,&prefs);
+    desktop_tirtc_poll(rtc,&session,95);
+    assert(!rtc->connection && !rtc->video_on && !rtc->input && !rtc->output);
+    assert(core->runtime.owner==XIAOTAI_OWNER_NONE && sdk_subscribe(peer,10)<0);
+    prefs.allow_watch=true;
+    set_audio_settings(rtc,&prefs);
+    tirtc_conn_t next=(tirtc_conn_t)(uintptr_t)98;
+    sdk_accepted(peer); // Idle setup connection must not occupy the only viewing slot.
+    desktop_tirtc_poll(rtc,&session,95);
+    assert(core->runtime.owner==XIAOTAI_OWNER_NONE);
+    assert(callbacks.on_subscribe_video(next,11)==0);
+    desktop_tirtc_poll(rtc,&session,95);
+    assert(!rtc->video_on && session.watch_count==0);
+    sdk_accepted(next);
+    desktop_tirtc_poll(rtc,&session,96);
+    sdk_disconnected(peer);
+    desktop_tirtc_poll(rtc,&session,97);
+    assert(rtc->video_on && rtc->connection==next && !rtc->watch_audio);
+    callbacks.on_unsubscribe_video(next,11);
+    sdk_accepted(peer);
+    assert(callbacks.on_subscribe_video(peer,11)==0);
+    desktop_tirtc_poll(rtc,&session,97);
+    desktop_tirtc_poll(rtc,&session,98);
+    assert(rtc->connection==peer && rtc->video_on);
+    sdk_disconnected(next);
+    sdk_disconnected(peer);
+    desktop_tirtc_poll(rtc,&session,98);
+    assert(!rtc->video_on && !rtc->input && core->runtime.owner==XIAOTAI_OWNER_NONE);
+    // A browser reload unsubscribes before its transport is destroyed.
+    // Exercise repeated replacements without SDK disconnect callbacks.
+    for (int i=0;i<12;i++) {
+        tirtc_conn_t tab=(tirtc_conn_t)(uintptr_t)(200+i);
+        sdk_accepted(tab);
+        assert(callbacks.on_subscribe_video(tab,11)==0);
+        desktop_tirtc_poll(rtc,&session,100+i*500);
+        assert(session.watch_count==1);
+        callbacks.on_unsubscribe_video(tab,11);
+        desktop_tirtc_poll(rtc,&session,500+i*500);
+        assert(!watch_find(rtc,tab) && !session.watch_count);
+    }
+    tirtc_conn_t viewers[5];
+    for (int i=0;i<5;i++) {
+        viewers[i]=(tirtc_conn_t)(uintptr_t)(120+i);
+        sdk_accepted(viewers[i]);
+        assert((callbacks.on_subscribe_video(viewers[i],11)==0)==(i<4));
+        assert((sdk_subscribe(viewers[i],10)==0)==(i<4));
+    }
+    before=video_sent;
+    ready_frame=true;
+    desktop_tirtc_poll(rtc,&session,99);
+    assert(video_sent==before+4 && rtc->connection==viewers[0] && session.watch_count==4);
+    slow_peer=viewers[0];
+    ready_frame=true;
+    desktop_tirtc_poll(rtc,&session,99);
+    assert(video_sent==before+7);
+    slow_peer=NULL;
+    ready_frame=delta_frame=true;
+    desktop_tirtc_poll(rtc,&session,99);
+    assert(video_sent==before+10);
+    delta_frame=false;
+    ready_frame=true;
+    desktop_tirtc_poll(rtc,&session,99);
+    assert(video_sent==before+14);
+    before=transmissions;
+    assert(SDL_PutAudioStreamData(rtc->input,samples,sizeof(samples)));
+    desktop_tirtc_poll(rtc,&session,100);
+    assert(transmissions==before+4);
+    sdk_audio(viewers[1],&talk,audio);
+    assert(!rtc->downlink.count);
+    sdk_disconnected(viewers[0]);
+    before=video_sent;
+    ready_frame=true;
+    desktop_tirtc_poll(rtc,&session,101);
+    assert(video_sent==before+3 && rtc->connection==viewers[1]);
+    sdk_audio(viewers[1],&talk,audio);
+    assert(rtc->downlink.count==2);
+    for(int i=1;i<4;i++) sdk_disconnected(viewers[i]);
+    desktop_tirtc_poll(rtc,&session,102);
+    assert(!rtc->input && !rtc->video_on && !rtc->connection);
+    sdk_accepted(peer);
+    desktop_tirtc_poll(rtc,&session,99);
+    assert(!rtc->input && !rtc->video_on);
+    desktop_tirtc_poll(rtc,&session,10099);
+    assert(!rtc->connection && core->runtime.owner==XIAOTAI_OWNER_NONE);
+#endif
+    desktop_thing_session_close(&session, 100);
     close_library_session(rtc);
     SDL_WaitThread(stop_notifier, NULL);
     desktop_tirtc_destroy(rtc);
@@ -470,4 +850,5 @@ void test_tirtc(void)
     test_lifecycle_and_subscription();
     test_media_during_slow_http();
     test_ai_voice_session_and_drain();
+    test_voice_channels();
 }

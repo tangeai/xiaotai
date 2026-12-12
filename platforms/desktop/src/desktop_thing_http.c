@@ -84,6 +84,13 @@ static int progress(void *context, curl_off_t download_total, curl_off_t downloa
     return cancel_request(cancel_context);
 }
 
+static const char *test_ca_file(void)
+{
+    const char *profile = getenv("XIAOTAI_DESKTOP_TEST_PROFILE");
+    const char *ca = getenv("XIAOTAI_DESKTOP_TEST_CA_FILE");
+    return (profile && *profile && ca && *ca) ? ca : NULL;
+}
+
 static bool request(const char *base, const char *path, const char *body,
                     struct curl_slist *headers, response_t *response)
 {
@@ -97,6 +104,8 @@ static bool request(const char *base, const char *path, const char *body,
     *response = (response_t){0};
     curl_easy_setopt(client, CURLOPT_URL, url);
     curl_easy_setopt(client, CURLOPT_PROTOCOLS_STR, "https");
+    const char *ca_file = test_ca_file();
+    if (ca_file) curl_easy_setopt(client, CURLOPT_CAINFO, ca_file);
     curl_easy_setopt(client, CURLOPT_CONNECTTIMEOUT_MS, 5000L);
     curl_easy_setopt(client, CURLOPT_TIMEOUT_MS, 10000L);
     curl_easy_setopt(client, CURLOPT_NOSIGNAL, 1L);
@@ -112,6 +121,8 @@ static bool request(const char *base, const char *path, const char *body,
     long http_status = 0;
     curl_easy_getinfo(client, CURLINFO_RESPONSE_CODE, &http_status);
     curl_easy_cleanup(client);
+    if (!strcmp(path,"/v1/voip/device/call"))
+        fprintf(stderr,"WeChat dial HTTP=%ld curl=%d bytes=%zu\n",http_status,(int)status,response->size);
     return status == CURLE_OK &&
         (http_status == 200 || (http_status == 410 && strcmp(path, "/v1/device/token") == 0));
 }
@@ -146,6 +157,7 @@ bool desktop_thing_discover(const char *endpoint, desktop_thing_services_t *serv
     if (!services || !request(endpoint, "/services", NULL, NULL, &response)) return false;
     desktop_thing_services_t parsed = {0};
     cJSON *json = cJSON_ParseWithLengthOpts(response.bytes, response.size + 1, NULL, true);
+    (void)secure_http_field(parsed.voip, sizeof(parsed.voip), json, "voip-srv");
     const bool success = secure_http_field(parsed.device, sizeof(parsed.device), json, "device-srv") &&
                          secure_http_field(parsed.call, sizeof(parsed.call), json, "call-srv") &&
                          secure_http_field(parsed.ai, sizeof(parsed.ai), json, "ai-srv") &&
@@ -262,21 +274,61 @@ bool desktop_thing_voice_profile(const desktop_thing_services_t *services, const
 {
     xiaotai_media_contract_t media;
     if (!xiaotai_media_contract_get(XIAOTAI_MEDIA_MODE_DEVICE_CALL, &media)) return false;
-    char body[512];
+    /* VoIP uses scalar codecs. Advertise it only with both audio devices. */
+    static const char voip[] =
+#if XIAOTAI_MAC_VIDEO
+        ",\"voip\":{\"up_video_mt\":\"h264\",\"down_video_mt\":\"h264\","
+        "\"screen_width\":640,\"screen_height\":480,\"camera_rotation\":270,\"down_video_rotation\":0,"
+        "\"aspect_ratio\":0.75,\"hor_mirror\":false,\"vert_mirror\":false,"
+        "\"object_fit\":\"contain\",\"video_res_mode\":\"auto\","
+#else
+        ",\"voip\":{\"up_video_mt\":\"none\",\"down_video_mt\":\"none\","
+#endif
+        "\"up_audio_mt\":\"alaw\",\"down_audio_mt\":\"alaw\","
+        "\"audio_rate\":8000,\"audio_channels\":1,\"calling_timeout_sec\":30}";
+#if XIAOTAI_MAC_VIDEO
+    xiaotai_media_contract_t live;
+    const char *device_video = capture && playback ? "\"mjpeg\"" : "";
+    char stream[320] = {0};
+    if (capture && playback) {
+        if (!xiaotai_media_contract_get(XIAOTAI_MEDIA_MODE_STREAM, &live)) return false;
+        int n = snprintf(stream, sizeof(stream),
+            ",\"stream\":{\"up_audio_streamid\":%u,\"up_video_streamid\":%u,\"down_audio_streamid\":%u,"
+            "\"up_video_mt\":[\"h264\"],\"up_audio_mt\":[\"alaw\"],\"down_audio_mt\":[\"alaw\"],"
+            "\"audio_rate\":%u,\"audio_channels\":1,\"camera_rotation\":0}",
+            live.up_audio_stream_id, live.up_video_stream_id, live.down_audio_stream_id, live.sample_rate_hz);
+        if (n <= 0 || (size_t)n >= sizeof(stream)) return false;
+    }
+#else
+    const char *device_video = "", *stream = "";
+#endif
+    char body[1024];
     const int length = snprintf(body, sizeof(body),
         "{\"hardware\":{\"board_model\":\"xiaotai-desktop\",\"chip_model\":\"desktop\"},"
         "\"firmware_family\":\"tangeai/xiaotai-desktop\",\"profiles\":{\"call\":{"
-        "\"up_video_mt\":[],\"down_video_mt\":[],\"up_audio_mt\":[%s],\"down_audio_mt\":[%s],"
-        "\"up_audio_streamid\":%u,\"down_audio_streamid\":%u,\"audio_rate\":%u,\"audio_channels\":1}}}",
-        capture ? "\"alaw\"" : "", playback ? "\"alaw\"" : "",
-        media.up_audio_stream_id, media.down_audio_stream_id, media.sample_rate_hz);
+        "\"up_video_mt\":[%s],\"down_video_mt\":[%s],\"up_audio_mt\":[%s],\"down_audio_mt\":[%s],"
+        "\"audio_rate\":%u,\"audio_channels\":1}%s%s}}",
+        device_video, device_video, capture ? "\"alaw\"" : "", playback ? "\"alaw\"" : "",
+        media.sample_rate_hz, capture && playback ? voip : "", stream);
     response_t response;
     if (length <= 0 || (size_t)length >= sizeof(body) ||
         !request_authorized(services->device, token, "/v1/device/profile", body, &response)) return false;
     cJSON *json = cJSON_ParseWithLengthOpts(response.bytes, response.size + 1, NULL, true);
-    const bool success = response_code(json) == 200;
+    const int code = response_code(json);
+    const bool success = (code == 0 || code == 200);
     cJSON_Delete(json);
     return success;
+}
+
+bool desktop_thing_service(const desktop_thing_services_t *services, const char *token,
+                           const char *path, const char *body, char *out, size_t size)
+{
+    const char *base = !strcmp(path, "/v1/voip/device/call") ? services->voip : services->call;
+    response_t response;
+    const bool ok = request_authorized(base, token, path, body, &response) &&
+                    copy_field(out, size, response.bytes);
+    OPENSSL_cleanse(&response, sizeof(response));
+    return ok;
 }
 
 bool desktop_thing_call_info(const desktop_thing_services_t *services, const char *token, const char *caller,
@@ -304,7 +356,8 @@ bool desktop_thing_call_end(const desktop_thing_services_t *services, const char
         !request_authorized(services->call, token, accepted ? "/v1/call/hangup" : "/v1/call/reject",
                             body, &response)) return false;
     cJSON *json = cJSON_ParseWithLengthOpts(response.bytes, response.size + 1, NULL, true);
-    const bool success = response_code(json) == 200;
+    const int code = response_code(json);
+    const bool success = (code == 0 || code == 200);
     cJSON_Delete(json);
     return success;
 }

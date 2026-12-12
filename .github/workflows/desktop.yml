@@ -37,7 +37,8 @@ jobs:
         env:
           XIAOTAI_DESKTOP_THING_CONNECT: "ON"
         run: |
-          brew install cjson mosquitto openssl@3
+          brew install cjson mosquitto openssl@3 opus meson pkgconf
+          bash tools/build_desktop_webrtc.sh
           python3 tools/build.py --board xiaotai-desktop --host macos-arm64
           ctest --test-dir firmware/desktop/xiaotai-desktop/build/macos-arm64-debug --output-on-failure
   windows-x64:
@@ -71,6 +72,6 @@ jobs:
         env:
           XIAOTAI_DESKTOP_THING_CONNECT: "ON"
         run: |
-          pacman --needed --noconfirm -S mingw-w64-ucrt-x86_64-{curl,openssl,cjson,mosquitto}
+          pacman --needed --noconfirm -S mingw-w64-ucrt-x86_64-{curl,openssl,cjson,mosquitto,opus}
           python tools/build.py --board xiaotai-desktop --host windows-x64
           ctest --test-dir firmware/desktop/xiaotai-desktop/build/windows-x64-debug --output-on-failure

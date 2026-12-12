@@ -29,9 +29,15 @@ typedef struct {
     xiaotai_call_state_t call;
     xiaotai_device_call_port_t port;
     bool online, capture_available, playback_available;
+    bool cancel_outbound;
     bool rtc_requested, transport_ready, uplink_ready, downlink_ready;
 } xiaotai_device_core_t;
 
+bool xiaotai_device_core_dial(xiaotai_device_core_t *core, bool wechat, const char *target, uint32_t now);
+bool xiaotai_device_core_dial_result(xiaotai_device_core_t *core, uint32_t generation,
+                                     const char *identifier, uint32_t now);
+bool xiaotai_device_core_voip(xiaotai_device_core_t *core, const char *device_id,
+                              const xiaotai_signal_view_t *signal, uint32_t now);
 void xiaotai_device_core_init(xiaotai_device_core_t *core, const xiaotai_device_call_port_t *port);
 void xiaotai_device_core_online(xiaotai_device_core_t *core, bool online, uint32_t now_ms);
 void xiaotai_device_core_audio(xiaotai_device_core_t *core, bool capture, bool playback, uint32_t now_ms);

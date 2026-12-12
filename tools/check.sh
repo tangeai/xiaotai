@@ -27,6 +27,12 @@ python3 "$repo_dir/tools/tests/test_desktop_devices.py"
 python3 "$repo_dir/tools/tests/test_desktop_identity.py"
 python3 "$repo_dir/tools/tests/test_desktop_preferences.py"
 python3 "$repo_dir/tools/tests/test_desktop_ui_logic.py"
+# Replay the native SDK adapter only when a native Thing Connect build is supplied.
+if [[ -n "${XIAOTAI_DESKTOP_TEST_BUILD:-}" ]]; then
+    SDL_AUDIO_DRIVER=dummy ctest --test-dir "$XIAOTAI_DESKTOP_TEST_BUILD" --output-on-failure \
+        --no-tests=error -R '^desktop_(thing_session|tirtc|console|video|aec)_test$'
+fi
+python3 "$repo_dir/tools/tests/test_desktop_voice_profile.py"
 python3 "$repo_dir/tools/tests/test_retired_board.py"
 python3 "$repo_dir/tools/tests/test_mgkfb_board.py"
 python3 "$repo_dir/tools/tests/test_bk_probe_identity.py"
@@ -250,5 +256,6 @@ python3 "$repo_dir/tools/tests/test_bk_wifi_recovery.py"
 python3 "$repo_dir/tools/tests/test_esp_wifi_recovery.py"
 python3 "$repo_dir/tools/tests/test_wifi_portal_restart.py"
 python3 "$repo_dir/tools/tests/test_bk_sdk_audio_lifecycle.py"
+python3 "$repo_dir/tools/tests/test_desktop_binding_stability.py"
 
 echo "XiaoTai repository checks passed"

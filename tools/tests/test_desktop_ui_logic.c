@@ -23,6 +23,46 @@ static desktop_ui_gate_input_t make_ready_input(void)
 
 int main(void)
 {
+    assert(desktop_idle_stage(44999,0,true)==DESKTOP_AWAKE);
+    assert(desktop_idle_stage(45000,0,true)==DESKTOP_RELAXED);
+    assert(desktop_idle_stage(60000,0,true)==DESKTOP_ASLEEP);
+    assert(desktop_idle_stage(180000,1,true)==DESKTOP_DROWSY);
+    assert(desktop_idle_stage(300000,1,true)==DESKTOP_ASLEEP);
+    assert(desktop_idle_stage(600000,2,true)==DESKTOP_ASLEEP);
+    assert(desktop_idle_stage(1800000,3,true)==DESKTOP_ASLEEP);
+    assert(desktop_idle_stage(1800000,4,true)==DESKTOP_DROWSY);
+    assert(desktop_idle_stage(1800000,0,false)==DESKTOP_AWAKE);
+    assert(desktop_ui_room_valid(true, "001234", ""));
+    assert(desktop_ui_room_valid(true, "001234", "0123"));
+    assert(!desktop_ui_room_valid(true, "1234", "0123"));
+    assert(!desktop_ui_room_valid(true, "001234", "012"));
+    assert(!desktop_ui_room_valid(false, NULL, "01a4"));
+    assert(desktop_ui_room_valid(false, NULL, "0123"));
+    xiaotai_ai_history_t history = {0};
+    xiaotai_ai_view_t caption = {.caption_type = 0, .caption = "旧问题"};
+    xiaotai_ai_history_update(&history, &caption, 1);
+    caption.caption_type = 1;
+    strcpy(caption.caption, "旧答案");
+    xiaotai_ai_history_update(&history, &caption, 1);
+    caption.caption_type = 0;
+    strcpy(caption.caption, "七加九等于几");
+    xiaotai_ai_history_update(&history, &caption, 1);
+    caption.caption_type = 1;
+    strcpy(caption.caption, "十");
+    xiaotai_ai_history_update(&history, &caption, 1);
+    strcpy(caption.caption, "十六");
+    xiaotai_ai_history_update(&history, &caption, 1);
+    char display[512];
+    desktop_ui_transcript(&history, display, sizeof(display));
+    assert(strcmp(display, "七加九等于几\n十六") == 0);
+    bool pending = false;
+    assert(!desktop_ui_binding_completed(&pending, XIAOTAI_BINDING_WAITING_GRANT));
+    assert(!desktop_ui_binding_completed(&pending, XIAOTAI_BINDING_WAITING_ACK));
+    assert(!desktop_ui_binding_completed(&pending, XIAOTAI_BINDING_CONNECTING));
+    assert(!desktop_ui_binding_completed(&pending, XIAOTAI_BINDING_CONNECTING));
+    assert(desktop_ui_binding_completed(&pending, XIAOTAI_BINDING_ONLINE));
+    /* Opening the manual confirmation page while already online must stay there. */
+    assert(!desktop_ui_binding_completed(&pending, XIAOTAI_BINDING_ONLINE));
     desktop_ui_gate_input_t in = make_ready_input();
 
     /* Fully ready: AI and WeChat quick-call enabled, Wi-Fi online. */

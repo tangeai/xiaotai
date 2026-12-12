@@ -8,15 +8,15 @@
 
 ## 首次使用
 
-启动后点击鱼缸投喂，点击画布左上角切换配色。进度保存在当前操作系统用户的应用数据目录。点击底部的 Microphone、Speaker 或 Camera 行可以分别启动和停止检查。扬声器检查会短暂播放测试音，摄像头检查可能点亮摄像头指示灯，关闭对应检查或退出程序时释放设备。插拔摄像头后按 R 可重新枚举，正在进行的摄像头检查会停止，点击 Camera 可重新检查。收到首帧后摄像头才显示 Open。
+首页可切换表情与时钟，右下角菜单可进入设备设置、运行状态或鱼缸。联网功能需要按下文开启 Thing Connect 并提供匹配的 TiRTC 库。进入鱼缸后点击水面投喂，进度保存在当前操作系统用户的应用数据目录。
 
 ## 规格
 
-`xiaotai-desktop` 支持 macOS ARM64 和 Windows x64，使用 `default` 变体和 304 × 192 的 Lua 逻辑画布。
+`xiaotai-desktop` 支持 macOS ARM64 和 Windows x64，使用 `default` 变体。主界面由 C 和 SDL3 绘制，逻辑尺寸为 320 × 240。鱼缸沿用共享 Lua 应用和 304 × 192 画布。
 
 ## 音视频参数
 
-本机音频检查使用系统默认输入和默认输出，各自转换为 8 kHz 单声道 16 位 PCM。摄像头可选，测试时打开 SDL 枚举到的第一台摄像头。本阶段验收范围为本机设备和鱼缸。
+本机音频检查使用系统默认输入和默认输出，各自转换为 8 kHz 单声道 16 位 PCM。摄像头可选，测试时打开 SDL 枚举到的第一台摄像头。联网功能和视频支持范围见下文。
 
 ## 环境与依赖
 
@@ -65,7 +65,7 @@ ZIP 包含 SDL 运行库与许可证。macOS 候选包使用本地临时签名�
 
 ### Thing Connect 与设备来电开发验证
 
-联网构建需要 libcurl、cJSON、OpenSSL 和 libmosquitto。macOS 可安装 `brew install cjson openssl@3 mosquitto`，Windows 使用 MSYS2 UCRT64 的 `curl`、`cjson`、`openssl` 和 `mosquitto` 软件包。
+联网构建需要 libcurl、cJSON、OpenSSL、Opus 和 libmosquitto。macOS 还使用 WebRTC AEC3 对 8 kHz 通话和 16 kHz AI 对讲做回声消除。macOS 可安装 `brew install cjson openssl@3 mosquitto opus meson pkgconf`，再运行 `bash tools/build_desktop_webrtc.sh`，Windows 使用 MSYS2 UCRT64 的 `curl`、`cjson`、`openssl`、`opus` 和 `mosquitto` 软件包。
 
 ```sh
 XIAOTAI_DESKTOP_THING_CONNECT=ON python3 tools/build.py --board xiaotai-desktop --host macos-arm64
@@ -78,9 +78,9 @@ Windows 用相同的构建开关和 `--host windows-x64`。从取得许可的渠
 "$APP" --platform "$ENDPOINT" "$SDK_LIBRARY"
 ```
 
-预检执行只读 HTTPS 服务发现并检查 TiRTC 本机 ABI。联网窗口显示验证码，完成绑定后可接收设备来电。收到来电时点击 Accept 或 Reject，接听后点击 Hang up。麦克风首次授权从 Microphone 检查入口发起。
+预检执行只读 HTTPS 服务发现并检查 TiRTC 本机 ABI。联网窗口显示验证码，完成绑定后可接收设备来电。可从运行状态页检查音频设备和麦克风权限。
 
-绑定材料保存在 macOS Keychain 或 Windows DPAPI 加密记录。收到来电后等待 TiRTC 建连和双方向订阅，再开放本机 8 kHz 单声道 PCM，并以 20 ms A-law 帧收发。首次发送、提交播放和回合结束有本地计数，双向声音以实际听测为准。
+绑定材料保存在 macOS Keychain 或 Windows DPAPI 加密记录。收到来电后等待 TiRTC 建连和双方向订阅，再开放本机 8 kHz 单声道 PCM，并每两个 20 ms 音频块组成一帧 320 字节的 A-law 数据。首次发送、提交播放和回合结束有本地计数，双向声音以实际听测为准。
 
 绑定失败后应用会在原窗口自动重试。钥匙串或 DPAPI 记录无法读取时，应用保留原件并显示存储错误。
 未收到 broker PUBACK 时，应用重启后会在有效期内重发原确认。临时凭证过期后，应用用已保存的身份请求正式 Token。
@@ -96,3 +96,47 @@ Windows 用相同的构建开关和 `--host windows-x64`。从取得许可的渠
 ## 验证状态与已知限制
 
 本机外设检查可单独运行。Thing Connect 构建、服务发现和 SDK 初始化可本地预检。绑定成功、连续两通语音的端到端验收、Windows 实机权限和 USB 插拔仍需配对终端与实机。
+
+## 桌面控制台与日志
+
+按 Tab 或 F2 打开窗口内的控制台，回车提交，Esc 关闭。Mac 也可以从终端运行
+`xiaotai-desktop.app/Contents/MacOS/xiaotai-desktop`，每行一条指令。
+控制台只接收支持的设备命令，不执行系统命令，也不要求连接物理串口。
+
+- 查看状态用 `status`、`call-status`、`media-diag`、`room-status`。
+- 对讲用 `ai-start`、`ai-stop`。微信语音用 `wechat-call "名称"`，省略名称会呼叫平台顺序第一位微信联系人。
+- 设备语音用 `device-call "名称"`。来电用 `call-answer`、`call-hangup`。
+- 房间用 `room-sync`、`room-create`、`room-join 房间号 [密码]`、`room-leave`。
+  发送 `room-talk-start` 后必须用 `room-talk-stop` 停止发言。
+- `requested` 只表示提交了请求，连接结果以界面和状态为准。房间密码可见，请勿在共享屏幕上输入。
+
+应用旁的 `logs/xiaotai.log` 记录联网、媒体状态、错误和帧计数。
+不可写时使用用户应用数据目录下的 `logs`。启动时超过 1 MiB 会轮换并保留上一份。
+文件不记录命令正文、联系人、验证码、令牌、语音或字幕。
+
+### Mac 微信视频试验
+
+联网构建在通讯录的微信联系人详情页提供「视频通话」。首次使用请授权摄像头后再点一次。
+首页微信快捷键和控制台的微信拨号仍是语音。微信端需要开启摄像头才能验证下行。
+接通后视频走流 1，Mac 用 VideoToolbox 发送 640×480 H.264，接收 H.264。
+音频继续使用流 0 和 AEC3。设备语音互呼、房间及 AI 不打开摄像头。
+
+在本机验证时将 `--video-probe` 的标准输出直接送入 H.264 解码器。
+该命令会开启摄像头并输出真实视频。测试结束会关闭摄像头，不连接联系人。
+验收要分别核实对端画面、远端首帧、语音、挂断释放以及再次通话。
+
+### Mac 网页查看与设备视频
+
+联网版在「设备设置 → 网络信息」中打开本次网页访问权限，再从绑定账号的网页打开实时查看。
+启用后允许访问摄像头和麦克风。最多四路共享一次编码，最早接入的活跃端可以对讲，退出后按顺序接替。未启用共享租约。点顶栏可停止全部查看。
+重启、最小化或离线后需重新开启。网页使用 H.264 流 11，A-law 上行流 10、对讲下行流 14。
+微信独立上报 camera_rotation=270，网页与设备互呼保留 Mac 镜头原始方向。
+
+从在线设备的联系人详情选择视频，设备互呼与 P4 使用 MJPEG 流 11，语音使用流 10。
+接通并收到对方视频订阅后才启动摄像头。双机测试需分别确认两边可见、可听和挂断释放。
+
+### 待机与提示音
+
+在首页空闲 45 秒后表情放松，3 分钟后困倦。设置可选 1、5、10、30 分钟或永不息屏。
+只停止绘制模拟器窗口，首次点击仅唤醒。开启声音唤醒后，首页使用本地麦克风检测音量。
+关闭麦克风或退出程序停止检测。切换回应声会试听对应的设备语音，不改变云端 AI 音色。

@@ -74,6 +74,7 @@ bool SDL_PutAudioStreamData(SDL_AudioStream *stream, const void *data, int lengt
 int SDL_GetAudioStreamData(SDL_AudioStream *stream, void *data, int length)
 {
     assert(stream == &capture && data && length > 0);
+    memset(data, 0x12, length);
     ++received;
     return length;
 }
@@ -142,6 +143,7 @@ int main(void)
     desktop_devices_event(&devices, &(SDL_Event){.type = SDL_EVENT_WINDOW_FOCUS_GAINED});
     desktop_devices_update(&devices);
     assert(devices.info[DESKTOP_MICROPHONE].status == DESKTOP_DEVICE_OPEN && received == 1);
+    assert(devices.last_sound_ms==now && now>0);
 
     camera_connected = true;
     desktop_devices_update(&devices);

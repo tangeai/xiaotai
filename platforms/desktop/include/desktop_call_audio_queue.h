@@ -30,6 +30,18 @@ static inline void desktop_call_audio_push(desktop_call_audio_queue_t *queue,
     memcpy(packet->bytes, pcm_alaw, sizeof(packet->bytes));
 }
 
+/* Preserve the original arrival time and live queue budget for both
+ * halves of a 40 ms packet. Reject incomplete A-law blocks atomically. */
+static inline bool desktop_call_audio_receive(desktop_call_audio_queue_t *queue,
+    uint32_t generation, uint32_t now_ms, const uint8_t *bytes, size_t length)
+{
+    if (!bytes || (length != DESKTOP_CALL_AUDIO_SAMPLES && length != 2 * DESKTOP_CALL_AUDIO_SAMPLES))
+        return false;
+    for (size_t offset = 0; offset < length; offset += DESKTOP_CALL_AUDIO_SAMPLES)
+        desktop_call_audio_push(queue, generation, now_ms, bytes + offset);
+    return true;
+}
+
 static inline bool desktop_call_audio_pop(desktop_call_audio_queue_t *queue,
     uint32_t generation, uint32_t now_ms, desktop_audio_packet_t *packet)
 {

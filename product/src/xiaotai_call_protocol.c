@@ -85,8 +85,15 @@ int xiaotai_call_encode_device_info(char *output, size_t capacity,
 int xiaotai_call_encode_device_dial(char *output, size_t capacity,
                                     const char *peer)
 {
+    return xiaotai_call_encode_device_media(output,capacity,peer,false);
+}
+
+int xiaotai_call_encode_device_media(char *output, size_t capacity,
+                                     const char *peer, bool video)
+{
     if (output == NULL || peer == NULL) return -1;
-    int length = snprintf(output, capacity,
+    int length = snprintf(output, capacity, video ?
+        "{\"targets\":[\"%s\"],\"call_type\":\"video\",\"camera_rotation\":0}" :
         "{\"targets\":[\"%s\"],\"call_type\":\"audio\"}", peer);
     return length > 0 && (size_t)length < capacity ? length : -1;
 }

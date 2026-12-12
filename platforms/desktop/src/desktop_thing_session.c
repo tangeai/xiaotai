@@ -5,9 +5,12 @@
 #include <cJSON.h>
 #include <openssl/crypto.h>
 #include <string.h>
+#include <openssl/rand.h>
+#include "xiaotai_call_protocol.h"
 
 enum { REQUEST_CAPACITY = 12, CONTACTS_JSON_CAPACITY = 16384 };
 typedef enum {
+    REQUEST_SERVICE,
     REQUEST_INFO,
     REQUEST_PROFILE,
     REQUEST_END,
@@ -20,12 +23,17 @@ typedef struct {
     uint32_t call_generation;
     char peer[XIAOTAI_CALL_PEER_ID_SIZE], room[XIAOTAI_CALL_ROOM_ID_SIZE], reason[32];
     bool capture, playback, accepted;
+    const char *path;
+    char body[1024];
+    xiaotai_room_service_response_fn callback;
+    void *callback_context;
+    bool wechat;
 } http_request_t;
 
 typedef struct {
     http_request_t request;
     bool success;
-    char peer[512], token[XIAOTAI_VOIP_TOKEN_SIZE], role_id[65];
+    char peer[1536], token[XIAOTAI_VOIP_TOKEN_SIZE], role_id[65];
 } http_result_t;
 
 typedef struct {
@@ -42,6 +50,11 @@ struct desktop_thing_requests {
     char authorization[2048];
     http_request_t queue[REQUEST_CAPACITY];
     http_result_t info, profile, ai_token;
+    struct {
+        http_request_t request;
+        contacts_result_t response;
+    } completed[REQUEST_CAPACITY];
+    unsigned completed_count;
     contacts_result_t contacts;
     unsigned count;
     bool info_ready, profile_ready, ai_token_ready, contacts_ready;
@@ -70,6 +83,13 @@ static int run_requests(void *context)
         http_result_t result = {.request = request};
         contacts_result_t *contacts_res = NULL;
         switch (request.kind) {
+        case REQUEST_SERVICE:
+            contacts_res = SDL_calloc(1, sizeof(*contacts_res));
+            if (contacts_res) {
+                contacts_res->success = desktop_thing_service(&worker->services, worker->authorization,
+                    request.path, request.body[0] ? request.body : NULL, contacts_res->json, sizeof(contacts_res->json));
+            }
+            break;
         case REQUEST_INFO:
             result.success = desktop_thing_call_info(&worker->services, worker->authorization,
                 request.peer, request.room, result.peer, sizeof(result.peer), result.token, sizeof(result.token));
@@ -97,7 +117,11 @@ static int run_requests(void *context)
             break;
         }
         SDL_LockMutex(worker->lock);
-        if (request.kind == REQUEST_INFO) {
+        if (request.kind == REQUEST_SERVICE && request.call_generation) {
+            const unsigned i = worker->completed_count++;
+            worker->completed[i].request = request;
+            if (contacts_res) worker->completed[i].response = *contacts_res;
+        } else if (request.kind == REQUEST_INFO) {
             OPENSSL_cleanse(&worker->info, sizeof(worker->info));
             worker->info = result;
             worker->info_ready = true;
@@ -164,7 +188,7 @@ static bool submit_request(desktop_thing_session_t *session, const http_request_
     SDL_LockMutex(worker->lock);
     const unsigned capacity = request->kind == REQUEST_END && !request->accepted ?
                               REQUEST_CAPACITY - 2 : REQUEST_CAPACITY;
-    const bool queued = worker->count < capacity;
+    const bool queued = worker->count + worker->completed_count < capacity - (request->kind == REQUEST_SERVICE ? 1U : 0U);
     if (queued) {
         worker->queue[worker->count++] = *request;
         SDL_SignalCondition(worker->wake);
@@ -173,11 +197,66 @@ static bool submit_request(desktop_thing_session_t *session, const http_request_
     return queued;
 }
 
+static void cancel_device(desktop_thing_session_t *session, const char *room)
+{
+    http_request_t request = {.kind = REQUEST_SERVICE, .path = "/v1/call/cancel"};
+    if (xiaotai_call_encode_device_end(request.body, sizeof(request.body), room, NULL, true) > 0)
+        (void)submit_request(session, &request);
+}
+
+static void remember_cancelled(desktop_thing_session_t *session, const char *id, uint32_t now)
+{
+    if (!id || !*id) return;
+    SDL_strlcpy(session->cancelled_voip, id, sizeof(session->cancelled_voip));
+    session->cancelled_until = now + 60000U;
+    xiaotai_call_state_mark_voip_stale(&session->core.call, id, session->cancelled_until);
+}
+
+static void complete_service(desktop_thing_session_t *session, const http_request_t *request,
+                             const char *json, uint32_t now)
+{
+    if (request->callback) {
+        request->callback(json, request->call_generation, request->callback_context);
+        return;
+    }
+    char id[XIAOTAI_CALL_ROOM_ID_SIZE] = {0};
+    const bool ok = xiaotai_call_decode_outbound(json, request->wechat, id, sizeof(id));
+    if (request->wechat && request->call_generation == session->core.runtime.generation &&
+        session->core.runtime.owner == XIAOTAI_OWNER_WECHAT_VOIP) {
+        if (ok) session->wx_trace |= WX_HTTP_OK;
+        else if (!session->core.rtc_requested) {
+            cJSON *root = json ? cJSON_Parse(json) : NULL;
+            const cJSON *code = cJSON_GetObjectItemCaseSensitive(root, "code");
+            session->wx_result = !json ? -1 : -2;
+            if (cJSON_IsNumber(code) && code->valueint && code->valueint!=200)
+                session->wx_result = code->valueint;
+            cJSON_Delete(root);
+        }
+    }
+    if (!xiaotai_device_core_dial_result(&session->core, request->call_generation, ok ? id : NULL, now)) {
+        if (ok && !request->wechat) cancel_device(session, id);
+        if (ok && request->wechat && !session->core.call.voip.room_id[0])
+            remember_cancelled(session, id, now);
+        if (request->call_generation == session->core.runtime.generation && !ok) session->dial_error = true;
+    }
+}
+
 static void receive_http_results(desktop_thing_session_t *session, uint32_t now)
 {
     desktop_thing_requests_t *worker = session->requests;
     if (!worker) return;
     SDL_LockMutex(worker->lock);
+    while (worker->completed_count) {
+        http_request_t request = worker->completed[0].request;
+        contacts_result_t response = worker->completed[0].response;
+        --worker->completed_count;
+        memmove(worker->completed, worker->completed + 1, worker->completed_count * sizeof(worker->completed[0]));
+        OPENSSL_cleanse(&worker->completed[worker->completed_count], sizeof(worker->completed[0]));
+        SDL_UnlockMutex(worker->lock);
+        complete_service(session, &request, response.success ? response.json : NULL, now);
+        OPENSSL_cleanse(&response, sizeof(response));
+        SDL_LockMutex(worker->lock);
+    }
     const bool info_ready = worker->info_ready;
     http_result_t info = {0};
     if (info_ready) {
@@ -203,9 +282,12 @@ static void receive_http_results(desktop_thing_session_t *session, uint32_t now)
     if (worker->profile_ready) {
         session->profile_pending = false;
         if (worker->profile.success) {
+            if (session->error == DESKTOP_BINDING_PROFILE) session->error = DESKTOP_BINDING_NO_ERROR;
             session->profile_confirmed = true;
             session->reported_capture = worker->profile.request.capture;
             session->reported_playback = worker->profile.request.playback;
+        } else if (!session->profile_confirmed && session->error == DESKTOP_BINDING_NO_ERROR) {
+            session->error = DESKTOP_BINDING_PROFILE;
         }
         worker->profile_ready = false;
     }
@@ -226,6 +308,13 @@ static void receive_http_results(desktop_thing_session_t *session, uint32_t now)
         session->contacts_loading = false;
         if (contacts_ok && contacts_json &&
             xiaotai_contacts_replace_all_json(&session->contacts, contacts_json) >= 0) {
+            /* An unremarked WeChat contact uses its openid as the product
+             * fallback name. Never expose that identifier on desktop. */
+            for (size_t i = 0; i < session->contacts.count; ++i) {
+                xiaotai_contact_t *contact = &session->contacts.entries[i];
+                if (contact->type == XIAOTAI_CONTACT_VOIP && !strcmp(contact->name, contact->id))
+                    SDL_strlcpy(contact->name, "微信联系人", sizeof(contact->name));
+            }
             session->contacts_loaded = true;
             session->contacts_error = false;
         } else {
@@ -299,6 +388,7 @@ static bool save_identity(desktop_thing_session_t *session, const desktop_thing_
         return false;
     }
     session->identity = *next;
+    xiaotai_room_set_device_id(&session->room, session->identity.id);
     xiaotai_device_ai_set_device_id(&session->ai, session->identity.id);
     return true;
 }
@@ -384,6 +474,9 @@ static bool request_call_info(void *context, uint32_t generation, const char *pe
 static bool connect_call_rtc(void *context, uint32_t generation, const char *peer, const char *token)
 {
     desktop_thing_session_t *session = context;
+    if (session->core.runtime.owner == XIAOTAI_OWNER_WECHAT_VOIP)
+        return session->rtc.connect_whip && session->rtc.connect_whip(session->rtc.call.context,
+                                                                      generation, peer, token, false);
     return session->rtc.call.connect_rtc(session->rtc.call.context, generation, peer, token);
 }
 
@@ -396,12 +489,24 @@ static bool start_call_audio(void *context, uint32_t generation)
 static void close_call_rtc(void *context, uint32_t generation)
 {
     desktop_thing_session_t *session = context;
+    if (session->core.runtime.owner == XIAOTAI_OWNER_WECHAT_VOIP && session->core.call.voip.outbound)
+        remember_cancelled(session, session->core.call.voip.call_id, session->now_ms);
     session->rtc.call.close_call(session->rtc.call.context, generation);
 }
 
 static void notify_call_end(void *context, const char *room, const char *reason, bool accepted)
 {
     desktop_thing_session_t *session = context;
+    if (session->core.call.voip.room_id[0] && strcmp(reason, "busy") &&
+        !strcmp(session->core.call.voip.room_id, room)) {
+        if (session->voip_reject && session->rtc.reject_voip)
+            session->rtc.reject_voip(session->rtc.call.context, session->voip_reject);
+        return;
+    }
+    if (accepted && session->core.cancel_outbound) {
+        cancel_device(session, room);
+        return;
+    }
     http_request_t request = {.kind = REQUEST_END, .accepted = accepted};
     SDL_strlcpy(request.room, room, sizeof(request.room));
     SDL_strlcpy(request.reason, reason, sizeof(request.reason));
@@ -504,7 +609,56 @@ static void receive_signal(const xiaotai_signal_view_t *signal, void *context)
 {
     signal_context_t *event = context;
     if (signal->type == XIAOTAI_SIGNAL_UNBIND) event->session->identity_revoked = true;
-    else xiaotai_device_core_signal(&event->session->core, signal, event->now_ms);
+    else if (signal->type == XIAOTAI_SIGNAL_ROOM_ASSIGNMENT_CHANGED)
+        xiaotai_room_assignment_changed(&event->session->room);
+    else if (signal->type == XIAOTAI_SIGNAL_ROOM_CLOSED && signal->assignment_version_valid)
+        xiaotai_room_handle_closed(&event->session->room, signal->room_id, signal->assignment_version);
+    else if (signal->type == XIAOTAI_SIGNAL_CONTACTS_CHANGED)
+        (void)desktop_thing_session_refresh_contacts(event->session);
+    else if (signal->type == XIAOTAI_SIGNAL_VOIP_CALL_INCOMING) {
+        desktop_thing_session_t *session = event->session;
+        const xiaotai_voip_call_state_t *voip = &session->core.call.voip;
+        const bool outbound = voip->outbound;
+        if (outbound) {
+            session->wx_trace |= WX_PUSH;
+            if (strlen(signal->peer_id)>=sizeof(voip->peer_id) || strlen(signal->token)>=sizeof(voip->token))
+                session->wx_trace |= WX_OVERSIZE;
+        }
+        const bool same_room = signal->wx_room_id[0] && !strcmp(voip->room_id, signal->wx_room_id);
+        const bool same_id = signal->wx_call_id[0] && !strcmp(voip->call_id, signal->wx_call_id);
+        if (same_room || (same_id && voip->room_id[0])) return;
+        const bool cancelled = signal->wx_call_id[0] &&
+            !strcmp(session->cancelled_voip, signal->wx_call_id) &&
+            (int32_t)(session->cancelled_until - event->now_ms) > 0;
+        const bool orphan = signal->wx_from[0] && !strcmp(signal->wx_from, session->identity.id) &&
+            (!voip->outbound || (voip->call_id[0] && !same_id));
+        const xiaotai_runtime_t *runtime = &session->core.runtime;
+        const bool busy = xiaotai_runtime_has_incoming(runtime) || runtime->owner == XIAOTAI_OWNER_DEVICE_CALL ||
+            (runtime->owner == XIAOTAI_OWNER_WECHAT_VOIP && !voip->outbound);
+        char *reject = xiaotai_call_encode_voip_reject(signal->wx_app_id, signal->wx_model_id,
+            signal->wx_server_token, signal->wx_room_id, signal->wx_payload, busy && !cancelled && !orphan ? 8 : 7);
+        if (cancelled || orphan || busy) {
+            if (outbound) session->wx_trace |= WX_MISMATCH;
+            if (reject && session->rtc.reject_voip) session->rtc.reject_voip(session->rtc.call.context, reject);
+            cJSON_free(reject);
+        } else if (xiaotai_device_core_voip(&session->core, session->identity.id, signal, event->now_ms)) {
+#if XIAOTAI_MAC_VIDEO
+            // A voice dial can never become camera-enabled through a push.
+            session->core.call.voip.video = (!outbound || session->core.call.voip.video) &&
+                xiaotai_voip_room_uses_video(signal->wx_room_type);
+#else
+            (void)outbound;
+#endif
+            if (!outbound) session->wx_result = 0;
+            if (!outbound) session->wx_trace = WX_PUSH | (session->core.call.voip.video ? WX_VIDEO : 0);
+            session->wx_trace |= WX_MATCHED;
+            cJSON_free(session->voip_reject);
+            session->voip_reject = reject;
+        } else {
+            if (outbound) session->wx_trace |= WX_INVALID;
+            cJSON_free(reject);
+        }
+    } else xiaotai_device_core_signal(&event->session->core, signal, event->now_ms);
 }
 
 static bool deadline_due(uint32_t now, uint32_t deadline)
@@ -514,6 +668,8 @@ static bool deadline_due(uint32_t now, uint32_t deadline)
 
 static void set_online_state(desktop_thing_session_t *session, bool online, uint32_t now)
 {
+    if (!online && session->room.foreground)
+        (void)xiaotai_room_action(&session->room, XIAOTAI_ROOM_ACTION_END, NULL);
     xiaotai_device_core_online(&session->core, online, now);
     xiaotai_device_ai_online(&session->ai, online, now);
 }
@@ -538,6 +694,187 @@ static void maintain_online(desktop_thing_session_t *session, uint32_t now, uint
     if (online && !session->contacts_initial_requested && !session->contacts_loading) {
         session->contacts_initial_requested = desktop_thing_session_refresh_contacts(session);
     }
+}
+
+static bool valid_id(const char *value)
+{
+    for (; *value; ++value)
+        if ((unsigned char)*value < 32 || *value == '"' || *value == '\\') return false;
+    return true;
+}
+
+bool desktop_thing_session_dial(desktop_thing_session_t *s, const xiaotai_contact_t *contact, uint32_t now)
+{
+    return desktop_thing_session_dial_media(s, contact, now, false);
+}
+
+bool desktop_thing_session_dial_media(desktop_thing_session_t *s, const xiaotai_contact_t *contact, uint32_t now, bool video)
+{
+#if !XIAOTAI_MAC_VIDEO
+    if (video) return false;
+#endif
+    if (video && (!contact || (contact->type != XIAOTAI_CONTACT_VOIP &&
+                              (contact->type != XIAOTAI_CONTACT_DEVICE || !contact->online)))) return false;
+    s->dial_error = true;
+    const xiaotai_contact_t *target = NULL;
+    for (size_t i = 0; contact && i < s->contacts.count; ++i) {
+        const xiaotai_contact_t *entry = &s->contacts.entries[i];
+        if (contact->type == entry->type && !strcmp(contact->id, entry->id) &&
+            !strcmp(contact->app_id, entry->app_id) && !strcmp(contact->model_id, entry->model_id)) {
+            target = entry;
+            break;
+        }
+    }
+    if (!target || !valid_id(target->id) || !valid_id(target->app_id) ||
+        !valid_id(target->model_id) || !valid_id(s->identity.id)) return false;
+    const bool wx = target->type == XIAOTAI_CONTACT_VOIP;
+    http_request_t request = {.kind = REQUEST_SERVICE, .wechat = wx,
+        .path = wx ? "/v1/voip/device/call" : "/v1/call/request"};
+    int length = wx ? xiaotai_call_encode_voip_dial(request.body, sizeof(request.body),
+        s->identity.id, target->id, target->model_id, target->app_id, video) :
+        xiaotai_call_encode_device_media(request.body, sizeof(request.body), target->id, video);
+    if (length <= 0 || !xiaotai_device_core_dial(&s->core, wx, target->id, now)) return false;
+    s->wx_result = 0;
+    s->wx_trace = wx ? WX_DIAL | (video ? WX_VIDEO : 0) : 0;
+    if (wx) s->core.call.voip.video = video;
+    else if (video) memcpy(s->core.call.device.type,"video",sizeof("video"));
+    request.call_generation = s->core.runtime.generation;
+    if ((!wx && s->rtc.await_device && !s->rtc.await_device(s->rtc.call.context, request.call_generation)) ||
+        !submit_request(s, &request)) {
+        xiaotai_device_core_dial_result(&s->core, request.call_generation, NULL, now);
+        return false;
+    }
+    s->dial_error = false;
+    return true;
+}
+
+static int room_request(const char *path, const char *body, xiaotai_room_service_response_fn callback,
+                        void *arg, uint32_t id, void *context)
+{
+    http_request_t request = {.kind = REQUEST_SERVICE, .path = path, .callback = callback,
+                              .callback_context = arg, .call_generation = id};
+    if (body && SDL_strlcpy(request.body, body, sizeof(request.body)) >= sizeof(request.body)) return -1;
+    return submit_request(context, &request) ? 0 : -1;
+}
+
+static void room_response(xiaotai_room_response_t type, uint32_t id, const char *text,
+                          size_t length, void *context)
+{
+    (void)length;
+    desktop_thing_session_t *s = context;
+    xiaotai_room_handle_response(&s->room, type, id, text);
+}
+
+static bool room_ready(void *context)
+{
+    return ((desktop_thing_session_t *)context)->core.online;
+}
+
+static bool room_busy(void *context)
+{
+    return ((desktop_thing_session_t *)context)->core.runtime.owner != XIAOTAI_OWNER_NONE;
+}
+
+static bool room_available(void *context)
+{
+    desktop_thing_session_t *s = context;
+    return s->core.online && s->core.capture_available && s->core.playback_available &&
+           (!room_busy(s) || s->core.runtime.owner == XIAOTAI_OWNER_ROOM);
+}
+
+static bool room_acquire(uint32_t *generation, void *context)
+{
+    desktop_thing_session_t *s = context;
+    if (!room_available(s) || xiaotai_runtime_has_incoming(&s->core.runtime) ||
+        !xiaotai_runtime_begin(&s->core.runtime, XIAOTAI_OWNER_ROOM, false)) return false;
+    *generation = s->core.runtime.generation;
+    return true;
+}
+
+static bool room_activate(uint32_t generation, void *context)
+{
+    desktop_thing_session_t *s = context;
+    return s->core.runtime.owner == XIAOTAI_OWNER_ROOM &&
+           xiaotai_runtime_media_started(&s->core.runtime, generation);
+}
+
+static void room_release(uint32_t generation, void *context)
+{
+    desktop_thing_session_t *s = context;
+    if (s->core.runtime.owner == XIAOTAI_OWNER_ROOM)
+        xiaotai_runtime_finish(&s->core.runtime, generation);
+}
+
+static uint32_t room_now(void *context)
+{
+    return ((desktop_thing_session_t *)context)->now_ms;
+}
+
+static bool room_random(void *bytes, size_t size, void *context)
+{
+    (void)context;
+    return size <= INT_MAX && RAND_bytes(bytes, (int)size) == 1;
+}
+
+static bool room_connected(void *context)
+{
+    desktop_thing_session_t *s = context;
+    return s->rtc.room_connected && s->rtc.room_connected(s->rtc.call.context);
+}
+
+static int room_connect(const char *peer, const char *token, uint32_t generation, void *context)
+{
+    desktop_thing_session_t *s = context;
+    return s->rtc.connect_whip && s->rtc.connect_whip(s->rtc.call.context, generation, peer, token, true) ? 0 : -1;
+}
+
+static int room_send(uint32_t command, const void *data, uint32_t length, void *context)
+{
+    desktop_thing_session_t *s = context;
+    return s->rtc.room_send ? s->rtc.room_send(s->rtc.call.context, command, data, length) : -1;
+}
+
+static int room_start(void *context)
+{
+    desktop_thing_session_t *s = context;
+    return start_call_audio(s, s->room.generation) ? 0 : -1;
+}
+
+static int room_disconnect(void *context)
+{
+    desktop_thing_session_t *s = context;
+    close_call_rtc(s, s->room.generation);
+    xiaotai_room_handle_disconnected(&s->room, s->room.generation, 0);
+    return 0;
+}
+
+static void room_uplink(bool enabled, void *context)
+{
+    desktop_thing_session_t *s = context;
+    if (s->rtc.room_uplink) s->rtc.room_uplink(s->rtc.call.context, enabled && s->room.joined);
+}
+
+static void room_diagnostic(xiaotai_room_diagnostic_t event, uint32_t generation, int detail, void *context)
+{
+    (void)generation;
+    if (event != XIAOTAI_ROOM_DIAG_TRANSPORT_STALE && event != XIAOTAI_ROOM_DIAG_TOKEN_STALE &&
+        (event != XIAOTAI_ROOM_DIAG_DISCONNECTED || detail))
+        ((desktop_thing_session_t *)context)->room_error = true;
+}
+
+static void init_room(desktop_thing_session_t *s)
+{
+    const xiaotai_room_port_t port = {
+        .context = s, .service_request = room_request, .post_response = room_response,
+        .service_ready = room_ready, .now_ms = room_now, .random_bytes = room_random,
+        .transport_busy = room_busy, .transport_connected = room_connected,
+        .transport_connect = room_connect, .transport_send = room_send,
+        .transport_start_media = room_start, .transport_disconnect = room_disconnect,
+        .media_available = room_available, .media_acquire = room_acquire,
+        .media_activate = room_activate, .media_release = room_release,
+        .set_uplink_enabled = room_uplink, .diagnostic = room_diagnostic,
+    };
+    xiaotai_room_init(&s->room, s->identity.id, &port);
 }
 
 bool desktop_thing_session_open(desktop_thing_session_t *session, const char *discovery,
@@ -573,6 +910,7 @@ bool desktop_thing_session_open(desktop_thing_session_t *session, const char *di
         .start_audio = start_call_audio, .close_call = close_call_rtc, .notify_end = notify_call_end,
     };
     xiaotai_device_core_init(&session->core, &call);
+    init_room(session);
     const xiaotai_device_ai_port_t ai_port = {
         .context = session,
         .request_token = request_ai_token,
@@ -587,6 +925,7 @@ bool desktop_thing_session_open(desktop_thing_session_t *session, const char *di
         .close_ai = ai_close_rtc,
     };
     xiaotai_device_ai_init(&session->ai, &session->core.runtime, &ai_port);
+    xiaotai_room_set_device_id(&session->room, session->identity.id);
     xiaotai_device_ai_set_device_id(&session->ai, session->identity.id);
     return true;
 }
@@ -610,6 +949,11 @@ static void begin_binding(desktop_thing_session_t *session, uint32_t wall_second
 void desktop_thing_session_poll(desktop_thing_session_t *session, uint32_t now, uint32_t wall_seconds)
 {
     xiaotai_device_binding_t *binding = &session->binding;
+    const xiaotai_runtime_t *rt=&session->core.runtime;
+    if (rt->owner==XIAOTAI_OWNER_WECHAT_VOIP && rt->state==XIAOTAI_STATE_CALL_CONNECTING &&
+        rt->deadline_ms && (int32_t)(now-rt->deadline_ms)>=0)
+        session->wx_trace |= WX_TIMEOUT;
+    session->now_ms = now;
     session->wall_seconds = wall_seconds;
     if (binding->state == XIAOTAI_BINDING_IDLE) begin_binding(session, wall_seconds);
     if (binding->code_expiry && wall_seconds >= binding->code_expiry)
@@ -623,7 +967,10 @@ void desktop_thing_session_poll(desktop_thing_session_t *session, uint32_t now, 
     }
     if (session->mqtt.client) {
         if (!desktop_thing_mqtt_poll(&session->mqtt, 0)) {
-            if (session->mqtt.temporary) {
+            if (session->mqtt.temporary && session->mqtt.acknowledged) {
+                /* Broker sent PUBACK and closed the one-shot temporary binding
+                 * socket in the same poll cycle; proceed to acknowledge below. */
+            } else if (session->mqtt.temporary) {
                 session->error = DESKTOP_BINDING_GRANT_INTERRUPTED;
                 xiaotai_device_binding_listening(binding, binding->generation, false);
                 xiaotai_device_binding_tick(binding, binding->code_expiry);
@@ -676,7 +1023,13 @@ void desktop_thing_session_poll(desktop_thing_session_t *session, uint32_t now, 
         maintain_online(session, now, wall_seconds);
     }
     xiaotai_device_core_tick(&session->core, now);
+    if (!session->core.call.voip.room_id[0] && session->voip_reject) {
+        OPENSSL_cleanse(session->voip_reject, strlen(session->voip_reject));
+        cJSON_free(session->voip_reject);
+        session->voip_reject = NULL;
+    }
     xiaotai_device_ai_tick(&session->ai, now);
+    xiaotai_room_tick(&session->room);
 }
 
 void desktop_thing_session_rtc_ready(desktop_thing_session_t *session, bool ready, uint32_t now)
@@ -746,6 +1099,8 @@ void desktop_thing_session_close(desktop_thing_session_t *session, uint32_t now)
 {
     set_online_state(session, false, now);
     reset_transport(session);
+    cJSON_free(session->voip_reject);
+    session->voip_reject = NULL;
     OPENSSL_cleanse(&session->identity, sizeof(session->identity));
     OPENSSL_cleanse(&session->report, sizeof(session->report));
 }
