@@ -10,6 +10,7 @@ const char *desktop_device_status_name(desktop_device_status_t status)
     case DESKTOP_DEVICE_DETECTED: return "Detected";
     case DESKTOP_DEVICE_PENDING: return "Waiting";
     case DESKTOP_DEVICE_DENIED: return "Denied";
+    case DESKTOP_DEVICE_STARTING: return "Waiting for frame";
     case DESKTOP_DEVICE_OPEN: return "Open";
     case DESKTOP_DEVICE_FAILED: return "Unavailable";
     }
@@ -27,6 +28,7 @@ static void close_camera(desktop_devices_t *devices)
     if (devices->camera) SDL_CloseCamera(devices->camera);
     devices->camera = NULL;
     devices->camera_id = 0;
+    devices->camera_has_frame = false;
 }
 
 static void status_changed(desktop_devices_t *devices, desktop_device_kind_t kind,
@@ -104,7 +106,9 @@ static void refresh_camera(desktop_devices_t *devices, bool retry)
         if (devices->camera) {
             switch (SDL_GetCameraPermissionState(devices->camera)) {
             case SDL_CAMERA_PERMISSION_STATE_PENDING: next.status = DESKTOP_DEVICE_PENDING; break;
-            case SDL_CAMERA_PERMISSION_STATE_APPROVED: next.status = DESKTOP_DEVICE_OPEN; break;
+            case SDL_CAMERA_PERMISSION_STATE_APPROVED:
+                next.status = devices->camera_has_frame ? DESKTOP_DEVICE_OPEN : DESKTOP_DEVICE_STARTING;
+                break;
             case SDL_CAMERA_PERMISSION_STATE_DENIED:
                 next.status = DESKTOP_DEVICE_DENIED;
                 devices->denied_camera = devices->camera_id;
@@ -187,6 +191,19 @@ void desktop_devices_toggle(desktop_devices_t *devices, desktop_device_kind_t ki
     }
 }
 
+void desktop_devices_rescan(desktop_devices_t *devices)
+{
+    refresh_audio(devices, DESKTOP_MICROPHONE, true);
+    refresh_audio(devices, DESKTOP_SPEAKER, true);
+    close_camera(devices);
+    devices->requested[DESKTOP_CAMERA] = false;
+    devices->denied_camera = 0;
+    if (devices->camera_initialized) SDL_QuitSubSystem(SDL_INIT_CAMERA);
+    SDL_FlushEvents(SDL_EVENT_CAMERA_DEVICE_ADDED, SDL_EVENT_CAMERA_DEVICE_DENIED);
+    devices->camera_initialized = SDL_InitSubSystem(SDL_INIT_CAMERA);
+    refresh_camera(devices, false);
+}
+
 void desktop_devices_update(desktop_devices_t *devices)
 {
     const Uint64 now = SDL_GetTicks();
@@ -208,7 +225,13 @@ void desktop_devices_update(desktop_devices_t *devices)
     }
     if (devices->camera) {
         SDL_Surface *frame = SDL_AcquireCameraFrame(devices->camera, NULL);
-        if (frame) SDL_ReleaseCameraFrame(devices->camera, frame);
+        if (frame) {
+            SDL_ReleaseCameraFrame(devices->camera, frame);
+            if (!devices->camera_has_frame) {
+                devices->camera_has_frame = true;
+                refresh_camera(devices, false);
+            }
+        }
     }
 }
 

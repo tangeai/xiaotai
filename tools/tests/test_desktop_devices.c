@@ -5,15 +5,24 @@
 
 static Uint64 now;
 static const char *speaker_name = "Internal speaker";
-static bool camera_connected;
+static bool camera_connected, camera_cached, frame_available;
 static desktop_device_status_t microphone_permission = DESKTOP_DEVICE_PENDING;
 static SDL_CameraPermissionState camera_permission = SDL_CAMERA_PERMISSION_STATE_PENDING;
 static unsigned audio_opened, audio_closed, camera_opened, camera_closed, received, written;
 static SDL_AudioStream capture = {.id = 101}, playback = {.id = 201};
 static SDL_Camera webcam = {.id = 301};
+static SDL_Surface frame;
 
-bool SDL_InitSubSystem(unsigned flags) { return flags == SDL_INIT_AUDIO || flags == SDL_INIT_CAMERA; }
-void SDL_QuitSubSystem(unsigned flags) { assert(SDL_InitSubSystem(flags)); }
+bool SDL_InitSubSystem(unsigned flags)
+{
+    if (flags == SDL_INIT_CAMERA) camera_cached = camera_connected;
+    return flags == SDL_INIT_AUDIO || flags == SDL_INIT_CAMERA;
+}
+void SDL_QuitSubSystem(unsigned flags) { assert(flags == SDL_INIT_AUDIO || flags == SDL_INIT_CAMERA); }
+void SDL_FlushEvents(unsigned first, unsigned last)
+{
+    assert(first == SDL_EVENT_CAMERA_DEVICE_ADDED && last == SDL_EVENT_CAMERA_DEVICE_DENIED);
+}
 Uint64 SDL_GetTicks(void) { return now; }
 const char *SDL_GetError(void) { return "simulated failure"; }
 void SDL_Log(const char *format, ...) { (void)format; }
@@ -74,7 +83,7 @@ desktop_device_status_t desktop_microphone_permission(bool request)
     return microphone_permission;
 }
 
-SDL_CameraID *SDL_GetCameras(int *count) { return enumerate(count, camera_connected ? webcam.id : 0); }
+SDL_CameraID *SDL_GetCameras(int *count) { return enumerate(count, camera_cached ? webcam.id : 0); }
 SDL_Camera *SDL_OpenCamera(SDL_CameraID id, void *spec)
 {
     assert(camera_connected && id == webcam.id && !spec);
@@ -91,13 +100,12 @@ void SDL_CloseCamera(SDL_Camera *camera) { assert(camera == &webcam); ++camera_c
 SDL_Surface *SDL_AcquireCameraFrame(SDL_Camera *camera, Uint64 *timestamp)
 {
     assert(camera == &webcam && !timestamp);
-    return NULL;
+    return frame_available ? &frame : NULL;
 }
-void SDL_ReleaseCameraFrame(SDL_Camera *camera, SDL_Surface *frame)
+void SDL_ReleaseCameraFrame(SDL_Camera *camera, SDL_Surface *released)
 {
-    (void)camera;
-    (void)frame;
-    assert(false);
+    assert(camera == &webcam && released == &frame && frame_available);
+    frame_available = false;
 }
 
 int main(void)
@@ -136,7 +144,10 @@ int main(void)
     assert(devices.info[DESKTOP_MICROPHONE].status == DESKTOP_DEVICE_OPEN && received == 1);
 
     camera_connected = true;
-    desktop_devices_event(&devices, &(SDL_Event){.type = SDL_EVENT_CAMERA_DEVICE_ADDED});
+    desktop_devices_update(&devices);
+    assert(devices.info[DESKTOP_CAMERA].status == DESKTOP_DEVICE_MISSING);
+    desktop_devices_rescan(&devices);
+    assert(devices.info[DESKTOP_CAMERA].status == DESKTOP_DEVICE_DETECTED && camera_opened == 0);
     desktop_devices_toggle(&devices, DESKTOP_CAMERA);
     assert(devices.info[DESKTOP_CAMERA].status == DESKTOP_DEVICE_PENDING);
     camera_permission = SDL_CAMERA_PERMISSION_STATE_DENIED;
@@ -145,9 +156,12 @@ int main(void)
     assert(camera_opened == 1 && camera_closed == 1);
     camera_permission = SDL_CAMERA_PERMISSION_STATE_APPROVED;
     desktop_devices_toggle(&devices, DESKTOP_CAMERA);
+    assert(devices.info[DESKTOP_CAMERA].status == DESKTOP_DEVICE_STARTING);
+    frame_available = true;
+    desktop_devices_update(&devices);
     assert(devices.info[DESKTOP_CAMERA].status == DESKTOP_DEVICE_OPEN);
     camera_connected = false;
-    desktop_devices_event(&devices, &(SDL_Event){.type = SDL_EVENT_CAMERA_DEVICE_REMOVED});
+    desktop_devices_rescan(&devices);
     assert(devices.info[DESKTOP_CAMERA].status == DESKTOP_DEVICE_MISSING && !devices.camera);
 
     desktop_devices_close(&devices);

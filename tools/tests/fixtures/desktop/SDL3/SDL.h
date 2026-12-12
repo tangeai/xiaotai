@@ -41,6 +41,7 @@ enum {
 
 bool SDL_InitSubSystem(unsigned flags);
 void SDL_QuitSubSystem(unsigned flags);
+void SDL_FlushEvents(unsigned first, unsigned last);
 SDL_AudioDeviceID *SDL_GetAudioRecordingDevices(int *count);
 SDL_AudioDeviceID *SDL_GetAudioPlaybackDevices(int *count);
 const char *SDL_GetAudioDeviceName(SDL_AudioDeviceID device);

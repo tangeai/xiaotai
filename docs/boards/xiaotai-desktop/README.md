@@ -8,7 +8,7 @@
 
 ## 首次使用
 
-启动后点击鱼缸投喂，点击画布左上角切换配色。进度保存在当前操作系统用户的应用数据目录。点击底部的 Microphone、Speaker 或 Camera 行可以分别启动和停止检查。扬声器检查会短暂播放测试音，摄像头检查可能点亮摄像头指示灯，关闭对应检查或退出程序时释放设备。
+启动后点击鱼缸投喂，点击画布左上角切换配色。进度保存在当前操作系统用户的应用数据目录。点击底部的 Microphone、Speaker 或 Camera 行可以分别启动和停止检查。扬声器检查会短暂播放测试音，摄像头检查可能点亮摄像头指示灯，关闭对应检查或退出程序时释放设备。插拔摄像头后按 R 可重新枚举，正在进行的摄像头检查会停止，点击 Camera 可重新检查。收到首帧后摄像头才显示 Open。
 
 ## 规格
 
@@ -59,7 +59,7 @@ ZIP 包含 SDL 运行库与许可证。macOS 候选包使用本地临时签名�
 
 ## 测试
 
-用 `ctest --test-dir firmware/desktop/xiaotai-desktop/build/<host>-debug --output-on-failure` 验证程序经共享 Lua 宿主更新配色和投喂进度，并提交 RGB565 画面。该测试使用隐藏的软件渲染窗口。
+用 `ctest --test-dir firmware/desktop/xiaotai-desktop/build/<host>-debug --output-on-failure` 验证程序经共享 Lua 宿主更新配色和投喂进度，分别从业务及渲染帧超时恢复，重新载入旧存档并回退损坏的存档。测试使用隐藏的软件渲染窗口和独立的临时文件。
 
 给桌面可执行程序传入 `--inspect-devices` 可输出实际系统枚举结果，传入 `--startup-test` 可显示原生窗口首帧后退出。`--probe-input` 请求打开当前默认麦克风，最多等待五秒，并只输出收到的 PCM 字节数。
 
