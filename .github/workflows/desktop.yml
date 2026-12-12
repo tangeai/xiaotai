@@ -32,6 +32,7 @@ jobs:
           cd .local/desktop-package
           cmake -E tar xf XiaoTai-Desktop-*.zip
           XiaoTai-Desktop-*/xiaotai-desktop.app/Contents/MacOS/xiaotai-desktop --smoke-test
+          XiaoTai-Desktop-*/xiaotai-desktop.app/Contents/MacOS/xiaotai-desktop --save-test
   windows-x64:
     runs-on: windows-2025
     timeout-minutes: 15
@@ -57,3 +58,4 @@ jobs:
           cd .local/desktop-package
           cmake -E tar xf XiaoTai-Desktop-*.zip
           PATH=/c/Windows/System32 XiaoTai-Desktop-*/xiaotai-desktop.exe --smoke-test
+          PATH=/c/Windows/System32 XiaoTai-Desktop-*/xiaotai-desktop.exe --save-test

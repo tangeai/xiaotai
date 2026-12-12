@@ -78,6 +78,7 @@ endif()
 
 enable_testing()
 add_test(NAME desktop_aquarium_smoke COMMAND xiaotai-desktop --smoke-test)
+add_test(NAME desktop_aquarium_save COMMAND xiaotai-desktop --save-test)
 
 get_filename_component(sdl_cmake_dir "${SDL3_DIR}" REALPATH)
 get_filename_component(sdl_prefix "${sdl_cmake_dir}/../../.." ABSOLUTE)

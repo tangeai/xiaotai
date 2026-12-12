@@ -27,6 +27,7 @@ typedef struct {
     scene2d_fb_t canvas;
     uint16_t pixels[LUA_APP_WIDTH * LUA_APP_HEIGHT];
     char *save_path;
+    unsigned held_frames;
     bool dirty;
 } aquarium_t;
 
@@ -48,43 +49,62 @@ static lua_app_result_t aquarium_open_role(script_engine_t *engine, lua_app_pack
     return script_engine_open(engine, &package, clock_us, NULL, NULL, NULL);
 }
 
-static bool aquarium_open(aquarium_t *aquarium, bool persist)
+static lua_app_result_t aquarium_ensure_role(script_engine_t *engine, lua_app_checkpoint_role_t role)
 {
+    if (engine->lua.vm) return LUA_APP_OK;
+    script_engine_close(engine);
     lua_app_package_t package;
-    lua_app_result_t result = LUA_APP_INVALID;
-    if (script_host_parse(&package, aquarium_package, sizeof(aquarium_package))) {
-        result = aquarium_open_role(&aquarium->business, package, LUA_APP_CHECKPOINT_BUSINESS,
-                                    aquarium_business, sizeof(aquarium_business));
-        if (result == LUA_APP_OK)
-            result = aquarium_open_role(&aquarium->renderer, package, LUA_APP_CHECKPOINT_RENDER,
-                                        aquarium_render, sizeof(aquarium_render));
+    if (!script_host_parse(&package, aquarium_package, sizeof(aquarium_package))) return LUA_APP_INVALID;
+    return role == LUA_APP_CHECKPOINT_BUSINESS ?
+        aquarium_open_role(engine, package, role, aquarium_business, sizeof(aquarium_business)) :
+        aquarium_open_role(engine, package, role, aquarium_render, sizeof(aquarium_render));
+}
+
+static void aquarium_load_save(aquarium_t *aquarium)
+{
+    SDL_PathInfo info;
+    if (!aquarium->save_path || !SDL_GetPathInfo(aquarium->save_path, &info) || info.size > 80) return;
+    char *data = SDL_LoadFile(aquarium->save_path, NULL);
+    if (!data) return;
+    int32_t words[LUA_APP_SAVE_WORDS];
+    const char *field = data;
+    bool valid = true;
+    for (unsigned i = 0; i < LUA_APP_SAVE_WORDS; ++i) {
+        char *end = NULL;
+        const long long value = SDL_strtoll(field, &end, 10);
+        if (end == field || value < INT32_MIN || value > INT32_MAX ||
+            (i + 1 < LUA_APP_SAVE_WORDS && !SDL_isspace((unsigned char)*end))) {
+            valid = false;
+            break;
+        }
+        words[i] = (int32_t)value;
+        field = end;
     }
-    if (result != LUA_APP_OK) {
-        SDL_SetError("Aquarium load: %s", lua_app_result_name(result));
-        return false;
-    }
+    while (SDL_isspace((unsigned char)*field)) ++field;
+    if (valid && !*field && words[0] >= 0 && words[0] <= 60 &&
+        words[1] >= 0 && words[1] <= 864000 && words[2] >= 0 && words[2] <= 3)
+        SDL_memcpy(aquarium->saved, words, sizeof(words));
+    SDL_free(data);
+}
+
+static void aquarium_open(aquarium_t *aquarium, bool persist)
+{
     aquarium->checkpoint.version = LUA_APP_CHECKPOINT_VERSION;
     scene2d_fb_init(&aquarium->canvas, aquarium->pixels, NULL, LUA_APP_WIDTH, LUA_APP_HEIGHT, false);
     if (persist) {
         char *directory = SDL_GetPrefPath("Tange", "XiaoTai Desktop");
         if (directory) SDL_asprintf(&aquarium->save_path, "%saquarium-save", directory);
         SDL_free(directory);
-        SDL_PathInfo info;
-        if (aquarium->save_path && SDL_GetPathInfo(aquarium->save_path, &info) && info.size <= 80) {
-            size_t length = 0;
-            char *data = SDL_LoadFile(aquarium->save_path, &length);
-            int growth, age, palette, reserved;
-            if (data && SDL_sscanf(data, "%d %d %d %d", &growth, &age, &palette, &reserved) == 4 &&
-                growth >= 0 && growth <= 60 && age >= 0 && age <= 864000 && palette >= 0 && palette <= 3) {
-                aquarium->saved[0] = growth;
-                aquarium->saved[1] = age;
-                aquarium->saved[2] = palette;
-                aquarium->saved[3] = reserved;
-            }
-            SDL_free(data);
-        }
+        aquarium_load_save(aquarium);
     }
-    return true;
+}
+
+static void aquarium_close(aquarium_t *aquarium)
+{
+    script_engine_close(&aquarium->renderer);
+    script_engine_close(&aquarium->business);
+    SDL_free(aquarium->save_path);
+    aquarium->save_path = NULL;
 }
 
 static void aquarium_save(aquarium_t *aquarium)
@@ -118,8 +138,9 @@ static bool aquarium_tick(aquarium_t *aquarium, int32_t elapsed_ms,
         devices->info[DESKTOP_SPEAKER].status == DESKTOP_DEVICE_OPEN) {
         input.capabilities |= SCRIPT_HOST_AUDIO;
     }
+    script_host_input_queue_t pending = aquarium->touch;
     script_host_touch_t event;
-    if (script_host_take_touch(&aquarium->touch, &event)) {
+    if (script_host_take_touch(&pending, &event)) {
         input.gesture = event.kind;
         input.pointer_x = event.x;
         input.pointer_y = event.y;
@@ -130,17 +151,30 @@ static bool aquarium_tick(aquarium_t *aquarium, int32_t elapsed_ms,
         }
     }
     lua_app_checkpoint_t proposal;
-    lua_app_frame_t effects;
+    lua_app_frame_t effects, frame;
     script_frame_timing_t timing;
     const uint64_t deadline = clock_us(NULL) + SCRIPT_PUBLISH_US;
-    lua_app_result_t result = script_engine_checkpoint_step(&aquarium->business, &input,
-        aquarium->saved, &aquarium->checkpoint, &proposal, &effects, deadline, &timing);
+    lua_app_result_t result = aquarium_ensure_role(&aquarium->business, LUA_APP_CHECKPOINT_BUSINESS);
+    if (result == LUA_APP_OK)
+        result = script_engine_checkpoint_step(&aquarium->business, &input,
+            aquarium->saved, &aquarium->checkpoint, &proposal, &effects, deadline, &timing);
+    if (result == LUA_APP_OK)
+        result = aquarium_ensure_role(&aquarium->renderer, LUA_APP_CHECKPOINT_RENDER);
     if (result == LUA_APP_OK)
         result = script_engine_checkpoint_step(&aquarium->renderer, &input,
-            effects.state, &proposal, NULL, &aquarium->frame, deadline, &timing);
+            effects.state, &proposal, NULL, &frame, deadline, &timing);
+    if (result == LUA_APP_EXPIRED || result == LUA_APP_TIME || result == LUA_APP_CPU_TIME) {
+        if (++aquarium->held_frames <= SCRIPT_FRAME_HOLD_LIMIT) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Holding aquarium frame: %s", lua_app_result_name(result));
+            return true;
+        }
+    }
     if (result != LUA_APP_OK)
         return SDL_SetError("Aquarium frame: %s", lua_app_result_name(result));
+    aquarium->held_frames = 0;
+    aquarium->touch = pending;
     aquarium->checkpoint = proposal;
+    aquarium->frame = frame;
     if (SDL_memcmp(aquarium->saved, effects.state, sizeof(aquarium->saved))) {
         SDL_memcpy(aquarium->saved, effects.state, sizeof(aquarium->saved));
         aquarium->dirty = true;
@@ -172,7 +206,7 @@ static bool draw(SDL_Renderer *renderer, SDL_Texture *texture, const aquarium_t 
         !SDL_SetRenderDrawColor(renderer, 13, 27, 35, 255) || !SDL_RenderClear(renderer) ||
         !SDL_RenderTexture(renderer, texture, NULL, &view)) return false;
     SDL_SetRenderDrawColor(renderer, 233, 245, 241, 255);
-    SDL_RenderDebugText(renderer, 12, 13, "XiaoTai Aquarium  |  Click the water to feed");
+    SDL_RenderDebugText(renderer, 12, 13, "XiaoTai Aquarium  |  Click to feed  |  R: Refresh devices");
     for (unsigned i = 0; i < aquarium->frame.text_count; ++i) {
         const uint32_t color = aquarium->frame.texts[i].color;
         SDL_SetRenderDrawColor(renderer, color >> 16, color >> 8, color, 255);
@@ -193,21 +227,85 @@ static bool draw(SDL_Renderer *renderer, SDL_Texture *texture, const aquarium_t 
     return SDL_RenderPresent(renderer);
 }
 
+static void exceed_test_frame_budget(void)
+{
+    SDL_Delay(12);
+}
+
+static bool smoke_hold(aquarium_t *aquarium, script_engine_t *role, int32_t elapsed,
+                       const desktop_devices_t *devices)
+{
+    const lua_app_checkpoint_t checkpoint = aquarium->checkpoint;
+    const lua_app_frame_t frame = aquarium->frame;
+    const script_host_input_queue_t touch = aquarium->touch;
+    int32_t saved[LUA_APP_SAVE_WORDS];
+    SDL_memcpy(saved, aquarium->saved, sizeof(saved));
+    role->leave_vm = exceed_test_frame_budget;
+    const bool ticked = aquarium_tick(aquarium, elapsed, devices);
+    role->leave_vm = NULL;
+    return (ticked && aquarium->held_frames == 1 && !role->lua.vm &&
+            SDL_memcmp(&aquarium->checkpoint, &checkpoint, sizeof(checkpoint)) == 0 &&
+            SDL_memcmp(&aquarium->frame, &frame, sizeof(frame)) == 0 &&
+            SDL_memcmp(&aquarium->touch, &touch, sizeof(touch)) == 0 &&
+            SDL_memcmp(aquarium->saved, saved, sizeof(saved)) == 0) ||
+           SDL_SetError("Aquarium published a timed-out frame or lost its pending input");
+}
+
 static bool smoke_test(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture *texture)
 {
     const desktop_devices_t devices = {0};
     if (!aquarium_tick(aquarium, 0, &devices) || !aquarium->frame.count) return false;
+    const int32_t original_palette = aquarium->saved[2], original_growth = aquarium->saved[0];
     aquarium_pointer(aquarium, SCRIPT_TOUCH_DOWN, 16, HEADER + 16);
     aquarium_pointer(aquarium, SCRIPT_TOUCH_UP, 16, HEADER + 16);
-    if (!aquarium_tick(aquarium, 30, &devices) || !aquarium_tick(aquarium, 60, &devices) ||
-        aquarium->saved[2] != 1) return SDL_SetError("Aquarium did not apply pointer input");
+    if (!aquarium_tick(aquarium, 30, &devices) ||
+        !smoke_hold(aquarium, &aquarium->business, 60, &devices) ||
+        !aquarium_tick(aquarium, 90, &devices)) return false;
+    if (!aquarium->business.lua.vm || aquarium->saved[2] != (original_palette + 1) % 4)
+        return SDL_SetError("Aquarium did not recover and apply pointer input");
     aquarium_pointer(aquarium, SCRIPT_TOUCH_DOWN, 116, HEADER + 160);
     aquarium_pointer(aquarium, SCRIPT_TOUCH_UP, 116, HEADER + 160);
-    for (int ms = 90; ms <= 3600; ms += 30)
+    if (!aquarium_tick(aquarium, 120, &devices) ||
+        !smoke_hold(aquarium, &aquarium->renderer, 150, &devices)) return false;
+    for (int ms = 180; ms <= 3600; ms += 30)
         if (!aquarium_tick(aquarium, ms, &devices)) return false;
-    if (aquarium->saved[0] != 1) return SDL_SetError("Aquarium did not consume one pellet");
-    SDL_Log("Aquarium rendered, pointer applied, pellet consumed, saved growth=%d", aquarium->saved[0]);
+    if (!aquarium->renderer.lua.vm || aquarium->saved[0] != original_growth + 1)
+        return SDL_SetError("Aquarium did not recover and consume exactly one pellet");
+    SDL_Log("Aquarium retained both timed-out frames and consumed one pellet, saved growth=%d", aquarium->saved[0]);
     return draw(renderer, texture, aquarium, &devices);
+}
+
+static bool smoke_save(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture *texture)
+{
+    char path[80];
+    SDL_snprintf(path, sizeof(path), "aquarium-smoke-%llu.sav",
+                 (unsigned long long)SDL_GetPerformanceCounter());
+    SDL_PathInfo info;
+    if (SDL_GetPathInfo(path, &info)) return SDL_SetError("Save test path is already in use");
+    static const char original[] = "7 120 2 0\n";
+    if (!SDL_SaveFile(path, original, sizeof(original) - 1)) return false;
+    aquarium->save_path = SDL_strdup(path);
+    aquarium_load_save(aquarium);
+    bool success = aquarium->saved[0] == 7 && aquarium->saved[1] == 120 && aquarium->saved[2] == 2 &&
+                   smoke_test(aquarium, renderer, texture);
+    if (success) aquarium_save(aquarium);
+    aquarium_close(aquarium);
+    success = success && !aquarium->business.lua.vm && !aquarium->renderer.lua.vm;
+    *aquarium = (aquarium_t){0};
+    aquarium_open(aquarium, false);
+    aquarium->save_path = SDL_strdup(path);
+    aquarium_load_save(aquarium);
+    success = success && aquarium->saved[0] == 8 && aquarium->saved[1] >= 120 && aquarium->saved[2] == 3;
+    aquarium_close(aquarium);
+    *aquarium = (aquarium_t){0};
+    aquarium_open(aquarium, false);
+    aquarium->save_path = SDL_strdup(path);
+    static const char corrupt[] = "8 9999999999999999999999999 3 0";
+    success = SDL_SaveFile(path, corrupt, sizeof(corrupt) - 1) && success;
+    aquarium_load_save(aquarium);
+    success = success && aquarium->saved[0] == 0 && aquarium->saved[1] == 0 && aquarium->saved[2] == 0;
+    SDL_RemovePath(path);
+    return success || SDL_SetError("Aquarium save did not restore or reject corrupted input");
 }
 
 static bool run_window(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture *texture,
@@ -226,6 +324,9 @@ static bool run_window(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture
             case SDL_EVENT_QUIT: running = false; break;
             case SDL_EVENT_WINDOW_MINIMIZED: paused = true; break;
             case SDL_EVENT_WINDOW_RESTORED: paused = false; break;
+            case SDL_EVENT_KEY_DOWN:
+                if (event.key.key == SDLK_R && !event.key.repeat) desktop_devices_rescan(&devices);
+                break;
             case SDL_EVENT_WINDOW_FOCUS_LOST:
             case SDL_EVENT_WINDOW_MOUSE_LEAVE:
                 aquarium_pointer(aquarium, SCRIPT_TOUCH_CANCEL, 0, 0);
@@ -251,7 +352,7 @@ static bool run_window(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture
             success = aquarium_tick(aquarium, (int32_t)(now - start), &devices) &&
                       draw(renderer, texture, aquarium, &devices);
             if (!success) break;
-            if (startup_test) {
+            if (startup_test && aquarium->frame.count) {
                 SDL_Log("Native window presented. Camera: %s (%d)",
                         desktop_device_status_name(devices.info[DESKTOP_CAMERA].status),
                         devices.info[DESKTOP_CAMERA].count);
@@ -302,34 +403,38 @@ static int inspect_devices(bool probe_input)
 int main(int argc, char **argv)
 {
     const bool smoke = argc == 2 && SDL_strcmp(argv[1], "--smoke-test") == 0;
+    const bool save_test = argc == 2 && SDL_strcmp(argv[1], "--save-test") == 0;
     const bool inspect = argc == 2 && SDL_strcmp(argv[1], "--inspect-devices") == 0;
     const bool probe_input = argc == 2 && SDL_strcmp(argv[1], "--probe-input") == 0;
     const bool startup = argc == 2 && SDL_strcmp(argv[1], "--startup-test") == 0;
-    if (argc > 1 && !smoke && !inspect && !probe_input && !startup) {
+    if (argc > 1 && !smoke && !save_test && !inspect && !probe_input && !startup) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                     "Usage: xiaotai-desktop [--smoke-test | --startup-test | --inspect-devices | --probe-input]");
+                     "Usage: xiaotai-desktop [--smoke-test | --save-test | --startup-test | --inspect-devices | --probe-input]");
         return 2;
     }
     if (inspect || probe_input) return inspect_devices(probe_input);
-    if (smoke) SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
+    const bool headless = smoke || save_test;
+    if (headless) SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "SDL: %s", SDL_GetError());
         return 1;
     }
     static aquarium_t aquarium;
     SDL_Window *window = SDL_CreateWindow("XiaoTai Desktop", WIDTH, HEIGHT,
-        smoke ? SDL_WINDOW_HIDDEN : SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
-    SDL_Renderer *renderer = window ? SDL_CreateRenderer(window, smoke ? "software" : NULL) : NULL;
+        headless ? SDL_WINDOW_HIDDEN : SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    SDL_Renderer *renderer = window ? SDL_CreateRenderer(window, headless ? "software" : NULL) : NULL;
     SDL_Texture *texture = renderer ? SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGB565,
         SDL_TEXTUREACCESS_STREAMING, LUA_APP_WIDTH, LUA_APP_HEIGHT) : NULL;
-    const bool success = texture && SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST) &&
-        SDL_SetRenderLogicalPresentation(renderer, WIDTH, HEIGHT, SDL_LOGICAL_PRESENTATION_LETTERBOX) &&
-        aquarium_open(&aquarium, !smoke && !startup) &&
-        (smoke ? smoke_test(&aquarium, renderer, texture) : run_window(&aquarium, renderer, texture, startup));
+    aquarium_open(&aquarium, !headless && !startup);
+    bool success = texture && SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST) &&
+        SDL_SetRenderLogicalPresentation(renderer, WIDTH, HEIGHT, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+    if (success) {
+        if (smoke) success = smoke_test(&aquarium, renderer, texture);
+        else if (save_test) success = smoke_save(&aquarium, renderer, texture);
+        else success = run_window(&aquarium, renderer, texture, startup);
+    }
     if (!success) SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "%s", SDL_GetError());
-    script_engine_close(&aquarium.renderer);
-    script_engine_close(&aquarium.business);
-    SDL_free(aquarium.save_path);
+    aquarium_close(&aquarium);
     if (texture) SDL_DestroyTexture(texture);
     if (renderer) SDL_DestroyRenderer(renderer);
     if (window) SDL_DestroyWindow(window);
