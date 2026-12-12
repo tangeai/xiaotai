@@ -39,6 +39,23 @@ static bool send_line(const char *input)
 
 int main(void)
 {
+    desktop_console_t console = {.last_binding=-1};
+    console_monitor(&console,&view,10);
+    assert(console.count==1);
+    console_monitor(&console,&view,11);
+    assert(console.count==1);
+    for (unsigned i=1;i<=70;i++) {
+        view.watch_count=i%5;
+        console_monitor(&console,&view,12+i);
+    }
+    assert(console.count==64 && strstr(console_recent(&console,0),"view=0"));
+    assert(!console_recent(&console,64));
+    assert(strstr(console_recent(&console,1),"view=4"));
+    char url[128];
+    assert(console_url(url,sizeof url,"/tmp/a b#1%"));
+    assert(!strcmp(url,"file:///tmp/a%20b%231%25"));
+    assert(!console_url(url,10,"/tmp/a b#1%"));
+    assert(!console_url(url,sizeof url,"relative/logs"));
     view.contacts_loaded = true;
     view.contacts.count = 2;
     view.contacts.entries[0] = (xiaotai_contact_t){.name="小一", .type=XIAOTAI_CONTACT_DEVICE};

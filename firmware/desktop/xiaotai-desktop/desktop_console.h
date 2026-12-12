@@ -8,6 +8,7 @@
 #endif
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
+#include <stdlib.h>
 #endif
 
 typedef struct {
@@ -15,11 +16,53 @@ typedef struct {
     char line[192], pending[192], reply[320];
     size_t used;
     FILE *log;
+    char directory[4096], recent[64][96];
+    unsigned next, count, offset;
     int last_binding, last_owner, last_state, last_error;
     unsigned last_flags, last_wx;
     int last_wx_result;
     Uint64 next_stats;
 } desktop_console_t;
+
+static const char *console_recent(const desktop_console_t *c, unsigned age)
+{
+    return age<c->count ? c->recent[(c->next+63-age)%64] : NULL;
+}
+
+static bool console_url(char *out, size_t cap, const char *path)
+{
+    if (!path || !*path || cap<10) return false;
+    bool drive=SDL_isalpha((unsigned char)path[0]) && path[1]==':' &&
+               (path[2]=='/' || path[2]=='\\');
+    if (!drive && path[0]!='/') return false;
+    size_t n=SDL_strlcpy(out,drive ? "file:///" : "file://",cap);
+    const char *hex="0123456789ABCDEF";
+    while (*path) {
+        unsigned char ch=(unsigned char)*path++;
+        if (drive && ch=='\\') ch='/';
+        if (n+4>cap) return false;
+        if (SDL_isalnum(ch) || SDL_strchr("/-._~:",ch)) out[n++]=(char)ch;
+        else { out[n++]='%'; out[n++]=hex[ch>>4]; out[n++]=hex[ch&15]; }
+    }
+    out[n]=0;
+    return true;
+}
+
+static bool console_folder(const desktop_console_t *c)
+{
+    char url[3*sizeof(c->directory)+16];
+    return console_url(url,sizeof(url),c->directory) && SDL_OpenURL(url);
+}
+
+static bool console_copy(const desktop_console_t *c)
+{
+    char text[sizeof(c->recent)+128]="";
+    for (unsigned i=c->count;i;i--) {
+        SDL_strlcat(text,console_recent(c,i-1),sizeof(text));
+        SDL_strlcat(text,"\n",sizeof(text));
+    }
+    return c->count && SDL_SetClipboardText(text);
+}
 
 static bool console_log_open(desktop_console_t *c, const char *root)
 {
@@ -34,7 +77,10 @@ static bool console_log_open(desktop_console_t *c, const char *root)
         if (!SDL_RenamePath(file, old)) return false;
     }
     c->log = fopen(file, "a");
-    if (c->log) SDL_Log("Desktop log: %s", file);
+    if (c->log) {
+        SDL_strlcpy(c->directory,dir,sizeof(c->directory));
+        SDL_Log("Desktop log: %s", file);
+    }
     return c->log != NULL;
 }
 
@@ -51,7 +97,10 @@ static void console_init(desktop_console_t *c)
             char *slash = SDL_strrchr(path, '/');
             if (slash) {
                 *slash = 0;
-                if (console_log_open(c, path)) return;
+                char *absolute=realpath(path,NULL);
+                bool opened=console_log_open(c,absolute);
+                free(absolute);
+                if (opened) return;
             }
         }
     }
@@ -66,7 +115,7 @@ static void console_init(desktop_console_t *c)
 /* Never write raw commands, server payloads, tokens, contacts or speech. */
 static void console_monitor(desktop_console_t *c, const desktop_network_view_t *net, Uint64 now)
 {
-    if (!c->log) return;
+
     const unsigned flags = net->mqtt_ready | (net->rtc_ready << 1) | (net->dial_error << 2) |
         (net->room_error << 3) | (net->room.joined << 4) | (net->room.talking << 5) |
         (net->contacts_error << 6) | (net->audio_available << 7) | (net->watch_count << 8);
@@ -85,6 +134,14 @@ static void console_monitor(desktop_console_t *c, const desktop_network_view_t *
     char date[40] = "";
     struct tm *local = localtime(&stamp);
     if (local) strftime(date, sizeof(date), "%Y-%m-%d %H:%M:%S", local);
+    SDL_snprintf(c->recent[c->next], sizeof(c->recent[0]),
+                 "%.8s  MQTT %d  RTC %d  err=%d  view=%u  %u/%u",
+                 date+11,net->mqtt_ready,net->rtc_ready,net->error,net->watch_count,
+                 net->ai_tx_frames,net->ai_rx_frames);
+    c->next=(c->next+1)%64;
+    if (c->count<64) ++c->count;
+    if (c->offset && c->offset+5<c->count) ++c->offset;
+    if (!c->log) return;
     fprintf(c->log, "%s binding=%d mqtt=%d rtc=%d error=%d owner=%d state=%d generation=%u ai_tx=%u ai_rx=%u "
             "dial_error=%d contacts_error=%d room_error=%d joined=%d talking=%d members=%u viewers=%u audio=%d wx_trace=0x%x wx_result=%d\n",
             date, c->last_binding, net->mqtt_ready, net->rtc_ready, c->last_error, c->last_owner,

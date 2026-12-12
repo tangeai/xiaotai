@@ -2,7 +2,7 @@
 
 [中文](README.md) · [English](README.en.md)
 
-The desktop board runs on macOS ARM64 and Windows x64. Its native C and SDL3 interface uses a 320 × 240 canvas. The bottom-right menu opens settings, diagnostics and the shared Lua aquarium. Click the water to feed the fish. Progress is saved locally.
+The desktop board runs on macOS ARM64 and Windows x64. Its native C and SDL3 interface uses a 320 × 240 canvas. The bottom-right menu opens settings, diagnostics, Play (the shared Lua aquarium) and the debug console. Click the water to feed the fish. Progress is saved locally.
 
 Press R to rescan cameras. Check audio devices and microphone permission under diagnostics. For binding and network calls, enable Thing Connect and supply the matching TiRTC libraries as described below.
 
@@ -64,7 +64,9 @@ For the connected Mac build, install Opus, Meson and pkgconf in addition to the
 network libraries. Run `bash tools/build_desktop_webrtc.sh` before configuring.
 The C adapter uses a static WebRTC AEC3 library with 10 ms audio blocks.
 
-Press Tab or F2 to enter commands and Esc to close the console. On macOS the
+Open the debug console from the menu or press Tab or F2. Click Help to list commands, Enter to send and Esc to close. Scroll or copy the last 64 status entries, or open the log directory for the full file.
+
+On macOS the
 executable also reads one command per line on standard input. Use `help`,
 `help call` and `help room` for commands.
 

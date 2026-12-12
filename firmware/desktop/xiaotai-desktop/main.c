@@ -106,6 +106,7 @@ typedef enum {
     ACT_MENU_SETTINGS,
     ACT_MENU_DIAGNOSTICS,
     ACT_MENU_AQUARIUM,
+    ACT_DEBUG, ACT_DEBUG_COPY, ACT_DEBUG_FOLDER, ACT_DEBUG_HELP, ACT_DEBUG_SEND, ACT_DEBUG_STATUS,
     ACT_WECHAT_QUICK,
     ACT_AI_START,
     ACT_AI_STOP,
@@ -765,7 +766,7 @@ static void draw_home(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text,
 static void draw_menu(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text,
                       const desktop_ui_gate_input_t *gate_in)
 {
-    /* Exact starter_product.c render_menu(): 2x3 grid + full-width bottom 鱼缸 button */
+    /* Desktop adds a debug entry beside the aquarium. */
     draw_header(ui, gfx, text, "功能菜单", ACT_HOME, gate_in);
 
     const desktop_ai_gate_t ai_gate = desktop_ui_ai_gate(gate_in);
@@ -784,17 +785,16 @@ static void draw_menu(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text,
                    "多人对讲", 14.0f, COL_BTN, COL_WHITE, 0, 0.0f,
                    ACT_MENU_ROOM, gate_in->network_enabled);
     draw_s3_button(ui, gfx, text, 170.0f, 94.0f, 132.0f, 42.0f, 12.0f,
-                   "表情包", 14.0f, COL_BTN, COL_WHITE, 0, 0.0f,
-                   ACT_MENU_EMOJIS, true);
+                   "玩一玩", 14.0f, COL_BTN, COL_WHITE, 0, 0.0f,
+                   ACT_MENU_AQUARIUM, true);
     draw_s3_button(ui, gfx, text, 18.0f, 146.0f, 132.0f, 42.0f, 12.0f,
                    "设备设置", 14.0f, COL_BTN, COL_WHITE, 0, 0.0f,
                    ACT_MENU_SETTINGS, true);
     draw_s3_button(ui, gfx, text, 170.0f, 146.0f, 132.0f, 42.0f, 12.0f,
                    "运行状态", 14.0f, COL_BTN, COL_WHITE, 0, 0.0f,
                    ACT_MENU_DIAGNOSTICS, true);
-    draw_s3_button(ui, gfx, text, 18.0f, 195.0f, 284.0f, 34.0f, 12.0f,
-                   "鱼缸", 14.0f, COL_BTN, COL_WHITE, 0, 0.0f,
-                   ACT_MENU_AQUARIUM, true);
+    draw_s3_button(ui,gfx,text,18,195,284,34,12,"调试台   ·   指令与日志   F2",13,
+                   COL_BTN,COL_CYAN,0,0,ACT_DEBUG,true);
 }
 
 static void draw_binding(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text,
@@ -1648,15 +1648,34 @@ static bool draw_app(ui_state_t *ui, SDL_Renderer *renderer, SDL_Texture *textur
 #endif
     if (ui->console.open) {
         const desktop_console_t *c = &ui->console;
-        desktop_gfx_rounded_rect(gfx, 4, 102, 312, 134, 10, COL_BG, 255, COL_CYAN, 255, 1);
-        desktop_text_draw(text, "小钛控制台   Tab / Esc 关闭", 14, 108, 290, 22, 13,
-                          COL_CYAN, 255, DESKTOP_TEXT_ALIGN_LEFT, true, false, false);
-        desktop_text_draw(text, *c->reply ? c->reply : "输入 help 查看命令", 14, 131, 292, 67, 11,
-                          COL_WHITE, 255, DESKTOP_TEXT_ALIGN_LEFT, false, true, false);
+        desktop_gfx_rounded_rect(gfx,3,29,314,209,9,COL_BG,255,COL_CYAN,255,1);
+        desktop_text_draw(text,c->offset ? "历史日志" : "实时日志",12,33,62,20,12,COL_CYAN,255,
+                          DESKTOP_TEXT_ALIGN_LEFT,true,false,false);
+        draw_s3_button(ui,gfx,text,77,33,55,21,6,"复制",11,COL_BTN,COL_WHITE,0,0,ACT_DEBUG_COPY,true);
+        draw_s3_button(ui,gfx,text,137,33,92,21,6,"日志目录",11,COL_BTN,COL_WHITE,0,0,ACT_DEBUG_FOLDER,true);
+        draw_s3_button(ui,gfx,text,234,33,75,21,6,"关闭 Esc",11,COL_BTN,COL_WHITE,0,0,ACT_DEBUG,true);
+        for (unsigned row=0;row<5;row++) {
+            const char *entry=console_recent(c,c->offset+row);
+            if (!entry) break;
+            desktop_text_draw(text,entry,12,113-row*14,296,14,10,row ? COL_MUTED : COL_WHITE,255,
+                              DESKTOP_TEXT_ALIGN_LEFT,false,false,false);
+        }
+        desktop_text_draw(text,*c->reply ? c->reply : "输入设备指令或点帮助，滚轮查看历史日志",12,129,296,46,11,
+                          COL_WHITE,255,DESKTOP_TEXT_ALIGN_LEFT,false,true,false);
+        draw_s3_button(ui,gfx,text,11,177,65,22,6,"帮助",11,COL_BTN,COL_CYAN,0,0,ACT_DEBUG_HELP,true);
+        draw_s3_button(ui,gfx,text,81,177,65,22,6,"状态",11,COL_BTN,COL_CYAN,0,0,ACT_DEBUG_STATUS,true);
+        desktop_text_draw(text,"设备指令 · Enter 发送",151,177,157,22,11,COL_MUTED,255,
+                          DESKTOP_TEXT_ALIGN_RIGHT,false,false,false);
+        desktop_gfx_rounded_rect(gfx,10,203,238,28,6,COL_SURFACE,255,0,0,0);
         char prompt[224];
-        SDL_snprintf(prompt, sizeof(prompt), "starter> %s_", c->line);
-        desktop_text_draw(text, prompt, 14, 203, 290, 23, 12, COL_CYAN, 255,
-                          DESKTOP_TEXT_ALIGN_LEFT, true, false, false);
+        const char *start=c->line;
+        if (strlen(start)>30) {
+            start+=strlen(start)-30;
+            while ((*start & 0xc0)==0x80) ++start;
+        }
+        SDL_snprintf(prompt,sizeof(prompt),"> %s_",start);
+        desktop_text_draw(text,prompt,15,203,228,28,12,COL_CYAN,255,DESKTOP_TEXT_ALIGN_LEFT,true,false,false);
+        draw_s3_button(ui,gfx,text,253,203,56,28,6,"发送",12,COL_ACCEPT,COL_WHITE,0,0,ACT_DEBUG_SEND,true);
     }
     return SDL_RenderPresent(renderer);
 }
@@ -1838,6 +1857,11 @@ static void handle_action(ui_state_t *ui, ui_action_t action, SDL_Window *window
         break;
     case ACT_MENU_DIAGNOSTICS:
         ui->page = PAGE_DIAGNOSTICS;
+        break;
+    case ACT_DEBUG:
+        ui->console.open=true;
+        ui->console.offset=0;
+        SDL_StartTextInput(window);
         break;
     case ACT_MENU_AQUARIUM:
         ui->page = PAGE_AQUARIUM;
@@ -2393,7 +2417,7 @@ static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *r
             if (!room_input && !ui->editing_endpoint && event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat &&
                 (event.key.key == SDLK_F2 || event.key.key == SDLK_TAB || (console->open && event.key.key == SDLK_ESCAPE))) {
                 console->open = !console->open;
-                if (console->open) SDL_StartTextInput(window);
+                if (console->open) { console->offset=0; SDL_StartTextInput(window); }
                 else {
                     SDL_StopTextInput(window);
                     memset(console->line, 0, sizeof(console->line));
@@ -2417,8 +2441,38 @@ static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *r
                     }
                     continue;
                 }
-                if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event.type == SDL_EVENT_MOUSE_BUTTON_UP)
+                if (event.type == SDL_EVENT_MOUSE_WHEEL) {
+                    if (event.wheel.y>0 && console->offset+5<console->count) ++console->offset;
+                    if (event.wheel.y<0 && console->offset) --console->offset;
                     continue;
+                }
+                if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) continue;
+                if (event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
+                    float x,y;
+                    if (event.button.button!=SDL_BUTTON_LEFT ||
+                        !window_to_logical(window,renderer,ui,event.button.x,event.button.y,&x,&y)) continue;
+                    ui_action_t cmd=hit_test(ui,x,y);
+                    if (cmd==ACT_DEBUG) {
+                        console->open=false;
+                        SDL_StopTextInput(window);
+                        memset(console->line,0,sizeof(console->line));
+                    } else if (cmd==ACT_WATCH_STOP) ui->allow_watch=false;
+                    else if (cmd==ACT_DEBUG_FOLDER || cmd==ACT_DEBUG_COPY) {
+                        const char *msg=cmd==ACT_DEBUG_FOLDER ?
+                            (console_folder(console) ? "已打开日志目录" : "日志目录不可用") :
+                            (console_copy(console) ? "已复制近期日志" : "复制失败");
+                        SDL_strlcpy(console->reply,msg,sizeof(console->reply));
+                    } else if (cmd==ACT_DEBUG_SEND && *console->line) {
+                        console_command(ui,window,&devices,prefs,connection,&network_view);
+                    } else if (cmd==ACT_DEBUG_HELP || cmd==ACT_DEBUG_STATUS) {
+                        char saved[sizeof(console->line)];
+                        SDL_strlcpy(saved,console->line,sizeof(saved));
+                        SDL_strlcpy(console->line,cmd==ACT_DEBUG_HELP ? "help" : "status",sizeof(console->line));
+                        console_command(ui,window,&devices,prefs,connection,&network_view);
+                        SDL_strlcpy(console->line,saved,sizeof(console->line));
+                    }
+                    continue;
+                }
             }
             switch (event.type) {
             case SDL_EVENT_QUIT:
@@ -2486,7 +2540,7 @@ static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *r
                 } else if (ui->page == PAGE_MENU && event.key.key >= SDLK_1 && event.key.key <= SDLK_7) {
                     static const ui_action_t menu_acts[7] = {
                         ACT_MENU_AI, ACT_MENU_CONTACTS, ACT_MENU_ROOM,
-                        ACT_MENU_EMOJIS, ACT_MENU_SETTINGS, ACT_MENU_DIAGNOSTICS, ACT_MENU_AQUARIUM,
+                        ACT_MENU_AQUARIUM, ACT_MENU_SETTINGS, ACT_MENU_DIAGNOSTICS, ACT_DEBUG,
                     };
                     handle_action(ui, menu_acts[event.key.key - SDLK_1], window, &devices, prefs, connection, *connection ? &network_view : NULL);
                 } else if (ui->page == PAGE_DIAGNOSTICS && event.key.key >= SDLK_1 && event.key.key <= SDLK_3) {
