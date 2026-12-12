@@ -270,28 +270,47 @@ static bool run_window(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture
     return success;
 }
 
+static int inspect_devices(bool probe_input)
+{
+    desktop_devices_t devices;
+    desktop_devices_init(&devices);
+    if (probe_input) {
+        desktop_devices_toggle(&devices, DESKTOP_MICROPHONE);
+        const Uint64 deadline = SDL_GetTicks() + 5000;
+        while (SDL_GetTicks() < deadline && devices.captured_bytes == 0) {
+            const desktop_device_status_t status = devices.info[DESKTOP_MICROPHONE].status;
+            if (status != DESKTOP_DEVICE_PENDING && status != DESKTOP_DEVICE_OPEN) break;
+            SDL_Event event;
+            while (SDL_PollEvent(&event)) desktop_devices_event(&devices, &event);
+            desktop_devices_update(&devices);
+            SDL_Delay(5);
+        }
+        SDL_Log("Microphone check received %llu bytes of PCM",
+                (unsigned long long)devices.captured_bytes);
+    }
+    static const char *labels[] = {"microphone", "speaker", "camera"};
+    for (unsigned i = 0; i < DESKTOP_DEVICE_COUNT; ++i)
+        SDL_Log("%s: %s, %d detected, default %s", labels[i],
+                desktop_device_status_name(devices.info[i].status), devices.info[i].count,
+                devices.info[i].name[0] ? devices.info[i].name : "(none)");
+    const bool success = !probe_input || devices.captured_bytes > 0;
+    desktop_devices_close(&devices);
+    SDL_Quit();
+    return success ? 0 : 1;
+}
+
 int main(int argc, char **argv)
 {
     const bool smoke = argc == 2 && SDL_strcmp(argv[1], "--smoke-test") == 0;
     const bool inspect = argc == 2 && SDL_strcmp(argv[1], "--inspect-devices") == 0;
+    const bool probe_input = argc == 2 && SDL_strcmp(argv[1], "--probe-input") == 0;
     const bool startup = argc == 2 && SDL_strcmp(argv[1], "--startup-test") == 0;
-    if (argc > 1 && !smoke && !inspect && !startup) {
+    if (argc > 1 && !smoke && !inspect && !probe_input && !startup) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                     "Usage: xiaotai-desktop [--smoke-test | --startup-test | --inspect-devices]");
+                     "Usage: xiaotai-desktop [--smoke-test | --startup-test | --inspect-devices | --probe-input]");
         return 2;
     }
-    if (inspect) {
-        desktop_devices_t devices;
-        desktop_devices_init(&devices);
-        static const char *labels[] = {"microphone", "speaker", "camera"};
-        for (unsigned i = 0; i < DESKTOP_DEVICE_COUNT; ++i)
-            SDL_Log("%s: %s, %d detected, default %s", labels[i],
-                    desktop_device_status_name(devices.info[i].status), devices.info[i].count,
-                    devices.info[i].name[0] ? devices.info[i].name : "(none)");
-        desktop_devices_close(&devices);
-        SDL_Quit();
-        return 0;
-    }
+    if (inspect || probe_input) return inspect_devices(probe_input);
     if (smoke) SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "SDL: %s", SDL_GetError());

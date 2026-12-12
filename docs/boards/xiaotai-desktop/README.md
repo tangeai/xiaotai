@@ -61,7 +61,7 @@ ZIP 包含 SDL 运行库与许可证。macOS 候选包使用本地临时签名�
 
 用 `ctest --test-dir firmware/desktop/xiaotai-desktop/build/<host>-debug --output-on-failure` 验证程序经共享 Lua 宿主更新配色和投喂进度，并提交 RGB565 画面。该测试使用隐藏的软件渲染窗口。
 
-给桌面可执行程序传入 `--inspect-devices` 可输出实际系统枚举结果。
+给桌面可执行程序传入 `--inspect-devices` 可输出实际系统枚举结果，传入 `--startup-test` 可显示原生窗口首帧后退出。`--probe-input` 请求打开当前默认麦克风，最多等待五秒，并只输出收到的 PCM 字节数。
 
 ## 排查
 
