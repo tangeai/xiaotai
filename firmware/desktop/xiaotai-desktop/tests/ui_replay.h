@@ -22,9 +22,51 @@ static bool ui_replay(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture 
     desktop_network_view_t net = {.binding = XIAOTAI_BINDING_ONLINE, .mqtt_ready = true,
                                   .rtc_ready = true, .audio_available = true, .contacts_loaded = true};
 #define CHECK(expr) do { if (!(expr)) { SDL_Log("UI replay failed: %s", #expr); return false; } } while (0)
-#define DRAW(pg) do { ui.page = pg; CHECK(draw_app(&ui, renderer, texture, gfx, text, aquarium, &devices, &store, &net)); } while (0)
+#define DRAW(pg) do { ui.page = pg; CHECK(draw_app(&ui, renderer, texture, gfx, text, aquarium, &devices, &store, &net)); CHECK(lv_obj_get_child_cnt(lv_scr_act())>0); CHECK(panel_fixture(#pg)); } while (0)
 #define ACT(a) handle_action(&ui, a, NULL, &devices, &store, NULL, &net)
     CHECK(aquarium_tick(aquarium, 0, &devices));
+    CHECK(aquarium->sprites.valid);
+    static uint16_t reference[LUA_APP_WIDTH*LUA_APP_HEIGHT];
+    scene2d_fb_t fb;
+    scene2d_fb_init(&fb,reference,NULL,LUA_APP_WIDTH,LUA_APP_HEIGHT,false);
+    scene2d_fb_render_pack_full(&fb,&aquarium->sprites,&aquarium->checkpoint,0);
+    CHECK(!memcmp(reference,aquarium->pixels,sizeof(reference)));
+    net.owner=XIAOTAI_OWNER_AI;
+    net.ai_phase=XIAOTAI_AI_UI_SPEAKING;
+    net.ai_columns=0x1234321;
+    SDL_strlcpy(net.ai_view.caption,"七加九等于十六。",sizeof(net.ai_view.caption));
+    DRAW(PAGE_AQUARIUM);
+    CHECK(s_aqua_caption.count==1 && hit_test(&ui,270,18)==ACT_NONE);
+    CHECK(hit_test(&ui,85,15)==ACT_AQUARIUM_AI);
+    CHECK(hit_test(&ui,55,0)==ACT_AQUARIUM_BACK);
+    CHECK(hit_test(&ui,56,0)==ACT_AQUARIUM_AI);
+    CHECK(hit_test(&ui,135,38)==ACT_AQUARIUM_AI);
+    CHECK(hit_test(&ui,135,39)==ACT_NONE);
+    CHECK(pointer_action(&ui,true,90,35)==ACT_NONE);
+    CHECK(pointer_action(&ui,false,90,39)==ACT_NONE);
+    DRAW(PAGE_AQUARIUM);
+    CHECK(s_aqua_caption.count==1);
+    CHECK(!strcmp(lv_label_get_text(s_aqua_caption_rows[s_aqua_caption.first]),net.ai_view.caption));
+    DRAW(PAGE_HOME_FACE);
+    CHECK(!s_aqua_caption.count);
+    CHECK(!strcmp(lv_label_get_text(s_state),"AI 回复中"));
+    CHECK(!lv_obj_has_flag(s_subtitle,LV_OBJ_FLAG_HIDDEN));
+    CHECK(!strcmp(lv_label_get_text(s_subtitle),net.ai_view.caption));
+    CHECK(hit_test(&ui,160,100)==ACT_HOME_TAP_FACE);
+    CHECK(panel_fixture("home-speaking"));
+    ui.ai_history.count=2;
+    SDL_strlcpy(ui.ai_history.entries[0].text,"七加九等于多少？",256);
+    SDL_strlcpy(ui.ai_history.entries[1].text,net.ai_view.caption,256);
+    DRAW(PAGE_AI_CHAT);
+    CHECK(lv_obj_get_height(s_ai_history_panel)==188);
+    CHECK(strstr(lv_label_get_text(s_ai_history_label),net.ai_view.caption));
+    CHECK(hit_test(&ui,20,16)==ACT_AI_BACK && hit_test(&ui,88,210)==ACT_NONE);
+    CHECK(panel_fixture("chat-speaking"));
+    net.owner=XIAOTAI_OWNER_NONE;
+    net.ai_view.caption[0]=0;
+    ui.ai_history.count=0;
+    DRAW(PAGE_HOME_FACE);
+    CHECK(panel_display && lv_obj_get_child_cnt(lv_scr_act()) > 0);
     DRAW(PAGE_HOME_CLOCK);
     CHECK(lv_obj_is_valid(panel_time) && strlen(lv_label_get_text(panel_time))==5);
     CHECK(panel_fixture("clock"));
@@ -81,6 +123,14 @@ static bool ui_replay(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture 
     CHECK(!strstr(lv_label_get_text(shared_panel.prompt), "private"));
     CHECK(strstr(lv_label_get_text(shared_panel.reply[0]),"mqtt=1"));
     CHECK(panel_fixture("debug"));
+#if XIAOTAI_MAC_VIDEO
+    net.owner=XIAOTAI_OWNER_STREAM;
+    net.watch_count=2;
+    DRAW(PAGE_MENU);
+    CHECK(hit_test(&ui,150,16)==ACT_WATCH_STOP);
+    CHECK(panel_fixture("watch-stop"));
+    net.owner=XIAOTAI_OWNER_NONE;
+#endif
     console_toggle(&ui.console,NULL);
     CHECK(!ui.console.open && !ui.console.line[0]);
     ui.console.open = false;
@@ -90,11 +140,28 @@ static bool ui_replay(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture 
     ACT(ACT_MENU_AQUARIUM);
     CHECK(ui.page == PAGE_AQUARIUM);
     DRAW(PAGE_AQUARIUM);
+    CHECK(hit_test(&ui,160,14)==ACT_AQUARIUM_EXPAND);
+    CHECK(hit_test(&ui,270,18)==ACT_NONE);
+    ACT(hit_test(&ui,160,14));
+    DRAW(PAGE_AQUARIUM);
+    CHECK(hit_test(&ui,199,38)==ACT_AQUARIUM_CONTACTS);
+    CHECK(hit_test(&ui,199,40)!=ACT_AQUARIUM_CONTACTS);
+    CHECK(hit_test(&ui,20,38)==ACT_AQUARIUM_BACK);
+    CHECK(panel_fixture("aquarium-expanded"));
+    ui.aquarium_menu_until=SDL_GetTicks();
+    DRAW(PAGE_AQUARIUM);
+    CHECK(hit_test(&ui,160,14)==ACT_AQUARIUM_EXPAND);
+    ACT(hit_test(&ui,160,14));
+    DRAW(PAGE_AQUARIUM);
     ACT(hit_test(&ui, 270, 18));
     CHECK(ui.page == PAGE_CONTACTS);
     DRAW(PAGE_CONTACTS);
     ACT(hit_test(&ui, 20, 18));
     CHECK(ui.page == PAGE_AQUARIUM);
+    DRAW(PAGE_AQUARIUM);
+    CHECK(hit_test(&ui,160,14)==ACT_AQUARIUM_EXPAND);
+    CHECK(hit_test(&ui,270,18)==ACT_NONE);
+    ACT(hit_test(&ui,160,14));
     DRAW(PAGE_AQUARIUM);
     ACT(hit_test(&ui, 20, 18));
     CHECK(ui.page == PAGE_MENU);
@@ -119,7 +186,8 @@ static bool ui_replay(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture 
     DRAW(PAGE_CONTACT_DETAIL);
     CHECK(hit_test(&ui, 140, 140) == ACT_CONTACT_CALL_VOICE);
 #if XIAOTAI_MAC_VIDEO
-    CHECK(hit_test(&ui, 140, 202) == ACT_CONTACT_CALL_VIDEO);
+    CHECK(panel_fixture("dial"));
+    CHECK(hit_test(&ui, 232, 148) == ACT_CONTACT_CALL_VIDEO);
 #endif
     SDL_strlcpy(c->app_id, "different", sizeof(c->app_id));
     DRAW(PAGE_CONTACT_DETAIL);
@@ -188,6 +256,11 @@ static bool ui_replay(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture 
     CHECK(panel_fixture("settings"));
     DRAW(PAGE_RESET_CONFIRM);
     DRAW(PAGE_NETWORK);
+    CHECK(hit_test(&ui,100,148)==ACT_NONE);
+    CHECK(panel_fixture("network-info"));
+    ACT(ACT_PLATFORM_SETTINGS);
+    DRAW(PAGE_NETWORK);
+    CHECK(hit_test(&ui,100,148)==ACT_EDIT_ENDPOINT);
     ui.cli_platform_mode = true;
     DRAW(PAGE_NETWORK);
     CHECK(hit_test(&ui, 100, 148) == ACT_NONE);
@@ -198,6 +271,15 @@ static bool ui_replay(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture 
     CHECK(!ui.console.restart && !strcmp(old.endpoint, store.current.endpoint));
     ui.cli_platform_mode = false;
     DRAW(PAGE_DIAGNOSTICS);
+    ACT(ACT_DIAG_AUDIO);
+    DRAW(PAGE_DIAGNOSTICS);
+    CHECK(hit_test(&ui,110,208)==ACT_DIAG_MIC_PERM);
+#if defined(__APPLE__)
+    CHECK(hit_test(&ui,188,208)==ACT_DIAG_CAM_PERM);
+#endif
+    CHECK(hit_test(&ui,264,208)==ACT_DIAG_SOUND);
+    DRAW(PAGE_EMOJIS);
+    DRAW(PAGE_EMOJI_PREVIEW);
     DRAW(PAGE_WECHAT_QR);
     DRAW(PAGE_BINDING);
     DRAW(PAGE_AI_CHAT);

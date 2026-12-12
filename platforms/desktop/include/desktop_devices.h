@@ -47,5 +47,18 @@ const char *desktop_device_status_name(desktop_device_status_t status);
 
 #if defined(__APPLE__)
 desktop_device_status_t desktop_microphone_permission(bool request);
+desktop_device_status_t desktop_camera_permission(bool request);
+
+/* Ask once per launch and never stack two macOS consent sheets. */
+static inline desktop_device_kind_t desktop_permission_next(unsigned *asked, bool foreground,
+        desktop_device_status_t microphone, desktop_device_status_t camera)
+{
+    if (!foreground) return DESKTOP_DEVICE_COUNT;
+    desktop_device_kind_t next = microphone == DESKTOP_DEVICE_PENDING ? DESKTOP_MICROPHONE :
+        camera == DESKTOP_DEVICE_PENDING ? DESKTOP_CAMERA : DESKTOP_DEVICE_COUNT;
+    if (next == DESKTOP_DEVICE_COUNT || (*asked & (1u << next))) return DESKTOP_DEVICE_COUNT;
+    *asked |= 1u << next;
+    return next;
+}
 #endif
 #endif

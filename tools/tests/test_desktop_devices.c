@@ -111,6 +111,16 @@ void SDL_ReleaseCameraFrame(SDL_Camera *camera, SDL_Surface *released)
 
 int main(void)
 {
+    unsigned asked = 0;
+    assert(desktop_permission_next(&asked, false, DESKTOP_DEVICE_PENDING, DESKTOP_DEVICE_PENDING) == DESKTOP_DEVICE_COUNT);
+    assert(!asked);
+    assert(desktop_permission_next(&asked, true, DESKTOP_DEVICE_PENDING, DESKTOP_DEVICE_PENDING) == DESKTOP_MICROPHONE);
+    assert(desktop_permission_next(&asked, true, DESKTOP_DEVICE_PENDING, DESKTOP_DEVICE_PENDING) == DESKTOP_DEVICE_COUNT);
+    assert(desktop_permission_next(&asked, true, DESKTOP_DEVICE_DENIED, DESKTOP_DEVICE_PENDING) == DESKTOP_CAMERA);
+    assert(desktop_permission_next(&asked, true, DESKTOP_DEVICE_DENIED, DESKTOP_DEVICE_PENDING) == DESKTOP_DEVICE_COUNT);
+    asked = 0;
+    assert(desktop_permission_next(&asked, true, DESKTOP_DEVICE_DETECTED, DESKTOP_DEVICE_DENIED) == DESKTOP_DEVICE_COUNT);
+    assert(desktop_permission_next(&asked, true, DESKTOP_DEVICE_DETECTED, DESKTOP_DEVICE_PENDING) == DESKTOP_CAMERA);
     desktop_devices_t devices;
     desktop_devices_init(&devices);
     assert(devices.info[DESKTOP_CAMERA].status == DESKTOP_DEVICE_MISSING && !devices.info[DESKTOP_CAMERA].count);

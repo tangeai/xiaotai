@@ -6,17 +6,7 @@
 #include <stdio.h>
 
 /* Coordinates are logical 320x240. Include after the board's scaling helpers. */
-typedef enum {
-    XT_AI, XT_CONTACTS, XT_ROOM, XT_PLAY, XT_SETTINGS, XT_DIAG, XT_DEBUG,
-    XT_COPY, XT_FOLDER, XT_EXIT, XT_HELP, XT_STATUS, XT_PAUSE, XT_CLEAR,
-    XT_SEND, XT_EDIT, XT_OLDER, XT_NEWER, XT_CONTROLS
-} xt_control_t;
-
-typedef struct {
-    int x, y, w, h;
-    xt_control_t id;
-    const char *title;
-} xt_button_t;
+#include "xiaotai_ui_menu.h"
 
 typedef struct {
     lv_obj_t *buttons[XT_CONTROLS], *lines[5], *reply[3], *prompt, *title;
@@ -69,17 +59,14 @@ static inline void xt_button(xt_panel_t *panel, lv_obj_t *root, const xt_button_
     panel->bind(button, spec);
 }
 
-static const xt_button_t xt_menu[] = {
-    {18,42,132,42,XT_AI,"AI 聊天"}, {170,42,132,42,XT_CONTACTS,"通讯录"},
-    {18,94,132,42,XT_ROOM,"多人对讲"}, {170,94,132,42,XT_PLAY,"玩一玩"},
-    {18,146,132,42,XT_SETTINGS,"设备设置"}, {170,146,132,42,XT_DIAG,"运行状态"},
-    {18,195,284,34,XT_DEBUG,"调试信息"}
-};
-
 static inline void xt_build_menu(xt_panel_t *panel, lv_obj_t *root, bool play)
 {
-    for (unsigned i=0; i<sizeof(xt_menu)/sizeof(*xt_menu); ++i)
-        if (play || xt_menu[i].id != XT_PLAY) xt_button(panel, root, &xt_menu[i]);
+    const xt_button_t *b;
+    for (unsigned i = 0; (b = xt_menu_at(i, play)) != NULL; ++i) {
+        xt_button(panel, root, b);
+        lv_obj_set_ext_click_area(panel->buttons[b->id],
+            XT_MENU_PAD * lv_disp_get_ver_res(lv_obj_get_disp(root)) / 240);
+    }
 }
 
 static const xt_button_t xt_debug[] = {
@@ -99,7 +86,11 @@ static inline bool xt_visible(xt_control_t id, bool desktop)
 static inline void xt_build_debug(xt_panel_t *panel, lv_obj_t *root, bool desktop)
 {
     for (unsigned i=0; i<sizeof(xt_debug)/sizeof(*xt_debug); ++i)
-        if (xt_visible(xt_debug[i].id, desktop)) xt_button(panel, root, &xt_debug[i]);
+        if (xt_visible(xt_debug[i].id, desktop)) {
+            xt_button(panel, root, &xt_debug[i]);
+            lv_obj_set_ext_click_area(panel->buttons[xt_debug[i].id],
+                XT_DEBUG_PAD * lv_disp_get_ver_res(lv_obj_get_disp(root)) / 240);
+        }
     panel->title = xt_label(panel, root, 8, 38, 76, "实时日志", 0x72DEF8);
     for (unsigned i=0; i<5; ++i)
         panel->lines[i] = xt_label(panel, root, 9, 63+20*i, 302, "", 0xBFE9F3);

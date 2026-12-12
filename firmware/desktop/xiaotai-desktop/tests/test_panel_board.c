@@ -5,7 +5,7 @@
 #include <assert.h>
 #include "xiaotai_lv_panel.h"
 
-LV_FONT_DECLARE(ui_font_cn_16);
+#include "xiaotai_lv_font.h"
 typedef enum {
     ACTION_AI=1, ACTION_CONTACTS, ACTION_ROOM, ACTION_AQUARIUM, ACTION_SETTINGS,
     ACTION_DIAGNOSTICS, ACTION_DEBUG, ACTION_MENU, ACTION_HOME
@@ -17,7 +17,7 @@ static int64_t tick=1000000;
 static int64_t esp_timer_get_time(void) { return tick; }
 static void note_interaction(void) {}
 static void on_action(lv_event_t *e) { last=(int)(uintptr_t)lv_event_get_user_data(e); }
-static const lv_font_t *product_ui_font(void) { return &ui_font_cn_16; }
+static const lv_font_t *product_ui_font(void) { return &XIAOTAI_PRODUCT_FONT; }
 static void make_header_back_button(lv_obj_t *o, int action) {(void)o; (void)action;}
 static void render_header(lv_obj_t *o,const char *title) {(void)o; (void)title;}
 typedef struct { uint32_t at_ms; char label[16]; int value; } starter_diagnostic_event_t;

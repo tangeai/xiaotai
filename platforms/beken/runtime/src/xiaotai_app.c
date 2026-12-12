@@ -42,6 +42,7 @@
 #include "xiaotai_touch.h"
 #include "xiaotai_ui.h"
 #include "xiaotai_ui_hit_test.h"
+#include "xiaotai_ui_menu.h"
 
 #define TAG "xiaotai_app"
 #define CONTROL_QUEUE_DEPTH 10U
@@ -771,33 +772,37 @@ static void render_ai_history(void)
 
 static bool open_launcher_item(unsigned item)
 {
-    switch (item % 6U) {
-    case 0:
+    const xt_button_t *button = xt_menu_at(item, false);
+    if (!button) return false;
+    switch (button->id) {
+    case XT_AI:
         navigate_to(UI_PAGE_AI_CHAT);
         render_ai_history();
         return true;
-    case 1:
+    case XT_CONTACTS:
         navigate_to(UI_PAGE_CONTACTS);
         s_contact_page = 0U;
         s_contact_selected = 0U;
         render_contacts();
         refresh_contacts();
         break;
-    case 2:
+    case XT_ROOM:
         navigate_to(UI_PAGE_ROOM);
         s_room_participant_page = 0U;
         (void)xiaotai_room_action(&s_room, XIAOTAI_ROOM_ACTION_SYNC, NULL);
         room_render();
         break;
-    case 3:
+    case XT_SETTINGS:
         navigate_to(UI_PAGE_SETTINGS);
         render_settings();
         break;
-    default:
+    case XT_DIAG:
+    case XT_DEBUG:
         navigate_to(UI_PAGE_DIAGNOSTICS);
-        s_diagnostics_tab = item % 6U == 5U ? 2U : 0U;
+        s_diagnostics_tab = button->id == XT_DEBUG ? 2U : 0U;
         render_diagnostics();
         break;
+    default: return false;
     }
     return false;
 }
@@ -1585,11 +1590,9 @@ static void handle_touch(const control_event_t *event)
         }
         return;
     }
-    if (s_ui_page == UI_PAGE_LAUNCHER && event->y >= 42U &&
-        event->y < 234U) {
-        unsigned column = event->x >= 160U;
-        unsigned row = (event->y - 42U) / 64U;
-        unsigned item = row * 2U + column;
+    if (s_ui_page == UI_PAGE_LAUNCHER) {
+        int item = xt_menu_hit(event->x, event->y, false);
+        if (item < 0) return;
         s_launcher_selected = item;
         if (open_launcher_item(item)) {
             rtos_lock_mutex(&s_runtime_mutex);

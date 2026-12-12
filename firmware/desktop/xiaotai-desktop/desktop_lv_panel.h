@@ -1,11 +1,12 @@
 #pragma once
 #include "xiaotai_lv_panel.h"
 
-LV_FONT_DECLARE(ui_font_cn_16);
+#include "xiaotai_lv_font.h"
 static xt_panel_t shared_panel;
 static lv_disp_t *panel_display;
 static SDL_Texture *panel_texture;
-static bool panel_debug, panel_clock, panel_settings;
+static bool panel_debug, panel_clock;
+#include "desktop_lv_scene.h"
 static lv_obj_t *panel_time, *panel_date;
 static lv_color_t panel_pixels[320 * 240];
 
@@ -88,7 +89,7 @@ static void panel_settings_update(ui_state_t *ui, const desktop_preferences_t *p
     }
 }
 
-static bool panel_draw(SDL_Renderer *renderer, ui_state_t *ui, const desktop_ui_gate_input_t *gate, const desktop_preferences_t *prefs)
+static bool panel_begin(SDL_Renderer *renderer)
 {
     static lv_disp_draw_buf_t buffer;
     static lv_disp_drv_t driver;
@@ -107,19 +108,32 @@ static bool panel_draw(SDL_Renderer *renderer, ui_state_t *ui, const desktop_ui_
         if (!panel_texture) return false;
         SDL_SetTextureScaleMode(panel_texture, SDL_SCALEMODE_LINEAR);
     }
+    lv_obj_t *root=lv_scr_act();
+    lv_obj_clean(root);
+    lv_obj_set_style_bg_color(root,lv_color_hex(COL_BG),0);
+    lv_obj_set_style_pad_all(root,0,0);
+    lv_obj_clear_flag(root,LV_OBJ_FLAG_SCROLLABLE);
+    shared_panel=(xt_panel_t){.font=&XIAOTAI_PRODUCT_FONT,.bind=panel_bind};
+    panel_time=panel_date=NULL;
+    layer_count=0;
+    scene_clear_assets();
+    return true;
+}
+
+static bool panel_draw(SDL_Renderer *renderer, ui_state_t *ui, const desktop_ui_gate_input_t *gate, const desktop_preferences_t *prefs)
+{
+    (void)renderer;
     desktop_console_t *c = &ui->console;
     lv_obj_t *root = lv_disp_get_scr_act(panel_display);
     const bool clock_page = !c->open && ui->page == PAGE_HOME_CLOCK;
     const bool settings = !c->open && ui->page == PAGE_SETTINGS;
-    if (panel_settings != settings || !shared_panel.font || panel_debug != c->open || panel_clock != clock_page) {
-        lv_obj_clean(root);
-        lv_obj_set_style_bg_color(root, lv_color_hex(COL_BG), 0);
-        lv_obj_set_style_pad_all(root, 0, 0);
-        lv_obj_clear_flag(root, LV_OBJ_FLAG_SCROLLABLE);
-        shared_panel = (xt_panel_t){.font=&ui_font_cn_16, .bind=panel_bind};
-        panel_debug = c->open;
-        panel_clock = clock_page;
-        panel_settings = settings;
+    {
+        panel_debug=c->open;
+        panel_clock=clock_page;
+        if (panel_debug) {
+            lv_obj_clean(root);
+            scene_clear_assets();
+        }
         if (settings) setting_controls = xt_settings_create(root);
         else if (panel_clock) xt_clock(root,shared_panel.font,&panel_time,&panel_date);
         else if (panel_debug) xt_build_debug(&shared_panel, root, true);
@@ -155,7 +169,8 @@ static bool panel_draw(SDL_Renderer *renderer, ui_state_t *ui, const desktop_ui_
         if (!button) continue;
         const bool enabled = b->id == XT_AI ? desktop_ui_ai_button_enabled(ai) :
                              b->id != XT_ROOM || gate->network_enabled;
-        register_hit(ui, b->x,b->y,b->w,b->h, actions[b->id], enabled);
+        int pad=panel_debug ? XT_DEBUG_PAD : XT_MENU_PAD;
+        register_hit(ui,b->x-pad,b->y-pad,b->w+2*pad,b->h+2*pad,actions[b->id],enabled);
         if (!enabled) lv_obj_add_state(button, LV_STATE_DISABLED);
         else lv_obj_clear_state(button, LV_STATE_DISABLED);
         if (ui->pressed && ui->down_action == actions[b->id]) lv_obj_add_state(button, LV_STATE_PRESSED);
@@ -168,6 +183,13 @@ static bool panel_draw(SDL_Renderer *renderer, ui_state_t *ui, const desktop_ui_
             logs[i] = c->paused ? c->frozen[i] : console_recent(c, c->offset+i);
         xt_update(&shared_panel, logs, c->reply, c->line, c->paused, c->offset != 0);
     } else if (!clock_page) xt_text(lv_obj_get_child(shared_panel.buttons[XT_AI],0), ai == DESKTOP_AI_ACTIVE ? "AI 聊天中" : "AI 聊天");
+    return true;
+}
+
+static bool panel_present(SDL_Renderer *renderer,ui_state_t *ui)
+{
+    lv_obj_t *root=lv_scr_act();
+    if (!scene_assets()) return false;
     static Uint64 last_tick;
     Uint64 now = SDL_GetTicks();
     lv_tick_inc((uint32_t)SDL_min(now-last_tick,100));
@@ -175,9 +197,9 @@ static bool panel_draw(SDL_Renderer *renderer, ui_state_t *ui, const desktop_ui_
     lv_timer_handler();
     lv_obj_invalidate(root);
     lv_refr_now(panel_display);
-    const float y = panel_debug ? 30 : clock_page ? 65 : 39;
-    const float height = clock_page ? 81 : settings ? 154 : 240-y;
-    SDL_FRect src = {0,y,320,height}, dst = {0,y*ui->scale,320*ui->scale,height*ui->scale};
-    return SDL_UpdateTexture(panel_texture, NULL, panel_pixels, 320 * sizeof(lv_color_t)) &&
-           SDL_RenderTexture(renderer, panel_texture, &src, &dst);
+    SDL_FRect dst={0,0,320*ui->scale,240*ui->scale};
+    SDL_SetTextureScaleMode(panel_texture,ui->page==PAGE_AQUARIUM && !ui->console.open ?
+                            SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR);
+    return SDL_UpdateTexture(panel_texture,NULL,panel_pixels,320*sizeof(lv_color_t)) &&
+           SDL_RenderTexture(renderer,panel_texture,NULL,&dst);
 }

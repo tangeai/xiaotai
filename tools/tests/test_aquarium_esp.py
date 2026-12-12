@@ -698,7 +698,7 @@ struct object {
 };
 typedef int product_action_t;
 typedef int lv_indev_t;
-enum {AQUA_MENU_HEIGHT=39,ACTION_CONTACTS=1,ACTION_AQUARIUM_MIC,
+enum {AQUA_MENU_HEIGHT=39,XT_AQUA_CONTACT_PAD=24,ACTION_CONTACTS=1,ACTION_AQUARIUM_MIC,
       LV_OBJ_FLAG_SCROLLABLE=1,LV_OBJ_FLAG_CLICKABLE=2,LV_OBJ_FLAG_PRESS_LOCK=4,
       LV_OBJ_FLAG_ADV_HITTEST=8,LV_EVENT_ALL,LV_EVENT_CLICKED,
       LV_EVENT_DRAW_MAIN_END,LV_EVENT_HIT_TEST,LV_INDEV_TYPE_POINTER};
@@ -757,8 +757,9 @@ static bool lv_obj_hit_test(lv_obj_t *object,const lv_point_t *point){
     return info.res;
 }
 '''
-        if 'static void aqua_header_hit_test(' in source:
-            code += function(source, 'aqua_header_hit_test')
+        overlay = (ROOT / 'platforms/common/include/xiaotai_lv_aquarium.inc').read_text()
+        code += function(overlay, 'aqua_header_hit_test')
+        code += function(overlay, 'xt_aqua_hit') + function(overlay, 'xt_aqua_visual')
         code += function(source, 'aqua_header_button') + function(source, 'aqua_released_inside') + r'''
 static bool released(lv_obj_t *target,int x,int y){
     lv_event_t event={.target=target};

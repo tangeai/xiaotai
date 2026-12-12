@@ -1,3 +1,5 @@
+#include <winsock2.h>
+#include <iphlpapi.h>
 #include <windows.h>
 #include <wlanapi.h>
 #include <stdio.h>
@@ -81,4 +83,23 @@ bool desktop_wifi_clear(void)
     WlanCloseHandle(client, NULL);
     if (ok) memset(joined, 0, sizeof(joined));
     return ok;
+}
+
+void desktop_link_read(desktop_link_t *link)
+{
+    *link=(desktop_link_t){0};
+    ULONG size=0;
+    if (GetAdaptersInfo(NULL,&size)!=ERROR_BUFFER_OVERFLOW) return;
+    IP_ADAPTER_INFO *list=malloc(size);
+    if (!list) return;
+    if (GetAdaptersInfo(list,&size)==NO_ERROR) {
+        for (IP_ADAPTER_INFO *it=list;it;it=it->Next) {
+            if (it->AddressLength!=6 || !strcmp(it->IpAddressList.IpAddress.String,"0.0.0.0")) continue;
+            snprintf(link->ip,sizeof(link->ip),"%s",it->IpAddressList.IpAddress.String);
+            const BYTE *v=it->Address;
+            snprintf(link->mac,sizeof(link->mac),"%02X:%02X:%02X:%02X:%02X:%02X",v[0],v[1],v[2],v[3],v[4],v[5]);
+            if (strcmp(it->GatewayList.IpAddress.String,"0.0.0.0")) break;
+        }
+    }
+    free(list);
 }

@@ -6,6 +6,20 @@ project_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 repo_dir="$(xiaotai_find_repository_root "$project_dir")"
 source_path=${1:-$repo_dir/platforms/esp-idf/components/starter_product/src/starter_product.c}
 
+# Check the same shared includes as the firmware compiler.
+expanded=$(mktemp)
+trap 'rm -f "$expanded"' EXIT
+python3 - "$source_path" "$repo_dir/platforms/common/include" >"$expanded" <<'PYTHON'
+import sys
+from pathlib import Path
+source = Path(sys.argv[1]).read_text()
+for name in ("shortcuts", "header", "home"):
+    filename = f"xiaotai_lv_{name}.inc"
+    source = source.replace(f'#include "{filename}"', (Path(sys.argv[2]) / filename).read_text())
+print(source)
+PYTHON
+source_path=$expanded
+
 fail() {
     echo "product UI policy failed: $1" >&2
     exit 1

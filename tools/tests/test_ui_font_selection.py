@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from test_s3_product_regressions import expand_lv_pages
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPONENT = ROOT / 'platforms/esp-idf/components/starter_product'
@@ -12,7 +13,7 @@ COMPONENT = ROOT / 'platforms/esp-idf/components/starter_product'
 
 class FontSelection(unittest.TestCase):
     def test_fixed_text_rows_fit_generated_font_and_do_not_overlap(self):
-        source = (COMPONENT / 'src/starter_product.c').read_text()
+        source = expand_lv_pages((COMPONENT / 'src/starter_product.c').read_text())
         for size, scale in ((16, 1), (24, 2)):
             font = (COMPONENT / f'src/ui_font_cn_{size}.c').read_text()
             line_height = int(re.search(r'\.line_height = (\d+)', font).group(1))
@@ -67,7 +68,7 @@ include("{COMPONENT}/CMakeLists.txt")
             self.assertEqual(fonts, [f'ui_font_cn_{size}.c'] if size else [])
 
     def test_no_direct_small_font_or_cross_size_fallback(self):
-        source = (COMPONENT / 'src/starter_product.c').read_text()
+        source = expand_lv_pages((COMPONENT / 'src/starter_product.c').read_text())
         self.assertFalse('&ui_font_cn_16' in source)
         self.assertFalse('&ui_font_cn_24' in source)
         font = (COMPONENT / 'src/ui_font_cn_24.c').read_text()

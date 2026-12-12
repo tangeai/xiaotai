@@ -8,8 +8,17 @@ FetchContent_Declare(xiaotai_lvgl
     SOURCE_SUBDIR unused)
 FetchContent_MakeAvailable(xiaotai_lvgl)
 file(GLOB_RECURSE lv_sources "${xiaotai_lvgl_SOURCE_DIR}/src/*.c")
-add_library(desktop_lvgl STATIC ${lv_sources}
-    "${repo}/platforms/esp-idf/components/starter_product/src/ui_font_cn_16.c")
+include("${repo}/platforms/common/ProductFont.cmake")
+set(board_file "${repo}/boards/tangeai/desktop/board.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${board_file}")
+file(READ "${board_file}" board_data)
+string(JSON display_layout GET "${board_data}" variants 0 layout_profile)
+xiaotai_product_font("${repo}" "${display_layout}" font_size font_source)
+if(NOT display_layout STREQUAL "compact")
+    message(FATAL_ERROR "The 320x240 desktop panel requires the compact layout")
+endif()
+add_library(desktop_lvgl STATIC ${lv_sources} "${font_source}")
+target_compile_definitions(desktop_lvgl PUBLIC XIAOTAI_PRODUCT_FONT_SIZE=${font_size})
 target_include_directories(desktop_lvgl PUBLIC "${xiaotai_lvgl_SOURCE_DIR}")
 target_compile_definitions(desktop_lvgl PUBLIC LV_CONF_SKIP=1 LV_MEM_CUSTOM=1 LV_COLOR_DEPTH=16 LV_FONT_FMT_TXT_LARGE=1 LV_USE_FONT_COMPRESSED=1)
 target_include_directories(xiaotai-desktop PRIVATE "${repo}/platforms/common/include")
@@ -21,6 +30,7 @@ install(FILES "${product}/assets/fonts/noto-sans-sc/NOTICE.txt" DESTINATION lice
 
 add_executable(desktop_board_panel_test tests/test_panel_board.c)
 target_include_directories(desktop_board_panel_test PRIVATE
+    "${repo}/product/include"
     "${repo}/platforms/common/include"
     "${repo}/platforms/esp-idf/components/starter_product/src")
 target_link_libraries(desktop_board_panel_test PRIVATE desktop_lvgl m)

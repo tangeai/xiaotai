@@ -16,7 +16,7 @@
       "name": "default",
       "default": true,
       "interaction_profile": "touch-full",
-      "layout_profile": "large",
+      "layout_profile": "compact",
       "peripherals": {
         "display": {"presence": "required", "kind": "color-lcd", "color_bits": 16},
         "touch": {"presence": "required", "part": "Host pointer"},

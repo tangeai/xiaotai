@@ -12,6 +12,7 @@ class BKContactsRefreshOnEntry(unittest.TestCase):
     def test_opening_contacts_again_requests_fresh_online_status(self):
         source = APP.read_text()
         run_c(r'''
+#include "xiaotai_ui_menu.h"
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -47,7 +48,7 @@ int main(void){
     assert(!open_launcher_item(1));
     assert(s_ui_page==UI_PAGE_CONTACTS && requests==2 && renders==2);
 }
-''')
+''', include_dirs=[ROOT / 'product/include'])
 
 
 if __name__ == '__main__':

@@ -20,6 +20,7 @@
 #include "icon_small.h"
 #include "xiaotai_ui_assets.h"
 #include "xiaotai_ui_hit_test.h"
+#include "xiaotai_ui_menu.h"
 #define TAG "xiaotai_ui"
 #define LCD_WIDTH XIAOTAI_BOARD_DISPLAY_WIDTH
 #define LCD_HEIGHT XIAOTAI_BOARD_DISPLAY_HEIGHT
@@ -1050,19 +1051,13 @@ void xiaotai_ui_show_launcher(unsigned selected)
 {
     frame_buffer_t *frame = page_frame("功能菜单");
     if (frame == NULL) return;
-    const char *labels[6] = {
-        "AI 聊天", "通讯录", "多人对讲", "设备设置",
-        "运行状态", "调试信息"
-    };
-    for (int i = 0; i < 6; ++i) {
-        int x = 10 + (i % 2) * 155;
-        int y = 42 + (i / 2) * 64;
-        bool focused = selected == (unsigned)i;
-        rectangle(frame, x, y, 145, 56, focused ? 0x2d7f : 0x18e3);
-        rectangle_outline(frame, x, y, 145, 56, 2,
-                          focused ? 0xffff : 0x2d7f);
-        centered_mixed_in(frame, x + 72, y + 20, labels[i], 1,
-                          focused ? 0x0000 : 0xffff, 145);
+    const xt_button_t *b;
+    for (unsigned i = 0; (b = xt_menu_at(i, false)) != NULL; ++i) {
+        bool focused = selected == i;
+        rectangle(frame, b->x, b->y, b->w, b->h, focused ? 0x2d7f : 0x1987);
+        if (focused) rectangle_outline(frame, b->x, b->y, b->w, b->h, 2, 0xffff);
+        centered_mixed_in(frame, b->x + b->w / 2, b->y + (b->h - 16) / 2,
+                          b->title, 1, focused ? 0x0000 : 0xffff, b->w);
     }
     flush_page(frame);
 }

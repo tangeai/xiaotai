@@ -17,8 +17,8 @@
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSMicrophoneUsageDescription</key>
-    <string>XiaoTai accesses the microphone for voice calls and when you test audio input.</string>
+    <string>小钛使用麦克风进行 AI 对讲、通话、授权的网页对讲和音频测试。</string>
     <key>NSCameraUsageDescription</key>
-    <string>XiaoTai accesses the camera when you test its availability.</string>
+    <string>小钛使用摄像头进行视频通话、授权的网页查看和摄像头测试。</string>
 </dict>
 </plist>

@@ -102,7 +102,7 @@ if(APPLE)
     set(desktop_host macos-arm64)
 else()
     target_sources(xiaotai-desktop PRIVATE "${desktop}/src/desktop_text_win32.c" "${desktop}/src/windows_wifi.c")
-    target_link_libraries(xiaotai-desktop PRIVATE gdi32 ws2_32 wlanapi)
+    target_link_libraries(xiaotai-desktop PRIVATE gdi32 ws2_32 wlanapi iphlpapi)
     set(desktop_host windows-x64)
 endif()
 
@@ -136,12 +136,17 @@ foreach(role IN ITEMS business render)
         DEPENDS ${script_compiler_dep} "${aquarium_${role}}"
         VERBATIM)
 endforeach()
+set(sprite_generator "${product}/lua_apps/aquarium_sprite_pack.py")
+set(sprite_pack "${CMAKE_CURRENT_BINARY_DIR}/aquarium_sprites.bin")
+add_custom_command(OUTPUT "${sprite_pack}"
+    COMMAND "${Python3_EXECUTABLE}" "${sprite_generator}" --raw "${sprite_pack}"
+    DEPENDS "${sprite_generator}" VERBATIM)
 set(aquarium_header "${CMAKE_CURRENT_BINARY_DIR}/aquarium_assets.h")
 add_custom_command(OUTPUT "${aquarium_header}"
     COMMAND "${CMAKE_COMMAND}" "-Doutput=${aquarium_header}" "-Dpackage=${aquarium}"
-        "-Dbusiness=${aquarium_business_chunk}" "-Drender=${aquarium_render_chunk}"
+        "-Dsprites=${sprite_pack}" "-Dbusiness=${aquarium_business_chunk}" "-Drender=${aquarium_render_chunk}"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/EmbedAquarium.cmake"
-    DEPENDS "${aquarium}" "${aquarium_business_chunk}" "${aquarium_render_chunk}" EmbedAquarium.cmake
+    DEPENDS "${sprite_pack}" "${aquarium}" "${aquarium_business_chunk}" "${aquarium_render_chunk}" EmbedAquarium.cmake
     VERBATIM)
 target_sources(xiaotai-desktop PRIVATE "${aquarium_header}")
 target_include_directories(xiaotai-desktop PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")

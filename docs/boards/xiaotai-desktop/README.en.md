@@ -2,7 +2,9 @@
 
 [中文](README.md) · [English](README.en.md)
 
-The desktop board runs on macOS ARM64 and Windows x64. Its native C and SDL3 interface uses a 320 × 240 canvas. The bottom-right menu opens settings, diagnostics, Play (the shared Lua aquarium) and the debug console. Click the water to feed the fish. Progress is saved locally.
+The desktop board runs on macOS ARM64 and Windows x64. Its C and LVGL interface with an SDL3 window uses a 320 × 240 canvas. The bottom-right menu opens settings, diagnostics, Play (the shared Lua aquarium) and the debug console.
+
+Tap the top grip to show Back, AI and Contacts. The bar hides after five idle seconds. Click the water to feed the fish. Progress is saved locally.
 
 Press R to rescan cameras. Check audio devices and microphone permission under diagnostics. For binding and network calls, enable Thing Connect and supply the matching TiRTC libraries as described below.
 
@@ -64,7 +66,12 @@ For the connected Mac build, install Opus, Meson and pkgconf in addition to the
 network libraries. Run `bash tools/build_desktop_webrtc.sh` before configuring.
 The C adapter uses a static WebRTC AEC3 library with 10 ms audio blocks.
 
-The ESP-IDF touch boards and desktop share LVGL menu, clock, settings and debug controls. CMake fetches LVGL 8.3.11 and checks its hash. For offline builds set `FETCHCONTENT_SOURCE_DIR_XIAOTAI_LVGL` to a local copy of the same release.
+All desktop pages use LVGL with shared ESP touch widgets and layout coordinates. The aquarium uses the S3 sprite pack.
+Open Runtime Status → Resources → Platform Settings to edit the endpoint or enable web viewing.
+
+On macOS the first foreground launch requests microphone and camera access in sequence. Use the Audio tab for privacy settings and speaker playback.
+
+CMake fetches LVGL 8.3.11 and checks its hash. For offline builds set `FETCHCONTENT_SOURCE_DIR_XIAOTAI_LVGL` to a local copy of the same release.
 
 Pause freezes the view. Clear leaves log files intact. On ESP, tap the input field, type a supported command such as status, tap OK to hide the keyboard and tap Send. Credentials, exports and resets stay on the USB console.
 
