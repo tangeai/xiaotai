@@ -14,6 +14,10 @@ get_filename_component(repo "../../.." ABSOLUTE)
 set(product "${repo}/product")
 set(desktop "${repo}/platforms/desktop")
 include("${product}/third_party/lua/core.cmake")
+option(XIAOTAI_DESKTOP_THING_CONNECT "Build the desktop Thing Connect and TiRTC ports" OFF)
+if(DEFINED ENV{XIAOTAI_DESKTOP_THING_CONNECT})
+    set(XIAOTAI_DESKTOP_THING_CONNECT "$ENV{XIAOTAI_DESKTOP_THING_CONNECT}")
+endif()
 
 add_executable(xiaotai-desktop MACOSX_BUNDLE
     main.c
@@ -28,6 +32,41 @@ target_compile_definitions(xiaotai-desktop PRIVATE XIAOTAI_SCRIPT_LUA_ONLY LUAI_
 target_include_directories(xiaotai-desktop PRIVATE
     "${desktop}/include" "${product}/include" "${product}/third_party/lua")
 target_link_libraries(xiaotai-desktop PRIVATE SDL3::SDL3 m)
+if(XIAOTAI_DESKTOP_THING_CONNECT)
+    find_package(CURL 7.85 REQUIRED)
+    find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+    find_path(cjson_include cJSON.h PATH_SUFFIXES cjson REQUIRED)
+    find_path(mosquitto_include mosquitto.h REQUIRED)
+    find_library(cjson_library cjson REQUIRED)
+    find_library(mosquitto_library mosquitto REQUIRED)
+    target_compile_definitions(xiaotai-desktop PRIVATE XIAOTAI_DESKTOP_THING_CONNECT=1)
+    target_include_directories(xiaotai-desktop PRIVATE "${cjson_include}" "${mosquitto_include}"
+        "${repo}/platforms/common/include"
+        "${repo}/platforms/esp-idf/third_party/tirtc/esp32s3/include")
+    target_link_libraries(xiaotai-desktop PRIVATE CURL::libcurl OpenSSL::Crypto
+        "${cjson_library}" "${mosquitto_library}")
+    target_sources(xiaotai-desktop PRIVATE
+        "${desktop}/src/desktop_network.c"
+        "${desktop}/src/desktop_tirtc.c"
+        "${desktop}/src/desktop_thing_identity.c"
+        "${desktop}/src/desktop_thing_http.c"
+        "${desktop}/src/desktop_thing_mqtt.c"
+        "${desktop}/src/desktop_thing_session.c"
+        "${product}/src/xiaotai_call_protocol.c"
+        "${product}/src/xiaotai_call_state.c"
+        "${product}/src/xiaotai_device_binding.c"
+        "${product}/src/xiaotai_device_core.c"
+        "${product}/src/xiaotai_media_contract.c"
+        "${product}/src/xiaotai_runtime.c"
+        "${product}/src/xiaotai_signal.c")
+    if(APPLE)
+        target_sources(xiaotai-desktop PRIVATE "${desktop}/src/macos_thing_identity.c")
+        target_link_libraries(xiaotai-desktop PRIVATE "-framework Security")
+    else()
+        target_sources(xiaotai-desktop PRIVATE "${desktop}/src/windows_thing_identity.c")
+        target_link_libraries(xiaotai-desktop PRIVATE crypt32)
+    endif()
+endif()
 if(APPLE)
     target_sources(xiaotai-desktop PRIVATE "${desktop}/src/macos_permissions.m")
     target_link_libraries(xiaotai-desktop PRIVATE "-framework AVFoundation" "-framework Foundation")

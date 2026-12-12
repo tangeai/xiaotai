@@ -155,6 +155,30 @@ int main(void){
      adapter=MEDIA if 'starter_media_s3/starter_media.c' in cmake else P4
      self.assertNotIn('xiaotai_opus_plc_decode(',adapter.read_text())
 
+ def test_desktop_call_queue_replays_realtime_overflow_age_and_generation(self):
+  from test_s3_product_regressions import run_c
+  run_c(r'''
+#include "desktop_call_audio_queue.h"
+#include <assert.h>
+int main(void)
+{
+ desktop_call_audio_queue_t queue = {0};
+ desktop_audio_packet_t output;
+ uint8_t bytes[DESKTOP_CALL_AUDIO_SAMPLES] = {0};
+ for (unsigned i = 0; i <= XIAOTAI_LIVE_RX_SLOTS; ++i) {
+  bytes[0] = (uint8_t)i;
+  desktop_call_audio_push(&queue, 1, i * 20, bytes);
+ }
+ assert(queue.count == XIAOTAI_LIVE_RX_SLOTS);
+ assert(desktop_call_audio_pop(&queue, 1, XIAOTAI_LIVE_RX_MS, &output) && output.bytes[0] == 1);
+ assert(!desktop_call_audio_pop(&queue, 1, XIAOTAI_LIVE_RX_MS * 2, &output));
+ desktop_call_audio_push(&queue, 1, 400, bytes);
+ desktop_call_audio_push(&queue, 2, 420, bytes);
+ assert(desktop_call_audio_pop(&queue, 2, 430, &output) && output.generation == 2);
+ assert(!desktop_call_audio_pop(&queue, 2, 430, &output));
+}
+''',[ROOT/'platforms/common/include',ROOT/'platforms/desktop/include'])
+
  def test_sender_pauses_replay_for_every_audio_board(self):
   """Same captured sender timeline on each board; only decoder capability differs."""
   from test_s3_product_regressions import run_c

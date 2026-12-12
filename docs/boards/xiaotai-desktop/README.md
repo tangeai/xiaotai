@@ -63,10 +63,29 @@ ZIP 包含 SDL 运行库与许可证。macOS 候选包使用本地临时签名�
 
 给桌面可执行程序传入 `--inspect-devices` 可输出实际系统枚举结果，传入 `--startup-test` 可显示原生窗口首帧后退出。`--probe-input` 请求打开当前默认麦克风，最多等待五秒，并只输出收到的 PCM 字节数。
 
+### Thing Connect 与设备来电开发验证
+
+联网构建需要 libcurl、cJSON、OpenSSL 和 libmosquitto。macOS 可安装 `brew install cjson openssl@3 mosquitto`，Windows 使用 MSYS2 UCRT64 的 `curl`、`cjson`、`openssl` 和 `mosquitto` 软件包。
+
+```sh
+XIAOTAI_DESKTOP_THING_CONNECT=ON python3 tools/build.py --board xiaotai-desktop --host macos-arm64
+```
+
+Windows 用相同的构建开关和 `--host windows-x64`。从取得许可的渠道准备当前宿主的 TiRTC-Nano standard v2.6.3，入口库和其配套媒体库放在同一目录。两份库的 SHA-256 均在加载前校验。将下文的 `APP`、`ENDPOINT` 和 `SDK_LIBRARY` 设成可执行文件、HTTPS 服务发现入口和 SDK 入口库的绝对路径。
+
+```sh
+"$APP" --platform-preflight "$ENDPOINT" "$SDK_LIBRARY"
+"$APP" --platform "$ENDPOINT" "$SDK_LIBRARY"
+```
+
+预检执行只读 HTTPS 服务发现并检查 TiRTC 本机 ABI。联网窗口显示验证码，完成绑定后可接收设备来电。收到来电时点击 Accept 或 Reject，接听后点击 Hang up。麦克风首次授权从 Microphone 检查入口发起。
+
+绑定材料保存在 macOS Keychain 或 Windows DPAPI 加密记录。收到来电后等待 TiRTC 建连和双方向订阅，再开放本机 8 kHz 单声道 PCM，并以 20 ms A-law 帧收发。首次发送、提交播放和回合结束有本地计数，双向声音以实际听测为准。
+
 ## 排查
 
 音频路由在操作系统声音设置中选择。设备行显示当前枚举数量及检测、授权或打开状态。macOS 首次打开麦克风时会请求许可，权限可在系统设置的隐私与安全性页面中调整。Windows 打开失败时，检查系统默认输入设备以及隐私设置中的桌面应用麦克风许可。
 
 ## 验证状态与已知限制
 
-当前切片覆盖本机外设检查。上线绑定、设备呼叫、双向网络语音、Windows 实机权限和 USB 插拔验收待完成。
+本机外设检查可单独运行。Thing Connect 构建、服务发现和 SDK 初始化可本地预检。绑定成功、连续两通语音的端到端验收、Windows 实机权限和 USB 插拔仍需配对终端与实机。

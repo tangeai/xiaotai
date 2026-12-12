@@ -3,6 +3,7 @@
 
 #include "aquarium_assets.h"
 #include "desktop_devices.h"
+#include "desktop_network.h"
 #include "xiaotai_scene2d.h"
 #include "xiaotai_script_engine.h"
 
@@ -15,6 +16,8 @@ enum {
     HEIGHT = HEADER + CANVAS_HEIGHT + FOOTER,
     DEVICE_TOP = HEADER + CANVAS_HEIGHT + 8,
     DEVICE_ROW = 24,
+    CALL_BUTTON_LEFT = 410,
+    CALL_BUTTON_WIDTH = 64,
 };
 
 typedef struct {
@@ -192,7 +195,9 @@ static unsigned aquarium_pointer(aquarium_t *aquarium, unsigned gesture, int x, 
     const bool in_canvas = x >= 0 && x < WIDTH && y >= HEADER && y < DEVICE_TOP - 8;
     const int row = (y - DEVICE_TOP) / DEVICE_ROW;
     const bool in_devices = x >= 0 && x < WIDTH && y >= DEVICE_TOP && row < DESKTOP_DEVICE_COUNT;
-    const unsigned target = in_canvas ? 1 : in_devices ? (unsigned)row + 2 : 0;
+    const bool in_call_control = y >= 0 && y < HEADER && x >= CALL_BUTTON_LEFT && x < WIDTH;
+    const unsigned target = in_canvas ? 1 : in_devices ? (unsigned)row + 2 :
+        in_call_control ? (unsigned)(x - CALL_BUTTON_LEFT) / CALL_BUTTON_WIDTH + 5 : 0;
     const int canvas_x = x / SCALE, canvas_y = (y - HEADER) / SCALE;
     const unsigned clicked = script_host_pointer(&aquarium->pointer, gesture, 1, canvas_x, canvas_y, target);
     if (in_canvas || gesture == SCRIPT_TOUCH_CANCEL)
@@ -202,15 +207,40 @@ static unsigned aquarium_pointer(aquarium_t *aquarium, unsigned gesture, int x, 
     return clicked;
 }
 
+static void draw_header(SDL_Renderer *renderer, const desktop_network_view_t *network)
+{
+    if (!network) {
+        SDL_RenderDebugText(renderer, 12, 13, "XiaoTai Aquarium  |  Click to feed  |  R: Refresh devices");
+    } else if (network->offer_generation) {
+        SDL_RenderDebugTextFormat(renderer, 12, 7, "Device call: %.34s", network->caller);
+        if (!network->audio_available)
+            SDL_RenderDebugText(renderer, 12, 20, "Allow microphone access and connect audio");
+        SDL_RenderDebugText(renderer, CALL_BUTTON_LEFT, 13, "Accept  Reject");
+    } else if (network->call == XIAOTAI_STATE_CALL_CONNECTING || network->call == XIAOTAI_STATE_CALL_ACTIVE) {
+        SDL_RenderDebugText(renderer, 12, 13,
+            network->call == XIAOTAI_STATE_CALL_ACTIVE ? "Device voice call" : "Connecting device voice call");
+        SDL_RenderDebugText(renderer, CALL_BUTTON_LEFT + 2 * CALL_BUTTON_WIDTH, 13, "Hang up");
+    } else if (network->code_remaining) {
+        SDL_RenderDebugTextFormat(renderer, 12, 13, "Bind at xiaotai.chat: %s (%u s)",
+                                  network->code, network->code_remaining);
+    } else {
+        const char *state = "Connecting to XiaoTai";
+        if (network->binding == XIAOTAI_BINDING_ONLINE) state = "XiaoTai online";
+        if (network->binding == XIAOTAI_BINDING_FAILED) state = "XiaoTai service connection failed";
+        if (network->call == XIAOTAI_STATE_CALL_ENDING) state = "Ending device voice call";
+        SDL_RenderDebugText(renderer, 12, 13, state);
+    }
+}
+
 static bool draw(SDL_Renderer *renderer, SDL_Texture *texture, const aquarium_t *aquarium,
-                 const desktop_devices_t *devices)
+                 const desktop_devices_t *devices, const desktop_network_view_t *network)
 {
     const SDL_FRect view = {0, HEADER, WIDTH, CANVAS_HEIGHT};
     if (!SDL_UpdateTexture(texture, NULL, aquarium->pixels, LUA_APP_WIDTH * sizeof(uint16_t)) ||
         !SDL_SetRenderDrawColor(renderer, 13, 27, 35, 255) || !SDL_RenderClear(renderer) ||
         !SDL_RenderTexture(renderer, texture, NULL, &view)) return false;
     SDL_SetRenderDrawColor(renderer, 233, 245, 241, 255);
-    SDL_RenderDebugText(renderer, 12, 13, "XiaoTai Aquarium  |  Click to feed  |  R: Refresh devices");
+    draw_header(renderer, network);
     for (unsigned i = 0; i < aquarium->frame.text_count; ++i) {
         const uint32_t color = aquarium->frame.texts[i].color;
         SDL_SetRenderDrawColor(renderer, color >> 16, color >> 8, color, 255);
@@ -276,7 +306,7 @@ static bool smoke_test(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture
     if (!aquarium->renderer.lua.vm || aquarium->saved[0] != original_growth + 1)
         return SDL_SetError("Aquarium did not recover and consume exactly one pellet");
     SDL_Log("Aquarium retained both timed-out frames and consumed one pellet, saved growth=%d", aquarium->saved[0]);
-    return draw(renderer, texture, aquarium, &devices);
+    return draw(renderer, texture, aquarium, &devices, NULL);
 }
 
 static bool smoke_save(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture *texture)
@@ -322,10 +352,11 @@ static bool smoke_save(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture
 }
 
 static bool run_window(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture *texture,
-                       bool startup_test)
+                       bool startup_test, desktop_network_t *network)
 {
     desktop_devices_t devices;
     desktop_devices_init(&devices);
+    desktop_network_view_t network_view = {0};
     const Uint64 start = SDL_GetTicks();
     Uint64 next_frame = start, next_save = start + 15000;
     bool running = true, paused = false, success = true;
@@ -350,7 +381,19 @@ static bool run_window(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture
                     unsigned target = aquarium_pointer(aquarium,
                         event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ? SCRIPT_TOUCH_DOWN : SCRIPT_TOUCH_UP,
                         (int)event.button.x, (int)event.button.y);
-                    if (target >= 2) desktop_devices_toggle(&devices, (desktop_device_kind_t)(target - 2));
+                    if (target >= 2 && target <= 4)
+                        desktop_devices_toggle(&devices, (desktop_device_kind_t)(target - 2));
+#if XIAOTAI_DESKTOP_THING_CONNECT
+                    if (network && target == 5) {
+                        if (devices.capture) desktop_devices_toggle(&devices, DESKTOP_MICROPHONE);
+                        if (devices.playback) desktop_devices_toggle(&devices, DESKTOP_SPEAKER);
+                        desktop_network_intent(network, DESKTOP_NETWORK_ACCEPT, network_view.offer_generation);
+                    }
+                    if (network && target == 6)
+                        desktop_network_intent(network, DESKTOP_NETWORK_REJECT, network_view.offer_generation);
+                    if (network && target == 7)
+                        desktop_network_intent(network, DESKTOP_NETWORK_HANGUP, network_view.call_generation);
+#endif
                 }
                 break;
             case SDL_EVENT_MOUSE_MOTION:
@@ -360,10 +403,17 @@ static bool run_window(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture
             }
         }
         desktop_devices_update(&devices);
+#if XIAOTAI_DESKTOP_THING_CONNECT
+        const desktop_device_status_t mic = devices.info[DESKTOP_MICROPHONE].status;
+        const desktop_device_status_t speaker = devices.info[DESKTOP_SPEAKER].status;
+        desktop_network_audio(network, mic == DESKTOP_DEVICE_DETECTED || mic == DESKTOP_DEVICE_OPEN,
+                             speaker == DESKTOP_DEVICE_DETECTED || speaker == DESKTOP_DEVICE_OPEN);
+        network_view = desktop_network_view(network);
+#endif
         const Uint64 now = SDL_GetTicks();
         if (!paused && now >= next_frame) {
             success = aquarium_tick(aquarium, (int32_t)(now - start), &devices) &&
-                      draw(renderer, texture, aquarium, &devices);
+                      draw(renderer, texture, aquarium, &devices, network ? &network_view : NULL);
             if (!success) break;
             if (startup_test && aquarium->frame.count) {
                 SDL_Log("Native window presented. Camera: %s (%d). Aquarium growth=%d palette=%d",
@@ -420,9 +470,21 @@ int main(int argc, char **argv)
     const bool inspect = argc == 2 && SDL_strcmp(argv[1], "--inspect-devices") == 0;
     const bool probe_input = argc == 2 && SDL_strcmp(argv[1], "--probe-input") == 0;
     const bool startup = argc == 2 && SDL_strcmp(argv[1], "--startup-test") == 0;
-    if (argc > 1 && !smoke && !save_test && !inspect && !probe_input && !startup) {
+    bool platform = false;
+#if XIAOTAI_DESKTOP_THING_CONNECT
+    platform = argc == 4 && SDL_strcmp(argv[1], "--platform") == 0;
+    if (argc == 4 && SDL_strcmp(argv[1], "--platform-preflight") == 0) {
+        if (desktop_network_preflight(argv[2], argv[3])) return 0;
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Platform preflight: %s", SDL_GetError());
+        return 1;
+    }
+#endif
+    if (argc > 1 && !smoke && !save_test && !inspect && !probe_input && !startup && !platform) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                      "Usage: xiaotai-desktop [--smoke-test | --save-test | --startup-test | --inspect-devices | --probe-input]");
+#if XIAOTAI_DESKTOP_THING_CONNECT
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Platform mode: xiaotai-desktop --platform HTTPS_ENDPOINT TIRTC_LIBRARY");
+#endif
         return 2;
     }
     if (inspect || probe_input) return inspect_devices(probe_input);
@@ -441,17 +503,25 @@ int main(int argc, char **argv)
     const char *test_profile = (smoke || startup) ? SDL_getenv("XIAOTAI_DESKTOP_TEST_PROFILE") : NULL;
     if (test_profile && !*test_profile) test_profile = NULL;
     aquarium_open(&aquarium, test_profile || (!headless && !startup), test_profile);
+    desktop_network_t *network = NULL;
+#if XIAOTAI_DESKTOP_THING_CONNECT
+    if (platform && texture) network = desktop_network_open(argv[2], argv[3]);
+#endif
     bool success = texture && SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST) &&
-        SDL_SetRenderLogicalPresentation(renderer, WIDTH, HEIGHT, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+        SDL_SetRenderLogicalPresentation(renderer, WIDTH, HEIGHT, SDL_LOGICAL_PRESENTATION_LETTERBOX) &&
+        (!platform || network);
     if (success) {
         if (smoke) {
             success = smoke_test(&aquarium, renderer, texture);
             if (success) aquarium_save(&aquarium);
         }
         else if (save_test) success = smoke_save(&aquarium, renderer, texture);
-        else success = run_window(&aquarium, renderer, texture, startup);
+        else success = run_window(&aquarium, renderer, texture, startup, network);
     }
     if (!success) SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "%s", SDL_GetError());
+#if XIAOTAI_DESKTOP_THING_CONNECT
+    desktop_network_close(network);
+#endif
     aquarium_close(&aquarium);
     if (texture) SDL_DestroyTexture(texture);
     if (renderer) SDL_DestroyRenderer(renderer);

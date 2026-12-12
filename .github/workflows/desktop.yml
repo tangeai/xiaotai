@@ -33,6 +33,13 @@ jobs:
           cmake -E tar xf XiaoTai-Desktop-*.zip
           XiaoTai-Desktop-*/xiaotai-desktop.app/Contents/MacOS/xiaotai-desktop --smoke-test
           XiaoTai-Desktop-*/xiaotai-desktop.app/Contents/MacOS/xiaotai-desktop --save-test
+      - name: Build the Thing Connect configuration
+        env:
+          XIAOTAI_DESKTOP_THING_CONNECT: "ON"
+        run: |
+          brew install cjson mosquitto openssl@3
+          python3 tools/build.py --board xiaotai-desktop --host macos-arm64
+          ctest --test-dir firmware/desktop/xiaotai-desktop/build/macos-arm64-debug --output-on-failure
   windows-x64:
     runs-on: windows-2025
     timeout-minutes: 15
@@ -59,3 +66,11 @@ jobs:
           cmake -E tar xf XiaoTai-Desktop-*.zip
           PATH=/c/Windows/System32 XiaoTai-Desktop-*/xiaotai-desktop.exe --smoke-test
           PATH=/c/Windows/System32 XiaoTai-Desktop-*/xiaotai-desktop.exe --save-test
+      - name: Build the Thing Connect configuration
+        shell: msys2 {0}
+        env:
+          XIAOTAI_DESKTOP_THING_CONNECT: "ON"
+        run: |
+          pacman --needed --noconfirm -S mingw-w64-ucrt-x86_64-{curl,openssl,cjson,mosquitto}
+          python tools/build.py --board xiaotai-desktop --host windows-x64
+          ctest --test-dir firmware/desktop/xiaotai-desktop/build/windows-x64-debug --output-on-failure

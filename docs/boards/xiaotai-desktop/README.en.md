@@ -31,4 +31,17 @@ Pass `--inspect-devices` to print the real device inventory, `--startup-test` to
 
 Build with `--release`, then run `cpack --config firmware/desktop/xiaotai-desktop/build/<host>-release/CPackConfig.cmake -B output/validation/desktop-0.1.0-candidate/xiaotai-desktop` for the local desktop ZIP with the bundled SDL runtime and licenses.
 
-Use the system sound settings to change the input and output defaults. For permission failures, check macOS Privacy & Security or the Windows privacy setting for desktop microphone access. Platform binding, network calling, Windows hardware permissions, and USB hotplug acceptance are pending.
+### Local Thing Connect validation
+
+Install libcurl, cJSON, OpenSSL, and libmosquitto for the native network build. Set `XIAOTAI_DESKTOP_THING_CONNECT=ON` when running the board build. Obtain the TiRTC-Nano standard v2.6.3 library and its companion for your host through an authorized channel.
+
+Set `APP` to the executable, `ENDPOINT` to the HTTPS discovery endpoint, and `SDK_LIBRARY` to the absolute path of the SDK entry library. Run the read-only preflight first.
+
+```sh
+"$APP" --platform-preflight "$ENDPOINT" "$SDK_LIBRARY"
+"$APP" --platform "$ENDPOINT" "$SDK_LIBRARY"
+```
+
+The second command starts the binding flow and displays the verification code. A paired platform account and device are needed to verify incoming calls. The window enables voice after the media subscriptions complete. Local logs record the first SDK send and first PCM submission.
+
+Use the system sound settings to change the input and output defaults. For permission failures, check macOS Privacy & Security or the Windows privacy setting for desktop microphone access. End-to-end binding, two consecutive calls, Windows hardware permissions, and USB hotplug remain pending.
