@@ -1,18 +1,19 @@
 #undef NDEBUG
 #include <assert.h>
 
+/* Exercise the real adapter with a deterministic SDK instead of loading a
+ * vendor binary on CI runners. */
+#define desktop_tirtc_create desktop_tirtc_load_verified
 #include "../../../../platforms/desktop/src/desktop_tirtc.c"
+#undef desktop_tirtc_create
 
 static int subscribe_result, disconnects, uninitializations, transmissions;
 static void *connect_scope;
 static SDL_Thread *stop_notifier;
 static SDL_AtomicInt stop_completed;
 
-void desktop_thing_session_rtc_ready(desktop_thing_session_t *session, bool ready, uint32_t now)
-{
-    (void)now;
-    session->rtc_ready = ready;
-}
+bool test_busy_started(void);
+bool test_busy_cancelled(void);
 
 static int fake_init(void) { return 0; }
 
@@ -125,8 +126,9 @@ static void prepare_call(desktop_thing_session_t *session, desktop_tirtc_t *rtc,
     xiaotai_device_core_call_info(core, core->runtime.generation, "remote", "token", now);
 }
 
-int main(void)
+desktop_tirtc_t *desktop_tirtc_create(const char *library)
 {
+    (void)library;
     desktop_tirtc_t *rtc = SDL_calloc(1, sizeof(*rtc));
     assert(rtc);
     rtc->mutex = SDL_CreateMutex();
@@ -142,7 +144,16 @@ int main(void)
     rtc->send_command = fake_command;
     rtc->send_audio = fake_send;
     assert(xiaotai_media_contract_get(XIAOTAI_MEDIA_MODE_DEVICE_CALL, &rtc->media));
-    const desktop_thing_identity_t identity = {.id = "device", .mac = "02:01:02:03:04:05", .key = "secret"};
+    return rtc;
+}
+
+static const desktop_thing_identity_t identity = {
+    .id = "device", .mac = "02:01:02:03:04:05", .key = "secret",
+};
+
+static void test_lifecycle_and_subscription(void)
+{
+    desktop_tirtc_t *rtc = desktop_tirtc_create(NULL);
     desktop_thing_session_t session = {0};
     assert(open_library_session(rtc, "simulated", &identity));
     sdk_event(TIRTC_EVENT_SYS_STARTED, NULL, 0);
@@ -197,5 +208,68 @@ int main(void)
     assert(!session.rtc_ready && !active_sdk && uninitializations == 2);
     desktop_tirtc_destroy(rtc);
     sdk_event(TIRTC_EVENT_SYS_STARTED, NULL, 0);
-    return 0;
+}
+
+
+static void test_media_during_slow_http(void)
+{
+    desktop_tirtc_t *rtc = desktop_tirtc_create(NULL);
+    desktop_thing_session_t session = {0};
+    connect_scope = NULL;
+    transmissions = 0;
+    assert(open_library_session(rtc, "simulated", &identity));
+    desktop_thing_rtc_port_t port = desktop_tirtc_port(rtc);
+    port.call.start_audio = prepare_audio;
+    assert(desktop_thing_session_open(&session, "mock", &port));
+    session.binding.state = XIAOTAI_BINDING_ONLINE;
+    SDL_strlcpy(session.authorization, "formal", sizeof(session.authorization));
+    xiaotai_device_core_online(&session.core, true, 2);
+    xiaotai_device_core_audio(&session.core, true, true, 2);
+    xiaotai_signal_view_t offer = {.type = XIAOTAI_SIGNAL_DEVICE_CALL_INCOMING, .room_id = "room",
+        .caller_id = "remote", .call_type = "audio"};
+    xiaotai_device_core_signal(&session.core, &offer, 2);
+    assert(xiaotai_device_core_accept(&session.core, session.core.runtime.pending_generation, 2));
+    const Uint64 info_deadline = SDL_GetTicks() + 500;
+    while (!connect_scope && SDL_GetTicks() < info_deadline) {
+        desktop_thing_session_poll(&session, 2, 100);
+        SDL_Delay(1);
+    }
+    assert(connect_scope);
+    subscribe_result = 1;
+    tirtc_conn_t handle = (tirtc_conn_t)(uintptr_t)1;
+    sdk_connected(0, handle, connect_scope);
+    desktop_tirtc_poll(rtc, &session, 3);
+    desktop_tirtc_poll(rtc, &session, 4);
+    assert(session.core.runtime.state == XIAOTAI_STATE_CALL_ACTIVE);
+    offer.room_id = "another-room";
+    xiaotai_device_core_signal(&session.core, &offer, 5);
+    const Uint64 busy_deadline = SDL_GetTicks() + 500;
+    while (!test_busy_started() && SDL_GetTicks() < busy_deadline) SDL_Delay(1);
+    assert(test_busy_started());
+    uint8_t adata[AUDIO_SAMPLES] = {0};
+    int16_t pcm[AUDIO_SAMPLES] = {0};
+    const TIRTCFRAMEINFO aframe = {.stream_id = 10, .media = TIRTC_AUDIO_ALAW,
+        .flags = TIRTC_AUDIOSAMPLE_8K16B1C, .length = sizeof(adata)};
+    for (unsigned i = 0; i < 3; ++i) {
+        sdk_audio(handle, &aframe, adata);
+        assert(SDL_PutAudioStreamData(rtc->input, pcm, sizeof(pcm)));
+        desktop_tirtc_poll(rtc, &session, 6 + 20 * i);
+        desktop_thing_session_poll(&session, 6 + 20 * i, 100);
+        SDL_Delay(20);
+    }
+    assert(transmissions == 3 && rtc->played_frames == 3);
+    xiaotai_device_core_hangup(&session.core, session.core.runtime.generation, 66);
+    assert(session.core.runtime.state == XIAOTAI_STATE_CALL_ENDING && !rtc->input && !rtc->output);
+    const Uint64 closing = SDL_GetTicks();
+    desktop_thing_session_close(&session, 67);
+    assert(test_busy_cancelled() && SDL_GetTicks() - closing < 500);
+    close_library_session(rtc);
+    SDL_WaitThread(stop_notifier, NULL);
+    desktop_tirtc_destroy(rtc);
+}
+
+void test_tirtc(void)
+{
+    test_lifecycle_and_subscription();
+    test_media_during_slow_http();
 }

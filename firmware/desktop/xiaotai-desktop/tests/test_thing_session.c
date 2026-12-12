@@ -4,7 +4,7 @@
 #include <string.h>
 
 #include "desktop_thing_session.h"
-#include "desktop_tirtc.h"
+
 
 static const char grant[] = "{\"type\":\"auth_grant\",\"payload\":{\"device_id\":\"device\",\"device_key\":\"key\"}}";
 static const char empty_grant[] = "{\"type\":\"auth_grant\",\"payload\":{}}";
@@ -185,19 +185,10 @@ static const desktop_thing_rtc_port_t rtc = {
     .call = {.connect_rtc = connect_rtc, .start_audio = start_audio, .close_call = close_call},
 };
 
-desktop_tirtc_t *desktop_tirtc_create(const char *library)
-{
-    (void)library;
-    return (desktop_tirtc_t *)(uintptr_t)1;
-}
+void test_tirtc(void);
 
-void desktop_tirtc_destroy(desktop_tirtc_t *instance) { (void)instance; }
-bool desktop_tirtc_check_abi(desktop_tirtc_t *instance) { return instance != NULL; }
-desktop_thing_rtc_port_t desktop_tirtc_port(desktop_tirtc_t *instance) { (void)instance; return rtc; }
-void desktop_tirtc_poll(desktop_tirtc_t *instance, desktop_thing_session_t *session, uint32_t now)
-{
-    (void)instance; (void)session; (void)now;
-}
+bool test_busy_started(void) { return SDL_GetAtomicInt(&in_busy) != 0; }
+bool test_busy_cancelled(void) { return SDL_GetAtomicInt(&cancelled_busy) != 0; }
 
 static void test_retry_in_network_worker(void)
 {
@@ -237,8 +228,13 @@ static void await_online(desktop_thing_session_t *session, uint32_t wall)
     assert(session->binding.state == XIAOTAI_BINDING_ONLINE);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    if (argc == 2 && strcmp(argv[1], "--rtc") == 0) {
+        test_tirtc();
+        return 0;
+    }
+    assert(argc == 1);
     desktop_thing_session_t session;
     open_session(&session, 100);
     assert(session.binding.state == XIAOTAI_BINDING_WAITING_GRANT);
