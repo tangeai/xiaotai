@@ -1412,7 +1412,8 @@ static void run_call_audio(desktop_tirtc_t *rtc, xiaotai_device_core_t *core, ui
 #endif
                                                       rtc->send_audio(rtc->connection, &frame, encoded);
         if (result > 0) desktop_debug_packet(DBG_AUDIO_TX, frame.media, encoded, frame.length);
-        if (wide_tx && result < 0) {
+        // Backpressure drops one packet without changing the negotiated stream.
+        if (wide_tx && result < 0 && result != TIRTC_E_BUSY) {
             SDL_LockMutex(rtc->mutex);
             rtc->wide_peer = false;
             SDL_UnlockMutex(rtc->mutex);

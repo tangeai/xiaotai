@@ -163,11 +163,16 @@ static int fake_command(tirtc_conn_t connection, uint32_t command, const void *d
 }
 
 static TIRTCFRAMEINFO last_voice;
+static bool busy_once;
 
 static int fake_send(tirtc_conn_t connection, const TIRTCFRAMEINFO *frame, const void *data)
 {
     assert(connection && (frame->length == AUDIO_SAMPLES || frame->length == DESKTOP_AI_AUDIO_FRAME_SAMPLES) && data);
     last_voice = *frame;
+    if (busy_once) {
+        busy_once = false;
+        return TIRTC_E_BUSY;
+    }
     ++transmissions;
     return (int)frame->length;
 }
@@ -598,6 +603,13 @@ static void test_voice_channels(void)
     assert(SDL_PutAudioStreamData(rtc->input,wide_samples,sizeof(wide_samples)));
     run_call_audio(rtc,core,6);
     assert(last_voice.stream_id==12 && last_voice.length==320 && last_voice.flags==TIRTC_AUDIOSAMPLE_16K16B1C);
+    busy_once = true;
+    assert(SDL_PutAudioStreamData(rtc->input, wide_samples, sizeof(wide_samples)));
+    run_call_audio(rtc, core, 6);
+    assert(!busy_once);
+    assert(SDL_PutAudioStreamData(rtc->input, wide_samples, sizeof(wide_samples)));
+    run_call_audio(rtc, core, 6);
+    assert(last_voice.stream_id == 12 && last_voice.length == 320);
     sdk_audio(peer,&last_voice,wide_samples);
     run_call_audio(rtc,core,6);
     assert(SDL_GetAudioStreamQueued(rtc->output)==sizeof(wide_samples));
