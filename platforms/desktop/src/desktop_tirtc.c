@@ -75,7 +75,7 @@ typedef struct {
     tirtc_conn_t handle;
     uint64_t order;
     uint32_t since;
-    bool admitted, audio, video, waiting_idr, closed, failed;
+    bool admitted, audio, video, waiting_idr, closed, failed, had_media;
 } watch_peer_t;
 #endif
 
@@ -110,7 +110,7 @@ struct desktop_tirtc {
     uint64_t resume_after, next_key;
     xiaotai_media_contract_t live;
     watch_peer_t viewers[WATCH_SLOTS];
-    uint64_t watch_order;
+    uint64_t watch_order, controller_order;
     bool watch_audio, watch_subscribed, device_video_requested;
     bool video_on, video_paused, force_video_key;
 #endif
@@ -294,7 +294,7 @@ static bool watch_subscribe(desktop_tirtc_t *rtc, watch_peer_t *peer, bool video
         if (other!=peer && !other->closed && (other->video || other->audio)) ++count;
     }
     if (count>=WATCH_LIMIT) { SDL_Log("H5 subscription at viewer limit"); return false; }
-    if (!peer->video && !peer->audio) peer->order=++rtc->watch_order;
+    peer->had_media=true;
     if (video) {
         peer->video=true;
         peer->waiting_idr=true;
@@ -316,6 +316,7 @@ static void sdk_accepted(tirtc_conn_t connection)
             (!rtc->generation || (rtc->mode==RTC_MODE_CALL && rtc->channel==XIAOTAI_MEDIA_MODE_STREAM))) {
             watch_peer_t *peer=watch_reserve(rtc,connection,-1,false);
             if (peer) {
+                if (!peer->admitted) peer->order=++rtc->watch_order;
                 peer->admitted=true;
                 peer->since=(uint32_t)SDL_GetTicks();
                 SDL_UnlockMutex(rtc->mutex);
@@ -500,7 +501,7 @@ static void sdk_audio(tirtc_conn_t connection, const TIRTCFRAMEINFO *frame, void
         if (receive && rtc->mode==RTC_MODE_CALL && rtc->channel==XIAOTAI_MEDIA_MODE_STREAM) {
             watch_peer_t *peer=watch_find(rtc,connection);
             receive=rtc->watch_subscribed && rtc->audio_settings.allow_watch &&
-                    peer && peer->admitted && !peer->closed && !peer->failed;
+                    peer && peer->admitted && peer->order==rtc->controller_order && !peer->closed && !peer->failed;
         }
 #endif
         if (receive) {
@@ -1235,6 +1236,12 @@ static bool play_pcm(desktop_tirtc_t *rtc, const int16_t *pcm, int bytes)
 }
 
 #if XIAOTAI_MAC_VIDEO
+static bool watch_writable(const desktop_tirtc_t *rtc, const watch_peer_t *peer, bool video, bool key)
+{
+    return peer->admitted && !peer->closed && !peer->failed && rtc->audio_settings.allow_watch &&
+           (video ? peer->video && (key || !peer->waiting_idr) : peer->audio);
+}
+
 static int watch_send(desktop_tirtc_t *rtc, TIRTCFRAMEINFO *frame, const void *bytes, bool video)
 {
     int result=TIRTC_E_BUSY;
@@ -1242,8 +1249,8 @@ static int watch_send(desktop_tirtc_t *rtc, TIRTCFRAMEINFO *frame, const void *b
     for (unsigned i=0;i<WATCH_SLOTS;++i) {
         SDL_LockMutex(rtc->mutex);
         watch_peer_t *peer=&rtc->viewers[i];
-        bool enabled=peer->admitted && !peer->closed && !peer->failed && rtc->audio_settings.allow_watch &&
-            (video ? peer->video && (key || !peer->waiting_idr) : peer->audio);
+        bool enabled=watch_writable(rtc,peer,video,key);
+        uint32_t generation=rtc->generation;
         tirtc_conn_t handle=peer->handle;
         uint64_t order=peer->order;
         SDL_UnlockMutex(rtc->mutex);
@@ -1251,8 +1258,16 @@ static int watch_send(desktop_tirtc_t *rtc, TIRTCFRAMEINFO *frame, const void *b
         const size_t limit=video ? 57344 : 65536;
         size_t used=rtc->buffer_used(handle);
         int rc=TIRTC_E_BUSY;
-        if (used<limit && frame->length<=limit-used)
+        if (used<limit && frame->length<=limit-used) {
+            // buffer_used may synchronously invoke SDK callbacks. Borrow again
+            // before submitting. Only this worker can run the disconnect pass.
+            SDL_LockMutex(rtc->mutex);
+            enabled=rtc->generation==generation && peer->handle==handle &&
+                    peer->order==order && watch_writable(rtc,peer,video,key);
+            SDL_UnlockMutex(rtc->mutex);
+            if (!enabled) continue;
             rc=video ? rtc->send_video(handle,frame,bytes) : rtc->send_audio(handle,frame,bytes);
+        }
         if (rc>=0) result=rc;
         SDL_LockMutex(rtc->mutex);
         if (peer->handle==handle && peer->order==order && video) {
@@ -1540,23 +1555,25 @@ static void poll_watch(desktop_tirtc_t *rtc, desktop_thing_session_t *s, uint32_
         bool subscribed=peer->video || peer->audio;
         // A reload can leave an unsubscribed transport around for seconds.
         // Keep a short grace period for track switches, longer for initial setup.
-        uint32_t idle_limit=peer->order ? 300U : 3000U;
+        uint32_t idle_limit=peer->had_media ? 300U : 3000U;
         if (peer->closed || peer->failed || !allowed || (!subscribed && (uint32_t)(now-peer->since)<0x80000000U &&
             (uint32_t)(now-peer->since)>=idle_limit)) {
             if (!peer->closed) drop[drops++]=peer->handle;
             *peer=(watch_peer_t){0};
             continue;
         }
+        // Control follows admission order even if a later viewer subscribes first.
+        if (!first || peer->order<first->order) first=peer;
         if (!subscribed) continue;
         peer->since=now;
         audio |= peer->audio;
         video |= peer->video;
         ++count;
-        if (!first || peer->order<first->order) first=peer;
     }
+    if (!count) first=NULL;
     if (s->watch_count!=count) SDL_Log("H5 viewers=%u",count);
     s->watch_count=count;
-    bool handover=first && rtc->connection!=first->handle;
+    bool handover=first && (rtc->connection!=first->handle || rtc->controller_order!=first->order);
     if (first && !active && xiaotai_runtime_begin(&core->runtime,XIAOTAI_OWNER_STREAM,false)) {
         rtc->mode=RTC_MODE_CALL;
         rtc->channel=XIAOTAI_MEDIA_MODE_STREAM;
@@ -1572,6 +1589,7 @@ static void poll_watch(desktop_tirtc_t *rtc, desktop_thing_session_t *s, uint32_
             rtc->watch_subscribed=false;
             rtc->downlink.count=rtc->downlink.head=0;
         }
+        rtc->controller_order=first ? first->order : 0;
         rtc->connection=first ? first->handle : NULL;
         if (!first) {
             xiaotai_runtime_finish(&core->runtime,rtc->generation);
@@ -1593,7 +1611,7 @@ static void poll_watch(desktop_tirtc_t *rtc, desktop_thing_session_t *s, uint32_
             return;
         }
         SDL_LockMutex(rtc->mutex);
-        rtc->watch_subscribed=!first->failed && !first->closed;
+        rtc->watch_subscribed=first->order==rtc->controller_order && !first->failed && !first->closed;
         SDL_UnlockMutex(rtc->mutex);
     }
     if (video) poll_video(rtc,core);

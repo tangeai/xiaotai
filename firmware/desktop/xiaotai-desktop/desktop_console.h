@@ -12,7 +12,7 @@
 #endif
 
 typedef struct {
-    bool open, stdin_done, discard, composing;
+    bool open, stdin_done, discard, composing, unfocused, invalid_input;
     char line[192], pending[192], reply[320];
     size_t used;
     FILE *log;
@@ -27,6 +27,7 @@ typedef struct {
 static void console_toggle(desktop_console_t *c, SDL_Window *window)
 {
     c->open=!c->open;
+    c->invalid_input=c->unfocused=false;
     c->composing=false;
     c->offset=0;
     if (c->open) {
@@ -39,20 +40,27 @@ static void console_toggle(desktop_console_t *c, SDL_Window *window)
 
 static bool console_append(desktop_console_t *c, const char *text)
 {
-    if (!text || !*text || !c->open || strpbrk(text,"\r\n\t") ||
-        strlen(c->line)+strlen(text)>=sizeof(c->line)) return false;
+    if (!c->open || c->unfocused) return false;
+    if (!text || !*text || strpbrk(text,"\r\n\t") ||
+        strlen(c->line)+strlen(text)>=sizeof(c->line)) {
+        c->invalid_input=true;
+        memset(c->line,0,sizeof(c->line));
+        return false;
+    }
+    c->invalid_input=false;
     SDL_strlcat(c->line,text,sizeof(c->line));
     return true;
 }
 
 static bool console_submit(const desktop_console_t *c)
 {
-    return c->open && !c->composing && c->line[0];
+    return c->open && !c->unfocused && !c->invalid_input && !c->composing && c->line[0];
 }
 
 static void console_focus(desktop_console_t *c, SDL_Window *window, bool focused)
 {
     c->composing=false;
+    c->unfocused=!focused;
     if (!c->open || !window) return;
     if (focused) SDL_StartTextInput(window);
     else SDL_StopTextInput(window);

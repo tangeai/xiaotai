@@ -2436,6 +2436,9 @@ static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *r
             if (console->open) {
                 if (event.type==SDL_EVENT_WINDOW_FOCUS_LOST || event.type==SDL_EVENT_WINDOW_FOCUS_GAINED)
                     console_focus(console,window,event.type==SDL_EVENT_WINDOW_FOCUS_GAINED);
+                if (console->unfocused && (event.type==SDL_EVENT_KEY_DOWN ||
+                    event.type==SDL_EVENT_TEXT_INPUT || event.type==SDL_EVENT_TEXT_EDITING ||
+                    event.type==SDL_EVENT_MOUSE_BUTTON_UP || event.type==SDL_EVENT_MOUSE_BUTTON_DOWN)) continue;
                 if (event.type==SDL_EVENT_TEXT_EDITING) {
                     console->composing=event.edit.text && *event.edit.text;
                     continue;

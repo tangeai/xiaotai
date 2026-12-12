@@ -42,10 +42,12 @@ int main(void)
     desktop_console_t console = {.last_binding=-1};
     console_toggle(&console,NULL);
     assert(console_append(&console,"status"));
-    assert(!console_append(&console,"\nwechat-call") && !strcmp(console.line,"status"));
+    assert(!console_append(&console,"\nwechat-call") && !console_submit(&console) && !*console.line);
+    assert(console_append(&console,"status"));
     console.composing=true;
     assert(!console_submit(&console));
     console_focus(&console,NULL,false);
+    assert(!console_submit(&console) && !console_append(&console,"x"));
     console_focus(&console,NULL,true);
     assert(console_submit(&console));
     console_toggle(&console,NULL);

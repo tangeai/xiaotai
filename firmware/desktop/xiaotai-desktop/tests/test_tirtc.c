@@ -41,7 +41,13 @@ static int subscribe_camera(tirtc_conn_t c, uint8_t stream)
     ++video_subs;
     return 0;
 }
-static size_t video_used(tirtc_conn_t c) { assert(c); return c==slow_peer ? 65536 : backlog; }
+static tirtc_conn_t fail_query;
+static size_t video_used(tirtc_conn_t c)
+{
+    assert(c);
+    if (c==fail_query) sdk_connection_error(c,-1);
+    return c==slow_peer ? 65536 : backlog;
+}
 static int send_camera(tirtc_conn_t c, const TIRTCFRAMEINFO *f, const void *data)
 {
     assert(c && (f->stream_id==1 || f->stream_id==11) && f->length==4 &&
@@ -792,16 +798,23 @@ static void test_voice_channels(void)
     assert(!rtc->video_on && session.watch_count==0);
     sdk_accepted(next);
     desktop_tirtc_poll(rtc,&session,96);
+    assert(rtc->connection==peer && rtc->video_on);
+    sdk_audio(next,&talk,audio);
+    assert(!rtc->downlink.count);
+    uint32_t stream_generation=rtc->generation;
     sdk_disconnected(peer);
     desktop_tirtc_poll(rtc,&session,97);
+    assert(rtc->generation==stream_generation);
     assert(rtc->video_on && rtc->connection==next && !rtc->watch_audio);
     callbacks.on_unsubscribe_video(next,11);
     sdk_accepted(peer);
     assert(callbacks.on_subscribe_video(peer,11)==0);
     desktop_tirtc_poll(rtc,&session,97);
     desktop_tirtc_poll(rtc,&session,98);
-    assert(rtc->connection==peer && rtc->video_on);
+    assert(rtc->connection==next && rtc->video_on);
     sdk_disconnected(next);
+    desktop_tirtc_poll(rtc,&session,98);
+    assert(rtc->connection==peer && rtc->generation==stream_generation);
     sdk_disconnected(peer);
     desktop_tirtc_poll(rtc,&session,98);
     assert(!rtc->video_on && !rtc->input && core->runtime.owner==XIAOTAI_OWNER_NONE);
@@ -877,7 +890,16 @@ static void test_voice_channels(void)
     assert(video_sent==before+3 && rtc->connection==viewers[1]);
     sdk_audio(viewers[1],&talk,audio);
     assert(rtc->downlink.count==2);
-    for(int i=1;i<4;i++) sdk_disconnected(viewers[i]);
+    before=video_sent;
+    int prior=disconnects;
+    fail_query=viewers[1];
+    ready_frame=true;
+    desktop_tirtc_poll(rtc,&session,101);
+    assert(video_sent==before+2 && disconnects==prior);
+    fail_query=NULL;
+    desktop_tirtc_poll(rtc,&session,102);
+    assert(disconnects==prior+1 && rtc->connection==viewers[2]);
+    for(int i=2;i<4;i++) sdk_disconnected(viewers[i]);
     desktop_tirtc_poll(rtc,&session,102);
     assert(!rtc->input && !rtc->video_on && !rtc->connection);
     sdk_accepted(peer);
