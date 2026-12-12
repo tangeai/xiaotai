@@ -10,8 +10,8 @@ static const char grant[] = "{\"type\":\"auth_grant\",\"payload\":{\"device_id\"
 static const char empty_grant[] = "{\"type\":\"auth_grant\",\"payload\":{}}";
 static desktop_thing_identity_t disk;
 static bool fail_read, fail_write, fail_ack, mqtt_lost, broker_reply, backend_bound;
-static bool test_network_retry;
-static unsigned reports;
+static bool test_network_retry, bind_waiter, pairing_retry;
+static unsigned reports, bind_responses;
 static unsigned acknowledgements, signed_reports, rtc_connects;
 static const char *incoming;
 static SDL_AtomicInt in_busy, cancelled_busy;
@@ -59,6 +59,11 @@ bool desktop_thing_report(const desktop_thing_services_t *services, const deskto
     ++reports;
     *report = (desktop_thing_report_t){.code = "123456", .client = "temporary",
         .token = "x.eyJleHAiOjIwMH0.x"};
+    if (pairing_retry) {
+        SDL_strlcpy(report->token, "x.eyJleHAiOjQwMH0.x", sizeof(report->token));
+        SDL_strlcpy(report->client, "signed-retry", sizeof(report->client));
+        SDL_strlcpy(report->code, "345678", sizeof(report->code));
+    }
     if (test_network_retry) {
         SDL_strlcpy(report->token, "x.eyJleHAiOjQyOTQ5NjcyOTB9.x", sizeof(report->token));
         SDL_strlcpy(report->code, reports == 1 ? "123456" : "234567", sizeof(report->code));
@@ -136,6 +141,10 @@ bool desktop_thing_mqtt_ack(desktop_thing_mqtt_t *mqtt)
     assert(mqtt->temporary && mqtt->ready && disk.pending_token[0]);
     if (fail_ack) return false;
     ++acknowledgements;
+    if (bind_waiter) {
+        bind_waiter = false;
+        ++bind_responses;
+    }
     return true;
 }
 
@@ -288,17 +297,45 @@ int main(int argc, char **argv)
     open_session(&session, 104);
     assert(session.binding.state == XIAOTAI_BINDING_CONNECTING && acknowledgements == 2);
     await_online(&session, 104);
-    assert(!disk.pending_token[0]);
+    assert(disk.pending_token[0] && disk.broker_confirmed && !bind_responses);
     desktop_thing_session_close(&session, 3);
 
+    /* The original Bind waiter has expired. Formal Token/profile still work
+     * and do not answer the earlier request, even after a process restart. */
+    disk.broker_confirmed = 0;
+    open_session(&session, 200);
+    assert(session.binding.state == XIAOTAI_BINDING_CONNECTING && acknowledgements == 2);
+    await_online(&session, 200);
+    assert(disk.pending_token[0] && !disk.broker_confirmed && !bind_responses);
+
+    pairing_retry = true;
+    desktop_thing_session_pairing(&session, DESKTOP_PAIRING_RETRY, 5);
+    desktop_thing_session_poll(&session, 6, 200);
+    assert(session.binding.state == XIAOTAI_BINDING_WAITING_GRANT);
+    assert(strcmp(session.binding.code, "345678") == 0 && signed_reports == 1);
+    incoming = empty_grant;
+    bind_waiter = broker_reply = true;
+    desktop_thing_session_poll(&session, 7, 200);
+    await_online(&session, 200);
+    assert(bind_responses == 1 && acknowledgements == 3);
+    assert(strcmp(disk.pending_client, "signed-retry") == 0 && disk.broker_confirmed);
+    fail_write = true;
+    desktop_thing_session_pairing(&session, DESKTOP_PAIRING_USER_CONFIRMED, 9);
+    assert(disk.pending_token[0] && session.error == DESKTOP_BINDING_STORAGE);
+    fail_write = false;
+    desktop_thing_session_pairing(&session, DESKTOP_PAIRING_USER_CONFIRMED, 10);
+    assert(!disk.pending_token[0] && session.error == DESKTOP_BINDING_NO_ERROR);
+    desktop_thing_session_close(&session, 11);
+
+    pairing_retry = broker_reply = false;
     backend_bound = false;
     open_session(&session, 100);
     desktop_thing_session_poll(&session, 2, 100);
-    assert(signed_reports == 1 && session.binding.state == XIAOTAI_BINDING_WAITING_GRANT);
+    assert(signed_reports == 2 && session.binding.state == XIAOTAI_BINDING_WAITING_GRANT);
     incoming = "{\"type\":\"auth_grant\",\"payload\":{\"device_id\":\"other\",\"device_key\":\"other-key\"}}";
     fail_write = true;
     desktop_thing_session_poll(&session, 3, 100);
-    assert(strcmp(disk.id, "device") == 0 && !disk.pending_token[0] && acknowledgements == 2);
+    assert(strcmp(disk.id, "device") == 0 && !disk.pending_token[0] && acknowledgements == 3);
     desktop_thing_session_close(&session, 3);
 
     fail_write = false;
@@ -306,11 +343,11 @@ int main(int argc, char **argv)
     desktop_thing_session_poll(&session, 2, 100);
     incoming = empty_grant;
     desktop_thing_session_poll(&session, 3, 100);
-    assert(disk.pending_token[0] && acknowledgements == 3);
+    assert(disk.pending_token[0] && acknowledgements == 4);
     broker_reply = backend_bound = true;
     desktop_thing_session_poll(&session, 4, 100);
     await_online(&session, 100);
-    assert(!disk.pending_token[0] && signed_reports == 2);
+    assert(disk.pending_token[0] && signed_reports == 3);
 
     xiaotai_device_core_t *core = &session.core;
     xiaotai_device_core_audio(core, true, true, 10);
@@ -327,6 +364,8 @@ int main(int argc, char **argv)
     xiaotai_device_core_call_event(core, generation, XIAOTAI_DEVICE_CALL_UPLINK_READY, 1000);
     xiaotai_device_core_call_event(core, generation, XIAOTAI_DEVICE_CALL_TRANSPORT_READY, 1001);
     xiaotai_device_core_call_event(core, generation, XIAOTAI_DEVICE_CALL_DOWNLINK_READY, 1002);
+    assert(core->runtime.state == XIAOTAI_STATE_CALL_ACTIVE);
+    desktop_thing_session_pairing(&session, DESKTOP_PAIRING_RETRY, 1002);
     assert(core->runtime.state == XIAOTAI_STATE_CALL_ACTIVE);
     signal.room_id = "room-b";
     const Uint64 started = SDL_GetTicks();

@@ -47,9 +47,13 @@ The second command starts the binding flow and displays the verification code. A
 Use the system sound settings to change the input and output defaults. For permission failures, check macOS Privacy & Security or the Windows privacy setting for desktop microphone access. End-to-end binding, two consecutive calls, Windows hardware permissions, and USB hotplug remain pending.
 
 Binding failures retry in the open window. If Keychain or DPAPI data cannot be read,
-the app preserves the record and displays a protected-storage error. It saves granted
-credentials together with the pending MQTT exchange. On restart, it resends the ACK
-within the original validity period if it has no broker PUBACK. The formal token and
-accepted profile confirm that the platform identity can go online. The pairing client
-reports the binding request's application result. After temporary credentials expire,
-the app requests a formal token and uses a signed Report if the service requires rebinding.
+the app preserves the record and displays a storage error.
+
+The app resends a pending ACK within the original time limit if it has no broker PUBACK.
+After the temporary credentials expire, it requests a formal token using the saved identity.
+
+The desktop can receive calls while it displays “Online. Pairing result unconfirmed.”
+Check the binding result in the pairing app. If it failed or timed out, wait for any call
+to end and press `B` to request a signed pairing code. Submit that code in the pairing app.
+
+When the pairing app displays success, press `C` to confirm and dismiss the desktop prompt.

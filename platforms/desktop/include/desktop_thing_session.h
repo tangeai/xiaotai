@@ -36,9 +36,9 @@ typedef struct {
     desktop_thing_message_t inbox[DESKTOP_THING_MESSAGES];
     unsigned inbox_head, inbox_count;
     uint32_t wall_seconds;
-    uint32_t heartbeat_at, heartbeat_sequence, profile_at, commit_at;
+    uint32_t heartbeat_at, heartbeat_sequence, profile_at;
     bool profile_confirmed, reported_capture, reported_playback;
-    bool has_report, identity_revoked, rtc_open, rtc_ready, replay_grant, profile_pending;
+    bool has_report, identity_revoked, rtc_open, rtc_ready, replay_grant, profile_pending, grant_saved;
 } desktop_thing_session_t;
 
 /* Session state and MQTT belong to the media/transport worker. Online HTTP
@@ -47,6 +47,7 @@ bool desktop_thing_session_open(desktop_thing_session_t *session, const char *di
                                 const desktop_thing_rtc_port_t *rtc);
 void desktop_thing_session_poll(desktop_thing_session_t *session, uint32_t now_ms, uint32_t wall_seconds);
 void desktop_thing_session_rtc_ready(desktop_thing_session_t *session, bool ready, uint32_t now_ms);
+void desktop_thing_session_pairing(desktop_thing_session_t *session, desktop_pairing_action_t action, uint32_t now_ms);
 void desktop_thing_session_close(desktop_thing_session_t *session, uint32_t now_ms);
 
 #endif

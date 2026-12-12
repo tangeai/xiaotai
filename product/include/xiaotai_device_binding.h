@@ -35,6 +35,8 @@ typedef struct {
 
 void xiaotai_device_binding_init(xiaotai_device_binding_t *binding, const xiaotai_device_binding_port_t *port);
 void xiaotai_device_binding_begin(xiaotai_device_binding_t *binding, bool stored_identity);
+/* Open a signed pairing exchange for the current identity. */
+void xiaotai_device_binding_pair_again(xiaotai_device_binding_t *binding);
 void xiaotai_device_binding_reported(xiaotai_device_binding_t *binding, uint32_t generation,
     const char *code, const char *client_id, const char *temporary_token, uint32_t wall_seconds);
 void xiaotai_device_binding_listening(xiaotai_device_binding_t *binding, uint32_t generation, bool ready);

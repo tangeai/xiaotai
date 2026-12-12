@@ -48,6 +48,11 @@ void xiaotai_device_binding_begin(xiaotai_device_binding_t *binding, bool stored
     begin(binding, stored_identity, false);
 }
 
+void xiaotai_device_binding_pair_again(xiaotai_device_binding_t *binding)
+{
+    if (binding->state == XIAOTAI_BINDING_ONLINE) begin(binding, false, true);
+}
+
 void xiaotai_device_binding_reported(xiaotai_device_binding_t *binding, uint32_t generation,
     const char *code, const char *client, const char *token, uint32_t now)
 {

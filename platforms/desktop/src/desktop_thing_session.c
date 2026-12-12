@@ -170,7 +170,7 @@ static void reset_transport(desktop_thing_session_t *session)
     session->rtc_open = false;
     session->rtc_ready = false;
     session->profile_confirmed = session->profile_pending = false;
-    session->profile_at = session->commit_at = session->heartbeat_at = session->heartbeat_sequence = 0;
+    session->profile_at = session->heartbeat_at = session->heartbeat_sequence = 0;
     session->inbox_head = session->inbox_count = 0;
     OPENSSL_cleanse(session->authorization, sizeof(session->authorization));
     OPENSSL_cleanse(session->inbox, sizeof(session->inbox));
@@ -186,6 +186,7 @@ static bool report_device(void *context, uint32_t generation, bool signed_report
         OPENSSL_cleanse(identity.id, sizeof(identity.id));
         OPENSSL_cleanse(identity.key, sizeof(identity.key));
     }
+    session->grant_saved = false;
     session->has_report = desktop_thing_report(&session->services, &identity, &session->report);
     if (!session->has_report) session->error = DESKTOP_BINDING_NETWORK;
     OPENSSL_cleanse(&identity, sizeof(identity));
@@ -242,17 +243,17 @@ static bool save_pending_grant(desktop_thing_session_t *session, const char *id,
 
 static bool store_grant(void *context, const char *id, const char *key)
 {
-    return save_pending_grant(context, id, key);
+    desktop_thing_session_t *session = context;
+    session->grant_saved = save_pending_grant(session, id, key);
+    return session->grant_saved;
 }
 
 static bool acknowledge_grant(void *context, uint32_t generation)
 {
     desktop_thing_session_t *session = context;
     /* Empty grants during signed rebinding still need a durable ACK target. */
-    if (strcmp(session->identity.pending_client, session->report.client) != 0 ||
-        strcmp(session->identity.pending_token, session->report.token) != 0) {
-        if (!save_pending_grant(session, session->identity.id, session->identity.key)) return false;
-    }
+    if (!session->grant_saved && !save_pending_grant(session, session->identity.id, session->identity.key))
+        return false;
     if (session->mqtt.generation == generation && desktop_thing_mqtt_ack(&session->mqtt)) return true;
     session->error = DESKTOP_BINDING_GRANT_INTERRUPTED;
     return false;
@@ -380,23 +381,8 @@ static void maintain_online(desktop_thing_session_t *session, uint32_t now, uint
         session->profile_pending = submit_request(session, &request);
         session->profile_at = now + 5000U;
     }
-    if (session->profile_confirmed) {
-        if (session->identity.pending_client[0] && deadline_due(now, session->commit_at)) {
-            /* The authenticated device token and accepted profile are the
-             * platform evidence, independently of the broker receipt. */
-            desktop_thing_identity_t confirmed = session->identity;
-            OPENSSL_cleanse(confirmed.pending_client, sizeof(confirmed.pending_client));
-            OPENSSL_cleanse(confirmed.pending_token, sizeof(confirmed.pending_token));
-            confirmed.broker_confirmed = 0;
-            if (save_identity(session, &confirmed)) {
-                session->error = DESKTOP_BINDING_NO_ERROR;
-                SDL_Log("Device binding confirmed by authenticated platform profile");
-            }
-            session->commit_at = now + 5000U;
-            OPENSSL_cleanse(&confirmed, sizeof(confirmed));
-        }
+    if (session->profile_confirmed)
         xiaotai_device_binding_connected(&session->binding, session->binding.generation, true, false);
-    }
     xiaotai_device_core_online(&session->core, session->binding.state == XIAOTAI_BINDING_ONLINE, now);
 }
 
@@ -527,6 +513,25 @@ void desktop_thing_session_rtc_ready(desktop_thing_session_t *session, bool read
     if (!ready) {
         xiaotai_device_core_online(&session->core, false, now);
         xiaotai_device_binding_connected(&session->binding, session->binding.generation, false, false);
+    }
+}
+
+void desktop_thing_session_pairing(desktop_thing_session_t *session, desktop_pairing_action_t action, uint32_t now)
+{
+    if (session->binding.state != XIAOTAI_BINDING_ONLINE || !session->identity.pending_client[0] ||
+        !xiaotai_runtime_home_allowed(&session->core.runtime)) return;
+    if (action == DESKTOP_PAIRING_RETRY) {
+        xiaotai_device_core_online(&session->core, false, now);
+        xiaotai_device_binding_pair_again(&session->binding);
+    } else if (action == DESKTOP_PAIRING_USER_CONFIRMED) {
+        /* Only the pairing client received the binding response. The local
+         * marker is dismissed when the user confirms seeing that response. */
+        desktop_thing_identity_t confirmed = session->identity;
+        OPENSSL_cleanse(confirmed.pending_client, sizeof(confirmed.pending_client));
+        OPENSSL_cleanse(confirmed.pending_token, sizeof(confirmed.pending_token));
+        confirmed.broker_confirmed = 0;
+        if (save_identity(session, &confirmed)) session->error = DESKTOP_BINDING_NO_ERROR;
+        OPENSSL_cleanse(&confirmed, sizeof(confirmed));
     }
 }
 

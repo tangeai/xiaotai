@@ -12,6 +12,7 @@ struct desktop_network {
     const char *endpoint, *library;
     desktop_network_view_t view;
     desktop_network_intent_t intent;
+    desktop_pairing_action_t pairing_action;
     uint32_t intent_generation;
     bool capture, playback, stopping;
 };
@@ -22,6 +23,7 @@ static void publish_view(desktop_network_t *network, const desktop_thing_session
     desktop_network_view_t view = {
         .binding = session->binding.state, .call = runtime->state, .error = session->error,
         .call_generation = runtime->generation,
+        .pairing_pending = session->identity.pending_client[0] != '\0',
         .audio_available = session->core.capture_available && session->core.playback_available,
     };
     if (xiaotai_runtime_has_incoming(runtime)) {
@@ -91,6 +93,8 @@ static int run_network(void *context)
                 const bool capture = network->capture, playback = network->playback;
                 const uint32_t generation = network->intent_generation;
                 const desktop_network_intent_t intent = network->intent;
+                const desktop_pairing_action_t pairing = network->pairing_action;
+                network->pairing_action = DESKTOP_PAIRING_NONE;
                 network->intent_generation = 0;
                 SDL_UnlockMutex(network->lock);
                 if (stopping) break;
@@ -103,6 +107,7 @@ static int run_network(void *context)
                     case DESKTOP_NETWORK_HANGUP: xiaotai_device_core_hangup(&session.core, generation, now); break;
                     }
                 }
+                if (pairing != DESKTOP_PAIRING_NONE) desktop_thing_session_pairing(&session, pairing, now);
                 desktop_tirtc_poll(rtc, &session, now);
                 desktop_thing_session_poll(&session, now, wall);
                 if (session.binding.state == XIAOTAI_BINDING_FAILED) break;
@@ -181,6 +186,15 @@ void desktop_network_intent(desktop_network_t *network, desktop_network_intent_t
         network->intent = intent;
         network->intent_generation = generation;
     }
+    SDL_UnlockMutex(network->lock);
+}
+
+void desktop_network_pairing(desktop_network_t *network, desktop_pairing_action_t action)
+{
+    if (!network) return;
+    SDL_LockMutex(network->lock);
+    if (network->view.binding == XIAOTAI_BINDING_ONLINE && network->view.pairing_pending)
+        network->pairing_action = action;
     SDL_UnlockMutex(network->lock);
 }
 

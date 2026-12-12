@@ -223,6 +223,11 @@ static void draw_header(SDL_Renderer *renderer, const desktop_network_view_t *ne
     } else if (network->code_remaining) {
         SDL_RenderDebugTextFormat(renderer, 12, 13, "Bind at xiaotai.chat: %s (%u s)",
                                   network->code, network->code_remaining);
+    } else if (network->binding == XIAOTAI_BINDING_ONLINE && network->pairing_pending &&
+               network->call == XIAOTAI_STATE_WAITING) {
+        SDL_RenderDebugText(renderer, 12, 7, network->error == DESKTOP_BINDING_STORAGE ?
+            "Could not save pairing confirmation" : "Online. Pairing result unconfirmed.");
+        SDL_RenderDebugText(renderer, 12, 20, "B: Retry pairing    C: Confirm pairing app showed success");
     } else {
         const char *state = "Connecting to XiaoTai";
         if (network->binding == XIAOTAI_BINDING_ONLINE) state = "XiaoTai online";
@@ -376,6 +381,12 @@ static bool run_window(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture
             case SDL_EVENT_WINDOW_RESTORED: paused = false; break;
             case SDL_EVENT_KEY_DOWN:
                 if (event.key.key == SDLK_R && !event.key.repeat) desktop_devices_rescan(&devices);
+#if XIAOTAI_DESKTOP_THING_CONNECT
+                if (network && !event.key.repeat) {
+                    if (event.key.key == SDLK_B) desktop_network_pairing(network, DESKTOP_PAIRING_RETRY);
+                    if (event.key.key == SDLK_C) desktop_network_pairing(network, DESKTOP_PAIRING_USER_CONFIRMED);
+                }
+#endif
                 break;
             case SDL_EVENT_WINDOW_FOCUS_LOST:
             case SDL_EVENT_WINDOW_MOUSE_LEAVE:
