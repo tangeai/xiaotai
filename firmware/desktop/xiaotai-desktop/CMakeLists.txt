@@ -183,9 +183,14 @@ install(FILES "${product}/third_party/lua/LICENSE" DESTINATION licenses RENAME L
 install(FILES "${beken_assets}/OFL-1.1.txt" DESTINATION licenses RENAME NotoSansSC-OFL.txt)
 install(FILES "${product}/assets/fonts/noto-sans-sc/NOTICE.txt" DESTINATION licenses RENAME NotoSansSC-NOTICE.txt)
 if(XIAOTAI_DESKTOP_THING_CONNECT)
-    get_filename_component(opus_prefix "${opus_include}/.." ABSOLUTE)
-    get_filename_component(cjson_prefix "${cjson_include}/.." ABSOLUTE)
-    get_filename_component(mosq_prefix "${mosquitto_include}/.." ABSOLUTE)
+    get_filename_component(opus_real "${opus_library}" REALPATH)
+    get_filename_component(opus_prefix "${opus_real}/../.." ABSOLUTE)
+    get_filename_component(cjson_real "${cjson_library}" REALPATH)
+    get_filename_component(cjson_prefix "${cjson_real}/../.." ABSOLUTE)
+    get_filename_component(mosq_real "${mosquitto_library}" REALPATH)
+    get_filename_component(mosq_prefix "${mosq_real}/../.." ABSOLUTE)
+    get_filename_component(ssl_real "${OPENSSL_CRYPTO_LIBRARY}" REALPATH)
+    get_filename_component(ssl_prefix "${ssl_real}/../.." ABSOLUTE)
     find_file(desktop_opus_license NAMES COPYING LICENSE LICENSE.txt
         HINTS "${opus_prefix}" "${opus_prefix}/share/licenses/opus" "${sdl_prefix}/share/licenses/opus" NO_DEFAULT_PATH)
     find_file(desktop_cjson_license NAMES LICENSE LICENSE.txt
@@ -193,7 +198,7 @@ if(XIAOTAI_DESKTOP_THING_CONNECT)
     find_file(desktop_mosq_license NAMES LICENSE.txt LICENSE
         HINTS "${mosq_prefix}" "${mosq_prefix}/share/licenses/mosquitto" "${sdl_prefix}/share/licenses/mosquitto" NO_DEFAULT_PATH)
     find_file(desktop_openssl_license NAMES LICENSE.txt LICENSE
-        HINTS "${OPENSSL_INCLUDE_DIR}/.." "${sdl_prefix}/share/licenses/openssl" NO_DEFAULT_PATH)
+        HINTS "${ssl_prefix}" "${ssl_prefix}/share/licenses/openssl" "${sdl_prefix}/share/licenses/openssl" NO_DEFAULT_PATH)
     if(desktop_opus_license)
         install(FILES "${desktop_opus_license}" DESTINATION licenses RENAME Opus.txt)
     endif()
