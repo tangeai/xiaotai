@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from contextlib import contextmanager
-import fcntl
 from pathlib import Path
 import re
 
@@ -47,6 +46,8 @@ def esp_build_version(project: Path, product_version: str) -> str:
 
 @contextmanager
 def reserve_esp_build(project: Path, product_version: str):
+    import fcntl
+
     """Hold a project lock through compilation; a failed attempt consumes its ID."""
     if not (project / "BUILD_NUMBER").is_file():
         yield product_version
