@@ -155,6 +155,75 @@ int main(void){
      adapter=MEDIA if 'starter_media_s3/starter_media.c' in cmake else P4
      self.assertNotIn('xiaotai_opus_plc_decode(',adapter.read_text())
 
+ def test_desktop_call_queue_replays_realtime_overflow_age_and_generation(self):
+  from test_s3_product_regressions import run_c
+  run_c(r'''
+#include "desktop_call_audio_queue.h"
+#include <assert.h>
+int main(void)
+{
+ desktop_call_audio_queue_t queue = {0};
+ desktop_audio_packet_t output;
+ uint8_t bytes[DESKTOP_CALL_AUDIO_SAMPLES] = {0};
+ for (unsigned i = 0; i <= XIAOTAI_LIVE_RX_SLOTS; ++i) {
+  bytes[0] = (uint8_t)i;
+  desktop_call_audio_push(&queue, 1, i * 20, bytes);
+ }
+ assert(queue.count == XIAOTAI_LIVE_RX_SLOTS);
+ assert(desktop_call_audio_pop(&queue, 1, XIAOTAI_LIVE_RX_MS, &output) && output.bytes[0] == 1);
+ assert(!desktop_call_audio_pop(&queue, 1, XIAOTAI_LIVE_RX_MS * 2, &output));
+ desktop_call_audio_push(&queue, 1, 400, bytes);
+ desktop_call_audio_push(&queue, 2, 420, bytes);
+ assert(desktop_call_audio_pop(&queue, 2, 430, &output) && output.generation == 2);
+ assert(!desktop_call_audio_pop(&queue, 2, 430, &output));
+ /* 40 ms WeChat and room packets share the 20 ms replay and age budget. */
+ uint8_t frame[2 * DESKTOP_CALL_AUDIO_SAMPLES] = {1};
+ frame[DESKTOP_CALL_AUDIO_SAMPLES] = 2;
+ assert(!desktop_call_audio_receive(&queue, 3, 500, frame, sizeof(frame) - 1));
+ assert(queue.count == 0);
+ assert(desktop_call_audio_receive(&queue, 3, 500, frame, sizeof(frame)));
+ assert(desktop_call_audio_pop(&queue, 3, 505, &output) && output.bytes[0] == 1);
+ assert(desktop_call_audio_pop(&queue, 3, 510, &output) && output.bytes[0] == 2);
+ assert(desktop_call_audio_receive(&queue, 3, 520, frame, sizeof(frame)));
+ assert(!desktop_call_audio_pop(&queue, 4, 525, &output));
+ assert(desktop_call_audio_receive(&queue, 4, 550, frame, sizeof(frame)));
+ assert(!desktop_call_audio_pop(&queue, 4, 551 + XIAOTAI_LIVE_RX_MS, &output));
+}
+''',[ROOT/'platforms/common/include',ROOT/'platforms/desktop/include'])
+
+ def test_desktop_ai_queue_replays_reject_new_adaptive_watermark_and_end_release(self):
+  from test_s3_product_regressions import run_c
+  run_c(r'''
+#include "desktop_ai_audio_queue.h"
+#include <assert.h>
+int main(void)
+{
+ desktop_ai_audio_queue_t q;
+ desktop_ai_audio_reset(&q);
+ uint8_t pkt[4] = {0x08, 0, 0, 0}; /* 20 ms SILK Opus frame */
+ desktop_ai_audio_packet_t out;
+ /* Short utterance (1 packet = 20 ms < 200 ms watermark): holds until ended or 400 ms wait limit. */
+ assert(desktop_ai_audio_push(&q, 1, 1000, 20, 1, pkt, sizeof(pkt)));
+ assert(!desktop_ai_audio_pop_ready(&q, 1, 1100, 1000, &out));
+ q.ended = true;
+ assert(desktop_ai_audio_pop_ready(&q, 1, 1100, 1000, &out) && out.media_ts_ms == 20);
+ /* Bounded 64-slot AI queue preserves received prefix and rejects new on overflow. */
+ desktop_ai_audio_reset(&q);
+ for (unsigned i = 0; i < XIAOTAI_AI_PACKET_CAPACITY + 5; ++i) {
+  pkt[1] = (uint8_t)i;
+  bool ok = desktop_ai_audio_push(&q, 2, 2000 + i * 20, i * 20, 1, pkt, sizeof(pkt));
+  assert(ok == (i < XIAOTAI_AI_PACKET_CAPACITY));
+ }
+ assert(q.count == XIAOTAI_AI_PACKET_CAPACITY && q.overflow_count == 5);
+ /* Stale generation 1 packets are dropped when popping for generation 2. */
+ assert(desktop_ai_audio_pop_ready(&q, 2, 2400, 2000, &out) && out.bytes[1] == 0);
+ /* Pause planner inserts sender word gaps up to 800 ms, 0 on first packet. */
+ assert(xiaotai_audio_pause_plan(&q.pause, 100, 1, 320, 0) == 0);
+ assert(xiaotai_audio_pause_plan(&q.pause, 260, 1, 320, 0) == 140);
+ assert(xiaotai_audio_pause_plan(&q.pause, 5000, 1, 320, 0) == XIAOTAI_AUDIO_PAUSE_MAX_MS);
+}
+''',[ROOT/'platforms/common/include',ROOT/'platforms/desktop/include'])
+
  def test_sender_pauses_replay_for_every_audio_board(self):
   """Same captured sender timeline on each board; only decoder capability differs."""
   from test_s3_product_regressions import run_c

@@ -6,6 +6,12 @@ import tempfile
 
 root = Path(__file__).resolve().parents[1]
 source = (Path(__file__).resolve().parents[5] / "platforms/esp-idf/components/starter_product/src/starter_product.c").read_text()
+common = Path(__file__).resolve().parents[5] / "platforms/common/include"
+for name in ("font.h", "shortcuts.inc", "header.inc"):
+    filename = "xiaotai_lv_" + name
+    directive = f'#include "{filename}"'
+    assert directive in source, directive
+    source = source.replace(directive, (common / filename).read_text())
 start = source.index("static lv_coord_t product_x(")
 end = source.index("static bool product_uses_centered_layout", start)
 body = r'''

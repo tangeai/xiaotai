@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "id": "xiaotai-desktop",
+  "vendor": "Tange",
+  "model": "XiaoTai Desktop",
+  "revision": null,
+  "platform": "desktop",
+  "target": "host",
+  "hosts": ["macos-arm64", "windows-x64"],
+  "sdk": {"name": "SDL", "version": "3.4.22"},
+  "project_dir": "firmware/desktop/xiaotai-desktop",
+  "capabilities": ["audio-device-diagnostics", "display", "touch"],
+  "resources": {"flash_bytes": null, "psram_bytes": null},
+  "variants": [
+    {
+      "name": "default",
+      "default": true,
+      "interaction_profile": "touch-full",
+      "layout_profile": "compact",
+      "peripherals": {
+        "display": {"presence": "required", "kind": "color-lcd", "color_bits": 16},
+        "touch": {"presence": "required", "part": "Host pointer"},
+        "camera": {"presence": "optional"},
+        "microphone": {"presence": "optional"},
+        "speaker": {"presence": "optional"}
+      }
+    }
+  ],
+  "migration": {"stage": "platform-project"}
+}

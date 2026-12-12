@@ -10,6 +10,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[5]
 sys.path.insert(0, str(ROOT / "tools/tests"))
+from test_s3_product_regressions import expand_lv_pages
 from test_temperature_font_symbols import font_glyphs  # noqa: E402
 
 BOARD = ROOT / "firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c"
@@ -32,7 +33,7 @@ PRODUCT_FONT_24 = (
 
 class P4ReleaseContractTest(unittest.TestCase):
     def test_p4_static_product_copy_is_covered_by_one_24px_font(self) -> None:
-        product = PRODUCT.read_text() + (ROOT / "product/include/xiaotai_ui_copy.h").read_text()
+        product = expand_lv_pages(PRODUCT.read_text()) + (ROOT / "product/include/xiaotai_ui_copy.h").read_text()
         font = PRODUCT_FONT_24.read_text()
         symbols = {chr(codepoint) for codepoint, glyph in font_glyphs(font).items()
                    if glyph.get("adv_w", 0) > 0}
@@ -138,27 +139,26 @@ class P4ReleaseContractTest(unittest.TestCase):
         self.assertIn('"uplink level mode=%d', uplink)
         header = (ROOT / "platforms/esp-idf/components/starter_media_common/include/starter_media.h").read_text()
         self.assertIn("microphone_sensitivity", header)
-        product = PRODUCT.read_text()
+        product = expand_lv_pages(PRODUCT.read_text())
         self.assertIn('"mic_sens"', product)
         self.assertIn("ACTION_MIC_SENSITIVITY_DOWN", product)
         self.assertIn("ACTION_MIC_SENSITIVITY_UP", product)
 
     def test_settings_volume_and_sensitivity_share_stepper_interaction(self) -> None:
-        product = PRODUCT.read_text()
+        product = expand_lv_pages(PRODUCT.read_text())
         self.assertIn("static lv_obj_t *make_settings_stepper", product)
         settings = product[
             product.rindex("static void render_settings(lv_obj_t *screen)"):
             product.rindex("static void refresh_diagnostics")
         ]
-        self.assertEqual(settings.count("make_settings_stepper("), 2)
-        self.assertIn("ACTION_VOLUME_DOWN, ACTION_VOLUME_UP", settings)
-        self.assertIn(
-            "ACTION_MIC_SENSITIVITY_DOWN, ACTION_MIC_SENSITIVITY_UP",
-            settings,
-        )
+        self.assertIn("xt_settings_create(screen)", settings)
+        shared = (ROOT / "platforms/common/include/xiaotai_lv_settings.h").read_text()
+        self.assertEqual(shared.count("make_settings_stepper("), 2)
+        self.assertIn("ACTION_VOLUME_DOWN,ACTION_VOLUME_UP", shared)
+        self.assertIn("ACTION_MIC_SENSITIVITY_DOWN,ACTION_MIC_SENSITIVITY_UP", shared)
 
     def test_text_buttons_use_one_full_coverage_font(self) -> None:
-        product = PRODUCT.read_text()
+        product = expand_lv_pages(PRODUCT.read_text())
         font = product[
             product.index("static const lv_font_t *product_button_font"):
             product.index("static void set_bg")
@@ -179,26 +179,27 @@ class P4ReleaseContractTest(unittest.TestCase):
         )
 
     def test_function_menu_uses_header_back_and_one_font_scale(self) -> None:
-        product = PRODUCT.read_text()
-        menu = product[
-            product.index("static void render_menu(lv_obj_t *screen)"):
-            product.index("static void render_contacts", product.index("static void render_menu"))
-        ]
+        product = expand_lv_pages(PRODUCT.read_text())
+        self.assertIn('#include "starter_panel.inc"', product)
+        panel = PRODUCT.with_name("starter_panel.inc").read_text()
+        menu = panel[panel.index("static void render_menu"):panel.index("static void render_debug")]
         self.assertNotIn("CONFIG_STARTER_AQUARIUM=y", SDKCONFIG_DEFAULTS.read_text())
-        menu = re.sub(r"(?ms)^#ifdef CONFIG_STARTER_AQUARIUM\n.*?^#endif\n", "", menu)
-        menu_button = product[
-            product.index("static lv_obj_t *make_menu_button"):
-            product.index("static void set_button_text")
-        ]
-
-        self.assertIn("make_header_back_button(screen, ACTION_HOME)", menu)
-        self.assertNotIn('"网络状态"', menu)
-        self.assertNotIn('make_button(screen, "返回"', menu)
-        self.assertEqual(menu.count("make_menu_button("), 6)
-        self.assertIn("product_ui_font()", menu_button)
+        self.assertIn("make_header_back_button(screen,ACTION_HOME)", menu)
+        self.assertIn(".font=product_ui_font()", menu)
+        self.assertIn("#else\n    xt_build_menu(&s_panel,screen,false);", menu)
+        shared = (ROOT / "platforms/common/include/xiaotai_lv_panel.h").read_text()
+        model = (ROOT / "product/include/xiaotai_ui_menu.h").read_text()
+        buttons = model.split("xt_menu[] = {", 1)[1].split("};", 1)[0]
+        self.assertIn("xt_menu_at(i, play)", shared)
+        self.assertIn("!play && xt_menu[i].id == XT_PLAY", model)
+        self.assertEqual(re.findall(r'XT_(?!PLAY)([A-Z]+),"', buttons),
+                         ["AI", "CONTACTS", "ROOM", "SETTINGS", "DIAG", "DEBUG"])
+        self.assertIn('XT_DEBUG,"调试信息"', buttons)
+        for removed in ("网络状态", "表情包", "返回"):
+            self.assertNotIn(removed, buttons)
 
     def test_secondary_pages_use_header_back_without_title_overlap(self) -> None:
-        product = PRODUCT.read_text()
+        product = expand_lv_pages(PRODUCT.read_text())
         self.assertNotIn('"XiaoTai P4 UI ready: 480x320', product)
         self.assertIn("display_driver_width()", product)
         self.assertIn("display_driver_height()", product)
@@ -230,7 +231,7 @@ class P4ReleaseContractTest(unittest.TestCase):
         self.assertNotIn(" · ", product)
 
     def test_device_reset_is_confirmed_and_clears_only_user_namespaces(self) -> None:
-        product = PRODUCT.read_text()
+        product = expand_lv_pages(PRODUCT.read_text())
         settings = product[
             product.rindex("static void render_settings(lv_obj_t *screen)"):
             product.rindex("static void refresh_diagnostics")
@@ -252,7 +253,7 @@ class P4ReleaseContractTest(unittest.TestCase):
         self.assertNotIn("nvs_flash_erase", reset_task)
 
     def test_home_keeps_last_ai_emotion_after_session_returns_idle(self) -> None:
-        product = PRODUCT.read_text()
+        product = expand_lv_pages(PRODUCT.read_text())
         runtime = RUNTIME.read_text()
         reset = runtime[
             runtime.index("static void product_snapshot_reset"):
@@ -304,7 +305,7 @@ class P4ReleaseContractTest(unittest.TestCase):
         )
 
     def test_binding_caption_expression_and_hangup_are_user_safe(self) -> None:
-        product = PRODUCT.read_text()
+        product = expand_lv_pages(PRODUCT.read_text())
         self.assertIn("XIAOTAI_UI_BIND_URL", product)
         self.assertIn("https://xiaotai.chat", (ROOT / "product/include/xiaotai_ui_copy.h").read_text())
         subtitle = product[product.index("s_subtitle = make_label"):]
@@ -331,7 +332,7 @@ class P4ReleaseContractTest(unittest.TestCase):
         platform = PLATFORM_CLIENT.read_text()
         self.assertIn("static volatile bool s_binding_required", platform)
         self.assertIn("bool platform_client_binding_required(void)", platform)
-        product = PRODUCT.read_text()
+        product = expand_lv_pages(PRODUCT.read_text())
         self.assertIn("platform_client_binding_required()", product)
         binding_transition = product[
             product.index("/* Wi-Fi 已连但尚未绑定时"):
@@ -341,7 +342,7 @@ class P4ReleaseContractTest(unittest.TestCase):
         self.assertNotIn("else if (!binding_now", binding_transition)
 
     def test_confirmed_onboarding_copy_is_shared_with_product_requirements(self) -> None:
-        product = PRODUCT.read_text()
+        product = expand_lv_pages(PRODUCT.read_text())
         requirements = (ROOT / "docs/product/PRODUCT_REQUIREMENTS.md").read_text()
         wifi = product[
             product.index("static void render_network"):
@@ -402,7 +403,7 @@ class P4ReleaseContractTest(unittest.TestCase):
             self.assertIn(text, prototype)
 
     def test_contacts_use_complete_three_row_pages(self) -> None:
-        product = PRODUCT.read_text()
+        product = expand_lv_pages(PRODUCT.read_text())
         contacts = product[
             product.index("static void render_contacts"):
             product.index("static void render_contact_detail")

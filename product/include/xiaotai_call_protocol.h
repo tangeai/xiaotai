@@ -26,6 +26,8 @@ bool xiaotai_call_decode_outbound(const char *json, bool wechat,
                                   char *identifier, size_t identifier_size);
 int xiaotai_call_encode_device_info(char *output, size_t capacity,
                                     const char *peer, const char *room_id);
+int xiaotai_call_encode_device_media(char *output, size_t capacity,
+                                     const char *peer, bool video);
 int xiaotai_call_encode_device_dial(char *output, size_t capacity,
                                     const char *peer);
 int xiaotai_call_encode_voip_dial(char *output, size_t capacity,

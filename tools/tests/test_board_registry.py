@@ -2,6 +2,7 @@ import json
 import re
 from pathlib import Path
 import sys
+import subprocess
 import tempfile
 import unittest
 
@@ -184,6 +185,55 @@ class BoardRegistryTest(unittest.TestCase):
         board = load_boards(root)[0]
         command, _ = build_command(root, board, "default")
         self.assertEqual(command, ["bash", "tools/build.sh"])
+
+    def test_desktop_selects_one_native_host_and_profile(self):
+        root = self.make_root()
+        data = self.manifest(platform="desktop", target="host",
+                             hosts=["macos-arm64", "windows-x64"])
+        self.write_manifest(root, data)
+        with self.assertRaisesRegex(ManifestError, "CMakePresets.json"):
+            load_boards(root)
+        (root / "project" / "CMakePresets.json").write_text("{}")
+        board, = load_boards(root)
+        commands, cwd = build_command(root, board, "default", host="windows-x64", release=True)
+        self.assertEqual(cwd, root / "project")
+        self.assertEqual(commands, [
+            ["cmake", "--preset", "windows-x64-release"],
+            ["cmake", "--build", "--preset", "windows-x64-release"],
+        ])
+
+    def test_rejects_invalid_desktop_hosts(self):
+        root = self.make_root()
+        for hosts in (None, [], ["linux-x64"], ["macos-arm64", "macos-arm64"]):
+            with self.subTest(hosts=hosts):
+                self.write_manifest(root, self.manifest(platform="desktop", target="host", hosts=hosts))
+                with self.assertRaisesRegex(ManifestError, "hosts"):
+                    load_boards(root)
+        self.write_manifest(root, self.manifest(hosts=["macos-arm64"]))
+        with self.assertRaisesRegex(ManifestError, "only supported for desktop"):
+            load_boards(root)
+
+    def test_desktop_dispatcher_imports_without_posix_file_lock(self):
+        root = Path(__file__).resolve().parents[2]
+        program = """
+import builtins
+import runpy
+import sys
+
+real_import = builtins.__import__
+def without_fcntl(name, *args, **kwargs):
+    if name == "fcntl":
+        raise ModuleNotFoundError(name)
+    return real_import(name, *args, **kwargs)
+
+builtins.__import__ = without_fcntl
+sys.path.insert(0, "tools")
+sys.argv = ["tools/build.py", "--board", "xiaotai-desktop", "--host", "windows-x64", "--dry-run"]
+runpy.run_path("tools/build.py", run_name="__main__")
+"""
+        result = subprocess.run([sys.executable, "-c", program], cwd=root, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("cmake --build --preset windows-x64-debug", result.stdout)
 
     def test_rejects_cross_platform_target(self):
         root = self.make_root()

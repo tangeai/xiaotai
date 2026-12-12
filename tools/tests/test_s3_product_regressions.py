@@ -9,7 +9,18 @@ ROOT = Path(__file__).resolve().parents[2]
 MEDIA = ROOT / "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/components/starter_media/src/starter_media.c"
 BOARD = ROOT / "boards/lckfb/esp32s3/board_adapter.c"
 
+def expand_lv_pages(source):
+    for component in ("shortcuts", "header", "home"):
+        filename = f"xiaotai_lv_{component}.inc"
+        if filename in source:
+            source = source.replace(f'#include "{filename}"',
+                                    (ROOT / "platforms/common/include" / filename).read_text())
+    return source
+
+
 def function(source, name):
+    if name in ("render_home", "make_home_menu_button", "make_home_wechat_button", "make_header_back_button"):
+        source = expand_lv_pages(source)
     match = re.search(r"(?:static\s+)?[\w *]+\b" + name + r"\([^;]*?\)\s*\{", source)
     if not match:
         raise AssertionError("missing production function: " + name)
@@ -23,6 +34,8 @@ def function(source, name):
 def run_c(code, include_dirs=(), libraries=(), sources=(), cflags=()):
     with tempfile.TemporaryDirectory(prefix="s3-product-") as tmp:
         path = Path(tmp)
+        if "XT_" in code and "_XY" in code:
+            code = (ROOT / "product/include/xiaotai_ui_layout.h").read_text().replace("#pragma once", "") + code
         (path / "test.c").write_text(code)
         subprocess.run(["cc", "-std=c11", "-Wall", "-Werror", "-Wno-unused-function", *cflags,
                         *(f"-I{directory}" for directory in include_dirs),

@@ -60,7 +60,10 @@ class AquariumMicLvgl(unittest.TestCase):
                 '#define LV_FONT_FMT_TXT_LARGE 1\n#define LV_USE_FONT_COMPRESSED 1\n#endif\n')
             helpers = ('set_bg', 'make_label', 'make_button', 'set_object_visible',
                        'make_header_back_button')
-            (work / 'product_helpers.h').write_text(''.join(function(product, name) for name in helpers))
+            (work / 'product_helpers.h').write_text(
+                (ROOT / 'platforms/common/include/xiaotai_lv_widgets.h').read_text() +
+                '#define XT_CLICK(obj,handler,data) lv_obj_add_event_cb(obj,handler,LV_EVENT_CLICKED,data)\n' +
+                ''.join(function(product, name) for name in helpers))
             (work / 'esp_err.h').write_text('typedef int esp_err_t;\n')
             (work / 'runtime_helpers.h').write_text(
                 function((runtime / 'src/starter_runtime.c').read_text(), 'queue_event') +
@@ -88,7 +91,7 @@ class AquariumMicLvgl(unittest.TestCase):
                          *map(str, sorted(vendor.glob("*.c")))]
                 args = [str(capture), str(package)]
             binary = work / 'replay'
-            flags = ['-I' + str(path) for path in (work, ui, lvgl, runtime / 'include', ROOT / 'product/include',
+            flags = ['-I' + str(path) for path in (work, ui, lvgl, ROOT / 'platforms/common/include', runtime / 'include', ROOT / 'product/include',
                      components / 'starter_media_common/include')]
             subprocess.run([*shlex.split(os.environ.get('CC', 'cc')), '-std=gnu11',
                            '-O2', '-DLV_CONF_INCLUDE_SIMPLE', *flags, *extra, str(fixture),

@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   prepare-index:
-    if: github.repository == 'tangeai/xiaotai'
+    if: github.repository == 'tangeai/xiaotai' && !startsWith(github.event.release.tag_name, 'desktop-v')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

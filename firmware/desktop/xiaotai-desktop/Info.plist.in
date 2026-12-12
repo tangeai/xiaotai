@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key>
+    <string>${MACOSX_BUNDLE_EXECUTABLE_NAME}</string>
+    <key>CFBundleIdentifier</key>
+    <string>ai.tange.xiaotai.desktop</string>
+    <key>CFBundleName</key>
+    <string>XiaoTai Desktop</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>${PROJECT_VERSION}${XIAOTAI_DESKTOP_VERSION_SUFFIX}</string>
+    <key>CFBundleVersion</key>
+    <string>2</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>小钛使用麦克风进行 AI 对讲、通话、授权的网页对讲和音频测试。</string>
+    <key>NSCameraUsageDescription</key>
+    <string>小钛使用摄像头进行视频通话、授权的网页查看和摄像头测试。</string>
+</dict>
+</plist>

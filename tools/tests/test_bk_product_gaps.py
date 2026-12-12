@@ -100,6 +100,7 @@ int main(void){
     def test_ai_menu_opens_history_without_replacing_it_with_home(self):
         source=(BASE/'src/xiaotai_app.c').read_text()
         run_c(r'''
+#include "xiaotai_ui_menu.h"
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -121,7 +122,7 @@ static void render_settings(void){}
 static void render_diagnostics(void){}
 ''' + function(source,'open_launcher_item') + r'''
 int main(void){assert(open_launcher_item(0));assert(s_ui_page==UI_PAGE_AI_CHAT);}
-''')
+''', include_dirs=[ROOT / 'product/include'])
 
     def test_settings_failure_is_retained_until_successful_retry(self):
         source=(BASE/'src/xiaotai_app.c').read_text()

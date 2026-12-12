@@ -1,0 +1,80 @@
+name: Desktop native
+
+on:
+  push:
+    paths:
+      - '.github/workflows/desktop.yml'
+      - 'boards/tangeai/desktop/**'
+      - 'firmware/desktop/**'
+      - 'platforms/desktop/**'
+      - 'platforms/common/include/xiaotai_lv_*.h'
+      - 'platforms/esp-idf/components/starter_product/src/starter_panel.inc'
+      - 'platforms/esp-idf/components/starter_product/src/ui_font_cn_16.c'
+      - 'product/**'
+      - 'tools/build.py'
+      - 'tools/firmware/board_registry.py'
+      - 'tools/firmware/firmware_version.py'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos-arm64:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: brew install ninja sdl3
+      - run: python3 tools/build.py --board xiaotai-desktop --host macos-arm64
+      - run: ctest --test-dir firmware/desktop/xiaotai-desktop/build/macos-arm64-debug --output-on-failure
+      - name: Smoke test the bundled app
+        run: |
+          cpack --config firmware/desktop/xiaotai-desktop/build/macos-arm64-debug/CPackConfig.cmake -B .local/desktop-package
+          cd .local/desktop-package
+          cmake -E tar xf XiaoTai-Desktop-*.zip
+          XiaoTai-Desktop-*/xiaotai-desktop.app/Contents/MacOS/xiaotai-desktop --smoke-test
+          XiaoTai-Desktop-*/xiaotai-desktop.app/Contents/MacOS/xiaotai-desktop --save-test
+      - name: Build the Thing Connect configuration
+        env:
+          XIAOTAI_DESKTOP_THING_CONNECT: "ON"
+        run: |
+          brew install cjson mosquitto openssl@3 opus meson pkgconf
+          bash tools/build_desktop_webrtc.sh
+          python3 tools/build.py --board xiaotai-desktop --host macos-arm64
+          ctest --test-dir firmware/desktop/xiaotai-desktop/build/macos-arm64-debug --output-on-failure
+  windows-x64:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-sdl3
+            mingw-w64-ucrt-x86_64-python
+      - shell: msys2 {0}
+        run: |
+          python tools/build.py --board xiaotai-desktop --host windows-x64
+          ctest --test-dir firmware/desktop/xiaotai-desktop/build/windows-x64-debug --output-on-failure
+      - name: Smoke test the packaged executable
+        shell: msys2 {0}
+        run: |
+          cpack --config firmware/desktop/xiaotai-desktop/build/windows-x64-debug/CPackConfig.cmake -B .local/desktop-package
+          cd .local/desktop-package
+          cmake -E tar xf XiaoTai-Desktop-*.zip
+          PATH=/c/Windows/System32 XiaoTai-Desktop-*/xiaotai-desktop.exe --smoke-test
+          PATH=/c/Windows/System32 XiaoTai-Desktop-*/xiaotai-desktop.exe --save-test
+      - name: Build the Thing Connect configuration
+        shell: msys2 {0}
+        env:
+          XIAOTAI_DESKTOP_THING_CONNECT: "ON"
+        run: |
+          pacman --needed --noconfirm -S mingw-w64-ucrt-x86_64-{curl,openssl,cjson,mosquitto,opus}
+          python tools/build.py --board xiaotai-desktop --host windows-x64
+          ctest --test-dir firmware/desktop/xiaotai-desktop/build/windows-x64-debug --output-on-failure
