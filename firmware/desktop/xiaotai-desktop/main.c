@@ -1,6 +1,7 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 
+#include "aquarium_assets.h"
 #include "desktop_devices.h"
 #include "xiaotai_scene2d.h"
 #include "xiaotai_script_engine.h"
@@ -17,7 +18,8 @@ enum {
 };
 
 typedef struct {
-    script_engine_t engine;
+    script_engine_t business, renderer;
+    lua_app_checkpoint_t checkpoint;
     lua_app_frame_t frame;
     int32_t saved[LUA_APP_SAVE_WORDS];
     script_host_pointer_t pointer;
@@ -34,25 +36,34 @@ static uint64_t clock_us(void *context)
     return SDL_GetTicksNS() / 1000;
 }
 
+static lua_app_result_t aquarium_open_role(script_engine_t *engine, lua_app_package_t package,
+                                           lua_app_checkpoint_role_t role,
+                                           const uint8_t *chunk, size_t size)
+{
+    package.source = (const char *)chunk;
+    package.length = size;
+    package.expanded_length = 0;
+    package.builtin_bytecode = true;
+    engine->checkpoint_role = role;
+    return script_engine_open(engine, &package, clock_us, NULL, NULL, NULL);
+}
+
 static bool aquarium_open(aquarium_t *aquarium, bool persist)
 {
-    char *path = NULL;
-    if (!SDL_GetBasePath() || SDL_asprintf(&path, "%saquarium.lua", SDL_GetBasePath()) < 0)
-        return false;
-    size_t size = 0;
-    const char *source = SDL_LoadFile(path, &size);
-    SDL_free(path);
-    if (!source) return false;
-    const lua_app_package_t package = {
-        .source = source, .length = size, .id = "aquarm", .engine = SCRIPT_HOST_LUA,
-        .permissions = SCRIPT_HOST_EVENTS,
-    };
-    const lua_app_result_t result = script_engine_open(&aquarium->engine, &package, clock_us, NULL, NULL, NULL);
-    SDL_free((void *)source);
+    lua_app_package_t package;
+    lua_app_result_t result = LUA_APP_INVALID;
+    if (script_host_parse(&package, aquarium_package, sizeof(aquarium_package))) {
+        result = aquarium_open_role(&aquarium->business, package, LUA_APP_CHECKPOINT_BUSINESS,
+                                    aquarium_business, sizeof(aquarium_business));
+        if (result == LUA_APP_OK)
+            result = aquarium_open_role(&aquarium->renderer, package, LUA_APP_CHECKPOINT_RENDER,
+                                        aquarium_render, sizeof(aquarium_render));
+    }
     if (result != LUA_APP_OK) {
         SDL_SetError("Aquarium load: %s", lua_app_result_name(result));
         return false;
     }
+    aquarium->checkpoint.version = LUA_APP_CHECKPOINT_VERSION;
     scene2d_fb_init(&aquarium->canvas, aquarium->pixels, NULL, LUA_APP_WIDTH, LUA_APP_HEIGHT, false);
     if (persist) {
         char *directory = SDL_GetPrefPath("Tange", "XiaoTai Desktop");
@@ -118,11 +129,20 @@ static bool aquarium_tick(aquarium_t *aquarium, int32_t elapsed_ms,
             input.y = event.y;
         }
     }
-    const lua_app_result_t result = script_engine_step(&aquarium->engine, &input, aquarium->saved, &aquarium->frame);
+    lua_app_checkpoint_t proposal;
+    lua_app_frame_t effects;
+    script_frame_timing_t timing;
+    const uint64_t deadline = clock_us(NULL) + SCRIPT_PUBLISH_US;
+    lua_app_result_t result = script_engine_checkpoint_step(&aquarium->business, &input,
+        aquarium->saved, &aquarium->checkpoint, &proposal, &effects, deadline, &timing);
+    if (result == LUA_APP_OK)
+        result = script_engine_checkpoint_step(&aquarium->renderer, &input,
+            effects.state, &proposal, NULL, &aquarium->frame, deadline, &timing);
     if (result != LUA_APP_OK)
         return SDL_SetError("Aquarium frame: %s", lua_app_result_name(result));
-    if (SDL_memcmp(aquarium->saved, aquarium->frame.state, sizeof(aquarium->saved))) {
-        SDL_memcpy(aquarium->saved, aquarium->frame.state, sizeof(aquarium->saved));
+    aquarium->checkpoint = proposal;
+    if (SDL_memcmp(aquarium->saved, effects.state, sizeof(aquarium->saved))) {
+        SDL_memcpy(aquarium->saved, effects.state, sizeof(aquarium->saved));
         aquarium->dirty = true;
     }
     scene2d_fb_render_full(&aquarium->canvas, &aquarium->frame);
@@ -288,7 +308,8 @@ int main(int argc, char **argv)
         aquarium_open(&aquarium, !smoke && !startup) &&
         (smoke ? smoke_test(&aquarium, renderer, texture) : run_window(&aquarium, renderer, texture, startup));
     if (!success) SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "%s", SDL_GetError());
-    script_engine_close(&aquarium.engine);
+    script_engine_close(&aquarium.renderer);
+    script_engine_close(&aquarium.business);
     SDL_free(aquarium.save_path);
     if (texture) SDL_DestroyTexture(texture);
     if (renderer) SDL_DestroyRenderer(renderer);

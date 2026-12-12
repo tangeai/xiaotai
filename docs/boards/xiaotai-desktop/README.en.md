@@ -2,7 +2,7 @@
 
 [中文](README.md) · [English](README.en.md)
 
-XiaoTai Desktop runs the shared C script host and Lua aquarium on macOS ARM64 and Windows x64. Click the water to feed the fish. Click the top-left corner of the aquarium to change its colors. The app saves progress in the current user's application data directory.
+XiaoTai Desktop runs the shared C script host and aquarium checkpoint package on macOS ARM64 and Windows x64. Click the water to feed the fish. Click the top-left corner of the aquarium to change its colors. The app saves progress in the current user's application data directory.
 
 The device rows show the detected microphone, speaker, and optional camera separately. Click a row to start or stop its local check. The speaker check plays a short tone. The app uses the operating system's default input and output devices and probes the first enumerated camera.
 

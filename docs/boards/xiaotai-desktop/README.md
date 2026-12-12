@@ -30,7 +30,7 @@
 
 ## 开发
 
-`firmware/desktop/xiaotai-desktop/` 组合主程序、共享 Lua 和 RGB565 渲染器，`platforms/desktop/` 实现宿主外设。桌面以单独的 `--board` 参数构建，`--all` 继续构建全部实体固件。桌面应用走本机安装和运行流程。
+`firmware/desktop/xiaotai-desktop/` 组合主程序、共享 Lua 和 RGB565 渲染器，`platforms/desktop/` 实现宿主外设。桌面内置与立创 ESP32-S3 和 CoreS3-Lite 共用的鱼缸 checkpoint 包，用共享脚本宿主运行其业务角色及 Lua 渲染角色。桌面以单独的 `--board` 参数构建，`--all` 继续构建全部实体固件。
 
 ## 编译
 
