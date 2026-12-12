@@ -150,12 +150,11 @@ class P4ReleaseContractTest(unittest.TestCase):
             product.rindex("static void render_settings(lv_obj_t *screen)"):
             product.rindex("static void refresh_diagnostics")
         ]
-        self.assertEqual(settings.count("make_settings_stepper("), 2)
-        self.assertIn("ACTION_VOLUME_DOWN, ACTION_VOLUME_UP", settings)
-        self.assertIn(
-            "ACTION_MIC_SENSITIVITY_DOWN, ACTION_MIC_SENSITIVITY_UP",
-            settings,
-        )
+        self.assertIn("xt_settings_create(screen)", settings)
+        shared = (ROOT / "platforms/common/include/xiaotai_lv_settings.h").read_text()
+        self.assertEqual(shared.count("make_settings_stepper("), 2)
+        self.assertIn("ACTION_VOLUME_DOWN,ACTION_VOLUME_UP", shared)
+        self.assertIn("ACTION_MIC_SENSITIVITY_DOWN,ACTION_MIC_SENSITIVITY_UP", shared)
 
     def test_text_buttons_use_one_full_coverage_font(self) -> None:
         product = PRODUCT.read_text()
@@ -180,22 +179,21 @@ class P4ReleaseContractTest(unittest.TestCase):
 
     def test_function_menu_uses_header_back_and_one_font_scale(self) -> None:
         product = PRODUCT.read_text()
-        menu = product[
-            product.index("static void render_menu(lv_obj_t *screen)"):
-            product.index("static void render_contacts", product.index("static void render_menu"))
-        ]
+        self.assertIn('#include "starter_panel.inc"', product)
+        panel = PRODUCT.with_name("starter_panel.inc").read_text()
+        menu = panel[panel.index("static void render_menu"):panel.index("static void render_debug")]
         self.assertNotIn("CONFIG_STARTER_AQUARIUM=y", SDKCONFIG_DEFAULTS.read_text())
-        menu = re.sub(r"(?ms)^#ifdef CONFIG_STARTER_AQUARIUM\n.*?^#endif\n", "", menu)
-        menu_button = product[
-            product.index("static lv_obj_t *make_menu_button"):
-            product.index("static void set_button_text")
-        ]
-
-        self.assertIn("make_header_back_button(screen, ACTION_HOME)", menu)
-        self.assertNotIn('"网络状态"', menu)
-        self.assertNotIn('make_button(screen, "返回"', menu)
-        self.assertEqual(menu.count("make_menu_button("), 6)
-        self.assertIn("product_ui_font()", menu_button)
+        self.assertIn("make_header_back_button(screen,ACTION_HOME)", menu)
+        self.assertIn(".font=product_ui_font()", menu)
+        self.assertIn("#else\n    xt_build_menu(&s_panel,screen,false);", menu)
+        shared = (ROOT / "platforms/common/include/xiaotai_lv_panel.h").read_text()
+        buttons = shared.split("xt_menu[] = {", 1)[1].split("};", 1)[0]
+        self.assertIn("play || xt_menu[i].id != XT_PLAY", shared)
+        self.assertEqual(re.findall(r'XT_(?!PLAY)([A-Z]+),"', buttons),
+                         ["AI", "CONTACTS", "ROOM", "SETTINGS", "DIAG", "DEBUG"])
+        self.assertIn('XT_DEBUG,"调试信息"', buttons)
+        for removed in ("网络状态", "表情包", "返回"):
+            self.assertNotIn(removed, buttons)
 
     def test_secondary_pages_use_header_back_without_title_overlap(self) -> None:
         product = PRODUCT.read_text()

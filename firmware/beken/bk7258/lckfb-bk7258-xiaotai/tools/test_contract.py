@@ -888,7 +888,8 @@ require("xiaotai_ui_show_wechat_qr();" in app_source and
         "missing fixed mini-program QR fallback for empty quick-call contacts")
 require('mixed_text(frame, 12, 8, "小钛"' in ui_source and
         'page_frame("功能菜单")' in ui_source and
-        '"AI 聊天", "通讯录", "多人对讲", "表情包"' in ui_source and
+        '"AI 聊天", "通讯录", "多人对讲", "设备设置"' in ui_source and
+        '"运行状态", "调试信息"' in ui_source and
         'page_frame("设备设置")' in ui_source and
         'page_frame("网络信息")' in ui_source and
         '"XIAOTAI"' not in ui_source and
