@@ -12,6 +12,8 @@ bool desktop_tirtc_check_abi(desktop_tirtc_t *rtc);
 desktop_thing_rtc_port_t desktop_tirtc_port(desktop_tirtc_t *rtc);
 void desktop_tirtc_end_watch(desktop_tirtc_t *rtc, desktop_thing_session_t *session);
 void desktop_tirtc_poll(desktop_tirtc_t *rtc, desktop_thing_session_t *session, uint32_t now_ms);
+bool desktop_tirtc_visit(desktop_tirtc_t *rtc, uint32_t generation,
+                         const uint8_t *out, uint8_t in[14], uint32_t now);
 void desktop_tirtc_destroy(desktop_tirtc_t *rtc);
 
 #endif

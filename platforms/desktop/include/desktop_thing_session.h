@@ -21,7 +21,7 @@ typedef struct {
     bool (*open)(void *context, const char *endpoint, const desktop_thing_identity_t *identity);
     void (*close)(void *context);
     void (*set_audio_settings)(void *context, const desktop_audio_settings_t *settings);
-    void (*ai_stats)(void *context, uint32_t *tx_frames, uint32_t *rx_frames);
+    void (*ai_stats)(void *context, uint32_t *tx_frames, uint32_t *rx_frames, uint32_t *columns);
 } desktop_thing_rtc_port_t;
 
 enum { DESKTOP_THING_MESSAGES = 8, DESKTOP_THING_MESSAGE_SIZE = 8193 };

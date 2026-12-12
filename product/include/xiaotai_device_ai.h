@@ -45,6 +45,8 @@ typedef struct {
     void (*begin_round)(void *context, uint32_t generation);
     bool (*playback_drained)(void *context, uint32_t generation);
     void (*close_ai)(void *context, uint32_t generation, bool immediate);
+    bool (*can_dial)(void *context, const xiaotai_contact_t *contact);
+    void (*dial)(void *context, const xiaotai_contact_t *contact, bool video, uint32_t now);
 } xiaotai_device_ai_port_t;
 
 typedef struct {

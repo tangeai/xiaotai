@@ -285,28 +285,40 @@ void xiaotai_device_ai_command(xiaotai_device_ai_t *ai, uint32_t generation,
         break;
     case XIAOTAI_AI_MESSAGE_CALL_INTENT: {
         char copy[1024];
-        const size_t n = length < sizeof(copy) - 1U ? length : sizeof(copy) - 1U;
-        memcpy(copy, json, n);
-        copy[n] = '\0';
+        if (length >= sizeof(copy) || memchr(json, 0, length)) break;
+        memcpy(copy, json, length);
+        copy[length] = 0;
+        const char *end = NULL;
+        cJSON *request = cJSON_ParseWithOpts(copy, &end, true);
+        if (!request) break;
+        cJSON_Delete(request);
         xiaotai_contact_t matched;
         bool wechat_video = false;
         const xiaotai_contact_match_t match = contacts ?
             xiaotai_contacts_resolve_call_media_json(contacts, copy, &matched,
                                                      &wechat_video) :
             XIAOTAI_CONTACT_MATCH_NOT_FOUND;
-        (void)wechat_video;
+        const bool found = match == XIAOTAI_CONTACT_MATCH_OK;
+        const bool ok = found && ai->runtime->state == XIAOTAI_STATE_AI_ACTIVE &&
+            !ai->end_drain.pending && !ai->remote_draining && !ai->mic_muted &&
+            !xiaotai_runtime_has_incoming(ai->runtime) && ai->port.can_dial && ai->port.dial &&
+            (matched.type == XIAOTAI_CONTACT_VOIP || matched.online) &&
+            ai->port.can_dial(ai->port.context, &matched);
         char response[512];
-        const char *status = match == XIAOTAI_CONTACT_MATCH_AMBIGUOUS ? "ambiguous" :
-                             match == XIAOTAI_CONTACT_MATCH_OK ? "unsupported" : "not_found";
-        const char *detail = match == XIAOTAI_CONTACT_MATCH_AMBIGUOUS ? "存在多个同名联系人" :
-                             match == XIAOTAI_CONTACT_MATCH_OK ? "桌面端暂不支持由 AI 发起外呼" :
-                             "未找到联系人";
+        const bool ambiguous = match == XIAOTAI_CONTACT_MATCH_AMBIGUOUS;
+        const char *status = ok ? "accepted" : ambiguous ? "ambiguous" :
+                             found ? "unavailable" : "not_found";
+        const char *detail = ok ? "正在呼叫" : ambiguous ? "存在多个同名联系人" :
+                             found ? "当前无法呼叫" : "未找到联系人";
         const int rlen = xiaotai_ai_encode_call_action_result(
-            response, sizeof(response), copy, false, status, detail, NULL, NULL,
-            match == XIAOTAI_CONTACT_MATCH_OK ? matched.name : NULL);
-        if (rlen > 0 && ai->port.send_command) {
-            (void)ai->port.send_command(ai->port.context, generation, response,
-                                        (size_t)rlen);
+            response, sizeof(response), copy, ok, status, detail,
+            ok ? (matched.type == XIAOTAI_CONTACT_VOIP ? "wechat" : "device") : NULL,
+            ok ? matched.id : NULL, found ? matched.name : NULL);
+        if (rlen < 0 || (rlen > 0 && (!ai->port.send_command ||
+            !ai->port.send_command(ai->port.context, generation, response, (size_t)rlen)))) break;
+        if (ok) {
+            finish_now(ai, generation, XIAOTAI_AI_END_LOCAL, true);
+            ai->port.dial(ai->port.context, &matched, wechat_video, now_ms);
         }
         break;
     }

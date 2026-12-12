@@ -20,6 +20,8 @@ typedef struct {
 struct desktop_network {
     room_intent_t room_queue[8];
     unsigned room_count;
+    uint8_t visit_tx[14];
+    uint32_t visit_generation, visit_time;
     bool dial_video;
     xiaotai_contact_t dial;
     SDL_Thread *thread;
@@ -34,7 +36,18 @@ struct desktop_network {
     bool capture, playback, stopping;
 };
 
-static void publish_view(desktop_network_t *network, const desktop_thing_session_t *session, uint32_t now)
+void desktop_network_visit(desktop_network_t *network, uint32_t generation, const uint8_t packet[14])
+{
+    SDL_LockMutex(network->lock);
+    if (network->view.visit_role && generation == network->view.call_generation) {
+        memcpy(network->visit_tx, packet, 14);
+        network->visit_generation = generation;
+        network->visit_time = (uint32_t)SDL_GetTicks();
+    }
+    SDL_UnlockMutex(network->lock);
+}
+
+static void publish_view(desktop_network_t *network, desktop_tirtc_t *rtc, const desktop_thing_session_t *session, uint32_t now)
 {
     const xiaotai_runtime_t *runtime = &session->core.runtime;
     desktop_network_view_t view = {
@@ -69,7 +82,7 @@ static void publish_view(desktop_network_t *network, const desktop_thing_session
     SDL_strlcpy(view.ai_emotion, session->ai.view.emotion, sizeof(view.ai_emotion));
     view.ai_view = session->ai.view;
     if (session->rtc.ai_stats) {
-        session->rtc.ai_stats(session->rtc.call.context, &view.ai_tx_frames, &view.ai_rx_frames);
+        session->rtc.ai_stats(session->rtc.call.context, &view.ai_tx_frames, &view.ai_rx_frames, &view.ai_columns);
     }
     if (xiaotai_runtime_has_incoming(runtime)) {
         view.offer_generation = runtime->pending_generation;
@@ -89,6 +102,18 @@ static void publish_view(desktop_network_t *network, const desktop_thing_session
         view.code_remaining = session->binding.code_expiry - now;
     }
     SDL_LockMutex(network->lock);
+    if (view.owner == XIAOTAI_OWNER_DEVICE_CALL && view.call == XIAOTAI_STATE_CALL_ACTIVE && !view.video) {
+        view.visit_role = session->core.call.device.outbound ? 2 : 1;
+        const uint32_t tick = (uint32_t)SDL_GetTicks();
+        uint8_t out[14];
+        const bool pending = network->visit_generation == view.call_generation && tick - network->visit_time <= 1000U;
+        if (pending) memcpy(out, network->visit_tx, 14);
+        const uint32_t stamp = network->visit_time;
+        SDL_UnlockMutex(network->lock);
+        const bool sent = desktop_tirtc_visit(rtc, view.call_generation, pending ? out : NULL, view.visit_rx, tick);
+        SDL_LockMutex(network->lock);
+        if (sent && stamp == network->visit_time) network->visit_generation = 0;
+    } else network->visit_generation = 0;
     // A cancelled offer or failed setup may never allocate an SDK stream.
     if (view.owner == XIAOTAI_OWNER_NONE && !view.offer_generation &&
         (network->view.owner != XIAOTAI_OWNER_NONE || network->view.offer_generation ||
@@ -222,7 +247,7 @@ static int run_network(void *context)
                 desktop_tirtc_poll(rtc, session, now);
                 desktop_thing_session_poll(session, now, wall);
                 if (session->binding.state == XIAOTAI_BINDING_FAILED) break;
-                publish_view(network, session, wall);
+                publish_view(network, rtc, session, wall);
                 if (session->binding.state == XIAOTAI_BINDING_ONLINE) retry_delay = 2000;
                 SDL_Delay(5);
             }

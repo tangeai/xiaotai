@@ -188,6 +188,9 @@ typedef struct {
     uint16_t pixels[LUA_APP_WIDTH * LUA_APP_HEIGHT];
     char *save_path;
     unsigned held_frames;
+    uint32_t visit_generation;
+    uint8_t visit_role, visit_rx[14], visit_tx[14];
+    bool visit_send;
     bool dirty;
 } aquarium_t;
 
@@ -236,8 +239,6 @@ typedef struct {
     xiaotai_ai_history_t ai_history;
     xiaotai_ai_end_reason_t seen_end_reason;
     xiaotai_ai_reject_t seen_reject;
-    uint32_t last_rx_frames;
-    Uint64 last_rx_change_ms;
     bool ai_started_from_aquarium;
 
     /* Call result banner */
@@ -390,6 +391,23 @@ static bool aquarium_tick(aquarium_t *aquarium, int32_t elapsed_ms,
         devices->info[DESKTOP_SPEAKER].status == DESKTOP_DEVICE_OPEN) {
         input.capabilities |= SCRIPT_HOST_AUDIO;
     }
+    aquarium->visit_send = false;
+    lua_app_package_t package = {0};
+    if (aquarium->visit_role && aquarium->visit_generation &&
+        script_host_parse(&package, aquarium_package, sizeof(aquarium_package)) && package.rtc) {
+        input.generation = input.session = aquarium->visit_generation;
+        input.standard_call_role = aquarium->visit_role;
+        input.phase = 4;
+        input.online = input.can_send = input.authorized = true;
+        input.capabilities |= SCRIPT_HOST_RTC;
+        input.has_remote = !memcmp(aquarium->visit_rx, "XAM1", 4) &&
+                           !memcmp(aquarium->visit_rx + 4, package.id, 6);
+        if (input.has_remote) {
+            uint32_t word;
+            memcpy(&word, aquarium->visit_rx + 10, sizeof(word));
+            input.remote = (int32_t)SDL_Swap32LE(word);
+        }
+    }
     script_host_input_queue_t pending = aquarium->touch;
     script_host_touch_t event;
     if (script_host_take_touch(&pending, &event)) {
@@ -424,6 +442,13 @@ static bool aquarium_tick(aquarium_t *aquarium, int32_t elapsed_ms,
     if (result != LUA_APP_OK)
         return SDL_SetError("Aquarium frame: %s", lua_app_result_name(result));
     aquarium->held_frames = 0;
+    if (input.can_send && effects.send) {
+        uint32_t word = SDL_Swap32LE((uint32_t)effects.message);
+        memcpy(aquarium->visit_tx, "XAM1", 4);
+        memcpy(aquarium->visit_tx + 4, package.id, 6);
+        memcpy(aquarium->visit_tx + 10, &word, sizeof(word));
+        aquarium->visit_send = true;
+    }
     aquarium->touch = pending;
     aquarium->checkpoint = proposal;
     aquarium->frame = frame;
@@ -628,24 +653,13 @@ static void draw_header(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text
     desktop_gfx_wifi_icon(gfx, 292.0f, 5.0f, wifi_col);
 }
 
-static uint32_t compute_dot_columns(const ui_state_t *ui, const desktop_network_view_t *net,
-                                    const desktop_preferences_store_t *store, Uint64 now)
+static uint32_t compute_dot_columns(const desktop_network_view_t *net,
+                                    const desktop_preferences_store_t *store)
 {
     if (!net || !store || store->current.speaker_muted || store->current.volume == 0) return 0U;
     if (net->owner != XIAOTAI_OWNER_AI || net->ai_phase != XIAOTAI_AI_UI_SPEAKING) return 0U;
-    /* Only animate bars when real downlink audio frames are actively arriving (< 320 ms ago). */
-    if (net->ai_rx_frames == 0U || now - ui->last_rx_change_ms > 320U) return 0U;
-    uint32_t cols = 0U;
-    const uint32_t phase = (uint32_t)(now / 95U) + net->ai_rx_frames;
-    static const unsigned base_shape[7] = {2, 4, 6, 7, 6, 4, 2};
-    for (unsigned c = 0; c < 7U; ++c) {
-        unsigned wave = ((phase + c * 3U) % 5U);
-        unsigned h = base_shape[c] > wave ? base_shape[c] - wave / 2U : 2U;
-        if (h < 1U) h = 1U;
-        if (h > 7U) h = 7U;
-        cols |= (h & 15U) << (c * 4U);
-    }
-    return cols;
+    return net->ai_columns;
+
 }
 
 static void draw_notice_toast(const ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text,
@@ -704,7 +718,7 @@ static void draw_home(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text,
             emotion = net->ai_emotion;
         }
         const xiaotai_ai_ui_phase_t phase = (ai_active && net) ? net->ai_phase : XIAOTAI_AI_UI_LISTENING;
-        const uint32_t dot_cols = default_ai ? compute_dot_columns(ui, net, store, now) : 0U;
+        const uint32_t dot_cols = default_ai ? compute_dot_columns(net, store) : 0U;
         const uint8_t act_lvl = dot_cols ? 2U : 0U;
         desktop_expression_geometry_t geom = desktop_ui_expression_geometry(
             emotion, phase, act_lvl, default_ai);
@@ -950,7 +964,7 @@ static void draw_ai_chat(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *tex
         emotion = net->ai_emotion;
     }
     const xiaotai_ai_ui_phase_t phase = (ai_active && net) ? net->ai_phase : XIAOTAI_AI_UI_LISTENING;
-    const uint32_t dot_cols = default_ai ? compute_dot_columns(ui, net, store, now) : 0U;
+    const uint32_t dot_cols = default_ai ? compute_dot_columns(net, store) : 0U;
     desktop_expression_geometry_t geom = desktop_ui_expression_geometry(
         emotion, phase, dot_cols ? 2U : 0U, default_ai);
     desktop_gfx_face(gfx, 86.0f, 36.0f, 148.0f, 70.0f, &geom, dot_cols, COL_BG);
@@ -1528,6 +1542,14 @@ static bool draw_aquarium(ui_state_t *ui, SDL_Renderer *renderer, SDL_Texture *t
     /* Top bar (exact S3 AQUA_MENU_HEIGHT=39, bg 0x102732 90% alpha) */
     desktop_gfx_rounded_rect(gfx, 0.0f, 0.0f, 320.0f, 39.0f, 0.0f,
                              0x102732, 235, 0, 0, 0.0f);
+    if (ui->page == PAGE_CALL && net && net->visit_role) {
+        draw_s3_button(ui, gfx, text, 6, 5, 100, 28, 10,
+                       gate_in->mic_muted ? "麦克风已关" : "麦克风已开",
+                       13, COL_BTN, COL_WHITE, 0, 0, ACT_AI_MIC_TOGGLE, true);
+        draw_s3_button(ui, gfx, text, 230, 5, 84, 28, 10, "挂断", 14,
+                       COL_DANGER, COL_WHITE, 0, 0, ACT_CALL_HANGUP, true);
+        return true;
+    }
     const bool back_hov = is_hovered(ui, 2.0f, 0.0f, 46.0f, 39.0f);
     if (back_hov) {
         desktop_gfx_rounded_rect(gfx, 4.0f, 4.0f, 38.0f, 31.0f, 15.0f, COL_BTN, 150, 0, 0, 0.0f);
@@ -1729,6 +1751,11 @@ static bool draw_app(ui_state_t *ui, SDL_Renderer *renderer, SDL_Texture *textur
             ui->pressed = false;
             ui->displayed_offer = net->offer_generation;
             ui->displayed_call = net->call_generation;
+        }
+        if (net && net->visit_role && ui->return_page == PAGE_AQUARIUM) {
+            if (!draw_aquarium(ui, renderer, texture, gfx, text, aquarium, net, &gate_in, now))
+                return false;
+            break;
         }
         draw_call(ui, gfx, text, store, net, &gate_in);
 #if XIAOTAI_MAC_VIDEO
@@ -2464,6 +2491,18 @@ static bool smoke_test(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture
         if (!aquarium_tick(aquarium, ms, &devices)) return false;
     if (!aquarium->renderer.lua.vm || aquarium->saved[0] != original_growth + 1)
         return SDL_SetError("Aquarium did not recover and consume exactly one pellet");
+    aquarium->visit_generation = 19;
+    aquarium->visit_role = 1;
+    if (!aquarium_tick(aquarium, 3800, &devices) || !aquarium->visit_send ||
+        memcmp(aquarium->visit_tx, "XAM1", 4))
+        return SDL_SetError("Aquarium appearance missing");
+    memcpy(aquarium->visit_rx, aquarium->visit_tx, 14);
+    if (!aquarium_tick(aquarium, 4000, &devices) || !aquarium->checkpoint.words[56])
+        return SDL_SetError("Aquarium visitor missing");
+    aquarium->visit_role = aquarium->visit_generation = 0;
+    if (!aquarium_tick(aquarium, 4200, &devices) || aquarium->checkpoint.words[56] ||
+        aquarium->visit_send || aquarium->saved[0] != original_growth + 1)
+        return SDL_SetError("Aquarium visit did not end cleanly");
     SDL_Log("Aquarium retained both timed-out frames and consumed one pellet, saved growth=%d",
             aquarium->saved[0]);
     if (!draw_app(&ui, renderer, texture, gfx, text, aquarium, &devices, &store, NULL)) return false;
@@ -2915,12 +2954,6 @@ static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *r
             if (network_view.dial_error && !ui->dial_error_seen)
                 set_notice(ui, network_view.wx_result ? wx_failure(network_view.wx_result) : "呼叫未成功", 2800);
             ui->dial_error_seen = network_view.dial_error;
-            /* Track live downlink audio activity for S3 7-col dot mouth. */
-            if (network_view.ai_rx_frames != ui->last_rx_frames) {
-                ui->last_rx_frames = network_view.ai_rx_frames;
-                ui->last_rx_change_ms = now;
-            }
-
             /* Append completed/new AI captions to transcript. */
             if (network_view.owner == XIAOTAI_OWNER_AI) {
                 xiaotai_ai_history_update(&ui->ai_history, &network_view.ai_view, network_view.call_generation);
@@ -2968,7 +3001,8 @@ static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *r
                 ui->call_was_wechat = network_view.wechat;
                 ui->call_was_active |= network_view.call == XIAOTAI_STATE_CALL_ACTIVE;
                 if (ui->page != PAGE_CALL) {
-                    ui->return_page = ui->page;
+                    ui->return_page = ui->page == PAGE_CONTACT_DETAIL && ui->contacts_from_play ?
+                                      PAGE_AQUARIUM : ui->page;
                     ui->page = PAGE_CALL;
                     log_ui_event(ui, network_view.video ? "进入视频通话页" : "进入语音通话页");
                 }
@@ -2989,7 +3023,7 @@ static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *r
             }
             ui->was_in_call = in_call;
             if (ui->page == PAGE_CALL_RESULT && now >= ui->call_result_until_ms) {
-                ui->page = PAGE_HOME_FACE;
+                ui->page = ui->return_page == PAGE_AQUARIUM ? PAGE_AQUARIUM : PAGE_HOME_FACE;
             }
 
             /* Auto-show binding code page once per new server-issued verification code,
@@ -3089,11 +3123,19 @@ static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *r
             SDL_RenderPresent(renderer);
         }
         if (!paused && ui->idle!=DESKTOP_ASLEEP && now >= next_frame) {
-            const bool need_aquarium = (ui->page == PAGE_AQUARIUM || startup_test);
+            aquarium->visit_role = ui->page == PAGE_CALL && ui->return_page == PAGE_AQUARIUM ?
+                                   network_view.visit_role : 0;
+            aquarium->visit_generation = aquarium->visit_role ? network_view.call_generation : 0;
+            memcpy(aquarium->visit_rx, network_view.visit_rx, 14);
+            const bool need_aquarium = ui->page == PAGE_AQUARIUM || aquarium->visit_role || startup_test;
             if (need_aquarium && !aquarium_tick(aquarium, (int32_t)(now - start), &devices)) {
                 success = false;
                 break;
             }
+#if XIAOTAI_DESKTOP_THING_CONNECT
+            if (aquarium->visit_role && aquarium->visit_send && *connection)
+                desktop_network_visit(*connection, aquarium->visit_generation, aquarium->visit_tx);
+#endif
             if (!draw_app(ui, renderer, texture, gfx, text, aquarium, &devices, prefs,
                           *connection ? &network_view : NULL)) {
                 success = false;

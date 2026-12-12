@@ -109,6 +109,14 @@ Restarts retain launch arguments. With `--platform`,
 the service URL is read-only and `ep-set` and `ep-reset` are rejected.
 Quit and reopen the app if the media SDK fails to stop.
 
+### AI calling
+
+AI can call a uniquely named contact from the loaded directory.
+Duplicate names, offline devices and directory refreshes block dialing.
+The AI session ends before dialing. Seven mouth columns follow playback samples and stop when muted.
+
+In Play, open the aquarium and use Contacts to call another device by voice, or answer a device voice call while in the aquarium. Once connected, use the top bar to mute or hang up. Compatible aquariums exchange fish appearances. Your own progress survives hangup.
+
 ### WeChat video on Mac
 
 In the connected build, select a WeChat contact and choose video.

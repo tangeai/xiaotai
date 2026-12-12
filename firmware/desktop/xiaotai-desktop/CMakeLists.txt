@@ -57,6 +57,7 @@ if(XIAOTAI_DESKTOP_THING_CONNECT)
     target_include_directories(xiaotai-desktop PRIVATE
         "${cjson_include}" "${mosquitto_include}" "${opus_include}"
         "${repo}/platforms/common/include"
+        "${repo}/platforms/esp-idf/components/starter_media_common/include"
         "${repo}/platforms/esp-idf/third_party/tirtc/esp32s3/include")
     target_link_libraries(xiaotai-desktop PRIVATE CURL::libcurl OpenSSL::Crypto
         "${cjson_library}" "${mosquitto_library}" "${opus_library}")
@@ -189,6 +190,7 @@ if(XIAOTAI_DESKTOP_THING_CONNECT)
     target_compile_features(desktop_thing_test PRIVATE c_std_11)
     target_include_directories(desktop_thing_test PRIVATE "${desktop}/include" "${product}/include"
         "${repo}/platforms/common/include" "${cjson_include}" "${mosquitto_include}" "${opus_include}"
+        "${repo}/platforms/esp-idf/components/starter_media_common/include"
         "${repo}/platforms/esp-idf/third_party/tirtc/esp32s3/include")
     target_link_libraries(desktop_thing_test PRIVATE SDL3::SDL3 CURL::libcurl OpenSSL::Crypto
         "${cjson_library}" "${mosquitto_library}" "${opus_library}")

@@ -34,6 +34,7 @@ typedef struct {
     xiaotai_device_binding_state_t binding;
     xiaotai_session_owner_t owner;
     xiaotai_runtime_state_t call;
+    uint8_t visit_role, visit_rx[14];
     uint32_t code_remaining, offer_generation, call_generation;
     char code[7], caller[65], device_id[65];
     desktop_binding_error_t error;
@@ -47,7 +48,7 @@ typedef struct {
     bool ai_draining;
     xiaotai_ai_reject_t ai_reject;
     xiaotai_ai_end_reason_t ai_end_reason;
-    uint32_t ai_tx_frames, ai_rx_frames;
+    uint32_t ai_tx_frames, ai_rx_frames, ai_columns;
     /* Real contacts snapshot */
     xiaotai_contacts_t contacts;
     xiaotai_room_snapshot_t room;
@@ -81,6 +82,7 @@ void desktop_network_intent(desktop_network_t *network, desktop_network_intent_t
 void desktop_network_action(desktop_network_t *network, desktop_network_intent_t intent, uint32_t generation);
 void desktop_network_pairing(desktop_network_t *network, desktop_pairing_action_t action);
 bool desktop_network_dial(desktop_network_t *network, const xiaotai_contact_t *contact);
+void desktop_network_visit(desktop_network_t *network, uint32_t generation, const uint8_t packet[14]);
 bool desktop_network_dial_media(desktop_network_t *network, const xiaotai_contact_t *contact, bool video);
 bool desktop_network_room(desktop_network_t *network, xiaotai_room_action_t action,
                           const char *code, const char *password);

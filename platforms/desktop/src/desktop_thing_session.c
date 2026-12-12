@@ -709,6 +709,29 @@ bool desktop_thing_session_dial(desktop_thing_session_t *s, const xiaotai_contac
     return desktop_thing_session_dial_media(s, contact, now, false);
 }
 
+#if XIAOTAI_MAC_VIDEO
+#include "desktop_video.h"
+#endif
+
+static bool ai_can_dial(void *context, const xiaotai_contact_t *target)
+{
+    desktop_thing_session_t *s = context;
+    return s->binding.state == XIAOTAI_BINDING_ONLINE && s->rtc_ready && s->mqtt.ready &&
+        s->contacts_loaded && !s->contacts_loading && !s->contacts_error &&
+        valid_id(target->id) && valid_id(target->app_id) &&
+        valid_id(target->model_id) && valid_id(s->identity.id);
+}
+
+static void ai_dial(void *context, const xiaotai_contact_t *target, bool video, uint32_t now)
+{
+#if XIAOTAI_MAC_VIDEO
+    video = video && desktop_video_permission(false);
+#else
+    video = false;
+#endif
+    (void)desktop_thing_session_dial_media(context, target, now, video);
+}
+
 bool desktop_thing_session_dial_media(desktop_thing_session_t *s, const xiaotai_contact_t *contact, uint32_t now, bool video)
 {
 #if !XIAOTAI_MAC_VIDEO
@@ -925,6 +948,7 @@ bool desktop_thing_session_open(desktop_thing_session_t *session, const char *di
         .begin_round = ai_begin_round,
         .playback_drained = ai_playback_drained,
         .close_ai = ai_close_rtc,
+        .can_dial = ai_can_dial, .dial = ai_dial,
     };
     xiaotai_device_ai_init(&session->ai, &session->core.runtime, &ai_port);
     xiaotai_room_set_device_id(&session->room, session->identity.id);

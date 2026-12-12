@@ -37,6 +37,7 @@ static bool prep_media(void *ctx, uint32_t gen)
     return true;
 }
 
+static bool fail_ack;
 static bool send_cmd(void *ctx, uint32_t gen, const char *json, size_t len)
 {
     ai_fixture_t *f = ctx;
@@ -44,7 +45,7 @@ static bool send_cmd(void *ctx, uint32_t gen, const char *json, size_t len)
     memcpy(f->last_cmd, json, len);
     f->last_cmd[len] = '\0';
     ++f->cmds;
-    return true;
+    return !fail_ack;
 }
 
 static bool start_up(void *ctx, uint32_t gen)
@@ -91,6 +92,18 @@ static void close_ai(void *ctx, uint32_t gen, bool immediate)
     if (immediate) ++f->immediate_closes;
 }
 
+static int dials;
+static bool available(void *ctx, const xiaotai_contact_t *target)
+{
+    return ctx && target->online;
+}
+
+static void dial(void *ctx, const xiaotai_contact_t *target, bool video, uint32_t now)
+{
+    assert(ctx && !video && !strcmp(target->id, "dev-1") && now == 9050);
+    ++dials;
+}
+
 int main(void)
 {
     xiaotai_runtime_t runtime;
@@ -107,7 +120,7 @@ int main(void)
         .set_playback_end = set_pb_end,
         .begin_round = beg_round,
         .playback_drained = is_drained,
-        .close_ai = close_ai,
+        .close_ai = close_ai, .can_dial = available, .dial = dial,
     };
     xiaotai_device_ai_t ai;
     xiaotai_device_ai_init(&ai, &runtime, &port);
@@ -196,5 +209,38 @@ int main(void)
     xiaotai_device_ai_stop(&ai, g3, 8030);
     assert(runtime.owner == XIAOTAI_OWNER_NONE && f.immediate_closes >= 1 && ai.last_end_reason == XIAOTAI_AI_END_LOCAL);
 
+    assert(xiaotai_device_ai_start(&ai, 9000) == XIAOTAI_AI_REJECT_NONE);
+    const uint32_t g4 = runtime.generation;
+    xiaotai_device_ai_token(&ai, g4, "whip://ai.example/s2", "tok-2", "", 9010);
+    xiaotai_device_ai_connected(&ai, g4, true, 9020);
+    snprintf(accept_msg, sizeof(accept_msg),
+             "{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"session_id\":\"s2\","
+             "\"input_audio\":{\"codec\":\"alaw\",\"sample_rate\":16000,\"channels\":1},"
+             "\"output_audio\":{\"codec\":\"opus\",\"sample_rate\":16000,\"channels\":1}}}",
+             ai.request_id);
+    xiaotai_device_ai_command(&ai, g4, accept_msg, strlen(accept_msg), NULL, 9030);
+    assert(runtime.state == XIAOTAI_STATE_AI_ACTIVE);
+    xiaotai_contacts_t book = {.count = 1, .entries = {
+        {.type = XIAOTAI_CONTACT_DEVICE, .id = "dev-1", .name = "front desk"}}};
+    const char intent[] = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"device_action\","
+        "\"params\":{\"name\":\"call_contact\",\"arguments\":{"
+        "\"contact_name\":\"front desk\",\"call_type\":\"audio\",\"contact_type\":\"device\"}}}";
+    xiaotai_device_ai_command(&ai, g4, intent, strlen(intent), &book, 9040);
+    assert(!dials && runtime.owner == XIAOTAI_OWNER_AI);
+    book.entries[0].online = true;
+    book.entries[1] = book.entries[0];
+    strcpy(book.entries[1].id, "dev-2");
+    book.count = 2;
+    xiaotai_device_ai_command(&ai, g4, intent, strlen(intent), &book, 9041);
+    assert(!dials && strstr(f.last_cmd, "ambiguous"));
+    book.count = 1;
+    fail_ack = true;
+    xiaotai_device_ai_command(&ai, g4, intent, strlen(intent), &book, 9042);
+    assert(!dials && runtime.owner == XIAOTAI_OWNER_AI);
+    fail_ack = false;
+    xiaotai_device_ai_command(&ai, g4, intent, strlen(intent), &book, 9050);
+    assert(dials == 1 && runtime.owner == XIAOTAI_OWNER_NONE && strstr(f.last_cmd, "accepted"));
+    xiaotai_device_ai_command(&ai, g4, intent, strlen(intent), &book, 9060);
+    assert(dials == 1);
     return 0;
 }

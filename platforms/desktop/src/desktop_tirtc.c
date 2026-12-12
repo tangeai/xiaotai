@@ -1,5 +1,6 @@
 #include "desktop_tirtc.h"
 #include "desktop_debug.h"
+#include "starter_playback_scope.h"
 #if XIAOTAI_MAC_VIDEO
 #include "desktop_video.h"
 #endif
@@ -137,6 +138,9 @@ struct desktop_tirtc {
     OpusDecoder *opus;
     unsigned sent_frames, played_frames, voice_rx, voice_rejected;
     TIRTCFRAMEINFO first_rejected;
+    uint8_t visit_rx[14];
+    uint32_t visit_rx_gen, visit_rx_at, visit_tx_gen, visit_tx_at;
+    starter_playback_scope_t scope;
     uint32_t ai_tx_frames, ai_rx_frames, ai_played_frames;
     char pending_peer[1536];
     char pending_token[2048];
@@ -570,8 +574,46 @@ static void sdk_audio(tirtc_conn_t connection, const TIRTCFRAMEINFO *frame, void
     end_callback();
 }
 
+/* S3 script mailbox: XAM1, six-byte package ID and a little-endian word. */
+enum { VISIT_COMMAND = 0x18001U };
+
+bool desktop_tirtc_visit(desktop_tirtc_t *rtc, uint32_t generation,
+                         const uint8_t *out, uint8_t in[14], uint32_t now)
+{
+    memset(in, 0, 14);
+    SDL_LockMutex(rtc->mutex);
+    const bool active = generation && generation == rtc->generation && !rtc->stopping &&
+        rtc->mode == RTC_MODE_CALL && rtc->channel == XIAOTAI_MEDIA_MODE_DEVICE_CALL && rtc->connection;
+    if (active && rtc->visit_rx_gen == generation && now - rtc->visit_rx_at <= 1000U)
+        memcpy(in, rtc->visit_rx, 14);
+    const bool send = active && out && (rtc->visit_tx_gen != generation || now - rtc->visit_tx_at >= 200U);
+    tirtc_conn_t connection = rtc->connection;
+    if (send) {
+        rtc->visit_tx_at = now;
+        rtc->visit_tx_gen = generation;
+    }
+    SDL_UnlockMutex(rtc->mutex);
+    return send && rtc->send_command(connection, VISIT_COMMAND, out, 14) > 0;
+}
+
 static void sdk_command(tirtc_conn_t connection, uint32_t command, const void *data, uint32_t length)
 {
+    if (command == VISIT_COMMAND) {
+        if (length != 14 || !data || memcmp(data, "XAM1", 4)) return;
+        desktop_tirtc_t *rtc = begin_callback();
+        if (rtc) {
+            SDL_LockMutex(rtc->mutex);
+            if (!rtc->stopping && connection && rtc->connection == connection &&
+                rtc->mode == RTC_MODE_CALL && rtc->channel == XIAOTAI_MEDIA_MODE_DEVICE_CALL) {
+                memcpy(rtc->visit_rx, data, 14);
+                rtc->visit_rx_gen = rtc->generation;
+                rtc->visit_rx_at = (uint32_t)SDL_GetTicks();
+            }
+            SDL_UnlockMutex(rtc->mutex);
+        }
+        end_callback();
+        return;
+    }
     if (command == ACCEPT_COMMAND || command == HANGUP_COMMAND)
         SDL_Log("RTC call command=0x%x bytes=%u",command,length);
     if (command == ACCEPT_COMMAND || (command & ~1U) == XIAOTAI_ROOM_COMMAND) {
@@ -756,13 +798,19 @@ static void set_audio_settings(void *context, const desktop_audio_settings_t *se
     SDL_UnlockMutex(rtc->mutex);
 }
 
-static void get_ai_stats(void *context, uint32_t *tx_frames, uint32_t *rx_frames)
+static void get_ai_stats(void *context, uint32_t *tx_frames, uint32_t *rx_frames, uint32_t *columns)
 {
     desktop_tirtc_t *rtc = context;
     if (!rtc) return;
     SDL_LockMutex(rtc->mutex);
     if (tx_frames) *tx_frames = rtc->ai_tx_frames;
     if (rx_frames) *rx_frames = rtc->ai_rx_frames;
+    if (columns) {
+        starter_playback_waveform_t wave;
+        starter_playback_scope_read(&rtc->scope, (uint32_t)SDL_GetTicks(), rtc->generation,
+                                    rtc->mode == RTC_MODE_AI, &wave);
+        *columns = wave.columns;
+    }
     SDL_UnlockMutex(rtc->mutex);
 }
 
@@ -898,6 +946,9 @@ static bool connect_ai_whip(void *context, uint32_t generation, const char *peer
         rtc->generation = generation;
         desktop_debug_begin(generation);
         rtc->ticket = ticket = ++last_ticket;
+        atomic_flag_clear(&rtc->scope.lock);
+        atomic_init(&rtc->scope.disabled, false);
+        rtc->scope.valid = false;
         rtc->ai_tx_frames = rtc->ai_rx_frames = rtc->ai_played_frames = 0;
         rtc->ai_uplink_enabled = false;
         rtc->ai_audio_subscribed = false;
@@ -1301,6 +1352,9 @@ static bool play_pcm(desktop_tirtc_t *rtc, const int16_t *pcm, int bytes)
     if (queued < 0) return false;
 #endif
     if (!SDL_PutAudioStreamData(rtc->output, pcm, bytes)) return false;
+    if (rtc->mode == RTC_MODE_AI)
+        starter_playback_scope_publish_dots(&rtc->scope, pcm, bytes / sizeof(*pcm),
+                                            (uint32_t)SDL_GetTicks(), rtc->generation);
 #ifdef __APPLE__
     desktop_aec_render(rtc->aec, pcm, bytes / 2, queued, SDL_GetTicks());
 #endif

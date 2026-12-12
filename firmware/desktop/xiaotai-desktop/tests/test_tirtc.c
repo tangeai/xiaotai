@@ -155,9 +155,15 @@ static int fake_subscribe(tirtc_conn_t connection, uint8_t stream)
     return subscribe_result;
 }
 
+static uint8_t visit_wire[14];
 static int fake_command(tirtc_conn_t connection, uint32_t command, const void *data, uint32_t length)
 {
     assert(connection && data && length);
+    if (command == 0x18001U) {
+        assert(length == sizeof(visit_wire));
+        memcpy(visit_wire, data, length);
+        return (int)length;
+    }
     if (command == XIAOTAI_AI_COMMAND) {
         ++ai_commands_sent;
         const size_t n = length < sizeof(last_ai_command) - 1 ? length : sizeof(last_ai_command) - 1;
@@ -362,6 +368,17 @@ static void test_media_during_slow_http(void)
     desktop_tirtc_poll(rtc, &session, 3);
     desktop_tirtc_poll(rtc, &session, 4);
     assert(session.core.runtime.state == XIAOTAI_STATE_CALL_ACTIVE);
+    uint32_t gen = session.core.runtime.generation;
+    uint32_t tick = (uint32_t)SDL_GetTicks();
+    uint8_t incoming[14] = {0};
+    uint8_t packet[14] = "XAM1test012345";
+    assert(desktop_tirtc_visit(rtc, gen, packet, incoming, tick + 0));
+    assert(!memcmp(packet, visit_wire, 14));
+    sdk_command(handle, 0x18001U, packet, 14);
+    assert(!desktop_tirtc_visit(rtc, gen, packet, incoming, tick + 1));
+    assert(!memcmp(packet, incoming, 14));
+    assert(!desktop_tirtc_visit(rtc, gen + 1, packet, incoming, tick + 300) && !incoming[0]);
+    assert(desktop_tirtc_visit(rtc, gen, packet, incoming, tick + 1200) && !incoming[0]);
     offer.room_id = "another-room";
     xiaotai_device_core_signal(&session.core, &offer, 5);
     const Uint64 busy_deadline = SDL_GetTicks() + 500;
@@ -474,6 +491,17 @@ static void test_ai_voice_session_and_drain(void)
     assert(strcmp(session.ai.view.caption, "你好，今天天气真不错！") == 0 &&
            session.ai.view.emotion_tag_present);
 
+    int16_t waveform[320];
+    for (int i = 0; i < 320; ++i) waveform[i] = (i & 1) ? 12000 : -12000;
+    uint32_t dots = 0;
+    assert(play_pcm(rtc, waveform, sizeof(waveform)));
+    get_ai_stats(rtc, NULL, NULL, &dots);
+    assert(dots != 0);
+    memset(waveform, 0, sizeof(waveform));
+    assert(play_pcm(rtc, waveform, sizeof(waveform)));
+    get_ai_stats(rtc, NULL, NULL, &dots);
+    assert(dots == 0);
+    SDL_ClearAudioStream(rtc->output);
     /* Inject 2 valid 20ms Opus downlink packets (decoded via real libopus) + remote end_session -> verify drain. */
     uint8_t opus_pkt[3] = {0x08, 0x00, 0x00};
     for (unsigned f = 0; f < 2U; ++f) {
