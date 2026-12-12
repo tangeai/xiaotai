@@ -1660,8 +1660,17 @@ static bool draw_app(ui_state_t *ui, SDL_Renderer *renderer, SDL_Texture *textur
             desktop_text_draw(text,entry,12,113-row*14,296,14,10,row ? COL_MUTED : COL_WHITE,255,
                               DESKTOP_TEXT_ALIGN_LEFT,false,false,false);
         }
-        desktop_text_draw(text,*c->reply ? c->reply : "输入设备指令或点帮助，滚轮查看历史日志",12,129,296,46,11,
-                          COL_WHITE,255,DESKTOP_TEXT_ALIGN_LEFT,false,true,false);
+        /* Lay out the three reply lines explicitly. CoreText and GDI have different leading. */
+        char reply[sizeof(c->reply)];
+        SDL_strlcpy(reply,*c->reply ? c->reply : "输入设备指令或点帮助，滚轮查看历史日志",sizeof(reply));
+        char *line=reply;
+        for (int row=0;row<3 && line;row++) {
+            char *next=strchr(line,'\n');
+            if (next) *next++=0;
+            desktop_text_draw(text,line,12,129+row*15,296,15,11,COL_WHITE,255,
+                              DESKTOP_TEXT_ALIGN_LEFT,true,false,false);
+            line=next;
+        }
         draw_s3_button(ui,gfx,text,11,177,65,22,6,"帮助",11,COL_BTN,COL_CYAN,0,0,ACT_DEBUG_HELP,true);
         draw_s3_button(ui,gfx,text,81,177,65,22,6,"状态",11,COL_BTN,COL_CYAN,0,0,ACT_DEBUG_STATUS,true);
         desktop_text_draw(text,"设备指令 · Enter 发送",151,177,157,22,11,COL_MUTED,255,
