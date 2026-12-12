@@ -1,6 +1,7 @@
 #include "desktop_devices.h"
 
 static const SDL_AudioSpec voice_format = {SDL_AUDIO_S16, 1, 8000};
+enum { AUDIO_POLL_INTERVAL_MS = 1000 };
 
 const char *desktop_device_status_name(desktop_device_status_t status)
 {
@@ -125,6 +126,7 @@ void desktop_devices_init(desktop_devices_t *devices)
     refresh_audio(devices, DESKTOP_MICROPHONE, false);
     refresh_audio(devices, DESKTOP_SPEAKER, false);
     refresh_camera(devices, false);
+    devices->next_audio_poll = SDL_GetTicks() + AUDIO_POLL_INTERVAL_MS;
 }
 
 void desktop_devices_event(desktop_devices_t *devices, const SDL_Event *event)
@@ -187,6 +189,14 @@ void desktop_devices_toggle(desktop_devices_t *devices, desktop_device_kind_t ki
 
 void desktop_devices_update(desktop_devices_t *devices)
 {
+    const Uint64 now = SDL_GetTicks();
+    if (now >= devices->next_audio_poll) {
+        const bool permission_changed = devices->requested[DESKTOP_MICROPHONE] &&
+            devices->info[DESKTOP_MICROPHONE].status == DESKTOP_DEVICE_PENDING;
+        refresh_audio(devices, DESKTOP_MICROPHONE, permission_changed);
+        refresh_audio(devices, DESKTOP_SPEAKER, false);
+        devices->next_audio_poll = now + AUDIO_POLL_INTERVAL_MS;
+    }
     if (devices->capture) {
         Sint16 samples[320];
         const int bytes = SDL_GetAudioStreamData(devices->capture, samples, sizeof(samples));
