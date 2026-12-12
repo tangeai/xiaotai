@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 from contextlib import nullcontext
 import os
+import platform
 from pathlib import Path
 import shlex
 import subprocess
@@ -69,7 +70,9 @@ def parse_args() -> argparse.Namespace:
     action.add_argument("--list-boards", action="store_true", help="list registered boards")
     action.add_argument("--validate", action="store_true", help="validate manifests")
     action.add_argument("--board", metavar="ID", help="build one registered board")
-    action.add_argument("--all", action="store_true", help="build every registered board")
+    action.add_argument("--all", action="store_true", help="build every registered firmware board")
+    parser.add_argument("--host", choices=("macos-arm64", "windows-x64"),
+                        help="desktop host; defaults to the current system")
     parser.add_argument("--variant", help="build variant; defaults to the manifest default")
     parser.add_argument("--dry-run", action="store_true", help="print the selected command only")
     parser.add_argument(
@@ -85,14 +88,18 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def print_build(root: Path, board, variant: str) -> tuple[list[str], Path]:
-    command, cwd = build_command(root, board, variant)
+def print_selection(root: Path, board, variant: str, cwd: Path) -> None:
     variant_data = next(item for item in board.data["variants"] if item["name"] == variant)
     print(f"board: {board.id}")
     print(f"variant: {variant}")
     print(f"interaction: {variant_data['interaction_profile']}")
     print(f"layout: {variant_data['layout_profile']}")
     print(f"project: {cwd.relative_to(root)}")
+
+
+def print_build(root: Path, board, variant: str) -> tuple[list[str], Path]:
+    command, cwd = build_command(root, board, variant)
+    print_selection(root, board, variant, cwd)
     print(f"command: {shlex.join(command)}")
     return command, cwd
 
@@ -117,11 +124,36 @@ def main() -> int:
             print(f"validated {len(boards)} board manifests")
             return 0
 
-        selected = boards if args.all else [find_board(boards, args.board)]
+        selected = ([board for board in boards if not board.is_desktop]
+                    if args.all else [find_board(boards, args.board)])
         if args.all and args.variant:
             raise ManifestError("--variant can only be used with --board")
-        if args.release and args.dry_run:
+        desktop = not args.all and selected[0].data["platform"] == "desktop"
+        if args.host and not desktop:
+            raise ManifestError("--host can only be used with a desktop board")
+        if args.release and args.dry_run and not desktop:
             raise ManifestError("--release cannot be combined with --dry-run")
+        if desktop:
+            board = selected[0]
+            native = {
+                ("Darwin", "arm64"): "macos-arm64",
+                ("Windows", "amd64"): "windows-x64",
+                ("Windows", "x86_64"): "windows-x64",
+                ("MINGW64_NT", "x86_64"): "windows-x64",
+            }.get((platform.system().split("-")[0], platform.machine().lower()))
+            host = args.host or native
+            if not host or (not args.dry_run and host != native):
+                raise ManifestError("desktop builds require a matching macOS ARM64 or Windows x64 host")
+            variant = args.variant or board.default_variant()
+            commands, cwd = build_command(root, board, variant, host=host, release=args.release)
+            print_selection(root, board, variant, cwd)
+            for command in commands:
+                print(f"command: {shlex.join(command)}", flush=True)
+                if not args.dry_run:
+                    result = subprocess.run(command, cwd=cwd, check=False)
+                    if result.returncode:
+                        return result.returncode
+            return 0
 
         failures: list[tuple[str, int]] = []
         for index, board in enumerate(selected):

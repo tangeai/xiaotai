@@ -298,7 +298,7 @@ def main() -> int:
         parser.error('--variant requires --board')
 
     root = Path(__file__).resolve().parents[1]
-    boards = load_boards(root)
+    boards = [board for board in load_boards(root) if not board.is_desktop]
     selected = [find_board(boards, args.board)] if args.board else boards
     try:
         if args.output:

@@ -81,6 +81,8 @@ class FirmwareVersionTests(unittest.TestCase):
 
     def test_boards_select_the_expected_product_version(self):
         for board in build.load_boards(REPO_ROOT):
+            if board.is_desktop:
+                continue
             with self.subTest(board=board.id):
                 expected = "2.1.6"
                 self.assertEqual(str(read_board_version(REPO_ROOT, board.id)), expected)
@@ -88,7 +90,7 @@ class FirmwareVersionTests(unittest.TestCase):
     def dispatch(self, *, release=False, dry_run=False, return_code=0):
         args = SimpleNamespace(list_boards=False, validate=False, all=False,
                                board="lckfb-esp32s3", variant=None,
-                               release=release, dry_run=dry_run, keep_going=False)
+                               release=release, dry_run=dry_run, keep_going=False, host=None)
         board = SimpleNamespace(id=args.board, data={"platform": "esp-idf"},
                                 default_variant=lambda: "default")
         events = []
