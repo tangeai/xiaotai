@@ -886,10 +886,14 @@ require("xiaotai_ui_show_wechat_qr();" in app_source and
         "xiaotai_wx_qr_bits" in ui_assets_source and
         'centered_cjk_text(frame, 191, "微信扫码添加联系人"' in ui_source,
         "missing fixed mini-program QR fallback for empty quick-call contacts")
+menu_source = (REPO_ROOT / "product/include/xiaotai_ui_menu.h").read_text()
+menu_titles = re.findall(r'XT_(?!PLAY)([A-Z]+),"([^"]+)"', menu_source)
 require('mixed_text(frame, 12, 8, "小钛"' in ui_source and
         'page_frame("功能菜单")' in ui_source and
-        '"AI 聊天", "通讯录", "多人对讲", "设备设置"' in ui_source and
-        '"运行状态", "调试信息"' in ui_source and
+        'xt_menu_at(i, false)' in ui_source and 'b->title' in ui_source and
+        menu_titles == [("AI", "AI 聊天"), ("CONTACTS", "通讯录"),
+                        ("ROOM", "多人对讲"), ("SETTINGS", "设备设置"),
+                        ("DIAG", "运行状态"), ("DEBUG", "调试信息")] and
         'page_frame("设备设置")' in ui_source and
         'page_frame("网络信息")' in ui_source and
         '"XIAOTAI"' not in ui_source and
