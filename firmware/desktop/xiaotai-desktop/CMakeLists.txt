@@ -27,10 +27,10 @@ set(XIAOTAI_DESKTOP_SCRIPT_COMPILER "" CACHE FILEPATH "Optional host-native desk
 
 add_executable(xiaotai-desktop MACOSX_BUNDLE
     main.c
-    desktop_font.c
-    "${beken_assets}/xiaotai_ui_assets.c"
+    desktop_gfx.c
     "${desktop}/src/desktop_devices.c"
     "${desktop}/src/desktop_preferences.c"
+    "${desktop}/src/desktop_ui_logic.c"
     "${product}/src/xiaotai_lua_app.c"
     "${product}/src/xiaotai_script_host.c"
     "${product}/src/xiaotai_script_engine.c"
@@ -39,7 +39,8 @@ add_executable(xiaotai-desktop MACOSX_BUNDLE
 target_compile_features(xiaotai-desktop PRIVATE c_std_11)
 target_compile_definitions(xiaotai-desktop PRIVATE XIAOTAI_SCRIPT_LUA_ONLY LUAI_MAXCCALLS=24)
 target_include_directories(xiaotai-desktop PRIVATE
-    "${desktop}/include" "${product}/include" "${product}/third_party/lua" "${beken_assets}")
+    "${desktop}/include" "${product}/include" "${product}/third_party/lua"
+    "${product}/assets/icons/wechat_call")
 target_link_libraries(xiaotai-desktop PRIVATE SDL3::SDL3 m)
 if(XIAOTAI_DESKTOP_THING_CONNECT)
     find_package(CURL 7.85 REQUIRED)
@@ -84,12 +85,18 @@ if(XIAOTAI_DESKTOP_THING_CONNECT)
     endif()
 endif()
 if(APPLE)
-    target_sources(xiaotai-desktop PRIVATE "${desktop}/src/macos_permissions.m")
-    target_link_libraries(xiaotai-desktop PRIVATE "-framework AVFoundation" "-framework Foundation")
+    target_sources(xiaotai-desktop PRIVATE
+        "${desktop}/src/macos_permissions.m"
+        "${desktop}/src/desktop_text_macos.m")
+    target_link_libraries(xiaotai-desktop PRIVATE
+        "-framework AVFoundation" "-framework Foundation"
+        "-framework CoreText" "-framework CoreGraphics")
     set_target_properties(xiaotai-desktop PROPERTIES
         MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/Info.plist.in")
     set(desktop_host macos-arm64)
 else()
+    target_sources(xiaotai-desktop PRIVATE "${desktop}/src/desktop_text_win32.c")
+    target_link_libraries(xiaotai-desktop PRIVATE gdi32)
     set(desktop_host windows-x64)
 endif()
 
@@ -180,8 +187,6 @@ else()
 endif()
 install(FILES "${repo}/LICENSE" DESTINATION licenses RENAME XiaoTai.txt)
 install(FILES "${product}/third_party/lua/LICENSE" DESTINATION licenses RENAME Lua.txt)
-install(FILES "${beken_assets}/OFL-1.1.txt" DESTINATION licenses RENAME NotoSansSC-OFL.txt)
-install(FILES "${product}/assets/fonts/noto-sans-sc/NOTICE.txt" DESTINATION licenses RENAME NotoSansSC-NOTICE.txt)
 if(XIAOTAI_DESKTOP_THING_CONNECT)
     get_filename_component(opus_real "${opus_library}" REALPATH)
     get_filename_component(opus_prefix "${opus_real}/../.." ABSOLUTE)
@@ -252,6 +257,7 @@ else()
             RUNTIME DESTINATION ".")
     endif()
 endif()
+set(XIAOTAI_DESKTOP_VERSION_SUFFIX "" CACHE STRING "Optional package filename version suffix")
 set(CPACK_GENERATOR ZIP)
-set(CPACK_PACKAGE_FILE_NAME "XiaoTai-Desktop-v${PROJECT_VERSION}-${desktop_host}")
+set(CPACK_PACKAGE_FILE_NAME "XiaoTai-Desktop-v${PROJECT_VERSION}${XIAOTAI_DESKTOP_VERSION_SUFFIX}-${desktop_host}")
 include(CPack)

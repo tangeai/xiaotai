@@ -13,8 +13,10 @@ enum {
     DESKTOP_MIC_SENS_MIN = 1,
     DESKTOP_MIC_SENS_MAX = 5,
     DESKTOP_MIC_SENS_DEFAULT = 4,
-    DESKTOP_SLEEP_COUNT = 4,
+    DESKTOP_SLEEP_COUNT = 5,
     DESKTOP_SLEEP_DEFAULT = 1,
+    DESKTOP_EMOJI_COUNT = 21,
+    DESKTOP_EMOJI_DEFAULT = 0,
     DESKTOP_ENDPOINT_MAX = 256,
 };
 
@@ -31,6 +33,7 @@ typedef struct {
     bool mic_muted;
     uint8_t auto_sleep_index;
     bool response_tone;
+    uint8_t emoji_index;
     char endpoint[DESKTOP_ENDPOINT_MAX];
 } desktop_preferences_t;
 

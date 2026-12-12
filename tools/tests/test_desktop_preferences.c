@@ -91,7 +91,8 @@ int main(void)
     desktop_preferences_defaults(&prefs);
     assert(prefs.volume == 7 && prefs.mic_sensitivity == 4 &&
            !prefs.speaker_muted && !prefs.mic_muted &&
-           prefs.auto_sleep_index == 1 && prefs.response_tone &&
+           prefs.auto_sleep_index == 1 && !prefs.response_tone &&
+           prefs.emoji_index == 0 &&
            strcmp(prefs.endpoint, DESKTOP_DEFAULT_ENDPOINT) == 0);
 
     for (int i = 0; i < 20; ++i) desktop_preferences_step_volume(&prefs, 1);
@@ -115,8 +116,9 @@ int main(void)
     store.current.mic_sensitivity = 2;
     store.current.speaker_muted = true;
     store.current.mic_muted = true;
-    store.current.auto_sleep_index = 3;
-    store.current.response_tone = false;
+    store.current.auto_sleep_index = 4;
+    store.current.response_tone = true;
+    store.current.emoji_index = 12;
     assert(desktop_preferences_set_endpoint(&store.current, "https://ep.test.local"));
     assert(desktop_preferences_store_save(&store));
     assert(store.save_status == DESKTOP_PREF_SAVE_SAVED);
@@ -125,7 +127,8 @@ int main(void)
     desktop_preferences_store_open(&store, ".");
     assert(store.current.volume == 9 && store.current.mic_sensitivity == 2 &&
            store.current.speaker_muted && store.current.mic_muted &&
-           store.current.auto_sleep_index == 3 && !store.current.response_tone &&
+           store.current.auto_sleep_index == 4 && store.current.response_tone &&
+           store.current.emoji_index == 12 &&
            strcmp(store.current.endpoint, "https://ep.test.local") == 0);
 
     char *saved_path = store.path;

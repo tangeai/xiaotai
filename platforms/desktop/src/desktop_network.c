@@ -165,8 +165,9 @@ static int run_network(void *context)
             }
             call_generation = session.core.runtime.generation;
             offer_generation = session.core.runtime.pending_generation;
-            reconnect = !stopping && !network_stopping(network);
-            if (reconnect) failed(network, session.error, true, false);
+            const bool storage_blocked = !opened && session.error == DESKTOP_BINDING_STORAGE;
+            reconnect = !stopping && !network_stopping(network) && !storage_blocked;
+            if (reconnect || storage_blocked) failed(network, session.error, reconnect, false);
             desktop_thing_session_close(&session, (uint32_t)SDL_GetTicks());
             reconnect = reconnect && wait_for_retry(network, retry_delay);
             if (retry_delay < 16000) retry_delay *= 2;

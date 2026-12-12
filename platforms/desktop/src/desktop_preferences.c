@@ -16,7 +16,8 @@ void desktop_preferences_defaults(desktop_preferences_t *prefs)
     prefs->speaker_muted = false;
     prefs->mic_muted = false;
     prefs->auto_sleep_index = DESKTOP_SLEEP_DEFAULT;
-    prefs->response_tone = true;
+    prefs->response_tone = false; /* false=女声, true=男声 (matches starter_product.c acknowledgement_male) */
+    prefs->emoji_index = DESKTOP_EMOJI_DEFAULT;
     SDL_strlcpy(prefs->endpoint, DESKTOP_DEFAULT_ENDPOINT, sizeof(prefs->endpoint));
 }
 
@@ -39,6 +40,7 @@ bool desktop_preferences_valid(const desktop_preferences_t *prefs)
            prefs->mic_sensitivity >= DESKTOP_MIC_SENS_MIN &&
            prefs->mic_sensitivity <= DESKTOP_MIC_SENS_MAX &&
            prefs->auto_sleep_index < DESKTOP_SLEEP_COUNT &&
+           prefs->emoji_index < DESKTOP_EMOJI_COUNT &&
            desktop_preferences_endpoint_valid(prefs->endpoint);
 }
 
@@ -104,6 +106,8 @@ static bool decode_preferences(const char *text, desktop_preferences_t *out)
             } else if (strcmp(key, "response_tone") == 0) {
                 if (!parse_bool_01(val, &candidate.response_tone)) return false;
                 saw_tone = true;
+            } else if (strcmp(key, "emoji_index") == 0) {
+                if (!parse_u8_range(val, 0, DESKTOP_EMOJI_COUNT - 1, &candidate.emoji_index)) return false;
             } else if (strcmp(key, "endpoint") == 0) {
                 if (!desktop_preferences_endpoint_valid(val)) return false;
                 SDL_strlcpy(candidate.endpoint, val, sizeof(candidate.endpoint));
@@ -179,7 +183,7 @@ bool desktop_preferences_store_save(desktop_preferences_store_t *store)
     const int n = SDL_snprintf(
         buffer, sizeof(buffer),
         "version=%u\nvolume=%u\nmic_sensitivity=%u\nspeaker_muted=%u\n"
-        "mic_muted=%u\nauto_sleep_index=%u\nresponse_tone=%u\nendpoint=%s\n",
+        "mic_muted=%u\nauto_sleep_index=%u\nresponse_tone=%u\nemoji_index=%u\nendpoint=%s\n",
         DESKTOP_PREFS_VERSION,
         (unsigned)store->current.volume,
         (unsigned)store->current.mic_sensitivity,
@@ -187,6 +191,7 @@ bool desktop_preferences_store_save(desktop_preferences_store_t *store)
         store->current.mic_muted ? 1U : 0U,
         (unsigned)store->current.auto_sleep_index,
         store->current.response_tone ? 1U : 0U,
+        (unsigned)store->current.emoji_index,
         store->current.endpoint);
     if (n <= 0 || (size_t)n >= sizeof(buffer)) {
         store->save_status = DESKTOP_PREF_SAVE_FAILED;
@@ -271,7 +276,7 @@ bool desktop_preferences_set_endpoint(desktop_preferences_t *prefs, const char *
 const char *desktop_preferences_sleep_label(uint8_t index)
 {
     static const char *const labels[DESKTOP_SLEEP_COUNT] = {
-        "关闭", "1 分钟", "5 分钟", "10 分钟",
+        "1 分钟", "5 分钟", "10 分钟", "30 分钟", "永不",
     };
     return index < DESKTOP_SLEEP_COUNT ? labels[index] : labels[DESKTOP_SLEEP_DEFAULT];
 }

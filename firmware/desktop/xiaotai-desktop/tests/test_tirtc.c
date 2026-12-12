@@ -355,33 +355,111 @@ static void test_ai_voice_session_and_drain(void)
     desktop_tirtc_poll(rtc, &session, 40);
     assert(session.core.runtime.state == XIAOTAI_STATE_AI_ACTIVE && rtc->ai_uplink_enabled);
 
-    /* Inject 16 kHz PCM uplink and verify 320-byte A-law frame transmitted on stream 1. */
-    int16_t up_pcm[DESKTOP_AI_AUDIO_FRAME_SAMPLES] = {1000, -1000};
-    assert(SDL_PutAudioStreamData(rtc->input, up_pcm, sizeof(up_pcm)));
-    desktop_tirtc_poll(rtc, &session, 60);
-    assert(transmissions == 1 && rtc->ai_tx_frames == 1);
+    /* Round 1: Inject 3 fixed 16 kHz PCM uplink frames and verify 320-byte A-law frames on stream 1. */
+    int16_t up_pcm[DESKTOP_AI_AUDIO_FRAME_SAMPLES];
+    for (unsigned i = 0; i < DESKTOP_AI_AUDIO_FRAME_SAMPLES; ++i)
+        up_pcm[i] = (int16_t)((i % 16U < 8U) ? 2400 : -2400);
+    for (unsigned f = 0; f < 3U; ++f) {
+        assert(SDL_PutAudioStreamData(rtc->input, up_pcm, sizeof(up_pcm)));
+        desktop_tirtc_poll(rtc, &session, 60U + f * 20U);
+    }
+    assert(transmissions == 3 && rtc->ai_tx_frames == 3);
 
-    /* Inject valid 20ms Opus silence packet (TOC=0x08 + 2 zero bytes) and end_session -> verify drain & decode. */
+    /* Inject partial + final caption with Chinese text & emotion tag ("开心" -> "happy"). */
+    static const char cap_partial[] =
+        "{\"jsonrpc\":\"2.0\",\"method\":\"caption\",\"params\":"
+        "{\"caption_type\":1,\"utterance_id\":\"u1\",\"text\":\"你好\",\"is_final\":false,\"emotion\":\"开心\"}}";
+    static const char cap_final[] =
+        "{\"jsonrpc\":\"2.0\",\"method\":\"caption\",\"params\":"
+        "{\"caption_type\":1,\"utterance_id\":\"u1\",\"text\":\"你好，今天天气真不错！\",\"is_final\":true,\"emotion\":\"开心\"}}";
+    sdk_command(handle, XIAOTAI_AI_COMMAND, cap_partial, sizeof(cap_partial) - 1);
+    desktop_tirtc_poll(rtc, &session, 110);
+    assert(strstr(session.ai.view.caption, "你好") != NULL &&
+           strcmp(session.ai.view.emotion, "happy") == 0 &&
+           session.ai.view.emotion_tag_present);
+    sdk_command(handle, XIAOTAI_AI_COMMAND, cap_final, sizeof(cap_final) - 1);
+    desktop_tirtc_poll(rtc, &session, 130);
+    assert(strcmp(session.ai.view.caption, "你好，今天天气真不错！") == 0 &&
+           session.ai.view.emotion_tag_present);
+
+    /* Inject 2 valid 20ms Opus downlink packets (decoded via real libopus) + remote end_session -> verify drain. */
     uint8_t opus_pkt[3] = {0x08, 0x00, 0x00};
-    const TIRTCFRAMEINFO down_frame = {
-        .stream_id = 1, .media = TIRTC_AUDIO_OPUS, .flags = TIRTC_AUDIOSAMPLE_16K16B1C,
-        .ts = 100, .length = sizeof(opus_pkt),
-    };
-    sdk_audio(handle, &down_frame, opus_pkt);
+    for (unsigned f = 0; f < 2U; ++f) {
+        const TIRTCFRAMEINFO down_frame = {
+            .stream_id = 1, .media = TIRTC_AUDIO_OPUS, .flags = TIRTC_AUDIOSAMPLE_16K16B1C,
+            .ts = 100U + f * 20U, .length = sizeof(opus_pkt),
+        };
+        sdk_audio(handle, &down_frame, opus_pkt);
+    }
     static const char end_json[] = "{\"jsonrpc\":\"2.0\",\"method\":\"end_session\"}";
     sdk_command(handle, XIAOTAI_AI_COMMAND, end_json, sizeof(end_json) - 1);
-    desktop_tirtc_poll(rtc, &session, 100);
-    assert(!rtc->ai_uplink_enabled && session.ai.end_drain.pending && rtc->ai_played_frames == 1);
-    /* Consume decoded PCM from output stream to simulate speaker drain. */
+    desktop_tirtc_poll(rtc, &session, 160);
+    assert(!rtc->ai_uplink_enabled && session.ai.end_drain.pending && rtc->ai_played_frames == 2);
+    const uint32_t r1_tx = rtc->ai_tx_frames, r1_rx = rtc->ai_played_frames;
+    /* Verify decoded PCM actually landed in SDL playback stream, then drain speaker. */
+    assert(SDL_GetAudioStreamAvailable(rtc->output) >= (int)(DESKTOP_AI_AUDIO_FRAME_SAMPLES * sizeof(int16_t) * 2U));
     SDL_ClearAudioStream(rtc->output);
-    /* Before 1500 ms arrival grace: still open. At 1600 ms: disconnects and finishes cleanly. */
-    xiaotai_device_ai_tick(&session.ai, 1500);
+    /* Before 1500 ms arrival grace: still open. Past 1500 ms: disconnects and releases all resources. */
+    xiaotai_device_ai_tick(&session.ai, 1560);
     assert(session.core.runtime.owner == XIAOTAI_OWNER_AI);
-    xiaotai_device_ai_tick(&session.ai, 1650);
-    desktop_tirtc_poll(rtc, &session, 1660);
-    assert(session.core.runtime.owner == XIAOTAI_OWNER_NONE && !rtc->input && !rtc->output && !rtc->opus);
+    xiaotai_device_ai_tick(&session.ai, 1720);
+    desktop_tirtc_poll(rtc, &session, 1730);
+    assert(session.core.runtime.owner == XIAOTAI_OWNER_NONE &&
+           session.ai.last_end_reason == XIAOTAI_AI_END_REMOTE_NORMAL &&
+           !rtc->input && !rtc->output && !rtc->opus && !rtc->connection);
 
-    desktop_thing_session_close(&session, 1700);
+    /* Round 2: Re-enter fresh AI session, verify 2x A-law TX, untagged caption, Opus RX, and local stop release. */
+    connect_scope = NULL;
+    assert(desktop_thing_session_ai_start(&session, 1800) == XIAOTAI_AI_REJECT_NONE);
+    const Uint64 deadline2 = SDL_GetTicks() + 1000;
+    while (!connect_scope && SDL_GetTicks() < deadline2) {
+        desktop_thing_session_poll(&session, 1810, 120);
+        SDL_Delay(1);
+    }
+    assert(whip_connects == 2 && connect_scope);
+    tirtc_conn_t handle2 = (tirtc_conn_t)(uintptr_t)3;
+    sdk_connected(0, handle2, connect_scope);
+    desktop_tirtc_poll(rtc, &session, 1820);
+    assert(ai_commands_sent == 2 && !rtc->ai_uplink_enabled);
+    SDL_snprintf(accept_json, sizeof(accept_json),
+        "{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"session_id\":\"ai-2\","
+        "\"input_audio\":{\"codec\":\"alaw\",\"sample_rate\":16000,\"channels\":1},"
+        "\"output_audio\":{\"codec\":\"opus\",\"sample_rate\":16000,\"channels\":1}}}",
+        session.ai.request_id);
+    sdk_command(handle2, XIAOTAI_AI_COMMAND | RESPONSE_BIT, accept_json, (uint32_t)strlen(accept_json));
+    desktop_tirtc_poll(rtc, &session, 1840);
+    assert(session.core.runtime.state == XIAOTAI_STATE_AI_ACTIVE && rtc->ai_uplink_enabled);
+
+    for (unsigned f = 0; f < 2U; ++f) {
+        assert(SDL_PutAudioStreamData(rtc->input, up_pcm, sizeof(up_pcm)));
+        desktop_tirtc_poll(rtc, &session, 1860U + f * 20U);
+    }
+    assert(transmissions == 5 && rtc->ai_tx_frames == 2);
+
+    static const char cap_r2[] =
+        "{\"jsonrpc\":\"2.0\",\"method\":\"caption\",\"params\":"
+        "{\"caption_type\":1,\"utterance_id\":\"u2\",\"text\":\"第二轮回复正常。\",\"is_final\":true}}";
+    sdk_command(handle2, XIAOTAI_AI_COMMAND, cap_r2, sizeof(cap_r2) - 1);
+    const TIRTCFRAMEINFO down_r2 = {
+        .stream_id = 1, .media = TIRTC_AUDIO_OPUS, .flags = TIRTC_AUDIOSAMPLE_16K16B1C,
+        .ts = 200, .length = sizeof(opus_pkt),
+    };
+    sdk_audio(handle2, &down_r2, opus_pkt);
+    desktop_tirtc_poll(rtc, &session, 1920);
+    assert(strcmp(session.ai.view.caption, "第二轮回复正常。") == 0 &&
+           !session.ai.view.emotion_tag_present && rtc->ai_played_frames == 1);
+    const uint32_t r2_tx = rtc->ai_tx_frames, r2_rx = rtc->ai_played_frames;
+
+    /* User local stop -> immediate teardown & resource release (zero leaked streams/decoder). */
+    desktop_thing_session_ai_stop(&session, session.core.runtime.generation, 1950);
+    desktop_tirtc_poll(rtc, &session, 1960);
+    assert(session.core.runtime.owner == XIAOTAI_OWNER_NONE &&
+           session.ai.last_end_reason == XIAOTAI_AI_END_LOCAL &&
+           !rtc->input && !rtc->output && !rtc->opus && !rtc->connection);
+    SDL_Log("AI 2-round replay PASS: round1(tx=%u rx=%u end=remote_normal released=1) round2(tx=%u rx=%u end=local released=1)",
+            (unsigned)r1_tx, (unsigned)r1_rx, (unsigned)r2_tx, (unsigned)r2_rx);
+
+    desktop_thing_session_close(&session, 2000);
     close_library_session(rtc);
     SDL_WaitThread(stop_notifier, NULL);
     desktop_tirtc_destroy(rtc);
