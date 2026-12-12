@@ -5,12 +5,24 @@
 #include <cJSON.h>
 #include <openssl/evp.h>
 #include <stdatomic.h>
+
+/* This vendor header keys its MSVC typedefs and __pragma off WIN32.
+ * MinGW needs its GCC packing branch while the DLL retains its x64 ABI. */
+#if defined(__MINGW32__)
+#pragma push_macro("WIN32")
+#undef WIN32
+#endif
 #include <tirtc/tiRTC.h>
+#if defined(__MINGW32__)
+#pragma pop_macro("WIN32")
+#endif
 
 #include "xiaotai_media_contract.h"
 #include "xiaotai_media_policy.h"
 
 enum { SESSION_EVENTS = 16, AUDIO_SAMPLES = DESKTOP_CALL_AUDIO_SAMPLES, ACCEPT_COMMAND = 0x2000, HANGUP_COMMAND = 0x2001 };
+_Static_assert(sizeof(TIRTCFRAMEINFO) == 12 && _Alignof(TIRTCFRAMEINFO) == 1,
+               "TiRTC Nano frame header ABI");
 
 typedef enum {
     SDK_STARTED, SDK_STOPPED, SDK_CONNECTED, SDK_UNEXPECTED_INBOUND,
