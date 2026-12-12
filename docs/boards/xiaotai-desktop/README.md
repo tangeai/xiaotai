@@ -48,6 +48,15 @@ python tools/build.py --board xiaotai-desktop --host windows-x64
 ./firmware/desktop/xiaotai-desktop/build/windows-x64-debug/xiaotai-desktop.exe
 ```
 
+本机应用候选包使用桌面独立目录。将下例的 `macos-arm64` 换成 `windows-x64` 即可在 Windows 打包。
+
+```sh
+python3 tools/build.py --board xiaotai-desktop --host macos-arm64 --release
+cpack --config firmware/desktop/xiaotai-desktop/build/macos-arm64-release/CPackConfig.cmake -B output/validation/desktop-0.1.0-candidate/xiaotai-desktop
+```
+
+ZIP 包含 SDL 运行库与许可证。macOS 候选包使用本地临时签名，公开分发签名、公证及 Windows Authenticode 待完成。
+
 ## 测试
 
 用 `ctest --test-dir firmware/desktop/xiaotai-desktop/build/<host>-debug --output-on-failure` 验证程序经共享 Lua 宿主更新配色和投喂进度，并提交 RGB565 画面。该测试使用隐藏的软件渲染窗口。

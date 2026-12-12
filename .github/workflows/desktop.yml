@@ -10,6 +10,7 @@ on:
       - 'product/**'
       - 'tools/build.py'
       - 'tools/firmware/board_registry.py'
+      - 'tools/firmware/firmware_version.py'
   pull_request:
   workflow_dispatch:
 
@@ -25,6 +26,12 @@ jobs:
       - run: brew install ninja sdl3
       - run: python3 tools/build.py --board xiaotai-desktop --host macos-arm64
       - run: ctest --test-dir firmware/desktop/xiaotai-desktop/build/macos-arm64-debug --output-on-failure
+      - name: Smoke test the bundled app
+        run: |
+          cpack --config firmware/desktop/xiaotai-desktop/build/macos-arm64-debug/CPackConfig.cmake -B .local/desktop-package
+          cd .local/desktop-package
+          cmake -E tar xf XiaoTai-Desktop-*.zip
+          XiaoTai-Desktop-*/xiaotai-desktop.app/Contents/MacOS/xiaotai-desktop --smoke-test
   windows-x64:
     runs-on: windows-2025
     timeout-minutes: 15
@@ -43,3 +50,10 @@ jobs:
         run: |
           python tools/build.py --board xiaotai-desktop --host windows-x64
           ctest --test-dir firmware/desktop/xiaotai-desktop/build/windows-x64-debug --output-on-failure
+      - name: Smoke test the packaged executable
+        shell: msys2 {0}
+        run: |
+          cpack --config firmware/desktop/xiaotai-desktop/build/windows-x64-debug/CPackConfig.cmake -B .local/desktop-package
+          cd .local/desktop-package
+          cmake -E tar xf XiaoTai-Desktop-*.zip
+          PATH=/c/Windows/System32 XiaoTai-Desktop-*/xiaotai-desktop.exe --smoke-test
