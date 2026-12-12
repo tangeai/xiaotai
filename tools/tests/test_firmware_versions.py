@@ -126,7 +126,7 @@ class FirmwareVersionTests(unittest.TestCase):
             driver.chmod(0o755)
             args = SimpleNamespace(list_boards=False, validate=False, all=False,
                                    board="m5stack-cores3-lite", variant=None,
-                                   release=False, dry_run=False, keep_going=False)
+                                   release=False, dry_run=False, keep_going=False, host=None)
             board = SimpleNamespace(id=args.board, data={"platform": "esp-idf"},
                                     default_variant=lambda: "ili9342c")
             cmd = ["idf.py", "-DXIAOTAI_BOARD_VARIANT=ili9342c", "build"]
@@ -204,7 +204,7 @@ class FirmwareVersionTests(unittest.TestCase):
             (project / "CMakeLists.txt").write_text('set(PROJECT_VER "1.0.1")\n')
             args = SimpleNamespace(list_boards=False, validate=False, all=False,
                 board="lckfb-esp32s3", variant=None, release=True,
-                dry_run=False, keep_going=False)
+                dry_run=False, keep_going=False, host=None)
             board = SimpleNamespace(id=args.board, data={"platform": "esp-idf"},
                                     default_variant=lambda: "default")
             seen = []
