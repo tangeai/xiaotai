@@ -15,7 +15,7 @@
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSMicrophoneUsageDescription</key>
-    <string>XiaoTai accesses the microphone when you test audio input.</string>
+    <string>XiaoTai accesses the microphone for voice calls and when you test audio input.</string>
     <key>NSCameraUsageDescription</key>
     <string>XiaoTai accesses the camera when you test its availability.</string>
 </dict>

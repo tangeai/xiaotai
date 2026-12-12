@@ -64,10 +64,30 @@ static bool append_header(struct curl_slist **headers, const char *field, const 
     return entry != NULL;
 }
 
+static _Thread_local bool (*cancel_request)(void *);
+static _Thread_local void *cancel_context;
+
+void desktop_thing_http_cancel_with(bool (*cancelled)(void *), void *context)
+{
+    cancel_request = cancelled;
+    cancel_context = context;
+}
+
+static int progress(void *context, curl_off_t download_total, curl_off_t downloaded,
+                    curl_off_t upload_total, curl_off_t uploaded)
+{
+    (void)context;
+    (void)download_total;
+    (void)downloaded;
+    (void)upload_total;
+    (void)uploaded;
+    return cancel_request(cancel_context);
+}
+
 static bool request(const char *base, const char *path, const char *body,
                     struct curl_slist *headers, response_t *response)
 {
-    if (!base || strncmp(base, "https://", 8) != 0 || !base[8]) return false;
+    if ((cancel_request && cancel_request(cancel_context)) || !base || strncmp(base, "https://", 8) != 0 || !base[8]) return false;
     char url[768];
     const int length = snprintf(url, sizeof(url), "%.*s%s",
         (int)(strlen(base) - (base[strlen(base) - 1] == '/')), base, path);
@@ -82,6 +102,10 @@ static bool request(const char *base, const char *path, const char *body,
     curl_easy_setopt(client, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(client, CURLOPT_WRITEFUNCTION, receive_http);
     curl_easy_setopt(client, CURLOPT_WRITEDATA, response);
+    if (cancel_request) {
+        curl_easy_setopt(client, CURLOPT_XFERINFOFUNCTION, progress);
+        curl_easy_setopt(client, CURLOPT_NOPROGRESS, 0L);
+    }
     if (body) {
         curl_easy_setopt(client, CURLOPT_POSTFIELDS, body);
         curl_easy_setopt(client, CURLOPT_HTTPHEADER, headers);
@@ -90,7 +114,8 @@ static bool request(const char *base, const char *path, const char *body,
     long http_status = 0;
     curl_easy_getinfo(client, CURLINFO_RESPONSE_CODE, &http_status);
     curl_easy_cleanup(client);
-    return status == CURLE_OK && http_status == 200;
+    return status == CURLE_OK &&
+        (http_status == 200 || (http_status == 410 && strcmp(path, "/v1/device/token") == 0));
 }
 
 static bool secure_http_field(char *output, size_t capacity, const cJSON *json, const char *field)

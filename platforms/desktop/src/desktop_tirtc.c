@@ -4,7 +4,6 @@
 #include <SDL3/SDL.h>
 #include <cJSON.h>
 #include <openssl/evp.h>
-#include <stdatomic.h>
 
 /* This vendor header keys its MSVC typedefs and __pragma off WIN32.
  * MinGW needs its GCC packing branch while the DLL retains its x64 ABI. */
@@ -20,7 +19,7 @@
 #include "xiaotai_media_contract.h"
 #include "xiaotai_media_policy.h"
 
-enum { SESSION_EVENTS = 16, AUDIO_SAMPLES = DESKTOP_CALL_AUDIO_SAMPLES, ACCEPT_COMMAND = 0x2000, HANGUP_COMMAND = 0x2001 };
+enum { SESSION_EVENTS = 16, AUDIO_SAMPLES = DESKTOP_CALL_AUDIO_SAMPLES, ACCEPT_COMMAND = 0x2000, HANGUP_COMMAND = 0x2001, STOP_TIMEOUT_MS = 3000 };
 _Static_assert(sizeof(TIRTCFRAMEINFO) == 12 && _Alignof(TIRTCFRAMEINFO) == 1,
                "TiRTC Nano frame header ABI");
 
@@ -34,6 +33,7 @@ typedef struct {
     tirtc_conn_t connection;
     uint32_t generation;
     int error;
+    uintptr_t ticket;
 } sdk_event_t;
 
 struct desktop_tirtc {
@@ -56,13 +56,30 @@ struct desktop_tirtc {
     desktop_call_audio_queue_t downlink;
     tirtc_conn_t connection;
     uint32_t generation;
+    uintptr_t ticket, first_ticket;
     xiaotai_media_contract_t media;
     SDL_AudioStream *input, *output;
     unsigned sent_frames, played_frames;
-    bool initialized, starting, overflow;
+    bool initialized, starting, stopping, stopped, overflow, keep_library;
 };
 
-static _Atomic(desktop_tirtc_t *) active_sdk;
+/* Callbacks without user data belong to the single SDK instance. The
+ * process-wide gate also covers acquiring the instance pointer. */
+static SDL_SpinLock callback_gate;
+static desktop_tirtc_t *active_sdk;
+static bool sdk_reserved, sdk_quarantined;
+static uintptr_t last_ticket;
+
+static desktop_tirtc_t *begin_callback(void)
+{
+    SDL_LockSpinlock(&callback_gate);
+    return active_sdk;
+}
+
+static void end_callback(void)
+{
+    SDL_UnlockSpinlock(&callback_gate);
+}
 
 static bool verified_library(const char *path, const char *expected)
 {
@@ -94,19 +111,33 @@ static void enqueue_locked(desktop_tirtc_t *rtc, sdk_event_t event)
 
 static void enqueue(sdk_event_t event)
 {
-    desktop_tirtc_t *rtc = atomic_load(&active_sdk);
-    if (!rtc) return;
-    SDL_LockMutex(rtc->mutex);
-    enqueue_locked(rtc, event);
-    SDL_UnlockMutex(rtc->mutex);
+    desktop_tirtc_t *rtc = begin_callback();
+    if (rtc && !rtc->stopping) {
+        SDL_LockMutex(rtc->mutex);
+        enqueue_locked(rtc, event);
+        SDL_UnlockMutex(rtc->mutex);
+    }
+    end_callback();
 }
 
 static void sdk_event(int event, const void *data, int length)
 {
     (void)data;
     (void)length;
-    if (event == TIRTC_EVENT_SYS_STARTED) enqueue((sdk_event_t){.kind = SDK_STARTED});
-    if (event == TIRTC_EVENT_SYS_STOPPED) enqueue((sdk_event_t){.kind = SDK_STOPPED});
+    desktop_tirtc_t *rtc = begin_callback();
+    if (rtc && event == TIRTC_EVENT_SYS_STOPPED) {
+        rtc->stopped = true;
+        if (!rtc->stopping) {
+            SDL_LockMutex(rtc->mutex);
+            enqueue_locked(rtc, (sdk_event_t){.kind = SDK_STOPPED});
+            SDL_UnlockMutex(rtc->mutex);
+        }
+    } else if (rtc && !rtc->stopping && !rtc->stopped && event == TIRTC_EVENT_SYS_STARTED) {
+        SDL_LockMutex(rtc->mutex);
+        enqueue_locked(rtc, (sdk_event_t){.kind = SDK_STARTED});
+        SDL_UnlockMutex(rtc->mutex);
+    }
+    end_callback();
 }
 
 static void sdk_accepted(tirtc_conn_t connection)
@@ -116,64 +147,74 @@ static void sdk_accepted(tirtc_conn_t connection)
 
 static void sdk_connected(int error, tirtc_conn_t connection, void *scope)
 {
-    enqueue((sdk_event_t){SDK_CONNECTED, connection, (uint32_t)(uintptr_t)scope, error});
+    enqueue((sdk_event_t){.kind = SDK_CONNECTED, .connection = connection,
+                          .error = error, .ticket = (uintptr_t)scope});
 }
 
-static void connection_event(sdk_event_kind_t kind, tirtc_conn_t connection, int error)
+static void connection_event(sdk_event_kind_t kind, tirtc_conn_t connection, int error, int stream)
 {
-    desktop_tirtc_t *rtc = atomic_load(&active_sdk);
-    if (!rtc) return;
-    SDL_LockMutex(rtc->mutex);
-    if (rtc->connection == connection)
-        enqueue_locked(rtc, (sdk_event_t){kind, connection, rtc->generation, error});
-    SDL_UnlockMutex(rtc->mutex);
+    desktop_tirtc_t *rtc = begin_callback();
+    if (rtc && !rtc->stopping) {
+        SDL_LockMutex(rtc->mutex);
+        if (rtc->connection == connection && rtc->generation &&
+            (stream < 0 || rtc->media.up_audio_stream_id == stream))
+            enqueue_locked(rtc, (sdk_event_t){.kind = kind, .connection = connection,
+                                               .generation = rtc->generation, .error = error});
+        SDL_UnlockMutex(rtc->mutex);
+    }
+    end_callback();
 }
 
 static void sdk_connection_error(tirtc_conn_t connection, int error)
 {
-    connection_event(SDK_CONNECTION_ERROR, connection, error);
+    connection_event(SDK_CONNECTION_ERROR, connection, error, -1);
 }
 
 static void sdk_disconnected(tirtc_conn_t connection)
 {
-    connection_event(SDK_CLOSED, connection, 0);
+    connection_event(SDK_CLOSED, connection, 0, -1);
 }
 
 static int sdk_subscribe(tirtc_conn_t connection, uint8_t stream)
 {
-    desktop_tirtc_t *rtc = atomic_load(&active_sdk);
-    if (!rtc) return -1;
-    SDL_LockMutex(rtc->mutex);
-    const bool accepted = rtc->connection == connection && rtc->generation &&
-                          rtc->media.up_audio_stream_id == stream;
-    if (accepted) enqueue_locked(rtc, (sdk_event_t){SDK_SUBSCRIBED, connection, rtc->generation, 0});
-    SDL_UnlockMutex(rtc->mutex);
+    desktop_tirtc_t *rtc = begin_callback();
+    bool accepted = false;
+    if (rtc && !rtc->stopping) {
+        SDL_LockMutex(rtc->mutex);
+        accepted = rtc->connection == connection && rtc->generation &&
+                   rtc->media.up_audio_stream_id == stream;
+        if (accepted) enqueue_locked(rtc, (sdk_event_t){.kind = SDK_SUBSCRIBED,
+            .connection = connection, .generation = rtc->generation});
+        SDL_UnlockMutex(rtc->mutex);
+    }
+    end_callback();
     return accepted ? 0 : -1;
 }
 
 static void sdk_unsubscribe(tirtc_conn_t connection, uint8_t stream)
 {
-    desktop_tirtc_t *rtc = atomic_load(&active_sdk);
-    if (rtc && stream == rtc->media.up_audio_stream_id)
-        connection_event(SDK_CONNECTION_ERROR, connection, TIRTC_E_CONN_REMOTECLOSE);
+    connection_event(SDK_CONNECTION_ERROR, connection, TIRTC_E_CONN_REMOTECLOSE, stream);
 }
 
 static void sdk_audio(tirtc_conn_t connection, const TIRTCFRAMEINFO *frame, void *payload)
 {
-    desktop_tirtc_t *rtc = atomic_load(&active_sdk);
-    if (!rtc || !frame || !payload || frame->media != TIRTC_AUDIO_ALAW ||
+    if (!frame || !payload || frame->media != TIRTC_AUDIO_ALAW ||
         frame->flags != TIRTC_AUDIOSAMPLE_8K16B1C || frame->length != AUDIO_SAMPLES) return;
-    SDL_LockMutex(rtc->mutex);
-    if (rtc->connection == connection && rtc->generation && frame->stream_id == rtc->media.down_audio_stream_id)
-        desktop_call_audio_push(&rtc->downlink, rtc->generation, (uint32_t)SDL_GetTicks(), payload);
-    SDL_UnlockMutex(rtc->mutex);
+    desktop_tirtc_t *rtc = begin_callback();
+    if (rtc && !rtc->stopping) {
+        SDL_LockMutex(rtc->mutex);
+        if (rtc->connection == connection && rtc->generation && frame->stream_id == rtc->media.down_audio_stream_id)
+            desktop_call_audio_push(&rtc->downlink, rtc->generation, (uint32_t)SDL_GetTicks(), payload);
+        SDL_UnlockMutex(rtc->mutex);
+    }
+    end_callback();
 }
 
 static void sdk_command(tirtc_conn_t connection, uint32_t command, const void *data, uint32_t length)
 {
     (void)data;
     (void)length;
-    if (command == HANGUP_COMMAND) connection_event(SDK_CONNECTION_ERROR, connection, TIRTC_E_CONN_REMOTECLOSE);
+    if (command == HANGUP_COMMAND) sdk_connection_error(connection, TIRTC_E_CONN_REMOTECLOSE);
 }
 
 static const TIRTCCALLBACKS callbacks = {
@@ -199,13 +240,45 @@ static void close_library_session(void *context)
 {
     desktop_tirtc_t *rtc = context;
     stop_audio(rtc);
-    if (rtc->starting) rtc->stop();
-    if (rtc->initialized) rtc->uninit();
+    SDL_LockSpinlock(&callback_gate);
+    if (active_sdk != rtc) {
+        SDL_UnlockSpinlock(&callback_gate);
+        return;
+    }
+    rtc->stopping = true;
+    bool stopped = !rtc->starting || rtc->stopped;
+    SDL_UnlockSpinlock(&callback_gate);
+
+    if (!stopped) {
+        const int result = rtc->stop();
+        const Uint64 deadline = SDL_GetTicks() + STOP_TIMEOUT_MS;
+        do {
+            SDL_LockSpinlock(&callback_gate);
+            stopped = rtc->stopped;
+            SDL_UnlockSpinlock(&callback_gate);
+            if (stopped || result) break;
+            SDL_Delay(1);
+        } while (SDL_GetTicks() < deadline);
+    }
+
+    SDL_LockSpinlock(&callback_gate);
+    stopped = stopped || rtc->stopped;
+    active_sdk = NULL;
+    if (!stopped) {
+        /* The vendor runtime may still execute code in the SDK DLLs. */
+        sdk_quarantined = rtc->keep_library = true;
+    }
+    SDL_UnlockSpinlock(&callback_gate);
+    if (stopped && rtc->initialized) rtc->uninit();
+    if (!stopped) SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "TiRTC stop did not complete; restart required");
+    SDL_LockSpinlock(&callback_gate);
+    sdk_reserved = false;
+    SDL_UnlockSpinlock(&callback_gate);
     rtc->starting = rtc->initialized = false;
-    atomic_store(&active_sdk, NULL);
     SDL_LockMutex(rtc->mutex);
     rtc->connection = NULL;
     rtc->generation = 0;
+    rtc->ticket = 0;
     rtc->event_head = rtc->event_count = rtc->downlink.head = rtc->downlink.count = 0;
     rtc->overflow = false;
     SDL_UnlockMutex(rtc->mutex);
@@ -213,8 +286,17 @@ static void close_library_session(void *context)
 
 static bool open_library_session(void *context, const char *endpoint, const desktop_thing_identity_t *identity)
 {
-    desktop_tirtc_t *rtc = context, *expected = NULL;
-    if (!atomic_compare_exchange_strong(&active_sdk, &expected, rtc)) return false;
+    desktop_tirtc_t *rtc = context;
+    SDL_LockSpinlock(&callback_gate);
+    if (sdk_reserved || sdk_quarantined) {
+        SDL_UnlockSpinlock(&callback_gate);
+        return false;
+    }
+    sdk_reserved = true;
+    active_sdk = rtc;
+    rtc->stopping = rtc->stopped = false;
+    rtc->first_ticket = last_ticket + 1;
+    SDL_UnlockSpinlock(&callback_gate);
     rtc->initialized = rtc->init() == 0;
     const int max_connections = 2;
     if (rtc->initialized && set_string(rtc, TIRTC_OPT_SERVICE_ENDPOINT, endpoint) &&
@@ -230,10 +312,13 @@ static bool connect_rtc(void *context, uint32_t generation, const char *peer, co
 {
     desktop_tirtc_t *rtc = context;
     SDL_LockMutex(rtc->mutex);
-    const bool available = !rtc->connection && !rtc->generation;
-    if (available) rtc->generation = generation;
+    const bool available = !rtc->connection && !rtc->generation && last_ticket != UINTPTR_MAX;
+    if (available) {
+        rtc->generation = generation;
+        rtc->ticket = ++last_ticket;
+    }
     SDL_UnlockMutex(rtc->mutex);
-    return available && rtc->connect(peer, token, sdk_connected, (void *)(uintptr_t)generation) == 0;
+    return available && rtc->connect(peer, token, sdk_connected, (void *)rtc->ticket) == 0;
 }
 
 static bool open_default_audio(void *context, uint32_t generation)
@@ -258,6 +343,7 @@ static void close_call(void *context, uint32_t generation)
     SDL_LockMutex(rtc->mutex);
     const tirtc_conn_t connection = rtc->generation == generation ? rtc->connection : NULL;
     rtc->downlink.count = 0;
+    rtc->ticket = 0;
     rtc->generation = 0;
     rtc->connection = NULL;
     SDL_UnlockMutex(rtc->mutex);
@@ -431,33 +517,39 @@ void desktop_tirtc_poll(desktop_tirtc_t *rtc, desktop_thing_session_t *session, 
         const sdk_event_t event = events[i];
         if (event.kind == SDK_STARTED || event.kind == SDK_STOPPED) {
             desktop_thing_session_rtc_ready(session, event.kind == SDK_STARTED, now);
-        } else if (event.kind == SDK_UNEXPECTED_INBOUND ||
-                   (event.kind == SDK_CONNECTED &&
-                    (event.generation != rtc->generation || core->runtime.state != XIAOTAI_STATE_CALL_CONNECTING))) {
-            if (event.connection) rtc->disconnect(event.connection);
+        } else if (event.kind == SDK_UNEXPECTED_INBOUND) {
+            if (event.connection && event.connection != rtc->connection) rtc->disconnect(event.connection);
         } else if (event.kind == SDK_CONNECTED) {
+            if (event.ticket < rtc->first_ticket || (event.connection == rtc->connection && rtc->connection))
+                continue;
+            if (event.ticket != rtc->ticket || core->runtime.state != XIAOTAI_STATE_CALL_CONNECTING) {
+                if (event.connection) rtc->disconnect(event.connection);
+                continue;
+            }
+            const uint32_t generation = rtc->generation;
             if (event.error || !event.connection) {
-                xiaotai_device_core_call_event(core, event.generation, XIAOTAI_DEVICE_CALL_FAILED, now);
+                xiaotai_device_core_call_event(core, generation, XIAOTAI_DEVICE_CALL_FAILED, now);
                 continue;
             }
             SDL_LockMutex(rtc->mutex);
             rtc->connection = event.connection;
             SDL_UnlockMutex(rtc->mutex);
-            if (rtc->subscribe_audio(event.connection, rtc->media.down_audio_stream_id) != 0 ||
+            if (rtc->subscribe_audio(event.connection, rtc->media.down_audio_stream_id) < 0 ||
                 !send_accept(rtc, core->call.device.room_id)) {
-                xiaotai_device_core_call_event(core, event.generation, XIAOTAI_DEVICE_CALL_FAILED, now);
+                xiaotai_device_core_call_event(core, generation, XIAOTAI_DEVICE_CALL_FAILED, now);
                 continue;
             }
-            xiaotai_device_core_call_event(core, event.generation, XIAOTAI_DEVICE_CALL_TRANSPORT_READY, now);
-            xiaotai_device_core_call_event(core, event.generation, XIAOTAI_DEVICE_CALL_DOWNLINK_READY, now);
+            xiaotai_device_core_call_event(core, generation, XIAOTAI_DEVICE_CALL_TRANSPORT_READY, now);
+            xiaotai_device_core_call_event(core, generation, XIAOTAI_DEVICE_CALL_DOWNLINK_READY, now);
         } else if (event.kind == SDK_SUBSCRIBED) {
             xiaotai_device_core_call_event(core, event.generation, XIAOTAI_DEVICE_CALL_UPLINK_READY, now);
         } else if (event.kind == SDK_CONNECTION_ERROR) {
             xiaotai_device_core_call_event(core, event.generation, XIAOTAI_DEVICE_CALL_FAILED, now);
         } else if (event.kind == SDK_CLOSED) {
-            if (event.connection && event.connection == rtc->connection) {
+            if (event.generation == rtc->generation && event.connection && event.connection == rtc->connection) {
                 SDL_LockMutex(rtc->mutex);
                 rtc->connection = NULL;
+                rtc->ticket = 0;
                 rtc->generation = rtc->downlink.head = rtc->downlink.count = 0;
                 SDL_UnlockMutex(rtc->mutex);
                 stop_audio(rtc);
@@ -473,7 +565,7 @@ void desktop_tirtc_destroy(desktop_tirtc_t *rtc)
     if (!rtc) return;
     if (rtc->initialized) close_library_session(rtc);
     if (rtc->mutex) SDL_DestroyMutex(rtc->mutex);
-    if (rtc->library) SDL_UnloadObject(rtc->library);
-    if (rtc->companion) SDL_UnloadObject(rtc->companion);
+    if (rtc->library && !rtc->keep_library) SDL_UnloadObject(rtc->library);
+    if (rtc->companion && !rtc->keep_library) SDL_UnloadObject(rtc->companion);
     SDL_free(rtc);
 }

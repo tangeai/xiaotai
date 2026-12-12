@@ -6,12 +6,18 @@
 
 typedef struct desktop_network desktop_network_t;
 
+typedef enum {
+    DESKTOP_BINDING_NO_ERROR, DESKTOP_BINDING_NETWORK, DESKTOP_BINDING_EXPIRED,
+    DESKTOP_BINDING_STORAGE, DESKTOP_BINDING_GRANT_INTERRUPTED
+} desktop_binding_error_t;
+
 typedef struct {
     xiaotai_device_binding_state_t binding;
     xiaotai_runtime_state_t call;
     uint32_t code_remaining, offer_generation, call_generation;
     char code[7], caller[65];
-    bool audio_available;
+    desktop_binding_error_t error;
+    bool audio_available, retrying;
 } desktop_network_view_t;
 
 typedef enum {

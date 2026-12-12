@@ -26,14 +26,8 @@ desktop_identity_result_t desktop_identity_load(desktop_thing_identity_t *identi
     CFRelease(query);
     if (status == errSecItemNotFound) return DESKTOP_IDENTITY_MISSING;
     if (status != errSecSuccess || !answer) return DESKTOP_IDENTITY_ERROR;
-    desktop_thing_identity_t record;
-    bool valid = CFGetTypeID(answer) == CFDataGetTypeID() && CFDataGetLength(answer) == sizeof(record);
-    if (valid) {
-        memcpy(&record, CFDataGetBytePtr(answer), sizeof(record));
-        valid = desktop_identity_valid(&record);
-        if (valid) *identity = record;
-        OPENSSL_cleanse(&record, sizeof(record));
-    }
+    const bool valid = CFGetTypeID(answer) == CFDataGetTypeID() &&
+        desktop_identity_decode(identity, CFDataGetBytePtr(answer), (size_t)CFDataGetLength(answer));
     CFRelease(answer);
     return valid ? DESKTOP_IDENTITY_FOUND : DESKTOP_IDENTITY_ERROR;
 }

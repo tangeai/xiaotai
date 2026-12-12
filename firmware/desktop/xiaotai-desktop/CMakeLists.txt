@@ -122,6 +122,29 @@ add_test(NAME desktop_aquarium_restart
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_restart.py"
         "$<TARGET_FILE:xiaotai-desktop>")
 
+if(XIAOTAI_DESKTOP_THING_CONNECT)
+    set(thing_test_core
+        "${product}/src/xiaotai_call_state.c"
+        "${product}/src/xiaotai_device_binding.c"
+        "${product}/src/xiaotai_device_core.c"
+        "${product}/src/xiaotai_runtime.c"
+        "${product}/src/xiaotai_signal.c")
+    add_executable(desktop_thing_session_test tests/test_thing_session.c
+        "${desktop}/src/desktop_thing_session.c" "${desktop}/src/desktop_network.c" ${thing_test_core})
+    target_include_directories(desktop_thing_session_test PRIVATE "${mosquitto_include}")
+    target_link_libraries(desktop_thing_session_test PRIVATE CURL::libcurl "${mosquitto_library}")
+    add_executable(desktop_tirtc_test tests/test_tirtc.c
+        "${product}/src/xiaotai_media_contract.c" ${thing_test_core})
+    foreach(test_target IN ITEMS desktop_thing_session_test desktop_tirtc_test)
+        target_compile_features(${test_target} PRIVATE c_std_11)
+        target_include_directories(${test_target} PRIVATE "${desktop}/include" "${product}/include"
+            "${repo}/platforms/common/include" "${cjson_include}"
+            "${repo}/platforms/esp-idf/third_party/tirtc/esp32s3/include")
+        target_link_libraries(${test_target} PRIVATE SDL3::SDL3 OpenSSL::Crypto "${cjson_library}")
+        add_test(NAME ${test_target} COMMAND ${test_target})
+    endforeach()
+endif()
+
 get_filename_component(sdl_cmake_dir "${SDL3_DIR}" REALPATH)
 get_filename_component(sdl_prefix "${sdl_cmake_dir}/../../.." ABSOLUTE)
 find_file(desktop_sdl_license LICENSE.txt HINTS "${sdl_prefix}/share/licenses/SDL3"

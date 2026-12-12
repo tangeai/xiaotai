@@ -37,13 +37,7 @@ desktop_identity_result_t desktop_identity_load(desktop_thing_identity_t *identi
     DATA_BLOB plaintext = {0};
     bool valid = false;
     if (CryptUnprotectData(&encrypted, NULL, NULL, NULL, NULL, CRYPTPROTECT_UI_FORBIDDEN, &plaintext)) {
-        desktop_thing_identity_t record;
-        if (plaintext.cbData == sizeof(record)) {
-            SDL_memcpy(&record, plaintext.pbData, sizeof(record));
-            valid = desktop_identity_valid(&record);
-            if (valid) *identity = record;
-            SecureZeroMemory(&record, sizeof(record));
-        }
+        valid = desktop_identity_decode(identity, plaintext.pbData, plaintext.cbData);
         SecureZeroMemory(plaintext.pbData, plaintext.cbData);
         LocalFree(plaintext.pbData);
     }

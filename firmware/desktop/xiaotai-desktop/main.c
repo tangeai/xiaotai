@@ -226,7 +226,12 @@ static void draw_header(SDL_Renderer *renderer, const desktop_network_view_t *ne
     } else {
         const char *state = "Connecting to XiaoTai";
         if (network->binding == XIAOTAI_BINDING_ONLINE) state = "XiaoTai online";
-        if (network->binding == XIAOTAI_BINDING_FAILED) state = "XiaoTai service connection failed";
+        if (network->binding == XIAOTAI_BINDING_FAILED) {
+            state = network->retrying ? "Service unavailable. Retrying..." : "Unable to initialize Thing Connect";
+            if (network->error == DESKTOP_BINDING_STORAGE) state = "Protected identity unavailable. Retrying...";
+            if (network->error == DESKTOP_BINDING_EXPIRED) state = "Binding code expired. Requesting a new code...";
+            if (network->error == DESKTOP_BINDING_GRANT_INTERRUPTED) state = "Binding interrupted. Retrying...";
+        }
         if (network->call == XIAOTAI_STATE_CALL_ENDING) state = "Ending device voice call";
         SDL_RenderDebugText(renderer, 12, 13, state);
     }
@@ -352,8 +357,9 @@ static bool smoke_save(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture
 }
 
 static bool run_window(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture *texture,
-                       bool startup_test, desktop_network_t *network)
+                       bool startup_test, desktop_network_t **connection)
 {
+    desktop_network_t *network = *connection;
     desktop_devices_t devices;
     desktop_devices_init(&devices);
     desktop_network_view_t network_view = {0};
@@ -429,6 +435,10 @@ static bool run_window(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture
         }
         SDL_Delay(5);
     }
+#if XIAOTAI_DESKTOP_THING_CONNECT
+    desktop_network_close(network);
+    *connection = NULL;
+#endif
     desktop_devices_close(&devices);
     aquarium_save(aquarium);
     return success;
@@ -516,7 +526,7 @@ int main(int argc, char **argv)
             if (success) aquarium_save(&aquarium);
         }
         else if (save_test) success = smoke_save(&aquarium, renderer, texture);
-        else success = run_window(&aquarium, renderer, texture, startup, network);
+        else success = run_window(&aquarium, renderer, texture, startup, &network);
     }
     if (!success) SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "%s", SDL_GetError());
 #if XIAOTAI_DESKTOP_THING_CONNECT

@@ -45,3 +45,11 @@ Set `APP` to the executable, `ENDPOINT` to the HTTPS discovery endpoint, and `SD
 The second command starts the binding flow and displays the verification code. A paired platform account and device are needed to verify incoming calls. The window enables voice after the media subscriptions complete. Local logs record the first SDK send and first PCM submission.
 
 Use the system sound settings to change the input and output defaults. For permission failures, check macOS Privacy & Security or the Windows privacy setting for desktop microphone access. End-to-end binding, two consecutive calls, Windows hardware permissions, and USB hotplug remain pending.
+
+Binding failures retry in the open window. If Keychain or DPAPI data cannot be read,
+the app preserves the record and displays a protected-storage error. It saves granted
+credentials together with the pending MQTT exchange. On restart, it resends the ACK
+within the original validity period if it has no broker PUBACK. The formal token and
+accepted profile confirm that the platform identity can go online. The pairing client
+reports the binding request's application result. After temporary credentials expire,
+the app requests a formal token and uses a signed Report if the service requires rebinding.

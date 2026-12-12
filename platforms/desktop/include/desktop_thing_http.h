@@ -9,12 +9,16 @@ typedef struct {
 } desktop_thing_services_t;
 
 typedef struct {
-    char mac[18], id[65], key[256];
-} desktop_thing_identity_t;
-
-typedef struct {
     char code[7], client[65], token[2048];
 } desktop_thing_report_t;
+
+typedef struct {
+    char mac[18], id[65], key[256];
+    char pending_client[65], pending_token[2048];
+    char broker_confirmed;
+} desktop_thing_identity_t;
+
+void desktop_thing_http_cancel_with(bool (*cancelled)(void *), void *context);
 
 /* The platform initializes libcurl before launching its HTTP worker. Functions
  * are synchronous and return only after the HTTP operation has completed. */

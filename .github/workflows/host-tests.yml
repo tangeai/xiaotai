@@ -23,7 +23,7 @@ jobs:
       - name: Install host test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --yes build-essential libcjson-dev libopus-dev python3 ripgrep
+          sudo apt-get install --yes build-essential libcjson-dev libopus-dev libssl-dev python3 ripgrep
 
       - name: Check out LVGL 8.3.11 for font lookup tests
         uses: actions/checkout@v7

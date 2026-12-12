@@ -20,7 +20,7 @@ static void publish_view(desktop_network_t *network, const desktop_thing_session
 {
     const xiaotai_runtime_t *runtime = &session->core.runtime;
     desktop_network_view_t view = {
-        .binding = session->binding.state, .call = runtime->state,
+        .binding = session->binding.state, .call = runtime->state, .error = session->error,
         .call_generation = runtime->generation,
         .audio_available = session->core.capture_available && session->core.playback_available,
     };
@@ -37,21 +37,29 @@ static void publish_view(desktop_network_t *network, const desktop_thing_session
     SDL_UnlockMutex(network->lock);
 }
 
-static void failed(desktop_network_t *network)
+static void failed(desktop_network_t *network, desktop_binding_error_t error, bool retrying)
 {
     SDL_LockMutex(network->lock);
-    network->view.binding = XIAOTAI_BINDING_FAILED;
+    network->view = (desktop_network_view_t){
+        .binding = XIAOTAI_BINDING_FAILED, .error = error, .retrying = retrying,
+    };
     SDL_UnlockMutex(network->lock);
+}
+
+static bool network_stopping(void *context)
+{
+    desktop_network_t *network = context;
+    SDL_LockMutex(network->lock);
+    const bool stopping = network->stopping;
+    SDL_UnlockMutex(network->lock);
+    return stopping;
 }
 
 static bool wait_for_retry(desktop_network_t *network, unsigned delay_ms)
 {
     const Uint64 expires = SDL_GetTicks() + delay_ms;
     while (SDL_GetTicks() < expires) {
-        SDL_LockMutex(network->lock);
-        const bool stopped = network->stopping;
-        SDL_UnlockMutex(network->lock);
-        if (stopped) return false;
+        if (network_stopping(network)) return false;
         SDL_Delay(25);
     }
     return true;
@@ -67,9 +75,15 @@ static int run_network(void *context)
         const desktop_thing_rtc_port_t port = desktop_tirtc_port(rtc);
         desktop_thing_session_t session;
         unsigned retry_delay = 2000;
+        uint32_t call_generation = 0, offer_generation = 0;
+        desktop_thing_http_cancel_with(network_stopping, network);
         bool reconnect;
         do {
             const bool opened = desktop_thing_session_open(&session, network->endpoint, &port);
+            if (opened) {
+                session.core.runtime.generation = call_generation;
+                session.core.runtime.pending_generation = offer_generation;
+            }
             bool stopping = false;
             while (opened) {
                 SDL_LockMutex(network->lock);
@@ -91,21 +105,22 @@ static int run_network(void *context)
                 }
                 desktop_tirtc_poll(rtc, &session, now);
                 desktop_thing_session_poll(&session, now, wall);
-                publish_view(network, &session, wall);
                 if (session.binding.state == XIAOTAI_BINDING_FAILED) break;
+                publish_view(network, &session, wall);
                 if (session.binding.state == XIAOTAI_BINDING_ONLINE) retry_delay = 2000;
                 SDL_Delay(5);
             }
-            reconnect = !stopping && session.identity.id[0] &&
-                        (!opened || session.binding.state == XIAOTAI_BINDING_FAILED);
-            if (opened) desktop_thing_session_close(&session, (uint32_t)SDL_GetTicks());
-            else failed(network);
+            call_generation = session.core.runtime.generation;
+            offer_generation = session.core.runtime.pending_generation;
+            reconnect = !stopping && !network_stopping(network);
+            if (reconnect) failed(network, session.error, true);
+            desktop_thing_session_close(&session, (uint32_t)SDL_GetTicks());
             reconnect = reconnect && wait_for_retry(network, retry_delay);
             if (retry_delay < 16000) retry_delay *= 2;
         } while (reconnect);
         desktop_tirtc_destroy(rtc);
     } else {
-        failed(network);
+        failed(network, DESKTOP_BINDING_NO_ERROR, false);
     }
     if (mqtt_ready) mosquitto_lib_cleanup();
     if (curl_ready) curl_global_cleanup();

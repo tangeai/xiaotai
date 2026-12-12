@@ -1,0 +1,30 @@
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class DesktopIdentityTest(unittest.TestCase):
+    def test_legacy_pending_and_corrupt_records(self):
+        crypto = ["-lcrypto"]
+        if sys.platform == "darwin":
+            prefix = Path(subprocess.check_output(["brew", "--prefix", "openssl@3"], text=True).strip())
+            crypto = ["-I", str(prefix / "include"), "-L", str(prefix / "lib"), *crypto]
+        with TemporaryDirectory() as directory:
+            binary = Path(directory) / "desktop_identity_test"
+            subprocess.run([
+                *shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-Wall", "-Wextra", "-Werror",
+                "-Iplatforms/desktop/include", "tools/tests/test_desktop_identity.c",
+                "platforms/desktop/src/desktop_thing_identity.c", *crypto, "-o", str(binary),
+            ], cwd=ROOT, check=True)
+            subprocess.run([str(binary)], check=True)
+
+
+if __name__ == "__main__":
+    unittest.main()
