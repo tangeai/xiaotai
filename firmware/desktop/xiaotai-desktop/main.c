@@ -2279,7 +2279,10 @@ static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *r
     ui->last_activity=ui->start_ms = start;
     Uint64 next_frame = start, next_save = start + 15000;
     desktop_console_t *console = &ui->console;
-    if (!startup_test) console_init(console);
+    if (!startup_test) {
+        console_init(console);
+        console_event(console,LOG_BUSINESS,"desktop started");
+    }
     log_ui_event(ui, "应用启动完成");
 #if defined(__APPLE__)
     unsigned asked=0;
@@ -2851,8 +2854,9 @@ static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *r
 #endif
     if (console->wifi_thread) SDL_WaitThread(console->wifi_thread,NULL);
     desktop_debug_reset();
+    console_drain(console);
+    console_event(console,LOG_BUSINESS,"window closed");
     if (console->log) {
-        fputs("window closed\n", console->log);
         fclose(console->log);
     }
     stop_prompt(ui);
@@ -2958,6 +2962,9 @@ int main(int argc, char **argv)
     if (inspect || probe_input) return inspect_devices(probe_input);
 restart_board:
     SDL_ResetLogPriorities();
+    SDL_GetLogOutputFunction(&console_queue.previous,&console_queue.userdata);
+    SDL_SetLogOutputFunction(console_output,NULL);
+    SDL_SetLogPriority(SDL_LOG_CATEGORY_CUSTOM,SDL_LOG_PRIORITY_INFO);
     const bool headless = replay || smoke || save_test;
     if (headless && !native_replay) SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
     SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
@@ -3039,6 +3046,7 @@ restart_board:
     scene_assets_close();
     if (renderer) SDL_DestroyRenderer(renderer);
     if (window) SDL_DestroyWindow(window);
+    SDL_SetLogOutputFunction(console_queue.previous,console_queue.userdata);
     SDL_Quit();
     if (success && ui.console.restart) goto restart_board;
     return success ? 0 : 1;

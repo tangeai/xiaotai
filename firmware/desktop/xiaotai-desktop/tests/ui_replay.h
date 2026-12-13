@@ -11,6 +11,36 @@ static bool panel_fixture(const char *name)
     return ok;
 }
 
+/* Read the scaled output, not just the original LVGL framebuffer. At integer
+ * scale each source pixel must cover a single flat block, including glyph edges. */
+static bool panel_scaled_fixture(SDL_Renderer *renderer,ui_state_t *ui)
+{
+    int factor=(int)ui->scale;
+    if (factor<2 || factor!=ui->scale) return true;
+    if (!panel_present(renderer,ui)) return false;
+    SDL_Surface *frame=SDL_RenderReadPixels(renderer,NULL);
+    if (!frame) return false;
+    SDL_Surface *rgb=SDL_ConvertSurface(frame,SDL_PIXELFORMAT_RGBA32);
+    SDL_DestroySurface(frame);
+    if (!rgb) return false;
+    bool ok=rgb->w==320*factor && rgb->h==240*factor;
+    for (int y=0;ok && y<rgb->h;++y) {
+        const Uint8 *row=(const Uint8 *)rgb->pixels+y*rgb->pitch;
+        const Uint8 *first=row-(y%factor)*rgb->pitch;
+        for (int x=0;x<rgb->w;++x) {
+            if (memcmp(row+x*4,first+(x-x%factor)*4,3)) { ok=false; break; }
+        }
+    }
+    const char *dir=SDL_getenv("XIAOTAI_PANEL_FIXTURES");
+    if (dir && *dir) {
+        char path[4096];
+        SDL_snprintf(path,sizeof(path),"%s/menu-scaled.png",dir);
+        ok=SDL_SavePNG(rgb,path) && ok;
+    }
+    SDL_DestroySurface(rgb);
+    return ok;
+}
+
 // Render synthetic device states through the real SDL pages without opening a network or camera.
 static bool ui_replay(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture *texture,
                       desktop_gfx_t *gfx, desktop_text_t *text)
@@ -71,6 +101,9 @@ static bool ui_replay(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture 
     CHECK(lv_obj_is_valid(panel_time) && strlen(lv_label_get_text(panel_time))==5);
     CHECK(panel_fixture("clock"));
     DRAW(PAGE_MENU);
+    SDL_ScaleMode mode;
+    CHECK(SDL_GetTextureScaleMode(panel_texture,&mode) && mode==SDL_SCALEMODE_NEAREST);
+    CHECK(panel_scaled_fixture(renderer,&ui));
     CHECK(hit_test(&ui, 240, 115) == ACT_MENU_AQUARIUM);
     CHECK(hit_test(&ui, 100, 210) == ACT_DEBUG);
     CHECK(panel_fixture("menu"));

@@ -106,7 +106,8 @@ static bool panel_begin(SDL_Renderer *renderer)
         if (!panel_display) return SDL_SetError("LVGL display unavailable");
         panel_texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGB565, SDL_TEXTUREACCESS_STREAMING, 320, 240);
         if (!panel_texture) return false;
-        SDL_SetTextureScaleMode(panel_texture, SDL_SCALEMODE_LINEAR);
+        /* Preserve the exact LVGL glyph coverage when scaling the board display. */
+        if (!SDL_SetTextureScaleMode(panel_texture, SDL_SCALEMODE_NEAREST)) return false;
     }
     lv_obj_t *root=lv_scr_act();
     lv_obj_clean(root);
@@ -198,8 +199,6 @@ static bool panel_present(SDL_Renderer *renderer,ui_state_t *ui)
     lv_obj_invalidate(root);
     lv_refr_now(panel_display);
     SDL_FRect dst={0,0,320*ui->scale,240*ui->scale};
-    SDL_SetTextureScaleMode(panel_texture,ui->page==PAGE_AQUARIUM && !ui->console.open ?
-                            SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR);
     return SDL_UpdateTexture(panel_texture,NULL,panel_pixels,320*sizeof(lv_color_t)) &&
            SDL_RenderTexture(renderer,panel_texture,NULL,&dst);
 }

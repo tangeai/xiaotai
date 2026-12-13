@@ -39,7 +39,7 @@ bool desktop_video_permission(bool request)
     AVAuthorizationStatus s = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
     if (request && s == AVAuthorizationStatusNotDetermined)
         [AVCaptureDevice requestAccessForMediaType:AVMediaTypeVideo completionHandler:^(BOOL ok){
-            SDL_Log("Camera permission granted=%d", ok);
+            SDL_LogMessage(SDL_LOG_CATEGORY_CUSTOM, ok ? SDL_LOG_PRIORITY_INFO : SDL_LOG_PRIORITY_WARN, "Camera permission granted=%d", ok);
         }];
     return s == AVAuthorizationStatusAuthorized && [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo] != nil;
 }
@@ -91,7 +91,7 @@ static void encodedFrame(void *ctx, void *source, OSStatus status, VTEncodeInfoF
             }
             v.packet = out; v.key = key; v.needIDR = NO;
             v.encodedAt = SDL_GetTicks();
-            if (++v.encoded == 1) SDL_Log("Video H264 first IDR bytes=%zu", (size_t)out.length);
+            if (++v.encoded == 1) SDL_LogDebug(SDL_LOG_CATEGORY_CUSTOM, "Video H264 first IDR bytes=%zu", (size_t)out.length);
         }
     }
 }
@@ -208,7 +208,7 @@ static void decodeJPEG(XTVideo *v, NSData *data)
 }
 - (void)open
 {
-    if (!desktop_video_permission(false)) { SDL_Log("Video camera unavailable"); return; }
+    if (!desktop_video_permission(false)) { SDL_LogWarn(SDL_LOG_CATEGORY_CUSTOM, "Video camera unavailable"); return; }
     AVCaptureDevice *device = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo];
     AVCaptureDeviceInput *in = [AVCaptureDeviceInput deviceInputWithDevice:device error:NULL];
     AVCaptureSession *session = [AVCaptureSession new];
@@ -240,7 +240,7 @@ static void decodeJPEG(XTVideo *v, NSData *data)
         CFRelease(_encoder);
         _encoder = NULL;
     }
-    SDL_Log("Video closed generation=%u encoded=%u rendered=%u",_generation,_encoded,_rendered);
+    SDL_LogInfo(SDL_LOG_CATEGORY_CUSTOM, "Video closed generation=%u encoded=%u rendered=%u",_generation,_encoded,_rendered);
 }
 @end
 
@@ -545,7 +545,7 @@ void desktop_video_draw(SDL_Renderer *renderer,float scale,uint32_t g,unsigned a
         if (SDL_GetTicks()-remoteTime<1500 && paint(renderer,&remote,pixels,rw,rh,rpitch,scale,0,30,320,129,v.mjpeg ? angle : 90)
             && pixels) {
             v.rendered += 1;
-            if (v.rendered==1) SDL_Log("Video first remote %s rendered %dx%d",v.mjpeg?"MJPEG":"H264",rw,rh);
+            if (v.rendered==1) SDL_LogInfo(SDL_LOG_CATEGORY_CUSTOM, "Video first remote %s rendered %dx%d",v.mjpeg?"MJPEG":"H264",rw,rh);
         }
         if (v.cameraState != DESKTOP_CAMERA_ON) {
             if (local) SDL_DestroyTexture(local);

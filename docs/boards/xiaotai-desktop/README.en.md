@@ -109,7 +109,12 @@ See [serial commands](../../development/SERIAL_COMMANDS.en.md) for syntax.
 - `help app` covers the local aquarium. The built-in script supports open
   and status. The USB installation protocol is unavailable.
 
-The app writes status transitions and frame counts to `logs/xiaotai.log` beside
+The console and log file share the same event stream. The default is INFO.
+Use `log-level app N` with 0 for off, 1 for ERROR, 2 for WARN, 3 for INFO
+and 4 for DEBUG. Each level includes more severe events. Use `status` for
+a snapshot. The TiRTC SDK has its own setting.
+
+The app writes events to `logs/xiaotai.log` beside
 the application or under the user preference directory if that location is
 unwritable. The next launch rotates files of at least 1 MiB. The file excludes
 command text, contact details, credentials, captions and audio.

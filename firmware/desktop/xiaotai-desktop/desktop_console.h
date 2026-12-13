@@ -2,6 +2,7 @@
 #include <SDL3/SDL.h>
 #include <stdio.h>
 #include <time.h>
+#include <stdarg.h>
 #ifndef _WIN32
 #include <poll.h>
 #include <unistd.h>
@@ -17,7 +18,7 @@ typedef struct {
     bool open, stdin_done, discard, composing, unfocused, invalid_input;
     char line[768], pending[768], reply[512];
     bool restart, face_off, paused;
-    char frozen[5][96];
+    char frozen[5][192];
     SDL_Thread *wifi_thread;
     char ssid[33], password[64];
     SDL_AtomicInt wifi_result;
@@ -28,12 +29,12 @@ typedef struct {
     unsigned sample_frames;
     size_t used;
     FILE *log;
-    char directory[4096], recent[64][96];
+    char directory[4096], recent[64][192];
     unsigned next, count, offset;
     int last_binding, last_owner, last_state, last_error;
     unsigned last_flags, last_wx;
     int last_wx_result;
-    Uint64 next_stats;
+    unsigned last_generation, last_watch_denied, last_viewers;
 } desktop_console_t;
 
 static double console_cpu_seconds(void)
@@ -176,9 +177,90 @@ static bool console_log_open(desktop_console_t *c, const char *root)
     return c->log != NULL;
 }
 
+/* Match the serial console: 0=off, 1=error, 2=warn, 3=info, 4=debug. */
+enum { LOG_OFF, LOG_FAILURE, LOG_WARNING_EVENT, LOG_BUSINESS, LOG_DEVELOPMENT };
+static void console_level(desktop_console_t *c, int level)
+{
+    static const SDL_LogPriority priorities[] = {SDL_LOG_PRIORITY_COUNT, SDL_LOG_PRIORITY_ERROR,
+        SDL_LOG_PRIORITY_WARN, SDL_LOG_PRIORITY_INFO, SDL_LOG_PRIORITY_DEBUG};
+    c->app_level=level;
+    SDL_SetLogPriority(SDL_LOG_CATEGORY_APPLICATION,priorities[level]);
+    SDL_SetLogPriority(SDL_LOG_CATEGORY_CUSTOM,priorities[level]);
+}
+
+static void console_event(desktop_console_t *c,int level,const char *format,...)
+{
+    if (level>c->app_level || !level) return;
+    static const char *const names[]={"","ERROR","WARN","INFO","DEBUG"};
+    char text[150], stamp[32]="";
+    va_list args;
+    va_start(args,format);
+    SDL_vsnprintf(text,sizeof(text),format,args);
+    va_end(args);
+    time_t now=time(NULL);
+    struct tm *date=localtime(&now);
+    if (date) strftime(stamp,sizeof(stamp),"%Y-%m-%d %H:%M:%S",date);
+    char *entry=c->recent[c->next];
+    SDL_snprintf(entry,sizeof(c->recent[0]),"%s [%s] %s",stamp+11,names[level],text);
+    if (c->log) {
+        fprintf(c->log,"%.10s %s\n",stamp,entry);
+        fflush(c->log);
+    }
+    c->next=(c->next+1)%64;
+    if (c->count<64) ++c->count;
+    if (c->offset && c->offset+5<c->count) ++c->offset;
+}
+
+/* Only audited media messages use CUSTOM. Never persist arbitrary SDL errors,
+ * device names, commands, URLs or server payloads. Callbacks never touch the UI
+ * or a FILE. The queue outlives a window, including late SDK callbacks. */
+typedef struct { int level; char text[150]; } console_record_t;
+static struct {
+    SDL_SpinLock lock;
+    console_record_t rows[64];
+    unsigned head,count,dropped;
+    SDL_LogOutputFunction previous;
+    void *userdata;
+} console_queue;
+
+static void SDLCALL console_output(void *data,int category,SDL_LogPriority priority,const char *message)
+{
+    (void)data;
+    if (console_queue.previous) console_queue.previous(console_queue.userdata,category,priority,message);
+    if (category!=SDL_LOG_CATEGORY_CUSTOM || !message) return;
+    console_record_t row={.level=priority>=SDL_LOG_PRIORITY_ERROR ? LOG_FAILURE :
+        priority==SDL_LOG_PRIORITY_WARN ? LOG_WARNING_EVENT :
+        priority==SDL_LOG_PRIORITY_INFO ? LOG_BUSINESS : LOG_DEVELOPMENT};
+    SDL_strlcpy(row.text,message,sizeof(row.text));
+    SDL_LockSpinlock(&console_queue.lock);
+    if (console_queue.count<64)
+        console_queue.rows[(console_queue.head+console_queue.count++)%64]=row;
+    else ++console_queue.dropped;
+    SDL_UnlockSpinlock(&console_queue.lock);
+}
+
+static void console_drain(desktop_console_t *c)
+{
+    for (unsigned i=0;i<64;++i) {
+        SDL_LockSpinlock(&console_queue.lock);
+        unsigned lost=console_queue.dropped;
+        console_queue.dropped=0;
+        bool empty=!console_queue.count;
+        console_record_t row=console_queue.rows[console_queue.head];
+        if (!empty) {
+            console_queue.head=(console_queue.head+1)%64;
+            --console_queue.count;
+        }
+        SDL_UnlockSpinlock(&console_queue.lock);
+        if (lost) console_event(c,LOG_WARNING_EVENT,"log queue dropped %u events",lost);
+        if (empty) break;
+        console_event(c,row.level,"%s",row.text);
+    }
+}
+
 static void console_init(desktop_console_t *c)
 {
-    c->app_level = 3;
+    console_level(c,LOG_BUSINESS);
     c->last_binding = -1;
 #ifdef __APPLE__
     char path[4096];
@@ -209,40 +291,69 @@ static void console_init(desktop_console_t *c)
 static void console_monitor(desktop_console_t *c, const desktop_network_view_t *net, Uint64 now)
 {
 
-    if (c->app_level < (net->error ? 1 : 3)) return;
-    const unsigned flags = net->mqtt_ready | (net->rtc_ready << 1) | (net->dial_error << 2) |
-        (net->room_error << 3) | (net->room.joined << 4) | (net->room.talking << 5) |
-        (net->contacts_error << 6) | (net->audio_available << 7) | (net->watch_count << 8);
-    if (c->last_wx_result == net->wx_result && c->last_wx == net->wx_trace && c->last_flags == flags && c->last_binding == (int)net->binding && c->last_owner == (int)net->owner &&
-        c->last_state == (int)net->call && c->last_error == (int)net->error &&
-        now < c->next_stats) return;
-    c->last_wx_result = net->wx_result;
-    c->last_wx = net->wx_trace;
-    c->last_flags = flags;
-    c->last_binding = net->binding;
-    c->last_owner = net->owner;
-    c->last_state = net->call;
-    c->last_error = net->error;
-    c->next_stats = now + (net->owner == XIAOTAI_OWNER_AI ? 5000 : c->app_level==4 ? 1000 : 60000);
-    time_t stamp = time(NULL);
-    char date[40] = "";
-    struct tm *local = localtime(&stamp);
-    if (local) strftime(date, sizeof(date), "%Y-%m-%d %H:%M:%S", local);
-    SDL_snprintf(c->recent[c->next], sizeof(c->recent[0]),
-                 "%.8s  MQTT %d  RTC %d  err=%d  view=%u  %u/%u",
-                 date+11,net->mqtt_ready,net->rtc_ready,net->error,net->watch_count,
-                 net->ai_tx_frames,net->ai_rx_frames);
-    c->next=(c->next+1)%64;
-    if (c->count<64) ++c->count;
-    if (c->offset && c->offset+5<c->count) ++c->offset;
-    if (!c->log) return;
-    fprintf(c->log, "%s binding=%d mqtt=%d rtc=%d error=%d owner=%d state=%d generation=%u ai_tx=%u ai_rx=%u "
-            "dial_error=%d contacts_error=%d room_error=%d joined=%d talking=%d members=%u viewers=%u audio=%d wx_trace=0x%x wx_result=%d\n",
-            date, c->last_binding, net->mqtt_ready, net->rtc_ready, c->last_error, c->last_owner,
-            c->last_state, net->call_generation, net->ai_tx_frames, net->ai_rx_frames,
-            net->dial_error, net->contacts_error, net->room_error, net->room.joined,
-            net->room.talking, net->room.members, net->watch_count, net->audio_available, net->wx_trace, net->wx_result);
-    fflush(c->log);
+    (void)now;
+    console_drain(c);
+    bool first=c->last_binding<0;
+    static const char *const binding[]={"idle","reporting","subscribing","waiting for grant",
+        "waiting for confirmation","connecting","online","failed"};
+    static const char *const errors[]={"none","network","code expired","identity storage",
+        "grant interrupted","profile"};
+    static const char *const owners[]={"idle","H5","AI","device","WeChat","room"};
+    static const char *const states[]={"idle","viewing","connecting","active","incoming",
+        "dialing","active","ending","room connecting","room active"};
+#define NAME(table,n) ((unsigned)(n)<SDL_arraysize(table) ? table[(unsigned)(n)] : "unknown")
+    const unsigned flags=net->mqtt_ready | (net->rtc_ready<<1) | (net->dial_error<<2) |
+        (net->room_error<<3) | (net->room.joined<<4) | (net->room.talking<<5) |
+        (net->contacts_error<<6) | (net->audio_available<<7) | (net->retrying<<8) |
+        (net->sdk_missing<<9);
+    const unsigned changed=first ? flags : flags^c->last_flags;
+    if (first || c->last_binding!=(int)net->binding || c->last_error!=(int)net->error) {
+        if (net->error || net->binding==XIAOTAI_BINDING_FAILED)
+            console_event(c,net->error==DESKTOP_BINDING_EXPIRED || net->retrying ?
+                LOG_WARNING_EVENT : LOG_FAILURE,"binding %s: %s (error=%d)",
+                NAME(binding,net->binding),NAME(errors,net->error),net->error);
+        else console_event(c,LOG_BUSINESS,"binding %s",NAME(binding,net->binding));
+    }
+    if (changed&3) console_event(c,(!first && (c->last_flags & ~flags & 3)) ? LOG_WARNING_EVENT :
+        LOG_BUSINESS,"MQTT %s, RTC %s",net->mqtt_ready?"connected":"offline",net->rtc_ready?"ready":"offline");
+    if (changed&128) console_event(c,net->audio_available?LOG_BUSINESS:LOG_WARNING_EVENT,
+                                 "audio %s",net->audio_available?"available":"unavailable");
+    if (changed&flags&256) console_event(c,LOG_WARNING_EVENT,"network retry");
+    if (changed&flags&512) console_event(c,LOG_FAILURE,"TiRTC SDK missing");
+    if ((changed&flags&4) && !net->wx_result) console_event(c,LOG_FAILURE,"dial failed");
+    if (changed&flags&8) console_event(c,LOG_FAILURE,"room request failed");
+    if (changed&flags&64) console_event(c,LOG_FAILURE,"contacts request failed");
+    if (changed&16) console_event(c,LOG_BUSINESS,"room %s",net->room.joined?"joined":"left");
+    if (changed&32) console_event(c,LOG_BUSINESS,"PTT %s",net->room.talking?"started":"stopped");
+    if (net->watch_denied!=c->last_watch_denied && net->watch_denied)
+        console_event(c,LOG_WARNING_EVENT,"H5 request denied");
+    if ((!first || net->owner) && (c->last_owner!=(int)net->owner ||
+            c->last_state!=(int)net->call || c->last_generation!=net->call_generation)) {
+        if (net->owner==XIAOTAI_OWNER_NONE)
+            console_event(c,LOG_BUSINESS,"%s ended",NAME(owners,c->last_owner));
+        else console_event(c,LOG_BUSINESS,"%s %s%s",NAME(owners,net->owner),
+            net->video?"video ":"",NAME(states,net->call));
+    }
+    if (c->last_wx!=net->wx_trace || c->last_wx_result!=net->wx_result) {
+        if (net->wx_trace & (WX_TIMEOUT|WX_MISMATCH|WX_INVALID|WX_OVERSIZE))
+            console_event(c,LOG_WARNING_EVENT,"WeChat timeout or invalid signal trace=0x%x",net->wx_trace);
+        if (net->wx_result && c->last_wx_result!=net->wx_result)
+            console_event(c,LOG_FAILURE,"WeChat dial failed result=%d",net->wx_result);
+        console_event(c,LOG_DEVELOPMENT,"WeChat trace=0x%x result=%d",net->wx_trace,net->wx_result);
+    }
+    if (c->last_viewers!=net->watch_count)
+        console_event(c,LOG_BUSINESS,"H5 view=%u",net->watch_count);
+    c->last_flags=flags;
+    c->last_viewers=net->watch_count;
+    c->last_watch_denied=net->watch_denied;
+    c->last_generation=net->call_generation;
+    c->last_owner=net->owner;
+    c->last_state=net->call;
+    c->last_error=net->error;
+    c->last_binding=net->binding;
+    c->last_wx=net->wx_trace;
+    c->last_wx_result=net->wx_result;
+#undef NAME
 }
 
 /* Poll without a reader thread so closing the window never waits for stdin. */

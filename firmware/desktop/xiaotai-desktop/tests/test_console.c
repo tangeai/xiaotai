@@ -38,8 +38,50 @@ static bool send_line(const char *input)
     return !strcmp(response, "requested");
 }
 
+static void test_log_levels(void)
+{
+    desktop_console_t c={0};
+    c.log=tmpfile();
+    assert(c.log);
+    SDL_GetLogOutputFunction(&console_queue.previous,&console_queue.userdata);
+    SDL_SetLogOutputFunction(console_output,NULL);
+    console_level(&c,LOG_BUSINESS);
+    SDL_Log("untrusted test text");
+    SDL_LogDebug(SDL_LOG_CATEGORY_CUSTOM,"hidden trace");
+    SDL_LogInfo(SDL_LOG_CATEGORY_CUSTOM,"session opened");
+    console_drain(&c);
+    assert(c.count==1 && strstr(console_recent(&c,0),"[INFO] session opened"));
+    console_level(&c,LOG_WARNING_EVENT);
+    SDL_LogInfo(SDL_LOG_CATEGORY_CUSTOM,"quiet event");
+    SDL_LogWarn(SDL_LOG_CATEGORY_CUSTOM,"retry");
+    console_drain(&c);
+    assert(c.count==2 && strstr(console_recent(&c,0),"[WARN] retry"));
+    console_level(&c,LOG_FAILURE);
+    SDL_LogWarn(SDL_LOG_CATEGORY_CUSTOM,"quiet warning");
+    SDL_LogError(SDL_LOG_CATEGORY_CUSTOM,"not connected");
+    console_drain(&c);
+    assert(c.count==3 && strstr(console_recent(&c,0),"[ERROR] not connected"));
+    console_level(&c,LOG_DEVELOPMENT);
+    SDL_LogDebug(SDL_LOG_CATEGORY_CUSTOM,"frame bytes=320");
+    console_drain(&c);
+    assert(c.count==4 && strstr(console_recent(&c,0),"[DEBUG] frame bytes=320"));
+    console_level(&c,LOG_OFF);
+    SDL_LogError(SDL_LOG_CATEGORY_CUSTOM,"quiet error");
+    console_drain(&c);
+    assert(c.count==4);
+    rewind(c.log);
+    char file[1024]={0};
+    assert(fread(file,1,sizeof(file)-1,c.log)>0);
+    for (unsigned i=0;i<c.count;i++) assert(strstr(file,console_recent(&c,i)));
+    assert(!strstr(file,"untrusted") && !strstr(file,"quiet") && !strstr(file,"hidden"));
+    fclose(c.log);
+    SDL_SetLogOutputFunction(console_queue.previous,console_queue.userdata);
+    console_level(&c,LOG_BUSINESS);
+}
+
 int main(void)
 {
+    test_log_levels();
     char wifi[]="\"guest wifi\" \"\"", bad[]="guest 12345678 extra";
     char *ssid, *password;
     assert(console_wifi_args(wifi,&ssid,&password) && !strcmp(ssid,"guest wifi") && !*password);
@@ -101,6 +143,26 @@ int main(void)
     assert(console.count==1);
     console_monitor(&console,&view,11);
     assert(console.count==1);
+    console_monitor(&console,&view,90000);
+    assert(console.count==1); /* INFO never repeats idle snapshots */
+    view.binding=XIAOTAI_BINDING_FAILED;
+    view.error=DESKTOP_BINDING_STORAGE;
+    console_monitor(&console,&view,91000);
+    assert(strstr(console_recent(&console,0),"ERROR") && strstr(console_recent(&console,0),"storage"));
+    view.error=DESKTOP_BINDING_EXPIRED;
+    console_monitor(&console,&view,92000);
+    assert(strstr(console_recent(&console,0),"WARN"));
+    view.binding=XIAOTAI_BINDING_ONLINE;
+    view.error=DESKTOP_BINDING_NO_ERROR;
+    console_monitor(&console,&view,93000);
+    assert(strstr(console_recent(&console,0),"INFO") && strstr(console_recent(&console,0),"online"));
+    console.app_level=1;
+    unsigned kept=console.count;
+    view.retrying=true;
+    console_monitor(&console,&view,94000);
+    assert(console.count==kept);
+    console.app_level=3;
+    view.retrying=false;
     for (unsigned i=1;i<=70;i++) {
         view.watch_count=i%5;
         console_monitor(&console,&view,12+i);
@@ -108,6 +170,7 @@ int main(void)
     assert(console.count==64 && strstr(console_recent(&console,0),"view=0"));
     assert(!console_recent(&console,64));
     assert(strstr(console_recent(&console,1),"view=4"));
+    view=(desktop_network_view_t){0};
     char url[128];
     assert(console_url(url,sizeof url,"/tmp/a b#1%"));
     assert(!strcmp(url,"file:///tmp/a%20b%231%25"));

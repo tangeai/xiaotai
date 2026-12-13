@@ -101,7 +101,7 @@ static int run_requests(void *context)
         case REQUEST_END:
             if (!desktop_thing_call_end(&worker->services, worker->authorization,
                                         request.room, request.reason, request.accepted) && !requests_stopping(worker))
-                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Device call end notification failed");
+                SDL_LogWarn(SDL_LOG_CATEGORY_CUSTOM, "Device call end notification failed");
             break;
         case REQUEST_AI_TOKEN:
             result.success = desktop_thing_ai_token(&worker->services, worker->authorization,
@@ -512,7 +512,7 @@ static void notify_call_end(void *context, const char *room, const char *reason,
     SDL_strlcpy(request.room, room, sizeof(request.room));
     SDL_strlcpy(request.reason, reason, sizeof(request.reason));
     if (!submit_request(session, &request))
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Device call end notification queue is full");
+        SDL_LogWarn(SDL_LOG_CATEGORY_CUSTOM, "Device call end notification queue is full");
 }
 
 static bool request_ai_token(void *context, uint32_t generation)
@@ -1032,7 +1032,7 @@ void desktop_thing_session_poll(desktop_thing_session_t *session, uint32_t now, 
     }
     if (session->mqtt.temporary && session->mqtt.acknowledged) {
         desktop_thing_identity_t received = session->identity;
-        if (!received.broker_confirmed) SDL_Log("Device binding ACK received broker PUBACK");
+        if (!received.broker_confirmed) SDL_LogInfo(SDL_LOG_CATEGORY_CUSTOM, "Device binding ACK received broker PUBACK");
         received.broker_confirmed = 1;
         const bool recorded = received.broker_confirmed == session->identity.broker_confirmed ||
                               save_identity(session, &received);

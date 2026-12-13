@@ -171,11 +171,7 @@ static const char *maintenance(ui_state_t *ui, desktop_devices_t *devices, deskt
         }
         if (!strncmp(arg, "tirtc ", 6)) return desktop_debug_command("sdk-level", arg + 6, busy, false, out, cap);
         if (strncmp(arg, "app ", 4) || !console_number(arg + 4, 0, 4)) return "log-level app 0..4 / tirtc 0..17";
-        static const SDL_LogPriority priorities[] = {SDL_LOG_PRIORITY_COUNT, SDL_LOG_PRIORITY_ERROR,
-                                                     SDL_LOG_PRIORITY_WARN, SDL_LOG_PRIORITY_INFO,
-                                                     SDL_LOG_PRIORITY_DEBUG};
-        c->app_level = SDL_atoi(arg + 4);
-        SDL_SetLogPriority(SDL_LOG_CATEGORY_APPLICATION, priorities[c->app_level]);
+        console_level(c,SDL_atoi(arg+4));
         return "updated";
     }
     if (!strcmp(name, "task-diag") && !*arg) {
