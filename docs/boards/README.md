@@ -22,6 +22,7 @@
 | `mgkfb-bk7258` | 觅感 AI 玩具开发板 BK7258（PCB 版本待核对） | BK7258 / AVDK SMP | 8 MiB Flash（用户确认）/ PSRAM 待测 | 双屏眼睛、按键、音频、H.264 摄像头、Wi-Fi | 双屏眼睛已实板验证 | [下载固件与发布说明](../downloads.md#mgkfb-bk7258) · [开发板指南](mgkfb-bk7258/README.md) |
 
 固件下载、功能范围和已知问题见各板发布说明；烧录、配网和开发步骤见对应开发板指南。
+桌面虚拟板 `xiaotai-desktop` 使用独立的 [桌面应用指南](xiaotai-desktop/README.md)。
 “已实板验证”仅指已有记录中的固件与测试范围，不表示任意源码构建均已验收。
 
 新增板卡时同步更新 manifest（板卡清单）、板级短 README 和本目录下的完整使用文档。
