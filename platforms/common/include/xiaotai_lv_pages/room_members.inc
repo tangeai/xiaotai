@@ -17,3 +17,5 @@
     s_room_next_button = make_button(screen, ">", 244, 166, 64, 24, ACTION_ROOM_NEXT);
     (void)make_button(screen, "退出房间", XT_ROOM_EXIT_XYWH, ACTION_ROOM_LEAVE);
     s_room_ptt_button = make_button(screen, "按住说话", XT_ROOM_PTT_XYWH, ACTION_ROOM);
+    s_room_connecting_label = make_label(screen, "正在连接…", 164, 194, 148,
+                                        lv_color_hex(0x72DEF8));

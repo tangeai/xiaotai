@@ -78,6 +78,12 @@ static bool ui_replay(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture 
     CHECK(!strcmp(lv_label_get_text(lv_obj_get_child(shared_panel.buttons[XT_DEBUG],0)), "调试信息"));
     net.room.assigned = net.room.joined = true;
     net.room.participant_count = net.room.members = 7;
+    SDL_strlcpy(net.room.room_code,"123456",sizeof(net.room.room_code));
+    net.room.password_set=true;
+    net.room.participants[3].self=true;
+    net.room.participants[4].speaking=true;
+    for (unsigned k=0;k<7;++k)
+        SDL_snprintf(net.room.participants[k].id,sizeof(net.room.participants[k].id),"test-device-%u",k+1);
     ui.member_page = 1;
     DRAW(PAGE_ROOM);
     CHECK(panel_fixture("room-members"));
@@ -89,6 +95,12 @@ static bool ui_replay(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture 
     ui.member_page = 2;
     DRAW(PAGE_ROOM);
     CHECK(hit_test(&ui, 260, 178) == ACT_NONE);
+    net.room.joined=false;
+    net.room.connecting=true;
+    DRAW(PAGE_ROOM);
+    CHECK(hit_test(&ui,220,215)==ACT_NONE);
+    CHECK(panel_fixture("room-connecting"));
+    net.room.connecting=false;
     net.room.assigned = net.room.joined = false;
     ui.room_step = ROOM_PASSWORD;
     SDL_strlcpy(ui.room_input, "12", sizeof(ui.room_input));

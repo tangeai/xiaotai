@@ -76,7 +76,7 @@ static int request(const char *path, const char *body,
         ++assignment_requests;
         callback("{\"code\":0,\"data\":{\"desired_state\":\"joined\","
                  "\"assignment_version\":1,\"room_id\":\"room-1\","
-                 "\"room_code\":\"123456\"}}", request_id, callback_context);
+                 "\"password_set\":true,\"room_code\":\"123456\"}}", request_id, callback_context);
     } else if (strstr(path, "connect-token") != NULL) {
         callback("{\"code\":0,\"data\":{\"peer_id\":\"peer\","
                  "\"token\":\"token\",\"heartbeat_seconds\":15,"
@@ -133,7 +133,7 @@ int main(void)
     assert(xiaotai_room_action(&room, XIAOTAI_ROOM_ACTION_CREATE,
                                "{\"password\":\"\"}") == 0);
     assert(create_requests == 1U);
-    assert(room.assigned && room.connecting);
+    assert(room.assigned && room.connecting && !room.password_set);
 
     connected = false;
     xiaotai_room_init(&room, "device-1", &port);
@@ -158,6 +158,7 @@ int main(void)
         "\"mic_state\":\"off\"}]}}" );
     xiaotai_room_snapshot_t snapshot;
     xiaotai_room_snapshot(&room, &snapshot);
+    assert(snapshot.password_set);
     assert(snapshot.members == 2U);
     assert(snapshot.participant_count == 2U);
     assert(strcmp(snapshot.participants[0].id, "device-1") == 0);

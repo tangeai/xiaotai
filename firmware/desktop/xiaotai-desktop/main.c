@@ -917,7 +917,7 @@ static void draw_room(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text,
     } else {
         const char *status=room->talking ? "发言中" : room->joined ? "收听中" :
             !net->audio_available ? "音频不可用" : net->room_error ? "请重新进入" : "连接中";
-        desktop_room_members(screen,ui,room,status,ready);
+        desktop_room_members(screen,ui,room,status,ready,net->room_error);
     }
 }
 

@@ -138,37 +138,35 @@ static void desktop_room_exit(lv_obj_t *screen,bool ready)
     page_enable(ACT_ROOM_CONFIRM,ready);
 }
 
-static void desktop_room_members(lv_obj_t *screen,ui_state_t *ui,const xiaotai_room_snapshot_t *room,
-                                 const char *status,bool ready)
+static void desktop_room_members(lv_obj_t *screen,ui_state_t *ui,const xiaotai_room_snapshot_t *snapshot,
+                                 const char *status,bool ready,bool error)
 {
+    enum { STARTER_ROOM_JOINED, STARTER_ROOM_ERROR, STARTER_ROOM_ASSIGNED, DESKTOP_CONNECTING };
+    const struct {
+        const char *room_code,*room_message;
+        bool room_password_set,room_ptt;
+        unsigned room_member_count,room_online_count,room_phase;
+        const xiaotai_room_participant_t *room_members;
+    } view={
+        .room_code=snapshot->room_code, .room_message=status,
+        .room_password_set=snapshot->password_set, .room_ptt=snapshot->talking,
+        .room_member_count=(unsigned)snapshot->participant_count,
+        .room_online_count=snapshot->members, .room_members=snapshot->participants,
+        .room_phase=snapshot->joined ? STARTER_ROOM_JOINED : error ? STARTER_ROOM_ERROR :
+                    snapshot->connecting ? DESKTOP_CONNECTING : STARTER_ROOM_ASSIGNED
+    }, *room=&view;
+    unsigned s_room_members_page=ui->member_page;
+    char s_room_member_text[3][sizeof(snapshot->participants[0].id)]={{0}};
+    lv_obj_t *s_room_connecting_label;
     lv_obj_t *s_room_code_label,*s_room_online_label,*s_room_status_label,*s_room_members_caption;
     lv_obj_t *s_room_member_labels[3],*s_room_member_status_labels[3],*s_room_page_label;
     lv_obj_t *s_room_previous_button,*s_room_next_button,*s_room_ptt_button;
 #include "xiaotai_lv_pages/room_members.inc"
-    const unsigned pages=room->participant_count ? (room->participant_count+2)/3 : 1;
-    if (ui->member_page>=pages) ui->member_page=pages-1;
-    lv_label_set_text_fmt(s_room_code_label,"房间号  %s",room->room_code);
-    lv_label_set_text_fmt(s_room_online_label,"在线 %u 人",(unsigned)room->members);
-    lv_label_set_text(s_room_status_label,status);
-    for (unsigned row=0;row<3;++row) {
-        unsigned i=ui->member_page*3+row;
-        if (i>=room->participant_count) break;
-        const xiaotai_room_participant_t *p=&room->participants[i];
-        lv_label_set_text(s_room_member_labels[row],p->self?"我":p->name[0]?p->name:p->id);
-        lv_label_set_text(s_room_member_status_labels[row],p->speaking?"发言中":"收听");
-    }
-    if (!room->participant_count) lv_label_set_text(s_room_member_labels[0],"等待成员同步");
-    else if (room->members>room->participant_count)
-        lv_label_set_text_fmt(s_room_members_caption,"房间成员  显示 %u/%u 人",
-                              (unsigned)room->participant_count,(unsigned)room->members);
-    set_object_visible(s_room_previous_button,pages>1);
-    set_object_visible(s_room_next_button,pages>1);
-    if (pages>1) lv_label_set_text_fmt(s_room_page_label,"%u / %u",(unsigned)ui->member_page+1,pages);
-    page_enable(ACT_ROOM_PREV,ui->member_page>0);
-    page_enable(ACT_ROOM_NEXT,ui->member_page+1<pages);
+#define label_set_text_if_changed lv_label_set_text
+#include "xiaotai_lv_pages/room_refresh.inc"
+#undef label_set_text_if_changed
+    ui->member_page=s_room_members_page;
     page_enable(ACT_ROOM_EXIT,ready);
-    page_enable(ACT_ROOM_PTT,room->joined);
-    set_button_text(s_room_ptt_button,room->talking?"松开停止":room->joined?"按住说话":"正在连接…");
     if (ui->ptt_held) lv_obj_add_state(s_room_ptt_button,LV_STATE_PRESSED);
 }
 
