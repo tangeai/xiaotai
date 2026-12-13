@@ -20,7 +20,7 @@ Each board guide covers flashing, first use, specifications, media parameters, d
 ## Development and maintenance
 
 - [Architecture and development](../ARCHITECTURE.en.md): product layers, session and media lifecycles, and directory boundaries.
-- [Board adaptation proposal](development/board-adaptation-proposal.en.md): a proposal for the board object and migration steps. It is not implemented. Directory boundaries still follow the architecture document.
+- [Board adaptation technical specification, pending review](development/board-adaptation-proposal.en.md): the board object, interface drafts, and migration steps. It is not implemented. Directory boundaries still follow the architecture document. The line inventory is the [appendix](development/board-adaptation-appendix.en.md).
 - [Unified release policy](development/release-policy.en.md): version timeline, BIN names, and release gates.
 - [Contributing](../CONTRIBUTING.en.md): adaptation workflow, tests, documentation, and releases.
 - [Third-party assets](../THIRD_PARTY.en.md): distribution notes for the project SDK, model, and bundled components.

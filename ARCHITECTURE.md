@@ -226,7 +226,8 @@ AEC（声学回声消除）处理的是解码后的 PCM（脉冲编码调制）�
 ## 继续阅读
 
 - [参与开发](CONTRIBUTING.md)
-- [开发板适配架构提案](docs/development/board-adaptation-proposal.md)
+- [开发板适配技术方案（待评审）](docs/development/board-adaptation-proposal.md)
+- [开发板适配技术方案附录](docs/development/board-adaptation-appendix.md)
 - [开发板目录](docs/boards/README.md)
 - [测试与硬件验证](tests/README.md)
 - [术语表](docs/glossary.md)
