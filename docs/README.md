@@ -22,7 +22,6 @@
 ## 开发与维护
 
 - [架构与二次开发](../ARCHITECTURE.md)：产品分层、会话与媒体生命周期、目录边界。
-- [开发板适配架构提案](development/board-adaptation-proposal.md)：板卡对象和迁移步骤的提案，尚未实施。现行目录边界仍以架构文档为准。
 - [统一发行规则](development/release-policy.md)：版本时间线、BIN 命名与发布门槛。
 - [参与开发](../CONTRIBUTING.md)：适配流程、测试、文档与发布要求。
 - [第三方资产清单](../THIRD_PARTY.md)：自有 SDK、模型和随包组件的分发说明。
