@@ -3,6 +3,9 @@
 #include <math.h>
 #if !defined(_WIN32)
 #include <signal.h>
+#ifdef __APPLE__
+#include <unistd.h>
+#endif
 #endif
 #include <stdio.h>
 #include <string.h>
@@ -145,7 +148,6 @@ typedef enum {
     ACT_OPEN_NETWORK,
     ACT_NETWORK_BACK,
     ACT_RECONNECT_PLATFORM,
-    ACT_AUTHORIZE_IDENTITY,
     ACT_RESET_OPEN,
     ACT_RESET_CANCEL,
     ACT_RESET_CONFIRM,
@@ -741,14 +743,8 @@ static void draw_home(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text,
         draw_s3_button(ui, gfx, text, 32, 175, 224, 28, 12, "旧地址已停用，在调试台输入 ep-set",
                        12, COL_SURFACE, COL_GOLD, COL_HINT_BORDER, 1, ACT_DEBUG, true);
     } else if (storage_err) {
-#if defined(__APPLE__) && XIAOTAI_DESKTOP_THING_CONNECT
-        draw_s3_button(ui,gfx,text,62,175,196,28,14,"授权访问钥匙串并重连",12,
-                       COL_SURFACE,COL_WIFI_WAIT,COL_HINT_BORDER,1,ACT_AUTHORIZE_IDENTITY,true);
-#else
-        draw_s3_button(ui, gfx, text, 74.0f, 175.0f, 172.0f, 28.0f, 14.0f,
-                       "重置本地凭据并重连", 12.0f, COL_SURFACE, COL_WIFI_WAIT,
-                       COL_HINT_BORDER, 1.0f, ACT_RESET_OPEN, true);
-#endif
+        draw_s3_button(ui,gfx,text,62,175,196,28,14,"检查本地文件后重连",12,
+                       COL_SURFACE,COL_WIFI_WAIT,COL_HINT_BORDER,1,ACT_RECONNECT_PLATFORM,true);
     } else if (net && net->pairing_pending && net->binding==XIAOTAI_BINDING_ONLINE) {
         draw_s3_button(ui,gfx,text,64,175,192,28,14,"已上线 · 请核对手机绑定",12,
                        COL_SURFACE,COL_GOLD,COL_HINT_BORDER,1,ACT_BINDING_OPEN,true);
@@ -1850,10 +1846,6 @@ static void handle_action(ui_state_t *ui, ui_action_t action, SDL_Window *window
         else ui->allow_watch=true;
 #endif
         break;
-    case ACT_AUTHORIZE_IDENTITY:
-        if (!net || net->error!=DESKTOP_BINDING_STORAGE || net->binding!=XIAOTAI_BINDING_FAILED ||
-            net->owner!=XIAOTAI_OWNER_NONE) break;
-        /* fall through */
     case ACT_RECONNECT_PLATFORM:
         ui->allow_watch=false;
 #if XIAOTAI_DESKTOP_THING_CONNECT
@@ -1866,30 +1858,14 @@ static void handle_action(ui_state_t *ui, ui_action_t action, SDL_Window *window
             set_notice(ui, "服务地址须为有效的 https:// URL", 3500);
             break;
         }
-        {
-            desktop_thing_identity_t *authorized=NULL;
-#ifdef __APPLE__
-            desktop_thing_identity_t grant={0};
-            if (action==ACT_AUTHORIZE_IDENTITY) {
-                if (desktop_identity_authorize(&grant)!=DESKTOP_IDENTITY_FOUND) {
-                    memset_s(&grant,sizeof(grant),0,sizeof(grant));
-                    set_notice(ui,"授权未完成，保留原绑定",3500);
-                    break;
-                }
-                authorized=&grant;
-            }
-#endif
-            desktop_network_close(*connection);
-            ui->last_auto_binding_code[0] = '\0';
-            *connection=desktop_network_open_authorized(prefs->current.endpoint,ui->sdk_path,authorized);
-#ifdef __APPLE__
-            if (authorized) memset_s(&grant,sizeof(grant),0,sizeof(grant));
-#endif
-            if (desktop_tirtc_restart_required()) {
-                set_notice(ui, "请完全退出并重开应用", 6000);
-                break;
-            }
+        desktop_network_close(*connection);
+        *connection = NULL;
+        ui->last_auto_binding_code[0] = 0;
+        if (desktop_tirtc_restart_required()) {
+            set_notice(ui, "请完全退出并重开应用", 6000);
+            break;
         }
+        *connection = desktop_network_open(prefs->current.endpoint, ui->sdk_path);
         ui->page = PAGE_HOME_FACE;
         set_notice(ui, *connection ? "正在重新连接小钛平台…" : "无法启动平台连接", 3000);
 #else
@@ -2931,6 +2907,26 @@ restart_board:
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "SDL: %s", SDL_GetError());
         return 1;
     }
+#ifdef __APPLE__
+    /* Finder starts apps from /. Keep the JSON beside the app bundle there,
+     * while terminal launches keep their actual working directory. */
+    char *working_directory = SDL_GetCurrentDirectory();
+    if (!headless && !startup && working_directory && !strcmp(working_directory, "/")) {
+        char path[4096];
+        uint32_t path_size = sizeof(path);
+        char *bundle = _NSGetExecutablePath(path, &path_size) == 0
+            ? strstr(path, ".app/Contents/MacOS/") : NULL;
+        if (bundle) {
+            *bundle = 0;
+            char *parent = strrchr(path, '/');
+            if (parent) {
+                parent[1] = 0;
+                (void)chdir(path);
+            }
+        }
+    }
+    SDL_free(working_directory);
+#endif
     static aquarium_t aquarium;
     memset(&aquarium,0,sizeof(aquarium));
     SDL_Window *window = SDL_CreateWindow("小钛 XiaoTai", WIN_W, WIN_H,

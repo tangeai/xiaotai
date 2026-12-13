@@ -351,12 +351,6 @@ int main(int argc, char **argv)
     assert(!desktop_thing_session_open(&session, "mock", &rtc));
     assert(session.error == DESKTOP_BINDING_STORAGE && disk.mac[0] && !disk.id[0]);
     desktop_thing_session_close(&session, 2);
-    /* An explicit one-time OS grant works without a second silent read. */
-    assert(desktop_thing_session_open_authorized(&session,"mock",&rtc,&disk));
-    assert(!strcmp(session.identity.mac,disk.mac));
-    desktop_thing_session_close(&session,2);
-    assert(!desktop_thing_session_open(&session,"mock",&rtc));
-    desktop_thing_session_close(&session,2);
     fail_read = false;
 
     open_session(&session, 100);

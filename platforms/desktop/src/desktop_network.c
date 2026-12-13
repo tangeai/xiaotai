@@ -18,7 +18,6 @@ typedef struct {
 } room_intent_t;
 
 struct desktop_network {
-    desktop_thing_identity_t *initial_identity;
     room_intent_t room_queue[8];
     unsigned room_count;
     uint8_t visit_tx[14];
@@ -154,14 +153,6 @@ static bool wait_for_retry(desktop_network_t *network, unsigned delay_ms)
     return true;
 }
 
-static void release_initial_identity(desktop_network_t *network)
-{
-    if (!network->initial_identity) return;
-    OPENSSL_cleanse(network->initial_identity,sizeof(*network->initial_identity));
-    SDL_free(network->initial_identity);
-    network->initial_identity=NULL;
-}
-
 static int run_network(void *context)
 {
     desktop_network_t *network = context;
@@ -176,9 +167,7 @@ static int run_network(void *context)
         desktop_thing_http_cancel_with(network_stopping, network);
         bool reconnect;
         do {
-            const bool opened = desktop_thing_session_open_authorized(session,network->endpoint,&port,
-                                                                       network->initial_identity);
-            release_initial_identity(network);
+            const bool opened = desktop_thing_session_open(session, network->endpoint, &port);
             if (opened) {
                 session->core.runtime.generation = call_generation;
                 session->core.runtime.pending_generation = offer_generation;
@@ -280,7 +269,6 @@ static int run_network(void *context)
         if (rtc) desktop_tirtc_destroy(rtc);
         failed(network, DESKTOP_BINDING_NO_ERROR, false, curl_ready && mqtt_ready);
     }
-    release_initial_identity(network);
     if (mqtt_ready) mosquitto_lib_cleanup();
     if (curl_ready) curl_global_cleanup();
     return 0;
@@ -288,23 +276,12 @@ static int run_network(void *context)
 
 desktop_network_t *desktop_network_open(const char *endpoint, const char *library)
 {
-    return desktop_network_open_authorized(endpoint,library,NULL);
-}
-
-desktop_network_t *desktop_network_open_authorized(const char *endpoint, const char *library,
-    const desktop_thing_identity_t *grant)
-{
 #if !defined(_WIN32)
     signal(SIGPIPE, SIG_IGN);
 #endif
     if (desktop_tirtc_restart_required() || !endpoint || !*endpoint || !library || !*library) return NULL;
     desktop_network_t *network = SDL_calloc(1, sizeof(*network));
     if (!network) return NULL;
-    if (grant) {
-        network->initial_identity=SDL_malloc(sizeof(*grant));
-        if (!network->initial_identity) { SDL_free(network); return NULL; }
-        *network->initial_identity=*grant;
-    }
     SDL_strlcpy(network->endpoint, endpoint, sizeof(network->endpoint));
     SDL_strlcpy(network->library, library, sizeof(network->library));
     network->audio_settings = (desktop_audio_settings_t){
@@ -452,7 +429,6 @@ void desktop_network_close(desktop_network_t *network)
         SDL_UnlockMutex(network->lock);
         SDL_WaitThread(network->thread, NULL);
     }
-    release_initial_identity(network);
     if (network->lock) SDL_DestroyMutex(network->lock);
     SDL_free(network);
 }

@@ -905,19 +905,12 @@ static void init_room(desktop_thing_session_t *s)
 bool desktop_thing_session_open(desktop_thing_session_t *session, const char *discovery,
                                 const desktop_thing_rtc_port_t *rtc)
 {
-    return desktop_thing_session_open_authorized(session,discovery,rtc,NULL);
-}
-
-bool desktop_thing_session_open_authorized(desktop_thing_session_t *session, const char *discovery,
-    const desktop_thing_rtc_port_t *rtc, const desktop_thing_identity_t *grant)
-{
     *session = (desktop_thing_session_t){
         .rtc = *rtc,
         .audio_settings = {.volume = 7, .mic_sensitivity = 4},
     };
     xiaotai_contacts_init(&session->contacts);
-    if (grant) session->identity=*grant;
-    const desktop_identity_result_t result = grant ? DESKTOP_IDENTITY_FOUND : desktop_identity_load(&session->identity);
+    const desktop_identity_result_t result = desktop_identity_load(&session->identity);
     if (result == DESKTOP_IDENTITY_ERROR) {
         session->error = DESKTOP_BINDING_STORAGE;
         return false;
@@ -926,7 +919,7 @@ bool desktop_thing_session_open_authorized(desktop_thing_session_t *session, con
         session->error = DESKTOP_BINDING_NETWORK;
         return false;
     }
-    if (result == DESKTOP_IDENTITY_MISSING &&
+    if (!session->identity.mac[0] &&
         (!desktop_thing_generate_mac(session->identity.mac) || !desktop_identity_save(&session->identity))) {
         session->error = DESKTOP_BINDING_STORAGE;
         return false;

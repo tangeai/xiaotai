@@ -48,8 +48,10 @@ The second command starts the binding flow and displays the verification code. A
 
 Use the system sound settings to change the input and output defaults. For permission failures, check macOS Privacy & Security or the Windows privacy setting for desktop microphone access. End-to-end binding, two consecutive calls, Windows hardware permissions, and USB hotplug remain pending.
 
-Binding failures retry in the open window. If Keychain or DPAPI data cannot be read,
-the app preserves the record and displays a storage error.
+Binding uses `device_creds.json` in the working directory, or beside the Mac
+app when launched from Finder. Keep this file private. Existing Keychain or
+DPAPI records stay in place. Moving to JSON requires pairing once.
+An invalid JSON file stays in place and the app reports a storage error.
 
 The app resends a pending ACK within the original time limit if it has no broker PUBACK.
 After the temporary credentials expire, it requests a formal token using the saved identity.
@@ -118,10 +120,6 @@ The app writes events to `logs/xiaotai.log` beside
 the application or under the user preference directory if that location is
 unwritable. The next launch rotates files of at least 1 MiB. The file excludes
 command text, contact details, credentials, captions and audio.
-
-If macOS blocks a Keychain read, the Home action requests access for one
-connection. Cancel leaves the stored identity intact. Background retries do
-not prompt. Keychain failures log the operation and OSStatus, never the record.
 
 Invalid legacy endpoints keep audio settings but stay offline.
 Use `ep-set` in the debug console to set the HTTPS base or `ep-reset` to restore the default.

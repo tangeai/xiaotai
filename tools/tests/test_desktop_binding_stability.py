@@ -5,7 +5,7 @@ Covers:
 1. POSIX SIGPIPE suppression in desktop entrypoints and network worker, plus
    SO_NOSIGPIPE on macOS MQTT sockets so peer-closed temporary binding sockets
    do not kill the process with signal 13 (-13) during desktop_thing_mqtt_close().
-2. Non-blocking Keychain access across load/save/clear on macOS.
+2. Local JSON storage for both desktop platforms.
 3. Heap allocation of desktop_thing_session_t in run_network() (avoiding ~80 KB
    stack frames on secondary pthreads).
 4. TiRTC string option NUL-inclusive length and async WHIP peer/token retention.
@@ -32,7 +32,7 @@ class DesktopBindingStabilityTest(unittest.TestCase):
         main_c = (REPO / "firmware/desktop/xiaotai-desktop/main.c").read_text(encoding="utf-8")
         net_c = (REPO / "platforms/desktop/src/desktop_network.c").read_text(encoding="utf-8")
         mqtt_c = (REPO / "platforms/desktop/src/desktop_thing_mqtt.c").read_text(encoding="utf-8")
-        id_c = (REPO / "platforms/desktop/src/macos_thing_identity.c").read_text(encoding="utf-8")
+        id_c = (REPO / "platforms/desktop/src/desktop_thing_identity.c").read_text(encoding="utf-8")
         tirtc_c = (REPO / "platforms/desktop/src/desktop_tirtc.c").read_text(encoding="utf-8")
         sess_c = (REPO / "platforms/desktop/src/desktop_thing_session.c").read_text(encoding="utf-8")
 
@@ -46,8 +46,9 @@ class DesktopBindingStabilityTest(unittest.TestCase):
                           "run_network() must heap-allocate desktop_thing_session_t instead of putting ~80 KB on stack")
         self.assertNotIn("XIAOTAI_DESKTOP_TEST_PROFILE", id_c)
         self.assertNotIn("identity.bin", id_c)
-        self.assertGreaterEqual(id_c.count("SecKeychainSetUserInteractionAllowed(false)"), 3,
-                                "macos_thing_identity.c must guard load, save, and clear against modal Keychain deadlocks")
+        self.assertIn('"device_creds.json"', id_c)
+        self.assertNotIn("SecKeychain", id_c)
+        self.assertNotIn("CryptProtectData", id_c)
         self.assertIn("strlen(value) + 1U", tirtc_c,
                       "desktop_tirtc.c set_string must pass NUL-inclusive length matching starter_tirtc.c")
         self.assertIn("ai_audio_subscribed", tirtc_c,

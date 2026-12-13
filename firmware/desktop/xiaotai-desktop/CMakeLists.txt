@@ -81,13 +81,7 @@ if(XIAOTAI_DESKTOP_THING_CONNECT)
         "${product}/src/xiaotai_room.c"
         "${product}/src/xiaotai_runtime.c"
         "${product}/src/xiaotai_signal.c")
-    if(APPLE)
-        target_sources(xiaotai-desktop PRIVATE "${desktop}/src/macos_thing_identity.c")
-        target_link_libraries(xiaotai-desktop PRIVATE "-framework Security")
-    else()
-        target_sources(xiaotai-desktop PRIVATE "${desktop}/src/windows_thing_identity.c")
-        target_link_libraries(xiaotai-desktop PRIVATE crypt32)
-    endif()
+
 endif()
 if(APPLE)
     target_sources(xiaotai-desktop PRIVATE
