@@ -1,3 +1,4 @@
+#include "xiaotai_log.h"
 #include "desktop_thing_mqtt.h"
 
 #include <mosquitto.h>
@@ -87,6 +88,8 @@ static void connected(struct mosquitto *client, void *context, int result)
 {
     desktop_thing_mqtt_t *mqtt = context;
     mqtt->ready = false;
+    xiaotai_log(result ? LOG_FAILURE : LOG_BUSINESS, XT_PLATFORM, "MQTT %s CONNACK rc=%d",
+                mqtt->temporary ? "temporary" : "device", result);
     if (result) {
         mqtt->error = result;
         return;
@@ -96,6 +99,7 @@ static void connected(struct mosquitto *client, void *context, int result)
     mqtt->error = mosquitto_subscribe(client, &mqtt->subscription_ids[0], mqtt->command, 1);
     if (!mqtt->temporary && !mqtt->error)
         mqtt->error = mosquitto_subscribe(client, &mqtt->subscription_ids[1], mqtt->notify, 1);
+    if (mqtt->error) xiaotai_log(LOG_WARNING_EVENT, XT_PLATFORM, "MQTT subscribe rc=%d", mqtt->error);
 }
 
 static void disconnected(struct mosquitto *client, void *context, int result)
@@ -103,6 +107,9 @@ static void disconnected(struct mosquitto *client, void *context, int result)
     (void)client;
     desktop_thing_mqtt_t *mqtt = context;
     mqtt->ready = false;
+    xiaotai_log(result ? LOG_WARNING_EVENT : LOG_BUSINESS, XT_PLATFORM,
+                "MQTT %s disconnected rc=%d (%s)", mqtt->temporary ? "temporary" : "device",
+                result, mosquitto_strerror(result));
     mqtt->error = result ? result : MOSQ_ERR_CONN_LOST;
 }
 
@@ -113,7 +120,11 @@ static void subscribed(struct mosquitto *client, void *context, int message_id, 
     for (unsigned i = 0; i < 2; ++i) {
         if (mqtt->subscription_ids[i] != message_id) continue;
         mqtt->subscription_ids[i] = -1;
-        if (count != 1 || granted[0] != 1) mqtt->error = MOSQ_ERR_ACL_DENIED;
+        int qos = count == 1 && granted ? granted[0] : -1;
+        xiaotai_log(qos == 1 ? LOG_BUSINESS : LOG_WARNING_EVENT, XT_PLATFORM,
+                    "MQTT %s SUBACK %s qos=%d", mqtt->temporary ? "temporary" : "device",
+                    i ? "notify" : "cmd", qos);
+        if (qos != 1) mqtt->error = MOSQ_ERR_ACL_DENIED;
         if (--mqtt->pending_subscriptions == 0 && !mqtt->error) mqtt->ready = true;
         return;
     }
@@ -180,7 +191,7 @@ bool desktop_thing_mqtt_open(desktop_thing_mqtt_t *mqtt, const desktop_thing_ser
     if (result == MOSQ_ERR_SUCCESS)
         result = mosquitto_connect(mqtt->client, services->mqtt_host, (int)services->mqtt_port, 30);
     if (result != MOSQ_ERR_SUCCESS) {
-        fprintf(stderr, "MQTT setup failed (code %d)\n", result);
+        xiaotai_log(LOG_FAILURE, XT_PLATFORM, "MQTT setup rc=%d (%s)", result, mosquitto_strerror(result));
         desktop_thing_mqtt_close(mqtt);
         return false;
     }
@@ -209,7 +220,10 @@ bool desktop_thing_mqtt_poll(desktop_thing_mqtt_t *mqtt, int timeout_ms)
 {
     if (!mqtt->client || mqtt->error) return false;
     const int result = mosquitto_loop(mqtt->client, timeout_ms, 1);
-    if (result != MOSQ_ERR_SUCCESS) mqtt->error = result;
+    if (result != MOSQ_ERR_SUCCESS && !mqtt->error) {
+        xiaotai_log(LOG_WARNING_EVENT, XT_PLATFORM, "MQTT loop rc=%d (%s)", result, mosquitto_strerror(result));
+        mqtt->error = result;
+    }
     return !mqtt->error;
 }
 

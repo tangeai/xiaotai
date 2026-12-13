@@ -4,6 +4,18 @@
 #include <string.h>
 
 #include "desktop_thing_session.h"
+#include "xiaotai_log.h"
+
+static bool saw_update, saw_unknown;
+
+static void check_log(int level, const char *message)
+{
+    (void)level;
+    assert(!strstr(message, "13800138000") && !strstr(message, "secret-test") &&
+           !strstr(message, "123456") && !strstr(message, "device_key"));
+    if (strstr(message, "signal type=contacts_update")) saw_update = true;
+    if (strstr(message, "signal type=unknown")) saw_unknown = true;
+}
 
 
 static const char grant[] = "{\"type\":\"auth_grant\",\"payload\":{\"device_id\":\"device\",\"device_key\":\"key\"}}";
@@ -321,6 +333,7 @@ static void await_online(desktop_thing_session_t *session, uint32_t wall)
 
 int main(int argc, char **argv)
 {
+    xiaotai_log_install(check_log);
     if (argc == 2 && strcmp(argv[1], "--rtc") == 0) {
         test_tirtc();
         return 0;
@@ -479,6 +492,11 @@ int main(int argc, char **argv)
         SDL_Delay(1);
     }
     assert(session.contacts_loaded && session.contacts.count == 2);
+    incoming = "{\"type\":\"contacts_update\",\"payload\":{\"token\":\"secret-test\"}}";
+    desktop_thing_session_poll(&session, 10, 100);
+    incoming = "{\"type\":\"13800138000\",\"payload\":{\"code\":\"123456\"}}";
+    desktop_thing_session_poll(&session, 10, 100);
+    assert(saw_update && saw_unknown);
     xiaotai_contact_t first_wx;
     assert(xiaotai_contacts_first_of_type(&session.contacts, XIAOTAI_CONTACT_VOIP, &first_wx) == XIAOTAI_CONTACT_MATCH_OK);
     assert(strcmp(first_wx.id, "wx-1") == 0 && !strcmp(first_wx.name, "微信联系人"));

@@ -1,3 +1,4 @@
+#include "xiaotai_log.h"
 #include "desktop_tirtc.h"
 #include "desktop_debug.h"
 #include "starter_playback_scope.h"
@@ -137,7 +138,6 @@ struct desktop_tirtc {
     desktop_aec_t *aec;
     OpusDecoder *opus;
     unsigned sent_frames, played_frames, voice_rx, voice_rejected;
-    TIRTCFRAMEINFO first_rejected;
     uint8_t visit_rx[14];
     uint32_t visit_rx_gen, visit_rx_at, visit_tx_gen, visit_tx_at;
     starter_playback_scope_t scope;
@@ -248,6 +248,7 @@ static void sdk_event(int event, const void *data, int length)
     (void)length;
     desktop_tirtc_t *rtc = begin_callback();
     if (rtc && event == TIRTC_EVENT_SYS_STOPPED) {
+        xiaotai_log(LOG_BUSINESS, XT_RTC, "SDK stopped");
         rtc->stopped = true;
         if (!rtc->stopping) {
             SDL_LockMutex(rtc->mutex);
@@ -255,6 +256,7 @@ static void sdk_event(int event, const void *data, int length)
             SDL_UnlockMutex(rtc->mutex);
         }
     } else if (rtc && !rtc->stopping && !rtc->stopped && event == TIRTC_EVENT_SYS_STARTED) {
+        xiaotai_log(LOG_BUSINESS, XT_RTC, "SDK started");
         SDL_LockMutex(rtc->mutex);
         enqueue_locked(rtc, (sdk_event_t){.kind = SDK_STARTED});
         SDL_UnlockMutex(rtc->mutex);
@@ -313,7 +315,7 @@ static bool watch_subscribe(desktop_tirtc_t *rtc, watch_peer_t *peer, bool video
         watch_peer_t *other=&rtc->viewers[i];
         if (other!=peer && !other->closed && (other->video || other->audio)) ++count;
     }
-    if (count>=WATCH_LIMIT) { SDL_LogWarn(SDL_LOG_CATEGORY_CUSTOM, "H5 subscription at viewer limit"); return false; }
+    if (count>=WATCH_LIMIT) return false;
     peer->had_media=true;
     if (video) {
         peer->video=true;
@@ -463,9 +465,6 @@ static int video_control(tirtc_conn_t connection, uint8_t stream, bool pause, bo
                    rtc->media.up_video_stream_id == stream;
         watch_peer_t *peer=watch_find(rtc,connection);
         if (!peer && !accepted && !pause && !key_only) peer=watch_reserve(rtc,connection,stream,true);
-        if (!accepted && !pause && !key_only && stream==11 && (!peer || peer->closed))
-            SDL_LogWarn(SDL_LOG_CATEGORY_CUSTOM, "H5 no eligible slot closed=%d allowed=%d waiting=%d mode=%d channel=%d",
-                    peer && peer->closed,rtc->audio_settings.allow_watch,rtc->waiting_peer,rtc->mode,rtc->channel);
         if (peer && stream==rtc->live.up_video_stream_id && !peer->closed) {
             if (pause) {
                 peer->video = false;
@@ -487,7 +486,6 @@ static int video_control(tirtc_conn_t connection, uint8_t stream, bool pause, bo
         SDL_UnlockMutex(rtc->mutex);
     }
     end_callback();
-    if (!key_only) SDL_LogDebug(SDL_LOG_CATEGORY_CUSTOM, "Video peer subscription stream=%u enabled=%d accepted=%d",stream,!pause,accepted);
     return accepted ? 0 : -1;
 }
 
@@ -553,8 +551,8 @@ static void sdk_audio(tirtc_conn_t connection, const TIRTCFRAMEINFO *frame, void
                                                payload, frame->length)) {
                     desktop_debug_packet(DBG_AUDIO_RX,frame->media,payload,frame->length);
                     ++rtc->voice_rx;
-                } else if (++rtc->voice_rejected == 1) {
-                    rtc->first_rejected = *frame;
+                } else {
+                    ++rtc->voice_rejected;
                 }
             } else if (rtc->mode == RTC_MODE_AI &&
                        frame->media == TIRTC_AUDIO_OPUS &&
@@ -614,8 +612,6 @@ static void sdk_command(tirtc_conn_t connection, uint32_t command, const void *d
         end_callback();
         return;
     }
-    if (command == ACCEPT_COMMAND || command == HANGUP_COMMAND)
-        SDL_LogDebug(SDL_LOG_CATEGORY_CUSTOM, "RTC call command=0x%x bytes=%u",command,length);
     if (command == ACCEPT_COMMAND || (command & ~1U) == XIAOTAI_ROOM_COMMAND) {
         sdk_event_t event = {.kind = command == ACCEPT_COMMAND ? SDK_CONFIRM : SDK_ROOM_COMMAND,
                              .connection = connection};
@@ -678,7 +674,6 @@ static void stop_audio(desktop_tirtc_t *rtc)
         desktop_video_stop();
         SDL_free(rtc->packet);
         rtc->packet = NULL;
-        SDL_LogInfo(SDL_LOG_CATEGORY_CUSTOM, "Video stop tx=%u rx=%u dropped=%u",rtc->video_tx,rtc->video_rx,rtc->video_dropped);
     }
 #endif
     desktop_aec_destroy(rtc->aec);
@@ -725,7 +720,7 @@ static void close_library_session(void *context)
     }
     SDL_UnlockSpinlock(&callback_gate);
     if (stopped && rtc->initialized) rtc->uninit();
-    if (!stopped) SDL_LogError(SDL_LOG_CATEGORY_CUSTOM, "TiRTC stop did not complete; restart required");
+    if (!stopped) xiaotai_log(LOG_FAILURE, XT_RTC, "TiRTC stop did not complete; restart required");
     SDL_LockSpinlock(&callback_gate);
     sdk_reserved = false;
     SDL_UnlockSpinlock(&callback_gate);
@@ -770,7 +765,9 @@ static bool open_library_session(void *context, const char *endpoint, const desk
     rtc->stopping = rtc->stopped = false;
     rtc->first_ticket = last_ticket + 1;
     SDL_UnlockSpinlock(&callback_gate);
-    rtc->initialized = rtc->init() == 0;
+    const int init_rc = rtc->init();
+    xiaotai_log(init_rc ? LOG_FAILURE : LOG_BUSINESS, XT_RTC, "init rc=%d", init_rc);
+    rtc->initialized = init_rc == 0;
 #if XIAOTAI_DESKTOP_VIDEO
     const int max_connections = WATCH_SLOTS;
 #else
@@ -779,8 +776,13 @@ static bool open_library_session(void *context, const char *endpoint, const desk
     if (rtc->initialized && set_string(rtc, TIRTC_OPT_SERVICE_ENDPOINT, endpoint) &&
         set_string(rtc, TIRTC_OPT_DEVICE_SECRET_KEY, identity->key) &&
         set_string(rtc, TIRTC_OPT_CLIENT_ID, identity->rtc_client[0] ? identity->rtc_client : identity->mac) &&
-        rtc->option(TIRTC_OPT_MAX_CONNECTIONS, &max_connections, sizeof(max_connections)) == 0)
-        rtc->starting = rtc->start(identity->id, &callbacks) == 0;
+        rtc->option(TIRTC_OPT_MAX_CONNECTIONS, &max_connections, sizeof(max_connections)) == 0) {
+        const int rc = rtc->start(identity->id, &callbacks);
+        rtc->starting = rc == 0;
+        xiaotai_log(rc ? LOG_FAILURE : LOG_BUSINESS, XT_RTC, "start rc=%d", rc);
+    } else if (rtc->initialized) {
+        xiaotai_log(LOG_FAILURE, XT_RTC, "SDK option setup failed");
+    }
     if (!rtc->starting) close_library_session(rtc);
     return rtc->starting;
 }
@@ -985,6 +987,7 @@ static bool open_default_audio(void *context, uint32_t generation)
 #if XIAOTAI_DESKTOP_AEC
     rtc->aec = desktop_aec_create(format.freq);
     if (!rtc->aec) {
+        xiaotai_log(LOG_FAILURE, XT_MEDIA, "audio AEC setup failed");
         stop_audio(rtc);
         return false;
     }
@@ -993,6 +996,7 @@ static bool open_default_audio(void *context, uint32_t generation)
     rtc->output = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &format, NULL, NULL);
     if (rtc->input && rtc->output && SDL_ResumeAudioStreamDevice(rtc->input) &&
         SDL_ResumeAudioStreamDevice(rtc->output)) return true;
+    xiaotai_log(LOG_FAILURE, XT_MEDIA, "audio open failed input=%d output=%d", !!rtc->input, !!rtc->output);
     stop_audio(rtc);
     return false;
 }
@@ -1015,6 +1019,7 @@ static bool ai_prepare_media(void *context, uint32_t generation)
 #if XIAOTAI_DESKTOP_AEC
     rtc->aec = desktop_aec_create(16000);
     if (!rtc->aec) {
+        xiaotai_log(LOG_FAILURE, XT_MEDIA, "audio AEC setup failed");
         stop_audio(rtc);
         return false;
     }
@@ -1023,6 +1028,7 @@ static bool ai_prepare_media(void *context, uint32_t generation)
     rtc->output = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &down_spec, NULL, NULL);
     if (!rtc->input || !rtc->output || !SDL_ResumeAudioStreamDevice(rtc->input) ||
         !SDL_ResumeAudioStreamDevice(rtc->output)) {
+        xiaotai_log(LOG_FAILURE, XT_MEDIA, "AI audio open failed input=%d output=%d", !!rtc->input, !!rtc->output);
         stop_audio(rtc);
         return false;
     }
@@ -1057,7 +1063,6 @@ static bool ai_start_uplink(void *context, uint32_t generation)
     }
     SDL_ClearAudioStream(rtc->input);
     rtc->ai_uplink_enabled = true;
-    SDL_LogInfo(SDL_LOG_CATEGORY_CUSTOM, "AI voice session media opened generation=%u", generation);
     return true;
 }
 
@@ -1129,8 +1134,6 @@ static void ai_close(void *context, uint32_t generation, bool immediate)
     if (!immediate) {
         enqueue((sdk_event_t){.kind = SDK_CLOSED, .generation = generation, .mode = RTC_MODE_AI});
     }
-    SDL_LogInfo(SDL_LOG_CATEGORY_CUSTOM, "AI session generation=%u close immediate=%d tx=%u rx=%u played=%u",
-            generation, immediate ? 1 : 0, rtc->ai_tx_frames, rtc->ai_rx_frames, rtc->ai_played_frames);
 }
 
 static void close_call(void *context, uint32_t generation)
@@ -1159,14 +1162,6 @@ static void close_call(void *context, uint32_t generation)
         rtc->send_command(connection, HANGUP_COMMAND, reason, sizeof(reason) - 1);
     }
     if (connection) rtc->disconnect(connection);
-    SDL_LogInfo(SDL_LOG_CATEGORY_CUSTOM, "Voice close generation=%u stream=%u tx=%u rx=%u pcm20ms=%u rejected=%u",
-            generation, rtc->media.up_audio_stream_id, rtc->sent_frames, rtc->voice_rx,
-            rtc->played_frames, rtc->voice_rejected);
-    if (rtc->voice_rejected) {
-        const TIRTCFRAMEINFO f = rtc->first_rejected;
-        SDL_LogWarn(SDL_LOG_CATEGORY_CUSTOM, "Voice rejected stream=%u media=%u flags=%u length=%u",
-                    f.stream_id, f.media, f.flags, (unsigned)f.length);
-    }
     if (room) return;
     enqueue((sdk_event_t){.kind = SDK_CLOSED, .generation = generation, .mode = RTC_MODE_CALL});
 }
@@ -1186,6 +1181,7 @@ desktop_tirtc_t *desktop_tirtc_create(const char *library)
     const bool absolute = library && library[0] == '/';
 #endif
     if (!absolute || !verified_library(library, expected_sdk)) {
+        xiaotai_log(LOG_FAILURE, XT_RTC, "SDK %s", absolute ? "checksum failed" : "invalid path");
         SDL_SetError("TiRTC SDK v2.6.3 checksum does not match the host manifest");
         return NULL;
     }
@@ -1197,9 +1193,11 @@ desktop_tirtc_t *desktop_tirtc_create(const char *library)
     if (SDL_asprintf(&companion, "%.*s%s", prefix, library, companion_name) < 0) return NULL;
     if (!verified_library(companion, expected_companion)) {
         SDL_free(companion);
+        xiaotai_log(LOG_FAILURE, XT_RTC, "companion checksum failed");
         SDL_SetError("TiRTC companion library checksum does not match the host manifest");
         return NULL;
     }
+    xiaotai_log(LOG_BUSINESS, XT_RTC, "SDK and companion checksums verified");
     desktop_tirtc_t *rtc = SDL_calloc(1, sizeof(*rtc));
     if (rtc) {
         rtc->audio_settings = (desktop_audio_settings_t){
@@ -1250,9 +1248,12 @@ desktop_tirtc_t *desktop_tirtc_create(const char *library)
     }
     rtc->log_level=(void (*)(int))SDL_LoadFunction(rtc->library,"TiRtcLogSetLevel");
     rtc->applied_level=-1;
+    xiaotai_log(LOG_BUSINESS, XT_RTC, "SDK v2.6.3 loaded");
     desktop_debug_sdk(true,rtc->log_level!=NULL);
     return rtc;
 failure:
+    xiaotai_log(LOG_FAILURE, XT_RTC, "load failed step=%s",
+                !rtc->companion ? "companion" : !rtc->library ? "SDK" : "ABI");
     desktop_tirtc_destroy(rtc);
     return NULL;
 }
@@ -1495,9 +1496,7 @@ static void run_call_audio(desktop_tirtc_t *rtc, xiaotai_device_core_t *core, ui
             SDL_UnlockMutex(rtc->mutex);
             return;
         }
-        if (result > 0 && ++rtc->sent_frames == 1)
-            SDL_LogDebug(SDL_LOG_CATEGORY_CUSTOM, "Voice first SDK tx generation=%u stream=%u length=%u", rtc->generation, frame.stream_id,
-                    samples);
+        if (result > 0) ++rtc->sent_frames;
         if (result < 0 && result != TIRTC_E_BUSY) {
             if (room_connected(rtc) || rtc->channel == XIAOTAI_MEDIA_MODE_STREAM)
                 sdk_connection_error(rtc->connection, result);
@@ -1551,8 +1550,7 @@ static void run_ai_audio(desktop_tirtc_t *rtc, desktop_thing_session_t *session,
         xiaotai_audio_buffer_written(&rtc->ai_downlink.playout,
                                      (uint32_t)(decoded / 16), now);
         SDL_UnlockMutex(rtc->mutex);
-        if (++rtc->ai_played_frames == 1)
-            SDL_LogDebug(SDL_LOG_CATEGORY_CUSTOM, "AI voice first PCM submitted, generation %u", rtc->generation);
+        ++rtc->ai_played_frames;
     }
 
     /* Uplink 16 kHz mono 20 ms (320 samples) A-law stream 1. */
@@ -1580,8 +1578,7 @@ static void run_ai_audio(desktop_tirtc_t *rtc, desktop_thing_session_t *session,
             };
             const int result = rtc->send_audio(rtc->connection, &frame, encoded);
             if (result > 0) desktop_debug_packet(DBG_AUDIO_TX,frame.media,encoded,frame.length);
-            if (result > 0 && ++rtc->ai_tx_frames == 1)
-                SDL_LogDebug(SDL_LOG_CATEGORY_CUSTOM, "AI voice first SDK tx, generation %u", rtc->generation);
+            if (result > 0) ++rtc->ai_tx_frames;
             if (result < 0 && result != TIRTC_E_BUSY)
                 xiaotai_device_ai_closed(&session->ai, rtc->generation, true, now);
         }
@@ -1653,7 +1650,6 @@ static void poll_video(desktop_tirtc_t *rtc, const xiaotai_device_core_t *core)
         SDL_UnlockMutex(rtc->mutex);
         if (wx) {
             int rc = rtc->subscribe_video(rtc->connection, rtc->media.down_video_stream_id);
-            SDL_LogMessage(SDL_LOG_CATEGORY_CUSTOM,rc<0 ? SDL_LOG_PRIORITY_ERROR : SDL_LOG_PRIORITY_DEBUG, "Video subscribe stream=%u rc=%d",rtc->media.down_video_stream_id,rc);
             if (rc < 0) {
                 sdk_connection_error(rtc->connection,rc);
                 return;
@@ -1682,8 +1678,7 @@ static void poll_video(desktop_tirtc_t *rtc, const xiaotai_device_core_t *core)
         .flags=key ? TIRTC_FRAME_FLAG_KEY_FRAME : 0, .ts=(uint32_t)now, .length=(uint32_t)n};
     if (watch) {
         desktop_debug_packet(DBG_VIDEO_TX,frame.media,rtc->packet,frame.length);
-        if (watch_send(rtc,&frame,rtc->packet,true)>=0 && ++rtc->video_tx==1)
-            SDL_LogDebug(SDL_LOG_CATEGORY_CUSTOM, "Video first SDK tx stream=%u bytes=%zu",frame.stream_id,n);
+        if (watch_send(rtc,&frame,rtc->packet,true)>=0) ++rtc->video_tx;
         return;
     }
     // Bound video backlog separately. After a drop resume at an IDR, preserving voice.
@@ -1707,7 +1702,7 @@ static void poll_video(desktop_tirtc_t *rtc, const xiaotai_device_core_t *core)
         ++rtc->video_dropped;
         rtc->resume_after=now+300;
         desktop_video_take(rtc->generation,NULL,NULL,true);
-    } else if (++rtc->video_tx==1) SDL_LogDebug(SDL_LOG_CATEGORY_CUSTOM, "Video first SDK tx stream=%u bytes=%zu",frame.stream_id,n);
+    } else ++rtc->video_tx;
 }
 #endif
 
@@ -1753,7 +1748,6 @@ static void poll_watch(desktop_tirtc_t *rtc, desktop_thing_session_t *s, uint32_
         ++count;
     }
     if (!count) first=NULL;
-    if (s->watch_count!=count) SDL_LogDebug(SDL_LOG_CATEGORY_CUSTOM, "H5 viewers=%u",count);
     s->watch_count=count;
     bool handover=first && (rtc->connection!=first->handle || rtc->controller_order!=first->order);
     if (first && !active && xiaotai_runtime_begin(&core->runtime,XIAOTAI_OWNER_STREAM,false)) {
@@ -1791,7 +1785,7 @@ static void poll_watch(desktop_tirtc_t *rtc, desktop_thing_session_t *s, uint32_
         if (rtc->input) SDL_ClearAudioStream(rtc->input);
         if ((!rtc->input && !s->rtc.call.start_audio(rtc,rtc->generation)) ||
             rtc->subscribe_audio(rtc->connection,rtc->media.down_audio_stream_id)<0) {
-            SDL_LogError(SDL_LOG_CATEGORY_CUSTOM, "H5 media setup failed");
+            xiaotai_log(LOG_FAILURE, XT_RTC, "H5 media setup failed");
             desktop_tirtc_end_watch(rtc,s);
             return;
         }

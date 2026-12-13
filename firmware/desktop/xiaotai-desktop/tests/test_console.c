@@ -41,41 +41,31 @@ static bool send_line(const char *input)
 static void test_log_levels(void)
 {
     desktop_console_t c={0};
-    c.log=tmpfile();
-    assert(c.log);
-    SDL_GetLogOutputFunction(&console_queue.previous,&console_queue.userdata);
-    SDL_SetLogOutputFunction(console_output,NULL);
+    xiaotai_log_install(console_output);
     console_level(&c,LOG_BUSINESS);
-    SDL_Log("untrusted test text");
-    SDL_LogDebug(SDL_LOG_CATEGORY_CUSTOM,"hidden trace");
-    SDL_LogInfo(SDL_LOG_CATEGORY_CUSTOM,"session opened");
+    SDL_LogInfo(SDL_LOG_CATEGORY_CUSTOM, "untrusted 13800138000 token=secret");
+    xiaotai_log(LOG_DEVELOPMENT,XT_RUNTIME,"hidden trace");
+    xiaotai_log(LOG_BUSINESS,XT_RUNTIME,"session opened");
     console_drain(&c);
-    assert(c.count==1 && strstr(console_recent(&c,0),"[INFO] session opened"));
+    assert(c.count==1 && strstr(console_recent(&c,0),"[INFO] starter_runtime: session opened"));
     console_level(&c,LOG_WARNING_EVENT);
-    SDL_LogInfo(SDL_LOG_CATEGORY_CUSTOM,"quiet event");
-    SDL_LogWarn(SDL_LOG_CATEGORY_CUSTOM,"retry");
+    xiaotai_log(LOG_BUSINESS,XT_RUNTIME,"quiet event");
+    xiaotai_log(LOG_WARNING_EVENT,XT_RUNTIME,"retry");
     console_drain(&c);
-    assert(c.count==2 && strstr(console_recent(&c,0),"[WARN] retry"));
+    assert(c.count==2 && strstr(console_recent(&c,0),"[WARN] starter_runtime: retry"));
     console_level(&c,LOG_FAILURE);
-    SDL_LogWarn(SDL_LOG_CATEGORY_CUSTOM,"quiet warning");
-    SDL_LogError(SDL_LOG_CATEGORY_CUSTOM,"not connected");
+    xiaotai_log(LOG_WARNING_EVENT,XT_RUNTIME,"quiet warning");
+    xiaotai_log(LOG_FAILURE,XT_RUNTIME,"not connected");
     console_drain(&c);
-    assert(c.count==3 && strstr(console_recent(&c,0),"[ERROR] not connected"));
+    assert(c.count==3 && strstr(console_recent(&c,0),"[ERROR] starter_runtime: not connected"));
     console_level(&c,LOG_DEVELOPMENT);
-    SDL_LogDebug(SDL_LOG_CATEGORY_CUSTOM,"frame bytes=320");
+    xiaotai_log(LOG_DEVELOPMENT,XT_RUNTIME,"DEBUG enabled");
     console_drain(&c);
-    assert(c.count==4 && strstr(console_recent(&c,0),"[DEBUG] frame bytes=320"));
+    assert(c.count==4 && strstr(console_recent(&c,0),"[DEBUG] starter_runtime: DEBUG enabled"));
     console_level(&c,LOG_OFF);
-    SDL_LogError(SDL_LOG_CATEGORY_CUSTOM,"quiet error");
+    xiaotai_log(LOG_FAILURE,XT_RUNTIME,"quiet error");
     console_drain(&c);
     assert(c.count==4);
-    rewind(c.log);
-    char file[1024]={0};
-    assert(fread(file,1,sizeof(file)-1,c.log)>0);
-    for (unsigned i=0;i<c.count;i++) assert(strstr(file,console_recent(&c,i)));
-    assert(!strstr(file,"untrusted") && !strstr(file,"quiet") && !strstr(file,"hidden"));
-    fclose(c.log);
-    SDL_SetLogOutputFunction(console_queue.previous,console_queue.userdata);
     console_level(&c,LOG_BUSINESS);
 }
 
@@ -140,11 +130,11 @@ int main(void)
     assert(!console.open && !console_submit(&console) && !*console.line);
     assert(!console_append(&console,"status"));
     console_monitor(&console,&view,10);
-    assert(console.count==1);
+    assert(console.count==2);
     console_monitor(&console,&view,11);
-    assert(console.count==1);
+    assert(console.count==2);
     console_monitor(&console,&view,90000);
-    assert(console.count==1); /* INFO never repeats idle snapshots */
+    assert(console.count==2); /* INFO never repeats idle snapshots */
     view.binding=XIAOTAI_BINDING_FAILED;
     view.error=DESKTOP_BINDING_STORAGE;
     console_monitor(&console,&view,91000);

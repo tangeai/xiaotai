@@ -1,3 +1,4 @@
+#include "xiaotai_log.h"
 #include "desktop_devices.h"
 
 static const SDL_AudioSpec voice_format = {SDL_AUDIO_S16, 1, 8000};
@@ -38,8 +39,11 @@ static void status_changed(desktop_devices_t *devices, desktop_device_kind_t kin
     if (old->status == info->status && old->count == info->count &&
         SDL_strcmp(old->name, info->name) == 0) return;
     *old = *info;
-    SDL_Log("device kind=%d status=%s count=%d name=%s", kind,
-            desktop_device_status_name(info->status), info->count, info->name);
+    if (info->status == DESKTOP_DEVICE_FAILED || info->status == DESKTOP_DEVICE_DENIED ||
+        (info->status == DESKTOP_DEVICE_MISSING && devices->requested[kind]))
+        xiaotai_log(LOG_WARNING_EVENT, XT_MEDIA, "%s open failed status=%s",
+                    kind == DESKTOP_CAMERA ? "camera" : kind == DESKTOP_MICROPHONE ? "microphone" : "speaker",
+                    desktop_device_status_name(info->status));
 }
 
 static void refresh_audio(desktop_devices_t *devices, desktop_device_kind_t kind, bool retry)
@@ -72,7 +76,6 @@ static void refresh_audio(desktop_devices_t *devices, desktop_device_kind_t kind
             if (!*stream && retry) {
                 *stream = SDL_OpenAudioDeviceStream(default_id, &voice_format, NULL, NULL);
                 if (*stream && !SDL_ResumeAudioStreamDevice(*stream)) close_audio(stream);
-                if (!*stream) SDL_LogWarn(SDL_LOG_CATEGORY_AUDIO, "%s", SDL_GetError());
             }
             next.status = *stream ? DESKTOP_DEVICE_OPEN : DESKTOP_DEVICE_FAILED;
         }
@@ -97,7 +100,6 @@ static void refresh_camera(desktop_devices_t *devices, bool retry)
             devices->denied_camera != ids[0] && retry) {
             devices->camera = SDL_OpenCamera(ids[0], NULL);
             if (devices->camera) devices->camera_id = ids[0];
-            else SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Camera: %s", SDL_GetError());
         }
         const char *name = SDL_GetCameraName(devices->camera ? devices->camera_id : ids[0]);
         if (name) SDL_strlcpy(next.name, name, sizeof(next.name));

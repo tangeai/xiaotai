@@ -1,5 +1,6 @@
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
+#define _DARWIN_C_SOURCE
 #endif
 #include "desktop_thing_identity.h"
 
@@ -42,7 +43,29 @@ bool desktop_identity_valid(const desktop_thing_identity_t *identity)
 }
 
 
-#define IDENTITY_FILE "device_creds.json"
+#include "desktop_paths.h"
+
+#ifdef _WIN32
+typedef wchar_t identity_path_t[4096];
+#define remove_file _wremove
+#else
+typedef char identity_path_t[4096];
+#define remove_file remove
+#endif
+
+static bool identity_path(identity_path_t path, const char *name)
+{
+    char root[4096], full[4096];
+    if (!desktop_root(root)) return false;
+    int n = snprintf(full, sizeof(full), "%s" DESKTOP_SEP "%s", root, name);
+    if (n < 0 || n >= (int)sizeof(full)) return false;
+#ifdef _WIN32
+    return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, full, -1, path, 4096) > 0;
+#else
+    memcpy(path, full, n + 1);
+    return true;
+#endif
+}
 
 static bool read_field(const cJSON *root, const char *name, char *out, size_t size)
 {
@@ -56,7 +79,13 @@ static bool read_field(const cJSON *root, const char *name, char *out, size_t si
 
 desktop_identity_result_t desktop_identity_load(desktop_thing_identity_t *identity)
 {
-    FILE *file = fopen(IDENTITY_FILE, "rb");
+    identity_path_t target;
+    if (!identity_path(target, "device_creds.json")) return DESKTOP_IDENTITY_ERROR;
+#ifdef _WIN32
+    FILE *file = _wfopen(target, L"rb");
+#else
+    FILE *file = fopen(target, "rb");
+#endif
     if (!file) return errno == ENOENT ? DESKTOP_IDENTITY_MISSING : DESKTOP_IDENTITY_ERROR;
     char text[16384];
     size_t count = fread(text, 1, sizeof(text) - 1, file);
@@ -75,14 +104,7 @@ desktop_identity_result_t desktop_identity_load(desktop_thing_identity_t *identi
     const cJSON *confirmed = cJSON_GetObjectItemCaseSensitive(root, "broker_confirmed");
     if (confirmed && !cJSON_IsBool(confirmed)) valid = false;
     next.broker_confirmed = cJSON_IsTrue(confirmed);
-    if (valid) {
-        /* Python records have no MAC. The session generates and persists one
-         * before the first report, retaining all existing binding fields. */
-        desktop_thing_identity_t check = next;
-        if (!check.mac[0]) memcpy(check.mac, "02:00:00:00:00:00", sizeof(check.mac));
-        valid = desktop_identity_valid(&check);
-        OPENSSL_cleanse(&check, sizeof(check));
-    }
+    valid = valid && desktop_identity_valid(&next);
     if (valid) *identity = next;
     cJSON_Delete(root);
     OPENSSL_cleanse(text, sizeof(text));
@@ -94,14 +116,16 @@ static bool save_json(const char *text)
 {
     unsigned char suffix[8];
     if (RAND_bytes(suffix, sizeof(suffix)) != 1) return false;
-    char path[] = ".device-creds-0000000000000000.tmp";
+    char name[] = ".device-creds-0000000000000000.tmp";
     for (unsigned i = 0; i < sizeof(suffix); ++i) {
         static const char digits[] = "0123456789abcdef";
-        path[14 + 2*i] = digits[suffix[i] >> 4];
-        path[15 + 2*i] = digits[suffix[i] & 15];
+        name[14 + 2*i] = digits[suffix[i] >> 4];
+        name[15 + 2*i] = digits[suffix[i] & 15];
     }
+    identity_path_t target, path;
+    if (!identity_path(target, "device_creds.json") || !identity_path(path, name)) return false;
 #ifdef _WIN32
-    int fd = _open(path, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
+    int fd = _wopen(path, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
     if (fd < 0) return false;
     FILE *file = _fdopen(fd, "wb");
     if (!file) _close(fd);
@@ -122,12 +146,12 @@ static bool save_json(const char *text)
     if (file && fclose(file) != 0) ok = false;
     if (ok) {
 #ifdef _WIN32
-        ok = MoveFileExA(path, IDENTITY_FILE, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+        ok = MoveFileExW(path, target, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
 #else
-        ok = rename(path, IDENTITY_FILE) == 0;
+        ok = rename(path, target) == 0;
 #endif
     }
-    if (!ok) remove(path);
+    if (!ok) remove_file(path);
     return ok;
 }
 
@@ -140,7 +164,6 @@ bool desktop_identity_save(const desktop_thing_identity_t *identity)
         cJSON_AddStringToObject(root, "device_id", identity->id) &&
         cJSON_AddStringToObject(root, "device_key", identity->key) &&
         cJSON_AddStringToObject(root, "client_id", identity->rtc_client) &&
-        cJSON_AddBoolToObject(root, "serial_override", !!identity->rtc_client[0]) &&
         cJSON_AddStringToObject(root, "pending_client", identity->pending_client) &&
         cJSON_AddStringToObject(root, "pending_token", identity->pending_token) &&
         cJSON_AddBoolToObject(root, "broker_confirmed", identity->broker_confirmed);
@@ -156,5 +179,6 @@ bool desktop_identity_save(const desktop_thing_identity_t *identity)
 
 bool desktop_identity_clear(void)
 {
-    return remove(IDENTITY_FILE) == 0 || errno == ENOENT;
+    identity_path_t target;
+    return identity_path(target, "device_creds.json") && (remove_file(target) == 0 || errno == ENOENT);
 }

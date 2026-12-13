@@ -24,6 +24,7 @@
 #include "desktop_video.h"
 #endif
 #include "desktop_console.h"
+#include "desktop_paths.h"
 #include "desktop_clock.h"
 #include "xiaotai_lv_call_copy.h"
 #include "desktop_preferences.h"
@@ -487,6 +488,16 @@ static unsigned aquarium_canvas_pointer(aquarium_t *aquarium, unsigned gesture, 
 }
 
 /* ── Gate & Status Helpers ──────────────────────────────────────────────── */
+
+static void log_quick_block(const desktop_network_view_t *net)
+{
+    xiaotai_log(LOG_WARNING_EVENT, XT_RUNTIME, "WeChat quick dial blocked, unmet:%s%s%s%s%s%s",
+                net ? "" : " network", !net || net->sdk_missing ? " SDK" : "",
+                !net || net->binding != XIAOTAI_BINDING_ONLINE ? " binding-online" : "",
+                !net || !net->mqtt_ready ? " MQTT-ready" : "",
+                net && net->owner != XIAOTAI_OWNER_NONE ? " owner-idle" : "",
+                net && net->call != XIAOTAI_STATE_WAITING ? " call-waiting" : "");
+}
 
 static desktop_ui_gate_input_t make_gate_input(const desktop_devices_t *devices,
                                                const desktop_preferences_store_t *store,
@@ -1618,6 +1629,7 @@ static void handle_action(ui_state_t *ui, ui_action_t action, SDL_Window *window
         break;
     }
     case ACT_WECHAT_HINT:
+        log_quick_block(net);
         set_notice(ui, "服务未就绪，暂不可呼叫微信联系人", 2800);
         break;
     case ACT_ADD_WECHAT:
@@ -1628,6 +1640,7 @@ static void handle_action(ui_state_t *ui, ui_action_t action, SDL_Window *window
         ui->qr_from_contacts = false;
         const desktop_ui_gate_input_t gi = make_gate_input(devices, prefs, net);
         if (!desktop_ui_wechat_quick_enabled(&gi)) {
+            log_quick_block(net);
             if (net && (net->binding == XIAOTAI_BINDING_WAITING_GRANT ||
                         net->binding == XIAOTAI_BINDING_WAITING_ACK)) {
                 ui->page = PAGE_BINDING;
@@ -1639,13 +1652,19 @@ static void handle_action(ui_state_t *ui, ui_action_t action, SDL_Window *window
 #if XIAOTAI_DESKTOP_THING_CONNECT
         xiaotai_contact_t first_wx;
         if (!net || !net->contacts_loaded || net->contacts_error) {
+            xiaotai_log(LOG_WARNING_EVENT, XT_RUNTIME, "WeChat quick dial blocked, unmet: contacts-ready");
             desktop_network_action(network, DESKTOP_NETWORK_REFRESH_CONTACTS, 0);
             set_notice(ui, "正在刷新通讯录，请稍后重试", 2200);
         } else if (xiaotai_contacts_first_of_type(&net->contacts, XIAOTAI_CONTACT_VOIP, &first_wx) != XIAOTAI_CONTACT_MATCH_OK) {
             ui->page = PAGE_WECHAT_QR;
+            xiaotai_log(LOG_WARNING_EVENT, XT_RUNTIME, "WeChat quick dial blocked, unmet: WeChat contact");
             log_ui_event(ui, "无微信联系人，显示扫码引导");
         } else {
             if (!can_call(net, &first_wx)) {
+                xiaotai_log(LOG_WARNING_EVENT, XT_RUNTIME, "WeChat quick dial blocked, unmet:%s%s%s%s%s",
+                            net->audio_available ? "" : " audio", net->rtc_ready ? "" : " RTC",
+                            net->offer_generation ? " no-pending-offer" : "",
+                            first_wx.id[0] ? "" : " contact-id", first_wx.model_id[0] ? "" : " model-id");
                 set_notice(ui, "请检查音频设备、微信授权与连接", 2800);
                 break;
             }
@@ -1653,6 +1672,7 @@ static void handle_action(ui_state_t *ui, ui_action_t action, SDL_Window *window
 #if XIAOTAI_DESKTOP_VIDEO
             const bool video = devices->info[DESKTOP_CAMERA].count > 0;
             if (video && !desktop_video_permission(true)) {
+                xiaotai_log(LOG_WARNING_EVENT, XT_MEDIA, "WeChat quick dial blocked, unmet: camera permission");
                 set_notice(ui, "视频呼叫需要摄像头权限，请授权后重试", 3000);
                 break;
             }
@@ -1660,7 +1680,10 @@ static void handle_action(ui_state_t *ui, ui_action_t action, SDL_Window *window
 #else
             if (!desktop_network_dial(network, &first_wx))
 #endif
+            {
+                xiaotai_log(LOG_WARNING_EVENT, XT_RUNTIME, "WeChat quick dial submission failed");
                 set_notice(ui, "无法呼叫，请检查音频设备与微信授权", 2800);
+            }
         }
 #else
         ui->page = PAGE_WECHAT_QR;
@@ -2239,10 +2262,6 @@ static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *r
     ui->last_activity=ui->start_ms = start;
     Uint64 next_frame = start, next_save = start + 15000;
     desktop_console_t *console = &ui->console;
-    if (!startup_test) {
-        console_init(console);
-        console_event(console,LOG_BUSINESS,"desktop started");
-    }
     log_ui_event(ui, "应用启动完成");
 #if defined(__APPLE__)
     unsigned asked=0;
@@ -2782,11 +2801,6 @@ static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *r
 #endif
     if (console->wifi_thread) SDL_WaitThread(console->wifi_thread,NULL);
     desktop_debug_reset();
-    console_drain(console);
-    console_event(console,LOG_BUSINESS,"window closed");
-    if (console->log) {
-        fclose(console->log);
-    }
     stop_prompt(ui);
     desktop_devices_close(&devices);
     aquarium_save(aquarium);
@@ -2893,11 +2907,9 @@ int main(int argc, char **argv)
         return 2;
     }
     if (inspect || probe_input) return inspect_devices(probe_input);
+    xiaotai_log_install(console_output);
 restart_board:
     SDL_ResetLogPriorities();
-    SDL_GetLogOutputFunction(&console_queue.previous,&console_queue.userdata);
-    SDL_SetLogOutputFunction(console_output,NULL);
-    SDL_SetLogPriority(SDL_LOG_CATEGORY_CUSTOM,SDL_LOG_PRIORITY_INFO);
     const bool headless = replay || smoke || save_test;
     if (headless && !native_replay) SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
     SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
@@ -2905,26 +2917,6 @@ restart_board:
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "SDL: %s", SDL_GetError());
         return 1;
     }
-#ifdef __APPLE__
-    /* Finder starts apps from /. Keep the JSON beside the app bundle there,
-     * while terminal launches keep their actual working directory. */
-    char *working_directory = SDL_GetCurrentDirectory();
-    if (!headless && !startup && working_directory && !strcmp(working_directory, "/")) {
-        char path[4096];
-        uint32_t path_size = sizeof(path);
-        char *bundle = _NSGetExecutablePath(path, &path_size) == 0
-            ? strstr(path, ".app/Contents/MacOS/") : NULL;
-        if (bundle) {
-            *bundle = 0;
-            char *parent = strrchr(path, '/');
-            if (parent) {
-                parent[1] = 0;
-                (void)chdir(path);
-            }
-        }
-    }
-    SDL_free(working_directory);
-#endif
     static aquarium_t aquarium;
     memset(&aquarium,0,sizeof(aquarium));
     SDL_Window *window = SDL_CreateWindow("小钛 XiaoTai", WIN_W, WIN_H,
@@ -2949,6 +2941,15 @@ restart_board:
         .cli_platform_mode = platform,
     };
     desktop_network_t *network = NULL;
+    if (!headless && !startup) {
+        console_init(&ui.console);
+        console_event(&ui.console, LOG_BUSINESS, XT_PRODUCT ": version=%s commit=%s", DESKTOP_VERSION, DESKTOP_COMMIT);
+#if XIAOTAI_DESKTOP_THING_CONNECT
+        char root[4096];
+        if (desktop_root(root))
+            console_event(&ui.console, LOG_BUSINESS, XT_PLATFORM ": identity=%s" DESKTOP_SEP "device_creds.json", root);
+#endif
+    }
 #if XIAOTAI_DESKTOP_THING_CONNECT
     if (desktop_tirtc_restart_required() && !headless && !startup) {
         ui.platform_settings = true;
@@ -2957,6 +2958,7 @@ restart_board:
     } else if (platform && texture) {
         SDL_strlcpy(ui.sdk_path, argv[3], sizeof(ui.sdk_path));
         ui.sdk_found = true;
+        xiaotai_log(LOG_BUSINESS, XT_RTC, "SDK lookup explicit path");
         desktop_preferences_set_endpoint(&prefs.current, argv[2]);
         network = desktop_network_open(argv[2], argv[3]);
     } else if (!headless && !startup && texture) {
@@ -2986,6 +2988,8 @@ restart_board:
 #if XIAOTAI_DESKTOP_THING_CONNECT
     desktop_network_close(network);
 #endif
+    console_drain(&ui.console);
+    desktop_log_close(&ui.console.log);
     desktop_clock_stop();
     desktop_preferences_store_close(&prefs);
     aquarium_close(&aquarium);
@@ -2999,7 +3003,6 @@ restart_board:
     scene_assets_close();
     if (renderer) SDL_DestroyRenderer(renderer);
     if (window) SDL_DestroyWindow(window);
-    SDL_SetLogOutputFunction(console_queue.previous,console_queue.userdata);
     SDL_Quit();
     if (success && ui.console.restart) goto restart_board;
     return success ? 0 : 1;

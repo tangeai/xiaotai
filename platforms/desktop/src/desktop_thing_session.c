@@ -1,3 +1,4 @@
+#include "xiaotai_log.h"
 #include "desktop_thing_session.h"
 #include "xiaotai_binding_countdown.h"
 
@@ -6,6 +7,7 @@
 #include <openssl/crypto.h>
 #include <string.h>
 #include <openssl/rand.h>
+#include <openssl/sha.h>
 #include "xiaotai_call_protocol.h"
 
 enum { REQUEST_CAPACITY = 12, CONTACTS_JSON_CAPACITY = 16384 };
@@ -101,7 +103,7 @@ static int run_requests(void *context)
         case REQUEST_END:
             if (!desktop_thing_call_end(&worker->services, worker->authorization,
                                         request.room, request.reason, request.accepted) && !requests_stopping(worker))
-                SDL_LogWarn(SDL_LOG_CATEGORY_CUSTOM, "Device call end notification failed");
+                xiaotai_log(LOG_WARNING_EVENT, XT_RUNTIME, "Device call end notification failed");
             break;
         case REQUEST_AI_TOKEN:
             result.success = desktop_thing_ai_token(&worker->services, worker->authorization,
@@ -512,7 +514,7 @@ static void notify_call_end(void *context, const char *room, const char *reason,
     SDL_strlcpy(request.room, room, sizeof(request.room));
     SDL_strlcpy(request.reason, reason, sizeof(request.reason));
     if (!submit_request(session, &request))
-        SDL_LogWarn(SDL_LOG_CATEGORY_CUSTOM, "Device call end notification queue is full");
+        xiaotai_log(LOG_WARNING_EVENT, XT_RUNTIME, "Device call end notification queue is full");
 }
 
 static bool request_ai_token(void *context, uint32_t generation)
@@ -609,6 +611,9 @@ typedef struct {
 static void receive_signal(const xiaotai_signal_view_t *signal, void *context)
 {
     signal_context_t *event = context;
+    const char *type = signal->type != XIAOTAI_SIGNAL_UNKNOWN ? signal->name :
+        !strcmp(signal->name, "contacts_update") ? "contacts_update" : "unknown";
+    xiaotai_log(LOG_BUSINESS, XT_PLATFORM, "MQTT signal type=%s", type);
     if (signal->type == XIAOTAI_SIGNAL_UNBIND) event->session->identity_revoked = true;
     else if (signal->type == XIAOTAI_SIGNAL_ROOM_ASSIGNMENT_CHANGED)
         xiaotai_room_assignment_changed(&event->session->room);
@@ -911,6 +916,15 @@ bool desktop_thing_session_open(desktop_thing_session_t *session, const char *di
     };
     xiaotai_contacts_init(&session->contacts);
     const desktop_identity_result_t result = desktop_identity_load(&session->identity);
+    if (session->identity.id[0]) {
+        unsigned char digest[SHA256_DIGEST_LENGTH];
+        if (SHA256((const unsigned char *)session->identity.id, strlen(session->identity.id), digest))
+            xiaotai_log(LOG_BUSINESS, XT_PLATFORM, "device fingerprint=%02x%02x%02x%02x",
+                        digest[0], digest[1], digest[2], digest[3]);
+    } else {
+        xiaotai_log(result == DESKTOP_IDENTITY_ERROR ? LOG_FAILURE : LOG_BUSINESS,
+                    XT_PLATFORM, "identity %s", result == DESKTOP_IDENTITY_ERROR ? "read failed" : "unbound");
+    }
     if (result == DESKTOP_IDENTITY_ERROR) {
         session->error = DESKTOP_BINDING_STORAGE;
         return false;
@@ -1022,17 +1036,20 @@ void desktop_thing_session_poll(desktop_thing_session_t *session, uint32_t now, 
         session->inbox_head = (session->inbox_head + 1) % DESKTOP_THING_MESSAGES;
         --session->inbox_count;
         if (message->generation == binding->generation) {
-            if (session->mqtt.temporary) receive_grant(session, message);
-            else {
+            if (session->mqtt.temporary) {
+                xiaotai_log(LOG_BUSINESS, XT_PLATFORM, "MQTT temporary grant received");
+                receive_grant(session, message);
+            } else {
                 signal_context_t context = {.session = session, .now_ms = now};
-                xiaotai_signal_decode(message->bytes, receive_signal, &context);
+                if (!xiaotai_signal_decode(message->bytes, receive_signal, &context))
+                    xiaotai_log(LOG_WARNING_EVENT, XT_PLATFORM, "MQTT invalid signal");
             }
         }
         OPENSSL_cleanse(message, sizeof(*message));
     }
     if (session->mqtt.temporary && session->mqtt.acknowledged) {
         desktop_thing_identity_t received = session->identity;
-        if (!received.broker_confirmed) SDL_LogInfo(SDL_LOG_CATEGORY_CUSTOM, "Device binding ACK received broker PUBACK");
+        if (!received.broker_confirmed) xiaotai_log(LOG_BUSINESS, XT_PLATFORM, "binding PUBACK");
         received.broker_confirmed = 1;
         const bool recorded = received.broker_confirmed == session->identity.broker_confirmed ||
                               save_identity(session, &received);

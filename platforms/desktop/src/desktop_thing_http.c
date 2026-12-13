@@ -1,3 +1,4 @@
+#include "xiaotai_log.h"
 #include "desktop_thing_http.h"
 #include "xiaotai_call_protocol.h"
 #include "xiaotai_media_contract.h"
@@ -95,6 +96,24 @@ static const char *test_ca_file(void)
 #endif
 }
 
+static int response_code(const cJSON *json);
+
+/* The generic service port can receive arbitrary paths. Only emit known routes. */
+static const char *route_name(const char *path)
+{
+    static const char *const routes[] = {
+        "/services", "/v1/device/report", "/v1/device/token", "/v1/device/profile",
+        "/v1/call/device/contacts", "/v1/ai/token", "/v1/voip/device/call",
+        "/v1/call/request", "/v1/call/device/info", "/v1/call/cancel", "/v1/call/hangup",
+        "/v1/call/reject", "/v1/call/group/device/assignment", "/v1/call/group/device/presence",
+        "/v1/call/group/device/connect-token", "/v1/call/group/device/join",
+        "/v1/call/group/device/create", "/v1/call/group/device/leave"
+    };
+    for (size_t i = 0; i < sizeof(routes) / sizeof(*routes); ++i)
+        if (!strcmp(path, routes[i])) return routes[i];
+    return "service";
+}
+
 static bool request(const char *base, const char *path, const char *body,
                     struct curl_slist *headers, response_t *response)
 {
@@ -129,14 +148,19 @@ static bool request(const char *base, const char *path, const char *body,
     if (headers) curl_easy_setopt(client, CURLOPT_HTTPHEADER, headers);
     if (body) curl_easy_setopt(client, CURLOPT_POSTFIELDS, body);
     const CURLcode status = curl_easy_perform(client);
-    if (status != CURLE_OK && !(cancel_request && cancel_request(cancel_context))) {
-        fprintf(stderr, "HTTPS transport failed: %s (%d)\n", curl_easy_strerror(status), (int)status);
-    }
     long http_status = 0;
     curl_easy_getinfo(client, CURLINFO_RESPONSE_CODE, &http_status);
     curl_easy_cleanup(client);
-    if (!strcmp(path,"/v1/voip/device/call"))
-        fprintf(stderr,"WeChat dial HTTP=%ld curl=%d bytes=%zu\n",http_status,(int)status,response->size);
+    cJSON *json = cJSON_ParseWithLengthOpts(response->bytes, response->size + 1, NULL, true);
+    const int code = response_code(json);
+    const bool discovery = !strcmp(path, "/services");
+    const bool failed = status != CURLE_OK || http_status != 200 || !json ||
+        (!discovery && code != 0 && code != 200);
+    if (failed || strcmp(path, "/v1/call/group/device/presence"))
+        xiaotai_log(failed ? LOG_FAILURE : LOG_BUSINESS, XT_PLATFORM,
+                    "%s HTTP=%ld code=%d curl=%d (%s)", route_name(path), http_status,
+                    code, (int)status, curl_easy_strerror(status));
+    cJSON_Delete(json);
     return status == CURLE_OK &&
         (http_status == 200 || (http_status == 410 && strcmp(path, "/v1/device/token") == 0));
 }
@@ -179,6 +203,7 @@ bool desktop_thing_discover(const char *endpoint, desktop_thing_services_t *serv
                          mqtt_endpoint(&parsed, json_string(json, "mqtt-srv"));
     cJSON_Delete(json);
     if (success) *services = parsed;
+    else xiaotai_log(LOG_FAILURE, XT_PLATFORM, "service discovery response incomplete");
     return success;
 }
 

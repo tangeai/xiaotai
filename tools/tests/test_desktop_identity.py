@@ -3,6 +3,7 @@ from pathlib import Path
 import shlex
 import subprocess
 import sys
+import shutil
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -32,5 +33,6 @@ class DesktopIdentityTest(unittest.TestCase):
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--binary":
         with TemporaryDirectory() as working_directory:
-            sys.exit(subprocess.call([str(Path(sys.argv[2]).resolve())], cwd=working_directory))
+            binary = shutil.copy2(sys.argv[2], working_directory)
+            sys.exit(subprocess.call([binary], cwd=working_directory))
     unittest.main()

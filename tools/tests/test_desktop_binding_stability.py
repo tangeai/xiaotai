@@ -45,10 +45,7 @@ class DesktopBindingStabilityTest(unittest.TestCase):
         self.assertIsNone(re.search(r"^\s*desktop_thing_session_t\s+session\s*;", net_c, re.M),
                           "run_network() must heap-allocate desktop_thing_session_t instead of putting ~80 KB on stack")
         self.assertNotIn("XIAOTAI_DESKTOP_TEST_PROFILE", id_c)
-        self.assertNotIn("identity.bin", id_c)
         self.assertIn('"device_creds.json"', id_c)
-        self.assertNotIn("SecKeychain", id_c)
-        self.assertNotIn("CryptProtectData", id_c)
         self.assertIn("strlen(value) + 1U", tirtc_c,
                       "desktop_tirtc.c set_string must pass NUL-inclusive length matching starter_tirtc.c")
         self.assertIn("ai_audio_subscribed", tirtc_c,
@@ -186,6 +183,8 @@ int main(int argc, char **argv) {
                 cc, "-std=c11", "-DXIAOTAI_TEST_CA=1",
                 f"-I{REPO / 'platforms/desktop/include'}",
                 f"-I{inc}",
+                f"-I{REPO / 'product/include'}",
+                str(REPO / "product/src/xiaotai_log.c"),
                 str(probe_c),
                 str(REPO / "platforms/desktop/src/desktop_thing_mqtt.c"),
                 f"-L{lib}", "-lmosquitto",

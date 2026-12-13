@@ -25,7 +25,16 @@ if(NOT XIAOTAI_DESKTOP_TIRTC_DIR AND DEFINED ENV{XIAOTAI_DESKTOP_TIRTC_DIR})
 endif()
 set(XIAOTAI_DESKTOP_SCRIPT_COMPILER "" CACHE FILEPATH "Optional host-native desktop_script_compiler for cross builds")
 
+add_library(desktop_events STATIC "${product}/src/xiaotai_log.c")
+target_include_directories(desktop_events PUBLIC "${product}/include")
+execute_process(COMMAND git rev-parse --short=12 HEAD WORKING_DIRECTORY "${repo}"
+    OUTPUT_VARIABLE desktop_commit OUTPUT_STRIP_TRAILING_WHITESPACE)
+if(NOT desktop_commit)
+    set(desktop_commit "unknown")
+endif()
+
 add_executable(xiaotai-desktop MACOSX_BUNDLE
+    "${desktop}/src/desktop_log_file.c"
     main.c
     "${desktop}/src/desktop_debug.c"
     "${desktop}/src/desktop_clock.c"
@@ -39,11 +48,14 @@ add_executable(xiaotai-desktop MACOSX_BUNDLE
     "${product}/src/xiaotai_scene2d.c"
     ${xiaotai_lua_core})
 target_compile_features(xiaotai-desktop PRIVATE c_std_11)
-target_compile_definitions(xiaotai-desktop PRIVATE XIAOTAI_SCRIPT_LUA_ONLY LUAI_MAXCCALLS=24 DESKTOP_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(xiaotai-desktop PRIVATE XIAOTAI_SCRIPT_LUA_ONLY LUAI_MAXCCALLS=24 DESKTOP_VERSION="${PROJECT_VERSION}" DESKTOP_COMMIT="${desktop_commit}")
 target_include_directories(xiaotai-desktop PRIVATE
     "${desktop}/include" "${product}/include" "${product}/third_party/lua"
     "${product}/assets/icons/wechat_call")
 target_link_libraries(xiaotai-desktop PRIVATE SDL3::SDL3 m)
+if(NOT XIAOTAI_DESKTOP_THING_CONNECT)
+    target_link_libraries(xiaotai-desktop PRIVATE desktop_events)
+endif()
 include(SharedPanel.cmake)
 if(XIAOTAI_DESKTOP_THING_CONNECT)
     find_package(CURL 7.85 REQUIRED)
@@ -168,6 +180,11 @@ foreach(voice IN ITEMS female male)
 endforeach()
 
 enable_testing()
+add_executable(desktop_log_test tests/test_log.c "${desktop}/src/desktop_log_file.c")
+target_include_directories(desktop_log_test PRIVATE "${desktop}/include")
+target_link_libraries(desktop_log_test PRIVATE SDL3::SDL3)
+add_test(NAME desktop_log_test COMMAND desktop_log_test "${CMAKE_CURRENT_BINARY_DIR}/log-test")
+
 add_test(NAME desktop_board_panel_test COMMAND desktop_board_panel_test)
 add_test(NAME desktop_prompt_test COMMAND xiaotai-desktop --prompt-test)
 set_tests_properties(desktop_prompt_test PROPERTIES ENVIRONMENT "SDL_AUDIO_DRIVER=dummy")
@@ -211,7 +228,7 @@ if(XIAOTAI_DESKTOP_THING_CONNECT)
         add_library(desktop_video STATIC "${desktop}/src/desktop_video.m")
         target_include_directories(desktop_video PUBLIC "${desktop}/include")
         target_compile_options(desktop_video PRIVATE -fobjc-arc)
-        target_link_libraries(desktop_video PUBLIC SDL3::SDL3 "-framework Foundation"
+        target_link_libraries(desktop_video PUBLIC desktop_events SDL3::SDL3 "-framework Foundation"
             "-framework AVFoundation" "-framework VideoToolbox" "-framework CoreMedia"
             "-framework CoreGraphics" "-framework CoreVideo" "-framework ImageIO")
         add_executable(desktop_video_test tests/test_video.m)
@@ -226,7 +243,7 @@ if(XIAOTAI_DESKTOP_THING_CONNECT)
         add_library(desktop_video STATIC "${desktop}/src/desktop_video_win32.cc")
         target_include_directories(desktop_video PUBLIC "${desktop}/include")
         target_compile_features(desktop_video PUBLIC cxx_std_17)
-        target_link_libraries(desktop_video PUBLIC SDL3::SDL3 PkgConfig::OPENH264 PkgConfig::TURBOJPEG)
+        target_link_libraries(desktop_video PUBLIC desktop_events SDL3::SDL3 PkgConfig::OPENH264 PkgConfig::TURBOJPEG)
         target_sources(desktop_thing_test PRIVATE tests/test_camera_adapter_win32.cc)
         pkg_get_variable(video_prefix openh264 prefix)
         install(FILES "${video_prefix}/share/licenses/openh264/LICENSE"
@@ -266,11 +283,11 @@ if(XIAOTAI_DESKTOP_THING_CONNECT)
     target_link_libraries(desktop_identity_test PRIVATE OpenSSL::Crypto "${cjson_library}")
     add_test(NAME desktop_identity_test COMMAND "${Python3_EXECUTABLE}"
         "${repo}/tools/tests/test_desktop_identity.py" --binary "$<TARGET_FILE:desktop_identity_test>")
-    add_executable(desktop_console_test tests/test_console.c "${desktop}/src/desktop_debug.c" "${product}/src/xiaotai_contacts.c")
+    add_executable(desktop_console_test tests/test_console.c "${desktop}/src/desktop_log_file.c" "${desktop}/src/desktop_debug.c" "${product}/src/xiaotai_contacts.c")
     target_compile_definitions(desktop_console_test PRIVATE XIAOTAI_DESKTOP_THING_CONNECT=1)
     target_include_directories(desktop_console_test PRIVATE "${desktop}/include" "${product}/include"
         "${repo}/platforms/common/include" "${cjson_include}")
-    target_link_libraries(desktop_console_test PRIVATE SDL3::SDL3 "${cjson_library}")
+    target_link_libraries(desktop_console_test PRIVATE desktop_events SDL3::SDL3 "${cjson_library}")
     add_test(NAME desktop_console_test COMMAND desktop_console_test)
     add_test(NAME desktop_thing_session_test COMMAND desktop_thing_test)
     add_test(NAME desktop_tirtc_test COMMAND desktop_thing_test --rtc)

@@ -1,3 +1,4 @@
+#include "xiaotai_log.h"
 #import <AVFoundation/AVFoundation.h>
 #import <VideoToolbox/VideoToolbox.h>
 
@@ -20,7 +21,6 @@
 @property BOOL key, needIDR;
 @property uint32_t generation;
 @property uint64_t lastCapture, encodedAt, receivedAt;
-@property unsigned encoded, rendered;
 @property int pitch, width, height;
 @property VTCompressionSessionRef encoder;
 @property VTPixelTransferSessionRef transfer;
@@ -39,7 +39,7 @@ bool desktop_video_permission(bool request)
     AVAuthorizationStatus s = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
     if (request && s == AVAuthorizationStatusNotDetermined)
         [AVCaptureDevice requestAccessForMediaType:AVMediaTypeVideo completionHandler:^(BOOL ok){
-            SDL_LogMessage(SDL_LOG_CATEGORY_CUSTOM, ok ? SDL_LOG_PRIORITY_INFO : SDL_LOG_PRIORITY_WARN, "Camera permission granted=%d", ok);
+            if (!ok) xiaotai_log(LOG_WARNING_EVENT, XT_MEDIA, "camera permission denied");
         }];
     return s == AVAuthorizationStatusAuthorized && [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo] != nil;
 }
@@ -91,7 +91,6 @@ static void encodedFrame(void *ctx, void *source, OSStatus status, VTEncodeInfoF
             }
             v.packet = out; v.key = key; v.needIDR = NO;
             v.encodedAt = SDL_GetTicks();
-            if (++v.encoded == 1) SDL_LogDebug(SDL_LOG_CATEGORY_CUSTOM, "Video H264 first IDR bytes=%zu", (size_t)out.length);
         }
     }
 }
@@ -108,7 +107,7 @@ static void encodeJPEG(XTVideo *v, CVPixelBufferRef pixel)
         CGImageDestinationAddImage(dest,image,(__bridge CFDictionaryRef)props);
         if (CGImageDestinationFinalize(dest) && data.length && data.length<=DESKTOP_VIDEO_MAX) {
             @synchronized(v) {
-                v.packet=data; v.key=YES; v.encodedAt=SDL_GetTicks(); ++v.encoded;
+                v.packet=data; v.key=YES; v.encodedAt=SDL_GetTicks();
             }
         }
         CFRelease(dest);
@@ -208,22 +207,29 @@ static void decodeJPEG(XTVideo *v, NSData *data)
 }
 - (void)open
 {
-    if (!desktop_video_permission(false)) { SDL_LogWarn(SDL_LOG_CATEGORY_CUSTOM, "Video camera unavailable"); return; }
+    if (!desktop_video_permission(false)) { xiaotai_log(LOG_FAILURE, XT_MEDIA, "camera unavailable"); return; }
     AVCaptureDevice *device = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo];
     AVCaptureDeviceInput *in = [AVCaptureDeviceInput deviceInputWithDevice:device error:NULL];
     AVCaptureSession *session = [AVCaptureSession new];
     AVCaptureVideoDataOutput *out = [AVCaptureVideoDataOutput new];
     out.videoSettings = @{(NSString *)kCVPixelBufferPixelFormatTypeKey:@(kCVPixelFormatType_32BGRA)};
     out.alwaysDiscardsLateVideoFrames = YES;
-    if (!in || ![session canAddInput:in]) return;
+    if (!in || ![session canAddInput:in]) {
+        xiaotai_log(LOG_FAILURE, XT_MEDIA, "camera open failed step=input");
+        return;
+    }
     [session addInput:in];
-    if (![session canSetSessionPreset:AVCaptureSessionPreset640x480] || ![session canAddOutput:out]) return;
+    if (![session canSetSessionPreset:AVCaptureSessionPreset640x480] || ![session canAddOutput:out]) {
+        xiaotai_log(LOG_FAILURE, XT_MEDIA, "camera open failed step=output");
+        return;
+    }
     session.sessionPreset = AVCaptureSessionPreset640x480;
     [session addOutput:out];
     [out setSampleBufferDelegate:self queue:videoQueue()];
     @synchronized([XTVideo class]) { if (active != self) return; }
     _camera = session;
     [session startRunning];
+    if (!session.running) xiaotai_log(LOG_FAILURE, XT_MEDIA, "camera start failed");
 }
 - (void)close
 {
@@ -240,7 +246,6 @@ static void decodeJPEG(XTVideo *v, NSData *data)
         CFRelease(_encoder);
         _encoder = NULL;
     }
-    SDL_LogInfo(SDL_LOG_CATEGORY_CUSTOM, "Video closed generation=%u encoded=%u rendered=%u",_generation,_encoded,_rendered);
 }
 @end
 
@@ -542,11 +547,8 @@ void desktop_video_draw(SDL_Renderer *renderer,float scale,uint32_t g,unsigned a
             if (pixels) remoteTime=v.receivedAt;
             if (preview) localTime=SDL_GetTicks();
         }
-        if (SDL_GetTicks()-remoteTime<1500 && paint(renderer,&remote,pixels,rw,rh,rpitch,scale,0,30,320,129,v.mjpeg ? angle : 90)
-            && pixels) {
-            v.rendered += 1;
-            if (v.rendered==1) SDL_LogInfo(SDL_LOG_CATEGORY_CUSTOM, "Video first remote %s rendered %dx%d",v.mjpeg?"MJPEG":"H264",rw,rh);
-        }
+        if (SDL_GetTicks()-remoteTime<1500)
+            paint(renderer,&remote,pixels,rw,rh,rpitch,scale,0,30,320,129,v.mjpeg ? angle : 90);
         if (v.cameraState != DESKTOP_CAMERA_ON) {
             if (local) SDL_DestroyTexture(local);
             local = NULL;

@@ -11,7 +11,7 @@ from threading import Thread
 def exercise(executable, profile):
     env = dict(os.environ, SDL_VIDEO_DRIVER="dummy", SDL_AUDIO_DRIVER="dummy",
                SDL_CAMERA_DRIVER="dummy", XIAOTAI_DESKTOP_TEST_PROFILE=str(profile))
-    proc = subprocess.Popen([executable], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
+    proc = subprocess.Popen([executable], cwd=profile, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
     lines = Queue()
 
     def read():
@@ -29,6 +29,14 @@ def exercise(executable, profile):
 
     try:
         send("ap_cmd version", "xiaotai-desktop", "TiRTC not loaded")
+        app = Path(executable).resolve()
+        parent = app.parents[3] if sys.platform == "darwin" else app.parent
+        log = parent / "logs" / "xiaotai.log"
+        send("log-path", str(log))
+        assert log.is_file() and not (profile / "logs").exists()
+        before = log.read_text(encoding="utf-8").splitlines()
+        assert not any("[DEBUG]" in row for row in before[1 + max(
+            i for i, row in enumerate(before) if "starter_product: log=" in row):])
         send("log-level app 9", "0..4")
         send("log-level app 4", "updated")
         send("log-level", "app=4")
@@ -69,6 +77,10 @@ def exercise(executable, profile):
         send("wifi-set guest 12345678", "disabled")
         send("wifi-clear", "disabled")
         send("wificlear", "disabled")
+        events = log.read_text(encoding="utf-8").splitlines()
+        assert any("[DEBUG] starter_product: DEBUG enabled" in row for row in events)
+        assert any("starter_product: version=" in row and "commit=" in row for row in events)
+        assert not any("12345678" in row or "bad.example" in row for row in events)
         config = (profile / "preferences.cfg").read_text()
         assert "mic_muted=1" in config and "volume=8" in config and "12345678" not in config
     finally:

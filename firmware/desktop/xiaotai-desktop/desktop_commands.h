@@ -8,7 +8,7 @@ static const char *console_help(const char *topic)
 {
     if (!*topic) return "help call / room / audio / video\nhelp network / system / app\nhelp status / capture";
     if (!strcmp(topic, "status"))
-        return "version status call-status task-diag\nlog-level [app 0..4 | tirtc 0..17]\nmedia-diag "
+        return "version status call-status task-diag log-path\nlog-level [app 0..4 | tirtc 0..17]\nmedia-diag "
                "[on/off/show/reset]";
     if (!strcmp(topic, "call"))
         return "wechat-call [名称]  device-call 名称\nwechat-answer device-answer\ncall-answer call-hangup "
@@ -162,6 +162,8 @@ static const char *maintenance(ui_state_t *ui, desktop_devices_t *devices, deskt
                      net->dial_error);
         return out;
     }
+    if (!strcmp(name, "log-path") && !*arg)
+        return c->log.stream ? c->log.path : "File logging unavailable";
     if (!strcmp(name, "log-level")) {
         if (!*arg) {
             int level = desktop_debug_log_level();
@@ -172,6 +174,7 @@ static const char *maintenance(ui_state_t *ui, desktop_devices_t *devices, deskt
         if (!strncmp(arg, "tirtc ", 6)) return desktop_debug_command("sdk-level", arg + 6, busy, false, out, cap);
         if (strncmp(arg, "app ", 4) || !console_number(arg + 4, 0, 4)) return "log-level app 0..4 / tirtc 0..17";
         console_level(c,SDL_atoi(arg+4));
+        xiaotai_log(LOG_DEVELOPMENT, XT_PRODUCT, "DEBUG enabled");
         return "updated";
     }
     if (!strcmp(name, "task-diag") && !*arg) {

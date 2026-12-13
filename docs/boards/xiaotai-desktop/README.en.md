@@ -44,14 +44,14 @@ Set `APP` to the executable, `ENDPOINT` to the HTTPS discovery endpoint, and `SD
 "$APP" --platform "$ENDPOINT" "$SDK_LIBRARY"
 ```
 
-The second command starts the binding flow and displays the verification code. A paired platform account and device are needed to verify incoming calls. The window enables voice after the media subscriptions complete. Local logs record the first SDK send and first PCM submission.
+The second command starts the binding flow and displays the verification code. A paired platform account and device are needed to verify incoming calls. The window enables voice after the media subscriptions complete.
 
 Use the system sound settings to change the input and output defaults. For permission failures, check macOS Privacy & Security or the Windows privacy setting for desktop microphone access. End-to-end binding, two consecutive calls, Windows hardware permissions, and USB hotplug remain pending.
 
-Binding uses `device_creds.json` in the working directory, or beside the Mac
-app when launched from Finder. Keep this file private. Existing Keychain or
-DPAPI records stay in place. Moving to JSON requires pairing once.
-An invalid JSON file stays in place and the app reports a storage error.
+Binding uses only `device_creds.json` beside the Mac `.app` or Windows `.exe`,
+regardless of the launch directory. Extract the app to a writable folder and keep
+this file private. Invalid records, including a missing `mac`, stay in place
+and the app reports a storage error.
 
 The app resends a pending ACK within the original time limit if it has no broker PUBACK.
 After the temporary credentials expire, it requests a formal token using the saved identity.
@@ -116,9 +116,11 @@ Use `log-level app N` with 0 for off, 1 for ERROR, 2 for WARN, 3 for INFO
 and 4 for DEBUG. Each level includes more severe events. Use `status` for
 a snapshot. The TiRTC SDK has its own setting.
 
-The app writes events to `logs/xiaotai.log` beside
-the application or under the user preference directory if that location is
-unwritable. The next launch rotates files of at least 1 MiB. The file excludes
+Use `log-path` in the F2 or Tab console to see the current file.
+The app writes to `logs/xiaotai.log` beside the Mac app or Windows executable.
+If unwritable, it falls back to `~/Library/Logs/XiaoTai/` or
+`%LOCALAPPDATA%\XiaoTai\logs`. Rotation happens before a write would exceed
+1 MiB. The current and previous files use at most 2 MiB together. Logs exclude
 command text, contact details, credentials, captions and audio.
 
 Invalid legacy endpoints keep audio settings but stay offline.

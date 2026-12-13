@@ -1,6 +1,8 @@
 #pragma once
 #include <SDL3/SDL.h>
 #include <stdio.h>
+#include "desktop_log_file.h"
+#include "xiaotai_log.h"
 #include <time.h>
 #include <stdarg.h>
 #ifndef _WIN32
@@ -9,16 +11,11 @@
 #else
 #include <windows.h>
 #endif
-#ifdef __APPLE__
-#include <mach-o/dyld.h>
-#include <stdlib.h>
-#endif
-
 typedef struct {
     bool open, stdin_done, discard, composing, unfocused, invalid_input;
-    char line[768], pending[768], reply[512];
+    char line[768], pending[768], reply[4096];
     bool restart, face_off, paused;
-    char frozen[5][192];
+    char frozen[5][224];
     SDL_Thread *wifi_thread;
     char ssid[33], password[64];
     SDL_AtomicInt wifi_result;
@@ -28,8 +25,8 @@ typedef struct {
     double sample_cpu;
     unsigned sample_frames;
     size_t used;
-    FILE *log;
-    char directory[4096], recent[64][192];
+    desktop_log_file_t log;
+    char recent[64][224];
     unsigned next, count, offset;
     int last_binding, last_owner, last_state, last_error;
     unsigned last_flags, last_wx;
@@ -143,8 +140,8 @@ static bool console_url(char *out, size_t cap, const char *path)
 
 static bool console_folder(const desktop_console_t *c)
 {
-    char url[3*sizeof(c->directory)+16];
-    return console_url(url,sizeof(url),c->directory) && SDL_OpenURL(url);
+    char url[3*sizeof(c->log.directory)+16];
+    return console_url(url,sizeof(url),c->log.directory) && SDL_OpenURL(url);
 }
 
 static bool console_copy(const desktop_console_t *c)
@@ -157,42 +154,17 @@ static bool console_copy(const desktop_console_t *c)
     return c->count && SDL_SetClipboardText(text);
 }
 
-static bool console_log_open(desktop_console_t *c, const char *root)
-{
-    char dir[4096], file[4096], old[4096];
-    if (!root || !*root || SDL_snprintf(dir, sizeof(dir), "%s/logs", root) >= (int)sizeof(dir) ||
-        !SDL_CreateDirectory(dir) ||
-        SDL_snprintf(file, sizeof(file), "%s/xiaotai.log", dir) >= (int)sizeof(file) ||
-        SDL_snprintf(old, sizeof(old), "%s/xiaotai.previous.log", dir) >= (int)sizeof(old)) return false;
-    SDL_PathInfo info;
-    if (SDL_GetPathInfo(file, &info) && info.size >= 1024 * 1024) {
-        SDL_RemovePath(old);
-        if (!SDL_RenamePath(file, old)) return false;
-    }
-    c->log = fopen(file, "a");
-    if (c->log) {
-        SDL_strlcpy(c->directory,dir,sizeof(c->directory));
-        SDL_Log("Desktop log: %s", file);
-    }
-    return c->log != NULL;
-}
-
-/* Match the serial console: 0=off, 1=error, 2=warn, 3=info, 4=debug. */
-enum { LOG_OFF, LOG_FAILURE, LOG_WARNING_EVENT, LOG_BUSINESS, LOG_DEVELOPMENT };
 static void console_level(desktop_console_t *c, int level)
 {
-    static const SDL_LogPriority priorities[] = {SDL_LOG_PRIORITY_COUNT, SDL_LOG_PRIORITY_ERROR,
-        SDL_LOG_PRIORITY_WARN, SDL_LOG_PRIORITY_INFO, SDL_LOG_PRIORITY_DEBUG};
-    c->app_level=level;
-    SDL_SetLogPriority(SDL_LOG_CATEGORY_APPLICATION,priorities[level]);
-    SDL_SetLogPriority(SDL_LOG_CATEGORY_CUSTOM,priorities[level]);
+    c->app_level = level;
+    xiaotai_log_level(level);
 }
 
 static void console_event(desktop_console_t *c,int level,const char *format,...)
 {
     if (level>c->app_level || !level) return;
     static const char *const names[]={"","ERROR","WARN","INFO","DEBUG"};
-    char text[150], stamp[32]="";
+    char text[4352], stamp[32]="";
     va_list args;
     va_start(args,format);
     SDL_vsnprintf(text,sizeof(text),format,args);
@@ -202,35 +174,25 @@ static void console_event(desktop_console_t *c,int level,const char *format,...)
     if (date) strftime(stamp,sizeof(stamp),"%Y-%m-%d %H:%M:%S",date);
     char *entry=c->recent[c->next];
     SDL_snprintf(entry,sizeof(c->recent[0]),"%s [%s] %s",stamp+11,names[level],text);
-    if (c->log) {
-        fprintf(c->log,"%.10s %s\n",stamp,entry);
-        fflush(c->log);
-    }
+    char line[4480];
+    SDL_snprintf(line, sizeof(line), "%s [%s] %s\n", stamp, names[level], text);
+    desktop_log_write(&c->log, line);
     c->next=(c->next+1)%64;
     if (c->count<64) ++c->count;
     if (c->offset && c->offset+5<c->count) ++c->offset;
 }
 
-/* Only audited media messages use CUSTOM. Never persist arbitrary SDL errors,
- * device names, commands, URLs or server payloads. Callbacks never touch the UI
- * or a FILE. The queue outlives a window, including late SDK callbacks. */
-typedef struct { int level; char text[150]; } console_record_t;
+/* Only explicit product events enter the queue. SDK callbacks never do I/O. */
+typedef struct { int level; char text[192]; } console_record_t;
 static struct {
     SDL_SpinLock lock;
     console_record_t rows[64];
     unsigned head,count,dropped;
-    SDL_LogOutputFunction previous;
-    void *userdata;
 } console_queue;
 
-static void SDLCALL console_output(void *data,int category,SDL_LogPriority priority,const char *message)
+static void console_output(int level, const char *message)
 {
-    (void)data;
-    if (console_queue.previous) console_queue.previous(console_queue.userdata,category,priority,message);
-    if (category!=SDL_LOG_CATEGORY_CUSTOM || !message) return;
-    console_record_t row={.level=priority>=SDL_LOG_PRIORITY_ERROR ? LOG_FAILURE :
-        priority==SDL_LOG_PRIORITY_WARN ? LOG_WARNING_EVENT :
-        priority==SDL_LOG_PRIORITY_INFO ? LOG_BUSINESS : LOG_DEVELOPMENT};
+    console_record_t row = {.level = level};
     SDL_strlcpy(row.text,message,sizeof(row.text));
     SDL_LockSpinlock(&console_queue.lock);
     if (console_queue.count<64)
@@ -252,7 +214,7 @@ static void console_drain(desktop_console_t *c)
             --console_queue.count;
         }
         SDL_UnlockSpinlock(&console_queue.lock);
-        if (lost) console_event(c,LOG_WARNING_EVENT,"log queue dropped %u events",lost);
+        if (lost) console_event(c,LOG_WARNING_EVENT,XT_RUNTIME ": log queue dropped %u events",lost);
         if (empty) break;
         console_event(c,row.level,"%s",row.text);
     }
@@ -262,29 +224,10 @@ static void console_init(desktop_console_t *c)
 {
     console_level(c,LOG_BUSINESS);
     c->last_binding = -1;
-#ifdef __APPLE__
-    char path[4096];
-    uint32_t size = sizeof(path);
-    if (_NSGetExecutablePath(path, &size) == 0) {
-        char *suffix = SDL_strstr(path, ".app/Contents/MacOS/");
-        if (suffix) {
-            *suffix = 0;
-            char *slash = SDL_strrchr(path, '/');
-            if (slash) {
-                *slash = 0;
-                char *absolute=realpath(path,NULL);
-                bool opened=console_log_open(c,absolute);
-                free(absolute);
-                if (opened) return;
-            }
-        }
-    }
-#else
-    if (console_log_open(c, SDL_GetBasePath())) return;
-#endif
-    char *fallback = SDL_GetPrefPath("Tange", "XiaoTai Desktop");
-    if (!console_log_open(c, fallback)) SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "File logging unavailable");
-    SDL_free(fallback);
+    if (desktop_log_start(&c->log))
+        SDL_snprintf(c->reply, sizeof(c->reply), "%s", c->log.path);
+    else
+        SDL_strlcpy(c->reply, "File logging unavailable", sizeof(c->reply));
 }
 
 /* Never write raw commands, server payloads, tokens, contacts or speech. */
@@ -310,39 +253,35 @@ static void console_monitor(desktop_console_t *c, const desktop_network_view_t *
     if (first || c->last_binding!=(int)net->binding || c->last_error!=(int)net->error) {
         if (net->error || net->binding==XIAOTAI_BINDING_FAILED)
             console_event(c,net->error==DESKTOP_BINDING_EXPIRED || net->retrying ?
-                LOG_WARNING_EVENT : LOG_FAILURE,"binding %s: %s (error=%d)",
+                LOG_WARNING_EVENT : LOG_FAILURE,XT_RUNTIME ": binding %s: %s (error=%d)",
                 NAME(binding,net->binding),NAME(errors,net->error),net->error);
-        else console_event(c,LOG_BUSINESS,"binding %s",NAME(binding,net->binding));
+        else console_event(c,LOG_BUSINESS,XT_RUNTIME ": binding %s",NAME(binding,net->binding));
     }
     if (changed&3) console_event(c,(!first && (c->last_flags & ~flags & 3)) ? LOG_WARNING_EVENT :
-        LOG_BUSINESS,"MQTT %s, RTC %s",net->mqtt_ready?"connected":"offline",net->rtc_ready?"ready":"offline");
+        LOG_BUSINESS,XT_RUNTIME ": MQTT %s, RTC %s",net->mqtt_ready?"connected":"offline",net->rtc_ready?"ready":"offline");
     if (changed&128) console_event(c,net->audio_available?LOG_BUSINESS:LOG_WARNING_EVENT,
-                                 "audio %s",net->audio_available?"available":"unavailable");
-    if (changed&flags&256) console_event(c,LOG_WARNING_EVENT,"network retry");
-    if (changed&flags&512) console_event(c,LOG_FAILURE,"TiRTC SDK missing");
-    if ((changed&flags&4) && !net->wx_result) console_event(c,LOG_FAILURE,"dial failed");
-    if (changed&flags&8) console_event(c,LOG_FAILURE,"room request failed");
-    if (changed&flags&64) console_event(c,LOG_FAILURE,"contacts request failed");
-    if (changed&16) console_event(c,LOG_BUSINESS,"room %s",net->room.joined?"joined":"left");
-    if (changed&32) console_event(c,LOG_BUSINESS,"PTT %s",net->room.talking?"started":"stopped");
+                                 XT_RUNTIME ": audio %s",net->audio_available?"available":"unavailable");
+    if (changed&flags&256) console_event(c,LOG_WARNING_EVENT,XT_RUNTIME ": network retry");
+    if (changed&flags&512) console_event(c,LOG_FAILURE,XT_RUNTIME ": TiRTC SDK missing");
+    if ((changed&flags&4) && !net->wx_result) console_event(c,LOG_FAILURE,XT_RUNTIME ": dial failed");
+    if (changed&flags&8) console_event(c,LOG_FAILURE,XT_RUNTIME ": room request failed");
+    if (changed&flags&64) console_event(c,LOG_FAILURE,XT_RUNTIME ": contacts request failed");
+    if (changed&16) console_event(c,LOG_BUSINESS,XT_RUNTIME ": room %s",net->room.joined?"joined":"left");
+    if (changed&32) console_event(c,LOG_BUSINESS,XT_RUNTIME ": PTT %s",net->room.talking?"started":"stopped");
     if (net->watch_denied!=c->last_watch_denied && net->watch_denied)
-        console_event(c,LOG_WARNING_EVENT,"H5 request denied");
-    if ((!first || net->owner) && (c->last_owner!=(int)net->owner ||
-            c->last_state!=(int)net->call || c->last_generation!=net->call_generation)) {
-        if (net->owner==XIAOTAI_OWNER_NONE)
-            console_event(c,LOG_BUSINESS,"%s ended",NAME(owners,c->last_owner));
-        else console_event(c,LOG_BUSINESS,"%s %s%s",NAME(owners,net->owner),
-            net->video?"video ":"",NAME(states,net->call));
-    }
+        console_event(c,LOG_WARNING_EVENT,XT_RUNTIME ": H5 request denied");
+    if (first || c->last_owner != (int)net->owner || c->last_state != (int)net->call ||
+        c->last_generation != net->call_generation)
+        console_event(c, LOG_BUSINESS, XT_RUNTIME ": owner=%s call=%s generation=%u",
+                      NAME(owners,net->owner), NAME(states,net->call), net->call_generation);
     if (c->last_wx!=net->wx_trace || c->last_wx_result!=net->wx_result) {
         if (net->wx_trace & (WX_TIMEOUT|WX_MISMATCH|WX_INVALID|WX_OVERSIZE))
-            console_event(c,LOG_WARNING_EVENT,"WeChat timeout or invalid signal trace=0x%x",net->wx_trace);
+            console_event(c,LOG_WARNING_EVENT,XT_RUNTIME ": WeChat timeout or invalid signal");
         if (net->wx_result && c->last_wx_result!=net->wx_result)
-            console_event(c,LOG_FAILURE,"WeChat dial failed result=%d",net->wx_result);
-        console_event(c,LOG_DEVELOPMENT,"WeChat trace=0x%x result=%d",net->wx_trace,net->wx_result);
+            console_event(c,LOG_FAILURE,XT_RUNTIME ": WeChat dial failed result=%d",net->wx_result);
     }
     if (c->last_viewers!=net->watch_count)
-        console_event(c,LOG_BUSINESS,"H5 view=%u",net->watch_count);
+        console_event(c,LOG_BUSINESS,XT_RUNTIME ": H5 view=%u",net->watch_count);
     c->last_flags=flags;
     c->last_viewers=net->watch_count;
     c->last_watch_denied=net->watch_denied;

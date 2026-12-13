@@ -1,3 +1,4 @@
+#include "xiaotai_log.h"
 // The SDL camera supplies RGB frames, OpenH264 serves WeChat and H5, and
 // TurboJPEG serves native device calls. Each call owns its codec state.
 #include "desktop_video.h"
@@ -83,7 +84,7 @@ void sync_camera()
         session.camera = SDL_OpenCamera(cameras[0], &desired);
     }
     SDL_free(cameras);
-    if (!session.camera) SDL_LogWarn(SDL_LOG_CATEGORY_CUSTOM, "Video camera could not be opened");
+    if (!session.camera) xiaotai_log(LOG_FAILURE, XT_MEDIA, "camera open failed");
 }
 
 desktop_camera_state_t camera_state()

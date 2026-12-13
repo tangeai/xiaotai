@@ -10,7 +10,7 @@
 
 typedef struct desktop_network desktop_network_t;
 
-// Only stage bits are logged. Do not expose the room, peer, token or MQTT body.
+// Only stage bits enter the view model. Do not expose the room, peer, token or MQTT body.
 enum {
     WX_DIAL = 1, WX_HTTP_OK = 2, WX_PUSH = 4, WX_MATCHED = 8,
     WX_WHIP_READY = 16, WX_ACCEPT = 32, WX_MEDIA = 64, WX_TIMEOUT = 128,

@@ -1,5 +1,6 @@
 #include "desktop_network.h"
 #include "desktop_ui_logic.h"
+#include "xiaotai_log.h"
 #include "desktop_tirtc.h"
 #include "desktop_debug.h"
 
@@ -296,7 +297,9 @@ desktop_network_t *desktop_network_open(const char *endpoint, const char *librar
 
 bool desktop_network_find_sdk(char *out, size_t capacity)
 {
-    return desktop_tirtc_find_library(out, capacity);
+    bool found = desktop_tirtc_find_library(out, capacity);
+    xiaotai_log(found ? LOG_BUSINESS : LOG_FAILURE, XT_RTC, "SDK lookup %s", found ? "found" : "missing");
+    return found;
 }
 
 bool desktop_network_discovery_preflight(const char *endpoint)
@@ -309,7 +312,7 @@ bool desktop_network_discovery_preflight(const char *endpoint)
     bool verified = desktop_thing_discover(endpoint, &services);
     curl_global_cleanup();
     if (!verified) return SDL_SetError("HTTPS service discovery failed");
-    SDL_Log("HTTPS service discovery and MQTT TLS endpoint checks passed");
+    SDL_Log("HTTPS service discovery and MQTTS endpoint format checks passed");
     return true;
 }
 
@@ -320,7 +323,7 @@ bool desktop_network_preflight(const char *endpoint, const char *library)
     if (!rtc) return false;
     const bool verified = desktop_tirtc_check_abi(rtc);
     desktop_tirtc_destroy(rtc);
-    if (verified) SDL_Log("HTTPS service discovery (incl. ai-srv), MQTT TLS endpoint and TiRTC v2.6.3 ABI checks passed");
+    if (verified) SDL_Log("HTTPS service discovery (incl. ai-srv), MQTTS endpoint format and TiRTC v2.6.3 ABI checks passed");
     return verified;
 }
 
