@@ -119,6 +119,10 @@ the application or under the user preference directory if that location is
 unwritable. The next launch rotates files of at least 1 MiB. The file excludes
 command text, contact details, credentials, captions and audio.
 
+If macOS blocks a Keychain read, the Home action requests access for one
+connection. Cancel leaves the stored identity intact. Background retries do
+not prompt. Keychain failures log the operation and OSStatus, never the record.
+
 Invalid legacy endpoints keep audio settings but stay offline.
 Edit the HTTPS base in network settings before reconnecting.
 Restarts retain launch arguments. With `--platform`,

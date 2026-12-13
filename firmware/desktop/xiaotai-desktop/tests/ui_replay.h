@@ -313,6 +313,15 @@ static bool ui_replay(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture 
     DRAW(PAGE_HOME_FACE);
     CHECK(hit_test(&ui, 150, 185) == ACT_OPEN_NETWORK);
     store.current = old;
+#if defined(__APPLE__) && XIAOTAI_DESKTOP_THING_CONNECT
+    net.error=DESKTOP_BINDING_STORAGE;
+    net.binding=XIAOTAI_BINDING_FAILED;
+    DRAW(PAGE_HOME_FACE);
+    CHECK(hit_test(&ui,150,185)==ACT_AUTHORIZE_IDENTITY);
+    CHECK(panel_fixture("identity-retry"));
+    net.error=DESKTOP_BINDING_NO_ERROR;
+    net.binding=XIAOTAI_BINDING_ONLINE;
+#endif
     DRAW(PAGE_SETTINGS);
     CHECK(hit_test(&ui, 100, 135)==ACT_TOGGLE_SPEAKER);
     CHECK(hit_test(&ui, 230, 135)==ACT_TOGGLE_MIC);

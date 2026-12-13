@@ -67,6 +67,11 @@ typedef struct {
 
 /* Session state and MQTT belong to the media/transport worker. Online HTTP
  * requests complete asynchronously and are consumed by the session poll. */
+/* An explicit grant is scoped to the first open. Retry goes through storage. */
+bool desktop_thing_session_open_authorized(desktop_thing_session_t *session, const char *discovery,
+    const desktop_thing_rtc_port_t *rtc, const desktop_thing_identity_t *grant);
+desktop_network_t *desktop_network_open_authorized(const char *endpoint, const char *library,
+    const desktop_thing_identity_t *grant);
 bool desktop_thing_session_open(desktop_thing_session_t *session, const char *discovery,
                                 const desktop_thing_rtc_port_t *rtc);
 void desktop_thing_session_poll(desktop_thing_session_t *session, uint32_t now_ms, uint32_t wall_seconds);
