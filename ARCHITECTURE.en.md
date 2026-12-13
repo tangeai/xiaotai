@@ -221,6 +221,7 @@ A successful build does not replace hardware validation, and a valid manifest do
 ## Further reading
 
 - [Contributing](CONTRIBUTING.en.md)
+- [Board adaptation proposal](docs/development/board-adaptation-proposal.en.md)
 - [Board directory](docs/boards/README.en.md)
 - [Testing and hardware validation](tests/README.en.md)
 - [Glossary](docs/glossary.en.md)
