@@ -42,7 +42,7 @@ int main(void) {
 """
         with tempfile.TemporaryDirectory() as tmp:
             binary = Path(tmp) / "profile"
-            subprocess.run(["cc", "-std=c11", f"-DXIAOTAI_MAC_VIDEO={video}", "-I", ROOT / "platforms/desktop/include",
+            subprocess.run(["cc", "-std=c11", f"-DXIAOTAI_DESKTOP_VIDEO={video}", "-I", ROOT / "platforms/desktop/include",
                             "-I", ROOT / "product/include", ROOT / "product/src/xiaotai_media_contract.c",
                             "-x", "c", "-", "-o", binary], input=harness, text=True, check=True)
             rows = subprocess.check_output([binary], text=True).splitlines()

@@ -1,5 +1,8 @@
 #pragma once
 #include <SDL3/SDL.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 enum { DESKTOP_VIDEO_MAX = 256 * 1024 };
 bool desktop_video_permission(bool request);
@@ -21,3 +24,7 @@ void *desktop_video_begin_send(uint32_t generation, uint64_t epoch);
 void desktop_video_end_send(void *lease);
 void desktop_video_clear(void);
 int desktop_video_probe(void);
+
+#ifdef __cplusplus
+}
+#endif

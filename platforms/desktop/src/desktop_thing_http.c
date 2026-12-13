@@ -280,7 +280,7 @@ bool desktop_thing_voice_profile(const desktop_thing_services_t *services, const
     if (!xiaotai_media_contract_get(XIAOTAI_MEDIA_MODE_DEVICE_CALL, &media)) return false;
     /* VoIP uses scalar codecs. Advertise it only with both audio devices. */
     static const char voip[] =
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
         ",\"voip\":{\"up_video_mt\":\"h264\",\"down_video_mt\":\"h264\","
         "\"screen_width\":640,\"screen_height\":480,\"camera_rotation\":270,\"down_video_rotation\":0,"
         "\"aspect_ratio\":0.75,\"hor_mirror\":false,\"vert_mirror\":false,"
@@ -290,7 +290,7 @@ bool desktop_thing_voice_profile(const desktop_thing_services_t *services, const
 #endif
         "\"up_audio_mt\":\"alaw\",\"down_audio_mt\":\"alaw\","
         "\"audio_rate\":8000,\"audio_channels\":1,\"calling_timeout_sec\":30}";
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
     xiaotai_media_contract_t live;
     const char *device_video = capture && playback ? "\"mjpeg\"" : "";
     char stream[320] = {0};

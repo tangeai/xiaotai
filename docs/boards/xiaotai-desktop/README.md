@@ -65,7 +65,7 @@ ZIP 包含 SDL 运行库与许可证。macOS 候选包使用本地临时签名�
 
 ### Thing Connect 与设备来电开发验证
 
-联网构建需要 libcurl、cJSON、OpenSSL、Opus 和 libmosquitto。macOS 还使用 WebRTC AEC3 对 8 kHz 通话和 16 kHz AI 对讲做回声消除。macOS 可安装 `brew install cjson openssl@3 mosquitto opus meson pkgconf`，再运行 `bash tools/build_desktop_webrtc.sh`，Windows 使用 MSYS2 UCRT64 的 `curl`、`cjson`、`openssl`、`opus` 和 `mosquitto` 软件包。
+联网构建需要 libcurl、cJSON、OpenSSL、Opus 和 libmosquitto。两端使用 WebRTC AEC3 对 8 kHz 通话和 16 kHz AI 对讲做回声消除。macOS 可安装 `brew install cjson openssl@3 mosquitto opus meson pkgconf`，再运行 `bash tools/build_desktop_webrtc.sh`，Windows 使用 MSYS2 UCRT64 的 `curl`、`cjson`、`openssl`、`opus` 和 `mosquitto` 软件包。
 
 ```sh
 XIAOTAI_DESKTOP_THING_CONNECT=ON python3 tools/build.py --board xiaotai-desktop --host macos-arm64
@@ -131,8 +131,8 @@ Windows 也可通过标准输入管道逐行发送。命令兼容 `ap_cmd ` 前�
 | `help status` | `version` 显示应用版本与已加载的 SDK。日志分应用与 SDK 两级，重启恢复默认。任务诊断采样 5 秒进程 CPU 和主循环。媒体计数按音视频方向统计，视频上行按编码器出帧计。 |
 | `help call` | `wechat-answer` 和 `device-answer` 校验来电类型。空闲时 `call-wideband on` 仅对设备互呼启用试验。双方订阅流 12 后发送 16 kHz，否则保留流 10 的 8 kHz。 |
 | `help audio` | `voice-config` 设置本次运行的本地电平阈值。`voice-diag` 按指定秒数采样，闭麦或通话中拒绝。`voice-test self-test` 检查唤醒文本，非语音识别测试。`audio-control` 音量与闭麦会保存。 |
-| `help video` | `camera-snapshot capture` 拍一帧，宽度上限 640。用 `capture-native` 或 `capture-full` 保留系统相机帧尺寸。`video-submit` 仅控制 Mac 设备视频通话。 |
-| `help capture` | 音频用 `arm`，视频用 `start`，再用 `status`、`stop`、`dump`、`clear`。音频需空闲时开启。Windows 暂无视频通话抓包。 |
+| `help video` | `camera-snapshot capture` 拍一帧，宽度上限 640。用 `capture-native` 或 `capture-full` 保留系统相机帧尺寸。`video-submit` 控制设备视频通话。 |
+| `help capture` | 音频用 `arm`，视频用 `start`，再用 `status`、`stop`、`dump`、`clear`。音频需空闲时开启。 |
 | `help network` | `wifi-change` 打开系统设置。`wifi-set` 经确认临时连接，Windows 使用首个无线网卡，支持开放或 WPA2 个人网络。`wifi-clear` 或 `wificlear` 仅断开小钛发起的连接。系统管理无线配置，桌面不开放配网热点。 |
 | `help system` | `restart` 重启应用运行时。`tirtc-set` 可指定 SDK client ID。`tirtc-clear` 清除本机身份。桌面不参与 MCU OTA，`ota-check` 明确返回不可用。 |
 | `help app` | `aquarium-open`、`aquarium-status`、`aquarium-return` 操作本地鱼缸。`script-app` 提供内置应用的 open 和 status，不运行 USB 安装协议。 |
@@ -158,10 +158,10 @@ Windows 也可通过标准输入管道逐行发送。命令兼容 `ap_cmd ` 前�
 不可写时使用用户应用数据目录下的 `logs`。启动时超过 1 MiB 会轮换并保留上一份。
 文件不记录命令正文、联系人、验证码、令牌、语音或字幕。
 
-### Mac 微信视频试验
+### 桌面微信视频试验
 
 联网构建在通讯录的微信联系人详情页提供「视频通话」。首次使用请授权摄像头后再点一次。
-首页微信快捷键按平台顺序呼叫首位微信联系人。Mac 检测到摄像头时显示「视频」并默认视频呼叫，
+首页微信快捷键按平台顺序呼叫首位微信联系人。检测到摄像头时显示「视频」并默认视频呼叫，
 未授权时提示授权，不会改拨语音。无摄像头时使用语音。控制台微信拨号保留语音。
 通话页可独立开关摄像头，关闭期间继续接收远端音视频。微信端需打开摄像头才能验证下行。
 设备互呼视频右上角的「旋转」每次顺时针旋转本地接收画面 90°，新通话复位，不影响上行。
@@ -180,7 +180,7 @@ Windows 也可通过标准输入管道逐行发送。命令兼容 `ap_cmd ` 前�
 联网版在「运行状态 → 资源 → 平台设置」中打开本次网页访问权限，再从绑定账号的网页打开实时查看。
 启用后允许访问摄像头和麦克风。最多四路共享一次编码，最早接入的活跃端可以对讲，退出后按顺序接替。未启用共享租约。点顶栏可停止全部查看。
 重启、最小化或离线后需重新开启。网页使用 H.264 流 11，A-law 上行流 10、对讲下行流 14。
-微信独立上报 camera_rotation=270，网页与设备互呼保留 Mac 镜头原始方向。
+微信独立上报 camera_rotation=270，网页与设备互呼保留本机镜头原始方向。
 
 从在线设备的联系人详情选择视频，设备互呼与 P4 使用 MJPEG 流 11，语音使用流 10。
 接通并收到对方视频订阅后才启动摄像头。双机测试需分别确认两边可见、可听和挂断释放。

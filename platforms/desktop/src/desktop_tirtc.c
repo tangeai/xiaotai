@@ -1,7 +1,7 @@
 #include "desktop_tirtc.h"
 #include "desktop_debug.h"
 #include "starter_playback_scope.h"
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
 #include "desktop_video.h"
 #endif
 #include "desktop_aec.h"
@@ -69,7 +69,7 @@ typedef struct {
     char json[AI_CMD_MAX_LEN];
 } ai_command_slot_t;
 
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
 // Reserve one handshake per viewer so simultaneous reloads can overlap.
 // Only subscribed viewers count against the four-viewer product limit.
 enum { WATCH_LIMIT=4, WATCH_SLOTS=WATCH_LIMIT*2 };
@@ -105,7 +105,7 @@ struct desktop_tirtc {
     __typeof__(&TiRtcDisconnect) disconnect;
     __typeof__(&TiRtcSubscribeAudio) subscribe_audio;
     __typeof__(&TiRtcSendAudioStream) send_audio;
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
     __typeof__(&TiRtcSendVideoStream) send_video;
     __typeof__(&TiRtcSubscribeVideo) subscribe_video;
     __typeof__(&TiRtcGetSendBufferUsed) buffer_used;
@@ -262,7 +262,7 @@ static void sdk_event(int event, const void *data, int length)
     end_callback();
 }
 
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
 // All peer state is protected by rtc->mutex. Only the worker calls SDK
 // functions, always outside that mutex (SDK callbacks can be synchronous).
 static watch_peer_t *watch_find(desktop_tirtc_t *rtc, tirtc_conn_t handle)
@@ -331,7 +331,7 @@ static void sdk_accepted(tirtc_conn_t connection)
         SDL_LockMutex(rtc->mutex);
         if (rtc->waiting_peer && !rtc->connection && !rtc->pending_connection)
             rtc->pending_connection = connection;
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
         if (connection && rtc->audio_settings.allow_watch && !rtc->waiting_peer &&
             (!rtc->generation || (rtc->mode==RTC_MODE_CALL && rtc->channel==XIAOTAI_MEDIA_MODE_STREAM))) {
             watch_peer_t *peer=watch_reserve(rtc,connection,-1,false);
@@ -371,7 +371,7 @@ static void connection_event(sdk_event_kind_t kind, tirtc_conn_t connection, int
     desktop_tirtc_t *rtc = begin_callback();
     if (rtc && !rtc->stopping) {
         SDL_LockMutex(rtc->mutex);
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
         watch_peer_t *peer=watch_find(rtc,connection);
         if (peer) {
             if (stream < 0) {
@@ -425,7 +425,7 @@ static int sdk_subscribe(tirtc_conn_t connection, uint8_t stream)
             rtc->ai_media.up_audio_stream_id : rtc->media.up_audio_stream_id;
         accepted = connection && (rtc->connection == connection || rtc->pending_connection == connection) &&
                    rtc->generation && expected == stream;
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
         watch_peer_t *peer=watch_find(rtc,connection);
         if (!peer && !accepted) peer=watch_reserve(rtc,connection,stream,false);
         if (peer) {
@@ -446,7 +446,7 @@ static void sdk_unsubscribe(tirtc_conn_t connection, uint8_t stream)
     connection_event(SDK_CONNECTION_ERROR, connection, TIRTC_E_CONN_REMOTECLOSE, stream);
 }
 
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
 // A subscription can arrive between the WHIP callback and the network
 // worker consuming it. A subscription alone never authorizes a camera.
 // The worker also checks the call type or local web-viewing permission.
@@ -532,7 +532,7 @@ static void sdk_audio(tirtc_conn_t connection, const TIRTCFRAMEINFO *frame, void
     if (rtc && !rtc->stopping) {
         SDL_LockMutex(rtc->mutex);
         bool receive=connection && rtc->connection==connection && rtc->generation;
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
         if (receive && rtc->mode==RTC_MODE_CALL && rtc->channel==XIAOTAI_MEDIA_MODE_STREAM) {
             watch_peer_t *peer=watch_find(rtc,connection);
             receive=rtc->watch_subscribed && rtc->audio_settings.allow_watch &&
@@ -653,7 +653,7 @@ static void sdk_command(tirtc_conn_t connection, uint32_t command, const void *d
 static const TIRTCCALLBACKS callbacks = {
     .on_event = sdk_event, .on_conn_accepted = sdk_accepted, .on_conn_error = sdk_connection_error,
     .on_disconnected = sdk_disconnected, .on_subscribe_audio = sdk_subscribe,
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
     .on_video = sdk_video, .on_subscribe_video = sdk_subscribe_video,
     .on_unsubscribe_video = sdk_unsubscribe_video, .on_request_key_frame = sdk_request_key_frame,
 #endif
@@ -670,7 +670,7 @@ static bool set_string(desktop_tirtc_t *rtc, TIRTCOPTION option, const char *val
 
 static void stop_audio(desktop_tirtc_t *rtc)
 {
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
     if (rtc->video_on) {
         SDL_LockMutex(rtc->mutex);
         rtc->video_on = false;
@@ -733,7 +733,7 @@ static void close_library_session(void *context)
     SDL_LockMutex(rtc->mutex);
     rtc->connection = rtc->pending_connection = NULL;
     rtc->waiting_peer = false;
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
     memset(rtc->viewers,0,sizeof(rtc->viewers));
 #endif
     rtc->mode = RTC_MODE_NONE;
@@ -771,7 +771,7 @@ static bool open_library_session(void *context, const char *endpoint, const desk
     rtc->first_ticket = last_ticket + 1;
     SDL_UnlockSpinlock(&callback_gate);
     rtc->initialized = rtc->init() == 0;
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
     const int max_connections = WATCH_SLOTS;
 #else
     const int max_connections = 2;
@@ -790,7 +790,7 @@ static void set_audio_settings(void *context, const desktop_audio_settings_t *se
     desktop_tirtc_t *rtc = context;
     if (!rtc || !settings) return;
     SDL_LockMutex(rtc->mutex);
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
     if (!settings->allow_watch && rtc->mode == RTC_MODE_CALL && rtc->channel == XIAOTAI_MEDIA_MODE_STREAM)
         desktop_debug_video(false, false);
 #endif
@@ -830,7 +830,7 @@ static bool await_device(void *context, uint32_t generation)
         rtc->wide = desktop_debug_wide();
         rtc->wide_local = rtc->wide_peer = false;
         rtc->waiting_peer = true;
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
         rtc->next_key = 0;
         rtc->device_video_requested = rtc->video_paused = rtc->force_video_key = false;
 #endif
@@ -858,7 +858,7 @@ static bool connect_voice(void *context, uint32_t generation, const char *peer, 
         rtc->channel = channel;
         rtc->wide = channel==XIAOTAI_MEDIA_MODE_DEVICE_CALL && desktop_debug_wide();
         rtc->wide_local = rtc->wide_peer = false;
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
         rtc->next_key = 0;
         rtc->device_video_requested = rtc->video_paused = rtc->force_video_key = false;
 #endif
@@ -1230,7 +1230,7 @@ desktop_tirtc_t *desktop_tirtc_create(const char *library)
     IMPORT(disconnect, TiRtcDisconnect);
     IMPORT(subscribe_audio, TiRtcSubscribeAudio);
     IMPORT(send_audio, TiRtcSendAudioStream);
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
     IMPORT(subscribe_video, TiRtcSubscribeVideo);
     IMPORT(send_video, TiRtcSendVideoStream);
     IMPORT(request_key, TiRtcRequestKeyFrame);
@@ -1361,7 +1361,7 @@ static bool play_pcm(desktop_tirtc_t *rtc, const int16_t *pcm, int bytes)
     return true;
 }
 
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
 static bool watch_writable(const desktop_tirtc_t *rtc, const watch_peer_t *peer, bool video, bool key)
 {
     return peer->admitted && !peer->closed && !peer->failed && rtc->audio_settings.allow_watch &&
@@ -1430,7 +1430,7 @@ static void run_call_audio(desktop_tirtc_t *rtc, xiaotai_device_core_t *core, ui
     desktop_audio_packet_t packet;
     SDL_LockMutex(rtc->mutex);
     desktop_audio_settings_t cfg = rtc->audio_settings;
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
     if (rtc->channel == XIAOTAI_MEDIA_MODE_STREAM && !rtc->watch_audio) cfg.mic_muted = true;
 #endif
     if (room_connected(rtc) && !rtc->room_speaking) cfg.mic_muted = true;
@@ -1483,7 +1483,7 @@ static void run_call_audio(desktop_tirtc_t *rtc, xiaotai_device_core_t *core, ui
                                 .ts = now,
                                 .length = samples};
         const int result =
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
             rtc->channel == XIAOTAI_MEDIA_MODE_STREAM ? watch_send(rtc, &frame, encoded, false) :
 #endif
                                                       rtc->send_audio(rtc->connection, &frame, encoded);
@@ -1611,7 +1611,7 @@ static void confirm_voice(desktop_tirtc_t *rtc, xiaotai_device_core_t *core, uin
         xiaotai_device_core_call_event(core, generation, XIAOTAI_DEVICE_CALL_UPLINK_READY, now);
 }
 
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
 static void poll_video(desktop_tirtc_t *rtc, const xiaotai_device_core_t *core)
 {
     const bool device = rtc->channel == XIAOTAI_MEDIA_MODE_DEVICE_CALL &&
@@ -1711,7 +1711,7 @@ static void poll_video(desktop_tirtc_t *rtc, const xiaotai_device_core_t *core)
 }
 #endif
 
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
 static void poll_watch(desktop_tirtc_t *rtc, desktop_thing_session_t *s, uint32_t now, bool end)
 {
     xiaotai_device_core_t *core = &s->core;
@@ -1815,7 +1815,7 @@ static void poll_watch(desktop_tirtc_t *rtc, desktop_thing_session_t *s, uint32_
 /* The network worker serializes sends and teardown. SDK callbacks only mark peers. */
 void desktop_tirtc_end_watch(desktop_tirtc_t *rtc, desktop_thing_session_t *s)
 {
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
     poll_watch(rtc,s,(uint32_t)SDL_GetTicks(),true);
 #else
     (void)rtc;
@@ -1862,7 +1862,7 @@ void desktop_tirtc_poll(desktop_tirtc_t *rtc, desktop_thing_session_t *session, 
             const bool unexpected = event.connection && event.connection != rtc->connection;
             SDL_UnlockMutex(rtc->mutex);
             if (unexpected) {
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
                 if (!rtc->audio_settings.allow_watch && !rtc->generation) ++session->watch_denied;
 #endif
                 rtc->disconnect(event.connection);
@@ -1981,7 +1981,7 @@ void desktop_tirtc_poll(desktop_tirtc_t *rtc, desktop_thing_session_t *session, 
             }
         }
     }
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
     poll_watch(rtc,session,now,false);
     if (rtc->mode==RTC_MODE_CALL && rtc->channel==XIAOTAI_MEDIA_MODE_STREAM) return;
 #endif
@@ -1991,7 +1991,7 @@ void desktop_tirtc_poll(desktop_tirtc_t *rtc, desktop_thing_session_t *session, 
         if (core->runtime.owner==XIAOTAI_OWNER_WECHAT_VOIP && core->runtime.state==XIAOTAI_STATE_CALL_ACTIVE)
             session->wx_trace |= WX_MEDIA;
         run_call_audio(rtc, core, now);
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
         poll_video(rtc, core);
 #endif
     }

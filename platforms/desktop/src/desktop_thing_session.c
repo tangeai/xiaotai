@@ -643,7 +643,7 @@ static void receive_signal(const xiaotai_signal_view_t *signal, void *context)
             if (reject && session->rtc.reject_voip) session->rtc.reject_voip(session->rtc.call.context, reject);
             cJSON_free(reject);
         } else if (xiaotai_device_core_voip(&session->core, session->identity.id, signal, event->now_ms)) {
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
             // A voice dial can never become camera-enabled through a push.
             session->core.call.voip.video = (!outbound || session->core.call.voip.video) &&
                 xiaotai_voip_room_uses_video(signal->wx_room_type);
@@ -709,7 +709,7 @@ bool desktop_thing_session_dial(desktop_thing_session_t *s, const xiaotai_contac
     return desktop_thing_session_dial_media(s, contact, now, false);
 }
 
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
 #include "desktop_video.h"
 #endif
 
@@ -724,7 +724,7 @@ static bool ai_can_dial(void *context, const xiaotai_contact_t *target)
 
 static void ai_dial(void *context, const xiaotai_contact_t *target, bool video, uint32_t now)
 {
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
     video = video && desktop_video_permission(false);
 #else
     video = false;
@@ -734,7 +734,7 @@ static void ai_dial(void *context, const xiaotai_contact_t *target, bool video, 
 
 bool desktop_thing_session_dial_media(desktop_thing_session_t *s, const xiaotai_contact_t *contact, uint32_t now, bool video)
 {
-#if !XIAOTAI_MAC_VIDEO
+#if !XIAOTAI_DESKTOP_VIDEO
     if (video) return false;
 #endif
     if (video && (!contact || (contact->type != XIAOTAI_CONTACT_VOIP &&

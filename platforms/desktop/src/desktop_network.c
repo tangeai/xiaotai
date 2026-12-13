@@ -67,7 +67,7 @@ static void publish_view(desktop_network_t *network, desktop_tirtc_t *rtc, const
         .ai_end_reason = session->ai.last_end_reason,
         .watch_count=session->watch_count, .watch_denied=session->watch_denied,
         .wx_trace = session->wx_trace, .wx_result = session->wx_result,
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
         .video = session->core.call.voip.video || !strcmp(session->core.call.device.type,"video"),
 #endif
         .wechat = runtime->owner == XIAOTAI_OWNER_WECHAT_VOIP ||
@@ -368,7 +368,7 @@ bool desktop_network_dial(desktop_network_t *network, const xiaotai_contact_t *c
 
 bool desktop_network_dial_media(desktop_network_t *network, const xiaotai_contact_t *contact, bool video)
 {
-#if !XIAOTAI_MAC_VIDEO
+#if !XIAOTAI_DESKTOP_VIDEO
     if (video) return false;
 #endif
     if (video && (!contact || (contact->type != XIAOTAI_CONTACT_VOIP &&

@@ -98,7 +98,7 @@ See [serial commands](../../development/SERIAL_COMMANDS.en.md) for syntax.
 - `help video` covers BMP snapshots and Mac device video submission.
 - `help capture` covers audio traces and packet captures. Get consent before capture.
   Arm audio while idle for one session. Failure or cancellation disarms it.
-  Start video capture only during active video on Mac. Stop before dumping.
+  Start video capture only during active video. Stop before dumping.
 
   A dump goes to the user preference directory. Clearing memory leaves files intact.
   Each packet starts with four little-endian 32-bit fields for milliseconds,

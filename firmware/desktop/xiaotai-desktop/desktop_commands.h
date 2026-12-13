@@ -310,7 +310,7 @@ static const char *maintenance(ui_state_t *ui, desktop_devices_t *devices, deskt
         !(net->watch_count || (net->video && net->call == XIAOTAI_STATE_CALL_ACTIVE)))
         return "requires active video";
     if (!strcmp(name, "sdk-level") || !strcmp(name, "sdk-version")) return "unknown command";
-#if !XIAOTAI_MAC_VIDEO
+#if !XIAOTAI_DESKTOP_VIDEO
     if (!strcmp(name, "video-capture") || !strcmp(name, "downlink-capture") || !strcmp(name, "video-submit"))
         return "video unavailable on this build";
 #endif

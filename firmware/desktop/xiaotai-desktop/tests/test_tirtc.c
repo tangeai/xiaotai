@@ -3,7 +3,7 @@
 
 /* Exercise the real adapter with a deterministic SDK instead of loading a
  * vendor binary on CI runners. */
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
 #include "desktop_video.h"
 static unsigned video_sent, video_subs, force_idr;
 static uint32_t close_camera_during_query;
@@ -34,7 +34,7 @@ static size_t take_stub(uint32_t generation, void *out, bool *key, bool lost)
 #define desktop_tirtc_create desktop_tirtc_load_verified
 #include "../../../../platforms/desktop/src/desktop_tirtc.c"
 #undef desktop_tirtc_create
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
 #undef desktop_video_start_mjpeg
 #undef desktop_video_start
 #undef desktop_video_take
@@ -676,7 +676,7 @@ static void test_voice_channels(void)
             assert(session.room.connecting && core->runtime.owner == XIAOTAI_OWNER_ROOM);
         }
         sdk_connected(0, handle, connect_scope);
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
         assert(callbacks.on_subscribe_video && callbacks.on_request_key_frame && callbacks.on_unsubscribe_video);
         assert(callbacks.on_subscribe_video(peer,1)<0);
         assert(callbacks.on_subscribe_video(handle,11)<0);
@@ -694,7 +694,7 @@ static void test_voice_channels(void)
         }
         desktop_tirtc_poll(rtc, &session, 15);
         assert(rtc->input && rtc->output && rtc->media.up_audio_stream_id == channel);
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
         // No camera access during tests. Replay the actual SDK ingress gate.
         assert(!rtc->video_on);
         if (!channel) {
@@ -784,14 +784,14 @@ static void test_voice_channels(void)
             desktop_tirtc_poll(rtc, &session, 84);
         }
         assert(!rtc->input && !rtc->output && !rtc->aec && core->runtime.owner == XIAOTAI_OWNER_NONE);
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
         assert(!rtc->video_on && !rtc->packet);
         assert(callbacks.on_subscribe_video(handle,1)<0);
 #endif
         sdk_audio(handle, &frame, encoded);
         assert(!rtc->downlink.count);
     }
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
     tirtc_conn_t camera_peer=(tirtc_conn_t)(uintptr_t)99;
     assert(xiaotai_device_core_dial(core,false,"remote",85));
     memcpy(core->call.device.type,"video",6);
@@ -1048,8 +1048,15 @@ static void test_process_restart_gate(void)
     desktop_tirtc_destroy(rtc);
 }
 
+#if defined(_WIN32) && XIAOTAI_DESKTOP_VIDEO
+void test_video_codecs(void);
+#endif
+
 void test_tirtc(void)
 {
+#if defined(_WIN32) && XIAOTAI_DESKTOP_VIDEO
+    test_video_codecs();
+#endif
     test_lifecycle_and_subscription();
     test_media_during_slow_http();
     test_ai_voice_session_and_drain();

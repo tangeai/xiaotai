@@ -30,4 +30,7 @@ class DesktopIdentityTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--binary":
+        with TemporaryDirectory() as working_directory:
+            sys.exit(subprocess.call([str(Path(sys.argv[2]).resolve())], cwd=working_directory))
     unittest.main()

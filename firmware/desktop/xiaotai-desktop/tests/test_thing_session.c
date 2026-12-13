@@ -507,7 +507,7 @@ int main(int argc, char **argv)
         xiaotai_device_core_hangup(core, core->runtime.generation, 10);
         xiaotai_device_core_call_event(core, core->runtime.generation, XIAOTAI_DEVICE_CALL_CLOSED, 10);
     }
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
     expect_video = true;
     assert(desktop_thing_session_dial_media(&session,&session.contacts.entries[0],10,true));
     for (int i=0;i<500 && !core->call.device.room_id[0];++i) {
@@ -544,7 +544,7 @@ int main(int argc, char **argv)
         "\"peer_id\":\"peer\",\"token\":\"t\",\"wx_app_id\":\"a\",\"wx_model_id\":\"m\",\"wx_server_token\":\"s\"}}";
     incoming = wx;
     desktop_thing_session_poll(&session, 10, 100);
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
     assert(core->call.voip.video);
     assert(session.wx_trace==(WX_VIDEO|WX_PUSH|WX_MATCHED));
 #endif

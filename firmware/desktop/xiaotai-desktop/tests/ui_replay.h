@@ -173,7 +173,7 @@ static bool ui_replay(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture 
     CHECK(!strstr(lv_label_get_text(shared_panel.prompt), "private"));
     CHECK(strstr(lv_label_get_text(shared_panel.reply[0]),"mqtt=1"));
     CHECK(panel_fixture("debug"));
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
     net.owner=XIAOTAI_OWNER_STREAM;
     net.watch_count=2;
     DRAW(PAGE_MENU);
@@ -235,7 +235,7 @@ static bool ui_replay(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture 
     devices.info[DESKTOP_CAMERA].count = 1;
     DRAW(PAGE_CONTACT_DETAIL);
     CHECK(hit_test(&ui, 140, 140) == ACT_CONTACT_CALL_VOICE);
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
     CHECK(panel_fixture("dial"));
     CHECK(hit_test(&ui, 232, 148) == ACT_CONTACT_CALL_VIDEO);
 #endif
@@ -280,7 +280,7 @@ static bool ui_replay(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture 
     CHECK(hit_test(&ui, 100, 18) == ACT_NONE);
     net.visit_role = 0;
     ui.return_page = PAGE_HOME_FACE;
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
     net.video = true;
     desktop_video_start_mjpeg(3, false);
     DRAW(PAGE_CALL);

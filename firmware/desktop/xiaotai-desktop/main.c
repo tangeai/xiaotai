@@ -20,7 +20,7 @@
 #if XIAOTAI_DESKTOP_THING_CONNECT
 #include "desktop_tirtc.h"
 #endif
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
 #include "desktop_video.h"
 #endif
 #include "desktop_console.h"
@@ -947,7 +947,7 @@ static void draw_contact_detail(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text
     draw_header(ui, gfx, text, "联系人详情", ACT_CONTACTS_BACK, gate_in);
     const xiaotai_contact_t *c = selected_target(ui, net);
     bool video=false;
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
     video=camera && c && (c->type==XIAOTAI_CONTACT_VOIP || c->type==XIAOTAI_CONTACT_DEVICE);
 #endif
     desktop_detail(lv_scr_act(),c,video);
@@ -1081,7 +1081,7 @@ static void draw_network(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *tex
     scene_text(text, store->current.endpoint[0] ? store->current.endpoint : "未配置有效地址",
                18,138,284,28,11,COL_CYAN,255,DESKTOP_TEXT_ALIGN_LEFT,true,false,false);
 
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
     draw_s3_button(ui,gfx,text,18,168,284,24,8,
                    ui->allow_watch ? "关闭网页查看与对讲" : "本次允许网页访问摄像头和麦克风",
                    11.5f,COL_BTN,ui->allow_watch ? COL_GOLD : COL_WHITE,0,0,ACT_WATCH_TOGGLE,true);
@@ -1251,7 +1251,7 @@ static void draw_call(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text,
     const char *status = xt_call_status(incoming, connecting, ending, wants_video);
     if (incoming && wants_video) status = "视频来电 · 接听将开启摄像头";
     bool video=false, camera_pending=false, camera_on=false;
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
     video=active && net->video && !incoming;
     if (video) {
         desktop_camera_state_t camera=desktop_video_camera(net->call_generation);
@@ -1391,7 +1391,7 @@ static bool draw_app(ui_state_t *ui, SDL_Renderer *renderer, SDL_Texture *textur
             break;
         }
         draw_call(ui, gfx, text, store, net, &gate_in);
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
         if (net && net->video && net->call == XIAOTAI_STATE_CALL_ACTIVE) {
             scene_box(gfx, 0, 30, 320, 129, 0, COL_BG, 255, 0, 0, 0);
             scene_text(text, "等待对方画面", 80, 80, 160, 24, 13, COL_MUTED, 255,
@@ -1423,7 +1423,7 @@ static bool draw_app(ui_state_t *ui, SDL_Renderer *renderer, SDL_Texture *textur
         ui->button_count = 0;
         if (!panel_draw(renderer, ui, &gate_in, &store->current)) return false;
     }
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
     if (net && net->owner == XIAOTAI_OWNER_STREAM) {
         char status[80];
         SDL_snprintf(status,sizeof(status),"● 远程查看 %u 路 · 停止",net->watch_count);
@@ -1657,7 +1657,7 @@ static void handle_action(ui_state_t *ui, ui_action_t action, SDL_Window *window
                 break;
             }
             stop_diagnostic_audio(devices);
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
             const bool video = devices->info[DESKTOP_CAMERA].count > 0;
             if (video && !desktop_video_permission(true)) {
                 set_notice(ui, "视频呼叫需要摄像头权限，请授权后重试", 3000);
@@ -1737,7 +1737,7 @@ static void handle_action(ui_state_t *ui, ui_action_t action, SDL_Window *window
         break;
     case ACT_CONTACT_CALL_VIDEO:
         if (!can_call(net, selected_target(ui, net))) break;
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
         if (!desktop_video_permission(true)) {
             set_notice(ui, "请连接摄像头并授权后重试", 3000);
             break;
@@ -1837,7 +1837,7 @@ static void handle_action(ui_state_t *ui, ui_action_t action, SDL_Window *window
         ui->allow_watch=false;
         break;
     case ACT_WATCH_TOGGLE:
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
         if (ui->allow_watch) ui->allow_watch=false;
         else if (!net || net->binding!=XIAOTAI_BINDING_ONLINE || !net->audio_available)
             set_notice(ui,"请先上线并检查音频设备",3000);
@@ -1980,7 +1980,7 @@ static void handle_action(ui_state_t *ui, ui_action_t action, SDL_Window *window
             trigger_ai_start(ui, devices, prefs, network, net, false);
         }
         break;
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
     case ACT_VIDEO_ROTATE:
         if (net && net->video && !net->wechat && net->call == XIAOTAI_STATE_CALL_ACTIVE &&
             net->call_generation == ui->video_generation) {
@@ -2001,7 +2001,7 @@ static void handle_action(ui_state_t *ui, ui_action_t action, SDL_Window *window
         break;
 #endif
     case ACT_CALL_ACCEPT:
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
         if (net && net->video && !desktop_video_permission(true)) {
             set_notice(ui, "请连接摄像头并授权后接听视频", 3000);
             break;
@@ -2658,7 +2658,7 @@ static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *r
         }
 #endif
 
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
         if (!network_view.video || network_view.call != XIAOTAI_STATE_CALL_ACTIVE) desktop_video_clear();
 #endif
         if (!startup_test) {
@@ -2841,7 +2841,7 @@ int main(int argc, char **argv)
      * sockets that remote brokers close immediately after binding ACK/DISCONNECT. */
     signal(SIGPIPE, SIG_IGN);
 #endif
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
     if (argc==2 && !strcmp(argv[1],"--video-probe")) return desktop_video_probe();
 #endif
     if (argc==2 && !strcmp(argv[1],"--prompt-test")) {
@@ -2995,7 +2995,7 @@ restart_board:
     desktop_text_destroy(text);
     desktop_gfx_destroy(gfx);
     if (texture) SDL_DestroyTexture(texture);
-#if XIAOTAI_MAC_VIDEO
+#if XIAOTAI_DESKTOP_VIDEO
     desktop_video_clear();
 #endif
     scene_assets_close();
