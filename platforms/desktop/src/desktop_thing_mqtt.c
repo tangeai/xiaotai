@@ -4,7 +4,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#if !defined(_WIN32)
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <openssl/err.h>
+#include <openssl/ssl.h>
+#include <openssl/x509v3.h>
+#include <windows.h>
+#include <wincrypt.h>
+#else
 #include <sys/socket.h>
 #endif
 
@@ -32,6 +40,42 @@ static const char *test_ca_file(void)
     return NULL;
 #endif
 }
+
+#ifdef _WIN32
+/* The MinGW OpenSSL default CA files belong to MSYS2. Load the Windows
+ * trusted roots explicitly when running a standalone desktop package. */
+static int windows_mqtt_tls(struct mosquitto *client, const char *host)
+{
+    SSL_CTX *tls = SSL_CTX_new(TLS_client_method());
+    if (!tls) return MOSQ_ERR_TLS;
+    SSL_CTX_set_verify(tls, SSL_VERIFY_PEER, NULL);
+    X509_VERIFY_PARAM *verify = SSL_CTX_get0_param(tls);
+    IN_ADDR address;
+    const bool ip = InetPtonA(AF_INET, host, &address) == 1;
+    X509_VERIFY_PARAM_set_hostflags(verify, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
+    int result = MOSQ_ERR_TLS;
+    if (SSL_CTX_set_min_proto_version(tls, TLS1_2_VERSION) == 1 &&
+        (ip ? X509_VERIFY_PARAM_set1_ip_asc(verify, host) : X509_VERIFY_PARAM_set1_host(verify, host, 0)) == 1) {
+        HCERTSTORE roots = CertOpenSystemStoreW(0, L"ROOT");
+        if (roots) {
+            PCCERT_CONTEXT root = NULL;
+            unsigned loaded = 0;
+            while ((root = CertEnumCertificatesInStore(roots, root))) {
+                const unsigned char *encoded = root->pbCertEncoded;
+                X509 *cert = d2i_X509(NULL, &encoded, root->cbCertEncoded);
+                if (cert && X509_STORE_add_cert(SSL_CTX_get_cert_store(tls), cert) == 1) ++loaded;
+                X509_free(cert);
+                ERR_clear_error();
+            }
+            CertCloseStore(roots, 0);
+            if (loaded && mosquitto_int_option(client, MOSQ_OPT_SSL_CTX_WITH_DEFAULTS, 0) == MOSQ_ERR_SUCCESS)
+                result = mosquitto_void_option(client, MOSQ_OPT_SSL_CTX, tls);
+        }
+    }
+    SSL_CTX_free(tls);
+    return result;
+}
+#endif
 
 static bool valid_identity(const char *identity)
 {
@@ -126,10 +170,17 @@ bool desktop_thing_mqtt_open(desktop_thing_mqtt_t *mqtt, const desktop_thing_ser
     const char *ca_file = test_ca_file();
     const int tls_rc = ca_file
         ? mosquitto_tls_set(mqtt->client, ca_file, NULL, NULL, NULL, NULL)
+#ifdef _WIN32
+        : windows_mqtt_tls(mqtt->client, services->mqtt_host);
+#else
         : mosquitto_int_option(mqtt->client, MOSQ_OPT_TLS_USE_OS_CERTS, 1);
-    if (mosquitto_username_pw_set(mqtt->client, identity, token) != MOSQ_ERR_SUCCESS ||
-        tls_rc != MOSQ_ERR_SUCCESS ||
-        mosquitto_connect(mqtt->client, services->mqtt_host, (int)services->mqtt_port, 30) != MOSQ_ERR_SUCCESS) {
+#endif
+    int result = tls_rc;
+    if (result == MOSQ_ERR_SUCCESS) result = mosquitto_username_pw_set(mqtt->client, identity, token);
+    if (result == MOSQ_ERR_SUCCESS)
+        result = mosquitto_connect(mqtt->client, services->mqtt_host, (int)services->mqtt_port, 30);
+    if (result != MOSQ_ERR_SUCCESS) {
+        fprintf(stderr, "MQTT setup failed (code %d)\n", result);
         desktop_thing_mqtt_close(mqtt);
         return false;
     }

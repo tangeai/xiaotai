@@ -73,6 +73,7 @@ typedef enum {
 } desktop_pairing_action_t;
 
 desktop_network_t *desktop_network_open(const char *endpoint, const char *sdk_library);
+bool desktop_network_discovery_preflight(const char *endpoint);
 bool desktop_network_preflight(const char *endpoint, const char *sdk_library);
 bool desktop_network_find_sdk(char *out, size_t capacity);
 desktop_network_view_t desktop_network_view(desktop_network_t *network);

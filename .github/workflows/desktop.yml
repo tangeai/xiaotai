@@ -86,3 +86,4 @@ jobs:
           cmake -E tar xf XiaoTai-Desktop-*.zip
           PATH=/c/Windows/System32 XiaoTai-Desktop-*/xiaotai-desktop.exe --smoke-test
           PATH=/c/Windows/System32 XiaoTai-Desktop-*/xiaotai-desktop.exe --save-test
+          PATH=/c/Windows/System32 XiaoTai-Desktop-*/xiaotai-desktop.exe --discovery-preflight

@@ -2862,6 +2862,11 @@ int main(int argc, char **argv)
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Invalid HTTPS service base");
         return 1;
     }
+    if (argc == 2 && SDL_strcmp(argv[1], "--discovery-preflight") == 0) {
+        if (desktop_network_discovery_preflight(DESKTOP_DEFAULT_ENDPOINT)) return 0;
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Discovery preflight: %s", SDL_GetError());
+        return 1;
+    }
     if (argc == 4 && SDL_strcmp(argv[1], "--platform-preflight") == 0) {
         if (desktop_network_preflight(argv[2], argv[3])) return 0;
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Platform preflight: %s", SDL_GetError());

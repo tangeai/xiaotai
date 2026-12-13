@@ -299,7 +299,7 @@ bool desktop_network_find_sdk(char *out, size_t capacity)
     return desktop_tirtc_find_library(out, capacity);
 }
 
-bool desktop_network_preflight(const char *endpoint, const char *library)
+bool desktop_network_discovery_preflight(const char *endpoint)
 {
 #if !defined(_WIN32)
     signal(SIGPIPE, SIG_IGN);
@@ -309,9 +309,16 @@ bool desktop_network_preflight(const char *endpoint, const char *library)
     bool verified = desktop_thing_discover(endpoint, &services);
     curl_global_cleanup();
     if (!verified) return SDL_SetError("HTTPS service discovery failed");
+    SDL_Log("HTTPS service discovery and MQTT TLS endpoint checks passed");
+    return true;
+}
+
+bool desktop_network_preflight(const char *endpoint, const char *library)
+{
+    if (!desktop_network_discovery_preflight(endpoint)) return false;
     desktop_tirtc_t *rtc = desktop_tirtc_create(library);
     if (!rtc) return false;
-    verified = desktop_tirtc_check_abi(rtc);
+    const bool verified = desktop_tirtc_check_abi(rtc);
     desktop_tirtc_destroy(rtc);
     if (verified) SDL_Log("HTTPS service discovery (incl. ai-srv), MQTT TLS endpoint and TiRTC v2.6.3 ABI checks passed");
     return verified;

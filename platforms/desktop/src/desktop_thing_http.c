@@ -110,6 +110,13 @@ static bool request(const char *base, const char *path, const char *body,
     curl_easy_setopt(client, CURLOPT_PROTOCOLS_STR, "https");
     const char *ca_file = test_ca_file();
     if (ca_file) curl_easy_setopt(client, CURLOPT_CAINFO, ca_file);
+#ifdef _WIN32
+    else {
+        curl_easy_setopt(client, CURLOPT_CAINFO, NULL);
+        curl_easy_setopt(client, CURLOPT_CAPATH, NULL);
+        curl_easy_setopt(client, CURLOPT_SSL_OPTIONS, (long)CURLSSLOPT_NATIVE_CA);
+    }
+#endif
     curl_easy_setopt(client, CURLOPT_CONNECTTIMEOUT_MS, 5000L);
     curl_easy_setopt(client, CURLOPT_TIMEOUT_MS, 10000L);
     curl_easy_setopt(client, CURLOPT_NOSIGNAL, 1L);
@@ -122,6 +129,9 @@ static bool request(const char *base, const char *path, const char *body,
     if (headers) curl_easy_setopt(client, CURLOPT_HTTPHEADER, headers);
     if (body) curl_easy_setopt(client, CURLOPT_POSTFIELDS, body);
     const CURLcode status = curl_easy_perform(client);
+    if (status != CURLE_OK && !(cancel_request && cancel_request(cancel_context))) {
+        fprintf(stderr, "HTTPS transport failed: %s (%d)\n", curl_easy_strerror(status), (int)status);
+    }
     long http_status = 0;
     curl_easy_getinfo(client, CURLINFO_RESPONSE_CODE, &http_status);
     curl_easy_cleanup(client);
