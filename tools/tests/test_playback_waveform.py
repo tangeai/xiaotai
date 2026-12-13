@@ -463,7 +463,7 @@ static void lv_canvas_draw_line(void *c,const lv_point_t *p,unsigned n,const lv_
     for(unsigned i=0;i<n;i++)assert(p[i].x>=70 && p[i].x<=150 && p[i].y>=76 && p[i].y<=108);
 }
 
-''' + source[start:end] + function(source, 'clear_expression_part') + (function(source, 'draw_dot_mouth') if 'static void draw_dot_mouth(' in source else '') + function(source, 'apply_expression') + r'''
+''' + source[start:end] + function(source, 'clear_expression_part') + (function((ROOT/'platforms/common/include/xiaotai_lv_widgets.h').read_text(),'xt_dot_mouth') + function(source, 'draw_dot_mouth') if 'static void draw_dot_mouth(' in source else '') + function(source, 'apply_expression') + r'''
 int main(void){
     s_face_default_ai=true;
     s_playback_waveform.active=true;

@@ -62,7 +62,9 @@ static void lv_obj_set_style_text_align(lv_obj_t *obj,int align,int part) { obj-
 ''' + (mapping + '\n#define lv_obj_set_size product_set_size\n'
                      '#define lv_obj_set_pos product_set_pos\n'
                      '#define lv_obj_set_width product_set_width\n' if width != 320 else '')
-                      + function(source, 'set_bg') + function(source, 'make_label')
+                      + function(source, 'set_bg') + '\ntypedef int lv_font_t;\n#define product_ui_font() NULL\n'
+                      + function((ROOT/'platforms/common/include/xiaotai_lv_widgets.h').read_text(),'xt_page_label')
+                      + function(source, 'make_label')
                       + function(source, 'update_ota_notice') + r'''
 int main(void) {
     update_ota_notice();
@@ -127,6 +129,8 @@ enum { s_display_mode = S3_DISPLAY_FULL };
 #define set_bg(...) ((void)0)
 ''' .replace('DISPLAY_WIDTH', str(width)).replace('DISPLAY_HEIGHT', str(height))
                       + (mapping + '\n#define CONFIG_IDF_TARGET_ESP32P4 1\n#define lv_obj_set_pos product_set_pos\n#define lv_obj_set_width product_set_width\n' if width != 320 else '')
+                      + '\ntypedef int lv_font_t;\n#define product_ui_font() NULL\n'
+                      + function((ROOT/'platforms/common/include/xiaotai_lv_widgets.h').read_text(),'xt_page_label')
                       + function(source, 'make_label')
                       + function(source, 'format_wake_debug')
                       + function(source, 'show_wake_debug') + r'''

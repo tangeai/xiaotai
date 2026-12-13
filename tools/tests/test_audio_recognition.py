@@ -3,6 +3,7 @@ import pathlib
 import subprocess
 import tempfile
 import unittest
+from test_s3_product_regressions import expand_lv_pages
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
@@ -59,7 +60,7 @@ int main(void) {
 
     def test_home_result_has_two_nonoverlapping_rows(self):
         import re
-        source=(ROOT/'platforms/esp-idf/components/starter_product/src/starter_product.c').read_text()
+        source= expand_lv_pages((ROOT/'platforms/esp-idf/components/starter_product/src/starter_product.c').read_text())
         rows={}
         for name,x,y,width in re.findall(r'(s_recognition_\w+) = make_label\(screen, "", (\d+), (\d+), (\d+),',source):
             rows[name]=(int(x),int(y),int(width))
@@ -78,7 +79,7 @@ int main(void) {
         self.assertLessEqual(result[0]+result[2],252)  # clear of call shortcut
 
     def test_result_scrolls_twice_then_hides(self):
-        source=(ROOT/'platforms/esp-idf/components/starter_product/src/starter_product.c').read_text()
+        source= expand_lv_pages((ROOT/'platforms/esp-idf/components/starter_product/src/starter_product.c').read_text())
         self.assertIn('start_recognition_result_scroll(result == NULL ? \"\" : result)', source)
         self.assertIn('lv_obj_get_content_width(viewport)', source)
         self.assertIn('lv_anim_set_values(&anim, start, -width)', source)
@@ -89,7 +90,7 @@ int main(void) {
         self.assertNotIn('lv_label_set_long_mode(s_recognition_result, LV_LABEL_LONG_SCROLL_CIRCULAR)', source)
 
     def test_home_switch_updates_status_and_icon(self):
-        source=(ROOT/'platforms/esp-idf/components/starter_product/src/starter_product.c').read_text()
+        source= expand_lv_pages((ROOT/'platforms/esp-idf/components/starter_product/src/starter_product.c').read_text())
         self.assertIn('starter_recognition_set_local_enabled(!starter_recognition_local_enabled())', source)
         self.assertIn('lv_obj_add_event_cb(s_recognition_icon, on_recognition_switch, LV_EVENT_CLICKED, NULL)', source)
         self.assertIn('starter_recognition_effective_enabled()', source)
@@ -99,7 +100,7 @@ int main(void) {
         self.assertIn('XIAOTAI_RECOGNITION_HOME_SWITCH=1',m5)
 
     def test_home_icon_uses_ai_and_cooldown_background(self):
-        source=(ROOT/'platforms/esp-idf/components/starter_product/src/starter_product.c').read_text()
+        source= expand_lv_pages((ROOT/'platforms/esp-idf/components/starter_product/src/starter_product.c').read_text())
         self.assertIn('lv_label_set_text(s_recognition_ai_text, "AI")', source)
         self.assertIn('starter_recognition_cooldown_remaining_ms()', source)
         self.assertIn('lv_obj_set_size(s_recognition_cooldown_fill, 16, height)', source)
@@ -108,7 +109,7 @@ int main(void) {
 
     def test_home_header_places_recognition_next_to_clock(self):
         import re
-        source=(ROOT/'platforms/esp-idf/components/starter_product/src/starter_product.c').read_text()
+        source= expand_lv_pages((ROOT/'platforms/esp-idf/components/starter_product/src/starter_product.c').read_text())
         icon=re.search(r'lv_obj_set_pos\(s_recognition_icon, (\d+), (\d+)\);', source)
         clock=re.search(r's_clock = make_label\(screen, "--:--", (\d+), (\d+), (\d+),', source)
         wifi=re.search(r'lv_obj_set_pos\(s_wifi_signal, (\d+), (\d+)\);', source)
@@ -139,7 +140,7 @@ int main(void) {
         self.assertIn('.header-right #header-clock { width:auto;', css)
 
     def test_home_status_is_centered_and_idle_notice_expires(self):
-        source=(ROOT/'platforms/esp-idf/components/starter_product/src/starter_product.c').read_text()
+        source= expand_lv_pages((ROOT/'platforms/esp-idf/components/starter_product/src/starter_product.c').read_text())
         self.assertIn('lv_obj_set_style_text_align(s_recognition_label, LV_TEXT_ALIGN_CENTER, 0)',source)
         self.assertIn('starter_recognition_status_visible(s_previous_recognition_status,',source)
 

@@ -225,7 +225,7 @@ int main(void) {
         for compact in (0, 1):
             with self.subTest(compact=bool(compact)):
                 run_c(code, include_dirs=(ROOT / 'product/include',),
-                      cflags=(f'-DCONFIG_IDF_TARGET_ESP32S3={compact}',))
+                      cflags=(f'-DCONFIG_IDF_TARGET_ESP32S3={compact}', f'-DXIAOTAI_PRODUCT_FONT_SIZE={16 if compact else 24}'))
 
 
 if __name__ == '__main__':

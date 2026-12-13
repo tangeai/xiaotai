@@ -17,6 +17,7 @@ typedef struct {
 
 typedef struct {
     bool assigned;
+    bool password_set;
     bool request_pending;
     bool connecting;
     bool joined;
@@ -98,6 +99,7 @@ typedef struct {
 typedef struct {
     xiaotai_room_port_t port;
     bool assigned;
+    bool password_set;
     bool request_pending;
     bool foreground;
     bool leave_pending;

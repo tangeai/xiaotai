@@ -310,9 +310,13 @@ class RepositoryLayoutTests(unittest.TestCase):
             guide = ROOT / "docs" / "boards" / board_id / "README.md"
             self.assertTrue(guide.is_file(), str(guide))
             text = guide.read_text(encoding="utf-8")
-            for section in required_sections:
+            sections = required_sections
+            if document["platform"] == "desktop":
+                sections = tuple({"## 烧录": "## 安装", "## 原理图与硬件资料": "## 外设与权限"}
+                                 .get(section, section) for section in required_sections)
+            for section in sections:
                 self.assertIn(section, text, f"{guide}: missing {section}")
-            positions = [text.index(section) for section in required_sections]
+            positions = [text.index(section) for section in sections]
             self.assertEqual(
                 positions,
                 sorted(positions),

@@ -14,16 +14,9 @@ foreach(asset IN LISTS product_assets)
     endif()
 endforeach()
 
-file(READ "${XIAOTAI_REPO_ROOT}/product/interaction/profiles.json" product_profiles)
-string(JSON XIAOTAI_STARTER_PRODUCT_FONT_SIZE ERROR_VARIABLE font_error
-    GET "${product_profiles}" layouts "${XIAOTAI_STARTER_PRODUCT_LAYOUT_PROFILE}" font_size_px)
-if(font_error OR NOT XIAOTAI_STARTER_PRODUCT_FONT_SIZE MATCHES "^(0|16|24)$")
-    message(FATAL_ERROR "Select product font size 0 (none), 16 (compact) or 24 (large)")
-endif()
-
-if(XIAOTAI_STARTER_PRODUCT_FONT_SIZE GREATER 0)
-    set(product_font_source "${CMAKE_CURRENT_LIST_DIR}/src/ui_font_cn_${XIAOTAI_STARTER_PRODUCT_FONT_SIZE}.c")
-endif()
+include("${XIAOTAI_REPO_ROOT}/platforms/common/ProductFont.cmake")
+xiaotai_product_font("${XIAOTAI_REPO_ROOT}" "${XIAOTAI_STARTER_PRODUCT_LAYOUT_PROFILE}"
+    XIAOTAI_STARTER_PRODUCT_FONT_SIZE product_font_source)
 
 idf_component_register(
     SRCS

@@ -376,15 +376,19 @@ static void show_caption(uint32_t segment, const char *text)
 static void test_ai_tap_and_captions(const char *capture_dir)
 {
     const unsigned starts = ai_starts, stops = ai_stops;
-    tap(160, 12);
+    tap(109, 12);
+    assert(shown(s_aqua_menu));
+    assert(lv_obj_get_width(s_aqua_ai_button)==68 && lv_obj_get_height(s_aqua_ai_button)==28);
+    gesture(90, 19, 90, 39);
+    assert(ai_starts == starts);
     gesture(90, 19, 145, 42);
     assert(ai_starts == starts);
     ai_queue_full = true;
-    tap(90, 19);
+    tap(56, 1);
     refresh(33);
     assert(ai_starts == starts + 1 && shown(s_aqua_caption_window));
     ai_queue_full = false;
-    tap(90, 19);
+    tap(135, 38);
     ai_feedback = STARTER_AQUARIUM_AI_MUTED;
     refresh(33);
     assert(ai_starts == starts + 2 && shown(s_aqua_caption_window));

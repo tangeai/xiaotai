@@ -52,3 +52,7 @@ firmware/**/output/
 /doctor.json
 **/__pycache__/
 /.preview-call-ui/
+
+# Local desktop simulator credentials
+device_creds.json
+.device-creds-*.tmp

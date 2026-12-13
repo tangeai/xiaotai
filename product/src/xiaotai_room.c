@@ -269,6 +269,7 @@ void xiaotai_room_snapshot(const xiaotai_room_t *room,
     if (room == NULL || out == NULL) return;
     *out = (xiaotai_room_snapshot_t) {
         .assigned = room->assigned,
+        .password_set = room->password_set,
         .request_pending = room->request_pending,
         .connecting = room->connecting,
         .joined = room->joined,
@@ -340,6 +341,8 @@ static void handle_assignment(xiaotai_room_t *room, const char *text)
         xiaotai_room_disconnect(room, desired ? "suspended" : "left");
     }
     room->assigned = desired && room_id[0] != '\0';
+    room->password_set = room->assigned &&
+        cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(data, "password_set"));
     room->assignment_version = new_version;
     snprintf(room->room_id, sizeof(room->room_id), "%s", room_id);
     snprintf(room->room_code, sizeof(room->room_code), "%s", room_code);
@@ -677,6 +680,7 @@ void xiaotai_room_closed(xiaotai_room_t *room)
     room->request_pending = false;
     room->leave_pending = false;
     room->assigned = false;
+    room->password_set = false;
     room->room_id[0] = '\0';
     room->room_code[0] = '\0';
     changed(room);

@@ -41,13 +41,17 @@ int main(void){
 
     def test_call_buttons_name_the_current_camera_and_microphone_state(self):
         controls = function(UI.read_text(), 'refresh_call_controls')
-        controls = controls[controls.index('    if (active && product->call_video)'): -1]
+        start = controls.index("    set_object_visible(s_call_accept_button")
+        camera = controls.index('    if (active && product->call_video)', start)
+        controls = controls[start:controls.index('#if CONFIG_IDF_TARGET_ESP32P4', start)] + controls[camera:controls.index('#endif', camera)]
         run_c(r'''
 #include <assert.h>
 #include <stdbool.h>
 #include <string.h>
 #define CONFIG_IDF_TARGET_ESP32P4 1
 static int s_call_camera_button=1,s_call_mute_button=2,s_call_hangup_button=3;
+static int s_call_accept_button=4,s_call_reject_button=5;
+static void set_object_visible(int o,bool visible){(void)o;(void)visible;}
 static char camera[64],mic[64];
 static struct {bool microphone_muted;} s_preferences;
 typedef struct {bool call_video,call_camera_enabled,call_microphone_muted;} snapshot_t;
@@ -57,8 +61,8 @@ static void set_button_text(int button,const char *text){
 }
 static void lv_obj_set_pos(int o,int x,int y){}
 static void lv_obj_set_size(int o,int w,int h){}
-static void render(snapshot_t *product){bool active=true,incoming=false;
-#if CONFIG_IDF_TARGET_ESP32P4
+static void render(snapshot_t *product){bool active=true,incoming=false,ending=false;
+ bool muted=product->call_microphone_muted;
 ''' + controls + r'''
 }
 int main(void){

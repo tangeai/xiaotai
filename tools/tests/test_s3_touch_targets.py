@@ -10,6 +10,8 @@ class TouchTargets(unittest.TestCase):
         names = ('make_button', 'make_home_menu_button', 'make_home_wechat_button',
                  'make_header_back_button', 'render_room_input')
         bodies = '\n'.join(function(source, name) for name in names)
+        widgets = (ROOT / 'platforms/common/include/xiaotai_lv_widgets.h').read_text()
+        bodies = 'typedef int lv_font_t;\n#define product_button_font() NULL\n' + function(widgets, 'xt_page_button') + '\n' + bodies
         home = function(source, 'render_home')
         tap = home[home.index('    lv_obj_t *tap ='):]
         bodies += '\nstatic void make_home_tap(lv_obj_t *screen) {\n' + tap
@@ -26,8 +28,10 @@ class TouchTargets(unittest.TestCase):
 #include <string.h>
 #include "xiaotai_ui_copy.h"
 #define CONFIG_IDF_TARGET_ESP32S3 1
+#define XIAOTAI_PRODUCT_FONT_SIZE 16
 #define lv_color_hex(x) (x)
 #define LV_EVENT_CLICKED 1
+#define XT_CLICK(obj,handler,data) lv_obj_add_event_cb(obj,handler,LV_EVENT_CLICKED,data)
 typedef int lv_coord_t;
 typedef struct obj {int x,y,w,h,ext,action; struct obj *parent;} lv_obj_t;
 ''' + enums + r'''

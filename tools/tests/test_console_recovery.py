@@ -252,12 +252,86 @@ int main(void){
 }
 ''')
 
+    def test_touch_console_dispatch_and_command_isolation(self):
+        run_c(r'''
+#include <stdio.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <assert.h>
+#include <stdatomic.h>
+#include <string.h>
+#define pdPASS 1
+static int calls;
+static bool fail_task;
+static atomic_bool s_runtime_ready;
+static void (*work)(void*);
+static int xTaskCreate(void(*f)(void*),const char*n,int bytes,void *arg,int prio,void*handle){
+    if(fail_task) return 0;
+    work=f; return 1;
+}
+static void vTaskDelete(void *ctx){}
+static size_t esp_console_split_argv(char *s,char **a,size_t n) {
+    size_t i=0; char *word=strtok(s," ");
+    while (i<n && word) { a[i++]=word;word=strtok(NULL," "); }
+    return i;
+}
+static int dispatch_command(int argc,char **argv) {calls++;return 0;}
+typedef struct {int state; unsigned session_generation;} starter_runtime_status_t;
+typedef struct {int room_phase,members,online,ptt;} starter_service_status_t;
+typedef struct { const char *version;} desc;
+static desc fw={"2.1.6"};
+static desc* esp_app_get_description(void){return &fw;}
+static starter_runtime_status_t starter_runtime_status_snapshot(void){return(starter_runtime_status_t){.session_generation=22};}
+static const char* starter_runtime_state_name(int id){return "waiting";}
+static void starter_runtime_service_status(starter_service_status_t *s){s->online=1;}
+static bool wifi_manager_connected(void){return true;}
+static bool platform_client_mqtt_connected(void){return true;}
+static bool starter_tirtc_started(void){return true;}
+static int starter_tirtc_log_level(void){return 4;}
+static int esp_log_level_get(const char*x){return 3;}
+#include "starter_panel_commands.inc"
+static void run(const char *line,const char *reply,int count){
+    char text[256];
+    assert(starter_console_panel_send(line));
+    assert(!starter_console_panel_send(line));
+    assert(!starter_console_panel_read(text,sizeof text));
+    work(NULL);
+    assert(!starter_console_panel_send("status"));
+    assert(starter_console_panel_read(text,sizeof text));
+    assert(!starter_console_panel_read(text,sizeof text));
+    assert(strstr(text,reply) && calls==count);
+    assert(!panel_line[0]);
+}
+int main(void){
+    assert(!starter_console_panel_send("status"));
+    atomic_store(&panel_ready,true);
+    run("version","2.1.6",1);
+    run("status","not ready",1);
+    atomic_store(&s_runtime_ready,true);
+    run("status","MQTT 1 RTC 1",2);
+    run("call-status","generation 22",3);
+    run("room-status","online 1",4);
+    run("wifi-clear","USB",4);
+    run("restart","USB",4);
+    run("tirtc-set secret","USB",4);
+    run("help","version",4);
+    assert(!starter_console_panel_send("status\nrestart"));
+    fail_task=true;
+    assert(!starter_console_panel_send("status"));
+    fail_task=false;
+    run("status","waiting",5);
+    puts("ESP panel command adapter replay PASS");
+}
+''', include_dirs=(ESP.parent,))
+
     def test_esp_repl_retry_retains_waiting_task_until_started(self):
         s=ESP.read_text()
         run_c(r'''
 #include <assert.h>
 #include <stddef.h>
 #include <stdbool.h>
+#include <stdatomic.h>
+static atomic_bool panel_ready;
 static bool s_repl_started;
 typedef int esp_err_t;
 #define ESP_OK 0
@@ -269,8 +343,8 @@ static int destroy(esp_console_repl_t *r){deletes++;return 0;}
 ''' + function(s,'start_repl') + r'''
 int main(void){
  esp_console_repl_t repl={.del=destroy};
- s_repl=&repl;fail=9;assert(start_repl()==9 && s_repl==&repl && !s_repl_started && deletes==0);
- s_repl=&repl;fail=0;assert(start_repl()==0 && s_repl==&repl && s_repl_started && deletes==0);
+ s_repl=&repl;fail=9;assert(start_repl()==9 && s_repl==&repl && !s_repl_started && !panel_ready && deletes==0);
+ s_repl=&repl;fail=0;assert(start_repl()==0 && s_repl==&repl && s_repl_started && panel_ready && deletes==0);
 }
 ''')
 

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from contextlib import contextmanager
-import fcntl
 from pathlib import Path
 import re
 
@@ -51,6 +50,8 @@ def reserve_esp_build(project: Path, product_version: str):
     if not (project / "BUILD_NUMBER").is_file():
         yield product_version
         return
+    import fcntl
+
     build_dir = project / "build"
     build_dir.mkdir(exist_ok=True)
     with (build_dir / ".xiaotai-build.lock").open("a") as lock:

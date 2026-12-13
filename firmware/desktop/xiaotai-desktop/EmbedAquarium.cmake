@@ -1,0 +1,13 @@
+function(append_bytes name path)
+    file(READ "${path}" bytes HEX)
+    string(REGEX REPLACE "(..)" "0x\\1," initializer "${bytes}")
+    string(REPEAT "0x[[:xdigit:]][[:xdigit:]]," 12 row)
+    string(REGEX REPLACE "(${row})" "\\1\n    " initializer "${initializer}")
+    file(APPEND "${output}" "static const uint8_t ${name}[] = {\n    ${initializer}\n};\n")
+endfunction()
+
+file(WRITE "${output}" "#include <stdint.h>\n")
+append_bytes(aquarium_package "${package}")
+append_bytes(aquarium_business "${business}")
+append_bytes(aquarium_render "${render}")
+append_bytes(aquarium_sprites "${sprites}")
