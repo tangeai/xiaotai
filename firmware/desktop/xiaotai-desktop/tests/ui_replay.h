@@ -250,11 +250,6 @@ static bool ui_replay(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture 
     CHECK(!pointer_action(&ui, true, 288, 205));
     CHECK(!pointer_action(&ui, false, 288, 154));
     const desktop_preferences_t old = store.current;
-    SDL_strlcpy(ui.endpoint_draft, "https://test.invalid", sizeof(ui.endpoint_draft));
-    CHECK(!save_endpoint(&ui, &store));
-    CHECK(store.save_status == DESKTOP_PREF_SAVE_FAILED && !strcmp(old.endpoint, store.current.endpoint));
-    CHECK(strstr(ui.notice, "保存失败"));
-    ui.notice[0] = 0;
     net.call = XIAOTAI_STATE_CALL_INCOMING;
     net.offer_generation = 2;
     DRAW(PAGE_CALL);
@@ -311,7 +306,7 @@ static bool ui_replay(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture 
     DRAW(PAGE_HOME_CLOCK);
     store.current.endpoint[0] = 0;
     DRAW(PAGE_HOME_FACE);
-    CHECK(hit_test(&ui, 150, 185) == ACT_OPEN_NETWORK);
+    CHECK(hit_test(&ui, 150, 185) == ACT_DEBUG);
     store.current = old;
 #if defined(__APPLE__) && XIAOTAI_DESKTOP_THING_CONNECT
     net.error=DESKTOP_BINDING_STORAGE;
@@ -335,7 +330,14 @@ static bool ui_replay(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture 
     CHECK(panel_fixture("network-info"));
     ACT(ACT_PLATFORM_SETTINGS);
     DRAW(PAGE_NETWORK);
-    CHECK(hit_test(&ui,100,148)==ACT_EDIT_ENDPOINT);
+    CHECK(hit_test(&ui,100,148)==ACT_NONE);
+    CHECK(hit_test(&ui,80,213)==ACT_RECONNECT_PLATFORM);
+    CHECK(hit_test(&ui,240,213)==ACT_BINDING_OPEN);
+    ui_action_t endpoint_action = ACT_NONE;
+    char endpoint_change[] = "ep-set https://test.invalid";
+    CHECK(strstr(maintenance(&ui,&devices,&store,NULL,&net,endpoint_change,&endpoint_action),"storage failure"));
+    CHECK(store.save_status == DESKTOP_PREF_SAVE_FAILED && !strcmp(old.endpoint,store.current.endpoint));
+    CHECK(!ui.console.restart);
     ui.cli_platform_mode = true;
     DRAW(PAGE_NETWORK);
     CHECK(hit_test(&ui, 100, 148) == ACT_NONE);

@@ -124,7 +124,8 @@ connection. Cancel leaves the stored identity intact. Background retries do
 not prompt. Keychain failures log the operation and OSStatus, never the record.
 
 Invalid legacy endpoints keep audio settings but stay offline.
-Edit the HTTPS base in network settings before reconnecting.
+Use `ep-set` in the debug console to set the HTTPS base or `ep-reset` to restore the default.
+
 Restarts retain launch arguments. With `--platform`,
 the service URL is read-only and `ep-set` and `ep-reset` are rejected.
 Quit and reopen the app if the media SDK fails to stop.

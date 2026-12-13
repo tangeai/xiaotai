@@ -143,7 +143,6 @@ typedef enum {
     ACT_TOGGLE_ACK_VOICE,
     ACT_OPEN_NETWORK,
     ACT_NETWORK_BACK,
-    ACT_EDIT_ENDPOINT,
     ACT_RECONNECT_PLATFORM,
     ACT_AUTHORIZE_IDENTITY,
     ACT_RESET_OPEN,
@@ -227,10 +226,9 @@ typedef struct {
     unsigned preview_emoji;
     int diag_tab, diag_offset; /* 0=资源, 1=音频, 2=事件 */
 
-    bool editing_endpoint, platform_settings;
+    bool platform_settings;
     desktop_link_t link;
     Uint64 link_poll;
-    char endpoint_draft[DESKTOP_ENDPOINT_MAX];
     char notice[160];
     Uint64 notice_until_ms, aquarium_menu_until;
 
@@ -739,8 +737,8 @@ static void draw_home(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text,
                        12, COL_SURFACE, COL_GOLD, COL_HINT_BORDER, 1, ACT_OPEN_NETWORK, true);
 #endif
     } else if (!store->current.endpoint[0]) {
-        draw_s3_button(ui, gfx, text, 32, 175, 224, 28, 12, "旧地址已停用，点击修改服务地址",
-                       12, COL_SURFACE, COL_GOLD, COL_HINT_BORDER, 1, ACT_OPEN_NETWORK, true);
+        draw_s3_button(ui, gfx, text, 32, 175, 224, 28, 12, "旧地址已停用，在调试台输入 ep-set",
+                       12, COL_SURFACE, COL_GOLD, COL_HINT_BORDER, 1, ACT_DEBUG, true);
     } else if (storage_err) {
 #if defined(__APPLE__) && XIAOTAI_DESKTOP_THING_CONNECT
         draw_s3_button(ui,gfx,text,62,175,196,28,14,"授权访问钥匙串并重连",12,
@@ -1083,17 +1081,10 @@ static void draw_network(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *tex
     scene_text(text, info, XT_NET_INFO_XYW, 70.0f, 12.0f,
                       COL_WHITE, 255, DESKTOP_TEXT_ALIGN_LEFT, false, true, false);
 
-    /* Editable HTTPS service endpoint field */
-    scene_text(text, ui->cli_platform_mode ? "服务地址（由 --platform 指定）" :
-                      ui->editing_endpoint ? "服务地址（输入后回车保存，ESC 取消）" : "服务地址（点击可编辑）",
-                      18.0f, 118.0f, 284.0f, 18.0f, 10.5f,
-                      COL_MUTED, 255, DESKTOP_TEXT_ALIGN_LEFT, true, false, false);
-    const char *ep = ui->editing_endpoint ? ui->endpoint_draft :
-                     store->current.endpoint[0] ? store->current.endpoint : "地址需更新，请输入 HTTPS 基址";
-    draw_s3_button(ui, gfx, text, 18.0f, 138.0f, 284.0f, 28.0f, 8.0f,
-                   ep[0] ? ep : "https://...", 11.0f,
-                   COL_BG, COL_CYAN, ui->editing_endpoint ? COL_GOLD : COL_HINT_BORDER,
-                   1.0f, ACT_EDIT_ENDPOINT, !ui->cli_platform_mode);
+    scene_text(text, ui->cli_platform_mode ? "服务地址（由 --platform 指定）" : "服务地址（调试台 ep-set）",
+               18,118,284,18,10.5f,COL_MUTED,255,DESKTOP_TEXT_ALIGN_LEFT,true,false,false);
+    scene_text(text, store->current.endpoint[0] ? store->current.endpoint : "未配置有效地址",
+               18,138,284,28,11,COL_CYAN,255,DESKTOP_TEXT_ALIGN_LEFT,true,false,false);
 
 #if XIAOTAI_MAC_VIDEO
     draw_s3_button(ui,gfx,text,18,168,284,24,8,
@@ -1519,11 +1510,6 @@ static void handle_action(ui_state_t *ui, ui_action_t action, SDL_Window *window
                           const desktop_network_view_t *net)
 {
     desktop_network_t *network = connection ? *connection : NULL;
-    if (ui->editing_endpoint && action != ACT_EDIT_ENDPOINT) {
-        ui->editing_endpoint = false;
-        SDL_StopTextInput(window);
-    }
-
     switch (action) {
     case ACT_NONE:
         break;
@@ -1863,12 +1849,6 @@ static void handle_action(ui_state_t *ui, ui_action_t action, SDL_Window *window
         else ui->allow_watch=true;
 #endif
         break;
-    case ACT_EDIT_ENDPOINT:
-        if (ui->cli_platform_mode) break;
-        ui->editing_endpoint = true;
-        SDL_strlcpy(ui->endpoint_draft, prefs->current.endpoint, sizeof(ui->endpoint_draft));
-        SDL_StartTextInput(window);
-        break;
     case ACT_AUTHORIZE_IDENTITY:
         if (!net || net->error!=DESKTOP_BINDING_STORAGE || net->binding!=XIAOTAI_BINDING_FAILED ||
             net->owner!=XIAOTAI_OWNER_NONE) break;
@@ -2116,22 +2096,6 @@ static bool smoke_hold(aquarium_t *aquarium, script_engine_t *role, int32_t elap
            SDL_SetError("Aquarium published a timed-out frame or lost its pending input");
 }
 
-static bool save_endpoint(ui_state_t *ui, desktop_preferences_store_t *prefs)
-{
-    const desktop_preferences_t old = prefs->current;
-    if (!desktop_preferences_set_endpoint(&prefs->current, ui->endpoint_draft)) {
-        set_notice(ui, "地址格式无效，须以 https:// 开头", 3200);
-    } else if (!desktop_preferences_store_save(prefs)) {
-        prefs->current = old;
-        set_notice(ui, "保存失败，仍使用原服务地址", 3200);
-    } else {
-        set_notice(ui, "服务地址已保存，点击「重新连接平台」生效", 3200);
-        return true;
-    }
-    return false;
-}
-
-
 static bool smoke_test(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture *texture,
                        desktop_gfx_t *gfx, desktop_text_t *text)
 {
@@ -2355,7 +2319,7 @@ static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *r
                 if (event.type == SDL_EVENT_MOUSE_BUTTON_UP) continue;
             }
 #endif
-            if (!network_view.offer_generation && !room_input && !ui->editing_endpoint && event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat &&
+            if (!network_view.offer_generation && !room_input && event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat &&
                 (event.key.key == SDLK_F2 || event.key.key == SDLK_TAB || (console->open && event.key.key == SDLK_ESCAPE))) {
                 console_toggle(console,window);
                 continue;
@@ -2453,35 +2417,7 @@ static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *r
                 paused = false;
                 next_frame = SDL_GetTicks();
                 break;
-            case SDL_EVENT_TEXT_INPUT:
-                if (ui->editing_endpoint && event.text.text) {
-                    const size_t cur = SDL_strlen(ui->endpoint_draft);
-                    const size_t add = SDL_strlen(event.text.text);
-                    if (cur + add < sizeof(ui->endpoint_draft)) {
-                        SDL_strlcat(ui->endpoint_draft, event.text.text, sizeof(ui->endpoint_draft));
-                    }
-                }
-                break;
             case SDL_EVENT_KEY_DOWN:
-                if (ui->editing_endpoint) {
-                    if (event.key.key == SDLK_BACKSPACE) {
-                        const size_t len = SDL_strlen(ui->endpoint_draft);
-                        if (len > 0) {
-                            size_t start = len - 1;
-                            while (start && (ui->endpoint_draft[start] & 0xc0) == 0x80) --start;
-                            ui->endpoint_draft[start] = 0;
-                        }
-                    } else if (event.key.key == SDLK_RETURN || event.key.key == SDLK_KP_ENTER) {
-                        if (save_endpoint(ui, prefs)) {
-                            ui->editing_endpoint = false;
-                            SDL_StopTextInput(window);
-                        }
-                    } else if (event.key.key == SDLK_ESCAPE) {
-                        ui->editing_endpoint = false;
-                        SDL_StopTextInput(window);
-                    }
-                    break;
-                }
                 if (event.key.repeat) break;
                 if (event.key.key == SDLK_ESCAPE) {
                     if (ui->page == PAGE_CALL) break;
@@ -2690,10 +2626,6 @@ static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *r
                     ui->button_count = 0;
                 }
                 if (network_view.offer_generation && console->open) console_toggle(console, window);
-                if (ui->editing_endpoint) {
-                    ui->editing_endpoint = false;
-                    SDL_StopTextInput(window);
-                }
                 if (!ui->was_in_call) {
                     ui->call_was_active = false;
                     ui->notice[0] = 0;
@@ -2754,7 +2686,7 @@ static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *r
 #endif
         if (!startup_test) {
             console_monitor(console, &network_view, now);
-            if (!ui->editing_endpoint && (ui->page != PAGE_ROOM || ui->room_step == ROOM_MAIN) && console_read(console))
+            if ((ui->page != PAGE_ROOM || ui->room_step == ROOM_MAIN) && console_read(console))
                 console_command(ui, window, &devices, prefs, connection, &network_view);
         }
 #if XIAOTAI_DESKTOP_THING_CONNECT
