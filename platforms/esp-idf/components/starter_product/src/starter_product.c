@@ -2276,8 +2276,9 @@ static void render_settings(lv_obj_t *screen)
     (void)make_header_back_button(screen, ACTION_MENU);
     bool failed = atomic_load(&s_preferences_save_status) == PREFERENCES_FAILED;
     render_header(screen, failed ? "" : "设备设置");
-    if (failed) (void)make_button(screen, XIAOTAI_UI_SAVE_RETRY, 50, 2, 158, 32,
-                                 ACTION_PREFERENCES_RETRY);
+    if (failed) {
+#include "xiaotai_lv_pages/settings_retry.inc"
+    }
     xt_settings_t controls=xt_settings_create(screen);
     s_settings_volume=controls.volume;
     s_settings_microphone_sensitivity=controls.sensitivity;
@@ -2508,21 +2509,22 @@ static void render_binding(lv_obj_t *screen)
 {
     render_header(screen, XIAOTAI_UI_BIND_TITLE);
     if (atomic_load(&s_binding_saved)) {
-        lv_obj_t *success = make_label(screen, XIAOTAI_UI_BIND_SUCCESS, 8, 112, 304,
-                                       lv_color_hex(0x72DEF8));
-        lv_obj_set_style_text_align(success, LV_TEXT_ALIGN_CENTER, 0);
+        const char *binding_message = XIAOTAI_UI_BIND_SUCCESS;
+        const int binding_message_y = 112;
+        const uint32_t binding_message_color = 0x72DEF8;
+#include "xiaotai_lv_pages/binding_message.inc"
         return;
     }
 #include "xiaotai_lv_pages/binding.inc"
     char countdown[96];
     s_binding_displayed_seconds = platform_client_verification_seconds_left();
 #include "xiaotai_lv_pages/countdown.inc"
-    lv_obj_t *waiting = make_label(screen,
-                                   platform_client_provisioning()
-                                       ? "等待绑定，验证码将语音播报 3 次"
-                                       : "正在刷新验证码，请稍候…",
-                                   8, 216, 304, lv_color_hex(0x8DA5B1));
-    lv_obj_set_style_text_align(waiting, LV_TEXT_ALIGN_CENTER, 0);
+    const char *binding_message = platform_client_provisioning()
+        ? "等待绑定，验证码将语音播报 3 次"
+        : "正在刷新验证码，请稍候…";
+    const int binding_message_y = 216;
+    const uint32_t binding_message_color = 0x8DA5B1;
+#include "xiaotai_lv_pages/binding_message.inc"
 }
 
 static void sync_room_foreground(void)

@@ -781,13 +781,11 @@ static void draw_binding(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *tex
     if (net && net->binding == XIAOTAI_BINDING_CONNECTING) {
         const char *status = net->error == DESKTOP_BINDING_PROFILE ?
             "设备能力上报失败，正在重试" : "正在连接服务…";
-        scene_text(text, status, 8.0f, 108.0f, 304.0f, 28.0f, 15.0f,
-                          COL_CYAN, 255, DESKTOP_TEXT_ALIGN_CENTER, true, false, false);
+        desktop_binding_message(lv_scr_act(), status, 112, COL_CYAN);
         return;
     }
     if (net && net->binding == XIAOTAI_BINDING_WAITING_ACK) {
-        scene_text(text, "等待平台确认绑定…", 8.0f, 108.0f, 304.0f, 28.0f, 15.0f,
-                          COL_CYAN, 255, DESKTOP_TEXT_ALIGN_CENTER, true, false, false);
+        desktop_binding_message(lv_scr_act(), "等待平台确认绑定…", 112, COL_CYAN);
         return;
     }
 
@@ -811,8 +809,7 @@ static void draw_binding(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *tex
         const char *footer = (net && net->code[0])
             ? "等待绑定，请在网页端输入上方 6 位验证码"
             : "正在向平台请求验证码，请稍候…";
-        lv_obj_t *waiting=make_label(lv_scr_act(),footer,8,216,304,lv_color_hex(0x8DA5B1));
-        lv_obj_set_style_text_align(waiting,LV_TEXT_ALIGN_CENTER,0);
+        desktop_binding_message(lv_scr_act(), footer, 216, 0x8DA5B1);
     }
 }
 
@@ -1024,11 +1021,7 @@ static void draw_settings(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *te
     /* Exact PRODUCT_INTERACTION_PROFILES §6.2.2 & starter_product.c render_settings() */
     const bool save_failed = (store->save_status == DESKTOP_PREF_SAVE_FAILED);
     draw_header(ui, gfx, text, save_failed ? "" : "设备设置", ACT_MENU, gate_in);
-    if (save_failed) {
-        draw_s3_button(ui, gfx, text, 48.0f, 3.0f, 158.0f, 28.0f, 10.0f,
-                       XIAOTAI_UI_SAVE_RETRY, 12.5f, COL_DANGER, COL_WHITE, 0, 0.0f,
-                       ACT_PREFS_RETRY, true);
-    }
+    if (save_failed) desktop_settings_retry(lv_scr_act());
 
     desktop_settings_links(lv_scr_act());
 }

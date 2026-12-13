@@ -49,6 +49,12 @@ static char s_previous_verification_code[17];
 #include "xiaotai_lv_pages/binding_code.inc"
 #include "xiaotai_lv_pages/qr_bits.inc"
 
+static void desktop_binding_message(lv_obj_t *screen, const char *binding_message,
+                                    int binding_message_y, uint32_t binding_message_color)
+{
+#include "xiaotai_lv_pages/binding_message.inc"
+}
+
 static void desktop_binding_panel(lv_obj_t *screen,const char *code,unsigned s_binding_displayed_seconds)
 {
     SDL_strlcpy(s_previous_verification_code,code,sizeof(s_previous_verification_code));
@@ -173,6 +179,13 @@ static void desktop_room_members(lv_obj_t *screen,ui_state_t *ui,const xiaotai_r
     ui->member_page=s_room_members_page;
     page_enable(ACT_ROOM_EXIT,ready);
     if (ui->ptt_held) lv_obj_add_state(s_room_ptt_button,LV_STATE_PRESSED);
+}
+
+static void desktop_settings_retry(lv_obj_t *screen)
+{
+#define ACTION_PREFERENCES_RETRY ACT_PREFS_RETRY
+#include "xiaotai_lv_pages/settings_retry.inc"
+#undef ACTION_PREFERENCES_RETRY
 }
 
 static void desktop_settings_links(lv_obj_t *screen)

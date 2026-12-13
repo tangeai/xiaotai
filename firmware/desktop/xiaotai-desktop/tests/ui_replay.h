@@ -328,6 +328,11 @@ static bool ui_replay(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture 
     CHECK(hit_test(&ui, 144, 208)==ACT_OPEN_NETWORK);
     CHECK(hit_test(&ui, 172, 208)==ACT_RESET_OPEN);
     CHECK(panel_fixture("settings"));
+    store.save_status = DESKTOP_PREF_SAVE_FAILED;
+    DRAW(PAGE_SETTINGS);
+    CHECK(hit_test(&ui, 130, 17) == ACT_PREFS_RETRY);
+    CHECK(panel_fixture("settings-save-failed"));
+    store.save_status = 0;
     DRAW(PAGE_RESET_CONFIRM);
     DRAW(PAGE_NETWORK);
     CHECK(hit_test(&ui,100,148)==ACT_NONE);
