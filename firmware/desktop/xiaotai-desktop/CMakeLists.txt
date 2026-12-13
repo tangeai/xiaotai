@@ -27,8 +27,13 @@ set(XIAOTAI_DESKTOP_SCRIPT_COMPILER "" CACHE FILEPATH "Optional host-native desk
 
 add_library(desktop_events STATIC "${product}/src/xiaotai_log.c")
 target_include_directories(desktop_events PUBLIC "${product}/include")
-execute_process(COMMAND git rev-parse --short=12 HEAD WORKING_DIRECTORY "${repo}"
-    OUTPUT_VARIABLE desktop_commit OUTPUT_STRIP_TRAILING_WHITESPACE)
+# MSYS2 runners may not include Git in the native build shell.
+if(DEFINED ENV{GITHUB_SHA} AND "$ENV{GITHUB_SHA}" MATCHES "^[0-9a-f]+$")
+    string(SUBSTRING "$ENV{GITHUB_SHA}" 0 12 desktop_commit)
+else()
+    execute_process(COMMAND git rev-parse --short=12 HEAD WORKING_DIRECTORY "${repo}"
+        OUTPUT_VARIABLE desktop_commit OUTPUT_STRIP_TRAILING_WHITESPACE)
+endif()
 if(NOT desktop_commit)
     set(desktop_commit "unknown")
 endif()

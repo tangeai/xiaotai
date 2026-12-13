@@ -87,6 +87,7 @@ jobs:
           PATH=/c/Windows/System32 XiaoTai-Desktop-*/xiaotai-desktop.exe --smoke-test
           PATH=/c/Windows/System32 XiaoTai-Desktop-*/xiaotai-desktop.exe --save-test
           PATH=/c/Windows/System32 XiaoTai-Desktop-*/xiaotai-desktop.exe --discovery-preflight
+          grep -aFq "${GITHUB_SHA:0:12}" XiaoTai-Desktop-*/xiaotai-desktop.exe
       - name: Keep the tested Windows package without the private SDK
         uses: actions/upload-artifact@v4
         with:

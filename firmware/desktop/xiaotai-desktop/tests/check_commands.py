@@ -79,7 +79,10 @@ def exercise(executable, profile):
         send("wificlear", "disabled")
         events = log.read_text(encoding="utf-8").splitlines()
         assert any("[DEBUG] starter_product: DEBUG enabled" in row for row in events)
-        assert any("starter_product: version=" in row and "commit=" in row for row in events)
+        version = next(row for row in reversed(events) if "starter_product: version=" in row)
+        assert "commit=" in version
+        if os.getenv("GITHUB_SHA"):
+            assert "commit=" + os.environ["GITHUB_SHA"][:12] in version, version
         assert not any("12345678" in row or "bad.example" in row for row in events)
         config = (profile / "preferences.cfg").read_text()
         assert "mic_muted=1" in config and "volume=8" in config and "12345678" not in config
