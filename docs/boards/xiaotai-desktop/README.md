@@ -156,6 +156,7 @@ Windows 也可通过标准输入管道逐行发送。命令兼容 `ap_cmd ` 前�
 0 关闭。TiRTC SDK 级别独立设置。
 在 F2 或 Tab 控制台输入 `log-path` 查看实际路径。程序旁不可写时，Mac 回退到
 `~/Library/Logs/XiaoTai/`，Windows 回退到 `%LOCALAPPDATA%\XiaoTai\logs\`。
+
 每次写入前检查大小，单文件最多 1 MiB，保留上一份，合计最多 2 MiB。
 文件不记录命令正文、联系人、验证码、令牌、语音或字幕。
 

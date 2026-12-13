@@ -119,7 +119,9 @@ a snapshot. The TiRTC SDK has its own setting.
 Use `log-path` in the F2 or Tab console to see the current file.
 The app writes to `logs/xiaotai.log` beside the Mac app or Windows executable.
 If unwritable, it falls back to `~/Library/Logs/XiaoTai/` or
-`%LOCALAPPDATA%\XiaoTai\logs`. Rotation happens before a write would exceed
+`%LOCALAPPDATA%\XiaoTai\logs`.
+
+Rotation happens before a write would exceed
 1 MiB. The current and previous files use at most 2 MiB together. Logs exclude
 command text, contact details, credentials, captions and audio.
 
