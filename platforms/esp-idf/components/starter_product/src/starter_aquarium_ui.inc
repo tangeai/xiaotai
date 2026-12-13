@@ -674,24 +674,10 @@ static void aqua_water_touch(lv_event_t *event)
 #endif
 }
 
+#include "xiaotai_lv_pages/visit_mic.inc"
 static void aqua_mic_icon(lv_event_t *event)
 {
-    lv_area_t area;lv_obj_get_coords(lv_event_get_target(event),&area);
-    lv_draw_ctx_t *draw=lv_event_get_draw_ctx(event);
-    int x=(area.x1+area.x2)/2,y=(area.y1+area.y2)/2;
-    bool on=s_aqua_draw_view.mic_enabled;
-    uint32_t color=on?0x72e5b4:0xc0d4e1;
-    lv_draw_rect_dsc_t body;lv_draw_rect_dsc_init(&body);body.bg_opa=LV_OPA_COVER;
-    aqua_oval(draw,&body,x,y-4,4,7,color);
-    lv_draw_line_dsc_t line;lv_draw_line_dsc_init(&line);line.width=2;line.color=lv_color_hex(color);
-    lv_point_t base[]={{x,y+3},{x,y+10},{x-5,y+10},{x+5,y+10}};
-    lv_draw_line(draw,&line,&base[0],&base[1]);
-    lv_draw_line(draw,&line,&base[2],&base[3]);
-    if (!on) {
-        lv_point_t slash[]={{x-9,y-9},{x+9,y+9}};
-        line.color=lv_color_hex(0xff947e);
-        lv_draw_line(draw,&line,&slash[0],&slash[1]);
-    }
+    xt_visit_mic(event,s_aqua_draw_view.mic_enabled);
 }
 
 static const aquarium_view_t *aqua_controls_view(void)

@@ -16,6 +16,8 @@ source = Path(sys.argv[1]).read_text()
 for name in ("shortcuts", "header", "home"):
     filename = f"xiaotai_lv_{name}.inc"
     source = source.replace(f'#include "{filename}"', (Path(sys.argv[2]) / filename).read_text())
+for page in (Path(sys.argv[2]) / "xiaotai_lv_pages").glob("*.inc"):
+    source = source.replace(f'#include "xiaotai_lv_pages/{page.name}"', page.read_text())
 print(source)
 PYTHON
 source_path=$expanded

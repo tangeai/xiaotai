@@ -63,7 +63,6 @@ static void bind_touch(lv_obj_t *obj,ui_action_t intent)
                  lv_obj_get_width(obj),lv_obj_get_height(obj),intent,enabled);
     if (!enabled && intent==ACT_WECHAT_QUICK) lv_obj_add_state(obj,LV_STATE_DISABLED);
 }
-#define CONFIG_IDF_TARGET_ESP32S3 1
 #define ACTION_WECHAT_QUICK ACT_WECHAT_QUICK
 #define ACTION_MENU ACT_MENU
 #define ACTION_AI_BACK ((product_action_t)ACT_AI_BACK)
@@ -82,7 +81,6 @@ static void bind_touch(lv_obj_t *obj,ui_action_t intent)
 #undef ACTION_AI_BACK
 #undef ACTION_MENU
 #undef ACTION_WECHAT_QUICK
-#undef CONFIG_IDF_TARGET_ESP32S3
 
 static void update_header(const desktop_ui_gate_input_t *gate)
 {

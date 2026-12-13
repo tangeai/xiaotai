@@ -80,19 +80,24 @@ static bool ui_replay(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture 
     net.room.participant_count = net.room.members = 7;
     ui.member_page = 1;
     DRAW(PAGE_ROOM);
-    CHECK(hit_test(&ui, 44, 161) == ACT_ROOM_PREV);
+    CHECK(panel_fixture("room-members"));
+    CHECK(hit_test(&ui, 44, 178) == ACT_ROOM_PREV);
     ACT(ACT_ROOM_PREV);
     CHECK(!ui.member_page);
     DRAW(PAGE_ROOM);
-    CHECK(hit_test(&ui, 44, 161) == ACT_NONE);
+    CHECK(hit_test(&ui, 44, 178) == ACT_NONE);
     ui.member_page = 2;
     DRAW(PAGE_ROOM);
-    CHECK(hit_test(&ui, 260, 161) == ACT_NONE);
+    CHECK(hit_test(&ui, 260, 178) == ACT_NONE);
     net.room.assigned = net.room.joined = false;
     ui.room_step = ROOM_PASSWORD;
     SDL_strlcpy(ui.room_input, "12", sizeof(ui.room_input));
     DRAW(PAGE_ROOM);
     CHECK(hit_test(&ui, 256, 210) == ACT_NONE);
+    CHECK(hit_test(&ui, 16, 61) == ACT_ROOM_DIGIT+1);
+    CHECK(hit_test(&ui, 302, 61) == ACT_ROOM_DIGIT+3);
+    CHECK(hit_test(&ui, 160, 210) == ACT_ROOM_DIGIT);
+    CHECK(panel_fixture("room-input"));
     ui.room_input[0] = 0;
     DRAW(PAGE_ROOM);
     CHECK(hit_test(&ui, 256, 210) == ACT_ROOM_OK);
@@ -208,6 +213,7 @@ static bool ui_replay(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture 
     net.call = XIAOTAI_STATE_CALL_INCOMING;
     net.offer_generation = 2;
     DRAW(PAGE_CALL);
+    CHECK(panel_fixture("incoming"));
     CHECK(hit_test(&ui, 90, 190) == ACT_CALL_ACCEPT);
     CHECK(hit_test(&ui, 220, 190) == ACT_CALL_REJECT);
     CHECK(!pointer_action(&ui, true, 90, 190));
@@ -218,11 +224,24 @@ static bool ui_replay(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture 
     net.call = XIAOTAI_STATE_CALL_ACTIVE;
     net.call_generation = 3;
     DRAW(PAGE_CALL);
+    CHECK(panel_fixture("voice-controls"));
     CHECK(hit_test(&ui, 225, 190) == ACT_CALL_HANGUP);
+    ui.return_page = PAGE_AQUARIUM;
+    net.visit_role = 2;
+    SDL_strlcpy(net.caller,"小钛",sizeof(net.caller));
+    DRAW(PAGE_CALL);
+    CHECK(panel_fixture("visit"));
+    CHECK(hit_test(&ui, 18, 18) == ACT_CALL_HANGUP);
+    CHECK(hit_test(&ui, 315, 18) == ACT_AI_MIC_TOGGLE);
+    CHECK(hit_test(&ui, 100, 18) == ACT_NONE);
+    net.visit_role = 0;
+    ui.return_page = PAGE_HOME_FACE;
 #if XIAOTAI_MAC_VIDEO
     net.video = true;
     desktop_video_start_mjpeg(3, false);
     DRAW(PAGE_CALL);
+    CHECK(panel_fixture("video-controls"));
+    CHECK(hit_test(&ui, 165, 175) == ACT_NONE);
     CHECK(hit_test(&ui, 165, 190) == ACT_CAMERA_TOGGLE);
     CHECK(hit_test(&ui, 266, 190) == ACT_CALL_HANGUP);
     for (unsigned step = 1; step <= 5; ++step) {
@@ -253,6 +272,8 @@ static bool ui_replay(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture 
     CHECK(hit_test(&ui, 100, 135)==ACT_TOGGLE_SPEAKER);
     CHECK(hit_test(&ui, 230, 135)==ACT_TOGGLE_MIC);
     CHECK(hit_test(&ui, 230, 176)==ACT_TOGGLE_ACK_VOICE);
+    CHECK(hit_test(&ui, 144, 208)==ACT_OPEN_NETWORK);
+    CHECK(hit_test(&ui, 172, 208)==ACT_RESET_OPEN);
     CHECK(panel_fixture("settings"));
     DRAW(PAGE_RESET_CONFIRM);
     DRAW(PAGE_NETWORK);
@@ -271,7 +292,14 @@ static bool ui_replay(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture 
     CHECK(!ui.console.restart && !strcmp(old.endpoint, store.current.endpoint));
     ui.cli_platform_mode = false;
     DRAW(PAGE_DIAGNOSTICS);
+    CHECK(hit_test(&ui,64,208)==ACT_SOUND_WAKE);
+    CHECK(panel_fixture("resources"));
+    ui.diag_offset=16384;
+    DRAW(PAGE_DIAGNOSTICS);
+    CHECK(ui.diag_offset>0 && ui.diag_offset<16384);
+    CHECK(panel_fixture("resources-bottom"));
     ACT(ACT_DIAG_AUDIO);
+    CHECK(ui.diag_offset==0);
     DRAW(PAGE_DIAGNOSTICS);
     CHECK(hit_test(&ui,110,208)==ACT_DIAG_MIC_PERM);
 #if defined(__APPLE__)
@@ -281,7 +309,11 @@ static bool ui_replay(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture 
     DRAW(PAGE_EMOJIS);
     DRAW(PAGE_EMOJI_PREVIEW);
     DRAW(PAGE_WECHAT_QR);
+    SDL_strlcpy(net.code,"012345",sizeof(net.code));
+    net.code_remaining=189;
+    net.binding=XIAOTAI_BINDING_WAITING_GRANT;
     DRAW(PAGE_BINDING);
+    CHECK(!strcmp(s_previous_verification_code,"012345"));
     DRAW(PAGE_AI_CHAT);
     DRAW(PAGE_AQUARIUM);
     DRAW(PAGE_CALL_RESULT);

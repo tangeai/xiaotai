@@ -78,3 +78,27 @@ static void desktop_aqua_controls(ui_state_t *ui, lv_obj_t *menu, bool active, b
         desktop_aqua_hit(ui,hit,ACT_AQUARIUM_CONTACTS,true);
     }
 }
+
+#include "xiaotai_lv_pages/visit_mic.inc"
+
+static void desktop_visit_mic(lv_event_t *event)
+{
+    xt_visit_mic(event,lv_event_get_user_data(event)!=NULL);
+}
+
+static void desktop_visit_controls(ui_state_t *ui, const char *peer, bool muted)
+{
+    lv_obj_t *menu=xt_aqua_menu(lv_scr_act());
+    lv_obj_t *back=xt_aqua_back(menu,(product_action_t)ACT_AQUARIUM_BACK);
+    desktop_aqua_hit(ui,back,ACT_CALL_HANGUP,true);
+    if (peer && *peer) {
+        lv_obj_t *title=make_label(menu,"",56,8,194,lv_color_hex(0xe6f1f5));
+        lv_label_set_long_mode(title,LV_LABEL_LONG_DOT);
+        lv_obj_set_height(title,26);
+        lv_label_set_text_fmt(title,"%s的鱼缸",peer);
+    }
+    lv_obj_t *hit=xt_aqua_hit(menu,false);
+    lv_obj_t *visual=xt_aqua_visual(hit,false,(product_action_t)ACT_AI_MIC_TOGGLE);
+    lv_obj_add_event_cb(visual,desktop_visit_mic,LV_EVENT_DRAW_MAIN_END,muted ? NULL : visual);
+    desktop_aqua_hit(ui,hit,ACT_AI_MIC_TOGGLE,true);
+}

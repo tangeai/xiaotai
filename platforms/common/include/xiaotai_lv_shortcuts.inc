@@ -2,7 +2,7 @@ static lv_obj_t *make_home_menu_button(lv_obj_t *parent)
 {
     /* HOME_MENU_FLOATING_DOTS: enlarged S3 target with quiet visual chrome. */
     lv_obj_t *button = lv_btn_create(parent);
-#if CONFIG_IDF_TARGET_ESP32S3
+#if XIAOTAI_PRODUCT_FONT_SIZE == 16
     lv_obj_set_pos(button, 264, 186);
     lv_obj_set_size(button, 48, 48);
 #else
@@ -19,7 +19,7 @@ static lv_obj_t *make_home_menu_button(lv_obj_t *parent)
     XT_CLICK(button, on_action, (void *)(uintptr_t)ACTION_MENU);
     for (uint8_t i = 0; i < 3U; ++i) {
         lv_obj_t *dot = lv_obj_create(button);
-#if CONFIG_IDF_TARGET_ESP32S3
+#if XIAOTAI_PRODUCT_FONT_SIZE == 16
         lv_obj_set_pos(dot, (lv_coord_t)(11 + i * 10), 21);
 #else
         lv_obj_set_pos(dot, (lv_coord_t)(7 + i * 10), 17);
@@ -43,7 +43,7 @@ static const lv_img_dsc_t s_wechat_call_icon = {
     .data = xiaotai_wechat_call_small,
 };
 
-#if CONFIG_IDF_TARGET_ESP32P4
+#if XIAOTAI_PRODUCT_FONT_SIZE == 24
 static const lv_img_dsc_t s_wechat_call_icon_big = {
     .header.always_zero = 0,
     .header.w = XIAOTAI_WECHAT_CALL_BIG_WIDTH,
@@ -59,7 +59,7 @@ static lv_obj_t *make_home_wechat_button(lv_obj_t *parent)
     /* HOME_WECHAT_CALL_ICON / HOME_WECHAT_COMPOSITE_BITMAP: a single image
      * communicates WeChat calling without clipped text or layered glyphs. */
     lv_obj_t *button = lv_btn_create(parent);
-#if CONFIG_IDF_TARGET_ESP32S3
+#if XIAOTAI_PRODUCT_FONT_SIZE == 16
     lv_obj_set_pos(button, 264, 134);
     lv_obj_set_size(button, 48, 48);
 #else
@@ -74,7 +74,7 @@ static lv_obj_t *make_home_wechat_button(lv_obj_t *parent)
     lv_obj_set_style_bg_color(button, lv_color_hex(XIAOTAI_WECHAT_CALL_PRESSED), LV_STATE_PRESSED);
     XT_CLICK(button, on_action, (void *)(uintptr_t)ACTION_WECHAT_QUICK);
     lv_obj_t *icon = lv_img_create(button);
-#if CONFIG_IDF_TARGET_ESP32P4
+#if XIAOTAI_PRODUCT_FONT_SIZE == 24
     if (xiaotai_wechat_call_use_big(display_driver_height())) {
         lv_img_set_src(icon, &s_wechat_call_icon_big);
     } else
@@ -95,7 +95,7 @@ static lv_obj_t *make_header_back_button(lv_obj_t *parent,
     /* HEADER_BACK_NATIVE_CHEVRON: built-in LVGL symbol, never a CJK tofu box. */
     s_header_has_back = true;
     lv_obj_t *button = lv_btn_create(parent);
-#if CONFIG_IDF_TARGET_ESP32S3
+#if XIAOTAI_PRODUCT_FONT_SIZE == 16
     lv_obj_set_pos(button, 2, 0);
     lv_obj_set_size(button, 48, 36);
     lv_obj_set_ext_click_area(button, 2);

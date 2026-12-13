@@ -72,7 +72,7 @@ static void render_home(lv_obj_t *screen)
 
     lv_obj_t *tap = lv_obj_create(screen);
     lv_obj_set_pos(tap, 12, 32);
-#if CONFIG_IDF_TARGET_ESP32S3
+#if XIAOTAI_PRODUCT_FONT_SIZE == 16
     /* This overlay is created last: keep it clear of enlarged shortcuts. */
     lv_obj_set_size(tap, 248, 160);
 #else

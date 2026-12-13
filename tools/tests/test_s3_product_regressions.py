@@ -15,11 +15,12 @@ def expand_lv_pages(source):
         if filename in source:
             source = source.replace(f'#include "{filename}"',
                                     (ROOT / "platforms/common/include" / filename).read_text())
-    return source
+    return re.sub(r'#include "(xiaotai_lv_pages/\w+\.inc)"',
+                  lambda m: (ROOT / "platforms/common/include" / m[1]).read_text(), source)
 
 
 def function(source, name):
-    if name in ("render_home", "make_home_menu_button", "make_home_wechat_button", "make_header_back_button"):
+    if "#include \"xiaotai_lv_" in source:
         source = expand_lv_pages(source)
     match = re.search(r"(?:static\s+)?[\w *]+\b" + name + r"\([^;]*?\)\s*\{", source)
     if not match:

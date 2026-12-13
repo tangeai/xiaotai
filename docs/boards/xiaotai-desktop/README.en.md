@@ -170,6 +170,7 @@ MJPEG on stream 11 and voice on stream 10. Check both ends and hangup.
 Home relaxes after 45 seconds and gets sleepy after three minutes.
 Choose 1, 5, 10 or 30 minutes, or never. Only the simulator display sleeps.
 
-The first click wakes it. Optional local sound wake measures microphone
+The first click wakes it. Open Runtime status → Resources for platform settings and sound wake.
+Scroll with the mouse wheel to read longer entries. Optional local sound wake measures microphone
 levels on Home. Muting or quitting stops listening. Changing the prompt
 voice previews the device audio without changing the cloud AI voice.

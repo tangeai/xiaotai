@@ -5,6 +5,22 @@ from test_s3_product_regressions import ROOT, run_c
 
 
 class SharedUiContract(unittest.TestCase):
+    def test_shared_pages_have_both_adapters(self):
+        common = ROOT / "platforms/common/include/xiaotai_lv_pages"
+        esp = ROOT / "platforms/esp-idf/components/starter_product/src"
+        desktop = ROOT / "firmware/desktop/xiaotai-desktop"
+        sources = [((esp / "starter_product.c").read_text() +
+                    (esp / "starter_aquarium_ui.inc").read_text()),
+                   ((desktop / "desktop_lv_pages.h").read_text() +
+                    (desktop / "desktop_lv_aquarium.h").read_text())]
+        pages = list(common.glob("*.inc"))
+        self.assertTrue(pages)
+        for page in pages:
+            with self.subTest(page=page.name):
+                self.assertNotIn("CONFIG_IDF_TARGET_", page.read_text())
+                for adapter in sources:
+                    self.assertIn(f'#include "xiaotai_lv_pages/{page.name}"', adapter)
+
     def test_menu_geometry_and_intents(self):
         run_c(r'''
 #include <assert.h>

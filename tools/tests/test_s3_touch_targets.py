@@ -28,6 +28,7 @@ class TouchTargets(unittest.TestCase):
 #include <string.h>
 #include "xiaotai_ui_copy.h"
 #define CONFIG_IDF_TARGET_ESP32S3 1
+#define XIAOTAI_PRODUCT_FONT_SIZE 16
 #define lv_color_hex(x) (x)
 #define LV_EVENT_CLICKED 1
 #define XT_CLICK(obj,handler,data) lv_obj_add_event_cb(obj,handler,LV_EVENT_CLICKED,data)

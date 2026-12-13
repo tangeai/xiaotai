@@ -1961,19 +1961,7 @@ static void render_ai_chat(lv_obj_t *screen)
                       phase_text(product.ai_phase), s_ai_history);
 }
 
-static const uint64_t s_wechat_qr_rows[37] = {
-    0x1fd8daaf7fULL,0x1057ecf141ULL,0x175eadfd5dULL,0x1753a3fe5dULL,
-    0x175729535dULL,0x1056c09c41ULL,0x1fd555557fULL,0x00045f3800ULL,
-    0x1d36e8b3f9ULL,0x0fa7057714ULL,0x1002b9eb5eULL,0x1fc99b0515ULL,
-    0x10c5c58ec8ULL,0x133ea9d89cULL,0x1f2a1d8e6aULL,0x1690e869b7ULL,
-    0x0cf5668aceULL,0x04f6e2502dULL,0x12690f4043ULL,0x1346ddeb09ULL,
-    0x07dd981a58ULL,0x150a82641aULL,0x129aa0c6ffULL,0x17a3150ca4ULL,
-    0x081afa6ffcULL,0x03576e3887ULL,0x18b204f24bULL,0x17894d2529ULL,
-    0x11f3c8e6d5ULL,0x15142e4b00ULL,0x11578eb37fULL,0x091aa8c741ULL,
-    0x19fbbd4b5dULL,0x0c68502f5dULL,0x1905220c5dULL,0x1f7c02d041ULL,
-    0x10dd1b777fULL,
-};
-
+#include "xiaotai_lv_pages/qr_bits.inc"
 static void render_wechat_qr(lv_obj_t *screen)
 {
     starter_runtime_product_snapshot_t product = starter_runtime_product_snapshot();
@@ -1991,29 +1979,11 @@ static void render_wechat_qr(lv_obj_t *screen)
             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     }
     if (s_qr_canvas_buffer != NULL) {
-        lv_obj_t *canvas = lv_canvas_create(screen);
-        lv_canvas_set_buffer(canvas, s_qr_canvas_buffer, QR_CANVAS_SIZE,
-                             QR_CANVAS_SIZE, LV_IMG_CF_TRUE_COLOR);
-        lv_canvas_fill_bg(canvas, lv_color_hex(0xFFFFFF), LV_OPA_COVER);
-        for (unsigned y = 0; y < 37U; ++y) {
-            for (unsigned x = 0; x < 37U; ++x) {
-                if ((s_wechat_qr_rows[y] & (1ULL << x)) == 0U) continue;
-                for (unsigned dy = 0; dy < 3U; ++dy)
-                    for (unsigned dx = 0; dx < 3U; ++dx)
-                        lv_canvas_set_px_color(canvas, 12 + x * 3U + dx,
-                                              12 + y * 3U + dy,
-                                              lv_color_hex(0x000000));
-            }
-        }
-        lv_obj_set_pos(canvas, 92, 38);
-#if CONFIG_IDF_TARGET_ESP32P4
-        lv_img_set_pivot(canvas, 0, 0);
-        lv_img_set_zoom(canvas, (uint16_t)(256 * display_driver_height() / 240));
-#endif
+#include "xiaotai_lv_pages/qr.inc"
+
     }
-    (void)make_label(screen, "微信扫一扫，使用小程序添加", 38, 181, 244,
-                     lv_color_hex(0xBFE9F3));
-    (void)make_button(screen, "选择联系人", XT_QR_CONTACTS_XYWH, ACTION_CONTACTS);
+#include "xiaotai_lv_pages/qr_caption.inc"
+
 }
 
 static void on_room_ptt(lv_event_t *event)
@@ -2111,33 +2081,11 @@ static void render_room(lv_obj_t *screen)
                 (room.room_phase == STARTER_ROOM_ERROR ? room.room_message : XIAOTAI_UI_ROOM_EMPTY),
             40, 48, 240, room.room_phase == STARTER_ROOM_ERROR
                               ? lv_color_hex(0xFF9D9D) : lv_color_hex(0xBFE9F3));
-        (void)make_label(screen, XIAOTAI_UI_ROOM_HINT, 18, 88, 284, lv_color_hex(0x91B0BC));
-        (void)make_button(screen, "无密码创建", XT_ROOM_OPEN_XYWH, ACTION_ROOM_CREATE);
-        (void)make_button(screen, "有密码创建", XT_ROOM_PRIVATE_XYWH,
-                          ACTION_ROOM_CREATE_PASSWORD);
-        (void)make_button(screen, "加入房间", XT_ROOM_JOIN_XYWH, ACTION_ROOM_JOIN);
+#include "xiaotai_lv_pages/room_lobby.inc"
         return;
     }
-    s_room_code_label = make_label(screen, "", 18, 34, 284, lv_color_hex(0xFFFFFF));
-    s_room_online_label = make_label(screen, "", 18, 56, 88, lv_color_hex(0xBFE9F3));
-    s_room_status_label = make_label(screen, "", 114, 56, 188, lv_color_hex(0xBFE9F3));
-    lv_obj_set_height(s_room_status_label, 22);
-    lv_label_set_long_mode(s_room_status_label, LV_LABEL_LONG_SCROLL);
-    s_room_members_caption = make_label(screen, "房间成员", 18, 78, 284, lv_color_hex(0xBFE9F3));
     memset(s_room_member_text, 0, sizeof(s_room_member_text));
-    for (unsigned row = 0; row < 3U; ++row) {
-        const lv_coord_t y = 100 + row * 22;
-        s_room_member_labels[row] = make_label(screen, "", 30, y, 182, lv_color_hex(0x91B0BC));
-        lv_obj_set_height(s_room_member_labels[row], 22);
-        lv_label_set_long_mode(s_room_member_labels[row], LV_LABEL_LONG_DOT);
-        s_room_member_status_labels[row] = make_label(screen, "", 220, y, 70,
-                                                      lv_color_hex(0x91B0BC));
-    }
-    s_room_page_label = make_label(screen, "", 90, 167, 140, lv_color_hex(0x91B0BC));
-    s_room_previous_button = make_button(screen, "<", 12, 166, 64, 24, ACTION_ROOM_PREVIOUS);
-    s_room_next_button = make_button(screen, ">", 244, 166, 64, 24, ACTION_ROOM_NEXT);
-    (void)make_button(screen, "退出房间", XT_ROOM_EXIT_XYWH, ACTION_ROOM_LEAVE);
-    s_room_ptt_button = make_button(screen, "按住说话", XT_ROOM_PTT_XYWH, ACTION_ROOM);
+#include "xiaotai_lv_pages/room_members.inc"
     lv_obj_remove_event_cb(s_room_ptt_button, on_action);
     lv_obj_add_event_cb(s_room_ptt_button, on_room_ptt, LV_EVENT_ALL, NULL);
     s_room_connecting_label = make_label(screen, "正在连接…", 164, 194, 148,
@@ -2148,16 +2096,7 @@ static void render_room(lv_obj_t *screen)
 static void render_room_leave_confirm(lv_obj_t *screen)
 {
     render_header(screen, XIAOTAI_UI_ROOM_TITLE);
-    (void)make_label(screen, XIAOTAI_UI_ROOM_LEAVE_QUESTION,
-                     24, 58, 272, lv_color_hex(0xFFFFFF));
-    (void)make_label(screen, XIAOTAI_UI_ROOM_LEAVE_BODY,
-                     24, 102, 272, lv_color_hex(0xBFE9F3));
-    (void)make_label(screen, XIAOTAI_UI_ROOM_LEAVE_DETAIL,
-                     24, 126, 272, lv_color_hex(0xBFE9F3));
-    (void)make_button(screen, "取消", XT_ROOM_CANCEL_XYWH, ACTION_ROOM_LEAVE_CANCEL);
-    lv_obj_t *confirm = make_button(screen, "退出房间", XT_ROOM_CONFIRM_XYWH,
-                                    ACTION_ROOM_LEAVE_CONFIRM);
-    lv_obj_set_style_bg_color(confirm, lv_color_hex(0x963E4B), 0);
+#include "xiaotai_lv_pages/room_exit.inc"
     if (s_voice_feedback[0] != '\0')
         (void)make_label(screen, s_voice_feedback, 24, 153, 272, lv_color_hex(0xFF9D9D));
 }
@@ -2183,36 +2122,7 @@ static void render_room_input(lv_obj_t *screen)
     (void)make_header_back_button(screen, ACTION_ROOM);
     render_header(screen, code ? "输入 6 位房间号" :
                               (s_room_input_create ? "设置 4 位密码" : "输入房间密码"));
-    char shown[16] = "";
-    size_t used = strlen(s_room_input);
-    if (code) (void)snprintf(shown, sizeof(shown), "%s", s_room_input);
-    else { for (size_t i = 0; i < used; ++i) shown[i] = '*'; }
-    lv_obj_t *value = make_label(screen, shown[0] ? shown : "-", 80, 34, 160,
-                                 lv_color_hex(0xFFFFFF));
-    lv_obj_set_style_text_align(value, LV_TEXT_ALIGN_CENTER, 0);
-    static const char *digits[10] = {"0","1","2","3","4","5","6","7","8","9"};
-#if CONFIG_IDF_TARGET_ESP32S3
-    const int key_x = 14, key_y = 59, step_x = 98, step_y = 40;
-    const int key_w = 92, key_h = 36;
-    const int hint_y = 218;
-#else
-    const int key_x = 58, key_y = 61, step_x = 70, step_y = 42;
-    const int key_w = 62, key_h = 34;
-    const int hint_y = 223;
-#endif
-    for (unsigned i = 1; i <= 9U; ++i) {
-        unsigned col = (i - 1U) % 3U, row = (i - 1U) / 3U;
-        (void)make_button(screen, digits[i], key_x + col * step_x, key_y + row * step_y,
-                          key_w, key_h, (product_action_t)(ACTION_ROOM_DIGIT_BASE + i));
-    }
-    (void)make_button(screen, "删除", key_x, key_y + 3 * step_y,
-                      key_w, key_h, ACTION_ROOM_INPUT_DELETE);
-    (void)make_button(screen, "0", key_x + step_x, key_y + 3 * step_y,
-                      key_w, key_h, ACTION_ROOM_DIGIT_BASE);
-    (void)make_button(screen, "确定", key_x + 2 * step_x, key_y + 3 * step_y,
-                      key_w, key_h, ACTION_ROOM_INPUT_SUBMIT);
-    s_room_input_feedback_label = make_label(screen, "", 24, hint_y, 272,
-                                             lv_color_hex(0xB8D4E0));
+#include "xiaotai_lv_pages/room_keys.inc"
     refresh_room_input_feedback();
 }
 
@@ -2246,78 +2156,8 @@ static void render_contacts(lv_obj_t *screen)
         (void)make_label(screen, "暂无联系人\n绑定设备或完成微信授权后重新进入",
                          24, 66, 272, lv_color_hex(0xABC0C9));
     }
-    for (uint8_t i = first; i < last; ++i) {
-        const starter_product_contact_t *contact = &product.contacts[i];
-        lv_obj_t *row = make_button(screen, "", 16,
-                                    (lv_coord_t)(40 + (i - first) * 43),
-                                    288, 37,
-                                    (product_action_t)(ACTION_CONTACT_BASE + i));
-        lv_obj_set_style_pad_all(row, 0, 0);
-        lv_obj_set_style_border_width(row, 0, 0);
-        lv_obj_t *source_icon = lv_obj_create(row);
-        lv_obj_set_pos(source_icon, 10, 8);
-        lv_obj_set_size(source_icon, 20, 20);
-        lv_obj_set_style_pad_all(source_icon, 0, 0);
-        lv_obj_set_style_border_width(source_icon, 0, 0);
-        set_bg(source_icon, contact->source == STARTER_CONTACT_WECHAT
-                              ? lv_color_hex(0x55C98A) : lv_color_hex(0x72DEF8));
-        lv_obj_set_style_radius(source_icon,
-                                contact->source == STARTER_CONTACT_WECHAT
-                                    ? 6 : 6, 0);
-        lv_obj_clear_flag(source_icon, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-        if (contact->source == STARTER_CONTACT_WECHAT) {
-            /* Green double speech bubbles: compact WeChat source mark. */
-            for (uint8_t bubble = 0; bubble < 2U; ++bubble) {
-                lv_obj_t *mark = lv_obj_create(source_icon);
-                lv_obj_set_size(mark, bubble == 0U ? 10 : 8, bubble == 0U ? 8 : 7);
-                lv_obj_set_pos(mark, bubble == 0U ? 3 : 9, bubble == 0U ? 4 : 9);
-                set_bg(mark, lv_color_hex(0xFFFFFF));
-                lv_obj_set_style_radius(mark, LV_RADIUS_CIRCLE, 0);
-                lv_obj_clear_flag(mark, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-            }
-        } else {
-            /* Same robot mark used in the home header. */
-            for (uint8_t eye_index = 0; eye_index < 2U; ++eye_index) {
-                lv_obj_t *eye = lv_obj_create(source_icon);
-                lv_obj_set_pos(eye, (lv_coord_t)(4 + eye_index * 9), 7);
-                lv_obj_set_size(eye, 3, 5);
-                set_bg(eye, lv_color_hex(0x07151C));
-                lv_obj_set_style_radius(eye, LV_RADIUS_CIRCLE, 0);
-                lv_obj_clear_flag(eye, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-            }
-        }
-        lv_obj_t *name = lv_label_create(row);
-        lv_label_set_text(name, contact->name);
-        lv_obj_set_style_text_font(name, product_ui_font(), 0);
-        lv_obj_set_style_text_color(name, lv_color_hex(0xFFFFFF), 0);
-        lv_obj_set_pos(name, 42, 7);
-        lv_obj_set_width(name, 190);
-        lv_obj_set_height(name, 22);
-        lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
-        if (contact->source != STARTER_CONTACT_WECHAT) {
-            lv_obj_t *status = lv_obj_create(row);
-            lv_obj_set_pos(status, 258, 14);
-            lv_obj_set_size(status, 8, 8);
-            set_bg(status, contact->online ? lv_color_hex(0x55D88A)
-                                           : lv_color_hex(0x71808A));
-            lv_obj_set_style_radius(status, LV_RADIUS_CIRCLE, 0);
-            lv_obj_clear_flag(status, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-        }
-    }
-    char page[12];
-    (void)snprintf(page, sizeof(page), "%u/%u",
-                   (unsigned)s_contacts_page + 1U, (unsigned)page_count);
-    lv_obj_t *previous = make_button(screen, "上一页", XT_CONTACT_PREVIOUS_XYWH,
-                                     ACTION_CONTACTS_PREVIOUS);
-    if (s_contacts_page == 0U) lv_obj_add_state(previous, LV_STATE_DISABLED);
-    lv_obj_t *page_label = make_label(screen, page, 130, 187, 60,
-                                      lv_color_hex(0xBFE9F3));
-    lv_obj_set_style_text_align(page_label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_t *next = make_button(screen, "下一页", XT_CONTACT_NEXT_XYWH,
-                                 ACTION_CONTACTS_NEXT);
-    if ((uint8_t)(s_contacts_page + 1U) >= page_count) {
-        lv_obj_add_state(next, LV_STATE_DISABLED);
-    }
+#include "xiaotai_lv_pages/contacts.inc"
+
 }
 
 #if !CONFIG_IDF_TARGET_ESP32P4
@@ -2349,27 +2189,8 @@ static void render_contact_detail(lv_obj_t *screen)
             break;
         }
     }
-    if (!available) {
-        (void)make_label(screen, "联系人已更新，请返回重试", 48, 88, 224,
-                         lv_color_hex(0xABC0C9));
-        return;
-    }
-    lv_obj_t *name = make_label(screen, contact->name, XT_CONTACT_NAME_XYW,
-                                lv_color_hex(0xFFFFFF));
-    lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_CENTER, 0);
-    const char *source = contact->source == STARTER_CONTACT_WECHAT
-                             ? "来源：微信" : "来源：智能设备";
-    lv_obj_t *source_label = make_label(screen, source, XT_CONTACT_SOURCE_XYW,
-                                        lv_color_hex(0x72DEF8));
-    lv_obj_set_style_text_align(source_label, LV_TEXT_ALIGN_CENTER, 0);
-#if !CONFIG_IDF_TARGET_ESP32P4
-    if (!s_contact_video_visible) {
-        (void)make_button(screen, "语音通话", XT_VOICE_ONLY_XYWH, ACTION_VOICE_CALL);
-        return;
-    }
-#endif
-    (void)make_button(screen, "语音通话", XT_VOICE_XYWH, ACTION_VOICE_CALL);
-    (void)make_button(screen, "视频通话", XT_VIDEO_XYWH, ACTION_VIDEO_CALL);
+#include "xiaotai_lv_pages/detail.inc"
+
 }
 
 static void render_call(lv_obj_t *screen)
@@ -2381,28 +2202,9 @@ static void render_call(lv_obj_t *screen)
      * Accepting must not delete/recreate the page while TiRTC switches media
      * ownership, otherwise a slow LVGL flush can look like a call exit. */
     render_header(screen, "通话");
-    s_call_peer_label = make_label(screen, "未知联系人", 35, 66, 250,
-                                   lv_color_hex(0xFFFFFF));
-    lv_obj_set_style_text_align(s_call_peer_label, LV_TEXT_ALIGN_CENTER, 0);
-    s_call_status_label = make_label(screen, "语音通话中", 90, 104, 140,
-                                      lv_color_hex(0x72DEF8));
-    lv_obj_set_style_text_align(s_call_status_label, LV_TEXT_ALIGN_CENTER, 0);
-    s_call_accept_button = make_button(screen, "接听", XT_CALL_ACCEPT_XYWH,
-                                       ACTION_CALL_ACCEPT);
-    lv_obj_set_style_bg_color(s_call_accept_button, lv_color_hex(0x2D8A62), 0);
-    s_call_reject_button = make_button(screen, "拒绝", XT_CALL_REJECT_XYWH,
-                                       ACTION_CALL_REJECT);
-    lv_obj_set_style_bg_color(s_call_reject_button, lv_color_hex(0xB64252), 0);
-    s_call_mute_button = make_button(screen, "麦克风已开", 48, 161, 116, 62,
-                                     ACTION_CALL_MUTE);
-    lv_obj_set_style_radius(s_call_mute_button, LV_RADIUS_CIRCLE, 0);
-    s_call_hangup_button = make_button(screen, "挂断", 176, 161, 62, 62,
-                                       ACTION_CALL_HANGUP);
-    lv_obj_set_style_bg_color(s_call_hangup_button, lv_color_hex(0xB64252), 0);
-    lv_obj_set_style_radius(s_call_hangup_button, LV_RADIUS_CIRCLE, 0);
+#include "xiaotai_lv_pages/call.inc"
 #if CONFIG_IDF_TARGET_ESP32P4
-    s_call_camera_button = make_button(screen, "摄像头已开", 116, 184, 88, 42,
-                                       ACTION_CALL_CAMERA);
+#include "xiaotai_lv_pages/camera.inc"
     s_call_rotate_button = lv_btn_create(screen);
     product_set_physical_pos(
         s_call_rotate_button,
@@ -2515,29 +2317,19 @@ static void refresh_call_controls(starter_runtime_status_t runtime,
         if (product->call_video) {
             set_button_text(s_call_mute_button,
                 product->call_microphone_muted ? "麦克风已关" : "麦克风已开");
-            lv_obj_set_pos(s_call_mute_button, 12, 184);
-            lv_obj_set_size(s_call_mute_button, 88, 42);
-            lv_obj_set_pos(s_call_hangup_button, 220, 184);
-            lv_obj_set_size(s_call_hangup_button, 88, 42);
+#include "xiaotai_lv_pages/video_bar.inc"
         }
 #endif
     } else if (!incoming) {
-        set_button_text(s_call_hangup_button, "取消");
-        lv_obj_set_pos(s_call_hangup_button, 129, 158);
-        lv_obj_set_size(s_call_hangup_button, 62, 62);
+#include "xiaotai_lv_pages/cancel_call.inc"
     }
 }
 
 static void render_call_result(lv_obj_t *screen)
 {
     render_header(screen, "通话结果");
-    lv_obj_t *result = make_label(screen,
-                                  s_call_result[0] == '\0'
-                                      ? "通话已结束" : s_call_result,
-                                  XT_CALL_RESULT_XYW, lv_color_hex(0xFFFFFF));
-    lv_obj_set_style_text_align(result, LV_TEXT_ALIGN_CENTER, 0);
-    (void)make_label(screen, "即将返回首页", XT_CALL_RETURN_XYW,
-                     lv_color_hex(0x72DEF8));
+#include "xiaotai_lv_pages/result.inc"
+
 }
 
 static void render_emojis(lv_obj_t *screen)
@@ -2593,9 +2385,8 @@ static void render_settings(lv_obj_t *screen)
     s_settings_sleep=controls.sleep;
     s_settings_acknowledgement=controls.ack;
     refresh_settings_controls();
-    (void)make_button(screen, "网络信息", 8, 196, 148, 30, ACTION_NETWORK);
-    (void)make_button(screen, "重置设备", 164, 196, 148, 30,
-                      ACTION_FACTORY_RESET);
+#include "xiaotai_lv_pages/settings.inc"
+
 }
 
 static void render_factory_reset_confirmation(lv_obj_t *screen)
@@ -2623,11 +2414,9 @@ static void render_factory_reset_confirmation(lv_obj_t *screen)
                                 0);
 
     if (status != FACTORY_RESET_RUNNING) {
-        (void)make_button(screen, "取消", XT_RESET_CANCEL_XYWH,
-                          ACTION_FACTORY_RESET_CANCEL);
-        (void)make_button(screen, "确认重置", XT_RESET_CONFIRM_XYWH,
-                          ACTION_FACTORY_RESET_CONFIRM);
+#include "xiaotai_lv_pages/reset.inc"
     }
+
 }
 
 static void refresh_diagnostics(int64_t now)
@@ -2741,22 +2530,8 @@ static void render_diagnostics(lv_obj_t *screen)
 {
     (void)make_header_back_button(screen, ACTION_MENU);
     render_header(screen, "运行状态");
-#if CONFIG_IDF_TARGET_ESP32S3
-    const int tabs_y = 40; /* Clear the enlarged back target, including tolerance. */
-#else
-    const int tabs_y = 36;
-#endif
-    (void)make_button(screen, "资源", XT_DIAG_TAB_XYWH(0,tabs_y), ACTION_DIAG_SYSTEM);
-    (void)make_button(screen, "音频", XT_DIAG_TAB_XYWH(1,tabs_y), ACTION_DIAG_AUDIO);
-    (void)make_button(screen, "事件", XT_DIAG_TAB_XYWH(2,tabs_y), ACTION_DIAG_EVENTS);
-    lv_obj_t *panel = lv_obj_create(screen);
-    s_diagnostics_panel = panel;
-    lv_obj_set_pos(panel, 8, 74);
-    lv_obj_set_size(panel, 304, 154);
-    lv_obj_set_style_pad_all(panel, 4, 0);
-    lv_obj_set_scroll_dir(panel, LV_DIR_VER);
-    set_bg(panel, lv_color_hex(HOME_BACKGROUND_COLOR));
-    s_diagnostics_label = make_label(panel, "", 0, 0, 280, lv_color_hex(0xFFFFFF));
+#include "xiaotai_lv_pages/diagnostics.inc"
+#include "xiaotai_lv_pages/diagnostic_body.inc"
     refresh_diagnostics(esp_timer_get_time() / 1000);
 }
 
@@ -2786,7 +2561,7 @@ static void render_network(lv_obj_t *screen)
                        device_id,(char *)config.sta.ssid,hw,ip,signal,
                        platform_client_ready() ? "已连接" : "未连接",
                        platform_client_mqtt_connected() ? "已连接" : "未连接");
-        (void)make_label(screen, details, XT_NET_INFO_XYW, lv_color_hex(0xFFFFFF));
+#include "xiaotai_lv_pages/network.inc"
     } else if (wifi_manager_provisioning()) {
         char details[384];
         (void)snprintf(details, sizeof(details),
@@ -2810,28 +2585,7 @@ typedef struct {
     lv_draw_rect_dsc_t style;
 } binding_code_draw_t;
 
-static void binding_code_fill(void *context, int x, int y, int w, int h)
-{
-    binding_code_draw_t *state = context;
-    lv_area_t pixel = {state->area.x1 + x, state->area.y1 + y,
-                       state->area.x1 + x + w - 1, state->area.y1 + y + h - 1};
-    lv_draw_rect(state->draw, &state->style, &pixel);
-}
-
-static void binding_code_draw(lv_event_t *event)
-{
-    binding_code_draw_t state = {.draw = lv_event_get_draw_ctx(event)};
-    lv_obj_get_coords(lv_event_get_target(event), &state.area);
-    lv_draw_rect_dsc_init(&state.style);
-    state.style.bg_color = lv_color_hex(0xFFE066);
-    state.style.bg_opa = LV_OPA_COVER;
-    state.style.border_width = 0;
-    state.style.radius = 0;
-    xiaotai_verification_code_draw(s_previous_verification_code,
-        state.area.x2 - state.area.x1 + 1, state.area.y2 - state.area.y1 + 1,
-        binding_code_fill, &state);
-}
-
+#include "xiaotai_lv_pages/binding_code.inc"
 static atomic_bool s_binding_saved;
 static bool s_binding_saved_displayed;
 
@@ -2858,28 +2612,10 @@ static void render_binding(lv_obj_t *screen)
         lv_obj_set_style_text_align(success, LV_TEXT_ALIGN_CENTER, 0);
         return;
     }
-    const char *steps[] = {XIAOTAI_UI_BIND_URL, XIAOTAI_UI_BIND_ACCOUNT,
-                           XIAOTAI_UI_BIND_ENTER};
-    for (unsigned i = 0; i < 3U; ++i) {
-        lv_obj_t *step = make_label(screen, steps[i], XT_BIND_STEP_XYW(i),
-                                    lv_color_hex(i == 0U ? 0x72DEF8 : 0xFFFFFF));
-        lv_obj_set_style_text_align(step, LV_TEXT_ALIGN_CENTER, 0);
-    }
-    lv_obj_t *code_panel = lv_obj_create(screen);
-    lv_obj_set_pos(code_panel, 20, 120);
-    lv_obj_set_size(code_panel, 280, 66);
-    set_bg(code_panel, lv_color_hex(0x173B49));
-    lv_obj_set_style_radius(code_panel, 12, 0);
-    lv_obj_clear_flag(code_panel, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_clear_flag(code_panel, LV_OBJ_FLAG_CLICKABLE);
-    /* Draw at actual widget coordinates after board layout scaling. */
-    lv_obj_add_event_cb(code_panel, binding_code_draw, LV_EVENT_DRAW_MAIN, NULL);
+#include "xiaotai_lv_pages/binding.inc"
     char countdown[96];
     s_binding_displayed_seconds = platform_client_verification_seconds_left();
-    xiaotai_binding_countdown_text(countdown, sizeof(countdown), s_binding_displayed_seconds);
-    s_binding_countdown_label = make_label(screen, countdown, 8, 191, 304,
-                                          lv_color_hex(0x72DEF8));
-    lv_obj_set_style_text_align(s_binding_countdown_label, LV_TEXT_ALIGN_CENTER, 0);
+#include "xiaotai_lv_pages/countdown.inc"
     lv_obj_t *waiting = make_label(screen,
                                    platform_client_provisioning()
                                        ? "等待绑定，验证码将语音播报 3 次"

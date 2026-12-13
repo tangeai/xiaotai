@@ -224,7 +224,7 @@ typedef struct {
     int selected_contact_idx;
     int emojis_page;
     unsigned preview_emoji;
-    int diag_tab; /* 0=资源, 1=音频, 2=事件 */
+    int diag_tab, diag_offset; /* 0=资源, 1=音频, 2=事件 */
 
     bool editing_endpoint, platform_settings;
     desktop_link_t link;
@@ -768,6 +768,8 @@ static void draw_home(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text,
 
 
 
+#include "desktop_lv_pages.h"
+
 static void draw_binding(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text,
                          const desktop_network_view_t *net,
                          const desktop_ui_gate_input_t *gate_in)
@@ -799,39 +801,17 @@ static void draw_binding(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *tex
                        ACT_BINDING_RETRY,true);
         return;
     }
-    const char *steps[3] = {
-        XIAOTAI_UI_BIND_URL,
-        XIAOTAI_UI_BIND_ACCOUNT,
-        XIAOTAI_UI_BIND_ENTER,
-    };
-    for (int i = 0; i < 3; ++i) {
-        scene_text(text, steps[i], XT_BIND_STEP_XYW(i), 20.0f, 12.5f,
-                          i == 0 ? COL_CYAN : COL_WHITE, 255,
-                          DESKTOP_TEXT_ALIGN_CENTER, true, false, false);
-    }
-
-    /* Exact S3 code panel (20, 112, 280x64) with generous inner padding around 6 digits */
-    scene_box(gfx, 20.0f, 112.0f, 280.0f, 64.0f, 12.0f,
-                             COL_CODE_PANEL, 255, 0, 0, 0.0f);
-    const char *code = (net && net->code[0]) ? net->code : "------";
-    desktop_gfx_verification_code(gfx, 28.0f, 119.0f, 264.0f, 50.0f, code, COL_GOLD);
-
-    char countdown[96];
-    const unsigned rem = net ? (unsigned)net->code_remaining : 0U;
-    xiaotai_binding_countdown_text(countdown, sizeof(countdown), rem);
-    scene_text(text, countdown, 8.0f, 182.0f, 304.0f, 20.0f, 13.0f,
-                      COL_CYAN, 255, DESKTOP_TEXT_ALIGN_CENTER, true, false, false);
-
+    desktop_binding_panel(lv_scr_act(),net ? net->code : "",net ? net->code_remaining : 0);
     if (net && (net->error != DESKTOP_BINDING_NO_ERROR || net->binding == XIAOTAI_BINDING_FAILED)) {
-        draw_s3_button(ui, gfx, text, 96.0f, 206.0f, 128.0f, 28.0f, 10.0f,
+        draw_s3_button(ui, gfx, text, 96.0f, 211.0f, 128.0f, 28.0f, 10.0f,
                        "重新获取验证码", 12.0f, COL_BTN, COL_WHITE, 0, 0.0f,
                        ACT_BINDING_RETRY, true);
     } else {
         const char *footer = (net && net->code[0])
             ? "等待绑定，请在网页端输入上方 6 位验证码"
             : "正在向平台请求验证码，请稍候…";
-        scene_text(text, footer, 8.0f, 208.0f, 304.0f, 20.0f, 11.5f,
-                          0x8DA5B1, 255, DESKTOP_TEXT_ALIGN_CENTER, true, false, false);
+        lv_obj_t *waiting=make_label(lv_scr_act(),footer,8,216,304,lv_color_hex(0x8DA5B1));
+        lv_obj_set_style_text_align(waiting,LV_TEXT_ALIGN_CENTER,0);
     }
 }
 
@@ -896,56 +876,16 @@ static void draw_contacts(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *te
         draw_s3_button(ui, gfx, text, 82.0f, 126.0f, 156.0f, 34.0f, 12.0f,
                        "添加微信联系人", 13.0f, COL_BTN, COL_CYAN, 0, 0.0f,
                        ACT_ADD_WECHAT, true);
-    } else {
-        const unsigned first = (unsigned)ui->contacts_page * CONTACTS_PER_PAGE;
-        unsigned last = first + CONTACTS_PER_PAGE;
-        if (last > count) last = count;
-        for (unsigned i = first; i < last; ++i) {
-            const xiaotai_contact_t *c = &net->contacts.entries[i];
-            const float ry = 40.0f + (float)(i - first) * 43.0f;
-            const bool hov = is_hovered(ui, 16.0f, ry, 288.0f, 37.0f);
-            scene_box(gfx, 16.0f, ry, 288.0f, 37.0f, 12.0f,
-                                     hov ? COL_BTN_HOVER : COL_BTN, 255, 0, 0, 0.0f);
-            if (c->type == XIAOTAI_CONTACT_VOIP) {
-                desktop_gfx_wechat_source_mark(gfx, 26.0f, ry + 8.5f);
-            } else {
-                desktop_gfx_robot_mark(gfx, 26.0f, ry + 8.5f);
-                desktop_gfx_circle(gfx, 278.0f, ry + 18.5f, 4.0f,
-                                   c->online ? COL_ONLINE_DOT : COL_OFFLINE_DOT,
-                                   255, 0, 0, 0.0f);
-            }
-            scene_text(text, c->name[0] ? c->name : c->id,
-                              56.0f, ry, 200.0f, 37.0f, 13.5f,
-                              COL_WHITE, 255, DESKTOP_TEXT_ALIGN_LEFT, true, false, false);
-            register_hit(ui, 16.0f, ry, 288.0f, 37.0f,
-                         (ui_action_t)(ACT_CONTACT_ROW_BASE + (int)i), true);
-        }
     }
-
-    char page_str[16];
-    SDL_snprintf(page_str, sizeof(page_str), "%d/%u", ui->contacts_page + 1, page_count);
-    draw_s3_button(ui, gfx, text, XT_CONTACT_PREVIOUS_XYWH, 12.0f,
-                   "上一页", 13.0f, COL_BTN, COL_WHITE, 0, 0.0f,
-                   ACT_CONTACTS_PREV, ui->contacts_page > 0);
-    scene_text(text, page_str, 130.0f, 180.0f, 60.0f, 36.0f, 13.0f,
-                      COL_HEADER, 255, DESKTOP_TEXT_ALIGN_CENTER, true, false, false);
-    draw_s3_button(ui, gfx, text, XT_CONTACT_NEXT_XYWH, 12.0f,
-                   "下一页", 13.0f, COL_BTN, COL_WHITE, 0, 0.0f,
-                   ACT_CONTACTS_NEXT, (unsigned)(ui->contacts_page + 1) < page_count);
+    const xiaotai_contacts_t empty={0};
+    desktop_contact_rows(lv_scr_act(),online && count ? &net->contacts : &empty,
+                         ui->contacts_page,online ? page_count : 1);
 }
 
 static void room_label(desktop_text_t *text, const char *label, float x, float y, float w, uint32_t color)
 {
     scene_text(text, label, x, y, w, 22, 13, color, 255,
                       DESKTOP_TEXT_ALIGN_CENTER, true, false, false);
-}
-
-static void room_button(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text, float x, float y,
-                        float width, float height, const char *label, ui_action_t action, bool enabled)
-{
-    uint32_t fill = action == ACT_ROOM_CONFIRM ? COL_DANGER :
-                    action == ACT_ROOM_PTT && ui->ptt_held ? COL_ACCEPT : COL_BTN;
-    draw_s3_button(ui, gfx, text, x, y, width, height, 10, label, 13, fill, COL_WHITE, 0, 0, action, enabled);
 }
 
 static void draw_room(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text,
@@ -959,68 +899,25 @@ static void draw_room(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text,
     if (!room->assigned && ui->room_step == ROOM_EXIT) ui->room_step = ROOM_MAIN;
     const bool code = ui->room_step == ROOM_CODE;
     const bool join = ui->room_step == ROOM_PASSWORD;
-    const char *title = code ? "输入6位房间号" : join ? "输入房间密码" :
-                        ui->room_step == ROOM_CREATE ? "设置4位密码" : "多人对讲";
-    draw_header(ui, gfx, text, title, ACT_ROOM_BACK, gate);
-    if (ui->room_step == ROOM_EXIT) {
-        room_label(text, "确认退出房间？", 12, 56, 296, COL_WHITE);
-        room_label(text, "退出后，本设备将离开此房间。", 12, 98, 296, COL_CYAN);
-        room_label(text, "再次对讲需要重新加入。", 12, 122, 296, COL_CYAN);
-        room_button(ui, gfx, text, XT_ROOM_CANCEL_XYWH, "取消", ACT_ROOM_BACK, true);
-        room_button(ui, gfx, text, XT_ROOM_CONFIRM_XYWH, "退出房间", ACT_ROOM_CONFIRM, ready);
-    } else if (ui->room_step != ROOM_MAIN) {
-        const size_t n = strlen(ui->room_input);
-        char masked[8] = {0};
-        memset(masked, '*', n);
-        room_label(text, code ? ui->room_input : masked, 10, 34, 300, COL_GOLD);
-        if (join) room_label(text, "无密码直接点击确定", 10, 54, 300, COL_CYAN);
-        const bool valid = code ? n == 6 : n == 4 || (join && n == 0);
-        static const char *keys[] = {"1","2","3","4","5","6","7","8","9","删除","0","确定"};
-        for (int i = 0; i < 12; ++i) {
-            ui_action_t action = i == 9 ? ACT_ROOM_DELETE : i == 11 ? ACT_ROOM_OK :
-                                 (ui_action_t)(ACT_ROOM_DIGIT + (i == 10 ? 0 : i + 1));
-            room_button(ui, gfx, text, 12 + 100 * (i % 3), 78 + 39 * (i / 3), 96, 35,
-                        keys[i], action, i == 11 ? ready && valid : i != 9 || n);
-        }
+    const char *title = code ? "输入 6 位房间号" : join ? "输入房间密码" :
+                        ui->room_step == ROOM_CREATE ? "设置 4 位密码" : XIAOTAI_UI_ROOM_TITLE;
+    draw_header(ui,gfx,text,title,ACT_ROOM_BACK,gate);
+    lv_obj_t *screen=lv_scr_act();
+    if (ui->room_step==ROOM_EXIT) {
+        desktop_room_exit(screen,ready);
+    } else if (ui->room_step!=ROOM_MAIN) {
+        desktop_room_keys(screen,ui->room_input,code,join,ready);
     } else if (!online) {
-        room_label(text, "请先完成绑定并连接平台", 12, 90, 296, COL_CYAN);
+        room_label(text,"请先完成绑定并连接平台",12,90,296,COL_CYAN);
     } else if (!room->assigned) {
-        room_label(text, room->request_pending ? "正在获取房间信息…" :
-                   net->room_error ? "房间请求失败，请核对后重试" : "创建房间或输入房间号加入",
-                   12, 60, 296, COL_CYAN);
-        room_button(ui, gfx, text, XT_ROOM_OPEN_XYWH, "无密码创建", ACT_ROOM_OPEN, ready);
-        room_button(ui, gfx, text, XT_ROOM_PRIVATE_XYWH, "有密码创建", ACT_ROOM_PRIVATE, ready);
-        room_button(ui, gfx, text, XT_ROOM_JOIN_XYWH, "加入房间", ACT_ROOM_JOIN, ready);
+        make_label(screen,room->request_pending ? "正在获取房间信息…" :
+                   net->room_error ? "房间请求失败，请核对后重试" : XIAOTAI_UI_ROOM_EMPTY,
+                   40,48,240,lv_color_hex(net->room_error ? 0xFF9D9D : 0xBFE9F3));
+        desktop_room_lobby(screen,ready);
     } else {
-        char line[128];
-        const char *status = room->talking ? "发言中" : room->joined ? "收听中" :
-                             !net->audio_available ? "音频不可用" : net->room_error ? "请重新进入" : "连接中";
-        SDL_snprintf(line, sizeof(line), "房间号 %s   ·   %u 人在线   ·   %s", room->room_code, room->members, status);
-        room_label(text, line, 4, 36, 312, COL_CYAN);
-        const unsigned pages = room->participant_count ? ((unsigned)room->participant_count + 2) / 3 : 1;
-        if (ui->member_page >= pages) ui->member_page = pages - 1;
-        for (unsigned i = 0; i < 3; ++i) {
-            unsigned index = ui->member_page * 3 + i;
-            if (index >= room->participant_count) break;
-            const xiaotai_room_participant_t *person = &room->participants[index];
-            room_label(text, person->self ? "我" : person->name[0] ? person->name : person->id,
-                       12, 63 + i * 26, 202, COL_WHITE);
-            room_label(text, person->speaking ? "发言中" : "收听", 218, 63 + i * 26, 88,
-                       person->speaking ? COL_WIFI_ON : COL_HEADER);
-        }
-        if (pages > 1) {
-            room_button(ui, gfx, text, 14, 147, 75, 30, "上一页", ACT_ROOM_PREV, ui->member_page > 0);
-            room_button(ui, gfx, text, 231, 147, 75, 30, "下一页", ACT_ROOM_NEXT, ui->member_page + 1 < pages);
-        }
-        if (room->participant_count < room->members)
-            SDL_snprintf(line, sizeof(line), "%u/%u 显示 %u/%u 人", ui->member_page + 1, pages,
-                         (unsigned)room->participant_count, room->members);
-        else SDL_snprintf(line, sizeof(line), "%u / %u", ui->member_page + 1, pages);
-        if (pages > 1 || room->participant_count < room->members)
-            room_label(text, line, 90, 151, 140, COL_HEADER);
-        room_button(ui, gfx, text, XT_ROOM_EXIT_XYWH, "退出房间", ACT_ROOM_EXIT, ready);
-        room_button(ui, gfx, text, XT_ROOM_PTT_XYWH, room->talking ? "松开停止" : "按住说话",
-                    ACT_ROOM_PTT, room->joined);
+        const char *status=room->talking ? "发言中" : room->joined ? "收听中" :
+            !net->audio_available ? "音频不可用" : net->room_error ? "请重新进入" : "连接中";
+        desktop_room_members(screen,ui,room,status,ready);
     }
 }
 
@@ -1050,30 +947,13 @@ static void draw_contact_detail(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text
     (void)camera;
     draw_header(ui, gfx, text, "联系人详情", ACT_CONTACTS_BACK, gate_in);
     const xiaotai_contact_t *c = selected_target(ui, net);
-    if (!c) {
-        scene_text(text, "联系人已更新，请返回重试", 48.0f, 88.0f, 224.0f, 28.0f, 13.5f,
-                          0xABC0C9, 255, DESKTOP_TEXT_ALIGN_CENTER, true, false, false);
-        return;
-    }
-    scene_text(text, c->name[0] ? c->name : c->id, XT_CONTACT_NAME_XYW, 28.0f, 16.0f,
-                      COL_WHITE, 255, DESKTOP_TEXT_ALIGN_CENTER, true, false, true);
-    const char *src = c->type == XIAOTAI_CONTACT_VOIP
-        ? "来源：微信"
-        : (c->online ? "来源：智能设备 · 在线" : "来源：智能设备 · 离线");
-    scene_text(text, src, XT_CONTACT_SOURCE_XYW, 24.0f, 13.0f,
-                      COL_CYAN, 255, DESKTOP_TEXT_ALIGN_CENTER, true, false, false);
-    const bool callable = can_call(net, c);
+    bool video=false;
 #if XIAOTAI_MAC_VIDEO
-    if (camera && (c->type == XIAOTAI_CONTACT_VOIP || c->type == XIAOTAI_CONTACT_DEVICE)) {
-        draw_s3_button(ui,gfx,text,XT_VOICE_XYWH,12,"语音通话",14,COL_BTN,COL_WHITE,0,0,
-                       ACT_CONTACT_CALL_VOICE,callable);
-        draw_s3_button(ui,gfx,text,XT_VIDEO_XYWH,12,"视频通话",14,COL_ACCEPT,COL_WHITE,0,0,
-                       ACT_CONTACT_CALL_VIDEO,callable);
-        return;
-    }
+    video=camera && c && (c->type==XIAOTAI_CONTACT_VOIP || c->type==XIAOTAI_CONTACT_DEVICE);
 #endif
-    draw_s3_button(ui,gfx,text,XT_VOICE_ONLY_XYWH,12,"语音通话",14,COL_BTN,COL_WHITE,0,0,
-                   ACT_CONTACT_CALL_VOICE,callable);
+    desktop_detail(lv_scr_act(),c,video);
+    page_enable(ACT_CONTACT_CALL_VOICE,can_call(net,c));
+    page_enable(ACT_CONTACT_CALL_VIDEO,can_call(net,c));
 }
 
 static void draw_wechat_qr(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text,
@@ -1081,14 +961,7 @@ static void draw_wechat_qr(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *t
 {
     /* Exact starter_product.c render_wechat_qr() */
     draw_header(ui, gfx, text, "添加微信联系人", ui->qr_from_contacts ? ACT_CONTACTS_BACK : ACT_HOME, gate_in);
-    scene_box(gfx, 90.0f, 36.0f, 140.0f, 140.0f, 8.0f,
-                             COL_WHITE, 255, 0, 0, 0.0f);
-    desktop_gfx_wechat_qr(gfx, 92.0f, 38.0f, 136.0f);
-    scene_text(text, "微信扫一扫，使用小程序添加", 32.0f, 180.0f, 256.0f, 20.0f, 12.5f,
-                      COL_HEADER, 255, DESKTOP_TEXT_ALIGN_CENTER, true, false, false);
-    draw_s3_button(ui, gfx, text, XT_QR_CONTACTS_XYWH, 12.0f,
-                   "选择联系人", 12.5f, COL_BTN, COL_WHITE, 0, 0.0f,
-                   ACT_MENU_CONTACTS, true);
+    desktop_qr(lv_scr_act());
 }
 
 static void draw_emojis(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text,
@@ -1158,13 +1031,7 @@ static void draw_settings(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *te
                        ACT_PREFS_RETRY, true);
     }
 
-    /* Row 5: Network info, local sound wake and reset */
-    draw_s3_button(ui,gfx,text,110,196,100,30,10,ui->sound_wake?"声唤醒：开":"声唤醒：关",
-                   11.5f,COL_BTN,ui->sound_wake?COL_GOLD:COL_WHITE,0,0,ACT_SOUND_WAKE,true);
-    draw_s3_button(ui, gfx, text, 8.0f, 196.0f, 96.0f, 30.0f, 10.0f, "网络信息", 12.5f,
-                   COL_BTN, COL_WHITE, 0, 0.0f, ACT_OPEN_NETWORK, true);
-    draw_s3_button(ui, gfx, text, 216.0f, 196.0f, 96.0f, 30.0f, 10.0f, "重置设备", 12.5f,
-                   COL_BTN, 0xFF9D9D, 0, 0.0f, ACT_RESET_OPEN, true);
+    desktop_settings_links(lv_scr_act());
 }
 
 static void draw_network(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text,
@@ -1177,20 +1044,21 @@ static void draw_network(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *tex
         const desktop_link_t *link=&ui->link;
         char details[448];
         snprintf(details,sizeof(details),XT_NETWORK_DETAILS,
-                 net && net->device_id[0] ? net->device_id : "未绑定",
+                 net && net->device_id[0] ? net->device_id :
+                 (net && net->binding==XIAOTAI_BINDING_ONLINE ? "暂未获取" : "未绑定"),
                  *link->ssid ? link->ssid : "--",*link->mac ? link->mac : "--",
                  *link->ip ? link->ip : "--",*link->signal ? link->signal : "--",
                  net && net->binding==XIAOTAI_BINDING_ONLINE ? "已连接" : "未连接",
                  net && net->mqtt_ready ? "已连接" : "未连接");
-        scene_text(text,details,XT_NET_INFO_XYW,190,14,COL_WHITE,255,
-                   DESKTOP_TEXT_ALIGN_LEFT,false,true,false);
+        desktop_network_details(lv_scr_act(),details);
         return;
     }
 
     scene_box(gfx, 10.0f, 38.0f, 300.0f, 152.0f, 10.0f,
                              COL_SURFACE, 255, 0, 0, 0.0f);
 
-    const char *dev_id = (net && net->device_id[0]) ? net->device_id : "未绑定";
+    const char *dev_id = (net && net->device_id[0]) ? net->device_id :
+                 (net && net->binding==XIAOTAI_BINDING_ONLINE ? "暂未获取" : "未绑定");
     const char *api_str = (net && net->binding == XIAOTAI_BINDING_ONLINE) ? "已连接" :
                           (net && net->binding != XIAOTAI_BINDING_FAILED) ? "连接中" : "未连接";
     const char *mqtt_str = (net && net->mqtt_ready) ? "已连接" : "未连接";
@@ -1244,10 +1112,7 @@ static void draw_reset_confirm(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_
                       "将清除设备 ID、密钥和设置。\n应用本体与固件不会被清除。",
                       24.0f, 64.0f, 272.0f, 76.0f, 13.5f,
                       COL_WHITE, 255, DESKTOP_TEXT_ALIGN_CENTER, true, true, false);
-    draw_s3_button(ui, gfx, text, XT_RESET_CANCEL_XYWH, 12.0f,
-                   "取消", 14.0f, COL_BTN, COL_WHITE, 0, 0.0f, ACT_RESET_CANCEL, true);
-    draw_s3_button(ui, gfx, text, XT_RESET_CONFIRM_XYWH, 12.0f,
-                   "确认重置", 14.0f, COL_DANGER, COL_WHITE, 0, 0.0f, ACT_RESET_CONFIRM, true);
+    desktop_reset_buttons(lv_scr_act());
 }
 
 static void draw_diagnostics(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text,
@@ -1260,19 +1125,7 @@ static void draw_diagnostics(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t 
     /* Exact starter_product.c render_diagnostics(): 资源 / 音频 / 事件 */
     draw_header(ui, gfx, text, "运行状态", ACT_MENU, gate_in);
 
-    draw_s3_button(ui, gfx, text, XT_DIAG_TAB_XYWH(0,40), 10.0f, "资源", 13.0f,
-                   COL_BTN, COL_WHITE, ui->diag_tab == 0 ? COL_CYAN : 0,
-                   ui->diag_tab == 0 ? 1.5f : 0.0f, ACT_DIAG_SYSTEM, true);
-    draw_s3_button(ui, gfx, text, XT_DIAG_TAB_XYWH(1,40), 10.0f, "音频", 13.0f,
-                   COL_BTN, COL_WHITE, ui->diag_tab == 1 ? COL_CYAN : 0,
-                   ui->diag_tab == 1 ? 1.5f : 0.0f, ACT_DIAG_AUDIO, true);
-    draw_s3_button(ui, gfx, text, XT_DIAG_TAB_XYWH(2,40), 10.0f, "事件", 13.0f,
-                   COL_BTN, COL_WHITE, ui->diag_tab == 2 ? COL_CYAN : 0,
-                   ui->diag_tab == 2 ? 1.5f : 0.0f, ACT_DIAG_EVENTS, true);
-
-    scene_box(gfx, 8.0f, 76.0f, 304.0f, 154.0f, 10.0f,
-                             COL_SURFACE, 255, 0, 0, 0.0f);
-
+    desktop_diagnostic_tabs(lv_scr_act(),ui->diag_tab);
     char body[640];
     body[0] = '\0';
     if (ui->diag_tab == 0) {
@@ -1291,10 +1144,12 @@ static void draw_diagnostics(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t 
                      uptime_s, bind_str,
                      (net && net->mqtt_ready) ? "在线" : "离线",
                      net && net->rtc_ready ? "就绪" : ui->sdk_found ? "未就绪" : "未找到",
-                     (net && net->device_id[0]) ? net->device_id : "未绑定",
+                     (net && net->device_id[0]) ? net->device_id :
+                 (net && net->binding==XIAOTAI_BINDING_ONLINE ? "暂未获取" : "未绑定"),
                      store->current.endpoint);
-        scene_text(text, body, 16.0f, 82.0f, 288.0f, 108.0f, 11.5f,
-                          COL_WHITE, 255, DESKTOP_TEXT_ALIGN_LEFT, false, true, false);
+        desktop_diagnostic_body(ui,body);
+        draw_s3_button(ui,gfx,text,12,194,144,30,8,ui->sound_wake?"声唤醒：开":"声唤醒：关",
+                       12,COL_BTN,COL_WHITE,0,0,ACT_SOUND_WAKE,true);
         draw_s3_button(ui,gfx,text,164,194,144,30,8,"平台设置",12,COL_BTN,COL_CYAN,0,0,
                        ACT_PLATFORM_SETTINGS,true);
     } else if (ui->diag_tab == 1) {
@@ -1319,8 +1174,7 @@ static void draw_diagnostics(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t 
                      (unsigned)store->current.mic_sensitivity, store->current.mic_muted ? "闭麦" : "开",
                      net ? (unsigned)net->ai_tx_frames : 0U,
                      net ? (unsigned)net->ai_rx_frames : 0U);
-        scene_text(text, body, 16.0f, 82.0f, 288.0f, 108.0f, 11.2f,
-                          COL_WHITE, 255, DESKTOP_TEXT_ALIGN_LEFT, false, true, false);
+        desktop_diagnostic_body(ui,body);
         draw_s3_button(ui,gfx,text,12,194,60,30,8,"刷新",12,COL_BTN,COL_WHITE,0,0,ACT_DIAG_RESCAN,true);
         draw_s3_button(ui,gfx,text,76,194,76,30,8,"麦克风",12,COL_BTN,COL_CYAN,0,0,ACT_DIAG_MIC_PERM,true);
 #if defined(__APPLE__)
@@ -1342,8 +1196,7 @@ static void draw_diagnostics(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t 
                 pos += (size_t)n;
             }
         }
-        scene_text(text, body, 16.0f, 82.0f, 288.0f, 142.0f, 11.2f,
-                          COL_WHITE, 255, DESKTOP_TEXT_ALIGN_LEFT, false, true, false);
+        desktop_diagnostic_body(ui,body);
     }
 }
 
@@ -1364,12 +1217,7 @@ static bool draw_aquarium(ui_state_t *ui, SDL_Renderer *renderer, SDL_Texture *t
     lv_obj_set_pos(canvas,AQ_LX,AQ_LY);
 
     if (ui->page == PAGE_CALL && net && net->visit_role) {
-        (void)xt_aqua_menu(lv_scr_act());
-        draw_s3_button(ui, gfx, text, 6, 5, 100, 28, 10,
-                       gate_in->mic_muted ? "麦克风已关" : "麦克风已开",
-                       13, COL_BTN, COL_WHITE, 0, 0, ACT_AI_MIC_TOGGLE, true);
-        draw_s3_button(ui, gfx, text, 230, 5, 84, 28, 10, "挂断", 14,
-                       COL_DANGER, COL_WHITE, 0, 0, ACT_CALL_HANGUP, true);
+        desktop_visit_controls(ui,net->visit_role==2 ? net->caller : NULL,gate_in->mic_muted);
         return true;
     }
     const desktop_ai_gate_t gate=desktop_ui_ai_gate(gate_in);
@@ -1405,41 +1253,20 @@ static void draw_call(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text,
     draw_header(ui, gfx, text, net && net->wechat ? (net->video ? "微信视频" : "微信语音") : (net && net->video ? "设备视频" : "设备语音"),
                 ACT_NONE, gate_in);
     const char *peer = (net && net->caller[0]) ? net->caller : "未知联系人";
-    scene_text(text, peer, 24.0f, 64.0f, 272.0f, 28.0f, 16.0f,
-                      COL_WHITE, 255, DESKTOP_TEXT_ALIGN_CENTER, true, false, true);
-    scene_text(text,
-                      ending ? "正在结束通话…" : incoming ? (net->video ? "视频来电 · 接听将开启摄像头" : "语音来电") : (active ? (net->video ? "等待对方画面" : "语音通话中") : "正在建立通话…"),
-                      60.0f, 102.0f, 200.0f, 24.0f, 13.5f,
-                      COL_CYAN, 255, DESKTOP_TEXT_ALIGN_CENTER, true, false, false);
-    if (ending) return;
-    if (incoming) {
-        draw_s3_button(ui, gfx, text, XT_CALL_ACCEPT_XYWH, 12.0f,
-                       "接听", 15.0f, COL_ACCEPT, COL_WHITE, 0, 0.0f, ACT_CALL_ACCEPT, true);
-        draw_s3_button(ui, gfx, text, XT_CALL_REJECT_XYWH, 12.0f,
-                       "拒绝", 15.0f, COL_DANGER, COL_WHITE, 0, 0.0f, ACT_CALL_REJECT, true);
+    const char *status=ending ? "正在结束通话…" : incoming ?
+        (net->video ? "视频来电 · 接听将开启摄像头" : "语音来电") :
+        active ? (net->video ? "等待对方画面" : "语音通话中") : "正在建立通话…";
+    bool video=false, camera_pending=false, camera_on=false;
 #if XIAOTAI_MAC_VIDEO
-    } else if (active && net->video) {
-        const desktop_camera_state_t camera = desktop_video_camera(net->call_generation);
-        draw_s3_button(ui, gfx, text, 8, 165, 100, 54, 22,
-                       store->current.mic_muted ? "麦克风已关" : "麦克风已开",
-                       13, COL_BTN, COL_WHITE, 0, 0, ACT_AI_MIC_TOGGLE, true);
-        draw_s3_button(ui, gfx, text, 114, 165, 106, 54, 22,
-                       camera == DESKTOP_CAMERA_ON ? "摄像头已开" :
-                       camera == DESKTOP_CAMERA_OFF ? "摄像头已关" : "摄像头准备中",
-                       13, COL_BTN, COL_WHITE, 0, 0, ACT_CAMERA_TOGGLE, camera != DESKTOP_CAMERA_PENDING);
-        draw_s3_button(ui, gfx, text, 226, 165, 86, 54, 22, "挂断", 14,
-                       COL_DANGER, COL_WHITE, 0, 0, ACT_CALL_HANGUP, true);
-#endif
-    } else if (active) {
-        draw_s3_button(ui, gfx, text, 48.0f, 162.0f, 116.0f, 56.0f, 28.0f,
-                       store->current.mic_muted ? "麦克风已关" : "麦克风已开",
-                       13.0f, COL_BTN, COL_WHITE, 0, 0.0f, ACT_AI_MIC_TOGGLE, true);
-        draw_s3_button(ui, gfx, text, 180.0f, 162.0f, 92.0f, 56.0f, 28.0f,
-                       "挂断", 14.0f, COL_DANGER, COL_WHITE, 0, 0.0f, ACT_CALL_HANGUP, true);
-    } else {
-        draw_s3_button(ui, gfx, text, 110.0f, 162.0f, 100.0f, 52.0f, 26.0f,
-                       "取消", 14.0f, COL_DANGER, COL_WHITE, 0, 0.0f, ACT_CALL_HANGUP, true);
+    video=active && net->video && !incoming;
+    if (video) {
+        desktop_camera_state_t camera=desktop_video_camera(net->call_generation);
+        camera_pending=camera==DESKTOP_CAMERA_PENDING;
+        camera_on=camera==DESKTOP_CAMERA_ON;
     }
+#endif
+    desktop_call_controls(lv_scr_act(),peer,status,incoming,active,ending,video,
+                          store->current.mic_muted,camera_pending,camera_on);
 }
 
 static const char *wx_failure(int code)
@@ -1461,11 +1288,7 @@ static void draw_call_result(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t 
                              const desktop_ui_gate_input_t *gate_in)
 {
     draw_header(ui, gfx, text, "通话结果", ACT_HOME, gate_in);
-    scene_text(text, ui->call_result[0] ? ui->call_result : "通话已结束",
-                      XT_CALL_RESULT_XYW, 28.0f, 15.0f,
-                      COL_WHITE, 255, DESKTOP_TEXT_ALIGN_CENTER, true, false, false);
-    scene_text(text, "即将返回首页", XT_CALL_RETURN_XYW, 22.0f, 13.0f,
-                      COL_CYAN, 255, DESKTOP_TEXT_ALIGN_CENTER, true, false, false);
+    desktop_call_result(lv_scr_act(),ui->call_result);
 }
 
 /* ── Main Render Dispatch ───────────────────────────────────────────────── */
@@ -1504,6 +1327,7 @@ static bool draw_app(ui_state_t *ui, SDL_Renderer *renderer, SDL_Texture *textur
         desktop_caption_reset();
         ui->aquarium_menu_until=0;
     }
+    page_hit_count=0;
     touch_port.ui=ui;
     s_page=ui->page;
     s_header_has_back=false;
@@ -1595,6 +1419,7 @@ static bool draw_app(ui_state_t *ui, SDL_Renderer *renderer, SDL_Texture *textur
         break;
     }
 
+    page_bind(ui);
     if (ui->page != PAGE_AQUARIUM) {
         if (!ui->console.open && ui->notice[0] && now<ui->notice_until_ms &&
             !layer_count && !scene_assets()) return false;
@@ -2098,12 +1923,15 @@ static void handle_action(ui_state_t *ui, ui_action_t action, SDL_Window *window
         }
         break;
     case ACT_DIAG_SYSTEM:
+        ui->diag_offset = 0;
         ui->diag_tab = 0;
         break;
     case ACT_DIAG_AUDIO:
+        ui->diag_offset = 0;
         ui->diag_tab = 1;
         break;
     case ACT_DIAG_EVENTS:
+        ui->diag_offset = 0;
         ui->diag_tab = 2;
         break;
     case ACT_DIAG_RESCAN:
@@ -2463,6 +2291,10 @@ static bool run_window(aquarium_t *aquarium, SDL_Window *window, SDL_Renderer *r
         SDL_Event event;
         while (!console->restart && SDL_PollEvent(&event)) {
             desktop_devices_event(&devices, &event);
+            if (!console->open && ui->page==PAGE_DIAGNOSTICS && event.type==SDL_EVENT_MOUSE_WHEEL) {
+                ui->diag_offset=SDL_clamp(ui->diag_offset-(int)(event.wheel.y*26),0,16384);
+                continue;
+            }
             if (!console->open && ui->page==PAGE_AI_CHAT && event.type==SDL_EVENT_MOUSE_WHEEL) {
                 ui->history_offset=SDL_clamp(ui->history_offset+(int)(event.wheel.y*26),0,16384);
                 continue;
