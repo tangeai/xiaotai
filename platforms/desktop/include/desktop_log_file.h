@@ -1,9 +1,10 @@
 #pragma once
 #include <SDL3/SDL.h>
+#include <stdio.h>
 
 enum { DESKTOP_LOG_LIMIT = 1024 * 1024 };
 typedef struct {
-    SDL_IOStream *stream;
+    FILE *stream;
     char directory[4096], path[4096], previous[4096];
 } desktop_log_file_t;
 
