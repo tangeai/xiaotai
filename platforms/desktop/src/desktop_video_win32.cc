@@ -287,7 +287,8 @@ void desktop_video_stop() { std::lock_guard guard(video_lock); stop_locked(); }
 desktop_camera_state_t desktop_video_camera(uint32_t generation)
 {
     std::lock_guard guard(video_lock);
-    if (!generation || session.generation != generation) return DESKTOP_CAMERA_OFF;
+    // The call page can appear before the media generation is created.
+    if (!generation || session.generation != generation) return DESKTOP_CAMERA_PENDING;
     return camera_state();
 }
 
