@@ -982,7 +982,7 @@ static bool open_default_audio(void *context, uint32_t generation)
     rtc->sent_frames = rtc->played_frames = 0;
     const SDL_AudioSpec format = {SDL_AUDIO_S16, 1,
         rtc->channel==XIAOTAI_MEDIA_MODE_DEVICE_CALL && rtc->wide ? 16000 : (int)rtc->media.sample_rate_hz};
-#ifdef __APPLE__
+#if XIAOTAI_DESKTOP_AEC
     rtc->aec = desktop_aec_create(format.freq);
     if (!rtc->aec) {
         stop_audio(rtc);
@@ -1012,7 +1012,7 @@ static bool ai_prepare_media(void *context, uint32_t generation)
     }
     const SDL_AudioSpec up_spec = {SDL_AUDIO_S16, 1, (int)rtc->ai_media.sample_rate_hz};
     const SDL_AudioSpec down_spec = {SDL_AUDIO_S16, 1, (int)rtc->ai_media.down_sample_rate_hz};
-#ifdef __APPLE__
+#if XIAOTAI_DESKTOP_AEC
     rtc->aec = desktop_aec_create(16000);
     if (!rtc->aec) {
         stop_audio(rtc);
@@ -1347,7 +1347,7 @@ static void apply_mic_gain(int16_t *pcm, unsigned count, uint8_t sensitivity)
 
 static bool play_pcm(desktop_tirtc_t *rtc, const int16_t *pcm, int bytes)
 {
-#ifdef __APPLE__
+#if XIAOTAI_DESKTOP_AEC
     const int queued = SDL_GetAudioStreamQueued(rtc->output);
     if (queued < 0) return false;
 #endif
@@ -1355,7 +1355,7 @@ static bool play_pcm(desktop_tirtc_t *rtc, const int16_t *pcm, int bytes)
     if (rtc->mode == RTC_MODE_AI)
         starter_playback_scope_publish_dots(&rtc->scope, pcm, bytes / sizeof(*pcm),
                                             (uint32_t)SDL_GetTicks(), rtc->generation);
-#ifdef __APPLE__
+#if XIAOTAI_DESKTOP_AEC
     desktop_aec_render(rtc->aec, pcm, bytes / 2, queued, SDL_GetTicks());
 #endif
     return true;

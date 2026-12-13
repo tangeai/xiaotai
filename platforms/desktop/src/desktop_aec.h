@@ -5,7 +5,7 @@ typedef struct desktop_aec desktop_aec_t;
 #ifdef __cplusplus
 extern "C" {
 #endif
-#ifdef __APPLE__
+#if XIAOTAI_DESKTOP_AEC
 desktop_aec_t *desktop_aec_create(int rate);
 void desktop_aec_destroy(desktop_aec_t *aec);
 void desktop_aec_render(desktop_aec_t *aec, const int16_t *pcm, int count, int queued_bytes, uint64_t now);
