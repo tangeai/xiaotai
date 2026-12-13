@@ -250,6 +250,10 @@ static bool ui_replay(aquarium_t *aquarium, SDL_Renderer *renderer, SDL_Texture 
     CHECK(!pointer_action(&ui, true, 288, 205));
     CHECK(!pointer_action(&ui, false, 288, 154));
     const desktop_preferences_t old = store.current;
+    net.call = XIAOTAI_STATE_CALL_CONNECTING;
+    DRAW(PAGE_CALL);
+    CHECK(hit_test(&ui, 160, 189) == ACT_CALL_HANGUP);
+    CHECK(hit_test(&ui, 90, 190) == ACT_NONE);
     net.call = XIAOTAI_STATE_CALL_INCOMING;
     net.offer_generation = 2;
     DRAW(PAGE_CALL);

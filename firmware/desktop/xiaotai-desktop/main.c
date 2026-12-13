@@ -22,6 +22,7 @@
 #endif
 #include "desktop_console.h"
 #include "desktop_clock.h"
+#include "xiaotai_lv_call_copy.h"
 #include "desktop_preferences.h"
 #include "desktop_text.h"
 #include "desktop_ui_logic.h"
@@ -874,9 +875,7 @@ static void draw_contacts(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *te
                        "重新加载", 13.0f, COL_BTN, COL_WHITE, 0, 0.0f,
                        ACT_CONTACTS_REFRESH, true);
     } else if (count == 0U) {
-        scene_text(text, "暂无联系人\n绑定设备或完成微信授权后重新进入",
-                          24.0f, 64.0f, 272.0f, 48.0f, 13.0f,
-                          0xABC0C9, 255, DESKTOP_TEXT_ALIGN_CENTER, true, true, false);
+        desktop_contacts_empty(lv_scr_act());
         draw_s3_button(ui, gfx, text, 82.0f, 126.0f, 156.0f, 34.0f, 12.0f,
                        "添加微信联系人", 13.0f, COL_BTN, COL_CYAN, 0, 0.0f,
                        ACT_ADD_WECHAT, true);
@@ -1242,17 +1241,19 @@ static void draw_call(ui_state_t *ui, desktop_gfx_t *gfx, desktop_text_t *text,
                       const desktop_network_view_t *net,
                       const desktop_ui_gate_input_t *gate_in)
 {
-    /* Exact starter_product.c render_call() */
     const bool incoming = net && (net->offer_generation != 0 ||
                                   net->call == XIAOTAI_STATE_CALL_INCOMING);
     const bool active = net && net->call == XIAOTAI_STATE_CALL_ACTIVE;
     const bool ending = net && net->call == XIAOTAI_STATE_CALL_ENDING;
-    draw_header(ui, gfx, text, net && net->wechat ? (net->video ? "微信视频" : "微信语音") : (net && net->video ? "设备视频" : "设备语音"),
-                ACT_NONE, gate_in);
+    const bool connecting = !active && !incoming && !ending;
+    const bool wants_video = net && net->video;
+    char title[48];
+    SDL_snprintf(title, sizeof(title), "%s %s", xt_call_source(net && net->wechat, wants_video),
+                 xt_call_phase(incoming, connecting, ending));
+    draw_header(ui, gfx, text, title, ACT_NONE, gate_in);
     const char *peer = (net && net->caller[0]) ? net->caller : "未知联系人";
-    const char *status=ending ? "正在结束通话…" : incoming ?
-        (net->video ? "视频来电 · 接听将开启摄像头" : "语音来电") :
-        active ? (net->video ? "等待对方画面" : "语音通话中") : "正在建立通话…";
+    const char *status = xt_call_status(incoming, connecting, ending, wants_video);
+    if (incoming && wants_video) status = "视频来电 · 接听将开启摄像头";
     bool video=false, camera_pending=false, camera_on=false;
 #if XIAOTAI_MAC_VIDEO
     video=active && net->video && !incoming;

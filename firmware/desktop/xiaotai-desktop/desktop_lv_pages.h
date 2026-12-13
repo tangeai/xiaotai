@@ -95,6 +95,11 @@ static starter_product_contact_t page_contact(const xiaotai_contact_t *entry)
     };
 }
 
+static void desktop_contacts_empty(lv_obj_t *screen)
+{
+#include "xiaotai_lv_pages/contacts_empty.inc"
+}
+
 static void desktop_contact_rows(lv_obj_t *screen,const xiaotai_contacts_t *list,
                                  unsigned s_contacts_page,unsigned page_count)
 {
@@ -212,11 +217,7 @@ static void desktop_call_controls(lv_obj_t *screen,const char *peer,const char *
     lv_obj_set_width(s_call_status_label,292);
     lv_obj_set_x(s_call_status_label,14);
     lv_label_set_text(s_call_status_label,status);
-    set_object_visible(s_call_accept_button,incoming && !ending);
-    set_object_visible(s_call_reject_button,incoming && !ending);
-    set_object_visible(s_call_mute_button,active && !incoming && !ending);
-    set_object_visible(s_call_hangup_button,!ending && !incoming);
-    if (muted) set_button_text(s_call_mute_button,"麦克风已关");
+#include "xiaotai_lv_pages/call_state.inc"
     if (video) {
         lv_obj_t *s_call_camera_button;
 #include "xiaotai_lv_pages/camera.inc"
@@ -224,8 +225,6 @@ static void desktop_call_controls(lv_obj_t *screen,const char *peer,const char *
         set_button_text(s_call_camera_button,camera_pending ? "准备中" :
                         camera_on ? "摄像头已开" : "摄像头已关");
         page_enable(ACT_CAMERA_TOGGLE,!camera_pending);
-    } else if (!active && !incoming) {
-#include "xiaotai_lv_pages/cancel_call.inc"
     }
 }
 #undef make_button

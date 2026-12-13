@@ -16,6 +16,7 @@
 #include "xiaotai_script_host.h"
 #endif
 #endif
+#include "xiaotai_lv_call_copy.h"
 #include "xiaotai_ui_copy.h"
 #include "xiaotai_verification_code.h"
 #include "icon_small.h"
@@ -2075,7 +2076,7 @@ static void render_contacts(lv_obj_t *screen)
     memcpy(s_displayed_contacts, product.contacts, sizeof(s_displayed_contacts));
     s_displayed_contact_count = product.contact_count;
     (void)make_header_back_button(screen, ACTION_MENU);
-    render_header(screen, "联系人 | 仅语音");
+    render_header(screen, "通讯录");
     uint8_t page_count = product.contact_count == 0U ? 1U :
         (uint8_t)((product.contact_count + CONTACTS_PER_PAGE - 1U) /
                   CONTACTS_PER_PAGE);
@@ -2086,8 +2087,7 @@ static void render_contacts(lv_obj_t *screen)
     /* Manual pagination: rows belong directly to the page. A themed list
      * container adds padding/borders and clips the third row on compact UI. */
     if (product.contact_count == 0U) {
-        (void)make_label(screen, "暂无联系人\n绑定设备或完成微信授权后重新进入",
-                         24, 66, 272, lv_color_hex(0xABC0C9));
+#include "xiaotai_lv_pages/contacts_empty.inc"
     }
 #include "xiaotai_lv_pages/contacts.inc"
 
@@ -2183,18 +2183,13 @@ static void refresh_call_controls(starter_runtime_status_t runtime,
     if (s_page != PAGE_CALL || product == NULL || s_header_title == NULL) {
         return;
     }
-#if CONFIG_IDF_TARGET_ESP32P4
-    const char *source = product->call_video
-        ? (product->call_wechat ? "微信视频" : "设备视频")
-        : (product->call_wechat ? "微信语音" : "设备语音");
-#else
-    const char *source = product->call_video ? "微信视频" :
-                         (product->call_wechat ? "微信语音" : "设备语音");
-#endif
-    const char *status = product->call_incoming
-                             ? "来电"
-                             : (runtime.state == STARTER_RUNTIME_CALL_CONNECTING
-                                    ? "正在连接…" : "通话中");
+    bool incoming = product->call_incoming;
+    bool connecting = runtime.state == STARTER_RUNTIME_CALL_CONNECTING;
+    bool active = runtime.state == STARTER_RUNTIME_CALL_ACTIVE;
+    bool ending = runtime.state == XIAOTAI_STATE_CALL_ENDING;
+    bool muted = product->call_microphone_muted;
+    const char *source = xt_call_source(product->call_wechat, product->call_video);
+    const char *status = xt_call_phase(incoming, connecting, ending);
     char title[48];
     (void)snprintf(title, sizeof(title), "%s %s", source, status);
     lv_label_set_text(s_header_title, title);
@@ -2203,27 +2198,15 @@ static void refresh_call_controls(starter_runtime_status_t runtime,
                           product->call_peer[0] == '\0'
                               ? "未知联系人" : product->call_peer);
     }
-    bool incoming = product->call_incoming;
-    bool active = runtime.state == STARTER_RUNTIME_CALL_ACTIVE;
     if (s_call_status_label != NULL) {
+        const char *body = xt_call_status(incoming, connecting, ending, product->call_video);
 #if CONFIG_IDF_TARGET_ESP32P4
-        label_set_text_if_changed(s_call_status_label, incoming ? "来电" :
-                          (runtime.state == STARTER_RUNTIME_CALL_CONNECTING
-                               ? "正在建立通话" :
-                           (product->call_video && !product->call_camera_enabled
-                               ? "本端摄像头已关闭" : "通话中")));
-#else
-        lv_label_set_text(s_call_status_label,
-                          incoming ? (product->call_video ? "视频来电" : "语音来电") :
-                          (runtime.state == STARTER_RUNTIME_CALL_CONNECTING
-                               ? "正在建立通话" :
-                               (product->call_video ? "视频通话中" : "语音通话中")));
+        if (active && product->call_video && !product->call_camera_enabled)
+            body = "本端摄像头已关闭";
 #endif
+        label_set_text_if_changed(s_call_status_label, body);
     }
-    set_object_visible(s_call_accept_button, incoming);
-    set_object_visible(s_call_reject_button, incoming);
-    set_object_visible(s_call_mute_button, active);
-    set_object_visible(s_call_hangup_button, !incoming);
+#include "xiaotai_lv_pages/call_state.inc"
 #if CONFIG_IDF_TARGET_ESP32P4
     set_object_visible(s_call_camera_button, active && product->call_video);
     bool rotate_visible = active && product->call_video && !product->call_wechat;
@@ -2237,25 +2220,10 @@ static void refresh_call_controls(starter_runtime_status_t runtime,
     if (active && product->call_video)
         set_button_text(s_call_camera_button,
                         product->call_camera_enabled ? "摄像头已开" : "摄像头已关");
-#endif
-    if (active) {
-        set_button_text(s_call_mute_button,
-                        product->call_microphone_muted ? "麦克风已关" : "麦克风已开");
-        set_button_text(s_call_hangup_button, "挂断");
-        lv_obj_set_pos(s_call_mute_button, 48, 161);
-        lv_obj_set_size(s_call_mute_button, 116, 62);
-        lv_obj_set_pos(s_call_hangup_button, 176, 161);
-        lv_obj_set_size(s_call_hangup_button, 62, 62);
-#if CONFIG_IDF_TARGET_ESP32P4
-        if (product->call_video) {
-            set_button_text(s_call_mute_button,
-                product->call_microphone_muted ? "麦克风已关" : "麦克风已开");
+    if (active && product->call_video && !incoming) {
 #include "xiaotai_lv_pages/video_bar.inc"
-        }
-#endif
-    } else if (!incoming) {
-#include "xiaotai_lv_pages/cancel_call.inc"
     }
+#endif
 }
 
 static void render_call_result(lv_obj_t *screen)

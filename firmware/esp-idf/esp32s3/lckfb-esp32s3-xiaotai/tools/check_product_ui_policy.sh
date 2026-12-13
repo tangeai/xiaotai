@@ -150,7 +150,7 @@ require_text 'refresh_call_controls(runtime, &product)' \
     'runtime call state transitions must update controls in place'
 require_text 's_call_accept_button' \
     'incoming-call accept control must remain available across transitions'
-require_text 'set_object_visible(s_call_hangup_button, !incoming)' \
+require_text 'set_object_visible(s_call_hangup_button, !incoming && !ending)' \
     'call controls must switch visibility instead of recreating a page'
 require_text 'call ringtone %s' \
     'ringtone state transitions must remain observable during device testing'
