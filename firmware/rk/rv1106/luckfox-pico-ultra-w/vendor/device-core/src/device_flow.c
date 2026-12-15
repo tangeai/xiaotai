@@ -42,7 +42,10 @@
 #define DEVICE_SIM_BOARD_MODEL "thingconnect-device-sim-c"
 #endif
 #ifndef DEVICE_SIM_FIRMWARE_VERSION
-#define DEVICE_SIM_FIRMWARE_VERSION "1.0.0"
+#error "Build with the board product version"
+#endif
+#if !defined(DEVICE_SIM_BUILD_NUMBER) || DEVICE_SIM_BUILD_NUMBER < 1
+#error "Build number must be a positive integer"
 #endif
 
 /* ── Global stop flag (shared across modules, defined in main.c) ──── */
@@ -1212,7 +1215,7 @@ int device_media_profile_json(char *out, size_t capacity,
     /* Only constant codec names from the format registry enter the JSON. */
     int n = snprintf(out, capacity,
         "{\"hardware\":{\"chip_model\":\"%s\",\"board_model\":\"%s\"},"
-        "\"firmware_version\":\"%s\",\"profiles\":{"
+        "\"firmware_family\":\"xiaotai\",\"firmware_version\":\"%s\",\"build_number\":%d,\"profiles\":{"
         "\"stream\":{\"up_audio_streamid\":%d,\"up_video_streamid\":%d,"
         "\"down_audio_streamid\":14,\"down_video_streamid\":15,\"up_audio_mt\":[\"%s\"],\"up_video_mt\":%s%s%s,"
         "\"down_audio_mt\":[\"%s\"],\"down_video_mt\":[],"
@@ -1221,7 +1224,7 @@ int device_media_profile_json(char *out, size_t capacity,
         "\"down_audio_mt\":[\"%s\"],\"down_video_mt\":%s%s%s,"
         "\"audio_rate\":%d,\"audio_channels\":1,\"no_video\":%s},"
         "\"voip\":%s}}",
-        DEVICE_SIM_CHIP_MODEL, DEVICE_SIM_BOARD_MODEL, DEVICE_SIM_FIRMWARE_VERSION,
+        DEVICE_SIM_CHIP_MODEL, DEVICE_SIM_BOARD_MODEL, DEVICE_SIM_FIRMWARE_VERSION, DEVICE_SIM_BUILD_NUMBER,
         STREAM_ID_AUDIO, STREAM_ID_VIDEO,
         up->codec, has_video ? "[\"" : "[", has_video ? up_v->codec : "", has_video ? "\"]" : "]",
         down->codec, down->sample_rate, stream_pres,

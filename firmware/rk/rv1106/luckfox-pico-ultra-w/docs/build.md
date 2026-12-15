@@ -12,7 +12,7 @@ sudo apt-get install -y build-essential git gcc-multilib g++-multilib module-ass
   expect gawk texinfo libssl-dev bison flex fakeroot cmake unzip gperf autoconf \
   automake libtool device-tree-compiler libncurses5-dev pkg-config bc python3 \
   python-is-python3 openssl file cpio rsync wget curl ca-certificates patchelf nasm \
-  xz-utils zstd bzip2 patch
+  xz-utils zstd bzip2 patch util-linux
 ```
 
 首次从 GitHub 获取应用时，在同一个终端运行以下命令。
@@ -114,9 +114,11 @@ python3 tools/build.py --board rv1106 --app-version customer-001
 sha256sum "$RV_APP_DIR/dist/customer-001.tar"
 ```
 
-统一入口调用本工程的构建脚本，下载固定版本 LVGL，编译默认触屏版和媒体依赖并打包。省略 `--app-version` 时自动生成开发版本号，构建完成时会打印应用包路径。运行完成后，按[应用安装与更新](deploy.md)把普通 tar 上传到板上。已有匹配系统的开发板可直接安装。首次刷机按[全量烧录](flash.md)准备 Linux 系统。
+统一入口调用本工程的构建脚本，下载固定版本 LVGL，编译默认触屏版和媒体依赖并打包。省略 `--app-version` 时自动生成应用包标签，构建完成时会打印应用包路径。运行完成后，按[应用安装与更新](deploy.md)把普通 tar 上传到板上。已有匹配系统的开发板可直接安装。首次刷机按[全量烧录](flash.md)准备 Linux 系统。
 
 如要分步排查首次构建，或者复用已经准备好的依赖重新编译，使用下面两节。
+
+`--app-version` 对应 `APP_VERSION`，只用于标识应用包和部署目录。设备向 `/v1/device/profile` 上报 `firmware_family=xiaotai`、[Makefile](../Makefile) 中固定的三段产品版本和整数构建号。构建号由 `flock` 保护，在同一工作目录的 `.deps/BUILD_NUMBER` 递增，默认包和 RKNN 包共用计数。构建失败可能消耗编号，单独打包不会递增。更换构建机或清理 `.deps` 前须保存计数，正式发布要按该板最后使用的构建号续编。可从包内 `provenance/features.json` 核实本次身份。
 
 ## 5. 分步准备应用依赖
 

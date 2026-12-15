@@ -18,12 +18,14 @@ KWS_RUNTIME ?= $(CURDIR)/.deps/kws-runtime
 VIDEO_RGA ?= 0
 RGA_DIR ?= $(SDK_ROOT)/media/rga/out
 APP_VERSION ?= xiaotai-rv1106-dev
+# The package label names a deployment, not the version compared by the server.
+override FIRMWARE_VERSION := 2.1.6
 PRODUCT := ../../../../product
 CORE := vendor/device-core/src
 CPPFLAGS += -I$(PRODUCT)/include
 CPPFLAGS += -D_GNU_SOURCE -I../../../../platforms/common/include -Iinclude -I$(CORE) -I$(TIRTC)/include -I$(DEPS)/include -I$(SYSROOT)/usr/include -I$(MEDIA)/include
 CPPFLAGS += $(addprefix -I,$(shell find $(MEDIA)/include/rkaiq -type d))
-CPPFLAGS += -DDEVICE_SIM_CHIP_MODEL=\"RV1106\" -DDEVICE_SIM_BOARD_MODEL=\"Luckfox-Pico-Ultra-W\" -DDEVICE_SIM_FIRMWARE_VERSION=\"$(APP_VERSION)\"
+CPPFLAGS += -DDEVICE_SIM_CHIP_MODEL=\"RV1106\" -DDEVICE_SIM_BOARD_MODEL=\"Luckfox-Pico-Ultra-W\" -DDEVICE_SIM_FIRMWARE_VERSION=\"$(FIRMWARE_VERSION)\"
 CFLAGS += --sysroot=$(SYSROOT) -std=gnu11 -mcpu=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard -O2 -g -Wall -Wextra -pthread -fstack-protector-strong -ffunction-sections -fdata-sections
 CXXFLAGS = $(filter-out -std=gnu11,$(CFLAGS)) -std=c++17 -fno-rtti -fno-exceptions -fno-threadsafe-statics
 LDFLAGS += --sysroot=$(SYSROOT) -pthread -Wl,--gc-sections -Wl,-z,relro,-z,now -Wl,--disable-new-dtags -Wl,-rpath,'$$ORIGIN/../lib'
@@ -77,6 +79,18 @@ $(BUILD)/.build-options: FORCE
 	@set -e; tmp="$@.$$$$"; printf '%s\n' "$$RV_BUILD_OPTIONS" > "$$tmp"; \
 	  if cmp -s "$$tmp" "$@"; then rm -f "$$tmp"; else mv -f "$$tmp" "$@"; fi
 
+# Only recompile the reporting object on an otherwise incremental build.
+# Counters are per checkout, shared across package labels and RKNN variants.
+$(BUILD)/build-number: FORCE
+	@mkdir -p $(dir $@) .deps
+	@set -eu; exec 9>.deps/build-number.lock; flock 9; \
+	  n=0; if test -e .deps/BUILD_NUMBER; then n=$$(cat .deps/BUILD_NUMBER); fi; \
+	  case "$$n" in ''|*[!0-9]*|0?*) echo "Invalid .deps/BUILD_NUMBER" >&2; exit 2;; esac; \
+	  test "$$n" -lt 2147483647; echo $$((n + 1)) > .deps/BUILD_NUMBER.tmp; \
+	  mv .deps/BUILD_NUMBER.tmp .deps/BUILD_NUMBER; cp .deps/BUILD_NUMBER "$@"
+$(BUILD)/$(CORE)/device_flow.o: $(BUILD)/build-number
+$(BUILD)/$(CORE)/device_flow.o: private CPPFLAGS += -DDEVICE_SIM_BUILD_NUMBER=$$(cat "$(BUILD)/build-number")
+
 $(BUILD)/product/%.o: $(PRODUCT)/src/%.c Makefile $(BUILD)/.build-options
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) -I$(SYSROOT)/usr/include/cjson $(CFLAGS) -MMD -MP -c $< -o $@
@@ -93,6 +107,8 @@ endif
 $(BUILD)/luckfox-tirtc: $(OBJECTS) $(TIRTC)/lib/libTiRTC.a $(KWS_LIBRARY)
 	$(APP_LINKER) $(APP_LINK_FLAGS) -o $@ $(OBJECTS) $(LDLIBS)
 	@python3 -c 'import hashlib, json, os, pathlib, sys; print(json.dumps({ \
+		"firmware_family": "xiaotai", "firmware_version": "$(FIRMWARE_VERSION)", \
+		"build_number": int(pathlib.Path(sys.argv[1]).with_name("build-number").read_text()), \
 		"app_version": os.environ["RV_APP_VERSION"], "app_sha256": hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest(), \
 		"wakeword": $(if $(filter 1,$(KWS)),True,False), "vision_rknn": $(if $(strip $(RKNN_INCLUDE)),True,False)}))' "$@" > $(BUILD)/features.json.tmp
 	@mv $(BUILD)/features.json.tmp $(BUILD)/features.json
