@@ -111,7 +111,7 @@ int main(void) {
 ''', include_dirs=[board / 'include', core, ROOT / 'product/include', '/usr/include/cjson'],
             sources=[ROOT / 'product/src/xiaotai_contacts.c'], libraries=['cjson', 'pthread'])
 
-    def test_rv1106_home_guidance_only_continues_current_request(self):
+    def test_rv1106_home_guidance_never_dials_on_an_unsolicited_contacts_update(self):
         ui = ROOT / 'firmware/rk/rv1106/luckfox-pico-ultra-w/src/ui/app_ui.c'
         source = ui.read_text()
         self.assertIn('quick_wechat_cb', function(source, 'home_shortcuts'))
@@ -123,9 +123,10 @@ int main(void) {
 #include <stdint.h>
 #include <stddef.h>
 typedef void lv_event_t;
-enum {HOME, CLOCK, WECHAT_GUIDE, CONTACTS, APP_UI_IDLE, APP_UI_AI};
+enum {HOME, CLOCK, WECHAT_GUIDE, CONTACTS, APP_UI_IDLE, APP_UI_AI, APP_UI_CONTACTS_MAX = 2};
 static struct {
-    struct { int bound, online, session; uint64_t contact_owner_epoch; } app;
+    struct { int bound, online, session; uint64_t contact_owner_epoch;
+             int contact_count; struct { int wechat; } contacts[2]; } app;
     int page;
     bool contacts_dirty;
     uint64_t shown_contact_epoch;
@@ -143,9 +144,12 @@ int main(void) {
     result = -ENOENT; quick_wechat_cb(0);
     assert(u.page == WECHAT_GUIDE && calls == 1);
     resume_wechat_guide(); assert(calls == 1);
+    u.app.contact_count = 1; u.contacts_dirty = true; resume_wechat_guide();
+    assert(u.page == WECHAT_GUIDE && calls == 1); /* device only */
+    u.app.contact_count = 2; u.app.contacts[1].wechat = 1;
     u.contacts_dirty = true; result = 0; resume_wechat_guide();
-    assert(u.page == HOME && calls == 2);
-    resume_wechat_guide(); assert(calls == 2);
+    assert(u.page == HOME && calls == 1);
+    quick_wechat_cb(0); assert(calls == 2); /* explicit new tap */
     result = -ENOENT; quick_wechat_cb(0);
     u.page = CONTACTS; u.contacts_dirty = true; result = 0; resume_wechat_guide();
     assert(u.page == CONTACTS && calls == 3);

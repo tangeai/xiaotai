@@ -475,14 +475,11 @@ static void quick_wechat_cb(lv_event_t *e)
     (void)e;
     int result=app_model_quick_wechat(u.app.contact_owner_epoch);
     if(result==-ENOENT){
-        if(u.page!=WECHAT_GUIDE){
-            u.shown_contact_epoch=u.app.contact_owner_epoch;
-            u.contacts_dirty=false;
-            render(WECHAT_GUIDE);
-        }
+        u.shown_contact_epoch=u.app.contact_owner_epoch;
+        u.contacts_dirty=false;
+        render(WECHAT_GUIDE);
         return;
     }
-    if(u.page==WECHAT_GUIDE)render(HOME);
     notify(!result?"呼叫请求已提交":result==-ENODATA?"正在同步微信联系人，请稍后重试":
            result==-EBUSY?"设备忙，请稍后重试":"操作未受理，请检查连接状态");
 }
@@ -493,7 +490,14 @@ static void resume_wechat_guide(void)
        u.app.contact_owner_epoch!=u.shown_contact_epoch){render(HOME);return;}
     if(!u.contacts_dirty)return;
     u.contacts_dirty=false;
-    quick_wechat_cb(NULL);
+    /* A contacts update can arrive much later and is not a request to dial. */
+    for(int i=0;i<u.app.contact_count && i<APP_UI_CONTACTS_MAX;i++){
+        if(u.app.contacts[i].wechat){
+            render(HOME);
+            notify("已添加微信联系人，点绿色电话呼叫");
+            return;
+        }
+    }
 }
 
 /* Embed the exact shared mini-program asset, with no filesystem dependency. */
@@ -511,7 +515,7 @@ static void render_wechat_guide(void)
     lv_obj_t *image=lv_img_create(u.screen);
     lv_img_set_src(image,&qr);
     lv_obj_set_pos(image,160,150);
-    centered(label(u.screen,"授权成功后将自动呼叫，返回可取消",24,565,672,40,&ui_font_24,MUTED));
+    centered(label(u.screen,"添加后回到首页，点绿色电话呼叫",24,565,672,40,&ui_font_24,MUTED));
     button(u.screen,"选择联系人",120,620,480,70,BUTTON,home_contacts_cb,0);
 }
 static bool is_home_page(Page page){return page==HOME || page==CLOCK;}
