@@ -13,6 +13,7 @@ static int s_installed;
 static uint64_t s_generations[DEVICE_BUSINESS_ROOM + 1];
 static DeviceCallAudioPrepare s_call_audio_prepare;
 static DeviceAiRoundHandler s_ai_round_handler;
+static DeviceAiDrainedHandler s_ai_drained_handler;
 static DeviceMediaPrivacyOps s_privacy;
 int device_media_privacy_install(const DeviceMediaPrivacyOps *ops) {
     if(!ops || !ops->begin || !ops->end)return -EINVAL;
@@ -235,13 +236,24 @@ int device_media_sink_submit_frame(const DeviceDownlinkFrame *frame) {
     return adapter.media_sink.submit(adapter.media_sink.context, frame);
 }
 
-int device_media_set_ai_round_handler(DeviceAiRoundHandler handler) {
-    if (!handler) return -EINVAL;
+int device_media_set_ai_playback_handlers(DeviceAiRoundHandler handler, DeviceAiDrainedHandler drained) {
+    if (!handler || !drained) return -EINVAL;
     pthread_rwlock_wrlock(&s_adapter_lock);
-    int result = s_ai_round_handler && s_ai_round_handler != handler ? -EALREADY : 0;
-    if (!result) s_ai_round_handler = handler;
+    int result = s_ai_round_handler &&
+        (s_ai_round_handler != handler || s_ai_drained_handler != drained) ? -EALREADY : 0;
+    if (!result) {
+        s_ai_round_handler = handler;
+        s_ai_drained_handler = drained;
+    }
     pthread_rwlock_unlock(&s_adapter_lock);
     return result;
+}
+
+int device_media_ai_drained(uint64_t generation) {
+    pthread_rwlock_rdlock(&s_adapter_lock);
+    DeviceAiDrainedHandler drained = s_ai_drained_handler;
+    pthread_rwlock_unlock(&s_adapter_lock);
+    return drained && drained(generation);
 }
 
 void device_media_ai_round(uint64_t generation, int ended) {

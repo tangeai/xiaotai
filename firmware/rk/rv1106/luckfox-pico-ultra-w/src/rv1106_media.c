@@ -1118,6 +1118,17 @@ static void playback_ai_round(uint64_t generation, int ended) {
     pthread_mutex_unlock(&g.queue_lock);
 }
 
+/* The worker clears playback_block only after the last packet has left
+ * the FIFO, its AO write has finished and the driver reports no busy buffers. */
+static int playback_ai_drained(uint64_t generation) {
+    pthread_mutex_lock(&g.queue_lock);
+    int drained = generation && generation == g.generation &&
+        atomic_load(&g.business) == DEVICE_BUSINESS_AI && !g.count &&
+        !atomic_load(&hub.playback_block);
+    pthread_mutex_unlock(&g.queue_lock);
+    return drained;
+}
+
 static int playback_queue_ready(void) {
     if (atomic_load(&g.business) != DEVICE_BUSINESS_AI) return g.count != 0;
     uint32_t now = (uint32_t)now_ms();
@@ -2255,7 +2266,7 @@ int rv1106_media_install(DeviceAdapterV1 *adapter) {
     if(privacy_result && privacy_result!=-EALREADY)return privacy_result;
     adapter->media_source = (DeviceMediaSourceOps){&g, source_open, has_video, next_audio, next_video, source_close};
     adapter->media_sink = (DeviceMediaSinkOps){&g, sink_enabled, sink_submit, sink_flush};
-    int round_result=device_media_set_ai_round_handler(playback_ai_round);
+    int round_result=device_media_set_ai_playback_handlers(playback_ai_round, playback_ai_drained);
     if(round_result)return round_result;
     int prepare_result=device_resource_set_call_audio_preparer(prepare_call_audio);
     if(prepare_result)return prepare_result;

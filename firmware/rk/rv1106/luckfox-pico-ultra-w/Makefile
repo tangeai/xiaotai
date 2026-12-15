@@ -18,7 +18,9 @@ KWS_RUNTIME ?= $(CURDIR)/.deps/kws-runtime
 VIDEO_RGA ?= 0
 RGA_DIR ?= $(SDK_ROOT)/media/rga/out
 APP_VERSION ?= xiaotai-rv1106-dev
+PRODUCT := ../../../../product
 CORE := vendor/device-core/src
+CPPFLAGS += -I$(PRODUCT)/include
 CPPFLAGS += -D_GNU_SOURCE -I../../../../platforms/common/include -Iinclude -I$(CORE) -I$(TIRTC)/include -I$(DEPS)/include -I$(SYSROOT)/usr/include -I$(MEDIA)/include
 CPPFLAGS += $(addprefix -I,$(shell find $(MEDIA)/include/rkaiq -type d))
 CPPFLAGS += -DDEVICE_SIM_CHIP_MODEL=\"RV1106\" -DDEVICE_SIM_BOARD_MODEL=\"Luckfox-Pico-Ultra-W\" -DDEVICE_SIM_FIRMWARE_VERSION=\"$(APP_VERSION)\"
@@ -48,6 +50,7 @@ SOURCES += $(wildcard src/ui/*.c) $(shell find vendor/lvgl/src -name '*.c')
 DISPLAY_OBJECT := $(BUILD)/platform/display_fbdev.o
 endif
 OBJECTS := $(patsubst %.c,$(BUILD)/%.o,$(SOURCES)) $(DISPLAY_OBJECT)
+OBJECTS += $(BUILD)/product/xiaotai_ai_protocol.o
 APP_LINKER := $(CC)
 APP_LINK_FLAGS = $(CFLAGS) $(LDFLAGS)
 ifeq ($(KWS),1)
@@ -71,6 +74,10 @@ $(BUILD)/.build-options: FORCE
 	@mkdir -p $(dir $@)
 	@set -e; tmp="$@.$$$$"; printf '%s\n' "$$RV_BUILD_OPTIONS" > "$$tmp"; \
 	  if cmp -s "$$tmp" "$@"; then rm -f "$$tmp"; else mv -f "$$tmp" "$@"; fi
+
+$(BUILD)/product/%.o: $(PRODUCT)/src/%.c Makefile $(BUILD)/.build-options
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) -I$(SYSROOT)/usr/include/cjson $(CFLAGS) -MMD -MP -c $< -o $@
 
 $(BUILD)/tirtc-supervisor: src/app_supervisor.c Makefile $(BUILD)/.build-options
 	@mkdir -p $(dir $@)

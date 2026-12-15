@@ -263,7 +263,9 @@ int device_media_sink_submit(DeviceBusiness business, int video,
                              const void *data, size_t length);
 int device_media_sink_submit_frame(const DeviceDownlinkFrame *frame);
 typedef void (*DeviceAiRoundHandler)(uint64_t generation, int ended);
-int device_media_set_ai_round_handler(DeviceAiRoundHandler handler);
+typedef int (*DeviceAiDrainedHandler)(uint64_t generation);
+int device_media_set_ai_playback_handlers(DeviceAiRoundHandler handler, DeviceAiDrainedHandler drained);
+int device_media_ai_drained(uint64_t generation);
 void device_media_ai_round(uint64_t generation, int ended);
 int device_media_sink_is_enabled(DeviceBusiness business, int video);
 void device_media_sink_flush(DeviceBusiness business, uint64_t generation);

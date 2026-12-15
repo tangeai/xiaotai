@@ -31,6 +31,7 @@
 #include "sdk_callback_guard.h"
 #include "tirtc_runtime.h"
 #include "stream_media_timeline.h"
+#include "xiaotai_ai_protocol.h"
 
 extern volatile sig_atomic_t g_stop;
 
@@ -172,6 +173,9 @@ static int _ai_http_get(const char *url, const char *bearer,
 /* ── AI state ────────────────────────────────────────────────────────────── */
 
 #define AI_CONNECT_TIMEOUT_MS        10000
+#define AI_END_ARRIVAL_MS             1500
+#define AI_END_TIMEOUT_MS             5000
+#define AI_CLOSED_TIMEOUT_MS          3000
 #define AI_START_RESPONSE_TIMEOUT_MS 10000
 #define AI_HEARTBEAT_INTERVAL_MS     30000
 #define AI_START_AUDIO_PACKETS       256u
@@ -203,6 +207,9 @@ struct AiState {
     int             active;
     tirtc_conn_t    hconn;
     uint64_t        connect_generation;
+    uint64_t        media_generation;
+    xiaotai_ai_end_drain_t end_drain;
+    int             end_notified;
     tirtc_conn_t    terminal_hconn;
     uint64_t        terminal_generation;
     int             terminal_pending; /* 1 error/close owner, 2 SDK already closed */
@@ -405,7 +412,7 @@ static int _ai_start_audio_check_locked(AiState *as) {
 static int _ai_start_audio_drain_locked(AiState *as) {
     unsigned char wrapped_packet[AI_START_AUDIO_BYTES];
     int result=_ai_start_audio_check_locked(as);
-    if(result || as->terminal_pending || !as->active || as->rx_blocked || as->session_state!=SESS_IN_CALL ||
+    if(result || !as->active || as->rx_blocked || as->session_state!=SESS_IN_CALL ||
        !as->startup_audio_gate) {
         return result;
     }
@@ -474,15 +481,36 @@ static void _ai_schedule_terminal(const AiDisconnectEvent *event) {
                              event,sizeof(*event))!=0)
         LOG_W("AI cleanup queue full; control loop retains the close request");
 }
-static void _ai_queue_terminal(tirtc_conn_t hconn,int mode) {
+/* as->lock held. No waits, SDK operations or board callbacks here.
+ * A second terminal event must never restart an accepted drain window. */
+static void _ai_begin_end_locked(AiState *as,int transport_closed) {
+    if(as->end_drain.accepted)return;
+    as->push_running=as->push_needed=as->video_running=0;
+    as->heartbeat_deadline_ms=0;
+    as->tool_state=as->command_count=as->command_overflow=0;
+    xiaotai_ai_end_drain_begin(&as->end_drain,(uint32_t)as->connect_generation,
+        (uint32_t)now_ms(),transport_closed?0:AI_END_ARRIVAL_MS,
+        transport_closed?AI_CLOSED_TIMEOUT_MS:AI_END_TIMEOUT_MS);
+}
+
+static void _ai_queue_terminal(tirtc_conn_t hconn,int mode,int remote_close) {
     AiState *as=_active_ai();
     if(!as || !hconn) return;
     pthread_mutex_lock(&as->lock);
     int owned=as->hconn==hconn && as->session_state!=SESS_IDLE &&
         as->session_state!=SESS_DISCONNECTING;
     AiDisconnectEvent event={as,hconn,as->connect_generation,mode};
+    /* Preserve normal completion when an error races an accepted end.
+     * A failed handshake or unexpected transport error still tears down now. */
+    uint32_t generation=(uint32_t)as->connect_generation;
+    int drain=owned && as->session_state==SESS_IN_CALL &&
+        (xiaotai_ai_end_drain_accepts_remote_close(&as->end_drain,generation) ||
+         (remote_close && !as->terminal_pending &&
+          xiaotai_ai_remote_close_is_normal(&as->end_drain,generation,as->active)));
     if(owned) {
-        as->push_running=0; as->rx_blocked=1;
+        if(drain)_ai_begin_end_locked(as,1);
+        else as->rx_blocked=1;
+        as->push_running=0;
         as->heartbeat_deadline_ms=0;
         as->terminal_hconn=hconn; as->terminal_generation=event.generation;
         /* Once SDK completion has been observed, an earlier error must never
@@ -491,21 +519,21 @@ static void _ai_queue_terminal(tirtc_conn_t hconn,int mode) {
         event.mode=as->terminal_pending;
     }
     pthread_mutex_unlock(&as->lock);
-    if(!owned) return;
+    if(!owned || drain) return;
     _ai_schedule_terminal(&event);
 }
 
 static void _a_on_conn_error(tirtc_conn_t hconn, int error) {
     sdk_callback_enter(&s_ai_callback_guard);
     LOG_E("on_conn_error: %s", TiRtcGetErrorStr(error));
-    _ai_queue_terminal(hconn,1);
+    _ai_queue_terminal(hconn,1,error==0 || error==TIRTC_E_CONN_REMOTECLOSE);
     sdk_callback_leave(&s_ai_callback_guard);
 }
 
 static void _a_on_disconnected(tirtc_conn_t hconn) {
     sdk_callback_enter(&s_ai_callback_guard);
     LOG_D("on_disconnected");
-    _ai_queue_terminal(hconn,2);
+    _ai_queue_terminal(hconn,2,1);
     sdk_callback_leave(&s_ai_callback_guard);
 }
 
@@ -515,6 +543,7 @@ static void _a_on_audio(tirtc_conn_t hconn, const TIRTCFRAMEINFO *fi, void *data
     if (as && fi && data && fi->length && fi->length <= AI_START_AUDIO_BYTES) {
         pthread_mutex_lock(&as->lock);
         int matched=!g_stop && as->hconn==hconn && !as->terminal_pending &&
+           as->media_generation==device_adapter_session_generation(DEVICE_BUSINESS_AI) &&
            as->session_state!=SESS_IDLE && as->session_state!=SESS_DISCONNECTING &&
            fi->stream_id==STREAM_ID_AI &&
            fi->media==as->down_audio_format->media && fi->flags==as->down_audio_format->flags;
@@ -558,7 +587,7 @@ static void _a_on_command(tirtc_conn_t hconn, uint32_t cmdw,
     AiState *as = _active_ai();
     if (as && cmdw == CMD_AI && data && len) {
         pthread_mutex_lock(&as->lock);
-        if (as->hconn == hconn && as->session_state != SESS_IDLE) {
+        if (as->hconn == hconn && as->session_state != SESS_IDLE && !as->end_drain.accepted) {
             if (len > SDK_CALLBACK_COPY_CAPACITY || as->command_count == 8 ||
                 as->received_order == UINT64_MAX)
                 as->command_overflow = 1;
@@ -743,7 +772,7 @@ static int _ai_flush(AiState *as, uint64_t received_order) {
 int ai_interrupt_session(AiState *as) {
     if (!as) return -1;
     pthread_mutex_lock(&as->lock);
-    tirtc_conn_t h=as->active?as->hconn:NULL;
+    tirtc_conn_t h=as->active && !as->end_drain.accepted?as->hconn:NULL;
     char sid[128]; STR_COPY(sid,as->session_id);
     pthread_mutex_unlock(&as->lock);
     if (!h) return -1;
@@ -785,7 +814,7 @@ int ai_complete_call_request(AiState *as, const AiCallRequest *req,
 int ai_call_request_is_current(AiState *as, const AiCallRequest *request) {
     if(!as || !request) return 0;
     pthread_mutex_lock(&as->lock);
-    int current=as->active && as->connect_generation==request->generation;
+    int current=as->active && !as->end_drain.accepted && as->connect_generation==request->generation;
     pthread_mutex_unlock(&as->lock);
     return current;
 }
@@ -829,7 +858,8 @@ static void _ai_handle_message(AiState *as, tirtc_conn_t hconn, const char *json
     const cJSON *params=cJSON_GetObjectItemCaseSensitive(msg,"params");
     const cJSON *sid=cJSON_GetObjectItemCaseSensitive(params,"session_id");
     pthread_mutex_lock(&as->lock);
-    int valid=as->active && as->hconn==hconn &&
+    int valid=as->active && as->hconn==hconn && !as->end_drain.accepted &&
+        as->media_generation==media_generation &&
         (!sid || (cJSON_IsString(sid) && !strcmp(sid->valuestring,as->session_id)));
     pthread_mutex_unlock(&as->lock);
     if(!valid) {
@@ -876,7 +906,10 @@ static void _ai_handle_message(AiState *as, tirtc_conn_t hconn, const char *json
         }
         pthread_mutex_unlock(&as->lock);
     } else if(!strcmp(m,"end_session")) {
-        ai_stop_session(as);
+        pthread_mutex_lock(&as->lock);
+        if(as->active && as->hconn==hconn && as->media_generation==media_generation)
+            _ai_begin_end_locked(as,0);
+        pthread_mutex_unlock(&as->lock);
     } else if(!strcmp(m,"device_action")) {
         AiCallRequest request;
         const char *error=device_protocol_call_request(msg,&request);
@@ -1020,7 +1053,7 @@ static void *_ai_push_thread(void *arg) {
         } else if (rc == TIRTC_E_INVALID_HANDLE) {
             /* The SDK no longer owns this handle. Preserve a terminal owner
              * for the control loop; never spin forever or Disconnect it again. */
-            _ai_queue_terminal(hconn,2);
+            _ai_queue_terminal(hconn,2,0);
             break;
         }
         pts_ms += packet.duration_ms;
@@ -1136,7 +1169,7 @@ int ai_set_video_enabled(AiState *as,int enabled) {
     pthread_mutex_lock(&as->lock);
     uint64_t media_generation=device_adapter_session_generation(DEVICE_BUSINESS_AI);
     if(!as->active || as->session_state!=SESS_IN_CALL || !as->hconn ||
-       as->terminal_pending || !media_generation) {
+       as->terminal_pending || as->end_drain.accepted || !media_generation) {
         pthread_mutex_unlock(&as->lock);pthread_mutex_unlock(&as->close_lock);return -ENOTCONN;
     }
     if(enabled && as->video_running) {
@@ -1151,7 +1184,8 @@ int ai_set_video_enabled(AiState *as,int enabled) {
     pthread_mutex_lock(&as->lock);
     int rc=0;
     if(enabled && (!as->active || as->session_state!=SESS_IN_CALL || !as->hconn ||
-       as->terminal_pending || device_adapter_session_generation(DEVICE_BUSINESS_AI)!=media_generation)) {
+       as->terminal_pending || as->end_drain.accepted ||
+       device_adapter_session_generation(DEVICE_BUSINESS_AI)!=media_generation)) {
         pthread_mutex_unlock(&as->lock);pthread_mutex_unlock(&as->close_lock);return -ENOTCONN;
     }
     if(enabled) {
@@ -1292,6 +1326,7 @@ int ai_start_session(AiState *as, const char *peer_id, const char *token,
     as->command_head = as->command_count = 0;
     as->received_order = as->rx_reopen_after = 0;
     as->received_audio_pts=0;
+    as->media_generation=device_adapter_session_generation(DEVICE_BUSINESS_AI);
     as->session_started_ms = now_ms();
     as->command_overflow = as->tool_state = 0;
     as->producer_failed = 0;
@@ -1342,7 +1377,7 @@ int ai_start_session(AiState *as, const char *peer_id, const char *token,
     return 0;
 }
 
-/* mode 0: local hangup/end_session; 1: connection error; 2: SDK already
+/* mode 0: local hangup; 1: disconnect without sending; 2: SDK already
  * completed Disconnect. A generation-bearing deferred request never acquires
  * a new connection merely because the allocator reused its old pointer. */
 static int _ai_stop_owned(AiState *as,tirtc_conn_t expected_hconn,
@@ -1365,6 +1400,9 @@ static int _ai_stop_owned(AiState *as,tirtc_conn_t expected_hconn,
         if(as->terminal_pending==2) close_mode=2;
         else if(!close_mode && as->terminal_pending==1) close_mode=1;
     }
+    uint64_t media_generation=as->media_generation;
+    xiaotai_ai_end_drain_cancel(&as->end_drain);
+    as->end_notified=0;
     ++as->connect_generation;
     as->hconn=NULL;
     as->terminal_hconn=NULL; as->terminal_pending=0; as->terminal_generation=0;
@@ -1388,8 +1426,7 @@ static int _ai_stop_owned(AiState *as,tirtc_conn_t expected_hconn,
     ai_session_end_cb callback=had_session?as->on_session_end:NULL;
     void *callback_user=as->on_session_end_user;
     pthread_mutex_unlock(&as->lock);
-    device_media_sink_flush(DEVICE_BUSINESS_AI,
-        device_adapter_session_generation(DEVICE_BUSINESS_AI));
+    if(had_session)device_media_sink_flush(DEVICE_BUSINESS_AI,media_generation);
     /* A producer can have cached h before the close was claimed. No SDK
      * Disconnect is submitted until that producer has returned. */
     if(join_push && !pthread_equal(pthread_self(),push_thread))
@@ -1436,10 +1473,36 @@ int ai_is_active(const AiState *as) {
     return active;
 }
 
+/* Serialize the final empty check with _a_on_audio. Claim the RX boundary
+ * before unlocking, then close only this handle and its full 64-bit generation. */
+static int _ai_poll_end(AiState *as) {
+    pthread_mutex_lock(&as->lock);
+    if(!as->end_drain.pending) {
+        pthread_mutex_unlock(&as->lock);
+        return 0;
+    }
+    uint64_t generation=as->connect_generation;
+    tirtc_conn_t h=as->hconn;
+    uint64_t media_generation=as->media_generation;
+    if(!as->end_notified) {
+        as->end_notified=1;
+        device_media_ai_round(media_generation,1);
+        if(as->video_media_generation)device_observe_ai_vision(media_generation,0,"");
+    }
+    int drained=!as->startup_audio_count && device_media_ai_drained(media_generation);
+    int done=xiaotai_ai_end_drain_step(&as->end_drain,(uint32_t)generation,
+        (uint32_t)now_ms(),drained)==XIAOTAI_AI_END_DRAIN_DISCONNECT;
+    if(done)as->rx_blocked=1;
+    pthread_mutex_unlock(&as->lock);
+    if(done)(void)_ai_stop_owned(as,h,generation,1);
+    return 1;
+}
+
 void ai_poll(AiState *as) {
     if (!as) return;
     pthread_mutex_lock(&as->lock);
-    AiDisconnectEvent terminal={as,as->terminal_hconn,as->terminal_generation,as->terminal_pending};
+    AiDisconnectEvent terminal={as,as->terminal_hconn,as->terminal_generation,
+        as->end_drain.accepted ? 0 : as->terminal_pending};
     pthread_mutex_unlock(&as->lock);
     if(terminal.mode) {
         (void)_ai_stop_owned(as,terminal.hconn,terminal.generation,terminal.mode);
@@ -1480,8 +1543,9 @@ void ai_poll(AiState *as) {
         LOG_W("AI startup audio prefix could not be delivered safely; ending session");
         ai_stop_session(as);return;
     }
+    if(_ai_poll_end(as))return;
     pthread_mutex_lock(&as->lock);
-    int producer_failed=as->producer_failed && as->active;
+    int producer_failed=as->producer_failed && as->active && !as->end_drain.accepted;
     int64_t now = now_ms();
     int connect_expired =
         as->session_state == SESS_CONNECTING && !as->hconn &&
