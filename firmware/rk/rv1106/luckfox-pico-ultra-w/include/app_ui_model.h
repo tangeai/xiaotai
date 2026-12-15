@@ -83,6 +83,9 @@ typedef struct {
 /* Ordinary UI actions use snapshots and nonblocking commands, never SDK calls. */
 void app_ui_snapshot(AppUiSnapshot *out);
 int app_ui_submit(const AppUiRequest *request);
+/* -ENOENT means a confirmed empty WeChat list. -ENODATA requests a
+ * refresh without retaining any intent to dial on a later response. */
+int app_model_quick_wechat(uint64_t owner_epoch);
 /* Nonblocking page intent. Leaving pauses room media, not cloud membership. */
 void app_model_set_room_page_visible(int visible);
 /* Dedicated monitoring preference confirmation: success means the choice is

@@ -43,7 +43,7 @@
 
 typedef enum { HOME, CONTACTS, CONTACT, WIFI, WIFI_EDIT, BIND, CALL,
                ROOM, ROOM_FORM, SETTINGS, ALGORITHMS, CLOCK, MENU, EXPRESSIONS, STATUS,
-               SOUND_MONITOR, VIDEO_MONITOR, VIDEO_ALARM, PAGE_COUNT } Page;
+               SOUND_MONITOR, VIDEO_MONITOR, VIDEO_ALARM, WECHAT_GUIDE, PAGE_COUNT } Page;
 typedef struct {
     AppUiSnapshot app;
     AppNetworkSnapshot net;
@@ -57,7 +57,7 @@ typedef struct {
     uint64_t shown_contact_epoch;
     size_t shown_ap_count;
     Page page, return_page;
-    bool wechat_only, manual_ssid, room_create, room_switch, ptt;
+    bool manual_ssid, room_create, room_switch, ptt;
     bool contacts_dirty, aps_dirty, room_dirty;
     uint64_t last_snapshot, last_ptt, notice_until;
     int last_second, brightness_requested, call_layout_state;
@@ -297,7 +297,7 @@ static void navigate_cb(lv_event_t *e)
     render(page);
 }
 static void back_cb(lv_event_t *e)
-{ (void)e; render(u.page==VIDEO_ALARM?VIDEO_MONITOR:u.page==SOUND_MONITOR?u.recognition_return:u.page==WIFI_EDIT?WIFI:u.page==CONTACT?CONTACTS:u.page==ROOM_FORM?ROOM:(u.page==MENU || (u.page==CONTACTS && u.wechat_only))?HOME:MENU); }
+{ (void)e; render(u.page==VIDEO_ALARM?VIDEO_MONITOR:u.page==SOUND_MONITOR?u.recognition_return:u.page==WIFI_EDIT?WIFI:u.page==CONTACT?CONTACTS:u.page==ROOM_FORM?ROOM:(u.page==MENU || u.page==WECHAT_GUIDE)?HOME:MENU); }
 static void ai_vision_cb(lv_event_t *e)
 {
     (void)e;
@@ -467,8 +467,52 @@ static void ai_cb(lv_event_t *e)
 static void end_cb(lv_event_t *e) { (void)e; submit(APP_UI_ACT_HANGUP,0,0,0,NULL,NULL); }
 static void home_contacts_cb(lv_event_t *e)
 {
-    u.wechat_only = (intptr_t)lv_event_get_user_data(e) != 0;
+    (void)e;
     render(CONTACTS); submit(APP_UI_ACT_CONTACTS_REFRESH,0,0,0,NULL,NULL);
+}
+static void quick_wechat_cb(lv_event_t *e)
+{
+    (void)e;
+    int result=app_model_quick_wechat(u.app.contact_owner_epoch);
+    if(result==-ENOENT){
+        if(u.page!=WECHAT_GUIDE){
+            u.shown_contact_epoch=u.app.contact_owner_epoch;
+            u.contacts_dirty=false;
+            render(WECHAT_GUIDE);
+        }
+        return;
+    }
+    if(u.page==WECHAT_GUIDE)render(HOME);
+    notify(!result?"呼叫请求已提交":result==-ENODATA?"正在同步微信联系人，请稍后重试":
+           result==-EBUSY?"设备忙，请稍后重试":"操作未受理，请检查连接状态");
+}
+static void resume_wechat_guide(void)
+{
+    if(u.page!=WECHAT_GUIDE)return;
+    if(!u.app.bound || !u.app.online || u.app.session!=APP_UI_IDLE ||
+       u.app.contact_owner_epoch!=u.shown_contact_epoch){render(HOME);return;}
+    if(!u.contacts_dirty)return;
+    u.contacts_dirty=false;
+    quick_wechat_cb(NULL);
+}
+
+/* Embed the exact shared mini-program asset, with no filesystem dependency. */
+__asm__(".pushsection .rodata.wechat_qr,\"a\"\n.balign 4\n"
+        "wechat_qr_start:\n.incbin \"../../../../product/assets/qr/wx_xiaotai.png\"\n"
+        "wechat_qr_end:\n.popsection\n");
+extern const uint8_t wechat_qr_start[], wechat_qr_end[];
+static void render_wechat_guide(void)
+{
+    static lv_img_dsc_t qr;
+    qr.data=wechat_qr_start;
+    qr.data_size=(uint32_t)((uintptr_t)wechat_qr_end-(uintptr_t)wechat_qr_start);
+    header("微信授权",true);
+    centered(label(u.screen,"请用微信扫码添加联系人",24,100,672,42,&ui_font_28,TEXT));
+    lv_obj_t *image=lv_img_create(u.screen);
+    lv_img_set_src(image,&qr);
+    lv_obj_set_pos(image,160,150);
+    centered(label(u.screen,"授权成功后将自动呼叫，返回可取消",24,565,672,40,&ui_font_24,MUTED));
+    button(u.screen,"选择联系人",120,620,480,70,BUTTON,home_contacts_cb,0);
 }
 static bool is_home_page(Page page){return page==HOME || page==CLOCK;}
 static void queue_home_swipe(lv_dir_t direction)
@@ -503,7 +547,7 @@ static void home_shortcuts(void)
     u.home_monitor=icon_button(u.screen,5,610,428,84,84,SURFACE,navigate_cb,SOUND_MONITOR);
     lv_obj_t *ai=label(u.home_monitor,"AI",16,51,52,28,&ui_font_24,ACCENT);centered(ai);lv_obj_clear_flag(ai,LV_OBJ_FLAG_CLICKABLE);
     u.recognition_icon_key=-1;
-    icon_button(u.screen,2,610,528,84,84,0x1DBD68,home_contacts_cb,1);
+    icon_button(u.screen,2,610,528,84,84,0x1DBD68,quick_wechat_cb,0);
     icon_button(u.screen,3,614,628,76,70,SURFACE,navigate_cb,MENU);
     home_pager();
 }
@@ -642,14 +686,14 @@ static void render_contacts(void)
     u.shown_contact_epoch=u.app.contact_owner_epoch;
     memcpy(u.shown_contacts,u.app.contacts,sizeof(u.shown_contacts));
     u.shown_contact_count=u.app.contact_count;u.contacts_dirty=false;
-    header(u.wechat_only?"微信对讲":"通讯录",true);
+    header("通讯录",true);
     label(u.screen,u.app.contacts_loading?"正在同步联系人…":"选择联系人发起通话",24,111,470,38,&ui_font_24,MUTED);
     button(u.screen,"刷新",562,105,134,54,BUTTON,contacts_refresh_cb,0);
     u.body=panel(u.screen,24,177,672,480,BG);
     lv_obj_add_flag(u.body,LV_OBJ_FLAG_SCROLLABLE);lv_obj_set_scroll_dir(u.body,LV_DIR_VER);
     int row=0;
     for(int i=0;i<u.app.contact_count && i<APP_UI_CONTACTS_MAX;i++){
-        const AppUiContact *c=&u.app.contacts[i]; if(u.wechat_only && !c->wechat)continue;
+        const AppUiContact *c=&u.app.contacts[i];
         lv_obj_t *b=button(u.body,"",0,row*102,664,90,SURFACE,select_contact_cb,i);
         lv_obj_t *avatar=panel(b,16,17,56,56,c->wechat?0x1DBD68:0x174861);
         lv_obj_clear_flag(avatar,LV_OBJ_FLAG_CLICKABLE);
@@ -2123,6 +2167,7 @@ static void render(Page page)
     case ROOM_FORM:render_room_form();break;case SETTINGS:render_settings();break;case ALGORITHMS:render_algorithms();break;
     case SOUND_MONITOR:render_sound_monitor();break;case VIDEO_MONITOR:render_video_monitor();break;
     case VIDEO_ALARM:render_vision_alarm();break;
+    case WECHAT_GUIDE:render_wechat_guide();break;
     default:break;}
     lv_scr_load(u.screen);
     if(previous_screen)lv_obj_del(previous_screen);
@@ -2358,6 +2403,7 @@ static void update_snapshot(void)
         if(memcmp(&u.selected,current,sizeof(*current))){u.selected=*current;render(CONTACT);return;}
     }
     if(pointer_busy())return;
+    if(u.page==WECHAT_GUIDE){resume_wechat_guide();return;}
     if(u.page==WIFI && u.aps_dirty && !u.wifi_forget_sheet){
         lv_coord_t y=lv_obj_get_scroll_y(u.body);
         bool has_notice=!lv_obj_has_flag(u.toast,LV_OBJ_FLAG_HIDDEN) && u.notice_until>ui_platform_millis();

@@ -48,9 +48,10 @@ RK_PLATFORM := ../../../../platforms/rk
 CPPFLAGS += -DAPP_WITH_UI=1 -DLV_CONF_INCLUDE_SIMPLE -Iconfig/lvgl -Ivendor/lvgl -I$(RK_PLATFORM)/include
 SOURCES += $(wildcard src/ui/*.c) $(shell find vendor/lvgl/src -name '*.c')
 DISPLAY_OBJECT := $(BUILD)/platform/display_fbdev.o
+$(BUILD)/src/ui/app_ui.o: $(PRODUCT)/assets/qr/wx_xiaotai.png
 endif
 OBJECTS := $(patsubst %.c,$(BUILD)/%.o,$(SOURCES)) $(DISPLAY_OBJECT)
-OBJECTS += $(BUILD)/product/xiaotai_ai_protocol.o
+OBJECTS += $(BUILD)/product/xiaotai_ai_protocol.o $(BUILD)/product/xiaotai_contacts.o
 APP_LINKER := $(CC)
 APP_LINK_FLAGS = $(CFLAGS) $(LDFLAGS)
 ifeq ($(KWS),1)
@@ -63,6 +64,7 @@ APP_LINKER := $(CXX)
 APP_LINK_FLAGS = $(CXXFLAGS) $(LDFLAGS) -static-libstdc++ -static-libgcc
 endif
 
+.DEFAULT_GOAL := all
 .DELETE_ON_ERROR:
 .PHONY: all clean FORCE
 all: $(BUILD)/luckfox-tirtc $(BUILD)/tirtcctl $(BUILD)/tirtc-supervisor

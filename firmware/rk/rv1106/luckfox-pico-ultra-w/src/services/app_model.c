@@ -6,6 +6,7 @@
 #define _GNU_SOURCE
 #endif
 #include "app_model.h"
+#include "xiaotai_contacts.h"
 #include "app_identity.h"
 #include "app_control.h"
 #include "app_network.h"
@@ -76,7 +77,8 @@ static struct {
     unsigned mute_head, mute_count, mute_rejected;
     uint64_t binding_epoch;
     char binding_device[64];
-    int contacts_blocked;
+    int contacts_blocked, wechat_checked;
+    uint64_t quick_after;
     atomic_bool binding_invalid, monitor_binding_reset;
     int started, observer_installed, dirfd, settings_dirty, expression_dirty, applied_volume;
     int room_page_visible, room_visibility_dirty, room_entry_pending;
@@ -345,6 +347,7 @@ static void revoke_contacts_locked(void) {
     }
     if(model.contacts_blocked)return;
     model.contacts_blocked=1;
+    model.wechat_checked=0;
     ++model.state.contact_owner_epoch;
     memset(model.state.contacts,0,sizeof(model.state.contacts));
     model.state.contact_count=model.state.contacts_loading=0;
@@ -372,6 +375,7 @@ static void observed_contacts(int wechat, const DeviceObservedContact *items, si
     }
     memset(model.state.contacts+n,0,(APP_UI_CONTACTS_MAX-(size_t)n)*sizeof(model.state.contacts[0]));
     model.state.contact_count=n; model.state.contacts_loading=0;
+    if (wechat) model.wechat_checked=1;
     if (wechat && model.vision_alarm.armed) {
         const AppUiContact *contact=vision_contact_locked(model.vision_contact_id);
         if (contact) copy(model.vision_contact_name,sizeof(model.vision_contact_name),contact->name);
@@ -641,6 +645,7 @@ void app_model_runtime_reset(void) {
     model.room_visibility_dirty=1;++model.room_visibility_serial;
     model.state.ai_vision_enabled=0;
     model.state.peer[0]=0; memset(&model.state.action_scope,0,sizeof(model.state.action_scope)); caption_reset_locked();
+    model.wechat_checked=0;
     model.state.contacts_loading=0; ++model.state.revision;
     pthread_mutex_unlock(&model.lock);
     app_recognition_speech_business(0);
@@ -679,6 +684,54 @@ static int queue_mute(const AppUiRequest *r) {
     }
     pthread_mutex_unlock(&model.lock);return result;
 }
+/* The two observed channels preserve platform order within each channel.
+ * Walk bounded product snapshots so 24 device entries cannot hide WeChat. */
+static int first_wechat_locked(DeviceProductAction *action) {
+    const AppUiSnapshot *s=&model.state;
+    for (size_t pos=0; pos<(size_t)s->contact_count;) {
+        xiaotai_contacts_t batch={0};
+        while (pos<(size_t)s->contact_count && batch.count<XIAOTAI_CONTACTS_MAX) {
+            const AppUiContact *item=&s->contacts[pos++];
+            xiaotai_contact_t *out=&batch.entries[batch.count++];
+            out->type=item->wechat?XIAOTAI_CONTACT_VOIP:XIAOTAI_CONTACT_DEVICE;
+            size_t n=strlen(item->id);
+            if (n<sizeof(out->id)) memcpy(out->id,item->id,n+1);
+        }
+        xiaotai_contact_t first;
+        if (xiaotai_contacts_first_of_type(&batch,XIAOTAI_CONTACT_VOIP,&first)==XIAOTAI_CONTACT_MATCH_OK) {
+            if (!first.id[0]) return -EINVAL; /* Never truncate or fall back to an index. */
+            action->type=DEVICE_ACTION_DIAL_WX_INDEX;
+            strcpy(action->target,first.id);
+            /* The runtime rechecks the ID and chooses video when configured. */
+            return 0;
+        }
+    }
+    return -ENOENT;
+}
+
+int app_model_quick_wechat(uint64_t owner_epoch) {
+    DeviceProductAction action={0};
+    pthread_mutex_lock(&model.lock);
+    uint64_t now=model_monotonic_ms();
+    int result;
+    if (!model.state.online || !model.state.bound) result=-ENETDOWN;
+    else if (model.contacts_blocked || owner_epoch!=model.state.contact_owner_epoch) result=-ESTALE;
+    else if (model.state.session!=APP_UI_IDLE || now<model.quick_after) result=-EBUSY;
+    else if (!model.wechat_checked) {
+        /* A failed initial fetch is not evidence of an empty address book. */
+        action.type=DEVICE_ACTION_RAW_COMMAND;
+        strcpy(action.raw_command,"wxcontacts");
+        result=app_control_submit(&action);
+        if (!result) result=-ENODATA;
+    } else {
+        result=first_wechat_locked(&action);
+        if (!result) result=app_control_submit(&action);
+    }
+    if (!result || result==-ENODATA) model.quick_after=now+1500;
+    pthread_mutex_unlock(&model.lock);
+    return result;
+}
+
 int app_ui_submit(const AppUiRequest *r) {
     if (!r || !memchr(r->text,0,sizeof(r->text)) || !memchr(r->secret,0,sizeof(r->secret)) ||
         !memchr(r->expected_room_code,0,sizeof(r->expected_room_code))) return -EINVAL;
@@ -1351,6 +1404,7 @@ static void observed_runtime_authenticated(const DeviceObservedRuntime *runtime)
     }
     if(!model.binding_epoch)model.binding_epoch=1;
     model.contacts_blocked=0;
+    model.wechat_checked=0;
     ++model.state.revision;
     model.room_visibility_dirty=1;++model.room_visibility_serial;
     uint64_t epoch=model.binding_epoch;

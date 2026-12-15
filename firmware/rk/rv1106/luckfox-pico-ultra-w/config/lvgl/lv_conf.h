@@ -25,6 +25,7 @@
 #define LV_FONT_DEFAULT &lv_font_montserrat_24
 #define LV_USE_BTN 1
 #define LV_USE_LABEL 1
+#define LV_USE_PNG 1
 #define LV_USE_SLIDER 1
 #define LV_USE_DROPDOWN 1
 #define LV_USE_TEXTAREA 1
