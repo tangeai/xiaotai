@@ -19,6 +19,7 @@ typedef struct VoipState VoipState;
 
 VoipState *voip_create(const char *voip_server, const char *device_id,
                        const char *mqtt_token, const char *voip_audio);
+void voip_stop_reject_worker(VoipState *vs);
 void voip_destroy(VoipState *vs);
 void voip_set_auth_list(VoipState *vs, cJSON *auth_list);
 typedef void (*voip_session_end_cb)(void *user);

@@ -323,6 +323,20 @@ int voip_configure_media(VoipState *vs, const char *audio_path,
     return 0;
 }
 
+/* The MQTT producer has stopped. Finish sending pending rejections before
+ * the control thread tears down TiRTC. Destruction may call this again. */
+void voip_stop_reject_worker(VoipState *vs) {
+    if (!vs || !vs->reject_thread_started) return;
+    pthread_mutex_lock(&vs->reject_lock);
+    vs->reject_stop = 1;
+    pthread_cond_broadcast(&vs->reject_ready);
+    while (vs->reject_count != 0 || vs->reject_active)
+        pthread_cond_wait(&vs->reject_idle, &vs->reject_lock);
+    pthread_mutex_unlock(&vs->reject_lock);
+    pthread_join(vs->reject_thread, NULL);
+    vs->reject_thread_started = 0;
+}
+
 void voip_destroy(VoipState *vs) {
     if (!vs) return;
     voip_stop_session(vs);
@@ -349,16 +363,7 @@ void voip_destroy(VoipState *vs) {
     pthread_mutex_unlock(&vs->lock);
     if (auth_list) cJSON_Delete(auth_list);
 
-    pthread_mutex_lock(&vs->reject_lock);
-    vs->reject_stop = 1;
-    pthread_cond_broadcast(&vs->reject_ready);
-    while (vs->reject_count != 0 || vs->reject_active)
-        pthread_cond_wait(&vs->reject_idle, &vs->reject_lock);
-    int reject_started = vs->reject_thread_started;
-    pthread_t reject_thread = vs->reject_thread;
-    pthread_mutex_unlock(&vs->reject_lock);
-    if (reject_started && !pthread_equal(pthread_self(), reject_thread))
-        pthread_join(reject_thread, NULL);
+    voip_stop_reject_worker(vs);
 
     pthread_cond_destroy(&vs->reject_idle);
     pthread_cond_destroy(&vs->reject_ready);

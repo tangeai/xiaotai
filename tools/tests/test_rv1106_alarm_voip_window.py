@@ -9,6 +9,62 @@ CORE = ROOT / "firmware/rk/rv1106/luckfox-pico-ultra-w/vendor/device-core/src"
 
 
 class AlarmVoipWindowTest(unittest.TestCase):
+    def test_busy_rejections_drain_before_sdk_stop(self):
+        voip = (CORE / "tirtc_voip.c").read_text(encoding="utf-8")
+        main = (CORE / "main.c").read_text(encoding="utf-8")
+        capacity = re.search(r"^#define VOIP_REJECT_QUEUE_CAPACITY\s+\d+", voip, re.M).group()
+        fields = voip[voip.index("pthread_mutex_t reject_lock;"):voip.index("/* SDK session */")]
+        worker = function(voip, "_voip_reject_worker")
+        push = function(voip, "voip_reject_incoming_payload_async")
+        stop = function(voip, "voip_stop_reject_worker")
+        teardown = main.rsplit("session_arbiter_shutdown(&rt.arbiter);", 1)[1].split("voip_destroy(rt.voip);", 1)[0]
+        run_c(r'''
+#include <assert.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <unistd.h>
+#define LOG_W(...) ((void)0)
+#define STR_COPY(dst,src) snprintf(dst,sizeof(dst),"%s",src)
+typedef int cJSON;
+static const char *json_string_or_empty(const cJSON *p,const char *key) { return "valid"; }
+''' + capacity + "\ntypedef struct {\n" + fields + r'''
+} VoipState;
+static VoipState state = {.reject_lock=PTHREAD_MUTEX_INITIALIZER,.reject_ready=PTHREAD_COND_INITIALIZER,
+                          .reject_idle=PTHREAD_COND_INITIALIZER};
+typedef struct { VoipState *voip; } DeviceRuntime;
+static int dispatched;
+static int voip_reject_session(const char *app, const char *model, const char *token,
+                                const char *room, const char *payload, int reason) {
+    /* Keep the first rejection in flight until the shutdown fence closes. */
+    pthread_mutex_lock(&state.reject_lock);
+    while (!state.reject_stop) pthread_cond_wait(&state.reject_ready, &state.reject_lock);
+    pthread_mutex_unlock(&state.reject_lock);
+    assert(reason == 5 + dispatched++);
+    return 0;
+}
+''' + worker + "\n" + push + "\n" + stop + r'''
+static void tirtc_runtime_stop(void) {
+    assert(!state.reject_thread_started && dispatched == 2);
+    assert(voip_reject_incoming_payload_async(&state,&(cJSON){0},7)<0);
+}
+static void stop_runtime(DeviceRuntime rt) {
+''' + teardown + r'''
+}
+int main(void) {
+    alarm(5);
+    assert(!pthread_create(&state.reject_thread,NULL,_voip_reject_worker,&state));
+    state.reject_thread_started=1;
+    assert(!voip_reject_incoming_payload_async(&state,&(cJSON){0},5));
+    assert(!voip_reject_incoming_payload_async(&state,&(cJSON){0},6));
+    stop_runtime((DeviceRuntime){&state});
+    voip_stop_reject_worker(&state); /* destroy after the normal shutdown */
+    assert(!state.reject_count && dispatched==2);
+    assert(!pthread_cond_destroy(&state.reject_idle));
+    assert(!pthread_cond_destroy(&state.reject_ready));
+    assert(!pthread_mutex_destroy(&state.reject_lock));
+}
+''', cflags=("-pthread",))
+
     def test_alarm_keeps_answer_window_without_extending_regular_calls(self):
         voip = (CORE / "tirtc_voip.c").read_text(encoding="utf-8")
         timeout = re.search(r"^#define VOIP_ACCEPT_TIMEOUT_MS\s+\d+", voip, re.M).group()

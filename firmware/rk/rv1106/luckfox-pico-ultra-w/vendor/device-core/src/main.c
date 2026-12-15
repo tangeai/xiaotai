@@ -1717,6 +1717,7 @@ static int _reference_round(int argc, char *argv[]) {
     LOG_I("正在关闭...");
     room_shutdown(rt.room);
     session_arbiter_shutdown(&rt.arbiter);
+    voip_stop_reject_worker(rt.voip);
     tirtc_runtime_stop();
     voip_destroy(rt.voip);
     ai_destroy(rt.ai);
