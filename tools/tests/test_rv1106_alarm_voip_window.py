@@ -9,6 +9,68 @@ CORE = ROOT / "firmware/rk/rv1106/luckfox-pico-ultra-w/vendor/device-core/src"
 
 
 class AlarmVoipWindowTest(unittest.TestCase):
+    def test_contact_refresh_does_not_restore_stale_authorization(self):
+        voip = (CORE / "tirtc_voip.c").read_text(encoding="utf-8")
+        main = (CORE / "main.c").read_text(encoding="utf-8")
+        manual = function(main, "_handle_command").split('if (strcmp(command,"wxcontacts")==0) {', 1)[1].split("}", 1)[0]
+        run_c(r'''
+#include <assert.h>
+#include <pthread.h>
+#include <unistd.h>
+#define LOG_D(...)
+#define LOG_W(...)
+typedef int cJSON;
+typedef struct {
+    pthread_mutex_t lock;
+    pthread_cond_t callers_refresh_cond;
+    int callers_refresh_requested, callers_refresh_running, callers_refresh_stop;
+    const char *voip_server, *mqtt_token;
+} VoipState;
+typedef struct { VoipState *voip; const char *voip_server, *mqtt_token; } DeviceRuntime;
+static VoipState state={.lock=PTHREAD_MUTEX_INITIALIZER, .callers_refresh_cond=PTHREAD_COND_INITIALIZER};
+static int requested, release, applied;
+static cJSON lists[]={1,2};
+static int voip_refresh_contacts(const char *s,const char *t,cJSON **out) {
+    pthread_mutex_lock(&state.lock);
+    int i=requested++;
+    assert(i<2);
+    pthread_cond_broadcast(&state.callers_refresh_cond);
+    while(!i && !release) pthread_cond_wait(&state.callers_refresh_cond,&state.lock);
+    pthread_mutex_unlock(&state.lock);
+    *out=&lists[i]; return 0;
+}
+static void voip_set_auth_list(VoipState *vs,cJSON *list) {
+    pthread_mutex_lock(&vs->lock); applied=*list; pthread_mutex_unlock(&vs->lock);
+}
+static void cJSON_Delete(cJSON *list) { (void)list; }
+static int voip_list_authorized(VoipState *vs) { return 0; }
+''' + function(voip, "voip_refresh_callers_worker") + function(voip, "voip_on_callers_update") + \
+            function(main, "_mqtt_voip_callers") + r'''
+static void refresh(DeviceRuntime *rt) {
+''' + manual + r'''
+}
+int main(void) {
+    alarm(5);
+    DeviceRuntime rt={.voip=&state};
+    pthread_t tid;
+    assert(!pthread_create(&tid,NULL,voip_refresh_callers_worker,&state));
+    _mqtt_voip_callers(&rt);
+    pthread_mutex_lock(&state.lock);
+    while(!requested) pthread_cond_wait(&state.callers_refresh_cond,&state.lock);
+    pthread_mutex_unlock(&state.lock);
+    refresh(&rt); /* the previously requested response is still in flight */
+    pthread_mutex_lock(&state.lock);
+    release=1;
+    pthread_cond_broadcast(&state.callers_refresh_cond);
+    while(state.callers_refresh_requested || state.callers_refresh_running)
+        pthread_cond_wait(&state.callers_refresh_cond,&state.lock);
+    assert(requested==2 && applied==2);
+    state.callers_refresh_stop=1; pthread_cond_signal(&state.callers_refresh_cond);
+    pthread_mutex_unlock(&state.lock);
+    assert(!pthread_join(tid,NULL));
+}
+''', cflags=("-pthread",))
+
     def test_busy_rejections_drain_before_sdk_stop(self):
         voip = (CORE / "tirtc_voip.c").read_text(encoding="utf-8")
         main = (CORE / "main.c").read_text(encoding="utf-8")

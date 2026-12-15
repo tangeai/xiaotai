@@ -671,10 +671,9 @@ static void _handle_command(DeviceRuntime *rt, const char *line) {
     if (strcmp(command,"interrupt")==0) { (void)ai_interrupt_session(rt->ai); return; }
     if (strcmp(command,"contacts")==0) { (void)call_session_do_list_contacts(rt->call); return; }
     if (strcmp(command,"wxcontacts")==0) {
-        cJSON *contacts=NULL;
-        if(voip_refresh_contacts(rt->voip_server,rt->mqtt_token,&contacts)==0)
-            voip_set_auth_list(rt->voip,contacts);
-        (void)voip_list_authorized(rt->voip); return;
+        /* Serialize with callers_update so that a late GET cannot undo a revocation. */
+        voip_on_callers_update(rt->voip);
+        return;
     }
     if (strcmp(command, "yes") == 0 || strcmp(command, "accept") == 0 ||
         strcmp(command, "a") == 0) {
@@ -1689,6 +1688,15 @@ static int _reference_round(int argc, char *argv[]) {
     handler.on_device_callers_update_ex = _mqtt_callers;
     handler.on_device_callee_answered = _mqtt_callee_answered;
 
+    /* Finish the first publication before either runtime refresh source starts. */
+    DeviceObservedRuntime observed_runtime={.recognition_server=svc.recognition_server,
+        .device_id=did,.mqtt_token=mqtt_token,.ca_file=ca_cert};
+    device_observe_runtime_authenticated(&observed_runtime);
+    /* Publish the initial contact list only after its binding owns the UI. */
+    cJSON *initial_callers = NULL;
+    if (voip_refresh_contacts(svc.voip_server, mqtt_token, &initial_callers) == 0)
+        voip_set_auth_list(rt.voip, initial_callers);
+
     pthread_t cmd_tid;
     if (pthread_create(&cmd_tid, NULL, _runtime_cmd_thread, &rt) != 0) {
         LOG_E("无法创建终端线程");
@@ -1702,13 +1710,6 @@ static int _reference_round(int argc, char *argv[]) {
         pthread_mutex_destroy(&rt.lease_lock);
         return 1;
     }
-    DeviceObservedRuntime observed_runtime={.recognition_server=svc.recognition_server,
-        .device_id=did,.mqtt_token=mqtt_token,.ca_file=ca_cert};
-    device_observe_runtime_authenticated(&observed_runtime);
-    /* Publish the initial contact list only after its binding owns the UI. */
-    cJSON *initial_callers = NULL;
-    if (voip_refresh_contacts(svc.voip_server, mqtt_token, &initial_callers) == 0)
-        voip_set_auth_list(rt.voip, initial_callers);
     int mqtt_result=connect_mqtt_blocking(svc.mqtt_host, svc.mqtt_port, did, mqtt_token,
                           &handler, &rt, &g_stop, svc.mqtt_tls);
 
