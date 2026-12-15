@@ -59,6 +59,19 @@ python3 tools/build.py --board rv1106 --app-version panel-001
 
 修改应用时在本仓库提交产品代码；升级硬件驱动或修改传感器设备树时，在配套幸狐 SDK 完成并重新生成基础镜像；更换 TiRTC 库时，在[功能与操作](features.md)列出的各通话路径重新验证协商、双向媒体和挂断后的页面恢复。
 
-RV1106 实时音频沿用原有的有界队列，队列满时拒收新数据。统一跨板队列行为时，应按[媒体处理约定](../../../../../docs/product/MEDIA_CONTRACT.md#跨板策略一致性)核对待播放数据的取舍、会话隔离和实板回归。
+## 5. 公共产品逻辑和 RK 适配
+
+[构建入口](../Makefile)直接链接仓库中的公共 C 实现。触屏提交操作，应用模型检查绑定与会话，设备运行时持有连接和媒体资源。以下测试均从仓库根目录运行 `bash tools/check.sh` 时执行。
+
+| 行为 | 复用的接口与板端职责 | 主机回归 |
+| --- | --- | --- |
+| 微信快捷呼叫 | [联系人选择](../../../../../product/include/xiaotai_contacts.h)按平台顺序挑出首位微信联系人。模型把稳定 ID 送入现有呼叫流程，执行前重新核对授权。通讯录保留手动选择 | `test_default_video_call.py` |
+| AI 自然结束 | [AI 协议](../../../../../product/include/xiaotai_ai_protocol.h)决定尾包等待和退出期限。板端停止上行，按会话代次检查队列和扬声器写入状态 | `test_rv1106_ai_end_drain.py` |
+| 实时下行 | [实时媒体策略](../../../../../platforms/common/include/xiaotai_media_policy.h)限制包龄，队列满时优先丢旧包。AI 沿用自适应缓冲 | `test_media_queue_policy.py` |
+| 多人房间 | [房间协议](../../../../../docs/product/ROOM_PROTOCOL.md)定义分配版本。仅分配通知和用户进入页面触发查询，续租独立进行 | `test_rv1106_room_assignment_policy.py`、`test_room_lease_lifecycle.py` |
+
+首板保留 [Linux 会话适配](../vendor/device-core/src/)中的 TiRTC 回调、HTTP 工作线程和房间租约。当前尚未直接复用公共房间状态机。后续迁移要先用相同的乱序通知、退出与重连用例核对公共接口，再替换对应实现，避免同时维护两套连接状态。新增产品规则优先放在 `product/`，板级 GPIO、显示和媒体写入留在平台或固件目录。
+
+[视频监测与告警](features.md#本地视频监测与微信告警)由用户单独开启。首页微信快捷呼叫不读取告警联系人。验证板卡接入时先测默认包，再单独核对 RKNN 运行库、模型和告警授权。两种包的实测范围见[首板探针记录](../../../../../boards/luckfox/pico-ultra-w/probe-report.hardware.json)。
 
 [返回项目首页](../README.md)
