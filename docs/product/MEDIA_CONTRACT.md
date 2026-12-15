@@ -111,7 +111,8 @@ AI 和房间都校验返回的编码、采样率和声道数，不匹配时拒�
 
 摄像头上行采用 H.264 硬件编码，目标 15 帧/秒，GOP 30，CBR 1500 kbit/s。微信默认输入 960×720，编码旋转 270° 后为 720×960，其他业务使用 1280×720。微信下行请求 `320×240` 和 `auto`，实际分辨率由平台决定。设备解码 JPEG 后按比例裁切到 720×512 画面区。下行能力不包含 H.264 硬解码。关闭 UI 构建时不请求下行视频。
 
-[启动参数](../../firmware/rk/rv1106/luckfox-pico-ultra-w/src/app_main.c) · [微信覆盖项](../../firmware/rk/rv1106/luckfox-pico-ultra-w/scripts/S95luckfox-tirtc) · [能力上报](../../firmware/rk/rv1106/luckfox-pico-ultra-w/vendor/device-core/src/device_flow.c) · [板端编解码与播放](../../firmware/rk/rv1106/luckfox-pico-ultra-w/src/rv1106_media.c)
+- [启动参数](../../firmware/rk/rv1106/luckfox-pico-ultra-w/src/app_main.c) · [微信覆盖项](../../firmware/rk/rv1106/luckfox-pico-ultra-w/scripts/S95luckfox-tirtc)
+- [能力上报](../../firmware/rk/rv1106/luckfox-pico-ultra-w/vendor/device-core/src/device_flow.c) · [板端编解码与播放](../../firmware/rk/rv1106/luckfox-pico-ultra-w/src/rv1106_media.c)
 
 ### 跨板策略一致性
 
