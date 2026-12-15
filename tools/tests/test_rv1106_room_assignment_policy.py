@@ -23,6 +23,29 @@ class RoomAssignmentPolicy(unittest.TestCase):
         cls.room = (CORE / "tirtc_room.c").read_text(encoding="utf-8")
         cls.mqtt = (CORE / "device_flow.c").read_text(encoding="utf-8")
 
+    def test_room_status_and_error_fit_together(self):
+        from test_s3_product_regressions import run_c
+        ui = (CORE.parents[2] / "src/ui/app_ui.c").read_text(encoding="utf-8")
+        refresh = function(ui, "refresh_room")
+        message = refresh[refresh.index("    char text["):refresh.index("    text_if_changed(u.message,text)")]
+        run_c(r'''
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+struct snapshot { char status[160], error[160]; int error_code; };
+#define room_state_text() r->status
+#define copy_text(dst,size,value) snprintf(dst,size,"%s",value)
+int main(void) {
+    struct snapshot storage={0}, *r=&storage;
+    memset(r->status, 's', sizeof(r->status)-1);
+    memset(r->error, 'e', sizeof(r->error)-1);
+''' + message + r'''
+    assert(strlen(text)==strlen(r->status)+1+strlen(r->error));
+    assert(strcmp(strchr(text, '\n')+1, r->error)==0);
+    return 0;
+}
+''')
+
     def test_startup_reconnect_and_close_do_not_request_assignment(self):
         self.assertNotIn("on_room_assignment_changed", function(self.mqtt, "_perm_on_connect"))
         message = function(self.mqtt, "_perm_on_message")
@@ -89,7 +112,7 @@ static int next_action_generation(void) { static int id; return ++id; }
 """
         for entry in (
             "room_sync", "room_set_foreground", "refresh_requested_assignment",
-            "record_room_close_locked", "room_closed_locked", "room_notify_closed", "apply_room_close",
+            "room_closed_locked", "record_room_close_locked", "room_notify_closed", "apply_room_close",
         ):
             harness += "\n" + function(self.room, entry)
         harness += r"""
@@ -175,7 +198,7 @@ typedef struct {
 } RoomState;
 typedef struct { int code; char message[160]; } RoomRequestError;
 static int finishes, leave_requests, reads;
-static const char *notice_during_http, *notice_during_finish;
+static const char *notice_during_http, *notice_during_finish, *closed_id;
 static void notify(RoomState *r, const char *version);
 typedef struct { RoomState *room; } DeviceRuntime;
 typedef struct { const MqttMsgHandler *handler; void *ctx; const char *device_id; volatile sig_atomic_t *stop_flag; } PermMqttCtx;
@@ -224,6 +247,7 @@ static cJSON *request_ex(RoomState *r, const char *path, cJSON *body, RoomReques
 """
         read_assignment = function(self.room, "read_assignment")
         entries = ["string_field", "room_text", "room_digits", "room_closed_locked",
+                   "record_room_close_locked", "room_notify_closed",
                    "room_sync", "clear_assignment_after_leave", "request_leave_assignment", "leave_assignment",
                    "record_join_result", "stale_assignment_locked"]
         if "number_field(" in read_assignment:
@@ -232,16 +256,22 @@ static cJSON *request_ex(RoomState *r, const char *path, cJSON *body, RoomReques
             harness += "\n" + function(self.room, entry)
         harness += "\n" + read_assignment
         harness += "\n" + function(self.room, "refresh_requested_assignment")
-        harness += "\n" + function((CORE / "main.c").read_text(encoding="utf-8"), "_mqtt_room_sync")
+        harness += "\n" + function(self.room, "apply_room_close")
+        main = (CORE / "main.c").read_text(encoding="utf-8")
+        for entry in ("_mqtt_room_sync", "_mqtt_room_closed"):
+            harness += "\n" + function(main, entry)
         harness += "\n" + function(self.mqtt, "_perm_on_message")
         harness += r"""
 static void notify(RoomState *r, const char *version) {
     DeviceRuntime rt={r};
-    MqttMsgHandler handler={.on_room_assignment_changed=_mqtt_room_sync};
+    MqttMsgHandler handler={.on_room_assignment_changed=_mqtt_room_sync,.on_room_closed=_mqtt_room_closed};
     PermMqttCtx ctx={.handler=&handler,.ctx=&rt,.device_id="local"};
     char json[200];
-    int n=snprintf(json,sizeof(json),"{\"type\":\"room_assignment_changed\",\"assignment_version\":%s}",version);
-    struct mosquitto_message msg={.topic="device/local/cmd",.payload=json,.payloadlen=n};
+    int n=closed_id
+        ? snprintf(json,sizeof(json),"{\"type\":\"room_closed\",\"room_id\":\"%s\",\"assignment_version\":%s}",closed_id,version)
+        : snprintf(json,sizeof(json),"{\"type\":\"room_assignment_changed\",\"assignment_version\":%s}",version);
+    assert(n>0 && n<(int)sizeof(json));
+    struct mosquitto_message msg={.topic=closed_id?"device/sn_local/notify":"device/sn_local/cmd",.payload=json,.payloadlen=n};
     _perm_on_message(NULL,&ctx,&msg);
 }
 #define JOIN_A "{\"desired_state\":\"joined\",\"assignment_version\":7,\"room_id\":\"A\",\"room_code\":\"001234\"}"
@@ -339,6 +369,58 @@ int main(int argc, char **argv) {
         notify(&room,"8"); notify(&room,"9");
         refresh_requested_assignment(&room);
         assert(reads==3);
+    } else if (!strcmp(argv[1],"close_during_query") || !strcmp(argv[1],"close_during_teardown")) {
+        assert(read(&room,JOIN_A)==0);
+        int before=finishes;
+        notify(&room,"8");
+        closed_id="C";
+        if (!strcmp(argv[1],"close_during_query")) notice_during_http="9";
+        else notice_during_finish="9";
+        next_response=JOIN_B; refresh_requested_assignment(&room);
+        apply_room_close(&room);
+        expect_assigned(&room,7,"A","001234");
+        assert(room.minimum_assignment_version==9 && room.assignment_error==-EAGAIN);
+        assert(finishes==before+!strcmp(argv[1],"close_during_teardown"));
+        /* An unrelated close invalidates B without clearing A or causing a GET. */
+        notify(&room,"8");
+        closed_id=NULL;
+        notify(&room,"8"); refresh_requested_assignment(&room);
+        assert(reads==2 && !room.assignment_requested);
+        notify(&room,"9"); next_response=LEFT; refresh_requested_assignment(&room);
+        assert(reads==3 && !room.assigned && room.version==9 && !room.assignment_error);
+    } else if (!strcmp(argv[1],"close_current_room")) {
+        assert(read(&room,JOIN_A)==0);
+        int before=finishes;
+        closed_id="A"; notify(&room,"9"); apply_room_close(&room);
+        assert(!room.assigned && room.version==9 && room.minimum_assignment_version==9);
+        assert(!room.assignment_requested && finishes==before+1);
+    } else if (!strcmp(argv[1],"current_close_first") || !strcmp(argv[1],"current_close_last")) {
+        assert(read(&room,JOIN_A)==0);
+        int before=finishes;
+        int first=!strcmp(argv[1],"current_close_first");
+        closed_id="C";
+        if (!first) notify(&room,"11");
+        closed_id="A"; notify(&room,"9");
+        closed_id="C";
+        if (first) notify(&room,"11");
+        apply_room_close(&room); apply_room_close(&room);
+        assert(!room.assigned && room.version==9 && room.minimum_assignment_version==11);
+        assert(finishes==before+1 && !room.assignment_requested);
+    } else if (!strcmp(argv[1],"close_before_join_receipt")) {
+        closed_id="C"; notify(&room,"9");
+        cJSON *receipt=cJSON_Parse(JOIN_B);
+        RoomRequestError error={0};
+        record_join_result(&room,receipt,&error); cJSON_Delete(receipt);
+        assert(error.code==-ESTALE && !room.sync_pending && !room.assignment_requested);
+        assert(room.minimum_assignment_version==9);
+    } else if (!strcmp(argv[1],"invalid_close")) {
+        closed_id=""; notify(&room,"12");
+        closed_id="01234567890123456789012345678901234567890123456789012345678901234";
+        notify(&room,"12");
+        closed_id="C"; notify(&room,"9.5"); notify(&room,"-1"); notify(&room,"0");
+        assert(!room.minimum_assignment_version && !room.closed_assignment_version);
+        assert(!room.assignment_requested && read(&room,JOIN_B)==0);
+        expect_assigned(&room,8,"B","007654");
     } else if (!strcmp(argv[1],"invalid_notice")) {
         const char *bad[]={"0","-1","null","9.5","\"9\"","9007199254740992"};
         for(size_t i=0;i<sizeof(bad)/sizeof(bad[0]);++i)notify(&room,bad[i]);
@@ -435,6 +517,8 @@ int main(int argc, char **argv) {
                 "first_invalid", "current_unavailable", "current_invalid", "late_joined",
                 "late_unassigned", "conflicting_version", "late_closed_room", "leave_reassigned", "leave_current",
                 "notice_before_query", "notice_during_query", "notice_during_teardown",
+                "close_during_query", "close_during_teardown", "close_current_room", "invalid_close",
+                "close_before_join_receipt", "current_close_first", "current_close_last",
                 "invalid_notice", "join_receipt_floor", "already_joined", "repeat_after_http_error",
                 "bad_join_receipts", "bad_leave_receipt", "notice_during_leave", "switch_notice_during_teardown",
             ):

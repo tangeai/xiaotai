@@ -611,17 +611,21 @@ static int matches_room(RoomState *r, const char *id) {
     return 0;
 }
 
-/* Assignment versions are ordered per device. Retain the newest close across
- * an in-flight assignment read so an older snapshot cannot revive the room. */
+static int room_closed_locked(RoomState *r,const char *id,int64_t version) {
+    return id[0] && r->closed_assignment_version>=version && !strcmp(id,r->closed_room_id);
+}
 static void record_room_close_locked(RoomState *r,const char *id,int64_t version) {
-    if(version>0 && version>=r->closed_assignment_version && id && id[0] &&
-       strlen(id)<sizeof(r->closed_room_id)) {
+    if(version<=0 || !id || !id[0] || strlen(id)>=sizeof(r->closed_room_id))return;
+    /* Every valid close advances the device floor. A close for the current
+     * room must survive unrelated notices until the worker tears it down. */
+    if(version>r->minimum_assignment_version)r->minimum_assignment_version=version;
+    int current=r->assigned && version>=r->version && !strcmp(id,r->room_id);
+    int pending=r->assigned && room_closed_locked(r,r->room_id,r->version);
+    if(pending && !current)return;
+    if((current && !pending) || version>r->closed_assignment_version) {
         str_copy(r->closed_room_id,sizeof(r->closed_room_id),id);
         r->closed_assignment_version=version;
     }
-}
-static int room_closed_locked(RoomState *r,const char *id,int64_t version) {
-    return id[0] && r->closed_assignment_version>=version && !strcmp(id,r->closed_room_id);
 }
 void room_notify_closed(RoomState *r,const char *id,int64_t version) {
     if(!r)return;
@@ -848,7 +852,7 @@ static void record_join_result(RoomState *r,const cJSON *data,RoomRequestError *
        (r->assignment_confirmed && version==r->version && !same_room)) {
         error->code=-EPROTO;
         room_text(error->message,sizeof(error->message),"加入状态尚未确认，请重新打开多人对讲页");
-    } else if(version<r->version) {
+    } else if(version<r->version || version<r->minimum_assignment_version) {
         error->code=-ESTALE;
         room_text(error->message,sizeof(error->message),"房间已变化，请重新打开多人对讲页确认");
     } else {
@@ -1012,7 +1016,8 @@ static int connect_action(void *ctx) {
     RoomState *r = connect->room;
     pthread_mutex_lock(&r->lock);
     if(!r->foreground || r->pause_pending || r->closed || r->assignment_requested ||
-       room_closed_locked(r,r->room_id,r->version) || r->view_generation!=connect->view_generation) {
+       r->version<r->minimum_assignment_version || room_closed_locked(r,r->room_id,r->version) ||
+       r->view_generation!=connect->view_generation) {
         pthread_mutex_unlock(&r->lock);return -ECANCELED;
     }
     uint64_t gen = ++r->generation;
@@ -1183,7 +1188,8 @@ static int reconcile(RoomState *r) {
     }
     pthread_mutex_lock(&r->lock);
     wanted=r->foreground && !r->pause_pending && r->view_generation==view_generation &&
-        !r->assignment_requested && !room_closed_locked(r,r->room_id,r->version);
+        !r->assignment_requested && r->version>=r->minimum_assignment_version &&
+        !room_closed_locked(r,r->room_id,r->version);
     pthread_mutex_unlock(&r->lock);
     if(!wanted) {
         /* p is the exact room/version/session used to reserve this token,

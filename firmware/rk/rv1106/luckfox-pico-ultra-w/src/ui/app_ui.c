@@ -1311,7 +1311,7 @@ static void refresh_room(void)
     }
     if(u.page!=ROOM)return;
     const AppUiRoomSnapshot *r=&u.app.room;
-    char text[256];
+    char text[sizeof(r->status)+sizeof(r->error)];
     const char *state=room_state_text();
     if(r->error[0])snprintf(text,sizeof(text),"%s\n%s",state,r->error);
     else if(r->error_code)snprintf(text,sizeof(text),"%s\n错误码 %d",state,r->error_code);
