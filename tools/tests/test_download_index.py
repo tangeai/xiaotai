@@ -92,6 +92,20 @@ class DownloadIndexTests(unittest.TestCase):
         validate_release_notes(data["body"])
         return validate_release(data["tag_name"], data, self.boards)
 
+    def test_source_only_rv1106_keeps_its_guide_outside_the_bin_index(self):
+        # Exercise the real guide links against main's stable release fixtures.
+        guides = []
+        for path in INDEX_PATHS:
+            page = (ROOT / path).read_text(encoding="utf-8")
+            guide, = (line for line in page.splitlines() if "boards/rv1106/" in line)
+            guides.append(guide)
+        pages = tuple(guide + "\n" + fixture for guide, fixture in zip(guides, self.pages))
+        updated = apply_release(pages, self.checked(release()), self.boards)
+        for guide, page in zip(guides, updated):
+            self.assertIn(guide, page.splitlines())
+        with self.assertRaisesRegex(ValueError, "unknown or duplicate firmware attachment"):
+            self.checked(release(boards=(("rv1106", "merged", 170),)))
+
     def test_repository_indexes_agree(self):
         chinese, english = (
             read_page((ROOT / path).read_text(encoding="utf-8"), self.boards)

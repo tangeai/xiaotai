@@ -1,0 +1,51 @@
+{
+  "lvgl_commit": "74d0a816a440eea53e030c4f1af842a94f7ce3d3",
+  "verification": "Parsed SFNT/WOFF name tables from the exact fixed LVGL source font binaries; generated C headers name these source fonts. Font source binaries are not installed on the device.",
+  "enabled_sizes": [
+    14,
+    24,
+    48
+  ],
+  "fonts": [
+    {
+      "name": "Montserrat Medium",
+      "version": "7.200",
+      "copyright": "Copyright 2011 The Montserrat Project Authors (https://github.com/JulietaUla/Montserrat)",
+      "source_url": "https://raw.githubusercontent.com/lvgl/lvgl/74d0a816a440eea53e030c4f1af842a94f7ce3d3/scripts/built_in_font/Montserrat-Medium.ttf",
+      "source_sha256": "421f26b23e2be6b98373d32acd3cb2897b154d4bf0a77d26534ce476e4cbed53",
+      "source_bytes": 243180,
+      "embedded_license": "SIL Open Font License, Version 1.1",
+      "license_file": "assets/ui/fonts/OFL-Montserrat-7.200.txt"
+    },
+    {
+      "name": "Font Awesome 5 Free Solid",
+      "version": "329.984 (Font Awesome version: 5.9.0)",
+      "copyright": "Copyright (c) Font Awesome",
+      "source_url": "https://raw.githubusercontent.com/lvgl/lvgl/74d0a816a440eea53e030c4f1af842a94f7ce3d3/scripts/built_in_font/FontAwesome5-Solid%2BBrands%2BRegular.woff",
+      "source_sha256": "f4e42f6cd69e5dbdcccc0f2f5be136cebde0e427641e45403bf9173a92da95f4",
+      "source_bytes": 353228,
+      "license_file": "assets/ui/fonts/OFL-FontAwesome-5.9.0.txt"
+    }
+  ],
+  "upstream_license_sources": [
+    {
+      "purpose": "montserrat",
+      "url": "https://raw.githubusercontent.com/JulietaUla/Montserrat/v7.200/OFL.txt",
+      "sha256": "41f82bb4d24b304f30f7136bc47abdd083782e4265c984160f5649d1e78ea49c"
+    },
+    {
+      "purpose": "fa_original",
+      "url": "https://raw.githubusercontent.com/FortAwesome/Font-Awesome/5.9.0/LICENSE.txt",
+      "sha256": "e779748dfe75e84f974df3c7bc07f842011a100159158b0f1f49b2f2a5a515cb"
+    },
+    {
+      "purpose": "fa_full",
+      "url": "https://raw.githubusercontent.com/FortAwesome/Font-Awesome/6.1.0/LICENSE.txt",
+      "sha256": "de784a808496d49f5f80dd9d1d6e9a51cff712cfbc339e7c25155631ae3cdb5d"
+    }
+  ],
+  "sha256": {
+    "assets/ui/fonts/OFL-Montserrat-7.200.txt": "41f82bb4d24b304f30f7136bc47abdd083782e4265c984160f5649d1e78ea49c",
+    "assets/ui/fonts/OFL-FontAwesome-5.9.0.txt": "a61364285d8102e2e93f084b225498c1b10d2a38247d3c140b89905262bb0198"
+  }
+}

@@ -1,0 +1,7 @@
+Linux device reference core: https://github.com/tangeai/tirtc-server-example
+Commit: 546c6d7e5045af1840859fc9bdf385166ab2fe53
+Path: thing-connect/device-sim/device-sim-c
+See vendor/device-core/LICENSE and vendor/device-core/THIRD_PARTY_NOTICES.md.
+
+Board SDK and TiRTC are external build inputs. The target is ARMv7 hard-float
+GCC 8.3 / uClibc for RV1106. See docs/build.md and THIRD_PARTY_NOTICES.md.

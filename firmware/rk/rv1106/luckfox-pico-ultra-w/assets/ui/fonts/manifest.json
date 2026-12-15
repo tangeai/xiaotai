@@ -1,0 +1,46 @@
+{
+  "source_url": "https://raw.githubusercontent.com/google/fonts/2894aab31764f10f29c421bdfd2340d3b382d384/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf",
+  "source_commit": "2894aab31764f10f29c421bdfd2340d3b382d384",
+  "source_sha256": "a3041811a78c361b1de50f953c805e0244951c21c5bd412f7232ef0d899af0da",
+  "license": "SIL Open Font License 1.1",
+  "license_url": "https://raw.githubusercontent.com/google/fonts/2894aab31764f10f29c421bdfd2340d3b382d384/ofl/notosanssc/OFL.txt",
+  "policy": "24/28/36px GB2312+ASCII+UI for dynamic Chinese captions; 112px clock digits/colon/dash. Non-covered glyphs use LVGL fallback.",
+  "fonts": [
+    {
+      "size": 24,
+      "weight": 400,
+      "glyphs": 6881,
+      "bitmap_bytes": 1865067,
+      "source_bytes": 10331096
+    },
+    {
+      "size": 28,
+      "weight": 400,
+      "glyphs": 6881,
+      "bitmap_bytes": 2549284,
+      "source_bytes": 13895830
+    },
+    {
+      "size": 36,
+      "weight": 400,
+      "glyphs": 6881,
+      "bitmap_bytes": 4134419,
+      "source_bytes": 22152908
+    },
+    {
+      "size": 112,
+      "weight": 600,
+      "glyphs": 13,
+      "bitmap_bytes": 29659,
+      "source_bytes": 156690
+    }
+  ],
+  "sha256": {
+    "src/ui/ui_font_24.c": "c078116ef61d9479a5d6b90e3dfbe6cdab96ac4922794bc88e999338435e8c05",
+    "src/ui/ui_font_28.c": "f3d244db33124e68a11884c569cb9af5adfb628717cba01f8b85f91d3eefeef5",
+    "src/ui/ui_font_36.c": "aaebe37b2ddbe8112f731e1c29a18172d11ac51e70b2afb5a72c988ff08a2c31",
+    "src/ui/ui_font_clock_112.c": "755b436f1c07f3fc2192da10743c99757f8c2f806c8f0c264e169471eec1cd08",
+    "assets/ui/fonts/NotoSansSC-wght.ttf": "a3041811a78c361b1de50f953c805e0244951c21c5bd412f7232ef0d899af0da",
+    "assets/ui/fonts/OFL-NotoSansSC.txt": "1c05c68c34f9708415aada51f17e1b0092d2cea709bf4a94cd38114f9e73d7d9"
+  }
+}

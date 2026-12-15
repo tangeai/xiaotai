@@ -45,6 +45,124 @@ int main(void) {{
         self.assertIn("dial_contact(contact_index, call_video_for_request(media, wechat));", source)
         self.assertRegex(source, r'bool media_valid\s*=.*"video"')
 
+    def test_rv1106_wechat_shortcut_uses_platform_order_and_runtime_media(self):
+        board = ROOT / "firmware/rk/rv1106/luckfox-pico-ultra-w"
+        core = board / "vendor/device-core/src"
+        model = (board / "src/services/app_model.c").read_text()
+        runtime = (core / "main.c").read_text()
+        run_c(r'''
+#include <assert.h>
+#include <pthread.h>
+#include "app_ui_model.h"
+#include "xiaotai_contacts.h"
+typedef struct { char video[512]; } DeviceRuntime;
+static struct {
+    AppUiSnapshot state;
+    pthread_mutex_t lock;
+    int contacts_blocked, wechat_checked;
+    uint64_t quick_after;
+} model = {.lock = PTHREAD_MUTEX_INITIALIZER};
+static uint64_t now = 100;
+static uint64_t model_monotonic_ms(void) { return now; }
+static int submissions;
+static DeviceProductAction queued;
+static int app_control_submit(const DeviceProductAction *action) {
+    queued = *action; submissions++; return 0;
+}
+''' + function(runtime, '_default_call_type') + function(model, 'first_wechat_locked') +
+            function(model, 'app_model_quick_wechat') + r'''
+int main(void) {
+    AppUiSnapshot *s = &model.state;
+    s->contact_owner_epoch = 3;
+    s->bound = s->online = model.wechat_checked = 1;
+    assert(app_model_quick_wechat(3) == -ENOENT);
+    s->contacts[0] = (AppUiContact){.id = "device"};
+    s->contact_count = 1;
+    assert(app_model_quick_wechat(3) == -ENOENT);
+    s->contacts[1] = (AppUiContact){.id = "z-first", .wechat = 1};
+    s->contacts[2] = (AppUiContact){.id = "a-next", .wechat = 1, .online = 1};
+    s->contact_count = 3;
+    assert(app_model_quick_wechat(2) == -ESTALE);
+    s->session = APP_UI_CALL;
+    assert(app_model_quick_wechat(3) == -EBUSY);
+    s->session = APP_UI_IDLE; assert(!submissions);
+    assert(!app_model_quick_wechat(3));
+    assert(submissions == 1 && queued.type == DEVICE_ACTION_DIAL_WX_INDEX);
+    assert(!strcmp(queued.target, "z-first") && !queued.call_type[0]);
+    DeviceRuntime rt = {.video = "rkmpi://camera0"};
+    assert(!strcmp(_default_call_type(&rt), "video"));
+    rt.video[0] = 0;
+    assert(!strcmp(_default_call_type(&rt), "audio"));
+    assert(app_model_quick_wechat(3) == -EBUSY && submissions == 1);
+    now += 5000;
+    /* The display can hold more contacts than a product snapshot. */
+    memset(s->contacts, 0, sizeof(s->contacts));
+    s->contacts[24] = (AppUiContact){.id = "w-after-24", .wechat = 1};
+    s->contact_count = 25;
+    assert(!app_model_quick_wechat(3));
+    assert(submissions == 2 && !strcmp(queued.target, "w-after-24"));
+    now += 5000;
+    model.wechat_checked = 0;
+    assert(app_model_quick_wechat(3) == -ENODATA);
+    assert(submissions == 3 && queued.type == DEVICE_ACTION_RAW_COMMAND);
+    assert(!strcmp(queued.raw_command, "wxcontacts"));
+    return 0;
+}
+''', include_dirs=[board / 'include', core, ROOT / 'product/include', '/usr/include/cjson'],
+            sources=[ROOT / 'product/src/xiaotai_contacts.c'], libraries=['cjson', 'pthread'])
+
+    def test_rv1106_home_guidance_never_dials_on_an_unsolicited_contacts_update(self):
+        ui = ROOT / 'firmware/rk/rv1106/luckfox-pico-ultra-w/src/ui/app_ui.c'
+        source = ui.read_text()
+        self.assertIn('quick_wechat_cb', function(source, 'home_shortcuts'))
+        self.assertIn('home_contacts_cb', function(source, 'render_menu'))
+        run_c(r'''
+#include <assert.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stddef.h>
+typedef void lv_event_t;
+enum {HOME, CLOCK, WECHAT_GUIDE, CONTACTS, APP_UI_IDLE, APP_UI_AI, APP_UI_CONTACTS_MAX = 2};
+static struct {
+    struct { int bound, online, session; uint64_t contact_owner_epoch;
+             int contact_count; struct { int wechat; } contacts[2]; } app;
+    int page;
+    bool contacts_dirty;
+    uint64_t shown_contact_epoch;
+} u;
+static int result, calls;
+static int app_model_quick_wechat(uint64_t epoch) {
+    assert(epoch == 3); calls++; return result;
+}
+static void notify(const char *text) { (void)text; }
+static void render(int page) { u.page = page; }
+''' + function(source, 'quick_wechat_cb') + function(source, 'resume_wechat_guide') + r'''
+int main(void) {
+    u.app.online = u.app.bound = 1; u.app.session = APP_UI_IDLE;
+    u.app.contact_owner_epoch = 3;
+    result = -ENOENT; quick_wechat_cb(0);
+    assert(u.page == WECHAT_GUIDE && calls == 1);
+    resume_wechat_guide(); assert(calls == 1);
+    u.app.contact_count = 1; u.contacts_dirty = true; resume_wechat_guide();
+    assert(u.page == WECHAT_GUIDE && calls == 1); /* device only */
+    u.app.contact_count = 2; u.app.contacts[1].wechat = 1;
+    u.contacts_dirty = true; result = 0; resume_wechat_guide();
+    assert(u.page == HOME && calls == 1);
+    quick_wechat_cb(0); assert(calls == 2); /* explicit new tap */
+    result = -ENOENT; quick_wechat_cb(0);
+    u.page = CONTACTS; u.contacts_dirty = true; result = 0; resume_wechat_guide();
+    assert(u.page == CONTACTS && calls == 3);
+    u.page = CLOCK; result = -ENOENT; quick_wechat_cb(0);
+    u.app.contact_owner_epoch++; u.contacts_dirty = true; resume_wechat_guide();
+    assert(u.page == HOME && calls == 4);
+    u.app.contact_owner_epoch = 3;
+    result = -ENODATA; quick_wechat_cb(0);
+    assert(u.page == HOME && calls == 5);
+    return 0;
+}
+''')
+
     def test_bk_device_call_encoder_remains_audio(self):
         source = BK_PROTOCOL.read_text()
         self.assertIn('\\"call_type\\":\\"audio\\"', source)

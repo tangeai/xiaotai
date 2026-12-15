@@ -4,6 +4,8 @@
 
 This file records binaries distributed with the repository and firmware. The root MIT License covers project-owned source and documentation.
 
+See the [RV1106 application notices](firmware/rk/rv1106/luckfox-pico-ultra-w/THIRD_PARTY_NOTICES.md) for the fonts, certificates, external SDKs, and optional wake model used by the Linux application.
+
 The maintainer confirms that the TiRTC SDK, the `nihaoxiaotai` wake model, and the prompts and ringtones are project-owned and may be redistributed. None of the rows below block public release.
 
 | Asset | Distribution | Source |

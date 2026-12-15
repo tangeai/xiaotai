@@ -1,0 +1,16 @@
+/build/
+/build-*/
+/dist/
+/.deps/
+/private/
+/vendor/lvgl/
+/assets/kws/*.tflite
+/assets/kws/head.h
+/assets/ui/fonts/*.ttf
+__pycache__/
+*.o
+*.a
+*.so
+*.so.*
+*.log
+/.venv/

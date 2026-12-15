@@ -2,7 +2,7 @@
 
 [中文](README.md) · [English](README.en.md)
 
-先核对实物型号，再从[固件下载](../downloads.md)选择对应固件，按本板指南烧录。
+先核对实物型号，按本板指南选择对应固件或应用包。[固件下载](../downloads.md)提供已发布的固件。
 
 本页按 `boards/*/*/board.json` 维护。板卡编号是构建、固件包和日志中的永久身份。
 选择板卡时还要核对完整型号和印刷电路板版本；同一芯片的固件也不一定能互换。
@@ -20,6 +20,7 @@
 | `lckfb-bk7258` | 立创·实战派 BK7258 | BK7258 / Beken AVDK | 8 MiB Flash / 16 MiB PSRAM / 640 KiB SRAM（构建配置） | 音频、屏幕、触摸、H.264 摄像头、Wi-Fi | 已实板验证 | [下载固件与发布说明](../downloads.md#lckfb-bk7258) · [开发板指南](lckfb-bk7258/README.md) |
 | `m5stack-cores3-lite` | M5Stack CoreS3-Lite（K128-Lite / ILI9342C 屏幕） | ESP32-S3 / ESP-IDF 6.1.1 | 16 MB Flash / 8 MB PSRAM | AEC、音频、触摸屏、GC0308、Wi-Fi | 已实板验证 | [下载固件与发布说明](../downloads.md#m5stack-cores3-lite) · [开发板指南](m5stack-cores3-lite/README.md) |
 | `mgkfb-bk7258` | 觅感 AI 玩具开发板 BK7258（PCB 版本待核对） | BK7258 / AVDK SMP | 8 MiB Flash（用户确认）/ PSRAM 待测 | 双屏眼睛、按键、音频、H.264 摄像头、Wi-Fi | 双屏眼睛已实板验证 | [下载固件与发布说明](../downloads.md#mgkfb-bk7258) · [开发板指南](mgkfb-bk7258/README.md) |
+| `rv1106` | 幸狐 Luckfox Pico Ultra W | Rockchip RV1106 / Buildroot Linux | eMMC | 音频、720×720 触摸屏、MIS5001 摄像头、Wi-Fi | [实板验证范围](rv1106/README.md#验证状态与已知限制) | [开发板指南](rv1106/README.md) |
 
 固件下载、功能范围和已知问题见各板发布说明；烧录、配网和开发步骤见对应开发板指南。
 “已实板验证”仅指已有记录中的固件与测试范围，不表示任意源码构建均已验收。
