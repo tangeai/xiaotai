@@ -6,6 +6,8 @@
 
 Board ID `rv1106`. The reference setup uses a Luckfox Pico Ultra W, a 720×720 capacitive touchscreen, and an MIS5001 camera.
 
+The [first-board probe report](../../../boards/luckfox/pico-ultra-w/probe-report.hardware.json) lists wiring, pending hardware checks and the tests run on each package.
+
 ![Luckfox Pico Ultra W with touchscreen and camera connected](../../../firmware/rk/rv1106/luckfox-pico-ultra-w/docs/assets/luckfox-pico-ultra-w.png)
 
 ## Flashing

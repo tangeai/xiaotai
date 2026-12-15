@@ -6,6 +6,8 @@
 
 板卡 ID 为 `rv1106`。参考配置为 Luckfox Pico Ultra W、720×720 电容触摸屏和 MIS5001 摄像头。
 
+[首板探针记录](../../../boards/luckfox/pico-ultra-w/probe-report.hardware.json)按应用包区分实测范围，列出硬件接线和待核对规格。
+
 ![幸狐 Pico Ultra W，已接入屏幕和摄像头](../../../firmware/rk/rv1106/luckfox-pico-ultra-w/docs/assets/luckfox-pico-ultra-w.png)
 
 ## 烧录
