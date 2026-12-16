@@ -3,8 +3,10 @@
  * up the board table through the hardware abstraction, checks it against the
  * product's needs, starts the framework with the desk sample and runs its
  * fixed self-test (the same script as the Windows sample and the ESP32-S31
- * build), and checks the display: a test picture, the backlight and one touch
- * poll. Everything goes to the console on UART0. */
+ * build), and checks the display (a test picture, the backlight and one touch
+ * poll), the audio (capture levels, silent playback) and the network: the
+ * coprocessor's bring-up and identity through the network part, then the
+ * Wi-Fi station (wifi_check.c). Everything goes to the console on UART0. */
 #include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
@@ -17,9 +19,11 @@
 #include "xiaotai/needs.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
+#include "wifi_check.h"
 
-/* products/waveshare-p4-basic: ai_talk on a touch screen with voice. */
-#define PRODUCT_NEEDS (XIAOTAI_NEED_AUDIO_IN | XIAOTAI_NEED_AUDIO_OUT | XIAOTAI_NEED_DISPLAY | XIAOTAI_NEED_TOUCH)
+/* products/waveshare-p4-basic: ai_talk on a touch screen with voice, online. */
+#define PRODUCT_NEEDS (XIAOTAI_NEED_AUDIO_IN | XIAOTAI_NEED_AUDIO_OUT | XIAOTAI_NEED_DISPLAY | XIAOTAI_NEED_TOUCH | \
+                       XIAOTAI_NEED_NETWORK)
 
 static void line(const char *text, void *ctx)
 {
@@ -229,6 +233,48 @@ static unsigned audio_check(void)
     return failures;
 }
 
+static const char *stage_name(xiaotai_network_stage_t stage)
+{
+    switch (stage) {
+    case XIAOTAI_NETWORK_CHECKING: return "checking";
+    case XIAOTAI_NETWORK_READY: return "ready";
+    case XIAOTAI_NETWORK_NO_LINK: return "no link";
+    case XIAOTAI_NETWORK_UNSUPPORTED: return "unsupported firmware";
+    default: return "other";
+    }
+}
+
+static void network_progress(xiaotai_network_stage_t stage, uint8_t percent, void *ctx)
+{
+    (void)ctx;
+    printf("network part: %s (%u%%)\n", stage_name(stage), (unsigned)percent);
+}
+
+/* Runs the network part's prepare() (coprocessor link and identity) and reads
+ * the identity back. Returns the number of failed steps. */
+static unsigned network_check(void)
+{
+    const xiaotai_network_t *network = xiaotai_hal_network(0);
+    if (!network || !network->prepare || !network->coprocessor_info) {
+        printf("network: none\n");
+        return 1;
+    }
+    const int64_t began = xiaotai_time_us();
+    xiaotai_err_t err = network->prepare(network->self, false, network_progress, NULL);
+    printf("network prepare 0x%x in %u ms (kind %u)\n", (unsigned)err,
+           (unsigned)((xiaotai_time_us() - began) / 1000), (unsigned)network->desc.kind);
+    if (err != XIAOTAI_OK) return 1;
+    xiaotai_coprocessor_info_t info;
+    err = network->coprocessor_info(network->self, true, &info);
+    if (err != XIAOTAI_OK) {
+        printf("coprocessor info 0x%x\n", (unsigned)err);
+        return 1;
+    }
+    printf("coprocessor info: project %s, version %s, sdk %s, protocol %s, elf sha256 %.16s\n", info.project,
+           info.version, info.platform, info.protocol, info.elf_sha256);
+    return 0;
+}
+
 static void print_memory(void)
 {
     xiaotai_mem_stats_t internal, bulk;
@@ -260,6 +306,8 @@ void app_main(void)
     printf("display check: %u failures\n", display_failures);
     const unsigned audio_failures = audio_check();
     printf("audio check: %u failures\n", audio_failures);
+    const unsigned network_failures = network_check();
+    printf("network check: %u failures\n", network_failures);
     xiaotai_hal_report(report_line, NULL);
 
     const xiaotai_module_t *modules[] = {xiaotai_desk_module(xiaotai_desk_console_say, NULL)};
@@ -270,5 +318,8 @@ void app_main(void)
     }
     const unsigned passed = xiaotai_desk_console_selftest();
     printf("xiaotai 3.0 basic self-test: %u/%u\n", passed, (unsigned)XIAOTAI_DESK_CONSOLE_STEPS);
+    /* After the framework: the credentials are read through its key-value store. */
+    const unsigned wifi_failures = network_failures ? 1 : wifi_check();
+    printf("wifi check: %u failures\n", wifi_failures);
     print_memory();
 }

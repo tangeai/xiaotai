@@ -1,7 +1,13 @@
 ## The ST7796 controller and ES8311 codec drivers used by hal/drivers
-## (xiaotai_hal_drivers), the same pinned versions as the 2.x board.
+## (xiaotai_hal_drivers), and the ESP32-C6 coprocessor link (esp_hosted, used
+## by xiaotai_hal_hosted) with the Wi-Fi API over it (esp_wifi_remote): the
+## same pinned versions as the 2.x board.
 dependencies:
   espressif/esp_lcd_st7796:
     version: "==1.5.0"
   espressif/esp_codec_dev:
     version: "==1.6.2"
+  espressif/esp_hosted:
+    version: "==3.0.7"
+  espressif/esp_wifi_remote:
+    version: "==1.6.5"

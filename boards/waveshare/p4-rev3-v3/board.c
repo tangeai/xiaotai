@@ -2,14 +2,16 @@
 /* Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 (chip revision 3.x) as a 3.0 board
  * table (xiaotai/board_ops.h). Brought up so far: the shared I2C bus, the
  * display (ST7796 on SPI, FT5x06 touch on the I2C bus, PWM backlight) and the
- * ES8311 codec (I2S1, speaker amplifier on GPIO53). Still absent, so
- * xiaotai_hal_require() reports them: OV5647 camera, the ESP32-C6 Wi-Fi
- * coprocessor and the main key. Facts: board.json; pins and
- * panel orientation as on the 2.x board. */
+ * ES8311 codec (I2S1, speaker amplifier on GPIO53) and the network part of
+ * the ESP32-C6 Wi-Fi coprocessor (ESP-Hosted over SDIO; bus, pins and reset
+ * line in the firmware project's ESP-Hosted configuration). Still absent, so
+ * xiaotai_hal_require() reports them: OV5647 camera and the main key. Facts:
+ * board.json; pins and panel orientation as on the 2.x board. */
 #include <stdio.h>
 
 #include "xiaotai/board_ops.h"
 #include "xiaotai/drivers/audio_es8311.h"
+#include "xiaotai/drivers/coprocessor_hosted.h"
 #include "xiaotai/drivers/display_st7796.h"
 #include "xiaotai/drivers/i2c_bus.h"
 
@@ -17,6 +19,7 @@ static xiaotai_i2c_bus_t *s_i2c;
 static const xiaotai_display_t *s_display;
 static const xiaotai_audio_input_t *s_mic;
 static const xiaotai_audio_output_t *s_speaker;
+static const xiaotai_network_t *s_network;
 
 static xiaotai_err_t init(void *ctx)
 {
@@ -42,7 +45,16 @@ static xiaotai_err_t init(void *ctx)
         .rate_hz = 16000, .mclk_multiple = 256, .dma_descriptors = 6, .dma_frames = 240,
         .amp_pin = 53, .amp_enable_ms = 120, .mic_gain_db = 30, .group = 1,
     };
-    return xiaotai_audio_es8311_create(&audio, &s_mic, &s_speaker);
+    err = xiaotai_audio_es8311_create(&audio, &s_mic, &s_speaker);
+    if (err != XIAOTAI_OK) return err;
+    const xiaotai_coprocessor_hosted_config_t network = {.link_timeout_ms = 10000};
+    return xiaotai_coprocessor_hosted_create(&network, &s_network);
+}
+
+static const xiaotai_network_t *network(void *ctx, size_t index)
+{
+    (void)ctx;
+    return index == 0 ? s_network : NULL;
 }
 
 static const xiaotai_audio_input_t *audio_input(void *ctx, size_t index)
@@ -75,7 +87,8 @@ static void report(void *ctx, xiaotai_hal_write_fn_t write, void *write_ctx)
     write(write_ctx, line);
     xiaotai_display_st7796_report(s_display, write, write_ctx);
     xiaotai_audio_es8311_report(s_mic, write, write_ctx);
-    write(write_ctx, "parts declared in board.json, not driven yet: camera OV5647, Wi-Fi via ESP32-C6, 1 key");
+    xiaotai_coprocessor_hosted_report(s_network, write, write_ctx);
+    write(write_ctx, "parts declared in board.json, not driven yet: camera OV5647, 1 key");
 }
 
 static const xiaotai_board_ops_t s_board = {
@@ -85,6 +98,7 @@ static const xiaotai_board_ops_t s_board = {
     .audio_input = audio_input,
     .audio_output = audio_output,
     .display = display,
+    .network = network,
     .report = report,
 };
 
