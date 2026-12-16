@@ -332,6 +332,20 @@ class BoardSchemaTwoTest(unittest.TestCase):
         board, = load_boards(root)
         self.assertEqual(board.data["tier"], "T3")
 
+    def test_bring_up_board_stays_out_of_releases(self):
+        from firmware.download_index import filenames
+        root = self.make_root()
+        self.write_manifest(root, self.manifest2(status="bring-up"))
+        board, = load_boards(root)
+        self.assertFalse(board.released)
+        self.assertEqual(build_command(root, board, "default")[0], ["idf.py", "build"])
+        self.assertEqual(filenames("v1.0.0", [board]), {})
+        self.write_manifest(root, self.manifest2())
+        board, = load_boards(root)
+        self.assertTrue(board.released)
+        self.assertTrue(filenames("v1.0.0", [board]))
+        self.assertRejected(self.manifest2(status="beta"), "status must be released or bring-up")
+
     def test_schema2_rejects_invalid_tier(self):
         self.assertRejected(self.manifest2(tier="T4"), "tier must be T1, T2, or T3")
 

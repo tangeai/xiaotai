@@ -81,6 +81,8 @@ class FirmwareVersionTests(unittest.TestCase):
 
     def test_boards_select_the_expected_product_version(self):
         for board in build.load_boards(REPO_ROOT):
+            if not board.released:
+                continue  # Bring-up boards have no product version yet.
             with self.subTest(board=board.id):
                 expected = "2.1.6"
                 self.assertEqual(str(read_board_version(REPO_ROOT, board.id)), expected)

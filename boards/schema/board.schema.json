@@ -53,6 +53,7 @@
     },
     "tier": {"enum": ["T1", "T2", "T3"]},
     "peripherals": {"$ref": "#/$defs/peripherals"},
+    "status": {"enum": ["released", "bring-up"]},
     "evidence": {
       "type": "object",
       "additionalProperties": false,
