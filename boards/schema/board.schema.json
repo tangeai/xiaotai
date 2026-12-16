@@ -26,7 +26,7 @@
     "model": {"type": "string", "minLength": 1},
     "revision": {"type": ["string", "null"]},
     "platform": {"enum": ["esp-idf", "beken"]},
-    "target": {"enum": ["esp32s3", "esp32p4", "bk7258", "bk7259"]},
+    "target": {"enum": ["esp32s3", "esp32p4", "esp32s31", "bk7258", "bk7259"]},
     "sdk": {
       "type": "object",
       "additionalProperties": false,
@@ -53,6 +53,7 @@
     },
     "tier": {"enum": ["T1", "T2", "T3"]},
     "peripherals": {"$ref": "#/$defs/peripherals"},
+    "status": {"enum": ["released", "bring-up"]},
     "evidence": {
       "type": "object",
       "additionalProperties": false,

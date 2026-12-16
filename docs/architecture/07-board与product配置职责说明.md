@@ -117,6 +117,7 @@
 | `capabilities` | board | 能力标签，例如有无回声消除、摄像头编码格式、H.264 硬件编解码 |
 | `peripherals` | board | 每种外设的装配情况：`required` 设计预期装配、`optional` 可选装配、`absent` 无此设备 |
 | `evidence` | board | 硬件结论的证据文件：硬件中间表示或探测报告 |
+| `status` | board | 可选，缺省为 `released`；`bring-up` 的板可以编译、可以被产品引用，但不进下载页、发布资产和版本源，等实板验证后再改成 `released` |
 | `applications`、`home` | product | 启用的应用与开机主页 |
 | `features` | product | 启用的业务功能，每项都要求板子具备对应能力 |
 | `interaction` | product | 交互配置档（沿用仓库现有的 `touch-full`、`display-key`、`headless-key`、`eyes-key`）、布局档（`none`、`compact`、`large`）、是否启用语音控制 |

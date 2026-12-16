@@ -9,6 +9,11 @@ from test_s3_product_regressions import ROOT, MEDIA, function
 from test_esp_ai_playout import run_media_c
 P4=ROOT/'firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/components/starter_media/src/starter_media.c'
 
+
+def has_media_adapter(board):
+ """A bring-up board joins the media replays once its project has an adapter."""
+ return board.released or (ROOT/board.project_dir/'components/starter_media').is_dir()
+
 class MediaQueuePolicy(unittest.TestCase):
  def test_gc0308_wechat_qvga_scales_the_full_sensor_window(self):
   patch_name = 'bk-avdk-gc0308-qvga-full-frame.patch'
@@ -36,7 +41,7 @@ class MediaQueuePolicy(unittest.TestCase):
   bk=ROOT/'platforms/beken/runtime/src/xiaotai_audio.c'
   replayed={MEDIA.resolve(),P4.resolve(),bk.resolve()}
   for board in load_boards(ROOT):
-   if 'audio' not in board.data['capabilities']: continue
+   if 'audio' not in board.data['capabilities'] or not has_media_adapter(board): continue
    with self.subTest(board=board.id):
     project=ROOT/board.project_dir
     if board.data['platform']=='beken':
@@ -120,7 +125,7 @@ int main(void){
  def test_recovery_capability_replays_for_every_audio_board(self):
   from test_s3_product_regressions import run_c
   for board in load_boards(ROOT):
-   if 'audio' not in board.data['capabilities']: continue
+   if 'audio' not in board.data['capabilities'] or not has_media_adapter(board): continue
    capable = board.data['platform'] == 'beken'
    with self.subTest(board=board.id):
     run_c('#define RECOVERY_CAPABLE '+str(int(capable))+r'''
@@ -171,7 +176,7 @@ int main(void){
    ts+=20
    if ts in holes: ts+=holes[ts]
   for board in load_boards(ROOT):
-   if 'audio' not in board.data['capabilities']: continue
+   if 'audio' not in board.data['capabilities'] or not has_media_adapter(board): continue
    capable = board.data['platform'] == 'beken'
    concealed = 40 if capable else 0
    floor = concealed + 20 if concealed >= 20 else 20

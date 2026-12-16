@@ -12,12 +12,15 @@ from typing import Any, Iterable
 
 ID_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 PLATFORM_TARGETS = {
-    "esp-idf": {"esp32s3", "esp32p4"},
+    "esp-idf": {"esp32s3", "esp32p4", "esp32s31"},
     "beken": {"bk7258", "bk7259"},
 }
 MIGRATION_STAGES = {"legacy-project", "platform-project", "board-adapter"}
 SCHEMA_VERSIONS = (1, 2)
 TIERS = ("T1", "T2", "T3")
+# "bring-up": registered for builds and products, never part of a release
+# (download pages, release assets, version sources). Omitted means released.
+STATUSES = ("released", "bring-up")
 # Schema 2: each hardware capability must be backed by a declared peripheral.
 CAPABILITY_PERIPHERALS = {
     "audio": ("microphone", "speaker"),
@@ -41,6 +44,10 @@ class Board:
     @property
     def id(self) -> str:
         return self.data["id"]
+
+    @property
+    def released(self) -> bool:
+        return self.data.get("status", "released") == "released"
 
     @property
     def project_dir(self) -> str:
@@ -198,7 +205,7 @@ def validate_manifest(
         "target", "sdk", "project_dir", "capabilities", "resources", "variants",
         "migration",
     }
-    optional = {"evidence"}
+    optional = {"evidence", "status"}
     version = data.get("schema_version")
     if version not in SCHEMA_VERSIONS or isinstance(version, bool):
         raise ManifestError("schema_version must be 1 or 2")
@@ -327,6 +334,8 @@ def validate_manifest(
     if not (path.parent / "README.md").is_file():
         raise ManifestError("board directory is missing README.md")
 
+    if data.get("status", "released") not in STATUSES:
+        raise ManifestError("status must be released or bring-up")
     evidence = data.get("evidence", {})
     if not isinstance(evidence, dict) or not set(evidence).issubset({"hardware_ir", "probe_report"}):
         raise ManifestError("evidence supports only hardware_ir and probe_report")

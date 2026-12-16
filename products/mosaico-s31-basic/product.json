@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "id": "mosaico-s31-basic",
+  "board": "espressif-esp-mosaico-v3",
+  "tier": "T2",
+  "applications": ["companion"],
+  "home": "companion",
+  "features": ["ai_talk"],
+  "interaction": {"profile": "touch-full", "layout": "large", "voice_control": true},
+  "arbitration": {"policy": "phone", "ring_timeout_s": 30},
+  "plugins": []
+}
