@@ -90,8 +90,9 @@ def print_build(root: Path, board, variant: str) -> tuple[list[str], Path]:
     variant_data = next(item for item in board.data["variants"] if item["name"] == variant)
     print(f"board: {board.id}")
     print(f"variant: {variant}")
-    print(f"interaction: {variant_data['interaction_profile']}")
-    print(f"layout: {variant_data['layout_profile']}")
+    # Schema 2 boards leave interaction and layout to product.json.
+    print(f"interaction: {variant_data.get('interaction_profile', 'product.json')}")
+    print(f"layout: {variant_data.get('layout_profile', 'product.json')}")
     print(f"project: {cwd.relative_to(root)}")
     print(f"command: {shlex.join(command)}")
     return command, cwd
@@ -105,7 +106,8 @@ def main() -> int:
         if args.list_boards:
             for board in boards:
                 variants = ",".join(
-                    f"{item['name']}:{item['interaction_profile']}/{item['layout_profile']}"
+                    f"{item['name']}:{item.get('interaction_profile', 'product')}/"
+                    f"{item.get('layout_profile', 'product')}"
                     for item in board.data["variants"]
                 )
                 print(

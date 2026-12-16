@@ -285,5 +285,103 @@ class BoardRegistryTest(unittest.TestCase):
             build_command(root, board, "missing")
 
 
+class BoardSchemaTwoTest(unittest.TestCase):
+    """Schema 2 adds tier and board-level peripherals; interaction and layout move to product.json."""
+
+    make_root = BoardRegistryTest.make_root
+    manifest = BoardRegistryTest.manifest
+    write_manifest = BoardRegistryTest.write_manifest
+
+    def manifest2(self, **updates):
+        data = self.manifest(
+            schema_version=2,
+            tier="T2",
+            capabilities=["audio", "buttons"],
+            peripherals={
+                "microphone": {"presence": "required", "part": "ES7210", "sample_rate_hz": 16000},
+                "speaker": {"presence": "required", "part": "ES8311", "sample_rate_hz": 16000},
+                "buttons": {"presence": "required", "count": 1},
+                "display": {"presence": "absent"},
+            },
+            variants=[{"name": "default", "default": True}],
+        )
+        data.update(updates)
+        return data
+
+    def assertRejected(self, data, message):
+        root = self.make_root()
+        self.write_manifest(root, data)
+        with self.assertRaisesRegex(ManifestError, message):
+            load_boards(root)
+
+    def test_schema2_manifest_loads_and_builds(self):
+        root = self.make_root()
+        self.write_manifest(root, self.manifest2())
+        board, = load_boards(root)
+        self.assertEqual(board.data["tier"], "T2")
+        self.assertEqual(build_command(root, board, "default")[0], ["idf.py", "build"])
+
+    def test_schema2_t3_requires_h264(self):
+        camera = {"presence": "required", "codec": "h264", "width": 1280, "height": 960}
+        data = self.manifest2(tier="T3")
+        self.assertRejected(data, "T3 requires the camera-h264")
+        root = self.make_root()
+        data["capabilities"] = ["audio", "buttons", "camera-h264"]
+        data["peripherals"]["camera"] = camera
+        self.write_manifest(root, data)
+        board, = load_boards(root)
+        self.assertEqual(board.data["tier"], "T3")
+
+    def test_schema2_rejects_invalid_tier(self):
+        self.assertRejected(self.manifest2(tier="T4"), "tier must be T1, T2, or T3")
+
+    def test_schema2_rejects_capability_without_peripheral(self):
+        data = self.manifest2()
+        del data["peripherals"]["speaker"]
+        self.assertRejected(data, "capability audio requires peripherals: speaker")
+
+    def test_schema2_rejects_peripheral_without_capability(self):
+        data = self.manifest2()
+        data["peripherals"]["camera"] = {"presence": "optional"}
+        self.assertRejected(data, "peripherals.camera is declared without a matching capability")
+        data["peripherals"]["camera"] = {"presence": "optional", "codec": "mjpeg"}
+        self.assertRejected(data, "codec disagrees with board capabilities")
+
+    def test_schema2_rejects_product_choices_in_variants(self):
+        data = self.manifest2(variants=[{"name": "default", "default": True,
+                                         "interaction_profile": "headless-key"}])
+        self.assertRejected(data, "belong in product.json")
+
+    def test_schema2_rejects_product_fields(self):
+        self.assertRejected(self.manifest2(applications=["doorbell"]), "unknown fields: applications")
+
+    def test_schema2_requires_tier_and_peripherals(self):
+        data = self.manifest2()
+        del data["peripherals"]
+        self.assertRejected(data, "missing fields: peripherals")
+
+    def test_schema1_stays_strict(self):
+        self.assertRejected(self.manifest(tier="T2"), "unknown fields: tier")
+        self.assertRejected(self.manifest(schema_version=3), "schema_version must be 1 or 2")
+
+    def test_schema_file_agrees_with_registry(self):
+        try:
+            import jsonschema
+        except ImportError:
+            self.skipTest("jsonschema is not installed")
+        root = Path(__file__).resolve().parents[2]
+        schema = json.loads((root / "boards/schema/board.schema.json").read_text(encoding="utf-8"))
+        validator = jsonschema.Draft202012Validator(schema)
+        for path in sorted((root / "boards").glob("*/*/board.json")):
+            with self.subTest(board=path.parent.name):
+                validator.validate(json.loads(path.read_text(encoding="utf-8")))
+        validator.validate(self.manifest2())
+        for bad in (self.manifest2(tier="T4"), self.manifest(tier="T2"),
+                    self.manifest2(variants=[{"name": "default", "default": True,
+                                              "layout_profile": "none"}])):
+            with self.subTest(bad=bad.get("tier")):
+                self.assertFalse(validator.is_valid(bad))
+
+
 if __name__ == "__main__":
     unittest.main()

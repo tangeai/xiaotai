@@ -36,7 +36,11 @@
 
 ## 精简示例
 
-> 以下是 3.0 目标格式草案。仓库现有的清单校验只认 `schema_version` 为 1 的板卡清单；`tier`、顶层 `peripherals` 等新字段要先扩展格式定义和校验工具、经评审合入后，才能写进仓库里的真实清单。
+> `board.json` 的格式定义和校验工具同时认 `schema_version` 1 和 2：
+> - **1**：仓库现有 5 份清单的格式，交互与布局写在 `variants` 里，不能写 `tier` 和顶层 `peripherals`。
+> - **2**：必须写 `tier` 和顶层 `peripherals`；`variants` 只保留同型号不同装配的硬件差异，不能再写交互与布局。每个能力标签都要有对应外设（例如 `audio` 要有麦克风和扬声器），声明了的外设也要有对应能力；标 T3 必须有 `camera-h264`。
+>
+> 现有清单暂不升级：交互与布局要先有 `product.json` 承接，读取 `variants` 的构建与测试也要一起改，再逐份迁移。`product.json` 是 3.0 目标格式草案。
 
 ### `boards/lckfb/esp32s3/board.json`（T2 彩屏板）
 
@@ -62,7 +66,9 @@
     "speaker": {"presence": "required", "part": "ES8311", "sample_rate_hz": 16000},
     "buttons": {"presence": "required", "count": 1}
   },
-  "evidence": {"hardware_ir": "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/hardware-ir.json"}
+  "evidence": {"hardware_ir": "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/hardware-ir.json"},
+  "variants": [{"name": "default", "default": true}],
+  "migration": {"stage": "board-adapter"}
 }
 ```
 
@@ -149,5 +155,5 @@
 - 新增字段先写进格式定义和本文，再使用。
 - 不兼容的修改要提升 `schema_version`，并附迁移脚本和迁移说明。
 - 现有 2.x 清单（`schema_version` 为 1，交互与布局写在 `variants` 里）继续可用。迁移到 3.0 时，把 `variants` 中的交互配置档和布局档移到 `product.json`；`variants` 只保留同型号不同装配这类硬件差异。
-- 兼容边界由 `tools/check_3_0_boundaries.py` 执行：`schema_version` 为 1 的清单允许 `variants` 里保留交互与布局配置档；版本升到 2 以后再写就打回。任何版本的 `board.json` 出现应用、功能、交互、仲裁、插件、产品文案或功能开关，都打回。
-- 目前自动执行的是 B2、P1、P2、P3 和级别取值；B3 到 B6、P4 到 P7 要对照能力与实物，仍由检查 Skill 和审核人判断。
+- 兼容边界由 `tools/firmware/board_registry.py`（`tools/build.py --validate`）和 `tools/check_3_0_boundaries.py` 共同执行：`schema_version` 为 1 的清单允许 `variants` 里保留交互与布局配置档；版本升到 2 以后再写就打回。任何版本的 `board.json` 出现应用、功能、交互、仲裁、插件、产品文案或功能开关，都打回。
+- 目前自动执行的是 B1、B2、P1、P2、P3、级别取值，以及 B3 里“T3 必须有 H.264”这一条；T2 的内存门槛以实测为准，B4 到 B6、P4 到 P7 要对照能力与实物，仍由检查 Skill 和审核人判断。

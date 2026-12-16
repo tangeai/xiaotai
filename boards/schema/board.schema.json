@@ -20,7 +20,7 @@
     "migration"
   ],
   "properties": {
-    "schema_version": {"const": 1},
+    "schema_version": {"enum": [1, 2]},
     "id": {"type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"},
     "vendor": {"type": "string", "minLength": 1},
     "model": {"type": "string", "minLength": 1},
@@ -51,6 +51,8 @@
         "psram_bytes": {"type": ["integer", "null"], "minimum": 1}
       }
     },
+    "tier": {"enum": ["T1", "T2", "T3"]},
+    "peripherals": {"$ref": "#/$defs/peripherals"},
     "evidence": {
       "type": "object",
       "additionalProperties": false,
@@ -65,7 +67,7 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["name", "default", "interaction_profile", "layout_profile"],
+        "required": ["name", "default"],
         "properties": {
           "name": {"type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"},
           "default": {"type": "boolean"},
@@ -89,6 +91,28 @@
       }
     }
   },
+  "allOf": [
+    {
+      "if": {"properties": {"schema_version": {"const": 1}}},
+      "then": {
+        "not": {"anyOf": [{"required": ["tier"]}, {"required": ["peripherals"]}]},
+        "properties": {"variants": {"items": {"required": ["interaction_profile", "layout_profile"]}}}
+      }
+    },
+    {
+      "if": {"properties": {"schema_version": {"const": 2}}},
+      "then": {
+        "required": ["tier", "peripherals"],
+        "properties": {"variants": {"items": {"not": {"anyOf": [
+          {"required": ["interaction_profile"]}, {"required": ["layout_profile"]}
+        ]}}}}
+      }
+    },
+    {
+      "if": {"required": ["tier"], "properties": {"tier": {"const": "T3"}}},
+      "then": {"properties": {"capabilities": {"contains": {"const": "camera-h264"}}}}
+    }
+  ],
   "$defs": {
     "peripherals": {
       "type": "object",
@@ -98,7 +122,8 @@
         "touch": {"$ref": "#/$defs/touch"},
         "camera": {"$ref": "#/$defs/camera"},
         "microphone": {"$ref": "#/$defs/audio"},
-        "speaker": {"$ref": "#/$defs/audio"}
+        "speaker": {"$ref": "#/$defs/audio"},
+        "buttons": {"$ref": "#/$defs/buttons"}
       }
     },
     "device": {
@@ -126,6 +151,11 @@
       "then": {"required": ["kind"]}
     },
     "touch": {"$ref": "#/$defs/device", "unevaluatedProperties": false},
+    "buttons": {
+      "$ref": "#/$defs/device",
+      "unevaluatedProperties": false,
+      "properties": {"count": {"type": "integer", "minimum": 1}}
+    },
     "camera": {
       "$ref": "#/$defs/device",
       "unevaluatedProperties": false,

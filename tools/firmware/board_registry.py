@@ -16,6 +16,17 @@ PLATFORM_TARGETS = {
     "beken": {"bk7258", "bk7259"},
 }
 MIGRATION_STAGES = {"legacy-project", "platform-project", "board-adapter"}
+SCHEMA_VERSIONS = (1, 2)
+TIERS = ("T1", "T2", "T3")
+# Schema 2: each hardware capability must be backed by a declared peripheral.
+CAPABILITY_PERIPHERALS = {
+    "audio": ("microphone", "speaker"),
+    "buttons": ("buttons",),
+    "camera-h264": ("camera",),
+    "camera-mjpeg": ("camera",),
+    "display": ("display",),
+    "touch": ("touch",),
+}
 
 
 class ManifestError(ValueError):
@@ -120,10 +131,11 @@ PERIPHERAL_FIELDS = {
     "camera": {"width", "height", "codec", "part"},
     "microphone": {"sample_rate_hz", "channels", "part"},
     "speaker": {"sample_rate_hz", "channels", "part"},
+    "buttons": {"count", "part"},
 }
 
 
-def _validate_peripherals(spec: Any, capabilities: set[str], layout: str) -> None:
+def _validate_peripherals(spec: Any, capabilities: set[str], layout: str | None) -> None:
     if not isinstance(spec, dict) or not set(spec) <= PERIPHERAL_FIELDS.keys():
         raise ManifestError("peripherals requires known peripheral names")
     for name, device in spec.items():
@@ -152,6 +164,28 @@ def _validate_peripherals(spec: Any, capabilities: set[str], layout: str) -> Non
                 raise ManifestError("peripherals.camera.codec disagrees with board capabilities")
 
 
+def _validate_schema2_hardware(data: dict[str, Any], capabilities: set[str]) -> None:
+    tier = data["tier"]
+    if tier not in TIERS:
+        raise ManifestError("tier must be T1, T2, or T3")
+    if tier == "T3" and "camera-h264" not in capabilities:
+        raise ManifestError("tier T3 requires the camera-h264 capability")
+    peripherals = data["peripherals"]
+    _validate_peripherals(peripherals, capabilities, None)
+    present = {name for name, device in peripherals.items() if device["presence"] != "absent"}
+    for capability, names in CAPABILITY_PERIPHERALS.items():
+        missing = [name for name in names if name not in present]
+        if capability in capabilities and missing:
+            raise ManifestError(
+                f"capability {capability} requires peripherals: {', '.join(missing)}"
+            )
+    declared = {name for names in CAPABILITY_PERIPHERALS.values() for name in names}
+    for name in sorted(present & declared):
+        backing = [cap for cap, names in CAPABILITY_PERIPHERALS.items() if name in names]
+        if not capabilities & set(backing):
+            raise ManifestError(f"peripherals.{name} is declared without a matching capability")
+
+
 def validate_manifest(
     root: Path,
     path: Path,
@@ -165,14 +199,17 @@ def validate_manifest(
         "migration",
     }
     optional = {"evidence"}
+    version = data.get("schema_version")
+    if version not in SCHEMA_VERSIONS or isinstance(version, bool):
+        raise ManifestError("schema_version must be 1 or 2")
+    if version == 2:
+        required |= {"tier", "peripherals"}
     missing = sorted(required - data.keys())
     unknown = sorted(data.keys() - required - optional)
     if missing:
         raise ManifestError(f"missing fields: {', '.join(missing)}")
     if unknown:
         raise ManifestError(f"unknown fields: {', '.join(unknown)}")
-    if data["schema_version"] != 1:
-        raise ManifestError("schema_version must be 1")
 
     board_id = _require_type(data, "id", str)
     if not ID_PATTERN.fullmatch(board_id):
@@ -208,24 +245,38 @@ def validate_manifest(
     for key, value in resources.items():
         if value is not None and (not isinstance(value, int) or isinstance(value, bool) or value <= 0):
             raise ManifestError(f"resources.{key} must be a positive integer or null")
+    if version == 2:
+        _validate_schema2_hardware(data, set(capabilities))
 
     variants = _require_type(data, "variants", list)
     if not variants:
         raise ManifestError("variants must not be empty")
     variant_names: list[str] = []
     default_count = 0
-    variant_required = {"name", "default", "interaction_profile", "layout_profile"}
+    product_choices = {"interaction_profile", "layout_profile"}
+    variant_required = {"name", "default"} | (product_choices if version == 1 else set())
     for variant in variants:
+        if version == 2 and isinstance(variant, dict) and product_choices & variant.keys():
+            raise ManifestError(
+                "schema 2 variants keep hardware differences only; "
+                "interaction_profile and layout_profile belong in product.json"
+            )
         if (not isinstance(variant, dict) or not variant_required <= variant.keys() or
                 not variant.keys() <= variant_required | {"peripherals"}):
             raise ManifestError(
-                "each variant requires name, default, interaction_profile, and layout_profile"
+                "each variant requires " + ", ".join(sorted(variant_required))
             )
         name = variant["name"]
         if not isinstance(name, str) or not ID_PATTERN.fullmatch(name):
             raise ManifestError("variant name must be lowercase kebab-case")
         if not isinstance(variant["default"], bool):
             raise ManifestError("variant default must be boolean")
+        if version == 2:
+            if "peripherals" in variant:
+                _validate_peripherals(variant["peripherals"], set(capabilities), None)
+            variant_names.append(name)
+            default_count += int(variant["default"])
+            continue
         interaction_profile = variant["interaction_profile"]
         if interaction_profile not in interaction_profiles:
             raise ManifestError(f"unknown interaction profile: {interaction_profile}")
