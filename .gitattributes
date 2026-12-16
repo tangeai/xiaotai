@@ -1,3 +1,5 @@
+# Shell scripts run under bash on Linux and WSL; keep LF even in Windows checkouts.
+*.sh text eol=lf
 *.patch -whitespace
 # Preserve vendor SDK headers and their checksum identity after relocation.
 platforms/esp-idf/third_party/tirtc/esp32s3/include/**/*.h whitespace=-blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol

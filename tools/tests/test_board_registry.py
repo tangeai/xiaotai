@@ -25,7 +25,7 @@ class BoardRegistryTest(unittest.TestCase):
             if board.data["target"] != "esp32s3":
                 continue
             with self.subTest(board=board.id):
-                defaults = set((board.project_path(root) / "sdkconfig.defaults").read_text().splitlines())
+                defaults = set((board.project_path(root) / "sdkconfig.defaults").read_text(encoding="utf-8").splitlines())
                 if "display" in board.data["capabilities"]:
                     self.assertFalse(required - defaults)
                     self.assertNotIn("CONFIG_STARTER_SCRIPT_MICROPYTHON=y", defaults)
@@ -44,7 +44,7 @@ class BoardRegistryTest(unittest.TestCase):
                                else "components/starter_runtime/CMakeLists.txt")
             if board.id in catalog:
                 self.assertIn(f'set(XIAOTAI_BOARD_MODEL "{catalog.pop(board.id)}")',
-                              cmake.read_text())
+                              cmake.read_text(encoding="utf-8"))
         self.assertFalse(catalog)
 
     def test_stock_s3_spec_matches_board_driver_configuration(self):
@@ -55,7 +55,7 @@ class BoardRegistryTest(unittest.TestCase):
             with self.subTest(board=board.id):
                 variant, = board.data["variants"]
                 spec = variant["peripherals"]
-                config = (board.manifest_path.parent / "board_config.h").read_text()
+                config = (board.manifest_path.parent / "board_config.h").read_text(encoding="utf-8")
                 values = dict(re.findall(r"^#define (\w+) ([^\s]+)", config, re.M))
                 for peripheral, macro in (("display", "BOARD_HAS_COLOR_LCD"),
                                           ("touch", "BOARD_HAS_TOUCH"),
@@ -72,8 +72,8 @@ class BoardRegistryTest(unittest.TestCase):
 
     def test_layout_registry_matches_manifest_schema(self):
         root = Path(__file__).resolve().parents[2]
-        profiles = json.loads((root / "product/interaction/profiles.json").read_text())
-        schema = json.loads((root / "boards/schema/board.schema.json").read_text())
+        profiles = json.loads((root / "product/interaction/profiles.json").read_text(encoding="utf-8"))
+        schema = json.loads((root / "boards/schema/board.schema.json").read_text(encoding="utf-8"))
         variant = schema["properties"]["variants"]["items"]["properties"]
         self.assertEqual(set(profiles["layouts"]), set(variant["layout_profile"]["enum"]))
 
@@ -83,7 +83,7 @@ class BoardRegistryTest(unittest.TestCase):
                 root = self.make_root()
                 self.write_manifest(root, self.manifest())
                 path = root / 'product/interaction/profiles.json'
-                data = json.loads(path.read_text())
+                data = json.loads(path.read_text(encoding="utf-8"))
                 data['layouts']['none']['font_size_px'] = 0
                 if size is not None:
                     data['layouts']['compact']['font_size_px'] = size

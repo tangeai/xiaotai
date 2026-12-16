@@ -4,9 +4,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from contextlib import contextmanager
-import fcntl
 from pathlib import Path
 import re
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+    import msvcrt
 
 
 VERSION_PATTERN = re.compile(
@@ -45,6 +50,18 @@ def esp_build_version(project: Path, product_version: str) -> str:
     return version
 
 
+def lock_exclusive(handle, *, blocking: bool = True) -> None:
+    """Take an exclusive lock on an open file; BlockingIOError when busy and non-blocking."""
+    if fcntl is not None:
+        fcntl.flock(handle, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+        return
+    handle.seek(0)
+    try:
+        msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK, 1)
+    except OSError as exc:
+        raise BlockingIOError(str(exc)) from exc
+
+
 @contextmanager
 def reserve_esp_build(project: Path, product_version: str):
     """Hold a project lock through compilation; a failed attempt consumes its ID."""
@@ -55,7 +72,7 @@ def reserve_esp_build(project: Path, product_version: str):
     build_dir.mkdir(exist_ok=True)
     with (build_dir / ".xiaotai-build.lock").open("a") as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lock_exclusive(lock, blocking=False)
         except BlockingIOError as exc:
             raise ValueError(f"another build owns {project}") from exc
         number = read_build_number(project) + 1
