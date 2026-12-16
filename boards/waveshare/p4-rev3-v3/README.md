@@ -16,4 +16,4 @@
 
 分区：沿用板上已有布局（`nvs` 0x9000、`phy_init` 0xF000、唯一的 `factory` 应用槽 0x10000）。烧录只写应用槽，`nvs` 里的设置、Wi-Fi 和绑定不动（`tools/firmware/app_only_flash.py --protect-below 0x10000` 给出命令）。
 
-板表：`board.c`（纯 C，`xiaotai/board_ops.h`）。现在只有身份和诊断，零件驱动逐个接入；接入前 `xiaotai_hal_require()` 如实报缺。
+板表：`board.c`（纯 C，`xiaotai/board_ops.h`）。已接入：共享 I2C 总线（1 号口，SDA 7、SCL 8，400 kHz）和屏（ST7796：SPI2，SCLK 21、MOSI 20、CS 23、DC 26、复位 27；背光 PWM 28；FT5x06 触摸在 I2C 上，复位 29），驱动在 `hal/drivers`。音频、摄像头、网络和按键逐个接入；接入前 `xiaotai_hal_require()` 如实报缺。
