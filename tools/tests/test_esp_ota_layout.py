@@ -13,8 +13,19 @@ class EspLayout(unittest.TestCase):
                     if line.strip() and not line.startswith('#'):
                         name, kind, subtype, offset, size, *_ = map(str.strip, line.split(','))
                         slots[name] = (kind,subtype,int(offset,0),int(size,0))
-                self.assertIn('CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y',
-                              (csv.parent/'sdkconfig.defaults').read_text())
+                config = (csv.parent/'sdkconfig.defaults').read_text()
+                if any(slot[:2] == ('app','test') for slot in slots.values()):
+                    # Board-owned recovery layout (ESP-Mosaico): the factory system
+                    # keeps its test slot and installs the app into the single
+                    # ota_0 slot; recovery is that system, not a second app slot,
+                    # so there is nothing to roll back to.
+                    apps = sorted(s[1] for s in slots.values() if s[0] == 'app' and s[1] != 'test')
+                    self.assertEqual(apps, ['ota_0'])
+                    self.assertGreaterEqual(next(s[3] for s in slots.values() if s[:2] == ('app','ota_0')), 0x700000)
+                    self.assertIn(('data','ota'), [s[:2] for s in slots.values()])
+                    self.assertNotIn('CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y', config)
+                    continue
+                self.assertIn('CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y', config)
                 for n in ('ota_0','ota_1'):
                     self.assertEqual(slots[n][:2], ('app',n))
                     self.assertGreaterEqual(slots[n][3], 0x700000)
