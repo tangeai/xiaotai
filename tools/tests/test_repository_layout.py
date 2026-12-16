@@ -411,9 +411,12 @@ class RepositoryLayoutTests(unittest.TestCase):
         self.assertIn('install_targets="esp32s3,esp32p4"', setup)
 
         result = subprocess.run(
-            ["bash", str(ROOT / "tools/setup_esp_idf.sh")],
+            # Relative path: on Windows, bash may be the WSL launcher, which cannot open D:\ paths.
+            ["bash", "tools/setup_esp_idf.sh"],
             cwd=ROOT,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             capture_output=True,
             check=False,
         )
