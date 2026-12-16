@@ -51,7 +51,9 @@ jobs:
       - name: Install build tools and the Arm bare-metal compiler
         run: |
           sudo apt-get update
-          sudo apt-get install --yes build-essential cmake ninja-build python3 gcc-arm-none-eabi libnewlib-arm-none-eabi
+          sudo apt-get install --yes build-essential cmake ninja-build python3
+          # The C library headers are enough: the probe never links C++.
+          sudo apt-get install --yes --no-install-recommends gcc-arm-none-eabi libnewlib-arm-none-eabi
 
       - name: Run port and common host tests
         run: python3 tools/run_3_0_host_tests.py
