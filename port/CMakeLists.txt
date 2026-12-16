@@ -1,9 +1,27 @@
 # SPDX-License-Identifier: MIT
 # L5 port: public headers in include/, shared logic in common/, one directory per
-# system backend. 3.0 builds the host backend here; the ESP-IDF backend moves in
-# with the first board sample (it can only be verified by an ESP-IDF build).
+# system backend: host/ (tests), win32/ (Windows sample), esp-idf/ (every ESP
+# chip). Paths are absolute so a firmware project can register this directory
+# as the IDF component "xiaotai_port" from a wrapper (firmware/esp-idf/xiaotai_components.cmake).
 if(ESP_PLATFORM)
-    message(FATAL_ERROR "port/: the ESP-IDF backend has not moved to 3.0 yet")
+    set(dir "${CMAKE_CURRENT_LIST_DIR}")
+    # HTTP, MQTT and the USB monitor stay in the 2.x SDK until a 3.0 product needs them.
+    idf_component_register(
+        SRCS "${dir}/esp-idf/os.c" "${dir}/esp-idf/mem.c" "${dir}/esp-idf/sys.c" "${dir}/esp-idf/diag.c"
+             "${dir}/esp-idf/kv_nvs.c" "${dir}/esp-idf/digest.c" "${dir}/esp-idf/clock.c"
+             "${dir}/esp-idf/mem_diag.c" "${dir}/esp-idf/console.c" "${dir}/esp-idf/log.c"
+             "${dir}/esp-idf/scratch.c" "${dir}/esp-idf/cache_arbiter.c"
+             "${dir}/common/clock_gate.c" "${dir}/common/clock_ntp.c" "${dir}/common/console_text.c"
+             "${dir}/common/kv_worker.c" "${dir}/common/port_report.c" "${dir}/common/log_gate.c"
+             "${dir}/common/log_store.c"
+        INCLUDE_DIRS "${dir}/include" "${dir}/esp-idf/include"
+        PRIV_INCLUDE_DIRS "${dir}/common"
+        REQUIRES freertos heap log
+        PRIV_REQUIRES esp_timer esp_hw_support esp_system esp_app_format nvs_flash mbedtls lwip spi_flash
+                      esp_partition esp_driver_uart esp_driver_usb_serial_jtag)
+    # Nothing calls into esp-idf/cache_arbiter.c; keep its start-up constructor.
+    target_link_options(${COMPONENT_LIB} INTERFACE "LINKER:-u,xiaotai_port_cache_arbiter_link")
+    return()
 endif()
 
 set(port_common common/clock_gate.c common/clock_ntp.c common/console_text.c common/http_rules.c

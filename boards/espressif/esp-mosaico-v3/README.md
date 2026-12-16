@@ -12,4 +12,6 @@
 | 网络 | Wi-Fi |
 | 级别 | T2：彩屏 + 音频，没有摄像头 |
 
-分区：出厂系统占前 2 MB，小钛只装进 `main_app`（`ota_0`）；烧录用 `--after watchdog-reset`。核心板 V1.0 和 V1.2 的差异（I2C 引脚、屏时钟与复位脚互换、编解码器供电）由板级适配在开机时识别，不分 variant。
+分区：出厂系统占前 2 MB，小钛只装进 `main_app`（`ota_0`）；烧录只写应用槽（`tools/firmware/app_only_flash.py` 给出命令），用 `--after watchdog-reset`。
+
+板表：`board.c`（纯 C，`xiaotai/board_ops.h`）。现在只有身份和诊断，零件驱动逐个接入；接入前 `xiaotai_hal_require()` 如实报缺。核心板 V1.0 和 V1.2 的差异（I2C 引脚、屏时钟与复位脚互换、编解码器供电）由板级适配在开机时识别，不分 variant。

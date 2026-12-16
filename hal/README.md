@@ -24,4 +24,7 @@
 
 AT 指令组件暂不迁：它要读板子身份与诊断（`xiaotai/hal.h`），放进 `common/` 会违反“公共能力只依赖移植层”，需要先定一个由上层注册的板信息回调。
 
+ESP-IDF 组件：同一份 `src/hal.c`，固件工程通过 `firmware/esp-idf/xiaotai_components.cmake` 以 `xiaotai_hal` 登记。
+
+
 **给本层 Agent**：开工前读上面的边界文档和检查 Skill；只改本目录及其测试；需要别层提供新接口时，按协作框架写跨层接口变更单，不直接改别层。

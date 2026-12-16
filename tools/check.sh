@@ -237,6 +237,8 @@ python3 "$repo_dir/tools/tests/test_check_3_0_boundaries.py"
 # TiRTC: official release-site packages only, SHA-256 per package, no library in the tree.
 python3 "$repo_dir/tools/tirtc_sources.py" check
 python3 "$repo_dir/tools/tests/test_tirtc_sources.py"
+# Boards that keep a factory system: flash the app slot only, check the partition table.
+python3 "$repo_dir/tools/tests/test_app_only_flash.py"
 python3 "$repo_dir/tools/tests/test_product_registry.py"
 git -C "$repo_dir" diff --check
 
