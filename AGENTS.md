@@ -86,3 +86,15 @@ When changing room-assignment triggers, read the room-assignment section in
 MQTT and an explicit user entry are the only assignment refresh intents: the
 Room page for `touch-full`, or long PTT while disconnected for
 `display-key`/`headless-key`.
+
+## 3.0 branch layering
+
+On the `3.0` branch, read [README.3.0.md](README.3.0.md) and
+[the layer framework](docs/framework/分层目录与Agent-Skill协作框架.md) before
+changing code. Map every changed file to one of the six layers, change only one
+layer per PR, and run [the master gate skill](skills/master-gate/SKILL.md)
+before opening the PR; paste its verdict into the PR description. Layer rules
+are recommended guidelines: a PR that breaks them is sent back, and a PR may
+propose a rule change that takes effect once reviewed. Code still under
+`product/` and `platforms/` keeps the rules above until it migrates into the
+3.0 layer directories.

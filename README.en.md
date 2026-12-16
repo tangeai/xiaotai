@@ -4,6 +4,8 @@
 
 [中文](README.md) · [English](README.en.md)
 
+> **3.0 branch**: this branch is building the six-layer XiaoTai 3.0 architecture. Start with the [3.0 architecture entry (Chinese)](README.3.0.md). The 2.x firmware guide below remains valid.
+
 Flash open-source firmware from your desktop browser to turn a dev board into a device for **WeChat calls, browser live view and two-way audio, device intercom, and AI (artificial intelligence) chat**. No local toolchain is required to try a release; you can also build from source.
 
 ![XiaoTai features: AI chat, WeChat calls, device intercom, and remote real-time audio and video](docs/images/xiaotai.gif)
