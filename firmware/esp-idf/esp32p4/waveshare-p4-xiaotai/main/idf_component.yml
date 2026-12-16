@@ -1,5 +1,7 @@
-## The ST7796 controller driver used by hal/drivers (xiaotai_hal_drivers), the
-## same pinned version as the 2.x board.
+## The ST7796 controller and ES8311 codec drivers used by hal/drivers
+## (xiaotai_hal_drivers), the same pinned versions as the 2.x board.
 dependencies:
   espressif/esp_lcd_st7796:
     version: "==1.5.0"
+  espressif/esp_codec_dev:
+    version: "==1.6.2"

@@ -6,7 +6,9 @@
  * build), and checks the display: a test picture, the backlight and one touch
  * poll. Everything goes to the console on UART0. */
 #include <inttypes.h>
+#include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "xiaotai/desk.h"
 #include "xiaotai/desk_console.h"
@@ -100,6 +102,133 @@ static unsigned display_check(void)
     return failures;
 }
 
+#define AUDIO_CAPTURE_MS 400U
+#define AUDIO_PLAYBACK_MS 200U
+
+/* Opens microphone 0, drops the start transient, reads AUDIO_CAPTURE_MS and
+ * prints RMS and peak-to-peak per channel (overruns counted over that window); then opens speaker 0 with the
+ * amplifier off and writes AUDIO_PLAYBACK_MS of silence. The playback counts
+ * underruns from the first write on: before it the shared clock already runs
+ * the output with nothing queued, which the counter records too. Returns the
+ * number of failed steps (a microphone channel that reads all zero is one). */
+static unsigned audio_check(void)
+{
+    const xiaotai_audio_input_t *mic = xiaotai_hal_audio_input(0);
+    const xiaotai_audio_output_t *speaker = xiaotai_hal_audio_output(0);
+    if (!mic || !speaker) {
+        printf("audio: microphone %s, speaker %s\n", mic ? "yes" : "none", speaker ? "yes" : "none");
+        return 1;
+    }
+    unsigned failures = 0;
+    const unsigned channels = mic->desc.channels;
+    const unsigned block = mic->info.block_frames ? mic->info.block_frames : 240;
+    const size_t block_bytes = (size_t)block * channels * sizeof(int16_t);
+    int16_t *pcm = xiaotai_mem_aligned(XIAOTAI_MEM_DMA, 4, block_bytes);
+    if (!pcm || channels == 0 || channels > XIAOTAI_AUDIO_CHANNELS_MAX) {
+        printf("audio buffer: no memory\n");
+        xiaotai_mem_free(pcm);
+        return 1;
+    }
+    int64_t began = xiaotai_time_us();
+    xiaotai_err_t err = mic->open(mic->self);
+    printf("audio input open 0x%x in %u ms: %u Hz x%u\n", (unsigned)err,
+           (unsigned)((xiaotai_time_us() - began) / 1000), (unsigned)mic->desc.rate_hz, channels);
+    if (err != XIAOTAI_OK) {
+        xiaotai_mem_free(pcm);
+        return 1;
+    }
+    const unsigned settle_blocks = (mic->info.settle_ms * mic->desc.rate_hz / 1000U + block - 1) / block;
+    const unsigned capture_blocks = (AUDIO_CAPTURE_MS * mic->desc.rate_hz / 1000U + block - 1) / block;
+    double sum[XIAOTAI_AUDIO_CHANNELS_MAX] = {0};
+    int min[XIAOTAI_AUDIO_CHANNELS_MAX], max[XIAOTAI_AUDIO_CHANNELS_MAX];
+    for (unsigned c = 0; c < channels; ++c) {
+        min[c] = INT16_MAX;
+        max[c] = INT16_MIN;
+    }
+    unsigned read_errors = 0, frames = 0;
+    xiaotai_audio_stats_t in_first = {0}, in_last = {0};
+    for (unsigned b = 0; b < settle_blocks + capture_blocks; ++b) {
+        if (b == settle_blocks) mic->stats(mic->self, &in_first);
+        size_t size = 0;
+        err = mic->read(mic->self, pcm, block_bytes, &size);
+        if (err != XIAOTAI_OK || size != block_bytes) {
+            ++read_errors;
+            continue;
+        }
+        if (b < settle_blocks) continue;
+        for (unsigned f = 0; f < block; ++f)
+            for (unsigned c = 0; c < channels; ++c) {
+                const int v = pcm[f * channels + c];
+                sum[c] += (double)v * v;
+                if (v < min[c]) min[c] = v;
+                if (v > max[c]) max[c] = v;
+            }
+        frames += block;
+    }
+    mic->stats(mic->self, &in_last);
+    const unsigned overruns = (unsigned)(in_last.overruns - in_first.overruns);
+    printf("audio capture: %u ms after %u ms settle, %u frames, %u read errors, %u overruns while reading\n",
+           (unsigned)(frames * 1000U / mic->desc.rate_hz), (unsigned)mic->info.settle_ms, frames, read_errors,
+           overruns);
+    if (read_errors || overruns || frames == 0) ++failures;
+    for (unsigned c = 0; c < channels && frames; ++c) {
+        const xiaotai_channel_role_t role = mic->desc.roles[c];
+        const unsigned rms = (unsigned)sqrt(sum[c] / frames);
+        const unsigned p2p = (unsigned)(max[c] - min[c]);
+        printf("audio channel %u (%s): rms %u, peak-to-peak %u (min %d max %d)\n", c,
+               role == XIAOTAI_CHANNEL_MIC ? "mic" : role == XIAOTAI_CHANNEL_REFERENCE ? "reference" : "other",
+               rms, p2p, min[c], max[c]);
+        if (role == XIAOTAI_CHANNEL_MIC && (rms == 0 || p2p == 0)) ++failures;
+    }
+
+    began = xiaotai_time_us();
+    err = speaker->open(speaker->self);
+    printf("audio output open 0x%x in %u ms: %u Hz x%u\n", (unsigned)err,
+           (unsigned)((xiaotai_time_us() - began) / 1000), (unsigned)speaker->desc.rate_hz,
+           (unsigned)speaker->desc.channels);
+    if (err != XIAOTAI_OK) {
+        ++failures;
+    } else {
+        const unsigned out_frames = speaker->info.max_write_frames ? speaker->info.max_write_frames : block;
+        const size_t out_bytes = (size_t)out_frames * speaker->desc.channels * sizeof(int16_t);
+        int16_t *silence = xiaotai_mem_aligned(XIAOTAI_MEM_DMA, 4, out_bytes);
+        unsigned writes = 0, write_errors = 0;
+        xiaotai_audio_stats_t first = {0}, last = {0};
+        if (!silence) {
+            ++failures;
+        } else {
+            const unsigned total = (AUDIO_PLAYBACK_MS * speaker->desc.rate_hz / 1000U + out_frames - 1) / out_frames;
+            began = xiaotai_time_us();
+            for (unsigned w = 0; w < total; ++w) {
+                memset(silence, 0, out_bytes);
+                if (speaker->write(speaker->self, silence, out_bytes) == XIAOTAI_OK)
+                    ++writes;
+                else
+                    ++write_errors;
+                if (w == 0) speaker->stats(speaker->self, &first);
+            }
+            speaker->stats(speaker->self, &last);
+            const unsigned underruns = (unsigned)(last.overruns - first.overruns);
+            printf("audio playback: %u silent blocks of %u frames in %u ms, %u write errors, "
+                   "%u underruns while writing (amplifier off)\n",
+                   writes, out_frames, (unsigned)((xiaotai_time_us() - began) / 1000), write_errors, underruns);
+            if (write_errors || underruns) ++failures;
+            xiaotai_mem_free(silence);
+        }
+    }
+    xiaotai_audio_stats_t in_stats = {0}, out_stats = {0};
+    mic->stats(mic->self, &in_stats);
+    speaker->stats(speaker->self, &out_stats);
+    printf("audio stats since boot: capture overruns %u errors %u; playback underruns %u errors %u\n",
+           (unsigned)in_stats.overruns, (unsigned)in_stats.errors, (unsigned)out_stats.overruns,
+           (unsigned)out_stats.errors);
+    if (in_stats.errors || out_stats.errors) ++failures;
+    if (speaker->close(speaker->self) != XIAOTAI_OK) ++failures;
+    if (mic->close(mic->self) != XIAOTAI_OK) ++failures;
+    xiaotai_mem_free(pcm);
+    return failures;
+}
+
 static void print_memory(void)
 {
     xiaotai_mem_stats_t internal, bulk;
@@ -129,6 +258,8 @@ void app_main(void)
 
     const unsigned display_failures = display_check();
     printf("display check: %u failures\n", display_failures);
+    const unsigned audio_failures = audio_check();
+    printf("audio check: %u failures\n", audio_failures);
     xiaotai_hal_report(report_line, NULL);
 
     const xiaotai_module_t *modules[] = {xiaotai_desk_module(xiaotai_desk_console_say, NULL)};

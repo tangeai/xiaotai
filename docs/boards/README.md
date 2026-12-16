@@ -21,7 +21,7 @@
 | `m5stack-cores3-lite` | M5Stack CoreS3-Lite（K128-Lite / ILI9342C 屏幕） | ESP32-S3 / ESP-IDF 6.1.1 | 16 MB Flash / 8 MB PSRAM | AEC、音频、触摸屏、GC0308、Wi-Fi | 已实板验证 | [下载固件与发布说明](../downloads.md#m5stack-cores3-lite) · [开发板指南](m5stack-cores3-lite/README.md) |
 | `mgkfb-bk7258` | 觅感 AI 玩具开发板 BK7258（PCB 版本待核对） | BK7258 / AVDK SMP | 8 MiB Flash（用户确认）/ PSRAM 待测 | 双屏眼睛、按键、音频、H.264 摄像头、Wi-Fi | 双屏眼睛已实板验证 | [下载固件与发布说明](../downloads.md#mgkfb-bk7258) · [开发板指南](mgkfb-bk7258/README.md) |
 | `espressif-esp-mosaico-v3` | 乐鑫 ESP-Mosaico（ESP32-S31，480×480 AMOLED，核心板 V1.2） | ESP32-S31 / ESP-IDF 6.1 | 16 MB Flash / 16 MB PSRAM | AEC、音频、屏幕、触摸、Wi-Fi | 未实板验证（3.0 基础版样例） | 未发布 · [开发板指南](espressif-esp-mosaico-v3/README.md) |
-| `waveshare-p4-rev3-v3` | 微雪 ESP32-P4-WIFI6-Touch-LCD-3.5（芯片 rev3，480×320 屏） | ESP32-P4 / ESP-IDF 6.1 | 16 MB Flash / 32 MB PSRAM | AEC、音频、屏幕、触摸、H.264 摄像头、Wi-Fi（C6 协处理器） | 3.0 基础版已实板验证：开机自测 10/10，屏与触摸已接入（音频、摄像头、网络未接入） | 未发布 · [开发板指南](waveshare-p4-rev3-v3/README.md) |
+| `waveshare-p4-rev3-v3` | 微雪 ESP32-P4-WIFI6-Touch-LCD-3.5（芯片 rev3，480×320 屏） | ESP32-P4 / ESP-IDF 6.1 | 16 MB Flash / 32 MB PSRAM | AEC、音频、屏幕、触摸、H.264 摄像头、Wi-Fi（C6 协处理器） | 3.0 基础版已实板验证：开机自测 10/10，屏、触摸与音频已接入（摄像头、网络未接入） | 未发布 · [开发板指南](waveshare-p4-rev3-v3/README.md) |
 
 固件下载、功能范围和已知问题见各板发布说明；烧录、配网和开发步骤见对应开发板指南。
 “已实板验证”仅指已有记录中的固件与测试范围，不表示任意源码构建均已验收。
