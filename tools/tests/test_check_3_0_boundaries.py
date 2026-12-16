@@ -37,13 +37,13 @@ OVERVIEW_TEXT = """# Skill 清单
 """
 
 BOARD = {
-    "schema_version": 1,
+    "schema_version": 2,
     "id": "demo-board",
     "platform": "esp-idf",
     "target": "esp32s3",
     "tier": "T2",
-    "capabilities": ["audio"],
-    "variants": [{"name": "default", "interaction_profile": "touch-full", "layout_profile": "compact"}],
+    "capabilities": ["audio", "display", "touch"],
+    "variants": [{"name": "default", "default": True}],
 }
 
 PRODUCT = {
@@ -52,7 +52,17 @@ PRODUCT = {
     "board": "demo-board",
     "tier": "T2",
     "applications": ["doorbell"],
+    "home": "doorbell",
+    "features": ["call"],
     "interaction": {"profile": "touch-full", "layout": "compact"},
+}
+
+PROFILES = {
+    "schema_version": 1,
+    "profiles": {"touch-full": {"required_capabilities": ["display", "touch"]},
+                 "headless-key": {"required_capabilities": []}},
+    "layouts": {"none": {"required_capabilities": []},
+                "compact": {"required_capabilities": ["display"]}},
 }
 
 
@@ -70,6 +80,7 @@ def make_tree(root: Path) -> None:
     write(root, "skills/layer-l2-core/SKILL.md", SKILL_TEXT)
     write(root, boundaries.SKILL_OVERVIEW, OVERVIEW_TEXT)
     write(root, "boards/demo/board/board.json", json.dumps(BOARD))
+    write(root, "product/interaction/profiles.json", json.dumps(PROFILES))
     write(root, "products/doorbell-demo-board/product.json", json.dumps(PRODUCT))
     write(root, "core/call.c", '#include "net/include/xt_net.h"\n#include "hal/include/xt_audio.h"\n#include <string.h>\n')
     write(root, "app/view.c", '#include "core/include/xt_core.h"\n#include "lvgl.h"\n')
@@ -205,7 +216,7 @@ class ViolationTest(unittest.TestCase):
         self.assertRejected("BOARD", "L4", "boards/demo/board/board.json")
 
     def test_schema2_board_rejects_variant_interaction(self):
-        self.write_board(schema_version=2)
+        self.write_board(variants=[{"name": "default", "default": True, "interaction_profile": "touch-full"}])
         out = self.assertRejected("BOARD", "L4", "boards/demo/board/board.json")
         self.assertIn("interaction_profile", out)
 

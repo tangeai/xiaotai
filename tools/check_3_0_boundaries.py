@@ -27,6 +27,9 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from firmware.product_registry import load_interaction_registry, validate_product  # noqa: E402
+
 LAYERS = {
     "app": "L1",
     "core": "L2",
@@ -76,16 +79,6 @@ BOARD_PRODUCT_KEYS = {
 BOARD_TOGGLE_RE = re.compile(r"^(enable|enabled|disable)_|_(enabled|disabled)$")
 LEGACY_VARIANT_PRODUCT_KEYS = {"interaction_profile", "layout_profile"}
 
-PRODUCT_HARDWARE_KEYS = {
-    "pin", "pins", "gpio", "gpios", "part", "chip", "target", "platform", "sdk",
-    "resources", "flash_bytes", "psram_bytes", "sram_bytes", "peripherals",
-    "capabilities", "project_dir", "i2c", "i2s", "spi", "uart", "sdio",
-}
-PRODUCT_HARDWARE_KEY_RE = re.compile(r"(_pin|_pins|_gpio|_port_num)$|^(gpio|pin)_")
-CHIP_VALUE_RE = re.compile(
-    r"\b(esp32[a-z0-9]*|bk7\d{3}[a-z]?|rv11\d\d|es8311|es7210|st7789|ili9\d{3}[a-z]?|aw88298|gc0308)\b",
-    re.IGNORECASE,
-)
 TIER_ORDER = {"T1": 1, "T2": 2, "T3": 3}
 
 SKILL_OVERVIEW = "docs/skills/Skill清单与推荐指南总览.md"
@@ -322,32 +315,13 @@ def load_board_manifests(root: Path, found: list[Finding]) -> dict[str, dict]:
 
 
 def check_products(root: Path, boards: dict[str, dict], found: list[Finding]) -> None:
+    registry = load_interaction_registry(root)
     for path in sorted((root / "products").rglob("product.json")):
         data = load_json(root, path, "PRODUCT", "L1", found)
-        if not isinstance(data, dict):
+        if data is None:
             continue
-        name = rel(root, path)
-        for trail, key, value in walk_keys(data):
-            if key and (key in PRODUCT_HARDWARE_KEYS or PRODUCT_HARDWARE_KEY_RE.search(key)):
-                found.append(Finding("PRODUCT", "L1", name, 0,
-                                     f"{trail} 是硬件事实，product.json 只写产品选择"))
-            elif isinstance(value, str) and key not in ("id", "board") and CHIP_VALUE_RE.search(value):
-                found.append(Finding("PRODUCT", "L1", name, 0,
-                                     f"{trail} 写了芯片或器件型号 {value!r}，应写进 board.json"))
-        board_id = data.get("board")
-        if not isinstance(board_id, str) or not board_id:
-            found.append(Finding("PRODUCT", "L1", name, 0, "缺少 board 字段"))
-            continue
-        board = boards.get(board_id)
-        if board is None:
-            found.append(Finding("PRODUCT", "L1", name, 0, f"引用的板 {board_id} 不存在"))
-            continue
-        tier = data.get("tier")
-        if tier is not None and tier not in TIER_ORDER:
-            found.append(Finding("PRODUCT", "L1", name, 0, f"tier 只能是 T1、T2、T3，实际是 {tier!r}"))
-        elif tier and board.get("tier") in TIER_ORDER and TIER_ORDER[tier] > TIER_ORDER[board["tier"]]:
-            found.append(Finding("PRODUCT", "L1", name, 0,
-                                 f"产品按 {tier} 出包，高于板子的 {board['tier']}"))
+        for message in validate_product(data, path.parent.name, boards, registry):
+            found.append(Finding("PRODUCT", "L1", rel(root, path), 0, message))
 
 
 def frontmatter(text: str) -> dict[str, str]:

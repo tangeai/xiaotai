@@ -12,4 +12,6 @@
 | 2.x 迁移来源 | `boards/*/*/board.json` 中 `variants` 的交互配置档与布局档 |
 | 修改权限 | 开放层：一名维护人审核 + 检查 Skill 通过 |
 
+`doorbell-lckfb-esp32s3/` 是格式参考样例，用来演示和测试校验规则；构建暂时还不读取 `product.json`。提交前运行 `python3 tools/check_3_0_boundaries.py`，P1～P7 任一项不过即失败。
+
 与 2.x 的 `product/`（业务代码目录）不是一回事：`product/` 里的代码会按层迁入 `app/` 和 `core/`，本目录只放清单。
