@@ -149,3 +149,5 @@
 - 新增字段先写进格式定义和本文，再使用。
 - 不兼容的修改要提升 `schema_version`，并附迁移脚本和迁移说明。
 - 现有 2.x 清单（`schema_version` 为 1，交互与布局写在 `variants` 里）继续可用。迁移到 3.0 时，把 `variants` 中的交互配置档和布局档移到 `product.json`；`variants` 只保留同型号不同装配这类硬件差异。
+- 兼容边界由 `tools/check_3_0_boundaries.py` 执行：`schema_version` 为 1 的清单允许 `variants` 里保留交互与布局配置档；版本升到 2 以后再写就打回。任何版本的 `board.json` 出现应用、功能、交互、仲裁、插件、产品文案或功能开关，都打回。
+- 目前自动执行的是 B2、P1、P2、P3 和级别取值；B3 到 B6、P4 到 P7 要对照能力与实物，仍由检查 Skill 和审核人判断。

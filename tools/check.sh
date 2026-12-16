@@ -231,6 +231,9 @@ python3 "$repo_dir/firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/tools/verify
 python3 "$repo_dir/tools/run_c_sanitizers.py"
 python3 "$repo_dir/tools/product_coverage.py"
 python3 "$repo_dir/tools/build.py" --validate
+# 3.0 layer boundaries: layout, include direction, manifests, skills and public docs.
+python3 "$repo_dir/tools/check_3_0_boundaries.py"
+python3 "$repo_dir/tools/tests/test_check_3_0_boundaries.py"
 git -C "$repo_dir" diff --check
 
 

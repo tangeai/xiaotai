@@ -138,6 +138,8 @@ xiaotai/（3.0 分支）
 - 3.0 的改动从最新的 `3.0` 切短期分支，PR 目标为 `3.0`；2.x 的修复仍从 `main` 切、目标 `main`。
 - 分支命名沿用仓库约定：`feat/`、`fix/`、`docs/`、`chore/` 加主题。
 - PR 描述按 [PR 模板](../../.github/pull_request_template.md) 填：改了哪层、跑了哪些 Skill、测试证据、实板验证。
+- 提交前先跑 `python3 tools/check_3_0_boundaries.py`，它已列入 `tools/check.sh`，会随主机测试工作流执行。
+- 在 Windows 上开发要注意换行：Git 默认把 `.sh` 检出成 CRLF，这时在 WSL 里跑 `tools/check.sh` 会在第 2 行报 `pipefail` 无效。在 WSL 自己的目录里重新克隆即可；仓库补上 `.sh` 固定 LF 的换行规则之前，不要在 Windows 检出目录里直接跑脚本。
 
 ## 推荐指南怎么演进
 
