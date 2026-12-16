@@ -1,0 +1,151 @@
+# board.json 与 product.json 职责说明
+
+[总览](00-六层架构总览与公共能力.md) · 相关层：[L4 硬件外设抽象层](04-L4硬件外设抽象层边界.md)、[L1 应用层](01-L1应用层边界.md) · 检查：[check-sdk-and-packaging](../../skills/check-sdk-and-packaging/SKILL.md)、[check-interaction-fallback](../../skills/check-interaction-fallback/SKILL.md)
+
+## 一句话分工
+
+- **`board.json` 说“这块板有什么”**：芯片、内存、外设及参数、硬件级别、SDK 版本、硬件证据。每块板一份，放在 `boards/<厂商>/<板>/`。
+- **`product.json` 说“这个产品要开什么”**：用哪块板、按哪一级出包、启用哪些应用和功能、用什么交互和布局、通道仲裁参数。每个产品一份，放在 `products/<产品>/`。
+
+一块板可以做成多个产品（同一块 S3 板做门铃机或 AI 伴侣），所以硬件事实和产品选择必须分开写。
+
+## 对比表
+
+| 项 | `board.json` | `product.json` |
+|---|---|---|
+| 回答的问题 | 硬件有什么、有多少、能承载到哪一级 | 产品要什么功能、怎么交互、按哪一级出包 |
+| 谁来写 | 硬件适配方；官网 Agent 可据原理图或文字描述生成草稿 | 产品集成方；官网可提供产品模板供选择 |
+| 归属层 | L4 硬件外设抽象层 | L1 应用层与 L2 核心业务层的选配 |
+| 典型字段 | 板卡 ID、型号、版本、芯片与平台、SDK 版本、资源、能力标签、外设、硬件级别、证据 | 产品 ID、引用的板、目标级别、应用、主页、功能、交互、仲裁参数、插件 |
+| 绝不写 | 启用哪些应用、交互方式、业务参数 | 引脚、器件型号、芯片名、内存字节数、SDK 版本 |
+| 谁来读 | Builder、开机核对、官网生成链路、检查 Skill | Builder、检查 Skill |
+| 变更影响 | 只影响这一块板 | 只影响这一个产品 |
+
+## 与官网生成链路的衔接
+
+```text
+上传原理图或文字描述 → 官网 Agent 生成 board.json 草稿 → 本仓格式校验与 L4 检查
+                                                              ↓
+                       选择产品模板（product.json） → Builder 读两份清单，选配并生成构建配置
+                                                              ↓
+                                         L6 原生工程编译 → 可烧录固件
+```
+
+- 官网前端、垂类 Agent 和出包服务由官网负责方维护。
+- 本仓负责的是：两份清单的**格式定义、精简示例、校验规则和字段变更规则**，保证官网生成的清单能直接被本仓的 Builder 和检查 Skill 使用。
+
+## 精简示例
+
+> 以下是 3.0 目标格式草案。仓库现有的清单校验只认 `schema_version` 为 1 的板卡清单；`tier`、顶层 `peripherals` 等新字段要先扩展格式定义和校验工具、经评审合入后，才能写进仓库里的真实清单。
+
+### `boards/lckfb/esp32s3/board.json`（T2 彩屏板）
+
+```json
+{
+  "schema_version": 2,
+  "id": "lckfb-esp32s3",
+  "vendor": "LCKFB",
+  "model": "立创·实战派 ESP32-S3",
+  "revision": "V1.0.1",
+  "platform": "esp-idf",
+  "target": "esp32s3",
+  "sdk": {"name": "ESP-IDF", "version": "6.1.1"},
+  "project_dir": "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai",
+  "tier": "T2",
+  "resources": {"flash_bytes": 16777216, "psram_bytes": 8388608},
+  "capabilities": ["aec", "audio", "buttons", "camera-mjpeg", "display", "touch", "wifi"],
+  "peripherals": {
+    "display": {"presence": "required", "kind": "color-lcd", "part": "ST7789", "width": 320, "height": 240},
+    "touch": {"presence": "required"},
+    "camera": {"presence": "optional", "codec": "mjpeg", "width": 320, "height": 240},
+    "microphone": {"presence": "required", "part": "ES7210", "sample_rate_hz": 16000},
+    "speaker": {"presence": "required", "part": "ES8311", "sample_rate_hz": 16000},
+    "buttons": {"presence": "required", "count": 1}
+  },
+  "evidence": {"hardware_ir": "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/hardware-ir.json"}
+}
+```
+
+### `products/doorbell-lckfb-esp32s3/product.json`（用这块板做门铃机）
+
+```json
+{
+  "schema_version": 1,
+  "id": "doorbell-lckfb-esp32s3",
+  "board": "lckfb-esp32s3",
+  "tier": "T2",
+  "applications": ["doorbell", "companion"],
+  "home": "doorbell",
+  "features": ["call", "wechat", "ai_talk", "room", "live_view", "video_call"],
+  "interaction": {"profile": "touch-full", "layout": "compact", "voice_control": true},
+  "arbitration": {"policy": "phone", "ring_timeout_s": 30},
+  "plugins": []
+}
+```
+
+### T1 无屏单键产品的 `product.json`
+
+```json
+{
+  "schema_version": 1,
+  "id": "intercom-mini",
+  "board": "<一块 T1 无屏单键板的板卡 ID>",
+  "tier": "T1",
+  "applications": ["voice_terminal"],
+  "home": "voice_terminal",
+  "features": ["call", "ai_talk"],
+  "interaction": {"profile": "headless-key", "layout": "none", "voice_control": true},
+  "arbitration": {"policy": "phone"},
+  "plugins": []
+}
+```
+
+## 字段说明
+
+| 字段 | 所在清单 | 含义 |
+|---|---|---|
+| `id` | 两者 | 小写连字符；板卡 ID 是构建与发布包的永久身份，登记后不改名 |
+| `platform`、`target`、`sdk` | board | 芯片平台、目标芯片、锁定的原厂 SDK 版本 |
+| `tier` | 两者 | board 里是“这块板能承载的最高级别”；product 里是“本产品按哪一级出包” |
+| `resources` | board | 闪存、外部内存大小；没有就写 `null` |
+| `capabilities` | board | 能力标签，例如有无回声消除、摄像头编码格式、H.264 硬件编解码 |
+| `peripherals` | board | 每种外设的装配情况：`required` 设计预期装配、`optional` 可选装配、`absent` 无此设备 |
+| `evidence` | board | 硬件结论的证据文件：硬件中间表示或探测报告 |
+| `applications`、`home` | product | 启用的应用与开机主页 |
+| `features` | product | 启用的业务功能，每项都要求板子具备对应能力 |
+| `interaction` | product | 交互配置档（沿用仓库现有的 `touch-full`、`display-key`、`headless-key`、`eyes-key`）、布局档（`none`、`compact`、`large`）、是否启用语音控制 |
+| `arbitration` | product | 通道仲裁策略与参数；缺省为手机式 |
+| `plugins` | product | 可选插件，例如 `lua`；不写即不编 |
+
+## 校验规则
+
+**`board.json`**
+
+1. **B1 格式**：符合清单格式定义；必填字段齐全；ID 合法且唯一。
+2. **B2 只写硬件**：出现 `applications`、`features`、`interaction`、`arbitration` 等产品字段即打回。
+3. **B3 级别相符**：标 T3 必须声明 H.264 硬件编解码能力；标 T2 必须有外部内存或同等可用内存，具体门槛以实测为准；其余为 T1。
+4. **B4 声明与实物一致**：每个 `required` 外设在板级适配里有对应零件，开机核对通过。
+5. **B5 有证据**：外设型号与参数能追溯到原理图、硬件中间表示或探测报告；未实测项写“待实板验证”。
+6. **B6 版本锁定**：SDK 版本明确，不写“最新”。
+
+**`product.json`**
+
+1. **P1 格式**：符合清单格式定义；`board` 引用的板存在。
+2. **P2 只写产品**：出现引脚、器件型号、芯片名、内存字节数、SDK 版本即打回。
+3. **P3 级别不越级**：产品 `tier` 不高于板子的 `tier`。
+4. **P4 能力闭环**：每个应用和功能需要的能力都在板子的 `capabilities` 与 `peripherals` 里，例如 `video_call` 需要摄像头，带页面的应用需要屏幕。
+5. **P5 交互降级可达**：板子无屏时 `layout` 必须为 `none`；无屏设备默认启用 `voice_control`，只有按键映射能逐项覆盖全部核心功能时才可关闭；没有任何按键和触摸时必须启用。详见 [交互降级检查](../../skills/check-interaction-fallback/SKILL.md)。
+6. **P6 插件条件**：启用 `lua` 时，板子必须有屏且级别不低于 T2，因为脚本渲染依赖 LVGL。
+7. **P7 仲裁策略**：缺省为手机式；改用其他策略需在 PR 里说明理由并经评审，见 [通道占用指南](../../skills/guide-call-arbitration/SKILL.md)。
+
+**两份清单之间**
+
+- 板子是硬约束，产品只能在板子的能力范围内选。冲突时以 `board.json` 为准，打回 `product.json`。
+- Builder 只读这两份清单生成构建配置；任何一份校验不过，就不出包。
+
+## 字段变更规则
+
+- 字段只增不改名、不改含义；读方对不认识的新字段给出提示，不静默丢弃。
+- 新增字段先写进格式定义和本文，再使用。
+- 不兼容的修改要提升 `schema_version`，并附迁移脚本和迁移说明。
+- 现有 2.x 清单（`schema_version` 为 1，交互与布局写在 `variants` 里）继续可用。迁移到 3.0 时，把 `variants` 中的交互配置档和布局档移到 `product.json`；`variants` 只保留同型号不同装配这类硬件差异。

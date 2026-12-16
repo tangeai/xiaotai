@@ -1,8 +1,33 @@
+## 3.0 分层检查
+
+<!-- 向 3.0 分支提 PR 时填写；2.x 修复可删去本段。规则见 docs/framework/分层目录与Agent-Skill协作框架.md -->
+
+本 PR 改动的层（只勾一层；跨层请拆成多个 PR，接口先行）：
+
+- [ ] L1 应用层（含呈现与交互）：`app/`、`products/`
+- [ ] L2 核心业务层：`core/`
+- [ ] L3 通信网络层：`net/`
+- [ ] L4 硬件外设抽象层：`hal/`、`boards/`
+- [ ] L5 系统移植层（RTOS 适配）：`port/`
+- [ ] L6 芯片与原厂 SDK 层：`firmware/`
+- [ ] 公共能力：`common/`、`tools/`
+- [ ] 修改规则（推荐指南、Skill、权限）：已写明现行规则原文、出问题的场景和新规则，并同步修改对应检查 Skill
+
+检查结论：
+
+- [ ] 已跑本层检查 Skill 和总控 Skill（`skills/master-gate/SKILL.md`），结论贴在下方
+- [ ] 涉及来电、AI 或通话：已对照通道占用指南（`skills/guide-call-arbitration/SKILL.md`）
+- [ ] 涉及交互或产品清单：已通过交互降级检查（`skills/check-interaction-fallback/SKILL.md`）
+- [ ] 涉及 TiRTC 或原厂 SDK：包来自官网，来源清单与哈希一致，未私改、未私下打包
+- [ ] 需要别层提供新接口：已附跨层接口变更单
+
+<!-- 总控 Skill 结论：逐项写“通过 / 打回 / 待验证”，并附文件位置或命令输出 -->
+
 ## 变更说明
 
 说明本次修改解决的问题，以及会影响哪些产品功能、平台或开发板。
 
-- [ ] 从最新上游 `main` 创建短期分支，PR 目标为 `main`（旧稳定版回补请说明）
+- [ ] 3.0 改动从最新 `3.0` 创建短期分支、PR 目标为 `3.0`；2.x 修复从最新上游 `main` 创建、目标为 `main`（旧稳定版回补请说明）
 - [ ] 本 PR 聚焦一个功能、修复或完整业务切片
 
 分支、合并后验证和发布按 [贡献指南](https://github.com/tangeai/xiaotai/blob/main/CONTRIBUTING.md#分支pr-与发布流程)执行。
