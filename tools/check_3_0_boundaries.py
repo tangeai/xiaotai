@@ -44,15 +44,19 @@ EXTRA_DIRS = ("boards", "products", "skills")
 LEGACY_DIRS = ("product", "platforms")
 
 # 每个 3.0 目录可以 #include 的其他 3.0 目录（自身总是允许）。依赖只向下。
+# L5 的公开头（port/include/）另算：除 port 自己以外，各层都可以用；
+# 其中网络两件（http、mqtt）只给 L3。port 只依赖原厂，不反向依赖公共能力。
 ALLOWED_DEPS = {
     "app": {"core", "common"},
     "core": {"net", "hal", "common"},
-    "net": {"hal", "port", "common"},
-    "hal": {"port", "common"},
-    "port": {"common", "firmware"},
-    "common": {"port"},
+    "net": {"hal", "common"},
+    "hal": {"common"},
+    "port": {"firmware"},
+    "common": set(),
     "firmware": set(LAYERS),
 }
+PORT_NET_ONLY = {"xiaotai/port/http.h", "xiaotai/port/mqtt.h"}
+HEADER_TABLE = "tools/3_0_header_layers.json"
 
 SOURCE_SUFFIXES = {".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".hxx", ".inc"}
 CPP_SUFFIXES = {".cc", ".cpp", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++"}
@@ -156,13 +160,43 @@ def include_target_dir(header: str) -> str | None:
     return None
 
 
+@dataclass(frozen=True)
+class HeaderOwner:
+    layer: str
+    public: bool  # 只对 port 有意义：是否在 port/include/ 下
+    where: str
+
+
+def header_index(root: Path) -> dict[str, HeaderOwner]:
+    """xiaotai/... 头文件归哪层：先看登记表，再用仓库里的实际位置覆盖。"""
+    index: dict[str, HeaderOwner] = {}
+    table = root / HEADER_TABLE
+    if table.is_file():
+        for header, layer in json.loads(table.read_text(encoding="utf-8")).get("headers", {}).items():
+            index[header] = HeaderOwner(layer, True, HEADER_TABLE)
+    for top in LAYERS:
+        base = root / top
+        if not base.is_dir():
+            continue
+        for path in base.rglob("*.h"):
+            parts = path.relative_to(root).parts
+            for cut in ("include", "internal"):
+                if cut in parts:
+                    position = len(parts) - 1 - parts[::-1].index(cut)
+                    key = "/".join(parts[position + 1:])
+                    public = top != "port" or parts[1] == "include"
+                    index[key] = HeaderOwner(top, public and cut == "include", rel(root, path))
+                    break
+    return index
+
+
 def vendor_allowed(root: Path, path: Path) -> bool:
     """原厂头文件只允许在按芯片实现的子目录与 L6 出现。"""
     parts = path.relative_to(root).parts
     top = parts[0]
     if top == "firmware":
         return True
-    if top in ("net", "port") and len(parts) >= 3 and parts[1] not in ("include", "rtc", "tests"):
+    if top in ("net", "port") and len(parts) >= 3 and parts[1] not in ("include", "rtc", "tests", "common"):
         return True  # net/<平台>/、port/<平台>/
     if top == "net" and len(parts) >= 3 and parts[1] == "rtc":
         return True
@@ -182,8 +216,35 @@ def check_layout(root: Path) -> list[Finding]:
     return found
 
 
+def check_include(top: str, header: str, index: dict[str, HeaderOwner]) -> str | None:
+    """返回违规说明；合规或与分层无关时返回 None。"""
+    target = include_target_dir(header)
+    public = "port/include/" in header.replace("\\", "/")
+    owner = None
+    if target is None and header.startswith("xiaotai/"):
+        owner = index.get(header)
+        if owner is None:
+            return f"{header} 没有登记归层：先迁入对应层，或登记到 {HEADER_TABLE}"
+        target, public = owner.layer, owner.public
+    if target is None or target == top:
+        return None
+    if target in LEGACY_DIRS:
+        return f"引用了 2.x 目录 {target}/：先把被依赖的部分迁入 3.0 对应层"
+    if target == "port" and top != "firmware":
+        if not public:
+            return f"{header} 是 L5 的内部实现，只能用 port/include/ 的公开头"
+        if header in PORT_NET_ONLY and top != "net":
+            return f"{header} 是网络协议接口，只有 L3 能用"
+        return None
+    if target not in ALLOWED_DEPS[top]:
+        where = f"（{owner.where}）" if owner else f"（{target}/）"
+        return f"{LAYERS[top]} 不能引用 {LAYERS[target]} 的 {header}{where}：依赖只向下"
+    return None
+
+
 def check_sources(root: Path) -> list[Finding]:
     found = []
+    index = header_index(root)
     for top, layer in LAYERS.items():
         if top == "firmware":
             continue  # L6 是原厂工程，可以引用任何东西
@@ -197,12 +258,9 @@ def check_sources(root: Path) -> list[Finding]:
                     continue
                 header = match.group(1)
                 target = include_target_dir(header)
-                if target in LEGACY_DIRS:
-                    found.append(Finding("INC", layer, name, lineno,
-                                         f"引用了 2.x 目录 {target}/：先把被依赖的部分迁入 3.0 对应层"))
-                elif target and target != top and target not in ALLOWED_DEPS[top]:
-                    found.append(Finding("INC", layer, name, lineno,
-                                         f"{layer} 不能引用 {LAYERS[target]}（{target}/）：依赖只向下"))
+                problem = check_include(top, header, index)
+                if problem:
+                    found.append(Finding("INC", layer, name, lineno, problem))
                 if top == "core" and header in CPP_STD_HEADERS:
                     found.append(Finding("CORE-C", layer, name, lineno, f"引用了 C++ 标准库 <{header}>"))
                 if TIRTC_RE.search(header) and not rel(root, path).startswith("net/rtc/"):

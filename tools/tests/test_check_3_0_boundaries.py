@@ -66,6 +66,14 @@ PROFILES = {
 }
 
 
+HEADER_TABLE = {
+    "xiaotai/ui.h": "app",
+    "xiaotai/framework.h": "common",
+    "xiaotai/port/os.h": "port",
+    "xiaotai/port/http.h": "port",
+}
+
+
 def write(root: Path, name: str, text: str = "") -> Path:
     path = root / name
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -81,6 +89,7 @@ def make_tree(root: Path) -> None:
     write(root, boundaries.SKILL_OVERVIEW, OVERVIEW_TEXT)
     write(root, "boards/demo/board/board.json", json.dumps(BOARD))
     write(root, "product/interaction/profiles.json", json.dumps(PROFILES))
+    write(root, boundaries.HEADER_TABLE, json.dumps({"headers": HEADER_TABLE}))
     write(root, "products/doorbell-demo-board/product.json", json.dumps(PRODUCT))
     write(root, "core/call.c", '#include "net/include/xt_net.h"\n#include "hal/include/xt_audio.h"\n#include <string.h>\n')
     write(root, "app/view.c", '#include "core/include/xt_core.h"\n#include "lvgl.h"\n')
@@ -264,6 +273,46 @@ class ViolationTest(unittest.TestCase):
         write(self.root, "core/README.md", "# core\n见 C:\\Users\\dev\\core\n见 https://example.feishu.cn/docx/abc\n")
         out = self.assertRejected("DOCS", "规则", "core/README.md:2")
         self.assertIn("core/README.md:3", out)
+
+    # 头文件归层索引：xiaotai/... 写法按登记表与实际位置判层。
+    def test_core_rejects_registered_ui_header(self):
+        write(self.root, "core/session.c", '#include "xiaotai/ui.h"\n')
+        out = self.assertRejected("INC", "L2", "core/session.c:1")
+        self.assertIn("L1", out)
+
+    def test_common_rejects_core_header_found_by_location(self):
+        write(self.root, "core/include/xiaotai/call.h", "#pragma once\n")
+        write(self.root, "common/src/log.c", '#include "xiaotai/call.h"\n')
+        out = self.assertRejected("INC", "公共能力", "common/src/log.c:1")
+        self.assertIn("core/include/xiaotai/call.h", out)
+
+    def test_port_rejects_common_header(self):
+        write(self.root, "port/host/os.c", '#include "xiaotai/framework.h"\n')
+        self.assertRejected("INC", "L5", "port/host/os.c:1")
+
+    def test_unregistered_xiaotai_header(self):
+        write(self.root, "core/room.c", '#include "xiaotai/mystery.h"\n')
+        out = self.assertRejected("INC", "L2", "core/room.c:1")
+        self.assertIn("没有登记", out)
+
+    def test_port_internal_header_is_private(self):
+        write(self.root, "port/host/include/xiaotai/os_host.h", "#pragma once\n")
+        write(self.root, "core/timer.c", '#include "xiaotai/os_host.h"\n')
+        out = self.assertRejected("INC", "L2", "core/timer.c:1")
+        self.assertIn("内部实现", out)
+
+    def test_network_port_headers_only_for_net(self):
+        write(self.root, "app/weather.c", '#include "xiaotai/port/http.h"\n')
+        self.assertRejected("INC", "L1", "app/weather.c:1")
+
+    def test_layers_may_use_port_public_headers_and_common(self):
+        write(self.root, "core/task.c", '#include "xiaotai/port/os.h"\n#include "xiaotai/framework.h"\n')
+        write(self.root, "app/page2.c", '#include "xiaotai/port/os.h"\n#include "xiaotai/framework.h"\n')
+        write(self.root, "net/fetch.c", '#include "xiaotai/port/http.h"\n')
+        write(self.root, "common/include/xiaotai/json.h", "#pragma once\n")
+        write(self.root, "common/src/framework.c", '#include "xiaotai/port/os.h"\n#include "xiaotai/json.h"\n')
+        code, out = run(self.root)
+        self.assertEqual(code, 0, out)
 
     def test_neutral_placeholders_are_allowed(self):
         write(self.root, "docs/ROADMAP.draft.md", "| 3.0 | [待排期] |\n| 虚拟板 | [待维护方确认是否纳入及版本] |\n")
