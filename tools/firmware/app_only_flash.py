@@ -4,13 +4,21 @@
 that writes only the application, never the region a board's own system keeps.
 
 Boards such as ESP-Mosaico keep their factory system (bootloader, settings,
-recovery app) in the first 2 MB; the xiaotai app goes into one app slot. The
-build's flash_args would also write the bootloader, the partition table and
-otadata. This tool checks that the built partition table equals the project's
-partitions.csv, that the app lands in its slot above the protected boundary
-and fits, and prints the esptool command for the app alone. It never flashes.
+recovery app) in the first 2 MB; the xiaotai app goes into one app slot. Others
+keep their bootloader, partition table and settings (nvs, with Wi-Fi and
+binding) below their only app slot, e.g. 0x10000 on the Waveshare ESP32-P4
+boards (--protect-below 0x10000). The build's flash_args would also write the
+bootloader, the partition table and otadata. This tool checks that the built
+partition table equals the project's partitions.csv, that the app lands in its
+slot above the protected boundary and fits, and prints the esptool command for
+the app alone. It never flashes.
 
     python tools/firmware/app_only_flash.py BUILD_DIR --project PROJECT_DIR [--port PORT]
+        [--protect-below 0x200000] [--before default-reset|no-reset] [--after watchdog-reset|hard-reset|no-reset]
+
+--before no-reset is for a chip already waiting in its download mode on the ROM's
+own USB port (ESP-Mosaico): resetting from that port restarts the board's own
+system, which comes back as another USB device and drops the connection.
 """
 import argparse
 import csv
@@ -20,6 +28,8 @@ import struct
 import sys
 
 PROTECT_BELOW = 0x200000
+BEFORE = ("default-reset", "no-reset")
+AFTER = ("watchdog-reset", "hard-reset", "no-reset")
 ENTRY = struct.Struct("<2sBBII16sI")
 TYPES = {"app": 0x00, "data": 0x01}
 SUBTYPES = {
@@ -65,8 +75,12 @@ def read_table(path):
     return rows
 
 
-def plan(build, project, port="PORT", protect_below=PROTECT_BELOW):
+def plan(build, project, port="PORT", protect_below=PROTECT_BELOW, before=None, after="watchdog-reset"):
     build, project = Path(build), Path(project)
+    if before is not None and before not in BEFORE:
+        raise PlanError(f"--before must be one of {', '.join(BEFORE)}")
+    if after not in AFTER:
+        raise PlanError(f"--after must be one of {', '.join(AFTER)}")
     args = json.loads((build / "flasher_args.json").read_text(encoding="utf-8"))
     table = read_table(build / "partition_table" / "partition-table.bin")
     expected = read_csv(project / "partitions.csv")
@@ -85,7 +99,7 @@ def plan(build, project, port="PORT", protect_below=PROTECT_BELOW):
         raise PlanError(f"app is 0x{app_size:x} bytes, slot {name} holds 0x{size:x}")
     extra = args["extra_esptool_args"]
     command = ["python", "-m", "esptool", "--chip", extra["chip"], "-p", port,
-               "--before", extra.get("before", "default-reset"), "--after", "watchdog-reset"]
+               "--before", before or extra.get("before", "default-reset"), "--after", after]
     if extra.get("stub") is False:
         command.append("--no-stub")
     command += ["write-flash", f"0x{app_offset:x}", str(app_file)]
@@ -99,9 +113,13 @@ def main(argv=None):
     parser.add_argument("build")
     parser.add_argument("--project", required=True)
     parser.add_argument("--port", default="PORT")
+    parser.add_argument("--protect-below", type=lambda text: int(text, 0), default=PROTECT_BELOW,
+                        help="never write below this offset (default 0x200000)")
+    parser.add_argument("--before", choices=BEFORE, help="default: the build's (default-reset)")
+    parser.add_argument("--after", choices=AFTER, default="watchdog-reset")
     args = parser.parse_args(argv)
     try:
-        result = plan(args.build, args.project, args.port)
+        result = plan(args.build, args.project, args.port, args.protect_below, args.before, args.after)
     except (PlanError, OSError, KeyError) as error:
         print(f"FAIL: {error}", file=sys.stderr)
         return 1

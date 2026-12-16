@@ -1,6 +1,19 @@
 """Validate first-flash and update slots for the 2.x ESP applications."""
+import json
 from pathlib import Path
 import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def bring_up_projects():
+    """Project directories of boards whose manifest says status bring-up."""
+    found = set()
+    for manifest in (ROOT/'boards').glob('*/*/board.json'):
+        data = json.loads(manifest.read_text(encoding='utf-8'))
+        if data.get('status') == 'bring-up':
+            found.add((ROOT/data['project_dir']).resolve())
+    return found
 
 
 class EspLayout(unittest.TestCase):
@@ -9,11 +22,11 @@ class EspLayout(unittest.TestCase):
         for csv in projects.glob('esp32*/*/partitions.csv'):
             with self.subTest(project=csv.parent.name):
                 slots = {}
-                for line in csv.read_text().splitlines():
+                for line in csv.read_text(encoding='utf-8').splitlines():
                     if line.strip() and not line.startswith('#'):
                         name, kind, subtype, offset, size, *_ = map(str.strip, line.split(','))
                         slots[name] = (kind,subtype,int(offset,0),int(size,0))
-                config = (csv.parent/'sdkconfig.defaults').read_text()
+                config = (csv.parent/'sdkconfig.defaults').read_text(encoding='utf-8')
                 if any(slot[:2] == ('app','test') for slot in slots.values()):
                     # Board-owned recovery layout (ESP-Mosaico): the factory system
                     # keeps its test slot and installs the app into the single
@@ -23,6 +36,19 @@ class EspLayout(unittest.TestCase):
                     self.assertEqual(apps, ['ota_0'])
                     self.assertGreaterEqual(next(s[3] for s in slots.values() if s[:2] == ('app','ota_0')), 0x700000)
                     self.assertIn(('data','ota'), [s[:2] for s in slots.values()])
+                    self.assertNotIn('CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y', config)
+                    continue
+                if (any(slot[:2] == ('app','factory') for slot in slots.values())
+                        and not any(slot[:2] == ('data','ota') for slot in slots.values())):
+                    # A bring-up build that keeps the layout already on the board
+                    # (Waveshare P4: one factory slot at 0x10000 with nvs below
+                    # it), so that writing the app alone leaves settings, Wi-Fi
+                    # and binding in place. Releases still need the two slots.
+                    self.assertIn(csv.parent.resolve(), bring_up_projects())
+                    apps = [s for s in slots.values() if s[0] == 'app']
+                    self.assertEqual([s[1] for s in apps], ['factory'])
+                    self.assertGreaterEqual(apps[0][3], 0x700000)
+                    self.assertLessEqual(sum(slots['nvs'][2:]), apps[0][2])
                     self.assertNotIn('CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y', config)
                     continue
                 self.assertIn('CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y', config)
