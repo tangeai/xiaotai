@@ -12,8 +12,7 @@
  * port component, on which everything is built, so the hardware abstraction
  * and the framework share it without depending on each other.
  *
- * Source of truth: the hardware layer's needs.json (still in the ESP-IDF SDK
- * until L4 moves to hal/) holds each need's name, bit and
+ * Source of truth: hal/needs.json holds each need's name, bit and
  * the part and descriptor values that satisfy it. This header, the
  * derivation in xiaotai_hal_needs() and the build's table follow it, and
  * scripts/check_sdk_layers.py fails when they disagree. A new need is one

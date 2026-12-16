@@ -12,4 +12,16 @@
 
 本目录是 3.0 的目标位置。2.x 代码按层用轻 PR 逐步迁入，每次只搬一块、行为不变。
 
+## 现状
+
+| 文件 | 内容 |
+|---|---|
+| `include/xiaotai/hal.h` | 零件接口（音频进出、屏、输入、输出、摄像头、网络、测量）与查询；`xiaotai_hal_require()` 在用零件前核对能力，缺件返回 `XIAOTAI_ERR_NOT_SUPPORTED` 并给出缺的位。 |
+| `include/xiaotai/board_ops.h` | 板子写的唯一东西：纯 C 函数表 `xiaotai_board_ops_t`，由板包定义 `xiaotai_board_selected()`。 |
+| `src/hal.c` | 纯 C11 查询层：一次性启动并记住结果、启动成功前所有查询返回 NULL、按角色查找、输出认领、按 `needs.json` 规则推导能力。 |
+| `needs.json` | 能力位的唯一来源（`xiaotai/needs.h` 与构建都按它）。 |
+| `tests/` | 用桩板测启动成功与失败两种情况。 |
+
+AT 指令组件暂不迁：它要读板子身份与诊断（`xiaotai/hal.h`），放进 `common/` 会违反“公共能力只依赖移植层”，需要先定一个由上层注册的板信息回调。
+
 **给本层 Agent**：开工前读上面的边界文档和检查 Skill；只改本目录及其测试；需要别层提供新接口时，按协作框架写跨层接口变更单，不直接改别层。

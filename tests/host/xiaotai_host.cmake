@@ -21,7 +21,8 @@ set(XIAOTAI_HOST_COMPONENT_DIRS
     xiaotai_port=port
     xiaotai_framework=common/framework
     xiaotai_json=common/json
-    xiaotai_eventlog=common/eventlog)
+    xiaotai_eventlog=common/eventlog
+    xiaotai_hal=hal)
 set(_XIAOTAI_HOST_STACK_DIR "${CMAKE_CURRENT_LIST_DIR}/support")
 
 option(XIAOTAI_HOST_SANITIZE "Instrument all host code with ASan and UBSan" ON)

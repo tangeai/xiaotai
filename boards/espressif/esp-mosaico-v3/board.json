@@ -1,0 +1,23 @@
+{
+  "schema_version": 2,
+  "id": "espressif-esp-mosaico-v3",
+  "vendor": "Espressif",
+  "model": "乐鑫 ESP-Mosaico",
+  "revision": "1.2",
+  "platform": "esp-idf",
+  "target": "esp32s31",
+  "sdk": {"name": "ESP-IDF", "version": "6.1"},
+  "project_dir": "firmware/esp-idf/esp32s31/mosaico-s31-xiaotai",
+  "capabilities": ["aec", "audio", "buttons", "display", "touch", "wifi"],
+  "resources": {"flash_bytes": 16777216, "psram_bytes": 16777216},
+  "tier": "T2",
+  "peripherals": {
+    "display": {"presence": "required", "kind": "color-lcd", "part": "CO5300", "width": 480, "height": 480, "color_bits": 16},
+    "touch": {"presence": "required", "part": "CST9217/CST9220"},
+    "microphone": {"presence": "required", "part": "ES8311", "sample_rate_hz": 16000, "channels": 2},
+    "speaker": {"presence": "required", "part": "ES8311", "sample_rate_hz": 16000, "channels": 2},
+    "buttons": {"presence": "required", "count": 1}
+  },
+  "variants": [{"name": "default", "default": true}],
+  "migration": {"stage": "platform-project"}
+}

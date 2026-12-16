@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""BK7258 方向的裸机探针：用 Arm GCC 按 Cortex-M33 硬浮点把 common/ 的核心源码
+"""BK7258 方向的裸机探针：用 Arm GCC 按 Cortex-M33 硬浮点把 common/ 与 hal/ 的纯 C 源码
 交叉编译一遍，`ld -r` 合成一个目标文件，再用 `nm -u` 审计它向外要的每一个符号。
 
 通过条件：
-  1. common/ 的源码全部编译通过（-Wall -Werror）；
+  1. common/ 与 hal/ 的源码全部编译通过（-Wall -Werror）；
   2. 外部符号里没有任何 FreeRTOS 或 C++ 运行时符号；
   3. 要移植层提供的函数与受控白名单 PORT_WHITELIST 完全一致（不多不少），且每个都声明在
      port/include/ 的公开头里；其余外部符号都在 C 库白名单 LIBC_WHITELIST 里。
@@ -28,6 +28,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = ("framework", "json", "eventlog")
+# 除 common/ 外一起审计的纯 C 层：源码目录和公开头目录。
+LAYERS = (("hal/src", "hal/include"),)
+# 板级包提供的函数（xiaotai/board_ops.h）：每块板各自定义，不属于移植层。
+BOARD_HOOKS = {"xiaotai_board_selected"}
 CFLAGS = ["-mcpu=cortex-m33", "-mthumb", "-mfpu=fpv5-sp-d16", "-mfloat-abi=hard", "-std=gnu11", "-Os",
           "-Wall", "-Wextra", "-Werror", "-ffunction-sections", "-fdata-sections"]
 
@@ -188,8 +192,10 @@ def main(argv: list[str]) -> int:
         return 2
 
     sources = [path for module in MODULES for path in sorted((ROOT / "common" / module / "src").glob("*.c"))]
+    sources += [path for source, _ in LAYERS for path in sorted((ROOT / source).glob("*.c"))]
     includes = [ROOT / "port" / "include", ROOT / "common" / "framework" / "internal"]
     includes += [ROOT / "common" / module / "include" for module in MODULES]
+    includes += [ROOT / include for _, include in LAYERS]
     problems: list[str] = []
     with tempfile.TemporaryDirectory(prefix="xiaotai-m33-") as tmp:
         work = Path(tmp)
@@ -206,7 +212,7 @@ def main(argv: list[str]) -> int:
                 problems.append(f"编译失败 {source.relative_to(ROOT).as_posix()}：\n{result.stderr[-1500:]}")
             else:
                 objects.append(out)
-        print(f"编译：{len(objects)}/{len(sources)} 个 common/ 源文件（{' '.join(CFLAGS[:4])}）")
+        print(f"编译：{len(objects)}/{len(sources)} 个 common/ 与 hal/ 源文件（{' '.join(CFLAGS[:4])}）")
         if problems:
             print("\n".join(problems))
             return 1
@@ -220,15 +226,15 @@ def main(argv: list[str]) -> int:
 
     declared = port_declarations()
     forbidden = [s for s in symbols if FORBIDDEN.match(s)]
-    port_used = {s for s in symbols if s.startswith("xiaotai_") and s not in PROBE_HOOKS}
-    hooks = {s for s in symbols if s in PROBE_HOOKS}
+    port_used = {s for s in symbols if s.startswith("xiaotai_") and s not in PROBE_HOOKS | BOARD_HOOKS}
+    hooks = {s for s in symbols if s in PROBE_HOOKS | BOARD_HOOKS}
     others = sorted(set(symbols) - port_used - hooks - set(forbidden))
     libc_unknown = [s for s in others if s not in LIBC_WHITELIST]
     missing = sorted(PORT_WHITELIST - port_used)
     extra = sorted(port_used - PORT_WHITELIST)
     undeclared = sorted(port_used - declared)
 
-    print(f"外部符号共 {len(symbols)} 个：移植函数 {len(port_used)}、日志钩子 {len(hooks)}、"
+    print(f"外部符号共 {len(symbols)} 个：移植函数 {len(port_used)}、日志/板级钩子 {len(hooks)}、"
           f"C 库 {len(others) - len(libc_unknown)}、FreeRTOS/C++ {len(forbidden)}、未归类 {len(libc_unknown)}")
     if args.verbose:
         print("  移植函数：" + " ".join(sorted(port_used)))
