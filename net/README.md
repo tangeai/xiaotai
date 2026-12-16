@@ -13,3 +13,10 @@
 本目录是 3.0 的目标位置。2.x 代码按层用轻 PR 逐步迁入，每次只搬一块、行为不变。
 
 **给本层 Agent**：开工前读上面的边界文档和检查 Skill；只改本目录及其测试；需要别层提供新接口时，按协作框架写跨层接口变更单，不直接改别层。
+
+## 现状
+
+- 已迁入：2.x ESP-IDF SDK 的网络引擎（链路状态机与重试、凭据与历史、配网页与强制门户、维护闸门、诊断），`src/` 跨平台，`esp-idf/` 是 ESP-IDF 实现，`host/` 是主机实现。依赖只向下：`hal`、`common`（framework、eventlog、at）、`port`。
+- 主机测试：`tests/` 是跨平台单元的测试；`esp-idf/tests/` 用 `*_idf/` 下的桩头文件在主机上编译 ESP-IDF 实现（Wi-Fi 驱动、配网服务、路径追踪）。产品胶水测试依赖 2.x 的产品选择脚本，留在 2.x，等产品选择迁入 3.0 再搬。
+- 维护闸门：`net_gate` 原先偶发失败。原因：`xiaotai_net_maintenance_end()` 释放租约后，工作任务要写一次历史，写的时候 `config_ops` 非零，这时 `xiaotai_net_maintenance_begin()` 按 `xiaotai/net.h` 的约定立即返回 `INVALID_STATE`、不等待；测试在释放后马上再申请，和这次写入抢时间。产品行为符合约定，错在测试的假设。修法：测试释放后先等工作任务空闲（`xiaotai_net_host_sync`）再申请；新增 `net_gate_flush_window` 把写入卡在中间，确定性地验证“写入期间拒绝、写完能拿到新票据、旧票据释放无效”，循环 50 轮。
+- `rtc/`：TiRTC 只走官网包，见 [rtc/README.md](rtc/README.md)。ESP-IDF 上的 TiRTC 接入和 ESP32-S31 实机编译在下一步（PR-6）。

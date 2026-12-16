@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "release": "https://repo-sdk.tange-ai.com/repository/tirtc-sdks/releases",
+  "rule": "Only packages published on the TiRTC release site. Archives are downloaded at build time into a folder git ignores and checked against sha256; the repository never carries a TiRTC library and never a modified or repacked one.",
+  "packages": [
+    {
+      "id": "esp32s3-idf6.0",
+      "version": "2.6.3",
+      "chip": "esp32s3",
+      "system": "ESP-IDF 6.0.3",
+      "toolchain": "xtensa-esp15.2.0_20251204",
+      "idf_versions": [
+        "6.0.3"
+      ],
+      "path": "espressif_esp32s3_idf6_0_3/tirtc__espressif_esp32s3_idf6_0_3__esp-idf6.0.3-xtensa-esp15.2.0_20251204__v2.6.3__mini",
+      "sha256": "e37e70f1760ac70070fc14c42c3c4d0c7a6e9b04357184e49d416e75ab60042f"
+    },
+    {
+      "id": "esp32p4-idf6.0",
+      "version": "2.6.3",
+      "chip": "esp32p4",
+      "system": "ESP-IDF 6.0.3",
+      "toolchain": "riscv32-esp15.2.0_20251204",
+      "idf_versions": [
+        "6.0.3"
+      ],
+      "path": "espressif_esp32p4_idf6_0_3/tirtc__espressif_esp32p4_idf6_0_3__esp-idf6.0.3-riscv32-esp15.2.0_20251204__v2.6.3__mini",
+      "sha256": "b6f5fdc7a38ad8864e78870f18eb63181be2ce5a22610e0e6385eaea79dd6d73"
+    },
+    {
+      "id": "esp32s3-idf5.5",
+      "version": "2.6.3",
+      "chip": "esp32s3",
+      "system": "ESP-IDF 5.5.4",
+      "toolchain": "xtensa-esp14.2.0_20260121",
+      "idf_versions": [
+        "5.5.5"
+      ],
+      "path": "espressif_esp32s3/tirtc__espressif_esp32s3__esp-idf5.5.4-xtensa-esp14.2.0_20260121__v2.6.3__mini",
+      "sha256": "9b84bd97e2846b60aa9a4e508c8e78b14793614bf7cd7f30dcaf81a69aa5ff19"
+    },
+    {
+      "id": "esp32p4-idf5.5",
+      "version": "2.6.3",
+      "chip": "esp32p4",
+      "system": "ESP-IDF 5.5.4",
+      "toolchain": "riscv32-esp14.2.0_20260121",
+      "idf_versions": [
+        "5.5.5"
+      ],
+      "path": "espressif_esp32p4/tirtc__espressif_esp32p4__esp-idf5.5.4-riscv32-esp14.2.0_20260121__v2.6.3__mini",
+      "sha256": "28e94ed3194c0897aa354148be0395aba2218d0e057aedfb41d67db137ffb6f4"
+    }
+  ],
+  "missing": [
+    {
+      "chip": "esp32s31",
+      "system": "ESP-IDF 6.1",
+      "reason": "no ESP32-S31 package on the TiRTC release site yet; needs an official release from the SDK publisher"
+    }
+  ]
+}

@@ -234,6 +234,9 @@ python3 "$repo_dir/tools/build.py" --validate
 # 3.0 layer boundaries: layout, include direction, manifests, skills and public docs.
 python3 "$repo_dir/tools/check_3_0_boundaries.py"
 python3 "$repo_dir/tools/tests/test_check_3_0_boundaries.py"
+# TiRTC: official release-site packages only, SHA-256 per package, no library in the tree.
+python3 "$repo_dir/tools/tirtc_sources.py" check
+python3 "$repo_dir/tools/tests/test_tirtc_sources.py"
 python3 "$repo_dir/tools/tests/test_product_registry.py"
 git -C "$repo_dir" diff --check
 
