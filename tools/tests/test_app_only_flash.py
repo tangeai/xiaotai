@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: MIT
 """tools/firmware/app_only_flash.py: the printed command writes only the app slot."""
+import contextlib
+import io
 import json
 from pathlib import Path
 import struct
@@ -80,8 +82,12 @@ class AppOnlyFlash(unittest.TestCase):
         rows = af.read_csv(MOSAICO / "partitions.csv")
         with tempfile.TemporaryDirectory() as tmp:
             build = self.build(tmp, rows)
-            self.assertEqual(af.main([str(build), "--project", str(MOSAICO), "--before", "no-reset"]), 0)
-            self.assertEqual(af.main([str(build), "--project", str(MOSAICO), "--protect-below", "0x300000"]), 1)
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                self.assertEqual(af.main([str(build), "--project", str(MOSAICO), "--before", "no-reset"]), 0)
+                self.assertEqual(af.main([str(build), "--project", str(MOSAICO), "--protect-below", "0x300000"]), 1)
+        self.assertIn("--before no-reset", out.getvalue())
+        self.assertIn("protected first 0x300000", err.getvalue())
 
     def test_refuses_unsafe_builds(self):
         rows = af.read_csv(MOSAICO / "partitions.csv")
