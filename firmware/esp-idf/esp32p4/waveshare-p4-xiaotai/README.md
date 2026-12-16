@@ -5,11 +5,11 @@
 3.0 各层作为 ESP-IDF 组件接入（[`../../xiaotai_components.cmake`](../../xiaotai_components.cmake) 按 `xiaotai_*` 名登记 `port/`、`common/framework`、`hal/`、`core/desk`、`app/desk_console`），板包是 `boards/waveshare/p4-rev3-v3`。和 Windows 样例、ESP32-S31 工程用同一份 L1～L5 源码。开机做三件事，全部打到 UART0（板上 USB 转串口，115200）：
 
 1. `xiaotai_hal_init()` 启动板表，打印板子身份和板级诊断；
-2. 用 `xiaotai_hal_require()` 对照产品需要的能力，打印缺什么（屏和触摸已接入，现在会如实报缺音频）；
-3. 打开屏，按条带刷一帧测试画面，打开背光，轮询一次触摸，打印每步结果；
+2. 用 `xiaotai_hal_require()` 对照产品需要的能力，打印缺什么（屏、触摸和音频都已接入，现在报 `met, missing 0x0`）；
+3. 打开屏，按条带刷一帧测试画面，打开背光，轮询一次触摸，打印每步结果；再打开麦克风，丢掉起始暂态后采 400 ms，按声道打印 RMS 和峰峰值，然后功放关着写 200 ms 静音，打印读写错误、溢出和欠载；
 4. 启动框架，跑桌面样例的 10 步自测（和 Windows 样例同一段脚本），打印 `xiaotai 3.0 basic self-test: n/10`，再打印内部 RAM 和 PSRAM 的空闲水位。
 
-不含 TiRTC，不连网。屏驱动用 Espressif 组件库的 `esp_lcd_st7796`（`main/idf_component.yml` 固定 1.5.0，`dependencies.lock` 记哈希）。
+不含 TiRTC，不连网。屏驱动用 Espressif 组件库的 `esp_lcd_st7796`，音频用 `esp_codec_dev`（`main/idf_component.yml` 固定 1.5.0 和 1.6.2，`dependencies.lock` 记哈希）。
 
 ## 两条硬约束
 
