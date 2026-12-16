@@ -216,6 +216,17 @@ def check_layout(root: Path) -> list[Finding]:
     return found
 
 
+def resolve_relative(root: Path, path: Path, header: str) -> str:
+    """"../x.h" 这类相对引用按引用者所在目录解析成仓库内路径，解析不到就原样返回。"""
+    if not header.startswith(("./", "../")):
+        return header
+    target = (path.parent / header).resolve()
+    try:
+        return target.relative_to(root.resolve()).as_posix() if target.is_file() else header
+    except ValueError:
+        return header
+
+
 def check_include(top: str, header: str, index: dict[str, HeaderOwner]) -> str | None:
     """返回违规说明；合规或与分层无关时返回 None。"""
     target = include_target_dir(header)
@@ -256,7 +267,7 @@ def check_sources(root: Path) -> list[Finding]:
                 match = INCLUDE_RE.match(line)
                 if not match:
                     continue
-                header = match.group(1)
+                header = resolve_relative(root, path, match.group(1))
                 target = include_target_dir(header)
                 problem = check_include(top, header, index)
                 if problem:

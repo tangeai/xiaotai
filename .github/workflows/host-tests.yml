@@ -37,3 +37,43 @@ jobs:
         env:
           XIAOTAI_HOST_LVGL: .tools/lvgl-host-test
         run: bash tools/check.sh
+
+  # 3.0 port/ and common/: host tests under the sanitizers, plus the Cortex-M33
+  # bare-metal symbol audit. Separate from the full checks so neither job's
+  # time limit has to cover both.
+  port-common-3-0:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Install build tools and the Arm bare-metal compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes build-essential cmake ninja-build python3
+          # The C library headers are enough: the probe never links C++.
+          sudo apt-get install --yes --no-install-recommends gcc-arm-none-eabi libnewlib-arm-none-eabi
+
+      - name: Run port and common host tests
+        run: python3 tools/run_3_0_host_tests.py
+
+      - name: Audit common/ symbols on Cortex-M33
+        run: python3 tools/probe_m33.py
+
+  # The 3.0 Windows native sample: port/host + port/win32 + common/framework
+  # built with zig cc, checked against the fixed 10-step script.
+  win-sample-3-0:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Install zig cc
+        run: python -m pip install ziglang
+
+      - name: Run the Windows sample
+        env:
+          PYTHONUTF8: "1"
+        run: python tools/run_win_sample.py
