@@ -17,6 +17,7 @@ set(XIAOTAI_COMPONENT_LAYERS
     xiaotai_eventlog=common/eventlog
     xiaotai_at=common/at
     xiaotai_hal=hal
+    xiaotai_hal_drivers=hal/drivers
     xiaotai_net=net
     xiaotai_desk=core/desk
     xiaotai_desk_console=app/desk_console)

@@ -23,3 +23,6 @@ CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=196608
 # The board keeps the bootloader already in flash; this build's bootloader is
 # never written, but it must fit the 0x6000 bytes before the partition table.
 CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
+# Ready for the port's allocation-failure hook (it runs with the cache off and
+# needs the timer in IRAM); the port installs it once the native start-up is enabled.
+CONFIG_ESP_TIMER_IN_IRAM=y

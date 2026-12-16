@@ -20,6 +20,7 @@
 | `include/xiaotai/board_ops.h` | 板子写的唯一东西：纯 C 函数表 `xiaotai_board_ops_t`，由板包定义 `xiaotai_board_selected()`。 |
 | `src/hal.c` | 纯 C11 查询层：一次性启动并记住结果、启动成功前所有查询返回 NULL、按角色查找、输出认领、按 `needs.json` 规则推导能力。 |
 | `needs.json` | 能力位的唯一来源（`xiaotai/needs.h` 与构建都按它）。 |
+| `drivers/` | 可复用器件驱动（ESP-IDF 组件 `xiaotai_hal_drivers`）：共享 I2C 总线 `xiaotai/drivers/i2c_bus.h`；ST7796 SPI 屏 + FT5x06 系触摸 + PWM 背光 `xiaotai/drivers/display_st7796.h`，实现在 `esp-idf/`。头文件只有纯 C 配置，原厂类型不出驱动。 |
 | `tests/` | 用桩板测启动成功与失败两种情况。 |
 
 AT 指令组件暂不迁：它要读板子身份与诊断（`xiaotai/hal.h`），放进 `common/` 会违反“公共能力只依赖移植层”，需要先定一个由上层注册的板信息回调。

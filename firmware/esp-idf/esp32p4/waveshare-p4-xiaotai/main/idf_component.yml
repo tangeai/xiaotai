@@ -1,0 +1,5 @@
+## The ST7796 controller driver used by hal/drivers (xiaotai_hal_drivers), the
+## same pinned version as the 2.x board.
+dependencies:
+  espressif/esp_lcd_st7796:
+    version: "==1.5.0"
