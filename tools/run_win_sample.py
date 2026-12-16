@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Windows 原生最小样例：用 zig cc 把 3.0 的 port/host + port/win32 + common/framework
-和 firmware/win32/xiaotai-win32-sample 编成一个 exe，再按固定 10 步脚本核对输出。
+"""Windows 原生最小样例：用 zig cc 把 3.0 的 port/host + port/win32 + common/framework、
+core/desk、app/desk_console 和 firmware/win32/xiaotai-win32-sample 编成一个 exe，再按固定
+10 步脚本核对输出（板子开机跑的是 app/desk_console 里同一段脚本）。
 
 先装一次编译器：python -m pip install ziglang
 自动核对：python tools/run_win_sample.py
@@ -19,11 +20,14 @@ ROOT = Path(__file__).resolve().parents[1]
 PORT = ROOT / "port"
 FRAMEWORK = ROOT / "common" / "framework"
 SAMPLE = ROOT / "firmware" / "win32" / "xiaotai-win32-sample"
+DESK = ROOT / "core" / "desk"
+CONSOLE = ROOT / "app" / "desk_console"
 
 PORT_HOST = ["os", "mem", "sys", "diag", "kv_memory", "clock", "digest", "scratch"]
 PORT_COMMON = ["clock_gate", "clock_ntp", "kv_worker", "log_gate", "log_store"]
 INCLUDES = [PORT / "include", PORT / "host" / "include", PORT / "common", PORT / "win32" / "include",
-            ROOT / "common" / "json" / "include", FRAMEWORK / "include", FRAMEWORK / "internal"]
+            ROOT / "common" / "json" / "include", FRAMEWORK / "include", FRAMEWORK / "internal",
+            DESK / "include", CONSOLE / "include"]
 
 # (命令, 这一步的输出里必须出现的话)
 STEPS = [
@@ -44,6 +48,7 @@ def sources() -> list[Path]:
     files = [PORT / "host" / f"{name}.c" for name in PORT_HOST]
     files += [PORT / "common" / f"{name}.c" for name in PORT_COMMON]
     files += sorted((FRAMEWORK / "src").glob("*.c"))
+    files += sorted((DESK / "src").glob("*.c")) + sorted((CONSOLE / "src").glob("*.c"))
     files += sorted(SAMPLE.glob("*.c"))
     return files
 

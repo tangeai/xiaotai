@@ -4,7 +4,10 @@
 # (src/hal.c). Plain C11; the selected board package defines
 # xiaotai_board_selected().
 if(ESP_PLATFORM)
-    message(FATAL_ERROR "hal/: the ESP-IDF component moves in with the first board sample")
+    idf_component_register(SRCS "${CMAKE_CURRENT_LIST_DIR}/src/hal.c"
+                           INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/include"
+                           REQUIRES xiaotai_port)
+    return()
 endif()
 
 xiaotai_host_require(xiaotai_port)

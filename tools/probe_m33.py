@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""BK7258 方向的裸机探针：用 Arm GCC 按 Cortex-M33 硬浮点把 common/ 与 hal/ 的纯 C 源码
+"""BK7258 方向的裸机探针：用 Arm GCC 按 Cortex-M33 硬浮点把 common/、hal/ 与 core/、app/ 样例的纯 C 源码
 交叉编译一遍，`ld -r` 合成一个目标文件，再用 `nm -u` 审计它向外要的每一个符号。
 
 通过条件：
-  1. common/ 与 hal/ 的源码全部编译通过（-Wall -Werror）；
+  1. common/、hal/、core/desk、app/desk_console 的源码全部编译通过（-Wall -Werror）；
   2. 外部符号里没有任何 FreeRTOS 或 C++ 运行时符号；
   3. 要移植层提供的函数与受控白名单 PORT_WHITELIST 完全一致（不多不少），且每个都声明在
      port/include/ 的公开头里；其余外部符号都在 C 库白名单 LIBC_WHITELIST 里。
@@ -29,7 +29,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = ("framework", "json", "eventlog")
 # 除 common/ 外一起审计的纯 C 层：源码目录和公开头目录。
-LAYERS = (("hal/src", "hal/include"),)
+LAYERS = (("hal/src", "hal/include"), ("core/desk/src", "core/desk/include"),
+          ("app/desk_console/src", "app/desk_console/include"))
 # 板级包提供的函数（xiaotai/board_ops.h）：每块板各自定义，不属于移植层。
 BOARD_HOOKS = {"xiaotai_board_selected"}
 CFLAGS = ["-mcpu=cortex-m33", "-mthumb", "-mfpu=fpv5-sp-d16", "-mfloat-abi=hard", "-std=gnu11", "-Os",
@@ -52,6 +53,8 @@ PROBE_HOOKS = {"xiaotai_probe_log"}
 PORT_WHITELIST = {
     # 时间与系统
     "xiaotai_time_us", "xiaotai_restart",
+    # app/desk_console 的 wait 命令
+    "xiaotai_delay_ms",
     # 任务
     "xiaotai_task_create", "xiaotai_task_exit", "xiaotai_task_is_current", "xiaotai_task_borrow_current",
     "xiaotai_task_set_current_priority", "xiaotai_task_notify", "xiaotai_task_wait_notify", "xiaotai_task_list",
@@ -89,6 +92,7 @@ FORBIDDEN = re.compile(
 # 白名单移植函数 → 2.x platforms/beken/ 里功能对应、已经在用的 BK 接口（只读对照，不代表 BK SDK 全部能力）。
 BEKEN_CANDIDATES = {
     "xiaotai_time_us": ["rtos_get_time"],
+    "xiaotai_delay_ms": ["rtos_delay_milliseconds"],
     "xiaotai_restart": ["bk_reboot"],
     "xiaotai_task_create": ["rtos_create_thread", "rtos_create_psram_thread", "rtos_create_sram_thread"],
     "xiaotai_task_exit": ["rtos_delete_thread"],
@@ -212,7 +216,7 @@ def main(argv: list[str]) -> int:
                 problems.append(f"编译失败 {source.relative_to(ROOT).as_posix()}：\n{result.stderr[-1500:]}")
             else:
                 objects.append(out)
-        print(f"编译：{len(objects)}/{len(sources)} 个 common/ 与 hal/ 源文件（{' '.join(CFLAGS[:4])}）")
+        print(f"编译：{len(objects)}/{len(sources)} 个 common/、hal/、core/、app/ 源文件（{' '.join(CFLAGS[:4])}）")
         if problems:
             print("\n".join(problems))
             return 1

@@ -6,13 +6,14 @@
 
 ## 烧录
 
-板上唯一的 USB 口接芯片的 USB 2.0 OTG。手动进下载模式：按住 BOOT 再开机。小钛只写应用槽 `main_app`（`ota_0`），出厂系统占用的前 2 MB 不动；写完用看门狗复位回到应用：
+板上唯一的 USB 口接芯片的 USB 2.0 OTG。手动进下载模式：按住 BOOT 再开机。小钛只写应用槽 `main_app`（`ota_0`，0x210000），出厂系统占用的前 2 MB 不动；写完用看门狗复位回到应用。烧录命令由工具核对后给出，只写应用槽：
 
 ```sh
-esptool.py --chip esp32s31 --after watchdog-reset write-flash @flash_args
+python3 tools/firmware/app_only_flash.py <构建目录> --project firmware/esp-idf/esp32s31/mosaico-s31-xiaotai --port <串口>
+# 打印：python -m esptool --chip esp32s31 -p <串口> ... --after watchdog-reset --no-stub write-flash 0x210000 <构建目录>/mosaico_s31_xiaotai.bin
 ```
 
-不要整片擦除：会抹掉板子出厂带的系统。
+不要整片擦除，也不要用 `idf.py flash` 或 `write-flash @flash_args`：前者抹掉出厂系统，后两者会改写出厂的引导程序、分区表和 otadata。
 
 ## 首次使用
 
@@ -48,10 +49,11 @@ ES8311 编解码器，16 kHz。采集双声道：第一路麦克风，第二路�
 ## 编译
 
 ```sh
-idf.py -C firmware/esp-idf/esp32s31/mosaico-s31-xiaotai set-target esp32s31 build
+idf.py -C firmware/esp-idf/esp32s31/mosaico-s31-xiaotai -B <构建目录> --preview set-target esp32s31
+idf.py -C firmware/esp-idf/esp32s31/mosaico-s31-xiaotai -B <构建目录> build
 ```
 
-3.0 各层作为 ESP-IDF 组件接入后才是完整固件；当前骨架只验证工程能配置。
+需要 ESP-IDF 6.1（`esp32s31` 是预览目标）。当前是基础版：3.0 的 port、framework、hal 与桌面样例接入，开机打印板子身份、能力核对和 10 步自测结果；屏、触摸、音频驱动与 TiRTC 还没接入。
 
 ## 测试
 
@@ -70,5 +72,6 @@ python3 tools/run_3_0_host_tests.py
 
 - 板卡清单 `status` 为 `bring-up`：不进下载页和发布资产。
 - 实板：未验证。TODO：第一次实板验证后补串口日志摘要、功能矩阵和固件 SHA-256。
-- 编译：骨架未在 ESP-IDF 6.1 上编译过。
+- 编译：ESP-IDF 6.1.0 编译通过（基础版，应用约 240 KB），尚未上板运行。
+- TiRTC：ESP32-S31 在官网还没有包，这一版不含 TiRTC。
 - 拼接模块（摄像头等）暂不使用。
