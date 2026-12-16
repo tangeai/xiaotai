@@ -1,0 +1,25 @@
+{
+  "schema_version": 2,
+  "id": "waveshare-p4-rev3-v3",
+  "vendor": "Waveshare",
+  "model": "ESP32-P4-WIFI6-Touch-LCD-3.5",
+  "revision": "rev3",
+  "platform": "esp-idf",
+  "target": "esp32p4",
+  "sdk": {"name": "ESP-IDF", "version": "6.1"},
+  "project_dir": "firmware/esp-idf/esp32p4/waveshare-p4-xiaotai",
+  "capabilities": ["aec", "audio", "buttons", "camera-h264", "display", "touch", "wifi-hosted"],
+  "resources": {"flash_bytes": 16777216, "psram_bytes": 33554432},
+  "tier": "T3",
+  "status": "bring-up",
+  "peripherals": {
+    "display": {"presence": "required", "kind": "color-lcd", "part": "ST7796", "width": 480, "height": 320, "color_bits": 16},
+    "touch": {"presence": "required", "part": "FT5x06"},
+    "camera": {"presence": "required", "part": "OV5647", "codec": "h264", "width": 1280, "height": 960},
+    "microphone": {"presence": "required", "part": "ES8311", "sample_rate_hz": 16000, "channels": 2},
+    "speaker": {"presence": "required", "part": "ES8311", "sample_rate_hz": 16000, "channels": 2},
+    "buttons": {"presence": "required", "count": 1}
+  },
+  "variants": [{"name": "default", "default": true}],
+  "migration": {"stage": "platform-project"}
+}

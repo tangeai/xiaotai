@@ -1,0 +1,19 @@
+# 微雪 ESP32-P4-WIFI6-Touch-LCD-3.5（芯片 rev3）· 3.0 板卡清单
+
+3.0 的 schema 2 板卡清单：只写硬件事实。产品选择（应用、交互、布局）在 [`products/waveshare-p4-basic`](../../../products/waveshare-p4-basic/product.json)。工程目录：[`firmware/esp-idf/esp32p4/waveshare-p4-xiaotai`](../../../firmware/esp-idf/esp32p4/waveshare-p4-xiaotai/README.md)。
+
+| 项 | 内容 |
+|---|---|
+| 芯片 | ESP32-P4，芯片版本 3.x（rev3.2 实测），16 MB flash，32 MB 十六线 PSRAM；ESP-IDF 6.1 |
+| 屏 | 480×320 彩色 LCD，ST7796，SPI |
+| 触摸 | FT5x06，I2C |
+| 音频 | ES8311，16 kHz；采集双声道：麦克风 + 回采（回声消除用） |
+| 摄像头 | OV5647，MIPI CSI，1280×960；P4 硬件 H.264 编码 |
+| 按键 | 一个主按键 |
+| 网络 | Wi-Fi 由板上 ESP32-C6 协处理器经 SDIO 提供（`wifi-hosted`） |
+| 串口 | UART0 经板上 USB 转串口芯片（CH343）引出，115200 |
+| 级别 | T3：彩屏 + 音频 + H.264 摄像头 |
+
+分区：沿用板上已有布局（`nvs` 0x9000、`phy_init` 0xF000、唯一的 `factory` 应用槽 0x10000）。烧录只写应用槽，`nvs` 里的设置、Wi-Fi 和绑定不动（`tools/firmware/app_only_flash.py --protect-below 0x10000` 给出命令）。
+
+板表：`board.c`（纯 C，`xiaotai/board_ops.h`）。现在只有身份和诊断，零件驱动逐个接入；接入前 `xiaotai_hal_require()` 如实报缺。

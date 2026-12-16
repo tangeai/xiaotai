@@ -1,0 +1,88 @@
+# 微雪 ESP32-P4 3.5 寸屏（芯片 rev3）· 3.0 基础版
+
+[返回开发板目录](../README.md)
+
+板卡 ID：`waveshare-p4-rev3-v3`。这是 3.0 基础版第一块跑通开机自测的硬件样例，**还没有发布固件**：屏、触摸、音频、摄像头和网络的零件驱动还没接入 3.0，现在开机只做板表、能力核对和 10 步桌面自测。
+
+## 烧录
+
+板上 USB 口接 USB 转串口芯片（CH343），它的 DTR/RTS 接着芯片的 BOOT 和 EN，esptool 自己能进下载模式、烧完复位，不用按键。小钛只写唯一的应用槽 `factory`（0x10000）；下面的 `nvs`（0x9000，设置、Wi-Fi 和绑定）、引导程序和分区表都不动。烧录命令由工具核对后给出：
+
+```sh
+python3 tools/firmware/app_only_flash.py <构建目录> --project firmware/esp-idf/esp32p4/waveshare-p4-xiaotai \
+    --port <串口> --protect-below 0x10000 --after hard-reset
+# 打印：python -m esptool --chip esp32p4 -p <串口> --before default-reset --after hard-reset write-flash 0x10000 <构建目录>/waveshare_p4_xiaotai.bin
+```
+
+不要整片擦除，也不要用 `idf.py flash` 或 `write-flash @flash_args`：前者清掉 `nvs`，后两者还会写入这次编出的引导程序和分区表。
+
+## 首次使用
+
+用串口终端打开板子的串口（115200）后复位，就能看到开机自测（见下文“验证状态”）。屏、配网和 AI 对话等零件接入后再补。
+
+## 规格
+
+| 项 | 内容 |
+|---|---|
+| 芯片 | ESP32-P4，芯片版本 3.x，16 MB Flash，32 MB PSRAM |
+| 屏幕 | 480×320 彩色 LCD（ST7796，SPI） |
+| 触摸 | FT5x06 |
+| 摄像头 | OV5647（MIPI CSI，1280×960），H.264 硬件编码 |
+| 按键 | 一个主按键 |
+| 网络 | Wi-Fi（板上 ESP32-C6 协处理器，SDIO） |
+| 级别 | T3 |
+
+## 音视频参数
+
+ES8311 编解码器，16 kHz。采集双声道：第一路麦克风，第二路回采播放声音，给回声消除用。
+
+## 环境与依赖
+
+ESP-IDF 6.1。端口的 ESP-IDF 实现必须带上 `cache_arbiter.c`：6.1 把 P4 共享的 L1 数据缓存仲裁设成会活锁的模式，不改回轮询，开机可能停在访问异常。基础版不含 TiRTC、不连网。
+
+## 原理图与硬件资料
+
+硬件事实见 [`boards/waveshare/p4-rev3-v3/board.json`](../../../boards/waveshare/p4-rev3-v3/board.json) 与板级说明；原理图以微雪官方发布的资料为准。
+
+## 开发
+
+产品选择在 [`products/waveshare-p4-basic/product.json`](../../../products/waveshare-p4-basic/product.json)；工程在 [`firmware/esp-idf/esp32p4/waveshare-p4-xiaotai/`](../../../firmware/esp-idf/esp32p4/waveshare-p4-xiaotai/README.md)。
+
+## 编译
+
+```sh
+idf.py -C firmware/esp-idf/esp32p4/waveshare-p4-xiaotai -B <构建目录> set-target esp32p4
+idf.py -C firmware/esp-idf/esp32p4/waveshare-p4-xiaotai -B <构建目录> build
+```
+
+## 测试
+
+```sh
+python3 tools/check_3_0_boundaries.py
+python3 tools/run_3_0_host_tests.py
+python3 tools/run_win_sample.py
+```
+
+## 排查
+
+- 开机停在 `Store access fault` 或 `Load access fault`、地址看着正常：检查 `cache_arbiter.c` 是否编进去了（`l1_dcache_round_robin` 在不在符号表里）。
+- 编译报引导程序太大：`sdkconfig.defaults` 里的引导程序日志级别要保持 warning。
+
+## 验证状态与已知限制
+
+- 板卡清单 `status` 为 `bring-up`：不进下载页和发布资产。
+- 实板（2026-12-16，芯片 rev3.2）：
+  - 固件：ESP-IDF 6.1.0 干净编译，0 告警，0 个 TiRTC 符号；应用 257552 字节（0x3ee10，不到 `factory` 槽的 2%），SHA-256 `71263853c262592f917d8aff01de4ccb84c51df743a25586f57729a41f1fcee7`。
+  - 烧写：只擦写 0x10000–0x4efff，写入后哈希校验一致。写前写后（中间没有开机）分段 MD5 一致：引导程序区 0x0–0x8000、分区表、`nvs`、`phy_init`；只有应用槽变了，且等于镜像。
+  - 开机：复位 3 次，3/3 正常启动，没有访问异常，没有错误或警告日志；启动日志认出 32 MB PSRAM。每次的串口摘要都是：
+
+    ```text
+    hal init 0x0: waveshare-p4-rev3-v3 rev rev3 (ESP32-P4-WIFI6-Touch-LCD-3.5, ESP32-P4)
+    product needs 0x1d: not met, missing 0x1d
+    PASS：10/10 步符合预期
+    xiaotai 3.0 basic self-test: 10/10
+    ```
+
+    `missing 0x1d` 是预期结果：音频输入、音频输出、屏和触摸的驱动还没接入板表。
+  - 复位方式是经串口的 EN 复位，没有拔电冷启动。
+- TiRTC：基础版不含。

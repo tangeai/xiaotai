@@ -327,9 +327,20 @@ class RepositoryLayoutTests(unittest.TestCase):
             path for path in (ROOT / "docs").rglob("*.md")
             if ".local" not in path.parts
         )
+        # The 4.3-inch board's pages and the front page must never name the
+        # 3.5-inch model; other pages may once a registered board is that model
+        # (the 3.0 bring-up board boards/waveshare/p4-rev3-v3).
+        model = "ESP32-P4-WIFI6-Touch-LCD-3.5"
+        registered = any(
+            json.loads(path.read_text(encoding="utf-8")).get("model") == model
+            for path in (ROOT / "boards").glob("*/*/board.json")
+        )
         for path in public_files:
+            strict = path == ROOT / "README.md" or "waveshare-esp32p4-touch-lcd-43c-v10" in path.parts
+            if registered and not strict:
+                continue
             self.assertNotIn(
-                "ESP32-P4-WIFI6-Touch-LCD-3.5",
+                model,
                 path.read_text(encoding="utf-8"),
                 f"obsolete public board model in {path.relative_to(ROOT)}",
             )
