@@ -290,6 +290,17 @@ class ViolationTest(unittest.TestCase):
         write(self.root, "port/host/os.c", '#include "xiaotai/framework.h"\n')
         self.assertRejected("INC", "L5", "port/host/os.c:1")
 
+    def test_relative_include_stays_in_own_layer(self):
+        write(self.root, "port/common/rules.h", "#pragma once\n")
+        write(self.root, "port/host/http.c", '#include "../common/rules.h"\n')
+        code, out = run(self.root)
+        self.assertEqual(code, 0, out)
+
+    def test_relative_include_into_other_layer_is_checked(self):
+        write(self.root, "common/framework/src/view.h", "#pragma once\n")
+        write(self.root, "port/host/os.c", '#include "../../common/framework/src/view.h"\n')
+        self.assertRejected("INC", "L5", "port/host/os.c:1")
+
     def test_unregistered_xiaotai_header(self):
         write(self.root, "core/room.c", '#include "xiaotai/mystery.h"\n')
         out = self.assertRejected("INC", "L2", "core/room.c:1")

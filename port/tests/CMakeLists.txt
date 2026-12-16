@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: MIT
+# Host tests of the port layer, the subset that needs no ESP-IDF source or stub.
+# The conformance test is written only against xiaotai/port headers; the kv test
+# also drives the host backend's fault hooks; the mem test drives the host
+# memory port's counts and failure injection.
+xiaotai_host_test(port_conformance SOURCES port_conformance.c LINK xiaotai_port)
+if(TEST port_conformance)
+    set_tests_properties(port_conformance PROPERTIES ENVIRONMENT "ASAN_OPTIONS=detect_leaks=1")
+endif()
+xiaotai_host_test(port_events_fallback SOURCES port_conformance.c LINK xiaotai_port_events_fallback)
+xiaotai_host_test(port_stack_guard SOURCES stack_guard_test.c LINK xiaotai_port)
+target_link_options(port_stack_guard PRIVATE "LINKER:--wrap=xiaotai_mem_has_external")
+xiaotai_host_test(port_mem_ledger SOURCES mem_ledger_host_test.c LINK xiaotai_port)
+xiaotai_host_test(port_digest SOURCES digest_test.c LINK xiaotai_port)
+xiaotai_host_test(port_log SOURCES log_test.c LINK xiaotai_port)
+xiaotai_host_test(port_http SOURCES http_test.c LINK xiaotai_port)
+xiaotai_host_test(port_mqtt SOURCES mqtt_test.c LINK xiaotai_port INCLUDE ../common)
+target_link_options(port_mqtt PRIVATE "LINKER:--wrap=xiaotai_mem_free")
+xiaotai_host_test(port_console SOURCES console_test.c LINK xiaotai_port)
+add_test(NAME port_console_stdio COMMAND port_console stdio)
+set_tests_properties(port_console_stdio PROPERTIES LABELS port TIMEOUT 10)
+xiaotai_host_test(port_clock SOURCES clock_test.c LINK xiaotai_port TIMEOUT 15)
+target_link_options(port_clock PRIVATE "LINKER:--wrap=setenv")
+xiaotai_host_test(port_clock_ntp SOURCES clock_ntp_test.c LINK xiaotai_port INCLUDE ../common)
+xiaotai_host_test(port_kv SOURCES kv_test.c LINK xiaotai_port)
+xiaotai_host_test(port_kv_stress SOURCES kv_stress_test.c LINK xiaotai_port INCLUDE ../common)
+xiaotai_host_test(port_mem_host SOURCES mem_host_test.c LINK xiaotai_port)
+xiaotai_host_test(port_atomic_shim SOURCES atomic_shim_test.c INCLUDE_ONLY xiaotai_port)
+target_compile_definitions(port_atomic_shim PRIVATE XIAOTAI_PORT_ATOMIC_HEADER="atomic_shim_test.h")
+target_include_directories(port_atomic_shim PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

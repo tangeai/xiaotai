@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Windows 原生最小样例：用 zig cc 把 3.0 的 port/host + port/win32 + common/framework
+和 firmware/win32/xiaotai-win32-sample 编成一个 exe，再按固定 10 步脚本核对输出。
+
+先装一次编译器：python -m pip install ziglang
+自动核对：python tools/run_win_sample.py
+手动试玩：python tools/run_win_sample.py --play
+产物在临时目录，用 --keep <目录> 保留 exe。"""
+from __future__ import annotations
+
+import argparse
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+PORT = ROOT / "port"
+FRAMEWORK = ROOT / "common" / "framework"
+SAMPLE = ROOT / "firmware" / "win32" / "xiaotai-win32-sample"
+
+PORT_HOST = ["os", "mem", "sys", "diag", "kv_memory", "clock", "digest", "scratch"]
+PORT_COMMON = ["clock_gate", "clock_ntp", "kv_worker", "log_gate", "log_store"]
+INCLUDES = [PORT / "include", PORT / "host" / "include", PORT / "common", PORT / "win32" / "include",
+            ROOT / "common" / "json" / "include", FRAMEWORK / "include", FRAMEWORK / "internal"]
+
+# (命令, 这一步的输出里必须出现的话)
+STEPS = [
+    ("ai", "AI 开始听你说"),
+    ("ring", "来电响铃"),
+    ("ai", "BUSY"),
+    ("ring", "忙音"),
+    ("answer", "通话中"),
+    ("hangup", "设备空闲"),
+    ("ai", "AI 开始听你说"),
+    ("ring", "AI 对话被来电打断"),
+    ("wait", "响铃超时"),
+    ("answer", "没有来电可接"),
+]
+
+
+def sources() -> list[Path]:
+    files = [PORT / "host" / f"{name}.c" for name in PORT_HOST]
+    files += [PORT / "common" / f"{name}.c" for name in PORT_COMMON]
+    files += sorted((FRAMEWORK / "src").glob("*.c"))
+    files += sorted(SAMPLE.glob("*.c"))
+    return files
+
+
+def build(exe: Path) -> str | None:
+    command = [sys.executable, "-m", "ziglang", "cc", "-target", "x86_64-windows-gnu", "-std=gnu11", "-O1",
+               "-Wall", "-Werror", "-Wno-unused-function", "-DXIAOTAI_CLOCK_TEST_CONTROLS=1",
+               *[f"-I{path}" for path in INCLUDES], "-include", "xiaotai_win32_compat.h",
+               *map(str, sources()), "-o", str(exe)]
+    result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if result.returncode != 0:
+        return (result.stderr or result.stdout)[-4000:] or f"zig cc 退出码 {result.returncode}"
+    return None
+
+
+def check(exe: Path) -> int:
+    script = "\n".join([command for command, _ in STEPS] + ["quit", ""])
+    run = subprocess.run([str(exe)], input=script.encode("utf-8"), capture_output=True, timeout=60)
+    output = run.stdout.decode("utf-8", errors="replace")
+    blocks = output.split("> ")[1:]
+    print(output)
+    passed = 0
+    for index, (command, expected) in enumerate(STEPS, 1):
+        got = blocks[index - 1] if index <= len(blocks) else ""
+        ok = got.startswith(command) and expected in got
+        passed += ok
+        print(f"  第 {index:2d} 步 {command:<6} 期望「{expected}」：{'通过' if ok else '不符'}")
+    complete = run.returncode == 0 and len(blocks) == len(STEPS) + 1 and "已退出" in output
+    ok = complete and passed == len(STEPS)
+    print(f"{'PASS' if ok else 'FAIL'}：{passed}/{len(STEPS)} 步符合预期，退出码 {run.returncode}")
+    return 0 if ok else 1
+
+
+def utf8_output() -> None:
+    """控制台编码装不下中文时（如 CI 的 cp1252 管道）改用 UTF-8 输出。"""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            "中".encode(stream.encoding or "ascii")
+        except (LookupError, UnicodeEncodeError):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+
+
+def main(argv: list[str]) -> int:
+    utf8_output()
+    parser = argparse.ArgumentParser(description="小钛 3.0 Windows 原生最小样例")
+    parser.add_argument("--play", action="store_true", help="编好后交给你手动输入命令")
+    parser.add_argument("--keep", type=Path, help="把 exe 留在这个目录")
+    args = parser.parse_args(argv)
+    if sys.platform != "win32":
+        print("这个样例只在 Windows 上跑；Linux/WSL 请用 tools/run_3_0_host_tests.py")
+        return 2
+    if subprocess.run([sys.executable, "-m", "ziglang", "version"], capture_output=True).returncode != 0:
+        print("缺编译器：先运行 python -m pip install ziglang")
+        return 2
+    with tempfile.TemporaryDirectory(prefix="xiaotai-win32-") as tmp:
+        exe = Path(tmp) / "xiaotai-win32-sample.exe"
+        problem = build(exe)
+        if problem:
+            print(f"FAIL：编译失败\n{problem}")
+            return 1
+        if args.keep:
+            args.keep.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(exe, args.keep / exe.name)
+        if args.play:
+            return subprocess.run([str(exe)]).returncode
+        return check(exe)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

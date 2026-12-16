@@ -12,4 +12,22 @@
 
 本目录是 3.0 的目标位置。2.x 代码按层用轻 PR 逐步迁入，每次只搬一块、行为不变。
 
+## 现状
+
+| 目录 | 内容 |
+|---|---|
+| `include/xiaotai/` | 公开头。`port/os.h` 的任务、互斥、信号、队列、事件、临界区都是定长不透明对象，不再漏出任何系统头；`port/atomic.h` 默认透传 `<stdatomic.h>`，工具链缺原子库时用 `XIAOTAI_PORT_ATOMIC_HEADER` 换成替身。 |
+| `common/` | 各端口共用的实现：时钟门、日志门、持久存储工作线程、网络规则；`events_fallback.c` 只用临界区和延时拼出事件位，给没有原生事件组的系统先跑起来。 |
+| `host/` | POSIX 线程实现，主机测试和 Windows 样例都用它；每个对象在实现里用 `_Static_assert` 核对尺寸和对齐。 |
+| `win32/` | Windows 与 POSIX 的最小差额（`xiaotai_win32_compat.h`），只被强制包含进端口实现，上层看不到。 |
+| `tests/` | 不依赖原厂 SDK 的端口测试。 |
+
+ESP-IDF 实现随第一块板的样例迁入（要 ESP-IDF 编译才能验证）。
+
+| 怎么验 | 命令 |
+|---|---|
+| 主机测试（Linux 或 WSL，ASan/UBSan） | `python tools/run_3_0_host_tests.py` |
+| Windows 原生样例（zig cc） | `python tools/run_win_sample.py`，手动试玩加 `--play` |
+| Cortex-M33 裸机符号审计 | `python tools/probe_m33.py --gcc <arm-none-eabi-gcc>` |
+
 **给本层 Agent**：开工前读上面的边界文档和检查 Skill；只改本目录及其测试；需要别层提供新接口时，按协作框架写跨层接口变更单，不直接改别层。
