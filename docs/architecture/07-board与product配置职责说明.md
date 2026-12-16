@@ -40,7 +40,7 @@
 > - **1**：仓库现有 5 份清单的格式，交互与布局写在 `variants` 里，不能写 `tier` 和顶层 `peripherals`。
 > - **2**：必须写 `tier` 和顶层 `peripherals`；`variants` 只保留同型号不同装配的硬件差异，不能再写交互与布局。每个能力标签都要有对应外设（例如 `audio` 要有麦克风和扬声器），声明了的外设也要有对应能力；标 T3 必须有 `camera-h264`。
 >
-> 现有清单暂不升级：交互与布局要先有 `product.json` 承接，读取 `variants` 的构建与测试也要一起改，再逐份迁移。`product.json` 是 3.0 目标格式草案。
+> 现有清单暂不升级：交互与布局要先有 `product.json` 承接，读取 `variants` 的构建与测试也要一起改，再逐份迁移。`product.json` 的校验已经实现（见下文“校验规则”），仓库里的 [`products/doorbell-lckfb-esp32s3/product.json`](../../products/doorbell-lckfb-esp32s3/product.json) 是参考样例；构建暂时还不读取 `product.json`。
 
 ### `boards/lckfb/esp32s3/board.json`（T2 彩屏板）
 
@@ -156,4 +156,17 @@
 - 不兼容的修改要提升 `schema_version`，并附迁移脚本和迁移说明。
 - 现有 2.x 清单（`schema_version` 为 1，交互与布局写在 `variants` 里）继续可用。迁移到 3.0 时，把 `variants` 中的交互配置档和布局档移到 `product.json`；`variants` 只保留同型号不同装配这类硬件差异。
 - 兼容边界由 `tools/firmware/board_registry.py`（`tools/build.py --validate`）和 `tools/check_3_0_boundaries.py` 共同执行：`schema_version` 为 1 的清单允许 `variants` 里保留交互与布局配置档；版本升到 2 以后再写就打回。任何版本的 `board.json` 出现应用、功能、交互、仲裁、插件、产品文案或功能开关，都打回。
-- 目前自动执行的是 B1、B2、P1、P2、P3、级别取值，以及 B3 里“T3 必须有 H.264”这一条；T2 的内存门槛以实测为准，B4 到 B6、P4 到 P7 要对照能力与实物，仍由检查 Skill 和审核人判断。
+- 目前自动执行的是 B1、B2、B3 里“T3 必须有 H.264”这一条，以及 P1 到 P7（`tools/firmware/product_registry.py`，由 `tools/check_3_0_boundaries.py` 调用）。T2 的内存门槛以实测为准；B4 到 B6 要对照实物，P5 里“无屏但有按键时关闭语音控制”要逐项核对按键覆盖，这几项仍由检查 Skill 和审核人判断。
+- 板子还是 schema 1 时，`product.json` 的交互配置档和布局档必须与板子默认装配里写的一致，避免迁移期两份清单分叉。
+
+## 功能与能力对照
+
+P4 按下表核对。表里只有本文写明的功能；新增功能先改表（`tools/firmware/product_registry.py`）并经评审，没登记的功能会被打回。
+
+| 功能 | 板子需要的能力 |
+|---|---|
+| `call`、`wechat`、`ai_talk`、`room` | `audio` |
+| `live_view` | 任一摄像头能力（`camera-mjpeg` 或 `camera-h264`） |
+| `video_call` | `audio` 和任一摄像头能力 |
+
+交互配置档和布局档需要的能力，以 `product/interaction/profiles.json` 的登记为准。插件只登记了 `lua`（要有屏、级别不低于 T2）；仲裁策略只登记了手机式。
