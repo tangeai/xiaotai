@@ -2,8 +2,10 @@
 #include "xiaotai/desk_console.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
+#include "xiaotai/desk_status.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/port/os.h"
 
@@ -52,9 +54,57 @@ void xiaotai_desk_console_say(const char *text, void *ctx)
     snprintf(s_heard + used, sizeof s_heard - used, "%s\n", text);
 }
 
+/* Writes status lines [first, last] as "  [状态] <line>". */
+static void write_status(size_t first, size_t last)
+{
+    xiaotai_desk_status_t status;
+    xiaotai_desk_status_get(&status);
+    xiaotai_desk_status_line_t lines[XIAOTAI_DESK_STATUS_LINES];
+    xiaotai_desk_status_lines(&status, lines);
+    char text[XIAOTAI_DESK_STATUS_LINE_MAX + 16];
+    for (size_t i = first; i <= last && i < XIAOTAI_DESK_STATUS_LINES; ++i) {
+        snprintf(text, sizeof text, "  [状态] %s", lines[i].text);
+        write_line(text);
+    }
+}
+
+/* "touch <x> <y>" with both in 0..65535. */
+static bool touch_place(const char *line, uint16_t *x, uint16_t *y)
+{
+    if (strncmp(line, "touch ", 6)) return false;
+    char *end;
+    const long px = strtol(line + 6, &end, 10);
+    if (end == line + 6 || *end != ' ') return false;
+    const char *rest = end + 1;
+    const long py = strtol(rest, &end, 10);
+    if (end == rest || *end || px < 0 || py < 0 || px > 0xffff || py > 0xffff) return false;
+    *x = (uint16_t)px;
+    *y = (uint16_t)py;
+    return true;
+}
+
+static void handled_so_far(void)
+{
+    /* Return once the business task has handled everything queued so far. */
+    if (xiaotai_run(done, NULL) == XIAOTAI_OK) (void)xiaotai_signal_take(&s_done, HANDLED_WAIT_MS);
+}
+
 bool xiaotai_desk_console_run(const char *line)
 {
     if (!line) return false;
+    uint16_t x, y;
+    if (!strcmp(line, "status")) {
+        handled_so_far();
+        write_status(0, XIAOTAI_DESK_STATUS_LINES - 1U);
+        return true;
+    }
+    if (!strcmp(line, "key") || touch_place(line, &x, &y)) {
+        const bool key = line[0] == 'k';
+        if ((key ? xiaotai_desk_report_key("console") : xiaotai_desk_report_touch(x, y)) != XIAOTAI_OK) return false;
+        handled_so_far();
+        write_status(key ? 4U : 5U, key ? 4U : 5U);
+        return true;
+    }
     if (!strcmp(line, "wait")) {
         xiaotai_delay_ms(XIAOTAI_DESK_CONSOLE_WAIT_MS);
     } else {
@@ -65,8 +115,7 @@ bool xiaotai_desk_console_run(const char *line)
         if (!found || snprintf(intent, sizeof intent, "desk.%s", line) >= (int)sizeof intent) return false;
         if (xiaotai_intent_post(intent, NULL) != XIAOTAI_OK) return false;
     }
-    /* Return once the business task has handled everything queued so far. */
-    if (xiaotai_run(done, NULL) == XIAOTAI_OK) (void)xiaotai_signal_take(&s_done, HANDLED_WAIT_MS);
+    handled_so_far();
     return true;
 }
 

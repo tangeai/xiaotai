@@ -3,14 +3,14 @@
 if(ESP_PLATFORM)
     idf_component_register(SRCS "${CMAKE_CURRENT_LIST_DIR}/src/desk_console.c"
                            INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/include"
-                           REQUIRES xiaotai_framework xiaotai_port)
+                           REQUIRES xiaotai_framework xiaotai_port xiaotai_desk)
     return()
 endif()
 
 xiaotai_host_require(xiaotai_framework xiaotai_desk)
 add_library(xiaotai_desk_console STATIC src/desk_console.c)
 target_include_directories(xiaotai_desk_console PUBLIC include)
-target_link_libraries(xiaotai_desk_console PUBLIC xiaotai_framework)
+target_link_libraries(xiaotai_desk_console PUBLIC xiaotai_framework xiaotai_desk)
 if(XIAOTAI_HOST_TESTS)
     add_subdirectory(tests)
 endif()

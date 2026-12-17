@@ -4,12 +4,15 @@
  * business task, an AI conversation and an incoming call share the microphone
  * and give way by priority. tools/run_win_sample.py builds it against
  * port/host + port/win32 and checks a fixed script; the boards run the same
- * script at boot. Commands on stdin: ai | ring | answer | hangup | wait | quit. */
+ * script at boot. Commands on stdin: ai | ring | answer | hangup | wait |
+ * key | touch <x> <y> | status | quit; the last three drive the live status
+ * the boards draw on their screens. */
 #include <stdio.h>
 #include <string.h>
 
 #include "xiaotai/desk.h"
 #include "xiaotai/desk_console.h"
+#include "xiaotai/desk_status.h"
 #include "xiaotai/framework.h"
 
 #ifdef _WIN32
@@ -34,7 +37,8 @@ int main(void)
         puts("启动失败");
         return 1;
     }
-    puts("小钛 3.0 命令行样例：ai | ring | answer | hangup | wait | quit");
+    (void)xiaotai_desk_report_board("Windows sample");
+    puts("小钛 3.0 命令行样例：ai | ring | answer | hangup | wait | key | touch X Y | status | quit");
     char line[64];
     while (fgets(line, sizeof line, stdin)) {
         line[strcspn(line, "\r\n")] = 0;

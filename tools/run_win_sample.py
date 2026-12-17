@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Windows 原生最小样例：用 zig cc 把 3.0 的 port/host + port/win32 + common/framework、
 core/desk、app/desk_console 和 firmware/win32/xiaotai-win32-sample 编成一个 exe，再按固定
-10 步脚本核对输出（板子开机跑的是 app/desk_console 里同一段脚本）。
+脚本核对输出：前 10 步和板子开机跑的 app/desk_console 自测相同，后 3 步核对实时状态。
 
 先装一次编译器：python -m pip install ziglang
 自动核对：python tools/run_win_sample.py
@@ -41,6 +41,10 @@ STEPS = [
     ("ring", "AI 对话被来电打断"),
     ("wait", "响铃超时"),
     ("answer", "没有来电可接"),
+    # 实时状态（core/desk 的 desk_status.h，板上同一份逻辑画在屏上）
+    ("key", "PRESSES 1"),
+    ("touch 120 200", "1 AT 120,200"),
+    ("status", "WI-FI  --"),
 ]
 
 

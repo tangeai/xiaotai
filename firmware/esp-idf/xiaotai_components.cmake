@@ -23,7 +23,8 @@ set(XIAOTAI_COMPONENT_LAYERS
     xiaotai_net=net
     xiaotai_identity=core/identity
     xiaotai_desk=core/desk
-    xiaotai_desk_console=app/desk_console)
+    xiaotai_desk_console=app/desk_console
+    xiaotai_status_panel=app/status_panel)
 
 function(xiaotai_components)
     set(root "${CMAKE_BINARY_DIR}/xiaotai_components")
