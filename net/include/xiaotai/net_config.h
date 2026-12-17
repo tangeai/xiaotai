@@ -163,6 +163,15 @@
  * are not affected. */
 #define XIAOTAI_NET_CONSOLE_FORGET XIAOTAI_CONFIG_BOOL(CONFIG_XIAOTAI_NET_CONSOLE_FORGET, 0)
 
+/* The coprocessor update command (AT+COMPANION UPDATE <url> <sha256-hex>,
+ * registered where the network part can update its coprocessor): the engine
+ * downloads the image with the port's HTTP client (xiaotai/port/http.h). Off:
+ * the word is never registered and the build needs no HTTP client, for a
+ * port that has none yet (ESP-IDF keeps HTTP in the 2.x SDK) or a product
+ * that does not update its coprocessor. xiaotai_net_coprocessor_update is not
+ * affected. */
+#define XIAOTAI_NET_COMPANION_UPDATE XIAOTAI_CONFIG_BOOL(CONFIG_XIAOTAI_NET_COMPANION_UPDATE, 1)
+
 /* Diagnostic build: local console authorizes a single deterministic UDP run. */
 #define XIAOTAI_NET_PATTERN_PROBE XIAOTAI_CONFIG_BOOL(CONFIG_XIAOTAI_NET_PATTERN_PROBE, 0)
 

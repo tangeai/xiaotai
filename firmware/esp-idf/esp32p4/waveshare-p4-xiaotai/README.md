@@ -2,19 +2,20 @@
 
 板：[`boards/waveshare/p4-rev3-v3`](../../../../boards/waveshare/p4-rev3-v3/README.md) · 产品：[`products/waveshare-p4-basic`](../../../../products/waveshare-p4-basic/product.json)
 
-3.0 各层作为 ESP-IDF 组件接入（[`../../xiaotai_components.cmake`](../../xiaotai_components.cmake) 按 `xiaotai_*` 名登记 `port/`、`common/framework`、`hal/`、`hal/drivers`、`hal/drivers/hosted`、`hal/drivers/camera`、`core/desk`、`app/desk_console`），板包是 `boards/waveshare/p4-rev3-v3`。和 Windows 样例、ESP32-S31 工程用同一份 L1～L5 源码。开机依次做下面几件事，全部打到 UART0（板上 USB 转串口，115200）：
+3.0 各层作为 ESP-IDF 组件接入（[`../../xiaotai_components.cmake`](../../xiaotai_components.cmake) 按 `xiaotai_*` 名登记 `port/`、`common/framework`、`common/eventlog`、`common/at`、`hal/`、`hal/drivers`、`hal/drivers/hosted`、`hal/drivers/camera`、`net`、`core/desk`、`app/desk_console`），板包是 `boards/waveshare/p4-rev3-v3`。和 Windows 样例、ESP32-S31 工程用同一份 L1～L5 源码。开机依次做下面几件事，全部打到 UART0（板上 USB 转串口，115200）：
 
 1. `xiaotai_hal_init()` 启动板表，打印板子身份和板级诊断；
 2. 用 `xiaotai_hal_require()` 对照产品需要的能力，打印缺什么（屏、触摸、音频、按键、摄像头和网络都已接入，现在报 `met, missing 0x0`）；
-3. 打开屏，按条带刷一帧测试画面，打开背光，轮询一次触摸，打印每步结果；再打开麦克风，丢掉起始暂态后采 400 ms，按声道打印 RMS 和峰峰值，然后功放关着写 200 ms 静音，打印读写错误、溢出和欠载；再给摄像头上电、按 1280×960 YUV420 开流，3 s 内取 3 帧，逐帧打印尺寸、字节数和字节统计（最小、最大、均值、非零比例），然后关流下电；再打开主按键轮询 200 ms，没人按时应为 0 个事件；再跑网络零件的 `prepare()`（等 ESP-Hosted 建好到 ESP32-C6 的 SDIO 链路），打印协处理器固件的身份；
-4. 启动框架，跑桌面样例的 10 步自测（和 Windows 样例同一段脚本），打印 `xiaotai 3.0 basic self-test: n/10`，然后做一次 Wi-Fi 检查（`main/wifi_check.c`）：被动扫描只报接入点个数；`nvs` 里已有 Wi-Fi 凭据时只读取它，连上拿到 DHCP 地址就断开，第一次关联失败时再试 1 次（不打印网络名和地址，Wi-Fi 配置只放内存）；最后打印内部 RAM 和 PSRAM 的空闲水位。
+3. 打开屏，按条带刷一帧测试画面，打开背光，轮询一次触摸，打印每步结果；再打开麦克风，丢掉起始暂态后采 400 ms，按声道打印 RMS 和峰峰值，然后功放关着写 200 ms 静音，打印读写错误、溢出和欠载；再给摄像头上电、按 1280×960 YUV420 开流，3 s 内取 3 帧，逐帧打印尺寸、字节数和字节统计（最小、最大、均值、非零比例），然后关流下电；再打开主按键轮询 200 ms，没人按时应为 0 个事件；
+4. 启动框架：网络引擎（`net/`）和桌面样例是框架的两个模块。跑桌面样例的 10 步自测（和 Windows 样例同一段脚本），打印 `xiaotai 3.0 basic self-test: n/10`；
+5. 网络检查：引擎在框架启动后自己经网络零件的 `prepare()` 建好到 ESP32-C6 的 SDIO 链路，读协处理器身份，然后联网，失败按自己的退避重试。它的事件经框架事件总线送到桌面样例，控制台打印“网络已连上”“网络已断开”。固件等引擎拿到 DHCP 地址，打印用时和协处理器身份，再让引擎断开（不打印网络名和地址）；最后打印内部 RAM 和 PSRAM 的空闲水位。
 
-不含 TiRTC，联网只为检查、不连任何业务服务。屏驱动用 Espressif 组件库的 `esp_lcd_st7796`，音频用 `esp_codec_dev`，协处理器链路用 `esp_hosted`，Wi-Fi 调用用 `esp_wifi_remote`，摄像头用 `esp_video`（`main/idf_component.yml` 固定 1.5.0、1.6.2、3.0.7、1.6.5、2.5.0，`dependencies.lock` 记哈希）。ESP-Hosted 的 SDIO 总线、引脚和复位脚，以及摄像头的传感器型号和输出格式，都在 `sdkconfig.defaults`。
+不含 TiRTC，联网只为检查、不连任何业务服务；不带配网（`sdkconfig.defaults` 关掉了配网页、串口配网和协处理器升级命令，后者要用端口的 HTTP 客户端，ESP-IDF 端口还没有）。屏驱动用 Espressif 组件库的 `esp_lcd_st7796`，音频用 `esp_codec_dev`，协处理器链路用 `esp_hosted`，Wi-Fi 调用用 `esp_wifi_remote`，摄像头用 `esp_video`（`main/idf_component.yml` 固定 1.5.0、1.6.2、3.0.7、1.6.5、2.5.0，`dependencies.lock` 记哈希）。ESP-Hosted 的 SDIO 总线、引脚和复位脚，以及摄像头的传感器型号和输出格式，都在 `sdkconfig.defaults`。
 
 ## 两条硬约束
 
 1. **ESP-IDF 6.1 要带缓存仲裁修正**：6.1 把 P4 共享的 L1 数据缓存仲裁设成会活锁的模式（esp-idf issue 19369），开机可能停在访问异常。端口的 ESP-IDF 实现里 `cache_arbiter.c` 开机改回轮询，链接时用 `-u xiaotai_port_cache_arbiter_link` 保住。
-2. **只写应用槽**：`partitions.csv` 与板上已有布局一字不差；`nvs`（设置、Wi-Fi、绑定）在应用槽下面，不擦不写。**不要用 `idf.py flash`、`erase-flash` 或 `write-flash @flash_args`**。这次编出的引导程序不烧（只为装进分区表前的 0x6000，把引导程序日志调到 warning）。
+2. **只写应用槽**：`partitions.csv` 与板上已有布局一字不差；`nvs`（设置、Wi-Fi、绑定）在应用槽下面，烧录不擦不写。网络引擎只读 2.x 的 `wifi_cfg`（`import_space`），自己要记的（连上过的网络）只写独立命名空间 `xiaotai_net`，2.x 的键一个字节都不动。**不要用 `idf.py flash`、`erase-flash` 或 `write-flash @flash_args`**。这次编出的引导程序不烧（只为装进分区表前的 0x6000，把引导程序日志调到 warning）。
 
 ## 编译与烧录命令
 

@@ -120,6 +120,15 @@ static void stop(void)
     xiaotai_kv_host_clear();
 }
 
+/* As stop(), keeping what is stored. */
+static void stop_keep(void)
+{
+    settle();
+    xiaotai_net_reset();
+    xiaotai_framework_reset();
+    xiaotai_net_host_reset();
+}
+
 static xiaotai_err_t load(net_call_t *call)
 {
     xiaotai_net_credentials_t c;
@@ -624,6 +633,117 @@ static void launcher_fallback(void)
     puts("launcher network: used only while nothing is stored, never saved, provisioning boot and bad values skip it");
 }
 
+#define IMPORT "legacy_cfg"
+
+static void start_import(const char *own, const char *import)
+{
+    const xiaotai_net_config_t cfg = {.space = own, .import_space = import, .history_capacity = 4};
+    assert(xiaotai_net_configure(&cfg) == XIAOTAI_OK);
+    assert(xiaotai_framework_start(&framework) == XIAOTAI_OK);
+    settle();
+}
+
+/* The import namespace holds exactly the bytes it was given. */
+static void import_unchanged(const uint8_t *record, size_t record_size, const char *ssid, const char *password)
+{
+    uint8_t blob[128];
+    size_t size = sizeof(blob);
+    if (record) {
+        assert(xiaotai_kv_get(IMPORT, "credentials", blob, &size, WAIT) == XIAOTAI_OK);
+        assert(size == record_size && !memcmp(blob, record, size));
+    } else {
+        assert(xiaotai_kv_get(IMPORT, "credentials", blob, &size, WAIT) == XIAOTAI_ERR_NOT_FOUND);
+    }
+    char text[65];
+    if (ssid) {
+        assert(xiaotai_kv_get_str(IMPORT, "ssid", text, sizeof(text), WAIT) == XIAOTAI_OK && !strcmp(text, ssid));
+        assert(xiaotai_kv_get_str(IMPORT, "password", text, sizeof(text), WAIT) == XIAOTAI_OK &&
+               !strcmp(text, password));
+    }
+    size = sizeof(blob);
+    assert(xiaotai_kv_get(IMPORT, "known", blob, &size, WAIT) == XIAOTAI_ERR_NOT_FOUND);
+    size = sizeof(blob);
+    assert(xiaotai_kv_get(IMPORT, "provision", blob, &size, WAIT) == XIAOTAI_ERR_NOT_FOUND);
+}
+
+static void import_read_only(void)
+{
+    /* Only another namespace, of the right length, can be imported. */
+    xiaotai_net_config_t bad = {.space = SPACE, .import_space = SPACE};
+    assert(xiaotai_net_configure(&bad) == XIAOTAI_ERR_INVALID_ARG);
+    bad = (xiaotai_net_config_t){.import_space = "wifi_cfg"};
+    assert(xiaotai_net_configure(&bad) == XIAOTAI_ERR_INVALID_ARG);
+    bad = (xiaotai_net_config_t){.space = SPACE, .import_space = "a-namespace-too-long"};
+    assert(xiaotai_net_configure(&bad) == XIAOTAI_ERR_INVALID_ARG);
+    bad = (xiaotai_net_config_t){.space = SPACE, .import_space = ""};
+    assert(xiaotai_net_configure(&bad) == XIAOTAI_ERR_INVALID_ARG);
+
+    /* The earlier firmware's record: joined, never copied as ours, never touched. */
+    const xiaotai_net_credentials_t old = fixture('l', 10);
+    uint8_t record[99] = {1};
+    memcpy(record + 1, &old, sizeof(old));
+    assert(xiaotai_kv_set(IMPORT, "credentials", record, sizeof(record), WAIT) == XIAOTAI_OK);
+    launcher_as(NULL, NULL, XIAOTAI_ERR_NOT_FOUND);
+    start_import(SPACE, IMPORT);
+    assert(xiaotai_net_has_saved_credentials() && atomic_load(&launcher.calls) == 1);
+    assert(token_for(old.ssid, 1));
+    read_credentials(XIAOTAI_ERR_NOT_FOUND, NULL);
+    /* Forgetting erases this engine's namespace only. */
+    assert(xiaotai_net_forget_credentials() == XIAOTAI_OK);
+    settle();
+    assert(!xiaotai_net_has_saved_credentials());
+    stop_keep();
+    import_unchanged(record, sizeof(record), NULL, NULL);
+
+    /* A network provisioned here is ours from then on; the import is not read again. */
+    start_import(SPACE, IMPORT);
+    const xiaotai_net_credentials_t own = fixture('o', 12);
+    assert(xiaotai_net_set_credentials(&own) == XIAOTAI_OK);
+    read_credentials(XIAOTAI_OK, &own);
+    stop_keep();
+    start_import(SPACE, IMPORT);
+    assert(token_for(own.ssid, 1));
+    stop_keep();
+    import_unchanged(record, sizeof(record), NULL, NULL);
+    assert(xiaotai_kv_erase_space(SPACE, WAIT) == XIAOTAI_OK);
+
+    /* The launcher, when it has a network, comes first. */
+    static const xiaotai_net_credentials_t vibe = {.ssid = "vibe-ap", .password = "vibe-password"};
+    launcher_as(vibe.ssid, vibe.password, XIAOTAI_OK);
+    start_import(SPACE, IMPORT);
+    assert(token_for(vibe.ssid, 1));
+    stop_keep();
+    launcher_as(NULL, NULL, XIAOTAI_ERR_NOT_FOUND);
+    assert(xiaotai_kv_erase_space(SPACE, WAIT) == XIAOTAI_OK);
+
+    /* A requested provisioning boot does not fall back to it. */
+    assert(xiaotai_kv_set_u8(SPACE, "provision", 1, WAIT) == XIAOTAI_OK);
+    start_import(SPACE, IMPORT);
+    assert(!xiaotai_net_has_saved_credentials() && !token_for("", 0));
+    stop_keep();
+    assert(xiaotai_kv_erase_space(SPACE, WAIT) == XIAOTAI_OK);
+    import_unchanged(record, sizeof(record), NULL, NULL);
+
+    /* The older string entries, and an unusable record: provisioning as before. */
+    assert(xiaotai_kv_erase_space(IMPORT, WAIT) == XIAOTAI_OK);
+    const xiaotai_net_credentials_t strings = fixture('s', 8);
+    assert(xiaotai_kv_set_str(IMPORT, "ssid", strings.ssid, WAIT) == XIAOTAI_OK);
+    assert(xiaotai_kv_set_str(IMPORT, "password", strings.password, WAIT) == XIAOTAI_OK);
+    start_import(SPACE, IMPORT);
+    assert(token_for(strings.ssid, 1));
+    stop_keep();
+    import_unchanged(NULL, 0, strings.ssid, strings.password);
+    assert(xiaotai_kv_erase_space(SPACE, WAIT) == XIAOTAI_OK);
+    record[0] = 2;
+    assert(xiaotai_kv_set(IMPORT, "credentials", record, sizeof(record), WAIT) == XIAOTAI_OK);
+    start_import(SPACE, IMPORT);
+    assert(!xiaotai_net_has_saved_credentials() && !token_for("", 0));
+    stop_keep();
+    import_unchanged(record, sizeof(record), strings.ssid, strings.password);
+    xiaotai_kv_host_clear();
+    puts("import namespace: read only, used while nothing is stored, after the launcher, never written");
+}
+
 int main(int argc, char **argv)
 {
     assert(xiaotai_kv_init() == XIAOTAI_OK);
@@ -634,6 +754,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "serial")) serial();
     else if (!strcmp(argv[1], "timeout")) timeout();
     else if (!strcmp(argv[1], "launcher")) launcher_fallback();
+    else if (!strcmp(argv[1], "import")) import_read_only();
     else if (!strcmp(argv[1], "history")) history_record(4);
     else if (!strcmp(argv[1], "history_492")) history_record(5);
     else if (!strcmp(argv[1], "legacy_failures")) record_failures();

@@ -28,7 +28,8 @@
     {"command": "AT+COMPANION", "access": "read"},
     {"command": "AT+COMPANION", "verb": "LIVE", "access": "read"},
     {"command": "AT+COMPANION", "verb": "RETRY", "access": "action"},
-    {"command": "AT+COMPANION", "verb": "UPDATE", "usage": "<url> <sha256-hex>", "access": "guarded"},
+    {"command": "AT+COMPANION", "verb": "UPDATE", "usage": "<url> <sha256-hex>", "access": "guarded",
+     "option": "XIAOTAI_NET_COMPANION_UPDATE"},
     {"command": "AT+COMPANION", "verb": "SEND", "usage": "<word>", "access": "action"},
     {"command": "AT+COMPANION", "verb": "ROLLBACK", "access": "guarded"}
   ]

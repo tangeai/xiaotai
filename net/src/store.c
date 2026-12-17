@@ -51,24 +51,24 @@ static void copy_canonical(xiaotai_net_credentials_t *to, const xiaotai_net_cred
     memcpy(to->password, from->password, strlen(from->password));
 }
 
-xiaotai_err_t net_store_load(xiaotai_net_credentials_t *credentials)
+/* Reads only: from ns in the plain (raw) or the record layout. */
+static xiaotai_err_t load_from(const char *ns, bool raw, xiaotai_net_credentials_t *credentials)
 {
     if (!credentials) return XIAOTAI_ERR_INVALID_ARG;
     memset(credentials, 0, sizeof(*credentials));
     credentials_record_t record = {0};
-    const bool raw = plain();
     size_t expected = raw ? sizeof(record.credentials) : sizeof(record);
     size_t size = expected;
-    xiaotai_err_t result = xiaotai_kv_get_blob_strict(space(), raw ? "wifi" : "credentials",
+    xiaotai_err_t result = xiaotai_kv_get_blob_strict(ns, raw ? "wifi" : "credentials",
         raw ? (void *)&record.credentials : (void *)&record, &size, XIAOTAI_KV_WAIT_MAX_MS);
     if (result == XIAOTAI_OK) {
         if (size != expected) result = XIAOTAI_ERR_INVALID_SIZE;
         else if (!raw && record.version != 1) result = XIAOTAI_FAIL;
     } else if (!raw && result == XIAOTAI_ERR_NOT_FOUND) {
-        result = xiaotai_kv_get_str(space(), "ssid", record.credentials.ssid,
+        result = xiaotai_kv_get_str(ns, "ssid", record.credentials.ssid,
                                     sizeof(record.credentials.ssid), XIAOTAI_KV_WAIT_MAX_MS);
         if (result == XIAOTAI_OK) {
-            result = xiaotai_kv_get_str(space(), "password", record.credentials.password,
+            result = xiaotai_kv_get_str(ns, "password", record.credentials.password,
                                         sizeof(record.credentials.password), XIAOTAI_KV_WAIT_MAX_MS);
         }
     }
@@ -79,6 +79,11 @@ xiaotai_err_t net_store_load(xiaotai_net_credentials_t *credentials)
     }
     net_store_wipe(&record, sizeof(record));
     return result;
+}
+
+xiaotai_err_t net_store_load(xiaotai_net_credentials_t *credentials)
+{
+    return load_from(space(), plain(), credentials);
 }
 
 xiaotai_err_t net_store_save(const xiaotai_net_credentials_t *credentials)
@@ -212,26 +217,44 @@ static bool s_launcher_pending;
  * Read once, when the driver first started: on the worker, whose stack is
  * internal RAM (the hook reads flash; init runs on the framework's owner,
  * whose stack may be PSRAM), and before the link and provisioning units look
- * at has_credentials (units run in NET_UNIT_LIST order). */
+ * at has_credentials (units run in NET_UNIT_LIST order).
+ *
+ * Then, when the launcher gave none, the configured import namespace: the
+ * network earlier firmware kept, read under the same rules and never written
+ * (xiaotai_net_config_t.import_space). */
 static void launcher_credentials(void)
 {
     if (!s_launcher_pending) return;
     s_launcher_pending = false;
     const xiaotai_network_t *part = net_state->part;
-    if (!part || !part->launcher_network || net_state->has_credentials) return;
+    const char *import = net_state->config.import_space;
+    if (!part || (!part->launcher_network && !import) || net_state->has_credentials) return;
     bool provisioning_requested = false;
     if (net_store_boot_flag(&provisioning_requested) != XIAOTAI_OK || provisioning_requested) return;
     xiaotai_net_credentials_t credentials = {0};
-    const xiaotai_err_t result = part->launcher_network(part->self, credentials.ssid, sizeof(credentials.ssid),
-                                                        credentials.password, sizeof(credentials.password));
-    const bool usable = result == XIAOTAI_OK && valid(&credentials, false);
-    if (usable) {
+    xiaotai_err_t result = XIAOTAI_ERR_NOT_FOUND;
+    if (part->launcher_network) {
+        result = part->launcher_network(part->self, credentials.ssid, sizeof(credentials.ssid),
+                                        credentials.password, sizeof(credentials.password));
+        if (result == XIAOTAI_OK && !valid(&credentials, false)) result = XIAOTAI_FAIL;
+        if (result != XIAOTAI_ERR_NOT_FOUND && result != XIAOTAI_OK) {
+            XIAOTAI_LOGW("net", "launcher network unusable (error=0x%x)", (unsigned)result);
+        }
+    }
+    const char *source = "the launcher's";
+    if (result != XIAOTAI_OK && import) {
+        /* load_from validates by the record layout's read rule. */
+        result = load_from(import, false, &credentials);
+        if (result != XIAOTAI_ERR_NOT_FOUND && result != XIAOTAI_OK) {
+            XIAOTAI_LOGW("net", "imported network unusable (error=0x%x)", (unsigned)result);
+        }
+        source = "the imported one (read only)";
+    }
+    if (result == XIAOTAI_OK) {
         copy_canonical(&net_state->credentials, &credentials);
         net_state->has_credentials = true;
         net_saved_credentials_update(true);
-        XIAOTAI_LOGI("net", "no network stored: using the launcher's");
-    } else if (result != XIAOTAI_ERR_NOT_FOUND) {
-        XIAOTAI_LOGW("net", "launcher network unusable (error=0x%x)", (unsigned)result);
+        XIAOTAI_LOGI("net", "no network stored: using %s", source);
     }
     net_store_wipe(&credentials, sizeof(credentials));
 }

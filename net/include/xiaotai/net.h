@@ -801,6 +801,18 @@ typedef struct {
      * plain layout has no default and must name the namespace its deployed
      * devices use. */
     const char *space;
+    /* Namespace (at most XIAOTAI_KV_NAME_MAX characters, static storage,
+     * other than space) where firmware that ran on the device before keeps
+     * its network in the record layout's credential entries ("credentials",
+     * else "ssid" and "password"). NULL: none. Used like the network part's
+     * launcher network: read once when the driver first started, only while
+     * nothing is stored in space and no provisioning boot is requested, and
+     * only when the part has no launcher network or that has none to give.
+     * Never written, erased or committed, and never saved as this engine's
+     * network; once joined it enters the history in space like any network.
+     * So a device keeps the earlier firmware's settings byte for byte while
+     * this engine writes only its own namespace. */
+    const char *import_space;
     /* XIAOTAI_NET_STORE_RECORD: entries of a history written where none is
      * stored yet, 4 or 5; 0 selects 5. */
     uint8_t history_capacity;
@@ -851,7 +863,8 @@ typedef struct {
  * (xiaotai_selected_configure, generated from the "configure" entry of this
  * engine's manifest and the product's parameters); config is copied (the
  * strings and the retry table are not). NULL restores every default.
- * XIAOTAI_ERR_INVALID_ARG: a bad namespace or prefix, a plain layout without
+ * XIAOTAI_ERR_INVALID_ARG: a bad namespace or prefix, an import namespace that
+ * is the engine's own, a plain layout without
  * a namespace, a history capacity other than 0, 4 and 5, jitter above 100,
  * max_ms below first_ms, steps_ms and step_count not given together or
  * step_count above XIAOTAI_NET_RETRY_STEPS_MAX, serial_short_passwords with

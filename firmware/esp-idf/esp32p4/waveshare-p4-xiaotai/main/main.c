@@ -5,10 +5,12 @@
  * fixed self-test (the same script as the Windows sample and the ESP32-S31
  * build), and checks the display (a test picture, the backlight and one touch
  * poll), the audio (capture levels, silent playback), the camera (a few
- * frames with their pixel statistics), the main key (idle level) and the
- * network: the
- * coprocessor's bring-up and identity through the network part, then the
- * Wi-Fi station (wifi_check.c). Everything goes to the console on UART0. */
+ * frames with their pixel statistics) and the main key (idle level). The
+ * network engine (net/) runs as a framework module: it brings the
+ * coprocessor up, joins with the network earlier firmware stored (read only)
+ * and reports through the framework's events, which the desk says on the
+ * console; the check waits for its address and leaves the network again.
+ * Everything goes to the console on UART0. */
 #include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
@@ -21,11 +23,27 @@
 #include "xiaotai/needs.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
-#include "wifi_check.h"
+#include "xiaotai/net.h"
 
 /* products/waveshare-p4-basic: ai_talk on a touch screen with voice, online. */
 #define PRODUCT_NEEDS (XIAOTAI_NEED_AUDIO_IN | XIAOTAI_NEED_AUDIO_OUT | XIAOTAI_NEED_DISPLAY | XIAOTAI_NEED_TOUCH | \
                        XIAOTAI_NEED_KEY | XIAOTAI_NEED_CAMERA | XIAOTAI_NEED_NETWORK)
+
+#define NET_POLL_MS 50U
+#define NET_UP_WAIT_MS 30000U
+#define NET_LEAVE_WAIT_MS 5000U
+
+/* The network engine's storage on this device. Earlier firmware keeps its
+ * network in "wifi_cfg" (record layout); the engine only reads it from there
+ * (import_space) and writes what it keeps of its own (the history of networks
+ * that worked, a provisioning request) to a namespace of its own, so the
+ * earlier firmware's entries stay byte for byte. No public name server is
+ * filled in. */
+static const xiaotai_net_config_t NET_CONFIG = {
+    .space = "xiaotai_net",
+    .import_space = "wifi_cfg",
+    .dns_fallback = XIAOTAI_NET_DNS_FALLBACK_NEVER,
+};
 
 static void line(const char *text, void *ctx)
 {
@@ -330,46 +348,84 @@ static unsigned key_check(void)
     return err != XIAOTAI_OK || events ? 1 : 0;
 }
 
-static const char *stage_name(xiaotai_network_stage_t stage)
+static const char *state_name(xiaotai_net_state_t state)
 {
-    switch (stage) {
-    case XIAOTAI_NETWORK_CHECKING: return "checking";
-    case XIAOTAI_NETWORK_READY: return "ready";
-    case XIAOTAI_NETWORK_NO_LINK: return "no link";
-    case XIAOTAI_NETWORK_UNSUPPORTED: return "unsupported firmware";
-    default: return "other";
+    switch (state) {
+    case XIAOTAI_NET_STOPPED: return "stopped";
+    case XIAOTAI_NET_PREPARING: return "preparing";
+    case XIAOTAI_NET_BLOCKED: return "blocked";
+    case XIAOTAI_NET_UNCONFIGURED: return "unconfigured";
+    case XIAOTAI_NET_CONNECTING: return "connecting";
+    case XIAOTAI_NET_UP: return "up";
+    case XIAOTAI_NET_WAITING: return "waiting";
+    case XIAOTAI_NET_HELD: return "held";
+    default: return "?";
     }
 }
 
-static void network_progress(xiaotai_network_stage_t stage, uint8_t percent, void *ctx)
+/* Polls the engine's status until done(status) or the time is up, printing
+ * every state change. Returns the milliseconds it took, or -1. */
+static int wait_status(xiaotai_net_status_t *status, bool (*done)(const xiaotai_net_status_t *),
+                       uint32_t timeout_ms, int64_t since_us)
 {
-    (void)ctx;
-    printf("network part: %s (%u%%)\n", stage_name(stage), (unsigned)percent);
+    xiaotai_net_state_t shown = (xiaotai_net_state_t)-1;
+    for (uint32_t waited = 0;; waited += NET_POLL_MS) {
+        xiaotai_net_status(status);
+        if (status->state != shown) {
+            shown = status->state;
+            printf("net state %s at %u ms (prepare stage %u, %u%%; failures %u)\n", state_name(shown),
+                   (unsigned)((xiaotai_time_us() - since_us) / 1000), (unsigned)status->prepare.stage,
+                   (unsigned)status->prepare.percent, (unsigned)status->failures);
+        }
+        if (done(status)) return (int)((xiaotai_time_us() - since_us) / 1000);
+        if (waited >= timeout_ms) return -1;
+        xiaotai_delay_ms(NET_POLL_MS);
+    }
 }
 
-/* Runs the network part's prepare() (coprocessor link and identity) and reads
- * the identity back. Returns the number of failed steps. */
-static unsigned network_check(void)
+static bool settled_up(const xiaotai_net_status_t *s)
 {
-    const xiaotai_network_t *network = xiaotai_hal_network(0);
-    if (!network || !network->prepare || !network->coprocessor_info) {
-        printf("network: none\n");
+    return s->state == XIAOTAI_NET_UP || s->state == XIAOTAI_NET_BLOCKED || s->state == XIAOTAI_NET_UNCONFIGURED ||
+           s->state == XIAOTAI_NET_HELD;
+}
+
+static bool left(const xiaotai_net_status_t *s) { return s->state == XIAOTAI_NET_HELD && !s->control_pending; }
+
+/* The network engine (net/) brought the coprocessor up and joined on its own
+ * after the framework started: waits for its address, reads the
+ * coprocessor's identity it recorded, then leaves the network. Nothing is
+ * called beyond the link. Returns the number of failed steps. */
+static unsigned network_check(int64_t started_us)
+{
+    xiaotai_net_status_t status;
+    const int up_ms = wait_status(&status, settled_up, NET_UP_WAIT_MS, started_us);
+    if (status.state != XIAOTAI_NET_UP || !status.ipv4) {
+        printf("net: no address (state %s, prepare stage %u fault %u error 0x%x)\n", state_name(status.state),
+               (unsigned)status.prepare.stage, (unsigned)status.prepare.fault, (unsigned)status.prepare.error);
         return 1;
     }
-    const int64_t began = xiaotai_time_us();
-    xiaotai_err_t err = network->prepare(network->self, false, network_progress, NULL);
-    printf("network prepare 0x%x in %u ms (kind %u)\n", (unsigned)err,
-           (unsigned)((xiaotai_time_us() - began) / 1000), (unsigned)network->desc.kind);
-    if (err != XIAOTAI_OK) return 1;
+    /* Neither the network name nor the addresses are printed. */
+    printf("net up %d ms after framework start: generation %u, IPv4 by DHCP, kind %u, failures before %u\n", up_ms,
+           (unsigned)status.generation, (unsigned)status.kind, (unsigned)status.failures);
+    unsigned failures = 0;
     xiaotai_coprocessor_info_t info;
-    err = network->coprocessor_info(network->self, true, &info);
-    if (err != XIAOTAI_OK) {
-        printf("coprocessor info 0x%x\n", (unsigned)err);
-        return 1;
+    xiaotai_err_t err = xiaotai_net_coprocessor_info(false, &info);
+    if (err == XIAOTAI_OK) {
+        printf("coprocessor info (net engine): project %s, version %s, sdk %s, protocol %s, elf sha256 %.16s\n",
+               info.project, info.version, info.platform, info.protocol, info.elf_sha256);
+    } else {
+        printf("coprocessor info (net engine) 0x%x\n", (unsigned)err);
+        ++failures;
     }
-    printf("coprocessor info: project %s, version %s, sdk %s, protocol %s, elf sha256 %.16s\n", info.project,
-           info.version, info.platform, info.protocol, info.elf_sha256);
-    return 0;
+    const int64_t leaving = xiaotai_time_us();
+    err = xiaotai_net_disconnect();
+    const int left_ms = err == XIAOTAI_OK ? wait_status(&status, left, NET_LEAVE_WAIT_MS, leaving) : -1;
+    printf("net disconnect 0x%x: state %s in %d ms, user disconnected %u, control error 0x%x\n", (unsigned)err,
+           state_name(status.state), left_ms, (unsigned)status.user_disconnected, (unsigned)status.control_error);
+    if (left_ms < 0 || status.control_error != XIAOTAI_OK) ++failures;
+    /* The desk says the loss on the owner task; let it reach the console. */
+    xiaotai_delay_ms(200);
+    return failures;
 }
 
 static void print_memory(void)
@@ -407,20 +463,28 @@ void app_main(void)
     printf("camera check: %u failures\n", camera_failures);
     const unsigned key_failures = key_check();
     printf("key check: %u failures\n", key_failures);
-    const unsigned network_failures = network_check();
-    printf("network check: %u failures\n", network_failures);
-    xiaotai_hal_report(report_line, NULL);
 
-    const xiaotai_module_t *modules[] = {xiaotai_desk_module(xiaotai_desk_console_say, NULL)};
-    const xiaotai_framework_config_t config = {.modules = modules, .module_count = 1};
-    if (xiaotai_framework_start(&config) != XIAOTAI_OK || xiaotai_desk_console_init(line, NULL) != XIAOTAI_OK) {
+    /* The network engine and the desk as the framework's modules; the engine
+     * brings the coprocessor up once every module has started. */
+    static const xiaotai_module_t NET_MODULE = {.name = "net", .needs = XIAOTAI_NEED_NETWORK,
+                                                .init = xiaotai_engine_net_init, .start = xiaotai_engine_net_start};
+    const xiaotai_module_t *modules[] = {&NET_MODULE, xiaotai_desk_module(xiaotai_desk_console_say, NULL)};
+    const xiaotai_framework_config_t config = {.modules = modules, .module_count = 2,
+                                               .available_needs = xiaotai_hal_needs()};
+    const xiaotai_err_t configured = xiaotai_net_configure(&NET_CONFIG);
+    if (configured != XIAOTAI_OK || xiaotai_desk_console_init(line, NULL) != XIAOTAI_OK) {
+        printf("net configure 0x%x\n", (unsigned)configured);
+        return;
+    }
+    const int64_t started = xiaotai_time_us();
+    if (xiaotai_framework_start(&config) != XIAOTAI_OK) {
         printf("framework start failed\n");
         return;
     }
     const unsigned passed = xiaotai_desk_console_selftest();
     printf("xiaotai 3.0 basic self-test: %u/%u\n", passed, (unsigned)XIAOTAI_DESK_CONSOLE_STEPS);
-    /* After the framework: the credentials are read through its key-value store. */
-    const unsigned wifi_failures = network_failures ? 1 : wifi_check();
-    printf("wifi check: %u failures\n", wifi_failures);
+    const unsigned network_failures = network_check(started);
+    printf("network check: %u failures\n", network_failures);
+    xiaotai_hal_report(report_line, NULL);
     print_memory();
 }

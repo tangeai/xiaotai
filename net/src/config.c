@@ -37,6 +37,12 @@ xiaotai_err_t net_config_check(const xiaotai_net_config_t *config)
     /* Deployed plain-layout devices keep their credentials in a namespace
      * only the product knows. */
     if (config->layout == XIAOTAI_NET_STORE_PLAIN && !config->space) return XIAOTAI_ERR_INVALID_ARG;
+    /* The imported namespace is read only, so it can never be the one written. */
+    if (config->import_space) {
+        if (!text_fits(config->import_space, 1U, XIAOTAI_KV_NAME_MAX)) return XIAOTAI_ERR_INVALID_ARG;
+        const char *own = config->space ? config->space : DEFAULT_SPACE;
+        if (!strcmp(config->import_space, own)) return XIAOTAI_ERR_INVALID_ARG;
+    }
     if (config->history_capacity != 0U && config->history_capacity != 4U && config->history_capacity != 5U) {
         return XIAOTAI_ERR_INVALID_ARG;
     }
