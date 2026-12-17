@@ -4,7 +4,9 @@
  * product's needs, starts the framework with the desk sample and runs its
  * fixed self-test (the same script as the Windows sample and the ESP32-S31
  * build), and checks the display (a test picture, the backlight and one touch
- * poll), the audio (capture levels, silent playback) and the network: the
+ * poll), the audio (capture levels, silent playback), the camera (a few
+ * frames with their pixel statistics), the main key (idle level) and the
+ * network: the
  * coprocessor's bring-up and identity through the network part, then the
  * Wi-Fi station (wifi_check.c). Everything goes to the console on UART0. */
 #include <inttypes.h>
@@ -23,7 +25,7 @@
 
 /* products/waveshare-p4-basic: ai_talk on a touch screen with voice, online. */
 #define PRODUCT_NEEDS (XIAOTAI_NEED_AUDIO_IN | XIAOTAI_NEED_AUDIO_OUT | XIAOTAI_NEED_DISPLAY | XIAOTAI_NEED_TOUCH | \
-                       XIAOTAI_NEED_NETWORK)
+                       XIAOTAI_NEED_KEY | XIAOTAI_NEED_CAMERA | XIAOTAI_NEED_NETWORK)
 
 static void line(const char *text, void *ctx)
 {
@@ -233,6 +235,101 @@ static unsigned audio_check(void)
     return failures;
 }
 
+#define CAMERA_FRAMES 3U
+#define CAMERA_WAIT_MS 3000U
+
+/* Powers camera 0, opens its one mode, takes CAMERA_FRAMES frames and prints
+ * their size and byte statistics (a live image path gives non-zero, varied
+ * bytes), then closes and powers it down. Returns the number of failed steps. */
+static unsigned camera_check(void)
+{
+    const xiaotai_camera_t *camera = xiaotai_hal_camera(0);
+    if (!camera) {
+        printf("camera: none\n");
+        return 1;
+    }
+    unsigned failures = 0;
+    int64_t began = xiaotai_time_us();
+    xiaotai_err_t err = camera->set_power(camera->self, true);
+    printf("camera power on 0x%x in %u ms\n", (unsigned)err, (unsigned)((xiaotai_time_us() - began) / 1000));
+    if (err != XIAOTAI_OK) return 1;
+    const xiaotai_camera_mode_t mode = {.width = camera->desc.max_width, .height = camera->desc.max_height,
+                                        .format = XIAOTAI_CAMERA_YUV420_PAIRED};
+    began = xiaotai_time_us();
+    err = camera->open(camera->self, &mode);
+    printf("camera open 0x%x in %u ms: %ux%u yuv420\n", (unsigned)err,
+           (unsigned)((xiaotai_time_us() - began) / 1000), (unsigned)mode.width, (unsigned)mode.height);
+    if (err != XIAOTAI_OK) {
+        (void)camera->close(camera->self);
+        (void)camera->set_power(camera->self, false);
+        return 1;
+    }
+    unsigned frames = 0;
+    began = xiaotai_time_us();
+    while (frames < CAMERA_FRAMES && xiaotai_time_us() - began < (int64_t)CAMERA_WAIT_MS * 1000) {
+        xiaotai_camera_frame_t frame;
+        err = camera->borrow(camera->self, &frame);
+        if (err == XIAOTAI_ERR_NOT_FOUND) {
+            xiaotai_delay_ms(10);
+            continue;
+        }
+        if (err != XIAOTAI_OK) {
+            printf("camera borrow 0x%x\n", (unsigned)err);
+            ++failures;
+            break;
+        }
+        uint8_t lo = 255, hi = 0;
+        uint64_t sum = 0;
+        size_t nonzero = 0;
+        for (size_t i = 0; i < frame.size; ++i) {
+            const uint8_t v = frame.data[i];
+            if (v < lo) lo = v;
+            if (v > hi) hi = v;
+            sum += v;
+            nonzero += v != 0;
+        }
+        ++frames;
+        printf("camera frame %u: %ux%u, %u bytes, sequence %u, skipped %u, bytes min %u max %u mean %u, "
+               "non-zero %u%%\n", frames, (unsigned)frame.width, (unsigned)frame.height, (unsigned)frame.size,
+               (unsigned)frame.sequence, (unsigned)frame.skipped, (unsigned)lo, (unsigned)hi,
+               (unsigned)(frame.size ? sum / frame.size : 0), (unsigned)(frame.size ? nonzero * 100 / frame.size : 0));
+        if (!frame.size || hi == lo) ++failures;
+        err = camera->release(camera->self, &frame);
+        if (err != XIAOTAI_OK) {
+            printf("camera release 0x%x\n", (unsigned)err);
+            ++failures;
+            break;
+        }
+    }
+    printf("camera: %u/%u frames in %u ms\n", frames, CAMERA_FRAMES, (unsigned)((xiaotai_time_us() - began) / 1000));
+    if (frames < CAMERA_FRAMES) ++failures;
+    err = camera->close(camera->self);
+    const xiaotai_err_t off = camera->set_power(camera->self, false);
+    printf("camera close 0x%x, power off 0x%x\n", (unsigned)err, (unsigned)off);
+    if (err != XIAOTAI_OK || off != XIAOTAI_OK) ++failures;
+    return failures;
+}
+
+/* Opens input 0 (the main key) and polls it for 200 ms untouched: no event
+ * is expected. Returns the number of failed steps. */
+static unsigned key_check(void)
+{
+    const xiaotai_input_t *key = xiaotai_hal_input(0);
+    if (!key) {
+        printf("key: none\n");
+        return 1;
+    }
+    const xiaotai_err_t err = key->open(key->self);
+    uint32_t events = 0;
+    for (unsigned i = 0; i < 20; ++i) {
+        events |= key->poll(key->self);
+        xiaotai_delay_ms(XIAOTAI_INPUT_POLL_MS);
+    }
+    printf("key %s open 0x%x, 200 ms of polls untouched: events 0x%x\n", key->desc.role, (unsigned)err,
+           (unsigned)events);
+    return err != XIAOTAI_OK || events ? 1 : 0;
+}
+
 static const char *stage_name(xiaotai_network_stage_t stage)
 {
     switch (stage) {
@@ -306,6 +403,10 @@ void app_main(void)
     printf("display check: %u failures\n", display_failures);
     const unsigned audio_failures = audio_check();
     printf("audio check: %u failures\n", audio_failures);
+    const unsigned camera_failures = camera_check();
+    printf("camera check: %u failures\n", camera_failures);
+    const unsigned key_failures = key_check();
+    printf("key check: %u failures\n", key_failures);
     const unsigned network_failures = network_check();
     printf("network check: %u failures\n", network_failures);
     xiaotai_hal_report(report_line, NULL);

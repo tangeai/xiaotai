@@ -9,6 +9,7 @@ if(ESP_PLATFORM)
     set(dir "${CMAKE_CURRENT_LIST_DIR}")
     idf_component_register(
         SRCS "${dir}/esp-idf/i2c_bus.c" "${dir}/esp-idf/display_st7796.c" "${dir}/esp-idf/audio_es8311.c"
+             "${dir}/esp-idf/button_gpio.c"
         INCLUDE_DIRS "${dir}/include"
         REQUIRES xiaotai_hal xiaotai_port
         PRIV_REQUIRES esp_lcd esp_driver_i2c esp_driver_spi esp_driver_gpio esp_driver_ledc esp_driver_i2s freertos

@@ -4,13 +4,17 @@
  * display (ST7796 on SPI, FT5x06 touch on the I2C bus, PWM backlight) and the
  * ES8311 codec (I2S1, speaker amplifier on GPIO53) and the network part of
  * the ESP32-C6 Wi-Fi coprocessor (ESP-Hosted over SDIO; bus, pins and reset
- * line in the firmware project's ESP-Hosted configuration). Still absent, so
- * xiaotai_hal_require() reports them: OV5647 camera and the main key. Facts:
- * board.json; pins and panel orientation as on the 2.x board. */
+ * line in the firmware project's ESP-Hosted configuration), the OV5647 camera
+ * (MIPI CSI behind the image signal processor, SCCB on the shared I2C bus;
+ * sensor mode in the firmware project's esp_video configuration) and the main
+ * key (GPIO35, active low). Facts: board.json; pins, panel orientation and the
+ * camera's anti-flicker setup as on the 2.x board. */
 #include <stdio.h>
 
 #include "xiaotai/board_ops.h"
 #include "xiaotai/drivers/audio_es8311.h"
+#include "xiaotai/drivers/button_gpio.h"
+#include "xiaotai/drivers/camera_csi.h"
 #include "xiaotai/drivers/coprocessor_hosted.h"
 #include "xiaotai/drivers/display_st7796.h"
 #include "xiaotai/drivers/i2c_bus.h"
@@ -20,6 +24,13 @@ static const xiaotai_display_t *s_display;
 static const xiaotai_audio_input_t *s_mic;
 static const xiaotai_audio_output_t *s_speaker;
 static const xiaotai_network_t *s_network;
+static const xiaotai_input_t *s_key;
+static const xiaotai_camera_t *s_camera;
+
+/* OV5647: 50 Hz anti-flicker band filter on, as on the 2.x board. */
+static const xiaotai_camera_csi_reg_t s_antiflicker[] = {
+    {0x3a00, 0x20, 0x20}, {0x3c00, 0x04, 0x04}, {0x3c01, 0x80, 0x80},
+};
 
 static xiaotai_err_t init(void *ctx)
 {
@@ -48,7 +59,29 @@ static xiaotai_err_t init(void *ctx)
     err = xiaotai_audio_es8311_create(&audio, &s_mic, &s_speaker);
     if (err != XIAOTAI_OK) return err;
     const xiaotai_coprocessor_hosted_config_t network = {.link_timeout_ms = 10000};
-    return xiaotai_coprocessor_hosted_create(&network, &s_network);
+    err = xiaotai_coprocessor_hosted_create(&network, &s_network);
+    if (err != XIAOTAI_OK) return err;
+    const xiaotai_button_gpio_config_t key = {.pin = 35, .active_low = true, .pullup = true, .role = "main"};
+    err = xiaotai_button_gpio_create(&key, &s_key);
+    if (err != XIAOTAI_OK) return err;
+    const xiaotai_camera_csi_config_t camera = {
+        .sccb = s_i2c, .sccb_hz = 100000, .sensor_address = 0x36, .sensor_id_reg = 0x300a, .sensor_id = 0x5647,
+        .width = 1280, .height = 960, .fps = 45, .rotation = 3, .buffers = 3,
+        .setup = s_antiflicker, .setup_count = sizeof(s_antiflicker) / sizeof(s_antiflicker[0]),
+    };
+    return xiaotai_camera_csi_create(&camera, &s_camera);
+}
+
+static const xiaotai_input_t *input(void *ctx, size_t index)
+{
+    (void)ctx;
+    return index == 0 ? s_key : NULL;
+}
+
+static const xiaotai_camera_t *camera(void *ctx, size_t index)
+{
+    (void)ctx;
+    return index == 0 ? s_camera : NULL;
 }
 
 static const xiaotai_network_t *network(void *ctx, size_t index)
@@ -88,7 +121,8 @@ static void report(void *ctx, xiaotai_hal_write_fn_t write, void *write_ctx)
     xiaotai_display_st7796_report(s_display, write, write_ctx);
     xiaotai_audio_es8311_report(s_mic, write, write_ctx);
     xiaotai_coprocessor_hosted_report(s_network, write, write_ctx);
-    write(write_ctx, "parts declared in board.json, not driven yet: camera OV5647, 1 key");
+    xiaotai_camera_csi_report(s_camera, write, write_ctx);
+    xiaotai_button_gpio_report(s_key, write, write_ctx);
 }
 
 static const xiaotai_board_ops_t s_board = {
@@ -99,6 +133,8 @@ static const xiaotai_board_ops_t s_board = {
     .audio_output = audio_output,
     .display = display,
     .network = network,
+    .input = input,
+    .camera = camera,
     .report = report,
 };
 

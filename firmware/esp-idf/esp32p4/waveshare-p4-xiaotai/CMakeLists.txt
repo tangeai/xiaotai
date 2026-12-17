@@ -6,7 +6,7 @@
 # ESP32-S31 build. No TiRTC in this basic build.
 cmake_minimum_required(VERSION 3.22)
 include("${CMAKE_CURRENT_LIST_DIR}/../../xiaotai_components.cmake")
-xiaotai_components(xiaotai_port xiaotai_framework xiaotai_hal xiaotai_hal_drivers xiaotai_hal_hosted xiaotai_desk xiaotai_desk_console)
+xiaotai_components(xiaotai_port xiaotai_framework xiaotai_hal xiaotai_hal_drivers xiaotai_hal_hosted xiaotai_hal_camera xiaotai_desk xiaotai_desk_console)
 set(EXTRA_COMPONENT_DIRS ${XIAOTAI_COMPONENT_DIRS} "${XIAOTAI_REPO}/boards/waveshare/p4-rev3-v3")
 # Build main and what it requires, nothing else of ESP-IDF.
 set(COMPONENTS main)
