@@ -1,11 +1,12 @@
-# net/rtc/ · TiRTC 隔离与官网包来源
+# net/rtc/ · TiRTC 隔离与官方包来源
 
-TiRTC SDK 一律从官网下载，原样使用：不改、不私下重新打包、仓库里不放任何 TiRTC 库文件。
+TiRTC SDK 只用官方发布的文件，原样使用：不改、不私下重新打包、仓库里不放任何 TiRTC 库文件。官方来源两种：TiRTC 官网发布站上的包，以及官方 ESP-IDF 组件仓（tangeai/tirtc-esp-component）固定提交里的库和头文件。
 
 | 文件 | 作用 |
 |---|---|
-| `sources.json` | 官网包来源清单：每个包的版本、芯片、系统、工具链、在官网发布站上的路径、SHA-256；官网还没有包的芯片写在 `missing` 里 |
-| `include/xiaotai/net_rtc.h` | 查询本次构建链接的是哪个官网包；TiRTC 头文件只出现在本目录 |
+| `sources.json` | 官方来源清单：`packages` 是官网发布站上的包（路径、SHA-256）；`components` 是官方组件仓固定提交里的文件（完整提交号、每个文件的路径和 SHA-256、官方契约里的 ABI 尺寸）；官网还没有包的芯片写在 `missing` 里 |
+| `include/xiaotai/net_rtc.h` | 查询本次构建链接的是哪个官网包 |
+| `tirtc/` | TiRTC 后端（组件 `xiaotai_rtc_tirtc`），全仓唯一引用 TiRTC 头文件的地方，见 [tirtc/README.md](tirtc/README.md) |
 | `host/rtc_stub.c` | 没有 TiRTC 的构建（主机、官网暂无包的芯片）用的桩，如实返回 `XIAOTAI_ERR_NOT_SUPPORTED` |
 | `include/xiaotai/rtc_backend.h` | RTC 后端操作契约：能力、启动参数、连接句柄、帧、上行回调和下行操作表；纯 C11，不含 TiRTC、ESP、FreeRTOS 头。L2 只看这份契约 |
 | `include/xiaotai/rtc_session.h`、`src/rtc_session.c` | 会话核心：空闲、启动中、就绪、呼叫中、通话中、挂断中、停止中七个状态，挂断撤回未应答的呼叫（后端支持时）或等结果再释放，迟到的应答和不属于本次呼叫的回调计数后释放，栈自己停了就结束通话回到空闲 |
@@ -19,16 +20,20 @@ python3 tools/tirtc_sources.py check                         # 清单规则，�
 python3 tools/tirtc_sources.py find esp32s3 6.0.3            # 某芯片和 ESP-IDF 版本对应的官网包
 python3 tools/tirtc_sources.py fetch esp32s3-idf6.0          # 下载到 git 忽略的 tirtc-sdk/ 并校验哈希
 python3 tools/tirtc_sources.py verify esp32s3-idf6.0 包.tgz  # 自己下载的包核对哈希
+python3 tools/tirtc_sources.py fetch esp32p4-idf6.1          # 官方组件仓文件取到 tirtc-sdk/esp32p4-idf6.1/ 并逐个核对
 ```
 
 规则：
 
-- 只收官网发布站上的包，地址是 `sources.json` 的 `release` 加包路径；不收本地自编、他人转发的包。
+- 只收官网发布站上的包（地址是 `sources.json` 的 `release` 加包路径）和官方组件仓固定提交里的文件（`component` 加完整提交号）；不收本地自编、他人转发的包。
 - 哈希不一致就不用，下载工具会删掉这次下载。
 - 需要改 SDK 时，以开发者身份向 SDK 发布方提需求，等官网发布新版本后再改清单。
 
 ## 现状
 
 - 官网包：ESP32-S3、ESP32-P4 的 TiRTC 2.6.3（ESP-IDF 6.0.3、5.5.x 两条线）。
+- 官方组件仓：ESP32-P4 的 TiRTC 2.6.3（ESP-IDF 6.1.0），组件仓提交 b17179ae，库 SHA-256 `b2340c66…`，官方契约标为可量产。
 - 缺口：ESP32-S31（ESP-IDF 6.1）官网还没有 TiRTC 包，需要 SDK 发布方在官网发布；在此之前 S31 只能编出不含 TiRTC 的构建。
-- 后端契约与会话核心已在（主机测试 `net_rtc_session`；微雪 P4 基础版开机用板上回环后端跑一通完整呼叫）；接官网 TiRTC 包的 ESP-IDF 后端还没写。
+- 后端契约与会话核心已在（主机测试 `net_rtc_session`；微雪 P4 基础版开机用板上回环后端跑一通完整呼叫）。
+- TiRTC 后端已在 `tirtc/`：主机上用薄假包测试；微雪 P4 有默认关闭的 TiRTC 构建开关，打开后链接官方组件仓的 ESP-IDF 6.1 库，开机只做初始化探针，不启动、不连服务器、不呼叫。
+- 官方 2.6.3 没有 `TiRtcEnableAudioJitterBuffer`：后端按弱引用调用，包里有才调；需要 SDK 发布方在新版本里提供。

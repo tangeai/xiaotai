@@ -9,11 +9,13 @@
  * network engine (net/) runs as a framework module: it brings the
  * coprocessor up, joins with the network earlier firmware stored (read only)
  * and reports through the framework's events, which the desk says on the
- * console; the check waits for its address, fetches the service list once
- * (a read-only HTTP GET through core/discovery and the port's HTTP client)
- * and leaves the network again. The signaling check then runs the envelope
- * classifier, creates a presence client without starting it and runs an RTC
- * session over a loopback backend (signaling_check.c): no broker, no call.
+ * console; the check waits for its address, fetches the service list five
+ * times in a row (read-only HTTP GETs through core/discovery and the port's
+ * HTTP client) and leaves the network again. The signaling check then runs
+ * the envelope classifier, creates a presence client without starting it and
+ * runs an RTC session over a loopback backend (signaling_check.c): no broker,
+ * no call. The optional TiRTC build (off by default) also asks the official
+ * package for its version and initialises it once without starting it.
  * The identity engine (core/identity) runs first and only reads the device
  * credentials earlier firmware stored; the console shows their state, never
  * the credentials themselves.
@@ -40,6 +42,9 @@
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai/net.h"
+#if XIAOTAI_P4_TIRTC
+#include "xiaotai/rtc_tirtc.h"
+#endif
 #include "signaling_check.h"
 #include "status_screen.h"
 #include "xiaotai_product_config.h"
@@ -50,6 +55,23 @@
 _Static_assert(PRODUCT_NEEDS == XIAOTAI_PRODUCT_NEEDS_MASK, "generated needs disagree with xiaotai/needs.h");
 
 static void memory_mark(const char *stage);
+
+#if XIAOTAI_P4_TIRTC
+/* The optional TiRTC build (XIAOTAI_TIRTC_DIR, README.md): asks the linked
+ * official package for its version and runs TiRtcInit(), the jitter-buffer
+ * call and TiRtcUninit() through the backend. No device id, no server, no
+ * connection. Returns the number of failed steps. */
+static unsigned tirtc_check(void)
+{
+    static const char *const jitter[] = {"not tried", "on", "failed", "absent in this package"};
+    xiaotai_rtc_tirtc_probe_t probe;
+    const xiaotai_err_t err = xiaotai_rtc_tirtc_probe(&probe);
+    printf("tirtc check: probe 0x%x, version %s, init %d, jitter buffer %s (%d); no start, no server, no call\n",
+           (unsigned)err, probe.version ? probe.version : "?", probe.init_detail, jitter[probe.jitter],
+           probe.jitter_detail);
+    return err == XIAOTAI_OK ? 0U : 1U;
+}
+#endif
 
 #define NET_POLL_MS 50U
 #define NET_UP_WAIT_MS 30000U
@@ -414,11 +436,27 @@ static bool settled_up(const xiaotai_net_status_t *s)
 static bool left(const xiaotai_net_status_t *s) { return s->state == XIAOTAI_NET_HELD && !s->control_pending; }
 
 #define HTTP_CHECK_TIMEOUT_MS 10000U
+/* GETs of the bench, and the pause between them: short, so the SDIO queues
+ * (10 packets each way, sdkconfig.defaults) see back-to-back traffic. */
+#define HTTP_BENCH_ROUNDS 5U
+#define HTTP_BENCH_GAP_MS 100U
 
-/* One read-only GET of the service list (CONFIG_XIAOTAI_P4_DISCOVERY_URL)
- * through the platform core's discovery and the port's HTTP client: prints
- * the status, the body size, the time and the services read, never an
- * address. Returns the number of failed steps (0 when the check is off). */
+static void sort_ms(unsigned *v, unsigned n)
+{
+    for (unsigned i = 1; i < n; ++i) {
+        const unsigned x = v[i];
+        unsigned j = i;
+        for (; j && v[j - 1] > x; --j) v[j] = v[j - 1];
+        v[j] = x;
+    }
+}
+
+/* HTTP_BENCH_ROUNDS read-only GETs of the service list
+ * (CONFIG_XIAOTAI_P4_DISCOVERY_URL) through the platform core's discovery and
+ * the port's HTTP client, HTTP_BENCH_GAP_MS apart: prints each status, body
+ * size and time, then the statuses, the min/median/max time, the internal RAM
+ * low over the bench and whether the link dropped, never an address. Returns
+ * the number of failed steps (0 when the check is off). */
 static unsigned http_check(void)
 {
     const char *builtin = CONFIG_XIAOTAI_P4_DISCOVERY_URL;
@@ -441,23 +479,47 @@ static unsigned http_check(void)
         return 1;
     }
     static const char *const required[] = {"device", "mqtt"};
-    xiaotai_discovery_result_t result;
-    const int64_t began = xiaotai_time_us();
-    const xiaotai_err_t err = xiaotai_discovery_fetch(url, HTTP_CHECK_TIMEOUT_MS, required, 2, body,
-                                                      XIAOTAI_DISCOVERY_DOCUMENT_MAX, document, &result);
-    const unsigned wall_ms = (unsigned)((xiaotai_time_us() - began) / 1000);
-    printf("http check: GET service list 0x%x, transport 0x%x, status %d, %u body bytes, %" PRIu32
-           " ms (client), %u ms (wall)\n",
-           (unsigned)err, (unsigned)result.transport, result.status, (unsigned)result.body_bytes, result.elapsed_ms,
-           wall_ms);
-    if (err == XIAOTAI_OK) {
-        printf("http check: %u services (%u refused), device %s, mqtt %s\n", (unsigned)document->count,
-               document->rejected, xiaotai_discovery_find(document, "device") ? "present" : "missing",
-               xiaotai_discovery_find(document, "mqtt") ? "present" : "missing");
+    xiaotai_net_status_t before, after;
+    xiaotai_net_status(&before);
+    const size_t internal_low_before = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
+    size_t internal_low = SIZE_MAX;
+    unsigned wall[HTTP_BENCH_ROUNDS], ok = 0, failures = 0;
+    for (unsigned round = 0; round < HTTP_BENCH_ROUNDS; ++round) {
+        if (round) xiaotai_delay_ms(HTTP_BENCH_GAP_MS);
+        xiaotai_discovery_result_t result;
+        const int64_t began = xiaotai_time_us();
+        const xiaotai_err_t err = xiaotai_discovery_fetch(url, HTTP_CHECK_TIMEOUT_MS, required, 2, body,
+                                                          XIAOTAI_DISCOVERY_DOCUMENT_MAX, document, &result);
+        wall[round] = (unsigned)((xiaotai_time_us() - began) / 1000);
+        const size_t free_now = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+        if (free_now < internal_low) internal_low = free_now;
+        printf("http check %u/%u: GET service list 0x%x, transport 0x%x, status %d, %u body bytes, %" PRIu32
+               " ms (client), %u ms (wall)\n",
+               round + 1, HTTP_BENCH_ROUNDS, (unsigned)err, (unsigned)result.transport, result.status,
+               (unsigned)result.body_bytes, result.elapsed_ms, wall[round]);
+        if (err == XIAOTAI_OK && result.status == 200) {
+            ++ok;
+            if (round == 0)
+                printf("http check: %u services (%u refused), device %s, mqtt %s\n", (unsigned)document->count,
+                       document->rejected, xiaotai_discovery_find(document, "device") ? "present" : "missing",
+                       xiaotai_discovery_find(document, "mqtt") ? "present" : "missing");
+        } else {
+            ++failures;
+        }
     }
+    xiaotai_net_status(&after);
+    const bool dropped = after.state != XIAOTAI_NET_UP || after.generation != before.generation ||
+                         after.failures != before.failures;
+    const size_t min_since_boot = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
+    sort_ms(wall, HTTP_BENCH_ROUNDS);
+    printf("http bench: %u/%u status 200, wall min %u median %u max %u ms, internal free low %u (min since boot "
+           "%u -> %u), link %s, failures %u\n",
+           ok, HTTP_BENCH_ROUNDS, wall[0], wall[HTTP_BENCH_ROUNDS / 2], wall[HTTP_BENCH_ROUNDS - 1],
+           (unsigned)internal_low, (unsigned)internal_low_before, (unsigned)min_since_boot,
+           dropped ? "dropped" : "kept", failures);
     xiaotai_mem_free(document);
     xiaotai_mem_free(body);
-    return err == XIAOTAI_OK ? 0 : 1;
+    return failures + (dropped ? 1U : 0U);
 }
 
 /* The network engine (net/) brought the coprocessor up and joined on its own
@@ -681,6 +743,10 @@ void app_main(void)
     const unsigned call_failures = call_check();
     printf("call check: %u failures\n", call_failures);
     memory_mark("call check");
+#if XIAOTAI_P4_TIRTC
+    printf("tirtc check: %u failures\n", tirtc_check());
+    memory_mark("tirtc check");
+#endif
     const bool networked = product_needs(XIAOTAI_NEED_NETWORK);
     const unsigned network_failures = networked ? network_check(started) : 0U;
     printf(networked ? "network check: %u failures\n" : "network check: skipped (%u), not in the product's needs\n",

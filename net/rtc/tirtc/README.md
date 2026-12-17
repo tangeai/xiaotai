@@ -1,0 +1,32 @@
+# net/rtc/tirtc/ · TiRTC 后端
+
+`xiaotai/rtc_backend.h` 契约的 TiRTC 实现，组件 `xiaotai_rtc_tirtc`。全仓只有这个目录的源文件引用 TiRTC 头文件（边界检查强制）；对外头文件 `xiaotai/rtc_tirtc.h` 不含任何 TiRTC 类型，上层只看后端契约和会话核心。
+
+| 文件 | 作用 |
+|---|---|
+| `include/xiaotai/rtc_tirtc.h` | 取后端、在会话拥有者任务上投递回调（`xiaotai_rtc_tirtc_poll`）、计数、只初始化不启动的探针、TiRTC 错误码到契约的映射 |
+| `src/rtc_tirtc.c` | 唯一调用 TiRTC 的文件 |
+| `esp/tirtc_abi.c` | ESP-IDF 构建时核对 FreeRTOS、C 库的结构尺寸与官方库一致，不一致编译失败 |
+| `tests/fake/` | 主机用的薄假 TiRTC：只有后端用到的名字，取官方数值；记录调用顺序和参数，按测试脚本返回，替 SDK 线程触发回调 |
+| `tests/rtc_tirtc_test.c` | 假包上跑真会话核心，编两份：假包带 JitterBuffer 调用的一份，不带的一份（官方 2.6.3 就不带） |
+
+## 行为
+
+- 启动顺序：设服务入口、设备密钥、最大连接数 → `TiRtcInit()` → `TiRtcEnableAudioJitterBuffer(1)` → `TiRtcStart()`。任何一步失败都退回未启动，已初始化的会 `TiRtcUninit()`。
+- JitterBuffer：官方 2.6.3 的头文件和库都没有 `TiRtcEnableAudioJitterBuffer`，所以按弱引用调用：链接的包有就在启动前调用，没有就记为“包里没有”照常启动；配置 `require_jitter_buffer` 时没有就拒绝启动（`XIAOTAI_ERR_NOT_SUPPORTED`）。调用存在但返回错误一律不启动。
+- 网络音频：收发统一 G.711 A-law（PCMA）、8 kHz、单声道。发出的音频帧都按这个格式标注；收到其他格式的音频帧丢弃并计数。
+- 线程：TiRTC 在自己的线程回调。后端把回调复制进固定大小的无锁环（多生产者、单消费者，不分配、不加锁、生产者不等待），只在 `xiaotai_rtc_tirtc_poll()` 里、会话拥有者任务上交给会话核心。环满或帧超过 320 字节就丢弃计数。可选的 `wake` 回调在 TiRTC 线程上通知拥有者来取。
+- 连接：只能主动呼出。对方主动建立的连接在拥有者任务上释放并计数，它后续的错误和关闭不交给核心。TiRTC 没有撤回进行中呼叫的接口，`cancel_pending` 为假，挂断中的呼叫等结果到了再释放。
+- 停止与释放：`stop`、`uninit` 都只做一次，重复调用不会再调 TiRTC；`uninit` 之后迟到的回调不会交给任何人。后端不分配内存，没有要释放两次的东西。
+- 视频暂不支持（能力表 `video` 为假，发送返回 `XIAOTAI_ERR_NOT_SUPPORTED`）。
+
+## 构建
+
+ESP-IDF 构建默认不带 TiRTC。产品要带时，先把 `../sources.json` 里一个条目的官方文件取到 git 忽略的 `tirtc-sdk/`，再把目录交给构建：
+
+```bash
+python3 tools/tirtc_sources.py fetch esp32p4-idf6.1        # 官方组件仓固定提交里的库和头文件，逐个核对 SHA-256
+idf.py -DXIAOTAI_TIRTC_DIR=<仓库>/tirtc-sdk/esp32p4-idf6.1 build
+```
+
+配置阶段按清单再核一遍：每个文件的 SHA-256、芯片、ESP-IDF 版本，以及 ABI 尺寸（来自官方契约）；任何一项不符都停止构建。仓库里不放任何 TiRTC 库文件。

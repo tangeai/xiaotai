@@ -1,7 +1,8 @@
 {
   "schema": 1,
   "release": "https://repo-sdk.tange-ai.com/repository/tirtc-sdks/releases",
-  "rule": "Only packages published on the TiRTC release site. Archives are downloaded at build time into a folder git ignores and checked against sha256; the repository never carries a TiRTC library and never a modified or repacked one.",
+  "component": "https://github.com/tangeai/tirtc-esp-component",
+  "rule": "Only official TiRTC files: packages published on the TiRTC release site, and archives published in the official ESP-IDF component repository at a fixed commit. Files are downloaded at build time into a folder git ignores and checked against sha256; the repository never carries a TiRTC library and never a modified or repacked one.",
   "packages": [
     {
       "id": "esp32s3-idf6.0",
@@ -50,6 +51,45 @@
       ],
       "path": "espressif_esp32p4/tirtc__espressif_esp32p4__esp-idf5.5.4-riscv32-esp14.2.0_20260121__v2.6.3__mini",
       "sha256": "28e94ed3194c0897aa354148be0395aba2218d0e057aedfb41d67db137ffb6f4"
+    }
+  ],
+  "components": [
+    {
+      "id": "esp32p4-idf6.1",
+      "version": "2.6.3",
+      "chip": "esp32p4",
+      "system": "ESP-IDF 6.1.0",
+      "toolchain": "riscv32-esp15.2.0_20251204",
+      "idf_versions": [
+        "6.1.0"
+      ],
+      "commit": "b17179ae7fe875fbf734543a1848d31c4a93d51f",
+      "contract": "tirtc/contracts/6.1/esp32p4.json",
+      "package": "tirtc__espressif_esp32p4_idf6_1_0__esp-idf6.1.0-riscv32-esp15.2.0_20251204__v2.6.3__mini.tgz",
+      "package_sha256": "f65955d655e3db92e73b2c1ce6c060de0bc6205e5dbaf116c75d5f3e90d5977b",
+      "abi": {
+        "static_semaphore": 84,
+        "static_task": 340,
+        "tick": 4,
+        "time": 8,
+        "semaphore_alignment": 4,
+        "freertos_hz": 1000
+      },
+      "libc": "newlib",
+      "files": {
+        "lib/libTiRTC.a": {
+          "path": "tirtc/lib/6.1/esp32p4/libTiRTC.a",
+          "sha256": "b2340c660f902667acebda28b0f9216f7ae4482ca7f1d8019b14e8b6bbd2fff5"
+        },
+        "include/tirtc/tiRTC.h": {
+          "path": "tirtc/include/tirtc/tiRTC.h",
+          "sha256": "98a2102a40ebff4bd03128b4e6c44c30bc59f0f22071e989cc9ddecf8f47bc84"
+        },
+        "include/tirtc/basedef.h": {
+          "path": "tirtc/include/tirtc/basedef.h",
+          "sha256": "23883b8040838fcda10927523536def667cfe7be7fcd8b6f4a1c9410d3e03c04"
+        }
+      }
     }
   ],
   "missing": [

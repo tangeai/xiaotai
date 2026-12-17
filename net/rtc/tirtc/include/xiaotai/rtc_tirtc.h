@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+/* TiRTC backend of xiaotai/rtc_backend.h: the one place that calls the official
+ * TiRTC package. Its headers and types stay in net/rtc/tirtc/src; this header
+ * names none of them, so the board and the tests see the plain contract.
+ *
+ * Network audio is G.711 A-law (PCMA), 8 kHz, mono, one format both ways:
+ * every audio frame sent goes out as that, and a received audio frame in any
+ * other format is dropped and counted.
+ *
+ * TiRTC calls back from its own threads. The backend copies each callback
+ * into a fixed ring (no heap, no lock: producers never block) and hands it to
+ * the core only in xiaotai_rtc_tirtc_poll(), on the session's owner task, as
+ * xiaotai/rtc_session.h requires. config.wake, if given, is called on the
+ * TiRTC thread after something was queued, so the owner can schedule a poll.
+ *
+ * Start order: options, TiRtcInit(), TiRtcEnableAudioJitterBuffer(1) when the
+ * linked package has it, TiRtcStart(). A package without the call starts
+ * without it and says so in the stats, or refuses to start when
+ * config.require_jitter_buffer is set. */
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "xiaotai/port/err.h"
+#include "xiaotai/rtc_backend.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Largest frame the ring carries: 40 ms of PCMA at 8 kHz is 320 bytes. */
+#define XIAOTAI_RTC_TIRTC_FRAME_MAX 320U
+/* Callbacks the ring holds before the owner polls; more are dropped. */
+#define XIAOTAI_RTC_TIRTC_QUEUE 16U
+
+typedef struct {
+    void (*wake)(void *ctx); /* [TiRTC thread] something was queued */
+    void *wake_ctx;
+    bool require_jitter_buffer; /* refuse to start without the jitter-buffer call */
+} xiaotai_rtc_tirtc_config_t;
+
+typedef enum {
+    XIAOTAI_RTC_TIRTC_JITTER_UNKNOWN = 0, /* not started yet */
+    XIAOTAI_RTC_TIRTC_JITTER_ON,          /* enabled before TiRtcStart() */
+    XIAOTAI_RTC_TIRTC_JITTER_FAILED,      /* the call returned an error (jitter_detail) */
+    XIAOTAI_RTC_TIRTC_JITTER_ABSENT,      /* the linked package has no such call */
+} xiaotai_rtc_tirtc_jitter_t;
+
+typedef struct {
+    bool inited, started;
+    xiaotai_rtc_tirtc_jitter_t jitter;
+    int jitter_detail;
+    uint32_t queued, delivered, dropped; /* callbacks into the ring, to the core, lost when full or too big */
+    uint32_t audio_sent, audio_received, audio_rejected; /* rejected: not PCMA 8 kHz mono */
+    uint32_t inbound_refused; /* connections the peer opened; the contract only dials out */
+} xiaotai_rtc_tirtc_stats_t;
+
+/* What the linked package says about itself, read without starting it. */
+typedef struct {
+    const char *version; /* TiRtcGetVersion() */
+    xiaotai_rtc_tirtc_jitter_t jitter;
+    int jitter_detail;
+    int init_detail; /* TiRtcInit() */
+} xiaotai_rtc_tirtc_probe_t;
+
+/* [owner] The backend over the one TiRTC instance of the program. config may
+ * be NULL; it is copied. Calling it again while started returns the same
+ * backend and keeps the old config. */
+xiaotai_rtc_backend_t xiaotai_rtc_tirtc(const xiaotai_rtc_tirtc_config_t *config);
+
+/* [owner] Hands every queued callback to the core, in order. Returns how many. */
+unsigned xiaotai_rtc_tirtc_poll(void);
+
+/* [any] */
+void xiaotai_rtc_tirtc_stats(xiaotai_rtc_tirtc_stats_t *out);
+
+/* [owner] TiRtcInit(), the version, the jitter-buffer call, TiRtcUninit():
+ * no device id, no server, no connection. XIAOTAI_ERR_INVALID_STATE while the
+ * backend is started; otherwise the TiRtcInit() result. */
+xiaotai_err_t xiaotai_rtc_tirtc_probe(xiaotai_rtc_tirtc_probe_t *out);
+
+/* [any] How a TiRTC code reads in the contract: a downcall's result and why a
+ * connection ended. Public for the tests; 0 is XIAOTAI_OK / END_NONE. */
+xiaotai_err_t xiaotai_rtc_tirtc_err(int code);
+xiaotai_rtc_end_t xiaotai_rtc_tirtc_end(int code);
+
+#ifdef __cplusplus
+}
+#endif
