@@ -81,6 +81,25 @@ class RepositoryTargets(unittest.TestCase):
         self.assertNotIn("xiaotai_hal_camera", cmake)
         self.assertNotIn("xiaotai_hal_hosted", cmake)
 
+    def test_main_requires_only_generated_components(self):
+        """两个 ESP-IDF 工程的 main 只要清单选中的组件；要了板子给不起的层（S31 没有摄像头）就拦下。"""
+        for board in (P4_BOARD, REPO / "boards/espressif/esp-mosaico-v3/board.json"):
+            self.assertEqual(gen.main_component_drift(REPO, board), [])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = json.loads((REPO / "boards/espressif/esp-mosaico-v3/board.json").read_text(encoding="utf-8"))
+            board = root / "board.json"
+            board.write_text(json.dumps(data), encoding="utf-8")
+            main = root / data["project_dir"] / "main"
+            main.mkdir(parents=True)
+            (main / "CMakeLists.txt").write_text(
+                'idf_component_register(SRCS "main.c"\n'
+                '    PRIV_REQUIRES xiaotai_hal xiaotai_hal_camera xiaotai_rtc_tirtc xiaotai_status_panel)\n',
+                encoding="utf-8")
+            drift = gen.main_component_drift(root, board)
+            self.assertEqual(len(drift), 1)
+            self.assertIn("xiaotai_hal_camera", drift[0])
+
     def test_titles(self):
         self.assertEqual(gen.board_title({"platform": "esp-idf", "vendor": "Waveshare", "target": "esp32p4",
                                           "model": "x"}), "Waveshare P4")

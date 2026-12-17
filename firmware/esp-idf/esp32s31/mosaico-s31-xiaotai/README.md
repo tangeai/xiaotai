@@ -2,15 +2,19 @@
 
 板：[`boards/espressif/esp-mosaico-v3`](../../../../boards/espressif/esp-mosaico-v3/README.md) · 产品：[`products/mosaico-s31-basic`](../../../../products/mosaico-s31-basic/product.json)
 
-3.0 各层作为 ESP-IDF 组件接入（[`../../xiaotai_components.cmake`](../../xiaotai_components.cmake) 按 `xiaotai_*` 名登记 `port/`、`common/framework`、`hal/`、`core/desk`、`app/desk_console`），板包是 `boards/espressif/esp-mosaico-v3`。组件列表、板包目录、产品需求位和板名由 `tools/generate_3_0_config.py` 从板清单和产品清单生成到 `generated/`，不手写；列表是这块板能用的组件，ESP-IDF 只编 `main` 用到的那几个。开机做这几件事，全部打到串口：
+3.0 各层作为 ESP-IDF 组件接入（[`../../xiaotai_components.cmake`](../../xiaotai_components.cmake) 按 `xiaotai_*` 名登记），板包是 `boards/espressif/esp-mosaico-v3`。组件列表、板包目录、产品需求位和板名由 `tools/generate_3_0_config.py` 从板清单和产品清单生成到 `generated/`，不手写；列表是这块板能用的组件，ESP-IDF 只编 `main` 用到的那几个；生成器（含 `--check`）还核对 `main` 要的组件都在这张表里。开机做这几件事，全部打到串口：
 
 0. 启动契约（`main/boot_contract.c`，装在板子自带系统下面的应用都要做）：
    - **BBPLL 开机修复**：板子的系统若用 ESP-IDF 6.2 的引导程序，它会关掉 BBPLL、留给应用自己打开；ESP-IDF 6.1 的应用不会去开，80/160/240 MHz 时钟不起，第一个用它的外设（UART0 更新寄存器）就卡死。构造函数在 `app_main` 之前照 6.2 的 `clk_ll_bbpll_enable()` 把它打开；已经开着就什么都不变。只在 ESP32-S31 且 ESP-IDF 低于 6.2 时编入。
    - **OTA 确认**：运行在 OTA 槽且镜像处于“待确认”时，10 秒后调用 `esp_ota_mark_app_valid_cancel_rollback()`，免得板子的系统把它回滚；不在 OTA 槽或已确认就什么都不写。开机打印 `boot contract: ...`。
-1. 打印产品、板、级别和需求位（`manifest: ...`），`xiaotai_hal_init()` 启动板表，打印板子身份和板级诊断；
-2. 用 `xiaotai_hal_require()` 对照产品需要的能力，打印缺什么（零件驱动还没接入，现在会如实报缺音频、屏、触摸、按键和网络）；
-3. 打印 AI 对话的交互方式（`ai chat: touch-screen (profile touch-full, ...)`，由生成的需求位选出）；启动框架，跑桌面样例的 20 步自测（和 Windows 样例同一段脚本，由 JSON 协议帧 `core/protocol` 驱动；AI 对话 `core/ai_chat`，通话模块 `core/call` 走 `net/rtc` 的回环后端，通话媒体走 `core/media` 的 PCMA 8k 桥），打印 `xiaotai 3.0 basic self-test: n/20`；再跑 11 步信令自测（`core/bridge` 进程内，`core/contacts` 的样例联系人，设备档案带本构建的 `PROJECT_VER`，即仓库根 `VERSION`），打印 `xiaotai 3.0 signalling self-test: n/11 (firmware 3.0.0-dev)`；再跑 16 步多人对讲自测（`core/intercom`，与通话、AI 对话共用一份音频租约），打印 `xiaotai 3.0 intercom self-test: n/16`；
-4. 现场诊断控制台：自测跑完后主任务留在控制台（TinyUSB CDC）当只读诊断控制台，与 P4 同一份 `common/at` 的 `xiaotai/at_diag.h`，打印 `field console 0x0: AT | AT+HELP | AT+VERSION | AT+STATUS | AT+MEM | AT+HAL`：版本与构建号、状态、各开机阶段最低内部 RAM（这里标一个 `self-test` 阶段）、需求与缺口掩码；只回计数、状态和掩码，没有写命令。UART0 照旧只出开机日志。
+1. 打印产品、板、级别和需求位（`manifest: ...`），`xiaotai_hal_init()` 启动板表（屏 CO5300 + 触摸 CST92xx、ES8311、Function 键、芯片自带 Wi-Fi，见[板卡说明](../../../../boards/espressif/esp-mosaico-v3/README.md)），打印板子身份和板级诊断；用 `xiaotai_hal_require()` 对照产品需要的能力，打印缺什么；
+2. 零件检查（与 P4 同一套）：屏画测试图、亮度 100%、读一次触摸；音频读 400 ms 采集算各声道电平、功放关着写 200 ms 静音；主按键 200 ms 不碰无事件；
+3. 打印 AI 对话的交互方式（由生成的需求位选出）；身份引擎（`core/identity`，只读）、网络引擎（`net/`，芯片自带 Wi-Fi，不经协处理器：本固件存的网络 → 板子系统存的网络 → 早期固件存的网络，都只读）、通话、AI 对话、多人对讲、桌面样例和信令桥作为框架模块启动；屏上显示 3.0 实时状态（`app/status_panel`）；
+4. 业务检查（与 P4 同一套脚本）：桌面样例 20 步自测、通话仲裁、AI 对话、设备档案协议帧（`core/protocol`）、真麦克风经 PCMA 8k 回环通话（`core/media`）、信令桥与样例联系人（`core/bridge`、`core/contacts`）、多人对讲脚本、对讲真麦 PCMA 回环（按住说话、松手停、来电打断、挂断恢复）；
+5. 网络检查：等到地址后核对设备指纹，经 `core/discovery` 和端口 HTTP 客户端只读 GET 服务列表 5 次，用发现的地址对本地回环服务跑业务接口自测（`net/api`，什么都不发给服务），再断开；随后信令检查（信封分类、建而不启动的在线状态客户端、回环 RTC 会话）和状态屏检查；
+6. 现场诊断控制台：主任务留在控制台当只读诊断控制台，与 P4 同一份 `common/at` 的 `xiaotai/at_diag.h`，打印 `field console 0x0: AT | AT+HELP | AT+VERSION | AT+STATUS | AT+MEM | AT+HAL`：版本与构建号、状态、各开机阶段最低内部 RAM、需求与缺口掩码；只回计数、状态和掩码，没有写命令。
+
+服务列表地址是 `menuconfig` 里的 `XIAOTAI_S31_DISCOVERY_URL`（默认产品正式地址，留空跳过 HTTP 检查）。基础版不编配网（门户和串口配网都关）。
 
 TiRTC 默认不带。可选的 TiRTC 构建取官方组件仓固定提交里的 ESP-IDF 6.1 库（[`net/rtc/sources.json`](../../../../net/rtc/sources.json) 的 `esp32s31-idf6.1`，按 picolibc、1000 Hz 编），文件只放在 git 忽略的 `tirtc-sdk/`：
 

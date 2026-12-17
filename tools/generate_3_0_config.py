@@ -11,7 +11,8 @@ ESP-IDF 工程把它设成 PROJECT_VER，主机样例直接用头文件里的宏
 
 生成结果只取决于两份清单和 port/include/xiaotai/needs.h，换行一律 LF、不写时间和本机路径，
 所以 Windows 和 Linux 上生成的字节相同。生成文件提交进仓库；--check 只比对不写，用来拦手改
-和清单改了忘记重新生成。
+和清单改了忘记重新生成。两种模式都核对固件工程的 main 组件：它要的 3.0 组件必须都在生成的
+组件表里（可选的 TiRTC 后端除外），板子给不起的层 main 不能去要。
 
   python tools/generate_3_0_config.py --board B --product P --out DIR [--check]
   python tools/generate_3_0_config.py --all [--check]    # 仓库里登记的全部目标
@@ -109,6 +110,12 @@ COMPONENTS = (
     ("xiaotai_desk_console", lambda b: True),
     ("xiaotai_status_panel", lambda b: b.device and "display" in b.caps),
 )
+
+
+# 工程的 main 组件按构建开关另加、不进清单生成表的组件（可选的 TiRTC 后端）。
+OPTIONAL_MAIN_COMPONENTS = {"xiaotai_rtc_tirtc"}
+MAIN_REGISTER_RE = re.compile(r"idf_component_register\((.*?)\)", re.S)
+MAIN_COMPONENT_RE = re.compile(r"\bxiaotai_[a-z0-9_]+\b")
 
 
 class ConfigError(ValueError):
@@ -375,10 +382,27 @@ def render(root: Path, board_path: Path, product_path: Path) -> dict[str, bytes]
     return {HEADER_NAME: "\n".join(header).encode("utf-8"), CMAKE_NAME: "\n".join(cmake).encode("utf-8")}
 
 
+def main_component_drift(root: Path, board_path: Path) -> list[str]:
+    """工程 main 组件要求的 3.0 组件必须都在清单生成的组件表里：板子给不起的层，
+    main 也不该去要（否则换板或改清单后只在编译期才炸）。没有 main/CMakeLists.txt
+    的工程（主机样例）不查。"""
+    board = read_json(board_path)
+    main = root / board["project_dir"] / "main" / "CMakeLists.txt"
+    if not main.is_file():
+        return []
+    facts = BoardFacts(board)
+    allowed = {name for name, wanted in COMPONENTS if wanted(facts)} | OPTIONAL_MAIN_COMPONENTS
+    required = set()
+    for block in MAIN_REGISTER_RE.findall(main.read_text(encoding="utf-8")):
+        required |= set(MAIN_COMPONENT_RE.findall(block))
+    return [f"{relative(root, main)}: main 要了清单没选的组件 {name}（板子能力给不起，或清单漏了）"
+            for name in sorted(required - allowed)]
+
+
 def run(root: Path, board: Path, product: Path, out: Path, check: bool) -> list[str]:
     """生成或比对一个目标，返回不一致的说明（空表示一致或已写好）。"""
     files = render(root, board, product)
-    drift = []
+    drift = main_component_drift(root, board)
     for name, content in files.items():
         target = out / name
         if check:

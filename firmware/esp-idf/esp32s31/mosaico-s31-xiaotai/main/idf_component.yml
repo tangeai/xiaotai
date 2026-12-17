@@ -1,0 +1,11 @@
+## The CO5300 controller and ES8311 codec drivers used by hal/drivers
+## (xiaotai_hal_drivers), and the MQTT client behind the port's stock backend
+## (port/esp-idf/mqtt.c, used by xiaotai_signaling): the same pinned versions
+## as the 2.x board and the P4 build.
+dependencies:
+  espressif/esp_lcd_co5300:
+    version: "==2.2.0"
+  espressif/esp_codec_dev:
+    version: "==1.6.2"
+  espressif/mqtt:
+    version: "==1.1.0"
