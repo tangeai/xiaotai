@@ -15,6 +15,9 @@
  *   desk.key            one key press; args.text: the key's role
  *   desk.touch          one touch; args.value: x << 16 | y
  *   desk.board          args.text: the board's name for the title
+ *   ai_chat.state / ai_chat.subtitle / ai_chat.emotion
+ *                       the AI chat's events (xiaotai/ai_chat.h): its state,
+ *                       its last sentence and emotion
  * The xiaotai_desk_report_*() helpers below emit them.
  *
  * Output: xiaotai_desk_status_get() copies the snapshot on any task;
@@ -59,6 +62,8 @@ typedef enum {
 } xiaotai_desk_part_t;
 
 #define XIAOTAI_DESK_BOARD_MAX 24U
+#define XIAOTAI_DESK_EMOTION_MAX 12U
+#define XIAOTAI_DESK_SUBTITLE_MAX 34U /* fits the subtitle line after "SAYS " */
 
 typedef struct {
     uint32_t revision;                 /* advances with every change; 0 before the desk started */
@@ -73,6 +78,11 @@ typedef struct {
     int32_t touch_x, touch_y;          /* of the last touch; -1 before the first */
     uint8_t call;                      /* xiaotai_call_state_t of the call module (xiaotai/call.h) */
     uint32_t calls_ended;
+    uint8_t ai;                        /* xiaotai_ai_chat_state_t of the AI chat (xiaotai/ai_chat.h) */
+    bool ai_paused_by_call;            /* paused because a call took the audio */
+    uint32_t ai_sentences;
+    char ai_emotion[XIAOTAI_DESK_EMOTION_MAX];  /* "" before the first */
+    char ai_subtitle[XIAOTAI_DESK_SUBTITLE_MAX]; /* the last sentence in ASCII ('?' for each other character) */
 } xiaotai_desk_status_t;
 
 /* [owner] After each change, with the new snapshot. */
@@ -95,7 +105,7 @@ xiaotai_err_t xiaotai_desk_report_board(const char *name);
 
 /* ------------------------------------------------------------------ lines */
 
-#define XIAOTAI_DESK_STATUS_LINES 7U
+#define XIAOTAI_DESK_STATUS_LINES 9U
 #define XIAOTAI_DESK_STATUS_LINE_MAX 40U /* characters with the terminator */
 
 typedef enum {

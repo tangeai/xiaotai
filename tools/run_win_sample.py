@@ -2,9 +2,9 @@
 """Windows 原生最小样例：先用 tools/generate_3_0_config.py 从样例的虚拟板和产品清单
 （firmware/win32/xiaotai-win32-sample/manifest/）生成配置头，再用 zig cc 把 3.0 的
 port/host + port/win32 + common/framework、net/rtc（会话核心与回环后端）、core/media、core/call、
-core/desk、app/desk_console 和样例编成一个 exe，按固定脚本核对输出：开头核对清单生成的产品、板和需求位，
-前 14 步和板子开机跑的 app/desk_console 自测相同（含 AI 对话中来电转提醒、拒接保留 AI、
-接听打断 AI 的会话仲裁，以及通话中 PCMA 8k 媒体回环自检），后 4 步核对实时状态与通话行。
+core/ai_chat、core/desk、app/desk_console 和样例编成一个 exe，按固定脚本核对输出：开头核对清单生成的产品、板和需求位，
+前 15 步和板子开机跑的 app/desk_console 自测相同（含 AI 播报字幕时来电转提醒、拒接 AI 照常、
+接听让 AI 交出音频的会话仲裁，以及通话中 PCMA 8k 媒体回环自检），后 6 步核对实时状态、通话行、AI 状态与最新字幕。
 
 先装一次编译器：python -m pip install ziglang
 自动核对：python tools/run_win_sample.py
@@ -29,6 +29,7 @@ FRAMEWORK = ROOT / "common" / "framework"
 SAMPLE = ROOT / "firmware" / "win32" / "xiaotai-win32-sample"
 DESK = ROOT / "core" / "desk"
 CALL = ROOT / "core" / "call"
+AI_CHAT = ROOT / "core" / "ai_chat"
 MEDIA = ROOT / "core" / "media"
 RTC = ROOT / "net" / "rtc"
 CONSOLE = ROOT / "app" / "desk_console"
@@ -37,13 +38,14 @@ PORT_HOST = ["os", "mem", "sys", "diag", "kv_memory", "clock", "digest", "scratc
 PORT_COMMON = ["clock_gate", "clock_ntp", "kv_worker", "log_gate", "log_store"]
 INCLUDES = [PORT / "include", PORT / "host" / "include", PORT / "common", PORT / "win32" / "include",
             ROOT / "common" / "json" / "include", FRAMEWORK / "include", FRAMEWORK / "internal",
-            RTC / "include", MEDIA / "include", CALL / "include", DESK / "include", CONSOLE / "include", SAMPLE / "generated"]
+            RTC / "include", MEDIA / "include", CALL / "include", AI_CHAT / "include", DESK / "include", CONSOLE / "include", SAMPLE / "generated"]
 MANIFEST = SAMPLE / "manifest"
 
 # (命令, 这一步的输出里必须出现的话)
 STEPS = [
     # 会话仲裁（core/call）：AI 对话中来电转为提醒，拒接保留 AI，接听打断 AI
     ("ai", "AI 开始听你说"),
+    ("speak", "AI 字幕：How can I help?"),
     ("ring", "来电提醒"),
     ("reject", "AI 对话继续"),
     ("ring", "来电提醒"),
@@ -64,6 +66,9 @@ STEPS = [
     ("touch 120 200", "1 AT 120,200"),
     ("status", "WI-FI  --"),
     ("status", "CALL IDLE  ENDED 3"),
+    # AI 状态与最新字幕（core/ai_chat 的事件，板上同一份逻辑画在屏上）
+    ("status", "AI LISTENING  HAPPY"),
+    ("status", "SAYS HOW CAN I HELP?"),
 ]
 
 
@@ -72,7 +77,7 @@ def sources() -> list[Path]:
     files += [PORT / "common" / f"{name}.c" for name in PORT_COMMON]
     files += sorted((FRAMEWORK / "src").glob("*.c"))
     files += sorted((RTC / "src").glob("*.c")) + sorted((MEDIA / "src").glob("*.c"))
-    files += sorted((CALL / "src").glob("*.c"))
+    files += sorted((CALL / "src").glob("*.c")) + sorted((AI_CHAT / "src").glob("*.c"))
     files += sorted((DESK / "src").glob("*.c")) + sorted((CONSOLE / "src").glob("*.c"))
     files += sorted(SAMPLE.glob("*.c"))
     return files

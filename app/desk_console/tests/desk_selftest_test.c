@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "xiaotai/ai_chat.h"
 #include "xiaotai/call.h"
 #include "xiaotai/desk.h"
 #include "xiaotai/desk_console.h"
@@ -53,8 +54,9 @@ static void network(const char *name, int32_t generation)
 
 int main(void)
 {
-    const xiaotai_module_t *modules[] = {xiaotai_call_module(), xiaotai_desk_module(xiaotai_desk_console_say, NULL)};
-    const xiaotai_framework_config_t config = {.modules = modules, .module_count = 2};
+    const xiaotai_module_t *modules[] = {xiaotai_call_module(), xiaotai_ai_chat_module(),
+                                         xiaotai_desk_module(xiaotai_desk_console_say, NULL)};
+    const xiaotai_framework_config_t config = {.modules = modules, .module_count = 3};
     assert(xiaotai_desk_use_loopback() == XIAOTAI_OK);
     assert(xiaotai_framework_start(&config) == XIAOTAI_OK);
     assert(xiaotai_desk_console_init(count, NULL) == XIAOTAI_OK);

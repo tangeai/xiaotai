@@ -2,6 +2,7 @@
 #include "xiaotai/desk.h"
 
 #include "desk_internal.h"
+#include "xiaotai/ai_chat.h"
 #include "xiaotai/call.h"
 #include "xiaotai/media.h"
 #include "xiaotai/rtc_loopback.h"
@@ -14,7 +15,6 @@
 #define NET_UP "net.up"
 #define NET_DOWN "net.down"
 
-static uint32_t s_ai;
 /* Owner task only: the link as said last, and the generation of its address. */
 static bool s_network_up;
 static int32_t s_generation;
@@ -35,28 +35,63 @@ static void say(const char *text)
     if (s_say) s_say(text, s_say_ctx);
 }
 
-static void revoked(uint32_t id, xiaotai_revoke_t why, void *ctx)
+static bool ai_active(void)
 {
-    (void)why;
-    (void)ctx;
-    if (id == s_ai) {
-        s_ai = 0;
-        say("AI 对话被来电打断，已收回麦克风");
-    }
+    xiaotai_ai_chat_status_t chat;
+    xiaotai_ai_chat_status(&chat);
+    return chat.state == XIAOTAI_AI_CHAT_LISTENING || chat.state == XIAOTAI_AI_CHAT_THINKING ||
+           chat.state == XIAOTAI_AI_CHAT_SPEAKING;
 }
 
+/* The AI chat is the ai_chat module's (xiaotai/ai_chat.h): "ai" starts it, or
+ * resumes it after a call took the audio. */
 static void ai(const xiaotai_args_t *args, void *ctx)
 {
     (void)args;
     (void)ctx;
-    static const xiaotai_activity_t activity = {
-        .name = "ai", .resources = XIAOTAI_RESOURCE_AUDIO_IN, .revoked = revoked};
-    if (s_ai) {
+    xiaotai_ai_chat_status_t chat;
+    xiaotai_ai_chat_status(&chat);
+    if (ai_active()) {
         say("AI 已经在听");
         return;
     }
-    say(xiaotai_activity_begin(&activity, &s_ai) == XIAOTAI_OK ? "AI 开始听你说"
-                                                                : "通话占着设备，AI 进不来（BUSY）");
+    const xiaotai_err_t err =
+        chat.state == XIAOTAI_AI_CHAT_PAUSED ? xiaotai_ai_chat_resume() : xiaotai_ai_chat_listen();
+    say(err == XIAOTAI_OK ? "AI 开始听你说" : "通话占着设备，AI 进不来（BUSY）");
+}
+
+/* Stands in for the AI service: the user's turn ends and the AI answers in
+ * two sentences, the first with an emotion; while it already speaks, one more. */
+static void speak(const xiaotai_args_t *args, void *ctx)
+{
+    (void)args;
+    (void)ctx;
+    xiaotai_ai_chat_status_t chat;
+    xiaotai_ai_chat_status(&chat);
+    if (chat.state == XIAOTAI_AI_CHAT_SPEAKING) {
+        (void)xiaotai_ai_chat_say(XIAOTAI_DESK_AI_MORE, NULL);
+    } else if (chat.state == XIAOTAI_AI_CHAT_LISTENING && xiaotai_ai_chat_think() == XIAOTAI_OK) {
+        (void)xiaotai_ai_chat_say(XIAOTAI_DESK_AI_HELLO, "happy");
+        (void)xiaotai_ai_chat_say(XIAOTAI_DESK_AI_HELP, NULL);
+    } else {
+        say("AI 没在听，说不了话");
+    }
+}
+
+static void ai_event(const xiaotai_event_t *event, void *ctx)
+{
+    (void)ctx;
+    char text[XIAOTAI_AI_CHAT_SUBTITLE_MAX + 32];
+    if (!strcmp(event->name, XIAOTAI_AI_CHAT_EVENT_SUBTITLE)) {
+        snprintf(text, sizeof text, "AI 字幕：%s",
+                 event->data && event->size ? (const char *)event->data : event->args.text);
+        say(text);
+    } else if (!strcmp(event->name, XIAOTAI_AI_CHAT_EVENT_EMOTION)) {
+        snprintf(text, sizeof text, "AI 情绪：%s", event->args.text);
+        say(text);
+    } else if (event->args.value == XIAOTAI_AI_CHAT_PAUSED && !strcmp(event->args.text, "paused:preempted")) {
+        say("AI 对话被来电打断，已收回麦克风");
+    }
 }
 
 /* The call itself is the call module's (xiaotai/call.h); the desk asks and
@@ -164,7 +199,7 @@ static void call_event(const xiaotai_event_t *event, void *ctx)
         const char *why = event->args.text;
         if (!strcmp(why, "local")) say("已挂断，设备空闲");
         else if (!strcmp(why, "missed")) say("响铃超时，来电自动结束");
-        else if (!strcmp(why, "rejected")) say(s_ai ? "已拒接来电，AI 对话继续" : "已拒接来电");
+        else if (!strcmp(why, "rejected")) say(ai_active() ? "已拒接来电，AI 对话继续" : "已拒接来电");
         else {
             char text[96];
             snprintf(text, sizeof text, "通话结束（%s）", why);
@@ -192,7 +227,6 @@ static void network_event(const xiaotai_event_t *event, void *ctx)
 
 static xiaotai_err_t desk_init(void)
 {
-    s_ai = 0;
     s_network_up = false;
     s_generation = 0;
     memset(&s_heard, 0, sizeof s_heard);
@@ -204,7 +238,12 @@ static xiaotai_err_t desk_init(void)
                                         XIAOTAI_EVENT_CALL_CONNECTED, XIAOTAI_EVENT_CALL_ENDED};
     for (size_t i = 0; i < sizeof calls / sizeof calls[0]; ++i)
         if ((err = xiaotai_event_subscribe(calls[i], call_event, NULL)) != XIAOTAI_OK) return err;
+    static const char *const chats[] = {XIAOTAI_AI_CHAT_EVENT_STATE, XIAOTAI_AI_CHAT_EVENT_SUBTITLE,
+                                        XIAOTAI_AI_CHAT_EVENT_EMOTION};
+    for (size_t i = 0; i < sizeof chats / sizeof chats[0]; ++i)
+        if ((err = xiaotai_event_subscribe(chats[i], ai_event, NULL)) != XIAOTAI_OK) return err;
     if ((err = xiaotai_intent_handle("desk.ai", ai, NULL)) != XIAOTAI_OK) return err;
+    if ((err = xiaotai_intent_handle("desk.speak", speak, NULL)) != XIAOTAI_OK) return err;
     if ((err = xiaotai_intent_handle("desk.ring", ring, NULL)) != XIAOTAI_OK) return err;
     if ((err = xiaotai_intent_handle("desk.answer", answer, NULL)) != XIAOTAI_OK) return err;
     if ((err = xiaotai_intent_handle("desk.reject", reject, NULL)) != XIAOTAI_OK) return err;
@@ -225,10 +264,9 @@ xiaotai_err_t xiaotai_desk_use_loopback(void)
 
 const xiaotai_module_t *xiaotai_desk_module(xiaotai_desk_say_fn say_fn, void *ctx)
 {
-    static const xiaotai_priority_t ranks[] = {{"ai", 1}, {0}};
-    static const char *const depends[] = {"call", NULL};
+    static const char *const depends[] = {"call", "ai_chat", NULL};
     static const xiaotai_module_t desk = {
-        .name = "desk", .depends = depends, .init = desk_init, .activities = ranks};
+        .name = "desk", .depends = depends, .init = desk_init};
     s_say = say_fn;
     s_say_ctx = ctx;
     return &desk;

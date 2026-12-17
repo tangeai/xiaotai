@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "desk_internal.h"
+#include "xiaotai/ai_chat.h"
 #include "xiaotai/call.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/port/atomic.h"
@@ -138,6 +139,46 @@ static bool call_change(xiaotai_desk_status_t *status, const xiaotai_event_t *ev
     return true;
 }
 
+static bool ai_state_change(xiaotai_desk_status_t *status, const xiaotai_event_t *event)
+{
+    const bool by_call = event->args.value == XIAOTAI_AI_CHAT_PAUSED && !strcmp(event->args.text, "paused:preempted");
+    if (status->ai == (uint8_t)event->args.value && status->ai_paused_by_call == by_call) return false;
+    status->ai = (uint8_t)event->args.value;
+    status->ai_paused_by_call = by_call;
+    return true;
+}
+
+/* The sentence in ASCII for the smallest font: each other UTF-8 character
+ * becomes one '?'; cut to fit. */
+static bool ai_subtitle_change(xiaotai_desk_status_t *status, const xiaotai_event_t *event)
+{
+    const char *text = event->data && event->size ? (const char *)event->data : event->args.text;
+    const size_t limit = event->data && event->size ? event->size : sizeof event->args.text;
+    char line[XIAOTAI_DESK_SUBTITLE_MAX];
+    size_t used = 0;
+    for (size_t i = 0; i < limit && text[i] && used < sizeof line - 1U; ++i) {
+        const unsigned char c = (unsigned char)text[i];
+        if ((c & 0xc0u) == 0x80u) continue; /* a continuation byte: its character already counted */
+        line[used++] = c >= 0x20u && c < 0x7fu ? (char)c : '?';
+    }
+    line[used] = 0;
+    ++status->ai_sentences;
+    memcpy(status->ai_subtitle, line, used + 1U);
+    return true;
+}
+
+static bool ai_emotion_change(xiaotai_desk_status_t *status, const xiaotai_event_t *event)
+{
+    char emotion[XIAOTAI_DESK_EMOTION_MAX];
+    size_t length = 0;
+    while (length < sizeof emotion - 1U && event->args.text[length]) ++length;
+    memcpy(emotion, event->args.text, length);
+    emotion[length] = 0;
+    if (!strcmp(emotion, status->ai_emotion)) return false;
+    memcpy(status->ai_emotion, emotion, sizeof emotion);
+    return true;
+}
+
 typedef struct {
     const char *name;
     change_fn change;
@@ -155,6 +196,9 @@ static const input_t k_inputs[] = {
     {XIAOTAI_EVENT_CALL_DIALING, call_change},
     {XIAOTAI_EVENT_CALL_CONNECTED, call_change},
     {XIAOTAI_EVENT_CALL_ENDED, call_change},
+    {XIAOTAI_AI_CHAT_EVENT_STATE, ai_state_change},
+    {XIAOTAI_AI_CHAT_EVENT_SUBTITLE, ai_subtitle_change},
+    {XIAOTAI_AI_CHAT_EVENT_EMOTION, ai_emotion_change},
 };
 
 static void on_event(const xiaotai_event_t *event, void *ctx) { apply(((const input_t *)ctx)->change, event); }
@@ -284,5 +328,19 @@ void xiaotai_desk_status_lines(const xiaotai_desk_status_t *s, xiaotai_desk_stat
     lines[6].tone = s->call == XIAOTAI_CALL_TALKING ? XIAOTAI_DESK_TONE_GOOD
                     : s->call == XIAOTAI_CALL_IDLE  ? XIAOTAI_DESK_TONE_QUIET
                                                     : XIAOTAI_DESK_TONE_PLAIN;
+
+    /* The AI chat: its state and emotion, then its last sentence. */
+    const xiaotai_ai_chat_state_t ai = (xiaotai_ai_chat_state_t)s->ai;
+    if (ai == XIAOTAI_AI_CHAT_PAUSED && s->ai_paused_by_call)
+        snprintf(lines[7].text, n, "AI PAUSED BY CALL");
+    else if (s->ai_emotion[0] && ai != XIAOTAI_AI_CHAT_IDLE)
+        snprintf(lines[7].text, n, "AI %s  %s", xiaotai_ai_chat_state_name(ai), s->ai_emotion);
+    else
+        snprintf(lines[7].text, n, "AI %s", xiaotai_ai_chat_state_name(ai));
+    lines[7].tone = ai == XIAOTAI_AI_CHAT_SPEAKING ? XIAOTAI_DESK_TONE_GOOD
+                    : ai == XIAOTAI_AI_CHAT_IDLE   ? XIAOTAI_DESK_TONE_QUIET
+                                                   : XIAOTAI_DESK_TONE_PLAIN;
+    snprintf(lines[8].text, n, "SAYS %s", s->ai_subtitle[0] ? s->ai_subtitle : "--");
+    lines[8].tone = s->ai_subtitle[0] ? XIAOTAI_DESK_TONE_PLAIN : XIAOTAI_DESK_TONE_QUIET;
     for (size_t i = 0; i < XIAOTAI_DESK_STATUS_LINES; ++i) upper(lines[i].text);
 }

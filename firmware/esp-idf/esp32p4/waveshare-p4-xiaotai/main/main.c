@@ -30,6 +30,7 @@
 
 #include "esp_heap_caps.h"
 #include "sdkconfig.h"
+#include "xiaotai/ai_chat.h"
 #include "xiaotai/call.h"
 #include "xiaotai/desk.h"
 #include "xiaotai/desk_console.h"
@@ -677,6 +678,10 @@ void app_main(void)
     printf("xiaotai 3.0 basic: %s\n", XIAOTAI_BOARD_TITLE);
     printf("manifest: product %s on board %s, tier %s, needs 0x%08X\n", XIAOTAI_PRODUCT_ID, XIAOTAI_BOARD_ID,
            XIAOTAI_PRODUCT_TIER_NAME, (unsigned)XIAOTAI_PRODUCT_NEEDS_MASK);
+    /* The AI chat's interaction, chosen from the generated needs. */
+    const xiaotai_ai_chat_interaction_t chat = xiaotai_ai_chat_interaction(XIAOTAI_PRODUCT_NEEDS_MASK);
+    printf("ai chat: %s (profile %s, product %s), %s\n", chat.name, chat.profile, XIAOTAI_PRODUCT_INTERACTION,
+           chat.start);
     memory_mark("boot");
     const xiaotai_err_t hal = xiaotai_hal_init();
     xiaotai_board_identity_t identity;
@@ -708,8 +713,8 @@ void app_main(void)
      * backend (no network, no RTC package); its ends use the framework's
      * reserved terminal slot. */
     const xiaotai_module_t *modules[] = {&IDENTITY_MODULE, &NET_MODULE, xiaotai_call_module(),
-                                         xiaotai_desk_module(xiaotai_desk_console_say, NULL)};
-    const xiaotai_framework_config_t config = {.modules = modules, .module_count = 4,
+                                         xiaotai_ai_chat_module(), xiaotai_desk_module(xiaotai_desk_console_say, NULL)};
+    const xiaotai_framework_config_t config = {.modules = modules, .module_count = 5,
                                                .available_needs = xiaotai_hal_needs(),
                                                .reserve_owner_terminal = true};
     const xiaotai_err_t configured = xiaotai_net_configure(&NET_CONFIG);
@@ -744,6 +749,7 @@ void app_main(void)
     const unsigned call_failures = call_check();
     printf("call check: %u failures\n", call_failures);
     memory_mark("call check");
+    printf("ai chat check: %u failures\n", ai_chat_check());
     printf("media check: %u failures\n", media_check());
     memory_mark("media check");
 #if XIAOTAI_P4_TIRTC

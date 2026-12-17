@@ -3,16 +3,19 @@
 /* Sample business of 3.0: an AI conversation and a phone-like call share the
  * microphone on the framework's business task.
  *
- * Intents: desk.ai (start listening), desk.ring (an incoming call from
+ * Intents: desk.ai (start or resume the AI chat), desk.speak (the AI answers:
+ * subtitles and an emotion), desk.ring (an incoming call from
  * XIAOTAI_DESK_PEER), desk.answer, desk.reject, desk.hangup, desk.media (sends
  * XIAOTAI_DESK_MEDIA_FRAMES frames of a 500 Hz tone through the talking call
  * and says how many came back over PCMA 8 kHz and their RMS). The call is the
- * call module's (core/call, xiaotai/call.h; module "call", which the desk
- * depends on): it rings into an idle device, waits as a notice while the AI
- * listens (answering ends the AI, rejecting keeps it), refuses a second call
- * and ends by itself after XIAOTAI_DESK_RING_MS unless answered. Activities:
- * "ai" (rank 1, audio in) and the module's "call" (rank 3), so the AI cannot
- * start during a call.
+ * call module's (core/call, xiaotai/call.h; module "call"), the AI chat the
+ * ai_chat module's (core/ai_chat, xiaotai/ai_chat.h; module "ai_chat"); the
+ * desk depends on both. A call rings into an idle device, waits as a notice
+ * while the AI listens or speaks (answering pauses the AI and takes its audio,
+ * rejecting leaves it as it was), refuses a second call and ends by itself
+ * after XIAOTAI_DESK_RING_MS unless answered. Activities: the chat's "ai"
+ * (rank 1) and the call's "call" (rank 3), so the AI cannot start during a
+ * call. The AI's subtitles and emotions are said as they arrive.
  *
  * Network: the desk follows the link through the framework's event bus, by
  * the event names the network engine publishes (XIAOTAI_EVENT_NET_UP "net.up"
@@ -21,7 +24,7 @@
  * there. Each new address and each loss is said once; the same address
  * announced again is not repeated. Both reach the front end through say.
  *
- * Plain C on the public framework (common/framework), core/call, net/rtc and
+ * Plain C on the public framework (common/framework), core/call, core/ai_chat, net/rtc and
  * port headers only; the same source runs in the Windows sample and on the
  * boards. */
 #include <stdint.h>
@@ -35,6 +38,10 @@ extern "C" {
 #define XIAOTAI_DESK_RING_MS 2000U
 #define XIAOTAI_DESK_PEER "desk peer"
 #define XIAOTAI_DESK_MEDIA_FRAMES 25U
+/* What the AI says on desk.speak (ASCII, so the status panel shows it whole). */
+#define XIAOTAI_DESK_AI_HELLO "Hello, I am Xiaotai."
+#define XIAOTAI_DESK_AI_HELP "How can I help?"
+#define XIAOTAI_DESK_AI_MORE "Still here."
 
 /* The call audio the desk heard back (its audio_out): frames, samples and
  * the sum of their squares, since the module started. */
