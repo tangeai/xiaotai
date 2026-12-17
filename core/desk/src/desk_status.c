@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "desk_internal.h"
+#include "xiaotai/call.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/port/atomic.h"
 #include "xiaotai/port/os.h"
@@ -125,6 +126,18 @@ static bool board_change(xiaotai_desk_status_t *status, const xiaotai_event_t *e
     return true;
 }
 
+static bool call_change(xiaotai_desk_status_t *status, const xiaotai_event_t *event)
+{
+    uint8_t next = XIAOTAI_CALL_IDLE;
+    if (!strcmp(event->name, XIAOTAI_EVENT_CALL_RINGING)) next = XIAOTAI_CALL_RINGING;
+    else if (!strcmp(event->name, XIAOTAI_EVENT_CALL_WAITING)) next = XIAOTAI_CALL_WAITING;
+    else if (!strcmp(event->name, XIAOTAI_EVENT_CALL_DIALING)) next = XIAOTAI_CALL_DIALING;
+    else if (!strcmp(event->name, XIAOTAI_EVENT_CALL_CONNECTED)) next = XIAOTAI_CALL_TALKING;
+    else ++status->calls_ended;
+    status->call = next;
+    return true;
+}
+
 typedef struct {
     const char *name;
     change_fn change;
@@ -137,6 +150,11 @@ static const input_t k_inputs[] = {
     {XIAOTAI_DESK_EVENT_KEY, key_change},
     {XIAOTAI_DESK_EVENT_TOUCH, touch_change},
     {XIAOTAI_DESK_EVENT_BOARD, board_change},
+    {XIAOTAI_EVENT_CALL_RINGING, call_change},
+    {XIAOTAI_EVENT_CALL_WAITING, call_change},
+    {XIAOTAI_EVENT_CALL_DIALING, call_change},
+    {XIAOTAI_EVENT_CALL_CONNECTED, call_change},
+    {XIAOTAI_EVENT_CALL_ENDED, call_change},
 };
 
 static void on_event(const xiaotai_event_t *event, void *ctx) { apply(((const input_t *)ctx)->change, event); }
@@ -260,7 +278,11 @@ void xiaotai_desk_status_lines(const xiaotai_desk_status_t *s, xiaotai_desk_stat
     }
     lines[5].tone = parts_tone(&s->parts[XIAOTAI_DESK_TOUCH], 1);
 
-    snprintf(lines[6].text, n, "UPDATE %lu", (unsigned long)s->revision);
-    lines[6].tone = XIAOTAI_DESK_TONE_QUIET;
+    /* Counters wrap in the line so it always fits: at most 37 characters. */
+    snprintf(lines[6].text, n, "CALL %s  ENDED %u  UPD %u", xiaotai_call_state_name((xiaotai_call_state_t)s->call),
+             (unsigned)(s->calls_ended % 1000U), (unsigned)(s->revision % 100000U));
+    lines[6].tone = s->call == XIAOTAI_CALL_TALKING ? XIAOTAI_DESK_TONE_GOOD
+                    : s->call == XIAOTAI_CALL_IDLE  ? XIAOTAI_DESK_TONE_QUIET
+                                                    : XIAOTAI_DESK_TONE_PLAIN;
     for (size_t i = 0; i < XIAOTAI_DESK_STATUS_LINES; ++i) upper(lines[i].text);
 }

@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "xiaotai/call.h"
 #include "xiaotai/desk.h"
 #include "xiaotai/desk_status.h"
 #include "xiaotai/port/os.h"
@@ -52,6 +53,20 @@ static xiaotai_desk_status_t now(void)
     return s;
 }
 
+static uint8_t s_tone;
+static char s_line[XIAOTAI_DESK_STATUS_LINE_MAX];
+
+/* Text of line index now (its tone in s_tone). */
+static const char *lines_now(size_t index)
+{
+    xiaotai_desk_status_t s = now();
+    xiaotai_desk_status_line_t lines[XIAOTAI_DESK_STATUS_LINES];
+    xiaotai_desk_status_lines(&s, lines);
+    memcpy(s_line, lines[index].text, sizeof s_line);
+    s_tone = lines[index].tone;
+    return s_line;
+}
+
 static void expect_line(size_t index, const char *text, xiaotai_desk_tone_t tone)
 {
     xiaotai_desk_status_t s = now();
@@ -75,8 +90,9 @@ int main(void)
 
     assert(xiaotai_signal_init(&s_handled) == XIAOTAI_OK);
     xiaotai_desk_status_watch(watcher, &s_watched);
-    const xiaotai_module_t *modules[] = {xiaotai_desk_module(say, NULL)};
-    const xiaotai_framework_config_t config = {.modules = modules, .module_count = 1};
+    const xiaotai_module_t *modules[] = {xiaotai_call_module(), xiaotai_desk_module(say, NULL)};
+    const xiaotai_framework_config_t config = {.modules = modules, .module_count = 2};
+    assert(xiaotai_desk_use_loopback() == XIAOTAI_OK);
     assert(xiaotai_framework_start(&config) == XIAOTAI_OK);
     settle();
     s = now();
@@ -140,6 +156,21 @@ int main(void)
     expect_line(4, "KEY OK  PRESSES 3", XIAOTAI_DESK_TONE_GOOD);
     expect_line(5, "TOUCH OK  2 AT 479,0", XIAOTAI_DESK_TONE_GOOD);
     assert(s_watched_revision == s.revision);
+
+    /* The call line follows the call module: ringing, answered, hung up. */
+    assert(!strncmp(lines_now(6), "CALL IDLE  ENDED 0  UPD ", 24));
+    static const char *const steps[] = {"desk.ring", "desk.answer", "desk.hangup"};
+    static const char *const shown[] = {"CALL RINGING  ENDED 0", "CALL TALKING  ENDED 0", "CALL IDLE  ENDED 1"};
+    static const xiaotai_desk_tone_t tones[] = {XIAOTAI_DESK_TONE_PLAIN, XIAOTAI_DESK_TONE_GOOD,
+                                                XIAOTAI_DESK_TONE_QUIET};
+    for (size_t i = 0; i < 3; ++i) {
+        assert(xiaotai_intent_post(steps[i], NULL) == XIAOTAI_OK);
+        settle();
+        settle();
+        assert(!strncmp(lines_now(6), shown[i], strlen(shown[i])) && s_tone == tones[i]);
+    }
+    s = now();
+    assert(s.call == XIAOTAI_CALL_IDLE && s.calls_ended == 1);
 
     /* Every line fits and is printable upper-case ASCII. */
     xiaotai_desk_status_lines(&s, lines);

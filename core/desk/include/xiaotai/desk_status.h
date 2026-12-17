@@ -71,6 +71,8 @@ typedef struct {
     uint32_t key_presses;
     uint32_t touches;
     int32_t touch_x, touch_y;          /* of the last touch; -1 before the first */
+    uint8_t call;                      /* xiaotai_call_state_t of the call module (xiaotai/call.h) */
+    uint32_t calls_ended;
 } xiaotai_desk_status_t;
 
 /* [owner] After each change, with the new snapshot. */

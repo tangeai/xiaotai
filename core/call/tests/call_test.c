@@ -1,0 +1,466 @@
+// SPDX-License-Identifier: MIT
+/* Call module over the loopback RTC backend on the real framework: the audio
+ * lease, phone-like call waiting during an AI session (accept ends the AI,
+ * reject keeps it), refused concurrent sessions, stale generations and late
+ * RTC results, missed calls, presence going offline, preemption, and ends
+ * that are not lost while the framework queue is full. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "xiaotai/call.h"
+#include "xiaotai/framework.h"
+#include "xiaotai/port/os.h"
+#include "xiaotai/presence.h"
+#include "xiaotai/rtc_loopback.h"
+
+#define CHECK(condition)                                                                  \
+    do {                                                                                  \
+        if (!(condition)) {                                                               \
+            fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #condition); \
+            exit(1);                                                                      \
+        }                                                                                 \
+    } while (0)
+
+#define RING_MS 150U
+#define FILLER "test.filler"
+
+typedef struct {
+    char name[24];
+    int32_t value;
+    char text[sizeof(((xiaotai_args_t *)0)->text)];
+} record_t;
+
+static record_t s_records[96];
+static size_t s_count, s_seen; /* s_seen: records already checked */
+static unsigned s_fillers;
+static xiaotai_signal_t s_sync;
+static xiaotai_rtc_loopback_t s_loop;
+static uint32_t s_ai, s_alarm;
+static unsigned s_ai_revoked;
+
+static void on_event(const xiaotai_event_t *event, void *ctx)
+{
+    (void)ctx;
+    if (!strcmp(event->name, FILLER)) {
+        ++s_fillers;
+        return;
+    }
+    if (s_count >= sizeof s_records / sizeof s_records[0]) return;
+    record_t *r = &s_records[s_count++];
+    snprintf(r->name, sizeof r->name, "%s", event->name);
+    r->value = event->args.value;
+    snprintf(r->text, sizeof r->text, "%s", event->args.text);
+}
+
+static void ai_revoked(uint32_t id, xiaotai_revoke_t why, void *ctx)
+{
+    (void)why;
+    (void)ctx;
+    if (id == s_ai) {
+        s_ai = 0;
+        ++s_ai_revoked;
+    }
+}
+
+static const xiaotai_activity_t AI = {.name = "ai", .resources = XIAOTAI_RESOURCE_AUDIO_IN, .revoked = ai_revoked};
+static const xiaotai_activity_t ALARM = {.name = "alarm", .resources = XIAOTAI_RESOURCE_AUDIO_OUT};
+
+static xiaotai_err_t recorder_init(void)
+{
+    static const char *const names[] = {XIAOTAI_EVENT_CALL_RINGING, XIAOTAI_EVENT_CALL_WAITING,
+                                        XIAOTAI_EVENT_CALL_DIALING, XIAOTAI_EVENT_CALL_CONNECTED,
+                                        XIAOTAI_EVENT_CALL_ENDED, FILLER};
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; ++i) {
+        const xiaotai_err_t err = xiaotai_event_subscribe(names[i], on_event, NULL);
+        if (err != XIAOTAI_OK) return err;
+    }
+    return XIAOTAI_OK;
+}
+
+static void framework_restart(void) {}
+static const xiaotai_priority_t RANKS[] = {{"ai", 1}, {"alarm", 5}, {0}};
+static const xiaotai_module_t RECORDER = {.name = "recorder", .init = recorder_init, .activities = RANKS};
+static const xiaotai_module_t *s_modules[2];
+static xiaotai_framework_config_t s_framework = {
+    .modules = s_modules, .module_count = 2, .restart = framework_restart,
+    .queue_depth = 8, .reserve_owner_terminal = true,
+};
+
+/* ------------------------------------------------------- owner-task jobs */
+
+typedef void (*job_fn)(void);
+static job_fn s_job;
+
+static void job_runner(void *ctx)
+{
+    (void)ctx;
+    if (s_job) s_job();
+    xiaotai_signal_give(&s_sync);
+}
+
+/* Runs fn on the owner task, then lets the events it queued be dispatched. */
+static void on_owner(job_fn fn)
+{
+    s_job = fn;
+    CHECK(xiaotai_run(job_runner, NULL) == XIAOTAI_OK && xiaotai_signal_take(&s_sync, 3000));
+    s_job = NULL;
+    CHECK(xiaotai_run(job_runner, NULL) == XIAOTAI_OK && xiaotai_signal_take(&s_sync, 3000));
+}
+
+static xiaotai_call_status_t s_status;
+static uint32_t s_session, s_old;
+static xiaotai_err_t s_result;
+static const char *s_current_name;
+
+static void read_status(void)
+{
+    xiaotai_call_status(&s_status);
+    (void)xiaotai_activity_current(&s_current_name);
+}
+static xiaotai_call_status_t status(void)
+{
+    on_owner(read_status);
+    return s_status;
+}
+static const char *current_activity(void)
+{
+    on_owner(read_status);
+    return s_current_name ? s_current_name : "";
+}
+
+static void do_announce(void) { s_result = xiaotai_call_announce("peer-a", "tok", &s_session); }
+static void do_dial(void) { s_result = xiaotai_call_dial("peer-b", NULL, &s_session); }
+static void do_accept(void) { s_result = xiaotai_call_accept(s_session); }
+static void do_reject(void) { s_result = xiaotai_call_reject(s_session); }
+static void do_hangup(void) { s_result = xiaotai_call_hangup(s_session); }
+static void do_accept_old(void) { s_result = xiaotai_call_accept(s_old); }
+static void do_hangup_old(void) { s_result = xiaotai_call_hangup(s_old); }
+static void do_peer_cancel(void) { s_result = xiaotai_call_peer_cancel(0); }
+static void ai_begin(void) { s_result = xiaotai_activity_begin(&AI, &s_ai); }
+static void ai_end(void)
+{
+    if (s_ai) xiaotai_activity_end(s_ai);
+    s_ai = 0;
+}
+static void alarm_begin(void) { s_result = xiaotai_activity_begin(&ALARM, &s_alarm); }
+static void alarm_end(void) { xiaotai_activity_end(s_alarm); }
+static void loop_peer_hangup(void) { s_result = xiaotai_rtc_loopback_peer_hangup(&s_loop) ? XIAOTAI_OK : XIAOTAI_FAIL; }
+static void loop_close(void) { s_result = xiaotai_rtc_loopback_close(&s_loop) ? XIAOTAI_OK : XIAOTAI_FAIL; }
+static void offline(void)
+{
+    const xiaotai_args_t args = {.value = 0};
+    s_result = xiaotai_event_emit(XIAOTAI_EVENT_PRESENCE_CHANGED, &args, NULL, 0);
+}
+
+/* The next record is name with value (0: any) and text. */
+static void expect(const char *name, uint32_t session, const char *text)
+{
+    CHECK(s_seen < s_count);
+    const record_t *r = &s_records[s_seen++];
+    if (strcmp(r->name, name) || (session && (uint32_t)r->value != session) || (text && strcmp(r->text, text))) {
+        fprintf(stderr, "record %zu: %s %ld \"%s\", expected %s %lu \"%s\"\n", s_seen - 1, r->name, (long)r->value,
+                r->text, name, (unsigned long)session, text ? text : "*");
+        exit(1);
+    }
+}
+static void expect_quiet(void) { CHECK(s_seen == s_count); }
+
+static void wait_records(size_t count)
+{
+    for (int i = 0; i < 300 && s_count < count; ++i) {
+        xiaotai_delay_ms(5);
+        on_owner(NULL);
+    }
+    CHECK(s_count >= count);
+}
+
+/* ------------------------------------------------------------------ cases */
+
+static void idle_incoming_accept(void)
+{
+    on_owner(do_announce);
+    CHECK(s_result == XIAOTAI_OK && s_session);
+    const uint32_t a = s_session;
+    expect(XIAOTAI_EVENT_CALL_RINGING, a, "peer-a");
+    CHECK(status().state == XIAOTAI_CALL_RINGING && !strcmp(current_activity(), "call"));
+
+    on_owner(do_accept);
+    CHECK(s_result == XIAOTAI_OK);
+    expect(XIAOTAI_EVENT_CALL_CONNECTED, a, "peer-a");
+    CHECK(status().state == XIAOTAI_CALL_TALKING && s_loop.live);
+
+    /* One session holds the audio: AI, a second call and a dial are refused. */
+    on_owner(ai_begin);
+    CHECK(s_result == XIAOTAI_ERR_BUSY && s_ai == 0);
+    on_owner(do_announce);
+    CHECK(s_result == XIAOTAI_ERR_BUSY && s_session == 0);
+    on_owner(do_dial);
+    CHECK(s_result == XIAOTAI_ERR_BUSY);
+    CHECK(status().busy_refused == 2 && s_status.session == a);
+    expect_quiet();
+
+    s_session = a;
+    on_owner(do_hangup);
+    CHECK(s_result == XIAOTAI_OK);
+    expect(XIAOTAI_EVENT_CALL_ENDED, a, "local");
+    CHECK(status().state == XIAOTAI_CALL_IDLE && s_status.last_end == XIAOTAI_CALL_END_LOCAL);
+    CHECK(!strcmp(current_activity(), "") && !s_loop.live);
+}
+
+static void waiting_then_accept(void)
+{
+    on_owner(ai_begin);
+    CHECK(s_result == XIAOTAI_OK && s_ai);
+    const unsigned revoked = s_ai_revoked;
+    on_owner(do_announce);
+    const uint32_t a = s_session;
+    CHECK(s_result == XIAOTAI_OK);
+    expect(XIAOTAI_EVENT_CALL_WAITING, a, "peer-a");
+    /* The AI keeps the audio while the call waits as a notice. */
+    CHECK(status().state == XIAOTAI_CALL_WAITING && !strcmp(current_activity(), "ai") && s_ai_revoked == revoked);
+
+    on_owner(do_accept);
+    CHECK(s_result == XIAOTAI_OK && s_ai_revoked == revoked + 1 && s_ai == 0);
+    expect(XIAOTAI_EVENT_CALL_CONNECTED, a, "peer-a");
+    CHECK(status().state == XIAOTAI_CALL_TALKING && !strcmp(current_activity(), "call"));
+    on_owner(do_hangup);
+    expect(XIAOTAI_EVENT_CALL_ENDED, a, "local");
+}
+
+static void waiting_then_reject(void)
+{
+    on_owner(ai_begin);
+    CHECK(s_result == XIAOTAI_OK);
+    const uint32_t ai = s_ai;
+    const unsigned revoked = s_ai_revoked;
+    on_owner(do_announce);
+    const uint32_t a = s_session;
+    expect(XIAOTAI_EVENT_CALL_WAITING, a, "peer-a");
+    on_owner(do_reject);
+    CHECK(s_result == XIAOTAI_OK);
+    expect(XIAOTAI_EVENT_CALL_ENDED, a, "rejected");
+    /* The AI session is untouched: same activity, never revoked. */
+    CHECK(status().state == XIAOTAI_CALL_IDLE && s_status.last_end == XIAOTAI_CALL_END_REJECTED);
+    CHECK(!strcmp(current_activity(), "ai") && s_ai == ai && s_ai_revoked == revoked && s_loop.connects == 2);
+    on_owner(ai_end);
+}
+
+static void missed_calls(void)
+{
+    on_owner(do_announce);
+    const uint32_t a = s_session;
+    expect(XIAOTAI_EVENT_CALL_RINGING, a, "peer-a");
+    wait_records(s_seen + 1);
+    expect(XIAOTAI_EVENT_CALL_ENDED, a, "missed");
+    CHECK(!strcmp(current_activity(), ""));
+
+    on_owner(ai_begin);
+    on_owner(do_announce);
+    const uint32_t b = s_session;
+    expect(XIAOTAI_EVENT_CALL_WAITING, b, "peer-a");
+    wait_records(s_seen + 1);
+    expect(XIAOTAI_EVENT_CALL_ENDED, b, "missed");
+    CHECK(!strcmp(current_activity(), "ai") && s_ai);
+    on_owner(ai_end);
+    CHECK(status().waiting_notices == 3);
+}
+
+static void stale_generations(void)
+{
+    on_owner(do_announce);
+    const uint32_t a = s_session;
+    expect(XIAOTAI_EVENT_CALL_RINGING, a, NULL);
+    on_owner(do_reject);
+    expect(XIAOTAI_EVENT_CALL_ENDED, a, "rejected");
+    s_old = a;
+    on_owner(do_accept_old);
+    CHECK(s_result == XIAOTAI_ERR_INVALID_STATE);
+
+    on_owner(do_announce);
+    const uint32_t b = s_session;
+    CHECK(b != a);
+    expect(XIAOTAI_EVENT_CALL_RINGING, b, NULL);
+    on_owner(do_hangup_old);
+    CHECK(s_result == XIAOTAI_ERR_INVALID_STATE && status().state == XIAOTAI_CALL_RINGING && s_status.session == b);
+    CHECK(s_status.stale_calls == 2);
+
+    /* B talks, hangs up while the stack still closes its link; C rings. The
+     * late close of B's link must not touch C. */
+    on_owner(do_accept);
+    expect(XIAOTAI_EVENT_CALL_CONNECTED, b, NULL);
+    s_loop.hold_close = true;
+    on_owner(do_hangup);
+    expect(XIAOTAI_EVENT_CALL_ENDED, b, "local");
+    on_owner(do_announce);
+    const uint32_t c = s_session;
+    expect(XIAOTAI_EVENT_CALL_RINGING, c, NULL);
+    on_owner(loop_close);
+    CHECK(s_result == XIAOTAI_OK);
+    CHECK(status().state == XIAOTAI_CALL_RINGING && s_status.session == c && s_status.stale_events == 1);
+    expect_quiet();
+    s_loop.hold_close = false;
+    on_owner(do_accept);
+    expect(XIAOTAI_EVENT_CALL_CONNECTED, c, NULL);
+    on_owner(do_hangup);
+    expect(XIAOTAI_EVENT_CALL_ENDED, c, "local");
+}
+
+static void ends_from_elsewhere(void)
+{
+    /* The peer hangs up. */
+    on_owner(do_announce);
+    uint32_t a = s_session;
+    on_owner(do_accept);
+    expect(XIAOTAI_EVENT_CALL_RINGING, a, NULL);
+    expect(XIAOTAI_EVENT_CALL_CONNECTED, a, NULL);
+    on_owner(loop_peer_hangup);
+    expect(XIAOTAI_EVENT_CALL_ENDED, a, "peer hangup");
+
+    /* A higher-priority activity takes the audio. */
+    on_owner(do_dial);
+    a = s_session;
+    expect(XIAOTAI_EVENT_CALL_DIALING, a, "peer-b");
+    expect(XIAOTAI_EVENT_CALL_CONNECTED, a, "peer-b");
+    on_owner(alarm_begin);
+    CHECK(s_result == XIAOTAI_OK);
+    expect(XIAOTAI_EVENT_CALL_ENDED, a, "preempted");
+    CHECK(!s_loop.live);
+    on_owner(alarm_end);
+
+    /* The peer refuses an outgoing call. */
+    s_loop.refuse = XIAOTAI_RTC_END_REFUSED;
+    on_owner(do_dial);
+    a = s_session;
+    expect(XIAOTAI_EVENT_CALL_DIALING, a, NULL);
+    expect(XIAOTAI_EVENT_CALL_ENDED, a, "peer reject");
+    s_loop.refuse = XIAOTAI_RTC_END_NONE;
+    CHECK(!strcmp(current_activity(), ""));
+
+    /* Offline ends a ringing call; a talking call goes on. */
+    on_owner(do_announce);
+    a = s_session;
+    expect(XIAOTAI_EVENT_CALL_RINGING, a, NULL);
+    on_owner(offline);
+    CHECK(s_result == XIAOTAI_OK);
+    on_owner(NULL);
+    expect(XIAOTAI_EVENT_CALL_ENDED, a, "network");
+    on_owner(do_announce);
+    a = s_session;
+    on_owner(do_accept);
+    expect(XIAOTAI_EVENT_CALL_RINGING, a, NULL);
+    expect(XIAOTAI_EVENT_CALL_CONNECTED, a, NULL);
+    on_owner(offline);
+    on_owner(NULL);
+    CHECK(status().state == XIAOTAI_CALL_TALKING);
+    on_owner(do_hangup);
+    expect(XIAOTAI_EVENT_CALL_ENDED, a, "local");
+
+    /* The caller gives up while the call waits. */
+    on_owner(ai_begin);
+    on_owner(do_announce);
+    a = s_session;
+    expect(XIAOTAI_EVENT_CALL_WAITING, a, NULL);
+    on_owner(do_peer_cancel);
+    expect(XIAOTAI_EVENT_CALL_ENDED, a, "peer cancel");
+    CHECK(!strcmp(current_activity(), "ai"));
+    on_owner(ai_end);
+}
+
+/* Fills the framework queue from the owner task, then runs two whole calls:
+ * every notice and both ends must still arrive, in order. */
+static uint32_t s_burst[2];
+static void burst(void)
+{
+    const xiaotai_args_t args = {0};
+    while (xiaotai_event_emit(FILLER, &args, NULL, 0) == XIAOTAI_OK) {
+    }
+    for (int i = 0; i < 2; ++i) {
+        CHECK(xiaotai_call_announce("peer-a", NULL, &s_burst[i]) == XIAOTAI_OK);
+        CHECK(xiaotai_call_reject(s_burst[i]) == XIAOTAI_OK);
+    }
+}
+
+static void ends_survive_a_full_queue(void)
+{
+    const xiaotai_call_status_t before = status();
+    on_owner(burst);
+    wait_records(s_seen + 4);
+    expect(XIAOTAI_EVENT_CALL_RINGING, s_burst[0], NULL);
+    expect(XIAOTAI_EVENT_CALL_ENDED, s_burst[0], "rejected");
+    expect(XIAOTAI_EVENT_CALL_RINGING, s_burst[1], NULL);
+    expect(XIAOTAI_EVENT_CALL_ENDED, s_burst[1], "rejected");
+    const xiaotai_call_status_t after = status();
+    CHECK(after.notices_retried > before.notices_retried && after.notices_lost == 0);
+    CHECK(after.ended == before.ended + 2 && s_fillers > 0);
+}
+
+static void without_backend(void)
+{
+    CHECK(xiaotai_call_configure(NULL) == XIAOTAI_OK);
+    CHECK(xiaotai_framework_start(&s_framework) == XIAOTAI_OK);
+    on_owner(do_announce);
+    const uint32_t a = s_session;
+    on_owner(do_accept);
+    expect(XIAOTAI_EVENT_CALL_RINGING, a, NULL);
+    expect(XIAOTAI_EVENT_CALL_ENDED, a, "failed");
+    CHECK(!strcmp(current_activity(), ""));
+    xiaotai_framework_reset();
+}
+
+static void configuration(void)
+{
+    xiaotai_rtc_loopback_t lb;
+    xiaotai_call_config_t config = {.backend = xiaotai_rtc_loopback(&lb)};
+    CHECK(xiaotai_call_configure(&config) == XIAOTAI_ERR_INVALID_ARG); /* no device_id */
+    config.device_id = "";
+    CHECK(xiaotai_call_configure(&config) == XIAOTAI_ERR_INVALID_ARG);
+    char longer[200];
+    memset(longer, 'x', sizeof longer - 1U);
+    longer[sizeof longer - 1U] = '\0';
+    config.device_id = longer;
+    CHECK(xiaotai_call_configure(&config) == XIAOTAI_ERR_INVALID_ARG);
+    config.device_id = "dev";
+    config.backend.ops = &(xiaotai_rtc_backend_ops_t){0};
+    CHECK(xiaotai_call_configure(&config) == XIAOTAI_ERR_INVALID_ARG);
+    CHECK(!strcmp(xiaotai_call_end_name(XIAOTAI_CALL_END_SYSTEM), "system"));
+    CHECK(!strcmp(xiaotai_call_end_name((xiaotai_call_end_t)99), "?"));
+    CHECK(!strcmp(xiaotai_call_state_name(XIAOTAI_CALL_WAITING), "waiting"));
+    CHECK(!strcmp(XIAOTAI_CALL_PRESENCE_EVENT, XIAOTAI_EVENT_PRESENCE_CHANGED));
+}
+
+int main(void)
+{
+    CHECK(xiaotai_signal_init(&s_sync) == XIAOTAI_OK);
+    configuration();
+    s_modules[0] = xiaotai_call_module();
+    s_modules[1] = &RECORDER;
+
+    /* Not running yet. */
+    uint32_t session = 7;
+    CHECK(xiaotai_call_announce("p", NULL, &session) == XIAOTAI_ERR_INVALID_STATE && session == 0);
+    CHECK(xiaotai_call_announce("", NULL, &session) == XIAOTAI_ERR_INVALID_ARG);
+
+    const xiaotai_call_config_t config = {
+        .backend = xiaotai_rtc_loopback(&s_loop), .device_id = "dev", .ring_timeout_ms = RING_MS};
+    CHECK(xiaotai_call_configure(&config) == XIAOTAI_OK);
+    CHECK(xiaotai_framework_start(&s_framework) == XIAOTAI_OK);
+    CHECK(xiaotai_call_configure(&config) == XIAOTAI_ERR_INVALID_STATE);
+    CHECK(s_loop.started);
+
+    idle_incoming_accept();
+    waiting_then_accept();
+    waiting_then_reject();
+    missed_calls();
+    stale_generations();
+    ends_from_elsewhere();
+    ends_survive_a_full_queue();
+    const xiaotai_call_status_t final = status();
+    CHECK(final.notices_lost == 0 && final.ended == final.announced + final.dialled);
+    xiaotai_framework_reset();
+    without_backend();
+    printf("core_call: %lu calls, %lu waiting notices, %lu retried notices, 0 lost\n",
+           (unsigned long)(final.announced + final.dialled), (unsigned long)final.waiting_notices,
+           (unsigned long)final.notices_retried);
+    return 0;
+}

@@ -13,7 +13,7 @@ extern "C" {
 #endif
 
 #define XIAOTAI_DESK_CONSOLE_WAIT_MS 2300U
-#define XIAOTAI_DESK_CONSOLE_STEPS 10U
+#define XIAOTAI_DESK_CONSOLE_STEPS 12U
 
 /* Receives every output line, without a line end. */
 typedef void (*xiaotai_desk_console_write_fn)(const char *line, void *ctx);

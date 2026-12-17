@@ -16,8 +16,6 @@
 #   src/store.c src/history.c src/scan.c  credentials and network list
 #   src/provision.c  provisioning admission, verification and durable commit
 #   src/trace.c src/probe.c src/trace_at.c  packet path and bounded local probe
-#   rtc/src/rtc_session.c    the RTC session core over the public backend
-#                            contract (rtc/include/xiaotai/rtc_backend.h)
 # Internal headers: src/internal.h (units and their interfaces),
 # src/net_platform.h (the platform seam; esp-idf/ and host/ implement it).
 #
@@ -26,7 +24,7 @@
 set(sources src/net.c src/state.c src/config.c src/drivers.c src/wifi_policy.c src/dns_fallback.c
             src/link.c src/backoff.c src/maintenance.c src/store.c src/history.c src/scan.c src/provision.c
             src/trace.c src/probe.c src/trace_at.c src/coprocessor.c src/companion_at.c
-            src/serial.c src/serial_forget.c src/diagnostics.c rtc/src/rtc_session.c)
+            src/serial.c src/serial_forget.c src/diagnostics.c)
 set(requires xiaotai_port xiaotai_framework xiaotai_hal xiaotai_eventlog xiaotai_at)
 set(portal src/captive_dns.c src/portal.c src/portal_json.c)
 if(ESP_PLATFORM)
@@ -48,7 +46,7 @@ if(ESP_PLATFORM)
         list(APPEND native esp-idf/portal_server.c esp-idf/page.c)
     endif()
     idf_component_register(SRCS ${sources} ${native}
-                           INCLUDE_DIRS "include" "rtc/include"
+                           INCLUDE_DIRS "include"
                            PRIV_INCLUDE_DIRS "src"
                            REQUIRES ${requires}
                            PRIV_REQUIRES ${private})
@@ -74,12 +72,11 @@ endif()
 
 # Host build (tests/host; helpers in tests/host/xiaotai_host.cmake).
 xiaotai_host_require(${requires})
-add_library(xiaotai_net STATIC ${sources} ${portal} host/net_host.c host/probe.c rtc/host/rtc_stub.c)
-target_include_directories(xiaotai_net PUBLIC include host/include rtc/include PRIVATE src)
+add_library(xiaotai_net STATIC ${sources} ${portal} host/net_host.c host/probe.c)
+target_include_directories(xiaotai_net PUBLIC include host/include PRIVATE src)
 target_link_libraries(xiaotai_net PUBLIC ${requires})
 target_compile_features(xiaotai_net PUBLIC c_std_11)
 if(XIAOTAI_HOST_TESTS)
     add_subdirectory(tests)
     add_subdirectory(esp-idf/tests)
-    add_subdirectory(rtc/tests)
 endif()

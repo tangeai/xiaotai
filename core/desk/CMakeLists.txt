@@ -1,19 +1,20 @@
 # SPDX-License-Identifier: MIT
 # Desk sample business (include/xiaotai/desk.h) and its live status
-# (include/xiaotai/desk_status.h): plain C on the framework.
+# (include/xiaotai/desk_status.h): plain C on the framework and the call
+# module (core/call), with the loopback RTC backend of net/rtc.
 set(desk_sources src/desk.c src/desk_status.c)
 if(ESP_PLATFORM)
     list(TRANSFORM desk_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/")
     idf_component_register(SRCS ${desk_sources}
                            INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/include"
-                           REQUIRES xiaotai_framework xiaotai_port)
+                           REQUIRES xiaotai_framework xiaotai_port xiaotai_call xiaotai_rtc)
     return()
 endif()
 
-xiaotai_host_require(xiaotai_framework)
+xiaotai_host_require(xiaotai_framework xiaotai_call xiaotai_rtc)
 add_library(xiaotai_desk STATIC ${desk_sources})
 target_include_directories(xiaotai_desk PUBLIC include)
-target_link_libraries(xiaotai_desk PUBLIC xiaotai_framework)
+target_link_libraries(xiaotai_desk PUBLIC xiaotai_framework xiaotai_call xiaotai_rtc)
 if(XIAOTAI_HOST_TESTS)
     add_subdirectory(tests)
 endif()

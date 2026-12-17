@@ -20,10 +20,14 @@ static char s_heard[256];
 static const struct {
     const char *command, *expected;
 } k_script[XIAOTAI_DESK_CONSOLE_STEPS] = {
-    {"ai", "AI 开始听你说"},  {"ring", "来电响铃"},         {"ai", "BUSY"},
-    {"ring", "忙音"},          {"answer", "通话中"},          {"hangup", "设备空闲"},
-    {"ai", "AI 开始听你说"},  {"ring", "AI 对话被来电打断"}, {"wait", "响铃超时"},
-    {"answer", "没有来电可接"},
+    /* Call waiting: during the AI a call becomes a notice; reject keeps the
+     * AI, answer ends it. */
+    {"ai", "AI 开始听你说"},     {"ring", "来电提醒"},     {"reject", "AI 对话继续"},
+    {"ring", "来电提醒"},        {"answer", "通话中"},     {"ai", "BUSY"},
+    {"ring", "忙音"},            {"hangup", "设备空闲"},
+    /* Into an idle device a call rings, and ends by itself. */
+    {"ring", "来电响铃"},        {"wait", "响铃超时"},     {"answer", "没有来电可接"},
+    {"ai", "AI 开始听你说"},
 };
 
 static void write_line(const char *line)
@@ -83,10 +87,18 @@ static bool touch_place(const char *line, uint16_t *x, uint16_t *y)
     return true;
 }
 
+/* Queues done() behind whatever the job before it queued in turn. */
+static void relay(void *ctx)
+{
+    (void)ctx;
+    if (xiaotai_run(done, NULL) != XIAOTAI_OK) xiaotai_signal_give(&s_done);
+}
+
 static void handled_so_far(void)
 {
-    /* Return once the business task has handled everything queued so far. */
-    if (xiaotai_run(done, NULL) == XIAOTAI_OK) (void)xiaotai_signal_take(&s_done, HANDLED_WAIT_MS);
+    /* Return once the business task has handled everything queued so far,
+     * and the events that handling queued (a call's outcome). */
+    if (xiaotai_run(relay, NULL) == XIAOTAI_OK) (void)xiaotai_signal_take(&s_done, HANDLED_WAIT_MS);
 }
 
 bool xiaotai_desk_console_run(const char *line)
@@ -108,7 +120,7 @@ bool xiaotai_desk_console_run(const char *line)
     if (!strcmp(line, "wait")) {
         xiaotai_delay_ms(XIAOTAI_DESK_CONSOLE_WAIT_MS);
     } else {
-        static const char *const known[] = {"ai", "ring", "answer", "hangup"};
+        static const char *const known[] = {"ai", "ring", "answer", "reject", "hangup"};
         bool found = false;
         for (size_t i = 0; i < sizeof known / sizeof known[0]; ++i) found = found || !strcmp(line, known[i]);
         char intent[24];
