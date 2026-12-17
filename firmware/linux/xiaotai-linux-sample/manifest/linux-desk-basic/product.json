@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "id": "linux-desk-basic",
+  "board": "linux-virtual-v3",
+  "tier": "T1",
+  "applications": ["companion"],
+  "home": "companion",
+  "features": ["ai_talk", "call"],
+  "interaction": {"profile": "touch-full", "layout": "compact", "voice_control": true},
+  "arbitration": {"policy": "phone", "ring_timeout_s": 30},
+  "plugins": []
+}

@@ -66,6 +66,19 @@ jobs:
       - name: Audit common/ symbols on Cortex-M33
         run: python3 tools/probe_m33.py
 
+      # Every portable 3.0 layer on Cortex-M33: the port functions it needs,
+      # grouped, against port/contract.json; any vendor, RTOS or unregistered
+      # symbol fails.
+      - name: Check the port contract (minimum L5 function list)
+        run: |
+          python3 tools/tests/test_check_port_contract.py
+          python3 tools/check_port_contract.py --report
+
+      # The Linux (POSIX) native sample: the same desk script as the Windows
+      # sample and the boards, built with the system compiler on port/host.
+      - name: Run the Linux native sample
+        run: python3 tools/run_linux_sample.py
+
   # The 3.0 Windows native sample: config generated from its manifests, then
   # port/host + port/win32 + common/framework built with zig cc and checked
   # against a fixed script. The generated config must match on Windows too.

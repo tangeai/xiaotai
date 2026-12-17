@@ -210,5 +210,95 @@ class Negatives(unittest.TestCase):
         self.assertEqual(len(gen.run(self.root, self.board, self.product, self.out, check=True)), 1)
 
 
+RTOS_BOARD = dict(copy.deepcopy(HOST_BOARD), id="test-rtos-v3", vendor="Acme", model="Acme dev board",
+                  platform="rtos", target="acme-m33", capabilities=["audio", "buttons", "display", "touch", "wifi"])
+RTOS_PRODUCT = dict(copy.deepcopy(HOST_PRODUCT), id="test-rtos-desk", board="test-rtos-v3")
+
+
+class Platforms(unittest.TestCase):
+    """通用平台：esp-idf（登记表里的板）、linux/win32（主机虚拟板）、rtos（接入期新芯片板）；以及反例。"""
+
+    write = Negatives.write
+    changed = Negatives.changed
+    tearDown = Negatives.tearDown
+
+    def setUp(self):
+        Negatives.setUp(self)
+        self.board = self.root / "manifest/test-rtos-v3/board.json"
+        self.product = self.root / "manifest/test-rtos-desk/product.json"
+        self.write(RTOS_BOARD, RTOS_PRODUCT)
+
+    def rejected(self, board=None, product=None):
+        return Negatives.rejected(self, board or RTOS_BOARD, product or RTOS_PRODUCT)
+
+    def test_positive_generate_then_check(self):
+        self.assertEqual(gen.run(self.root, self.board, self.product, self.out, check=False), [])
+        self.assertEqual(gen.run(self.root, self.board, self.product, self.out, check=True), [])
+        header = (self.out / gen.HEADER_NAME).read_text(encoding="utf-8")
+        cmake = (self.out / gen.CMAKE_NAME).read_text(encoding="utf-8")
+        self.assertIn('#define XIAOTAI_BOARD_PLATFORM         "rtos"', header)
+        self.assertIn('#define XIAOTAI_BOARD_TARGET           "acme-m33"', header)
+        self.assertIn('#define XIAOTAI_BOARD_TITLE            "Acme ACME-M33"', header)
+        # 设备板：hal、身份、事件日志、AT 都编进来；有 wifi 就要联网（需求位含 NETWORK）。
+        for name in ("xiaotai_hal", "xiaotai_identity", "xiaotai_eventlog", "xiaotai_at", "xiaotai_net",
+                     "xiaotai_protocol"):
+            self.assertIn(f"    {name}\n", cmake)
+        self.assertNotIn("xiaotai_hal_hosted", cmake)
+        self.assertNotIn("XIAOTAI_PRODUCT_NEEDS_MASK     0x0000001Du", header)
+
+    def test_linux_host_board_is_a_host(self):
+        board = self.root / "manifest/test-host-v3/board.json"
+        product = self.root / "manifest/test-desk/product.json"
+        self.write_to(board, HOST_BOARD)
+        self.write_to(product, HOST_PRODUCT)
+        files = gen.render(self.root, board, product)
+        self.assertIn(b'"host"', files[gen.HEADER_NAME])
+        self.assertNotIn(b"    xiaotai_hal\n", files[gen.CMAKE_NAME])
+
+    def write_to(self, path, data):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+    def test_registered_chip_must_use_its_platform(self):
+        for target, owner in (("esp32p4", "esp-idf"), ("esp32s31", "esp-idf"), ("bk7258", "beken")):
+            message = self.rejected(board=self.changed(RTOS_BOARD, target=target))
+            self.assertIn(f"已属登记平台 {owner}", message)
+
+    def test_host_target_on_rtos_is_blocked(self):
+        for target in ("linux", "win32"):
+            self.assertIn("platform 写 host", self.rejected(board=self.changed(RTOS_BOARD, target=target)))
+
+    def test_rtos_target_must_be_a_chip_id(self):
+        for target in ("Acme_M33", "acme m33", "", 7):
+            self.assertIn("小写字母", self.rejected(board=self.changed(RTOS_BOARD, target=target)))
+
+    def test_unknown_platform_is_blocked(self):
+        for platform in ("zephyr", "linux", "freertos", None):
+            message = self.rejected(board=self.changed(RTOS_BOARD, platform=platform))
+            self.assertIn("不认识的平台", message)
+            self.assertIn("rtos", message)
+
+    def test_rtos_board_fields_are_checked(self):
+        board = copy.deepcopy(RTOS_BOARD)
+        del board["variants"]
+        self.assertIn("接入期新芯片板缺字段 ['variants']", self.rejected(board=board))
+        self.assertIn("schema_version 2", self.rejected(board=self.changed(RTOS_BOARD, schema_version=1)))
+        self.assertIn("project_dir", self.rejected(board=self.changed(RTOS_BOARD, project_dir="nowhere")))
+        self.assertIn("project_dir", self.rejected(board=self.changed(RTOS_BOARD, project_dir="../outside")))
+
+    def test_capability_without_peripheral_is_blocked(self):
+        board = copy.deepcopy(RTOS_BOARD)
+        del board["peripherals"]["touch"]
+        self.assertIn("capability touch requires peripherals: touch", self.rejected(board=board))
+
+    def test_registry_never_takes_host_or_rtos_boards(self):
+        """boards/ 登记表（2.x 构建与发布工具读它）只认 esp-idf 和 beken：linux、rtos 的板进不去。"""
+        self.assertEqual(set(gen.board_registry.PLATFORM_TARGETS), {"esp-idf", "beken"})
+        for platform in ("host", "rtos", "linux"):
+            self.assertNotIn(platform, gen.board_registry.PLATFORM_TARGETS)
+        self.assertEqual(gen.registered_platform("esp32p4"), "esp-idf")
+        self.assertIsNone(gen.registered_platform("acme-m33"))
+
+
 if __name__ == "__main__":
     unittest.main()
