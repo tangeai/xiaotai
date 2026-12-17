@@ -11,9 +11,11 @@
 
 static atomic_uint s_quiesce_release;
 static atomic_bool s_release_posted, s_show_progress;
+#if XIAOTAI_NET_COMPANION_UPDATE
 static xiaotai_critical_t s_progress_lock;
 static xiaotai_net_prepare_t s_last_notice;
 static bool s_progress_initialized;
+#endif
 static xiaotai_at_verb_t s_verbs[6];
 
 static void release_owner(void *unused)
@@ -184,6 +186,7 @@ static xiaotai_err_t rollback(int argc, const char *const *argv, const xiaotai_r
     return command_stream("ROLLBACK", true, reply);
 }
 
+#if XIAOTAI_NET_COMPANION_UPDATE
 #define UPDATE_URL_MAX 192U
 #define UPDATE_TIMEOUT_MS 10000U
 #define PROGRESS_FENCE_MS 50U
@@ -403,6 +406,7 @@ static void prepare_event(const xiaotai_event_t *event, void *ctx)
         xiaotai_critical_exit(&s_progress_lock);
     }
 }
+#endif /* XIAOTAI_NET_COMPANION_UPDATE */
 
 xiaotai_err_t net_companion_at_register(const xiaotai_network_t *part)
 {
@@ -417,6 +421,7 @@ xiaotai_err_t net_companion_at_register(const xiaotai_network_t *part)
         s_verbs[count++] = (xiaotai_at_verb_t){.word = "SEND", .min_args = 1, .max_args = 1, .run = send, .usage = "<word>"};
         s_verbs[count++] = (xiaotai_at_verb_t){.word = "ROLLBACK", .run = rollback};
     }
+#if XIAOTAI_NET_COMPANION_UPDATE
     if (part->coprocessor_update) {
         s_verbs[count++] = (xiaotai_at_verb_t){.word = "UPDATE", .min_args = 2, .max_args = 2,
             .run = update, .usage = "<url> <sha256-hex>"};
@@ -427,6 +432,7 @@ xiaotai_err_t net_companion_at_register(const xiaotai_network_t *part)
         const xiaotai_err_t err = XIAOTAI_EVENT_SUBSCRIBE_CONST(XIAOTAI_EVENT_NET_PREPARE, prepare_event, NULL);
         if (err != XIAOTAI_OK) return err;
     }
+#endif
     return count ? xiaotai_at_verbs_register("AT+COMPANION", s_verbs, count) : XIAOTAI_OK;
 }
 

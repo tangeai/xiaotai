@@ -59,3 +59,11 @@ CONFIG_CAMERA_OV5647_MIPI_DEFAULT_FMT_RAW10_1280X960_BINNING_45FPS=y
 CONFIG_CAMERA_OV5647_CSI_LINESYNC_ENABLE=y
 CONFIG_ESP_VIDEO_DISABLE_MIPI_CSI_DRIVER_BACKUP_BUFFER=y
 CONFIG_ESP_VIDEO_ENABLE_ISP_PIPELINE_CONTROLLER=y
+# Network engine (net/): the basic build has no provisioning. Neither the
+# setup access point with its page nor the serial path is built, so leaving the
+# network never opens a setup method.
+# CONFIG_XIAOTAI_NET_PROVISION_PORTAL is not set
+# CONFIG_XIAOTAI_NET_PROVISION_SERIAL is not set
+# The ESP-IDF port has no HTTP client yet: no coprocessor update command (the
+# coprocessor part of this board does not update its firmware either).
+# CONFIG_XIAOTAI_NET_COMPANION_UPDATE is not set

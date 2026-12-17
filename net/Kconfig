@@ -112,6 +112,15 @@ menu "XiaoTai network engine"
         bool "Serial provisioning commands"
         default y
 
+    config XIAOTAI_NET_COMPANION_UPDATE
+        bool "Coprocessor update command (needs the port's HTTP client)"
+        default y
+        help
+            Registers AT+COMPANION UPDATE <url> <sha256-hex> where the network
+            part can update its coprocessor; the image is downloaded with the
+            port's HTTP client. Turn it off where the port has no HTTP client
+            or the product does not update its coprocessor.
+
     config XIAOTAI_NET_CONSOLE_FORGET
         bool "Console commands that erase the stored network (development builds)"
         default n
