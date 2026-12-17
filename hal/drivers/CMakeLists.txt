@@ -4,7 +4,8 @@
 # xiaotai_hal_drivers by firmware/esp-idf/xiaotai_components.cmake. The ES8311
 # codec driver comes from Espressif's component registry
 # (espressif/esp_codec_dev), pinned by the firmware project that uses these
-# drivers. Each panel driver is built only when its controller driver from the
+# drivers. The SPI LCD part and the ST7789 driver (esp_lcd's own) are always
+# built; each registry panel driver only when its controller driver from the
 # registry is in the build, that is when the firmware project pins it
 # (espressif/esp_lcd_st7796, espressif/esp_lcd_co5300): a registry version
 # need not exist for every chip.
@@ -12,7 +13,8 @@ if(ESP_PLATFORM)
     set(dir "${CMAKE_CURRENT_LIST_DIR}")
     idf_component_register(
         SRCS "${dir}/esp-idf/i2c_bus.c" "${dir}/esp-idf/audio_es8311.c" "${dir}/esp-idf/button_gpio.c"
-             "${dir}/esp-idf/power_gpio.c" "${dir}/esp-idf/network_wifi.c"
+             "${dir}/esp-idf/power_gpio.c" "${dir}/esp-idf/network_wifi.c" "${dir}/esp-idf/display_spi_lcd.c"
+             "${dir}/esp-idf/display_st7789.c"
         INCLUDE_DIRS "${dir}/include"
         REQUIRES xiaotai_hal xiaotai_port
         PRIV_REQUIRES esp_lcd esp_driver_i2c esp_driver_spi esp_driver_gpio esp_driver_ledc esp_driver_i2s freertos

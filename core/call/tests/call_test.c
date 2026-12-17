@@ -535,6 +535,17 @@ static void video_out(void *ctx, const xiaotai_call_video_t *frame)
 
 static void send_video(void) { s_result = xiaotai_call_send_video(&s_video); }
 
+/* The peer sends a broken MJPEG frame (no EOI): straight into the session, as
+ * the loopback's peer would. */
+static void peer_broken_jpeg(void)
+{
+    static const uint8_t cut[] = {0xff, 0xd8, 0xff, 0xe0, 0, 0x10};
+    const xiaotai_rtc_frame_t frame = {.media = XIAOTAI_RTC_MEDIA_VIDEO, .stream = 1, .key = true,
+                                       .codec = XIAOTAI_RTC_VIDEO_MJPEG};
+    s_loop.up->on_frame(s_loop.up->ctx, s_loop.live, &frame, cut, sizeof cut);
+    s_result = XIAOTAI_OK;
+}
+
 static xiaotai_err_t video(xiaotai_rtc_video_codec_t codec, bool key, const uint8_t *data, size_t size)
 {
     s_video = (xiaotai_call_video_t){.codec = codec, .key = key, .timestamp_ms = 40U * s_videos, .data = data,
@@ -562,6 +573,14 @@ static void video_end_to_end(void)
     CHECK(video(XIAOTAI_RTC_VIDEO_MJPEG, true, JPEG, sizeof JPEG) == XIAOTAI_OK);
     CHECK(s_videos == 3 && s_last_video.codec == XIAOTAI_RTC_VIDEO_MJPEG && !memcmp(s_seen_video, JPEG, sizeof JPEG));
 
+    /* Broken MJPEG frames are refused, not carried: cut at either end, or
+     * another codec's bytes; one arriving from the peer never reaches video_out. */
+    CHECK(video(XIAOTAI_RTC_VIDEO_MJPEG, true, JPEG + 2, sizeof JPEG - 2) == XIAOTAI_ERR_INVALID_ARG);
+    CHECK(video(XIAOTAI_RTC_VIDEO_MJPEG, true, JPEG, sizeof JPEG - 2) == XIAOTAI_ERR_INVALID_ARG);
+    CHECK(video(XIAOTAI_RTC_VIDEO_MJPEG, true, KEY_AU, sizeof KEY_AU) == XIAOTAI_ERR_INVALID_ARG);
+    CHECK(video(XIAOTAI_RTC_VIDEO_MJPEG, true, JPEG, 3) == XIAOTAI_ERR_INVALID_ARG);
+    on_owner(peer_broken_jpeg);
+    CHECK(s_videos == 3);
     /* Refused without sending: no codec, empty, too big. */
     CHECK(video(XIAOTAI_RTC_VIDEO_NONE, true, KEY_AU, sizeof KEY_AU) == XIAOTAI_ERR_NOT_SUPPORTED);
     CHECK(video((xiaotai_rtc_video_codec_t)9, true, KEY_AU, sizeof KEY_AU) == XIAOTAI_ERR_NOT_SUPPORTED);
@@ -588,12 +607,14 @@ static void video_end_to_end(void)
     CHECK(st.video_bytes_sent == before.video_bytes_sent + 2U * sizeof KEY_AU + sizeof DELTA_AU + sizeof JPEG);
     CHECK(st.video_bytes_received == st.video_bytes_sent - before.video_bytes_sent + before.video_bytes_received);
     CHECK(st.frames_sent == before.frames_sent && st.frames_dropped == before.frames_dropped);
+    CHECK(st.video_rejected == before.video_rejected + 5U); /* 4 out, 1 in */
     wait_records(s_seen + 3);
     expect(XIAOTAI_EVENT_CALL_RINGING, v, "peer-a");
     expect(XIAOTAI_EVENT_CALL_CONNECTED, v, "peer-a");
     expect(XIAOTAI_EVENT_CALL_ENDED, v, "local");
     expect_quiet();
-    printf("core_call: video over the loopback: %u frames back (H.264 key, delta, MJPEG, key), 2 waited for a key\n",
+    printf("core_call: video over the loopback: %u frames back (H.264 key, delta, MJPEG, key), 2 waited for a key, "
+           "5 broken MJPEG refused (4 out, 1 in)\n",
            s_videos);
 }
 

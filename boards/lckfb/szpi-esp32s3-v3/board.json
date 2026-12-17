@@ -1,0 +1,22 @@
+{
+  "schema_version": 2,
+  "id": "lckfb-szpi-esp32s3-v3",
+  "vendor": "LCKFB",
+  "model": "立创·实战派 ESP32-S3",
+  "revision": "1.0.1",
+  "platform": "esp-idf",
+  "target": "esp32s3",
+  "sdk": {"name": "ESP-IDF", "version": "6.1"},
+  "project_dir": "firmware/esp-idf/esp32s3/szpi-s3-xiaotai",
+  "capabilities": ["buttons", "display", "touch", "wifi"],
+  "resources": {"flash_bytes": 16777216, "psram_bytes": 8388608},
+  "tier": "T2",
+  "status": "bring-up",
+  "peripherals": {
+    "display": {"presence": "required", "kind": "color-lcd", "part": "ST7789", "width": 320, "height": 240, "color_bits": 16},
+    "touch": {"presence": "required", "part": "FT5x06"},
+    "buttons": {"presence": "required", "count": 1}
+  },
+  "variants": [{"name": "default", "default": true}],
+  "migration": {"stage": "platform-project"}
+}

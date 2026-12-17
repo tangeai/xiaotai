@@ -8,7 +8,9 @@
  * XIAOTAI_DESK_PEER), desk.answer, desk.reject, desk.hangup, desk.contacts
  * (says what the contacts book holds, xiaotai_desk_contacts), desk.media (sends
  * XIAOTAI_DESK_MEDIA_FRAMES frames of a 500 Hz tone through the talking call
- * and says how many came back over PCMA 8 kHz and their RMS). The call is the
+ * and says how many came back over PCMA 8 kHz and their RMS), desk.video
+ * (sends one small MJPEG frame through the talking call and three broken ones,
+ * which the call must refuse, and says what came back). The call is the
  * call module's (core/call, xiaotai/call.h; module "call"), the AI chat the
  * ai_chat module's (core/ai_chat, xiaotai/ai_chat.h; module "ai_chat"); the
  * desk depends on both. A call rings into an idle device, waits as a notice

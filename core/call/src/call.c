@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "xiaotai/media.h"
+#include "xiaotai/mjpeg.h"
 #include "xiaotai/rtc_session.h"
 
 #define DEFAULT_RING_MS 45000U
@@ -271,6 +272,11 @@ static void on_rtc(void *ctx, const xiaotai_rtc_session_event_t *event)
                 ++s.status.video_dropped;
                 break;
             }
+            if (event->frame->codec == XIAOTAI_RTC_VIDEO_MJPEG &&
+                xiaotai_mjpeg_check(event->data, event->size) != XIAOTAI_MJPEG_OK) {
+                ++s.status.video_rejected;
+                break;
+            }
             const xiaotai_call_video_t video = {
                 .codec = (xiaotai_rtc_video_codec_t)event->frame->codec, .key = event->frame->key,
                 .timestamp_ms = event->frame->timestamp_ms, .data = event->data, .size = event->size};
@@ -522,6 +528,10 @@ xiaotai_err_t xiaotai_call_send_video(const xiaotai_call_video_t *video)
         !(caps->video_codecs & XIAOTAI_RTC_VIDEO_BIT(video->codec)))
         return XIAOTAI_ERR_NOT_SUPPORTED;
     if (!video->size || video->size > XIAOTAI_CALL_VIDEO_MAX) return XIAOTAI_ERR_INVALID_SIZE;
+    if (video->codec == XIAOTAI_RTC_VIDEO_MJPEG && xiaotai_mjpeg_check(video->data, video->size) != XIAOTAI_MJPEG_OK) {
+        ++s.status.video_rejected;
+        return XIAOTAI_ERR_INVALID_ARG;
+    }
     if (s.video_key_due && !video->key) {
         ++s.status.video_waiting_key;
         return XIAOTAI_ERR_INVALID_STATE;

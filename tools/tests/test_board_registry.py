@@ -22,7 +22,8 @@ class BoardRegistryTest(unittest.TestCase):
             "CONFIG_STARTER_AQUARIUM_LUA_ONLY=y",
         }
         for board in load_boards(root):
-            if board.data["target"] != "esp32s3":
+            # 2.x S3 projects only; the 3.0 board tables (schema 2) carry no starter settings or board_config.h.
+            if board.data["target"] != "esp32s3" or board.data["schema_version"] != 1:
                 continue
             with self.subTest(board=board.id):
                 defaults = set((board.project_path(root) / "sdkconfig.defaults").read_text(encoding="utf-8").splitlines())
@@ -50,7 +51,8 @@ class BoardRegistryTest(unittest.TestCase):
     def test_stock_s3_spec_matches_board_driver_configuration(self):
         root = Path(__file__).resolve().parents[2]
         for board in load_boards(root):
-            if board.data["target"] != "esp32s3":
+            # 2.x S3 projects only; the 3.0 board tables (schema 2) carry no starter settings or board_config.h.
+            if board.data["target"] != "esp32s3" or board.data["schema_version"] != 1:
                 continue
             with self.subTest(board=board.id):
                 variant, = board.data["variants"]

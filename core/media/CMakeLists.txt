@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: MIT
 # Media (L2, include/xiaotai/media.h): G.711 A-law, the 2:1 converters and the
-# bridge between 16 kHz board PCM and 8 kHz PCMA network frames. Plain C11 on
+# bridge between 16 kHz board PCM and 8 kHz PCMA network frames; the MJPEG
+# video frame check (include/xiaotai/mjpeg.h). Plain C11 on
 # the port's error codes; no RTOS, vendor or RTC header.
-set(media_sources src/g711.c src/resample.c src/bridge.c)
+set(media_sources src/g711.c src/resample.c src/bridge.c src/mjpeg.c)
 if(ESP_PLATFORM)
     list(TRANSFORM media_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/")
     idf_component_register(SRCS ${media_sources} INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/include"

@@ -341,6 +341,42 @@ static void media(const xiaotai_args_t *args, void *ctx)
     say(text);
 }
 
+/* A whole JPEG (SOI, an APP0 header, EOI), the smallest a camera hands on,
+ * and three broken ones: cut at the front, cut at the end, too short. */
+static const uint8_t k_jpeg[] = {0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0x01,
+                                 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xFF, 0xD9};
+
+/* Sends the JPEG through the talking call as MJPEG video, then the broken
+ * frames, and says what came back: the loopback returns the frame at once,
+ * the call refuses the broken ones (xiaotai/mjpeg.h). */
+static void video(const xiaotai_args_t *args, void *ctx)
+{
+    (void)args;
+    (void)ctx;
+    const xiaotai_desk_heard_t before = s_heard;
+    xiaotai_call_video_t frame = {.codec = XIAOTAI_RTC_VIDEO_MJPEG, .key = true, .data = k_jpeg, .size = sizeof k_jpeg};
+    const xiaotai_err_t err = xiaotai_call_send_video(&frame);
+    if (err == XIAOTAI_ERR_INVALID_STATE) {
+        say("没有通话在讲，视频不通");
+        return;
+    }
+    const struct {
+        size_t at, size;
+    } broken[] = {{2, sizeof k_jpeg - 2U}, {0, sizeof k_jpeg - 2U}, {0, 3}};
+    unsigned refused = 0;
+    for (size_t i = 0; i < sizeof broken / sizeof broken[0]; ++i) {
+        frame.data = k_jpeg + broken[i].at;
+        frame.size = broken[i].size;
+        refused += xiaotai_call_send_video(&frame) == XIAOTAI_ERR_INVALID_ARG;
+    }
+    char text[128];
+    snprintf(text, sizeof text, "视频回环 MJPEG：发 %u 收 %u/1 帧（%u 字节），坏帧拒 %u/%u", err == XIAOTAI_OK ? 1U : 0U,
+             (unsigned)(s_heard.video_frames - before.video_frames),
+             (unsigned)(s_heard.video_bytes - before.video_bytes), refused,
+             (unsigned)(sizeof broken / sizeof broken[0]));
+    say(text);
+}
+
 /* ------------------------------------------------------------ protocol frames */
 
 xiaotai_err_t xiaotai_desk_frame(const char *text, size_t length)
@@ -557,6 +593,7 @@ static xiaotai_err_t desk_init(void)
     if ((err = xiaotai_intent_handle("desk.reject", reject, NULL)) != XIAOTAI_OK) return err;
     if ((err = xiaotai_intent_handle("desk.hangup", hangup, NULL)) != XIAOTAI_OK) return err;
     if ((err = xiaotai_intent_handle("desk.contacts", contacts, NULL)) != XIAOTAI_OK) return err;
+    if ((err = xiaotai_intent_handle("desk.video", video, NULL)) != XIAOTAI_OK) return err;
     return xiaotai_intent_handle("desk.media", media, NULL);
 }
 

@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "xiaotai/media.h"
+#include "xiaotai/mjpeg.h"
 
 #define CHECK(condition)                                                                  \
     do {                                                                                  \
@@ -171,11 +172,32 @@ static void bridge(void)
     CHECK(xiaotai_media_bridge_close(&b) && b.stats.closes == 2 && b.stats.frames_up == 2U * FRAMES);
 }
 
+/* MJPEG frames: a whole JPEG passes; empty, cut or run-together ones do not. */
+static void mjpeg(void)
+{
+    static const uint8_t jpeg[] = {0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0xFF, 0xD9};
+    CHECK(xiaotai_mjpeg_check(jpeg, sizeof jpeg) == XIAOTAI_MJPEG_OK);
+    static const uint8_t smallest[] = {0xFF, 0xD8, 0xFF, 0xD9};
+    CHECK(xiaotai_mjpeg_check(smallest, sizeof smallest) == XIAOTAI_MJPEG_OK);
+    CHECK(xiaotai_mjpeg_check(NULL, 8) == XIAOTAI_MJPEG_EMPTY);
+    CHECK(xiaotai_mjpeg_check(jpeg, 0) == XIAOTAI_MJPEG_EMPTY);
+    CHECK(xiaotai_mjpeg_check(jpeg, 3) == XIAOTAI_MJPEG_EMPTY);
+    CHECK(xiaotai_mjpeg_check(jpeg + 2, sizeof jpeg - 2) == XIAOTAI_MJPEG_NO_SOI);  /* cut at the front */
+    CHECK(xiaotai_mjpeg_check(jpeg, sizeof jpeg - 2) == XIAOTAI_MJPEG_NO_EOI);      /* cut at the end */
+    static const uint8_t h264[] = {0, 0, 0, 1, 0x67, 0x42, 0xFF, 0xD9};
+    CHECK(xiaotai_mjpeg_check(h264, sizeof h264) == XIAOTAI_MJPEG_NO_SOI);          /* another codec */
+    static const uint8_t trailing[] = {0xFF, 0xD8, 0xFF, 0xD9, 0x00};
+    CHECK(xiaotai_mjpeg_check(trailing, sizeof trailing) == XIAOTAI_MJPEG_NO_EOI);  /* run into the next */
+    CHECK(!strcmp(xiaotai_mjpeg_fault_name(XIAOTAI_MJPEG_NO_SOI), "no SOI"));
+    CHECK(!strcmp(xiaotai_mjpeg_fault_name((xiaotai_mjpeg_fault_t)9), "?"));
+}
+
 int main(void)
 {
     alaw();
     converters();
     bridge();
+    mjpeg();
     printf("core_media: all checks passed\n");
     return 0;
 }
