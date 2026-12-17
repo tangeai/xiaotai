@@ -20,7 +20,7 @@
 | `include/xiaotai/board_ops.h` | 板子写的唯一东西：纯 C 函数表 `xiaotai_board_ops_t`，由板包定义 `xiaotai_board_selected()`。 |
 | `src/hal.c` | 纯 C11 查询层：一次性启动并记住结果、启动成功前所有查询返回 NULL、按角色查找、输出认领、按 `needs.json` 规则推导能力。 |
 | `needs.json` | 能力位的唯一来源（`xiaotai/needs.h` 与构建都按它）。 |
-| `drivers/` | 可复用器件驱动（ESP-IDF 组件 `xiaotai_hal_drivers`）：共享 I2C 总线 `xiaotai/drivers/i2c_bus.h`；ST7796 SPI 屏 + FT5x06 系触摸 + PWM 背光 `xiaotai/drivers/display_st7796.h`；ES8311 编解码器 + I2S 全双工（麦克风 + 回采、扬声器 + 功放使能）`xiaotai/drivers/audio_es8311.h`；GPIO 按键（去抖、按下/松开事件）`xiaotai/drivers/button_gpio.h`，实现在 `esp-idf/`。`drivers/hosted/` 是单独的组件 `xiaotai_hal_hosted`：经 ESP-Hosted 连的 Wi-Fi 协处理器的网络零件 `xiaotai/drivers/coprocessor_hosted.h`（链路建立和协处理器身份），只有带这种协处理器的板才引入 ESP-Hosted。`drivers/camera/` 是组件 `xiaotai_hal_camera`：MIPI CSI 摄像头零件 `xiaotai/drivers/camera_csi.h`（经 `esp_video`），只有带这种摄像头的板才引入。头文件只有纯 C 配置，原厂类型不出驱动。 |
+| `drivers/` | 可复用器件驱动（ESP-IDF 组件 `xiaotai_hal_drivers`）：共享 I2C 总线 `xiaotai/drivers/i2c_bus.h`；ST7796 SPI 屏 + FT5x06 系触摸 + PWM 背光 `xiaotai/drivers/display_st7796.h`；ES8311 编解码器 + I2S 全双工（麦克风 + 回采、扬声器 + 功放使能）`xiaotai/drivers/audio_es8311.h`；GPIO 按键（去抖、按下/松开事件）`xiaotai/drivers/button_gpio.h`，实现在 `esp-idf/`。`drivers/hosted/` 是单独的组件 `xiaotai_hal_hosted`：经 ESP-Hosted 连的 Wi-Fi 协处理器的网络零件 `xiaotai/drivers/coprocessor_hosted.h`（链路建立和协处理器身份），只有带这种协处理器的板才引入 ESP-Hosted。`drivers/camera/` 是组件 `xiaotai_hal_camera`：MIPI CSI 摄像头零件 `xiaotai/drivers/camera_csi.h`（经 `esp_video`），以及芯片的硬件 H.264 编码器 `xiaotai/drivers/h264_encoder.h`（ESP32-P4 经 `esp_h264`，直接吃摄像头给的 YUV420 成对行帧，每帧出一个 Annex-B 访问单元，关键帧带 SPS、PPS、IDR；`xiaotai_h264_scan()` 是纯 C 的 NAL 计数；其他芯片报不支持），只有带这种摄像头的板才引入。头文件只有纯 C 配置，原厂类型不出驱动。 |
 | `tests/` | 用桩板测启动成功与失败两种情况。 |
 
 AT 指令组件暂不迁：它要读板子身份与诊断（`xiaotai/hal.h`），放进 `common/` 会违反“公共能力只依赖移植层”，需要先定一个由上层注册的板信息回调。

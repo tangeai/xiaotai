@@ -27,6 +27,7 @@ set(XIAOTAI_COMPONENTS
     xiaotai_media
     xiaotai_call
     xiaotai_ai_chat
+    xiaotai_intercom
     xiaotai_protocol
     xiaotai_contacts
     xiaotai_api

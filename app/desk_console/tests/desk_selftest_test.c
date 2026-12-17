@@ -14,6 +14,7 @@
 #include "xiaotai/bridge.h"
 #include "xiaotai/call.h"
 #include "xiaotai/desk.h"
+#include "xiaotai/intercom.h"
 #include "xiaotai/desk_console.h"
 #include "xiaotai/desk_status.h"
 #include "xiaotai/media.h"
@@ -81,9 +82,9 @@ static void network(const char *name, int32_t generation)
 
 int main(void)
 {
-    const xiaotai_module_t *modules[] = {xiaotai_call_module(), xiaotai_ai_chat_module(),
+    const xiaotai_module_t *modules[] = {xiaotai_call_module(), xiaotai_ai_chat_module(), xiaotai_intercom_module(),
                                          xiaotai_desk_module(xiaotai_desk_console_say, NULL), xiaotai_bridge_module()};
-    const xiaotai_framework_config_t config = {.modules = modules, .module_count = 4};
+    const xiaotai_framework_config_t config = {.modules = modules, .module_count = 5};
     const xiaotai_bridge_config_t bridge = {.send = xiaotai_desk_console_publish, .version = "3.0.0-rc.2",
                                             .chip = "host", .board = "desk-test", .hw_rev = "v3", .family = "xiaotai"};
     assert(xiaotai_bridge_configure(&bridge) == XIAOTAI_OK);
@@ -119,6 +120,9 @@ int main(void)
     assert(xiaotai_bridge_profile(profile, sizeof profile, NULL) == XIAOTAI_OK);
     assert(strstr(profile, "\"firmware_version\":\"3.0.0\",\"build_number\":2"));
 
+    /* The intercom script, from where the signalling one left the desk. */
+    assert(xiaotai_desk_console_room_selftest() == XIAOTAI_DESK_CONSOLE_ROOM_STEPS);
+
     /* Up, the same address again (said once), down, down again (said once), a new address. */
     const unsigned before = s_lines;
     network("net.down", 0);
@@ -148,9 +152,10 @@ int main(void)
     assert(!strncmp(at("AT+VERSION"), version, sizeof version - 1));
     const char *status = at("AT+STATUS");
     assert(!strncmp(status, "+STATUS: net=up net_gen=2 ", 26));
-    assert(strstr(status, "|+STATUS-CALL: state=idle gen=5|"));
+    assert(strstr(status, "|+STATUS-CALL: state=idle gen=7|"));
     assert(strstr(status, "|+STATUS-AI: state="));
-    assert(strstr(status, "|+STATUS-CONTACTS: count=4 device=2 wechat=2|OK|"));
+    assert(strstr(status, "|+STATUS-CONTACTS: count=4 device=2 wechat=2|"));
+    assert(strstr(status, "|+STATUS-INTERCOM: state=idle members=0 talker=0 paused_by_call=0 rooms=1|OK|"));
     assert(!strcmp(at("at+hal"), "+HAL: needs=0x00000003 present=0x00000001 missing=0x00000002|"
                                  "+HAL-READY: count=2 parts=display,key|+HAL-FAILED: count=1 parts=camera|OK|"));
     const char *mem = at("AT+MEM");

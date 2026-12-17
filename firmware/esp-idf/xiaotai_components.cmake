@@ -30,6 +30,7 @@ set(XIAOTAI_COMPONENT_LAYERS
     xiaotai_media=core/media
     xiaotai_call=core/call
     xiaotai_ai_chat=core/ai_chat
+    xiaotai_intercom=core/intercom
     xiaotai_protocol=core/protocol
     xiaotai_contacts=core/contacts
     xiaotai_cloud=core/cloud

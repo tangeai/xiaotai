@@ -35,6 +35,7 @@ SAMPLE = ROOT / "firmware" / "win32" / "xiaotai-win32-sample"
 DESK = ROOT / "core" / "desk"
 CALL = ROOT / "core" / "call"
 AI_CHAT = ROOT / "core" / "ai_chat"
+INTERCOM = ROOT / "core" / "intercom"
 MEDIA = ROOT / "core" / "media"
 PROTOCOL = ROOT / "core" / "protocol"
 CONTACTS = ROOT / "core" / "contacts"
@@ -54,7 +55,7 @@ PORT_HOST = ["os", "mem", "sys", "diag", "kv_memory", "clock", "digest", "scratc
 PORT_COMMON = ["clock_gate", "clock_ntp", "kv_worker", "log_gate", "log_store"]
 INCLUDES = [PORT / "include", PORT / "host" / "include", PORT / "common", PORT / "win32" / "include",
             ROOT / "common" / "json" / "include", FRAMEWORK / "include", FRAMEWORK / "internal",
-            RTC / "include", MEDIA / "include", CALL / "include", AI_CHAT / "include", PROTOCOL / "include",
+            RTC / "include", MEDIA / "include", CALL / "include", AI_CHAT / "include", INTERCOM / "include", PROTOCOL / "include",
             CONTACTS / "include", API / "include", CLOUD / "include", DESK / "include", BRIDGE / "include", CONSOLE / "include", AT_INCLUDE,
             SAMPLE / "generated"]
 MANIFEST = SAMPLE / "manifest"
@@ -119,10 +120,29 @@ STEPS += [
     ("bridge", "拒 1 发 7（档案 1） 失败 0"),
     ("status", "SAYS NICE TO MEET YOU."),
     # 只读现场诊断（common/at 的 at_diag）：版本与构建号、状态、内存分阶段最低值、硬件掩码，不认识的命令安全报错
+    # 多人对讲房间（core/intercom）：与 AI、通话共用一份音频租约；按住说话与抢麦；房间里来电转提醒，拒接留在房间，
+    # 接听让出麦克风，挂断后回到房间
+    ("room join family", "进不了对讲（AI 对话占着麦克风）"),
+    ("ai stop", "AI 对话已结束"),
+    ("room join family", "对讲：在房间 family 里听（成员 0）"),
+    ("room member bob on", "对讲：bob 进入房间（成员 1）"),
+    ("ptt", "对讲：你在说话"),
+    ("room talk bob on", "抢麦冲突，话筒还在你手里"),
+    ("unptt", "对讲：在房间 family 里听（成员 1）"),
+    ("room talk bob on", "对讲：bob 正在说话"),
+    ("ptt", "bob 正在说话，抢麦失败"),
+    ("ring", "对讲中有来电，已转为来电提醒（对讲继续）"),
+    ("reject", "已拒接来电，对讲继续"),
+    ("ring", "已转为来电提醒"),
+    ("answer", "对讲被来电打断，已让出麦克风"),
+    ("hangup", "通话结束，回到对讲：bob 正在说话"),
+    ("status", "ROOM RX BOB  MEMBERS 1"),
+    ("room leave", "对讲：已离开房间（left）"),
     # 业务 HTTP API 回环（core/cloud → net/api）：绑定码、授权、登录、档案、联系人进簿，8 种故障各打联系人与登录
     ("api", "故障 16/16 安全拒绝，请求 "),
     ("AT+VERSION", f"+VERSION: version={_VERSION} build={_BUILD} board="),
     ("AT+STATUS", "+STATUS-CONTACTS: count=4 device=2 wechat=2"),
+    ("AT+STATUS", "+STATUS-INTERCOM: state=idle members=0 talker=0 paused_by_call=0 rooms=1"),
     ("AT+MEM", "+MEM-LOW: stages=1 lowest="),
     ("AT+HAL", "missing=0x00000000"),
     ("AT+WIFI", "ERROR: NOT_FOUND COMMAND"),
@@ -135,6 +155,7 @@ def sources() -> list[Path]:
     files += sorted((FRAMEWORK / "src").glob("*.c")) + sorted((JSON / "src").glob("*.c"))
     files += sorted((RTC / "src").glob("*.c")) + sorted((MEDIA / "src").glob("*.c"))
     files += sorted((CALL / "src").glob("*.c")) + sorted((AI_CHAT / "src").glob("*.c"))
+    files += sorted((INTERCOM / "src").glob("*.c"))
     files += sorted((PROTOCOL / "src").glob("*.c")) + sorted((CONTACTS / "src").glob("*.c"))
     files += API_SOURCES + sorted((CLOUD / "src").glob("*.c"))
     files += sorted((DESK / "src").glob("*.c")) + sorted((BRIDGE / "src").glob("*.c"))

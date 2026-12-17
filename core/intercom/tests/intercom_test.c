@@ -1,0 +1,321 @@
+// SPDX-License-Identifier: MIT
+/* Intercom room on the real framework with the call module (loopback RTC
+ * backend) and the AI chat: join and leave, members, push to talk and the
+ * floor (another member talking refuses the press, collisions are counted),
+ * the single audio lease (the AI cannot start in a room, a room cannot start
+ * during an AI chat), the incoming call (Q4): while in the room it becomes a
+ * notice, rejecting it keeps the room, accepting it suspends the room and
+ * gives up the floor, and the room listens again once the call ended, showing
+ * who talks by then. Every room ends with exactly one end event; no event is
+ * lost. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "xiaotai/ai_chat.h"
+#include "xiaotai/call.h"
+#include "xiaotai/framework.h"
+#include "xiaotai/intercom.h"
+#include "xiaotai/port/os.h"
+#include "xiaotai/rtc_loopback.h"
+
+#define CHECK(condition)                                                                  \
+    do {                                                                                  \
+        if (!(condition)) {                                                               \
+            fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #condition); \
+            exit(1);                                                                      \
+        }                                                                                 \
+    } while (0)
+
+typedef struct {
+    char name[24];
+    int32_t value;
+    char text[XIAOTAI_ARG_TEXT_MAX];
+} record_t;
+
+static record_t s_records[128];
+static size_t s_count, s_seen;
+static xiaotai_signal_t s_sync;
+static xiaotai_rtc_loopback_t s_loop;
+
+static void on_event(const xiaotai_event_t *event, void *ctx)
+{
+    (void)ctx;
+    if (s_count >= sizeof s_records / sizeof s_records[0]) return;
+    record_t *r = &s_records[s_count++];
+    snprintf(r->name, sizeof r->name, "%s", event->name);
+    r->value = event->args.value;
+    snprintf(r->text, sizeof r->text, "%s", event->args.text);
+}
+
+static xiaotai_err_t recorder_init(void)
+{
+    static const char *const names[] = {XIAOTAI_INTERCOM_EVENT_STATE, XIAOTAI_INTERCOM_EVENT_ENDED,
+                                        XIAOTAI_EVENT_CALL_RINGING, XIAOTAI_EVENT_CALL_WAITING,
+                                        XIAOTAI_EVENT_CALL_ENDED};
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; ++i) {
+        const xiaotai_err_t err = xiaotai_event_subscribe(names[i], on_event, NULL);
+        if (err != XIAOTAI_OK) return err;
+    }
+    return XIAOTAI_OK;
+}
+
+static void framework_restart(void) {}
+static const xiaotai_module_t RECORDER = {.name = "recorder", .init = recorder_init};
+static const xiaotai_module_t *s_modules[4];
+static xiaotai_framework_config_t s_framework = {
+    .modules = s_modules, .module_count = 4, .restart = framework_restart, .reserve_owner_terminal = true};
+
+/* ------------------------------------------------------- owner-task jobs */
+
+typedef void (*job_fn)(void);
+static job_fn s_job;
+
+static void job_runner(void *ctx)
+{
+    (void)ctx;
+    if (s_job) s_job();
+    xiaotai_signal_give(&s_sync);
+}
+
+/* Runs fn on the owner task, then lets the events it queued (and those their
+ * handlers queued) be dispatched. */
+static void on_owner(job_fn fn)
+{
+    s_job = fn;
+    CHECK(xiaotai_run(job_runner, NULL) == XIAOTAI_OK && xiaotai_signal_take(&s_sync, 3000));
+    s_job = NULL;
+    for (int i = 0; i < 3; ++i)
+        CHECK(xiaotai_run(job_runner, NULL) == XIAOTAI_OK && xiaotai_signal_take(&s_sync, 3000));
+}
+
+static xiaotai_err_t s_result;
+static uint32_t s_session;
+static xiaotai_intercom_status_t s_room;
+static xiaotai_call_status_t s_call;
+static const char *s_current_name;
+static const char *s_arg;
+static bool s_flag;
+
+static void read_status(void)
+{
+    xiaotai_intercom_status(&s_room);
+    xiaotai_call_status(&s_call);
+    s_current_name = NULL;
+    (void)xiaotai_activity_current(&s_current_name);
+}
+static void do_join(void) { s_result = xiaotai_intercom_join(s_arg); }
+static void do_leave(void) { s_result = xiaotai_intercom_leave(); }
+static void do_closed(void) { s_result = xiaotai_intercom_closed(); }
+static void do_press(void) { s_result = xiaotai_intercom_press(); }
+static void do_release(void) { s_result = xiaotai_intercom_release(); }
+static void do_member(void) { s_result = xiaotai_intercom_member(s_arg, s_flag); }
+static void do_talk(void) { s_result = xiaotai_intercom_remote_talk(s_arg, s_flag); }
+static void do_ai(void) { s_result = xiaotai_ai_chat_listen(); }
+static void do_ai_stop(void) { xiaotai_ai_chat_stop(); }
+static void do_announce(void) { s_result = xiaotai_call_announce("caller", NULL, &s_session); }
+static void do_accept(void) { s_result = xiaotai_call_accept(s_session); }
+static void do_reject(void) { s_result = xiaotai_call_reject(s_session); }
+static void do_hangup(void) { s_result = xiaotai_call_hangup(s_session); }
+
+static xiaotai_err_t run(job_fn fn)
+{
+    s_result = XIAOTAI_FAIL;
+    on_owner(fn);
+    return s_result;
+}
+static xiaotai_err_t run_arg(job_fn fn, const char *arg, bool flag)
+{
+    s_arg = arg;
+    s_flag = flag;
+    return run(fn);
+}
+
+static const xiaotai_intercom_status_t *room(void)
+{
+    on_owner(read_status);
+    return &s_room;
+}
+
+static int32_t packed(xiaotai_intercom_state_t state, unsigned members, bool by_call)
+{
+    return (int32_t)state | (int32_t)members << 8 | (by_call ? 1 << 16 : 0);
+}
+
+/* The next record is name with value (when value >= 0) and text (when not NULL). */
+static void expect(const char *name, int32_t value, const char *text)
+{
+    CHECK(s_seen < s_count);
+    const record_t *r = &s_records[s_seen++];
+    if (strcmp(r->name, name) || (value >= 0 && r->value != value) || (text && strcmp(r->text, text))) {
+        fprintf(stderr, "record %zu: %s 0x%x \"%s\", expected %s 0x%x \"%s\"\n", s_seen - 1, r->name,
+                (unsigned)r->value, r->text, name, (unsigned)value, text ? text : "*");
+        exit(1);
+    }
+}
+static void expect_quiet(void)
+{
+    if (s_seen != s_count) {
+        fprintf(stderr, "unexpected record %s 0x%x \"%s\"\n", s_records[s_seen].name, (unsigned)s_records[s_seen].value,
+                s_records[s_seen].text);
+        exit(1);
+    }
+}
+
+static void join_members_floor(void)
+{
+    CHECK(room()->state == XIAOTAI_INTERCOM_IDLE && !s_room.holds_audio);
+    CHECK(run(do_press) == XIAOTAI_ERR_INVALID_STATE && run(do_leave) == XIAOTAI_ERR_INVALID_STATE);
+    CHECK(run_arg(do_member, "bob", true) == XIAOTAI_ERR_INVALID_STATE);
+    CHECK(run_arg(do_join, "", false) == XIAOTAI_ERR_INVALID_ARG);
+    CHECK(run_arg(do_join, "a-room-name-that-is-far-too-long-for-it", false) == XIAOTAI_ERR_INVALID_ARG);
+    CHECK(run_arg(do_join, "bad\nname", false) == XIAOTAI_ERR_INVALID_ARG);
+    expect_quiet();
+
+    CHECK(run_arg(do_join, "family", false) == XIAOTAI_OK);
+    expect(XIAOTAI_INTERCOM_EVENT_STATE, packed(XIAOTAI_INTERCOM_LISTENING, 0, false), "");
+    CHECK(room()->holds_audio && !strcmp(s_room.room, "family") && s_room.joins == 1);
+    CHECK(s_current_name && !strcmp(s_current_name, "room"));
+    CHECK(run_arg(do_join, "other", false) == XIAOTAI_ERR_INVALID_STATE);
+    /* One audio lease: the AI cannot start while the room holds it. */
+    CHECK(run(do_ai) == XIAOTAI_ERR_BUSY);
+
+    CHECK(run_arg(do_member, "bob", true) == XIAOTAI_OK);
+    expect(XIAOTAI_INTERCOM_EVENT_STATE, packed(XIAOTAI_INTERCOM_LISTENING, 1, false), "");
+    CHECK(run_arg(do_member, "bob", true) == XIAOTAI_OK); /* twice: nothing */
+    CHECK(run_arg(do_member, "carol", true) == XIAOTAI_OK);
+    expect(XIAOTAI_INTERCOM_EVENT_STATE, packed(XIAOTAI_INTERCOM_LISTENING, 2, false), "");
+    CHECK(run_arg(do_member, "nobody", false) == XIAOTAI_OK);
+    CHECK(run_arg(do_member, "", true) == XIAOTAI_ERR_INVALID_ARG);
+    CHECK(run_arg(do_talk, "stranger", true) == XIAOTAI_ERR_NOT_FOUND);
+    expect_quiet();
+
+    /* Push to talk; a member who starts meanwhile collides. */
+    CHECK(run(do_press) == XIAOTAI_OK);
+    expect(XIAOTAI_INTERCOM_EVENT_STATE, packed(XIAOTAI_INTERCOM_TALKING, 2, false), "");
+    CHECK(run(do_press) == XIAOTAI_OK);
+    CHECK(run_arg(do_talk, "bob", true) == XIAOTAI_OK && room()->collisions == 1 && s_room.talker[0] == '\0');
+    CHECK(run(do_release) == XIAOTAI_OK);
+    expect(XIAOTAI_INTERCOM_EVENT_STATE, packed(XIAOTAI_INTERCOM_LISTENING, 2, false), "");
+    CHECK(run(do_release) == XIAOTAI_ERR_INVALID_STATE);
+    expect_quiet();
+
+    /* Another member talks: pressing is refused, a third one collides. */
+    CHECK(run_arg(do_talk, "bob", true) == XIAOTAI_OK);
+    expect(XIAOTAI_INTERCOM_EVENT_STATE, packed(XIAOTAI_INTERCOM_RECEIVING, 2, false), "bob");
+    CHECK(run(do_press) == XIAOTAI_ERR_BUSY && room()->floor_denied == 1 && s_room.state == XIAOTAI_INTERCOM_RECEIVING);
+    CHECK(run_arg(do_talk, "carol", true) == XIAOTAI_OK && room()->collisions == 2 && !strcmp(s_room.talker, "bob"));
+    CHECK(run_arg(do_talk, "carol", false) == XIAOTAI_OK && room()->state == XIAOTAI_INTERCOM_RECEIVING);
+    CHECK(run_arg(do_talk, "bob", false) == XIAOTAI_OK);
+    expect(XIAOTAI_INTERCOM_EVENT_STATE, packed(XIAOTAI_INTERCOM_LISTENING, 2, false), "");
+    /* A member who leaves while talking frees the floor. */
+    CHECK(run_arg(do_talk, "carol", true) == XIAOTAI_OK);
+    expect(XIAOTAI_INTERCOM_EVENT_STATE, packed(XIAOTAI_INTERCOM_RECEIVING, 2, false), "carol");
+    CHECK(run_arg(do_member, "carol", false) == XIAOTAI_OK);
+    expect(XIAOTAI_INTERCOM_EVENT_STATE, packed(XIAOTAI_INTERCOM_LISTENING, 1, false), "");
+    CHECK(room()->members == 1 && !strcmp(s_room.member[0], "bob") && s_room.talks == 1);
+    expect_quiet();
+
+    /* Up to XIAOTAI_INTERCOM_MEMBERS others. */
+    static const char *const more[] = {"m2", "m3", "m4", "m5", "m6", "m7", "m8"};
+    for (size_t i = 0; i < 7; ++i) {
+        CHECK(run_arg(do_member, more[i], true) == XIAOTAI_OK);
+        expect(XIAOTAI_INTERCOM_EVENT_STATE, packed(XIAOTAI_INTERCOM_LISTENING, (unsigned)i + 2U, false), "");
+    }
+    CHECK(run_arg(do_member, "m9", true) == XIAOTAI_ERR_NO_MEM && room()->members_refused == 1);
+    for (size_t i = 0; i < 7; ++i) {
+        CHECK(run_arg(do_member, more[i], false) == XIAOTAI_OK);
+        expect(XIAOTAI_INTERCOM_EVENT_STATE, packed(XIAOTAI_INTERCOM_LISTENING, 7U - (unsigned)i, false), "");
+    }
+    expect_quiet();
+}
+
+static void incoming_call(void)
+{
+    /* A call while in the room: a notice; rejecting it keeps the room. */
+    CHECK(run(do_announce) == XIAOTAI_OK);
+    expect(XIAOTAI_EVENT_CALL_WAITING, -1, "caller");
+    CHECK(room()->state == XIAOTAI_INTERCOM_LISTENING && s_room.holds_audio && s_call.state == XIAOTAI_CALL_WAITING);
+    CHECK(!strcmp(s_current_name, "room"));
+    CHECK(run(do_press) == XIAOTAI_OK); /* the room goes on while the notice waits */
+    expect(XIAOTAI_INTERCOM_EVENT_STATE, packed(XIAOTAI_INTERCOM_TALKING, 1, false), "");
+    CHECK(run(do_reject) == XIAOTAI_OK);
+    expect(XIAOTAI_EVENT_CALL_ENDED, -1, "rejected");
+    CHECK(room()->state == XIAOTAI_INTERCOM_TALKING && s_room.holds_audio && s_room.preempted == 0);
+    CHECK(run(do_release) == XIAOTAI_OK);
+    expect(XIAOTAI_INTERCOM_EVENT_STATE, packed(XIAOTAI_INTERCOM_LISTENING, 1, false), "");
+    expect_quiet();
+
+    /* Accepting it suspends the room and gives up the floor. */
+    CHECK(run(do_press) == XIAOTAI_OK);
+    expect(XIAOTAI_INTERCOM_EVENT_STATE, packed(XIAOTAI_INTERCOM_TALKING, 1, false), "");
+    CHECK(run(do_announce) == XIAOTAI_OK);
+    expect(XIAOTAI_EVENT_CALL_WAITING, -1, "caller");
+    CHECK(run(do_accept) == XIAOTAI_OK);
+    expect(XIAOTAI_INTERCOM_EVENT_STATE, packed(XIAOTAI_INTERCOM_SUSPENDED, 1, true), "");
+    CHECK(room()->state == XIAOTAI_INTERCOM_SUSPENDED && !s_room.holds_audio && s_room.suspended_by_call);
+    CHECK(s_room.preempted == 1 && !strcmp(s_current_name, "call"));
+    CHECK(run(do_press) == XIAOTAI_ERR_INVALID_STATE && run(do_release) == XIAOTAI_ERR_INVALID_STATE);
+    /* The room goes on without us: bob starts talking, noted for later. */
+    CHECK(run_arg(do_talk, "bob", true) == XIAOTAI_OK && !strcmp(room()->talker, "bob"));
+    CHECK(s_room.state == XIAOTAI_INTERCOM_SUSPENDED);
+    expect_quiet();
+
+    /* The call ends: the room takes the audio back and hears bob. */
+    CHECK(run(do_hangup) == XIAOTAI_OK);
+    expect(XIAOTAI_EVENT_CALL_ENDED, -1, "local");
+    expect(XIAOTAI_INTERCOM_EVENT_STATE, packed(XIAOTAI_INTERCOM_RECEIVING, 1, false), "bob");
+    CHECK(room()->holds_audio && s_room.resumed == 1 && !s_room.suspended_by_call && !strcmp(s_current_name, "room"));
+    CHECK(run_arg(do_talk, "bob", false) == XIAOTAI_OK);
+    expect(XIAOTAI_INTERCOM_EVENT_STATE, packed(XIAOTAI_INTERCOM_LISTENING, 1, false), "");
+    expect_quiet();
+}
+
+static void endings(void)
+{
+    CHECK(run(do_leave) == XIAOTAI_OK);
+    expect(XIAOTAI_INTERCOM_EVENT_STATE, packed(XIAOTAI_INTERCOM_IDLE, 0, false), "");
+    expect(XIAOTAI_INTERCOM_EVENT_ENDED, XIAOTAI_INTERCOM_END_LEFT, "left");
+    CHECK(room()->state == XIAOTAI_INTERCOM_IDLE && !s_room.holds_audio && s_room.room[0] == '\0' && s_room.ended == 1);
+    CHECK(s_room.members == 0 && s_current_name == NULL);
+    CHECK(run(do_leave) == XIAOTAI_ERR_INVALID_STATE && run(do_closed) == XIAOTAI_ERR_INVALID_STATE);
+
+    /* An AI chat holds the audio: no room. */
+    CHECK(run(do_ai) == XIAOTAI_OK);
+    CHECK(run_arg(do_join, "family", false) == XIAOTAI_ERR_BUSY && room()->busy_refused == 1);
+    CHECK(s_room.state == XIAOTAI_INTERCOM_IDLE);
+    on_owner(do_ai_stop);
+    expect_quiet();
+
+    /* The service closes a room. */
+    CHECK(run_arg(do_join, "kitchen", false) == XIAOTAI_OK);
+    expect(XIAOTAI_INTERCOM_EVENT_STATE, packed(XIAOTAI_INTERCOM_LISTENING, 0, false), "");
+    CHECK(run(do_closed) == XIAOTAI_OK);
+    expect(XIAOTAI_INTERCOM_EVENT_STATE, packed(XIAOTAI_INTERCOM_IDLE, 0, false), "");
+    expect(XIAOTAI_INTERCOM_EVENT_ENDED, XIAOTAI_INTERCOM_END_CLOSED, "closed");
+    CHECK(room()->ended == 2 && s_room.joins == 2 && s_room.notices_lost == 0);
+    expect_quiet();
+
+    CHECK(!strcmp(xiaotai_intercom_state_name(XIAOTAI_INTERCOM_SUSPENDED), "suspended"));
+    CHECK(!strcmp(xiaotai_intercom_state_name((xiaotai_intercom_state_t)99), "unknown"));
+    CHECK(!strcmp(xiaotai_intercom_end_name(XIAOTAI_INTERCOM_END_SYSTEM), "system"));
+}
+
+int main(void)
+{
+    CHECK(xiaotai_signal_init(&s_sync) == XIAOTAI_OK);
+    s_modules[0] = xiaotai_call_module();
+    s_modules[1] = xiaotai_ai_chat_module();
+    s_modules[2] = xiaotai_intercom_module();
+    s_modules[3] = &RECORDER;
+    const xiaotai_call_config_t config = {.backend = xiaotai_rtc_loopback(&s_loop), .device_id = "dev"};
+    CHECK(xiaotai_call_configure(&config) == XIAOTAI_OK);
+    CHECK(xiaotai_framework_start(&s_framework) == XIAOTAI_OK);
+
+    join_members_floor();
+    incoming_call();
+    endings();
+    xiaotai_framework_reset();
+    puts("core_intercom: ok");
+    return 0;
+}

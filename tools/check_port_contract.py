@@ -39,7 +39,7 @@ SOURCE_DIRS = (
     "common/framework/src", "common/json/src", "common/eventlog/src", "common/at/src",
     "hal/src",
     "net/src", "net/discovery/src", "net/api/src", "net/signaling/src", "net/rtc/src",
-    "core/identity/src", "core/media/src", "core/call/src", "core/ai_chat/src", "core/protocol/src",
+    "core/identity/src", "core/media/src", "core/call/src", "core/ai_chat/src", "core/intercom/src", "core/protocol/src",
     "core/contacts/src", "core/cloud/src", "core/desk/src", "core/bridge/src",
     "app/desk_console/src", "app/status_panel/src",
 )
@@ -48,7 +48,7 @@ INCLUDE_DIRS = (
     "port/include", "common/framework/internal",
     "common/framework/include", "common/json/include", "common/eventlog/include", "common/at/include",
     "hal/include", "net/include", "net/discovery/include", "net/api/include", "net/signaling/include", "net/rtc/include",
-    "core/identity/include", "core/media/include", "core/call/include", "core/ai_chat/include",
+    "core/identity/include", "core/media/include", "core/call/include", "core/ai_chat/include", "core/intercom/include",
     "core/protocol/include", "core/contacts/include", "core/cloud/include", "core/desk/include", "core/bridge/include",
     "app/desk_console/include", "app/status_panel/include",
 )
