@@ -13,7 +13,9 @@
  * threads; a connection that goes away drops what it still had queued, and a
  * deferred frame holds at most XIAOTAI_RTC_LOOPBACK_FRAME_MAX bytes (a larger
  * one, such as most video, is refused with XIAOTAI_ERR_INVALID_SIZE; inline,
- * frames of any size come back). Video in H.264 and MJPEG.
+ * frames of any size come back). Video in H.264 and MJPEG. A key-frame
+ * request goes to the peer, which is this device, so it comes straight back
+ * as the peer asking for one.
  * Call everything on the session's owner task. */
 #include <stdbool.h>
 #include <stdint.h>
@@ -43,6 +45,7 @@ typedef struct {
     uint32_t connects, frames, closes;
     uint32_t polled, dropped; /* deferred frames delivered by poll, dropped with their connection */
     uint32_t video_frames;    /* VIDEO frames taken (H.264 or MJPEG; others NOT_SUPPORTED) */
+    uint32_t key_requests;    /* key-frame requests taken (each reflected back) */
     struct {
         xiaotai_rtc_frame_t frame;
         uint16_t size;
@@ -59,6 +62,8 @@ bool xiaotai_rtc_loopback_answer(xiaotai_rtc_loopback_t *loopback);
 bool xiaotai_rtc_loopback_close(xiaotai_rtc_loopback_t *loopback);
 /* The peer hangs up the live connection. false when there is none. */
 bool xiaotai_rtc_loopback_peer_hangup(xiaotai_rtc_loopback_t *loopback);
+/* The peer asks for a key frame on the live connection. false when there is none. */
+bool xiaotai_rtc_loopback_peer_request_key(xiaotai_rtc_loopback_t *loopback, uint8_t stream);
 
 #ifdef __cplusplus
 }

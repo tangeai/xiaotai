@@ -1,0 +1,16 @@
+# xiaotai_esp_app · ESP-IDF 各板共用的 3.0 基础应用（L6）
+
+ESP-IDF 板卡工程（`firmware/esp-idf/<芯片>/<板>`）共用的一份 `app_main` 流程，头文件 [`include/xiaotai/esp_app.h`](include/xiaotai/esp_app.h)。板卡工程只留三样：板表（`boards/` 下的板包）、`sdkconfig` 和几处板级钩子；其余都在这里，改一处，各板一起生效。
+
+做的事，按顺序：
+
+1. 板子的 `boot` 钩子（如 ESP32-S31 Mosaico 的启动契约）；
+2. `xiaotai_hal_init()` 启动板表，对照产品需求位打印缺什么；
+3. 零件检查：屏（测试画面、背光、一次触摸）、音频（采集电平、功放关着放静音）、板子的 `camera_checks` 钩子（如 P4 的摄像头和 H.264 编码器）、主按键；
+4. 启动框架：身份引擎、网络引擎、通话、AI 对话、对讲、桌面样例、信令桥；跑桌面样例自测、通话与 AI 计数、设备档案帧、通话媒体（`media_check.c`）、信令桥、对讲和对讲媒体，再跑板子的 `business_checks` 钩子（如 P4 的通话视频）；
+5. 可选 TiRTC 构建（工程传入 `XIAOTAI_TIRTC_DIR`）多一行 `tirtc check`，只初始化再释放；
+6. 联网检查：等地址，跑板子的 `net_up` 钩子（如 P4 读协处理器身份），指纹、五次只读 GET 发现地址（地址由钩子表的 `discovery_url` 给，留空跳过）、业务 API 回环自检，然后断开；
+7. 信令检查（`signaling_check.c`），实时状态屏检查（`status_screen.c`）；
+8. 留在控制台做只读的 AT 现场诊断。
+
+产品信息（板名、需求位、版本）读各工程 `generated/xiaotai_product_config.h`：本组件按工程编一次，头文件目录取自所在工程。组件由 `tools/generate_3_0_config.py` 按板清单选入（ESP-IDF、带屏、带网的板），在 [`../../xiaotai_components.cmake`](../../xiaotai_components.cmake) 登记为 `xiaotai_esp_app`。

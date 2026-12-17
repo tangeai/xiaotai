@@ -94,6 +94,7 @@ static void observe(void *ctx, const xiaotai_rtc_session_event_t *event)
     case XIAOTAI_RTC_SESSION_EVENT_ENDED: ++o->ended; o->reason = event->reason; break;
     case XIAOTAI_RTC_SESSION_EVENT_STOPPED: ++o->stopped; break;
     case XIAOTAI_RTC_SESSION_EVENT_FRAME: ++o->frames; break;
+    case XIAOTAI_RTC_SESSION_EVENT_KEY_REQUEST: break;
     }
 }
 

@@ -109,6 +109,8 @@ COMPONENTS = (
     ("xiaotai_bridge", lambda b: True),
     ("xiaotai_desk_console", lambda b: True),
     ("xiaotai_status_panel", lambda b: b.device and "display" in b.caps),
+    # ESP-IDF 板共用的 L6 应用（firmware/esp-idf/common/xiaotai_esp_app）：带屏、带网的板才有它的整套开机检查。
+    ("xiaotai_esp_app", lambda b: b.esp and "display" in b.caps and b.network),
 )
 
 
@@ -126,6 +128,7 @@ class BoardFacts:
     def __init__(self, data: dict[str, Any]) -> None:
         self.caps = set(data["capabilities"])
         self.device = data["platform"] != "host"
+        self.esp = data["platform"] == "esp-idf"
         self.camera = any(item.startswith("camera-") for item in self.caps)
         self.network = any(item.startswith("wifi") or item.startswith("ethernet") for item in self.caps)
 

@@ -5,7 +5,7 @@
 #include <string.h>
 
 static const xiaotai_rtc_caps_t CAPS = {
-    .name = "loopback", .video = true, .cancel_pending = true,
+    .name = "loopback", .video = true, .cancel_pending = true, .key_requests = true,
     .video_codecs = XIAOTAI_RTC_VIDEO_BIT(XIAOTAI_RTC_VIDEO_H264) | XIAOTAI_RTC_VIDEO_BIT(XIAOTAI_RTC_VIDEO_MJPEG),
 };
 
@@ -141,9 +141,21 @@ static unsigned lb_poll(void *self)
     return n;
 }
 
+/* The peer is this device: asking it for a key frame is it asking us, inline. */
+static xiaotai_err_t lb_request_key(void *self, xiaotai_rtc_conn_t conn, uint8_t stream, int *detail)
+{
+    xiaotai_rtc_loopback_t *l = self;
+    *detail = 0;
+    if (!conn || conn != l->live) return XIAOTAI_ERR_INVALID_STATE;
+    ++l->key_requests;
+    l->up->on_key_request(l->up->ctx, conn, stream);
+    return XIAOTAI_OK;
+}
+
 static const xiaotai_rtc_backend_ops_t OPS = {
     .caps = lb_caps, .start = lb_start, .stop = lb_stop, .uninit = lb_uninit, .connect = lb_connect,
     .cancel = lb_cancel, .disconnect = lb_disconnect, .send = lb_send, .poll = lb_poll,
+    .request_key = lb_request_key,
 };
 
 xiaotai_rtc_backend_t xiaotai_rtc_loopback(xiaotai_rtc_loopback_t *l)
@@ -174,5 +186,12 @@ bool xiaotai_rtc_loopback_peer_hangup(xiaotai_rtc_loopback_t *l)
 {
     if (!l || !l->live || !l->up) return false;
     l->up->on_ended(l->up->ctx, l->live, XIAOTAI_RTC_END_REMOTE, 0);
+    return true;
+}
+
+bool xiaotai_rtc_loopback_peer_request_key(xiaotai_rtc_loopback_t *l, uint8_t stream)
+{
+    if (!l || !l->live || !l->up) return false;
+    l->up->on_key_request(l->up->ctx, l->live, stream);
     return true;
 }

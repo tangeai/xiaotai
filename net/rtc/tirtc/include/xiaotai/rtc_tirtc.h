@@ -61,6 +61,7 @@ typedef struct {
     uint32_t audio_sent, audio_received, audio_rejected; /* rejected: not PCMA 8 kHz mono */
     uint32_t video_sent, video_received, video_rejected; /* rejected: neither H.264 nor JPEG */
     uint32_t inbound_refused; /* connections the peer opened; the contract only dials out */
+    uint32_t key_requests_in, key_requests_out; /* key frames the peer asked of us, we asked of it */
 } xiaotai_rtc_tirtc_stats_t;
 
 /* What the linked package says about itself, read without starting it. */

@@ -25,6 +25,7 @@ typedef enum {
     EV_CLOSED,
     EV_FRAME,
     EV_INBOUND,
+    EV_KEY_REQUEST,
 } event_kind_t;
 
 typedef struct {
@@ -58,7 +59,7 @@ static struct {
     bool ring_ready;
     uintptr_t refused[XIAOTAI_RTC_LINKS_MAX]; /* inbound connections released, closes swallowed */
     atomic_uint queued, dropped, audio_received, audio_rejected, video_received, video_rejected;
-    uint32_t delivered, audio_sent, video_sent, inbound_refused;
+    uint32_t delivered, audio_sent, video_sent, inbound_refused, key_requests_in, key_requests_out;
 } s;
 
 #define TEXT_(x) #x
@@ -68,6 +69,7 @@ static const xiaotai_rtc_caps_t caps = {
     .name = "tirtc " TEXT(TIRTC_VERSION_MAJOR) "." TEXT(TIRTC_VERSION_MINOR) "." TEXT(TIRTC_VERSION_PATCH),
     .video = true,
     .cancel_pending = false,
+    .key_requests = true,
     .video_codecs = XIAOTAI_RTC_VIDEO_BIT(XIAOTAI_RTC_VIDEO_H264) | XIAOTAI_RTC_VIDEO_BIT(XIAOTAI_RTC_VIDEO_MJPEG),
 };
 
@@ -245,6 +247,13 @@ static void on_message(tirtc_conn_t hconn, const TIRTCFRAMEINFO *fi, void *data)
     on_frame(hconn, XIAOTAI_RTC_MEDIA_DATA, XIAOTAI_RTC_VIDEO_NONE, fi, data);
 }
 
+/* The peer asks for a key frame on one of our streams. */
+static void on_request_key_frame(tirtc_conn_t hconn, uint8_t stream_id)
+{
+    event_t e = {.kind = EV_KEY_REQUEST, .conn = (uintptr_t)hconn, .frame = {.stream = stream_id}};
+    (void)push(&e, 0);
+}
+
 static void on_connect_result(int error, tirtc_conn_t hconn, void *user_data)
 {
     event_t e = {
@@ -266,6 +275,7 @@ static const TIRTCCALLBACKS callbacks = {
     .on_audio = on_audio,
     .on_video = on_video,
     .on_message = on_message,
+    .on_request_key_frame = on_request_key_frame,
 };
 
 /* ---- owner side ---- */
@@ -316,6 +326,11 @@ static void deliver(const event_t *e)
     }
     case EV_FRAME:
         if (up->on_frame) up->on_frame(up->ctx, e->conn, &e->frame, e->data, e->size);
+        break;
+    case EV_KEY_REQUEST:
+        if (refused(e->conn)) break;
+        ++s.key_requests_in;
+        if (up->on_key_request) up->on_key_request(up->ctx, e->conn, e->frame.stream);
         break;
     case EV_INBOUND: {
         uintptr_t *slot = refused(0);
@@ -510,6 +525,21 @@ static xiaotai_err_t op_send(void *self, xiaotai_rtc_conn_t conn, const xiaotai_
     return XIAOTAI_OK;
 }
 
+static xiaotai_err_t op_request_key(void *self, xiaotai_rtc_conn_t conn, uint8_t stream, int *detail)
+{
+    (void)self;
+    *detail = 0;
+    if (!conn) return XIAOTAI_ERR_INVALID_ARG;
+    if (!s.started) return XIAOTAI_ERR_INVALID_STATE;
+    const int code = TiRtcRequestKeyFrame((tirtc_conn_t)conn, stream);
+    if (code < 0) {
+        *detail = code;
+        return xiaotai_rtc_tirtc_err(code);
+    }
+    ++s.key_requests_out;
+    return XIAOTAI_OK;
+}
+
 static unsigned op_poll(void *self)
 {
     (void)self;
@@ -526,6 +556,7 @@ static const xiaotai_rtc_backend_ops_t ops = {
     .disconnect = op_disconnect,
     .send = op_send,
     .poll = op_poll,
+    .request_key = op_request_key,
 };
 
 xiaotai_rtc_backend_t xiaotai_rtc_tirtc(const xiaotai_rtc_tirtc_config_t *config)
@@ -552,6 +583,8 @@ void xiaotai_rtc_tirtc_stats(xiaotai_rtc_tirtc_stats_t *out)
         .video_received = atomic_load(&s.video_received),
         .video_rejected = atomic_load(&s.video_rejected),
         .inbound_refused = s.inbound_refused,
+        .key_requests_in = s.key_requests_in,
+        .key_requests_out = s.key_requests_out,
     };
 }
 

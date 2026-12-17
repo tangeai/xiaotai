@@ -128,6 +128,17 @@ static void on_frame(void *ctx, xiaotai_rtc_conn_t conn, const xiaotai_rtc_frame
         .kind = XIAOTAI_RTC_SESSION_EVENT_FRAME, .frame = frame, .data = data, .size = size});
 }
 
+static void on_key_request(void *ctx, xiaotai_rtc_conn_t conn, uint8_t stream)
+{
+    xiaotai_rtc_session_t *s = ctx;
+    if (!conn || conn != s->conn || s->state != XIAOTAI_RTC_SESSION_TALKING) {
+        ++s->stats.stray;
+        return;
+    }
+    ++s->stats.key_requests_in;
+    notify(s, (xiaotai_rtc_session_event_t){.kind = XIAOTAI_RTC_SESSION_EVENT_KEY_REQUEST, .stream = stream});
+}
+
 xiaotai_err_t xiaotai_rtc_session_init(xiaotai_rtc_session_t *s, const xiaotai_rtc_session_config_t *config)
 {
     if (!s || !config || !xiaotai_rtc_backend_valid(&config->backend)) return XIAOTAI_ERR_INVALID_ARG;
@@ -135,7 +146,7 @@ xiaotai_err_t xiaotai_rtc_session_init(xiaotai_rtc_session_t *s, const xiaotai_r
     s->config = *config;
     s->upcalls = (xiaotai_rtc_upcalls_t){
         .ctx = s, .on_system = on_system, .on_connected = on_connected, .on_ended = on_ended,
-        .on_closed = on_closed, .on_frame = on_frame,
+        .on_closed = on_closed, .on_frame = on_frame, .on_key_request = on_key_request,
     };
     s->state = XIAOTAI_RTC_SESSION_IDLE;
     return XIAOTAI_OK;
@@ -188,6 +199,19 @@ xiaotai_err_t xiaotai_rtc_session_send(xiaotai_rtc_session_t *s, const xiaotai_r
     if (rc == XIAOTAI_OK) ++s->stats.frames_out;
     else if (rc == XIAOTAI_ERR_BUSY) ++s->stats.send_busy;
     else ++s->stats.send_failed;
+    return rc;
+}
+
+xiaotai_err_t xiaotai_rtc_session_request_key(xiaotai_rtc_session_t *s, uint8_t stream)
+{
+    if (!s) return XIAOTAI_ERR_INVALID_ARG;
+    if (s->state != XIAOTAI_RTC_SESSION_TALKING) return XIAOTAI_ERR_INVALID_STATE;
+    const xiaotai_rtc_backend_ops_t *ops = s->config.backend.ops;
+    const xiaotai_rtc_caps_t *caps = ops->caps(s->config.backend.self);
+    if (!ops->request_key || !caps || !caps->key_requests) return XIAOTAI_ERR_NOT_SUPPORTED;
+    int detail = 0;
+    const xiaotai_err_t rc = ops->request_key(s->config.backend.self, s->conn, stream, &detail);
+    if (rc == XIAOTAI_OK) ++s->stats.key_requests_out;
     return rc;
 }
 

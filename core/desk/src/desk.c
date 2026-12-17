@@ -29,6 +29,8 @@ static xiaotai_desk_heard_t s_heard;
 static xiaotai_rtc_loopback_t s_room_loopback;
 static xiaotai_desk_video_fn s_video_watcher;
 static void *s_video_ctx;
+static xiaotai_desk_video_key_fn s_video_key_watcher;
+static void *s_video_key_ctx;
 /* The product's contacts book (glue, before start); read on the owner task. */
 static const xiaotai_contacts_t *s_contacts;
 
@@ -581,6 +583,19 @@ void xiaotai_desk_video_watch(xiaotai_desk_video_fn watcher, void *ctx)
     s_video_ctx = ctx;
 }
 
+static void video_key_asked(void *ctx)
+{
+    (void)ctx;
+    ++s_heard.video_key_requests;
+    if (s_video_key_watcher) s_video_key_watcher(s_video_key_ctx);
+}
+
+void xiaotai_desk_video_key_watch(xiaotai_desk_video_key_fn watcher, void *ctx)
+{
+    s_video_key_watcher = watcher;
+    s_video_key_ctx = ctx;
+}
+
 xiaotai_err_t xiaotai_desk_use_loopback(void)
 {
     const xiaotai_call_config_t config = {
@@ -589,6 +604,7 @@ xiaotai_err_t xiaotai_desk_use_loopback(void)
         .ring_timeout_ms = XIAOTAI_DESK_RING_MS,
         .audio_out = heard,
         .video_out = video_seen,
+        .video_key = video_key_asked,
     };
     const xiaotai_intercom_config_t room = {
         .backend = xiaotai_rtc_loopback(&s_room_loopback), .device_id = "desk", .audio_out = room_heard};
