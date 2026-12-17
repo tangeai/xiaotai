@@ -92,7 +92,7 @@ static void handled_so_far(void)
 bool xiaotai_desk_console_run(const char *line)
 {
     if (!line) return false;
-    uint16_t x, y;
+    uint16_t x = 0, y = 0;
     if (!strcmp(line, "status")) {
         handled_so_far();
         write_status(0, XIAOTAI_DESK_STATUS_LINES - 1U);
