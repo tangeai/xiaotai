@@ -26,6 +26,9 @@ static void *s_say_ctx;
 static xiaotai_rtc_loopback_t s_loopback;
 /* Owner task only: the call audio heard back (the call module's audio_out). */
 static xiaotai_desk_heard_t s_heard;
+static xiaotai_rtc_loopback_t s_room_loopback;
+static xiaotai_desk_video_fn s_video_watcher;
+static void *s_video_ctx;
 /* The product's contacts book (glue, before start); read on the owner task. */
 static const xiaotai_contacts_t *s_contacts;
 
@@ -555,6 +558,29 @@ static xiaotai_err_t desk_init(void)
     return xiaotai_intent_handle("desk.media", media, NULL);
 }
 
+static void room_heard(void *ctx, const int16_t *pcm, size_t samples)
+{
+    (void)ctx;
+    ++s_heard.room_frames;
+    s_heard.room_samples += samples;
+    for (size_t i = 0; i < samples; ++i) s_heard.room_energy += (uint64_t)((int32_t)pcm[i] * pcm[i]);
+}
+
+static void video_seen(void *ctx, const xiaotai_call_video_t *frame)
+{
+    (void)ctx;
+    ++s_heard.video_frames;
+    s_heard.video_keys += frame->key;
+    s_heard.video_bytes += frame->size;
+    if (s_video_watcher) s_video_watcher(s_video_ctx, frame);
+}
+
+void xiaotai_desk_video_watch(xiaotai_desk_video_fn watcher, void *ctx)
+{
+    s_video_watcher = watcher;
+    s_video_ctx = ctx;
+}
+
 xiaotai_err_t xiaotai_desk_use_loopback(void)
 {
     const xiaotai_call_config_t config = {
@@ -562,8 +588,12 @@ xiaotai_err_t xiaotai_desk_use_loopback(void)
         .device_id = "desk",
         .ring_timeout_ms = XIAOTAI_DESK_RING_MS,
         .audio_out = heard,
+        .video_out = video_seen,
     };
-    return xiaotai_call_configure(&config);
+    const xiaotai_intercom_config_t room = {
+        .backend = xiaotai_rtc_loopback(&s_room_loopback), .device_id = "desk", .audio_out = room_heard};
+    const xiaotai_err_t err = xiaotai_call_configure(&config);
+    return err != XIAOTAI_OK ? err : xiaotai_intercom_configure(&room);
 }
 
 const xiaotai_module_t *xiaotai_desk_module(xiaotai_desk_say_fn say_fn, void *ctx)

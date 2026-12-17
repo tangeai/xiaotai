@@ -28,6 +28,8 @@ static struct {
     uint32_t ring_ms;
     void (*audio_out)(void *ctx, const int16_t *pcm, size_t samples);
     void *audio_ctx;
+    void (*video_out)(void *ctx, const xiaotai_call_video_t *frame);
+    void *video_ctx;
     /* Owner task. */
     bool running;
     xiaotai_rtc_session_t rtc;
@@ -44,6 +46,7 @@ static struct {
     uint32_t poll_timer;
     xiaotai_media_bridge_t media; /* open exactly while a call talks */
     uint32_t media_ts;            /* timestamp of the next frame sent, ms */
+    bool video_key_due;           /* the call's video waits for a key frame */
 } s;
 
 static void finish(xiaotai_call_end_t reason);
@@ -235,6 +238,7 @@ static void on_rtc(void *ctx, const xiaotai_rtc_session_event_t *event)
         ++s.status.connected;
         if (xiaotai_media_bridge_open(&s.media) == XIAOTAI_OK) ++s.status.media_opens;
         s.media_ts = 0;
+        s.video_key_due = true;
         if (s.activity) xiaotai_activity_set_generation(s.activity, s.status.session);
         notice(XIAOTAI_EVENT_CALL_CONNECTED, s.status.session, s.status.peer, false);
         break;
@@ -251,6 +255,20 @@ static void on_rtc(void *ctx, const xiaotai_rtc_session_event_t *event)
         break;
     }
     case XIAOTAI_RTC_SESSION_EVENT_FRAME: {
+        if (event->frame && event->frame->media == XIAOTAI_RTC_MEDIA_VIDEO) {
+            if (!current || s.status.state != XIAOTAI_CALL_TALKING || !event->size) {
+                ++s.status.video_dropped;
+                break;
+            }
+            const xiaotai_call_video_t video = {
+                .codec = (xiaotai_rtc_video_codec_t)event->frame->codec, .key = event->frame->key,
+                .timestamp_ms = event->frame->timestamp_ms, .data = event->data, .size = event->size};
+            ++s.status.video_received;
+            s.status.video_keys_received += video.key;
+            s.status.video_bytes_received += video.size;
+            if (s.video_out) s.video_out(s.video_ctx, &video);
+            break;
+        }
         int16_t pcm[2U * XIAOTAI_MEDIA_NET_FRAME_MAX];
         size_t samples = 0;
         if (!current || s.status.state != XIAOTAI_CALL_TALKING || !event->frame ||
@@ -351,6 +369,8 @@ xiaotai_err_t xiaotai_call_configure(const xiaotai_call_config_t *config)
     s.ring_ms = config->ring_timeout_ms ? config->ring_timeout_ms : DEFAULT_RING_MS;
     s.audio_out = config->audio_out;
     s.audio_ctx = config->audio_ctx;
+    s.video_out = config->video_out;
+    s.video_ctx = config->video_ctx;
     return XIAOTAI_OK;
 }
 
@@ -478,6 +498,34 @@ xiaotai_err_t xiaotai_call_send_audio(const int16_t *pcm, size_t samples)
     if (err == XIAOTAI_OK) ++s.status.frames_sent;
     else ++s.status.frames_dropped;
     return err;
+}
+
+xiaotai_err_t xiaotai_call_send_video(const xiaotai_call_video_t *video)
+{
+    if (!video || (video->size && !video->data)) return XIAOTAI_ERR_INVALID_ARG;
+    if (!s.running || s.status.state != XIAOTAI_CALL_TALKING || !s.backend.ops) return XIAOTAI_ERR_INVALID_STATE;
+    const xiaotai_rtc_caps_t *caps = s.backend.ops->caps(s.backend.self);
+    if (!caps || !caps->video || (unsigned)video->codec >= 32U || video->codec == XIAOTAI_RTC_VIDEO_NONE ||
+        !(caps->video_codecs & XIAOTAI_RTC_VIDEO_BIT(video->codec)))
+        return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (!video->size || video->size > XIAOTAI_CALL_VIDEO_MAX) return XIAOTAI_ERR_INVALID_SIZE;
+    if (s.video_key_due && !video->key) {
+        ++s.status.video_waiting_key;
+        return XIAOTAI_ERR_INVALID_STATE;
+    }
+    const xiaotai_rtc_frame_t frame = {.media = XIAOTAI_RTC_MEDIA_VIDEO, .stream = 1, .key = video->key,
+                                       .timestamp_ms = video->timestamp_ms, .codec = (uint8_t)video->codec};
+    const xiaotai_err_t err = xiaotai_rtc_session_send(&s.rtc, &frame, video->data, video->size);
+    if (err != XIAOTAI_OK) {
+        ++s.status.video_dropped;
+        s.video_key_due = true; /* the picture chain is broken until the next key frame */
+        return err;
+    }
+    s.video_key_due = false;
+    ++s.status.video_sent;
+    s.status.video_keys_sent += video->key;
+    s.status.video_bytes_sent += video->size;
+    return XIAOTAI_OK;
 }
 
 void xiaotai_call_status(xiaotai_call_status_t *status)

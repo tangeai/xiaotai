@@ -79,6 +79,19 @@ extern "C" {
 /* While the RTC stack runs, a backend that queues its upcalls (the poll op of
  * xiaotai/rtc_backend.h) is polled on the owner task this often. */
 #define XIAOTAI_CALL_POLL_MS 10U
+/* Largest video frame xiaotai_call_send_video() takes (bytes). */
+#define XIAOTAI_CALL_VIDEO_MAX (512U * 1024U)
+
+/* One video frame of the call, out or in: a coded picture and how it is
+ * coded (xiaotai/rtc_backend.h: H.264 Annex-B access unit or one JPEG). The
+ * bytes are the caller's (out) or valid during the callback only (in). */
+typedef struct {
+    xiaotai_rtc_video_codec_t codec;
+    bool key;                 /* H.264: SPS + PPS + IDR; MJPEG: always */
+    uint32_t timestamp_ms;
+    const uint8_t *data;
+    size_t size;
+} xiaotai_call_video_t;
 
 typedef enum {
     XIAOTAI_CALL_IDLE = 0,
@@ -120,6 +133,9 @@ typedef struct {
      * after the call ended. May be NULL. */
     void (*audio_out)(void *ctx, const int16_t *pcm, size_t samples);
     void *audio_ctx;
+    /* [owner] The call's video as it arrives, only while TALKING. May be NULL. */
+    void (*video_out)(void *ctx, const xiaotai_call_video_t *frame);
+    void *video_ctx;
 } xiaotai_call_config_t;
 
 /* [glue] Before xiaotai_framework_start(); copied. NULL: no backend and the
@@ -154,6 +170,16 @@ xiaotai_err_t xiaotai_call_peer_cancel(uint32_t session);
  * XIAOTAI_ERR_INVALID_SIZE for another length; XIAOTAI_ERR_BUSY when the RTC
  * stack's buffer is full (the frame is dropped and counted). */
 xiaotai_err_t xiaotai_call_send_audio(const int16_t *pcm, size_t samples);
+/* [owner] One coded video frame for the TALKING call, sent as is (the board's
+ * encoder made it; this layer neither decodes nor copies it). A call's video
+ * starts with a key frame, and after a frame the stack could not take (BUSY)
+ * it waits for the next key frame: until then other frames are refused with
+ * XIAOTAI_ERR_INVALID_STATE and counted (video_waiting_key).
+ * XIAOTAI_ERR_INVALID_STATE also when no call talks; XIAOTAI_ERR_NOT_SUPPORTED
+ * for a codec the RTC backend does not carry; XIAOTAI_ERR_INVALID_SIZE for 0
+ * or more than XIAOTAI_CALL_VIDEO_MAX bytes; XIAOTAI_ERR_BUSY when the stack's
+ * buffer is full (dropped and counted). */
+xiaotai_err_t xiaotai_call_send_video(const xiaotai_call_video_t *frame);
 
 typedef struct {
     xiaotai_call_state_t state;
@@ -174,6 +200,11 @@ typedef struct {
     uint32_t frames_sent, frames_received; /* PCMA frames */
     uint32_t frames_dropped;  /* not sent (stack busy or failed), or arrived for no talking call */
     uint32_t polled;          /* RTC upcalls delivered by the poll timer */
+    /* Video of the calls. */
+    uint32_t video_sent, video_keys_sent, video_received, video_keys_received;
+    uint32_t video_dropped;      /* not sent (stack busy or failed), or arrived for no talking call */
+    uint32_t video_waiting_key;  /* refused: the call's video waits for a key frame */
+    uint64_t video_bytes_sent, video_bytes_received;
 } xiaotai_call_status_t;
 
 /* [owner] A snapshot. */

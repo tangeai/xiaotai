@@ -111,3 +111,9 @@ int TiRtcSendAudioStream(tirtc_conn_t hconn, const TIRTCFRAMEINFO *pFi, const vo
     log_call("send:audio");
     return fake_send(hconn, pFi, frame);
 }
+
+int TiRtcSendVideoStream(tirtc_conn_t hconn, const TIRTCFRAMEINFO *pFi, const void *frame)
+{
+    log_call("send:video");
+    return fake_send(hconn, pFi, frame);
+}

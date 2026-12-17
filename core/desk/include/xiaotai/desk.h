@@ -31,6 +31,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "xiaotai/call.h"
 #include "xiaotai/contacts.h"
 #include "xiaotai/framework.h"
 
@@ -46,13 +47,23 @@ extern "C" {
 #define XIAOTAI_DESK_AI_HELP "How can I help?"
 #define XIAOTAI_DESK_AI_MORE "Still here."
 
-/* The call audio the desk heard back (its audio_out): frames, samples and
- * the sum of their squares, since the module started. */
+/* What the desk heard back since the module started: the call's audio (its
+ * audio_out: frames, samples and the sum of their squares), the room's audio
+ * (core/intercom's audio_out) and the call's video (its video_out). */
 typedef struct {
     uint32_t frames;
     uint64_t samples;
     uint64_t energy;
+    uint32_t room_frames;
+    uint64_t room_samples;
+    uint64_t room_energy;
+    uint32_t video_frames, video_keys;
+    uint64_t video_bytes;
 } xiaotai_desk_heard_t;
+
+/* [owner] Sees each video frame of the call as it arrives (after the desk
+ * counted it); the frame is valid during the call only. */
+typedef void (*xiaotai_desk_video_fn)(void *ctx, const xiaotai_call_video_t *frame);
 
 /* [owner] Receives every outcome as one line of text. */
 typedef void (*xiaotai_desk_say_fn)(const char *text, void *ctx);
@@ -63,8 +74,9 @@ const xiaotai_module_t *xiaotai_desk_module(xiaotai_desk_say_fn say, void *ctx);
 
 /* [glue] Before xiaotai_framework_start(): gives the call module the desk's
  * loopback RTC backend (xiaotai/rtc_loopback.h, no network) and the desk's
- * ring time. A product with a real RTC package configures the call module
- * itself instead. */
+ * ring time, and the intercom room its own loopback link (the room's audio
+ * back in xiaotai_desk_heard()). A product with a real RTC package configures
+ * the call and intercom modules itself instead. */
 xiaotai_err_t xiaotai_desk_use_loopback(void);
 
 /* A protocol frame (xiaotai/protocol.h) on its way to the desk: the event's
@@ -99,6 +111,9 @@ xiaotai_err_t xiaotai_desk_contacts(const xiaotai_contacts_t *book);
 
 /* [owner] What the desk heard back so far (with xiaotai_desk_use_loopback). */
 void xiaotai_desk_heard(xiaotai_desk_heard_t *heard);
+
+/* [glue] Who sees the call's video (NULL: nobody); with xiaotai_desk_use_loopback. */
+void xiaotai_desk_video_watch(xiaotai_desk_video_fn watcher, void *ctx);
 
 /* The root mean square of samples whose squares sum to energy; 0 for none. */
 uint32_t xiaotai_desk_rms(uint64_t energy, uint64_t samples);
