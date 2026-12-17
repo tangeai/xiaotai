@@ -163,17 +163,18 @@ python tools/generate_3_0_config.py --all --check   # 仓库里登记的全部�
 
 1. **先查兼容**：板清单走 `tools/firmware/board_registry.py` 的校验（含 B3 和能力与外设对应），产品走上文 P1～P7；产品引用的必须就是给的这块板。任何一条不过就报错退出，不写文件。
 2. **再生成两份文件**，提交进仓库：
-   - `xiaotai_product_config.h`：纯 C11 头文件，写产品 ID、板 ID、厂商与型号、平台与目标芯片、级别、首页、功能、交互与布局、语音控制、响铃超时，以及需求位（`XIAOTAI_PRODUCT_NEEDS` 按 `xiaotai/needs.h` 的名字写，`XIAOTAI_PRODUCT_NEEDS_MASK` 写数值，固件用静态断言核对两者一致）。
+   - `xiaotai_product_config.h`：纯 C11 头文件，写产品 ID、板 ID、厂商与型号（非 ASCII 字符按 UTF-8 写成八进制转义，文件保持纯 ASCII）、屏上和开机打印用的短板名（设备板是“厂商 + 芯片短名”，如 `Waveshare P4`；主机虚拟板是型号；不超过 23 字节）、平台与目标芯片、级别、首页、功能、交互与布局、语音控制、响铃超时，以及需求位（`XIAOTAI_PRODUCT_NEEDS` 按 `xiaotai/needs.h` 的名字写，`XIAOTAI_PRODUCT_NEEDS_MASK` 写数值，固件用静态断言核对两者一致）。
    - `xiaotai_3_0.cmake`：同样的 ID、级别和需求位，加上板目录和要编进来的 3.0 组件列表 `XIAOTAI_COMPONENTS`。
 3. **需求位怎么来**：板子标 `required` 的外设（麦克风、扬声器、屏、触摸、按键、摄像头）加上网络能力，再并上产品功能、交互配置档、布局档和语音控制要的位。`optional` 的外设不进需求位。
 4. **组件怎么选**：按固定顺序，`port`、`framework`、`json`、`desk`、`desk_console` 总是要；设备平台再加 `hal`、`eventlog`、`at`、`identity`，有音频、屏、触摸或按键加 `hal_drivers`，有 `wifi-hosted` 加 `hal_hosted`，有摄像头能力加 `hal_camera`，有网络加 `net` 和 `discovery`，有屏加 `status_panel`。
 5. **防漂移**：生成结果只取决于两份清单和 `xiaotai/needs.h`，只用 LF、不写时间和本机路径，Windows 和 Linux 生成的字节相同（`.gitattributes` 把生成文件钉成 LF）。`--check` 只比对不写：手改过生成文件、清单改了忘记重新生成、缺文件，都报不一致并以 1 退出。`tools/check.sh` 和 CI 的 `port-common-3-0`（Linux）、`win-sample-3-0`（Windows）都跑 `--all --check` 和单元测试 `tools/tests/test_generate_3_0_config.py`。
 
-现在登记的目标有两个：
+现在登记的目标有三个：
 
 | 目标 | 板清单 | 产品清单 | 生成目录 | 怎么用 |
 |---|---|---|---|---|
-| 微雪 P4 基础版 | `boards/waveshare/p4-rev3-v3/board.json` | `products/waveshare-p4-basic/product.json` | 固件工程的 `generated/` | 工程 `CMakeLists.txt` 读组件列表和板目录，`main.c` 用需求位做开机核对并打印清单行 |
+| 微雪 P4 基础版 | `boards/waveshare/p4-rev3-v3/board.json` | `products/waveshare-p4-basic/product.json` | 固件工程的 `generated/` | 工程 `CMakeLists.txt` 读组件列表和板目录，`main.c` 用需求位做开机核对、决定跑哪几项零件检查，屏上板名也取生成值 |
+| Mosaico S31 基础版 | `boards/espressif/esp-mosaico-v3/board.json` | `products/mosaico-s31-basic/product.json` | 固件工程的 `generated/` | 同 P4；ESP-IDF 只编 `main` 用到的组件 |
 | Windows 样例 | `firmware/win32/xiaotai-win32-sample/manifest/win32-virtual-v3/board.json` | 同目录 `win32-desk-basic/product.json` | 样例的 `generated/` | `python tools/run_win_sample.py` 一条命令先生成、再编译、再核对（含清单行） |
 
 Windows 样例用的是主机虚拟板：`platform` 写 `host`、`target` 写 `win32` 或 `linux`，只在电脑上跑、不出固件包，所以不放进 `boards/` 登记表，2.x 的构建和发布工具看不到它；外设与能力的对应仍按 schema 2 的规则查。

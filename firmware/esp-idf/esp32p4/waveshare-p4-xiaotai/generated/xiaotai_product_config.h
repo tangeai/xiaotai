@@ -9,6 +9,7 @@
 #define XIAOTAI_BOARD_ID               "waveshare-p4-rev3-v3"
 #define XIAOTAI_BOARD_VENDOR           "Waveshare"
 #define XIAOTAI_BOARD_MODEL            "ESP32-P4-WIFI6-Touch-LCD-3.5"
+#define XIAOTAI_BOARD_TITLE            "Waveshare P4"
 #define XIAOTAI_BOARD_PLATFORM         "esp-idf"
 #define XIAOTAI_BOARD_TARGET           "esp32p4"
 #define XIAOTAI_PRODUCT_TIER           3

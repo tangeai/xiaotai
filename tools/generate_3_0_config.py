@@ -36,6 +36,9 @@ TARGETS = (
     ("boards/waveshare/p4-rev3-v3/board.json",
      "products/waveshare-p4-basic/product.json",
      "firmware/esp-idf/esp32p4/waveshare-p4-xiaotai/generated"),
+    ("boards/espressif/esp-mosaico-v3/board.json",
+     "products/mosaico-s31-basic/product.json",
+     "firmware/esp-idf/esp32s31/mosaico-s31-xiaotai/generated"),
     ("firmware/win32/xiaotai-win32-sample/manifest/win32-virtual-v3/board.json",
      "firmware/win32/xiaotai-win32-sample/manifest/win32-desk-basic/product.json",
      "firmware/win32/xiaotai-win32-sample/generated"),
@@ -188,9 +191,26 @@ def product_needs(root: Path, board: dict[str, Any], product: dict[str, Any]) ->
 
 
 def c_string(value: str) -> str:
-    if not all(32 <= ord(ch) < 127 and ch not in '"\\' for ch in value):
-        raise ConfigError(f"生成的字符串只收可打印 ASCII：{value!r}")
-    return f'"{value}"'
+    """C 字符串字面量；非 ASCII（如中文型号）按 UTF-8 字节写成八进制转义，头文件保持纯 ASCII。"""
+    out = []
+    for byte in value.encode("utf-8"):
+        char = chr(byte)
+        if byte < 32 or byte == 127:
+            raise ConfigError(f"生成的字符串不能有控制字符：{value!r}")
+        out.append(f"\\{byte:03o}" if byte > 127 or char in '"\\?' else char)
+    return '"' + "".join(out) + '"'
+
+
+def board_title(board: dict[str, Any]) -> str:
+    """屏上和开机打印用的短板名：设备板写厂商加芯片短名（Waveshare P4），主机虚拟板写型号。"""
+    if board["platform"] == "host":
+        title = board["model"]
+    else:
+        chip = board["target"].upper()
+        title = f"{board['vendor']} {chip[5:] if chip.startswith('ESP32') and len(chip) > 5 else chip}"
+    if len(title.encode("utf-8")) >= 24:
+        raise ConfigError(f"板名标题 {title!r} 超过 23 字节（core/desk 的 XIAOTAI_DESK_BOARD_MAX）")
+    return title
 
 
 def render(root: Path, board_path: Path, product_path: Path) -> dict[str, bytes]:
@@ -212,6 +232,7 @@ def render(root: Path, board_path: Path, product_path: Path) -> dict[str, bytes]
         ("BOARD_ID", c_string(board["id"])),
         ("BOARD_VENDOR", c_string(board["vendor"])),
         ("BOARD_MODEL", c_string(board["model"])),
+        ("BOARD_TITLE", c_string(board_title(board))),
         ("BOARD_PLATFORM", c_string(board["platform"])),
         ("BOARD_TARGET", c_string(board["target"])),
         ("PRODUCT_TIER", f"{tier}"),

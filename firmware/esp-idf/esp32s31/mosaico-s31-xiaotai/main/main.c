@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
-/* ESP32-S31 Mosaico, 3.0 basic build: brings up the board table through the
- * hardware abstraction, checks it against the product's needs, starts the
- * framework with the desk sample and runs its fixed self-test (the same
- * script as the Windows sample). Everything goes to the console. */
+/* ESP32-S31 Mosaico, 3.0 basic build: keeps the boot contract of an application
+ * installed by the board's own system (boot_contract.h), brings up the board
+ * table through the hardware abstraction, checks it against the product's
+ * needs, starts the framework with the desk sample and runs its fixed
+ * self-test (the same script as the Windows sample). Everything goes to the
+ * console. */
 #include <inttypes.h>
 #include <stdio.h>
 
@@ -11,9 +13,13 @@
 #include "xiaotai/framework.h"
 #include "xiaotai/hal.h"
 #include "xiaotai/needs.h"
+#include "boot_contract.h"
+#include "xiaotai_product_config.h"
 
-/* products/mosaico-s31-basic: ai_talk on a touch screen with voice. */
-#define PRODUCT_NEEDS (XIAOTAI_NEED_AUDIO_IN | XIAOTAI_NEED_AUDIO_OUT | XIAOTAI_NEED_DISPLAY | XIAOTAI_NEED_TOUCH)
+/* What the product needs comes from generated/xiaotai_product_config.h, which
+ * tools/generate_3_0_config.py writes from the board and product manifests. */
+#define PRODUCT_NEEDS XIAOTAI_PRODUCT_NEEDS
+_Static_assert(PRODUCT_NEEDS == XIAOTAI_PRODUCT_NEEDS_MASK, "generated needs disagree with xiaotai/needs.h");
 
 static void line(const char *text, void *ctx)
 {
@@ -25,7 +31,11 @@ static void report_line(void *ctx, const char *text) { line(text, ctx); }
 
 void app_main(void)
 {
-    printf("xiaotai 3.0 basic: ESP32-S31 Mosaico\n");
+    printf("xiaotai 3.0 basic: %s\n", XIAOTAI_BOARD_TITLE);
+    printf("manifest: product %s on board %s, tier %s, needs 0x%08X\n", XIAOTAI_PRODUCT_ID, XIAOTAI_BOARD_ID,
+           XIAOTAI_PRODUCT_TIER_NAME, (unsigned)XIAOTAI_PRODUCT_NEEDS_MASK);
+    const xiaotai_err_t contract = boot_contract_start();
+    if (contract != XIAOTAI_OK) printf("boot contract: start 0x%x\n", (unsigned)contract);
     const xiaotai_err_t hal = xiaotai_hal_init();
     xiaotai_board_identity_t identity;
     xiaotai_hal_identity(&identity);

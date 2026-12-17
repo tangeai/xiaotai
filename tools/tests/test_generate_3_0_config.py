@@ -63,6 +63,29 @@ class RepositoryTargets(unittest.TestCase):
         for name in ("xiaotai_hal_hosted", "xiaotai_hal_camera", "xiaotai_discovery", "xiaotai_status_panel"):
             self.assertIn(f"    {name}\n", cmake)
 
+    def test_s31_title_and_non_ascii_model(self):
+        """S31 的型号带中文：头文件里写成 UTF-8 八进制转义，仍是纯 ASCII；短板名取厂商加芯片。"""
+        files = gen.render(REPO, REPO / "boards/espressif/esp-mosaico-v3/board.json",
+                           REPO / "products/mosaico-s31-basic/product.json")
+        header = files[gen.HEADER_NAME].decode("ascii")
+        self.assertIn('"\\344\\271\\220\\351\\221\\253 ESP-Mosaico"', header)
+        self.assertIn('#define XIAOTAI_BOARD_TITLE            "Espressif S31"', header)
+        self.assertIn("XIAOTAI_PRODUCT_NEEDS_MASK     0x0000023Du", header)
+        cmake = files[gen.CMAKE_NAME].decode("ascii")
+        self.assertNotIn("xiaotai_hal_camera", cmake)
+        self.assertNotIn("xiaotai_hal_hosted", cmake)
+
+    def test_titles(self):
+        self.assertEqual(gen.board_title({"platform": "esp-idf", "vendor": "Waveshare", "target": "esp32p4",
+                                          "model": "x"}), "Waveshare P4")
+        self.assertEqual(gen.board_title({"platform": "host", "vendor": "XiaoTai", "target": "win32",
+                                          "model": "Windows virtual desk"}), "Windows virtual desk")
+        with self.assertRaises(gen.ConfigError):
+            gen.board_title({"platform": "host", "vendor": "X", "target": "linux", "model": "x" * 24})
+        with self.assertRaises(gen.ConfigError):
+            gen.c_string("line\nbreak")
+        self.assertEqual(gen.c_string('a"b\\c'), '"a\\042b\\134c"')
+
     def test_output_is_the_same_on_every_system(self):
         """Windows 和 Linux 字节相同：只用 LF，不写本机路径，路径写法不影响结果。"""
         first = gen.render(REPO, P4_BOARD, P4_PRODUCT)

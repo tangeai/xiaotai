@@ -5,8 +5,12 @@
 # No TiRTC: ESP32-S31 has no package on the TiRTC release site yet (net/rtc/sources.json).
 cmake_minimum_required(VERSION 3.22)
 include("${CMAKE_CURRENT_LIST_DIR}/../../xiaotai_components.cmake")
-xiaotai_components(xiaotai_port xiaotai_framework xiaotai_hal xiaotai_desk xiaotai_desk_console)
-set(EXTRA_COMPONENT_DIRS ${XIAOTAI_COMPONENT_DIRS} "${XIAOTAI_REPO}/boards/espressif/esp-mosaico-v3")
+# The component list and the board directory come from the manifests through
+# tools/generate_3_0_config.py; generated/ is committed and checked in CI. The
+# list is what the board can use; ESP-IDF compiles only what main requires.
+include("${CMAKE_CURRENT_LIST_DIR}/generated/xiaotai_3_0.cmake")
+xiaotai_components(${XIAOTAI_COMPONENTS})
+set(EXTRA_COMPONENT_DIRS ${XIAOTAI_COMPONENT_DIRS} "${XIAOTAI_REPO}/${XIAOTAI_BOARD_DIR}")
 # Build main and what it requires, nothing else of ESP-IDF.
 set(COMPONENTS main)
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)

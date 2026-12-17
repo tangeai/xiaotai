@@ -81,5 +81,10 @@ python3 tools/run_3_0_host_tests.py
   - 运行：复位后电脑上不再出现这块板的 USB 设备，与“基础版没有 USB 控制台”一致；串口自测结果（`hal init`、能力核对、`self-test: 10/10`）**0 项取证**，要接 UART0 或给基础版加 USB 控制台后补。
   - 观察：esptool 把封装读成 NRV32、32 MB PSRAM，与上表“16 MB 八线 PSRAM”不一致；2.x 用同样的 PSRAM 配置在这块板上跑通过，待运行日志确认。
 - 编译：ESP-IDF 6.1.0 编译通过（基础版，应用约 240 KB），尚未上板运行。
+- 清单驱动与启动契约（2026-12-17，只编译、未上板）：
+  - 组件列表、板包目录和需求位改由 `tools/generate_3_0_config.py` 从清单生成；需求位按清单是 0x0000023D（音频、屏、触摸、按键、网络），比手写版多了按键和网络。
+  - ESP-IDF 6.1.0 干净树编译：0 告警，应用 276048 字节，SHA-256 `ca1c0021ee19e28189b682c177a67a05235d159de51cee050200775c8eea66c3`，0 个 TiRTC 符号；实际编进来的 3.0 组件只有 `main` 用到的 5 个。
+  - ELF 核对：BBPLL 修复构造函数 `boot_contract_power_bbpll` 在 `.flash.init_array` 里（开机在 `app_main` 之前运行）；OTA 确认任务里调用了 `esp_ota_mark_app_valid_cancel_rollback`。
+  - 没做的：这一版没有烧到板上，BBPLL 修复和 OTA 确认都还没有实板证据。
 - TiRTC：ESP32-S31 在官网还没有包，这一版不含 TiRTC。
 - 拼接模块（摄像头等）暂不使用。
