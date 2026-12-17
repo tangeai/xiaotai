@@ -12,7 +12,7 @@ from typing import Any, Iterable
 
 ID_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 PLATFORM_TARGETS = {
-    "esp-idf": {"esp32s3", "esp32p4", "esp32s31"},
+    "esp-idf": {"esp32c3", "esp32s3", "esp32p4", "esp32s31"},
     "beken": {"bk7258", "bk7259"},
 }
 MIGRATION_STAGES = {"legacy-project", "platform-project", "board-adapter"}

@@ -2,7 +2,8 @@
 /* The status panel on a memory screen: the first draw covers every row once,
  * an unchanged status paints nothing, a change repaints only its bands, a
  * failed present() makes the next draw paint everything, glyphs land where
- * the layout puts them and byte swapping is applied. */
+ * the layout puts them and byte swapping is applied. A 128x64 screen gets
+ * the compact layout with all nine lines on it. */
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -57,6 +58,62 @@ static xiaotai_desk_status_t sample(void)
     return s;
 }
 
+#define SW 128U
+#define SH 64U
+static uint16_t s_small[SH][SW];
+static unsigned s_small_rows[SH];
+
+static xiaotai_err_t present_small(const xiaotai_status_panel_area_t *area, const uint16_t *pixels, void *ctx)
+{
+    (void)ctx;
+    assert(area->x == 0 && area->width == SW && area->y + area->height <= SH);
+    for (unsigned r = 0; r < area->height; ++r) {
+        memcpy(s_small[area->y + r], pixels + (size_t)r * SW, SW * sizeof(uint16_t));
+        ++s_small_rows[area->y + r];
+    }
+    return XIAOTAI_OK;
+}
+
+/* Rows of the small screen with any pixel unlike the band's first pixel. */
+static unsigned inked_rows(unsigned top, unsigned bottom)
+{
+    unsigned rows = 0;
+    for (unsigned y = top; y < bottom; ++y) {
+        for (unsigned x = 1; x < SW; ++x) {
+            if (s_small[y][x] != s_small[y][0]) {
+                ++rows;
+                break;
+            }
+        }
+    }
+    return rows;
+}
+
+static void compact_layout(const xiaotai_desk_status_t *status)
+{
+    static uint16_t strip[SW * 8U];
+    xiaotai_status_panel_t panel;
+    const xiaotai_status_panel_config_t config = {.width = SW, .height = SH, .strip = strip, .strip_rows = 8,
+                                                  .present = present_small};
+    assert(xiaotai_status_panel_init(&panel, &config) == XIAOTAI_OK);
+    assert(panel.compact && panel.scale == 1 && panel.title_height == 8 && panel.body_top == 8 &&
+           panel.band_height == 7);
+    unsigned painted = 0;
+    assert(xiaotai_status_panel_draw(&panel, status, &painted) == XIAOTAI_OK && painted == XIAOTAI_DESK_STATUS_LINES);
+    for (unsigned y = 0; y < SH; ++y) assert(s_small_rows[y] == 1);
+    /* The title's glyphs fill its first seven rows; the last line ends on the
+     * screen's last row. */
+    assert(inked_rows(0, 7) > 0 && inked_rows(7, 8) == 0);
+    assert(8U + 8U * 7U == SH && inked_rows(SH - 7U, SH) > 0);
+    /* Smaller than that: refused. */
+    xiaotai_status_panel_config_t bad = config;
+    bad.height = 63;
+    assert(xiaotai_status_panel_init(&panel, &bad) == XIAOTAI_ERR_INVALID_ARG);
+    bad = config;
+    bad.width = 60;
+    assert(xiaotai_status_panel_init(&panel, &bad) == XIAOTAI_ERR_INVALID_ARG);
+}
+
 int main(void)
 {
     xiaotai_status_panel_t panel;
@@ -73,7 +130,7 @@ int main(void)
     bad = config;
     bad.width = 240;
     bad.height = 135;
-    assert(xiaotai_status_panel_init(&panel, &bad) == XIAOTAI_OK && panel.scale == 1);
+    assert(xiaotai_status_panel_init(&panel, &bad) == XIAOTAI_OK && panel.scale == 1 && !panel.compact);
 
     assert(xiaotai_status_panel_init(&panel, &config) == XIAOTAI_OK);
     assert(panel.scale == 2 && panel.title_height == 40 && panel.body_top == 48 && panel.band_height == 24);
@@ -145,6 +202,8 @@ int main(void)
     for (unsigned y = 0; y < H; ++y)
         for (unsigned x = 0; x < W; ++x)
             assert(s_screen[y][x] == (uint16_t)((plain[y][x] >> 8) | (plain[y][x] << 8)));
+
+    compact_layout(&s);
 
     printf("status_panel: OK (%u draws, %u bands, %u presents)\n", (unsigned)panel.draws, (unsigned)panel.bands,
            (unsigned)panel.presents);

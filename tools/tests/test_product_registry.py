@@ -23,12 +23,18 @@ HEADLESS_BOARD = {
     "capabilities": ["audio"],
     "variants": [{"name": "default", "default": True}],
 }
+OLED_BOARD = {
+    "schema_version": 2, "id": "oled-board", "tier": "T1",
+    "capabilities": ["audio", "buttons", "display", "wifi"],
+    "peripherals": {"display": {"presence": "required", "kind": "text-oled", "width": 128, "height": 64}},
+    "variants": [{"name": "default", "default": True}],
+}
 LEGACY_BOARD = {
     "schema_version": 1, "id": "legacy-board", "capabilities": ["audio", "display", "touch"],
     "variants": [{"name": "default", "default": True,
                   "interaction_profile": "touch-full", "layout_profile": "compact"}],
 }
-BOARDS = {b["id"]: b for b in (SCREEN_BOARD, HEADLESS_BOARD, LEGACY_BOARD)}
+BOARDS = {b["id"]: b for b in (SCREEN_BOARD, HEADLESS_BOARD, OLED_BOARD, LEGACY_BOARD)}
 
 PRODUCT = {
     "schema_version": 1,
@@ -52,6 +58,17 @@ HEADLESS = {
     "features": ["call", "ai_talk"],
     "interaction": {"profile": "headless-key", "layout": "none", "voice_control": True},
 }
+OLED = {
+    "schema_version": 1,
+    "id": "oled-mini",
+    "board": "oled-board",
+    "tier": "T1",
+    "applications": ["companion"],
+    "home": "companion",
+    "features": ["call", "ai_talk"],
+    "interaction": {"profile": "display-key", "layout": "compact", "voice_control": True},
+    "plugins": [],
+}
 
 
 def check(product, **changes):
@@ -71,6 +88,7 @@ class ProductRegistryTest(unittest.TestCase):
     def test_valid_products_pass(self):
         self.assertEqual(check(PRODUCT), [])
         self.assertEqual(check(HEADLESS), [])
+        self.assertEqual(check(OLED), [])
 
     def test_repository_reference_sample_passes(self):
         boards = {}
@@ -126,6 +144,19 @@ class ProductRegistryTest(unittest.TestCase):
         boards = dict(BOARDS, **{"headless-board": dict(HEADLESS_BOARD, capabilities=["audio", "buttons"])})
         data = dict(HEADLESS, interaction={"profile": "headless-key", "layout": "none", "voice_control": False})
         self.assertEqual(validate_product(data, data["id"], boards, REGISTRY), [])
+
+    def test_p5_text_oled_takes_the_compact_display(self):
+        # 单色小屏 + 一个按键、无触摸：按键导航 + 精简显示（Y5 交互降级）。
+        self.assertRule(check(OLED, interaction={"profile": "display-key", "layout": "large"}),
+                        "P5", "text-oled")
+        self.assertRule(check(OLED, interaction={"profile": "touch-full", "layout": "compact"}),
+                        "P4", "touch-full 需要板子具备：touch")
+        self.assertEqual(check(OLED, interaction={"profile": "eyes-key", "layout": "compact"}), [])
+
+    def test_p6_t1_takes_no_plugins(self):
+        self.assertRule(check(OLED, plugins=["lua"]), "P6", "T1 产品不带插件")
+        self.assertRule(check(OLED, plugins=["lua"]), "P6", "不低于 T2")
+        self.assertRule(check(HEADLESS, plugins=["python"]), "P6", "T1 产品不带插件")
 
     def test_p6_lua_needs_screen_and_t2(self):
         self.assertRule(check(HEADLESS, plugins=["lua"]), "P6", "lua")

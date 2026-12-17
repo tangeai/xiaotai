@@ -2,7 +2,10 @@
 #pragma once
 /* Status panel: draws the desk's live status (xiaotai/desk_status.h) as text
  * lines on an RGB565 screen, a title band and one band per line, with a 5x7
- * bitmap font scaled to the screen. No screen library: the panel fills the
+ * bitmap font scaled to the screen. A screen too small for that (a 128x64
+ * monochrome OLED, through a part that takes RGB565) gets the compact layout:
+ * unscaled glyphs, a one-cell title and every line one glyph tall, so all
+ * nine lines fit in 64 rows. No screen library: the panel fills the
  * caller's strip buffer row by row and hands each filled strip to present(),
  * which the product glue connects to its display part (xiaotai/hal.h).
  *
@@ -43,6 +46,7 @@ typedef struct {
     xiaotai_status_panel_config_t config;
     /* Layout, from the screen size. */
     uint8_t scale;           /* body text: 5x7 glyphs times scale */
+    bool compact;            /* the small-screen layout above */
     uint16_t title_height, body_top, band_height;
     /* What the screen shows; valid when drawn. */
     bool drawn;
@@ -53,7 +57,7 @@ typedef struct {
 } xiaotai_status_panel_t;
 
 /* XIAOTAI_ERR_INVALID_ARG for a missing buffer or present(), a zero size or
- * a screen too small for the title and one line. */
+ * a screen too small even for the compact layout (64 rows, 61 columns). */
 xiaotai_err_t xiaotai_status_panel_init(xiaotai_status_panel_t *panel, const xiaotai_status_panel_config_t *config);
 
 /* Paints what differs from what the screen shows (everything the first time).

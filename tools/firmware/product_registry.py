@@ -43,7 +43,9 @@ FEATURE_CAPABILITIES = {
     "live_view": ("camera",),
     "video_call": ("audio", "camera"),
 }
-# P6：可选插件与条件。
+# P5：单色小屏（board.json 里 display.kind 为 text-oled）只走精简显示。
+TEXT_OLED_LAYOUTS = ("compact", "none")
+# P6：可选插件与条件；T1 产品一律不带插件。
 PLUGIN_RULES = {"lua": {"capabilities": ("display",), "min_tier": "T2"}}
 # P7：缺省为手机式；改用其他策略先在这里登记并经评审。
 ARBITRATION_POLICIES = {"phone"}
@@ -198,8 +200,13 @@ def validate_product(
         errors.append("P5 板子没有屏、触摸和按键，必须启用 voice_control")
     if voice and "audio" not in capabilities:
         errors.append("P5 启用 voice_control 需要板子具备 audio")
+    display = (board.get("peripherals") or {}).get("display") or {}
+    if display.get("kind") == "text-oled" and layout not in TEXT_OLED_LAYOUTS:
+        errors.append(f"P5 板子是单色小屏（text-oled），只走精简显示：layout 只能是 {' 或 '.join(TEXT_OLED_LAYOUTS)}")
 
     # P6 插件条件
+    if tier == "T1" and plugins:
+        errors.append(f"P6 T1 产品不带插件（lua 等），实际写了：{'、'.join(map(str, plugins))}")
     for plugin in plugins:
         rule = PLUGIN_RULES.get(plugin)
         if rule is None:
