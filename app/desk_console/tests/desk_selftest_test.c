@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: MIT
 /* The boot self-test the boards run, on the host: all steps pass (the media
  * step's frames and level checked from the counters), and an
- * unknown command is refused without reaching the business task. The
- * network engine's events reach the console through the framework's bus. */
+ * unknown command is refused without reaching the business task; then the
+ * signalling script (core/bridge in process, with the sample contacts) passes
+ * too. The network engine's events reach the console through the
+ * framework's bus. */
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "xiaotai/ai_chat.h"
+#include "xiaotai/bridge.h"
 #include "xiaotai/call.h"
 #include "xiaotai/desk.h"
 #include "xiaotai/desk_console.h"
@@ -23,6 +26,7 @@ static void count(const char *line, void *ctx)
     ++s_lines;
     snprintf(s_last, sizeof s_last, "%s", line);
     puts(line);
+    fflush(stdout);
 }
 
 static xiaotai_signal_t s_handled;
@@ -55,8 +59,12 @@ static void network(const char *name, int32_t generation)
 int main(void)
 {
     const xiaotai_module_t *modules[] = {xiaotai_call_module(), xiaotai_ai_chat_module(),
-                                         xiaotai_desk_module(xiaotai_desk_console_say, NULL)};
-    const xiaotai_framework_config_t config = {.modules = modules, .module_count = 3};
+                                         xiaotai_desk_module(xiaotai_desk_console_say, NULL), xiaotai_bridge_module()};
+    const xiaotai_framework_config_t config = {.modules = modules, .module_count = 4};
+    const xiaotai_bridge_config_t bridge = {.send = xiaotai_desk_console_publish, .version = "3.0.0-rc.2",
+                                            .chip = "host", .board = "desk-test", .hw_rev = "v3", .family = "xiaotai"};
+    assert(xiaotai_bridge_configure(&bridge) == XIAOTAI_OK);
+    assert(xiaotai_desk_console_contacts() == XIAOTAI_OK);
     assert(xiaotai_desk_use_loopback() == XIAOTAI_OK);
     assert(xiaotai_framework_start(&config) == XIAOTAI_OK);
     assert(xiaotai_desk_console_init(count, NULL) == XIAOTAI_OK);
@@ -80,6 +88,12 @@ int main(void)
     assert(rms > 5487 && rms < 5827);
     assert(xiaotai_desk_rms(0, 0) == 0 && xiaotai_desk_rms(4ULL * 1000000ULL, 4) == 1000 &&
            xiaotai_desk_rms(2ULL * 32768ULL * 32768ULL, 2) == 32768);
+
+    /* The signalling script, from where the first one left the desk. */
+    assert(xiaotai_desk_console_signal_selftest() == XIAOTAI_DESK_CONSOLE_SIGNAL_STEPS);
+    char profile[XIAOTAI_DESK_CONSOLE_LINE_MAX];
+    assert(xiaotai_bridge_profile(profile, sizeof profile, NULL) == XIAOTAI_OK);
+    assert(strstr(profile, "\"firmware_version\":\"3.0.0\",\"build_number\":2"));
 
     /* Up, the same address again (said once), down, down again (said once), a new address. */
     const unsigned before = s_lines;

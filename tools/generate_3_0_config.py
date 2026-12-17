@@ -5,6 +5,10 @@ P1–P7 规则查兼容，再生成两份文件交给构建用：
   xiaotai_product_config.h  纯 C11 头文件：产品、板、级别、需求位、首页、语音、响铃超时
   xiaotai_3_0.cmake         CMake 片段：同样的值，加上要编进来的 3.0 组件列表和板目录
 
+固件版本只有一个来源：仓库根的 VERSION（x.y.z、x.y.z-rc.N 或 x.y.z-dev）。两份文件都带上它和
+由它定的构建号（-dev 为 0，-rc.N 为 N，正式版为 1000，与 core/protocol 的设备档案同一规则）；
+ESP-IDF 工程把它设成 PROJECT_VER，主机样例直接用头文件里的宏。
+
 生成结果只取决于两份清单和 port/include/xiaotai/needs.h，换行一律 LF、不写时间和本机路径，
 所以 Windows 和 Linux 上生成的字节相同。生成文件提交进仓库；--check 只比对不写，用来拦手改
 和清单改了忘记重新生成。
@@ -30,6 +34,12 @@ from firmware import board_registry, product_registry  # noqa: E402
 HEADER_NAME = "xiaotai_product_config.h"
 CMAKE_NAME = "xiaotai_3_0.cmake"
 NEEDS_HEADER = Path("port/include/xiaotai/needs.h")
+VERSION_FILE = Path("VERSION")
+# core/protocol 的 XIAOTAI_PROTOCOL_VERSION_MAX 是 24（含结尾零）；ESP-IDF 应用描述的版本字段 32。
+VERSION_MAX = 23
+VERSION_RE = re.compile(r"(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})(-dev|-rc\.([1-9][0-9]{0,2}))?")
+BUILD_DEV = 0
+BUILD_RELEASE = 1000
 
 # 仓库里由生成器管的目标：(板清单, 产品清单, 生成目录)。
 TARGETS = (
@@ -54,6 +64,8 @@ HOST_TARGETS = {"win32", "linux"}
 PORT_PLATFORMS = {"rtos"}
 HOST_REQUIRED = {"schema_version", "id", "vendor", "model", "platform", "target",
                  "project_dir", "tier", "capabilities", "peripherals", "variants"}
+# 主机虚拟板和接入期新芯片板可写的字段：revision 是设备档案的 hw_rev。
+HOST_OPTIONAL = {"status", "revision"}
 
 # 板上声明为 required 的外设 → 构建要求 hal 必须给出的需求位。
 PERIPHERAL_NEEDS = {
@@ -88,7 +100,9 @@ COMPONENTS = (
     ("xiaotai_call", lambda b: True),
     ("xiaotai_ai_chat", lambda b: True),
     ("xiaotai_protocol", lambda b: True),
+    ("xiaotai_contacts", lambda b: True),
     ("xiaotai_desk", lambda b: True),
+    ("xiaotai_bridge", lambda b: True),
     ("xiaotai_desk_console", lambda b: True),
     ("xiaotai_status_panel", lambda b: b.device and "display" in b.caps),
 )
@@ -134,9 +148,12 @@ def validate_host_board(root: Path, path: Path, data: dict[str, Any]) -> None:
     """主机虚拟板（platform host）和接入期新芯片板（platform rtos）：不进 boards/ 登记表，字段相同。"""
     kind = "主机虚拟板" if data.get("platform") == "host" else "接入期新芯片板"
     missing = sorted(HOST_REQUIRED - data.keys())
-    unknown = sorted(data.keys() - HOST_REQUIRED - {"status"})
+    unknown = sorted(data.keys() - HOST_REQUIRED - HOST_OPTIONAL)
     if missing or unknown:
         raise ConfigError(f"{kind}缺字段 {missing} 或有不认识的字段 {unknown}")
+    revision = data.get("revision")
+    if revision is not None and (not isinstance(revision, str) or not re.fullmatch(r"[A-Za-z0-9.-]{1,15}", revision)):
+        raise ConfigError(f"{kind}的 revision 要 1 到 15 个字母、数字、点或连字符")
     if data["schema_version"] != 2:
         raise ConfigError(f"{kind}要 schema_version 2")
     target = data["target"]
@@ -232,6 +249,24 @@ def product_needs(root: Path, board: dict[str, Any], product: dict[str, Any]) ->
     return sorted(names, key=lambda item: bits[item])
 
 
+def firmware_version(root: Path) -> tuple[str, int]:
+    """仓库根 VERSION 里的版本和它的构建号；格式不对就拦下，不给占位值。"""
+    try:
+        text = (root / VERSION_FILE).read_bytes().decode("utf-8", errors="replace")
+    except OSError as exc:
+        raise ConfigError(f"{VERSION_FILE.as_posix()}: 读不到：{exc.strerror}") from None
+    version = text.strip()
+    match = VERSION_RE.fullmatch(version)
+    if text != version + "\n" or not match or len(version) > VERSION_MAX:
+        raise ConfigError(f"{VERSION_FILE.as_posix()} 要一行 x.y.z、x.y.z-rc.N 或 x.y.z-dev（不超过 "
+                          f"{VERSION_MAX} 字节，LF 结尾），现在是 {text!r}")
+    if match.group(4) == "-dev":
+        return version, BUILD_DEV
+    if match.group(5):
+        return version, int(match.group(5))
+    return version, BUILD_RELEASE
+
+
 def c_string(value: str) -> str:
     """C 字符串字面量；非 ASCII（如中文型号）按 UTF-8 字节写成八进制转义，头文件保持纯 ASCII。"""
     out = []
@@ -266,9 +301,11 @@ def render(root: Path, board_path: Path, product_path: Path) -> dict[str, bytes]
     voice = interaction.get("voice_control", "display" not in facts.caps)
     timeout = product.get("arbitration", {}).get("ring_timeout_s", 0)
     tier = product_registry.TIER_ORDER[product["tier"]]
+    version, build = firmware_version(root)
+    revision = board.get("revision") or ""
     board_rel = relative(root, board_path)
     product_rel = relative(root, product_path)
-    source = f"{board_rel} + {product_rel}"
+    source = f"{board_rel} + {product_rel} + {VERSION_FILE.as_posix()}"
     values = (
         ("PRODUCT_ID", c_string(product["id"])),
         ("BOARD_ID", c_string(board["id"])),
@@ -277,6 +314,9 @@ def render(root: Path, board_path: Path, product_path: Path) -> dict[str, bytes]
         ("BOARD_TITLE", c_string(board_title(board))),
         ("BOARD_PLATFORM", c_string(board["platform"])),
         ("BOARD_TARGET", c_string(board["target"])),
+        ("BOARD_REVISION", c_string(revision)),
+        ("FIRMWARE_VERSION", c_string(version)),
+        ("FIRMWARE_BUILD", f"{build}u"),
         ("PRODUCT_TIER", f"{tier}"),
         ("PRODUCT_TIER_NAME", c_string(product["tier"])),
         ("BOARD_TIER_NAME", c_string(board["tier"])),
@@ -319,6 +359,8 @@ def render(root: Path, board_path: Path, product_path: Path) -> dict[str, bytes]
         f'set(XIAOTAI_BOARD_DIR "{board_dir}")',
         f'set(XIAOTAI_BOARD_PLATFORM "{board["platform"]}")',
         f'set(XIAOTAI_BOARD_TARGET "{board["target"]}")',
+        f'set(XIAOTAI_FIRMWARE_VERSION "{version}")',
+        f'set(XIAOTAI_FIRMWARE_BUILD {build})',
         f'set(XIAOTAI_PRODUCT_TIER "{product["tier"]}")',
         f'set(XIAOTAI_PRODUCT_NEEDS_MASK "0x{mask:08X}")',
         f'set(XIAOTAI_PRODUCT_NEEDS {" ".join(needs)})',

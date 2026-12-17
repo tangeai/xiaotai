@@ -12,5 +12,6 @@ unsigned call_check(void);
 unsigned ai_chat_check(void);
 
 /* After the AI chat check: this board's device profile as a protocol frame
- * (core/protocol), written and parsed back. */
-unsigned protocol_check(const char *board, const char *revision);
+ * (core/protocol) from the build's real version (which must be
+ * expected_version), written and parsed back, the same as the bridge sends. */
+unsigned protocol_check(const char *board, const char *revision, const char *expected_version);

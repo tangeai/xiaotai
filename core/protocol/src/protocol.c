@@ -96,6 +96,38 @@ xiaotai_err_t xiaotai_protocol_version(const char *version, char *core, size_t c
     return XIAOTAI_OK;
 }
 
+static bool utf8(const char *text);
+
+static bool copy_field(char *out, size_t capacity, const char *text, bool required)
+{
+    if (text == NULL) text = "";
+    const size_t n = strlen(text);
+    if (n >= capacity || (required && n == 0)) return false;
+    memcpy(out, text, n + 1U);
+    return true;
+}
+
+xiaotai_err_t xiaotai_protocol_profile_fill(xiaotai_protocol_frame_t *frame, const char *version, const char *chip,
+                                            const char *board, const char *hw_rev, const char *family)
+{
+    if (frame == NULL) return XIAOTAI_ERR_INVALID_ARG;
+    memset(frame, 0, sizeof *frame);
+    frame->kind = XIAOTAI_PROTOCOL_DEVICE_PROFILE;
+    xiaotai_protocol_profile_t *p = &frame->u.profile;
+    if (xiaotai_protocol_version(version, p->firmware_version, sizeof p->firmware_version, &p->build_number) !=
+            XIAOTAI_OK ||
+        !copy_field(p->chip_model, sizeof p->chip_model, chip, true) ||
+        !copy_field(p->board_model, sizeof p->board_model, board, true) ||
+        !copy_field(p->hw_rev, sizeof p->hw_rev, hw_rev, false) ||
+        !copy_field(p->firmware_family, sizeof p->firmware_family, family, false) || !utf8(p->chip_model) ||
+        !utf8(p->board_model) || !utf8(p->hw_rev) || !utf8(p->firmware_family)) {
+        memset(frame, 0, sizeof *frame);
+        return XIAOTAI_ERR_INVALID_ARG;
+    }
+    p->has_build = true;
+    return XIAOTAI_OK;
+}
+
 /* ------------------------------------------------------------------- reading */
 
 typedef struct {

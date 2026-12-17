@@ -13,6 +13,13 @@
  * (xiaotai/signal_scan.h) and reported with XIAOTAI_EVENT_PRESENCE_SIGNAL;
  * its payload is not kept.
  *
+ * Frames: every message on the frame topic (if any; subscribed with the
+ * signal topic) of at most XIAOTAI_PRESENCE_FRAME_MAX bytes is gathered whole
+ * and handed on as XIAOTAI_EVENT_PRESENCE_FRAME with the text as the event's
+ * data; what the text means is L2's (core/protocol). A longer message, or one
+ * joined in the middle, is counted and dropped. xiaotai_presence_publish()
+ * sends one frame of L2 to the reply topic (QoS 1).
+ *
  * Events go through the framework's queue (xiaotai_event_emit), so L2 sees
  * them on the owner task in order. Records are small JSON objects:
  *   {"type":"online","seq":N}   {"type":"heartbeat","seq":N}
@@ -33,6 +40,11 @@ extern "C" {
 /* args.value: the message's size in bytes; args.text: "unbind" for an unbind
  * envelope, otherwise empty. Invalid envelopes are counted, not emitted. */
 #define XIAOTAI_EVENT_PRESENCE_SIGNAL "presence.signal"
+/* args.value: the frame's size in bytes; data: the frame's bytes as they came
+ * (not terminated). */
+#define XIAOTAI_EVENT_PRESENCE_FRAME "presence.frame"
+/* Longest frame either way, equal to core/protocol's XIAOTAI_PROTOCOL_FRAME_MAX. */
+#define XIAOTAI_PRESENCE_FRAME_MAX 1024U
 
 typedef struct {
     /* Passed to the MQTT client (copied). uri and client_id are required. */
@@ -47,6 +59,11 @@ typedef struct {
     const char *status_topic;
     /* Optional: subscribed with QoS 1 after every connection. Copied. */
     const char *signal_topic;
+    /* Optional: frames for L2, subscribed with QoS 1 together with the signal
+     * topic. Copied. */
+    const char *frame_topic;
+    /* Optional: where xiaotai_presence_publish() sends. Copied. */
+    const char *reply_topic;
 } xiaotai_presence_config_t;
 
 typedef struct {
@@ -61,6 +78,9 @@ typedef struct {
     uint32_t unbinds;
     uint32_t errors;              /* client ERROR events */
     uint32_t events_dropped;      /* the framework queue refused an event */
+    uint32_t frames;              /* frames handed on */
+    uint32_t frames_rejected;     /* too long, or joined in the middle */
+    uint32_t frames_sent;         /* accepted by xiaotai_presence_publish */
     bool connected;
 } xiaotai_presence_stats_t;
 
@@ -80,6 +100,12 @@ xiaotai_err_t xiaotai_presence_heartbeat(xiaotai_presence_t *presence);
 xiaotai_err_t xiaotai_presence_stop(xiaotai_presence_t *presence);
 /* [any task, not the client task] Stopped or never started; NULL is ignored. */
 xiaotai_err_t xiaotai_presence_destroy(xiaotai_presence_t *presence);
+/* [any task, not an interrupt] Sends one frame (size bytes, 1 ..
+ * XIAOTAI_PRESENCE_FRAME_MAX, copied) to the reply topic with QoS 1 through
+ * the client's outbox. XIAOTAI_ERR_INVALID_ARG: no data or a size out of
+ * range; XIAOTAI_ERR_NOT_SUPPORTED: no reply topic; XIAOTAI_ERR_INVALID_STATE:
+ * not online; otherwise the client's result (xiaotai_mqtt_publish). */
+xiaotai_err_t xiaotai_presence_publish(xiaotai_presence_t *presence, const void *data, size_t size);
 /* [any] The presence's client, for its statistics or the host broker
  * (xiaotai_mqtt_host.h). Never start, stop or destroy it directly. */
 xiaotai_mqtt_t *xiaotai_presence_client(xiaotai_presence_t *presence);

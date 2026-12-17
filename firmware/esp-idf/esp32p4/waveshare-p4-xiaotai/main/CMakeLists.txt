@@ -7,7 +7,8 @@ endif()
 idf_component_register(SRCS "main.c" "status_screen.c" "signaling_check.c" "media_check.c"
                        PRIV_INCLUDE_DIRS "../generated"
                        PRIV_REQUIRES xiaotai_port xiaotai_framework xiaotai_hal xiaotai_identity xiaotai_discovery xiaotai_desk xiaotai_status_panel
-                                     xiaotai_desk_console xiaotai_net xiaotai_signaling xiaotai_rtc xiaotai_media xiaotai_call xiaotai_ai_chat xiaotai_protocol p4-rev3-v3 ${tirtc})
+                                     xiaotai_desk_console xiaotai_net xiaotai_signaling xiaotai_rtc xiaotai_media xiaotai_call xiaotai_ai_chat xiaotai_protocol
+                                     xiaotai_contacts xiaotai_bridge p4-rev3-v3 ${tirtc})
 if(tirtc)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE XIAOTAI_P4_TIRTC=1)
 endif()

@@ -2,6 +2,7 @@
   "schema_version": 2,
   "id": "linux-virtual-v3",
   "vendor": "XiaoTai",
+  "revision": "v3",
   "model": "Linux virtual desk",
   "platform": "host",
   "target": "linux",

@@ -10,13 +10,15 @@
 
 enum {
     ONLINE, OFFLINE, HEARTBEATS, SKIPPED, PUBLISH_FAILURES, SUBSCRIBE_FAILURES,
-    SIGNALS, REJECTED, UNBINDS, ERRORS, DROPPED, COUNTERS
+    SIGNALS, REJECTED, UNBINDS, ERRORS, DROPPED, FRAMES, FRAMES_REJECTED, FRAMES_SENT, COUNTERS
 };
 
 struct xiaotai_presence {
     xiaotai_mqtt_t *client;
     char status_topic[XIAOTAI_MQTT_TOPIC_MAX];
     char signal_topic[XIAOTAI_MQTT_TOPIC_MAX];
+    char frame_topic[XIAOTAI_MQTT_TOPIC_MAX];
+    char reply_topic[XIAOTAI_MQTT_TOPIC_MAX];
     atomic_bool online;
     atomic_uint_least32_t counters[COUNTERS];
     /* Client task only. */
@@ -24,6 +26,11 @@ struct xiaotai_presence {
     int32_t subscribe_id;
     xiaotai_signal_scan_t scan;
     bool scanning;
+    int32_t subscribe_count;
+    /* The frame being gathered: valid while framing, frame_size bytes so far. */
+    bool framing, frame_dropping;
+    size_t frame_size;
+    char frame[XIAOTAI_PRESENCE_FRAME_MAX];
 };
 
 static void count(xiaotai_presence_t *p, unsigned which) { atomic_fetch_add(&p->counters[which], 1U); }
@@ -68,13 +75,17 @@ static bool publish_record(xiaotai_presence_t *p, const char *type, uint32_t seq
 static void on_connected(xiaotai_presence_t *p)
 {
     p->scanning = false;
+    p->framing = false;
+    p->frame_dropping = false;
     p->subscribe_id = -1;
-    if (p->signal_topic[0]) {
-        const xiaotai_mqtt_topic_t topic = {.topic = p->signal_topic, .qos = 1};
-        if (xiaotai_mqtt_subscribe(p->client, &topic, 1, &p->subscribe_id) != XIAOTAI_OK) {
-            p->subscribe_id = -1;
-            count(p, SUBSCRIBE_FAILURES);
-        }
+    xiaotai_mqtt_topic_t topics[2];
+    size_t n = 0;
+    if (p->signal_topic[0]) topics[n++] = (xiaotai_mqtt_topic_t){.topic = p->signal_topic, .qos = 1};
+    if (p->frame_topic[0]) topics[n++] = (xiaotai_mqtt_topic_t){.topic = p->frame_topic, .qos = 1};
+    p->subscribe_count = (int32_t)n;
+    if (n && xiaotai_mqtt_subscribe(p->client, topics, n, &p->subscribe_id) != XIAOTAI_OK) {
+        p->subscribe_id = -1;
+        count(p, SUBSCRIBE_FAILURES);
     }
     (void)publish_record(p, "online", ++p->online_seq, 1);
     set_online(p, true);
@@ -84,7 +95,9 @@ static void on_subscribed(xiaotai_presence_t *p, const xiaotai_mqtt_event_t *eve
 {
     if (event->message_id != p->subscribe_id) return;
     p->subscribe_id = -1;
-    if (event->granted_count != 1 || event->granted[0] >= XIAOTAI_MQTT_REFUSED) count(p, SUBSCRIBE_FAILURES);
+    bool refused = event->granted_count != (size_t)p->subscribe_count;
+    for (size_t i = 0; !refused && i < event->granted_count; ++i) refused = event->granted[i] >= XIAOTAI_MQTT_REFUSED;
+    if (refused) count(p, SUBSCRIBE_FAILURES);
 }
 
 static void on_heartbeat(xiaotai_presence_t *p)
@@ -99,8 +112,45 @@ static void on_heartbeat(xiaotai_presence_t *p)
     emit(p, XIAOTAI_EVENT_PRESENCE_HEARTBEAT, (int32_t)(seq & 0x7fffffffU), NULL);
 }
 
+static bool topic_is(const char *topic, const xiaotai_mqtt_event_t *event)
+{
+    return topic[0] && event->topic_size == strlen(topic) && memcmp(event->topic, topic, event->topic_size) == 0;
+}
+
+/* Gathers a frame whole and hands it on; the event queue copies it. A
+ * message that cannot be a frame is counted once and its rest ignored. */
+static void on_frame(xiaotai_presence_t *p, const xiaotai_mqtt_event_t *event)
+{
+    if (event->offset == 0) {
+        p->framing = true;
+        p->frame_dropping = false;
+        p->frame_size = 0;
+    }
+    if (p->frame_dropping) return;
+    if (!p->framing || event->total == 0 || event->total > XIAOTAI_PRESENCE_FRAME_MAX ||
+        event->offset != p->frame_size || event->size > event->total - p->frame_size) {
+        /* Joined in the middle, too long, or fragments that do not add up. */
+        p->framing = false;
+        p->frame_dropping = true;
+        count(p, FRAMES_REJECTED);
+        return;
+    }
+    if (event->size) memcpy(p->frame + p->frame_size, event->data, event->size);
+    p->frame_size += event->size;
+    if (p->frame_size < event->total) return;
+    p->framing = false;
+    count(p, FRAMES);
+    const xiaotai_args_t args = {.value = (int32_t)p->frame_size};
+    if (xiaotai_event_emit(XIAOTAI_EVENT_PRESENCE_FRAME, &args, p->frame, p->frame_size) != XIAOTAI_OK)
+        count(p, DROPPED);
+}
+
 static void on_data(xiaotai_presence_t *p, const xiaotai_mqtt_event_t *event)
 {
+    if (topic_is(p->frame_topic, event)) {
+        on_frame(p, event);
+        return;
+    }
     if (!p->signal_topic[0] || event->topic_size != strlen(p->signal_topic) ||
         memcmp(event->topic, p->signal_topic, event->topic_size) != 0)
         return;
@@ -130,6 +180,8 @@ static void on_mqtt(void *ctx, const xiaotai_mqtt_event_t *event)
     case XIAOTAI_MQTT_CONNECTED: on_connected(p); break;
     case XIAOTAI_MQTT_DISCONNECTED:
         p->scanning = false;
+        p->framing = false;
+        p->frame_dropping = false;
         set_online(p, false);
         break;
     case XIAOTAI_MQTT_SUBSCRIBED: on_subscribed(p, event); break;
@@ -148,7 +200,10 @@ xiaotai_err_t xiaotai_presence_create(const xiaotai_presence_config_t *config, x
     xiaotai_presence_t *p = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof(*p));
     if (!p) return XIAOTAI_ERR_NO_MEM;
     if (!copy_topic(p->status_topic, config->status_topic, true) ||
-        !copy_topic(p->signal_topic, config->signal_topic, false)) {
+        !copy_topic(p->signal_topic, config->signal_topic, false) ||
+        !copy_topic(p->frame_topic, config->frame_topic, false) ||
+        !copy_topic(p->reply_topic, config->reply_topic, false) ||
+        (p->frame_topic[0] && !strcmp(p->frame_topic, p->signal_topic))) {
         xiaotai_mem_free(p);
         return XIAOTAI_ERR_INVALID_ARG;
     }
@@ -202,6 +257,17 @@ xiaotai_err_t xiaotai_presence_destroy(xiaotai_presence_t *p)
     return XIAOTAI_OK;
 }
 
+xiaotai_err_t xiaotai_presence_publish(xiaotai_presence_t *p, const void *data, size_t size)
+{
+    if (!p || !data || size == 0 || size > XIAOTAI_PRESENCE_FRAME_MAX) return XIAOTAI_ERR_INVALID_ARG;
+    if (!p->reply_topic[0]) return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (!atomic_load(&p->online)) return XIAOTAI_ERR_INVALID_STATE;
+    const xiaotai_err_t sent =
+        xiaotai_mqtt_publish(p->client, p->reply_topic, data, size, 1, XIAOTAI_MQTT_SEND_QUEUED, NULL);
+    count(p, sent == XIAOTAI_OK ? FRAMES_SENT : PUBLISH_FAILURES);
+    return sent;
+}
+
 xiaotai_mqtt_t *xiaotai_presence_client(xiaotai_presence_t *p) { return p ? p->client : NULL; }
 
 void xiaotai_presence_stats(const xiaotai_presence_t *p, xiaotai_presence_stats_t *stats)
@@ -221,5 +287,8 @@ void xiaotai_presence_stats(const xiaotai_presence_t *p, xiaotai_presence_stats_
     stats->unbinds = atomic_load(&q->counters[UNBINDS]);
     stats->errors = atomic_load(&q->counters[ERRORS]);
     stats->events_dropped = atomic_load(&q->counters[DROPPED]);
+    stats->frames = atomic_load(&q->counters[FRAMES]);
+    stats->frames_rejected = atomic_load(&q->counters[FRAMES_REJECTED]);
+    stats->frames_sent = atomic_load(&q->counters[FRAMES_SENT]);
     stats->connected = atomic_load(&q->online);
 }

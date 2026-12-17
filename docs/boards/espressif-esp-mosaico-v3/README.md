@@ -67,7 +67,7 @@ idf.py -C firmware/esp-idf/esp32s31/mosaico-s31-xiaotai -B <构建目录> --prev
 idf.py -C firmware/esp-idf/esp32s31/mosaico-s31-xiaotai -B <构建目录> build
 ```
 
-需要 ESP-IDF 6.1（`esp32s31` 是预览目标）。当前是基础版：3.0 的 port、framework、hal 与桌面样例接入，开机打印板子身份、能力核对和 20 步自测结果（由 JSON 协议帧驱动）；屏、触摸、音频驱动还没接入，TiRTC 有默认关闭的可选构建（只编译验证过）。
+需要 ESP-IDF 6.1（`esp32s31` 是预览目标）。当前是基础版：3.0 的 port、framework、hal 与桌面样例接入，开机打印板子身份、能力核对、20 步自测结果（由 JSON 协议帧驱动）和 11 步信令自测结果（进程内信令桥与联系人）；屏、触摸、音频驱动还没接入，TiRTC 有默认关闭的可选构建（只编译验证过）。
 
 ## 测试
 

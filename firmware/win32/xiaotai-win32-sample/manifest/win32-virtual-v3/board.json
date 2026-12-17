@@ -2,6 +2,7 @@
   "schema_version": 2,
   "id": "win32-virtual-v3",
   "vendor": "XiaoTai",
+  "revision": "v3",
   "model": "Windows virtual desk",
   "platform": "host",
   "target": "win32",

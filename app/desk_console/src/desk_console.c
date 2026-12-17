@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "xiaotai/bridge.h"
+#include "xiaotai/contacts.h"
 #include "xiaotai/desk.h"
 #include "xiaotai/desk_status.h"
 #include "xiaotai/framework.h"
@@ -15,8 +17,12 @@
 static xiaotai_signal_t s_done;
 static xiaotai_desk_console_write_fn s_write;
 static void *s_write_ctx;
-/* What the desk said since the last command, for the self-test. */
-static char s_heard[256];
+/* What the desk said and the bridge sent since the last command, for the
+ * self-tests. */
+static char s_heard[1024];
+/* The bridge's counters when the signalling script began ("bridge" prints
+ * what changed since; zero before it ran). */
+static xiaotai_bridge_stats_t s_bridge_base;
 
 /* Real protocol frames (xiaotai/protocol.h), as the AI service and the call
  * signalling send them. */
@@ -57,6 +63,34 @@ static const struct {
      "设备档案：any / desk"},
 };
 
+/* The signalling script: frames as the presence connection hands them on
+ * ("mqtt"), with the sample contacts (xiaotai_desk_console_contacts). */
+#define MQTT_CALL "mqtt {\"type\":\"call."
+
+static const struct {
+    const char *command, *expected;
+} k_signal[XIAOTAI_DESK_CONSOLE_SIGNAL_STEPS] = {
+    {"contacts", "联系人 4 个：设备 2，微信 2"},
+    /* Online: the device profile goes out with the build's real version. */
+    {"online", "[发布] {\"type\":\"device.profile\""},
+    /* A device contact calls by dial number while the AI listens: named, a
+     * notice; accepted from the service, the device confirms; hung up. */
+    {MQTT_CALL "incoming\",\"session\":51,\"peer\":\"8001\"}", "来电联系人：Kitchen（设备 8001）"},
+    {MQTT_CALL "accept\",\"session\":0}", "[发布] {\"type\":\"call.accept\""},
+    {MQTT_CALL "hangup\",\"session\":0}", "[发布] {\"type\":\"call.hangup\""},
+    /* A WeChat contact calls into the idle desk and is rejected. */
+    {MQTT_CALL "incoming\",\"session\":52,\"peer\":\"wx-alice\"}", "来电联系人：Alice（微信）"},
+    {MQTT_CALL "reject\",\"session\":0}", "\"reason\":\"user\"}"},
+    /* The AI answers through the same connection. */
+    {"ai", "AI 开始听你说"},
+    {"mqtt {\"type\":\"ai.caption\",\"caption_type\":1,\"text\":\"Nice to meet you.\",\"is_final\":true,"
+     "\"emotion\":\"温和\"}",
+     "AI 情绪：gentle"},
+    /* A frame the protocol layer refuses changes nothing. */
+    {MQTT_CALL "incoming\",\"session\":53}", "信令帧被拒"},
+    {"bridge", "信令桥：收 6 拒 1 发 4（档案 1） 失败 0"},
+};
+
 static void write_line(const char *line)
 {
     if (s_write) s_write(line, s_write_ctx);
@@ -83,6 +117,45 @@ void xiaotai_desk_console_say(const char *text, void *ctx)
     write_line(line);
     const size_t used = strlen(s_heard);
     snprintf(s_heard + used, sizeof s_heard - used, "%s\n", text);
+}
+
+/* Appends text and a line end, cut to what is left. */
+static void heard(const char *text)
+{
+    const size_t used = strlen(s_heard);
+    const size_t room = sizeof s_heard - used - 1U;
+    size_t length = strlen(text);
+    if (length > room) length = room;
+    memcpy(s_heard + used, text, length);
+    if (length < room) s_heard[used + length++] = '\n';
+    s_heard[used + length] = '\0';
+}
+
+xiaotai_err_t xiaotai_desk_console_publish(const char *json, size_t length, void *ctx)
+{
+    (void)ctx;
+    char line[XIAOTAI_DESK_CONSOLE_LINE_MAX + 16];
+    snprintf(line, sizeof line, "  [发布] %.*s", (int)(length < XIAOTAI_DESK_CONSOLE_LINE_MAX ? length : 0U), json);
+    write_line(line);
+    heard(line + 2);
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_desk_console_contacts(void)
+{
+    static const char list[] =
+        "{\"code\":200,\"data\":{\"contacts\":["
+        "{\"type\":\"device\",\"device_id\":\"dev-kitchen\",\"remark\":\"Kitchen\",\"online\":true,"
+        "\"number\":\"8001\"},"
+        "{\"type\":\"voip\",\"device_id\":\"wx-alice\",\"name\":\"Alice\"},"
+        "{\"type\":\"device\",\"device_id\":\"dev-study\",\"device_name\":\"Study\",\"online\":false},"
+        "{\"type\":\"voip\",\"device_id\":\"wx-bob\",\"name\":\"Bob\"}]}}";
+    static xiaotai_contact_t storage[4];
+    static xiaotai_contacts_t book;
+    static xiaotai_json_token_t tokens[48];
+    xiaotai_err_t err = xiaotai_contacts_init(&book, storage, sizeof storage / sizeof storage[0]);
+    if (err == XIAOTAI_OK) err = xiaotai_contacts_load(&book, list, sizeof list - 1U, tokens, 48);
+    return err == XIAOTAI_OK ? xiaotai_desk_contacts(&book) : err;
 }
 
 /* Writes status lines [first, last] as "  [状态] <line>". */
@@ -144,6 +217,35 @@ bool xiaotai_desk_console_run(const char *line)
         write_status(key ? 4U : 5U, key ? 4U : 5U);
         return true;
     }
+    if (!strncmp(line, "mqtt ", 5) || !strcmp(line, "online")) {
+        xiaotai_bridge_stats_t before, after;
+        xiaotai_bridge_stats(&before);
+        const bool frame = line[0] == 'm';
+        const xiaotai_args_t args = {.value = frame ? (int32_t)strlen(line + 5) : 1};
+        const xiaotai_err_t err =
+            frame ? xiaotai_event_emit(XIAOTAI_BRIDGE_EVENT_FRAME, &args, line + 5, strlen(line + 5))
+                  : xiaotai_event_emit(XIAOTAI_BRIDGE_EVENT_CHANGED, &args, NULL, 0);
+        if (err != XIAOTAI_OK) return false;
+        /* The frame, the desk's frame event, the call's outcome, the reply. */
+        for (int i = 0; i < 3; ++i) handled_so_far();
+        xiaotai_bridge_stats(&after);
+        if (after.frames_refused != before.frames_refused)
+            xiaotai_desk_console_say("信令帧被拒（桥只计数）", NULL);
+        return true;
+    }
+    if (!strcmp(line, "bridge")) {
+        handled_so_far();
+        xiaotai_bridge_stats_t stats;
+        xiaotai_bridge_stats(&stats);
+        const xiaotai_bridge_stats_t *b = &s_bridge_base;
+        char text[96];
+        snprintf(text, sizeof text, "信令桥：收 %u 拒 %u 发 %u（档案 %u） 失败 %u",
+                 (unsigned)(stats.frames_in - b->frames_in), (unsigned)(stats.frames_refused - b->frames_refused),
+                 (unsigned)(stats.frames_out - b->frames_out), (unsigned)(stats.profiles - b->profiles),
+                 (unsigned)(stats.send_failures - b->send_failures));
+        xiaotai_desk_console_say(text, NULL);
+        return true;
+    }
     if (!strncmp(line, "frame ", 6)) {
         const xiaotai_err_t err = xiaotai_desk_frame(line + 6, strlen(line + 6));
         if (err != XIAOTAI_OK) {
@@ -159,7 +261,8 @@ bool xiaotai_desk_console_run(const char *line)
     } else if (!strcmp(line, "wait")) {
         xiaotai_delay_ms(XIAOTAI_DESK_CONSOLE_WAIT_MS);
     } else {
-        static const char *const known[] = {"ai", "speak", "ring", "answer", "reject", "hangup", "media"};
+        static const char *const known[] = {"ai",     "speak", "ring",  "answer",
+                                            "reject", "hangup", "media", "contacts"};
         bool found = false;
         for (size_t i = 0; i < sizeof known / sizeof known[0]; ++i) found = found || !strcmp(line, known[i]);
         char intent[24];
@@ -170,23 +273,43 @@ bool xiaotai_desk_console_run(const char *line)
     return true;
 }
 
-unsigned xiaotai_desk_console_selftest(void)
+static unsigned run_script(const char *const *commands, const char *const *expected, unsigned steps)
 {
     unsigned passed = 0;
     char line[XIAOTAI_DESK_CONSOLE_LINE_MAX + 96];
-    for (unsigned i = 0; i < XIAOTAI_DESK_CONSOLE_STEPS; ++i) {
-        snprintf(line, sizeof line, "> %s", k_script[i].command);
+    for (unsigned i = 0; i < steps; ++i) {
+        snprintf(line, sizeof line, "> %s", commands[i]);
         write_line(line);
         s_heard[0] = 0;
-        const bool ran = xiaotai_desk_console_run(k_script[i].command);
-        const bool ok = ran && strstr(s_heard, k_script[i].expected) != NULL;
+        const bool ran = xiaotai_desk_console_run(commands[i]);
+        const bool ok = ran && strstr(s_heard, expected[i]) != NULL;
         passed += ok;
-        snprintf(line, sizeof line, "  第 %2u 步 %-6s 期望「%s」：%s", i + 1, k_script[i].command,
-                 k_script[i].expected, ok ? "通过" : "不符");
+        snprintf(line, sizeof line, "  第 %2u 步 %-6s 期望「%s」：%s", i + 1, commands[i], expected[i],
+                 ok ? "通过" : "不符");
         write_line(line);
     }
-    snprintf(line, sizeof line, "%s：%u/%u 步符合预期", passed == XIAOTAI_DESK_CONSOLE_STEPS ? "PASS" : "FAIL", passed,
-             XIAOTAI_DESK_CONSOLE_STEPS);
+    snprintf(line, sizeof line, "%s：%u/%u 步符合预期", passed == steps ? "PASS" : "FAIL", passed, steps);
     write_line(line);
     return passed;
+}
+
+unsigned xiaotai_desk_console_selftest(void)
+{
+    const char *commands[XIAOTAI_DESK_CONSOLE_STEPS], *expected[XIAOTAI_DESK_CONSOLE_STEPS];
+    for (unsigned i = 0; i < XIAOTAI_DESK_CONSOLE_STEPS; ++i) {
+        commands[i] = k_script[i].command;
+        expected[i] = k_script[i].expected;
+    }
+    return run_script(commands, expected, XIAOTAI_DESK_CONSOLE_STEPS);
+}
+
+unsigned xiaotai_desk_console_signal_selftest(void)
+{
+    xiaotai_bridge_stats(&s_bridge_base);
+    const char *commands[XIAOTAI_DESK_CONSOLE_SIGNAL_STEPS], *expected[XIAOTAI_DESK_CONSOLE_SIGNAL_STEPS];
+    for (unsigned i = 0; i < XIAOTAI_DESK_CONSOLE_SIGNAL_STEPS; ++i) {
+        commands[i] = k_signal[i].command;
+        expected[i] = k_signal[i].expected;
+    }
+    return run_script(commands, expected, XIAOTAI_DESK_CONSOLE_SIGNAL_STEPS);
 }

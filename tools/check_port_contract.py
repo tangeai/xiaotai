@@ -40,7 +40,7 @@ SOURCE_DIRS = (
     "hal/src",
     "net/src", "net/discovery/src", "net/signaling/src", "net/rtc/src",
     "core/identity/src", "core/media/src", "core/call/src", "core/ai_chat/src", "core/protocol/src",
-    "core/desk/src",
+    "core/contacts/src", "core/desk/src", "core/bridge/src",
     "app/desk_console/src", "app/status_panel/src",
 )
 # 公开头目录：上面每个组件的 include/，加框架的内部头。
@@ -49,7 +49,8 @@ INCLUDE_DIRS = (
     "common/framework/include", "common/json/include", "common/eventlog/include", "common/at/include",
     "hal/include", "net/include", "net/discovery/include", "net/signaling/include", "net/rtc/include",
     "core/identity/include", "core/media/include", "core/call/include", "core/ai_chat/include",
-    "core/protocol/include", "core/desk/include", "app/desk_console/include", "app/status_panel/include",
+    "core/protocol/include", "core/contacts/include", "core/desk/include", "core/bridge/include",
+    "app/desk_console/include", "app/status_panel/include",
 )
 
 # 声明移植函数的头文件 → 分组。新芯片照组实现：OS 是任务、锁、队列、内存，KV 是持久存储，
