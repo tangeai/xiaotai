@@ -484,6 +484,12 @@ static xiaotai_err_t op_send(void *self, xiaotai_rtc_conn_t conn, const xiaotai_
     return XIAOTAI_OK;
 }
 
+static unsigned op_poll(void *self)
+{
+    (void)self;
+    return xiaotai_rtc_tirtc_poll();
+}
+
 static const xiaotai_rtc_backend_ops_t ops = {
     .caps = op_caps,
     .start = op_start,
@@ -493,6 +499,7 @@ static const xiaotai_rtc_backend_ops_t ops = {
     .cancel = NULL,
     .disconnect = op_disconnect,
     .send = op_send,
+    .poll = op_poll,
 };
 
 xiaotai_rtc_backend_t xiaotai_rtc_tirtc(const xiaotai_rtc_tirtc_config_t *config)

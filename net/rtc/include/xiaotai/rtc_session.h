@@ -95,6 +95,11 @@ xiaotai_err_t xiaotai_rtc_session_send(xiaotai_rtc_session_t *session, const xia
 xiaotai_err_t xiaotai_rtc_session_hangup(xiaotai_rtc_session_t *session);
 /* READY only: hang up first. */
 xiaotai_err_t xiaotai_rtc_session_stop(xiaotai_rtc_session_t *session);
+/* Lets the backend deliver what it queued (its poll op); the observer runs
+ * inside. Returns how many upcalls came; 0 without a poll op or when IDLE. */
+unsigned xiaotai_rtc_session_poll(xiaotai_rtc_session_t *session);
+/* True when the backend queues upcalls, so the owner must poll while started. */
+bool xiaotai_rtc_session_needs_poll(const xiaotai_rtc_session_t *session);
 
 xiaotai_rtc_session_state_t xiaotai_rtc_session_state(const xiaotai_rtc_session_t *session);
 void xiaotai_rtc_session_stats(const xiaotai_rtc_session_t *session, xiaotai_rtc_session_stats_t *stats);

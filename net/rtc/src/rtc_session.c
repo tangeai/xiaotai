@@ -222,6 +222,17 @@ xiaotai_err_t xiaotai_rtc_session_stop(xiaotai_rtc_session_t *s)
     return rc;
 }
 
+unsigned xiaotai_rtc_session_poll(xiaotai_rtc_session_t *s)
+{
+    if (!xiaotai_rtc_session_needs_poll(s) || s->state == XIAOTAI_RTC_SESSION_IDLE) return 0;
+    return s->config.backend.ops->poll(s->config.backend.self);
+}
+
+bool xiaotai_rtc_session_needs_poll(const xiaotai_rtc_session_t *s)
+{
+    return s && s->config.backend.ops && s->config.backend.ops->poll;
+}
+
 xiaotai_rtc_session_state_t xiaotai_rtc_session_state(const xiaotai_rtc_session_t *s)
 {
     return s ? s->state : XIAOTAI_RTC_SESSION_IDLE;

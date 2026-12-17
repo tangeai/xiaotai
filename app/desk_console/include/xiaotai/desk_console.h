@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 /* Text front end of the desk sample (xiaotai/desk.h): one command per line,
- * ai | ring | answer | hangup | wait, and a fixed self-test script. Shared by
+ * ai | ring | answer | reject | hangup | media | wait, and a fixed self-test
+ * script. Shared by
  * the Windows sample (stdin) and the boards (the script at boot). The live
  * status (xiaotai/desk_status.h): key and touch <x> <y> report an input and
  * print its status line, status prints all lines, each as "  [状态] <line>". */
@@ -13,7 +14,7 @@ extern "C" {
 #endif
 
 #define XIAOTAI_DESK_CONSOLE_WAIT_MS 2300U
-#define XIAOTAI_DESK_CONSOLE_STEPS 12U
+#define XIAOTAI_DESK_CONSOLE_STEPS 14U
 
 /* Receives every output line, without a line end. */
 typedef void (*xiaotai_desk_console_write_fn)(const char *line, void *ctx);

@@ -22,6 +22,7 @@ set(XIAOTAI_COMPONENTS
     xiaotai_net
     xiaotai_signaling
     xiaotai_rtc
+    xiaotai_media
     xiaotai_call
     xiaotai_desk
     xiaotai_desk_console

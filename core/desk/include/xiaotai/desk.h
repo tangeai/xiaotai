@@ -4,7 +4,9 @@
  * microphone on the framework's business task.
  *
  * Intents: desk.ai (start listening), desk.ring (an incoming call from
- * XIAOTAI_DESK_PEER), desk.answer, desk.reject, desk.hangup. The call is the
+ * XIAOTAI_DESK_PEER), desk.answer, desk.reject, desk.hangup, desk.media (sends
+ * XIAOTAI_DESK_MEDIA_FRAMES frames of a 500 Hz tone through the talking call
+ * and says how many came back over PCMA 8 kHz and their RMS). The call is the
  * call module's (core/call, xiaotai/call.h; module "call", which the desk
  * depends on): it rings into an idle device, waits as a notice while the AI
  * listens (answering ends the AI, rejecting keeps it), refuses a second call
@@ -22,6 +24,8 @@
  * Plain C on the public framework (common/framework), core/call, net/rtc and
  * port headers only; the same source runs in the Windows sample and on the
  * boards. */
+#include <stdint.h>
+
 #include "xiaotai/framework.h"
 
 #ifdef __cplusplus
@@ -30,6 +34,15 @@ extern "C" {
 
 #define XIAOTAI_DESK_RING_MS 2000U
 #define XIAOTAI_DESK_PEER "desk peer"
+#define XIAOTAI_DESK_MEDIA_FRAMES 25U
+
+/* The call audio the desk heard back (its audio_out): frames, samples and
+ * the sum of their squares, since the module started. */
+typedef struct {
+    uint32_t frames;
+    uint64_t samples;
+    uint64_t energy;
+} xiaotai_desk_heard_t;
 
 /* [owner] Receives every outcome as one line of text. */
 typedef void (*xiaotai_desk_say_fn)(const char *text, void *ctx);
@@ -43,6 +56,12 @@ const xiaotai_module_t *xiaotai_desk_module(xiaotai_desk_say_fn say, void *ctx);
  * ring time. A product with a real RTC package configures the call module
  * itself instead. */
 xiaotai_err_t xiaotai_desk_use_loopback(void);
+
+/* [owner] What the desk heard back so far (with xiaotai_desk_use_loopback). */
+void xiaotai_desk_heard(xiaotai_desk_heard_t *heard);
+
+/* The root mean square of samples whose squares sum to energy; 0 for none. */
+uint32_t xiaotai_desk_rms(uint64_t energy, uint64_t samples);
 
 #ifdef __cplusplus
 }

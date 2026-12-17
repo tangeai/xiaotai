@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-/* The boot self-test the boards run, on the host: all steps pass, and an
+/* The boot self-test the boards run, on the host: all steps pass (the media
+ * step's frames and level checked from the counters), and an
  * unknown command is refused without reaching the business task. The
  * network engine's events reach the console through the framework's bus. */
 #include <assert.h>
@@ -9,6 +10,7 @@
 #include "xiaotai/call.h"
 #include "xiaotai/desk.h"
 #include "xiaotai/desk_console.h"
+#include "xiaotai/media.h"
 #include "xiaotai/port/os.h"
 
 static unsigned s_lines;
@@ -26,6 +28,17 @@ static xiaotai_signal_t s_handled;
 static void handled(void *ctx)
 {
     (void)ctx;
+    xiaotai_signal_give(&s_handled);
+}
+
+/* Read on the owner: the call's counters and what the desk heard back. */
+static xiaotai_call_status_t s_call;
+static xiaotai_desk_heard_t s_heard;
+static void read_media(void *ctx)
+{
+    (void)ctx;
+    xiaotai_call_status(&s_call);
+    xiaotai_desk_heard(&s_heard);
     xiaotai_signal_give(&s_handled);
 }
 
@@ -50,9 +63,23 @@ int main(void)
     assert(!xiaotai_desk_console_run(NULL));
     assert(s_lines == 0);
     assert(xiaotai_desk_console_selftest() == XIAOTAI_DESK_CONSOLE_STEPS);
+    assert(xiaotai_signal_init(&s_handled) == XIAOTAI_OK);
+
+    /* The media step: 25 frames out and back over PCMA 8 kHz, none dropped,
+     * the bridge closed with the call; the tone (RMS 5657 at 16 kHz) keeps
+     * its level within 3 %. */
+    assert(xiaotai_run(read_media, NULL) == XIAOTAI_OK && xiaotai_signal_take(&s_handled, 2000));
+    assert(s_call.frames_sent == XIAOTAI_DESK_MEDIA_FRAMES && s_call.frames_received == XIAOTAI_DESK_MEDIA_FRAMES);
+    assert(s_call.frames_dropped == 0 && s_call.media_opens == 1 && s_call.media_closes == 1);
+    assert(s_heard.frames == XIAOTAI_DESK_MEDIA_FRAMES &&
+           s_heard.samples == (uint64_t)XIAOTAI_DESK_MEDIA_FRAMES * XIAOTAI_MEDIA_BOARD_FRAME);
+    const uint32_t rms = xiaotai_desk_rms(s_heard.energy, s_heard.samples);
+    printf("media: %u frames back, RMS %u\n", (unsigned)s_heard.frames, (unsigned)rms);
+    assert(rms > 5487 && rms < 5827);
+    assert(xiaotai_desk_rms(0, 0) == 0 && xiaotai_desk_rms(4ULL * 1000000ULL, 4) == 1000 &&
+           xiaotai_desk_rms(2ULL * 32768ULL * 32768ULL, 2) == 32768);
 
     /* Up, the same address again (said once), down, down again (said once), a new address. */
-    assert(xiaotai_signal_init(&s_handled) == XIAOTAI_OK);
     const unsigned before = s_lines;
     network("net.down", 0);
     assert(!s_last[0]);

@@ -24,7 +24,9 @@ static const struct {
      * AI, answer ends it. */
     {"ai", "AI 开始听你说"},     {"ring", "来电提醒"},     {"reject", "AI 对话继续"},
     {"ring", "来电提醒"},        {"answer", "通话中"},     {"ai", "BUSY"},
-    {"ring", "忙音"},            {"hangup", "设备空闲"},
+    {"ring", "忙音"},
+    /* The talking call's media: 16 kHz tone -> PCMA 8 kHz -> loopback -> back. */
+    {"media", "收 25/25 帧，丢 0"}, {"hangup", "设备空闲"},  {"media", "媒体不通"},
     /* Into an idle device a call rings, and ends by itself. */
     {"ring", "来电响铃"},        {"wait", "响铃超时"},     {"answer", "没有来电可接"},
     {"ai", "AI 开始听你说"},
@@ -120,7 +122,7 @@ bool xiaotai_desk_console_run(const char *line)
     if (!strcmp(line, "wait")) {
         xiaotai_delay_ms(XIAOTAI_DESK_CONSOLE_WAIT_MS);
     } else {
-        static const char *const known[] = {"ai", "ring", "answer", "reject", "hangup"};
+        static const char *const known[] = {"ai", "ring", "answer", "reject", "hangup", "media"};
         bool found = false;
         for (size_t i = 0; i < sizeof known / sizeof known[0]; ++i) found = found || !strcmp(line, known[i]);
         char intent[24];

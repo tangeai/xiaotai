@@ -16,7 +16,7 @@
 
 | 目录 | 内容 |
 |---|---|
-| `desk_console/` | 桌面样例的文本前端与开机自测（`xiaotai/desk_console.h`）：一行一条命令，固定 12 步脚本（含 AI 对话中来电转提醒、拒接保留 AI、接听打断 AI）；桌面样例报的网络连上、断开也从这里打印。`key`、`touch X Y`、`status` 驱动并打印实时状态（`xiaotai/desk_status.h`）。主机测试 `desk_selftest`。 |
+| `desk_console/` | 桌面样例的文本前端与开机自测（`xiaotai/desk_console.h`）：一行一条命令，固定 14 步脚本（含 AI 对话中来电转提醒、拒接保留 AI、接听打断 AI，通话中 PCMA 8k 媒体回环 25/25 帧、挂断后媒体不通）；桌面样例报的网络连上、断开也从这里打印。`key`、`touch X Y`、`status` 驱动并打印实时状态（`xiaotai/desk_status.h`）。主机测试 `desk_selftest`（含媒体步的帧数、0 丢帧、桥开关各 1 次、RMS 落在合成音 ±3%）。 |
 | `status_panel/` | 把桌面样例的实时状态画成屏上的文字条（`xiaotai/status_panel.h`）：自带 5×7 点阵字体，按屏幕大小放大；填调用方给的条带缓冲，交给胶水接的 `present()` 送屏，不碰硬件、不用 LVGL。第一次画满屏，之后只重画内容变了的那几条。主机测试 `status_panel`。 |
 
 **给本层 Agent**：开工前读上面的边界文档和检查 Skill；只改本目录及其测试；需要别层提供新接口时，按协作框架写跨层接口变更单，不直接改别层。

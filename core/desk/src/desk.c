@@ -3,6 +3,7 @@
 
 #include "desk_internal.h"
 #include "xiaotai/call.h"
+#include "xiaotai/media.h"
 #include "xiaotai/rtc_loopback.h"
 
 #include <stddef.h>
@@ -20,6 +21,14 @@ static int32_t s_generation;
 static xiaotai_desk_say_fn s_say;
 static void *s_say_ctx;
 static xiaotai_rtc_loopback_t s_loopback;
+/* Owner task only: the call audio heard back (the call module's audio_out). */
+static xiaotai_desk_heard_t s_heard;
+
+/* One period of a 500 Hz tone at 16 kHz, amplitude 8000: a board frame holds
+ * exactly ten. */
+static const int16_t k_tone[32] = {0,     1561,  3061,  4445,  5657,  6652,  7391,  7846,  8000,  7846,  7391,
+                                   6652,  5657,  4445,  3061,  1561,  0,     -1561, -3061, -4445, -5657, -6652,
+                                   -7391, -7846, -8000, -7846, -7391, -6652, -5657, -4445, -3061, -1561};
 
 static void say(const char *text)
 {
@@ -84,6 +93,63 @@ static void hangup(const xiaotai_args_t *args, void *ctx)
     if (xiaotai_call_hangup(0) != XIAOTAI_OK) say("没有通话");
 }
 
+static void heard(void *ctx, const int16_t *pcm, size_t samples)
+{
+    (void)ctx;
+    ++s_heard.frames;
+    s_heard.samples += samples;
+    for (size_t i = 0; i < samples; ++i) s_heard.energy += (uint64_t)((int32_t)pcm[i] * pcm[i]);
+}
+
+void xiaotai_desk_heard(xiaotai_desk_heard_t *out)
+{
+    if (out) *out = s_heard;
+}
+
+uint32_t xiaotai_desk_rms(uint64_t energy, uint64_t samples)
+{
+    if (!samples) return 0;
+    /* Integer square root of the mean, bit by bit. */
+    uint64_t rest = energy / samples, result = 0, one = 1ULL << 62;
+    while (one > rest) one >>= 2;
+    while (one) {
+        if (rest >= result + one) {
+            rest -= result + one;
+            result = (result >> 1) + one;
+        } else {
+            result >>= 1;
+        }
+        one >>= 2;
+    }
+    return (uint32_t)result;
+}
+
+/* Sends XIAOTAI_DESK_MEDIA_FRAMES frames of the tone through the talking
+ * call and says what came back: the loopback returns each PCMA frame at once. */
+static void media(const xiaotai_args_t *args, void *ctx)
+{
+    (void)args;
+    (void)ctx;
+    int16_t frame[XIAOTAI_MEDIA_BOARD_FRAME];
+    for (size_t i = 0; i < XIAOTAI_MEDIA_BOARD_FRAME; ++i) frame[i] = k_tone[i % 32U];
+    const xiaotai_desk_heard_t before = s_heard;
+    unsigned sent = 0, refused = 0;
+    for (unsigned i = 0; i < XIAOTAI_DESK_MEDIA_FRAMES; ++i) {
+        const xiaotai_err_t err = xiaotai_call_send_audio(frame, XIAOTAI_MEDIA_BOARD_FRAME);
+        if (err == XIAOTAI_ERR_INVALID_STATE) {
+            say("没有通话在讲，媒体不通");
+            return;
+        }
+        if (err == XIAOTAI_OK) ++sent;
+        else ++refused;
+    }
+    char text[128];
+    snprintf(text, sizeof text, "媒体回环 PCMA 8k：发 %u 收 %u/%u 帧，丢 %u，RMS %u", sent,
+             (unsigned)(s_heard.frames - before.frames), XIAOTAI_DESK_MEDIA_FRAMES, refused,
+             (unsigned)xiaotai_desk_rms(s_heard.energy - before.energy, s_heard.samples - before.samples));
+    say(text);
+}
+
 static void call_event(const xiaotai_event_t *event, void *ctx)
 {
     (void)ctx;
@@ -129,6 +195,7 @@ static xiaotai_err_t desk_init(void)
     s_ai = 0;
     s_network_up = false;
     s_generation = 0;
+    memset(&s_heard, 0, sizeof s_heard);
     xiaotai_err_t err;
     if ((err = desk_status_init()) != XIAOTAI_OK) return err;
     if ((err = xiaotai_event_subscribe(NET_UP, network_event, NULL)) != XIAOTAI_OK) return err;
@@ -141,7 +208,8 @@ static xiaotai_err_t desk_init(void)
     if ((err = xiaotai_intent_handle("desk.ring", ring, NULL)) != XIAOTAI_OK) return err;
     if ((err = xiaotai_intent_handle("desk.answer", answer, NULL)) != XIAOTAI_OK) return err;
     if ((err = xiaotai_intent_handle("desk.reject", reject, NULL)) != XIAOTAI_OK) return err;
-    return xiaotai_intent_handle("desk.hangup", hangup, NULL);
+    if ((err = xiaotai_intent_handle("desk.hangup", hangup, NULL)) != XIAOTAI_OK) return err;
+    return xiaotai_intent_handle("desk.media", media, NULL);
 }
 
 xiaotai_err_t xiaotai_desk_use_loopback(void)
@@ -150,6 +218,7 @@ xiaotai_err_t xiaotai_desk_use_loopback(void)
         .backend = xiaotai_rtc_loopback(&s_loopback),
         .device_id = "desk",
         .ring_timeout_ms = XIAOTAI_DESK_RING_MS,
+        .audio_out = heard,
     };
     return xiaotai_call_configure(&config);
 }

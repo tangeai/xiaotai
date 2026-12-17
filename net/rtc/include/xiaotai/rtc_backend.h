@@ -123,6 +123,11 @@ typedef struct {
      * next frame. XIAOTAI_ERR_INVALID_STATE: conn is not a connection. */
     xiaotai_err_t (*send)(void *self, xiaotai_rtc_conn_t conn, const xiaotai_rtc_frame_t *frame,
                           const uint8_t *data, size_t size, int *detail);
+    /* Optional. Hands the upcalls the stack queued (from its own threads, or
+     * held back on purpose) to the core, on the owner task, in order; returns
+     * how many. The core calls it often while started (xiaotai_rtc_session_poll).
+     * NULL: every upcall comes inline. */
+    unsigned (*poll)(void *self);
 } xiaotai_rtc_backend_ops_t;
 
 /* A backend: its ops and its state. */
@@ -131,7 +136,7 @@ typedef struct {
     void *self;
 } xiaotai_rtc_backend_t;
 
-/* [any] True when every mandatory op is present (cancel is optional). */
+/* [any] True when every mandatory op is present (cancel and poll are optional). */
 bool xiaotai_rtc_backend_valid(const xiaotai_rtc_backend_t *backend);
 
 #ifdef __cplusplus

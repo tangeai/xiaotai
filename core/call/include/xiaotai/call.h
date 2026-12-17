@@ -76,6 +76,9 @@ extern "C" {
 #define XIAOTAI_CALL_PEER_MAX 48U    /* with the terminator */
 #define XIAOTAI_CALL_TOKEN_MAX 128U  /* with the terminator */
 #define XIAOTAI_CALL_OUTBOX 8U
+/* While the RTC stack runs, a backend that queues its upcalls (the poll op of
+ * xiaotai/rtc_backend.h) is polled on the owner task this often. */
+#define XIAOTAI_CALL_POLL_MS 10U
 
 typedef enum {
     XIAOTAI_CALL_IDLE = 0,
@@ -112,6 +115,11 @@ typedef struct {
     const char *endpoint;        /* may be NULL */
     /* Default 45000. */
     uint32_t ring_timeout_ms;
+    /* [owner] The call's audio as it arrives: board PCM, 16 kHz mono (two
+     * samples per PCMA byte of the network frame). Only while TALKING; never
+     * after the call ended. May be NULL. */
+    void (*audio_out)(void *ctx, const int16_t *pcm, size_t samples);
+    void *audio_ctx;
 } xiaotai_call_config_t;
 
 /* [glue] Before xiaotai_framework_start(); copied. NULL: no backend and the
@@ -140,6 +148,12 @@ xiaotai_err_t xiaotai_call_reject(uint32_t session);
 xiaotai_err_t xiaotai_call_hangup(uint32_t session);
 /* [owner] The caller of a RINGING or WAITING call gave up (END_PEER_CANCEL). */
 xiaotai_err_t xiaotai_call_peer_cancel(uint32_t session);
+/* [owner] One board frame of the microphone (XIAOTAI_MEDIA_BOARD_FRAME
+ * samples, 16 kHz mono) for the TALKING call: encoded to one PCMA 8 kHz frame
+ * (xiaotai/media.h) and sent. XIAOTAI_ERR_INVALID_STATE when no call talks;
+ * XIAOTAI_ERR_INVALID_SIZE for another length; XIAOTAI_ERR_BUSY when the RTC
+ * stack's buffer is full (the frame is dropped and counted). */
+xiaotai_err_t xiaotai_call_send_audio(const int16_t *pcm, size_t samples);
 
 typedef struct {
     xiaotai_call_state_t state;
@@ -154,6 +168,12 @@ typedef struct {
     uint32_t stale_calls, stale_events;
     uint32_t notices_retried;       /* outbox sends the queue refused, sent again later */
     uint32_t notices_lost;          /* the outbox itself was full (should stay 0) */
+    /* The media of the calls: the bridge opens when a call connects and
+     * closes when it ends (once each). */
+    uint32_t media_opens, media_closes;
+    uint32_t frames_sent, frames_received; /* PCMA frames */
+    uint32_t frames_dropped;  /* not sent (stack busy or failed), or arrived for no talking call */
+    uint32_t polled;          /* RTC upcalls delivered by the poll timer */
 } xiaotai_call_status_t;
 
 /* [owner] A snapshot. */
