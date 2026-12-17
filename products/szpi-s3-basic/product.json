@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "id": "szpi-s3-basic",
+  "board": "lckfb-szpi-esp32s3-v3",
+  "tier": "T2",
+  "applications": ["companion"],
+  "home": "companion",
+  "features": [],
+  "interaction": {"profile": "touch-full", "layout": "compact", "voice_control": false},
+  "arbitration": {"policy": "phone", "ring_timeout_s": 30},
+  "plugins": []
+}

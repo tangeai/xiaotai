@@ -78,8 +78,11 @@ STEPS = [
     (CALL_FRAME + 'incoming","session":0,"peer":"second peer"}', "忙音"),
     # 通话的媒体（core/media）：16 kHz 合成音 → PCMA 8 kHz → 回环 → 解码升采样，25 帧收齐 0 丢
     ("media", "收 25/25 帧，丢 0"),
+    # 通话的视频（core/call → net/rtc 回环）：一帧 MJPEG 原样收回，缺 SOI、缺 EOI、过短三帧被拒（xiaotai/mjpeg.h）
+    ("video", "收 1/1 帧（22 字节），坏帧拒 3/3"),
     (CALL_FRAME + 'hangup","session":0}', "设备空闲"),
     ("media", "媒体不通"),
+    ("video", "视频不通"),
     # 空闲时来电直接响铃，超时自己结束
     (CALL_FRAME + 'incoming","session":0,"peer":"desk peer"}', "来电响铃"),
     ("wait", "响铃超时"),

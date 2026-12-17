@@ -183,8 +183,11 @@ xiaotai_err_t xiaotai_call_send_audio(const int16_t *pcm, size_t samples);
  * XIAOTAI_ERR_INVALID_STATE and counted (video_waiting_key).
  * XIAOTAI_ERR_INVALID_STATE also when no call talks; XIAOTAI_ERR_NOT_SUPPORTED
  * for a codec the RTC backend does not carry; XIAOTAI_ERR_INVALID_SIZE for 0
- * or more than XIAOTAI_CALL_VIDEO_MAX bytes; XIAOTAI_ERR_BUSY when the stack's
- * buffer is full (dropped and counted). */
+ * or more than XIAOTAI_CALL_VIDEO_MAX bytes; XIAOTAI_ERR_INVALID_ARG for an
+ * MJPEG frame that is not a whole JPEG (xiaotai/mjpeg.h: SOI first, EOI last;
+ * counted, video_rejected); XIAOTAI_ERR_BUSY when the stack's buffer is full
+ * (dropped and counted). Such a broken MJPEG frame that arrives is dropped
+ * too, before video_out, and counted the same way. */
 xiaotai_err_t xiaotai_call_send_video(const xiaotai_call_video_t *frame);
 /* [owner] Asks the peer of the TALKING call for a key frame of its video (to
  * recover a broken picture). XIAOTAI_ERR_INVALID_STATE when no call talks;
@@ -218,6 +221,7 @@ typedef struct {
     uint64_t video_bytes_sent, video_bytes_received;
     uint32_t video_key_requests;      /* the peer asked us for a key frame (talking call) */
     uint32_t video_key_requests_sent; /* we asked the peer for one */
+    uint32_t video_rejected;          /* MJPEG frames that were not a whole JPEG, out or in */
 } xiaotai_call_status_t;
 
 /* [owner] A snapshot. */

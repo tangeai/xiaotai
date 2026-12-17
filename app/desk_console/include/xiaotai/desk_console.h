@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 /* Text front end of the desk sample (xiaotai/desk.h): one command per line,
- * ai | speak | ring | answer | reject | hangup | media | wait, frame <json> (one
+ * ai | speak | ring | answer | reject | hangup | media | video | wait, frame <json> (one
  * protocol frame, xiaotai/protocol.h, given to xiaotai_desk_frame(); a refused
  * one is said as "协议帧被拒（...）"), and a fixed self-test script driven by
  * real frames. Shared by

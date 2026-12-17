@@ -23,6 +23,7 @@ python3 tools/tirtc_sources.py fetch esp32s3-idf6.0          # 下载到 git 忽
 python3 tools/tirtc_sources.py verify esp32s3-idf6.0 包.tgz  # 自己下载的包核对哈希
 python3 tools/tirtc_sources.py fetch esp32p4-idf6.1          # 官方组件仓文件取到 tirtc-sdk/esp32p4-idf6.1/ 并逐个核对
 python3 tools/tirtc_sources.py fetch esp32s31-idf6.1         # 同上，ESP32-S31
+python3 tools/tirtc_sources.py fetch esp32s3-idf6.1          # 同上，ESP32-S3（Xtensa，picolibc）
 ```
 
 规则：

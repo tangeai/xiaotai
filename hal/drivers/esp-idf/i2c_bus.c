@@ -39,6 +39,20 @@ xiaotai_err_t xiaotai_i2c_bus_probe(xiaotai_i2c_bus_t *bus, uint8_t address)
     return err == ESP_OK ? XIAOTAI_OK : err == ESP_ERR_TIMEOUT ? XIAOTAI_ERR_TIMEOUT : XIAOTAI_ERR_NOT_FOUND;
 }
 
+xiaotai_err_t xiaotai_i2c_bus_write(xiaotai_i2c_bus_t *bus, uint8_t address, const uint8_t *data, size_t size)
+{
+    if (!bus || address > 0x7f || !data || !size) return XIAOTAI_ERR_INVALID_ARG;
+    const i2c_device_config_t config = {
+        .dev_addr_length = I2C_ADDR_BIT_LEN_7, .device_address = address, .scl_speed_hz = bus->hz,
+    };
+    i2c_master_dev_handle_t device;
+    esp_err_t err = i2c_master_bus_add_device(bus->handle, &config, &device);
+    if (err != ESP_OK) return err == ESP_ERR_NO_MEM ? XIAOTAI_ERR_NO_MEM : XIAOTAI_FAIL;
+    err = i2c_master_transmit(device, data, size, PROBE_TIMEOUT_MS);
+    (void)i2c_master_bus_rm_device(device);
+    return err == ESP_OK ? XIAOTAI_OK : err == ESP_ERR_TIMEOUT ? XIAOTAI_ERR_TIMEOUT : XIAOTAI_ERR_NOT_FOUND;
+}
+
 uint32_t xiaotai_i2c_bus_hz(const xiaotai_i2c_bus_t *bus) { return bus ? bus->hz : 0; }
 
 void *xiaotai_i2c_bus_native(xiaotai_i2c_bus_t *bus) { return bus ? bus->handle : NULL; }

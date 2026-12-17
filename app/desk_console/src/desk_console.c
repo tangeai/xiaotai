@@ -481,7 +481,7 @@ bool xiaotai_desk_console_run(const char *line)
         xiaotai_delay_ms(XIAOTAI_DESK_CONSOLE_WAIT_MS);
     } else {
         static const char *const known[] = {"ai",     "speak", "ring",  "answer",
-                                            "reject", "hangup", "media", "contacts"};
+                                            "reject", "hangup", "media", "video", "contacts"};
         bool found = false;
         for (size_t i = 0; i < sizeof known / sizeof known[0]; ++i) found = found || !strcmp(line, known[i]);
         char intent[24];

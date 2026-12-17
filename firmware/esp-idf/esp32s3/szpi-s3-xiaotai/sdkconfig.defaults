@@ -1,0 +1,25 @@
+CONFIG_IDF_TARGET="esp32s3"
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="16MB"
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=10240
+# The board's USB port goes to the chip's USB Serial/JTAG: the console runs on it.
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+# 8 MB octal PSRAM in the module, 80 MHz as on the 2.x board.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_SPEED_80M=y
+CONFIG_SPIRAM_MEMTEST=y
+CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=131072
+# Wi-Fi is the chip's own radio, driven by the network engine (net/); its
+# buffers and lwIP may live in PSRAM.
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+# Network engine (net/): the basic build has no provisioning. Neither the
+# setup access point with its page nor the serial path is built, so leaving the
+# network never opens a setup method (the same as the P4 and S31 builds).
+# CONFIG_XIAOTAI_NET_PROVISION_PORTAL is not set
+# CONFIG_XIAOTAI_NET_PROVISION_SERIAL is not set

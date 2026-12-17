@@ -861,14 +861,24 @@ void xiaotai_esp_app_run(const xiaotai_esp_app_board_t *board)
     printf("ai chat check: %u failures\n", ai_chat_check());
     printf("protocol check: %u failures\n",
            protocol_check(XIAOTAI_BOARD_ID, identity.revision, XIAOTAI_FIRMWARE_VERSION));
-    printf("media check: %u failures\n", media_check());
-    memory_mark("media check");
+    /* The media checks run on the board's microphone and speaker. */
+    const bool audible = product_needs(XIAOTAI_NEED_AUDIO_IN | XIAOTAI_NEED_AUDIO_OUT);
+    if (audible) {
+        printf("media check: %u failures\n", media_check());
+        memory_mark("media check");
+    } else {
+        printf("media check: skipped, not in the product's needs\n");
+    }
     printf("bridge check: %u failures\n", bridge_check());
     memory_mark("bridge check");
     printf("room check: %u failures\n", room_check());
     memory_mark("room check");
-    printf("room media check: %u failures\n", room_media_check());
-    memory_mark("room media check");
+    if (audible) {
+        printf("room media check: %u failures\n", room_media_check());
+        memory_mark("room media check");
+    } else {
+        printf("room media check: skipped, not in the product's needs\n");
+    }
     if (s_board->business_checks) s_board->business_checks();
 #if XIAOTAI_ESP_APP_TIRTC
     printf("tirtc check: %u failures\n", tirtc_check());

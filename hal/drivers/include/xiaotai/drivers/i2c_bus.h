@@ -25,6 +25,10 @@ typedef struct {
 xiaotai_err_t xiaotai_i2c_bus_open(const xiaotai_i2c_bus_config_t *config, xiaotai_i2c_bus_t **out);
 /* [any] XIAOTAI_OK when a device acknowledges address (7-bit). */
 xiaotai_err_t xiaotai_i2c_bus_probe(xiaotai_i2c_bus_t *bus, uint8_t address);
+/* [board] Writes size bytes (a register and its value, say) to the device at
+ * address (7-bit) at the bus speed, for a small chip the board sets once (an
+ * I/O expander). XIAOTAI_ERR_NOT_FOUND when it does not acknowledge. */
+xiaotai_err_t xiaotai_i2c_bus_write(xiaotai_i2c_bus_t *bus, uint8_t address, const uint8_t *data, size_t size);
 /* [any] Speed devices on this bus are added with. */
 uint32_t xiaotai_i2c_bus_hz(const xiaotai_i2c_bus_t *bus);
 /* [driver] The platform's bus handle, for drivers on the same platform only
