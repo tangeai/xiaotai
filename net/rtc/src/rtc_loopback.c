@@ -4,7 +4,10 @@
 
 #include <string.h>
 
-static const xiaotai_rtc_caps_t CAPS = {.name = "loopback", .video = true, .cancel_pending = true};
+static const xiaotai_rtc_caps_t CAPS = {
+    .name = "loopback", .video = true, .cancel_pending = true,
+    .video_codecs = XIAOTAI_RTC_VIDEO_BIT(XIAOTAI_RTC_VIDEO_H264) | XIAOTAI_RTC_VIDEO_BIT(XIAOTAI_RTC_VIDEO_MJPEG),
+};
 
 static const xiaotai_rtc_caps_t *lb_caps(void *self)
 {
@@ -99,6 +102,11 @@ static xiaotai_err_t lb_send(void *self, xiaotai_rtc_conn_t conn, const xiaotai_
     xiaotai_rtc_loopback_t *l = self;
     *detail = 0;
     if (!conn || conn != l->live) return XIAOTAI_ERR_INVALID_STATE;
+    if (frame->media == XIAOTAI_RTC_MEDIA_VIDEO) {
+        if (frame->codec >= 32U || !(CAPS.video_codecs & XIAOTAI_RTC_VIDEO_BIT(frame->codec)))
+            return XIAOTAI_ERR_NOT_SUPPORTED;
+        ++l->video_frames;
+    }
     if (l->defer_frames) {
         if (size > XIAOTAI_RTC_LOOPBACK_FRAME_MAX) return XIAOTAI_ERR_INVALID_SIZE;
         if (l->queued >= XIAOTAI_RTC_LOOPBACK_QUEUE) return XIAOTAI_ERR_BUSY;

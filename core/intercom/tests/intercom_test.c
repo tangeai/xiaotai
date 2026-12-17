@@ -7,7 +7,10 @@
  * notice, rejecting it keeps the room, accepting it suspends the room and
  * gives up the floor, and the room listens again once the call ended, showing
  * who talks by then. Every room ends with exactly one end event; no event is
- * lost. */
+ * lost. The room's media over its own loopback link: push to talk sends PCMA
+ * frames that come back decoded, release stops them, a call that takes the
+ * audio closes the room's bridge (the call talks), the resume opens it, and
+ * leaving hangs the link up; nothing is dropped. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,6 +19,7 @@
 #include "xiaotai/call.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/intercom.h"
+#include "xiaotai/media.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai/rtc_loopback.h"
 
@@ -36,7 +40,18 @@ typedef struct {
 static record_t s_records[128];
 static size_t s_count, s_seen;
 static xiaotai_signal_t s_sync;
-static xiaotai_rtc_loopback_t s_loop;
+static xiaotai_rtc_loopback_t s_loop, s_room_loop;
+static unsigned s_room_heard;
+static size_t s_room_samples;
+static int16_t s_mic[XIAOTAI_MEDIA_BOARD_FRAME];
+
+static void room_audio(void *ctx, const int16_t *pcm, size_t samples)
+{
+    (void)ctx;
+    (void)pcm;
+    ++s_room_heard;
+    s_room_samples += samples;
+}
 
 static void on_event(const xiaotai_event_t *event, void *ctx)
 {
@@ -117,6 +132,9 @@ static void do_announce(void) { s_result = xiaotai_call_announce("caller", NULL,
 static void do_accept(void) { s_result = xiaotai_call_accept(s_session); }
 static void do_reject(void) { s_result = xiaotai_call_reject(s_session); }
 static void do_hangup(void) { s_result = xiaotai_call_hangup(s_session); }
+static void do_send(void) { s_result = xiaotai_intercom_send_audio(s_mic, XIAOTAI_MEDIA_BOARD_FRAME); }
+static void do_send_short(void) { s_result = xiaotai_intercom_send_audio(s_mic, 10); }
+static void do_send_call(void) { s_result = xiaotai_call_send_audio(s_mic, XIAOTAI_MEDIA_BOARD_FRAME); }
 
 static xiaotai_err_t run(job_fn fn)
 {
@@ -301,6 +319,63 @@ static void endings(void)
     CHECK(!strcmp(xiaotai_intercom_end_name(XIAOTAI_INTERCOM_END_SYSTEM), "system"));
 }
 
+static void room_media(void)
+{
+    for (size_t i = 0; i < XIAOTAI_MEDIA_BOARD_FRAME; ++i) s_mic[i] = (int16_t)((int)(i % 40U) * 400 - 8000);
+    const xiaotai_intercom_status_t before = *room();
+    const unsigned heard = s_room_heard;
+    CHECK(run_arg(do_join, "lab", false) == XIAOTAI_OK);
+    expect(XIAOTAI_INTERCOM_EVENT_STATE, packed(XIAOTAI_INTERCOM_LISTENING, 0, false), "");
+    CHECK(room()->linked && s_room.links == before.links + 1 && s_room_loop.live);
+    CHECK(s_room.media_opens == before.media_opens + 1);
+    CHECK(run(do_send) == XIAOTAI_ERR_INVALID_STATE); /* listening: the microphone is not ours */
+
+    /* Push to talk: 50 frames out, each back decoded. */
+    CHECK(run(do_press) == XIAOTAI_OK);
+    expect(XIAOTAI_INTERCOM_EVENT_STATE, packed(XIAOTAI_INTERCOM_TALKING, 0, false), "");
+    CHECK(run(do_send_short) == XIAOTAI_ERR_INVALID_SIZE);
+    for (int i = 0; i < 50; ++i) CHECK(run(do_send) == XIAOTAI_OK);
+    CHECK(s_room_heard == heard + 50U && s_room_samples >= 50U * XIAOTAI_MEDIA_BOARD_FRAME);
+    CHECK(run(do_release) == XIAOTAI_OK);
+    expect(XIAOTAI_INTERCOM_EVENT_STATE, packed(XIAOTAI_INTERCOM_LISTENING, 0, false), "");
+    CHECK(run(do_send) == XIAOTAI_ERR_INVALID_STATE); /* released: the microphone stops */
+
+    /* A call takes the audio while we talk: the room's bridge closes, the
+     * call talks, the room's frames are refused. */
+    CHECK(run(do_press) == XIAOTAI_OK);
+    expect(XIAOTAI_INTERCOM_EVENT_STATE, packed(XIAOTAI_INTERCOM_TALKING, 0, false), "");
+    CHECK(run(do_announce) == XIAOTAI_OK);
+    expect(XIAOTAI_EVENT_CALL_WAITING, -1, "caller");
+    CHECK(run(do_accept) == XIAOTAI_OK);
+    expect(XIAOTAI_INTERCOM_EVENT_STATE, packed(XIAOTAI_INTERCOM_SUSPENDED, 0, true), "");
+    CHECK(run(do_send) == XIAOTAI_ERR_INVALID_STATE);
+    CHECK(run(do_send_call) == XIAOTAI_OK);
+    CHECK(room()->linked && s_room.media_closes == before.media_closes + 1 && s_call.frames_sent >= 1);
+
+    /* The call ends: the room's bridge opens again, talking works again. */
+    CHECK(run(do_hangup) == XIAOTAI_OK);
+    expect(XIAOTAI_EVENT_CALL_ENDED, -1, "local");
+    expect(XIAOTAI_INTERCOM_EVENT_STATE, packed(XIAOTAI_INTERCOM_LISTENING, 0, false), "");
+    CHECK(room()->media_opens == before.media_opens + 2);
+    CHECK(run(do_press) == XIAOTAI_OK);
+    expect(XIAOTAI_INTERCOM_EVENT_STATE, packed(XIAOTAI_INTERCOM_TALKING, 0, false), "");
+    for (int i = 0; i < 3; ++i) CHECK(run(do_send) == XIAOTAI_OK);
+    CHECK(run(do_release) == XIAOTAI_OK);
+    expect(XIAOTAI_INTERCOM_EVENT_STATE, packed(XIAOTAI_INTERCOM_LISTENING, 0, false), "");
+
+    /* Leaving hangs the link up. */
+    CHECK(run(do_leave) == XIAOTAI_OK);
+    expect(XIAOTAI_INTERCOM_EVENT_STATE, packed(XIAOTAI_INTERCOM_IDLE, 0, false), "");
+    expect(XIAOTAI_INTERCOM_EVENT_ENDED, XIAOTAI_INTERCOM_END_LEFT, "left");
+    expect_quiet();
+    const xiaotai_intercom_status_t *after = room();
+    CHECK(!after->linked && !s_room_loop.live && after->media_opens == after->media_closes);
+    CHECK(after->frames_sent == before.frames_sent + 53U && after->frames_received == before.frames_received + 53U);
+    CHECK(after->frames_dropped == 0 && after->link_failures == 0 && s_room_heard == heard + 53U);
+    printf("core_intercom: room media over the loopback: 53 PCMA frames out and back, 0 dropped, "
+           "bridge %u opens %u closes\n", (unsigned)after->media_opens, (unsigned)after->media_closes);
+}
+
 int main(void)
 {
     CHECK(xiaotai_signal_init(&s_sync) == XIAOTAI_OK);
@@ -310,11 +385,17 @@ int main(void)
     s_modules[3] = &RECORDER;
     const xiaotai_call_config_t config = {.backend = xiaotai_rtc_loopback(&s_loop), .device_id = "dev"};
     CHECK(xiaotai_call_configure(&config) == XIAOTAI_OK);
+    CHECK(xiaotai_intercom_configure(&(xiaotai_intercom_config_t){.backend = xiaotai_rtc_loopback(&s_room_loop)}) ==
+          XIAOTAI_ERR_INVALID_ARG); /* no device id */
+    const xiaotai_intercom_config_t room_config = {
+        .backend = xiaotai_rtc_loopback(&s_room_loop), .device_id = "dev", .audio_out = room_audio};
+    CHECK(xiaotai_intercom_configure(&room_config) == XIAOTAI_OK);
     CHECK(xiaotai_framework_start(&s_framework) == XIAOTAI_OK);
 
     join_members_floor();
     incoming_call();
     endings();
+    room_media();
     xiaotai_framework_reset();
     puts("core_intercom: ok");
     return 0;

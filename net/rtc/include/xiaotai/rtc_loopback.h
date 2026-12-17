@@ -10,7 +10,10 @@
  * it later, and can make the peer hang up, to reach the states a real stack
  * reaches asynchronously. With defer_frames the frames sent come back only
  * when the owner polls (the backend's poll op), as from a real stack's
- * threads; a connection that goes away drops what it still had queued.
+ * threads; a connection that goes away drops what it still had queued, and a
+ * deferred frame holds at most XIAOTAI_RTC_LOOPBACK_FRAME_MAX bytes (a larger
+ * one, such as most video, is refused with XIAOTAI_ERR_INVALID_SIZE; inline,
+ * frames of any size come back). Video in H.264 and MJPEG.
  * Call everything on the session's owner task. */
 #include <stdbool.h>
 #include <stdint.h>
@@ -39,6 +42,7 @@ typedef struct {
     uint32_t next_conn;
     uint32_t connects, frames, closes;
     uint32_t polled, dropped; /* deferred frames delivered by poll, dropped with their connection */
+    uint32_t video_frames;    /* VIDEO frames taken (H.264 or MJPEG; others NOT_SUPPORTED) */
     struct {
         xiaotai_rtc_frame_t frame;
         uint16_t size;

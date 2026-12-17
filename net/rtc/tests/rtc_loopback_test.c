@@ -18,12 +18,18 @@
 
 static unsigned s_events[5];
 static xiaotai_rtc_end_t s_reason;
+static xiaotai_rtc_frame_t s_frame;
+static size_t s_size;
 
 static void observe(void *ctx, const xiaotai_rtc_session_event_t *event)
 {
     (void)ctx;
     ++s_events[event->kind];
     if (event->kind == XIAOTAI_RTC_SESSION_EVENT_ENDED) s_reason = event->reason;
+    if (event->kind == XIAOTAI_RTC_SESSION_EVENT_FRAME) {
+        s_frame = *event->frame;
+        s_size = event->size;
+    }
 }
 
 int main(void)
@@ -50,6 +56,31 @@ int main(void)
     const xiaotai_rtc_frame_t frame = {.media = XIAOTAI_RTC_MEDIA_AUDIO};
     CHECK(xiaotai_rtc_session_send(&s, &frame, pcm, sizeof pcm) == XIAOTAI_OK);
     CHECK(s_events[XIAOTAI_RTC_SESSION_EVENT_FRAME] == 1 && lb.frames == 1);
+    /* Video: H.264 and MJPEG come back with codec and key flag, of any size
+     * inline; no codec or an unknown one is not carried. */
+    const xiaotai_rtc_caps_t *caps = backend.ops->caps(backend.self);
+    CHECK(caps->video && caps->video_codecs == (XIAOTAI_RTC_VIDEO_BIT(XIAOTAI_RTC_VIDEO_H264) |
+                                                XIAOTAI_RTC_VIDEO_BIT(XIAOTAI_RTC_VIDEO_MJPEG)));
+    static uint8_t picture[4096];
+    xiaotai_rtc_frame_t video = {.media = XIAOTAI_RTC_MEDIA_VIDEO, .stream = 1, .key = true,
+                                 .timestamp_ms = 40, .codec = XIAOTAI_RTC_VIDEO_H264};
+    CHECK(xiaotai_rtc_session_send(&s, &video, picture, sizeof picture) == XIAOTAI_OK);
+    CHECK(s_frame.media == XIAOTAI_RTC_MEDIA_VIDEO && s_frame.codec == XIAOTAI_RTC_VIDEO_H264 && s_frame.key &&
+          s_frame.stream == 1 && s_frame.timestamp_ms == 40 && s_size == sizeof picture);
+    video.codec = XIAOTAI_RTC_VIDEO_MJPEG;
+    video.key = false;
+    CHECK(xiaotai_rtc_session_send(&s, &video, picture, 100) == XIAOTAI_OK);
+    CHECK(s_frame.codec == XIAOTAI_RTC_VIDEO_MJPEG && !s_frame.key && s_size == 100);
+    video.codec = XIAOTAI_RTC_VIDEO_NONE;
+    CHECK(xiaotai_rtc_session_send(&s, &video, picture, 100) == XIAOTAI_ERR_NOT_SUPPORTED);
+    video.codec = 7;
+    CHECK(xiaotai_rtc_session_send(&s, &video, picture, 100) == XIAOTAI_ERR_NOT_SUPPORTED);
+    CHECK(lb.video_frames == 2 && s_events[XIAOTAI_RTC_SESSION_EVENT_FRAME] == 3);
+    /* Deferred, a frame holds at most XIAOTAI_RTC_LOOPBACK_FRAME_MAX bytes. */
+    lb.defer_frames = true;
+    video.codec = XIAOTAI_RTC_VIDEO_H264;
+    CHECK(xiaotai_rtc_session_send(&s, &video, picture, sizeof picture) == XIAOTAI_ERR_INVALID_SIZE);
+    lb.defer_frames = false;
     CHECK(xiaotai_rtc_session_hangup(&s) == XIAOTAI_OK);
     CHECK(xiaotai_rtc_session_state(&s) == XIAOTAI_RTC_SESSION_READY && s_reason == XIAOTAI_RTC_END_LOCAL);
 

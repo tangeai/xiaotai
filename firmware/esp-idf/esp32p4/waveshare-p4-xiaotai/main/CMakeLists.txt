@@ -12,3 +12,8 @@ idf_component_register(SRCS "main.c" "status_screen.c" "signaling_check.c" "medi
 if(tirtc)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE XIAOTAI_P4_TIRTC=1)
 endif()
+# A local check only: -DXIAOTAI_P4_H264_DUMP=1 prints the video check's first
+# key frame as hex (to rebuild the .h264 file on the computer for ffprobe).
+if(XIAOTAI_P4_H264_DUMP)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE XIAOTAI_P4_H264_DUMP=1)
+endif()

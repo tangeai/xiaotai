@@ -33,11 +33,28 @@ extern "C" {
  * on_closed() reported it. */
 typedef uintptr_t xiaotai_rtc_conn_t;
 
+/* How a VIDEO frame's bytes are coded. Appended, never renumbered. */
+typedef enum {
+    XIAOTAI_RTC_VIDEO_NONE = 0,
+    /* One H.264 access unit as an Annex-B byte stream (start codes 00 00 01 or
+     * 00 00 00 01); a key frame carries SPS, PPS and an IDR slice. */
+    XIAOTAI_RTC_VIDEO_H264,
+    /* One complete JPEG image (FF D8 .. FF D9); every frame is a key frame. */
+    XIAOTAI_RTC_VIDEO_MJPEG,
+} xiaotai_rtc_video_codec_t;
+
+/* Bit of a codec in xiaotai_rtc_caps_t.video_codecs. */
+#define XIAOTAI_RTC_VIDEO_BIT(codec) (1u << (unsigned)(codec))
+
 /* What the linked package can do; constant for the life of the program. */
 typedef struct {
     const char *name;    /* static, e.g. "tirtc 2.6.3" or "host fake" */
-    bool video;          /* frames of kind VIDEO can be sent and received */
+    /* Frames of kind VIDEO can be sent, in the codecs of video_codecs. Video
+     * that arrives is handed up when it fits what the backend can carry to the
+     * owner task (a queuing backend documents its frame size). */
+    bool video;
     bool cancel_pending; /* a connect still waiting for its result can be withdrawn */
+    uint32_t video_codecs; /* XIAOTAI_RTC_VIDEO_BIT() of each codec it sends; 0 without video */
 } xiaotai_rtc_caps_t;
 
 /* Everything a start needs. Strings are valid during the call only. */
@@ -78,6 +95,7 @@ typedef struct {
     uint8_t stream;
     bool key;              /* VIDEO: a key frame */
     uint32_t timestamp_ms;
+    uint8_t codec;         /* VIDEO: an xiaotai_rtc_video_codec_t; 0 otherwise */
 } xiaotai_rtc_frame_t;
 
 /* Upcalls from the backend into the core. ctx is the core's; data is valid
@@ -120,7 +138,9 @@ typedef struct {
      * dead for the core whatever the result. */
     xiaotai_err_t (*disconnect)(void *self, xiaotai_rtc_conn_t conn, int *detail);
     /* Sends one frame. XIAOTAI_ERR_BUSY: the stack's buffer is full, try the
-     * next frame. XIAOTAI_ERR_INVALID_STATE: conn is not a connection. */
+     * next frame (for video: the next key frame). XIAOTAI_ERR_INVALID_STATE:
+     * conn is not a connection. XIAOTAI_ERR_NOT_SUPPORTED: a medium or video
+     * codec the backend does not carry. */
     xiaotai_err_t (*send)(void *self, xiaotai_rtc_conn_t conn, const xiaotai_rtc_frame_t *frame,
                           const uint8_t *data, size_t size, int *detail);
     /* Optional. Hands the upcalls the stack queued (from its own threads, or

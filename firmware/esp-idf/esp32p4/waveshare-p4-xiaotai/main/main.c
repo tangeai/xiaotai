@@ -941,6 +941,181 @@ static unsigned h264_check(void)
     return failures;
 }
 
+/* ------------------------------------------------------- call video */
+
+#ifndef XIAOTAI_P4_H264_DUMP
+#define XIAOTAI_P4_H264_DUMP 0 /* 1: print the first key frame as hex (a local check with ffprobe) */
+#endif
+
+/* FNV-1a over a frame: what was sent and what came back must agree. */
+static uint32_t fnv1a(const uint8_t *data, size_t size)
+{
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < size; ++i) h = (h ^ data[i]) * 16777619u;
+    return h;
+}
+
+/* Seen on the business task as each video frame of the call comes back. */
+static struct {
+    unsigned frames, keys, valid;
+    xiaotai_h264_nals_t nals; /* summed over the frames */
+    uint64_t bytes;
+    uint32_t hash;            /* of the last frame */
+} s_video_back;
+
+static void video_back(void *ctx, const xiaotai_call_video_t *frame)
+{
+    (void)ctx;
+    xiaotai_h264_nals_t nals;
+    xiaotai_h264_scan(frame->data, frame->size, &nals);
+    ++s_video_back.frames;
+    s_video_back.keys += frame->key;
+    s_video_back.valid += nals.valid && frame->codec == XIAOTAI_RTC_VIDEO_H264;
+    s_video_back.nals.sps += nals.sps;
+    s_video_back.nals.pps += nals.pps;
+    s_video_back.nals.idr += nals.idr;
+    s_video_back.nals.slices += nals.slices;
+    s_video_back.bytes += frame->size;
+    s_video_back.hash = fnv1a(frame->data, frame->size);
+}
+
+static xiaotai_signal_t s_video_done;
+static xiaotai_call_video_t s_video_frame;
+static xiaotai_err_t s_video_result;
+static long s_video_heap; /* free heap after minus before, summed over the sends (business task) */
+static xiaotai_call_status_t s_video_call;
+
+static void video_send(void *ctx)
+{
+    (void)ctx;
+    const size_t before = heap_caps_get_free_size(MALLOC_CAP_8BIT);
+    s_video_result = xiaotai_call_send_video(&s_video_frame);
+    s_video_heap += (long)heap_caps_get_free_size(MALLOC_CAP_8BIT) - (long)before;
+    xiaotai_signal_give(&s_video_done);
+}
+
+static void video_status(void *ctx)
+{
+    (void)ctx;
+    xiaotai_call_status(&s_video_call);
+    xiaotai_signal_give(&s_video_done);
+}
+
+static bool video_on_owner(void (*job)(void *))
+{
+    return xiaotai_run(job, NULL) == XIAOTAI_OK && xiaotai_signal_take(&s_video_done, 2000);
+}
+
+#define VIDEO_FRAMES 5U
+
+/* Live camera frames through the hardware H.264 encoder into the call's
+ * video channel (core/call over the desk's loopback RTC backend): a call is
+ * answered, each frame is encoded and handed to xiaotai_call_send_video() on
+ * the business task as it comes, and what comes back (the desk's video
+ * watcher) is scanned for SPS/PPS/IDR and compared by hash. The video path
+ * itself allocates nothing (heap read around each send). Returns the number
+ * of failed steps. */
+static unsigned video_check(void)
+{
+    const xiaotai_camera_t *camera = xiaotai_hal_camera(0);
+    if (!camera || !xiaotai_h264_available() || xiaotai_signal_init(&s_video_done) != XIAOTAI_OK) {
+        printf("video check: no camera or encoder\n");
+        return 1;
+    }
+    memset(&s_video_back, 0, sizeof s_video_back);
+    s_video_heap = 0;
+    unsigned failures = 0;
+    if (!video_on_owner(video_status)) return 1;
+    const xiaotai_call_status_t call0 = s_video_call;
+    if (!xiaotai_desk_console_run("ring") || !xiaotai_desk_console_run("answer") || !video_on_owner(video_status) ||
+        s_video_call.state != XIAOTAI_CALL_TALKING) {
+        printf("video check: no talking call\n");
+        (void)xiaotai_desk_console_run("hangup");
+        return 1;
+    }
+    xiaotai_err_t err = camera->set_power(camera->self, true);
+    const xiaotai_camera_mode_t mode = {.width = camera->desc.max_width, .height = camera->desc.max_height,
+                                        .format = XIAOTAI_CAMERA_YUV420_PAIRED};
+    if (err == XIAOTAI_OK) err = camera->open(camera->self, &mode);
+    const uint16_t align = camera->desc.row_align > 1U ? camera->desc.row_align : 16U;
+    const xiaotai_h264_config_t config = {
+        .width = mode.width, .height = mode.height,
+        .rows = (uint16_t)((mode.height + align - 1U) / align * align),
+        .fps = camera->desc.max_fps ? camera->desc.max_fps : 30U, .key_interval = H264_KEY_INTERVAL,
+        .bitrate_bps = H264_BITRATE_BPS, .min_qp = 20, .max_qp = 40,
+    };
+    xiaotai_h264_encoder_t *encoder = NULL;
+    if (err == XIAOTAI_OK) err = xiaotai_h264_open(&config, &encoder);
+    if (err != XIAOTAI_OK) {
+        printf("video check: camera or encoder 0x%x\n", (unsigned)err);
+        ++failures;
+    }
+    unsigned sent = 0, refused = 0, mismatched = 0;
+    const int64_t began = xiaotai_time_us();
+    while (encoder && sent + refused < VIDEO_FRAMES && xiaotai_time_us() - began < (int64_t)CAMERA_WAIT_MS * 1000) {
+        xiaotai_camera_frame_t frame;
+        err = camera->borrow(camera->self, &frame);
+        if (err == XIAOTAI_ERR_NOT_FOUND) {
+            xiaotai_delay_ms(10);
+            continue;
+        }
+        if (err != XIAOTAI_OK) {
+            ++failures;
+            break;
+        }
+        xiaotai_h264_packet_t packet;
+        err = xiaotai_h264_encode(encoder, &frame, sent + refused == 0U, &packet);
+        if (err == XIAOTAI_OK) {
+            s_video_frame = (xiaotai_call_video_t){
+                .codec = XIAOTAI_RTC_VIDEO_H264, .key = packet.key,
+                .timestamp_ms = (uint32_t)(frame.captured_us / 1000), .data = packet.data, .size = packet.size};
+            const uint32_t hash = fnv1a(packet.data, packet.size);
+            const unsigned back_before = s_video_back.frames;
+            if (!video_on_owner(video_send)) s_video_result = XIAOTAI_FAIL;
+            const bool back = s_video_back.frames == back_before + 1U && s_video_back.hash == hash;
+            if (s_video_result == XIAOTAI_OK) ++sent;
+            else ++refused;
+            mismatched += !back;
+            printf("video frame %u: %u bytes %s, sent 0x%x, back %s\n", sent + refused, (unsigned)packet.size,
+                   packet.key ? "key" : "delta", (unsigned)s_video_result, back ? "same bytes" : "MISSING");
+#if XIAOTAI_P4_H264_DUMP
+            if (packet.key && sent == 1U)
+                for (size_t at = 0; at < packet.size; at += 64U) {
+                    printf("h264 dump %06x:", (unsigned)at);
+                    for (size_t i = at; i < packet.size && i < at + 64U; ++i) printf("%02x", packet.data[i]);
+                    printf("\n");
+                }
+#endif
+        } else {
+            ++failures;
+        }
+        if (camera->release(camera->self, &frame) != XIAOTAI_OK) ++failures;
+        if (err != XIAOTAI_OK) break;
+    }
+    xiaotai_h264_close(encoder);
+    err = camera->close(camera->self);
+    if (camera->set_power(camera->self, false) != XIAOTAI_OK || err != XIAOTAI_OK) ++failures;
+    (void)xiaotai_desk_console_run("hangup");
+    if (!video_on_owner(video_status)) ++failures;
+    const uint32_t out = s_video_call.video_sent - call0.video_sent;
+    const uint32_t back = s_video_call.video_received - call0.video_received;
+    const uint32_t dropped = s_video_call.video_dropped - call0.video_dropped;
+    printf("video check: %u/%u camera frames -> H.264 -> call video sent %" PRIu32 " back %" PRIu32 " (keys %u, "
+           "well-formed %u, sps %u pps %u idr %u slices %u, %" PRIu64 " bytes), refused %u, dropped %" PRIu32
+           ", mismatched %u, waiting for key %" PRIu32 "; call %s after hangup; heap over the sends %+ld bytes\n",
+           sent, VIDEO_FRAMES, out, back, s_video_back.keys, s_video_back.valid, (unsigned)s_video_back.nals.sps,
+           (unsigned)s_video_back.nals.pps, (unsigned)s_video_back.nals.idr, (unsigned)s_video_back.nals.slices,
+           s_video_back.bytes, refused, dropped, mismatched, s_video_call.video_waiting_key - call0.video_waiting_key,
+           xiaotai_call_state_name(s_video_call.state), s_video_heap);
+    if (sent != VIDEO_FRAMES || refused || out != VIDEO_FRAMES || back != VIDEO_FRAMES || dropped || mismatched)
+        ++failures;
+    if (s_video_back.valid != VIDEO_FRAMES || !s_video_back.keys || !s_video_back.nals.sps ||
+        !s_video_back.nals.pps || !s_video_back.nals.idr)
+        ++failures;
+    if (s_video_heap || s_video_call.state != XIAOTAI_CALL_IDLE) ++failures;
+    return failures;
+}
+
 /* One line of the field diagnostics console, as one record on UART0. */
 static void console_line(void *ctx, const char *text, size_t length)
 {
@@ -1039,6 +1214,7 @@ void app_main(void)
            firmware.version ? firmware.version : "?", XIAOTAI_FIRMWARE_VERSION, (unsigned)contacts);
     if (bridged != XIAOTAI_OK || contacts != XIAOTAI_OK) return;
     const xiaotai_err_t configured = xiaotai_net_configure(&NET_CONFIG);
+    xiaotai_desk_video_watch(video_back, NULL);
     if (configured != XIAOTAI_OK || xiaotai_desk_use_loopback() != XIAOTAI_OK || xiaotai_desk_console_init(line, NULL) != XIAOTAI_OK ||
         status_screen_prepare() != XIAOTAI_OK) {
         printf("net configure 0x%x\n", (unsigned)configured);
@@ -1079,6 +1255,12 @@ void app_main(void)
     memory_mark("bridge check");
     printf("room check: %u failures\n", room_check());
     memory_mark("room check");
+    printf("room media check: %u failures\n", room_media_check());
+    memory_mark("room media check");
+    if (product_needs(XIAOTAI_NEED_CAMERA)) {
+        printf("video check: %u failures\n", video_check());
+        memory_mark("video check");
+    }
 #if XIAOTAI_P4_TIRTC
     printf("tirtc check: %u failures\n", tirtc_check());
     memory_mark("tirtc check");

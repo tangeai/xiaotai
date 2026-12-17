@@ -46,6 +46,7 @@ typedef enum TIRTCMEDIA {
     TIRTC_AUDIO_PCM = 1,
     TIRTC_AUDIO_ALAW = 2,
     TIRTC_AUDIO_AAC = 3,
+    TIRTC_VIDEO_JPEG = 65,
     TIRTC_VIDEO_H264 = 66,
 } TIRTCMEDIA;
 
@@ -94,6 +95,7 @@ int TiRtcConnect(const char *remote_id, const char *token, TIRTCCONNECTCALLBACK 
 int TiRtcDisconnect(tirtc_conn_t hconn);
 int TiRtcSendMessageStream(tirtc_conn_t hconn, const TIRTCFRAMEINFO *pFi, const void *frame);
 int TiRtcSendAudioStream(tirtc_conn_t hconn, const TIRTCFRAMEINFO *pFi, const void *frame);
+int TiRtcSendVideoStream(tirtc_conn_t hconn, const TIRTCFRAMEINFO *pFi, const void *frame);
 
 #ifdef __cplusplus
 }

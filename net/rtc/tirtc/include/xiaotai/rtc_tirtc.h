@@ -8,6 +8,12 @@
  * every audio frame sent goes out as that, and a received audio frame in any
  * other format is dropped and counted.
  *
+ * Video goes out as TiRTC's H.264 or JPEG frames (key flag kept) through
+ * TiRtcSendVideoStream(); the package wants the first frame of a stream to be
+ * a key frame. Received pictures come up as VIDEO frames when they fit
+ * XIAOTAI_RTC_TIRTC_FRAME_MAX; larger ones are dropped and counted (the ring
+ * is sized for audio).
+ *
  * TiRTC calls back from its own threads. The backend copies each callback
  * into a fixed ring (no heap, no lock: producers never block) and hands it to
  * the core only in xiaotai_rtc_tirtc_poll(), on the session's owner task, as
@@ -53,6 +59,7 @@ typedef struct {
     int jitter_detail;
     uint32_t queued, delivered, dropped; /* callbacks into the ring, to the core, lost when full or too big */
     uint32_t audio_sent, audio_received, audio_rejected; /* rejected: not PCMA 8 kHz mono */
+    uint32_t video_sent, video_received, video_rejected; /* rejected: neither H.264 nor JPEG */
     uint32_t inbound_refused; /* connections the peer opened; the contract only dials out */
 } xiaotai_rtc_tirtc_stats_t;
 

@@ -27,6 +27,7 @@ static unsigned s_events[5], s_wakes;
 static xiaotai_rtc_end_t s_reason;
 static size_t s_frame_size;
 static xiaotai_rtc_media_t s_frame_media;
+static xiaotai_rtc_frame_t s_frame;
 
 static void observe(void *ctx, const xiaotai_rtc_session_event_t *event)
 {
@@ -36,6 +37,7 @@ static void observe(void *ctx, const xiaotai_rtc_session_event_t *event)
     if (event->kind == XIAOTAI_RTC_SESSION_EVENT_FRAME) {
         s_frame_size = event->size;
         s_frame_media = event->frame->media;
+        s_frame = *event->frame;
     }
 }
 
@@ -116,7 +118,8 @@ static void start_order(void)
     const xiaotai_rtc_backend_t backend = s_session.config.backend;
     CHECK(xiaotai_rtc_backend_valid(&backend) && backend.ops->cancel == NULL);
     const xiaotai_rtc_caps_t *caps = backend.ops->caps(backend.self);
-    CHECK(strcmp(caps->name, "tirtc 2.6.3") == 0 && !caps->video && !caps->cancel_pending);
+    CHECK(strcmp(caps->name, "tirtc 2.6.3") == 0 && caps->video && !caps->cancel_pending &&
+          caps->video_codecs == (XIAOTAI_RTC_VIDEO_BIT(XIAOTAI_RTC_VIDEO_H264) | XIAOTAI_RTC_VIDEO_BIT(XIAOTAI_RTC_VIDEO_MJPEG)));
 
     /* Rejected before TiRTC is touched. */
     xiaotai_rtc_start_t bad = options;
@@ -163,8 +166,24 @@ static void one_call(void)
     const xiaotai_rtc_frame_t data = {.media = XIAOTAI_RTC_MEDIA_DATA};
     CHECK(xiaotai_rtc_session_send(&s_session, &data, pcma, 4) == XIAOTAI_OK);
     CHECK(fake_tirtc.sent.media == TIRTC_MEDIA_MESSAGE && fake_tirtc.sent.length == 4);
-    const xiaotai_rtc_frame_t video = {.media = XIAOTAI_RTC_MEDIA_VIDEO, .key = true};
+    /* Video: H.264 and JPEG with the key flag; no codec is not carried. */
+    xiaotai_rtc_tirtc_stats_t vs0;
+    xiaotai_rtc_tirtc_stats(&vs0);
+    xiaotai_rtc_frame_t video = {.media = XIAOTAI_RTC_MEDIA_VIDEO, .stream = 2, .key = true, .timestamp_ms = 66,
+                                 .codec = XIAOTAI_RTC_VIDEO_H264};
+    CHECK(xiaotai_rtc_session_send(&s_session, &video, pcma, sizeof pcma) == XIAOTAI_OK);
+    CHECK(fake_tirtc.sent.media == TIRTC_VIDEO_H264 && TIRTC_IS_KEY_FRAME(fake_tirtc.sent.flags) &&
+          fake_tirtc.sent.length == sizeof pcma && fake_tirtc.sent.ts == 66 && fake_tirtc.sent.stream_id == 2);
+    CHECK(strstr(fake_tirtc.log, "send:video") != NULL);
+    video.codec = XIAOTAI_RTC_VIDEO_MJPEG;
+    video.key = false;
+    CHECK(xiaotai_rtc_session_send(&s_session, &video, pcma, 4) == XIAOTAI_OK);
+    CHECK(fake_tirtc.sent.media == TIRTC_VIDEO_JPEG && !TIRTC_IS_KEY_FRAME(fake_tirtc.sent.flags));
+    video.codec = XIAOTAI_RTC_VIDEO_NONE;
     CHECK(xiaotai_rtc_session_send(&s_session, &video, pcma, 4) == XIAOTAI_ERR_NOT_SUPPORTED);
+    xiaotai_rtc_tirtc_stats_t vs1;
+    xiaotai_rtc_tirtc_stats(&vs1);
+    CHECK(vs1.video_sent == vs0.video_sent + 2U);
     fake_tirtc.send_result = TIRTC_E_BUSY;
     CHECK(xiaotai_rtc_session_send(&s_session, &audio, pcma, sizeof pcma) == XIAOTAI_ERR_BUSY);
     fake_tirtc.send_result = 0;
@@ -181,12 +200,23 @@ static void one_call(void)
     fi = (TIRTCFRAMEINFO){.media = TIRTC_MEDIA_MESSAGE, .length = XIAOTAI_RTC_TIRTC_FRAME_MAX + 1};
     uint8_t big[XIAOTAI_RTC_TIRTC_FRAME_MAX + 1] = {0};
     fake_tirtc.cbs->on_message(CONN(0x1234), &fi, big); /* too big for the ring */
+    /* Received pictures: a small H.264 key frame comes up as VIDEO; a larger
+     * one than the ring holds and an unknown kind are dropped. */
+    fi = (TIRTCFRAMEINFO){.stream_id = 2, .media = TIRTC_VIDEO_H264, .flags = TIRTC_FRAME_FLAG_KEY_FRAME,
+                          .ts = 80, .length = 32};
+    fake_tirtc.cbs->on_video(CONN(0x1234), &fi, big);
+    fi.length = XIAOTAI_RTC_TIRTC_FRAME_MAX + 1;
+    fake_tirtc.cbs->on_video(CONN(0x1234), &fi, big);
+    fi = (TIRTCFRAMEINFO){.media = 67, .length = 8};
+    fake_tirtc.cbs->on_video(CONN(0x1234), &fi, big);
     /* Through the session's poll (the backend's poll op), as core/call drives it. */
     CHECK(xiaotai_rtc_session_needs_poll(&s_session));
-    CHECK(xiaotai_rtc_session_poll(&s_session) == 1 && s_frame_size == 160 && s_frame_media == XIAOTAI_RTC_MEDIA_AUDIO);
+    CHECK(xiaotai_rtc_session_poll(&s_session) == 2 && s_frame_size == 32 && s_frame_media == XIAOTAI_RTC_MEDIA_VIDEO);
+    CHECK(s_frame.codec == XIAOTAI_RTC_VIDEO_H264 && s_frame.key && s_frame.timestamp_ms == 80);
     xiaotai_rtc_tirtc_stats_t st;
     xiaotai_rtc_tirtc_stats(&st);
-    CHECK(st.audio_sent == 1 && st.audio_received == 1 && st.audio_rejected == 2 && st.dropped == 1);
+    CHECK(st.audio_sent == 1 && st.audio_received == 1 && st.audio_rejected == 2 && st.dropped == 2);
+    CHECK(st.video_received == vs1.video_received + 2U && st.video_rejected == vs1.video_rejected + 1U);
 
     /* The peer hangs up: the core releases, the close ends the call. */
     fake_tirtc.cbs->on_conn_error(CONN(0x1234), TIRTC_E_CONN_REMOTECLOSE);

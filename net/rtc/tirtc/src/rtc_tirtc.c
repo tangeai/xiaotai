@@ -57,8 +57,8 @@ static struct {
     unsigned tail;
     bool ring_ready;
     uintptr_t refused[XIAOTAI_RTC_LINKS_MAX]; /* inbound connections released, closes swallowed */
-    atomic_uint queued, dropped, audio_received, audio_rejected;
-    uint32_t delivered, audio_sent, inbound_refused;
+    atomic_uint queued, dropped, audio_received, audio_rejected, video_received, video_rejected;
+    uint32_t delivered, audio_sent, video_sent, inbound_refused;
 } s;
 
 #define TEXT_(x) #x
@@ -66,8 +66,9 @@ static struct {
 
 static const xiaotai_rtc_caps_t caps = {
     .name = "tirtc " TEXT(TIRTC_VERSION_MAJOR) "." TEXT(TIRTC_VERSION_MINOR) "." TEXT(TIRTC_VERSION_PATCH),
-    .video = false,
+    .video = true,
     .cancel_pending = false,
+    .video_codecs = XIAOTAI_RTC_VIDEO_BIT(XIAOTAI_RTC_VIDEO_H264) | XIAOTAI_RTC_VIDEO_BIT(XIAOTAI_RTC_VIDEO_MJPEG),
 };
 
 static void ring_reset(void)
@@ -195,7 +196,8 @@ static void on_disconnected(tirtc_conn_t hconn)
     (void)push(&e, 0);
 }
 
-static void on_frame(tirtc_conn_t hconn, xiaotai_rtc_media_t media, const TIRTCFRAMEINFO *fi, const void *data)
+static void on_frame(tirtc_conn_t hconn, xiaotai_rtc_media_t media, uint8_t codec, const TIRTCFRAMEINFO *fi,
+                     const void *data)
 {
     if (!fi || (fi->length && !data)) return;
     if (fi->length > XIAOTAI_RTC_TIRTC_FRAME_MAX) {
@@ -206,7 +208,7 @@ static void on_frame(tirtc_conn_t hconn, xiaotai_rtc_media_t media, const TIRTCF
         .kind = EV_FRAME,
         .conn = (uintptr_t)hconn,
         .frame = {.media = media, .stream = fi->stream_id, .key = TIRTC_IS_KEY_FRAME(fi->flags) != 0,
-                  .timestamp_ms = fi->ts},
+                  .timestamp_ms = fi->ts, .codec = codec},
         .size = (uint16_t)fi->length,
     };
     if (fi->length) memcpy(e.data, data, fi->length);
@@ -220,12 +222,27 @@ static void on_audio(tirtc_conn_t hconn, const TIRTCFRAMEINFO *fi, void *data)
         return;
     }
     atomic_fetch_add(&s.audio_received, 1U);
-    on_frame(hconn, XIAOTAI_RTC_MEDIA_AUDIO, fi, data);
+    on_frame(hconn, XIAOTAI_RTC_MEDIA_AUDIO, XIAOTAI_RTC_VIDEO_NONE, fi, data);
+}
+
+/* H.264 and JPEG pictures; what does not fit the ring is dropped (counted). */
+static void on_video(tirtc_conn_t hconn, const TIRTCFRAMEINFO *fi, void *data)
+{
+    const uint8_t codec = !fi ? XIAOTAI_RTC_VIDEO_NONE
+                          : fi->media == TIRTC_VIDEO_H264 ? XIAOTAI_RTC_VIDEO_H264
+                          : fi->media == TIRTC_VIDEO_JPEG ? XIAOTAI_RTC_VIDEO_MJPEG
+                                                           : XIAOTAI_RTC_VIDEO_NONE;
+    if (codec == XIAOTAI_RTC_VIDEO_NONE) {
+        atomic_fetch_add(&s.video_rejected, 1U);
+        return;
+    }
+    atomic_fetch_add(&s.video_received, 1U);
+    on_frame(hconn, XIAOTAI_RTC_MEDIA_VIDEO, codec, fi, data);
 }
 
 static void on_message(tirtc_conn_t hconn, const TIRTCFRAMEINFO *fi, void *data)
 {
-    on_frame(hconn, XIAOTAI_RTC_MEDIA_DATA, fi, data);
+    on_frame(hconn, XIAOTAI_RTC_MEDIA_DATA, XIAOTAI_RTC_VIDEO_NONE, fi, data);
 }
 
 static void on_connect_result(int error, tirtc_conn_t hconn, void *user_data)
@@ -247,6 +264,7 @@ static const TIRTCCALLBACKS callbacks = {
     .on_conn_error = on_conn_error,
     .on_disconnected = on_disconnected,
     .on_audio = on_audio,
+    .on_video = on_video,
     .on_message = on_message,
 };
 
@@ -470,6 +488,14 @@ static xiaotai_err_t op_send(void *self, xiaotai_rtc_conn_t conn, const xiaotai_
         code = TiRtcSendAudioStream((tirtc_conn_t)conn, &fi, data);
         if (code >= 0) ++s.audio_sent;
         break;
+    case XIAOTAI_RTC_MEDIA_VIDEO:
+        if (frame->codec == XIAOTAI_RTC_VIDEO_H264) fi.media = TIRTC_VIDEO_H264;
+        else if (frame->codec == XIAOTAI_RTC_VIDEO_MJPEG) fi.media = TIRTC_VIDEO_JPEG;
+        else return XIAOTAI_ERR_NOT_SUPPORTED;
+        fi.flags = frame->key ? TIRTC_FRAME_FLAG_KEY_FRAME : 0U;
+        code = TiRtcSendVideoStream((tirtc_conn_t)conn, &fi, data);
+        if (code >= 0) ++s.video_sent;
+        break;
     case XIAOTAI_RTC_MEDIA_DATA:
         fi.media = TIRTC_MEDIA_MESSAGE;
         code = TiRtcSendMessageStream((tirtc_conn_t)conn, &fi, data);
@@ -522,6 +548,9 @@ void xiaotai_rtc_tirtc_stats(xiaotai_rtc_tirtc_stats_t *out)
         .audio_sent = s.audio_sent,
         .audio_received = atomic_load(&s.audio_received),
         .audio_rejected = atomic_load(&s.audio_rejected),
+        .video_sent = s.video_sent,
+        .video_received = atomic_load(&s.video_received),
+        .video_rejected = atomic_load(&s.video_rejected),
         .inbound_refused = s.inbound_refused,
     };
 }
