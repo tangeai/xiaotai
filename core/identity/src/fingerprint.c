@@ -46,8 +46,16 @@ xiaotai_err_t xiaotai_identity_fingerprint(const uint8_t mac[XIAOTAI_IDENTITY_MA
     char stored[XIAOTAI_IDENTITY_CLIENT_ID_MAX + 1U];
     xiaotai_identity_stored_client_id(stored);
     if (strcmp(stored, compact) == 0) return put(compact, 12U, out, capacity);
+    return xiaotai_identity_mac_fingerprint(mac, out, capacity);
+}
 
+xiaotai_err_t xiaotai_identity_mac_fingerprint(const uint8_t mac[XIAOTAI_IDENTITY_MAC_BYTES], char *out,
+                                               size_t capacity)
+{
+    if (mac == NULL || out == NULL || capacity == 0U) return XIAOTAI_ERR_INVALID_ARG;
+    /* From the MAC and the configuration alone: nothing stored decides it. */
     const bool upper = xiaotai_identity_settings()->fingerprint == XIAOTAI_FINGERPRINT_UPPER_COLON;
+    char compact[13];
     hex12(mac, upper, compact);
     char text[XIAOTAI_IDENTITY_FINGERPRINT_MAX + 1U];
     for (size_t i = 0; i < XIAOTAI_IDENTITY_MAC_BYTES; ++i) {

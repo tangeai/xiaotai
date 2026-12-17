@@ -27,6 +27,7 @@
  * Plain C on the public framework (common/framework), core/call, core/ai_chat, net/rtc and
  * port headers only; the same source runs in the Windows sample and on the
  * boards. */
+#include <stddef.h>
 #include <stdint.h>
 
 #include "xiaotai/framework.h"
@@ -63,6 +64,23 @@ const xiaotai_module_t *xiaotai_desk_module(xiaotai_desk_say_fn say, void *ctx);
  * ring time. A product with a real RTC package configures the call module
  * itself instead. */
 xiaotai_err_t xiaotai_desk_use_loopback(void);
+
+/* A protocol frame (xiaotai/protocol.h) on its way to the desk: the event's
+ * data is the parsed xiaotai_protocol_frame_t. */
+#define XIAOTAI_DESK_EVENT_FRAME "desk.frame"
+
+/* [any] One protocol frame for the desk, as it came (JSON, length bytes):
+ * parsed here and applied on the business task. Call frames drive the call
+ * module: call.incoming announces a call from its peer, call.accept and
+ * call.reject answer the ringing or waiting call, call.hangup ends the call
+ * (before it was accepted: the caller gave up); their session is the call
+ * module's, 0 for the current call. AI captions drive the AI chat: a complete
+ * sentence of the AI (is_final) becomes a subtitle with its emotion, the
+ * first one of a turn ends the user's turn; a part of a sentence and the
+ * user's own words are only said. A device profile is said. The parse result
+ * of xiaotai_protocol_parse() comes back (the frame is dropped then), or
+ * the framework's when the queue is full. */
+xiaotai_err_t xiaotai_desk_frame(const char *text, size_t length);
 
 /* [owner] What the desk heard back so far (with xiaotai_desk_use_loopback). */
 void xiaotai_desk_heard(xiaotai_desk_heard_t *heard);

@@ -259,11 +259,35 @@ void xiaotai_identity_publish_restart_erase(void);
 
 /* --------------------------------------------------- fingerprint, client id */
 
+/* 3.0 fingerprint rule (stable across a full erase): the fingerprint is the
+ * station MAC, read from the chip (its factory address, never a random or a
+ * stored one), spelled as six colon-separated pairs of hex digits in the
+ * product's configured case. It depends on the MAC and the configuration
+ * only, never on storage: the same chip gives the same text before and after
+ * a full flash erase and reflash, so the platform still knows the device
+ * (its binding itself, the device id and secret, is stored and is lost with
+ * the erase; that is what asks for a new verification code).
+ *
+ * The one exception is the legacy compact form below. It lives in storage:
+ * it holds only while the stored client id is kept, so a full erase turns
+ * such a device's fingerprint into the 3.0 form, and the platform no longer
+ * knows it by the old text. Develop on such devices by writing the
+ * application slot only (storage kept); see the board guides.
+ *
+ * [any] The 3.0 fingerprint of mac in the configured spelling: no storage
+ * read, the same text with any storage. XIAOTAI_ERR_INVALID_SIZE (out "")
+ * when capacity is below its 17 characters and the terminator. */
+xiaotai_err_t xiaotai_identity_mac_fingerprint(const uint8_t mac[XIAOTAI_IDENTITY_MAC_BYTES], char *out,
+                                               size_t capacity);
+
 /* [any] Fingerprint text for the station MAC, as the platform knows this device:
  * the "mac" of the binding report and the X-Mac header of every login, always
- * from this one function. Normally the configured format. Compatibility rule: when the stored client
- * id is exactly the MAC as 12 upper-case hex digits without separators (how
- * early firmware bound devices), that compact text is the fingerprint.
+ * from this one function. Normally xiaotai_identity_mac_fingerprint().
+ * Compatibility rule: when the stored client id is exactly the MAC as 12
+ * upper-case hex digits without separators (how early firmware bound
+ * devices), that compact text is the fingerprint. Anything else in the stored
+ * client id (lower case, separators, another MAC, 11 or 13 digits, a prefix)
+ * leaves the 3.0 form; the rule needs a complete stored identity.
  * XIAOTAI_ERR_INVALID_SIZE when capacity is below the text and its terminator. */
 xiaotai_err_t xiaotai_identity_fingerprint(const uint8_t mac[XIAOTAI_IDENTITY_MAC_BYTES], char *out,
                                            size_t capacity);

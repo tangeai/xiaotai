@@ -26,6 +26,8 @@
 #include "xiaotai/desk_status.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/port/os.h"
+#include "xiaotai/port/sys.h"
+#include "xiaotai/protocol.h"
 #include "xiaotai/rtc_loopback.h"
 #include "xiaotai/rtc_session.h"
 #include "xiaotai/signal_scan.h"
@@ -205,5 +207,42 @@ unsigned ai_chat_check(void)
     if (a->chats != 1 || a->turns != 1 || a->sentences != 2 || a->emotions != 1) ++failures;
     if (a->preempted != 1 || a->busy_refused != 1 || strcmp(a->subtitle, XIAOTAI_DESK_AI_HELP)) ++failures;
     if (strcmp(lines[7].text, "AI LISTENING  HAPPY") || strcmp(lines[8].text, "SAYS HOW CAN I HELP?")) ++failures;
+    return failures;
+}
+
+unsigned protocol_check(const char *board, const char *revision)
+{
+    xiaotai_firmware_t firmware;
+    xiaotai_firmware(&firmware);
+    xiaotai_protocol_frame_t frame;
+    memset(&frame, 0, sizeof frame);
+    frame.kind = XIAOTAI_PROTOCOL_DEVICE_PROFILE;
+    xiaotai_protocol_profile_t *p = &frame.u.profile;
+    snprintf(p->chip_model, sizeof p->chip_model, "%s", firmware.chip ? firmware.chip : "");
+    snprintf(p->board_model, sizeof p->board_model, "%s", board);
+    snprintf(p->hw_rev, sizeof p->hw_rev, "%s", revision ? revision : "");
+    snprintf(p->firmware_family, sizeof p->firmware_family, "xiaotai");
+    /* A version that is not major.minor.patch[-rc.N|-dev] (a development
+     * build's own text) goes as 0.0.0, a development build. */
+    char core[XIAOTAI_PROTOCOL_VERSION_MAX];
+    uint32_t build = XIAOTAI_PROTOCOL_BUILD_DEV;
+    const bool versioned =
+        firmware.version && xiaotai_protocol_version(firmware.version, core, sizeof core, &build) == XIAOTAI_OK;
+    snprintf(p->firmware_version, sizeof p->firmware_version, "%s", versioned ? core : "0.0.0");
+    p->has_build = true;
+    p->build_number = build;
+    char json[XIAOTAI_PROTOCOL_FRAME_MAX];
+    size_t length = 0;
+    unsigned failures = 0;
+    xiaotai_protocol_frame_t back;
+    const xiaotai_err_t written = xiaotai_protocol_write(&frame, json, sizeof json, &length);
+    const xiaotai_err_t parsed = xiaotai_protocol_parse(json, length, &back);
+    if (written != XIAOTAI_OK || parsed != XIAOTAI_OK || memcmp(&back, &frame, sizeof back)) ++failures;
+    printf("protocol check: device profile %s (%u bytes, write 0x%x, parse back 0x%x, %s)%s\n", json,
+           (unsigned)length, (unsigned)written, (unsigned)parsed, failures ? "differs" : "same",
+           versioned ? "" : ", version text not x.y.z: sent as a development build");
+    /* A frame the board refuses: a caption with a word the service does not have. */
+    static const char bad[] = "{\"type\":\"ai.caption\",\"text\":\"hi\",\"is_final\":true,\"emotion\":\"angry\"}";
+    if (xiaotai_protocol_parse(bad, sizeof bad - 1U, &back) != XIAOTAI_ERR_INVALID_ARG) ++failures;
     return failures;
 }

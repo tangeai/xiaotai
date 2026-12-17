@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 /* Text front end of the desk sample (xiaotai/desk.h): one command per line,
- * ai | speak | ring | answer | reject | hangup | media | wait, and a fixed self-test
- * script. Shared by
+ * ai | speak | ring | answer | reject | hangup | media | wait, frame <json> (one
+ * protocol frame, xiaotai/protocol.h, given to xiaotai_desk_frame(); a refused
+ * one is said as "协议帧被拒（...）"), and a fixed self-test script driven by
+ * real frames. Shared by
  * the Windows sample (stdin) and the boards (the script at boot). The live
  * status (xiaotai/desk_status.h): key and touch <x> <y> report an input and
  * print its status line, status prints all lines, each as "  [状态] <line>". */
@@ -14,7 +16,9 @@ extern "C" {
 #endif
 
 #define XIAOTAI_DESK_CONSOLE_WAIT_MS 2300U
-#define XIAOTAI_DESK_CONSOLE_STEPS 15U
+#define XIAOTAI_DESK_CONSOLE_STEPS 20U
+/* Longest command line, without its terminator: a protocol frame and "frame ". */
+#define XIAOTAI_DESK_CONSOLE_LINE_MAX 1030U
 
 /* Receives every output line, without a line end. */
 typedef void (*xiaotai_desk_console_write_fn)(const char *line, void *ctx);

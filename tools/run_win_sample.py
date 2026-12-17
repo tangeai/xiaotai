@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Windows 原生最小样例：先用 tools/generate_3_0_config.py 从样例的虚拟板和产品清单
 （firmware/win32/xiaotai-win32-sample/manifest/）生成配置头，再用 zig cc 把 3.0 的
-port/host + port/win32 + common/framework、net/rtc（会话核心与回环后端）、core/media、core/call、
-core/ai_chat、core/desk、app/desk_console 和样例编成一个 exe，按固定脚本核对输出：开头核对清单生成的产品、板和需求位，
-前 15 步和板子开机跑的 app/desk_console 自测相同（含 AI 播报字幕时来电转提醒、拒接 AI 照常、
-接听让 AI 交出音频的会话仲裁，以及通话中 PCMA 8k 媒体回环自检），后 6 步核对实时状态、通话行、AI 状态与最新字幕。
+port/host + port/win32 + common/framework、common/json、net/rtc（会话核心与回环后端）、core/media、core/call、
+core/ai_chat、core/protocol、core/desk、app/desk_console 和样例编成一个 exe，按固定脚本核对输出：开头核对清单生成的产品、板和需求位，
+前 20 步和板子开机跑的 app/desk_console 自测相同，由真实 JSON 协议帧驱动（AI 字幕帧带情绪词与整句标记；
+来电、接听、拒接、挂断信令帧：AI 播报时来电转提醒、拒接 AI 照常、接听让 AI 交出音频的会话仲裁；
+通话中 PCMA 8k 媒体回环自检；畸形帧与未知情绪词被拒；设备档案帧），后 6 步核对实时状态、通话行、AI 状态与最新字幕。
 
 先装一次编译器：python -m pip install ziglang
 自动核对：python tools/run_win_sample.py
@@ -31,6 +32,8 @@ DESK = ROOT / "core" / "desk"
 CALL = ROOT / "core" / "call"
 AI_CHAT = ROOT / "core" / "ai_chat"
 MEDIA = ROOT / "core" / "media"
+PROTOCOL = ROOT / "core" / "protocol"
+JSON = ROOT / "common" / "json"
 RTC = ROOT / "net" / "rtc"
 CONSOLE = ROOT / "app" / "desk_console"
 
@@ -38,29 +41,39 @@ PORT_HOST = ["os", "mem", "sys", "diag", "kv_memory", "clock", "digest", "scratc
 PORT_COMMON = ["clock_gate", "clock_ntp", "kv_worker", "log_gate", "log_store"]
 INCLUDES = [PORT / "include", PORT / "host" / "include", PORT / "common", PORT / "win32" / "include",
             ROOT / "common" / "json" / "include", FRAMEWORK / "include", FRAMEWORK / "internal",
-            RTC / "include", MEDIA / "include", CALL / "include", AI_CHAT / "include", DESK / "include", CONSOLE / "include", SAMPLE / "generated"]
+            RTC / "include", MEDIA / "include", CALL / "include", AI_CHAT / "include", PROTOCOL / "include", DESK / "include", CONSOLE / "include", SAMPLE / "generated"]
 MANIFEST = SAMPLE / "manifest"
 
 # (命令, 这一步的输出里必须出现的话)
+CAPTION_FRAME = 'frame {"type":"ai.caption","caption_type":1,'
+CALL_FRAME = 'frame {"type":"call.'
 STEPS = [
-    # 会话仲裁（core/call）：AI 对话中来电转为提醒，拒接保留 AI，接听打断 AI
+    # AI 字幕帧（core/protocol → core/ai_chat）：句中只播报，整句成字幕，第一句带情绪词
     ("ai", "AI 开始听你说"),
-    ("speak", "AI 字幕：How can I help?"),
-    ("ring", "来电提醒"),
-    ("reject", "AI 对话继续"),
-    ("ring", "来电提醒"),
-    ("answer", "AI 对话被来电打断"),
+    (CAPTION_FRAME + '"text":"Hello","is_final":false}', "AI 字幕（句中）：Hello"),
+    (CAPTION_FRAME + '"text":"Hello, I am Xiaotai.","is_final":true,"emotion":"开心"}', "AI 情绪：happy"),
+    (CAPTION_FRAME + '"text":"How can I help?","is_final":true}', "AI 字幕：How can I help?"),
+    # 通话信令帧（core/protocol → core/call）的会话仲裁：AI 对话中来电转为提醒，拒接保留 AI，接听打断 AI
+    (CALL_FRAME + 'incoming","session":0,"peer":"desk peer"}', "来电提醒"),
+    (CALL_FRAME + 'reject","session":0}', "AI 对话继续"),
+    (CALL_FRAME + 'incoming","session":0,"peer":"desk peer"}', "来电提醒"),
+    (CALL_FRAME + 'accept","session":0}', "AI 对话被来电打断"),
     ("ai", "BUSY"),
-    ("ring", "忙音"),
+    (CALL_FRAME + 'incoming","session":0,"peer":"second peer"}', "忙音"),
     # 通话的媒体（core/media）：16 kHz 合成音 → PCMA 8 kHz → 回环 → 解码升采样，25 帧收齐 0 丢
     ("media", "收 25/25 帧，丢 0"),
-    ("hangup", "设备空闲"),
+    (CALL_FRAME + 'hangup","session":0}', "设备空闲"),
     ("media", "媒体不通"),
     # 空闲时来电直接响铃，超时自己结束
-    ("ring", "来电响铃"),
+    (CALL_FRAME + 'incoming","session":0,"peer":"desk peer"}', "来电响铃"),
     ("wait", "响铃超时"),
     ("answer", "没有来电可接"),
     ("ai", "AI 开始听你说"),
+    # 畸形帧与未知情绪词整帧拒收，什么都不改；设备档案帧
+    (CALL_FRAME + 'accept","session":0', "协议帧被拒"),
+    (CAPTION_FRAME + '"text":"hi","is_final":true,"emotion":"angry"}', "协议帧被拒"),
+    ('frame {"type":"device.profile","hardware":{"chip_model":"any","board_model":"desk"},'
+     '"firmware_version":"3.0.0","build_number":1000}', "设备档案：any / desk"),
     # 实时状态（core/desk 的 desk_status.h，板上同一份逻辑画在屏上）
     ("key", "PRESSES 1"),
     ("touch 120 200", "1 AT 120,200"),
@@ -75,9 +88,10 @@ STEPS = [
 def sources() -> list[Path]:
     files = [PORT / "host" / f"{name}.c" for name in PORT_HOST]
     files += [PORT / "common" / f"{name}.c" for name in PORT_COMMON]
-    files += sorted((FRAMEWORK / "src").glob("*.c"))
+    files += sorted((FRAMEWORK / "src").glob("*.c")) + sorted((JSON / "src").glob("*.c"))
     files += sorted((RTC / "src").glob("*.c")) + sorted((MEDIA / "src").glob("*.c"))
     files += sorted((CALL / "src").glob("*.c")) + sorted((AI_CHAT / "src").glob("*.c"))
+    files += sorted((PROTOCOL / "src").glob("*.c"))
     files += sorted((DESK / "src").glob("*.c")) + sorted((CONSOLE / "src").glob("*.c"))
     files += sorted(SAMPLE.glob("*.c"))
     return files
@@ -119,7 +133,7 @@ def check(exe: Path, expected_manifest: str) -> int:
         got = blocks[index - 1] if index <= len(blocks) else ""
         ok = got.startswith(command) and expected in got
         passed += ok
-        print(f"  第 {index:2d} 步 {command:<6} 期望「{expected}」：{'通过' if ok else '不符'}")
+        print(f"  第 {index:2d} 步 {command[:48]:<6} 期望「{expected}」：{'通过' if ok else '不符'}")
     complete = run.returncode == 0 and len(blocks) == len(STEPS) + 1 and "已退出" in output
     ok = complete and passed == len(STEPS) + 1
     print(f"{'PASS' if ok else 'FAIL'}：{passed}/{len(STEPS) + 1} 步符合预期，退出码 {run.returncode}")

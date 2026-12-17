@@ -17,6 +17,7 @@ set(XIAOTAI_COMPONENTS
     xiaotai_media
     xiaotai_call
     xiaotai_ai_chat
+    xiaotai_protocol
     xiaotai_desk
     xiaotai_desk_console
 )
