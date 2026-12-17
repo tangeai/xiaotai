@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-/* Sample business of 3.0: an AI conversation and an incoming call share the
- * microphone on the framework's business task and give way by priority.
+/* Sample business of 3.0: an AI conversation and a phone-like call share the
+ * microphone on the framework's business task.
  *
- * Intents: desk.ai (start listening), desk.ring (incoming call, ends by itself
- * after XIAOTAI_DESK_RING_MS unless answered), desk.answer, desk.hangup.
- * Activities: "ai" (rank 1, audio in) and "call" (rank 3, audio in and out),
- * so a call revokes the AI and the AI cannot start during a call.
+ * Intents: desk.ai (start listening), desk.ring (an incoming call from
+ * XIAOTAI_DESK_PEER), desk.answer, desk.reject, desk.hangup. The call is the
+ * call module's (core/call, xiaotai/call.h; module "call", which the desk
+ * depends on): it rings into an idle device, waits as a notice while the AI
+ * listens (answering ends the AI, rejecting keeps it), refuses a second call
+ * and ends by itself after XIAOTAI_DESK_RING_MS unless answered. Activities:
+ * "ai" (rank 1, audio in) and the module's "call" (rank 3), so the AI cannot
+ * start during a call.
  *
  * Network: the desk follows the link through the framework's event bus, by
  * the event names the network engine publishes (XIAOTAI_EVENT_NET_UP "net.up"
@@ -15,8 +19,9 @@
  * there. Each new address and each loss is said once; the same address
  * announced again is not repeated. Both reach the front end through say.
  *
- * Plain C on the public framework (common/framework) and port headers only;
- * the same source runs in the Windows sample and on the boards. */
+ * Plain C on the public framework (common/framework), core/call, net/rtc and
+ * port headers only; the same source runs in the Windows sample and on the
+ * boards. */
 #include "xiaotai/framework.h"
 
 #ifdef __cplusplus
@@ -24,6 +29,7 @@ extern "C" {
 #endif
 
 #define XIAOTAI_DESK_RING_MS 2000U
+#define XIAOTAI_DESK_PEER "desk peer"
 
 /* [owner] Receives every outcome as one line of text. */
 typedef void (*xiaotai_desk_say_fn)(const char *text, void *ctx);
@@ -31,6 +37,12 @@ typedef void (*xiaotai_desk_say_fn)(const char *text, void *ctx);
 /* The desk as a framework module. say must stay valid while the framework
  * runs; a later call replaces it. */
 const xiaotai_module_t *xiaotai_desk_module(xiaotai_desk_say_fn say, void *ctx);
+
+/* [glue] Before xiaotai_framework_start(): gives the call module the desk's
+ * loopback RTC backend (xiaotai/rtc_loopback.h, no network) and the desk's
+ * ring time. A product with a real RTC package configures the call module
+ * itself instead. */
+xiaotai_err_t xiaotai_desk_use_loopback(void);
 
 #ifdef __cplusplus
 }

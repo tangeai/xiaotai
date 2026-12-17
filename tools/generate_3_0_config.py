@@ -77,6 +77,8 @@ COMPONENTS = (
     ("xiaotai_discovery", lambda b: b.network),
     ("xiaotai_net", lambda b: b.network),
     ("xiaotai_signaling", lambda b: b.network),
+    ("xiaotai_rtc", lambda b: True),
+    ("xiaotai_call", lambda b: True),
     ("xiaotai_desk", lambda b: True),
     ("xiaotai_desk_console", lambda b: True),
     ("xiaotai_status_panel", lambda b: b.device and "display" in b.caps),

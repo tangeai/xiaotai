@@ -7,8 +7,10 @@
  *     the port's stock esp-mqtt backend (port/esp-idf/mqtt.c) without starting
  *     it, so nothing connects;
  *   - the RTC session core (net/rtc, xiaotai/rtc_session.h) runs a whole call
- *     over a loopback backend here that answers every downcall inline: start,
- *     dial, one frame echoed back, hang up, stop. */
+ *     over the loopback backend (xiaotai/rtc_loopback.h): start, dial, one
+ *     frame echoed back, hang up, stop.
+ * And the call check reads what the call module (core/call) did during the
+ * desk's self-test: the arbitration it ran over the same loopback. */
 #include "signaling_check.h"
 
 #include <inttypes.h>
@@ -16,6 +18,10 @@
 #include <string.h>
 
 #include "xiaotai/presence.h"
+#include "xiaotai/call.h"
+#include "xiaotai/framework.h"
+#include "xiaotai/port/os.h"
+#include "xiaotai/rtc_loopback.h"
 #include "xiaotai/rtc_session.h"
 #include "xiaotai/signal_scan.h"
 
@@ -66,77 +72,6 @@ static unsigned presence_check(void)
     return failures;
 }
 
-/* ------------------------------------------------- loopback RTC backend */
-
-typedef struct {
-    const xiaotai_rtc_upcalls_t *up;
-    bool started;
-} loopback_t;
-
-static const xiaotai_rtc_caps_t LOOPBACK_CAPS = {.name = "board loopback"};
-
-static const xiaotai_rtc_caps_t *loop_caps(void *self)
-{
-    (void)self;
-    return &LOOPBACK_CAPS;
-}
-
-static xiaotai_err_t loop_start(void *self, const xiaotai_rtc_start_t *options, const xiaotai_rtc_upcalls_t *up,
-                                int *detail)
-{
-    (void)options;
-    loopback_t *l = self;
-    *detail = 0;
-    l->up = up;
-    l->started = true;
-    up->on_system(up->ctx, XIAOTAI_RTC_SYSTEM_STARTED, 0);
-    return XIAOTAI_OK;
-}
-
-static xiaotai_err_t loop_stop(void *self, int *detail)
-{
-    loopback_t *l = self;
-    *detail = 0;
-    if (!l->started) return XIAOTAI_ERR_INVALID_STATE;
-    l->started = false;
-    l->up->on_system(l->up->ctx, XIAOTAI_RTC_SYSTEM_STOPPED, 0);
-    return XIAOTAI_OK;
-}
-
-static void loop_uninit(void *self) { ((loopback_t *)self)->up = NULL; }
-
-static xiaotai_err_t loop_connect(void *self, const char *peer, const char *token, uint32_t request, int *detail)
-{
-    (void)peer;
-    (void)token;
-    loopback_t *l = self;
-    *detail = 0;
-    l->up->on_connected(l->up->ctx, request, (xiaotai_rtc_conn_t)1, XIAOTAI_RTC_END_NONE, 0);
-    return XIAOTAI_OK;
-}
-
-static xiaotai_err_t loop_disconnect(void *self, xiaotai_rtc_conn_t conn, int *detail)
-{
-    loopback_t *l = self;
-    *detail = 0;
-    l->up->on_closed(l->up->ctx, conn);
-    return XIAOTAI_OK;
-}
-
-static xiaotai_err_t loop_send(void *self, xiaotai_rtc_conn_t conn, const xiaotai_rtc_frame_t *frame,
-                               const uint8_t *data, size_t size, int *detail)
-{
-    loopback_t *l = self;
-    *detail = 0;
-    l->up->on_frame(l->up->ctx, conn, frame, data, size);
-    return XIAOTAI_OK;
-}
-
-static const xiaotai_rtc_backend_ops_t LOOPBACK_OPS = {
-    .caps = loop_caps, .start = loop_start, .stop = loop_stop, .uninit = loop_uninit,
-    .connect = loop_connect, .disconnect = loop_disconnect, .send = loop_send,
-};
-
 typedef struct {
     unsigned ready, connected, ended, stopped, frames;
     xiaotai_rtc_end_t reason;
@@ -156,11 +91,11 @@ static void observe(void *ctx, const xiaotai_rtc_session_event_t *event)
 
 static unsigned rtc_check(void)
 {
-    static loopback_t loopback;
+    static xiaotai_rtc_loopback_t loopback;
     static xiaotai_rtc_session_t session;
     observed_t seen = {0};
     const xiaotai_rtc_session_config_t config = {
-        .backend = {.ops = &LOOPBACK_OPS, .self = &loopback}, .observer = observe, .ctx = &seen};
+        .backend = xiaotai_rtc_loopback(&loopback), .observer = observe, .ctx = &seen};
     const xiaotai_rtc_start_t options = {.device_id = "board-check", .links = 1};
     static const uint8_t PCM[8] = {1, 2, 3, 4, 5, 6, 7, 8};
     const xiaotai_rtc_frame_t frame = {.media = XIAOTAI_RTC_MEDIA_AUDIO};
@@ -183,12 +118,48 @@ static unsigned rtc_check(void)
         seen.reason != XIAOTAI_RTC_END_LOCAL)
         ++failures;
     if (stats.frames_out != 1 || stats.frames_in != 1 || stats.stray != 0) ++failures;
-    printf("signaling check: rtc session over %s: %s while talking, ends %s, events ready %u connected %u frame %u "
+    printf("signaling check: rtc session over loopback: %s while talking, ends %s, events ready %u connected %u frame %u "
            "ended %u stopped %u, stray %" PRIu32 "\n",
-           LOOPBACK_CAPS.name, xiaotai_rtc_session_state_name(talking),
+           xiaotai_rtc_session_state_name(talking),
            xiaotai_rtc_session_state_name(xiaotai_rtc_session_state(&session)), seen.ready, seen.connected,
            seen.frames, seen.ended, seen.stopped, stats.stray);
     return failures;
 }
 
 unsigned signaling_check(void) { return scan_check() + presence_check() + rtc_check(); }
+
+/* ------------------------------------------------------------ call check */
+
+static xiaotai_call_status_t s_call;
+static xiaotai_signal_t s_read;
+
+static void read_call(void *ctx)
+{
+    (void)ctx;
+    xiaotai_call_status(&s_call);
+    xiaotai_signal_give(&s_read);
+}
+
+unsigned call_check(void)
+{
+    if (xiaotai_signal_init(&s_read) != XIAOTAI_OK || xiaotai_run(read_call, NULL) != XIAOTAI_OK ||
+        !xiaotai_signal_take(&s_read, 2000)) {
+        printf("call check: status not read\n");
+        return 1;
+    }
+    const xiaotai_call_status_t *c = &s_call;
+    printf("call check: state %s, announced %" PRIu32 " (waiting notices %" PRIu32 ", busy refused %" PRIu32
+           "), connected %" PRIu32 ", ended %" PRIu32 ", last end %s, stale %" PRIu32 "/%" PRIu32
+           ", notices retried %" PRIu32 " lost %" PRIu32 "\n",
+           xiaotai_call_state_name(c->state), c->announced, c->waiting_notices, c->busy_refused, c->connected,
+           c->ended, xiaotai_call_end_name(c->last_end), c->stale_calls, c->stale_events, c->notices_retried,
+           c->notices_lost);
+    unsigned failures = 0;
+    /* The self-test: two calls waited during the AI (one rejected, one
+     * answered), a second call was refused, one rang into an idle device and
+     * was missed. */
+    if (c->state != XIAOTAI_CALL_IDLE || c->ended != c->announced + c->dialled) ++failures;
+    if (c->announced != 3 || c->waiting_notices != 2 || c->busy_refused != 1 || c->connected != 1) ++failures;
+    if (c->last_end != XIAOTAI_CALL_END_MISSED || c->notices_lost || c->stale_events) ++failures;
+    return failures;
+}

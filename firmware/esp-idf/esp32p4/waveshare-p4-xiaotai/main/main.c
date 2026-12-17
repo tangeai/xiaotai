@@ -28,6 +28,7 @@
 
 #include "esp_heap_caps.h"
 #include "sdkconfig.h"
+#include "xiaotai/call.h"
 #include "xiaotai/desk.h"
 #include "xiaotai/desk_console.h"
 #include "xiaotai/desk_status.h"
@@ -640,12 +641,16 @@ void app_main(void)
     static const xiaotai_module_t IDENTITY_MODULE = {.name = "identity", .init = xiaotai_engine_identity_init};
     static const xiaotai_module_t NET_MODULE = {.name = "net", .needs = XIAOTAI_NEED_NETWORK,
                                                 .init = xiaotai_engine_net_init, .start = xiaotai_engine_net_start};
-    const xiaotai_module_t *modules[] = {&IDENTITY_MODULE, &NET_MODULE,
+    /* The call module answers the desk's calls over the loopback RTC
+     * backend (no network, no RTC package); its ends use the framework's
+     * reserved terminal slot. */
+    const xiaotai_module_t *modules[] = {&IDENTITY_MODULE, &NET_MODULE, xiaotai_call_module(),
                                          xiaotai_desk_module(xiaotai_desk_console_say, NULL)};
-    const xiaotai_framework_config_t config = {.modules = modules, .module_count = 3,
-                                               .available_needs = xiaotai_hal_needs()};
+    const xiaotai_framework_config_t config = {.modules = modules, .module_count = 4,
+                                               .available_needs = xiaotai_hal_needs(),
+                                               .reserve_owner_terminal = true};
     const xiaotai_err_t configured = xiaotai_net_configure(&NET_CONFIG);
-    if (configured != XIAOTAI_OK || xiaotai_desk_console_init(line, NULL) != XIAOTAI_OK ||
+    if (configured != XIAOTAI_OK || xiaotai_desk_use_loopback() != XIAOTAI_OK || xiaotai_desk_console_init(line, NULL) != XIAOTAI_OK ||
         status_screen_prepare() != XIAOTAI_OK) {
         printf("net configure 0x%x\n", (unsigned)configured);
         return;
@@ -673,6 +678,9 @@ void app_main(void)
     memory_mark("status screen start");
     const unsigned passed = xiaotai_desk_console_selftest();
     printf("xiaotai 3.0 basic self-test: %u/%u\n", passed, (unsigned)XIAOTAI_DESK_CONSOLE_STEPS);
+    const unsigned call_failures = call_check();
+    printf("call check: %u failures\n", call_failures);
+    memory_mark("call check");
     const bool networked = product_needs(XIAOTAI_NEED_NETWORK);
     const unsigned network_failures = networked ? network_check(started) : 0U;
     printf(networked ? "network check: %u failures\n" : "network check: skipped (%u), not in the product's needs\n",

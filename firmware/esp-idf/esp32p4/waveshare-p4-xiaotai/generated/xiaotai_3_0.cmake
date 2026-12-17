@@ -23,6 +23,8 @@ set(XIAOTAI_COMPONENTS
     xiaotai_discovery
     xiaotai_net
     xiaotai_signaling
+    xiaotai_rtc
+    xiaotai_call
     xiaotai_desk
     xiaotai_desk_console
     xiaotai_status_panel

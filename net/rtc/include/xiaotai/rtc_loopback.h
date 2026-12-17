@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+/* A loopback RTC backend (xiaotai/rtc_backend.h) with no network: every
+ * connect is answered by a peer inside the device, and every frame sent comes
+ * back as received. For products without an RTC package (the desk sample on
+ * Windows and the boards' self-test) and for tests.
+ *
+ * By default it answers every downcall inline, on the caller's task. Tests
+ * can hold the answer to a connect or the close of a connection and release
+ * it later, and can make the peer hang up, to reach the states a real stack
+ * reaches asynchronously. Call everything on the session's owner task. */
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "xiaotai/rtc_backend.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct {
+    /* Behaviour; change any time between calls. */
+    bool hold_answer;          /* connect waits for xiaotai_rtc_loopback_answer() */
+    bool hold_close;           /* disconnect waits for xiaotai_rtc_loopback_close() */
+    xiaotai_rtc_end_t refuse;  /* NONE: answer; otherwise refuse with this reason */
+    /* State; read only. */
+    const xiaotai_rtc_upcalls_t *up;
+    bool started;
+    uint32_t pending_request;  /* a held connect */
+    xiaotai_rtc_conn_t live;   /* the connection, 0 when none */
+    xiaotai_rtc_conn_t closing;/* a held close */
+    uint32_t next_conn;
+    uint32_t connects, frames, closes;
+} xiaotai_rtc_loopback_t;
+
+/* Zeroes the loopback and returns the backend that drives it. */
+xiaotai_rtc_backend_t xiaotai_rtc_loopback(xiaotai_rtc_loopback_t *loopback);
+/* Answers a held connect (refuse as configured). false when none is held. */
+bool xiaotai_rtc_loopback_answer(xiaotai_rtc_loopback_t *loopback);
+/* Finishes a held close. false when none is held. */
+bool xiaotai_rtc_loopback_close(xiaotai_rtc_loopback_t *loopback);
+/* The peer hangs up the live connection. false when there is none. */
+bool xiaotai_rtc_loopback_peer_hangup(xiaotai_rtc_loopback_t *loopback);
+
+#ifdef __cplusplus
+}
+#endif

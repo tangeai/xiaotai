@@ -8,6 +8,7 @@
 #include <inttypes.h>
 #include <stdio.h>
 
+#include "xiaotai/call.h"
 #include "xiaotai/desk.h"
 #include "xiaotai/desk_console.h"
 #include "xiaotai/framework.h"
@@ -47,9 +48,10 @@ void app_main(void)
     printf("product needs 0x%" PRIx32 ": %s, missing 0x%" PRIx32 "\n", (uint32_t)PRODUCT_NEEDS,
            need == XIAOTAI_OK ? "met" : "not met", missing);
 
-    const xiaotai_module_t *modules[] = {xiaotai_desk_module(xiaotai_desk_console_say, NULL)};
-    const xiaotai_framework_config_t config = {.modules = modules, .module_count = 1};
-    if (xiaotai_framework_start(&config) != XIAOTAI_OK || xiaotai_desk_console_init(line, NULL) != XIAOTAI_OK) {
+    /* The call module answers the desk's calls over the loopback RTC backend. */
+    const xiaotai_module_t *modules[] = {xiaotai_call_module(), xiaotai_desk_module(xiaotai_desk_console_say, NULL)};
+    const xiaotai_framework_config_t config = {.modules = modules, .module_count = 2, .reserve_owner_terminal = true};
+    if (xiaotai_desk_use_loopback() != XIAOTAI_OK || xiaotai_framework_start(&config) != XIAOTAI_OK || xiaotai_desk_console_init(line, NULL) != XIAOTAI_OK) {
         printf("framework start failed\n");
         return;
     }

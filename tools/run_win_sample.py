@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Windows 原生最小样例：先用 tools/generate_3_0_config.py 从样例的虚拟板和产品清单
 （firmware/win32/xiaotai-win32-sample/manifest/）生成配置头，再用 zig cc 把 3.0 的
-port/host + port/win32 + common/framework、core/desk、app/desk_console 和样例编成一个 exe，
-按固定脚本核对输出：开头核对清单生成的产品、板和需求位，前 10 步和板子开机跑的
-app/desk_console 自测相同，后 3 步核对实时状态。
+port/host + port/win32 + common/framework、net/rtc（会话核心与回环后端）、core/call、core/desk、
+app/desk_console 和样例编成一个 exe，按固定脚本核对输出：开头核对清单生成的产品、板和需求位，
+前 12 步和板子开机跑的 app/desk_console 自测相同（含 AI 对话中来电转提醒、拒接保留 AI、
+接听打断 AI 的会话仲裁），后 4 步核对实时状态与通话行。
 
 先装一次编译器：python -m pip install ziglang
 自动核对：python tools/run_win_sample.py
@@ -27,31 +28,38 @@ PORT = ROOT / "port"
 FRAMEWORK = ROOT / "common" / "framework"
 SAMPLE = ROOT / "firmware" / "win32" / "xiaotai-win32-sample"
 DESK = ROOT / "core" / "desk"
+CALL = ROOT / "core" / "call"
+RTC = ROOT / "net" / "rtc"
 CONSOLE = ROOT / "app" / "desk_console"
 
 PORT_HOST = ["os", "mem", "sys", "diag", "kv_memory", "clock", "digest", "scratch"]
 PORT_COMMON = ["clock_gate", "clock_ntp", "kv_worker", "log_gate", "log_store"]
 INCLUDES = [PORT / "include", PORT / "host" / "include", PORT / "common", PORT / "win32" / "include",
             ROOT / "common" / "json" / "include", FRAMEWORK / "include", FRAMEWORK / "internal",
-            DESK / "include", CONSOLE / "include", SAMPLE / "generated"]
+            RTC / "include", CALL / "include", DESK / "include", CONSOLE / "include", SAMPLE / "generated"]
 MANIFEST = SAMPLE / "manifest"
 
 # (命令, 这一步的输出里必须出现的话)
 STEPS = [
+    # 会话仲裁（core/call）：AI 对话中来电转为提醒，拒接保留 AI，接听打断 AI
     ("ai", "AI 开始听你说"),
-    ("ring", "来电响铃"),
+    ("ring", "来电提醒"),
+    ("reject", "AI 对话继续"),
+    ("ring", "来电提醒"),
+    ("answer", "AI 对话被来电打断"),
     ("ai", "BUSY"),
     ("ring", "忙音"),
-    ("answer", "通话中"),
     ("hangup", "设备空闲"),
-    ("ai", "AI 开始听你说"),
-    ("ring", "AI 对话被来电打断"),
+    # 空闲时来电直接响铃，超时自己结束
+    ("ring", "来电响铃"),
     ("wait", "响铃超时"),
     ("answer", "没有来电可接"),
+    ("ai", "AI 开始听你说"),
     # 实时状态（core/desk 的 desk_status.h，板上同一份逻辑画在屏上）
     ("key", "PRESSES 1"),
     ("touch 120 200", "1 AT 120,200"),
     ("status", "WI-FI  --"),
+    ("status", "CALL IDLE  ENDED 3"),
 ]
 
 
@@ -59,6 +67,7 @@ def sources() -> list[Path]:
     files = [PORT / "host" / f"{name}.c" for name in PORT_HOST]
     files += [PORT / "common" / f"{name}.c" for name in PORT_COMMON]
     files += sorted((FRAMEWORK / "src").glob("*.c"))
+    files += sorted((RTC / "src").glob("*.c")) + sorted((CALL / "src").glob("*.c"))
     files += sorted((DESK / "src").glob("*.c")) + sorted((CONSOLE / "src").glob("*.c"))
     files += sorted(SAMPLE.glob("*.c"))
     return files
