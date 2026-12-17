@@ -2,7 +2,9 @@
 #pragma once
 /* Text front end of the desk sample (xiaotai/desk.h): one command per line,
  * ai | ring | answer | hangup | wait, and a fixed self-test script. Shared by
- * the Windows sample (stdin) and the boards (the script at boot). */
+ * the Windows sample (stdin) and the boards (the script at boot). The live
+ * status (xiaotai/desk_status.h): key and touch <x> <y> report an input and
+ * print its status line, status prints all lines, each as "  [状态] <line>". */
 #include <stdbool.h>
 #include "xiaotai/port/err.h"
 

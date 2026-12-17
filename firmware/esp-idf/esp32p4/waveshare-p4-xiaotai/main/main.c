@@ -13,6 +13,9 @@
  * The identity engine (core/identity) runs first and only reads the device
  * credentials earlier firmware stored; the console shows their state, never
  * the credentials themselves.
+ * Once the framework runs, the screen shows the live 3.0 status
+ * (status_screen.c): the desk's snapshot of the parts, the link, key presses
+ * and touches, redrawn as they change.
  * Everything goes to the console on UART0. */
 #include <inttypes.h>
 #include <math.h>
@@ -21,6 +24,7 @@
 
 #include "xiaotai/desk.h"
 #include "xiaotai/desk_console.h"
+#include "xiaotai/desk_status.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/hal.h"
 #include "xiaotai/identity.h"
@@ -28,6 +32,7 @@
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai/net.h"
+#include "status_screen.h"
 
 /* products/waveshare-p4-basic: ai_talk on a touch screen with voice, online. */
 #define PRODUCT_NEEDS (XIAOTAI_NEED_AUDIO_IN | XIAOTAI_NEED_AUDIO_OUT | XIAOTAI_NEED_DISPLAY | XIAOTAI_NEED_TOUCH | \
@@ -456,6 +461,45 @@ static const char *identity_state_name(xiaotai_identity_state_t state)
     return "?";
 }
 
+static xiaotai_desk_part_state_t part_state(unsigned failures)
+{
+    return failures ? XIAOTAI_DESK_PART_FAILED : XIAOTAI_DESK_PART_READY;
+}
+
+#define SCREEN_SETTLE_MS 300U
+
+/* The live status screen after the network check: the link came up and went
+ * down again, so the Wi-Fi line must have been redrawn twice. Then one key
+ * press and one touch are injected as desk events (what the screen task
+ * reports for a real press) and must reach the screen. Returns the number of
+ * failed steps. */
+static unsigned screen_check(void)
+{
+    status_screen_stats_t before, after;
+    status_screen_stats(&before);
+    unsigned failures = 0;
+    if (xiaotai_desk_report_key("check") != XIAOTAI_OK) ++failures;
+    if (xiaotai_desk_report_touch(240, 160) != XIAOTAI_OK) ++failures;
+    xiaotai_delay_ms(SCREEN_SETTLE_MS);
+    status_screen_stats(&after);
+    xiaotai_desk_status_t status;
+    xiaotai_desk_status_get(&status);
+    const bool shown = after.drawn_revision == status.revision && after.draws > before.draws;
+    printf("status screen check: %" PRIu32 " draws, %" PRIu32 " bands, slowest %" PRIu32 " ms, %" PRIu32
+           " over %u ms, %" PRIu32 " draw errors, %" PRIu32 " Wi-Fi redraws\n",
+           after.draws, after.bands, after.max_draw_ms, after.slow_draws, STATUS_SCREEN_SLOW_MS, after.draw_errors,
+           after.network_redraws);
+    printf("status screen inputs: key %" PRIu32 " polls %" PRIu32 " presses, touch %" PRIu32 " polls %" PRIu32
+           " errors %" PRIu32 " touches, %" PRIu32 " report errors; injected key and touch %s (presses %" PRIu32
+           ", touches %" PRIu32 ")\n",
+           after.key_polls, after.key_presses, after.touch_polls, after.touch_errors, after.touches,
+           after.report_errors, shown ? "on screen" : "NOT on screen", status.key_presses, status.touches);
+    if (!shown) ++failures;
+    if (after.draw_errors || after.slow_draws || after.touch_errors || after.report_errors) ++failures;
+    if (after.network_redraws < 2 || !after.key_polls || !after.touch_polls) ++failures;
+    return failures;
+}
+
 void app_main(void)
 {
     printf("xiaotai 3.0 basic: Waveshare ESP32-P4\n");
@@ -492,7 +536,8 @@ void app_main(void)
     const xiaotai_framework_config_t config = {.modules = modules, .module_count = 3,
                                                .available_needs = xiaotai_hal_needs()};
     const xiaotai_err_t configured = xiaotai_net_configure(&NET_CONFIG);
-    if (configured != XIAOTAI_OK || xiaotai_desk_console_init(line, NULL) != XIAOTAI_OK) {
+    if (configured != XIAOTAI_OK || xiaotai_desk_console_init(line, NULL) != XIAOTAI_OK ||
+        status_screen_prepare() != XIAOTAI_OK) {
         printf("net configure 0x%x\n", (unsigned)configured);
         return;
     }
@@ -503,10 +548,22 @@ void app_main(void)
     }
     printf("identity: %s, generation %" PRIu32 "\n", identity_state_name(xiaotai_identity_state()),
            xiaotai_identity_generation());
+    (void)xiaotai_desk_report_board("Waveshare P4");
+    (void)xiaotai_desk_report_part(XIAOTAI_DESK_DISPLAY, part_state(display_failures));
+    (void)xiaotai_desk_report_part(XIAOTAI_DESK_AUDIO, part_state(audio_failures));
+    (void)xiaotai_desk_report_part(XIAOTAI_DESK_CAMERA, part_state(camera_failures));
+    (void)xiaotai_desk_report_part(XIAOTAI_DESK_KEY, part_state(key_failures));
+    const xiaotai_display_t *display = xiaotai_hal_display(0);
+    (void)xiaotai_desk_report_part(XIAOTAI_DESK_TOUCH, display && display->read_touch ? part_state(display_failures)
+                                                                                      : XIAOTAI_DESK_PART_ABSENT);
+    const xiaotai_err_t screen = status_screen_start();
+    printf("status screen start 0x%x\n", (unsigned)screen);
     const unsigned passed = xiaotai_desk_console_selftest();
     printf("xiaotai 3.0 basic self-test: %u/%u\n", passed, (unsigned)XIAOTAI_DESK_CONSOLE_STEPS);
     const unsigned network_failures = network_check(started);
     printf("network check: %u failures\n", network_failures);
+    const unsigned screen_failures = screen == XIAOTAI_OK ? screen_check() : 1U;
+    printf("status screen: %u failures\n", screen_failures);
     xiaotai_hal_report(report_line, NULL);
     print_memory();
 }

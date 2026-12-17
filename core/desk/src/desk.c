@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "xiaotai/desk.h"
 
+#include "desk_internal.h"
+
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
@@ -124,6 +126,7 @@ static xiaotai_err_t desk_init(void)
     s_network_up = false;
     s_generation = 0;
     xiaotai_err_t err;
+    if ((err = desk_status_init()) != XIAOTAI_OK) return err;
     if ((err = xiaotai_event_subscribe(NET_UP, network_event, NULL)) != XIAOTAI_OK) return err;
     if ((err = xiaotai_event_subscribe(NET_DOWN, network_event, NULL)) != XIAOTAI_OK) return err;
     if ((err = xiaotai_intent_handle("desk.ai", ai, NULL)) != XIAOTAI_OK) return err;
