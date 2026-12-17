@@ -12,16 +12,27 @@
 # through espressif/esp_h264 (pulled in by esp_video for that chip, version in
 # the firmware project's dependencies.lock); elsewhere it reports "not
 # supported". The NAL count (src/h264_scan.c) is plain C.
+#
+# On the ESP32-S3 the same component holds the parallel (DVP) camera port
+# (xiaotai/drivers/camera_dvp.h, through espressif/esp32-camera) and a
+# software JPEG encoder for its frames (xiaotai/drivers/jpeg_encoder.h,
+# through espressif/esp_new_jpeg): MJPEG video. Both are pinned by the
+# firmware project; elsewhere they report "not supported".
 if(ESP_PLATFORM)
     set(dir "${CMAKE_CURRENT_LIST_DIR}")
-    set(h264)
+    set(srcs "${dir}/esp-idf/h264_hw.c" "${dir}/esp-idf/camera_dvp.c" "${dir}/esp-idf/jpeg_sw.c"
+             "${dir}/src/h264_scan.c")
+    set(native)
     if(IDF_TARGET STREQUAL "esp32p4")
-        set(h264 espressif__esp_h264)
+        list(APPEND srcs "${dir}/esp-idf/camera_csi.c")
+        set(native espressif__esp_video esp_driver_i2c esp_driver_dma esp_mm espressif__esp_h264)
+    elseif(IDF_TARGET STREQUAL "esp32s3")
+        set(native espressif__esp32-camera espressif__esp_new_jpeg)
     endif()
     idf_component_register(
-        SRCS "${dir}/esp-idf/camera_csi.c" "${dir}/esp-idf/h264_hw.c" "${dir}/src/h264_scan.c"
+        SRCS ${srcs}
         INCLUDE_DIRS "${dir}/include"
         REQUIRES xiaotai_hal xiaotai_port xiaotai_hal_drivers
-        PRIV_REQUIRES espressif__esp_video esp_driver_i2c esp_driver_dma esp_mm ${h264})
+        PRIV_REQUIRES ${native})
     return()
 endif()

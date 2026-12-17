@@ -9,13 +9,14 @@ set(XIAOTAI_BOARD_TARGET "esp32s3")
 set(XIAOTAI_FIRMWARE_VERSION "3.0.0-dev")
 set(XIAOTAI_FIRMWARE_BUILD 0)
 set(XIAOTAI_PRODUCT_TIER "T2")
-set(XIAOTAI_PRODUCT_NEEDS_MASK "0x00000238")
-set(XIAOTAI_PRODUCT_NEEDS DISPLAY TOUCH KEY NETWORK)
+set(XIAOTAI_PRODUCT_NEEDS_MASK "0x0000033D")
+set(XIAOTAI_PRODUCT_NEEDS AUDIO_IN AUDIO_OUT DISPLAY TOUCH KEY CAMERA NETWORK)
 set(XIAOTAI_COMPONENTS
     xiaotai_port
     xiaotai_framework
     xiaotai_hal
     xiaotai_hal_drivers
+    xiaotai_hal_camera
     xiaotai_eventlog
     xiaotai_at
     xiaotai_json

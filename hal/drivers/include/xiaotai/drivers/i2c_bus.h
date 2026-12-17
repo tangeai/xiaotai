@@ -29,6 +29,8 @@ xiaotai_err_t xiaotai_i2c_bus_probe(xiaotai_i2c_bus_t *bus, uint8_t address);
  * address (7-bit) at the bus speed, for a small chip the board sets once (an
  * I/O expander). XIAOTAI_ERR_NOT_FOUND when it does not acknowledge. */
 xiaotai_err_t xiaotai_i2c_bus_write(xiaotai_i2c_bus_t *bus, uint8_t address, const uint8_t *data, size_t size);
+/* [any] Controller number the bus was opened on; -1: none. */
+int xiaotai_i2c_bus_port(const xiaotai_i2c_bus_t *bus);
 /* [any] Speed devices on this bus are added with. */
 uint32_t xiaotai_i2c_bus_hz(const xiaotai_i2c_bus_t *bus);
 /* [driver] The platform's bus handle, for drivers on the same platform only

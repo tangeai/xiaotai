@@ -10,6 +10,7 @@
 struct xiaotai_i2c_bus {
     i2c_master_bus_handle_t handle;
     uint32_t hz;
+    int port;
 };
 
 xiaotai_err_t xiaotai_i2c_bus_open(const xiaotai_i2c_bus_config_t *config, xiaotai_i2c_bus_t **out)
@@ -28,6 +29,7 @@ xiaotai_err_t xiaotai_i2c_bus_open(const xiaotai_i2c_bus_config_t *config, xiaot
         return err == ESP_ERR_NO_MEM ? XIAOTAI_ERR_NO_MEM : XIAOTAI_FAIL;
     }
     bus->hz = config->hz;
+    bus->port = config->port;
     *out = bus;
     return XIAOTAI_OK;
 }
@@ -52,6 +54,8 @@ xiaotai_err_t xiaotai_i2c_bus_write(xiaotai_i2c_bus_t *bus, uint8_t address, con
     (void)i2c_master_bus_rm_device(device);
     return err == ESP_OK ? XIAOTAI_OK : err == ESP_ERR_TIMEOUT ? XIAOTAI_ERR_TIMEOUT : XIAOTAI_ERR_NOT_FOUND;
 }
+
+int xiaotai_i2c_bus_port(const xiaotai_i2c_bus_t *bus) { return bus ? bus->port : -1; }
 
 uint32_t xiaotai_i2c_bus_hz(const xiaotai_i2c_bus_t *bus) { return bus ? bus->hz : 0; }
 

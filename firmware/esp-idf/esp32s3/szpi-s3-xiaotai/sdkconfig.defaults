@@ -23,3 +23,32 @@ CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 # network never opens a setup method (the same as the P4 and S31 builds).
 # CONFIG_XIAOTAI_NET_PROVISION_PORTAL is not set
 # CONFIG_XIAOTAI_NET_PROVISION_SERIAL is not set
+# DVP camera (espressif/esp32-camera, hal/drivers/camera), as on the 2.x
+# board: frames in PSRAM, the DMA staging in internal RAM and capped at 16 KB
+# (PSRAM DMA would cost the frame rate); SCCB through the new I2C driver on
+# the board's port 0; only the two sensors this board ships with.
+# CONFIG_CAMERA_PSRAM_DMA is not set
+CONFIG_CAMERA_DMA_BUFFER_SIZE_MAX=16384
+CONFIG_CAMERA_TASK_STACK_SIZE=4096
+CONFIG_CAMERA_CORE0=y
+CONFIG_SCCB_HARDWARE_I2C_DRIVER_NEW=y
+CONFIG_SCCB_HARDWARE_I2C_PORT0=y
+CONFIG_SCCB_CLK_FREQ=100000
+CONFIG_GC2145_SUPPORT=y
+CONFIG_GC0308_SUPPORT=y
+CONFIG_GC_SENSOR_SUBSAMPLE_MODE=y
+# CONFIG_OV7670_SUPPORT is not set
+# CONFIG_OV7725_SUPPORT is not set
+# CONFIG_NT99141_SUPPORT is not set
+# CONFIG_OV2640_SUPPORT is not set
+# CONFIG_OV3660_SUPPORT is not set
+# CONFIG_OV5640_SUPPORT is not set
+# CONFIG_GC032A_SUPPORT is not set
+# CONFIG_BF3005_SUPPORT is not set
+# CONFIG_BF20A6_SUPPORT is not set
+# CONFIG_SC101IOT_SUPPORT is not set
+# CONFIG_SC030IOT_SUPPORT is not set
+# CONFIG_SC031GS_SUPPORT is not set
+# CONFIG_HM1055_SUPPORT is not set
+# CONFIG_HM0360_SUPPORT is not set
+# CONFIG_MEGA_CCM_SUPPORT is not set
