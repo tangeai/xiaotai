@@ -21,6 +21,7 @@ set(XIAOTAI_COMPONENT_LAYERS
     xiaotai_hal_hosted=hal/drivers/hosted
     xiaotai_hal_camera=hal/drivers/camera
     xiaotai_net=net
+    xiaotai_identity=core/identity
     xiaotai_desk=core/desk
     xiaotai_desk_console=app/desk_console)
 

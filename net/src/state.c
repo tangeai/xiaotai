@@ -139,9 +139,12 @@ static void log_state(const xiaotai_net_status_t *status)
         XIAOTAI_LOGI("net", "connecting (attempt %u)", (unsigned)status->failures + 1U);
         break;
     case XIAOTAI_NET_UP: {
+        /* The address and channel identify the local network: debug level only.
+         * The default log level says that an address was obtained, not which. */
         const uint8_t *ip = (const uint8_t *)&status->ipv4;
-        XIAOTAI_LOGI("net", "connected ip=%u.%u.%u.%u channel=%u gen=%" PRIu32, ip[0], ip[1], ip[2], ip[3],
-                     (unsigned)status->channel, status->generation);
+        XIAOTAI_LOGI("net", "connected: %s address obtained, gen=%" PRIu32, status->ipv4 ? "IPv4" : "IPv6",
+                     status->generation);
+        XIAOTAI_LOGD("net", "address %u.%u.%u.%u channel %u", ip[0], ip[1], ip[2], ip[3], (unsigned)status->channel);
         break;
     }
     case XIAOTAI_NET_WAITING:

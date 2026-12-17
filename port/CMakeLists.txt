@@ -5,22 +5,33 @@
 # as the IDF component "xiaotai_port" from a wrapper (firmware/esp-idf/xiaotai_components.cmake).
 if(ESP_PLATFORM)
     set(dir "${CMAKE_CURRENT_LIST_DIR}")
-    # HTTP, MQTT and the USB monitor stay in the 2.x SDK until a 3.0 product needs them.
+    # HTTP is esp-idf/http.c on the platform's blocking esp_http_client (the network
+    # engine downloads coprocessor images with it). MQTT and the USB monitor stay in
+    # the 2.x SDK until a 3.0 product needs them.
     idf_component_register(
         SRCS "${dir}/esp-idf/os.c" "${dir}/esp-idf/mem.c" "${dir}/esp-idf/sys.c" "${dir}/esp-idf/diag.c"
              "${dir}/esp-idf/kv_nvs.c" "${dir}/esp-idf/digest.c" "${dir}/esp-idf/clock.c"
              "${dir}/esp-idf/mem_diag.c" "${dir}/esp-idf/console.c" "${dir}/esp-idf/log.c"
-             "${dir}/esp-idf/scratch.c" "${dir}/esp-idf/cache_arbiter.c"
+             "${dir}/esp-idf/scratch.c" "${dir}/esp-idf/cache_arbiter.c" "${dir}/esp-idf/http.c"
              "${dir}/common/clock_gate.c" "${dir}/common/clock_ntp.c" "${dir}/common/console_text.c"
              "${dir}/common/kv_worker.c" "${dir}/common/port_report.c" "${dir}/common/log_gate.c"
-             "${dir}/common/log_store.c"
+             "${dir}/common/log_store.c" "${dir}/common/http_rules.c"
         INCLUDE_DIRS "${dir}/include" "${dir}/esp-idf/include"
         PRIV_INCLUDE_DIRS "${dir}/common"
         REQUIRES freertos heap log
         PRIV_REQUIRES esp_timer esp_hw_support esp_system esp_app_format nvs_flash mbedtls lwip spi_flash
-                      esp_partition esp_driver_uart esp_driver_usb_serial_jtag)
+                      esp_partition esp_driver_uart esp_driver_usb_serial_jtag esp_http_client)
     # Nothing calls into esp-idf/cache_arbiter.c; keep its start-up constructor.
     target_link_options(${COMPONENT_LIB} INTERFACE "LINKER:-u,xiaotai_port_cache_arbiter_link")
+    # The port never logs a URL, a header or a body (xiaotai/port/http.h); the
+    # platform client's DEBUG lines print request and response headers. Hold that
+    # one source at INFO whatever the project's log level.
+    idf_component_get_property(http_dir esp_http_client COMPONENT_DIR)
+    idf_component_get_property(http_lib esp_http_client COMPONENT_LIB)
+    if(NOT CMAKE_BUILD_EARLY_EXPANSION AND TARGET "${http_lib}" AND EXISTS "${http_dir}/esp_http_client.c")
+        set_property(SOURCE "${http_dir}/esp_http_client.c" TARGET_DIRECTORY ${http_lib} APPEND
+                     PROPERTY COMPILE_DEFINITIONS "LOG_LOCAL_LEVEL=ESP_LOG_INFO")
+    endif()
     return()
 endif()
 
@@ -44,4 +55,5 @@ target_compile_definitions(xiaotai_port_events_fallback PRIVATE XIAOTAI_PORT_EVE
 
 if(XIAOTAI_HOST_TESTS)
     add_subdirectory(tests)
+    add_subdirectory(esp-idf/tests)
 endif()

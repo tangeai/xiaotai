@@ -30,7 +30,9 @@ ESP-IDF 实现随第一块板的样例迁入（要 ESP-IDF 编译才能验证）
 | Windows 原生样例（zig cc） | `python tools/run_win_sample.py`，手动试玩加 `--play` |
 | Cortex-M33 裸机符号审计 | `python tools/probe_m33.py --gcc <arm-none-eabi-gcc>` |
 
-ESP-IDF 实现在 `esp-idf/`（os、mem、sys、diag、kv、digest、clock、console、log、scratch、`cache_arbiter.c`）：FreeRTOS 对象铺在 `os.h` 的不透明存储上，编译期核对大小与对齐。HTTP、MQTT 与 USB 监视暂留 2.x SDK，等 3.0 产品需要时再迁。
+ESP-IDF 实现在 `esp-idf/`（os、mem、sys、diag、kv、digest、clock、console、log、scratch、`cache_arbiter.c`）：FreeRTOS 对象铺在 `os.h` 的不透明存储上，编译期核对大小与对齐。MQTT 与 USB 监视暂留 2.x SDK，等 3.0 产品需要时再迁。
+
+HTTP（`esp-idf/http.c`）用平台的 `esp_http_client`，阻塞读写，每步按剩余时限设超时，不用 2.x 那种 1 ms 非阻塞轮询（TLS 握手时会空转）。重定向、头部长度、响应上限这些规则和主机实现共用 `common/http_rules.c`；HTTPS 用证书包校验。同一来源的连接按 `keep_alive` 复用，复用前先窥探一次套接字，对端已关就重连。主机测试 `port_http_idf` 用桩头文件在主机上编译它。
 
 
 **给本层 Agent**：开工前读上面的边界文档和检查 Skill；只改本目录及其测试；需要别层提供新接口时，按协作框架写跨层接口变更单，不直接改别层。

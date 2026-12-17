@@ -20,7 +20,7 @@
 | `json/` | JSON 解析、查询与写出。 |
 | `eventlog/` | 事件日志：事件、主题、读取与引擎。 |
 
-三块只依赖 `port/include/` 的公开头；原子操作经 `xiaotai/port/atomic.h`。`framework_core` 测试要启动身份引擎（L2），等身份迁入再搬。日志、持久存储、串口命令仍是端口服务（`xiaotai/port/log.h`、`kv.h`、`console.h`）；AT 指令依赖硬件抽象层，等 L4 迁入后再搬。
+三块只依赖 `port/include/` 的公开头；原子操作经 `xiaotai/port/atomic.h`。`framework_core` 测试要启动身份引擎（L2），放在 `core/identity/tests`。日志、持久存储、串口命令仍是端口服务（`xiaotai/port/log.h`、`kv.h`、`console.h`）；AT 指令依赖硬件抽象层，等 L4 迁入后再搬。
 
 主机测试：`python tools/run_3_0_host_tests.py`；Cortex-M33 裸机符号审计：`python tools/probe_m33.py`。
 

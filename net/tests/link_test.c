@@ -5,12 +5,15 @@
 #include <assert.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "internal.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/framework_config.h"
 #include "xiaotai/port/kv.h"
+#include "xiaotai/port/log.h"
 #include "xiaotai_net_host.h"
 
 static const xiaotai_net_credentials_t saved = {.ssid = "saved", .password = "fictional-password"};
@@ -222,6 +225,65 @@ static void invalidation(void)
     up(fresh, 456);
     assert(status().ipv4 == 456 && xiaotai_net_generation() != generation && status().failures == 0);
     stop();
+}
+
+static void expect_wait_and_join(unsigned attempt, uint32_t base);
+
+/* A link lost after its address: the down event, WAITING with the backoff, a
+ * new join, and a new generation once the address is back; a failed attempt
+ * in between doubles the wait. At the default (info) level the log says that
+ * an address was obtained, never which one. */
+static void reconnect(void)
+{
+    unsetenv("XIAOTAI_HOST_LOG_QUIET");
+    assert(xiaotai_log_set_level(XIAOTAI_LOG_LEVEL_INFO) == XIAOTAI_OK);
+    char path[] = "/tmp/net_link_reconnect_XXXXXX";
+    const int log_fd = mkstemp(path);
+    assert(log_fd >= 0);
+    fflush(stderr);
+    const int saved_stderr = dup(2);
+    assert(saved_stderr >= 0 && dup2(log_fd, 2) == 2);
+
+    const uint8_t bytes[4] = {10, 0, 0, 7};
+    uint32_t address;
+    memcpy(&address, bytes, sizeof(address));
+    boot(NULL);
+    set_credentials();
+    const uint32_t first = last_join(1);
+    up(first, address);
+    const uint32_t generation = xiaotai_net_generation();
+    assert(generation && status().state == XIAOTAI_NET_UP && events.ups == 1 && events.up.generation == generation);
+
+    lost(first, XIAOTAI_NET_LOSS_SIGNAL);
+    assert(status().state == XIAOTAI_NET_WAITING && status().failures == 1 && !xiaotai_net_generation());
+    assert(events.downs == 1 && !events.down.generation && !status().ipv4);
+    expect_wait_and_join(1, 1000);
+    assert(status().state == XIAOTAI_NET_CONNECTING);
+
+    /* The attempt fails before an address: the second wait is twice the first. */
+    lost(last_join(2), XIAOTAI_NET_LOSS_NOT_FOUND);
+    assert(status().state == XIAOTAI_NET_WAITING && status().failures == 2 && events.downs == 1);
+    expect_wait_and_join(2, 2000);
+
+    up(last_join(3), address);
+    const uint32_t again = xiaotai_net_generation();
+    assert(again && again != generation && status().state == XIAOTAI_NET_UP && status().failures == 0);
+    assert(status().ipv4 == address && events.ups == 2 && events.up.generation == again && events.downs == 1);
+    stop();
+
+    fflush(stderr);
+    assert(dup2(saved_stderr, 2) == 2);
+    close(saved_stderr);
+    char text[8192] = {0};
+    assert(lseek(log_fd, 0, SEEK_SET) == 0);
+    const ssize_t got = read(log_fd, text, sizeof(text) - 1);
+    close(log_fd);
+    unlink(path);
+    assert(got > 0);
+    const char *said = strstr(text, "connected: IPv4 address obtained");
+    assert(said && strstr(said + 1, "connected: IPv4 address obtained"));
+    assert(!strstr(text, "10.0.0.7") && !strstr(text, "ip="));
+    puts("reconnect: down, backoff 1 s then 2 s, rejoin with a new generation; no address in the info log");
 }
 
 static void controls(void)
@@ -865,6 +927,7 @@ int main(int argc, char **argv)
     else if (!strcmp(test, "retry_after_stop")) retry_after_stop(false);
     else if (!strcmp(test, "retry_immediately_after_stop")) retry_after_stop(true);
     else if (!strcmp(test, "controls")) controls();
+    else if (!strcmp(test, "reconnect")) reconnect();
     else if (!strcmp(test, "control_notice")) control_notice();
     else if (!strcmp(test, "timeout")) timeout();
     else if (!strcmp(test, "capacity")) capacity();

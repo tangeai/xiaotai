@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Host tests of the event-scheduling framework (depends only on the port).
-# framework_core stays in the ESP repo until identity (L2) moves: its fixture boots the identity engine.
+# framework_core is in core/identity/tests: its fixture boots the identity engine (L2) as the setting store.
 xiaotai_host_test(framework_stack_measure STACK SOURCES stack_measure_test.c LINK xiaotai_framework)
 xiaotai_host_test(framework_command_completion SOURCES command_completion_test.c LINK xiaotai_framework)
 target_link_options(framework_command_completion PRIVATE "LINKER:--wrap=xiaotai_signal_give")
