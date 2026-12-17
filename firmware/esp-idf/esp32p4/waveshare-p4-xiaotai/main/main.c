@@ -10,6 +10,9 @@
  * coprocessor up, joins with the network earlier firmware stored (read only)
  * and reports through the framework's events, which the desk says on the
  * console; the check waits for its address and leaves the network again.
+ * The identity engine (core/identity) runs first and only reads the device
+ * credentials earlier firmware stored; the console shows their state, never
+ * the credentials themselves.
  * Everything goes to the console on UART0. */
 #include <inttypes.h>
 #include <math.h>
@@ -20,6 +23,7 @@
 #include "xiaotai/desk_console.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/hal.h"
+#include "xiaotai/identity.h"
 #include "xiaotai/needs.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
@@ -441,6 +445,17 @@ static void print_memory(void)
            (unsigned)failure.failures, failure.installed ? "" : " (hook not installed)");
 }
 
+static const char *identity_state_name(xiaotai_identity_state_t state)
+{
+    switch (state) {
+    case XIAOTAI_IDENTITY_ABSENT: return "absent";
+    case XIAOTAI_IDENTITY_INCOMPLETE: return "incomplete";
+    case XIAOTAI_IDENTITY_UNREADABLE: return "unreadable";
+    case XIAOTAI_IDENTITY_VALID: return "valid";
+    }
+    return "?";
+}
+
 void app_main(void)
 {
     printf("xiaotai 3.0 basic: Waveshare ESP32-P4\n");
@@ -464,12 +479,17 @@ void app_main(void)
     const unsigned key_failures = key_check();
     printf("key check: %u failures\n", key_failures);
 
-    /* The network engine and the desk as the framework's modules; the engine
-     * brings the coprocessor up once every module has started. */
+    /* The identity engine, the network engine and the desk as the framework's
+     * modules. Identity comes first: its init installs the setting store and
+     * reads the stored credentials (default layout: earlier firmware's strings
+     * in their namespace), writing nothing. The network engine brings the
+     * coprocessor up once every module has started. */
+    static const xiaotai_module_t IDENTITY_MODULE = {.name = "identity", .init = xiaotai_engine_identity_init};
     static const xiaotai_module_t NET_MODULE = {.name = "net", .needs = XIAOTAI_NEED_NETWORK,
                                                 .init = xiaotai_engine_net_init, .start = xiaotai_engine_net_start};
-    const xiaotai_module_t *modules[] = {&NET_MODULE, xiaotai_desk_module(xiaotai_desk_console_say, NULL)};
-    const xiaotai_framework_config_t config = {.modules = modules, .module_count = 2,
+    const xiaotai_module_t *modules[] = {&IDENTITY_MODULE, &NET_MODULE,
+                                         xiaotai_desk_module(xiaotai_desk_console_say, NULL)};
+    const xiaotai_framework_config_t config = {.modules = modules, .module_count = 3,
                                                .available_needs = xiaotai_hal_needs()};
     const xiaotai_err_t configured = xiaotai_net_configure(&NET_CONFIG);
     if (configured != XIAOTAI_OK || xiaotai_desk_console_init(line, NULL) != XIAOTAI_OK) {
@@ -481,6 +501,8 @@ void app_main(void)
         printf("framework start failed\n");
         return;
     }
+    printf("identity: %s, generation %" PRIu32 "\n", identity_state_name(xiaotai_identity_state()),
+           xiaotai_identity_generation());
     const unsigned passed = xiaotai_desk_console_selftest();
     printf("xiaotai 3.0 basic self-test: %u/%u\n", passed, (unsigned)XIAOTAI_DESK_CONSOLE_STEPS);
     const unsigned network_failures = network_check(started);

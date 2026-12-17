@@ -54,6 +54,15 @@ if(ESP_PLATFORM)
         target_link_options(${COMPONENT_LIB} INTERFACE "LINKER:--wrap=esp_netif_receive"
             "LINKER:--wrap=lwip_recvfrom" "LINKER:--wrap=lwip_socket" "LINKER:--wrap=lwip_close")
     endif()
+    # The engine logs that an address was obtained, never which (src/state.c);
+    # the platform's own IP-event handler prints the address, mask and gateway
+    # at INFO. Hold that one source at WARN whatever the project's log level.
+    idf_component_get_property(netif_dir esp_netif COMPONENT_DIR)
+    idf_component_get_property(netif_lib esp_netif COMPONENT_LIB)
+    if(NOT CMAKE_BUILD_EARLY_EXPANSION AND TARGET "${netif_lib}" AND EXISTS "${netif_dir}/esp_netif_handlers.c")
+        set_property(SOURCE "${netif_dir}/esp_netif_handlers.c" TARGET_DIRECTORY ${netif_lib} APPEND
+                     PROPERTY COMPILE_DEFINITIONS "LOG_LOCAL_LEVEL=ESP_LOG_WARN")
+    endif()
     if(CONFIG_XIAOTAI_NET_PROVISION_PORTAL)
         target_compile_definitions(${COMPONENT_LIB} PRIVATE XIAOTAI_NET_PORTAL_BUILTIN=1)
         target_add_binary_data(${COMPONENT_LIB} "web/setup.html" BINARY)

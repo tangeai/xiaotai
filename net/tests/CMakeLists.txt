@@ -78,7 +78,7 @@ if(TEST net_link)
     add_test(NAME net_scan_timeout COMMAND net_link scan_timeout)
     add_test(NAME net_scan_disconnect_timeout COMMAND net_link scan_disconnect_timeout)
     set_tests_properties(net_scan net_scan_timeout net_scan_disconnect_timeout PROPERTIES LABELS xiaotai_net TIMEOUT 15)
-    foreach(case controls control_notice timeout capacity policies verification clock stopped overflow_stop ordering scan
+    foreach(case controls reconnect control_notice timeout capacity policies verification clock stopped overflow_stop ordering scan
                  mixed_retry retry_after_stop retry_immediately_after_stop outage_history)
         add_test(NAME net_link_${case} COMMAND net_link ${case})
         set_tests_properties(net_link_${case} PROPERTIES LABELS xiaotai_net TIMEOUT 15)
