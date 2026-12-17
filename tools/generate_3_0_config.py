@@ -99,6 +99,7 @@ COMPONENTS = (
     ("xiaotai_media", lambda b: True),
     ("xiaotai_call", lambda b: True),
     ("xiaotai_ai_chat", lambda b: True),
+    ("xiaotai_intercom", lambda b: True),
     ("xiaotai_protocol", lambda b: True),
     ("xiaotai_contacts", lambda b: True),
     ("xiaotai_api", lambda b: True),

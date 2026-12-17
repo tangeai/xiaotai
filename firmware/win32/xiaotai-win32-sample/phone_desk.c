@@ -25,6 +25,7 @@
 #include "xiaotai/port/mem.h"
 #include "xiaotai/desk_status.h"
 #include "xiaotai/framework.h"
+#include "xiaotai/intercom.h"
 #include "xiaotai/needs.h"
 #include "xiaotai_product_config.h" /* generated from manifest/ by tools/generate_3_0_config.py */
 
@@ -53,9 +54,9 @@ int main(void)
         .send = xiaotai_desk_console_publish, .version = XIAOTAI_FIRMWARE_VERSION, .chip = XIAOTAI_BOARD_TARGET,
         .board = XIAOTAI_BOARD_ID, .hw_rev = XIAOTAI_BOARD_REVISION, .family = "xiaotai",
     };
-    const xiaotai_module_t *modules[] = {xiaotai_call_module(), xiaotai_ai_chat_module(),
+    const xiaotai_module_t *modules[] = {xiaotai_call_module(), xiaotai_ai_chat_module(), xiaotai_intercom_module(),
                                          xiaotai_desk_module(xiaotai_desk_console_say, NULL), xiaotai_bridge_module()};
-    const xiaotai_framework_config_t config = {.modules = modules, .module_count = 4, .reserve_owner_terminal = true};
+    const xiaotai_framework_config_t config = {.modules = modules, .module_count = 5, .reserve_owner_terminal = true};
     if (xiaotai_bridge_configure(&bridge) != XIAOTAI_OK || xiaotai_desk_console_contacts() != XIAOTAI_OK) {
         puts("启动失败：信令桥或联系人");
         return 1;

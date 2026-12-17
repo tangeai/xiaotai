@@ -35,7 +35,7 @@ BOARD_ID = "linux-virtual-v3"
 PRODUCT_ID = "linux-desk-basic"
 PORT = ROOT / "port"
 # 与 Windows 样例相同的层；端口只用 port/host，不要 port/win32 的兼容头。
-LAYERS = (sample.FRAMEWORK, sample.JSON, sample.RTC, sample.MEDIA, sample.CALL, sample.AI_CHAT, sample.PROTOCOL,
+LAYERS = (sample.FRAMEWORK, sample.JSON, sample.RTC, sample.MEDIA, sample.CALL, sample.AI_CHAT, sample.INTERCOM, sample.PROTOCOL,
           sample.CONTACTS, sample.CLOUD, sample.DESK, sample.BRIDGE, sample.CONSOLE)
 INCLUDES = [PORT / "include", PORT / "host" / "include", PORT / "common", sample.FRAMEWORK / "internal",
             *[layer / "include" for layer in LAYERS], sample.API / "include", sample.AT_INCLUDE,

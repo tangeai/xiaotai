@@ -35,6 +35,7 @@ extern "C" {
 #define XIAOTAI_DESK_CONSOLE_WAIT_MS 2300U
 #define XIAOTAI_DESK_CONSOLE_STEPS 20U
 #define XIAOTAI_DESK_CONSOLE_SIGNAL_STEPS 11U
+#define XIAOTAI_DESK_CONSOLE_ROOM_STEPS 16U
 /* Longest command line, without its terminator: a protocol frame and "frame ". */
 #define XIAOTAI_DESK_CONSOLE_LINE_MAX 1030U
 
@@ -102,6 +103,19 @@ void xiaotai_desk_console_api_config(const xiaotai_desk_console_api_t *config);
  * every step passed. The "api" console command runs it too. */
 bool xiaotai_desk_console_api_selftest(void);
 
+/* [any task but the owner] Runs the intercom script (core/intercom) like
+ * xiaotai_desk_console_selftest(): a room cannot start while the AI chat
+ * holds the audio; the AI stops, the device joins a room, a member joins,
+ * push to talk and a collision, the member talks and a press is refused, a
+ * call while in the room becomes a notice and is rejected (the room goes
+ * on), a second one is answered (the room gives the audio up) and hung up
+ * (the room listens again and hears the member), the screen line, leaving.
+ * Start from the desk as the signalling script leaves it (the AI chat
+ * holding the audio). Console commands: "room join <name>", "room leave",
+ * "room member <id> on|off", "room talk <id> on|off", "ptt", "unptt",
+ * "ai stop". */
+unsigned xiaotai_desk_console_room_selftest(void);
+
 /* What the read-only diagnostics show. The strings are static. */
 typedef struct {
     const char *version; /* the firmware version, XIAOTAI_FIRMWARE_VERSION */
@@ -118,10 +132,12 @@ typedef struct {
 /* [glue or the reader task] Configures the read-only diagnostics console
  * with the desk's sources:
  *   AT+STATUS  +STATUS: net=up|down|unknown net_gen= ups= downs=
- *                       activity=call|ai|none revision=
+ *                       activity=call|ai|room|none revision=
  *              +STATUS-CALL: state=<call state> gen=<ordinal of the call>
  *              +STATUS-AI: state=<AI chat state> gen=<sentences> paused_by_call=
  *              +STATUS-CONTACTS: count= device= wechat=
+ *              +STATUS-INTERCOM: state=<room state> members= talker=0|1
+ *                       paused_by_call= rooms=<rooms ended>
  *   AT+HAL     +HAL: needs=0x.. present=0x.. missing=0x..
  *              +HAL-READY: count= parts=<a,b|->
  *              +HAL-FAILED: count= parts=<a,b|->

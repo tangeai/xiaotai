@@ -4,6 +4,7 @@
 #include "desk_internal.h"
 #include "xiaotai/ai_chat.h"
 #include "xiaotai/call.h"
+#include "xiaotai/intercom.h"
 #include "xiaotai/contacts.h"
 #include "xiaotai/media.h"
 #include "xiaotai/protocol.h"
@@ -45,6 +46,152 @@ static bool ai_active(void)
     xiaotai_ai_chat_status(&chat);
     return chat.state == XIAOTAI_AI_CHAT_LISTENING || chat.state == XIAOTAI_AI_CHAT_THINKING ||
            chat.state == XIAOTAI_AI_CHAT_SPEAKING;
+}
+
+static bool room_active(void)
+{
+    xiaotai_intercom_status_t room;
+    xiaotai_intercom_status(&room);
+    return room.state == XIAOTAI_INTERCOM_LISTENING || room.state == XIAOTAI_INTERCOM_TALKING ||
+           room.state == XIAOTAI_INTERCOM_RECEIVING;
+}
+
+/* "ai stop": the AI chat ends and gives the audio back. */
+static void ai_stop(const xiaotai_args_t *args, void *ctx)
+{
+    (void)args;
+    (void)ctx;
+    xiaotai_ai_chat_stop();
+    say("AI 对话已结束，麦克风已交回");
+}
+
+/* ------------------------------------------------------------- intercom */
+
+/* The room is the intercom module's (xiaotai/intercom.h). args.text is the
+ * console's words after "room": "join <name>", "leave", "close",
+ * "member <id> on|off", "talk <id> on|off", "press", "release". */
+/* Cuts the next space-separated word out of *cursor; NULL when none is left. */
+static char *next_word(char **cursor)
+{
+    char *start = *cursor;
+    while (*start == ' ') ++start;
+    if (!*start) return NULL;
+    char *end = start;
+    while (*end && *end != ' ') ++end;
+    if (*end) *end++ = '\0';
+    *cursor = end;
+    return start;
+}
+
+static void room_command(const xiaotai_args_t *args, void *ctx)
+{
+    (void)ctx;
+    char words[XIAOTAI_ARG_TEXT_MAX];
+    snprintf(words, sizeof words, "%s", args ? args->text : "");
+    char *cursor = words;
+    char *verb = next_word(&cursor);
+    char *who = verb ? next_word(&cursor) : NULL;
+    char *how = who ? next_word(&cursor) : NULL;
+    const bool on = how && !strcmp(how, "on");
+    char text[128];
+    xiaotai_intercom_status_t before, after;
+    xiaotai_intercom_status(&before);
+    xiaotai_err_t err = XIAOTAI_ERR_INVALID_ARG;
+    if (!verb) {
+    } else if (!strcmp(verb, "join") && who) {
+        err = xiaotai_intercom_join(who);
+        if (err == XIAOTAI_ERR_BUSY)
+            say(ai_active() ? "设备忙，进不了对讲（AI 对话占着麦克风）" : "设备忙，进不了对讲（通话占着麦克风）");
+        else if (err == XIAOTAI_ERR_INVALID_STATE)
+            say("已经在对讲房间里");
+        return;
+    } else if (!strcmp(verb, "leave") || !strcmp(verb, "close")) {
+        err = verb[0] == 'l' ? xiaotai_intercom_leave() : xiaotai_intercom_closed();
+        if (err != XIAOTAI_OK) say("不在对讲房间里");
+        return;
+    } else if (!strcmp(verb, "press")) {
+        err = xiaotai_intercom_press();
+        if (err == XIAOTAI_ERR_BUSY) {
+            snprintf(text, sizeof text, "对讲：%s 正在说话，抢麦失败", before.talker);
+            say(text);
+        } else if (err != XIAOTAI_OK) {
+            say(before.state == XIAOTAI_INTERCOM_SUSPENDED ? "对讲被通话占着，按了不算" : "不在对讲房间里");
+        }
+        return;
+    } else if (!strcmp(verb, "release")) {
+        if (xiaotai_intercom_release() != XIAOTAI_OK) say("没在说话");
+        return;
+    } else if (!strcmp(verb, "member") && who && how) {
+        err = xiaotai_intercom_member(who, on);
+        xiaotai_intercom_status(&after);
+        if (err == XIAOTAI_OK && after.members != before.members) {
+            snprintf(text, sizeof text, "对讲：%s %s房间（成员 %u）", who, on ? "进入" : "离开", (unsigned)after.members);
+            say(text);
+            return;
+        }
+        if (err == XIAOTAI_ERR_NO_MEM) say("对讲房间满了");
+        else if (err != XIAOTAI_OK) say("不在对讲房间里，或成员名不对");
+        return;
+    } else if (!strcmp(verb, "talk") && who && how) {
+        err = xiaotai_intercom_remote_talk(who, on);
+        xiaotai_intercom_status(&after);
+        if (err == XIAOTAI_OK && after.collisions != before.collisions) {
+            if (before.state == XIAOTAI_INTERCOM_TALKING)
+                snprintf(text, sizeof text, "对讲：%s 抢麦冲突，话筒还在你手里", who);
+            else
+                snprintf(text, sizeof text, "对讲：%s 抢麦冲突，%s 还在说", who, before.talker);
+            say(text);
+        } else if (err == XIAOTAI_ERR_NOT_FOUND) {
+            say("对讲：这个人不在房间里");
+        } else if (err != XIAOTAI_OK) {
+            say("不在对讲房间里");
+        }
+        return;
+    }
+    say("对讲命令：room join <名字> | leave | press | release | member <id> on|off | talk <id> on|off");
+}
+
+/* Owner task only: the room as said last. */
+static uint8_t last_state;
+static bool last_by_call;
+static char last_talker[XIAOTAI_INTERCOM_MEMBER_MAX];
+
+/* What the room did, said once per change of state or talker. */
+static void intercom_event(const xiaotai_event_t *event, void *ctx)
+{
+    (void)ctx;
+    char text[128];
+    if (!strcmp(event->name, XIAOTAI_INTERCOM_EVENT_ENDED)) {
+        snprintf(text, sizeof text, "对讲：已离开房间（%s）", event->args.text);
+        say(text);
+        last_state = XIAOTAI_INTERCOM_IDLE;
+        last_by_call = false;
+        last_talker[0] = '\0';
+        return;
+    }
+    const uint32_t packed = (uint32_t)event->args.value;
+    const uint8_t state = (uint8_t)(packed & 0xffu);
+    const bool by_call = (packed >> 16) & 1u;
+    if (state == last_state && !strcmp(last_talker, event->args.text)) return;
+    const bool resumed = last_state == XIAOTAI_INTERCOM_SUSPENDED && last_by_call;
+    last_state = state;
+    last_by_call = by_call;
+    snprintf(last_talker, sizeof last_talker, "%.*s", (int)(sizeof last_talker - 1U), event->args.text);
+    xiaotai_intercom_status_t room;
+    xiaotai_intercom_status(&room);
+    switch ((xiaotai_intercom_state_t)state) {
+    case XIAOTAI_INTERCOM_LISTENING:
+        snprintf(text, sizeof text, "%s对讲：在房间 %s 里听（成员 %u）", resumed ? "通话结束，回到" : "", room.room,
+                 (unsigned)room.members);
+        break;
+    case XIAOTAI_INTERCOM_TALKING: snprintf(text, sizeof text, "对讲：你在说话（按住说话）"); break;
+    case XIAOTAI_INTERCOM_RECEIVING:
+        snprintf(text, sizeof text, "%s对讲：%s 正在说话", resumed ? "通话结束，回到" : "", event->args.text);
+        break;
+    case XIAOTAI_INTERCOM_SUSPENDED: snprintf(text, sizeof text, "对讲被来电打断，已让出麦克风"); break;
+    default: return; /* IDLE: the end says it */
+    }
+    say(text);
 }
 
 /* The AI chat is the ai_chat module's (xiaotai/ai_chat.h): "ai" starts it, or
@@ -330,7 +477,7 @@ static void call_event(const xiaotai_event_t *event, void *ctx)
     if (!strcmp(name, XIAOTAI_EVENT_CALL_RINGING)) {
         say("来电响铃");
     } else if (!strcmp(name, XIAOTAI_EVENT_CALL_WAITING)) {
-        say("AI 对话中有来电，已转为来电提醒（AI 继续）");
+        say(room_active() ? "对讲中有来电，已转为来电提醒（对讲继续）" : "AI 对话中有来电，已转为来电提醒（AI 继续）");
     } else if (!strcmp(name, XIAOTAI_EVENT_CALL_CONNECTED)) {
         say("已接听，通话中");
         xiaotai_call_status_t status;
@@ -346,7 +493,7 @@ static void call_event(const xiaotai_event_t *event, void *ctx)
         } else if (!strcmp(why, "missed")) {
             say("响铃超时，来电自动结束");
         } else if (!strcmp(why, "rejected")) {
-            say(ai_active() ? "已拒接来电，AI 对话继续" : "已拒接来电");
+            say(room_active() ? "已拒接来电，对讲继续" : ai_active() ? "已拒接来电，AI 对话继续" : "已拒接来电");
             reply(XIAOTAI_PROTOCOL_CALL_REJECT, status.last_session, "user");
         } else {
             char text[96];
@@ -377,6 +524,9 @@ static xiaotai_err_t desk_init(void)
 {
     s_network_up = false;
     s_generation = 0;
+    last_state = XIAOTAI_INTERCOM_IDLE;
+    last_by_call = false;
+    last_talker[0] = '\0';
     memset(&s_heard, 0, sizeof s_heard);
     xiaotai_err_t err;
     if ((err = desk_status_init()) != XIAOTAI_OK) return err;
@@ -391,6 +541,10 @@ static xiaotai_err_t desk_init(void)
     for (size_t i = 0; i < sizeof chats / sizeof chats[0]; ++i)
         if ((err = xiaotai_event_subscribe(chats[i], ai_event, NULL)) != XIAOTAI_OK) return err;
     if ((err = xiaotai_event_subscribe(XIAOTAI_DESK_EVENT_FRAME, frame_event, NULL)) != XIAOTAI_OK) return err;
+    if ((err = xiaotai_event_subscribe(XIAOTAI_INTERCOM_EVENT_STATE, intercom_event, NULL)) != XIAOTAI_OK) return err;
+    if ((err = xiaotai_event_subscribe(XIAOTAI_INTERCOM_EVENT_ENDED, intercom_event, NULL)) != XIAOTAI_OK) return err;
+    if ((err = xiaotai_intent_handle("desk.room", room_command, NULL)) != XIAOTAI_OK) return err;
+    if ((err = xiaotai_intent_handle("desk.ai_stop", ai_stop, NULL)) != XIAOTAI_OK) return err;
     if ((err = xiaotai_intent_handle("desk.ai", ai, NULL)) != XIAOTAI_OK) return err;
     if ((err = xiaotai_intent_handle("desk.speak", speak, NULL)) != XIAOTAI_OK) return err;
     if ((err = xiaotai_intent_handle("desk.ring", ring, NULL)) != XIAOTAI_OK) return err;
@@ -414,7 +568,7 @@ xiaotai_err_t xiaotai_desk_use_loopback(void)
 
 const xiaotai_module_t *xiaotai_desk_module(xiaotai_desk_say_fn say_fn, void *ctx)
 {
-    static const char *const depends[] = {"call", "ai_chat", NULL};
+    static const char *const depends[] = {"call", "ai_chat", "intercom", NULL};
     static const xiaotai_module_t desk = {
         .name = "desk", .depends = depends, .init = desk_init};
     s_say = say_fn;

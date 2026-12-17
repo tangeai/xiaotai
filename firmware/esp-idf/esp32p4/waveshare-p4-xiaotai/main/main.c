@@ -40,7 +40,9 @@
 #include "xiaotai/desk_console.h"
 #include "xiaotai/desk_status.h"
 #include "xiaotai/discovery.h"
+#include "xiaotai/drivers/h264_encoder.h"
 #include "xiaotai/framework.h"
+#include "xiaotai/intercom.h"
 #include "xiaotai/hal.h"
 #include "xiaotai/identity.h"
 #include "xiaotai/needs.h"
@@ -768,6 +770,177 @@ static unsigned bridge_check(void)
     return failures;
 }
 
+/* The intercom room (core/intercom) on the one audio lease it shares with the
+ * call and the AI chat: the console's room script joins once the AI lets go,
+ * talks, collides, is refused, takes a call as a notice, rejects it, answers
+ * the next one (the room pauses), comes back hearing bob and leaves; the room
+ * line must reach the status screen. Returns the number of failed steps. */
+static unsigned room_check(void)
+{
+    status_screen_stats_t before, after;
+    status_screen_stats(&before);
+    const unsigned passed = xiaotai_desk_console_room_selftest();
+    xiaotai_delay_ms(SCREEN_SETTLE_MS);
+    status_screen_stats(&after);
+    xiaotai_intercom_status_t room;
+    xiaotai_intercom_status(&room);
+    printf("room check: room script %u/%u, state %s, joins %" PRIu32 " ended %" PRIu32 " notices lost %" PRIu32
+           ", screen draws %" PRIu32 " -> %" PRIu32 "\n",
+           passed, (unsigned)XIAOTAI_DESK_CONSOLE_ROOM_STEPS, xiaotai_intercom_state_name(room.state), room.joins,
+           room.ended, room.notices_lost, before.draws, after.draws);
+    unsigned failures = XIAOTAI_DESK_CONSOLE_ROOM_STEPS - passed;
+    if (room.state != XIAOTAI_INTERCOM_IDLE || room.notices_lost || !room.ended) ++failures;
+    if (after.draws <= before.draws || after.draw_errors) ++failures;
+    return failures;
+}
+
+#define H264_FRAMES 5U
+#define H264_BITRATE_BPS 2000000U
+#define H264_KEY_INTERVAL 30U
+
+/* Free heap bytes: all byte-addressable memory, and internal RAM alone. */
+static void heap_free(size_t *all, size_t *internal)
+{
+    *all = heap_caps_get_free_size(MALLOC_CAP_8BIT);
+    *internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+}
+
+/* The encoder's own memory, apart from the camera's: with one frame on loan
+ * (the camera then neither takes nor returns memory), open, encode that frame
+ * as a key frame, close; free heap must come back to the byte. */
+static unsigned h264_leak_cycle(const xiaotai_camera_t *camera, const xiaotai_h264_config_t *config)
+{
+    xiaotai_camera_frame_t frame;
+    xiaotai_err_t err = XIAOTAI_ERR_NOT_FOUND;
+    const int64_t began = xiaotai_time_us();
+    while (err == XIAOTAI_ERR_NOT_FOUND && xiaotai_time_us() - began < (int64_t)CAMERA_WAIT_MS * 1000) {
+        err = camera->borrow(camera->self, &frame);
+        if (err == XIAOTAI_ERR_NOT_FOUND) xiaotai_delay_ms(10);
+    }
+    if (err != XIAOTAI_OK) {
+        printf("h264 leak cycle: camera borrow 0x%x\n", (unsigned)err);
+        return 1;
+    }
+    size_t all_before, internal_before, all_after, internal_after;
+    heap_free(&all_before, &internal_before);
+    xiaotai_h264_encoder_t *encoder = NULL;
+    err = xiaotai_h264_open(config, &encoder);
+    xiaotai_h264_packet_t packet = {0};
+    if (err == XIAOTAI_OK) err = xiaotai_h264_encode(encoder, &frame, true, &packet);
+    const size_t size = packet.size;
+    const bool key = packet.key;
+    xiaotai_h264_close(encoder);
+    heap_free(&all_after, &internal_after);
+    const xiaotai_err_t released = camera->release(camera->self, &frame);
+    printf("h264 leak cycle: open, key frame %u bytes (%s), close: 0x%x, heap %+d bytes (internal %+d)\n",
+           (unsigned)size, key ? "key" : "NOT key", (unsigned)err, (int)((long)all_after - (long)all_before),
+           (int)((long)internal_after - (long)internal_before));
+    return (err != XIAOTAI_OK || !key || released != XIAOTAI_OK) + (all_after != all_before) +
+           (internal_after != internal_before);
+}
+
+/* The hardware H.264 encoder on live camera frames: powers camera 0, opens
+ * its one mode, encodes H264_FRAMES frames (the first a forced key frame) and
+ * prints each access unit's start code, NAL units (SPS 7, PPS 8, IDR 5, slice
+ * 1), size, compression against the raw frame and encode time, then checks
+ * the encoder gives back every byte it took (h264_leak_cycle). Returns the
+ * number of failed steps. */
+static unsigned h264_check(void)
+{
+    const xiaotai_camera_t *camera = xiaotai_hal_camera(0);
+    if (!camera || !xiaotai_h264_available()) {
+        printf("h264: %s\n", camera ? "no hardware encoder" : "no camera");
+        return 1;
+    }
+    unsigned failures = 0;
+    xiaotai_err_t err = camera->set_power(camera->self, true);
+    const xiaotai_camera_mode_t mode = {.width = camera->desc.max_width, .height = camera->desc.max_height,
+                                        .format = XIAOTAI_CAMERA_YUV420_PAIRED};
+    if (err == XIAOTAI_OK) err = camera->open(camera->self, &mode);
+    if (err != XIAOTAI_OK) {
+        printf("h264: camera 0x%x\n", (unsigned)err);
+        (void)camera->close(camera->self);
+        (void)camera->set_power(camera->self, false);
+        return 1;
+    }
+    const uint16_t align = camera->desc.row_align > 1U ? camera->desc.row_align : 16U;
+    const xiaotai_h264_config_t config = {
+        .width = mode.width, .height = mode.height,
+        .rows = (uint16_t)((mode.height + align - 1U) / align * align),
+        .fps = camera->desc.max_fps ? camera->desc.max_fps : 30U, .key_interval = H264_KEY_INTERVAL,
+        .bitrate_bps = H264_BITRATE_BPS, .min_qp = 20, .max_qp = 40,
+        .full_range = (camera->desc.flags & XIAOTAI_CAMERA_FULL_RANGE) != 0U,
+    };
+    size_t all_before, internal_before, all_after, internal_after;
+    heap_free(&all_before, &internal_before);
+    xiaotai_h264_encoder_t *encoder = NULL;
+    int64_t began = xiaotai_time_us();
+    err = xiaotai_h264_open(&config, &encoder);
+    printf("h264 open 0x%x in %u ms: %ux%u (rows %u) %u fps, gop %u, %u kbit/s, qp %u..%u\n", (unsigned)err,
+           (unsigned)((xiaotai_time_us() - began) / 1000), (unsigned)config.width, (unsigned)config.height,
+           (unsigned)config.rows, (unsigned)config.fps, (unsigned)config.key_interval,
+           (unsigned)(config.bitrate_bps / 1000U), (unsigned)config.min_qp, (unsigned)config.max_qp);
+    if (err != XIAOTAI_OK) ++failures;
+    unsigned frames = 0, keys = 0, sps = 0, pps = 0, idr = 0, slices = 0;
+    began = xiaotai_time_us();
+    while (encoder && frames < H264_FRAMES && xiaotai_time_us() - began < (int64_t)CAMERA_WAIT_MS * 1000) {
+        xiaotai_camera_frame_t frame;
+        err = camera->borrow(camera->self, &frame);
+        if (err == XIAOTAI_ERR_NOT_FOUND) {
+            xiaotai_delay_ms(10);
+            continue;
+        }
+        if (err != XIAOTAI_OK) {
+            printf("h264: camera borrow 0x%x\n", (unsigned)err);
+            ++failures;
+            break;
+        }
+        xiaotai_h264_packet_t packet;
+        err = xiaotai_h264_encode(encoder, &frame, frames == 0U, &packet);
+        const size_t raw = (size_t)config.width * config.rows * 3U / 2U;
+        if (err == XIAOTAI_OK) {
+            ++frames;
+            keys += packet.key;
+            sps += packet.nals.sps;
+            pps += packet.nals.pps;
+            idr += packet.nals.idr;
+            slices += packet.nals.slices;
+            printf("h264 frame %u: %u bytes, head %02x %02x %02x %02x, %s, NAL sps %u pps %u idr %u slice %u "
+                   "other %u (start codes %u, 4-byte %u), ratio %u:1, encode %u.%03u ms\n",
+                   frames, (unsigned)packet.size, packet.data[0], packet.data[1], packet.data[2], packet.data[3],
+                   packet.key ? "key" : "delta", (unsigned)packet.nals.sps, (unsigned)packet.nals.pps,
+                   (unsigned)packet.nals.idr, (unsigned)packet.nals.slices, (unsigned)packet.nals.other,
+                   (unsigned)packet.nals.start_codes, (unsigned)packet.nals.long_start_codes,
+                   (unsigned)(raw / packet.size), (unsigned)(packet.encode_us / 1000U),
+                   (unsigned)(packet.encode_us % 1000U));
+            if (packet.data[0] || packet.data[1] || packet.data[2] || packet.data[3] != 1U) ++failures;
+        } else {
+            printf("h264 encode 0x%x\n", (unsigned)err);
+            ++failures;
+        }
+        if (camera->release(camera->self, &frame) != XIAOTAI_OK) ++failures;
+        if (err != XIAOTAI_OK) break;
+    }
+    xiaotai_h264_stats_t stats;
+    xiaotai_h264_stats(encoder, &stats);
+    xiaotai_h264_close(encoder);
+    heap_free(&all_after, &internal_after);
+    printf("h264: %u/%u frames, %u key, sps %u pps %u idr %u slices %u, %" PRIu64 " -> %" PRIu64
+           " bytes (ratio %u:1), encode avg %u us, errors %" PRIu32 "; heap over the run %+d bytes (internal %+d, "
+           "the camera's stream included)\n",
+           frames, H264_FRAMES, keys, sps, pps, idr, slices, stats.raw_bytes, stats.coded_bytes,
+           (unsigned)(stats.coded_bytes ? stats.raw_bytes / stats.coded_bytes : 0U),
+           (unsigned)(stats.frames ? stats.encode_us / stats.frames : 0U), stats.errors,
+           (int)((long)all_after - (long)all_before), (int)((long)internal_after - (long)internal_before));
+    if (frames < H264_FRAMES || !keys || !sps || !pps || !idr || stats.errors) ++failures;
+    if (stats.raw_bytes < stats.coded_bytes * 4U) ++failures; /* less than 4:1 is no compression */
+    if (all_after < all_before || internal_after < internal_before) ++failures;
+    failures += h264_leak_cycle(camera, &config);
+    err = camera->close(camera->self);
+    if (camera->set_power(camera->self, false) != XIAOTAI_OK || err != XIAOTAI_OK) ++failures;
+    return failures;
+}
+
 /* One line of the field diagnostics console, as one record on UART0. */
 static void console_line(void *ctx, const char *text, size_t length)
 {
@@ -830,6 +1003,7 @@ void app_main(void)
     const unsigned audio_failures =
         part_check("audio", XIAOTAI_NEED_AUDIO_IN | XIAOTAI_NEED_AUDIO_OUT, audio_check);
     const unsigned camera_failures = part_check("camera", XIAOTAI_NEED_CAMERA, camera_check);
+    const unsigned h264_failures = part_check("h264", XIAOTAI_NEED_CAMERA, h264_check);
     const unsigned key_failures = part_check("key", XIAOTAI_NEED_KEY, key_check);
 
     /* The identity engine, the network engine and the desk as the framework's
@@ -844,10 +1018,10 @@ void app_main(void)
      * backend (no network, no RTC package); its ends use the framework's
      * reserved terminal slot. */
     const xiaotai_module_t *modules[] = {&IDENTITY_MODULE,         &NET_MODULE,
-                                         xiaotai_call_module(),    xiaotai_ai_chat_module(),
+                                         xiaotai_call_module(),    xiaotai_ai_chat_module(), xiaotai_intercom_module(),
                                          xiaotai_desk_module(xiaotai_desk_console_say, NULL),
                                          xiaotai_bridge_module()};
-    const xiaotai_framework_config_t config = {.modules = modules, .module_count = 6,
+    const xiaotai_framework_config_t config = {.modules = modules, .module_count = 7,
                                                .available_needs = xiaotai_hal_needs(),
                                                .reserve_owner_terminal = true};
     /* The signalling bridge in process: the device profile carries this
@@ -882,7 +1056,7 @@ void app_main(void)
     (void)xiaotai_desk_report_part(XIAOTAI_DESK_DISPLAY, part_state(XIAOTAI_NEED_DISPLAY, display_failures));
     (void)xiaotai_desk_report_part(XIAOTAI_DESK_AUDIO,
                                    part_state(XIAOTAI_NEED_AUDIO_IN | XIAOTAI_NEED_AUDIO_OUT, audio_failures));
-    (void)xiaotai_desk_report_part(XIAOTAI_DESK_CAMERA, part_state(XIAOTAI_NEED_CAMERA, camera_failures));
+    (void)xiaotai_desk_report_part(XIAOTAI_DESK_CAMERA, part_state(XIAOTAI_NEED_CAMERA, camera_failures + h264_failures));
     (void)xiaotai_desk_report_part(XIAOTAI_DESK_KEY, part_state(XIAOTAI_NEED_KEY, key_failures));
     const xiaotai_display_t *display = xiaotai_hal_display(0);
     (void)xiaotai_desk_report_part(XIAOTAI_DESK_TOUCH, display && display->read_touch
@@ -903,6 +1077,8 @@ void app_main(void)
     memory_mark("media check");
     printf("bridge check: %u failures\n", bridge_check());
     memory_mark("bridge check");
+    printf("room check: %u failures\n", room_check());
+    memory_mark("room check");
 #if XIAOTAI_P4_TIRTC
     printf("tirtc check: %u failures\n", tirtc_check());
     memory_mark("tirtc check");

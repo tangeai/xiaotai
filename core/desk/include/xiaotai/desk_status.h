@@ -18,6 +18,9 @@
  *   ai_chat.state / ai_chat.subtitle / ai_chat.emotion
  *                       the AI chat's events (xiaotai/ai_chat.h): its state,
  *                       its last sentence and emotion
+ *   intercom.state / intercom.ended
+ *                       the intercom room's events (xiaotai/intercom.h): its
+ *                       state, members and who talks
  * The xiaotai_desk_report_*() helpers below emit them.
  *
  * Output: xiaotai_desk_status_get() copies the snapshot on any task;
@@ -64,6 +67,7 @@ typedef enum {
 #define XIAOTAI_DESK_BOARD_MAX 24U
 #define XIAOTAI_DESK_EMOTION_MAX 12U
 #define XIAOTAI_DESK_SUBTITLE_MAX 34U /* fits the subtitle line after "SAYS " */
+#define XIAOTAI_DESK_TALKER_MAX 13U   /* fits the room line after "ROOM RX " */
 
 typedef struct {
     uint32_t revision;                 /* advances with every change; 0 before the desk started */
@@ -83,6 +87,11 @@ typedef struct {
     uint32_t ai_sentences;
     char ai_emotion[XIAOTAI_DESK_EMOTION_MAX];  /* "" before the first */
     char ai_subtitle[XIAOTAI_DESK_SUBTITLE_MAX]; /* the last sentence in ASCII ('?' for each other character) */
+    uint8_t intercom;                  /* xiaotai_intercom_state_t of the room (xiaotai/intercom.h) */
+    uint8_t intercom_members;          /* other members in the room */
+    bool intercom_by_call;             /* suspended because a call took the audio */
+    char intercom_talker[XIAOTAI_DESK_TALKER_MAX]; /* the member who talks in ASCII, "" when none */
+    uint32_t intercom_rooms;           /* rooms ended */
 } xiaotai_desk_status_t;
 
 /* [owner] After each change, with the new snapshot. */

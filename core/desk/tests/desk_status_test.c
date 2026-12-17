@@ -10,6 +10,7 @@
 #include "xiaotai/ai_chat.h"
 #include "xiaotai/call.h"
 #include "xiaotai/desk.h"
+#include "xiaotai/intercom.h"
 #include "xiaotai/desk_status.h"
 #include "xiaotai/port/os.h"
 
@@ -92,8 +93,8 @@ int main(void)
 
     assert(xiaotai_signal_init(&s_handled) == XIAOTAI_OK);
     xiaotai_desk_status_watch(watcher, &s_watched);
-    const xiaotai_module_t *modules[] = {xiaotai_call_module(), xiaotai_ai_chat_module(), xiaotai_desk_module(say, NULL)};
-    const xiaotai_framework_config_t config = {.modules = modules, .module_count = 3};
+    const xiaotai_module_t *modules[] = {xiaotai_call_module(), xiaotai_ai_chat_module(), xiaotai_intercom_module(), xiaotai_desk_module(say, NULL)};
+    const xiaotai_framework_config_t config = {.modules = modules, .module_count = 4};
     assert(xiaotai_desk_use_loopback() == XIAOTAI_OK);
     assert(xiaotai_framework_start(&config) == XIAOTAI_OK);
     settle();

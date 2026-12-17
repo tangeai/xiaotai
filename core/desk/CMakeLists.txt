@@ -10,14 +10,14 @@ if(ESP_PLATFORM)
     list(TRANSFORM desk_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/")
     idf_component_register(SRCS ${desk_sources}
                            INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/include"
-                           REQUIRES xiaotai_framework xiaotai_port xiaotai_call xiaotai_ai_chat xiaotai_protocol xiaotai_contacts xiaotai_media xiaotai_rtc)
+                           REQUIRES xiaotai_framework xiaotai_port xiaotai_call xiaotai_ai_chat xiaotai_intercom xiaotai_protocol xiaotai_contacts xiaotai_media xiaotai_rtc)
     return()
 endif()
 
-xiaotai_host_require(xiaotai_framework xiaotai_call xiaotai_ai_chat xiaotai_protocol xiaotai_contacts xiaotai_media xiaotai_rtc)
+xiaotai_host_require(xiaotai_framework xiaotai_call xiaotai_ai_chat xiaotai_intercom xiaotai_protocol xiaotai_contacts xiaotai_media xiaotai_rtc)
 add_library(xiaotai_desk STATIC ${desk_sources})
 target_include_directories(xiaotai_desk PUBLIC include)
-target_link_libraries(xiaotai_desk PUBLIC xiaotai_framework xiaotai_call xiaotai_ai_chat xiaotai_protocol xiaotai_contacts xiaotai_media xiaotai_rtc)
+target_link_libraries(xiaotai_desk PUBLIC xiaotai_framework xiaotai_call xiaotai_ai_chat xiaotai_intercom xiaotai_protocol xiaotai_contacts xiaotai_media xiaotai_rtc)
 if(XIAOTAI_HOST_TESTS)
     add_subdirectory(tests)
 endif()

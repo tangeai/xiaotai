@@ -16,6 +16,7 @@
 #include "xiaotai/desk.h"
 #include "xiaotai/desk_console.h"
 #include "xiaotai/framework.h"
+#include "xiaotai/intercom.h"
 #include "xiaotai/hal.h"
 #include "xiaotai/needs.h"
 #include "xiaotai/port/console.h"
@@ -124,9 +125,9 @@ void app_main(void)
         .send = xiaotai_desk_console_publish, .version = firmware.version, .chip = firmware.chip,
         .board = XIAOTAI_BOARD_ID, .hw_rev = identity.revision, .family = "xiaotai",
     };
-    const xiaotai_module_t *modules[] = {xiaotai_call_module(), xiaotai_ai_chat_module(),
+    const xiaotai_module_t *modules[] = {xiaotai_call_module(), xiaotai_ai_chat_module(), xiaotai_intercom_module(),
                                          xiaotai_desk_module(xiaotai_desk_console_say, NULL), xiaotai_bridge_module()};
-    const xiaotai_framework_config_t config = {.modules = modules, .module_count = 4, .reserve_owner_terminal = true};
+    const xiaotai_framework_config_t config = {.modules = modules, .module_count = 5, .reserve_owner_terminal = true};
     if (xiaotai_bridge_configure(&bridge) != XIAOTAI_OK || xiaotai_desk_console_contacts() != XIAOTAI_OK ||
         xiaotai_desk_use_loopback() != XIAOTAI_OK || xiaotai_framework_start(&config) != XIAOTAI_OK ||
         xiaotai_desk_console_init(line, NULL) != XIAOTAI_OK) {
@@ -138,6 +139,8 @@ void app_main(void)
     const unsigned signalled = xiaotai_desk_console_signal_selftest();
     printf("xiaotai 3.0 signalling self-test: %u/%u (firmware %s)\n", signalled,
            (unsigned)XIAOTAI_DESK_CONSOLE_SIGNAL_STEPS, firmware.version ? firmware.version : "?");
+    const unsigned roomed = xiaotai_desk_console_room_selftest();
+    printf("xiaotai 3.0 intercom self-test: %u/%u\n", roomed, (unsigned)XIAOTAI_DESK_CONSOLE_ROOM_STEPS);
 #if XIAOTAI_S31_TIRTC
     printf("tirtc check: %u failures\n", tirtc_check());
 #endif

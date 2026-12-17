@@ -18,6 +18,7 @@
 #include "xiaotai/call.h"
 #include "xiaotai/contacts.h"
 #include "xiaotai/desk.h"
+#include "xiaotai/intercom.h"
 #include "xiaotai/desk_status.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai/presence.h"
@@ -193,9 +194,9 @@ int main(void)
 
     CHECK(xiaotai_desk_use_loopback() == XIAOTAI_OK);
     CHECK(xiaotai_desk_contacts(&book) == XIAOTAI_OK);
-    const xiaotai_module_t *modules[] = {xiaotai_call_module(), xiaotai_ai_chat_module(),
+    const xiaotai_module_t *modules[] = {xiaotai_call_module(), xiaotai_ai_chat_module(), xiaotai_intercom_module(),
                                          xiaotai_desk_module(say, NULL), xiaotai_bridge_module()};
-    const xiaotai_framework_config_t framework = {.modules = modules, .module_count = 4};
+    const xiaotai_framework_config_t framework = {.modules = modules, .module_count = 5};
     CHECK(xiaotai_framework_start(&framework) == XIAOTAI_OK);
 
     /* Online: the device profile goes out on the reply topic. */

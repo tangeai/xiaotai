@@ -14,6 +14,7 @@
 #include "xiaotai/desk.h"
 #include "xiaotai/desk_status.h"
 #include "xiaotai/framework.h"
+#include "xiaotai/intercom.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
 
@@ -101,6 +102,33 @@ static const struct {
     {"bridge", "信令桥：收 6 拒 1 发 4（档案 1） 失败 0"},
 };
 
+/* The intercom script (core/intercom through the desk's "room" commands). */
+static const struct {
+    const char *command, *expected;
+} k_room[XIAOTAI_DESK_CONSOLE_ROOM_STEPS] = {
+    /* One audio lease: no room while the AI chat holds it. */
+    {"room join family", "进不了对讲（AI 对话占着麦克风）"},
+    {"ai stop", "AI 对话已结束"},
+    {"room join family", "对讲：在房间 family 里听（成员 0）"},
+    {"room member bob on", "对讲：bob 进入房间（成员 1）"},
+    /* Push to talk; a member who starts meanwhile collides. */
+    {"ptt", "对讲：你在说话"},
+    {"room talk bob on", "抢麦冲突，话筒还在你手里"},
+    {"unptt", "对讲：在房间 family 里听（成员 1）"},
+    /* The member talks: the floor is his. */
+    {"room talk bob on", "对讲：bob 正在说话"},
+    {"ptt", "bob 正在说话，抢麦失败"},
+    /* A call in the room: a notice; rejected, the room goes on. */
+    {"ring", "对讲中有来电，已转为来电提醒（对讲继续）"},
+    {"reject", "已拒接来电，对讲继续"},
+    /* Answered: the room gives the audio up; hung up: back in the room. */
+    {"ring", "已转为来电提醒"},
+    {"answer", "对讲被来电打断，已让出麦克风"},
+    {"hangup", "通话结束，回到对讲：bob 正在说话"},
+    {"status", "ROOM RX BOB  MEMBERS 1"},
+    {"room leave", "对讲：已离开房间（left）"},
+};
+
 static void write_line(const char *line)
 {
     if (s_write) s_write(line, s_write_ctx);
@@ -180,6 +208,9 @@ static const char *activity(const xiaotai_desk_status_t *status)
     if (status->ai == XIAOTAI_AI_CHAT_LISTENING || status->ai == XIAOTAI_AI_CHAT_THINKING ||
         status->ai == XIAOTAI_AI_CHAT_SPEAKING)
         return "ai";
+    if (status->intercom == XIAOTAI_INTERCOM_LISTENING || status->intercom == XIAOTAI_INTERCOM_TALKING ||
+        status->intercom == XIAOTAI_INTERCOM_RECEIVING)
+        return "room";
     return "none";
 }
 
@@ -206,6 +237,10 @@ static void diag_status(xiaotai_at_diag_out_t *out, void *ctx)
                            (unsigned long)s_contacts[XIAOTAI_CONTACT_SOURCES],
                            (unsigned long)s_contacts[XIAOTAI_CONTACT_DEVICE],
                            (unsigned long)s_contacts[XIAOTAI_CONTACT_WECHAT]);
+    xiaotai_at_diag_printf(out, "+STATUS-INTERCOM: state=%s members=%u talker=%d paused_by_call=%d rooms=%lu",
+                           xiaotai_intercom_state_name((xiaotai_intercom_state_t)status.intercom),
+                           (unsigned)status.intercom_members, status.intercom_talker[0] ? 1 : 0,
+                           status.intercom_by_call ? 1 : 0, (unsigned long)status.intercom_rooms);
 }
 
 /* The parts in a state, as "a,b" ("-" for none); returns how many. */
@@ -281,6 +316,7 @@ static void write_status(size_t first, size_t last)
     for (size_t i = first; i <= last && i < XIAOTAI_DESK_STATUS_LINES; ++i) {
         snprintf(text, sizeof text, "  [状态] %s", lines[i].text);
         write_line(text);
+        heard(lines[i].text);
     }
 }
 
@@ -402,6 +438,16 @@ bool xiaotai_desk_console_run(const char *line)
             xiaotai_desk_console_say("信令帧被拒（桥只计数）", NULL);
         return true;
     }
+    if (!strncmp(line, "room ", 5) || !strcmp(line, "ptt") || !strcmp(line, "unptt") || !strcmp(line, "ai stop")) {
+        xiaotai_args_t args = {0};
+        const bool stop = !strcmp(line, "ai stop");
+        snprintf(args.text, sizeof args.text, "%s",
+                 !strcmp(line, "ptt") ? "press" : !strcmp(line, "unptt") ? "release" : stop ? "" : line + 5);
+        if (xiaotai_intent_post(stop ? "desk.ai_stop" : "desk.room", &args) != XIAOTAI_OK) return false;
+        /* The command, the room's events, and what a call's end set off. */
+        for (int i = 0; i < 3; ++i) handled_so_far();
+        return true;
+    }
     if (!strcmp(line, "api")) {
         (void)xiaotai_desk_console_api_selftest();
         return true;
@@ -442,7 +488,8 @@ bool xiaotai_desk_console_run(const char *line)
         if (!found || snprintf(intent, sizeof intent, "desk.%s", line) >= (int)sizeof intent) return false;
         if (xiaotai_intent_post(intent, NULL) != XIAOTAI_OK) return false;
     }
-    handled_so_far();
+    /* The command, and the events its outcome set off (a call's end wakes the room). */
+    for (int i = 0; i < 3; ++i) handled_so_far();
     return true;
 }
 
@@ -485,4 +532,14 @@ unsigned xiaotai_desk_console_signal_selftest(void)
         expected[i] = k_signal[i].expected;
     }
     return run_script(commands, expected, XIAOTAI_DESK_CONSOLE_SIGNAL_STEPS);
+}
+
+unsigned xiaotai_desk_console_room_selftest(void)
+{
+    const char *commands[XIAOTAI_DESK_CONSOLE_ROOM_STEPS], *expected[XIAOTAI_DESK_CONSOLE_ROOM_STEPS];
+    for (unsigned i = 0; i < XIAOTAI_DESK_CONSOLE_ROOM_STEPS; ++i) {
+        commands[i] = k_room[i].command;
+        expected[i] = k_room[i].expected;
+    }
+    return run_script(commands, expected, XIAOTAI_DESK_CONSOLE_ROOM_STEPS);
 }
