@@ -22,5 +22,5 @@
 - 屏：ST7796，SPI2，SCLK 21、MOSI 20、CS 23、DC 26、复位 27；背光 PWM 28；FT5x06 触摸在 I2C 上，复位 29。
 - 音频：ES8311，I2C 地址 0x18、100 kHz；I2S1，MCLK 13、BCLK 12、WS 10、DIN 11、DOUT 9，16 kHz，MCLK 256 倍；DMA 6 块 × 240 帧；功放 GPIO53 高电平开、等 120 ms；麦克风增益 30 dB。
 - 网络：ESP32-C6 协处理器的 Wi-Fi，ESP-Hosted 经 SDIO（4 线，40 MHz；CLK 18、CMD 19、D0～D3 14～17；协处理器复位 GPIO54 低有效）。总线和引脚是固件工程的 ESP-Hosted 配置（`sdkconfig.defaults`），零件在 `hal/drivers/hosted`。
-
-摄像头和按键逐个接入；接入前 `xiaotai_hal_require()` 如实报缺。
+- 摄像头：OV5647，MIPI CSI，配置走共享 I2C 总线（地址 0x36，100 kHz，ID 0x5647）；输出 1280×960 YUV420，安装方向顺时针转 270°（`rotation` 3），3 块帧缓冲；开流写 3 个防闪烁寄存器。传感器型号和格式在固件工程的 `sdkconfig.defaults`，零件在 `hal/drivers/camera`。
+- 按键：主按键 GPIO35，低电平按下，内部上拉，去抖 50 ms。

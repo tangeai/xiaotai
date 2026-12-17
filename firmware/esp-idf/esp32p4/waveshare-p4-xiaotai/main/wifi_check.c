@@ -28,6 +28,8 @@
 #define PASSWORD_MAX 64U
 #define JOIN_TIMEOUT_MS 20000U
 #define KV_WAIT_MS 2000U
+/* A join that misses the network (not seen in that scan) is tried once more. */
+#define JOIN_ATTEMPTS 2U
 
 #define JOINED_BIT BIT0
 #define ADDRESS_BIT BIT1
@@ -126,24 +128,34 @@ unsigned wifi_check(void)
         memcpy(config.sta.ssid, creds.ssid, strlen(creds.ssid));
         memcpy(config.sta.password, creds.password, strlen(creds.password));
         memset(&creds, 0, sizeof(creds));
-        xEventGroupClearBits(s_events, JOINED_BIT | ADDRESS_BIT | FAILED_BIT);
-        began = xiaotai_time_us();
         err = esp_wifi_set_config(WIFI_IF_STA, &config);
         memset(&config, 0, sizeof(config));
-        if (err == ESP_OK) err = esp_wifi_connect();
-        unsigned joined_ms = 0, address_ms = 0;
+        unsigned joined_ms = 0, address_ms = 0, attempt = 0;
         EventBits_t bits = 0;
-        while (err == ESP_OK) {
-            bits = xEventGroupWaitBits(s_events, JOINED_BIT | ADDRESS_BIT | FAILED_BIT, pdFALSE, pdFALSE,
-                                       pdMS_TO_TICKS(JOIN_TIMEOUT_MS));
-            const unsigned now = (unsigned)((xiaotai_time_us() - began) / 1000);
-            if ((bits & JOINED_BIT) && !joined_ms) joined_ms = now ? now : 1;
-            if ((bits & (ADDRESS_BIT | FAILED_BIT)) || !bits || now >= JOIN_TIMEOUT_MS) break;
-            xEventGroupClearBits(s_events, JOINED_BIT);
+        while (err == ESP_OK && attempt < JOIN_ATTEMPTS && !(bits & ADDRESS_BIT)) {
+            if (attempt++) {
+                printf("wifi join attempt %u failed (reason %d), trying again\n", attempt - 1, (int)s_reason);
+                (void)esp_wifi_disconnect();
+                xiaotai_delay_ms(500);
+            }
+            xEventGroupClearBits(s_events, JOINED_BIT | ADDRESS_BIT | FAILED_BIT);
+            joined_ms = 0;
+            bits = 0;
+            began = xiaotai_time_us();
+            err = esp_wifi_connect();
+            while (err == ESP_OK) {
+                bits = xEventGroupWaitBits(s_events, JOINED_BIT | ADDRESS_BIT | FAILED_BIT, pdFALSE, pdFALSE,
+                                           pdMS_TO_TICKS(JOIN_TIMEOUT_MS));
+                const unsigned now = (unsigned)((xiaotai_time_us() - began) / 1000);
+                if ((bits & JOINED_BIT) && !joined_ms) joined_ms = now ? now : 1;
+                if ((bits & (ADDRESS_BIT | FAILED_BIT)) || !bits || now >= JOIN_TIMEOUT_MS) break;
+                xEventGroupClearBits(s_events, JOINED_BIT);
+            }
         }
         if (bits & ADDRESS_BIT) {
             address_ms = (unsigned)((xiaotai_time_us() - began) / 1000);
-            printf("wifi join: associated in %u ms, IPv4 address by DHCP in %u ms\n", joined_ms, address_ms);
+            printf("wifi join (attempt %u): associated in %u ms, IPv4 address by DHCP in %u ms\n", attempt,
+                   joined_ms, address_ms);
         } else {
             printf("wifi join 0x%x: %s (reason %d)\n", (unsigned)err,
                    (bits & FAILED_BIT) ? "disconnected" : "no address in time", (int)s_reason);
