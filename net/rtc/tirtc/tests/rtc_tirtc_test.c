@@ -1,0 +1,340 @@
+// SPDX-License-Identifier: MIT
+/* The TiRTC backend over a thin host fake of the package (tests/fake), under
+ * the real session core: the start order with the jitter buffer enabled before
+ * TiRtcStart(), PCMA 8 kHz mono both ways, callbacks held in the ring until the
+ * owner polls, error codes, refused inbound connections, a failed start, stop
+ * and uninit done once only. Built twice: with the fake's jitter-buffer call
+ * and (FAKE_TIRTC_NO_JITTER) without it, as the official 2.6.3 package is. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "fake_tirtc.h"
+#include "xiaotai/rtc_session.h"
+#include "xiaotai/rtc_tirtc.h"
+
+#define CHECK(condition)                                                                  \
+    do {                                                                                  \
+        if (!(condition)) {                                                               \
+            fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #condition); \
+            exit(1);                                                                      \
+        }                                                                                 \
+    } while (0)
+
+#define CONN(n) ((tirtc_conn_t)(uintptr_t)(n))
+
+static unsigned s_events[5], s_wakes;
+static xiaotai_rtc_end_t s_reason;
+static size_t s_frame_size;
+static xiaotai_rtc_media_t s_frame_media;
+
+static void observe(void *ctx, const xiaotai_rtc_session_event_t *event)
+{
+    (void)ctx;
+    ++s_events[event->kind];
+    if (event->kind == XIAOTAI_RTC_SESSION_EVENT_ENDED) s_reason = event->reason;
+    if (event->kind == XIAOTAI_RTC_SESSION_EVENT_FRAME) {
+        s_frame_size = event->size;
+        s_frame_media = event->frame->media;
+    }
+}
+
+static void wake(void *ctx)
+{
+    (void)ctx;
+    ++s_wakes;
+}
+
+static const xiaotai_rtc_start_t options = {
+    .device_id = "device", .device_secret = "secret", .endpoint = "http://entry.invalid", .links = 2};
+
+static xiaotai_rtc_session_t s_session;
+
+static void fresh(const xiaotai_rtc_tirtc_config_t *config)
+{
+    fake_tirtc_reset();
+    memset(s_events, 0, sizeof s_events);
+    s_wakes = 0;
+    const xiaotai_rtc_session_config_t sc = {.backend = xiaotai_rtc_tirtc(config), .observer = observe};
+    CHECK(xiaotai_rtc_session_init(&s_session, &sc) == XIAOTAI_OK);
+}
+
+static xiaotai_rtc_session_state_t state(void) { return xiaotai_rtc_session_state(&s_session); }
+
+static void started(void)
+{
+    CHECK(xiaotai_rtc_session_start(&s_session, &options) == XIAOTAI_OK);
+    fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STARTED, NULL, 0);
+    CHECK(state() == XIAOTAI_RTC_SESSION_STARTING); /* held until the owner polls */
+    CHECK(xiaotai_rtc_tirtc_poll() == 1 && state() == XIAOTAI_RTC_SESSION_READY);
+}
+
+static void stopped(void)
+{
+    CHECK(xiaotai_rtc_session_stop(&s_session) == XIAOTAI_OK);
+    fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STOPPED, NULL, 0);
+    CHECK(xiaotai_rtc_tirtc_poll() == 1 && state() == XIAOTAI_RTC_SESSION_IDLE);
+}
+
+static void error_codes(void)
+{
+    static const struct {
+        int code;
+        xiaotai_err_t err;
+        xiaotai_rtc_end_t end;
+    } table[] = {
+        {0, XIAOTAI_OK, XIAOTAI_RTC_END_NONE},
+        {160, XIAOTAI_OK, XIAOTAI_RTC_END_FAILED}, /* bytes sent */
+        {TIRTC_E_INVALID_PARAMETER, XIAOTAI_ERR_INVALID_ARG, XIAOTAI_RTC_END_FAILED},
+        {TIRTC_E_NOT_INITIALIZED, XIAOTAI_ERR_INVALID_STATE, XIAOTAI_RTC_END_FAILED},
+        {TIRTC_E_INVALID_HANDLE, XIAOTAI_ERR_INVALID_STATE, XIAOTAI_RTC_END_FAILED},
+        {TIRTC_E_BUSY, XIAOTAI_ERR_BUSY, XIAOTAI_RTC_END_FAILED},
+        {TIRTC_E_LACK_OF_RESOURCE, XIAOTAI_ERR_NO_MEM, XIAOTAI_RTC_END_FAILED},
+        {TIRTC_E_HTTP_NOMEM, XIAOTAI_ERR_NO_MEM, XIAOTAI_RTC_END_FAILED},
+        {TIRTC_E_TIMEOUTED, XIAOTAI_ERR_TIMEOUT, XIAOTAI_RTC_END_TIMEOUT},
+        {TIRTC_E_HTTP_TIMEOUT, XIAOTAI_ERR_TIMEOUT, XIAOTAI_RTC_END_TIMEOUT},
+        {TIRTC_E_CONN_TIMEOUTCLOSE, XIAOTAI_FAIL, XIAOTAI_RTC_END_TIMEOUT},
+        {TIRTC_E_CONN_REMOTECLOSE, XIAOTAI_FAIL, XIAOTAI_RTC_END_REMOTE},
+        {TIRTC_E_INVALID_LICENSE, XIAOTAI_ERR_NOT_ALLOWED, XIAOTAI_RTC_END_REFUSED},
+        {TIRTC_E_NO_SECRET_KEY, XIAOTAI_ERR_NOT_ALLOWED, XIAOTAI_RTC_END_REFUSED},
+        {TIRTC_E_CACHE_EXPIRED, XIAOTAI_ERR_NOT_ALLOWED, XIAOTAI_RTC_END_REFUSED},
+        {TIRTC_E_SERVER_ERROR, XIAOTAI_FAIL, XIAOTAI_RTC_END_REFUSED},
+        {TIRTC_E_UNEXPECTED_RESPONSE, XIAOTAI_ERR_INVALID_RESPONSE, XIAOTAI_RTC_END_FAILED},
+        {TIRTC_E_CONN_OTHER_ERROR, XIAOTAI_FAIL, XIAOTAI_RTC_END_FAILED},
+        {-1, XIAOTAI_FAIL, XIAOTAI_RTC_END_FAILED},
+    };
+    for (size_t i = 0; i < sizeof table / sizeof table[0]; ++i) {
+        CHECK(xiaotai_rtc_tirtc_err(table[i].code) == table[i].err);
+        if (table[i].code <= 0) CHECK(xiaotai_rtc_tirtc_end(table[i].code) == table[i].end);
+    }
+}
+
+static void start_order(void)
+{
+    const xiaotai_rtc_tirtc_config_t config = {.wake = wake};
+    fresh(&config);
+    const xiaotai_rtc_backend_t backend = s_session.config.backend;
+    CHECK(xiaotai_rtc_backend_valid(&backend) && backend.ops->cancel == NULL);
+    const xiaotai_rtc_caps_t *caps = backend.ops->caps(backend.self);
+    CHECK(strcmp(caps->name, "tirtc 2.6.3") == 0 && !caps->video && !caps->cancel_pending);
+
+    /* Rejected before TiRTC is touched. */
+    xiaotai_rtc_start_t bad = options;
+    bad.device_secret = "";
+    CHECK(xiaotai_rtc_session_start(&s_session, &bad) == XIAOTAI_ERR_INVALID_ARG && !fake_tirtc.log[0]);
+
+    started();
+    xiaotai_rtc_tirtc_stats_t st;
+    xiaotai_rtc_tirtc_stats(&st);
+    CHECK(strcmp(fake_tirtc.device, "device") == 0 && fake_tirtc.links == 2 && s_wakes == 1);
+    CHECK(st.inited && st.started && st.queued == 1 && st.delivered == 1);
+#ifdef FAKE_TIRTC_NO_JITTER
+    CHECK(strcmp(fake_tirtc.log, "opt:endpoint opt:secret opt:links init start") == 0);
+    CHECK(st.jitter == XIAOTAI_RTC_TIRTC_JITTER_ABSENT);
+#else
+    CHECK(strcmp(fake_tirtc.log, "opt:endpoint opt:secret opt:links init jitter:1 start") == 0);
+    CHECK(fake_tirtc.jitter_arg == 1 && st.jitter == XIAOTAI_RTC_TIRTC_JITTER_ON);
+#endif
+    /* A second start while started: refused, nothing called. */
+    int detail = 0;
+    fake_tirtc.log[0] = 0;
+    CHECK(backend.ops->start(backend.self, &options, &s_session.upcalls, &detail) == XIAOTAI_ERR_INVALID_STATE);
+    CHECK(!fake_tirtc.log[0]);
+    stopped();
+}
+
+static void one_call(void)
+{
+    fresh(NULL);
+    started();
+    CHECK(xiaotai_rtc_session_dial(&s_session, "peer", "token") == XIAOTAI_OK);
+    CHECK(strcmp(fake_tirtc.peer, "peer") == 0 && strstr(fake_tirtc.log, "connect:token"));
+    fake_tirtc.connect_cb(0, CONN(0x1234), fake_tirtc.connect_user);
+    CHECK(state() == XIAOTAI_RTC_SESSION_DIALING && xiaotai_rtc_tirtc_poll() == 1);
+    CHECK(state() == XIAOTAI_RTC_SESSION_TALKING);
+
+    /* Out: PCMA 8 kHz mono whatever the caller asked. */
+    uint8_t pcma[160];
+    memset(pcma, 0xd5, sizeof pcma);
+    const xiaotai_rtc_frame_t audio = {.media = XIAOTAI_RTC_MEDIA_AUDIO, .stream = 1, .timestamp_ms = 40};
+    CHECK(xiaotai_rtc_session_send(&s_session, &audio, pcma, sizeof pcma) == XIAOTAI_OK);
+    CHECK(fake_tirtc.sent.media == TIRTC_AUDIO_ALAW && fake_tirtc.sent.flags == TIRTC_AUDIOSAMPLE_8K16B1C);
+    CHECK(fake_tirtc.sent.length == 160 && fake_tirtc.sent.ts == 40 && fake_tirtc.sent.stream_id == 1);
+    const xiaotai_rtc_frame_t data = {.media = XIAOTAI_RTC_MEDIA_DATA};
+    CHECK(xiaotai_rtc_session_send(&s_session, &data, pcma, 4) == XIAOTAI_OK);
+    CHECK(fake_tirtc.sent.media == TIRTC_MEDIA_MESSAGE && fake_tirtc.sent.length == 4);
+    const xiaotai_rtc_frame_t video = {.media = XIAOTAI_RTC_MEDIA_VIDEO, .key = true};
+    CHECK(xiaotai_rtc_session_send(&s_session, &video, pcma, 4) == XIAOTAI_ERR_NOT_SUPPORTED);
+    fake_tirtc.send_result = TIRTC_E_BUSY;
+    CHECK(xiaotai_rtc_session_send(&s_session, &audio, pcma, sizeof pcma) == XIAOTAI_ERR_BUSY);
+    fake_tirtc.send_result = 0;
+
+    /* In: PCMA 8 kHz mono is handed on, anything else is dropped. */
+    TIRTCFRAMEINFO fi = {.stream_id = 1, .media = TIRTC_AUDIO_ALAW, .flags = TIRTC_AUDIOSAMPLE_8K16B1C,
+                         .ts = 20, .length = 160};
+    fake_tirtc.cbs->on_audio(CONN(0x1234), &fi, pcma);
+    fi.flags = TIRTC_AUDIOSAMPLE_16K16B1C;
+    fake_tirtc.cbs->on_audio(CONN(0x1234), &fi, pcma);
+    fi.flags = TIRTC_AUDIOSAMPLE_8K16B1C;
+    fi.media = TIRTC_AUDIO_PCM;
+    fake_tirtc.cbs->on_audio(CONN(0x1234), &fi, pcma);
+    fi = (TIRTCFRAMEINFO){.media = TIRTC_MEDIA_MESSAGE, .length = XIAOTAI_RTC_TIRTC_FRAME_MAX + 1};
+    uint8_t big[XIAOTAI_RTC_TIRTC_FRAME_MAX + 1] = {0};
+    fake_tirtc.cbs->on_message(CONN(0x1234), &fi, big); /* too big for the ring */
+    CHECK(xiaotai_rtc_tirtc_poll() == 1 && s_frame_size == 160 && s_frame_media == XIAOTAI_RTC_MEDIA_AUDIO);
+    xiaotai_rtc_tirtc_stats_t st;
+    xiaotai_rtc_tirtc_stats(&st);
+    CHECK(st.audio_sent == 1 && st.audio_received == 1 && st.audio_rejected == 2 && st.dropped == 1);
+
+    /* The peer hangs up: the core releases, the close ends the call. */
+    fake_tirtc.cbs->on_conn_error(CONN(0x1234), TIRTC_E_CONN_REMOTECLOSE);
+    CHECK(xiaotai_rtc_tirtc_poll() == 1 && fake_tirtc.last_disconnect == CONN(0x1234));
+    CHECK(state() == XIAOTAI_RTC_SESSION_HANGING_UP);
+    fake_tirtc.cbs->on_disconnected(CONN(0x1234));
+    CHECK(xiaotai_rtc_tirtc_poll() == 1 && state() == XIAOTAI_RTC_SESSION_READY);
+    CHECK(s_reason == XIAOTAI_RTC_END_REMOTE && s_events[XIAOTAI_RTC_SESSION_EVENT_ENDED] == 1);
+
+    /* A connect that fails at once, and one whose answer is a timeout. */
+    fake_tirtc.connect_result = TIRTC_E_CACHE_EXPIRED;
+    CHECK(xiaotai_rtc_session_dial(&s_session, "peer", NULL) == XIAOTAI_ERR_NOT_ALLOWED);
+    CHECK(state() == XIAOTAI_RTC_SESSION_READY && strstr(fake_tirtc.log, "connect:cached"));
+    fake_tirtc.connect_result = 0;
+    CHECK(xiaotai_rtc_session_dial(&s_session, "peer", "token") == XIAOTAI_OK);
+    fake_tirtc.connect_cb(TIRTC_E_TIMEOUTED, NULL, fake_tirtc.connect_user);
+    CHECK(xiaotai_rtc_tirtc_poll() == 1 && state() == XIAOTAI_RTC_SESSION_READY);
+    CHECK(s_reason == XIAOTAI_RTC_END_TIMEOUT);
+
+    /* Hang up while dialing: no cancel in TiRTC, the late answer is released. */
+    CHECK(xiaotai_rtc_session_dial(&s_session, "peer", "token") == XIAOTAI_OK);
+    CHECK(xiaotai_rtc_session_hangup(&s_session) == XIAOTAI_OK && state() == XIAOTAI_RTC_SESSION_DIALING);
+    fake_tirtc.connect_cb(0, CONN(0x99), fake_tirtc.connect_user);
+    CHECK(xiaotai_rtc_tirtc_poll() == 1 && fake_tirtc.last_disconnect == CONN(0x99));
+    fake_tirtc.cbs->on_disconnected(CONN(0x99));
+    CHECK(xiaotai_rtc_tirtc_poll() == 1 && state() == XIAOTAI_RTC_SESSION_READY && s_reason == XIAOTAI_RTC_END_LOCAL);
+    stopped();
+}
+
+static void inbound_and_overflow(void)
+{
+    fresh(NULL);
+    started();
+    xiaotai_rtc_session_stats_t before;
+    xiaotai_rtc_session_stats(&s_session, &before);
+    /* A peer opens a connection: released on the owner, its error and close never reach the core. */
+    fake_tirtc.cbs->on_conn_accepted(CONN(0x77));
+    CHECK(xiaotai_rtc_tirtc_poll() == 1 && fake_tirtc.last_disconnect == CONN(0x77));
+    fake_tirtc.cbs->on_conn_error(CONN(0x77), TIRTC_E_CONN_REMOTECLOSE);
+    fake_tirtc.cbs->on_disconnected(CONN(0x77));
+    CHECK(xiaotai_rtc_tirtc_poll() == 2);
+    xiaotai_rtc_session_stats_t after;
+    xiaotai_rtc_session_stats(&s_session, &after);
+    CHECK(after.stray == before.stray && state() == XIAOTAI_RTC_SESSION_READY);
+
+    /* More callbacks than the ring holds before a poll: the rest are counted, never block. */
+    xiaotai_rtc_tirtc_stats_t st0, st1;
+    xiaotai_rtc_tirtc_stats(&st0);
+    const TIRTCFRAMEINFO fi = {.media = TIRTC_MEDIA_MESSAGE, .length = 1};
+    uint8_t byte = 1;
+    for (unsigned i = 0; i < XIAOTAI_RTC_TIRTC_QUEUE + 4; ++i) fake_tirtc.cbs->on_message(CONN(0x55), &fi, &byte);
+    CHECK(xiaotai_rtc_tirtc_poll() == XIAOTAI_RTC_TIRTC_QUEUE);
+    xiaotai_rtc_tirtc_stats(&st1);
+    CHECK(st1.dropped - st0.dropped == 4 && st1.inbound_refused == 1);
+    stopped();
+}
+
+static void failures_and_once_only(void)
+{
+    /* TiRTC refuses to start: uninit at once, the next start is clean. */
+    fresh(NULL);
+    fake_tirtc.start_result = TIRTC_E_INVALID_LICENSE;
+    CHECK(xiaotai_rtc_session_start(&s_session, &options) == XIAOTAI_ERR_NOT_ALLOWED);
+    CHECK(state() == XIAOTAI_RTC_SESSION_IDLE && fake_tirtc.uninits == 1 && strstr(fake_tirtc.log, "start uninit"));
+    xiaotai_rtc_tirtc_stats_t st;
+    xiaotai_rtc_tirtc_stats(&st);
+    CHECK(!st.inited && !st.started);
+    fake_tirtc.start_result = 0;
+    fake_tirtc.init_result = TIRTC_E_LACK_OF_RESOURCE;
+    CHECK(xiaotai_rtc_session_start(&s_session, &options) == XIAOTAI_ERR_NO_MEM && fake_tirtc.uninits == 1);
+    fake_tirtc.init_result = 0;
+#ifndef FAKE_TIRTC_NO_JITTER
+    fake_tirtc.log[0] = 0;
+    fake_tirtc.jitter_result = TIRTC_E_INTERNAL_ERROR; /* the call is there and fails: not started */
+    CHECK(xiaotai_rtc_session_start(&s_session, &options) == XIAOTAI_FAIL && fake_tirtc.uninits == 2);
+    CHECK(strcmp(fake_tirtc.log, "opt:endpoint opt:secret opt:links init jitter:1 uninit") == 0);
+    fake_tirtc.jitter_result = 0;
+#endif
+    started();
+
+    /* Stop and uninit happen once whatever is called twice. */
+    const xiaotai_rtc_backend_t backend = s_session.config.backend;
+    int detail = 0;
+    CHECK(xiaotai_rtc_session_stop(&s_session) == XIAOTAI_OK && fake_tirtc.stops == 1);
+    CHECK(backend.ops->stop(backend.self, &detail) == XIAOTAI_ERR_INVALID_STATE && fake_tirtc.stops == 1);
+    const unsigned uninits = fake_tirtc.uninits;
+    fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STOPPED, NULL, 0);
+    CHECK(xiaotai_rtc_tirtc_poll() == 1 && state() == XIAOTAI_RTC_SESSION_IDLE);
+    CHECK(fake_tirtc.uninits == uninits + 1);
+    backend.ops->uninit(backend.self);
+    backend.ops->uninit(backend.self);
+    CHECK(fake_tirtc.uninits == uninits + 1);
+    CHECK(backend.ops->stop(backend.self, &detail) == XIAOTAI_ERR_INVALID_STATE);
+    CHECK(backend.ops->connect(backend.self, "peer", NULL, 1, &detail) == XIAOTAI_ERR_INVALID_STATE);
+    CHECK(backend.ops->disconnect(backend.self, 5, &detail) == XIAOTAI_ERR_INVALID_STATE);
+    /* A late callback after uninit reaches nobody. */
+    fake_tirtc.cbs->on_conn_error(CONN(0x1), TIRTC_E_CONN_REMOTECLOSE);
+    CHECK(xiaotai_rtc_tirtc_poll() == 0);
+
+    /* Stop refused by TiRTC: the session stays ready and can stop again. */
+    fresh(NULL);
+    started();
+    fake_tirtc.stop_result = TIRTC_E_INTERNAL_ERROR;
+    CHECK(xiaotai_rtc_session_stop(&s_session) == XIAOTAI_FAIL && state() == XIAOTAI_RTC_SESSION_READY);
+    fake_tirtc.stop_result = 0;
+    stopped();
+}
+
+static void jitter_policy_and_probe(void)
+{
+    fresh(NULL);
+    xiaotai_rtc_tirtc_probe_t probe;
+    CHECK(xiaotai_rtc_tirtc_probe(NULL) == XIAOTAI_ERR_INVALID_ARG);
+    CHECK(xiaotai_rtc_tirtc_probe(&probe) == XIAOTAI_OK && strcmp(probe.version, "2.6.3-fake") == 0);
+#ifdef FAKE_TIRTC_NO_JITTER
+    CHECK(strcmp(fake_tirtc.log, "init uninit") == 0 && probe.jitter == XIAOTAI_RTC_TIRTC_JITTER_ABSENT);
+    /* Required but absent: refused before TiRtcStart(), nothing left running. */
+    const xiaotai_rtc_tirtc_config_t strict = {.require_jitter_buffer = true};
+    fresh(&strict);
+    CHECK(xiaotai_rtc_session_start(&s_session, &options) == XIAOTAI_ERR_NOT_SUPPORTED);
+    CHECK(strcmp(fake_tirtc.log, "opt:endpoint opt:secret opt:links init uninit") == 0);
+    xiaotai_rtc_tirtc_stats_t st;
+    xiaotai_rtc_tirtc_stats(&st);
+    CHECK(!st.inited && st.jitter == XIAOTAI_RTC_TIRTC_JITTER_ABSENT);
+#else
+    CHECK(strcmp(fake_tirtc.log, "init jitter:1 uninit") == 0 && probe.jitter == XIAOTAI_RTC_TIRTC_JITTER_ON);
+    const xiaotai_rtc_tirtc_config_t strict = {.require_jitter_buffer = true};
+    fresh(&strict);
+    started();
+#endif
+#ifndef FAKE_TIRTC_NO_JITTER
+    CHECK(xiaotai_rtc_tirtc_probe(&probe) == XIAOTAI_ERR_INVALID_STATE); /* not while started */
+    stopped();
+#endif
+    fake_tirtc.init_result = TIRTC_E_LACK_OF_RESOURCE;
+    CHECK(xiaotai_rtc_tirtc_probe(&probe) == XIAOTAI_ERR_NO_MEM && probe.init_detail == TIRTC_E_LACK_OF_RESOURCE);
+}
+
+int main(void)
+{
+    error_codes();
+    start_order();
+    one_call();
+    inbound_and_overflow();
+    failures_and_once_only();
+    jitter_policy_and_probe();
+#ifdef FAKE_TIRTC_NO_JITTER
+    printf("net_rtc_tirtc (package without the jitter-buffer call): all checks passed\n");
+#else
+    printf("net_rtc_tirtc: all checks passed\n");
+#endif
+    return 0;
+}

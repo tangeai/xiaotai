@@ -61,6 +61,51 @@ class TirtcSources(unittest.TestCase):
             with self.assertRaisesRegex(ts.SourceError, "is not the official"):
                 ts.verify(entry, archive)
 
+    def test_component_files_are_pinned_to_one_official_commit(self):
+        entry, gap = ts.find(self.data, "esp32p4", "6.1.0")
+        self.assertIsNone(gap)
+        self.assertEqual(entry["id"], "esp32p4-idf6.1")
+        self.assertTrue(ts.is_component(entry))
+        self.assertTrue(ts.url(self.data, entry).startswith(ts.COMPONENT_ROOT + "/tree/" + entry["commit"]))
+        for item in entry["files"].values():
+            self.assertTrue(ts.file_url(entry, item).startswith(f"{ts.COMPONENT_RAW}/{entry['commit']}/tirtc/"))
+        self.assertEqual(entry["abi"]["static_semaphore"], 84)
+        self.assertEqual((entry["abi"]["freertos_hz"], entry["libc"]), (1000, "newlib"))
+        bad = copy.deepcopy(self.data)
+        bad["components"][0]["libc"] = "musl"
+        self.rejected(bad, "libc must be")
+        bad = copy.deepcopy(self.data)
+        bad["component"] = "https://github.com/someone/fork"
+        self.rejected(bad, "official component repository")
+        bad = copy.deepcopy(self.data)
+        bad["components"][0]["commit"] = "b17179ae"
+        self.rejected(bad, "full 40-digit commit")
+        bad = copy.deepcopy(self.data)
+        del bad["components"][0]["files"]["lib/libTiRTC.a"]
+        self.rejected(bad, "lib/libTiRTC.a")
+        bad = copy.deepcopy(self.data)
+        bad["components"][0]["files"]["lib/libTiRTC.a"]["path"] = "../elsewhere/libTiRTC.a"
+        self.rejected(bad, "relative path")
+        bad = copy.deepcopy(self.data)
+        bad["components"][0]["origin"] = "local-build"
+        self.rejected(bad, "component fields")
+
+    def test_verify_checks_every_component_file(self):
+        entry = copy.deepcopy(ts.package(self.data, "esp32p4-idf6.1"))
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for name, item in entry["files"].items():
+                (folder / name).parent.mkdir(parents=True, exist_ok=True)
+                (folder / name).write_bytes(name.encode())
+                item["sha256"] = hashlib.sha256(name.encode()).hexdigest()
+            ts.verify(entry, folder)
+            (folder / "lib/libTiRTC.a").write_bytes(b"repacked")
+            with self.assertRaisesRegex(ts.SourceError, "is not the official"):
+                ts.verify(entry, folder)
+            (folder / "lib/libTiRTC.a").unlink()
+            with self.assertRaisesRegex(ts.SourceError, "missing"):
+                ts.verify(entry, folder)
+
     def test_check_command_fails_on_a_binary_in_net_rtc(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -183,6 +183,22 @@ class ViolationTest(unittest.TestCase):
         write(self.root, "net/esp-idf/client.c", '#include "tirtc/tirtc.h"\n')
         self.assertRejected("VENDOR", "L3", "net/esp-idf/client.c:1")
 
+    def test_tirtc_header_only_in_the_tirtc_backend(self):
+        write(self.root, "net/rtc/src/session.c", '#include "tirtc/tiRTC.h"\n')
+        self.assertRejected("VENDOR", "L3", "net/rtc/src/session.c:1")
+        write(self.root, "net/rtc/src/session.c", '#include "basedef.h"\n#include "tgtrp.h"\n')
+        self.assertRejected("VENDOR", "L3", "net/rtc/src/session.c:2")
+        write(self.root, "net/rtc/src/session.c", '#include "freertos/FreeRTOS.h"\n')
+        self.assertRejected("VENDOR", "L3", "net/rtc/src/session.c:1")
+
+    def test_tirtc_backend_may_use_tirtc_and_rtos_headers(self):
+        write(self.root, "net/rtc/tirtc/src/rtc_tirtc.c", '#include "tirtc/tiRTC.h"\n')
+        write(self.root, "net/rtc/tirtc/esp/tirtc_abi.c", '#include "freertos/FreeRTOS.h"\n')
+        write(self.root, "core/call/call.c", '#include "xiaotai/rtc_tirtc.h"\n')
+        write(self.root, "net/rtc/tirtc/include/xiaotai/rtc_tirtc.h", "#pragma once\n")
+        code, out = run(self.root)
+        self.assertEqual(code, 0, out)
+
     def test_core_rejects_lvgl(self):
         write(self.root, "core/view_model.c", '#include "lvgl.h"\n')
         self.assertRejected("VENDOR", "L2", "core/view_model.c:1")

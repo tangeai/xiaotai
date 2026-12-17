@@ -1,0 +1,8 @@
+# Added on top of sdkconfig.defaults by the optional TiRTC build
+# (XIAOTAI_TIRTC_DIR, CMakeLists.txt): the settings the official TiRTC
+# archive was built with (its contract, net/rtc/sources.json). newlib keeps
+# StaticTask_t at the archive's size; the component checks both at configure
+# and compile time.
+CONFIG_FREERTOS_HZ=1000
+CONFIG_LIBC_NEWLIB=y
+# CONFIG_LIBC_PICOLIBC is not set

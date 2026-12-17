@@ -24,6 +24,7 @@ set(XIAOTAI_COMPONENT_LAYERS
     xiaotai_discovery=net/discovery
     xiaotai_signaling=net/signaling
     xiaotai_rtc=net/rtc
+    xiaotai_rtc_tirtc=net/rtc/tirtc
     xiaotai_identity=core/identity
     xiaotai_call=core/call
     xiaotai_desk=core/desk

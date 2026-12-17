@@ -72,7 +72,11 @@ VENDOR_RE = re.compile(
     r"lwip/|mbedtls/|bk_|armino|os/|components/|hal/[a-z0-9_]+_(ll|hal|types)\.h)",
     re.IGNORECASE,
 )
-TIRTC_RE = re.compile(r"tirtc", re.IGNORECASE)
+TIRTC_RE = re.compile(r"tirtc", re.IGNORECASE)  # 2.x 存量统计：名字里带 TiRTC 的都算
+# TiRTC SDK 自己的头文件（tirtc/tiRTC.h、basedef.h 同目录引用的 tgtrp.h 等）；
+# xiaotai/rtc_tirtc.h 这类不含 TiRTC 类型的契约头不算。
+TIRTC_HEADER_RE = re.compile(r"(^|/)(tirtc/|tirtc[^/]*\.h$|tgtrp\.h$|ticloudstorage\.h$)", re.IGNORECASE)
+TIRTC_DIR = "net/rtc/tirtc/"
 LVGL_RE = re.compile(r"^(lvgl\.h|lvgl/|lv_)")
 
 BOARD_PRODUCT_KEYS = {
@@ -198,8 +202,8 @@ def vendor_allowed(root: Path, path: Path) -> bool:
         return True
     if top in ("net", "port") and len(parts) >= 3 and parts[1] not in ("include", "rtc", "tests", "common"):
         return True  # net/<平台>/、port/<平台>/
-    if top == "net" and len(parts) >= 3 and parts[1] == "rtc":
-        return True
+    if top == "net" and len(parts) >= 4 and parts[1] == "rtc" and parts[2] == "tirtc":
+        return True  # TiRTC 后端（按芯片的 ABI 核对要用 FreeRTOS 头）
     if top == "hal" and len(parts) >= 3 and parts[1] == "drivers":
         return True
     return False
@@ -274,9 +278,9 @@ def check_sources(root: Path) -> list[Finding]:
                     found.append(Finding("INC", layer, name, lineno, problem))
                 if top == "core" and header in CPP_STD_HEADERS:
                     found.append(Finding("CORE-C", layer, name, lineno, f"引用了 C++ 标准库 <{header}>"))
-                if TIRTC_RE.search(header) and not rel(root, path).startswith("net/rtc/"):
+                if TIRTC_HEADER_RE.search(header) and not rel(root, path).startswith(TIRTC_DIR):
                     found.append(Finding("VENDOR", layer, name, lineno,
-                                         "TiRTC 头文件只能出现在 net/rtc/"))
+                                         f"TiRTC 头文件只能出现在 {TIRTC_DIR}"))
                 elif VENDOR_RE.match(header) and target is None and not vendor_allowed(root, path):
                     found.append(Finding("VENDOR", layer, name, lineno,
                                          f"公开层引用了原厂头文件 {header}：放到按芯片实现的子目录"))
