@@ -30,6 +30,8 @@ static struct {
     void *audio_ctx;
     void (*video_out)(void *ctx, const xiaotai_call_video_t *frame);
     void *video_ctx;
+    void (*video_key)(void *ctx);
+    void *video_key_ctx;
     /* Owner task. */
     bool running;
     xiaotai_rtc_session_t rtc;
@@ -254,6 +256,15 @@ static void on_rtc(void *ctx, const xiaotai_rtc_session_event_t *event)
         finish(end_of(event->reason, s.status.outgoing));
         break;
     }
+    case XIAOTAI_RTC_SESSION_EVENT_KEY_REQUEST:
+        if (!current || s.status.state != XIAOTAI_CALL_TALKING) {
+            ++s.status.stale_events;
+            break;
+        }
+        ++s.status.video_key_requests;
+        s.video_key_due = true; /* the peer cannot use a delta frame until then */
+        if (s.video_key) s.video_key(s.video_key_ctx);
+        break;
     case XIAOTAI_RTC_SESSION_EVENT_FRAME: {
         if (event->frame && event->frame->media == XIAOTAI_RTC_MEDIA_VIDEO) {
             if (!current || s.status.state != XIAOTAI_CALL_TALKING || !event->size) {
@@ -371,6 +382,8 @@ xiaotai_err_t xiaotai_call_configure(const xiaotai_call_config_t *config)
     s.audio_ctx = config->audio_ctx;
     s.video_out = config->video_out;
     s.video_ctx = config->video_ctx;
+    s.video_key = config->video_key;
+    s.video_key_ctx = config->video_key_ctx;
     return XIAOTAI_OK;
 }
 
@@ -526,6 +539,14 @@ xiaotai_err_t xiaotai_call_send_video(const xiaotai_call_video_t *video)
     s.status.video_keys_sent += video->key;
     s.status.video_bytes_sent += video->size;
     return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_call_request_key(void)
+{
+    if (!s.running || s.status.state != XIAOTAI_CALL_TALKING || !s.backend.ops) return XIAOTAI_ERR_INVALID_STATE;
+    const xiaotai_err_t err = xiaotai_rtc_session_request_key(&s.rtc, 1);
+    if (err == XIAOTAI_OK) ++s.status.video_key_requests_sent;
+    return err;
 }
 
 void xiaotai_call_status(xiaotai_call_status_t *status)

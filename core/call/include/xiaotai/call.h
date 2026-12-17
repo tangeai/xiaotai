@@ -136,6 +136,12 @@ typedef struct {
     /* [owner] The call's video as it arrives, only while TALKING. May be NULL. */
     void (*video_out)(void *ctx, const xiaotai_call_video_t *frame);
     void *video_ctx;
+    /* [owner] The peer asked for a key frame while TALKING (it lost the
+     * picture): make the next video frame a key frame (H.264: SPS + PPS +
+     * IDR), at once. Until it is sent other frames are refused as at the
+     * call's start. May be NULL. */
+    void (*video_key)(void *ctx);
+    void *video_key_ctx;
 } xiaotai_call_config_t;
 
 /* [glue] Before xiaotai_framework_start(); copied. NULL: no backend and the
@@ -180,6 +186,11 @@ xiaotai_err_t xiaotai_call_send_audio(const int16_t *pcm, size_t samples);
  * or more than XIAOTAI_CALL_VIDEO_MAX bytes; XIAOTAI_ERR_BUSY when the stack's
  * buffer is full (dropped and counted). */
 xiaotai_err_t xiaotai_call_send_video(const xiaotai_call_video_t *frame);
+/* [owner] Asks the peer of the TALKING call for a key frame of its video (to
+ * recover a broken picture). XIAOTAI_ERR_INVALID_STATE when no call talks;
+ * XIAOTAI_ERR_NOT_SUPPORTED when the RTC backend carries no such request;
+ * otherwise the stack's answer. */
+xiaotai_err_t xiaotai_call_request_key(void);
 
 typedef struct {
     xiaotai_call_state_t state;
@@ -205,6 +216,8 @@ typedef struct {
     uint32_t video_dropped;      /* not sent (stack busy or failed), or arrived for no talking call */
     uint32_t video_waiting_key;  /* refused: the call's video waits for a key frame */
     uint64_t video_bytes_sent, video_bytes_received;
+    uint32_t video_key_requests;      /* the peer asked us for a key frame (talking call) */
+    uint32_t video_key_requests_sent; /* we asked the peer for one */
 } xiaotai_call_status_t;
 
 /* [owner] A snapshot. */

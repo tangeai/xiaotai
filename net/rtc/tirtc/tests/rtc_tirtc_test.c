@@ -23,7 +23,8 @@
 
 #define CONN(n) ((tirtc_conn_t)(uintptr_t)(n))
 
-static unsigned s_events[5], s_wakes;
+static unsigned s_events[XIAOTAI_RTC_SESSION_EVENT_KEY_REQUEST + 1], s_wakes;
+static uint8_t s_key_stream;
 static xiaotai_rtc_end_t s_reason;
 static size_t s_frame_size;
 static xiaotai_rtc_media_t s_frame_media;
@@ -39,6 +40,7 @@ static void observe(void *ctx, const xiaotai_rtc_session_event_t *event)
         s_frame_media = event->frame->media;
         s_frame = *event->frame;
     }
+    if (event->kind == XIAOTAI_RTC_SESSION_EVENT_KEY_REQUEST) s_key_stream = event->stream;
 }
 
 static void wake(void *ctx)
@@ -118,7 +120,7 @@ static void start_order(void)
     const xiaotai_rtc_backend_t backend = s_session.config.backend;
     CHECK(xiaotai_rtc_backend_valid(&backend) && backend.ops->cancel == NULL);
     const xiaotai_rtc_caps_t *caps = backend.ops->caps(backend.self);
-    CHECK(strcmp(caps->name, "tirtc 2.6.3") == 0 && caps->video && !caps->cancel_pending &&
+    CHECK(strcmp(caps->name, "tirtc 2.6.3") == 0 && caps->video && !caps->cancel_pending && caps->key_requests &&
           caps->video_codecs == (XIAOTAI_RTC_VIDEO_BIT(XIAOTAI_RTC_VIDEO_H264) | XIAOTAI_RTC_VIDEO_BIT(XIAOTAI_RTC_VIDEO_MJPEG)));
 
     /* Rejected before TiRTC is touched. */
@@ -217,6 +219,20 @@ static void one_call(void)
     xiaotai_rtc_tirtc_stats(&st);
     CHECK(st.audio_sent == 1 && st.audio_received == 1 && st.audio_rejected == 2 && st.dropped == 2);
     CHECK(st.video_received == vs1.video_received + 2U && st.video_rejected == vs1.video_rejected + 1U);
+
+    /* Key frames: ours goes to TiRtcRequestKeyFrame(); the peer's comes up
+     * through the ring as a KEY_REQUEST on its stream, never inline. */
+    CHECK(xiaotai_rtc_session_request_key(&s_session, 2) == XIAOTAI_OK);
+    CHECK(fake_tirtc.key_requests == 1 && fake_tirtc.key_stream == 2 && strstr(fake_tirtc.log, "request:key"));
+    fake_tirtc.key_result = TIRTC_E_BUSY;
+    CHECK(xiaotai_rtc_session_request_key(&s_session, 2) == XIAOTAI_ERR_BUSY && fake_tirtc.key_requests == 1);
+    fake_tirtc.key_result = 0;
+    fake_tirtc.cbs->on_request_key_frame(CONN(0x1234), 2);
+    fake_tirtc.cbs->on_request_key_frame(CONN(0x777), 2); /* not the call's: stray */
+    CHECK(s_events[XIAOTAI_RTC_SESSION_EVENT_KEY_REQUEST] == 0);
+    CHECK(xiaotai_rtc_tirtc_poll() == 2 && s_events[XIAOTAI_RTC_SESSION_EVENT_KEY_REQUEST] == 1 && s_key_stream == 2);
+    xiaotai_rtc_tirtc_stats(&st);
+    CHECK(st.key_requests_out == 1 && st.key_requests_in == 2);
 
     /* The peer hangs up: the core releases, the close ends the call. */
     fake_tirtc.cbs->on_conn_error(CONN(0x1234), TIRTC_E_CONN_REMOTECLOSE);

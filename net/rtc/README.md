@@ -8,11 +8,11 @@ TiRTC SDK 只用官方发布的文件，原样使用：不改、不私下重新�
 | `include/xiaotai/net_rtc.h` | 查询本次构建链接的是哪个官网包 |
 | `tirtc/` | TiRTC 后端（组件 `xiaotai_rtc_tirtc`），全仓唯一引用 TiRTC 头文件的地方，见 [tirtc/README.md](tirtc/README.md) |
 | `host/rtc_stub.c` | 没有 TiRTC 的构建（主机、官网暂无包的芯片）用的桩，如实返回 `XIAOTAI_ERR_NOT_SUPPORTED` |
-| `include/xiaotai/rtc_backend.h` | RTC 后端操作契约：能力、启动参数、连接句柄、帧、上行回调和下行操作表；可选的 `poll` 让排队的后端在拥有者任务上交付收到的帧（会话核心的 `xiaotai_rtc_session_poll()`）；纯 C11，不含 TiRTC、ESP、FreeRTOS 头。L2 只看这份契约；视频帧带编码 `codec`（`XIAOTAI_RTC_VIDEO_H264` 的 Annex-B 访问单元或 `XIAOTAI_RTC_VIDEO_MJPEG` 的整张 JPEG）和关键帧标志，能力表 `video_codecs` 按位列出后端能发的编码 |
+| `include/xiaotai/rtc_backend.h` | RTC 后端操作契约：能力、启动参数、连接句柄、帧、上行回调和下行操作表；可选的 `poll` 让排队的后端在拥有者任务上交付收到的帧（会话核心的 `xiaotai_rtc_session_poll()`）；纯 C11，不含 TiRTC、ESP、FreeRTOS 头。L2 只看这份契约；视频帧带编码 `codec`（`XIAOTAI_RTC_VIDEO_H264` 的 Annex-B 访问单元或 `XIAOTAI_RTC_VIDEO_MJPEG` 的整张 JPEG）和关键帧标志，能力表 `video_codecs` 按位列出后端能发的编码；关键帧请求双向走（能力 `key_requests`）：可选下行 `request_key` 请对端出关键帧，上行 `on_key_request` 报对端要关键帧，会话核心只在通话中交出 `XIAOTAI_RTC_SESSION_EVENT_KEY_REQUEST`（带流号）并计入、计出，`xiaotai_rtc_session_request_key()` 在不支持的后端上回 `NOT_SUPPORTED` |
 | `include/xiaotai/rtc_session.h`、`src/rtc_session.c` | 会话核心：空闲、启动中、就绪、呼叫中、通话中、挂断中、停止中七个状态，挂断撤回未应答的呼叫（后端支持时）或等结果再释放，迟到的应答和不属于本次呼叫的回调计数后释放，栈自己停了就结束通话回到空闲 |
-| `include/xiaotai/rtc_loopback.h`、`src/rtc_loopback.c` | 回环后端：不联网，拨号由设备内的对端应答，发出的帧原样收回；测试可以压住应答或关闭再放行、让对端挂断，或打开 `defer_frames` 让帧排进 4 格队列、等 `poll` 才交付（满了回 `BUSY`，连接断开时丢弃并计数），走到真栈异步才会到的状态。Windows 样例和板子开机自测的通话都走它；视频支持 H.264 与 MJPEG，延迟交付的帧最多 320 字节 |
+| `include/xiaotai/rtc_loopback.h`、`src/rtc_loopback.c` | 回环后端：不联网，拨号由设备内的对端应答，发出的帧原样收回；测试可以压住应答或关闭再放行、让对端挂断，或打开 `defer_frames` 让帧排进 4 格队列、等 `poll` 才交付（满了回 `BUSY`，连接断开时丢弃并计数），走到真栈异步才会到的状态。Windows 样例和板子开机自测的通话都走它；视频支持 H.264 与 MJPEG，延迟交付的帧最多 320 字节；对端就是本机，请求关键帧原样折回成“对端要关键帧”，测试还可用 `xiaotai_rtc_loopback_peer_request_key()` 让对端自己要 |
 | `tests/rtc_session_test.c` | 假后端驱动完整状态机：正常一通、拒接、超时、对端挂断、呼叫中挂断（能撤回与不能撤回）、迟到应答、栈自行停止、各状态下的非法调用 |
-| `tests/rtc_loopback_test.c` | 回环后端：应答与关闭的压住和放行、对端挂断、拒接，延迟帧的排队、`poll` 交付、队列满 `BUSY`、挂断丢弃；视频：H.264 与 MJPEG 按编码和关键帧标志原样收回（4 KB 内联），无编码与未知编码不支持，延迟模式超过 320 字节拒收 |
+| `tests/rtc_loopback_test.c` | 回环后端：应答与关闭的压住和放行、对端挂断、拒接，延迟帧的排队、`poll` 交付、队列满 `BUSY`、挂断丢弃；视频：H.264 与 MJPEG 按编码和关键帧标志原样收回（4 KB 内联），无编码与未知编码不支持，延迟模式超过 320 字节拒收；关键帧请求：本机请求折回、对端主动请求，各按流号计数，未通话时拒、对端要不了 |
 
 工具：`tools/tirtc_sources.py`。
 

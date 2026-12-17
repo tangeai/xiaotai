@@ -200,6 +200,11 @@ static void whole_call(void)
     f.up->on_frame(f.up->ctx, 7, &AUDIO, pcm, 3);
     f.up->on_frame(f.up->ctx, 8, &AUDIO, pcm, 3); /* not the call's: dropped */
     CHECK(seen.kinds[2] == XIAOTAI_RTC_SESSION_EVENT_FRAME && seen.last_size == 3);
+    /* No key-frame requests in this backend: refused either way, with or without the cap. */
+    CHECK(xiaotai_rtc_session_request_key(&s, 1) == XIAOTAI_ERR_NOT_SUPPORTED);
+    f.caps.key_requests = true; /* claimed without the op */
+    CHECK(xiaotai_rtc_session_request_key(&s, 1) == XIAOTAI_ERR_NOT_SUPPORTED);
+    f.caps.key_requests = false;
     CHECK(xiaotai_rtc_session_stop(&s) == XIAOTAI_ERR_INVALID_STATE); /* hang up first */
     CHECK(xiaotai_rtc_session_hangup(&s) == XIAOTAI_OK);
     CHECK(xiaotai_rtc_session_state(&s) == XIAOTAI_RTC_SESSION_HANGING_UP);

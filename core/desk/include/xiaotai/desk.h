@@ -59,11 +59,15 @@ typedef struct {
     uint64_t room_energy;
     uint32_t video_frames, video_keys;
     uint64_t video_bytes;
+    uint32_t video_key_requests; /* the peer asked for a key frame (its video_key) */
 } xiaotai_desk_heard_t;
 
 /* [owner] Sees each video frame of the call as it arrives (after the desk
  * counted it); the frame is valid during the call only. */
 typedef void (*xiaotai_desk_video_fn)(void *ctx, const xiaotai_call_video_t *frame);
+/* [owner] The peer asked for a key frame: the next video frame sent must be
+ * one (the board's encoder forces it). */
+typedef void (*xiaotai_desk_video_key_fn)(void *ctx);
 
 /* [owner] Receives every outcome as one line of text. */
 typedef void (*xiaotai_desk_say_fn)(const char *text, void *ctx);
@@ -114,6 +118,10 @@ void xiaotai_desk_heard(xiaotai_desk_heard_t *heard);
 
 /* [glue] Who sees the call's video (NULL: nobody); with xiaotai_desk_use_loopback. */
 void xiaotai_desk_video_watch(xiaotai_desk_video_fn watcher, void *ctx);
+/* [glue] Who makes the key frame the peer asks for (NULL: nobody); with
+ * xiaotai_desk_use_loopback, whose peer is this device: xiaotai_call_request_key()
+ * comes straight back here. */
+void xiaotai_desk_video_key_watch(xiaotai_desk_video_key_fn watcher, void *ctx);
 
 /* The root mean square of samples whose squares sum to energy; 0 for none. */
 uint32_t xiaotai_desk_rms(uint64_t energy, uint64_t samples);

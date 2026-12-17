@@ -117,3 +117,13 @@ int TiRtcSendVideoStream(tirtc_conn_t hconn, const TIRTCFRAMEINFO *pFi, const vo
     log_call("send:video");
     return fake_send(hconn, pFi, frame);
 }
+
+int TiRtcRequestKeyFrame(tirtc_conn_t hconn, uint8_t stream_id)
+{
+    (void)hconn;
+    log_call("request:key");
+    if (fake_tirtc.key_result) return fake_tirtc.key_result;
+    fake_tirtc.key_stream = stream_id;
+    ++fake_tirtc.key_requests;
+    return 0;
+}

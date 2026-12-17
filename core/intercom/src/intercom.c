@@ -165,6 +165,7 @@ static void on_rtc(void *ctx, const xiaotai_rtc_session_event_t *event)
         if (g.audio_out) g.audio_out(g.audio_ctx, pcm, samples);
         break;
     }
+    case XIAOTAI_RTC_SESSION_EVENT_KEY_REQUEST: break; /* audio only: no picture to key */
     }
 }
 

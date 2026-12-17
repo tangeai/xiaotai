@@ -55,6 +55,9 @@ typedef struct {
     bool video;
     bool cancel_pending; /* a connect still waiting for its result can be withdrawn */
     uint32_t video_codecs; /* XIAOTAI_RTC_VIDEO_BIT() of each codec it sends; 0 without video */
+    /* Key-frame requests travel both ways: request_key() asks the peer, and
+     * on_key_request reports the peer asking. */
+    bool key_requests;
 } xiaotai_rtc_caps_t;
 
 /* Everything a start needs. Strings are valid during the call only. */
@@ -115,6 +118,10 @@ typedef struct {
     void (*on_closed)(void *ctx, xiaotai_rtc_conn_t conn);
     void (*on_frame)(void *ctx, xiaotai_rtc_conn_t conn, const xiaotai_rtc_frame_t *frame, const uint8_t *data,
                      size_t size);
+    /* The peer lost the picture of video stream `stream` and asks for a key
+     * frame there now (H.264: an IDR with SPS and PPS). Only from a backend
+     * with caps.key_requests. */
+    void (*on_key_request)(void *ctx, xiaotai_rtc_conn_t conn, uint8_t stream);
 } xiaotai_rtc_upcalls_t;
 
 typedef struct {
@@ -148,6 +155,10 @@ typedef struct {
      * how many. The core calls it often while started (xiaotai_rtc_session_poll).
      * NULL: every upcall comes inline. */
     unsigned (*poll)(void *self);
+    /* Optional. Asks the peer for a key frame on its video stream `stream`
+     * (this side lost the picture). NULL or XIAOTAI_ERR_NOT_SUPPORTED without
+     * caps.key_requests; XIAOTAI_ERR_INVALID_STATE: conn is not a connection. */
+    xiaotai_err_t (*request_key)(void *self, xiaotai_rtc_conn_t conn, uint8_t stream, int *detail);
 } xiaotai_rtc_backend_ops_t;
 
 /* A backend: its ops and its state. */
@@ -156,7 +167,7 @@ typedef struct {
     void *self;
 } xiaotai_rtc_backend_t;
 
-/* [any] True when every mandatory op is present (cancel and poll are optional). */
+/* [any] True when every mandatory op is present (cancel, poll and request_key are optional). */
 bool xiaotai_rtc_backend_valid(const xiaotai_rtc_backend_t *backend);
 
 #ifdef __cplusplus

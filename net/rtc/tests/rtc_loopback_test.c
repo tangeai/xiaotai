@@ -16,7 +16,8 @@
         }                                                                                 \
     } while (0)
 
-static unsigned s_events[5];
+static unsigned s_events[XIAOTAI_RTC_SESSION_EVENT_KEY_REQUEST + 1];
+static uint8_t s_key_stream;
 static xiaotai_rtc_end_t s_reason;
 static xiaotai_rtc_frame_t s_frame;
 static size_t s_size;
@@ -30,6 +31,7 @@ static void observe(void *ctx, const xiaotai_rtc_session_event_t *event)
         s_frame = *event->frame;
         s_size = event->size;
     }
+    if (event->kind == XIAOTAI_RTC_SESSION_EVENT_KEY_REQUEST) s_key_stream = event->stream;
 }
 
 int main(void)
@@ -40,7 +42,7 @@ int main(void)
     CHECK(!xiaotai_rtc_backend_valid(&(xiaotai_rtc_backend_t){0}));
     CHECK(xiaotai_rtc_loopback(NULL).ops == NULL);
     CHECK(!xiaotai_rtc_loopback_answer(&lb) && !xiaotai_rtc_loopback_close(&lb) &&
-          !xiaotai_rtc_loopback_peer_hangup(&lb));
+          !xiaotai_rtc_loopback_peer_hangup(&lb) && !xiaotai_rtc_loopback_peer_request_key(&lb, 1));
 
     xiaotai_rtc_session_t s;
     const xiaotai_rtc_session_config_t config = {.backend = backend, .observer = observe};
@@ -81,8 +83,24 @@ int main(void)
     video.codec = XIAOTAI_RTC_VIDEO_H264;
     CHECK(xiaotai_rtc_session_send(&s, &video, picture, sizeof picture) == XIAOTAI_ERR_INVALID_SIZE);
     lb.defer_frames = false;
+    /* Key-frame requests: ours reflects back as the peer asking, and the
+     * peer can ask by itself; both counted, on the stream asked. */
+    CHECK(caps->key_requests);
+    xiaotai_rtc_session_stats_t ks0;
+    xiaotai_rtc_session_stats(&s, &ks0);
+    CHECK(xiaotai_rtc_session_request_key(&s, 1) == XIAOTAI_OK && lb.key_requests == 1);
+    CHECK(s_events[XIAOTAI_RTC_SESSION_EVENT_KEY_REQUEST] == 1 && s_key_stream == 1);
+    CHECK(xiaotai_rtc_loopback_peer_request_key(&lb, 3) && s_key_stream == 3);
+    xiaotai_rtc_session_stats_t ks1;
+    xiaotai_rtc_session_stats(&s, &ks1);
+    CHECK(ks1.key_requests_out == ks0.key_requests_out + 1U && ks1.key_requests_in == ks0.key_requests_in + 2U);
+    CHECK(xiaotai_rtc_session_request_key(NULL, 1) == XIAOTAI_ERR_INVALID_ARG);
     CHECK(xiaotai_rtc_session_hangup(&s) == XIAOTAI_OK);
     CHECK(xiaotai_rtc_session_state(&s) == XIAOTAI_RTC_SESSION_READY && s_reason == XIAOTAI_RTC_END_LOCAL);
+    /* Not in a call: refused, the peer cannot ask. */
+    CHECK(xiaotai_rtc_session_request_key(&s, 1) == XIAOTAI_ERR_INVALID_STATE && lb.key_requests == 1);
+    CHECK(!xiaotai_rtc_loopback_peer_request_key(&lb, 1));
+    CHECK(s_events[XIAOTAI_RTC_SESSION_EVENT_KEY_REQUEST] == 2);
 
     /* Held answer: dialing until answered; a cancel withdraws it. */
     lb.hold_answer = true;

@@ -597,6 +597,62 @@ static void video_end_to_end(void)
            s_videos);
 }
 
+/* Key frames on request: ours, which the loopback peer (this device) turns
+ * straight back into it asking us, and the peer's own. Each makes the board's
+ * encoder hook fire and holds deltas until the key frame it asks for. */
+static unsigned s_key_asks;
+static void video_key(void *ctx)
+{
+    (void)ctx;
+    ++s_key_asks;
+}
+static void do_request_key(void) { s_result = xiaotai_call_request_key(); }
+static void loop_peer_key(void)
+{
+    s_result = xiaotai_rtc_loopback_peer_request_key(&s_loop, 1) ? XIAOTAI_OK : XIAOTAI_FAIL;
+}
+
+static void video_key_requests(void)
+{
+    const xiaotai_call_status_t before = status();
+    on_owner(do_request_key);
+    CHECK(s_result == XIAOTAI_ERR_INVALID_STATE && s_key_asks == 0); /* no call */
+    on_owner(loop_peer_key);
+    CHECK(s_result == XIAOTAI_FAIL && s_key_asks == 0);
+    on_owner(do_announce);
+    const uint32_t k = s_session;
+    on_owner(do_accept);
+    CHECK(s_result == XIAOTAI_OK && status().state == XIAOTAI_CALL_TALKING);
+    CHECK(video(XIAOTAI_RTC_VIDEO_H264, true, KEY_AU, sizeof KEY_AU) == XIAOTAI_OK);
+    CHECK(video(XIAOTAI_RTC_VIDEO_H264, false, DELTA_AU, sizeof DELTA_AU) == XIAOTAI_OK);
+
+    on_owner(do_request_key);
+    CHECK(s_result == XIAOTAI_OK && s_key_asks == 1 && s_loop.key_requests == 1);
+    CHECK(video(XIAOTAI_RTC_VIDEO_H264, false, DELTA_AU, sizeof DELTA_AU) == XIAOTAI_ERR_INVALID_STATE);
+    CHECK(video(XIAOTAI_RTC_VIDEO_H264, true, KEY_AU, sizeof KEY_AU) == XIAOTAI_OK && s_last_video.key);
+    CHECK(video(XIAOTAI_RTC_VIDEO_H264, false, DELTA_AU, sizeof DELTA_AU) == XIAOTAI_OK);
+
+    on_owner(loop_peer_key);
+    CHECK(s_result == XIAOTAI_OK && s_key_asks == 2);
+    CHECK(video(XIAOTAI_RTC_VIDEO_H264, false, DELTA_AU, sizeof DELTA_AU) == XIAOTAI_ERR_INVALID_STATE);
+    CHECK(video(XIAOTAI_RTC_VIDEO_H264, true, KEY_AU, sizeof KEY_AU) == XIAOTAI_OK);
+
+    on_owner(do_hangup);
+    on_owner(do_request_key);
+    CHECK(s_result == XIAOTAI_ERR_INVALID_STATE && s_key_asks == 2 && s_loop.key_requests == 1);
+    const xiaotai_call_status_t st = status();
+    CHECK(st.video_key_requests == before.video_key_requests + 2U);
+    CHECK(st.video_key_requests_sent == before.video_key_requests_sent + 1U);
+    CHECK(st.video_waiting_key == before.video_waiting_key + 2U);
+    CHECK(st.video_keys_sent == before.video_keys_sent + 3U && st.video_sent == before.video_sent + 5U);
+    wait_records(s_seen + 3);
+    expect(XIAOTAI_EVENT_CALL_RINGING, k, "peer-a");
+    expect(XIAOTAI_EVENT_CALL_CONNECTED, k, "peer-a");
+    expect(XIAOTAI_EVENT_CALL_ENDED, k, "local");
+    expect_quiet();
+    printf("core_call: key frames on request: 2 asked of us (1 ours reflected, 1 the peer's), deltas held until each key\n");
+}
+
 static void without_backend(void)
 {
     CHECK(xiaotai_call_configure(NULL) == XIAOTAI_OK);
@@ -645,7 +701,7 @@ int main(void)
 
     const xiaotai_call_config_t config = {
         .backend = xiaotai_rtc_loopback(&s_loop), .device_id = "dev", .ring_timeout_ms = RING_MS,
-        .audio_out = audio_out, .video_out = video_out};
+        .audio_out = audio_out, .video_out = video_out, .video_key = video_key};
     CHECK(xiaotai_call_configure(&config) == XIAOTAI_OK);
     CHECK(xiaotai_framework_start(&s_framework) == XIAOTAI_OK);
     CHECK(xiaotai_call_configure(&config) == XIAOTAI_ERR_INVALID_STATE);
@@ -660,6 +716,7 @@ int main(void)
     ends_survive_a_full_queue();
     media_end_to_end();
     video_end_to_end();
+    video_key_requests();
     const xiaotai_call_status_t final = status();
     CHECK(final.media_opens == final.connected && final.media_closes == final.media_opens);
     CHECK(final.notices_lost == 0 && final.ended == final.announced + final.dialled);

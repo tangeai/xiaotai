@@ -81,6 +81,8 @@ typedef struct TIRTCCALLBACKS {
     void (*on_audio)(tirtc_conn_t hconn, const TIRTCFRAMEINFO *pFi, void *data);
     void (*on_video)(tirtc_conn_t hconn, const TIRTCFRAMEINFO *pFi, void *data);
     void (*on_message)(tirtc_conn_t hconn, const TIRTCFRAMEINFO *pFi, void *data);
+    void (*on_command)(tirtc_conn_t hconn, uint32_t cmdw, const void *data, uint32_t len);
+    void (*on_request_key_frame)(tirtc_conn_t hconn, uint8_t stream_id);
 } TIRTCCALLBACKS;
 
 typedef void (*TIRTCCONNECTCALLBACK)(int error, tirtc_conn_t hconn, void *user_data);
@@ -96,6 +98,7 @@ int TiRtcDisconnect(tirtc_conn_t hconn);
 int TiRtcSendMessageStream(tirtc_conn_t hconn, const TIRTCFRAMEINFO *pFi, const void *frame);
 int TiRtcSendAudioStream(tirtc_conn_t hconn, const TIRTCFRAMEINFO *pFi, const void *frame);
 int TiRtcSendVideoStream(tirtc_conn_t hconn, const TIRTCFRAMEINFO *pFi, const void *frame);
+int TiRtcRequestKeyFrame(tirtc_conn_t hconn, uint8_t stream_id);
 
 #ifdef __cplusplus
 }
