@@ -11,7 +11,9 @@
  * and reports through the framework's events, which the desk says on the
  * console; the check waits for its address, fetches the service list five
  * times in a row (read-only HTTP GETs through core/discovery and the port's
- * HTTP client) and leaves the network again. The signaling check then runs
+ * HTTP client), runs the business API's self-test against a local loopback
+ * server with the addresses it found (nothing is sent to the service) and
+ * leaves the network again. The signaling check then runs
  * the envelope classifier, creates a presence client without starting it and
  * runs an RTC session over a loopback backend (signaling_check.c): no broker,
  * no call. The optional TiRTC build (off by default) also asks the official
@@ -463,7 +465,36 @@ static void sort_ms(unsigned *v, unsigned n)
  * size and time, then the statuses, the min/median/max time, the internal RAM
  * low over the bench and whether the link dropped, never an address. Returns
  * the number of failed steps (0 when the check is off). */
-static unsigned http_check(void)
+/* The business API's loopback self-test (core/cloud over net/api, through the
+ * desk console) with request URLs built from the service addresses discovery
+ * just read and the platform's fingerprint of this device: binding code,
+ * grant, signed login, profile, contacts into a book and every fault refused,
+ * all answered by a local server: nothing is sent to the service. Prints
+ * which addresses were used (present or missing), never the addresses.
+ * Returns the number of failed steps. */
+static unsigned api_check(const xiaotai_discovery_t *document, const char *fingerprint)
+{
+    const char *device = xiaotai_discovery_find(document, "device");
+    const char *call = xiaotai_discovery_find(document, "call");
+    printf("api check: loopback with the discovered device %s and call %s addresses, fingerprint %s; nothing sent\n",
+           device ? "present" : "missing", call ? "present" : "missing", fingerprint ? "from identity" : "missing");
+    if (!device || !call || !fingerprint) return 1;
+    xiaotai_desk_console_api_t api = {
+        .device_base = device, .call_base = call, .fingerprint = fingerprint, .version = XIAOTAI_FIRMWARE_VERSION,
+        .chip = CONFIG_IDF_TARGET, .board = XIAOTAI_BOARD_ID, .unix_s = (uint64_t)(xiaotai_time_us() / 1000000),
+    };
+    xiaotai_desk_console_api_config(&api);
+    const int64_t began = xiaotai_time_us();
+    const bool ok = xiaotai_desk_console_api_selftest();
+    printf("api check: %s in %u ms\n", ok ? "pass" : "FAIL", (unsigned)((xiaotai_time_us() - began) / 1000));
+    /* The document goes away after the check: the console keeps no address. */
+    api.device_base = api.call_base = NULL;
+    api.fingerprint = NULL;
+    xiaotai_desk_console_api_config(&api);
+    return ok ? 0U : 1U;
+}
+
+static unsigned http_check(const char *fingerprint)
 {
     const char *builtin = CONFIG_XIAOTAI_P4_DISCOVERY_URL;
     if (!builtin[0]) {
@@ -516,6 +547,7 @@ static unsigned http_check(void)
     xiaotai_net_status(&after);
     const bool dropped = after.state != XIAOTAI_NET_UP || after.generation != before.generation ||
                          after.failures != before.failures;
+    if (ok) failures += api_check(document, fingerprint);
     const size_t min_since_boot = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
     sort_ms(wall, HTTP_BENCH_ROUNDS);
     printf("http bench: %u/%u status 200, wall min %u median %u max %u ms, internal free low %u (min since boot "
@@ -532,14 +564,15 @@ static unsigned http_check(void)
  * station MAC the network engine read: which form it is, never the text. The
  * 3.0 form comes from the MAC alone and survives a full erase; the legacy
  * compact form lasts only while storage keeps the client id. */
-static unsigned fingerprint_check(const xiaotai_net_status_t *status)
+static unsigned fingerprint_check(const xiaotai_net_status_t *status, char used[XIAOTAI_IDENTITY_FINGERPRINT_MAX + 1U])
 {
+    used[0] = '\0';
     if (!status->mac_valid) {
         printf("fingerprint: station MAC not known yet\n");
         return 1;
     }
-    char used[XIAOTAI_IDENTITY_FINGERPRINT_MAX + 1U], stable[XIAOTAI_IDENTITY_FINGERPRINT_MAX + 1U];
-    const xiaotai_err_t a = xiaotai_identity_fingerprint(status->mac, used, sizeof used);
+    char stable[XIAOTAI_IDENTITY_FINGERPRINT_MAX + 1U];
+    const xiaotai_err_t a = xiaotai_identity_fingerprint(status->mac, used, XIAOTAI_IDENTITY_FINGERPRINT_MAX + 1U);
     const xiaotai_err_t b = xiaotai_identity_mac_fingerprint(status->mac, stable, sizeof stable);
     const bool same = a == XIAOTAI_OK && b == XIAOTAI_OK && !strcmp(used, stable);
     const bool legacy = a == XIAOTAI_OK && strlen(used) == 12U;
@@ -579,8 +612,9 @@ static unsigned network_check(int64_t started_us)
         printf("coprocessor info (net engine) 0x%x\n", (unsigned)err);
         ++failures;
     }
-    failures += fingerprint_check(&status);
-    failures += http_check();
+    char fingerprint[XIAOTAI_IDENTITY_FINGERPRINT_MAX + 1U];
+    failures += fingerprint_check(&status, fingerprint);
+    failures += http_check(fingerprint[0] ? fingerprint : NULL);
     memory_mark("http check");
     const int64_t leaving = xiaotai_time_us();
     err = xiaotai_net_disconnect();

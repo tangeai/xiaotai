@@ -14,6 +14,7 @@
 #include "eh_host_mcu_transport_init_event.h"
 #include "eh_host_sys.h"
 #include "esp_err.h"
+#include "esp_log.h"
 #include "xiaotai/port/os.h"
 
 #define LINK_TIMEOUT_MS 10000U
@@ -133,6 +134,10 @@ xiaotai_err_t xiaotai_coprocessor_hosted_create(const xiaotai_coprocessor_hosted
 {
     if (!config || !network) return XIAOTAI_ERR_INVALID_ARG;
     if (s_created) return XIAOTAI_ERR_INVALID_STATE;
+    /* ESP-Hosted's Wi-Fi feature prints the network's name at info with every
+     * station configuration and disconnect; it stays off the serial line
+     * (the port's log policy keeps it there, port/esp-idf/log.c). */
+    esp_log_level_set("eh_wifi", ESP_LOG_WARN);
     hosted_t *h = &s_hosted;
     memset(h, 0, sizeof(*h));
     h->config = *config;

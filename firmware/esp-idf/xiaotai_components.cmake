@@ -22,6 +22,7 @@ set(XIAOTAI_COMPONENT_LAYERS
     xiaotai_hal_camera=hal/drivers/camera
     xiaotai_net=net
     xiaotai_discovery=net/discovery
+    xiaotai_api=net/api
     xiaotai_signaling=net/signaling
     xiaotai_rtc=net/rtc
     xiaotai_rtc_tirtc=net/rtc/tirtc
@@ -31,6 +32,7 @@ set(XIAOTAI_COMPONENT_LAYERS
     xiaotai_ai_chat=core/ai_chat
     xiaotai_protocol=core/protocol
     xiaotai_contacts=core/contacts
+    xiaotai_cloud=core/cloud
     xiaotai_bridge=core/bridge
     xiaotai_desk=core/desk
     xiaotai_desk_console=app/desk_console

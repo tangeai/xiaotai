@@ -31,6 +31,8 @@ set(XIAOTAI_COMPONENTS
     xiaotai_ai_chat
     xiaotai_protocol
     xiaotai_contacts
+    xiaotai_api
+    xiaotai_cloud
     xiaotai_desk
     xiaotai_bridge
     xiaotai_desk_console
