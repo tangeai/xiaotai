@@ -62,14 +62,15 @@ xiaotai_err_t console_io_open(size_t rx)
             .parity = UART_PARITY_DISABLE, .stop_bits = UART_STOP_BITS_1,
             .flow_ctrl = UART_HW_FLOWCTRL_DISABLE, .source_clk = UART_SCLK_DEFAULT,
         };
-        esp_err_t err = uart_driver_install(UART, (int)rx, 0, 16, &s_rx_events, 0);
+        /* Configure before installing, as ESP-IDF orders it, and only once
+         * the boot output has left: reconfiguring a UART that is sending
+         * turns the bytes on the wire (the driver's own install message
+         * included) into garbage. */
+        (void)uart_wait_tx_idle_polling(UART);
+        esp_err_t err = uart_param_config(UART, &settings);
         if (err != ESP_OK) return err;
-        err = uart_param_config(UART, &settings);
-        if (err != ESP_OK) {
-            (void)uart_driver_delete(UART);
-            s_rx_events = NULL;
-            return err;
-        }
+        err = uart_driver_install(UART, (int)rx, 0, 16, &s_rx_events, 0);
+        if (err != ESP_OK) return err;
     }
     const esp_err_t err = uart_flush_input(UART);
     if (err != ESP_OK) {

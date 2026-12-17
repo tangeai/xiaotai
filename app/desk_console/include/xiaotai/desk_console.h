@@ -16,9 +16,16 @@
  * bridge's counters (since the signalling script began, or since start). What the bridge sends goes to xiaotai_desk_console_publish
  * ("  [发布] <json>") when the glue gives it as the bridge's send function.
  * A second fixed script of XIAOTAI_DESK_CONSOLE_SIGNAL_STEPS commands runs this
- * chain with the sample contacts (xiaotai_desk_console_contacts). */
+ * chain with the sample contacts (xiaotai_desk_console_contacts).
+ *
+ * Field diagnostics (common/at, xiaotai/at_diag.h): a line that starts with
+ * "AT" goes to the read-only diagnostics console once
+ * xiaotai_desk_console_diag() configured it; its sources are the desk's live
+ * status (AT+STATUS, AT+HAL) and the sample contacts' counts. */
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
+#include "xiaotai/at_diag.h"
 #include "xiaotai/port/err.h"
 
 #ifdef __cplusplus
@@ -68,6 +75,35 @@ xiaotai_err_t xiaotai_desk_console_publish(const char *json, size_t length, void
  * xiaotai_desk_console_publish and xiaotai_desk_console_contacts(); start
  * from the desk as the first script leaves it. */
 unsigned xiaotai_desk_console_signal_selftest(void);
+
+/* What the read-only diagnostics show. The strings are static. */
+typedef struct {
+    const char *version; /* the firmware version, XIAOTAI_FIRMWARE_VERSION */
+    uint32_t build;      /* XIAOTAI_FIRMWARE_BUILD */
+    const char *board;   /* XIAOTAI_BOARD_ID */
+    const char *hw_rev;  /* the board's revision */
+    uint32_t needs;      /* XIAOTAI_NEED_* the product needs */
+    uint32_t present;    /* XIAOTAI_NEED_* the board satisfies */
+    /* NULL: the console's own writer (and the self-tests' record). */
+    xiaotai_at_diag_write_fn write;
+    void *write_ctx;
+} xiaotai_desk_console_diag_t;
+
+/* [glue or the reader task] Configures the read-only diagnostics console
+ * with the desk's sources:
+ *   AT+STATUS  +STATUS: net=up|down|unknown net_gen= ups= downs=
+ *                       activity=call|ai|none revision=
+ *              +STATUS-CALL: state=<call state> gen=<ordinal of the call>
+ *              +STATUS-AI: state=<AI chat state> gen=<sentences> paused_by_call=
+ *              +STATUS-CONTACTS: count= device= wechat=
+ *   AT+HAL     +HAL: needs=0x.. present=0x.. missing=0x..
+ *              +HAL-READY: count= parts=<a,b|->
+ *              +HAL-FAILED: count= parts=<a,b|->
+ * After it, xiaotai_desk_console_run() hands lines starting with "AT" to it
+ * (after the business task handled what was queued). The transport of a
+ * board feeds its serial bytes with xiaotai_at_diag_feed() itself.
+ * XIAOTAI_ERR_INVALID_ARG without config. */
+xiaotai_err_t xiaotai_desk_console_diag(const xiaotai_desk_console_diag_t *config);
 
 #ifdef __cplusplus
 }

@@ -10,8 +10,10 @@
  * runs here needs only the functions listed in port/contract.json. Commands on
  * stdin: ai | speak | ring | answer | reject | hangup | media | wait |
  * frame <json> | key | touch <x> <y> | status | mqtt <json> | online |
- * contacts | bridge | quit; the last four run the signalling chain
- * (core/bridge, core/contacts) in process. */
+ * contacts | bridge | AT+VERSION | AT+STATUS | AT+MEM | AT+HAL | quit; mqtt,
+ * online, contacts and bridge run the signalling chain (core/bridge,
+ * core/contacts) in process, the AT lines the read-only field diagnostics
+ * (common/at). */
 #include <stdio.h>
 #include <string.h>
 
@@ -20,6 +22,7 @@
 #include "xiaotai/call.h"
 #include "xiaotai/desk.h"
 #include "xiaotai/desk_console.h"
+#include "xiaotai/port/mem.h"
 #include "xiaotai/desk_status.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/needs.h"
@@ -55,6 +58,21 @@ int main(void)
         puts("启动失败");
         return 1;
     }
+    /* Read-only field diagnostics (common/at): lines that start with AT. The
+     * virtual board has no parts to probe; its manifest satisfies the
+     * product's needs (the generator checks that). One memory stage: the
+     * lowest internal free RAM up to here. */
+    const xiaotai_desk_console_diag_t diag = {
+        .version = XIAOTAI_FIRMWARE_VERSION, .build = XIAOTAI_FIRMWARE_BUILD, .board = XIAOTAI_BOARD_ID,
+        .hw_rev = XIAOTAI_BOARD_REVISION, .needs = XIAOTAI_PRODUCT_NEEDS_MASK, .present = XIAOTAI_PRODUCT_NEEDS_MASK,
+    };
+    xiaotai_mem_stats_t internal;
+    xiaotai_mem_stats(XIAOTAI_MEM_INTERNAL, &internal);
+    if (xiaotai_desk_console_diag(&diag) != XIAOTAI_OK ||
+        xiaotai_at_diag_mem_stage("framework start", internal.minimum_free) != XIAOTAI_OK) {
+        puts("启动失败：诊断控制台");
+        return 1;
+    }
     (void)xiaotai_desk_report_board(XIAOTAI_BOARD_TITLE);
     printf("manifest: product %s on board %s, tier %s, needs 0x%08X\n", XIAOTAI_PRODUCT_ID, XIAOTAI_BOARD_ID,
            XIAOTAI_PRODUCT_TIER_NAME, (unsigned)XIAOTAI_PRODUCT_NEEDS_MASK);
@@ -64,7 +82,8 @@ int main(void)
     printf("ai chat: %s (profile %s, product %s), %s\n", chat.name, chat.profile, XIAOTAI_PRODUCT_INTERACTION,
            chat.start);
     puts("小钛 3.0 Linux 命令行样例：ai | speak | ring | answer | reject | hangup | media | wait | frame JSON帧 | "
-         "key | touch X Y | status | mqtt JSON帧 | online | contacts | bridge | quit");
+         "key | touch X Y | status | mqtt JSON帧 | online | contacts | bridge | AT+VERSION | AT+STATUS | "
+         "AT+MEM | AT+HAL | quit");
     static char line[XIAOTAI_DESK_CONSOLE_LINE_MAX + 3];
     while (fgets(line, sizeof line, stdin)) {
         line[strcspn(line, "\r\n")] = 0;

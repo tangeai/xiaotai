@@ -15,6 +15,16 @@ the app alone. It never flashes.
 
     python tools/firmware/app_only_flash.py BUILD_DIR --project PROJECT_DIR [--port PORT]
         [--protect-below 0x200000] [--before default-reset|no-reset] [--after watchdog-reset|hard-reset|no-reset]
+        [--board-partition-table PT_BIN]
+
+--board-partition-table checks the write against the table the board really
+has, read back from it beforehand (esptool read-flash 0x8000 0xc00 PT_BIN):
+every entry's magic and the table's MD5 row must be valid, the board must have
+the build's app slot (same name) at the build's offset, the image (rounded up
+to the 4 KiB sectors esptool erases) must fit that slot and must not reach into
+any other partition of the board (assets, a second app, settings). Each refusal
+names the exact difference in bytes. A board flashed with another layout than
+the project's partitions.csv is thus caught before anything is written.
 
 --before no-reset is for a chip already waiting in its download mode on the ROM's
 own USB port (ESP-Mosaico): resetting from that port restarts the board's own
@@ -22,6 +32,7 @@ system, which comes back as another USB device and drops the connection.
 """
 import argparse
 import csv
+import hashlib
 import json
 from pathlib import Path
 import struct
@@ -31,6 +42,9 @@ PROTECT_BELOW = 0x200000
 BEFORE = ("default-reset", "no-reset")
 AFTER = ("watchdog-reset", "hard-reset", "no-reset")
 ENTRY = struct.Struct("<2sBBII16sI")
+ENTRY_MAGIC = b"\xaa\x50"
+MD5_MAGIC = b"\xeb\xeb"
+SECTOR = 0x1000
 TYPES = {"app": 0x00, "data": 0x01}
 SUBTYPES = {
     "app": {"factory": 0x00, "test": 0x20, **{f"ota_{i}": 0x10 + i for i in range(16)}},
@@ -75,7 +89,77 @@ def read_table(path):
     return rows
 
 
-def plan(build, project, port="PORT", protect_below=PROTECT_BELOW, before=None, after="watchdog-reset"):
+def read_board_table(path):
+    """The partition table read back from a board: strict, unlike read_table.
+
+    Entries until the MD5 row (magic EB EB, 14 bytes 0xFF, then the MD5 of all
+    entries before it); after it, and after the last entry, only 0xFF. A bad
+    magic, a wrong MD5, a missing MD5 row or no entry at all is refused."""
+    data = Path(path).read_bytes()
+    rows = []
+    checked = False
+    for start in range(0, len(data) - ENTRY.size + 1, ENTRY.size):
+        chunk = data[start:start + ENTRY.size]
+        magic = chunk[:2]
+        if checked or magic == b"\xff\xff":
+            if chunk != b"\xff" * ENTRY.size:
+                raise PlanError(f"{path}: bad magic {magic.hex()} at entry {start // ENTRY.size} (0x{start:x}) "
+                                "after the end of the table")
+            continue
+        if magic == MD5_MAGIC:
+            if chunk[2:16] != b"\xff" * 14:
+                raise PlanError(f"{path}: malformed MD5 row at 0x{start:x}")
+            want, got = chunk[16:], hashlib.md5(data[:start]).digest()
+            if want != got:
+                raise PlanError(f"{path}: MD5 mismatch at 0x{start:x}: table says {want.hex()}, "
+                                f"entries hash to {got.hex()}")
+            checked = True
+            continue
+        if magic != ENTRY_MAGIC:
+            raise PlanError(f"{path}: bad magic {magic.hex()} at entry {start // ENTRY.size} (0x{start:x})")
+        _, kind, subtype, offset, size, label, _flags = ENTRY.unpack(chunk)
+        try:
+            name = label.rstrip(b"\0").decode("ascii")
+        except UnicodeDecodeError as error:
+            raise PlanError(f"{path}: entry {start // ENTRY.size} has a label that is not ASCII") from error
+        rows.append((name, kind, subtype, offset, size))
+    if not rows:
+        raise PlanError(f"{path}: no partition entries")
+    if not checked:
+        raise PlanError(f"{path}: no MD5 row: cannot tell a whole table from a damaged one")
+    return rows
+
+
+def check_board(board, slot, app_offset, app_size):
+    """Refuses a write that the board's own table does not hold; returns the board's slot."""
+    def describe(rows):
+        return ", ".join(f"{row[0]} @0x{row[3]:x} (0x{row[4]:x})" for row in rows) or "none"
+
+    apps = [row for row in board if row[1] == TYPES["app"]]
+    same = [row for row in apps if row[0] == slot]
+    if not same:
+        raise PlanError(f"board has no app slot {slot}; its app slots: {describe(apps)}")
+    name, _, _, offset, size = same[0]
+    if offset != app_offset:
+        raise PlanError(f"offset mismatch: board slot {name} starts at 0x{offset:x}, the build writes at "
+                        f"0x{app_offset:x} (0x{abs(offset - app_offset):x} bytes apart)")
+    if app_size > size:
+        raise PlanError(f"image does not fit: 0x{app_size:x} bytes into board slot {name} of 0x{size:x} "
+                        f"(0x{app_size - size:x} bytes over)")
+    end = app_offset + (app_size + SECTOR - 1) // SECTOR * SECTOR
+    for other in board:
+        if other is same[0]:
+            continue
+        other_end = other[3] + other[4]
+        if other[3] < end and app_offset < other_end:
+            overlap = min(end, other_end) - max(app_offset, other[3])
+            raise PlanError(f"overlap: writing 0x{app_offset:x}..0x{end:x} would overwrite 0x{overlap:x} bytes of "
+                            f"board partition {other[0]} @0x{other[3]:x} (0x{other[4]:x})")
+    return same[0]
+
+
+def plan(build, project, port="PORT", protect_below=PROTECT_BELOW, before=None, after="watchdog-reset",
+         board_table=None):
     build, project = Path(build), Path(project)
     if before is not None and before not in BEFORE:
         raise PlanError(f"--before must be one of {', '.join(BEFORE)}")
@@ -97,6 +181,9 @@ def plan(build, project, port="PORT", protect_below=PROTECT_BELOW, before=None, 
     app_size = app_file.stat().st_size
     if app_size > size:
         raise PlanError(f"app is 0x{app_size:x} bytes, slot {name} holds 0x{size:x}")
+    board = None
+    if board_table is not None:
+        board = check_board(read_board_table(board_table), name, app_offset, app_size)
     extra = args["extra_esptool_args"]
     command = ["python", "-m", "esptool", "--chip", extra["chip"], "-p", port,
                "--before", before or extra.get("before", "default-reset"), "--after", after]
@@ -105,6 +192,7 @@ def plan(build, project, port="PORT", protect_below=PROTECT_BELOW, before=None, 
     command += ["write-flash", f"0x{app_offset:x}", str(app_file)]
     return {"slot": name, "offset": offset, "size": size, "app_size": app_size,
             "skipped": sorted(k for k in args["flash_files"] if int(k, 0) < protect_below),
+            "board_size": board[4] if board else None,
             "command": command}
 
 
@@ -117,14 +205,21 @@ def main(argv=None):
                         help="never write below this offset (default 0x200000)")
     parser.add_argument("--before", choices=BEFORE, help="default: the build's (default-reset)")
     parser.add_argument("--after", choices=AFTER, default="watchdog-reset")
+    parser.add_argument("--board-partition-table", metavar="PT_BIN",
+                        help="the table read back from the board at 0x8000; the write must fit it")
     args = parser.parse_args(argv)
     try:
-        result = plan(args.build, args.project, args.port, args.protect_below, args.before, args.after)
+        result = plan(args.build, args.project, args.port, args.protect_below, args.before, args.after,
+                      args.board_partition_table)
     except (PlanError, OSError, KeyError) as error:
         print(f"FAIL: {error}", file=sys.stderr)
         return 1
     print(f"OK: partition table matches partitions.csv; app 0x{result['app_size']:x} bytes into "
           f"{result['slot']} @ 0x{result['offset']:x} (holds 0x{result['size']:x})")
+    if result["board_size"] is not None:
+        print(f"OK: board partition table holds it: {result['slot']} @ 0x{result['offset']:x} "
+              f"(0x{result['board_size']:x}, 0x{result['board_size'] - result['app_size']:x} bytes left), "
+              "no other partition touched")
     print("not written (protected): " + ", ".join(result["skipped"]))
     print(" ".join(result["command"]))
     return 0

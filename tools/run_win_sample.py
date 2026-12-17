@@ -42,13 +42,17 @@ BRIDGE = ROOT / "core" / "bridge"
 JSON = ROOT / "common" / "json"
 RTC = ROOT / "net" / "rtc"
 CONSOLE = ROOT / "app" / "desk_console"
+# 只读现场诊断控制台（common/at 里自成一体的那一个源文件，不带完整 AT 引擎）
+AT_INCLUDE = ROOT / "common" / "at" / "include"
+AT_DIAG = ROOT / "common" / "at" / "src" / "at_diag.c"
 
 PORT_HOST = ["os", "mem", "sys", "diag", "kv_memory", "clock", "digest", "scratch"]
 PORT_COMMON = ["clock_gate", "clock_ntp", "kv_worker", "log_gate", "log_store"]
 INCLUDES = [PORT / "include", PORT / "host" / "include", PORT / "common", PORT / "win32" / "include",
             ROOT / "common" / "json" / "include", FRAMEWORK / "include", FRAMEWORK / "internal",
             RTC / "include", MEDIA / "include", CALL / "include", AI_CHAT / "include", PROTOCOL / "include",
-            CONTACTS / "include", DESK / "include", BRIDGE / "include", CONSOLE / "include", SAMPLE / "generated"]
+            CONTACTS / "include", DESK / "include", BRIDGE / "include", CONSOLE / "include", AT_INCLUDE,
+            SAMPLE / "generated"]
 MANIFEST = SAMPLE / "manifest"
 
 # (命令, 这一步的输出里必须出现的话)
@@ -110,6 +114,12 @@ STEPS += [
     (MQTT_CALL + 'incoming","session":53}', "信令帧被拒"),
     ("bridge", "拒 1 发 7（档案 1） 失败 0"),
     ("status", "SAYS NICE TO MEET YOU."),
+    # 只读现场诊断（common/at 的 at_diag）：版本与构建号、状态、内存分阶段最低值、硬件掩码，不认识的命令安全报错
+    ("AT+VERSION", f"+VERSION: version={_VERSION} build={_BUILD} board="),
+    ("AT+STATUS", "+STATUS-CONTACTS: count=4 device=2 wechat=2"),
+    ("AT+MEM", "+MEM-LOW: stages=1 lowest="),
+    ("AT+HAL", "missing=0x00000000"),
+    ("AT+WIFI", "ERROR: NOT_FOUND COMMAND"),
 ]
 
 
@@ -121,7 +131,7 @@ def sources() -> list[Path]:
     files += sorted((CALL / "src").glob("*.c")) + sorted((AI_CHAT / "src").glob("*.c"))
     files += sorted((PROTOCOL / "src").glob("*.c")) + sorted((CONTACTS / "src").glob("*.c"))
     files += sorted((DESK / "src").glob("*.c")) + sorted((BRIDGE / "src").glob("*.c"))
-    files += sorted((CONSOLE / "src").glob("*.c"))
+    files += sorted((CONSOLE / "src").glob("*.c")) + [AT_DIAG]
     files += sorted(SAMPLE.glob("*.c"))
     return files
 

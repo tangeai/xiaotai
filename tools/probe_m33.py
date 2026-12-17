@@ -35,6 +35,8 @@ LAYERS = (("hal/src", "hal/include"), ("net/rtc/src", "net/rtc/include"), ("core
           ("core/protocol/src", "core/protocol/include"), ("core/contacts/src", "core/contacts/include"),
           ("core/desk/src", "core/desk/include"), ("core/bridge/src", "core/bridge/include"),
           ("app/desk_console/src", "app/desk_console/include"))
+# 单个源文件进探针的：common/at 里只读现场诊断控制台自成一体，不带完整 AT 引擎。
+FILES = (("common/at/src/at_diag.c", "common/at/include"),)
 # 板级包提供的函数（xiaotai/board_ops.h）：每块板各自定义，不属于移植层。
 BOARD_HOOKS = {"xiaotai_board_selected"}
 CFLAGS = ["-mcpu=cortex-m33", "-mthumb", "-mfpu=fpv5-sp-d16", "-mfloat-abi=hard", "-std=gnu11", "-Os",
@@ -57,6 +59,8 @@ PROBE_HOOKS = {"xiaotai_probe_log"}
 PORT_WHITELIST = {
     # 时间与系统
     "xiaotai_time_us", "xiaotai_restart",
+    # common/at 的只读现场诊断控制台：固件版本、芯片与 ELF 摘要，内存分配失败次数
+    "xiaotai_firmware", "xiaotai_mem_failure",
     # app/desk_console 的 wait 命令
     "xiaotai_delay_ms",
     # 任务
@@ -201,9 +205,11 @@ def main(argv: list[str]) -> int:
 
     sources = [path for module in MODULES for path in sorted((ROOT / "common" / module / "src").glob("*.c"))]
     sources += [path for source, _ in LAYERS for path in sorted((ROOT / source).glob("*.c"))]
+    sources += [ROOT / source for source, _ in FILES]
     includes = [ROOT / "port" / "include", ROOT / "common" / "framework" / "internal"]
     includes += [ROOT / "common" / module / "include" for module in MODULES]
     includes += [ROOT / include for _, include in LAYERS]
+    includes += [ROOT / include for _, include in FILES]
     problems: list[str] = []
     with tempfile.TemporaryDirectory(prefix="xiaotai-m33-") as tmp:
         work = Path(tmp)

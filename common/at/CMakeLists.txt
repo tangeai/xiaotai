@@ -9,9 +9,10 @@
 # engine's guarded commands). One portable source list is shared by both
 # branches; there is no platform directory. The implementation joins package by
 # package: text helpers, reply framing, verbs, console, and diagnostic
-# built-ins. The handlers of each guarded command go into a source of
-# their own, added to the list only when its option is on
-# (XIAOTAI_AT_RESTART_COMMAND, XIAOTAI_AT_RESTART_FORCE,
+# built-ins. The read-only field diagnostics console (src/at_diag.c,
+# xiaotai/at_diag.h) stands alone and needs none of the rest. The handlers of
+# each guarded command go into a source of their own, added to the list only
+# when its option is on (XIAOTAI_AT_RESTART_COMMAND, XIAOTAI_AT_RESTART_FORCE,
 # XIAOTAI_AT_SETTING_WRITE, XIAOTAI_AT_INTENT_COMMAND; the host build takes the
 # header defaults, on), and are named with the prefix engine.json gives as
 # "symbol", so a build with an option off is checked after linking to contain
@@ -19,7 +20,7 @@
 # ("commands").
 set(sources src/at_text.c src/at_reply.c src/at_verbs.c src/at_console.c src/at_plain.c
             src/at_stream.c src/at_notify.c src/at_platform_source.c
-            src/at_local.c src/at_log.c src/at_framework.c)
+            src/at_local.c src/at_log.c src/at_framework.c src/at_diag.c)
 set(guards src/at_guarded_restart.c src/at_guarded_force.c src/at_guarded_set.c src/at_guarded_intent.c)
 if(ESP_PLATFORM)
     if(CONFIG_XIAOTAI_AT_RESTART_COMMAND)

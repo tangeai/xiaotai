@@ -5,7 +5,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "xiaotai/ai_chat.h"
+#include "xiaotai/at_diag.h"
 #include "xiaotai/bridge.h"
+#include "xiaotai/call.h"
 #include "xiaotai/contacts.h"
 #include "xiaotai/desk.h"
 #include "xiaotai/desk_status.h"
@@ -23,6 +26,11 @@ static char s_heard[1024];
 /* The bridge's counters when the signalling script began ("bridge" prints
  * what changed since; zero before it ran). */
 static xiaotai_bridge_stats_t s_bridge_base;
+/* The read-only diagnostics (xiaotai_desk_console_diag): the masks it shows
+ * and the contacts book's counts, taken when the book was loaded. */
+static bool s_diag;
+static uint32_t s_diag_needs, s_diag_present;
+static size_t s_contacts[XIAOTAI_CONTACT_SOURCES + 1U]; /* device, WeChat, all */
 
 /* Real protocol frames (xiaotai/protocol.h), as the AI service and the call
  * signalling send them. */
@@ -155,7 +163,109 @@ xiaotai_err_t xiaotai_desk_console_contacts(void)
     static xiaotai_json_token_t tokens[48];
     xiaotai_err_t err = xiaotai_contacts_init(&book, storage, sizeof storage / sizeof storage[0]);
     if (err == XIAOTAI_OK) err = xiaotai_contacts_load(&book, list, sizeof list - 1U, tokens, 48);
-    return err == XIAOTAI_OK ? xiaotai_desk_contacts(&book) : err;
+    if (err != XIAOTAI_OK) return err;
+    s_contacts[XIAOTAI_CONTACT_DEVICE] = xiaotai_contacts_count(&book, XIAOTAI_CONTACT_DEVICE);
+    s_contacts[XIAOTAI_CONTACT_WECHAT] = xiaotai_contacts_count(&book, XIAOTAI_CONTACT_WECHAT);
+    s_contacts[XIAOTAI_CONTACT_SOURCES] = xiaotai_contacts_count(&book, XIAOTAI_CONTACT_ANY);
+    return xiaotai_desk_contacts(&book);
+}
+
+/* ------------------------------------------------- read-only diagnostics */
+
+static const char *activity(const xiaotai_desk_status_t *status)
+{
+    if (status->call != XIAOTAI_CALL_IDLE) return "call";
+    if (status->ai == XIAOTAI_AI_CHAT_LISTENING || status->ai == XIAOTAI_AI_CHAT_THINKING ||
+        status->ai == XIAOTAI_AI_CHAT_SPEAKING)
+        return "ai";
+    return "none";
+}
+
+/* AT+STATUS: the link, which activity holds the audio, the call's and the AI
+ * chat's state and generation (the call: its ordinal, the ended ones plus the
+ * current one; the AI: the sentences it said), the contacts. Counts, states
+ * and names of states only. */
+static void diag_status(xiaotai_at_diag_out_t *out, void *ctx)
+{
+    (void)ctx;
+    xiaotai_desk_status_t status;
+    xiaotai_desk_status_get(&status);
+    xiaotai_at_diag_printf(out, "+STATUS: net=%s net_gen=%ld ups=%lu downs=%lu activity=%s revision=%lu",
+                           !status.network_known ? "unknown" : status.network_up ? "up" : "down",
+                           (long)status.network_generation, (unsigned long)status.network_ups,
+                           (unsigned long)status.network_downs, activity(&status), (unsigned long)status.revision);
+    xiaotai_at_diag_printf(out, "+STATUS-CALL: state=%s gen=%lu",
+                           xiaotai_call_state_name((xiaotai_call_state_t)status.call),
+                           (unsigned long)(status.calls_ended + (status.call != XIAOTAI_CALL_IDLE ? 1U : 0U)));
+    xiaotai_at_diag_printf(out, "+STATUS-AI: state=%s gen=%lu paused_by_call=%d",
+                           xiaotai_ai_chat_state_name((xiaotai_ai_chat_state_t)status.ai),
+                           (unsigned long)status.ai_sentences, status.ai_paused_by_call ? 1 : 0);
+    xiaotai_at_diag_printf(out, "+STATUS-CONTACTS: count=%lu device=%lu wechat=%lu",
+                           (unsigned long)s_contacts[XIAOTAI_CONTACT_SOURCES],
+                           (unsigned long)s_contacts[XIAOTAI_CONTACT_DEVICE],
+                           (unsigned long)s_contacts[XIAOTAI_CONTACT_WECHAT]);
+}
+
+/* The parts in a state, as "a,b" ("-" for none); returns how many. */
+static unsigned parts_in(const xiaotai_desk_status_t *status, xiaotai_desk_part_state_t state, char *out,
+                         size_t capacity)
+{
+    unsigned count = 0;
+    size_t used = 0;
+    out[0] = '\0';
+    for (unsigned i = 0; i < XIAOTAI_DESK_PARTS; ++i) {
+        if (status->parts[i] != state) continue;
+        const char *name = xiaotai_desk_part_name((xiaotai_desk_part_t)i);
+        const int n = snprintf(out + used, capacity - used, "%s%s", count ? "," : "", name ? name : "?");
+        if (n < 0 || (size_t)n >= capacity - used) break;
+        used += (size_t)n;
+        ++count;
+    }
+    if (!count) snprintf(out, capacity, "-");
+    return count;
+}
+
+/* AT+HAL: what the product needs, what the board has and what it lacks
+ * (XIAOTAI_NEED_* masks), and the parts the boot checks found ready or
+ * failed. */
+static void diag_hal(xiaotai_at_diag_out_t *out, void *ctx)
+{
+    (void)ctx;
+    xiaotai_at_diag_printf(out, "+HAL: needs=0x%08lx present=0x%08lx missing=0x%08lx", (unsigned long)s_diag_needs,
+                           (unsigned long)s_diag_present, (unsigned long)(s_diag_needs & ~s_diag_present));
+    xiaotai_desk_status_t status;
+    xiaotai_desk_status_get(&status);
+    char parts[64];
+    unsigned count = parts_in(&status, XIAOTAI_DESK_PART_READY, parts, sizeof parts);
+    xiaotai_at_diag_printf(out, "+HAL-READY: count=%u parts=%s", count, parts);
+    count = parts_in(&status, XIAOTAI_DESK_PART_FAILED, parts, sizeof parts);
+    xiaotai_at_diag_printf(out, "+HAL-FAILED: count=%u parts=%s", count, parts);
+}
+
+static void diag_write(void *ctx, const char *line, size_t length)
+{
+    (void)ctx;
+    (void)length;
+    write_line(line);
+    heard(line);
+}
+
+xiaotai_err_t xiaotai_desk_console_diag(const xiaotai_desk_console_diag_t *config)
+{
+    if (!config) return XIAOTAI_ERR_INVALID_ARG;
+    s_diag_needs = config->needs;
+    s_diag_present = config->present;
+    const xiaotai_at_diag_config_t diag = {.version = config->version,
+                                           .build = config->build,
+                                           .board = config->board,
+                                           .hw_rev = config->hw_rev,
+                                           .status = diag_status,
+                                           .hal = diag_hal,
+                                           .write = config->write ? config->write : diag_write,
+                                           .write_ctx = config->write ? config->write_ctx : NULL};
+    const xiaotai_err_t err = xiaotai_at_diag_configure(&diag);
+    s_diag = err == XIAOTAI_OK;
+    return err;
 }
 
 /* Writes status lines [first, last] as "  [状态] <line>". */
@@ -204,6 +314,12 @@ static void handled_so_far(void)
 bool xiaotai_desk_console_run(const char *line)
 {
     if (!line) return false;
+    if ((line[0] == 'A' || line[0] == 'a') && (line[1] == 'T' || line[1] == 't')) {
+        if (!s_diag) return false;
+        handled_so_far();
+        xiaotai_at_diag_line(line);
+        return true;
+    }
     uint16_t x = 0, y = 0;
     if (!strcmp(line, "status")) {
         handled_so_far();

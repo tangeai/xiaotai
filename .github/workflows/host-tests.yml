@@ -105,3 +105,10 @@ jobs:
         run: |
           python tools/run_win_sample.py
           git diff --exit-code
+
+      # The app-only flash planner on Windows, where the boards are flashed
+      # from: the board's own partition table must hold the write.
+      - name: Check the app-only flash planner
+        env:
+          PYTHONUTF8: "1"
+        run: python tools/tests/test_app_only_flash.py

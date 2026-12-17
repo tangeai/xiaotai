@@ -9,8 +9,9 @@
 板上 USB 口接 USB 转串口芯片（CH343），它的 DTR/RTS 接着芯片的 BOOT 和 EN，esptool 自己能进下载模式、烧完复位，不用按键。小钛只写唯一的应用槽 `factory`（0x10000）；下面的 `nvs`（0x9000，设置、Wi-Fi 和绑定）、引导程序和分区表烧录时都不动。开机后网络引擎只读 2.x 的 `wifi_cfg`，自己记的“连上过的网络”写在独立命名空间 `xiaotai_net`，2.x 的键不改。烧录命令由工具核对后给出：
 
 ```sh
+python3 -m esptool --chip esp32p4 -p <串口> --after no-reset read-flash 0x8000 0xc00 board_pt.bin
 python3 tools/firmware/app_only_flash.py <构建目录> --project firmware/esp-idf/esp32p4/waveshare-p4-xiaotai \
-    --port <串口> --protect-below 0x10000 --after hard-reset
+    --port <串口> --protect-below 0x10000 --after hard-reset --board-partition-table board_pt.bin
 # 打印：python -m esptool --chip esp32p4 -p <串口> --before default-reset --after hard-reset write-flash 0x10000 <构建目录>/waveshare_p4_xiaotai.bin
 ```
 
