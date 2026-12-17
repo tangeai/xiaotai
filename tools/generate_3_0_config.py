@@ -1,0 +1,329 @@
+#!/usr/bin/env python3
+"""小钛 3.0 清单驱动生成器：读一份 board.json 和一份 product.json，先按板卡登记规则和产品
+P1–P7 规则查兼容，再生成两份文件交给构建用：
+
+  xiaotai_product_config.h  纯 C11 头文件：产品、板、级别、需求位、首页、语音、响铃超时
+  xiaotai_3_0.cmake         CMake 片段：同样的值，加上要编进来的 3.0 组件列表和板目录
+
+生成结果只取决于两份清单和 port/include/xiaotai/needs.h，换行一律 LF、不写时间和本机路径，
+所以 Windows 和 Linux 上生成的字节相同。生成文件提交进仓库；--check 只比对不写，用来拦手改
+和清单改了忘记重新生成。
+
+  python tools/generate_3_0_config.py --board B --product P --out DIR [--check]
+  python tools/generate_3_0_config.py --all [--check]    # 仓库里登记的全部目标
+
+只用 Python 标准库，Windows PowerShell 和 Linux/WSL 都能直接跑。"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from firmware import board_registry, product_registry  # noqa: E402
+
+HEADER_NAME = "xiaotai_product_config.h"
+CMAKE_NAME = "xiaotai_3_0.cmake"
+NEEDS_HEADER = Path("port/include/xiaotai/needs.h")
+
+# 仓库里由生成器管的目标：(板清单, 产品清单, 生成目录)。
+TARGETS = (
+    ("boards/waveshare/p4-rev3-v3/board.json",
+     "products/waveshare-p4-basic/product.json",
+     "firmware/esp-idf/esp32p4/waveshare-p4-xiaotai/generated"),
+    ("firmware/win32/xiaotai-win32-sample/manifest/win32-virtual-v3/board.json",
+     "firmware/win32/xiaotai-win32-sample/manifest/win32-desk-basic/product.json",
+     "firmware/win32/xiaotai-win32-sample/generated"),
+)
+
+# 不进 boards/ 登记表的主机虚拟板：只在电脑上跑，不出固件包，2.x 构建与发布工具看不到它。
+HOST_TARGETS = {"win32", "linux"}
+HOST_REQUIRED = {"schema_version", "id", "vendor", "model", "platform", "target",
+                 "project_dir", "tier", "capabilities", "peripherals", "variants"}
+
+# 板上声明为 required 的外设 → 构建要求 hal 必须给出的需求位。
+PERIPHERAL_NEEDS = {
+    "microphone": ("AUDIO_IN",),
+    "speaker": ("AUDIO_OUT",),
+    "display": ("DISPLAY",),
+    "touch": ("TOUCH",),
+    "buttons": ("KEY",),
+    "camera": ("CAMERA",),
+}
+# 产品选择 → 需求位（产品要的必须是板子给得起的，P4 已经查过能力）。
+FEATURE_NEEDS = {"audio": ("AUDIO_IN", "AUDIO_OUT"), "camera": ("CAMERA",)}
+PROFILE_NEEDS = {"display": ("DISPLAY",), "touch": ("TOUCH",), "buttons": ("KEY",)}
+
+# 3.0 组件按固定顺序列出；满足条件的才编进来。条件读板子的 platform 和 capabilities。
+COMPONENTS = (
+    ("xiaotai_port", lambda b: True),
+    ("xiaotai_framework", lambda b: True),
+    ("xiaotai_hal", lambda b: b.device),
+    ("xiaotai_hal_drivers", lambda b: b.device and bool({"audio", "display", "touch", "buttons"} & b.caps)),
+    ("xiaotai_hal_hosted", lambda b: b.device and "wifi-hosted" in b.caps),
+    ("xiaotai_hal_camera", lambda b: b.device and b.camera),
+    ("xiaotai_eventlog", lambda b: b.device),
+    ("xiaotai_at", lambda b: b.device),
+    ("xiaotai_json", lambda b: True),
+    ("xiaotai_identity", lambda b: b.device),
+    ("xiaotai_discovery", lambda b: b.network),
+    ("xiaotai_net", lambda b: b.network),
+    ("xiaotai_desk", lambda b: True),
+    ("xiaotai_desk_console", lambda b: True),
+    ("xiaotai_status_panel", lambda b: b.device and "display" in b.caps),
+)
+
+
+class ConfigError(ValueError):
+    pass
+
+
+class BoardFacts:
+    def __init__(self, data: dict[str, Any]) -> None:
+        self.caps = set(data["capabilities"])
+        self.device = data["platform"] != "host"
+        self.camera = any(item.startswith("camera-") for item in self.caps)
+        self.network = any(item.startswith("wifi") or item.startswith("ethernet") for item in self.caps)
+
+
+def read_json(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise ConfigError(f"{path.name}: 读不到：{exc.strerror}") from None
+    except ValueError as exc:
+        raise ConfigError(f"{path.name}: 不是合法 JSON：{exc}") from None
+
+
+def relative(root: Path, path: Path) -> str:
+    try:
+        return path.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        raise ConfigError(f"{path.name} 必须在仓库里") from None
+
+
+def validate_host_board(root: Path, path: Path, data: dict[str, Any]) -> None:
+    missing = sorted(HOST_REQUIRED - data.keys())
+    unknown = sorted(data.keys() - HOST_REQUIRED - {"status"})
+    if missing or unknown:
+        raise ConfigError(f"主机虚拟板缺字段 {missing} 或有不认识的字段 {unknown}")
+    if data["schema_version"] != 2 or data["target"] not in HOST_TARGETS:
+        raise ConfigError("主机虚拟板要 schema_version 2，target 是 win32 或 linux")
+    if not isinstance(data["id"], str) or not board_registry.ID_PATTERN.fullmatch(data["id"]):
+        raise ConfigError("板 id 必须是小写连字符")
+    if not isinstance(data["capabilities"], list) or len(set(data["capabilities"])) != len(data["capabilities"]):
+        raise ConfigError("capabilities 必须是不重复的列表")
+    project = board_registry._resolve_inside(root, data["project_dir"], "project_dir")
+    if not project.is_dir():
+        raise ConfigError(f"project_dir 不存在：{data['project_dir']}")
+    variants = data["variants"]
+    if not isinstance(variants, list) or sum(1 for v in variants if isinstance(v, dict) and v.get("default") is True) != 1:
+        raise ConfigError("variants 里必须恰好一个 default")
+    try:
+        board_registry._validate_schema2_hardware(data, set(data["capabilities"]))
+    except board_registry.ManifestError as exc:
+        raise ConfigError(str(exc)) from None
+
+
+def validate(root: Path, board_path: Path, product_path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+    board = read_json(board_path)
+    product = read_json(product_path)
+    if not isinstance(board, dict) or not isinstance(product, dict):
+        raise ConfigError("清单根节点必须是对象")
+    if board.get("platform") == "host":
+        validate_host_board(root, board_path, board)
+    else:
+        if board.get("schema_version") != 2:
+            raise ConfigError("3.0 生成器只收 schema_version 2 的板清单")
+        try:
+            board_registry.validate_manifest(root, board_path, board,
+                                             board_registry.load_interaction_profiles(root),
+                                             board_registry.load_layout_profiles(root))
+        except board_registry.ManifestError as exc:
+            raise ConfigError(f"板清单不合格：{exc}") from None
+    errors = product_registry.validate_product(product, product_path.parent.name, {board["id"]: board},
+                                               product_registry.load_interaction_registry(root))
+    if errors:
+        raise ConfigError("产品与板不兼容：\n  " + "\n  ".join(errors))
+    return board, product
+
+
+def need_bits(root: Path) -> dict[str, int]:
+    text = (root / NEEDS_HEADER).read_text(encoding="utf-8")
+    bits = {name: 1 << int(shift) for name, shift in
+            re.findall(r"XIAOTAI_NEED_([A-Z_]+)\s*=\s*1u\s*<<\s*(\d+)", text)}
+    if not bits:
+        raise ConfigError(f"{NEEDS_HEADER.as_posix()} 里找不到需求位")
+    return bits
+
+
+def product_needs(root: Path, board: dict[str, Any], product: dict[str, Any]) -> list[str]:
+    caps = set(board["capabilities"])
+    names: set[str] = set()
+    for name, device in board["peripherals"].items():
+        if device.get("presence") == "required":
+            names.update(PERIPHERAL_NEEDS.get(name, ()))
+    if BoardFacts(board).network:
+        names.add("NETWORK")
+    for feature in product["features"]:
+        for need in product_registry.FEATURE_CAPABILITIES[feature]:
+            names.update(FEATURE_NEEDS.get(need, ()))
+    registry = product_registry.load_interaction_registry(root) or {}
+    interaction = product["interaction"]
+    for table, key in (("profiles", "profile"), ("layouts", "layout")):
+        for cap in registry.get(table, {}).get(interaction[key], {}).get("required_capabilities", []):
+            names.update(PROFILE_NEEDS.get(cap, ()))
+    if interaction.get("voice_control", "display" not in caps):
+        names.add("AUDIO_IN")
+    bits = need_bits(root)
+    unknown = sorted(names - bits.keys())
+    if unknown:
+        raise ConfigError(f"needs.h 里没有这些需求位：{unknown}")
+    return sorted(names, key=lambda item: bits[item])
+
+
+def c_string(value: str) -> str:
+    if not all(32 <= ord(ch) < 127 and ch not in '"\\' for ch in value):
+        raise ConfigError(f"生成的字符串只收可打印 ASCII：{value!r}")
+    return f'"{value}"'
+
+
+def render(root: Path, board_path: Path, product_path: Path) -> dict[str, bytes]:
+    board, product = validate(root, board_path, product_path)
+    needs = product_needs(root, board, product)
+    bits = need_bits(root)
+    mask = sum(bits[name] for name in needs)
+    facts = BoardFacts(board)
+    components = [name for name, wanted in COMPONENTS if wanted(facts)]
+    interaction = product["interaction"]
+    voice = interaction.get("voice_control", "display" not in facts.caps)
+    timeout = product.get("arbitration", {}).get("ring_timeout_s", 0)
+    tier = product_registry.TIER_ORDER[product["tier"]]
+    board_rel = relative(root, board_path)
+    product_rel = relative(root, product_path)
+    source = f"{board_rel} + {product_rel}"
+    values = (
+        ("PRODUCT_ID", c_string(product["id"])),
+        ("BOARD_ID", c_string(board["id"])),
+        ("BOARD_VENDOR", c_string(board["vendor"])),
+        ("BOARD_MODEL", c_string(board["model"])),
+        ("BOARD_PLATFORM", c_string(board["platform"])),
+        ("BOARD_TARGET", c_string(board["target"])),
+        ("PRODUCT_TIER", f"{tier}"),
+        ("PRODUCT_TIER_NAME", c_string(product["tier"])),
+        ("BOARD_TIER_NAME", c_string(board["tier"])),
+        ("PRODUCT_HOME", c_string(product["home"])),
+        ("PRODUCT_FEATURES", c_string(",".join(product["features"]))),
+        ("PRODUCT_INTERACTION", c_string(interaction["profile"])),
+        ("PRODUCT_LAYOUT", c_string(interaction["layout"])),
+        ("PRODUCT_VOICE_CONTROL", "1" if voice else "0"),
+        ("PRODUCT_RING_TIMEOUT_S", f"{timeout}"),
+    )
+    guard = "XIAOTAI_PRODUCT_CONFIG_H"
+    header = [
+        "/* SPDX-License-Identifier: MIT */",
+        f"/* Generated by tools/generate_3_0_config.py from {source}.",
+        " * Do not edit: change the manifests and run the generator again;",
+        " * tools/generate_3_0_config.py --all --check catches hand edits. */",
+        f"#ifndef {guard}",
+        f"#define {guard}",
+        "",
+    ]
+    width = max(len(name) for name, _ in values) + len("XIAOTAI_") + 1
+    header += [f"#define {'XIAOTAI_' + name:<{width}}{value}" for name, value in values]
+    header += [
+        f"#define {'XIAOTAI_PRODUCT_NEEDS_MASK':<{width}}0x{mask:08X}u",
+        "/* The same bits by name from xiaotai/needs.h: */",
+        "#define XIAOTAI_PRODUCT_NEEDS ( \\",
+        *[f"    XIAOTAI_NEED_{name} | \\" for name in needs],
+        "    0u)",
+        "",
+        f"#endif /* {guard} */",
+        "",
+    ]
+    board_dir = Path(board_rel).parent.as_posix()
+    cmake = [
+        "# SPDX-License-Identifier: MIT",
+        f"# Generated by tools/generate_3_0_config.py from {source}.",
+        "# Do not edit: change the manifests and run the generator again.",
+        f'set(XIAOTAI_PRODUCT_ID "{product["id"]}")',
+        f'set(XIAOTAI_BOARD_ID "{board["id"]}")',
+        f'set(XIAOTAI_BOARD_DIR "{board_dir}")',
+        f'set(XIAOTAI_BOARD_PLATFORM "{board["platform"]}")',
+        f'set(XIAOTAI_BOARD_TARGET "{board["target"]}")',
+        f'set(XIAOTAI_PRODUCT_TIER "{product["tier"]}")',
+        f'set(XIAOTAI_PRODUCT_NEEDS_MASK "0x{mask:08X}")',
+        f'set(XIAOTAI_PRODUCT_NEEDS {" ".join(needs)})',
+        "set(XIAOTAI_COMPONENTS",
+        *[f"    {name}" for name in components],
+        ")",
+        "",
+    ]
+    return {HEADER_NAME: "\n".join(header).encode("utf-8"), CMAKE_NAME: "\n".join(cmake).encode("utf-8")}
+
+
+def run(root: Path, board: Path, product: Path, out: Path, check: bool) -> list[str]:
+    """生成或比对一个目标，返回不一致的说明（空表示一致或已写好）。"""
+    files = render(root, board, product)
+    drift = []
+    for name, content in files.items():
+        target = out / name
+        if check:
+            current = target.read_bytes() if target.is_file() else None
+            if current != content:
+                why = "缺文件" if current is None else "内容和清单生成的不一致（手改过或清单改了没重新生成）"
+                drift.append(f"{relative(root, target)}: {why}")
+        else:
+            out.mkdir(parents=True, exist_ok=True)
+            if not target.is_file() or target.read_bytes() != content:
+                target.write_bytes(content)
+    return drift
+
+
+def main(argv: list[str]) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            "中".encode(stream.encoding or "ascii")
+        except (LookupError, UnicodeEncodeError):
+            if hasattr(stream, "reconfigure"):
+                stream.reconfigure(encoding="utf-8", errors="replace")
+    parser = argparse.ArgumentParser(description="小钛 3.0 清单驱动生成器")
+    parser.add_argument("--board", type=Path)
+    parser.add_argument("--product", type=Path)
+    parser.add_argument("--out", type=Path)
+    parser.add_argument("--all", action="store_true", help="处理仓库里登记的全部目标")
+    parser.add_argument("--check", action="store_true", help="只比对已提交的生成文件，不写")
+    parser.add_argument("--root", type=Path, default=ROOT, help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+    root = args.root.resolve()
+    if args.all:
+        jobs = [(root / b, root / p, root / o) for b, p, o in TARGETS]
+    elif args.board and args.product and args.out:
+        jobs = [(args.board, args.product, args.out)]
+    else:
+        parser.error("要么给 --board --product --out，要么给 --all")
+    failed = 0
+    for board, product, out in jobs:
+        label = f"{board.parent.name} + {product.parent.name}"
+        try:
+            drift = run(root, board, product, out, args.check)
+        except ConfigError as exc:
+            print(f"FAIL {label}: {exc}")
+            failed += 1
+            continue
+        if drift:
+            print(f"FAIL {label}:\n  " + "\n  ".join(drift))
+            failed += 1
+        else:
+            print(f"OK   {label}: {'生成文件与清单一致' if args.check else '已生成'}")
+    print(f"{'PASS' if not failed else 'FAIL'}：{len(jobs) - failed}/{len(jobs)} 个目标")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

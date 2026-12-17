@@ -40,7 +40,7 @@
 > - **1**：仓库现有 5 份清单的格式，交互与布局写在 `variants` 里，不能写 `tier` 和顶层 `peripherals`。
 > - **2**：必须写 `tier` 和顶层 `peripherals`；`variants` 只保留同型号不同装配的硬件差异，不能再写交互与布局。每个能力标签都要有对应外设（例如 `audio` 要有麦克风和扬声器），声明了的外设也要有对应能力；标 T3 必须有 `camera-h264`。
 >
-> 现有清单暂不升级：交互与布局要先有 `product.json` 承接，读取 `variants` 的构建与测试也要一起改，再逐份迁移。`product.json` 的校验已经实现（见下文“校验规则”），仓库里的 [`products/doorbell-lckfb-esp32s3/product.json`](../../products/doorbell-lckfb-esp32s3/product.json) 是参考样例；构建暂时还不读取 `product.json`。
+> 现有清单暂不升级：交互与布局要先有 `product.json` 承接，读取 `variants` 的构建与测试也要一起改，再逐份迁移。`product.json` 的校验已经实现（见下文“校验规则”），仓库里的 [`products/doorbell-lckfb-esp32s3/product.json`](../../products/doorbell-lckfb-esp32s3/product.json) 是参考样例。2.x 构建仍不读取 `product.json`；3.0 的构建由下文的 Builder 读两份清单生成配置。
 
 ### `boards/lckfb/esp32s3/board.json`（T2 彩屏板）
 
@@ -149,6 +149,34 @@
 
 - 板子是硬约束，产品只能在板子的能力范围内选。冲突时以 `board.json` 为准，打回 `product.json`。
 - Builder 只读这两份清单生成构建配置；任何一份校验不过，就不出包。
+
+## Builder：`tools/generate_3_0_config.py`
+
+3.0 的构建配置由这个脚本从一份 `board.json` 和一份 `product.json` 生成，不手写宏开关。只用 Python 标准库，Windows PowerShell 和 Linux/WSL 都能直接跑：
+
+```
+python tools/generate_3_0_config.py --board boards/waveshare/p4-rev3-v3/board.json \
+    --product products/waveshare-p4-basic/product.json \
+    --out firmware/esp-idf/esp32p4/waveshare-p4-xiaotai/generated
+python tools/generate_3_0_config.py --all --check   # 仓库里登记的全部目标，只比对不写
+```
+
+1. **先查兼容**：板清单走 `tools/firmware/board_registry.py` 的校验（含 B3 和能力与外设对应），产品走上文 P1～P7；产品引用的必须就是给的这块板。任何一条不过就报错退出，不写文件。
+2. **再生成两份文件**，提交进仓库：
+   - `xiaotai_product_config.h`：纯 C11 头文件，写产品 ID、板 ID、厂商与型号、平台与目标芯片、级别、首页、功能、交互与布局、语音控制、响铃超时，以及需求位（`XIAOTAI_PRODUCT_NEEDS` 按 `xiaotai/needs.h` 的名字写，`XIAOTAI_PRODUCT_NEEDS_MASK` 写数值，固件用静态断言核对两者一致）。
+   - `xiaotai_3_0.cmake`：同样的 ID、级别和需求位，加上板目录和要编进来的 3.0 组件列表 `XIAOTAI_COMPONENTS`。
+3. **需求位怎么来**：板子标 `required` 的外设（麦克风、扬声器、屏、触摸、按键、摄像头）加上网络能力，再并上产品功能、交互配置档、布局档和语音控制要的位。`optional` 的外设不进需求位。
+4. **组件怎么选**：按固定顺序，`port`、`framework`、`json`、`desk`、`desk_console` 总是要；设备平台再加 `hal`、`eventlog`、`at`、`identity`，有音频、屏、触摸或按键加 `hal_drivers`，有 `wifi-hosted` 加 `hal_hosted`，有摄像头能力加 `hal_camera`，有网络加 `net` 和 `discovery`，有屏加 `status_panel`。
+5. **防漂移**：生成结果只取决于两份清单和 `xiaotai/needs.h`，只用 LF、不写时间和本机路径，Windows 和 Linux 生成的字节相同（`.gitattributes` 把生成文件钉成 LF）。`--check` 只比对不写：手改过生成文件、清单改了忘记重新生成、缺文件，都报不一致并以 1 退出。`tools/check.sh` 和 CI 的 `port-common-3-0`（Linux）、`win-sample-3-0`（Windows）都跑 `--all --check` 和单元测试 `tools/tests/test_generate_3_0_config.py`。
+
+现在登记的目标有两个：
+
+| 目标 | 板清单 | 产品清单 | 生成目录 | 怎么用 |
+|---|---|---|---|---|
+| 微雪 P4 基础版 | `boards/waveshare/p4-rev3-v3/board.json` | `products/waveshare-p4-basic/product.json` | 固件工程的 `generated/` | 工程 `CMakeLists.txt` 读组件列表和板目录，`main.c` 用需求位做开机核对并打印清单行 |
+| Windows 样例 | `firmware/win32/xiaotai-win32-sample/manifest/win32-virtual-v3/board.json` | 同目录 `win32-desk-basic/product.json` | 样例的 `generated/` | `python tools/run_win_sample.py` 一条命令先生成、再编译、再核对（含清单行） |
+
+Windows 样例用的是主机虚拟板：`platform` 写 `host`、`target` 写 `win32` 或 `linux`，只在电脑上跑、不出固件包，所以不放进 `boards/` 登记表，2.x 的构建和发布工具看不到它；外设与能力的对应仍按 schema 2 的规则查。
 
 ## 字段变更规则
 

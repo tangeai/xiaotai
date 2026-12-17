@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Windows 原生最小样例：用 zig cc 把 3.0 的 port/host + port/win32 + common/framework、
-core/desk、app/desk_console 和 firmware/win32/xiaotai-win32-sample 编成一个 exe，再按固定
-脚本核对输出：前 10 步和板子开机跑的 app/desk_console 自测相同，后 3 步核对实时状态。
+"""Windows 原生最小样例：先用 tools/generate_3_0_config.py 从样例的虚拟板和产品清单
+（firmware/win32/xiaotai-win32-sample/manifest/）生成配置头，再用 zig cc 把 3.0 的
+port/host + port/win32 + common/framework、core/desk、app/desk_console 和样例编成一个 exe，
+按固定脚本核对输出：开头核对清单生成的产品、板和需求位，前 10 步和板子开机跑的
+app/desk_console 自测相同，后 3 步核对实时状态。
 
 先装一次编译器：python -m pip install ziglang
 自动核对：python tools/run_win_sample.py
@@ -10,11 +12,15 @@ core/desk、app/desk_console 和 firmware/win32/xiaotai-win32-sample 编成一�
 from __future__ import annotations
 
 import argparse
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import generate_3_0_config as manifest  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 PORT = ROOT / "port"
@@ -27,7 +33,8 @@ PORT_HOST = ["os", "mem", "sys", "diag", "kv_memory", "clock", "digest", "scratc
 PORT_COMMON = ["clock_gate", "clock_ntp", "kv_worker", "log_gate", "log_store"]
 INCLUDES = [PORT / "include", PORT / "host" / "include", PORT / "common", PORT / "win32" / "include",
             ROOT / "common" / "json" / "include", FRAMEWORK / "include", FRAMEWORK / "internal",
-            DESK / "include", CONSOLE / "include"]
+            DESK / "include", CONSOLE / "include", SAMPLE / "generated"]
+MANIFEST = SAMPLE / "manifest"
 
 # (命令, 这一步的输出里必须出现的话)
 STEPS = [
@@ -68,21 +75,35 @@ def build(exe: Path) -> str | None:
     return None
 
 
-def check(exe: Path) -> int:
+def generate() -> tuple[str | None, str]:
+    """从清单生成配置头；返回（问题，开机时应打印的清单行）。"""
+    board = MANIFEST / "win32-virtual-v3" / "board.json"
+    product = MANIFEST / "win32-desk-basic" / "product.json"
+    try:
+        manifest.run(ROOT, board, product, SAMPLE / "generated", check=False)
+    except manifest.ConfigError as exc:
+        return f"清单不合格：{exc}", ""
+    header = (SAMPLE / "generated" / manifest.HEADER_NAME).read_text(encoding="utf-8")
+    mask = int(re.search(r"XIAOTAI_PRODUCT_NEEDS_MASK\s+0x([0-9A-F]+)u", header).group(1), 16)
+    return None, f"manifest: product win32-desk-basic on board win32-virtual-v3, tier T1, needs 0x{mask:08X}"
+
+
+def check(exe: Path, expected_manifest: str) -> int:
     script = "\n".join([command for command, _ in STEPS] + ["quit", ""])
     run = subprocess.run([str(exe)], input=script.encode("utf-8"), capture_output=True, timeout=60)
     output = run.stdout.decode("utf-8", errors="replace")
     blocks = output.split("> ")[1:]
     print(output)
-    passed = 0
+    passed = int(expected_manifest in output.split("> ")[0])
+    print(f"  第  0 步 清单   期望「{expected_manifest}」：{'通过' if passed else '不符'}")
     for index, (command, expected) in enumerate(STEPS, 1):
         got = blocks[index - 1] if index <= len(blocks) else ""
         ok = got.startswith(command) and expected in got
         passed += ok
         print(f"  第 {index:2d} 步 {command:<6} 期望「{expected}」：{'通过' if ok else '不符'}")
     complete = run.returncode == 0 and len(blocks) == len(STEPS) + 1 and "已退出" in output
-    ok = complete and passed == len(STEPS)
-    print(f"{'PASS' if ok else 'FAIL'}：{passed}/{len(STEPS)} 步符合预期，退出码 {run.returncode}")
+    ok = complete and passed == len(STEPS) + 1
+    print(f"{'PASS' if ok else 'FAIL'}：{passed}/{len(STEPS) + 1} 步符合预期，退出码 {run.returncode}")
     return 0 if ok else 1
 
 
@@ -107,6 +128,10 @@ def main(argv: list[str]) -> int:
     if subprocess.run([sys.executable, "-m", "ziglang", "version"], capture_output=True).returncode != 0:
         print("缺编译器：先运行 python -m pip install ziglang")
         return 2
+    problem, expected_manifest = generate()
+    if problem:
+        print(f"FAIL：{problem}")
+        return 1
     with tempfile.TemporaryDirectory(prefix="xiaotai-win32-") as tmp:
         exe = Path(tmp) / "xiaotai-win32-sample.exe"
         problem = build(exe)
@@ -118,7 +143,7 @@ def main(argv: list[str]) -> int:
             shutil.copy2(exe, args.keep / exe.name)
         if args.play:
             return subprocess.run([str(exe)]).returncode
-        return check(exe)
+        return check(exe, expected_manifest)
 
 
 if __name__ == "__main__":

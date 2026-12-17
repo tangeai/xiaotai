@@ -234,6 +234,9 @@ python3 "$repo_dir/tools/build.py" --validate
 # 3.0 layer boundaries: layout, include direction, manifests, skills and public docs.
 python3 "$repo_dir/tools/check_3_0_boundaries.py"
 python3 "$repo_dir/tools/tests/test_check_3_0_boundaries.py"
+# 3.0 manifest-driven config: committed generated files match board + product manifests.
+python3 "$repo_dir/tools/generate_3_0_config.py" --all --check
+python3 "$repo_dir/tools/tests/test_generate_3_0_config.py"
 # TiRTC: official release-site packages only, SHA-256 per package, no library in the tree.
 python3 "$repo_dir/tools/tirtc_sources.py" check
 python3 "$repo_dir/tools/tests/test_tirtc_sources.py"
