@@ -218,6 +218,16 @@ dependencies:
       registry_url: https://components.espressif.com/
       type: service
     version: 1.6.5
+  espressif/mqtt:
+    component_hash: fb18bc3b65aa8c94693a9811ffc322cca8a65d92d5ec84983d3e385080e3969c
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.3'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.1.0
   espressif/usb:
     component_hash: 5bcbf1bde509faef0750bbae5595b38e91cbbbd9aa0e3d308be64f9279b78aa0
     dependencies:
@@ -283,6 +293,7 @@ direct_dependencies:
 - espressif/esp_lcd_st7796
 - espressif/esp_video
 - espressif/esp_wifi_remote
-manifest_hash: ea99f96e5a3f6a83744081d7eb243ea11679c5219ff26c6456583c80b66e7e3d
+- espressif/mqtt
+manifest_hash: 9f7e8c29c885189c29b04bb4ad456ffb37a1e096b26bed8be3d28ffb64a3730d
 target: esp32p4
 version: 3.0.0

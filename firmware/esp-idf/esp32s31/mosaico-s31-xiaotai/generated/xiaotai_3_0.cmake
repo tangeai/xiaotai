@@ -20,6 +20,7 @@ set(XIAOTAI_COMPONENTS
     xiaotai_identity
     xiaotai_discovery
     xiaotai_net
+    xiaotai_signaling
     xiaotai_desk
     xiaotai_desk_console
     xiaotai_status_panel
