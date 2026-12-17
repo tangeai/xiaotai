@@ -25,6 +25,7 @@ set(XIAOTAI_HOST_COMPONENT_DIRS
     xiaotai_at=common/at
     xiaotai_hal=hal
     xiaotai_net=net
+    xiaotai_discovery=net/discovery
     xiaotai_identity=core/identity
     xiaotai_desk=core/desk
     xiaotai_desk_console=app/desk_console

@@ -17,6 +17,7 @@
 ## 现状
 
 - 已迁入：2.x ESP-IDF SDK 的网络引擎（链路状态机与重试、凭据与历史、配网页与强制门户、维护闸门、诊断），`src/` 跨平台，`esp-idf/` 是 ESP-IDF 实现，`host/` 是主机实现。依赖只向下：`hal`、`common`（framework、eventlog、at）、`port`。
+- 服务发现（`discovery/`，组件 `xiaotai_discovery`，`xiaotai/discovery.h`）：从 2.x 平台引擎迁入的地址准入（部署固件 HTTP 客户端严格解析器的语法加项目策略，http(s) 写回 http://）、发现地址（内置地址或覆写的根地址加 `/services`，覆写地址不合格时直接拒绝、不回退）、发现文档（`<名字>-srv` 成员，必需服务缺失或地址被拒就报错），以及经端口 HTTP 客户端的一次 GET。纯 C11，只用端口和 `common/json`。主机测试 `endpoint_url`（2.x 用例逐条保留）、`discovery`（正常解析、坏 JSON、缺字段、超时、错误状态码、重定向、超长响应、默认与覆写地址）。
 - 主机测试：`tests/` 是跨平台单元的测试；`esp-idf/tests/` 用 `*_idf/` 下的桩头文件在主机上编译 ESP-IDF 实现（Wi-Fi 驱动、配网服务、路径追踪）。产品胶水测试依赖 2.x 的产品选择脚本，留在 2.x，等产品选择迁入 3.0 再搬。
 - 维护闸门：`net_gate` 原先偶发失败。原因：`xiaotai_net_maintenance_end()` 释放租约后，工作任务要写一次历史，写的时候 `config_ops` 非零，这时 `xiaotai_net_maintenance_begin()` 按 `xiaotai/net.h` 的约定立即返回 `INVALID_STATE`、不等待；测试在释放后马上再申请，和这次写入抢时间。产品行为符合约定，错在测试的假设。修法：测试释放后先等工作任务空闲（`xiaotai_net_host_sync`）再申请；新增 `net_gate_flush_window` 把写入卡在中间，确定性地验证“写入期间拒绝、写完能拿到新票据、旧票据释放无效”，循环 50 轮。
 - 只读导入：`xiaotai_net_config_t.import_space` 指一个命名空间，引擎在自己没存网络时按记录格式只读其中的凭据，从不写、擦或提交它；自己要写的一律进 `space`。微雪 P4 基础版用它读 2.x 的 `wifi_cfg`，自己只写 `xiaotai_net`。主机测试 `net_store_import`。
