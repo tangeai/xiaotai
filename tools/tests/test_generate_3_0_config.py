@@ -1,0 +1,190 @@
+"""tools/generate_3_0_config.py：仓库里登记的目标生成结果与提交一致，生成结果不随系统变；
+能力不够、越级、T1 带 Lua、板不对、清单坏、手改生成文件这些反例都被拦下。"""
+
+import contextlib
+import copy
+import io
+import json
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import generate_3_0_config as gen  # noqa: E402
+
+REPO = Path(__file__).resolve().parents[2]
+P4_BOARD = REPO / "boards/waveshare/p4-rev3-v3/board.json"
+P4_PRODUCT = REPO / "products/waveshare-p4-basic/product.json"
+
+HOST_BOARD = {
+    "schema_version": 2, "id": "test-host-v3", "vendor": "Test", "model": "Host desk",
+    "platform": "host", "target": "linux", "project_dir": "sample", "tier": "T1",
+    "capabilities": ["audio", "buttons", "display", "touch"],
+    "peripherals": {
+        "display": {"presence": "required", "kind": "color-lcd", "width": 320, "height": 480},
+        "touch": {"presence": "required"},
+        "microphone": {"presence": "required"},
+        "speaker": {"presence": "required"},
+        "buttons": {"presence": "optional", "count": 1},
+    },
+    "variants": [{"name": "default", "default": True}],
+}
+HOST_PRODUCT = {
+    "schema_version": 1, "id": "test-desk", "board": "test-host-v3", "tier": "T1",
+    "applications": ["companion"], "home": "companion", "features": ["ai_talk"],
+    "interaction": {"profile": "touch-full", "layout": "compact", "voice_control": True},
+    "arbitration": {"policy": "phone", "ring_timeout_s": 20}, "plugins": [],
+}
+
+
+def quiet_main(argv):
+    with contextlib.redirect_stdout(io.StringIO()) as out:
+        code = gen.main(argv)
+    return code, out.getvalue()
+
+
+class RepositoryTargets(unittest.TestCase):
+    def test_committed_outputs_match_manifests(self):
+        code, out = quiet_main(["--all", "--check"])
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"PASS：{len(gen.TARGETS)}/{len(gen.TARGETS)}", out)
+
+    def test_p4_needs_and_components(self):
+        files = gen.render(REPO, P4_BOARD, P4_PRODUCT)
+        header = files[gen.HEADER_NAME].decode("utf-8")
+        cmake = files[gen.CMAKE_NAME].decode("utf-8")
+        # AUDIO_IN AUDIO_OUT DISPLAY TOUCH KEY CAMERA NETWORK, as the P4 basic build always required.
+        self.assertIn("XIAOTAI_PRODUCT_NEEDS_MASK     0x0000033Du", header)
+        self.assertIn('#define XIAOTAI_PRODUCT_TIER_NAME      "T3"', header)
+        self.assertIn('set(XIAOTAI_BOARD_DIR "boards/waveshare/p4-rev3-v3")', cmake)
+        for name in ("xiaotai_hal_hosted", "xiaotai_hal_camera", "xiaotai_discovery", "xiaotai_status_panel"):
+            self.assertIn(f"    {name}\n", cmake)
+
+    def test_output_is_the_same_on_every_system(self):
+        """Windows 和 Linux 字节相同：只用 LF，不写本机路径，路径写法不影响结果。"""
+        first = gen.render(REPO, P4_BOARD, P4_PRODUCT)
+        odd = REPO / "boards" / ".." / "boards" / "waveshare" / "p4-rev3-v3" / "board.json"
+        self.assertEqual(first, gen.render(REPO, odd, P4_PRODUCT))
+        for content in first.values():
+            self.assertNotIn(b"\r", content)
+            self.assertNotIn(str(REPO).encode("utf-8"), content)
+            self.assertNotIn(REPO.as_posix().encode("utf-8"), content)
+            self.assertNotIn(b"\\\\", content)
+            content.decode("ascii")
+
+
+class Negatives(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="xiaotai-gen-")
+        self.root = Path(self.tmp.name).resolve()
+        for relative in ("product/interaction/profiles.json", "port/include/xiaotai/needs.h"):
+            target = self.root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(REPO / relative, target)
+        (self.root / "sample").mkdir()
+        self.board = self.root / "manifest/test-host-v3/board.json"
+        self.product = self.root / "manifest/test-desk/product.json"
+        self.out = self.root / "sample/generated"
+        self.write(HOST_BOARD, HOST_PRODUCT)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write(self, board, product):
+        for path, data in ((self.board, board), (self.product, product)):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(data), encoding="utf-8")
+
+    def rejected(self, board=None, product=None):
+        self.write(board or HOST_BOARD, product or HOST_PRODUCT)
+        with self.assertRaises(gen.ConfigError) as caught:
+            gen.run(self.root, self.board, self.product, self.out, check=False)
+        self.assertFalse(self.out.exists(), "被拦下时不能留下生成文件")
+        return str(caught.exception)
+
+    def changed(self, base, **fields):
+        data = copy.deepcopy(base)
+        data.update(fields)
+        return data
+
+    def test_positive_generate_then_check(self):
+        self.assertEqual(gen.run(self.root, self.board, self.product, self.out, check=False), [])
+        self.assertEqual(gen.run(self.root, self.board, self.product, self.out, check=True), [])
+        header = (self.out / gen.HEADER_NAME).read_text(encoding="utf-8")
+        # 按键是 optional：不进需求位；产品要的音频、屏、触摸都在。
+        self.assertIn("XIAOTAI_PRODUCT_NEEDS_MASK     0x0000001Du", header)
+        self.assertIn("XIAOTAI_PRODUCT_RING_TIMEOUT_S 20", header)
+        cmake = (self.out / gen.CMAKE_NAME).read_text(encoding="utf-8")
+        self.assertNotIn("xiaotai_hal\n", cmake)
+
+    def test_capability_mismatch_is_blocked(self):
+        message = self.rejected(product=self.changed(HOST_PRODUCT, features=["ai_talk", "live_view"]))
+        self.assertIn("P4 功能 live_view 需要板子具备：camera", message)
+
+    def test_tier_above_board_is_blocked(self):
+        message = self.rejected(product=self.changed(HOST_PRODUCT, tier="T2"))
+        self.assertIn("P3", message)
+
+    def test_t1_with_lua_is_blocked(self):
+        message = self.rejected(product=self.changed(HOST_PRODUCT, plugins=["lua"]))
+        self.assertIn("P6 插件 lua", message)
+
+    def test_product_for_another_board_is_blocked(self):
+        message = self.rejected(product=self.changed(HOST_PRODUCT, board="other-board"))
+        self.assertIn("P1 引用的板 other-board 不存在", message)
+
+    def test_capability_without_peripheral_is_blocked(self):
+        board = copy.deepcopy(HOST_BOARD)
+        del board["peripherals"]["touch"]
+        self.assertIn("capability touch requires peripherals: touch", self.rejected(board=board))
+
+    def test_unknown_host_target_is_blocked(self):
+        self.assertIn("target", self.rejected(board=self.changed(HOST_BOARD, target="macos")))
+
+    def test_voice_control_without_audio_is_blocked(self):
+        board = self.changed(HOST_BOARD, capabilities=["buttons", "display", "touch"])
+        for name in ("microphone", "speaker"):
+            del board["peripherals"][name]
+        product = self.changed(HOST_PRODUCT, features=[])
+        self.assertIn("P5 启用 voice_control 需要板子具备 audio", self.rejected(board=board, product=product))
+
+    def test_bad_json_is_blocked(self):
+        self.write(HOST_BOARD, HOST_PRODUCT)
+        self.product.write_text("{\"id\": ", encoding="utf-8")
+        with self.assertRaises(gen.ConfigError) as caught:
+            gen.run(self.root, self.board, self.product, self.out, check=False)
+        self.assertIn("不是合法 JSON", str(caught.exception))
+
+    def test_check_catches_hand_edit_and_missing_file(self):
+        gen.run(self.root, self.board, self.product, self.out, check=False)
+        header = self.out / gen.HEADER_NAME
+        header.write_bytes(header.read_bytes().replace(b"0x0000001Du", b"0x0000003Du"))
+        (self.out / gen.CMAKE_NAME).unlink()
+        drift = gen.run(self.root, self.board, self.product, self.out, check=True)
+        self.assertEqual(len(drift), 2, drift)
+        self.assertIn("手改过", drift[0])
+        self.assertIn("缺文件", drift[1])
+        code, out = quiet_main(["--root", str(self.root), "--board", str(self.board),
+                                "--product", str(self.product), "--out", str(self.out), "--check"])
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL", out)
+
+    def test_check_catches_manifest_change_without_regenerate(self):
+        gen.run(self.root, self.board, self.product, self.out, check=False)
+        self.write(HOST_BOARD, self.changed(HOST_PRODUCT, arbitration={"policy": "phone", "ring_timeout_s": 45}))
+        drift = gen.run(self.root, self.board, self.product, self.out, check=True)
+        self.assertEqual([item.split(":")[0].rsplit("/", 1)[-1] for item in drift], [gen.HEADER_NAME])
+
+    def test_crlf_checkout_counts_as_drift(self):
+        """生成文件按字节比：被检出成 CRLF 也算不一致（.gitattributes 把它们钉成 LF）。"""
+        gen.run(self.root, self.board, self.product, self.out, check=False)
+        cmake = self.out / gen.CMAKE_NAME
+        cmake.write_bytes(cmake.read_bytes().replace(b"\n", b"\r\n"))
+        self.assertEqual(len(gen.run(self.root, self.board, self.product, self.out, check=True)), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

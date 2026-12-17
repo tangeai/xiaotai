@@ -2,10 +2,10 @@
 
 板：[`boards/waveshare/p4-rev3-v3`](../../../../boards/waveshare/p4-rev3-v3/README.md) · 产品：[`products/waveshare-p4-basic`](../../../../products/waveshare-p4-basic/product.json)
 
-3.0 各层作为 ESP-IDF 组件接入（[`../../xiaotai_components.cmake`](../../xiaotai_components.cmake) 按 `xiaotai_*` 名登记 `port/`、`common/framework`、`common/eventlog`、`common/at`、`hal/`、`hal/drivers`、`hal/drivers/hosted`、`hal/drivers/camera`、`net`、`net/discovery`、`core/identity`、`core/desk`、`app/desk_console`、`app/status_panel`），板包是 `boards/waveshare/p4-rev3-v3`。和 Windows 样例、ESP32-S31 工程用同一份 L1～L5 源码。开机依次做下面几件事，全部打到 UART0（板上 USB 转串口，115200）：
+3.0 各层作为 ESP-IDF 组件接入（[`../../xiaotai_components.cmake`](../../xiaotai_components.cmake) 按 `xiaotai_*` 名登记；这个工程编哪些组件、板包目录在哪，读 `generated/xiaotai_3_0.cmake`，由 `tools/generate_3_0_config.py` 从板清单和产品清单生成，不手写。登记的有 `port/`、`common/framework`、`common/eventlog`、`common/at`、`hal/`、`hal/drivers`、`hal/drivers/hosted`、`hal/drivers/camera`、`net`、`net/discovery`、`core/identity`、`core/desk`、`app/desk_console`、`app/status_panel`），板包是 `boards/waveshare/p4-rev3-v3`。和 Windows 样例、ESP32-S31 工程用同一份 L1～L5 源码。开机依次做下面几件事，全部打到 UART0（板上 USB 转串口，115200）：
 
 1. `xiaotai_hal_init()` 启动板表，打印板子身份和板级诊断；
-2. 用 `xiaotai_hal_require()` 对照产品需要的能力，打印缺什么（屏、触摸、音频、按键、摄像头和网络都已接入，现在报 `met, missing 0x0`）；
+2. 打印清单行（产品、板、级别、需求位，来自生成的 `generated/xiaotai_product_config.h`），再用 `xiaotai_hal_require()` 对照产品需要的能力，打印缺什么（屏、触摸、音频、按键、摄像头和网络都已接入，现在报 `met, missing 0x0`）；
 3. 打开屏，按条带刷一帧测试画面，打开背光，轮询一次触摸，打印每步结果；再打开麦克风，丢掉起始暂态后采 400 ms，按声道打印 RMS 和峰峰值，然后功放关着写 200 ms 静音，打印读写错误、溢出和欠载；再给摄像头上电、按 1280×960 YUV420 开流，3 s 内取 3 帧，逐帧打印尺寸、字节数和字节统计（最小、最大、均值、非零比例），然后关流下电；再打开主按键轮询 200 ms，没人按时应为 0 个事件；
 4. 启动框架：身份引擎（`core/identity`）、网络引擎（`net/`）和桌面样例是框架的三个模块。身份引擎只读 2.x 存的设备凭据，打印 `identity: valid, generation 1` 这样的状态，不打印设备号和密钥。跑桌面样例的 10 步自测（和 Windows 样例同一段脚本），打印 `xiaotai 3.0 basic self-test: n/10`；
 5. 网络检查：引擎在框架启动后自己经网络零件的 `prepare()` 建好到 ESP32-C6 的 SDIO 链路，读协处理器身份，然后联网，失败按自己的退避重试。它的事件经框架事件总线送到桌面样例，控制台打印“网络已连上”“网络已断开”。固件等引擎拿到 DHCP 地址，打印用时和协处理器身份；再经 `net/discovery` 和端口的 HTTP 客户端对发现地址发一次只读 GET（`main/Kconfig.projbuild` 的 `XIAOTAI_P4_DISCOVERY_URL`，默认是产品的官方发现地址，本地可改成别的环境，留空跳过），打印状态码、响应字节数、耗时和读到几个服务，不打印任何地址；最后让引擎断开（不打印网络名和地址）；

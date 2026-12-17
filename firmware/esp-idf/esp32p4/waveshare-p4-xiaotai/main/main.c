@@ -37,10 +37,12 @@
 #include "xiaotai/port/os.h"
 #include "xiaotai/net.h"
 #include "status_screen.h"
+#include "xiaotai_product_config.h"
 
-/* products/waveshare-p4-basic: ai_talk on a touch screen with voice, online. */
-#define PRODUCT_NEEDS (XIAOTAI_NEED_AUDIO_IN | XIAOTAI_NEED_AUDIO_OUT | XIAOTAI_NEED_DISPLAY | XIAOTAI_NEED_TOUCH | \
-                       XIAOTAI_NEED_KEY | XIAOTAI_NEED_CAMERA | XIAOTAI_NEED_NETWORK)
+/* What the product needs comes from generated/xiaotai_product_config.h, which
+ * tools/generate_3_0_config.py writes from the board and product manifests. */
+#define PRODUCT_NEEDS XIAOTAI_PRODUCT_NEEDS
+_Static_assert(PRODUCT_NEEDS == XIAOTAI_PRODUCT_NEEDS_MASK, "generated needs disagree with xiaotai/needs.h");
 
 #define NET_POLL_MS 50U
 #define NET_UP_WAIT_MS 30000U
@@ -564,6 +566,8 @@ static unsigned screen_check(void)
 void app_main(void)
 {
     printf("xiaotai 3.0 basic: Waveshare ESP32-P4\n");
+    printf("manifest: product %s on board %s, tier %s, needs 0x%08X\n", XIAOTAI_PRODUCT_ID, XIAOTAI_BOARD_ID,
+           XIAOTAI_PRODUCT_TIER_NAME, (unsigned)XIAOTAI_PRODUCT_NEEDS_MASK);
     const xiaotai_err_t hal = xiaotai_hal_init();
     xiaotai_board_identity_t identity;
     xiaotai_hal_identity(&identity);

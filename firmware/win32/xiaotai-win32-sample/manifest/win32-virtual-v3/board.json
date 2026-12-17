@@ -1,0 +1,20 @@
+{
+  "schema_version": 2,
+  "id": "win32-virtual-v3",
+  "vendor": "XiaoTai",
+  "model": "Windows virtual desk",
+  "platform": "host",
+  "target": "win32",
+  "project_dir": "firmware/win32/xiaotai-win32-sample",
+  "tier": "T1",
+  "status": "bring-up",
+  "capabilities": ["audio", "buttons", "display", "touch"],
+  "peripherals": {
+    "display": {"presence": "required", "kind": "color-lcd", "width": 320, "height": 480},
+    "touch": {"presence": "required"},
+    "microphone": {"presence": "required"},
+    "speaker": {"presence": "required"},
+    "buttons": {"presence": "required", "count": 1}
+  },
+  "variants": [{"name": "default", "default": true}]
+}

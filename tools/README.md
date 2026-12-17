@@ -38,7 +38,8 @@ bash tools/check.sh
 | [check.sh](check.sh) | 运行仓库全量检查。提交前使用，也是主机 CI 入口。 |
 | [run_host_tests.sh](run_host_tests.sh) | 供 `check.sh` 调用，运行公共层和板级主机测试。 |
 | [run_3_0_host_tests.py](run_3_0_host_tests.py) | 3.0 的 `port/` 与 `common/` 主机测试（`tests/host/`，ASan/UBSan 一遍、栈测量一遍）；在 Windows 上自动转到 WSL 跑。 |
-| [run_win_sample.py](run_win_sample.py) | 3.0 Windows 原生最小样例：zig cc 编译并按 13 步脚本核对（前 10 步同板子开机自测，后 3 步核对实时状态），`--play` 手动试玩。 |
+| [generate_3_0_config.py](generate_3_0_config.py) | 3.0 清单驱动的 Builder：读 `board.json` 和 `product.json`，查兼容（板卡登记规则和 P1～P7），生成 C11 配置头和 CMake 组件列表；`--all --check` 比对已提交的生成文件。纯标准库，Windows 和 Linux 都能跑。 |
+| [run_win_sample.py](run_win_sample.py) | 3.0 Windows 原生最小样例：先从样例清单生成配置头，再 zig cc 编译并按脚本核对 14 步（开头核对清单生成的产品和需求位，接着 10 步同板子开机自测，后 3 步核对实时状态），`--play` 手动试玩。 |
 | [probe_m33.py](probe_m33.py) | Cortex-M33 硬浮点裸机编译 `common/`，审计全部外部符号（无 FreeRTOS/C++、移植函数与白名单一致），并给出对照 `platforms/beken/` 的缺口表。 |
 | [run_c_sanitizers.py](run_c_sanitizers.py) | 在 ASan 和 UBSan 下运行产品核心测试。 |
 | [product_coverage.py](product_coverage.py) | 用产品公开接口的测试衡量核心代码覆盖率。 |
