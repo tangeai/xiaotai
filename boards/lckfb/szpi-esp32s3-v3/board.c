@@ -1,19 +1,23 @@
 // SPDX-License-Identifier: MIT
 /* LCKFB ESP32-S3 board (立创·实战派) as a 3.0 board table
  * (xiaotai/board_ops.h): the 320 x 240 ST7789 LCD on SPI3 with its FT5x06
- * touch on I2C0, the BOOT key (GPIO0, active low) and the chip's own Wi-Fi,
- * driven by the network engine (net/). Facts: board.json; pins as on the 2.x
- * board.
+ * touch on I2C0, the ES7210 microphones and the ES8311 speaker on I2S0, the
+ * GC2145/GC0308 camera on the DVP port, the BOOT key (GPIO0, active low) and
+ * the chip's own Wi-Fi, driven by the network engine (net/). Facts:
+ * board.json; pins as on the 2.x board.
  *
  * The panel's chip select, the speaker amplifier and the camera supply sit on
  * a PCA9557 I/O expander (I2C0, 0x19): IO0 panel CS (low selects), IO1
  * amplifier (high on), IO2 camera supply (low on). The panel is the only
  * device on its SPI bus, so the board selects it once and keeps it selected;
- * the amplifier and the camera stay off. The audio codecs (ES7210 microphones,
- * ES8311 speaker) and the DVP camera are not in this table yet. */
+ * the audio part switches the amplifier and the camera part the camera supply
+ * through the board (expander_line). */
+#include <stdbool.h>
 #include <stdio.h>
 
 #include "xiaotai/board_ops.h"
+#include "xiaotai/drivers/audio_es8311.h"
+#include "xiaotai/drivers/camera_dvp.h"
 #include "xiaotai/drivers/button_gpio.h"
 #include "xiaotai/drivers/display_st7789.h"
 #include "xiaotai/drivers/i2c_bus.h"
@@ -26,11 +30,20 @@
  * (camera off). Directions: IO0..IO2 outputs, the rest inputs as at reset. */
 #define EXPANDER_LEVELS 0x04
 #define EXPANDER_DIRECTIONS 0xf8
+#define LINE_AMP 0x02U
+#define LINE_CAMERA_OFF 0x04U
 
 static xiaotai_i2c_bus_t *s_i2c;
 static const xiaotai_display_t *s_display;
 static const xiaotai_network_t *s_network;
 static const xiaotai_input_t *s_key;
+static const xiaotai_audio_input_t *s_mic;
+static const xiaotai_audio_output_t *s_speaker;
+static const xiaotai_camera_t *s_camera;
+/* What the expander's output register holds. The amplifier (audio task) and
+ * the camera supply (camera worker) change their own line; each change is one
+ * register write of the whole byte. */
+static volatile uint8_t s_levels = EXPANDER_LEVELS;
 
 static xiaotai_err_t expander(void)
 {
@@ -40,6 +53,27 @@ static xiaotai_err_t expander(void)
     xiaotai_err_t err = xiaotai_i2c_bus_write(s_i2c, EXPANDER_ADDRESS, levels, sizeof(levels));
     if (err == XIAOTAI_OK) err = xiaotai_i2c_bus_write(s_i2c, EXPANDER_ADDRESS, directions, sizeof(directions));
     return err;
+}
+
+static xiaotai_err_t expander_line(uint8_t line, bool high)
+{
+    const uint8_t levels = high ? (uint8_t)(s_levels | line) : (uint8_t)(s_levels & ~line);
+    const uint8_t write[] = {EXPANDER_OUTPUT, levels};
+    const xiaotai_err_t err = xiaotai_i2c_bus_write(s_i2c, EXPANDER_ADDRESS, write, sizeof(write));
+    if (err == XIAOTAI_OK) s_levels = levels;
+    return err;
+}
+
+static xiaotai_err_t amplifier(void *ctx, bool on)
+{
+    (void)ctx;
+    return expander_line(LINE_AMP, on);
+}
+
+static xiaotai_err_t camera_supply(void *ctx, bool on)
+{
+    (void)ctx;
+    return expander_line(LINE_CAMERA_OFF, !on);
 }
 
 static xiaotai_err_t init(void *ctx)
@@ -68,6 +102,26 @@ static xiaotai_err_t init(void *ctx)
     };
     err = xiaotai_display_st7789_create(&display, &s_display);
     if (err != XIAOTAI_OK) return err;
+    /* ES7210 captures (MIC1/MIC2 microphones, MIC3 the speaker loopback), the
+     * ES8311 plays; fixed 24 dB on the microphones as on the 2.x board. */
+    const xiaotai_audio_es8311_config_t audio = {
+        .bus = s_i2c, .adc_address = 0x41,
+        .i2s_port = 0, .mclk_pin = 38, .bclk_pin = 14, .ws_pin = 13, .din_pin = 12, .dout_pin = 45,
+        .rate_hz = 16000, .mclk_multiple = 256, .dma_descriptors = 6, .dma_frames = 240,
+        .amp_pin = -1, .amp = amplifier, .amp_enable_ms = 120, .mic_gain_db = 24, .group = 1,
+    };
+    err = xiaotai_audio_es8311_create(&audio, &s_mic, &s_speaker);
+    if (err != XIAOTAI_OK) return err;
+    /* GC2145 or GC0308, QVGA YUV422; the clock on PWM timer 1 channel 1. The
+     * picture stands upright after three quarter turns clockwise. */
+    const xiaotai_camera_dvp_config_t dvp = {
+        .sccb = s_i2c, .xclk_pin = 5, .xclk_hz = 20000000, .xclk_timer = 1, .xclk_channel = 1,
+        .data_pins = {16, 18, 8, 17, 15, 6, 4, 9}, .vsync_pin = 3, .href_pin = 46, .pclk_pin = 7,
+        .sensor_id = 0x2145, .alternate_sensor_id = 0x009b, .width = 320, .height = 240, .rotation = 3,
+        .buffers = 2, .power = camera_supply, .power_settle_ms = 10,
+    };
+    err = xiaotai_camera_dvp_create(&dvp, &s_camera);
+    if (err != XIAOTAI_OK) return err;
     /* No launcher on this board: the network comes from the device's own store. */
     const xiaotai_network_wifi_config_t network = {
         .provisioning = XIAOTAI_PROVISION_PORTAL | XIAOTAI_PROVISION_SERIAL,
@@ -87,6 +141,24 @@ static const xiaotai_network_t *network(void *ctx, size_t index)
     return index == 0 ? s_network : NULL;
 }
 
+static const xiaotai_audio_input_t *audio_input(void *ctx, size_t index)
+{
+    (void)ctx;
+    return index == 0 ? s_mic : NULL;
+}
+
+static const xiaotai_audio_output_t *audio_output(void *ctx, size_t index)
+{
+    (void)ctx;
+    return index == 0 ? s_speaker : NULL;
+}
+
+static const xiaotai_camera_t *camera(void *ctx, size_t index)
+{
+    (void)ctx;
+    return index == 0 ? s_camera : NULL;
+}
+
 static const xiaotai_display_t *display(void *ctx, size_t index)
 {
     (void)ctx;
@@ -104,6 +176,8 @@ static void report(void *ctx, xiaotai_hal_write_fn_t write, void *write_ctx)
             at += snprintf(line + at, sizeof(line) - (size_t)at, " 0x%02x", address);
     write(write_ctx, line);
     xiaotai_display_st7789_report(s_display, write, write_ctx);
+    xiaotai_audio_es8311_report(s_mic, write, write_ctx);
+    xiaotai_camera_dvp_report(s_camera, write, write_ctx);
     xiaotai_network_wifi_report(s_network, write, write_ctx);
     xiaotai_button_gpio_report(s_key, write, write_ctx);
 }
@@ -112,7 +186,10 @@ static const xiaotai_board_ops_t s_board = {
     .identity = {.model = "lckfb-szpi-esp32s3-v3", .revision = "1.0.1",
                  .profile_model = "LCKFB-SZPI-ESP32S3-V1.0.1", .profile_chip = "ESP32-S3"},
     .init = init,
+    .audio_input = audio_input,
+    .audio_output = audio_output,
     .display = display,
+    .camera = camera,
     .network = network,
     .input = input,
     .report = report,

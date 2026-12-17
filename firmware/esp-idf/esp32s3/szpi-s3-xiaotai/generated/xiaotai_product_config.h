@@ -19,17 +19,20 @@
 #define XIAOTAI_PRODUCT_TIER_NAME      "T2"
 #define XIAOTAI_BOARD_TIER_NAME        "T2"
 #define XIAOTAI_PRODUCT_HOME           "companion"
-#define XIAOTAI_PRODUCT_FEATURES       ""
+#define XIAOTAI_PRODUCT_FEATURES       "ai_talk,video_call"
 #define XIAOTAI_PRODUCT_INTERACTION    "touch-full"
 #define XIAOTAI_PRODUCT_LAYOUT         "compact"
-#define XIAOTAI_PRODUCT_VOICE_CONTROL  0
+#define XIAOTAI_PRODUCT_VOICE_CONTROL  1
 #define XIAOTAI_PRODUCT_RING_TIMEOUT_S 30
-#define XIAOTAI_PRODUCT_NEEDS_MASK     0x00000238u
+#define XIAOTAI_PRODUCT_NEEDS_MASK     0x0000033Du
 /* The same bits by name from xiaotai/needs.h: */
 #define XIAOTAI_PRODUCT_NEEDS ( \
+    XIAOTAI_NEED_AUDIO_IN | \
+    XIAOTAI_NEED_AUDIO_OUT | \
     XIAOTAI_NEED_DISPLAY | \
     XIAOTAI_NEED_TOUCH | \
     XIAOTAI_NEED_KEY | \
+    XIAOTAI_NEED_CAMERA | \
     XIAOTAI_NEED_NETWORK | \
     0u)
 

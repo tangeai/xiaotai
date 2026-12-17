@@ -321,6 +321,8 @@ unsigned room_media_check(void)
     if (s_room.linked || s_room.media_opens != s_room.media_closes || s_room.links != room0.links + 1U ||
         s_room.link_failures != room0.link_failures || s_room.state != XIAOTAI_INTERCOM_IDLE)
         ++failures;
-    if (all_delta || internal_delta) ++failures;
+    /* Only less free memory is a leak: another task may free a block of its
+     * own while the check runs, which shows as a little more. */
+    if (all_delta < 0 || internal_delta < 0) ++failures;
     return failures;
 }

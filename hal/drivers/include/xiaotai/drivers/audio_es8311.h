@@ -4,8 +4,15 @@
  * capture part and one playback part of the same group (xiaotai/hal.h):
  * opening either starts the codec and the clocks, closing both stops them.
  * Capture is 2 slots of PCM16: the microphone, then the codec's loopback of
- * what it plays (echo reference). Playback is 2 slots of PCM16; an optional
- * GPIO switches the speaker amplifier. */
+ * what it plays (echo reference). Playback is 2 slots of PCM16; a GPIO or the
+ * board's own switch (an I/O expander line) turns the speaker amplifier on.
+ *
+ * With an ES7210 ADC on the same bus and port (adc_address non-zero), the
+ * ES7210 captures and the ES8311 only plays: capture is 4 TDM slots of PCM16
+ * in the ES7210's wire order MIC1, MIC3, MIC2, MIC4, taken as microphone,
+ * echo reference (MIC3 wired to the speaker), microphone, unused; the gain
+ * applies to MIC1 and MIC2. Playback slots are widened to 32 bits on the wire
+ * so that both directions share one bit clock. */
 #include <stdbool.h>
 #include <stdint.h>
 #include "xiaotai/drivers/i2c_bus.h"
@@ -25,10 +32,14 @@ typedef struct {
     uint16_t mclk_multiple;            /* MCLK = rate * this; 0: 256 */
     uint8_t dma_descriptors;           /* 0: 6 */
     uint16_t dma_frames;               /* 0: 240 */
-    int amp_pin;                       /* -1: none */
+    int amp_pin;                       /* -1: none (or amp below) */
     bool amp_active_low;
+    /* amp_pin -1: the board's switch of the amplifier, or NULL for none. */
+    xiaotai_err_t (*amp)(void *ctx, bool on);
+    void *amp_ctx;
     uint16_t amp_enable_ms;
     int8_t mic_gain_db;                /* after open(), 0..30 */
+    uint8_t adc_address;               /* 7-bit address of an ES7210 that captures; 0: none */
     uint8_t group;                     /* non-zero */
 } xiaotai_audio_es8311_config_t;
 
