@@ -1,0 +1,29 @@
+# Xmini-C3 V3（128×64 单色屏）· 3.0 板卡清单
+
+3.0 的 schema 2 板卡清单：只写硬件事实。产品选择（应用、交互、布局）在 [`products/xmini-c3-basic`](../../../products/xmini-c3-basic/product.json)。工程目录：[`firmware/esp-idf/esp32c3/xmini-c3-xiaotai`](../../../firmware/esp-idf/esp32c3/xmini-c3-xiaotai/README.md)。这是 3.0 第一块 T1 板。
+
+| 项 | 内容 |
+|---|---|
+| 芯片 | ESP32-C3，16 MB flash，**没有 PSRAM**；3.0 用 ESP-IDF 6.1 |
+| 屏 | 128×64 单色 OLED，SSD1306，I2C；清单里 `kind` 用 `text-oled` |
+| 音频 | ES8311 一颗收发：一路麦克风 + 芯片回采，喇叭经功放 |
+| 按键 | BOOT 键（GPIO9）作主按键 |
+| 网络 | 芯片自带 Wi-Fi |
+| 没有 | 摄像头、触摸 |
+| 级别 | T1；状态 bring-up：只编译通过，还没上板 |
+
+分区沿用 2.x 布局（nvs 0x9000、phy_init 0xf000、factory 0x10000 到 flash 末尾），已配网、已绑定的板只换应用时数据保留；烧录只写应用槽（`tools/firmware/app_only_flash.py` 给出命令）。
+
+板表：`board.c`（纯 C，`xiaotai/board_ops.h`），零件全部来自 `hal/drivers` 的可复用驱动：
+
+| 零件 | 驱动 | 板级事实 |
+|---|---|---|
+| I2C 总线 | `xiaotai/drivers/i2c_bus.h` | I2C0：SDA 0、SCL 1，400 kHz，内部上拉；编解码器和屏共用 |
+| 屏 | `xiaotai/drivers/display_ssd1306.h` | 地址 0x3C 或 0x3D（哪个应答用哪个），横纵都镜像；对上按 RGB565 收，驱动里转成 1 KB 单色页缓冲，按亮度过半点亮 |
+| 音频 | `xiaotai/drivers/audio_es8311.h` | 地址 0x18 或 0x19（哪个应答用哪个）；I2S0：MCLK 8、BCLK 7、WS 5、DIN 6、DOUT 4，16 kHz，MCLK 256 倍；功放 GPIO10 高开，开启后等 120 ms；麦克风 24 dB |
+| 按键 | `xiaotai/drivers/button_gpio.h` | GPIO9，低有效，上拉，去抖 80 ms（BOOT 触点按住时会短暂断开 30 ms 以上，不能算成两次） |
+| 网络 | `xiaotai/drivers/network_wifi.h` | 芯片自带 Wi-Fi，由网络引擎（`net/`）驱动；没有启动器，不读别家存储 |
+
+只支持 V3 接线。2.x 板包读 `VDD_SPI_AS_GPIO` eFuse 兼容的早期接线（I2C 3/4、功放在 flash 供电脚 GPIO11）不在这张板表里。
+
+诊断（`AT+HAL`、开机 `xiaotai_hal_report()`）打印 I2C0 上应答的地址和各零件的计数。

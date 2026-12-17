@@ -631,7 +631,8 @@ static xiaotai_desk_part_state_t part_state(uint32_t need, unsigned failures)
 /* The live status screen after the network check: the link came up and went
  * down again, so the Wi-Fi line must have been redrawn twice. Then one key
  * press and one touch are injected as desk events (what the screen task
- * reports for a real press) and must reach the screen. Returns the number of
+ * reports for a real press) and must reach the screen. The touch must have
+ * been polled only when the product needs touch. Returns the number of
  * failed steps. */
 static unsigned screen_check(void)
 {
@@ -656,7 +657,9 @@ static unsigned screen_check(void)
            after.report_errors, shown ? "on screen" : "NOT on screen", status.key_presses, status.touches);
     if (!shown) ++failures;
     if (after.draw_errors || after.slow_draws || after.touch_errors || after.report_errors) ++failures;
-    if (after.network_redraws < 2 || !after.key_polls || !after.touch_polls) ++failures;
+    /* A board without touch (the T1 OLED boards) never polls one. */
+    const bool touch_missed = product_needs(XIAOTAI_NEED_TOUCH) && !after.touch_polls;
+    if (after.network_redraws < 2 || !after.key_polls || touch_missed) ++failures;
     return failures;
 }
 

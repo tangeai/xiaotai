@@ -141,8 +141,8 @@
 2. **P2 只写产品**：出现引脚、器件型号、芯片名、内存字节数、SDK 版本即打回。
 3. **P3 级别不越级**：产品 `tier` 不高于板子的 `tier`。
 4. **P4 能力闭环**：每个应用和功能需要的能力都在板子的 `capabilities` 与 `peripherals` 里，例如 `video_call` 需要摄像头，带页面的应用需要屏幕。
-5. **P5 交互降级可达**：板子无屏时 `layout` 必须为 `none`；无屏设备默认启用 `voice_control`，只有按键映射能逐项覆盖全部核心功能时才可关闭；没有任何按键和触摸时必须启用。详见 [交互降级检查](../../skills/check-interaction-fallback/SKILL.md)。
-6. **P6 插件条件**：启用 `lua` 时，板子必须有屏且级别不低于 T2，因为脚本渲染依赖 LVGL。
+5. **P5 交互降级可达**：板子无屏时 `layout` 必须为 `none`；无屏设备默认启用 `voice_control`，只有按键映射能逐项覆盖全部核心功能时才可关闭；没有任何按键和触摸时必须启用；板子是单色小屏（`display.kind` 为 `text-oled`）时只走精简显示，`layout` 只能是 `compact` 或 `none`。详见 [交互降级检查](../../skills/check-interaction-fallback/SKILL.md)。
+6. **P6 插件条件**：T1 产品一律不带插件；启用 `lua` 时，板子必须有屏且级别不低于 T2，因为脚本渲染依赖 LVGL。
 7. **P7 仲裁策略**：缺省为手机式；改用其他策略需在 PR 里说明理由并经评审，见 [通道占用指南](../../skills/guide-call-arbitration/SKILL.md)。
 
 **两份清单之间**

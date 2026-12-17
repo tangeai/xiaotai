@@ -1,0 +1,25 @@
+{
+  "schema_version": 2,
+  "id": "xmini-c3-v3-v3",
+  "vendor": "Xmini",
+  "model": "Xmini-C3",
+  "revision": "V3",
+  "platform": "esp-idf",
+  "target": "esp32c3",
+  "sdk": {"name": "ESP-IDF", "version": "6.1"},
+  "project_dir": "firmware/esp-idf/esp32c3/xmini-c3-xiaotai",
+  "capabilities": ["audio", "buttons", "display", "wifi"],
+  "resources": {"flash_bytes": 16777216, "psram_bytes": null},
+  "tier": "T1",
+  "status": "bring-up",
+  "peripherals": {
+    "display": {"presence": "required", "kind": "text-oled", "part": "SSD1306", "width": 128, "height": 64, "color_bits": 1},
+    "touch": {"presence": "absent"},
+    "camera": {"presence": "absent"},
+    "microphone": {"presence": "required", "part": "ES8311", "sample_rate_hz": 16000, "channels": 2},
+    "speaker": {"presence": "required", "part": "ES8311", "sample_rate_hz": 16000, "channels": 2},
+    "buttons": {"presence": "required", "count": 1}
+  },
+  "variants": [{"name": "default", "default": true}],
+  "migration": {"stage": "platform-project"}
+}

@@ -49,14 +49,14 @@ static band_t band_of(const xiaotai_status_panel_t *p, unsigned line)
     if (line == 0) {
         b.top = 0;
         b.height = p->title_height;
-        b.scale = (uint8_t)(p->scale + 1U);
+        b.scale = (uint8_t)(p->compact ? 1U : p->scale + 1U);
         b.text_top = (uint16_t)((p->title_height - STATUS_PANEL_GLYPH_ROWS * b.scale) / 2U);
         b.background = TITLE_BACKGROUND;
     } else {
         b.top = (uint16_t)(p->body_top + (line - 1U) * p->band_height);
         b.height = p->band_height;
         b.scale = p->scale;
-        b.text_top = (uint16_t)(2U * p->scale);
+        b.text_top = (uint16_t)(p->compact ? 0U : 2U * p->scale);
         b.background = BACKGROUND;
     }
     return b;
@@ -72,7 +72,7 @@ static void paint_row(const xiaotai_status_panel_t *p, uint16_t *row, const band
     const unsigned glyph_row = (y_in_band - b->text_top) / b->scale;
     if (glyph_row >= STATUS_PANEL_GLYPH_ROWS) return;
     const uint16_t color = ink(line->tone);
-    unsigned x0 = 4U * p->scale;
+    unsigned x0 = p->compact ? 1U : 4U * p->scale;
     for (const char *c = line->text; *c && x0 < width; ++c, x0 += CELL_COLUMNS * b->scale) {
         const uint8_t bits = glyph(*c)[glyph_row];
         if (!bits) continue;
@@ -146,6 +146,17 @@ xiaotai_err_t xiaotai_status_panel_init(xiaotai_status_panel_t *panel, const xia
             panel->band_height = band;
             return XIAOTAI_OK;
         }
+    }
+    /* Compact, for a small screen (a 128x64 OLED): the title as tall as one
+     * cell, every other line exactly one glyph tall, a one-pixel margin. */
+    if (CELL_ROWS + (LINES - 1U) * STATUS_PANEL_GLYPH_ROWS <= config->height &&
+        config->width >= 1U + CELL_COLUMNS * 10U) {
+        panel->scale = 1;
+        panel->compact = true;
+        panel->title_height = CELL_ROWS;
+        panel->body_top = CELL_ROWS;
+        panel->band_height = STATUS_PANEL_GLYPH_ROWS;
+        return XIAOTAI_OK;
     }
     return XIAOTAI_ERR_INVALID_ARG;
 }
