@@ -294,6 +294,42 @@ static void versions(void)
     CHECK(xiaotai_protocol_version(NULL, core, sizeof core, &build) == XIAOTAI_ERR_INVALID_ARG);
 }
 
+/* A profile filled from the build's own facts carries the real version and
+ * its build number; anything that is not a real value is refused whole. */
+static void filled(void)
+{
+    xiaotai_protocol_frame_t frame;
+    CHECK(xiaotai_protocol_profile_fill(&frame, "3.0.0-dev", "esp32p4", "waveshare-p4-rev3-v3", "rev3", "xiaotai") ==
+          XIAOTAI_OK);
+    round_trip(&frame, "{\"type\":\"device.profile\",\"hardware\":{\"chip_model\":\"esp32p4\","
+                       "\"board_model\":\"waveshare-p4-rev3-v3\",\"hw_rev\":\"rev3\"},\"firmware_family\":"
+                       "\"xiaotai\",\"firmware_version\":\"3.0.0\",\"build_number\":0}");
+    CHECK(xiaotai_protocol_profile_fill(&frame, "3.0.0-rc.2", "esp32s31", "b", NULL, NULL) == XIAOTAI_OK);
+    round_trip(&frame, "{\"type\":\"device.profile\",\"hardware\":{\"chip_model\":\"esp32s31\","
+                       "\"board_model\":\"b\"},\"firmware_version\":\"3.0.0\",\"build_number\":2}");
+    CHECK(xiaotai_protocol_profile_fill(&frame, "3.1.4", "c", "b", "", "") == XIAOTAI_OK);
+    CHECK(frame.u.profile.build_number == XIAOTAI_PROTOCOL_BUILD_RELEASE && frame.u.profile.has_build);
+    char long_text[XIAOTAI_PROTOCOL_FIELD_MAX + 1U];
+    memset(long_text, 'x', sizeof long_text - 1U);
+    long_text[sizeof long_text - 1U] = '\0';
+    static const struct {
+        const char *version, *chip, *board, *rev;
+    } bad[] = {
+        {"host", "c", "b", NULL}, {NULL, "c", "b", NULL}, {"0.0.0-x", "c", "b", NULL}, {"3.0.0", "", "b", NULL},
+        {"3.0.0", "c", NULL, NULL}, {"3.0.0", "c", "b", "\xff"},
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; ++i) {
+        memset(&frame, 0xA5, sizeof frame);
+        CHECK(xiaotai_protocol_profile_fill(&frame, bad[i].version, bad[i].chip, bad[i].board, bad[i].rev, NULL) ==
+              XIAOTAI_ERR_INVALID_ARG);
+        CHECK(cleared(&frame));
+    }
+    memset(&frame, 0xA5, sizeof frame);
+    CHECK(xiaotai_protocol_profile_fill(&frame, "3.0.0", long_text, "b", NULL, NULL) == XIAOTAI_ERR_INVALID_ARG);
+    CHECK(cleared(&frame));
+    CHECK(xiaotai_protocol_profile_fill(NULL, "3.0.0", "c", "b", NULL, NULL) == XIAOTAI_ERR_INVALID_ARG);
+}
+
 static void malformed(void)
 {
     refused("", XIAOTAI_ERR_INVALID_ARG);
@@ -370,6 +406,7 @@ int main(void)
     captions();
     profiles();
     versions();
+    filled();
     malformed();
     printf("core_protocol: all checks passed, %u malformed frames refused\n", s_refused);
     return 0;

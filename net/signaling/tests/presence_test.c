@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 /* Presence over the in-process MQTT broker (xiaotai_mqtt_host.h): online,
- * heartbeat, signal and offline events reach a module subscribed through the
+ * heartbeat, signal, frame and offline events reach a module subscribed through the
  * framework's event queue (standing in for L2), across a broken connection, a
  * refused reconnect and a stop. */
 #include <stdio.h>
@@ -21,12 +21,16 @@
 
 #define STATUS "dev/test/status"
 #define SIGNAL "dev/test/signal"
+#define FRAME "dev/test/frame"
+#define REPLY "dev/test/reply"
 #define RECONNECT_MS 1000U
 
 typedef struct {
     char name[24];
     int32_t value;
     char text[sizeof(((xiaotai_args_t *)0)->text)];
+    char data[XIAOTAI_PRESENCE_FRAME_MAX + 1U];
+    size_t size;
 } record_t;
 
 /* Written on the owner task, read by the test after drain(). */
@@ -42,12 +46,15 @@ static void on_event(const xiaotai_event_t *event, void *ctx)
     snprintf(r->name, sizeof(r->name), "%s", event->name);
     r->value = event->args.value;
     snprintf(r->text, sizeof(r->text), "%s", event->args.text);
+    r->size = event->data && event->size <= XIAOTAI_PRESENCE_FRAME_MAX ? event->size : 0;
+    if (r->size) memcpy(r->data, event->data, r->size);
+    r->data[r->size] = '\0';
 }
 
 static xiaotai_err_t l2_init(void)
 {
     static const char *const names[] = {XIAOTAI_EVENT_PRESENCE_CHANGED, XIAOTAI_EVENT_PRESENCE_HEARTBEAT,
-                                        XIAOTAI_EVENT_PRESENCE_SIGNAL};
+                                        XIAOTAI_EVENT_PRESENCE_SIGNAL, XIAOTAI_EVENT_PRESENCE_FRAME};
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
         const xiaotai_err_t result = xiaotai_event_subscribe(names[i], on_event, NULL);
         if (result != XIAOTAI_OK) return result;
@@ -248,13 +255,99 @@ static void lifecycle(void)
     CHECK(xiaotai_presence_destroy(p) == XIAOTAI_OK);
 }
 
+/* Frames for L2: gathered whole across fragments, handed on with their bytes;
+ * too long ones counted and dropped; frames of L2 published to the reply topic. */
+static void frames(void)
+{
+    s_count = 0;
+    xiaotai_presence_config_t config = {
+        .uri = "mqtt://broker.invalid", .client_id = "frame-test", .reconnect_ms = RECONNECT_MS,
+        .status_topic = STATUS, .signal_topic = SIGNAL, .frame_topic = SIGNAL, .reply_topic = REPLY,
+    };
+    xiaotai_presence_t *p = NULL;
+    CHECK(xiaotai_presence_create(&config, &p) == XIAOTAI_ERR_INVALID_ARG && p == NULL);
+    config.frame_topic = FRAME;
+    CHECK(xiaotai_presence_create(&config, &p) == XIAOTAI_OK);
+    xiaotai_mqtt_t *client = xiaotai_presence_client(p);
+    static const char HELLO[] = "{\"type\":\"call.accept\",\"session\":3}";
+    CHECK(xiaotai_presence_publish(p, HELLO, sizeof HELLO - 1U) == XIAOTAI_ERR_INVALID_STATE);
+    CHECK(xiaotai_presence_publish(p, NULL, 3) == XIAOTAI_ERR_INVALID_ARG);
+    CHECK(xiaotai_presence_publish(NULL, HELLO, 3) == XIAOTAI_ERR_INVALID_ARG);
+
+    CHECK(xiaotai_presence_start(p) == XIAOTAI_OK);
+    drain(p);
+    CHECK(xiaotai_mqtt_host_subscriptions(client) == 2);
+    expect_record(p, "{\"type\":\"online\",\"seq\":1}", 1);
+    CHECK(s_count == 1);
+
+    /* A frame in four fragments (one empty), then one in a single piece. */
+    static const char INCOMING[] = "{\"type\":\"call.incoming\",\"session\":7,\"peer\":\"dev-a\"}";
+    const size_t cuts[] = {0, 10, 20, sizeof(INCOMING) - 1U - 30U};
+    message(p, FRAME, INCOMING, cuts, 4);
+    message(p, FRAME, HELLO, NULL, 0);
+    /* Too long, and the empty message: counted, not handed on. */
+    static char longer[XIAOTAI_PRESENCE_FRAME_MAX + 2U];
+    memset(longer, ' ', sizeof longer - 1U);
+    message(p, FRAME, longer, NULL, 0);
+    CHECK(xiaotai_mqtt_host_message(client, FRAME, "", 0, 1, 8, false, false, NULL, 0) == XIAOTAI_OK);
+    /* Exactly the longest frame passes. */
+    longer[XIAOTAI_PRESENCE_FRAME_MAX] = '\0';
+    message(p, FRAME, longer, NULL, 0);
+    /* A signal next to it still goes its own way. */
+    message(p, SIGNAL, "{\"type\":\"call\"}", NULL, 0);
+    drain(p);
+    CHECK(s_count == 5);
+    expect_event(1, XIAOTAI_EVENT_PRESENCE_FRAME, (int32_t)(sizeof INCOMING - 1U), "");
+    CHECK(s_records[1].size == sizeof INCOMING - 1U && !strcmp(s_records[1].data, INCOMING));
+    expect_event(2, XIAOTAI_EVENT_PRESENCE_FRAME, (int32_t)(sizeof HELLO - 1U), "");
+    CHECK(!strcmp(s_records[2].data, HELLO));
+    expect_event(3, XIAOTAI_EVENT_PRESENCE_FRAME, (int32_t)XIAOTAI_PRESENCE_FRAME_MAX, "");
+    CHECK(s_records[3].size == XIAOTAI_PRESENCE_FRAME_MAX);
+    expect_event(4, XIAOTAI_EVENT_PRESENCE_SIGNAL, (int32_t)strlen("{\"type\":\"call\"}"), "");
+
+    /* L2's frame goes to the reply topic with QoS 1. */
+    CHECK(xiaotai_presence_publish(p, HELLO, sizeof HELLO - 1U) == XIAOTAI_OK);
+    CHECK(xiaotai_presence_publish(p, longer, XIAOTAI_PRESENCE_FRAME_MAX + 1U) == XIAOTAI_ERR_INVALID_ARG);
+    drain(p);
+    xiaotai_mqtt_host_publication_t publication;
+    char topic[64], data[64];
+    CHECK(xiaotai_mqtt_host_take(client, &publication, topic, sizeof topic, data, sizeof data - 1U) == XIAOTAI_OK);
+    data[publication.size] = '\0';
+    CHECK(!strcmp(topic, REPLY) && !strcmp(data, HELLO) && publication.qos == 1);
+
+    /* One of the two topics refused at the next connection is counted. */
+    CHECK(xiaotai_mqtt_host_disconnect(client) == XIAOTAI_OK);
+    drain(p);
+    const uint8_t codes[] = {1, XIAOTAI_MQTT_REFUSED};
+    CHECK(xiaotai_mqtt_host_suback(client, true, codes, 2) == XIAOTAI_OK);
+    xiaotai_mqtt_host_advance_ms(client, RECONNECT_MS);
+    drain(p);
+    CHECK(xiaotai_presence_publish(p, HELLO, sizeof HELLO - 1U) == XIAOTAI_OK);
+    drain(p);
+
+    xiaotai_presence_stats_t stats;
+    xiaotai_presence_stats(p, &stats);
+    CHECK(stats.frames == 3 && stats.frames_rejected == 2 && stats.frames_sent == 2);
+    CHECK(stats.signals == 1 && stats.subscribe_failures == 1 && stats.events_dropped == 0);
+    CHECK(xiaotai_presence_stop(p) == XIAOTAI_OK);
+    drain(NULL);
+    CHECK(xiaotai_presence_destroy(p) == XIAOTAI_OK);
+
+    /* Without a reply topic there is nowhere to publish. */
+    config.reply_topic = NULL;
+    CHECK(xiaotai_presence_create(&config, &p) == XIAOTAI_OK);
+    CHECK(xiaotai_presence_publish(p, HELLO, sizeof HELLO - 1U) == XIAOTAI_ERR_NOT_SUPPORTED);
+    CHECK(xiaotai_presence_destroy(p) == XIAOTAI_OK);
+}
+
 int main(void)
 {
     CHECK(xiaotai_signal_init(&s_sync) == XIAOTAI_OK);
     invalid_configs();
     CHECK(xiaotai_framework_start(&FRAMEWORK) == XIAOTAI_OK);
     lifecycle();
+    frames();
     xiaotai_framework_reset();
-    puts("presence: online, heartbeat, signal, offline and reconnect reach L2 in order");
+    puts("presence: online, heartbeat, signal, frames, offline and reconnect reach L2 in order");
     return 0;
 }

@@ -21,6 +21,7 @@
 
 #include "xiaotai/presence.h"
 #include "xiaotai/ai_chat.h"
+#include "xiaotai/bridge.h"
 #include "xiaotai/call.h"
 #include "xiaotai/desk.h"
 #include "xiaotai/desk_status.h"
@@ -210,37 +211,31 @@ unsigned ai_chat_check(void)
     return failures;
 }
 
-unsigned protocol_check(const char *board, const char *revision)
+unsigned protocol_check(const char *board, const char *revision, const char *expected_version)
 {
     xiaotai_firmware_t firmware;
     xiaotai_firmware(&firmware);
+    unsigned failures = 0;
+    /* The build's own version (PROJECT_VER, from the repository's VERSION
+     * through the generator) and nothing in its place. */
+    if (!firmware.version || strcmp(firmware.version, expected_version)) ++failures;
     xiaotai_protocol_frame_t frame;
-    memset(&frame, 0, sizeof frame);
-    frame.kind = XIAOTAI_PROTOCOL_DEVICE_PROFILE;
-    xiaotai_protocol_profile_t *p = &frame.u.profile;
-    snprintf(p->chip_model, sizeof p->chip_model, "%s", firmware.chip ? firmware.chip : "");
-    snprintf(p->board_model, sizeof p->board_model, "%s", board);
-    snprintf(p->hw_rev, sizeof p->hw_rev, "%s", revision ? revision : "");
-    snprintf(p->firmware_family, sizeof p->firmware_family, "xiaotai");
-    /* A version that is not major.minor.patch[-rc.N|-dev] (a development
-     * build's own text) goes as 0.0.0, a development build. */
-    char core[XIAOTAI_PROTOCOL_VERSION_MAX];
-    uint32_t build = XIAOTAI_PROTOCOL_BUILD_DEV;
-    const bool versioned =
-        firmware.version && xiaotai_protocol_version(firmware.version, core, sizeof core, &build) == XIAOTAI_OK;
-    snprintf(p->firmware_version, sizeof p->firmware_version, "%s", versioned ? core : "0.0.0");
-    p->has_build = true;
-    p->build_number = build;
+    const xiaotai_err_t filled =
+        xiaotai_protocol_profile_fill(&frame, firmware.version, firmware.chip, board, revision, "xiaotai");
+    if (filled != XIAOTAI_OK) ++failures;
     char json[XIAOTAI_PROTOCOL_FRAME_MAX];
     size_t length = 0;
-    unsigned failures = 0;
     xiaotai_protocol_frame_t back;
     const xiaotai_err_t written = xiaotai_protocol_write(&frame, json, sizeof json, &length);
     const xiaotai_err_t parsed = xiaotai_protocol_parse(json, length, &back);
     if (written != XIAOTAI_OK || parsed != XIAOTAI_OK || memcmp(&back, &frame, sizeof back)) ++failures;
-    printf("protocol check: device profile %s (%u bytes, write 0x%x, parse back 0x%x, %s)%s\n", json,
-           (unsigned)length, (unsigned)written, (unsigned)parsed, failures ? "differs" : "same",
-           versioned ? "" : ", version text not x.y.z: sent as a development build");
+    /* The bridge sends exactly this profile. */
+    char sent[XIAOTAI_PROTOCOL_FRAME_MAX];
+    if (xiaotai_bridge_profile(sent, sizeof sent, NULL) != XIAOTAI_OK || strcmp(sent, json)) ++failures;
+    printf("protocol check: firmware %s (expected %s), device profile %s (%u bytes, fill 0x%x, write 0x%x, parse back "
+           "0x%x, %s, bridge %s)\n",
+           firmware.version ? firmware.version : "?", expected_version, json, (unsigned)length, (unsigned)filled,
+           (unsigned)written, (unsigned)parsed, failures ? "differs" : "same", strcmp(sent, json) ? "differs" : "same");
     /* A frame the board refuses: a caption with a word the service does not have. */
     static const char bad[] = "{\"type\":\"ai.caption\",\"text\":\"hi\",\"is_final\":true,\"emotion\":\"angry\"}";
     if (xiaotai_protocol_parse(bad, sizeof bad - 1U, &back) != XIAOTAI_ERR_INVALID_ARG) ++failures;

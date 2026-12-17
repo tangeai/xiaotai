@@ -2,10 +2,14 @@
 """Windows 原生最小样例：先用 tools/generate_3_0_config.py 从样例的虚拟板和产品清单
 （firmware/win32/xiaotai-win32-sample/manifest/）生成配置头，再用 zig cc 把 3.0 的
 port/host + port/win32 + common/framework、common/json、net/rtc（会话核心与回环后端）、core/media、core/call、
-core/ai_chat、core/protocol、core/desk、app/desk_console 和样例编成一个 exe，按固定脚本核对输出：开头核对清单生成的产品、板和需求位，
+core/ai_chat、core/protocol、core/contacts、core/desk、core/bridge、app/desk_console 和样例编成一个 exe，按固定脚本核对输出：
+开头核对清单生成的产品、板和需求位，
 前 20 步和板子开机跑的 app/desk_console 自测相同，由真实 JSON 协议帧驱动（AI 字幕帧带情绪词与整句标记；
 来电、接听、拒接、挂断信令帧：AI 播报时来电转提醒、拒接 AI 照常、接听让 AI 交出音频的会话仲裁；
-通话中 PCMA 8k 媒体回环自检；畸形帧与未知情绪词被拒；设备档案帧），后 6 步核对实时状态、通话行、AI 状态与最新字幕。
+通话中 PCMA 8k 媒体回环自检；畸形帧与未知情绪词被拒；设备档案帧），接着 6 步核对实时状态、通话行、AI 状态与最新字幕，
+最后 12 步走进程内信令链（core/bridge：上线发出带仓库 VERSION 真实版本号与板修订号的设备档案；信令帧经桥到 core/protocol，
+驱动 core/call 与 core/ai_chat；联系人簿 core/contacts 按号码与 id 认出设备与微信来电人；接听、挂断、拒接的回执帧发回；
+被拒帧只计数），与板子开机跑的信令自测同一份脚本。
 
 先装一次编译器：python -m pip install ziglang
 自动核对：python tools/run_win_sample.py
@@ -33,6 +37,8 @@ CALL = ROOT / "core" / "call"
 AI_CHAT = ROOT / "core" / "ai_chat"
 MEDIA = ROOT / "core" / "media"
 PROTOCOL = ROOT / "core" / "protocol"
+CONTACTS = ROOT / "core" / "contacts"
+BRIDGE = ROOT / "core" / "bridge"
 JSON = ROOT / "common" / "json"
 RTC = ROOT / "net" / "rtc"
 CONSOLE = ROOT / "app" / "desk_console"
@@ -41,7 +47,8 @@ PORT_HOST = ["os", "mem", "sys", "diag", "kv_memory", "clock", "digest", "scratc
 PORT_COMMON = ["clock_gate", "clock_ntp", "kv_worker", "log_gate", "log_store"]
 INCLUDES = [PORT / "include", PORT / "host" / "include", PORT / "common", PORT / "win32" / "include",
             ROOT / "common" / "json" / "include", FRAMEWORK / "include", FRAMEWORK / "internal",
-            RTC / "include", MEDIA / "include", CALL / "include", AI_CHAT / "include", PROTOCOL / "include", DESK / "include", CONSOLE / "include", SAMPLE / "generated"]
+            RTC / "include", MEDIA / "include", CALL / "include", AI_CHAT / "include", PROTOCOL / "include",
+            CONTACTS / "include", DESK / "include", BRIDGE / "include", CONSOLE / "include", SAMPLE / "generated"]
 MANIFEST = SAMPLE / "manifest"
 
 # (命令, 这一步的输出里必须出现的话)
@@ -84,6 +91,27 @@ STEPS = [
     ("status", "SAYS HOW CAN I HELP?"),
 ]
 
+# 设备档案里应出现的版本：仓库根 VERSION 的 x.y.z 与它的构建号（-dev 0、-rc.N N、正式版 1000）。
+_VERSION, _BUILD = manifest.firmware_version(ROOT)
+PROFILE_VERSION = f'"firmware_version":"{_VERSION.split("-")[0]}","build_number":{_BUILD}}}'
+MQTT_CALL = 'mqtt {"type":"call.'
+STEPS += [
+    # 进程内信令链（core/bridge），与板子开机的 xiaotai_desk_console_signal_selftest() 同一份脚本
+    ("contacts", "联系人 4 个：设备 2，微信 2"),
+    ("online", PROFILE_VERSION),
+    (MQTT_CALL + 'incoming","session":51,"peer":"8001"}', "来电联系人：Kitchen（设备 8001）"),
+    (MQTT_CALL + 'accept","session":0}', '[发布] {"type":"call.accept"'),
+    (MQTT_CALL + 'hangup","session":0}', '[发布] {"type":"call.hangup"'),
+    (MQTT_CALL + 'incoming","session":52,"peer":"wx-alice"}', "来电联系人：Alice（微信）"),
+    (MQTT_CALL + 'reject","session":0}', '"reason":"user"}'),
+    ("ai", "AI 开始听你说"),
+    ('mqtt {"type":"ai.caption","caption_type":1,"text":"Nice to meet you.","is_final":true,"emotion":"温和"}',
+     "AI 情绪：gentle"),
+    (MQTT_CALL + 'incoming","session":53}', "信令帧被拒"),
+    ("bridge", "拒 1 发 7（档案 1） 失败 0"),
+    ("status", "SAYS NICE TO MEET YOU."),
+]
+
 
 def sources() -> list[Path]:
     files = [PORT / "host" / f"{name}.c" for name in PORT_HOST]
@@ -91,8 +119,9 @@ def sources() -> list[Path]:
     files += sorted((FRAMEWORK / "src").glob("*.c")) + sorted((JSON / "src").glob("*.c"))
     files += sorted((RTC / "src").glob("*.c")) + sorted((MEDIA / "src").glob("*.c"))
     files += sorted((CALL / "src").glob("*.c")) + sorted((AI_CHAT / "src").glob("*.c"))
-    files += sorted((PROTOCOL / "src").glob("*.c"))
-    files += sorted((DESK / "src").glob("*.c")) + sorted((CONSOLE / "src").glob("*.c"))
+    files += sorted((PROTOCOL / "src").glob("*.c")) + sorted((CONTACTS / "src").glob("*.c"))
+    files += sorted((DESK / "src").glob("*.c")) + sorted((BRIDGE / "src").glob("*.c"))
+    files += sorted((CONSOLE / "src").glob("*.c"))
     files += sorted(SAMPLE.glob("*.c"))
     return files
 

@@ -9,11 +9,14 @@
  * the fixed script; it is also the starting point for a new platform: what
  * runs here needs only the functions listed in port/contract.json. Commands on
  * stdin: ai | speak | ring | answer | reject | hangup | media | wait |
- * frame <json> | key | touch <x> <y> | status | quit. */
+ * frame <json> | key | touch <x> <y> | status | mqtt <json> | online |
+ * contacts | bridge | quit; the last four run the signalling chain
+ * (core/bridge, core/contacts) in process. */
 #include <stdio.h>
 #include <string.h>
 
 #include "xiaotai/ai_chat.h"
+#include "xiaotai/bridge.h"
 #include "xiaotai/call.h"
 #include "xiaotai/desk.h"
 #include "xiaotai/desk_console.h"
@@ -33,9 +36,20 @@ static void print_line(const char *line, void *ctx)
 
 int main(void)
 {
+    /* The signalling bridge (core/bridge) in process: what it sends is printed
+     * ("  [发布] ..."), the device profile carries the build's version from
+     * the repository's VERSION and the virtual board's revision. */
+    const xiaotai_bridge_config_t bridge = {
+        .send = xiaotai_desk_console_publish, .version = XIAOTAI_FIRMWARE_VERSION, .chip = XIAOTAI_BOARD_TARGET,
+        .board = XIAOTAI_BOARD_ID, .hw_rev = XIAOTAI_BOARD_REVISION, .family = "xiaotai",
+    };
     const xiaotai_module_t *modules[] = {xiaotai_call_module(), xiaotai_ai_chat_module(),
-                                         xiaotai_desk_module(xiaotai_desk_console_say, NULL)};
-    const xiaotai_framework_config_t config = {.modules = modules, .module_count = 3, .reserve_owner_terminal = true};
+                                         xiaotai_desk_module(xiaotai_desk_console_say, NULL), xiaotai_bridge_module()};
+    const xiaotai_framework_config_t config = {.modules = modules, .module_count = 4, .reserve_owner_terminal = true};
+    if (xiaotai_bridge_configure(&bridge) != XIAOTAI_OK || xiaotai_desk_console_contacts() != XIAOTAI_OK) {
+        puts("启动失败：信令桥或联系人");
+        return 1;
+    }
     if (xiaotai_desk_use_loopback() != XIAOTAI_OK || xiaotai_framework_start(&config) != XIAOTAI_OK ||
         xiaotai_desk_console_init(print_line, NULL) != XIAOTAI_OK) {
         puts("启动失败");
@@ -44,11 +58,13 @@ int main(void)
     (void)xiaotai_desk_report_board(XIAOTAI_BOARD_TITLE);
     printf("manifest: product %s on board %s, tier %s, needs 0x%08X\n", XIAOTAI_PRODUCT_ID, XIAOTAI_BOARD_ID,
            XIAOTAI_PRODUCT_TIER_NAME, (unsigned)XIAOTAI_PRODUCT_NEEDS_MASK);
+    printf("firmware: %s (build %u), board revision %s\n", XIAOTAI_FIRMWARE_VERSION, (unsigned)XIAOTAI_FIRMWARE_BUILD,
+           XIAOTAI_BOARD_REVISION);
     const xiaotai_ai_chat_interaction_t chat = xiaotai_ai_chat_interaction(XIAOTAI_PRODUCT_NEEDS_MASK);
     printf("ai chat: %s (profile %s, product %s), %s\n", chat.name, chat.profile, XIAOTAI_PRODUCT_INTERACTION,
            chat.start);
     puts("小钛 3.0 Linux 命令行样例：ai | speak | ring | answer | reject | hangup | media | wait | frame JSON帧 | "
-         "key | touch X Y | status | quit");
+         "key | touch X Y | status | mqtt JSON帧 | online | contacts | bridge | quit");
     static char line[XIAOTAI_DESK_CONSOLE_LINE_MAX + 3];
     while (fgets(line, sizeof line, stdin)) {
         line[strcspn(line, "\r\n")] = 0;

@@ -63,6 +63,11 @@ class RepositoryTargets(unittest.TestCase):
         for name in ("xiaotai_hal_hosted", "xiaotai_hal_camera", "xiaotai_discovery", "xiaotai_signaling",
                      "xiaotai_status_panel"):
             self.assertIn(f"    {name}\n", cmake)
+        # The single version source and the board revision the device profile carries.
+        version = (REPO / "VERSION").read_text(encoding="utf-8").strip()
+        self.assertIn(f'#define XIAOTAI_FIRMWARE_VERSION       "{version}"', header)
+        self.assertIn('#define XIAOTAI_BOARD_REVISION         "rev3"', header)
+        self.assertIn(f'set(XIAOTAI_FIRMWARE_VERSION "{version}")', cmake)
 
     def test_s31_title_and_non_ascii_model(self):
         """S31 的型号带中文：头文件里写成 UTF-8 八进制转义，仍是纯 ASCII；短板名取厂商加芯片。"""
@@ -104,7 +109,7 @@ class Negatives(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="xiaotai-gen-")
         self.root = Path(self.tmp.name).resolve()
-        for relative in ("product/interaction/profiles.json", "port/include/xiaotai/needs.h"):
+        for relative in ("product/interaction/profiles.json", "port/include/xiaotai/needs.h", "VERSION"):
             target = self.root / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(REPO / relative, target)
@@ -143,6 +148,37 @@ class Negatives(unittest.TestCase):
         self.assertIn("XIAOTAI_PRODUCT_RING_TIMEOUT_S 20", header)
         cmake = (self.out / gen.CMAKE_NAME).read_text(encoding="utf-8")
         self.assertNotIn("xiaotai_hal\n", cmake)
+
+    def test_version_and_build_number(self):
+        for text, build in (("3.0.0-dev", 0), ("3.0.0-rc.2", 2), ("3.0.0", 1000), ("12.34.5-rc.100", 100)):
+            (self.root / "VERSION").write_text(text + "\n", encoding="utf-8", newline="\n")
+            self.assertEqual(gen.run(self.root, self.board, self.product, self.out, check=False), [])
+            header = (self.out / gen.HEADER_NAME).read_text(encoding="utf-8")
+            cmake = (self.out / gen.CMAKE_NAME).read_text(encoding="utf-8")
+            self.assertIn(f'#define XIAOTAI_FIRMWARE_VERSION       "{text}"', header)
+            self.assertIn(f"#define XIAOTAI_FIRMWARE_BUILD         {build}u", header)
+            self.assertIn(f'set(XIAOTAI_FIRMWARE_VERSION "{text}")', cmake)
+            self.assertIn(f"set(XIAOTAI_FIRMWARE_BUILD {build})", cmake)
+
+    def test_bad_version_is_blocked(self):
+        import shutil
+        for text in ("3.0\n", "3.0.0-beta\n", "3.0.0-rc.0\n", "03.0.0\n", "3.0.0", "3.0.0\r\n",
+                     " 3.0.0\n", "3.0.0-dev\n\n", "1.2.3-rc.1000\n", ""):
+            shutil.rmtree(self.out, ignore_errors=True)
+            (self.root / "VERSION").write_bytes(text.encode("utf-8"))
+            self.assertIn("VERSION", self.rejected(), text)
+        (self.root / "VERSION").unlink()
+        self.assertIn("读不到", self.rejected())
+
+    def test_host_board_revision(self):
+        self.write(self.changed(HOST_BOARD, revision="v3"), HOST_PRODUCT)
+        self.assertEqual(gen.run(self.root, self.board, self.product, self.out, check=False), [])
+        header = (self.out / gen.HEADER_NAME).read_text(encoding="utf-8")
+        self.assertIn('#define XIAOTAI_BOARD_REVISION         "v3"', header)
+        import shutil
+        for bad in (3, "", "v 3", "x" * 16):
+            shutil.rmtree(self.out, ignore_errors=True)
+            self.assertIn("revision", self.rejected(self.changed(HOST_BOARD, revision=bad)), bad)
 
     def test_capability_mismatch_is_blocked(self):
         message = self.rejected(product=self.changed(HOST_PRODUCT, features=["ai_talk", "live_view"]))

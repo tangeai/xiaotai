@@ -136,6 +136,17 @@ xiaotai_protocol_emotion_t xiaotai_protocol_emotion_find(const char *text);
 #define XIAOTAI_PROTOCOL_BUILD_RELEASE 1000U
 xiaotai_err_t xiaotai_protocol_version(const char *version, char *core, size_t capacity, uint32_t *build);
 
+/* [any] Fills a device profile frame from the firmware's own facts: version
+ * is the build's version text ("3.0.0-dev", "3.0.0-rc.2", "3.0.0"; on ESP-IDF
+ * PROJECT_VER, which tools/generate_3_0_config.py takes from the repository's
+ * VERSION), sent as its "major.minor.patch" with the build number the text
+ * gives. hw_rev and family may be NULL or "" (left out of the frame).
+ * XIAOTAI_ERR_INVALID_ARG, with *frame cleared, for a NULL frame, a version
+ * that is not one of those forms, an empty chip or board, or a text longer
+ * than its field: no placeholder is ever sent in place of a real value. */
+xiaotai_err_t xiaotai_protocol_profile_fill(xiaotai_protocol_frame_t *frame, const char *version, const char *chip,
+                                            const char *board, const char *hw_rev, const char *family);
+
 #ifdef __cplusplus
 }
 #endif

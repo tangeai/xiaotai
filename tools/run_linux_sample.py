@@ -4,7 +4,7 @@
 先用 tools/generate_3_0_config.py 从样例的虚拟板和产品清单（firmware/linux/xiaotai-linux-sample/manifest/）
 生成配置头，再用系统的 C 编译器（cc，或 --cc / CC 指定）把 port/host（POSIX 线程、内存存储）+ port/common
 + common/framework、common/json、net/rtc（会话核心与回环后端）、core/media、core/call、core/ai_chat、
-core/protocol、core/desk、app/desk_console 和样例编成一个程序，按与 Windows 样例同一份脚本核对输出
+core/protocol、core/contacts、core/desk、core/bridge、app/desk_console 和样例编成一个程序，按与 Windows 样例同一份脚本核对输出
 （tools/run_win_sample.py 的 STEPS）：开头核对清单生成的产品、板和需求位，20 步由真实 JSON 协议帧驱动 AI 字幕
 与来电仲裁（含 PCMA 8k 媒体回环、畸形帧与未知情绪词被拒、设备档案帧），后 6 步核对实时状态。
 
@@ -36,7 +36,7 @@ PRODUCT_ID = "linux-desk-basic"
 PORT = ROOT / "port"
 # 与 Windows 样例相同的层；端口只用 port/host，不要 port/win32 的兼容头。
 LAYERS = (sample.FRAMEWORK, sample.JSON, sample.RTC, sample.MEDIA, sample.CALL, sample.AI_CHAT, sample.PROTOCOL,
-          sample.DESK, sample.CONSOLE)
+          sample.CONTACTS, sample.DESK, sample.BRIDGE, sample.CONSOLE)
 INCLUDES = [PORT / "include", PORT / "host" / "include", PORT / "common", sample.FRAMEWORK / "internal",
             *[layer / "include" for layer in LAYERS], SAMPLE / "generated"]
 FLAGS = ["-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",

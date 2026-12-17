@@ -31,6 +31,7 @@
 #include "esp_heap_caps.h"
 #include "sdkconfig.h"
 #include "xiaotai/ai_chat.h"
+#include "xiaotai/bridge.h"
 #include "xiaotai/call.h"
 #include "xiaotai/desk.h"
 #include "xiaotai/desk_console.h"
@@ -42,6 +43,7 @@
 #include "xiaotai/needs.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
+#include "xiaotai/port/sys.h"
 #include "xiaotai/net.h"
 #if XIAOTAI_P4_TIRTC
 #include "xiaotai/rtc_tirtc.h"
@@ -698,6 +700,37 @@ static unsigned screen_check(void)
     return failures;
 }
 
+/* The signalling chain in process (core/bridge, core/contacts): the console's
+ * signalling script hands frames to the bridge as the presence connection
+ * would and prints what the bridge sends; the calls and the AI's caption it
+ * drives must reach the status screen. Returns the number of failed steps. */
+static unsigned bridge_check(void)
+{
+    status_screen_stats_t before, after;
+    status_screen_stats(&before);
+    xiaotai_desk_status_t start, status;
+    xiaotai_desk_status_get(&start);
+    const unsigned passed = xiaotai_desk_console_signal_selftest();
+    xiaotai_delay_ms(SCREEN_SETTLE_MS);
+    status_screen_stats(&after);
+    xiaotai_desk_status_get(&status);
+    xiaotai_desk_status_line_t lines[XIAOTAI_DESK_STATUS_LINES];
+    xiaotai_desk_status_lines(&status, lines);
+    xiaotai_bridge_stats_t bridge;
+    xiaotai_bridge_stats(&bridge);
+    const bool shown = after.drawn_revision == status.revision && after.draws > before.draws;
+    printf("bridge check: signalling script %u/%u, status revision %" PRIu32 " -> %" PRIu32 ", screen draws %" PRIu32
+           " -> %" PRIu32 " (%s), lines \"%s\" / \"%s\"; bridge in %" PRIu32 " refused %" PRIu32 " out %" PRIu32
+           " profiles %" PRIu32 " send failures %" PRIu32 "\n",
+           passed, (unsigned)XIAOTAI_DESK_CONSOLE_SIGNAL_STEPS, start.revision, status.revision, before.draws,
+           after.draws, shown ? "on screen" : "NOT on screen", lines[6].text, lines[8].text, bridge.frames_in,
+           bridge.frames_refused, bridge.frames_out, bridge.profiles, bridge.send_failures);
+    unsigned failures = XIAOTAI_DESK_CONSOLE_SIGNAL_STEPS - passed;
+    if (status.revision <= start.revision || !shown) ++failures;
+    if (strcmp(lines[8].text, "SAYS NICE TO MEET YOU.") || bridge.send_failures || bridge.profiles != 1) ++failures;
+    return failures;
+}
+
 void app_main(void)
 {
     printf("xiaotai 3.0 basic: %s\n", XIAOTAI_BOARD_TITLE);
@@ -737,11 +770,27 @@ void app_main(void)
     /* The call module answers the desk's calls over the loopback RTC
      * backend (no network, no RTC package); its ends use the framework's
      * reserved terminal slot. */
-    const xiaotai_module_t *modules[] = {&IDENTITY_MODULE, &NET_MODULE, xiaotai_call_module(),
-                                         xiaotai_ai_chat_module(), xiaotai_desk_module(xiaotai_desk_console_say, NULL)};
-    const xiaotai_framework_config_t config = {.modules = modules, .module_count = 5,
+    const xiaotai_module_t *modules[] = {&IDENTITY_MODULE,         &NET_MODULE,
+                                         xiaotai_call_module(),    xiaotai_ai_chat_module(),
+                                         xiaotai_desk_module(xiaotai_desk_console_say, NULL),
+                                         xiaotai_bridge_module()};
+    const xiaotai_framework_config_t config = {.modules = modules, .module_count = 6,
                                                .available_needs = xiaotai_hal_needs(),
                                                .reserve_owner_terminal = true};
+    /* The signalling bridge in process: the device profile carries this
+     * build's version (PROJECT_VER), the chip, the board and its revision;
+     * what the bridge sends is printed. The sample contacts name the callers. */
+    xiaotai_firmware_t firmware;
+    xiaotai_firmware(&firmware);
+    const xiaotai_bridge_config_t bridge = {
+        .send = xiaotai_desk_console_publish, .version = firmware.version, .chip = firmware.chip,
+        .board = XIAOTAI_BOARD_ID, .hw_rev = identity.revision, .family = "xiaotai",
+    };
+    const xiaotai_err_t bridged = xiaotai_bridge_configure(&bridge);
+    const xiaotai_err_t contacts = xiaotai_desk_console_contacts();
+    printf("bridge configure 0x%x (firmware %s, build version %s), contacts 0x%x\n", (unsigned)bridged,
+           firmware.version ? firmware.version : "?", XIAOTAI_FIRMWARE_VERSION, (unsigned)contacts);
+    if (bridged != XIAOTAI_OK || contacts != XIAOTAI_OK) return;
     const xiaotai_err_t configured = xiaotai_net_configure(&NET_CONFIG);
     if (configured != XIAOTAI_OK || xiaotai_desk_use_loopback() != XIAOTAI_OK || xiaotai_desk_console_init(line, NULL) != XIAOTAI_OK ||
         status_screen_prepare() != XIAOTAI_OK) {
@@ -775,9 +824,12 @@ void app_main(void)
     printf("call check: %u failures\n", call_failures);
     memory_mark("call check");
     printf("ai chat check: %u failures\n", ai_chat_check());
-    printf("protocol check: %u failures\n", protocol_check(XIAOTAI_BOARD_ID, identity.revision));
+    printf("protocol check: %u failures\n",
+           protocol_check(XIAOTAI_BOARD_ID, identity.revision, XIAOTAI_FIRMWARE_VERSION));
     printf("media check: %u failures\n", media_check());
     memory_mark("media check");
+    printf("bridge check: %u failures\n", bridge_check());
+    memory_mark("bridge check");
 #if XIAOTAI_P4_TIRTC
     printf("tirtc check: %u failures\n", tirtc_check());
     memory_mark("tirtc check");

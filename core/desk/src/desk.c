@@ -4,6 +4,7 @@
 #include "desk_internal.h"
 #include "xiaotai/ai_chat.h"
 #include "xiaotai/call.h"
+#include "xiaotai/contacts.h"
 #include "xiaotai/media.h"
 #include "xiaotai/protocol.h"
 #include "xiaotai/rtc_loopback.h"
@@ -24,6 +25,8 @@ static void *s_say_ctx;
 static xiaotai_rtc_loopback_t s_loopback;
 /* Owner task only: the call audio heard back (the call module's audio_out). */
 static xiaotai_desk_heard_t s_heard;
+/* The product's contacts book (glue, before start); read on the owner task. */
+static const xiaotai_contacts_t *s_contacts;
 
 /* One period of a 500 Hz tone at 16 kHz, amplitude 8000: a board frame holds
  * exactly ten. */
@@ -198,7 +201,8 @@ xiaotai_err_t xiaotai_desk_frame(const char *text, size_t length)
     return xiaotai_event_emit(XIAOTAI_DESK_EVENT_FRAME, &args, &frame, sizeof frame);
 }
 
-/* Says the frame the device sends back for what it did to a call. */
+/* Says the frame the device sends back for what it did to a call and hands
+ * it on (XIAOTAI_DESK_EVENT_REPLY) to whoever carries it to the service. */
 static void reply(xiaotai_protocol_kind_t kind, uint32_t session, const char *reason)
 {
     xiaotai_protocol_frame_t frame;
@@ -207,8 +211,47 @@ static void reply(xiaotai_protocol_kind_t kind, uint32_t session, const char *re
     frame.u.call.session = session;
     if (reason) snprintf(frame.u.call.reason, sizeof frame.u.call.reason, "%s", reason);
     char json[96], text[128];
-    if (xiaotai_protocol_write(&frame, json, sizeof json, NULL) != XIAOTAI_OK) return;
+    size_t length = 0;
+    if (xiaotai_protocol_write(&frame, json, sizeof json, &length) != XIAOTAI_OK) return;
     snprintf(text, sizeof text, "回执帧 %s", json);
+    say(text);
+    const xiaotai_args_t args = {.value = (int32_t)kind};
+    if (xiaotai_event_emit(XIAOTAI_DESK_EVENT_REPLY, &args, json, length) != XIAOTAI_OK)
+        say("回执帧没能交出（事件队列满）");
+}
+
+/* Says who calls when the contacts book knows the peer. */
+static void caller(const char *peer)
+{
+    xiaotai_contact_t contact;
+    if (s_contacts == NULL || xiaotai_contacts_caller(s_contacts, peer, &contact) != XIAOTAI_OK) return;
+    char text[XIAOTAI_CONTACT_NAME_MAX + XIAOTAI_CONTACT_ID_MAX + 48];
+    const char *source = contact.source == XIAOTAI_CONTACT_WECHAT ? "微信" : "设备";
+    snprintf(text, sizeof text, "来电联系人：%s（%s%s%s）", contact.name[0] ? contact.name : contact.id, source,
+             contact.number[0] ? " " : "", contact.number);
+    say(text);
+}
+
+xiaotai_err_t xiaotai_desk_contacts(const xiaotai_contacts_t *book)
+{
+    s_contacts = book;
+    return XIAOTAI_OK;
+}
+
+/* desk.contacts: what the book holds, by source. */
+static void contacts(const xiaotai_args_t *args, void *ctx)
+{
+    (void)args;
+    (void)ctx;
+    if (s_contacts == NULL) {
+        say("没有联系人簿");
+        return;
+    }
+    char text[96];
+    snprintf(text, sizeof text, "联系人 %u 个：设备 %u，微信 %u",
+             (unsigned)xiaotai_contacts_count(s_contacts, XIAOTAI_CONTACT_ANY),
+             (unsigned)xiaotai_contacts_count(s_contacts, XIAOTAI_CONTACT_DEVICE),
+             (unsigned)xiaotai_contacts_count(s_contacts, XIAOTAI_CONTACT_WECHAT));
     say(text);
 }
 
@@ -221,6 +264,7 @@ static void frame_call(const xiaotai_protocol_frame_t *frame)
     switch (frame->kind) {
     case XIAOTAI_PROTOCOL_CALL_INCOMING: {
         uint32_t session;
+        caller(call->peer);
         if (xiaotai_call_announce(call->peer, NULL, &session) == XIAOTAI_ERR_BUSY)
             say("已有通话，第二路来电回忙音");
         return;
@@ -353,6 +397,7 @@ static xiaotai_err_t desk_init(void)
     if ((err = xiaotai_intent_handle("desk.answer", answer, NULL)) != XIAOTAI_OK) return err;
     if ((err = xiaotai_intent_handle("desk.reject", reject, NULL)) != XIAOTAI_OK) return err;
     if ((err = xiaotai_intent_handle("desk.hangup", hangup, NULL)) != XIAOTAI_OK) return err;
+    if ((err = xiaotai_intent_handle("desk.contacts", contacts, NULL)) != XIAOTAI_OK) return err;
     return xiaotai_intent_handle("desk.media", media, NULL);
 }
 

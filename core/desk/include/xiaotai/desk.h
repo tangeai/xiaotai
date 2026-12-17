@@ -5,7 +5,8 @@
  *
  * Intents: desk.ai (start or resume the AI chat), desk.speak (the AI answers:
  * subtitles and an emotion), desk.ring (an incoming call from
- * XIAOTAI_DESK_PEER), desk.answer, desk.reject, desk.hangup, desk.media (sends
+ * XIAOTAI_DESK_PEER), desk.answer, desk.reject, desk.hangup, desk.contacts
+ * (says what the contacts book holds, xiaotai_desk_contacts), desk.media (sends
  * XIAOTAI_DESK_MEDIA_FRAMES frames of a 500 Hz tone through the talking call
  * and says how many came back over PCMA 8 kHz and their RMS). The call is the
  * call module's (core/call, xiaotai/call.h; module "call"), the AI chat the
@@ -24,12 +25,13 @@
  * there. Each new address and each loss is said once; the same address
  * announced again is not repeated. Both reach the front end through say.
  *
- * Plain C on the public framework (common/framework), core/call, core/ai_chat, net/rtc and
- * port headers only; the same source runs in the Windows sample and on the
+ * Plain C on the public framework (common/framework), core/call, core/ai_chat,
+ * core/protocol, core/contacts, net/rtc and port headers only; the same source runs in the Windows sample and on the
  * boards. */
 #include <stddef.h>
 #include <stdint.h>
 
+#include "xiaotai/contacts.h"
 #include "xiaotai/framework.h"
 
 #ifdef __cplusplus
@@ -81,6 +83,19 @@ xiaotai_err_t xiaotai_desk_use_loopback(void);
  * of xiaotai_protocol_parse() comes back (the frame is dropped then), or
  * the framework's when the queue is full. */
 xiaotai_err_t xiaotai_desk_frame(const char *text, size_t length);
+
+/* A frame the desk sends back for what it did to a call (call.accept,
+ * call.reject with reason "user", call.hangup): args.value is its
+ * xiaotai_protocol_kind_t, the data its JSON (not terminated). The desk also
+ * says it ("回执帧 {...}"); core/bridge publishes it. */
+#define XIAOTAI_DESK_EVENT_REPLY "desk.reply"
+
+/* [glue, before xiaotai_framework_start()] The contacts book (core/contacts)
+ * the desk reads on its task: an incoming call from a peer the book knows
+ * (by id or dial number) is also said as "来电联系人：<name>（设备|微信 [number]）".
+ * NULL: none. The book must stay valid while the framework runs and change
+ * only on the owner task. */
+xiaotai_err_t xiaotai_desk_contacts(const xiaotai_contacts_t *book);
 
 /* [owner] What the desk heard back so far (with xiaotai_desk_use_loopback). */
 void xiaotai_desk_heard(xiaotai_desk_heard_t *heard);
