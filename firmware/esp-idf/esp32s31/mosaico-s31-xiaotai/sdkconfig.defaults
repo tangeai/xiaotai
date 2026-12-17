@@ -5,7 +5,7 @@ CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 CONFIG_ESPTOOLPY_FLASHSIZE="16MB"
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_320=y
-CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=10240
 # The only USB port goes to the chip's USB 2.0 OTG: the console runs on it
 # through TinyUSB (xiaotai_part_usb_console). UART0 (GPIO58/59, right module
 # header) keeps the boot messages.
@@ -22,3 +22,11 @@ CONFIG_SPIRAM_SPEED_200M=y
 CONFIG_SPIRAM_XIP_FROM_PSRAM=y
 CONFIG_SPIRAM_MEMTEST=y
 CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=131072
+# Wi-Fi is the chip's own radio, driven by the network engine (net/); its
+# buffers and lwIP may live in PSRAM.
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+# Network engine (net/): the basic build has no provisioning. Neither the
+# setup access point with its page nor the serial path is built, so leaving the
+# network never opens a setup method (the same as the P4 build).
+# CONFIG_XIAOTAI_NET_PROVISION_PORTAL is not set
+# CONFIG_XIAOTAI_NET_PROVISION_SERIAL is not set

@@ -1,18 +1,29 @@
 # SPDX-License-Identifier: MIT
 # L4 device drivers reused across boards: plain C headers in include/ (no
 # platform types), one directory per platform. Registered as the IDF component
-# xiaotai_hal_drivers by firmware/esp-idf/xiaotai_components.cmake. The ST7796
-# controller and the ES8311 codec driver come from Espressif's component registry
-# (espressif/esp_lcd_st7796, espressif/esp_codec_dev), pinned by the firmware
-# project that uses these drivers.
+# xiaotai_hal_drivers by firmware/esp-idf/xiaotai_components.cmake. The ES8311
+# codec driver comes from Espressif's component registry
+# (espressif/esp_codec_dev), pinned by the firmware project that uses these
+# drivers. Each panel driver is built only when its controller driver from the
+# registry is in the build, that is when the firmware project pins it
+# (espressif/esp_lcd_st7796, espressif/esp_lcd_co5300): a registry version
+# need not exist for every chip.
 if(ESP_PLATFORM)
     set(dir "${CMAKE_CURRENT_LIST_DIR}")
     idf_component_register(
-        SRCS "${dir}/esp-idf/i2c_bus.c" "${dir}/esp-idf/display_st7796.c" "${dir}/esp-idf/audio_es8311.c"
-             "${dir}/esp-idf/button_gpio.c"
+        SRCS "${dir}/esp-idf/i2c_bus.c" "${dir}/esp-idf/audio_es8311.c" "${dir}/esp-idf/button_gpio.c"
+             "${dir}/esp-idf/power_gpio.c" "${dir}/esp-idf/network_wifi.c"
         INCLUDE_DIRS "${dir}/include"
         REQUIRES xiaotai_hal xiaotai_port
         PRIV_REQUIRES esp_lcd esp_driver_i2c esp_driver_spi esp_driver_gpio esp_driver_ledc esp_driver_i2s freertos
-                      espressif__esp_lcd_st7796 espressif__esp_codec_dev)
+                      nvs_flash espressif__esp_codec_dev)
+    idf_build_get_property(build_components BUILD_COMPONENTS)
+    foreach(panel st7796 co5300)
+        if("espressif__esp_lcd_${panel}" IN_LIST build_components)
+            target_sources(${COMPONENT_LIB} PRIVATE "${dir}/esp-idf/display_${panel}.c")
+            idf_component_get_property(lib "espressif__esp_lcd_${panel}" COMPONENT_LIB)
+            target_link_libraries(${COMPONENT_LIB} PRIVATE ${lib})
+        endif()
+    endforeach()
     return()
 endif()

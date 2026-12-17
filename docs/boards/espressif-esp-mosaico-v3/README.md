@@ -106,5 +106,13 @@ python3 tools/run_3_0_host_tests.py
   - TiRTC 构建：官方组件仓提交 b17179ae 的 ESP32-S31 ESP-IDF 6.1 库（2.6.3，SHA-256 `223ca3a6…`，与官方契约一致），配置阶段 3 个文件哈希全部核对通过；ESP-IDF 6.1.0 干净树 0 告警，应用 729088 字节，SHA-256 `9b8c887c9a4d8249d62f90a090a791f1fe67e22d981d0df0965eb52d3a2392f6`。
   - ELF 核对：BBPLL 修复构造函数 `boot_contract_power_bbpll` 在 `.flash.init_array` 里；OTA 确认调用 `esp_ota_mark_app_valid_cancel_rollback`；TiRTC 的 `TiRtcInit`、`TiRtcUninit`、`TiRtcGetVersion` 链接进来，库内版本串 `v2.6.3`；FreeRTOS、C 库结构尺寸的编译期断言（`StaticTask_t` 100 字节等）通过。
   - 没做的：没有烧到板上（保留板上现有固件），TiRTC 探针、BBPLL 修复和 OTA 确认都还没有实板证据。
-- TiRTC：默认构建不含；可选构建见上一条。
+- 全外设与 3.0 全栈（2026-12-17，只编译、未上板）：
+  - 板表接入全部零件（`hal/drivers` 的 CO5300 屏 + CST92xx 触摸、ES8311、Function 键、电源轨软启动、芯片自带 Wi-Fi），核心板 V1.0/V1.2 开机识别；Wi-Fi 由网络引擎（`net/`）直接驱动，不经协处理器；板子系统存在 `sysmeta` 的网络作只读后备。
+  - `main` 跑与 P4 同一套板检和业务检查（屏、音频、按键、状态屏、通话、AI 对话、协议、PCMA 媒体、信令、多人对讲及其真麦媒体、网络与 HTTP、业务接口回环、现场诊断控制台）；生成器核对 `main` 要的组件都在清单生成的组件表里。
+  - 默认构建（不含 TiRTC）：ESP-IDF 6.1.0 干净树，0 编译告警，应用 1530032 字节（0x1758b0），SHA-256 `373edd2c014ac0b27f100f7596060138f45b3384483c3fbf927c35a239e874c3`，0 个 TiRTC 符号；ST7796 驱动不编入（只编工程钉了原厂组件的屏驱动）。
+  - TiRTC 构建（2.6.3，3 个官方文件哈希核对通过）：0 编译告警，应用 1864832 字节（0x1c7480），SHA-256 `9a0c667fed7894748027c5bf7d84ee87b41fdccabb5b20870bcee8b46ffe0372`；`tirtc_abi.c` 的结构尺寸断言编过。ESP-IDF 提示镜像比出厂系统的 `vibe_mode` 槽（0x1c0000）大，那个槽小钛不写，不影响 `main_app`。
+  - ELF 核对：BBPLL 修复构造函数在 `.flash.init_array`；OTA 确认任务等 10000 ms 后调用 `esp_ota_mark_app_valid_cancel_rollback`；CO5300、ES8311、原生 Wi-Fi（`esp_wifi_init`）、网络引擎、现场诊断、状态面板、对讲媒体的符号都链接进来。
+  - 分区：`app_only_flash.py --board-partition-table` 读本地留存的板上分区表核对，默认构建写进 `main_app @ 0x210000`（板上 0x770000，余 0x5fa750 字节），不碰其他分区。
+  - 没做的：没有烧到板上，屏、触摸、音频、Wi-Fi 都还没有实板证据。
+- TiRTC：默认构建不含；可选构建见上两条。
 - 拼接模块（摄像头等）暂不使用。
