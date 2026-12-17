@@ -10,7 +10,9 @@
  *     over the loopback backend (xiaotai/rtc_loopback.h): start, dial, one
  *     frame echoed back, hang up, stop.
  * And the call check reads what the call module (core/call) did during the
- * desk's self-test: the arbitration it ran over the same loopback. */
+ * desk's self-test: the arbitration it ran over the same loopback; the AI
+ * chat check what the AI chat (core/ai_chat) did in the same script and the
+ * two AI lines the status screen shows. */
 #include "signaling_check.h"
 
 #include <inttypes.h>
@@ -18,7 +20,10 @@
 #include <string.h>
 
 #include "xiaotai/presence.h"
+#include "xiaotai/ai_chat.h"
 #include "xiaotai/call.h"
+#include "xiaotai/desk.h"
+#include "xiaotai/desk_status.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai/rtc_loopback.h"
@@ -161,5 +166,44 @@ unsigned call_check(void)
     if (c->state != XIAOTAI_CALL_IDLE || c->ended != c->announced + c->dialled) ++failures;
     if (c->announced != 3 || c->waiting_notices != 2 || c->busy_refused != 1 || c->connected != 1) ++failures;
     if (c->last_end != XIAOTAI_CALL_END_MISSED || c->notices_lost || c->stale_events) ++failures;
+    return failures;
+}
+
+/* --------------------------------------------------------- ai chat check */
+
+static xiaotai_ai_chat_status_t s_chat;
+
+static void read_chat(void *ctx)
+{
+    (void)ctx;
+    xiaotai_ai_chat_status(&s_chat);
+    xiaotai_signal_give(&s_read);
+}
+
+unsigned ai_chat_check(void)
+{
+    if (xiaotai_signal_init(&s_read) != XIAOTAI_OK || xiaotai_run(read_chat, NULL) != XIAOTAI_OK ||
+        !xiaotai_signal_take(&s_read, 2000)) {
+        printf("ai chat check: status not read\n");
+        return 1;
+    }
+    const xiaotai_ai_chat_status_t *a = &s_chat;
+    printf("ai chat check: state %s%s, chats %" PRIu32 ", turns %" PRIu32 ", sentences %" PRIu32 ", emotions %" PRIu32
+           " (last %s), preempted %" PRIu32 ", busy refused %" PRIu32 ", events lost %" PRIu32 "\n",
+           xiaotai_ai_chat_state_name(a->state), a->holds_audio ? " holding the audio" : "", a->chats, a->turns,
+           a->sentences, a->emotions, a->emotion, a->preempted, a->busy_refused, a->events_lost);
+    xiaotai_desk_status_t status;
+    xiaotai_desk_status_get(&status);
+    xiaotai_desk_status_line_t lines[XIAOTAI_DESK_STATUS_LINES];
+    xiaotai_desk_status_lines(&status, lines);
+    printf("ai chat check: screen lines \"%s\" / \"%s\"\n", lines[7].text, lines[8].text);
+    unsigned failures = 0;
+    /* The self-test: one chat, one turn of two sentences with one emotion;
+     * the call answered while it spoke took its audio (one preemption), the
+     * AI could not come back during the call (one refusal) and resumed after. */
+    if (a->state != XIAOTAI_AI_CHAT_LISTENING || !a->holds_audio || a->events_lost) ++failures;
+    if (a->chats != 1 || a->turns != 1 || a->sentences != 2 || a->emotions != 1) ++failures;
+    if (a->preempted != 1 || a->busy_refused != 1 || strcmp(a->subtitle, XIAOTAI_DESK_AI_HELP)) ++failures;
+    if (strcmp(lines[7].text, "AI LISTENING  HAPPY") || strcmp(lines[8].text, "SAYS HOW CAN I HELP?")) ++failures;
     return failures;
 }

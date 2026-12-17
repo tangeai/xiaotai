@@ -749,6 +749,7 @@ void app_main(void)
     const unsigned call_failures = call_check();
     printf("call check: %u failures\n", call_failures);
     memory_mark("call check");
+    printf("ai chat check: %u failures\n", ai_chat_check());
     printf("media check: %u failures\n", media_check());
     memory_mark("media check");
 #if XIAOTAI_P4_TIRTC

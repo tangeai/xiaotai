@@ -55,7 +55,7 @@ idf.py -C firmware/esp-idf/esp32s31/mosaico-s31-xiaotai -B <构建目录> --prev
 idf.py -C firmware/esp-idf/esp32s31/mosaico-s31-xiaotai -B <构建目录> build
 ```
 
-需要 ESP-IDF 6.1（`esp32s31` 是预览目标）。当前是基础版：3.0 的 port、framework、hal 与桌面样例接入，开机打印板子身份、能力核对和 10 步自测结果；屏、触摸、音频驱动与 TiRTC 还没接入。
+需要 ESP-IDF 6.1（`esp32s31` 是预览目标）。当前是基础版：3.0 的 port、framework、hal 与桌面样例接入，开机打印板子身份、能力核对和 15 步自测结果；屏、触摸、音频驱动还没接入，TiRTC 有默认关闭的可选构建（只编译验证过）。
 
 ## 测试
 
@@ -86,5 +86,11 @@ python3 tools/run_3_0_host_tests.py
   - ESP-IDF 6.1.0 干净树编译：0 告警，应用 276048 字节，SHA-256 `ca1c0021ee19e28189b682c177a67a05235d159de51cee050200775c8eea66c3`，0 个 TiRTC 符号；实际编进来的 3.0 组件只有 `main` 用到的 5 个。
   - ELF 核对：BBPLL 修复构造函数 `boot_contract_power_bbpll` 在 `.flash.init_array` 里（开机在 `app_main` 之前运行）；OTA 确认任务里调用了 `esp_ota_mark_app_valid_cancel_rollback`。
   - 没做的：这一版没有烧到板上，BBPLL 修复和 OTA 确认都还没有实板证据。
-- TiRTC：ESP32-S31 在官网还没有包，这一版不含 TiRTC。
+- AI 对话与 TiRTC 可选构建（2026-12-17，只编译、未上板）：
+  - 结构：桌面样例的 AI 改由 `core/ai_chat` 管（开机自测 15 步）；开机打印 AI 交互方式，按需求位 0x0000023D 选出“屏+触摸”（`touch-full`，与产品清单一致）。
+  - 默认构建（不含 TiRTC）：ESP-IDF 6.1.0 干净树，0 告警，应用 290080 字节，SHA-256 `0bde696bd4be201bc6396a2dddbdc8056040f0fa2a9486a1d6075ae218e93b47`，0 个 TiRTC 符号。
+  - TiRTC 构建：官方组件仓提交 b17179ae 的 ESP32-S31 ESP-IDF 6.1 库（2.6.3，SHA-256 `223ca3a6…`，与官方契约一致），配置阶段 3 个文件哈希全部核对通过；ESP-IDF 6.1.0 干净树 0 告警，应用 729088 字节，SHA-256 `9b8c887c9a4d8249d62f90a090a791f1fe67e22d981d0df0965eb52d3a2392f6`。
+  - ELF 核对：BBPLL 修复构造函数 `boot_contract_power_bbpll` 在 `.flash.init_array` 里；OTA 确认调用 `esp_ota_mark_app_valid_cancel_rollback`；TiRTC 的 `TiRtcInit`、`TiRtcUninit`、`TiRtcGetVersion` 链接进来，库内版本串 `v2.6.3`；FreeRTOS、C 库结构尺寸的编译期断言（`StaticTask_t` 100 字节等）通过。
+  - 没做的：没有烧到板上（保留板上现有固件），TiRTC 探针、BBPLL 修复和 OTA 确认都还没有实板证据。
+- TiRTC：默认构建不含；可选构建见上一条。
 - 拼接模块（摄像头等）暂不使用。
