@@ -42,10 +42,16 @@ TARGETS = (
     ("firmware/win32/xiaotai-win32-sample/manifest/win32-virtual-v3/board.json",
      "firmware/win32/xiaotai-win32-sample/manifest/win32-desk-basic/product.json",
      "firmware/win32/xiaotai-win32-sample/generated"),
+    ("firmware/linux/xiaotai-linux-sample/manifest/linux-virtual-v3/board.json",
+     "firmware/linux/xiaotai-linux-sample/manifest/linux-desk-basic/product.json",
+     "firmware/linux/xiaotai-linux-sample/generated"),
 )
 
 # 不进 boards/ 登记表的主机虚拟板：只在电脑上跑，不出固件包，2.x 构建与发布工具看不到它。
 HOST_TARGETS = {"win32", "linux"}
+# 接入期的新芯片板（docs/framework/porting-new-chip.md）：platform 写 "rtos"，target 写芯片名，清单放在
+# 自己的工程目录里，同样不进 boards/ 登记表；芯片已属某个登记平台（esp-idf、beken）的不能走这条路。
+PORT_PLATFORMS = {"rtos"}
 HOST_REQUIRED = {"schema_version", "id", "vendor", "model", "platform", "target",
                  "project_dir", "tier", "capabilities", "peripherals", "variants"}
 
@@ -116,18 +122,43 @@ def relative(root: Path, path: Path) -> str:
         raise ConfigError(f"{path.name} 必须在仓库里") from None
 
 
+def registered_platform(target: Any) -> str | None:
+    """芯片已属哪个登记平台（boards/ 的 esp-idf、beken）；不属任何一个时为 None。"""
+    for platform, targets in board_registry.PLATFORM_TARGETS.items():
+        if target in targets:
+            return platform
+    return None
+
+
 def validate_host_board(root: Path, path: Path, data: dict[str, Any]) -> None:
+    """主机虚拟板（platform host）和接入期新芯片板（platform rtos）：不进 boards/ 登记表，字段相同。"""
+    kind = "主机虚拟板" if data.get("platform") == "host" else "接入期新芯片板"
     missing = sorted(HOST_REQUIRED - data.keys())
     unknown = sorted(data.keys() - HOST_REQUIRED - {"status"})
     if missing or unknown:
-        raise ConfigError(f"主机虚拟板缺字段 {missing} 或有不认识的字段 {unknown}")
-    if data["schema_version"] != 2 or data["target"] not in HOST_TARGETS:
-        raise ConfigError("主机虚拟板要 schema_version 2，target 是 win32 或 linux")
+        raise ConfigError(f"{kind}缺字段 {missing} 或有不认识的字段 {unknown}")
+    if data["schema_version"] != 2:
+        raise ConfigError(f"{kind}要 schema_version 2")
+    target = data["target"]
+    if data["platform"] == "host":
+        if target not in HOST_TARGETS:
+            raise ConfigError("主机虚拟板要 schema_version 2，target 是 win32 或 linux")
+    else:
+        if not isinstance(target, str) or not board_registry.ID_PATTERN.fullmatch(target):
+            raise ConfigError("接入期新芯片板的 target 写芯片名，小写字母、数字和连字符")
+        if target in HOST_TARGETS:
+            raise ConfigError(f"target {target} 是主机平台：platform 写 host")
+        owner = registered_platform(target)
+        if owner:
+            raise ConfigError(f"芯片 {target} 已属登记平台 {owner}：platform 写 {owner}，板清单登记到 boards/")
     if not isinstance(data["id"], str) or not board_registry.ID_PATTERN.fullmatch(data["id"]):
         raise ConfigError("板 id 必须是小写连字符")
     if not isinstance(data["capabilities"], list) or len(set(data["capabilities"])) != len(data["capabilities"]):
         raise ConfigError("capabilities 必须是不重复的列表")
-    project = board_registry._resolve_inside(root, data["project_dir"], "project_dir")
+    try:
+        project = board_registry._resolve_inside(root, data["project_dir"], "project_dir")
+    except board_registry.ManifestError as exc:
+        raise ConfigError(str(exc)) from None
     if not project.is_dir():
         raise ConfigError(f"project_dir 不存在：{data['project_dir']}")
     variants = data["variants"]
@@ -144,8 +175,13 @@ def validate(root: Path, board_path: Path, product_path: Path) -> tuple[dict[str
     product = read_json(product_path)
     if not isinstance(board, dict) or not isinstance(product, dict):
         raise ConfigError("清单根节点必须是对象")
-    if board.get("platform") == "host":
+    platform = board.get("platform")
+    if platform == "host" or platform in PORT_PLATFORMS:
         validate_host_board(root, board_path, board)
+    elif platform not in board_registry.PLATFORM_TARGETS:
+        known = "、".join(sorted(board_registry.PLATFORM_TARGETS))
+        raise ConfigError(f"不认识的平台 {platform!r}：主机虚拟板写 host，新芯片接入期写 rtos，"
+                          f"登记平台有 {known}")
     else:
         if board.get("schema_version") != 2:
             raise ConfigError("3.0 生成器只收 schema_version 2 的板清单")

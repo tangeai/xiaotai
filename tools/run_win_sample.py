@@ -156,7 +156,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--keep", type=Path, help="把 exe 留在这个目录")
     args = parser.parse_args(argv)
     if sys.platform != "win32":
-        print("这个样例只在 Windows 上跑；Linux/WSL 请用 tools/run_3_0_host_tests.py")
+        print("这个样例只在 Windows 上跑；Linux/WSL 请用 tools/run_linux_sample.py")
         return 2
     if subprocess.run([sys.executable, "-m", "ziglang", "version"], capture_output=True).returncode != 0:
         print("缺编译器：先运行 python -m pip install ziglang")

@@ -18,9 +18,10 @@
 |---|---|
 | `include/xiaotai/` | 公开头。`port/os.h` 的任务、互斥、信号、队列、事件、临界区都是定长不透明对象，不再漏出任何系统头；`port/atomic.h` 默认透传 `<stdatomic.h>`，工具链缺原子库时用 `XIAOTAI_PORT_ATOMIC_HEADER` 换成替身。 |
 | `common/` | 各端口共用的实现：时钟门、日志门、持久存储工作线程、网络规则；`events_fallback.c` 只用临界区和延时拼出事件位，给没有原生事件组的系统先跑起来。 |
-| `host/` | POSIX 线程实现，主机测试和 Windows 样例都用它；每个对象在实现里用 `_Static_assert` 核对尺寸和对齐。 |
+| `host/` | POSIX 线程实现，主机测试、Linux 样例和 Windows 样例都用它；每个对象在实现里用 `_Static_assert` 核对尺寸和对齐。 |
 | `win32/` | Windows 与 POSIX 的最小差额（`xiaotai_win32_compat.h`），只被强制包含进端口实现，上层看不到。 |
 | `tests/` | 不依赖原厂 SDK 的端口测试。 |
+| `contract.json` | 移植契约：3.0 全部可移植层要端口、网络驱动和板级包提供的函数，按 OS、KV、Log、Time、Net、Board 分组（由 `tools/check_port_contract.py --write` 生成，CI 逐个核对）。新芯片照它实现，见 [porting-new-chip.md](../docs/framework/porting-new-chip.md)。 |
 
 ESP-IDF 实现随第一块板的样例迁入（要 ESP-IDF 编译才能验证）。
 
@@ -28,7 +29,9 @@ ESP-IDF 实现随第一块板的样例迁入（要 ESP-IDF 编译才能验证）
 |---|---|
 | 主机测试（Linux 或 WSL，ASan/UBSan） | `python tools/run_3_0_host_tests.py` |
 | Windows 原生样例（zig cc） | `python tools/run_win_sample.py`，手动试玩加 `--play` |
+| Linux（POSIX）原生样例 | `python3 tools/run_linux_sample.py`，手动试玩加 `--play` |
 | Cortex-M33 裸机符号审计 | `python tools/probe_m33.py --gcc <arm-none-eabi-gcc>` |
+| 移植契约（最小 L5 函数清单） | `python3 tools/check_port_contract.py --report` |
 
 ESP-IDF 实现在 `esp-idf/`（os、mem、sys、diag、kv、digest、clock、console、log、scratch、`cache_arbiter.c`）：FreeRTOS 对象铺在 `os.h` 的不透明存储上，编译期核对大小与对齐。MQTT 在 `esp-idf/mqtt.c`：从 2.x 迁入的标准 esp-mqtt 后端（`mqtt_stock.inc` 原样），只在工程锁了 `espressif/mqtt` 时编进来；2.x 的原生覆盖层没有迁，`XIAOTAI_PORT_MQTT_NATIVE_OVERLAY` 打开会直接编译报错。USB 监视暂留 2.x SDK。
 
