@@ -29,4 +29,6 @@ python3 tools/tirtc_sources.py fetch esp32p4-idf6.1        # 官方组件仓固�
 idf.py -DXIAOTAI_TIRTC_DIR=<仓库>/tirtc-sdk/esp32p4-idf6.1 build
 ```
 
-配置阶段按清单再核一遍：每个文件的 SHA-256、芯片、ESP-IDF 版本，以及 ABI 尺寸（来自官方契约）；任何一项不符都停止构建。仓库里不放任何 TiRTC 库文件。
+ESP32-S31 用 `esp32s31-idf6.1`（`firmware/esp-idf/esp32s31/mosaico-s31-xiaotai` 的开关同 P4）。
+
+配置阶段按清单再核一遍：每个文件的 SHA-256、芯片、ESP-IDF 版本、节拍和 C 库（newlib 或 picolibc，来自官方契约），编译期核对 ABI 尺寸；任何一项不符都停止构建。仓库里不放任何 TiRTC 库文件。

@@ -24,6 +24,7 @@ set(XIAOTAI_COMPONENTS
     xiaotai_rtc
     xiaotai_media
     xiaotai_call
+    xiaotai_ai_chat
     xiaotai_desk
     xiaotai_desk_console
     xiaotai_status_panel

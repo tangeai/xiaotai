@@ -26,10 +26,14 @@ class TirtcSources(unittest.TestCase):
             self.assertTrue(ts.url(self.data, entry).endswith(".tgz"))
         self.assertEqual(ts.tracked_binaries(), [])
 
-    def test_s31_is_a_recorded_gap_not_a_package(self):
+    def test_s31_comes_from_the_official_component(self):
         entry, gap = ts.find(self.data, "esp32s31", "6.1")
-        self.assertIsNone(entry)
-        self.assertEqual(gap["chip"], "esp32s31")
+        self.assertIsNone(gap)
+        self.assertEqual(entry["id"], "esp32s31-idf6.1")
+        self.assertTrue(ts.is_component(entry))
+        self.assertEqual(entry["libc"], "picolibc")
+        self.assertEqual(entry["abi"]["static_task"], 100)
+        self.assertEqual(entry["commit"], ts.package(self.data, "esp32p4-idf6.1")["commit"])
         entry, gap = ts.find(self.data, "esp32s3", "6.0.3")
         self.assertEqual(entry["id"], "esp32s3-idf6.0")
         self.assertEqual(ts.find(self.data, "esp32c5", "6.0"), (None, None))

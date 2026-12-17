@@ -2,17 +2,19 @@
 /* Smallest 3.0 sample on Windows: the desk business (core/desk) with its text
  * front end (app/desk_console) on the public framework and port. On one
  * business task, an AI conversation and a phone-like call (core/call, over the
- * loopback RTC backend of net/rtc) share the microphone: a call during the AI
- * waits as a notice, rejecting keeps the AI and answering ends it; the
+ * loopback RTC backend of net/rtc) share the microphone: a call while the AI
+ * (core/ai_chat) speaks waits as a notice, rejecting keeps the AI and answering
+ * pauses it; the
  * talking call carries PCMA 8 kHz audio (core/media) through the loopback.
  * tools/run_win_sample.py builds it against port/host + port/win32 and checks
  * a fixed script; the boards run the same script at boot. Commands on stdin:
- * ai | ring | answer | reject | hangup | media | wait | key | touch <x> <y> | status |
+ * ai | speak | ring | answer | reject | hangup | media | wait | key | touch <x> <y> | status |
  * quit; the last three drive the live status the boards draw on their
  * screens. */
 #include <stdio.h>
 #include <string.h>
 
+#include "xiaotai/ai_chat.h"
 #include "xiaotai/call.h"
 #include "xiaotai/desk.h"
 #include "xiaotai/desk_console.h"
@@ -39,8 +41,9 @@ int main(void)
 #ifdef _WIN32
     SetConsoleOutputCP(65001);
 #endif
-    const xiaotai_module_t *modules[] = {xiaotai_call_module(), xiaotai_desk_module(xiaotai_desk_console_say, NULL)};
-    const xiaotai_framework_config_t config = {.modules = modules, .module_count = 2, .reserve_owner_terminal = true};
+    const xiaotai_module_t *modules[] = {xiaotai_call_module(), xiaotai_ai_chat_module(),
+                                         xiaotai_desk_module(xiaotai_desk_console_say, NULL)};
+    const xiaotai_framework_config_t config = {.modules = modules, .module_count = 3, .reserve_owner_terminal = true};
     if (xiaotai_desk_use_loopback() != XIAOTAI_OK || xiaotai_framework_start(&config) != XIAOTAI_OK || xiaotai_desk_console_init(print_line, NULL) != XIAOTAI_OK) {
         puts("启动失败");
         return 1;
@@ -48,7 +51,11 @@ int main(void)
     (void)xiaotai_desk_report_board(XIAOTAI_BOARD_TITLE);
     printf("manifest: product %s on board %s, tier %s, needs 0x%08X\n", XIAOTAI_PRODUCT_ID, XIAOTAI_BOARD_ID,
            XIAOTAI_PRODUCT_TIER_NAME, (unsigned)XIAOTAI_PRODUCT_NEEDS_MASK);
-    puts("小钛 3.0 命令行样例：ai | ring | answer | reject | hangup | media | wait | key | touch X Y | status | quit");
+    /* The AI chat's interaction, chosen from the generated needs. */
+    const xiaotai_ai_chat_interaction_t chat = xiaotai_ai_chat_interaction(XIAOTAI_PRODUCT_NEEDS_MASK);
+    printf("ai chat: %s (profile %s, product %s), %s\n", chat.name, chat.profile, XIAOTAI_PRODUCT_INTERACTION,
+           chat.start);
+    puts("小钛 3.0 命令行样例：ai | speak | ring | answer | reject | hangup | media | wait | key | touch X Y | status | quit");
     char line[64];
     while (fgets(line, sizeof line, stdin)) {
         line[strcspn(line, "\r\n")] = 0;

@@ -90,13 +90,44 @@
           "sha256": "23883b8040838fcda10927523536def667cfe7be7fcd8b6f4a1c9410d3e03c04"
         }
       }
+    },
+    {
+      "id": "esp32s31-idf6.1",
+      "version": "2.6.3",
+      "chip": "esp32s31",
+      "system": "ESP-IDF 6.1.0",
+      "toolchain": "riscv32-esp15.2.0_20251204",
+      "idf_versions": [
+        "6.1.0"
+      ],
+      "commit": "b17179ae7fe875fbf734543a1848d31c4a93d51f",
+      "contract": "tirtc/contracts/6.1/esp32s31.json",
+      "package": "tirtc__espressif_esp32s31_idf6_1_0__esp-idf6.1.0-riscv32-esp15.2.0_20251204__v2.6.3__mini.tgz",
+      "package_sha256": "9d8669b188323ae9c67795437412852da61e620faea332cc9090d9f8fc52ef60",
+      "abi": {
+        "static_semaphore": 84,
+        "static_task": 100,
+        "tick": 4,
+        "time": 8,
+        "semaphore_alignment": 4,
+        "freertos_hz": 1000
+      },
+      "libc": "picolibc",
+      "files": {
+        "lib/libTiRTC.a": {
+          "path": "tirtc/lib/6.1/esp32s31/libTiRTC.a",
+          "sha256": "223ca3a660af2aedb02f882358afb9ecfa866ddd61756ad622c19b5bc2259cb8"
+        },
+        "include/tirtc/tiRTC.h": {
+          "path": "tirtc/include/tirtc/tiRTC.h",
+          "sha256": "98a2102a40ebff4bd03128b4e6c44c30bc59f0f22071e989cc9ddecf8f47bc84"
+        },
+        "include/tirtc/basedef.h": {
+          "path": "tirtc/include/tirtc/basedef.h",
+          "sha256": "23883b8040838fcda10927523536def667cfe7be7fcd8b6f4a1c9410d3e03c04"
+        }
+      }
     }
   ],
-  "missing": [
-    {
-      "chip": "esp32s31",
-      "system": "ESP-IDF 6.1",
-      "reason": "no ESP32-S31 package on the TiRTC release site yet; needs an official release from the SDK publisher"
-    }
-  ]
+  "missing": []
 }

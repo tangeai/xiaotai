@@ -20,9 +20,10 @@ static char s_heard[256];
 static const struct {
     const char *command, *expected;
 } k_script[XIAOTAI_DESK_CONSOLE_STEPS] = {
-    /* Call waiting: during the AI a call becomes a notice; reject keeps the
-     * AI, answer ends it. */
-    {"ai", "AI 开始听你说"},     {"ring", "来电提醒"},     {"reject", "AI 对话继续"},
+    /* Call waiting: while the AI speaks a call becomes a notice; reject keeps
+     * the AI speaking, answer pauses it and takes its audio. */
+    {"ai", "AI 开始听你说"},     {"speak", "AI 字幕：How can I help?"},
+    {"ring", "来电提醒"},        {"reject", "AI 对话继续"},
     {"ring", "来电提醒"},        {"answer", "通话中"},     {"ai", "BUSY"},
     {"ring", "忙音"},
     /* The talking call's media: 16 kHz tone -> PCMA 8 kHz -> loopback -> back. */
@@ -122,7 +123,7 @@ bool xiaotai_desk_console_run(const char *line)
     if (!strcmp(line, "wait")) {
         xiaotai_delay_ms(XIAOTAI_DESK_CONSOLE_WAIT_MS);
     } else {
-        static const char *const known[] = {"ai", "ring", "answer", "reject", "hangup", "media"};
+        static const char *const known[] = {"ai", "speak", "ring", "answer", "reject", "hangup", "media"};
         bool found = false;
         for (size_t i = 0; i < sizeof known / sizeof known[0]; ++i) found = found || !strcmp(line, known[i]);
         char intent[24];

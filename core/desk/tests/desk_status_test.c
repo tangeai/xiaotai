@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
 /* The desk's live status on the host: every input event changes the snapshot
  * once and tells the watcher, repeats that change nothing are ignored, and
- * the lines a screen shows follow the snapshot. */
+ * the lines a screen shows follow the snapshot, the AI chat's state, emotion
+ * and last subtitle (in ASCII) included. */
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
 
+#include "xiaotai/ai_chat.h"
 #include "xiaotai/call.h"
 #include "xiaotai/desk.h"
 #include "xiaotai/desk_status.h"
@@ -90,8 +92,8 @@ int main(void)
 
     assert(xiaotai_signal_init(&s_handled) == XIAOTAI_OK);
     xiaotai_desk_status_watch(watcher, &s_watched);
-    const xiaotai_module_t *modules[] = {xiaotai_call_module(), xiaotai_desk_module(say, NULL)};
-    const xiaotai_framework_config_t config = {.modules = modules, .module_count = 2};
+    const xiaotai_module_t *modules[] = {xiaotai_call_module(), xiaotai_ai_chat_module(), xiaotai_desk_module(say, NULL)};
+    const xiaotai_framework_config_t config = {.modules = modules, .module_count = 3};
     assert(xiaotai_desk_use_loopback() == XIAOTAI_OK);
     assert(xiaotai_framework_start(&config) == XIAOTAI_OK);
     settle();
@@ -171,6 +173,39 @@ int main(void)
     }
     s = now();
     assert(s.call == XIAOTAI_CALL_IDLE && s.calls_ended == 1);
+
+    /* The AI lines follow the chat: idle, listening, speaking with its
+     * emotion and sentence, paused by a call, listening again. */
+    expect_line(7, "AI IDLE", XIAOTAI_DESK_TONE_QUIET);
+    expect_line(8, "SAYS --", XIAOTAI_DESK_TONE_QUIET);
+    assert(xiaotai_intent_post("desk.ai", NULL) == XIAOTAI_OK);
+    settle();
+    settle();
+    expect_line(7, "AI LISTENING", XIAOTAI_DESK_TONE_PLAIN);
+    assert(xiaotai_intent_post("desk.speak", NULL) == XIAOTAI_OK);
+    settle();
+    settle();
+    expect_line(7, "AI SPEAKING  HAPPY", XIAOTAI_DESK_TONE_GOOD);
+    expect_line(8, "SAYS HOW CAN I HELP?", XIAOTAI_DESK_TONE_PLAIN);
+    assert(now().ai_sentences == 2);
+    /* A sentence that is not ASCII: one '?' per character, cut to the line. */
+    const char *other = "你好，Xiaotai 在这里。This sentence is far too long for one line.";
+    const xiaotai_args_t subtitle = {.value = 3};
+    assert(xiaotai_event_emit(XIAOTAI_AI_CHAT_EVENT_SUBTITLE, &subtitle, other, strlen(other) + 1U) == XIAOTAI_OK);
+    settle();
+    expect_line(8, "SAYS ???XIAOTAI ????THIS SENTENCE IS F", XIAOTAI_DESK_TONE_PLAIN);
+    assert(xiaotai_intent_post("desk.ring", NULL) == XIAOTAI_OK);
+    assert(xiaotai_intent_post("desk.answer", NULL) == XIAOTAI_OK);
+    settle();
+    settle();
+    expect_line(7, "AI PAUSED BY CALL", XIAOTAI_DESK_TONE_PLAIN);
+    assert(xiaotai_intent_post("desk.hangup", NULL) == XIAOTAI_OK);
+    assert(xiaotai_intent_post("desk.ai", NULL) == XIAOTAI_OK);
+    settle();
+    settle();
+    expect_line(7, "AI LISTENING  HAPPY", XIAOTAI_DESK_TONE_PLAIN);
+    s = now();
+    assert(s.ai == XIAOTAI_AI_CHAT_LISTENING && !s.ai_paused_by_call && s.calls_ended == 2);
 
     /* Every line fits and is printable upper-case ASCII. */
     xiaotai_desk_status_lines(&s, lines);
