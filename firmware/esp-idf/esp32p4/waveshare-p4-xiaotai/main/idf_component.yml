@@ -1,8 +1,9 @@
 ## The ST7796 controller and ES8311 codec drivers used by hal/drivers
 ## (xiaotai_hal_drivers), the MIPI CSI camera device (esp_video, used by
 ## xiaotai_hal_camera), and the ESP32-C6 coprocessor link (esp_hosted, used
-## by xiaotai_hal_hosted) with the Wi-Fi API over it (esp_wifi_remote): the
-## same pinned versions as the 2.x board.
+## by xiaotai_hal_hosted) with the Wi-Fi API over it (esp_wifi_remote), and
+## the MQTT client behind the port's stock backend (port/esp-idf/mqtt.c, used
+## by xiaotai_signaling): the same pinned versions as the 2.x board.
 dependencies:
   espressif/esp_lcd_st7796:
     version: "==1.5.0"
@@ -14,3 +15,5 @@ dependencies:
     version: "==3.0.7"
   espressif/esp_wifi_remote:
     version: "==1.6.5"
+  espressif/mqtt:
+    version: "==1.1.0"

@@ -16,6 +16,8 @@
 #   src/store.c src/history.c src/scan.c  credentials and network list
 #   src/provision.c  provisioning admission, verification and durable commit
 #   src/trace.c src/probe.c src/trace_at.c  packet path and bounded local probe
+#   rtc/src/rtc_session.c    the RTC session core over the public backend
+#                            contract (rtc/include/xiaotai/rtc_backend.h)
 # Internal headers: src/internal.h (units and their interfaces),
 # src/net_platform.h (the platform seam; esp-idf/ and host/ implement it).
 #
@@ -24,7 +26,7 @@
 set(sources src/net.c src/state.c src/config.c src/drivers.c src/wifi_policy.c src/dns_fallback.c
             src/link.c src/backoff.c src/maintenance.c src/store.c src/history.c src/scan.c src/provision.c
             src/trace.c src/probe.c src/trace_at.c src/coprocessor.c src/companion_at.c
-            src/serial.c src/serial_forget.c src/diagnostics.c)
+            src/serial.c src/serial_forget.c src/diagnostics.c rtc/src/rtc_session.c)
 set(requires xiaotai_port xiaotai_framework xiaotai_hal xiaotai_eventlog xiaotai_at)
 set(portal src/captive_dns.c src/portal.c src/portal_json.c)
 if(ESP_PLATFORM)
@@ -46,7 +48,7 @@ if(ESP_PLATFORM)
         list(APPEND native esp-idf/portal_server.c esp-idf/page.c)
     endif()
     idf_component_register(SRCS ${sources} ${native}
-                           INCLUDE_DIRS "include"
+                           INCLUDE_DIRS "include" "rtc/include"
                            PRIV_INCLUDE_DIRS "src"
                            REQUIRES ${requires}
                            PRIV_REQUIRES ${private})

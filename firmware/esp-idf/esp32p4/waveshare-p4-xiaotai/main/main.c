@@ -11,7 +11,9 @@
  * and reports through the framework's events, which the desk says on the
  * console; the check waits for its address, fetches the service list once
  * (a read-only HTTP GET through core/discovery and the port's HTTP client)
- * and leaves the network again.
+ * and leaves the network again. The signaling check then runs the envelope
+ * classifier, creates a presence client without starting it and runs an RTC
+ * session over a loopback backend (signaling_check.c): no broker, no call.
  * The identity engine (core/identity) runs first and only reads the device
  * credentials earlier firmware stored; the console shows their state, never
  * the credentials themselves.
@@ -37,6 +39,7 @@
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai/net.h"
+#include "signaling_check.h"
 #include "status_screen.h"
 #include "xiaotai_product_config.h"
 
@@ -675,6 +678,11 @@ void app_main(void)
     printf(networked ? "network check: %u failures\n" : "network check: skipped (%u), not in the product's needs\n",
            network_failures);
     memory_mark("network check");
+    const unsigned signaling_failures = networked ? signaling_check() : 0U;
+    printf(networked ? "signaling check: %u failures\n"
+                     : "signaling check: skipped (%u), not in the product's needs\n",
+           signaling_failures);
+    memory_mark("signaling check");
     const unsigned screen_failures = screen == XIAOTAI_OK ? screen_check() : 1U;
     printf("status screen: %u failures\n", screen_failures);
     memory_mark("status screen check");

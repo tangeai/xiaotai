@@ -6,8 +6,17 @@
 if(ESP_PLATFORM)
     set(dir "${CMAKE_CURRENT_LIST_DIR}")
     # HTTP is esp-idf/http.c on the platform's blocking esp_http_client (the network
-    # engine downloads coprocessor images with it). MQTT and the USB monitor stay in
-    # the 2.x SDK until a 3.0 product needs them.
+    # engine downloads coprocessor images with it). MQTT is esp-idf/mqtt.c on the
+    # stock esp-mqtt client, built only when the project locks espressif/mqtt (its
+    # main component's idf_component.yml); without it xiaotai/port/mqtt.h has no
+    # implementation and nothing may call it. The USB monitor stays in the 2.x SDK.
+    set(native_mqtt)
+    if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+        idf_build_get_property(build_components BUILD_COMPONENTS)
+        if("espressif__mqtt" IN_LIST build_components)
+            set(native_mqtt "${dir}/esp-idf/mqtt.c" "${dir}/common/mqtt_config.c")
+        endif()
+    endif()
     idf_component_register(
         SRCS "${dir}/esp-idf/os.c" "${dir}/esp-idf/mem.c" "${dir}/esp-idf/sys.c" "${dir}/esp-idf/diag.c"
              "${dir}/esp-idf/kv_nvs.c" "${dir}/esp-idf/digest.c" "${dir}/esp-idf/clock.c"
@@ -15,12 +24,15 @@ if(ESP_PLATFORM)
              "${dir}/esp-idf/scratch.c" "${dir}/esp-idf/cache_arbiter.c" "${dir}/esp-idf/http.c"
              "${dir}/common/clock_gate.c" "${dir}/common/clock_ntp.c" "${dir}/common/console_text.c"
              "${dir}/common/kv_worker.c" "${dir}/common/port_report.c" "${dir}/common/log_gate.c"
-             "${dir}/common/log_store.c" "${dir}/common/http_rules.c"
+             "${dir}/common/log_store.c" "${dir}/common/http_rules.c" ${native_mqtt}
         INCLUDE_DIRS "${dir}/include" "${dir}/esp-idf/include"
         PRIV_INCLUDE_DIRS "${dir}/common"
         REQUIRES freertos heap log
         PRIV_REQUIRES esp_timer esp_hw_support esp_system esp_app_format nvs_flash mbedtls lwip spi_flash
                       esp_partition esp_driver_uart esp_driver_usb_serial_jtag esp_http_client)
+    if(native_mqtt)
+        idf_component_optional_requires(PRIVATE espressif__mqtt)
+    endif()
     # Nothing calls into esp-idf/cache_arbiter.c; keep its start-up constructor.
     target_link_options(${COMPONENT_LIB} INTERFACE "LINKER:-u,xiaotai_port_cache_arbiter_link")
     # The port never logs a URL, a header or a body (xiaotai/port/http.h); the

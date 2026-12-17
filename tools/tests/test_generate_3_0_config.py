@@ -60,7 +60,8 @@ class RepositoryTargets(unittest.TestCase):
         self.assertIn("XIAOTAI_PRODUCT_NEEDS_MASK     0x0000033Du", header)
         self.assertIn('#define XIAOTAI_PRODUCT_TIER_NAME      "T3"', header)
         self.assertIn('set(XIAOTAI_BOARD_DIR "boards/waveshare/p4-rev3-v3")', cmake)
-        for name in ("xiaotai_hal_hosted", "xiaotai_hal_camera", "xiaotai_discovery", "xiaotai_status_panel"):
+        for name in ("xiaotai_hal_hosted", "xiaotai_hal_camera", "xiaotai_discovery", "xiaotai_signaling",
+                     "xiaotai_status_panel"):
             self.assertIn(f"    {name}\n", cmake)
 
     def test_s31_title_and_non_ascii_model(self):

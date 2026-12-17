@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+/* RTC backend contract: the boundary between the portable session core
+ * (xiaotai/rtc_session.h) and the one piece of code that names an RTC package.
+ *
+ * A backend is an ops table plus its own state. The TiRTC backend of a chip is
+ * the only place that includes the package's headers; a host test backend is
+ * plain C. Nothing here names TiRTC, ESP-IDF or an RTOS, so the business layer
+ * and the host tests see the same contract as the boards.
+ *
+ * Rules every backend keeps:
+ *   - It translates and decides nothing: no session state beyond the stack's
+ *     own handles, no retries, no policy. The core owns all of that.
+ *   - Downcalls come from one task at a time (the session's owner). A backend
+ *     whose stack calls back from its own threads hands the upcalls to the
+ *     owner before calling them, or documents that the core may be called
+ *     from that thread; the host test backend calls them inline.
+ *   - Upcalls are given once at start() and stay valid until uninit().
+ *   - Every downcall that fails leaves the backend as it was, so the core can
+ *     simply repeat or abandon it; *detail (never NULL) is the stack's code. */
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "xiaotai/port/err.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* A connection of the RTC stack: an identity only the backend dereferences.
+ * 0 is none. The core never passes one after disconnect() returned for it or
+ * on_closed() reported it. */
+typedef uintptr_t xiaotai_rtc_conn_t;
+
+/* What the linked package can do; constant for the life of the program. */
+typedef struct {
+    const char *name;    /* static, e.g. "tirtc 2.6.3" or "host fake" */
+    bool video;          /* frames of kind VIDEO can be sent and received */
+    bool cancel_pending; /* a connect still waiting for its result can be withdrawn */
+} xiaotai_rtc_caps_t;
+
+/* Everything a start needs. Strings are valid during the call only. */
+typedef struct {
+    const char *device_id;
+    const char *device_secret;
+    const char *endpoint; /* NULL or "": the stack's built-in entry */
+    uint8_t links;        /* most connections at once, 1..XIAOTAI_RTC_LINKS_MAX */
+} xiaotai_rtc_start_t;
+
+#define XIAOTAI_RTC_LINKS_MAX 4U
+
+typedef enum {
+    XIAOTAI_RTC_SYSTEM_STARTED = 0,
+    /* Also unsolicited while started: every connection is then gone. */
+    XIAOTAI_RTC_SYSTEM_STOPPED,
+} xiaotai_rtc_system_t;
+
+/* Why a connection ended or could not be made. */
+typedef enum {
+    XIAOTAI_RTC_END_NONE = 0,
+    XIAOTAI_RTC_END_LOCAL,   /* this side hung up */
+    XIAOTAI_RTC_END_REMOTE,  /* the peer hung up */
+    XIAOTAI_RTC_END_TIMEOUT, /* no answer in time */
+    XIAOTAI_RTC_END_REFUSED, /* the peer or the service refused */
+    XIAOTAI_RTC_END_FAILED,  /* the network or the stack failed */
+} xiaotai_rtc_end_t;
+
+typedef enum {
+    XIAOTAI_RTC_MEDIA_AUDIO = 0,
+    XIAOTAI_RTC_MEDIA_VIDEO,
+    XIAOTAI_RTC_MEDIA_DATA,
+} xiaotai_rtc_media_t;
+
+/* One frame; the bytes travel beside it. */
+typedef struct {
+    xiaotai_rtc_media_t media;
+    uint8_t stream;
+    bool key;              /* VIDEO: a key frame */
+    uint32_t timestamp_ms;
+} xiaotai_rtc_frame_t;
+
+/* Upcalls from the backend into the core. ctx is the core's; data is valid
+ * during the call only. None of them may be called after uninit(). */
+typedef struct {
+    void *ctx;
+    void (*on_system)(void *ctx, xiaotai_rtc_system_t event, int detail);
+    /* Result of connect(): conn 0 means it failed and reason says why. Called
+     * exactly once for every connect() that returned XIAOTAI_OK, never for one
+     * that failed or was cancelled. */
+    void (*on_connected)(void *ctx, uint32_t request, xiaotai_rtc_conn_t conn, xiaotai_rtc_end_t reason,
+                         int detail);
+    /* A live connection broke or the peer hung up; the core still releases it
+     * with disconnect(). */
+    void (*on_ended)(void *ctx, xiaotai_rtc_conn_t conn, xiaotai_rtc_end_t reason, int detail);
+    /* The stack finished releasing a connection after disconnect(). */
+    void (*on_closed)(void *ctx, xiaotai_rtc_conn_t conn);
+    void (*on_frame)(void *ctx, xiaotai_rtc_conn_t conn, const xiaotai_rtc_frame_t *frame, const uint8_t *data,
+                     size_t size);
+} xiaotai_rtc_upcalls_t;
+
+typedef struct {
+    const xiaotai_rtc_caps_t *(*caps)(void *self);
+    /* Starts the stack. XIAOTAI_OK means accepted: on_system(STARTED) follows,
+     * possibly before this returns. */
+    xiaotai_err_t (*start)(void *self, const xiaotai_rtc_start_t *options, const xiaotai_rtc_upcalls_t *upcalls,
+                           int *detail);
+    /* Asks the stack to stop; on_system(STOPPED) follows, possibly before this
+     * returns. XIAOTAI_ERR_INVALID_STATE when it is not started. */
+    xiaotai_err_t (*stop)(void *self, int *detail);
+    /* Releases the stack after STOPPED. Never fails. */
+    void (*uninit)(void *self);
+    /* Asks for a connection to peer with token; request (never 0) comes back
+     * in on_connected. */
+    xiaotai_err_t (*connect)(void *self, const char *peer, const char *token, uint32_t request, int *detail);
+    /* Withdraws a connect still waiting for its result. NULL or
+     * XIAOTAI_ERR_NOT_SUPPORTED without caps.cancel_pending. */
+    xiaotai_err_t (*cancel)(void *self, uint32_t request);
+    /* Releases a connection; on_closed follows. After it returns the handle is
+     * dead for the core whatever the result. */
+    xiaotai_err_t (*disconnect)(void *self, xiaotai_rtc_conn_t conn, int *detail);
+    /* Sends one frame. XIAOTAI_ERR_BUSY: the stack's buffer is full, try the
+     * next frame. XIAOTAI_ERR_INVALID_STATE: conn is not a connection. */
+    xiaotai_err_t (*send)(void *self, xiaotai_rtc_conn_t conn, const xiaotai_rtc_frame_t *frame,
+                          const uint8_t *data, size_t size, int *detail);
+} xiaotai_rtc_backend_ops_t;
+
+/* A backend: its ops and its state. */
+typedef struct {
+    const xiaotai_rtc_backend_ops_t *ops;
+    void *self;
+} xiaotai_rtc_backend_t;
+
+/* [any] True when every mandatory op is present (cancel is optional). */
+bool xiaotai_rtc_backend_valid(const xiaotai_rtc_backend_t *backend);
+
+#ifdef __cplusplus
+}
+#endif
