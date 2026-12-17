@@ -132,7 +132,11 @@ xiaotai_err_t status_screen_start(void)
     s.key = xiaotai_hal_input(0);
     if (!s.display || !s.display->present) return XIAOTAI_ERR_NOT_FOUND;
     const xiaotai_display_desc_t *desc = &s.display->desc;
-    const uint16_t rows = (uint16_t)(desc->transfer_pixels / desc->width);
+    /* One text band (24 rows at this size) per present: a band redraw is one
+     * transfer, and the strip costs 24 rows of DMA memory instead of the
+     * display's whole transfer size. */
+    uint16_t rows = (uint16_t)(desc->transfer_pixels / desc->width);
+    if (rows > STATUS_SCREEN_STRIP_ROWS) rows = STATUS_SCREEN_STRIP_ROWS;
     uint16_t *strip = xiaotai_mem_aligned(XIAOTAI_MEM_DMA, desc->buffer_align ? desc->buffer_align : 4,
                                           (size_t)rows * desc->width * sizeof(uint16_t));
     if (!strip) return XIAOTAI_ERR_NO_MEM;

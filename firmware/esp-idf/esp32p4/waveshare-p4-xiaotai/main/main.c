@@ -9,7 +9,9 @@
  * network engine (net/) runs as a framework module: it brings the
  * coprocessor up, joins with the network earlier firmware stored (read only)
  * and reports through the framework's events, which the desk says on the
- * console; the check waits for its address and leaves the network again.
+ * console; the check waits for its address, fetches the service list once
+ * (a read-only HTTP GET through core/discovery and the port's HTTP client)
+ * and leaves the network again.
  * The identity engine (core/identity) runs first and only reads the device
  * credentials earlier firmware stored; the console shows their state, never
  * the credentials themselves.
@@ -22,9 +24,11 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "sdkconfig.h"
 #include "xiaotai/desk.h"
 #include "xiaotai/desk_console.h"
 #include "xiaotai/desk_status.h"
+#include "xiaotai/discovery.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/hal.h"
 #include "xiaotai/identity.h"
@@ -400,6 +404,53 @@ static bool settled_up(const xiaotai_net_status_t *s)
 
 static bool left(const xiaotai_net_status_t *s) { return s->state == XIAOTAI_NET_HELD && !s->control_pending; }
 
+#define HTTP_CHECK_TIMEOUT_MS 10000U
+
+/* One read-only GET of the service list (CONFIG_XIAOTAI_P4_DISCOVERY_URL)
+ * through the platform core's discovery and the port's HTTP client: prints
+ * the status, the body size, the time and the services read, never an
+ * address. Returns the number of failed steps (0 when the check is off). */
+static unsigned http_check(void)
+{
+    const char *builtin = CONFIG_XIAOTAI_P4_DISCOVERY_URL;
+    if (!builtin[0]) {
+        printf("http check: off\n");
+        return 0;
+    }
+    char url[XIAOTAI_ENDPOINT_URL_MAX];
+    if (xiaotai_discovery_url(NULL, builtin, url, sizeof url, NULL) != XIAOTAI_OK) {
+        printf("http check: discovery URL not admissible\n");
+        return 1;
+    }
+    /* The document and the body buffer live in PSRAM for the check only. */
+    xiaotai_discovery_t *document = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, sizeof *document);
+    char *body = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, XIAOTAI_DISCOVERY_DOCUMENT_MAX);
+    if (!document || !body) {
+        xiaotai_mem_free(document);
+        xiaotai_mem_free(body);
+        printf("http check: no memory\n");
+        return 1;
+    }
+    static const char *const required[] = {"device", "mqtt"};
+    xiaotai_discovery_result_t result;
+    const int64_t began = xiaotai_time_us();
+    const xiaotai_err_t err = xiaotai_discovery_fetch(url, HTTP_CHECK_TIMEOUT_MS, required, 2, body,
+                                                      XIAOTAI_DISCOVERY_DOCUMENT_MAX, document, &result);
+    const unsigned wall_ms = (unsigned)((xiaotai_time_us() - began) / 1000);
+    printf("http check: GET service list 0x%x, transport 0x%x, status %d, %u body bytes, %" PRIu32
+           " ms (client), %u ms (wall)\n",
+           (unsigned)err, (unsigned)result.transport, result.status, (unsigned)result.body_bytes, result.elapsed_ms,
+           wall_ms);
+    if (err == XIAOTAI_OK) {
+        printf("http check: %u services (%u refused), device %s, mqtt %s\n", (unsigned)document->count,
+               document->rejected, xiaotai_discovery_find(document, "device") ? "present" : "missing",
+               xiaotai_discovery_find(document, "mqtt") ? "present" : "missing");
+    }
+    xiaotai_mem_free(document);
+    xiaotai_mem_free(body);
+    return err == XIAOTAI_OK ? 0 : 1;
+}
+
 /* The network engine (net/) brought the coprocessor up and joined on its own
  * after the framework started: waits for its address, reads the
  * coprocessor's identity it recorded, then leaves the network. Nothing is
@@ -426,6 +477,7 @@ static unsigned network_check(int64_t started_us)
         printf("coprocessor info (net engine) 0x%x\n", (unsigned)err);
         ++failures;
     }
+    failures += http_check();
     const int64_t leaving = xiaotai_time_us();
     err = xiaotai_net_disconnect();
     const int left_ms = err == XIAOTAI_OK ? wait_status(&status, left, NET_LEAVE_WAIT_MS, leaving) : -1;
@@ -435,6 +487,15 @@ static unsigned network_check(int64_t started_us)
     /* The desk says the loss on the owner task; let it reach the console. */
     xiaotai_delay_ms(200);
     return failures;
+}
+
+/* Internal RAM after one stage of the boot check: where the low point is. */
+static void memory_mark(const char *stage)
+{
+    xiaotai_mem_stats_t internal;
+    xiaotai_mem_stats(XIAOTAI_MEM_INTERNAL, &internal);
+    printf("memory after %s: internal free %u min %u\n", stage, (unsigned)internal.free,
+           (unsigned)internal.minimum_free);
 }
 
 static void print_memory(void)
@@ -514,14 +575,19 @@ void app_main(void)
     printf("product needs 0x%" PRIx32 ": %s, missing 0x%" PRIx32 "\n", (uint32_t)PRODUCT_NEEDS,
            need == XIAOTAI_OK ? "met" : "not met", missing);
 
+    memory_mark("hal init");
     const unsigned display_failures = display_check();
     printf("display check: %u failures\n", display_failures);
+    memory_mark("display check");
     const unsigned audio_failures = audio_check();
     printf("audio check: %u failures\n", audio_failures);
+    memory_mark("audio check");
     const unsigned camera_failures = camera_check();
     printf("camera check: %u failures\n", camera_failures);
+    memory_mark("camera check");
     const unsigned key_failures = key_check();
     printf("key check: %u failures\n", key_failures);
+    memory_mark("key check");
 
     /* The identity engine, the network engine and the desk as the framework's
      * modules. Identity comes first: its init installs the setting store and
@@ -562,6 +628,7 @@ void app_main(void)
     printf("xiaotai 3.0 basic self-test: %u/%u\n", passed, (unsigned)XIAOTAI_DESK_CONSOLE_STEPS);
     const unsigned network_failures = network_check(started);
     printf("network check: %u failures\n", network_failures);
+    memory_mark("network check");
     const unsigned screen_failures = screen == XIAOTAI_OK ? screen_check() : 1U;
     printf("status screen: %u failures\n", screen_failures);
     xiaotai_hal_report(report_line, NULL);

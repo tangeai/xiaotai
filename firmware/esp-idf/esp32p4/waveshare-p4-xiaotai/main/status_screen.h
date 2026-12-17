@@ -22,6 +22,8 @@ typedef struct {
 } status_screen_stats_t;
 
 #define STATUS_SCREEN_SLOW_MS 200U
+/* Rows of the strip the panel fills and presents at a time (internal DMA memory). */
+#define STATUS_SCREEN_STRIP_ROWS 24U
 
 /* Before xiaotai_framework_start(): hooks the redraw to the snapshot. */
 xiaotai_err_t status_screen_prepare(void);
