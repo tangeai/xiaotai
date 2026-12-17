@@ -9,6 +9,7 @@
 #define XIAOTAI_BOARD_ID               "win32-virtual-v3"
 #define XIAOTAI_BOARD_VENDOR           "XiaoTai"
 #define XIAOTAI_BOARD_MODEL            "Windows virtual desk"
+#define XIAOTAI_BOARD_TITLE            "Windows virtual desk"
 #define XIAOTAI_BOARD_PLATFORM         "host"
 #define XIAOTAI_BOARD_TARGET           "win32"
 #define XIAOTAI_PRODUCT_TIER           1

@@ -24,6 +24,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "esp_heap_caps.h"
 #include "sdkconfig.h"
 #include "xiaotai/desk.h"
 #include "xiaotai/desk_console.h"
@@ -43,6 +44,8 @@
  * tools/generate_3_0_config.py writes from the board and product manifests. */
 #define PRODUCT_NEEDS XIAOTAI_PRODUCT_NEEDS
 _Static_assert(PRODUCT_NEEDS == XIAOTAI_PRODUCT_NEEDS_MASK, "generated needs disagree with xiaotai/needs.h");
+
+static void memory_mark(const char *stage);
 
 #define NET_POLL_MS 50U
 #define NET_UP_WAIT_MS 30000U
@@ -469,6 +472,7 @@ static unsigned network_check(int64_t started_us)
     /* Neither the network name nor the addresses are printed. */
     printf("net up %d ms after framework start: generation %u, IPv4 by DHCP, kind %u, failures before %u\n", up_ms,
            (unsigned)status.generation, (unsigned)status.kind, (unsigned)status.failures);
+    memory_mark("net up");
     unsigned failures = 0;
     xiaotai_coprocessor_info_t info;
     xiaotai_err_t err = xiaotai_net_coprocessor_info(false, &info);
@@ -480,6 +484,7 @@ static unsigned network_check(int64_t started_us)
         ++failures;
     }
     failures += http_check();
+    memory_mark("http check");
     const int64_t leaving = xiaotai_time_us();
     err = xiaotai_net_disconnect();
     const int left_ms = err == XIAOTAI_OK ? wait_status(&status, left, NET_LEAVE_WAIT_MS, leaving) : -1;
@@ -491,13 +496,31 @@ static unsigned network_check(int64_t started_us)
     return failures;
 }
 
-/* Internal RAM after one stage of the boot check: where the low point is. */
+/* Lowest internal free RAM over the stages measured so far (0: none yet). */
+static size_t s_stage_low;
+
+/* Internal RAM after one stage of the boot check: free now, ESP-IDF's minimum
+ * since boot, and the low point within this stage alone (ESP-IDF's local
+ * minimum, restarted at every mark), so the stage that sets the low point
+ * shows itself. ESP-IDF's minimum since boot counts the internal pool that
+ * PSRAM support reserves after startup (CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL)
+ * as never free, so it reads that much lower than the RAM ever was; a local
+ * minimum restarts the pool from its real free bytes. The first mark only
+ * starts the local minimum. */
 static void memory_mark(const char *stage)
 {
+    static bool monitoring;
+    const size_t stage_min = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
+    if (monitoring) {
+        (void)heap_caps_monitor_local_minimum_free_size_stop();
+        if (!s_stage_low || stage_min < s_stage_low) s_stage_low = stage_min;
+    }
     xiaotai_mem_stats_t internal;
     xiaotai_mem_stats(XIAOTAI_MEM_INTERNAL, &internal);
-    printf("memory after %s: internal free %u min %u\n", stage, (unsigned)internal.free,
+    printf("memory after %s: internal free %u, low in this stage %u, lowest stage %u (ESP-IDF min %u)\n", stage,
+           (unsigned)internal.free, monitoring ? (unsigned)stage_min : 0U, (unsigned)s_stage_low,
            (unsigned)internal.minimum_free);
+    monitoring = heap_caps_monitor_local_minimum_free_size_start() == ESP_OK;
 }
 
 static void print_memory(void)
@@ -507,8 +530,8 @@ static void print_memory(void)
     xiaotai_mem_stats(XIAOTAI_MEM_BULK, &bulk);
     xiaotai_mem_failure_t failure;
     xiaotai_mem_failure(&failure);
-    printf("memory internal free %u min %u largest %u; bulk%s free %u min %u; alloc failures %u%s\n",
-           (unsigned)internal.free, (unsigned)internal.minimum_free, (unsigned)internal.largest_block,
+    printf("memory internal free %u lowest stage %u largest %u; bulk%s free %u min %u; alloc failures %u%s\n",
+           (unsigned)internal.free, (unsigned)s_stage_low, (unsigned)internal.largest_block,
            xiaotai_mem_has_external() ? " (PSRAM)" : "", (unsigned)bulk.free, (unsigned)bulk.minimum_free,
            (unsigned)failure.failures, failure.installed ? "" : " (hook not installed)");
 }
@@ -524,8 +547,27 @@ static const char *identity_state_name(xiaotai_identity_state_t state)
     return "?";
 }
 
-static xiaotai_desk_part_state_t part_state(unsigned failures)
+/* Which checks run follows the product's needs from the manifests: a part
+ * the product does not need is neither checked nor shown as present. */
+static bool product_needs(uint32_t need) { return (XIAOTAI_PRODUCT_NEEDS_MASK & need) == need; }
+
+static unsigned part_check(const char *name, uint32_t need, unsigned (*check)(void))
 {
+    if (!product_needs(need)) {
+        printf("%s check: skipped, not in the product's needs\n", name);
+        return 0;
+    }
+    const unsigned failures = check();
+    printf("%s check: %u failures\n", name, failures);
+    char stage[24];
+    snprintf(stage, sizeof stage, "%s check", name);
+    memory_mark(stage);
+    return failures;
+}
+
+static xiaotai_desk_part_state_t part_state(uint32_t need, unsigned failures)
+{
+    if (!product_needs(need)) return XIAOTAI_DESK_PART_ABSENT;
     return failures ? XIAOTAI_DESK_PART_FAILED : XIAOTAI_DESK_PART_READY;
 }
 
@@ -565,9 +607,10 @@ static unsigned screen_check(void)
 
 void app_main(void)
 {
-    printf("xiaotai 3.0 basic: Waveshare ESP32-P4\n");
+    printf("xiaotai 3.0 basic: %s\n", XIAOTAI_BOARD_TITLE);
     printf("manifest: product %s on board %s, tier %s, needs 0x%08X\n", XIAOTAI_PRODUCT_ID, XIAOTAI_BOARD_ID,
            XIAOTAI_PRODUCT_TIER_NAME, (unsigned)XIAOTAI_PRODUCT_NEEDS_MASK);
+    memory_mark("boot");
     const xiaotai_err_t hal = xiaotai_hal_init();
     xiaotai_board_identity_t identity;
     xiaotai_hal_identity(&identity);
@@ -580,18 +623,11 @@ void app_main(void)
            need == XIAOTAI_OK ? "met" : "not met", missing);
 
     memory_mark("hal init");
-    const unsigned display_failures = display_check();
-    printf("display check: %u failures\n", display_failures);
-    memory_mark("display check");
-    const unsigned audio_failures = audio_check();
-    printf("audio check: %u failures\n", audio_failures);
-    memory_mark("audio check");
-    const unsigned camera_failures = camera_check();
-    printf("camera check: %u failures\n", camera_failures);
-    memory_mark("camera check");
-    const unsigned key_failures = key_check();
-    printf("key check: %u failures\n", key_failures);
-    memory_mark("key check");
+    const unsigned display_failures = part_check("display", XIAOTAI_NEED_DISPLAY, display_check);
+    const unsigned audio_failures =
+        part_check("audio", XIAOTAI_NEED_AUDIO_IN | XIAOTAI_NEED_AUDIO_OUT, audio_check);
+    const unsigned camera_failures = part_check("camera", XIAOTAI_NEED_CAMERA, camera_check);
+    const unsigned key_failures = part_check("key", XIAOTAI_NEED_KEY, key_check);
 
     /* The identity engine, the network engine and the desk as the framework's
      * modules. Identity comes first: its init installs the setting store and
@@ -618,23 +654,30 @@ void app_main(void)
     }
     printf("identity: %s, generation %" PRIu32 "\n", identity_state_name(xiaotai_identity_state()),
            xiaotai_identity_generation());
-    (void)xiaotai_desk_report_board("Waveshare P4");
-    (void)xiaotai_desk_report_part(XIAOTAI_DESK_DISPLAY, part_state(display_failures));
-    (void)xiaotai_desk_report_part(XIAOTAI_DESK_AUDIO, part_state(audio_failures));
-    (void)xiaotai_desk_report_part(XIAOTAI_DESK_CAMERA, part_state(camera_failures));
-    (void)xiaotai_desk_report_part(XIAOTAI_DESK_KEY, part_state(key_failures));
+    memory_mark("framework start");
+    (void)xiaotai_desk_report_board(XIAOTAI_BOARD_TITLE);
+    (void)xiaotai_desk_report_part(XIAOTAI_DESK_DISPLAY, part_state(XIAOTAI_NEED_DISPLAY, display_failures));
+    (void)xiaotai_desk_report_part(XIAOTAI_DESK_AUDIO,
+                                   part_state(XIAOTAI_NEED_AUDIO_IN | XIAOTAI_NEED_AUDIO_OUT, audio_failures));
+    (void)xiaotai_desk_report_part(XIAOTAI_DESK_CAMERA, part_state(XIAOTAI_NEED_CAMERA, camera_failures));
+    (void)xiaotai_desk_report_part(XIAOTAI_DESK_KEY, part_state(XIAOTAI_NEED_KEY, key_failures));
     const xiaotai_display_t *display = xiaotai_hal_display(0);
-    (void)xiaotai_desk_report_part(XIAOTAI_DESK_TOUCH, display && display->read_touch ? part_state(display_failures)
-                                                                                      : XIAOTAI_DESK_PART_ABSENT);
+    (void)xiaotai_desk_report_part(XIAOTAI_DESK_TOUCH, display && display->read_touch
+                                                           ? part_state(XIAOTAI_NEED_TOUCH, display_failures)
+                                                           : XIAOTAI_DESK_PART_ABSENT);
     const xiaotai_err_t screen = status_screen_start();
     printf("status screen start 0x%x\n", (unsigned)screen);
+    memory_mark("status screen start");
     const unsigned passed = xiaotai_desk_console_selftest();
     printf("xiaotai 3.0 basic self-test: %u/%u\n", passed, (unsigned)XIAOTAI_DESK_CONSOLE_STEPS);
-    const unsigned network_failures = network_check(started);
-    printf("network check: %u failures\n", network_failures);
+    const bool networked = product_needs(XIAOTAI_NEED_NETWORK);
+    const unsigned network_failures = networked ? network_check(started) : 0U;
+    printf(networked ? "network check: %u failures\n" : "network check: skipped (%u), not in the product's needs\n",
+           network_failures);
     memory_mark("network check");
     const unsigned screen_failures = screen == XIAOTAI_OK ? screen_check() : 1U;
     printf("status screen: %u failures\n", screen_failures);
+    memory_mark("status screen check");
     xiaotai_hal_report(report_line, NULL);
     print_memory();
 }

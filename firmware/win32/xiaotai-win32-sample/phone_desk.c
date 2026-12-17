@@ -41,7 +41,7 @@ int main(void)
         puts("启动失败");
         return 1;
     }
-    (void)xiaotai_desk_report_board("Windows sample");
+    (void)xiaotai_desk_report_board(XIAOTAI_BOARD_TITLE);
     printf("manifest: product %s on board %s, tier %s, needs 0x%08X\n", XIAOTAI_PRODUCT_ID, XIAOTAI_BOARD_ID,
            XIAOTAI_PRODUCT_TIER_NAME, (unsigned)XIAOTAI_PRODUCT_NEEDS_MASK);
     puts("小钛 3.0 命令行样例：ai | ring | answer | hangup | wait | key | touch X Y | status | quit");

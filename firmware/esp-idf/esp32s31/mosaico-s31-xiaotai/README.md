@@ -2,10 +2,13 @@
 
 板：[`boards/espressif/esp-mosaico-v3`](../../../../boards/espressif/esp-mosaico-v3/README.md) · 产品：[`products/mosaico-s31-basic`](../../../../products/mosaico-s31-basic/product.json)
 
-3.0 各层作为 ESP-IDF 组件接入（[`../../xiaotai_components.cmake`](../../xiaotai_components.cmake) 按 `xiaotai_*` 名登记 `port/`、`common/framework`、`hal/`、`core/desk`、`app/desk_console`），板包是 `boards/espressif/esp-mosaico-v3`。开机做三件事，全部打到串口：
+3.0 各层作为 ESP-IDF 组件接入（[`../../xiaotai_components.cmake`](../../xiaotai_components.cmake) 按 `xiaotai_*` 名登记 `port/`、`common/framework`、`hal/`、`core/desk`、`app/desk_console`），板包是 `boards/espressif/esp-mosaico-v3`。组件列表、板包目录、产品需求位和板名由 `tools/generate_3_0_config.py` 从板清单和产品清单生成到 `generated/`，不手写；列表是这块板能用的组件，ESP-IDF 只编 `main` 用到的那几个。开机做这几件事，全部打到串口：
 
-1. `xiaotai_hal_init()` 启动板表，打印板子身份和板级诊断；
-2. 用 `xiaotai_hal_require()` 对照产品需要的能力，打印缺什么（零件驱动还没接入，现在会如实报缺音频、屏和触摸）；
+0. 启动契约（`main/boot_contract.c`，装在板子自带系统下面的应用都要做）：
+   - **BBPLL 开机修复**：板子的系统若用 ESP-IDF 6.2 的引导程序，它会关掉 BBPLL、留给应用自己打开；ESP-IDF 6.1 的应用不会去开，80/160/240 MHz 时钟不起，第一个用它的外设（UART0 更新寄存器）就卡死。构造函数在 `app_main` 之前照 6.2 的 `clk_ll_bbpll_enable()` 把它打开；已经开着就什么都不变。只在 ESP32-S31 且 ESP-IDF 低于 6.2 时编入。
+   - **OTA 确认**：运行在 OTA 槽且镜像处于“待确认”时，10 秒后调用 `esp_ota_mark_app_valid_cancel_rollback()`，免得板子的系统把它回滚；不在 OTA 槽或已确认就什么都不写。开机打印 `boot contract: ...`。
+1. 打印产品、板、级别和需求位（`manifest: ...`），`xiaotai_hal_init()` 启动板表，打印板子身份和板级诊断；
+2. 用 `xiaotai_hal_require()` 对照产品需要的能力，打印缺什么（零件驱动还没接入，现在会如实报缺音频、屏、触摸、按键和网络）；
 3. 启动框架，跑桌面样例的 10 步自测（和 Windows 样例同一段脚本），打印 `xiaotai 3.0 basic self-test: n/10`。
 
 不含 TiRTC：ESP32-S31 在 TiRTC 官网还没有包（[`net/rtc/sources.json`](../../../../net/rtc/sources.json)）。
