@@ -70,17 +70,37 @@ int main(void)
     CHECK(xiaotai_rtc_loopback_close(&lb));
     CHECK(xiaotai_rtc_session_state(&s) == XIAOTAI_RTC_SESSION_READY && s_reason == XIAOTAI_RTC_END_REMOTE);
 
-    /* Refusal. */
+    /* Deferred frames: held until the poll, BUSY when the queue is full,
+     * dropped with their connection. */
     lb.hold_answer = lb.hold_close = false;
+    lb.defer_frames = true;
+    CHECK(xiaotai_rtc_session_needs_poll(&s));
+    CHECK(xiaotai_rtc_session_dial(&s, "peer", NULL) == XIAOTAI_OK);
+    const unsigned frames_before = s_events[XIAOTAI_RTC_SESSION_EVENT_FRAME];
+    for (unsigned i = 0; i < XIAOTAI_RTC_LOOPBACK_QUEUE; ++i)
+        CHECK(xiaotai_rtc_session_send(&s, &frame, pcm, sizeof pcm) == XIAOTAI_OK);
+    CHECK(xiaotai_rtc_session_send(&s, &frame, pcm, sizeof pcm) == XIAOTAI_ERR_BUSY);
+    CHECK(s_events[XIAOTAI_RTC_SESSION_EVENT_FRAME] == frames_before);
+    CHECK(xiaotai_rtc_session_poll(&s) == XIAOTAI_RTC_LOOPBACK_QUEUE && lb.polled == XIAOTAI_RTC_LOOPBACK_QUEUE);
+    CHECK(s_events[XIAOTAI_RTC_SESSION_EVENT_FRAME] == frames_before + XIAOTAI_RTC_LOOPBACK_QUEUE);
+    CHECK(xiaotai_rtc_session_poll(&s) == 0);
+    CHECK(xiaotai_rtc_session_send(&s, &frame, pcm, sizeof pcm) == XIAOTAI_OK && lb.queued == 1);
+    CHECK(xiaotai_rtc_session_hangup(&s) == XIAOTAI_OK && lb.queued == 0 && lb.dropped == 1);
+    CHECK(xiaotai_rtc_session_poll(&s) == 0 &&
+          s_events[XIAOTAI_RTC_SESSION_EVENT_FRAME] == frames_before + XIAOTAI_RTC_LOOPBACK_QUEUE);
+    lb.defer_frames = false;
+
+    /* Refusal. */
     lb.refuse = XIAOTAI_RTC_END_REFUSED;
     CHECK(xiaotai_rtc_session_dial(&s, "peer", NULL) == XIAOTAI_OK);
     CHECK(xiaotai_rtc_session_state(&s) == XIAOTAI_RTC_SESSION_READY && s_reason == XIAOTAI_RTC_END_REFUSED);
 
     CHECK(xiaotai_rtc_session_stop(&s) == XIAOTAI_OK);
     CHECK(xiaotai_rtc_session_state(&s) == XIAOTAI_RTC_SESSION_IDLE && !lb.started && !lb.up);
+    CHECK(xiaotai_rtc_session_poll(&s) == 0); /* idle: nothing to poll */
     xiaotai_rtc_session_stats_t stats;
     xiaotai_rtc_session_stats(&s, &stats);
-    CHECK(stats.stray == 0 && stats.ended == 4 && lb.connects == 4);
+    CHECK(stats.stray == 0 && stats.ended == 5 && lb.connects == 5);
     puts("net_rtc_loopback: ok");
     return 0;
 }

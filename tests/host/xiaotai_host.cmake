@@ -29,6 +29,7 @@ set(XIAOTAI_HOST_COMPONENT_DIRS
     xiaotai_signaling=net/signaling
     xiaotai_rtc=net/rtc
     xiaotai_identity=core/identity
+    xiaotai_media=core/media
     xiaotai_call=core/call
     xiaotai_desk=core/desk
     xiaotai_desk_console=app/desk_console

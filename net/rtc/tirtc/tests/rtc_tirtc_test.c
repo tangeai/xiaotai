@@ -181,7 +181,9 @@ static void one_call(void)
     fi = (TIRTCFRAMEINFO){.media = TIRTC_MEDIA_MESSAGE, .length = XIAOTAI_RTC_TIRTC_FRAME_MAX + 1};
     uint8_t big[XIAOTAI_RTC_TIRTC_FRAME_MAX + 1] = {0};
     fake_tirtc.cbs->on_message(CONN(0x1234), &fi, big); /* too big for the ring */
-    CHECK(xiaotai_rtc_tirtc_poll() == 1 && s_frame_size == 160 && s_frame_media == XIAOTAI_RTC_MEDIA_AUDIO);
+    /* Through the session's poll (the backend's poll op), as core/call drives it. */
+    CHECK(xiaotai_rtc_session_needs_poll(&s_session));
+    CHECK(xiaotai_rtc_session_poll(&s_session) == 1 && s_frame_size == 160 && s_frame_media == XIAOTAI_RTC_MEDIA_AUDIO);
     xiaotai_rtc_tirtc_stats_t st;
     xiaotai_rtc_tirtc_stats(&st);
     CHECK(st.audio_sent == 1 && st.audio_received == 1 && st.audio_rejected == 2 && st.dropped == 1);

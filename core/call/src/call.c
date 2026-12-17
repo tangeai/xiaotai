@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "xiaotai/media.h"
 #include "xiaotai/rtc_session.h"
 
 #define DEFAULT_RING_MS 45000U
@@ -25,6 +26,8 @@ static struct {
     xiaotai_rtc_backend_t backend;
     char device_id[ID_MAX], device_secret[SECRET_MAX], endpoint[ENDPOINT_MAX];
     uint32_t ring_ms;
+    void (*audio_out)(void *ctx, const int16_t *pcm, size_t samples);
+    void *audio_ctx;
     /* Owner task. */
     bool running;
     xiaotai_rtc_session_t rtc;
@@ -38,6 +41,9 @@ static struct {
     notice_t outbox[XIAOTAI_CALL_OUTBOX];
     size_t outbox_head, outbox_count;
     uint32_t retry_timer;
+    uint32_t poll_timer;
+    xiaotai_media_bridge_t media; /* open exactly while a call talks */
+    uint32_t media_ts;            /* timestamp of the next frame sent, ms */
 } s;
 
 static void finish(xiaotai_call_end_t reason);
@@ -155,6 +161,8 @@ static void finish(xiaotai_call_end_t reason)
     const uint32_t session = s.status.session;
     s.status.state = XIAOTAI_CALL_IDLE;
     cancel_ring();
+    /* Nothing reaches audio_out after this: late frames count as dropped. */
+    if (xiaotai_media_bridge_close(&s.media)) ++s.status.media_closes;
     if (s.rtc_owner == session &&
         (was == XIAOTAI_CALL_DIALING || was == XIAOTAI_CALL_CONNECTING || was == XIAOTAI_CALL_TALKING)) {
         /* Its RTC end comes back later (or now) and is recognised as old. */
@@ -225,6 +233,8 @@ static void on_rtc(void *ctx, const xiaotai_rtc_session_event_t *event)
         }
         s.status.state = XIAOTAI_CALL_TALKING;
         ++s.status.connected;
+        if (xiaotai_media_bridge_open(&s.media) == XIAOTAI_OK) ++s.status.media_opens;
+        s.media_ts = 0;
         if (s.activity) xiaotai_activity_set_generation(s.activity, s.status.session);
         notice(XIAOTAI_EVENT_CALL_CONNECTED, s.status.session, s.status.peer, false);
         break;
@@ -240,8 +250,33 @@ static void on_rtc(void *ctx, const xiaotai_rtc_session_event_t *event)
         finish(end_of(event->reason, s.status.outgoing));
         break;
     }
-    case XIAOTAI_RTC_SESSION_EVENT_FRAME: break;
+    case XIAOTAI_RTC_SESSION_EVENT_FRAME: {
+        int16_t pcm[2U * XIAOTAI_MEDIA_NET_FRAME_MAX];
+        size_t samples = 0;
+        if (!current || s.status.state != XIAOTAI_CALL_TALKING || !event->frame ||
+            event->frame->media != XIAOTAI_RTC_MEDIA_AUDIO ||
+            xiaotai_media_bridge_downlink(&s.media, event->data, event->size, pcm, sizeof pcm / sizeof pcm[0],
+                                          &samples) != XIAOTAI_OK) {
+            ++s.status.frames_dropped;
+            break;
+        }
+        ++s.status.frames_received;
+        if (s.audio_out) s.audio_out(s.audio_ctx, pcm, samples);
+        break;
     }
+    }
+}
+
+/* Delivers what a queuing backend holds; runs while the RTC stack does. */
+static void poll_rtc(void *ctx)
+{
+    (void)ctx;
+    s.poll_timer = 0;
+    if (!s.running) return;
+    s.status.polled += xiaotai_rtc_session_poll(&s.rtc);
+    if (xiaotai_rtc_session_state(&s.rtc) != XIAOTAI_RTC_SESSION_IDLE &&
+        xiaotai_timer_start(XIAOTAI_CALL_POLL_MS, poll_rtc, NULL, &s.poll_timer) != XIAOTAI_OK)
+        s.poll_timer = 0;
 }
 
 /* ------------------------------------------------------- framework events */
@@ -269,7 +304,8 @@ static xiaotai_err_t call_init(void)
 {
     s.running = true;
     s.rtc_ready = false;
-    s.rtc_owner = s.activity = s.ring_timer = s.retry_timer = 0;
+    s.rtc_owner = s.activity = s.ring_timer = s.retry_timer = s.poll_timer = 0;
+    xiaotai_media_bridge_init(&s.media);
     s.outbox_head = s.outbox_count = 0;
     memset(&s.status, 0, sizeof s.status);
     s.token[0] = '\0';
@@ -290,7 +326,9 @@ static void call_start(void)
         .endpoint = s.endpoint[0] ? s.endpoint : NULL,
         .links = 1,
     };
-    (void)xiaotai_rtc_session_start(&s.rtc, &options);
+    if (xiaotai_rtc_session_start(&s.rtc, &options) == XIAOTAI_OK && xiaotai_rtc_session_needs_poll(&s.rtc) &&
+        xiaotai_timer_start(XIAOTAI_CALL_POLL_MS, poll_rtc, NULL, &s.poll_timer) != XIAOTAI_OK)
+        s.poll_timer = 0;
 }
 
 xiaotai_err_t xiaotai_call_configure(const xiaotai_call_config_t *config)
@@ -311,6 +349,8 @@ xiaotai_err_t xiaotai_call_configure(const xiaotai_call_config_t *config)
     memcpy(s.device_secret, secret, sizeof secret);
     memcpy(s.endpoint, endpoint, sizeof endpoint);
     s.ring_ms = config->ring_timeout_ms ? config->ring_timeout_ms : DEFAULT_RING_MS;
+    s.audio_out = config->audio_out;
+    s.audio_ctx = config->audio_ctx;
     return XIAOTAI_OK;
 }
 
@@ -421,6 +461,23 @@ xiaotai_err_t xiaotai_call_peer_cancel(uint32_t session)
         return stale();
     finish(XIAOTAI_CALL_END_PEER_CANCEL);
     return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_call_send_audio(const int16_t *pcm, size_t samples)
+{
+    if (!pcm) return XIAOTAI_ERR_INVALID_ARG;
+    if (!s.running || s.status.state != XIAOTAI_CALL_TALKING || !xiaotai_media_bridge_is_open(&s.media))
+        return XIAOTAI_ERR_INVALID_STATE;
+    uint8_t pcma[XIAOTAI_MEDIA_NET_FRAME];
+    size_t size = 0;
+    xiaotai_err_t err = xiaotai_media_bridge_uplink(&s.media, pcm, samples, pcma, sizeof pcma, &size);
+    if (err != XIAOTAI_OK) return err;
+    const xiaotai_rtc_frame_t frame = {.media = XIAOTAI_RTC_MEDIA_AUDIO, .timestamp_ms = s.media_ts};
+    s.media_ts += XIAOTAI_MEDIA_FRAME_MS;
+    err = xiaotai_rtc_session_send(&s.rtc, &frame, pcma, size);
+    if (err == XIAOTAI_OK) ++s.status.frames_sent;
+    else ++s.status.frames_dropped;
+    return err;
 }
 
 void xiaotai_call_status(xiaotai_call_status_t *status)

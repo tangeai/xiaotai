@@ -45,6 +45,7 @@
 #if XIAOTAI_P4_TIRTC
 #include "xiaotai/rtc_tirtc.h"
 #endif
+#include "media_check.h"
 #include "signaling_check.h"
 #include "status_screen.h"
 #include "xiaotai_product_config.h"
@@ -743,6 +744,8 @@ void app_main(void)
     const unsigned call_failures = call_check();
     printf("call check: %u failures\n", call_failures);
     memory_mark("call check");
+    printf("media check: %u failures\n", media_check());
+    memory_mark("media check");
 #if XIAOTAI_P4_TIRTC
     printf("tirtc check: %u failures\n", tirtc_check());
     memory_mark("tirtc check");

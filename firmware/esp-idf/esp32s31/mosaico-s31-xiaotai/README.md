@@ -9,7 +9,7 @@
    - **OTA 确认**：运行在 OTA 槽且镜像处于“待确认”时，10 秒后调用 `esp_ota_mark_app_valid_cancel_rollback()`，免得板子的系统把它回滚；不在 OTA 槽或已确认就什么都不写。开机打印 `boot contract: ...`。
 1. 打印产品、板、级别和需求位（`manifest: ...`），`xiaotai_hal_init()` 启动板表，打印板子身份和板级诊断；
 2. 用 `xiaotai_hal_require()` 对照产品需要的能力，打印缺什么（零件驱动还没接入，现在会如实报缺音频、屏、触摸、按键和网络）；
-3. 启动框架，跑桌面样例的 12 步自测（和 Windows 样例同一段脚本；通话模块 `core/call` 走 `net/rtc` 的回环后端），打印 `xiaotai 3.0 basic self-test: n/12`。
+3. 启动框架，跑桌面样例的 14 步自测（和 Windows 样例同一段脚本；通话模块 `core/call` 走 `net/rtc` 的回环后端，通话媒体走 `core/media` 的 PCMA 8k 桥），打印 `xiaotai 3.0 basic self-test: n/14`。
 
 不含 TiRTC：ESP32-S31 在 TiRTC 官网还没有包（[`net/rtc/sources.json`](../../../../net/rtc/sources.json)）。
 

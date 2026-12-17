@@ -14,6 +14,7 @@ set(XIAOTAI_COMPONENTS
     xiaotai_framework
     xiaotai_json
     xiaotai_rtc
+    xiaotai_media
     xiaotai_call
     xiaotai_desk
     xiaotai_desk_console

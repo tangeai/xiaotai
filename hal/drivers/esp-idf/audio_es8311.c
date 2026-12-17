@@ -34,6 +34,7 @@ typedef struct {
     const audio_codec_data_if_t *data;
     esp_codec_dev_handle_t device;
     bool input_open, output_open, running, amp_on;
+    bool amp_configured; /* the amplifier pin is set up once: configuring it again makes IDF warn */
     xiaotai_err_t last_error;
     volatile uint32_t rx_overruns, tx_underruns;
     uint32_t rx_errors, tx_errors, opens;
@@ -97,7 +98,8 @@ static xiaotai_err_t start(es8311_t *a)
     const xiaotai_audio_es8311_config_t *c = &a->config;
     if (c->amp_pin >= 0) {
         const gpio_config_t pin = {.pin_bit_mask = 1ull << c->amp_pin, .mode = GPIO_MODE_OUTPUT};
-        if (gpio_config(&pin) != ESP_OK) return XIAOTAI_FAIL;
+        if (!a->amp_configured && gpio_config(&pin) != ESP_OK) return XIAOTAI_FAIL;
+        a->amp_configured = true;
         set_amp(a, false);
     }
     /* Playback drives the clocks (master); capture shares them as the slave of

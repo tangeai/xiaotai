@@ -3,10 +3,11 @@
  * front end (app/desk_console) on the public framework and port. On one
  * business task, an AI conversation and a phone-like call (core/call, over the
  * loopback RTC backend of net/rtc) share the microphone: a call during the AI
- * waits as a notice, rejecting keeps the AI and answering ends it.
+ * waits as a notice, rejecting keeps the AI and answering ends it; the
+ * talking call carries PCMA 8 kHz audio (core/media) through the loopback.
  * tools/run_win_sample.py builds it against port/host + port/win32 and checks
  * a fixed script; the boards run the same script at boot. Commands on stdin:
- * ai | ring | answer | reject | hangup | wait | key | touch <x> <y> | status |
+ * ai | ring | answer | reject | hangup | media | wait | key | touch <x> <y> | status |
  * quit; the last three drive the live status the boards draw on their
  * screens. */
 #include <stdio.h>
@@ -47,7 +48,7 @@ int main(void)
     (void)xiaotai_desk_report_board(XIAOTAI_BOARD_TITLE);
     printf("manifest: product %s on board %s, tier %s, needs 0x%08X\n", XIAOTAI_PRODUCT_ID, XIAOTAI_BOARD_ID,
            XIAOTAI_PRODUCT_TIER_NAME, (unsigned)XIAOTAI_PRODUCT_NEEDS_MASK);
-    puts("小钛 3.0 命令行样例：ai | ring | answer | reject | hangup | wait | key | touch X Y | status | quit");
+    puts("小钛 3.0 命令行样例：ai | ring | answer | reject | hangup | media | wait | key | touch X Y | status | quit");
     char line[64];
     while (fgets(line, sizeof line, stdin)) {
         line[strcspn(line, "\r\n")] = 0;

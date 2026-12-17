@@ -3,13 +3,17 @@
  * lease, phone-like call waiting during an AI session (accept ends the AI,
  * reject keeps it), refused concurrent sessions, stale generations and late
  * RTC results, missed calls, presence going offline, preemption, and ends
- * that are not lost while the framework queue is full. */
+ * that are not lost while the framework queue is full; and the media of a
+ * call end to end: a 16 kHz tone sent frame by frame, PCMA 8 kHz over the
+ * loopback with frames held until the poll timer delivers them, decoded back
+ * to 16 kHz, and nothing delivered once the call ended. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "xiaotai/call.h"
 #include "xiaotai/framework.h"
+#include "xiaotai/media.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai/presence.h"
 #include "xiaotai/rtc_loopback.h"
@@ -395,6 +399,119 @@ static void ends_survive_a_full_queue(void)
     CHECK(after.ended == before.ended + 2 && s_fillers > 0);
 }
 
+/* ------------------------------------------------------------------ media */
+
+#define MEDIA_FRAMES 50U
+#define MEDIA_TOTAL (MEDIA_FRAMES * XIAOTAI_MEDIA_BOARD_FRAME)
+static int16_t s_tone[MEDIA_TOTAL], s_heard[MEDIA_TOTAL + 4U * XIAOTAI_MEDIA_BOARD_FRAME];
+static size_t s_heard_n;
+static unsigned s_heard_calls, s_frame_index;
+
+static void audio_out(void *ctx, const int16_t *pcm, size_t samples)
+{
+    (void)ctx;
+    ++s_heard_calls;
+    if (s_heard_n + samples > sizeof s_heard / sizeof s_heard[0]) return;
+    memcpy(s_heard + s_heard_n, pcm, samples * sizeof *pcm);
+    s_heard_n += samples;
+}
+
+static void defer_on(void) { s_loop.defer_frames = true; }
+static void defer_off(void) { s_loop.defer_frames = false; }
+static void send_frame(void)
+{
+    s_result = xiaotai_call_send_audio(s_tone + (size_t)s_frame_index * XIAOTAI_MEDIA_BOARD_FRAME,
+                                       XIAOTAI_MEDIA_BOARD_FRAME);
+}
+static void send_short(void) { s_result = xiaotai_call_send_audio(s_tone, 100); }
+/* Three frames queued in the loopback, then hang up before any poll. */
+static void send_three_and_hang_up(void)
+{
+    for (unsigned i = 0; i < 3; ++i) CHECK(xiaotai_call_send_audio(s_tone, XIAOTAI_MEDIA_BOARD_FRAME) == XIAOTAI_OK);
+    s_result = xiaotai_call_hangup(s_session);
+}
+
+static void media_end_to_end(void)
+{
+    /* 500 Hz at -12 dBFS: x[n] = 2 cos(w) x[n-1] - x[n-2]. */
+    double a = 0.0, b = 8000.0 * 0.19509032201612825;
+    for (size_t i = 0; i < MEDIA_TOTAL; ++i) {
+        s_tone[i] = (int16_t)(a >= 0 ? a + 0.5 : a - 0.5);
+        const double next = 2.0 * 0.98078528040323043 * b - a;
+        a = b;
+        b = next;
+    }
+    const xiaotai_call_status_t before = status();
+    on_owner(send_frame);
+    CHECK(s_result == XIAOTAI_ERR_INVALID_STATE); /* no call talks */
+    on_owner(defer_on);
+    on_owner(do_announce);
+    const uint32_t m = s_session;
+    on_owner(do_accept);
+    CHECK(s_result == XIAOTAI_OK && status().state == XIAOTAI_CALL_TALKING);
+    CHECK(s_status.media_opens == before.media_opens + 1 && s_status.media_closes == before.media_closes);
+    on_owner(send_short);
+    CHECK(s_result == XIAOTAI_ERR_INVALID_SIZE);
+
+    /* Each frame waits in the loopback until the poll timer hands it over. */
+    for (s_frame_index = 0; s_frame_index < MEDIA_FRAMES; ++s_frame_index) {
+        on_owner(send_frame);
+        CHECK(s_result == XIAOTAI_OK);
+        for (int i = 0; i < 200 && s_heard_calls <= s_frame_index; ++i) {
+            xiaotai_delay_ms(2);
+            on_owner(NULL);
+        }
+        CHECK(s_heard_calls == s_frame_index + 1U);
+    }
+    CHECK(s_heard_n == MEDIA_TOTAL && s_loop.polled >= MEDIA_FRAMES);
+    /* The tone comes back through PCMA 8 kHz: best lag, signal to error. */
+    double best = 0, signal = 0;
+    unsigned best_lag = 0;
+    const size_t from = 4U * XIAOTAI_MEDIA_BOARD_FRAME, n = MEDIA_TOTAL - from - 64U;
+    for (size_t i = from; i < from + n; ++i) signal += (double)s_tone[i] * s_tone[i];
+    for (unsigned lag = 0; lag < 64; ++lag) {
+        double err = 0;
+        for (size_t i = from; i < from + n; ++i) {
+            const double d = (double)s_heard[i] - s_tone[i - lag];
+            err += d * d;
+        }
+        if (signal / (err > 1 ? err : 1) > best) {
+            best = signal / (err > 1 ? err : 1);
+            best_lag = lag;
+        }
+    }
+    printf("core_call: media 500 Hz over PCMA 8 kHz loopback: SNR %.0f (x), lag %u, %u frames each way\n", best,
+           best_lag, MEDIA_FRAMES);
+    CHECK(best > 316.0);
+    xiaotai_call_status_t st = status();
+    CHECK(st.frames_sent == before.frames_sent + MEDIA_FRAMES);
+    CHECK(st.frames_received == before.frames_received + MEDIA_FRAMES);
+    CHECK(st.frames_dropped == before.frames_dropped && st.polled >= before.polled + MEDIA_FRAMES);
+
+    /* Hang up with three frames still queued: they go with the connection,
+     * the bridge closes once, and nothing reaches audio_out afterwards. */
+    const unsigned heard = s_heard_calls;
+    const uint32_t dropped = s_loop.dropped;
+    on_owner(send_three_and_hang_up);
+    CHECK(s_result == XIAOTAI_OK);
+    for (int i = 0; i < 10; ++i) {
+        xiaotai_delay_ms(5);
+        on_owner(NULL);
+    }
+    st = status();
+    CHECK(s_heard_calls == heard && s_loop.dropped == dropped + 3U);
+    CHECK(st.state == XIAOTAI_CALL_IDLE && st.media_closes == st.media_opens);
+    CHECK(st.frames_sent == before.frames_sent + MEDIA_FRAMES + 3U);
+    on_owner(send_frame);
+    CHECK(s_result == XIAOTAI_ERR_INVALID_STATE);
+    on_owner(defer_off);
+    wait_records(s_seen + 3);
+    expect(XIAOTAI_EVENT_CALL_RINGING, m, "peer-a");
+    expect(XIAOTAI_EVENT_CALL_CONNECTED, m, "peer-a");
+    expect(XIAOTAI_EVENT_CALL_ENDED, m, "local");
+    expect_quiet();
+}
+
 static void without_backend(void)
 {
     CHECK(xiaotai_call_configure(NULL) == XIAOTAI_OK);
@@ -442,7 +559,8 @@ int main(void)
     CHECK(xiaotai_call_announce("", NULL, &session) == XIAOTAI_ERR_INVALID_ARG);
 
     const xiaotai_call_config_t config = {
-        .backend = xiaotai_rtc_loopback(&s_loop), .device_id = "dev", .ring_timeout_ms = RING_MS};
+        .backend = xiaotai_rtc_loopback(&s_loop), .device_id = "dev", .ring_timeout_ms = RING_MS,
+        .audio_out = audio_out};
     CHECK(xiaotai_call_configure(&config) == XIAOTAI_OK);
     CHECK(xiaotai_framework_start(&s_framework) == XIAOTAI_OK);
     CHECK(xiaotai_call_configure(&config) == XIAOTAI_ERR_INVALID_STATE);
@@ -455,7 +573,9 @@ int main(void)
     stale_generations();
     ends_from_elsewhere();
     ends_survive_a_full_queue();
+    media_end_to_end();
     const xiaotai_call_status_t final = status();
+    CHECK(final.media_opens == final.connected && final.media_closes == final.media_opens);
     CHECK(final.notices_lost == 0 && final.ended == final.announced + final.dialled);
     xiaotai_framework_reset();
     without_backend();
