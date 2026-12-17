@@ -3,7 +3,7 @@
 交叉编译一遍，`ld -r` 合成一个目标文件，再用 `nm -u` 审计它向外要的每一个符号。
 
 通过条件：
-  1. common/、hal/、net/rtc（会话核心与回环后端）、core/media、core/call、core/ai_chat、core/protocol、core/contacts、core/desk、core/bridge、app/desk_console 的源码
+  1. common/、hal/、net/rtc（会话核心与回环后端）、core/media、core/call、core/ai_chat、core/protocol、core/contacts、core/cloud、net/api（请求与回环服务）、core/desk、core/bridge、app/desk_console 的源码
      全部编译通过（-Wall -Werror）；
   2. 外部符号里没有任何 FreeRTOS 或 C++ 运行时符号；
   3. 要移植层提供的函数与受控白名单 PORT_WHITELIST 完全一致（不多不少），且每个都声明在
@@ -33,10 +33,13 @@ MODULES = ("framework", "json", "eventlog")
 LAYERS = (("hal/src", "hal/include"), ("net/rtc/src", "net/rtc/include"), ("core/media/src", "core/media/include"),
           ("core/call/src", "core/call/include"), ("core/ai_chat/src", "core/ai_chat/include"),
           ("core/protocol/src", "core/protocol/include"), ("core/contacts/src", "core/contacts/include"),
+          ("core/cloud/src", "core/cloud/include"),
           ("core/desk/src", "core/desk/include"), ("core/bridge/src", "core/bridge/include"),
           ("app/desk_console/src", "app/desk_console/include"))
 # 单个源文件进探针的：common/at 里只读现场诊断控制台自成一体，不带完整 AT 引擎。
-FILES = (("common/at/src/at_diag.c", "common/at/include"),)
+# net/api 只取请求与回环服务：HTTP 客户端那一个文件属于联网移植（port/http.h），探针不带。
+FILES = (("common/at/src/at_diag.c", "common/at/include"),
+         ("net/api/src/api.c", "net/api/include"), ("net/api/src/api_loopback.c", "net/api/include"))
 # 板级包提供的函数（xiaotai/board_ops.h）：每块板各自定义，不属于移植层。
 BOARD_HOOKS = {"xiaotai_board_selected"}
 CFLAGS = ["-mcpu=cortex-m33", "-mthumb", "-mfpu=fpv5-sp-d16", "-mfloat-abi=hard", "-std=gnu11", "-Os",
@@ -61,6 +64,8 @@ PORT_WHITELIST = {
     "xiaotai_time_us", "xiaotai_restart",
     # common/at 的只读现场诊断控制台：固件版本、芯片与 ELF 摘要，内存分配失败次数
     "xiaotai_firmware", "xiaotai_mem_failure",
+    # net/api 的请求签名：HMAC-SHA256（X-Signature）
+    "xiaotai_hmac_sha256",
     # app/desk_console 的 wait 命令
     "xiaotai_delay_ms",
     # 任务

@@ -36,9 +36,10 @@ PRODUCT_ID = "linux-desk-basic"
 PORT = ROOT / "port"
 # 与 Windows 样例相同的层；端口只用 port/host，不要 port/win32 的兼容头。
 LAYERS = (sample.FRAMEWORK, sample.JSON, sample.RTC, sample.MEDIA, sample.CALL, sample.AI_CHAT, sample.PROTOCOL,
-          sample.CONTACTS, sample.DESK, sample.BRIDGE, sample.CONSOLE)
+          sample.CONTACTS, sample.CLOUD, sample.DESK, sample.BRIDGE, sample.CONSOLE)
 INCLUDES = [PORT / "include", PORT / "host" / "include", PORT / "common", sample.FRAMEWORK / "internal",
-            *[layer / "include" for layer in LAYERS], sample.AT_INCLUDE, SAMPLE / "generated"]
+            *[layer / "include" for layer in LAYERS], sample.API / "include", sample.AT_INCLUDE,
+            SAMPLE / "generated"]
 FLAGS = ["-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
          "-Wno-unused-parameter", "-Wno-missing-field-initializers", "-DXIAOTAI_CLOCK_TEST_CONTROLS=1", "-pthread"]
 
@@ -48,6 +49,7 @@ def sources() -> list[Path]:
     files += [PORT / "common" / f"{name}.c" for name in sample.PORT_COMMON]
     for layer in LAYERS:
         files += sorted((layer / "src").glob("*.c"))
+    files += sample.API_SOURCES
     files.append(sample.AT_DIAG)
     files += sorted(SAMPLE.glob("*.c"))
     return files

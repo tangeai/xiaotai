@@ -4,15 +4,15 @@ if(ESP_PLATFORM)
     idf_component_register(SRCS "${CMAKE_CURRENT_LIST_DIR}/src/desk_console.c"
                            INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/include"
                            REQUIRES xiaotai_framework xiaotai_port xiaotai_at xiaotai_call xiaotai_ai_chat xiaotai_desk
-                                    xiaotai_bridge xiaotai_contacts)
+                                    xiaotai_bridge xiaotai_contacts xiaotai_cloud)
     return()
 endif()
 
-xiaotai_host_require(xiaotai_framework xiaotai_at xiaotai_call xiaotai_ai_chat xiaotai_desk xiaotai_bridge xiaotai_contacts)
+xiaotai_host_require(xiaotai_framework xiaotai_at xiaotai_call xiaotai_ai_chat xiaotai_desk xiaotai_bridge xiaotai_contacts xiaotai_cloud)
 add_library(xiaotai_desk_console STATIC src/desk_console.c)
 target_include_directories(xiaotai_desk_console PUBLIC include)
 target_link_libraries(xiaotai_desk_console PUBLIC xiaotai_framework xiaotai_at xiaotai_call xiaotai_ai_chat xiaotai_desk
-                      xiaotai_bridge xiaotai_contacts)
+                      xiaotai_bridge xiaotai_contacts xiaotai_cloud)
 if(XIAOTAI_HOST_TESTS)
     add_subdirectory(tests)
 endif()

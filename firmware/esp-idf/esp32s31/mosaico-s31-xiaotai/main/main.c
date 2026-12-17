@@ -7,8 +7,10 @@
  * console. */
 #include <inttypes.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "xiaotai/ai_chat.h"
+#include "xiaotai/at_diag.h"
 #include "xiaotai/bridge.h"
 #include "xiaotai/call.h"
 #include "xiaotai/desk.h"
@@ -16,6 +18,8 @@
 #include "xiaotai/framework.h"
 #include "xiaotai/hal.h"
 #include "xiaotai/needs.h"
+#include "xiaotai/port/console.h"
+#include "xiaotai/port/mem.h"
 #include "xiaotai/port/sys.h"
 #if XIAOTAI_S31_TIRTC
 #include "xiaotai/rtc_tirtc.h"
@@ -52,6 +56,42 @@ static unsigned tirtc_check(void)
     return err == XIAOTAI_OK ? 0U : 1U;
 }
 #endif
+
+/* One line of the field diagnostics console, as one record on the console. */
+static void console_line(void *ctx, const char *text, size_t length)
+{
+    (void)ctx;
+    char record[XIAOTAI_AT_DIAG_OUT_MAX + 2];
+    if (length > XIAOTAI_AT_DIAG_OUT_MAX) return;
+    memcpy(record, text, length);
+    record[length] = '\n';
+    (void)xiaotai_console_write(record, length + 1U);
+}
+
+/* After the self-tests the main task stays on the console as the read-only
+ * field diagnostics console (common/at, xiaotai/at_diag.h), the same as the
+ * P4 board's: AT+VERSION, AT+STATUS, AT+MEM (one stage: up to here) and
+ * AT+HAL. It never returns; nothing it answers changes the device. */
+static void field_console(const char *revision)
+{
+    xiaotai_mem_stats_t internal;
+    xiaotai_mem_stats(XIAOTAI_MEM_INTERNAL, &internal);
+    (void)xiaotai_at_diag_mem_stage("self-test", internal.minimum_free);
+    const xiaotai_desk_console_diag_t diag = {
+        .version = XIAOTAI_FIRMWARE_VERSION, .build = XIAOTAI_FIRMWARE_BUILD, .board = XIAOTAI_BOARD_ID,
+        .hw_rev = revision, .needs = PRODUCT_NEEDS, .present = xiaotai_hal_needs(), .write = console_line,
+    };
+    const xiaotai_err_t configured = xiaotai_desk_console_diag(&diag);
+    fflush(stdout);
+    const xiaotai_err_t opened = configured == XIAOTAI_OK ? xiaotai_console_open(NULL) : configured;
+    printf("field console 0x%x: AT | AT+HELP | AT+VERSION | AT+STATUS | AT+MEM | AT+HAL\n", (unsigned)opened);
+    if (opened != XIAOTAI_OK) return;
+    char data[64];
+    for (;;) {
+        const size_t n = xiaotai_console_read(data, sizeof data, 1000U);
+        if (n) xiaotai_at_diag_feed(data, n);
+    }
+}
 
 void app_main(void)
 {
@@ -101,4 +141,5 @@ void app_main(void)
 #if XIAOTAI_S31_TIRTC
     printf("tirtc check: %u failures\n", tirtc_check());
 #endif
+    field_console(identity.revision);
 }

@@ -101,6 +101,8 @@ COMPONENTS = (
     ("xiaotai_ai_chat", lambda b: True),
     ("xiaotai_protocol", lambda b: True),
     ("xiaotai_contacts", lambda b: True),
+    ("xiaotai_api", lambda b: True),
+    ("xiaotai_cloud", lambda b: True),
     ("xiaotai_desk", lambda b: True),
     ("xiaotai_bridge", lambda b: True),
     ("xiaotai_desk_console", lambda b: True),

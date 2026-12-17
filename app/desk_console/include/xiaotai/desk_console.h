@@ -76,6 +76,32 @@ xiaotai_err_t xiaotai_desk_console_publish(const char *json, size_t length, void
  * from the desk as the first script leaves it. */
 unsigned xiaotai_desk_console_signal_selftest(void);
 
+/* The business API's loopback self-test (core/cloud, xiaotai_cloud_selftest):
+ * the whole flow (binding code, grant, login, profile, contacts into a book,
+ * every fault refused) against a local server, with request URLs built from
+ * the given bases and nothing sent anywhere. The strings are static; NULL
+ * fields take example values. */
+typedef struct {
+    const char *device_base; /* discovery "device" */
+    const char *call_base;   /* discovery "call" */
+    const char *fingerprint; /* xiaotai_identity_fingerprint of the station MAC */
+    const char *version;     /* XIAOTAI_FIRMWARE_VERSION */
+    const char *chip;
+    const char *board;
+    uint64_t unix_s;
+} xiaotai_desk_console_api_t;
+
+/* [glue or the reader task] Sets what the "api" command runs with (copied;
+ * the strings must stay). */
+void xiaotai_desk_console_api_config(const xiaotai_desk_console_api_t *config);
+
+/* [a worker task] Runs the API self-test once and writes one line:
+ *   API 回环：绑定码 <code>（上报 <n> 次）→授权→登录→档案→联系人 <n> 个（设备 <n>，微信 <n>）；
+ *   故障 <safe>/<total> 安全拒绝，请求 <n> 拒 <n>
+ * (or "API 回环未通过：..." naming the first step that failed). true when
+ * every step passed. The "api" console command runs it too. */
+bool xiaotai_desk_console_api_selftest(void);
+
 /* What the read-only diagnostics show. The strings are static. */
 typedef struct {
     const char *version; /* the firmware version, XIAOTAI_FIRMWARE_VERSION */

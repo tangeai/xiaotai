@@ -77,6 +77,7 @@
     ],
     "Time": [
       "xiaotai_firmware",
+      "xiaotai_hmac_sha256",
       "xiaotai_port_probe",
       "xiaotai_port_probes",
       "xiaotai_port_report",
