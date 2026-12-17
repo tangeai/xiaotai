@@ -81,6 +81,7 @@ COMPONENTS = (
     ("xiaotai_media", lambda b: True),
     ("xiaotai_call", lambda b: True),
     ("xiaotai_ai_chat", lambda b: True),
+    ("xiaotai_protocol", lambda b: True),
     ("xiaotai_desk", lambda b: True),
     ("xiaotai_desk_console", lambda b: True),
     ("xiaotai_status_panel", lambda b: b.device and "display" in b.caps),

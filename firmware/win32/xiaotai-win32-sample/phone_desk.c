@@ -55,8 +55,9 @@ int main(void)
     const xiaotai_ai_chat_interaction_t chat = xiaotai_ai_chat_interaction(XIAOTAI_PRODUCT_NEEDS_MASK);
     printf("ai chat: %s (profile %s, product %s), %s\n", chat.name, chat.profile, XIAOTAI_PRODUCT_INTERACTION,
            chat.start);
-    puts("小钛 3.0 命令行样例：ai | speak | ring | answer | reject | hangup | media | wait | key | touch X Y | status | quit");
-    char line[64];
+    puts("小钛 3.0 命令行样例：ai | speak | ring | answer | reject | hangup | media | wait | frame JSON帧 | key | "
+         "touch X Y | status | quit");
+    static char line[XIAOTAI_DESK_CONSOLE_LINE_MAX + 3];
     while (fgets(line, sizeof line, stdin)) {
         line[strcspn(line, "\r\n")] = 0;
         printf("> %s\n", line);

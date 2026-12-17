@@ -6,6 +6,8 @@
 # classifiers and the state transitions the storage jobs apply.
 xiaotai_host_test(identity_layout SOURCES identity_layout_test.c LINK xiaotai_identity INCLUDE ../src)
 xiaotai_host_test(identity_fingerprint SOURCES identity_fingerprint_test.c LINK xiaotai_identity INCLUDE ../src)
+xiaotai_host_test(identity_fingerprint_stable SOURCES identity_fingerprint_stable_test.c LINK xiaotai_identity
+                  INCLUDE ../src)
 xiaotai_host_test(identity_generation SOURCES identity_generation_test.c LINK xiaotai_identity INCLUDE ../src)
 target_link_options(identity_generation PRIVATE "LINKER:--wrap=xiaotai_mutex_unlock")
 xiaotai_host_test(identity_core SOURCES identity_core_test.c LINK xiaotai_identity INCLUDE ../src)

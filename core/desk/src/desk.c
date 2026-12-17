@@ -5,6 +5,7 @@
 #include "xiaotai/ai_chat.h"
 #include "xiaotai/call.h"
 #include "xiaotai/media.h"
+#include "xiaotai/protocol.h"
 #include "xiaotai/rtc_loopback.h"
 
 #include <stddef.h>
@@ -185,6 +186,99 @@ static void media(const xiaotai_args_t *args, void *ctx)
     say(text);
 }
 
+/* ------------------------------------------------------------ protocol frames */
+
+xiaotai_err_t xiaotai_desk_frame(const char *text, size_t length)
+{
+    xiaotai_protocol_frame_t frame;
+    const xiaotai_err_t err = xiaotai_protocol_parse(text, length, &frame);
+    if (err != XIAOTAI_OK) return err;
+    /* The event copies the frame; the business task applies it. */
+    const xiaotai_args_t args = {.value = (int32_t)frame.kind};
+    return xiaotai_event_emit(XIAOTAI_DESK_EVENT_FRAME, &args, &frame, sizeof frame);
+}
+
+/* Says the frame the device sends back for what it did to a call. */
+static void reply(xiaotai_protocol_kind_t kind, uint32_t session, const char *reason)
+{
+    xiaotai_protocol_frame_t frame;
+    memset(&frame, 0, sizeof frame);
+    frame.kind = kind;
+    frame.u.call.session = session;
+    if (reason) snprintf(frame.u.call.reason, sizeof frame.u.call.reason, "%s", reason);
+    char json[96], text[128];
+    if (xiaotai_protocol_write(&frame, json, sizeof json, NULL) != XIAOTAI_OK) return;
+    snprintf(text, sizeof text, "回执帧 %s", json);
+    say(text);
+}
+
+static void frame_call(const xiaotai_protocol_frame_t *frame)
+{
+    const xiaotai_protocol_call_t *call = &frame->u.call;
+    xiaotai_call_status_t status;
+    xiaotai_call_status(&status);
+    xiaotai_err_t err;
+    switch (frame->kind) {
+    case XIAOTAI_PROTOCOL_CALL_INCOMING: {
+        uint32_t session;
+        if (xiaotai_call_announce(call->peer, NULL, &session) == XIAOTAI_ERR_BUSY)
+            say("已有通话，第二路来电回忙音");
+        return;
+    }
+    case XIAOTAI_PROTOCOL_CALL_ACCEPT:
+        err = xiaotai_call_accept(call->session);
+        if (err == XIAOTAI_ERR_INVALID_STATE) say("没有来电可接");
+        else if (err != XIAOTAI_OK) say("设备忙，接不了来电");
+        return;
+    case XIAOTAI_PROTOCOL_CALL_REJECT:
+        if (xiaotai_call_reject(call->session) != XIAOTAI_OK) say("没有来电可拒");
+        return;
+    default: /* XIAOTAI_PROTOCOL_CALL_HANGUP */
+        /* Before it was accepted here, a hangup is the caller giving up. */
+        err = status.state == XIAOTAI_CALL_RINGING || status.state == XIAOTAI_CALL_WAITING
+                  ? xiaotai_call_peer_cancel(call->session)
+                  : xiaotai_call_hangup(call->session);
+        if (err != XIAOTAI_OK) say("没有通话");
+        return;
+    }
+}
+
+static void frame_caption(const xiaotai_protocol_caption_t *caption)
+{
+    char text[XIAOTAI_PROTOCOL_TEXT_MAX + 48];
+    if (!caption->ai || !caption->final) {
+        snprintf(text, sizeof text, "%s：%s", caption->ai ? "AI 字幕（句中）" : "你说", caption->text);
+        say(text);
+        return;
+    }
+    xiaotai_ai_chat_status_t chat;
+    xiaotai_ai_chat_status(&chat);
+    /* The first sentence of an answer ends the user's turn. */
+    if (chat.state == XIAOTAI_AI_CHAT_LISTENING) (void)xiaotai_ai_chat_think();
+    if (xiaotai_ai_chat_say(caption->text, xiaotai_protocol_emotion_name(caption->emotion)) != XIAOTAI_OK)
+        say("AI 没在对话，字幕不显示");
+}
+
+static void frame_event(const xiaotai_event_t *event, void *ctx)
+{
+    (void)ctx;
+    if (!event->data || event->size != sizeof(xiaotai_protocol_frame_t)) return;
+    xiaotai_protocol_frame_t frame;
+    memcpy(&frame, event->data, sizeof frame);
+    if (frame.kind == XIAOTAI_PROTOCOL_AI_CAPTION) {
+        frame_caption(&frame.u.caption);
+    } else if (frame.kind == XIAOTAI_PROTOCOL_DEVICE_PROFILE) {
+        const xiaotai_protocol_profile_t *p = &frame.u.profile;
+        char text[256];
+        snprintf(text, sizeof text, "设备档案：%s / %s%s%s，固件 %s%s%s", p->chip_model, p->board_model,
+                 p->hw_rev[0] ? " " : "", p->hw_rev, p->firmware_family[0] ? p->firmware_family : "",
+                 p->firmware_family[0] ? " " : "", p->firmware_version);
+        say(text);
+    } else {
+        frame_call(&frame);
+    }
+}
+
 static void call_event(const xiaotai_event_t *event, void *ctx)
 {
     (void)ctx;
@@ -195,12 +289,22 @@ static void call_event(const xiaotai_event_t *event, void *ctx)
         say("AI 对话中有来电，已转为来电提醒（AI 继续）");
     } else if (!strcmp(name, XIAOTAI_EVENT_CALL_CONNECTED)) {
         say("已接听，通话中");
+        xiaotai_call_status_t status;
+        xiaotai_call_status(&status);
+        if (!status.outgoing) reply(XIAOTAI_PROTOCOL_CALL_ACCEPT, status.session, NULL);
     } else if (!strcmp(name, XIAOTAI_EVENT_CALL_ENDED)) {
         const char *why = event->args.text;
-        if (!strcmp(why, "local")) say("已挂断，设备空闲");
-        else if (!strcmp(why, "missed")) say("响铃超时，来电自动结束");
-        else if (!strcmp(why, "rejected")) say(ai_active() ? "已拒接来电，AI 对话继续" : "已拒接来电");
-        else {
+        xiaotai_call_status_t status;
+        xiaotai_call_status(&status);
+        if (!strcmp(why, "local")) {
+            say("已挂断，设备空闲");
+            reply(XIAOTAI_PROTOCOL_CALL_HANGUP, status.last_session, NULL);
+        } else if (!strcmp(why, "missed")) {
+            say("响铃超时，来电自动结束");
+        } else if (!strcmp(why, "rejected")) {
+            say(ai_active() ? "已拒接来电，AI 对话继续" : "已拒接来电");
+            reply(XIAOTAI_PROTOCOL_CALL_REJECT, status.last_session, "user");
+        } else {
             char text[96];
             snprintf(text, sizeof text, "通话结束（%s）", why);
             say(text);
@@ -242,6 +346,7 @@ static xiaotai_err_t desk_init(void)
                                         XIAOTAI_AI_CHAT_EVENT_EMOTION};
     for (size_t i = 0; i < sizeof chats / sizeof chats[0]; ++i)
         if ((err = xiaotai_event_subscribe(chats[i], ai_event, NULL)) != XIAOTAI_OK) return err;
+    if ((err = xiaotai_event_subscribe(XIAOTAI_DESK_EVENT_FRAME, frame_event, NULL)) != XIAOTAI_OK) return err;
     if ((err = xiaotai_intent_handle("desk.ai", ai, NULL)) != XIAOTAI_OK) return err;
     if ((err = xiaotai_intent_handle("desk.speak", speak, NULL)) != XIAOTAI_OK) return err;
     if ((err = xiaotai_intent_handle("desk.ring", ring, NULL)) != XIAOTAI_OK) return err;

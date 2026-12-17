@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "xiaotai/desk.h"
 #include "xiaotai/desk_status.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/port/os.h"
@@ -17,20 +18,43 @@ static void *s_write_ctx;
 /* What the desk said since the last command, for the self-test. */
 static char s_heard[256];
 
+/* Real protocol frames (xiaotai/protocol.h), as the AI service and the call
+ * signalling send them. */
+#define CAPTION "frame {\"type\":\"ai.caption\",\"caption_type\":1,"
+#define CALL "frame {\"type\":\"call."
+
 static const struct {
     const char *command, *expected;
 } k_script[XIAOTAI_DESK_CONSOLE_STEPS] = {
-    /* Call waiting: while the AI speaks a call becomes a notice; reject keeps
-     * the AI speaking, answer pauses it and takes its audio. */
-    {"ai", "AI 开始听你说"},     {"speak", "AI 字幕：How can I help?"},
-    {"ring", "来电提醒"},        {"reject", "AI 对话继续"},
-    {"ring", "来电提醒"},        {"answer", "通话中"},     {"ai", "BUSY"},
-    {"ring", "忙音"},
-    /* The talking call's media: 16 kHz tone -> PCMA 8 kHz -> loopback -> back. */
-    {"media", "收 25/25 帧，丢 0"}, {"hangup", "设备空闲"},  {"media", "媒体不通"},
-    /* Into an idle device a call rings, and ends by itself. */
-    {"ring", "来电响铃"},        {"wait", "响铃超时"},     {"answer", "没有来电可接"},
+    /* The AI answers in caption frames: a part of a sentence is only said,
+     * complete sentences become subtitles, the first with its emotion. */
     {"ai", "AI 开始听你说"},
+    {CAPTION "\"text\":\"Hello\",\"is_final\":false}", "AI 字幕（句中）：Hello"},
+    {CAPTION "\"text\":\"Hello, I am Xiaotai.\",\"is_final\":true,\"emotion\":\"开心\"}", "AI 情绪：happy"},
+    {CAPTION "\"text\":\"How can I help?\",\"is_final\":true}", "AI 字幕：How can I help?"},
+    /* Call waiting, in call frames: while the AI speaks a call becomes a
+     * notice; reject keeps the AI speaking, accept pauses it and takes its audio. */
+    {CALL "incoming\",\"session\":0,\"peer\":\"desk peer\"}", "来电提醒"},
+    {CALL "reject\",\"session\":0}", "AI 对话继续"},
+    {CALL "incoming\",\"session\":0,\"peer\":\"desk peer\"}", "来电提醒"},
+    {CALL "accept\",\"session\":0}", "通话中"},
+    {"ai", "BUSY"},
+    {CALL "incoming\",\"session\":0,\"peer\":\"second peer\"}", "忙音"},
+    /* The talking call's media: 16 kHz tone -> PCMA 8 kHz -> loopback -> back. */
+    {"media", "收 25/25 帧，丢 0"},
+    {CALL "hangup\",\"session\":0}", "设备空闲"},
+    {"media", "媒体不通"},
+    /* Into an idle device a call rings, and ends by itself. */
+    {CALL "incoming\",\"session\":0,\"peer\":\"desk peer\"}", "来电响铃"},
+    {"wait", "响铃超时"},
+    {"answer", "没有来电可接"},
+    {"ai", "AI 开始听你说"},
+    /* Frames that are not frames change nothing. */
+    {CALL "accept\",\"session\":0", "协议帧被拒"},
+    {CAPTION "\"text\":\"hi\",\"is_final\":true,\"emotion\":\"angry\"}", "协议帧被拒"},
+    {"frame {\"type\":\"device.profile\",\"hardware\":{\"chip_model\":\"any\",\"board_model\":\"desk\"},"
+     "\"firmware_version\":\"3.0.0\",\"build_number\":1000}",
+     "设备档案：any / desk"},
 };
 
 static void write_line(const char *line)
@@ -120,7 +144,19 @@ bool xiaotai_desk_console_run(const char *line)
         write_status(key ? 4U : 5U, key ? 4U : 5U);
         return true;
     }
-    if (!strcmp(line, "wait")) {
+    if (!strncmp(line, "frame ", 6)) {
+        const xiaotai_err_t err = xiaotai_desk_frame(line + 6, strlen(line + 6));
+        if (err != XIAOTAI_OK) {
+            char text[96];
+            snprintf(text, sizeof text, "协议帧被拒（%s）",
+                     err == XIAOTAI_ERR_INVALID_SIZE    ? "超长"
+                     : err == XIAOTAI_ERR_NOT_SUPPORTED ? "不认识的类型"
+                     : err == XIAOTAI_ERR_INVALID_ARG   ? "格式或字段不对"
+                                                        : "队列满");
+            xiaotai_desk_console_say(text, NULL);
+            return true;
+        }
+    } else if (!strcmp(line, "wait")) {
         xiaotai_delay_ms(XIAOTAI_DESK_CONSOLE_WAIT_MS);
     } else {
         static const char *const known[] = {"ai", "speak", "ring", "answer", "reject", "hangup", "media"};
@@ -137,7 +173,7 @@ bool xiaotai_desk_console_run(const char *line)
 unsigned xiaotai_desk_console_selftest(void)
 {
     unsigned passed = 0;
-    char line[160];
+    char line[XIAOTAI_DESK_CONSOLE_LINE_MAX + 96];
     for (unsigned i = 0; i < XIAOTAI_DESK_CONSOLE_STEPS; ++i) {
         snprintf(line, sizeof line, "> %s", k_script[i].command);
         write_line(line);

@@ -524,6 +524,30 @@ static unsigned http_check(void)
     return failures + (dropped ? 1U : 0U);
 }
 
+/* The fingerprint the platform knows this device by (core/identity), from the
+ * station MAC the network engine read: which form it is, never the text. The
+ * 3.0 form comes from the MAC alone and survives a full erase; the legacy
+ * compact form lasts only while storage keeps the client id. */
+static unsigned fingerprint_check(const xiaotai_net_status_t *status)
+{
+    if (!status->mac_valid) {
+        printf("fingerprint: station MAC not known yet\n");
+        return 1;
+    }
+    char used[XIAOTAI_IDENTITY_FINGERPRINT_MAX + 1U], stable[XIAOTAI_IDENTITY_FINGERPRINT_MAX + 1U];
+    const xiaotai_err_t a = xiaotai_identity_fingerprint(status->mac, used, sizeof used);
+    const xiaotai_err_t b = xiaotai_identity_mac_fingerprint(status->mac, stable, sizeof stable);
+    const bool same = a == XIAOTAI_OK && b == XIAOTAI_OK && !strcmp(used, stable);
+    const bool legacy = a == XIAOTAI_OK && strlen(used) == 12U;
+    printf("fingerprint: %s, %u characters%s\n",
+           same     ? "3.0 form from the station MAC alone"
+           : legacy ? "legacy compact form"
+                    : "unexpected",
+           (unsigned)strlen(used),
+           same ? ", stable across a full erase" : legacy ? ", kept only while storage keeps the client id" : "");
+    return same || legacy ? 0U : 1U;
+}
+
 /* The network engine (net/) brought the coprocessor up and joined on its own
  * after the framework started: waits for its address, reads the
  * coprocessor's identity it recorded, then leaves the network. Nothing is
@@ -551,6 +575,7 @@ static unsigned network_check(int64_t started_us)
         printf("coprocessor info (net engine) 0x%x\n", (unsigned)err);
         ++failures;
     }
+    failures += fingerprint_check(&status);
     failures += http_check();
     memory_mark("http check");
     const int64_t leaving = xiaotai_time_us();
@@ -750,6 +775,7 @@ void app_main(void)
     printf("call check: %u failures\n", call_failures);
     memory_mark("call check");
     printf("ai chat check: %u failures\n", ai_chat_check());
+    printf("protocol check: %u failures\n", protocol_check(XIAOTAI_BOARD_ID, identity.revision));
     printf("media check: %u failures\n", media_check());
     memory_mark("media check");
 #if XIAOTAI_P4_TIRTC

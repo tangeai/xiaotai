@@ -10,3 +10,7 @@ unsigned call_check(void);
 
 /* After the call check: the AI chat's counters and the screen's AI lines. */
 unsigned ai_chat_check(void);
+
+/* After the AI chat check: this board's device profile as a protocol frame
+ * (core/protocol), written and parsed back. */
+unsigned protocol_check(const char *board, const char *revision);
