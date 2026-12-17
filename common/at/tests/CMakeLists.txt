@@ -58,3 +58,8 @@ foreach(option IN ITEMS RESTART_COMMAND RESTART_FORCE SETTING_WRITE INTENT_COMMA
     target_compile_definitions(${target} PRIVATE CONFIG_XIAOTAI_AT_${option}=0 XIAOTAI_AT_HOST_PARTIAL=1)
     at_builtin_link_options(${target})
 endforeach()
+
+# at_diag: the read-only field diagnostics console on its own source, with the
+# firmware and the allocation-failure record of the port faked.
+xiaotai_host_test(at_diag SOURCES at_diag_test.c ../src/at_diag.c INCLUDE_ONLY xiaotai_at LINK xiaotai_port)
+target_link_options(at_diag PRIVATE "LINKER:--wrap=xiaotai_firmware" "LINKER:--wrap=xiaotai_mem_failure")

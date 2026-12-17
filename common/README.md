@@ -19,8 +19,9 @@
 | `framework/` | 事件调度框架：业务主任务、意图、活动与资源让位、定时器、设置存储。 |
 | `json/` | JSON 解析、查询与写出。 |
 | `eventlog/` | 事件日志：事件、主题、读取与引擎。 |
+| `at/` | AT 指令。其中只读现场诊断控制台 `xiaotai/at_diag.h`（`src/at_diag.c`）自成一体、不带完整引擎：`AT`、`AT+HELP`、`AT+VERSION`（版本、构建号、板、硬件版本、芯片、ELF 摘要前 16 位）、`AT+STATUS`、`AT+MEM`（内部 RAM、PSRAM、分配失败次数、各开机阶段的最低内部 RAM）、`AT+HAL`，后两类数据源由上层给；不认识的命令、带参数、坏字符、超长行都安全报错，含 IPv4 地址或 ssid/password/psk/key= 的输出行一律扣下。主机测试 `at_diag`。 |
 
-三块只依赖 `port/include/` 的公开头；原子操作经 `xiaotai/port/atomic.h`。`framework_core` 测试要启动身份引擎（L2），放在 `core/identity/tests`。日志、持久存储、串口命令仍是端口服务（`xiaotai/port/log.h`、`kv.h`、`console.h`）；AT 指令依赖硬件抽象层，等 L4 迁入后再搬。
+三块只依赖 `port/include/` 的公开头；原子操作经 `xiaotai/port/atomic.h`。`framework_core` 测试要启动身份引擎（L2），放在 `core/identity/tests`。日志、持久存储、串口命令仍是端口服务（`xiaotai/port/log.h`、`kv.h`、`console.h`）；AT 指令的完整引擎依赖硬件抽象层，等 L4 迁入后再接入产品；只读诊断控制台只用移植层的 `xiaotai/port/sys.h`、`mem.h`。
 
 主机测试：`python tools/run_3_0_host_tests.py`；Cortex-M33 裸机符号审计：`python tools/probe_m33.py`。
 

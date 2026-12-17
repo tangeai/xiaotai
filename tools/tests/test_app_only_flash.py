@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: MIT
-"""tools/firmware/app_only_flash.py: the printed command writes only the app slot."""
+"""tools/firmware/app_only_flash.py: the printed command writes only the app slot,
+and with --board-partition-table only where the board's own table holds it."""
 import contextlib
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -21,6 +23,20 @@ def table_bytes(rows):
     data = b"".join(af.ENTRY.pack(b"\xaa\x50", kind, subtype, offset, size, name.encode(), 0)
                     for name, kind, subtype, offset, size in rows)
     return data + b"\xff" * (0xC00 - len(data))
+
+
+def board_bytes(rows, md5=True):
+    """A table as a board holds it at 0x8000: entries, the MD5 row, 0xFF."""
+    data = b"".join(af.ENTRY.pack(b"\xaa\x50", kind, subtype, offset, size, name.encode(), 0)
+                    for name, kind, subtype, offset, size in rows)
+    if md5:
+        data += b"\xeb\xeb" + b"\xff" * 14 + hashlib.md5(data).digest()
+    return data + b"\xff" * (0xC00 - len(data))
+
+
+def replace(rows, label, **fields):
+    keys = ("name", "kind", "subtype", "offset", "size")
+    return [tuple(fields.get(k, v) for k, v in zip(keys, row)) if row[0] == label else row for row in rows]
 
 
 class AppOnlyFlash(unittest.TestCase):
@@ -101,6 +117,112 @@ class AppOnlyFlash(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaisesRegex(af.PlanError, "holds"):
                 af.plan(self.build(tmp, rows, app_size=0xdf0001), MOSAICO)
+
+    # ---------------------------------------------- --board-partition-table
+
+    def board_plan(self, tmp, board, app_size=0x1000, project=MOSAICO, **kwargs):
+        rows = af.read_csv(project / "partitions.csv")
+        build = Path(tmp) / "build"
+        build.mkdir()
+        if project == P4:
+            kwargs.setdefault("protect_below", 0x10000)
+            build = self.build(build, rows, app_offset=0x10000, app_size=app_size, chip="esp32p4",
+                               files={"0x2000": "bootloader/bootloader.bin"})
+        else:
+            build = self.build(build, rows, app_size=app_size)
+        table = Path(tmp) / "board_pt.bin"
+        table.write_bytes(board if isinstance(board, bytes) else board_bytes(board))
+        return af.plan(build, project, "PORT", board_table=table, **kwargs)
+
+    def test_board_table_round_trip(self):
+        for project in (MOSAICO, P4):
+            rows = af.read_csv(project / "partitions.csv")
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "pt.bin"
+                path.write_bytes(board_bytes(rows))
+                self.assertEqual(af.read_board_table(path), rows)
+
+    def test_board_that_holds_the_app(self):
+        rows = af.read_csv(MOSAICO / "partitions.csv")
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self.board_plan(tmp, rows, app_size=0x936677)
+        self.assertEqual((result["slot"], result["board_size"]), ("main_app", 0xdf0000))
+        self.assertEqual(result["command"][result["command"].index("write-flash") + 1], "0x210000")
+        # The P4: the 3.0 image as built, into factory above the settings.
+        p4 = af.read_csv(P4 / "partitions.csv")
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self.board_plan(tmp, p4, app_size=1553312, project=P4)
+        self.assertEqual((result["slot"], result["offset"], result["board_size"]), ("factory", 0x10000, 0xff0000))
+
+    def test_board_slot_too_small(self):
+        rows = replace(af.read_csv(MOSAICO / "partitions.csv"), "main_app", size=0x770000)
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(af.PlanError) as caught:
+                self.board_plan(tmp, rows, app_size=0x936677)
+        self.assertEqual(str(caught.exception), "image does not fit: 0x936677 bytes into board slot main_app of "
+                                                "0x770000 (0x1c6677 bytes over)")
+        with tempfile.TemporaryDirectory() as tmp:  # exactly full still fits
+            self.assertEqual(self.board_plan(tmp, rows, app_size=0x770000)["board_size"], 0x770000)
+
+    def test_board_offset_mismatch(self):
+        rows = replace(af.read_csv(MOSAICO / "partitions.csv"), "main_app", offset=0x220000, size=0xde0000)
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(af.PlanError) as caught:
+                self.board_plan(tmp, rows)
+        self.assertEqual(str(caught.exception), "offset mismatch: board slot main_app starts at 0x220000, the build "
+                                                "writes at 0x210000 (0x10000 bytes apart)")
+        p4 = replace(af.read_csv(P4 / "partitions.csv"), "factory", name="ota_0")
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(af.PlanError, r"board has no app slot factory; its app slots: "
+                                                      r"ota_0 @0x10000 \(0xff0000\)"):
+                self.board_plan(tmp, p4, project=P4)
+
+    def test_board_overlap_with_a_neighbour(self):
+        # A board whose app slot runs into its assets: what fits the slot may
+        # still reach the assets, counted in the 4 KiB sectors esptool erases.
+        rows = replace(af.read_csv(MOSAICO / "partitions.csv"), "main_app", size=0x770000)
+        rows.append(("assets", af.TYPES["data"], af.SUBTYPES["data"]["spiffs"], 0x780000, 0x200000))
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(af.PlanError) as caught:
+                self.board_plan(tmp, rows, app_size=0x570001)
+        self.assertEqual(str(caught.exception), "overlap: writing 0x210000..0x781000 would overwrite 0x1000 bytes of "
+                                                "board partition assets @0x780000 (0x200000)")
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(self.board_plan(tmp, rows, app_size=0x570000)["slot"], "main_app")
+
+    def test_board_table_damaged(self):
+        rows = af.read_csv(MOSAICO / "partitions.csv")
+        good = board_bytes(rows)
+        cases = {
+            "bad magic 0000 at entry 2 \\(0x40\\)": good[:0x40] + b"\0\0" + good[0x42:],
+            "MD5 mismatch at 0xe0": good[:0x2c] + b"\x01" + good[0x2d:],
+            "no MD5 row": board_bytes(rows, md5=False),
+            "no partition entries": b"\xff" * 0xC00,
+            "bad magic 1234 at entry 8 \\(0x100\\) after the end": good[:0x100] + b"\x12\x34" + good[0x102:],
+            "malformed MD5 row": good[:0xe2] + b"\0" + good[0xe3:],
+        }
+        for message, data in cases.items():
+            with self.subTest(message), tempfile.TemporaryDirectory() as tmp:
+                with self.assertRaisesRegex(af.PlanError, message):
+                    self.board_plan(tmp, data)
+
+    def test_main_checks_the_board_table(self):
+        rows = af.read_csv(MOSAICO / "partitions.csv")
+        with tempfile.TemporaryDirectory() as tmp:
+            build = self.build(tmp, rows, app_size=0x936677)
+            good, small = Path(tmp) / "good.bin", Path(tmp) / "small.bin"
+            good.write_bytes(board_bytes(rows))
+            small.write_bytes(board_bytes(replace(rows, "main_app", size=0x770000)))
+            out, err = io.StringIO(), io.StringIO()
+            base = [str(build), "--project", str(MOSAICO), "--board-partition-table"]
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                self.assertEqual(af.main(base + [str(good)]), 0)
+                self.assertEqual(af.main(base + [str(small)]), 1)
+        self.assertIn("OK: board partition table holds it: main_app @ 0x210000 (0xdf0000, 0x4b9989 bytes left)",
+                      out.getvalue())
+        self.assertIn("FAIL: image does not fit: 0x936677 bytes into board slot main_app of 0x770000 "
+                      "(0x1c6677 bytes over)", err.getvalue())
+        self.assertEqual(out.getvalue().count("write-flash"), 1)  # no command for the refused one
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@
 
 | 参照 | 用处 |
 |---|---|
-| `firmware/linux/xiaotai-linux-sample/`，一条命令 `python3 tools/run_linux_sample.py` | 整个 3.0 业务栈（框架、AI 对话、通话、PCMA 8k 媒体、协议帧、联系人、信令桥、回环 RTC）在 POSIX 上跑通，自检 39 步。它用的端口是 `port/host`（POSIX 线程 + 内存存储），是写新端口时最直接的对照。 |
+| `firmware/linux/xiaotai-linux-sample/`，一条命令 `python3 tools/run_linux_sample.py` | 整个 3.0 业务栈（框架、AI 对话、通话、PCMA 8k 媒体、协议帧、联系人、信令桥、回环 RTC、只读现场诊断）在 POSIX 上跑通，自检 44 步。它用的端口是 `port/host`（POSIX 线程 + 内存存储），是写新端口时最直接的对照。 |
 | `port/esp-idf/` | 一个真实 RTOS 端口：任务、锁、队列铺在系统对象上，编译期核对尺寸与对齐。 |
 
 ## 五步接入
@@ -104,7 +104,7 @@ python3 tools/check_port_contract.py
 | `tools/run_3_0_host_tests.py` | 主机测试（ASan/UBSan）失败 | 看失败的测试，修代码 |
 | `tools/probe_m33.py` | `common/` 等层在 Cortex-M33 上出现系统符号，或移植函数与白名单不一致 | 按提示修 |
 | `tools/check_port_contract.py` | 可移植层多用或少用了移植函数，或碰了原厂、RTOS 符号 | 原厂、RTOS 符号要改走 `port/` 公开头；确实是有意多用或少用，就 `--write` 重写 `port/contract.json`，并在 PR 里说明 |
-| `tools/run_linux_sample.py` | POSIX 上的 39 步自检不符 | 看哪一步不符 |
+| `tools/run_linux_sample.py` | POSIX 上的 44 步自检不符 | 看哪一步不符 |
 | `tools/run_win_sample.py`（Windows） | 同一段脚本在 Windows 上不符 | 同上 |
 | `tools/check_3_0_boundaries.py` | 分层边界被破坏 | 按提示把代码放回该在的层 |
 

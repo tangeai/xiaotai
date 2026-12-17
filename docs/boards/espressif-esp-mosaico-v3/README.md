@@ -9,7 +9,9 @@
 板上唯一的 USB 口接芯片的 USB 2.0 OTG。手动进下载模式：按住 BOOT 再开机。小钛只写应用槽 `main_app`（`ota_0`，0x210000），出厂系统占用的前 2 MB 不动；写完用看门狗复位回到应用。烧录命令由工具核对后给出，只写应用槽：
 
 ```sh
-python3 tools/firmware/app_only_flash.py <构建目录> --project firmware/esp-idf/esp32s31/mosaico-s31-xiaotai --port <串口>
+python3 -m esptool --chip esp32s31 -p <串口> --before no-reset --after no-reset --no-stub read-flash 0x8000 0xc00 board_pt.bin
+python3 tools/firmware/app_only_flash.py <构建目录> --project firmware/esp-idf/esp32s31/mosaico-s31-xiaotai --port <串口> \
+    --board-partition-table board_pt.bin
 # 打印：python -m esptool --chip esp32s31 -p <串口> ... --after watchdog-reset --no-stub write-flash 0x210000 <构建目录>/mosaico_s31_xiaotai.bin
 ```
 
@@ -88,7 +90,7 @@ python3 tools/run_3_0_host_tests.py
 - 板卡清单 `status` 为 `bring-up`：不进下载页和发布资产。
 - 实板（2026-12-16，核心板 V1.2，第一次烧写）：
   - 芯片：esptool 认出 ESP32-S31（revision v0.0），USB 模式 USB-OTG。
-  - 板上分区表（只读 0x8000）：`main_app` 是 `ota_0 @ 0x210000`，与本工程一致。出厂布局比本工程的 `partitions.csv` 新一版：`main_app` 大小 0x770000（工程里写 0xdf0000），其后是 `assets`（spiffs，0x980000，0x680000）。基础版应用 0x3ba00 字节，远小于两者；应用将来超过 0x770000 会写进 `assets`，而 `app_only_flash.py` 目前只对照构建出的分区表，待补“对照板上分区表”。
+  - 板上分区表（只读 0x8000）：`main_app` 是 `ota_0 @ 0x210000`，与本工程一致。出厂布局比本工程的 `partitions.csv` 新一版：`main_app` 大小 0x770000（工程里写 0xdf0000），其后是 `assets`（spiffs，0x980000，0x680000）。基础版应用 0x3ba00 字节，远小于两者；应用将来超过 0x770000 会写进 `assets`，`app_only_flash.py --board-partition-table` 先读回板上的表核对：目标槽偏移、容量、会不会写进相邻的 `assets`，魔数和 MD5 坏了也拒绝，拒绝时写明差多少字节（例如镜像 0x936677 对槽 0x770000：超 0x1c6677 字节）。
   - 烧写：固件 SHA-256 `b9238cfdcd66391fd5bfcff19e17ac2e1025475282bd5f8cb2428313bb6a7a2d`（240 KB），只擦写 0x210000–0x24bfff，写入 244224 字节，ROM 校验哈希一致；otadata 写前写后相同。前 2 MB 没有写入命令；整段哈希在两次测量之间变了，期间出厂系统运行过两次，写前没有分段基线，下一次进下载模式时按分区复核引导程序、分区表和 `vibe_mode`。
   - 运行：复位后电脑上不再出现这块板的 USB 设备，与“基础版没有 USB 控制台”一致；串口自测结果（`hal init`、能力核对、`self-test: 10/10`）**0 项取证**，要接 UART0 或给基础版加 USB 控制台后补。
   - 观察：esptool 把封装读成 NRV32、32 MB PSRAM，与上表“16 MB 八线 PSRAM”不一致；2.x 用同样的 PSRAM 配置在这块板上跑通过，待运行日志确认。

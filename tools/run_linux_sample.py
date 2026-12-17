@@ -38,7 +38,7 @@ PORT = ROOT / "port"
 LAYERS = (sample.FRAMEWORK, sample.JSON, sample.RTC, sample.MEDIA, sample.CALL, sample.AI_CHAT, sample.PROTOCOL,
           sample.CONTACTS, sample.DESK, sample.BRIDGE, sample.CONSOLE)
 INCLUDES = [PORT / "include", PORT / "host" / "include", PORT / "common", sample.FRAMEWORK / "internal",
-            *[layer / "include" for layer in LAYERS], SAMPLE / "generated"]
+            *[layer / "include" for layer in LAYERS], sample.AT_INCLUDE, SAMPLE / "generated"]
 FLAGS = ["-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
          "-Wno-unused-parameter", "-Wno-missing-field-initializers", "-DXIAOTAI_CLOCK_TEST_CONTROLS=1", "-pthread"]
 
@@ -48,6 +48,7 @@ def sources() -> list[Path]:
     files += [PORT / "common" / f"{name}.c" for name in sample.PORT_COMMON]
     for layer in LAYERS:
         files += sorted((layer / "src").glob("*.c"))
+    files.append(sample.AT_DIAG)
     files += sorted(SAMPLE.glob("*.c"))
     return files
 

@@ -4,7 +4,8 @@
  * unknown command is refused without reaching the business task; then the
  * signalling script (core/bridge in process, with the sample contacts) passes
  * too. The network engine's events reach the console through the
- * framework's bus. */
+ * framework's bus. Last, the read-only diagnostics console answers from the
+ * desk's live status and refuses what it does not know. */
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -14,6 +15,7 @@
 #include "xiaotai/call.h"
 #include "xiaotai/desk.h"
 #include "xiaotai/desk_console.h"
+#include "xiaotai/desk_status.h"
 #include "xiaotai/media.h"
 #include "xiaotai/port/os.h"
 
@@ -47,6 +49,27 @@ static void read_media(void *ctx)
     xiaotai_signal_give(&s_handled);
 }
 
+/* What the diagnostics console wrote for the last AT line, joined by '|'. */
+static char s_diag[2048];
+static void diag(void *ctx, const char *line, size_t length)
+{
+    (void)ctx;
+    assert(strlen(line) == length);
+    puts(line);
+    fflush(stdout);
+    if (strlen(s_diag) + length + 2 < sizeof s_diag) {
+        strcat(s_diag, line);
+        strcat(s_diag, "|");
+    }
+}
+
+static const char *at(const char *line)
+{
+    s_diag[0] = '\0';
+    assert(xiaotai_desk_console_run(line));
+    return s_diag;
+}
+
 /* Emits as the network engine does and waits until the owner handled it. */
 static void network(const char *name, int32_t generation)
 {
@@ -71,6 +94,7 @@ int main(void)
     assert(!xiaotai_desk_console_run("dial"));
     assert(!xiaotai_desk_console_run(""));
     assert(!xiaotai_desk_console_run(NULL));
+    assert(!xiaotai_desk_console_run("AT+STATUS")); /* no diagnostics configured yet */
     assert(s_lines == 0);
     assert(xiaotai_desk_console_selftest() == XIAOTAI_DESK_CONSOLE_STEPS);
     assert(xiaotai_signal_init(&s_handled) == XIAOTAI_OK);
@@ -110,6 +134,35 @@ int main(void)
     network("net.up", 2);
     assert(strstr(s_last, "第 2 个地址"));
     assert(s_lines == before + 3);
+
+    /* Field diagnostics: the desk's own status, read-only. */
+    assert(xiaotai_desk_console_diag(NULL) == XIAOTAI_ERR_INVALID_ARG);
+    const xiaotai_desk_console_diag_t field = {.version = "3.0.0-rc.2", .build = 2, .board = "desk-test",
+                                               .hw_rev = "v3", .needs = 0x3, .present = 0x1, .write = diag};
+    assert(xiaotai_desk_console_diag(&field) == XIAOTAI_OK);
+    assert(xiaotai_desk_report_part(XIAOTAI_DESK_DISPLAY, XIAOTAI_DESK_PART_READY) == XIAOTAI_OK);
+    assert(xiaotai_desk_report_part(XIAOTAI_DESK_KEY, XIAOTAI_DESK_PART_READY) == XIAOTAI_OK);
+    assert(xiaotai_desk_report_part(XIAOTAI_DESK_CAMERA, XIAOTAI_DESK_PART_FAILED) == XIAOTAI_OK);
+    assert(!strcmp(at("AT"), "OK|"));
+    static const char version[] = "+VERSION: version=3.0.0-rc.2 build=2 board=desk-test hw_rev=v3 chip=";
+    assert(!strncmp(at("AT+VERSION"), version, sizeof version - 1));
+    const char *status = at("AT+STATUS");
+    assert(!strncmp(status, "+STATUS: net=up net_gen=2 ", 26));
+    assert(strstr(status, "|+STATUS-CALL: state=idle gen=5|"));
+    assert(strstr(status, "|+STATUS-AI: state="));
+    assert(strstr(status, "|+STATUS-CONTACTS: count=4 device=2 wechat=2|OK|"));
+    assert(!strcmp(at("at+hal"), "+HAL: needs=0x00000003 present=0x00000001 missing=0x00000002|"
+                                 "+HAL-READY: count=2 parts=display,key|+HAL-FAILED: count=1 parts=camera|OK|"));
+    const char *mem = at("AT+MEM");
+    assert(!strncmp(mem, "+MEM: internal_free=", 20) && strstr(mem, "|+MEM-LOW: stages=0 lowest=- stage=-|OK|"));
+    assert(!strcmp(at("AT+RESTART"), "ERROR: NOT_FOUND COMMAND|"));
+    assert(!strcmp(at("AT+STATUS all"), "ERROR: INVALID_ARG ARGUMENTS|"));
+    char huge[1024];
+    memset(huge, 'T', sizeof huge - 1);
+    huge[0] = 'A';
+    huge[sizeof huge - 1] = '\0';
+    assert(!strcmp(at(huge), "ERROR: INVALID_SIZE LINE_TOO_LONG|"));
+    assert(!strcmp(at("AT"), "OK|"));
     xiaotai_framework_reset();
     puts("desk_selftest: ok");
     return 0;
