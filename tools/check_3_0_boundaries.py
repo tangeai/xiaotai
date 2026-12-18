@@ -23,11 +23,13 @@ import argparse
 import hashlib
 import json
 import re
+import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from firmware import board_registry, board_smoke  # noqa: E402
 from firmware.product_registry import CHIP_VALUE_RE, load_interaction_registry, validate_product  # noqa: E402
 
 LAYERS = {
@@ -366,6 +368,15 @@ def load_board_manifests(root: Path, found: list[Finding]) -> dict[str, dict]:
             continue
         name = rel(root, path)
         version = data.get("schema_version")
+        if "wiring" in data or data.get("project_dir") == board_registry.GENERIC_APP:
+            try:
+                board_registry.validate_manifest(root, path, data, {}, {})
+                if path.with_name("board.c").exists():
+                    raise ValueError("wiring replaces board.c; only explicit board_hooks.c is allowed")
+                if path.with_name("board_hooks.c").exists() and not data["wiring"].get("hooks"):
+                    raise ValueError("board_hooks.c requires wiring.hooks")
+            except ValueError as exc:
+                found.append(Finding("BOARD", "L4", name, 0, str(exc)))
         for trail, key, _ in walk_keys(data):
             top_level = "." not in trail and "[" not in trail
             if key in LEGACY_VARIANT_PRODUCT_KEYS:
@@ -567,6 +578,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     root = args.root.resolve()
     findings = run_checks(root)
+    if root == Path(__file__).resolve().parents[1] and not findings:
+        try:
+            board_smoke.smoke(root)
+        except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
+            findings.append(Finding("BOARD", "L4", "boards", 0, f"声明式新板编译失败: {exc}"))
     for finding in findings:
         print(finding.render())
     if args.audit_legacy:

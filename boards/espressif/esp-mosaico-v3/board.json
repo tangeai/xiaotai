@@ -8,7 +8,7 @@
   "target": "esp32s31",
   "sdk": {"name": "ESP-IDF", "version": "6.1"},
   "project_dir": "firmware/esp-idf/esp32s31/mosaico-s31-xiaotai",
-  "capabilities": ["aec", "audio", "buttons", "display", "touch", "wifi"],
+  "capabilities": ["aec", "audio", "buttons", "display", "touch", "usb-cdc", "wifi"],
   "resources": {"flash_bytes": 16777216, "psram_bytes": 16777216},
   "tier": "T2",
   "status": "bring-up",

@@ -51,6 +51,9 @@ typedef struct {
     void (*video_stop)(void);
 } xiaotai_esp_app_board_t;
 
+/* Use the generated capability selection, keeping only a board boot hook. */
+void xiaotai_esp_app_start(const char *discovery_url, void (*boot)(void));
+
 /* Runs the application on the calling task (app_main). It returns only when
  * the product cannot start; otherwise it stays on the console. NULL: no hooks. */
 void xiaotai_esp_app_run(const xiaotai_esp_app_board_t *board);

@@ -5,9 +5,14 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
+
+from . import board_wiring
+
+GENERIC_APP = "firmware/esp-idf/app"
 
 
 ID_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -173,7 +178,7 @@ def _validate_peripherals(spec: Any, capabilities: set[str], layout: str | None)
 
 def _validate_schema2_hardware(data: dict[str, Any], capabilities: set[str]) -> None:
     tier = data["tier"]
-    if tier not in TIERS:
+    if not isinstance(tier, str) or tier not in TIERS:
         raise ManifestError("tier must be T1, T2, or T3")
     if tier == "T3" and "camera-h264" not in capabilities:
         raise ManifestError("tier T3 requires the camera-h264 capability")
@@ -207,10 +212,11 @@ def validate_manifest(
     }
     optional = {"evidence", "status"}
     version = data.get("schema_version")
-    if version not in SCHEMA_VERSIONS or isinstance(version, bool):
+    if type(version) is not int or version not in SCHEMA_VERSIONS:
         raise ManifestError("schema_version must be 1 or 2")
     if version == 2:
         required |= {"tier", "peripherals"}
+        optional.add("wiring")
     missing = sorted(required - data.keys())
     unknown = sorted(data.keys() - required - optional)
     if missing:
@@ -241,9 +247,9 @@ def validate_manifest(
         raise ManifestError("sdk requires non-empty name and version")
 
     capabilities = _require_type(data, "capabilities", list)
-    if len(capabilities) != len(set(capabilities)) or not all(
+    if not all(
         isinstance(item, str) and ID_PATTERN.fullmatch(item) for item in capabilities
-    ):
+    ) or len(capabilities) != len(set(capabilities)):
         raise ManifestError("capabilities must be unique lowercase kebab-case strings")
 
     resources = _require_type(data, "resources", dict)
@@ -254,6 +260,13 @@ def validate_manifest(
             raise ManifestError(f"resources.{key} must be a positive integer or null")
     if version == 2:
         _validate_schema2_hardware(data, set(capabilities))
+        if "wiring" in data:
+            try:
+                board_wiring.validate(data)
+            except ValueError as exc:
+                raise ManifestError(str(exc)) from None
+            if data["wiring"].get("hooks") and not path.with_name("board_hooks.c").is_file():
+                raise ManifestError("wiring.hooks requires board_hooks.c")
 
     variants = _require_type(data, "variants", list)
     if not variants:
@@ -314,6 +327,8 @@ def validate_manifest(
             _validate_peripherals(variant["peripherals"], set(capabilities), layout_profile)
         variant_names.append(name)
         default_count += int(variant["default"])
+    if "wiring" in data and variants != [{"name": "default", "default": True}]:
+        raise ManifestError("wiring requires a single default variant")
     if len(variant_names) != len(set(variant_names)):
         raise ManifestError("variant names must be unique")
     if default_count != 1:
@@ -331,7 +346,10 @@ def validate_manifest(
         raise ManifestError(f"project_dir is missing {required_marker}")
     if platform == "beken" and not (project_dir / "tools" / "build.sh").is_file():
         raise ManifestError("Beken project is missing tools/build.sh")
-    if not (path.parent / "README.md").is_file():
+    if data["project_dir"] == GENERIC_APP:
+        if "wiring" not in data:
+            raise ManifestError("generic app requires wiring")
+    elif not (path.parent / "README.md").is_file():
         raise ManifestError("board directory is missing README.md")
 
     if data.get("status", "released") not in STATUSES:
@@ -373,7 +391,7 @@ def load_boards(root: Path) -> list[Board]:
                 f"{board.manifest_path.relative_to(root)}"
             )
         seen[board.id] = board.manifest_path
-        if board.project_dir in projects:
+        if board.project_dir != GENERIC_APP and board.project_dir in projects:
             errors.append(
                 f"project_dir {board.project_dir} is registered by multiple boards; "
                 "use a platform-project manifest only after it selects one board adapter"
@@ -395,6 +413,9 @@ def build_command(root: Path, board: Board, variant: str) -> tuple[list[str], Pa
     if not board.has_variant(variant):
         raise ManifestError(f"{board.id}: unknown variant {variant}")
     project_dir = board.project_path(root)
+    if board.project_dir == GENERIC_APP:
+        return [sys.executable, "tools/build_3_0.py", "--board", str(board.manifest_path.resolve()),
+                "--product", "products/companion/product.json"], root
     if board.data["platform"] == "esp-idf":
         if len(board.data["variants"]) > 1 or variant != "default":
             # Forward named singleton variants to override stale native caches.

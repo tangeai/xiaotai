@@ -148,14 +148,30 @@ python tools/generate_3_0_config.py --all --check   # 仓库里登记的全部�
 ```
 
 1. **先查兼容**：板清单走 `tools/firmware/board_registry.py` 的校验（含 B3 和能力与外设对应），产品走上文 P1～P7；产品不引用板，由构建目标配对并解析。任何一条不过就报错退出，不写文件。
-2. **再生成两份文件**，提交进仓库：
+2. **再生成构建输入**，已登记的目标提交进仓库：
    - `xiaotai_product_config.h`：纯 C11 头文件，写产品 ID、板 ID、厂商与型号（非 ASCII 字符按 UTF-8 写成八进制转义，文件保持纯 ASCII）、屏上和开机打印用的短板名（设备板是“厂商 + 芯片短名”，如 `Waveshare P4`；主机虚拟板是型号；不超过 23 字节）、平台与目标芯片、级别、首页、功能、交互与布局、语音控制、响铃超时，以及需求位（`XIAOTAI_PRODUCT_NEEDS` 按 `xiaotai/needs.h` 的名字写，`XIAOTAI_PRODUCT_NEEDS_MASK` 写数值，固件用静态断言核对两者一致）。
    - `xiaotai_3_0.cmake`：同样的 ID、级别和需求位，加上板目录和要编进来的 3.0 组件列表 `XIAOTAI_COMPONENTS`。
+   - `xiaotai_board_gen.c`：仅 schema 2 的 `wiring` 板生成，按接线创建 HAL 零件并导出 `xiaotai_board_selected()`。
 3. **需求位怎么来**：板子标 `required` 的外设（麦克风、扬声器、屏、触摸、按键、摄像头）加上网络能力，再并上产品功能、交互配置档、布局档和语音控制要的位。`optional` 的外设不进需求位。
 4. **组件怎么选**：按固定顺序，`port`、`framework`、`json`、`desk`、`desk_console` 总是要；设备平台再加 `hal`、`eventlog`、`at`、`identity`，有音频、屏、触摸或按键加 `hal_drivers`，有 `wifi-hosted` 加 `hal_hosted`，有摄像头能力加 `hal_camera`，有网络加 `net` 和 `discovery`，有屏加 `status_panel`。
 5. **防漂移**：生成结果只取决于两份清单和 `xiaotai/needs.h`，只用 LF、不写时间和本机路径，Windows 和 Linux 生成的字节相同（`.gitattributes` 把生成文件钉成 LF）。`--check` 只比对不写：手改过生成文件、清单改了忘记重新生成、缺文件，都报不一致并以 1 退出。`tools/check.sh` 和 CI 的 `port-common-3-0`（Linux）、`win-sample-3-0`（Windows）都跑 `--all --check` 和单元测试 `tools/tests/test_generate_3_0_config.py`。
 
 六个目标均使用 `products/companion/product.json`：微雪 P4、Mosaico S31、立创 S3、Xmini C3 以及 Windows 和 Linux 虚拟板。目标只选择板清单和生成目录，详见生成器的 `TARGETS`。虚拟板只在样例工程保留硬件清单。产物中的需求位、交互、布局和插件是解析后的结果。
+
+## 单清单新增 ESP-IDF 板
+
+以 `boards/xmini/c3-v3-v3/board.json` 为最小模板。新板只交一份 JSON，使用新 ID、型号与接线，`project_dir` 设为 `firmware/esp-idf/app`，保留单个 default 装配。使用已有 6.1 芯片配置（16 MiB Flash、相同 PSRAM、分区、芯片版本和传感器模式），无需改生成器的目标列表。先激活 IDF 环境，然后执行：
+
+```sh
+python tools/build_3_0.py --board path/to/board.json --product products/companion/product.json --out build/new-board
+```
+
+输出目录须为空；省略时自动创建临时目录。只生成加 `--generate-only`，启用已有官方后端加 `--tirtc-dir` 指定 SDK 目录。固定工程在输出目录内装配，不改源树、不烧录。当前通用应用要求音频、屏和网络。未声明 wiring 的原有板仍用各自板表及启动契约。
+
+- `wiring.buses`：共享 i2c 和 i2s；ST7789/ST7796 加 spi，CO5300 加 qspi；Hosted 加 sdio（四根 data_pins、clk_pin、cmd_pin、reset_pin 进入 Kconfig）。设备地址用 7 位十进制数，未接的可选复位、背光和功放脚为 -1。
+- `wiring.devices`：display 选 ssd1306、st7789、st7796 或 co5300，触摸由 touch_address 启用；audio 选 es8311，独立 ES7210 用 adc_address；network 选 wifi 或 hosted。可选 buttons 是单个 button_gpio，camera 是 dvp 或 csi。尺寸和采样率取自 peripherals。字段与范围见 `tools/firmware/board_wiring.py`，各类驱动组合样例见 `tools/tests/test_generate_3_0_config.py`。
+- 特异电路才额外提供同目录 `board_hooks.c`。可选 `wiring.hooks` 只认 init、amp 和 camera_power，分别实现 `xiaotai_board_hook_init(xiaotai_i2c_bus_t *bus)`、`xiaotai_board_hook_amp(void *ctx, bool on)` 和 `xiaotai_board_hook_camera_power(void *ctx, bool on)`，均返回 `xiaotai_err_t`，ctx 为共享总线。启动契约、外设固件和新驱动不属于改引脚的范围。
+- `tools/check_3_0_boundaries.py` 在临时目录合成换引脚、换屏高、去按键的新板，用共享产品走同一入口并对真实 HAL 头文件编译 C11 板表。此检查需要 C 编译器或 ziglang；它不替代 IDF 链接和真机验收。
 
 ## 字段变更规则
 

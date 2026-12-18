@@ -40,3 +40,5 @@ set(XIAOTAI_COMPONENTS
     xiaotai_status_panel
     xiaotai_esp_app
 )
+set(XIAOTAI_APP_H264 ON)
+set(XIAOTAI_APP_HOSTED ON)
