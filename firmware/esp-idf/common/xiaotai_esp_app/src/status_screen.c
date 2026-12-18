@@ -53,13 +53,21 @@ xiaotai_err_t status_screen_key(void)
     if (!live_resident()) return XIAOTAI_ERR_NOT_SUPPORTED;
     live_call_status_t call;
     live_call_status(&call);
-    return call.ringing ? live_call_request(LIVE_CALL_ANSWER, NULL) : live_ai_request(LIVE_AI_TOGGLE);
+    if (call.ringing) return live_call_request(LIVE_CALL_ANSWER, NULL);
+    /* In an AI conversation the key says "done": the agent answers now. */
+    if (live_ai_state(NULL, NULL) == LIVE_AI_TALKING && live_session_kind() == LIVE_KIND_AI)
+        return live_ai_request(LIVE_AI_SUBMIT);
+    return live_ai_request(LIVE_AI_TOGGLE);
 }
 
 xiaotai_err_t status_screen_touch(uint16_t x, uint16_t y, bool *hit)
 {
     *hit = s.display && xiaotai_status_panel_button_hit(&s.panel, x, y);
-    return *hit ? status_screen_key() : XIAOTAI_OK;
+    if (!*hit) return XIAOTAI_OK;
+    live_call_status_t call;
+    live_call_status(&call);
+    /* The button answers a ring, otherwise starts or ends the session. */
+    return call.ringing ? live_call_request(LIVE_CALL_ANSWER, NULL) : live_ai_request(LIVE_AI_TOGGLE);
 }
 
 static void poll_inputs(unsigned tick)

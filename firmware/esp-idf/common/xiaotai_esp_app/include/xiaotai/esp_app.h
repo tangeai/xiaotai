@@ -9,11 +9,22 @@
  * generated/xiaotai_product_config.h (tools/generate_3_0_config.py); a board
  * project keeps its board table, its sdkconfig and these hooks. */
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
+
+#include "xiaotai/port/err.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* One encoded video frame of the board (H.264 Annex-B access unit). */
+typedef struct {
+    const uint8_t *data;
+    size_t size;
+    bool key;
+    uint32_t timestamp_ms;
+} xiaotai_esp_app_video_frame_t;
 
 typedef struct {
     /* The service list the HTTP check reads, read only; NULL or "": off. */
@@ -29,6 +40,15 @@ typedef struct {
     /* After the room media check: the board's own checks, printing their
      * results (xiaotai_esp_app_memory_mark after each). */
     void (*business_checks)(void);
+    /* The board's video for a device video call (NULL: none): start powers
+     * the camera and the encoder, next blocks for the next encoded frame
+     * (a key frame when force_key; XIAOTAI_ERR_NOT_FOUND when none came in
+     * time), done gives that frame back, stop releases everything. Called
+     * from one task. */
+    xiaotai_err_t (*video_start)(void);
+    xiaotai_err_t (*video_next)(bool force_key, xiaotai_esp_app_video_frame_t *frame);
+    void (*video_done)(void);
+    void (*video_stop)(void);
 } xiaotai_esp_app_board_t;
 
 /* Runs the application on the calling task (app_main). It returns only when

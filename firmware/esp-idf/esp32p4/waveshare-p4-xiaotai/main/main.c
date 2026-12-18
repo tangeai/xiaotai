@@ -507,6 +507,83 @@ static void video_checks(void)
     xiaotai_esp_app_memory_mark("video check");
 }
 
+/* ---- the camera's H.264 for a live device video call (the shared
+ * application's video hooks): the same camera mode and encoder settings as
+ * the video check, one frame borrowed at a time. ---- */
+
+#define LIVE_VIDEO_WAIT_MS 200U
+/* A call's link carries less than the check's loopback: 2 Mbit/s filled
+ * TiRTC's send buffer (most frames refused as busy) on the bench. */
+#define LIVE_VIDEO_BITRATE_BPS 800000U
+
+static struct {
+    const xiaotai_camera_t *camera;
+    xiaotai_h264_encoder_t *encoder;
+    bool powered, open;
+} s_live_video;
+
+static void live_video_stop(void)
+{
+    const xiaotai_camera_t *camera = s_live_video.camera;
+    xiaotai_h264_close(s_live_video.encoder);
+    s_live_video.encoder = NULL;
+    if (camera && s_live_video.open) (void)camera->close(camera->self);
+    if (camera && s_live_video.powered) (void)camera->set_power(camera->self, false);
+    s_live_video.open = s_live_video.powered = false;
+}
+
+static xiaotai_err_t live_video_start(void)
+{
+    const xiaotai_camera_t *camera = xiaotai_hal_camera(0);
+    if (!camera || !xiaotai_h264_available()) return XIAOTAI_ERR_NOT_SUPPORTED;
+    s_live_video.camera = camera;
+    xiaotai_err_t err = camera->set_power(camera->self, true);
+    s_live_video.powered = err == XIAOTAI_OK;
+    const xiaotai_camera_mode_t mode = {.width = camera->desc.max_width, .height = camera->desc.max_height,
+                                        .format = XIAOTAI_CAMERA_YUV420_PAIRED};
+    if (err == XIAOTAI_OK) err = camera->open(camera->self, &mode);
+    s_live_video.open = err == XIAOTAI_OK;
+    const uint16_t align = camera->desc.row_align > 1U ? camera->desc.row_align : 16U;
+    const xiaotai_h264_config_t config = {
+        .width = mode.width, .height = mode.height,
+        .rows = (uint16_t)((mode.height + align - 1U) / align * align),
+        .fps = camera->desc.max_fps ? camera->desc.max_fps : 30U, .key_interval = H264_KEY_INTERVAL,
+        .bitrate_bps = LIVE_VIDEO_BITRATE_BPS, .min_qp = 20, .max_qp = 40,
+    };
+    const xiaotai_err_t camera_err = err;
+    if (err == XIAOTAI_OK) err = xiaotai_h264_open(&config, &s_live_video.encoder);
+    printf("live video: camera 0x%x, encoder 0x%x (%ux%u, internal free %u, largest %u)\n", (unsigned)camera_err,
+           (unsigned)(camera_err == XIAOTAI_OK ? err : XIAOTAI_OK), (unsigned)mode.width, (unsigned)mode.height,
+           (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+           (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+    if (err != XIAOTAI_OK) live_video_stop();
+    return err;
+}
+
+static xiaotai_err_t live_video_next(bool force_key, xiaotai_esp_app_video_frame_t *out)
+{
+    const xiaotai_camera_t *camera = s_live_video.camera;
+    xiaotai_camera_frame_t frame;
+    xiaotai_err_t err = XIAOTAI_ERR_NOT_FOUND;
+    const int64_t began = xiaotai_time_us();
+    while (err == XIAOTAI_ERR_NOT_FOUND && xiaotai_time_us() - began < (int64_t)LIVE_VIDEO_WAIT_MS * 1000) {
+        err = camera->borrow(camera->self, &frame);
+        if (err == XIAOTAI_ERR_NOT_FOUND) xiaotai_delay_ms(5);
+    }
+    if (err != XIAOTAI_OK) return err;
+    xiaotai_h264_packet_t packet;
+    err = xiaotai_h264_encode(s_live_video.encoder, &frame, force_key, &packet);
+    /* The packet lives in the encoder until the next frame: the camera frame
+     * goes back now. */
+    (void)camera->release(camera->self, &frame);
+    if (err != XIAOTAI_OK) return err;
+    *out = (xiaotai_esp_app_video_frame_t){.data = packet.data, .size = packet.size, .key = packet.key,
+                                           .timestamp_ms = (uint32_t)(frame.captured_us / 1000)};
+    return XIAOTAI_OK;
+}
+
+static void live_video_done(void) {}
+
 void app_main(void)
 {
     /* The call's video comes back to the video check, and a key frame the
@@ -516,6 +593,10 @@ void app_main(void)
     static const xiaotai_esp_app_board_t board = {
         .discovery_url = CONFIG_XIAOTAI_P4_DISCOVERY_URL,
         .camera_checks = camera_checks,
+        .video_start = live_video_start,
+        .video_next = live_video_next,
+        .video_done = live_video_done,
+        .video_stop = live_video_stop,
         .net_up = coprocessor_info,
         .business_checks = video_checks,
     };

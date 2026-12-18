@@ -35,9 +35,11 @@ xiaotai_err_t status_screen_start(void);
 
 void status_screen_stats(status_screen_stats_t *out);
 
-/* The main key's action on a resident device (live_check.h): starts or ends
- * the AI conversation (live_ai.h); XIAOTAI_ERR_NOT_SUPPORTED otherwise. The
- * polled key and AT+KEY both come here. */
+/* The main key's action on a resident device (live_check.h): answers a
+ * ringing call; in an AI conversation it says "done" (submit_speech, the agent
+ * answers now); otherwise starts the AI conversation (live_ai.h).
+ * XIAOTAI_ERR_NOT_SUPPORTED when not resident. The polled key and AT+KEY both
+ * come here. */
 xiaotai_err_t status_screen_key(void);
 /* A touch at (x, y) in the screen's frame: *hit when it lies on the title's
  * button ("AI TALK" / "HANG UP", shown on a resident device), which then
