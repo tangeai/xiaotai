@@ -58,6 +58,7 @@ typedef enum {
 typedef struct {
     char text[XIAOTAI_UI_TEXT_MAX];
     uint8_t ink; /* xiaotai_ui_ink_t */
+    bool big;    /* drawn twice as large over this line and the next (leave that one empty) */
 } xiaotai_ui_line_t;
 
 typedef struct {

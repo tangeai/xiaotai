@@ -125,10 +125,12 @@ typedef struct {
 /* One row of text: the row of glyph pixels at y_in_text (from the text box's
  * top) from x0, clipped to [x0, limit). count (may be NULL) gets each
  * character once, on the box's top row. */
-static void text_row(const xiaotai_ui_t *ui, uint16_t *row, const char *text, unsigned x0, unsigned limit,
-                     unsigned y_in_text, uint16_t color, text_count_t *count)
+static void text_row_zoom(const xiaotai_ui_t *ui, uint16_t *row, const char *text, unsigned x0, unsigned limit,
+                          unsigned y_in_text, uint16_t color, text_count_t *count, unsigned zoom)
 {
     const unsigned scale = ui->scale, base = base_row(ui);
+    const bool first = !y_in_text;
+    y_in_text /= zoom;
     const unsigned ascii_top = base - STATUS_PANEL_GLYPH_ROWS * scale;
     const unsigned cjk_top = base + 2U - STATUS_PANEL_CJK_SIZE;
     for (const char *c = text; *c && x0 < limit;) {
@@ -136,7 +138,7 @@ static void text_row(const xiaotai_ui_t *ui, uint16_t *row, const char *text, un
         const uint8_t *cjk = code >= 0x80U ? status_panel_cjk_glyph(code) : NULL;
         unsigned gap;
         const unsigned step = advance(ui, code, &gap);
-        if (count && !y_in_text && code >= 0x80U) {
+        if (count && first && code >= 0x80U) {
             if (cjk) ++count->cjk;
             else ++count->missing;
         }
@@ -145,20 +147,27 @@ static void text_row(const xiaotai_ui_t *ui, uint16_t *row, const char *text, un
                 const unsigned r = y_in_text - cjk_top;
                 const unsigned bits = ((unsigned)cjk[2U * r] << 8) | cjk[2U * r + 1U];
                 for (unsigned gx = 0; bits && gx < STATUS_PANEL_CJK_SIZE; ++gx)
-                    if ((bits & (0x8000U >> gx)) && x0 + gx < limit) row[x0 + gx] = color;
+                    for (unsigned k = 0; (bits & (0x8000U >> gx)) && k < zoom; ++k)
+                        if (x0 + gx * zoom + k < limit) row[x0 + gx * zoom + k] = color;
             }
         } else if (y_in_text >= ascii_top && (y_in_text - ascii_top) / scale < STATUS_PANEL_GLYPH_ROWS) {
             const uint8_t bits = glyph(code < 0x80U ? (char)code : '?')[(y_in_text - ascii_top) / scale];
             for (unsigned gx = 0; bits && gx < STATUS_PANEL_GLYPH_COLUMNS; ++gx) {
                 if (!(bits & (0x10u >> gx))) continue;
-                for (unsigned k = 0; k < scale; ++k) {
-                    const unsigned x = x0 + gx * scale + k;
+                for (unsigned k = 0; k < scale * zoom; ++k) {
+                    const unsigned x = x0 + gx * scale * zoom + k;
                     if (x < limit) row[x] = color;
                 }
             }
         }
-        x0 += step;
+        x0 += step * zoom;
     }
+}
+
+static void text_row(const xiaotai_ui_t *ui, uint16_t *row, const char *text, unsigned x0, unsigned limit,
+                     unsigned y_in_text, uint16_t color, text_count_t *count)
+{
+    text_row_zoom(ui, row, text, x0, limit, y_in_text, color, count, 1U);
 }
 
 /* A filled box with its label centred, on the screen row y. */
@@ -218,11 +227,15 @@ static void paint_row(const xiaotai_ui_t *ui, const xiaotai_ui_view_t *v, uint16
         const unsigned top = (ui->title.height - glyph_h) / 2U;
         if (y >= top) text_row(ui, row, v->title, 4U * ui->scale, width, y - top, WHITE, count);
     } else if (inside(&ui->lines, 0, y)) {
-        const unsigned i = (y - ui->lines.y) / ui->line_height;
+        unsigned i = (y - ui->lines.y) / ui->line_height;
         if (i < XIAOTAI_UI_LINES) {
-            const unsigned top =
-                ui->lines.y + i * ui->line_height + (ui->line_height > glyph_h ? (ui->line_height - glyph_h) / 2U : 0U);
-            if (y >= top) text_row(ui, row, v->lines[i].text, 4U * ui->scale, width, y - top, ink(v->lines[i].ink), count);
+            if (i && v->lines[i - 1U].big) --i; /* the lower half of a big line */
+            const unsigned zoom = v->lines[i].big && i + 1U < XIAOTAI_UI_LINES ? 2U : 1U;
+            const unsigned band = zoom * ui->line_height, h = zoom * glyph_h;
+            const unsigned top = ui->lines.y + i * ui->line_height + (band > h ? (band - h) / 2U : 0U);
+            if (y >= top && y < top + h)
+                text_row_zoom(ui, row, v->lines[i].text, 4U * ui->scale, width, y - top, ink(v->lines[i].ink), count,
+                              zoom);
         }
     } else if (inside(&ui->row, 0, y)) {
         xiaotai_ui_rect_t rects[XIAOTAI_UI_BUTTONS];

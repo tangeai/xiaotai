@@ -133,6 +133,23 @@ int main(void)
     assert(xiaotai_ui_text_width(&ui, "等于") == 34U && xiaotai_ui_text_width(&ui, "A") == 10U);
     assert(xiaotai_ui_text_fit(&ui, "等于2", 34U) == 6U && xiaotai_ui_text_fit(&ui, "等于2", 33U) == 3U);
     assert(xiaotai_ui_text_fit(&ui, "等于2", 46U) == 7U && xiaotai_ui_text_width(&ui, "") == 0U);
+    /* A big line: twice the size, over its own band and the next one. */
+    xiaotai_ui_view_t b = {.title = "绑定"};
+    strcpy(b.lines[1].text, "123456");
+    b.lines[1].big = true;
+    strcpy(b.lines[3].text, "等待绑定");
+    assert(xiaotai_ui_draw(&ui, &b, &painted) == XIAOTAI_OK && painted && ui.missing_shown == 0);
+    unsigned upper = 0, lower = 0, widest = 0;
+    for (unsigned y = ui.lines.y + ui.line_height; y < ui.lines.y + 3U * ui.line_height; ++y) {
+        const bool low = y >= ui.lines.y + 2U * ui.line_height;
+        for (unsigned x = 0; x < W; ++x)
+            if (s_screen[y][x] != s_screen[ui.lines.y][W - 1U]) {
+                ++*(low ? &lower : &upper);
+                if (x > widest) widest = x;
+            }
+    }
+    assert(upper > 100U && lower > 100U);          /* the digits reach into the next band */
+    assert(widest > 6U * 12U && widest < W / 2U); /* six digits at twice the width */
     printf("touch_ui: OK (%u draws, %u presents, %u Chinese characters drawn)\n", (unsigned)ui.draws,
            (unsigned)ui.presents, (unsigned)ui.cjk_drawn);
     return 0;

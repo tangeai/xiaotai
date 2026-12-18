@@ -38,6 +38,7 @@
 #include "xiaotai/at_diag.h"
 #include "xiaotai/bridge.h"
 #include "xiaotai/call.h"
+#include "xiaotai/cloud.h"
 #include "xiaotai/desk.h"
 #include "xiaotai/desk_console.h"
 #include "xiaotai/desk_status.h"
@@ -52,6 +53,7 @@
 #include "xiaotai/port/os.h"
 #include "xiaotai/port/sys.h"
 #include "xiaotai/net.h"
+#include "xiaotai/net_config.h"
 #if XIAOTAI_ESP_APP_TIRTC
 #include "xiaotai/rtc_tirtc.h"
 #endif
@@ -757,6 +759,12 @@ static void console_line(void *ctx, const char *text, size_t length)
  *   AT+TOUCH x,y     a touch at (x, y), through the screen's own path
  *   AT+UI            the touch UI's characters: from Chinese glyphs, as '?'
  *   AT+UI SHOT y,n   n (up to 64) screen rows from y as shown, '#' light '.' dark
+ *   AT+SETUP [WIFI|BIND|GRANT|OFF]  a drill of a blank board's setup pages:
+ *                    WIFI the Wi-Fi page with the access point this board's
+ *                    portal would open; BIND the binding page with a code
+ *                    from the binding state machine against the API's
+ *                    loopback server; GRANT its grant; OFF back. Nothing is
+ *                    opened, sent off the device or stored.
  *   AT+ROOM [START|TALK|LISTEN|LEAVE]          the talk room (one session at a time)
  *   AT+CALL FIND <device>  its place in the device list of the calls page
  *   AT+CALL [DIAL|VIDEO <device>|ANSWER|REJECT|HANGUP] device calls (VIDEO
@@ -809,6 +817,107 @@ static const char *err_name(xiaotai_err_t err)
     case XIAOTAI_ERR_NOT_SUPPORTED: return "NOT_SUPPORTED NO_SERVICE";
     default: return "FAIL REQUEST";
     }
+}
+
+/* ---- AT+SETUP: the setup pages, as a drill on a set-up device ---- */
+typedef struct {
+    xiaotai_api_loopback_t loopback;
+    xiaotai_cloud_bind_t bind;
+    char fingerprint[XIAOTAI_IDENTITY_FINGERPRINT_MAX + 1U];
+    char body[1536];
+} setup_drill_t;
+static setup_drill_t *s_drill; /* the console task's */
+
+static void drill_end(void)
+{
+    if (!s_drill) return;
+    xiaotai_cloud_bind_stop(&s_drill->bind);
+    xiaotai_identity_wipe(s_drill, sizeof *s_drill);
+    xiaotai_mem_free(s_drill);
+    s_drill = NULL;
+}
+
+static const char *bind_phase_name(xiaotai_cloud_bind_phase_t phase)
+{
+    switch (phase) {
+    case XIAOTAI_CLOUD_BIND_REPORTING: return "reporting";
+    case XIAOTAI_CLOUD_BIND_SHOWING: return "showing";
+    case XIAOTAI_CLOUD_BIND_BOUND: return "bound";
+    case XIAOTAI_CLOUD_BIND_FAILED: return "failed";
+    default: return "idle";
+    }
+}
+
+static xiaotai_err_t setup_drill(const char *arg)
+{
+    status_setup_t page = {.drill = true};
+    xiaotai_net_status_t net;
+    xiaotai_net_status(&net);
+    if (same_word(arg, "OFF")) {
+        drill_end();
+        page.page = STATUS_SETUP_OFF;
+        page.drill = false;
+        return status_screen_setup(&page);
+    }
+    if (same_word(arg, "WIFI")) {
+        if (!net.mac_valid) return XIAOTAI_ERR_INVALID_STATE;
+        /* The name the portal gives its access point (net/src/provision.c). */
+        snprintf(page.ap_ssid, sizeof page.ap_ssid, "XiaoTai-%02X%02X", (unsigned)net.mac[4], (unsigned)net.mac[5]);
+        snprintf(page.url, sizeof page.url, "%s", XIAOTAI_NET_AP_URL);
+        page.page = STATUS_SETUP_WIFI;
+        return status_screen_setup(&page);
+    }
+    if (same_word(arg, "BIND")) {
+        if (!net.mac_valid) return XIAOTAI_ERR_INVALID_STATE;
+        drill_end();
+        s_drill = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, sizeof *s_drill);
+        if (!s_drill) return XIAOTAI_ERR_NO_MEM;
+        memset(s_drill, 0, sizeof *s_drill);
+        xiaotai_err_t err = xiaotai_identity_fingerprint(net.mac, s_drill->fingerprint, sizeof s_drill->fingerprint);
+        if (err != XIAOTAI_OK) {
+            drill_end();
+            return err;
+        }
+        s_drill->loopback = (xiaotai_api_loopback_t){.device_id = "drill-device", .device_key = "drill-device-key",
+                                                     .fingerprint = s_drill->fingerprint, .session = "drill"};
+        const xiaotai_cloud_t cloud = {
+            .api = {.transport = xiaotai_api_loopback_transport, .transport_ctx = &s_drill->loopback,
+                    .body = s_drill->body, .capacity = sizeof s_drill->body},
+            .device_base = "http://device.loopback.invalid",
+            .call_base = "http://call.loopback.invalid",
+        };
+        const xiaotai_api_auth_t guest = {.fingerprint = s_drill->fingerprint};
+        /* Unsigned reports until a code shows, as a blank board sends them. */
+        uint32_t now = 0;
+        xiaotai_cloud_bind_start(&s_drill->bind, now, 3);
+        for (unsigned guard = 0; guard < 64U && s_drill->bind.phase == XIAOTAI_CLOUD_BIND_REPORTING; ++guard, now += 500U)
+            if (xiaotai_cloud_bind_due(&s_drill->bind, now))
+                (void)xiaotai_cloud_bind_step(&cloud, &s_drill->bind, &guest, now, NULL);
+        printf("+SETUP: bind=%s reports=%u requests=%u\n", bind_phase_name(s_drill->bind.phase),
+               (unsigned)s_drill->bind.reports, s_drill->loopback.requests);
+        page.page = STATUS_SETUP_BIND;
+        page.bind = s_drill->bind.phase == XIAOTAI_CLOUD_BIND_SHOWING ? STATUS_BIND_WAITING : STATUS_BIND_FAILED;
+        snprintf(page.code, sizeof page.code, "%s", s_drill->bind.binding.code);
+        return status_screen_setup(&page);
+    }
+    if (same_word(arg, "GRANT")) {
+        if (!s_drill || s_drill->bind.phase != XIAOTAI_CLOUD_BIND_SHOWING) return XIAOTAI_ERR_INVALID_STATE;
+        char grant[256];
+        size_t length = 0;
+        const xiaotai_err_t err = xiaotai_api_loopback_grant(&s_drill->loopback, grant, sizeof grant, &length);
+        if (err != XIAOTAI_OK) return err;
+        const xiaotai_api_grant_t kind = xiaotai_cloud_bind_grant(&s_drill->bind, "auth_grant", grant, length);
+        xiaotai_identity_wipe(grant, sizeof grant);
+        printf("+SETUP: bind=%s grant=%s\n", bind_phase_name(s_drill->bind.phase),
+               kind == XIAOTAI_API_GRANT_IDENTITY ? "identity" : "unusable");
+        page.page = STATUS_SETUP_BIND;
+        page.bind = s_drill->bind.phase == XIAOTAI_CLOUD_BIND_BOUND ? STATUS_BIND_DONE : STATUS_BIND_FAILED;
+        snprintf(page.code, sizeof page.code, "%s", s_drill->bind.binding.code);
+        /* Nothing of the grant is kept: the drill stores no identity. */
+        xiaotai_cloud_bind_stop(&s_drill->bind);
+        return status_screen_setup(&page);
+    }
+    return XIAOTAI_ERR_INVALID_ARG;
 }
 
 /* True when line was a control command (and is answered). */
@@ -884,6 +993,15 @@ static bool control(const char *line)
         if (err == XIAOTAI_ERR_INVALID_ARG) printf("ERROR: INVALID_ARG ARGUMENTS\n");
         else if (err != XIAOTAI_OK) printf("ERROR: %s\n", err_name(err));
         else printf("OK\n");
+        return true;
+    }
+    /* AT+SETUP [WIFI|BIND|GRANT|OFF]: the setup pages as a drill. */
+    if (same_word(word, "AT+SETUP")) {
+        const xiaotai_err_t err = arg[0] ? setup_drill(arg) : XIAOTAI_OK;
+        const status_setup_page_t shown = status_screen_setup_page();
+        printf("+SETUP: page=%s\n", shown == STATUS_SETUP_WIFI ? "wifi" : shown == STATUS_SETUP_BIND ? "bind" : "off");
+        if (err == XIAOTAI_ERR_INVALID_ARG) printf("ERROR: INVALID_ARG ARGUMENTS\n");
+        else printf(err == XIAOTAI_OK ? "OK\n" : "ERROR: %s\n", err_name(err));
         return true;
     }
     /* AT+UI: the touch UI's text counters; AT+UI SHOT <y>,<rows>: those

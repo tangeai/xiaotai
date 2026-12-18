@@ -66,3 +66,25 @@ void status_screen_ui_text(uint32_t *cjk, uint32_t *missing, uint32_t *cjk_shown
  * '.' dark) into out (more than the screen's width): a read-only look at the
  * frame. False outside the UI or for a row off the screen. */
 bool status_screen_ui_shot_row(uint16_t y, char *out, size_t size);
+
+/* The setup pages of a blank board on the touch UI, in place of its pages:
+ * connect to Wi-Fi (the setup access point's name, large, and the setup
+ * page's address), then bind (the binding code, large, and the wait). While
+ * the network engine's portal is open the Wi-Fi page shows by itself, from
+ * its own status. drill marks a page shown by AT+SETUP on a set-up device:
+ * nothing is opened, sent or stored, and an "end drill" button leaves it. */
+typedef enum { STATUS_SETUP_OFF = 0, STATUS_SETUP_WIFI, STATUS_SETUP_BIND } status_setup_page_t;
+typedef enum { STATUS_BIND_WAITING = 0, STATUS_BIND_DONE, STATUS_BIND_FAILED } status_bind_state_t;
+typedef struct {
+    uint8_t page; /* status_setup_page_t */
+    bool drill;
+    char ap_ssid[33];
+    char url[48];
+    char code[17];
+    uint8_t bind; /* status_bind_state_t */
+} status_setup_t;
+/* [any] Shows (or, page OFF, leaves) a setup page; XIAOTAI_ERR_INVALID_STATE
+ * before the touch UI runs. */
+xiaotai_err_t status_screen_setup(const status_setup_t *setup);
+/* [any] The page shown now (STATUS_SETUP_OFF for the device's own pages). */
+status_setup_page_t status_screen_setup_page(void);
