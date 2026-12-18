@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: MIT
 # Status panel (include/xiaotai/status_panel.h): the desk's live status as
-# text bands on an RGB565 screen, plain C with its own bitmap font.
-set(panel_sources src/status_panel.c src/status_panel_font.c)
+# text bands on an RGB565 screen, plain C with its own bitmap font; the touch
+# UI (include/xiaotai/touch_ui.h): pages, buttons, tabs and an overlay with
+# the same font for finger use.
+set(panel_sources src/status_panel.c src/status_panel_font.c src/touch_ui.c)
 if(ESP_PLATFORM)
     list(TRANSFORM panel_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/")
     idf_component_register(SRCS ${panel_sources}

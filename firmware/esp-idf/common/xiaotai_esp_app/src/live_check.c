@@ -444,3 +444,32 @@ const xiaotai_module_t *live_module(void)
     return &module;
 }
 
+bool live_device_contact(unsigned index, char *name, size_t name_size, char *id, size_t id_size, bool *online)
+{
+    if (!atomic_load(&s_live.resident)) return false;
+    unsigned seen = 0;
+    for (size_t i = 0; i < s_live.contacts; ++i) {
+        const xiaotai_contact_t *c = &s_live.work->contacts[i];
+        if (c->source != XIAOTAI_CONTACT_DEVICE) continue; /* never a WeChat user */
+        if (seen++ != index) continue;
+        if (name) snprintf(name, name_size, "%s", c->name);
+        if (id) snprintf(id, id_size, "%s", c->id);
+        if (online) *online = c->online_known && c->online;
+        return true;
+    }
+    return false;
+}
+
+bool live_contact_name(const char *id, char *name, size_t name_size)
+{
+    if (!atomic_load(&s_live.resident) || !id || !id[0]) return false;
+    for (size_t i = 0; i < s_live.contacts; ++i) {
+        const xiaotai_contact_t *c = &s_live.work->contacts[i];
+        if (c->source == XIAOTAI_CONTACT_DEVICE && !strcmp(c->id, id)) {
+            snprintf(name, name_size, "%s", c->name);
+            return true;
+        }
+    }
+    return false;
+}
+

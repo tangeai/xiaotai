@@ -1338,6 +1338,41 @@ void live_call_signal(const char *type, const char *room, const char *caller)
     xiaotai_mutex_unlock(&s_ring.lock);
 }
 
+void live_session_info(live_session_info_t *out)
+{
+    *out = (live_session_info_t){.kind = (live_kind_t)atomic_load(&s_kind), .state = live_ai_state(NULL, NULL)};
+    if (out->state == LIVE_AI_IDLE || out->state == LIVE_AI_OFF) return;
+    snprintf(out->peer, sizeof out->peer, "%s", s_next_peer);
+    out->video = s_next_video;
+    out->talking_s = s_ai && s_ai->accepted_us && out->state == LIVE_AI_TALKING
+                         ? (uint32_t)((xiaotai_time_us() - s_ai->accepted_us) / 1000000)
+                         : 0U;
+    out->ptt = atomic_load(&s_ptt);
+}
+
+xiaotai_err_t live_call_reject_now(void)
+{
+    char room[sizeof s_ring.room] = "";
+    (void)xiaotai_mutex_lock(&s_ring.lock, XIAOTAI_WAIT_FOREVER);
+    if (s_ring.ringing) {
+        memcpy(room, s_ring.room, sizeof room);
+        s_ring.ringing = false;
+    }
+    xiaotai_mutex_unlock(&s_ring.lock);
+    if (!room[0]) return XIAOTAI_ERR_INVALID_STATE;
+    /* Its own reply buffer: the session task may be using the shared one. */
+    static char body[2048];
+    const xiaotai_api_t api = {.transport = xiaotai_api_http_transport, .body = body, .capacity = sizeof body};
+    char json[128];
+    const int n = snprintf(json, sizeof json, "{\"room_id\":\"%s\",\"reason\":\"decline\"}", room);
+    size_t size = 0;
+    xiaotai_api_result_t r = {0};
+    const xiaotai_err_t err = xiaotai_api_session(&api, s_in.call_base, "/v1/call/reject", s_in.bearer, json,
+                                                  (size_t)n, &size, &r);
+    printf("live call reject (while busy): 0x%x, HTTP %d\n", (unsigned)err, r.status);
+    return err;
+}
+
 void live_call_status(live_call_status_t *out)
 {
     *out = (live_call_status_t){0};
@@ -1374,6 +1409,10 @@ live_ai_state_t live_ai_state(unsigned *rounds, unsigned *last_failures)
 }
 
 live_kind_t live_session_kind(void) { return LIVE_KIND_AI; }
+
+void live_session_info(live_session_info_t *out) { *out = (live_session_info_t){0}; }
+
+xiaotai_err_t live_call_reject_now(void) { return XIAOTAI_ERR_NOT_SUPPORTED; }
 
 xiaotai_err_t live_room_request(live_room_op_t op)
 {
