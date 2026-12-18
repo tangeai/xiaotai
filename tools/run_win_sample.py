@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Windows 原生最小样例：先用 tools/generate_3_0_config.py 从样例的虚拟板和产品清单
-（firmware/win32/xiaotai-win32-sample/manifest/）生成配置头，再用 zig cc 把 3.0 的
+"""Windows 原生最小样例：先用 tools/generate_3_0_config.py 从样例的虚拟板和共享产品
+（products/companion/product.json）生成配置头，再用 zig cc 把 3.0 的
 port/host + port/win32 + common/framework、common/json、net/rtc（会话核心与回环后端）、core/media、core/call、
 core/ai_chat、core/protocol、core/contacts、core/desk、core/bridge、app/desk_console 和样例编成一个 exe，按固定脚本核对输出：
 开头核对清单生成的产品、板和需求位，
@@ -181,14 +181,16 @@ def build(exe: Path) -> str | None:
 def generate() -> tuple[str | None, str]:
     """从清单生成配置头；返回（问题，开机时应打印的清单行）。"""
     board = MANIFEST / "win32-virtual-v3" / "board.json"
-    product = MANIFEST / "win32-desk-basic" / "product.json"
+    product = ROOT / manifest.COMPANION
     try:
         manifest.run(ROOT, board, product, SAMPLE / "generated", check=False)
     except manifest.ConfigError as exc:
         return f"清单不合格：{exc}", ""
     header = (SAMPLE / "generated" / manifest.HEADER_NAME).read_text(encoding="utf-8")
     mask = int(re.search(r"XIAOTAI_PRODUCT_NEEDS_MASK\s+0x([0-9A-F]+)u", header).group(1), 16)
-    return None, f"manifest: product win32-desk-basic on board win32-virtual-v3, tier T1, needs 0x{mask:08X}"
+    facts = manifest.read_json(board)
+    return None, (f"manifest: product {product.parent.name} on board {facts['id']}, "
+                  f"tier {facts['tier']}, needs 0x{mask:08X}")
 
 
 def check(exe: Path, expected_manifest: str) -> int:

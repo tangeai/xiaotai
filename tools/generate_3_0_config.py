@@ -43,24 +43,25 @@ BUILD_DEV = 0
 BUILD_RELEASE = 1000
 
 # 仓库里由生成器管的目标：(板清单, 产品清单, 生成目录)。
+COMPANION = "products/companion/product.json"
 TARGETS = (
     ("boards/waveshare/p4-rev3-v3/board.json",
-     "products/waveshare-p4-basic/product.json",
+     COMPANION,
      "firmware/esp-idf/esp32p4/waveshare-p4-xiaotai/generated"),
     ("boards/espressif/esp-mosaico-v3/board.json",
-     "products/mosaico-s31-basic/product.json",
+     COMPANION,
      "firmware/esp-idf/esp32s31/mosaico-s31-xiaotai/generated"),
     ("boards/lckfb/szpi-esp32s3-v3/board.json",
-     "products/szpi-s3-basic/product.json",
+     COMPANION,
      "firmware/esp-idf/esp32s3/szpi-s3-xiaotai/generated"),
     ("boards/xmini/c3-v3-v3/board.json",
-     "products/xmini-c3-basic/product.json",
+     COMPANION,
      "firmware/esp-idf/esp32c3/xmini-c3-xiaotai/generated"),
     ("firmware/win32/xiaotai-win32-sample/manifest/win32-virtual-v3/board.json",
-     "firmware/win32/xiaotai-win32-sample/manifest/win32-desk-basic/product.json",
+     COMPANION,
      "firmware/win32/xiaotai-win32-sample/generated"),
     ("firmware/linux/xiaotai-linux-sample/manifest/linux-virtual-v3/board.json",
-     "firmware/linux/xiaotai-linux-sample/manifest/linux-desk-basic/product.json",
+     COMPANION,
      "firmware/linux/xiaotai-linux-sample/generated"),
 )
 
@@ -227,11 +228,14 @@ def validate(root: Path, board_path: Path, product_path: Path) -> tuple[dict[str
                                              board_registry.load_layout_profiles(root))
         except board_registry.ManifestError as exc:
             raise ConfigError(f"板清单不合格：{exc}") from None
-    errors = product_registry.validate_product(product, product_path.parent.name, {board["id"]: board},
-                                               product_registry.load_interaction_registry(root))
+    registry = product_registry.load_interaction_registry(root)
+    errors = product_registry.validate_product(product, product_path.parent.name, registry)
     if errors:
-        raise ConfigError("产品与板不兼容：\n  " + "\n  ".join(errors))
-    return board, product
+        raise ConfigError("产品清单不合格：\n  " + "\n  ".join(errors))
+    try:
+        return board, product_registry.resolve_product(product, board, registry)
+    except ValueError as exc:
+        raise ConfigError(f"产品与板不兼容：{exc}") from None
 
 
 def need_bits(root: Path) -> dict[str, int]:
@@ -341,6 +345,7 @@ def render(root: Path, board_path: Path, product_path: Path) -> dict[str, bytes]
         ("BOARD_TIER_NAME", c_string(board["tier"])),
         ("PRODUCT_HOME", c_string(product["home"])),
         ("PRODUCT_FEATURES", c_string(",".join(product["features"]))),
+        ("PRODUCT_PLUGINS", c_string(",".join(product["plugins"]))),
         ("PRODUCT_INTERACTION", c_string(interaction["profile"])),
         ("PRODUCT_LAYOUT", c_string(interaction["layout"])),
         ("PRODUCT_VOICE_CONTROL", "1" if voice else "0"),

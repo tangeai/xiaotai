@@ -1,6 +1,6 @@
 # 乐鑫 ESP-Mosaico（ESP32-S31，480×480 方屏）· 3.0 板卡清单
 
-3.0 的 schema 2 板卡清单：只写硬件事实。产品选择（应用、交互、布局）在 [`products/mosaico-s31-basic`](../../../products/mosaico-s31-basic/product.json)。工程目录：[`firmware/esp-idf/esp32s31/mosaico-s31-xiaotai`](../../../firmware/esp-idf/esp32s31/mosaico-s31-xiaotai/README.md)。
+3.0 的 schema 2 板卡清单：只写硬件事实。共享产品清单（应用、交互偏好、可选功能）在 [`products/companion`](../../../products/companion/product.json)。工程目录：[`firmware/esp-idf/esp32s31/mosaico-s31-xiaotai`](../../../firmware/esp-idf/esp32s31/mosaico-s31-xiaotai/README.md)。
 
 | 项 | 内容 |
 |---|---|

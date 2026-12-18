@@ -1,17 +1,10 @@
-# products/ · 产品功能清单
+# 产品清单
 
-先读：[board.json 与 product.json 职责说明](../docs/architecture/07-board与product配置职责说明.md) · 检查：[check-interaction-fallback](../skills/check-interaction-fallback/SKILL.md)、[check-sdk-and-packaging](../skills/check-sdk-and-packaging/SKILL.md)
+每个产品只维护一份 `products/<id>/product.json`，不因设备、平台或资源级别不同而复制。现有两个产品：
 
-每个产品一个子目录：`products/<产品 ID>/product.json`。它只写“这个产品要开什么”：用哪块板、按哪一级出包、启用哪些应用和功能、用什么交互和布局、通道仲裁参数、可选插件。
+- [伴侣](companion/product.json)：语音对话和通话必需，视频通话按能力加入。六个构建目标共用这份清单。
+- [门铃](doorbell/product.json)：首页是门铃，通话必需，其余媒体能力按需选配。
 
-| 项 | 内容 |
-|---|---|
-| 放什么 | 每个产品一份 `product.json` |
-| 不放什么 | 引脚、器件型号、芯片名、内存字节数、SDK 版本（这些属于 `boards/` 里的 `board.json`） |
-| 约束 | 产品级别不高于板子；功能需要的能力板子都有；无屏时交互降级可达 |
-| 2.x 迁移来源 | `boards/*/*/board.json` 中 `variants` 的交互配置档与布局档 |
-| 修改权限 | 开放层：一名维护人审核 + 检查 Skill 通过 |
+清单描述应用、首页、必需与可选功能、交互偏好、仲裁策略和插件。生成器从另行提供的硬件清单取得级别和能力。必需项缺失时停止；不支持的可选项自动裁剪，不写回产品。交互可降级为按键或无屏，最低级别不带插件。
 
-`doorbell-lckfb-esp32s3/` 是格式参考样例，用来演示和测试校验规则；2.x 构建不读取 `product.json`。3.0 的工程由 `tools/generate_3_0_config.py` 读板清单和产品清单生成构建配置（`waveshare-p4-basic/` 已经这样用），见职责说明里的“Builder”一节。提交前运行 `python3 tools/check_3_0_boundaries.py`，P1～P7 任一项不过即失败。
-
-与 2.x 的 `product/`（业务代码目录）不是一回事：`product/` 里的代码会按层迁入 `app/` 和 `core/`，本目录只放清单。
+修改后运行 `python tools/generate_3_0_config.py --all`，再运行 `python tools/generate_3_0_config.py --all --check` 和 `python tools/check_3_0_boundaries.py`。详见[配置职责说明](../docs/architecture/07-board与product配置职责说明.md)。

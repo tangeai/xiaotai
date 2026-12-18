@@ -1,6 +1,6 @@
 # ESP32-S31 Mosaico · 3.0 基础版工程
 
-板：[`boards/espressif/esp-mosaico-v3`](../../../../boards/espressif/esp-mosaico-v3/README.md) · 产品：[`products/mosaico-s31-basic`](../../../../products/mosaico-s31-basic/product.json)
+板：[`boards/espressif/esp-mosaico-v3`](../../../../boards/espressif/esp-mosaico-v3/README.md) · 产品：[`products/companion`](../../../../products/companion/product.json)
 
 3.0 各层作为 ESP-IDF 组件接入（[`../../xiaotai_components.cmake`](../../xiaotai_components.cmake) 按 `xiaotai_*` 名登记），板包是 `boards/espressif/esp-mosaico-v3`。组件列表、板包目录、产品需求位和板名由 `tools/generate_3_0_config.py` 从板清单和产品清单生成到 `generated/`，不手写；列表是这块板能用的组件，ESP-IDF 只编 `main` 用到的那几个；生成器（含 `--check`）还核对 `main` 要的组件都在这张表里。开机流程、各项检查、状态屏和 AT 现场控制台是 ESP-IDF 各板共用的 L6 应用 [`../../common/xiaotai_esp_app`](../../common/xiaotai_esp_app/README.md)（和 P4 工程同一份），本工程的 `main/` 负责本板启动契约和 USB 控制台。
 

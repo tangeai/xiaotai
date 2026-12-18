@@ -1,5 +1,5 @@
 # Xmini-C3 V3 board, 3.0 basic build (board boards/xmini/c3-v3-v3, product
-# products/xmini-c3-basic), ESP-IDF 6.1: the first T1 build, ESP32-C3 without
+# products/companion), ESP-IDF 6.1: the first T1 build, ESP32-C3 without
 # PSRAM. The 3.0 layers join as ESP-IDF components through
 # ../../xiaotai_components.cmake; the board package is boards/xmini/c3-v3-v3.
 # No TiRTC: the T1 build has no optional TiRTC variant yet.

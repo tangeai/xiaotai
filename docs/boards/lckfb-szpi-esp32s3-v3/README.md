@@ -52,7 +52,7 @@ ESP-IDF 6.1（Xtensa 工具链 esp-15.2.0_20251204）。依赖组件由 `main/id
 
 ## 开发
 
-产品选择在 [`products/szpi-s3-basic/product.json`](../../../products/szpi-s3-basic/product.json)；工程在 [`firmware/esp-idf/esp32s3/szpi-s3-xiaotai/`](../../../firmware/esp-idf/esp32s3/szpi-s3-xiaotai/README.md)，`main/` 只调用 ESP-IDF 各板共用的 L6 应用。
+产品选择在 [`products/companion/product.json`](../../../products/companion/product.json)；工程在 [`firmware/esp-idf/esp32s3/szpi-s3-xiaotai/`](../../../firmware/esp-idf/esp32s3/szpi-s3-xiaotai/README.md)，`main/` 只调用 ESP-IDF 各板共用的 L6 应用。
 
 ## 编译
 

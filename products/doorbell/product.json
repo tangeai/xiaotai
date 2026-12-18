@@ -1,11 +1,10 @@
 {
-  "schema_version": 1,
-  "id": "doorbell-lckfb-esp32s3",
-  "board": "lckfb-esp32s3",
-  "tier": "T2",
+  "schema_version": 2,
+  "id": "doorbell",
   "applications": ["doorbell", "companion"],
   "home": "doorbell",
-  "features": ["call", "wechat", "ai_talk", "room", "live_view", "video_call"],
+  "required_features": ["call"],
+  "optional_features": ["wechat", "ai_talk", "room", "live_view", "video_call"],
   "interaction": {"profile": "touch-full", "layout": "compact", "voice_control": true},
   "arbitration": {"policy": "phone", "ring_timeout_s": 30},
   "plugins": []

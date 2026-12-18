@@ -1,5 +1,5 @@
 # ESP32-S31 Mosaico, 3.0 basic build (board boards/espressif/esp-mosaico-v3,
-# product products/mosaico-s31-basic). Only ESP-IDF 6.1 knows the esp32s31
+# product products/companion). Only ESP-IDF 6.1 knows the esp32s31
 # target. The 3.0 layers join as ESP-IDF components through
 # ../../xiaotai_components.cmake; the board package is boards/espressif/esp-mosaico-v3.
 # No TiRTC by default; the optional TiRTC build takes the official files of

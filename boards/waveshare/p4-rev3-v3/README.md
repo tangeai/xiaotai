@@ -1,6 +1,6 @@
 # 微雪 ESP32-P4-WIFI6-Touch-LCD-3.5（芯片 rev3）· 3.0 板卡清单
 
-3.0 的 schema 2 板卡清单：只写硬件事实。产品选择（应用、交互、布局）在 [`products/waveshare-p4-basic`](../../../products/waveshare-p4-basic/product.json)。工程目录：[`firmware/esp-idf/esp32p4/waveshare-p4-xiaotai`](../../../firmware/esp-idf/esp32p4/waveshare-p4-xiaotai/README.md)。
+3.0 的 schema 2 板卡清单：只写硬件事实。共享产品清单（应用、交互偏好、可选功能）在 [`products/companion`](../../../products/companion/product.json)。工程目录：[`firmware/esp-idf/esp32p4/waveshare-p4-xiaotai`](../../../firmware/esp-idf/esp32p4/waveshare-p4-xiaotai/README.md)。
 
 | 项 | 内容 |
 |---|---|
