@@ -10,6 +10,8 @@
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai/status_panel.h"
+#include "live_ai.h"
+#include "live_check.h"
 
 #define TOUCH_EVERY 3U /* polls: the touch is read every 30 ms */
 
@@ -45,6 +47,18 @@ static void count(uint32_t *field, uint32_t add)
     xiaotai_mutex_unlock(&s.lock);
 }
 
+xiaotai_err_t status_screen_key(void)
+{
+    /* On a resident device the main key starts or ends the AI conversation. */
+    return live_resident() ? live_ai_request(LIVE_AI_TOGGLE) : XIAOTAI_ERR_NOT_SUPPORTED;
+}
+
+xiaotai_err_t status_screen_touch(uint16_t x, uint16_t y, bool *hit)
+{
+    *hit = s.display && xiaotai_status_panel_button_hit(&s.panel, x, y);
+    return *hit ? live_ai_request(LIVE_AI_TOGGLE) : XIAOTAI_OK;
+}
+
 static void poll_inputs(unsigned tick)
 {
     if (s.key) {
@@ -53,6 +67,8 @@ static void poll_inputs(unsigned tick)
         if (events & XIAOTAI_INPUT_PRESSED) {
             count(&s.stats.key_presses, 1);
             if (xiaotai_desk_report_key(s.key->desc.role) != XIAOTAI_OK) count(&s.stats.report_errors, 1);
+            const xiaotai_err_t err = status_screen_key();
+            if (err != XIAOTAI_ERR_NOT_SUPPORTED) printf("status screen: key -> AI 0x%x\n", (unsigned)err);
         }
     }
     if (!s.display->read_touch || tick % TOUCH_EVERY) return;
@@ -68,6 +84,9 @@ static void poll_inputs(unsigned tick)
     if (points && !s.touched) {
         count(&s.stats.touches, 1);
         if (xiaotai_desk_report_touch(point.x, point.y) != XIAOTAI_OK) count(&s.stats.report_errors, 1);
+        bool hit = false;
+        const xiaotai_err_t err = status_screen_touch(point.x, point.y, &hit);
+        if (hit) printf("status screen: button -> AI 0x%x\n", (unsigned)err);
     }
     s.touched = points != 0;
 }
@@ -76,7 +95,8 @@ static void redraw(void)
 {
     xiaotai_desk_status_t status;
     xiaotai_desk_status_get(&status);
-    if (s.panel.drawn && status.revision == s.stats.drawn_revision) return;
+    if (s.panel.drawn && status.revision == s.stats.drawn_revision && !strcmp(s.panel.button, s.panel.shown_button))
+        return;
     /* A Wi-Fi redraw is one that changed what the screen already showed. */
     const bool was_drawn = s.panel.drawn;
     char wifi_before[XIAOTAI_DESK_STATUS_LINE_MAX];
@@ -114,6 +134,11 @@ static void screen_task(void *arg)
         /* Wakes early on a change; otherwise once per key poll. */
         (void)xiaotai_signal_take(&s.changed, XIAOTAI_INPUT_POLL_MS);
         poll_inputs(tick);
+        /* The title's button follows the AI conversation of a resident device. */
+        const live_ai_state_t ai = live_ai_state(NULL, NULL);
+        xiaotai_status_panel_set_button(&s.panel, ai == LIVE_AI_OFF    ? ""
+                                                  : ai == LIVE_AI_IDLE ? "AI TALK"
+                                                                       : "HANG UP");
         redraw();
     }
 }

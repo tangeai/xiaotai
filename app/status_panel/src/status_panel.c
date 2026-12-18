@@ -16,6 +16,7 @@ static uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b)
 
 #define BACKGROUND rgb565(16, 24, 40)
 #define TITLE_BACKGROUND rgb565(0, 112, 132)
+#define BUTTON_BACKGROUND rgb565(232, 120, 32)
 
 static uint16_t ink(uint8_t tone)
 {
@@ -62,28 +63,46 @@ static band_t band_of(const xiaotai_status_panel_t *p, unsigned line)
     return b;
 }
 
-/* Fills one screen row of a band. */
-static void paint_row(const xiaotai_status_panel_t *p, uint16_t *row, const band_t *b, unsigned y_in_band,
-                      const xiaotai_desk_status_line_t *line)
+/* Draws text from x0 up to (not including) limit on one row of a band. */
+static void paint_text(uint16_t *row, const band_t *b, unsigned glyph_row, const char *text, unsigned x0,
+                       unsigned limit, uint16_t color)
 {
-    const uint16_t width = p->config.width;
-    for (uint16_t x = 0; x < width; ++x) row[x] = b->background;
-    if (y_in_band < b->text_top) return;
-    const unsigned glyph_row = (y_in_band - b->text_top) / b->scale;
-    if (glyph_row >= STATUS_PANEL_GLYPH_ROWS) return;
-    const uint16_t color = ink(line->tone);
-    unsigned x0 = p->compact ? 1U : 4U * p->scale;
-    for (const char *c = line->text; *c && x0 < width; ++c, x0 += CELL_COLUMNS * b->scale) {
+    for (const char *c = text; *c && x0 < limit; ++c, x0 += CELL_COLUMNS * b->scale) {
         const uint8_t bits = glyph(*c)[glyph_row];
         if (!bits) continue;
         for (unsigned gx = 0; gx < STATUS_PANEL_GLYPH_COLUMNS; ++gx) {
             if (!(bits & (0x10u >> gx))) continue;
             for (unsigned s = 0; s < b->scale; ++s) {
                 const unsigned x = x0 + gx * b->scale + s;
-                if (x < width) row[x] = color;
+                if (x < limit) row[x] = color;
             }
         }
     }
+}
+
+/* Left edge of the title's button, the width when there is none. */
+static uint16_t button_left(const xiaotai_status_panel_t *p, const char *label)
+{
+    const size_t n = strlen(label);
+    if (!n) return p->config.width;
+    const unsigned scale = p->compact ? 1U : p->scale + 1U;
+    const unsigned w = (unsigned)(n + 2U) * CELL_COLUMNS * scale;
+    return w >= p->config.width ? 0U : (uint16_t)(p->config.width - w);
+}
+
+/* Fills one screen row of a band. */
+static void paint_row(const xiaotai_status_panel_t *p, uint16_t *row, const band_t *b, unsigned y_in_band,
+                      const xiaotai_desk_status_line_t *line, bool title)
+{
+    const uint16_t width = p->config.width;
+    const uint16_t left = title ? button_left(p, p->button) : width;
+    for (uint16_t x = 0; x < width; ++x) row[x] = x < left ? b->background : BUTTON_BACKGROUND;
+    if (y_in_band < b->text_top) return;
+    const unsigned glyph_row = (y_in_band - b->text_top) / b->scale;
+    if (glyph_row >= STATUS_PANEL_GLYPH_ROWS) return;
+    paint_text(row, b, glyph_row, line->text, p->compact ? 1U : 4U * p->scale, left, ink(line->tone));
+    if (left < width)
+        paint_text(row, b, glyph_row, p->button, left + CELL_COLUMNS * b->scale, width, ink(XIAOTAI_DESK_TONE_TITLE));
 }
 
 /* Paints rows [top, bottom) of the screen from lines, strip by strip. */
@@ -108,7 +127,7 @@ static xiaotai_err_t paint(xiaotai_status_panel_t *p, const xiaotai_desk_status_
                 for (uint16_t x = 0; x < c->width; ++x) row[x] = BACKGROUND;
             } else {
                 const band_t b = band_of(p, line);
-                paint_row(p, row, &b, screen_y - b.top, &lines[line]);
+                paint_row(p, row, &b, screen_y - b.top, &lines[line], line == 0);
             }
             if (c->swap_bytes)
                 for (uint16_t x = 0; x < c->width; ++x) row[x] = (uint16_t)((row[x] >> 8) | (row[x] << 8));
@@ -161,6 +180,20 @@ xiaotai_err_t xiaotai_status_panel_init(xiaotai_status_panel_t *panel, const xia
     return XIAOTAI_ERR_INVALID_ARG;
 }
 
+void xiaotai_status_panel_set_button(xiaotai_status_panel_t *panel, const char *label)
+{
+    if (!panel) return;
+    size_t n = 0;
+    for (; label && label[n] && n + 1U < sizeof panel->button; ++n) panel->button[n] = label[n];
+    panel->button[n] = '\0';
+}
+
+bool xiaotai_status_panel_button_hit(const xiaotai_status_panel_t *panel, uint16_t x, uint16_t y)
+{
+    if (!panel || !panel->scale || !panel->shown_button[0]) return false;
+    return y < panel->title_height && x >= button_left(panel, panel->shown_button) && x < panel->config.width;
+}
+
 void xiaotai_status_panel_invalidate(xiaotai_status_panel_t *panel)
 {
     if (panel) panel->drawn = false;
@@ -179,8 +212,11 @@ xiaotai_err_t xiaotai_status_panel_draw(xiaotai_status_panel_t *panel, const xia
         err = paint(panel, lines, 0, panel->config.height);
         if (err == XIAOTAI_OK) count = LINES;
     } else {
+        const bool button_changed = strcmp(panel->button, panel->shown_button) != 0;
         for (unsigned i = 0; i < LINES && err == XIAOTAI_OK; ++i) {
-            if (!strcmp(lines[i].text, panel->shown[i].text) && lines[i].tone == panel->shown[i].tone) continue;
+            if (!strcmp(lines[i].text, panel->shown[i].text) && lines[i].tone == panel->shown[i].tone &&
+                !(i == 0 && button_changed))
+                continue;
             const band_t b = band_of(panel, i);
             err = paint(panel, lines, b.top, (uint16_t)(b.top + b.height));
             if (err == XIAOTAI_OK) {
@@ -191,6 +227,7 @@ xiaotai_err_t xiaotai_status_panel_draw(xiaotai_status_panel_t *panel, const xia
     }
     if (err != XIAOTAI_OK) return err;
     memcpy(panel->shown, lines, sizeof lines);
+    memcpy(panel->shown_button, panel->button, sizeof panel->button);
     panel->drawn = true;
     panel->bands += count;
     if (count) ++panel->draws;

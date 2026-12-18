@@ -9,7 +9,8 @@
 # built; each registry panel driver only when its controller driver from the
 # registry is in the build, that is when the firmware project pins it
 # (espressif/esp_lcd_st7796, espressif/esp_lcd_co5300): a registry version
-# need not exist for every chip.
+# need not exist for every chip. The echo canceller (echo_canceller.h) is
+# esp-sr's AEC when the project pins espressif/esp-sr, a stub otherwise.
 if(ESP_PLATFORM)
     set(dir "${CMAKE_CURRENT_LIST_DIR}")
     idf_component_register(
@@ -21,6 +22,14 @@ if(ESP_PLATFORM)
         PRIV_REQUIRES esp_lcd esp_driver_i2c esp_driver_spi esp_driver_gpio esp_driver_ledc esp_driver_i2s freertos
                       nvs_flash espressif__esp_codec_dev)
     idf_build_get_property(build_components BUILD_COMPONENTS)
+    # The echo canceller is esp-sr's when the project pins espressif/esp-sr.
+    if("espressif__esp-sr" IN_LIST build_components)
+        target_sources(${COMPONENT_LIB} PRIVATE "${dir}/esp-idf/echo_canceller_sr.c")
+        idf_component_get_property(sr_lib "espressif__esp-sr" COMPONENT_LIB)
+        target_link_libraries(${COMPONENT_LIB} PRIVATE ${sr_lib})
+    else()
+        target_sources(${COMPONENT_LIB} PRIVATE "${dir}/esp-idf/echo_canceller_none.c")
+    endif()
     foreach(panel st7796 co5300)
         if("espressif__esp_lcd_${panel}" IN_LIST build_components)
             target_sources(${COMPONENT_LIB} PRIVATE "${dir}/esp-idf/display_${panel}.c")

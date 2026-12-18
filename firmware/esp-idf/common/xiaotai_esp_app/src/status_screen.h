@@ -5,7 +5,8 @@
  * xiaotai/status_panel.h) through display 0's present() (L4). One task polls
  * the main key every XIAOTAI_INPUT_POLL_MS and the touch every third poll,
  * reports presses and touches as desk events, and redraws when the snapshot
- * changed. */
+ * changed. On a resident device the title carries a button for the AI
+ * conversation, and the main key starts or ends it too. */
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -33,3 +34,13 @@ xiaotai_err_t status_screen_prepare(void);
 xiaotai_err_t status_screen_start(void);
 
 void status_screen_stats(status_screen_stats_t *out);
+
+/* The main key's action on a resident device (live_check.h): starts or ends
+ * the AI conversation (live_ai.h); XIAOTAI_ERR_NOT_SUPPORTED otherwise. The
+ * polled key and AT+KEY both come here. */
+xiaotai_err_t status_screen_key(void);
+/* A touch at (x, y) in the screen's frame: *hit when it lies on the title's
+ * button ("AI TALK" / "HANG UP", shown on a resident device), which then
+ * starts or ends the AI conversation. The polled touch and AT+TOUCH both come
+ * here. */
+xiaotai_err_t status_screen_touch(uint16_t x, uint16_t y, bool *hit);

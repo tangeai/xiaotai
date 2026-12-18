@@ -28,6 +28,9 @@ typedef struct {
     uint16_t x, y, width, height;
 } xiaotai_status_panel_area_t;
 
+/* Longest button label, with its terminator. */
+#define XIAOTAI_STATUS_PANEL_BUTTON_MAX 16U
+
 /* Shows width x height pixels, row by row, at area. Returns XIAOTAI_OK once
  * the pixels may be overwritten (the panel reuses the strip right away). */
 typedef xiaotai_err_t (*xiaotai_status_panel_present_fn)(const xiaotai_status_panel_area_t *area,
@@ -51,6 +54,9 @@ typedef struct {
     /* What the screen shows; valid when drawn. */
     bool drawn;
     xiaotai_desk_status_line_t shown[XIAOTAI_DESK_STATUS_LINES];
+    /* The title's button: what the next draw shows, what the screen shows. */
+    char button[XIAOTAI_STATUS_PANEL_BUTTON_MAX];
+    char shown_button[XIAOTAI_STATUS_PANEL_BUTTON_MAX];
     /* Counters: draws that painted something, bands painted, present() calls
      * and failures. */
     uint32_t draws, bands, presents, failures;
@@ -66,6 +72,14 @@ xiaotai_err_t xiaotai_status_panel_init(xiaotai_status_panel_t *panel, const xia
  * returns its error. */
 xiaotai_err_t xiaotai_status_panel_draw(xiaotai_status_panel_t *panel, const xiaotai_desk_status_t *status,
                                         unsigned *painted);
+
+/* A button at the right end of the title band (upper-case ASCII; NULL or ""
+ * removes it): the next draw repaints the title with it, the title's text
+ * stops where it begins. The panel only draws it; whoever reads the touch
+ * asks xiaotai_status_panel_button_hit(). */
+void xiaotai_status_panel_set_button(xiaotai_status_panel_t *panel, const char *label);
+/* True when (x, y), in the screen's frame, lies on the button as drawn. */
+bool xiaotai_status_panel_button_hit(const xiaotai_status_panel_t *panel, uint16_t x, uint16_t y);
 
 /* The screen was drawn over by someone else: the next draw paints everything. */
 void xiaotai_status_panel_invalidate(xiaotai_status_panel_t *panel);

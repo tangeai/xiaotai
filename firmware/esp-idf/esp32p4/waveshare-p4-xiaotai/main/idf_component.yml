@@ -3,7 +3,10 @@
 ## xiaotai_hal_camera), and the ESP32-C6 coprocessor link (esp_hosted, used
 ## by xiaotai_hal_hosted) with the Wi-Fi API over it (esp_wifi_remote), and
 ## the MQTT client behind the port's stock backend (port/esp-idf/mqtt.c, used
-## by xiaotai_signaling): the same pinned versions as the 2.x board.
+## by xiaotai_signaling): the same pinned versions as the 2.x board. The echo
+## canceller of hal/drivers is esp-sr's AEC (2.6.1, as on the 2.x board);
+## esp-dl is capped below 3.3.16, whose renamed CMake file esp-sr 2.6.1 cannot
+## find.
 dependencies:
   espressif/esp_lcd_st7796:
     version: "==1.5.0"
@@ -17,3 +20,12 @@ dependencies:
     version: "==1.6.5"
   espressif/mqtt:
     version: "==1.1.0"
+  espressif/esp-sr:
+    version: "==2.6.1"
+  espressif/esp-dl:
+    version: ">=3.3.12,<3.3.16"
+  ## esp_video asks for esp_h264 only under a sdkconfig condition a fresh
+  ## solve cannot see yet; the hardware H.264 encoder (xiaotai_hal_camera)
+  ## needs it, so it is pinned here at the version esp_video takes.
+  espressif/esp_h264:
+    version: "==1.4.1"

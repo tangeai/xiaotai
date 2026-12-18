@@ -8,9 +8,9 @@ ESP-IDF 板卡工程（`firmware/esp-idf/<芯片>/<板>`）共用的一份 `app_
 2. `xiaotai_hal_init()` 启动板表，对照产品需求位打印缺什么；
 3. 零件检查：屏（测试画面、背光、一次触摸）、音频（采集电平、功放关着放静音）、板子的 `camera_checks` 钩子（如 P4 的摄像头和 H.264 编码器）、主按键；
 4. 启动框架：身份引擎、网络引擎、通话、AI 对话、对讲、桌面样例、信令桥；跑桌面样例自测、通话与 AI 计数、设备档案帧、通话媒体（`media_check.c`）、信令桥、对讲和对讲媒体（两项媒体检查要真麦克风和喇叭，产品需求位里没有音频时打印 `skipped, not in the product's needs`；对讲媒体前后比可用堆，只有变少才算失败，别的任务同时释放内存造成的增加不算），再跑板子的 `business_checks` 钩子（如 P4 的通话视频）；
-5. 可选 TiRTC 构建（工程传入 `XIAOTAI_TIRTC_DIR`）多一行 `tirtc check`，只初始化再释放；联机检查在线时再跑两轮真实 AI 对话（`live_ai.c`）：取 AI 令牌（`net/api`）、TiRTC 以 WHIP 连 AI 并订阅音频、命令通道发 `start_session`（`core/ai_chat` 的 `ai_wire.h`）、25 秒里麦克风 16 kHz 转 PCMA 上行、下行 PCMA 回 16 kHz 经 PSRAM 队列低音量放音、AI 字幕驱动 AI 对话上状态屏，最后 `end_session`、断开、停止并释放 TiRTC，打印到达间隔与放音断档；
+5. 可选 TiRTC 构建（工程传入 `XIAOTAI_TIRTC_DIR`）多一行 `tirtc check`，只初始化再释放；常驻在线后 AI 对话按需发起（`live_ai.c`）：主按键短按、状态屏标题栏右侧的「AI TALK / HANG UP」按钮、串口 `AT+AI START|STOP|SUBMIT`（另有 `AT+KEY`、`AT+TOUCH x,y` 走按键和触屏同一路径，方便自动化；这几条控制命令由 L6 在只读诊断之外处理，不进 `at_diag`）；喇叭放音时打开功放、音量 65%，上行先过回声消除（`hal/drivers` 的 `echo_canceller.h`，esp-sr AEC，参考取 ES8311 回采声道）；每次对话：取 AI 令牌（`net/api`）、TiRTC 以 WHIP 连 AI 并订阅音频、命令通道发 `start_session`（`core/ai_chat` 的 `ai_wire.h`）、25 秒里麦克风 16 kHz 转 PCMA 上行、下行 PCMA 回 16 kHz 经 PSRAM 队列低音量放音、AI 字幕驱动 AI 对话上状态屏，最后 `end_session`、断开、停止并释放 TiRTC，打印到达间隔与放音断档；
 6. 联网检查：等地址，跑板子的 `net_up` 钩子（如 P4 读协处理器身份），指纹、五次只读 GET 发现地址（地址由钩子表的 `discovery_url` 给，留空跳过）、业务 API 回环自检，然后断开；
-6.5. 联机检查（`live_check.c`）：只有设备自己存了环境地址（早先固件 `ep-set` 写在 `service_env/ep_base`，只读）才跑，内置地址从不登录。对时、取该环境的服务列表、用已存身份签名登录拿 MQTT 令牌、MQTT 上线并每 15 秒心跳保持 60 秒以上、断网一次后客户端自己重连并再发一次心跳、只读拉一次联系人；不打印地址、身份和令牌；
+6.5. 联机检查（`live_check.c`，检查后设备**常驻在线**：MQTT 保持连接、每 30 秒心跳，网络检查不再断网；断网演练先停 MQTT 再断 Wi-Fi，不留传输错误）：只有设备自己存了环境地址（早先固件 `ep-set` 写在 `service_env/ep_base`，只读）才跑，内置地址从不登录。对时、取该环境的服务列表、用已存身份签名登录拿 MQTT 令牌、MQTT 上线并每 15 秒心跳保持 60 秒以上、断网一次后客户端自己重连并再发一次心跳、只读拉一次联系人；不打印地址、身份和令牌；
 7. 信令检查（`signaling_check.c`），实时状态屏检查（`status_screen.c`；产品需求位里没有触摸时不要求轮询过触摸，T1 单色屏板即如此）；
 8. 留在控制台做只读的 AT 现场诊断。
 

@@ -58,6 +58,7 @@
 #include "xiaotai/esp_app.h"
 #include "media_check.h"
 #include "signaling_check.h"
+#include "live_ai.h"
 #include "live_check.h"
 #include "status_screen.h"
 #include "xiaotai_product_config.h"
@@ -546,6 +547,11 @@ static unsigned network_check(int64_t started_us)
     printf("live check: %u failures\n", live_failures);
     failures += live_failures;
     memory_mark("live check");
+    if (live_resident()) {
+        /* The device stays online: the link is left up. */
+        printf("net stays up: resident online\n");
+        return failures;
+    }
     const int64_t leaving = xiaotai_time_us();
     const xiaotai_err_t err = xiaotai_net_disconnect();
     const int left_ms = err == XIAOTAI_OK ? wait_status(&status, left, NET_LEAVE_WAIT_MS, leaving) : -1;
@@ -740,6 +746,128 @@ static void console_line(void *ctx, const char *text, size_t length)
  * field diagnostics console (common/at, xiaotai/at_diag.h): AT+VERSION,
  * AT+STATUS, AT+MEM (the stages marked above) and AT+HAL, from the desk's live
  * status. It never returns; nothing it answers changes the device. */
+/* The resident device's control commands, beside the read-only diagnostics
+ * (which they never reach): one line each, answered "+AI: ..." / "OK" or
+ * "ERROR: <code> <reason>".
+ *   AT+AI            the AI conversation's state and the presence's counters
+ *   AT+AI START      starts a conversation (as the main key or the button)
+ *   AT+AI STOP       ends it
+ *   AT+AI SUBMIT     the user is done speaking: the agent answers now
+ *   AT+KEY           a press of the main key, through the key's own path
+ *   AT+TOUCH x,y     a touch at (x, y), through the screen's own path */
+#define ROUTER_LINE_MAX 48U
+
+typedef struct {
+    char line[ROUTER_LINE_MAX];
+    size_t length;
+    bool passing; /* the line is too long for a control command: straight to the diagnostics */
+} line_router_t;
+
+static bool same_word(const char *a, const char *b)
+{
+    for (; *a && *b; ++a, ++b) {
+        const char x = (char)(*a >= 'a' && *a <= 'z' ? *a - 32 : *a);
+        if (x != *b) return false;
+    }
+    return !*a && !*b;
+}
+
+static const char *ai_state_name(live_ai_state_t state)
+{
+    switch (state) {
+    case LIVE_AI_IDLE: return "idle";
+    case LIVE_AI_CONNECTING: return "connecting";
+    case LIVE_AI_TALKING: return "talking";
+    case LIVE_AI_ENDING: return "ending";
+    default: return "off";
+    }
+}
+
+static const char *err_name(xiaotai_err_t err)
+{
+    switch (err) {
+    case XIAOTAI_ERR_BUSY: return "BUSY RUNNING";
+    case XIAOTAI_ERR_INVALID_STATE: return "INVALID_STATE NOT_RUNNING";
+    case XIAOTAI_ERR_NOT_SUPPORTED: return "NOT_SUPPORTED NO_SERVICE";
+    default: return "FAIL REQUEST";
+    }
+}
+
+/* True when line was a control command (and is answered). */
+static bool control(const char *line)
+{
+    char word[12] = {0}, arg[24] = {0};
+    if (sscanf(line, "%11s %23s", word, arg) < 1) return false;
+    if (same_word(word, "AT+AI")) {
+        xiaotai_err_t err = XIAOTAI_OK;
+        if (same_word(arg, "START")) err = live_ai_request(LIVE_AI_START);
+        else if (same_word(arg, "STOP")) err = live_ai_request(LIVE_AI_STOP);
+        else if (same_word(arg, "SUBMIT")) err = live_ai_request(LIVE_AI_SUBMIT);
+        else if (arg[0]) err = XIAOTAI_ERR_INVALID_ARG;
+        unsigned rounds = 0, last = 0;
+        const live_ai_state_t state = live_ai_state(&rounds, &last);
+        live_status_t live;
+        live_status(&live);
+        printf("+AI: state=%s rounds=%u last_failures=%u resident=%d online=%d online_changes=%" PRIu32
+               " offline_changes=%" PRIu32 " heartbeats=%" PRIu32 "\n",
+               ai_state_name(state), rounds, last, live.resident ? 1 : 0, live.online ? 1 : 0, live.online_changes,
+               live.offline_changes, live.heartbeats);
+        if (err == XIAOTAI_ERR_INVALID_ARG) printf("ERROR: INVALID_ARG ARGUMENTS\n");
+        else if (err != XIAOTAI_OK) printf("ERROR: %s\n", err_name(err));
+        else printf("OK\n");
+        return true;
+    }
+    if (same_word(word, "AT+KEY") && !arg[0]) {
+        const xiaotai_err_t err = status_screen_key();
+        printf("+KEY: action=%s\n", err == XIAOTAI_OK ? "ai" : "none");
+        printf(err == XIAOTAI_OK ? "OK\n" : "ERROR: %s\n", err_name(err));
+        return true;
+    }
+    if (same_word(word, "AT+TOUCH")) {
+        unsigned x = 0, y = 0;
+        if (sscanf(arg, "%u,%u", &x, &y) != 2 || x > 0xffffU || y > 0xffffU) {
+            printf("ERROR: INVALID_ARG ARGUMENTS\n");
+            return true;
+        }
+        bool hit = false;
+        const xiaotai_err_t err = status_screen_touch((uint16_t)x, (uint16_t)y, &hit);
+        printf("+TOUCH: x=%u y=%u button=%d\n", x, y, hit ? 1 : 0);
+        printf(!hit || err == XIAOTAI_OK ? "OK\n" : "ERROR: %s\n", err_name(err));
+        return true;
+    }
+    return false;
+}
+
+/* Lines go to the diagnostics as they came, unless they are a control command
+ * of a resident device. */
+static void route_byte(line_router_t *r, char c)
+{
+    if (r->passing) {
+        xiaotai_at_diag_feed(&c, 1);
+        if (c == '\r' || c == '\n') r->passing = false;
+        return;
+    }
+    if (c == '\r' || c == '\n') {
+        r->line[r->length] = '\0';
+        const bool handled = live_resident() && r->length && control(r->line);
+        if (!handled) {
+            if (r->length) xiaotai_at_diag_feed(r->line, r->length);
+            xiaotai_at_diag_feed(&c, 1);
+        }
+        fflush(stdout);
+        r->length = 0;
+        return;
+    }
+    if (r->length + 1U >= sizeof r->line) {
+        xiaotai_at_diag_feed(r->line, r->length);
+        xiaotai_at_diag_feed(&c, 1);
+        r->length = 0;
+        r->passing = true;
+        return;
+    }
+    r->line[r->length++] = c;
+}
+
 static void field_console(const char *revision)
 {
     const xiaotai_desk_console_diag_t diag = {
@@ -752,12 +880,14 @@ static void field_console(const char *revision)
      * (the port waits for the wire to fall idle before it reconfigures). */
     fflush(stdout);
     const xiaotai_err_t opened = configured == XIAOTAI_OK ? xiaotai_console_open(NULL) : configured;
-    printf("field console 0x%x: AT | AT+HELP | AT+VERSION | AT+STATUS | AT+MEM | AT+HAL\n", (unsigned)opened);
+    printf("field console 0x%x: AT | AT+HELP | AT+VERSION | AT+STATUS | AT+MEM | AT+HAL%s\n", (unsigned)opened,
+           live_resident() ? " | AT+AI [START|STOP|SUBMIT] | AT+KEY | AT+TOUCH <x>,<y>" : "");
     if (opened != XIAOTAI_OK) return;
     char data[64];
+    line_router_t router = {0};
     for (;;) {
         const size_t n = xiaotai_console_read(data, sizeof data, 1000U);
-        if (n) xiaotai_at_diag_feed(data, n);
+        for (size_t i = 0; i < n; ++i) route_byte(&router, data[i]);
     }
 }
 

@@ -22,6 +22,7 @@ idf_component_register(SRCS ${app_sources}
                                      xiaotai_desk xiaotai_status_panel xiaotai_desk_console xiaotai_net xiaotai_signaling
                                      xiaotai_rtc xiaotai_media xiaotai_call xiaotai_ai_chat xiaotai_intercom xiaotai_protocol
                                      xiaotai_contacts xiaotai_bridge xiaotai_api xiaotai_cloud xiaotai_discovery xiaotai_json
+                                     xiaotai_hal_drivers
                                      ${tirtc})
 if(tirtc)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE XIAOTAI_ESP_APP_TIRTC=1)

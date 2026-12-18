@@ -16,13 +16,16 @@
  *      offline, the engine joins again and the client must come back online
  *      by itself and send another heartbeat;
  *   6. the contact list, read only, into a book (core/cloud): its size;
- *   7. in the TiRTC build, two real AI conversations (live_ai.c).
+ *   7. resident: the device stays online (a heartbeat every 30 s), and in the
+ *      TiRTC build the AI talks on demand (live_ai.c: AT+AI, the main key,
+ *      the screen's button). The network check then leaves the link up.
  * Nothing is printed of the addresses, the identity or the token. */
 #include "live_check.h"
 
 #include "live_ai.h"
 
 #include <inttypes.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -67,6 +70,19 @@ typedef struct {
     xiaotai_contact_t contacts[CONTACTS_CAPACITY];
     xiaotai_json_token_t tokens[CONTACT_TOKENS];
 } live_work_t;
+
+#define RESIDENT_HEARTBEAT_MS 30000U
+
+/* What the resident device keeps after the check. */
+static struct {
+    atomic_bool resident;
+    xiaotai_presence_t *presence;
+    live_work_t *work;
+    xiaotai_api_t api;
+    atomic_uint heartbeats, refused;
+} s_live;
+
+static void keep_online(void *arg);
 
 static uint32_t ms_since(int64_t since_us) { return (uint32_t)((xiaotai_time_us() - since_us) / 1000); }
 
@@ -146,32 +162,37 @@ static unsigned hold_online(xiaotai_presence_t *presence)
     return failures;
 }
 
-/* One break of the link: leave, the client goes offline; join again, the
- * client comes back by itself and sends a heartbeat. */
+/* One break of the link, the orderly way: the client leaves the broker
+ * first (no torn connection, no transport errors), then the network engine
+ * leaves the network; it joins again and the client connects again and sends
+ * a heartbeat. */
 static unsigned break_and_rejoin(xiaotai_presence_t *presence)
 {
     xiaotai_presence_stats_t before, after;
     xiaotai_presence_stats(presence, &before);
     const int64_t began = xiaotai_time_us();
+    const xiaotai_err_t quiet = xiaotai_presence_stop(presence);
+    const int offline_ms = wait_presence(presence, false, REJOIN_TIMEOUT_MS);
     const xiaotai_err_t left = xiaotai_net_disconnect();
     const int held_ms = left == XIAOTAI_OK ? wait_net(false, REJOIN_TIMEOUT_MS) : -1;
-    const int offline_ms = wait_presence(presence, false, REJOIN_TIMEOUT_MS);
-    printf("live break: net disconnect 0x%x, held in %d ms, presence offline in %d ms\n", (unsigned)left, held_ms,
-           offline_ms);
+    printf("live break: mqtt stop 0x%x, offline in %d ms; net disconnect 0x%x, held in %d ms\n", (unsigned)quiet,
+           offline_ms, (unsigned)left, held_ms);
     const int64_t rejoining = xiaotai_time_us();
     const xiaotai_err_t retried = xiaotai_net_retry();
     const int up_ms = retried == XIAOTAI_OK ? wait_net(true, REJOIN_TIMEOUT_MS) : -1;
-    const int online_ms = wait_presence(presence, true, REJOIN_TIMEOUT_MS + CONNECT_TIMEOUT_MS);
+    const xiaotai_err_t restarted = up_ms >= 0 ? xiaotai_presence_start(presence) : XIAOTAI_ERR_INVALID_STATE;
+    const int online_ms = restarted == XIAOTAI_OK ? wait_presence(presence, true, CONNECT_TIMEOUT_MS) : -1;
     const xiaotai_err_t beat = online_ms >= 0 ? xiaotai_presence_heartbeat(presence) : XIAOTAI_ERR_INVALID_STATE;
     xiaotai_delay_ms(1000);
     xiaotai_presence_stats(presence, &after);
-    printf("live rejoin: net retry 0x%x, up in %d ms, presence online again in %u ms after the retry (%u ms after "
+    printf("live rejoin: mqtt start 0x%x; net retry 0x%x, up in %d ms, presence online again in %u ms after the retry (%u ms after "
            "the break), heartbeat 0x%x, online %" PRIu32 " -> %" PRIu32 ", offline %" PRIu32 " -> %" PRIu32 "\n",
-           (unsigned)retried, up_ms, (unsigned)ms_since(rejoining), (unsigned)ms_since(began), (unsigned)beat,
+           (unsigned)restarted, (unsigned)retried, up_ms, (unsigned)ms_since(rejoining), (unsigned)ms_since(began), (unsigned)beat,
            before.online, after.online, before.offline, after.offline);
     unsigned failures = 0;
-    if (left != XIAOTAI_OK || held_ms < 0 || offline_ms < 0) ++failures;
-    if (retried != XIAOTAI_OK || up_ms < 0 || online_ms < 0 || beat != XIAOTAI_OK) ++failures;
+    if (quiet != XIAOTAI_OK || left != XIAOTAI_OK || held_ms < 0 || offline_ms < 0) ++failures;
+    if (retried != XIAOTAI_OK || up_ms < 0 || restarted != XIAOTAI_OK || online_ms < 0 || beat != XIAOTAI_OK)
+        ++failures;
     if (after.online != before.online + 1U || after.offline != before.offline + 1U ||
         after.heartbeats != before.heartbeats + 1U)
         ++failures;
@@ -255,14 +276,28 @@ static unsigned go_online(live_work_t *w, const char *url, const char *fingerpri
         failures += hold_online(presence);
         failures += break_and_rejoin(presence);
         failures += contacts_read(w, &api, xiaotai_discovery_find(&w->document, "call"));
+    }
+    if (presence && online_ms >= 0 && failures == 0) {
+        /* Resident: the device stays online; the AI talks on demand. */
+        s_live.api = api;
         const live_ai_input_t ai = {
-            .api = &api, .ai_base = xiaotai_discovery_find(&w->document, "ai"),
+            .api = &s_live.api, .ai_base = xiaotai_discovery_find(&w->document, "ai"),
             .tirtc_endpoint = xiaotai_discovery_find(&w->document, "tirtc"), .bearer = w->token,
             .device_id = w->identity.device_id, .device_secret = w->identity.device_key,
             .client_id = w->identity.client_id,
         };
-        failures += live_ai(&ai);
-        print_presence("after the AI rounds", presence);
+        s_live.presence = presence;
+        s_live.work = w;
+        const xiaotai_err_t served = live_ai_serve(&ai);
+        xiaotai_task_t task;
+        const xiaotai_task_config_t keeper = {.name = "live_keep", .entry = keep_online, .stack_bytes = 3072,
+                                              .stack = XIAOTAI_MEM_INTERNAL, .priority = 4, .core = XIAOTAI_CORE_ANY};
+        const xiaotai_err_t kept = xiaotai_task_create(&keeper, &task);
+        atomic_store(&s_live.resident, kept == XIAOTAI_OK);
+        printf("live resident: %s, heartbeat every %u s, AI on demand 0x%x\n",
+               kept == XIAOTAI_OK ? "online and staying" : "could not stay", RESIDENT_HEARTBEAT_MS / 1000U,
+               (unsigned)served);
+        if (kept == XIAOTAI_OK) return failures;
     }
     if (presence) {
         print_presence("before stop", presence);
@@ -272,6 +307,21 @@ static unsigned go_online(live_work_t *w, const char *url, const char *fingerpri
         if (stopped != XIAOTAI_OK || destroyed != XIAOTAI_OK) ++failures;
     }
     return failures;
+}
+
+/* The resident heartbeat: one record every RESIDENT_HEARTBEAT_MS while
+ * online (the client keeps the connection and reconnects by itself). */
+static void keep_online(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        xiaotai_delay_ms(RESIDENT_HEARTBEAT_MS);
+        xiaotai_presence_stats_t st;
+        xiaotai_presence_stats(s_live.presence, &st);
+        if (!st.connected) continue;
+        if (xiaotai_presence_heartbeat(s_live.presence) == XIAOTAI_OK) atomic_fetch_add(&s_live.heartbeats, 1U);
+        else atomic_fetch_add(&s_live.refused, 1U);
+    }
 }
 
 unsigned live_check(const char *fingerprint)
@@ -307,9 +357,25 @@ unsigned live_check(const char *fingerprint)
         return 1;
     }
     const unsigned failures = go_online(work, url, fingerprint);
+    if (atomic_load(&s_live.resident)) return failures; /* the resident service keeps the work */
     xiaotai_identity_wipe(&work->identity, sizeof work->identity);
     xiaotai_identity_wipe(work->token, sizeof work->token);
     xiaotai_identity_wipe(work->api_body, sizeof work->api_body);
     xiaotai_mem_free(work);
     return failures;
+}
+
+bool live_resident(void) { return atomic_load(&s_live.resident); }
+
+void live_status(live_status_t *out)
+{
+    *out = (live_status_t){.resident = atomic_load(&s_live.resident)};
+    if (!out->resident) return;
+    xiaotai_presence_stats_t st;
+    xiaotai_presence_stats(s_live.presence, &st);
+    out->online = st.connected;
+    out->online_changes = st.online;
+    out->offline_changes = st.offline;
+    out->heartbeats = st.heartbeats;
+    out->errors = st.errors;
 }
