@@ -46,3 +46,13 @@ xiaotai_err_t status_screen_key(void);
  * starts or ends the AI conversation. The polled touch and AT+TOUCH both come
  * here. */
 xiaotai_err_t status_screen_touch(uint16_t x, uint16_t y, bool *hit);
+
+/* On a resident device, after the checks: the screen becomes the touch UI
+ * (xiaotai/touch_ui.h): an AI page (start, done, end), a calls page (device
+ * contacts only, voice or video, hang up), a room page (join, talk, leave)
+ * and an incoming call overlay (answer ends the running session first, reject
+ * leaves the page as it was). Touches and AT+TOUCH go to it from then on. */
+xiaotai_err_t status_screen_ui_start(void);
+/* [any] The touch UI's draws, slowest draw, touches that meant an action and
+ * touches that hit nothing. */
+void status_screen_ui_stats(uint32_t *draws, uint32_t *max_ms, uint32_t *actions, uint32_t *misses);

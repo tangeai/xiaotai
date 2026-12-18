@@ -10,6 +10,7 @@
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai/status_panel.h"
+#include "xiaotai/touch_ui.h"
 #include "live_ai.h"
 #include "live_check.h"
 
@@ -24,6 +25,12 @@ static struct {
     status_screen_stats_t stats;
     xiaotai_task_t task;
     bool touched;
+    /* The touch UI of a resident device, once the checks are done. */
+    xiaotai_ui_t ui;
+    volatile bool ui_mode;
+    volatile uint8_t page, contacts_from;
+    volatile bool ui_dirty;
+    uint32_t ui_draws, ui_max_ms, ui_actions, ui_misses;
 } s;
 
 static void watcher(const xiaotai_desk_status_t *status, void *ctx)
@@ -60,8 +67,23 @@ xiaotai_err_t status_screen_key(void)
     return live_ai_request(LIVE_AI_TOGGLE);
 }
 
+static xiaotai_err_t act(uint16_t action);
+
 xiaotai_err_t status_screen_touch(uint16_t x, uint16_t y, bool *hit)
 {
+    if (s.ui_mode) {
+        const uint16_t action = xiaotai_ui_hit(&s.ui, x, y);
+        *hit = action != XIAOTAI_UI_NONE;
+        const xiaotai_err_t err = *hit ? act(action) : XIAOTAI_OK;
+        (void)xiaotai_mutex_lock(&s.lock, XIAOTAI_WAIT_FOREVER);
+        if (*hit) ++s.ui_actions;
+        else ++s.ui_misses;
+        xiaotai_mutex_unlock(&s.lock);
+        printf("touch ui: touch %u,%u -> action %u (0x%x)\n", (unsigned)x, (unsigned)y, (unsigned)action,
+               (unsigned)err);
+        xiaotai_signal_give(&s.changed);
+        return err;
+    }
     *hit = s.display && xiaotai_status_panel_button_hit(&s.panel, x, y);
     if (!*hit) return XIAOTAI_OK;
     live_call_status_t call;
@@ -138,6 +160,234 @@ static void redraw(void)
     }
 }
 
+/* ---- the touch UI (xiaotai/touch_ui.h) of a resident device ---- */
+
+enum { ACT_START = XIAOTAI_UI_USER, ACT_DONE, ACT_STOP, ACT_CALL0, ACT_CALL1, ACT_CALL2, ACT_MORE, ACT_VIDEO,
+       ACT_HANGUP, ACT_ROOM, ACT_TALK, ACT_LEAVE };
+#define CONTACTS_SHOWN 3U
+
+static bool video_mode;
+
+/* An ASCII form of a name: as it is when it is ASCII, "DEVICE n" otherwise. */
+static void label_of(const char *name, unsigned n, char *out, size_t size)
+{
+    bool ascii = name[0] != '\0';
+    for (const char *c = name; *c; ++c) ascii &= (unsigned char)*c >= 0x20U && (unsigned char)*c < 0x7fU;
+    if (ascii) snprintf(out, size, "%.*s", (int)(size - 1U), name);
+    else snprintf(out, size, "DEVICE %u", n + 1U);
+}
+
+static void button(xiaotai_ui_view_t *v, unsigned i, const char *label, uint16_t action, bool primary, bool disabled)
+{
+    snprintf(v->buttons[i].label, sizeof v->buttons[i].label, "%s", label);
+    v->buttons[i].action = action;
+    v->buttons[i].primary = primary;
+    v->buttons[i].disabled = disabled;
+}
+
+static void line(xiaotai_ui_view_t *v, unsigned i, uint8_t ink, const char *text)
+{
+    snprintf(v->lines[i].text, sizeof v->lines[i].text, "%s", text);
+    v->lines[i].ink = ink;
+}
+
+static void build_view(xiaotai_ui_view_t *v)
+{
+    memset(v, 0, sizeof *v);
+    live_status_t live;
+    live_status(&live);
+    live_session_info_t now;
+    live_session_info(&now);
+    live_call_status_t call;
+    live_call_status(&call);
+    const bool busy = now.state != LIVE_AI_IDLE && now.state != LIVE_AI_OFF;
+    snprintf(v->title, sizeof v->title, "XIAOTAI 3.0  %s", live.online ? "ONLINE" : "OFFLINE");
+    snprintf(v->tabs[0], sizeof v->tabs[0], "AI");
+    snprintf(v->tabs[1], sizeof v->tabs[1], "CALLS");
+    snprintf(v->tabs[2], sizeof v->tabs[2], "ROOM");
+    v->tab = s.page;
+    xiaotai_desk_status_t status;
+    xiaotai_desk_status_get(&status);
+    xiaotai_desk_status_line_t lines[XIAOTAI_DESK_STATUS_LINES];
+    xiaotai_desk_status_lines(&status, lines);
+    char text[XIAOTAI_UI_TEXT_MAX];
+    if (s.page == 0) {
+        const bool ai = busy && now.kind == LIVE_KIND_AI;
+        line(v, 0, ai ? XIAOTAI_UI_INK_GOOD : XIAOTAI_UI_INK_QUIET,
+             ai ? (now.state == LIVE_AI_TALKING ? "AI: TALKING" : "AI: CONNECTING") : "AI: READY");
+        line(v, 1, XIAOTAI_UI_INK_PLAIN, lines[7].text);  /* state and emotion */
+        line(v, 2, XIAOTAI_UI_INK_PLAIN, lines[8].text);  /* the last sentence */
+        if (ai && now.state == LIVE_AI_TALKING) {
+            snprintf(text, sizeof text, "TALKING %u:%02u", (unsigned)(now.talking_s / 60U), (unsigned)(now.talking_s % 60U));
+            line(v, 3, XIAOTAI_UI_INK_QUIET, text);
+            line(v, 4, XIAOTAI_UI_INK_QUIET, "SAY SOMETHING, THEN TAP DONE");
+        }
+        if (!busy) button(v, 0, "START AI", ACT_START, true, false);
+        else if (ai) {
+            button(v, 0, "DONE", ACT_DONE, true, now.state != LIVE_AI_TALKING);
+            button(v, 1, "END AI", ACT_STOP, false, false);
+        } else button(v, 0, "BUSY", ACT_START, false, true);
+    } else if (s.page == 1) {
+        const bool in_call = busy && (now.kind == LIVE_KIND_CALL_IN || now.kind == LIVE_KIND_CALL_OUT);
+        if (in_call) {
+            char name[64] = "", who[24];
+            (void)live_contact_name(now.peer, name, sizeof name);
+            label_of(name, 0, who, sizeof who);
+            snprintf(text, sizeof text, "%s %s", now.kind == LIVE_KIND_CALL_IN ? "FROM" : "TO", who);
+            line(v, 0, XIAOTAI_UI_INK_GOOD, text);
+            snprintf(text, sizeof text, "%s  %u:%02u", now.state == LIVE_AI_TALKING ? "IN CALL" : "CALLING",
+                     (unsigned)(now.talking_s / 60U), (unsigned)(now.talking_s % 60U));
+            line(v, 1, XIAOTAI_UI_INK_PLAIN, text);
+            line(v, 2, XIAOTAI_UI_INK_QUIET, now.video ? "VIDEO: CAMERA SENDS H.264" : "VOICE CALL");
+            button(v, 0, "HANG UP", ACT_HANGUP, true, false);
+            button(v, 1, now.video ? "VIDEO ON" : "VIDEO OFF", ACT_VIDEO, false, true);
+        } else {
+            snprintf(text, sizeof text, "DEVICES  (MODE %s)", video_mode ? "VIDEO" : "VOICE");
+            line(v, 0, XIAOTAI_UI_INK_QUIET, text);
+            unsigned shown = 0;
+            for (unsigned k = 0; k < CONTACTS_SHOWN; ++k) {
+                char name[64], id[2], who[24];
+                bool online = false;
+                if (!live_device_contact(s.contacts_from + k, name, sizeof name, id, sizeof id, &online)) break;
+                label_of(name, s.contacts_from + k, who, sizeof who);
+                snprintf(text, sizeof text, "%u  %s  %s", k + 1U, who, online ? "ONLINE" : "");
+                line(v, 1U + k, online ? XIAOTAI_UI_INK_GOOD : XIAOTAI_UI_INK_PLAIN, text);
+                char label[XIAOTAI_UI_LABEL_MAX];
+                snprintf(label, sizeof label, "CALL %u", k + 1U);
+                button(v, k, label, (uint16_t)(ACT_CALL0 + k), false, busy);
+                ++shown;
+            }
+            if (!shown) line(v, 1, XIAOTAI_UI_INK_QUIET, "NO DEVICE CONTACTS");
+            line(v, 5, XIAOTAI_UI_INK_QUIET, "WECHAT CONTACTS ARE NOT LISTED");
+            button(v, 3, "MORE/MODE", ACT_MORE, false, false);
+        }
+    } else {
+        const bool in_room = busy && now.kind == LIVE_KIND_ROOM;
+        if (in_room) {
+            snprintf(text, sizeof text, "IN ROOM %s", call.room_code[0] ? call.room_code : "");
+            line(v, 0, XIAOTAI_UI_INK_GOOD, text);
+            line(v, 1, now.ptt ? XIAOTAI_UI_INK_GOOD : XIAOTAI_UI_INK_PLAIN, now.ptt ? "YOU ARE TALKING" : "LISTENING");
+            if (call.room_password[0]) {
+                snprintf(text, sizeof text, "PASSWORD %s", call.room_password);
+                line(v, 2, XIAOTAI_UI_INK_QUIET, text);
+            }
+            button(v, 0, now.ptt ? "STOP TALK" : "TALK", ACT_TALK, true, now.state != LIVE_AI_TALKING);
+            button(v, 1, "LEAVE", ACT_LEAVE, false, false);
+        } else {
+            line(v, 0, XIAOTAI_UI_INK_QUIET, "NOT IN A ROOM");
+            button(v, 0, "JOIN ROOM", ACT_ROOM, true, busy);
+        }
+    }
+    if (call.ringing) {
+        v->overlay = true;
+        snprintf(v->overlay_text, sizeof v->overlay_text, "INCOMING DEVICE CALL");
+        snprintf(v->overlay_yes, sizeof v->overlay_yes, "ANSWER");
+        snprintf(v->overlay_no, sizeof v->overlay_no, "REJECT");
+    }
+}
+
+/* Answers the ringing call: a session that runs (the AI, a room) ends first. */
+static xiaotai_err_t answer(void)
+{
+    if (live_ai_state(NULL, NULL) != LIVE_AI_IDLE) {
+        (void)live_ai_request(LIVE_AI_STOP);
+        for (unsigned i = 0; i < 400U && live_ai_state(NULL, NULL) != LIVE_AI_IDLE; ++i) xiaotai_delay_ms(20);
+    }
+    s.page = 1;
+    return live_call_request(LIVE_CALL_ANSWER, NULL);
+}
+
+static xiaotai_err_t act(uint16_t action)
+{
+    if (action >= XIAOTAI_UI_TAB0 && action < XIAOTAI_UI_TAB0 + XIAOTAI_UI_TABS) {
+        s.page = (uint8_t)(action - XIAOTAI_UI_TAB0);
+        return XIAOTAI_OK;
+    }
+    switch (action) {
+    case XIAOTAI_UI_OVERLAY_YES: return answer();
+    case XIAOTAI_UI_OVERLAY_NO:
+        /* Declined: the page stays as it was. */
+        return live_ai_state(NULL, NULL) == LIVE_AI_IDLE ? live_call_request(LIVE_CALL_REJECT, NULL)
+                                                         : live_call_reject_now();
+    case ACT_START: return live_ai_request(LIVE_AI_START);
+    case ACT_DONE: return live_ai_request(LIVE_AI_SUBMIT);
+    case ACT_STOP:
+    case ACT_HANGUP:
+    case ACT_LEAVE: return live_ai_request(LIVE_AI_STOP);
+    case ACT_ROOM: return live_room_request(LIVE_ROOM_START);
+    case ACT_TALK: {
+        live_session_info_t now;
+        live_session_info(&now);
+        return live_room_request(now.ptt ? LIVE_ROOM_LISTEN : LIVE_ROOM_TALK);
+    }
+    case ACT_MORE: {
+        /* Next contacts; past the end, back to the first and the other mode. */
+        char id[2];
+        const unsigned next = s.contacts_from + CONTACTS_SHOWN;
+        if (live_device_contact(next, NULL, 0, id, sizeof id, NULL)) s.contacts_from = (uint8_t)next;
+        else {
+            s.contacts_from = 0;
+            video_mode = !video_mode;
+        }
+        return XIAOTAI_OK;
+    }
+    default:
+        if (action >= ACT_CALL0 && action <= ACT_CALL2) {
+            char name[64], id[65];
+            if (!live_device_contact(s.contacts_from + (unsigned)(action - ACT_CALL0), name, sizeof name, id,
+                                     sizeof id, NULL) ||
+                !live_contact_is_device(id))
+                return XIAOTAI_ERR_NOT_FOUND;
+            return live_call_request(video_mode ? LIVE_CALL_VIDEO : LIVE_CALL_DIAL, id);
+        }
+        return XIAOTAI_ERR_NOT_FOUND;
+    }
+}
+
+static void ui_redraw(void)
+{
+    xiaotai_ui_view_t view;
+    build_view(&view);
+    const int64_t began = xiaotai_time_us();
+    bool painted = false;
+    const xiaotai_err_t err = xiaotai_ui_draw(&s.ui, &view, &painted);
+    if (!painted && err == XIAOTAI_OK) return;
+    const uint32_t ms = (uint32_t)((xiaotai_time_us() - began) / 1000);
+    (void)xiaotai_mutex_lock(&s.lock, XIAOTAI_WAIT_FOREVER);
+    if (err == XIAOTAI_OK) {
+        ++s.ui_draws;
+        if (ms > s.ui_max_ms) s.ui_max_ms = ms;
+    } else {
+        ++s.stats.draw_errors;
+    }
+    xiaotai_mutex_unlock(&s.lock);
+    printf("touch ui: page %u%s drawn in %" PRIu32 " ms (0x%x)\n", (unsigned)view.tab, view.overlay ? " + call" : "",
+           ms, (unsigned)err);
+}
+
+xiaotai_err_t status_screen_ui_start(void)
+{
+    if (!s.display || s.ui_mode) return XIAOTAI_ERR_INVALID_STATE;
+    const xiaotai_err_t err = xiaotai_ui_init(&s.ui, &s.panel.config);
+    if (err == XIAOTAI_OK) {
+        s.ui_mode = true;
+        xiaotai_signal_give(&s.changed);
+    }
+    printf("touch ui: start 0x%x (%ux%u)\n", (unsigned)err, (unsigned)s.panel.config.width,
+           (unsigned)s.panel.config.height);
+    return err;
+}
+
+void status_screen_ui_stats(uint32_t *draws, uint32_t *max_ms, uint32_t *actions, uint32_t *misses)
+{
+    (void)xiaotai_mutex_lock(&s.lock, XIAOTAI_WAIT_FOREVER);
+    *draws = s.ui_draws;
+    *max_ms = s.ui_max_ms;
+    *actions = s.ui_actions;
+    *misses = s.ui_misses;
+    xiaotai_mutex_unlock(&s.lock);
+}
+
 static void screen_task(void *arg)
 {
     (void)arg;
@@ -145,6 +395,10 @@ static void screen_task(void *arg)
         /* Wakes early on a change; otherwise once per key poll. */
         (void)xiaotai_signal_take(&s.changed, XIAOTAI_INPUT_POLL_MS);
         poll_inputs(tick);
+        if (s.ui_mode) {
+            ui_redraw();
+            continue;
+        }
         /* The title's button follows the AI conversation of a resident device. */
         const live_ai_state_t ai = live_ai_state(NULL, NULL);
         live_call_status_t call;

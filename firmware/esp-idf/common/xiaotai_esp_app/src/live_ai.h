@@ -64,6 +64,20 @@ live_ai_state_t live_ai_state(unsigned *rounds, unsigned *last_failures);
 /* The board's hooks (esp_app.c). */
 const xiaotai_esp_app_board_t *esp_app_board(void);
 
+typedef struct {
+    live_kind_t kind;
+    live_ai_state_t state;
+    char peer[65];                                   /* a call's peer device */
+    bool video, ptt;
+    uint32_t talking_s;                              /* since the session was accepted */
+} live_session_info_t;
+
+/* [any] What runs now (state IDLE / OFF: nothing; the rest is then empty). */
+void live_session_info(live_session_info_t *out);
+/* [any] Declines the ringing call at once, even while another session runs
+ * (its own request buffer). XIAOTAI_ERR_INVALID_STATE when nothing rings. */
+xiaotai_err_t live_call_reject_now(void);
+
 /* [any] The kind of the running (or last) session. One session at a time. */
 live_kind_t live_session_kind(void);
 /* [any] START joins the room this device is assigned to (a new one when it

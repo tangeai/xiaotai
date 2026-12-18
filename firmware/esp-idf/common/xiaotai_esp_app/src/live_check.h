@@ -4,6 +4,7 @@
  * device that stores its own environment; afterwards the device stays online
  * (resident). */
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "xiaotai/framework.h"
@@ -26,6 +27,12 @@ void live_status(live_status_t *out);
 /* [any] True when id is a device (never a WeChat user) in the contact book
  * the check read: the only peers AT+CALL DIAL calls. */
 bool live_contact_is_device(const char *id);
+
+/* [any] The index-th device contact (WeChat users are never listed): its
+ * name, id and whether the list said it is online. False past the end. */
+bool live_device_contact(unsigned index, char *name, size_t name_size, char *id, size_t id_size, bool *online);
+/* [any] The name of the device contact id. */
+bool live_contact_name(const char *id, char *name, size_t name_size);
 
 /* [glue] The module that hands the command topic's call signals to the call
  * service (live_ai.h); before the framework starts. */

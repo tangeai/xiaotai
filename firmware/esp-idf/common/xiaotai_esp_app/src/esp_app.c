@@ -756,6 +756,7 @@ static void console_line(void *ctx, const char *text, size_t length)
  *   AT+KEY           a press of the main key, through the key's own path
  *   AT+TOUCH x,y     a touch at (x, y), through the screen's own path
  *   AT+ROOM [START|TALK|LISTEN|LEAVE]          the talk room (one session at a time)
+ *   AT+CALL FIND <device>  its place in the device list of the calls page
  *   AT+CALL [DIAL|VIDEO <device>|ANSWER|REJECT|HANGUP] device calls (VIDEO
  *                    sends the board's camera too); DIAL and VIDEO only to a
  *                    device of the contact book, never a WeChat user */
@@ -812,7 +813,16 @@ static bool control(const char *line)
             else if (same_word(arg, "LEAVE")) err = live_room_request(LIVE_ROOM_LEAVE);
             else if (arg[0]) err = XIAOTAI_ERR_INVALID_ARG;
         } else {
-            if (same_word(arg, "DIAL") || same_word(arg, "VIDEO")) {
+            if (same_word(arg, "FIND")) {
+                /* Where a device stands in the device list the calls page shows. */
+                char id[65];
+                unsigned i = 0;
+                for (; live_device_contact(i, NULL, 0, id, sizeof id, NULL); ++i)
+                    if (!strcmp(id, extra)) break;
+                const bool found = live_device_contact(i, NULL, 0, id, sizeof id, NULL);
+                printf("+CALL-FIND: index=%d\n", found ? (int)i : -1);
+                err = found ? XIAOTAI_OK : XIAOTAI_ERR_NOT_FOUND;
+            } else if (same_word(arg, "DIAL") || same_word(arg, "VIDEO")) {
                 /* Devices of the contact book only: never a WeChat user. */
                 err = live_contact_is_device(extra)
                           ? live_call_request(same_word(arg, "VIDEO") ? LIVE_CALL_VIDEO : LIVE_CALL_DIAL, extra)
@@ -853,6 +863,10 @@ static bool control(const char *line)
                " offline_changes=%" PRIu32 " heartbeats=%" PRIu32 "\n",
                ai_state_name(state), rounds, last, live.resident ? 1 : 0, live.online ? 1 : 0, live.online_changes,
                live.offline_changes, live.heartbeats);
+        uint32_t draws = 0, slowest = 0, actions = 0, misses = 0;
+        status_screen_ui_stats(&draws, &slowest, &actions, &misses);
+        printf("+UI: draws=%" PRIu32 " slowest_ms=%" PRIu32 " touches_acted=%" PRIu32 " touches_missed=%" PRIu32 "\n",
+               draws, slowest, actions, misses);
         if (err == XIAOTAI_ERR_INVALID_ARG) printf("ERROR: INVALID_ARG ARGUMENTS\n");
         else if (err != XIAOTAI_OK) printf("ERROR: %s\n", err_name(err));
         else printf("OK\n");
@@ -924,6 +938,8 @@ static void field_console(const char *revision)
     printf("field console 0x%x: AT | AT+HELP | AT+VERSION | AT+STATUS | AT+MEM | AT+HAL%s\n", (unsigned)opened,
            live_resident() ? " | AT+AI [START|STOP|SUBMIT] | AT+ROOM | AT+CALL | AT+KEY | AT+TOUCH <x>,<y>" : "");
     if (opened != XIAOTAI_OK) return;
+    /* The checks are done: a resident device's screen becomes its touch UI. */
+    if (live_resident()) (void)status_screen_ui_start();
     char data[64];
     line_router_t router = {0};
     for (;;) {
