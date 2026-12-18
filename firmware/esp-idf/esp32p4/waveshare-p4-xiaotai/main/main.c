@@ -525,11 +525,11 @@ static struct {
 static void live_video_stop(void)
 {
     const xiaotai_camera_t *camera = s_live_video.camera;
-    xiaotai_h264_close(s_live_video.encoder);
-    s_live_video.encoder = NULL;
     if (camera && s_live_video.open) (void)camera->close(camera->self);
     if (camera && s_live_video.powered) (void)camera->set_power(camera->self, false);
     s_live_video.open = s_live_video.powered = false;
+    xiaotai_h264_close(s_live_video.encoder);
+    s_live_video.encoder = NULL;
 }
 
 static xiaotai_err_t live_video_start(void)
@@ -537,12 +537,8 @@ static xiaotai_err_t live_video_start(void)
     const xiaotai_camera_t *camera = xiaotai_hal_camera(0);
     if (!camera || !xiaotai_h264_available()) return XIAOTAI_ERR_NOT_SUPPORTED;
     s_live_video.camera = camera;
-    xiaotai_err_t err = camera->set_power(camera->self, true);
-    s_live_video.powered = err == XIAOTAI_OK;
     const xiaotai_camera_mode_t mode = {.width = camera->desc.max_width, .height = camera->desc.max_height,
                                         .format = XIAOTAI_CAMERA_YUV420_PAIRED};
-    if (err == XIAOTAI_OK) err = camera->open(camera->self, &mode);
-    s_live_video.open = err == XIAOTAI_OK;
     const uint16_t align = camera->desc.row_align > 1U ? camera->desc.row_align : 16U;
     const xiaotai_h264_config_t config = {
         .width = mode.width, .height = mode.height,
@@ -550,11 +546,19 @@ static xiaotai_err_t live_video_start(void)
         .fps = camera->desc.max_fps ? camera->desc.max_fps : 30U, .key_interval = H264_KEY_INTERVAL,
         .bitrate_bps = LIVE_VIDEO_BITRATE_BPS, .min_qp = 20, .max_qp = 40,
     };
-    const xiaotai_err_t camera_err = err;
-    if (err == XIAOTAI_OK) err = xiaotai_h264_open(&config, &s_live_video.encoder);
-    printf("live video: camera 0x%x, encoder 0x%x (%ux%u, internal free %u, largest %u)\n", (unsigned)camera_err,
-           (unsigned)(camera_err == XIAOTAI_OK ? err : XIAOTAI_OK), (unsigned)mode.width, (unsigned)mode.height,
-           (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+    /* The encoder first: its reference rows want one large internal block
+     * (about 92 KB at 1280 wide), which the camera's own allocations would
+     * otherwise split for good after the first session. */
+    const size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    xiaotai_err_t err = xiaotai_h264_open(&config, &s_live_video.encoder);
+    const xiaotai_err_t encoder_err = err;
+    if (err == XIAOTAI_OK) err = camera->set_power(camera->self, true);
+    s_live_video.powered = encoder_err == XIAOTAI_OK && err == XIAOTAI_OK;
+    if (err == XIAOTAI_OK) err = camera->open(camera->self, &mode);
+    s_live_video.open = s_live_video.powered && err == XIAOTAI_OK;
+    printf("live video: encoder 0x%x, camera 0x%x (%ux%u, internal largest before %u, internal free %u, largest %u)\n",
+           (unsigned)encoder_err, (unsigned)(encoder_err == XIAOTAI_OK ? err : XIAOTAI_OK), (unsigned)mode.width,
+           (unsigned)mode.height, (unsigned)largest, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
            (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
     if (err != XIAOTAI_OK) live_video_stop();
     return err;

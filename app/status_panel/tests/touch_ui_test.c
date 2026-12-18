@@ -57,7 +57,7 @@ int main(void)
     for (unsigned y = 0; y < H; ++y) assert(s_covered[y] == 1);
     assert(xiaotai_ui_draw(&ui, &v, &painted) == XIAOTAI_OK && !painted && ui.draws == 1);
 
-    /* Tabs across the bottom, a third of the width each. */
+    /* Three labelled tabs across the bottom, a third of the width each. */
     const uint16_t tab_y = (uint16_t)(ui.tabbar.y + ui.tabbar.height / 2U);
     assert(xiaotai_ui_hit(&ui, 20, tab_y) == XIAOTAI_UI_TAB0);
     assert(xiaotai_ui_hit(&ui, W / 2U, tab_y) == XIAOTAI_UI_TAB0 + 1);
@@ -88,6 +88,20 @@ int main(void)
     xiaotai_ui_invalidate(&ui);
     assert(xiaotai_ui_draw(&ui, &v, &painted) == XIAOTAI_OK && painted && ui.draws == 3);
     assert(ui.cjk_shown == 0 && ui.missing_shown == 0);
+
+    /* A fourth labelled tab splits the bar in quarters; three keep thirds. */
+    {
+        xiaotai_ui_view_t four = v;
+        four.overlay = false;
+        strcpy(four.tabs[3], "SET");
+        assert(xiaotai_ui_draw(&ui, &four, &painted) == XIAOTAI_OK && painted);
+        assert(xiaotai_ui_hit(&ui, W / 8U, tab_y) == XIAOTAI_UI_TAB0);
+        assert(xiaotai_ui_hit(&ui, 3U * W / 8U, tab_y) == XIAOTAI_UI_TAB0 + 1);
+        assert(xiaotai_ui_hit(&ui, 5U * W / 8U, tab_y) == XIAOTAI_UI_TAB0 + 2);
+        assert(xiaotai_ui_hit(&ui, 7U * W / 8U, tab_y) == XIAOTAI_UI_TAB0 + 3);
+        assert(xiaotai_ui_draw(&ui, &v, &painted) == XIAOTAI_OK && painted);
+        if (!v.overlay) assert(xiaotai_ui_hit(&ui, W - 20U, tab_y) == XIAOTAI_UI_TAB0 + 2);
+    }
 
     /* Chinese: every character from a glyph, none missing. */
     assert(xiaotai_ui_has_cjk());

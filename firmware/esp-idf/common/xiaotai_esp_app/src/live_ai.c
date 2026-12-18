@@ -62,6 +62,8 @@
 #define LATE_MS 100U  /* an arrival later than this after the previous one, within a stream */
 #define STREAM_MS 1000U /* a pause longer than this starts a new stream of speech */
 #define RING_TIMEOUT_MS 45000U  /* an outgoing call rings this long at most */
+#define VIEW_WAIT_MS 180000U    /* an open live view waits this long for a viewer */
+#define VIEW_MAX_MS 600000U     /* a live view ends by itself after this */
 #define ANSWER_WAIT_MS 10000U   /* the callee's answer command after its connection */
 #define JOIN_TIMEOUT_MS 10000U  /* the room's join_room reply */
 
@@ -117,6 +119,7 @@ static atomic_bool s_submit;    /* ...to send submit_speech */
 static atomic_uint s_submitted;
 static atomic_int s_state;      /* live_ai_state_t */
 static atomic_uint s_rounds, s_round_failures;
+static atomic_bool s_no_memory;
 static xiaotai_signal_t s_request;
 static atomic_int s_pending;    /* 0 none, 1 start */
 static live_kind_t s_next_kind; /* what the pending request runs */
@@ -125,6 +128,10 @@ static char s_next_room[64], s_next_peer[XIAOTAI_IDENTITY_DEVICE_ID_MAX + 1U];
 static atomic_bool s_ptt;       /* room: the microphone goes out */
 static atomic_bool s_ptt_sent;  /* ...as the agent was last told */
 static atomic_int s_kind;       /* the running session's kind */
+static atomic_uint s_volume = SPEAKER_VOLUME; /* the settings page's level, percent */
+static atomic_bool s_muted, s_volume_dirty;
+
+static unsigned live_volume_now(void) { return atomic_load(&s_muted) ? 0U : atomic_load(&s_volume); }
 /* An incoming call waiting for an answer (from the MQTT signal). */
 static struct {
     xiaotai_mutex_t lock;
@@ -178,7 +185,7 @@ static void up_ended(void *ctx, xiaotai_rtc_conn_t conn, xiaotai_rtc_end_t reaso
 static void up_inbound(void *ctx, xiaotai_rtc_conn_t conn)
 {
     live_ai_t *ai = ctx;
-    if (ai->kind != LIVE_KIND_CALL_OUT || ai->connected_seen) return;
+    if ((ai->kind != LIVE_KIND_CALL_OUT && ai->kind != LIVE_KIND_VIEW) || ai->connected_seen) return;
     ai->connected_seen = true;
     ai->conn = conn;
 }
@@ -314,7 +321,7 @@ static void up_command(void *ctx, xiaotai_rtc_conn_t conn, uint32_t word, const 
         if (word_is(word, ROOM_COMMAND)) room_command(ai, data, size);
         return;
     }
-    if (ai->kind == LIVE_KIND_CALL_IN || ai->kind == LIVE_KIND_CALL_OUT) {
+    if (ai->kind == LIVE_KIND_CALL_IN || ai->kind == LIVE_KIND_CALL_OUT || ai->kind == LIVE_KIND_VIEW) {
         if (word_is(word, CALL_COMMAND_END)) ai->remote_end = true;
         else if (word_is(word, CALL_COMMAND_ANSWER)) ai->answered = true;
         ++ai->commands;
@@ -493,13 +500,14 @@ static const char *kind_name(live_kind_t kind)
     case LIVE_KIND_CALL_IN: return "call-in";
     case LIVE_KIND_CALL_OUT: return "call-out";
     case LIVE_KIND_CALL_REJECT: return "call-reject";
+    case LIVE_KIND_VIEW: return "view";
     default: return "ai";
     }
 }
 
 static uint8_t stream_of(live_kind_t kind)
 {
-    return kind == LIVE_KIND_CALL_IN || kind == LIVE_KIND_CALL_OUT ? CALL_STREAM : kind == LIVE_KIND_ROOM ? ROOM_STREAM
+    return kind == LIVE_KIND_CALL_IN || kind == LIVE_KIND_CALL_OUT || kind == LIVE_KIND_VIEW ? CALL_STREAM : kind == LIVE_KIND_ROOM ? ROOM_STREAM
                                                                                                            : XIAOTAI_AI_WIRE_STREAM;
 }
 
@@ -635,6 +643,10 @@ static xiaotai_err_t prepare(live_ai_t *ai, unsigned round, const live_ai_input_
     case LIVE_KIND_CALL_REJECT:
         snprintf(body, sizeof body, "{\"room_id\":\"%s\",\"reason\":\"decline\"}", ai->room_id);
         return service(in, "/v1/call/reject", body, &doc, tokens, "reject", round, ai->kind);
+    case LIVE_KIND_VIEW:
+        /* The viewer dials this device with its own token; nothing to ask. */
+        printf("live view %u: open, waiting for a viewer (video %s)\n", round, ai->video ? "on" : "off");
+        return XIAOTAI_OK;
     }
     return XIAOTAI_ERR_INVALID_ARG;
 }
@@ -666,6 +678,12 @@ static bool open_session(live_ai_t *ai, unsigned round, const live_ai_input_t *i
         printf("live call-in %u answer: subscribe 0x%x, answer command 0x%x\n", round, (unsigned)sub, (unsigned)sent);
         ai->accepted_us = xiaotai_time_us();
         return ai->answered;
+    }
+    if (ai->kind == LIVE_KIND_VIEW) {
+        /* The viewer opened the connection: the picture and the voice go up. */
+        printf("live view %u viewer in: subscribe 0x%x\n", round, (unsigned)sub);
+        ai->accepted_us = xiaotai_time_us();
+        return !ai->ended;
     }
     if (ai->kind == LIVE_KIND_CALL_OUT) {
         while (!ai->answered && !ai->ended && xiaotai_time_us() - asking < (int64_t)ANSWER_WAIT_MS * 1000) {
@@ -820,6 +838,9 @@ static unsigned one_round(unsigned round, const live_ai_input_t *in)
     unsigned failures = 0;
     const size_t all_before = heap_caps_get_free_size(MALLOC_CAP_8BIT);
     const size_t internal_before = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    /* The largest internal block along the session: the encoder's reference
+     * rows need one piece (about 92 KB at 1280 wide). */
+    size_t largest[5] = {heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)};
 
     /* 1. Credentials: the AI token, the room's connect token, the caller's
      * token, or a call placed. */
@@ -828,9 +849,13 @@ static unsigned one_round(unsigned round, const live_ai_input_t *in)
     snprintf(ai->room_id, sizeof ai->room_id, "%s", s_next_room);
     snprintf(ai->peer, sizeof ai->peer, "%s", s_next_peer);
     xiaotai_api_ai_t *credentials = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof *credentials);
-    if (!credentials) return 1;
+    if (!credentials) {
+        atomic_store(&s_no_memory, true);
+        return 1;
+    }
     xiaotai_err_t err = prepare(ai, round, in, credentials);
     if (err != XIAOTAI_OK || ai->kind == LIVE_KIND_CALL_REJECT) {
+        if (err == XIAOTAI_ERR_NO_MEM) atomic_store(&s_no_memory, true);
         xiaotai_identity_wipe(credentials, sizeof *credentials);
         xiaotai_mem_free(credentials);
         return err == XIAOTAI_OK ? 0U : 1U;
@@ -841,12 +866,37 @@ static unsigned one_round(unsigned round, const live_ai_input_t *in)
     static video_up_t video;
     memset(&video, 0, sizeof video);
     video.started = XIAOTAI_ERR_NOT_SUPPORTED;
-    if (ai->video && ai->kind == LIVE_KIND_CALL_OUT && esp_app_board() && esp_app_board()->video_start)
+    if (ai->video && (ai->kind == LIVE_KIND_CALL_OUT || ai->kind == LIVE_KIND_VIEW) && esp_app_board() &&
+        esp_app_board()->video_start)
         video.started = esp_app_board()->video_start();
+    if (ai->kind == LIVE_KIND_VIEW && ai->video) {
+        /* Verify the first key frame locally even if no viewer arrives. The
+         * sender requests a fresh key frame when the viewer connects. */
+        const xiaotai_esp_app_board_t *board = esp_app_board();
+        err = video.started;
+        if (err == XIAOTAI_OK) {
+            xiaotai_esp_app_video_frame_t first = {0};
+            err = board->video_next(true, &first);
+            if (err == XIAOTAI_OK) {
+                if (!first.key || !first.size) err = XIAOTAI_FAIL;
+                board->video_done();
+            }
+            printf("live view %u local key frame: 0x%x, %u bytes\n", round, (unsigned)err, (unsigned)first.size);
+            if (err != XIAOTAI_OK) board->video_stop();
+        }
+        if (err != XIAOTAI_OK) {
+            if (err == XIAOTAI_ERR_NO_MEM) atomic_store(&s_no_memory, true);
+            xiaotai_identity_wipe(credentials, sizeof *credentials);
+            xiaotai_mem_free(credentials);
+            return 1;
+        }
+    }
+    largest[1] = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
 
     /* 2. TiRTC and the peer: the agent or the room by WHIP, the caller over
      * P2P, or the callee's connection to this device. */
-    const xiaotai_rtc_tirtc_config_t backend_config = {.accept_inbound = ai->kind == LIVE_KIND_CALL_OUT};
+    const xiaotai_rtc_tirtc_config_t backend_config = {.accept_inbound = ai->kind == LIVE_KIND_CALL_OUT ||
+                                                                   ai->kind == LIVE_KIND_VIEW};
     const xiaotai_rtc_backend_t b = xiaotai_rtc_tirtc(&backend_config);
     const xiaotai_rtc_upcalls_t up = {.ctx = ai, .on_system = up_system, .on_connected = up_connected,
                                       .on_ended = up_ended, .on_closed = up_closed, .on_frame = up_frame,
@@ -859,17 +909,20 @@ static unsigned one_round(unsigned round, const live_ai_input_t *in)
     const xiaotai_err_t start_err = b.ops->start(b.self, &options, &up, &detail);
     err = start_err;
     const bool started = err == XIAOTAI_OK && wait_for(&b, &ai->started, START_TIMEOUT_MS);
+    largest[2] = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
     printf("live %s %u tirtc start: 0x%x (detail %d), started %d in %u ms, endpoint %s\n", kind_name(ai->kind), round,
            (unsigned)err, detail, started ? 1 : 0, (unsigned)((xiaotai_time_us() - began) / 1000),
            in->tirtc_endpoint && in->tirtc_endpoint[0] ? "from the service list" : "built in");
     bool connected = false;
     if (started) {
         const int64_t connecting = xiaotai_time_us();
-        if (ai->kind == LIVE_KIND_CALL_OUT) {
-            /* The callee connects to this device once it answers. */
+        if (ai->kind == LIVE_KIND_CALL_OUT || ai->kind == LIVE_KIND_VIEW) {
+            /* The callee connects to this device once it answers; a viewer
+             * whenever it opens the view. */
             err = XIAOTAI_OK;
+            const uint32_t wait_ms = ai->kind == LIVE_KIND_VIEW ? VIEW_WAIT_MS : RING_TIMEOUT_MS;
             while (!ai->connected_seen && !atomic_load(&s_stop) && !ai->remote_end &&
-                   xiaotai_time_us() - connecting < (int64_t)RING_TIMEOUT_MS * 1000) {
+                   xiaotai_time_us() - connecting < (int64_t)wait_ms * 1000) {
                 (void)b.ops->poll(b.self);
                 xiaotai_delay_ms(20);
             }
@@ -884,9 +937,15 @@ static unsigned one_round(unsigned round, const live_ai_input_t *in)
                kind_name(ai->kind), round,
                ai->kind == LIVE_KIND_CALL_IN    ? "p2p to the caller"
                : ai->kind == LIVE_KIND_CALL_OUT ? "the callee to this device"
+               : ai->kind == LIVE_KIND_VIEW     ? "a viewer to this device"
                                                 : "whip",
                (unsigned)err, detail, connected ? 1 : 0, (unsigned)((xiaotai_time_us() - connecting) / 1000),
                (int)ai->connect_reason, ai->connect_detail);
+    }
+    if (!connected && (err == XIAOTAI_ERR_NO_MEM ||
+                       xiaotai_rtc_tirtc_err(ai->connect_detail) == XIAOTAI_ERR_NO_MEM)) {
+        atomic_store(&s_no_memory, true);
+        printf("live %s %u: insufficient memory to connect\n", kind_name(ai->kind), round);
     }
     char role[sizeof credentials->role];
     memcpy(role, credentials->role, sizeof role);
@@ -944,7 +1003,8 @@ static unsigned one_round(unsigned round, const live_ai_input_t *in)
         xiaotai_audio_stats_t first = {0}, last = {0};
         (void)xiaotai_media_bridge_open(&ai->up);
         (void)xiaotai_media_bridge_open(&ai->down);
-        (void)speaker->set_volume(speaker->self, SPEAKER_VOLUME);
+        (void)speaker->set_volume(speaker->self, live_volume_now());
+        atomic_store(&s_volume_dirty, false);
         const xiaotai_err_t mic_open = pcm ? mic->open(mic->self) : XIAOTAI_ERR_NO_MEM;
         const xiaotai_err_t spk_open = speaker->open(speaker->self);
         /* The amplifier is off until asked: without it nothing is heard. */
@@ -976,7 +1036,12 @@ static unsigned one_round(unsigned round, const live_ai_input_t *in)
         uint32_t timestamp = 0;
         atomic_store(&s_state, LIVE_AI_TALKING);
         while (mic_open == XIAOTAI_OK && spawned == XIAOTAI_OK && !ai->ended && !ai->remote_end &&
-               !atomic_load(&s_stop) && xiaotai_time_us() - talking < (int64_t)LIVE_AI_MAX_MS * 1000) {
+               !atomic_load(&s_stop) &&
+               xiaotai_time_us() - talking <
+                   (int64_t)(ai->kind == LIVE_KIND_VIEW ? VIEW_MAX_MS : LIVE_AI_MAX_MS) * 1000) {
+            /* A volume or mute change from the settings page, applied by the
+             * task that owns the speaker. */
+            if (atomic_exchange(&s_volume_dirty, false)) (void)speaker->set_volume(speaker->self, live_volume_now());
             size_t size = 0;
             if (mic->read(mic->self, pcm, block_bytes, &size) != XIAOTAI_OK || size != block_bytes) {
                 ++read_errors;
@@ -1102,7 +1167,8 @@ static unsigned one_round(unsigned round, const live_ai_input_t *in)
                                                             : 0.0);
         (void)xiaotai_media_bridge_close(&ai->up);
         (void)xiaotai_media_bridge_close(&ai->down);
-        printf("live %s %u speaker: amplifier 0x%x, volume %u%%\n", kind_name(ai->kind), round, (unsigned)amp, SPEAKER_VOLUME);
+        printf("live %s %u speaker: amplifier 0x%x, volume %u%%\n", kind_name(ai->kind), round, (unsigned)amp,
+               live_volume_now());
         printf("live %s %u audio: listen 0x%x, %u s, up %u frames (busy %u, failed %u, rms %u, read errors %u, "
                "overruns %u), down %u frames (refused %u, rms %u), played %u blocks, silent %u, write errors %u, "
                "fifo overflow %u\n",
@@ -1126,6 +1192,7 @@ static unsigned one_round(unsigned round, const live_ai_input_t *in)
     if (video.started == XIAOTAI_OK) esp_app_board()->video_stop();
     else if (ai->video) printf("live %s %u video: camera or encoder 0x%x\n", kind_name(ai->kind), round,
                                (unsigned)video.started);
+    largest[3] = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
 
     /* 5. The end. */
     xiaotai_err_t ended = XIAOTAI_OK, released = XIAOTAI_OK, stopped = XIAOTAI_OK;
@@ -1149,6 +1216,10 @@ static unsigned one_round(unsigned round, const live_ai_input_t *in)
     xiaotai_rtc_tirtc_stats_t st;
     xiaotai_rtc_tirtc_stats(&st);
     xiaotai_delay_ms(500);
+    largest[4] = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    printf("live %s %u internal largest block: start %u, camera+encoder %u, tirtc up %u, video off %u, end %u\n",
+           kind_name(ai->kind), round, (unsigned)largest[0], (unsigned)largest[1], (unsigned)largest[2],
+           (unsigned)largest[3], (unsigned)largest[4]);
     const long all_delta = (long)heap_caps_get_free_size(MALLOC_CAP_8BIT) - (long)all_before;
     const long internal_delta = (long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) - (long)internal_before;
     printf("live %s %u end: closing 0x%x, disconnect 0x%x, closed %d, stop 0x%x, stopped %d; tirtc audio sent %"
@@ -1163,9 +1234,15 @@ static unsigned one_round(unsigned round, const live_ai_input_t *in)
         if (ai->subtitles_shown == 0) ++failures;
     } else if (ai->kind == LIVE_KIND_ROOM) {
         if (!accepted || (ai->ptt_used && !ai->frames_up)) ++failures;
-    } else if (ai->kind == LIVE_KIND_CALL_OUT && !connected && atomic_load(&s_stop)) {
-        /* Cancelled before an answer: the cancel itself is what counts. */
-        if (ended != XIAOTAI_OK) ++failures;
+    } else if ((ai->kind == LIVE_KIND_CALL_OUT && !connected && atomic_load(&s_stop)) ||
+               (ai->kind == LIVE_KIND_VIEW && !connected)) {
+        /* Cancelled before an answer, or a view nobody opened: the clean
+         * close is what counts. */
+        if (!started || ended != XIAOTAI_OK) ++failures;
+    } else if (ai->kind == LIVE_KIND_VIEW) {
+        /* A viewer may stay silent: only what goes up counts. */
+        if (!accepted || !ai->frames_up) ++failures;
+        if (ai->video && accepted && !ai->video_frames) ++failures;
     } else {
         if (!accepted || !ai->frames_up || !ai->frames_down) ++failures;
         if (ai->video && accepted && !ai->video_frames) ++failures;
@@ -1185,6 +1262,7 @@ static void worker(void *arg)
         atomic_store(&s_stop, false);
         atomic_store(&s_submit, false);
         atomic_store(&s_state, LIVE_AI_CONNECTING);
+        atomic_store(&s_no_memory, false);
         atomic_store(&s_kind, s_next_kind);
         const unsigned round = atomic_fetch_add(&s_rounds, 1U) + 1U;
         s_ai->fifo = s_fifo;
@@ -1230,7 +1308,7 @@ static bool running_now(void) { return atomic_load(&s_state) != LIVE_AI_IDLE || 
 /* Queues one session of kind for the worker. */
 static xiaotai_err_t begin(live_kind_t kind, const char *room, const char *peer)
 {
-    if (kind != LIVE_KIND_CALL_OUT && !running_now()) s_next_video = false;
+    if (kind != LIVE_KIND_CALL_OUT && kind != LIVE_KIND_VIEW && !running_now()) s_next_video = false;
     if (atomic_load(&s_state) == LIVE_AI_OFF) return XIAOTAI_ERR_NOT_SUPPORTED;
     if (running_now()) return XIAOTAI_ERR_BUSY;
     s_next_kind = kind;
@@ -1341,6 +1419,7 @@ void live_call_signal(const char *type, const char *room, const char *caller)
 void live_session_info(live_session_info_t *out)
 {
     *out = (live_session_info_t){.kind = (live_kind_t)atomic_load(&s_kind), .state = live_ai_state(NULL, NULL)};
+    out->no_memory = out->state == LIVE_AI_IDLE && atomic_load(&s_no_memory);
     if (out->state == LIVE_AI_IDLE || out->state == LIVE_AI_OFF) return;
     snprintf(out->peer, sizeof out->peer, "%s", s_next_peer);
     out->video = s_next_video;
@@ -1384,6 +1463,33 @@ void live_call_status(live_call_status_t *out)
     memcpy(out->room_code, s_ring.room_code, sizeof out->room_code);
     memcpy(out->room_password, s_ring.room_password, sizeof out->room_password);
     xiaotai_mutex_unlock(&s_ring.lock);
+}
+
+void live_volume_set(unsigned percent, bool muted)
+{
+    atomic_store(&s_volume, percent > 100U ? 100U : percent);
+    atomic_store(&s_muted, muted);
+    atomic_store(&s_volume_dirty, true);
+}
+
+void live_volume_get(unsigned *percent, bool *muted)
+{
+    *percent = atomic_load(&s_volume);
+    *muted = atomic_load(&s_muted);
+}
+
+xiaotai_err_t live_view_request(bool open)
+{
+    if (atomic_load(&s_state) == LIVE_AI_OFF) return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (!open) {
+        if (!running_now() || atomic_load(&s_kind) != LIVE_KIND_VIEW) return XIAOTAI_ERR_INVALID_STATE;
+        atomic_store(&s_stop, true);
+        return XIAOTAI_OK;
+    }
+    if (running_now()) return XIAOTAI_ERR_BUSY;
+    const xiaotai_esp_app_board_t *board = esp_app_board();
+    s_next_video = board && board->video_start;
+    return begin(LIVE_KIND_VIEW, NULL, NULL);
 }
 
 #else
@@ -1435,5 +1541,23 @@ void live_call_signal(const char *type, const char *room, const char *caller)
 }
 
 void live_call_status(live_call_status_t *out) { *out = (live_call_status_t){0}; }
+
+void live_volume_set(unsigned percent, bool muted)
+{
+    (void)percent;
+    (void)muted;
+}
+
+void live_volume_get(unsigned *percent, bool *muted)
+{
+    *percent = 0;
+    *muted = false;
+}
+
+xiaotai_err_t live_view_request(bool open)
+{
+    (void)open;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
 
 #endif

@@ -37,7 +37,7 @@ extern "C" {
 #define XIAOTAI_UI_LABEL_MAX 24U  /* of a button or a tab */
 #define XIAOTAI_UI_LINES 6U
 #define XIAOTAI_UI_BUTTONS 4U
-#define XIAOTAI_UI_TABS 3U
+#define XIAOTAI_UI_TABS 4U /* at most; the bar splits among those up to the first unlabelled */
 
 /* Actions a touch can mean; the glue's own actions are its button codes. */
 enum {

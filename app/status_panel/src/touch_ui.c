@@ -200,9 +200,17 @@ static unsigned buttons(const xiaotai_ui_t *ui, const xiaotai_ui_view_t *view, x
     return n;
 }
 
-static xiaotai_ui_rect_t tab_rect(const xiaotai_ui_t *ui, unsigned i)
+/* The tabs shown: those up to the first without a label (at least one). */
+static unsigned tab_count(const xiaotai_ui_view_t *v)
 {
-    const unsigned w = ui->tabbar.width / XIAOTAI_UI_TABS;
+    unsigned n = 0;
+    while (n < XIAOTAI_UI_TABS && v->tabs[n][0]) ++n;
+    return n ? n : 1U;
+}
+
+static xiaotai_ui_rect_t tab_rect(const xiaotai_ui_t *ui, const xiaotai_ui_view_t *v, unsigned i)
+{
+    const unsigned w = ui->tabbar.width / tab_count(v);
     return (xiaotai_ui_rect_t){(uint16_t)(ui->tabbar.x + i * w + 1U), ui->tabbar.y, (uint16_t)(w - 2U),
                                ui->tabbar.height};
 }
@@ -247,8 +255,8 @@ static void paint_row(const xiaotai_ui_t *ui, const xiaotai_ui_view_t *v, uint16
                     b->disabled ? ink(XIAOTAI_UI_INK_QUIET) : WHITE, count);
         }
     } else if (inside(&ui->tabbar, 0, y)) {
-        for (unsigned i = 0; i < XIAOTAI_UI_TABS; ++i) {
-            const xiaotai_ui_rect_t r = tab_rect(ui, i);
+        for (unsigned i = 0, n = tab_count(v); i < n; ++i) {
+            const xiaotai_ui_rect_t r = tab_rect(ui, v, i);
             box_row(ui, row, &r, y, i == v->tab ? TAB_SELECTED : TAB, v->tabs[i], WHITE, count);
         }
     }
@@ -344,8 +352,8 @@ uint16_t xiaotai_ui_hit(const xiaotai_ui_t *ui, uint16_t x, uint16_t y)
         if (inside(&no, x, y)) return XIAOTAI_UI_OVERLAY_NO;
         return XIAOTAI_UI_NONE;
     }
-    for (unsigned i = 0; i < XIAOTAI_UI_TABS; ++i) {
-        const xiaotai_ui_rect_t r = tab_rect(ui, i);
+    for (unsigned i = 0, n = tab_count(v); i < n; ++i) {
+        const xiaotai_ui_rect_t r = tab_rect(ui, v, i);
         if (inside(&r, x, y)) return (uint16_t)(XIAOTAI_UI_TAB0 + i);
     }
     xiaotai_ui_rect_t rects[XIAOTAI_UI_BUTTONS];

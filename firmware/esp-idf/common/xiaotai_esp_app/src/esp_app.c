@@ -759,6 +759,9 @@ static void console_line(void *ctx, const char *text, size_t length)
  *   AT+TOUCH x,y     a touch at (x, y), through the screen's own path
  *   AT+UI            the touch UI's characters: from Chinese glyphs, as '?'
  *   AT+UI SHOT y,n   n (up to 64) screen rows from y as shown, '#' light '.' dark
+ *   AT+VIEW [OPEN|CLOSE]  the live view: OPEN waits for a viewer to dial this
+ *                    device (the camera's H.264 and the voice go up once one
+ *                    does), CLOSE ends it; one session at a time
  *   AT+SETUP [WIFI|BIND|GRANT|OFF]  a drill of a blank board's setup pages:
  *                    WIFI the Wi-Fi page with the access point this board's
  *                    portal would open; BIND the binding page with a code
@@ -993,6 +996,22 @@ static bool control(const char *line)
         if (err == XIAOTAI_ERR_INVALID_ARG) printf("ERROR: INVALID_ARG ARGUMENTS\n");
         else if (err != XIAOTAI_OK) printf("ERROR: %s\n", err_name(err));
         else printf("OK\n");
+        return true;
+    }
+    /* AT+VIEW [OPEN|CLOSE]: the live view. */
+    if (same_word(word, "AT+VIEW")) {
+        xiaotai_err_t err = XIAOTAI_OK;
+        if (same_word(arg, "OPEN")) err = live_view_request(true);
+        else if (same_word(arg, "CLOSE")) err = live_view_request(false);
+        else if (arg[0]) err = XIAOTAI_ERR_INVALID_ARG;
+        live_session_info_t now;
+        live_session_info(&now);
+        const bool view = now.kind == LIVE_KIND_VIEW && now.state != LIVE_AI_IDLE && now.state != LIVE_AI_OFF;
+        printf("+VIEW: state=%s video=%d seconds=%" PRIu32 "\n",
+               !view ? "closed" : now.state == LIVE_AI_TALKING ? "viewing" : "waiting", view && now.video ? 1 : 0,
+               view ? now.talking_s : 0U);
+        if (err == XIAOTAI_ERR_INVALID_ARG) printf("ERROR: INVALID_ARG ARGUMENTS\n");
+        else printf(err == XIAOTAI_OK ? "OK\n" : "ERROR: %s\n", err_name(err));
         return true;
     }
     /* AT+SETUP [WIFI|BIND|GRANT|OFF]: the setup pages as a drill. */

@@ -40,6 +40,8 @@ typedef enum {
     LIVE_KIND_CALL_IN,       /* answering a device that calls */
     LIVE_KIND_CALL_OUT,      /* calling a device */
     LIVE_KIND_CALL_REJECT,   /* declining a ringing call (no connection) */
+    LIVE_KIND_VIEW,          /* being viewed: a viewer dials this device; the camera's H.264 (stream 11)
+                                and the voice (stream 10) go up */
 } live_kind_t;
 
 typedef enum { LIVE_ROOM_START = 0, LIVE_ROOM_TALK, LIVE_ROOM_LISTEN, LIVE_ROOM_LEAVE } live_room_op_t;
@@ -69,10 +71,11 @@ typedef struct {
     live_ai_state_t state;
     char peer[65];                                   /* a call's peer device */
     bool video, ptt;
+    bool no_memory;                                  /* last failed start, while idle */
     uint32_t talking_s;                              /* since the session was accepted */
 } live_session_info_t;
 
-/* [any] What runs now (state IDLE / OFF: nothing; the rest is then empty). */
+/* [any] What runs now, or the last start's memory warning while idle. */
 void live_session_info(live_session_info_t *out);
 /* [any] Declines the ringing call at once, even while another session runs
  * (its own request buffer). XIAOTAI_ERR_INVALID_STATE when nothing rings. */
@@ -91,3 +94,12 @@ xiaotai_err_t live_call_request(live_call_op_t op, const char *peer);
 void live_call_signal(const char *type, const char *room, const char *caller);
 /* [any] */
 void live_call_status(live_call_status_t *out);
+/* [any] Opens the live view (this device waits for a viewer to dial it, the
+ * board's camera ready when it has one) or closes it. One session at a time:
+ * XIAOTAI_ERR_BUSY while another runs; XIAOTAI_ERR_INVALID_STATE closing a
+ * view that is not open. */
+xiaotai_err_t live_view_request(bool open);
+/* [any] The speaker's level (percent) and mute for every session; a running
+ * session applies a change on its own task. Kept in RAM only. */
+void live_volume_set(unsigned percent, bool muted);
+void live_volume_get(unsigned *percent, bool *muted);
