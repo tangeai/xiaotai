@@ -756,7 +756,8 @@ static void console_line(void *ctx, const char *text, size_t length)
  *   AT+KEY           a press of the main key, through the key's own path
  *   AT+TOUCH x,y     a touch at (x, y), through the screen's own path
  *   AT+ROOM [START|TALK|LISTEN|LEAVE]          the talk room (one session at a time)
- *   AT+CALL [DIAL <device>|ANSWER|REJECT|HANGUP] device calls; DIAL only to a
+ *   AT+CALL [DIAL|VIDEO <device>|ANSWER|REJECT|HANGUP] device calls (VIDEO
+ *                    sends the board's camera too); DIAL and VIDEO only to a
  *                    device of the contact book, never a WeChat user */
 #define ROUTER_LINE_MAX 63U
 
@@ -811,9 +812,11 @@ static bool control(const char *line)
             else if (same_word(arg, "LEAVE")) err = live_room_request(LIVE_ROOM_LEAVE);
             else if (arg[0]) err = XIAOTAI_ERR_INVALID_ARG;
         } else {
-            if (same_word(arg, "DIAL")) {
+            if (same_word(arg, "DIAL") || same_word(arg, "VIDEO")) {
                 /* Devices of the contact book only: never a WeChat user. */
-                err = live_contact_is_device(extra) ? live_call_request(LIVE_CALL_DIAL, extra) : XIAOTAI_ERR_NOT_ALLOWED;
+                err = live_contact_is_device(extra)
+                          ? live_call_request(same_word(arg, "VIDEO") ? LIVE_CALL_VIDEO : LIVE_CALL_DIAL, extra)
+                          : XIAOTAI_ERR_NOT_ALLOWED;
             } else if (same_word(arg, "ANSWER")) err = live_call_request(LIVE_CALL_ANSWER, NULL);
             else if (same_word(arg, "REJECT")) err = live_call_request(LIVE_CALL_REJECT, NULL);
             else if (same_word(arg, "HANGUP")) err = live_call_request(LIVE_CALL_HANGUP, NULL);
@@ -825,9 +828,11 @@ static bool control(const char *line)
         live_call_status(&call);
         static const char *const KINDS[] = {"ai", "room", "call-in", "call-out", "call-reject"};
         const live_kind_t kind = live_session_kind();
-        printf("+%s: state=%s kind=%s rounds=%u last_failures=%u ringing=%d rings=%u cancels=%u\n",
+        printf("+%s: state=%s kind=%s rounds=%u last_failures=%u ringing=%d rings=%u cancels=%u%s%s%s%s\n",
                room ? "ROOM" : "CALL", ai_state_name(state), (unsigned)kind < 5U ? KINDS[kind] : "?", rounds, last,
-               call.ringing ? 1 : 0, call.rings, call.cancels);
+               call.ringing ? 1 : 0, call.rings, call.cancels, room && call.room_code[0] ? " code=" : "",
+               room ? call.room_code : "", room && call.room_password[0] ? " password=" : "",
+               room ? call.room_password : "");
         if (err == XIAOTAI_ERR_INVALID_ARG) printf("ERROR: INVALID_ARG ARGUMENTS\n");
         else if (err == XIAOTAI_ERR_NOT_ALLOWED) printf("ERROR: NOT_ALLOWED NOT_A_DEVICE_CONTACT\n");
         else if (err != XIAOTAI_OK) printf("ERROR: %s\n", err_name(err));
@@ -928,6 +933,8 @@ static void field_console(const char *revision)
 }
 
 bool xiaotai_esp_app_needs(uint32_t need) { return product_needs(need); }
+
+const xiaotai_esp_app_board_t *esp_app_board(void) { return s_board; }
 
 unsigned xiaotai_esp_app_part_check(const char *name, uint32_t need, unsigned (*check)(void))
 {
