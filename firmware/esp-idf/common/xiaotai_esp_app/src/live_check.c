@@ -53,6 +53,7 @@
 #define LIVE_ONLINE_MS 65000U
 #define LIVE_HEARTBEAT_MS 15000U
 #define REJOIN_TIMEOUT_MS 30000U
+#define OFFLINE_HOLD_MS 2000U
 #define POLL_MS 100U
 #define API_BODY_BYTES 16384U
 #define CONTACTS_CAPACITY 64U
@@ -181,6 +182,9 @@ static unsigned break_and_rejoin(xiaotai_presence_t *presence)
     const int held_ms = left == XIAOTAI_OK ? wait_net(false, REJOIN_TIMEOUT_MS) : -1;
     printf("live break: mqtt stop 0x%x, offline in %d ms; net disconnect 0x%x, held in %d ms\n", (unsigned)quiet,
            offline_ms, (unsigned)left, held_ms);
+    /* HELD confirms the local request, not that the access point has seen
+     * the old station leave. Exercise a real outage, not a same-tick retry. */
+    if (held_ms >= 0) xiaotai_delay_ms(OFFLINE_HOLD_MS);
     const int64_t rejoining = xiaotai_time_us();
     const xiaotai_err_t retried = xiaotai_net_retry();
     const int up_ms = retried == XIAOTAI_OK ? wait_net(true, REJOIN_TIMEOUT_MS) : -1;
@@ -189,9 +193,9 @@ static unsigned break_and_rejoin(xiaotai_presence_t *presence)
     const xiaotai_err_t beat = online_ms >= 0 ? xiaotai_presence_heartbeat(presence) : XIAOTAI_ERR_INVALID_STATE;
     xiaotai_delay_ms(1000);
     xiaotai_presence_stats(presence, &after);
-    printf("live rejoin: mqtt start 0x%x; net retry 0x%x, up in %d ms, presence online again in %u ms after the retry (%u ms after "
+    printf("live rejoin: mqtt start 0x%x; net retry 0x%x, up in %d ms, presence wait %d ms, elapsed %u ms after the retry (%u ms after "
            "the break), heartbeat 0x%x, online %" PRIu32 " -> %" PRIu32 ", offline %" PRIu32 " -> %" PRIu32 "\n",
-           (unsigned)restarted, (unsigned)retried, up_ms, (unsigned)ms_since(rejoining), (unsigned)ms_since(began), (unsigned)beat,
+           (unsigned)restarted, (unsigned)retried, up_ms, online_ms, (unsigned)ms_since(rejoining), (unsigned)ms_since(began), (unsigned)beat,
            before.online, after.online, before.offline, after.offline);
     unsigned failures = 0;
     if (quiet != XIAOTAI_OK || left != XIAOTAI_OK || held_ms < 0 || offline_ms < 0) ++failures;
