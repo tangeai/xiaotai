@@ -54,7 +54,7 @@ static unsigned camera_stop(const xiaotai_camera_t *camera)
 }
 
 /* The next frame within CAMERA_WAIT_MS (borrow never waits). */
-static xiaotai_err_t camera_next(const xiaotai_camera_t *camera, xiaotai_camera_frame_t *frame)
+static xiaotai_err_t wait_frame(const xiaotai_camera_t *camera, xiaotai_camera_frame_t *frame)
 {
     const int64_t began = xiaotai_time_us();
     xiaotai_err_t err;
@@ -62,6 +62,19 @@ static xiaotai_err_t camera_next(const xiaotai_camera_t *camera, xiaotai_camera_
            xiaotai_time_us() - began < (int64_t)CAMERA_WAIT_MS * 1000)
         xiaotai_delay_ms(10);
     return err;
+}
+
+static xiaotai_err_t camera_next(const xiaotai_camera_t *camera, xiaotai_camera_frame_t *frame, bool first)
+{
+    xiaotai_err_t err = wait_frame(camera, frame);
+    /* The sensor can identify successfully after a reopen but never produce
+     * a frame. Retry only the initial timeout, with no frame outstanding. */
+    if (!first || err != XIAOTAI_ERR_NOT_FOUND) return err;
+    printf("camera: first frame timed out; restarting once\n");
+    if (camera_stop(camera)) return XIAOTAI_FAIL;
+    xiaotai_delay_ms(100);
+    if (!camera_start(camera)) return XIAOTAI_FAIL;
+    return wait_frame(camera, frame);
 }
 
 /* CAMERA_FRAMES frames with their byte statistics (a live picture gives
@@ -82,7 +95,7 @@ static unsigned camera_check(void)
     if (err != XIAOTAI_OK) printf("jpeg open 0x%x\n", (unsigned)err);
     while (jpeg && frames < CAMERA_FRAMES) {
         xiaotai_camera_frame_t frame;
-        err = camera_next(camera, &frame);
+        err = camera_next(camera, &frame, frames == 0);
         if (err != XIAOTAI_OK) {
             printf("camera borrow 0x%x\n", (unsigned)err);
             ++failures;
@@ -202,7 +215,9 @@ static unsigned video_check(void)
     }
     while (jpeg && sent + refused < VIDEO_FRAMES) {
         xiaotai_camera_frame_t frame;
-        if (camera_next(camera, &frame) != XIAOTAI_OK) {
+        const xiaotai_err_t capture = camera_next(camera, &frame, !sent && !refused);
+        if (capture != XIAOTAI_OK) {
+            printf("video check: camera borrow 0x%x\n", (unsigned)capture);
             ++failures;
             break;
         }

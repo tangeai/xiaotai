@@ -772,6 +772,13 @@ static xiaotai_err_t close_session(live_ai_t *ai, unsigned round, const live_ai_
     switch (ai->kind) {
     case LIVE_KIND_AI: {
         if (!connected) return XIAOTAI_OK;
+        /* The agent can finish the conversation itself. Don't send another
+         * end request on a link the peer has already released. */
+        if (ai->remote_end || (ai->ended && ai->end_reason == XIAOTAI_RTC_END_REMOTE)) {
+            printf("live ai %u: peer ended session (command %d, reason %d)\n", round,
+                   ai->remote_end, (int)ai->end_reason);
+            return XIAOTAI_OK;
+        }
         static const char END[] = XIAOTAI_AI_WIRE_END_SESSION;
         return b->ops->command(b->self, ai->conn, XIAOTAI_AI_WIRE_COMMAND, (const uint8_t *)END, sizeof END - 1U,
                                &detail);

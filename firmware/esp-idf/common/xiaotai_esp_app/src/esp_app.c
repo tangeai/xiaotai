@@ -98,13 +98,14 @@ static unsigned tirtc_check(void)
 
 /* The network engine's storage on this device. Earlier firmware keeps its
  * network in "wifi_cfg" (record layout); the engine only reads it from there
- * (import_space) and writes what it keeps of its own (the history of networks
- * that worked, a provisioning request) to a namespace of its own, so the
- * earlier firmware's entries stay byte for byte. No public name server is
- * filled in. */
+ * (import_space). A build without provisioning must not copy the imported
+ * network into a new history entry on a successful join. */
 static const xiaotai_net_config_t NET_CONFIG = {
     .space = "xiaotai_net",
     .import_space = "wifi_cfg",
+#if !CONFIG_XIAOTAI_NET_PROVISION_PORTAL && !CONFIG_XIAOTAI_NET_PROVISION_SERIAL
+    .skip_history_update = true,
+#endif
     .dns_fallback = XIAOTAI_NET_DNS_FALLBACK_NEVER,
 };
 
