@@ -58,6 +58,7 @@
 #include "xiaotai/esp_app.h"
 #include "media_check.h"
 #include "signaling_check.h"
+#include "live_check.h"
 #include "status_screen.h"
 #include "xiaotai_product_config.h"
 
@@ -519,7 +520,9 @@ static unsigned fingerprint_check(const xiaotai_net_status_t *status, char used[
 
 /* The network engine (net/) started the board's Wi-Fi and joined on its own
  * after the framework started: waits for its address, runs the board's net_up
- * hook, checks the fingerprint and the HTTP path, then leaves the network.
+ * hook, checks the fingerprint and the HTTP path, goes online with the
+ * service when the device stores its own environment (live_check.c), then
+ * leaves the network.
  * Nothing is called beyond the link. Returns the number of failed steps. */
 static unsigned network_check(int64_t started_us)
 {
@@ -539,6 +542,10 @@ static unsigned network_check(int64_t started_us)
     failures += fingerprint_check(&status, fingerprint);
     failures += http_check(fingerprint[0] ? fingerprint : NULL);
     memory_mark("http check");
+    const unsigned live_failures = live_check(fingerprint[0] ? fingerprint : NULL);
+    printf("live check: %u failures\n", live_failures);
+    failures += live_failures;
+    memory_mark("live check");
     const int64_t leaving = xiaotai_time_us();
     const xiaotai_err_t err = xiaotai_net_disconnect();
     const int left_ms = err == XIAOTAI_OK ? wait_status(&status, left, NET_LEAVE_WAIT_MS, leaving) : -1;
