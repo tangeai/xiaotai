@@ -482,6 +482,107 @@ static void inbound_accepted(void)
     (void)xiaotai_rtc_tirtc(NULL); /* back to refusing for later users */
 }
 
+/* The live view, as the resident device runs it (being viewed): a viewer
+ * opens the connection to this device; the device subscribes the viewer's
+ * voice on 10, sends the camera's H.264 on 11 and its voice on 10, answers
+ * the viewer's key-frame request, and on the viewer's end command and close
+ * releases the link and stops. */
+static struct {
+    xiaotai_rtc_conn_t conn;
+    unsigned keys, commands, ended, closed;
+    uint8_t key_stream;
+} s_view;
+static void view_inbound(void *ctx, xiaotai_rtc_conn_t conn)
+{
+    (void)ctx;
+    s_view.conn = conn;
+}
+static void view_key(void *ctx, xiaotai_rtc_conn_t conn, uint8_t stream)
+{
+    (void)ctx;
+    if (conn == s_view.conn) {
+        ++s_view.keys;
+        s_view.key_stream = stream;
+    }
+}
+static void view_command(void *ctx, xiaotai_rtc_conn_t conn, uint32_t word, const uint8_t *data, size_t size)
+{
+    (void)ctx;
+    (void)data;
+    (void)size;
+    if (conn == s_view.conn && word == 0x2001U) ++s_view.commands; /* the end command of calls and views */
+}
+static void view_ended(void *ctx, xiaotai_rtc_conn_t conn, xiaotai_rtc_end_t reason, int detail)
+{
+    (void)ctx;
+    (void)reason;
+    (void)detail;
+    if (conn == s_view.conn) ++s_view.ended;
+}
+static void view_closed(void *ctx, xiaotai_rtc_conn_t conn)
+{
+    (void)ctx;
+    if (conn == s_view.conn) ++s_view.closed;
+}
+
+static void live_view(void)
+{
+    fake_tirtc_reset();
+    memset(&s_view, 0, sizeof s_view);
+    const xiaotai_rtc_tirtc_config_t config = {.accept_inbound = true};
+    const xiaotai_rtc_backend_t b = xiaotai_rtc_tirtc(&config);
+    int detail = 0;
+    const xiaotai_rtc_upcalls_t up = {.on_inbound = view_inbound, .on_key_request = view_key,
+                                      .on_command = view_command, .on_ended = view_ended, .on_closed = view_closed};
+    CHECK(b.ops->start(b.self, &options, &up, &detail) == XIAOTAI_OK);
+    fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STARTED, NULL, 0);
+    (void)xiaotai_rtc_tirtc_poll();
+    /* Nobody sends anything before a viewer is in. */
+    CHECK(fake_tirtc.sends == 0);
+    fake_tirtc.cbs->on_conn_accepted(CONN(0x51));
+    CHECK(xiaotai_rtc_tirtc_poll() == 1 && s_view.conn == 0x51 && fake_tirtc.disconnects == 0);
+    CHECK(b.ops->subscribe_audio(b.self, s_view.conn, 10, true, &detail) == XIAOTAI_OK &&
+          fake_tirtc.subscribe_stream == 10 && fake_tirtc.subscribe_on == 1);
+    xiaotai_rtc_tirtc_stats_t st0, st1;
+    xiaotai_rtc_tirtc_stats(&st0);
+    /* Up: a key frame first, then a delta; the voice beside it. */
+    uint8_t nal[96];
+    memset(nal, 0x41, sizeof nal);
+    xiaotai_rtc_frame_t video = {.media = XIAOTAI_RTC_MEDIA_VIDEO, .stream = 11, .key = true, .timestamp_ms = 0,
+                                 .codec = XIAOTAI_RTC_VIDEO_H264};
+    CHECK(b.ops->send(b.self, s_view.conn, &video, nal, sizeof nal, &detail) == XIAOTAI_OK);
+    CHECK(fake_tirtc.sent.media == TIRTC_VIDEO_H264 && fake_tirtc.sent.stream_id == 11 &&
+          TIRTC_IS_KEY_FRAME(fake_tirtc.sent.flags));
+    video.key = false;
+    video.timestamp_ms = 66;
+    CHECK(b.ops->send(b.self, s_view.conn, &video, nal, 32, &detail) == XIAOTAI_OK &&
+          !TIRTC_IS_KEY_FRAME(fake_tirtc.sent.flags));
+    uint8_t pcma[160];
+    memset(pcma, 0xd5, sizeof pcma);
+    const xiaotai_rtc_frame_t voice = {.media = XIAOTAI_RTC_MEDIA_AUDIO, .stream = 10, .timestamp_ms = 20};
+    CHECK(b.ops->send(b.self, s_view.conn, &voice, pcma, sizeof pcma, &detail) == XIAOTAI_OK);
+    CHECK(fake_tirtc.sent.media == TIRTC_AUDIO_ALAW && fake_tirtc.sent.stream_id == 10);
+    xiaotai_rtc_tirtc_stats(&st1);
+    CHECK(st1.video_sent == st0.video_sent + 2U && st1.audio_sent == st0.audio_sent + 1U);
+    /* The viewer lost the picture: its request comes up for stream 11. */
+    fake_tirtc.cbs->on_request_key_frame(CONN(0x51), 11);
+    CHECK(xiaotai_rtc_tirtc_poll() == 1 && s_view.keys == 1 && s_view.key_stream == 11);
+    /* The viewer leaves: its end command, then its close. */
+    static const uint8_t END[] = "{}";
+    fake_tirtc.cbs->on_command(CONN(0x51), 0x2001U, END, 2);
+    CHECK(xiaotai_rtc_tirtc_poll() == 1 && s_view.commands == 1);
+    fake_tirtc.cbs->on_conn_error(CONN(0x51), TIRTC_E_CONN_REMOTECLOSE);
+    CHECK(xiaotai_rtc_tirtc_poll() == 1 && s_view.ended == 1);
+    CHECK(b.ops->disconnect(b.self, s_view.conn, &detail) == XIAOTAI_OK && fake_tirtc.disconnects == 1);
+    fake_tirtc.cbs->on_disconnected(CONN(0x51));
+    CHECK(xiaotai_rtc_tirtc_poll() == 1 && s_view.closed == 1);
+    CHECK(b.ops->stop(b.self, &detail) == XIAOTAI_OK);
+    fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STOPPED, NULL, 0);
+    (void)xiaotai_rtc_tirtc_poll();
+    b.ops->uninit(b.self);
+    (void)xiaotai_rtc_tirtc(NULL);
+}
+
 int main(void)
 {
     error_codes();
@@ -492,6 +593,7 @@ int main(void)
     jitter_policy_and_probe();
     services();
     inbound_accepted();
+    live_view();
 #ifdef FAKE_TIRTC_NO_JITTER
     printf("net_rtc_tirtc (package without the jitter-buffer call): all checks passed\n");
 #else

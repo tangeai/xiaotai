@@ -5,6 +5,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "esp_heap_caps.h"
+
 #include "xiaotai/desk_status.h"
 #include "xiaotai/hal.h"
 #include "xiaotai/net.h"
@@ -14,6 +16,7 @@
 #include "xiaotai/touch_ui.h"
 #include "live_ai.h"
 #include "live_check.h"
+#include "xiaotai_product_config.h"
 
 #define TOUCH_EVERY 3U /* polls: the touch is read every 30 ms */
 
@@ -166,7 +169,8 @@ static void redraw(void)
 /* ---- the touch UI (xiaotai/touch_ui.h) of a resident device ---- */
 
 enum { ACT_START = XIAOTAI_UI_USER, ACT_DONE, ACT_STOP, ACT_CALL0, ACT_CALL1, ACT_CALL2, ACT_MORE, ACT_VIDEO,
-       ACT_HANGUP, ACT_ROOM, ACT_TALK, ACT_LEAVE, ACT_SETUP_END };
+       ACT_HANGUP, ACT_ROOM, ACT_TALK, ACT_LEAVE, ACT_SETUP_END, ACT_VOL_DOWN, ACT_VOL_UP, ACT_MUTE, ACT_VIEW };
+#define VOLUME_STEP 10U
 #define CONTACTS_SHOWN 3U
 
 static bool video_mode;
@@ -334,6 +338,7 @@ static void build_view(xiaotai_ui_view_t *v)
     snprintf(v->tabs[0], sizeof v->tabs[0], "AI 对话");
     snprintf(v->tabs[1], sizeof v->tabs[1], "联系人");
     snprintf(v->tabs[2], sizeof v->tabs[2], "对讲");
+    snprintf(v->tabs[3], sizeof v->tabs[3], "设置");
     v->tab = s.page;
     xiaotai_desk_status_t status;
     xiaotai_desk_status_get(&status);
@@ -392,6 +397,31 @@ static void build_view(xiaotai_ui_view_t *v)
             line(v, 5, XIAOTAI_UI_INK_QUIET, "这里只列设备，不列微信联系人");
             button(v, 3, "更多/模式", ACT_MORE, false, false);
         }
+    } else if (s.page == 3) {
+        /* Settings: the speaker, the live view, what the device is. */
+        unsigned volume = 0;
+        bool muted = false;
+        live_volume_get(&volume, &muted);
+        snprintf(text, sizeof text, "音量 %u%%%s", volume, muted ? "（已静音）" : "");
+        line(v, 0, muted ? XIAOTAI_UI_INK_QUIET : XIAOTAI_UI_INK_PLAIN, text);
+        const bool viewing = busy && now.kind == LIVE_KIND_VIEW;
+        if (!viewing) snprintf(text, sizeof text, "实时查看：未开放");
+        else if (now.state == LIVE_AI_TALKING)
+            snprintf(text, sizeof text, "实时查看：正在被查看 %u:%02u", (unsigned)(now.talking_s / 60U),
+                     (unsigned)(now.talking_s % 60U));
+        else snprintf(text, sizeof text, "实时查看：已开放，等待查看");
+        line(v, 1, viewing ? XIAOTAI_UI_INK_GOOD : XIAOTAI_UI_INK_QUIET, text);
+        snprintf(text, sizeof text, "版本 %s", XIAOTAI_FIRMWARE_VERSION);
+        line(v, 2, XIAOTAI_UI_INK_PLAIN, text);
+        snprintf(text, sizeof text, "内存 内部 %u KB  外部 %u MB",
+                 (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024U),
+                 (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / (1024U * 1024U)));
+        line(v, 3, XIAOTAI_UI_INK_PLAIN, text);
+        line(v, 4, live.online ? XIAOTAI_UI_INK_GOOD : XIAOTAI_UI_INK_BAD, live.online ? "网络 在线" : "网络 离线");
+        button(v, 0, "音量-", ACT_VOL_DOWN, false, muted || volume == 0U);
+        button(v, 1, "音量+", ACT_VOL_UP, false, muted || volume >= 100U);
+        button(v, 2, muted ? "取消静音" : "静音", ACT_MUTE, muted, false);
+        button(v, 3, viewing ? "关闭查看" : "开放查看", ACT_VIEW, viewing, busy && !viewing);
     } else {
         const bool in_room = busy && now.kind == LIVE_KIND_ROOM;
         if (in_room) {
@@ -452,6 +482,24 @@ static xiaotai_err_t act(uint16_t action)
     case ACT_HANGUP:
     case ACT_LEAVE: return live_ai_request(LIVE_AI_STOP);
     case ACT_ROOM: return live_room_request(LIVE_ROOM_START);
+    case ACT_VOL_DOWN:
+    case ACT_VOL_UP:
+    case ACT_MUTE: {
+        unsigned volume = 0;
+        bool muted = false;
+        live_volume_get(&volume, &muted);
+        if (action == ACT_MUTE) muted = !muted;
+        else if (action == ACT_VOL_UP) volume = volume + VOLUME_STEP > 100U ? 100U : volume + VOLUME_STEP;
+        else volume = volume > VOLUME_STEP ? volume - VOLUME_STEP : 0U;
+        live_volume_set(volume, muted);
+        return XIAOTAI_OK;
+    }
+    case ACT_VIEW: {
+        live_session_info_t now;
+        live_session_info(&now);
+        const bool viewing = now.state != LIVE_AI_IDLE && now.state != LIVE_AI_OFF && now.kind == LIVE_KIND_VIEW;
+        return live_view_request(!viewing);
+    }
     case ACT_TALK: {
         live_session_info_t now;
         live_session_info(&now);
