@@ -107,8 +107,11 @@ jobs:
           git diff --exit-code
 
       # The app-only flash planner on Windows, where the boards are flashed
-      # from: the board's own partition table must hold the write.
-      - name: Check the app-only flash planner
+      # from: the board's own partition table must hold the write; and the
+      # ESP-Mosaico System Update package (app.irisfw) built on it.
+      - name: Check the app-only flash planner and the irisfw package
         env:
           PYTHONUTF8: "1"
-        run: python tools/tests/test_app_only_flash.py
+        run: |
+          python tools/tests/test_app_only_flash.py
+          python tools/tests/test_irisfw_package.py
