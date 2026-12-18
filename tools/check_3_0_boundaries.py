@@ -9,7 +9,7 @@
   CORE-C   core/ 只收原生 C
   RTC      net/rtc/ 里的二进制库必须有官网来源说明和 SHA-256 清单
   BOARD    board.json 只写硬件事实
-  PRODUCT  product.json 只写产品选择，引用的板存在且级别不越级
+  PRODUCT  product.json 只写产品选择，产品标识和各字段均不得绑定板卡、芯片或厂商
   SKILL    skills/*/SKILL.md 结构齐全，并在 Skill 清单里登记负责层、输入、输出
   DOCS     公开的 3.0 文档里没有本机路径、内部链接和内部待办用语
 
@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from firmware.product_registry import load_interaction_registry, validate_product  # noqa: E402
+from firmware.product_registry import CHIP_VALUE_RE, load_interaction_registry, validate_product  # noqa: E402
 
 LAYERS = {
     "app": "L1",
@@ -80,7 +80,8 @@ TIRTC_DIR = "net/rtc/tirtc/"
 LVGL_RE = re.compile(r"^(lvgl\.h|lvgl/|lv_)")
 
 BOARD_PRODUCT_KEYS = {
-    "applications", "home", "features", "interaction", "arbitration", "plugins",
+    "applications", "home", "features", "required_features", "optional_features",
+    "interaction", "arbitration", "plugins",
     "product", "products", "product_name", "marketing_name", "slogan",
     "greeting", "welcome_text", "wake_word",
 }
@@ -389,12 +390,26 @@ def load_board_manifests(root: Path, found: list[Finding]) -> dict[str, dict]:
 
 def check_products(root: Path, boards: dict[str, dict], found: list[Finding]) -> None:
     registry = load_interaction_registry(root)
-    for path in sorted((root / "products").rglob("product.json")):
-        data = load_json(root, path, "PRODUCT", "L1", found)
-        if data is None:
+    names = {value.lower() for board in boards.values() for field in ("id", "vendor", "model", "target")
+             if isinstance(value := board.get(field), str) and value}
+    hardware = re.compile(r"(?<![a-z0-9])(?:" + "|".join(map(re.escape, sorted(names))) + r")(?![a-z0-9])",
+                          re.IGNORECASE) if names else None
+    for path in sorted((root / "products").rglob("*.json")):
+        name = rel(root, path)
+        if path.name != "product.json" or path.parent.parent != root / "products":
+            found.append(Finding("PRODUCT", "L1", name, 0, "产品清单必须位于 products/<id>/product.json"))
             continue
-        for message in validate_product(data, path.parent.name, boards, registry):
-            found.append(Finding("PRODUCT", "L1", rel(root, path), 0, message))
+        prior = len(found)
+        data = load_json(root, path, "PRODUCT", "L1", found)
+        if len(found) != prior:
+            continue
+        if CHIP_VALUE_RE.search(path.parent.name):
+            found.append(Finding("PRODUCT", "L1", name, 0, "P2 产品目录不能含硬件名"))
+        for trail, key, value in walk_keys(data):
+            if hardware and any(isinstance(text, str) and hardware.search(text) for text in (key, value)):
+                found.append(Finding("PRODUCT", "L1", name, 0, f"P2 {trail} 含已登记的板卡、厂商或芯片名"))
+        for message in validate_product(data, path.parent.name, registry):
+            found.append(Finding("PRODUCT", "L1", name, 0, message))
 
 
 def frontmatter(text: str) -> dict[str, str]:

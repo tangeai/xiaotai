@@ -47,13 +47,11 @@ BOARD = {
 }
 
 PRODUCT = {
-    "schema_version": 1,
-    "id": "doorbell-demo-board",
-    "board": "demo-board",
-    "tier": "T2",
+    "schema_version": 2,
+    "id": "doorbell",
     "applications": ["doorbell"],
     "home": "doorbell",
-    "features": ["call"],
+    "required_features": ["call"], "optional_features": [],
     "interaction": {"profile": "touch-full", "layout": "compact"},
 }
 
@@ -90,7 +88,7 @@ def make_tree(root: Path) -> None:
     write(root, "boards/demo/board/board.json", json.dumps(BOARD))
     write(root, "product/interaction/profiles.json", json.dumps(PROFILES))
     write(root, boundaries.HEADER_TABLE, json.dumps({"headers": HEADER_TABLE}))
-    write(root, "products/doorbell-demo-board/product.json", json.dumps(PRODUCT))
+    write(root, "products/doorbell/product.json", json.dumps(PRODUCT))
     write(root, "core/call.c", '#include "net/include/xt_net.h"\n#include "hal/include/xt_audio.h"\n#include <string.h>\n')
     write(root, "app/view.c", '#include "core/include/xt_core.h"\n#include "lvgl.h"\n')
     write(root, "port/esp-idf/task.c", '#include "freertos/FreeRTOS.h"\n')
@@ -230,11 +228,13 @@ class ViolationTest(unittest.TestCase):
 
     def write_product(self, **changes):
         data = dict(PRODUCT, **changes)
-        write(self.root, "products/doorbell-demo-board/product.json", json.dumps(data))
+        write(self.root, "products/doorbell/product.json", json.dumps(data))
 
     def test_board_rejects_product_field(self):
-        self.write_board(applications=["doorbell"])
-        self.assertRejected("BOARD", "L4", "boards/demo/board/board.json")
+        for field in ("applications", "required_features", "optional_features"):
+            with self.subTest(field=field):
+                self.write_board(**{field: ["doorbell"]})
+                self.assertRejected("BOARD", "L4", "boards/demo/board/board.json")
 
     def test_board_rejects_feature_toggle(self):
         self.write_board(enable_wechat=True)
@@ -247,22 +247,32 @@ class ViolationTest(unittest.TestCase):
 
     def test_product_rejects_pin(self):
         self.write_product(speaker={"pa_pin": 46})
-        out = self.assertRejected("PRODUCT", "L1", "products/doorbell-demo-board/product.json")
+        out = self.assertRejected("PRODUCT", "L1", "products/doorbell/product.json")
         self.assertIn("speaker.pa_pin", out)
 
     def test_product_rejects_chip_name(self):
-        self.write_product(features=["call", "esp32s3-camera"])
-        self.assertRejected("PRODUCT", "L1", "products/doorbell-demo-board/product.json")
+        self.write_product(optional_features=["call", "esp32s3-camera"])
+        self.assertRejected("PRODUCT", "L1", "products/doorbell/product.json")
 
-    def test_product_rejects_missing_board(self):
+    def test_product_rejects_board(self):
         self.write_product(board="no-such-board")
-        out = self.assertRejected("PRODUCT", "L1", "products/doorbell-demo-board/product.json")
-        self.assertIn("不存在", out)
+        out = self.assertRejected("PRODUCT", "L1", "products/doorbell/product.json")
+        self.assertIn("P2 board", out)
 
-    def test_product_rejects_tier_above_board(self):
+    def test_product_rejects_registered_board_in_values(self):
+        self.write_product(applications=["doorbell", "demo-board"])
+        self.assertRejected("PRODUCT", "L1", "products/doorbell/product.json")
+
+    def test_product_rejects_hardware_in_matching_id_and_directory(self):
+        for name in ("doorbell-esp32s3", "demo-board", "waveshare-bell"):
+            path = f"products/{name}/product.json"
+            write(self.root, path, json.dumps(dict(PRODUCT, id=name)))
+            self.assertRejected("PRODUCT", "L1", path)
+
+    def test_product_rejects_tier(self):
         self.write_product(tier="T3")
-        out = self.assertRejected("PRODUCT", "L1", "products/doorbell-demo-board/product.json")
-        self.assertIn("高于板子", out)
+        out = self.assertRejected("PRODUCT", "L1", "products/doorbell/product.json")
+        self.assertIn("P2 tier", out)
 
     def test_skill_without_output_section(self):
         write(self.root, "skills/layer-l2-core/SKILL.md", SKILL_TEXT.replace("## 输出\n", ""))

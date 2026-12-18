@@ -1,6 +1,6 @@
 # 立创·实战派 ESP32-S3（320×240 彩屏）· 3.0 板卡清单
 
-3.0 的 schema 2 板卡清单：只写硬件事实。产品选择（应用、交互、布局）在 [`products/szpi-s3-basic`](../../../products/szpi-s3-basic/product.json)。工程目录：[`firmware/esp-idf/esp32s3/szpi-s3-xiaotai`](../../../firmware/esp-idf/esp32s3/szpi-s3-xiaotai/README.md)。同一块板的 2.x 清单 [`boards/lckfb/esp32s3`](../esp32s3/README.md) 和 2.x 工程不动，两套各编各的。
+3.0 的 schema 2 板卡清单：只写硬件事实。共享产品清单（应用、交互偏好、可选功能）在 [`products/companion`](../../../products/companion/product.json)。工程目录：[`firmware/esp-idf/esp32s3/szpi-s3-xiaotai`](../../../firmware/esp-idf/esp32s3/szpi-s3-xiaotai/README.md)。同一块板的 2.x 清单 [`boards/lckfb/esp32s3`](../esp32s3/README.md) 和 2.x 工程不动，两套各编各的。
 
 | 项 | 内容 |
 |---|---|

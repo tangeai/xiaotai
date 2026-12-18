@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Linux（POSIX）原生最小样例：一条命令在 Linux 或 WSL 上编译并自检。
 
-先用 tools/generate_3_0_config.py 从样例的虚拟板和产品清单（firmware/linux/xiaotai-linux-sample/manifest/）
+先用 tools/generate_3_0_config.py 从样例的虚拟板和共享产品清单（products/companion/product.json）
 生成配置头，再用系统的 C 编译器（cc，或 --cc / CC 指定）把 port/host（POSIX 线程、内存存储）+ port/common
 + common/framework、common/json、net/rtc（会话核心与回环后端）、core/media、core/call、core/ai_chat、
 core/protocol、core/contacts、core/desk、core/bridge、app/desk_console 和样例编成一个程序，按与 Windows 样例同一份脚本核对输出
@@ -32,7 +32,6 @@ ROOT = Path(__file__).resolve().parents[1]
 SAMPLE = ROOT / "firmware" / "linux" / "xiaotai-linux-sample"
 MANIFEST = SAMPLE / "manifest"
 BOARD_ID = "linux-virtual-v3"
-PRODUCT_ID = "linux-desk-basic"
 PORT = ROOT / "port"
 # 与 Windows 样例相同的层；端口只用 port/host，不要 port/win32 的兼容头。
 LAYERS = (sample.FRAMEWORK, sample.JSON, sample.RTC, sample.MEDIA, sample.CALL, sample.AI_CHAT, sample.INTERCOM, sample.PROTOCOL,
@@ -66,13 +65,17 @@ def build(compiler: str, exe: Path) -> str | None:
 def generate() -> tuple[str | None, str]:
     """从清单生成配置头；返回（问题，开机时应打印的清单行）。"""
     try:
-        manifest.run(ROOT, MANIFEST / BOARD_ID / "board.json", MANIFEST / PRODUCT_ID / "product.json",
+        board = MANIFEST / BOARD_ID / "board.json"
+        product = ROOT / manifest.COMPANION
+        manifest.run(ROOT, board, product,
                      SAMPLE / "generated", check=False)
     except manifest.ConfigError as exc:
         return f"清单不合格：{exc}", ""
     header = (SAMPLE / "generated" / manifest.HEADER_NAME).read_text(encoding="utf-8")
     mask = int(re.search(r"XIAOTAI_PRODUCT_NEEDS_MASK\s+0x([0-9A-F]+)u", header).group(1), 16)
-    return None, f"manifest: product {PRODUCT_ID} on board {BOARD_ID}, tier T1, needs 0x{mask:08X}"
+    facts = manifest.read_json(board)
+    return None, (f"manifest: product {product.parent.name} on board {facts['id']}, "
+                  f"tier {facts['tier']}, needs 0x{mask:08X}")
 
 
 def main(argv: list[str]) -> int:

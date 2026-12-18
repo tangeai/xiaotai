@@ -1,6 +1,6 @@
 # 微雪 ESP32-P4 3.5 寸屏 · 3.0 基础版工程
 
-板：[`boards/waveshare/p4-rev3-v3`](../../../../boards/waveshare/p4-rev3-v3/README.md) · 产品：[`products/waveshare-p4-basic`](../../../../products/waveshare-p4-basic/product.json)
+板：[`boards/waveshare/p4-rev3-v3`](../../../../boards/waveshare/p4-rev3-v3/README.md) · 产品：[`products/companion`](../../../../products/companion/product.json)
 
 3.0 各层作为 ESP-IDF 组件接入（[`../../xiaotai_components.cmake`](../../xiaotai_components.cmake) 按 `xiaotai_*` 名登记；这个工程编哪些组件、板包目录在哪，读 `generated/xiaotai_3_0.cmake`，由 `tools/generate_3_0_config.py` 从板清单和产品清单生成，不手写。登记的有 `port/`、`common/framework`、`common/eventlog`、`common/at`、`hal/`、`hal/drivers`、`hal/drivers/hosted`、`hal/drivers/camera`、`net`、`net/discovery`、`net/signaling`、`net/rtc`、`core/identity`、`core/call`、`core/desk`、`app/desk_console`、`app/status_panel`），板包是 `boards/waveshare/p4-rev3-v3`。和 Windows 样例、ESP32-S31 工程用同一份 L1～L5 源码；开机流程、各项检查、状态屏和 AT 现场控制台是 ESP-IDF 各板共用的 L6 应用 [`../../common/xiaotai_esp_app`](../../common/xiaotai_esp_app/README.md)（`xiaotai_esp_app`），本工程的 `main/main.c` 只留板级钩子：摄像头与 H.264 检查、联网后读协处理器身份、通话视频与按需强制关键帧。开机依次做下面几件事，全部打到 UART0（板上 USB 转串口，115200）：
 

@@ -1,6 +1,6 @@
 # Xmini-C3 V3（128×64 单色屏）· 3.0 板卡清单
 
-3.0 的 schema 2 板卡清单：只写硬件事实。产品选择（应用、交互、布局）在 [`products/xmini-c3-basic`](../../../products/xmini-c3-basic/product.json)。工程目录：[`firmware/esp-idf/esp32c3/xmini-c3-xiaotai`](../../../firmware/esp-idf/esp32c3/xmini-c3-xiaotai/README.md)。这是 3.0 第一块 T1 板。
+3.0 的 schema 2 板卡清单：只写硬件事实。共享产品清单（应用、交互偏好、可选功能）在 [`products/companion`](../../../products/companion/product.json)。工程目录：[`firmware/esp-idf/esp32c3/xmini-c3-xiaotai`](../../../firmware/esp-idf/esp32c3/xmini-c3-xiaotai/README.md)。这是 3.0 第一块 T1 板。
 
 | 项 | 内容 |
 |---|---|

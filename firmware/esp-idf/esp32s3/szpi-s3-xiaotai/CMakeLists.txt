@@ -1,5 +1,5 @@
 # LCKFB ESP32-S3 board, 3.0 basic build (board boards/lckfb/szpi-esp32s3-v3,
-# product products/szpi-s3-basic), ESP-IDF 6.1. The 3.0 layers join as ESP-IDF
+# product products/companion), ESP-IDF 6.1. The 3.0 layers join as ESP-IDF
 # components through ../../xiaotai_components.cmake; the board package is
 # boards/lckfb/szpi-esp32s3-v3. The 2.x project of the same board
 # (../lckfb-esp32s3-xiaotai) is a separate build and stays as it is.

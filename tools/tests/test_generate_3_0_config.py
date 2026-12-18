@@ -1,5 +1,5 @@
 """tools/generate_3_0_config.py：仓库里登记的目标生成结果与提交一致，生成结果不随系统变；
-能力不够、越级、T1 带 Lua、板不对、清单坏、手改生成文件这些反例都被拦下。"""
+必需能力不足和硬件字段必须拒绝，可选功能、插件与交互按能力裁剪。"""
 
 import contextlib
 import copy
@@ -17,7 +17,7 @@ import generate_3_0_config as gen  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 P4_BOARD = REPO / "boards/waveshare/p4-rev3-v3/board.json"
-P4_PRODUCT = REPO / "products/waveshare-p4-basic/product.json"
+P4_PRODUCT = REPO / "products/companion/product.json"
 
 HOST_BOARD = {
     "schema_version": 2, "id": "test-host-v3", "vendor": "Test", "model": "Host desk",
@@ -33,8 +33,8 @@ HOST_BOARD = {
     "variants": [{"name": "default", "default": True}],
 }
 HOST_PRODUCT = {
-    "schema_version": 1, "id": "test-desk", "board": "test-host-v3", "tier": "T1",
-    "applications": ["companion"], "home": "companion", "features": ["ai_talk"],
+    "schema_version": 2, "id": "test-desk",
+    "applications": ["companion"], "home": "companion", "required_features": ["ai_talk"], "optional_features": [],
     "interaction": {"profile": "touch-full", "layout": "compact", "voice_control": True},
     "arbitration": {"policy": "phone", "ring_timeout_s": 20}, "plugins": [],
 }
@@ -51,6 +51,14 @@ class RepositoryTargets(unittest.TestCase):
         code, out = quiet_main(["--all", "--check"])
         self.assertEqual(code, 0, out)
         self.assertIn(f"PASS：{len(gen.TARGETS)}/{len(gen.TARGETS)}", out)
+
+    def test_all_targets_resolve_one_product(self):
+        self.assertEqual({p for _, p, _ in gen.TARGETS}, {"products/companion/product.json"})
+        for b, p, _ in gen.TARGETS:
+            board, effective = gen.validate(REPO, REPO / b, REPO / p)
+            self.assertEqual(effective["tier"], board["tier"])
+            self.assertEqual("video_call" in effective["features"],
+                             any(c.startswith("camera-") for c in board["capabilities"]))
 
     def test_p4_needs_and_components(self):
         files = gen.render(REPO, P4_BOARD, P4_PRODUCT)
@@ -72,7 +80,7 @@ class RepositoryTargets(unittest.TestCase):
     def test_s31_title_and_non_ascii_model(self):
         """S31 的型号带中文：头文件里写成 UTF-8 八进制转义，仍是纯 ASCII；短板名取厂商加芯片。"""
         files = gen.render(REPO, REPO / "boards/espressif/esp-mosaico-v3/board.json",
-                           REPO / "products/mosaico-s31-basic/product.json")
+                           REPO / "products/companion/product.json")
         header = files[gen.HEADER_NAME].decode("ascii")
         self.assertIn('"\\344\\271\\220\\351\\221\\253 ESP-Mosaico"', header)
         self.assertIn('#define XIAOTAI_BOARD_TITLE            "Espressif S31"', header)
@@ -200,20 +208,19 @@ class Negatives(unittest.TestCase):
             self.assertIn("revision", self.rejected(self.changed(HOST_BOARD, revision=bad)), bad)
 
     def test_capability_mismatch_is_blocked(self):
-        message = self.rejected(product=self.changed(HOST_PRODUCT, features=["ai_talk", "live_view"]))
+        message = self.rejected(product=self.changed(HOST_PRODUCT, required_features=["ai_talk", "live_view"]))
         self.assertIn("P4 功能 live_view 需要板子具备：camera", message)
 
-    def test_tier_above_board_is_blocked(self):
-        message = self.rejected(product=self.changed(HOST_PRODUCT, tier="T2"))
-        self.assertIn("P3", message)
+    def test_product_cannot_pin_hardware(self):
+        for fields in ({"board": "other-board"}, {"tier": "T2"}):
+            message = self.rejected(product=self.changed(HOST_PRODUCT, **fields))
+            self.assertIn("P2", message)
 
-    def test_t1_with_lua_is_blocked(self):
-        message = self.rejected(product=self.changed(HOST_PRODUCT, plugins=["lua"]))
-        self.assertIn("P6 插件 lua", message)
-
-    def test_product_for_another_board_is_blocked(self):
-        message = self.rejected(product=self.changed(HOST_PRODUCT, board="other-board"))
-        self.assertIn("P1 引用的板 other-board 不存在", message)
+    def test_t1_filters_lua_and_video(self):
+        self.write(HOST_BOARD, self.changed(HOST_PRODUCT, plugins=["lua"], optional_features=["video_call"]))
+        _, effective = gen.validate(self.root, self.board, self.product)
+        self.assertEqual(effective["plugins"], [])
+        self.assertEqual(effective["features"], ["ai_talk"])
 
     def test_capability_without_peripheral_is_blocked(self):
         board = copy.deepcopy(HOST_BOARD)
@@ -227,7 +234,7 @@ class Negatives(unittest.TestCase):
         board = self.changed(HOST_BOARD, capabilities=["buttons", "display", "touch"])
         for name in ("microphone", "speaker"):
             del board["peripherals"][name]
-        product = self.changed(HOST_PRODUCT, features=[])
+        product = self.changed(HOST_PRODUCT, required_features=[])
         self.assertIn("P5 启用 voice_control 需要板子具备 audio", self.rejected(board=board, product=product))
 
     def test_bad_json_is_blocked(self):
@@ -267,7 +274,7 @@ class Negatives(unittest.TestCase):
 
 RTOS_BOARD = dict(copy.deepcopy(HOST_BOARD), id="test-rtos-v3", vendor="Acme", model="Acme dev board",
                   platform="rtos", target="acme-m33", capabilities=["audio", "buttons", "display", "touch", "wifi"])
-RTOS_PRODUCT = dict(copy.deepcopy(HOST_PRODUCT), id="test-rtos-desk", board="test-rtos-v3")
+RTOS_PRODUCT = dict(copy.deepcopy(HOST_PRODUCT), id="test-rtos-desk")
 
 
 class Platforms(unittest.TestCase):

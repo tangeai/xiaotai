@@ -33,12 +33,11 @@ python3 tools/firmware/app_only_flash.py <构建目录> --project firmware/esp-i
 
 ## 交互降级
 
-产品 [`xmini-c3-basic`](../../../products/xmini-c3-basic/product.json) 按 T1 出包，交互配置档 `display-key`（按键导航 + 语音，屏上只放状态和字幕），布局 `compact`，开语音控制。清单检查在这块板上会拦下：
+共享产品 [`companion`](../../../products/companion/product.json) 按这块板的 T1 级别装配。交互自动降为 `display-key`（按键导航和语音），布局为 `compact`。生成器按以下规则裁剪：
 
-- 布局 `large`：单色小屏（`text-oled`）只走精简显示（P5）；
-- 交互配置档 `touch-full`：板子没有触摸（P4）；
-- 任何插件（`lua` 等）：T1 产品不带插件（P6）；
-- `video_call`、`live_view`：板子没有摄像头（P4）。
+- 单色小屏不采用大屏布局；无触摸就退到按键（P5）。
+- T1 不带插件（P6）。
+- 没有摄像头时，视频能力作为可选项会被省略；若产品声明为必需则拒绝生成（P4）。
 
 ## 音视频参数
 
@@ -58,7 +57,7 @@ ESP-IDF 6.1（RISC-V 工具链 esp-15.2.0_20251204）。依赖组件由 `main/id
 
 ## 开发
 
-产品选择在 [`products/xmini-c3-basic/product.json`](../../../products/xmini-c3-basic/product.json)；工程在 [`firmware/esp-idf/esp32c3/xmini-c3-xiaotai/`](../../../firmware/esp-idf/esp32c3/xmini-c3-xiaotai/README.md)，`main/` 只调用 ESP-IDF 各板共用的 L6 应用，不带板级钩子。
+产品选择在 [`products/companion/product.json`](../../../products/companion/product.json)；工程在 [`firmware/esp-idf/esp32c3/xmini-c3-xiaotai/`](../../../firmware/esp-idf/esp32c3/xmini-c3-xiaotai/README.md)，`main/` 只调用 ESP-IDF 各板共用的 L6 应用，不带板级钩子。
 
 ## 编译
 

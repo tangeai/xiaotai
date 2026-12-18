@@ -60,7 +60,7 @@ ES8311 编解码器，16 kHz。采集双声道：第一路麦克风，第二路�
 
 ## 开发
 
-产品选择在 [`products/mosaico-s31-basic/product.json`](../../../products/mosaico-s31-basic/product.json)；工程在 `firmware/esp-idf/esp32s31/mosaico-s31-xiaotai/`，现在是骨架（分区表与板级配置已定）。
+产品选择在 [`products/companion/product.json`](../../../products/companion/product.json)；工程在 `firmware/esp-idf/esp32s31/mosaico-s31-xiaotai/`，现在是骨架（分区表与板级配置已定）。
 
 ## 编译
 
