@@ -18,6 +18,8 @@ CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=131072
 # Wi-Fi is the chip's own radio, driven by the network engine (net/); its
 # buffers and lwIP may live in PSRAM.
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+# Leave room for the hangup request while both RTC and MQTT are still up.
+CONFIG_LWIP_MAX_SOCKETS=16
 # Network engine (net/): the basic build has no provisioning. Neither the
 # setup access point with its page nor the serial path is built, so leaving the
 # network never opens a setup method (the same as the P4 and S31 builds).

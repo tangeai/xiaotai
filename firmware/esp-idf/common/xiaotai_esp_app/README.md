@@ -12,6 +12,12 @@ ESP-IDF 板卡工程（`firmware/esp-idf/<芯片>/<板>`）共用的一份 `app_
 6. 联网检查：等地址，跑板子的 `net_up` 钩子（如 P4 读协处理器身份），指纹、五次只读 GET 发现地址（地址由钩子表的 `discovery_url` 给，留空跳过）、业务 API 回环自检，然后断开；
 6.5. 联机检查（`live_check.c`，检查后设备**常驻在线**：MQTT 保持连接、每 30 秒心跳，网络检查不再断网；断网演练先停 MQTT 再断 Wi-Fi，不留传输错误）：只有设备自己存了环境地址（早先固件 `ep-set` 写在 `service_env/ep_base`，只读）才跑，内置地址从不登录。对时、取该环境的服务列表、用已存身份签名登录拿 MQTT 令牌、MQTT 上线并每 15 秒心跳保持 60 秒以上、断网一次后客户端自己重连并再发一次心跳、只读拉一次联系人；不打印地址、身份和令牌；
 7. 信令检查（`signaling_check.c`），实时状态屏检查（`status_screen.c`；产品需求位里没有触摸时不要求轮询过触摸，T1 单色屏板即如此）；
-8. 留在控制台做只读的 AT 现场诊断。
+8. 留在控制台，提供只读诊断以及在线样机的本地会话操作。
+
+## 双机对讲
+
+两台已上线设备先调低音量。一台执行 `AT+ROOM START`，没有分配时创建房间；进入 talking 后在本机查 `AT+ROOM`。另一台用 `AT+ROOM JOIN <六位房间号>,<四位口令>`，不带尖括号。只使用刚创建的临时房间，不在工单或公开日志粘贴口令。JOIN 失败不会自动新建另一个房间。
+
+核对双方房间号相同。发言方用 `AT+ROOM TALK`，结束后 `AT+ROOM LISTEN`，再换另一方。双端分别用 `AT+ROOM LEAVE` 退出。`+ROOM-MEDIA` 的 up、down 是会话帧数，signal 是解码后含绝对值超过 32 的样本的下行帧数。混音器在无人发言时也持续发帧，不能仅根据 down 增长断定另一方的声音已送到。
 
 产品信息（板名、需求位、版本）读各工程 `generated/xiaotai_product_config.h`：本组件按工程编一次，头文件目录取自所在工程。组件由 `tools/generate_3_0_config.py` 按板清单选入（ESP-IDF、带屏、带网的板），在 [`../../xiaotai_components.cmake`](../../xiaotai_components.cmake) 登记为 `xiaotai_esp_app`。
