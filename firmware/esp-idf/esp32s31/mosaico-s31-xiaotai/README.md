@@ -2,7 +2,11 @@
 
 板：[`boards/espressif/esp-mosaico-v3`](../../../../boards/espressif/esp-mosaico-v3/README.md) · 产品：[`products/mosaico-s31-basic`](../../../../products/mosaico-s31-basic/product.json)
 
-3.0 各层作为 ESP-IDF 组件接入（[`../../xiaotai_components.cmake`](../../xiaotai_components.cmake) 按 `xiaotai_*` 名登记），板包是 `boards/espressif/esp-mosaico-v3`。组件列表、板包目录、产品需求位和板名由 `tools/generate_3_0_config.py` 从板清单和产品清单生成到 `generated/`，不手写；列表是这块板能用的组件，ESP-IDF 只编 `main` 用到的那几个；生成器（含 `--check`）还核对 `main` 要的组件都在这张表里。开机流程、各项检查、状态屏和 AT 现场控制台是 ESP-IDF 各板共用的 L6 应用 [`../../common/xiaotai_esp_app`](../../common/xiaotai_esp_app/README.md)（和 P4 工程同一份），本工程的 `main/` 只留板级钩子：最先跑的启动契约。开机做这几件事，全部打到串口：
+3.0 各层作为 ESP-IDF 组件接入（[`../../xiaotai_components.cmake`](../../xiaotai_components.cmake) 按 `xiaotai_*` 名登记），板包是 `boards/espressif/esp-mosaico-v3`。组件列表、板包目录、产品需求位和板名由 `tools/generate_3_0_config.py` 从板清单和产品清单生成到 `generated/`，不手写；列表是这块板能用的组件，ESP-IDF 只编 `main` 用到的那几个；生成器（含 `--check`）还核对 `main` 要的组件都在这张表里。开机流程、各项检查、状态屏和 AT 现场控制台是 ESP-IDF 各板共用的 L6 应用 [`../../common/xiaotai_esp_app`](../../common/xiaotai_esp_app/README.md)（和 P4 工程同一份），本工程的 `main/` 负责本板启动契约和 USB 控制台。
+
+应用入口通过 TinyUSB 在 USB OTG 口启动单路 CDC（PID `0x4001`），将应用日志和 AT 收发接到同一端口。上电早期日志不经过该应用控制台。下载工具先让 DTR 低、RTS 高，再拉低 RTS：此时 DTR 高进入 ROM 下载，DTR 低正常重启。普通终端同时打开或关闭两条线不会触发。进入 ROM 后端口会重新枚举。
+
+开机做这几件事：
 
 0. 启动契约（`main/boot_contract.c`，装在板子自带系统下面的应用都要做）：
    - **BBPLL 开机修复**：板子的系统若用 ESP-IDF 6.2 的引导程序，它会关掉 BBPLL、留给应用自己打开；ESP-IDF 6.1 的应用不会去开，80/160/240 MHz 时钟不起，第一个用它的外设（UART0 更新寄存器）就卡死。构造函数在 `app_main` 之前照 6.2 的 `clk_ll_bbpll_enable()` 把它打开；已经开着就什么都不变。只在 ESP32-S31 且 ESP-IDF 低于 6.2 时编入。
