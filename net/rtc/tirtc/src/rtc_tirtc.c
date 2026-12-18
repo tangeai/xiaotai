@@ -420,6 +420,10 @@ static void deliver(const event_t *e)
         if (up->on_key_request) up->on_key_request(up->ctx, e->conn, e->frame.stream);
         break;
     case EV_INBOUND: {
+        if (s.config.accept_inbound && up->on_inbound) {
+            up->on_inbound(up->ctx, e->conn);
+            break;
+        }
         uintptr_t *slot = refused(0);
         if (slot) *slot = e->conn; /* else its close reaches the core, which ignores an unknown one */
         ++s.inbound_refused;

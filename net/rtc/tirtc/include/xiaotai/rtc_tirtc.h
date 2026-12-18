@@ -56,6 +56,9 @@ typedef struct {
     void (*wake)(void *ctx); /* [TiRTC thread] something was queued */
     void *wake_ctx;
     bool require_jitter_buffer; /* refuse to start without the jitter-buffer call */
+    /* Connections a peer opens come up through on_inbound (when given);
+     * otherwise they are refused and released here. */
+    bool accept_inbound;
 } xiaotai_rtc_tirtc_config_t;
 
 typedef enum {

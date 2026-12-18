@@ -50,13 +50,16 @@ static void count(uint32_t *field, uint32_t add)
 xiaotai_err_t status_screen_key(void)
 {
     /* On a resident device the main key starts or ends the AI conversation. */
-    return live_resident() ? live_ai_request(LIVE_AI_TOGGLE) : XIAOTAI_ERR_NOT_SUPPORTED;
+    if (!live_resident()) return XIAOTAI_ERR_NOT_SUPPORTED;
+    live_call_status_t call;
+    live_call_status(&call);
+    return call.ringing ? live_call_request(LIVE_CALL_ANSWER, NULL) : live_ai_request(LIVE_AI_TOGGLE);
 }
 
 xiaotai_err_t status_screen_touch(uint16_t x, uint16_t y, bool *hit)
 {
     *hit = s.display && xiaotai_status_panel_button_hit(&s.panel, x, y);
-    return *hit ? live_ai_request(LIVE_AI_TOGGLE) : XIAOTAI_OK;
+    return *hit ? status_screen_key() : XIAOTAI_OK;
 }
 
 static void poll_inputs(unsigned tick)
@@ -136,7 +139,10 @@ static void screen_task(void *arg)
         poll_inputs(tick);
         /* The title's button follows the AI conversation of a resident device. */
         const live_ai_state_t ai = live_ai_state(NULL, NULL);
+        live_call_status_t call;
+        live_call_status(&call);
         xiaotai_status_panel_set_button(&s.panel, ai == LIVE_AI_OFF    ? ""
+                                                  : call.ringing       ? "ANSWER"
                                                   : ai == LIVE_AI_IDLE ? "AI TALK"
                                                                        : "HANG UP");
         redraw();

@@ -33,6 +33,8 @@
 #include "xiaotai/cloud.h"
 #include "xiaotai/contacts.h"
 #include "xiaotai/discovery.h"
+#include "xiaotai/framework.h"
+#include "xiaotai/json.h"
 #include "xiaotai/identity.h"
 #include "xiaotai/net.h"
 #include "xiaotai/port/clock.h"
@@ -80,6 +82,8 @@ static struct {
     live_work_t *work;
     xiaotai_api_t api;
     atomic_uint heartbeats, refused;
+    size_t contacts;                 /* entries of work->contacts */
+    atomic_uint frames, signals, wx_ignored;
 } s_live;
 
 static void keep_online(void *arg);
@@ -212,6 +216,7 @@ static unsigned contacts_read(live_work_t *w, const xiaotai_api_t *api, const ch
     xiaotai_api_result_t result = {0};
     const xiaotai_err_t err = xiaotai_cloud_contacts(&cloud, w->token, &book, w->tokens, CONTACT_TOKENS, &result);
     print_api("contacts (read only)", err, &result);
+    s_live.contacts = book.count;
     printf("live contacts: %u in the book (by source %u and %u), skipped %u, dropped %u\n", (unsigned)book.count,
            (unsigned)book.totals[0], (unsigned)book.totals[1], (unsigned)book.skipped, (unsigned)book.dropped);
     return err == XIAOTAI_OK ? 0U : 1U;
@@ -254,8 +259,10 @@ static unsigned go_online(live_work_t *w, const char *url, const char *fingerpri
     const char *device = w->identity.device_id;
     snprintf(w->client_id, sizeof w->client_id, "sn_%s", device);
     snprintf(w->status_topic, sizeof w->status_topic, "device/%s/up", w->client_id);
-    snprintf(w->signal_topic, sizeof w->signal_topic, "device/%s/cmd", w->client_id);
-    snprintf(w->frame_topic, sizeof w->frame_topic, "device/%s/notify", w->client_id);
+    /* Whole messages of the command topic reach the core as frames (the call
+     * signals among them); the notify topic is only classified. */
+    snprintf(w->frame_topic, sizeof w->frame_topic, "device/%s/cmd", w->client_id);
+    snprintf(w->signal_topic, sizeof w->signal_topic, "device/%s/notify", w->client_id);
     snprintf(w->reply_topic, sizeof w->reply_topic, "device/%s/ack", w->client_id);
     const xiaotai_presence_config_t config = {
         .uri = xiaotai_discovery_find(&w->document, "mqtt"), .client_id = w->client_id, .username = device,
@@ -282,6 +289,7 @@ static unsigned go_online(live_work_t *w, const char *url, const char *fingerpri
         s_live.api = api;
         const live_ai_input_t ai = {
             .api = &s_live.api, .ai_base = xiaotai_discovery_find(&w->document, "ai"),
+            .call_base = xiaotai_discovery_find(&w->document, "call"),
             .tirtc_endpoint = xiaotai_discovery_find(&w->document, "tirtc"), .bearer = w->token,
             .device_id = w->identity.device_id, .device_secret = w->identity.device_key,
             .client_id = w->identity.client_id,
@@ -379,3 +387,60 @@ void live_status(live_status_t *out)
     out->heartbeats = st.heartbeats;
     out->errors = st.errors;
 }
+
+bool live_contact_is_device(const char *id)
+{
+    if (!atomic_load(&s_live.resident) || !id || !id[0]) return false;
+    for (size_t i = 0; i < s_live.contacts; ++i) {
+        const xiaotai_contact_t *c = &s_live.work->contacts[i];
+        if (c->source == XIAOTAI_CONTACT_DEVICE && !strcmp(c->id, id)) return true;
+    }
+    return false;
+}
+
+/* [owner] A whole message of the command topic: the call signals go to the
+ * call service; anything of the WeChat channel is dropped here, unread. */
+static void on_frame(const xiaotai_event_t *event, void *ctx)
+{
+    (void)ctx;
+    atomic_fetch_add(&s_live.frames, 1U);
+    if (!event->data || !event->size) return;
+    xiaotai_json_token_t tokens[64];
+    xiaotai_json_doc_t doc;
+    size_t count = 0;
+    if (xiaotai_json_parse(event->data, event->size, tokens, 64, &count, &doc) != XIAOTAI_OK ||
+        doc.tokens[0].type != XIAOTAI_JSON_OBJECT)
+        return;
+    char type[32] = "", channel[16] = "", room[64] = "", caller[XIAOTAI_IDENTITY_DEVICE_ID_MAX + 1U] = "";
+    (void)xiaotai_json_string(&doc, xiaotai_json_get(&doc, 0, "type"), type, sizeof type, NULL);
+    (void)xiaotai_json_string(&doc, xiaotai_json_get(&doc, 0, "channel"), channel, sizeof channel, NULL);
+    const int payload = xiaotai_json_get(&doc, 0, "payload");
+    if (!channel[0] && payload >= 0)
+        (void)xiaotai_json_string(&doc, xiaotai_json_get(&doc, payload, "channel"), channel, sizeof channel, NULL);
+    if (!strcmp(channel, "wx") || strstr(type, "wx") || strstr(type, "voip") || strstr(type, "wechat")) {
+        atomic_fetch_add(&s_live.wx_ignored, 1U);
+        printf("live signal: a WeChat message, ignored\n");
+        return;
+    }
+    if (payload < 0) return;
+    (void)xiaotai_json_string(&doc, xiaotai_json_get(&doc, payload, "room_id"), room, sizeof room, NULL);
+    (void)xiaotai_json_string(&doc, xiaotai_json_get(&doc, payload, "caller_id"), caller, sizeof caller, NULL);
+    if (!room[0]) return;
+    atomic_fetch_add(&s_live.signals, 1U);
+    printf("live signal: %s (room of %u characters%s)\n", type, (unsigned)strlen(room),
+           caller[0] ? (live_contact_is_device(caller) ? ", a device contact calls" : ", a caller not in the book")
+                     : "");
+    live_call_signal(type, room, caller);
+}
+
+static xiaotai_err_t live_module_init(void)
+{
+    return xiaotai_event_subscribe(XIAOTAI_EVENT_PRESENCE_FRAME, on_frame, NULL);
+}
+
+const xiaotai_module_t *live_module(void)
+{
+    static const xiaotai_module_t module = {.name = "live", .init = live_module_init};
+    return &module;
+}
+
