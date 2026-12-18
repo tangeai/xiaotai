@@ -754,8 +754,11 @@ static void console_line(void *ctx, const char *text, size_t length)
  *   AT+AI STOP       ends it
  *   AT+AI SUBMIT     the user is done speaking: the agent answers now
  *   AT+KEY           a press of the main key, through the key's own path
- *   AT+TOUCH x,y     a touch at (x, y), through the screen's own path */
-#define ROUTER_LINE_MAX 48U
+ *   AT+TOUCH x,y     a touch at (x, y), through the screen's own path
+ *   AT+ROOM [START|TALK|LISTEN|LEAVE]          the talk room (one session at a time)
+ *   AT+CALL [DIAL <device>|ANSWER|REJECT|HANGUP] device calls; DIAL only to a
+ *                    device of the contact book, never a WeChat user */
+#define ROUTER_LINE_MAX 63U
 
 typedef struct {
     char line[ROUTER_LINE_MAX];
@@ -796,8 +799,41 @@ static const char *err_name(xiaotai_err_t err)
 /* True when line was a control command (and is answered). */
 static bool control(const char *line)
 {
-    char word[12] = {0}, arg[24] = {0};
-    if (sscanf(line, "%11s %23s", word, arg) < 1) return false;
+    char word[12] = {0}, arg[24] = {0}, extra[24] = {0};
+    if (sscanf(line, "%11s %23s %23s", word, arg, extra) < 1) return false;
+    if (same_word(word, "AT+ROOM") || same_word(word, "AT+CALL")) {
+        const bool room = same_word(word, "AT+ROOM");
+        xiaotai_err_t err = XIAOTAI_OK;
+        if (room) {
+            if (same_word(arg, "START")) err = live_room_request(LIVE_ROOM_START);
+            else if (same_word(arg, "TALK")) err = live_room_request(LIVE_ROOM_TALK);
+            else if (same_word(arg, "LISTEN")) err = live_room_request(LIVE_ROOM_LISTEN);
+            else if (same_word(arg, "LEAVE")) err = live_room_request(LIVE_ROOM_LEAVE);
+            else if (arg[0]) err = XIAOTAI_ERR_INVALID_ARG;
+        } else {
+            if (same_word(arg, "DIAL")) {
+                /* Devices of the contact book only: never a WeChat user. */
+                err = live_contact_is_device(extra) ? live_call_request(LIVE_CALL_DIAL, extra) : XIAOTAI_ERR_NOT_ALLOWED;
+            } else if (same_word(arg, "ANSWER")) err = live_call_request(LIVE_CALL_ANSWER, NULL);
+            else if (same_word(arg, "REJECT")) err = live_call_request(LIVE_CALL_REJECT, NULL);
+            else if (same_word(arg, "HANGUP")) err = live_call_request(LIVE_CALL_HANGUP, NULL);
+            else if (arg[0]) err = XIAOTAI_ERR_INVALID_ARG;
+        }
+        unsigned rounds = 0, last = 0;
+        const live_ai_state_t state = live_ai_state(&rounds, &last);
+        live_call_status_t call;
+        live_call_status(&call);
+        static const char *const KINDS[] = {"ai", "room", "call-in", "call-out", "call-reject"};
+        const live_kind_t kind = live_session_kind();
+        printf("+%s: state=%s kind=%s rounds=%u last_failures=%u ringing=%d rings=%u cancels=%u\n",
+               room ? "ROOM" : "CALL", ai_state_name(state), (unsigned)kind < 5U ? KINDS[kind] : "?", rounds, last,
+               call.ringing ? 1 : 0, call.rings, call.cancels);
+        if (err == XIAOTAI_ERR_INVALID_ARG) printf("ERROR: INVALID_ARG ARGUMENTS\n");
+        else if (err == XIAOTAI_ERR_NOT_ALLOWED) printf("ERROR: NOT_ALLOWED NOT_A_DEVICE_CONTACT\n");
+        else if (err != XIAOTAI_OK) printf("ERROR: %s\n", err_name(err));
+        else printf("OK\n");
+        return true;
+    }
     if (same_word(word, "AT+AI")) {
         xiaotai_err_t err = XIAOTAI_OK;
         if (same_word(arg, "START")) err = live_ai_request(LIVE_AI_START);
@@ -881,7 +917,7 @@ static void field_console(const char *revision)
     fflush(stdout);
     const xiaotai_err_t opened = configured == XIAOTAI_OK ? xiaotai_console_open(NULL) : configured;
     printf("field console 0x%x: AT | AT+HELP | AT+VERSION | AT+STATUS | AT+MEM | AT+HAL%s\n", (unsigned)opened,
-           live_resident() ? " | AT+AI [START|STOP|SUBMIT] | AT+KEY | AT+TOUCH <x>,<y>" : "");
+           live_resident() ? " | AT+AI [START|STOP|SUBMIT] | AT+ROOM | AT+CALL | AT+KEY | AT+TOUCH <x>,<y>" : "");
     if (opened != XIAOTAI_OK) return;
     char data[64];
     line_router_t router = {0};
@@ -946,8 +982,8 @@ void xiaotai_esp_app_run(const xiaotai_esp_app_board_t *board)
     const xiaotai_module_t *modules[] = {&IDENTITY_MODULE,         &NET_MODULE,
                                          xiaotai_call_module(),    xiaotai_ai_chat_module(), xiaotai_intercom_module(),
                                          xiaotai_desk_module(xiaotai_desk_console_say, NULL),
-                                         xiaotai_bridge_module()};
-    const xiaotai_framework_config_t config = {.modules = modules, .module_count = 7,
+                                         xiaotai_bridge_module(),  live_module()};
+    const xiaotai_framework_config_t config = {.modules = modules, .module_count = 8,
                                                .available_needs = xiaotai_hal_needs(),
                                                .reserve_owner_terminal = true};
     /* The signalling bridge in process: the device profile carries this

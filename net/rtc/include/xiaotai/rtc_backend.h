@@ -132,6 +132,11 @@ typedef struct {
     /* The peer sent word on the command channel. Only from a backend with
      * caps.services; NULL: commands are dropped. */
     void (*on_command)(void *ctx, xiaotai_rtc_conn_t conn, uint32_t word, const uint8_t *data, size_t size);
+    /* A peer opened a connection to this device (a callee answering a call
+     * this device placed). Only from a backend configured to accept them;
+     * the core owns conn like one from on_connected and releases it with
+     * disconnect(). */
+    void (*on_inbound)(void *ctx, xiaotai_rtc_conn_t conn);
 } xiaotai_rtc_upcalls_t;
 
 typedef struct {

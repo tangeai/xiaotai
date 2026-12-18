@@ -66,3 +66,6 @@ CONFIG_ESP_VIDEO_ENABLE_ISP_PIPELINE_CONTROLLER=y
 # network never opens a setup method.
 # CONFIG_XIAOTAI_NET_PROVISION_PORTAL is not set
 # CONFIG_XIAOTAI_NET_PROVISION_SERIAL is not set
+# A device call keeps several sockets for its P2P link while the HTTP client
+# still needs one for the hangup: 16, as the other boards of the 2.x line.
+CONFIG_LWIP_MAX_SOCKETS=16

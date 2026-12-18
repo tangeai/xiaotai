@@ -187,6 +187,15 @@ xiaotai_err_t xiaotai_api_profile(const xiaotai_api_t *api, const char *device_b
 xiaotai_err_t xiaotai_api_contacts(const xiaotai_api_t *api, const char *call_base, const char *bearer, size_t *size,
                                    xiaotai_api_result_t *result);
 
+/* [worker task, blocking] Any other request of the device's session: a GET
+ * (json NULL) or a POST of json (json_size bytes, a JSON object) to base +
+ * path under the session token. On XIAOTAI_OK (HTTP 200, business code 200)
+ * api->body holds the envelope and *size its length, for the caller to read
+ * (the call and room services: /v1/call/request, /v1/call/device/info,
+ * /v1/call/hangup, /v1/call/group/device/...). */
+xiaotai_err_t xiaotai_api_session(const xiaotai_api_t *api, const char *base, const char *path, const char *bearer,
+                                  const char *json, size_t json_size, size_t *size, xiaotai_api_result_t *result);
+
 /* An AI conversation's credentials (secret: wipe after use). */
 typedef struct {
     char peer[XIAOTAI_API_TOKEN_MAX];   /* the agent's service descriptor */

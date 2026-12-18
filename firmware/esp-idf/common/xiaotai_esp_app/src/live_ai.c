@@ -39,6 +39,7 @@
 #include "xiaotai/framework.h"
 #include "xiaotai/hal.h"
 #include "xiaotai/identity.h"
+#include "xiaotai/json.h"
 #include "xiaotai/media.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
@@ -60,6 +61,9 @@
 #define GAP_MS 500U   /* a shorter silence between played blocks is a gap in the speech */
 #define LATE_MS 100U  /* an arrival later than this after the previous one, within a stream */
 #define STREAM_MS 1000U /* a pause longer than this starts a new stream of speech */
+#define RING_TIMEOUT_MS 45000U  /* an outgoing call rings this long at most */
+#define ANSWER_WAIT_MS 10000U   /* the callee's answer command after its connection */
+#define JOIN_TIMEOUT_MS 10000U  /* the room's join_room reply */
 
 typedef struct {
     /* backend upcalls */
@@ -69,6 +73,15 @@ typedef struct {
     int connect_detail;
     bool connected_seen, ended, closed;
     xiaotai_rtc_end_t end_reason;
+    /* the kind of session and its own state */
+    live_kind_t kind;
+    bool answered;                 /* call: the callee's answer command (outgoing), or sent (incoming) */
+    bool joined;                   /* room: join_room answered with a session */
+    unsigned room_commands;
+    char room_id[64], peer[XIAOTAI_IDENTITY_DEVICE_ID_MAX + 1U], session_id[33];
+    int64_t assignment_version, heartbeat_s, kept_us;
+    bool ptt_used;
+    unsigned presence_sent, presence_failed;
     /* the conversation */
     char request_id[XIAOTAI_AI_WIRE_REQUEST_ID_MAX];
     xiaotai_ai_wire_kind_t handshake;
@@ -104,6 +117,18 @@ static atomic_int s_state;      /* live_ai_state_t */
 static atomic_uint s_rounds, s_round_failures;
 static xiaotai_signal_t s_request;
 static atomic_int s_pending;    /* 0 none, 1 start */
+static live_kind_t s_next_kind; /* what the pending request runs */
+static char s_next_room[64], s_next_peer[XIAOTAI_IDENTITY_DEVICE_ID_MAX + 1U];
+static atomic_bool s_ptt;       /* room: the microphone goes out */
+static atomic_bool s_ptt_sent;  /* ...as the agent was last told */
+static atomic_int s_kind;       /* the running session's kind */
+/* An incoming call waiting for an answer (from the MQTT signal). */
+static struct {
+    xiaotai_mutex_t lock;
+    bool ready, ringing;
+    char room[64], caller[XIAOTAI_IDENTITY_DEVICE_ID_MAX + 1U];
+    unsigned rings, cancels, wx_ignored;
+} s_ring;
 
 /* Echo cancellation of the uplink, over the round. */
 typedef struct {
@@ -144,6 +169,14 @@ static void up_ended(void *ctx, xiaotai_rtc_conn_t conn, xiaotai_rtc_end_t reaso
     live_ai_t *ai = ctx;
     ai->ended = true;
     ai->end_reason = reason;
+}
+
+static void up_inbound(void *ctx, xiaotai_rtc_conn_t conn)
+{
+    live_ai_t *ai = ctx;
+    if (ai->kind != LIVE_KIND_CALL_OUT || ai->connected_seen) return;
+    ai->connected_seen = true;
+    ai->conn = conn;
 }
 
 static void up_closed(void *ctx, xiaotai_rtc_conn_t conn)
@@ -249,10 +282,40 @@ static xiaotai_err_t chat(int op, const char *text)
     return s_job.result;
 }
 
+#define CALL_COMMAND_ANSWER 0x2000U
+#define CALL_COMMAND_END 0x2001U
+#define ROOM_COMMAND 0x2200U
+#define CALL_STREAM 10U
+#define ROOM_STREAM 1U
+
+static bool word_is(uint32_t word, uint32_t id) { return ((word >> 1) & 0x7fffU) == id || (word & 0xfffeU) == id; }
+
+static void room_command(live_ai_t *ai, const uint8_t *data, size_t size)
+{
+    ++ai->room_commands;
+    xiaotai_json_token_t tokens[96];
+    xiaotai_json_doc_t doc;
+    size_t count = 0;
+    if (xiaotai_json_parse((const char *)data, size, tokens, 96, &count, &doc) != XIAOTAI_OK) return;
+    const int result = xiaotai_json_get(&doc, 0, "result");
+    const int session = result >= 0 ? xiaotai_json_get(&doc, result, "session_id") : -1;
+    if (!ai->joined && session >= 0 && xiaotai_json_get(&doc, 0, "error") < 0) ai->joined = true;
+}
+
 static void up_command(void *ctx, xiaotai_rtc_conn_t conn, uint32_t word, const uint8_t *data, size_t size)
 {
     (void)conn;
     live_ai_t *ai = ctx;
+    if (ai->kind == LIVE_KIND_ROOM) {
+        if (word_is(word, ROOM_COMMAND)) room_command(ai, data, size);
+        return;
+    }
+    if (ai->kind == LIVE_KIND_CALL_IN || ai->kind == LIVE_KIND_CALL_OUT) {
+        if (word_is(word, CALL_COMMAND_END)) ai->remote_end = true;
+        else if (word_is(word, CALL_COMMAND_ANSWER)) ai->answered = true;
+        ++ai->commands;
+        return;
+    }
     if (!xiaotai_ai_wire_is_command(word)) return;
     ++ai->commands;
     const bool pending = ai->handshake == XIAOTAI_AI_WIRE_INVALID;
@@ -350,6 +413,321 @@ static bool wait_for(const xiaotai_rtc_backend_t *b, const bool *flag, uint32_t 
 
 static unsigned rms(double energy, uint64_t samples) { return samples ? (unsigned)sqrt(energy / (double)samples) : 0U; }
 
+
+/* ---- the sessions' own steps ---- */
+
+static const char *kind_name(live_kind_t kind)
+{
+    switch (kind) {
+    case LIVE_KIND_ROOM: return "room";
+    case LIVE_KIND_CALL_IN: return "call-in";
+    case LIVE_KIND_CALL_OUT: return "call-out";
+    case LIVE_KIND_CALL_REJECT: return "call-reject";
+    default: return "ai";
+    }
+}
+
+static uint8_t stream_of(live_kind_t kind)
+{
+    return kind == LIVE_KIND_CALL_IN || kind == LIVE_KIND_CALL_OUT ? CALL_STREAM : kind == LIVE_KIND_ROOM ? ROOM_STREAM
+                                                                                                           : XIAOTAI_AI_WIRE_STREAM;
+}
+
+#define SESSION_TOKENS 160U
+
+/* A request of the call service under the session token; *doc reads its
+ * envelope (tokens has SESSION_TOKENS cells). json NULL: a GET. */
+static xiaotai_err_t service(const live_ai_input_t *in, const char *path, const char *json, xiaotai_json_doc_t *doc,
+                             xiaotai_json_token_t *tokens, const char *what, unsigned round, live_kind_t kind)
+{
+    xiaotai_api_result_t r = {0};
+    size_t size = 0;
+    xiaotai_err_t err = in->call_base ? xiaotai_api_session(in->api, in->call_base, path, in->bearer, json,
+                                                              json ? strlen(json) : 0U, &size, &r)
+                                      : XIAOTAI_ERR_NOT_FOUND;
+    size_t count = 0;
+    if (err == XIAOTAI_OK &&
+        (xiaotai_json_parse(in->api->body, size, tokens, SESSION_TOKENS, &count, doc) != XIAOTAI_OK ||
+         doc->tokens[0].type != XIAOTAI_JSON_OBJECT))
+        err = XIAOTAI_ERR_INVALID_RESPONSE;
+    printf("live %s %u %s: 0x%x, HTTP %d, code %s%" PRId64 ", %" PRIu32 " ms\n", kind_name(kind), round, what,
+           (unsigned)err, r.status, r.has_code ? "" : "none ", r.has_code ? r.code : (int64_t)0, r.elapsed_ms);
+    return err;
+}
+
+static bool take(const xiaotai_json_doc_t *doc, const char *path, char *out, size_t capacity)
+{
+    size_t n = 0;
+    const int at = xiaotai_json_find(doc, 0, path);
+    if (at < 0 || doc->tokens[at].type != XIAOTAI_JSON_STRING ||
+        xiaotai_json_string(doc, at, out, capacity, &n) != XIAOTAI_OK || !n) {
+        out[0] = '\0';
+        return false;
+    }
+    return true;
+}
+
+static bool take_int(const xiaotai_json_doc_t *doc, const char *path, int64_t *out)
+{
+    return xiaotai_json_int(doc, xiaotai_json_find(doc, 0, path), out) == XIAOTAI_OK;
+}
+
+static xiaotai_err_t presence(live_ai_t *ai, unsigned round, const live_ai_input_t *in, const char *state)
+{
+    char body[256];
+    snprintf(body, sizeof body,
+             "{\"room_id\":\"%s\",\"assignment_version\":%" PRId64 ",\"session_id\":\"%s\",\"state\":\"%s\"}",
+             ai->room_id, ai->assignment_version, ai->session_id, state);
+    xiaotai_json_token_t tokens[SESSION_TOKENS];
+    xiaotai_json_doc_t doc;
+    const xiaotai_err_t err = service(in, "/v1/call/group/device/presence", body, &doc, tokens, state, round,
+                                      LIVE_KIND_ROOM);
+    if (err == XIAOTAI_OK) ++ai->presence_sent;
+    else ++ai->presence_failed;
+    return err;
+}
+
+/* Step 1 of each kind; fills credentials (peer and token) for those that
+ * connect. */
+static xiaotai_err_t prepare(live_ai_t *ai, unsigned round, const live_ai_input_t *in, xiaotai_api_ai_t *credentials)
+{
+    xiaotai_json_token_t tokens[SESSION_TOKENS];
+    xiaotai_json_doc_t doc;
+    char body[256];
+    xiaotai_err_t err;
+    switch (ai->kind) {
+    case LIVE_KIND_AI: {
+        xiaotai_api_result_t result = {0};
+        err = xiaotai_api_ai_token(in->api, in->ai_base, in->bearer, credentials, &result);
+        printf("live ai %u token: 0x%x, HTTP %d, code %" PRId64 ", %" PRIu32 " ms, role %s\n", round, (unsigned)err,
+               result.status, result.has_code ? result.code : (int64_t)0, result.elapsed_ms,
+               credentials->role[0] ? "given" : "none");
+        return err;
+    }
+    case LIVE_KIND_ROOM: {
+        /* The room this device is assigned to; a new one when it has none. */
+        err = service(in, "/v1/call/group/device/assignment", NULL, &doc, tokens, "assignment", round, ai->kind);
+        if (err == XIAOTAI_OK && !take(&doc, "data.room_id", ai->room_id, sizeof ai->room_id)) {
+            /* A room password is exactly four digits. */
+            snprintf(body, sizeof body, "{\"password\":\"%04" PRIu32 "\"}", xiaotai_random() % 10000U);
+            err = service(in, "/v1/call/group/device/create", body, &doc, tokens, "create", round, ai->kind);
+            if (err == XIAOTAI_OK)
+                err = service(in, "/v1/call/group/device/assignment", NULL, &doc, tokens, "assignment", round,
+                              ai->kind);
+            if (err == XIAOTAI_OK && !take(&doc, "data.room_id", ai->room_id, sizeof ai->room_id))
+                err = XIAOTAI_ERR_NOT_FOUND;
+        }
+        if (err != XIAOTAI_OK) return err;
+        ai->assignment_version = 0;
+        (void)take_int(&doc, "data.assignment_version", &ai->assignment_version);
+        for (unsigned i = 0; i < 4U; ++i)
+            snprintf(ai->session_id + 8U * i, 9U, "%08" PRIx32, xiaotai_random());
+        printf("live room %u assignment: room of %u characters, version %" PRId64 "\n", round,
+               (unsigned)strlen(ai->room_id), ai->assignment_version);
+        snprintf(body, sizeof body, "{\"room_id\":\"%s\",\"assignment_version\":%" PRId64 ",\"session_id\":\"%s\"}",
+                 ai->room_id, ai->assignment_version, ai->session_id);
+        err = service(in, "/v1/call/group/device/connect-token", body, &doc, tokens, "connect token", round, ai->kind);
+        if (err != XIAOTAI_OK) return err;
+        ai->heartbeat_s = 30;
+        (void)take_int(&doc, "data.heartbeat_seconds", &ai->heartbeat_s);
+        if (ai->heartbeat_s < 1 || ai->heartbeat_s > 300) ai->heartbeat_s = 30;
+        if (!take(&doc, "data.peer_id", credentials->peer, sizeof credentials->peer) ||
+            !take(&doc, "data.token", credentials->token, sizeof credentials->token))
+            return XIAOTAI_ERR_INVALID_RESPONSE;
+        return XIAOTAI_OK;
+    }
+    case LIVE_KIND_CALL_IN:
+        snprintf(body, sizeof body, "{\"device_id\":\"%s\",\"room_id\":\"%s\",\"purpose\":\"call\"}", ai->peer,
+                 ai->room_id);
+        err = service(in, "/v1/call/device/info", body, &doc, tokens, "caller's token", round, ai->kind);
+        if (err != XIAOTAI_OK) return err;
+        char who[sizeof ai->peer];
+        if (!take(&doc, "data.device_id", who, sizeof who) || strcmp(who, ai->peer) ||
+            !take(&doc, "data.token", credentials->token, sizeof credentials->token))
+            return XIAOTAI_ERR_INVALID_RESPONSE;
+        snprintf(credentials->peer, sizeof credentials->peer, "%s", ai->peer);
+        return XIAOTAI_OK;
+    case LIVE_KIND_CALL_OUT:
+        snprintf(body, sizeof body, "{\"targets\":[\"%s\"],\"call_type\":\"audio\"}", ai->peer);
+        err = service(in, "/v1/call/request", body, &doc, tokens, "call request", round, ai->kind);
+        if (err == XIAOTAI_OK && !take(&doc, "data.room_id", ai->room_id, sizeof ai->room_id))
+            err = XIAOTAI_ERR_INVALID_RESPONSE;
+        return err;
+    case LIVE_KIND_CALL_REJECT:
+        snprintf(body, sizeof body, "{\"room_id\":\"%s\",\"reason\":\"decline\"}", ai->room_id);
+        return service(in, "/v1/call/reject", body, &doc, tokens, "reject", round, ai->kind);
+    }
+    return XIAOTAI_ERR_INVALID_ARG;
+}
+
+static xiaotai_err_t room_mic(live_ai_t *ai, const xiaotai_rtc_backend_t *b, bool speaking)
+{
+    char text[128];
+    const int n = snprintf(text, sizeof text,
+                           "{\"jsonrpc\":\"2.0\",\"method\":\"set_mic_state\",\"params\":{\"mic_state\":\"%s\"}}",
+                           speaking ? "speaking" : "off");
+    int detail = 0;
+    return b->ops->command(b->self, ai->conn, ROOM_COMMAND, (const uint8_t *)text, (size_t)n, &detail);
+}
+
+/* Step 3 of each kind. */
+static bool open_session(live_ai_t *ai, unsigned round, const live_ai_input_t *in, const xiaotai_rtc_backend_t *b,
+                         const char *role)
+{
+    int detail = 0;
+    const uint8_t stream = stream_of(ai->kind);
+    const xiaotai_err_t sub = b->ops->subscribe_audio(b->self, ai->conn, stream, true, &detail);
+    const int64_t asking = xiaotai_time_us();
+    if (ai->kind == LIVE_KIND_CALL_IN) {
+        char text[96];
+        const int n = snprintf(text, sizeof text, "{\"room_id\":\"%s\"}", ai->room_id);
+        const xiaotai_err_t sent = b->ops->command(b->self, ai->conn, CALL_COMMAND_ANSWER, (const uint8_t *)text,
+                                                   (size_t)n, &detail);
+        ai->answered = sent == XIAOTAI_OK;
+        printf("live call-in %u answer: subscribe 0x%x, answer command 0x%x\n", round, (unsigned)sub, (unsigned)sent);
+        ai->accepted_us = xiaotai_time_us();
+        return ai->answered;
+    }
+    if (ai->kind == LIVE_KIND_CALL_OUT) {
+        while (!ai->answered && !ai->ended && xiaotai_time_us() - asking < (int64_t)ANSWER_WAIT_MS * 1000) {
+            (void)b->ops->poll(b->self);
+            xiaotai_delay_ms(10);
+        }
+        printf("live call-out %u answered: subscribe 0x%x, answer command %s in %u ms\n", round, (unsigned)sub,
+               ai->answered ? "came" : "did not come", (unsigned)((xiaotai_time_us() - asking) / 1000));
+        ai->accepted_us = xiaotai_time_us();
+        return !ai->ended;
+    }
+    if (ai->kind == LIVE_KIND_ROOM) {
+        char text[384];
+        const int n = snprintf(text, sizeof text,
+                               "{\"jsonrpc\":\"2.0\",\"method\":\"join_room\",\"id\":%u,\"params\":{\"room_id\":\"%s\","
+                               "\"device_id\":\"%s\",\"input_audio\":{\"codec\":\"g711a\",\"sample_rate\":8000,"
+                               "\"channels\":1},\"output_audio\":{\"codec\":\"g711a\",\"sample_rate\":8000,"
+                               "\"channels\":1}}}",
+                               round, ai->room_id, in->device_id);
+        xiaotai_err_t err = b->ops->command(b->self, ai->conn, ROOM_COMMAND, (const uint8_t *)text, (size_t)n, &detail);
+        while (err == XIAOTAI_OK && !ai->joined && !ai->ended &&
+               xiaotai_time_us() - asking < (int64_t)JOIN_TIMEOUT_MS * 1000) {
+            (void)b->ops->poll(b->self);
+            xiaotai_delay_ms(10);
+        }
+        const xiaotai_err_t mic = ai->joined ? room_mic(ai, b, false) : XIAOTAI_ERR_INVALID_STATE;
+        atomic_store(&s_ptt, false);
+        atomic_store(&s_ptt_sent, false);
+        const xiaotai_err_t joined = ai->joined ? presence(ai, round, in, "joined") : XIAOTAI_ERR_INVALID_STATE;
+        ai->kept_us = xiaotai_time_us();
+        printf("live room %u join: subscribe 0x%x, join_room 0x%x %s in %u ms, mic off 0x%x, presence 0x%x\n", round,
+               (unsigned)sub, (unsigned)err, ai->joined ? "answered" : "not answered",
+               (unsigned)((xiaotai_time_us() - asking) / 1000), (unsigned)mic, (unsigned)joined);
+        ai->accepted_us = xiaotai_time_us();
+        return ai->joined;
+    }
+    /* The AI. */
+    snprintf(ai->request_id, sizeof ai->request_id, "%08" PRIx32 "%08" PRIx32, xiaotai_random(), xiaotai_random());
+    char request[XIAOTAI_AI_WIRE_REQUEST_MAX];
+    size_t length = 0;
+    xiaotai_err_t err = xiaotai_ai_wire_start(request, sizeof request, ai->request_id, in->device_id, role, &length);
+    if (err == XIAOTAI_OK)
+        err = b->ops->command(b->self, ai->conn, XIAOTAI_AI_WIRE_COMMAND, (const uint8_t *)request, length, &detail);
+    while (err == XIAOTAI_OK && ai->handshake == XIAOTAI_AI_WIRE_INVALID && !ai->ended &&
+           xiaotai_time_us() - asking < (int64_t)HANDSHAKE_TIMEOUT_MS * 1000) {
+        (void)b->ops->poll(b->self);
+        xiaotai_delay_ms(10);
+    }
+    ai->accepted_us = xiaotai_time_us();
+    printf("live ai %u session: subscribe 0x%x, start_session 0x%x, reply %s in %u ms\n", round, (unsigned)sub,
+           (unsigned)err,
+           ai->handshake == XIAOTAI_AI_WIRE_ACCEPTED      ? "accepted (G.711 both ways)"
+           : ai->handshake == XIAOTAI_AI_WIRE_REFUSED     ? "refused"
+           : ai->handshake == XIAOTAI_AI_WIRE_UNSUPPORTED ? "unsupported"
+                                                          : "none",
+           (unsigned)((ai->accepted_us - asking) / 1000));
+    return ai->handshake == XIAOTAI_AI_WIRE_ACCEPTED;
+}
+
+/* The room while joined: the talk button's state to the room, the presence
+ * heartbeat. */
+static void room_keep(live_ai_t *ai, unsigned round, const live_ai_input_t *in, const xiaotai_rtc_backend_t *b)
+{
+    const bool ptt = atomic_load(&s_ptt);
+    if (ptt != atomic_load(&s_ptt_sent)) {
+        const xiaotai_err_t err = room_mic(ai, b, ptt);
+        atomic_store(&s_ptt_sent, ptt);
+        if (ptt) ai->ptt_used = true;
+        printf("live room %u talk %s: 0x%x (frames up so far %u, down %u)\n", round, ptt ? "on" : "off",
+               (unsigned)err, ai->frames_up, ai->frames_down);
+    }
+    if (xiaotai_time_us() - ai->kept_us >= ai->heartbeat_s * 1000000) {
+        ai->kept_us = xiaotai_time_us();
+        (void)presence(ai, round, in, "joined");
+    }
+}
+
+/* Step 5's words of each kind, before the connection goes. */
+static xiaotai_err_t close_session(live_ai_t *ai, unsigned round, const live_ai_input_t *in,
+                                   const xiaotai_rtc_backend_t *b, bool connected)
+{
+    int detail = 0;
+    xiaotai_json_token_t tokens[SESSION_TOKENS];
+    xiaotai_json_doc_t doc;
+    char body[256];
+    switch (ai->kind) {
+    case LIVE_KIND_AI: {
+        if (!connected) return XIAOTAI_OK;
+        static const char END[] = XIAOTAI_AI_WIRE_END_SESSION;
+        return b->ops->command(b->self, ai->conn, XIAOTAI_AI_WIRE_COMMAND, (const uint8_t *)END, sizeof END - 1U,
+                               &detail);
+    }
+    case LIVE_KIND_ROOM: {
+        if (connected && ai->joined) (void)room_mic(ai, b, false);
+        const xiaotai_err_t left = ai->joined ? presence(ai, round, in, "left") : XIAOTAI_OK;
+        snprintf(body, sizeof body, "{\"room_id\":\"%s\",\"assignment_version\":%" PRId64 "}", ai->room_id,
+                 ai->assignment_version);
+        const xiaotai_err_t gone = service(in, "/v1/call/group/device/leave", body, &doc, tokens, "leave", round,
+                                           ai->kind);
+        return left != XIAOTAI_OK ? left : gone;
+    }
+    default: {
+        /* The service first (it tells the peer over its signals), then the
+         * peer itself on the connection; a failed request is tried again once. */
+        xiaotai_err_t told = XIAOTAI_OK;
+        const bool cancel = ai->kind == LIVE_KIND_CALL_OUT && !connected;
+        if (ai->room_id[0]) {
+            if (cancel) snprintf(body, sizeof body, "{\"room_id\":\"%s\"}", ai->room_id);
+            else snprintf(body, sizeof body, "{\"room_id\":\"%s\",\"reason\":\"hangup\"}", ai->room_id);
+            const char *path = cancel ? "/v1/call/cancel" : "/v1/call/hangup";
+            told = service(in, path, body, &doc, tokens, cancel ? "cancel" : "hangup", round, ai->kind);
+            if (told != XIAOTAI_OK) {
+                xiaotai_delay_ms(300);
+                told = service(in, path, body, &doc, tokens, cancel ? "cancel again" : "hangup again", round,
+                               ai->kind);
+            }
+        }
+        if (connected && ai->kind == LIVE_KIND_CALL_OUT) {
+            /* The callee opened this connection: words sent on it from this
+             * side time out (TiRTC 2.6.3), so the callee hears the end from
+             * the service and is given time to close its side first. */
+            for (unsigned i = 0; i < 60U; ++i) {
+                (void)b->ops->poll(b->self);
+                xiaotai_delay_ms(25);
+            }
+        } else if (connected) {
+            /* The end, as a JSON object: an empty command may never leave. */
+            static const char END[] = "{}";
+            const xiaotai_err_t sent = b->ops->command(b->self, ai->conn, CALL_COMMAND_END, (const uint8_t *)END,
+                                                       sizeof END - 1U, &detail);
+            printf("live %s %u end command: 0x%x\n", kind_name(ai->kind), round, (unsigned)sent);
+            for (unsigned i = 0; i < 20U; ++i) {
+                (void)b->ops->poll(b->self);
+                xiaotai_delay_ms(25);
+            }
+        }
+        return told;
+    }
+    }
+}
+
 static unsigned one_round(unsigned round, const live_ai_input_t *in)
 {
     live_ai_t *ai = s_ai;
@@ -363,24 +741,27 @@ static unsigned one_round(unsigned round, const live_ai_input_t *in)
     const size_t all_before = heap_caps_get_free_size(MALLOC_CAP_8BIT);
     const size_t internal_before = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
 
-    /* 1. The AI token. */
+    /* 1. Credentials: the AI token, the room's connect token, the caller's
+     * token, or a call placed. */
+    ai->kind = s_next_kind;
+    snprintf(ai->room_id, sizeof ai->room_id, "%s", s_next_room);
+    snprintf(ai->peer, sizeof ai->peer, "%s", s_next_peer);
     xiaotai_api_ai_t *credentials = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof *credentials);
     if (!credentials) return 1;
-    xiaotai_api_result_t result = {0};
-    xiaotai_err_t err = xiaotai_api_ai_token(in->api, in->ai_base, in->bearer, credentials, &result);
-    printf("live ai %u token: 0x%x, HTTP %d, code %" PRId64 ", %" PRIu32 " ms, role %s\n", round, (unsigned)err,
-           result.status, result.has_code ? result.code : (int64_t)0, result.elapsed_ms,
-           credentials->role[0] ? "given" : "none");
-    if (err != XIAOTAI_OK) {
+    xiaotai_err_t err = prepare(ai, round, in, credentials);
+    if (err != XIAOTAI_OK || ai->kind == LIVE_KIND_CALL_REJECT) {
+        xiaotai_identity_wipe(credentials, sizeof *credentials);
         xiaotai_mem_free(credentials);
-        return 1;
+        return err == XIAOTAI_OK ? 0U : 1U;
     }
 
-    /* 2. TiRTC and the agent. */
-    const xiaotai_rtc_backend_t b = xiaotai_rtc_tirtc(NULL);
+    /* 2. TiRTC and the peer: the agent or the room by WHIP, the caller over
+     * P2P, or the callee's connection to this device. */
+    const xiaotai_rtc_tirtc_config_t backend_config = {.accept_inbound = ai->kind == LIVE_KIND_CALL_OUT};
+    const xiaotai_rtc_backend_t b = xiaotai_rtc_tirtc(&backend_config);
     const xiaotai_rtc_upcalls_t up = {.ctx = ai, .on_system = up_system, .on_connected = up_connected,
                                       .on_ended = up_ended, .on_closed = up_closed, .on_frame = up_frame,
-                                      .on_command = up_command};
+                                      .on_command = up_command, .on_inbound = up_inbound};
     const xiaotai_rtc_start_t options = {.device_id = in->device_id, .device_secret = in->device_secret,
                                          .endpoint = in->tirtc_endpoint, .links = 1, .client_id = in->client_id};
     int detail = 0;
@@ -388,15 +769,32 @@ static unsigned one_round(unsigned round, const live_ai_input_t *in)
     const xiaotai_err_t start_err = b.ops->start(b.self, &options, &up, &detail);
     err = start_err;
     const bool started = err == XIAOTAI_OK && wait_for(&b, &ai->started, START_TIMEOUT_MS);
-    printf("live ai %u tirtc start: 0x%x (detail %d), started %d in %u ms, endpoint %s\n", round, (unsigned)err,
-           detail, started ? 1 : 0, (unsigned)((xiaotai_time_us() - began) / 1000),
+    printf("live %s %u tirtc start: 0x%x (detail %d), started %d in %u ms, endpoint %s\n", kind_name(ai->kind), round,
+           (unsigned)err, detail, started ? 1 : 0, (unsigned)((xiaotai_time_us() - began) / 1000),
            in->tirtc_endpoint && in->tirtc_endpoint[0] ? "from the service list" : "built in");
     bool connected = false;
     if (started) {
         const int64_t connecting = xiaotai_time_us();
-        err = b.ops->connect_service(b.self, credentials->peer, credentials->token, round, &detail);
-        connected = err == XIAOTAI_OK && wait_for(&b, &ai->connected_seen, CONNECT_TIMEOUT_MS) && ai->conn;
-        printf("live ai %u connect (whip): 0x%x (detail %d), connected %d in %u ms, reason %d detail %d\n", round,
+        if (ai->kind == LIVE_KIND_CALL_OUT) {
+            /* The callee connects to this device once it answers. */
+            err = XIAOTAI_OK;
+            while (!ai->connected_seen && !atomic_load(&s_stop) && !ai->remote_end &&
+                   xiaotai_time_us() - connecting < (int64_t)RING_TIMEOUT_MS * 1000) {
+                (void)b.ops->poll(b.self);
+                xiaotai_delay_ms(20);
+            }
+            connected = ai->connected_seen && ai->conn;
+        } else {
+            err = ai->kind == LIVE_KIND_CALL_IN
+                      ? b.ops->connect(b.self, credentials->peer, credentials->token, round, &detail)
+                      : b.ops->connect_service(b.self, credentials->peer, credentials->token, round, &detail);
+            connected = err == XIAOTAI_OK && wait_for(&b, &ai->connected_seen, CONNECT_TIMEOUT_MS) && ai->conn;
+        }
+        printf("live %s %u connect (%s): 0x%x (detail %d), connected %d in %u ms, reason %d detail %d\n",
+               kind_name(ai->kind), round,
+               ai->kind == LIVE_KIND_CALL_IN    ? "p2p to the caller"
+               : ai->kind == LIVE_KIND_CALL_OUT ? "the callee to this device"
+                                                : "whip",
                (unsigned)err, detail, connected ? 1 : 0, (unsigned)((xiaotai_time_us() - connecting) / 1000),
                (int)ai->connect_reason, ai->connect_detail);
     }
@@ -405,34 +803,9 @@ static unsigned one_round(unsigned round, const live_ai_input_t *in)
     xiaotai_identity_wipe(credentials, sizeof *credentials);
     xiaotai_mem_free(credentials);
 
-    /* 3. The session. */
+    /* 3. The session on the connection. */
     bool accepted = false;
-    if (connected) {
-        const xiaotai_err_t sub = b.ops->subscribe_audio(b.self, ai->conn, XIAOTAI_AI_WIRE_STREAM, true, &detail);
-        snprintf(ai->request_id, sizeof ai->request_id, "%08" PRIx32 "%08" PRIx32, xiaotai_random(),
-                 xiaotai_random());
-        char request[XIAOTAI_AI_WIRE_REQUEST_MAX];
-        size_t length = 0;
-        err = xiaotai_ai_wire_start(request, sizeof request, ai->request_id, in->device_id, role, &length);
-        if (err == XIAOTAI_OK)
-            err = b.ops->command(b.self, ai->conn, XIAOTAI_AI_WIRE_COMMAND, (const uint8_t *)request, length,
-                                 &detail);
-        const int64_t asking = xiaotai_time_us();
-        while (err == XIAOTAI_OK && ai->handshake == XIAOTAI_AI_WIRE_INVALID && !ai->ended &&
-               xiaotai_time_us() - asking < (int64_t)HANDSHAKE_TIMEOUT_MS * 1000) {
-            (void)b.ops->poll(b.self);
-            xiaotai_delay_ms(10);
-        }
-        accepted = ai->handshake == XIAOTAI_AI_WIRE_ACCEPTED;
-        ai->accepted_us = xiaotai_time_us();
-        printf("live ai %u session: subscribe 0x%x, start_session 0x%x, reply %s in %u ms\n", round, (unsigned)sub,
-               (unsigned)err,
-               ai->handshake == XIAOTAI_AI_WIRE_ACCEPTED      ? "accepted (G.711 both ways)"
-               : ai->handshake == XIAOTAI_AI_WIRE_REFUSED     ? "refused"
-               : ai->handshake == XIAOTAI_AI_WIRE_UNSUPPORTED ? "unsupported"
-                                                              : "none",
-               (unsigned)((xiaotai_time_us() - asking) / 1000));
-    }
+    if (connected) accepted = open_session(ai, round, in, &b, role);
 
     /* 4. The conversation. */
     const xiaotai_audio_input_t *mic = xiaotai_hal_audio_input(0);
@@ -444,7 +817,7 @@ static unsigned one_round(unsigned round, const live_ai_input_t *in)
     xiaotai_err_t listened = XIAOTAI_FAIL;
     xiaotai_err_t amp_result = XIAOTAI_ERR_NOT_SUPPORTED;
     if (accepted && mic && speaker) {
-        listened = chat(0, NULL);
+        listened = ai->kind == LIVE_KIND_AI ? chat(0, NULL) : XIAOTAI_OK;
         const unsigned channels = mic->desc.channels;
         unsigned slot = 0;
         for (unsigned c = 0; c < channels && c < XIAOTAI_AUDIO_CHANNELS_MAX; ++c)
@@ -469,7 +842,7 @@ static unsigned one_round(unsigned round, const live_ai_input_t *in)
         echo.out = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, chunk * sizeof(int16_t));
         /* What waits to go up: less than a frame, plus what one read may complete. */
         echo.ready = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, 2U * (chunk + READ_FRAMES) * sizeof(int16_t));
-        printf("live ai %u echo: canceller 0x%x (%s), chunk %u, reference channel %s\n", round, (unsigned)aec_made,
+        printf("live %s %u echo: canceller 0x%x (%s), chunk %u, reference channel %s\n", kind_name(ai->kind), round, (unsigned)aec_made,
                aec_config.high_performance ? "high performance" : "low cost",
                (unsigned)echo.chunk, ref_slot < channels ? "present" : "absent");
         const size_t block_bytes = (size_t)READ_FRAMES * channels * sizeof(int16_t);
@@ -550,12 +923,15 @@ static unsigned one_round(unsigned round, const live_ai_input_t *in)
                 size_t out = 0;
                 if (xiaotai_media_bridge_uplink(&ai->up, frame, XIAOTAI_MEDIA_BOARD_FRAME, pcma, sizeof pcma, &out) ==
                     XIAOTAI_OK) {
-                    const xiaotai_rtc_frame_t f = {.media = XIAOTAI_RTC_MEDIA_AUDIO,
-                                                   .stream = XIAOTAI_AI_WIRE_STREAM, .timestamp_ms = timestamp};
-                    const xiaotai_err_t sent = b.ops->send(b.self, ai->conn, &f, pcma, out, &detail);
-                    if (sent == XIAOTAI_OK) ++ai->frames_up;
-                    else if (sent == XIAOTAI_ERR_BUSY) ++ai->send_busy;
-                    else ++ai->send_failed;
+                    const xiaotai_rtc_frame_t f = {.media = XIAOTAI_RTC_MEDIA_AUDIO, .stream = stream_of(ai->kind),
+                                                   .timestamp_ms = timestamp};
+                    /* A room hears this device only while it holds the talk button. */
+                    if (ai->kind != LIVE_KIND_ROOM || atomic_load(&s_ptt)) {
+                        const xiaotai_err_t sent = b.ops->send(b.self, ai->conn, &f, pcma, out, &detail);
+                        if (sent == XIAOTAI_OK) ++ai->frames_up;
+                        else if (sent == XIAOTAI_ERR_BUSY) ++ai->send_busy;
+                        else ++ai->send_failed;
+                    }
                 }
                 timestamp += XIAOTAI_MEDIA_FRAME_MS;
             }
@@ -563,7 +939,8 @@ static unsigned one_round(unsigned round, const live_ai_input_t *in)
                 memmove(echo.ready, echo.ready + frames, (echo.clean - frames) * sizeof(int16_t));
                 echo.clean -= frames;
             }
-            if (atomic_exchange(&s_submit, false)) {
+            if (ai->kind == LIVE_KIND_ROOM) room_keep(ai, round, in, &b);
+            if (atomic_exchange(&s_submit, false) && ai->kind == LIVE_KIND_AI) {
                 static const char SUBMIT[] = XIAOTAI_AI_WIRE_SUBMIT;
                 const xiaotai_err_t sent = b.ops->command(b.self, ai->conn, XIAOTAI_AI_WIRE_COMMAND,
                                                           (const uint8_t *)SUBMIT, sizeof SUBMIT - 1U, &detail);
@@ -595,13 +972,13 @@ static unsigned one_round(unsigned round, const live_ai_input_t *in)
         xiaotai_mem_free(echo.out);
         xiaotai_mem_free(echo.ready);
         const uint64_t all_n = (uint64_t)echo.blocks * echo.chunk, echo_n = (uint64_t)echo.echo_blocks * echo.chunk;
-        printf("live ai %u echo: %u blocks cancelled; all blocks: mic %u reference %u out %u; %u with the speaker "
+        printf("live %s %u echo: %u blocks cancelled; all blocks: mic %u reference %u out %u; %u with the speaker "
                "playing (reference RMS >= %d): mic %u reference %u out %u, %.1f dB removed\n",
-               round, echo.blocks, rms(echo.all_mic, all_n), rms(echo.all_ref, all_n), rms(echo.all_out, all_n),
+               kind_name(ai->kind), round, echo.blocks, rms(echo.all_mic, all_n), rms(echo.all_ref, all_n), rms(echo.all_out, all_n),
                echo.echo_blocks, ECHO_LEVEL, rms(echo.echo_mic, echo_n), rms(echo.echo_ref, echo_n),
                rms(echo.echo_out, echo_n),
                echo.echo_out > 0 && echo.echo_mic > 0 ? 10.0 * log10(echo.echo_mic / echo.echo_out) : 0.0);
-        printf("live ai %u echo settled: %u blocks after the first %u: mic %u, out %u, %.1f dB removed\n", round,
+        printf("live %s %u echo settled: %u blocks after the first %u: mic %u, out %u, %.1f dB removed\n", kind_name(ai->kind), round,
                echo.settled_blocks, SETTLE_BLOCKS,
                rms(echo.settled_mic, (uint64_t)echo.settled_blocks * echo.chunk),
                rms(echo.settled_out, (uint64_t)echo.settled_blocks * echo.chunk),
@@ -609,34 +986,36 @@ static unsigned one_round(unsigned round, const live_ai_input_t *in)
                                                             : 0.0);
         (void)xiaotai_media_bridge_close(&ai->up);
         (void)xiaotai_media_bridge_close(&ai->down);
-        printf("live ai %u speaker: amplifier 0x%x, volume %u%%\n", round, (unsigned)amp, SPEAKER_VOLUME);
-        printf("live ai %u audio: listen 0x%x, %u s, up %u frames (busy %u, failed %u, rms %u, read errors %u, "
+        printf("live %s %u speaker: amplifier 0x%x, volume %u%%\n", kind_name(ai->kind), round, (unsigned)amp, SPEAKER_VOLUME);
+        printf("live %s %u audio: listen 0x%x, %u s, up %u frames (busy %u, failed %u, rms %u, read errors %u, "
                "overruns %u), down %u frames (refused %u, rms %u), played %u blocks, silent %u, write errors %u, "
                "fifo overflow %u\n",
-               round, (unsigned)listened, (unsigned)((xiaotai_time_us() - talking) / 1000000), ai->frames_up,
+               kind_name(ai->kind), round, (unsigned)listened, (unsigned)((xiaotai_time_us() - talking) / 1000000), ai->frames_up,
                ai->send_busy, ai->send_failed, rms(up_energy, up_samples), read_errors, overruns, ai->frames_down,
                ai->down_refused, rms(ai->down_energy, ai->down_samples), atomic_load(&ai->played_blocks),
                atomic_load(&ai->silent_blocks), atomic_load(&ai->write_errors), atomic_load(&ai->fifo_overflow));
-        printf("live ai %u timing: first AI audio %d ms after the session, arrivals late (> %u ms) %u, largest gap "
+        printf("live %s %u timing: first AI audio %d ms after the session, arrivals late (> %u ms) %u, largest gap "
                "%" PRIu32 " ms within a stream; playback gaps (< %u ms dry inside speech) %u\n",
-               round, ai->first_down_us ? (int)((ai->first_down_us - ai->accepted_us) / 1000) : -1, LATE_MS, ai->late,
+               kind_name(ai->kind), round, ai->first_down_us ? (int)((ai->first_down_us - ai->accepted_us) / 1000) : -1, LATE_MS, ai->late,
                ai->max_gap_ms, GAP_MS, atomic_load(&ai->gaps));
         xiaotai_ai_chat_status_t chat_status;
         xiaotai_ai_chat_status(&chat_status);
-        printf("live ai %u words: %u commands, captions ai %u (final %u) user %u, rounds %u/%u, interrupts %u, "
+        printf("live %s %u words: %u commands, captions ai %u (final %u) user %u, rounds %u/%u, interrupts %u, "
                "other %u, cut %u; subtitles on screen %u refused %u; chat %s\n",
-               round, ai->commands, ai->captions_ai, ai->finals_ai, ai->captions_user, ai->rounds_start,
+               kind_name(ai->kind), round, ai->commands, ai->captions_ai, ai->finals_ai, ai->captions_user, ai->rounds_start,
                ai->rounds_end, ai->interrupts, ai->other, ai->truncated, ai->subtitles_shown, ai->subtitles_refused,
                xiaotai_ai_chat_state_name(chat_status.state));
     }
 
     /* 5. The end. */
     xiaotai_err_t ended = XIAOTAI_OK, released = XIAOTAI_OK, stopped = XIAOTAI_OK;
+    ended = close_session(ai, round, in, &b, connected);
     if (connected) {
-        static const char END[] = XIAOTAI_AI_WIRE_END_SESSION;
-        ended = b.ops->command(b.self, ai->conn, XIAOTAI_AI_WIRE_COMMAND, (const uint8_t *)END, sizeof END - 1U,
-                               &detail);
-        xiaotai_delay_ms(300);
+        /* Let the peer read the last words before the connection goes. */
+        for (unsigned i = 0; i < 40U; ++i) {
+            (void)b.ops->poll(b.self);
+            xiaotai_delay_ms(25);
+        }
         (void)b.ops->poll(b.self);
         released = b.ops->disconnect(b.self, ai->conn, &detail);
         (void)wait_for(&b, &ai->closed, STOP_TIMEOUT_MS);
@@ -646,20 +1025,31 @@ static unsigned one_round(unsigned round, const live_ai_input_t *in)
         (void)wait_for(&b, &ai->stopped, STOP_TIMEOUT_MS);
     }
     if (start_err == XIAOTAI_OK) b.ops->uninit(b.self);
-    (void)chat(3, NULL);
+    if (ai->kind == LIVE_KIND_AI) (void)chat(3, NULL);
     xiaotai_rtc_tirtc_stats_t st;
     xiaotai_rtc_tirtc_stats(&st);
     xiaotai_delay_ms(500);
     const long all_delta = (long)heap_caps_get_free_size(MALLOC_CAP_8BIT) - (long)all_before;
     const long internal_delta = (long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) - (long)internal_before;
-    printf("live ai %u end: end_session 0x%x, disconnect 0x%x, closed %d, stop 0x%x, stopped %d; tirtc audio sent %"
+    printf("live %s %u end: closing 0x%x, disconnect 0x%x, closed %d, stop 0x%x, stopped %d; tirtc audio sent %"
            PRIu32 " received %" PRIu32 " rejected %" PRIu32 ", dropped %" PRIu32 ", commands in %" PRIu32
            " dropped %" PRIu32 " out %" PRIu32 ", jitter %d; heap %+ld bytes (internal %+ld)\n",
-           round, (unsigned)ended, (unsigned)released, ai->closed ? 1 : 0, (unsigned)stopped, ai->stopped ? 1 : 0,
+           kind_name(ai->kind), round, (unsigned)ended, (unsigned)released, ai->closed ? 1 : 0, (unsigned)stopped,
+           ai->stopped ? 1 : 0,
            st.audio_sent, st.audio_received, st.audio_rejected, st.dropped, st.commands_received, st.commands_dropped,
            st.commands_sent, (int)st.jitter, all_delta, internal_delta);
-    if (!accepted || listened != XIAOTAI_OK || !ai->frames_up || !ai->frames_down || !ai->finals_ai) ++failures;
-    if (ai->subtitles_shown == 0 || read_errors || atomic_load(&ai->write_errors)) ++failures;
+    if (ai->kind == LIVE_KIND_AI) {
+        if (!accepted || listened != XIAOTAI_OK || !ai->frames_up || !ai->frames_down || !ai->finals_ai) ++failures;
+        if (ai->subtitles_shown == 0) ++failures;
+    } else if (ai->kind == LIVE_KIND_ROOM) {
+        if (!accepted || (ai->ptt_used && !ai->frames_up)) ++failures;
+    } else if (ai->kind == LIVE_KIND_CALL_OUT && !connected && atomic_load(&s_stop)) {
+        /* Cancelled before an answer: the cancel itself is what counts. */
+        if (ended != XIAOTAI_OK) ++failures;
+    } else {
+        if (!accepted || !ai->frames_up || !ai->frames_down) ++failures;
+    }
+    if (read_errors || atomic_load(&ai->write_errors)) ++failures;
     if (accepted && amp_result != XIAOTAI_OK) ++failures;
     if (ended != XIAOTAI_OK || released != XIAOTAI_OK || stopped != XIAOTAI_OK || !ai->stopped) ++failures;
     return failures;
@@ -674,11 +1064,12 @@ static void worker(void *arg)
         atomic_store(&s_stop, false);
         atomic_store(&s_submit, false);
         atomic_store(&s_state, LIVE_AI_CONNECTING);
+        atomic_store(&s_kind, s_next_kind);
         const unsigned round = atomic_fetch_add(&s_rounds, 1U) + 1U;
         s_ai->fifo = s_fifo;
         const unsigned f = one_round(round, &s_in);
         atomic_store(&s_round_failures, f);
-        printf("live ai round %u: %u failures\n", round, f);
+        printf("live %s round %u: %u failures\n", kind_name(s_next_kind), round, f);
         atomic_store(&s_state, LIVE_AI_IDLE);
     }
 }
@@ -696,7 +1087,9 @@ xiaotai_err_t live_ai_serve(const live_ai_input_t *in)
     s_ai = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof *s_ai);
     s_fifo = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, FIFO_SAMPLES * sizeof(int16_t));
     xiaotai_task_t task;
-    const xiaotai_task_config_t config = {.name = "live_ai", .entry = worker, .stack_bytes = 12288,
+    if (xiaotai_mutex_init(&s_ring.lock) != XIAOTAI_OK) return XIAOTAI_ERR_NO_MEM;
+    s_ring.ready = true;
+    const xiaotai_task_config_t config = {.name = "live_ai", .entry = worker, .stack_bytes = 20480,
                                           .stack = XIAOTAI_MEM_INTERNAL, .priority = 5, .core = XIAOTAI_CORE_ANY};
     if (!s_ai || !s_fifo || xiaotai_task_create(&config, &task) != XIAOTAI_OK) {
         xiaotai_mem_free(s_ai);
@@ -711,18 +1104,28 @@ xiaotai_err_t live_ai_serve(const live_ai_input_t *in)
     return XIAOTAI_OK;
 }
 
+static bool running_now(void) { return atomic_load(&s_state) != LIVE_AI_IDLE || atomic_load(&s_pending); }
+
+/* Queues one session of kind for the worker. */
+static xiaotai_err_t begin(live_kind_t kind, const char *room, const char *peer)
+{
+    if (atomic_load(&s_state) == LIVE_AI_OFF) return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (running_now()) return XIAOTAI_ERR_BUSY;
+    s_next_kind = kind;
+    snprintf(s_next_room, sizeof s_next_room, "%s", room ? room : "");
+    snprintf(s_next_peer, sizeof s_next_peer, "%s", peer ? peer : "");
+    atomic_store(&s_pending, 1);
+    xiaotai_signal_give(&s_request);
+    return XIAOTAI_OK;
+}
+
 xiaotai_err_t live_ai_request(live_ai_request_t request)
 {
     const int state = atomic_load(&s_state);
     if (state == LIVE_AI_OFF) return XIAOTAI_ERR_NOT_SUPPORTED;
-    const bool running = state != LIVE_AI_IDLE || atomic_load(&s_pending);
+    const bool running = running_now();
     if (request == LIVE_AI_TOGGLE) request = running ? LIVE_AI_STOP : LIVE_AI_START;
-    if (request == LIVE_AI_START) {
-        if (running) return XIAOTAI_ERR_BUSY;
-        atomic_store(&s_pending, 1);
-        xiaotai_signal_give(&s_request);
-        return XIAOTAI_OK;
-    }
+    if (request == LIVE_AI_START) return begin(LIVE_KIND_AI, NULL, NULL);
     if (!running) return XIAOTAI_ERR_INVALID_STATE;
     if (request == LIVE_AI_SUBMIT) atomic_store(&s_submit, true);
     else atomic_store(&s_stop, true);
@@ -735,6 +1138,87 @@ live_ai_state_t live_ai_state(unsigned *rounds, unsigned *last_failures)
     if (last_failures) *last_failures = atomic_load(&s_round_failures);
     if (atomic_load(&s_pending) && atomic_load(&s_state) == LIVE_AI_IDLE) return LIVE_AI_CONNECTING;
     return (live_ai_state_t)atomic_load(&s_state);
+}
+
+live_kind_t live_session_kind(void) { return (live_kind_t)atomic_load(&s_kind); }
+
+xiaotai_err_t live_room_request(live_room_op_t op)
+{
+    if (atomic_load(&s_state) == LIVE_AI_OFF) return XIAOTAI_ERR_NOT_SUPPORTED;
+    const bool in_room = running_now() && atomic_load(&s_kind) == LIVE_KIND_ROOM;
+    switch (op) {
+    case LIVE_ROOM_START: return begin(LIVE_KIND_ROOM, NULL, NULL);
+    case LIVE_ROOM_TALK:
+    case LIVE_ROOM_LISTEN:
+        if (!in_room) return XIAOTAI_ERR_INVALID_STATE;
+        atomic_store(&s_ptt, op == LIVE_ROOM_TALK);
+        return XIAOTAI_OK;
+    default:
+        if (!in_room) return XIAOTAI_ERR_INVALID_STATE;
+        atomic_store(&s_ptt, false);
+        atomic_store(&s_stop, true);
+        return XIAOTAI_OK;
+    }
+}
+
+xiaotai_err_t live_call_request(live_call_op_t op, const char *peer)
+{
+    if (atomic_load(&s_state) == LIVE_AI_OFF || !s_ring.ready) return XIAOTAI_ERR_NOT_SUPPORTED;
+    const live_kind_t kind = (live_kind_t)atomic_load(&s_kind);
+    const bool in_call = running_now() && (kind == LIVE_KIND_CALL_IN || kind == LIVE_KIND_CALL_OUT);
+    char room[sizeof s_ring.room], caller[sizeof s_ring.caller];
+    bool ringing = false;
+    (void)xiaotai_mutex_lock(&s_ring.lock, XIAOTAI_WAIT_FOREVER);
+    ringing = s_ring.ringing;
+    memcpy(room, s_ring.room, sizeof room);
+    memcpy(caller, s_ring.caller, sizeof caller);
+    if ((op == LIVE_CALL_ANSWER || op == LIVE_CALL_REJECT) && ringing) s_ring.ringing = false;
+    xiaotai_mutex_unlock(&s_ring.lock);
+    switch (op) {
+    case LIVE_CALL_DIAL:
+        if (!peer || !peer[0]) return XIAOTAI_ERR_INVALID_ARG;
+        return begin(LIVE_KIND_CALL_OUT, NULL, peer);
+    case LIVE_CALL_ANSWER:
+        return ringing ? begin(LIVE_KIND_CALL_IN, room, caller) : XIAOTAI_ERR_INVALID_STATE;
+    case LIVE_CALL_REJECT:
+        return ringing ? begin(LIVE_KIND_CALL_REJECT, room, caller) : XIAOTAI_ERR_INVALID_STATE;
+    default:
+        if (!in_call) return XIAOTAI_ERR_INVALID_STATE;
+        atomic_store(&s_stop, true);
+        return XIAOTAI_OK;
+    }
+}
+
+void live_call_signal(const char *type, const char *room, const char *caller)
+{
+    if (!s_ring.ready || !type || !room) return;
+    (void)xiaotai_mutex_lock(&s_ring.lock, XIAOTAI_WAIT_FOREVER);
+    if (!strcmp(type, "call_incoming") && caller && caller[0]) {
+        s_ring.ringing = true;
+        ++s_ring.rings;
+        snprintf(s_ring.room, sizeof s_ring.room, "%s", room);
+        snprintf(s_ring.caller, sizeof s_ring.caller, "%s", caller);
+    } else if (!strcmp(room, s_ring.room) || !strcmp(room, s_next_room)) {
+        /* The other side ended it: a ring that waits, or the call itself. */
+        if (strcmp(type, "callee_answered")) {
+            s_ring.ringing = false;
+            ++s_ring.cancels;
+            const live_kind_t kind = (live_kind_t)atomic_load(&s_kind);
+            if (running_now() && (kind == LIVE_KIND_CALL_IN || kind == LIVE_KIND_CALL_OUT)) atomic_store(&s_stop, true);
+        }
+    }
+    xiaotai_mutex_unlock(&s_ring.lock);
+}
+
+void live_call_status(live_call_status_t *out)
+{
+    *out = (live_call_status_t){0};
+    if (!s_ring.ready) return;
+    (void)xiaotai_mutex_lock(&s_ring.lock, XIAOTAI_WAIT_FOREVER);
+    out->ringing = s_ring.ringing;
+    out->rings = s_ring.rings;
+    out->cancels = s_ring.cancels;
+    xiaotai_mutex_unlock(&s_ring.lock);
 }
 
 #else
@@ -758,5 +1242,29 @@ live_ai_state_t live_ai_state(unsigned *rounds, unsigned *last_failures)
     if (last_failures) *last_failures = 0;
     return LIVE_AI_OFF;
 }
+
+live_kind_t live_session_kind(void) { return LIVE_KIND_AI; }
+
+xiaotai_err_t live_room_request(live_room_op_t op)
+{
+    (void)op;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+
+xiaotai_err_t live_call_request(live_call_op_t op, const char *peer)
+{
+    (void)op;
+    (void)peer;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+
+void live_call_signal(const char *type, const char *room, const char *caller)
+{
+    (void)type;
+    (void)room;
+    (void)caller;
+}
+
+void live_call_status(live_call_status_t *out) { *out = (live_call_status_t){0}; }
 
 #endif

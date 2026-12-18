@@ -323,6 +323,28 @@ xiaotai_err_t xiaotai_api_ai_token(const xiaotai_api_t *api, const char *ai_base
     return ok ? XIAOTAI_OK : XIAOTAI_ERR_INVALID_RESPONSE;
 }
 
+xiaotai_err_t xiaotai_api_session(const xiaotai_api_t *api, const char *base, const char *path, const char *bearer,
+                                  const char *json, size_t json_size, size_t *size, xiaotai_api_result_t *result)
+{
+    xiaotai_api_result_t local;
+    if (!result) result = &local;
+    result_reset(result, path);
+    char authorization[sizeof("Bearer ") + XIAOTAI_API_TOKEN_MAX];
+    if (!size || !path || path[0] != '/' || (json_size && !json) ||
+        !bearer_header(bearer, authorization, sizeof authorization))
+        return XIAOTAI_ERR_INVALID_ARG;
+    *size = 0;
+    const xiaotai_api_header_t headers[] = {{"Authorization", authorization}, {"Content-Type", "application/json"}};
+    size_t got = 0;
+    xiaotai_err_t err = exchange(api, json ? XIAOTAI_API_POST : XIAOTAI_API_GET, base, path, headers, json ? 2U : 1U,
+                                 json, json_size, result, &got);
+    wipe(authorization, sizeof authorization);
+    if (err != XIAOTAI_OK) return err;
+    err = envelope_ok(result);
+    if (err == XIAOTAI_OK) *size = got;
+    return err;
+}
+
 xiaotai_err_t xiaotai_api_report(const xiaotai_api_t *api, const char *device_base, const xiaotai_api_auth_t *auth,
                                  xiaotai_api_binding_t *out, xiaotai_api_result_t *result)
 {

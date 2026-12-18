@@ -319,6 +319,12 @@ static void loopback(void)
     CHECK(xiaotai_api_ai_token(&api, CALL_BASE, token, &ai, &r) == XIAOTAI_OK && !strcmp(ai.peer, "agent-loopback") &&
           !strcmp(ai.token, "ai-loopback") && !strcmp(ai.role, "role-loopback") &&
           !strcmp(r.path, XIAOTAI_API_PATH_AI_TOKEN));
+    size = 0;
+    CHECK(xiaotai_api_session(&api, CALL_BASE, XIAOTAI_API_PATH_AI_TOKEN, token, NULL, 0, &size, &r) == XIAOTAI_OK &&
+          size > 20 && r.status == 200 && r.has_code && r.code == 200);
+    CHECK(xiaotai_api_session(&api, CALL_BASE, "/v1/no/such", token, "{}", 2, &size, &r) == XIAOTAI_FAIL &&
+          r.status == 404 && size == 0);
+    CHECK(xiaotai_api_session(&api, CALL_BASE, "relative", token, NULL, 0, &size, &r) == XIAOTAI_ERR_INVALID_ARG);
     CHECK(xiaotai_api_report(&api, BASE, &auth, &binding, &r) == XIAOTAI_OK && lb.unsigned_reports == 1);
     CHECK(lb.refused == 0);
     strcpy(ai.peer, KEEP);

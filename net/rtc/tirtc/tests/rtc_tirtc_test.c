@@ -455,6 +455,33 @@ static void services(void)
     b.ops->uninit(b.self);
 }
 
+/* A peer's connection, accepted when configured (a callee answering the call
+ * this device placed), refused otherwise. */
+static xiaotai_rtc_conn_t s_inbound;
+static void svc_inbound(void *ctx, xiaotai_rtc_conn_t conn)
+{
+    (void)ctx;
+    s_inbound = conn;
+}
+
+static void inbound_accepted(void)
+{
+    fake_tirtc_reset();
+    const xiaotai_rtc_tirtc_config_t config = {.accept_inbound = true};
+    const xiaotai_rtc_backend_t b = xiaotai_rtc_tirtc(&config);
+    int detail = 0;
+    const xiaotai_rtc_upcalls_t up = {.on_inbound = svc_inbound};
+    CHECK(b.ops->start(b.self, &options, &up, &detail) == XIAOTAI_OK);
+    fake_tirtc.cbs->on_conn_accepted(CONN(77));
+    CHECK(xiaotai_rtc_tirtc_poll() == 1 && s_inbound == 77 && fake_tirtc.disconnects == 0);
+    CHECK(b.ops->disconnect(b.self, 77, &detail) == XIAOTAI_OK && fake_tirtc.disconnects == 1);
+    CHECK(b.ops->stop(b.self, &detail) == XIAOTAI_OK);
+    fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STOPPED, NULL, 0);
+    (void)xiaotai_rtc_tirtc_poll();
+    b.ops->uninit(b.self);
+    (void)xiaotai_rtc_tirtc(NULL); /* back to refusing for later users */
+}
+
 int main(void)
 {
     error_codes();
@@ -464,6 +491,7 @@ int main(void)
     failures_and_once_only();
     jitter_policy_and_probe();
     services();
+    inbound_accepted();
 #ifdef FAKE_TIRTC_NO_JITTER
     printf("net_rtc_tirtc (package without the jitter-buffer call): all checks passed\n");
 #else
