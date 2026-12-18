@@ -7,10 +7,13 @@ CONFIG_ESPTOOLPY_FLASHSIZE="16MB"
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_320=y
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=10240
 # The only USB port goes to the chip's USB 2.0 OTG: the console runs on it
-# through TinyUSB (xiaotai_part_usb_console). UART0 (GPIO58/59, right module
+# through TinyUSB (main/usb_console.c). UART0 (GPIO58/59, right module
 # header) keeps the boot messages.
 CONFIG_TINYUSB_CDC_ENABLED=y
 CONFIG_TINYUSB_CDC_COUNT=1
+CONFIG_TINYUSB_DESC_USE_DEFAULT_PID=n
+CONFIG_TINYUSB_DESC_CUSTOM_PID=0x4001
+CONFIG_TINYUSB_DESC_PRODUCT_STRING="XiaoTai Mosaico"
 # Room for a whole reply and the log lines around it, so a writer rarely waits
 # for the host; input needs no more than a high-speed packet and a line.
 CONFIG_TINYUSB_CDC_TX_BUFSIZE=4096

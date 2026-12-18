@@ -3,6 +3,9 @@
 ## (port/esp-idf/mqtt.c, used by xiaotai_signaling): the same pinned versions
 ## as the 2.x board and the P4 build.
 dependencies:
+  espressif/esp_tinyusb:
+    version: "==2.3.0"
+    require: private
   espressif/esp_lcd_co5300:
     version: "==2.2.0"
   espressif/esp_codec_dev:
