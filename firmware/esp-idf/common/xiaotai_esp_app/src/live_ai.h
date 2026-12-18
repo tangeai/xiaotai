@@ -71,10 +71,11 @@ typedef struct {
     live_ai_state_t state;
     char peer[65];                                   /* a call's peer device */
     bool video, ptt;
+    bool no_memory;                                  /* last failed start, while idle */
     uint32_t talking_s;                              /* since the session was accepted */
 } live_session_info_t;
 
-/* [any] What runs now (state IDLE / OFF: nothing; the rest is then empty). */
+/* [any] What runs now, or the last start's memory warning while idle. */
 void live_session_info(live_session_info_t *out);
 /* [any] Declines the ringing call at once, even while another session runs
  * (its own request buffer). XIAOTAI_ERR_INVALID_STATE when nothing rings. */

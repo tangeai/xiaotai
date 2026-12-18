@@ -334,7 +334,7 @@ static void build_view(xiaotai_ui_view_t *v)
     live_call_status_t call;
     live_call_status(&call);
     const bool busy = now.state != LIVE_AI_IDLE && now.state != LIVE_AI_OFF;
-    snprintf(v->title, sizeof v->title, "小钛 3.0  %s", live.online ? "在线" : "离线");
+    snprintf(v->title, sizeof v->title, "小钛 3.0  %s", now.no_memory ? "内存不足" : live.online ? "在线" : "离线");
     snprintf(v->tabs[0], sizeof v->tabs[0], "AI 对话");
     snprintf(v->tabs[1], sizeof v->tabs[1], "联系人");
     snprintf(v->tabs[2], sizeof v->tabs[2], "对讲");

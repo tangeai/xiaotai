@@ -119,6 +119,7 @@ static atomic_bool s_submit;    /* ...to send submit_speech */
 static atomic_uint s_submitted;
 static atomic_int s_state;      /* live_ai_state_t */
 static atomic_uint s_rounds, s_round_failures;
+static atomic_bool s_no_memory;
 static xiaotai_signal_t s_request;
 static atomic_int s_pending;    /* 0 none, 1 start */
 static live_kind_t s_next_kind; /* what the pending request runs */
@@ -848,9 +849,13 @@ static unsigned one_round(unsigned round, const live_ai_input_t *in)
     snprintf(ai->room_id, sizeof ai->room_id, "%s", s_next_room);
     snprintf(ai->peer, sizeof ai->peer, "%s", s_next_peer);
     xiaotai_api_ai_t *credentials = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof *credentials);
-    if (!credentials) return 1;
+    if (!credentials) {
+        atomic_store(&s_no_memory, true);
+        return 1;
+    }
     xiaotai_err_t err = prepare(ai, round, in, credentials);
     if (err != XIAOTAI_OK || ai->kind == LIVE_KIND_CALL_REJECT) {
+        if (err == XIAOTAI_ERR_NO_MEM) atomic_store(&s_no_memory, true);
         xiaotai_identity_wipe(credentials, sizeof *credentials);
         xiaotai_mem_free(credentials);
         return err == XIAOTAI_OK ? 0U : 1U;
@@ -864,6 +869,28 @@ static unsigned one_round(unsigned round, const live_ai_input_t *in)
     if (ai->video && (ai->kind == LIVE_KIND_CALL_OUT || ai->kind == LIVE_KIND_VIEW) && esp_app_board() &&
         esp_app_board()->video_start)
         video.started = esp_app_board()->video_start();
+    if (ai->kind == LIVE_KIND_VIEW && ai->video) {
+        /* Verify the first key frame locally even if no viewer arrives. The
+         * sender requests a fresh key frame when the viewer connects. */
+        const xiaotai_esp_app_board_t *board = esp_app_board();
+        err = video.started;
+        if (err == XIAOTAI_OK) {
+            xiaotai_esp_app_video_frame_t first = {0};
+            err = board->video_next(true, &first);
+            if (err == XIAOTAI_OK) {
+                if (!first.key || !first.size) err = XIAOTAI_FAIL;
+                board->video_done();
+            }
+            printf("live view %u local key frame: 0x%x, %u bytes\n", round, (unsigned)err, (unsigned)first.size);
+            if (err != XIAOTAI_OK) board->video_stop();
+        }
+        if (err != XIAOTAI_OK) {
+            if (err == XIAOTAI_ERR_NO_MEM) atomic_store(&s_no_memory, true);
+            xiaotai_identity_wipe(credentials, sizeof *credentials);
+            xiaotai_mem_free(credentials);
+            return 1;
+        }
+    }
     largest[1] = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
 
     /* 2. TiRTC and the peer: the agent or the room by WHIP, the caller over
@@ -914,6 +941,11 @@ static unsigned one_round(unsigned round, const live_ai_input_t *in)
                                                 : "whip",
                (unsigned)err, detail, connected ? 1 : 0, (unsigned)((xiaotai_time_us() - connecting) / 1000),
                (int)ai->connect_reason, ai->connect_detail);
+    }
+    if (!connected && (err == XIAOTAI_ERR_NO_MEM ||
+                       xiaotai_rtc_tirtc_err(ai->connect_detail) == XIAOTAI_ERR_NO_MEM)) {
+        atomic_store(&s_no_memory, true);
+        printf("live %s %u: insufficient memory to connect\n", kind_name(ai->kind), round);
     }
     char role[sizeof credentials->role];
     memcpy(role, credentials->role, sizeof role);
@@ -1206,7 +1238,7 @@ static unsigned one_round(unsigned round, const live_ai_input_t *in)
                (ai->kind == LIVE_KIND_VIEW && !connected)) {
         /* Cancelled before an answer, or a view nobody opened: the clean
          * close is what counts. */
-        if (ended != XIAOTAI_OK) ++failures;
+        if (!started || ended != XIAOTAI_OK) ++failures;
     } else if (ai->kind == LIVE_KIND_VIEW) {
         /* A viewer may stay silent: only what goes up counts. */
         if (!accepted || !ai->frames_up) ++failures;
@@ -1230,6 +1262,7 @@ static void worker(void *arg)
         atomic_store(&s_stop, false);
         atomic_store(&s_submit, false);
         atomic_store(&s_state, LIVE_AI_CONNECTING);
+        atomic_store(&s_no_memory, false);
         atomic_store(&s_kind, s_next_kind);
         const unsigned round = atomic_fetch_add(&s_rounds, 1U) + 1U;
         s_ai->fifo = s_fifo;
@@ -1386,6 +1419,7 @@ void live_call_signal(const char *type, const char *room, const char *caller)
 void live_session_info(live_session_info_t *out)
 {
     *out = (live_session_info_t){.kind = (live_kind_t)atomic_load(&s_kind), .state = live_ai_state(NULL, NULL)};
+    out->no_memory = out->state == LIVE_AI_IDLE && atomic_load(&s_no_memory);
     if (out->state == LIVE_AI_IDLE || out->state == LIVE_AI_OFF) return;
     snprintf(out->peer, sizeof out->peer, "%s", s_next_peer);
     out->video = s_next_video;
@@ -1507,7 +1541,6 @@ void live_call_signal(const char *type, const char *room, const char *caller)
 }
 
 void live_call_status(live_call_status_t *out) { *out = (live_call_status_t){0}; }
-
 
 void live_volume_set(unsigned percent, bool muted)
 {
