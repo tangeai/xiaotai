@@ -40,6 +40,20 @@ def replace(rows, label, **fields):
 
 
 class AppOnlyFlash(unittest.TestCase):
+    def test_s3_numeric_scratch_subtype(self):
+        project = ROOT / "firmware/esp-idf/esp32s3/szpi-s3-xiaotai"
+        rows = af.read_csv(project / "partitions.csv")
+        self.assertIn(("xt_scratch", 1, 0x40, 0xd10000, 0x2f0000), rows)
+        with tempfile.TemporaryDirectory() as tmp:
+            build = self.build(tmp, rows, app_offset=0x10000, chip="esp32s3",
+                               files={"0x0": "bootloader/bootloader.bin", "0x8000": "partition_table/partition-table.bin"})
+            result = af.plan(build, project, protect_below=0x10000)
+            self.assertEqual((result["slot"], result["offset"]), ("factory", 0x10000))
+            csv = build / "bad.csv"
+            csv.write_text("bad,data,0x100,0x10000,4K\n", encoding="utf-8")
+            with self.assertRaises(af.PlanError):
+                af.read_csv(csv)
+
     def build(self, tmp, rows, app_offset=0x210000, app_size=0x1000, chip="esp32s31", files=None):
         build = Path(tmp)
         (build / "partition_table").mkdir()

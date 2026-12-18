@@ -684,6 +684,21 @@ static void import_read_only(void)
     memcpy(record + 1, &old, sizeof(old));
     assert(xiaotai_kv_set(IMPORT, "credentials", record, sizeof(record), WAIT) == XIAOTAI_OK);
     launcher_as(NULL, NULL, XIAOTAI_ERR_NOT_FOUND);
+    const xiaotai_net_config_t diagnostic = {
+        .space = SPACE, .import_space = IMPORT, .skip_history_update = true};
+    assert(xiaotai_net_configure(&diagnostic) == XIAOTAI_OK);
+    assert(xiaotai_framework_start(&framework) == XIAOTAI_OK);
+    settle();
+    const xiaotai_net_driver_event_t joined = {
+        .kind = XIAOTAI_NET_DRIVER_ADDRESS, .token = token_for(old.ssid, 1), .ipv4 = 1};
+    assert(joined.token && xiaotai_net_host_emit(&joined) == XIAOTAI_OK);
+    settle();
+    stop_keep();
+    uint8_t history[492];
+    size_t bytes = sizeof(history);
+    assert(xiaotai_kv_get(SPACE, "known", history, &bytes, WAIT) == XIAOTAI_ERR_NOT_FOUND);
+    import_unchanged(record, sizeof(record), NULL, NULL);
+    launcher_as(NULL, NULL, XIAOTAI_ERR_NOT_FOUND);
     start_import(SPACE, IMPORT);
     assert(xiaotai_net_has_saved_credentials() && atomic_load(&launcher.calls) == 1);
     assert(token_for(old.ssid, 1));
