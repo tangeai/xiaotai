@@ -755,6 +755,8 @@ static void console_line(void *ctx, const char *text, size_t length)
  *   AT+AI SUBMIT     the user is done speaking: the agent answers now
  *   AT+KEY           a press of the main key, through the key's own path
  *   AT+TOUCH x,y     a touch at (x, y), through the screen's own path
+ *   AT+UI            the touch UI's characters: from Chinese glyphs, as '?'
+ *   AT+UI SHOT y,n   n (up to 64) screen rows from y as shown, '#' light '.' dark
  *   AT+ROOM [START|TALK|LISTEN|LEAVE]          the talk room (one session at a time)
  *   AT+CALL FIND <device>  its place in the device list of the calls page
  *   AT+CALL [DIAL|VIDEO <device>|ANSWER|REJECT|HANGUP] device calls (VIDEO
@@ -775,6 +777,17 @@ static bool same_word(const char *a, const char *b)
         if (x != *b) return false;
     }
     return !*a && !*b;
+}
+
+/* The touch UI's characters: from the Chinese glyphs and as '?' for want of one. */
+static void ui_text_line(void)
+{
+    uint32_t cjk = 0, missing = 0, cjk_shown = 0, missing_shown = 0;
+    bool glyphs = false;
+    status_screen_ui_text(&cjk, &missing, &cjk_shown, &missing_shown, &glyphs);
+    printf("+UI-TEXT: glyphs=%d cjk_drawn=%" PRIu32 " missing_drawn=%" PRIu32 " cjk_shown=%" PRIu32
+           " missing_shown=%" PRIu32 "\n",
+           glyphs ? 1 : 0, cjk, missing, cjk_shown, missing_shown);
 }
 
 static const char *ai_state_name(live_ai_state_t state)
@@ -867,9 +880,30 @@ static bool control(const char *line)
         status_screen_ui_stats(&draws, &slowest, &actions, &misses);
         printf("+UI: draws=%" PRIu32 " slowest_ms=%" PRIu32 " touches_acted=%" PRIu32 " touches_missed=%" PRIu32 "\n",
                draws, slowest, actions, misses);
+        ui_text_line();
         if (err == XIAOTAI_ERR_INVALID_ARG) printf("ERROR: INVALID_ARG ARGUMENTS\n");
         else if (err != XIAOTAI_OK) printf("ERROR: %s\n", err_name(err));
         else printf("OK\n");
+        return true;
+    }
+    /* AT+UI: the touch UI's text counters; AT+UI SHOT <y>,<rows>: those
+     * screen rows as shown, one character a pixel (a look at the frame). */
+    if (same_word(word, "AT+UI")) {
+        unsigned y0 = 0, rows = 0;
+        if (!arg[0]) {
+            ui_text_line();
+            printf("OK\n");
+        } else if (same_word(arg, "SHOT") && sscanf(extra, "%u,%u", &y0, &rows) == 2 && rows && rows <= 64U) {
+            static char line[1100];
+            unsigned shown = 0;
+            for (unsigned y = y0; y < y0 + rows && status_screen_ui_shot_row((uint16_t)y, line, sizeof line); ++y) {
+                printf("+UI-ROW: y=%u %s\n", y, line);
+                ++shown;
+            }
+            printf(shown ? "OK\n" : "ERROR: INVALID_STATE\n");
+        } else {
+            printf("ERROR: INVALID_ARG ARGUMENTS\n");
+        }
         return true;
     }
     if (same_word(word, "AT+KEY") && !arg[0]) {
@@ -936,7 +970,7 @@ static void field_console(const char *revision)
     fflush(stdout);
     const xiaotai_err_t opened = configured == XIAOTAI_OK ? xiaotai_console_open(NULL) : configured;
     printf("field console 0x%x: AT | AT+HELP | AT+VERSION | AT+STATUS | AT+MEM | AT+HAL%s\n", (unsigned)opened,
-           live_resident() ? " | AT+AI [START|STOP|SUBMIT] | AT+ROOM | AT+CALL | AT+KEY | AT+TOUCH <x>,<y>" : "");
+           live_resident() ? " | AT+AI [START|STOP|SUBMIT] | AT+ROOM | AT+CALL | AT+KEY | AT+TOUCH <x>,<y> | AT+UI" : "");
     if (opened != XIAOTAI_OK) return;
     /* The checks are done: a resident device's screen becomes its touch UI. */
     if (live_resident()) (void)status_screen_ui_start();

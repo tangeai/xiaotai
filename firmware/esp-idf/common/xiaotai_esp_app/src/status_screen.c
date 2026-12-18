@@ -168,13 +168,51 @@ enum { ACT_START = XIAOTAI_UI_USER, ACT_DONE, ACT_STOP, ACT_CALL0, ACT_CALL1, AC
 
 static bool video_mode;
 
-/* An ASCII form of a name: as it is when it is ASCII, "DEVICE n" otherwise. */
+/* A contact's name as it is (UTF-8, cut at a whole character), "设备 n" when
+ * it has none. */
 static void label_of(const char *name, unsigned n, char *out, size_t size)
 {
-    bool ascii = name[0] != '\0';
-    for (const char *c = name; *c; ++c) ascii &= (unsigned char)*c >= 0x20U && (unsigned char)*c < 0x7fU;
-    if (ascii) snprintf(out, size, "%.*s", (int)(size - 1U), name);
-    else snprintf(out, size, "DEVICE %u", n + 1U);
+    if (!name[0]) {
+        snprintf(out, size, "设备 %u", n + 1U);
+        return;
+    }
+    size_t kept = 0;
+    while (name[kept]) {
+        const unsigned char c = (unsigned char)name[kept];
+        const size_t step = c < 0x80u ? 1U : (c & 0xe0u) == 0xc0u ? 2U : (c & 0xf0u) == 0xe0u ? 3U : 4U;
+        if (kept + step > size - 1U) break;
+        kept += step;
+    }
+    memcpy(out, name, kept);
+    out[kept] = 0;
+}
+
+/* The AI's emotion word in Chinese; an unknown one as it came. */
+static const char *emotion_word(const char *emotion)
+{
+    static const char *const words[][2] = {
+        {"happy", "开心"}, {"gentle", "温和"}, {"sad", "难过"},     {"angry", "生气"},  {"surprised", "惊讶"},
+        {"calm", "平静"},  {"neutral", "平静"}, {"thinking", "思考"}, {"shy", "害羞"},   {"excited", "兴奋"},
+        {"worried", "担心"}, {"sleepy", "困了"}, {"cool", "酷"},      {"loving", "喜爱"}, {"confused", "疑惑"},
+    };
+    for (size_t i = 0; i < sizeof words / sizeof words[0]; ++i)
+        if (!strcmp(emotion, words[i][0])) return words[i][1];
+    return emotion;
+}
+
+/* Text broken over lines first .. first + count - 1, whole characters. */
+static void wrap(xiaotai_ui_view_t *v, unsigned first, unsigned count, uint8_t ink, const char *text)
+{
+    const unsigned width = s.ui.config.width - 8U * s.ui.scale;
+    for (unsigned i = 0; i < count && first + i < XIAOTAI_UI_LINES && *text; ++i) {
+        size_t n = xiaotai_ui_text_fit(&s.ui, text, width);
+        if (!n) break;
+        if (n > sizeof v->lines[0].text - 1U) n = sizeof v->lines[0].text - 1U;
+        memcpy(v->lines[first + i].text, text, n);
+        v->lines[first + i].text[n] = 0;
+        v->lines[first + i].ink = ink;
+        text += n;
+    }
 }
 
 static void button(xiaotai_ui_view_t *v, unsigned i, const char *label, uint16_t action, bool primary, bool disabled)
@@ -201,88 +239,90 @@ static void build_view(xiaotai_ui_view_t *v)
     live_call_status_t call;
     live_call_status(&call);
     const bool busy = now.state != LIVE_AI_IDLE && now.state != LIVE_AI_OFF;
-    snprintf(v->title, sizeof v->title, "XIAOTAI 3.0  %s", live.online ? "ONLINE" : "OFFLINE");
-    snprintf(v->tabs[0], sizeof v->tabs[0], "AI");
-    snprintf(v->tabs[1], sizeof v->tabs[1], "CALLS");
-    snprintf(v->tabs[2], sizeof v->tabs[2], "ROOM");
+    snprintf(v->title, sizeof v->title, "小钛 3.0  %s", live.online ? "在线" : "离线");
+    snprintf(v->tabs[0], sizeof v->tabs[0], "AI 对话");
+    snprintf(v->tabs[1], sizeof v->tabs[1], "联系人");
+    snprintf(v->tabs[2], sizeof v->tabs[2], "对讲");
     v->tab = s.page;
     xiaotai_desk_status_t status;
     xiaotai_desk_status_get(&status);
-    xiaotai_desk_status_line_t lines[XIAOTAI_DESK_STATUS_LINES];
-    xiaotai_desk_status_lines(&status, lines);
     char text[XIAOTAI_UI_TEXT_MAX];
     if (s.page == 0) {
         const bool ai = busy && now.kind == LIVE_KIND_AI;
-        line(v, 0, ai ? XIAOTAI_UI_INK_GOOD : XIAOTAI_UI_INK_QUIET,
-             ai ? (now.state == LIVE_AI_TALKING ? "AI: TALKING" : "AI: CONNECTING") : "AI: READY");
-        line(v, 1, XIAOTAI_UI_INK_PLAIN, lines[7].text);  /* state and emotion */
-        line(v, 2, XIAOTAI_UI_INK_PLAIN, lines[8].text);  /* the last sentence */
+        const char *state = ai ? (now.state == LIVE_AI_TALKING ? "对话中" : "连接中") : "待命";
+        if (status.ai_emotion[0] && ai)
+            snprintf(text, sizeof text, "AI：%s  情绪：%s", state, emotion_word(status.ai_emotion));
+        else snprintf(text, sizeof text, "AI：%s", state);
+        line(v, 0, ai ? XIAOTAI_UI_INK_GOOD : XIAOTAI_UI_INK_QUIET, text);
+        /* The last sentence, over three lines. */
+        if (status.ai_text[0]) wrap(v, 1, 3, XIAOTAI_UI_INK_PLAIN, status.ai_text);
+        else line(v, 1, XIAOTAI_UI_INK_QUIET, "AI 的回答显示在这里");
         if (ai && now.state == LIVE_AI_TALKING) {
-            snprintf(text, sizeof text, "TALKING %u:%02u", (unsigned)(now.talking_s / 60U), (unsigned)(now.talking_s % 60U));
-            line(v, 3, XIAOTAI_UI_INK_QUIET, text);
-            line(v, 4, XIAOTAI_UI_INK_QUIET, "SAY SOMETHING, THEN TAP DONE");
+            snprintf(text, sizeof text, "已对话 %u:%02u", (unsigned)(now.talking_s / 60U), (unsigned)(now.talking_s % 60U));
+            line(v, 4, XIAOTAI_UI_INK_QUIET, text);
+            line(v, 5, XIAOTAI_UI_INK_QUIET, "说完后点「说完」，AI 马上回答");
         }
-        if (!busy) button(v, 0, "START AI", ACT_START, true, false);
+        if (!busy) button(v, 0, "开始对话", ACT_START, true, false);
         else if (ai) {
-            button(v, 0, "DONE", ACT_DONE, true, now.state != LIVE_AI_TALKING);
-            button(v, 1, "END AI", ACT_STOP, false, false);
-        } else button(v, 0, "BUSY", ACT_START, false, true);
+            button(v, 0, "说完", ACT_DONE, true, now.state != LIVE_AI_TALKING);
+            button(v, 1, "结束", ACT_STOP, false, false);
+        } else button(v, 0, "忙", ACT_START, false, true);
     } else if (s.page == 1) {
         const bool in_call = busy && (now.kind == LIVE_KIND_CALL_IN || now.kind == LIVE_KIND_CALL_OUT);
         if (in_call) {
-            char name[64] = "", who[24];
+            char name[64] = "", who[64];
             (void)live_contact_name(now.peer, name, sizeof name);
             label_of(name, 0, who, sizeof who);
-            snprintf(text, sizeof text, "%s %s", now.kind == LIVE_KIND_CALL_IN ? "FROM" : "TO", who);
+            snprintf(text, sizeof text, "%s：%s", now.kind == LIVE_KIND_CALL_IN ? "来电" : "去电", who);
             line(v, 0, XIAOTAI_UI_INK_GOOD, text);
-            snprintf(text, sizeof text, "%s  %u:%02u", now.state == LIVE_AI_TALKING ? "IN CALL" : "CALLING",
+            snprintf(text, sizeof text, "%s  %u:%02u", now.state == LIVE_AI_TALKING ? "通话中" : "呼叫中",
                      (unsigned)(now.talking_s / 60U), (unsigned)(now.talking_s % 60U));
             line(v, 1, XIAOTAI_UI_INK_PLAIN, text);
-            line(v, 2, XIAOTAI_UI_INK_QUIET, now.video ? "VIDEO: CAMERA SENDS H.264" : "VOICE CALL");
-            button(v, 0, "HANG UP", ACT_HANGUP, true, false);
-            button(v, 1, now.video ? "VIDEO ON" : "VIDEO OFF", ACT_VIDEO, false, true);
+            line(v, 2, XIAOTAI_UI_INK_QUIET, now.video ? "视频通话：摄像头 H.264 上行" : "语音通话");
+            button(v, 0, "挂断", ACT_HANGUP, true, false);
+            button(v, 1, now.video ? "视频开" : "视频关", ACT_VIDEO, false, true);
         } else {
-            snprintf(text, sizeof text, "DEVICES  (MODE %s)", video_mode ? "VIDEO" : "VOICE");
+            snprintf(text, sizeof text, "设备联系人（%s）", video_mode ? "视频呼叫" : "语音呼叫");
             line(v, 0, XIAOTAI_UI_INK_QUIET, text);
             unsigned shown = 0;
             for (unsigned k = 0; k < CONTACTS_SHOWN; ++k) {
-                char name[64], id[2], who[24];
+                char name[64], id[2], who[64];
                 bool online = false;
                 if (!live_device_contact(s.contacts_from + k, name, sizeof name, id, sizeof id, &online)) break;
                 label_of(name, s.contacts_from + k, who, sizeof who);
-                snprintf(text, sizeof text, "%u  %s  %s", k + 1U, who, online ? "ONLINE" : "");
+                snprintf(text, sizeof text, "%u  %s  %s", k + 1U, who, online ? "在线" : "");
                 line(v, 1U + k, online ? XIAOTAI_UI_INK_GOOD : XIAOTAI_UI_INK_PLAIN, text);
                 char label[XIAOTAI_UI_LABEL_MAX];
-                snprintf(label, sizeof label, "CALL %u", k + 1U);
+                snprintf(label, sizeof label, "呼叫 %u", k + 1U);
                 button(v, k, label, (uint16_t)(ACT_CALL0 + k), false, busy);
                 ++shown;
             }
-            if (!shown) line(v, 1, XIAOTAI_UI_INK_QUIET, "NO DEVICE CONTACTS");
-            line(v, 5, XIAOTAI_UI_INK_QUIET, "WECHAT CONTACTS ARE NOT LISTED");
-            button(v, 3, "MORE/MODE", ACT_MORE, false, false);
+            if (!shown) line(v, 1, XIAOTAI_UI_INK_QUIET, "没有设备联系人");
+            line(v, 5, XIAOTAI_UI_INK_QUIET, "这里只列设备，不列微信联系人");
+            button(v, 3, "更多/模式", ACT_MORE, false, false);
         }
     } else {
         const bool in_room = busy && now.kind == LIVE_KIND_ROOM;
         if (in_room) {
-            snprintf(text, sizeof text, "IN ROOM %s", call.room_code[0] ? call.room_code : "");
+            snprintf(text, sizeof text, "对讲房间 %s", call.room_code[0] ? call.room_code : "");
             line(v, 0, XIAOTAI_UI_INK_GOOD, text);
-            line(v, 1, now.ptt ? XIAOTAI_UI_INK_GOOD : XIAOTAI_UI_INK_PLAIN, now.ptt ? "YOU ARE TALKING" : "LISTENING");
+            line(v, 1, now.ptt ? XIAOTAI_UI_INK_GOOD : XIAOTAI_UI_INK_PLAIN, now.ptt ? "正在说话" : "收听中");
             if (call.room_password[0]) {
-                snprintf(text, sizeof text, "PASSWORD %s", call.room_password);
+                snprintf(text, sizeof text, "房间口令 %s", call.room_password);
                 line(v, 2, XIAOTAI_UI_INK_QUIET, text);
             }
-            button(v, 0, now.ptt ? "STOP TALK" : "TALK", ACT_TALK, true, now.state != LIVE_AI_TALKING);
-            button(v, 1, "LEAVE", ACT_LEAVE, false, false);
+            button(v, 0, now.ptt ? "停止说话" : "说话", ACT_TALK, true, now.state != LIVE_AI_TALKING);
+            button(v, 1, "离开", ACT_LEAVE, false, false);
         } else {
-            line(v, 0, XIAOTAI_UI_INK_QUIET, "NOT IN A ROOM");
-            button(v, 0, "JOIN ROOM", ACT_ROOM, true, busy);
+            line(v, 0, XIAOTAI_UI_INK_QUIET, "未在对讲房间");
+            button(v, 0, "加入房间", ACT_ROOM, true, busy);
         }
     }
     if (call.ringing) {
         v->overlay = true;
-        snprintf(v->overlay_text, sizeof v->overlay_text, "INCOMING DEVICE CALL");
-        snprintf(v->overlay_yes, sizeof v->overlay_yes, "ANSWER");
-        snprintf(v->overlay_no, sizeof v->overlay_no, "REJECT");
+        snprintf(v->overlay_text, sizeof v->overlay_text, "设备来电");
+        snprintf(v->overlay_yes, sizeof v->overlay_yes, "接听");
+        snprintf(v->overlay_no, sizeof v->overlay_no, "拒接");
     }
 }
 
@@ -376,6 +416,33 @@ xiaotai_err_t status_screen_ui_start(void)
     printf("touch ui: start 0x%x (%ux%u)\n", (unsigned)err, (unsigned)s.panel.config.width,
            (unsigned)s.panel.config.height);
     return err;
+}
+
+void status_screen_ui_text(uint32_t *cjk, uint32_t *missing, uint32_t *cjk_shown, uint32_t *missing_shown,
+                           bool *glyphs)
+{
+    *cjk = s.ui.cjk_drawn;
+    *missing = s.ui.missing_drawn;
+    *cjk_shown = s.ui.cjk_shown;
+    *missing_shown = s.ui.missing_shown;
+    *glyphs = xiaotai_ui_has_cjk();
+}
+
+bool status_screen_ui_shot_row(uint16_t y, char *out, size_t size)
+{
+    static xiaotai_ui_t copy;
+    static uint16_t row[1024];
+    if (!s.ui_mode || !s.ui.drawn || s.ui.config.width > sizeof row / sizeof row[0] || size <= s.ui.config.width)
+        return false;
+    copy = s.ui; /* what the screen shows, read on the console's task */
+    if (!xiaotai_ui_frame_row(&copy, y, row)) return false;
+    for (uint16_t x = 0; x < copy.config.width; ++x) {
+        const unsigned r = (row[x] >> 11) * 255U / 31U, g = ((row[x] >> 5) & 63U) * 255U / 63U,
+                       b = (row[x] & 31U) * 255U / 31U;
+        out[x] = (299U * r + 587U * g + 114U * b) / 1000U > 120U ? '#' : '.';
+    }
+    out[copy.config.width] = 0;
+    return true;
 }
 
 void status_screen_ui_stats(uint32_t *draws, uint32_t *max_ms, uint32_t *actions, uint32_t *misses)

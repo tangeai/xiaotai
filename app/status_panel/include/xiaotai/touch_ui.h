@@ -17,10 +17,14 @@
  *   overlay (when shown): a strip across the middle with its text and two
  *   buttons; while it is shown only its buttons answer a touch.
  *
- * Text is upper-case ASCII (lower case is drawn upper; other bytes as '?').
- * A draw paints the whole screen when the view changed and nothing when it
+ * Text is UTF-8: ASCII in the 5x7 font (lower case drawn upper), Chinese
+ * characters and symbols in 16x16 one-bit glyphs (GB2312's set, from the
+ * shared Noto Sans CJK SC font) unless the build leaves them out
+ * (XIAOTAI_STATUS_PANEL_CJK off, for small flash); a character without a
+ * glyph is drawn as '?' and counted. A draw paints the whole screen when the view changed and nothing when it
  * did not. Plain C11, no allocation; one UI is used by one task. */
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "xiaotai/status_panel.h"
@@ -29,8 +33,8 @@
 extern "C" {
 #endif
 
-#define XIAOTAI_UI_TEXT_MAX 40U   /* characters of a line, with the terminator */
-#define XIAOTAI_UI_LABEL_MAX 16U  /* of a button or a tab */
+#define XIAOTAI_UI_TEXT_MAX 112U  /* UTF-8 bytes of a line, with the terminator */
+#define XIAOTAI_UI_LABEL_MAX 24U  /* of a button or a tab */
 #define XIAOTAI_UI_LINES 6U
 #define XIAOTAI_UI_BUTTONS 4U
 #define XIAOTAI_UI_TABS 3U
@@ -86,6 +90,10 @@ typedef struct {
     xiaotai_ui_view_t shown;           /* what the screen shows, valid when drawn */
     bool drawn;
     uint32_t draws, presents, failures;
+    /* Characters drawn by the draws: from the Chinese glyphs, and as '?'
+     * for want of a glyph; and the same for the screen shown now. */
+    uint32_t cjk_drawn, missing_drawn;
+    uint16_t cjk_shown, missing_shown;
 } xiaotai_ui_t;
 
 /* XIAOTAI_ERR_INVALID_ARG for a missing buffer or present(), or a screen
@@ -98,6 +106,16 @@ xiaotai_err_t xiaotai_ui_draw(xiaotai_ui_t *ui, const xiaotai_ui_view_t *view, b
 uint16_t xiaotai_ui_hit(const xiaotai_ui_t *ui, uint16_t x, uint16_t y);
 /* The next draw paints everything. */
 void xiaotai_ui_invalidate(xiaotai_ui_t *ui);
+/* Pixels text takes on a line; and how many of its bytes, whole characters,
+ * fit in width pixels (to break a long sentence over lines). */
+unsigned xiaotai_ui_text_width(const xiaotai_ui_t *ui, const char *text);
+size_t xiaotai_ui_text_fit(const xiaotai_ui_t *ui, const char *text, unsigned width);
+/* The screen row y of what is shown, RGB565 as computed (not byte-swapped),
+ * into row (config.width pixels): a read-only look at the frame for checks.
+ * False when nothing is drawn or y is off the screen. */
+bool xiaotai_ui_frame_row(const xiaotai_ui_t *ui, uint16_t y, uint16_t *row);
+/* True when this build carries the Chinese glyphs. */
+bool xiaotai_ui_has_cjk(void);
 
 #ifdef __cplusplus
 }

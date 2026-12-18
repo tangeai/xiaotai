@@ -165,6 +165,17 @@ static bool ai_subtitle_change(xiaotai_desk_status_t *status, const xiaotai_even
     line[used] = 0;
     ++status->ai_sentences;
     memcpy(status->ai_subtitle, line, used + 1U);
+    /* The sentence itself for a screen with Chinese glyphs: cut before a
+     * character that would not fit whole. */
+    size_t kept = 0;
+    while (kept < limit && text[kept]) {
+        const unsigned char c = (unsigned char)text[kept];
+        const size_t n = c < 0x80u ? 1U : (c & 0xe0u) == 0xc0u ? 2U : (c & 0xf0u) == 0xe0u ? 3U : 4U;
+        if (kept + n > limit || kept + n > sizeof status->ai_text - 1U) break;
+        kept += n;
+    }
+    memcpy(status->ai_text, text, kept);
+    status->ai_text[kept] = 0;
     return true;
 }
 
