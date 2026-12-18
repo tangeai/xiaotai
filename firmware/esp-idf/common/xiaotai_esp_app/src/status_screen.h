@@ -8,6 +8,7 @@
  * changed. On a resident device the title carries a button for the AI
  * conversation, and the main key starts or ends it too. */
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "xiaotai/port/err.h"
@@ -56,3 +57,12 @@ xiaotai_err_t status_screen_ui_start(void);
 /* [any] The touch UI's draws, slowest draw, touches that meant an action and
  * touches that hit nothing. */
 void status_screen_ui_stats(uint32_t *draws, uint32_t *max_ms, uint32_t *actions, uint32_t *misses);
+/* Characters the touch UI drew from its Chinese glyphs and as '?' for want of
+ * one, over all draws and on the screen shown now; whether the build has the
+ * glyphs. */
+void status_screen_ui_text(uint32_t *cjk, uint32_t *missing, uint32_t *cjk_shown, uint32_t *missing_shown,
+                           bool *glyphs);
+/* Screen row y of the touch UI as shown, one character a pixel ('#' light,
+ * '.' dark) into out (more than the screen's width): a read-only look at the
+ * frame. False outside the UI or for a row off the screen. */
+bool status_screen_ui_shot_row(uint16_t y, char *out, size_t size);

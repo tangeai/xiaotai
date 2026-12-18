@@ -68,6 +68,7 @@ typedef enum {
 #define XIAOTAI_DESK_EMOTION_MAX 12U
 #define XIAOTAI_DESK_SUBTITLE_MAX 34U /* fits the subtitle line after "SAYS " */
 #define XIAOTAI_DESK_TALKER_MAX 13U   /* fits the room line after "ROOM RX " */
+#define XIAOTAI_DESK_AI_TEXT_MAX 97U  /* the last sentence in UTF-8, whole characters, with the terminator */
 
 typedef struct {
     uint32_t revision;                 /* advances with every change; 0 before the desk started */
@@ -87,6 +88,7 @@ typedef struct {
     uint32_t ai_sentences;
     char ai_emotion[XIAOTAI_DESK_EMOTION_MAX];  /* "" before the first */
     char ai_subtitle[XIAOTAI_DESK_SUBTITLE_MAX]; /* the last sentence in ASCII ('?' for each other character) */
+    char ai_text[XIAOTAI_DESK_AI_TEXT_MAX];      /* the same sentence as sent (UTF-8), cut at a character */
     uint8_t intercom;                  /* xiaotai_intercom_state_t of the room (xiaotai/intercom.h) */
     uint8_t intercom_members;          /* other members in the room */
     bool intercom_by_call;             /* suspended because a call took the audio */

@@ -3,6 +3,7 @@
 
 #include <string.h>
 
+#include "status_panel_cjk.h"
 #include "status_panel_font.h"
 
 #define CELL_COLUMNS (STATUS_PANEL_GLYPH_COLUMNS + 1U)
@@ -48,44 +49,130 @@ static bool inside(const xiaotai_ui_rect_t *r, uint16_t x, uint16_t y)
     return x >= r->x && x < r->x + r->width && y >= r->y && y < r->y + r->height;
 }
 
-static unsigned text_width(const xiaotai_ui_t *ui, const char *text)
+/* The next character of UTF-8 text; a broken sequence is U+FFFD. */
+static uint32_t next_char(const char **cursor)
 {
-    const size_t n = strlen(text);
-    return n ? (unsigned)n * CELL_COLUMNS * ui->scale - ui->scale : 0U;
+    const unsigned char *p = (const unsigned char *)*cursor;
+    uint32_t c = 0xfffdU;
+    unsigned n = 1;
+    if (p[0] < 0x80U) c = p[0];
+    else if ((p[0] & 0xe0U) == 0xc0U && (p[1] & 0xc0U) == 0x80U) {
+        c = ((uint32_t)(p[0] & 0x1fU) << 6) | (p[1] & 0x3fU);
+        n = 2;
+    } else if ((p[0] & 0xf0U) == 0xe0U && (p[1] & 0xc0U) == 0x80U && (p[2] & 0xc0U) == 0x80U) {
+        c = ((uint32_t)(p[0] & 0x0fU) << 12) | ((uint32_t)(p[1] & 0x3fU) << 6) | (p[2] & 0x3fU);
+        n = 3;
+    } else if ((p[0] & 0xf8U) == 0xf0U && (p[1] & 0xc0U) == 0x80U && (p[2] & 0xc0U) == 0x80U &&
+               (p[3] & 0xc0U) == 0x80U) {
+        c = 0x10000U;  /* beyond the glyphs (emoji and the like): drawn as '?' */
+        n = 4;
+    }
+    *cursor += n;
+    return c;
 }
 
-/* One row of text: the row of glyph pixels at y_in_text (from the text's top)
- * from x0, clipped to [x0, limit). */
-static void text_row(const xiaotai_ui_t *ui, uint16_t *row, const char *text, unsigned x0, unsigned limit,
-                     unsigned y_in_text, uint16_t color)
+/* The text box: the 5x7 glyphs (times scale) stand on the Chinese glyphs'
+ * baseline, which leaves two rows below it. */
+static unsigned base_row(const xiaotai_ui_t *ui)
 {
-    const unsigned scale = ui->scale;
-    const unsigned glyph_row = y_in_text / scale;
-    if (glyph_row >= STATUS_PANEL_GLYPH_ROWS) return;
-    for (const char *c = text; *c && x0 < limit; ++c, x0 += CELL_COLUMNS * scale) {
-        const uint8_t bits = glyph(*c)[glyph_row];
-        for (unsigned gx = 0; bits && gx < STATUS_PANEL_GLYPH_COLUMNS; ++gx) {
-            if (!(bits & (0x10u >> gx))) continue;
-            for (unsigned s = 0; s < scale; ++s) {
-                const unsigned x = x0 + gx * scale + s;
-                if (x < limit) row[x] = color;
+    const unsigned ascii = STATUS_PANEL_GLYPH_ROWS * ui->scale;
+    return ascii > STATUS_PANEL_CJK_SIZE - 2U ? ascii : STATUS_PANEL_CJK_SIZE - 2U;
+}
+
+static unsigned text_height(const xiaotai_ui_t *ui)
+{
+    return base_row(ui) + 2U;
+}
+
+/* Pixels from one character's left edge to the next one's, and of the gap
+ * that ends it. */
+static unsigned advance(const xiaotai_ui_t *ui, uint32_t c, unsigned *gap)
+{
+    if (c >= 0x80U && status_panel_cjk_glyph(c)) {
+        *gap = 2U;
+        return STATUS_PANEL_CJK_SIZE + 2U;
+    }
+    *gap = ui->scale;
+    return CELL_COLUMNS * ui->scale;
+}
+
+unsigned xiaotai_ui_text_width(const xiaotai_ui_t *ui, const char *text)
+{
+    if (!ui || !text) return 0;
+    unsigned width = 0, gap = 0;
+    for (const char *c = text; *c;) width += advance(ui, next_char(&c), &gap);
+    return width - gap;
+}
+
+size_t xiaotai_ui_text_fit(const xiaotai_ui_t *ui, const char *text, unsigned width)
+{
+    if (!ui || !text) return 0;
+    unsigned used = 0, gap = 0;
+    const char *c = text;
+    while (*c) {
+        const char *at = c;
+        const unsigned step = advance(ui, next_char(&c), &gap);
+        if (used + step - gap > width) return (size_t)(at - text);
+        used += step;
+    }
+    return (size_t)(c - text);
+}
+
+typedef struct {
+    uint32_t cjk, missing;
+} text_count_t;
+
+/* One row of text: the row of glyph pixels at y_in_text (from the text box's
+ * top) from x0, clipped to [x0, limit). count (may be NULL) gets each
+ * character once, on the box's top row. */
+static void text_row(const xiaotai_ui_t *ui, uint16_t *row, const char *text, unsigned x0, unsigned limit,
+                     unsigned y_in_text, uint16_t color, text_count_t *count)
+{
+    const unsigned scale = ui->scale, base = base_row(ui);
+    const unsigned ascii_top = base - STATUS_PANEL_GLYPH_ROWS * scale;
+    const unsigned cjk_top = base + 2U - STATUS_PANEL_CJK_SIZE;
+    for (const char *c = text; *c && x0 < limit;) {
+        const uint32_t code = next_char(&c);
+        const uint8_t *cjk = code >= 0x80U ? status_panel_cjk_glyph(code) : NULL;
+        unsigned gap;
+        const unsigned step = advance(ui, code, &gap);
+        if (count && !y_in_text && code >= 0x80U) {
+            if (cjk) ++count->cjk;
+            else ++count->missing;
+        }
+        if (cjk) {
+            if (y_in_text >= cjk_top && y_in_text - cjk_top < STATUS_PANEL_CJK_SIZE) {
+                const unsigned r = y_in_text - cjk_top;
+                const unsigned bits = ((unsigned)cjk[2U * r] << 8) | cjk[2U * r + 1U];
+                for (unsigned gx = 0; bits && gx < STATUS_PANEL_CJK_SIZE; ++gx)
+                    if ((bits & (0x8000U >> gx)) && x0 + gx < limit) row[x0 + gx] = color;
+            }
+        } else if (y_in_text >= ascii_top && (y_in_text - ascii_top) / scale < STATUS_PANEL_GLYPH_ROWS) {
+            const uint8_t bits = glyph(code < 0x80U ? (char)code : '?')[(y_in_text - ascii_top) / scale];
+            for (unsigned gx = 0; bits && gx < STATUS_PANEL_GLYPH_COLUMNS; ++gx) {
+                if (!(bits & (0x10u >> gx))) continue;
+                for (unsigned k = 0; k < scale; ++k) {
+                    const unsigned x = x0 + gx * scale + k;
+                    if (x < limit) row[x] = color;
+                }
             }
         }
+        x0 += step;
     }
 }
 
 /* A filled box with its label centred, on the screen row y. */
 static void box_row(const xiaotai_ui_t *ui, uint16_t *row, const xiaotai_ui_rect_t *r, uint16_t y, uint16_t fill,
-                    const char *label, uint16_t color)
+                    const char *label, uint16_t color, text_count_t *count)
 {
     if (y < r->y || y >= r->y + r->height) return;
     for (unsigned x = r->x; x < (unsigned)r->x + r->width; ++x) row[x] = fill;
-    const unsigned glyph_h = STATUS_PANEL_GLYPH_ROWS * ui->scale;
+    const unsigned glyph_h = text_height(ui);
     const unsigned top = r->y + (r->height > glyph_h ? (r->height - glyph_h) / 2U : 0U);
     if (y < top) return;
-    const unsigned w = text_width(ui, label);
+    const unsigned w = xiaotai_ui_text_width(ui, label);
     const unsigned x0 = r->x + (r->width > w ? (r->width - w) / 2U : 0U);
-    text_row(ui, row, label, x0, (unsigned)r->x + r->width, y - top, color);
+    text_row(ui, row, label, x0, (unsigned)r->x + r->width, y - top, color, count);
 }
 
 /* The rectangles of the shown view's buttons that are not empty, in order. */
@@ -121,20 +208,21 @@ static void overlay_rects(const xiaotai_ui_t *ui, xiaotai_ui_rect_t *yes, xiaota
     *no = (xiaotai_ui_rect_t){(uint16_t)(o->x + 2U * gap + w), (uint16_t)(o->y + half), (uint16_t)w, (uint16_t)h};
 }
 
-static void paint_row(const xiaotai_ui_t *ui, const xiaotai_ui_view_t *v, uint16_t *row, uint16_t y)
+static void paint_row(const xiaotai_ui_t *ui, const xiaotai_ui_view_t *v, uint16_t *row, uint16_t y, text_count_t *count)
 {
     const uint16_t width = ui->config.width;
     for (uint16_t x = 0; x < width; ++x) row[x] = BACKGROUND;
-    const unsigned glyph_h = STATUS_PANEL_GLYPH_ROWS * ui->scale;
+    const unsigned glyph_h = text_height(ui);
     if (inside(&ui->title, 0, y)) {
         for (uint16_t x = 0; x < width; ++x) row[x] = TITLE_BACKGROUND;
         const unsigned top = (ui->title.height - glyph_h) / 2U;
-        if (y >= top) text_row(ui, row, v->title, 4U * ui->scale, width, y - top, WHITE);
+        if (y >= top) text_row(ui, row, v->title, 4U * ui->scale, width, y - top, WHITE, count);
     } else if (inside(&ui->lines, 0, y)) {
         const unsigned i = (y - ui->lines.y) / ui->line_height;
         if (i < XIAOTAI_UI_LINES) {
-            const unsigned top = ui->lines.y + i * ui->line_height + (ui->line_height - glyph_h) / 2U;
-            if (y >= top) text_row(ui, row, v->lines[i].text, 4U * ui->scale, width, y - top, ink(v->lines[i].ink));
+            const unsigned top =
+                ui->lines.y + i * ui->line_height + (ui->line_height > glyph_h ? (ui->line_height - glyph_h) / 2U : 0U);
+            if (y >= top) text_row(ui, row, v->lines[i].text, 4U * ui->scale, width, y - top, ink(v->lines[i].ink), count);
         }
     } else if (inside(&ui->row, 0, y)) {
         xiaotai_ui_rect_t rects[XIAOTAI_UI_BUTTONS];
@@ -143,12 +231,12 @@ static void paint_row(const xiaotai_ui_t *ui, const xiaotai_ui_view_t *v, uint16
         for (unsigned k = 0; k < n; ++k) {
             const xiaotai_ui_button_t *b = &v->buttons[index[k]];
             box_row(ui, row, &rects[k], y, b->disabled ? BUTTON_DIM : b->primary ? BUTTON_PRIMARY : BUTTON, b->label,
-                    b->disabled ? ink(XIAOTAI_UI_INK_QUIET) : WHITE);
+                    b->disabled ? ink(XIAOTAI_UI_INK_QUIET) : WHITE, count);
         }
     } else if (inside(&ui->tabbar, 0, y)) {
         for (unsigned i = 0; i < XIAOTAI_UI_TABS; ++i) {
             const xiaotai_ui_rect_t r = tab_rect(ui, i);
-            box_row(ui, row, &r, y, i == v->tab ? TAB_SELECTED : TAB, v->tabs[i], WHITE);
+            box_row(ui, row, &r, y, i == v->tab ? TAB_SELECTED : TAB, v->tabs[i], WHITE, count);
         }
     }
     if (v->overlay && inside(&ui->overlay, ui->overlay.x, y)) {
@@ -157,14 +245,14 @@ static void paint_row(const xiaotai_ui_t *ui, const xiaotai_ui_view_t *v, uint16
         const unsigned half = o->height / 2U;
         const unsigned top = o->y + (half > glyph_h ? (half - glyph_h) / 2U : 0U);
         if (y >= top && y < o->y + half) {
-            const unsigned w = text_width(ui, v->overlay_text);
+            const unsigned w = xiaotai_ui_text_width(ui, v->overlay_text);
             text_row(ui, row, v->overlay_text, o->x + (o->width > w ? (o->width - w) / 2U : 0U),
-                     (unsigned)o->x + o->width, y - top, WHITE);
+                     (unsigned)o->x + o->width, y - top, WHITE, count);
         }
         xiaotai_ui_rect_t yes, no;
         overlay_rects(ui, &yes, &no);
-        box_row(ui, row, &yes, y, YES, v->overlay_yes, WHITE);
-        box_row(ui, row, &no, y, NO, v->overlay_no, WHITE);
+        box_row(ui, row, &yes, y, YES, v->overlay_yes, WHITE, count);
+        box_row(ui, row, &no, y, NO, v->overlay_no, WHITE, count);
     }
 }
 
@@ -202,11 +290,12 @@ xiaotai_err_t xiaotai_ui_draw(xiaotai_ui_t *ui, const xiaotai_ui_view_t *view, b
     if (!ui || !view || !ui->scale) return XIAOTAI_ERR_INVALID_ARG;
     if (ui->drawn && !memcmp(&ui->shown, view, sizeof *view)) return XIAOTAI_OK;
     const xiaotai_status_panel_config_t *c = &ui->config;
+    text_count_t count = {0, 0};
     for (uint16_t y = 0; y < c->height;) {
         const uint16_t rows = (uint16_t)(c->height - y < c->strip_rows ? c->height - y : c->strip_rows);
         for (uint16_t r = 0; r < rows; ++r) {
             uint16_t *row = c->strip + (size_t)r * c->width;
-            paint_row(ui, view, row, (uint16_t)(y + r));
+            paint_row(ui, view, row, (uint16_t)(y + r), &count);
             if (c->swap_bytes)
                 for (uint16_t x = 0; x < c->width; ++x) row[x] = (uint16_t)((row[x] >> 8) | (row[x] << 8));
         }
@@ -223,6 +312,10 @@ xiaotai_err_t xiaotai_ui_draw(xiaotai_ui_t *ui, const xiaotai_ui_view_t *view, b
     memcpy(&ui->shown, view, sizeof *view);
     ui->drawn = true;
     ++ui->draws;
+    ui->cjk_drawn += count.cjk;
+    ui->missing_drawn += count.missing;
+    ui->cjk_shown = (uint16_t)(count.cjk > 0xffffU ? 0xffffU : count.cjk);
+    ui->missing_shown = (uint16_t)(count.missing > 0xffffU ? 0xffffU : count.missing);
     if (painted) *painted = true;
     return XIAOTAI_OK;
 }
@@ -250,4 +343,16 @@ uint16_t xiaotai_ui_hit(const xiaotai_ui_t *ui, uint16_t x, uint16_t y)
         if (inside(&rects[k], x, y)) return b->disabled ? XIAOTAI_UI_NONE : b->action;
     }
     return XIAOTAI_UI_NONE;
+}
+
+bool xiaotai_ui_frame_row(const xiaotai_ui_t *ui, uint16_t y, uint16_t *row)
+{
+    if (!ui || !row || !ui->drawn || y >= ui->config.height) return false;
+    paint_row(ui, &ui->shown, row, y, NULL);
+    return true;
+}
+
+bool xiaotai_ui_has_cjk(void)
+{
+    return status_panel_cjk_present();
 }

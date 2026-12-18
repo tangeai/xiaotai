@@ -14,6 +14,9 @@ include("${CMAKE_CURRENT_LIST_DIR}/generated/xiaotai_3_0.cmake")
 set(PROJECT_VER "${XIAOTAI_FIRMWARE_VERSION}")
 xiaotai_components(${XIAOTAI_COMPONENTS})
 set(EXTRA_COMPONENT_DIRS ${XIAOTAI_COMPONENT_DIRS} "${XIAOTAI_REPO}/${XIAOTAI_BOARD_DIR}")
+# T1 (4 MB flash, a 128x64 OLED without the touch UI): leave the status
+# panel's 16x16 Chinese glyphs (about 230 KB) out of the build.
+set(XIAOTAI_STATUS_PANEL_CJK OFF)
 # Build main and what it requires, nothing else of ESP-IDF.
 set(COMPONENTS main)
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
