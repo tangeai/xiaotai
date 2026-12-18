@@ -13,7 +13,9 @@
  *                    then methods: "caption" (params caption_type 1 the AI,
  *                     otherwise the user; text; is_final; emotion),
  *                     "round_start", "round_end", "interrupt", "end_session"
- *   device -> agent  {"jsonrpc":"2.0","method":"end_session"} to finish.
+ *   device -> agent  {"jsonrpc":"2.0","method":"submit_speech"} when the user is
+ *                    done speaking, {"jsonrpc":"2.0","method":"end_session"} to
+ *                    finish.
  *
  * Audio is G.711 A-law at 8 kHz, mono, both ways (core/media), on stream
  * XIAOTAI_AI_WIRE_STREAM. Pure functions on the caller's memory over the
@@ -38,6 +40,8 @@ extern "C" {
 #define XIAOTAI_AI_WIRE_EMOTION_MAX 32U
 #define XIAOTAI_AI_WIRE_TOKENS 96U          /* JSON values of one message */
 #define XIAOTAI_AI_WIRE_END_SESSION "{\"jsonrpc\":\"2.0\",\"method\":\"end_session\"}"
+/* The user finished speaking (a "done" button): the agent answers now. */
+#define XIAOTAI_AI_WIRE_SUBMIT "{\"jsonrpc\":\"2.0\",\"method\":\"submit_speech\"}"
 
 /* True when word is the conversation's command (either direction's form:
  * the reply bit and the shifted command form are both accepted). */

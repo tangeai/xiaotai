@@ -193,6 +193,27 @@ int main(void)
     xiaotai_status_panel_invalidate(&panel);
     assert(xiaotai_status_panel_draw(&panel, &s, &painted) == XIAOTAI_OK && painted == XIAOTAI_DESK_STATUS_LINES);
 
+    /* The title's button: drawn at the right end of the title band only, a
+     * change repaints the title alone, the hit test follows what is shown. */
+    assert(!xiaotai_status_panel_button_hit(&panel, W - 2U, 2U));
+    xiaotai_status_panel_set_button(&panel, "AI TALK");
+    reset_counts();
+    assert(xiaotai_status_panel_draw(&panel, &s, &painted) == XIAOTAI_OK && painted == 1);
+    for (unsigned y = 0; y < H; ++y) assert(s_rows_covered[y] == (y < panel.title_height ? 1U : 0U));
+    const uint16_t button_color = s_screen[1][W - 2U];
+    assert(button_color != s_screen[1][2] && s_screen[1][W / 2U] == s_screen[1][2]);
+    assert(xiaotai_status_panel_button_hit(&panel, W - 2U, 2U));
+    assert(!xiaotai_status_panel_button_hit(&panel, W - 2U, panel.title_height));
+    assert(!xiaotai_status_panel_button_hit(&panel, 2U, 2U));
+    /* The same label again: nothing to paint. */
+    assert(xiaotai_status_panel_draw(&panel, &s, &painted) == XIAOTAI_OK && painted == 0);
+    xiaotai_status_panel_set_button(&panel, "HANG UP AND MORE THAN FITS");
+    assert(xiaotai_status_panel_draw(&panel, &s, &painted) == XIAOTAI_OK && painted == 1);
+    assert(strlen(panel.shown_button) == XIAOTAI_STATUS_PANEL_BUTTON_MAX - 1U);
+    xiaotai_status_panel_set_button(&panel, NULL);
+    assert(xiaotai_status_panel_draw(&panel, &s, &painted) == XIAOTAI_OK && painted == 1);
+    assert(!xiaotai_status_panel_button_hit(&panel, W - 2U, 2U) && s_screen[1][W - 2U] == s_screen[1][2]);
+
     /* Byte swapping: the same screen, every pixel with its bytes exchanged. */
     static uint16_t plain[H][W];
     memcpy(plain, s_screen, sizeof plain);
