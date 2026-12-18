@@ -13,7 +13,7 @@ set(tirtc)
 if(XIAOTAI_TIRTC_DIR OR NOT "$ENV{XIAOTAI_TIRTC_DIR}" STREQUAL "")
     set(tirtc xiaotai_rtc_tirtc)
 endif()
-set(app_sources src/esp_app.c src/status_screen.c src/signaling_check.c src/media_check.c)
+set(app_sources src/esp_app.c src/status_screen.c src/signaling_check.c src/media_check.c src/live_check.c)
 list(TRANSFORM app_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/")
 idf_component_register(SRCS ${app_sources}
                        INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/include"
@@ -21,7 +21,8 @@ idf_component_register(SRCS ${app_sources}
                        PRIV_REQUIRES xiaotai_port xiaotai_framework xiaotai_at xiaotai_hal xiaotai_identity xiaotai_discovery
                                      xiaotai_desk xiaotai_status_panel xiaotai_desk_console xiaotai_net xiaotai_signaling
                                      xiaotai_rtc xiaotai_media xiaotai_call xiaotai_ai_chat xiaotai_intercom xiaotai_protocol
-                                     xiaotai_contacts xiaotai_bridge ${tirtc})
+                                     xiaotai_contacts xiaotai_bridge xiaotai_api xiaotai_cloud xiaotai_discovery xiaotai_json
+                                     ${tirtc})
 if(tirtc)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE XIAOTAI_ESP_APP_TIRTC=1)
 endif()
