@@ -40,4 +40,18 @@ python3 tools/firmware/app_only_flash.py <构建目录> --project firmware/esp-i
 
 `app_only_flash.py` 只检查、不烧录：核对编出的分区表与 `partitions.csv` 一致、应用落在 0x200000 之上的应用槽且装得下，然后打印只写应用槽的 esptool 命令（`--after watchdog-reset`）。板子当前跑的若不是小钛，先按住 BOOT 再开机进下载模式。
 
+## 打成板子官方的安装包（`app.irisfw`）
+
+ESP-Mosaico 的 Vibe Mode 和乐鑫 ESP-Mosaico 工具安装的是 System Update 包（`esp-iris-system-update/0.2`，不签名）：一个 ZIP，只装第 5 版布局的分区表扇区（0x8000）和 `main_app` 的应用镜像（0x210000），引导程序和板子自带的系统不动。编完后：
+
+```sh
+python3 tools/firmware/irisfw_package.py <构建目录> --project firmware/esp-idf/esp32s31/mosaico-s31-xiaotai
+```
+
+脚本先照 `app_only_flash.py` 核对（编出的分区表等于 `partitions.csv`、应用在 2 MB 之上且装得下 `main_app`），再写 `<构建目录>/app.irisfw`：`manifest.json` 在前（规范 JSON：芯片号、Flash 大小、分区表扇区 SHA-256、各组件的偏移/大小/SHA-256），组件按文件名排，固定时间戳，同一次构建得到同样的字节。`--read <文件>` 只核对一个包并打印清单；`--minimum-recovery-version` 默认 `0.2.0`（板子系统的最低恢复版本）。纯标准库，Windows / Linux / macOS 都能跑。
+
+乐鑫官方的校验在 [ESP-Mosaico Utils](https://github.com/esp-mosaico/esp-mosaico-utils) 的 `mosaico-tools/tools/mosaico_cli/ideas_firmware.py`（`validate_firmware`，经 ESP-Iris 的包读取器，需要 `cryptography`）；导出的包应得到 `valid`。
+
+常驻在线后（TiRTC 构建、设备存了服务环境）这块板跑和 P4 同一套共享 L6 交互应用：AI 对话、设备互呼、对讲和中文触屏界面（480×480 方屏同一套布局按尺寸排）。板子没有摄像头，不做视频通话；工程没有固定 esp-sr，回声消除用空实现（`hal/drivers` 的 `echo_canceller_none.c`）。P2P 通话要的套接字数和 P4 一样设成 16。
+
 首次全量烧录（擦掉 `nvs`、绑定要用新验证码重来）和保留 `nvs` 的开发烧录（只写应用槽）的区别，以及设备指纹为什么擦除前后不变，见[板卡说明](../../../../docs/boards/espressif-esp-mosaico-v3/README.md#首次全量烧录与保留-nvs-的开发烧录)。
