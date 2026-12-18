@@ -770,6 +770,7 @@ static void console_line(void *ctx, const char *text, size_t length)
  *                    loopback server; GRANT its grant; OFF back. Nothing is
  *                    opened, sent off the device or stored.
  *   AT+ROOM [START|TALK|LISTEN|LEAVE]          the talk room (one session at a time)
+ *   AT+ROOM JOIN <six digits>,<four digits>    join a specific room
  *   AT+CALL FIND <device>  its place in the device list of the calls page
  *   AT+CALL [DIAL|VIDEO <device>|ANSWER|REJECT|HANGUP] device calls (VIDEO
  *                    sends the board's camera too); DIAL and VIDEO only to a
@@ -928,12 +929,18 @@ static xiaotai_err_t setup_drill(const char *arg)
 static bool control(const char *line)
 {
     char word[12] = {0}, arg[24] = {0}, extra[24] = {0};
-    if (sscanf(line, "%11s %23s %23s", word, arg, extra) < 1) return false;
+    char trailing;
+    const int fields = sscanf(line, "%11s %23s %23s %c", word, arg, extra, &trailing);
+    if (fields < 1) return false;
     if (same_word(word, "AT+ROOM") || same_word(word, "AT+CALL")) {
         const bool room = same_word(word, "AT+ROOM");
         xiaotai_err_t err = XIAOTAI_OK;
         if (room) {
-            if (same_word(arg, "START")) err = live_room_request(LIVE_ROOM_START);
+            if (same_word(arg, "JOIN")) {
+                err = fields == 3 ? live_room_join(extra) : XIAOTAI_ERR_INVALID_ARG;
+                xiaotai_identity_wipe(extra, sizeof extra);
+            } else if (fields > 2) err = XIAOTAI_ERR_INVALID_ARG;
+            else if (same_word(arg, "START")) err = live_room_request(LIVE_ROOM_START);
             else if (same_word(arg, "TALK")) err = live_room_request(LIVE_ROOM_TALK);
             else if (same_word(arg, "LISTEN")) err = live_room_request(LIVE_ROOM_LISTEN);
             else if (same_word(arg, "LEAVE")) err = live_room_request(LIVE_ROOM_LEAVE);
@@ -962,13 +969,15 @@ static bool control(const char *line)
         const live_ai_state_t state = live_ai_state(&rounds, &last);
         live_call_status_t call;
         live_call_status(&call);
-        static const char *const KINDS[] = {"ai", "room", "call-in", "call-out", "call-reject"};
+        static const char *const KINDS[] = {"ai", "room", "call-in", "call-out", "call-reject", "view"};
         const live_kind_t kind = live_session_kind();
         printf("+%s: state=%s kind=%s rounds=%u last_failures=%u ringing=%d rings=%u cancels=%u%s%s%s%s\n",
-               room ? "ROOM" : "CALL", ai_state_name(state), (unsigned)kind < 5U ? KINDS[kind] : "?", rounds, last,
+               room ? "ROOM" : "CALL", ai_state_name(state), (unsigned)kind < sizeof KINDS / sizeof *KINDS ? KINDS[kind] : "?", rounds, last,
                call.ringing ? 1 : 0, call.rings, call.cancels, room && call.room_code[0] ? " code=" : "",
                room ? call.room_code : "", room && call.room_password[0] ? " password=" : "",
                room ? call.room_password : "");
+        if (room && kind == LIVE_KIND_ROOM && state == LIVE_AI_TALKING)
+            printf("+ROOM-MEDIA: up=%u down=%u signal=%u\n", call.room_up, call.room_down, call.room_signal);
         if (err == XIAOTAI_ERR_INVALID_ARG) printf("ERROR: INVALID_ARG ARGUMENTS\n");
         else if (err == XIAOTAI_ERR_NOT_ALLOWED) printf("ERROR: NOT_ALLOWED NOT_A_DEVICE_CONTACT\n");
         else if (err != XIAOTAI_OK) printf("ERROR: %s\n", err_name(err));

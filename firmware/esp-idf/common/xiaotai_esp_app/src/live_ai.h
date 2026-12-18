@@ -52,6 +52,7 @@ typedef struct {
     unsigned rings, cancels;
     char room_code[8];      /* the joined room's code, "" when none */
     char room_password[8];  /* the password this device made it with, "" when none */
+    unsigned room_up, room_down, room_signal;
 } live_call_status_t;
 
 /* Starts the service (its task) over in, whose strings must outlive it.
@@ -86,6 +87,7 @@ live_kind_t live_session_kind(void);
 /* [any] START joins the room this device is assigned to (a new one when it
  * has none), TALK / LISTEN hold and release the talk button, LEAVE leaves. */
 xiaotai_err_t live_room_request(live_room_op_t op);
+xiaotai_err_t live_room_join(const char *invite);
 /* [any] DIAL calls a device (peer: its id; the caller checks it is a device
  * contact), VIDEO the same as a video call (the board's H.264 goes up), ANSWER / REJECT the ringing call, HANGUP ends the call. */
 xiaotai_err_t live_call_request(live_call_op_t op, const char *peer);
