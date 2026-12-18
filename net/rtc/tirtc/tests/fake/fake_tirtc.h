@@ -19,6 +19,16 @@ typedef struct {
     tirtc_conn_t last_disconnect;
     TIRTCFRAMEINFO sent;
     uint8_t key_stream;
+    /* Services: TiRtcWhipConnect, TiRtcSendCommand, TiRtc(Un)SubscribeAudio. */
+    int whip_result, command_result, subscribe_result;
+    char service[64];
+    unsigned commands, subscribes;
+    uint32_t command_word;
+    uint8_t command_data[64];
+    uint32_t command_size;
+    uint8_t subscribe_stream;
+    int subscribe_on;
+    uint32_t secret_length; /* bytes TiRtcSetOption got for the secret */
 } fake_tirtc_t;
 
 extern fake_tirtc_t fake_tirtc;

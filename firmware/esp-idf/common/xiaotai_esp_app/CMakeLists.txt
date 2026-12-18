@@ -13,7 +13,7 @@ set(tirtc)
 if(XIAOTAI_TIRTC_DIR OR NOT "$ENV{XIAOTAI_TIRTC_DIR}" STREQUAL "")
     set(tirtc xiaotai_rtc_tirtc)
 endif()
-set(app_sources src/esp_app.c src/status_screen.c src/signaling_check.c src/media_check.c src/live_check.c)
+set(app_sources src/esp_app.c src/status_screen.c src/signaling_check.c src/media_check.c src/live_check.c src/live_ai.c)
 list(TRANSFORM app_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/")
 idf_component_register(SRCS ${app_sources}
                        INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/include"

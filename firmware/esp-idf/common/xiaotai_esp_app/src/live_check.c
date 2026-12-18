@@ -15,9 +15,12 @@
  *   5. one break: the network engine leaves the network, the client must go
  *      offline, the engine joins again and the client must come back online
  *      by itself and send another heartbeat;
- *   6. the contact list, read only, into a book (core/cloud): its size.
+ *   6. the contact list, read only, into a book (core/cloud): its size;
+ *   7. in the TiRTC build, two real AI conversations (live_ai.c).
  * Nothing is printed of the addresses, the identity or the token. */
 #include "live_check.h"
+
+#include "live_ai.h"
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -252,6 +255,14 @@ static unsigned go_online(live_work_t *w, const char *url, const char *fingerpri
         failures += hold_online(presence);
         failures += break_and_rejoin(presence);
         failures += contacts_read(w, &api, xiaotai_discovery_find(&w->document, "call"));
+        const live_ai_input_t ai = {
+            .api = &api, .ai_base = xiaotai_discovery_find(&w->document, "ai"),
+            .tirtc_endpoint = xiaotai_discovery_find(&w->document, "tirtc"), .bearer = w->token,
+            .device_id = w->identity.device_id, .device_secret = w->identity.device_key,
+            .client_id = w->identity.client_id,
+        };
+        failures += live_ai(&ai);
+        print_presence("after the AI rounds", presence);
     }
     if (presence) {
         print_presence("before stop", presence);

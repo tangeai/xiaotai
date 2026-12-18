@@ -58,6 +58,10 @@ typedef struct {
     /* Key-frame requests travel both ways: request_key() asks the peer, and
      * on_key_request reports the peer asking. */
     bool key_requests;
+    /* Services: connect_service() reaches a service (an AI agent) by its
+     * descriptor with a bearer token, command() and on_command carry the
+     * command channel, subscribe_audio() asks the peer for an audio stream. */
+    bool services;
 } xiaotai_rtc_caps_t;
 
 /* Everything a start needs. Strings are valid during the call only. */
@@ -66,6 +70,9 @@ typedef struct {
     const char *device_secret;
     const char *endpoint; /* NULL or "": the stack's built-in entry */
     uint8_t links;        /* most connections at once, 1..XIAOTAI_RTC_LINKS_MAX */
+    /* The device's client id the service registered with its id (guards
+     * against duplicated ids); NULL or "": none. */
+    const char *client_id;
 } xiaotai_rtc_start_t;
 
 #define XIAOTAI_RTC_LINKS_MAX 4U
@@ -122,6 +129,9 @@ typedef struct {
      * frame there now (H.264: an IDR with SPS and PPS). Only from a backend
      * with caps.key_requests. */
     void (*on_key_request)(void *ctx, xiaotai_rtc_conn_t conn, uint8_t stream);
+    /* The peer sent word on the command channel. Only from a backend with
+     * caps.services; NULL: commands are dropped. */
+    void (*on_command)(void *ctx, xiaotai_rtc_conn_t conn, uint32_t word, const uint8_t *data, size_t size);
 } xiaotai_rtc_upcalls_t;
 
 typedef struct {
@@ -159,6 +169,18 @@ typedef struct {
      * (this side lost the picture). NULL or XIAOTAI_ERR_NOT_SUPPORTED without
      * caps.key_requests; XIAOTAI_ERR_INVALID_STATE: conn is not a connection. */
     xiaotai_err_t (*request_key)(void *self, xiaotai_rtc_conn_t conn, uint8_t stream, int *detail);
+    /* Optional, caps.services. Like connect(), to a service by its descriptor
+     * (not a device id) with the bearer token its platform issued; the result
+     * comes in on_connected. */
+    xiaotai_err_t (*connect_service)(void *self, const char *service, const char *token, uint32_t request,
+                                     int *detail);
+    /* Optional, caps.services. Sends size bytes as word on the command
+     * channel. XIAOTAI_ERR_INVALID_STATE: conn is not a connection. */
+    xiaotai_err_t (*command)(void *self, xiaotai_rtc_conn_t conn, uint32_t word, const uint8_t *data, size_t size,
+                             int *detail);
+    /* Optional, caps.services. Asks the peer to send (on) or stop sending its
+     * audio stream `stream`. */
+    xiaotai_err_t (*subscribe_audio)(void *self, xiaotai_rtc_conn_t conn, uint8_t stream, bool on, int *detail);
 } xiaotai_rtc_backend_ops_t;
 
 /* A backend: its ops and its state. */
@@ -167,7 +189,7 @@ typedef struct {
     void *self;
 } xiaotai_rtc_backend_t;
 
-/* [any] True when every mandatory op is present (cancel, poll and request_key are optional). */
+/* [any] True when every mandatory op is present (cancel, poll, request_key and the services are optional). */
 bool xiaotai_rtc_backend_valid(const xiaotai_rtc_backend_t *backend);
 
 #ifdef __cplusplus

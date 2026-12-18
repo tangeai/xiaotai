@@ -41,7 +41,9 @@ int TiRtcSetOption(TIRTCOPTION opt, const void *data, uint32_t len)
     log_call(opt == TIRTC_OPT_SERVICE_ENDPOINT ? "opt:endpoint"
              : opt == TIRTC_OPT_DEVICE_SECRET_KEY ? "opt:secret"
              : opt == TIRTC_OPT_MAX_CONNECTIONS   ? "opt:links"
+             : opt == TIRTC_OPT_CLIENT_ID         ? "opt:client"
                                                   : "opt:?");
+    if (opt == TIRTC_OPT_DEVICE_SECRET_KEY) fake_tirtc.secret_length = len;
     if (opt == TIRTC_OPT_MAX_CONNECTIONS && len == sizeof(int)) memcpy(&fake_tirtc.links, data, sizeof(int));
     return fake_tirtc.option_result;
 }
@@ -127,3 +129,40 @@ int TiRtcRequestKeyFrame(tirtc_conn_t hconn, uint8_t stream_id)
     ++fake_tirtc.key_requests;
     return 0;
 }
+
+int TiRtcWhipConnect(const char *service_desc, const char *token, TIRTCCONNECTCALLBACK cb, void *user_data)
+{
+    (void)token;
+    log_call("whip");
+    if (fake_tirtc.whip_result) return fake_tirtc.whip_result;
+    snprintf(fake_tirtc.service, sizeof fake_tirtc.service, "%s", service_desc);
+    fake_tirtc.connect_cb = cb;
+    fake_tirtc.connect_user = user_data;
+    return 0;
+}
+
+int TiRtcSendCommand(tirtc_conn_t hconn, uint32_t cmdw, const void *data, uint32_t length)
+{
+    (void)hconn;
+    log_call("command");
+    if (fake_tirtc.command_result) return fake_tirtc.command_result;
+    ++fake_tirtc.commands;
+    fake_tirtc.command_word = cmdw;
+    fake_tirtc.command_size = length;
+    if (data && length <= sizeof fake_tirtc.command_data) memcpy(fake_tirtc.command_data, data, length);
+    return (int)length;
+}
+
+static int subscribe(tirtc_conn_t hconn, uint8_t stream_id, int on)
+{
+    (void)hconn;
+    log_call(on ? "subscribe" : "unsubscribe");
+    if (fake_tirtc.subscribe_result) return fake_tirtc.subscribe_result;
+    ++fake_tirtc.subscribes;
+    fake_tirtc.subscribe_stream = stream_id;
+    fake_tirtc.subscribe_on = on;
+    return 0;
+}
+
+int TiRtcSubscribeAudio(tirtc_conn_t hconn, uint8_t stream_id) { return subscribe(hconn, stream_id, 1); }
+int TiRtcUnsubscribeAudio(tirtc_conn_t hconn, uint8_t stream_id) { return subscribe(hconn, stream_id, 0); }

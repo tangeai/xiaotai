@@ -6,6 +6,9 @@
  *   POST <device>/v1/device/token     signed, X-Mac; data.mqtt_token
  *   POST <device>/v1/device/profile   "Authorization: Bearer <token>"
  *   GET  <call>/v1/call/device/contacts  Bearer; the list core/contacts reads
+ *   GET  <ai>/v1/ai/token              Bearer; data.peer_id, data.token,
+ *                                      data.role_id: an AI conversation's
+ *                                      agent, its connection token, its role
  *   POST <device>/v1/device/report    {"mac":"<fingerprint>"}, signed when an
  *                                     identity is stored; data.code,
  *                                     data.temp_token, data.temp_client_id
@@ -53,6 +56,7 @@ extern "C" {
 #define XIAOTAI_API_PATH_PROFILE "/v1/device/profile"
 #define XIAOTAI_API_PATH_REPORT "/v1/device/report"
 #define XIAOTAI_API_PATH_CONTACTS "/v1/call/device/contacts"
+#define XIAOTAI_API_PATH_AI_TOKEN "/v1/ai/token"
 
 /* Sizes with the terminator. */
 #define XIAOTAI_API_DEVICE_ID_MAX 65U
@@ -183,6 +187,19 @@ xiaotai_err_t xiaotai_api_profile(const xiaotai_api_t *api, const char *device_b
 xiaotai_err_t xiaotai_api_contacts(const xiaotai_api_t *api, const char *call_base, const char *bearer, size_t *size,
                                    xiaotai_api_result_t *result);
 
+/* An AI conversation's credentials (secret: wipe after use). */
+typedef struct {
+    char peer[XIAOTAI_API_TOKEN_MAX];   /* the agent's service descriptor */
+    char token[XIAOTAI_API_TOKEN_MAX];  /* the connection's bearer token */
+    char role[XIAOTAI_API_CLIENT_ID_MAX]; /* may be "" */
+} xiaotai_api_ai_t;
+
+/* [worker task, blocking] The AI token under the session token: peer and
+ * token non-empty printable ASCII, role printable or absent. *out is written
+ * only on XIAOTAI_OK. */
+xiaotai_err_t xiaotai_api_ai_token(const xiaotai_api_t *api, const char *ai_base, const char *bearer,
+                                   xiaotai_api_ai_t *out, xiaotai_api_result_t *result);
+
 typedef struct {
     char code[XIAOTAI_API_BIND_CODE_MAX];
     char temp_token[XIAOTAI_API_TOKEN_MAX];
@@ -234,6 +251,8 @@ typedef enum {
  * and checks them as the service would: the signature against device_key,
  * X-Mac and the report's "mac" against fingerprint, the bearer token, the
  * profile being a JSON object. A request that fails a check gets HTTP 401.
+ * The AI token names the agent "agent-loopback" with the token "ai-loopback"
+ * and the role "role-loopback".
  * Its contact list has two devices and two WeChat users. */
 typedef struct {
     const char *device_id;    /* the identity the grant hands out and login checks */

@@ -153,6 +153,11 @@ xiaotai_err_t xiaotai_api_loopback_transport(void *ctx, const xiaotai_api_reques
     } else if (post && !strcmp(path, XIAOTAI_API_PATH_PROFILE)) {
         accepted = bearer_ok(lb, request) && json_object(request->body, request->body_size);
         snprintf(good, sizeof good, "{\"code\":200,\"data\":{}}");
+    } else if (!post && !strcmp(path, XIAOTAI_API_PATH_AI_TOKEN)) {
+        accepted = bearer_ok(lb, request);
+        snprintf(good, sizeof good,
+                 "{\"code\":200,\"data\":{\"peer_id\":\"agent-loopback\",\"token\":\"ai-loopback\","
+                 "\"role_id\":\"role-loopback\"}}");
     } else if (!post && !strcmp(path, XIAOTAI_API_PATH_CONTACTS)) {
         accepted = bearer_ok(lb, request);
         good[0] = '\0';

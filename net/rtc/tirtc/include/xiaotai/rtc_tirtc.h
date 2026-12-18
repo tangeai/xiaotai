@@ -20,9 +20,16 @@
  * xiaotai/rtc_session.h requires. config.wake, if given, is called on the
  * TiRTC thread after something was queued, so the owner can schedule a poll.
  *
- * Start order: options, TiRtcInit(), TiRtcEnableAudioJitterBuffer(1) when the
- * linked package has it, TiRtcStart(). A package without the call starts
- * without it and says so in the stats, or refuses to start when
+ * Services (caps.services): connect_service() is TiRtcWhipConnect() (an AI
+ * agent by its descriptor and bearer token), command() TiRtcSendCommand(),
+ * subscribe_audio() TiRtcSubscribeAudio() / TiRtcUnsubscribeAudio(); commands
+ * that arrive come up through on_command after the events of the same poll.
+ *
+ * Start order, as deployed firmware: the connection count, TiRtcInit(),
+ * TiRtcEnableAudioJitterBuffer(1) when the linked package has it, the entry,
+ * the secret and the client id (strings with their terminator), TiRtcStart().
+ * A package without the jitter-buffer call starts without it and says so in
+ * the stats, or refuses to start when
  * config.require_jitter_buffer is set. */
 #include <stdbool.h>
 #include <stddef.h>
@@ -39,6 +46,11 @@ extern "C" {
 #define XIAOTAI_RTC_TIRTC_FRAME_MAX 320U
 /* Callbacks the ring holds before the owner polls; more are dropped. */
 #define XIAOTAI_RTC_TIRTC_QUEUE 16U
+/* Commands (an AI agent's JSON-RPC messages) have a ring of their own: the
+ * longest command carried and how many wait; the bytes come from the bulk
+ * heap at start (16 KB), a longer command is dropped and counted. */
+#define XIAOTAI_RTC_TIRTC_COMMAND_MAX 2048U
+#define XIAOTAI_RTC_TIRTC_COMMAND_QUEUE 8U
 
 typedef struct {
     void (*wake)(void *ctx); /* [TiRTC thread] something was queued */
@@ -62,6 +74,8 @@ typedef struct {
     uint32_t video_sent, video_received, video_rejected; /* rejected: neither H.264 nor JPEG */
     uint32_t inbound_refused; /* connections the peer opened; the contract only dials out */
     uint32_t key_requests_in, key_requests_out; /* key frames the peer asked of us, we asked of it */
+    uint32_t commands_received, commands_dropped, commands_sent; /* the command channel */
+    uint32_t subscribes; /* audio subscriptions asked of a peer */
 } xiaotai_rtc_tirtc_stats_t;
 
 /* What the linked package says about itself, read without starting it. */
