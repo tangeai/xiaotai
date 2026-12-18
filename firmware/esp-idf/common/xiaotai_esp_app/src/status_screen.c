@@ -7,6 +7,7 @@
 
 #include "xiaotai/desk_status.h"
 #include "xiaotai/hal.h"
+#include "xiaotai/net.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai/status_panel.h"
@@ -31,6 +32,8 @@ static struct {
     volatile uint8_t page, contacts_from;
     volatile bool ui_dirty;
     uint32_t ui_draws, ui_max_ms, ui_actions, ui_misses;
+    status_setup_t setup; /* guarded by lock */
+    int64_t setup_since_us;
 } s;
 
 static void watcher(const xiaotai_desk_status_t *status, void *ctx)
@@ -163,7 +166,7 @@ static void redraw(void)
 /* ---- the touch UI (xiaotai/touch_ui.h) of a resident device ---- */
 
 enum { ACT_START = XIAOTAI_UI_USER, ACT_DONE, ACT_STOP, ACT_CALL0, ACT_CALL1, ACT_CALL2, ACT_MORE, ACT_VIDEO,
-       ACT_HANGUP, ACT_ROOM, ACT_TALK, ACT_LEAVE };
+       ACT_HANGUP, ACT_ROOM, ACT_TALK, ACT_LEAVE, ACT_SETUP_END };
 #define CONTACTS_SHOWN 3U
 
 static bool video_mode;
@@ -229,9 +232,97 @@ static void line(xiaotai_ui_view_t *v, unsigned i, uint8_t ink, const char *text
     v->lines[i].ink = ink;
 }
 
+xiaotai_err_t status_screen_setup(const status_setup_t *setup)
+{
+    if (!s.ui_mode) return XIAOTAI_ERR_INVALID_STATE;
+    (void)xiaotai_mutex_lock(&s.lock, XIAOTAI_WAIT_FOREVER);
+    if (setup->page != s.setup.page || setup->bind != s.setup.bind) s.setup_since_us = xiaotai_time_us();
+    s.setup = *setup;
+    xiaotai_mutex_unlock(&s.lock);
+    xiaotai_signal_give(&s.changed);
+    return XIAOTAI_OK;
+}
+
+status_setup_page_t status_screen_setup_page(void)
+{
+    if (!s.ui_mode) return STATUS_SETUP_OFF;
+    (void)xiaotai_mutex_lock(&s.lock, XIAOTAI_WAIT_FOREVER);
+    const status_setup_page_t page = (status_setup_page_t)s.setup.page;
+    xiaotai_mutex_unlock(&s.lock);
+    return page;
+}
+
+/* The page of setup to show: the one set, else Wi-Fi while the portal is open. */
+static bool setup_now(status_setup_t *setup, xiaotai_net_provision_status_t *portal, uint32_t *waited_s)
+{
+    (void)xiaotai_mutex_lock(&s.lock, XIAOTAI_WAIT_FOREVER);
+    *setup = s.setup;
+    *waited_s = (uint32_t)((xiaotai_time_us() - s.setup_since_us) / 1000000);
+    xiaotai_mutex_unlock(&s.lock);
+    xiaotai_net_provision_status(portal);
+    if (setup->page == STATUS_SETUP_OFF && portal->ap_ssid[0] && portal->state != XIAOTAI_NET_PROVISION_CLOSED &&
+        portal->state != XIAOTAI_NET_PROVISION_CLOSING) {
+        setup->page = STATUS_SETUP_WIFI;
+        snprintf(setup->ap_ssid, sizeof setup->ap_ssid, "%s", portal->ap_ssid);
+        snprintf(setup->url, sizeof setup->url, "%s", portal->url);
+    }
+    return setup->page != STATUS_SETUP_OFF;
+}
+
+static void setup_view(xiaotai_ui_view_t *v, const status_setup_t *setup,
+                       const xiaotai_net_provision_status_t *portal, uint32_t waited_s)
+{
+    char text[XIAOTAI_UI_TEXT_MAX];
+    snprintf(v->title, sizeof v->title, "小钛 3.0  初次设置");
+    snprintf(v->tabs[0], sizeof v->tabs[0], "1 连网");
+    snprintf(v->tabs[1], sizeof v->tabs[1], "2 绑定");
+    snprintf(v->tabs[2], sizeof v->tabs[2], "3 完成");
+    if (setup->page == STATUS_SETUP_WIFI) {
+        v->tab = 0;
+        line(v, 0, XIAOTAI_UI_INK_GOOD, "第 1 步：连接 Wi-Fi");
+        line(v, 1, XIAOTAI_UI_INK_PLAIN, "用手机连接这个热点：");
+        line(v, 2, XIAOTAI_UI_INK_PLAIN, setup->ap_ssid);
+        v->lines[2].big = true;
+        const char *host = strstr(setup->url, "://");
+        snprintf(text, sizeof text, "再用浏览器打开 %s", host ? host + 3 : setup->url);
+        line(v, 4, XIAOTAI_UI_INK_PLAIN, text);
+        const char *hint = setup->drill ? "演练画面：热点未开，设置不变"
+                           : portal->state == XIAOTAI_NET_PROVISION_VERIFYING ? "正在验证 Wi-Fi，请稍候"
+                           : portal->state == XIAOTAI_NET_PROVISION_REJECTED  ? "连不上：请核对名称和密码再提交"
+                           : portal->state == XIAOTAI_NET_PROVISION_STORING   ? "正在保存 Wi-Fi"
+                           : portal->state == XIAOTAI_NET_PROVISION_STORE_FAILED ? "保存失败，正在重试"
+                           : portal->state == XIAOTAI_NET_PROVISION_DONE         ? "已保存，马上重启连网"
+                                                                                 : "填好 Wi-Fi 名称和密码后提交";
+        line(v, 5, portal->state == XIAOTAI_NET_PROVISION_REJECTED ? XIAOTAI_UI_INK_BAD : XIAOTAI_UI_INK_QUIET, hint);
+    } else {
+        v->tab = setup->bind == STATUS_BIND_DONE ? 2U : 1U;
+        line(v, 0, XIAOTAI_UI_INK_GOOD, "第 2 步：绑定到你的账号");
+        line(v, 1, XIAOTAI_UI_INK_PLAIN, "在小钛小程序里输入绑定码：");
+        line(v, 2, XIAOTAI_UI_INK_PLAIN, setup->code[0] ? setup->code : "------");
+        v->lines[2].big = true;
+        if (setup->bind == STATUS_BIND_DONE) line(v, 4, XIAOTAI_UI_INK_GOOD, "绑定成功，正在上线");
+        else if (setup->bind == STATUS_BIND_FAILED) line(v, 4, XIAOTAI_UI_INK_BAD, "没拿到绑定码，稍后自动重试");
+        else {
+            snprintf(text, sizeof text, "等待在手机上确认… 已等 %" PRIu32 " 秒", waited_s);
+            line(v, 4, XIAOTAI_UI_INK_PLAIN, text);
+        }
+        line(v, 5, XIAOTAI_UI_INK_QUIET, setup->drill ? "演练画面：未连服务，不保存" : "请保持设备通电和联网");
+    }
+    if (setup->drill) button(v, 0, "结束演练", ACT_SETUP_END, false, false);
+}
+
 static void build_view(xiaotai_ui_view_t *v)
 {
     memset(v, 0, sizeof *v);
+    {
+        status_setup_t setup;
+        xiaotai_net_provision_status_t portal;
+        uint32_t waited_s = 0;
+        if (setup_now(&setup, &portal, &waited_s)) {
+            setup_view(v, &setup, &portal, waited_s);
+            return;
+        }
+    }
     live_status_t live;
     live_status(&live);
     live_session_info_t now;
@@ -339,6 +430,12 @@ static xiaotai_err_t answer(void)
 
 static xiaotai_err_t act(uint16_t action)
 {
+    if (action == ACT_SETUP_END) {
+        const status_setup_t off = {.page = STATUS_SETUP_OFF};
+        return status_screen_setup(&off);
+    }
+    /* The setup pages' tabs only show the steps. */
+    if (status_screen_setup_page() != STATUS_SETUP_OFF) return XIAOTAI_OK;
     if (action >= XIAOTAI_UI_TAB0 && action < XIAOTAI_UI_TAB0 + XIAOTAI_UI_TABS) {
         s.page = (uint8_t)(action - XIAOTAI_UI_TAB0);
         return XIAOTAI_OK;
