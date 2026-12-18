@@ -809,7 +809,7 @@ typedef struct {
      * nothing is stored in space and no provisioning boot is requested, and
      * only when the part has no launcher network or that has none to give.
      * Never written, erased or committed, and never saved as this engine's
-     * network; once joined it enters the history in space like any network.
+     * network; by default it enters the history in space like any network.
      * So a device keeps the earlier firmware's settings byte for byte while
      * this engine writes only its own namespace. */
     const char *import_space;
@@ -857,6 +857,9 @@ typedef struct {
     /* The exact peer diagnostic command INFO may share a maintenance ticket.
      * It still excludes any live coprocessor operation, bring-up or restart. */
     bool allow_coprocessor_info_during_maintenance;
+    /* Diagnostic builds can join an imported network without copying it
+     * into history. Does not disable explicit save or forget operations. */
+    bool skip_history_update;
 } xiaotai_net_config_t;
 
 /* [glue] Before xiaotai_engine_net_init(), from the product glue

@@ -72,7 +72,15 @@ def read_csv(path):
     with open(path, encoding="utf-8") as stream:
         for row in csv.reader(line for line in stream if line.strip() and not line.lstrip().startswith("#")):
             name, kind, subtype, offset, size = (cell.strip() for cell in row[:5])
-            rows.append((name, TYPES[kind], SUBTYPES[kind][subtype], number(offset), number(size)))
+            value = SUBTYPES[kind].get(subtype)
+            if value is None and kind == "data":
+                try:
+                    value = int(subtype, 0)
+                except ValueError as exc:
+                    raise PlanError(f"{name}: invalid data subtype {subtype}") from exc
+            if value is None or not 0 <= value <= 0xff:
+                raise PlanError(f"{name}: invalid {kind} subtype {subtype}")
+            rows.append((name, TYPES[kind], value, number(offset), number(size)))
     return rows
 
 

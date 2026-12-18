@@ -123,6 +123,7 @@ static void remember_now(const xiaotai_net_credentials_t *entry)
 
 void net_history_remember(const xiaotai_net_credentials_t *credentials)
 {
+    if (net_state->config.skip_history_update) return;
     if (!enabled() || s_invalid != XIAOTAI_OK || !xiaotai_net_credentials_valid(credentials)) return;
     if (net_gate_config_begin() != XIAOTAI_OK) {
         if (!s_deferred) s_deferred = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, sizeof(*s_deferred));
