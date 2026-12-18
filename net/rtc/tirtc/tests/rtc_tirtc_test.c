@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 /* The TiRTC backend over a thin host fake of the package (tests/fake), under
- * the real session core: the start order with the jitter buffer enabled before
- * TiRtcStart(), PCMA 8 kHz mono both ways, callbacks held in the ring until the
+ * the real session core: the start order (the connection count, TiRtcInit(),
+ * the jitter buffer, the entry, the secret with its terminator, the client
+ * id, TiRtcStart()), PCMA 8 kHz mono both ways, callbacks held in the ring until the
  * owner polls, error codes, refused inbound connections, a failed start, stop
- * and uninit done once only. Built twice: with the fake's jitter-buffer call
+ * and uninit done once only; the services (WHIP connect, the command channel
+ * with its own ring, audio subscription). Built twice: with the fake's jitter-buffer call
  * and (FAKE_TIRTC_NO_JITTER) without it, as the official 2.6.3 package is. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -134,10 +136,10 @@ static void start_order(void)
     CHECK(strcmp(fake_tirtc.device, "device") == 0 && fake_tirtc.links == 2 && s_wakes == 1);
     CHECK(st.inited && st.started && st.queued == 1 && st.delivered == 1);
 #ifdef FAKE_TIRTC_NO_JITTER
-    CHECK(strcmp(fake_tirtc.log, "opt:endpoint opt:secret opt:links init start") == 0);
+    CHECK(strcmp(fake_tirtc.log, "opt:links init opt:endpoint opt:secret start") == 0);
     CHECK(st.jitter == XIAOTAI_RTC_TIRTC_JITTER_ABSENT);
 #else
-    CHECK(strcmp(fake_tirtc.log, "opt:endpoint opt:secret opt:links init jitter:1 start") == 0);
+    CHECK(strcmp(fake_tirtc.log, "opt:links init jitter:1 opt:endpoint opt:secret start") == 0);
     CHECK(fake_tirtc.jitter_arg == 1 && st.jitter == XIAOTAI_RTC_TIRTC_JITTER_ON);
 #endif
     /* A second start while started: refused, nothing called. */
@@ -308,7 +310,7 @@ static void failures_and_once_only(void)
     fake_tirtc.log[0] = 0;
     fake_tirtc.jitter_result = TIRTC_E_INTERNAL_ERROR; /* the call is there and fails: not started */
     CHECK(xiaotai_rtc_session_start(&s_session, &options) == XIAOTAI_FAIL && fake_tirtc.uninits == 2);
-    CHECK(strcmp(fake_tirtc.log, "opt:endpoint opt:secret opt:links init jitter:1 uninit") == 0);
+    CHECK(strcmp(fake_tirtc.log, "opt:links init jitter:1 uninit") == 0);
     fake_tirtc.jitter_result = 0;
 #endif
     started();
@@ -353,7 +355,7 @@ static void jitter_policy_and_probe(void)
     const xiaotai_rtc_tirtc_config_t strict = {.require_jitter_buffer = true};
     fresh(&strict);
     CHECK(xiaotai_rtc_session_start(&s_session, &options) == XIAOTAI_ERR_NOT_SUPPORTED);
-    CHECK(strcmp(fake_tirtc.log, "opt:endpoint opt:secret opt:links init uninit") == 0);
+    CHECK(strcmp(fake_tirtc.log, "opt:links init uninit") == 0);
     xiaotai_rtc_tirtc_stats_t st;
     xiaotai_rtc_tirtc_stats(&st);
     CHECK(!st.inited && st.jitter == XIAOTAI_RTC_TIRTC_JITTER_ABSENT);
@@ -371,6 +373,88 @@ static void jitter_policy_and_probe(void)
     CHECK(xiaotai_rtc_tirtc_probe(&probe) == XIAOTAI_ERR_NO_MEM && probe.init_detail == TIRTC_E_LACK_OF_RESOURCE);
 }
 
+/* Services straight on the backend: a WHIP connect to an agent, commands both
+ * ways through their own ring (after the events of the same poll), an audio
+ * subscription; an oversize command is dropped and counted. */
+static uint32_t s_svc_request, s_cmd_word;
+static xiaotai_rtc_conn_t s_svc_conn, s_cmd_conn;
+static size_t s_cmd_size;
+static char s_cmd_text[64];
+static unsigned s_svc_order, s_cmd_order, s_order;
+
+static void svc_connected(void *ctx, uint32_t request, xiaotai_rtc_conn_t conn, xiaotai_rtc_end_t reason, int detail)
+{
+    (void)ctx;
+    (void)reason;
+    (void)detail;
+    s_svc_request = request;
+    s_svc_conn = conn;
+    s_svc_order = ++s_order;
+}
+
+static void svc_command(void *ctx, xiaotai_rtc_conn_t conn, uint32_t word, const uint8_t *data, size_t size)
+{
+    (void)ctx;
+    s_cmd_conn = conn;
+    s_cmd_word = word;
+    s_cmd_size = size;
+    memcpy(s_cmd_text, data, size < sizeof s_cmd_text - 1U ? size : sizeof s_cmd_text - 1U);
+    s_cmd_text[size < sizeof s_cmd_text - 1U ? size : sizeof s_cmd_text - 1U] = '\0';
+    s_cmd_order = ++s_order;
+}
+
+static void services(void)
+{
+    fake_tirtc_reset();
+    const xiaotai_rtc_backend_t b = xiaotai_rtc_tirtc(NULL);
+    CHECK(b.ops->caps(b.self)->services && b.ops->connect_service && b.ops->command && b.ops->subscribe_audio);
+    int detail = 0;
+    CHECK(b.ops->connect_service(b.self, "agent", "bearer", 7, &detail) == XIAOTAI_ERR_INVALID_STATE);
+    const xiaotai_rtc_upcalls_t up = {.on_connected = svc_connected, .on_command = svc_command};
+    xiaotai_rtc_start_t with_client = options;
+    with_client.client_id = "client-7";
+    CHECK(b.ops->start(b.self, &with_client, &up, &detail) == XIAOTAI_OK);
+    CHECK(strstr(fake_tirtc.log, "opt:endpoint opt:secret opt:client start") &&
+          fake_tirtc.secret_length == sizeof "secret");
+    CHECK(b.ops->connect_service(b.self, "agent", "", 7, &detail) == XIAOTAI_ERR_INVALID_ARG);
+    CHECK(b.ops->connect_service(b.self, "agent", "bearer", 7, &detail) == XIAOTAI_OK);
+    CHECK(strcmp(fake_tirtc.service, "agent") == 0 && strstr(fake_tirtc.log, "whip"));
+    /* The connection and a command at once: the connection comes first. */
+    fake_tirtc.connect_cb(0, CONN(42), fake_tirtc.connect_user);
+    static const char reply[] = "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{}}";
+    fake_tirtc.cbs->on_command(CONN(42), 0x2101U, reply, (uint32_t)strlen(reply));
+    CHECK(s_svc_conn == 0 && s_cmd_conn == 0); /* held in the rings */
+    CHECK(xiaotai_rtc_tirtc_poll() == 2);
+    CHECK(s_svc_request == 7 && s_svc_conn == 42 && s_svc_order < s_cmd_order);
+    CHECK(s_cmd_conn == 42 && s_cmd_word == 0x2101U && s_cmd_size == strlen(reply) && !strcmp(s_cmd_text, reply));
+    /* Out: a command and a subscription. */
+    static const uint8_t hello[] = "{\"method\":\"start_session\"}";
+    CHECK(b.ops->command(b.self, 42, 0x2100U, hello, sizeof hello - 1U, &detail) == XIAOTAI_OK);
+    CHECK(fake_tirtc.command_word == 0x2100U && fake_tirtc.command_size == sizeof hello - 1U &&
+          !memcmp(fake_tirtc.command_data, hello, sizeof hello - 1U));
+    CHECK(b.ops->command(b.self, 0, 0x2100U, hello, 3, &detail) == XIAOTAI_ERR_INVALID_ARG);
+    fake_tirtc.command_result = TIRTC_E_BUSY;
+    CHECK(b.ops->command(b.self, 42, 0x2100U, hello, 3, &detail) == XIAOTAI_ERR_BUSY && detail == TIRTC_E_BUSY);
+    fake_tirtc.command_result = 0;
+    CHECK(b.ops->subscribe_audio(b.self, 42, 1, true, &detail) == XIAOTAI_OK && fake_tirtc.subscribe_stream == 1 &&
+          fake_tirtc.subscribe_on == 1);
+    CHECK(b.ops->subscribe_audio(b.self, 42, 1, false, &detail) == XIAOTAI_OK && fake_tirtc.subscribe_on == 0);
+    /* Too long, and more than the ring holds: dropped, counted. */
+    static uint8_t big[XIAOTAI_RTC_TIRTC_COMMAND_MAX + 1U];
+    fake_tirtc.cbs->on_command(CONN(42), 0x2101U, big, sizeof big);
+    for (unsigned i = 0; i < XIAOTAI_RTC_TIRTC_COMMAND_QUEUE + 2U; ++i)
+        fake_tirtc.cbs->on_command(CONN(42), 0x2101U, reply, 4);
+    xiaotai_rtc_tirtc_stats_t st;
+    xiaotai_rtc_tirtc_stats(&st);
+    CHECK(st.commands_received == 1U + XIAOTAI_RTC_TIRTC_COMMAND_QUEUE && st.commands_dropped == 3U);
+    CHECK(st.commands_sent == 1U && st.subscribes == 2U);
+    CHECK(xiaotai_rtc_tirtc_poll() == XIAOTAI_RTC_TIRTC_COMMAND_QUEUE && s_cmd_size == 4U);
+    CHECK(b.ops->stop(b.self, &detail) == XIAOTAI_OK);
+    fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STOPPED, NULL, 0);
+    (void)xiaotai_rtc_tirtc_poll();
+    b.ops->uninit(b.self);
+}
+
 int main(void)
 {
     error_codes();
@@ -379,6 +463,7 @@ int main(void)
     inbound_and_overflow();
     failures_and_once_only();
     jitter_policy_and_probe();
+    services();
 #ifdef FAKE_TIRTC_NO_JITTER
     printf("net_rtc_tirtc (package without the jitter-buffer call): all checks passed\n");
 #else

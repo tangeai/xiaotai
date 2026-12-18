@@ -315,8 +315,15 @@ static void loopback(void)
     CHECK(xiaotai_api_profile(&api, BASE, token, PROFILE, strlen(PROFILE), &r) == XIAOTAI_OK);
     size_t size = 0;
     CHECK(xiaotai_api_contacts(&api, CALL_BASE, token, &size, &r) == XIAOTAI_OK && size > 100);
+    xiaotai_api_ai_t ai;
+    CHECK(xiaotai_api_ai_token(&api, CALL_BASE, token, &ai, &r) == XIAOTAI_OK && !strcmp(ai.peer, "agent-loopback") &&
+          !strcmp(ai.token, "ai-loopback") && !strcmp(ai.role, "role-loopback") &&
+          !strcmp(r.path, XIAOTAI_API_PATH_AI_TOKEN));
     CHECK(xiaotai_api_report(&api, BASE, &auth, &binding, &r) == XIAOTAI_OK && lb.unsigned_reports == 1);
     CHECK(lb.refused == 0);
+    strcpy(ai.peer, KEEP);
+    CHECK(xiaotai_api_ai_token(&api, CALL_BASE, "other-session", &ai, &r) == XIAOTAI_FAIL && !strcmp(ai.peer, KEEP));
+    lb.refused = 0;
 
     /* checks the service makes */
     xiaotai_api_auth_t wrong = auth;

@@ -39,6 +39,7 @@ typedef enum TIRTCOPTION {
     TIRTC_OPT_SERVICE_ENDPOINT = 1,
     TIRTC_OPT_DEVICE_SECRET_KEY,
     TIRTC_OPT_MAX_CONNECTIONS,
+    TIRTC_OPT_CLIENT_ID = 12,
 } TIRTCOPTION;
 
 typedef enum TIRTCMEDIA {
@@ -99,6 +100,10 @@ int TiRtcSendMessageStream(tirtc_conn_t hconn, const TIRTCFRAMEINFO *pFi, const 
 int TiRtcSendAudioStream(tirtc_conn_t hconn, const TIRTCFRAMEINFO *pFi, const void *frame);
 int TiRtcSendVideoStream(tirtc_conn_t hconn, const TIRTCFRAMEINFO *pFi, const void *frame);
 int TiRtcRequestKeyFrame(tirtc_conn_t hconn, uint8_t stream_id);
+int TiRtcWhipConnect(const char *service_desc, const char *token, TIRTCCONNECTCALLBACK cb, void *user_data);
+int TiRtcSendCommand(tirtc_conn_t hconn, uint32_t cmdw, const void *data, uint32_t length);
+int TiRtcSubscribeAudio(tirtc_conn_t hconn, uint8_t stream_id);
+int TiRtcUnsubscribeAudio(tirtc_conn_t hconn, uint8_t stream_id);
 
 #ifdef __cplusplus
 }

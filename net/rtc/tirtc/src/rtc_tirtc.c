@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "tirtc/tiRTC.h"
+#include "xiaotai/port/mem.h"
 
 /* Enables TiRTC's audio jitter buffer. Not every package has it (2.6.3 does
  * not), so it is a weak reference: NULL when the linked archive lacks it. */
@@ -17,6 +18,8 @@ extern int TiRtcEnableAudioJitterBuffer(int enable) __attribute__((weak));
 #endif
 
 _Static_assert((XIAOTAI_RTC_TIRTC_QUEUE & (XIAOTAI_RTC_TIRTC_QUEUE - 1U)) == 0, "queue is a power of two");
+_Static_assert((XIAOTAI_RTC_TIRTC_COMMAND_QUEUE & (XIAOTAI_RTC_TIRTC_COMMAND_QUEUE - 1U)) == 0,
+               "command queue is a power of two");
 
 typedef enum {
     EV_SYSTEM = 0,
@@ -46,6 +49,16 @@ typedef struct {
     event_t event;
 } cell_t;
 
+/* Commands ride a ring of their own: they are larger than media frames
+ * (XIAOTAI_RTC_TIRTC_COMMAND_MAX), so their bytes live in one buffer taken
+ * from the bulk heap at start. The same claim-by-sequence scheme. */
+typedef struct {
+    atomic_uint seq;
+    uintptr_t conn;
+    uint32_t word;
+    uint16_t size;
+} command_cell_t;
+
 static struct {
     xiaotai_rtc_tirtc_config_t config;
     xiaotai_rtc_upcalls_t upcalls;
@@ -58,6 +71,12 @@ static struct {
     unsigned tail;
     bool ring_ready;
     uintptr_t refused[XIAOTAI_RTC_LINKS_MAX]; /* inbound connections released, closes swallowed */
+    command_cell_t commands[XIAOTAI_RTC_TIRTC_COMMAND_QUEUE];
+    uint8_t *command_bytes; /* XIAOTAI_RTC_TIRTC_COMMAND_QUEUE x XIAOTAI_RTC_TIRTC_COMMAND_MAX, bulk heap */
+    atomic_uint command_head;
+    unsigned command_tail;
+    atomic_uint commands_received, commands_dropped;
+    uint32_t commands_sent, subscribes;
     atomic_uint queued, dropped, audio_received, audio_rejected, video_received, video_rejected;
     uint32_t delivered, audio_sent, video_sent, inbound_refused, key_requests_in, key_requests_out;
 } s;
@@ -71,6 +90,7 @@ static const xiaotai_rtc_caps_t caps = {
     .cancel_pending = false,
     .key_requests = true,
     .video_codecs = XIAOTAI_RTC_VIDEO_BIT(XIAOTAI_RTC_VIDEO_H264) | XIAOTAI_RTC_VIDEO_BIT(XIAOTAI_RTC_VIDEO_MJPEG),
+    .services = true,
 };
 
 static void ring_reset(void)
@@ -106,6 +126,67 @@ static bool push(const event_t *event, size_t size)
     atomic_store_explicit(&cell->seq, pos + 1U, memory_order_release);
     atomic_fetch_add(&s.queued, 1U);
     if (s.config.wake) s.config.wake(s.config.wake_ctx);
+    return true;
+}
+
+static uintptr_t *refused(uintptr_t conn);
+
+static void command_ring_reset(void)
+{
+    for (unsigned i = 0; i < XIAOTAI_RTC_TIRTC_COMMAND_QUEUE; ++i) atomic_store(&s.commands[i].seq, i);
+    atomic_store(&s.command_head, 0);
+    s.command_tail = 0;
+}
+
+/* [TiRTC thread] Queues one command; dropped (counted) when the ring is full,
+ * the command too long or there is no buffer. */
+static void push_command(uintptr_t conn, uint32_t word, const void *data, uint32_t size)
+{
+    if (!atomic_load(&s.live)) return;
+    if (!s.command_bytes || size > XIAOTAI_RTC_TIRTC_COMMAND_MAX || (size && !data)) {
+        atomic_fetch_add(&s.commands_dropped, 1U);
+        return;
+    }
+    unsigned pos = atomic_load_explicit(&s.command_head, memory_order_relaxed);
+    command_cell_t *cell;
+    for (;;) {
+        cell = &s.commands[pos & (XIAOTAI_RTC_TIRTC_COMMAND_QUEUE - 1U)];
+        const unsigned seq = atomic_load_explicit(&cell->seq, memory_order_acquire);
+        const int diff = (int)(seq - pos);
+        if (diff == 0) {
+            if (atomic_compare_exchange_weak_explicit(&s.command_head, &pos, pos + 1U, memory_order_relaxed,
+                                                      memory_order_relaxed))
+                break;
+        } else if (diff < 0) {
+            atomic_fetch_add(&s.commands_dropped, 1U);
+            return;
+        } else {
+            pos = atomic_load_explicit(&s.command_head, memory_order_relaxed);
+        }
+    }
+    const size_t index = pos & (XIAOTAI_RTC_TIRTC_COMMAND_QUEUE - 1U);
+    cell->conn = conn;
+    cell->word = word;
+    cell->size = (uint16_t)size;
+    if (size) memcpy(s.command_bytes + index * XIAOTAI_RTC_TIRTC_COMMAND_MAX, data, size);
+    atomic_store_explicit(&cell->seq, pos + 1U, memory_order_release);
+    atomic_fetch_add(&s.commands_received, 1U);
+    if (s.config.wake) s.config.wake(s.config.wake_ctx);
+}
+
+/* [owner] The oldest queued command, handed up; false when there is none. */
+static bool deliver_command(void)
+{
+    const size_t index = s.command_tail & (XIAOTAI_RTC_TIRTC_COMMAND_QUEUE - 1U);
+    command_cell_t *cell = &s.commands[index];
+    const unsigned seq = atomic_load_explicit(&cell->seq, memory_order_acquire);
+    if ((int)(seq - (s.command_tail + 1U)) < 0) return false;
+    const xiaotai_rtc_upcalls_t *up = &s.upcalls;
+    if (atomic_load(&s.live) && up->on_command && !refused(cell->conn))
+        up->on_command(up->ctx, cell->conn, cell->word, s.command_bytes + index * XIAOTAI_RTC_TIRTC_COMMAND_MAX,
+                       cell->size);
+    atomic_store_explicit(&cell->seq, s.command_tail + XIAOTAI_RTC_TIRTC_COMMAND_QUEUE, memory_order_release);
+    ++s.command_tail;
     return true;
 }
 
@@ -247,6 +328,11 @@ static void on_message(tirtc_conn_t hconn, const TIRTCFRAMEINFO *fi, void *data)
     on_frame(hconn, XIAOTAI_RTC_MEDIA_DATA, XIAOTAI_RTC_VIDEO_NONE, fi, data);
 }
 
+static void on_command(tirtc_conn_t hconn, uint32_t cmdw, const void *data, uint32_t len)
+{
+    push_command((uintptr_t)hconn, cmdw, data, len);
+}
+
 /* The peer asks for a key frame on one of our streams. */
 static void on_request_key_frame(tirtc_conn_t hconn, uint8_t stream_id)
 {
@@ -275,6 +361,7 @@ static const TIRTCCALLBACKS callbacks = {
     .on_audio = on_audio,
     .on_video = on_video,
     .on_message = on_message,
+    .on_command = on_command,
     .on_request_key_frame = on_request_key_frame,
 };
 
@@ -354,6 +441,8 @@ unsigned xiaotai_rtc_tirtc_poll(void)
             ++n;
         }
     }
+    /* After the events: a connection is reported before its first command. */
+    while (deliver_command()) ++n;
     return n;
 }
 
@@ -375,9 +464,10 @@ static void enable_jitter(void)
     s.jitter = s.jitter_detail == 0 ? XIAOTAI_RTC_TIRTC_JITTER_ON : XIAOTAI_RTC_TIRTC_JITTER_FAILED;
 }
 
+/* Strings go with their terminator, as deployed firmware gave them. */
 static int set_text(TIRTCOPTION option, const char *text)
 {
-    return TiRtcSetOption(option, text, (uint32_t)strlen(text));
+    return TiRtcSetOption(option, text, (uint32_t)strlen(text) + 1U);
 }
 
 static xiaotai_err_t op_start(void *self, const xiaotai_rtc_start_t *options, const xiaotai_rtc_upcalls_t *upcalls,
@@ -389,13 +479,10 @@ static xiaotai_err_t op_start(void *self, const xiaotai_rtc_start_t *options, co
         !options->device_secret[0] || options->links < 1 || options->links > XIAOTAI_RTC_LINKS_MAX)
         return XIAOTAI_ERR_INVALID_ARG;
     if (s.inited) return XIAOTAI_ERR_INVALID_STATE;
-    int code = 0;
-    if (options->endpoint && options->endpoint[0]) code = set_text(TIRTC_OPT_SERVICE_ENDPOINT, options->endpoint);
-    if (code >= 0) code = set_text(TIRTC_OPT_DEVICE_SECRET_KEY, options->device_secret);
-    if (code >= 0) {
-        const int links = options->links;
-        code = TiRtcSetOption(TIRTC_OPT_MAX_CONNECTIONS, &links, sizeof links);
-    }
+    /* The order of deployed firmware: the connection count before
+     * TiRtcInit(), the entry, the secret and the client id after it. */
+    const int links = options->links;
+    int code = TiRtcSetOption(TIRTC_OPT_MAX_CONNECTIONS, &links, sizeof links);
     if (code < 0) {
         *detail = code;
         return xiaotai_rtc_tirtc_err(code);
@@ -413,9 +500,22 @@ static xiaotai_err_t op_start(void *self, const xiaotai_rtc_start_t *options, co
         return s.jitter == XIAOTAI_RTC_TIRTC_JITTER_ABSENT ? XIAOTAI_ERR_NOT_SUPPORTED
                                                            : xiaotai_rtc_tirtc_err(s.jitter_detail);
     }
+    if (options->endpoint && options->endpoint[0]) code = set_text(TIRTC_OPT_SERVICE_ENDPOINT, options->endpoint);
+    if (code >= 0) code = set_text(TIRTC_OPT_DEVICE_SECRET_KEY, options->device_secret);
+    if (code >= 0 && options->client_id && options->client_id[0])
+        code = set_text(TIRTC_OPT_CLIENT_ID, options->client_id);
+    if (code < 0) {
+        *detail = code;
+        TiRtcUninit();
+        return xiaotai_rtc_tirtc_err(code);
+    }
     s.upcalls = *upcalls;
     memset(s.refused, 0, sizeof s.refused);
     ring_reset();
+    command_ring_reset();
+    if (!s.command_bytes)
+        s.command_bytes = xiaotai_mem_alloc(XIAOTAI_MEM_BULK,
+                                            (size_t)XIAOTAI_RTC_TIRTC_COMMAND_QUEUE * XIAOTAI_RTC_TIRTC_COMMAND_MAX);
     atomic_store(&s.live, true);
     s.inited = true;
     s.started = true;
@@ -425,6 +525,8 @@ static xiaotai_err_t op_start(void *self, const xiaotai_rtc_start_t *options, co
         s.inited = false;
         s.started = false;
         TiRtcUninit();
+        xiaotai_mem_free(s.command_bytes);
+        s.command_bytes = NULL;
         *detail = code;
         return xiaotai_rtc_tirtc_err(code);
     }
@@ -452,6 +554,8 @@ static void op_uninit(void *self)
     atomic_store(&s.live, false);
     (void)xiaotai_rtc_tirtc_poll(); /* drops what is still queued: no upcall after uninit */
     TiRtcUninit();
+    xiaotai_mem_free(s.command_bytes);
+    s.command_bytes = NULL;
     s.inited = false;
     s.started = false;
     s.stopping = false;
@@ -470,6 +574,58 @@ static xiaotai_err_t op_connect(void *self, const char *peer, const char *token,
         *detail = code;
         return xiaotai_rtc_tirtc_err(code);
     }
+    return XIAOTAI_OK;
+}
+
+static void on_service_connected(int error, tirtc_conn_t hconn, void *user_data)
+{
+    on_connect_result(error, hconn, user_data);
+}
+
+static xiaotai_err_t op_connect_service(void *self, const char *service, const char *token, uint32_t request,
+                                        int *detail)
+{
+    (void)self;
+    *detail = 0;
+    if (!service || !service[0] || !token || !token[0] || !request) return XIAOTAI_ERR_INVALID_ARG;
+    if (!s.started || s.stopping) return XIAOTAI_ERR_INVALID_STATE;
+    const int code = TiRtcWhipConnect(service, token, on_service_connected, (void *)(uintptr_t)request);
+    if (code < 0) {
+        *detail = code;
+        return xiaotai_rtc_tirtc_err(code);
+    }
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t op_command(void *self, xiaotai_rtc_conn_t conn, uint32_t word, const uint8_t *data, size_t size,
+                                int *detail)
+{
+    (void)self;
+    *detail = 0;
+    if (!conn || (size && !data) || size > UINT32_MAX) return XIAOTAI_ERR_INVALID_ARG;
+    if (!s.started) return XIAOTAI_ERR_INVALID_STATE;
+    const int code = TiRtcSendCommand((tirtc_conn_t)conn, word, data, (uint32_t)size);
+    if (code <= 0) {
+        *detail = code;
+        return code ? xiaotai_rtc_tirtc_err(code) : XIAOTAI_FAIL;
+    }
+    ++s.commands_sent;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t op_subscribe_audio(void *self, xiaotai_rtc_conn_t conn, uint8_t stream, bool on, int *detail)
+{
+    (void)self;
+    *detail = 0;
+    if (!conn) return XIAOTAI_ERR_INVALID_ARG;
+    if (!s.started) return XIAOTAI_ERR_INVALID_STATE;
+    const int code = on ? TiRtcSubscribeAudio((tirtc_conn_t)conn, stream)
+                        : TiRtcUnsubscribeAudio((tirtc_conn_t)conn, stream);
+    if (code < 0) {
+        *detail = code;
+        return xiaotai_rtc_tirtc_err(code);
+    }
+    ++s.subscribes;
     return XIAOTAI_OK;
 }
 
@@ -557,6 +713,9 @@ static const xiaotai_rtc_backend_ops_t ops = {
     .send = op_send,
     .poll = op_poll,
     .request_key = op_request_key,
+    .connect_service = op_connect_service,
+    .command = op_command,
+    .subscribe_audio = op_subscribe_audio,
 };
 
 xiaotai_rtc_backend_t xiaotai_rtc_tirtc(const xiaotai_rtc_tirtc_config_t *config)
@@ -585,6 +744,10 @@ void xiaotai_rtc_tirtc_stats(xiaotai_rtc_tirtc_stats_t *out)
         .inbound_refused = s.inbound_refused,
         .key_requests_in = s.key_requests_in,
         .key_requests_out = s.key_requests_out,
+        .commands_received = atomic_load(&s.commands_received),
+        .commands_dropped = atomic_load(&s.commands_dropped),
+        .commands_sent = s.commands_sent,
+        .subscribes = s.subscribes,
     };
 }
 
