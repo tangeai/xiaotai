@@ -22,6 +22,7 @@
 ## 开发与维护
 
 - [架构与二次开发](../ARCHITECTURE.md)：产品分层、会话与媒体生命周期、目录边界。
+- [小钛 AI 设备框架 · 七层架构需求与评审](framework/architecture/README.md)：七层架构（优化版）产品需求文档、3.0 阶段评审与可行性评估。
 - [统一发行规则](development/release-policy.md)：版本时间线、BIN 命名与发布门槛。
 - [参与开发](../CONTRIBUTING.md)：适配流程、测试、文档与发布要求。
 - [第三方资产清单](../THIRD_PARTY.md)：自有 SDK、模型和随包组件的分发说明。
