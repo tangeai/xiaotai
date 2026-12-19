@@ -5,6 +5,8 @@ description: 小钛 3.0 L4 硬件外设抽象层检查。改动 hal/ 或 boards/
 
 # L4 硬件外设抽象层检查
 
+> **已被取代（2026-12-19）**：自 2026-12-19 起，xiaotai 架构以 [架构产品需求文档 v2.1](../../docs/framework/architecture/prd-framework-architecture.md) 为唯一基准。本文按旧「六层架构」编写，仅供历史参考；与新文档冲突时以新文档为准。完整改写将在 P0 代码拆分时同步完成。
+
 > **推荐指南**：不按本指南的 PR 打回；认为规则不合理，提 PR 修改本文件和 [L4 边界文档](../../docs/architecture/04-L4硬件外设抽象层边界.md)，评审通过即合入。
 > 零件接口 `hal/include/` 属受保护层；驱动和板属适配层。
 

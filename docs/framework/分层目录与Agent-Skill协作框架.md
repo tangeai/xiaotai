@@ -1,5 +1,7 @@
 # 分层目录与 Agent、Skill 协作框架
 
+> **已被取代（2026-12-19）**：自 2026-12-19 起，xiaotai 架构以 [架构产品需求文档 v2.1](architecture/prd-framework-architecture.md) 为唯一基准。本文按旧「六层架构」编写，仅供历史参考；与新文档冲突时以新文档为准。完整改写将在 P0 代码拆分时同步完成。
+
 [3.0 入口](../../README.3.0.md) · [六层总览](../architecture/00-六层架构总览与公共能力.md) · [Skill 清单](../skills/Skill清单与推荐指南总览.md) · [权限草案](../../.github/CODEOWNERS.draft) · [PR 模板](../../.github/pull_request_template.md)
 
 这份文档回答四件事：代码放哪个文件夹；每层由哪个 Agent 负责、能看什么、能改什么；改动由哪个 Skill 检查；谁有权审核合入。

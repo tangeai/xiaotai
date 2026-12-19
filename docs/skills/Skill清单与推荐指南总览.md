@@ -1,5 +1,7 @@
 # Skill 清单与推荐指南总览
 
+> **已被取代（2026-12-19）**：自 2026-12-19 起，xiaotai 架构以 [架构产品需求文档 v2.1](../framework/architecture/prd-framework-architecture.md) 为唯一基准。本文按旧「六层架构」编写，仅供历史参考；与新文档冲突时以新文档为准。完整改写将在 P0 代码拆分时同步完成。
+
 [3.0 入口](../../README.3.0.md) · [六层总览](../architecture/00-六层架构总览与公共能力.md) · [分层协作框架](../framework/分层目录与Agent-Skill协作框架.md)
 
 Skill 是写给 AI 开发工具（以及人）照着执行的检查说明书，放在仓库根目录的 `skills/<名称>/SKILL.md`。每层一个检查 Skill，加一个总控 Skill 串联全链路，再加四个专项 Skill 承载会上定下的推荐指南。

@@ -1,7 +1,8 @@
 # 小钛 3.0 架构入口
 
-> 你正在看 `3.0` 分支。这里在建小钛的六层架构，最终完全替代 2.x。
-> 2.x 的使用、烧录和发布说明仍以根目录 `README.md` 与 `ARCHITECTURE.md` 为准；3.0 的分层规则以本文和 `docs/architecture/` 为准。
+> **已被取代（2026-12-19）**：自 2026-12-19 起，xiaotai 架构以 [架构产品需求文档 v2.1](docs/framework/architecture/prd-framework-architecture.md) 为唯一基准。本文按旧「六层架构」编写，仅供历史参考；与新文档冲突时以新文档为准。完整改写将在 P0 代码拆分时同步完成。
+
+> 你正在看 `3.0` 分支。2.x 的使用、烧录和发布说明仍以根目录 `README.md` 与 `ARCHITECTURE.md` 为准；3.0 的最新目标架构、模块依赖矩阵与路线图请直接阅读 [架构产品需求文档 v2.1](docs/framework/architecture/prd-framework-architecture.md)（[架构需求与评审目录](docs/framework/architecture/README.md)）。以下旧「六层架构」说明保留作历史参考。
 
 ## 愿景
 

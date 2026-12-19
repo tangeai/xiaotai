@@ -89,6 +89,13 @@ Room page for `touch-full`, or long PTT while disconnected for
 
 ## 3.0 branch layering
 
+> **Architecture baseline update (2026-12-19)**: As of 2026-12-19,
+> [the architecture PRD v2.1](docs/framework/architecture/prd-framework-architecture.md)
+> is the sole authoritative architecture baseline for xiaotai. The legacy
+> six-layer docs (`README.3.0.md`, `docs/architecture/`, `docs/framework/分层目录与Agent-Skill协作框架.md`,
+> and `skills/`) are retained for historical reference until full rewrite and
+> dependency-matrix gate migration during P0 code splitting.
+
 On the `3.0` branch, read [README.3.0.md](README.3.0.md) and
 [the layer framework](docs/framework/分层目录与Agent-Skill协作框架.md) before
 changing code. Map every changed file to one of the six layers, change only one

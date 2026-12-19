@@ -1,5 +1,7 @@
 # board.json 与 product.json 职责说明
 
+> **已被取代（2026-12-19）**：自 2026-12-19 起，xiaotai 架构以 [架构产品需求文档 v2.1](../framework/architecture/prd-framework-architecture.md) 为唯一基准。本文按旧「六层架构」编写，仅供历史参考；与新文档冲突时以新文档为准。完整改写将在 P0 代码拆分时同步完成。
+
 [总览](00-六层架构总览与公共能力.md) · 相关层：[L4 硬件外设抽象层](04-L4硬件外设抽象层边界.md)、[L1 应用层](01-L1应用层边界.md) · 检查：[check-sdk-and-packaging](../../skills/check-sdk-and-packaging/SKILL.md)、[check-interaction-fallback](../../skills/check-interaction-fallback/SKILL.md)
 
 ## 一句话分工
