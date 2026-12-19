@@ -10,11 +10,13 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import generate_3_0_config as gen  # noqa: E402
 from firmware import board_smoke  # noqa: E402
+import build_3_0 as build  # noqa: E402
 from build_3_0 import stage  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
@@ -153,9 +155,42 @@ class WiringTests(unittest.TestCase):
                 _, project = stage(self.manifest(board), P4_PRODUCT, self.path.parent / family, None)
                 board_smoke.compile_board(REPO, project / "generated/xiaotai_board_gen.c", project)
                 if family == "p4":
-                    defaults = (project / "sdkconfig.defaults").read_text(encoding="utf-8")
+                    defaults = (project / "generated/xiaotai_hosted.defaults").read_text(encoding="utf-8")
                     self.assertIn("CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CLK=15\n", defaults)
                     self.assertEqual(defaults.count("CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CLK="), 1)
+
+    def test_p4_shared_pins_and_sensor_mode(self):
+        self.assertFalse(P4_BOARD.with_name("board.c").exists())
+        _, project = stage(P4_BOARD, P4_PRODUCT, self.path.parent / "p4", None)
+        generated = project / "generated"
+        legacy = REPO / gen.read_json(P4_BOARD)["project_dir"]
+        for name in ("xiaotai_board_gen.c", "xiaotai_hosted.defaults"):
+            self.assertEqual((generated / name).read_bytes(), (legacy / "generated" / name).read_bytes())
+        code = (generated / "xiaotai_board_gen.c").read_text(encoding="ascii")
+        for field in ('.profile_model = "ESP32-P4-WIFI6-Touch-LCD-3.5"', ".native_width = 320,",
+                      ".native_height = 480,", ".amp_pin = 53,", ".touch_reset_pin = 29,", ".pin = 35,",
+                      ".sensor_id = 22087,", ".rotation = 3,", ".setup_count = 3,",
+                      "{{14848, 32, 32}, {15360, 4, 4}, {15361, 128, 128}}"):
+            self.assertIn(field, code)
+        board_smoke.compile_board(REPO, generated / "xiaotai_board_gen.c", project)
+        settings = (generated / "xiaotai_hosted.defaults").read_text(encoding="ascii")
+        self.assertIn("CONFIG_ESP_HOSTED_HOST_RESET_GPIO=54", settings)
+        for i in range(4):
+            self.assertIn(f"CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D{i}={14 + i}", settings)
+
+    def test_sdk_cli_overrides_environment(self):
+        root = self.path.parent
+        (root / "tools").mkdir()
+        (root / "tools/idf.py").touch()
+        env = {"IDF_PATH": str(root), "XIAOTAI_TIRTC_DIR": str(root)}
+        for name, extra, selected in (("env", [], root), ("cli", ["--tirtc-dir", str(root / "tools")], root / "tools")):
+            argv = ["build_3_0.py", "--board", str(P4_BOARD), "--product", str(P4_PRODUCT),
+                    "--out", str(root / name), *extra]
+            with mock.patch.dict(build.os.environ, env), mock.patch.object(sys, "argv", argv), \
+                    mock.patch.object(build.subprocess, "call", return_value=0) as call:
+                self.assertEqual(build.main(), 0)
+                self.assertIn("-DXIAOTAI_TIRTC_DIR=" + selected.resolve().as_posix(), call.call_args.args[0])
+                self.assertNotIn("XIAOTAI_TIRTC_DIR", call.call_args.kwargs["env"])
 
     def test_c3_preserves_module_probes_and_key_filter(self):
         path = REPO / "boards/xmini/c3-v3-v3/board.json"

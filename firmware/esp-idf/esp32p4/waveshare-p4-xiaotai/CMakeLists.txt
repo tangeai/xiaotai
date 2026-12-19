@@ -18,13 +18,14 @@ set(PROJECT_VER "${XIAOTAI_FIRMWARE_VERSION}")
 set(XIAOTAI_TIRTC_DIR "" CACHE PATH "Folder with the official TiRTC files (empty: no TiRTC)")
 set(XIAOTAI_TIRTC_PACKAGE "esp32p4-idf6.1" CACHE STRING "net/rtc/sources.json entry of those files")
 set(components ${XIAOTAI_COMPONENTS})
+set(SDKCONFIG_DEFAULTS "sdkconfig.defaults;generated/xiaotai_hosted.defaults")
 if(XIAOTAI_TIRTC_DIR)
     list(APPEND components xiaotai_rtc_tirtc)
     # ESP-IDF reads main's requirements in a child CMake run that sees the
     # environment, not this cache.
     set(ENV{XIAOTAI_TIRTC_DIR} "${XIAOTAI_TIRTC_DIR}")
     # The settings the archive was built with (newlib, 1000 Hz tick).
-    set(SDKCONFIG_DEFAULTS "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults;${CMAKE_CURRENT_LIST_DIR}/sdkconfig.tirtc")
+    list(APPEND SDKCONFIG_DEFAULTS "sdkconfig.tirtc")
 endif()
 xiaotai_components(${components})
 set(EXTRA_COMPONENT_DIRS ${XIAOTAI_COMPONENT_DIRS} "${XIAOTAI_REPO}/${XIAOTAI_BOARD_DIR}")

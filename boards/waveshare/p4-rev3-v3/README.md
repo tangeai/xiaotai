@@ -16,11 +16,19 @@
 
 分区：沿用板上已有布局（`nvs` 0x9000、`phy_init` 0xF000、唯一的 `factory` 应用槽 0x10000）。烧录只写应用槽，`nvs` 里的设置、Wi-Fi 和绑定不动（`tools/firmware/app_only_flash.py --protect-below 0x10000` 给出命令）。
 
-板表：`board.c`（纯 C，`xiaotai/board_ops.h`），驱动在 `hal/drivers`。已接入：
+通用入口（激活 ESP-IDF 6.1 环境后在仓库根目录执行；可用 `--tirtc-dir` 指定本地 SDK，优先于环境变量 `XIAOTAI_TIRTC_DIR`）：
+
+```sh
+python tools/build_3_0.py --board boards/waveshare/p4-rev3-v3/board.json --product products/companion/product.json --out build/p4
+```
+
+输出目录须为空。改接线后运行 `python tools/generate_3_0_config.py --all` 同步原工程的生成文件，再洁净构建，避免旧 sdkconfig 覆盖默认引脚。
+
+板表：`board.json` 的 `wiring` 生成 `xiaotai_board_gen.c`（纯 C，`xiaotai/board_ops.h`），驱动在 `hal/drivers`。已接入：
 
 - 共享 I2C 总线：1 号口，SDA 7、SCL 8，400 kHz。
 - 屏：ST7796，SPI2，SCLK 21、MOSI 20、CS 23、DC 26、复位 27；背光 PWM 28；FT5x06 触摸在 I2C 上，复位 29。
 - 音频：ES8311，I2C 地址 0x18、100 kHz；I2S1，MCLK 13、BCLK 12、WS 10、DIN 11、DOUT 9，16 kHz，MCLK 256 倍；DMA 6 块 × 240 帧；功放 GPIO53 高电平开、等 120 ms；麦克风增益 30 dB。
-- 网络：ESP32-C6 协处理器的 Wi-Fi，ESP-Hosted 经 SDIO（4 线，40 MHz；CLK 18、CMD 19、D0～D3 14～17；协处理器复位 GPIO54 低有效）。总线和引脚是固件工程的 ESP-Hosted 配置（`sdkconfig.defaults`），零件在 `hal/drivers/hosted`。
+- 网络：ESP32-C6 协处理器的 Wi-Fi，ESP-Hosted 经 SDIO（4 线，40 MHz；CLK 18、CMD 19、D0～D3 14～17；协处理器复位 GPIO54 低有效）。总线策略由 `sdkconfig.defaults` 指定，引脚由生成的 `xiaotai_hosted.defaults` 指定，零件在 `hal/drivers/hosted`。
 - 摄像头：OV5647，MIPI CSI，配置走共享 I2C 总线（地址 0x36，100 kHz，ID 0x5647）；输出 1280×960 YUV420，安装方向顺时针转 270°（`rotation` 3），3 块帧缓冲；开流写 3 个防闪烁寄存器。传感器型号和格式在固件工程的 `sdkconfig.defaults`，零件在 `hal/drivers/camera`。
 - 按键：主按键 GPIO35，低电平按下，内部上拉，去抖 50 ms。

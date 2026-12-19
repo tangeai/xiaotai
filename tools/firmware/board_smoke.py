@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -29,9 +30,11 @@ def smoke(root):
         board = work / "board.json"
         board.write_text(json.dumps(new_board(root)), encoding="utf-8")
         out = work / "out"
+        env = os.environ.copy()
+        env.pop("XIAOTAI_TIRTC_DIR", None)
         subprocess.run([sys.executable, "-B", "tools/build_3_0.py", "--board", str(board),
                         "--product", "products/companion/product.json", "--out", str(out), "--generate-only"],
-                       cwd=root, check=True, stdout=subprocess.PIPE)
+                       cwd=root, check=True, env=env, stdout=subprocess.PIPE)
         src = out / "project/generated/xiaotai_board_gen.c"
         code = src.read_text(encoding="ascii")
         for expected in ("xiaotai_board_selected", ".sda_pin = 3,", ".height = 32,",

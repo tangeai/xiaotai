@@ -9,5 +9,6 @@ platforms/esp-idf/third_party/tirtc/esp32p4/**/include/**/*.h -text whitespace=-
 firmware/**/generated/xiaotai_product_config.h text eol=lf
 firmware/**/generated/xiaotai_3_0.cmake text eol=lf
 firmware/**/generated/xiaotai_board_gen.c text eol=lf
+firmware/**/generated/xiaotai_hosted.defaults text eol=lf
 # The single firmware version source, read byte for byte by the generator.
 /VERSION text eol=lf

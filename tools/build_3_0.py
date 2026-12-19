@@ -48,17 +48,6 @@ def stage(board_path: Path, product: Path, out: Path, sdk: Path | None):
     for name in ("partitions.csv", "dependencies.lock", "sdkconfig.defaults", "sdkconfig.tirtc"):
         if (profile / name).is_file():
             shutil.copyfile(profile / name, project / name)
-    if wiring and "sdio" in wiring["buses"]:
-        # Hosted consumes SDIO pins via Kconfig rather than its factory.
-        bus = wiring["buses"]["sdio"]
-        pins = {"RESET_GPIO": bus["reset_pin"], "SDIO_PIN_CLK": bus["clk_pin"], "SDIO_PIN_CMD": bus["cmd_pin"]}
-        pins.update({f"SDIO_PIN_D{i}": pin for i, pin in enumerate(bus["data_pins"])})
-        defaults = project / "sdkconfig.defaults"
-        settings = {"CONFIG_ESP_HOSTED_HOST_" + k: v for k, v in pins.items()}
-        lines = [line for line in defaults.read_text(encoding="utf-8").splitlines()
-                 if line.partition("=")[0] not in settings]
-        lines.extend(f"{key}={value}" for key, value in settings.items())
-        defaults.write_text("\n".join(lines) + "\n", encoding="utf-8")
     main = project / "main"
     main.mkdir()
     for name in ("Kconfig.projbuild", "idf_component.yml"):
@@ -85,7 +74,8 @@ def main():
     args = parser.parse_args()
     out = args.out.resolve() if args.out else Path(tempfile.mkdtemp(prefix="xiaotai-"))
     print(f"Output: {out}", flush=True)
-    sdk = args.tirtc_dir.resolve() if args.tirtc_dir else None
+    sdk_dir = args.tirtc_dir or os.environ.get("XIAOTAI_TIRTC_DIR")
+    sdk = Path(sdk_dir).resolve() if sdk_dir else None
     try:
         target, project = stage(args.board, args.product, out, sdk)
     except (gen.ConfigError, OSError) as exc:

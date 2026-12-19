@@ -108,7 +108,8 @@ def render(board, quote):
     chip = board["target"].upper().replace("ESP32", "ESP32-")
     model = board["model"]
     revision = board.get("revision") or ""
-    if revision and not model.endswith(revision):
+    # PCB revisions (revN) are reported separately, not part of the hardware model.
+    if revision and not revision.lower().startswith("rev") and not model.endswith(revision):
         model += "-" + revision
     desc = f"board {board['id']} ({chip}, {board['tier']})"
     scan = f'i2c{i2c["port"]} (sda {i2c["sda_pin"]}, scl {i2c["scl_pin"]}, {i2c["hz"] // 1000} kHz) answers at:'
