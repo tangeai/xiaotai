@@ -14,6 +14,8 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import generate_3_0_config as gen  # noqa: E402
+from firmware import board_smoke  # noqa: E402
+from build_3_0 import stage  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 P4_BOARD = REPO / "boards/waveshare/p4-rev3-v3/board.json"
@@ -44,6 +46,124 @@ def quiet_main(argv):
     with contextlib.redirect_stdout(io.StringIO()) as out:
         code = gen.main(argv)
     return code, out.getvalue()
+
+
+class WiringTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "board.json"
+        self.board = board_smoke.new_board(REPO)
+
+    def manifest(self, board):
+        self.path.write_text(json.dumps(board), encoding="utf-8")
+        return self.path
+
+    def test_one_external_manifest_compiles_against_hal(self):
+        board_smoke.smoke(REPO)
+
+    def test_reject_invalid_wiring(self):
+        for section, role, key, value in (
+            ("devices", "audio", "driver", "unknown"),
+            ("devices", "audio", "amp_pin", True),
+            ("devices", "audio", "amp_pin", 3),
+            ("devices", "audio", "amp_pin", 22),
+            ("devices", "audio", "amp_pin", 12),
+            ("devices", "audio", "adc_address", 60),
+            ("devices", "audio", "mic_gain_db", 31),
+            ("devices", "audio", "i2c_hz", "100000"),
+            ("devices", "audio", "amp", "arbitrary()"),
+            ("devices", "display", "address", 128),
+            ("devices", "display", "mirror_y", 1),
+            ("devices", "network", "driver", "hosted"),
+            ("buses", "i2c", "port", 1),
+            ("buses", "i2s", "din_pin", -1),
+        ):
+            with self.subTest(key=key, value=value):
+                board = copy.deepcopy(self.board)
+                board["wiring"][section][role][key] = value
+                with self.assertRaisesRegex(gen.ConfigError, "wiring"):
+                    gen.render(REPO, self.manifest(board), P4_PRODUCT)
+
+    def test_missing_inconsistent_and_unknown_fields(self):
+        for change in (
+            lambda b: b["wiring"]["devices"].pop("network"),
+            lambda b: b["wiring"]["buses"].pop("i2s"),
+            lambda b: b["wiring"].update(hooks=["../other.c"]),
+            lambda b: b["wiring"].update(hooks=["init"]),
+            lambda b: b["peripherals"]["display"].update(part="ST7789"),
+            lambda b: b["capabilities"].append("usb-cdc"),
+            lambda b: b["wiring"]["devices"].update(buttons={"driver": "button_gpio", "pin": 9,
+                                                              "active_low": True, "pullup": True}),
+            lambda b: b.update(wiring=None),
+        ):
+            board = copy.deepcopy(self.board)
+            change(board)
+            with self.assertRaises(gen.ConfigError):
+                gen.render(REPO, self.manifest(board), P4_PRODUCT)
+
+    def test_hooks_are_explicit_and_staged_only_when_requested(self):
+        self.board["wiring"].update(hooks=["init", "amp"])
+        self.board["wiring"]["devices"]["audio"]["amp_pin"] = -1
+        hooks = self.path.with_name("board_hooks.c")
+        hooks.write_text("/* fixture */", encoding="ascii")
+        _, project = stage(self.manifest(self.board), P4_PRODUCT, self.path.parent / "out", None)
+        self.assertEqual(hooks.read_bytes(), (project / "main/board_hooks.c").read_bytes())
+        code = (project / "generated/xiaotai_board_gen.c").read_text(encoding="ascii")
+        self.assertIn("xiaotai_board_hook_init(s_i2c)", code)
+        self.assertIn(".amp = xiaotai_board_hook_amp", code)
+        with self.assertRaisesRegex(gen.ConfigError, "empty directory"):
+            stage(self.path, P4_PRODUCT, self.path.parent / "out", None)
+
+    def test_external_generation_detects_stale_board_code(self):
+        out = self.path.parent / "generated"
+        self.assertEqual(gen.run(REPO, self.manifest(self.board), P4_PRODUCT, out, False), [])
+        self.assertEqual(gen.run(REPO, self.path, P4_PRODUCT, out, True), [])
+        self.board["wiring"]["buses"]["i2c"]["sda_pin"] = 0
+        errors = gen.run(REPO, self.manifest(self.board), P4_PRODUCT, out, True)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("xiaotai_board_gen.c", errors[0])
+
+    def test_color_drivers_compile_with_real_factory_signatures(self):
+        for family, path in (("p4", P4_BOARD), ("s3", REPO / "boards/lckfb/szpi-esp32s3-v3/board.json"),
+                             ("s31", REPO / "boards/espressif/esp-mosaico-v3/board.json")):
+            with self.subTest(family=family):
+                board = gen.read_json(path)
+                board.update(id="fixture-color", project_dir="firmware/esp-idf/app")
+                wiring = board["wiring"] = copy.deepcopy(self.board["wiring"])
+                devices, buses = wiring["devices"], wiring["buses"]
+                devices["buttons"] = {"driver": "button_gpio", "pin": 9, "active_low": True, "pullup": True}
+                devices["display"] = {"driver": board["peripherals"]["display"]["part"].lower(),
+                                      "cs_pin": 11, "reset_pin": -1, "transfer_pixels": 9600, "touch_address": 56}
+                if family == "s31":
+                    buses["qspi"] = dict(spi_host=1, sclk_pin=12, hz=40000000, data_pins=[13, 14, 15, 16])
+                else:
+                    buses["spi"] = dict(spi_host=1, sclk_pin=12, hz=40000000, mosi_pin=13)
+                    devices["display"].update(dc_pin=14, backlight_pin=-1, swap_xy=True)
+                if family == "p4":
+                    buses["sdio"] = dict(clk_pin=15, cmd_pin=16, data_pins=[17, 18, 19, 20], reset_pin=21)
+                    devices["network"] = {"driver": "hosted"}
+                    devices["camera"] = dict(driver="csi", sccb_hz=100000, sensor_address=54,
+                                             sensor_id_reg=12298, sensor_id=22087, fps=45, setup=[[14848, 32, 32]])
+                elif family == "s3":
+                    devices["audio"]["adc_address"] = 64
+                    devices["camera"] = dict(driver="dvp", xclk_pin=15, xclk_hz=20000000,
+                                             xclk_timer=0, xclk_channel=0, vsync_pin=16, href_pin=17, pclk_pin=18,
+                                             data_pins=[19, 20, 21, 35, 36, 37, 38, 39])
+                _, project = stage(self.manifest(board), P4_PRODUCT, self.path.parent / family, None)
+                board_smoke.compile_board(REPO, project / "generated/xiaotai_board_gen.c", project)
+                if family == "p4":
+                    defaults = (project / "sdkconfig.defaults").read_text(encoding="utf-8")
+                    self.assertIn("CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CLK=15\n", defaults)
+                    self.assertEqual(defaults.count("CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CLK="), 1)
+
+    def test_c3_preserves_module_probes_and_key_filter(self):
+        path = REPO / "boards/xmini/c3-v3-v3/board.json"
+        self.assertFalse(path.with_name("board.c").exists())
+        code = gen.render(REPO, path, P4_PRODUCT)["xiaotai_board_gen.c"].decode("ascii")
+        for text in ("display_addr = 60;", "display_addr = 61;", "audio_addr = 24;", "audio_addr = 25;",
+                     ".debounce_ms = 80,", ".amp_pin = 10,", '.profile_model = "Xmini-C3-V3"'):
+            self.assertIn(text, code)
 
 
 class RepositoryTargets(unittest.TestCase):

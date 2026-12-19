@@ -8,5 +8,6 @@ platforms/esp-idf/third_party/tirtc/esp32p4/**/include/**/*.h -text whitespace=-
 # Generated 3.0 config is compared byte for byte (tools/generate_3_0_config.py --check).
 firmware/**/generated/xiaotai_product_config.h text eol=lf
 firmware/**/generated/xiaotai_3_0.cmake text eol=lf
+firmware/**/generated/xiaotai_board_gen.c text eol=lf
 # The single firmware version source, read byte for byte by the generator.
 /VERSION text eol=lf

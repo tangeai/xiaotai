@@ -53,6 +53,7 @@
     },
     "tier": {"enum": ["T1", "T2", "T3"]},
     "peripherals": {"$ref": "#/$defs/peripherals"},
+    "wiring": {"$ref": "#/$defs/wiring"},
     "status": {"enum": ["released", "bring-up"]},
     "evidence": {
       "type": "object",
@@ -96,7 +97,7 @@
     {
       "if": {"properties": {"schema_version": {"const": 1}}},
       "then": {
-        "not": {"anyOf": [{"required": ["tier"]}, {"required": ["peripherals"]}]},
+        "not": {"anyOf": [{"required": ["tier"]}, {"required": ["peripherals"]}, {"required": ["wiring"]}]},
         "properties": {"variants": {"items": {"required": ["interaction_profile", "layout_profile"]}}}
       }
     },
@@ -115,6 +116,39 @@
     }
   ],
   "$defs": {
+    "wiring": {
+      "description": "ESP-IDF hardware wiring. board_registry checks the exact driver fields, GPIO ownership and capabilities.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["buses", "devices"],
+      "properties": {
+        "buses": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["i2c", "i2s"],
+          "properties": {
+            "i2c": {"type": "object", "required": ["port", "sda_pin", "scl_pin", "hz", "pullup"]},
+            "i2s": {"type": "object", "required": ["i2s_port", "mclk_pin", "bclk_pin", "ws_pin", "din_pin", "dout_pin"]},
+            "spi": {"type": "object", "required": ["spi_host", "sclk_pin", "mosi_pin", "hz"]},
+            "qspi": {"type": "object", "required": ["spi_host", "sclk_pin", "data_pins", "hz"]},
+            "sdio": {"type": "object", "required": ["clk_pin", "cmd_pin", "data_pins", "reset_pin"]}
+          }
+        },
+        "devices": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["audio", "display", "network"],
+          "properties": {
+            "audio": {"type": "object", "required": ["driver"], "properties": {"driver": {"const": "es8311"}}},
+            "display": {"type": "object", "required": ["driver"], "properties": {"driver": {"enum": ["ssd1306", "st7789", "st7796", "co5300"]}}},
+            "buttons": {"type": "object", "required": ["driver"], "properties": {"driver": {"const": "button_gpio"}}},
+            "network": {"type": "object", "required": ["driver"], "properties": {"driver": {"enum": ["wifi", "hosted"]}}},
+            "camera": {"type": "object", "required": ["driver"], "properties": {"driver": {"enum": ["dvp", "csi"]}}}
+          }
+        },
+        "hooks": {"type": "array", "uniqueItems": true, "items": {"enum": ["init", "amp", "camera_power"]}}
+      }
+    },
     "peripherals": {
       "type": "object",
       "additionalProperties": false,

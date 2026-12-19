@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """小钛 3.0 清单驱动生成器：读一份 board.json 和一份 product.json，先按板卡登记规则和产品
-P1–P7 规则查兼容，再生成两份文件交给构建用：
+P1–P7 规则查兼容，再生成构建输入：
 
   xiaotai_product_config.h  纯 C11 头文件：产品、板、级别、需求位、首页、语音、响铃超时
   xiaotai_3_0.cmake         CMake 片段：同样的值，加上要编进来的 3.0 组件列表和板目录
+  xiaotai_board_gen.c       仅 wiring 板：C11 板表与驱动工厂接线
 
-固件版本只有一个来源：仓库根的 VERSION（x.y.z、x.y.z-rc.N 或 x.y.z-dev）。两份文件都带上它和
+固件版本只有一个来源：仓库根的 VERSION（x.y.z、x.y.z-rc.N 或 x.y.z-dev）。头文件和 CMake 片段都带上它和
 由它定的构建号（-dev 为 0，-rc.N 为 N，正式版为 1000，与 core/protocol 的设备档案同一规则）；
 ESP-IDF 工程把它设成 PROJECT_VER，主机样例直接用头文件里的宏。
 
@@ -30,7 +31,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from firmware import board_registry, product_registry  # noqa: E402
+from firmware import board_codegen, board_registry, product_registry  # noqa: E402
 
 HEADER_NAME = "xiaotai_product_config.h"
 CMAKE_NAME = "xiaotai_3_0.cmake"
@@ -326,7 +327,10 @@ def render(root: Path, board_path: Path, product_path: Path) -> dict[str, bytes]
     tier = product_registry.TIER_ORDER[product["tier"]]
     version, build = firmware_version(root)
     revision = board.get("revision") or ""
-    board_rel = relative(root, board_path)
+    if "wiring" in board and not board_path.resolve().is_relative_to((root / "boards").resolve()):
+        board_rel = f'external/{board["id"]}/board.json'
+    else:
+        board_rel = relative(root, board_path)
     product_rel = relative(root, product_path)
     source = f"{board_rel} + {product_rel} + {VERSION_FILE.as_posix()}"
     values = (
@@ -393,7 +397,19 @@ def render(root: Path, board_path: Path, product_path: Path) -> dict[str, bytes]
         ")",
         "",
     ]
-    return {HEADER_NAME: "\n".join(header).encode("utf-8"), CMAKE_NAME: "\n".join(cmake).encode("utf-8")}
+    files = {HEADER_NAME: "\n".join(header).encode("utf-8")}
+    if facts.esp:
+        for cap, name in (("camera-h264", "H264"), ("camera-mjpeg", "MJPEG"),
+                          ("wifi-hosted", "HOSTED"), ("usb-cdc", "USB_CDC")):
+            if cap in facts.caps:
+                cmake.insert(-1, f"set(XIAOTAI_APP_{name} ON)")
+    if "wiring" in board:
+        files["xiaotai_board_gen.c"] = board_codegen.render(board, c_string)
+        cmake.insert(-1, "set(XIAOTAI_GENERATED_BOARD ON)")
+        if board["wiring"].get("hooks"):
+            cmake.insert(-1, "set(XIAOTAI_BOARD_HOOKS ON)")
+    files[CMAKE_NAME] = "\n".join(cmake).encode("utf-8")
+    return files
 
 
 def main_component_drift(root: Path, board_path: Path) -> list[str]:
@@ -423,7 +439,8 @@ def run(root: Path, board: Path, product: Path, out: Path, check: bool) -> list[
             current = target.read_bytes() if target.is_file() else None
             if current != content:
                 why = "缺文件" if current is None else "内容和清单生成的不一致（手改过或清单改了没重新生成）"
-                drift.append(f"{relative(root, target)}: {why}")
+                label = relative(root, target) if target.resolve().is_relative_to(root.resolve()) else target.name
+                drift.append(f"{label}: {why}")
         else:
             out.mkdir(parents=True, exist_ok=True)
             if not target.is_file() or target.read_bytes() != content:

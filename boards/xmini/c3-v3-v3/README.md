@@ -14,7 +14,7 @@
 
 分区沿用 2.x 布局（nvs 0x9000、phy_init 0xf000、factory 0x10000 到 flash 末尾），已配网、已绑定的板只换应用时数据保留；烧录只写应用槽（`tools/firmware/app_only_flash.py` 给出命令）。
 
-板表：`board.c`（纯 C，`xiaotai/board_ops.h`），零件全部来自 `hal/drivers` 的可复用驱动：
+板表：`board.json` 的 `wiring` 经 `tools/generate_3_0_config.py --all` 生成 `generated/xiaotai_board_gen.c`（纯 C，`xiaotai/board_ops.h`），零件全部来自 `hal/drivers` 的可复用驱动：
 
 | 零件 | 驱动 | 板级事实 |
 |---|---|---|

@@ -12,7 +12,6 @@
 #include "sdkconfig.h"
 #include "xiaotai/esp_app.h"
 #include "boot_contract.h"
-#include "usb_console.h"
 
 static void boot(void)
 {
@@ -22,11 +21,5 @@ static void boot(void)
 
 void app_main(void)
 {
-    const xiaotai_err_t usb = usb_console_start();
-    if (usb != XIAOTAI_OK) printf("usb console: start 0x%x\n", (unsigned)usb);
-    static const xiaotai_esp_app_board_t board = {
-        .discovery_url = CONFIG_XIAOTAI_S31_DISCOVERY_URL,
-        .boot = boot,
-    };
-    xiaotai_esp_app_run(&board);
+    xiaotai_esp_app_start(CONFIG_XIAOTAI_S31_DISCOVERY_URL, boot);
 }

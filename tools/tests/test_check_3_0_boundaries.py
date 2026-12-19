@@ -230,6 +230,10 @@ class ViolationTest(unittest.TestCase):
         data = dict(PRODUCT, **changes)
         write(self.root, "products/doorbell/product.json", json.dumps(data))
 
+    def test_board_rejects_incomplete_declarative_board(self):
+        self.write_board(wiring={"devices": {}, "buses": {}})
+        self.assertRejected("BOARD", "L4", "boards/demo/board/board.json")
+
     def test_board_rejects_product_field(self):
         for field in ("applications", "required_features", "optional_features"):
             with self.subTest(field=field):
