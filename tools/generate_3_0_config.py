@@ -406,6 +406,13 @@ def render(root: Path, board_path: Path, product_path: Path) -> dict[str, bytes]
     if "wiring" in board:
         files["xiaotai_board_gen.c"] = board_codegen.render(board, c_string)
         cmake.insert(-1, "set(XIAOTAI_GENERATED_BOARD ON)")
+        bus = board["wiring"]["buses"].get("sdio")
+        if bus:
+            # Hosted consumes its pins via Kconfig, not the network factory.
+            pins = {"RESET_GPIO": bus["reset_pin"], "SDIO_PIN_CLK": bus["clk_pin"], "SDIO_PIN_CMD": bus["cmd_pin"]}
+            pins.update({f"SDIO_PIN_D{i}": pin for i, pin in enumerate(bus["data_pins"])})
+            files["xiaotai_hosted.defaults"] = "".join(
+                f"CONFIG_ESP_HOSTED_HOST_{key}={value}\n" for key, value in pins.items()).encode("ascii")
         if board["wiring"].get("hooks"):
             cmake.insert(-1, "set(XIAOTAI_BOARD_HOOKS ON)")
     files[CMAKE_NAME] = "\n".join(cmake).encode("utf-8")

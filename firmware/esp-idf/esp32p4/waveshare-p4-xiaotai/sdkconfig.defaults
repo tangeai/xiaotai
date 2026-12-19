@@ -27,23 +27,16 @@ CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
 # needs the timer in IRAM); the port installs it once the native start-up is enabled.
 CONFIG_ESP_TIMER_IN_IRAM=y
 # Wi-Fi runs on the board's ESP32-C6 coprocessor: ESP-Hosted over SDIO, 4 bits
-# at 40 MHz (CLK 18, CMD 19, D0..D3 14..17), the coprocessor's reset on GPIO54
-# (active low); the host reaches it through esp_wifi_remote. Same settings as
+# at 40 MHz. Pin assignments come from generated/xiaotai_hosted.defaults.
+# Reset is active low. The host uses esp_wifi_remote. Same settings as
 # the 2.x board, whose firmware the coprocessor runs.
 CONFIG_ESP_WIFI_REMOTE_ENABLED=y
 CONFIG_ESP_WIFI_REMOTE_LIBRARY_HOSTED=y
 CONFIG_ESP_HOSTED_CP_TARGET_ESP32C6=y
 CONFIG_ESP_HOSTED_HOST_TRANSPORT_BUS_SDIO=y
-CONFIG_ESP_HOSTED_HOST_RESET_GPIO=54
 CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_LOW=y
 CONFIG_ESP_HOSTED_HOST_SDIO_BUS_WIDTH_4=y
 CONFIG_ESP_HOSTED_HOST_SDIO_CLK_KHZ=40000
-CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CLK=18
-CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CMD=19
-CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D0=14
-CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D1=15
-CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D2=16
-CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D3=17
 CONFIG_ESP_HOSTED_HOST_SDIO_RX_STREAMING_MODE=y
 # Each queued SDIO packet holds a 1536-byte DMA buffer in internal RAM (no
 # mempool): 10 each way caps that at about 30 KB instead of 60 KB (2.x used 20).
