@@ -2,15 +2,15 @@
 
 范围内的可逆操作自行决定。只有操作可能导致数据丢失、需求发生冲突，或必须由用户拍板时，才询问用户。
 
-本文件是所有 AI 开发工具打开本仓库时的统一入口。架构唯一基准是
-[架构产品需求文档 PRD v2.1](docs/framework/architecture/prd-framework-architecture.md)。
-旧六层文档只作历史参考；与 PRD 冲突时以 PRD 为准。
+本文件是所有 AI 开发工具打开本仓库时的统一入口。架构以
+[架构产品需求文档 PRD v2.1](docs/framework/architecture/prd-framework-architecture.md) 为准。
+协作方式见 [docs/collaboration.md](docs/collaboration.md)，参与方式见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 3.0 分支
 
 在 `3.0` 上开发时，先读本文件、目标目录的 `AGENTS.md`（若有）和对应 skill，再改代码。
-2.x 的使用、烧录和发布仍以 `README.md`、`ARCHITECTURE.md`、`CONTRIBUTING.md` 为准。
-`product/`、`platforms/` 以及尚未迁出的过渡代码，在迁入 3.0 目录之前继续遵守下文 2.x 规则。
+现行固件的使用、烧录和发布仍以 `README.md`、`ARCHITECTURE.md`、`CONTRIBUTING.md` 为准。
+`product/`、`platforms/` 以及尚未迁出的过渡代码，在迁入 3.0 目录之前继续遵守下文现行固件规则。
 
 ### 七层与目录归属
 
@@ -48,7 +48,7 @@
 3. 一个 PR 只做一件事。跨层公开接口、受保护路径或依赖规则的改动，先单独提接口 PR；必要时附 ADR。接口合入后再提实现 PR。
 4. 需要其他模块提供新能力时，停止越界修改，在 PR 或 issue 中提交跨层接口变更单：提出方、提供方、输入输出与错误码、调用线程与频率、验收标准。
 5. 分支命名沿用 `feat/`、`fix/`、`docs/`、`chore/`。
-6. 2.x 修复仍从 `main` 切分支，并向 `main` 提交 PR。不要创建或使用 `develop`。
+6. `2.1` 紧急修复从最新 `2.1` 切分支，并向 `2.1` 提交 PR；必要时再挑到 `3.0`。`main` 只用于已发布稳定版，不接受普通 PR。不要创建或使用 `develop`。
 
 受保护路径包括：`AGENTS.md`、各目录 `AGENTS.md`、`skills/`、`docs/framework/architecture/`、`docs/adr/`、跨层公开头与 Schema。这些改动必须单独 PR，并由代码所有者批准。
 
@@ -105,17 +105,18 @@ which existing tests cover the change instead of adding a tautological test.
 | ⑤⑥ 外设、驱动与新板 | [hal/AGENTS.md](hal/AGENTS.md)、[boards/AGENTS.md](boards/AGENTS.md)、[layer-l4-hal](skills/layer-l4-hal/SKILL.md)、[new-peripheral-driver](skills/new-peripheral-driver/SKILL.md) |
 | ⑦ 新芯片与移植 | [port/AGENTS.md](port/AGENTS.md)、[firmware/AGENTS.md](firmware/AGENTS.md)、[port-new-chip](skills/port-new-chip/SKILL.md) |
 | 公共基础 | [common/AGENTS.md](common/AGENTS.md) |
-| 协作与 ADR | [分层协作框架](docs/framework/分层目录与Agent-Skill协作框架.md)、[docs/adr](docs/adr/README.md) |
+| 协作与 ADR | [docs/collaboration.md](docs/collaboration.md)、[CONTRIBUTING.md](CONTRIBUTING.md)、[分层协作框架](docs/framework/分层目录与Agent-Skill协作框架.md)、[docs/adr](docs/adr/README.md) |
 | Skill 清单 | [docs/skills/Skill清单与推荐指南总览.md](docs/skills/Skill清单与推荐指南总览.md) |
 
-## 2.x 与 `main`
+## 现行固件与 `2.1`
 
-Before starting a 2.x development task on `main`, read the
+Before starting a `2.1` maintenance task, read the
 [branch, PR, and release workflow](CONTRIBUTING.md#分支pr-与发布流程).
-Start a short-lived branch from the latest upstream `main`, preserve existing
-uncommitted work, and submit a focused PR to `main`. Do not create or use
-`develop` as a development or integration branch. Verify the merged commit
-before tagging or releasing; retain the board-specific build and HIL gates.
+Start a short-lived branch from the latest upstream `2.1`, preserve existing
+uncommitted work, and submit a focused PR to `2.1`. Do not create or use
+`develop` as a development or integration branch. Do not open ordinary PRs
+against `main`. Verify the merged commit before tagging or releasing; retain
+the board-specific build and HIL gates.
 After a PR merges, verify that the local branch tip is the PR's merged head
 or is already reachable from the target branch, then delete the local PR
 branch before handoff. Preserve any additional commits and worktree changes.

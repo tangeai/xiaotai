@@ -1,15 +1,17 @@
 # 小钛 3.0 架构入口
 
-你正在看 `3.0` 分支。架构唯一基准是
-[架构产品需求文档 v2.1](docs/framework/architecture/prd-framework-architecture.md)。
+你正在看 `3.0` 分支。架构以
+[架构产品需求文档 v2.1](docs/framework/architecture/prd-framework-architecture.md) 为准，
+采用七层与模块依赖矩阵。
 所有 AI 开发工具先读根目录 [AGENTS.md](AGENTS.md)。
+协作方式见 [docs/collaboration.md](docs/collaboration.md)，参与方式见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
-2.x 的使用、烧录和发布说明仍以根目录 [README.md](README.md) 与 [ARCHITECTURE.md](ARCHITECTURE.md) 为准。
+现行固件的使用、烧录和发布说明以根目录 [README.md](README.md) 与 [ARCHITECTURE.md](ARCHITECTURE.md) 为准。
 
 ## 目标
 
 换产品只改 `product.json`，换外设只改 `board.json`，只改界面发 `ui.bin`，换芯片只换最底层。
-模块调用服从 PRD 依赖矩阵，而不是旧的「只能调用下一层」六层口令。
+模块调用服从 PRD 依赖矩阵。
 
 ## 七层与公共基础
 
@@ -30,18 +32,18 @@
 - 一个 issue 一个短分支，PR 目标为 `3.0`，不直接推送 `3.0`。
 - 跨层接口或规则改动先单独 PR，必要时附 [ADR](docs/adr/README.md)。
 - 提交前运行 `bash tools/check.sh`、`python3 tools/check_3_0_boundaries.py`、`python3 tools/build.py --validate`。
-- 详细流程见 [分层协作框架](docs/framework/分层目录与Agent-Skill协作框架.md)。
+- 详细流程见 [docs/collaboration.md](docs/collaboration.md) 与 [分层协作框架](docs/framework/分层目录与Agent-Skill协作框架.md)。
 
 ## 文档
 
 | 文档 | 内容 |
 |---|---|
-| [PRD v2.1](docs/framework/architecture/prd-framework-architecture.md) | 架构唯一基准 |
+| [PRD v2.1](docs/framework/architecture/prd-framework-architecture.md) | 架构基准 |
 | [架构需求与评审目录](docs/framework/architecture/README.md) | PRD、评审报告与架构图 |
+| [协作方式](docs/collaboration.md) | 架构全景、需求流程与分工 |
 | [ADR](docs/adr/README.md) | 架构决策记录 |
 | [Skill 清单](docs/skills/Skill清单与推荐指南总览.md) | 各模块检查 Skill |
 | [新芯片接入](docs/framework/porting-new-chip.md) | ⑦ 层接入步骤 |
-| [旧六层文档](docs/architecture/00-六层架构总览与公共能力.md) | 历史参考，已被 PRD v2.1 取代 |
 
 ## 在自己的板上构建
 

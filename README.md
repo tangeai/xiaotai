@@ -4,7 +4,7 @@
 
 [中文](README.md) · [English](README.en.md)
 
-> **3.0 分支**：本分支在建小钛 3.0 新架构，自 2026-12-19 起以 [架构产品需求文档 v2.1](docs/framework/architecture/prd-framework-architecture.md) 为唯一基准。开发规则见 [AGENTS.md](AGENTS.md) 与 [3.0 架构入口](README.3.0.md)。下面是现行 2.x 固件的使用说明，照常有效。
+> **3.0 分支**：本分支开发小钛 3.0。架构以 [架构产品需求文档 v2.1](docs/framework/architecture/prd-framework-architecture.md) 为准（七层与模块依赖矩阵）；开发规范见 [AGENTS.md](AGENTS.md)，参与方式见 [CONTRIBUTING.md](CONTRIBUTING.md)，协作方式见 [docs/collaboration.md](docs/collaboration.md)。下面是现行 2.x 固件的使用说明，照常有效。
 
 用电脑浏览器把开源固件刷到开发板上，就能实现 **微信通话、网页实时看画面与对讲、设备互呼和 AI（人工智能）聊天**。无需先装编译环境，可直接烧录体验，也可从源码开发自己的设备。
 

@@ -6,14 +6,20 @@
 
 Contributions may fix defects, improve tests, add boards, or support new chip platforms. Before editing, identify whether the change belongs to the product, platform, board, or firmware composition layer. Keep reusable logic out of individual board projects.
 
+The 3.0 architecture, request flow, issue triage, and human/AI split are in [docs/collaboration.md](docs/collaboration.md) (Chinese). Development rules are in [AGENTS.md](AGENTS.md).
+
 ESP32-S3 and ESP32-P4 projects use **ESP-IDF v6.1.1**, commit `051e4c4eb20346e043cdd47bc388fde75ff8af63`. Run `. tools/activate_esp_idf.sh` from the repository root before building, then check `idf.py --version`. The application components pin the same SDK version.
 
 Historical third-party SDK compiler versions are recorded in their manifests.
 
 ## Branch, PR, and release workflow
 
-Start daily development on a short-lived branch from the latest `main` and open a
-pull request (PR) targeting `main`. Do not create or use `develop` for development
+During 3.0 development the default branch is `3.0`. Start daily work on a short-lived
+branch from the latest `3.0` and open a pull request (PR) targeting `3.0`.
+`2.1` is the maintenance branch for the current stable series. Urgent `2.1` fixes start
+from the latest `2.1` and target `2.1`; cherry-pick them to `3.0` when needed.
+`main` holds released stable versions only. Maintainers update it at release time.
+Do not open ordinary PRs against `main`. Do not create or use `develop` for development
 or integration. Keep each PR focused on one feature, fix, or complete business slice.
 
 Use `feat/<topic>` for features, `fix/<topic>` for fixes, `docs/<topic>` for documentation,
@@ -23,49 +29,66 @@ write access can start from a clean working tree with:
 
 ```bash
 git fetch origin
-git switch -c feat/your-topic origin/main
+git switch -c feat/your-topic origin/3.0
 ```
 
 External contributors first fork the repository, configure this repository as
-`upstream`, create a short-lived branch from the latest `upstream/main`, push to
-their fork, and open a PR targeting this repository's `main`.
+`upstream`, create a short-lived branch from the latest `upstream/3.0`, push to
+their fork, and open a PR targeting this repository's `3.0`.
 
 1. Develop and test locally: follow [Testing requirements](#testing-requirements)
-   for red-green regression coverage and run `bash tools/check.sh`. Complete firmware
-   builds and hardware validation for the affected scope. For documentation changes,
-   describe coverage from existing checks.
-2. Open a PR: fill in the template with scope, test evidence, compatibility, and pending
-   validation. Push to your branch, not directly to `main`.
+   for red-green regression coverage and run `bash tools/check.sh`,
+   `python3 tools/check_3_0_boundaries.py`, and `python3 tools/build.py --validate`.
+   Complete firmware builds and hardware validation for the affected scope.
+   For documentation changes, describe coverage from existing checks.
+2. Open a PR: fill in the template with the module, interface or protected-path changes,
+   validation status, linked issue, test evidence, and pending validation.
+   Push to your branch, not directly to `3.0`. Cross-layer interface or rule changes
+   go in a separate interface PR first, with an ADR when needed.
 3. Review and CI: resolve review discussions and ensure required checks pass on the
-   latest PR commit before Squash merging. Delete the short-lived remote branch after
-   merging and start the next task from the latest `main`.
-4. Validate after merging: record the actual merged commit on `main` and rerun the full
-   checks on it. For firmware changes, validate the corresponding builds and hardware
-   images. PR branch results do not replace validation of the merged commit.
+   latest PR commit. Ordinary directories are reviewed by the maintainer team.
+   Framework, interface, and rule paths need project-owner approval. Only the project
+   owner merges. Delete the short-lived remote branch after merging and start the next
+   task from the latest `3.0`.
+4. Validate after merging: record the actual merged commit on the target branch and
+   rerun the full checks on it. For firmware changes, validate the corresponding builds
+   and hardware images. PR branch results do not replace validation of the merged commit.
 5. Release: after validation, select the unified distribution version and board firmware identities following
    [Firmware versions and releases](#firmware-versions-and-releases), create version
    tags and GitHub Releases at the validated commit, and retain artifacts, hashes, and
    bilingual notes. Documentation changes alone do not bump firmware versions.
    Keep images pending stable release until hardware validation is complete;
    beta pre-releases for testing may follow the conditions below.
+   The current stable release is `v2.1.6`. The next `2.1` fix will be `v2.1.7`.
 
-When an older stable version needs maintenance, use `release/<version>` and backport
-fixes through PRs; this is not the daily integration branch. If a historical `develop`
-exists, inspect its unique commits and dependencies first. If integration is needed,
-create a branch from `main`, test, and open a PR. Handle archival or deletion separately;
-adopting this workflow does not automatically delete history.
+AI tools must read `AGENTS.md` first. Do not change rules, check scripts, or thresholds
+just to make a check pass. Use only these validation states: host or CI verified,
+built, hardware-verified, or pending hardware verification.
+See [docs/collaboration.md](docs/collaboration.md) for the full process.
+
+### Merging 3.0 back to main
+
+The `2.1` maintenance branch already exists. After the 3.0 feature freeze, tag
+`v3.0.0-rc.N` and run full regression, including hardware checks on key boards.
+Then open a `3.0` to `main` PR for a maintainer to merge. `main` has not diverged,
+so the merge is equivalent to a fast-forward. After tagging `v3.0.0` on `main`,
+switch the default branch back to `main`. Later `2.1` fixes stay on `2.1` and are
+cherry-picked to the trunk.
+
+If a historical `develop` exists, inspect its unique commits and dependencies first.
+If integration is needed, create a branch from the current trunk, test, and open a PR.
+Handle archival or deletion separately; adopting this workflow does not automatically delete history.
 
 ### GitHub settings and acceptance
 
 Documentation does not change GitHub settings. Administrators must configure and verify
 these settings in this repository:
 
-- Default branch `main`, Squash merging only, and automatic deletion of short-lived branches after merging.
-- Require PRs, resolved discussions, linear history, and an up-to-date branch for `main`;
+- During 3.0 development the default branch is `3.0`, with Squash merging only and automatic deletion of short-lived branches after merging.
+- Require PRs, resolved discussions, linear history, and an up-to-date branch for `3.0` and `2.1`;
   prohibit force pushes and deletion.
-- Require the actual `test` job from this repository's `Host tests` workflow, with GitHub
-  Actions as its source. It runs `bash tools/check.sh`. Apply actual checks to `release/*`
-  when used; do not copy job names from other repositories.
+- Require this repository's actual CI job names, with GitHub Actions as the source.
+  Host checks run `bash tools/check.sh`. Do not copy job names from other repositories.
 - Default Actions permissions to read-only and disable permission to create and approve
   PRs. Grant write permissions individually to release jobs as needed.
 - Protect unified `refs/tags/v*` and historical `refs/tags/*-v*` against updates and deletion.
@@ -179,6 +202,7 @@ For AI-assisted work, supply the repository path, board ID, schematics or board 
 List unknowns instead of guessing.
 
 The root `AGENTS.md` governs AI development tools. Before changing board structure, interaction flows, or room assignment, read the architecture and product documents it specifies.
+Issue triage, ownership, and validation states are in [docs/collaboration.md](docs/collaboration.md) (Chinese).
 
 ## Product and media changes
 

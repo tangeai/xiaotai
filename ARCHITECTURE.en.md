@@ -6,6 +6,8 @@
 
 This document explains how XiaoTai deploys shared product capabilities across chips and boards. It introduces the codebase for engineers and provides context for AI development tools before making changes.
 
+XiaoTai 3.0 architecture follows the [architecture PRD v2.1 (Chinese)](docs/framework/architecture/prd-framework-architecture.md), with seven modules and a dependency matrix. Collaboration is described in [docs/collaboration.md](docs/collaboration.md) (Chinese), and development rules are in [AGENTS.md](AGENTS.md). The layering below describes the current 2.x firmware directories.
+
 The ESP32-S3 and ESP32-P4 projects use **ESP-IDF v6.1.1**, commit `051e4c4eb20346e043cdd47bc388fde75ff8af63`. Before building, run `. tools/activate_esp_idf.sh` from the repository root and verify with `idf.py --version`. The application components pin the same SDK version.
 
 Historical compiler versions for third-party SDKs are recorded in their manifests.
