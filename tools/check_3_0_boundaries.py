@@ -101,8 +101,9 @@ PUBLIC_DOC_GLOBS = (
     "docs/skills/*.md",
     "docs/ROADMAP.draft.md",
     "skills/*/SKILL.md",
-    ".github/CODEOWNERS.draft",
+    ".github/CODEOWNERS",
     ".github/pull_request_template.md",
+    ".github/ISSUE_TEMPLATE/*.yml",
     "app/README.md", "core/README.md", "net/README.md", "hal/README.md",
     "port/README.md", "common/README.md", "products/README.md",
 )

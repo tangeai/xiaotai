@@ -36,6 +36,9 @@ bash tools/check.sh
 | 脚本 | 用途 |
 | --- | --- |
 | [check.sh](check.sh) | 运行仓库全量检查。提交前使用，也是主机 CI 入口。 |
+| [check_commit_hygiene.py](check_commit_hygiene.py) | 扫描已跟踪文件中的私钥、常见访问令牌、凭证文件和未登记二进制；发现即失败。 |
+| [check_protected_paths.py](check_protected_paths.py) | 列出改动中的框架与契约路径。检查本身不失败，供 CI 打 `interface-change` 标签并写检查摘要。 |
+| [github_guardrails.py](github_guardrails.py) | 上述两项关卡的共用匹配与扫描逻辑。 |
 | [run_host_tests.sh](run_host_tests.sh) | 供 `check.sh` 调用，运行公共层和板级主机测试。 |
 | [run_3_0_host_tests.py](run_3_0_host_tests.py) | 3.0 的 `port/` 与 `common/` 主机测试（`tests/host/`，ASan/UBSan 一遍、栈测量一遍）；在 Windows 上自动转到 WSL 跑。 |
 | [generate_3_0_config.py](generate_3_0_config.py) | 3.0 清单驱动的 Builder：读 `board.json` 和 `product.json`，查兼容（板卡登记规则和 P1～P7），生成 C11 配置头和 CMake 组件列表；`--all --check` 比对已提交的生成文件。纯标准库，Windows 和 Linux 都能跑。 |

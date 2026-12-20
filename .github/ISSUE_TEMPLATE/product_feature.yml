@@ -1,0 +1,47 @@
+name: 产品功能与界面 / Product Feature and UI
+description: 登记产品功能、交互或界面改动，写清所属层和验收标准
+labels: ["type:feature"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        换产品只改 product.json，换界面不改业务状态机。界面只消费已注册动作与只读状态。
+
+  - type: dropdown
+    id: layer
+    attributes:
+      label: 所属层 / Layer
+      options:
+        - ① 界面与交互
+        - ② 业务
+        - ③ 会话与资源仲裁
+        - 产品清单
+        - 其他（请在验收标准中说明）
+    validations:
+      required: true
+
+  - type: input
+    id: product
+    attributes:
+      label: 产品或界面范围 / Product or UI scope
+      placeholder: 例如：companion 的来电界面
+    validations:
+      required: true
+
+  - type: textarea
+    id: behavior
+    attributes:
+      label: 期望行为 / Expected behavior
+    validations:
+      required: true
+
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收标准 / Acceptance criteria
+      description: 写清主机或 CI 验证、编译和仍待实板验证的项目
+      placeholder: |
+        - 主机或 CI 已验证：...
+        - 待实板验证：...
+    validations:
+      required: true

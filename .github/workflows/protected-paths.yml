@@ -1,0 +1,57 @@
+name: Protected paths
+
+on:
+  pull_request:
+    branches: [3.0]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: protected-paths-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  interface-change:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Detect protected framework and contract paths
+        id: detect
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git fetch --no-tags origin "$BASE_REF"
+          python3 tools/check_protected_paths.py --base "origin/$BASE_REF" | tee protected-paths.txt
+          {
+            echo "## 受保护路径"
+            echo
+            if grep -q '^受保护路径改动' protected-paths.txt; then
+              echo "本 PR 改了框架或契约路径。检查本身不失败，须由代码所有者审批后再合并。"
+              echo
+              echo '```'
+              grep -v '^受保护路径改动' protected-paths.txt
+              echo '```'
+              echo "changed=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "本 PR 未改受保护路径。"
+              echo "changed=false" >> "$GITHUB_OUTPUT"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Label interface changes
+        if: steps.detect.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh label list --limit 200 | grep -q '^interface-change'; then
+            echo "标签 interface-change 尚不存在，跳过打标。"
+            exit 0
+          fi
+          gh pr edit "${{ github.event.pull_request.number }}" --add-label interface-change

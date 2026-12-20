@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""GitHub 关卡：受保护路径、提交卫生、CODEOWNERS 与 3.0 模板必须能拦住越界改动。"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import github_guardrails as gates  # noqa: E402
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+class ProtectedPathTests(unittest.TestCase):
+    def test_framework_and_contract_paths_are_protected(self):
+        protected = [
+            "hal/include/xiaotai/hal.h",
+            "port/include/xiaotai/port/os.h",
+            "port/contract.json",
+            "common/framework/include/xiaotai/framework.h",
+            "net/include/xiaotai/net.h",
+            "hal/drivers/include/xiaotai/drivers/i2c_bus.h",
+            "boards/schema/board.schema.json",
+            "docs/framework/architecture/prd-framework-architecture.md",
+            ".github/CODEOWNERS",
+            ".github/workflows/host-tests.yml",
+            "CODEOWNERS",
+            "tools/check.sh",
+            "tools/check_3_0_boundaries.py",
+            "tools/github_guardrails.py",
+            "tools/3_0_header_layers.json",
+            "AGENTS.md",
+            "README.3.0.md",
+            "skills/master-gate/SKILL.md",
+            "app/contract/ui.contract.json",
+        ]
+        for path in protected:
+            with self.subTest(path=path):
+                self.assertTrue(gates.is_protected_path(path), path)
+
+    def test_implementation_paths_are_not_protected(self):
+        open_paths = [
+            "hal/src/hal.c",
+            "core/call/src/call.c",
+            "app/desk_console/src/desk.c",
+            "boards/lckfb/esp32s3/board.json",
+            "products/companion/product.json",
+            "docs/product/PRODUCT_REQUIREMENTS.md",
+            "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/main/main.c",
+            "tests/host/foo.c",
+        ]
+        for path in open_paths:
+            with self.subTest(path=path):
+                self.assertFalse(gates.is_protected_path(path), path)
+
+    def test_changed_protected_files_are_listed(self):
+        changed = [
+            "core/call/src/call.c",
+            "hal/include/xiaotai/hal.h",
+            ".github/pull_request_template.md",
+        ]
+        found = gates.protected_changes(changed)
+        self.assertEqual(
+            found,
+            [".github/pull_request_template.md", "hal/include/xiaotai/hal.h"],
+        )
+
+
+class HygieneTests(unittest.TestCase):
+    def test_private_key_and_github_token_are_rejected(self):
+        # 夹具在运行时拼出来，避免本测试文件被提交卫生检查当成真密钥。
+        begin = "-----BEGIN "
+        samples = {
+            "id_rsa": begin + "OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----\n",
+            "leak.txt": "token " + "ghp_" + "abcdefghijklmnopqrstuvwxyz1234567890AB\n",
+            "aws.txt": "AKIA" + "IOSFODNN7EXAMPLE\n",
+        }
+        for name, text in samples.items():
+            with self.subTest(name=name):
+                findings = gates.scan_text(name, text)
+                self.assertTrue(findings, name)
+
+    def test_ordinary_source_and_test_secrets_are_allowed(self):
+        text = 'static char device_secret[257]; strcpy(device_secret, "old-secret");\n'
+        self.assertEqual(gates.scan_text("core/identity/src/id.c", text), [])
+
+    def test_new_unlisted_binary_is_rejected(self):
+        findings = gates.scan_binary_path("tools/payload.bin", tracked=False)
+        self.assertTrue(findings)
+
+    def test_known_vendor_library_is_allowed(self):
+        path = "platforms/esp-idf/third_party/tirtc/esp32s3/lib/libTiRTC.a"
+        self.assertEqual(gates.scan_binary_path(path, tracked=True), [])
+
+    def test_repository_tree_currently_passes_hygiene(self):
+        findings = gates.scan_repository(REPO)
+        self.assertEqual(findings, [])
+
+
+class RepositoryGateTests(unittest.TestCase):
+    def test_codeowners_is_active_and_draft_is_gone(self):
+        owners = REPO / ".github" / "CODEOWNERS"
+        self.assertTrue(owners.is_file())
+        self.assertFalse((REPO / ".github" / "CODEOWNERS.draft").exists())
+        text = owners.read_text(encoding="utf-8")
+        self.assertIn("@tangeai-60", text)
+        self.assertNotIn("{架构维护人}", text)
+        # 受保护路径写在最后，后写的规则覆盖前面的宽规则。
+        protected_at = text.rfind("/hal/include/")
+        fallback_at = text.find("*")
+        self.assertGreater(protected_at, fallback_at)
+        self.assertIn("/docs/framework/architecture/", text)
+        self.assertIn("/.github/", text)
+
+    def test_pull_request_template_requires_layer_interface_and_evidence(self):
+        text = (REPO / ".github" / "pull_request_template.md").read_text(encoding="utf-8")
+        for needle in (
+            "所属层",
+            "受保护路径",
+            "已合并的接口 PR",
+            "主机或 CI 已验证",
+            "已编译",
+            "已实板验证",
+            "待实板验证",
+            "需求来源",
+        ):
+            self.assertIn(needle, text)
+
+    def test_issue_templates_cover_chip_peripheral_and_feature(self):
+        templates = {
+            "chip_bringup.yml": ("新芯片", "所属层", "验收标准"),
+            "peripheral_driver.yml": ("新外设", "所属层", "验收标准"),
+            "product_feature.yml": ("产品功能", "所属层", "验收标准"),
+        }
+        root = REPO / ".github" / "ISSUE_TEMPLATE"
+        for name, needles in templates.items():
+            path = root / name
+            self.assertTrue(path.is_file(), name)
+            text = path.read_text(encoding="utf-8")
+            for needle in needles:
+                self.assertIn(needle, text, f"{name} missing {needle}")
+
+    def test_required_workflow_jobs_are_named_and_independent(self):
+        gates_yml = (REPO / ".github" / "workflows" / "gates-3.0.yml").read_text(encoding="utf-8")
+        for job in ("boundaries:", "validate:", "secrets:", "coverage:", "contract:"):
+            self.assertIn(job, gates_yml)
+        self.assertIn("branches: [3.0]", gates_yml)
+        host = (REPO / ".github" / "workflows" / "host-tests.yml").read_text(encoding="utf-8")
+        self.assertIn("bash tools/check.sh", host)
+        self.assertIn("port-common-3-0:", host)
+        self.assertIn("win-sample-3-0:", host)
+        protected = (REPO / ".github" / "workflows" / "protected-paths.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("interface-change", protected)
+        self.assertIn("pull_request:", protected)
+
+
+class CommandLineTests(unittest.TestCase):
+    def test_protected_path_cli_lists_files_and_exits_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            listing = Path(tmp) / "changed.txt"
+            listing.write_text("hal/include/xiaotai/hal.h\ncore/call/src/call.c\n", encoding="utf-8")
+            code, output = gates.run_protected_cli(["--changed-files", str(listing)])
+            self.assertEqual(code, 0)
+            self.assertIn("hal/include/xiaotai/hal.h", output)
+            self.assertNotIn("core/call/src/call.c", output)
+
+    def test_hygiene_cli_fails_on_secret_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            leak = root / "leak.txt"
+            leak.write_text("-----BEGIN " + "PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\n", encoding="utf-8")
+            findings = gates.scan_paths(root, ["leak.txt"])
+            self.assertTrue(findings)
+
+
+if __name__ == "__main__":
+    unittest.main()
