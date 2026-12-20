@@ -245,6 +245,9 @@ python3 "$repo_dir/tools/tests/test_generate_3_0_config.py"
 # TiRTC: official release-site packages only, SHA-256 per package, no library in the tree.
 python3 "$repo_dir/tools/tirtc_sources.py" check
 python3 "$repo_dir/tools/tests/test_tirtc_sources.py"
+# DCO sign-off and third-party license admission checks.
+python3 "$repo_dir/tools/tests/test_check_dco.py"
+python3 "$repo_dir/tools/tests/test_check_licenses.py"
 # Boards that keep a factory system: flash the app slot only, check the partition table
 # and the table read back from the board (offset, capacity, neighbours, magic, MD5).
 python3 "$repo_dir/tools/tests/test_app_only_flash.py"
