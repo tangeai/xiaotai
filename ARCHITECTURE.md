@@ -6,6 +6,8 @@
 
 这份文档说明小钛怎样把同一套产品能力部署到不同芯片和开发板。它既是工程师理解代码的入口，也是 AI 开发工具修改项目前需要读取的背景资料。
 
+3.0 架构以 [架构产品需求文档 v2.1](docs/framework/architecture/prd-framework-architecture.md) 为准，采用七层与模块依赖矩阵。协作方式见 [docs/collaboration.md](docs/collaboration.md)，开发规范见 [AGENTS.md](AGENTS.md)。下文分层说明对应现行 2.x 固件目录。
+
 当前 ESP32-S3、ESP32-P4 工程统一使用 **ESP-IDF v6.1.1**（提交
 `051e4c4eb20346e043cdd47bc388fde75ff8af63`）。构建前在仓库根目录执行
 `. tools/activate_esp_idf.sh`，再用 `idf.py --version` 核对。第三方 SDK 的原始编译版本见随库清单。
