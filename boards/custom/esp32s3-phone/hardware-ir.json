@@ -1,0 +1,45 @@
+{
+  "schema_version": 2,
+  "board": {
+    "id": "custom-esp32s3-phone",
+    "vendor": "Custom",
+    "model": "ESP32-S3 Phone",
+    "hardware_revision": "unknown",
+    "physical_revision_confirmed": false
+  },
+  "sources": [
+    {
+      "id": "pr74-wiring",
+      "kind": "contributor-project-source",
+      "location": "https://github.com/tangeai/xiaotai/pull/74",
+      "revision": "cd579f688a2160c9467bb229f2c45424af2258e5",
+      "evidence_grade": "contributor-reported; no schematic, photos or serial capture provided",
+      "files": [
+        "boards/custom/esp32s3-phone/board_config.h",
+        "boards/custom/esp32s3-phone/board_adapter.c",
+        "boards/custom/esp32s3-phone/board_oled.c",
+        "firmware/esp-idf/esp32s3/phone-xiaotai/hardware-ir.json"
+      ]
+    }
+  ],
+  "soc": {
+    "chip": "ESP32-S3",
+    "module": "unknown",
+    "reported_memory_configuration": "N16R8",
+    "flash_bytes": 16777216,
+    "psram_bytes": 8388608,
+    "psram_mode": "octal",
+    "source": "pr74-wiring"
+  },
+  "interfaces": {
+    "microphone": {"part": "INMP441", "bus": "I2S0 RX", "bclk": 5, "ws": 4, "data_in": 6, "expected_slot": "left", "lr_strap": "unknown", "source": "pr74-wiring"},
+    "speaker": {"part": "MAX98357A", "bus": "I2S1 TX", "bclk": 15, "ws": 16, "data_out": 7, "sd_mode_strap": "unknown", "gain_strap": "unknown", "speaker_load": "unknown", "source": "pr74-wiring"},
+    "oled": {"part": "SSD1306", "bus": "I2C0", "sda": 41, "scl": 42, "address_7bit": "0x3C", "width": 128, "height": 32, "pullups": "unknown", "source": "pr74-wiring"},
+    "boot": {"gpio": 0, "active": "low", "source": "pr74-wiring"},
+    "console": {"bus": "UART0", "tx": 43, "rx": 44, "source": "pr74-wiring"},
+    "possible_led": {"part": "WS2812", "gpio": 48, "presence": "unknown", "source": "pr74-wiring"}
+  },
+  "power": {"rails": "unknown", "grounding": "unknown", "sequencing": "unknown"},
+  "schematic": "unknown",
+  "photos": "unknown"
+}

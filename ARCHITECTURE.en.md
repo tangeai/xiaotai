@@ -10,7 +10,7 @@ The ESP32-S3 and ESP32-P4 projects use **ESP-IDF v6.1.1**, commit `051e4c4eb2034
 
 Historical compiler versions for third-party SDKs are recorded in their manifests.
 
-The LCKFB and M5 ESP32-S3 projects share the SDK in
+The LCKFB, M5Stack, and custom Phone ESP32-S3 projects share the SDK in
 `platforms/esp-idf/third_party/tirtc/esp32s3/`. The shared
 `platforms/esp-idf/components/tirtc_sdk/` validates the ABI and links it.
 Update the library, matching headers, build contract, and checksums together,

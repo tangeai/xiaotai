@@ -11,7 +11,7 @@ from firmware.board_registry import ManifestError, build_command, load_boards  #
 
 
 class BoardRegistryTest(unittest.TestCase):
-    def test_s3_with_display_defaults_to_shared_lua_aquarium(self):
+    def test_s3_with_color_display_defaults_to_shared_lua_aquarium(self):
         root = Path(__file__).resolve().parents[2]
         required = {
             "CONFIG_STARTER_AQUARIUM=y",
@@ -26,11 +26,26 @@ class BoardRegistryTest(unittest.TestCase):
                 continue
             with self.subTest(board=board.id):
                 defaults = set((board.project_path(root) / "sdkconfig.defaults").read_text().splitlines())
-                if "display" in board.data["capabilities"]:
+                if any(v["peripherals"]["display"].get("kind") == "color-lcd"
+                       for v in board.data["variants"]):
                     self.assertFalse(required - defaults)
                     self.assertNotIn("CONFIG_STARTER_SCRIPT_MICROPYTHON=y", defaults)
                 else:
                     self.assertNotIn("CONFIG_STARTER_AQUARIUM_LUA_ONLY=y", defaults)
+
+    def test_text_oled_display_key_needs_no_color_layout(self):
+        root = self.make_root()
+        variant = {
+            "name": "ssd1306", "default": True,
+            "interaction_profile": "display-key", "layout_profile": "none",
+            "peripherals": {"display": {"kind": "text-oled", "presence": "optional"}},
+        }
+        self.write_manifest(root, self.manifest(capabilities=["audio", "display"], variants=[variant]))
+        self.assertEqual(load_boards(root)[0].data["variants"], [variant])
+        variant["peripherals"]["display"] = {"presence": "absent"}
+        self.write_manifest(root, self.manifest(capabilities=["audio", "display"], variants=[variant]))
+        with self.assertRaisesRegex(ManifestError, "requires a display layout"):
+            load_boards(root)
 
     def test_registered_models_match_catalog(self):
         catalog = {"lckfb-bk7258": "lckfb-bk7258", "mgkfb-bk7258": "mgkfb-bk7258",
@@ -47,7 +62,7 @@ class BoardRegistryTest(unittest.TestCase):
                               cmake.read_text())
         self.assertFalse(catalog)
 
-    def test_stock_s3_spec_matches_board_driver_configuration(self):
+    def test_s3_spec_matches_board_driver_configuration(self):
         root = Path(__file__).resolve().parents[2]
         for board in load_boards(root):
             if board.data["target"] != "esp32s3":
@@ -57,15 +72,18 @@ class BoardRegistryTest(unittest.TestCase):
                 spec = variant["peripherals"]
                 config = (board.manifest_path.parent / "board_config.h").read_text()
                 values = dict(re.findall(r"^#define (\w+) ([^\s]+)", config, re.M))
-                for peripheral, macro in (("display", "BOARD_HAS_COLOR_LCD"),
-                                          ("touch", "BOARD_HAS_TOUCH"),
+                color_display = spec["display"].get("kind") == "color-lcd"
+                self.assertEqual(values["BOARD_HAS_COLOR_LCD"], str(int(color_display)))
+                for peripheral, macro in (("touch", "BOARD_HAS_TOUCH"),
                                           ("camera", "BOARD_HAS_CAMERA")):
                     self.assertEqual(values[macro], str(int(spec[peripheral]["presence"] != "absent")))
-                for field, macro in (("width", "LCD_H_RES"), ("height", "LCD_V_RES"),
-                                     ("color_bits", "LCD_COLOR_BITS")):
-                    self.assertEqual(spec["display"][field], int(values[macro]))
-                self.assertEqual(values["BOARD_CAMERA_FRAME_SIZE"], "FRAMESIZE_QVGA")
-                self.assertEqual((spec["camera"]["width"], spec["camera"]["height"]), (320, 240))
+                if color_display:
+                    for field, macro in (("width", "LCD_H_RES"), ("height", "LCD_V_RES"),
+                                         ("color_bits", "LCD_COLOR_BITS")):
+                        self.assertEqual(spec["display"][field], int(values[macro]))
+                if spec["camera"]["presence"] != "absent":
+                    self.assertEqual(values["BOARD_CAMERA_FRAME_SIZE"], "FRAMESIZE_QVGA")
+                    self.assertEqual((spec["camera"]["width"], spec["camera"]["height"]), (320, 240))
                 for peripheral in ("microphone", "speaker"):
                     self.assertEqual(spec[peripheral]["sample_rate_hz"],
                                      int(values["AUDIO_HW_SAMPLE_RATE_HZ"].rstrip("U")))
@@ -104,6 +122,7 @@ class BoardRegistryTest(unittest.TestCase):
                     "schema_version": 1,
                     "profiles": {
                         "headless-key": {"required_capabilities": []},
+                        "display-key": {"required_capabilities": ["display"]},
                         "touch-full": {"required_capabilities": ["display", "touch"]},
                     },
                     "layouts": {

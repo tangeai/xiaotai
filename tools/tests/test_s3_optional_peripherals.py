@@ -42,7 +42,9 @@ int main(void) {
         app = ROOT / "platforms/esp-idf/main/app_main.c"
         product = ROOT / "platforms/esp-idf/components/starter_product/src/starter_product.c"
         source = MEDIA.read_text()
-        run_c(FIXTURE + r"""
+        for color_lcd in (0, 1):
+            with self.subTest(color_lcd=color_lcd):
+                run_c(FIXTURE + r"""
 #define CONFIG_IDF_TARGET_ESP32P4 0
 #define CONFIG_STARTER_LUA_APP 1
 #define BOARD_HAS_CAMERA 0
@@ -112,16 +114,21 @@ static int wifi_manager_start(void){
 static int audio_error;
 static int board_audio_start(void *context){return audio_error;}
 """ + function(source, "media_init_rollback")
-    + function(source, "starter_media_init")
-    + function(product.read_text(), "starter_product_start")
-    + function(app.read_text(), "app_main") + r"""
+                    + function(source, "starter_media_init")
+                    + function(product.read_text(), "starter_product_start")
+                    + function(app.read_text(), "app_main") + r"""
 int main(void) {
     s_p4_audio_adapter.start=board_audio_start;
     audio_error=-17;
     app_main();
     assert(!s_ready && !s_started && !boot_worker && !voice_worker && !network && !live);
     audio_error=0;
-    const int modes[] = {S3_DISPLAY_HEADLESS, S3_DISPLAY_LIGHT, S3_DISPLAY_OLED_TEXT, S3_DISPLAY_FULL};
+    const int modes[] = {
+        S3_DISPLAY_HEADLESS, S3_DISPLAY_OLED_TEXT,
+#if BOARD_HAS_COLOR_LCD
+        S3_DISPLAY_LIGHT, S3_DISPLAY_FULL,
+#endif
+    };
     for (size_t i=0;i<sizeof(modes)/sizeof(modes[0]);++i) {
         requested_mode=modes[i];
         app_main();
@@ -141,7 +148,7 @@ int main(void) {
         boot_worker=voice_worker=ring_worker=network=text_starts=script_starts=0;
     }
 }
-""", cflags=["-Wno-unused-variable"])
+""", cflags=["-Wno-unused-variable", f"-DBOARD_HAS_COLOR_LCD={color_lcd}"])
 
     def test_reduced_view_preserves_binding_and_call_mute_without_nonwake_ack(self):
         product = ROOT / "platforms/esp-idf/components/starter_product/src/starter_product.c"
@@ -210,8 +217,11 @@ static void dispatch_voice_ack(starter_runtime_status_t status, bool call, int n
 }
 static void starter_media_set_microphone_muted(bool muted){media_muted=muted;}
 static int starter_runtime_call_set_microphone_muted(bool muted){assert(muted);++runtime_mutes;return 0;}
-static bool wifi_manager_connected(void){return true;}
-static bool wifi_manager_provisioning(void){return false;}
+static bool provisioning;
+static bool wifi_manager_connected(void){return !provisioning;}
+static bool wifi_manager_provisioning(void){return provisioning;}
+static const char *wifi_manager_provisioning_ssid(void){return "XiaoTai-1234";}
+static const char *wifi_manager_provisioning_url(void){return "http://192.168.4.1";}
 static void label_set_text_if_changed(void *label,const char *text){
     (void)snprintf(labels[(uintptr_t)label],sizeof(labels[0]),"%s",text);
 }
@@ -237,9 +247,15 @@ int main(void) {
         reduced_product_tick(NULL);
         assert(strcmp(labels[0], "Binding saved"));
     }
+    s_display_mode=S3_DISPLAY_OLED_TEXT;
+    provisioning=true;
+    reduced_product_tick(NULL);
+    assert(!strcmp(labels[0], "Wi-Fi setup"));
+    assert(!strcmp(labels[1], "AP: XiaoTai-1234"));
+    assert(!strcmp(labels[2], "http://192.168.4.1"));
+    provisioning=false;
     runtime.state=STARTER_RUNTIME_AI_CONNECTING;
     reduced_product_tick(NULL);
-    s_display_mode=S3_DISPLAY_OLED_TEXT;
     text_write_fails=true;
     reduced_product_tick(NULL);
     assert(text_stops==1 && s_display_mode==S3_DISPLAY_HEADLESS);

@@ -10,7 +10,7 @@
 `051e4c4eb20346e043cdd47bc388fde75ff8af63`）。构建前在仓库根目录执行
 `. tools/activate_esp_idf.sh`，再用 `idf.py --version` 核对。第三方 SDK 的原始编译版本见随库清单。
 
-ESP32-S3 的立创与 M5 工程共用 `platforms/esp-idf/third_party/tirtc/esp32s3/` 中的 SDK，
+立创、M5 与自组 Phone 的 ESP32-S3 工程共用 `platforms/esp-idf/third_party/tirtc/esp32s3/` 中的 SDK，
 由 `platforms/esp-idf/components/tirtc_sdk/` 统一校验 ABI 并链接。更新 SDK 时同时更新
 库、配套头文件、构建契约和校验清单，并编译两个板卡。P4 的独立目标库位于同级 `esp32p4/` 目录，保留其专用接入组件。
 

@@ -92,6 +92,13 @@ For the **8 MiB Flash, dual-eye-display** board.
 
 [Flashing and board guide](boards/mgkfb-bk7258/README.en.md)
 
+<a id="custom-esp32s3-phone"></a>
+
+## Custom ESP32-S3 Phone
+
+<!-- source-only -->
+This board is currently available as a [source build](boards/custom-esp32s3-phone/README.en.md).
+
 ## Historical firmware archives
 
 <!-- stable-releases:start -->
