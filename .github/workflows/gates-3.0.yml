@@ -63,23 +63,6 @@ jobs:
               subprocess.check_call([sys.executable, "tools/build.py", "--board", board_id, "--dry-run"])
           PY
 
-  secrets:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-
-      - name: Install Python
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes python3
-
-      - name: Scan tracked files for secrets and unlisted binaries
-        run: |
-          python3 tools/check_commit_hygiene.py
-          python3 tools/tests/test_github_guardrails.py
-
   coverage:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

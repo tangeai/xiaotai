@@ -1,0 +1,59 @@
+name: Shared gates
+
+on:
+  pull_request:
+    branches: [3.0, 2.1]
+  push:
+    branches: [3.0, 2.1]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gates-shared-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  secrets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Install Python
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes python3
+
+      - name: Scan tracked files for secrets and unlisted binaries
+        run: |
+          python3 tools/check_commit_hygiene.py
+          python3 tools/tests/test_github_guardrails.py
+
+  firmware-layout:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Install Python
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes python3
+
+      - name: Reject new per-board firmware directories
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ -n "$BASE_REF" ]; then
+            git fetch --no-tags origin "$BASE_REF"
+            python3 tools/check_firmware_layout.py --base "origin/$BASE_REF"
+          else
+            python3 tools/check_firmware_layout.py
+          fi
+          python3 tools/tests/test_firmware_layout.py

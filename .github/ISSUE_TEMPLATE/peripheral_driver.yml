@@ -1,6 +1,6 @@
 name: 新外设驱动 / New Peripheral Driver
 description: 登记新的跨芯片控制面驱动或器件目录条目
-labels: ["type:peripheral", "layer:6-drv"]
+labels: ["type:peripheral", "layer:6-drv", "needs-triage"]
 body:
   - type: markdown
     attributes:

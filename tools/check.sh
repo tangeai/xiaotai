@@ -237,6 +237,8 @@ python3 "$repo_dir/tools/tests/test_check_3_0_boundaries.py"
 # GitHub 关卡：提交卫生（密钥与未登记二进制）以及受保护路径、模板与 CODEOWNERS。
 python3 "$repo_dir/tools/check_commit_hygiene.py"
 python3 "$repo_dir/tools/tests/test_github_guardrails.py"
+python3 "$repo_dir/tools/check_firmware_layout.py"
+python3 "$repo_dir/tools/tests/test_firmware_layout.py"
 # 3.0 manifest-driven config: committed generated files match board + product manifests.
 python3 "$repo_dir/tools/generate_3_0_config.py" --all --check
 python3 "$repo_dir/tools/tests/test_generate_3_0_config.py"

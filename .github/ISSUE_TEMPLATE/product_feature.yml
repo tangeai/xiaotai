@@ -1,6 +1,6 @@
 name: 产品功能与界面 / Product Feature and UI
 description: 登记产品功能、交互或界面改动，写清所属层和验收标准
-labels: ["type:feature"]
+labels: ["type:feature", "needs-triage"]
 body:
   - type: markdown
     attributes:

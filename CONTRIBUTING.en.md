@@ -19,7 +19,8 @@ branch from the latest `3.0` and open a pull request (PR) targeting `3.0`.
 `2.1` is the maintenance branch for the current stable series. Urgent `2.1` fixes start
 from the latest `2.1` and target `2.1`; cherry-pick them to `3.0` when needed.
 `main` holds released stable versions only. Maintainers update it at release time.
-Do not open ordinary PRs against `main`. Do not create or use `develop` for development
+Do not open ordinary PRs against `main`. Version numbers appear only on tags as `x.y.z`;
+the current stable release is `v2.1.6`. Do not create or use `develop` for development
 or integration. Keep each PR focused on one feature, fix, or complete business slice.
 
 Use `feat/<topic>` for features, `fix/<topic>` for fixes, `docs/<topic>` for documentation,
@@ -34,7 +35,8 @@ git switch -c feat/your-topic origin/3.0
 
 External contributors first fork the repository, configure this repository as
 `upstream`, create a short-lived branch from the latest `upstream/3.0`, push to
-their fork, and open a PR targeting this repository's `3.0`.
+their fork, and open a PR targeting this repository's `3.0`. Emergency `2.1` fixes
+start from `upstream/2.1` instead.
 
 1. Develop and test locally: follow [Testing requirements](#testing-requirements)
    for red-green regression coverage and run `bash tools/check.sh`,
@@ -43,7 +45,7 @@ their fork, and open a PR targeting this repository's `3.0`.
    For documentation changes, describe coverage from existing checks.
 2. Open a PR: fill in the template with the module, interface or protected-path changes,
    validation status, linked issue, test evidence, and pending validation.
-   Push to your branch, not directly to `3.0`. Cross-layer interface or rule changes
+   Push to your branch, not directly to `3.0`, `2.1`, or `main`. Cross-layer interface or rule changes
    go in a separate interface PR first, with an ADR when needed.
 3. Review and CI: resolve review discussions and ensure required checks pass on the
    latest PR commit. Ordinary directories are reviewed by the maintainer team.
@@ -88,7 +90,9 @@ these settings in this repository:
 - Require PRs, resolved discussions, linear history, and an up-to-date branch for `3.0` and `2.1`;
   prohibit force pushes and deletion.
 - Require this repository's actual CI job names, with GitHub Actions as the source.
-  Host checks run `bash tools/check.sh`. Do not copy job names from other repositories.
+  Host checks run `bash tools/check.sh`. Independent gates also include `boundaries`,
+  `validate`, `secrets`, `coverage`, `contract`, and `firmware-layout`.
+  Do not copy job names from other repositories.
 - Default Actions permissions to read-only and disable permission to create and approve
   PRs. Grant write permissions individually to release jobs as needed.
 - Protect unified `refs/tags/v*` and historical `refs/tags/*-v*` against updates and deletion.

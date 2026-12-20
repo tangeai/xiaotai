@@ -27,6 +27,9 @@ class ProtectedPathTests(unittest.TestCase):
             "hal/drivers/include/xiaotai/drivers/i2c_bus.h",
             "boards/schema/board.schema.json",
             "docs/framework/architecture/prd-framework-architecture.md",
+            "LICENSE",
+            "tools/firmware_layout_allowlist.txt",
+            "tools/check_firmware_layout.py",
             ".github/CODEOWNERS",
             ".github/workflows/host-tests.yml",
             "CODEOWNERS",
@@ -109,13 +112,22 @@ class RepositoryGateTests(unittest.TestCase):
         self.assertFalse((REPO / ".github" / "CODEOWNERS.draft").exists())
         text = owners.read_text(encoding="utf-8")
         self.assertIn("@tangeai-60", text)
+        self.assertIn("@tangeai/xiaozhengtai", text)
+        self.assertIn("@wangtianyuan666", text)
+        self.assertIn("@bobaokang-tangeAI", text)
+        self.assertIn("@GG925407590", text)
         self.assertNotIn("{架构维护人}", text)
         # 受保护路径写在最后，后写的规则覆盖前面的宽规则。
         protected_at = text.rfind("/hal/include/")
         fallback_at = text.find("*")
+        team_at = text.find("/app/")
         self.assertGreater(protected_at, fallback_at)
+        self.assertGreater(protected_at, team_at)
         self.assertIn("/docs/framework/architecture/", text)
         self.assertIn("/.github/", text)
+        self.assertRegex(text, r"(?m)^/app/\s+@tangeai/xiaozhengtai\s*$")
+        self.assertRegex(text, r"(?m)^/hal/include/\s+@tangeai-60\s*$")
+        self.assertRegex(text, r"(?m)^\*\s+@tangeai-60\s*$")
 
     def test_pull_request_template_requires_layer_interface_and_evidence(self):
         text = (REPO / ".github" / "pull_request_template.md").read_text(encoding="utf-8")
@@ -128,14 +140,19 @@ class RepositoryGateTests(unittest.TestCase):
             "已实板验证",
             "待实板验证",
             "需求来源",
+            "日常开发 PR 一律提到 `3.0`",
+            "提到 `2.1`",
+            "不要提到 `main`",
         ):
             self.assertIn(needle, text)
 
     def test_issue_templates_cover_chip_peripheral_and_feature(self):
         templates = {
-            "chip_bringup.yml": ("新芯片", "所属层", "验收标准"),
-            "peripheral_driver.yml": ("新外设", "所属层", "验收标准"),
-            "product_feature.yml": ("产品功能", "所属层", "验收标准"),
+            "chip_bringup.yml": ("新芯片", "所属层", "验收标准", "needs-triage"),
+            "peripheral_driver.yml": ("新外设", "所属层", "验收标准", "needs-triage"),
+            "product_feature.yml": ("产品功能", "所属层", "验收标准", "needs-triage"),
+            "board_request.yml": ("needs-triage",),
+            "bug_report.yml": ("needs-triage",),
         }
         root = REPO / ".github" / "ISSUE_TEMPLATE"
         for name, needles in templates.items():
@@ -144,12 +161,18 @@ class RepositoryGateTests(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
             for needle in needles:
                 self.assertIn(needle, text, f"{name} missing {needle}")
+        config = (root / "config.yml").read_text(encoding="utf-8")
+        self.assertIn("blank_issues_enabled: true", config)
 
     def test_required_workflow_jobs_are_named_and_independent(self):
         gates_yml = (REPO / ".github" / "workflows" / "gates-3.0.yml").read_text(encoding="utf-8")
-        for job in ("boundaries:", "validate:", "secrets:", "coverage:", "contract:"):
+        for job in ("boundaries:", "validate:", "coverage:", "contract:"):
             self.assertIn(job, gates_yml)
         self.assertIn("branches: [3.0]", gates_yml)
+        shared = (REPO / ".github" / "workflows" / "gates-shared.yml").read_text(encoding="utf-8")
+        for job in ("secrets:", "firmware-layout:"):
+            self.assertIn(job, shared)
+        self.assertIn("branches: [3.0, 2.1]", shared)
         host = (REPO / ".github" / "workflows" / "host-tests.yml").read_text(encoding="utf-8")
         self.assertIn("bash tools/check.sh", host)
         self.assertIn("port-common-3-0:", host)
@@ -159,6 +182,12 @@ class RepositoryGateTests(unittest.TestCase):
         )
         self.assertIn("interface-change", protected)
         self.assertIn("pull_request:", protected)
+        reject = (REPO / ".github" / "workflows" / "reject-main-pr.yml").read_text(encoding="utf-8")
+        self.assertIn("branches: [main]", reject)
+        self.assertIn("release", reject)
+        triage = (REPO / ".github" / "workflows" / "issue-triage.yml").read_text(encoding="utf-8")
+        self.assertIn("needs-triage", triage)
+        self.assertIn("layer:", triage)
 
 
 class CommandLineTests(unittest.TestCase):

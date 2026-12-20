@@ -1,6 +1,6 @@
 name: 新开发板适配登记 / New Board Request
 description: 登记尚未支持的开发板型号或新 PCB 版本，提供硬件资料以便评估或自行适配
-labels: ["enhancement"]
+labels: ["enhancement", "needs-triage"]
 body:
   - type: markdown
     attributes:

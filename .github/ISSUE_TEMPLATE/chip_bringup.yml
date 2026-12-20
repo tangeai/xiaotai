@@ -1,6 +1,6 @@
 name: 新芯片接入 / New Chip Bring-up
 description: 登记尚未接入的芯片或 SDK，按 ⑦ 层统一芯片接口推进移植
-labels: ["type:chip", "layer:7-chip"]
+labels: ["type:chip", "layer:7-chip", "needs-triage"]
 body:
   - type: markdown
     attributes:

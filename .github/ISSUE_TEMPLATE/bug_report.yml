@@ -1,6 +1,6 @@
 name: 问题反馈 / Bug Report
 description: 反馈固件缺陷、烧录失败、配网或音视频异常（使用咨询请优先前往 Discussions）
-labels: ["bug"]
+labels: ["bug", "needs-triage"]
 body:
   - type: markdown
     attributes:

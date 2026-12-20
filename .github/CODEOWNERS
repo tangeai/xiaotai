@@ -1,59 +1,67 @@
-# 小钛 3.0 代码所有者
+# 小钛代码所有者
 #
 # 架构基准：docs/framework/architecture/prd-framework-architecture.md（PRD v2.1）。
 # 同一路径匹配多条时，以写在最后的一条为准。受保护路径放在文件末尾，确保只有仓库主人能批。
-# 现在所有路径的所有者都是 @tangeai-60；各段注释标出对应角色，便于以后填入开发账号。
-# 生效还需要在 3.0 分支保护里打开“必须由代码所有者审核”。本文件只声明所有者，不改仓库设置。
+# 普通各层目录由团队 @tangeai/xiaozhengtai 互审；框架、契约与规则路径只归 @tangeai-60。
+# 兜底 * 归 @tangeai-60。
+# 团队成员：主人 @tangeai-60；开发者 王天元 @wangtianyuan666、薄保康 @bobaokang-tangeAI、张伟杰 @GG925407590。
+# 角色位置先写在注释里，具体按人拆分以后再填。
+# 生效还需要在目标分支保护里打开“必须由代码所有者审核”。本文件只声明所有者，不改仓库设置。
 
 # ---------- 兜底 ----------
 *                               @tangeai-60
 
 # ---------- 产品与界面 ----------
-# 角色：产品与界面。示例产品清单、产品文档、① 界面与交互。
-/docs/product/                  @tangeai-60
-/products/                      @tangeai-60
-/app/                           @tangeai-60
-/product/                       @tangeai-60
+# 角色：产品与界面。以后可改为该角色成员。
+# 示例产品清单、产品文档、① 界面与交互。
+/docs/product/                  @tangeai/xiaozhengtai
+/products/                      @tangeai/xiaozhengtai
+/app/                           @tangeai/xiaozhengtai
+/product/                       @tangeai/xiaozhengtai
 
 # ---------- 应用与业务 ----------
-# 角色：应用与业务。② 业务、③ 仲裁实现、④a 上层云服务接口。
-/core/                          @tangeai-60
-/common/framework/              @tangeai-60
-/net/api/                       @tangeai-60
-/net/signaling/                 @tangeai-60
-/net/discovery/                 @tangeai-60
+# 角色：应用与业务。以后可改为该角色成员。
+# ② 业务、③ 仲裁实现、④a 上层云服务接口。
+/core/                          @tangeai/xiaozhengtai
+/common/framework/              @tangeai/xiaozhengtai
+/net/api/                       @tangeai/xiaozhengtai
+/net/signaling/                 @tangeai/xiaozhengtai
+/net/discovery/                 @tangeai/xiaozhengtai
 
 # ---------- 通信与媒体 ----------
-# 角色：通信与媒体。④a 传输与 ④b 媒体管线（当前过渡目录含 core/media/、net/）。
-/net/                           @tangeai-60
-/core/media/                    @tangeai-60
+# 角色：通信与媒体。以后可改为该角色成员。
+# ④a 传输与 ④b 媒体管线（当前过渡目录含 core/media/、net/）。
+/net/                           @tangeai/xiaozhengtai
+/core/media/                    @tangeai/xiaozhengtai
 
 # ---------- 外设 ----------
-# 角色：外设。⑤ 外设抽象、⑥ 跨芯片驱动、板卡清单。
-/hal/                           @tangeai-60
-/boards/                        @tangeai-60
+# 角色：外设。以后可改为该角色成员。
+# ⑤ 外设抽象实现、⑥ 跨芯片驱动实现、板卡清单。
+/hal/                           @tangeai/xiaozhengtai
+/boards/                        @tangeai/xiaozhengtai
 
 # ---------- 芯片 ----------
-# 角色：芯片。⑦ 统一芯片接口、移植与原厂 SDK 工程。
-/port/                          @tangeai-60
-/firmware/                      @tangeai-60
-/platforms/                     @tangeai-60
+# 角色：芯片。以后可改为该角色成员。
+# ⑦ 各平台移植实现与原厂 SDK 工程。
+/port/                          @tangeai/xiaozhengtai
+/firmware/                      @tangeai/xiaozhengtai
+/platforms/                     @tangeai/xiaozhengtai
 
 # ---------- 公共能力与工具 ----------
 # 角色：公共能力。日志、存储、构建校验。
-/common/                        @tangeai-60
-/tools/                         @tangeai-60
+/common/                        @tangeai/xiaozhengtai
+/tools/                         @tangeai/xiaozhengtai
 
 # ---------- 测试 ----------
 # 角色：测试。只维护测试与检查入口，不改被测生产源码。
-/tests/                         @tangeai-60
-/tools/tests/                   @tangeai-60
+/tests/                         @tangeai/xiaozhengtai
+/tools/tests/                   @tangeai/xiaozhengtai
 
 # ---------- 文档 ----------
-/docs/                          @tangeai-60
+/docs/                          @tangeai/xiaozhengtai
 
-# ---------- 受保护路径：框架、契约与仓库规则，放在最后 ----------
-# 角色：架构与仓库主人。接口变更须单独审批。
+# ---------- 受保护路径：框架、契约、许可与仓库规则，放在最后 ----------
+# 角色：架构与仓库主人。接口、许可与检查脚本变更须由主人审批。
 /hal/include/                   @tangeai-60
 /hal/drivers/include/           @tangeai-60
 /hal/drivers/camera/include/    @tangeai-60
@@ -69,15 +77,27 @@
 /app/contract/                  @tangeai-60
 /docs/framework/architecture/   @tangeai-60
 /docs/framework/                @tangeai-60
+/docs/adr/                      @tangeai-60
+/docs/licensing.md              @tangeai-60
+/docs/licensing.en.md           @tangeai-60
 /skills/                        @tangeai-60
 /tools/check.sh                 @tangeai-60
 /tools/check_3_0_boundaries.py  @tangeai-60
 /tools/check_port_contract.py   @tangeai-60
 /tools/check_commit_hygiene.py  @tangeai-60
 /tools/check_protected_paths.py @tangeai-60
+/tools/check_firmware_layout.py @tangeai-60
+/tools/firmware_layout_allowlist.txt @tangeai-60
 /tools/github_guardrails.py     @tangeai-60
 /tools/3_0_header_layers.json   @tangeai-60
 /AGENTS.md                      @tangeai-60
+/**/AGENTS.md                   @tangeai-60
 /README.3.0.md                  @tangeai-60
+/LICENSE                        @tangeai-60
+/DCO                            @tangeai-60
+/THIRD_PARTY.md                 @tangeai-60
+/THIRD_PARTY.en.md              @tangeai-60
+/**/third_party/                @tangeai-60
+/**/vendor/                     @tangeai-60
 /.github/                       @tangeai-60
 /CODEOWNERS                     @tangeai-60
