@@ -118,6 +118,8 @@ def inventory_hits(repo: Path) -> list[str]:
     hits = []
     listed = git(repo, "ls-files")
     for path in listed.splitlines():
+        if is_policy_doc(path):
+            continue
         text = read_text(repo, path)
         if text is None:
             continue

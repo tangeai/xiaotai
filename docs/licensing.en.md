@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MIT -->
 # Licensing and provenance
 
 [中文](licensing.md) · [English](licensing.en.md)

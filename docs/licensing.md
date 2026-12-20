@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MIT -->
 # 授权与代码来源
 
 [中文](licensing.md) · [English](licensing.en.md)

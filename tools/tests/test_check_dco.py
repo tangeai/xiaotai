@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 """DCO Signed-off-by checks for pull-request commits."""
+import os
 import subprocess
 import sys
 import tempfile
@@ -8,6 +9,19 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "tools" / "check_dco.py"
+GIT_IDENTITY_ENV = (
+    "GIT_AUTHOR_NAME",
+    "GIT_AUTHOR_EMAIL",
+    "GIT_COMMITTER_NAME",
+    "GIT_COMMITTER_EMAIL",
+)
+
+
+def git_env():
+    env = os.environ.copy()
+    for key in GIT_IDENTITY_ENV:
+        env.pop(key, None)
+    return env
 
 
 def git(repo, *args, check=True):
@@ -16,6 +30,7 @@ def git(repo, *args, check=True):
         check=check,
         capture_output=True,
         text=True,
+        env=git_env(),
     )
 
 
@@ -80,6 +95,31 @@ class CheckDcoTest(unittest.TestCase):
             result = run_check(repo)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("ada@example.com", result.stderr + result.stdout)
+
+    def test_fixture_identity_ignores_process_git_author_env(self):
+        previous = {key: os.environ.get(key) for key in GIT_IDENTITY_ENV}
+        os.environ["GIT_AUTHOR_NAME"] = "Process Author"
+        os.environ["GIT_AUTHOR_EMAIL"] = "process@example.com"
+        os.environ["GIT_COMMITTER_NAME"] = "Process Author"
+        os.environ["GIT_COMMITTER_EMAIL"] = "process@example.com"
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                repo = Path(tmp)
+                init_repo(repo)
+                git(repo, "checkout", "-b", "topic")
+                (repo / "file.txt").write_text("env\n", encoding="utf-8")
+                git(repo, "add", "file.txt")
+                git(repo, "commit", "-s", "-m", "signed with fixture identity")
+                author = git(repo, "show", "-s", "--format=%an <%ae>").stdout.strip()
+                self.assertEqual(author, "Ada Lovelace <ada@example.com>")
+                result = run_check(repo)
+                self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        finally:
+            for key, value in previous.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
 
     def test_merge_commit_is_skipped(self):
         with tempfile.TemporaryDirectory() as tmp:

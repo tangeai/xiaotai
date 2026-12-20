@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Third-party license and provenance checks for pull requests."""
+import os
 import subprocess
 import sys
 import tempfile
@@ -10,12 +11,25 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "tools" / "check_licenses.py"
 
 
+def git_env():
+    env = os.environ.copy()
+    for key in (
+        "GIT_AUTHOR_NAME",
+        "GIT_AUTHOR_EMAIL",
+        "GIT_COMMITTER_NAME",
+        "GIT_COMMITTER_EMAIL",
+    ):
+        env.pop(key, None)
+    return env
+
+
 def git(repo, *args):
     return subprocess.run(
         ["git", "-C", str(repo), *args],
         check=True,
         capture_output=True,
         text=True,
+        env=git_env(),
     )
 
 
