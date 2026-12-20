@@ -37,7 +37,7 @@ description: 小钛 3.0 打包与官网 SDK 来源检查。改动 TiRTC 库、�
 
 ## 三、`board.json` 与 `product.json`
 
-规则全文见 [board 与 product 配置职责说明](../../docs/architecture/07-board与product配置职责说明.md)。
+规则全文见 [PRD v2.1](../../docs/framework/architecture/prd-framework-architecture.md) 第 8 节。旧 [board 与 product 配置职责说明](../../docs/architecture/07-board与product配置职责说明.md) 仅供历史参考。
 
 | 编号 | 检查什么 | 不合格 |
 |---|---|---|

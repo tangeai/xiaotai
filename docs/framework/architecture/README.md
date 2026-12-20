@@ -1,6 +1,6 @@
 # 小钛 AI 设备框架 · 架构需求与评审
 
-[文档中心](../../README.md) · [3.0 架构入口](../../../README.3.0.md) · [分层协作框架](../分层目录与Agent-Skill协作框架.md) · [旧六层总览（历史参考）](../../architecture/00-六层架构总览与公共能力.md)
+[文档中心](../../README.md) · [3.0 架构入口](../../../README.3.0.md) · [AGENTS.md](../../../AGENTS.md) · [分层协作框架](../分层目录与Agent-Skill协作框架.md) · [ADR](../../adr/README.md) · [旧六层总览（历史参考）](../../architecture/00-六层架构总览与公共能力.md)
 
 本目录沉淀**小钛开源 AI 设备框架**的产品需求文档（PRD）、架构图资产以及面向 `3.0` 分支的阶段性代码评审、可行性评估与架构深度评估记录。自 `2026-12-19 12:30（UTC+8）` 起，[架构产品需求文档（PRD v2.1）](prd-framework-architecture.md) 为**小钛架构唯一基准**。
 
@@ -15,5 +15,6 @@
 ## 与旧六层架构文档的关系
 
 - 依据主人 `2026-12-19 12:30（UTC+8）` 决定（`OQ-10`），**今后一律以本目录的 [PRD v2.1](prd-framework-architecture.md) 为小钛架构唯一基准**。
-- 原六层架构边界文档（`docs/architecture/00`–`07`）、相关检查 Skill（`skills/`）及旧入口说明均已加注「已被取代（2026-12-19）」提示，仅供历史参考；与新 PRD 冲突时一律以 PRD v2.1 为准。
-- 旧文档的完整改写与 `tools/check_3_0_boundaries.py` 按模块依赖矩阵升级，将在 P0 拆分代码时同步完成。
+- 原六层架构边界文档（`docs/architecture/00`–`07`）仍保留「已被取代（2026-12-19）」提示，仅供历史参考；与新 PRD 冲突时一律以 PRD v2.1 为准。
+- 面向贡献者的执行规则以根目录 [AGENTS.md](../../../AGENTS.md)、各目录 `AGENTS.md`、[skills/](../../../skills/master-gate/SKILL.md) 与 [ADR](../../adr/README.md) 为准。
+- `tools/check_3_0_boundaries.py` 按模块依赖矩阵升级，将在 P0 拆分代码时同步完成。在此之前，代码检查仍以仓库现有脚本为准，文字规则以 PRD 与 AGENTS.md 为准。

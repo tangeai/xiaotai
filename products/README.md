@@ -7,4 +7,4 @@
 
 清单描述应用、首页、必需与可选功能、交互偏好、仲裁策略和插件。生成器从另行提供的硬件清单取得级别和能力。必需项缺失时停止；不支持的可选项自动裁剪，不写回产品。交互可降级为按键或无屏，最低级别不带插件。
 
-修改后运行 `python tools/generate_3_0_config.py --all`，再运行 `python tools/generate_3_0_config.py --all --check` 和 `python tools/check_3_0_boundaries.py`。详见[配置职责说明](../docs/architecture/07-board与product配置职责说明.md)。
+修改后运行 `python tools/generate_3_0_config.py --all`，再运行 `python tools/generate_3_0_config.py --all --check` 和 `python tools/check_3_0_boundaries.py`。详见 [PRD v2.1 第 8 节](../docs/framework/architecture/prd-framework-architecture.md) 与 [product-ui](../skills/product-ui/SKILL.md)。旧配置职责说明仅供历史参考。

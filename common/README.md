@@ -2,7 +2,7 @@
 
 > **已被取代（2026-12-19）**：自 2026-12-19 起，xiaotai 架构以 [架构产品需求文档 v2.1](../docs/framework/architecture/prd-framework-architecture.md) 为唯一基准。本页按旧「六层架构」编写，仅供历史参考；与新文档冲突时以新文档为准。完整改写将在 P0 代码拆分时同步完成。
 
-先读：[边界文档](../docs/architecture/00-六层架构总览与公共能力.md) · 检查：[master-gate](../skills/master-gate/SKILL.md) · [分层协作框架](../docs/framework/分层目录与Agent-Skill协作框架.md)
+先读：[common/AGENTS.md](AGENTS.md) · [PRD v2.1](../docs/framework/architecture/prd-framework-architecture.md) · 检查：[master-gate](../skills/master-gate/SKILL.md)。旧 [六层总览](../docs/architecture/00-六层架构总览与公共能力.md) 仅供历史参考。
 
 | 项 | 内容 |
 |---|---|

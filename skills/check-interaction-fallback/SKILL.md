@@ -6,6 +6,7 @@ description: 小钛 3.0 交互降级检查。新增或修改应用、页面流�
 # 交互降级检查
 
 > **推荐指南**：不按本指南的 PR 打回；认为规则不合理，提 PR 修改本文件，评审通过即合入。
+> 依据：[PRD v2.1](../../docs/framework/architecture/prd-framework-architecture.md) 第 5.1 节交互降级。
 > 交互降级是必选能力：**只要有麦克风和扬声器，就能用上核心功能。**
 
 ## 设备形态
