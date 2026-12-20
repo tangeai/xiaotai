@@ -65,7 +65,6 @@
 /platforms/*/third_party/tirtc/ {通信维护人} {核心业务维护人}
 
 # ---------- 规则本身（受保护，放在最后保证优先） ----------
-/docs/architecture/             {架构维护人} {核心业务维护人}
 /docs/framework/                {架构维护人} {核心业务维护人}
 /skills/                        {架构维护人} {核心业务维护人}
 /.github/                       {架构维护人}

@@ -1,6 +1,6 @@
 """product.json 校验：先检查纯产品，再按调用方给定的板清单解析。
 
-规则编号对应 docs/architecture/07-board与product配置职责说明.md 的 P1～P7。
+规则编号对应 docs/framework/architecture/prd-framework-architecture.md 第 8 节。
 必需能力不足时拒绝该组合；可选功能、插件和交互偏好按能力裁剪。
 """
 
