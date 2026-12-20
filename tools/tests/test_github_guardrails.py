@@ -38,6 +38,7 @@ class ProtectedPathTests(unittest.TestCase):
             "tools/github_guardrails.py",
             "tools/3_0_header_layers.json",
             "AGENTS.md",
+            "docs/collaboration.md",
             "README.3.0.md",
             "skills/master-gate/SKILL.md",
             "app/contract/ui.contract.json",
@@ -145,6 +146,9 @@ class RepositoryGateTests(unittest.TestCase):
         self.assertRegex(text, r"(?m)^/skills/\s+@tangeai-60\s*$")
         self.assertRegex(text, r"(?m)^/AGENTS\.md\s+@tangeai-60\s*$")
         self.assertRegex(text, r"(?m)^/README\.3\.0\.md\s+@tangeai-60\s*$")
+        self.assertRegex(text, r"(?m)^/docs/collaboration\.md\s+@tangeai-60\s*$")
+        self.assertRegex(text, r"(?m)^/docs/adr/\s+@tangeai-60\s*$")
+        self.assertRegex(text, r"(?m)^/\*\*/AGENTS\.md\s+@tangeai-60\s*$")
         self.assertRegex(text, r"(?m)^/\.github/\s+@tangeai-60\s*$")
 
     def test_pull_request_template_requires_layer_interface_and_evidence(self):
@@ -161,8 +165,12 @@ class RepositoryGateTests(unittest.TestCase):
             "日常开发 PR 一律提到 `3.0`",
             "提到 `2.1`",
             "不要提到 `main`",
+            "① 界面与交互",
+            "⑦ 芯片 SDK 与统一芯片接口",
         ):
             self.assertIn(needle, text)
+        for forbidden in ("L1 ", "L2 ", "L3 ", "L4 ", "L5 ", "L6 ", "2.x"):
+            self.assertNotIn(forbidden, text)
 
     def test_issue_templates_cover_chip_peripheral_and_feature(self):
         templates = {

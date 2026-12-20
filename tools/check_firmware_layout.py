@@ -25,6 +25,7 @@ SHARED_PROJECTS = (
     "firmware/beken/app",
 )
 ALLOWED_FILES = frozenset({
+    "firmware/AGENTS.md",
     "firmware/esp-idf/xiaotai_components.cmake",
 })
 ALLOWED_ROOTS = frozenset({

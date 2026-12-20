@@ -25,6 +25,29 @@ class FirmwareLayoutTests(unittest.TestCase):
         findings = layout.check_layout(REPO)
         self.assertEqual(findings, [])
 
+    def test_firmware_agents_file_is_accepted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            firmware = root / "firmware"
+            firmware.mkdir()
+            (firmware / "AGENTS.md").write_text("# agents\n", encoding="utf-8")
+            (firmware / "esp-idf" / "app").mkdir(parents=True)
+            allowlist = root / "allowlist.txt"
+            write_allowlist(allowlist, [])
+            self.assertEqual(layout.check_layout(root, allowlist_path=allowlist), [])
+
+    def test_unknown_firmware_root_file_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            firmware = root / "firmware"
+            firmware.mkdir()
+            (firmware / "README.md").write_text("# extra\n", encoding="utf-8")
+            allowlist = root / "allowlist.txt"
+            write_allowlist(allowlist, [])
+            findings = layout.check_layout(root, allowlist_path=allowlist)
+            self.assertTrue(findings)
+            self.assertIn("firmware/README.md", "\n".join(findings))
+
     def test_unknown_board_project_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

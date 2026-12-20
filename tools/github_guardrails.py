@@ -27,6 +27,7 @@ PROTECTED_GLOBS = (
     "boards/schema/**",
     "docs/framework/architecture/**",
     "docs/adr/**",
+    "docs/collaboration.md",
     "docs/licensing.md",
     "docs/licensing.en.md",
     ".github/**",
