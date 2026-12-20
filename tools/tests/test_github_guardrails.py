@@ -113,10 +113,23 @@ class RepositoryGateTests(unittest.TestCase):
         text = owners.read_text(encoding="utf-8")
         self.assertIn("@tangeai-60", text)
         self.assertIn("@tangeai/xiaozhengtai", text)
-        self.assertIn("@wangtianyuan666", text)
-        self.assertIn("@bobaokang-tangeAI", text)
-        self.assertIn("@GG925407590", text)
-        self.assertNotIn("{架构维护人}", text)
+        for account in (
+            "tangeai-60",
+            "wangtianyuan666",
+            "bobaokang-tangeAI",
+            "GG925407590",
+            "xumeirong207-ops",
+        ):
+            self.assertIn(account, text)
+        for forbidden in (
+            "{架构维护人}",
+            "王天元",
+            "薄保康",
+            "张伟杰",
+            "以后",
+            "填入开发账号",
+        ):
+            self.assertNotIn(forbidden, text)
         # 受保护路径写在最后，后写的规则覆盖前面的宽规则。
         protected_at = text.rfind("/hal/include/")
         fallback_at = text.find("*")
@@ -127,7 +140,12 @@ class RepositoryGateTests(unittest.TestCase):
         self.assertIn("/.github/", text)
         self.assertRegex(text, r"(?m)^/app/\s+@tangeai/xiaozhengtai\s*$")
         self.assertRegex(text, r"(?m)^/hal/include/\s+@tangeai-60\s*$")
-        self.assertRegex(text, r"(?m)^\*\s+@tangeai-60\s*$")
+        self.assertRegex(text, r"(?m)^\*\s+@tangeai/xiaozhengtai\s*$")
+        self.assertRegex(text, r"(?m)^/docs/framework/\s+@tangeai-60\s*$")
+        self.assertRegex(text, r"(?m)^/skills/\s+@tangeai-60\s*$")
+        self.assertRegex(text, r"(?m)^/AGENTS\.md\s+@tangeai-60\s*$")
+        self.assertRegex(text, r"(?m)^/README\.3\.0\.md\s+@tangeai-60\s*$")
+        self.assertRegex(text, r"(?m)^/\.github/\s+@tangeai-60\s*$")
 
     def test_pull_request_template_requires_layer_interface_and_evidence(self):
         text = (REPO / ".github" / "pull_request_template.md").read_text(encoding="utf-8")

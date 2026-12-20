@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """禁止新增按板固件目录。
 
-开发板只由 boards/<厂商>/<板>/board.json 描述，产品只由
+开发板只由 boards/<芯片>/<开发板>/board.json 描述，产品只由
 products/<产品>/product.json 描述。firmware/ 下只允许每个 SDK 的共享工程、
 桌面仿真样例，以及迁移白名单中的遗留按板工程。白名单只能减少，不能增加。
 """
@@ -35,8 +35,9 @@ ALLOWED_ROOTS = frozenset({
 })
 
 HINT = (
-    "新开发板请改用 boards/<厂商>/<板>/board.json 与 "
-    "products/<产品>/product.json，不要新增 firmware/<sdk>/<芯片>/<板>/。"
+    "新开发板请写成 boards/<芯片>/<开发板>/board.json 清单，"
+    "并配合 products/<产品>/product.json；"
+    "不要新增 firmware/<SDK>/<芯片>/<开发板>/ 这类按板工程目录。"
     "迁移跟踪见 https://github.com/tangeai/xiaotai/issues/154 。"
 )
 

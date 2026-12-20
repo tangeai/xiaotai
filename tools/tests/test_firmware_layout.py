@@ -37,7 +37,7 @@ class FirmwareLayoutTests(unittest.TestCase):
             self.assertTrue(findings)
             text = "\n".join(findings)
             self.assertIn("brand-new-board", text)
-            self.assertIn("board.json", text)
+            self.assertIn("boards/<芯片>/<开发板>/board.json", text)
             self.assertIn("product.json", text)
             self.assertIn("issues/154", text)
 
@@ -87,7 +87,9 @@ class FirmwareLayoutTests(unittest.TestCase):
                 text=True,
             )
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn("new-bk-board", result.stderr + result.stdout)
+            output = result.stderr + result.stdout
+            self.assertIn("new-bk-board", output)
+            self.assertIn("boards/<芯片>/<开发板>/board.json", output)
 
 
 if __name__ == "__main__":
