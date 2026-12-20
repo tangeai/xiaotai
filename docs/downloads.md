@@ -88,6 +88,13 @@ M5Stack CoreS3-Lite / M5Stack CoreS3-Lite
 
 [烧录步骤与开发板指南](boards/mgkfb-bk7258/README.md)
 
+<a id="custom-esp32s3-phone"></a>
+
+## 自组 ESP32-S3 Phone
+
+<!-- source-only -->
+该板目前仅支持[从源码编译](boards/custom-esp32s3-phone/README.md)。
+
 ## 历史固件归档
 
 <!-- stable-releases:start -->

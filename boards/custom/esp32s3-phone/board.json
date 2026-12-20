@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "id": "custom-esp32s3-phone",
+  "vendor": "Custom",
+  "model": "ESP32-S3 Phone",
+  "revision": null,
+  "platform": "esp-idf",
+  "target": "esp32s3",
+  "sdk": {"name": "ESP-IDF", "version": "6.1.1"},
+  "project_dir": "firmware/esp-idf/esp32s3/phone-xiaotai",
+  "capabilities": ["aec", "audio", "display", "wifi"],
+  "resources": {"flash_bytes": 16777216, "psram_bytes": 8388608},
+  "evidence": {"hardware_ir": "boards/custom/esp32s3-phone/hardware-ir.json"},
+  "variants": [
+    {
+      "name": "ssd1306",
+      "default": true,
+      "interaction_profile": "display-key",
+      "layout_profile": "none",
+      "peripherals": {
+        "display": {"presence": "optional", "kind": "text-oled", "part": "SSD1306", "width": 128, "height": 32, "color_bits": 1},
+        "camera": {"presence": "absent"},
+        "touch": {"presence": "absent"},
+        "microphone": {"presence": "required", "part": "INMP441", "sample_rate_hz": 16000},
+        "speaker": {"presence": "required", "part": "MAX98357A", "sample_rate_hz": 16000}
+      }
+    }
+  ],
+  "migration": {"stage": "board-adapter"}
+}

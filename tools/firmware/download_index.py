@@ -152,6 +152,8 @@ def verify_downloads(release, read_asset):
 
 def read_page(page, boards):
     rows = {}
+    source_only = set()
+    board_ids = {board.id for board in boards}
     for section in page.split(HISTORY_START, 1)[0].split('<a id="')[1:]:
         board_id = section.split('"></a>', 1)[0]
         # Only the first H2 after the anchor belongs to this board.
@@ -160,6 +162,10 @@ def read_page(page, boards):
             section = section[1]
         else:
             raise ValueError(f"missing download section for {board_id}")
+        if "<!-- source-only -->" in section.splitlines():
+            if board_id not in board_ids or board_id in source_only:
+                raise ValueError(f"unknown or duplicate source-only board {board_id}")
+            source_only.add(board_id)
         for row in finditer(ROW, section):
             label, identity, name, url, release_label, release_url = row.groups()
             url_tag = search(r"/releases/download/([^/]+)/", url)
@@ -174,8 +180,9 @@ def read_page(page, boards):
                     or release_url != f"{RELEASE_ROOT}/tag/{tag}"):
                 raise ValueError(f"invalid or duplicate download row for {board_id}")
             rows[key] = (tag, name, identity, label, release_label, row[0])
-    if {key[0] for key in rows} != {board.id for board in boards}:
-        raise ValueError("download page must cover every registered board")
+    published = {key[0] for key in rows}
+    if published & source_only or (published | source_only) != board_ids:
+        raise ValueError("download page must cover every registered board with firmware or source-only status")
     if page.count(HISTORY_START) != 1 or page.count(HISTORY_END) != 1:
         raise ValueError("expected one stable history section on each download page")
     history = page.split(HISTORY_START)[1].split(HISTORY_END)[0]

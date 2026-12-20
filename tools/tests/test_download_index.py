@@ -48,6 +48,11 @@ def index_fixture(variant_label, release_label):
             f"[{name}]({REPO_URL}/releases/download/{tag}/{name}) | "
             f"[{release_label}]({REPO_URL}/releases/tag/{tag}) |\n\n"
         )
+    sections.append(
+        '<a id="custom-esp32s3-phone"></a>\n\n## custom-esp32s3-phone\n\n'
+        "<!-- source-only -->\n"
+        "Source build only.\n\n"
+    )
     history = "".join(
         f"- [{tag}]({REPO_URL}/releases/tag/{tag})\n"
         for tag in ("v2.1.5", "v2.1.4", "v2.1.3")
@@ -111,6 +116,18 @@ class DownloadIndexTests(unittest.TestCase):
             self.assertEqual(before.count("v2.1.5_m5stack-"), after.count("v2.1.5_m5stack-"))
             self.assertIn(f"{REPO_URL}/releases/tag/v2.1.5", after)
         self.assertEqual(pages, apply_release(pages, stable, self.boards))
+
+    def test_source_only_board_has_no_fabricated_download(self):
+        live = tuple((ROOT / path).read_text(encoding="utf-8") for path in INDEX_PATHS)
+        stable = self.checked(release())
+        pages = apply_release(self.pages, stable, self.boards)
+        for page in (*pages, *live):
+            self.assertIn('<a id="custom-esp32s3-phone"></a>', page)
+            self.assertIn('<!-- source-only -->', page)
+            self.assertNotRegex(page, r'/releases/download/[^/]+/[^)]+custom-esp32s3-phone')
+        with self.assertRaisesRegex(ValueError, "must cover every registered board"):
+            apply_release((pages[0].replace('<!-- source-only -->', ''), pages[1]),
+                          stable, self.boards)
 
     def test_old_replay_can_fill_history_and_update_only_older_boards(self):
         stable = self.checked(release("v2.1.4", (("lckfb-esp32s3", "merged", 133),
