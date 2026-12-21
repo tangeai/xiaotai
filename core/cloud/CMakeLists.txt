@@ -6,14 +6,14 @@ if(ESP_PLATFORM)
     list(TRANSFORM cloud_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/")
     idf_component_register(SRCS ${cloud_sources} INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/include"
                            REQUIRES xiaotai_api xiaotai_contacts xiaotai_json xiaotai_port
-                           PRIV_REQUIRES xiaotai_identity xiaotai_protocol)
+                           PRIV_REQUIRES xiaotai_protocol)
     return()
 endif()
 
-xiaotai_host_require(xiaotai_identity xiaotai_api xiaotai_contacts xiaotai_protocol xiaotai_json)
+xiaotai_host_require(xiaotai_api xiaotai_contacts xiaotai_protocol xiaotai_json)
 add_library(xiaotai_cloud STATIC ${cloud_sources})
 target_include_directories(xiaotai_cloud PUBLIC include)
-target_link_libraries(xiaotai_cloud PUBLIC xiaotai_api xiaotai_contacts xiaotai_json PRIVATE xiaotai_identity xiaotai_protocol)
+target_link_libraries(xiaotai_cloud PUBLIC xiaotai_api xiaotai_contacts xiaotai_json PRIVATE xiaotai_protocol)
 if(XIAOTAI_HOST_TESTS)
     add_subdirectory(tests)
 endif()

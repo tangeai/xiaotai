@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "identity_internal.h"
 #include "first_identity.h"
+#include <string.h>
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
 
@@ -239,7 +240,7 @@ static xiaotai_err_t first_write(const xiaotai_identity_settings_t *settings, co
     return err;
 }
 
-bool first_identity_equal(const xiaotai_identity_t *a, const xiaotai_identity_t *b)
+static bool first_identity_equal(const xiaotai_identity_t *a, const xiaotai_identity_t *b)
 {
     /* Both inputs use the layout's zero-padded representation. Include the
      * terminators and every byte after them, independent of either length. */
@@ -251,7 +252,7 @@ bool first_identity_equal(const xiaotai_identity_t *a, const xiaotai_identity_t 
     return diff == 0;
 }
 
-xiaotai_err_t first_identity_install(const xiaotai_identity_t *candidate)
+static xiaotai_err_t install_verified(const xiaotai_identity_t *candidate)
 {
     if (!xiaotai_identity_valid(candidate)) return XIAOTAI_ERR_INVALID_ARG;
     if (!xiaotai_identity_ready() || xiaotai_in_isr()) return XIAOTAI_ERR_INVALID_STATE;
@@ -297,3 +298,47 @@ xiaotai_err_t first_identity_install(const xiaotai_identity_t *candidate)
     release(job);
     return err;
 }
+
+xiaotai_err_t first_identity_read(char *id, size_t id_cap, char *key, size_t key_cap)
+{
+    if (!id || !key) return XIAOTAI_ERR_INVALID_ARG;
+    xiaotai_identity_wipe(id, id_cap);
+    xiaotai_identity_wipe(key, key_cap);
+    if (!xiaotai_identity_ready() || xiaotai_identity_state() == XIAOTAI_IDENTITY_UNREADABLE)
+        return XIAOTAI_ERR_INVALID_STATE;
+    xiaotai_identity_t stored = {0};
+    xiaotai_err_t err = xiaotai_identity_get(&stored);
+    if (!err && (id_cap < sizeof stored.device_id || key_cap < sizeof stored.device_key))
+        err = XIAOTAI_ERR_INVALID_SIZE;
+    if (!err) {
+        memcpy(id, stored.device_id, sizeof stored.device_id);
+        memcpy(key, stored.device_key, sizeof stored.device_key);
+    }
+    xiaotai_identity_wipe(&stored, sizeof stored);
+    return err;
+}
+
+static xiaotai_err_t with_candidate(const char *id, const char *key, bool install)
+{
+    if (!id || !key || !*id || !*key) return XIAOTAI_ERR_INVALID_ARG;
+    xiaotai_identity_t input = {0};
+    size_t n = strnlen(id, sizeof input.device_id);
+    size_t k = strnlen(key, sizeof input.device_key);
+    if (n == sizeof input.device_id || k == sizeof input.device_key) return XIAOTAI_ERR_INVALID_SIZE;
+    memcpy(input.device_id, id, n);
+    memcpy(input.device_key, key, k);
+    xiaotai_err_t err;
+    if (install) {
+        err = install_verified(&input);
+    } else {
+        xiaotai_identity_t stored = {0};
+        err = xiaotai_identity_get(&stored);
+        if (!err && !first_identity_equal(&stored, &input)) err = XIAOTAI_ERR_INVALID_RESPONSE;
+        xiaotai_identity_wipe(&stored, sizeof stored);
+    }
+    xiaotai_identity_wipe(&input, sizeof input);
+    return err;
+}
+
+xiaotai_err_t first_identity_install(const char *id, const char *key) { return with_candidate(id, key, true); }
+xiaotai_err_t first_identity_check(const char *id, const char *key) { return with_candidate(id, key, false); }

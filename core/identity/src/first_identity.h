@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-#include "xiaotai/identity.h"
+/* Private assembly hooks for the business worker. No storage types escape.
+ * Read returns NOT_FOUND only for a writable first-binding state. Install
+ * returns INVALID_RESPONSE on conflict, never replacing a valid identity. */
+#include <stddef.h>
+#include "xiaotai/port/err.h"
 
-/* Private to the business layer. Blocking, idle worker only. A matching
- * durable record is reused. INVALID_RESPONSE means a different identity. */
-xiaotai_err_t first_identity_install(const xiaotai_identity_t *candidate);
-bool first_identity_equal(const xiaotai_identity_t *a, const xiaotai_identity_t *b);
+xiaotai_err_t first_identity_read(char *id, size_t id_cap, char *key, size_t key_cap);
+xiaotai_err_t first_identity_install(const char *id, const char *key);
+xiaotai_err_t first_identity_check(const char *id, const char *key);

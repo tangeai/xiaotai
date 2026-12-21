@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-#include "../src/first_bind.h"
-#include "../../identity/src/first_identity.h"
+#include "first_bind.h"
+#include "first_identity.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/identity.h"
 #include "xiaotai/preferences.h"
@@ -147,9 +147,14 @@ static void release(first_bind_t *b)
     assert(!s);
 }
 
+static first_bind_t worker(void)
+{
+    return first_bind_init(first_identity_read, first_identity_install, first_identity_check);
+}
+
 static first_bind_t start(void)
 {
-    first_bind_t b = {0};
+    first_bind_t b = worker();
     char code[16];
     assert(!first_bind_start(&b, session(), "fixture", code, sizeof code, 500));
     assert(!strcmp(code, "123456"));
@@ -162,9 +167,10 @@ static first_bind_t start(void)
 static void restart_login(void)
 {
     boot(true);
-    first_bind_t b = {.session = session()};
+    first_bind_t b = worker();
+    Session *s = session();
     unsigned before = logins;
-    assert(!first_bind_login(b.session, "fixture", 500));
+    assert(!first_bind_login(&b, s, "fixture", 500));
     assert(logins == before + 1 && b.delivery == XIAOTAI_CLOUD_SERVICE_NOT_SENT);
     release(&b);
 }
@@ -183,7 +189,7 @@ static void normal(bool already_saved, bool conflict)
     if (already_saved) {
         /* Another attempt completed while this grant awaited approval. */
         xiaotai_identity_t saved = {.device_id = "fixture", .device_key = "test"};
-        assert(!first_identity_install(&saved));
+        assert(!first_identity_install(saved.device_id, saved.device_key));
         xiaotai_identity_wipe(&saved, sizeof saved);
     }
     if (conflict) {
@@ -264,6 +270,14 @@ int main(void)
     xiaotai_http_host_set_responder(respond, NULL, true);
     xiaotai_kv_host_clear();
     boot(false);
+    first_bind_t disconnected = {0};
+    char code[16];
+    Session *s = session();
+    assert(first_bind_start(&disconnected, s, "fixture", code, sizeof code, 500) == XIAOTAI_ERR_INVALID_STATE);
+    first_bind_t missing_install = first_bind_init(first_identity_read, NULL, first_identity_check);
+    assert(first_bind_start(&missing_install, s, "fixture", code, sizeof code, 500) == XIAOTAI_ERR_INVALID_STATE);
+    assert(!opens && !commits() && !publishes);
+    assert(!xiaotai_cloud_service_session_destroy(&s));
     frame = "{\"type\":\"auth_grant\"}";
     first_bind_t b = start();
     assert(first_bind_receive(&b, 500) != XIAOTAI_OK);

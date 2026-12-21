@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: MIT
 #include "first_bind.h"
-#include "../../identity/src/first_identity.h"
 #include <string.h>
 
-static xiaotai_err_t fingerprint_copy(char *out, const char *in)
+static xiaotai_err_t fingerprint_copy(char *out, size_t capacity, const char *in)
 {
     if (!in || !*in) return XIAOTAI_ERR_INVALID_ARG;
-    size_t n = strnlen(in, XIAOTAI_IDENTITY_FINGERPRINT_MAX + 1);
-    if (n > XIAOTAI_IDENTITY_FINGERPRINT_MAX) return XIAOTAI_ERR_INVALID_SIZE;
+    size_t n = strnlen(in, capacity);
+    if (n == capacity) return XIAOTAI_ERR_INVALID_SIZE;
     memcpy(out, in, n + 1);
     return XIAOTAI_OK;
 }
@@ -24,21 +23,26 @@ xiaotai_err_t first_bind_start(first_bind_t *b, xiaotai_cloud_service_session *s
 {
     if (!b || !session || !code || !capacity || !ms) return XIAOTAI_ERR_INVALID_ARG;
     code[0] = 0;
-    if (b->phase != FIRST_IDLE || b->session || xiaotai_identity_state() == XIAOTAI_IDENTITY_VALID)
+    if (!b->service || !b->load || !b->install || !b->check || b->phase != FIRST_IDLE || b->session)
         return XIAOTAI_ERR_INVALID_STATE;
-    if (xiaotai_identity_state() == XIAOTAI_IDENTITY_UNREADABLE) {
+    first_credentials_t stored = {0};
+    xiaotai_err_t state = b->load(stored.device_id, sizeof stored.device_id,
+                                  stored.device_key, sizeof stored.device_key);
+    b->service->clear(&stored);
+    if (state == XIAOTAI_OK) return XIAOTAI_ERR_INVALID_STATE;
+    if (state != XIAOTAI_ERR_NOT_FOUND) {
         b->storage_failed = true;
-        return XIAOTAI_ERR_INVALID_STATE;
+        return state;
     }
     xiaotai_cloud_service_report_fields report = {0};
-    xiaotai_err_t err = fingerprint_copy(report.fingerprint, fingerprint);
+    xiaotai_err_t err = fingerprint_copy(report.fingerprint, sizeof report.fingerprint, fingerprint);
     if (err) return err;
     b->session = session;
     xiaotai_cloud_service_expiry expiry;
-    err = xiaotai_cloud_service_bind_report(session, &report, ms);
-    if (!err) err = xiaotai_cloud_service_bind_code(session, code, capacity, &expiry);
-    if (!err) err = xiaotai_cloud_service_bind_open(session, ms, &b->reason);
-    if (err) xiaotai_identity_wipe(code, capacity);
+    err = b->service->report(session, &report, ms);
+    if (!err) err = b->service->code(session, code, capacity, &expiry);
+    if (!err) err = b->service->open(session, ms, &b->reason);
+    if (err) memset(code, 0, capacity);
     b->phase = err ? FIRST_STOPPED : FIRST_WAITING;
     return err;
 }
@@ -46,22 +50,8 @@ xiaotai_err_t first_bind_start(first_bind_t *b, xiaotai_cloud_service_session *s
 xiaotai_err_t first_bind_receive(first_bind_t *b, uint32_t ms)
 {
     if (!b || b->phase != FIRST_WAITING) return XIAOTAI_ERR_INVALID_STATE;
-    xiaotai_err_t err = xiaotai_cloud_service_bind_receive(b->session, ms, &b->ref, &b->reason);
+    xiaotai_err_t err = b->service->receive(b->session, ms, &b->ref, &b->reason);
     b->phase = err ? FIRST_STOPPED : FIRST_PENDING;
-    return err;
-}
-
-/* Keep the pending baseline in the service, not a second long-lived secret. */
-static xiaotai_err_t candidate(first_bind_t *b, xiaotai_identity_t *out)
-{
-    xiaotai_cloud_service_identity grant = {0};
-    xiaotai_err_t err = xiaotai_cloud_service_bind_read_identity(b->session, b->ref, &grant);
-    if (!err) {
-        memcpy(out->device_id, grant.device_id, sizeof out->device_id);
-        memcpy(out->device_key, grant.device_key, sizeof out->device_key);
-        if (!xiaotai_identity_valid(out)) err = XIAOTAI_ERR_INVALID_RESPONSE;
-    }
-    xiaotai_cloud_service_identity_clear(&grant);
     return err;
 }
 
@@ -70,15 +60,15 @@ xiaotai_err_t first_bind_save(first_bind_t *b, bool approved)
     if (!b || b->phase != FIRST_PENDING) return XIAOTAI_ERR_INVALID_STATE;
     b->phase = FIRST_STOPPED;
     if (!approved) return XIAOTAI_ERR_INVALID_STATE;
-    xiaotai_identity_t identity = {0};
-    xiaotai_err_t err = candidate(b, &identity);
+    first_credentials_t identity = {0};
+    xiaotai_err_t err = b->service->read(b->session, b->ref, &identity);
     if (!err) {
-        err = first_identity_install(&identity);
+        err = b->install(identity.device_id, identity.device_key);
         if (err == XIAOTAI_ERR_INVALID_RESPONSE) err = mismatch(b);
         else if (err) b->storage_failed = true;
         else b->phase = FIRST_SAVED;
     }
-    xiaotai_identity_wipe(&identity, sizeof identity);
+    b->service->clear(&identity);
     return err;
 }
 
@@ -90,26 +80,21 @@ static xiaotai_err_t deliver(first_bind_t *b, uint32_t ms, bool retry)
     if (b->phase != FIRST_SAVED && !(retry && (pending || b->phase == FIRST_SENT)))
         return XIAOTAI_ERR_INVALID_STATE;
 
-    xiaotai_identity_t expected = {0}, loaded = {0};
-    xiaotai_err_t err = candidate(b, &expected);
+    first_credentials_t expected = {0};
+    xiaotai_err_t err = b->service->read(b->session, b->ref, &expected);
     if (!err && !pending) {
-        err = xiaotai_identity_get(&loaded);
-        if (!err && !first_identity_equal(&loaded, &expected)) err = mismatch(b);
+        err = b->check(expected.device_id, expected.device_key);
+        if (err == XIAOTAI_ERR_INVALID_RESPONSE) err = mismatch(b);
     }
-    xiaotai_cloud_service_delivery result = XIAOTAI_CLOUD_SERVICE_NOT_SENT;
+    first_delivery_t result = XIAOTAI_CLOUD_SERVICE_NOT_SENT;
     if (!err && retry) {
-        xiaotai_cloud_service_identity baseline;
-        memcpy(baseline.device_id, expected.device_id, sizeof baseline.device_id);
-        memcpy(baseline.device_key, expected.device_key, sizeof baseline.device_key);
-        err = xiaotai_cloud_service_bind_retry(b->session, b->ref, &baseline,
+        err = b->service->retry(b->session, b->ref, &expected,
             pending ? XIAOTAI_CLOUD_SERVICE_SAVE_PENDING : XIAOTAI_CLOUD_SERVICE_SAVED,
             ms, &result, &b->reason);
-        xiaotai_cloud_service_identity_clear(&baseline);
     } else if (!err) {
-        err = xiaotai_cloud_service_bind_confirm(b->session, b->ref, ms, &result, &b->reason);
+        err = b->service->confirm(b->session, b->ref, ms, &result, &b->reason);
     }
-    xiaotai_identity_wipe(&expected, sizeof expected);
-    xiaotai_identity_wipe(&loaded, sizeof loaded);
+    b->service->clear(&expected);
     if (result != XIAOTAI_CLOUD_SERVICE_NOT_SENT) b->delivery = result;
     if (b->reason == XIAOTAI_CLOUD_SERVICE_BIND_IDENTITY_MISMATCH) return mismatch(b);
     if (!pending && err != XIAOTAI_ERR_BUSY) b->phase = FIRST_SENT;
@@ -121,26 +106,24 @@ xiaotai_err_t first_bind_retry(first_bind_t *b, uint32_t ms) { return deliver(b,
 
 xiaotai_err_t first_bind_close(first_bind_t *b)
 {
-    if (!b || !b->session) return XIAOTAI_ERR_INVALID_STATE;
+    if (!b || !b->service || !b->session) return XIAOTAI_ERR_INVALID_STATE;
     b->phase = FIRST_STOPPED;
-    xiaotai_identity_wipe(&b->ref, sizeof b->ref);
-    xiaotai_err_t err = xiaotai_cloud_service_bind_close(b->session);
+    b->ref = (first_ref_t){0};
+    xiaotai_err_t err = b->service->close(b->session);
     if (!err) b->session = NULL;
     return err;
 }
 
-xiaotai_err_t first_bind_login(xiaotai_cloud_service_session *session, const char *fingerprint, uint32_t ms)
+xiaotai_err_t first_bind_login(first_bind_t *b, first_session_t *session, const char *fingerprint, uint32_t ms)
 {
+    if (!b || !session || !b->service || !b->load || b->session || b->phase != FIRST_IDLE)
+        return XIAOTAI_ERR_INVALID_STATE;
+    b->session = session;
     xiaotai_cloud_service_login_fields login = {0};
-    xiaotai_identity_t stored = {0};
-    xiaotai_err_t err = fingerprint_copy(login.fingerprint, fingerprint);
-    if (!err) err = xiaotai_identity_get(&stored);
-    if (!err) {
-        memcpy(login.identity.device_id, stored.device_id, sizeof login.identity.device_id);
-        memcpy(login.identity.device_key, stored.device_key, sizeof login.identity.device_key);
-        err = xiaotai_cloud_service_session_login(session, &login, ms);
-    }
-    xiaotai_cloud_service_identity_clear(&login.identity);
-    xiaotai_identity_wipe(&stored, sizeof stored);
+    xiaotai_err_t err = fingerprint_copy(login.fingerprint, sizeof login.fingerprint, fingerprint);
+    if (!err) err = b->load(login.identity.device_id, sizeof login.identity.device_id,
+                            login.identity.device_key, sizeof login.identity.device_key);
+    if (!err) err = b->service->login(b->session, &login, ms);
+    b->service->clear(&login.identity);
     return err;
 }
