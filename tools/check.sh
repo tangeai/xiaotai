@@ -231,9 +231,10 @@ python3 "$repo_dir/firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/tools/verify
 python3 "$repo_dir/tools/run_c_sanitizers.py"
 python3 "$repo_dir/tools/product_coverage.py"
 python3 "$repo_dir/tools/build.py" --validate
-# 3.0 layer boundaries: layout, include direction, manifests, skills and public docs.
+# 3.0 layer boundaries: layout, dependency matrix, iron rules, ledger, manifests, skills and public docs.
 python3 "$repo_dir/tools/check_3_0_boundaries.py"
 python3 "$repo_dir/tools/tests/test_check_3_0_boundaries.py"
+python3 "$repo_dir/tools/tests/test_p0_boundary_matrix.py"
 # GitHub 关卡：提交卫生（密钥与未登记二进制）以及受保护路径、模板与 CODEOWNERS。
 python3 "$repo_dir/tools/check_commit_hygiene.py"
 python3 "$repo_dir/tools/tests/test_github_guardrails.py"

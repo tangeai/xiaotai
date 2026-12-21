@@ -37,6 +37,7 @@ PROTECTED_GLOBS = (
     "tools/github_guardrails.py",
     "tools/firmware_layout_allowlist.txt",
     "tools/3_0_header_layers.json",
+    "tools/3_0_boundary_exceptions.json",
     "AGENTS.md",
     "**/AGENTS.md",
     "README.3.0.md",

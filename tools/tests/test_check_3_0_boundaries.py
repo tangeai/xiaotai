@@ -132,6 +132,16 @@ class RepositoryTest(unittest.TestCase):
         ):
             self.assertIn(expected, out)
 
+    def test_exception_ledger_is_protected_and_registered(self):
+        import github_guardrails as gates
+
+        self.assertTrue(gates.is_protected_path(boundaries.EXCEPTION_LEDGER))
+        owners = (REPO / ".github" / "CODEOWNERS").read_text(encoding="utf-8")
+        self.assertRegex(owners, r"(?m)^/tools/3_0_boundary_exceptions\.json\s+@tangeai-60\s*$")
+        check_sh = (REPO / "tools" / "check.sh").read_text(encoding="utf-8")
+        self.assertIn("tools/check_3_0_boundaries.py", check_sh)
+        self.assertIn("tools/tests/test_p0_boundary_matrix.py", check_sh)
+
 
 class ViolationTest(unittest.TestCase):
     def setUp(self):
