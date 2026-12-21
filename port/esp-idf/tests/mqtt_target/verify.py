@@ -82,6 +82,11 @@ def reject(function, *inputs):
 
 for flag in ("-flto", "-flto=auto", "-DMQTT_DISABLE_API_LOCKS=1", "-DCONFIG_MQTT_CUSTOM_OUTBOX=1"):
     reject(audit.audit_flags, [flag])
+with tempfile.TemporaryDirectory() as directory:
+    flags = Path(directory) / "flags"
+    for flag in ("-fshort-enums", "-fpack-struct=1", "-flto"):
+        flags.write_text(flag)
+        reject(audit.audit_flags, ["@flags"], flags.parent)
 audit.check_calls(code, addresses)
 reject(audit.check_calls, code, dict(addresses, outbox_get_size=0))
 reject(audit.check_calls, code.replace("<__wrap_outbox_delete_expired>", "<outbox_delete_expired>"), addresses)

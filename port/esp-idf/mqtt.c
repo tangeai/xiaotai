@@ -341,7 +341,7 @@ static bool borrow(xiaotai_mqtt_t *c, uint64_t *epoch)
     bool ok = c->stop.phase == MQTT_STARTED && atomic_load(&c->connected) && !atomic_load(&c->frozen);
     mqtt_stock_t *s = c->stock;
     xiaotai_mutex_lock(&s->mailbox, XIAOTAI_WAIT_FOREVER);
-    ok = ok && s->link_up;
+    ok = ok && s->link_up && c->native->state == MQTT_STATE_CONNECTED;
     *epoch = s->epoch;
     xiaotai_mutex_unlock(&s->mailbox);
     if (ok) ++c->borrowers;

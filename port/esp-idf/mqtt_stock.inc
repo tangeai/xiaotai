@@ -11,7 +11,13 @@ typedef struct {
     char topic[XIAOTAI_MQTT_TOPIC_MAX];
 } stock_record_t;
 
+typedef struct pending_sub {
+    struct pending_sub *next;
+    int id;
+} pending_sub_t;
+
 struct mqtt_stock {
+    pending_sub_t *subscriptions;
     xiaotai_mutex_t mailbox, writes;
     xiaotai_signal_t ready, joined;
     atomic_bool ending, reaped, stopping;
@@ -78,6 +84,44 @@ static bool prepare_transport(xiaotai_mqtt_t *c)
     return true;
 }
 
+/* Called with the SDK lock, or after task deletion. SUBACK removes the
+ * native entry even when posting its event fails. Reclaim those IDs before
+ * the next subscribe. Only a connection boundary may cancel live entries. */
+static void prune_subscriptions(xiaotai_mqtt_t *c, bool reset)
+{
+    pending_sub_t **link = &c->stock->subscriptions;
+    while (*link) {
+        pending_sub_t *item = *link;
+        if (!reset && outbox_get(c->native->outbox, item->id)) {
+            link = &item->next;
+            continue;
+        }
+        if (reset) outbox_delete(c->native->outbox, item->id, MQTT_MSG_TYPE_SUBSCRIBE);
+        *link = item->next;
+        xiaotai_mem_free(item);
+    }
+}
+
+static int submit_subscription(xiaotai_mqtt_t *c, const esp_mqtt_topic_t *topics, int count)
+{
+    prune_subscriptions(c, false);
+    pending_sub_t *item = xiaotai_mem_alloc(XIAOTAI_MEM_INTERNAL, sizeof(*item));
+    if (!item) return -1;
+    esp_mqtt_client_handle_t n = c->native;
+    uint64_t before = outbox_get_size(n->outbox);
+    int id = esp_mqtt_client_subscribe_multiple(n, topics, count);
+    /* 1.1.0 enqueues before writing. A write error returns -1 but leaves
+     * pending_msg_id intact. No other writer can change size under this lock. */
+    if (outbox_get_size(n->outbox) > before) {
+        item->id = n->mqtt_state.pending_msg_id;
+        item->next = c->stock->subscriptions;
+        c->stock->subscriptions = item;
+    } else {
+        xiaotai_mem_free(item);
+    }
+    return id;
+}
+
 int __real_outbox_delete_expired(outbox_handle_t, outbox_tick_t, outbox_tick_t);
 int __wrap_outbox_delete_expired(outbox_handle_t box, outbox_tick_t now, outbox_tick_t timeout)
 {
@@ -91,6 +135,15 @@ int __wrap_outbox_delete_expired(outbox_handle_t box, outbox_tick_t now, outbox_
     esp_mqtt_client_handle_t n = c->native;
     if (!s->armed) s->armed = pthread_setspecific(s->exit_key, s) == 0;
     atomic_store(&c->entered, true);
+    /* esp_event_post_to can fail silently. Reconcile before the native
+     * state switch, independently of dispatch. Native API lock serializes
+     * this hook, stock_event and the final epoch check in both writers. */
+    if (n->state == MQTT_STATE_WAIT_RECONNECT || n->state == MQTT_STATE_INIT) {
+        if (s->link_up) stock_event(c, NULL, MQTT_EVENT_DISCONNECTED, NULL);
+        if (!c->disabled) prune_subscriptions(c, true);
+    } else if (n->state == MQTT_STATE_CONNECTED && !s->link_up) {
+        stock_event(c, NULL, MQTT_EVENT_CONNECTED, NULL);
+    }
     if (s->stopping && n->run && n->state != MQTT_STATE_CONNECTED) {
         xEventGroupClearBits(n->status_bits, BIT1);
         n->config->auto_reconnect = false;
@@ -110,7 +163,7 @@ int __wrap_outbox_delete_expired(outbox_handle_t box, outbox_tick_t now, outbox_
         atomic_store(&c->frozen, true);
         n->wait_timeout_ms = 200;
     }
-    /* Keep every unacknowledged item through INIT, WAIT and retransmission.
+    /* Keep every unacknowledged publication through INIT, WAIT and retransmission.
      * Stop still calls the original outbox_delete_all_items. */
     return 0;
 }
@@ -191,8 +244,9 @@ static void stock_event(void *arg, esp_event_base_t base, int32_t id, void *even
      * calls or application handlers run under this mutex. */
     xiaotai_mutex_lock(&s->mailbox, XIAOTAI_WAIT_FOREVER);
     if (id == MQTT_EVENT_CONNECTED || id == MQTT_EVENT_DISCONNECTED) {
-        ++s->epoch;
-        s->link_up = id == MQTT_EVENT_CONNECTED;
+        bool up = id == MQTT_EVENT_CONNECTED;
+        if (s->link_up != up) ++s->epoch;
+        s->link_up = up;
     }
     unsigned tail = (s->head + s->count) % STOCK_SLOTS;
     bool full = s->count >= (id == MQTT_EVENT_DATA ? STOCK_DATA_SLOTS : STOCK_SLOTS);
@@ -419,6 +473,7 @@ static xiaotai_err_t stock_stop(xiaotai_mqtt_t *c)
     bool ended = (xEventGroupGetBits(status) & BIT0) != 0;
     if (ended) {
         while (!atomic_load(&s->reaped)) xiaotai_delay_ms(1);
+        prune_subscriptions(c, true);
         c->native->config->transport = NULL;
         stock_join(s);
     }
@@ -476,7 +531,7 @@ static xiaotai_err_t stock_subscribe(xiaotai_mqtt_t *c, uint64_t epoch, const es
     MQTT_API_LOCK(c->native);
     /* Link events advance epoch under this same recursive native lock. */
     if (stock_connected(c) && c->stock->epoch == epoch) {
-        *id = esp_mqtt_client_subscribe_multiple(c->native, topics, count);
+        *id = submit_subscription(c, topics, count);
         rc = *id > 0 ? XIAOTAI_OK : XIAOTAI_FAIL;
     }
     MQTT_API_UNLOCK(c->native);

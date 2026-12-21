@@ -12,47 +12,136 @@ CLIENT = "esp-idf/espressif__mqtt/libespressif__mqtt.a(mqtt_client.c.obj)"
 OUTBOX = "esp-idf/espressif__mqtt/lib/mqtt_outbox/libmqtt_outbox_lib.a(mqtt_outbox.c.obj)"
 
 
-def audit_flags(flags):
+def audit_flags(flags, cwd=Path.cwd()):
+    machine = []
     for flag in flags:
         if flag.startswith("@"):
-            audit_flags(shlex.split(Path(flag[1:]).read_text()))
+            machine.extend(audit_flags(shlex.split((cwd / flag[1:]).read_text()), cwd))
             continue
-        if flag.startswith(("-flto", "-include", "-imacros", "-Wp,")) or flag in ("-D", "-U") or re.match(
+        if flag.startswith(("-flto", "-include", "-imacros", "-Wp,", "-fshort-enums",
+                            "-fpack-struct", "-fshort-wchar", "-fplugin", "-malign-")) or flag in ("-D", "-U") or re.match(
                 r"^-[DU](CONFIG_MQTT|MQTT|OUTBOX|esp_mqtt|outbox|__wrap|__real)", flag):
             raise SystemExit(f"unsupported MQTT compiler flag: {flag}")
+        if flag.startswith("-m"):
+            machine.append(flag)
+    return tuple(machine)
+
+
+# Every unit must use exactly the audited component headers, including the
+# port (whose own common/mqtt_config.h has a different purpose).
+PLATFORM = {"platform.h", "platform_esp32_idf.h"}
+MSG = PLATFORM | {"mqtt_client.h", "mqtt_msg.h", "mqtt_config.h"}
+CLIENT_HEADERS = MSG | {"mqtt_client_priv.h", "mqtt_outbox.h", "mqtt_supported_features.h"}
+HEADERS = {
+    "mqtt.c": CLIENT_HEADERS,
+    "mqtt_client.c": CLIENT_HEADERS | {"mqtt_utils.h"},
+    "mqtt_msg.c": MSG,
+    "mqtt_outbox.c": PLATFORM | {"mqtt_config.h", "mqtt_outbox.h"},
+    "mqtt_utils.c": {"mqtt_utils.h"},
+    "platform_esp32_idf.c": PLATFORM,
+}
+
+
+def check_headers(source, component, includes, cwd):
+    expected = HEADERS[source.name]
+    seen = set()
+    for line in includes.splitlines():
+        if not re.match(r"^\.+ ", line):
+            continue
+        path = (cwd / line.split(" ", 1)[1]).resolve()
+        name = path.name
+        if source.name == "mqtt.c" and path == source.parents[1] / "common/mqtt_config.h":
+            continue
+        if name not in CLIENT_HEADERS | {"mqtt_utils.h"}:
+            continue
+        directory = "lib/include"
+        if name in {"mqtt_client.h", "mqtt_supported_features.h"}:
+            directory = "include"
+        elif name == "mqtt_utils.h":
+            directory = "lib/mqtt_utils/include"
+        if path != component / directory / name:
+            raise SystemExit(f"unverified MQTT include: {name} in {source.name}")
+        seen.add(name)
+    if seen != expected:
+        raise SystemExit(f"unexpected MQTT headers in {source.name}: {seen ^ expected}")
+
+
+def check_layout(cmd, source, cwd, layouts):
+    # Compile (never execute) the actual translation unit with size markers
+    # appended. GCC emits .size in bytes on both supported architectures.
+    fields = {}
+    if source.name in ("mqtt.c", "mqtt_client.c"):
+        fields.update({
+            "struct esp_mqtt_client": "transport_list transport config mqtt_state state reconnect_tick "
+                                      "wait_timeout_ms run outbox status_bits api_lock task_handle",
+            "mqtt_config_storage_t": "transport auto_reconnect scheme reconnect_timeout_ms",
+            "mqtt_state_t": "pending_msg_id connection",
+            "mqtt_client_state_t": "",
+            "esp_mqtt_event_t": "event_id msg_id data data_len error_handle",
+            "esp_mqtt_client_config_t": "network buffer outbox",
+        })
+    if "mqtt_msg.h" in HEADERS[source.name]:
+        fields.update({"mqtt_connection_t": "outbound_message information", "esp_mqtt_topic_t": "filter qos"})
+    if "mqtt_outbox.h" in HEADERS[source.name]:
+        fields.update({"pending_state_t": "", "outbox_message_t": "data len msg_id msg_type remaining_len"})
+    probes = ["sizeof(void *)", "sizeof(enum { XT_ENUM = 1 })", "_Alignof(unsigned long long)"]
+    for typename, members in fields.items():
+        probes.extend([f"sizeof({typename})", f"_Alignof({typename})"])
+        for member in members.split():
+            probes.extend([f"__builtin_offsetof({typename}, {member})", f"sizeof((({typename} *)0)->{member})"])
+    code = f'#include "{source}"\n' + "".join(
+        f"unsigned char xt_layout_{i}[1 + ({expr})];\n" for i, expr in enumerate(probes))
+    args = [arg for arg in cmd if arg not in ("-c", str(source))]
+    result = subprocess.run(args + ["-S", "-x", "c", "-", "-o", "-"], cwd=cwd, input=code,
+                            text=True, stdout=subprocess.PIPE, check=True)
+    sizes = re.findall(r"\.size\s+xt_layout_(\d+),\s*(\d+)", result.stdout)
+    if len(sizes) != len(probes):
+        raise SystemExit(f"unverified MQTT ABI: {source.name}")
+    for index, size in sizes:
+        expr, value = probes[int(index)], int(size) - 1
+        if layouts.setdefault(expr, value) != value:
+            raise SystemExit(f"MQTT ABI mismatch: {source.name} {expr}={value}")
 
 
 def check_sources(root):
+    layouts = {"sizeof(void *)": 4, "sizeof(enum { XT_ENUM = 1 })": 4, "sizeof(mqtt_client_state_t)": 4}
+    compiler = None
+    abi = None
     component = Path((root/"mqtt_component.path").read_text().strip()).resolve()
     expected = {Path(f).name: component/f for f in (
         "mqtt_client.c", "lib/mqtt_outbox.c", "lib/mqtt_utils/mqtt_utils.c",
         "lib/mqtt_msg.c", "lib/platform_esp32_idf.c")}
-    expected["mqtt.c"] = Path(__file__).resolve().with_name("mqtt.c")
+    expected["mqtt.c"] = Path((root / "mqtt_port.path").read_text().strip()).resolve()
     for entry in json.loads((root / "compile_commands.json").read_text()):
         source = Path(entry["file"])
         if source.name not in expected:
             continue
         if "espressif__mqtt" not in source.parts and source.parts[-3:] != ("port", "esp-idf", "mqtt.c"):
             continue
-        if source.resolve() != expected[source.name] and source.name != "mqtt.c":
+        if source.resolve() != expected[source.name]:
             raise SystemExit(f"unverified MQTT build path: {source}")
         cmd = shlex.split(entry["command"])
-        audit_flags(cmd)
+        cwd = Path(entry["directory"])
+        machine = audit_flags(cmd, cwd)
+        if compiler and compiler != cmd[0]:
+            raise SystemExit("different MQTT compilers")
+        compiler = cmd[0]
         del cmd[cmd.index("-o"):cmd.index("-o")+2]
         result = subprocess.run(cmd + ["-E", "-dM", "-H"], cwd=entry["directory"],
                                 capture_output=True, text=True, check=True)
+        effective = frozenset(re.findall(
+            r"^#define (__(?:riscv_float_abi_\w+|riscv_xlen|XTENSA_(?:WINDOWED_ABI__|CALL0_ABI__|EL__|EB__)|SIZEOF_POINTER__|BYTE_ORDER__) .*)$",
+            result.stdout, re.M))
+        if not effective or (abi is not None and abi != (machine, effective)):
+            raise SystemExit(f"MQTT machine ABI mismatch: {source.name}")
+        abi = machine, effective
         if source.name in ("mqtt_client.c", "mqtt.c", "mqtt_outbox.c", "mqtt_msg.c"):
             macros = set(re.findall(r"^#define CONFIG_MQTT_(.*)$", result.stdout, re.M))
             if macros != {"PROTOCOL_311 1", "TRANSPORT_SSL 1", "TRANSPORT_WEBSOCKET 1",
                           "TRANSPORT_WEBSOCKET_SECURE 1"}:
                 raise SystemExit(f"unexpected effective MQTT macros: {macros}")
-        if source.name == "mqtt_client.c":
-            for name in ("mqtt_client.h", "mqtt_msg.h", "mqtt_config.h", "mqtt_client_priv.h",
-                         "mqtt_supported_features.h", "mqtt_outbox.h", "platform.h"):
-                headers = [Path(line.split(" ", 1)[1]).resolve() for line in result.stderr.splitlines()
-                           if line.startswith(".") and line.endswith("/" + name)]
-                if not headers or any(h.parent not in (component/"include", component/"lib/include") for h in headers):
-                    raise SystemExit(f"unverified MQTT include: {name}")
+        check_headers(source, component, result.stderr, cwd)
+        check_layout(cmd, source, cwd, layouts)
         del expected[source.name]
     if expected:
         raise SystemExit(f"missing MQTT compilation units: {expected}")

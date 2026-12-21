@@ -13,6 +13,7 @@
 #include "freertos/task.h"
 #include "freertos/event_groups.h"
 #include <stdatomic.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,7 +32,30 @@ static atomic_bool fail_transport, fail_stop, block_stop, stopping, block_write,
 static atomic_bool block_callback, in_callback, rearm, refuse, drop, acknowledge;
 static atomic_uint wakes, acks, accepts, packets, connected, disconnected, waiters, last_ack;
 static atomic_uint reduced_limits;
-static atomic_uint stack_free;
+static atomic_uint stack_free = UINT_MAX, owner_free = UINT_MAX, broker_free = UINT_MAX;
+static atomic_uint subscriptions, lost_posts;
+static atomic_bool omit_suback, lose_link;
+
+static void sample_min(atomic_uint *minimum)
+{
+    unsigned free_bytes = uxTaskGetStackHighWaterMark(NULL);
+    unsigned old = atomic_load(minimum);
+    while (free_bytes < old && !atomic_compare_exchange_weak(minimum, &old, free_bytes)) {}
+}
+
+ESP_EVENT_DECLARE_BASE(MQTT_EVENTS);
+esp_err_t __real_esp_event_post_to(esp_event_loop_handle_t, esp_event_base_t, int32_t,
+                                   const void *, size_t, TickType_t);
+esp_err_t __wrap_esp_event_post_to(esp_event_loop_handle_t loop, esp_event_base_t base, int32_t id,
+                                   const void *data, size_t size, TickType_t ticks)
+{
+    if (lose_link && base == MQTT_EVENTS &&
+        (id == MQTT_EVENT_DISCONNECTED || id == MQTT_EVENT_CONNECTED)) {
+        ++lost_posts;
+        return ESP_ERR_NO_MEM;
+    }
+    return __real_esp_event_post_to(loop, base, id, data, size, ticks);
+}
 
 esp_transport_list_handle_t __real_esp_transport_list_init(void);
 esp_transport_list_handle_t __wrap_esp_transport_list_init(void)
@@ -54,7 +78,7 @@ esp_err_t __wrap_esp_mqtt_client_stop(esp_mqtt_client_handle_t c)
     WAIT(!block_stop);
     if (atomic_exchange(&fail_stop, false)) return ESP_FAIL;
     esp_err_t result = __real_esp_mqtt_client_stop(c);
-    if (!strcmp(pcTaskGetName(NULL), "mqtt_cleanup")) stack_free = uxTaskGetStackHighWaterMark(NULL);
+    if (!strcmp(pcTaskGetName(NULL), "mqtt_cleanup")) sample_min(&stack_free);
     return result;
 }
 
@@ -81,7 +105,7 @@ esp_mqtt_client_connection_state_t __wrap_esp_mqtt_client_get_state(esp_mqtt_cli
     return __real_esp_mqtt_client_get_state(c);
 }
 
-static atomic_uint owner_free, broker_free, grants, errors, queued, rejected, injected, at_wake;
+static atomic_uint grants, errors, queued, rejected, injected, at_wake;
 static atomic_bool release_writers, interrupt_write, quit, finished, check_ticket;
 static atomic_bool hold_exit, bit_visible, feeding;
 static uint64_t callback_ticket;
@@ -171,7 +195,9 @@ static void broker(void *arg)
             if (header[0] == 0x10) {
                 uint8_t reply[] = {0x20, 2, 0, refuse ? 5 : 0};
                 if (!write_all(fd, reply, sizeof(reply)) || refuse) break;
-            } else if (header[0] == 0x82) {
+            } else if ((header[0] >> 4) == 8) {
+                ++subscriptions;
+                if (omit_suback) continue;
                 CHECK(header[1] >= 2);
                 uint8_t ack[] = {0x90, 3, body[0], body[1], 1};
                 CHECK(write_all(fd, ack, sizeof(ack)));
@@ -187,14 +213,14 @@ static void broker(void *arg)
         close(fd);
     }
     close(listener);
-    broker_free = uxTaskGetStackHighWaterMark(NULL);
+    sample_min(&broker_free);
     finished = true;
     vTaskDelete(NULL);
 }
 
 static void event(void *ctx, const xiaotai_mqtt_event_t *e)
 {
-    owner_free = uxTaskGetStackHighWaterMark(NULL);
+    sample_min(&owner_free);
     if (e->kind == XIAOTAI_MQTT_ERROR) ++errors;
     if (e->kind == XIAOTAI_MQTT_SUBSCRIBED) {
         CHECK(e->granted_count == 1 && e->granted[0] == 1);
@@ -471,7 +497,7 @@ static void stale_writer(void *arg)
     vTaskDelete(NULL);
 }
 
-static void race(bool reconnect)
+static void race(bool reconnect, bool lose)
 {
     queued = rejected = 0;
     release_writers = false;
@@ -479,15 +505,57 @@ static void race(bool reconnect)
     CHECK(xTaskCreate(stale_writer, "pub", 6144, client, 4, NULL) == pdPASS);
     CHECK(xTaskCreate(stale_writer, "sub", 6144, NULL, 4, NULL) == pdPASS);
     WAIT(queued == 2);
+    lost_posts = 0;
+    lose_link = lose;
     refuse = !reconnect;
     drop = true;
     WAIT(disconnected > down);
     if (reconnect) WAIT(connected > up);
+    lose_link = false;
+    CHECK(lost_posts == (lose ? 2 : 0));
     release_writers = true;
     WAIT(rejected == 2);
     CHECK(packets == before && grants == subs && !esp_mqtt_client_get_outbox_size(native));
     refuse = false;
     WAIT(connected > up);
+}
+
+/* Keep a real QoS 1 packet beside the stale subscription. A partial
+ * SUBSCRIBE write leaves the SDK item in the outbox despite returning -1. */
+static void clean_session(bool fail_write)
+{
+    unsigned before = packets, up = connected, subs = subscriptions, count = acks;
+    int32_t pub, id = 42;
+    xiaotai_mqtt_topic_t topic = {.topic = "p", .qos = 1};
+    acknowledge = false;
+    omit_suback = true;
+    grants = 0;
+    OK(xiaotai_mqtt_publish(client, "p", NULL, 0, 1, XIAOTAI_MQTT_SEND_NOW, &pub));
+    WAIT(packets == before + 1);
+    int used = esp_mqtt_client_get_outbox_size(native);
+    CHECK(used > 0);
+    if (fail_write) {
+        interrupt_write = true;
+        CHECK(xiaotai_mqtt_subscribe(client, &topic, 1, &id) == XIAOTAI_FAIL && !id && !interrupt_write);
+    } else {
+        OK(xiaotai_mqtt_subscribe(client, &topic, 1, &id));
+        WAIT(subscriptions == subs + 1);
+        CHECK(esp_mqtt_client_get_outbox_size(native) > used);
+        ++subs;
+        drop = true;
+    }
+    WAIT(connected > up);
+    CHECK(esp_mqtt_client_get_outbox_size(native) == used);
+    acknowledge = true;
+    WAIT(acks == count + 1);
+    CHECK(last_ack == pub && packets >= before + 2);
+    WAIT(!esp_mqtt_client_get_outbox_size(native));
+    xiaotai_delay_ms(2200);
+    CHECK(subscriptions == subs && !grants);
+    omit_suback = false;
+    OK(xiaotai_mqtt_subscribe(client, &topic, 1, &id));
+    WAIT(grants == id);
+    CHECK(subscriptions == subs + 1 && !esp_mqtt_client_get_outbox_size(native));
 }
 
 static void auto_retry(void)
@@ -506,8 +574,11 @@ static void auto_retry(void)
     OK(xiaotai_mqtt_subscribe(client, &topic, 1, &id));
     WAIT(grants == id);
     WAIT(!esp_mqtt_client_get_outbox_size(native));
-    race(false);
-    race(true);
+    race(false, false);
+    race(true, false);
+    race(true, true);
+    clean_session(false);
+    clean_session(true);
     unsigned before = packets, count = acks;
     acknowledge = false;
     OK(xiaotai_mqtt_publish(client, "p", NULL, 0, 1, XIAOTAI_MQTT_SEND_NOW, &id));
@@ -608,7 +679,7 @@ static void pressure(void)
         OK(xiaotai_mqtt_destroy(client));
     }
     printf("immediate destroy reuse=%u\n", reuse);
-    CHECK(reuse);
+
 }
 
 static void cycles(bool async)

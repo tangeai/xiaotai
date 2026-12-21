@@ -28,6 +28,7 @@ static int online;
 #define esp_mqtt_client_get_outbox_size(c) 0
 #define esp_mqtt_client_enqueue(...) (++calls)
 #define esp_mqtt_client_publish(...) (++calls)
+#define submit_subscription(...) (++calls)
 #define esp_mqtt_client_subscribe_multiple(...) (++calls)
 static const bool mqtt_guarded_build = true;
 """ + source + """
