@@ -1,0 +1,47 @@
+name: 新外设驱动 / New Peripheral Driver
+description: 登记新的跨芯片控制面驱动或器件目录条目
+labels: ["type:peripheral", "layer:6-drv", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ⑥ 层驱动只做控制面，只依赖 ⑦ 层统一总线接口。需要模拟总线契约测试。
+
+  - type: dropdown
+    id: layer
+    attributes:
+      label: 所属层 / Layer
+      options:
+        - ⑥ 跨芯片外设驱动
+        - ⑤ 外设抽象
+        - 其他（请在验收标准中说明）
+    validations:
+      required: true
+
+  - type: input
+    id: device
+    attributes:
+      label: 器件型号与总线 / Device and bus
+      placeholder: 例如：ES8311，I2C
+    validations:
+      required: true
+
+  - type: textarea
+    id: boards
+    attributes:
+      label: 目标板卡或接线 / Target boards or wiring
+      description: 列出准备挂载该器件的 board.json 或外部工程
+    validations:
+      required: true
+
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收标准 / Acceptance criteria
+      description: 写清模拟总线契约测试、主机测试和仍待实板验证的项目
+      placeholder: |
+        - 驱动不包含原厂 SDK 头文件
+        - 模拟总线契约测试通过
+        - 待实板验证：...
+    validations:
+      required: true

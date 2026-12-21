@@ -44,6 +44,8 @@
 | [ADR](docs/adr/README.md) | 架构决策记录 |
 | [Skill 清单](docs/skills/Skill清单与推荐指南总览.md) | 各模块检查 Skill |
 | [新芯片接入](docs/framework/porting-new-chip.md) | ⑦ 层接入步骤 |
+| [CODEOWNERS](.github/CODEOWNERS) | 按层的代码所有者 |
+| [PR 模板](.github/pull_request_template.md) | 含 3.0 分层检查 |
 
 ## 在自己的板上构建
 

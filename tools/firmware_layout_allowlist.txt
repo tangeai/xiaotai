@@ -1,0 +1,12 @@
+# 按板固件工程迁移白名单。只能删条目，不能新增。
+# 新开发板只加 boards/<芯片>/<开发板>/board.json 与 products/<产品>/product.json。
+# 迁移跟踪：https://github.com/tangeai/xiaotai/issues/154
+firmware/esp-idf/esp32s31/mosaico-s31-xiaotai  #155
+firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai  #156
+firmware/esp-idf/esp32s3/szpi-s3-xiaotai  #157
+firmware/esp-idf/esp32s3/m5stack-cores3-lite  #158
+firmware/esp-idf/esp32p4/waveshare-p4-xiaotai  #159
+firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c  #160
+firmware/esp-idf/esp32c3/xmini-c3-xiaotai  #161
+firmware/beken/bk7258/lckfb-bk7258-xiaotai  #162
+firmware/beken/bk7258/mgkfb-bk7258-xiaotai  #163

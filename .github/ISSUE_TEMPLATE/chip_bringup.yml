@@ -1,0 +1,47 @@
+name: 新芯片接入 / New Chip Bring-up
+description: 登记尚未接入的芯片或 SDK，按 ⑦ 层统一芯片接口推进移植
+labels: ["type:chip", "layer:7-chip", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        新芯片只实现 ⑦ 层按能力拆分的可选统一芯片接口，不重写可复用的 ⑥ 层驱动。架构基准见仓库内 PRD v2.1。
+
+  - type: dropdown
+    id: layer
+    attributes:
+      label: 所属层 / Layer
+      options:
+        - ⑦ 芯片 SDK 与统一芯片接口
+        - ⑤ 外设抽象（集成芯片直连封装）
+        - 其他（请在验收标准中说明）
+    validations:
+      required: true
+
+  - type: input
+    id: chip
+    attributes:
+      label: 芯片型号与 SDK / Chip and SDK
+      placeholder: 例如：ESP32-C3，ESP-IDF 6.0.2
+    validations:
+      required: true
+
+  - type: textarea
+    id: capabilities
+    attributes:
+      label: 需要实现的可选芯片接口 / Optional chip interfaces
+      description: 列出系统、网络、存储、总线、音频 PCM、屏、摄像头、硬编解码、休眠等能力位
+    validations:
+      required: true
+
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收标准 / Acceptance criteria
+      description: 写清主机契约测试、目标编译、参考板回归和仍待实板验证的项目
+      placeholder: |
+        - 移植契约检查通过
+        - 目标工程可独立编译
+        - 待实板验证：...
+    validations:
+      required: true

@@ -1,6 +1,6 @@
 # 分层目录与协作框架
 
-[3.0 入口](../../README.3.0.md) · [AGENTS.md](../../AGENTS.md) · [PRD v2.1](architecture/prd-framework-architecture.md) · [Skill 清单](../skills/Skill清单与推荐指南总览.md) · [ADR](../adr/README.md)
+[3.0 入口](../../README.3.0.md) · [AGENTS.md](../../AGENTS.md) · [PRD v2.1](architecture/prd-framework-architecture.md) · [Skill 清单](../skills/Skill清单与推荐指南总览.md) · [ADR](../adr/README.md) · [代码所有者](../../.github/CODEOWNERS) · [PR 模板](../../.github/pull_request_template.md)
 
 本文说明 3.0 代码放哪个目录、跨层如何改接口、提交前跑哪些检查。
 架构唯一基准是 [PRD v2.1](architecture/prd-framework-architecture.md)。旧六层协作写法已被取代。
@@ -25,7 +25,10 @@ xiaotai/（3.0 分支）
 ├── docs/adr/                       架构决策记录
 ├── product/、platforms/            2.x 代码，按模块逐步迁出
 ├── tools/                          构建、校验与测试工具
-└── tests/                          测试
+├── tests/                          测试
+└── .github/
+    ├── CODEOWNERS                  按层代码所有者（受保护路径由仓库主人审批）
+    └── pull_request_template.md    轻 PR 模板（含分层检查）
 ```
 
 ## 模块与目录对照
@@ -70,3 +73,5 @@ python3 tools/build.py --validate
 1. 不按现行规则写的 PR 打回。
 2. 认为规则不合理，单独提改规则 PR，写清现行条文、出问题的场景和新条文。
 3. 评审通过并合入后，同步更新对应 Skill 与检查说明。
+
+权限按路径落到 [CODEOWNERS](../../.github/CODEOWNERS)。分支保护里打开“必须由代码所有者审核”后生效。

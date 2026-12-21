@@ -1,0 +1,27 @@
+name: Reject main PRs
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+jobs:
+  reject-main:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require 3.0 or 2.1 unless this is a release PR
+        env:
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: |
+          case ",$LABELS," in
+            *,release,*)
+              echo "Release PR targeting main is allowed."
+              exit 0
+              ;;
+          esac
+          echo "main 只接受带 release 标签的发版 PR。日常开发请提到 3.0；2.1 紧急修复请提到 2.1。"
+          exit 1

@@ -1,0 +1,101 @@
+name: 3.0 gates
+
+on:
+  pull_request:
+    branches: [3.0]
+  push:
+    branches: [3.0]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gates-3-0-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  boundaries:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Install Python
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes python3
+
+      - name: Check 3.0 layer boundaries
+        run: |
+          python3 tools/check_3_0_boundaries.py
+          python3 tools/tests/test_check_3_0_boundaries.py
+
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Install Python
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes python3
+
+      - name: Validate board and product manifests
+        run: |
+          python3 tools/build.py --validate
+          python3 tools/generate_3_0_config.py --all --check
+          python3 tools/tests/test_generate_3_0_config.py
+          python3 tools/tests/test_board_registry.py
+          python3 tools/tirtc_sources.py check
+          python3 tools/tests/test_tirtc_sources.py
+
+      - name: Dry-run every registered board build command
+        run: |
+          python3 - <<'PY'
+          import subprocess, sys
+          boards = subprocess.check_output([sys.executable, "tools/build.py", "--list-boards"], text=True)
+          for line in boards.splitlines():
+              board_id = line.split()[0]
+              subprocess.check_call([sys.executable, "tools/build.py", "--board", board_id, "--dry-run"])
+          PY
+
+  coverage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Install coverage tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes build-essential libcjson-dev python3
+
+      - name: Measure product-core coverage
+        run: python3 tools/product_coverage.py
+
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Install build tools and the Arm bare-metal compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes build-essential cmake ninja-build python3
+          sudo apt-get install --yes --no-install-recommends gcc-arm-none-eabi libnewlib-arm-none-eabi
+
+      - name: Run 3.0 host contract tests
+        run: python3 tools/run_3_0_host_tests.py
+
+      - name: Audit common symbols and the port contract
+        run: |
+          python3 tools/probe_m33.py
+          python3 tools/tests/test_check_port_contract.py
+          python3 tools/check_port_contract.py --report
