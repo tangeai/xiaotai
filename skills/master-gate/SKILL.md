@@ -26,17 +26,21 @@ description: 小钛 3.0 总控把关。提 PR 前、合入前、或现场出现�
 
 | 路径 | 归属 |
 |---|---|
-| `AGENTS.md`、`**/AGENTS.md`、`skills/`、`docs/framework/architecture/`、`docs/adr/`、`README.3.0.md` | 规则本身 |
-| `app/` | ① 界面与交互 |
+| `AGENTS.md`、`**/AGENTS.md`、`skills/`、`docs/framework/architecture/`、`docs/adr/`、`README.3.0.md`、`tools/check_3_0_boundaries.py`、`tools/3_0_boundary_exceptions.json` | 规则本身（受保护） |
+| `app/contract/` | 界面契约（受保护） |
+| `app/`（其余目录） | ① 界面与交互 |
 | `products/` | 产品清单 |
-| `core/` 中非媒体目录 | ② 业务 |
+| `core/`（非媒体目录） | ② 业务 |
 | `core/media/` | ④b 独立媒体管线（过渡位置） |
-| `common/framework/` | 公共基础；其中仲裁实现按 ③ 检查 |
-| `net/` | ④a 云服务与传输 |
+| `common/framework/` | 公共基础（`framework.h` 维持归公共基础；其中仲裁实现按 ③ 检查） |
+| `net/rtc/tirtc/` | ④a TiRTC 薄适配（唯一允许引用 TiRTC 头与 `TiRtc*` 符号） |
+| `net/`（其余目录） | ④a 云服务与传输 |
 | `hal/include/`、`hal/src/` | ⑤ 外设抽象 |
 | `hal/drivers/` | ⑥ 跨芯片外设驱动 |
 | `boards/` | ⑤ 板级硬件事实 |
-| `port/`、`firmware/` | ⑦ 芯片 SDK 与统一芯片接口 |
+| `port/include/` | ⑦ 公开芯片接口（受保护） |
+| `port/`（其余目录） | ⑦ 芯片移植实现 |
+| `firmware/` | ⑦ 启动装配与最小原厂工程（已取消整体豁免） |
 | `common/`、`tools/` | 公共基础与构建校验 |
 | `product/`、`platforms/` | 2.x 待迁移代码 |
 | `tests/`、其余 `docs/` | 跟随被测或被描述的模块 |
@@ -68,14 +72,15 @@ description: 小钛 3.0 总控把关。提 PR 前、合入前、或现场出现�
 
 ## 第四步：全链路检查
 
-1. **依赖矩阵**：对照 PRD 第 1.4 节。不在允许依赖内的引用 → **打回**。
-2. **铁律**：①②③ 出现芯片或器件型号；业务自拼 HTTP/MQTT；TiRTC 离开 `net/rtc/tirtc/`；⑥ 层引入原厂 SDK/RTOS 头；① 层或 Lua 越过界面契约 → **打回**。
-3. **公共基础不反向依赖**：`common/` 引用业务、界面、媒体或仲裁以外的上层实现 → **打回**。
-4. **规则与检查同步**：改了规则却没改对应 Skill（或反过来）→ **打回**。
-5. **验证状态**：把「已编译」写成实板通过 → **打回**。
-6. **2.x 路径**：`product/`、`platforms/` 里的越层问题记为「待迁移」提示；新代码必须写进 3.0 目录。
+1. **依赖矩阵与混合头**：对照 PRD 第 1.4 节，以头文件实际目录判层并解析相对路径 `#include`。不在白名单内的引用、`port/http.h` 或 `port/mqtt.h` 离开 ④a、② 引用 `xiaotai/api.h`、④a 引用 `xiaotai/media.h`、`firmware/` 在启动装配许可模式之外引用上层头 → **打回**。
+2. **铁律**：①②③ 出现芯片/器件型号或原厂 API；④a 之外自拼云路径、MQTT Topic 或调用裸透传符号；TiRTC 头或 `TiRtc*` 符号离开 `net/rtc/tirtc/`；⑥ 层任意子目录引入原厂 SDK/RTOS 头或 `boards/` 手写 `board.c`；⑤⑦ 公开头泄露原厂类型名；① 层或 Lua 越过界面契约直调文件/网络/外设 → **打回**。
+3. **例外台账**：`tools/3_0_boundary_exceptions.json` 以 `origin/3.0` 为受信基线，只许删减或下调次数，禁止新增、等量替换、增长或重引入已退役条目；存量清除后须同步删除台账项 → 违者**打回**。
+4. **公共基础不反向依赖**：`common/` 引用 ①–⑥ 的实现 → **打回**。
+5. **规则与检查同步**：改了规则却没改对应 Skill（或反过来）→ **打回**。
+6. **验证状态**：把「已编译」写成实板通过 → **打回**。
+7. **2.x 路径**：`product/`、`platforms/` 里的越层问题记为「待迁移」提示；新代码必须写进 3.0 目录。
 
-提交前确认已运行 `bash tools/check.sh`、`python3 tools/check_3_0_boundaries.py`、`python3 tools/build.py --validate`。
+提交前确认已运行 `bash tools/check.sh`、`python3 tools/check_3_0_boundaries.py`、`python3 tools/build.py --validate`、`python3 -B tools/tests/test_check_3_0_boundaries.py`、`python3 -B tools/tests/test_p0_boundary_matrix.py`。
 
 ## 第五步：汇总结论
 
