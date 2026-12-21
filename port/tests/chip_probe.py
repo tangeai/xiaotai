@@ -18,8 +18,13 @@ def probe(compiler, language, standard, cross, root):
         subprocess.run(flags + ["-fsyntax-only", "-"], check=True,
                        input=f'#include "xiaotai/port/{name}.h"\n', text=True)
     target = root / (standard + (".o" if cross else ".exe"))
-    subprocess.run(flags + [str(PORT / "tests/chip_contract.c"), "-o", str(target)], check=True)
-    if not cross:
+    sources = [PORT / "tests" / name for name in ("chip_contract.c", "chip_suite.c")]
+    if cross:
+        for src in sources:
+            subprocess.run(flags + [str(src), "-o", str(root / (src.stem + standard + ".o"))],
+                           check=True)
+    else:
+        subprocess.run(flags + [str(src) for src in sources] + ["-o", str(target)], check=True)
         subprocess.run([str(target)], check=True)
     print(standard, len(HEADERS), "headers + fixture", "M33 compile" if cross else "host run")
 
