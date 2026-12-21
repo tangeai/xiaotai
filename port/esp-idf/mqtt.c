@@ -10,6 +10,8 @@
 #include "sdkconfig.h"
 #include "mqtt_client.h"
 #include "../common/mqtt_stop.h"
+#include "mqtt_result.h"
+#include "mqtt_link_guard.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "mqtt_client_priv.h"

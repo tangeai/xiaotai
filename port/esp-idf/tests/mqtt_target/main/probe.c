@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 /* Standalone test image. Only the local loopback socket is used. */
-#include "xiaotai/port/mqtt.h"
+#include "../../../mqtt_result.h"
 #include "xiaotai/port/os.h"
 #include "esp_event.h"
 #include "esp_netif.h"
@@ -27,7 +27,7 @@ static esp_mqtt_client_handle_t native;
 static atomic_bool fail_transport, fail_stop, block_stop, stopping, block_write, writing, written;
 static atomic_bool block_callback, in_callback, rearm, refuse, drop, acknowledge;
 static atomic_uint wakes, acks, accepts, packets, connected, disconnected, waiters, last_ack;
-static atomic_int unknown;
+static atomic_uint reduced_limits;
 static atomic_uint stack_free;
 
 esp_transport_list_handle_t __real_esp_transport_list_init(void);
@@ -55,19 +55,27 @@ esp_err_t __wrap_esp_mqtt_client_stop(esp_mqtt_client_handle_t c)
     return result;
 }
 
-int __real_esp_mqtt_client_publish(esp_mqtt_client_handle_t, const char *, const char *, int, int, int);
-int __wrap_esp_mqtt_client_publish(esp_mqtt_client_handle_t c, const char *t, const char *p, int n, int q, int r)
+/* Reduce only the SDK limit. A two-byte body passes the port preflight
+ * and exercises the actual native -2 branches without wrapping either API. */
+esp_mqtt_client_handle_t __real_esp_mqtt_client_init(const esp_mqtt_client_config_t *);
+esp_mqtt_client_handle_t __wrap_esp_mqtt_client_init(const esp_mqtt_client_config_t *config)
 {
-    writing = true;
-    WAIT(!block_write);
-    return unknown ? unknown : __real_esp_mqtt_client_publish(c, t, p, n, q, r);
+    esp_mqtt_client_config_t copy = *config;
+    if (copy.outbox.limit == 10) {
+        copy.outbox.limit = 1;
+        ++reduced_limits;
+    }
+    return __real_esp_mqtt_client_init(&copy);
 }
 
-int __real_esp_mqtt_client_enqueue(esp_mqtt_client_handle_t, const char *, const char *, int, int, int, bool);
-int __wrap_esp_mqtt_client_enqueue(esp_mqtt_client_handle_t c, const char *t, const char *p, int n, int q,
-                                   int r, bool store)
+esp_mqtt_client_connection_state_t __real_esp_mqtt_client_get_state(esp_mqtt_client_handle_t);
+esp_mqtt_client_connection_state_t __wrap_esp_mqtt_client_get_state(esp_mqtt_client_handle_t c)
 {
-    return unknown ? unknown : __real_esp_mqtt_client_enqueue(c, t, p, n, q, r, store);
+    if (block_write) {
+        writing = true;
+        WAIT(!block_write);
+    }
+    return __real_esp_mqtt_client_get_state(c);
 }
 
 /* Probe packets are smaller than 128 bytes, so Remaining Length has one byte. */
@@ -124,7 +132,7 @@ static void event(void *ctx, const xiaotai_mqtt_event_t *e)
 
 static xiaotai_mqtt_config_t cfg = {
     .uri = "mqtt://127.0.0.1:18883", .client_id = "probe", .handler = event,
-    .outbox_limit_bytes = 8, .reconnect_ms = 100,
+    .outbox_limit_bytes = 10, .reconnect_ms = 100,
 };
 
 static void create(void)
@@ -249,14 +257,28 @@ static void matrix(void)
             id = -1;
             CHECK(xiaotai_mqtt_publish(client, "oversize", NULL, 0, qos, mode, &id) == XIAOTAI_ERR_NO_MEM && !id);
         }
+        /* Exercise the conservative decoder separately from the wire test. */
         for (int i = -1; i >= -3; --i) {
-            unknown = i;
-            id = -1;
-            CHECK(xiaotai_mqtt_publish(client, "p", NULL, 0, qos, mode, &id) == XIAOTAI_FAIL && !id);
+            int decoded = -1;
+            CHECK(mqtt_publish_result(i, qos, false, &decoded) == XIAOTAI_FAIL && !decoded);
+            if (i != -2) {
+                decoded = -1;
+                CHECK(mqtt_publish_result(i, qos, true, &decoded) == XIAOTAI_FAIL && !decoded);
+            }
         }
-        unknown = 0;
+        if (mode || qos) {
+            CHECK(reduced_limits);
+            xiaotai_mqtt_stats_t first, last;
+            xiaotai_mqtt_stats(client, &first);
+            id = -1;
+            CHECK(xiaotai_mqtt_publish(client, "p", "xx", 2, qos, mode, &id) == XIAOTAI_ERR_NO_MEM && !id);
+            xiaotai_mqtt_stats(client, &last);
+            CHECK(last.outbox_full == first.outbox_full + 1 && last.published == first.published);
+        }
         CHECK(!esp_mqtt_client_get_outbox_size(native) && packets == before && !acks);
     }
+    xiaotai_delay_ms(1200);
+    CHECK(packets == before && !acks && !esp_mqtt_client_get_outbox_size(native));
     unsigned prior_accepts = accepts, prior_disconnects = disconnected;
     OK(xiaotai_mqtt_publish(client, "p", NULL, 0, 1, XIAOTAI_MQTT_SEND_NOW, &id));
     CHECK(id > 0);
@@ -315,6 +337,26 @@ static void matrix(void)
     OK(xiaotai_mqtt_destroy(client));
 }
 
+/* A valid port topic too large for the SDK TX buffer makes make_publish
+ * fail before obtaining a packet id. -1 must still be delivery unknown. */
+static void native_error(void)
+{
+    xiaotai_mqtt_config_t small = cfg;
+    small.outbox_limit_bytes = 0;
+    small.tx_buffer_bytes = 128;
+    char topic[257];
+    memset(topic, 'p', sizeof(topic) - 1);
+    topic[sizeof(topic) - 1] = 0;
+    OK(xiaotai_mqtt_create_with_options(&small, &disabled, &client));
+    start_online();
+    for (int mode = 0; mode <= 1; ++mode) for (int qos = 0; qos <= 1; ++qos) {
+        int32_t id = -1;
+        CHECK(xiaotai_mqtt_publish(client, topic, NULL, 0, qos, mode, &id) == XIAOTAI_FAIL && !id);
+    }
+    OK(xiaotai_mqtt_stop(client));
+    OK(xiaotai_mqtt_destroy(client));
+}
+
 static void cycles(bool async)
 {
     const unsigned caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
@@ -356,6 +398,7 @@ void app_main(void)
     CHECK(xTaskCreate(broker, "local_broker", 4096, &listener, 5, NULL) == pdPASS);
     lifecycle();
     matrix();
+    native_error();
     /* Legacy AUTO must dial again after a refusal. */
     refuse = true;
     unsigned prior = disconnected;

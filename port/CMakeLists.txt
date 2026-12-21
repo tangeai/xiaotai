@@ -36,6 +36,12 @@ if(ESP_PLATFORM)
         idf_component_get_property(mqtt_dir espressif__mqtt COMPONENT_DIR)
         include("${dir}/esp-idf/mqtt_gate.cmake")
         mqtt_verify("${mqtt_dir}")
+        cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL mqtt_check_elf)
+        # No user option enables rejection mapping. The generated private
+        # header and the mandatory ELF check are installed together.
+        file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/mqtt_link_guard.h"
+             CONTENT "static const bool mqtt_guarded_build = true;\n")
+        target_include_directories(${COMPONENT_LIB} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
         target_include_directories(${COMPONENT_LIB} PRIVATE "${mqtt_dir}/lib/include")
         target_link_options(${COMPONENT_LIB} INTERFACE "LINKER:--wrap=outbox_delete_expired")
     endif()

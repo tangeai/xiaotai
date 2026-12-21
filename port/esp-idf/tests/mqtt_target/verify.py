@@ -4,6 +4,7 @@ import argparse
 import re
 import subprocess
 import tempfile
+import sys
 from pathlib import Path
 
 parser = argparse.ArgumentParser()
@@ -39,21 +40,20 @@ with tempfile.TemporaryDirectory() as temporary:
     (tmp / "mqtt_client.c").write_text("/* test fixture */\n")
     check(tmp, expected="Unexpected MQTT source")
 
-data = args.link_map.read_text()
-for symbol, source in {
-    "outbox_enqueue": "libmqtt_outbox_lib.a(mqtt_outbox.c.obj)",
-    "outbox_delete_all_items": "libmqtt_outbox_lib.a(mqtt_outbox.c.obj)",
-    "outbox_delete_expired": "libmqtt_outbox_lib.a(mqtt_outbox.c.obj)",
-    "__wrap_outbox_delete_expired": "libxiaotai_port.a(mqtt.c.obj)",
-    "esp_mqtt_client_stop": "libespressif__mqtt.a(mqtt_client.c.obj)",
-    "xiaotai_mqtt_stop": "libxiaotai_port.a(mqtt_stop.c.obj)",
-}.items():
-    if not re.search(rf"^{symbol}[ \t]+.*{re.escape(source)}$", data, re.MULTILINE):
-        raise SystemExit(f"unverified {symbol} provider")
-    if not re.search(rf"^\s*0x[0-9a-f]+\s+{symbol}$", data, re.MULTILINE):
-        raise SystemExit(f"missing linked address for {symbol}")
-    print(symbol, source)
+    link = gate.with_name("mqtt_link.py")
+    subprocess.run([sys.executable, link, args.link_map], check=True)
+    data = args.link_map.read_text()
+    for symbol in ("outbox_get_size", "outbox_enqueue", "esp_mqtt_client_publish", "esp_mqtt_client_enqueue"):
+        # Keep valid addresses and other symbols, substitute only the provider.
+        altered = re.sub(rf"^{symbol}[ \t]+[^\n]+", f"{symbol} bad.a(other.c.obj)", data, flags=re.MULTILINE)
+        bad = tmp / "wrong.map"
+        bad.write_text(altered)
+        result = subprocess.run([sys.executable, link, bad], capture_output=True, text=True)
+        if not result.returncode or f"unverified MQTT link for {symbol}" not in result.stderr:
+            raise SystemExit(f"provider check failed: {symbol}")
+        print(symbol, "wrong provider rejected", result.returncode)
 
-if not re.search(r"^__wrap_outbox_delete_expired .*\n +.*libespressif__mqtt\.a\(mqtt_client\.c\.obj\)$",
-                 data, re.MULTILINE):
-    raise SystemExit("native task does not call the expiry wrapper")
+if not re.search(r"^xiaotai_mqtt_stop[ \t]+.*libxiaotai_port\.a\(mqtt_stop\.c\.obj\)$", data, re.MULTILINE):
+    raise SystemExit("missing common stop implementation")
+if not re.search(r"^[ \t]+0x[0-9a-f]+[ \t]+xiaotai_mqtt_stop$", data, re.MULTILINE):
+    raise SystemExit("missing linked address for xiaotai_mqtt_stop")

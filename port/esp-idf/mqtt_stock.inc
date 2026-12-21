@@ -419,11 +419,9 @@ static xiaotai_err_t stock_publish(xiaotai_mqtt_t *c, const char *topic, const c
         } else if (limit && (queued || qos) && bytes > limit - (size_t)used) {
             rc = XIAOTAI_ERR_NO_MEM;
         } else {
-            *id = queued ? esp_mqtt_client_enqueue(c->native, topic, body, size, qos, 0, true)
-                         : esp_mqtt_client_publish(c->native, topic, body, size, qos, 0);
-            /* Even -2 remains delivery-unknown. Only local checks above
-             * establish rejection independently of the final link. */
-            rc = *id >= 0 && (!qos || *id > 0) ? XIAOTAI_OK : XIAOTAI_FAIL;
+            int result = queued ? esp_mqtt_client_enqueue(c->native, topic, body, size, qos, 0, true)
+                                : esp_mqtt_client_publish(c->native, topic, body, size, qos, 0);
+            rc = mqtt_publish_result(result, qos, mqtt_guarded_build && limit && (queued || qos), id);
         }
     }
     MQTT_API_UNLOCK(c->native);
