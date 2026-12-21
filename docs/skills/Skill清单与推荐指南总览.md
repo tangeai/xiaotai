@@ -20,6 +20,7 @@ Skill 是写给 AI 开发工具和人照着执行的检查说明书，放在仓�
 
 | Skill | 负责层级 | 触发时机 | 输入 | 输出 | 产出物 | 拦截规则（打回条件摘要） |
 |---|---|---|---|---|---|---|
+| [pre-pr-check](../../skills/pre-pr-check/SKILL.md) | 全链路 | 提 PR 前 | 基线差异与预检结果 | 六项自审结论 | PR 正文草案 | 门禁失败、越界或验证失实 |
 | [master-gate](../../skills/master-gate/SKILL.md) 总控把关 | 全链路 | 每个向 `3.0` 提的 PR；现场说不清是哪一层的问题 | 改动清单与内容；定位故障时加日志 | 改动归层、各 Skill 结论汇总、跨层断口 | PR 描述里的总控结论表 | 规则与实现混提；依赖矩阵违规；把编译写成实板通过；任一下级 Skill 打回 |
 | [layer-l1-app](../../skills/layer-l1-app/SKILL.md) | ① 界面与交互 | 改 `app/`、交互与脚本插件 | 改动；`product.json`、能力表 | 检查项 A1～A12 的结论 | ① 检查结论表 | 越权依赖；直连网络或硬件；自持业务状态；出现芯片或器件型号 |
 | [layer-l2-core](../../skills/layer-l2-core/SKILL.md) | ② 业务 | 改 `core/` 业务或 2.x 业务代码 | 改动；`product.json` | 检查项 C1～C12 的结论 | ② 检查结论表 | 出现 C++；自拼 HTTP/MQTT；回调里改状态；缺测试 |
