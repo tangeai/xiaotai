@@ -1,93 +1,79 @@
 [
   {
     "rule": "CR-01",
-    "path": "firmware/esp-idf/esp32s31/mosaico-s31-xiaotai/",
-    "issue": 155,
-    "reason": "2.x 遗留按板固件工程目录，按目录整体过渡登记",
-    "remove_when": "完成 #155 迁入共享工程并删除该按板固件目录"
-  },
-  {
-    "rule": "CR-01",
-    "path": "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/",
-    "issue": 156,
-    "reason": "2.x 遗留按板固件工程目录，按目录整体过渡登记",
-    "remove_when": "完成 #156 迁入共享工程并删除该按板固件目录"
-  },
-  {
-    "rule": "CR-01",
-    "path": "firmware/esp-idf/esp32s3/szpi-s3-xiaotai/",
-    "issue": 157,
-    "reason": "2.x 遗留按板固件工程目录，按目录整体过渡登记",
-    "remove_when": "完成 #157 迁入共享工程并删除该按板固件目录"
-  },
-  {
-    "rule": "CR-01",
-    "path": "firmware/esp-idf/esp32s3/m5stack-cores3-lite/",
-    "issue": 158,
-    "reason": "2.x 遗留按板固件工程目录，按目录整体过渡登记",
-    "remove_when": "完成 #158 迁入共享工程并删除该按板固件目录"
-  },
-  {
-    "rule": "CR-01",
-    "path": "firmware/esp-idf/esp32p4/waveshare-p4-xiaotai/",
-    "issue": 159,
-    "reason": "2.x 遗留按板固件工程目录，按目录整体过渡登记",
-    "remove_when": "完成 #159 迁入共享工程并删除该按板固件目录"
-  },
-  {
-    "rule": "CR-01",
     "path": "firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/",
     "issue": 160,
-    "reason": "2.x 遗留按板固件工程目录，按目录整体过渡登记",
+    "reason": "2.x 遗留按板固件工程目录存量 CR-01（跨层与 2.x 目录依赖），按目录按规则过渡登记",
     "remove_when": "完成 #160 迁入共享工程并删除该按板固件目录"
   },
   {
-    "rule": "CR-01",
-    "path": "firmware/esp-idf/esp32c3/xmini-c3-xiaotai/",
-    "issue": 161,
-    "reason": "2.x 遗留按板固件工程目录，按目录整体过渡登记",
-    "remove_when": "完成 #161 迁入共享工程并删除该按板固件目录"
+    "rule": "CR-03",
+    "path": "firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/",
+    "issue": 160,
+    "reason": "2.x 遗留按板固件工程目录存量 CR-03（云端路径/Topic 或底层传输调用），按目录按规则过渡登记",
+    "remove_when": "完成 #160 迁入共享工程并删除该按板固件目录"
   },
   {
-    "rule": "CR-01",
+    "rule": "CR-04",
+    "path": "firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/",
+    "issue": 160,
+    "reason": "2.x 遗留按板固件工程目录存量 CR-04（TiRTC 头文件或符号调用），按目录按规则过渡登记",
+    "remove_when": "完成 #160 迁入共享工程并删除该按板固件目录"
+  },
+  {
+    "rule": "CR-04",
     "path": "firmware/beken/bk7258/lckfb-bk7258-xiaotai/",
     "issue": 162,
-    "reason": "2.x 遗留按板固件工程目录，按目录整体过渡登记",
+    "reason": "2.x 遗留按板固件工程目录存量 CR-04（TiRTC 头文件或符号调用），按目录按规则过渡登记",
     "remove_when": "完成 #162 迁入共享工程并删除该按板固件目录"
   },
   {
-    "rule": "CR-01",
+    "rule": "CR-04",
     "path": "firmware/beken/bk7258/mgkfb-bk7258-xiaotai/",
     "issue": 163,
-    "reason": "2.x 遗留按板固件工程目录，按目录整体过渡登记",
+    "reason": "2.x 遗留按板固件工程目录存量 CR-04（TiRTC 头文件或符号调用），按目录按规则过渡登记",
     "remove_when": "完成 #163 迁入共享工程并删除该按板固件目录"
   },
   {
     "rule": "CR-05",
     "path": "boards/lckfb/esp32s3/",
     "issue": 156,
-    "reason": "2.x 遗留板级适配源码目录，按目录整体过渡登记",
+    "reason": "2.x 旧板级适配源码目录存量 CR-05（原厂 SDK/RTOS 头文件或旧板级实现），按目录按规则过渡登记",
     "remove_when": "完成 #156 迁入声明式 board.json 并删除该目录旧板级适配源码"
   },
   {
     "rule": "CR-05",
     "path": "boards/m5stack/cores3-lite/",
     "issue": 158,
-    "reason": "2.x 遗留板级适配源码目录，按目录整体过渡登记",
+    "reason": "2.x 旧板级适配源码目录存量 CR-05（原厂 SDK/RTOS 头文件或旧板级实现），按目录按规则过渡登记",
     "remove_when": "完成 #158 迁入声明式 board.json 并删除该目录旧板级适配源码"
+  },
+  {
+    "rule": "CR-01",
+    "path": "boards/lckfb/bk7258/",
+    "issue": 162,
+    "reason": "2.x 旧板级适配源码目录存量 CR-01（跨层与 2.x 目录依赖），按目录按规则过渡登记",
+    "remove_when": "完成 #162 迁入声明式 board.json 并删除该目录旧板级适配源码"
   },
   {
     "rule": "CR-05",
     "path": "boards/lckfb/bk7258/",
     "issue": 162,
-    "reason": "2.x 遗留板级适配源码目录，按目录整体过渡登记",
+    "reason": "2.x 旧板级适配源码目录存量 CR-05（原厂 SDK/RTOS 头文件或旧板级实现），按目录按规则过渡登记",
     "remove_when": "完成 #162 迁入声明式 board.json 并删除该目录旧板级适配源码"
+  },
+  {
+    "rule": "CR-01",
+    "path": "boards/mgkfb/bk7258/",
+    "issue": 163,
+    "reason": "2.x 旧板级适配源码目录存量 CR-01（跨层与 2.x 目录依赖），按目录按规则过渡登记",
+    "remove_when": "完成 #163 迁入声明式 board.json 并删除该目录旧板级适配源码"
   },
   {
     "rule": "CR-05",
     "path": "boards/mgkfb/bk7258/",
     "issue": 163,
-    "reason": "2.x 遗留板级适配源码目录，按目录整体过渡登记",
+    "reason": "2.x 旧板级适配源码目录存量 CR-05（原厂 SDK/RTOS 头文件或旧板级实现），按目录按规则过渡登记",
     "remove_when": "完成 #163 迁入声明式 board.json 并删除该目录旧板级适配源码"
   },
   {
@@ -95,81 +81,81 @@
     "path": "app/desk_console/src/desk_console.c",
     "target": "xiaotai/ai_chat.h",
     "count": 1,
-    "issue": "待建",
-    "reason": "界面契约（app/contract/）尚未落地，① 过渡期直接引用 ② 业务头",
-    "remove_when": "落地界面契约公开头并改为只消费界面契约后删除"
+    "issue": 178,
+    "reason": "界面契约（app/contract/）尚未落地，① 过渡期直接引用 ② 业务头，见 #178",
+    "remove_when": "完成 #178 落地界面契约公开头并改为只消费界面契约后删除"
   },
   {
     "rule": "CR-01",
     "path": "app/desk_console/src/desk_console.c",
     "target": "xiaotai/bridge.h",
     "count": 1,
-    "issue": "待建",
-    "reason": "界面契约（app/contract/）尚未落地，① 过渡期直接引用 ② 业务头",
-    "remove_when": "落地界面契约公开头并改为只消费界面契约后删除"
+    "issue": 178,
+    "reason": "界面契约（app/contract/）尚未落地，① 过渡期直接引用 ② 业务头，见 #178",
+    "remove_when": "完成 #178 落地界面契约公开头并改为只消费界面契约后删除"
   },
   {
     "rule": "CR-01",
     "path": "app/desk_console/src/desk_console.c",
     "target": "xiaotai/call.h",
     "count": 1,
-    "issue": "待建",
-    "reason": "界面契约（app/contract/）尚未落地，① 过渡期直接引用 ② 业务头",
-    "remove_when": "落地界面契约公开头并改为只消费界面契约后删除"
+    "issue": 178,
+    "reason": "界面契约（app/contract/）尚未落地，① 过渡期直接引用 ② 业务头，见 #178",
+    "remove_when": "完成 #178 落地界面契约公开头并改为只消费界面契约后删除"
   },
   {
     "rule": "CR-01",
     "path": "app/desk_console/src/desk_console.c",
     "target": "xiaotai/cloud.h",
     "count": 1,
-    "issue": "待建",
-    "reason": "界面契约（app/contract/）尚未落地，① 过渡期直接引用 ② 业务头",
-    "remove_when": "落地界面契约公开头并改为只消费界面契约后删除"
+    "issue": 178,
+    "reason": "界面契约（app/contract/）尚未落地，① 过渡期直接引用 ② 业务头，见 #178",
+    "remove_when": "完成 #178 落地界面契约公开头并改为只消费界面契约后删除"
   },
   {
     "rule": "CR-01",
     "path": "app/desk_console/src/desk_console.c",
     "target": "xiaotai/contacts.h",
     "count": 1,
-    "issue": "待建",
-    "reason": "界面契约（app/contract/）尚未落地，① 过渡期直接引用 ② 业务头",
-    "remove_when": "落地界面契约公开头并改为只消费界面契约后删除"
+    "issue": 178,
+    "reason": "界面契约（app/contract/）尚未落地，① 过渡期直接引用 ② 业务头，见 #178",
+    "remove_when": "完成 #178 落地界面契约公开头并改为只消费界面契约后删除"
   },
   {
     "rule": "CR-01",
     "path": "app/desk_console/src/desk_console.c",
     "target": "xiaotai/desk.h",
     "count": 1,
-    "issue": "待建",
-    "reason": "界面契约（app/contract/）尚未落地，① 过渡期直接引用 ② 业务头",
-    "remove_when": "落地界面契约公开头并改为只消费界面契约后删除"
+    "issue": 178,
+    "reason": "界面契约（app/contract/）尚未落地，① 过渡期直接引用 ② 业务头，见 #178",
+    "remove_when": "完成 #178 落地界面契约公开头并改为只消费界面契约后删除"
   },
   {
     "rule": "CR-01",
     "path": "app/desk_console/src/desk_console.c",
     "target": "xiaotai/desk_status.h",
     "count": 1,
-    "issue": "待建",
-    "reason": "界面契约（app/contract/）尚未落地，① 过渡期直接引用 ② 业务头",
-    "remove_when": "落地界面契约公开头并改为只消费界面契约后删除"
+    "issue": 178,
+    "reason": "界面契约（app/contract/）尚未落地，① 过渡期直接引用 ② 业务头，见 #178",
+    "remove_when": "完成 #178 落地界面契约公开头并改为只消费界面契约后删除"
   },
   {
     "rule": "CR-01",
     "path": "app/desk_console/src/desk_console.c",
     "target": "xiaotai/intercom.h",
     "count": 1,
-    "issue": "待建",
-    "reason": "界面契约（app/contract/）尚未落地，① 过渡期直接引用 ② 业务头",
-    "remove_when": "落地界面契约公开头并改为只消费界面契约后删除"
+    "issue": 178,
+    "reason": "界面契约（app/contract/）尚未落地，① 过渡期直接引用 ② 业务头，见 #178",
+    "remove_when": "完成 #178 落地界面契约公开头并改为只消费界面契约后删除"
   },
   {
     "rule": "CR-01",
     "path": "app/status_panel/include/xiaotai/status_panel.h",
     "target": "xiaotai/desk_status.h",
     "count": 1,
-    "issue": "待建",
-    "reason": "界面契约（app/contract/）尚未落地，① 过渡期直接引用 ② 业务头",
-    "remove_when": "落地界面契约公开头并改为只消费界面契约后删除"
+    "issue": 178,
+    "reason": "界面契约（app/contract/）尚未落地，① 过渡期直接引用 ② 业务头，见 #178",
+    "remove_when": "完成 #178 落地界面契约公开头并改为只消费界面契约后删除"
   },
   {
     "rule": "CR-01",
@@ -185,18 +171,18 @@
     "path": "core/call/include/xiaotai/call.h",
     "target": "xiaotai/rtc_backend.h",
     "count": 1,
-    "issue": "待建",
-    "reason": "② 业务层在过渡期直接引用 ④a 底层 RTC 传输头",
-    "remove_when": "收口传输与媒体管线控制口并移除 ② 对 net/rtc/ 头的直接引用后删除"
+    "issue": 179,
+    "reason": "② 业务层在过渡期直接引用 ④a 底层 RTC 传输头，见 #179",
+    "remove_when": "完成 #179 收口传输与媒体管线控制口并移除 ② 对 net/rtc/ 头的直接引用后删除"
   },
   {
     "rule": "CR-01",
     "path": "core/call/src/call.c",
     "target": "xiaotai/rtc_session.h",
     "count": 1,
-    "issue": "待建",
-    "reason": "② 业务层在过渡期直接引用 ④a 底层 RTC 传输头",
-    "remove_when": "收口传输与媒体管线控制口并移除 ② 对 net/rtc/ 头的直接引用后删除"
+    "issue": 179,
+    "reason": "② 业务层在过渡期直接引用 ④a 底层 RTC 传输头，见 #179",
+    "remove_when": "完成 #179 收口传输与媒体管线控制口并移除 ② 对 net/rtc/ 头的直接引用后删除"
   },
   {
     "rule": "CR-01",
@@ -212,27 +198,27 @@
     "path": "core/desk/src/desk.c",
     "target": "xiaotai/rtc_loopback.h",
     "count": 1,
-    "issue": "待建",
-    "reason": "② 业务层在过渡期直接引用 ④a 底层 RTC 传输头",
-    "remove_when": "收口传输与媒体管线控制口并移除 ② 对 net/rtc/ 头的直接引用后删除"
+    "issue": 179,
+    "reason": "② 业务层在过渡期直接引用 ④a 底层 RTC 传输头，见 #179",
+    "remove_when": "完成 #179 收口传输与媒体管线控制口并移除 ② 对 net/rtc/ 头的直接引用后删除"
   },
   {
     "rule": "CR-01",
     "path": "core/intercom/include/xiaotai/intercom.h",
     "target": "xiaotai/rtc_backend.h",
     "count": 1,
-    "issue": "待建",
-    "reason": "② 业务层在过渡期直接引用 ④a 底层 RTC 传输头",
-    "remove_when": "收口传输与媒体管线控制口并移除 ② 对 net/rtc/ 头的直接引用后删除"
+    "issue": 179,
+    "reason": "② 业务层在过渡期直接引用 ④a 底层 RTC 传输头，见 #179",
+    "remove_when": "完成 #179 收口传输与媒体管线控制口并移除 ② 对 net/rtc/ 头的直接引用后删除"
   },
   {
     "rule": "CR-01",
     "path": "core/intercom/src/intercom.c",
     "target": "xiaotai/rtc_session.h",
     "count": 1,
-    "issue": "待建",
-    "reason": "② 业务层在过渡期直接引用 ④a 底层 RTC 传输头",
-    "remove_when": "收口传输与媒体管线控制口并移除 ② 对 net/rtc/ 头的直接引用后删除"
+    "issue": 179,
+    "reason": "② 业务层在过渡期直接引用 ④a 底层 RTC 传输头，见 #179",
+    "remove_when": "完成 #179 收口传输与媒体管线控制口并移除 ② 对 net/rtc/ 头的直接引用后删除"
   },
   {
     "rule": "CR-01",
@@ -959,144 +945,144 @@
     "path": "firmware/linux/xiaotai-linux-sample/phone_desk.c",
     "target": "xiaotai/ai_chat.h",
     "count": 1,
-    "issue": "待建",
-    "reason": "桌面仿真样例（FR-CHIP-07）目前位于 firmware/，归属待裁定",
-    "remove_when": "桌面仿真样例归属裁定并迁出或单列许可后删除"
+    "issue": 180,
+    "reason": "去向待负责人裁定，见 #180",
+    "remove_when": "完成 #180 桌面仿真样例归属裁定并迁出或单列许可后删除"
   },
   {
     "rule": "CR-01",
     "path": "firmware/linux/xiaotai-linux-sample/phone_desk.c",
     "target": "xiaotai/bridge.h",
     "count": 1,
-    "issue": "待建",
-    "reason": "桌面仿真样例（FR-CHIP-07）目前位于 firmware/，归属待裁定",
-    "remove_when": "桌面仿真样例归属裁定并迁出或单列许可后删除"
+    "issue": 180,
+    "reason": "去向待负责人裁定，见 #180",
+    "remove_when": "完成 #180 桌面仿真样例归属裁定并迁出或单列许可后删除"
   },
   {
     "rule": "CR-01",
     "path": "firmware/linux/xiaotai-linux-sample/phone_desk.c",
     "target": "xiaotai/call.h",
     "count": 1,
-    "issue": "待建",
-    "reason": "桌面仿真样例（FR-CHIP-07）目前位于 firmware/，归属待裁定",
-    "remove_when": "桌面仿真样例归属裁定并迁出或单列许可后删除"
+    "issue": 180,
+    "reason": "去向待负责人裁定，见 #180",
+    "remove_when": "完成 #180 桌面仿真样例归属裁定并迁出或单列许可后删除"
   },
   {
     "rule": "CR-01",
     "path": "firmware/linux/xiaotai-linux-sample/phone_desk.c",
     "target": "xiaotai/desk.h",
     "count": 1,
-    "issue": "待建",
-    "reason": "桌面仿真样例（FR-CHIP-07）目前位于 firmware/，归属待裁定",
-    "remove_when": "桌面仿真样例归属裁定并迁出或单列许可后删除"
+    "issue": 180,
+    "reason": "去向待负责人裁定，见 #180",
+    "remove_when": "完成 #180 桌面仿真样例归属裁定并迁出或单列许可后删除"
   },
   {
     "rule": "CR-01",
     "path": "firmware/linux/xiaotai-linux-sample/phone_desk.c",
     "target": "xiaotai/desk_console.h",
     "count": 1,
-    "issue": "待建",
-    "reason": "桌面仿真样例（FR-CHIP-07）目前位于 firmware/，归属待裁定",
-    "remove_when": "桌面仿真样例归属裁定并迁出或单列许可后删除"
+    "issue": 180,
+    "reason": "去向待负责人裁定，见 #180",
+    "remove_when": "完成 #180 桌面仿真样例归属裁定并迁出或单列许可后删除"
   },
   {
     "rule": "CR-01",
     "path": "firmware/linux/xiaotai-linux-sample/phone_desk.c",
     "target": "xiaotai/desk_status.h",
     "count": 1,
-    "issue": "待建",
-    "reason": "桌面仿真样例（FR-CHIP-07）目前位于 firmware/，归属待裁定",
-    "remove_when": "桌面仿真样例归属裁定并迁出或单列许可后删除"
+    "issue": 180,
+    "reason": "去向待负责人裁定，见 #180",
+    "remove_when": "完成 #180 桌面仿真样例归属裁定并迁出或单列许可后删除"
   },
   {
     "rule": "CR-01",
     "path": "firmware/linux/xiaotai-linux-sample/phone_desk.c",
     "target": "xiaotai/framework.h",
     "count": 1,
-    "issue": "待建",
-    "reason": "桌面仿真样例（FR-CHIP-07）目前位于 firmware/，归属待裁定",
-    "remove_when": "桌面仿真样例归属裁定并迁出或单列许可后删除"
+    "issue": 180,
+    "reason": "去向待负责人裁定，见 #180",
+    "remove_when": "完成 #180 桌面仿真样例归属裁定并迁出或单列许可后删除"
   },
   {
     "rule": "CR-01",
     "path": "firmware/linux/xiaotai-linux-sample/phone_desk.c",
     "target": "xiaotai/intercom.h",
     "count": 1,
-    "issue": "待建",
-    "reason": "桌面仿真样例（FR-CHIP-07）目前位于 firmware/，归属待裁定",
-    "remove_when": "桌面仿真样例归属裁定并迁出或单列许可后删除"
+    "issue": 180,
+    "reason": "去向待负责人裁定，见 #180",
+    "remove_when": "完成 #180 桌面仿真样例归属裁定并迁出或单列许可后删除"
   },
   {
     "rule": "CR-01",
     "path": "firmware/win32/xiaotai-win32-sample/phone_desk.c",
     "target": "xiaotai/ai_chat.h",
     "count": 1,
-    "issue": "待建",
-    "reason": "桌面仿真样例（FR-CHIP-07）目前位于 firmware/，归属待裁定",
-    "remove_when": "桌面仿真样例归属裁定并迁出或单列许可后删除"
+    "issue": 180,
+    "reason": "去向待负责人裁定，见 #180",
+    "remove_when": "完成 #180 桌面仿真样例归属裁定并迁出或单列许可后删除"
   },
   {
     "rule": "CR-01",
     "path": "firmware/win32/xiaotai-win32-sample/phone_desk.c",
     "target": "xiaotai/bridge.h",
     "count": 1,
-    "issue": "待建",
-    "reason": "桌面仿真样例（FR-CHIP-07）目前位于 firmware/，归属待裁定",
-    "remove_when": "桌面仿真样例归属裁定并迁出或单列许可后删除"
+    "issue": 180,
+    "reason": "去向待负责人裁定，见 #180",
+    "remove_when": "完成 #180 桌面仿真样例归属裁定并迁出或单列许可后删除"
   },
   {
     "rule": "CR-01",
     "path": "firmware/win32/xiaotai-win32-sample/phone_desk.c",
     "target": "xiaotai/call.h",
     "count": 1,
-    "issue": "待建",
-    "reason": "桌面仿真样例（FR-CHIP-07）目前位于 firmware/，归属待裁定",
-    "remove_when": "桌面仿真样例归属裁定并迁出或单列许可后删除"
+    "issue": 180,
+    "reason": "去向待负责人裁定，见 #180",
+    "remove_when": "完成 #180 桌面仿真样例归属裁定并迁出或单列许可后删除"
   },
   {
     "rule": "CR-01",
     "path": "firmware/win32/xiaotai-win32-sample/phone_desk.c",
     "target": "xiaotai/desk.h",
     "count": 1,
-    "issue": "待建",
-    "reason": "桌面仿真样例（FR-CHIP-07）目前位于 firmware/，归属待裁定",
-    "remove_when": "桌面仿真样例归属裁定并迁出或单列许可后删除"
+    "issue": 180,
+    "reason": "去向待负责人裁定，见 #180",
+    "remove_when": "完成 #180 桌面仿真样例归属裁定并迁出或单列许可后删除"
   },
   {
     "rule": "CR-01",
     "path": "firmware/win32/xiaotai-win32-sample/phone_desk.c",
     "target": "xiaotai/desk_console.h",
     "count": 1,
-    "issue": "待建",
-    "reason": "桌面仿真样例（FR-CHIP-07）目前位于 firmware/，归属待裁定",
-    "remove_when": "桌面仿真样例归属裁定并迁出或单列许可后删除"
+    "issue": 180,
+    "reason": "去向待负责人裁定，见 #180",
+    "remove_when": "完成 #180 桌面仿真样例归属裁定并迁出或单列许可后删除"
   },
   {
     "rule": "CR-01",
     "path": "firmware/win32/xiaotai-win32-sample/phone_desk.c",
     "target": "xiaotai/desk_status.h",
     "count": 1,
-    "issue": "待建",
-    "reason": "桌面仿真样例（FR-CHIP-07）目前位于 firmware/，归属待裁定",
-    "remove_when": "桌面仿真样例归属裁定并迁出或单列许可后删除"
+    "issue": 180,
+    "reason": "去向待负责人裁定，见 #180",
+    "remove_when": "完成 #180 桌面仿真样例归属裁定并迁出或单列许可后删除"
   },
   {
     "rule": "CR-01",
     "path": "firmware/win32/xiaotai-win32-sample/phone_desk.c",
     "target": "xiaotai/framework.h",
     "count": 1,
-    "issue": "待建",
-    "reason": "桌面仿真样例（FR-CHIP-07）目前位于 firmware/，归属待裁定",
-    "remove_when": "桌面仿真样例归属裁定并迁出或单列许可后删除"
+    "issue": 180,
+    "reason": "去向待负责人裁定，见 #180",
+    "remove_when": "完成 #180 桌面仿真样例归属裁定并迁出或单列许可后删除"
   },
   {
     "rule": "CR-01",
     "path": "firmware/win32/xiaotai-win32-sample/phone_desk.c",
     "target": "xiaotai/intercom.h",
     "count": 1,
-    "issue": "待建",
-    "reason": "桌面仿真样例（FR-CHIP-07）目前位于 firmware/，归属待裁定",
-    "remove_when": "桌面仿真样例归属裁定并迁出或单列许可后删除"
+    "issue": 180,
+    "reason": "去向待负责人裁定，见 #180",
+    "remove_when": "完成 #180 桌面仿真样例归属裁定并迁出或单列许可后删除"
   },
   {
     "rule": "CR-01",

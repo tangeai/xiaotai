@@ -23,7 +23,7 @@ description: 小钛 3.0 ② 业务检查。改动 core/ 业务代码，或 2.x �
 | 编号 | 检查什么 | 怎么查 | 不合格 |
 |---|---|---|---|
 | C1 | 只用原生 C | 有没有 C++ 源文件或头文件；`extern "C"` 保护不算 | 打回 |
-| C2 | 依赖矩阵 | 有没有引用 `app/`、`net/rtc/`、`xiaotai/api.h`、⑥、原厂头、TiRTC 头，或直接操作 ⑤–⑦ 硬件接口（`xiaotai/media.h` 允许 ② 使用） | 打回 |
+| C2 | 依赖矩阵 | 是否只引用 ④a 云服务公开头（`net/api/include/`，如 `cloud_service.h`）；有没有引用 `app/`、混合头 `xiaotai/api.h`、④a 底层头（`net.h`、`presence.h`、`discovery.h`、`net/rtc/`）、⑥、原厂头、TiRTC 头，或直接操作 ⑤–⑦ 硬件接口（`xiaotai/media.h` 允许 ② 使用） | 打回 |
 | C3 | 只调云服务接口 | 有没有直接用底层 HTTP/MQTT 客户端，或自行拼接 URL、请求体、Topic | 打回 |
 | C4 | 回调里改状态 | 被网络、硬件、定时器回调直接调用的代码里，有没有改业务状态、联网、写存储 | 打回，并调用 [guide-serial-scheduling](../guide-serial-scheduling/SKILL.md) |
 | C5 | 模块互调 | 通话、AI、房间等模块之间有没有直接调用对方内部函数 | 打回，改经事件与主任务 |

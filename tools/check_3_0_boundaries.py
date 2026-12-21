@@ -86,14 +86,16 @@ LEGACY_DIRS = ("product", "platforms")
 # R2：按 PRD §1.4 依赖矩阵做白名单判定（自身模块隐式允许；未列出即禁止）。
 # 说明：
 # - ④a(net/net_api/net_rtc/tirtc) -> ⑤(hal) 属待裁定已知缺口，暂保留在白名单中。
-# - ①② 使用 ⑦ 非网络基础头属待裁定已知缺口，port_public 的细粒度过滤另见 check_port_public_allowed。
-# - 混合头裁定：xiaotai/media.h（属 media/④b）允许 ②(core) 使用、禁止 ④a 使用；
-#   xiaotai/api.h（属 net_api/④a）禁止 ②(core) 使用。
+# - ①② 使用 ⑦ 非网络基础头属待裁定已知缺口，port_public 的细粒度过滤另见 check_include。
+# - ②(core) 仅允许使用 ④a 云服务接口（net/api/ 下公开头，如 cloud_service.h），
+#   禁止引用 ④a 底层头（net.h、presence.h、discovery.h、signal_scan.h、net/rtc/ 等）。
+# - 混合头按头按层裁定：xiaotai/media.h（属 ④b）允许 ② 使用、禁止 ④a 使用；
+#   xiaotai/api.h（属 net/api/）按头级裁定禁止 ② 使用。
 NET_MODULES = frozenset({"net", "net_api", "net_rtc", "tirtc"})
 ALLOWED_MODULE_DEPS: dict[str, set[str]] = {
     "contract": {"common", "port_public"},
     "app": {"contract", "common", "port_public"},
-    "core": {"media", "net", "common", "port_public"},  # 禁止 net_api(api.h)、net_rtc、tirtc、hal、drivers、app
+    "core": {"media", "net_api", "common", "port_public"},  # 仅允许 net/api/ 云服务接口（排除头级禁用的 xiaotai/api.h）
     "media": {"hal", "common", "port_public"},
     "net": {"net_api", "net_rtc", "tirtc", "hal", "common", "port_public"},
     "net_api": {"net", "net_rtc", "tirtc", "hal", "common", "port_public"},
@@ -106,6 +108,9 @@ ALLOWED_MODULE_DEPS: dict[str, set[str]] = {
     "common": {"port_public"},
     "boards": {"hal", "drivers", "port_public"},
     "firmware": {"port_public"},  # 启动装配按路径模式额外许可，不整体豁免
+}
+FORBIDDEN_CALLER_HEADERS: dict[str, frozenset[str]] = {
+    "core": frozenset({"xiaotai/api.h", "net/api/include/xiaotai/api.h"}),
 }
 
 PORT_NET_ONLY = frozenset({"xiaotai/port/http.h", "xiaotai/port/mqtt.h"})
@@ -128,7 +133,7 @@ EXCEPTION_LEDGER = "tools/3_0_boundary_exceptions.json"
 LEDGER_BASELINE_REF = "origin/3.0"
 # 首次引入台账 PR 的一次性受控基线指纹：仅当 origin/3.0 历史上从未存在过台账文件时，
 # 才允许与本指纹完全一致的初始台账建立基线；合入 3.0 后本指纹不再启用，即使未来台账退役删除也不可复用。
-BOOTSTRAP_LEDGER_SHA256 = "bf7f14b53320c6b964d85cf9954f7f9ebf7272ce0708762af3b3a1be1b027d5a"
+BOOTSTRAP_LEDGER_SHA256 = "12b878f278029d652b07ca08abbc7185b5e130e0e924d87747bb944516fea6ed"
 
 VALID_LEDGER_RULES = frozenset({"CR-01", "CR-02", "CR-03", "CR-04", "CR-05", "CR-06", "FR-HAL-03"})
 
@@ -358,10 +363,19 @@ def classify_repo_path(rel_path: str) -> str | None:
     return None
 
 
+MODULE_TEST_TOP_DIRS = frozenset({"app", "core", "net", "hal", "port", "common"})
+
+
 def is_module_test_file(rel_path: str) -> bool:
-    """模块 tests/ 目录下的主机替身与测试代码（扫描范围待裁定，暂不判）。"""
+    """仅跳过模块级测试目录（<顶层>/tests/ 或 <顶层>/<模块>/tests/），不适用于 firmware/、boards/ 及 src/tests/ 等子目录。"""
     parts = rel_path.replace("\\", "/").split("/")
-    return "tests" in parts
+    if not parts or parts[0] not in MODULE_TEST_TOP_DIRS:
+        return False
+    if len(parts) >= 3 and parts[1] == "tests":
+        return True
+    if len(parts) >= 4 and parts[2] == "tests" and parts[1] not in ("src", "include", "internal", "tests"):
+        return True
+    return False
 
 
 def source_files(root: Path, top: str):
@@ -586,6 +600,13 @@ def check_include(
         if header in DRIVER_FORBIDDEN_PORT_HEADERS or any(header.endswith("/" + h) for h in DRIVER_FORBIDDEN_PORT_HEADERS):
             return ("CR-01", f"⑥ 外设驱动不能引用 {header}：仅允许 ⑦ 总线、系统/延时契约与日志")
         return None
+
+    # 头级混合头禁用裁定（例如 ② 禁止 xiaotai/api.h，但放行 net/api/ 下其他云服务公开头）
+    forbidden_headers = FORBIDDEN_CALLER_HEADERS.get(caller_mod, frozenset())
+    if header in forbidden_headers or (owner is not None and owner.where in forbidden_headers):
+        caller_label = MODULE_LABELS.get(caller_mod, caller_mod)
+        where = f"（{owner.where}）" if owner else f"（{header}）"
+        return ("CR-01", f"{caller_label} 禁止引用混合头 {header}{where}：按头级裁定禁用")
 
     # R2 白名单依赖矩阵判定
     allowed = ALLOWED_MODULE_DEPS.get(caller_mod, set())
@@ -1066,7 +1087,13 @@ def _ledger_entry_key(entry: dict) -> tuple[str, ...]:
     return ("file", str(entry.get("rule", "")), str(path), str(entry.get("target", "")))
 
 
-def _validate_ledger_entry(root: Path, idx: int, entry: object) -> list[str]:
+def _validate_ledger_entry(
+    root: Path,
+    idx: int,
+    entry: object,
+    *,
+    allow_pending_issue: bool = False,
+) -> list[str]:
     errors: list[str] = []
     if not isinstance(entry, dict):
         return [f"第 {idx} 项必须是 JSON 对象"]
@@ -1096,8 +1123,11 @@ def _validate_ledger_entry(root: Path, idx: int, entry: object) -> list[str]:
     elif isinstance(issue, int):
         if issue <= 0 or issue == 169:
             errors.append(f"第 {idx} 项 issue 非法（{issue!r}），迁移 issue 不能为 0 或 169")
-    elif issue != "待建":
-        errors.append(f"第 {idx} 项 issue 必须是正整数迁移 issue（非 169）或“待建”，实际 {issue!r}")
+    elif issue == "待建":
+        if not allow_pending_issue:
+            errors.append(f"第 {idx} 项非引导台账禁止使用“待建”，请填写有效正整数迁移 issue（非 169）")
+    else:
+        errors.append(f"第 {idx} 项 issue 必须是正整数迁移 issue（非 169），实际 {issue!r}")
 
     if is_dir:
         if path not in LEGACY_DIR_ISSUES:
@@ -1146,33 +1176,37 @@ def _resolve_trusted_baseline_ref(root: Path, baseline_ref: str) -> str | None:
     return None
 
 
-def _load_trusted_baseline(root: Path, ledger_bytes: bytes, baseline_ref: str = LEDGER_BASELINE_REF) -> tuple[list[dict] | None, str | None]:
+def _load_trusted_baseline(
+    root: Path,
+    ledger_bytes: bytes,
+    baseline_ref: str = LEDGER_BASELINE_REF,
+) -> tuple[list[dict] | None, bool, str | None]:
     """读取目标分支（origin/3.0）上的受信台账基线。
 
-    返回 (baseline_entries, error_message)：
-    - 若目标分支已有台账，返回其解析结果；
-    - 若目标分支历史上曾有台账但已删除，视为退役（返回 []）；
+    返回 (baseline_entries, is_bootstrap, error_message)：
+    - 若目标分支已有台账，返回其解析结果（is_bootstrap=False）；
+    - 若目标分支历史上曾有台账但已删除，视为退役（返回 [], False, None）；
     - 若目标分支从未存在台账且当前台账 SHA-256 精确匹配受保护的 BOOTSTRAP_LEDGER_SHA256，
-      则允许首个引入 PR 建立初始基线；否则拒绝。
+      则允许首个引入 PR 建立初始基线（is_bootstrap=True）；否则拒绝。
     """
     ref = _resolve_trusted_baseline_ref(root, baseline_ref)
     if ref is None:
-        return None, f"无法解析受信基线 {baseline_ref}，拒绝信任工作区台账"
+        return None, False, f"无法解析受信基线 {baseline_ref}，拒绝信任工作区台账"
 
     shown = _git_run(root, "show", f"{ref}:{EXCEPTION_LEDGER}")
     if shown.returncode == 0:
         try:
             data = json.loads(shown.stdout)
         except ValueError as exc:
-            return None, f"受信基线 {ref}:{EXCEPTION_LEDGER} 不是合法 JSON：{exc}"
+            return None, False, f"受信基线 {ref}:{EXCEPTION_LEDGER} 不是合法 JSON：{exc}"
         if not isinstance(data, list):
-            return None, f"受信基线 {ref}:{EXCEPTION_LEDGER} 根节点必须是列表"
-        return data, None
+            return None, False, f"受信基线 {ref}:{EXCEPTION_LEDGER} 根节点必须是列表"
+        return data, False, None
 
     # 目标分支当前没有台账：核对历史上是否曾存在（防止全量退役删除后借首次引导漏洞重新引入）
     hist = _git_run(root, "log", "-n", "1", "--format=%H", ref, "--", EXCEPTION_LEDGER)
     if hist.returncode == 0 and hist.stdout.strip():
-        return [], None
+        return [], False, None
 
     # 目标分支从未存在台账：仅放行 SHA-256 与受保护代码常量精确一致的首个引导台账
     actual_sha = hashlib.sha256(ledger_bytes).hexdigest()
@@ -1180,12 +1214,12 @@ def _load_trusted_baseline(root: Path, ledger_bytes: bytes, baseline_ref: str = 
         try:
             data = json.loads(ledger_bytes.decode("utf-8"))
         except ValueError as exc:
-            return None, f"引导台账 JSON 非法：{exc}"
+            return None, False, f"引导台账 JSON 非法：{exc}"
         if not isinstance(data, list):
-            return None, "引导台账根节点必须是列表"
-        return data, None
+            return None, False, "引导台账根节点必须是列表"
+        return data, True, None
 
-    return None, (
+    return None, False, (
         f"受信基线 {baseline_ref} 上不存在 {EXCEPTION_LEDGER}，"
         "不允许私自新增例外台账（仅受保护的首个基线 PR 可建立初始台账）"
     )
@@ -1213,11 +1247,14 @@ def apply_exception_ledger(
         ledger_findings.append(Finding("LEDGER", "规则", EXCEPTION_LEDGER, 0, "台账根节点必须是 JSON 数组"))
         return ledger_findings + list(raw_findings)
 
-    # 1) 校验当前台账元数据与重复键
+    # 1) 读取并校验受信基线（origin/3.0）
+    baseline_entries, is_bootstrap, base_err = _load_trusted_baseline(root, ledger_bytes, baseline_ref=baseline_ref)
+
+    # 2) 校验当前台账元数据与重复键（非引导台账禁止“待建”）
     seen_keys: set[tuple[str, ...]] = set()
     valid_entries: list[dict] = []
     for idx, entry in enumerate(entries, 1):
-        errs = _validate_ledger_entry(root, idx, entry)
+        errs = _validate_ledger_entry(root, idx, entry, allow_pending_issue=is_bootstrap)
         if errs:
             for msg in errs:
                 ledger_findings.append(Finding("LEDGER", "规则", EXCEPTION_LEDGER, 0, msg))
@@ -1229,8 +1266,6 @@ def apply_exception_ledger(
         seen_keys.add(key)
         valid_entries.append(entry)
 
-    # 2) 读取并校验受信基线（origin/3.0）
-    baseline_entries, base_err = _load_trusted_baseline(root, ledger_bytes, baseline_ref=baseline_ref)
     if base_err is not None:
         ledger_findings.append(Finding("LEDGER", "规则", EXCEPTION_LEDGER, 0, base_err))
         return ledger_findings + list(raw_findings)
@@ -1240,7 +1275,7 @@ def apply_exception_ledger(
         if isinstance(item, dict):
             baseline_map[_ledger_entry_key(item)] = item
 
-    # 3) 只许删不许增，不许增长 count，不许等量替换，不许重引入已退役条目
+    # 3) 只许删不许增，不许增长 count，不许等量替换，不许重引入，不许篡改元信息（issue/reason/remove_when）
     approved_entries: list[dict] = []
     for entry in valid_entries:
         key = _ledger_entry_key(entry)
@@ -1250,6 +1285,16 @@ def apply_exception_ledger(
                 "LEDGER", "规则", EXCEPTION_LEDGER, 0,
                 f"禁止新增、替换或重新引入已退役的台账条目（基线 {baseline_ref} 无此项）：{key}",
             ))
+            continue
+        meta_mutated = False
+        for meta_field in ("issue", "reason", "remove_when"):
+            if entry.get(meta_field) != base_entry.get(meta_field):
+                ledger_findings.append(Finding(
+                    "LEDGER", "规则", EXCEPTION_LEDGER, 0,
+                    f"禁止修改基线台账条目的 {meta_field}（仅允许删除条目或下调 count）：{key}",
+                ))
+                meta_mutated = True
+        if meta_mutated:
             continue
         if not entry["path"].endswith("/"):
             base_count = base_entry.get("count")
@@ -1264,33 +1309,22 @@ def apply_exception_ledger(
     # 4) 匹配并过滤存量越界，同时检查存量清除/减少后是否同步更新台账
     suppressed_indices: set[int] = set()
 
-    # 4a) 目录条目（13 个 2.x 遗留目录）
+    # 4a) 目录条目：严格按登记的 rule 匹配，不做跨规则豁免；未匹配到任何同规则发现即判过期
     for entry in approved_entries:
         if not entry["path"].endswith("/"):
             continue
         dir_prefix = entry["path"]
-        dir_path = root / dir_prefix.rstrip("/")
+        dir_rule = entry["rule"]
         matched_any = False
         for i, f in enumerate(raw_findings):
-            if f.path.startswith(dir_prefix):
+            if f.rule == dir_rule and f.path.startswith(dir_prefix):
                 suppressed_indices.add(i)
                 matched_any = True
         if not matched_any:
-            if dir_prefix.startswith("boards/"):
-                has_legacy_src = dir_path.is_dir() and any(
-                    p.is_file() and p.suffix.lower() in SOURCE_SUFFIXES and p.name != "board_hooks.c"
-                    for p in dir_path.rglob("*")
-                )
-                if not has_legacy_src:
-                    ledger_findings.append(Finding(
-                        "LEDGER", "规则", EXCEPTION_LEDGER, 0,
-                        f"旧板适配目录 {dir_prefix} 已无存量源码，请同步删除台账条目",
-                    ))
-            elif not dir_path.is_dir():
-                ledger_findings.append(Finding(
-                    "LEDGER", "规则", EXCEPTION_LEDGER, 0,
-                    f"旧工程目录 {dir_prefix} 已删除，请同步删除台账条目",
-                ))
+            ledger_findings.append(Finding(
+                "LEDGER", "规则", EXCEPTION_LEDGER, 0,
+                f"目录条目 {dir_rule} {dir_prefix} 未匹配到任何同规则存量越界，视为过期，请同步删除",
+            ))
 
     # 4b) 文件条目（rule + path + target + count）
     by_key: dict[tuple[str, str, str], list[int]] = defaultdict(list)

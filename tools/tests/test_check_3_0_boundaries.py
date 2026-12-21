@@ -93,7 +93,8 @@ def make_tree(root: Path) -> None:
     write(root, boundaries.HEADER_TABLE, json.dumps({"headers": HEADER_TABLE}))
     write(root, "products/doorbell/product.json", json.dumps(PRODUCT))
     write(root, "app/contract/include/xiaotai/ui_contract.h", "#pragma once\n")
-    write(root, "core/call.c", '#include "net/include/xt_net.h"\n#include "core/media/include/xt_media.h"\n#include <string.h>\n')
+    write(root, "net/api/include/xiaotai/cloud_service.h", "#pragma once\n")
+    write(root, "core/call.c", '#include "xiaotai/cloud_service.h"\n#include "core/media/include/xt_media.h"\n#include <string.h>\n')
     write(root, "core/media/pipe.c", '#include "hal/include/xt_audio.h"\n')
     write(root, "app/view.c", '#include "app/contract/include/xiaotai/ui_contract.h"\n#include "lvgl.h"\n')
     write(root, "port/esp-idf/task.c", '#include "freertos/FreeRTOS.h"\n')
@@ -118,20 +119,6 @@ class RepositoryTest(unittest.TestCase):
         self.assertIn("2.x 存量迁移待办", out)
         self.assertIn("board.json 里待迁到 product.json", out)
 
-    def test_without_exceptions_reports_known_baseline_violations(self):
-        code, out = run(REPO, "--no-exceptions")
-        self.assertEqual(code, 1, out)
-        for expected in (
-            "firmware/esp-idf/common/xiaotai_esp_app/src/status_screen.c",
-            "firmware/esp-idf/common/xiaotai_esp_app/src/live_ai.c",
-            "firmware/esp-idf/common/xiaotai_esp_app/src/live_check.c",
-            "hal/drivers/esp-idf/audio_es8311.c",
-            "boards/lckfb/szpi-esp32s3-v3/board.c",
-            "boards/espressif/esp-mosaico-v3/board.c",
-            "core/cloud/include/xiaotai/cloud.h",
-        ):
-            self.assertIn(expected, out)
-
     def test_exception_ledger_is_protected_and_registered(self):
         import github_guardrails as gates
 
@@ -141,6 +128,61 @@ class RepositoryTest(unittest.TestCase):
         check_sh = (REPO / "tools" / "check.sh").read_text(encoding="utf-8")
         self.assertIn("tools/check_3_0_boundaries.py", check_sh)
         self.assertIn("tools/tests/test_p0_boundary_matrix.py", check_sh)
+
+
+class FixedViolationAndCleanupTest(unittest.TestCase):
+    """固定违规夹具按（规则、源文件、行号）精确匹配，并验证清除后通过，不绑定实仓存量。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        make_tree(self.root)
+        write(self.root, "net/api/include/xiaotai/api.h", "#pragma once\n")
+        write(self.root, "core/cloud/include/xiaotai/cloud.h", "#pragma once\n")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_exact_rule_file_line_and_cleanup_passes(self):
+        cloud_h = write(self.root, "core/cloud/include/xiaotai/cloud.h", '#pragma once\n#include "xiaotai/api.h"\n')
+        desk_c = write(self.root, "app/desk_console/src/desk_console.c", '#include "xiaotai/cloud.h"\n')
+        live_c = write(
+            self.root,
+            "firmware/esp-idf/common/xiaotai_esp_app/src/live_ai.c",
+            'const char *u = "/v1/call/request";\nvoid f(void) { xiaotai_api_session(0); }\n',
+        )
+        screen_c = write(
+            self.root,
+            "firmware/esp-idf/common/xiaotai_esp_app/src/status_screen.c",
+            "void r(void) { xiaotai_hal_display(0); }\n",
+        )
+        drv_c = write(self.root, "hal/drivers/esp-idf/audio_es8311.c", '#include "esp_codec_dev.h"\n')
+        board_c = write(self.root, "boards/demo/board/board.c", "void board_init(void) {}\n")
+
+        raw = boundaries.run_checks(self.root, use_exceptions=False)
+        triples = {(f.rule, f.path, f.line) for f in raw}
+        expected = {
+            ("CR-01", "core/cloud/include/xiaotai/cloud.h", 2),
+            ("CR-01", "app/desk_console/src/desk_console.c", 1),
+            ("CR-03", "firmware/esp-idf/common/xiaotai_esp_app/src/live_ai.c", 1),
+            ("CR-03", "firmware/esp-idf/common/xiaotai_esp_app/src/live_ai.c", 2),
+            ("CR-06", "firmware/esp-idf/common/xiaotai_esp_app/src/status_screen.c", 1),
+            ("CR-05", "hal/drivers/esp-idf/audio_es8311.c", 1),
+            ("CR-05", "boards/demo/board/board.c", 0),
+        }
+        self.assertTrue(expected <= triples, triples)
+
+        # 只清除 cloud.h:2 后，cloud.h 不再报出，即使 desk_console.c 诊断说明里仍含 cloud.h 字样
+        cloud_h.write_text("#pragma once\n", encoding="utf-8")
+        after_cloud = {(f.rule, f.path, f.line) for f in boundaries.run_checks(self.root, use_exceptions=False)}
+        self.assertNotIn(("CR-01", "core/cloud/include/xiaotai/cloud.h", 2), after_cloud)
+        self.assertIn(("CR-01", "app/desk_console/src/desk_console.c", 1), after_cloud)
+
+        # 全部清除后，检查器返回 0
+        for fpath in (desk_c, live_c, screen_c, drv_c, board_c):
+            fpath.unlink()
+        code, out = run(self.root)
+        self.assertEqual(code, 0, out)
 
 
 class ViolationTest(unittest.TestCase):
@@ -389,6 +431,48 @@ class ViolationTest(unittest.TestCase):
         code, out = run(self.root)
         self.assertEqual(code, 0, out)
 
+    def test_core_allows_net_api_cloud_service_but_rejects_api_h_and_low_level_net(self):
+        write(self.root, "net/api/include/xiaotai/cloud_service.h", "#pragma once\n")
+        write(self.root, "net/api/include/xiaotai/api.h", "#pragma once\n")
+        write(self.root, "net/include/xiaotai/net.h", "#pragma once\n")
+        write(self.root, "net/signaling/include/xiaotai/presence.h", "#pragma once\n")
+        write(self.root, "net/discovery/include/xiaotai/discovery.h", "#pragma once\n")
+
+        write(self.root, "core/cloud/src/ok.c", '#include "xiaotai/cloud_service.h"\n')
+        code, out = run(self.root)
+        self.assertEqual(code, 0, out)
+
+        for bad in ("xiaotai/api.h", "xiaotai/net.h", "xiaotai/presence.h", "xiaotai/discovery.h"):
+            with self.subTest(header=bad):
+                p = write(self.root, "core/cloud/src/bad.c", f'#include "{bad}"\n')
+                try:
+                    self.assertRejected("CR-01", "② 业务", "core/cloud/src/bad.c:1")
+                finally:
+                    p.unlink()
+
+    def test_tests_skip_scope_only_matches_module_level_tests(self):
+        write(self.root, "hal/include/xiaotai/hal.h", "#pragma once\n")
+        write(self.root, "core/call/include/xiaotai/call.h", "#pragma once\n")
+
+        # 模块级 tests/ 目录暂跳过（待裁定）
+        write(self.root, "core/call/tests/fake.c", '#include "xiaotai/hal.h"\n')
+        write(self.root, "net/tests/fake.c", '#include "xiaotai/call.h"\n')
+        code, out = run(self.root)
+        self.assertEqual(code, 0, out)
+
+        # src/tests/、firmware/**/tests/、boards/**/tests/ 绝不跳过
+        for bad_path, inc, layer in (
+            ("core/call/src/tests/evil.c", "xiaotai/hal.h", "② 业务"),
+            ("firmware/demo/tests/evil.c", "xiaotai/call.h", "⑦ 启动装配"),
+            ("boards/demo/tests/evil.c", "xiaotai/call.h", "⑤ 板级"),
+        ):
+            with self.subTest(path=bad_path):
+                p = write(self.root, bad_path, f'#include "{inc}"\n')
+                try:
+                    self.assertRejected("CR-01", layer, f"{bad_path}:1")
+                finally:
+                    p.unlink()
+
 
 class LedgerBootstrapGuardTest(unittest.TestCase):
     """首次引入台账的防漏洞护栏：未匹配受保护指纹不得私建台账，退役删除后不得重引入。"""
@@ -468,6 +552,92 @@ class LedgerBootstrapGuardTest(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("[LEDGER]", out)
         self.assertIn("禁止新增、替换或重新引入", out)
+
+    def test_directory_entry_matches_only_own_rule_and_rejects_dormant(self):
+        d = "firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/"
+        write(self.root, "core/call/include/xiaotai/call.h", "#pragma once\n")
+        write(self.root, d + "main/a.c", '#include "xiaotai/call.h"\nvoid f(void) { TiRtcUninit(); }\n')
+        cr01_only = [{
+            "rule": "CR-01",
+            "path": d,
+            "issue": 160,
+            "reason": "旧工程 CR-01",
+            "remove_when": "迁入共享工程",
+        }]
+        write(self.root, boundaries.EXCEPTION_LEDGER, json.dumps(cr01_only))
+        self.git("add", boundaries.EXCEPTION_LEDGER)
+        self.git("commit", "-q", "-m", "baseline dir cr01")
+        self.git("update-ref", "refs/remotes/origin/3.0", self.git("rev-parse", "HEAD"))
+
+        # CR-01 目录条目不得跨规则屏蔽 CR-04
+        code, out = run(self.root)
+        self.assertEqual(code, 1, out)
+        self.assertIn("[CR-04]", out)
+        self.assertNotIn("[CR-01]", out)
+
+        # 零发现的休眠目录条目必须判过期
+        dormant_dir = "firmware/esp-idf/esp32p4/waveshare-p4-xiaotai/"
+        write(self.root, dormant_dir + "main/main.c", '#include "sdkconfig.h"\n')
+        dormant = [{
+            "rule": "CR-01",
+            "path": dormant_dir,
+            "issue": 159,
+            "reason": "休眠条目",
+            "remove_when": "删除",
+        }]
+        write(self.root, boundaries.EXCEPTION_LEDGER, json.dumps(dormant))
+        self.git("add", boundaries.EXCEPTION_LEDGER)
+        self.git("commit", "-q", "-m", "baseline dormant")
+        self.git("update-ref", "refs/remotes/origin/3.0", self.git("rev-parse", "HEAD"))
+        code, out = run(self.root)
+        self.assertEqual(code, 1, out)
+        self.assertIn("未匹配到任何同规则存量越界，视为过期", out)
+
+    def test_non_bootstrap_rejects_pending_issue_and_metadata_mutation(self):
+        write(self.root, "net/api/include/xiaotai/api.h", "#pragma once\n")
+        write(self.root, "core/cloud/include/xiaotai/cloud.h", '#include "xiaotai/api.h"\n')
+        # 非引导台账出现“待建”必须判失败
+        pending = [{
+            "rule": "CR-01",
+            "path": "core/cloud/include/xiaotai/cloud.h",
+            "target": "xiaotai/api.h",
+            "count": 1,
+            "issue": "待建",
+            "reason": "旧引用",
+            "remove_when": "迁出",
+        }]
+        write(self.root, boundaries.EXCEPTION_LEDGER, json.dumps(pending))
+        self.git("add", boundaries.EXCEPTION_LEDGER)
+        self.git("commit", "-q", "-m", "pending baseline")
+        self.git("update-ref", "refs/remotes/origin/3.0", self.git("rev-parse", "HEAD"))
+        code, out = run(self.root)
+        self.assertEqual(code, 1, out)
+        self.assertIn("非引导台账禁止使用“待建”", out)
+
+        # 非删除类修改（篡改 issue / reason / remove_when）必须判失败
+        base_entry = [{
+            "rule": "CR-01",
+            "path": "core/cloud/include/xiaotai/cloud.h",
+            "target": "xiaotai/api.h",
+            "count": 1,
+            "issue": 170,
+            "reason": "原理由",
+            "remove_when": "原删除条件",
+        }]
+        write(self.root, boundaries.EXCEPTION_LEDGER, json.dumps(base_entry))
+        self.git("add", boundaries.EXCEPTION_LEDGER)
+        self.git("commit", "-q", "-m", "valid baseline")
+        self.git("update-ref", "refs/remotes/origin/3.0", self.git("rev-parse", "HEAD"))
+        code, out = run(self.root)
+        self.assertEqual(code, 0, out)
+
+        for field, value in (("issue", 171), ("reason", "改理由"), ("remove_when", "改条件")):
+            with self.subTest(mutated=field):
+                mutated = [dict(base_entry[0], **{field: value})]
+                write(self.root, boundaries.EXCEPTION_LEDGER, json.dumps(mutated))
+                code, out = run(self.root)
+                self.assertEqual(code, 1, out)
+                self.assertIn(f"禁止修改基线台账条目的 {field}", out)
 
 
 if __name__ == "__main__":
