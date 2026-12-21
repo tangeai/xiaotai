@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://xiaotai.chat/schemas/devices.schema.json",
+  "title": "Wiring driver catalog",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "devices"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "devices": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {"pattern": "^[a-z][a-z0-9_]*$"},
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "role",
+          "models",
+          "buses",
+          "required_pins",
+          "required_parameters",
+          "optional_parameters",
+          "capabilities",
+          "sdk_components",
+          "targets"
+        ],
+        "properties": {
+          "role": {"enum": ["display", "audio", "buttons", "network", "camera"]},
+          "models": {"type": "array", "uniqueItems": true, "minItems": 1, "items": {"type": "string", "pattern": "\\S"}},
+          "buses": {"type": "array", "uniqueItems": true, "items": {"enum": ["i2c", "i2s", "spi", "qspi", "sdio"]}},
+          "required_pins": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "\\S"}},
+          "required_parameters": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "\\S"}},
+          "optional_parameters": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "\\S"}},
+          "capabilities": {
+            "type": "array",
+            "uniqueItems": true,
+            "minItems": 1,
+            "items": {
+              "enum": [
+                "aec",
+                "audio",
+                "buttons",
+                "camera-h264",
+                "camera-mjpeg",
+                "display",
+                "ethernet",
+                "touch",
+                "usb-cdc",
+                "wifi",
+                "wifi-hosted"
+              ]
+            }
+          },
+          "sdk_components": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "\\S"}},
+          "targets": {
+            "type": "array",
+            "uniqueItems": true,
+            "minItems": 1,
+            "items": {"enum": ["esp32c3", "esp32s3", "esp32s31", "esp32p4"]}
+          }
+        }
+      }
+    }
+  }
+}

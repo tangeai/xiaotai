@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://xiaotai.chat/schemas/errors.schema.json",
+  "title": "Board contract diagnostics (RFC 6901 pointers relative to each manifest)",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["file", "code", "path", "message", "hint"],
+    "properties": {
+      "file": {"type": "string", "pattern": "\\S"},
+      "code": {"type": "string", "pattern": "^[A-Z][A-Z_]*$"},
+      "path": {"type": "string", "pattern": "^(?:/(?:[^~/]|~[01])*)*$"},
+      "message": {"type": "string", "pattern": "\\S"},
+      "hint": {"type": "string", "pattern": "\\S"}
+    }
+  }
+}

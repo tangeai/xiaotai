@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import argparse
 from contextlib import nullcontext
+import json
 import os
 from pathlib import Path
 import shlex
 import subprocess
 import sys
 
+from firmware import board_registry, board_wiring
 from firmware.board_registry import ManifestError, build_command, find_board, load_boards
 from firmware.firmware_version import read_board_version, reserve_esp_build
 
@@ -82,7 +84,16 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="with --all, continue after a board build fails",
     )
-    return parser.parse_args()
+    action.add_argument("--validate-only", nargs="?", const=True, type=Path, metavar="MANIFEST",
+                        help="check board contracts without compiling (requires jsonschema)")
+    parser.add_argument("--json", action="store_true", help="return validation errors as JSON")
+    parser.add_argument("--format", choices=["json"], help="alias for --json")
+    args = parser.parse_args()
+    if (args.json or args.format) and not (args.validate or args.validate_only):
+        parser.error("JSON output requires --validate or --validate-only")
+    if args.validate and (args.json or args.format):
+        args.validate_only = True
+    return args
 
 
 def print_build(root: Path, board, variant: str) -> tuple[list[str], Path]:
@@ -98,9 +109,142 @@ def print_build(root: Path, board, variant: str) -> tuple[list[str], Path]:
     return command, cwd
 
 
+def reject_number(value):
+    raise ValueError(f"Expected integer JSON numbers, got {value}")
+
+
+def pointer_token(key) -> str:
+    return str(key).replace("~", "~0").replace("/", "~1")
+
+
+def contract_errors(root: Path, manifest: Path | None) -> list[dict[str, str]]:
+    """Return JSON Pointer diagnostics without requiring a build project for a draft."""
+    from jsonschema import Draft202012Validator
+
+    directory = root / "boards/schema"
+    validator = Draft202012Validator(json.loads((directory / "board.schema.json").read_text(encoding="utf-8")))
+    chips = json.loads((directory / "chips.json").read_text(encoding="utf-8"))["chips"]
+    devices = json.loads((directory / "devices.json").read_text(encoding="utf-8"))["devices"]
+    paths = [manifest] if manifest else sorted((root / "boards").glob("*/*/board.json"))
+    errors = []
+    for path in paths:
+        file = (path.name or "board.json") if manifest else path.relative_to(root).as_posix()
+        before = len(errors)
+
+        def report(code, pointer, message, hint):
+            errors.append(dict(file=file, code=code, path=pointer, message=message, hint=hint))
+
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"), parse_float=reject_number, parse_constant=reject_number)
+        except (OSError, ValueError) as exc:
+            report("INVALID_JSON", "", getattr(exc, "strerror", None) or str(exc), "Supply a readable UTF-8 JSON file.")
+            continue
+        for issue in validator.iter_errors(data):
+            pointer = "".join("/" + pointer_token(k) for k in issue.absolute_path)
+            if issue.validator == "required":
+                for key in issue.validator_value:
+                    if key not in issue.instance:
+                        report("REQUIRED", pointer + "/" + key, f"Missing {key}.", f"Add {key} to this object.")
+            elif issue.validator in ("additionalProperties", "unevaluatedProperties"):
+                known = set(issue.schema.get("properties", {}))
+                if issue.validator == "unevaluatedProperties":
+                    known.update(validator.schema["$defs"]["device"]["properties"])
+                for key in sorted(issue.instance.keys() - known):
+                    token = pointer_token(key)
+                    report("UNKNOWN_FIELD", pointer + "/" + token, f"Unknown field {key}.",
+                           "Remove it or use one of " + ", ".join(sorted(known)) + ".")
+            else:
+                report("SCHEMA", pointer, issue.message, f"Use {issue.validator} = {issue.validator_value}.")
+        if not isinstance(data, dict):
+            continue
+        resources = data.get("resources")
+        if isinstance(resources, dict) and isinstance(resources.get("reserved_bytes"), dict):
+            for key, used in resources["reserved_bytes"].items():
+                if key not in ("flash_bytes", "psram_bytes", "ram_bytes"):
+                    continue
+                capacity = resources.get(key)
+                if type(used) is int and used > 0 and (capacity is None or type(capacity) is int and used > capacity):
+                    report("OVER_BUDGET", "/resources/reserved_bytes/" + key,
+                           f"Reserved {used} bytes, capacity {capacity if capacity is not None else 'unknown'}.",
+                           f"Confirm resources/{key} and reduce reservations to fit.")
+        target = data.get("target")
+        if isinstance(target, str) and target in chips and isinstance(data.get("wiring"), dict):
+            check_wiring(data, chips[target], devices, report)
+        if data.get("schema_version") == 2 and len(errors) == before:
+            try:
+                board_registry._validate_schema2_hardware(data, set(data["capabilities"]))
+                if "wiring" in data and "display" in data["wiring"]["devices"]:
+                    board_wiring.validate(data)
+            except ValueError as exc:
+                report("HARDWARE", "/wiring" if str(exc).startswith("wiring:") else "/peripherals",
+                       str(exc), "Align capabilities, parts and buses with the selected drivers.")
+    if not manifest and not errors:
+        try:
+            load_boards(root)
+        except ManifestError as exc:
+            errors.append(dict(file="boards", code="REGISTRY", path="", message=str(exc),
+                               hint="Check project paths, board IDs and adjacent files."))
+    return list({(e["file"], e["code"], e["path"], e["message"]): e for e in errors}.values())
+
+
+def check_wiring(data, chip, devices, report):
+    allowed = chip.get("documented_straps", {}).get(str(data.get("id")), {})
+    owners = {}
+    reserved = chip["flash"] + chip["psram"]
+    resources = data.get("resources")
+    if not isinstance(resources, dict) or resources.get("octal_memory") is not False:
+        reserved += chip["octal_memory"]
+
+    def claim(pin, path):
+        if type(pin) is not int or pin == -1:
+            return
+        hint = "Choose an unused non-strapping GPIO outside the memory bus in chips.json."
+        if pin not in chip["gpio"]:
+            report("INVALID_PIN", path, f"GPIO {pin} does not exist on this target.", hint)
+        elif pin in reserved:
+            report("RESERVED_PIN", path, f"GPIO {pin} is reserved for flash or PSRAM.", hint)
+        elif pin in chip["strapping"] and allowed.get(path) != pin:
+            report("STRAPPING_PIN", path, f"GPIO {pin} controls boot configuration.", hint)
+        if pin in owners:
+            report("PIN_CONFLICT", path, f"GPIO {pin} is also used by {owners[pin]}.", hint)
+        else:
+            owners[pin] = path
+
+    for group in ("buses", "devices"):
+        entries = data["wiring"].get(group)
+        if not isinstance(entries, dict):
+            continue
+        for name, spec in entries.items():
+            if not isinstance(spec, dict):
+                continue
+            prefix = f"/wiring/{group}/{pointer_token(name)}"
+            driver = spec.get("driver")
+            if group == "devices" and isinstance(driver, str) and driver in devices:
+                targets = devices[driver]["targets"]
+                if data["target"] not in targets:
+                    report("DRIVER_TARGET", prefix + "/driver", f"{driver} requires one of {targets}.",
+                           "Select a driver supporting this target in devices.json.")
+            for field, value in spec.items():
+                path = prefix + "/" + pointer_token(field)
+                if field == "pin" or field.endswith("_pin"):
+                    claim(value, path)
+                elif field == "data_pins" and isinstance(value, list):
+                    for index, pin in enumerate(value):
+                        claim(pin, f"{path}/{index}")
+
+
 def main() -> int:
     args = parse_args()
     root = Path(__file__).resolve().parents[1]
+    if getattr(args, "validate_only", False):
+        try:
+            errors = contract_errors(root, args.validate_only if isinstance(args.validate_only, Path) else None)
+        except ImportError:
+            errors = [dict(file="board.schema.json", path="", code="DEPENDENCY",
+                           message="Draft 2020-12 validator unavailable.",
+                           hint="Install with python3 -m pip install 'jsonschema>=4.10,<5'.")]
+        print(json.dumps(errors))
+        return 2 if errors else 0
     try:
         boards = load_boards(root)
         if args.list_boards:
