@@ -1,0 +1,314 @@
+// SPDX-License-Identifier: MIT
+#include "cloud_internal.h"
+#include "xiaotai/port/clock.h"
+#include "xiaotai/port/sys.h"
+#include <stdio.h>
+#include <limits.h>
+
+static atomic_uint sequence;
+
+// Acquire a stable session snapshot. Only rejection and an ordinary request
+// may overlap. The drain bit survives release by either caller.
+xiaotai_err_t cloud_enter(Session *s, enum admission mode)
+{
+    if (!s)
+        return XIAOTAI_ERR_INVALID_ARG;
+    unsigned old = atomic_load(&s->gate);
+    for (;;) {
+        if (old & DRAINING)
+            return XIAOTAI_ERR_INVALID_STATE;
+        // A short timer inspection must never surface as a spurious BUSY.
+        if (old == TICK && mode != TICK) {
+            xiaotai_delay_ms(1);
+            old = atomic_load(&s->gate);
+            continue;
+        }
+        if (old && (mode == TICK || mode == EXCLUSIVE || old & (EXCLUSIVE | mode)))
+            return XIAOTAI_ERR_BUSY;
+        if (atomic_compare_exchange_weak(&s->gate, &old, old | mode))
+            break;
+    }
+    if (mode != EXCLUSIVE && !s->token[0])
+        return cloud_leave(s, mode, XIAOTAI_ERR_INVALID_STATE);
+    return XIAOTAI_OK;
+}
+xiaotai_err_t cloud_leave(Session *s, enum admission mode, xiaotai_err_t result)
+{
+    atomic_fetch_and(&s->gate, ~(unsigned)mode);
+    return result;
+}
+
+void xiaotai_cloud_service_identity_clear(Identity *id)
+{
+    if (id)
+        erase(id, sizeof *id);
+}
+
+static xiaotai_err_t discover(Session *s, char *body, uint32_t ms)
+{
+    if (s->discovered)
+        return XIAOTAI_OK;
+    const char *required[] = {"device"};
+    xiaotai_discovery_result_t r;
+    xiaotai_err_t err =
+        xiaotai_discovery_fetch(s->url, ms, required, 1, body, XIAOTAI_DISCOVERY_DOCUMENT_MAX, &s->services, &r);
+    s->discovered = !err;
+    return err;
+}
+
+xiaotai_err_t cloud_auth(Session *s, const Identity *id, const char *fingerprint, uint32_t ms,
+                         xiaotai_api_binding_t *report)
+{
+    int64_t end = after_ms(ms);
+    if (!ms)
+        return XIAOTAI_ERR_INVALID_ARG;
+    xiaotai_err_t err = field(fingerprint, 18, true);
+    if (!err && id)
+        err = field(id->device_id, sizeof id->device_id, true);
+    if (!err && id)
+        err = field(id->device_key, sizeof id->device_key, true);
+    if (err)
+        return err;
+    if (id && !xiaotai_clock_synced())
+        return XIAOTAI_ERR_INVALID_STATE;
+    char *body = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, XIAOTAI_DISCOVERY_DOCUMENT_MAX);
+    if (!body)
+        return XIAOTAI_ERR_NO_MEM;
+    err = discover(s, body, ms);
+    xiaotai_api_auth_t auth = {.fingerprint = fingerprint};
+    if (!err && id) {
+        if (!xiaotai_clock_synced())
+            err = XIAOTAI_ERR_INVALID_STATE;
+        else {
+            auth.device_id = id->device_id;
+            auth.device_key = id->device_key;
+            auth.unix_s = (uint64_t)(xiaotai_clock_unix_ms() / 1000);
+            auth.nonce_high = xiaotai_random();
+            auth.nonce_low = xiaotai_random();
+        }
+    }
+    xiaotai_api_t api = {.transport = xiaotai_api_http_transport,
+                         .body = body,
+                         .capacity = XIAOTAI_DISCOVERY_DOCUMENT_MAX,
+                         .timeout_ms = left_ms(end)};
+    if (!err && !api.timeout_ms)
+        err = XIAOTAI_ERR_TIMEOUT;
+    if (!err) {
+        if (report)
+            err = xiaotai_api_report(&api, service(s, "device"), &auth, report, NULL);
+        else {
+            char token[1024] = {0};
+            err = xiaotai_api_login(&api, service(s, "device"), &auth, token, sizeof token, NULL);
+            if (!err) {
+                memcpy(s->token, token, sizeof token);
+                strcpy(s->device, id->device_id);
+                invalidate_access(s);
+                ++s->login_generation;
+                s->heartbeat_s = 0;
+                s->next_room = 0;
+            }
+            erase(token, sizeof token);
+        }
+    }
+    erase(body, XIAOTAI_DISCOVERY_DOCUMENT_MAX);
+    xiaotai_mem_free(body);
+    return err;
+}
+
+xiaotai_err_t xiaotai_cloud_service_session_login(Session *s, const xiaotai_cloud_service_login_fields *in,
+                                                  uint32_t timeout_ms)
+{
+    if (!in)
+        return XIAOTAI_ERR_INVALID_ARG;
+    xiaotai_err_t e = cloud_enter(s, EXCLUSIVE);
+    if (e)
+        return e;
+    if (s->online || s->binding)
+        e = XIAOTAI_ERR_BUSY;
+    else
+        e = cloud_auth(s, &in->identity, in->fingerprint, timeout_ms, NULL);
+    return cloud_leave(s, EXCLUSIVE, e);
+}
+
+// One scheduler for online and room renewals. Never borrow the caller's stack.
+static void scheduler(void *ctx)
+{
+    Session *s = ctx;
+    xiaotai_signal_take(&s->tick, XIAOTAI_WAIT_FOREVER);
+    while (!atomic_load(&s->quit)) {
+        uint32_t delay = 100;
+        if (!cloud_enter(s, TICK)) {
+            if (s->online) {
+                xiaotai_presence_stats_t st;
+                xiaotai_presence_stats(s->online, &st);
+                if (!st.connected)
+                    s->next_online = 0;
+                else if (!s->next_online || s->online_count != st.online) {
+                    s->online_count = st.online;
+                    s->next_online = after_ms(30000);
+                } else if (!left_ms(s->next_online)) {
+                    xiaotai_presence_heartbeat(s->online);
+                    s->next_online = after_ms(30000);
+                }
+            }
+            if (cloud_collect_room(s) && s->next_room && !left_ms(s->next_room))
+                cloud_repeat_room(s);
+            if (!s->online && !s->next_room && !s->renewal)
+                delay = XIAOTAI_WAIT_FOREVER;
+            cloud_leave(s, TICK, 0);
+        }
+        xiaotai_signal_take(&s->tick, delay);
+    }
+    atomic_store(&s->finished, true);
+    xiaotai_task_exit();
+}
+
+xiaotai_err_t xiaotai_cloud_service_session_create(const xiaotai_cloud_service_session_options *opts,
+                                                   Session **out)
+{
+    if (!out)
+        return XIAOTAI_ERR_INVALID_ARG;
+    *out = NULL;
+    if (!opts || !opts->bind_budget_ms || !opts->cleanup_margin_ms)
+        return XIAOTAI_ERR_INVALID_ARG;
+    xiaotai_err_t e = field(opts->override_base, sizeof opts->override_base, false);
+    if (!e)
+        e = field(opts->builtin_url, sizeof opts->builtin_url, false);
+    if (e)
+        return e;
+    Session *s = xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1, sizeof *s);
+    if (!s)
+        return XIAOTAI_ERR_NO_MEM;
+    s->opts = *opts;
+    unsigned serial = atomic_load(&sequence);
+    do {
+        if (serial == UINT_MAX) {
+            xiaotai_mem_free(s);
+            return XIAOTAI_ERR_NO_MEM;
+        }
+    } while (!atomic_compare_exchange_weak(&sequence, &serial, serial + 1));
+    s->serial = serial + 1;
+    e = xiaotai_discovery_url(opts->override_base, opts->builtin_url, s->url, sizeof s->url, NULL);
+    if (!e)
+        e = xiaotai_signal_init(&s->tick);
+    if (!e) {
+        xiaotai_task_config_t cfg = {.name = "cloud_renew",
+                                     .entry = scheduler,
+                                     .arg = s,
+                                     .stack_bytes = 12288,
+                                     .priority = 4,
+                                     .core = XIAOTAI_CORE_ANY};
+        e = xiaotai_task_create(&cfg, &s->timer);
+        if (e)
+            xiaotai_signal_deinit(&s->tick);
+    }
+    if (e)
+        xiaotai_mem_free(s);
+    else
+        *out = s;
+    return e;
+}
+static xiaotai_err_t stop_online(Session *s)
+{
+    if (!s->online)
+        return XIAOTAI_OK;
+    xiaotai_err_t e = xiaotai_presence_stop(s->online);
+    if (!e)
+        e = xiaotai_presence_destroy(s->online);
+    if (!e) {
+        s->online = NULL;
+        s->next_online = 0;
+    }
+    return e;
+}
+xiaotai_err_t xiaotai_cloud_service_online_stop(Session *s)
+{
+    xiaotai_err_t e = cloud_enter(s, EXCLUSIVE);
+    if (e)
+        return e;
+    return cloud_leave(s, EXCLUSIVE, stop_online(s));
+}
+xiaotai_err_t xiaotai_cloud_service_online_start(Session *s, uint32_t timeout_ms)
+{
+    if (!timeout_ms)
+        return XIAOTAI_ERR_INVALID_ARG;
+    xiaotai_err_t e = cloud_enter(s, EXCLUSIVE);
+    if (e)
+        return e;
+    if (!s->token[0] || s->online)
+        return cloud_leave(s, EXCLUSIVE, XIAOTAI_ERR_INVALID_STATE);
+    if (!service(s, "mqtt"))
+        return cloud_leave(s, EXCLUSIVE, XIAOTAI_ERR_NOT_FOUND);
+    if (strpbrk(s->device, "/+#"))
+        return cloud_leave(s, EXCLUSIVE, XIAOTAI_ERR_INVALID_ARG);
+    int64_t end = after_ms(timeout_ms);
+    char id[68], up[96], cmd[96], notify[96], ack[96];
+    snprintf(id, sizeof id, "sn_%s", s->device);
+    snprintf(up, sizeof up, "device/%s/up", id);
+    snprintf(cmd, sizeof cmd, "device/%s/cmd", id);
+    snprintf(notify, sizeof notify, "device/%s/notify", id);
+    snprintf(ack, sizeof ack, "device/%s/ack", id);
+    xiaotai_presence_config_t c = {.uri = service(s, "mqtt"),
+                                   .client_id = id,
+                                   .username = s->device,
+                                   .password = s->token,
+                                   .status_topic = up,
+                                   .frame_topic = cmd,
+                                   .signal_topic = notify,
+                                   .reply_topic = ack};
+    e = xiaotai_presence_create(&c, &s->online);
+    if (!e)
+        e = xiaotai_presence_start(s->online);
+    while (!e) {
+        xiaotai_presence_stats_t st;
+        xiaotai_presence_stats(s->online, &st);
+        if (!left_ms(end)) {
+            e = XIAOTAI_ERR_TIMEOUT;
+            break;
+        }
+        if (st.connected) {
+            s->next_online = after_ms(30000);
+            s->online_count = st.online;
+            break;
+        }
+        xiaotai_delay_ms(1);
+    }
+    if (e)
+        stop_online(s);
+    else
+        xiaotai_signal_give(&s->tick);
+    return cloud_leave(s, EXCLUSIVE, e);
+}
+xiaotai_err_t xiaotai_cloud_service_session_destroy(Session **ptr)
+{
+    if (!ptr)
+        return XIAOTAI_ERR_INVALID_ARG;
+    Session *s = *ptr;
+    if (!s)
+        return XIAOTAI_OK;
+    unsigned g = atomic_fetch_or(&s->gate, DRAINING);
+    if (g & TICK) {
+        while (atomic_load(&s->gate) & TICK)
+            xiaotai_delay_ms(1);
+    } else if (g & ~DRAINING)
+        return XIAOTAI_ERR_BUSY;
+    if (atomic_fetch_or(&s->gate, EXCLUSIVE) & EXCLUSIVE)
+        return XIAOTAI_ERR_BUSY;
+    if (!cloud_collect_room(s))
+        return cloud_leave(s, EXCLUSIVE, XIAOTAI_ERR_BUSY);
+    atomic_store(&s->quit, true);
+    xiaotai_signal_give(&s->tick);
+    xiaotai_err_t e = cloud_release_binding(s);
+    if (!e)
+        e = stop_online(s);
+    if (e)
+        return cloud_leave(s, EXCLUSIVE, e);
+    while (!atomic_load(&s->finished))
+        xiaotai_delay_ms(1);
+    xiaotai_signal_deinit(&s->tick);
+    invalidate_access(s);
+    erase(s, sizeof *s);
+    xiaotai_mem_free(s);
+    *ptr = NULL;
+    return XIAOTAI_OK;
+}

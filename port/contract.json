@@ -76,6 +76,8 @@
       "xiaotai_log_system_level_max"
     ],
     "Time": [
+      "xiaotai_clock_synced",
+      "xiaotai_clock_unix_ms",
       "xiaotai_firmware",
       "xiaotai_hmac_sha256",
       "xiaotai_port_probe",
@@ -104,11 +106,14 @@
       "xiaotai_http_destroy",
       "xiaotai_http_perform",
       "xiaotai_mqtt_create",
+      "xiaotai_mqtt_create_with_options",
       "xiaotai_mqtt_destroy",
       "xiaotai_mqtt_publish",
+      "xiaotai_mqtt_request_stop",
       "xiaotai_mqtt_start",
       "xiaotai_mqtt_stop",
       "xiaotai_mqtt_subscribe",
+      "xiaotai_mqtt_wait_stopped",
       "xiaotai_mqtt_wake"
     ],
     "Board": [
