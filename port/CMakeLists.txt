@@ -14,7 +14,8 @@ if(ESP_PLATFORM)
     if(NOT CMAKE_BUILD_EARLY_EXPANSION)
         idf_build_get_property(build_components BUILD_COMPONENTS)
         if("espressif__mqtt" IN_LIST build_components)
-            set(native_mqtt "${dir}/esp-idf/mqtt.c" "${dir}/common/mqtt_config.c")
+            set(native_mqtt "${dir}/esp-idf/mqtt.c" "${dir}/common/mqtt_config.c"
+                            "${dir}/common/mqtt_stop.c")
         endif()
     endif()
     idf_component_register(
@@ -29,9 +30,14 @@ if(ESP_PLATFORM)
         PRIV_INCLUDE_DIRS "${dir}/common"
         REQUIRES freertos heap log
         PRIV_REQUIRES esp_timer esp_hw_support esp_system esp_app_format nvs_flash mbedtls lwip spi_flash
-                      esp_partition esp_driver_uart esp_driver_usb_serial_jtag esp_http_client)
+                      http_parser esp_partition esp_driver_uart esp_driver_usb_serial_jtag esp_http_client)
     if(native_mqtt)
         idf_component_optional_requires(PRIVATE espressif__mqtt)
+        idf_component_get_property(mqtt_dir espressif__mqtt COMPONENT_DIR)
+        include("${dir}/esp-idf/mqtt_gate.cmake")
+        mqtt_verify("${mqtt_dir}")
+        target_include_directories(${COMPONENT_LIB} PRIVATE "${mqtt_dir}/lib/include")
+        target_link_options(${COMPONENT_LIB} INTERFACE "LINKER:--wrap=outbox_delete_expired")
     endif()
     # Nothing calls into esp-idf/cache_arbiter.c; keep its start-up constructor.
     target_link_options(${COMPONENT_LIB} INTERFACE "LINKER:-u,xiaotai_port_cache_arbiter_link")
