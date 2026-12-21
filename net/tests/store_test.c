@@ -95,10 +95,24 @@ static xiaotai_net_credentials_t fixture(char letter, size_t password_size)
     return c;
 }
 
+static xiaotai_signal_t owner_sync_signal;
+
+static void give_owner_sync(void *ctx) { xiaotai_signal_give(ctx); }
+
+static void owner_sync(void)
+{
+    assert(xiaotai_run(give_owner_sync, &owner_sync_signal) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&owner_sync_signal, WAIT));
+}
+
 static void settle(void)
 {
+    /* Drain the framework owner first so XIAOTAI_EVENT_STARTED (and any other
+     * owner-dispatched work) reaches the net worker before syncing it. */
+    owner_sync();
     assert(xiaotai_net_host_sync(WAIT) == XIAOTAI_OK);
     assert(xiaotai_net_host_sync(WAIT) == XIAOTAI_OK);
+    owner_sync();
     assert(xiaotai_kv_flush(WAIT) == XIAOTAI_OK);
 }
 
@@ -586,10 +600,85 @@ static void launcher_unused(void)
     stop();
 }
 
+static struct {
+    xiaotai_signal_t started_entered;
+    xiaotai_signal_t started_release;
+    xiaotai_signal_t settle_entered;
+    xiaotai_signal_t settle_done;
+    unsigned observed_calls;
+    bool observed_saved;
+} started_gate;
+
+static void on_started_gate(const xiaotai_event_t *event, void *ctx)
+{
+    (void)event;
+    (void)ctx;
+    xiaotai_signal_give(&started_gate.started_entered);
+    assert(xiaotai_signal_take(&started_gate.started_release, WAIT));
+}
+
+static xiaotai_err_t started_gate_init(void)
+{
+    return XIAOTAI_EVENT_SUBSCRIBE_CONST(XIAOTAI_EVENT_STARTED, on_started_gate, NULL);
+}
+
+static void *settle_for_started_gate(void *unused)
+{
+    (void)unused;
+    xiaotai_signal_give(&started_gate.settle_entered);
+    settle();
+    started_gate.observed_calls = atomic_load(&launcher.calls);
+    started_gate.observed_saved = xiaotai_net_has_saved_credentials();
+    xiaotai_signal_give(&started_gate.settle_done);
+    return NULL;
+}
+
+/* Regression: settle() must wait for the framework owner to dispatch
+ * XIAOTAI_EVENT_STARTED to net before syncing the net worker. */
+static void launcher_waits_for_started_event(const xiaotai_net_credentials_t *vibe)
+{
+    static const xiaotai_module_t gate_module = {.name = "started_gate", .init = started_gate_init};
+    static const xiaotai_module_t *const gated_modules[] = {&gate_module, &engine};
+    static const xiaotai_framework_config_t gated_framework = {.modules = gated_modules, .module_count = 2};
+
+    assert(xiaotai_signal_init(&started_gate.started_entered) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&started_gate.started_release) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&started_gate.settle_entered) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&started_gate.settle_done) == XIAOTAI_OK);
+    started_gate.observed_calls = 0;
+    started_gate.observed_saved = false;
+
+    launcher_as(vibe->ssid, vibe->password, XIAOTAI_OK);
+    const xiaotai_net_config_t cfg = {.space = SPACE, .layout = XIAOTAI_NET_STORE_RECORD, .history_capacity = 4};
+    assert(xiaotai_net_configure(&cfg) == XIAOTAI_OK);
+    assert(xiaotai_framework_start(&gated_framework) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&started_gate.started_entered, WAIT));
+
+    pthread_t settler;
+    assert(!pthread_create(&settler, NULL, settle_for_started_gate, NULL));
+    assert(xiaotai_signal_take(&started_gate.settle_entered, WAIT));
+    /* The net worker is already idle, but XIAOTAI_EVENT_STARTED has not reached it yet. */
+    assert(xiaotai_net_host_sync(WAIT) == XIAOTAI_OK);
+    assert(!xiaotai_signal_take(&started_gate.settle_done, 20));
+
+    xiaotai_signal_give(&started_gate.started_release);
+    assert(xiaotai_signal_take(&started_gate.settle_done, WAIT));
+    assert(!pthread_join(settler, NULL));
+    assert(started_gate.observed_saved && started_gate.observed_calls == 1);
+    assert(token_for(vibe->ssid, 1));
+
+    stop();
+    xiaotai_signal_deinit(&started_gate.started_entered);
+    xiaotai_signal_deinit(&started_gate.started_release);
+    xiaotai_signal_deinit(&started_gate.settle_entered);
+    xiaotai_signal_deinit(&started_gate.settle_done);
+}
+
 static void launcher_fallback(void)
 {
     static const xiaotai_net_credentials_t vibe = {.ssid = "vibe-ap", .password = "vibe-password"};
     atomic_store(&external_ram, true);
+    launcher_waits_for_started_event(&vibe);
     /* Nothing stored: the launcher's network is joined, and never saved as ours. */
     launcher_as(vibe.ssid, vibe.password, XIAOTAI_OK);
     start(XIAOTAI_NET_STORE_RECORD, 4, false);
@@ -762,6 +851,7 @@ static void import_read_only(void)
 int main(int argc, char **argv)
 {
     assert(xiaotai_kv_init() == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&owner_sync_signal) == XIAOTAI_OK);
     if (argc == 1) {
         lengths();
         flags_and_record();
@@ -776,5 +866,6 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "legacy_history_failures")) history_write_failures();
     else if (argc == 3 && !strcmp(argv[1], "history_bad")) incompatible_history((unsigned)atoi(argv[2]));
     else assert(false);
+    xiaotai_signal_deinit(&owner_sync_signal);
     return 0;
 }
