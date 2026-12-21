@@ -319,7 +319,7 @@ class ExceptionPolicy(Fixture):
     cloud = dict(rule="CR-01", path="core/cloud/include/xiaotai/cloud.h", target="xiaotai/api.h",
                  count=1, issue=170, reason="云服务尚含透传口", remove_when="拆分云服务公开头")
     symbol = dict(rule="CR-03", path=GLUE + "live_ai.c", target="xiaotai_api_session",
-                  count=1, issue="待建", reason="旧会话仍使用透传", remove_when="改用云服务接口")
+                  count=1, issue=170, reason="旧会话仍使用透传", remove_when="改用云服务接口")
     include = '#include "xiaotai/api.h"\n'
 
     def git(self, *args):
@@ -404,7 +404,7 @@ class ExceptionPolicy(Fixture):
             self.assertEqual([], self.scan([self.cloud], path))
 
     def test_no_assembly_record(self):
-        entry = dict(self.cloud, path=BOOT, target="xiaotai/esp_app.h", issue="待建",
+        entry = dict(self.cloud, path=BOOT, target="xiaotai/esp_app.h", issue=172,
                      reason="过渡启动口", remove_when="拆分后删除")
         self.baseline([entry])
         write(self.root, BOOT, '#include "xiaotai/esp_app.h"\n')
@@ -454,8 +454,9 @@ class ExceptionPolicy(Fixture):
                    for i, path in directories]
         self.baseline(entries)
         for entry in entries:
+            sample = '#include "driver/gpio.h"\n' if entry["rule"] == "CR-05" else '#include "xiaotai/call.h"\n'
             for name in ("board_audio.c", "src/adapter.c"):
-                write(self.root, entry["path"] + name, '#include "xiaotai/call.h"\n')
+                write(self.root, entry["path"] + name, sample)
         for i, entry in enumerate(entries):
             path = entry["path"]
             files = [path + name for name in ("board_audio.c", "src/adapter.c")]
