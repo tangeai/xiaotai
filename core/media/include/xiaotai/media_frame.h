@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ④a <-> ④b. One complete encoded frame per call. */
+#define XIAOTAI_PCMA_RATE_HZ 8000U
+#define XIAOTAI_PCMA_UP_BYTES 160U /* 20 ms */
+#define XIAOTAI_PCMA_DOWN_MAX 320U /* 40 ms */
+
+typedef enum {
+    XIAOTAI_FRAME_AUDIO,
+    XIAOTAI_FRAME_VIDEO
+} xiaotai_frame_kind_t;
+
+typedef enum {
+    XIAOTAI_FRAME_PCMA,  /* mono G.711 A-law, one byte per sample */
+    XIAOTAI_FRAME_H264,  /* one Annex B access unit, key = IDR with SPS/PPS */
+    XIAOTAI_FRAME_MJPEG  /* one complete JPEG, always key */
+} xiaotai_frame_format_t;
+
+typedef struct {
+    xiaotai_frame_format_t format; /* PCMA implies audio, others video */
+    const uint8_t *data;           /* non-null, read only */
+    size_t size;                   /* bytes, positive; PCMA downlink 1..320 */
+    uint32_t timestamp_ms;         /* source monotonic milliseconds modulo 2^32 */
+    bool key;                      /* false for audio */
+} xiaotai_media_frame_t;
+
+typedef enum {
+    XIAOTAI_FRAME_OK = 0,    /* accepted in full */
+    XIAOTAI_FRAME_INVALID,   /* null, bad kind, format, metadata or size */
+    XIAOTAI_FRAME_INACTIVE,  /* stale generation, stopped, gated or disabled */
+    XIAOTAI_FRAME_AGAIN,     /* empty source, busy endpoint or full sink */
+    XIAOTAI_FRAME_FAILED     /* processing or delivery fault */
+} xiaotai_frame_result_t;
+
+/* Pass the nonzero generation bound at stream setup, never retag late work.
+ * Only running streams accept frames. One task per direction per kind,
+ * different lanes may overlap. No interrupts, blocking I/O or reentry from
+ * sinks. Calls never wait for capacity or data. Descriptors and bytes belong
+ * to the producer until return; consumers must copy before returning if
+ * retaining anything. No partial acceptance or implicit retry. */
+typedef xiaotai_frame_result_t (*xiaotai_frame_sink_t)(uint64_t generation,
+                                                        const xiaotai_media_frame_t *frame);
+
+/* Uplink: invoke sink synchronously on the polling task at most once for
+ * the next frame of kind. Return its result and retire that frame even on
+ * rejection. If no callback ran, nothing was consumed. After losing H.264
+ * output resume at a key frame. First H.264 output must also be key. */
+xiaotai_frame_result_t xiaotai_media_take(uint64_t generation, xiaotai_frame_kind_t kind,
+                                          xiaotai_frame_sink_t sink);
+
+/* Downlink: enqueue a copy for decoding (matching video for diagnostic
+ * validation only). On failure caller retains the whole frame and may
+ * retry AGAIN only while current, or drop it. */
+xiaotai_frame_result_t xiaotai_media_submit(uint64_t generation, const xiaotai_media_frame_t *frame);
+
+#ifdef __cplusplus
+}
+#endif
