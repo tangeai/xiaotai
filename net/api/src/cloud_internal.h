@@ -23,6 +23,8 @@ struct xiaotai_cloud_service_session {
     bool discovered;
     atomic_uint gate;
     uint32_t serial, access_generation, grant_generation;
+    uint64_t login_generation, room_generation;
+    struct Renewal *renewal;
     xiaotai_api_ai_t access;
     xiaotai_presence_t *online;
     int64_t next_online, next_room;
@@ -66,4 +68,10 @@ xiaotai_err_t cloud_auth(Session *s, const Identity *id, const char *fingerprint
                          xiaotai_api_binding_t *report);
 xiaotai_err_t cloud_release_binding(Session *s);
 
+static inline void invalidate_access(Session *s)
+{
+    erase(&s->access, sizeof s->access);
+    ++s->access_generation;
+}
+bool cloud_collect_room(Session *s);
 void cloud_repeat_room(Session *s);

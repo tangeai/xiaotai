@@ -207,18 +207,22 @@ static xiaotai_err_t payload(const Input *a, Request *r, size_t *len)
 static xiaotai_err_t read_text(Request *r, const char *path, char *out, size_t cap)
 {
     xiaotai_err_t e = xiaotai_json_string(&r->doc, xiaotai_json_find(&r->doc, 0, path), out, cap, NULL);
-    return e == XIAOTAI_ERR_INVALID_SIZE ? e : e || !*out ? XIAOTAI_ERR_INVALID_RESPONSE : 0;
+    return e || !*out ? XIAOTAI_ERR_INVALID_RESPONSE : 0;
 }
 static xiaotai_err_t decode(Session *s, const Input *a, Request *r)
 {
     xiaotai_err_t e;
     if (a->op == ASSIGN) {
         xiaotai_cloud_service_room room = {0};
+        int data = xiaotai_json_get(&r->doc, 0, "data");
+        if (data < 0 || (r->tokens[data].type != XIAOTAI_JSON_OBJECT && r->tokens[data].type != XIAOTAI_JSON_NULL))
+            return XIAOTAI_ERR_INVALID_RESPONSE;
         int i = xiaotai_json_find(&r->doc, 0, "data.room_id");
         if (i >= 0 && r->tokens[i].type != XIAOTAI_JSON_NULL) {
             if ((e = read_text(r, "data.room_id", room.id, sizeof room.id)))
                 return e;
-            if (xiaotai_json_find(&r->doc, 0, "data.room_code") >= 0 &&
+            int code = xiaotai_json_find(&r->doc, 0, "data.room_code");
+            if (code >= 0 && r->tokens[code].type != XIAOTAI_JSON_NULL &&
                 (e = read_text(r, "data.room_code", room.code, sizeof room.code)))
                 return e;
             if (xiaotai_json_int(&r->doc, xiaotai_json_find(&r->doc, 0, "data.assignment_version"), &room.version))
@@ -267,8 +271,10 @@ static xiaotai_err_t request(Session *s, const Input *a, Request *r)
     xiaotai_err_t e = payload(a, r, &len);
     if (e)
         return e;
-    if (a->op == LEAVE || (a->op == PRESENCE && a->state == XIAOTAI_CLOUD_SERVICE_LEFT))
+    if (a->op == LEAVE || (a->op == PRESENCE && a->state == XIAOTAI_CLOUD_SERVICE_LEFT)) {
+        ++s->room_generation;
         s->next_room = 0;
+    }
     xiaotai_api_t api = {.transport = xiaotai_api_http_transport,
                          .body = r->body,
                          .capacity = sizeof r->body,
@@ -276,6 +282,10 @@ static xiaotai_err_t request(Session *s, const Input *a, Request *r)
     bool get = a->op == ASSIGN;
     e = xiaotai_api_session(&api, service(s, "call"), paths[a->op], s->token, get ? NULL : r->json, get ? 0 : len,
                             &size, NULL);
+    // This transport buffer is internal. A remote body that cannot fit
+    // cannot be repaired by increasing a caller's output capacity.
+    if (e == XIAOTAI_ERR_INVALID_SIZE)
+        return XIAOTAI_ERR_INVALID_RESPONSE;
     if (e)
         return e;
     size_t count;
@@ -283,15 +293,14 @@ static xiaotai_err_t request(Session *s, const Input *a, Request *r)
         r->tokens[0].type != XIAOTAI_JSON_OBJECT)
         return XIAOTAI_ERR_INVALID_RESPONSE;
     if (a->op == PRESENCE && a->state == XIAOTAI_CLOUD_SERVICE_JOINED) {
-        if (a->link != &s->joined) {
-            s->joined = *a->link;
-            s->joined_interval_s = s->heartbeat_s ? s->heartbeat_s : 30;
-        }
+        ++s->room_generation;
+        s->joined = *a->link;
+        s->joined_interval_s = s->heartbeat_s ? s->heartbeat_s : 30;
         s->next_room = after_ms(s->joined_interval_s * 1000);
         xiaotai_signal_give(&s->tick);
     }
     if (a->op == LEAVE || a->op == HANGUP || a->op == CANCEL)
-        erase(&s->access, sizeof s->access);
+        invalidate_access(s);
     return decode(s, a, r);
 }
 
@@ -323,10 +332,82 @@ static xiaotai_err_t run(Session *s, Input a)
         e = invoke(s, a);
     return cloud_leave(s, admission, e);
 }
+// One in-flight renewal per session. The HTTP task owns every byte it
+// borrows, including the encoded link, and never dereferences the session.
+typedef struct Renewal {
+    Request request;
+    char base[XIAOTAI_ENDPOINT_URL_MAX], token[1024];
+    uint64_t login, room;
+    uint32_t timeout_ms;
+    size_t len;
+    xiaotai_task_t task;
+    atomic_bool done;
+    xiaotai_err_t result;
+} Renewal;
+
+static void renew(void *arg)
+{
+    Renewal *job = arg;
+    Request *r = &job->request;
+    xiaotai_api_t api = {.transport = xiaotai_api_http_transport,
+                         .body = r->body,
+                         .capacity = sizeof r->body,
+                         .timeout_ms = job->timeout_ms};
+    size_t size;
+    job->result =
+        xiaotai_api_session(&api, job->base, paths[PRESENCE], job->token, r->json, job->len, &size, NULL);
+    erase(job->token, sizeof job->token);
+    erase(r, sizeof *r);
+    atomic_store(&job->done, true);
+    xiaotai_task_exit();
+}
+
+// Called under TICK or exclusive destruction. Preserve the launch cadence
+// on success. Back off a failed, overdue request only for its original room.
+bool cloud_collect_room(Session *s)
+{
+    Renewal *job = s->renewal;
+    if (!job)
+        return true;
+    if (!atomic_load(&job->done))
+        return false;
+    if (job->result && s->next_room && job->login == s->login_generation && job->room == s->room_generation &&
+        !left_ms(s->next_room))
+        s->next_room = after_ms(s->joined_interval_s * 1000);
+    s->renewal = NULL;
+    xiaotai_mem_free(job);
+    return true;
+}
+
 void cloud_repeat_room(Session *s)
 {
     s->next_room = after_ms(s->joined_interval_s * 1000);
-    invoke(s, (Input){.op = PRESENCE, .link = &s->joined, .state = XIAOTAI_CLOUD_SERVICE_JOINED});
+    Renewal *job = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof *job);
+    if (!job)
+        return;
+    job->login = s->login_generation;
+    job->room = s->room_generation;
+    job->timeout_ms = s->opts.http_ms;
+    const char *base = service(s, "call");
+    if (field(base, sizeof job->base, true)) {
+        xiaotai_mem_free(job);
+        return;
+    }
+    strcpy(job->base, base);
+    strcpy(job->token, s->token);
+    Input input = {.op = PRESENCE, .link = &s->joined, .state = XIAOTAI_CLOUD_SERVICE_JOINED};
+    xiaotai_task_config_t cfg = {.name = "room_renew",
+                                 .entry = renew,
+                                 .arg = job,
+                                 .stack_bytes = 12288,
+                                 .priority = 4,
+                                 .core = XIAOTAI_CORE_ANY};
+    if (payload(&input, &job->request, &job->len) || xiaotai_task_create(&cfg, &job->task)) {
+        erase(job, sizeof *job);
+        xiaotai_mem_free(job);
+        return;
+    }
+    s->renewal = job;
 }
 xiaotai_err_t xiaotai_cloud_service_profile(Session *s, const xiaotai_cloud_service_profile_fields *f)
 {

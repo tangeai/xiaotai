@@ -58,7 +58,7 @@ struct Attempt {
     char message[FRAME];
     size_t used, total;
     int32_t sub_id, pub_id;
-    bool started, ready, received, requested, submitted, terminal;
+    bool started, ready, received, requested, submitted, accepted, terminal;
     int64_t deadline;
     xiaotai_err_t result;
     Delivery delivery;
@@ -325,6 +325,8 @@ static void publish(Attempt *a)
         finish(a, e == XIAOTAI_ERR_INVALID_STATE ? XIAOTAI_FAIL : e);
     } else if (e || a->pub_id <= 0)
         finish(a, XIAOTAI_FAIL);
+    else
+        a->accepted = true;
 }
 
 // The port executor owns a submitted stop until wait_stopped reports a
@@ -369,6 +371,35 @@ static void cleanup(Attempt *a)
     xiaotai_task_exit();
 }
 
+// The attempt lock transfers the single consumer role. Only the worker
+// handles DIAL (subscribe may temporarily release the lock). Once publish
+// returned with a valid ID, consumption never performs transport I/O.
+static void consume_next(Attempt *a, unsigned tail)
+{
+    Event *event = &a->ring[tail % DEPTH];
+    consume(a, event);
+    erase(event, sizeof *event);
+    atomic_store(&a->tail, tail + 1);
+}
+
+static void seal_deadline(Attempt *a)
+{
+    // Snapshot a finite prefix. Never wait for a stalled producer, or
+    // search past a disconnect/conflict for an otherwise matching ACK.
+    unsigned end = atomic_load(&a->head);
+    if (a->accepted || (a->ready && !a->submitted)) {
+        for (unsigned tail = atomic_load(&a->tail); tail != end && !a->terminal; ++tail) {
+            if (atomic_load(&a->lost)) {
+                finish(a, XIAOTAI_FAIL);
+                return;
+            }
+            consume_next(a, tail);
+        }
+    }
+    if (!a->terminal)
+        finish(a, XIAOTAI_ERR_TIMEOUT);
+}
+
 static void worker(void *ctx)
 {
     Attempt *a = ctx;
@@ -384,10 +415,7 @@ static void worker(void *ctx)
         }
         unsigned tail = atomic_load(&a->tail);
         if (tail != atomic_load(&a->head)) {
-            Event *event = &a->ring[tail % DEPTH];
-            consume(a, event);
-            erase(event, sizeof *event);
-            atomic_store(&a->tail, tail + 1);
+            consume_next(a, tail);
             continue;
         }
         uint32_t wait = left_ms(a->deadline);
@@ -413,6 +441,11 @@ static void worker(void *ctx)
             unsigned drained = tail * 2u;
             if (atomic_compare_exchange_strong(&a->ingress, &drained, drained | 1u)) {
                 publish(a);
+#ifdef CLOUD_INTERLEAVING_TEST
+                unlock(a);
+                PROBE("published");
+                lock(a);
+#endif
                 continue;
             }
             PROBE("deferred");
@@ -575,9 +608,8 @@ static xiaotai_err_t operate(Session *s, Action op, Grant ref, Grant *out, const
         }
         uint32_t wait = left_ms(end);
         if (!wait) {
-            finish(a, XIAOTAI_ERR_TIMEOUT);
-            xiaotai_signal_give(&a->work);
-            e = XIAOTAI_ERR_TIMEOUT;
+            seal_deadline(a);
+            e = a->result;
             break;
         }
         if (op == OPEN && a->ready)
@@ -596,7 +628,9 @@ static xiaotai_err_t operate(Session *s, Action op, Grant ref, Grant *out, const
             }
         }
         unlock(a);
-        xiaotai_signal_take(&a->changed, wait);
+        if (!xiaotai_signal_take(&a->changed, wait)) {
+            PROBE("elapsed");
+        }
         lock(a);
     }
     if (!a->terminal) {
@@ -647,8 +681,18 @@ xiaotai_err_t xiaotai_cloud_service_bind_report(Session *s, const xiaotai_cloud_
     if (e)
         return e;
     Binding *old = s->binding;
-    if (old && old->current)
+    // A retry can reap its old client and fail before launching a new one.
+    // Its delivered grant still belongs to the logical binding.
+    if (old && old->delivered)
         return cloud_leave(s, EXCLUSIVE, XIAOTAI_ERR_BUSY);
+    if (old && old->current) {
+        // finished publishes the final state after callback quiescence.
+        // EXCLUSIVE excludes any public borrower of this attempt.
+        Attempt *prior = old->current;
+        if (!atomic_load(&prior->finished) || !prior->result || prior->received ||
+            old->fault == XIAOTAI_CLOUD_SERVICE_BIND_IDENTITY_MISMATCH || !reap(old))
+            return cloud_leave(s, EXCLUSIVE, XIAOTAI_ERR_BUSY);
+    }
     Binding *b = xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1, sizeof *b);
     if (!b)
         return cloud_leave(s, EXCLUSIVE, XIAOTAI_ERR_NO_MEM);

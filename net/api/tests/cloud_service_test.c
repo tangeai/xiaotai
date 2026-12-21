@@ -4,12 +4,17 @@
 #include "xiaotai_mqtt_host.h"
 #include "xiaotai/port/os.h"
 #include <assert.h>
+#include <stdio.h>
+#include <stdatomic.h>
+static atomic_bool hold_worker, paused, elapsed, hold_http, stalled, returned;
+static const char *reply;
+static void await_flag(atomic_bool *flag);
 
 static void regression(const char *name);
 
 #include <pthread.h>
 #include "xiaotai_os_host.h"
-#include <stdatomic.h>
+
 #include <string.h>
 
 static pthread_mutex_t fixture = PTHREAD_MUTEX_INITIALIZER;
@@ -39,9 +44,14 @@ static void respond(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_htt
         memcpy(text, q->body, q->body_size);
         assert(strstr(text, "\"room_id\":\"abc\"") && strstr(text, "\"assignment_version\":1") &&
                strstr(text, "\"session_id\":\"0123456789abcdef0123456789abcdef\""));
-        if (strstr(text, "\"state\":\"joined\""))
+        if (strstr(text, "\"state\":\"joined\"")) {
             renewals++;
-        else
+            if (atomic_exchange(&hold_http, false)) {
+                stalled = true;
+                await_flag(&returned);
+                stalled = false;
+            }
+        } else
             assert(strstr(text, "\"state\":\"left\""));
     }
     if (strstr(q->url, "/assignment"))
@@ -73,6 +83,8 @@ static void respond(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_htt
         body = busy ? "{\"code\":40901}"
                     : "{\"code\":200,\"data\":{\"code\":\"123456\",\"temp_client_id\":\"guest\",\"temp_token\":"
                       "\"test\"}}";
+    if (reply)
+        body = reply;
     r->body = (const uint8_t *)body;
     r->body_size = strlen(body);
     r->status = 200;
@@ -114,7 +126,8 @@ int main(int argc, char **argv)
     assert(!xiaotai_cloud_service_session_destroy(&s));
     matrix();
     extra();
-    const char *cases[] = {"entry", "queued", "deadline", "marker", "protocol", "reference", "room"};
+    const char *cases[] = {"entry",  "queued", "deadline", "marker",    "cutoff", "report",
+                           "fields", "slow",   "protocol", "reference", "room"};
     for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++)
         regression(cases[i]);
     return 0;
@@ -597,6 +610,12 @@ static void timings(void)
 // Test binary only. Hold the real port owner after entry, before ring publication.
 void cloud_test_probe(const char *point)
 {
+    if (hold_worker && !strcmp(point, "published")) {
+        paused = true;
+        await_flag(&resume);
+    }
+    if (hold_worker && !strcmp(point, "elapsed"))
+        elapsed = true;
     if (!race)
         return;
     if (!strcmp(point, "entry") && atomic_exchange(&armed, false)) {
@@ -634,8 +653,13 @@ void cloud_test_probe(const char *point)
         assert(!result);                                                                                          \
     } while (0)
 
+static void review(const char *name);
 static void regression(const char *name)
 {
+    if (!strcmp(name, "cutoff") || !strcmp(name, "report") || !strcmp(name, "fields") || !strcmp(name, "slow")) {
+        review(name);
+        return;
+    }
     Reason why;
     Delivery out;
     Grant ref;
@@ -726,4 +750,134 @@ static void regression(const char *name)
     }
     release(&s);
     race = 0;
+}
+
+static void review(const char *name)
+{
+    Session *s;
+    Reason why;
+    Grant ref;
+    Delivery out;
+    if (!strcmp(name, "cutoff")) {
+        for (int i = 0; i < 4; i++) {
+            scenario = i == 1 ? WRONG_ID : i == 2 ? DISCONNECT_FIRST : i == 3 ? CONFIRM_FIRST : NORMAL;
+            s = receive(&ref);
+            paused = elapsed = resume = false;
+            hold_worker = true;
+            int64_t start = xiaotai_time_us();
+            xiaotai_err_t e = xiaotai_cloud_service_bind_confirm(s, ref, 80, &out, &why);
+            int64_t spent = xiaotai_time_us() - start;
+            resume = true;
+            hold_worker = false;
+            assert(paused && elapsed && spent >= 80000 && spent < 1000000);
+            if (i == 1 || i == 2)
+                assert(e == (i == 1 ? XIAOTAI_ERR_TIMEOUT : XIAOTAI_FAIL) && out == XIAOTAI_CLOUD_SERVICE_UNKNOWN);
+            else
+                assert(!e && out == XIAOTAI_CLOUD_SERVICE_BROKER_CONFIRMED);
+            release(&s);
+        }
+        scenario = NORMAL;
+        return;
+    }
+    if (!strcmp(name, "report")) {
+        s = new_session();
+        sub = 0;
+        assert(xiaotai_cloud_service_bind_open(s, 500, &why) == XIAOTAI_ERR_INVALID_RESPONSE);
+        sub = 1;
+        ADMIT(xiaotai_cloud_service_bind_report(s, &report, 500));
+        assert(!xiaotai_cloud_service_bind_open(s, 500, &why));
+        assert(xiaotai_cloud_service_bind_report(s, &report, 500) == XIAOTAI_ERR_BUSY);
+        failed_stop = false;
+        xiaotai_mqtt_host_fail_stop(guest, false);
+        assert(xiaotai_cloud_service_bind_receive(s, 40, &ref, &why) == XIAOTAI_ERR_TIMEOUT);
+        await_flag(&failed_stop);
+        assert(xiaotai_cloud_service_bind_report(s, &report, 500) == XIAOTAI_ERR_BUSY);
+        xiaotai_mqtt_host_allow_retry(guest);
+        ADMIT(xiaotai_cloud_service_bind_report(s, &report, 500));
+        assert(!xiaotai_cloud_service_bind_open(s, 500, &why));
+        feed(guest, frame);
+        assert(!xiaotai_cloud_service_bind_receive(s, 500, &ref, &why));
+        feed(guest, conflict);
+        assert(xiaotai_cloud_service_bind_confirm(s, ref, 500, &out, &why) == XIAOTAI_ERR_INVALID_RESPONSE);
+        assert(xiaotai_cloud_service_bind_report(s, &report, 500) == XIAOTAI_ERR_BUSY);
+        release(&s);
+        return;
+    }
+    xiaotai_cloud_service_login_fields login = {.identity = {"fixture", "test"}, .fingerprint = "fixture"};
+    assert(!xiaotai_cloud_service_session_create(&config, &s));
+    assert(!xiaotai_cloud_service_session_login(s, &login, 500));
+    xiaotai_cloud_service_link l = {.session_id = "0123456789abcdef0123456789abcdef"};
+    xiaotai_cloud_service_access access;
+    if (!strcmp(name, "fields")) {
+        const char *bad[] = {"{\"code\":200}", "{\"code\":200,\"data\":1}", "{\"code\":200,\"data\":[]}"};
+        for (unsigned i = 0; i < 3; i++) {
+            reply = bad[i];
+            assert(xiaotai_cloud_service_room_assignment(s, &l.room) == XIAOTAI_ERR_INVALID_RESPONSE &&
+                   !l.room.assigned);
+        }
+        reply = "{\"code\":200,\"data\":null}";
+        assert(!xiaotai_cloud_service_room_assignment(s, &l.room) && !l.room.assigned);
+        reply = "{\"code\":200,\"data\":{\"room_id\":\"abc\",\"room_code\":null,\"assignment_version\":1}}";
+        assert(!xiaotai_cloud_service_room_assignment(s, &l.room) && l.room.assigned && !l.room.code[0]);
+        char body[2400], room[64];
+        reply = body;
+        for (int n = 0; n <= 1; n++) {
+            snprintf(body, sizeof body, "{\"code\":200,\"data\":{\"room_id\":\"%0*d\",\"assignment_version\":1}}",
+                     63 + n, 1);
+            assert(xiaotai_cloud_service_room_assignment(s, &l.room) == (n ? XIAOTAI_ERR_INVALID_RESPONSE : 0));
+            assert(xiaotai_cloud_service_call_request(s, "peer", true, room, sizeof room) ==
+                   (n ? XIAOTAI_ERR_INVALID_RESPONSE : 0));
+            if (!n)
+                assert(xiaotai_cloud_service_call_request(s, "peer", true, room, 63) == XIAOTAI_ERR_INVALID_SIZE);
+            snprintf(
+                body, sizeof body,
+                "{\"code\":200,\"data\":{\"room_id\":\"abc\",\"room_code\":\"%0*d\",\"assignment_version\":1}}",
+                7 + n, 1);
+            assert(xiaotai_cloud_service_room_assignment(s, &l.room) == (n ? XIAOTAI_ERR_INVALID_RESPONSE : 0));
+        }
+        l.room = (xiaotai_cloud_service_room){.assigned = true, .id = "abc", .version = 1};
+        for (int i = 0; i < 3; i++) {
+            snprintf(body, sizeof body, "{\"code\":200,\"data\":{\"peer_id\":\"%0*d\",\"token\":\"%0*d\"}}",
+                     1023 + (i == 1), 1, 1023 + (i == 2), 1);
+            assert(xiaotai_cloud_service_room_connect(s, &l, &access) == (i ? XIAOTAI_ERR_INVALID_RESPONSE : 0));
+        }
+        reply = NULL;
+    } else {
+        assert(!xiaotai_cloud_service_online_start(s, 500));
+        assert(!xiaotai_cloud_service_room_assignment(s, &l.room));
+        assert(!xiaotai_cloud_service_room_connect(s, &l, &access));
+        renewals = 0;
+        assert(!xiaotai_cloud_service_room_presence(s, &l, XIAOTAI_CLOUD_SERVICE_JOINED));
+        returned = stalled = false;
+        hold_http = true;
+        xiaotai_os_host_advance_us(31000000);
+        await_flag(&stalled);
+        assert(!xiaotai_cloud_service_room_leave(s, &l.room) && stalled);
+        int target = heartbeat + 1;
+        xiaotai_os_host_advance_us(31000000);
+        for (int j = 0; j < 600 && heartbeat < target; j++)
+            xiaotai_delay_ms(1);
+        assert(heartbeat >= target && stalled);
+        returned = true;
+        for (int j = 0; j < 600 && stalled; j++)
+            xiaotai_delay_ms(1);
+        assert(!stalled);
+        for (int i = 0; i < 2; i++) {
+            target = heartbeat + 1;
+            xiaotai_os_host_advance_us(31000000);
+            for (int j = 0; j < 600 && heartbeat < target; j++)
+                xiaotai_delay_ms(1);
+            assert(heartbeat >= target && renewals == 2);
+        }
+        assert(!xiaotai_cloud_service_online_stop(s));
+        assert(!xiaotai_cloud_service_room_presence(s, &l, XIAOTAI_CLOUD_SERVICE_JOINED));
+        returned = false;
+        hold_http = true;
+        xiaotai_os_host_advance_us(31000000);
+        await_flag(&stalled);
+        assert(!xiaotai_cloud_service_session_login(s, &login, 500));
+        assert(xiaotai_cloud_service_session_destroy(&s) == XIAOTAI_ERR_BUSY && s);
+        returned = true;
+    }
+    release(&s);
 }

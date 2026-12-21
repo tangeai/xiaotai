@@ -102,7 +102,9 @@ xiaotai_err_t cloud_auth(Session *s, const Identity *id, const char *fingerprint
             if (!err) {
                 memcpy(s->token, token, sizeof token);
                 strcpy(s->device, id->device_id);
-                erase(&s->access, sizeof s->access);
+                invalidate_access(s);
+                ++s->login_generation;
+                s->heartbeat_s = 0;
                 s->next_room = 0;
             }
             erase(token, sizeof token);
@@ -149,16 +151,9 @@ static void scheduler(void *ctx)
                     s->next_online = after_ms(30000);
                 }
             }
-            if (s->next_room && !left_ms(s->next_room)) {
-                // Renewal performs blocking I/O. Keep the drain bit set if destruction began.
-                unsigned expected = TICK;
-                if (atomic_compare_exchange_strong(&s->gate, &expected, BUSINESS)) {
-                    cloud_repeat_room(s);
-                    cloud_leave(s, BUSINESS, 0);
-                    continue;
-                }
-            }
-            if (!s->online && !s->next_room)
+            if (cloud_collect_room(s) && s->next_room && !left_ms(s->next_room))
+                cloud_repeat_room(s);
+            if (!s->online && !s->next_room && !s->renewal)
                 delay = XIAOTAI_WAIT_FOREVER;
             cloud_leave(s, TICK, 0);
         }
@@ -299,6 +294,8 @@ xiaotai_err_t xiaotai_cloud_service_session_destroy(Session **ptr)
         return XIAOTAI_ERR_BUSY;
     if (atomic_fetch_or(&s->gate, EXCLUSIVE) & EXCLUSIVE)
         return XIAOTAI_ERR_BUSY;
+    if (!cloud_collect_room(s))
+        return cloud_leave(s, EXCLUSIVE, XIAOTAI_ERR_BUSY);
     atomic_store(&s->quit, true);
     xiaotai_signal_give(&s->tick);
     xiaotai_err_t e = cloud_release_binding(s);
@@ -309,6 +306,7 @@ xiaotai_err_t xiaotai_cloud_service_session_destroy(Session **ptr)
     while (!atomic_load(&s->finished))
         xiaotai_delay_ms(1);
     xiaotai_signal_deinit(&s->tick);
+    invalidate_access(s);
     erase(s, sizeof *s);
     xiaotai_mem_free(s);
     *ptr = NULL;
