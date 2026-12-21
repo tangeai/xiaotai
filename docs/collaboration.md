@@ -168,6 +168,21 @@ PR 必填：所属模块、是否改接口或受保护路径、验证状态、�
 普通目录由维护团队互审。框架、接口和规则路径由项目负责人批准。
 只有项目负责人合并与发布。
 
+### 提 PR 前本地预检与 AI 自审
+
+在仓库根目录更新基线，运行快速预检。需要全量回归和结构化结果时运行第三行。
+
+```bash
+git fetch origin
+python3 tools/pre_pr_check.py
+python3 tools/pre_pr_check.py --full --json
+```
+
+默认按 `origin/3.0...HEAD` 选择定向测试，可用 `--base` 改基线、`--list` 查看命令。
+修复所有 FAIL。SKIP 仍待验证，可用 `--docker` 查看容器复跑命令。
+用 `--install-hook` 安装推送前核心检查，`--uninstall-hook` 卸载，已有自定义钩子会保留。
+让编码助手按 [提交前预审指南](../skills/pre-pr-check/SKILL.md) 复核差异并起草 PR 正文。
+
 ## 11. 验证与发布
 
 验证状态只使用四档：
