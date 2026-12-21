@@ -9,6 +9,15 @@
 #include "xiaotai/port_config.h"
 #include "sdkconfig.h"
 #include "mqtt_client.h"
+#include "../common/mqtt_stop.h"
+#include "mqtt_result.h"
+#include "mqtt_link_guard.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "mqtt_client_priv.h"
+#if defined(CONFIG_MQTT_DISABLE_API_LOCKS) || defined(CONFIG_MQTT_CUSTOM_OUTBOX)
+#error "MQTT requires native API locking and the default outbox"
+#endif
 #if defined(CONFIG_XIAOTAI_PORT_MQTT_NATIVE_OVERLAY) && CONFIG_XIAOTAI_PORT_MQTT_NATIVE_OVERLAY
 #error "3.0 carries only the stock esp-mqtt backend; the source overlay stays in the 2.x SDK"
 #endif
@@ -19,6 +28,11 @@
 #define NATIVE_TLS 0
 #endif
 #include <limits.h>
+#include <stddef.h>
+#include <pthread.h>
+#if !CONFIG_FREERTOS_TLSP_DELETION_CALLBACKS
+#error "MQTT requires FreeRTOS TLS deletion callbacks"
+#endif
 #include <stdatomic.h>
 #include <string.h>
 
@@ -29,15 +43,18 @@
 #error "XiaoTai MQTT requires MQTT 3.1.1"
 #endif
 
-enum { STOPPED, STARTING, STARTED, STOPPING, DESTROYING };
 
 typedef struct mqtt_stock mqtt_stock_t;
 
 struct xiaotai_mqtt {
+    mqtt_stop_t stop;
     mqtt_port_config_t config;
     esp_mqtt_client_handle_t native;
     xiaotai_mutex_t management;
-    atomic_uint state;
+    unsigned borrowers;
+    bool disabled;
+    atomic_bool entered, frozen;
+    xiaotai_mqtt_t *next_client;
     atomic_bool connected;
     atomic_uint connects, disconnects, errors, messages, fragments, published, publish_failures, outbox_full;
     char topic[XIAOTAI_MQTT_TOPIC_MAX];
@@ -48,11 +65,27 @@ struct xiaotai_mqtt {
     mqtt_stock_t *stock;
 };
 
+_Static_assert(offsetof(xiaotai_mqtt_t, stop) == 0, "shared stop must be first");
+
 #define ADD(c, key) atomic_fetch_add_explicit(&(c)->key, 1, memory_order_relaxed)
+
+static void lock_client(xiaotai_mqtt_t *c) { xiaotai_mutex_lock(&c->management, XIAOTAI_WAIT_FOREVER); }
+static void unlock_client(xiaotai_mqtt_t *c) { xiaotai_mutex_unlock(&c->management); }
+static _Thread_local bool on_owner;
+
+static bool owner_current(xiaotai_mqtt_t *c)
+{
+    (void)c;
+    return on_owner;
+}
 
 static void emit(xiaotai_mqtt_t *c, const xiaotai_mqtt_event_t *event)
 {
-    c->config.value.handler(c->config.value.ctx, event);
+    lock_client(c);
+    bool admitted = c->stop.phase == MQTT_STARTED;
+    unlock_client(c);
+    /* Only the serial owner emits. Joining it drains any admitted handler. */
+    if (admitted) c->config.value.handler(c->config.value.ctx, event);
 }
 
 static void protocol_error(xiaotai_mqtt_t *c, int detail, int32_t message_id)
@@ -153,9 +186,6 @@ static void native_event(void *arg, esp_event_base_t base, int32_t id, void *eve
     (void)base;
     xiaotai_mqtt_t *c = arg;
     const esp_mqtt_event_t *native = event_ptr;
-    const unsigned state = atomic_load_explicit(&c->state, memory_order_acquire);
-    if (state != STARTING && state != STARTED && state != STOPPING) return;
-    /* Both backends deliver serially on their owner. The record is borrowed. */
     switch (id) {
     case MQTT_EVENT_CONNECTED:
         atomic_store_explicit(&c->connected, true, memory_order_release);
@@ -191,20 +221,30 @@ static void native_event(void *arg, esp_event_base_t base, int32_t id, void *eve
 
 xiaotai_err_t xiaotai_mqtt_create(const xiaotai_mqtt_config_t *config, xiaotai_mqtt_t **out)
 {
+    const xiaotai_mqtt_create_options_t options = {sizeof(options), XIAOTAI_MQTT_RECONNECT_AUTO};
+    return xiaotai_mqtt_create_with_options(config, &options, out);
+}
+
+xiaotai_err_t xiaotai_mqtt_create_with_options(const xiaotai_mqtt_config_t *config,
+                                               const xiaotai_mqtt_create_options_t *options,
+                                               xiaotai_mqtt_t **out)
+{
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
     *out = NULL;
-    mqtt_port_config_t copied;
-    xiaotai_err_t rc = mqtt_port_config_copy(config, NATIVE_TLS, &copied);
-    if (rc != XIAOTAI_OK) return rc;
-    if (copied.value.reconnect_ms > INT_MAX || copied.value.task_stack_bytes > INT_MAX ||
-        copied.value.outbox_limit_bytes > INT_MAX) {
-        mqtt_port_config_clear(&copied);
+    if (config && (config->task_stack_bytes > INT_MAX || config->outbox_limit_bytes > INT_MAX ||
+                   (config->event_stack_bytes && (config->event_stack_bytes < 2560 ||
+                                                  config->event_stack_bytes > 16384))))
         return XIAOTAI_ERR_INVALID_ARG;
-    }
+    mqtt_port_config_t copied;
+    bool disabled;
+    xiaotai_err_t rc = mqtt_port_config_with_options(config, options, NATIVE_TLS, true, &copied, &disabled);
+    if (rc != XIAOTAI_OK) return rc;
     xiaotai_mqtt_t *c = xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1, sizeof(*c));
     if (!c) { mqtt_port_config_clear(&copied); return XIAOTAI_ERR_NO_MEM; }
     c->config = copied;
-    atomic_init(&c->state, STOPPED);
+    c->disabled = disabled;
+    atomic_init(&c->entered, false);
+    atomic_init(&c->frozen, false);
     atomic_init(&c->connected, false);
     atomic_init(&c->connects, 0); atomic_init(&c->disconnects, 0);
     atomic_init(&c->errors, 0); atomic_init(&c->messages, 0); atomic_init(&c->fragments, 0);
@@ -215,12 +255,20 @@ xiaotai_err_t xiaotai_mqtt_create(const xiaotai_mqtt_config_t *config, xiaotai_m
         xiaotai_mem_free(c);
         return rc;
     }
+    rc = mqtt_stop_init(&c->stop, &ops);
+    if (rc != XIAOTAI_OK) {
+        xiaotai_mutex_deinit(&c->management);
+        mqtt_port_config_clear(&c->config);
+        xiaotai_mem_free(c);
+        return rc;
+    }
     const xiaotai_mqtt_config_t *cfg = &c->config.value;
     const esp_mqtt_client_config_t native = {
         .broker.address.uri = cfg->uri,
         .credentials = {.client_id = cfg->client_id, .username = cfg->username, .authentication.password = cfg->password},
         .session = {.protocol_ver = MQTT_PROTOCOL_V_3_1_1, .keepalive = cfg->keepalive_s},
-        .network.reconnect_timeout_ms = (int)cfg->reconnect_ms,
+        .network = {.reconnect_timeout_ms = (int)cfg->reconnect_ms,
+                    .disable_auto_reconnect = disabled, .refresh_connection_after_ms = 0},
         .task.stack_size = (int)cfg->task_stack_bytes,
         .buffer = {.size = cfg->rx_buffer_bytes, .out_size = cfg->tx_buffer_bytes},
         .outbox.limit = cfg->outbox_limit_bytes,
@@ -232,11 +280,13 @@ xiaotai_err_t xiaotai_mqtt_create(const xiaotai_mqtt_config_t *config, xiaotai_m
     rc = c->native ? stock_attach(c) : XIAOTAI_ERR_NO_MEM;
     if (rc != XIAOTAI_OK) {
         if (c->native) esp_mqtt_client_destroy(c->native);
+        mqtt_stop_deinit(&c->stop);
         xiaotai_mutex_deinit(&c->management);
         mqtt_port_config_clear(&c->config);
         xiaotai_mem_free(c);
         return rc;
     }
+    track_client(c, true);
     *out = c;
     return XIAOTAI_OK;
 }
@@ -244,88 +294,83 @@ xiaotai_err_t xiaotai_mqtt_create(const xiaotai_mqtt_config_t *config, xiaotai_m
 xiaotai_err_t xiaotai_mqtt_start(xiaotai_mqtt_t *c)
 {
     if (!c) return XIAOTAI_ERR_INVALID_ARG;
-    if (stock_owner_current(c)) return XIAOTAI_ERR_INVALID_STATE;
-    if (!xiaotai_mutex_lock(&c->management, XIAOTAI_WAIT_FOREVER)) return XIAOTAI_FAIL;
-    unsigned expect = STOPPED;
-    if (!atomic_compare_exchange_strong(&c->state, &expect, STARTING)) {
-        xiaotai_mutex_unlock(&c->management);
+    if (on_owner || mqtt_stop_forbidden()) return XIAOTAI_ERR_INVALID_STATE;
+    lock_client(c);
+    if (!mqtt_stop_quiescent(&c->stop)) {
+        unlock_client(c);
         return XIAOTAI_ERR_INVALID_STATE;
     }
+    c->stop.phase = MQTT_STARTING;
+    c->stop.ticket = 0;
+    unlock_client(c);
     xiaotai_err_t rc = stock_start(c);
-    atomic_store(&c->state, rc == XIAOTAI_OK ? STARTED : STOPPED);
-    xiaotai_mutex_unlock(&c->management);
-    return rc;
-}
-
-xiaotai_err_t xiaotai_mqtt_stop(xiaotai_mqtt_t *c)
-{
-    if (!c) return XIAOTAI_ERR_INVALID_ARG;
-    if (stock_owner_current(c)) return XIAOTAI_ERR_INVALID_STATE;
-    if (!xiaotai_mutex_lock(&c->management, XIAOTAI_WAIT_FOREVER)) return XIAOTAI_FAIL;
-    unsigned expect = STARTED;
-    if (!atomic_compare_exchange_strong(&c->state, &expect, STOPPING)) {
-        xiaotai_mutex_unlock(&c->management);
-        return expect == STOPPED ? XIAOTAI_OK : XIAOTAI_ERR_INVALID_STATE;
-    }
-    /* Explicit lifecycle shutdown discards native pending publishes. A new
-     * connection is created by the product's stop/destroy/recreate flow. */
-    xiaotai_err_t rc = stock_stop(c);
-    if (rc == XIAOTAI_OK) {
-        atomic_store(&c->connected, false);
-        c->topic_size = 0;
-    }
-    atomic_store(&c->state, rc == XIAOTAI_OK ? STOPPED : STARTED);
-    xiaotai_mutex_unlock(&c->management);
+    lock_client(c);
+    c->stop.phase = rc == XIAOTAI_OK ? MQTT_STARTED : MQTT_STOPPED;
+    if (rc == XIAOTAI_OK) xiaotai_signal_give(&c->stock->ready);
+    unlock_client(c);
     return rc;
 }
 
 xiaotai_err_t xiaotai_mqtt_destroy(xiaotai_mqtt_t *c)
 {
     if (!c) return XIAOTAI_OK;
-    if (stock_owner_current(c)) return XIAOTAI_ERR_INVALID_STATE;
-    if (!xiaotai_mutex_lock(&c->management, XIAOTAI_WAIT_FOREVER)) return XIAOTAI_FAIL;
-    unsigned expect = STOPPED;
-    if (!atomic_compare_exchange_strong(&c->state, &expect, DESTROYING)) {
-        xiaotai_mutex_unlock(&c->management);
+    if (on_owner || mqtt_stop_forbidden()) return XIAOTAI_ERR_INVALID_STATE;
+    lock_client(c);
+    if (!mqtt_stop_quiescent(&c->stop) || c->borrowers) {
+        unlock_client(c);
         return XIAOTAI_ERR_INVALID_STATE;
     }
+    track_client(c, false);
     xiaotai_err_t rc = stock_destroy(c);
     if (rc != XIAOTAI_OK) {
-        atomic_store(&c->state, STOPPED);
-        xiaotai_mutex_unlock(&c->management);
-        return rc;
+        track_client(c, true);
+        unlock_client(c);
+        return XIAOTAI_FAIL;
     }
-    xiaotai_mutex_unlock(&c->management);
+    unlock_client(c);
+    mqtt_stop_deinit(&c->stop);
     xiaotai_mutex_deinit(&c->management);
     mqtt_port_config_clear(&c->config);
     xiaotai_mem_free(c);
     return XIAOTAI_OK;
 }
 
-static bool running(const xiaotai_mqtt_t *c)
+static bool borrow(xiaotai_mqtt_t *c, uint64_t *epoch)
 {
-    const unsigned state = atomic_load_explicit(&c->state, memory_order_acquire);
-    return state == STARTED || state == STARTING;
+    lock_client(c);
+    bool ok = c->stop.phase == MQTT_STARTED && atomic_load(&c->connected) && !atomic_load(&c->frozen);
+    mqtt_stock_t *s = c->stock;
+    xiaotai_mutex_lock(&s->mailbox, XIAOTAI_WAIT_FOREVER);
+    ok = ok && s->link_up && c->native->state == MQTT_STATE_CONNECTED;
+    *epoch = s->epoch;
+    xiaotai_mutex_unlock(&s->mailbox);
+    if (ok) ++c->borrowers;
+    unlock_client(c);
+    return ok;
 }
 
-static bool connected(xiaotai_mqtt_t *c)
+static void release(xiaotai_mqtt_t *c)
 {
-    return running(c) && atomic_load_explicit(&c->connected, memory_order_acquire);
+    lock_client(c);
+    --c->borrowers;
+    unlock_client(c);
 }
 
 xiaotai_err_t xiaotai_mqtt_subscribe(xiaotai_mqtt_t *c, const xiaotai_mqtt_topic_t *topics,
                                      size_t count, int32_t *message_id)
 {
+    if (message_id) *message_id = 0;
     if (!c || !message_id || !mqtt_port_topics_valid(topics, count)) return XIAOTAI_ERR_INVALID_ARG;
-    *message_id = 0;
+    uint64_t epoch;
     xiaotai_err_t rc = XIAOTAI_ERR_INVALID_STATE;
-    if (connected(c)) {
+    if (borrow(c, &epoch)) {
         esp_mqtt_topic_t native[XIAOTAI_MQTT_SUBSCRIBE_MAX];
         for (size_t i = 0; i < count; ++i)
             native[i] = (esp_mqtt_topic_t){.filter = topics[i].topic, .qos = topics[i].qos};
         int id = 0;
-        rc = stock_subscribe(c, native, (int)count, &id);
+        rc = stock_subscribe(c, epoch, native, (int)count, &id);
         if (rc == XIAOTAI_OK) *message_id = id;
+        release(c);
     }
     return rc;
 }
@@ -337,10 +382,12 @@ xiaotai_err_t xiaotai_mqtt_publish(xiaotai_mqtt_t *c, const char *topic, const v
     size_t bytes;
     if (!c || !mqtt_port_publish_size(topic, data_ptr, size, qos, send, &bytes)) return XIAOTAI_ERR_INVALID_ARG;
     xiaotai_err_t rc = XIAOTAI_ERR_INVALID_STATE;
-    if (connected(c)) {
+    uint64_t epoch;
+    bool admitted = borrow(c, &epoch);
+    if (admitted) {
         const char *body = size ? data_ptr : NULL;
         int id = 0;
-        rc = stock_publish(c, topic, body, (int)size, qos, send, bytes, &id);
+        rc = stock_publish(c, epoch, topic, body, (int)size, qos, send, bytes, &id);
         if (rc == XIAOTAI_OK) {
             if (message_id && qos) *message_id = id;
             ADD(c, published);
@@ -348,15 +395,19 @@ xiaotai_err_t xiaotai_mqtt_publish(xiaotai_mqtt_t *c, const char *topic, const v
     }
     if (rc != XIAOTAI_OK) ADD(c, publish_failures);
     if (rc == XIAOTAI_ERR_NO_MEM) ADD(c, outbox_full);
+    if (admitted) release(c);
     return rc;
 }
 
 xiaotai_err_t xiaotai_mqtt_wake(xiaotai_mqtt_t *c)
 {
-    if (!c) return XIAOTAI_ERR_INVALID_STATE;
-    const unsigned state = atomic_load_explicit(&c->state, memory_order_acquire);
-    return (state == STARTED || state == STARTING) && stock_wake(c)
-        ? XIAOTAI_OK : XIAOTAI_ERR_INVALID_STATE;
+    if (!c) return XIAOTAI_ERR_INVALID_ARG;
+    if (xiaotai_in_isr()) return XIAOTAI_ERR_INVALID_STATE;
+    lock_client(c);
+    bool active = c->stop.phase == MQTT_STARTED;
+    if (active) stock_wake(c);
+    unlock_client(c);
+    return active ? XIAOTAI_OK : XIAOTAI_ERR_INVALID_STATE;
 }
 
 void xiaotai_mqtt_stats(xiaotai_mqtt_t *c, xiaotai_mqtt_stats_t *out)
