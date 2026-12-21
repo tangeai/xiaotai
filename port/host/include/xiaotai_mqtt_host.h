@@ -8,6 +8,17 @@
 extern "C" {
 #endif
 
+/* Deterministic lifecycle fault controls. Pause STARTING or a NOW write
+ * after admission until released. Install only while the point is idle. */
+typedef enum { MQTT_HOST_START, MQTT_HOST_WRITE } mqtt_host_point_t;
+void xiaotai_mqtt_host_pause(xiaotai_mqtt_t *client, mqtt_host_point_t point, bool pause);
+void xiaotai_mqtt_host_await_pause(xiaotai_mqtt_t *client, mqtt_host_point_t point);
+void xiaotai_mqtt_host_fail_stop(xiaotai_mqtt_t *client, bool retry_safe);
+void xiaotai_mqtt_host_allow_retry(xiaotai_mqtt_t *client);
+void xiaotai_mqtt_host_await_waiters(xiaotai_mqtt_t *client, unsigned count);
+size_t xiaotai_mqtt_host_pending(xiaotai_mqtt_t *client);
+void xiaotai_mqtt_host_support_disabled(bool supported);
+
 /* Next connection attempts use this outcome; NONE accepts the connection. */
 void xiaotai_mqtt_host_connack(xiaotai_mqtt_t *client, xiaotai_mqtt_error_t error, int32_t detail);
 xiaotai_err_t xiaotai_mqtt_host_disconnect(xiaotai_mqtt_t *client);
