@@ -25,6 +25,7 @@ xiaotai_err_t first_bind_start(first_bind_t *b, xiaotai_cloud_service_session *s
     code[0] = 0;
     if (!b->service || !b->load || !b->install || !b->check || b->phase != FIRST_IDLE || b->session)
         return XIAOTAI_ERR_INVALID_STATE;
+    b->storage_failed = false;
     first_credentials_t stored = {0};
     xiaotai_err_t state = b->load(stored.device_id, sizeof stored.device_id,
                                   stored.device_key, sizeof stored.device_key);
@@ -37,11 +38,18 @@ xiaotai_err_t first_bind_start(first_bind_t *b, xiaotai_cloud_service_session *s
     xiaotai_cloud_service_report_fields report = {0};
     xiaotai_err_t err = fingerprint_copy(report.fingerprint, sizeof report.fingerprint, fingerprint);
     if (err) return err;
-    b->session = session;
     xiaotai_cloud_service_expiry expiry;
     err = b->service->report(session, &report, ms);
-    if (!err) err = b->service->code(session, code, capacity, &expiry);
-    if (!err) err = b->service->open(session, ms, &b->reason);
+    /* BUSY can mean a reusable report or a different owner's live session.
+     * Only a successful report or opening the cached grant transfers ownership. */
+    bool cached = err == XIAOTAI_ERR_BUSY;
+    if (!err) b->session = session;
+    if (!err || cached) err = b->service->code(session, code, capacity, &expiry);
+    if (!err) {
+        err = b->service->open(session, ms, &b->reason);
+        if (!err) b->session = session;
+        else if (cached && err == XIAOTAI_ERR_INVALID_STATE) err = XIAOTAI_ERR_BUSY;
+    }
     if (err) memset(code, 0, capacity);
     b->phase = err ? FIRST_STOPPED : FIRST_WAITING;
     return err;
@@ -50,8 +58,9 @@ xiaotai_err_t first_bind_start(first_bind_t *b, xiaotai_cloud_service_session *s
 xiaotai_err_t first_bind_receive(first_bind_t *b, uint32_t ms)
 {
     if (!b || b->phase != FIRST_WAITING) return XIAOTAI_ERR_INVALID_STATE;
+    if (!ms) return XIAOTAI_ERR_INVALID_ARG;
     xiaotai_err_t err = b->service->receive(b->session, ms, &b->ref, &b->reason);
-    b->phase = err ? FIRST_STOPPED : FIRST_PENDING;
+    if (err != XIAOTAI_ERR_BUSY) b->phase = err ? FIRST_STOPPED : FIRST_PENDING;
     return err;
 }
 
@@ -65,6 +74,7 @@ xiaotai_err_t first_bind_save(first_bind_t *b, bool approved)
     if (!err) {
         err = b->install(identity.device_id, identity.device_key);
         if (err == XIAOTAI_ERR_INVALID_RESPONSE) err = mismatch(b);
+        else if (err == XIAOTAI_ERR_BUSY) b->phase = FIRST_PENDING;
         else if (err) b->storage_failed = true;
         else b->phase = FIRST_SAVED;
     }
@@ -74,30 +84,41 @@ xiaotai_err_t first_bind_save(first_bind_t *b, bool approved)
 
 static xiaotai_err_t deliver(first_bind_t *b, uint32_t ms, bool retry)
 {
-    if (!b || !ms || b->delivery == XIAOTAI_CLOUD_SERVICE_BROKER_CONFIRMED)
+    if (!ms) return XIAOTAI_ERR_INVALID_ARG;
+    if (!b || b->delivery == XIAOTAI_CLOUD_SERVICE_BROKER_CONFIRMED)
         return XIAOTAI_ERR_INVALID_STATE;
     bool pending = b->phase == FIRST_PENDING;
     if (b->phase != FIRST_SAVED && !(retry && (pending || b->phase == FIRST_SENT)))
         return XIAOTAI_ERR_INVALID_STATE;
 
+    b->reason = XIAOTAI_CLOUD_SERVICE_BIND_REASON_NONE;
     first_credentials_t expected = {0};
     xiaotai_err_t err = b->service->read(b->session, b->ref, &expected);
     if (!err && !pending) {
         err = b->check(expected.device_id, expected.device_key);
         if (err == XIAOTAI_ERR_INVALID_RESPONSE) err = mismatch(b);
     }
+    if (err) {
+        b->service->clear(&expected);
+        b->phase = FIRST_STOPPED;
+        return err;
+    }
     first_delivery_t result = XIAOTAI_CLOUD_SERVICE_NOT_SENT;
-    if (!err && retry) {
+    if (retry) {
         err = b->service->retry(b->session, b->ref, &expected,
             pending ? XIAOTAI_CLOUD_SERVICE_SAVE_PENDING : XIAOTAI_CLOUD_SERVICE_SAVED,
             ms, &result, &b->reason);
-    } else if (!err) {
+    } else {
         err = b->service->confirm(b->session, b->ref, ms, &result, &b->reason);
     }
     b->service->clear(&expected);
     if (result != XIAOTAI_CLOUD_SERVICE_NOT_SENT) b->delivery = result;
-    if (b->reason == XIAOTAI_CLOUD_SERVICE_BIND_IDENTITY_MISMATCH) return mismatch(b);
-    if (!pending && err != XIAOTAI_ERR_BUSY) b->phase = FIRST_SENT;
+    if (b->reason != XIAOTAI_CLOUD_SERVICE_BIND_REASON_NONE || err == XIAOTAI_ERR_INVALID_RESPONSE ||
+        err == XIAOTAI_ERR_INVALID_STATE || err == XIAOTAI_ERR_INVALID_ARG) {
+        b->phase = FIRST_STOPPED;
+    } else if (!pending && result != XIAOTAI_CLOUD_SERVICE_NOT_SENT) {
+        b->phase = FIRST_SENT;
+    }
     return err;
 }
 
@@ -118,12 +139,11 @@ xiaotai_err_t first_bind_login(first_bind_t *b, first_session_t *session, const 
 {
     if (!b || !session || !b->service || !b->load || b->session || b->phase != FIRST_IDLE)
         return XIAOTAI_ERR_INVALID_STATE;
-    b->session = session;
     xiaotai_cloud_service_login_fields login = {0};
     xiaotai_err_t err = fingerprint_copy(login.fingerprint, sizeof login.fingerprint, fingerprint);
     if (!err) err = b->load(login.identity.device_id, sizeof login.identity.device_id,
                             login.identity.device_key, sizeof login.identity.device_key);
-    if (!err) err = b->service->login(b->session, &login, ms);
+    if (!err) err = b->service->login(session, &login, ms);
     b->service->clear(&login.identity);
     return err;
 }

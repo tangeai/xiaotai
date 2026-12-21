@@ -88,6 +88,12 @@ static void finish(identity_job_t *job, xiaotai_err_t result, xiaotai_identity_t
     const xiaotai_identity_done_fn_t done = job->silent ? NULL : job->done;
     void *ctx = job->ctx;
     if (!job->silent) {
+        if (kind == XIAOTAI_IDENTITY_APPLY_SAVE) s_commit_failed = result != XIAOTAI_OK;
+        if (kind == XIAOTAI_IDENTITY_APPLY_ERASE && !result) s_commit_failed = false;
+        /* A read through the same backend cannot establish durability after
+         * a failed commit. Keep the last published identity until recovery. */
+        if (kind == XIAOTAI_IDENTITY_APPLY_RELOAD && !result && s_commit_failed &&
+            state == XIAOTAI_IDENTITY_VALID) result = XIAOTAI_ERR_INVALID_STATE;
         if (result == XIAOTAI_OK) {
             if (job->exclusive && kind == XIAOTAI_IDENTITY_APPLY_ERASE) s_restart_erase = true;
             else (void)xiaotai_identity_apply(kind, kind == XIAOTAI_IDENTITY_APPLY_SAVE ? job->save : loaded, state);
@@ -240,16 +246,27 @@ static xiaotai_err_t first_write(const xiaotai_identity_settings_t *settings, co
     return err;
 }
 
+/* Compare both fixed arrays in full. A NUL permanently masks the rest of
+ * that field without depending on the contents of unused storage bytes. */
+static unsigned field_difference(const char *a, const char *b, size_t size)
+{
+    unsigned left = ~0U, right = ~0U;
+    volatile unsigned diff = 0;
+    for (size_t i = 0; i < size; ++i) {
+        unsigned x = (unsigned char)a[i], y = (unsigned char)b[i];
+        left &= 0U - (x != 0U);
+        right &= 0U - (y != 0U);
+        diff |= (x & left) ^ (y & right);
+    }
+    return diff | left | right;
+}
+
 static bool first_identity_equal(const xiaotai_identity_t *a, const xiaotai_identity_t *b)
 {
-    /* Both inputs use the layout's zero-padded representation. Include the
-     * terminators and every byte after them, independent of either length. */
-    volatile unsigned diff = 0;
-    for (size_t i = 0; i < sizeof a->device_id; ++i)
-        diff |= (unsigned char)a->device_id[i] ^ (unsigned char)b->device_id[i];
-    for (size_t i = 0; i < sizeof a->device_key; ++i)
-        diff |= (unsigned char)a->device_key[i] ^ (unsigned char)b->device_key[i];
-    return diff == 0;
+    if (!a || !b) return false;
+    unsigned id = field_difference(a->device_id, b->device_id, sizeof a->device_id);
+    unsigned key = field_difference(a->device_key, b->device_key, sizeof a->device_key);
+    return (id | key | (a->device_id[0] == 0) | (a->device_key[0] == 0)) == 0;
 }
 
 static xiaotai_err_t install_verified(const xiaotai_identity_t *candidate)
@@ -276,7 +293,7 @@ static xiaotai_err_t install_verified(const xiaotai_identity_t *candidate)
         records_unlock();
         /* A previous commit may have succeeded while verification failed. */
         err = xiaotai_identity_layout_read(&settings, &stored, &state);
-        if (!err && state == XIAOTAI_IDENTITY_VALID) {
+        if (!err && !must_commit && state == XIAOTAI_IDENTITY_VALID) {
             if (!first_identity_equal(&stored, candidate)) err = XIAOTAI_ERR_INVALID_RESPONSE;
         }
         if (!err && state == XIAOTAI_IDENTITY_UNREADABLE) err = XIAOTAI_ERR_INVALID_STATE;
@@ -288,10 +305,13 @@ static xiaotai_err_t install_verified(const xiaotai_identity_t *candidate)
                 err = XIAOTAI_FAIL;
         }
         records_lock();
-        if (job->silent) err = XIAOTAI_ERR_INVALID_STATE;
-        else s_commit_failed = must_commit;
-        if (!err) (void)xiaotai_identity_apply(XIAOTAI_IDENTITY_APPLY_SAVE, &stored, state);
-        identity_count_job(err ? IDENTITY_SAVE_FAILED : IDENTITY_SAVED);
+        if (job->silent) {
+            err = XIAOTAI_ERR_INVALID_STATE;
+        } else {
+            s_commit_failed = must_commit;
+            if (!err) (void)xiaotai_identity_apply(XIAOTAI_IDENTITY_APPLY_SAVE, &stored, state);
+            identity_count_job(err ? IDENTITY_SAVE_FAILED : IDENTITY_SAVED);
+        }
         records_unlock();
     }
     xiaotai_identity_wipe(&stored, sizeof stored);

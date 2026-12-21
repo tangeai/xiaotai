@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
 #include "first_bind.h"
-#include "first_identity.h"
+#include "identity_binding_fixture.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/identity.h"
 #include "xiaotai/preferences.h"
 #include "xiaotai/port/kv.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai_kv_host.h"
+#include "xiaotai_os_host.h"
 #include "xiaotai_http_host.h"
 #include "xiaotai_mqtt_host.h"
 #include <assert.h>
@@ -15,9 +16,15 @@
 
 typedef xiaotai_cloud_service_session Session;
 typedef xiaotai_mqtt_t Client;
+_Static_assert(sizeof(((first_credentials_t *)0)->device_id) == sizeof(((xiaotai_identity_t *)0)->device_id),
+               "identity id capacity");
+_Static_assert(sizeof(((first_credentials_t *)0)->device_key) == sizeof(((xiaotai_identity_t *)0)->device_key),
+               "identity key capacity");
 static Client *guest;
 static atomic_uint opens, publishes, logins;
-static atomic_bool drop, disconnect_now, replay;
+static atomic_bool drop, disconnect_now, replay, busy_report, silence;
+static atomic_uint reports;
+static xiaotai_identity_layout_t layout;
 static const char grant[] = "{\"type\":\"auth_grant\",\"payload\":{\"device_id\":\"fixture\",\"device_key\":\"test\"}}";
 static const char *frame = grant;
 
@@ -28,8 +35,9 @@ static void respond(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_htt
     (void)ctx;
     const char *body = "{\"device-srv\":\"http://dev.test\",\"call-srv\":\"http://call.test\","
                        "\"mqtt-srv\":\"mqtt://broker.test\"}";
+    if (strstr(q->url, "/report")) reports++;
     if (strstr(q->url, "/report"))
-        body = "{\"code\":200,\"data\":{\"code\":\"123456\",\"temp_client_id\":\"guest\",\"temp_token\":\"test\"}}";
+        body = busy_report ? "{\"code\":40901}" : "{\"code\":200,\"data\":{\"code\":\"123456\",\"temp_client_id\":\"guest\",\"temp_token\":\"test\"}}";
     if (strstr(q->url, "/token")) {
         assert(xiaotai_identity_matches("fixture", "test"));
         logins++;
@@ -107,9 +115,21 @@ xiaotai_err_t __real_xiaotai_kv_get_str(const char *, const char *, char *, size
 xiaotai_err_t __wrap_xiaotai_kv_get_str(const char *space, const char *key, char *out, size_t cap, uint32_t ms)
 {
     xiaotai_err_t err = __real_xiaotai_kv_get_str(space, key, out, cap, ms);
+    if (!err && silence && !strcmp(key, "secret")) xiaotai_identity_reset();
     if (!err && bad_readback && !strcmp(key, "secret")) {
         assert(commits() == 1 && xiaotai_identity_state() == XIAOTAI_IDENTITY_ABSENT);
         out[0] ^= 1;
+    }
+    return err;
+}
+
+xiaotai_err_t __real_xiaotai_kv_get(const char *, const char *, void *, size_t *, uint32_t);
+xiaotai_err_t __wrap_xiaotai_kv_get(const char *space, const char *key, void *out, size_t *size, uint32_t ms)
+{
+    xiaotai_err_t err = __real_xiaotai_kv_get(space, key, out, size, ms);
+    if (!err && !strcmp(key, "identity")) {
+        assert(*size == 322);
+        if (bad_readback) ((unsigned char *)out)[65] ^= 1;
     }
     return err;
 }
@@ -119,7 +139,7 @@ static void boot(bool bound)
     static const xiaotai_module_t module = {.name = "identity", .init = xiaotai_engine_identity_init};
     static const xiaotai_module_t *const modules[] = {&module};
     const xiaotai_framework_config_t fw = {.modules = modules, .module_count = 1};
-    const xiaotai_identity_config_t config = {.layout = XIAOTAI_IDENTITY_LAYOUT_STRINGS, .space = "fixture"};
+    const xiaotai_identity_config_t config = {.layout = layout, .space = "fixture", .client_prefix = "unit"};
     xiaotai_framework_reset();
     xiaotai_preferences_reset();
     xiaotai_identity_reset();
@@ -149,7 +169,7 @@ static void release(first_bind_t *b)
 
 static first_bind_t worker(void)
 {
-    return first_bind_init(first_identity_read, first_identity_install, first_identity_check);
+    return first_bind_init(identity_binding_fixture.read, identity_binding_fixture.install, identity_binding_fixture.check);
 }
 
 static first_bind_t start(void)
@@ -172,7 +192,8 @@ static void restart_login(void)
     unsigned before = logins;
     assert(!first_bind_login(&b, s, "fixture", 500));
     assert(logins == before + 1 && b.delivery == XIAOTAI_CLOUD_SERVICE_NOT_SENT);
-    release(&b);
+    assert(first_bind_close(&b) == XIAOTAI_ERR_INVALID_STATE);
+    assert(!xiaotai_cloud_service_session_destroy(&s));
 }
 
 static void normal(bool already_saved, bool conflict)
@@ -189,7 +210,7 @@ static void normal(bool already_saved, bool conflict)
     if (already_saved) {
         /* Another attempt completed while this grant awaited approval. */
         xiaotai_identity_t saved = {.device_id = "fixture", .device_key = "test"};
-        assert(!first_identity_install(saved.device_id, saved.device_key));
+        assert(!identity_binding_fixture.install(saved.device_id, saved.device_key));
         xiaotai_identity_wipe(&saved, sizeof saved);
     }
     if (conflict) {
@@ -264,17 +285,218 @@ static void recovery(bool pending, bool conflict)
     restart_login();
 }
 
-int main(void)
+static first_reason_t injected;
+static xiaotai_err_t failed_retry(first_session_t *s, first_ref_t ref, const first_credentials_t *id,
+                                  xiaotai_cloud_service_save_state state, uint32_t ms,
+                                  first_delivery_t *delivery, first_reason_t *reason)
+{
+    (void)s; (void)ref; (void)id; (void)state; (void)ms;
+    *delivery = XIAOTAI_CLOUD_SERVICE_NOT_SENT;
+    *reason = injected;
+    return XIAOTAI_ERR_INVALID_RESPONSE;
+}
+
+static xiaotai_err_t failed_confirm(first_session_t *s, first_ref_t ref, uint32_t ms,
+                                    first_delivery_t *delivery, first_reason_t *reason)
+{
+    return failed_retry(s, ref, NULL, XIAOTAI_CLOUD_SERVICE_SAVED, ms, delivery, reason);
+}
+
+static atomic_int reload_result;
+static void reloaded(xiaotai_err_t result, void *ctx)
+{
+    (void)ctx;
+    reload_result = result;
+}
+
+static void regression(const char *name)
+{
+    first_bind_t b = worker();
+    char code[17];
+    if (!strcmp(name, "unready")) {
+        Session *s = session();
+        assert(first_bind_start(&b, s, "fixture", code, sizeof code, 500) == XIAOTAI_ERR_INVALID_STATE);
+        assert(!b.session && !reports && !opens && !publishes);
+        assert(!xiaotai_cloud_service_session_destroy(&s));
+        return;
+    }
+    bool record = !strcmp(name, "record");
+    if (record) layout = XIAOTAI_IDENTITY_LAYOUT_RECORD;
+    boot(false);
+    if (!strcmp(name, "cache") || !strcmp(name, "empty") || !strcmp(name, "expired") ||
+        !strcmp(name, "closed") || !strcmp(name, "changed")) {
+        Session *s = session();
+        xiaotai_cloud_service_report_fields report = {.fingerprint = "fixture"};
+        if (strcmp(name, "empty")) assert(!xiaotai_cloud_service_bind_report(s, &report, 500));
+        if (!strcmp(name, "closed")) assert(!xiaotai_cloud_service_bind_close(s));
+        if (!strcmp(name, "expired")) xiaotai_os_host_advance_us(11000000);
+        if (!strcmp(name, "cache")) xiaotai_os_host_advance_us(6000000);
+        busy_report = true;
+        const char *fp = !strcmp(name, "changed") ? "other" : "fixture";
+        xiaotai_err_t err = first_bind_start(&b, s, fp, code, sizeof code, 500);
+        if (!strcmp(name, "cache")) {
+            assert(!err && b.session == s && opens == 1 && !strcmp(code, "123456"));
+            xiaotai_os_host_advance_us(5000000);
+            xiaotai_cloud_service_expiry expiry;
+            assert(xiaotai_cloud_service_bind_code(s, code, sizeof code, &expiry) == XIAOTAI_ERR_INVALID_STATE);
+            release(&b);
+        } else {
+            assert(err == XIAOTAI_ERR_INVALID_STATE && !b.session && !*code && !opens);
+            assert(first_bind_close(&b) == XIAOTAI_ERR_INVALID_STATE);
+            assert(!xiaotai_cloud_service_session_destroy(&s));
+        }
+        return;
+    }
+    if (!strcmp(name, "tails")) {
+        xiaotai_identity_t a;
+        memset(&a, 1, sizeof a);
+        memcpy(a.device_id, "a", 2);
+        memcpy(a.device_key, "b", 2);
+        assert(!identity_binding_fixture.install(a.device_id, a.device_key));
+        assert(!identity_binding_fixture.check("a", "b"));
+        assert(identity_binding_fixture.check(NULL, "b") == XIAOTAI_ERR_INVALID_ARG);
+        assert(identity_binding_fixture.check("a", "") == XIAOTAI_ERR_INVALID_ARG);
+        xiaotai_kv_host_clear();
+        boot(false);
+        memset(&a, 'x', sizeof a);
+        assert(identity_binding_fixture.install(a.device_id, a.device_key) == XIAOTAI_ERR_INVALID_SIZE);
+        a.device_id[sizeof a.device_id - 1] = a.device_key[sizeof a.device_key - 1] = 0;
+        assert(!identity_binding_fixture.install(a.device_id, a.device_key));
+        a.device_id[sizeof a.device_id - 2]++;
+        assert(identity_binding_fixture.check(a.device_id, a.device_key) == XIAOTAI_ERR_INVALID_RESPONSE);
+        a.device_id[sizeof a.device_id - 2]--;
+        a.device_key[sizeof a.device_key - 2]++;
+        assert(identity_binding_fixture.check(a.device_id, a.device_key) == XIAOTAI_ERR_INVALID_RESPONSE);
+        xiaotai_identity_wipe(&a, sizeof a);
+        return;
+    }
+    b = start();
+    if (!strcmp(name, "reentry")) {
+        first_bind_t other = worker();
+        assert(first_bind_start(&other, b.session, "fixture", code, sizeof code, 500) != XIAOTAI_OK);
+        assert(!other.session && first_bind_close(&other) == XIAOTAI_ERR_INVALID_STATE);
+    }
+    if (!strcmp(name, "zero"))
+        assert(first_bind_receive(&b, 0) == XIAOTAI_ERR_INVALID_ARG && b.phase == FIRST_WAITING);
+    assert(!first_bind_receive(&b, 500));
+    bool confirm = !strcmp(name, "confirm_fault");
+    if (confirm || !strcmp(name, "malformed") || !strcmp(name, "rejected") || !strcmp(name, "pending_conflict")) {
+        first_service_t ops = *b.service;
+        ops.retry = failed_retry;
+        ops.confirm = failed_confirm;
+        b.service = &ops;
+        bool saved = confirm || !strcmp(name, "rejected");
+        if (saved) assert(!first_bind_save(&b, true));
+        injected = saved ? XIAOTAI_CLOUD_SERVICE_BIND_SUBSCRIPTION_REJECTED :
+                   !strcmp(name, "malformed") ? XIAOTAI_CLOUD_SERVICE_BIND_MALFORMED_GRANT :
+                   XIAOTAI_CLOUD_SERVICE_BIND_IDENTITY_MISMATCH;
+        assert((confirm ? first_bind_confirm(&b, 500) : first_bind_retry(&b, 500)) == XIAOTAI_ERR_INVALID_RESPONSE);
+        assert(b.phase == FIRST_STOPPED && b.reason == injected);
+        assert(first_bind_save(&b, true) == XIAOTAI_ERR_INVALID_STATE);
+        assert(first_bind_confirm(&b, 500) == XIAOTAI_ERR_INVALID_STATE && b.reason == injected);
+        assert(!publishes && commits() == (unsigned)saved);
+        release(&b);
+        return;
+    }
+    if (!strcmp(name, "lost") || !strcmp(name, "candidate")) {
+        if (!strcmp(name, "lost")) {
+            assert(!first_bind_save(&b, true));
+            assert(!xiaotai_identity_erase(NULL, NULL) && !xiaotai_kv_flush(1000));
+        } else b.ref = (first_ref_t){0};
+        assert(first_bind_retry(&b, 500) != XIAOTAI_OK && b.phase == FIRST_STOPPED && !publishes);
+        release(&b);
+        return;
+    }
+    if (!strcmp(name, "silent")) {
+        silence = true;
+        assert(first_bind_save(&b, true) == XIAOTAI_ERR_INVALID_STATE);
+        xiaotai_identity_stats_t stats;
+        xiaotai_identity_stats(&stats);
+        assert(!stats.saves && !stats.save_failures && !stats.generation_advances && !publishes);
+        release(&b);
+        return;
+    }
+    if (!strcmp(name, "busy") || !strcmp(name, "async")) {
+        xiaotai_identity_t prior = {.device_id = "prior", .device_key = "other"};
+        reject_commit = true;
+        xiaotai_kv_host_gate(false);
+        assert(!xiaotai_identity_save(&prior, NULL, NULL) && xiaotai_kv_host_wait_held(500));
+        if (!strcmp(name, "busy")) {
+            assert(first_bind_save(&b, true) == XIAOTAI_ERR_BUSY && b.phase == FIRST_PENDING);
+            assert(!commits() && !publishes);
+        }
+        xiaotai_kv_host_gate(true);
+        assert(!xiaotai_kv_flush(1000));
+        reject_commit = false;
+    }
+    if (!strcmp(name, "reload")) {
+        reject_commit = true;
+        assert(identity_binding_fixture.install("prior", "other") != XIAOTAI_OK);
+        reject_commit = false;
+        reload_result = -99;
+        assert(!xiaotai_identity_reload(reloaded, NULL));
+        for (int i = 0; i < 1000 && reload_result == -99; ++i) xiaotai_delay_ms(1);
+        assert(reload_result == XIAOTAI_ERR_INVALID_STATE);
+        assert(xiaotai_identity_state() == XIAOTAI_IDENTITY_ABSENT && !publishes && !commits());
+    }
+    if (!strcmp(name, "dirty") || !strcmp(name, "erase") || record) {
+        reject_commit = true;
+        if (record) {
+            assert(first_bind_save(&b, true) != XIAOTAI_OK && b.storage_failed && !publishes && !commits());
+            release(&b);
+            b = start();
+            assert(!first_bind_receive(&b, 500));
+        } else {
+            assert(identity_binding_fixture.install("prior", "other") != XIAOTAI_OK);
+        }
+        reject_commit = false;
+        if (!strcmp(name, "erase")) {
+            assert(!xiaotai_identity_erase(NULL, NULL) && !xiaotai_kv_flush(1000));
+            assert(!xiaotai_kv_set_str("fixture", "device_id", "prior", 1000));
+            assert(!xiaotai_kv_set_str("fixture", "secret", "other", 1000));
+            assert(first_bind_save(&b, true) == XIAOTAI_ERR_INVALID_RESPONSE && !publishes);
+            release(&b);
+            return;
+        }
+    }
+    if (record) {
+        bad_readback = true;
+        assert(first_bind_save(&b, true) != XIAOTAI_OK && b.storage_failed && !publishes && commits() == 1);
+        assert(xiaotai_identity_state() == XIAOTAI_IDENTITY_ABSENT);
+        bad_readback = false;
+        release(&b);
+        b = start();
+        assert(!first_bind_receive(&b, 500));
+    }
+    assert(!first_bind_save(&b, true) && commits() == 1 && !publishes);
+    assert(!first_bind_confirm(&b, 500) && publishes == 1);
+    release(&b);
+    restart_login();
+    if (!record) {
+        char legacy[65];
+        assert(!xiaotai_kv_get_str("fixture", "client_id", legacy, sizeof legacy, 1000) && !legacy[0]);
+    }
+    uint8_t mac[6] = {0};
+    char client[65];
+    assert(!xiaotai_identity_client_id(mac, client, sizeof client) && !strcmp(client, "unit-000000000000"));
+}
+
+int main(int argc, char **argv)
 {
     assert(!xiaotai_kv_init());
     xiaotai_http_host_set_responder(respond, NULL, true);
     xiaotai_kv_host_clear();
+    if (argc == 2) {
+        regression(argv[1]);
+        xiaotai_framework_reset();
+        return 0;
+    }
     boot(false);
     first_bind_t disconnected = {0};
     char code[16];
     Session *s = session();
     assert(first_bind_start(&disconnected, s, "fixture", code, sizeof code, 500) == XIAOTAI_ERR_INVALID_STATE);
-    first_bind_t missing_install = first_bind_init(first_identity_read, NULL, first_identity_check);
+    first_bind_t missing_install = first_bind_init(identity_binding_fixture.read, NULL, identity_binding_fixture.check);
     assert(first_bind_start(&missing_install, s, "fixture", code, sizeof code, 500) == XIAOTAI_ERR_INVALID_STATE);
     assert(!opens && !commits() && !publishes);
     assert(!xiaotai_cloud_service_session_destroy(&s));
