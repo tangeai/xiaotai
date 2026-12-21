@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "xiaotai/cloud.h"
+#include "../../identity/src/first_identity.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/identity.h"
 #include "xiaotai/port/kv.h"
@@ -113,6 +114,10 @@ int main(void)
     snprintf(identity.device_id, sizeof identity.device_id, "%s", bind.device_id);
     snprintf(identity.device_key, sizeof identity.device_key, "%s", bind.device_key);
     CHECK(xiaotai_identity_client_id(MAC, identity.client_id, sizeof identity.client_id) == XIAOTAI_OK);
+    xiaotai_kv_host_fail_open_space(SPACE, XIAOTAI_FAIL);
+    CHECK(first_identity_install(&identity) != XIAOTAI_OK);
+    CHECK(xiaotai_identity_state() == XIAOTAI_IDENTITY_ABSENT);
+    xiaotai_kv_host_fail_open_space(NULL, XIAOTAI_OK);
     CHECK(xiaotai_identity_save(&identity, saved, NULL) == XIAOTAI_OK);
     CHECK(xiaotai_signal_take(&s_saved, 2000) && s_save_result == XIAOTAI_OK);
     CHECK(xiaotai_identity_state() == XIAOTAI_IDENTITY_VALID);
