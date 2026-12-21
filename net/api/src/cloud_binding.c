@@ -1,0 +1,690 @@
+// SPDX-License-Identifier: MIT
+#include "cloud_internal.h"
+#include "xiaotai/port/mqtt.h"
+#include "xiaotai/port/console.h"
+#include "xiaotai/json.h"
+#include <limits.h>
+#include <stdio.h>
+
+enum { FRAME = 2048, DEPTH = 8, SLOT_LIMIT = 3 };
+static atomic_uint occupied;
+typedef enum { DIAL, SUBSCRIBE, LISTEN, SEND, ACKED } Phase;
+typedef struct {
+    int64_t at;
+    Phase operation;
+    xiaotai_mqtt_event_kind_t kind;
+    int32_t id;
+    bool accepted, invalid;
+    size_t offset, size, total;
+    char bytes[FRAME];
+} Event;
+
+typedef struct Attempt Attempt;
+struct Binding {
+    xiaotai_api_binding_t credentials;
+    char fingerprint[18];
+    Identity supplied, baseline;
+    Grant ref;
+    bool delivered, confirmed, closed, consumed;
+    int64_t expires;
+    Reason fault;
+    Attempt *current;
+};
+
+// One context per immutable connection generation. Only the worker touches
+// the client. Only the port owner produces entries, in callback entry order.
+struct Attempt {
+    Binding *binding;
+    const char *uri;
+    uint32_t interval;
+    char cmd[96], ack[96];
+    xiaotai_mqtt_t *client;
+    xiaotai_task_t worker;
+    xiaotai_mutex_t lock;
+    xiaotai_signal_t changed, work;
+    atomic_uint head, tail;
+    atomic_int phase;
+    atomic_bool lost, discard, finished;
+    Event ring[DEPTH];
+    char message[FRAME];
+    size_t used, total;
+    int32_t sub_id, pub_id;
+    bool started, ready, received, requested, submitted, terminal;
+    int64_t deadline;
+    xiaotai_err_t result;
+    Delivery delivery;
+};
+static void lock(Attempt *a)
+{
+    xiaotai_mutex_lock(&a->lock, XIAOTAI_WAIT_FOREVER);
+}
+static void unlock(Attempt *a)
+{
+    xiaotai_mutex_unlock(&a->lock);
+}
+
+// Normalize the whole field, including bytes after NUL. Never branch on
+// equality of one field before comparing the other.
+static unsigned difference(const char *a, const char *b, size_t cap)
+{
+    unsigned live_a = 1, live_b = 1, na = 0, nb = 0;
+    volatile unsigned diff = 0;
+    for (size_t i = 0; i < cap; i++) {
+        unsigned x = (unsigned char)a[i], y = (unsigned char)b[i];
+        live_a &= x != 0;
+        live_b &= y != 0;
+        na += live_a;
+        nb += live_b;
+        diff |= (x & (0u - live_a)) ^ (y & (0u - live_b));
+    }
+    return diff | (na ^ nb);
+}
+static bool equal(const Identity *a, const Identity *b)
+{
+    unsigned d = difference(a->device_id, b->device_id, sizeof a->device_id);
+    d |= difference(a->device_key, b->device_key, sizeof a->device_key);
+    return d == 0;
+}
+static bool valid_ref(Binding *b, Grant ref)
+{
+    return b && !b->closed && b->delivered && ref.opaque[0] == b->ref.opaque[0] &&
+           ref.opaque[1] == b->ref.opaque[1];
+}
+
+static void owner(void *ctx, const xiaotai_mqtt_event_t *in)
+{
+    Attempt *a = ctx;
+    if (atomic_load(&a->discard))
+        return;
+    int64_t now = xiaotai_time_us();
+    unsigned head = atomic_load(&a->head);
+    if (head - atomic_load(&a->tail) >= DEPTH) {
+        atomic_store(&a->lost, true);
+    } else {
+        Event *e = &a->ring[head % DEPTH];
+        e->at = now;
+        e->operation = atomic_load(&a->phase);
+        e->kind = in->kind;
+        e->id = in->message_id;
+        if (in->kind == XIAOTAI_MQTT_SUBSCRIBED)
+            e->accepted = in->granted_count == 1 && in->granted && in->granted[0] == 1;
+        if (in->kind == XIAOTAI_MQTT_ERROR)
+            e->invalid = in->error == XIAOTAI_MQTT_ERROR_PROTOCOL;
+        if (in->kind == XIAOTAI_MQTT_DATA) {
+            if (!in->topic || in->topic_size != strlen(a->cmd) || memcmp(in->topic, a->cmd, in->topic_size))
+                return;
+            e->invalid = in->retained || !in->total || in->total > FRAME || in->offset > in->total ||
+                         in->size > in->total - in->offset || (!in->data && in->size);
+            e->offset = in->offset;
+            e->total = in->total;
+            e->size = in->size;
+            if (!e->invalid && in->size)
+                memcpy(e->bytes, in->data, in->size);
+        }
+        atomic_store(&a->head, head + 1);
+    }
+    xiaotai_signal_give(&a->work);
+}
+
+static void finish(Attempt *a, xiaotai_err_t result)
+{
+    a->result = result;
+    a->terminal = true;
+    atomic_store(&a->discard, true);
+    xiaotai_signal_give(&a->work);
+    xiaotai_signal_give(&a->changed);
+}
+static void reject(Attempt *a, Reason reason)
+{
+    a->binding->fault = reason;
+    finish(a, XIAOTAI_ERR_INVALID_RESPONSE);
+}
+static bool duplicate(const xiaotai_json_doc_t *d, size_t count, int parent, const char *key)
+{
+    unsigned hits = 0;
+    for (size_t i = 1; i < count; i++)
+        if (d->tokens[i].parent == parent && xiaotai_json_equals(d, (int)i, key))
+            hits++;
+    return hits > 1;
+}
+
+static void grant(Attempt *a)
+{
+    Binding *b = a->binding;
+    xiaotai_json_token_t tokens[XIAOTAI_API_REPLY_TOKENS];
+    xiaotai_json_doc_t doc;
+    size_t n;
+    Identity id = {0};
+    if (memchr(a->message, 0, a->used) ||
+        xiaotai_json_parse(a->message, a->used, tokens, XIAOTAI_API_REPLY_TOKENS, &n, &doc) ||
+        tokens[0].type != XIAOTAI_JSON_OBJECT || duplicate(&doc, n, 0, "type"))
+        goto malformed;
+    int type = xiaotai_json_get(&doc, 0, "type");
+    if (type < 0 || tokens[type].type != XIAOTAI_JSON_STRING)
+        goto malformed;
+    if (!xiaotai_json_equals(&doc, type, "auth_grant"))
+        return;
+    int payload = xiaotai_json_get(&doc, 0, "payload");
+    if (payload < 0 || duplicate(&doc, n, 0, "payload") || duplicate(&doc, n, payload, "device_id") ||
+        duplicate(&doc, n, payload, "device_key") ||
+        xiaotai_api_grant_parse("auth_grant", a->message, a->used, id.device_id, sizeof id.device_id,
+                                id.device_key, sizeof id.device_key) != XIAOTAI_API_GRANT_IDENTITY)
+        goto malformed;
+    if (b->baseline.device_id[0] && !equal(&b->baseline, &id)) {
+        reject(a, XIAOTAI_CLOUD_SERVICE_BIND_IDENTITY_MISMATCH);
+    } else {
+        if (!b->baseline.device_id[0])
+            b->baseline = id;
+        a->received = true;
+        xiaotai_signal_give(&a->changed);
+    }
+    xiaotai_cloud_service_identity_clear(&id);
+    return;
+malformed:
+    xiaotai_cloud_service_identity_clear(&id);
+    reject(a, XIAOTAI_CLOUD_SERVICE_BIND_MALFORMED_GRANT);
+}
+
+static void fragment(Attempt *a, const Event *e)
+{
+    if (e->invalid || e->offset != a->used || (a->used && a->total != e->total)) {
+        reject(a, XIAOTAI_CLOUD_SERVICE_BIND_MALFORMED_GRANT);
+        return;
+    }
+    a->total = e->total;
+    memcpy(a->message + a->used, e->bytes, e->size);
+    a->used += e->size;
+    if (a->used == a->total) {
+        grant(a);
+        erase(a->message, a->used);
+        a->used = a->total = 0;
+    }
+}
+
+static xiaotai_err_t start(Attempt *a)
+{
+    xiaotai_api_binding_t *cred = &a->binding->credentials;
+    xiaotai_mqtt_config_t cfg = {.uri = a->uri,
+                                 .client_id = cred->temp_client_id,
+                                 .username = cred->temp_client_id,
+                                 .password = cred->temp_token,
+                                 .handler = owner,
+                                 .ctx = a};
+    xiaotai_mqtt_create_options_t opts = {.struct_size = sizeof opts,
+                                          .reconnect = XIAOTAI_MQTT_RECONNECT_DISABLED};
+    xiaotai_err_t e = xiaotai_mqtt_create_with_options(&cfg, &opts, &a->client);
+    if (e == XIAOTAI_ERR_NOT_SUPPORTED) {
+        if (a->interval > INT_MAX)
+            return XIAOTAI_ERR_INVALID_ARG;
+        cfg.reconnect_ms = a->interval;
+        e = xiaotai_mqtt_create(&cfg, &a->client);
+    }
+    if (!e && atomic_load(&a->discard))
+        return XIAOTAI_ERR_TIMEOUT;
+    if (!e)
+        e = xiaotai_mqtt_start(a->client);
+    a->started = !e;
+    return e;
+}
+
+static void subscribe(Attempt *a)
+{
+    if (atomic_load(&a->phase) != DIAL) {
+        finish(a, XIAOTAI_FAIL);
+        return;
+    }
+    atomic_store(&a->phase, SUBSCRIBE);
+    xiaotai_mqtt_topic_t topic = {.topic = a->cmd, .qos = 1};
+    unlock(a);
+    xiaotai_err_t e = xiaotai_mqtt_subscribe(a->client, &topic, 1, &a->sub_id);
+    lock(a);
+    if (!a->terminal && (e || a->sub_id <= 0))
+        finish(a, e ? e : XIAOTAI_FAIL);
+}
+
+static void consume(Attempt *a, const Event *e)
+{
+    if (e->at >= a->deadline) {
+        finish(a, XIAOTAI_ERR_TIMEOUT);
+        return;
+    }
+    switch (e->kind) {
+    case XIAOTAI_MQTT_CONNECTED:
+        subscribe(a);
+        break;
+    case XIAOTAI_MQTT_SUBSCRIBED:
+        if (e->operation == SUBSCRIBE && !a->ready && e->id > 0 && e->id == a->sub_id) {
+            if (!e->accepted)
+                reject(a, XIAOTAI_CLOUD_SERVICE_BIND_SUBSCRIPTION_REJECTED);
+            else {
+                a->ready = true;
+                atomic_store(&a->phase, LISTEN);
+                xiaotai_signal_give(&a->changed);
+            }
+        }
+        break;
+    case XIAOTAI_MQTT_ERROR:
+        if (e->invalid && e->id > 0 && e->id == a->sub_id && !a->ready)
+            reject(a, XIAOTAI_CLOUD_SERVICE_BIND_SUBSCRIPTION_REJECTED);
+        else
+            finish(a, XIAOTAI_FAIL);
+        break;
+    case XIAOTAI_MQTT_DISCONNECTED:
+        finish(a, XIAOTAI_FAIL);
+        break;
+    case XIAOTAI_MQTT_DATA:
+        if (a->ready)
+            fragment(a, e);
+        break;
+    case XIAOTAI_MQTT_PUBLISHED:
+        if (e->operation == SEND && e->id > 0 && e->id == a->pub_id && a->submitted) {
+            a->delivery = XIAOTAI_CLOUD_SERVICE_BROKER_CONFIRMED;
+            a->binding->confirmed = true;
+            atomic_store(&a->phase, ACKED);
+            finish(a, XIAOTAI_OK);
+        }
+        break;
+    case XIAOTAI_MQTT_WAKE:
+        break;
+    }
+}
+
+static void publish(Attempt *a)
+{
+    static const char body[] = "{\"ack\":true}";
+    a->submitted = true;
+    a->delivery = XIAOTAI_CLOUD_SERVICE_UNKNOWN;
+    atomic_store(&a->phase, SEND);
+    unlock(a);
+    xiaotai_err_t e =
+        xiaotai_mqtt_publish(a->client, a->ack, body, sizeof body - 1, 1, XIAOTAI_MQTT_SEND_NOW, &a->pub_id);
+    lock(a);
+    if (a->terminal)
+        return;
+    if (e == XIAOTAI_ERR_NO_MEM || e == XIAOTAI_ERR_INVALID_ARG || e == XIAOTAI_ERR_INVALID_STATE) {
+        a->delivery = XIAOTAI_CLOUD_SERVICE_NOT_SENT;
+        finish(a, e == XIAOTAI_ERR_INVALID_STATE ? XIAOTAI_FAIL : e);
+    } else if (e || a->pub_id <= 0)
+        finish(a, XIAOTAI_FAIL);
+}
+
+// The port executor owns a submitted stop until wait_stopped reports a
+// terminal result. A timeout only ends one wait. The port decides retry safety.
+static void cleanup(Attempt *a)
+{
+    xiaotai_mqtt_stop_ticket_t ticket = 0;
+    bool stopped = !a->started, reported = false;
+    int64_t warn = after_ms(2000);
+    while (a->client) {
+        xiaotai_err_t e;
+        if (stopped) {
+            e = xiaotai_mqtt_destroy(a->client);
+            if (!e)
+                break;
+        } else if (!ticket) {
+            e = xiaotai_mqtt_request_stop(a->client, &ticket);
+            if (!e)
+                continue;
+        } else {
+            e = xiaotai_mqtt_wait_stopped(a->client, ticket, 100);
+            if (!e) {
+                stopped = true;
+                continue;
+            }
+            if (e == XIAOTAI_FAIL)
+                ticket = 0;
+        }
+        if (!reported && !left_ms(warn)) {
+            static const char fault[] = "Cloud cleanup stalled. Please restart device.\n";
+            xiaotai_console_write(fault, sizeof fault - 1);
+            reported = true;
+        }
+        xiaotai_delay_ms(reported ? 1000 : 10);
+    }
+    atomic_fetch_sub(&occupied, 1);
+    atomic_store(&a->finished, true);
+    xiaotai_task_exit();
+}
+
+static void worker(void *ctx)
+{
+    Attempt *a = ctx;
+    xiaotai_err_t e = start(a);
+    lock(a);
+    if (e && !a->terminal)
+        finish(a, e);
+    while (!a->terminal) {
+        if (atomic_load(&a->lost)) {
+            finish(a, XIAOTAI_FAIL);
+            break;
+        }
+        unsigned tail = atomic_load(&a->tail);
+        if (tail != atomic_load(&a->head)) {
+            Event *event = &a->ring[tail % DEPTH];
+            consume(a, event);
+            erase(event, sizeof *event);
+            atomic_store(&a->tail, tail + 1);
+            continue;
+        }
+        uint32_t wait = left_ms(a->deadline);
+        if (!wait) {
+            unlock(a);
+            e = xiaotai_mqtt_wake(a->client);
+            lock(a);
+            if (!a->terminal && (e || tail == atomic_load(&a->head)))
+                finish(a, XIAOTAI_ERR_TIMEOUT);
+            continue;
+        }
+        if (a->requested && !a->submitted) {
+            // Recheck ingress before committing to the write. Never overtake a queued conflict.
+            if (atomic_load(&a->lost) || tail != atomic_load(&a->head))
+                continue;
+            publish(a);
+            continue;
+        }
+        unlock(a);
+        xiaotai_signal_take(&a->work, wait);
+        lock(a);
+    }
+    unlock(a);
+    cleanup(a);
+}
+
+static void dispose(Attempt *a)
+{
+    xiaotai_signal_deinit(&a->changed);
+    xiaotai_signal_deinit(&a->work);
+    xiaotai_mutex_deinit(&a->lock);
+    erase(a, sizeof *a);
+    xiaotai_mem_free(a);
+}
+static bool reap(Binding *b)
+{
+    if (!b->current)
+        return true;
+    if (!atomic_load(&b->current->finished))
+        return false;
+    dispose(b->current);
+    b->current = NULL;
+    return true;
+}
+static xiaotai_err_t launch(Session *s, int64_t end)
+{
+    Binding *b = s->binding;
+    if (!service(s, "mqtt"))
+        return XIAOTAI_ERR_NOT_FOUND;
+    if (strpbrk(b->credentials.temp_client_id, "/+#"))
+        return XIAOTAI_ERR_INVALID_RESPONSE;
+    if (atomic_fetch_add(&occupied, 1) >= SLOT_LIMIT) {
+        atomic_fetch_sub(&occupied, 1);
+        return XIAOTAI_ERR_BUSY;
+    }
+    Attempt *a = xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1, sizeof *a);
+    xiaotai_err_t e = XIAOTAI_ERR_NO_MEM;
+    if (!a)
+        goto fail;
+    a->binding = b;
+    a->deadline = end;
+    a->uri = service(s, "mqtt");
+    uint64_t interval = (uint64_t)s->opts.bind_budget_ms + s->opts.cleanup_margin_ms;
+    a->interval = interval > INT_MAX ? UINT_MAX : (uint32_t)interval;
+    snprintf(a->cmd, sizeof a->cmd, "device/%s/cmd", b->credentials.temp_client_id);
+    snprintf(a->ack, sizeof a->ack, "device/%s/ack", b->credentials.temp_client_id);
+    if ((e = xiaotai_mutex_init(&a->lock)))
+        goto fail;
+    if ((e = xiaotai_signal_init(&a->work)))
+        goto mutex;
+    if ((e = xiaotai_signal_init(&a->changed)))
+        goto work;
+    xiaotai_task_config_t cfg = {.name = "bind_guest",
+                                 .entry = worker,
+                                 .arg = a,
+                                 .stack_bytes = 12288,
+                                 .priority = 4,
+                                 .core = XIAOTAI_CORE_ANY};
+    e = xiaotai_task_create(&cfg, &a->worker);
+    if (!e) {
+        b->current = a;
+        b->consumed = true;
+        return 0;
+    }
+    xiaotai_signal_deinit(&a->changed);
+work:
+    xiaotai_signal_deinit(&a->work);
+mutex:
+    xiaotai_mutex_deinit(&a->lock);
+fail:
+    xiaotai_mem_free(a);
+    atomic_fetch_sub(&occupied, 1);
+    return e;
+}
+
+// Public calls hold EXCLUSIVE. The attempt lock arbitrates the deadline with
+// callback consumption, but never spans a blocking transport operation.
+typedef enum { OPEN, RECEIVE, CONFIRM, RETRY } Action;
+static xiaotai_err_t operate(Session *s, Action op, Grant ref, Grant *out, const Identity *expected,
+                             xiaotai_cloud_service_save_state saved, uint32_t ms, Delivery *delivery,
+                             Reason *reason)
+{
+    if (reason)
+        *reason = XIAOTAI_CLOUD_SERVICE_BIND_REASON_NONE;
+    if (delivery)
+        *delivery = XIAOTAI_CLOUD_SERVICE_NOT_SENT;
+    if (out)
+        *out = (Grant){0};
+    if (!reason || !ms || (op == RECEIVE && !out) || (op >= CONFIRM && !delivery))
+        return XIAOTAI_ERR_INVALID_ARG;
+    int64_t end = after_ms(ms);
+    xiaotai_err_t e = cloud_enter(s, EXCLUSIVE);
+    if (e)
+        return e;
+    Binding *b = s->binding;
+    if (!b || b->closed)
+        return cloud_leave(s, EXCLUSIVE, XIAOTAI_ERR_INVALID_STATE);
+    if (b->expires < end)
+        end = b->expires;
+    Attempt *a = b->current;
+    if (a)
+        lock(a);
+    if (b->fault) {
+        *reason = b->fault;
+        e = XIAOTAI_ERR_INVALID_RESPONSE;
+    } else if (op >= CONFIRM && (!valid_ref(b, ref) || b->confirmed))
+        e = XIAOTAI_ERR_INVALID_STATE;
+    else if (op == RETRY) {
+        if (!expected || (saved != XIAOTAI_CLOUD_SERVICE_SAVED && saved != XIAOTAI_CLOUD_SERVICE_SAVE_PENDING))
+            e = XIAOTAI_ERR_INVALID_ARG;
+        else if ((e = field(expected->device_id, 65, true)) == 0 &&
+                 (e = field(expected->device_key, 257, true)) == 0) {
+            if (!equal(expected, &b->baseline)) {
+                *reason = b->fault = XIAOTAI_CLOUD_SERVICE_BIND_IDENTITY_MISMATCH;
+                if (a && !a->terminal)
+                    finish(a, XIAOTAI_ERR_INVALID_RESPONSE);
+                e = XIAOTAI_ERR_INVALID_RESPONSE;
+            } else if (a && !atomic_load(&a->finished))
+                e = XIAOTAI_ERR_BUSY;
+        }
+    } else if (op == OPEN && (b->consumed || a))
+        e = XIAOTAI_ERR_INVALID_STATE;
+    else if (op == RECEIVE && (!a || b->delivered))
+        e = XIAOTAI_ERR_INVALID_STATE;
+    else if (op == CONFIRM && (!a || a->requested))
+        e = XIAOTAI_ERR_INVALID_STATE;
+    if (a)
+        unlock(a);
+    if (e)
+        return cloud_leave(s, EXCLUSIVE, e);
+    if (!left_ms(end))
+        return cloud_leave(s, EXCLUSIVE,
+                           b->expires <= xiaotai_time_us() ? XIAOTAI_ERR_INVALID_STATE : XIAOTAI_ERR_TIMEOUT);
+    if (op == OPEN || op == RETRY) {
+        if (!reap(b))
+            return cloud_leave(s, EXCLUSIVE, XIAOTAI_ERR_BUSY);
+        e = launch(s, end);
+        if (e)
+            return cloud_leave(s, EXCLUSIVE, e);
+        a = b->current;
+    }
+    lock(a);
+    if (!a->terminal) {
+        a->deadline = end;
+        xiaotai_signal_give(&a->work);
+    }
+    for (;;) {
+        if (a->terminal) {
+            e = a->result;
+            break;
+        }
+        uint32_t wait = left_ms(end);
+        if (!wait) {
+            finish(a, XIAOTAI_ERR_TIMEOUT);
+            xiaotai_signal_give(&a->work);
+            e = XIAOTAI_ERR_TIMEOUT;
+            break;
+        }
+        if (op == OPEN && a->ready)
+            break;
+        if (a->received) {
+            if (op == RECEIVE) {
+                b->delivered = true;
+                *out = b->ref;
+                break;
+            }
+            if (op == RETRY && saved == XIAOTAI_CLOUD_SERVICE_SAVE_PENDING)
+                break;
+            if (op >= CONFIRM && !a->requested) {
+                a->requested = true;
+                xiaotai_signal_give(&a->work);
+            }
+        }
+        unlock(a);
+        xiaotai_signal_take(&a->changed, wait);
+        lock(a);
+    }
+    if (!a->terminal) {
+        a->deadline = b->expires;
+        xiaotai_signal_give(&a->work);
+    }
+    if (delivery)
+        *delivery = a->delivery;
+    *reason = b->fault;
+    unlock(a);
+    return cloud_leave(s, EXCLUSIVE, e);
+}
+
+xiaotai_err_t cloud_release_binding(Session *s)
+{
+    Binding *b = s->binding;
+    if (!b)
+        return 0;
+    b->closed = true;
+    if (!reap(b)) {
+        Attempt *a = b->current;
+        lock(a);
+        if (!a->terminal)
+            finish(a, XIAOTAI_ERR_INVALID_STATE);
+        xiaotai_signal_give(&a->work);
+        unlock(a);
+        return XIAOTAI_ERR_BUSY;
+    }
+    erase(b, sizeof *b);
+    xiaotai_mem_free(b);
+    s->binding = NULL;
+    return 0;
+}
+xiaotai_err_t xiaotai_cloud_service_bind_close(Session *s)
+{
+    xiaotai_err_t e = cloud_enter(s, EXCLUSIVE);
+    if (e)
+        return e;
+    return cloud_leave(s, EXCLUSIVE, cloud_release_binding(s));
+}
+
+xiaotai_err_t xiaotai_cloud_service_bind_report(Session *s, const xiaotai_cloud_service_report_fields *in,
+                                                uint32_t ms)
+{
+    if (!in || !ms)
+        return XIAOTAI_ERR_INVALID_ARG;
+    xiaotai_err_t e = cloud_enter(s, EXCLUSIVE);
+    if (e)
+        return e;
+    Binding *old = s->binding;
+    if (old && old->current)
+        return cloud_leave(s, EXCLUSIVE, XIAOTAI_ERR_BUSY);
+    Binding *b = xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1, sizeof *b);
+    if (!b)
+        return cloud_leave(s, EXCLUSIVE, XIAOTAI_ERR_NO_MEM);
+    e = cloud_auth(s, in->identity, in->fingerprint, ms, &b->credentials);
+    bool keep = e == XIAOTAI_ERR_BUSY && old && !old->closed && !old->consumed && left_ms(old->expires) &&
+                !field(in->fingerprint, sizeof in->fingerprint, true) &&
+                !strcmp(in->fingerprint, old->fingerprint) &&
+                (in->identity ? equal(&old->supplied, in->identity) : !old->supplied.device_id[0]);
+    if (!keep)
+        cloud_release_binding(s);
+    if (!e) {
+        strcpy(b->fingerprint, in->fingerprint);
+        if (in->identity)
+            b->baseline = b->supplied = *in->identity;
+        b->expires = after_ms(s->opts.bind_budget_ms);
+        b->ref = (Grant){{s->serial, ++s->grant_generation}};
+        s->binding = b;
+    } else {
+        erase(b, sizeof *b);
+        xiaotai_mem_free(b);
+    }
+    return cloud_leave(s, EXCLUSIVE, e);
+}
+xiaotai_err_t xiaotai_cloud_service_bind_code(Session *s, char *code, size_t cap,
+                                              xiaotai_cloud_service_expiry *expiry)
+{
+    if (expiry)
+        *expiry = (xiaotai_cloud_service_expiry){0};
+    if (code && cap)
+        *code = 0;
+    if (!code || !expiry)
+        return XIAOTAI_ERR_INVALID_ARG;
+    xiaotai_err_t e = cloud_enter(s, EXCLUSIVE);
+    if (e)
+        return e;
+    Binding *b = s->binding;
+    if (!b || b->closed || !left_ms(b->expires))
+        e = XIAOTAI_ERR_INVALID_STATE;
+    else if (cap <= strlen(b->credentials.code))
+        e = XIAOTAI_ERR_INVALID_SIZE;
+    else
+        strcpy(code, b->credentials.code);
+    return cloud_leave(s, EXCLUSIVE, e);
+}
+xiaotai_err_t xiaotai_cloud_service_bind_open(Session *s, uint32_t ms, Reason *reason)
+{
+    return operate(s, OPEN, (Grant){0}, NULL, NULL, XIAOTAI_CLOUD_SERVICE_SAVE_PENDING, ms, NULL, reason);
+}
+xiaotai_err_t xiaotai_cloud_service_bind_receive(Session *s, uint32_t ms, Grant *out, Reason *reason)
+{
+    return operate(s, RECEIVE, (Grant){0}, out, NULL, XIAOTAI_CLOUD_SERVICE_SAVE_PENDING, ms, NULL, reason);
+}
+xiaotai_err_t xiaotai_cloud_service_bind_read_identity(Session *s, Grant ref, Identity *out)
+{
+    if (!out)
+        return XIAOTAI_ERR_INVALID_ARG;
+    xiaotai_cloud_service_identity_clear(out);
+    xiaotai_err_t e = cloud_enter(s, EXCLUSIVE);
+    if (e)
+        return e;
+    Binding *b = s->binding;
+    if (!valid_ref(b, ref))
+        e = XIAOTAI_ERR_INVALID_STATE;
+    else
+        *out = b->baseline;
+    return cloud_leave(s, EXCLUSIVE, e);
+}
+xiaotai_err_t xiaotai_cloud_service_bind_confirm(Session *s, Grant ref, uint32_t ms, Delivery *out, Reason *reason)
+{
+    return operate(s, CONFIRM, ref, NULL, NULL, XIAOTAI_CLOUD_SERVICE_SAVED, ms, out, reason);
+}
+xiaotai_err_t xiaotai_cloud_service_bind_retry(Session *s, Grant ref, const Identity *expected,
+                                               xiaotai_cloud_service_save_state saved, uint32_t ms, Delivery *out,
+                                               Reason *reason)
+{
+    return operate(s, RETRY, ref, NULL, expected, saved, ms, out, reason);
+}

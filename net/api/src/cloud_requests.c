@@ -1,0 +1,389 @@
+// SPDX-License-Identifier: MIT
+#include "cloud_internal.h"
+#include "xiaotai/json.h"
+
+typedef struct {
+    char json[2048], body[8192];
+    xiaotai_json_token_t tokens[128];
+    xiaotai_json_doc_t doc;
+} Request;
+static bool utf8(const char *text)
+{
+    const unsigned char *p = (const unsigned char *)text;
+    while (*p) {
+        unsigned c = *p++;
+        if (c < 128)
+            continue;
+        if (c < 194 || c > 244 || (c == 224 && *p < 160) || (c == 237 && *p >= 160) || (c == 240 && *p < 144) ||
+            (c == 244 && *p >= 144))
+            return false;
+        for (unsigned n = c < 224 ? 1 : c < 240 ? 2 : 3; n; n--)
+            if ((*p++ & 192) != 128)
+                return false;
+    }
+    return true;
+}
+
+static bool version(char *v, unsigned *build)
+{
+    char *p = v;
+    for (int part = 0; part < 3; part++) {
+        if (part && *p++ != '.')
+            return false;
+        size_t n = strspn(p, "0123456789");
+        if (!n || n > 5 || (n > 1 && *p == '0'))
+            return false;
+        p += n;
+    }
+    *build = 1000;
+    if (!strcmp(p, "-dev"))
+        *build = 0;
+    else if (*p) {
+        if (strncmp(p, "-rc.", 4) || p[4] == '0' || !p[4] || strlen(p + 4) > 3)
+            return false;
+        *build = 0;
+        for (char *q = p + 4; *q; q++) {
+            if (*q < '0' || *q > '9')
+                return false;
+            *build = 10 * (*build) + (*q - '0');
+        }
+    }
+    *p = 0;
+    return true;
+}
+
+static xiaotai_err_t profile(Session *s, const xiaotai_cloud_service_profile_fields *f, Request *r)
+{
+    if (!f)
+        return XIAOTAI_ERR_INVALID_ARG;
+    const char *values[] = {f->version, f->chip, f->board, f->hw_rev, f->family};
+    for (unsigned i = 0; i < 5; i++) {
+        xiaotai_err_t e = field(values[i], i ? 48 : 24, i < 3);
+        if (e)
+            return e;
+        if (!utf8(values[i]))
+            return XIAOTAI_ERR_INVALID_ARG;
+    }
+    char core[24];
+    strcpy(core, f->version);
+    unsigned build;
+    if (!version(core, &build))
+        return XIAOTAI_ERR_INVALID_ARG;
+    xiaotai_json_writer_t w;
+    xiaotai_json_writer_init(&w, r->json, sizeof r->json);
+    xiaotai_json_object_begin(&w, NULL);
+    xiaotai_json_put_string(&w, "type", "device.profile");
+    xiaotai_json_object_begin(&w, "hardware");
+    xiaotai_json_put_string(&w, "chip_model", f->chip);
+    xiaotai_json_put_string(&w, "board_model", f->board);
+    if (*f->hw_rev)
+        xiaotai_json_put_string(&w, "hw_rev", f->hw_rev);
+    xiaotai_json_object_end(&w);
+    if (*f->family)
+        xiaotai_json_put_string(&w, "firmware_family", f->family);
+    xiaotai_json_put_string(&w, "firmware_version", core);
+    xiaotai_json_put_int(&w, "build_number", build);
+    xiaotai_json_object_end(&w);
+    size_t len;
+    xiaotai_err_t e = xiaotai_json_writer_end(&w, &len);
+    if (e)
+        return e;
+    xiaotai_api_t api = {.transport = xiaotai_api_http_transport,
+                         .body = r->body,
+                         .capacity = sizeof r->body,
+                         .timeout_ms = s->opts.http_ms};
+    return xiaotai_api_profile(&api, service(s, "device"), s->token, r->json, len, NULL);
+}
+
+typedef enum {
+    PROFILE,
+    JOIN,
+    CREATE,
+    ASSIGN,
+    CONNECT,
+    PRESENCE,
+    LEAVE,
+    INFO,
+    CALL,
+    REJECT_CALL,
+    CANCEL,
+    HANGUP
+} Operation;
+typedef struct {
+    Operation op;
+    const xiaotai_cloud_service_profile_fields *profile;
+    const char *code, *password, *room, *peer;
+    const xiaotai_cloud_service_link *link;
+    const xiaotai_cloud_service_room *assignment;
+    xiaotai_cloud_service_state state;
+    bool video;
+    xiaotai_cloud_service_access *access;
+    xiaotai_cloud_service_room *assigned;
+    char *out;
+    size_t cap;
+} Input;
+
+static const char *const paths[] = {[JOIN] = "/v1/call/group/device/join",
+                                    [CREATE] = "/v1/call/group/device/create",
+                                    [ASSIGN] = "/v1/call/group/device/assignment",
+                                    [CONNECT] = "/v1/call/group/device/connect-token",
+                                    [PRESENCE] = "/v1/call/group/device/presence",
+                                    [LEAVE] = "/v1/call/group/device/leave",
+                                    [INFO] = "/v1/call/device/info",
+                                    [CALL] = "/v1/call/request",
+                                    [REJECT_CALL] = "/v1/call/reject",
+                                    [CANCEL] = "/v1/call/cancel",
+                                    [HANGUP] = "/v1/call/hangup"};
+
+static xiaotai_err_t decimal_field(const char *p, size_t digits)
+{
+    xiaotai_err_t e = field(p, digits + 1, true);
+    if (e)
+        return e;
+    return strspn(p, "0123456789") == digits ? 0 : XIAOTAI_ERR_INVALID_ARG;
+}
+static xiaotai_err_t payload(const Input *a, Request *r, size_t *len)
+{
+    xiaotai_json_writer_t w;
+    xiaotai_json_writer_init(&w, r->json, sizeof r->json);
+    xiaotai_json_object_begin(&w, NULL);
+    xiaotai_err_t e;
+    if (a->op == JOIN) {
+        if ((e = decimal_field(a->code, 6)))
+            return e;
+        xiaotai_json_put_string(&w, "room_code", a->code);
+    }
+    if (a->op == JOIN || a->op == CREATE) {
+        if ((e = decimal_field(a->password, 4)))
+            return e;
+        xiaotai_json_put_string(&w, "password", a->password);
+    }
+    if (a->op == CALL || a->op == INFO) {
+        if ((e = field(a->peer, 65, true)))
+            return e;
+        if (a->op == CALL) {
+            xiaotai_json_array_begin(&w, "targets");
+            xiaotai_json_put_string(&w, NULL, a->peer);
+            xiaotai_json_array_end(&w);
+            xiaotai_json_put_string(&w, "call_type", a->video ? "video" : "audio");
+        } else {
+            xiaotai_json_put_string(&w, "device_id", a->peer);
+            xiaotai_json_put_string(&w, "purpose", "call");
+        }
+    }
+    if (a->op == CONNECT || a->op == PRESENCE || a->op == LEAVE) {
+        const xiaotai_cloud_service_room *room = a->op == LEAVE ? a->assignment : a->link ? &a->link->room : NULL;
+        if (!room || !room->assigned)
+            return XIAOTAI_ERR_INVALID_ARG;
+        if ((e = field(room->id, sizeof room->id, true)))
+            return e;
+        xiaotai_json_put_string(&w, "room_id", room->id);
+        xiaotai_json_put_int(&w, "assignment_version", room->version);
+        if (a->link) {
+            const char *sid = a->link->session_id;
+            if ((e = field(sid, 33, true)))
+                return e;
+            if (strspn(sid, "0123456789abcdefABCDEF") != 32)
+                return XIAOTAI_ERR_INVALID_ARG;
+            xiaotai_json_put_string(&w, "session_id", sid);
+        }
+        if (a->op == PRESENCE) {
+            if (a->state != XIAOTAI_CLOUD_SERVICE_JOINED && a->state != XIAOTAI_CLOUD_SERVICE_LEFT)
+                return XIAOTAI_ERR_INVALID_ARG;
+            xiaotai_json_put_string(&w, "state", a->state == XIAOTAI_CLOUD_SERVICE_JOINED ? "joined" : "left");
+        }
+    }
+    if (a->op == INFO || a->op >= REJECT_CALL) {
+        if ((e = field(a->room, 64, true)))
+            return e;
+        xiaotai_json_put_string(&w, "room_id", a->room);
+        if (a->op == HANGUP || a->op == REJECT_CALL)
+            xiaotai_json_put_string(&w, "reason", a->op == HANGUP ? "hangup" : "decline");
+    }
+    xiaotai_json_object_end(&w);
+    return xiaotai_json_writer_end(&w, len);
+}
+
+static xiaotai_err_t read_text(Request *r, const char *path, char *out, size_t cap)
+{
+    xiaotai_err_t e = xiaotai_json_string(&r->doc, xiaotai_json_find(&r->doc, 0, path), out, cap, NULL);
+    return e == XIAOTAI_ERR_INVALID_SIZE ? e : e || !*out ? XIAOTAI_ERR_INVALID_RESPONSE : 0;
+}
+static xiaotai_err_t decode(Session *s, const Input *a, Request *r)
+{
+    xiaotai_err_t e;
+    if (a->op == ASSIGN) {
+        xiaotai_cloud_service_room room = {0};
+        int i = xiaotai_json_find(&r->doc, 0, "data.room_id");
+        if (i >= 0 && r->tokens[i].type != XIAOTAI_JSON_NULL) {
+            if ((e = read_text(r, "data.room_id", room.id, sizeof room.id)))
+                return e;
+            if (xiaotai_json_find(&r->doc, 0, "data.room_code") >= 0 &&
+                (e = read_text(r, "data.room_code", room.code, sizeof room.code)))
+                return e;
+            if (xiaotai_json_int(&r->doc, xiaotai_json_find(&r->doc, 0, "data.assignment_version"), &room.version))
+                return XIAOTAI_ERR_INVALID_RESPONSE;
+            room.assigned = true;
+        }
+        *a->assigned = room;
+    } else if (a->op == CALL) {
+        char room[64];
+        if ((e = read_text(r, "data.room_id", room, sizeof room)))
+            return e;
+        if (strlen(room) >= a->cap)
+            return XIAOTAI_ERR_INVALID_SIZE;
+        strcpy(a->out, room);
+    } else if (a->op == CONNECT || a->op == INFO) {
+        xiaotai_api_ai_t access = {0};
+        bool group = a->op == CONNECT;
+        e = read_text(r, group ? "data.peer_id" : "data.device_id", access.peer, group ? sizeof access.peer : 65);
+        if (!e && !group && strcmp(access.peer, a->peer))
+            e = XIAOTAI_ERR_INVALID_RESPONSE;
+        if (!e)
+            e = read_text(r, "data.token", access.token, sizeof access.token);
+        if (!e) {
+            int64_t hb = 0;
+            xiaotai_json_int(&r->doc, xiaotai_json_find(&r->doc, 0, "data.heartbeat_seconds"), &hb);
+            s->heartbeat_s = group ? (hb > 0 && hb <= 300 ? (uint32_t)hb : 30) : 0;
+            s->next_room = 0;
+            s->access = access;
+            *a->access = (xiaotai_cloud_service_access){.ref = {{s->serial, ++s->access_generation}},
+                                                        .heartbeat_s = s->heartbeat_s};
+        }
+        erase(&access, sizeof access);
+        return e;
+    }
+    return 0;
+}
+
+static xiaotai_err_t request(Session *s, const Input *a, Request *r)
+{
+    if (a->op == PROFILE)
+        return profile(s, a->profile, r);
+    if (!service(s, "call"))
+        return XIAOTAI_ERR_NOT_FOUND;
+    size_t len = 0, size = 0;
+    xiaotai_err_t e = payload(a, r, &len);
+    if (e)
+        return e;
+    if (a->op == LEAVE || (a->op == PRESENCE && a->state == XIAOTAI_CLOUD_SERVICE_LEFT))
+        s->next_room = 0;
+    xiaotai_api_t api = {.transport = xiaotai_api_http_transport,
+                         .body = r->body,
+                         .capacity = sizeof r->body,
+                         .timeout_ms = s->opts.http_ms};
+    bool get = a->op == ASSIGN;
+    e = xiaotai_api_session(&api, service(s, "call"), paths[a->op], s->token, get ? NULL : r->json, get ? 0 : len,
+                            &size, NULL);
+    if (e)
+        return e;
+    size_t count;
+    if (xiaotai_json_parse(r->body, size, r->tokens, 128, &count, &r->doc) ||
+        r->tokens[0].type != XIAOTAI_JSON_OBJECT)
+        return XIAOTAI_ERR_INVALID_RESPONSE;
+    if (a->op == PRESENCE && a->state == XIAOTAI_CLOUD_SERVICE_JOINED) {
+        s->joined = *a->link;
+        s->next_room = after_ms((s->heartbeat_s ? s->heartbeat_s : 30) * 1000);
+        xiaotai_signal_give(&s->tick);
+    }
+    if (a->op == LEAVE || a->op == HANGUP || a->op == CANCEL)
+        erase(&s->access, sizeof s->access);
+    return decode(s, a, r);
+}
+
+static xiaotai_err_t invoke(Session *s, Input a)
+{
+    Request *r = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof *r);
+    if (!r)
+        return XIAOTAI_ERR_NO_MEM;
+    xiaotai_err_t e = request(s, &a, r);
+    erase(r, sizeof *r);
+    xiaotai_mem_free(r);
+    return e;
+}
+static xiaotai_err_t run(Session *s, Input a)
+{
+    enum admission admission = a.op == REJECT_CALL ? REJECT : BUSINESS;
+    xiaotai_err_t e = cloud_enter(s, admission);
+    if (e)
+        return e;
+    char snapshot[64];
+    if (a.op == REJECT_CALL) {
+        e = field(a.room, sizeof snapshot, true);
+        if (!e) {
+            strcpy(snapshot, a.room);
+            a.room = snapshot;
+        }
+    }
+    if (!e)
+        e = invoke(s, a);
+    return cloud_leave(s, admission, e);
+}
+void cloud_repeat_room(Session *s)
+{
+    s->next_room = after_ms((s->heartbeat_s ? s->heartbeat_s : 30) * 1000);
+    invoke(s, (Input){.op = PRESENCE, .link = &s->joined, .state = XIAOTAI_CLOUD_SERVICE_JOINED});
+}
+xiaotai_err_t xiaotai_cloud_service_profile(Session *s, const xiaotai_cloud_service_profile_fields *f)
+{
+    return run(s, (Input){.op = PROFILE, .profile = f});
+}
+xiaotai_err_t xiaotai_cloud_service_room_join(Session *s, const char *code, const char *password)
+{
+    return run(s, (Input){.op = JOIN, .code = code, .password = password});
+}
+xiaotai_err_t xiaotai_cloud_service_room_create(Session *s, const char *password)
+{
+    return run(s, (Input){.op = CREATE, .password = password});
+}
+xiaotai_err_t xiaotai_cloud_service_room_assignment(Session *s, xiaotai_cloud_service_room *out)
+{
+    if (!out)
+        return XIAOTAI_ERR_INVALID_ARG;
+    *out = (xiaotai_cloud_service_room){0};
+    return run(s, (Input){.op = ASSIGN, .assigned = out});
+}
+xiaotai_err_t xiaotai_cloud_service_room_connect(Session *s, const xiaotai_cloud_service_link *link,
+                                                 xiaotai_cloud_service_access *out)
+{
+    if (!out)
+        return XIAOTAI_ERR_INVALID_ARG;
+    *out = (xiaotai_cloud_service_access){0};
+    return run(s, (Input){.op = CONNECT, .link = link, .access = out});
+}
+xiaotai_err_t xiaotai_cloud_service_room_presence(Session *s, const xiaotai_cloud_service_link *link,
+                                                  xiaotai_cloud_service_state state)
+{
+    return run(s, (Input){.op = PRESENCE, .link = link, .state = state});
+}
+xiaotai_err_t xiaotai_cloud_service_room_leave(Session *s, const xiaotai_cloud_service_room *room)
+{
+    return run(s, (Input){.op = LEAVE, .assignment = room});
+}
+xiaotai_err_t xiaotai_cloud_service_call_info(Session *s, const char *peer, const char *room,
+                                              xiaotai_cloud_service_access *out)
+{
+    if (!out)
+        return XIAOTAI_ERR_INVALID_ARG;
+    *out = (xiaotai_cloud_service_access){0};
+    return run(s, (Input){.op = INFO, .peer = peer, .room = room, .access = out});
+}
+xiaotai_err_t xiaotai_cloud_service_call_request(Session *s, const char *peer, bool video, char *room, size_t cap)
+{
+    if (!room || !cap)
+        return XIAOTAI_ERR_INVALID_ARG;
+    *room = 0;
+    return run(s, (Input){.op = CALL, .peer = peer, .video = video, .out = room, .cap = cap});
+}
+xiaotai_err_t xiaotai_cloud_service_call_reject(Session *s, const char *room)
+{
+    return run(s, (Input){.op = REJECT_CALL, .room = room});
+}
+xiaotai_err_t xiaotai_cloud_service_call_cancel(Session *s, const char *room)
+{
+    return run(s, (Input){.op = CANCEL, .room = room});
+}
+xiaotai_err_t xiaotai_cloud_service_call_hangup(Session *s, const char *room)
+{
+    return run(s, (Input){.op = HANGUP, .room = room});
+}

@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+#include "xiaotai/cloud_service.h"
+#include "xiaotai/api.h"
+#include "xiaotai/discovery.h"
+#include "xiaotai/presence.h"
+#include "xiaotai/port/os.h"
+#include "xiaotai/port/mem.h"
+#include "xiaotai/port/atomic.h"
+#include <string.h>
+
+typedef xiaotai_cloud_service_session Session;
+typedef xiaotai_cloud_service_identity Identity;
+typedef xiaotai_cloud_service_bind_reason Reason;
+typedef xiaotai_cloud_service_delivery Delivery;
+typedef xiaotai_cloud_service_grant_ref Grant;
+typedef struct Binding Binding;
+enum admission { BUSINESS = 1, REJECT = 2, EXCLUSIVE = 4, DRAINING = 8, TICK = 16 };
+struct xiaotai_cloud_service_session {
+    xiaotai_cloud_service_session_options opts;
+    char url[256], device[65], token[1024];
+    xiaotai_discovery_t services;
+    bool discovered;
+    atomic_uint gate;
+    uint32_t serial, access_generation, grant_generation;
+    xiaotai_api_ai_t access;
+    xiaotai_presence_t *online;
+    int64_t next_online, next_room;
+    uint32_t heartbeat_s, online_count;
+    xiaotai_cloud_service_link joined;
+    xiaotai_task_t timer;
+    xiaotai_signal_t tick;
+    atomic_bool quit, finished;
+    Binding *binding;
+};
+static inline void erase(void *p, size_t n)
+{
+    volatile unsigned char *b = p;
+    while (n--)
+        *b++ = 0;
+}
+static inline xiaotai_err_t field(const char *p, size_t cap, bool required)
+{
+    if (!p)
+        return XIAOTAI_ERR_INVALID_ARG;
+    if (strnlen(p, cap) == cap)
+        return XIAOTAI_ERR_INVALID_SIZE;
+    return required && !*p ? XIAOTAI_ERR_INVALID_ARG : XIAOTAI_OK;
+}
+static inline int64_t after_ms(uint32_t ms)
+{
+    return xiaotai_time_us() + 1000LL * ms;
+}
+static inline uint32_t left_ms(int64_t end)
+{
+    int64_t us = end - xiaotai_time_us();
+    return us <= 0 ? 0 : (uint32_t)((us + 999) / 1000);
+}
+static inline const char *service(Session *s, const char *name)
+{
+    return xiaotai_discovery_find(&s->services, name);
+}
+xiaotai_err_t cloud_enter(Session *s, enum admission mode);
+xiaotai_err_t cloud_leave(Session *s, enum admission mode, xiaotai_err_t result);
+xiaotai_err_t cloud_auth(Session *s, const Identity *id, const char *fingerprint, uint32_t ms,
+                         xiaotai_api_binding_t *report);
+xiaotai_err_t cloud_release_binding(Session *s);
+
+void cloud_repeat_room(Session *s);
