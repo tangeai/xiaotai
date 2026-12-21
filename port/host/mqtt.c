@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #define _POSIX_C_SOURCE 200809L
 #include "mqtt_config.h"
+#include "mqtt_stop.h"
+#include "xiaotai/port/atomic.h"
 #include "xiaotai_mqtt_host.h"
 #include "mem_ledger.h"
 #include "xiaotai/port/mem.h"
@@ -10,6 +12,7 @@
 #include <time.h>
 
 #define HOST_EVENTS_MAX 32U
+#define HOST_EVENTS_BEFORE_WAKE 8U
 #define HOST_OBSERVATIONS_MAX 32U
 #define HOST_SUB_REQUESTS_MAX 32U
 
@@ -54,12 +57,16 @@ typedef struct {
 } worker_context_t;
 
 struct xiaotai_mqtt {
+    mqtt_stop_t stop;
+    bool disabled, owner_ready, cleaning, fail_stop, retry_safe;
+    bool paused[2], reached[2];
+    unsigned writers;
     mqtt_port_config_t cfg;
     pthread_mutex_t mutex;
     pthread_cond_t changed;
     pthread_t thread;
     worker_context_t *worker;
-    bool stopping, dispatching, wake, close_requested;
+    bool dispatching, wake, close_requested;
     bool send_suback, auto_puback, fail_next_write;
     xiaotai_mqtt_error_t conn_error;
     int32_t conn_detail;
@@ -76,6 +83,8 @@ struct xiaotai_mqtt {
     xiaotai_mqtt_stats_t stats;
 };
 
+_Static_assert(offsetof(xiaotai_mqtt_t, stop) == 0, "common MQTT lifecycle prefix");
+
 static uint64_t real_us(void)
 {
     struct timespec now;
@@ -91,14 +100,25 @@ static struct timespec absolute(uint64_t us)
 static uint64_t broker_us(const xiaotai_mqtt_t *c) { return real_us() + c->clock_offset; }
 static void changed(xiaotai_mqtt_t *c) { pthread_cond_broadcast(&c->changed); }
 
-static bool on_worker(const xiaotai_mqtt_t *c)
+static _Thread_local bool mqtt_owner;
+
+static bool on_worker(xiaotai_mqtt_t *c)
 {
     return c->worker && pthread_equal(c->thread, pthread_self());
 }
 
 static bool connected(const xiaotai_mqtt_t *c)
 {
-    return c->worker && !c->stopping && c->stats.connected;
+    return c->worker && c->stop.phase == MQTT_STARTED && c->stats.connected;
+}
+
+static void pause_at(xiaotai_mqtt_t *c, mqtt_host_point_t point)
+{
+    if (!c->paused[point]) return;
+    c->reached[point] = true;
+    changed(c);
+    while (c->paused[point]) pthread_cond_wait(&c->changed, &c->mutex);
+    c->reached[point] = false;
 }
 
 static void emit(xiaotai_mqtt_t *c, const xiaotai_mqtt_event_t *event)
@@ -264,7 +284,7 @@ static void deliver(xiaotai_mqtt_t *c, incoming_t *item)
         emit(c, &event);
         return;
     }
-    for (size_t i = 0; i < item->fragments && !c->stopping; ++i) {
+    for (size_t i = 0; i < item->fragments && c->stop.phase == MQTT_STARTED; ++i) {
         event.size = item->lengths[i];
         event.data = NULL;
         if (event.size) {
@@ -288,7 +308,7 @@ static void broken(xiaotai_mqtt_t *c)
 {
     clear_session(c);
     c->close_requested = false;
-    c->reconnect_at = broker_us(c) + (uint64_t)c->cfg.value.reconnect_ms * 1000U;
+    c->reconnect_at = c->disabled ? UINT64_MAX : broker_us(c) + (uint64_t)c->cfg.value.reconnect_ms * 1000U;
     ++c->stats.disconnects;
     emit(c, &(xiaotai_mqtt_event_t){.kind = XIAOTAI_MQTT_DISCONNECTED});
 }
@@ -304,7 +324,7 @@ static void attempt(xiaotai_mqtt_t *c)
             return;
         }
     }
-    c->reconnect_at = broker_us(c) + (uint64_t)c->cfg.value.reconnect_ms * 1000U;
+    c->reconnect_at = c->disabled ? UINT64_MAX : broker_us(c) + (uint64_t)c->cfg.value.reconnect_ms * 1000U;
     emit_error(c, c->conn_error ? c->conn_error : XIAOTAI_MQTT_ERROR_TRANSPORT,
                c->conn_error ? c->conn_detail : ENOMEM);
 }
@@ -314,12 +334,21 @@ static void *client_thread(void *arg)
     worker_context_t *worker = arg;
     xiaotai_mqtt_t *c = worker->client;
     pthread_mutex_lock(&c->mutex);
-    while (!c->stopping) {
+    mqtt_owner = true;
+    c->owner_ready = true;
+    changed(c);
+    while (c->stop.phase == MQTT_STARTING) pthread_cond_wait(&c->changed, &c->mutex);
+    /* Bound the delay of a wake even with a full mailbox or a slow
+     * connection-error handler. Re-arming a wake cannot suppress a dial. */
+    unsigned batch = 0;
+    while (c->stop.phase == MQTT_STARTED) {
         if (c->close_requested) {
             broken(c);
-        } else if (!c->stats.connected && broker_us(c) >= c->reconnect_at) {
+        } else if (!c->stats.connected && (!c->wake || !batch) && broker_us(c) >= c->reconnect_at) {
+            batch = 1;
             attempt(c);
-        } else if (c->events) {
+        } else if (c->events && (!c->wake || batch < HOST_EVENTS_BEFORE_WAKE)) {
+            if (c->wake) ++batch;
             incoming_t *e = c->events;
             c->events = e->next;
             if (!c->events) c->last_event = NULL;
@@ -327,6 +356,7 @@ static void *client_thread(void *arg)
             deliver(c, e);
             xiaotai_mem_free(e);
         } else if (c->wake) {
+            batch = 0;
             c->wake = false;
             emit(c, &(xiaotai_mqtt_event_t){.kind = XIAOTAI_MQTT_WAKE});
         } else {
@@ -346,7 +376,7 @@ static void *client_thread(void *arg)
                 }
             } else {
                 changed(c);
-                if (c->stats.connected) (void)pthread_cond_wait(&c->changed, &c->mutex);
+                if (c->stats.connected || c->disabled) (void)pthread_cond_wait(&c->changed, &c->mutex);
                 else {
                     const struct timespec at = absolute(c->reconnect_at - c->clock_offset);
                     (void)pthread_cond_timedwait(&c->changed, &c->mutex, &at);
@@ -354,8 +384,10 @@ static void *client_thread(void *arg)
             }
         }
     }
+    while (c->writers) pthread_cond_wait(&c->changed, &c->mutex);
     clear_session(c);
     clear_observations(c);
+    c->owner_ready = false;
     c->wake = c->close_requested = false;
     xiaotai_mem_host_task_close(worker);
     xiaotai_mem_free(worker);
@@ -365,18 +397,64 @@ static void *client_thread(void *arg)
     return NULL;
 }
 
+static void lock_client(xiaotai_mqtt_t *c) { pthread_mutex_lock(&c->mutex); }
+static void unlock_client(xiaotai_mqtt_t *c)
+{
+    changed(c);
+    pthread_mutex_unlock(&c->mutex);
+}
+
+static xiaotai_err_t cleanup(xiaotai_mqtt_t *c)
+{
+    c->cleaning = true;
+    changed(c);
+    while (c->worker) pthread_cond_wait(&c->changed, &c->mutex);
+    c->cleaning = false;
+    if (c->fail_stop) {
+        c->fail_stop = false;
+        c->stop.retry_safe = c->retry_safe;
+        return XIAOTAI_FAIL;
+    }
+    while (c->outbox) free_publication(c, &c->outbox);
+    return XIAOTAI_OK;
+}
+
+static bool forbidden_owner(xiaotai_mqtt_t *c)
+{
+    (void)c;
+    return mqtt_owner;
+}
+
+static const mqtt_stop_ops_t ops = {
+    .lock = lock_client, .unlock = unlock_client, .owner = forbidden_owner, .cleanup = cleanup,
+};
+
+static atomic_bool supports_disabled = true;
+
 xiaotai_err_t xiaotai_mqtt_create(const xiaotai_mqtt_config_t *config, xiaotai_mqtt_t **out)
+{
+    const xiaotai_mqtt_create_options_t options = {sizeof(options), XIAOTAI_MQTT_RECONNECT_AUTO};
+    return xiaotai_mqtt_create_with_options(config, &options, out);
+}
+
+xiaotai_err_t xiaotai_mqtt_create_with_options(const xiaotai_mqtt_config_t *config,
+                                               const xiaotai_mqtt_create_options_t *options,
+                                               xiaotai_mqtt_t **out)
 {
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
     *out = NULL;
+    bool disabled;
+    xiaotai_err_t err = mqtt_port_options(config, options, atomic_load(&supports_disabled), &disabled);
+    if (err != XIAOTAI_OK) return err;
     mqtt_port_config_t cfg;
-    xiaotai_err_t err = mqtt_port_config_copy(config, true, &cfg);
+    err = mqtt_port_config_copy(config, true, &cfg);
     if (err != XIAOTAI_OK) return err;
     xiaotai_mqtt_t *c = xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1, sizeof(*c));
     if (!c) {
         mqtt_port_config_clear(&cfg);
         return XIAOTAI_ERR_NO_MEM;
     }
+    c->disabled = disabled;
     c->cfg = cfg;
     c->rx = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, cfg.value.rx_buffer_bytes);
     c->tx = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, cfg.value.tx_buffer_bytes);
@@ -389,7 +467,12 @@ xiaotai_err_t xiaotai_mqtt_create(const xiaotai_mqtt_config_t *config, xiaotai_m
                 pthread_mutex_init(&c->mutex, NULL) == 0) {
                 if (pthread_cond_init(&c->changed, &attr) == 0) {
                     c->auto_puback = c->send_suback = true;
-                    *out = c;
+                    err = mqtt_stop_init(&c->stop, &ops);
+                    if (err == XIAOTAI_OK) *out = c;
+                    else {
+                        pthread_cond_destroy(&c->changed);
+                        pthread_mutex_destroy(&c->mutex);
+                    }
                 } else {
                     pthread_mutex_destroy(&c->mutex);
                 }
@@ -408,13 +491,18 @@ xiaotai_err_t xiaotai_mqtt_create(const xiaotai_mqtt_config_t *config, xiaotai_m
 xiaotai_err_t xiaotai_mqtt_start(xiaotai_mqtt_t *c)
 {
     if (!c) return XIAOTAI_ERR_INVALID_ARG;
+    if (mqtt_owner || mqtt_stop_forbidden()) return XIAOTAI_ERR_INVALID_STATE;
     pthread_mutex_lock(&c->mutex);
-    if (c->worker || c->stopping) {
+    if (!mqtt_stop_quiescent(&c->stop)) {
         pthread_mutex_unlock(&c->mutex);
         return XIAOTAI_ERR_INVALID_STATE;
     }
+    c->stop.phase = MQTT_STARTING;
+    c->stop.ticket = 0;
+    pause_at(c, MQTT_HOST_START);
     worker_context_t *worker = xiaotai_mem_host_fixture_alloc(XIAOTAI_MEM_INTERNAL, sizeof(*worker));
     if (!worker) {
+        c->stop.phase = MQTT_STOPPED;
         pthread_mutex_unlock(&c->mutex);
         return XIAOTAI_ERR_NO_MEM;
     }
@@ -436,40 +524,29 @@ xiaotai_err_t xiaotai_mqtt_start(xiaotai_mqtt_t *c)
                                    c->cfg.value.task_stack_bytes, XIAOTAI_LEDGER_CALLER);
         c->worker = worker;
         c->reconnect_at = broker_us(c);
-    } else xiaotai_mem_free(worker);
+        while (!c->owner_ready) pthread_cond_wait(&c->changed, &c->mutex);
+        c->stop.phase = MQTT_STARTED;
+        changed(c);
+    } else {
+        c->stop.phase = MQTT_STOPPED;
+        xiaotai_mem_free(worker);
+    }
     pthread_mutex_unlock(&c->mutex);
     return started ? XIAOTAI_OK : XIAOTAI_FAIL;
-}
-
-xiaotai_err_t xiaotai_mqtt_stop(xiaotai_mqtt_t *c)
-{
-    if (!c) return XIAOTAI_ERR_INVALID_ARG;
-    pthread_mutex_lock(&c->mutex);
-    if (on_worker(c) || c->stopping) {
-        pthread_mutex_unlock(&c->mutex);
-        return XIAOTAI_ERR_INVALID_STATE;
-    }
-    if (c->worker) {
-        c->stopping = true;
-        changed(c);
-        while (c->worker) (void)pthread_cond_wait(&c->changed, &c->mutex);
-        c->stopping = false;
-    }
-    while (c->outbox) free_publication(c, &c->outbox);
-    pthread_mutex_unlock(&c->mutex);
-    return XIAOTAI_OK;
 }
 
 xiaotai_err_t xiaotai_mqtt_destroy(xiaotai_mqtt_t *c)
 {
     if (!c) return XIAOTAI_OK;
+    if (mqtt_owner || mqtt_stop_forbidden()) return XIAOTAI_ERR_INVALID_STATE;
     pthread_mutex_lock(&c->mutex);
-    if (c->worker || c->stopping) {
+    if (!mqtt_stop_quiescent(&c->stop)) {
         pthread_mutex_unlock(&c->mutex);
         return XIAOTAI_ERR_INVALID_STATE;
     }
     while (c->outbox) free_publication(c, &c->outbox);
     pthread_mutex_unlock(&c->mutex);
+    mqtt_stop_deinit(&c->stop);
     pthread_cond_destroy(&c->changed);
     pthread_mutex_destroy(&c->mutex);
     xiaotai_mem_free(c->rx);
@@ -574,6 +651,19 @@ xiaotai_err_t xiaotai_mqtt_publish(xiaotai_mqtt_t *c, const char *topic, const v
     xiaotai_err_t result = XIAOTAI_ERR_INVALID_STATE;
     publication_t *p = NULL;
     if (!connected(c)) goto done;
+    /* A paused write drops the lock. Fail if the session changes, even
+     * when AUTO has already reconnected by the time the writer resumes. */
+    if (send == XIAOTAI_MQTT_SEND_NOW && c->paused[MQTT_HOST_WRITE]) {
+        uint32_t generation = c->stats.connects;
+        ++c->writers;
+        pause_at(c, MQTT_HOST_WRITE);
+        --c->writers;
+        changed(c);
+        if (!connected(c) || generation != c->stats.connects) {
+            result = XIAOTAI_FAIL;
+            goto done;
+        }
+    }
     const size_t charge = send == XIAOTAI_MQTT_SEND_QUEUED || qos ? bytes : 0U;
     const size_t limit = c->cfg.value.outbox_limit_bytes ? c->cfg.value.outbox_limit_bytes : SIZE_MAX;
     if (charge > limit - c->outbox_bytes) {
@@ -618,7 +708,7 @@ xiaotai_err_t xiaotai_mqtt_wake(xiaotai_mqtt_t *c)
 {
     if (!c) return XIAOTAI_ERR_INVALID_ARG;
     pthread_mutex_lock(&c->mutex);
-    const bool ready = c->worker && !c->stopping;
+    const bool ready = c->owner_ready && c->stop.phase == MQTT_STARTED;
     if (ready && !c->wake) {
         c->wake = true;
         changed(c);
@@ -847,7 +937,7 @@ xiaotai_err_t xiaotai_mqtt_host_flush(xiaotai_mqtt_t *c, uint32_t timeout_ms)
 {
     if (!c) return XIAOTAI_ERR_INVALID_ARG;
     pthread_mutex_lock(&c->mutex);
-    if (on_worker(c) || !c->worker || c->stopping) {
+    if (on_worker(c) || c->stop.phase != MQTT_STARTED) {
         pthread_mutex_unlock(&c->mutex);
         return XIAOTAI_ERR_INVALID_STATE;
     }
@@ -857,4 +947,54 @@ xiaotai_err_t xiaotai_mqtt_host_flush(xiaotai_mqtt_t *c, uint32_t timeout_ms)
     const bool drained = !c->worker || !runnable(c);
     pthread_mutex_unlock(&c->mutex);
     return drained ? XIAOTAI_OK : status == ETIMEDOUT ? XIAOTAI_ERR_TIMEOUT : XIAOTAI_FAIL;
+}
+
+void xiaotai_mqtt_host_pause(xiaotai_mqtt_t *c, mqtt_host_point_t point, bool pause)
+{
+    lock_client(c);
+    c->paused[point] = pause;
+    unlock_client(c);
+}
+
+void xiaotai_mqtt_host_await_pause(xiaotai_mqtt_t *c, mqtt_host_point_t point)
+{
+    lock_client(c);
+    while (!c->reached[point]) pthread_cond_wait(&c->changed, &c->mutex);
+    unlock_client(c);
+}
+
+void xiaotai_mqtt_host_fail_stop(xiaotai_mqtt_t *c, bool retry_safe)
+{
+    lock_client(c);
+    c->fail_stop = true;
+    c->retry_safe = retry_safe;
+    unlock_client(c);
+}
+
+void xiaotai_mqtt_host_allow_retry(xiaotai_mqtt_t *c)
+{
+    lock_client(c);
+    if (c->stop.phase == MQTT_ISOLATED && !c->worker) c->stop.retry_safe = true;
+    unlock_client(c);
+}
+
+void xiaotai_mqtt_host_await_waiters(xiaotai_mqtt_t *c, unsigned count)
+{
+    lock_client(c);
+    while (!c->cleaning || c->stop.waiters < count) pthread_cond_wait(&c->changed, &c->mutex);
+    unlock_client(c);
+}
+
+size_t xiaotai_mqtt_host_pending(xiaotai_mqtt_t *c)
+{
+    lock_client(c);
+    size_t count = 0;
+    for (publication_t *p = c->outbox; p; p = p->next) ++count;
+    unlock_client(c);
+    return count;
+}
+
+void xiaotai_mqtt_host_support_disabled(bool supported)
+{
+    atomic_store(&supports_disabled, supported);
 }

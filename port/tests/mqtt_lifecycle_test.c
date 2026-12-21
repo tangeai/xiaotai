@@ -5,6 +5,49 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include "xiaotai/port/os.h"
+
+/* Reserve exactly one freed client for the next creation on this thread.
+ * Other allocations and all worker frees still go to the real allocator. */
+static _Thread_local void *reserved;
+static _Thread_local size_t reserved_size;
+static _Thread_local bool reuse, released;
+static bool fail_executor;
+
+void *__real_xiaotai_mem_calloc(xiaotai_mem_kind_t kind, size_t n, size_t bytes);
+void __real_xiaotai_mem_free(void *ptr);
+int __real_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaotai_task_t *task);
+
+void *__wrap_xiaotai_mem_calloc(xiaotai_mem_kind_t kind, size_t n, size_t bytes)
+{
+    if (!reuse) return __real_xiaotai_mem_calloc(kind, n, bytes);
+    reuse = false;
+    if (released) {
+        assert(reserved_size == bytes && n == 1);
+        released = false;
+        void *p = reserved;
+        reserved = NULL;
+        return memset(p, 0, bytes);
+    }
+    assert(n == 1);
+    reserved_size = bytes;
+    reserved = __real_xiaotai_mem_calloc(kind, n, bytes);
+    return reserved;
+}
+
+void __wrap_xiaotai_mem_free(void *ptr)
+{
+    if (ptr && ptr == reserved) {
+        assert(!released);
+        released = true;
+    } else __real_xiaotai_mem_free(ptr);
+}
+
+int __wrap_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaotai_task_t *task)
+{
+    return fail_executor ? XIAOTAI_ERR_NO_MEM : __real_xiaotai_task_create(cfg, task);
+}
 
 #define OK(expr) assert((expr) == XIAOTAI_OK)
 #define STATE(expr) assert((expr) == XIAOTAI_ERR_INVALID_STATE)
@@ -190,7 +233,9 @@ static void publish_matrix(void)
         assert(mode ? rc == XIAOTAI_OK : rc == XIAOTAI_FAIL && !id);
         flush(c);
         xiaotai_mqtt_stats(c, &s);
-        assert(s.publish_failures && s.published == 1 && f.ack == qos);
+        assert(s.published == 1 && f.ack == qos);
+        assert(s.publish_failures == (mode || qos ? 4U : 3U));
+        assert(s.disconnects == (mode ? 2U : 1U));
         OK(xiaotai_mqtt_stop(c));
         OK(xiaotai_mqtt_destroy(c));
     }
@@ -282,6 +327,11 @@ static void blocked_callback(bool cold)
     OK(xiaotai_mqtt_start(c));
     pthread_barrier_wait(&gate);
     if (cold) {
+        int64_t before = xiaotai_mem_host_outstanding();
+        fail_executor = true;
+        EMPTY(xiaotai_mqtt_request_stop(c, &f.ticket));
+        fail_executor = false;
+        assert(!f.ticket && before == xiaotai_mem_host_outstanding());
         xiaotai_mem_host_fail_nth(1);
         EMPTY(xiaotai_mqtt_request_stop(c, &f.ticket));
         assert(!f.ticket && !xiaotai_mem_host_fail_pending());
@@ -308,6 +358,7 @@ static void blocked_callback(bool cold)
         fixture_t *p = &peers[n];
         create(p);
         OK(xiaotai_mqtt_start(p->c));
+        flush(p->c); /* Count the session allocation before racing stop. */
         int rc = xiaotai_mqtt_request_stop(p->c, &p->ticket);
         if (rc == XIAOTAI_ERR_NO_MEM) {
             assert(n && !p->ticket);
@@ -344,6 +395,8 @@ static uint64_t retry(uint64_t previous)
     create(&f);
     OK(xiaotai_mqtt_start(f.c));
     flush(f.c);
+    xiaotai_mqtt_host_puback(f.c, false);
+    OK(xiaotai_mqtt_publish(f.c, "pending", NULL, 0, 1, XIAOTAI_MQTT_SEND_NOW, NULL));
     xiaotai_mqtt_host_fail_stop(f.c, false);
     OK(xiaotai_mqtt_request_stop(f.c, &f.ticket));
     if (previous) STATE(xiaotai_mqtt_wait_stopped(f.c, previous, 0));
@@ -355,13 +408,64 @@ static uint64_t retry(uint64_t previous)
     uint64_t t;
     STATE(xiaotai_mqtt_request_stop(f.c, &t));
     assert(xiaotai_mqtt_wait_stopped(f.c, f.ticket, 0) == XIAOTAI_FAIL);
+    assert(xiaotai_mqtt_host_pending(f.c) == 1);
     xiaotai_mqtt_host_allow_retry(f.c);
     OK(xiaotai_mqtt_request_stop(f.c, &t));
     assert(t != f.ticket);
     STATE(xiaotai_mqtt_wait_stopped(f.c, f.ticket, 0));
     OK(xiaotai_mqtt_wait_stopped(f.c, t, 2000));
+    assert(!xiaotai_mqtt_host_pending(f.c));
     OK(xiaotai_mqtt_destroy(f.c));
     return t;
+}
+
+static void reuse_address(void)
+{
+    fixture_t f = {0};
+    uint64_t old = 0;
+    for (unsigned i = 0; i < 2; ++i) {
+        reuse = true;
+        create(&f);
+        assert(!reuse);
+        OK(xiaotai_mqtt_start(f.c));
+        OK(xiaotai_mqtt_request_stop(f.c, &f.ticket));
+        waiter(&f);
+        if (old) STATE(xiaotai_mqtt_wait_stopped(f.c, old, 0));
+        old = f.ticket;
+        OK(xiaotai_mqtt_destroy(f.c));
+        assert(released == (i == 0));
+    }
+}
+
+static void stale_ack(void)
+{
+    pthread_barrier_t gate;
+    OK(pthread_barrier_init(&gate, NULL, 2));
+    fixture_t f = {.gate = &gate};
+    create(&f);
+    xiaotai_mqtt_host_puback(f.c, false);
+    OK(xiaotai_mqtt_start(f.c));
+    pthread_barrier_wait(&gate);
+    int32_t id;
+    xiaotai_mqtt_host_next_id(f.c, 42);
+    OK(xiaotai_mqtt_publish(f.c, "old", NULL, 0, 1, XIAOTAI_MQTT_SEND_NOW, &id));
+    OK(xiaotai_mqtt_host_ack(f.c, 42));
+    OK(xiaotai_mqtt_request_stop(f.c, &f.ticket));
+    pthread_barrier_wait(&gate);
+    waiter(&f);
+    f.gate = NULL;
+    OK(xiaotai_mqtt_start(f.c));
+    flush(f.c);
+    xiaotai_mqtt_host_next_id(f.c, 42);
+    OK(xiaotai_mqtt_publish(f.c, "new", NULL, 0, 1, XIAOTAI_MQTT_SEND_NOW, &id));
+    flush(f.c);
+    assert(id == 42 && !f.ack && xiaotai_mqtt_host_pending(f.c) == 1);
+    OK(xiaotai_mqtt_host_ack(f.c, 42));
+    flush(f.c);
+    assert(f.ack == 1 && f.id == 42);
+    OK(xiaotai_mqtt_stop(f.c));
+    OK(xiaotai_mqtt_destroy(f.c));
+    OK(pthread_barrier_destroy(&gate));
 }
 
 int main(void)
@@ -374,13 +478,19 @@ int main(void)
     blocked_callback(true);
     int64_t persistent = xiaotai_mem_host_outstanding();
     assert(persistent == 1); /* one shared queue */
+    reuse_address();
+    stale_ack();
+    assert(xiaotai_mem_host_outstanding() == persistent);
     uint64_t ticket = 0;
+    uint32_t baseline = 0;
     for (unsigned i = 0; i < 10; ++i) {
         xiaotai_mem_host_clear();
         blocked_callback(false);
         blocked_write();
         ticket = retry(ticket);
         assert(!xiaotai_mem_host_outstanding());
+        if (!i) baseline = xiaotai_mem_host_allocations();
+        assert(baseline && baseline == xiaotai_mem_host_allocations());
         printf("cycle %u: %u allocations, 0 outstanding above shared queue\n",
                i + 1, xiaotai_mem_host_allocations());
     }

@@ -15,6 +15,7 @@ void xiaotai_mqtt_host_pause(xiaotai_mqtt_t *client, mqtt_host_point_t point, bo
 void xiaotai_mqtt_host_await_pause(xiaotai_mqtt_t *client, mqtt_host_point_t point);
 void xiaotai_mqtt_host_fail_stop(xiaotai_mqtt_t *client, bool retry_safe);
 void xiaotai_mqtt_host_allow_retry(xiaotai_mqtt_t *client);
+/* Only while a blocked callback keeps the executor inside cleanup. */
 void xiaotai_mqtt_host_await_waiters(xiaotai_mqtt_t *client, unsigned count);
 size_t xiaotai_mqtt_host_pending(xiaotai_mqtt_t *client);
 void xiaotai_mqtt_host_support_disabled(bool supported);
