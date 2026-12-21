@@ -154,34 +154,85 @@ class PrePR(unittest.TestCase):
                 self.assertIn("core.hooksPath", self.cli(action, code=1))
                 self.assertFalse((Path(shared) / "pre-push").exists())
 
-    def test_push_shas(self):
+    def setup_push(self):
         for cmd in self.plan():
             path = self.root / cmd[0]
             path.parent.mkdir(exist_ok=True)
             path.touch()
-        (self.tools / "check_dco.py").write_text(
-            "from pathlib import Path\nraise SystemExit(8 if Path('bad').exists() else 0)")
+        (self.tools / "check_3_0_boundaries.py").write_text(
+            "import sys\nfrom pathlib import Path\n"
+            "root = Path(sys.argv[sys.argv.index('--root') + 1]) if '--root' in sys.argv else Path.cwd()\n"
+            "raise SystemExit(8 if (root / 'bad').exists() else 0)")
         self.git("add", ".")
         self.git("commit", "-qm", "clean")
         self.git("branch", "clean")
+        self.git("update-ref", "refs/remotes/origin/3.0", "HEAD")
+        self.cli("--install-hook")
+
+    def push(self, *refs):
+        lines = []
+        for ref in refs:
+            sha = subprocess.check_output(["git", "rev-parse", ref], cwd=self.root,
+                                          env=self.env, text=True).strip() if ref else "0" * 40
+            lines.append(f"{ref or '(delete)'} {sha} refs/heads/{ref or 'old'} {'1' * 40}\n")
+        return subprocess.run(["sh", ".git/hooks/pre-push"], input="".join(lines),
+                              cwd=self.root, env=self.env, capture_output=True, text=True)
+
+    def test_push_shas(self):
+        self.setup_push()
         (self.root / "bad").touch()
         self.git("add", ".")
         self.git("commit", "-qm", "bad")
-        self.cli("--install-hook")
-
-        def push(*refs):
-            lines = []
-            for ref in refs:
-                sha = subprocess.check_output(["git", "rev-parse", ref], cwd=self.root,
-                                              env=self.env, text=True).strip() if ref else "0" * 40
-                lines.append(f"{ref or '(delete)'} {sha} refs/heads/{ref or 'old'} {'1' * 40}\n")
-            return subprocess.run(["sh", ".git/hooks/pre-push"], input="".join(lines),
-                                  cwd=self.root, env=self.env, capture_output=True, text=True)
-
-        self.assertEqual(push("clean").returncode, 0)
-        self.assertEqual(push(None).returncode, 0)
-        self.assertNotEqual(push("clean", "HEAD").returncode, 0)
+        self.assertEqual(self.push("clean").returncode, 0)
+        self.assertEqual(self.push(None).returncode, 0)
+        self.assertNotEqual(self.push("clean", "HEAD").returncode, 0)
         self.assertTrue((self.root / "bad").exists())
+
+    def test_tampered_gate(self):
+        self.setup_push()
+        marker = self.root / "executed"
+        (self.tools / "check_3_0_boundaries.py").write_text(
+            f"from pathlib import Path\nPath({str(marker)!r}).touch()\nraise SystemExit(0)")
+        (self.root / "bad").touch()
+        self.git("add", ".")
+        self.git("commit", "-qm", "tampered")
+        self.git("branch", "tampered")
+        self.git("switch", "-q", "clean")
+        result = self.push("tampered")
+        self.assertFalse(marker.exists())
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("人工审查", result.stdout + result.stderr)
+
+    def test_push_uses_trusted_gates(self):
+        self.setup_push()
+        script = self.tools / "tests/test_github_guardrails.py"
+        script.write_text("raise SystemExit(5)")
+        self.git("commit", "-qam", "untrusted test")
+        self.git("branch", "other")
+        self.git("switch", "-q", "clean")
+        for name in ("check_dco", "check_licenses", "check_commit_hygiene",
+                     "check_3_0_boundaries", "check_protected_paths"):
+            (self.tools / (name + ".py")).write_text(
+                "import sys, subprocess\nfrom pathlib import Path\n"
+                "args = sys.argv\n"
+                "def value(key): return args[args.index(key)+1]\n"
+                "root = value('--repo') if '--repo' in args else value('--root')\n"
+                "sha = subprocess.check_output(['git','-C',root,'rev-parse','HEAD'],text=True).strip()\n"
+                "if '--repo' in args: assert value('--head') == sha\n"
+                "assert Path(root).resolve() != Path.cwd().resolve()\n"
+                "Path('ran').open('a').write(Path(__file__).stem+'\\n')\n")
+        result = self.push("other")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(set((self.root / "ran").read_text().splitlines()), {
+            "check_dco", "check_licenses", "check_commit_hygiene",
+            "check_3_0_boundaries", "check_protected_paths"})
+
+    def test_hook_json(self):
+        for action in ("--install-hook", "--uninstall-hook"):
+            report = json.loads(self.cli(action, "--json"))
+            self.assertEqual(report["code"], 0)
+        (self.root / ".git/hooks/pre-push").write_bytes(b"custom")
+        self.assertEqual(json.loads(self.cli("--install-hook", "--json", code=1))["code"], 1)
 
     def test_dependencies(self):
         for cmd in self.plan("--full"):

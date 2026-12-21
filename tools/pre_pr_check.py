@@ -34,22 +34,18 @@ def manage_hook(install):
     common = (ROOT / git("rev-parse", "--git-common-dir")).resolve()
     path = ROOT / git("rev-parse", "--git-path", "hooks/pre-push")
     if path.parent.resolve() != common / "hooks":
-        print("core.hooksPath 指向非本仓库默认钩子目录，拒绝自动修改。")
-        return 1
+        return 1, "core.hooksPath 指向非本仓库默认钩子目录，拒绝自动修改。"
     if path.is_symlink() or (path.exists() and path.read_bytes() != HOOK):
-        print("保留已有或已编辑的 pre-push，未作修改。")
-        return 1
+        return 1, "保留已有或已编辑的 pre-push，未作修改。"
     if install:
         path.parent.mkdir(parents=True, exist_ok=True)
         if not path.exists():
             with path.open("xb") as stream:
                 stream.write(HOOK)
         path.chmod(path.stat().st_mode | 0o111)
-        print("已安装 pre-push。紧急时可用 git push --no-verify。")
-    else:
-        path.unlink(missing_ok=True)
-        print("已卸载 pre-push。")
-    return 0
+        return 0, "已安装 pre-push。紧急时可用 git push --no-verify。"
+    path.unlink(missing_ok=True)
+    return 0, "已卸载 pre-push。"
 
 
 def host_pattern(layers):
@@ -70,7 +66,7 @@ def host_pattern(layers):
     return "|".join(dict.fromkeys(patterns))
 
 
-def plan(base, files, full, hook):
+def plan(base, files, full):
     checks = []
 
     def add(name, hint, *args):
@@ -83,8 +79,6 @@ def plan(base, files, full, hook):
     add("tests/test_github_guardrails", "复查敏感信息与受保护路径规则的回归结果。")
     add("check_3_0_boundaries", "按七层依赖矩阵修复越界或台账问题。")
     add("check_protected_paths", "核对基线和受保护路径清单。", "--base", base)
-    if hook:
-        return checks
     add("build", "修正板清单和变体配置。", "--validate")
     add("generate_3_0_config", "重新生成配置并核对差异。", "--all", "--check")
     add("product_coverage", "补齐产品回归用例并核对覆盖率。")
@@ -138,13 +132,13 @@ def docker(base):
             'bash -c ' + shlex.quote(command))
 
 
-def execute(check, warnings, root=ROOT):
+def execute(check, warnings):
     reason = missing(check["name"])
     if reason:
         check.update(status="SKIP", reason=reason)
         return 0
     try:
-        result = subprocess.run(check["command"], cwd=root, stdout=subprocess.PIPE,
+        result = subprocess.run(check["command"], cwd=ROOT, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True, errors="replace")
         code, output = result.returncode, result.stdout.strip()
     except OSError as error:
@@ -155,6 +149,21 @@ def execute(check, warnings, root=ROOT):
     if code:
         check["output"] = output
     return code
+
+
+def push_checks(base, sha, tree):
+    # The snapshot is data only. Keep both Python imports and cwd on the trusted side.
+    span = ["--repo", str(tree), "--base", base, "--head", sha]
+    root = ["--root", str(tree)]
+    for name, args in (
+        ("check_dco", span),
+        ("check_commit_hygiene", root),
+        ("check_3_0_boundaries", root),
+        ("check_protected_paths", [*root, "--base", base]),
+        ("check_licenses", span),
+    ):
+        script = ROOT / "tools" / (name + ".py")
+        yield dict(name=name, command=[sys.executable, "-I", "-B", str(script), *args])
 
 
 def check_push(base):
@@ -172,15 +181,21 @@ def check_push(base):
             continue
         seen.add(sha)
         print(f"检查 {ref} → {remote} ({sha})")
+        changed = git("diff", "--no-renames", "--name-only", f"{base}...{sha}",
+                      "--", "tools/check*.py")
+        if changed:
+            print("门禁脚本有变更，拒绝自动执行。请人工审查，确认后可用 git push --no-verify。")
+            print(changed)
+            return 1
         with tempfile.TemporaryDirectory() as tmp:
             tree = Path(tmp) / "snapshot"
             git("-c", f"core.hooksPath={tmp}", "worktree", "add", "--detach", str(tree), sha)
             try:
                 warnings = []
-                for check in plan(base, [], False, True):
-                    code = execute(check, warnings, tree)
+                for check in push_checks(base, sha, tree):
+                    code = execute(check, warnings)
                     if code:
-                        print(check["name"], check["output"], check["hint"])
+                        print(check["name"], check["output"])
                         return code
                 for warning in warnings:
                     print(warning)
@@ -213,7 +228,10 @@ def main():
         if args.hook:
             return check_push(base)
         if args.install_hook or args.uninstall_hook:
-            return manage_hook(args.install_hook)
+            code, message = manage_hook(args.install_hook)
+            print(json.dumps(dict(code=code, message=message), ensure_ascii=False)
+                  if args.json else message)
+            return code
         files = git("diff", "--name-only", "-z", base + "...HEAD", "--").split("\0")
         behind = git("rev-list", "--count", "HEAD.." + base, "--")
         if behind != "0":
@@ -224,7 +242,7 @@ def main():
         message = f"请检查 Git 仓库及基线 {base}，必要时 git fetch origin。{error}"
         print(json.dumps({"error": message}, ensure_ascii=False) if args.json else message)
         return 2
-    checks = plan(base, files, args.full, False)
+    checks = plan(base, files, args.full)
     report = dict(base=base, warnings=warnings, checks=checks)
     code = 0
     if not args.list:
