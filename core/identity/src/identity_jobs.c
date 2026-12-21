@@ -23,6 +23,12 @@ static bool s_restart_erase;
 /* A failed commit can leave readable entries in the backend cache.
  * Require a successful commit before trusting them on a later attempt. */
 static bool s_commit_failed;
+/* A successful write whose verification failed is still a durable binding.
+ * Keep its baseline separate from the published identity and from later
+ * failed attempts. Cleared on verification, replacement, erase or reset. */
+static xiaotai_identity_t s_unverified;
+static identity_job_t *s_delivery;
+static bool first_identity_equal(const xiaotai_identity_t *a, const xiaotai_identity_t *b);
 static identity_job_t s_jobs[IDENTITY_JOBS];
 static xiaotai_identity_settings_t s_reload_settings;
 
@@ -46,6 +52,7 @@ void identity_jobs_silence(void)
     records_lock();
     s_restart_erase = false;
     s_commit_failed = false;
+    xiaotai_identity_wipe(&s_unverified, sizeof s_unverified);
     for (size_t i = 0; i < IDENTITY_JOBS; ++i) {
         if (s_jobs[i].active) s_jobs[i].silent = true;
     }
@@ -88,15 +95,22 @@ static void finish(identity_job_t *job, xiaotai_err_t result, xiaotai_identity_t
     const xiaotai_identity_done_fn_t done = job->silent ? NULL : job->done;
     void *ctx = job->ctx;
     if (!job->silent) {
-        if (kind == XIAOTAI_IDENTITY_APPLY_SAVE) s_commit_failed = result != XIAOTAI_OK;
-        if (kind == XIAOTAI_IDENTITY_APPLY_ERASE && !result) s_commit_failed = false;
-        /* A read through the same backend cannot establish durability after
-         * a failed commit. Keep the last published identity until recovery. */
-        if (kind == XIAOTAI_IDENTITY_APPLY_RELOAD && !result && s_commit_failed &&
-            state == XIAOTAI_IDENTITY_VALID) result = XIAOTAI_ERR_INVALID_STATE;
+        if (kind == XIAOTAI_IDENTITY_APPLY_SAVE || kind == XIAOTAI_IDENTITY_APPLY_ERASE) {
+            s_commit_failed = result != XIAOTAI_OK;
+            if (!result) xiaotai_identity_wipe(&s_unverified, sizeof s_unverified);
+        }
         if (result == XIAOTAI_OK) {
+            /* A successful read reports OK even when a previous failed write
+             * makes its cached result unsuitable for publication. */
+            bool trusted = kind != XIAOTAI_IDENTITY_APPLY_RELOAD ||
+                           (!s_commit_failed && (!s_unverified.device_id[0] ||
+                            (state == XIAOTAI_IDENTITY_VALID && first_identity_equal(&s_unverified, loaded))));
             if (job->exclusive && kind == XIAOTAI_IDENTITY_APPLY_ERASE) s_restart_erase = true;
-            else (void)xiaotai_identity_apply(kind, kind == XIAOTAI_IDENTITY_APPLY_SAVE ? job->save : loaded, state);
+            else if (trusted) {
+                (void)xiaotai_identity_apply(kind, kind == XIAOTAI_IDENTITY_APPLY_SAVE ? job->save : loaded, state);
+                if (kind == XIAOTAI_IDENTITY_APPLY_RELOAD)
+                    xiaotai_identity_wipe(&s_unverified, sizeof s_unverified);
+            }
             identity_count_job(kind == XIAOTAI_IDENTITY_APPLY_SAVE ? IDENTITY_SAVED
                 : (kind == XIAOTAI_IDENTITY_APPLY_RELOAD ? IDENTITY_LOADED : IDENTITY_ERASED));
         } else if (kind != XIAOTAI_IDENTITY_APPLY_ERASE) {
@@ -290,16 +304,25 @@ static xiaotai_err_t install_verified(const xiaotai_identity_t *candidate)
     } else {
         records_lock();
         bool must_commit = s_commit_failed;
+        bool protected = s_unverified.device_id[0] != 0;
+        if (protected && !first_identity_equal(&s_unverified, candidate))
+            err = XIAOTAI_ERR_INVALID_RESPONSE;
         records_unlock();
-        /* A previous commit may have succeeded while verification failed. */
-        err = xiaotai_identity_layout_read(&settings, &stored, &state);
-        if (!err && !must_commit && state == XIAOTAI_IDENTITY_VALID) {
-            if (!first_identity_equal(&stored, candidate)) err = XIAOTAI_ERR_INVALID_RESPONSE;
+
+        bool committed_here = false;
+        if (!err) err = xiaotai_identity_layout_read(&settings, &stored, &state);
+        if (!err && state == XIAOTAI_IDENTITY_VALID) {
+            bool matches = first_identity_equal(&stored, candidate);
+            if (!must_commit && !matches) err = XIAOTAI_ERR_INVALID_RESPONSE;
+            /* A later open failure cannot invalidate an earlier commit.
+             * A readable cache alone, without that commit, proves nothing. */
+            if (protected && matches) must_commit = false;
         }
         if (!err && state == XIAOTAI_IDENTITY_UNREADABLE) err = XIAOTAI_ERR_INVALID_STATE;
         if (!err && (state != XIAOTAI_IDENTITY_VALID || must_commit)) {
             err = first_write(&settings, candidate);
-            must_commit = err != XIAOTAI_OK;
+            committed_here = !err;
+            must_commit = !committed_here;
             if (!err) err = xiaotai_identity_layout_read(&settings, &stored, &state);
             if (!err && (state != XIAOTAI_IDENTITY_VALID || !first_identity_equal(&stored, candidate)))
                 err = XIAOTAI_FAIL;
@@ -309,7 +332,12 @@ static xiaotai_err_t install_verified(const xiaotai_identity_t *candidate)
             err = XIAOTAI_ERR_INVALID_STATE;
         } else {
             s_commit_failed = must_commit;
-            if (!err) (void)xiaotai_identity_apply(XIAOTAI_IDENTITY_APPLY_SAVE, &stored, state);
+            if (!err) {
+                xiaotai_identity_wipe(&s_unverified, sizeof s_unverified);
+                (void)xiaotai_identity_apply(XIAOTAI_IDENTITY_APPLY_SAVE, &stored, state);
+            } else if (committed_here) {
+                s_unverified = *candidate;
+            }
             identity_count_job(err ? IDENTITY_SAVE_FAILED : IDENTITY_SAVED);
         }
         records_unlock();
@@ -362,3 +390,46 @@ static xiaotai_err_t with_candidate(const char *id, const char *key, bool instal
 
 xiaotai_err_t first_identity_install(const char *id, const char *key) { return with_candidate(id, key, true); }
 xiaotai_err_t first_identity_check(const char *id, const char *key) { return with_candidate(id, key, false); }
+
+xiaotai_err_t first_identity_hold(const char *id, const char *key)
+{
+    if (!xiaotai_identity_ready() || xiaotai_in_isr()) return XIAOTAI_ERR_INVALID_STATE;
+    /* Exclusive admission, not a lock across I/O. No save, erase or reload
+     * can start between checking the durable pair and finishing delivery. */
+    identity_job_t *job = reserve(XIAOTAI_IDENTITY_APPLY_RELOAD, true, NULL, NULL);
+    if (!job) {
+        records_lock();
+        bool erased = s_restart_erase;
+        records_unlock();
+        return erased ? XIAOTAI_ERR_INVALID_STATE : XIAOTAI_ERR_BUSY;
+    }
+    records_lock();
+    bool trusted = !s_commit_failed && !job->silent;
+    records_unlock();
+    xiaotai_err_t err = trusted ? first_identity_check(id, key) : XIAOTAI_ERR_INVALID_STATE;
+    if (!err) {
+        xiaotai_identity_t durable = {0}, active = {0};
+        xiaotai_identity_state_t state;
+        err = xiaotai_identity_get(&active);
+        if (!err) err = xiaotai_identity_layout_read(xiaotai_identity_settings(), &durable, &state);
+        if (!err && state != XIAOTAI_IDENTITY_VALID) err = XIAOTAI_ERR_INVALID_STATE;
+        if (!err && !first_identity_equal(&active, &durable)) err = XIAOTAI_ERR_INVALID_RESPONSE;
+        xiaotai_identity_wipe(&active, sizeof active);
+        xiaotai_identity_wipe(&durable, sizeof durable);
+    }
+    records_lock();
+    if (job->silent) err = XIAOTAI_ERR_INVALID_STATE;
+    if (!err) s_delivery = job;
+    records_unlock();
+    if (err) release(job);
+    return err;
+}
+
+void first_identity_release(void)
+{
+    records_lock();
+    identity_job_t *job = s_delivery;
+    s_delivery = NULL;
+    records_unlock();
+    if (job) release(job);
+}

@@ -23,7 +23,7 @@ xiaotai_err_t first_bind_start(first_bind_t *b, xiaotai_cloud_service_session *s
 {
     if (!b || !session || !code || !capacity || !ms) return XIAOTAI_ERR_INVALID_ARG;
     code[0] = 0;
-    if (!b->service || !b->load || !b->install || !b->check || b->phase != FIRST_IDLE || b->session)
+    if (!b->service || !b->load || !b->install || !b->hold || !b->release || b->phase != FIRST_IDLE || b->session)
         return XIAOTAI_ERR_INVALID_STATE;
     b->storage_failed = false;
     first_credentials_t stored = {0};
@@ -69,6 +69,21 @@ xiaotai_err_t first_bind_save(first_bind_t *b, bool approved)
     if (!b || b->phase != FIRST_PENDING) return XIAOTAI_ERR_INVALID_STATE;
     b->phase = FIRST_STOPPED;
     if (!approved) return XIAOTAI_ERR_INVALID_STATE;
+    /* A logical grant is delivered once. A second receive cannot consume a
+     * frame or reconnect. The service returns any latched reason first,
+     * otherwise INVALID_STATE for the already delivered grant. Validate
+     * the original reference separately before trusting that result. */
+    first_ref_t unused = {0};
+    first_reason_t reason = XIAOTAI_CLOUD_SERVICE_BIND_REASON_NONE;
+    xiaotai_err_t status = b->service->receive(b->session, 1, &unused, &reason);
+    if (reason != XIAOTAI_CLOUD_SERVICE_BIND_REASON_NONE) {
+        b->reason = reason;
+        return XIAOTAI_ERR_INVALID_RESPONSE;
+    }
+    if (status != XIAOTAI_ERR_INVALID_STATE) {
+        if (status == XIAOTAI_ERR_BUSY) b->phase = FIRST_PENDING;
+        return status ? status : XIAOTAI_ERR_INVALID_RESPONSE;
+    }
     first_credentials_t identity = {0};
     xiaotai_err_t err = b->service->read(b->session, b->ref, &identity);
     if (!err) {
@@ -95,7 +110,7 @@ static xiaotai_err_t deliver(first_bind_t *b, uint32_t ms, bool retry)
     first_credentials_t expected = {0};
     xiaotai_err_t err = b->service->read(b->session, b->ref, &expected);
     if (!err && !pending) {
-        err = b->check(expected.device_id, expected.device_key);
+        err = b->hold(expected.device_id, expected.device_key);
         if (err == XIAOTAI_ERR_INVALID_RESPONSE) err = mismatch(b);
     }
     if (err) {
@@ -112,6 +127,7 @@ static xiaotai_err_t deliver(first_bind_t *b, uint32_t ms, bool retry)
         err = b->service->confirm(b->session, b->ref, ms, &result, &b->reason);
     }
     b->service->clear(&expected);
+    if (!pending) b->release();
     if (result != XIAOTAI_CLOUD_SERVICE_NOT_SENT) b->delivery = result;
     if (b->reason != XIAOTAI_CLOUD_SERVICE_BIND_REASON_NONE || err == XIAOTAI_ERR_INVALID_RESPONSE ||
         err == XIAOTAI_ERR_INVALID_STATE || err == XIAOTAI_ERR_INVALID_ARG) {

@@ -35,7 +35,8 @@ typedef struct {
 typedef struct {
     const first_service_t *service;
     first_read_fn load;
-    first_pair_fn install, check;
+    first_pair_fn install, hold;
+    void (*release)(void);
     xiaotai_cloud_service_session *session;
     xiaotai_cloud_service_grant_ref ref;
     xiaotai_cloud_service_delivery delivery;
@@ -46,7 +47,8 @@ typedef struct {
 
 /* Production assembly. Keep the service immutable and share it across
  * attempts. Storage is supplied by the owning business worker. */
-static inline first_bind_t first_bind_init(first_read_fn load, first_pair_fn install, first_pair_fn check)
+static inline first_bind_t first_bind_init(first_read_fn load, first_pair_fn install,
+                                           first_pair_fn hold, void (*release)(void))
 {
     static const first_service_t service = {
         .report = xiaotai_cloud_service_bind_report,
@@ -60,7 +62,7 @@ static inline first_bind_t first_bind_init(first_read_fn load, first_pair_fn ins
         .login = xiaotai_cloud_service_session_login,
         .clear = xiaotai_cloud_service_identity_clear,
     };
-    return (first_bind_t){.service = &service, .load = load, .install = install, .check = check};
+    return (first_bind_t){.service = &service, .load = load, .install = install, .hold = hold, .release = release};
 }
 
 xiaotai_err_t first_bind_start(first_bind_t *b, xiaotai_cloud_service_session *session,
