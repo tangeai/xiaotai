@@ -147,6 +147,47 @@ static void invalid_configs(void)
     CHECK(stats.online == 0);
 }
 
+static void stop_retry(void)
+{
+    const xiaotai_presence_config_t config = {
+        .uri = "mqtt://broker.invalid", .client_id = "stop-test", .status_topic = STATUS,
+    };
+    xiaotai_presence_t *p = NULL;
+    CHECK(xiaotai_presence_create(&config, &p) == XIAOTAI_OK);
+    CHECK(xiaotai_presence_start(p) == XIAOTAI_OK);
+    drain(p);
+    CHECK(s_count == 1);
+    expect_event(0, XIAOTAI_EVENT_PRESENCE_CHANGED, 1, "");
+
+    /* The one-shot fault leaves the client isolated, with no worker to flush.
+     * Fence the framework queue after each stop before counting events. */
+    xiaotai_mqtt_host_fail_stop(xiaotai_presence_client(p), true);
+    CHECK(xiaotai_presence_stop(p) == XIAOTAI_FAIL);
+    drain(NULL);
+    CHECK(s_count == 1);
+    xiaotai_presence_stats_t stats;
+    xiaotai_presence_stats(p, &stats);
+    CHECK(stats.connected && stats.online == 1 && stats.offline == 0 && stats.events_dropped == 0);
+    CHECK(xiaotai_presence_destroy(p) == XIAOTAI_ERR_INVALID_STATE);
+    CHECK(xiaotai_presence_start(p) == XIAOTAI_ERR_INVALID_STATE);
+    drain(NULL);
+    CHECK(s_count == 1);
+
+    CHECK(xiaotai_presence_stop(p) == XIAOTAI_OK);
+    drain(NULL);
+    CHECK(s_count == 2);
+    expect_event(1, XIAOTAI_EVENT_PRESENCE_CHANGED, 0, "");
+    xiaotai_presence_stats(p, &stats);
+    CHECK(!stats.connected && stats.online == 1 && stats.offline == 1 && stats.events_dropped == 0);
+
+    CHECK(xiaotai_presence_stop(p) == XIAOTAI_OK);
+    drain(NULL);
+    CHECK(s_count == 2);
+    CHECK(xiaotai_presence_destroy(p) == XIAOTAI_OK);
+    drain(NULL);
+    CHECK(s_count == 2);
+}
+
 static void lifecycle(void)
 {
     const xiaotai_presence_config_t config = {
@@ -345,9 +386,12 @@ int main(void)
     CHECK(xiaotai_signal_init(&s_sync) == XIAOTAI_OK);
     invalid_configs();
     CHECK(xiaotai_framework_start(&FRAMEWORK) == XIAOTAI_OK);
+    stop_retry();
+    s_count = 0;
     lifecycle();
     frames();
     xiaotai_framework_reset();
-    puts("presence: online, heartbeat, signal, frames, offline and reconnect reach L2 in order");
+    xiaotai_signal_deinit(&s_sync);
+    puts("presence: stop failure and retry, online, heartbeat, signal, frames, offline and reconnect reach L2 in order");
     return 0;
 }
