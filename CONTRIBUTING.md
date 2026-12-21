@@ -100,7 +100,7 @@ GitHub 发布统一遵守[固件版本与发布](#固件版本与发布)。
 | SDK、编译器、ABI、原生产物与烧录布局 | 目标板卡指南、原生构建脚本及依赖清单 | 原生构建及板级契约检查 |
 | 产品状态、交互、房间刷新和媒体参数 | [产品需求](docs/product/PRODUCT_REQUIREMENTS.md)、[交互规范](docs/product/PRODUCT_INTERACTION_PROFILES.md)、[媒体合同](docs/product/MEDIA_CONTRACT.md) | 产品公共接口和平台回归测试 |
 | 文档、翻译范围与内部资料保留 | [文档要求](#文档要求)、[翻译与同步检查](#翻译与同步检查) | 文档布局与链接检查；双语人工核对 |
-| 第三方来源与随包许可 | [第三方清单](THIRD_PARTY.md)及依赖随包许可 | 来源与文件路径检查 |
+| 第三方来源与随包许可 | [授权与代码来源](docs/licensing.md)、[第三方清单](THIRD_PARTY.md)及依赖随包许可 | 来源与文件路径检查；CI `dco`、`third-party` |
 | 测试层次、覆盖率和实板证据 | [测试说明](tests/README.md) | `bash tools/check.sh`；目标板卡 HIL |
 
 板卡 ID 使用小写连字符形式，是构建和包名的永久身份；对外型号用于页面和硬件匹配。
@@ -283,13 +283,14 @@ bash tools/check.sh
 使用；细节通过板卡指南和开发文档展开，避免重复堆叠参数、内部诊断和历史过程。
 
 英文翻译按以下清单维护，不对整个仓库逐文件翻译。根目录 `README.md` 已有
-`README.en.md`；另有下列 17 份中文源文档纳入翻译范围。列入范围不代表英文版已经完成。
+`README.en.md`；另有下列 18 份中文源文档纳入翻译范围。列入范围不代表英文版已经完成。
 
 | 类别 | 中文源文档 |
 |---|---|
 | 项目架构 | `ARCHITECTURE.md` |
 | 贡献指南 | `CONTRIBUTING.md` |
 | 第三方说明 | `THIRD_PARTY.md` |
+| 授权与代码来源 | `docs/licensing.md` |
 | 文档总入口 | `docs/README.md` |
 | 固件下载 | `docs/downloads.md` |
 | 常用术语 | `docs/glossary.md` |
@@ -482,6 +483,11 @@ python3 tools/release_firmware.py --package <导出目录中的ZIP> --merged <�
 因此生成发布计划或通过 `tools/check.sh` 均不代表完成发布验收；还须满足对应渠道的
 构建、实板或 beta 标记要求，并完成发布后的远端核对。
 
+## 授权与签名
+
+所有提交都需要 `Signed-off-by` 行，使用 `git commit -s`，规则见[授权与代码来源](docs/licensing.md)。
+引入第三方代码、字体、模型或媒体时，按该文档登记来源并更新[第三方清单](THIRD_PARTY.md)。
+
 ## 提交前检查
 
 - 行为变更或修复缺陷已经添加回归测试，并确认测试在修改前失败、修改后通过；
@@ -493,6 +499,8 @@ python3 tools/release_firmware.py --package <导出目录中的ZIP> --merged <�
 - 实板结论说明了板卡、固件和测试范围；
 - 文档、设备能力上报与代码参数一致；
 - 第三方 SDK、库、模型、字体和媒体资源符合其许可证。
+- 每个提交都带有与作者匹配的 DCO `Signed-off-by`；
+- 引入的第三方来源已按[授权与代码来源](docs/licensing.md)登记。
 
 本项目自有源码和文档采用 [MIT License](LICENSE)。第三方内容仍按[第三方清单](THIRD_PARTY.md)及其原始许可处理。
 

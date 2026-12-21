@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: MIT
+name: License checks
+
+on:
+  pull_request:
+    branches: [3.0, 2.1]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: license-checks-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dco:
+    name: dco
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out pull request head
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Fetch pull request base
+        run: git fetch --no-tags origin "${{ github.event.pull_request.base.sha }}"
+
+      - name: Check DCO Signed-off-by
+        run: python3 tools/check_dco.py --base "${{ github.event.pull_request.base.sha }}" --head HEAD
+
+  third-party:
+    name: third-party
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out pull request head
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Fetch pull request base
+        run: git fetch --no-tags origin "${{ github.event.pull_request.base.sha }}"
+
+      - name: Check third-party provenance and prohibited licenses
+        run: python3 tools/check_licenses.py --base "${{ github.event.pull_request.base.sha }}" --head HEAD

@@ -40,6 +40,8 @@ bash tools/check.sh
 | [check_protected_paths.py](check_protected_paths.py) | 列出改动中的框架与契约路径。检查本身不失败，供 CI 打 `interface-change` 标签并写检查摘要。 |
 | [github_guardrails.py](github_guardrails.py) | 上述两项关卡的共用匹配与扫描逻辑。 |
 | [check_firmware_layout.py](check_firmware_layout.py) | 禁止新增按板固件目录；只允许共享工程、桌面样例和只能减少的迁移白名单。 |
+| [check_dco.py](check_dco.py) | 检查 PR 提交是否带有与作者匹配的 DCO `Signed-off-by`。 |
+| [check_licenses.py](check_licenses.py) | 检查第三方许可文件、`third_party/` 与 `vendor/` 变更是否登记，并拦截新增的 GPL/AGPL/SSPL 声明。 |
 | [run_host_tests.sh](run_host_tests.sh) | 供 `check.sh` 调用，运行公共层和板级主机测试。 |
 | [run_3_0_host_tests.py](run_3_0_host_tests.py) | 3.0 的 `port/` 与 `common/` 主机测试（`tests/host/`，ASan/UBSan 一遍、栈测量一遍）；在 Windows 上自动转到 WSL 跑。 |
 | [generate_3_0_config.py](generate_3_0_config.py) | 3.0 清单驱动的 Builder：读 `board.json` 和 `product.json`，查兼容（板卡登记规则和 P1～P7），生成 C11 配置头和 CMake 组件列表；`--all --check` 比对已提交的生成文件。纯标准库，Windows 和 Linux 都能跑。 |

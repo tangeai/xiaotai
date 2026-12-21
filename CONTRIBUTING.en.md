@@ -124,7 +124,7 @@ Each rule is maintained at the authoritative location below; other documents lin
 | SDK, compiler, ABI, native artifacts, and flash layout | Target board guide, native build scripts, and dependency manifests | Native builds and board contract checks |
 | Product state, interaction, room refresh, and media parameters | [Requirements (Chinese)](docs/product/PRODUCT_REQUIREMENTS.md), [Interaction profiles (Chinese)](docs/product/PRODUCT_INTERACTION_PROFILES.md), [Media contract (Chinese)](docs/product/MEDIA_CONTRACT.md) | Product public-interface and platform regression tests |
 | Documentation, translation scope, and internal retention | [Documentation requirements](#documentation-requirements), [Translation checks](#translation-and-synchronization-checks) | Layout/link checks; manual bilingual review |
-| Third-party sources and bundled licenses | [Third-party checklist](THIRD_PARTY.en.md) and bundled licenses | Source and path checks |
+| Third-party sources and bundled licenses | [Licensing and provenance](docs/licensing.en.md), [third-party checklist](THIRD_PARTY.en.md), and bundled licenses | Source and path checks; CI `dco` and `third-party` |
 | Test layers, coverage, and hardware evidence | [Testing](tests/README.en.md) | `bash tools/check.sh`; target-board HIL |
 
 Board IDs use lowercase hyphenated names and are permanent build and package identifiers. Public model names help users match hardware. Keep native CMake project and BIN/ELF names, such as `lckfb_esp32s3_xiaotai.bin`; do not rename them just to match the board ID.
@@ -288,13 +288,14 @@ Public documentation serves first-time users and developers. Technical prose sho
 
 The root README prioritizes purpose, board selection, downloads, and first use; board and development guides hold details without repeating parameters, internal diagnostics, or historical processes.
 
-Maintain English for the following scope, rather than translating every file. Root `README.md` already has `README.en.md`; the following 17 Chinese sources are also in scope. Inclusion in this list does not itself indicate translation completion.
+Maintain English for the following scope, rather than translating every file. Root `README.md` already has `README.en.md`; the following 18 Chinese sources are also in scope. Inclusion in this list does not itself indicate translation completion.
 
 | Category | Chinese source |
 |---|---|
 | Architecture | `ARCHITECTURE.md` |
 | Contributing | `CONTRIBUTING.md` |
 | Third-party information | `THIRD_PARTY.md` |
+| Licensing and provenance | `docs/licensing.md` |
 | Documentation index | `docs/README.md` |
 | Firmware downloads | `docs/downloads.md` |
 | Glossary | `docs/glossary.md` |
@@ -467,6 +468,11 @@ The `--package` mode reads local artifacts. Separate commands handle stable publ
 
 CI covers naming for all five boards and rejection of invalid artifacts. The tool permits inspecting HIL-pending packages, so a generated plan or passing `tools/check.sh` does not complete release acceptance. The selected channel’s build, HIL or beta-label requirements and remote checks still apply.
 
+## Licensing and sign-off
+
+Every commit needs a `Signed-off-by` line. Use `git commit -s`. See [Licensing and provenance](docs/licensing.en.md).
+When bringing in third-party code, fonts, models, or media, record the source as that document requires and update the [third-party list](THIRD_PARTY.en.md).
+
 ## Before committing
 
 - Behavior changes and defect fixes have regression tests that fail before and pass after the implementation change.
@@ -478,6 +484,8 @@ CI covers naming for all five boards and rejection of invalid artifacts. The too
 - Hardware conclusions identify the board, firmware, and tested scope.
 - Documentation, capability reports, and implementation parameters agree.
 - Third-party SDKs, libraries, models, fonts, and media comply with their licenses.
+- Every commit carries a DCO `Signed-off-by` that matches the author.
+- Introduced third-party sources are recorded as described in [Licensing and provenance](docs/licensing.en.md).
 
 Project-owned source and documentation use the [MIT License](LICENSE). Third-party content follows the [Third-party checklist](THIRD_PARTY.en.md) and its original licenses.
 
