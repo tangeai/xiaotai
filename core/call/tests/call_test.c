@@ -7,6 +7,7 @@
  * call end to end: a 16 kHz tone sent frame by frame, PCMA 8 kHz over the
  * loopback with frames held until the poll timer delivers them, decoded back
  * to 16 kHz, and nothing delivered once the call ended. */
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,7 +37,8 @@ typedef struct {
 } record_t;
 
 static record_t s_records[96];
-static size_t s_count, s_seen; /* s_seen: records already checked */
+static atomic_size_t s_count;
+static size_t s_seen; /* s_seen: records already checked */
 static unsigned s_fillers;
 static xiaotai_signal_t s_sync;
 static xiaotai_rtc_loopback_t s_loop;
@@ -50,11 +52,14 @@ static void on_event(const xiaotai_event_t *event, void *ctx)
         ++s_fillers;
         return;
     }
-    if (s_count >= sizeof s_records / sizeof s_records[0]) return;
-    record_t *r = &s_records[s_count++];
+    /* The owner is the sole writer. Publish only fully initialized records. */
+    const size_t index = atomic_load_explicit(&s_count, memory_order_relaxed);
+    CHECK(index < sizeof s_records / sizeof s_records[0]);
+    record_t *r = &s_records[index];
     snprintf(r->name, sizeof r->name, "%s", event->name);
     r->value = event->args.value;
     snprintf(r->text, sizeof r->text, "%s", event->args.text);
+    atomic_store_explicit(&s_count, index + 1, memory_order_release);
 }
 
 static void ai_revoked(uint32_t id, xiaotai_revoke_t why, void *ctx)
@@ -109,7 +114,14 @@ static void on_owner(job_fn fn)
     s_job = fn;
     CHECK(xiaotai_run(job_runner, NULL) == XIAOTAI_OK && xiaotai_signal_take(&s_sync, 3000));
     s_job = NULL;
-    CHECK(xiaotai_run(job_runner, NULL) == XIAOTAI_OK && xiaotai_signal_take(&s_sync, 3000));
+    /* burst deliberately fills the queue. Retry only the unqueued fence,
+     * never the job or an accepted fence. */
+    xiaotai_err_t err = xiaotai_run(job_runner, NULL);
+    for (int i = 0; err == XIAOTAI_ERR_NO_MEM && i < 300; ++i) {
+        xiaotai_delay_ms(5);
+        err = xiaotai_run(job_runner, NULL);
+    }
+    CHECK(err == XIAOTAI_OK && xiaotai_signal_take(&s_sync, 3000));
 }
 
 static xiaotai_call_status_t s_status;
@@ -405,15 +417,16 @@ static void ends_survive_a_full_queue(void)
 #define MEDIA_TOTAL (MEDIA_FRAMES * XIAOTAI_MEDIA_BOARD_FRAME)
 static int16_t s_tone[MEDIA_TOTAL], s_heard[MEDIA_TOTAL + 4U * XIAOTAI_MEDIA_BOARD_FRAME];
 static size_t s_heard_n;
-static unsigned s_heard_calls, s_frame_index;
+static atomic_uint s_heard_calls;
+static unsigned s_frame_index;
 
 static void audio_out(void *ctx, const int16_t *pcm, size_t samples)
 {
     (void)ctx;
-    ++s_heard_calls;
-    if (s_heard_n + samples > sizeof s_heard / sizeof s_heard[0]) return;
+    CHECK(s_heard_n + samples <= sizeof s_heard / sizeof s_heard[0]);
     memcpy(s_heard + s_heard_n, pcm, samples * sizeof *pcm);
     s_heard_n += samples;
+    ++s_heard_calls;
 }
 
 static void defer_on(void) { s_loop.defer_frames = true; }
@@ -463,6 +476,7 @@ static void media_end_to_end(void)
         }
         CHECK(s_heard_calls == s_frame_index + 1U);
     }
+    on_owner(NULL); /* Finish the last poll before inspecting loopback state. */
     CHECK(s_heard_n == MEDIA_TOTAL && s_loop.polled >= MEDIA_FRAMES);
     /* The tone comes back through PCMA 8 kHz: best lag, signal to error. */
     double best = 0, signal = 0;
