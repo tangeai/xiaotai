@@ -23,6 +23,7 @@ PROTECTED_GLOBS = (
     "port/contract.json",
     "common/*/include/**",
     "net/include/**",
+    "net/api/include/xiaotai/cloud_service.h",
     "hal/drivers/**/include/**",
     "boards/schema/**",
     "docs/framework/architecture/**",

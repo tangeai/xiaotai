@@ -17,6 +17,26 @@ REPO = Path(__file__).resolve().parents[2]
 
 
 class ProtectedPathTests(unittest.TestCase):
+    def test_cloud_service_header_protection_is_exact(self):
+        header = "net/api/include/xiaotai/cloud_service.h"
+        rules = (REPO / ".github/CODEOWNERS").read_text(encoding="utf-8").splitlines()
+        for path in (header, "net/api/src/cloud_service.c", "net/api/include/xiaotai/api.h"):
+            with self.subTest(path=path):
+                # Last matching rule wins. Directory rules cover their descendants.
+                matches = []
+                for line in rules:
+                    fields = line.partition("#")[0].split()
+                    if fields:
+                        pattern = fields[0].lstrip("/")
+                        if gates._glob_match(path, pattern + "**" if pattern.endswith("/") else pattern):
+                            matches.append(fields)
+                if path == header:
+                    self.assertEqual(matches[-1], ["/" + header, "@tangeai-60"])
+                else:
+                    self.assertEqual(matches[-1][1:], ["@tangeai/xiaozhengtai"])
+            with self.subTest(guardrails=path):
+                self.assertEqual(gates.is_protected_path(path), path == header)
+
     def test_framework_and_contract_paths_are_protected(self):
         protected = [
             "hal/include/xiaotai/hal.h",

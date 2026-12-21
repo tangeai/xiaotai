@@ -70,6 +70,7 @@
 /common/at/include/             @tangeai-60
 /common/eventlog/include/       @tangeai-60
 /net/include/                   @tangeai-60
+/net/api/include/xiaotai/cloud_service.h @tangeai-60
 /net/rtc/sources.json           @tangeai-60
 /boards/schema/                 @tangeai-60
 /app/contract/                  @tangeai-60
