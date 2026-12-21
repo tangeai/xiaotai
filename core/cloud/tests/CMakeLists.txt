@@ -3,4 +3,21 @@ xiaotai_host_test(cloud SOURCES cloud_test.c LINK xiaotai_cloud)
 # A blank board's binding end to end: code, grant, the identity stored and
 # loaded again after a restart, the signed login.
 xiaotai_host_require(xiaotai_identity xiaotai_framework)
-xiaotai_host_test(cloud_onboard SOURCES onboard_chain_test.c LINK xiaotai_cloud xiaotai_identity xiaotai_framework)
+xiaotai_host_test(cloud_onboard SOURCES onboard_chain_test.c LINK xiaotai_cloud identity_binding_fixture xiaotai_framework)
+
+# Exercise the real cloud service, replacing only the host's external peers.
+xiaotai_host_test(cloud_first_bind SOURCES first_bind_test.c LINK xiaotai_cloud identity_binding_fixture)
+target_link_options(cloud_first_bind PRIVATE
+    LINKER:--wrap=xiaotai_kv_backend_commit LINKER:--wrap=xiaotai_kv_get_str LINKER:--wrap=xiaotai_kv_get
+    LINKER:--wrap=xiaotai_clock_synced LINKER:--wrap=xiaotai_mqtt_create_with_options
+    LINKER:--wrap=xiaotai_mqtt_wait_stopped LINKER:--wrap=xiaotai_mqtt_subscribe LINKER:--wrap=xiaotai_mqtt_publish)
+
+target_include_directories(cloud_first_bind PRIVATE ../src)
+
+foreach(case cache empty expired changed reentry unready zero malformed rejected pending_conflict
+             lost candidate busy async dirty erase silent record rollback tails closed confirm_fault reload
+             erased_confirm erased_retry erasing erase_failed check_io committed committed_record
+             late_conflict late_malformed pending_rejected saved_malformed reload_io partial_erase_reload)
+    add_test(NAME cloud_bind_${case} COMMAND cloud_first_bind ${case})
+    set_tests_properties(cloud_bind_${case} PROPERTIES LABELS cloud TIMEOUT 10)
+endforeach()

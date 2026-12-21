@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: MIT
-# Cloud business (L2, include/xiaotai/cloud.h): the device profile from
-# core/protocol, the contact list into core/contacts, the binding state machine
-# over the HTTP API (net/api), and the self-test of the whole flow against the
-# API's loopback server. Plain C11: no framework state, no vendor or RTOS
-# types, nothing allocated.
-set(cloud_sources src/cloud.c)
+# First binding uses the cloud service and verified identity storage.
+# Keep the original loopback and profile entry points for existing callers.
+set(cloud_sources src/cloud.c src/first_bind.c)
 if(ESP_PLATFORM)
     list(TRANSFORM cloud_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/")
     idf_component_register(SRCS ${cloud_sources} INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/include"

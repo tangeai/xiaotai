@@ -51,3 +51,7 @@ endforeach()
 xiaotai_host_test(framework_core SOURCES framework_core_test.c framework_preferences.c
                   LINK xiaotai_framework xiaotai_identity)
 target_link_options(framework_core PRIVATE "LINKER:--wrap=xiaotai_task_create")
+
+add_library(identity_binding_fixture STATIC identity_binding_fixture.c)
+target_include_directories(identity_binding_fixture PUBLIC . PRIVATE ../src)
+target_link_libraries(identity_binding_fixture PUBLIC xiaotai_identity)
