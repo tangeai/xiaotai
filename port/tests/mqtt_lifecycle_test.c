@@ -15,6 +15,29 @@ static _Thread_local size_t reserved_size;
 static _Thread_local bool reuse, released;
 static bool fail_executor;
 
+/* Only the calling test thread sees the signed clock boundary. */
+static _Thread_local unsigned clock_step;
+int64_t __real_xiaotai_time_us(void);
+int64_t __wrap_xiaotai_time_us(void)
+{
+    if (!clock_step) return __real_xiaotai_time_us();
+    return clock_step++ == 1 ? INT64_MAX - 499 : INT64_MIN + 500;
+}
+
+/* Hold a notified waiter before it can reacquire the admission mutex. */
+static _Thread_local pthread_barrier_t *notified;
+uint32_t __real_xiaotai_events_wait(xiaotai_events_t *, uint32_t, bool, bool, uint32_t);
+uint32_t __wrap_xiaotai_events_wait(xiaotai_events_t *events, uint32_t bits, bool all,
+                                    bool clear, uint32_t ms)
+{
+    uint32_t result = __real_xiaotai_events_wait(events, bits, all, clear, ms);
+    if (notified && result) {
+        pthread_barrier_wait(notified);
+        pthread_barrier_wait(notified);
+    }
+    return result;
+}
+
 void *__real_xiaotai_mem_calloc(xiaotai_mem_kind_t kind, size_t n, size_t bytes);
 void __real_xiaotai_mem_free(void *ptr);
 int __real_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaotai_task_t *task);
@@ -68,9 +91,11 @@ static void handler(void *ctx, const xiaotai_mqtt_event_t *e)
     fixture_t *f = ctx;
     if (e->kind == XIAOTAI_MQTT_CONNECTED && f->gate) {
         xiaotai_mqtt_stop_ticket_t t;
+        STATE(xiaotai_mqtt_start(f->c));
         STATE(xiaotai_mqtt_request_stop(f->c, &t));
         pthread_barrier_wait(f->gate);
         pthread_barrier_wait(f->gate);
+        if (f->ticket) STATE(xiaotai_mqtt_wait_stopped(f->c, f->ticket, 0));
     }
     if (e->kind == XIAOTAI_MQTT_DATA) ++f->data;
     if (e->kind == XIAOTAI_MQTT_WAKE) {
@@ -119,6 +144,17 @@ static void options(void)
     ARG(xiaotai_mqtt_create_with_options(&cfg, &opt, &c));
     assert(!c);
     xiaotai_mqtt_host_support_disabled(false);
+    xiaotai_mqtt_config_t bad = cfg;
+    bad.uri = "mqtt://";
+    c = (void *)1;
+    ARG(xiaotai_mqtt_create_with_options(&bad, &disabled, &c));
+    assert(!c);
+    bad = cfg;
+    bad.handler = NULL;
+    c = (void *)1;
+    ARG(xiaotai_mqtt_create_with_options(&bad, &disabled, &c));
+    assert(!c);
+    c = (void *)1;
     assert(xiaotai_mqtt_create_with_options(&cfg, &disabled, &c) == XIAOTAI_ERR_NOT_SUPPORTED && !c);
     OK(xiaotai_mqtt_create(&cfg, &c));
     xiaotai_mqtt_host_support_disabled(true);
@@ -146,6 +182,16 @@ static void offline(void)
     fixture_t f = {0};
     create(&f);
     xiaotai_mqtt_t *c = f.c;
+    xiaotai_mqtt_host_pause(NULL, MQTT_HOST_START, true);
+    xiaotai_mqtt_host_await_pause(NULL, MQTT_HOST_START);
+    xiaotai_mqtt_host_fail_stop(NULL, true);
+    xiaotai_mqtt_host_allow_retry(NULL);
+    xiaotai_mqtt_host_await_waiters(NULL, 1);
+    assert(!xiaotai_mqtt_host_pending(NULL));
+    for (int i = -1; i <= 2; i += 3) {
+        xiaotai_mqtt_host_pause(c, (mqtt_host_point_t)i, true);
+        xiaotai_mqtt_host_await_pause(c, (mqtt_host_point_t)i);
+    }
     ARG(xiaotai_mqtt_wake(NULL));
     STATE(xiaotai_mqtt_wake(c));
     xiaotai_mqtt_host_connack(c, XIAOTAI_MQTT_ERROR_REFUSED, 1);
@@ -322,6 +368,7 @@ static void blocked_callback(bool cold)
     xiaotai_mqtt_t *c = f.c;
     ARG(xiaotai_mqtt_request_stop(NULL, &f.ticket));
     ARG(xiaotai_mqtt_request_stop(c, NULL));
+    ARG(xiaotai_mqtt_wait_stopped(NULL, 1, 1));
     ARG(xiaotai_mqtt_wait_stopped(c, 0, 1));
     STATE(xiaotai_mqtt_request_stop(c, &f.ticket));
     OK(xiaotai_mqtt_start(c));
@@ -347,6 +394,10 @@ static void blocked_callback(bool cold)
     STATE(xiaotai_mqtt_destroy(c));
     STATE(xiaotai_mqtt_wake(c));
     assert(xiaotai_mqtt_wait_stopped(c, f.ticket, 0) == XIAOTAI_ERR_TIMEOUT);
+    clock_step = 1;
+    assert(xiaotai_mqtt_wait_stopped(c, f.ticket, 1) == XIAOTAI_ERR_TIMEOUT);
+    assert(clock_step == 3);
+    clock_step = 0;
     pthread_t a, b;
     OK(pthread_create(&a, NULL, waiter, &f));
     OK(pthread_create(&b, NULL, waiter, &f));
@@ -419,6 +470,42 @@ static uint64_t retry(uint64_t previous)
     return t;
 }
 
+static void *failed_waiter(void *arg)
+{
+    fixture_t *f = arg;
+    notified = f->gate;
+    assert(xiaotai_mqtt_wait_stopped(f->c, f->ticket, 5000) == XIAOTAI_FAIL);
+    return NULL;
+}
+
+static void sync_retry(void)
+{
+    pthread_barrier_t gate;
+    OK(pthread_barrier_init(&gate, NULL, 2));
+    fixture_t f = {.gate = &gate};
+    create(&f);
+    OK(xiaotai_mqtt_start(f.c));
+    pthread_barrier_wait(&gate);
+    xiaotai_mqtt_host_fail_stop(f.c, true);
+    OK(xiaotai_mqtt_request_stop(f.c, &f.ticket));
+    pthread_t task;
+    OK(pthread_create(&task, NULL, failed_waiter, &f));
+    xiaotai_mqtt_host_await_waiters(f.c, 1);
+    pthread_barrier_wait(&gate); /* Release callback so cleanup can fail. */
+    pthread_barrier_wait(&gate); /* Terminal result published, waiter still admitted. */
+    uint64_t t = 1;
+    STATE(xiaotai_mqtt_request_stop(f.c, &t));
+    assert(!t);
+    STATE(xiaotai_mqtt_stop(f.c));
+    pthread_barrier_wait(&gate);
+    OK(pthread_join(task, NULL));
+    assert(xiaotai_mqtt_wait_stopped(f.c, f.ticket, 0) == XIAOTAI_FAIL);
+    OK(xiaotai_mqtt_stop(f.c));
+    STATE(xiaotai_mqtt_wait_stopped(f.c, f.ticket, 0));
+    OK(xiaotai_mqtt_destroy(f.c));
+    OK(pthread_barrier_destroy(&gate));
+}
+
 static void reuse_address(void)
 {
     fixture_t f = {0};
@@ -487,6 +574,7 @@ int main(void)
         xiaotai_mem_host_clear();
         blocked_callback(false);
         blocked_write();
+        sync_retry();
         ticket = retry(ticket);
         assert(!xiaotai_mem_host_outstanding());
         if (!i) baseline = xiaotai_mem_host_allocations();

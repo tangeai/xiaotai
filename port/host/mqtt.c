@@ -444,10 +444,9 @@ xiaotai_err_t xiaotai_mqtt_create_with_options(const xiaotai_mqtt_config_t *conf
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
     *out = NULL;
     bool disabled;
-    xiaotai_err_t err = mqtt_port_options(config, options, atomic_load(&supports_disabled), &disabled);
-    if (err != XIAOTAI_OK) return err;
     mqtt_port_config_t cfg;
-    err = mqtt_port_config_copy(config, true, &cfg);
+    xiaotai_err_t err = mqtt_port_config_with_options(config, options, true,
+                                                       atomic_load(&supports_disabled), &cfg, &disabled);
     if (err != XIAOTAI_OK) return err;
     xiaotai_mqtt_t *c = xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1, sizeof(*c));
     if (!c) {
@@ -951,6 +950,7 @@ xiaotai_err_t xiaotai_mqtt_host_flush(xiaotai_mqtt_t *c, uint32_t timeout_ms)
 
 void xiaotai_mqtt_host_pause(xiaotai_mqtt_t *c, mqtt_host_point_t point, bool pause)
 {
+    if (!c || (unsigned)point >= 2) return;
     lock_client(c);
     c->paused[point] = pause;
     unlock_client(c);
@@ -958,6 +958,7 @@ void xiaotai_mqtt_host_pause(xiaotai_mqtt_t *c, mqtt_host_point_t point, bool pa
 
 void xiaotai_mqtt_host_await_pause(xiaotai_mqtt_t *c, mqtt_host_point_t point)
 {
+    if (!c || (unsigned)point >= 2) return;
     lock_client(c);
     while (!c->reached[point]) pthread_cond_wait(&c->changed, &c->mutex);
     unlock_client(c);
@@ -965,6 +966,7 @@ void xiaotai_mqtt_host_await_pause(xiaotai_mqtt_t *c, mqtt_host_point_t point)
 
 void xiaotai_mqtt_host_fail_stop(xiaotai_mqtt_t *c, bool retry_safe)
 {
+    if (!c) return;
     lock_client(c);
     c->fail_stop = true;
     c->retry_safe = retry_safe;
@@ -973,6 +975,7 @@ void xiaotai_mqtt_host_fail_stop(xiaotai_mqtt_t *c, bool retry_safe)
 
 void xiaotai_mqtt_host_allow_retry(xiaotai_mqtt_t *c)
 {
+    if (!c) return;
     lock_client(c);
     if (c->stop.phase == MQTT_ISOLATED && !c->worker) c->stop.retry_safe = true;
     unlock_client(c);
@@ -980,6 +983,7 @@ void xiaotai_mqtt_host_allow_retry(xiaotai_mqtt_t *c)
 
 void xiaotai_mqtt_host_await_waiters(xiaotai_mqtt_t *c, unsigned count)
 {
+    if (!c) return;
     lock_client(c);
     while (!c->cleaning || c->stop.waiters < count) pthread_cond_wait(&c->changed, &c->mutex);
     unlock_client(c);
@@ -987,6 +991,7 @@ void xiaotai_mqtt_host_await_waiters(xiaotai_mqtt_t *c, unsigned count)
 
 size_t xiaotai_mqtt_host_pending(xiaotai_mqtt_t *c)
 {
+    if (!c) return 0;
     lock_client(c);
     size_t count = 0;
     for (publication_t *p = c->outbox; p; p = p->next) ++count;

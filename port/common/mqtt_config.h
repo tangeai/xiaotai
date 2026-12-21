@@ -12,18 +12,11 @@ typedef struct {
     bool tls;
 } mqtt_port_config_t;
 
-/* Check the size word before touching any optional field. */
-static inline xiaotai_err_t mqtt_port_options(const xiaotai_mqtt_config_t *config,
-                                               const xiaotai_mqtt_create_options_t *options,
-                                               bool supports_disabled, bool *disabled)
-{
-    if (!config || config->reconnect_ms > INT32_MAX || !options ||
-        options->struct_size != sizeof(*options)) return XIAOTAI_ERR_INVALID_ARG;
-    *disabled = options->reconnect == XIAOTAI_MQTT_RECONNECT_DISABLED;
-    if (!*disabled && options->reconnect != XIAOTAI_MQTT_RECONNECT_AUTO) return XIAOTAI_ERR_INVALID_ARG;
-    if (*disabled && !supports_disabled) return XIAOTAI_ERR_NOT_SUPPORTED;
-    return XIAOTAI_OK;
-}
+/* Validate all inputs before checking capabilities or allocating strings. */
+xiaotai_err_t mqtt_port_config_with_options(const xiaotai_mqtt_config_t *config,
+                                            const xiaotai_mqtt_create_options_t *options,
+                                            bool has_tls, bool supports_disabled,
+                                            mqtt_port_config_t *copy, bool *disabled);
 
 xiaotai_err_t mqtt_port_config_copy(const xiaotai_mqtt_config_t *config, bool has_tls,
                                      mqtt_port_config_t *copy);

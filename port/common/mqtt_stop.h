@@ -5,6 +5,8 @@
 
 /* Private backend integration. Embed mqtt_stop_t FIRST in the opaque client.
  * The same short-lived lock guards admission, lifecycle and ticket state.
+ * ops->lock must use a blocking mutex allowing task switches: submission
+ * may sleep while locked. Never disable interrupts or use a busy spinlock.
  * cleanup enters and returns locked, dropping the lock for any blocking I/O
  * or drain. It may set retry_safe only when partial cleanup is repeatable.
  * unlock must not dereference the client after releasing the lock. */

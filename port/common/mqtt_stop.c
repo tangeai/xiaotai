@@ -82,7 +82,7 @@ static xiaotai_err_t stop(xiaotai_mqtt_t *c, uint64_t *out)
     mqtt_stop_t *s = state(c);
     const mqtt_stop_ops_t *ops = s->ops;
     ops->lock(c);
-    int rc = XIAOTAI_ERR_INVALID_STATE;
+    xiaotai_err_t rc = XIAOTAI_ERR_INVALID_STATE;
     if (ops->owner(c)) goto done;
     if (!out && s->phase == MQTT_STOPPED) {
         rc = XIAOTAI_OK;
@@ -128,7 +128,8 @@ xiaotai_err_t xiaotai_mqtt_wait_stopped(xiaotai_mqtt_t *c, xiaotai_mqtt_stop_tic
 {
     if (!c || !ticket) return XIAOTAI_ERR_INVALID_ARG;
     if (mqtt_stop_forbidden()) return XIAOTAI_ERR_INVALID_STATE;
-    int64_t deadline = xiaotai_time_us() + (int64_t)ms * 1000;
+    const uint64_t start = (uint64_t)xiaotai_time_us();
+    const uint64_t budget = (uint64_t)ms * 1000;
     mqtt_stop_t *s = state(c);
     const mqtt_stop_ops_t *ops = s->ops;
     ops->lock(c);
@@ -138,8 +139,9 @@ xiaotai_err_t xiaotai_mqtt_wait_stopped(xiaotai_mqtt_t *c, xiaotai_mqtt_stop_tic
     }
     ++s->waiters;
     while (s->phase == MQTT_STOPPING) {
-        int64_t left = deadline - xiaotai_time_us();
-        if (left <= 0) break;
+        const uint64_t elapsed = (uint64_t)xiaotai_time_us() - start;
+        if (elapsed >= budget) break;
+        const uint64_t left = budget - elapsed;
         /* Avoid WAIT_FOREVER and overflow in tick conversions. */
         uint32_t slice = left > 60000000 ? 60000 : (uint32_t)((left + 999) / 1000);
         ops->unlock(c);
@@ -147,8 +149,8 @@ xiaotai_err_t xiaotai_mqtt_wait_stopped(xiaotai_mqtt_t *c, xiaotai_mqtt_stop_tic
         ops->lock(c);
     }
     --s->waiters;
-    int rc = s->phase == MQTT_STOPPING ? XIAOTAI_ERR_TIMEOUT :
-             s->phase == MQTT_STOPPED ? XIAOTAI_OK : XIAOTAI_FAIL;
+    xiaotai_err_t rc = s->phase == MQTT_STOPPING ? XIAOTAI_ERR_TIMEOUT :
+                       s->phase == MQTT_STOPPED ? XIAOTAI_OK : XIAOTAI_FAIL;
     ops->unlock(c);
     return rc;
 }

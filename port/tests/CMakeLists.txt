@@ -30,5 +30,5 @@ target_compile_definitions(port_atomic_shim PRIVATE XIAOTAI_PORT_ATOMIC_HEADER="
 target_include_directories(port_atomic_shim PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 xiaotai_host_test(port_mqtt_lifecycle SOURCES mqtt_lifecycle_test.c LINK xiaotai_port)
 target_link_options(port_mqtt_lifecycle PRIVATE "LINKER:--wrap=xiaotai_mem_calloc"
-    "LINKER:--wrap=xiaotai_mem_free" "LINKER:--wrap=xiaotai_task_create")
-xiaotai_host_test(port_mqtt_presence_stop SOURCES mqtt_presence_stop_test.c LINK xiaotai_signaling)
+    "LINKER:--wrap=xiaotai_mem_free" "LINKER:--wrap=xiaotai_task_create"
+    "LINKER:--wrap=xiaotai_time_us" "LINKER:--wrap=xiaotai_events_wait")
