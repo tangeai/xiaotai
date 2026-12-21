@@ -1,0 +1,2136 @@
+[
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/esp32s31/mosaico-s31-xiaotai/",
+    "issue": 155,
+    "reason": "2.x 遗留按板固件工程目录，按目录整体过渡登记",
+    "remove_when": "完成 #155 迁入共享工程并删除该按板固件目录"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/",
+    "issue": 156,
+    "reason": "2.x 遗留按板固件工程目录，按目录整体过渡登记",
+    "remove_when": "完成 #156 迁入共享工程并删除该按板固件目录"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/esp32s3/szpi-s3-xiaotai/",
+    "issue": 157,
+    "reason": "2.x 遗留按板固件工程目录，按目录整体过渡登记",
+    "remove_when": "完成 #157 迁入共享工程并删除该按板固件目录"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/esp32s3/m5stack-cores3-lite/",
+    "issue": 158,
+    "reason": "2.x 遗留按板固件工程目录，按目录整体过渡登记",
+    "remove_when": "完成 #158 迁入共享工程并删除该按板固件目录"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/esp32p4/waveshare-p4-xiaotai/",
+    "issue": 159,
+    "reason": "2.x 遗留按板固件工程目录，按目录整体过渡登记",
+    "remove_when": "完成 #159 迁入共享工程并删除该按板固件目录"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/",
+    "issue": 160,
+    "reason": "2.x 遗留按板固件工程目录，按目录整体过渡登记",
+    "remove_when": "完成 #160 迁入共享工程并删除该按板固件目录"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/esp32c3/xmini-c3-xiaotai/",
+    "issue": 161,
+    "reason": "2.x 遗留按板固件工程目录，按目录整体过渡登记",
+    "remove_when": "完成 #161 迁入共享工程并删除该按板固件目录"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/beken/bk7258/lckfb-bk7258-xiaotai/",
+    "issue": 162,
+    "reason": "2.x 遗留按板固件工程目录，按目录整体过渡登记",
+    "remove_when": "完成 #162 迁入共享工程并删除该按板固件目录"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/beken/bk7258/mgkfb-bk7258-xiaotai/",
+    "issue": 163,
+    "reason": "2.x 遗留按板固件工程目录，按目录整体过渡登记",
+    "remove_when": "完成 #163 迁入共享工程并删除该按板固件目录"
+  },
+  {
+    "rule": "CR-05",
+    "path": "boards/lckfb/esp32s3/",
+    "issue": 156,
+    "reason": "2.x 遗留板级适配源码目录，按目录整体过渡登记",
+    "remove_when": "完成 #156 迁入声明式 board.json 并删除该目录旧板级适配源码"
+  },
+  {
+    "rule": "CR-05",
+    "path": "boards/m5stack/cores3-lite/",
+    "issue": 158,
+    "reason": "2.x 遗留板级适配源码目录，按目录整体过渡登记",
+    "remove_when": "完成 #158 迁入声明式 board.json 并删除该目录旧板级适配源码"
+  },
+  {
+    "rule": "CR-05",
+    "path": "boards/lckfb/bk7258/",
+    "issue": 162,
+    "reason": "2.x 遗留板级适配源码目录，按目录整体过渡登记",
+    "remove_when": "完成 #162 迁入声明式 board.json 并删除该目录旧板级适配源码"
+  },
+  {
+    "rule": "CR-05",
+    "path": "boards/mgkfb/bk7258/",
+    "issue": 163,
+    "reason": "2.x 遗留板级适配源码目录，按目录整体过渡登记",
+    "remove_when": "完成 #163 迁入声明式 board.json 并删除该目录旧板级适配源码"
+  },
+  {
+    "rule": "CR-01",
+    "path": "app/desk_console/src/desk_console.c",
+    "target": "xiaotai/ai_chat.h",
+    "count": 1,
+    "issue": "待建",
+    "reason": "界面契约（app/contract/）尚未落地，① 过渡期直接引用 ② 业务头",
+    "remove_when": "落地界面契约公开头并改为只消费界面契约后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "app/desk_console/src/desk_console.c",
+    "target": "xiaotai/bridge.h",
+    "count": 1,
+    "issue": "待建",
+    "reason": "界面契约（app/contract/）尚未落地，① 过渡期直接引用 ② 业务头",
+    "remove_when": "落地界面契约公开头并改为只消费界面契约后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "app/desk_console/src/desk_console.c",
+    "target": "xiaotai/call.h",
+    "count": 1,
+    "issue": "待建",
+    "reason": "界面契约（app/contract/）尚未落地，① 过渡期直接引用 ② 业务头",
+    "remove_when": "落地界面契约公开头并改为只消费界面契约后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "app/desk_console/src/desk_console.c",
+    "target": "xiaotai/cloud.h",
+    "count": 1,
+    "issue": "待建",
+    "reason": "界面契约（app/contract/）尚未落地，① 过渡期直接引用 ② 业务头",
+    "remove_when": "落地界面契约公开头并改为只消费界面契约后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "app/desk_console/src/desk_console.c",
+    "target": "xiaotai/contacts.h",
+    "count": 1,
+    "issue": "待建",
+    "reason": "界面契约（app/contract/）尚未落地，① 过渡期直接引用 ② 业务头",
+    "remove_when": "落地界面契约公开头并改为只消费界面契约后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "app/desk_console/src/desk_console.c",
+    "target": "xiaotai/desk.h",
+    "count": 1,
+    "issue": "待建",
+    "reason": "界面契约（app/contract/）尚未落地，① 过渡期直接引用 ② 业务头",
+    "remove_when": "落地界面契约公开头并改为只消费界面契约后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "app/desk_console/src/desk_console.c",
+    "target": "xiaotai/desk_status.h",
+    "count": 1,
+    "issue": "待建",
+    "reason": "界面契约（app/contract/）尚未落地，① 过渡期直接引用 ② 业务头",
+    "remove_when": "落地界面契约公开头并改为只消费界面契约后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "app/desk_console/src/desk_console.c",
+    "target": "xiaotai/intercom.h",
+    "count": 1,
+    "issue": "待建",
+    "reason": "界面契约（app/contract/）尚未落地，① 过渡期直接引用 ② 业务头",
+    "remove_when": "落地界面契约公开头并改为只消费界面契约后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "app/status_panel/include/xiaotai/status_panel.h",
+    "target": "xiaotai/desk_status.h",
+    "count": 1,
+    "issue": "待建",
+    "reason": "界面契约（app/contract/）尚未落地，① 过渡期直接引用 ② 业务头",
+    "remove_when": "落地界面契约公开头并改为只消费界面契约后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "boards/waveshare/esp32p4-touch-lcd-43c/board_config.h",
+    "target": "platforms/esp-idf/waveshare_p4/board_defaults.h",
+    "count": 1,
+    "issue": 160,
+    "reason": "2.x P4 板级配置头仍引用 platforms/ 目录",
+    "remove_when": "完成 #160 迁入共享工程后删除 board_config.h"
+  },
+  {
+    "rule": "CR-01",
+    "path": "core/call/include/xiaotai/call.h",
+    "target": "xiaotai/rtc_backend.h",
+    "count": 1,
+    "issue": "待建",
+    "reason": "② 业务层在过渡期直接引用 ④a 底层 RTC 传输头",
+    "remove_when": "收口传输与媒体管线控制口并移除 ② 对 net/rtc/ 头的直接引用后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "core/call/src/call.c",
+    "target": "xiaotai/rtc_session.h",
+    "count": 1,
+    "issue": "待建",
+    "reason": "② 业务层在过渡期直接引用 ④a 底层 RTC 传输头",
+    "remove_when": "收口传输与媒体管线控制口并移除 ② 对 net/rtc/ 头的直接引用后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "core/cloud/include/xiaotai/cloud.h",
+    "target": "xiaotai/api.h",
+    "count": 1,
+    "issue": 170,
+    "reason": "混合头 api.h 含裸透传口，② 云服务封装尚待切换至新云服务公开头",
+    "remove_when": "完成 #170 云服务公开头合入并移除 api.h 引用后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "core/desk/src/desk.c",
+    "target": "xiaotai/rtc_loopback.h",
+    "count": 1,
+    "issue": "待建",
+    "reason": "② 业务层在过渡期直接引用 ④a 底层 RTC 传输头",
+    "remove_when": "收口传输与媒体管线控制口并移除 ② 对 net/rtc/ 头的直接引用后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "core/intercom/include/xiaotai/intercom.h",
+    "target": "xiaotai/rtc_backend.h",
+    "count": 1,
+    "issue": "待建",
+    "reason": "② 业务层在过渡期直接引用 ④a 底层 RTC 传输头",
+    "remove_when": "收口传输与媒体管线控制口并移除 ② 对 net/rtc/ 头的直接引用后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "core/intercom/src/intercom.c",
+    "target": "xiaotai/rtc_session.h",
+    "count": 1,
+    "issue": "待建",
+    "reason": "② 业务层在过渡期直接引用 ④a 底层 RTC 传输头",
+    "remove_when": "收口传输与媒体管线控制口并移除 ② 对 net/rtc/ 头的直接引用后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/esp_app.c",
+    "target": "xiaotai/ai_chat.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/esp_app.c",
+    "target": "xiaotai/at_diag.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/esp_app.c",
+    "target": "xiaotai/bridge.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/esp_app.c",
+    "target": "xiaotai/call.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/esp_app.c",
+    "target": "xiaotai/cloud.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/esp_app.c",
+    "target": "xiaotai/desk.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/esp_app.c",
+    "target": "xiaotai/desk_console.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/esp_app.c",
+    "target": "xiaotai/desk_status.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/esp_app.c",
+    "target": "xiaotai/discovery.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/esp_app.c",
+    "target": "xiaotai/esp_app.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/esp_app.c",
+    "target": "xiaotai/framework.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/esp_app.c",
+    "target": "xiaotai/hal.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/esp_app.c",
+    "target": "xiaotai/identity.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/esp_app.c",
+    "target": "xiaotai/intercom.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/esp_app.c",
+    "target": "xiaotai/net.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/esp_app.c",
+    "target": "xiaotai/net_config.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/esp_app.c",
+    "target": "xiaotai/rtc_tirtc.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_ai.c",
+    "target": "xiaotai/ai_chat.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_ai.c",
+    "target": "xiaotai/ai_wire.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_ai.c",
+    "target": "xiaotai/drivers/echo_canceller.h",
+    "count": 1,
+    "issue": 171,
+    "reason": "live_ai 存量音频采集播放与 AEC 管线逻辑暂留 firmware/，待迁入 ④b 媒体管线",
+    "remove_when": "完成 #171 将媒体管线职责迁出 live_ai.c 后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_ai.c",
+    "target": "xiaotai/framework.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_ai.c",
+    "target": "xiaotai/hal.h",
+    "count": 1,
+    "issue": 171,
+    "reason": "live_ai 存量音频采集播放与 AEC 管线逻辑暂留 firmware/，待迁入 ④b 媒体管线",
+    "remove_when": "完成 #171 将媒体管线职责迁出 live_ai.c 后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_ai.c",
+    "target": "xiaotai/identity.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_ai.c",
+    "target": "xiaotai/json.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_ai.c",
+    "target": "xiaotai/media.h",
+    "count": 1,
+    "issue": 171,
+    "reason": "live_ai 存量音频采集播放与 AEC 管线逻辑暂留 firmware/，待迁入 ④b 媒体管线",
+    "remove_when": "完成 #171 将媒体管线职责迁出 live_ai.c 后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_ai.c",
+    "target": "xiaotai/rtc_backend.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_ai.c",
+    "target": "xiaotai/rtc_tirtc.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_ai.h",
+    "target": "xiaotai/api.h",
+    "count": 1,
+    "issue": 170,
+    "reason": "xiaotai_esp_app 存量联调胶水直接引用 ④a 云服务底层头",
+    "remove_when": "完成 #170 收口云服务接口并清理该引用后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_ai.h",
+    "target": "xiaotai/esp_app.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_check.c",
+    "target": "xiaotai/api.h",
+    "count": 1,
+    "issue": 170,
+    "reason": "xiaotai_esp_app 存量联调胶水直接引用 ④a 云服务底层头",
+    "remove_when": "完成 #170 收口云服务接口并清理该引用后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_check.c",
+    "target": "xiaotai/cloud.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_check.c",
+    "target": "xiaotai/contacts.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_check.c",
+    "target": "xiaotai/discovery.h",
+    "count": 1,
+    "issue": 170,
+    "reason": "xiaotai_esp_app 存量联调胶水直接引用 ④a 云服务底层头",
+    "remove_when": "完成 #170 收口云服务接口并清理该引用后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_check.c",
+    "target": "xiaotai/framework.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_check.c",
+    "target": "xiaotai/identity.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_check.c",
+    "target": "xiaotai/json.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_check.c",
+    "target": "xiaotai/net.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_check.c",
+    "target": "xiaotai/presence.h",
+    "count": 1,
+    "issue": 170,
+    "reason": "xiaotai_esp_app 存量联调胶水直接引用 ④a 云服务底层头",
+    "remove_when": "完成 #170 收口云服务接口并清理该引用后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_check.h",
+    "target": "xiaotai/framework.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/media_check.c",
+    "target": "xiaotai/call.h",
+    "count": 1,
+    "issue": 171,
+    "reason": "xiaotai_esp_app 存量媒体检查与视频管线胶水暂留 firmware/，待迁入 ④b 媒体管线",
+    "remove_when": "完成 #171 将媒体与视频管线职责迁出 firmware/ 后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/media_check.c",
+    "target": "xiaotai/desk.h",
+    "count": 1,
+    "issue": 171,
+    "reason": "xiaotai_esp_app 存量媒体检查与视频管线胶水暂留 firmware/，待迁入 ④b 媒体管线",
+    "remove_when": "完成 #171 将媒体与视频管线职责迁出 firmware/ 后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/media_check.c",
+    "target": "xiaotai/desk_console.h",
+    "count": 1,
+    "issue": 171,
+    "reason": "xiaotai_esp_app 存量媒体检查与视频管线胶水暂留 firmware/，待迁入 ④b 媒体管线",
+    "remove_when": "完成 #171 将媒体与视频管线职责迁出 firmware/ 后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/media_check.c",
+    "target": "xiaotai/framework.h",
+    "count": 1,
+    "issue": 171,
+    "reason": "xiaotai_esp_app 存量媒体检查与视频管线胶水暂留 firmware/，待迁入 ④b 媒体管线",
+    "remove_when": "完成 #171 将媒体与视频管线职责迁出 firmware/ 后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/media_check.c",
+    "target": "xiaotai/hal.h",
+    "count": 1,
+    "issue": 171,
+    "reason": "xiaotai_esp_app 存量媒体检查与视频管线胶水暂留 firmware/，待迁入 ④b 媒体管线",
+    "remove_when": "完成 #171 将媒体与视频管线职责迁出 firmware/ 后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/media_check.c",
+    "target": "xiaotai/intercom.h",
+    "count": 1,
+    "issue": 171,
+    "reason": "xiaotai_esp_app 存量媒体检查与视频管线胶水暂留 firmware/，待迁入 ④b 媒体管线",
+    "remove_when": "完成 #171 将媒体与视频管线职责迁出 firmware/ 后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/media_check.c",
+    "target": "xiaotai/media.h",
+    "count": 1,
+    "issue": 171,
+    "reason": "xiaotai_esp_app 存量媒体检查与视频管线胶水暂留 firmware/，待迁入 ④b 媒体管线",
+    "remove_when": "完成 #171 将媒体与视频管线职责迁出 firmware/ 后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/signaling_check.c",
+    "target": "xiaotai/ai_chat.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/signaling_check.c",
+    "target": "xiaotai/bridge.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/signaling_check.c",
+    "target": "xiaotai/call.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/signaling_check.c",
+    "target": "xiaotai/desk.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/signaling_check.c",
+    "target": "xiaotai/desk_status.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/signaling_check.c",
+    "target": "xiaotai/framework.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/signaling_check.c",
+    "target": "xiaotai/presence.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/signaling_check.c",
+    "target": "xiaotai/protocol.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/signaling_check.c",
+    "target": "xiaotai/rtc_loopback.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/signaling_check.c",
+    "target": "xiaotai/rtc_session.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/signaling_check.c",
+    "target": "xiaotai/signal_scan.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/start.c",
+    "target": "xiaotai/esp_app.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/start.c",
+    "target": "xiaotai/net.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/status_screen.c",
+    "target": "xiaotai/desk_status.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/status_screen.c",
+    "target": "xiaotai/hal.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/status_screen.c",
+    "target": "xiaotai/net.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/status_screen.c",
+    "target": "xiaotai/status_panel.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/status_screen.c",
+    "target": "xiaotai/touch_ui.h",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/video_h264.c",
+    "target": "xiaotai/call.h",
+    "count": 1,
+    "issue": 171,
+    "reason": "xiaotai_esp_app 存量媒体检查与视频管线胶水暂留 firmware/，待迁入 ④b 媒体管线",
+    "remove_when": "完成 #171 将媒体与视频管线职责迁出 firmware/ 后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/video_h264.c",
+    "target": "xiaotai/desk.h",
+    "count": 1,
+    "issue": 171,
+    "reason": "xiaotai_esp_app 存量媒体检查与视频管线胶水暂留 firmware/，待迁入 ④b 媒体管线",
+    "remove_when": "完成 #171 将媒体与视频管线职责迁出 firmware/ 后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/video_h264.c",
+    "target": "xiaotai/desk_console.h",
+    "count": 1,
+    "issue": 171,
+    "reason": "xiaotai_esp_app 存量媒体检查与视频管线胶水暂留 firmware/，待迁入 ④b 媒体管线",
+    "remove_when": "完成 #171 将媒体与视频管线职责迁出 firmware/ 后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/video_h264.c",
+    "target": "xiaotai/drivers/h264_encoder.h",
+    "count": 1,
+    "issue": 171,
+    "reason": "xiaotai_esp_app 存量媒体检查与视频管线胶水暂留 firmware/，待迁入 ④b 媒体管线",
+    "remove_when": "完成 #171 将媒体与视频管线职责迁出 firmware/ 后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/video_h264.c",
+    "target": "xiaotai/esp_app.h",
+    "count": 1,
+    "issue": 171,
+    "reason": "xiaotai_esp_app 存量媒体检查与视频管线胶水暂留 firmware/，待迁入 ④b 媒体管线",
+    "remove_when": "完成 #171 将媒体与视频管线职责迁出 firmware/ 后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/video_h264.c",
+    "target": "xiaotai/framework.h",
+    "count": 1,
+    "issue": 171,
+    "reason": "xiaotai_esp_app 存量媒体检查与视频管线胶水暂留 firmware/，待迁入 ④b 媒体管线",
+    "remove_when": "完成 #171 将媒体与视频管线职责迁出 firmware/ 后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/video_h264.c",
+    "target": "xiaotai/hal.h",
+    "count": 1,
+    "issue": 171,
+    "reason": "xiaotai_esp_app 存量媒体检查与视频管线胶水暂留 firmware/，待迁入 ④b 媒体管线",
+    "remove_when": "完成 #171 将媒体与视频管线职责迁出 firmware/ 后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/video_h264.c",
+    "target": "xiaotai/net.h",
+    "count": 1,
+    "issue": 171,
+    "reason": "xiaotai_esp_app 存量媒体检查与视频管线胶水暂留 firmware/，待迁入 ④b 媒体管线",
+    "remove_when": "完成 #171 将媒体与视频管线职责迁出 firmware/ 后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/video_mjpeg.c",
+    "target": "xiaotai/call.h",
+    "count": 1,
+    "issue": 171,
+    "reason": "xiaotai_esp_app 存量媒体检查与视频管线胶水暂留 firmware/，待迁入 ④b 媒体管线",
+    "remove_when": "完成 #171 将媒体与视频管线职责迁出 firmware/ 后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/video_mjpeg.c",
+    "target": "xiaotai/desk.h",
+    "count": 1,
+    "issue": 171,
+    "reason": "xiaotai_esp_app 存量媒体检查与视频管线胶水暂留 firmware/，待迁入 ④b 媒体管线",
+    "remove_when": "完成 #171 将媒体与视频管线职责迁出 firmware/ 后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/video_mjpeg.c",
+    "target": "xiaotai/desk_console.h",
+    "count": 1,
+    "issue": 171,
+    "reason": "xiaotai_esp_app 存量媒体检查与视频管线胶水暂留 firmware/，待迁入 ④b 媒体管线",
+    "remove_when": "完成 #171 将媒体与视频管线职责迁出 firmware/ 后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/video_mjpeg.c",
+    "target": "xiaotai/drivers/jpeg_encoder.h",
+    "count": 1,
+    "issue": 171,
+    "reason": "xiaotai_esp_app 存量媒体检查与视频管线胶水暂留 firmware/，待迁入 ④b 媒体管线",
+    "remove_when": "完成 #171 将媒体与视频管线职责迁出 firmware/ 后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/video_mjpeg.c",
+    "target": "xiaotai/esp_app.h",
+    "count": 1,
+    "issue": 171,
+    "reason": "xiaotai_esp_app 存量媒体检查与视频管线胶水暂留 firmware/，待迁入 ④b 媒体管线",
+    "remove_when": "完成 #171 将媒体与视频管线职责迁出 firmware/ 后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/video_mjpeg.c",
+    "target": "xiaotai/framework.h",
+    "count": 1,
+    "issue": 171,
+    "reason": "xiaotai_esp_app 存量媒体检查与视频管线胶水暂留 firmware/，待迁入 ④b 媒体管线",
+    "remove_when": "完成 #171 将媒体与视频管线职责迁出 firmware/ 后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/video_mjpeg.c",
+    "target": "xiaotai/hal.h",
+    "count": 1,
+    "issue": 171,
+    "reason": "xiaotai_esp_app 存量媒体检查与视频管线胶水暂留 firmware/，待迁入 ④b 媒体管线",
+    "remove_when": "完成 #171 将媒体与视频管线职责迁出 firmware/ 后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/video_mjpeg.c",
+    "target": "xiaotai/mjpeg.h",
+    "count": 1,
+    "issue": 171,
+    "reason": "xiaotai_esp_app 存量媒体检查与视频管线胶水暂留 firmware/，待迁入 ④b 媒体管线",
+    "remove_when": "完成 #171 将媒体与视频管线职责迁出 firmware/ 后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/linux/xiaotai-linux-sample/phone_desk.c",
+    "target": "xiaotai/ai_chat.h",
+    "count": 1,
+    "issue": "待建",
+    "reason": "桌面仿真样例（FR-CHIP-07）目前位于 firmware/，归属待裁定",
+    "remove_when": "桌面仿真样例归属裁定并迁出或单列许可后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/linux/xiaotai-linux-sample/phone_desk.c",
+    "target": "xiaotai/bridge.h",
+    "count": 1,
+    "issue": "待建",
+    "reason": "桌面仿真样例（FR-CHIP-07）目前位于 firmware/，归属待裁定",
+    "remove_when": "桌面仿真样例归属裁定并迁出或单列许可后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/linux/xiaotai-linux-sample/phone_desk.c",
+    "target": "xiaotai/call.h",
+    "count": 1,
+    "issue": "待建",
+    "reason": "桌面仿真样例（FR-CHIP-07）目前位于 firmware/，归属待裁定",
+    "remove_when": "桌面仿真样例归属裁定并迁出或单列许可后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/linux/xiaotai-linux-sample/phone_desk.c",
+    "target": "xiaotai/desk.h",
+    "count": 1,
+    "issue": "待建",
+    "reason": "桌面仿真样例（FR-CHIP-07）目前位于 firmware/，归属待裁定",
+    "remove_when": "桌面仿真样例归属裁定并迁出或单列许可后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/linux/xiaotai-linux-sample/phone_desk.c",
+    "target": "xiaotai/desk_console.h",
+    "count": 1,
+    "issue": "待建",
+    "reason": "桌面仿真样例（FR-CHIP-07）目前位于 firmware/，归属待裁定",
+    "remove_when": "桌面仿真样例归属裁定并迁出或单列许可后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/linux/xiaotai-linux-sample/phone_desk.c",
+    "target": "xiaotai/desk_status.h",
+    "count": 1,
+    "issue": "待建",
+    "reason": "桌面仿真样例（FR-CHIP-07）目前位于 firmware/，归属待裁定",
+    "remove_when": "桌面仿真样例归属裁定并迁出或单列许可后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/linux/xiaotai-linux-sample/phone_desk.c",
+    "target": "xiaotai/framework.h",
+    "count": 1,
+    "issue": "待建",
+    "reason": "桌面仿真样例（FR-CHIP-07）目前位于 firmware/，归属待裁定",
+    "remove_when": "桌面仿真样例归属裁定并迁出或单列许可后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/linux/xiaotai-linux-sample/phone_desk.c",
+    "target": "xiaotai/intercom.h",
+    "count": 1,
+    "issue": "待建",
+    "reason": "桌面仿真样例（FR-CHIP-07）目前位于 firmware/，归属待裁定",
+    "remove_when": "桌面仿真样例归属裁定并迁出或单列许可后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/win32/xiaotai-win32-sample/phone_desk.c",
+    "target": "xiaotai/ai_chat.h",
+    "count": 1,
+    "issue": "待建",
+    "reason": "桌面仿真样例（FR-CHIP-07）目前位于 firmware/，归属待裁定",
+    "remove_when": "桌面仿真样例归属裁定并迁出或单列许可后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/win32/xiaotai-win32-sample/phone_desk.c",
+    "target": "xiaotai/bridge.h",
+    "count": 1,
+    "issue": "待建",
+    "reason": "桌面仿真样例（FR-CHIP-07）目前位于 firmware/，归属待裁定",
+    "remove_when": "桌面仿真样例归属裁定并迁出或单列许可后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/win32/xiaotai-win32-sample/phone_desk.c",
+    "target": "xiaotai/call.h",
+    "count": 1,
+    "issue": "待建",
+    "reason": "桌面仿真样例（FR-CHIP-07）目前位于 firmware/，归属待裁定",
+    "remove_when": "桌面仿真样例归属裁定并迁出或单列许可后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/win32/xiaotai-win32-sample/phone_desk.c",
+    "target": "xiaotai/desk.h",
+    "count": 1,
+    "issue": "待建",
+    "reason": "桌面仿真样例（FR-CHIP-07）目前位于 firmware/，归属待裁定",
+    "remove_when": "桌面仿真样例归属裁定并迁出或单列许可后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/win32/xiaotai-win32-sample/phone_desk.c",
+    "target": "xiaotai/desk_console.h",
+    "count": 1,
+    "issue": "待建",
+    "reason": "桌面仿真样例（FR-CHIP-07）目前位于 firmware/，归属待裁定",
+    "remove_when": "桌面仿真样例归属裁定并迁出或单列许可后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/win32/xiaotai-win32-sample/phone_desk.c",
+    "target": "xiaotai/desk_status.h",
+    "count": 1,
+    "issue": "待建",
+    "reason": "桌面仿真样例（FR-CHIP-07）目前位于 firmware/，归属待裁定",
+    "remove_when": "桌面仿真样例归属裁定并迁出或单列许可后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/win32/xiaotai-win32-sample/phone_desk.c",
+    "target": "xiaotai/framework.h",
+    "count": 1,
+    "issue": "待建",
+    "reason": "桌面仿真样例（FR-CHIP-07）目前位于 firmware/，归属待裁定",
+    "remove_when": "桌面仿真样例归属裁定并迁出或单列许可后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "firmware/win32/xiaotai-win32-sample/phone_desk.c",
+    "target": "xiaotai/intercom.h",
+    "count": 1,
+    "issue": "待建",
+    "reason": "桌面仿真样例（FR-CHIP-07）目前位于 firmware/，归属待裁定",
+    "remove_when": "桌面仿真样例归属裁定并迁出或单列许可后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "hal/drivers/camera/include/xiaotai/drivers/camera_csi.h",
+    "target": "xiaotai/hal.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 驱动公开头存量依赖 ⑤ hal.h 部件描述类型，待 ⑥ 驱动注册契约与 ⑤ 解耦",
+    "remove_when": "完成 #174 改写 ⑥ 驱动控制面契约并移除对 hal.h 的依赖后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "hal/drivers/camera/include/xiaotai/drivers/camera_dvp.h",
+    "target": "xiaotai/hal.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 驱动公开头存量依赖 ⑤ hal.h 部件描述类型，待 ⑥ 驱动注册契约与 ⑤ 解耦",
+    "remove_when": "完成 #174 改写 ⑥ 驱动控制面契约并移除对 hal.h 的依赖后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "hal/drivers/camera/include/xiaotai/drivers/h264_encoder.h",
+    "target": "xiaotai/hal.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 驱动公开头存量依赖 ⑤ hal.h 部件描述类型，待 ⑥ 驱动注册契约与 ⑤ 解耦",
+    "remove_when": "完成 #174 改写 ⑥ 驱动控制面契约并移除对 hal.h 的依赖后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "hal/drivers/camera/include/xiaotai/drivers/jpeg_encoder.h",
+    "target": "xiaotai/hal.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 驱动公开头存量依赖 ⑤ hal.h 部件描述类型，待 ⑥ 驱动注册契约与 ⑤ 解耦",
+    "remove_when": "完成 #174 改写 ⑥ 驱动控制面契约并移除对 hal.h 的依赖后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "hal/drivers/hosted/include/xiaotai/drivers/coprocessor_hosted.h",
+    "target": "xiaotai/hal.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 驱动公开头存量依赖 ⑤ hal.h 部件描述类型，待 ⑥ 驱动注册契约与 ⑤ 解耦",
+    "remove_when": "完成 #174 改写 ⑥ 驱动控制面契约并移除对 hal.h 的依赖后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "hal/drivers/include/xiaotai/drivers/audio_es8311.h",
+    "target": "xiaotai/hal.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 驱动公开头存量依赖 ⑤ hal.h 部件描述类型，待 ⑥ 驱动注册契约与 ⑤ 解耦",
+    "remove_when": "完成 #174 改写 ⑥ 驱动控制面契约并移除对 hal.h 的依赖后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "hal/drivers/include/xiaotai/drivers/button_gpio.h",
+    "target": "xiaotai/hal.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 驱动公开头存量依赖 ⑤ hal.h 部件描述类型，待 ⑥ 驱动注册契约与 ⑤ 解耦",
+    "remove_when": "完成 #174 改写 ⑥ 驱动控制面契约并移除对 hal.h 的依赖后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "hal/drivers/include/xiaotai/drivers/display_co5300.h",
+    "target": "xiaotai/hal.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 驱动公开头存量依赖 ⑤ hal.h 部件描述类型，待 ⑥ 驱动注册契约与 ⑤ 解耦",
+    "remove_when": "完成 #174 改写 ⑥ 驱动控制面契约并移除对 hal.h 的依赖后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "hal/drivers/include/xiaotai/drivers/display_spi_lcd.h",
+    "target": "xiaotai/hal.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 驱动公开头存量依赖 ⑤ hal.h 部件描述类型，待 ⑥ 驱动注册契约与 ⑤ 解耦",
+    "remove_when": "完成 #174 改写 ⑥ 驱动控制面契约并移除对 hal.h 的依赖后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "hal/drivers/include/xiaotai/drivers/display_ssd1306.h",
+    "target": "xiaotai/hal.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 驱动公开头存量依赖 ⑤ hal.h 部件描述类型，待 ⑥ 驱动注册契约与 ⑤ 解耦",
+    "remove_when": "完成 #174 改写 ⑥ 驱动控制面契约并移除对 hal.h 的依赖后删除"
+  },
+  {
+    "rule": "CR-01",
+    "path": "hal/drivers/include/xiaotai/drivers/network_wifi.h",
+    "target": "xiaotai/hal.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 驱动公开头存量依赖 ⑤ hal.h 部件描述类型，待 ⑥ 驱动注册契约与 ⑤ 解耦",
+    "remove_when": "完成 #174 改写 ⑥ 驱动控制面契约并移除对 hal.h 的依赖后删除"
+  },
+  {
+    "rule": "CR-03",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_ai.c",
+    "target": "/v1/call/cancel",
+    "count": 1,
+    "issue": 170,
+    "reason": "xiaotai_esp_app 存量业务胶水直接拼接云端 HTTP 路径/MQTT Topic 或调用裸透传口",
+    "remove_when": "完成 #170 云服务接口并迁出 live_ai/live_check 中的云路径、Topic 与透传调用后删除"
+  },
+  {
+    "rule": "CR-03",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_ai.c",
+    "target": "/v1/call/device/info",
+    "count": 1,
+    "issue": 170,
+    "reason": "xiaotai_esp_app 存量业务胶水直接拼接云端 HTTP 路径/MQTT Topic 或调用裸透传口",
+    "remove_when": "完成 #170 云服务接口并迁出 live_ai/live_check 中的云路径、Topic 与透传调用后删除"
+  },
+  {
+    "rule": "CR-03",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_ai.c",
+    "target": "/v1/call/group/device/assignment",
+    "count": 2,
+    "issue": 170,
+    "reason": "xiaotai_esp_app 存量业务胶水直接拼接云端 HTTP 路径/MQTT Topic 或调用裸透传口",
+    "remove_when": "完成 #170 云服务接口并迁出 live_ai/live_check 中的云路径、Topic 与透传调用后删除"
+  },
+  {
+    "rule": "CR-03",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_ai.c",
+    "target": "/v1/call/group/device/connect-token",
+    "count": 1,
+    "issue": 170,
+    "reason": "xiaotai_esp_app 存量业务胶水直接拼接云端 HTTP 路径/MQTT Topic 或调用裸透传口",
+    "remove_when": "完成 #170 云服务接口并迁出 live_ai/live_check 中的云路径、Topic 与透传调用后删除"
+  },
+  {
+    "rule": "CR-03",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_ai.c",
+    "target": "/v1/call/group/device/create",
+    "count": 1,
+    "issue": 170,
+    "reason": "xiaotai_esp_app 存量业务胶水直接拼接云端 HTTP 路径/MQTT Topic 或调用裸透传口",
+    "remove_when": "完成 #170 云服务接口并迁出 live_ai/live_check 中的云路径、Topic 与透传调用后删除"
+  },
+  {
+    "rule": "CR-03",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_ai.c",
+    "target": "/v1/call/group/device/join",
+    "count": 1,
+    "issue": 170,
+    "reason": "xiaotai_esp_app 存量业务胶水直接拼接云端 HTTP 路径/MQTT Topic 或调用裸透传口",
+    "remove_when": "完成 #170 云服务接口并迁出 live_ai/live_check 中的云路径、Topic 与透传调用后删除"
+  },
+  {
+    "rule": "CR-03",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_ai.c",
+    "target": "/v1/call/group/device/leave",
+    "count": 1,
+    "issue": 170,
+    "reason": "xiaotai_esp_app 存量业务胶水直接拼接云端 HTTP 路径/MQTT Topic 或调用裸透传口",
+    "remove_when": "完成 #170 云服务接口并迁出 live_ai/live_check 中的云路径、Topic 与透传调用后删除"
+  },
+  {
+    "rule": "CR-03",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_ai.c",
+    "target": "/v1/call/group/device/presence",
+    "count": 1,
+    "issue": 170,
+    "reason": "xiaotai_esp_app 存量业务胶水直接拼接云端 HTTP 路径/MQTT Topic 或调用裸透传口",
+    "remove_when": "完成 #170 云服务接口并迁出 live_ai/live_check 中的云路径、Topic 与透传调用后删除"
+  },
+  {
+    "rule": "CR-03",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_ai.c",
+    "target": "/v1/call/hangup",
+    "count": 1,
+    "issue": 170,
+    "reason": "xiaotai_esp_app 存量业务胶水直接拼接云端 HTTP 路径/MQTT Topic 或调用裸透传口",
+    "remove_when": "完成 #170 云服务接口并迁出 live_ai/live_check 中的云路径、Topic 与透传调用后删除"
+  },
+  {
+    "rule": "CR-03",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_ai.c",
+    "target": "/v1/call/reject",
+    "count": 2,
+    "issue": 170,
+    "reason": "xiaotai_esp_app 存量业务胶水直接拼接云端 HTTP 路径/MQTT Topic 或调用裸透传口",
+    "remove_when": "完成 #170 云服务接口并迁出 live_ai/live_check 中的云路径、Topic 与透传调用后删除"
+  },
+  {
+    "rule": "CR-03",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_ai.c",
+    "target": "/v1/call/request",
+    "count": 1,
+    "issue": 170,
+    "reason": "xiaotai_esp_app 存量业务胶水直接拼接云端 HTTP 路径/MQTT Topic 或调用裸透传口",
+    "remove_when": "完成 #170 云服务接口并迁出 live_ai/live_check 中的云路径、Topic 与透传调用后删除"
+  },
+  {
+    "rule": "CR-03",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_ai.c",
+    "target": "xiaotai_api_session",
+    "count": 2,
+    "issue": 170,
+    "reason": "xiaotai_esp_app 存量业务胶水直接拼接云端 HTTP 路径/MQTT Topic 或调用裸透传口",
+    "remove_when": "完成 #170 云服务接口并迁出 live_ai/live_check 中的云路径、Topic 与透传调用后删除"
+  },
+  {
+    "rule": "CR-03",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_check.c",
+    "target": "device/%s/ack",
+    "count": 1,
+    "issue": 170,
+    "reason": "xiaotai_esp_app 存量业务胶水直接拼接云端 HTTP 路径/MQTT Topic 或调用裸透传口",
+    "remove_when": "完成 #170 云服务接口并迁出 live_ai/live_check 中的云路径、Topic 与透传调用后删除"
+  },
+  {
+    "rule": "CR-03",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_check.c",
+    "target": "device/%s/cmd",
+    "count": 1,
+    "issue": 170,
+    "reason": "xiaotai_esp_app 存量业务胶水直接拼接云端 HTTP 路径/MQTT Topic 或调用裸透传口",
+    "remove_when": "完成 #170 云服务接口并迁出 live_ai/live_check 中的云路径、Topic 与透传调用后删除"
+  },
+  {
+    "rule": "CR-03",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_check.c",
+    "target": "device/%s/notify",
+    "count": 1,
+    "issue": 170,
+    "reason": "xiaotai_esp_app 存量业务胶水直接拼接云端 HTTP 路径/MQTT Topic 或调用裸透传口",
+    "remove_when": "完成 #170 云服务接口并迁出 live_ai/live_check 中的云路径、Topic 与透传调用后删除"
+  },
+  {
+    "rule": "CR-03",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_check.c",
+    "target": "device/%s/up",
+    "count": 1,
+    "issue": 170,
+    "reason": "xiaotai_esp_app 存量业务胶水直接拼接云端 HTTP 路径/MQTT Topic 或调用裸透传口",
+    "remove_when": "完成 #170 云服务接口并迁出 live_ai/live_check 中的云路径、Topic 与透传调用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "boards/espressif/esp-mosaico-v3/board.c",
+    "target": "board.c",
+    "count": 1,
+    "issue": 155,
+    "reason": "手写整板 board.c，待 board.json 支持钩子声明与电源时序",
+    "remove_when": "完成 #155 声明式迁移并移除 board.c"
+  },
+  {
+    "rule": "CR-05",
+    "path": "boards/lckfb/szpi-esp32s3-v3/board.c",
+    "target": "board.c",
+    "count": 1,
+    "issue": 157,
+    "reason": "手写整板 board.c（含 PCA9557 扩展器），待 PCA9557 驱动化与板级钩子",
+    "remove_when": "完成 #157 与 PCA9557 驱动化并移除 board.c"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/camera/esp-idf/camera_csi.c",
+    "target": "driver/i2c_master.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/camera/esp-idf/camera_csi.c",
+    "target": "esp_cache.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/camera/esp-idf/camera_csi.c",
+    "target": "esp_heap_caps.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/camera/esp-idf/camera_csi.c",
+    "target": "esp_private/dw_gdma.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/camera/esp-idf/camera_csi.c",
+    "target": "esp_private/esp_cache_private.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/camera/esp-idf/camera_csi.c",
+    "target": "esp_video_device.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/camera/esp-idf/camera_csi.c",
+    "target": "esp_video_init.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/camera/esp-idf/camera_csi.c",
+    "target": "esp_video_ioctl.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/camera/esp-idf/camera_csi.c",
+    "target": "linux/videodev2.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/camera/esp-idf/camera_dvp.c",
+    "target": "esp_camera.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/camera/esp-idf/camera_dvp.c",
+    "target": "sdkconfig.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/camera/esp-idf/h264_hw.c",
+    "target": "esp_cache.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/camera/esp-idf/h264_hw.c",
+    "target": "esp_h264_enc_single_hw.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/camera/esp-idf/h264_hw.c",
+    "target": "sdkconfig.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/camera/esp-idf/jpeg_sw.c",
+    "target": "esp_jpeg_common.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/camera/esp-idf/jpeg_sw.c",
+    "target": "esp_jpeg_enc.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/camera/esp-idf/jpeg_sw.c",
+    "target": "sdkconfig.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/esp-idf/audio_es8311.c",
+    "target": "driver/gpio.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/esp-idf/audio_es8311.c",
+    "target": "driver/i2s_std.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/esp-idf/audio_es8311.c",
+    "target": "driver/i2s_tdm.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/esp-idf/audio_es8311.c",
+    "target": "es7210_adc.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/esp-idf/audio_es8311.c",
+    "target": "es8311_codec.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/esp-idf/audio_es8311.c",
+    "target": "esp_attr.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/esp-idf/audio_es8311.c",
+    "target": "esp_codec_dev.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/esp-idf/audio_es8311.c",
+    "target": "esp_codec_dev_defaults.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/esp-idf/audio_es8311.c",
+    "target": "esp_log.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/esp-idf/audio_es8311.c",
+    "target": "freertos/FreeRTOS.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/esp-idf/audio_es8311.c",
+    "target": "freertos/task.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/esp-idf/button_gpio.c",
+    "target": "driver/gpio.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/esp-idf/display_co5300.c",
+    "target": "driver/i2c_master.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/esp-idf/display_co5300.c",
+    "target": "driver/spi_master.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/esp-idf/display_co5300.c",
+    "target": "esp_lcd_co5300.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/esp-idf/display_co5300.c",
+    "target": "esp_lcd_panel_io.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/esp-idf/display_co5300.c",
+    "target": "esp_lcd_panel_ops.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/esp-idf/display_co5300.c",
+    "target": "freertos/FreeRTOS.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/esp-idf/display_co5300.c",
+    "target": "freertos/semphr.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/esp-idf/display_spi_lcd.c",
+    "target": "driver/gpio.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/esp-idf/display_spi_lcd.c",
+    "target": "driver/i2c_master.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/esp-idf/display_spi_lcd.c",
+    "target": "driver/ledc.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/esp-idf/display_spi_lcd.c",
+    "target": "driver/spi_master.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/esp-idf/display_spi_lcd.c",
+    "target": "esp_lcd_panel_io.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/esp-idf/display_spi_lcd.c",
+    "target": "esp_lcd_panel_ops.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/esp-idf/display_spi_lcd.c",
+    "target": "freertos/FreeRTOS.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/esp-idf/display_spi_lcd.c",
+    "target": "freertos/semphr.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/esp-idf/display_spi_lcd_esp.h",
+    "target": "esp_lcd_panel_dev.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/esp-idf/display_spi_lcd_esp.h",
+    "target": "esp_lcd_panel_io.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/esp-idf/display_st7789.c",
+    "target": "esp_lcd_panel_st7789.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/esp-idf/display_st7796.c",
+    "target": "esp_lcd_st7796.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/esp-idf/echo_canceller_sr.c",
+    "target": "esp_aec.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/esp-idf/echo_canceller_sr.c",
+    "target": "esp_heap_caps.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/esp-idf/i2c_bus.c",
+    "target": "driver/i2c_master.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/esp-idf/network_wifi.c",
+    "target": "nvs.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/esp-idf/network_wifi.c",
+    "target": "nvs_flash.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/esp-idf/power_gpio.c",
+    "target": "driver/gpio.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/esp-idf/power_gpio.c",
+    "target": "driver/ledc.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/esp-idf/power_gpio.c",
+    "target": "freertos/FreeRTOS.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/esp-idf/power_gpio.c",
+    "target": "freertos/task.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/hosted/esp-idf/coprocessor_hosted.c",
+    "target": "eh_host_core.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/hosted/esp-idf/coprocessor_hosted.c",
+    "target": "eh_host_mcu_transport_init_event.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/hosted/esp-idf/coprocessor_hosted.c",
+    "target": "eh_host_sys.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/hosted/esp-idf/coprocessor_hosted.c",
+    "target": "esp_err.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-05",
+    "path": "hal/drivers/hosted/esp-idf/coprocessor_hosted.c",
+    "target": "esp_log.h",
+    "count": 1,
+    "issue": 174,
+    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
+    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
+  },
+  {
+    "rule": "CR-06",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/esp_app.c",
+    "target": "xiaotai_hal_audio_input",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-06",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/esp_app.c",
+    "target": "xiaotai_hal_audio_output",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-06",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/esp_app.c",
+    "target": "xiaotai_hal_display",
+    "count": 2,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-06",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/esp_app.c",
+    "target": "xiaotai_hal_identity",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-06",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/esp_app.c",
+    "target": "xiaotai_hal_init",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-06",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/esp_app.c",
+    "target": "xiaotai_hal_input",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-06",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/esp_app.c",
+    "target": "xiaotai_hal_needs",
+    "count": 2,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-06",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/esp_app.c",
+    "target": "xiaotai_hal_report",
+    "count": 2,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-06",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/esp_app.c",
+    "target": "xiaotai_hal_require",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-06",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/esp_app.c",
+    "target": "xiaotai_net_configure",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-06",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/esp_app.c",
+    "target": "xiaotai_net_disconnect",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-06",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/esp_app.c",
+    "target": "xiaotai_net_status",
+    "count": 4,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-06",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_ai.c",
+    "target": "xiaotai_hal_audio_input",
+    "count": 1,
+    "issue": 171,
+    "reason": "live_ai 存量音频采集播放与 AEC 管线逻辑暂留 firmware/，待迁入 ④b 媒体管线",
+    "remove_when": "完成 #171 将媒体管线职责迁出 live_ai.c 后删除"
+  },
+  {
+    "rule": "CR-06",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_ai.c",
+    "target": "xiaotai_hal_audio_output",
+    "count": 2,
+    "issue": 171,
+    "reason": "live_ai 存量音频采集播放与 AEC 管线逻辑暂留 firmware/，待迁入 ④b 媒体管线",
+    "remove_when": "完成 #171 将媒体管线职责迁出 live_ai.c 后删除"
+  },
+  {
+    "rule": "CR-06",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_check.c",
+    "target": "xiaotai_net_disconnect",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-06",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_check.c",
+    "target": "xiaotai_net_retry",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-06",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/live_check.c",
+    "target": "xiaotai_net_status",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-06",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/media_check.c",
+    "target": "xiaotai_hal_audio_input",
+    "count": 2,
+    "issue": 171,
+    "reason": "xiaotai_esp_app 存量媒体检查与视频管线胶水暂留 firmware/，待迁入 ④b 媒体管线",
+    "remove_when": "完成 #171 将媒体与视频管线职责迁出 firmware/ 后删除"
+  },
+  {
+    "rule": "CR-06",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/start.c",
+    "target": "xiaotai_net_coprocessor_info",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-06",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/status_screen.c",
+    "target": "xiaotai_hal_display",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-06",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/status_screen.c",
+    "target": "xiaotai_hal_input",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-06",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/status_screen.c",
+    "target": "xiaotai_net_provision_status",
+    "count": 1,
+    "issue": 172,
+    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
+    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
+  },
+  {
+    "rule": "CR-06",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/video_h264.c",
+    "target": "xiaotai_hal_camera",
+    "count": 4,
+    "issue": 171,
+    "reason": "xiaotai_esp_app 存量媒体检查与视频管线胶水暂留 firmware/，待迁入 ④b 媒体管线",
+    "remove_when": "完成 #171 将媒体与视频管线职责迁出 firmware/ 后删除"
+  },
+  {
+    "rule": "CR-06",
+    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/video_mjpeg.c",
+    "target": "xiaotai_hal_camera",
+    "count": 2,
+    "issue": 171,
+    "reason": "xiaotai_esp_app 存量媒体检查与视频管线胶水暂留 firmware/，待迁入 ④b 媒体管线",
+    "remove_when": "完成 #171 将媒体与视频管线职责迁出 firmware/ 后删除"
+  }
+]
