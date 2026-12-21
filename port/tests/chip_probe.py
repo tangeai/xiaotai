@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: MIT
+"""Compile each optional contract alone and together. Run only native binaries."""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+PORT = Path(__file__).resolve().parents[1]
+HEADERS = "chip i2c spi gpio pwm stream pcm display camera codec ota sleep".split()
+
+
+def probe(compiler, language, standard, cross, root):
+    flags = [compiler, "-x", language, "-std=" + standard, "-Wall", "-Wextra",
+             "-Werror", "-pedantic-errors", "-I", str(PORT / "include")]
+    if cross:
+        flags.extend(["-mcpu=cortex-m33", "-mthumb", "-ffreestanding", "-c"])
+    for name in HEADERS:
+        subprocess.run(flags + ["-fsyntax-only", "-"], check=True,
+                       input=f'#include "xiaotai/port/{name}.h"\n', text=True)
+    target = root / (standard + (".o" if cross else ".exe"))
+    subprocess.run(flags + [str(PORT / "tests/chip_contract.c"), "-o", str(target)], check=True)
+    if not cross:
+        subprocess.run([str(target)], check=True)
+    print(standard, len(HEADERS), "headers + fixture", "M33 compile" if cross else "host run")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp:
+        for arm in (False, True):
+            gcc = os.getenv("XIAOTAI_ARM_GCC", "arm-none-eabi-gcc")
+            probe(gcc if arm else "cc", "c", "c11", arm, Path(tmp))
+            probe(gcc if arm else "c++", "c++", "c++17", arm, Path(tmp))

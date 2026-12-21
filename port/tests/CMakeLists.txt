@@ -32,3 +32,4 @@ xiaotai_host_test(port_mqtt_lifecycle SOURCES mqtt_lifecycle_test.c LINK xiaotai
 target_link_options(port_mqtt_lifecycle PRIVATE "LINKER:--wrap=xiaotai_mem_calloc"
     "LINKER:--wrap=xiaotai_mem_free" "LINKER:--wrap=xiaotai_task_create"
     "LINKER:--wrap=xiaotai_time_us" "LINKER:--wrap=xiaotai_events_wait")
+xiaotai_host_test(port_chip_contract SOURCES chip_contract.c INCLUDE_ONLY xiaotai_port)
