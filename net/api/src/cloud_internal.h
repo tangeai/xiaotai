@@ -26,7 +26,7 @@ struct xiaotai_cloud_service_session {
     xiaotai_api_ai_t access;
     xiaotai_presence_t *online;
     int64_t next_online, next_room;
-    uint32_t heartbeat_s, online_count;
+    uint32_t heartbeat_s, joined_interval_s, online_count;
     xiaotai_cloud_service_link joined;
     xiaotai_task_t timer;
     xiaotai_signal_t tick;

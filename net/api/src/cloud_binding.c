@@ -6,6 +6,13 @@
 #include <limits.h>
 #include <stdio.h>
 
+#ifdef CLOUD_INTERLEAVING_TEST
+void cloud_test_probe(const char *point);
+#define PROBE(point) cloud_test_probe(point)
+#else
+#define PROBE(point) ((void)0)
+#endif
+
 enum { FRAME = 2048, DEPTH = 8, SLOT_LIMIT = 3 };
 static atomic_uint occupied;
 typedef enum { DIAL, SUBSCRIBE, LISTEN, SEND, ACKED } Phase;
@@ -42,7 +49,9 @@ struct Attempt {
     xiaotai_task_t worker;
     xiaotai_mutex_t lock;
     xiaotai_signal_t changed, work;
-    atomic_uint head, tail;
+    // Each owner entry reserves two units before touching the ring. The low
+    // bit is the one-shot SEND commit. Only the owner publishes head.
+    atomic_uint ingress, head, tail;
     atomic_int phase;
     atomic_bool lost, discard, finished;
     Event ring[DEPTH];
@@ -94,16 +103,18 @@ static bool valid_ref(Binding *b, Grant ref)
 static void owner(void *ctx, const xiaotai_mqtt_event_t *in)
 {
     Attempt *a = ctx;
+    unsigned ticket = atomic_fetch_add(&a->ingress, 2);
     if (atomic_load(&a->discard))
         return;
     int64_t now = xiaotai_time_us();
+    PROBE("entry");
     unsigned head = atomic_load(&a->head);
     if (head - atomic_load(&a->tail) >= DEPTH) {
         atomic_store(&a->lost, true);
     } else {
         Event *e = &a->ring[head % DEPTH];
         e->at = now;
-        e->operation = atomic_load(&a->phase);
+        e->operation = (ticket & 1u) ? SEND : atomic_load(&a->phase);
         e->kind = in->kind;
         e->id = in->message_id;
         if (in->kind == XIAOTAI_MQTT_SUBSCRIBED)
@@ -111,8 +122,11 @@ static void owner(void *ctx, const xiaotai_mqtt_event_t *in)
         if (in->kind == XIAOTAI_MQTT_ERROR)
             e->invalid = in->error == XIAOTAI_MQTT_ERROR_PROTOCOL;
         if (in->kind == XIAOTAI_MQTT_DATA) {
-            if (!in->topic || in->topic_size != strlen(a->cmd) || memcmp(in->topic, a->cmd, in->topic_size))
-                return;
+            if (!in->topic || in->topic_size != strlen(a->cmd) || memcmp(in->topic, a->cmd, in->topic_size)) {
+                // Preserve the reservation even for an unrelated topic.
+                e->kind = XIAOTAI_MQTT_WAKE;
+                goto ready;
+            }
             e->invalid = in->retained || !in->total || in->total > FRAME || in->offset > in->total ||
                          in->size > in->total - in->offset || (!in->data && in->size);
             e->offset = in->offset;
@@ -121,6 +135,7 @@ static void owner(void *ctx, const xiaotai_mqtt_event_t *in)
             if (!e->invalid && in->size)
                 memcpy(e->bytes, in->data, in->size);
         }
+    ready:
         atomic_store(&a->head, head + 1);
     }
     xiaotai_signal_give(&a->work);
@@ -245,6 +260,8 @@ static void subscribe(Attempt *a)
 static void consume(Attempt *a, const Event *e)
 {
     if (e->at >= a->deadline) {
+        if (e->kind == XIAOTAI_MQTT_WAKE)
+            PROBE("marker");
         finish(a, XIAOTAI_ERR_TIMEOUT);
         return;
     }
@@ -264,9 +281,11 @@ static void consume(Attempt *a, const Event *e)
         }
         break;
     case XIAOTAI_MQTT_ERROR:
-        if (e->invalid && e->id > 0 && e->id == a->sub_id && !a->ready)
-            reject(a, XIAOTAI_CLOUD_SERVICE_BIND_SUBSCRIPTION_REJECTED);
-        else
+        if (e->invalid && e->id > 0) {
+            // The port associates positive protocol-error IDs with SUBACK only.
+            if (e->operation == SUBSCRIBE && !a->ready && e->id == a->sub_id)
+                reject(a, XIAOTAI_CLOUD_SERVICE_BIND_SUBSCRIPTION_REJECTED);
+        } else
             finish(a, XIAOTAI_FAIL);
         break;
     case XIAOTAI_MQTT_DISCONNECTED:
@@ -341,6 +360,10 @@ static void cleanup(Attempt *a)
         }
         xiaotai_delay_ms(reported ? 1000 : 10);
     }
+    // Successful destruction fences callbacks. No reader borrows a ring
+    // entry beyond consume(), even if the logical grant survives for retry.
+    erase(a->ring, sizeof a->ring);
+    erase(a->message, sizeof a->message);
     atomic_fetch_sub(&occupied, 1);
     atomic_store(&a->finished, true);
     xiaotai_task_exit();
@@ -353,6 +376,7 @@ static void worker(void *ctx)
     lock(a);
     if (e && !a->terminal)
         finish(a, e);
+    bool wake_pending = false;
     while (!a->terminal) {
         if (atomic_load(&a->lost)) {
             finish(a, XIAOTAI_FAIL);
@@ -367,20 +391,32 @@ static void worker(void *ctx)
             continue;
         }
         uint32_t wait = left_ms(a->deadline);
-        if (!wait) {
+        if (!wait && !wake_pending) {
+            // Only the timestamped WAKE callback (or another ordered event)
+            // marks the cutoff. Enqueue success says nothing about delivery.
+            wake_pending = true;
             unlock(a);
             e = xiaotai_mqtt_wake(a->client);
+            PROBE("wake");
             lock(a);
-            if (!a->terminal && (e || tail == atomic_load(&a->head)))
+            if (!a->terminal && e)
                 finish(a, XIAOTAI_ERR_TIMEOUT);
             continue;
         }
-        if (a->requested && !a->submitted) {
-            // Recheck ingress before committing to the write. Never overtake a queued conflict.
-            if (atomic_load(&a->lost) || tail != atomic_load(&a->head))
+        if (!wait) {
+            PROBE("await_marker");
+            wait = XIAOTAI_WAIT_FOREVER;
+        } else if (a->requested && !a->submitted) {
+            PROBE("commit");
+            // The lock serializes cancellation. CAS orders submission against
+            // callback entry, including a producer that has not published head.
+            unsigned drained = tail * 2u;
+            if (atomic_compare_exchange_strong(&a->ingress, &drained, drained | 1u)) {
+                publish(a);
                 continue;
-            publish(a);
-            continue;
+            }
+            PROBE("deferred");
+            // The producer signals work after publishing or marking loss.
         }
         unlock(a);
         xiaotai_signal_take(&a->work, wait);
@@ -486,10 +522,12 @@ static xiaotai_err_t operate(Session *s, Action op, Grant ref, Grant *out, const
     Attempt *a = b->current;
     if (a)
         lock(a);
-    if (b->fault) {
+    if (op >= CONFIRM && !valid_ref(b, ref))
+        e = XIAOTAI_ERR_INVALID_STATE;
+    else if (b->fault) {
         *reason = b->fault;
         e = XIAOTAI_ERR_INVALID_RESPONSE;
-    } else if (op >= CONFIRM && (!valid_ref(b, ref) || b->confirmed))
+    } else if (op >= CONFIRM && b->confirmed)
         e = XIAOTAI_ERR_INVALID_STATE;
     else if (op == RETRY) {
         if (!expected || (saved != XIAOTAI_CLOUD_SERVICE_SAVED && saved != XIAOTAI_CLOUD_SERVICE_SAVE_PENDING))

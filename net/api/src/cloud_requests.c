@@ -244,11 +244,12 @@ static xiaotai_err_t decode(Session *s, const Input *a, Request *r)
         if (!e) {
             int64_t hb = 0;
             xiaotai_json_int(&r->doc, xiaotai_json_find(&r->doc, 0, "data.heartbeat_seconds"), &hb);
-            s->heartbeat_s = group ? (hb > 0 && hb <= 300 ? (uint32_t)hb : 30) : 0;
-            s->next_room = 0;
+            // A token lookup never ends a joined room or resets its due time.
+            if (group)
+                s->heartbeat_s = hb > 0 && hb <= 300 ? (uint32_t)hb : 30;
             s->access = access;
             *a->access = (xiaotai_cloud_service_access){.ref = {{s->serial, ++s->access_generation}},
-                                                        .heartbeat_s = s->heartbeat_s};
+                                                        .heartbeat_s = group ? s->heartbeat_s : 0};
         }
         erase(&access, sizeof access);
         return e;
@@ -282,8 +283,11 @@ static xiaotai_err_t request(Session *s, const Input *a, Request *r)
         r->tokens[0].type != XIAOTAI_JSON_OBJECT)
         return XIAOTAI_ERR_INVALID_RESPONSE;
     if (a->op == PRESENCE && a->state == XIAOTAI_CLOUD_SERVICE_JOINED) {
-        s->joined = *a->link;
-        s->next_room = after_ms((s->heartbeat_s ? s->heartbeat_s : 30) * 1000);
+        if (a->link != &s->joined) {
+            s->joined = *a->link;
+            s->joined_interval_s = s->heartbeat_s ? s->heartbeat_s : 30;
+        }
+        s->next_room = after_ms(s->joined_interval_s * 1000);
         xiaotai_signal_give(&s->tick);
     }
     if (a->op == LEAVE || a->op == HANGUP || a->op == CANCEL)
@@ -321,7 +325,7 @@ static xiaotai_err_t run(Session *s, Input a)
 }
 void cloud_repeat_room(Session *s)
 {
-    s->next_room = after_ms((s->heartbeat_s ? s->heartbeat_s : 30) * 1000);
+    s->next_room = after_ms(s->joined_interval_s * 1000);
     invoke(s, (Input){.op = PRESENCE, .link = &s->joined, .state = XIAOTAI_CLOUD_SERVICE_JOINED});
 }
 xiaotai_err_t xiaotai_cloud_service_profile(Session *s, const xiaotai_cloud_service_profile_fields *f)
