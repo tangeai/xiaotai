@@ -17,7 +17,7 @@ target_include_directories(cloud_first_bind PRIVATE ../src)
 foreach(case cache empty expired changed reentry unready zero malformed rejected pending_conflict
              lost candidate busy async dirty erase silent record rollback tails closed confirm_fault reload
              erased_confirm erased_retry erasing erase_failed check_io committed committed_record
-             late_conflict late_malformed pending_rejected saved_malformed reload_io)
+             late_conflict late_malformed pending_rejected saved_malformed reload_io partial_erase_reload)
     add_test(NAME cloud_bind_${case} COMMAND cloud_first_bind ${case})
     set_tests_properties(cloud_bind_${case} PROPERTIES LABELS cloud TIMEOUT 10)
 endforeach()

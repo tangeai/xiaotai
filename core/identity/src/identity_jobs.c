@@ -100,15 +100,15 @@ static void finish(identity_job_t *job, xiaotai_err_t result, xiaotai_identity_t
             if (!result) xiaotai_identity_wipe(&s_unverified, sizeof s_unverified);
         }
         if (result == XIAOTAI_OK) {
-            /* A successful read reports OK even when a previous failed write
-             * makes its cached result unsuitable for publication. */
-            bool trusted = kind != XIAOTAI_IDENTITY_APPLY_RELOAD ||
-                           (!s_commit_failed && (!s_unverified.device_id[0] ||
-                            (state == XIAOTAI_IDENTITY_VALID && first_identity_equal(&s_unverified, loaded))));
+            /* A non-VALID reload must revoke stale credentials even after a
+             * failed write. Only activation needs proof of a trusted commit. */
+            bool activating = kind == XIAOTAI_IDENTITY_APPLY_RELOAD && state == XIAOTAI_IDENTITY_VALID;
+            bool trusted = !activating || (!s_commit_failed && (!s_unverified.device_id[0] ||
+                                          first_identity_equal(&s_unverified, loaded)));
             if (job->exclusive && kind == XIAOTAI_IDENTITY_APPLY_ERASE) s_restart_erase = true;
             else if (trusted) {
                 (void)xiaotai_identity_apply(kind, kind == XIAOTAI_IDENTITY_APPLY_SAVE ? job->save : loaded, state);
-                if (kind == XIAOTAI_IDENTITY_APPLY_RELOAD)
+                if (activating)
                     xiaotai_identity_wipe(&s_unverified, sizeof s_unverified);
             }
             identity_count_job(kind == XIAOTAI_IDENTITY_APPLY_SAVE ? IDENTITY_SAVED

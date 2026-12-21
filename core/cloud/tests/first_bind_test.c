@@ -296,6 +296,42 @@ static void reloaded(xiaotai_err_t result, void *ctx)
     reload_result = result;
 }
 
+static void partial_erase_reloaded(xiaotai_err_t result, void *ctx)
+{
+    const uint32_t before = *(const uint32_t *)ctx;
+    assert(result == XIAOTAI_OK);
+    assert(xiaotai_identity_state() == XIAOTAI_IDENTITY_INCOMPLETE);
+    assert(xiaotai_identity_generation() == before + 1U);
+    xiaotai_identity_t unavailable;
+    assert(xiaotai_identity_get(&unavailable) == XIAOTAI_ERR_NOT_FOUND);
+    assert(!unavailable.device_id[0] && !unavailable.device_key[0]);
+    reload_result = result;
+}
+
+static void partial_erase_reload(void)
+{
+    assert(!identity_binding_fixture.install("fixture", "test"));
+    assert(xiaotai_identity_state() == XIAOTAI_IDENTITY_VALID);
+    uint32_t before = xiaotai_identity_generation();
+    /* STRINGS erases device_id before secret. The failed job itself must
+     * leave RAM unchanged until the successful reload observes the loss. */
+    xiaotai_kv_host_fail_key("secret", XIAOTAI_FAIL);
+    reload_result = -99;
+    assert(!xiaotai_identity_erase(reloaded, NULL) && !xiaotai_kv_flush(1000));
+    assert(reload_result == XIAOTAI_FAIL && xiaotai_identity_generation() == before);
+    assert(xiaotai_identity_state() == XIAOTAI_IDENTITY_VALID);
+    xiaotai_kv_host_fail_key(NULL, XIAOTAI_OK);
+    reload_result = -99;
+    assert(!xiaotai_identity_reload(partial_erase_reloaded, &before));
+    for (int i = 0; i < 1000 && reload_result == -99; ++i) xiaotai_delay_ms(1);
+    assert(reload_result == XIAOTAI_OK);
+    first_bind_t b = worker();
+    Session *s = session();
+    assert(first_bind_login(&b, s, "fixture", 500) == XIAOTAI_ERR_NOT_FOUND);
+    assert(!logins && !publishes);
+    assert(!xiaotai_cloud_service_session_destroy(&s));
+}
+
 static void wait_stop_failure(void)
 {
     for (int i = 0; i < 1000 && !stop_failed; i++) xiaotai_delay_ms(1);
@@ -427,6 +463,7 @@ static void regression(const char *name)
     bool record = !strcmp(name, "record");
     if (record || !strcmp(name, "committed_record")) layout = XIAOTAI_IDENTITY_LAYOUT_RECORD;
     boot(false);
+    if (!strcmp(name, "partial_erase_reload")) { partial_erase_reload(); return; }
     if (!strcmp(name, "cache") || !strcmp(name, "empty") || !strcmp(name, "expired") ||
         !strcmp(name, "closed") || !strcmp(name, "changed")) {
         Session *s = session();
