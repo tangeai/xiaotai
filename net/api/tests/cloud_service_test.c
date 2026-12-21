@@ -127,7 +127,7 @@ int main(int argc, char **argv)
     assert(!xiaotai_cloud_service_session_destroy(&s));
     matrix();
     extra();
-    const char *cases[] = {"entry",  "queued", "deadline", "marker",    "cutoff", "report",
+    const char *cases[] = {"entry",  "queued", "deadline", "marker", "caller_first", "cutoff", "report",
                            "fields", "slow",   "protocol", "reference", "room", "refused", "disconnected", "cancelled"};
     for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++)
         regression(cases[i]);
@@ -140,9 +140,9 @@ typedef xiaotai_cloud_service_bind_reason Reason;
 typedef xiaotai_cloud_service_delivery Delivery;
 typedef xiaotai_cloud_service_grant_ref Grant;
 static Client *guest;
-enum { IN_COPY = 1, IN_QUEUE, ACK_PENDING, WRONG_ERROR, MATCH_ERROR, NO_ACK };
+enum { IN_COPY = 1, IN_QUEUE, ACK_PENDING, WRONG_ERROR, MATCH_ERROR, NO_ACK, CALLER_FIRST };
 static atomic_int race;
-static atomic_bool marker;
+static atomic_bool marker, grant_ready, notified, rearmed, advanced, sealed;
 static atomic_bool entered, resume, armed, wake_requested;
 static void await_flag(atomic_bool *flag)
 {
@@ -276,11 +276,21 @@ xiaotai_err_t __wrap_xiaotai_mqtt_publish(Client *c, const char *topic, const vo
             armed = true;
         if (injection)
             return injection;
-        xiaotai_mqtt_host_puback(c, !drop && race != NO_ACK);
+        xiaotai_mqtt_host_puback(c, !drop && race != NO_ACK && race != CALLER_FIRST);
     }
     xiaotai_err_t e = __real_xiaotai_mqtt_publish(c, topic, data, n, qos, mode, id);
     if (mode == XIAOTAI_MQTT_SEND_NOW) {
+        if (race == CALLER_FIRST) {
+            await_flag(&notified);
+            xiaotai_os_host_advance_us(2000000);
+            advanced = true;
+            await_flag(&sealed);
+            return e;
+        }
         if (race == ACK_PENDING || race == NO_ACK) {
+            // A virtual jump changes left_ms(), not the real condition wait.
+            // Let the caller consume the grant signal and recheck its budget first.
+            await_flag(&rearmed);
             if (race == ACK_PENDING)
                 await_flag(&entered);
             else
@@ -326,6 +336,8 @@ static Session *receive(Grant *ref)
     assert(!xiaotai_cloud_service_bind_open(s, 500, &reason) && !reason);
     assert(xiaotai_mqtt_host_subscriptions(guest) == 1);
     feed(guest, frame);
+    if (race == NO_ACK || race == ACK_PENDING || race == CALLER_FIRST)
+        await_flag(&grant_ready);
     assert(!xiaotai_cloud_service_bind_receive(s, 500, ref, &reason));
     xiaotai_cloud_service_identity got;
     assert(!xiaotai_cloud_service_bind_read_identity(s, *ref, &got) && !strcmp(got.device_id, "peer"));
@@ -613,6 +625,21 @@ static void timings(void)
 // Test binary only. Hold the real port owner after entry, before ring publication.
 void cloud_test_probe(const char *point)
 {
+    if (race == NO_ACK || race == ACK_PENDING || race == CALLER_FIRST) {
+        // Receive sees the already-ready grant, leaving its binary signal
+        // pending for confirm. Exercise both sides of the caller recheck.
+        if (!strcmp(point, "grant_ready"))
+            grant_ready = true;
+        if (grant_ready && !strcmp(point, "notified") && !notified) {
+            notified = true;
+            if (race == CALLER_FIRST)
+                await_flag(&advanced);
+        }
+        if (!strcmp(point, "wait") && notified)
+            rearmed = true;
+        if (!strcmp(point, "sealed"))
+            sealed = true;
+    }
     if (hold_renew && !strcmp(point, "renewed"))
         renewed = true;
     if ((hold_renew && !strcmp(point, "renew")) || (hold_sub && !strcmp(point, "subscription")) ||
@@ -725,6 +752,13 @@ static void regression(const char *name)
         race = 0;
         return;
     } else {
+        grant_ready = notified = rearmed = advanced = sealed = false;
+        if (!strcmp(name, "marker"))
+            race = NO_ACK;
+        else if (!strcmp(name, "deadline"))
+            race = ACK_PENDING;
+        else if (!strcmp(name, "caller_first"))
+            race = CALLER_FIRST;
         s = receive(&ref);
         if (!strcmp(name, "reference")) {
             feed(guest, conflict);
@@ -740,16 +774,17 @@ static void regression(const char *name)
             assert(xiaotai_cloud_service_bind_confirm(s, ref, 500, &out, &why) == XIAOTAI_ERR_INVALID_RESPONSE &&
                    why == XIAOTAI_CLOUD_SERVICE_BIND_IDENTITY_MISMATCH);
         } else {
-            race = !strcmp(name, "entry")    ? IN_COPY
-                   : !strcmp(name, "queued") ? IN_QUEUE
-                   : !strcmp(name, "marker") ? NO_ACK
-                                             : ACK_PENDING;
+            if (!race)
+                race = !strcmp(name, "entry") ? IN_COPY : IN_QUEUE;
             xiaotai_err_t e = xiaotai_cloud_service_bind_confirm(s, ref, 1000, &out, &why);
-            if (race == NO_ACK)
-                assert(e == XIAOTAI_ERR_TIMEOUT && wake_requested && marker &&
+            if (race == CALLER_FIRST)
+                assert(e == XIAOTAI_ERR_TIMEOUT && sealed && !rearmed && !wake_requested && !marker &&
+                       out == XIAOTAI_CLOUD_SERVICE_UNKNOWN);
+            else if (race == NO_ACK)
+                assert(e == XIAOTAI_ERR_TIMEOUT && wake_requested && marker && !sealed &&
                        out == XIAOTAI_CLOUD_SERVICE_UNKNOWN);
             else if (race == ACK_PENDING)
-                assert(!e && wake_requested && out == XIAOTAI_CLOUD_SERVICE_BROKER_CONFIRMED);
+                assert(!e && wake_requested && !sealed && out == XIAOTAI_CLOUD_SERVICE_BROKER_CONFIRMED);
             else
                 assert(publishes == before && e == XIAOTAI_ERR_INVALID_RESPONSE &&
                        why == XIAOTAI_CLOUD_SERVICE_BIND_IDENTITY_MISMATCH);

@@ -192,6 +192,7 @@ static void grant(Attempt *a)
             b->baseline = id;
         a->received = true;
         xiaotai_signal_give(&a->changed);
+        PROBE("grant_ready");
     }
     xiaotai_cloud_service_identity_clear(&id);
     return;
@@ -619,6 +620,7 @@ static xiaotai_err_t operate(Session *s, Action op, Grant ref, Grant *out, const
         uint32_t wait = left_ms(end);
         if (!wait) {
             seal_deadline(a);
+            PROBE("sealed");
             e = a->result;
             break;
         }
@@ -638,8 +640,11 @@ static xiaotai_err_t operate(Session *s, Action op, Grant ref, Grant *out, const
             }
         }
         unlock(a);
+        PROBE("wait");
         if (!xiaotai_signal_take(&a->changed, wait)) {
             PROBE("elapsed");
+        } else {
+            PROBE("notified");
         }
         lock(a);
     }
