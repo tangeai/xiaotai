@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-/* MQTT port: an MQTT 3.1.1 client with automatic reconnection.
+/* MQTT port: an MQTT 3.1.1 client with selectable reconnection.
  *
  * The port owns the connection, the keep-alive, the reconnect timer and the
  * client's task. What is subscribed, when a subscription counts as ready, how
@@ -37,7 +37,7 @@
  *            defaulting to task_stack_bytes) for the serial owner.
  *            Every connection attempt adds the socket and, for
  *            mqtts://, the TLS session with its record buffers.
- *   stop     closes the connection: the socket and the TLS session with its
+ *   stop OK  closes the connection: the socket and the TLS session with its
  *            buffers are released before it returns. Ends the task; its stack
  *            is returned when the platform reaps the ended task (on FreeRTOS
  *            the idle task, the next time it runs), not necessarily before
@@ -45,21 +45,27 @@
  *            packet buffers and empty outbox bookkeeping. Discards queued
  *            publishes, including QoS 1 messages still awaiting PUBACK; a later
  *            start does not replay them. Automatic reconnect while started
- *            retains pending publishes; explicit stop ends that lifetime.
+ *            retains pending publishes; successful stop ends that lifetime.
+ *   async    port/common supplies request_stop and wait_stopped for all chips
+ *            using the synchronous stop primitive. Budget a shared bounded
+ *            cleanup executor (including its stack and queue), never a task
+ *            or stack per client. Charge persistent executor storage once at
+ *            first use. Release each job slot on completion; keep the result
+ *            in bounded client storage, independent of waiter count.
  *   destroy  releases everything create allocated and wipes port-owned string
  *            copies. The stock library controls erasure of its own copies.
  *
  * Cycle guarantee: once the first create -> start -> (connect) -> stop ->
  * destroy has run (it may leave one-time state the platform keeps for good:
- * the TLS library's and the socket layer's lazily created tables), every
+ * the shared executor and lazy TLS and socket tables), every
  * further identical cycle returns all internal RAM it took. Measured after the
  * ended task was reaped and once no closed connection is waiting out its TCP
  * close timer (the platform keeps one small control block per connection the
  * device closed, for up to twice the stack's maximum segment lifetime; that
  * is the socket layer's and not counted), the free internal RAM after cycle
  * n + 1 equals that after cycle n for n >= 1, and the largest free internal
- * block is not smaller. The port's host test checks it with allocation
- * counts, the on-board self-check with 10 cycles. */
+ * block is not smaller. Verify both stop paths with host allocation
+ * counts and 10 on-board cycles each. */
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -70,6 +76,11 @@ extern "C" {
 #endif
 
 typedef struct xiaotai_mqtt xiaotai_mqtt_t;
+
+/* MQTT interface family SemVer. Describes the header, not backend support. */
+#define XIAOTAI_MQTT_API_VERSION_MAJOR 1U
+#define XIAOTAI_MQTT_API_VERSION_MINOR 0U
+#define XIAOTAI_MQTT_API_VERSION_PATCH 0U
 
 /* Topics of one SUBSCRIBE request. */
 #define XIAOTAI_MQTT_SUBSCRIBE_MAX 4U
@@ -82,8 +93,7 @@ typedef enum {
     /* The broker accepted the connection. Subscriptions are gone after every
      * reconnect: subscribe again. */
     XIAOTAI_MQTT_CONNECTED = 0,
-    /* The connection closed or broke. The client reconnects by itself after
-     * reconnect_ms until xiaotai_mqtt_stop. */
+    /* The connection closed or broke. Retry follows the selected mode. */
     XIAOTAI_MQTT_DISCONNECTED,
     /* SUBACK: message_id of the request, one return code per topic. */
     XIAOTAI_MQTT_SUBSCRIBED,
@@ -91,9 +101,9 @@ typedef enum {
     XIAOTAI_MQTT_PUBLISHED,
     /* One fragment of an incoming message. */
     XIAOTAI_MQTT_DATA,
-    /* A failure the client will recover from by reconnecting, or a refusal. */
+    /* A failure or refusal. Recovery depends on the selected mode. */
     XIAOTAI_MQTT_ERROR,
-    /* xiaotai_mqtt_wake was called. */
+    /* One batch of accepted wakes. */
     XIAOTAI_MQTT_WAKE,
 } xiaotai_mqtt_event_kind_t;
 
@@ -147,13 +157,13 @@ typedef struct {
     const char *username;         /* may be NULL */
     const char *password;         /* may be NULL */
     uint16_t keepalive_s;         /* 0: the port's default (60) */
-    uint32_t reconnect_ms;        /* 0: the port's default (3000) */
+    uint32_t reconnect_ms;        /* 0 selects 3000 ms; otherwise 1..2147483647 ms */
     /* Packet buffers; 0: the port's default. An incoming message longer than
      * the receive buffer arrives as several fragments. */
     uint16_t rx_buffer_bytes;
     uint16_t tx_buffer_bytes;
     /* Most bytes queued for sending (queued publishes, QoS 1 awaiting PUBACK);
-     * 0: the port's default. A publish beyond it fails with XIAOTAI_ERR_NO_MEM. */
+     * 0: the port's default. See publish for rejection guarantees. */
     uint32_t outbox_limit_bytes;
     /* Stack of the client's task; 0: the port's default. Always internal RAM. */
     uint32_t task_stack_bytes;
@@ -164,30 +174,96 @@ typedef struct {
     uint32_t event_stack_bytes;
 } xiaotai_mqtt_config_t;
 
-/* [any task that may block] Creates a stopped client. Every string of config is
- * copied; the caller may wipe its own copy (tokens) right after the call. Port
- * copies are wiped when the client is destroyed. *client is NULL on failure.
- * XIAOTAI_ERR_INVALID_ARG: missing uri, client_id or handler, a scheme other
- * than mqtt:// and mqtts://. XIAOTAI_ERR_NOT_SUPPORTED: mqtts:// in a build
- * without TLS. XIAOTAI_ERR_NO_MEM. */
-xiaotai_err_t xiaotai_mqtt_create(const xiaotai_mqtt_config_t *config, xiaotai_mqtt_t **client);
+typedef enum {
+    /* Retry after reconnect_ms on initial failure and after disconnection. */
+    XIAOTAI_MQTT_RECONNECT_AUTO = 0,
+    /* At most one initial dial per start. After failure or disconnect stay
+     * STARTED offline, freeze pending items and never retransmit or redial
+     * (even on wake). Only successful stop clears the outbox for a new start. */
+    XIAOTAI_MQTT_RECONNECT_DISABLED,
+} xiaotai_mqtt_reconnect_t;
 
-/* [any task that may block; not the handler] Starts the client's task and the
- * first connection attempt. XIAOTAI_ERR_INVALID_STATE when already started. */
+typedef struct {
+    size_t struct_size; /* sizeof(xiaotai_mqtt_create_options_t) */
+    xiaotai_mqtt_reconnect_t reconnect;
+} xiaotai_mqtt_create_options_t;
+
+/* Both creates run on a task that may block. On success return XIAOTAI_OK
+ * with a STOPPED client. Copy config strings and option values during the
+ * call; the caller may then wipe its strings. ctx remains caller-owned.
+ * Clear a non-NULL output before validation; leave it NULL on any failure.
+ * XIAOTAI_ERR_INVALID_ARG: NULL config or output, missing uri, client_id or
+ * handler, invalid mqtt:// or mqtts:// URI or other scheme, reconnect_ms
+ * above 2147483647 (even if disabled). create_with_options also rejects NULL
+ * options, zero, smaller or larger struct_size (check before reading mode),
+ * and unknown mode with INVALID_ARG. Legacy create selects AUTO.
+ * XIAOTAI_ERR_NOT_SUPPORTED: unavailable TLS requested or selected mode
+ * unsupported. Never silently substitute AUTO. XIAOTAI_ERR_NO_MEM: allocation
+ * failed. The selected mode is fixed for the client's lifetime. */
+xiaotai_err_t xiaotai_mqtt_create(const xiaotai_mqtt_config_t *config, xiaotai_mqtt_t **client);
+xiaotai_err_t xiaotai_mqtt_create_with_options(const xiaotai_mqtt_config_t *config,
+                                               const xiaotai_mqtt_create_options_t *options,
+                                               xiaotai_mqtt_t **client);
+
+/* Lifecycle calls below require a task outside the owner, handler and cleanup
+ * executor, never an interrupt. Blocking calls require a task that can wait
+ * without holding resources needed by the client. NULL client: INVALID_ARG
+ * except destroy. Forbidden task or state: XIAOTAI_ERR_INVALID_STATE.
+ *
+ * Start only from quiescent STOPPED with no waiters. Enter STARTING, then
+ * commit STARTED with owner ready before returning XIAOTAI_OK. This begins
+ * a new generation, independent of broker acceptance. */
 xiaotai_err_t xiaotai_mqtt_start(xiaotai_mqtt_t *client);
 
-/* [any task that may block; not the handler] Disconnects and stops the client's
- * task. When it returns XIAOTAI_OK no handler call is running and none will
- * follow until the next start, the socket and TLS session are released, and
- * pending publishes are discarded (see "Memory over a client's life" above
- * for what stays). On failure the
- * client is unchanged and still owned by the caller. */
+/* Both stop paths share one exclusive claim per client. From STARTED commit
+ * STOPPING and close admission to publish, subscribe, wake and new callbacks
+ * atomically. Drain admitted operations and callbacks, silence event sources,
+ * end client tasks, discard pending events and all outbox entries, and release
+ * socket and TLS before reporting STOPPED. No callback until a new start.
+ * Synchronous stop blocks without a hard deadline; XIAOTAI_OK means STOPPED
+ * (also a no-op if already STOPPED). Reject STARTING and STOPPING, including
+ * races with a submitted job. Never run two stops for one client.
+ *
+ * XIAOTAI_FAIL from cleanup leaves state uncertain. Keep client and ctx alive
+ * and isolated with admission closed. No restart or destroy. Only retry stop
+ * after the previous attempt has exited, all waiters have left and the backend
+ * can prove exclusive ownership of valid remaining resources and safe repeat
+ * of partial cleanup. Otherwise reject retry with INVALID_STATE and retain
+ * isolation. Never force teardown. */
 xiaotai_err_t xiaotai_mqtt_stop(xiaotai_mqtt_t *client);
 
-/* [any task that may block; not the handler] Frees a stopped client: its
- * object, packet buffers and outbox with every queued message, and wipes the
- * port-owned credentials. XIAOTAI_ERR_INVALID_STATE when it is still
- * started; the client then stays valid. NULL is accepted. */
+/* Opaque copyable value, unique across instances (including address reuse)
+ * and stop attempts within this process. Zero is invalid. Never recycle on
+ * overflow. A ticket does not keep the client alive. */
+typedef uint64_t xiaotai_mqtt_stop_ticket_t;
+
+/* Submit without waiting for cleanup. Only STARTED or a safe retry as above.
+ * Reject STOPPED, STARTING and STOPPING with INVALID_STATE. NULL ticket
+ * output: INVALID_ARG. Clear a supplied output first. Reserve resources
+ * before committing STOPPING; on executor/queue or ticket exhaustion return
+ * XIAOTAI_ERR_NO_MEM. Rejection leaves lifecycle and prior ticket unchanged.
+ * XIAOTAI_OK gives a nonzero ticket for this accepted attempt only; observe
+ * completion with wait_stopped. */
+xiaotai_err_t xiaotai_mqtt_request_stop(xiaotai_mqtt_t *client,
+                                        xiaotai_mqtt_stop_ticket_t *ticket);
+
+/* Wait for this client's submitted attempt, including after completion.
+ * Zero ticket: INVALID_ARG. Foreign or stale ticket: INVALID_STATE. Multiple
+ * concurrent and repeated waits share the same terminal XIAOTAI_OK or
+ * XIAOTAI_FAIL without consuming it. Invalidate on entry to STARTING, on
+ * accepted retry (either path), or destroy. Serialize those transitions with
+ * waiter admission; never invalidate under a waiter.
+ * timeout_ms is a finite monotonic wait budget (zero polls). If still pending
+ * at expiry, XIAOTAI_ERR_TIMEOUT ends only this wait. Keep client, ctx and
+ * ticket for another wait. No cancellation, forced release or deadline on
+ * underlying cleanup. */
+xiaotai_err_t xiaotai_mqtt_wait_stopped(xiaotai_mqtt_t *client,
+                                        xiaotai_mqtt_stop_ticket_t ticket, uint32_t timeout_ms);
+
+/* Only the sole owner may destroy, after preventing new borrows and joining
+ * every borrower and waiter. Require quiescent STOPPED; INVALID_STATE leaves
+ * ownership with caller. On success wipe port-owned credential copies and
+ * free client storage. NULL is accepted. */
 xiaotai_err_t xiaotai_mqtt_destroy(xiaotai_mqtt_t *client);
 
 typedef struct {
@@ -203,7 +279,7 @@ xiaotai_err_t xiaotai_mqtt_subscribe(xiaotai_mqtt_t *client, const xiaotai_mqtt_
                                      size_t count, int32_t *message_id);
 
 typedef enum {
-    /* Write the packet on the calling task before returning. From the handler
+    /* Attempt the write on the calling task. From the handler
      * this delays every other event by the write. */
     XIAOTAI_MQTT_SEND_NOW = 0,
     /* Copy the packet to the outbox; the client task sends it. Stock esp-mqtt
@@ -211,21 +287,38 @@ typedef enum {
     XIAOTAI_MQTT_SEND_QUEUED,
 } xiaotai_mqtt_send_t;
 
-/* [any, including the handler] Publishes data (copied) to topic with QoS 0 or 1.
- * message_id may be NULL; for QoS 1 it receives the identifier the PUBLISHED
- * event will carry, for QoS 0 it receives 0.
- * XIAOTAI_ERR_INVALID_STATE: already observed disconnected on admission. In
- * stock esp-mqtt, a concurrent native disconnect can race with enqueue and
- * a failing QoS 1 NOW can leave an item awaiting automatic retransmission.
- * XIAOTAI_ERR_NO_MEM: the outbox is full. XIAOTAI_FAIL: the write failed.
- * XIAOTAI_ERR_INVALID_ARG: qos above 1, empty topic. */
+/* [any task, including the handler] Borrow topic and data until return;
+ * copy whatever must survive. For NOW and QUEUED at both QoS levels, clear
+ * optional *message_id before validation and leave zero on failure.
+ * XIAOTAI_OK means accepted only. QoS 0 returns zero and has no PUBLISHED.
+ * QoS 1 returns a positive identifier matching PUBLISHED if PUBACK arrives;
+ * delivery and acknowledgment are not guaranteed.
+ *
+ * Only proven rejection permits XIAOTAI_ERR_INVALID_ARG (bad client, topic,
+ * payload, size, mode or QoS), XIAOTAI_ERR_INVALID_STATE (closed admission or
+ * offline at entry) or XIAOTAI_ERR_NO_MEM (capacity/allocation). For this
+ * call: no enqueue, send, retransmission or corresponding acknowledgment.
+ * Host and local preflight may establish rejection directly.
+ *
+ * ESP native -2 qualifies for NO_MEM only with espressif/mqtt pinned to
+ * 1.1.0, build-time checks of resolved version and all configuration affecting
+ * outbox and return paths, and verified linkage of the default outbox proving
+ * rejection for this path. Unverified -2, native -1 and any other unproven
+ * negative result mean XIAOTAI_FAIL: delivery unknown, even with a zero
+ * output. A QoS 1 NOW failure may leave a retransmittable item. Never infer
+ * rejection from a disconnect observed after admission. */
 xiaotai_err_t xiaotai_mqtt_publish(xiaotai_mqtt_t *client, const char *topic, const void *data,
                                    size_t size, uint8_t qos, xiaotai_mqtt_send_t send,
                                    int32_t *message_id);
 
-/* [any task, not an interrupt] Queues one XIAOTAI_MQTT_WAKE event to the
- * owner task. Wakes that are still queued are not counted: several calls may
- * produce one event. XIAOTAI_ERR_INVALID_STATE when the client is not started. */
+/* [any task, never an interrupt] NULL: XIAOTAI_ERR_INVALID_ARG. Accept
+ * only after STARTED commits with owner ready, including while offline.
+ * Otherwise (including STARTING, STOPPING, never started or stopped) return
+ * XIAOTAI_ERR_INVALID_STATE. XIAOTAI_OK queues or joins a pending batch in
+ * this generation. Dequeue closes the batch; later calls form another.
+ * Deliver at least one WAKE per batch unless STOPPING cancels it before
+ * callback admission. Drain admitted callbacks; never carry wakes across
+ * generations. Wake never triggers a connection attempt. */
 xiaotai_err_t xiaotai_mqtt_wake(xiaotai_mqtt_t *client);
 
 typedef struct {
