@@ -11,6 +11,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 HOOK = """#!/bin/sh
@@ -29,7 +30,12 @@ def git(*args):
 
 
 def manage_hook(install):
+    # Git resolves core.hooksPath (including global config) through --git-path.
+    common = (ROOT / git("rev-parse", "--git-common-dir")).resolve()
     path = ROOT / git("rev-parse", "--git-path", "hooks/pre-push")
+    if path.parent.resolve() != common / "hooks":
+        print("core.hooksPath 指向非本仓库默认钩子目录，拒绝自动修改。")
+        return 1
     if path.is_symlink() or (path.exists() and path.read_bytes() != HOOK):
         print("保留已有或已编辑的 pre-push，未作修改。")
         return 1
@@ -51,12 +57,17 @@ def host_pattern(layers):
     patterns = ["^" + layer + "_" for layer in layers]
     for layer in layers:
         for cmake in sorted((ROOT / layer).rglob("CMakeLists.txt")):
-            names = re.findall(r"(?m)^\s*(?:xiaotai_host_test\(|add_test\(NAME\s+)(\w+)\s",
+            names = re.findall(r"(?m)^\s*(?:xiaotai_host_test\(|add_test\(NAME\s+)(\S+)",
                                cmake.read_text(encoding="utf-8"))
-            patterns.extend("^" + name + "$" for name in names if not name.startswith(layer + "_"))
+            for name in names:
+                if name.startswith(layer + "_") or name == "${target}":
+                    continue
+                # CMake expands e.g. preferences_${case} into multiple CTest names.
+                prefix, variable, _ = name.partition("${")
+                patterns.append("^" + re.escape(prefix) + ("" if variable else "$"))
         if layer == "common" and (ROOT / "common/at/tests/CMakeLists.txt").exists():
             patterns.append("^at_builtin_off_")
-    return "|".join(patterns)
+    return "|".join(dict.fromkeys(patterns))
 
 
 def plan(base, files, full, hook):
@@ -79,11 +90,10 @@ def plan(base, files, full, hook):
     add("product_coverage", "补齐产品回归用例并核对覆盖率。")
     add("check_firmware_layout", "复用现有固件目录。", "--base", base)
     add("check_licenses", "补齐第三方许可与来源登记。", *span)
-    layers = [layer for layer in ("port", "net", "core", "app", "common")
+    layers = [layer for layer in ("port", "net", "core", "app", "common", "hal")
               if any(path.startswith(layer + "/") for path in files)]
-    if "port" in layers:
-        add("check_port_contract", "对照端口契约修复符号差异。", "--report")
     if full or layers:
+        add("check_port_contract", "对照端口契约修复符号差异。", "--report")
         add("run_3_0_host_tests", "检查主机编译日志和失败用例。",
             *([] if full else ["-R", host_pattern(layers)]))
     if full:
@@ -94,18 +104,23 @@ def plan(base, files, full, hook):
 
 def missing(name):
     if name == "check_port_contract":
-        if not shutil.which(os.getenv("XIAOTAI_ARM_GCC") or "arm-none-eabi-gcc"):
+        gcc = os.getenv("XIAOTAI_ARM_GCC")
+        configured = gcc and Path(gcc).is_file() and os.access(gcc, os.X_OK)
+        if not configured and not shutil.which("arm-none-eabi-gcc"):
             return "缺少 arm-none-eabi-gcc"
+    if name == "check.sh" and not shutil.which("bash"):
+        return "缺少 bash"
     if name in ("product_coverage", "check.sh"):
         if not shutil.which("cc") or not shutil.which("gcov"):
             return "缺少 cc 或 gcov"
-        if sys.platform == "darwin":
-            probe = subprocess.run(["cc", "-I/usr/include/cjson", "-E", "-"],
-                                   input=b"#include <cJSON.h>\n", capture_output=True)
-            if probe.returncode:
-                return "编译器找不到 cJSON.h"
-            if b"--json-format" not in subprocess.run(["gcov", "--help"], capture_output=True).stdout:
-                return "gcov 不支持 --json-format"
+        with tempfile.TemporaryDirectory() as tmp:
+            probe = subprocess.run(["cc", "-I/usr/include/cjson", "-x", "c", "-", "-lcjson",
+                                    "-o", str(Path(tmp) / "probe")], capture_output=True,
+                                   input=b"#include <cJSON.h>\nint main(void){return !cJSON_Version();}\n")
+        if probe.returncode:
+            return "无法编译链接 cJSON，请检查头文件与库"
+        if b"--json-format" not in subprocess.run(["gcov", "--help"], capture_output=True).stdout:
+            return "gcov 不支持 --json-format"
     if name == "run_3_0_host_tests":
         for tool in (["wsl"] if os.name == "nt" else ["cmake", "ctest", "cc"]):
             if not shutil.which(tool):
@@ -123,13 +138,13 @@ def docker(base):
             'bash -c ' + shlex.quote(command))
 
 
-def execute(check, warnings):
+def execute(check, warnings, root=ROOT):
     reason = missing(check["name"])
     if reason:
         check.update(status="SKIP", reason=reason)
         return 0
     try:
-        result = subprocess.run(check["command"], cwd=ROOT, stdout=subprocess.PIPE,
+        result = subprocess.run(check["command"], cwd=root, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True, errors="replace")
         code, output = result.returncode, result.stdout.strip()
     except OSError as error:
@@ -140,6 +155,38 @@ def execute(check, warnings):
     if code:
         check["output"] = output
     return code
+
+
+def check_push(base):
+    # Isolate every gate (including working-tree scans) from the checked-out branch.
+    for key in git("rev-parse", "--local-env-vars").splitlines():
+        os.environ.pop(key, None)
+    seen = set()
+    for line in sys.stdin.readlines():
+        fields = line.split()
+        if len(fields) != 4 or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", fields[1]):
+            print("无效的 pre-push 输入")
+            return 2
+        ref, sha, remote, _ = fields
+        if not sha.strip("0") or sha in seen:
+            continue
+        seen.add(sha)
+        print(f"检查 {ref} → {remote} ({sha})")
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = Path(tmp) / "snapshot"
+            git("-c", f"core.hooksPath={tmp}", "worktree", "add", "--detach", str(tree), sha)
+            try:
+                warnings = []
+                for check in plan(base, [], False, True):
+                    code = execute(check, warnings, tree)
+                    if code:
+                        print(check["name"], check["output"], check["hint"])
+                        return code
+                for warning in warnings:
+                    print(warning)
+            finally:
+                git("worktree", "remove", "--force", str(tree))
+    return 0
 
 
 def main():
@@ -160,7 +207,11 @@ def main():
         print(json.dumps({"docker": docker(base)}) if args.json else docker(base))
         return 0
     warnings = []
+    if base != "origin/3.0":
+        warnings.append("自定义基线仅用于差异检查，边界台账校验仍以 origin/3.0 为准。")
     try:
+        if args.hook:
+            return check_push(base)
         if args.install_hook or args.uninstall_hook:
             return manage_hook(args.install_hook)
         files = git("diff", "--name-only", "-z", base + "...HEAD", "--").split("\0")
@@ -173,7 +224,7 @@ def main():
         message = f"请检查 Git 仓库及基线 {base}，必要时 git fetch origin。{error}"
         print(json.dumps({"error": message}, ensure_ascii=False) if args.json else message)
         return 2
-    checks = plan(base, files, args.full, args.hook)
+    checks = plan(base, files, args.full, False)
     report = dict(base=base, warnings=warnings, checks=checks)
     code = 0
     if not args.list:
