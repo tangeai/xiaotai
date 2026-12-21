@@ -332,24 +332,60 @@ static xiaotai_err_t run(Session *s, Input a)
         e = invoke(s, a);
     return cloud_leave(s, admission, e);
 }
-// One in-flight renewal per session. The HTTP task owns every byte it
-// borrows, including the encoded link, and never dereferences the session.
+// One in-flight renewal per session. Destruction must drain this job before
+// freeing the session. Only admission borrows it; HTTP uses owned copies.
 typedef struct Renewal {
+    Session *session;
     Request request;
     char base[XIAOTAI_ENDPOINT_URL_MAX], token[1024];
     uint64_t login, room;
     uint32_t timeout_ms;
     size_t len;
     xiaotai_task_t task;
+    bool committed;
     atomic_bool done;
     xiaotai_err_t result;
 } Renewal;
+
+#ifdef CLOUD_INTERLEAVING_TEST
+void cloud_test_probe(const char *point);
+#define RENEW_PROBE(point) cloud_test_probe(point)
+#else
+#define RENEW_PROBE(point) ((void)0)
+#endif
+
+// Serialize the transport handoff with LEFT, leave and login. TICK is
+// exclusive against all of them; it is never held during network I/O.
+static xiaotai_err_t submit_renewal(void *ctx, const xiaotai_api_request_t *request, xiaotai_api_reply_t *reply)
+{
+    Renewal *job = ctx;
+    Session *s = job->session;
+    RENEW_PROBE("renew");
+    int64_t deadline = after_ms(request->timeout_ms);
+    xiaotai_err_t e;
+    while ((e = cloud_enter(s, TICK)) == XIAOTAI_ERR_BUSY) {
+        if (!left_ms(deadline))
+            return XIAOTAI_ERR_TIMEOUT;
+        xiaotai_delay_ms(1);
+    }
+    if (e)
+        return e;
+    xiaotai_api_request_t send = *request;
+    send.timeout_ms = left_ms(deadline);
+    job->committed = send.timeout_ms && s->renewal == job && s->next_room &&
+                     job->login == s->login_generation && job->room == s->room_generation;
+    cloud_leave(s, TICK, XIAOTAI_OK);
+    if (!job->committed)
+        return send.timeout_ms ? XIAOTAI_ERR_INVALID_STATE : XIAOTAI_ERR_TIMEOUT;
+    return xiaotai_api_http_transport(NULL, &send, reply);
+}
 
 static void renew(void *arg)
 {
     Renewal *job = arg;
     Request *r = &job->request;
-    xiaotai_api_t api = {.transport = xiaotai_api_http_transport,
+    xiaotai_api_t api = {.transport = submit_renewal,
+                         .transport_ctx = job,
                          .body = r->body,
                          .capacity = sizeof r->body,
                          .timeout_ms = job->timeout_ms};
@@ -358,6 +394,7 @@ static void renew(void *arg)
         xiaotai_api_session(&api, job->base, paths[PRESENCE], job->token, r->json, job->len, &size, NULL);
     erase(job->token, sizeof job->token);
     erase(r, sizeof *r);
+    RENEW_PROBE("renewed");
     atomic_store(&job->done, true);
     xiaotai_task_exit();
 }
@@ -385,6 +422,7 @@ void cloud_repeat_room(Session *s)
     Renewal *job = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof *job);
     if (!job)
         return;
+    job->session = s;
     job->login = s->login_generation;
     job->room = s->room_generation;
     job->timeout_ms = s->opts.http_ms;

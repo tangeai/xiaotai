@@ -6,6 +6,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdatomic.h>
+static atomic_bool hold_sub, hold_renew, renewed;
 static atomic_bool hold_worker, paused, elapsed, hold_http, stalled, returned;
 static const char *reply;
 static void await_flag(atomic_bool *flag);
@@ -127,7 +128,7 @@ int main(int argc, char **argv)
     matrix();
     extra();
     const char *cases[] = {"entry",  "queued", "deadline", "marker",    "cutoff", "report",
-                           "fields", "slow",   "protocol", "reference", "room"};
+                           "fields", "slow",   "protocol", "reference", "room", "refused", "disconnected", "cancelled"};
     for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++)
         regression(cases[i]);
     return 0;
@@ -250,7 +251,9 @@ xiaotai_err_t __wrap_xiaotai_mqtt_subscribe(Client *c, const xiaotai_mqtt_topic_
     xiaotai_err_t e = __real_xiaotai_mqtt_subscribe(c, topics, n, id);
     if (!strcmp(topics->topic, "device/guest/cmd")) {
         assert(n == 1 && topics->qos == 1);
-        if (scenario == OVERFLOW)
+        if (hold_sub && sub < 0)
+            assert(!xiaotai_mqtt_host_disconnect(c));
+        if (scenario == OVERFLOW || hold_sub)
             assert(!xiaotai_mqtt_host_flush(c, 500));
         if (auto_grant)
             feed(c, frame);
@@ -610,11 +613,14 @@ static void timings(void)
 // Test binary only. Hold the real port owner after entry, before ring publication.
 void cloud_test_probe(const char *point)
 {
-    if (hold_worker && !strcmp(point, "published")) {
+    if (hold_renew && !strcmp(point, "renewed"))
+        renewed = true;
+    if ((hold_renew && !strcmp(point, "renew")) || (hold_sub && !strcmp(point, "subscription")) ||
+        (hold_worker && !strcmp(point, "published"))) {
         paused = true;
         await_flag(&resume);
     }
-    if (hold_worker && !strcmp(point, "elapsed"))
+    if ((hold_sub || hold_worker) && !strcmp(point, "elapsed"))
         elapsed = true;
     if (!race)
         return;
@@ -656,7 +662,8 @@ void cloud_test_probe(const char *point)
 static void review(const char *name);
 static void regression(const char *name)
 {
-    if (!strcmp(name, "cutoff") || !strcmp(name, "report") || !strcmp(name, "fields") || !strcmp(name, "slow")) {
+    if (!strcmp(name, "refused") || !strcmp(name, "disconnected") || !strcmp(name, "cancelled") ||
+        !strcmp(name, "cutoff") || !strcmp(name, "report") || !strcmp(name, "fields") || !strcmp(name, "slow")) {
         review(name);
         return;
     }
@@ -758,6 +765,26 @@ static void review(const char *name)
     Reason why;
     Grant ref;
     Delivery out;
+    if (!strcmp(name, "refused") || !strcmp(name, "disconnected")) {
+        bool refused = !strcmp(name, "refused");
+        s = new_session();
+        sub = refused ? 128 : -1;
+        paused = elapsed = resume = false;
+        hold_sub = true;
+        int64_t start = xiaotai_time_us();
+        xiaotai_err_t e = xiaotai_cloud_service_bind_open(s, 100, &why);
+        int64_t spent = xiaotai_time_us() - start;
+        resume = true;
+        assert(paused && elapsed && spent >= 100000 && spent < 1000000);
+        if (refused)
+            assert(e == XIAOTAI_ERR_INVALID_RESPONSE && why == XIAOTAI_CLOUD_SERVICE_BIND_SUBSCRIPTION_REJECTED);
+        else
+            assert(e == XIAOTAI_FAIL && why == XIAOTAI_CLOUD_SERVICE_BIND_REASON_NONE);
+        release(&s);
+        hold_sub = false;
+        sub = 1;
+        return;
+    }
     if (!strcmp(name, "cutoff")) {
         for (int i = 0; i < 4; i++) {
             scenario = i == 1 ? WRONG_ID : i == 2 ? DISCONNECT_FIRST : i == 3 ? CONFIRM_FIRST : NORMAL;
@@ -848,6 +875,20 @@ static void review(const char *name)
         assert(!xiaotai_cloud_service_room_connect(s, &l, &access));
         renewals = 0;
         assert(!xiaotai_cloud_service_room_presence(s, &l, XIAOTAI_CLOUD_SERVICE_JOINED));
+        if (!strcmp(name, "cancelled")) {
+            paused = resume = renewed = false;
+            hold_renew = true;
+            xiaotai_os_host_advance_us(31000000);
+            await_flag(&paused);
+            assert(!xiaotai_cloud_service_room_presence(s, &l, XIAOTAI_CLOUD_SERVICE_LEFT));
+            int sent = renewals;
+            resume = true;
+            await_flag(&renewed);
+            assert(sent == 1 && renewals == sent);
+            hold_renew = false;
+            release(&s);
+            return;
+        }
         returned = stalled = false;
         hold_http = true;
         xiaotai_os_host_advance_us(31000000);

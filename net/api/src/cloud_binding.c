@@ -58,7 +58,7 @@ struct Attempt {
     char message[FRAME];
     size_t used, total;
     int32_t sub_id, pub_id;
-    bool started, ready, received, requested, submitted, accepted, terminal;
+    bool started, sub_id_known, ready, received, requested, submitted, accepted, terminal;
     int64_t deadline;
     xiaotai_err_t result;
     Delivery delivery;
@@ -255,6 +255,8 @@ static void subscribe(Attempt *a)
     lock(a);
     if (!a->terminal && (e || a->sub_id <= 0))
         finish(a, e ? e : XIAOTAI_FAIL);
+    else if (!a->terminal)
+        a->sub_id_known = true;
 }
 
 static void consume(Attempt *a, const Event *e)
@@ -372,8 +374,9 @@ static void cleanup(Attempt *a)
 }
 
 // The attempt lock transfers the single consumer role. Only the worker
-// handles DIAL (subscribe may temporarily release the lock). Once publish
-// returned with a valid ID, consumption never performs transport I/O.
+// handles DIAL (subscribe temporarily releases the lock). The valid ID
+// becomes visible under this lock before retiring CONNECTED. No handoff
+// occurs during either transport call or before advancing the ring tail.
 static void consume_next(Attempt *a, unsigned tail)
 {
     Event *event = &a->ring[tail % DEPTH];
@@ -387,7 +390,7 @@ static void seal_deadline(Attempt *a)
     // Snapshot a finite prefix. Never wait for a stalled producer, or
     // search past a disconnect/conflict for an otherwise matching ACK.
     unsigned end = atomic_load(&a->head);
-    if (a->accepted || (a->ready && !a->submitted)) {
+    if (a->accepted || (a->sub_id_known && !a->submitted)) {
         for (unsigned tail = atomic_load(&a->tail); tail != end && !a->terminal; ++tail) {
             if (atomic_load(&a->lost)) {
                 finish(a, XIAOTAI_FAIL);
@@ -416,6 +419,13 @@ static void worker(void *ctx)
         unsigned tail = atomic_load(&a->tail);
         if (tail != atomic_load(&a->head)) {
             consume_next(a, tail);
+#ifdef CLOUD_INTERLEAVING_TEST
+            if (a->sub_id > 0 && !a->ready && !a->terminal) {
+                unlock(a);
+                PROBE("subscription");
+                lock(a);
+            }
+#endif
             continue;
         }
         uint32_t wait = left_ms(a->deadline);
