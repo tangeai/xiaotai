@@ -5,6 +5,7 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -63,6 +64,20 @@ static uint64_t clock_ns(clockid_t clock)
 
 static uint64_t wall_clock(void *unused) { (void)unused;return clock_ns(CLOCK_MONOTONIC)/1000U; }
 static uint64_t cpu_clock(void *unused) { (void)unused;return clock_ns(CLOCK_THREAD_CPUTIME_ID)/1000U; }
+
+/* Only a measured budget overrun can request independent full replays.
+ * Never continue with a timed-out VM or a partially rendered frame. */
+static void check_budget(lua_app_result_t result,bool has_cpu,uint64_t cpu,uint64_t quota,
+                         uint64_t cutoff,uint32_t ms)
+{
+    if ((result==LUA_APP_CPU_TIME && has_cpu && cpu>quota) ||
+        (result==LUA_APP_EXPIRED && wall_clock(NULL)>=cutoff)) {
+        fprintf(stderr,"scene budget sample: input-ms=%u result=%d cpu-us=%" PRIu64
+                " quota-us=%" PRIu64 " cutoff-us=%" PRIu64 " now-us=%" PRIu64 "\n",
+                ms,result,cpu,quota,cutoff,wall_clock(NULL));
+        exit(75); /* test_aquarium_scene_slice.py */
+    }
+}
 
 static void *pcm(void *unused)
 {
@@ -125,6 +140,7 @@ static uint64_t step(script_engine_t *engine,const lua_app_input_t *input,const 
     timing(metric,started,ops,script_engine_peak(engine));
     metric->wall_us+=wall_clock(NULL)-wall_start;
     metric->binding_us+=sections.us[SCRIPT_CPU_BINDINGS]+sections.us[SCRIPT_CPU_DRAW]+sections.us[SCRIPT_CPU_TEMPLATES];
+    check_budget(result,!budget.cpu_missing,budget.cpu_elapsed,quota,budget.deadline_us,input->ms);
     assert(result==LUA_APP_OK && !budget.cpu_missing && budget.cpu_elapsed<=quota);
     return budget.cpu_elapsed;
 }

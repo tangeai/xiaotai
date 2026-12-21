@@ -110,14 +110,19 @@ static bool render_back(cost_lane_t *lane,script_frame_scope_t incoming,script_f
     const lua_app_input_t *input,uint64_t deadline,uint64_t spent,lua_app_frame_t *next,uint64_t *work)
 {
     const uint64_t cutoff=script_frame_commit_deadline(deadline);
+    const uint64_t now=wall_clock(NULL);
+    /* Only the measured lane supplies work. Negative deadline probes stay strict. */
+    if (work && now>=cutoff)
+        check_budget(LUA_APP_EXPIRED,true,spent,SCRIPT_WORK_CPU_US,cutoff,input->ms);
     if (spent>=SCRIPT_WORK_CPU_US || lane->scene.version!=LUA_APP_CHECKPOINT_VERSION ||
-        script_frame_decision(&incoming,&current,wall_clock(NULL),deadline,true,false,false)!=SCRIPT_COMMIT)
+        script_frame_decision(&incoming,&current,now,deadline,true,false,false)!=SCRIPT_COMMIT)
         return false;
     if (lane->mode==SCENE_PRODUCT) {
         script_frame_timing_t timing;
-        if (script_scene_render_bounded(&lane->plan,&lane->scene,input,next,deadline,
-                SCRIPT_WORK_CPU_US-spent,wall_clock,cpu_clock,NULL,&timing)!=LUA_APP_OK)
-            return false;
+        const lua_app_result_t result=script_scene_render_bounded(&lane->plan,&lane->scene,input,next,deadline,
+                SCRIPT_WORK_CPU_US-spent,wall_clock,cpu_clock,NULL,&timing);
+        if (work) check_budget(result,timing.has_cpu,timing.cpu_us,SCRIPT_WORK_CPU_US-spent,cutoff,input->ms);
+        if (result!=LUA_APP_OK) return false;
         if (work) *work=spent+timing.cpu_us;
         return true;
     }
@@ -156,7 +161,12 @@ static bool render_back(cost_lane_t *lane,script_frame_scope_t incoming,script_f
     }
     if (rendered && lane->mode==SCENE_BASE) *next=candidate;
     const uint64_t draw=cpu_clock(NULL)-start;
-    if (!rendered || draw>SCRIPT_WORK_CPU_US-spent || wall_clock(NULL)>=cutoff) return false;
+    if (!rendered) return false;
+    if (draw>SCRIPT_WORK_CPU_US-spent || wall_clock(NULL)>=cutoff) {
+        if (work) check_budget(draw>SCRIPT_WORK_CPU_US-spent?LUA_APP_CPU_TIME:LUA_APP_EXPIRED,
+                               true,draw,SCRIPT_WORK_CPU_US-spent,cutoff,input->ms);
+        return false;
+    }
     if (work) *work=spent+draw;
     return true;
 }
@@ -182,6 +192,7 @@ static void run_lane(cost_lane_t *lane,const lua_app_input_t *original,uint32_t 
         ?script_engine_checkpoint_step(&lane->engine,&lane->pending.input,lane->saved,
               &lane->scene,&lane->proposal,&lane->effects,deadline,&timing)
         :script_engine_worker_step(&lane->engine,&local,lane->saved,next,deadline,false,&timing);
+    check_budget(result,timing.has_cpu,timing.cpu_us,SCRIPT_WORK_CPU_US,script_frame_commit_deadline(deadline),local.ms);
     assert(result==LUA_APP_OK && timing.has_cpu && timing.cpu_us<=SCRIPT_WORK_CPU_US);
     stamp(lane,LUA,&boundary);
     const lua_app_frame_t *effects=scene_mode?&lane->effects:next;
