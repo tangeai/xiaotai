@@ -26,7 +26,7 @@ description: 小钛 3.0 ⑦ 原厂工程检查。改动 firmware/ 原厂工程�
 | F2 | 补丁登记 | 每个原厂补丁是否写明来源、原因、上游状态 | 缺失即打回 |
 | F3 | 版本锁定 | `board.json` 的 SDK 版本、板卡指南里的 SDK 与工具链版本是否明确且一致 | 不明确或不一致即打回 |
 | F4 | TiRTC 合规 | 原厂工程里有没有私改或私打包的 TiRTC | 调用 [check-sdk-and-packaging](../check-sdk-and-packaging/SKILL.md) |
-| F5 | 不混业务 | 原厂工程里有没有产品 UI、业务编排或媒体流控 | 打回 |
+| F5 | 不混业务与启动装配边界 | `firmware/` 已取消整体豁免：除带精确生成器横幅的 `generated/xiaotai_board_gen.c`（仅引 `board_ops.h` 与 `hal/drivers` 公开头）与 `main.c` 入口（仅引 SDK、⑦ 公开非网络头及过渡期 `xiaotai/esp_app.h`）外，是否混入 UI、业务编排、云路径或媒体流控 | 打回（存量过渡项仅允许在 `tools/3_0_boundary_exceptions.json` 只减不增） |
 | F6 | 板级配置一致 | 原厂工程里的引脚和外设参数是否与 `board.json` 一致 | 不一致即打回 |
 | F7 | 不硬合并平台 | 有没有把不同芯片平台的原厂工程合并成一个 | 打回 |
 | F8 | 不提交本机文件 | 有没有本机工具链、构建目录、设备密钥、无线网络凭证、本机路径 | 打回 |

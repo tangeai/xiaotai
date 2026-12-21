@@ -91,6 +91,7 @@
 /tools/firmware_layout_allowlist.txt @tangeai-60
 /tools/github_guardrails.py     @tangeai-60
 /tools/3_0_header_layers.json   @tangeai-60
+/tools/3_0_boundary_exceptions.json @tangeai-60
 /AGENTS.md                      @tangeai-60
 /**/AGENTS.md                   @tangeai-60
 /README.3.0.md                  @tangeai-60

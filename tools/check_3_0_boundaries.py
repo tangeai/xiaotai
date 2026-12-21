@@ -1,17 +1,32 @@
 #!/usr/bin/env python3
-"""小钛 3.0 分层边界检查。
+"""小钛 3.0 分层边界检查（PRD v2.1 七层与模块依赖矩阵）。
 
-把 docs/architecture/ 与 skills/ 里写下的边界变成能跑、能拦错的检查：
+依据 docs/framework/architecture/prd-framework-architecture.md（PRD v2.1 §1.4、§6）：
 
-  LAYOUT   六层目录与公共能力目录存在，每个目录有 README.md
-  INC      3.0 新目录之间的 #include 只向下；不引用 2.x 目录
-  VENDOR   原厂 SDK、TiRTC、LVGL 头文件只出现在允许的位置
-  CORE-C   core/ 只收原生 C
-  RTC      net/rtc/ 里的二进制库必须有官网来源说明和 SHA-256 清单
-  BOARD    board.json 只写硬件事实
-  PRODUCT  product.json 只写产品选择，产品标识和各字段均不得绑定板卡、芯片或厂商
-  SKILL    skills/*/SKILL.md 结构齐全，并在 Skill 清单里登记负责层、输入、输出
-  DOCS     公开的 3.0 文档里没有本机路径、内部链接和内部待办用语
+  LAYOUT     七层对应目录与公共基础目录存在，每个目录有 README.md
+  CR-01      模块依赖矩阵（头文件判层、相对路径解析、取消 firmware/ 整体豁免、混合头裁定）
+  CR-02      ①②③ 源码与 product.json 严禁出现芯片名、器件型号、RTOS 名或原厂 API
+  CR-03      ④a 之外严禁引用 port/http、port/mqtt、云端 REST 路径、MQTT Topic 与裸透传符号
+  CR-04      全仓仅 net/rtc/tirtc/ 可引用 TiRTC 头与 TiRtc* 符号；预编译包须为官网来源且哈希一致
+  CR-05      ⑥ hal/drivers/ 任意子目录严禁原厂 SDK/RTOS 头；boards/ 严禁手写整板 board.c
+  CR-06      ① 严禁直接操作外设、网络、文件（fopen/socket/xiaotai_hal_*/xiaotai_net_*）
+  FR-HAL-03  ⑤ hal/include/ 与 ⑦ port/include/ 公开头严禁泄露原厂 SDK 类型名
+  CORE-C     ② core/ 只收原生 C
+  RTC        net/rtc/ 二进制库来源与 SHA-256 清单核验
+  BOARD      board.json 只写硬件事实
+  PRODUCT    product.json 只写产品选择
+  SKILL      skills/*/SKILL.md 结构齐全，并在 Skill 清单登记负责层、输入、输出
+  DOCS       公开 3.0 文档不含本机路径、内部链接与非规范占位
+  LEDGER     存量例外台账（tools/3_0_boundary_exceptions.json）受信基线与只减不增校验
+
+已知挂起缺口（规则待裁定，本检查器暂不判）：
+  - Lua 运行时越权（由主机 Lua 沙箱测试覆盖，静态文本无法验证运行时能力）
+  - framework.h 内 ③ 仲裁误用与公共只读查询（framework.h 维持归公共基础，待拆出独立头）
+  - ⑥ 使用 port/log.h 作为公共日志入口待裁定
+  - ④a 引用 ⑤ hal.h 待裁定
+  - ①② 使用 ⑦ 非网络基础头的具体清单待裁定
+  - 模块 tests/ 目录内主机替身与测试代码的扫描范围待裁定
+  - ⑤ hal.h 中以 void* 承载原厂句柄（非显式原厂类型名）的判据待裁定
 
 只用 Python 3 标准库；Windows 与 Linux 都能直接运行。
 2.x 存量目录（product/、platforms/）不参与拦截，用 --audit-legacy 只统计迁移待办。
@@ -20,45 +35,124 @@
 from __future__ import annotations
 
 import argparse
+from collections import defaultdict
+from dataclasses import dataclass
 import hashlib
 import json
+import os
+from pathlib import Path
 import re
 import subprocess
 import sys
-from dataclasses import dataclass
-from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from firmware import board_registry, board_smoke  # noqa: E402
 from firmware.product_registry import CHIP_VALUE_RE, load_interaction_registry, validate_product  # noqa: E402
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+# 3.0 顶层目录与七层对应显示标签（①②③④a④b⑤⑥⑦ + 公共基础）
 LAYERS = {
-    "app": "L1",
-    "core": "L2",
-    "net": "L3",
-    "hal": "L4",
-    "port": "L5",
-    "firmware": "L6",
-    "common": "公共能力",
+    "app": "① 界面与交互",
+    "core": "② 业务",
+    "net": "④a 云服务与传输",
+    "hal": "⑤ 外设抽象",
+    "port": "⑦ 芯片接口",
+    "firmware": "⑦ 启动装配",
+    "common": "公共基础",
+}
+MODULE_LABELS = {
+    "contract": "界面契约",
+    "app": "① 界面与交互",
+    "core": "② 业务",
+    "arb": "③ 资源仲裁",
+    "net": "④a 云服务与传输",
+    "net_api": "④a 云服务接口",
+    "net_rtc": "④a 音视频传输",
+    "tirtc": "④a TiRTC薄适配",
+    "media": "④b 独立媒体管线",
+    "hal": "⑤ 外设抽象",
+    "drivers": "⑥ 跨芯片外设驱动",
+    "port_public": "⑦ 公开芯片接口",
+    "port": "⑦ 芯片移植实现",
+    "firmware": "⑦ 启动装配",
+    "boards": "⑤ 板级",
+    "common": "公共基础",
 }
 LAYER_DIRS_WITH_README = ("app", "core", "net", "hal", "port", "common", "products")
 EXTRA_DIRS = ("boards", "products", "skills")
 LEGACY_DIRS = ("product", "platforms")
 
-# 每个 3.0 目录可以 #include 的其他 3.0 目录（自身总是允许）。依赖只向下。
-# L5 的公开头（port/include/）另算：除 port 自己以外，各层都可以用；
-# 其中网络两件（http、mqtt）只给 L3。port 只依赖原厂，不反向依赖公共能力。
-ALLOWED_DEPS = {
-    "app": {"core", "common"},
-    "core": {"net", "hal", "common"},
-    "net": {"hal", "common"},
-    "hal": {"common"},
-    "port": {"firmware"},
-    "common": set(),
-    "firmware": set(LAYERS),
+# R2：按 PRD §1.4 依赖矩阵做白名单判定（自身模块隐式允许；未列出即禁止）。
+# 说明：
+# - ④a(net/net_api/net_rtc/tirtc) -> ⑤(hal) 属待裁定已知缺口，暂保留在白名单中。
+# - ①② 使用 ⑦ 非网络基础头属待裁定已知缺口，port_public 的细粒度过滤另见 check_include。
+# - ②(core) 仅允许使用 ④a 云服务接口（net/api/ 下公开头，如 cloud_service.h），
+#   禁止引用 ④a 底层头（net.h、presence.h、discovery.h、signal_scan.h、net/rtc/ 等）。
+# - 混合头按头按层裁定：xiaotai/media.h（属 ④b）允许 ② 使用、禁止 ④a 使用；
+#   xiaotai/api.h（属 net/api/）按头级裁定禁止 ② 使用。
+NET_MODULES = frozenset({"net", "net_api", "net_rtc", "tirtc"})
+ALLOWED_MODULE_DEPS: dict[str, set[str]] = {
+    "contract": {"common", "port_public"},
+    "app": {"contract", "common", "port_public"},
+    "core": {"media", "net_api", "common", "port_public"},  # 仅允许 net/api/ 云服务接口（排除头级禁用的 xiaotai/api.h）
+    "media": {"hal", "common", "port_public"},
+    "net": {"net_api", "net_rtc", "tirtc", "hal", "common", "port_public"},
+    "net_api": {"net", "net_rtc", "tirtc", "hal", "common", "port_public"},
+    "net_rtc": {"net", "net_api", "tirtc", "hal", "common", "port_public"},
+    "tirtc": {"net", "net_api", "net_rtc", "hal", "common", "port_public"},
+    "hal": {"drivers", "common", "port_public"},
+    "drivers": {"port_public"},  # ⑥ 仅依赖 ⑦ 总线/系统/延时契约（port/log.h 待裁暂放行），禁止 common、hal
+    "port_public": {"port_public"},
+    "port": {"port_public"},
+    "common": {"port_public"},
+    "boards": {"hal", "drivers", "port_public"},
+    "firmware": {"port_public"},  # 启动装配按路径模式额外许可，不整体豁免
 }
-PORT_NET_ONLY = {"xiaotai/port/http.h", "xiaotai/port/mqtt.h"}
+FORBIDDEN_CALLER_HEADERS: dict[str, frozenset[str]] = {
+    "core": frozenset({"xiaotai/api.h", "net/api/include/xiaotai/api.h"}),
+}
+
+PORT_NET_ONLY = frozenset({"xiaotai/port/http.h", "xiaotai/port/mqtt.h"})
+# ⑥ 驱动严禁引用的 ⑦ 公开头（kv/http/mqtt/console 非总线/系统/延时/日志契约）
+DRIVER_FORBIDDEN_PORT_HEADERS = frozenset({
+    "xiaotai/port/kv.h",
+    "xiaotai/port/http.h",
+    "xiaotai/port/mqtt.h",
+    "xiaotai/port/console.h",
+})
+
+# R4：启动装配路径模式与横幅
+GENERATED_BOARD_BANNER = "/* Generated by tools/generate_3_0_config.py. Edit board.json, not this file. */"
+GENERATED_BOARD_RE = re.compile(r"^firmware/.+/generated/xiaotai_board_gen\.c$")
+MAIN_ENTRY_RE = re.compile(r"^firmware/.+/main/main\.c$")
+TRANSITION_BOOT_ENTRY_HEADER = "xiaotai/esp_app.h"
+
 HEADER_TABLE = "tools/3_0_header_layers.json"
+EXCEPTION_LEDGER = "tools/3_0_boundary_exceptions.json"
+LEDGER_BASELINE_REF = "origin/3.0"
+# 首次引入台账 PR 的一次性受控基线指纹：仅当 origin/3.0 历史上从未存在过台账文件时，
+# 才允许与本指纹完全一致的初始台账建立基线；合入 3.0 后本指纹不再启用，即使未来台账退役删除也不可复用。
+BOOTSTRAP_LEDGER_SHA256 = "12b878f278029d652b07ca08abbc7185b5e130e0e924d87747bb944516fea6ed"
+
+VALID_LEDGER_RULES = frozenset({"CR-01", "CR-02", "CR-03", "CR-04", "CR-05", "CR-06", "FR-HAL-03"})
+
+# 允许按目录整体登记的 2.x 遗留工程（#155–#163）与 4 个旧板适配目录
+LEGACY_DIR_ISSUES: dict[str, int] = {
+    "firmware/esp-idf/esp32s31/mosaico-s31-xiaotai/": 155,
+    "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/": 156,
+    "firmware/esp-idf/esp32s3/szpi-s3-xiaotai/": 157,
+    "firmware/esp-idf/esp32s3/m5stack-cores3-lite/": 158,
+    "firmware/esp-idf/esp32p4/waveshare-p4-xiaotai/": 159,
+    "firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/": 160,
+    "firmware/esp-idf/esp32c3/xmini-c3-xiaotai/": 161,
+    "firmware/beken/bk7258/lckfb-bk7258-xiaotai/": 162,
+    "firmware/beken/bk7258/mgkfb-bk7258-xiaotai/": 163,
+    "boards/lckfb/esp32s3/": 156,
+    "boards/m5stack/cores3-lite/": 158,
+    "boards/lckfb/bk7258/": 162,
+    "boards/mgkfb/bk7258/": 163,
+}
 
 SOURCE_SUFFIXES = {".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".hxx", ".inc"}
 CPP_SUFFIXES = {".cc", ".cpp", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++"}
@@ -71,15 +165,58 @@ BINARY_SUFFIXES = {".a", ".so", ".lib", ".dll", ".dylib", ".o", ".bin"}
 INCLUDE_RE = re.compile(r'^\s*#\s*include\s*[<"]([^>"]+)[>"]')
 VENDOR_RE = re.compile(
     r"^(esp_|esp32|freertos/|FreeRTOS\.h|driver/|soc/|rom/|sdkconfig\.h|nvs|"
-    r"lwip/|mbedtls/|bk_|armino|os/|components/|hal/[a-z0-9_]+_(ll|hal|types)\.h)",
+    r"lwip/|mbedtls/|bk_|armino|os/|components/|eh_host_|es8311_codec\.h|es7210_adc\.h|"
+    r"linux/videodev2\.h|tinyusb|hal/[a-z0-9_]+_(ll|hal|types)\.h)",
     re.IGNORECASE,
 )
 TIRTC_RE = re.compile(r"tirtc", re.IGNORECASE)  # 2.x 存量统计：名字里带 TiRTC 的都算
 # TiRTC SDK 自己的头文件（tirtc/tiRTC.h、basedef.h 同目录引用的 tgtrp.h 等）；
 # xiaotai/rtc_tirtc.h 这类不含 TiRTC 类型的契约头不算。
 TIRTC_HEADER_RE = re.compile(r"(^|/)(tirtc/|tirtc[^/]*\.h$|tgtrp\.h$|ticloudstorage\.h$)", re.IGNORECASE)
+TIRTC_SYMBOL_RE = re.compile(r"\b(TiRtc[A-Za-z0-9_]*)\b")
 TIRTC_DIR = "net/rtc/tirtc/"
 LVGL_RE = re.compile(r"^(lvgl\.h|lvgl/|lv_)")
+
+# CR-02：①②③ 源码与 product.json 严禁芯片名、器件型号、RTOS 名、原厂 API
+CR02_SOURCE_RE = re.compile(
+    r"(?<![A-Za-z0-9_])("
+    r"esp32[a-z0-9]*|bk7\d{3}[a-z]?|sf32[a-z0-9]*|rv11\d\d|"
+    r"freertos|armino|esp[_-]idf|"
+    r"es8311|es7210|st7789|st7796|st7701|co5300|ssd1306|ili9\d{3}[a-z]?|gc9d01|"
+    r"pca9557|axp2101|aw88298|inmp441|max98357a|ft6336|ft5x06|gt911|cst816|cst92[a-z0-9]+|"
+    r"gc0308|gc2145|ov5640|ov5647|"
+    r"heap_caps_[a-z0-9_]+|esp_heap_caps[a-z0-9_]*|xTaskCreate[a-z0-9_]*|vTaskDelay[a-z0-9_]*"
+    r")(?![A-Za-z0-9_])",
+    re.IGNORECASE,
+)
+CR02_PRODUCT_EXTRA_RE = re.compile(
+    r"(?<![a-z0-9])(?:pca9557|axp2101|inmp441|max98357a|st7796|st7701|co5300|ssd1306|"
+    r"ft6336|ft5x06|gt911|cst816|cst92\d+|gc9d01|freertos|armino|esp_heap_caps|heap_caps|"
+    r"esp_lcd|sf32[a-z0-9]*)(?![a-z0-9])",
+    re.IGNORECASE,
+)
+
+# CR-03：④a 之外严禁云端 REST 路径、MQTT Topic 字面量与裸透传/底层传输符号
+CR03_PATH_RE = re.compile(r'"(/v\d+/[A-Za-z0-9_/%.-]+)"')
+CR03_TOPIC_RE = re.compile(
+    r'"(device/[^"\s]+/(?:up|cmd|notify|ack|status|event|presence|call|msg|reply|resp|down)[^"]*)"'
+)
+CR03_PASSTHROUGH_SYM_RE = re.compile(r"\b(xiaotai_api_session)\b")
+CR03_TRANSPORT_SYM_RE = re.compile(r"\b(xiaotai_http_perform|xiaotai_mqtt_publish)\b")
+
+# CR-06：①（以及 firmware 中非生成界面胶水）严禁直接操作文件、网络或 HAL/NET 接口
+CR06_FS_NET_SYM_RE = re.compile(r"\b(fopen|freopen|socket)\s*\(")
+CR06_DIRECT_API_RE = re.compile(r"\b(xiaotai_hal_[a-z0-9_]+|xiaotai_net_[a-z0-9_]+)\s*\(")
+
+# FR-HAL-03：⑤ hal/include/ 与 ⑦ port/include/ 公开头严禁泄露原厂 SDK 类型名
+HAL_PORT_VENDOR_TYPE_RE = re.compile(
+    r"\b("
+    r"esp_[a-z0-9_]+_t|TaskHandle_t|SemaphoreHandle_t|QueueHandle_t|TimerHandle_t|"
+    r"EventGroupHandle_t|BaseType_t|UBaseType_t|TickType_t|StaticTask_t|StaticSemaphore_t|"
+    r"gpio_num_t|i2c_port_t|spi_host_device_t|i2s_chan_handle_t|bk_err_t|"
+    r"beken_thread_t|beken_semaphore_t|beken_mutex_t|beken_queue_t|camera_fb_t|httpd_handle_t"
+    r")\b"
+)
 
 BOARD_PRODUCT_KEYS = {
     "applications", "home", "features", "required_features", "optional_features",
@@ -125,6 +262,7 @@ class Finding:
     path: str
     line: int
     message: str
+    target: str = ""
 
     def render(self) -> str:
         where = f"{self.path}:{self.line}" if self.line else self.path
@@ -139,9 +277,105 @@ def read_text(path: Path) -> str:
     return path.read_text(encoding="utf-8", errors="replace")
 
 
-def layer_of(root: Path, path: Path) -> str | None:
-    parts = path.relative_to(root).parts
-    return parts[0] if parts and parts[0] in LAYERS else None
+def strip_c_comments(text: str) -> list[tuple[int, str]]:
+    """逐行剥离 C/C++ 注释，保留行号和字符串字面量。"""
+    out: list[tuple[int, str]] = []
+    in_block = False
+    for lineno, line in enumerate(text.splitlines(), 1):
+        buf: list[str] = []
+        i = 0
+        n = len(line)
+        in_str = False
+        str_ch = ""
+        while i < n:
+            if in_block:
+                end = line.find("*/", i)
+                if end == -1:
+                    break
+                in_block = False
+                i = end + 2
+                continue
+            ch = line[i]
+            if in_str:
+                buf.append(ch)
+                if ch == "\\" and i + 1 < n:
+                    buf.append(line[i + 1])
+                    i += 2
+                    continue
+                if ch == str_ch:
+                    in_str = False
+                i += 1
+                continue
+            if ch in ('"', "'"):
+                in_str = True
+                str_ch = ch
+                buf.append(ch)
+                i += 1
+            elif line.startswith("//", i):
+                break
+            elif line.startswith("/*", i):
+                in_block = True
+                i += 2
+            else:
+                buf.append(ch)
+                i += 1
+        out.append((lineno, "".join(buf)))
+    return out
+
+
+def classify_repo_path(rel_path: str) -> str | None:
+    """R1：按仓库相对路径把文件或头文件归到七层对应模块。"""
+    norm = rel_path.replace("\\", "/").lstrip("/")
+    parts = [p for p in norm.split("/") if p not in ("", ".")]
+    if not parts:
+        return None
+    top = parts[0]
+    if top == "app":
+        if len(parts) >= 2 and parts[1] == "contract":
+            return "contract"
+        return "app"
+    if top == "core":
+        if len(parts) >= 2 and parts[1] == "media":
+            return "media"
+        return "core"
+    if top == "common":
+        return "common"
+    if top == "net":
+        if len(parts) >= 3 and parts[1] == "rtc" and parts[2] == "tirtc":
+            return "tirtc"
+        if len(parts) >= 2 and parts[1] == "rtc":
+            return "net_rtc"
+        if len(parts) >= 2 and parts[1] == "api":
+            return "net_api"
+        return "net"
+    if top == "hal":
+        if len(parts) >= 2 and parts[1] == "drivers":
+            return "drivers"
+        return "hal"
+    if top == "port":
+        if len(parts) >= 2 and parts[1] == "include":
+            return "port_public"
+        return "port"
+    if top == "firmware":
+        return "firmware"
+    if top == "boards":
+        return "boards"
+    return None
+
+
+MODULE_TEST_TOP_DIRS = frozenset({"app", "core", "net", "hal", "port", "common"})
+
+
+def is_module_test_file(rel_path: str) -> bool:
+    """仅跳过模块级测试目录（<顶层>/tests/ 或 <顶层>/<模块>/tests/），不适用于 firmware/、boards/ 及 src/tests/ 等子目录。"""
+    parts = rel_path.replace("\\", "/").split("/")
+    if not parts or parts[0] not in MODULE_TEST_TOP_DIRS:
+        return False
+    if len(parts) >= 3 and parts[1] == "tests":
+        return True
+    if len(parts) >= 4 and parts[2] == "tests" and parts[1] not in ("src", "include", "internal", "tests"):
+        return True
+    return False
 
 
 def source_files(root: Path, top: str):
@@ -154,62 +388,135 @@ def source_files(root: Path, top: str):
 
 
 def include_target_dir(header: str) -> str | None:
-    """返回 #include 路径指向的仓库顶层目录（3.0 层或 2.x 目录），否则 None。"""
+    """返回 #include 路径指向的仓库顶层目录（3.0 目录或 2.x 目录），否则 None。"""
     parts = [p for p in header.replace("\\", "/").split("/") if p not in ("", ".")]
     while parts and parts[0] == "..":
         parts.pop(0)
     if len(parts) < 2:
         return None
     head = parts[0]
-    if head == "hal" and not parts[1] == "include" and VENDOR_RE.match(header):
-        return None  # ESP-IDF 自带的 hal/xxx_ll.h，不是本仓的 L4
-    if head in LAYERS or head in LEGACY_DIRS:
+    if head == "hal" and parts[1] != "include" and VENDOR_RE.match(header):
+        return None  # ESP-IDF 自带的 hal/xxx_ll.h，不是本仓的 ⑤
+    if head in LAYERS or head in LEGACY_DIRS or head == "boards":
         return head
     return None
 
 
 @dataclass(frozen=True)
 class HeaderOwner:
-    layer: str
-    public: bool  # 只对 port 有意义：是否在 port/include/ 下
+    module: str
+    public: bool
     where: str
 
 
+def _legacy_table_module(header: str, raw_layer: str) -> str:
+    if raw_layer == "port":
+        return "port_public"
+    if raw_layer == "net" and header == "xiaotai/api.h":
+        return "net_api"
+    return raw_layer
+
+
 def header_index(root: Path) -> dict[str, HeaderOwner]:
-    """xiaotai/... 头文件归哪层：先看登记表，再用仓库里的实际位置覆盖。"""
+    """R1：xiaotai/... 头文件归层，先读登记表，再以仓库实际目录位置覆盖。"""
     index: dict[str, HeaderOwner] = {}
     table = root / HEADER_TABLE
     if table.is_file():
-        for header, layer in json.loads(table.read_text(encoding="utf-8")).get("headers", {}).items():
-            index[header] = HeaderOwner(layer, True, HEADER_TABLE)
-    for top in LAYERS:
+        for header, raw_layer in json.loads(table.read_text(encoding="utf-8")).get("headers", {}).items():
+            index[header] = HeaderOwner(_legacy_table_module(header, raw_layer), True, HEADER_TABLE)
+    for top in tuple(LAYERS) + ("boards",):
         base = root / top
         if not base.is_dir():
             continue
-        for path in base.rglob("*.h"):
+        for path in sorted(base.rglob("*.h")):
+            rel_path = rel(root, path)
+            if is_module_test_file(rel_path):
+                continue
             parts = path.relative_to(root).parts
             for cut in ("include", "internal"):
                 if cut in parts:
                     position = len(parts) - 1 - parts[::-1].index(cut)
                     key = "/".join(parts[position + 1:])
-                    public = top != "port" or parts[1] == "include"
-                    index[key] = HeaderOwner(top, public and cut == "include", rel(root, path))
+                    mod = classify_repo_path(rel_path) or top
+                    public = cut == "include" and mod != "port"
+                    index[key] = HeaderOwner(mod, public, rel_path)
                     break
     return index
 
 
-def vendor_allowed(root: Path, path: Path) -> bool:
-    """原厂头文件只允许在按芯片实现的子目录与 L6 出现。"""
-    parts = path.relative_to(root).parts
+def vendor_allowed(rel_path: str) -> bool:
+    """原厂头文件只允许在按芯片实现的子目录（port/<平台>/、net/<平台>/、net/rtc/tirtc/）与 firmware/。"""
+    parts = rel_path.split("/")
     top = parts[0]
     if top == "firmware":
         return True
-    if top in ("net", "port") and len(parts) >= 3 and parts[1] not in ("include", "rtc", "tests", "common"):
-        return True  # net/<平台>/、port/<平台>/
-    if top == "net" and len(parts) >= 4 and parts[1] == "rtc" and parts[2] == "tirtc":
-        return True  # TiRTC 后端（按芯片的 ABI 核对要用 FreeRTOS 头）
-    if top == "hal" and len(parts) >= 3 and parts[1] == "drivers":
+    if top == "port" and len(parts) >= 3 and parts[1] not in ("include", "common", "tests"):
         return True
+    if top == "net" and len(parts) >= 3 and parts[1] not in ("include", "src", "api", "discovery", "signaling", "rtc", "tests", "common"):
+        return True  # net/esp-idf/、net/host/ 等按平台子目录
+    if top == "net" and len(parts) >= 4 and parts[1] == "rtc" and parts[2] == "tirtc":
+        return True  # TiRTC 薄适配（按芯片 ABI 核对需 FreeRTOS 头）
+    return False
+
+
+def has_generated_board_banner(text: str) -> bool:
+    """R4：生成板表文件须在文件头部带有精确生成器横幅。"""
+    for line in text.splitlines()[:4]:
+        if line.strip() == GENERATED_BOARD_BANNER:
+            return True
+    return False
+
+
+def is_permitted_assembly_include(rel_path: str, text: str, header: str, owner: HeaderOwner | None) -> bool | None:
+    """R4：对 firmware/ 文件执行启动装配路径模式判定。
+
+    返回值：
+      True  - 命中启动装配许可模式且该头在许可清单内；
+      False - 命中启动装配文件（或普通 firmware/ 文件）且该头被禁止；
+      None  - 非 firmware/ 文件，交由常规矩阵判定。
+    """
+    if not rel_path.startswith("firmware/"):
+        return None
+    if GENERATED_BOARD_RE.match(rel_path):
+        if not has_generated_board_banner(text):
+            return False
+        if header == "xiaotai/board_ops.h":
+            return True
+        if owner is not None and owner.module == "drivers" and owner.public:
+            return True
+        return False
+    if MAIN_ENTRY_RE.match(rel_path):
+        if header == TRANSITION_BOOT_ENTRY_HEADER:
+            return True
+        if owner is not None and owner.module == "port_public" and header not in PORT_NET_ONLY:
+            return True
+        if header.startswith("port/include/") and header not in PORT_NET_ONLY:
+            return True
+        return False
+    # 其他 firmware/ 文件（如 xiaotai_esp_app、generated/other.c 等）：只允许 ⑦ 公开非网络头
+    if owner is not None and owner.module == "port_public" and header not in PORT_NET_ONLY:
+        return True
+    if header.startswith("port/include/") and header not in PORT_NET_ONLY:
+        return True
+    return False
+
+
+def is_assembly_entry_forbidden_in_ledger(root: Path, entry: dict) -> bool:
+    """R4 & R7：启动装配按路径模式许可，不得写入例外台账。"""
+    path = entry.get("path", "")
+    target = entry.get("target", "")
+    if not isinstance(path, str) or not path.startswith("firmware/") or path.endswith("/"):
+        return False
+    if MAIN_ENTRY_RE.match(path):
+        if target == TRANSITION_BOOT_ENTRY_HEADER:
+            return True
+        if isinstance(target, str) and target.startswith("xiaotai/port/") and target not in PORT_NET_ONLY:
+            return True
+    if GENERATED_BOARD_RE.match(path):
+        if target == "xiaotai/board_ops.h" or (isinstance(target, str) and target.startswith("xiaotai/drivers/")):
+            full = root / path
+            if not full.is_file() or has_generated_board_banner(read_text(full)):
+                return True
     return False
 
 
@@ -225,72 +532,300 @@ def check_layout(root: Path) -> list[Finding]:
 
 
 def resolve_relative(root: Path, path: Path, header: str) -> str:
-    """"../x.h" 这类相对引用按引用者所在目录解析成仓库内路径，解析不到就原样返回。"""
+    """R3：相对路径 #include 按引用者目录解析为仓库相对路径后再判层。"""
     if not header.startswith(("./", "../")):
         return header
+    resolved_root = root.resolve()
     target = (path.parent / header).resolve()
     try:
-        return target.relative_to(root.resolve()).as_posix() if target.is_file() else header
+        return target.relative_to(resolved_root).as_posix()
     except ValueError:
         return header
 
 
-def check_include(top: str, header: str, index: dict[str, HeaderOwner]) -> str | None:
-    """返回违规说明；合规或与分层无关时返回 None。"""
-    target = include_target_dir(header)
+def check_include(
+    caller_mod: str,
+    rel_path: str,
+    text: str,
+    header: str,
+    index: dict[str, HeaderOwner],
+) -> tuple[str, str] | None:
+    """返回 (rule, message)；合规或与分层无关时返回 None。"""
+    top_dir = include_target_dir(header)
+    owner: HeaderOwner | None = None
+    target_mod: str | None = None
     public = "port/include/" in header.replace("\\", "/")
-    owner = None
-    if target is None and header.startswith("xiaotai/"):
+
+    if top_dir in LEGACY_DIRS:
+        return ("CR-01", f"引用了 2.x 目录 {top_dir}/：先把被依赖的部分迁入 3.0 对应层")
+
+    if top_dir is not None:
+        target_mod = classify_repo_path(header)
+    elif header.startswith("xiaotai/"):
         owner = index.get(header)
         if owner is None:
-            return f"{header} 没有登记归层：先迁入对应层，或登记到 {HEADER_TABLE}"
-        target, public = owner.layer, owner.public
-    if target is None or target == top:
+            return ("CR-01", f"{header} 没有登记归层：先迁入对应层，或登记到 {HEADER_TABLE}")
+        target_mod, public = owner.module, owner.public
+
+    # 先检查 CR-03：port/http.h、port/mqtt.h 仅限 ④a（及 port 自身）
+    if (header in PORT_NET_ONLY or header.endswith("/xiaotai/port/http.h") or header.endswith("/xiaotai/port/mqtt.h")):
+        if caller_mod not in NET_MODULES and caller_mod not in ("port", "port_public"):
+            return ("CR-03", f"{header} 是底层网络协议接口，仅限 ④a 云服务与传输使用")
+
+    # R4：firmware/ 启动装配按路径模式判定
+    if caller_mod == "firmware":
+        if target_mod is None:
+            return None
+        permitted = is_permitted_assembly_include(rel_path, text, header, owner)
+        if permitted:
+            return None
+        where = f"（{owner.where}）" if owner else f"（{header}）"
+        if GENERATED_BOARD_RE.match(rel_path):
+            if not has_generated_board_banner(text):
+                return ("CR-01", f"生成板表缺少标准生成器横幅，禁止引用 {header}{where}")
+            return ("CR-01", f"生成板表仅允许引用 board_ops.h 与 hal/drivers 公开头，禁止 {header}{where}")
+        if MAIN_ENTRY_RE.match(rel_path):
+            return ("CR-01", f"main 入口仅允许引用 SDK 头、⑦ 公开非网络头与 {TRANSITION_BOOT_ENTRY_HEADER}，禁止 {header}{where}")
+        return ("CR-01", f"firmware/ 启动装配外禁止引用上层或外设头 {header}{where}")
+
+    if target_mod is None or target_mod == caller_mod:
         return None
-    if target in LEGACY_DIRS:
-        return f"引用了 2.x 目录 {target}/：先把被依赖的部分迁入 3.0 对应层"
-    if target == "port" and top != "firmware":
-        if not public:
-            return f"{header} 是 L5 的内部实现，只能用 port/include/ 的公开头"
-        if header in PORT_NET_ONLY and top != "net":
-            return f"{header} 是网络协议接口，只有 L3 能用"
+
+    # port 私有实现头严禁跨层引用
+    if target_mod == "port" and caller_mod not in ("port", "port_public"):
+        return ("CR-01", f"{header} 是 ⑦ 的内部实现，只能使用 port/include/ 的公开头")
+
+    # ⑥ 驱动使用 ⑦ 公开头的限制（禁止 kv/http/mqtt/console）
+    if caller_mod == "drivers" and target_mod == "port_public":
+        if header in DRIVER_FORBIDDEN_PORT_HEADERS or any(header.endswith("/" + h) for h in DRIVER_FORBIDDEN_PORT_HEADERS):
+            return ("CR-01", f"⑥ 外设驱动不能引用 {header}：仅允许 ⑦ 总线、系统/延时契约与日志")
         return None
-    if target not in ALLOWED_DEPS[top]:
-        where = f"（{owner.where}）" if owner else f"（{target}/）"
-        return f"{LAYERS[top]} 不能引用 {LAYERS[target]} 的 {header}{where}：依赖只向下"
+
+    # 头级混合头禁用裁定（例如 ② 禁止 xiaotai/api.h，但放行 net/api/ 下其他云服务公开头）
+    forbidden_headers = FORBIDDEN_CALLER_HEADERS.get(caller_mod, frozenset())
+    if header in forbidden_headers or (owner is not None and owner.where in forbidden_headers):
+        caller_label = MODULE_LABELS.get(caller_mod, caller_mod)
+        where = f"（{owner.where}）" if owner else f"（{header}）"
+        return ("CR-01", f"{caller_label} 禁止引用混合头 {header}{where}：按头级裁定禁用")
+
+    # R2 白名单依赖矩阵判定
+    allowed = ALLOWED_MODULE_DEPS.get(caller_mod, set())
+    if target_mod not in allowed:
+        caller_label = MODULE_LABELS.get(caller_mod, caller_mod)
+        target_label = MODULE_LABELS.get(target_mod, target_mod)
+        where = f"（{owner.where}）" if owner else f"（{top_dir}/）"
+        return ("CR-01", f"{caller_label} 不能引用 {target_label} 的 {header}{where}：违反 PRD §1.4 模块依赖矩阵")
+
     return None
 
 
 def check_sources(root: Path) -> list[Finding]:
-    found = []
+    found: list[Finding] = []
     index = header_index(root)
-    for top, layer in LAYERS.items():
-        if top == "firmware":
-            continue  # L6 是原厂工程，可以引用任何东西
+    for top in tuple(LAYERS) + ("boards",):
         for path in source_files(root, top):
             name = rel(root, path)
+            if is_module_test_file(name):
+                continue
+            caller_mod = classify_repo_path(name)
+            if caller_mod is None:
+                continue
+            layer_label = MODULE_LABELS.get(caller_mod, LAYERS.get(top, top))
+            text = read_text(path)
+
+            # CORE-C：② core/（含 core/media/）只收原生 C
             if top == "core" and path.suffix.lower() in CPP_SUFFIXES:
-                found.append(Finding("CORE-C", layer, name, 0, "核心业务层只收原生 C，不收 C++ 文件"))
-            for lineno, line in enumerate(read_text(path).splitlines(), 1):
+                found.append(Finding("CORE-C", layer_label, name, 0, "② 业务层只收原生 C，不收 C++ 文件"))
+
+            # 1) 逐行扫描 #include
+            for lineno, line in enumerate(text.splitlines(), 1):
                 match = INCLUDE_RE.match(line)
                 if not match:
                     continue
-                header = resolve_relative(root, path, match.group(1))
-                target = include_target_dir(header)
-                problem = check_include(top, header, index)
+                raw_header = match.group(1)
+                header = resolve_relative(root, path, raw_header)
+                top_dir = include_target_dir(header)
+                target_id = header
+
+                # CR-04：TiRTC 头文件全仓仅限 net/rtc/tirtc/
+                if TIRTC_HEADER_RE.search(header) and not name.startswith(TIRTC_DIR):
+                    found.append(Finding(
+                        "CR-04", layer_label, name, lineno,
+                        f"TiRTC 头文件 {raw_header} 只能出现在 {TIRTC_DIR}",
+                        target=raw_header,
+                    ))
+                    continue
+
+                # CR-01 / CR-03：依赖矩阵与启动装配检查
+                problem = check_include(caller_mod, name, text, header, index)
                 if problem:
-                    found.append(Finding("INC", layer, name, lineno, problem))
+                    rule, msg = problem
+                    found.append(Finding(rule, layer_label, name, lineno, msg, target=target_id))
+
+                # CORE-C：C++ 标准库头
                 if top == "core" and header in CPP_STD_HEADERS:
-                    found.append(Finding("CORE-C", layer, name, lineno, f"引用了 C++ 标准库 <{header}>"))
-                if TIRTC_HEADER_RE.search(header) and not rel(root, path).startswith(TIRTC_DIR):
-                    found.append(Finding("VENDOR", layer, name, lineno,
-                                         f"TiRTC 头文件只能出现在 {TIRTC_DIR}"))
-                elif VENDOR_RE.match(header) and target is None and not vendor_allowed(root, path):
-                    found.append(Finding("VENDOR", layer, name, lineno,
-                                         f"公开层引用了原厂头文件 {header}：放到按芯片实现的子目录"))
-                if top in ("core", "net", "hal", "port", "common") and LVGL_RE.match(header):
-                    found.append(Finding("VENDOR", layer, name, lineno, "界面库只属于 L1 应用层"))
+                    found.append(Finding(
+                        "CORE-C", layer_label, name, lineno,
+                        f"引用了 C++ 标准库 <{header}>",
+                        target=header,
+                    ))
+
+                # VENDOR / CR-02 / CR-05：原厂 SDK / RTOS 头文件检查
+                if VENDOR_RE.match(header) and top_dir is None:
+                    if caller_mod == "drivers":
+                        found.append(Finding(
+                            "CR-05", layer_label, name, lineno,
+                            f"⑥ 外设驱动禁止引用原厂 SDK 或 RTOS 头文件 {raw_header}",
+                            target=raw_header,
+                        ))
+                    elif not vendor_allowed(name):
+                        rule = "CR-02" if caller_mod in ("app", "core") or name.startswith("common/framework/") else "CR-05"
+                        found.append(Finding(
+                            rule, layer_label, name, lineno,
+                            f"公开层禁止引用原厂头文件 {raw_header}：放到按芯片实现的子目录",
+                            target=raw_header,
+                        ))
+                    elif caller_mod == "firmware" and GENERATED_BOARD_RE.match(name):
+                        found.append(Finding(
+                            "CR-01", layer_label, name, lineno,
+                            f"生成板表禁止引用原厂头文件 {raw_header}",
+                            target=raw_header,
+                        ))
+
+                # LVGL 仅属于 ① 界面与交互
+                if caller_mod not in ("app", "contract", "firmware") and LVGL_RE.match(header):
+                    found.append(Finding(
+                        "CR-01", layer_label, name, lineno,
+                        f"界面库 {raw_header} 只属于 ① 界面与交互",
+                        target=raw_header,
+                    ))
+
+            # 2) 剥离注释后逐行扫描符号与字面量（CR-02 / CR-03 / CR-04 / CR-06 / FR-HAL-03）
+            in_cr02_scope = caller_mod in ("app", "core") or name.startswith("common/framework/")
+            in_cr03_scope = caller_mod not in NET_MODULES and caller_mod not in ("port", "port_public")
+            in_hal_port_public = (
+                path.suffix.lower() == ".h"
+                and (name.startswith("hal/include/") or name.startswith("port/include/"))
+            )
+            in_cr06_ui_scope = caller_mod == "app"
+            in_cr06_fw_api_scope = (
+                caller_mod == "firmware"
+                and not GENERATED_BOARD_RE.match(name)
+            )
+
+            for lineno, code in strip_c_comments(text):
+                if not code.strip():
+                    continue
+                is_include_line = INCLUDE_RE.match(code) is not None
+
+                # CR-02：①②③ 芯片名、器件型号、RTOS、原厂 API（#include 行已在上面扫描）
+                if in_cr02_scope and not is_include_line:
+                    for m in CR02_SOURCE_RE.finditer(code):
+                        tok = m.group(1)
+                        found.append(Finding(
+                            "CR-02", layer_label, name, lineno,
+                            f"①②③ 源码严禁出现芯片、器件型号、RTOS 或原厂 API：{tok}",
+                            target=tok,
+                        ))
+
+                # CR-03：④a 之外严禁云端 REST 路径、MQTT Topic 与裸透传/底层传输符号
+                if in_cr03_scope and not is_include_line:
+                    for m in CR03_PATH_RE.finditer(code):
+                        val = m.group(1)
+                        found.append(Finding(
+                            "CR-03", layer_label, name, lineno,
+                            f"④a 之外严禁拼接云端 HTTP 路径 {val}",
+                            target=val,
+                        ))
+                    for m in CR03_TOPIC_RE.finditer(code):
+                        val = m.group(1)
+                        found.append(Finding(
+                            "CR-03", layer_label, name, lineno,
+                            f"④a 之外严禁拼接 MQTT Topic {val}",
+                            target=val,
+                        ))
+                    for m in CR03_PASSTHROUGH_SYM_RE.finditer(code):
+                        sym = m.group(1)
+                        found.append(Finding(
+                            "CR-03", layer_label, name, lineno,
+                            f"④a 之外严禁调用裸透传符号 {sym}",
+                            target=sym,
+                        ))
+                    for m in CR03_TRANSPORT_SYM_RE.finditer(code):
+                        sym = m.group(1)
+                        found.append(Finding(
+                            "CR-03", layer_label, name, lineno,
+                            f"④a 之外严禁直接调用底层传输符号 {sym}",
+                            target=sym,
+                        ))
+
+                # CR-04：全仓仅 net/rtc/tirtc/ 可调用 TiRtc* 符号
+                if not name.startswith(TIRTC_DIR) and not is_include_line:
+                    for m in TIRTC_SYMBOL_RE.finditer(code):
+                        sym = m.group(1)
+                        found.append(Finding(
+                            "CR-04", layer_label, name, lineno,
+                            f"TiRTC 符号 {sym} 只能出现在 {TIRTC_DIR}",
+                            target=sym,
+                        ))
+
+                # CR-06：① 严禁直接操作文件、网络、HAL/NET
+                if in_cr06_ui_scope and not is_include_line:
+                    for m in CR06_FS_NET_SYM_RE.finditer(code):
+                        sym = m.group(1)
+                        found.append(Finding(
+                            "CR-06", layer_label, name, lineno,
+                            f"① 界面与交互严禁直接调用文件或网络原语 {sym}()",
+                            target=sym,
+                        ))
+                    for m in CR06_DIRECT_API_RE.finditer(code):
+                        sym = m.group(1)
+                        found.append(Finding(
+                            "CR-06", layer_label, name, lineno,
+                            f"① 界面与交互严禁直接调用外设或网络接口 {sym}()",
+                            target=sym,
+                        ))
+                elif in_cr06_fw_api_scope and not is_include_line:
+                    for m in CR06_DIRECT_API_RE.finditer(code):
+                        sym = m.group(1)
+                        found.append(Finding(
+                            "CR-06", layer_label, name, lineno,
+                            f"启动装配外严禁直接调用外设或网络接口 {sym}()",
+                            target=sym,
+                        ))
+
+                # FR-HAL-03：⑤ 与 ⑦ 公开头严禁原厂 SDK 类型名
+                if in_hal_port_public and not is_include_line:
+                    for m in HAL_PORT_VENDOR_TYPE_RE.finditer(code):
+                        tname = m.group(1)
+                        found.append(Finding(
+                            "FR-HAL-03", layer_label, name, lineno,
+                            f"⑤/⑦ 公开头严禁泄露原厂 SDK 类型 {tname}",
+                            target=tname,
+                        ))
+
     return found
+
+
+def official_tirtc_prefixes(root: Path) -> tuple[str, ...]:
+    """从 net/rtc/sources.json 读取官方 TiRTC 下载源前缀。"""
+    for candidate in (root / "net" / "rtc" / "sources.json", REPO_ROOT / "net" / "rtc" / "sources.json"):
+        if candidate.is_file():
+            try:
+                data = json.loads(candidate.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            prefixes = tuple(
+                value.strip()
+                for key in ("release", "component")
+                if isinstance(value := data.get(key), str) and value.strip().startswith("https://")
+            )
+            if prefixes:
+                return prefixes
+    return (
+        "https://repo-sdk.tange-ai.com/repository/tirtc-sdks/releases",
+        "https://github.com/tangeai/tirtc-esp-component",
+    )
 
 
 def parse_sha256sums(path: Path) -> dict[str, str]:
@@ -306,6 +841,7 @@ def check_rtc_package(root: Path, base: Path, rule: str, layer: str) -> list[Fin
     found = []
     if not base.is_dir():
         return found
+    allowed_prefixes = official_tirtc_prefixes(root)
     for path in sorted(base.rglob("*")):
         if not path.is_file() or path.suffix.lower() not in BINARY_SUFFIXES:
             continue
@@ -323,20 +859,29 @@ def check_rtc_package(root: Path, base: Path, rule: str, layer: str) -> list[Fin
                         sums_entry = (sums_file, sums[key])
             for candidate in ("SOURCE.md", "VERSION.md", "sources.json"):
                 note = directory / candidate
-                if source_note is None and note.is_file() and re.search(r"https://", read_text(note)):
-                    source_note = note
+                if source_note is None and note.is_file():
+                    note_text = read_text(note)
+                    if any(prefix in note_text for prefix in allowed_prefixes):
+                        source_note = note
             if directory == base:
                 break
             directory = directory.parent
         if source_note is None:
-            found.append(Finding(rule, layer, name, 0, "二进制库缺官网来源说明（SOURCE.md、VERSION.md 或 sources.json，含 https 下载地址）"))
+            found.append(Finding(
+                rule, layer, name, 0,
+                "二进制库缺官网来源说明（SOURCE.md、VERSION.md 或 sources.json，须含官方 TiRTC 下载源）",
+                target=name,
+            ))
         if sums_entry is None:
-            found.append(Finding(rule, layer, name, 0, "二进制库没有登记在 SHA256SUMS.txt 里"))
+            found.append(Finding(rule, layer, name, 0, "二进制库没有登记在 SHA256SUMS.txt 里", target=name))
         else:
             actual = hashlib.sha256(path.read_bytes()).hexdigest()
             if actual != sums_entry[1]:
-                found.append(Finding(rule, layer, name, 0,
-                                     f"SHA-256 与 {rel(root, sums_entry[0])} 登记的不一致"))
+                found.append(Finding(
+                    rule, layer, name, 0,
+                    f"SHA-256 与 {rel(root, sums_entry[0])} 登记的不一致",
+                    target=name,
+                ))
     return found
 
 
@@ -363,8 +908,11 @@ def load_json(root: Path, path: Path, rule: str, layer: str, found: list[Finding
 
 def load_board_manifests(root: Path, found: list[Finding]) -> dict[str, dict]:
     boards = {}
-    for path in sorted((root / "boards").glob("*/*/board.json")):
-        data = load_json(root, path, "BOARD", "L4", found)
+    boards_dir = root / "boards"
+    if not boards_dir.is_dir():
+        return boards
+    for path in sorted(boards_dir.glob("*/*/board.json")):
+        data = load_json(root, path, "BOARD", "⑤ 板级", found)
         if not isinstance(data, dict):
             continue
         name = rel(root, path)
@@ -377,25 +925,33 @@ def load_board_manifests(root: Path, found: list[Finding]) -> dict[str, dict]:
                 if path.with_name("board_hooks.c").exists() and not data["wiring"].get("hooks"):
                     raise ValueError("board_hooks.c requires wiring.hooks")
             except ValueError as exc:
-                found.append(Finding("BOARD", "L4", name, 0, str(exc)))
+                found.append(Finding("BOARD", "⑤ 板级", name, 0, str(exc)))
+        # CR-05：boards/*/*/board.c 属手写整板实现，禁止（特殊硬件走 wiring.hooks + board_hooks.c）
+        board_c = path.with_name("board.c")
+        if board_c.is_file():
+            found.append(Finding(
+                "CR-05", "⑤ 板级", rel(root, board_c), 0,
+                "禁止手写整板 board.c；新板只填 board.json（特殊电路走 wiring.hooks + board_hooks.c）",
+                target="board.c",
+            ))
         for trail, key, _ in walk_keys(data):
             top_level = "." not in trail and "[" not in trail
             if key in LEGACY_VARIANT_PRODUCT_KEYS:
                 if not (isinstance(version, int) and version <= 1 and trail.startswith("variants[")):
-                    found.append(Finding("BOARD", "L4", name, 0,
+                    found.append(Finding("BOARD", "⑤ 板级", name, 0,
                                          f"{trail} 是产品选择，3.0 清单要写进 product.json"))
             elif key in BOARD_PRODUCT_KEYS and (top_level or not trail.startswith("variants[")):
-                found.append(Finding("BOARD", "L4", name, 0,
+                found.append(Finding("BOARD", "⑤ 板级", name, 0,
                                      f"{trail} 是产品字段，board.json 只写硬件事实"))
             elif key and BOARD_TOGGLE_RE.search(key):
-                found.append(Finding("BOARD", "L4", name, 0,
+                found.append(Finding("BOARD", "⑤ 板级", name, 0,
                                      f"{trail} 像业务功能开关，应写进 product.json"))
         tier = data.get("tier")
         if tier is not None and tier not in TIER_ORDER:
-            found.append(Finding("BOARD", "L4", name, 0, f"tier 只能是 T1、T2、T3，实际是 {tier!r}"))
+            found.append(Finding("BOARD", "⑤ 板级", name, 0, f"tier 只能是 T1、T2、T3，实际是 {tier!r}"))
         if isinstance(data.get("id"), str):
             if data["id"] in boards:
-                found.append(Finding("BOARD", "L4", name, 0, f"板卡 ID {data['id']} 重复"))
+                found.append(Finding("BOARD", "⑤ 板级", name, 0, f"板卡 ID {data['id']} 重复"))
             boards[data["id"]] = data
     return boards
 
@@ -406,22 +962,27 @@ def check_products(root: Path, boards: dict[str, dict], found: list[Finding]) ->
              if isinstance(value := board.get(field), str) and value}
     hardware = re.compile(r"(?<![a-z0-9])(?:" + "|".join(map(re.escape, sorted(names))) + r")(?![a-z0-9])",
                           re.IGNORECASE) if names else None
-    for path in sorted((root / "products").rglob("*.json")):
+    products_dir = root / "products"
+    if not products_dir.is_dir():
+        return
+    for path in sorted(products_dir.rglob("*.json")):
         name = rel(root, path)
-        if path.name != "product.json" or path.parent.parent != root / "products":
-            found.append(Finding("PRODUCT", "L1", name, 0, "产品清单必须位于 products/<id>/product.json"))
+        if path.name != "product.json" or path.parent.parent != products_dir:
+            found.append(Finding("PRODUCT", "① 产品清单", name, 0, "产品清单必须位于 products/<id>/product.json"))
             continue
         prior = len(found)
-        data = load_json(root, path, "PRODUCT", "L1", found)
+        data = load_json(root, path, "PRODUCT", "① 产品清单", found)
         if len(found) != prior:
             continue
-        if CHIP_VALUE_RE.search(path.parent.name):
-            found.append(Finding("PRODUCT", "L1", name, 0, "P2 产品目录不能含硬件名"))
+        if CHIP_VALUE_RE.search(path.parent.name) or CR02_PRODUCT_EXTRA_RE.search(path.parent.name):
+            found.append(Finding("PRODUCT", "① 产品清单", name, 0, "P2 产品目录不能含硬件名"))
         for trail, key, value in walk_keys(data):
             if hardware and any(isinstance(text, str) and hardware.search(text) for text in (key, value)):
-                found.append(Finding("PRODUCT", "L1", name, 0, f"P2 {trail} 含已登记的板卡、厂商或芯片名"))
+                found.append(Finding("PRODUCT", "① 产品清单", name, 0, f"P2 {trail} 含已登记的板卡、厂商或芯片名"))
+            if any(isinstance(text, str) and CR02_PRODUCT_EXTRA_RE.search(text) for text in (key, value)):
+                found.append(Finding("CR-02", "① 产品清单", name, 0, f"P2 {trail} 含芯片、器件型号、RTOS 或原厂 API 名"))
         for message in validate_product(data, path.parent.name, registry):
-            found.append(Finding("PRODUCT", "L1", name, 0, message))
+            found.append(Finding("PRODUCT", "① 产品清单", name, 0, message))
 
 
 def frontmatter(text: str) -> dict[str, str]:
@@ -511,14 +1072,305 @@ def check_docs(root: Path) -> list[Finding]:
     return found
 
 
-def run_checks(root: Path) -> list[Finding]:
+# ---------------------------------------------------------------------------
+# R7：存量例外台账（tools/3_0_boundary_exceptions.json）与受信基线校验
+# ---------------------------------------------------------------------------
+
+def _has_wildcard(value: str) -> bool:
+    return any(ch in value for ch in ("*", "?", "["))
+
+
+def _ledger_entry_key(entry: dict) -> tuple[str, ...]:
+    path = entry.get("path", "")
+    if isinstance(path, str) and path.endswith("/"):
+        return ("dir", str(entry.get("rule", "")), path)
+    return ("file", str(entry.get("rule", "")), str(path), str(entry.get("target", "")))
+
+
+def _validate_ledger_entry(
+    root: Path,
+    idx: int,
+    entry: object,
+    *,
+    allow_pending_issue: bool = False,
+) -> list[str]:
+    errors: list[str] = []
+    if not isinstance(entry, dict):
+        return [f"第 {idx} 项必须是 JSON 对象"]
+
+    rule = entry.get("rule")
+    if not isinstance(rule, str) or _has_wildcard(rule) or rule not in VALID_LEDGER_RULES:
+        errors.append(f"第 {idx} 项 rule 非法（{rule!r}），禁止通配")
+
+    path = entry.get("path")
+    if not isinstance(path, str) or not path.strip() or _has_wildcard(path) or path.startswith("/") or ".." in path.split("/"):
+        errors.append(f"第 {idx} 项 path 非法（{path!r}），禁止通配或相对穿越")
+        is_dir = False
+    else:
+        is_dir = path.endswith("/")
+
+    reason = entry.get("reason")
+    if not isinstance(reason, str) or not reason.strip():
+        errors.append(f"第 {idx} 项缺少非空 reason")
+
+    remove_when = entry.get("remove_when")
+    if not isinstance(remove_when, str) or not remove_when.strip():
+        errors.append(f"第 {idx} 项缺少非空 remove_when")
+
+    issue = entry.get("issue")
+    if isinstance(issue, bool):
+        errors.append(f"第 {idx} 项 issue 不能是布尔值")
+    elif isinstance(issue, int):
+        if issue <= 0 or issue == 169:
+            errors.append(f"第 {idx} 项 issue 非法（{issue!r}），迁移 issue 不能为 0 或 169")
+    elif issue == "待建":
+        if not allow_pending_issue:
+            errors.append(f"第 {idx} 项非引导台账禁止使用“待建”，请填写有效正整数迁移 issue（非 169）")
+    else:
+        errors.append(f"第 {idx} 项 issue 必须是正整数迁移 issue（非 169），实际 {issue!r}")
+
+    if is_dir:
+        if path not in LEGACY_DIR_ISSUES:
+            errors.append(f"第 {idx} 项目录条目 {path} 不在允许按目录登记的 2.x 存量清单中")
+        elif isinstance(issue, int) and issue != LEGACY_DIR_ISSUES[path]:
+            errors.append(f"第 {idx} 项目录条目 {path} 的迁移 issue 应为 #{LEGACY_DIR_ISSUES[path]}，实际 #{issue}")
+        if "target" in entry and (not isinstance(entry["target"], str) or _has_wildcard(entry["target"])):
+            errors.append(f"第 {idx} 项 target 非法")
+    else:
+        target = entry.get("target")
+        if not isinstance(target, str) or not target.strip() or _has_wildcard(target):
+            errors.append(f"第 {idx} 项缺少非空且无通配符的 target（{target!r}）")
+        count = entry.get("count")
+        if type(count) is not int or count < 1:
+            errors.append(f"第 {idx} 项 count 必须是正整数，实际 {count!r}")
+        if is_assembly_entry_forbidden_in_ledger(root, entry):
+            errors.append(f"第 {idx} 项 {path} ({target}) 属于启动装配路径许可范围，不得写入台账")
+
+    return errors
+
+
+def _git_run(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-C", str(root), *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _resolve_trusted_baseline_ref(root: Path, baseline_ref: str) -> str | None:
+    """解析目标分支的受信基线 ref；在 CI 浅克隆缺失 origin/3.0 时尝试只读拉取到 FETCH_HEAD。"""
+    check = _git_run(root, "rev-parse", "--verify", "--quiet", baseline_ref)
+    if check.returncode == 0:
+        return baseline_ref
+    if baseline_ref == LEDGER_BASELINE_REF:
+        remote = _git_run(root, "remote", "get-url", "origin")
+        if remote.returncode == 0 and remote.stdout.strip():
+            fetched = _git_run(root, "fetch", "--no-tags", "--depth=1", "origin", "3.0")
+            if fetched.returncode == 0:
+                return "FETCH_HEAD"
+        if os.environ.get("GITHUB_REF") == "refs/heads/3.0":
+            head = _git_run(root, "rev-parse", "--verify", "--quiet", "HEAD")
+            if head.returncode == 0:
+                return "HEAD"
+    return None
+
+
+def _load_trusted_baseline(
+    root: Path,
+    ledger_bytes: bytes,
+    baseline_ref: str = LEDGER_BASELINE_REF,
+) -> tuple[list[dict] | None, bool, str | None]:
+    """读取目标分支（origin/3.0）上的受信台账基线。
+
+    返回 (baseline_entries, is_bootstrap, error_message)：
+    - 若目标分支已有台账，返回其解析结果（is_bootstrap=False）；
+    - 若目标分支历史上曾有台账但已删除，视为退役（返回 [], False, None）；
+    - 若目标分支从未存在台账且当前台账 SHA-256 精确匹配受保护的 BOOTSTRAP_LEDGER_SHA256，
+      则允许首个引入 PR 建立初始基线（is_bootstrap=True）；否则拒绝。
+    """
+    ref = _resolve_trusted_baseline_ref(root, baseline_ref)
+    if ref is None:
+        return None, False, f"无法解析受信基线 {baseline_ref}，拒绝信任工作区台账"
+
+    shown = _git_run(root, "show", f"{ref}:{EXCEPTION_LEDGER}")
+    if shown.returncode == 0:
+        try:
+            data = json.loads(shown.stdout)
+        except ValueError as exc:
+            return None, False, f"受信基线 {ref}:{EXCEPTION_LEDGER} 不是合法 JSON：{exc}"
+        if not isinstance(data, list):
+            return None, False, f"受信基线 {ref}:{EXCEPTION_LEDGER} 根节点必须是列表"
+        return data, False, None
+
+    # 目标分支当前没有台账：核对历史上是否曾存在（防止全量退役删除后借首次引导漏洞重新引入）
+    hist = _git_run(root, "log", "-n", "1", "--format=%H", ref, "--", EXCEPTION_LEDGER)
+    if hist.returncode == 0 and hist.stdout.strip():
+        return [], False, None
+
+    # 目标分支从未存在台账：仅放行 SHA-256 与受保护代码常量精确一致的首个引导台账
+    actual_sha = hashlib.sha256(ledger_bytes).hexdigest()
+    if BOOTSTRAP_LEDGER_SHA256 and actual_sha == BOOTSTRAP_LEDGER_SHA256:
+        try:
+            data = json.loads(ledger_bytes.decode("utf-8"))
+        except ValueError as exc:
+            return None, False, f"引导台账 JSON 非法：{exc}"
+        if not isinstance(data, list):
+            return None, False, "引导台账根节点必须是列表"
+        return data, True, None
+
+    return None, False, (
+        f"受信基线 {baseline_ref} 上不存在 {EXCEPTION_LEDGER}，"
+        "不允许私自新增例外台账（仅受保护的首个基线 PR 可建立初始台账）"
+    )
+
+
+def apply_exception_ledger(
+    root: Path,
+    raw_findings: list[Finding],
+    baseline_ref: str = LEDGER_BASELINE_REF,
+) -> list[Finding]:
+    """R7：按受信基线校验台账并过滤已登记存量，未同步删除或超量使用均判失败。"""
+    ledger_path = root / EXCEPTION_LEDGER
+    if not ledger_path.is_file():
+        return list(raw_findings)
+
+    ledger_findings: list[Finding] = []
+    try:
+        ledger_bytes = ledger_path.read_bytes()
+        entries = json.loads(ledger_bytes.decode("utf-8"))
+    except (OSError, ValueError) as exc:
+        ledger_findings.append(Finding("LEDGER", "规则", EXCEPTION_LEDGER, 0, f"台账不是合法 JSON：{exc}"))
+        return ledger_findings + list(raw_findings)
+
+    if not isinstance(entries, list):
+        ledger_findings.append(Finding("LEDGER", "规则", EXCEPTION_LEDGER, 0, "台账根节点必须是 JSON 数组"))
+        return ledger_findings + list(raw_findings)
+
+    # 1) 读取并校验受信基线（origin/3.0）
+    baseline_entries, is_bootstrap, base_err = _load_trusted_baseline(root, ledger_bytes, baseline_ref=baseline_ref)
+
+    # 2) 校验当前台账元数据与重复键（非引导台账禁止“待建”）
+    seen_keys: set[tuple[str, ...]] = set()
+    valid_entries: list[dict] = []
+    for idx, entry in enumerate(entries, 1):
+        errs = _validate_ledger_entry(root, idx, entry, allow_pending_issue=is_bootstrap)
+        if errs:
+            for msg in errs:
+                ledger_findings.append(Finding("LEDGER", "规则", EXCEPTION_LEDGER, 0, msg))
+            continue
+        key = _ledger_entry_key(entry)
+        if key in seen_keys:
+            ledger_findings.append(Finding("LEDGER", "规则", EXCEPTION_LEDGER, 0, f"台账存在重复条目：{key}"))
+            continue
+        seen_keys.add(key)
+        valid_entries.append(entry)
+
+    if base_err is not None:
+        ledger_findings.append(Finding("LEDGER", "规则", EXCEPTION_LEDGER, 0, base_err))
+        return ledger_findings + list(raw_findings)
+
+    baseline_map: dict[tuple[str, ...], dict] = {}
+    for item in baseline_entries or []:
+        if isinstance(item, dict):
+            baseline_map[_ledger_entry_key(item)] = item
+
+    # 3) 只许删不许增，不许增长 count，不许等量替换，不许重引入，不许篡改元信息（issue/reason/remove_when）
+    approved_entries: list[dict] = []
+    for entry in valid_entries:
+        key = _ledger_entry_key(entry)
+        base_entry = baseline_map.get(key)
+        if base_entry is None:
+            ledger_findings.append(Finding(
+                "LEDGER", "规则", EXCEPTION_LEDGER, 0,
+                f"禁止新增、替换或重新引入已退役的台账条目（基线 {baseline_ref} 无此项）：{key}",
+            ))
+            continue
+        meta_mutated = False
+        for meta_field in ("issue", "reason", "remove_when"):
+            if entry.get(meta_field) != base_entry.get(meta_field):
+                ledger_findings.append(Finding(
+                    "LEDGER", "规则", EXCEPTION_LEDGER, 0,
+                    f"禁止修改基线台账条目的 {meta_field}（仅允许删除条目或下调 count）：{key}",
+                ))
+                meta_mutated = True
+        if meta_mutated:
+            continue
+        if not entry["path"].endswith("/"):
+            base_count = base_entry.get("count")
+            if type(base_count) is not int or entry["count"] > base_count:
+                ledger_findings.append(Finding(
+                    "LEDGER", "规则", EXCEPTION_LEDGER, 0,
+                    f"台账条目 {entry['path']} ({entry['target']}) 次数禁止增长：{base_count} -> {entry['count']}",
+                ))
+                continue
+        approved_entries.append(entry)
+
+    # 4) 匹配并过滤存量越界，同时检查存量清除/减少后是否同步更新台账
+    suppressed_indices: set[int] = set()
+
+    # 4a) 目录条目：严格按登记的 rule 匹配，不做跨规则豁免；未匹配到任何同规则发现即判过期
+    for entry in approved_entries:
+        if not entry["path"].endswith("/"):
+            continue
+        dir_prefix = entry["path"]
+        dir_rule = entry["rule"]
+        matched_any = False
+        for i, f in enumerate(raw_findings):
+            if f.rule == dir_rule and f.path.startswith(dir_prefix):
+                suppressed_indices.add(i)
+                matched_any = True
+        if not matched_any:
+            ledger_findings.append(Finding(
+                "LEDGER", "规则", EXCEPTION_LEDGER, 0,
+                f"目录条目 {dir_rule} {dir_prefix} 未匹配到任何同规则存量越界，视为过期，请同步删除",
+            ))
+
+    # 4b) 文件条目（rule + path + target + count）
+    by_key: dict[tuple[str, str, str], list[int]] = defaultdict(list)
+    for i, f in enumerate(raw_findings):
+        if i in suppressed_indices:
+            continue
+        by_key[(f.rule, f.path, f.target)].append(i)
+
+    for entry in approved_entries:
+        if entry["path"].endswith("/"):
+            continue
+        fkey = (entry["rule"], entry["path"], entry["target"])
+        indices = by_key.get(fkey, [])
+        actual = len(indices)
+        expected = entry["count"]
+        if actual == 0:
+            ledger_findings.append(Finding(
+                "LEDGER", "规则", EXCEPTION_LEDGER, 0,
+                f"存量越界已清除，请同步删除台账条目：{entry['rule']} {entry['path']} ({entry['target']})",
+            ))
+        elif actual < expected:
+            ledger_findings.append(Finding(
+                "LEDGER", "规则", EXCEPTION_LEDGER, 0,
+                f"存量越界次数已降至 {actual}（台账登记 {expected}），请同步下调台账 count：{entry['rule']} {entry['path']} ({entry['target']})",
+            ))
+            for idx in indices:
+                suppressed_indices.add(idx)
+        else:
+            # actual >= expected：只豁免登记的 expected 处；超出部分（actual > expected）保持报出
+            for idx in indices[:expected]:
+                suppressed_indices.add(idx)
+
+    remaining = [f for i, f in enumerate(raw_findings) if i not in suppressed_indices]
+    return ledger_findings + remaining
+
+
+def run_checks(root: Path, *, use_exceptions: bool = True, baseline_ref: str = LEDGER_BASELINE_REF) -> list[Finding]:
     found = check_layout(root)
     found += check_sources(root)
-    found += check_rtc_package(root, root / "net" / "rtc", "RTC", "L3")
+    found += check_rtc_package(root, root / "net" / "rtc", "RTC", "④a 云服务与传输")
     boards = load_board_manifests(root, found)
     check_products(root, boards, found)
     found += check_skills(root)
     found += check_docs(root)
+    if use_exceptions:
+        return apply_exception_ledger(root, found, baseline_ref=baseline_ref)
     return found
 
 
@@ -564,26 +1416,30 @@ def audit_legacy(root: Path) -> list[str]:
     lines += [f"  {item}" for item in legacy_variant]
     rtc = []
     for base in sorted(root.glob("platforms/*/third_party/tirtc")):
-        rtc += check_rtc_package(root, base, "RTC", "L3")
+        rtc += check_rtc_package(root, base, "RTC", "④a 云服务与传输")
     lines.append(f"platforms/*/third_party/tirtc 按 net/rtc 规则缺来源或哈希 {len(rtc)} 项" + ("：" if rtc else ""))
     lines += [f"  {item.path} {item.message}" for item in rtc]
     return lines
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="小钛 3.0 分层边界检查")
-    parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1],
+    parser = argparse.ArgumentParser(description="小钛 3.0 分层边界检查（PRD v2.1 七层与模块依赖矩阵）")
+    parser.add_argument("--root", type=Path, default=REPO_ROOT,
                         help="仓库根目录（默认是本脚本所在仓库）")
     parser.add_argument("--audit-legacy", action="store_true",
                         help="另外统计 2.x 存量目录的迁移待办，只报告、不影响结果")
+    parser.add_argument("--no-exceptions", action="store_true",
+                        help="忽略例外台账，报告全部原始存量越界")
+    parser.add_argument("--baseline-ref", default=LEDGER_BASELINE_REF,
+                        help=f"例外台账受信基线 Git 引用（默认 {LEDGER_BASELINE_REF}）")
     args = parser.parse_args(argv)
     root = args.root.resolve()
-    findings = run_checks(root)
-    if root == Path(__file__).resolve().parents[1] and not findings:
+    findings = run_checks(root, use_exceptions=not args.no_exceptions, baseline_ref=args.baseline_ref)
+    if root == REPO_ROOT and not findings and not args.no_exceptions:
         try:
             board_smoke.smoke(root)
         except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
-            findings.append(Finding("BOARD", "L4", "boards", 0, f"声明式新板编译失败: {exc}"))
+            findings.append(Finding("BOARD", "⑤ 板级", "boards", 0, f"声明式新板编译失败: {exc}"))
     for finding in findings:
         print(finding.render())
     if args.audit_legacy:
