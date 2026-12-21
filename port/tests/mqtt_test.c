@@ -140,6 +140,11 @@ static void configuration(void)
     xiaotai_mqtt_config_t original = config(&f);
     xiaotai_mqtt_t *client = (void *)1;
     assert(xiaotai_mqtt_create(NULL, &client) == XIAOTAI_ERR_INVALID_ARG && !client);
+    original.reconnect_ms = (uint32_t)INT32_MAX + 1U;
+    assert(xiaotai_mqtt_create(&original, &client) == XIAOTAI_ERR_INVALID_ARG && !client);
+    mqtt_port_config_t copy;
+    assert(mqtt_port_config_copy(&original, true, &copy) == XIAOTAI_ERR_INVALID_ARG && !copy.strings);
+    original.reconnect_ms = 0;
     static const char *const bad[] = {"", "http://host", "mqtt://", "mqtt://host:", "mqtt://host:0",
         "mqtt://host:65536", "mqtt://user:secret@host", "mqtt://host/path", "mqtt://a b",
         "mqtt://host?x", "mqtt://[::1]foo", "mqtt://:123"};
@@ -147,7 +152,6 @@ static void configuration(void)
         original.uri = bad[i];
         assert(xiaotai_mqtt_create(&original, &client) == XIAOTAI_ERR_INVALID_ARG && !client);
     }
-    mqtt_port_config_t copy;
     char uri[] = "mqtts://[::1]:8883";
     char id[] = "client";
     char user[] = "user";

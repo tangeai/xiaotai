@@ -48,12 +48,13 @@ static bool authority_valid(const char *authority)
     return port != 0;
 }
 
-xiaotai_err_t mqtt_port_config_copy(const xiaotai_mqtt_config_t *config, bool has_tls,
-                                     mqtt_port_config_t *copy)
+static xiaotai_err_t copy_config(const xiaotai_mqtt_config_t *config, bool has_tls,
+                                 bool mode_supported, mqtt_port_config_t *copy)
 {
     if (!copy) return XIAOTAI_ERR_INVALID_ARG;
     memset(copy, 0, sizeof(*copy));
-    if (!config || !config->uri || !config->client_id || !*config->client_id || !config->handler)
+    if (!config || config->reconnect_ms > INT32_MAX || !config->uri ||
+        !config->client_id || !*config->client_id || !config->handler)
         return XIAOTAI_ERR_INVALID_ARG;
 
     const char *fields[] = {config->uri, config->client_id, config->username, config->password};
@@ -66,7 +67,7 @@ xiaotai_err_t mqtt_port_config_copy(const xiaotai_mqtt_config_t *config, bool ha
     bool tls = strncmp(config->uri, "mqtts://", 8) == 0;
     if (!tls && strncmp(config->uri, "mqtt://", 7) != 0) return XIAOTAI_ERR_INVALID_ARG;
     if (!authority_valid(config->uri + (tls ? 8 : 7))) return XIAOTAI_ERR_INVALID_ARG;
-    if (tls && !has_tls) return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (!mode_supported || (tls && !has_tls)) return XIAOTAI_ERR_NOT_SUPPORTED;
 
     char *strings = xiaotai_mem_alloc(XIAOTAI_MEM_INTERNAL, total);
     if (!strings) return XIAOTAI_ERR_NO_MEM;
@@ -86,6 +87,28 @@ xiaotai_err_t mqtt_port_config_copy(const xiaotai_mqtt_config_t *config, bool ha
     if (!out.value.task_stack_bytes) out.value.task_stack_bytes = 6144;
     *copy = out;
     return XIAOTAI_OK;
+}
+
+xiaotai_err_t mqtt_port_config_copy(const xiaotai_mqtt_config_t *config, bool has_tls,
+                                     mqtt_port_config_t *copy)
+{
+    return copy_config(config, has_tls, true, copy);
+}
+
+xiaotai_err_t mqtt_port_config_with_options(const xiaotai_mqtt_config_t *config,
+                                            const xiaotai_mqtt_create_options_t *options,
+                                            bool has_tls, bool supports_disabled,
+                                            mqtt_port_config_t *copy, bool *disabled)
+{
+    if (!copy || !disabled) return XIAOTAI_ERR_INVALID_ARG;
+    *copy = (mqtt_port_config_t){0};
+    *disabled = false;
+    if (!options || options->struct_size != sizeof(*options)) return XIAOTAI_ERR_INVALID_ARG;
+    bool requested = options->reconnect == XIAOTAI_MQTT_RECONNECT_DISABLED;
+    if (!requested && options->reconnect != XIAOTAI_MQTT_RECONNECT_AUTO) return XIAOTAI_ERR_INVALID_ARG;
+    xiaotai_err_t rc = copy_config(config, has_tls, !requested || supports_disabled, copy);
+    if (rc == XIAOTAI_OK) *disabled = requested;
+    return rc;
 }
 
 void mqtt_port_config_clear(mqtt_port_config_t *copy)
