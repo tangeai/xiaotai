@@ -28,6 +28,11 @@
 #define NATIVE_TLS 0
 #endif
 #include <limits.h>
+#include <stddef.h>
+#include <pthread.h>
+#if !CONFIG_FREERTOS_TLSP_DELETION_CALLBACKS
+#error "MQTT requires FreeRTOS TLS deletion callbacks"
+#endif
 #include <stdatomic.h>
 #include <string.h>
 
@@ -59,6 +64,8 @@ struct xiaotai_mqtt {
     bool retained, duplicate;
     mqtt_stock_t *stock;
 };
+
+_Static_assert(offsetof(xiaotai_mqtt_t, stop) == 0, "shared stop must be first");
 
 #define ADD(c, key) atomic_fetch_add_explicit(&(c)->key, 1, memory_order_relaxed)
 
@@ -328,10 +335,15 @@ xiaotai_err_t xiaotai_mqtt_destroy(xiaotai_mqtt_t *c)
     return XIAOTAI_OK;
 }
 
-static bool borrow(xiaotai_mqtt_t *c)
+static bool borrow(xiaotai_mqtt_t *c, uint64_t *epoch)
 {
     lock_client(c);
     bool ok = c->stop.phase == MQTT_STARTED && atomic_load(&c->connected) && !atomic_load(&c->frozen);
+    mqtt_stock_t *s = c->stock;
+    xiaotai_mutex_lock(&s->mailbox, XIAOTAI_WAIT_FOREVER);
+    ok = ok && s->link_up;
+    *epoch = s->epoch;
+    xiaotai_mutex_unlock(&s->mailbox);
     if (ok) ++c->borrowers;
     unlock_client(c);
     return ok;
@@ -347,15 +359,16 @@ static void release(xiaotai_mqtt_t *c)
 xiaotai_err_t xiaotai_mqtt_subscribe(xiaotai_mqtt_t *c, const xiaotai_mqtt_topic_t *topics,
                                      size_t count, int32_t *message_id)
 {
+    if (message_id) *message_id = 0;
     if (!c || !message_id || !mqtt_port_topics_valid(topics, count)) return XIAOTAI_ERR_INVALID_ARG;
-    *message_id = 0;
+    uint64_t epoch;
     xiaotai_err_t rc = XIAOTAI_ERR_INVALID_STATE;
-    if (borrow(c)) {
+    if (borrow(c, &epoch)) {
         esp_mqtt_topic_t native[XIAOTAI_MQTT_SUBSCRIBE_MAX];
         for (size_t i = 0; i < count; ++i)
             native[i] = (esp_mqtt_topic_t){.filter = topics[i].topic, .qos = topics[i].qos};
         int id = 0;
-        rc = stock_subscribe(c, native, (int)count, &id);
+        rc = stock_subscribe(c, epoch, native, (int)count, &id);
         if (rc == XIAOTAI_OK) *message_id = id;
         release(c);
     }
@@ -369,11 +382,12 @@ xiaotai_err_t xiaotai_mqtt_publish(xiaotai_mqtt_t *c, const char *topic, const v
     size_t bytes;
     if (!c || !mqtt_port_publish_size(topic, data_ptr, size, qos, send, &bytes)) return XIAOTAI_ERR_INVALID_ARG;
     xiaotai_err_t rc = XIAOTAI_ERR_INVALID_STATE;
-    bool admitted = borrow(c);
+    uint64_t epoch;
+    bool admitted = borrow(c, &epoch);
     if (admitted) {
         const char *body = size ? data_ptr : NULL;
         int id = 0;
-        rc = stock_publish(c, topic, body, (int)size, qos, send, bytes, &id);
+        rc = stock_publish(c, epoch, topic, body, (int)size, qos, send, bytes, &id);
         if (rc == XIAOTAI_OK) {
             if (message_id && qos) *message_id = id;
             ADD(c, published);

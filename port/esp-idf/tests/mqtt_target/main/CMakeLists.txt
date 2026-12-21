@@ -4,3 +4,8 @@ foreach(api esp_mqtt_client_start esp_mqtt_client_stop esp_mqtt_client_get_state
             esp_transport_list_init)
     target_link_options(${COMPONENT_LIB} INTERFACE "LINKER:--wrap=${api}")
 endforeach()
+idf_component_get_property(mqtt_dir espressif__mqtt COMPONENT_DIR)
+target_include_directories(${COMPONENT_LIB} PRIVATE "${mqtt_dir}/lib/include")
+foreach(api esp_mqtt_client_register_event xiaotai_mutex_lock esp_transport_write xEventGroupSetBits)
+    target_link_options(${COMPONENT_LIB} INTERFACE "LINKER:--wrap=${api}")
+endforeach()

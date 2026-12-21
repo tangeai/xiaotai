@@ -2,7 +2,7 @@
 
 只在明确允许覆盖固件的独立测试板上使用。此工程使用默认分区表，与产品工程不同。
 不接生产服务，无 Wi-Fi 凭据。启动后在 127.0.0.1:18883 创建单连接 MQTT 3.1.1
-测试代理，限制报文长度小于 128 字节，只处理本测试所用的 CONNECT、PUBLISH 和 DISCONNECT。
+测试代理，限制报文长度小于 128 字节，只处理本测试所用的 CONNECT、SUBSCRIBE、PUBLISH 和 DISCONNECT。
 故障注入仅链接到本镜像。
 
 ## 构建与核对
@@ -12,12 +12,14 @@
 
 ```sh
 d=port/esp-idf/tests/mqtt_target
+python3 "$d/race.py"
+bash "$d/reject_link.sh"
 IDF_TARGET=esp32s3 idf.py -C "$d" -B /tmp/mqtt-target build
 python3 "$d/verify.py" "$d/managed_components/espressif__mqtt" /tmp/mqtt-target/mqtt_target.map
 ```
 
 对产品工程也可以传入其实际 managed_components/espressif__mqtt 和最终 map。
-脚本验证默认 outbox 归档、原生任务到过期检查包装函数的引用、共享停止实现、
+保留同目录 ELF、CMake 缓存、编译数据库、响应文件和源树。脚本验证默认 outbox 归档、原生任务到过期检查包装函数的引用、共享停止实现、
 版本与配置负测。禁止用自定义 outbox 或关闭锁。配置阶段验证组件和构建脚本，
 应用 ELF 链接后、打包前由构建自动执行 `mqtt_link.py`。发布入口、默认 outbox
 及调用方必须与已核定的归档对象一致，缺少 map、符号地址或交叉引用都会阻断构建。
@@ -49,7 +51,15 @@ acknowledge 控制是否按收到的包号发送 PUBACK。每次更改前后检�
 | stale_ack | 阻塞 owner，代理确认旧包且原生箱清空，再申请停止、释放回调并重启，旧确认不能交付。强制同号由 host 控制 |
 | 分配计数 | 同步和异步各预热一次再各十轮，逐轮等待 2×TCP_MSL 加 2 秒，内部空闲总量相等、最大块不得缩小 |
 
-默认 MSL 下约需 46 分钟。保留每轮 free、largest、min 和 cleanup_stack_free
-（字节）。共享执行器为 4096 字节，原生 stop 返回处的剩余栈低水位用于估算峰值，
+### 返修回归
+
+- `race.py` 在主机上提取两个实际提交函数，以 pthread 互斥锁排队，模拟原生离线和重新上线。两种情况下都要求 FAIL、零输出和零提交。目标机另用线程局部计数在实际借用后拦下两个写者，回环代理断开后分别在离线和 AUTO 连回后放行，不得看到新 PUBLISH 或 SUBACK。
+- AUTO 首次和重建时各令传输列表分配失败一次，检查错误、断开及恢复。关闭 PUBACK，拒绝重连超过 30 秒，确认待发字节未变，再允许连接并检查同包号确认。单独创建非端口 outbox，检查原生过期删除仍生效。另一次写入发出首字节即 shutdown，再调用真实 transport 写入，检查 FAIL 与零包号。该测试不证明公网或 TLS 送达。
+- 单主题订阅检查 SUBACK 及授权码。WAKE 阻塞期间提交 32 次唤醒，注入八条回执并在处理第二条时补第九条，要求只再唤醒一次且在第八条之后、第九条之前。该组回执为邮箱注入。回调内拒绝 start、stop、request_stop、destroy 和持有效票等待。
+- 两个 AUTO 实例同时在 INT32_MAX 间隔等候，异步停止须在五秒内完成且没有额外拨号。双核 S3 上在原生任务置位之后、自删除之前挂起，要求等待超时且拒绝销毁，放行后立即销毁。再连续 100 轮在传输失败时异步停止、立即销毁并检查地址复用和旧票。原生任务由 FreeRTOS 的线程局部存储删除回调确认退出，若无法注册则保持离线并允许安全重试停止。不得关掉空闲任务或线程局部存储删除回调。
+- `verify.py` 核查编译参数、实际预处理宏及头来源，用对应工具链反汇编 Xtensa 或 RISC-V 的可装载代码，核对发布、入队、清箱及包装调用链。Xtensa 若线性解码错过循环入口，按原生任务实际回跳目标重新解码。未能证明的间接调用、LTO、错误目标、零地址及绕过包装均拒绝。用干净索引运行 `reject_link.sh`，临时工程故意转发 outbox_get_size，须在链接后拒绝且无应用 BIN。
+
+默认 MSL 下约需 47 分钟。保留每轮 free、largest、min 和 cleanup_stack_free
+（字节），最后确认代理关闭监听并输出 owner_free、broker_free 和 cleanup_free。共享执行器为 4096 字节，原生 stop 返回处的剩余栈低水位用于估算峰值，
 还需在目标板复核 TLS 写入、断链与日志压力路径。出现 FAIL 行号、栈溢出或中途
 复位均应保留日志。仅串口完整输出 mqtt_target PASS 才算本镜像自检通过。

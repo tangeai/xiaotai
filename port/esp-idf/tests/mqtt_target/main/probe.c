@@ -7,9 +7,11 @@
 #include "esp_heap_caps.h"
 #include "esp_transport.h"
 #include "mqtt_client.h"
+#include "mqtt_outbox.h"
 #include "lwip/sockets.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/event_groups.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,6 +25,7 @@
 
 static const xiaotai_mqtt_create_options_t disabled = {sizeof(disabled), XIAOTAI_MQTT_RECONNECT_DISABLED};
 static xiaotai_mqtt_t *client;
+static bool starting_peer;
 static esp_mqtt_client_handle_t native;
 static atomic_bool fail_transport, fail_stop, block_stop, stopping, block_write, writing, written;
 static atomic_bool block_callback, in_callback, rearm, refuse, drop, acknowledge;
@@ -40,7 +43,7 @@ esp_err_t __real_esp_mqtt_client_start(esp_mqtt_client_handle_t c);
 esp_err_t __wrap_esp_mqtt_client_start(esp_mqtt_client_handle_t c)
 {
     native = c;
-    STATE(xiaotai_mqtt_wake(client));
+    if (!starting_peer) STATE(xiaotai_mqtt_wake(client));
     return __real_esp_mqtt_client_start(c);
 }
 
@@ -78,6 +81,74 @@ esp_mqtt_client_connection_state_t __wrap_esp_mqtt_client_get_state(esp_mqtt_cli
     return __real_esp_mqtt_client_get_state(c);
 }
 
+static atomic_uint owner_free, broker_free, grants, errors, queued, rejected, injected, at_wake;
+static atomic_bool release_writers, interrupt_write, quit, finished, check_ticket;
+static atomic_bool hold_exit, bit_visible, feeding;
+static uint64_t callback_ticket;
+
+/* Delay the native task after publishing STOPPED, before self-deletion. */
+EventBits_t __real_xEventGroupSetBits(EventGroupHandle_t, EventBits_t);
+EventBits_t __wrap_xEventGroupSetBits(EventGroupHandle_t group, EventBits_t bits)
+{
+    EventBits_t result = __real_xEventGroupSetBits(group, bits);
+    if (hold_exit && bits == BIT0 && !strcmp(pcTaskGetName(NULL), "mqtt_task")) {
+        bit_visible = true;
+        WAIT(!hold_exit);
+    }
+    return result;
+}
+static _Thread_local int lock_count;
+static esp_event_handler_t sink;
+static void *sink_arg;
+
+esp_err_t __real_esp_mqtt_client_register_event(esp_mqtt_client_handle_t, esp_mqtt_event_id_t,
+                                             esp_event_handler_t, void *);
+esp_err_t __wrap_esp_mqtt_client_register_event(esp_mqtt_client_handle_t c, esp_mqtt_event_id_t id,
+                                             esp_event_handler_t handler, void *arg)
+{
+    sink = handler;
+    sink_arg = arg;
+    return __real_esp_mqtt_client_register_event(c, id, handler, arg);
+}
+
+bool __real_xiaotai_mutex_lock(xiaotai_mutex_t *, uint32_t);
+bool __wrap_xiaotai_mutex_lock(xiaotai_mutex_t *m, uint32_t timeout)
+{
+    /* Only the two designated writers pause after management + mailbox. */
+    if (lock_count && !--lock_count) {
+        ++queued;
+        WAIT(release_writers);
+    }
+    return __real_xiaotai_mutex_lock(m, timeout);
+}
+
+int __real_esp_transport_write(esp_transport_handle_t, const char *, int, int);
+int __wrap_esp_transport_write(esp_transport_handle_t t, const char *buf, int len, int ms)
+{
+    if (atomic_exchange(&interrupt_write, false)) {
+        CHECK(len > 1 && __real_esp_transport_write(t, buf, 1, ms) == 1);
+        CHECK(!shutdown(esp_transport_get_socket(t), SHUT_RDWR));
+        return __real_esp_transport_write(t, buf + 1, len - 1, ms);
+    }
+    return __real_esp_transport_write(t, buf, len, ms);
+}
+
+static bool transfer(int fd, uint8_t *data, size_t count, bool writing_data)
+{
+    int64_t start = xiaotai_time_us();
+    while (count && xiaotai_time_us() - start < 3000000) {
+        int n = writing_data ? send(fd, data, count, 0) : recv(fd, data, count, 0);
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) continue;
+        if (n <= 0) return false;
+        count -= n;
+        data += n;
+    }
+    return !count;
+}
+
+static bool read_exact(int fd, uint8_t *data, size_t count) { return transfer(fd, data, count, false); }
+static bool write_all(int fd, uint8_t *data, size_t count) { return transfer(fd, data, count, true); }
+
 /* Probe packets are smaller than 128 bytes, so Remaining Length has one byte. */
 static void broker(void *arg)
 {
@@ -85,37 +156,58 @@ static void broker(void *arg)
     for (;;) {
         int fd = accept(listener, NULL, NULL);
         CHECK(fd >= 0);
+        if (quit) { close(fd); break; }
         ++accepts;
         struct timeval poll = {.tv_usec = 50000};
         CHECK(!setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &poll, sizeof(poll)));
+        CHECK(!setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &poll, sizeof(poll)));
         while (!atomic_exchange(&drop, false)) {
             uint8_t header[2], body[128];
             int n = recv(fd, header, 1, 0);
             if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) continue;
-            if (n != 1 || recv(fd, header + 1, 1, 0) != 1) break;
+            if (n != 1 || !read_exact(fd, header + 1, 1)) break;
             CHECK(header[1] < sizeof(body));
-            if (header[1] && recv(fd, body, header[1], MSG_WAITALL) != header[1]) break;
+            if (header[1] && !read_exact(fd, body, header[1])) break;
             if (header[0] == 0x10) {
                 uint8_t reply[] = {0x20, 2, 0, refuse ? 5 : 0};
-                if (send(fd, reply, sizeof(reply), 0) != sizeof(reply) || refuse) break;
+                if (!write_all(fd, reply, sizeof(reply)) || refuse) break;
+            } else if (header[0] == 0x82) {
+                CHECK(header[1] >= 2);
+                uint8_t ack[] = {0x90, 3, body[0], body[1], 1};
+                CHECK(write_all(fd, ack, sizeof(ack)));
             } else if ((header[0] >> 4) == 3) {
                 ++packets;
                 if ((header[0] & 6) && acknowledge) {
                     CHECK(header[1] >= 5 && body[0] == 0 && body[1] == 1);
                     uint8_t ack[] = {0x40, 2, body[3], body[4]};
-                    CHECK(send(fd, ack, sizeof(ack), 0) == sizeof(ack));
+                    CHECK(write_all(fd, ack, sizeof(ack)));
                 }
             } else if (header[0] == 0xe0) break;
         }
         close(fd);
     }
+    close(listener);
+    broker_free = uxTaskGetStackHighWaterMark(NULL);
+    finished = true;
+    vTaskDelete(NULL);
 }
 
 static void event(void *ctx, const xiaotai_mqtt_event_t *e)
 {
+    owner_free = uxTaskGetStackHighWaterMark(NULL);
+    if (e->kind == XIAOTAI_MQTT_ERROR) ++errors;
+    if (e->kind == XIAOTAI_MQTT_SUBSCRIBED) {
+        CHECK(e->granted_count == 1 && e->granted[0] == 1);
+        grants = e->message_id;
+    }
     if (e->kind == XIAOTAI_MQTT_CONNECTED) ++connected;
     if (e->kind == XIAOTAI_MQTT_DISCONNECTED) ++disconnected;
     if (e->kind == XIAOTAI_MQTT_PUBLISHED) {
+        if (feeding && e->message_id == 123 && ++injected == 2) {
+            /* Refill the freed slot: WAKE must precede the ninth record. */
+            esp_mqtt_event_t extra = {.msg_id = 123};
+            sink(sink_arg, NULL, MQTT_EVENT_PUBLISHED, &extra);
+        }
         last_ack = e->message_id;
         ++acks;
     }
@@ -124,9 +216,16 @@ static void event(void *ctx, const xiaotai_mqtt_event_t *e)
         STATE(xiaotai_mqtt_stop(client));
         STATE(xiaotai_mqtt_wait_stopped(client, 1, 0));
         if (atomic_exchange(&rearm, false)) OK(xiaotai_mqtt_wake(client));
+        uint64_t invalid = 42;
+        STATE(xiaotai_mqtt_request_stop(client, &invalid));
+        CHECK(!invalid);
+        STATE(xiaotai_mqtt_destroy(client));
+        at_wake = injected;
         ++wakes;
         in_callback = true;
         WAIT(!block_callback);
+        if (atomic_exchange(&check_ticket, false))
+            STATE(xiaotai_mqtt_wait_stopped(client, callback_ticket, 0));
     }
 }
 
@@ -191,10 +290,11 @@ static void lifecycle(void)
     OK(xiaotai_mqtt_request_stop(client, &old));
     OK(xiaotai_mqtt_wait_stopped(client, old, 5000));
     CHECK(!fail_transport);
+    unsigned down = disconnected;
     refuse = true;
     OK(xiaotai_mqtt_start(client));
     STATE(xiaotai_mqtt_wait_stopped(client, old, 0));
-    WAIT(disconnected);
+    WAIT(disconnected > down);
     refuse = false;
     rearm = true;
     OK(xiaotai_mqtt_wake(client));
@@ -234,6 +334,8 @@ static void lifecycle(void)
     block_stop = false;
     WAIT(esp_mqtt_client_get_state(native) == MQTT_CLIENT_STATE_DISCONNECTED);
     CHECK(xiaotai_mqtt_wait_stopped(client, t, 1) == XIAOTAI_ERR_TIMEOUT);
+    callback_ticket = t;
+    check_ticket = true;
     block_callback = false;
     WAIT(waiters == 2);
     OK(xiaotai_mqtt_wait_stopped(client, t, 0));
@@ -357,6 +459,158 @@ static void native_error(void)
     OK(xiaotai_mqtt_destroy(client));
 }
 
+static void stale_writer(void *arg)
+{
+    int32_t id = 42;
+    xiaotai_mqtt_topic_t topic = {.topic = "p", .qos = 1};
+    lock_count = 3;
+    int rc = arg ? xiaotai_mqtt_publish(client, "p", NULL, 0, 1, XIAOTAI_MQTT_SEND_NOW, &id)
+                 : xiaotai_mqtt_subscribe(client, &topic, 1, &id);
+    CHECK(rc == XIAOTAI_FAIL && !id && !lock_count);
+    ++rejected;
+    vTaskDelete(NULL);
+}
+
+static void race(bool reconnect)
+{
+    queued = rejected = 0;
+    release_writers = false;
+    unsigned before = packets, up = connected, down = disconnected, subs = grants;
+    CHECK(xTaskCreate(stale_writer, "pub", 6144, client, 4, NULL) == pdPASS);
+    CHECK(xTaskCreate(stale_writer, "sub", 6144, NULL, 4, NULL) == pdPASS);
+    WAIT(queued == 2);
+    refuse = !reconnect;
+    drop = true;
+    WAIT(disconnected > down);
+    if (reconnect) WAIT(connected > up);
+    release_writers = true;
+    WAIT(rejected == 2);
+    CHECK(packets == before && grants == subs && !esp_mqtt_client_get_outbox_size(native));
+    refuse = false;
+    WAIT(connected > up);
+}
+
+static void auto_retry(void)
+{
+    xiaotai_mqtt_config_t conf = cfg;
+    conf.outbox_limit_bytes = 0;
+    unsigned prior = errors;
+    fail_transport = true;
+    OK(xiaotai_mqtt_create(&conf, &client));
+    start_online();
+    WAIT(errors > prior);
+    int32_t id = 42;
+    ARG(xiaotai_mqtt_subscribe(client, NULL, 0, &id));
+    CHECK(!id);
+    xiaotai_mqtt_topic_t topic = {.topic = "p", .qos = 1};
+    OK(xiaotai_mqtt_subscribe(client, &topic, 1, &id));
+    WAIT(grants == id);
+    WAIT(!esp_mqtt_client_get_outbox_size(native));
+    race(false);
+    race(true);
+    unsigned before = packets, count = acks;
+    acknowledge = false;
+    OK(xiaotai_mqtt_publish(client, "p", NULL, 0, 1, XIAOTAI_MQTT_SEND_NOW, &id));
+    WAIT(packets == before + 1);
+    int used = esp_mqtt_client_get_outbox_size(native);
+    prior = errors;
+    refuse = true;
+    fail_transport = true;
+    drop = true;
+    WAIT(!fail_transport && errors > prior);
+    xiaotai_delay_ms(31000);
+    CHECK(used > 0 && esp_mqtt_client_get_outbox_size(native) == used && packets == before + 1);
+    acknowledge = true;
+    refuse = false;
+    WAIT(acks == count + 1);
+    CHECK(last_ack == id && packets == before + 2);
+    interrupt_write = true;
+    CHECK(xiaotai_mqtt_publish(client, "p", NULL, 0, 1, XIAOTAI_MQTT_SEND_NOW, &id) == XIAOTAI_FAIL && !id);
+    CHECK(!interrupt_write);
+    OK(xiaotai_mqtt_stop(client));
+    OK(xiaotai_mqtt_destroy(client));
+}
+
+static void fairness(void)
+{
+    create();
+    start_online();
+    unsigned n = wakes;
+    injected = 0;
+    feeding = true;
+    block_callback = true;
+    in_callback = false;
+    OK(xiaotai_mqtt_wake(client));
+    WAIT(in_callback);
+    for (int i = 0; i < 32; ++i) OK(xiaotai_mqtt_wake(client));
+    esp_mqtt_event_t record = {.msg_id = 123};
+    for (int i = 0; i < 8; ++i) sink(sink_arg, NULL, MQTT_EVENT_PUBLISHED, &record);
+    block_callback = false;
+    WAIT(wakes == n + 2);
+    CHECK(at_wake == 8);
+    WAIT(injected == 9);
+    feeding = false;
+    OK(xiaotai_mqtt_stop(client));
+    CHECK(wakes == n + 2);
+    OK(xiaotai_mqtt_destroy(client));
+}
+
+static void long_wait(void)
+{
+    xiaotai_mqtt_config_t conf = cfg;
+    conf.reconnect_ms = INT32_MAX;
+    xiaotai_mqtt_t *peer;
+    unsigned down = disconnected, dials = accepts;
+    refuse = true;
+    OK(xiaotai_mqtt_create(&conf, &client));
+    OK(xiaotai_mqtt_create(&conf, &peer));
+    OK(xiaotai_mqtt_start(client));
+    starting_peer = true;
+    OK(xiaotai_mqtt_start(peer));
+    starting_peer = false;
+    WAIT(disconnected == down + 2);
+    uint64_t a, b;
+    OK(xiaotai_mqtt_request_stop(client, &a));
+    OK(xiaotai_mqtt_request_stop(peer, &b));
+    OK(xiaotai_mqtt_wait_stopped(peer, b, 5000));
+    OK(xiaotai_mqtt_wait_stopped(client, a, 0));
+    CHECK(accepts == dials + 2);
+    OK(xiaotai_mqtt_destroy(peer));
+    OK(xiaotai_mqtt_destroy(client));
+    refuse = false;
+}
+
+static void pressure(void)
+{
+    create();
+    start_online();
+    hold_exit = true;
+    uint64_t blocked;
+    OK(xiaotai_mqtt_request_stop(client, &blocked));
+    WAIT(bit_visible);
+    CHECK(xiaotai_mqtt_wait_stopped(client, blocked, 50) == XIAOTAI_ERR_TIMEOUT);
+    STATE(xiaotai_mqtt_destroy(client));
+    hold_exit = false;
+    OK(xiaotai_mqtt_wait_stopped(client, blocked, 5000));
+    OK(xiaotai_mqtt_destroy(client));
+    uintptr_t last = 0;
+    unsigned reuse = 0;
+    uint64_t ticket = 0;
+    for (int i = 0; i < 100; ++i) {
+        create();
+        reuse += last == (uintptr_t)client;
+        last = (uintptr_t)client;
+        if (ticket) STATE(xiaotai_mqtt_wait_stopped(client, ticket, 0));
+        fail_transport = true;
+        OK(xiaotai_mqtt_start(client));
+        OK(xiaotai_mqtt_request_stop(client, &ticket));
+        OK(xiaotai_mqtt_wait_stopped(client, ticket, 5000));
+        OK(xiaotai_mqtt_destroy(client));
+    }
+    printf("immediate destroy reuse=%u\n", reuse);
+    CHECK(reuse);
+}
+
 static void cycles(bool async)
 {
     const unsigned caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
@@ -410,7 +664,24 @@ void app_main(void)
     WAIT(connected > prior);
     OK(xiaotai_mqtt_stop(client));
     OK(xiaotai_mqtt_destroy(client));
+    fairness();
+    auto_retry();
+    long_wait();
+    pressure();
+    outbox_handle_t other = outbox_init();
+    uint8_t byte = 1;
+    outbox_message_t msg = {.data = &byte, .len = 1};
+    CHECK(other && outbox_enqueue(other, &msg, 1));
+    CHECK(outbox_delete_expired(other, 31002, 30000) == 1);
+    outbox_destroy(other);
     cycles(false);
     cycles(true);
+    quit = true;
+    int fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    CHECK(fd >= 0 && !connect(fd, (struct sockaddr *)&local, sizeof(local)));
+    close(fd);
+    WAIT(finished);
+    printf("owner_free=%u broker_free=%u cleanup_free=%u\n",
+           (unsigned)owner_free, (unsigned)broker_free, (unsigned)stack_free);
     puts("mqtt_target PASS");
 }

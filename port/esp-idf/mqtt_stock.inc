@@ -14,7 +14,10 @@ typedef struct {
 struct mqtt_stock {
     xiaotai_mutex_t mailbox, writes;
     xiaotai_signal_t ready, joined;
-    atomic_bool ending;
+    atomic_bool ending, reaped, stopping;
+    pthread_key_t exit_key;
+    bool armed;
+    uint64_t epoch;
     bool owner_live, wake, link_lost, link_up;
     unsigned head, count, gap_after;
     int gap_error;
@@ -23,9 +26,8 @@ struct mqtt_stock {
     stock_record_t entries[STOCK_SLOTS];
 };
 
-/* The verified 1.1.0 loop also expires entries in WAIT_RECONNECT.
- * Interpose only that operation for a frozen client. No SDK calls, allocation
- * or waiting under the registry spinlock. Other outboxes retain stock expiry. */
+/* Only port clients use the pre-switch hook. The registry lock protects
+ * lookup only. The native task pins the client until the deletion barrier. */
 static portMUX_TYPE registry_lock = portMUX_INITIALIZER_UNLOCKED;
 static xiaotai_mqtt_t *registered_clients;
 
@@ -43,28 +45,74 @@ static void track_client(xiaotai_mqtt_t *c, bool add)
     portEXIT_CRITICAL(&registry_lock);
 }
 
+static void stock_event(void *, esp_event_base_t, int32_t, void *);
+
+/* The idle reaper runs this destructor after vTaskDelete, hence after
+ * xEventGroupSetBits has finished reading status_bits on the other core.
+ * A generation cannot reset reaped until the previous one has joined. */
+static void native_deleted(void *arg)
+{
+    mqtt_stock_t *s = arg;
+    atomic_store(&s->reaped, true);
+}
+
+/* Called under the native recursive lock just before the state switch.
+ * Supply network.transport for this INIT only. The list owns the handle
+ * (including TLS properties applied by the SDK); clear the borrowed alias
+ * before destroy. A failed allocation never reaches the fatal SDK branch. */
+static bool prepare_transport(xiaotai_mqtt_t *c)
+{
+    esp_mqtt_client_handle_t n = c->native;
+    n->config->transport = n->transport = NULL;
+    if (n->transport_list) esp_transport_list_destroy(n->transport_list);
+    n->transport_list = esp_transport_list_init();
+    if (!n->transport_list) return false;
+    esp_transport_handle_t t = c->config.tls ? esp_transport_ssl_init() : esp_transport_tcp_init();
+    if (!t) return false;
+    esp_transport_set_default_port(t, c->config.tls ? 8883 : 1883);
+    if (esp_transport_list_add(n->transport_list, t, n->config->scheme) != ESP_OK) {
+        esp_transport_destroy(t);
+        return false;
+    }
+    n->config->transport = t;
+    return true;
+}
+
 int __real_outbox_delete_expired(outbox_handle_t, outbox_tick_t, outbox_tick_t);
 int __wrap_outbox_delete_expired(outbox_handle_t box, outbox_tick_t now, outbox_tick_t timeout)
 {
-    bool frozen = false;
     portENTER_CRITICAL(&registry_lock);
-    for (xiaotai_mqtt_t *c = registered_clients; c; c = c->next_client) {
-        if (c->native->outbox == box) {
-            /* The native task calls this under its API lock before even
-             * trying to create the transport. Event delivery can fail. */
-            atomic_store(&c->entered, true);
-            if (c->disabled && atomic_load(&c->native->state) == MQTT_STATE_WAIT_RECONNECT) {
-                atomic_store(&c->frozen, true);
-                /* WAIT_RECONNECT sleeps for half of this. No user reconnect
-                 * is exposed, so bound the idle poll independently of config. */
-                c->native->wait_timeout_ms = 200;
-            }
-            frozen = atomic_load(&c->frozen);
-            break;
-        }
-    }
+    xiaotai_mqtt_t *c = registered_clients;
+    while (c && c->native->outbox != box) c = c->next_client;
     portEXIT_CRITICAL(&registry_lock);
-    return frozen ? 0 : __real_outbox_delete_expired(box, now, timeout);
+    if (!c) return __real_outbox_delete_expired(box, now, timeout);
+
+    mqtt_stock_t *s = c->stock;
+    esp_mqtt_client_handle_t n = c->native;
+    if (!s->armed) s->armed = pthread_setspecific(s->exit_key, s) == 0;
+    atomic_store(&c->entered, true);
+    if (s->stopping && n->run && n->state != MQTT_STATE_CONNECTED) {
+        xEventGroupClearBits(n->status_bits, BIT1);
+        n->config->auto_reconnect = false;
+        n->wait_timeout_ms = 200;
+        n->state = MQTT_STATE_WAIT_RECONNECT;
+    } else if (n->state == MQTT_STATE_INIT && (!s->armed || !prepare_transport(c))) {
+        n->reconnect_tick = platform_tick_get_ms();
+        n->wait_timeout_ms = n->config->reconnect_timeout_ms;
+        n->state = MQTT_STATE_WAIT_RECONNECT;
+        esp_mqtt_error_codes_t error = {.error_type = MQTT_ERROR_TYPE_TCP_TRANSPORT,
+                                        .esp_tls_last_esp_err = ESP_ERR_NO_MEM};
+        esp_mqtt_event_t event = {.error_handle = &error};
+        stock_event(c, NULL, MQTT_EVENT_ERROR, &event);
+        stock_event(c, NULL, MQTT_EVENT_DISCONNECTED, NULL);
+    }
+    if (c->disabled && n->state == MQTT_STATE_WAIT_RECONNECT) {
+        atomic_store(&c->frozen, true);
+        n->wait_timeout_ms = 200;
+    }
+    /* Keep every unacknowledged item through INIT, WAIT and retransmission.
+     * Stop still calls the original outbox_delete_all_items. */
+    return 0;
 }
 
 static bool stock_event_copy(mqtt_stock_t *s, unsigned tail, int32_t id,
@@ -143,6 +191,7 @@ static void stock_event(void *arg, esp_event_base_t base, int32_t id, void *even
      * calls or application handlers run under this mutex. */
     xiaotai_mutex_lock(&s->mailbox, XIAOTAI_WAIT_FOREVER);
     if (id == MQTT_EVENT_CONNECTED || id == MQTT_EVENT_DISCONNECTED) {
+        ++s->epoch;
         s->link_up = id == MQTT_EVENT_CONNECTED;
     }
     unsigned tail = (s->head + s->count) % STOCK_SLOTS;
@@ -232,7 +281,9 @@ static void stock_owner(void *arg)
         xiaotai_signal_take(&s->ready, XIAOTAI_WAIT_FOREVER);
     }
     on_owner = false;
+    xiaotai_mutex_lock(&s->mailbox, XIAOTAI_WAIT_FOREVER);
     xiaotai_signal_give(&s->joined);
+    xiaotai_mutex_unlock(&s->mailbox);
     xiaotai_task_exit();
 }
 
@@ -240,6 +291,12 @@ static xiaotai_err_t stock_attach(xiaotai_mqtt_t *c)
 {
     mqtt_stock_t *s = xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1, sizeof(*s));
     if (!s) return XIAOTAI_ERR_NO_MEM;
+    if (pthread_key_create(&s->exit_key, native_deleted)) {
+        xiaotai_mem_free(s);
+        return XIAOTAI_ERR_NO_MEM;
+    }
+    atomic_init(&s->reaped, false);
+    atomic_init(&s->stopping, false);
     c->stock = s;
     atomic_init(&s->ending, false);
     s->payload_capacity = c->config.value.rx_buffer_bytes;
@@ -266,6 +323,7 @@ static xiaotai_err_t stock_attach(xiaotai_mqtt_t *c)
         }
         xiaotai_mutex_deinit(&s->mailbox);
     }
+    pthread_key_delete(s->exit_key);
     xiaotai_mem_free(s->payloads);
     xiaotai_mem_free(s);
     c->stock = NULL;
@@ -304,6 +362,8 @@ static xiaotai_err_t stock_start(xiaotai_mqtt_t *c)
     s->owner_live = true;
     xiaotai_mutex_unlock(&s->mailbox);
     xiaotai_signal_take(&s->joined, XIAOTAI_WAIT_FOREVER);
+    c->native->config->auto_reconnect = !c->disabled;
+    s->armed = s->reaped = s->stopping = false;
     atomic_store(&c->entered, false);
     atomic_store(&c->frozen, false);
     /* Clear the previous generation before task creation, not after it. */
@@ -327,6 +387,23 @@ static xiaotai_err_t stock_stop(xiaotai_mqtt_t *c)
     EventGroupHandle_t status = c->native->status_bits;
     while (!atomic_load(&c->entered) && !(xEventGroupGetBits(status) & BIT0))
         xiaotai_delay_ms(1);
+    mqtt_stock_t *s = c->stock;
+    MQTT_API_LOCK(c->native);
+    s->stopping = true;
+    /* Only AUTO ignores the manual reconnect bit. Wake its long wait,
+     * suppress INIT until stop takes the lock, never signal DISABLED. */
+    if (!c->disabled && c->native->state == MQTT_STATE_WAIT_RECONNECT)
+        xEventGroupSetBits(status, BIT1);
+    /* On TLS allocation failure the task stays offline and retries the
+     * registration each iteration. Never let it exit without the barrier. */
+    bool armed = s->armed;
+    bool alive = c->native->run;
+    MQTT_API_UNLOCK(c->native);
+    if (!armed) {
+        lock_client(c);
+        c->stop.retry_safe = alive && s->owner_live;
+        return XIAOTAI_FAIL;
+    }
     esp_err_t rc = ESP_OK;
     if (!(xEventGroupGetBits(status) & BIT0)) rc = esp_mqtt_client_stop(c->native);
     bool repeatable = false;
@@ -335,12 +412,16 @@ static xiaotai_err_t stock_stop(xiaotai_mqtt_t *c)
          * publishing STOPPED_BIT. Do not join or retry a half-exited task. */
         MQTT_API_LOCK(c->native);
         bool running = c->native->run;
-        repeatable = running && c->native->task_handle && c->stock->owner_live;
+        repeatable = running && s->owner_live;
         MQTT_API_UNLOCK(c->native);
         if (!running) xEventGroupWaitBits(status, BIT0, pdFALSE, pdTRUE, portMAX_DELAY);
     }
     bool ended = (xEventGroupGetBits(status) & BIT0) != 0;
-    if (ended) stock_join(c->stock);
+    if (ended) {
+        while (!atomic_load(&s->reaped)) xiaotai_delay_ms(1);
+        c->native->config->transport = NULL;
+        stock_join(s);
+    }
     lock_client(c);
     if (!ended) {
         /* No teardown has been attempted by the port. Only a known live
@@ -366,6 +447,7 @@ static xiaotai_err_t stock_destroy(xiaotai_mqtt_t *c)
     xiaotai_signal_deinit(&s->ready);
     xiaotai_mutex_deinit(&s->writes);
     xiaotai_mutex_deinit(&s->mailbox);
+    pthread_key_delete(s->exit_key);
     xiaotai_mem_free(s->payloads);
     xiaotai_mem_free(s);
     return XIAOTAI_OK;
@@ -386,13 +468,14 @@ static bool stock_connected(xiaotai_mqtt_t *c)
            esp_mqtt_client_get_state(c->native) == MQTT_CLIENT_STATE_CONNECTED;
 }
 
-static xiaotai_err_t stock_subscribe(xiaotai_mqtt_t *c, const esp_mqtt_topic_t *topics, int count, int *id)
+static xiaotai_err_t stock_subscribe(xiaotai_mqtt_t *c, uint64_t epoch, const esp_mqtt_topic_t *topics, int count, int *id)
 {
-    xiaotai_err_t rc = XIAOTAI_ERR_INVALID_STATE;
+    xiaotai_err_t rc = XIAOTAI_FAIL;
     xiaotai_mutex_lock(&c->stock->writes, XIAOTAI_WAIT_FOREVER);
     /* Keep the native state check and submission under one recursive API lock. */
     MQTT_API_LOCK(c->native);
-    if (stock_connected(c)) {
+    /* Link events advance epoch under this same recursive native lock. */
+    if (stock_connected(c) && c->stock->epoch == epoch) {
         *id = esp_mqtt_client_subscribe_multiple(c->native, topics, count);
         rc = *id > 0 ? XIAOTAI_OK : XIAOTAI_FAIL;
     }
@@ -401,15 +484,16 @@ static xiaotai_err_t stock_subscribe(xiaotai_mqtt_t *c, const esp_mqtt_topic_t *
     return rc;
 }
 
-static xiaotai_err_t stock_publish(xiaotai_mqtt_t *c, const char *topic, const char *body, int size,
+static xiaotai_err_t stock_publish(xiaotai_mqtt_t *c, uint64_t epoch, const char *topic, const char *body, int size,
                                    int qos, xiaotai_mqtt_send_t send, size_t bytes, int *id)
 {
-    xiaotai_err_t rc = XIAOTAI_ERR_INVALID_STATE;
+    xiaotai_err_t rc = XIAOTAI_FAIL;
     const bool queued = send == XIAOTAI_MQTT_SEND_QUEUED;
     xiaotai_mutex_lock(&c->stock->writes, XIAOTAI_WAIT_FOREVER);
     /* Keep the native state check and submission under one recursive API lock. */
     MQTT_API_LOCK(c->native);
-    if (stock_connected(c)) {
+    /* Link events advance epoch under this same recursive native lock. */
+    if (stock_connected(c) && c->stock->epoch == epoch) {
         const size_t limit = c->config.value.outbox_limit_bytes;
         /* A conservative encoded-size check among port writers. The public
          * SDK API does not make broker state and outbox admission atomic. */
