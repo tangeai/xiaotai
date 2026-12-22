@@ -24,6 +24,12 @@ extern "C" {
 
 /* --------------------------------------------------------- display & input */
 
+/* Neutral key edge bits carried in xiaotai_live_input_t.keys (0: no key event).
+ * L5 explicitly maps board input edges onto these bits so L1 depends only on
+ * xiaotai/live_assembly.h and never includes hal.h. */
+#define XIAOTAI_LIVE_KEY_PRESSED  (1U << 5)
+#define XIAOTAI_LIVE_KEY_RELEASED (1U << 6)
+
 /* Handle-less input sample copied by value from L5 to L1. */
 typedef struct xiaotai_live_input {
     uint32_t keys;
@@ -113,8 +119,12 @@ typedef struct xiaotai_live_pump {
  *
  * prepare(): [glue] runs once before xiaotai_framework_start(). Initializes
  * hardware capabilities, writes the board XIAOTAI_NEED_* mask into
- * *available_needs, and fills *out with display/input callbacks (zeroed when
- * headless). Errors leave outputs untouched. */
+ * *available_needs, and fills *out by value with display/input callbacks.
+ * Keyed headless boards (keys without a display) keep out->poll != NULL with
+ * present == NULL and geometry fields (width, height, strip_rows, swap_bytes)
+ * cleared to 0; only boards with neither display nor input zero *out completely
+ * (present == NULL, poll == NULL, and geometry fields cleared to 0). Errors
+ * leave outputs untouched. */
 typedef struct xiaotai_live_providers {
     uint16_t version;
     uint16_t size;
@@ -125,9 +135,12 @@ typedef struct xiaotai_live_providers {
 
 /* [glue] Single-shot assembly injection of L5 display/input value callbacks
  * into L1 before xiaotai_framework_start(). Copies *display by value without
- * retaining the caller pointer. Returns XIAOTAI_ERR_INVALID_ARG on NULL or
- * inconsistent geometry/callbacks, XIAOTAI_ERR_INVALID_STATE on repeat install
- * or after framework startup. */
+ * retaining the caller pointer. Keyed headless boards (poll != NULL with
+ * present == NULL and width/height/strip_rows/swap_bytes cleared to 0) and
+ * boards with neither display nor input (*display completely zeroed:
+ * present == NULL, poll == NULL, and geometry fields cleared to 0) are valid.
+ * Returns XIAOTAI_ERR_INVALID_ARG on NULL or inconsistent geometry/callbacks,
+ * XIAOTAI_ERR_INVALID_STATE on repeat install or after framework startup. */
 xiaotai_err_t xiaotai_live_ui_install(const xiaotai_live_display_t *display);
 
 /* [glue] Single-shot assembly injection of L4a network snapshot and media
@@ -137,6 +150,28 @@ xiaotai_err_t xiaotai_live_ui_install(const xiaotai_live_display_t *display);
  * XIAOTAI_ERR_INVALID_STATE on repeat install or after framework startup. */
 xiaotai_err_t xiaotai_live_business_install(xiaotai_live_snapshot_fn snapshot,
                                             const xiaotai_live_pump_t *pump);
+
+/* [glue] Default L5 boot provider matching xiaotai_live_providers_t.prepare.
+ * Initializes board hardware capabilities once before xiaotai_framework_start(),
+ * writes the board XIAOTAI_NEED_* mask into *available_needs, and fills *out
+ * by value (keyed headless boards keep out->poll != NULL with present == NULL
+ * and width/height/strip_rows/swap_bytes cleared to 0; only boards with neither
+ * display nor input zero *out completely). Returns XIAOTAI_ERR_INVALID_ARG on
+ * NULL outputs; errors leave *available_needs and *out untouched. */
+xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs,
+                                       xiaotai_live_display_t *out);
+
+/* [any] Default L4a read-only network state snapshot provider matching
+ * xiaotai_live_snapshot_fn. Copies one consistent network state snapshot into
+ * *out by value without blocking. Returns XIAOTAI_ERR_INVALID_ARG on NULL out,
+ * XIAOTAI_ERR_BUSY on contention; errors leave *out untouched. */
+xiaotai_err_t xiaotai_net_live_snapshot(xiaotai_live_network_t *out);
+
+/* [glue] Export L4a generation-scoped media frame pump callbacks into *out by
+ * value before xiaotai_framework_start(), without exposing raw sessions or
+ * bridge handles. Returns XIAOTAI_ERR_INVALID_ARG on NULL out; errors leave
+ * *out untouched. */
+xiaotai_err_t xiaotai_net_live_pump_get(xiaotai_live_pump_t *out);
 
 #ifdef __cplusplus
 }
