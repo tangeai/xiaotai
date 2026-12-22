@@ -6,7 +6,7 @@
 #include <assert.h>
 
 static axp2101_t d;
-static uint8_t regs[256], trace[32];
+static uint8_t regs[256], trace[32], reads[32];
 static unsigned calls, writes, fail_at, corrupt;
 static bool landed;
 static int transfer(xiaotai_i2c_t *bus, uint32_t addr, const uint8_t *tx, uint32_t n, uint8_t *rx,
@@ -15,6 +15,7 @@ static int transfer(xiaotai_i2c_t *bus, uint32_t addr, const uint8_t *tx, uint32
     assert(bus == (void *)regs && addr == 0x34 && ms == 50);
     assert(axp2101_close(&d) == XIAOTAI_ERR_BUSY);
     unsigned r = tx[0];
+    reads[calls % 32] = m ? r : 0;
     calls++;
     if (calls == fail_at && !landed)
         return XIAOTAI_FAIL;
@@ -47,6 +48,39 @@ static int start(const axp2101_policy_t *p)
     return axp2101_driver.open(&d, query, (void *)regs, p, 50);
 }
 #define INVALID XIAOTAI_ERR_INVALID_ARG
+static void lite_rail(void)
+{
+    regs[0x90] = 0x28;
+    regs[0x92] = 0x1e;
+    regs[0x93] = 0x1d;
+    // Both enable samples must agree before any write.
+    for (corrupt = 1; corrupt <= 2; corrupt++) {
+        calls = writes = 0;
+        assert(axp2101_rail(&d, AXP_ALDO2, 3300, true, 50) == XIAOTAI_ERR_INVALID_RESPONSE);
+        assert(calls == 2 && !writes && regs[0x90] == 0x28 && regs[0x93] == 0x1d);
+    }
+    // The selector now comes third. A false match must still be programmed.
+    corrupt = 3;
+    calls = writes = 0;
+    assert(!axp2101_rail(&d, AXP_ALDO2, 3300, true, 50));
+    assert(reads[2] == 0x93 && writes == 2 && trace[0] == 0x93 && trace[1] == 0x90);
+    assert(regs[0x90] == 0x2a && regs[0x92] == 0x1e && regs[0x93] == 0x1c);
+
+    // Even a genuine match needs a verified write before enable.
+    regs[0x90] = 0x28;
+    calls = writes = 0;
+    corrupt = 5;
+    assert(axp2101_rail(&d, AXP_ALDO2, 3300, true, 50) == XIAOTAI_ERR_INVALID_RESPONSE);
+    assert(calls == 5 && reads[4] == 0x93 && writes == 1 && trace[0] == 0x93 && regs[0x90] == 0x28);
+    corrupt = 0;
+    assert(!axp2101_close(&d));
+    assert(!start(&axp2101_cores3_lite));
+    calls = writes = 0;
+    assert(!axp2101_rail(&d, AXP_ALDO2, 3300, true, 50));
+    const uint8_t sequence[] = {0x90, 0x90, 0x93, 0, 0x93, 0, 0x90};
+    assert(calls == sizeof(sequence) && !memcmp(reads, sequence, sizeof(sequence)));
+    assert(writes == 2 && trace[0] == 0x93 && trace[1] == 0x90 && regs[0x90] == 0x2a);
+}
 static void rails(void)
 {
     for (unsigned r = 0; r < AXP_RAILS; r++) {
@@ -72,16 +106,18 @@ static void rails(void)
 }
 static void faults(void)
 {
-    // enable read, selector read, selector write/verify, enable write/verify
+    // enable reads (x2), selector read, selector write/verify, enable write/verify
     for (int apply = 0; apply < 2; apply++)
-        for (unsigned i = 1; i <= 6; i++) {
+        for (unsigned i = 1; i <= 7; i++) {
             regs[0x90] = 2;
             regs[0x92] = 30;
             calls = writes = 0;
             fail_at = i;
             landed = apply;
             assert(axp2101_rail(&d, 0, 1800, true, 50) == XIAOTAI_FAIL);
-            if (i < 5)
+            if (i <= 2)
+                assert(calls == i && !writes);
+            if (i < 6)
                 assert(regs[0x90] == 2);
             fail_at = 0;
             assert(!axp2101_rail(&d, 0, 1800, true, 50));
@@ -90,7 +126,7 @@ static void faults(void)
     regs[0x90] = 2;
     regs[0x92] = 30;
     calls = writes = 0;
-    corrupt = 4;
+    corrupt = 5;
     assert(axp2101_rail(&d, 0, 1800, true, 50) == XIAOTAI_ERR_INVALID_RESPONSE && writes == 1 &&
            regs[0x90] == 2);
     corrupt = 0;
@@ -165,6 +201,7 @@ int main(void)
     assert(axp2101_rail(&d, 0, 0, false, 50) == INVALID);
     assert(axp2101_rail(&d, AXP_DLDO1, 2800, true, 50) == INVALID);
     assert(axp2101_charge_limit(&d, 100, 50) == INVALID && !writes);
+    lite_rail();
     assert(!axp2101_close(&d));
     for (unsigned i = 0; i < 7; i++)
         fixture.rails[i] = (axp2101_limit_t){500, i == 6 ? 3300 : 3500, true};

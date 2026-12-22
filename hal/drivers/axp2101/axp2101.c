@@ -72,10 +72,8 @@ static int recover(axp2101_t *d, uint32_t ms)
     d->pending = 0;
     return 0;
 }
-static int change(axp2101_t *d, uint8_t r, uint8_t old, uint8_t next, uint32_t ms)
+static int write_verified(axp2101_t *d, uint8_t r, uint8_t old, uint8_t next, uint32_t ms)
 {
-    if (old == next)
-        return 0;
     d->pending = r;
     d->before = old;
     d->after = next;
@@ -89,6 +87,10 @@ static int change(axp2101_t *d, uint8_t r, uint8_t old, uint8_t next, uint32_t m
         return BAD;
     d->pending = 0;
     return 0;
+}
+static int change(axp2101_t *d, uint8_t r, uint8_t old, uint8_t next, uint32_t ms)
+{
+    return old == next ? 0 : write_verified(d, r, old, next, ms);
 }
 static int open_device(axp2101_t *d, xiaotai_chip_query_t query, xiaotai_i2c_t *b,
                        const axp2101_policy_t *p, uint32_t ms)
@@ -148,12 +150,16 @@ int axp2101_rail(axp2101_t *d, uint32_t r, uint32_t mv, bool on, uint32_t ms)
     axp2101_limit_t l = d->policy.rails[r];
     if (!l.min_mv || (on ? (mv < l.min_mv || mv > l.max_mv || mv % 100) : (mv || !l.may_disable)))
         return finish(d, INVALID);
-    uint8_t bit = outputs[r].bit, reg = outputs[r].reg, enabled;
+    uint8_t bit = outputs[r].bit, reg = outputs[r].reg, enabled, sample;
     e = recover(d, ms);
     if (!e)
         e = read_reg(d, ENABLE, &enabled, ms);
+    if (!e)
+        e = read_reg(d, ENABLE, &sample, ms);
     if (e)
         return finish(d, e);
+    if (enabled != sample)
+        return finish(d, BAD);
     if (!on)
         return finish(d, change(d, ENABLE, enabled, enabled & ~bit, ms));
     uint8_t old;
@@ -163,7 +169,8 @@ int axp2101_rail(axp2101_t *d, uint32_t r, uint32_t mv, bool on, uint32_t ms)
     uint8_t next = (old & 0xe0) | ((mv - 500) / 100);
     if (enabled & bit)
         return finish(d, old == next ? 0 : STATE);
-    e = change(d, reg, old, next, ms);
+    // A matching selector read alone cannot authorize powering the load.
+    e = write_verified(d, reg, old, next, ms);
     if (!e)
         e = change(d, ENABLE, enabled, enabled | bit, ms);
     return finish(d, e);
