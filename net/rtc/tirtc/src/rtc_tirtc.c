@@ -7,6 +7,7 @@
 
 #include "tirtc/tiRTC.h"
 #include "xiaotai/port/mem.h"
+#include "xiaotai/port/os.h"
 
 /* Enables TiRTC's audio jitter buffer. Not every package has it (2.6.3 does
  * not), so it is a weak reference: NULL when the linked archive lacks it. */
@@ -64,6 +65,7 @@ static struct {
     xiaotai_rtc_upcalls_t upcalls;
     atomic_uint admission; /* GATE_OPEN or GATE_STOPPED, plus producer pins for both rings */
     bool polling;
+    unsigned run; /* owner only: a STOPPED upcall may release and restart inline */
     bool inited, started, stopping;
     xiaotai_rtc_tirtc_jitter_t jitter;
     int jitter_detail;
@@ -569,6 +571,7 @@ static xiaotai_err_t op_start(void *self, const xiaotai_rtc_start_t *options, co
         TiRtcUninit();
         return xiaotai_rtc_tirtc_err(code);
     }
+    ++s.run;
     s.upcalls = *upcalls;
     memset(s.refused, 0, sizeof s.refused);
     ring_reset();
@@ -611,8 +614,29 @@ static xiaotai_err_t op_stop(void *self, int *detail)
 
 static void op_uninit(void *self)
 {
-    (void)self;
-    if (!s.inited || s.started) return;
+    if (!s.inited || s.polling) return;
+    /* Normally the owner has already delivered STOPPED. A polling-only
+     * owner can instead reach release after its last timed poll, including
+     * when start was accepted but STARTED never arrived. Keep that task and
+     * its context here until confirmation. A wake-driven owner keeps its
+     * asynchronous drain and must not block a producer inside wake(). */
+    if (s.started && s.config.wake) return;
+    const unsigned run = s.run;
+    while (s.started) {
+        (void)xiaotai_rtc_tirtc_poll();
+        if (!s.inited || s.run != run) return; /* released inside STOPPED */
+        if (!s.started) break;
+        int detail;
+        if (!s.stopping && (atomic_load(&s.admission) & GATE_OPEN)) {
+            /* Retry only rejected requests. An accepted stop is never
+             * resubmitted, even if the SDK takes arbitrarily long. */
+            if (op_stop(self, &detail) != XIAOTAI_OK) {
+                xiaotai_delay_ms(250);
+                continue;
+            }
+        }
+        xiaotai_delay_ms(10);
+    }
     TiRtcUninit();
     xiaotai_mem_free(s.command_bytes);
     s.command_bytes = NULL;

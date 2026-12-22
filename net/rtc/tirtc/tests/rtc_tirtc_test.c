@@ -696,11 +696,15 @@ static void producers_during_stop(void)
 #ifdef TIRTC_TEST_WRAP
 /* Extra GNU ld pass: --wrap=TiRtcStop --wrap=memcpy -fno-builtin-memcpy.
  * Suspend the first writer of each ring between reservation and publication. */
-static bool inline_stop;
+static bool inline_stop, reject_once;
 static unsigned reservation;
 int __real_TiRtcStop(void);
 int __wrap_TiRtcStop(void)
 {
+    if (reject_once) {
+        reject_once = false;
+        return TIRTC_E_BUSY;
+    }
     int result = __real_TiRtcStop();
     if (!result && inline_stop) fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STOPPED, NULL, 0);
     return result;
@@ -731,9 +735,67 @@ static void stop_while_reserved(void)
     CHECK(reservation == 3 && state() == XIAOTAI_RTC_SESSION_STOPPING);
     CHECK(xiaotai_rtc_tirtc_poll() == 2 && state() == XIAOTAI_RTC_SESSION_IDLE);
     CHECK(fake_tirtc.stops == 1 && fake_tirtc.uninits == 1);
+    /* No STARTED and no explicit stop. Release drives a rejected stop,
+     * retries, then handles the synchronous confirmation and nested uninit. */
+    fresh(NULL);
+    CHECK(xiaotai_rtc_session_start(&s_session, &options) == XIAOTAI_OK);
+    reject_once = true;
+    s_session.config.backend.ops->uninit(s_session.config.backend.self);
+    CHECK(!reject_once && state() == XIAOTAI_RTC_SESSION_IDLE);
+    CHECK(fake_tirtc.stops == 1 && fake_tirtc.uninits == 1);
     inline_stop = false;
 }
 #endif
+
+static unsigned late_stops;
+static void late_system(void *ctx, xiaotai_rtc_system_t event, int detail)
+{
+    (void)detail;
+    if (event != XIAOTAI_RTC_SYSTEM_STOPPED) return;
+    ++late_stops;
+    if (ctx) {
+        xiaotai_rtc_backend_t *b = ctx;
+        b->ops->uninit(b->self);
+        int next_detail;
+        const xiaotai_rtc_upcalls_t next = {.on_system = late_system};
+        CHECK(b->ops->start(b->self, &options, &next, &next_detail) == XIAOTAI_OK);
+    }
+}
+
+/* No wake hook. STOPPED lands after the last timed poll but before release. */
+static void late_stop_at_release(void)
+{
+    fake_tirtc_reset();
+    xiaotai_rtc_backend_t b = xiaotai_rtc_tirtc(NULL);
+    xiaotai_rtc_upcalls_t up = {.on_system = late_system};
+    int detail;
+    for (unsigned round = 0; round < 2; ++round) {
+        CHECK(b.ops->start(b.self, &options, &up, &detail) == XIAOTAI_OK);
+        if (!round) {
+            fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STARTED, NULL, 0);
+            CHECK(b.ops->poll(b.self) == 1);
+        } else {
+            /* Accepted start but no STARTED. A rejected stop can be retried. */
+            fake_tirtc.stop_result = TIRTC_E_BUSY;
+            CHECK(b.ops->stop(b.self, &detail) == XIAOTAI_ERR_BUSY);
+            CHECK(fake_tirtc.uninits == 1 && !b.ops->poll(b.self));
+            fake_tirtc.stop_result = 0;
+        }
+        CHECK(b.ops->stop(b.self, &detail) == XIAOTAI_OK);
+        CHECK(!b.ops->poll(b.self));
+        fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STOPPED, NULL, 0);
+        b.ops->uninit(b.self);
+        CHECK(fake_tirtc.uninits == round + 1 && late_stops == round + 1);
+        CHECK(!b.ops->poll(b.self));
+        up.ctx = &b; /* next run releases synchronously inside STOPPED */
+    }
+    /* The outer release must not stop the run started by the nested upcall. */
+    CHECK(fake_tirtc.inits == 3 && fake_tirtc.stops == 2);
+    fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STOPPED, NULL, 0);
+    CHECK(b.ops->poll(b.self) == 1 && late_stops == 3);
+    b.ops->uninit(b.self);
+    CHECK(fake_tirtc.uninits == 3);
+}
 
 int main(void)
 {
@@ -748,6 +810,7 @@ int main(void)
     live_view();
     stopped_when_full();
     producers_during_stop();
+    late_stop_at_release();
 #ifdef TIRTC_TEST_WRAP
     stop_while_reserved();
 #endif
