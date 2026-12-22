@@ -119,12 +119,13 @@ static void atomic_records(void)
 }
 
 static size_t fake_opens, fake_capacity, fake_used;
+static xiaotai_err_t open_result;
 static char fake_wire[16];
 static xiaotai_err_t fake_open(size_t rx)
 {
     ++fake_opens;
     fake_capacity = rx;
-    return XIAOTAI_OK;
+    return open_result;
 }
 static size_t fake_read(char *data, size_t size, uint32_t ms)
 {
@@ -144,17 +145,38 @@ static xiaotai_err_t fake_write(const char *data, size_t size, size_t *accepted)
 static xiaotai_err_t fake_flush(void) { return XIAOTAI_OK; }
 static bool fake_connected(void) { return true; }
 
+static const xiaotai_console_backend_t fake = {
+    .device = "usb-cdc", .open = fake_open, .read = fake_read, .write = fake_write,
+    .flush = fake_flush, .connected = fake_connected,
+};
+
+static void early_backend(void)
+{
+    xiaotai_console_set_backend(&fake);
+    assert(!fake_opens);
+    open_result = XIAOTAI_ERR_NO_MEM;
+    assert(xiaotai_console_open(NULL) == XIAOTAI_ERR_NO_MEM);
+    assert(xiaotai_console_write("x", 1) == XIAOTAI_ERR_NOT_SUPPORTED);
+    open_result = XIAOTAI_OK;
+    assert(xiaotai_console_open(NULL) == XIAOTAI_OK);
+    assert(xiaotai_console_open(NULL) == XIAOTAI_OK);
+    assert(fake_opens == 2 && fake_capacity == 512);
+    assert(xiaotai_console_write("x", 1) == XIAOTAI_OK && fake_used == 1);
+}
+
 /* A board part brings its device after the console opened (xiaotai_start()
  * opens the console before the board): the device takes over at once. */
 static void late_backend(void)
 {
-    static const xiaotai_console_backend_t fake = {
-        .device = "usb-cdc", .open = fake_open, .read = fake_read, .write = fake_write,
-        .flush = fake_flush, .connected = fake_connected,
-    };
+    open_result = XIAOTAI_FAIL;
+    xiaotai_console_set_backend(&fake);
+    assert(xiaotai_console_write("x", 1) == XIAOTAI_OK && !fake_used);
+    char old;
+    assert(xiaotai_console_host_take(&old, 1) == 1 && old == 'x');
+    open_result = XIAOTAI_OK;
     xiaotai_console_set_backend(&fake);
     xiaotai_console_set_backend(&fake);
-    assert(fake_opens == 1 && fake_capacity == 8);
+    assert(fake_opens == 2 && fake_capacity == 8);
     xiaotai_console_info_t info;
     xiaotai_console_info(&info);
     assert(info.present && !strcmp(info.device, "usb-cdc"));
@@ -193,6 +215,10 @@ static void actual_pipe(void)
 
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "early")) {
+        early_backend();
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "stdio")) {
         actual_pipe();
         return 0;

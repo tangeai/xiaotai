@@ -33,6 +33,21 @@ if(ESP_PLATFORM)
         PRIV_REQUIRES esp_driver_i2c esp_driver_spi esp_driver_gpio esp_driver_ledc pthread
                       esp_timer esp_hw_support esp_system esp_app_format nvs_flash mbedtls lwip spi_flash
                       http_parser esp_partition esp_driver_uart esp_driver_usb_serial_jtag esp_http_client)
+    # The project opts in explicitly and pins esp_tinyusb in its own manifest.
+    # An application may already own CDC, even with CONFIG_TINYUSB_CDC_ENABLED.
+    if(XIAOTAI_PORT_USB_CDC)
+        if(NOT CONFIG_TINYUSB_CDC_ENABLED OR NOT CONFIG_VFS_SUPPORT_IO OR
+           NOT "espressif__esp_tinyusb" IN_LIST build_components)
+            message(FATAL_ERROR "XIAOTAI_PORT_USB_CDC needs esp_tinyusb with CDC and VFS I/O")
+        endif()
+        target_sources(${COMPONENT_LIB} PRIVATE "${dir}/esp-idf/usb_cdc.c")
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE XIAOTAI_PORT_USB_CDC=1)
+        idf_component_optional_requires(PRIVATE espressif__esp_tinyusb)
+        if(CONFIG_IDF_TARGET_ESP32S31)
+            target_sources(${COMPONENT_LIB} PRIVATE "${dir}/esp-idf/usb_cdc_s31.c")
+            idf_component_optional_requires(PRIVATE esp_hal_wdt)
+        endif()
+    endif()
     if(CONFIG_SOC_WIFI_SUPPORTED)
         target_compile_definitions(${COMPONENT_LIB} PRIVATE BUS_WIFI=1)
     endif()
