@@ -15,7 +15,8 @@ static es7210_t dev;
 static es7210_config_t c = {0x41, 16000, 4096000, 1024000, 16, ES7210_TDM_I2S, 15, {48, 66, 0, 75}};
 static int n, fail, again, trace[128];
 static uint8_t r[256];
-static atomic_llong now;
+// A preempted caller must not spend its timeout on another thread's mock I/O.
+static _Thread_local int64_t now;
 int64_t xiaotai_time_us(void) { return now; }
 void xiaotai_delay_ms(uint32_t ms) { now += 1000LL * ms; }
 static int io(xiaotai_i2c_t *b, uint32_t a, const uint8_t *tx, uint32_t len, uint8_t *rx, uint32_t count,
@@ -104,11 +105,13 @@ int main(void)
     fail = n + 2;
     assert(es7210_mute(&dev, false, 500) == XIAOTAI_FAIL && r[20] == 3 && r[21] == 3);
     assert(!es7210_mute(&dev, false, 500) && !r[20] && !r[21]);
+    int64_t before = xiaotai_time_us();
     pthread_t threads[4];
     for (int i = 0; i < 4; i++)
         assert(!pthread_create(&threads[i], NULL, stress, NULL));
     for (int i = 0; i < 4; i++)
         assert(!pthread_join(threads[i], NULL));
+    assert(xiaotai_time_us() == before);
     fail = n + 2;
     again = n + 3;
     assert(es7210_gain(&dev, c.gain_half_db, 500) == XIAOTAI_FAIL);
