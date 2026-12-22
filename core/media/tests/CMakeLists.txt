@@ -18,5 +18,8 @@ target_link_options(core_media_loopback PRIVATE "LINKER:--wrap=xiaotai_mem_alloc
 xiaotai_host_test(core_media_aec SOURCES aec_test.c LINK xiaotai_media xiaotai_hal)
 if(XIAOTAI_HOST_SANITIZE)
     add_test(NAME core_media_aec_bypass COMMAND core_media_aec bypass)
-    set_tests_properties(core_media_aec_bypass PROPERTIES TIMEOUT 20 LABELS media)
+    add_test(NAME core_media_aec_unavailable COMMAND core_media_aec unavailable)
+    add_test(NAME core_media_aec_duplex COMMAND core_media_aec duplex)
+    set_tests_properties(core_media_aec_bypass core_media_aec_unavailable core_media_aec_duplex
+                         PROPERTIES TIMEOUT 20 LABELS media)
 endif()

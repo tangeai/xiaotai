@@ -26,6 +26,8 @@ static xiaotai_media_status_t prepare_filter(media_session_t *s)
     if (s->reference == s->mic->desc.channels) return XIAOTAI_MEDIA_OK;
     xiaotai_hal_audio_aec_caps_t caps;
     xiaotai_err_t err = xiaotai_hal_audio_aec_query(&format, &caps);
+    /* A reference slot does not guarantee a filter backend on this build. */
+    if (err == XIAOTAI_ERR_NOT_SUPPORTED) return XIAOTAI_MEDIA_OK;
     if (err) return media_error(err);
     /* Limit buffering to 64 ms of filter input. Two input planes plus
      * the clean queue (less than block + frame before each read). */
