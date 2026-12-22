@@ -184,7 +184,8 @@ static first_bind_t start(void)
     assert(!strcmp(code, "123456"));
     size_t len = strlen(frame);
     assert(!xiaotai_mqtt_host_message(guest, "device/guest/cmd", frame, len, 1, 5, false, false, &len, 1));
-    assert(!xiaotai_mqtt_host_flush(guest, 500));
+    /* A rejected frame can trigger immediate guest destruction. Callers wait
+     * for the grant or terminal error through first_bind_receive(). */
     return b;
 }
 
@@ -653,7 +654,8 @@ int main(int argc, char **argv)
     assert(!xiaotai_cloud_service_session_destroy(&s));
     frame = "{\"type\":\"auth_grant\"}";
     first_bind_t b = start();
-    assert(first_bind_receive(&b, 500) != XIAOTAI_OK);
+    assert(first_bind_receive(&b, 500) == XIAOTAI_ERR_INVALID_RESPONSE);
+    assert(b.reason == XIAOTAI_CLOUD_SERVICE_BIND_MALFORMED_GRANT);
     assert(!commits() && !publishes);
     release(&b);
     frame = grant;
