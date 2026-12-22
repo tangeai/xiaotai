@@ -1,0 +1,147 @@
+{
+  "schema_version": 1,
+  "devices": {
+    "es8311": {
+      "role": "audio",
+      "models": ["ES8311"],
+      "buses": ["i2c", "i2s"],
+      "required_pins": ["amp_pin"],
+      "required_parameters": ["mic_gain_db"],
+      "optional_parameters": ["address", "alternate_address", "adc_address", "amp_active_low", "amp_enable_ms", "i2c_hz"],
+      "capabilities": ["audio"],
+      "sdk_components": ["esp_driver_i2c", "esp_driver_i2s", "espressif__esp_codec_dev"],
+      "targets": ["esp32c3", "esp32p4", "esp32s3", "esp32s31"]
+    },
+    "ssd1306": {
+      "role": "display",
+      "models": ["SSD1306"],
+      "buses": ["i2c"],
+      "required_pins": [],
+      "required_parameters": ["address"],
+      "optional_parameters": ["alternate_address", "mirror_x", "mirror_y"],
+      "capabilities": ["display"],
+      "sdk_components": ["esp_driver_i2c"],
+      "targets": ["esp32c3", "esp32p4", "esp32s3", "esp32s31"]
+    },
+    "st7789": {
+      "role": "display",
+      "models": ["ST7789"],
+      "buses": ["spi"],
+      "required_pins": ["cs_pin", "dc_pin", "reset_pin", "backlight_pin"],
+      "required_parameters": ["transfer_pixels"],
+      "optional_parameters": [
+        "spi_mode",
+        "bgr",
+        "invert",
+        "swap_xy",
+        "mirror_x",
+        "mirror_y",
+        "backlight_active_low",
+        "backlight_hz",
+        "backlight_timer",
+        "backlight_channel",
+        "touch_address",
+        "touch_reset_pin",
+        "touch_mirror_x",
+        "touch_mirror_y",
+        "touch_swap_xy"
+      ],
+      "capabilities": ["display"],
+      "sdk_components": ["esp_lcd", "esp_driver_spi"],
+      "targets": ["esp32c3", "esp32p4", "esp32s3", "esp32s31"]
+    },
+    "st7796": {
+      "role": "display",
+      "models": ["ST7796"],
+      "buses": ["spi"],
+      "required_pins": ["cs_pin", "dc_pin", "reset_pin", "backlight_pin"],
+      "required_parameters": ["transfer_pixels"],
+      "optional_parameters": [
+        "spi_mode",
+        "bgr",
+        "invert",
+        "swap_xy",
+        "mirror_x",
+        "mirror_y",
+        "backlight_active_low",
+        "backlight_hz",
+        "backlight_timer",
+        "backlight_channel",
+        "touch_address",
+        "touch_reset_pin",
+        "touch_mirror_x",
+        "touch_mirror_y",
+        "touch_swap_xy"
+      ],
+      "capabilities": ["display"],
+      "sdk_components": ["esp_lcd", "esp_driver_spi", "espressif__esp_lcd_st7796"],
+      "targets": ["esp32p4"]
+    },
+    "co5300": {
+      "role": "display",
+      "models": ["CO5300"],
+      "buses": ["qspi"],
+      "required_pins": ["cs_pin", "reset_pin"],
+      "required_parameters": ["transfer_pixels"],
+      "optional_parameters": ["touch_address", "touch_hz", "touch_mirror_x", "touch_mirror_y", "touch_swap_xy"],
+      "capabilities": ["display"],
+      "sdk_components": ["esp_lcd", "esp_driver_spi", "espressif__esp_lcd_co5300"],
+      "targets": ["esp32s31"]
+    },
+    "button_gpio": {
+      "role": "buttons",
+      "models": ["GPIO"],
+      "buses": [],
+      "required_pins": ["pin"],
+      "required_parameters": ["active_low", "pullup"],
+      "optional_parameters": ["debounce_ms"],
+      "capabilities": ["buttons"],
+      "sdk_components": ["esp_driver_gpio"],
+      "targets": ["esp32c3", "esp32p4", "esp32s3", "esp32s31"]
+    },
+    "wifi": {
+      "role": "network",
+      "models": ["WiFi"],
+      "buses": [],
+      "required_pins": [],
+      "required_parameters": [],
+      "optional_parameters": [],
+      "capabilities": ["wifi"],
+      "sdk_components": ["esp_wifi"],
+      "targets": ["esp32c3", "esp32s3", "esp32s31"]
+    },
+    "hosted": {
+      "role": "network",
+      "models": ["ESP-Hosted"],
+      "buses": ["sdio"],
+      "required_pins": [],
+      "required_parameters": [],
+      "optional_parameters": ["link_timeout_ms", "tx_buffers_on_demand"],
+      "capabilities": ["wifi-hosted"],
+      "sdk_components": ["espressif__esp_hosted", "esp_event", "esp_wifi"],
+      "targets": ["esp32p4"]
+    },
+    "csi": {
+      "role": "camera",
+      "models": ["OV5647"],
+      "buses": ["i2c"],
+      "required_pins": [],
+      "required_parameters": ["sccb_hz", "sensor_address", "sensor_id_reg", "sensor_id", "fps"],
+      "optional_parameters": ["rotation", "buffers", "setup"],
+      "capabilities": ["camera-h264"],
+      "sdk_components": ["espressif__esp_video", "esp_driver_i2c", "esp_driver_dma", "esp_mm", "espressif__esp_h264"],
+      "targets": ["esp32p4"]
+    },
+    "dvp": {
+      "role": "camera",
+      "models": ["GC2145", "GC0308"],
+      "buses": ["i2c"],
+      "required_pins": ["xclk_pin", "data_pins", "vsync_pin", "href_pin", "pclk_pin"],
+      "required_parameters": ["xclk_hz", "xclk_timer", "xclk_channel"],
+      "optional_parameters": ["sensor_id", "alternate_sensor_id", "rotation", "buffers", "power_settle_ms"],
+      "capabilities": ["camera-mjpeg"],
+      "sdk_components": ["espressif__esp32-camera", "espressif__esp_new_jpeg"],
+      "targets": ["esp32s3"]
+    }
+  }
+}

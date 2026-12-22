@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "chips": {
+    "esp32c3": {
+      "gpio": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21],
+      "matrix": ["i2c", "spi", "i2s", "pwm"],
+      "adc": [0, 1, 2, 3, 4, 5],
+      "strapping": [2, 8, 9],
+      "documented_straps": {
+        "xmini-c3-v3-v3": {"/wiring/devices/buttons/pin": 9, "/wiring/buses/i2s/mclk_pin": 8}
+      },
+      "flash": [12, 13, 14, 15, 16, 17],
+      "psram": [],
+      "octal_memory": [],
+      "sources": [
+        "https://docs.espressif.com/projects/esp-idf/en/latest/esp32c3/api-reference/peripherals/gpio.html",
+        "https://docs.espressif.com/projects/esp-hardware-design-guidelines/en/latest/esp32c3/schematic-checklist.html"
+      ]
+    },
+    "esp32s3": {
+      "gpio": [
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+        16, 17, 18, 19, 20, 21, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35,
+        36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48
+      ],
+      "matrix": ["i2c", "spi", "i2s", "pwm"],
+      "adc": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
+      "strapping": [0, 3, 45, 46],
+      "flash": [26, 27, 28, 29, 30, 31, 32],
+      "psram": [26, 27, 28, 29, 30, 31, 32],
+      "octal_memory": [33, 34, 35, 36, 37],
+      "sources": [
+        "https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/api-reference/peripherals/gpio.html",
+        "https://docs.espressif.com/projects/esp-hardware-design-guidelines/en/latest/esp32s3/schematic-checklist.html"
+      ]
+    },
+    "esp32p4": {
+      "gpio": [
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+        16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+        32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+        48, 49, 50, 51, 52, 53, 54
+      ],
+      "matrix": ["i2c", "spi", "i2s", "pwm"],
+      "adc": [16, 17, 18, 19, 20, 21, 22, 23, 49, 50, 51, 52, 53, 54],
+      "strapping": [34, 35, 36, 37, 38],
+      "documented_straps": {
+        "waveshare-p4-rev3-v3": {"/wiring/devices/buttons/pin": 35}
+      },
+      "flash": [],
+      "psram": [],
+      "octal_memory": [],
+      "sources": [
+        "https://docs.espressif.com/projects/esp-idf/en/latest/esp32p4/api-reference/peripherals/gpio.html",
+        "https://docs.espressif.com/projects/esp-hardware-design-guidelines/en/latest/esp32p4/schematic-checklist-esp32p4.html"
+      ]
+    },
+    "esp32s31": {
+      "gpio": [
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+        16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30, 31, 32,
+        33, 34, 35, 36, 37, 38, 39, 40, 42, 43, 44, 45, 46, 47, 48, 49,
+        50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61
+      ],
+      "matrix": ["i2c", "spi", "i2s", "pwm"],
+      "adc": [42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57],
+      "strapping": [37, 60, 61],
+      "flash": [26, 27, 28, 30, 31, 32],
+      "psram": [],
+      "octal_memory": [],
+      "sources": [
+        "https://docs.espressif.com/projects/esp-idf/en/latest/esp32s31/api-reference/peripherals/gpio.html",
+        "https://docs.espressif.com/projects/esp-hardware-design-guidelines/en/latest/esp32s31/schematic-checklist.html"
+      ]
+    }
+  }
+}

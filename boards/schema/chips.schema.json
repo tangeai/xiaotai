@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://xiaotai.chat/schemas/chips.schema.json",
+  "title": "Physical GPIO and matrix routing before board-specific reservations",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "chips"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "chips": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {"pattern": "^[a-z][a-z0-9_]*$"},
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["gpio", "matrix", "adc", "strapping", "flash", "psram", "octal_memory", "sources"],
+        "properties": {
+          "gpio": {"type": "array", "uniqueItems": true, "minItems": 1, "items": {"type": "integer", "minimum": 0}},
+          "matrix": {
+            "type": "array",
+            "uniqueItems": true,
+            "minItems": 1,
+            "items": {"enum": ["i2c", "spi", "i2s", "pwm"]}
+          },
+          "adc": {"type": "array", "uniqueItems": true, "items": {"type": "integer", "minimum": 0}},
+          "strapping": {"type": "array", "uniqueItems": true, "items": {"type": "integer", "minimum": 0}},
+          "flash": {"type": "array", "uniqueItems": true, "items": {"type": "integer", "minimum": 0}},
+          "psram": {"type": "array", "uniqueItems": true, "items": {"type": "integer", "minimum": 0}},
+          "octal_memory": {"type": "array", "uniqueItems": true, "items": {"type": "integer", "minimum": 0}},
+          "documented_straps": {
+            "description": "Existing board ID to documented boot-pin uses, keyed by JSON Pointer.",
+            "type": "object",
+            "propertyNames": {"pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"},
+            "additionalProperties": {
+              "type": "object",
+              "propertyNames": {"pattern": "^/wiring/(buses|devices)/[a-z0-9_]+/[a-z_]*pin$"},
+              "additionalProperties": {"type": "integer", "minimum": 0}
+            }
+          },
+          "sources": {
+            "type": "array",
+            "uniqueItems": true,
+            "minItems": 1,
+            "items": {"type": "string", "pattern": "^https://"}
+          }
+        }
+      }
+    }
+  }
+}

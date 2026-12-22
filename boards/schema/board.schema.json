@@ -22,8 +22,8 @@
   "properties": {
     "schema_version": {"enum": [1, 2]},
     "id": {"type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"},
-    "vendor": {"type": "string", "minLength": 1},
-    "model": {"type": "string", "minLength": 1},
+    "vendor": {"type": "string", "pattern": "\\S"},
+    "model": {"type": "string", "pattern": "\\S"},
     "revision": {"type": ["string", "null"]},
     "platform": {"enum": ["esp-idf", "beken"]},
     "target": {"enum": ["esp32c3", "esp32s3", "esp32p4", "esp32s31", "bk7258", "bk7259"]},
@@ -31,24 +31,62 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["name", "version"],
-      "properties": {
-        "name": {"type": "string", "minLength": 1},
-        "version": {"type": "string", "minLength": 1}
-      }
+      "properties": {"name": {"type": "string", "pattern": "\\S"}, "version": {"type": "string", "pattern": "\\S"}}
     },
     "project_dir": {"type": "string", "pattern": "^[^/].*"},
     "capabilities": {
       "type": "array",
       "uniqueItems": true,
-      "items": {"type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"}
+      "items": {
+        "enum": [
+          "aec",
+          "audio",
+          "buttons",
+          "camera-h264",
+          "camera-mjpeg",
+          "display",
+          "ethernet",
+          "touch",
+          "usb-cdc",
+          "wifi",
+          "wifi-hosted"
+        ]
+      }
     },
     "resources": {
       "type": "object",
       "additionalProperties": false,
       "required": ["flash_bytes", "psram_bytes"],
       "properties": {
-        "flash_bytes": {"type": ["integer", "null"], "minimum": 1},
-        "psram_bytes": {"type": ["integer", "null"], "minimum": 1}
+        "flash_bytes": {
+          "description": "Installed flash in bytes. null means unknown.",
+          "enum": [null, 4194304, 8388608, 16777216, 33554432, 67108864, 134217728]
+        },
+        "psram_bytes": {
+          "description": "Installed PSRAM in bytes. 0 means absent, null gives no guaranteed capacity.",
+          "type": ["integer", "null"],
+          "minimum": 0
+        },
+        "ram_bytes": {
+          "description": "Internal RAM in bytes, excluding PSRAM. Omit if unknown.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "octal_memory": {
+          "description": "True when flash or PSRAM uses octal mode. Omit if unknown to reserve the extra pins.",
+          "type": "boolean"
+        },
+        "reserved_bytes": {
+          "description": "Non-overlapping board reservations in bytes, bounded by each physical capacity. No product feature settings.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "flash_bytes": {"type": "integer", "minimum": 0},
+            "psram_bytes": {"type": "integer", "minimum": 0},
+            "ram_bytes": {"type": "integer", "minimum": 0}
+          },
+          "minProperties": 1
+        }
       }
     },
     "tier": {"enum": ["T1", "T2", "T3"]},
@@ -58,10 +96,7 @@
     "evidence": {
       "type": "object",
       "additionalProperties": false,
-      "properties": {
-        "hardware_ir": {"type": "string"},
-        "probe_report": {"type": "string"}
-      }
+      "properties": {"hardware_ir": {"type": "string"}, "probe_report": {"type": "string"}}
     },
     "variants": {
       "type": "array",
@@ -73,24 +108,20 @@
         "properties": {
           "name": {"type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"},
           "default": {"type": "boolean"},
-          "interaction_profile": {
-            "type": "string",
-            "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
-          },
-          "layout_profile": {
-            "enum": ["none", "compact", "large"]
-          },
+          "interaction_profile": {"type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"},
+          "layout_profile": {"enum": ["none", "compact", "large"]},
           "peripherals": {"$ref": "#/$defs/peripherals"}
         }
-      }
+      },
+      "contains": {"properties": {"default": {"const": true}}},
+      "minContains": 1,
+      "maxContains": 1
     },
     "migration": {
       "type": "object",
       "additionalProperties": false,
       "required": ["stage"],
-      "properties": {
-        "stage": {"enum": ["legacy-project", "platform-project", "board-adapter"]}
-      }
+      "properties": {"stage": {"enum": ["legacy-project", "platform-project", "board-adapter"]}}
     }
   },
   "allOf": [
@@ -98,26 +129,66 @@
       "if": {"properties": {"schema_version": {"const": 1}}},
       "then": {
         "not": {"anyOf": [{"required": ["tier"]}, {"required": ["peripherals"]}, {"required": ["wiring"]}]},
-        "properties": {"variants": {"items": {"required": ["interaction_profile", "layout_profile"]}}}
+        "properties": {
+          "variants": {"items": {"required": ["interaction_profile", "layout_profile"]}},
+          "resources": {"maxProperties": 2}
+        }
       }
     },
     {
       "if": {"properties": {"schema_version": {"const": 2}}},
       "then": {
         "required": ["tier", "peripherals"],
-        "properties": {"variants": {"items": {"not": {"anyOf": [
-          {"required": ["interaction_profile"]}, {"required": ["layout_profile"]}
-        ]}}}}
+        "properties": {
+          "variants": {
+            "items": {"not": {"anyOf": [{"required": ["interaction_profile"]}, {"required": ["layout_profile"]}]}}
+          }
+        }
       }
     },
     {
       "if": {"required": ["tier"], "properties": {"tier": {"const": "T3"}}},
       "then": {"properties": {"capabilities": {"contains": {"const": "camera-h264"}}}}
+    },
+    {
+      "if": {"properties": {"platform": {"const": "esp-idf"}}},
+      "then": {"properties": {"target": {"enum": ["esp32c3", "esp32p4", "esp32s3", "esp32s31"]}}}
+    },
+    {
+      "if": {"properties": {"platform": {"const": "beken"}}},
+      "then": {"properties": {"target": {"enum": ["bk7258", "bk7259"]}}}
+    },
+    {
+      "if": {"required": ["wiring"]},
+      "then": {
+        "properties": {"platform": {"const": "esp-idf"}, "variants": {"const": [{"name": "default", "default": true}]}}
+      }
+    },
+    {
+      "if": {"required": ["schema_version"], "properties": {"schema_version": {"const": 2}}},
+      "then": {
+        "if": {"properties": {"capabilities": {"contains": {"const": "display"}}}},
+        "then": {
+          "properties": {
+            "peripherals": {
+              "required": ["display"],
+              "properties": {"display": {"properties": {"presence": {"enum": ["optional", "required"]}}}}
+            },
+            "wiring": {"properties": {"devices": {"required": ["display"]}}}
+          }
+        },
+        "else": {
+          "properties": {
+            "peripherals": {"properties": {"display": {"properties": {"presence": {"const": "absent"}}}}},
+            "wiring": {"properties": {"devices": {"not": {"required": ["display"]}}}}
+          }
+        }
+      }
     }
   ],
   "$defs": {
     "wiring": {
-      "description": "ESP-IDF hardware wiring. board_registry checks the exact driver fields, GPIO ownership and capabilities.",
+      "description": "ESP-IDF wiring. Omit display on headless boards. Pin -1 denotes a disconnected optional output.",
       "type": "object",
       "additionalProperties": false,
       "required": ["buses", "devices"],
@@ -127,27 +198,120 @@
           "additionalProperties": false,
           "required": ["i2c", "i2s"],
           "properties": {
-            "i2c": {"type": "object", "required": ["port", "sda_pin", "scl_pin", "hz", "pullup"]},
-            "i2s": {"type": "object", "required": ["i2s_port", "mclk_pin", "bclk_pin", "ws_pin", "din_pin", "dout_pin"]},
-            "spi": {"type": "object", "required": ["spi_host", "sclk_pin", "mosi_pin", "hz"]},
-            "qspi": {"type": "object", "required": ["spi_host", "sclk_pin", "data_pins", "hz"]},
-            "sdio": {"type": "object", "required": ["clk_pin", "cmd_pin", "data_pins", "reset_pin"]}
+            "i2c": {"$ref": "#/$defs/i2c"},
+            "i2s": {"$ref": "#/$defs/i2s"},
+            "spi": {"$ref": "#/$defs/spi"},
+            "qspi": {"$ref": "#/$defs/qspi"},
+            "sdio": {"$ref": "#/$defs/sdio"}
           }
         },
         "devices": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["audio", "display", "network"],
+          "required": ["audio", "network"],
           "properties": {
-            "audio": {"type": "object", "required": ["driver"], "properties": {"driver": {"const": "es8311"}}},
-            "display": {"type": "object", "required": ["driver"], "properties": {"driver": {"enum": ["ssd1306", "st7789", "st7796", "co5300"]}}},
-            "buttons": {"type": "object", "required": ["driver"], "properties": {"driver": {"const": "button_gpio"}}},
-            "network": {"type": "object", "required": ["driver"], "properties": {"driver": {"enum": ["wifi", "hosted"]}}},
-            "camera": {"type": "object", "required": ["driver"], "properties": {"driver": {"enum": ["dvp", "csi"]}}}
+            "display": {
+              "type": "object",
+              "required": ["driver"],
+              "properties": {"driver": {"enum": ["co5300", "ssd1306", "st7789", "st7796"]}},
+              "allOf": [
+                {
+                  "if": {"required": ["driver"], "properties": {"driver": {"enum": ["co5300"]}}},
+                  "then": {"$ref": "#/$defs/co5300"}
+                },
+                {
+                  "if": {"required": ["driver"], "properties": {"driver": {"enum": ["ssd1306"]}}},
+                  "then": {"$ref": "#/$defs/ssd1306"}
+                },
+                {
+                  "if": {"required": ["driver"], "properties": {"driver": {"enum": ["st7789", "st7796"]}}},
+                  "then": {"$ref": "#/$defs/lcd"}
+                }
+              ]
+            },
+            "audio": {"$ref": "#/$defs/es8311"},
+            "buttons": {"$ref": "#/$defs/button_gpio"},
+            "network": {
+              "type": "object",
+              "required": ["driver"],
+              "properties": {"driver": {"enum": ["hosted", "wifi"]}},
+              "allOf": [
+                {
+                  "if": {"required": ["driver"], "properties": {"driver": {"enum": ["hosted"]}}},
+                  "then": {"$ref": "#/$defs/hosted"}
+                },
+                {
+                  "if": {"required": ["driver"], "properties": {"driver": {"enum": ["wifi"]}}},
+                  "then": {"$ref": "#/$defs/wifi"}
+                }
+              ]
+            },
+            "camera": {
+              "type": "object",
+              "required": ["driver"],
+              "properties": {"driver": {"enum": ["csi", "dvp"]}},
+              "allOf": [
+                {
+                  "if": {"required": ["driver"], "properties": {"driver": {"enum": ["csi"]}}},
+                  "then": {"$ref": "#/$defs/csi"}
+                },
+                {
+                  "if": {"required": ["driver"], "properties": {"driver": {"enum": ["dvp"]}}},
+                  "then": {"$ref": "#/$defs/dvp"}
+                }
+              ]
+            }
           }
         },
-        "hooks": {"type": "array", "uniqueItems": true, "items": {"enum": ["init", "amp", "camera_power"]}}
-      }
+        "hooks": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"enum": ["init", "amp", "camera_power"]},
+          "description": "Entry points in adjacent board_hooks.c. init runs after I2C opens, amp replaces amp_pin, camera_power supplies DVP power."
+        }
+      },
+      "allOf": [
+        {
+          "if": {"required": ["hooks"], "properties": {"hooks": {"contains": {"const": "amp"}}}},
+          "then": {"properties": {"devices": {"properties": {"audio": {"properties": {"amp_pin": {"const": -1}}}}}}}
+        },
+        {
+          "if": {"required": ["hooks"], "properties": {"hooks": {"contains": {"const": "camera_power"}}}},
+          "then": {
+            "properties": {
+              "devices": {"required": ["camera"], "properties": {"camera": {"properties": {"driver": {"const": "dvp"}}}}}
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "devices": {
+                "required": ["display"],
+                "properties": {"display": {"properties": {"driver": {"enum": ["st7789", "st7796"]}}}}
+              }
+            }
+          },
+          "then": {"properties": {"buses": {"required": ["spi"]}}}
+        },
+        {
+          "if": {
+            "properties": {
+              "devices": {
+                "required": ["display"],
+                "properties": {"display": {"properties": {"driver": {"const": "co5300"}}}}
+              }
+            }
+          },
+          "then": {"properties": {"buses": {"required": ["qspi"]}}}
+        },
+        {
+          "if": {
+            "properties": {"devices": {"properties": {"network": {"properties": {"driver": {"const": "hosted"}}}}}}
+          },
+          "then": {"properties": {"buses": {"required": ["sdio"]}}}
+        }
+      ]
     },
     "peripherals": {
       "type": "object",
@@ -164,10 +328,7 @@
     "device": {
       "type": "object",
       "required": ["presence"],
-      "properties": {
-        "presence": {"enum": ["required", "optional", "absent"]},
-        "part": {"type": "string", "minLength": 1}
-      },
+      "properties": {"presence": {"enum": ["required", "optional", "absent"]}, "part": {"type": "string", "pattern": "\\S"}},
       "dependentRequired": {"width": ["height"], "height": ["width"]},
       "if": {"properties": {"presence": {"const": "absent"}}},
       "then": {"maxProperties": 1}
@@ -203,9 +364,247 @@
     "audio": {
       "$ref": "#/$defs/device",
       "unevaluatedProperties": false,
+      "properties": {"sample_rate_hz": {"type": "integer", "minimum": 1}, "channels": {"type": "integer", "minimum": 1}}
+    },
+    "pin": {"type": "integer", "minimum": 0, "maximum": 61},
+    "optionalPin": {"type": "integer", "minimum": -1, "maximum": 61},
+    "address": {"type": "integer", "minimum": 8, "maximum": 119},
+    "hz": {"type": "integer", "minimum": 1, "maximum": 80000000},
+    "uint16": {"type": "integer", "minimum": 0, "maximum": 65535},
+    "i2c": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["port", "sda_pin", "scl_pin", "hz", "pullup"],
       "properties": {
-        "sample_rate_hz": {"type": "integer", "minimum": 1},
-        "channels": {"type": "integer", "minimum": 1}
+        "port": {"type": "integer", "minimum": 0, "maximum": 1},
+        "sda_pin": {"$ref": "#/$defs/pin"},
+        "scl_pin": {"$ref": "#/$defs/pin"},
+        "hz": {"$ref": "#/$defs/hz"},
+        "pullup": {"type": "boolean"}
+      }
+    },
+    "i2s": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["i2s_port", "mclk_pin", "bclk_pin", "ws_pin", "din_pin", "dout_pin"],
+      "properties": {
+        "i2s_port": {"type": "integer", "minimum": 0, "maximum": 1},
+        "mclk_pin": {"$ref": "#/$defs/pin"},
+        "bclk_pin": {"$ref": "#/$defs/pin"},
+        "ws_pin": {"$ref": "#/$defs/pin"},
+        "din_pin": {"$ref": "#/$defs/pin"},
+        "dout_pin": {"$ref": "#/$defs/pin"},
+        "mclk_multiple": {"$ref": "#/$defs/uint16"},
+        "dma_descriptors": {"type": "integer", "minimum": 2, "maximum": 255},
+        "dma_frames": {"$ref": "#/$defs/uint16"}
+      }
+    },
+    "spi": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["spi_host", "sclk_pin", "mosi_pin", "hz"],
+      "properties": {
+        "spi_host": {"type": "integer", "minimum": 1, "maximum": 2},
+        "sclk_pin": {"$ref": "#/$defs/pin"},
+        "mosi_pin": {"$ref": "#/$defs/pin"},
+        "hz": {"$ref": "#/$defs/hz"}
+      }
+    },
+    "qspi": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["spi_host", "sclk_pin", "data_pins", "hz"],
+      "properties": {
+        "spi_host": {"type": "integer", "minimum": 1, "maximum": 2},
+        "sclk_pin": {"$ref": "#/$defs/pin"},
+        "data_pins": {"type": "array", "minItems": 4, "maxItems": 4, "items": {"$ref": "#/$defs/pin"}, "uniqueItems": true},
+        "hz": {"$ref": "#/$defs/hz"}
+      }
+    },
+    "sdio": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["clk_pin", "cmd_pin", "data_pins", "reset_pin"],
+      "properties": {
+        "clk_pin": {"$ref": "#/$defs/pin"},
+        "cmd_pin": {"$ref": "#/$defs/pin"},
+        "data_pins": {"type": "array", "minItems": 4, "maxItems": 4, "items": {"$ref": "#/$defs/pin"}, "uniqueItems": true},
+        "reset_pin": {"$ref": "#/$defs/pin"}
+      }
+    },
+    "co5300": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["driver", "cs_pin", "reset_pin", "transfer_pixels"],
+      "properties": {
+        "driver": {"enum": ["co5300"]},
+        "cs_pin": {"$ref": "#/$defs/pin"},
+        "reset_pin": {"$ref": "#/$defs/optionalPin"},
+        "transfer_pixels": {"type": "integer", "minimum": 1, "maximum": 16777216},
+        "touch_address": {"$ref": "#/$defs/address"},
+        "touch_hz": {"$ref": "#/$defs/hz"},
+        "touch_mirror_x": {"type": "boolean"},
+        "touch_mirror_y": {"type": "boolean"},
+        "touch_swap_xy": {"type": "boolean"}
+      },
+      "dependentRequired": {
+        "touch_hz": ["touch_address"],
+        "touch_mirror_x": ["touch_address"],
+        "touch_mirror_y": ["touch_address"],
+        "touch_swap_xy": ["touch_address"]
+      }
+    },
+    "ssd1306": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["driver", "address"],
+      "properties": {
+        "driver": {"enum": ["ssd1306"]},
+        "address": {"$ref": "#/$defs/address"},
+        "alternate_address": {"$ref": "#/$defs/address"},
+        "mirror_x": {"type": "boolean"},
+        "mirror_y": {"type": "boolean"}
+      }
+    },
+    "lcd": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["driver", "cs_pin", "dc_pin", "reset_pin", "backlight_pin", "transfer_pixels"],
+      "properties": {
+        "driver": {"enum": ["st7789", "st7796"]},
+        "cs_pin": {"$ref": "#/$defs/pin"},
+        "dc_pin": {"$ref": "#/$defs/pin"},
+        "reset_pin": {"$ref": "#/$defs/optionalPin"},
+        "backlight_pin": {"$ref": "#/$defs/optionalPin"},
+        "transfer_pixels": {"type": "integer", "minimum": 1, "maximum": 16777216},
+        "spi_mode": {"type": "integer", "minimum": 0, "maximum": 3},
+        "bgr": {"type": "boolean"},
+        "invert": {"type": "boolean"},
+        "swap_xy": {"type": "boolean"},
+        "mirror_x": {"type": "boolean"},
+        "mirror_y": {"type": "boolean"},
+        "backlight_active_low": {"type": "boolean"},
+        "backlight_hz": {"$ref": "#/$defs/hz"},
+        "backlight_timer": {"type": "integer", "minimum": 0, "maximum": 3},
+        "backlight_channel": {"type": "integer", "minimum": 0, "maximum": 7},
+        "touch_address": {"$ref": "#/$defs/address"},
+        "touch_reset_pin": {"$ref": "#/$defs/optionalPin"},
+        "touch_mirror_x": {"type": "boolean"},
+        "touch_mirror_y": {"type": "boolean"},
+        "touch_swap_xy": {"type": "boolean"}
+      },
+      "if": {"properties": {"backlight_pin": {"minimum": 0}}},
+      "then": {"required": ["backlight_hz"]},
+      "dependentRequired": {
+        "touch_reset_pin": ["touch_address"],
+        "touch_mirror_x": ["touch_address"],
+        "touch_mirror_y": ["touch_address"],
+        "touch_swap_xy": ["touch_address"]
+      }
+    },
+    "es8311": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["driver", "amp_pin", "mic_gain_db"],
+      "properties": {
+        "driver": {"enum": ["es8311"]},
+        "amp_pin": {"$ref": "#/$defs/optionalPin"},
+        "mic_gain_db": {"type": "integer", "minimum": 0, "maximum": 30},
+        "address": {"$ref": "#/$defs/address"},
+        "alternate_address": {"$ref": "#/$defs/address"},
+        "adc_address": {"$ref": "#/$defs/address"},
+        "amp_active_low": {"type": "boolean"},
+        "amp_enable_ms": {"$ref": "#/$defs/uint16"},
+        "i2c_hz": {"$ref": "#/$defs/hz"}
+      },
+      "dependentRequired": {"alternate_address": ["address"]}
+    },
+    "button_gpio": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["driver", "pin", "active_low", "pullup"],
+      "properties": {
+        "driver": {"enum": ["button_gpio"]},
+        "pin": {"$ref": "#/$defs/pin"},
+        "active_low": {"type": "boolean"},
+        "pullup": {"type": "boolean"},
+        "debounce_ms": {"$ref": "#/$defs/uint16"}
+      }
+    },
+    "hosted": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["driver"],
+      "properties": {
+        "driver": {"enum": ["hosted"]},
+        "link_timeout_ms": {"type": "integer", "minimum": 1, "maximum": 60000},
+        "tx_buffers_on_demand": {"type": "boolean"}
+      }
+    },
+    "wifi": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["driver"],
+      "properties": {"driver": {"enum": ["wifi"]}}
+    },
+    "csi": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["driver", "sccb_hz", "sensor_address", "sensor_id_reg", "sensor_id", "fps"],
+      "properties": {
+        "driver": {"enum": ["csi"]},
+        "sccb_hz": {"$ref": "#/$defs/hz"},
+        "sensor_address": {"$ref": "#/$defs/address"},
+        "sensor_id_reg": {"$ref": "#/$defs/uint16"},
+        "sensor_id": {"$ref": "#/$defs/uint16"},
+        "fps": {"type": "integer", "minimum": 1, "maximum": 255},
+        "rotation": {"type": "integer", "minimum": 0, "maximum": 3},
+        "buffers": {"type": "integer", "minimum": 1, "maximum": 255},
+        "setup": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 3,
+            "prefixItems": [
+              {"$ref": "#/$defs/uint16"},
+              {"type": "integer", "minimum": 0, "maximum": 255},
+              {"type": "integer", "minimum": 0, "maximum": 255}
+            ]
+          }
+        }
+      }
+    },
+    "dvp": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "driver",
+        "xclk_pin",
+        "xclk_hz",
+        "xclk_timer",
+        "xclk_channel",
+        "data_pins",
+        "vsync_pin",
+        "href_pin",
+        "pclk_pin"
+      ],
+      "properties": {
+        "driver": {"enum": ["dvp"]},
+        "xclk_pin": {"$ref": "#/$defs/pin"},
+        "xclk_hz": {"$ref": "#/$defs/hz"},
+        "xclk_timer": {"type": "integer", "minimum": 0, "maximum": 3},
+        "xclk_channel": {"type": "integer", "minimum": 0, "maximum": 7},
+        "data_pins": {"type": "array", "minItems": 8, "maxItems": 8, "items": {"$ref": "#/$defs/pin"}, "uniqueItems": true},
+        "vsync_pin": {"$ref": "#/$defs/pin"},
+        "href_pin": {"$ref": "#/$defs/pin"},
+        "pclk_pin": {"$ref": "#/$defs/pin"},
+        "sensor_id": {"$ref": "#/$defs/uint16"},
+        "alternate_sensor_id": {"$ref": "#/$defs/uint16"},
+        "rotation": {"type": "integer", "minimum": 0, "maximum": 3},
+        "buffers": {"type": "integer", "minimum": 1, "maximum": 255},
+        "power_settle_ms": {"$ref": "#/$defs/uint16"}
       }
     }
   }

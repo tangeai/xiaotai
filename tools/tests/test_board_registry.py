@@ -399,5 +399,182 @@ class BoardSchemaTwoTest(unittest.TestCase):
                 self.assertFalse(validator.is_valid(bad))
 
 
+class BoardContractTest(unittest.TestCase):
+    root = Path(__file__).resolve().parents[2]
+    schema = root / "boards/schema"
+
+    def setUp(self):
+        self.board = json.loads((self.root / "boards/xmini/c3-v3-v3/board.json").read_text())
+        self.wiring = self.board["wiring"]
+
+    def validator(self, name):
+        try:
+            from jsonschema import Draft202012Validator
+        except ImportError:
+            self.skipTest("strict contract tests require jsonschema >= 4.10")
+        schema = json.loads((self.schema / (name + ".schema.json")).read_text())
+        Draft202012Validator.check_schema(schema)
+        return Draft202012Validator(schema)
+
+    def test_catalog_matches_wiring_factories(self):
+        from firmware import board_wiring
+
+        catalog = json.loads((self.schema / "devices.json").read_text())["devices"]
+        self.assertEqual(set(catalog), set.union(*board_wiring.DRIVERS.values()))
+        definitions = json.loads((self.schema / "board.schema.json").read_text())["$defs"]
+        for driver, entry in catalog.items():
+            self.assertIn(driver, board_wiring.DRIVERS[entry["role"]])
+            kind = "lcd" if driver in ("st7789", "st7796") else driver
+            required, optional = board_wiring.FIELDS[kind]
+            fields = definitions[kind]
+            self.assertEqual(set(fields["required"]), {"driver", *required.split()})
+            self.assertEqual(set(fields["properties"]) - set(fields["required"]), set(optional.split()))
+            self.assertEqual(set(entry["required_parameters"]) | set(entry["required_pins"]), set(required.split()))
+            self.assertEqual(set(entry["optional_parameters"]), set(optional.split()))
+            self.assertEqual(set(entry["required_pins"]),
+                             {p for p in required.split() if p.endswith("_pin") or p in ("pin", "data_pins")})
+
+    def test_chip_profiles_cover_wiring_targets(self):
+        from firmware import board_wiring
+
+        chips = json.loads((self.schema / "chips.json").read_text())["chips"]
+        self.assertEqual(set(chips), set(board_wiring.GPIO))
+        for name, chip in chips.items():
+            self.assertTrue(board_wiring.GPIO[name] <= set(chip["gpio"]))
+            for key in ("strapping", "flash", "psram", "adc", "octal_memory"):
+                self.assertTrue(set(chip[key]) <= set(chip["gpio"]))
+            self.assertTrue({"i2c", "spi", "i2s", "pwm"} <= set(chip["matrix"]))
+
+    def test_metadata_schemas_reject_typos(self):
+        for name in ("devices", "chips"):
+            validator = self.validator(name)
+            data = json.loads((self.schema / (name + ".json")).read_text())
+            validator.validate(data)
+            next(iter(data[name].values()))["typo"] = 42
+            self.assertFalse(validator.is_valid(data))
+
+    def test_headless_and_flash_sizes(self):
+        validator = self.validator("board")
+        self.board["peripherals"]["display"] = {"presence": "absent"}
+        self.board["capabilities"].remove("display")
+        del self.wiring["devices"]["display"]
+        for size in (4, 8, 16, 32):
+            self.board["resources"].update(flash_bytes=size << 20, ram_bytes=262144)
+            validator.validate(self.board)
+        self.assertEqual(self.validate(self.board, 0), set())
+        self.wiring["devices"]["network"]["driver"] = "hosted"
+        self.wiring["buses"]["sdio"] = {"clk_pin": 3, "cmd_pin": 11, "data_pins": [18, 19, 20, 21], "reset_pin": 2}
+        self.assertIn(("DRIVER_TARGET", "/wiring/devices/network/driver"), self.validate(self.board))
+        self.board["capabilities"].append("display")
+        self.assertFalse(validator.is_valid(self.board))
+
+    def test_closed_fields_and_hooks(self):
+        validator = self.validator("board")
+        for target, name, value in (
+            (self.board, "capabilities", ["dispaly"]),
+            (self.wiring["buses"]["i2s"], "dma_frames", True),
+            (self.wiring["devices"]["display"], "cs_pin", 1),
+            (self.wiring["devices"]["audio"], "addres", 20),
+            (self.wiring, "hooks", ["amp"]),
+            (self.wiring, "hooks", ["camera_power"]),
+            (self.wiring, "hooks", ["init", "init"]),
+            (self.wiring, "hooks", ["custom"]),
+        ):
+            with self.subTest(field=name, value=value):
+                original = target.copy()
+                target[name] = value
+                self.assertFalse(validator.is_valid(self.board))
+                target.clear()
+                target.update(original)
+        self.wiring["devices"]["audio"]["amp_pin"] = -1
+        self.wiring["hooks"] = ["init", "amp"]
+        validator.validate(self.board)
+
+    def validate(self, data=None, code=2):
+        import subprocess
+
+        self.validator("board")
+        with tempfile.TemporaryDirectory() as tmp:
+            command = [sys.executable, str(self.root / "tools/build.py")]
+            if data is None:
+                command += ["--validate", "--json"]
+            else:
+                path = Path(tmp) / "board.json"
+                path.write_text(json.dumps(data))
+                command += ["--validate-only", str(path), "--format", "json"]
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+            self.assertEqual(result.stderr, "")
+            errors = json.loads(result.stdout)
+            self.validator("errors").validate(errors)
+            return {(e["code"], e["path"]) for e in errors}
+
+    def test_registered_boards(self):
+        self.assertGreaterEqual(len(load_boards(self.root)), 9)
+        self.assertEqual(self.validate(code=0), set())
+
+    def test_ac07_correct_and_recheck(self):
+        bus = self.wiring["buses"]["i2c"]
+        bus.update(sda_pin=1, pulup=True)
+        del bus["pullup"]
+        self.board["resources"]["reserved_bytes"] = {"flash_bytes": 16777217}
+        self.assertEqual(self.validate(self.board), {
+            ("UNKNOWN_FIELD", "/wiring/buses/i2c/pulup"),
+            ("REQUIRED", "/wiring/buses/i2c/pullup"),
+            ("PIN_CONFLICT", "/wiring/buses/i2c/scl_pin"),
+            ("OVER_BUDGET", "/resources/reserved_bytes/flash_bytes"),
+        })
+        bus.update(sda_pin=0, pullup=bus.pop("pulup"))
+        del self.board["resources"]["reserved_bytes"]
+        self.assertEqual(self.validate(self.board, 0), set())
+
+    def test_reserved_and_strapping_pins(self):
+        for pin, code in ((2, "STRAPPING_PIN"), (12, "RESERVED_PIN"), (22, "INVALID_PIN")):
+            self.wiring["buses"]["i2c"]["sda_pin"] = pin
+            self.assertIn((code, "/wiring/buses/i2c/sda_pin"), self.validate(self.board))
+
+    def test_indexed_pin_and_missing_driver_parameter(self):
+        board = json.loads((self.root / "boards/waveshare/p4-rev3-v3/board.json").read_text())
+        board["wiring"]["buses"]["sdio"]["data_pins"][2] = 7
+        del board["wiring"]["devices"]["display"]["cs_pin"]
+        self.assertEqual(self.validate(board), {
+            ("PIN_CONFLICT", "/wiring/buses/sdio/data_pins/2"),
+            ("REQUIRED", "/wiring/devices/display/cs_pin"),
+        })
+
+    def test_bad_input_paths(self):
+        self.board["peripherals"]["touch"]["bad/key~"] = 0
+        self.board["resources"]["reserved_bytes"] = {"bad/key~": 1}
+        self.board["wiring"]["devices"]["audio"]["amp_pin"] = True
+        errors = self.validate(self.board)
+        self.assertIn(("UNKNOWN_FIELD", "/peripherals/touch/bad~1key~0"), errors)
+        self.assertIn(("SCHEMA", "/wiring/devices/audio/amp_pin"), errors)
+        self.assertIn(("SCHEMA", ""), self.validate([]))
+
+    def test_octal_and_undocumented_straps(self):
+        self.board["id"] = "new-design"
+        self.assertIn(("STRAPPING_PIN", "/wiring/buses/i2s/mclk_pin"), self.validate(self.board))
+        self.board["target"] = "esp32s3"
+        self.wiring["buses"]["i2c"].update(sda_pin=33, scl_pin=27)
+        self.assertEqual(self.validate(self.board), {
+            ("RESERVED_PIN", "/wiring/buses/i2c/sda_pin"),
+            ("RESERVED_PIN", "/wiring/buses/i2c/scl_pin"),
+        })
+        self.board["resources"]["octal_memory"] = False
+        self.wiring["buses"]["i2c"]["scl_pin"] = 1
+        self.assertEqual(self.validate(self.board, 0), set())
+
+    def test_memory_limits(self):
+        resources = self.board["resources"]
+        resources.update(ram_bytes=1024, psram_bytes=0,
+                         reserved_bytes={"ram_bytes": 1025, "psram_bytes": 1})
+        self.assertEqual(self.validate(self.board), {
+            ("OVER_BUDGET", "/resources/reserved_bytes/ram_bytes"),
+            ("OVER_BUDGET", "/resources/reserved_bytes/psram_bytes"),
+        })
+        resources["reserved_bytes"].update(ram_bytes=1024, psram_bytes=0)
+        self.assertEqual(self.validate(self.board, 0), set())
+
+
 if __name__ == "__main__":
     unittest.main()
