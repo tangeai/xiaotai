@@ -102,6 +102,17 @@ class BoundaryMatrix(Fixture):
                         expected = [] if allowed else [("CR-01", 1)]
                         self.assertEqual([(f.rule, f.line) for f in hits], expected)
 
+    def test_media_include_cannot_escape_managed_prefix(self):
+        for path, name in ((CORE, "media_frame"), (NET, "media_control")):
+            write(self.root, f"core/media/include/xiaotai/{name}.h")
+            for prefix in ("xiaotai/", "./xiaotai/"):
+                header = f"{prefix}../../include/xiaotai/{name}.h"
+                with self.subTest(path=path, header=header):
+                    file = write(self.root, path, f'#include "{header}"\n')
+                    hits = [f for f in boundaries.check_sources(self.root) if f.path == path]
+                    file.unlink()
+                    self.assertEqual([(f.rule, f.line) for f in hits], [("CR-01", 1)])
+
     def test_relative_local_header_precedes_include_search(self):
         write(self.root, "core/media/include/xiaotai/media_frame.h")
         write(self.root, "core/call/src/xiaotai/media_frame.h")

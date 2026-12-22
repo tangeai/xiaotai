@@ -532,6 +532,16 @@ def check_layout(root: Path) -> list[Finding]:
     return found
 
 
+def escapes_managed_prefix(header: str) -> bool:
+    """不能让 .. 把受管头改写成矩阵无法识别的路径。"""
+    if ".." not in header.split("/"):
+        return False
+    prefix = next((part for part in header.split("/") if part not in ("", ".")), "")
+    if prefix != "xiaotai" and prefix != include_target_dir(header):
+        return False
+    return not posixpath.normpath(header).startswith(prefix + "/")
+
+
 def resolve_relative(root: Path, path: Path, header: str) -> str:
     """R3：相对路径 #include 按引用者目录解析为仓库相对路径后再判层。"""
     normalized = posixpath.normpath(header)
@@ -670,7 +680,10 @@ def check_sources(root: Path) -> list[Finding]:
                     continue
 
                 # CR-01 / CR-03：依赖矩阵与启动装配检查
-                problem = check_include(caller_mod, name, text, header, index)
+                if escapes_managed_prefix(raw_header):
+                    problem = ("CR-01", f"{raw_header} 通过 .. 逸出受管头文件目录")
+                else:
+                    problem = check_include(caller_mod, name, text, header, index)
                 if problem:
                     rule, msg = problem
                     found.append(Finding(rule, layer_label, name, lineno, msg, target=target_id))
