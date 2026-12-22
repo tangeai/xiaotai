@@ -417,7 +417,28 @@ static xiaotai_err_t bring_cloud_online(xiaotai_cloud_service_session *session,
     }
 
     uint64_t online_gen = 0U;
-    (void)xiaotai_cloud_service_online_generation(session, &online_gen);
+    xiaotai_err_t gen_err = XIAOTAI_ERR_BUSY;
+    for (;;) {
+        coord_lock();
+        const bool abort_wait = s_worker_stop || !s_net_up;
+        coord_unlock();
+        if (abort_wait) {
+            gen_err = XIAOTAI_ERR_INVALID_STATE;
+            break;
+        }
+        online_gen = 0U;
+        gen_err = xiaotai_cloud_service_online_generation(session, &online_gen);
+        if (gen_err == XIAOTAI_OK && online_gen != 0U) break;
+        if (gen_err != XIAOTAI_ERR_BUSY) {
+            if (gen_err == XIAOTAI_OK) gen_err = XIAOTAI_ERR_INVALID_STATE;
+            break;
+        }
+        (void)xiaotai_signal_take(&s_worker_sig, LIVE_START_BUSY_RETRY_MS);
+    }
+    if (gen_err != XIAOTAI_OK || online_gen == 0U) {
+        (void)stop_cloud_online_session(session);
+        return gen_err;
+    }
 
     /* Arm online generation in L2 IMMEDIATELY (before HTTP /profile & /contacts),
      * keep s_online_starting active until the owner task synchronously drains all
@@ -555,11 +576,19 @@ static void live_online_worker(void *arg)
         }
 
         if (profile_dirty) {
+            uint64_t online_gen = 0U;
+            const xiaotai_err_t gerr = xiaotai_cloud_service_online_generation(session, &online_gen);
+            if (gerr == XIAOTAI_ERR_BUSY) {
+                (void)xiaotai_signal_take(&s_worker_sig, LIVE_START_BUSY_RETRY_MS);
+                continue;
+            }
             coord_lock();
             s_profile_dirty = false;
+            if (gerr == XIAOTAI_OK && online_gen != 0U) {
+                s_online_gen = online_gen;
+            }
             coord_unlock();
-            uint64_t online_gen = 0U;
-            if (xiaotai_cloud_service_online_generation(session, &online_gen) == XIAOTAI_OK) {
+            if (gerr == XIAOTAI_OK && online_gen != 0U) {
                 (void)xiaotai_live_set_online(true, online_gen);
                 publish_profile_and_contacts(session, false);
             }
