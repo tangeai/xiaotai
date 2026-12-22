@@ -1,0 +1,400 @@
+// SPDX-License-Identifier: MIT
+/* Default L5 live boot provider (xiaotai/live_assembly.h): brings up board
+ * hardware once, runs the boot key check, privately owns the aligned DMA
+ * display strip buffer, samples touch on an internal background task so
+ * poll() stays strictly nonblocking, and exports handle-less present/poll
+ * callbacks by value. Plain C11; no vendor SDK or RTOS headers. */
+#include "xiaotai/live_assembly.h"
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "xiaotai/hal.h"
+#include "xiaotai/port/atomic.h"
+#include "xiaotai/port/mem.h"
+#include "xiaotai/port/os.h"
+
+#define LIVE_DISPLAY_STRIP_ROWS_MAX 24U
+#define LIVE_KEY_SELFTEST_POLLS 20U
+#define LIVE_TOUCH_POLL_MS 30U
+#define LIVE_TOUCH_STACK_BYTES 3072U
+#define LIVE_TOUCH_TASK_PRIORITY 3U
+
+enum {
+    LIVE_STATE_IDLE = 0,
+    LIVE_STATE_RUNNING,
+    LIVE_STATE_READY,
+};
+
+static atomic_uchar s_state = LIVE_STATE_IDLE;
+static atomic_bool s_display_busy = false;
+static atomic_bool s_poll_busy = false;
+
+static const xiaotai_display_t *s_display;
+static const xiaotai_input_t *s_key;
+static void *s_strip_raw;
+static uint16_t *s_strip;
+static uint16_t s_strip_rows;
+static uint32_t s_available_needs;
+static xiaotai_live_display_t s_display_out;
+
+/* Single-writer (touch_sampler_task) lock-free seqlock snapshot for poll().
+ * Only 1-byte and 4-byte atomics are used to stay within the M33 port contract. */
+static xiaotai_task_t s_touch_task;
+static atomic_bool s_touch_stop = false;
+static atomic_bool s_touch_running = false;
+static atomic_uint s_touch_seq = 0U; /* odd = writer active, even = stable */
+static atomic_int s_touch_err = XIAOTAI_OK;
+static atomic_bool s_touch_down = false;
+static atomic_uint s_touch_x = 0U;
+static atomic_uint s_touch_y = 0U;
+
+static size_t strip_alignment(uint8_t buffer_align)
+{
+    if (buffer_align != 0U && (buffer_align & (buffer_align - 1U)) != 0U) return 0U;
+    size_t align = buffer_align != 0U ? (size_t)buffer_align : 4U;
+    if (align < 4U) align = 4U;
+    return align;
+}
+
+static void publish_touch_sample(xiaotai_err_t err, bool down, uint16_t x, uint16_t y)
+{
+    const unsigned seq = atomic_load_explicit(&s_touch_seq, memory_order_relaxed);
+    atomic_store_explicit(&s_touch_seq, seq + 1U, memory_order_relaxed);
+    atomic_thread_fence(memory_order_release);
+    atomic_store_explicit(&s_touch_err, (int)err, memory_order_relaxed);
+    atomic_store_explicit(&s_touch_down, down, memory_order_relaxed);
+    atomic_store_explicit(&s_touch_x, (unsigned)x, memory_order_relaxed);
+    atomic_store_explicit(&s_touch_y, (unsigned)y, memory_order_relaxed);
+    atomic_store_explicit(&s_touch_seq, seq + 2U, memory_order_release);
+}
+
+static xiaotai_err_t read_touch_snapshot(bool *down, uint16_t *x, uint16_t *y)
+{
+    for (unsigned tries = 0U; tries < 2U; ++tries) {
+        const unsigned s1 = atomic_load_explicit(&s_touch_seq, memory_order_acquire);
+        if ((s1 & 1U) != 0U) return XIAOTAI_ERR_BUSY;
+        const xiaotai_err_t err = (xiaotai_err_t)atomic_load_explicit(&s_touch_err, memory_order_relaxed);
+        const bool d = atomic_load_explicit(&s_touch_down, memory_order_relaxed);
+        const uint16_t px = (uint16_t)atomic_load_explicit(&s_touch_x, memory_order_relaxed);
+        const uint16_t py = (uint16_t)atomic_load_explicit(&s_touch_y, memory_order_relaxed);
+        atomic_thread_fence(memory_order_acquire);
+        const unsigned s2 = atomic_load_explicit(&s_touch_seq, memory_order_relaxed);
+        if (s1 == s2) {
+            if (err != XIAOTAI_OK) return err;
+            *down = d;
+            *x = px;
+            *y = py;
+            return XIAOTAI_OK;
+        }
+    }
+    return XIAOTAI_ERR_BUSY;
+}
+
+static void touch_sampler_task(void *arg)
+{
+    const xiaotai_display_t *display = (const xiaotai_display_t *)arg;
+    while (!atomic_load_explicit(&s_touch_stop, memory_order_acquire)) {
+        if (!atomic_exchange_explicit(&s_display_busy, true, memory_order_acquire)) {
+            xiaotai_touch_point_t point = {0};
+            size_t count = 0U;
+            const xiaotai_err_t err = display->read_touch(display->self, &point, 1U, &count);
+            atomic_store_explicit(&s_display_busy, false, memory_order_release);
+            if (atomic_load_explicit(&s_touch_stop, memory_order_acquire)) break;
+            if (err == XIAOTAI_OK) {
+                publish_touch_sample(XIAOTAI_OK, count > 0U,
+                                     count > 0U ? point.x : 0U,
+                                     count > 0U ? point.y : 0U);
+            } else {
+                publish_touch_sample(err, false, 0U, 0U);
+            }
+        }
+        (void)xiaotai_task_wait_notify(LIVE_TOUCH_POLL_MS);
+    }
+    atomic_store_explicit(&s_touch_running, false, memory_order_release);
+    xiaotai_task_exit();
+}
+
+static xiaotai_err_t live_display_present(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
+                                          const uint16_t *rgb565)
+{
+    if (atomic_load_explicit(&s_state, memory_order_acquire) != LIVE_STATE_READY || !s_display || !s_strip) {
+        return XIAOTAI_ERR_INVALID_STATE;
+    }
+    if (!rgb565 || w == 0U || h == 0U || h > s_strip_rows) {
+        return XIAOTAI_ERR_INVALID_ARG;
+    }
+    const xiaotai_display_desc_t *desc = &s_display->desc;
+    if ((uint32_t)x + (uint32_t)w > (uint32_t)desc->width ||
+        (uint32_t)y + (uint32_t)h > (uint32_t)desc->height) {
+        return XIAOTAI_ERR_INVALID_ARG;
+    }
+    if ((desc->flags & XIAOTAI_DISPLAY_EVEN_AREAS) != 0U && ((x | w) & 1U) != 0U) {
+        return XIAOTAI_ERR_INVALID_ARG;
+    }
+    if ((desc->flags & XIAOTAI_DISPLAY_EVEN_ROWS) != 0U && ((y | h) & 1U) != 0U) {
+        return XIAOTAI_ERR_INVALID_ARG;
+    }
+    if (atomic_exchange_explicit(&s_display_busy, true, memory_order_acquire)) {
+        return XIAOTAI_ERR_BUSY;
+    }
+
+    const size_t bytes = (size_t)w * (size_t)h * sizeof(uint16_t);
+    memcpy(s_strip, rgb565, bytes);
+    const xiaotai_rect_t rect = {.x = x, .y = y, .width = w, .height = h};
+    const xiaotai_err_t err = s_display->present(s_display->self, &rect, s_strip);
+
+    atomic_store_explicit(&s_display_busy, false, memory_order_release);
+    return err;
+}
+
+static xiaotai_err_t live_display_poll(xiaotai_live_input_t *out)
+{
+    if (!out) return XIAOTAI_ERR_INVALID_ARG;
+    if (atomic_load_explicit(&s_state, memory_order_acquire) != LIVE_STATE_READY || (!s_display && !s_key)) {
+        return XIAOTAI_ERR_INVALID_STATE;
+    }
+    if (atomic_exchange_explicit(&s_poll_busy, true, memory_order_acquire)) {
+        return XIAOTAI_ERR_BUSY;
+    }
+
+    xiaotai_live_input_t sample = {0};
+    if (s_display && s_display->read_touch) {
+        const xiaotai_err_t err = read_touch_snapshot(&sample.down, &sample.x, &sample.y);
+        if (err != XIAOTAI_OK) {
+            atomic_store_explicit(&s_poll_busy, false, memory_order_release);
+            return err;
+        }
+    }
+    if (s_key) {
+        const uint32_t raw = s_key->poll(s_key->self);
+        if ((raw & XIAOTAI_INPUT_PRESSED) != 0U) sample.keys |= XIAOTAI_LIVE_KEY_PRESSED;
+        if ((raw & XIAOTAI_INPUT_RELEASED) != 0U) sample.keys |= XIAOTAI_LIVE_KEY_RELEASED;
+    }
+
+    *out = sample;
+    atomic_store_explicit(&s_poll_busy, false, memory_order_release);
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t clear_display_black(const xiaotai_display_t *display, const uint16_t *zero_strip,
+                                         uint16_t strip_rows)
+{
+    const uint16_t width = display->desc.width;
+    const uint32_t height = display->desc.height;
+    for (uint32_t y = 0U; y < height;) {
+        const uint16_t rows = (uint16_t)(height - y < strip_rows ? height - y : strip_rows);
+        const xiaotai_rect_t area = {.x = 0U, .y = (uint16_t)y, .width = width, .height = rows};
+        const xiaotai_err_t err = display->present(display->self, &area, zero_strip);
+        if (err != XIAOTAI_OK) return err;
+        y += rows;
+    }
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t prepare_key(const xiaotai_input_t *key)
+{
+    if (!key->open || !key->poll) return XIAOTAI_ERR_NOT_SUPPORTED;
+    const xiaotai_err_t err = key->open(key->self);
+    if (err != XIAOTAI_OK) return err;
+
+    /* Untouched boot key check on raw hardware bits (20 x 10 ms). */
+    uint32_t raw_events = 0U;
+    for (unsigned i = 0U; i < LIVE_KEY_SELFTEST_POLLS; ++i) {
+        raw_events |= key->poll(key->self);
+        xiaotai_delay_ms(XIAOTAI_INPUT_POLL_MS);
+    }
+    return raw_events != 0U ? XIAOTAI_FAIL : XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs, xiaotai_live_display_t *out)
+{
+    if (!available_needs || !out) return XIAOTAI_ERR_INVALID_ARG;
+
+    unsigned char expected = LIVE_STATE_IDLE;
+    if (!atomic_compare_exchange_strong_explicit(&s_state, &expected, LIVE_STATE_RUNNING,
+                                                 memory_order_acq_rel, memory_order_acquire)) {
+        if (expected == LIVE_STATE_READY) {
+            *available_needs = s_available_needs;
+            *out = s_display_out;
+            return XIAOTAI_OK;
+        }
+        return XIAOTAI_ERR_BUSY;
+    }
+
+    void *strip_raw = NULL;
+    uint16_t *strip = NULL;
+    uint16_t strip_rows = 0U;
+    bool backlight_on = false;
+    const xiaotai_display_t *display = NULL;
+    const xiaotai_input_t *key = NULL;
+    xiaotai_live_display_t local_out = {0};
+
+    xiaotai_err_t err = xiaotai_hal_init();
+    if (err != XIAOTAI_OK) goto fail;
+
+    const uint32_t needs = xiaotai_hal_needs();
+    display = xiaotai_hal_display(0U);
+    key = xiaotai_hal_input(0U);
+
+    if (display) {
+        if (!display->open || !display->present) {
+            err = XIAOTAI_ERR_NOT_SUPPORTED;
+            goto fail;
+        }
+        const xiaotai_display_desc_t *desc = &display->desc;
+        if (desc->width == 0U || desc->height == 0U ||
+            desc->pixel != XIAOTAI_PIXEL_RGB565 || desc->rotation != 0U) {
+            err = XIAOTAI_ERR_NOT_SUPPORTED;
+            goto fail;
+        }
+        if (((desc->flags & XIAOTAI_DISPLAY_EVEN_AREAS) != 0U && (desc->width & 1U) != 0U) ||
+            ((desc->flags & XIAOTAI_DISPLAY_EVEN_ROWS) != 0U && (desc->height & 1U) != 0U)) {
+            err = XIAOTAI_ERR_NOT_SUPPORTED;
+            goto fail;
+        }
+
+        uint32_t rows = desc->transfer_pixels != 0U ? (desc->transfer_pixels / desc->width) : desc->height;
+        if (rows > LIVE_DISPLAY_STRIP_ROWS_MAX) rows = LIVE_DISPLAY_STRIP_ROWS_MAX;
+        if (rows > desc->height) rows = desc->height;
+        if ((desc->flags & XIAOTAI_DISPLAY_EVEN_ROWS) != 0U) rows &= ~1U;
+        if (rows == 0U) {
+            err = XIAOTAI_ERR_NOT_SUPPORTED;
+            goto fail;
+        }
+
+        const size_t align = strip_alignment(desc->buffer_align);
+        if (align == 0U) {
+            err = XIAOTAI_ERR_NOT_SUPPORTED;
+            goto fail;
+        }
+
+        const size_t strip_pixels = (size_t)desc->width * (size_t)rows;
+        if (strip_pixels == 0U || strip_pixels > SIZE_MAX / sizeof(uint16_t)) {
+            err = XIAOTAI_ERR_NO_MEM;
+            goto fail;
+        }
+        const size_t strip_bytes = strip_pixels * sizeof(uint16_t);
+        const size_t pad = align - 1U;
+        if (strip_bytes > SIZE_MAX - pad) {
+            err = XIAOTAI_ERR_NO_MEM;
+            goto fail;
+        }
+        strip_raw = xiaotai_mem_alloc(XIAOTAI_MEM_DMA, strip_bytes + pad);
+        if (!strip_raw) {
+            err = XIAOTAI_ERR_NO_MEM;
+            goto fail;
+        }
+        strip = (uint16_t *)(((uintptr_t)strip_raw + (uintptr_t)pad) & ~(uintptr_t)pad);
+        memset(strip, 0, strip_bytes);
+        strip_rows = (uint16_t)rows;
+
+        err = display->open(display->self, NULL);
+        if (err != XIAOTAI_OK) goto fail;
+
+        err = clear_display_black(display, strip, strip_rows);
+        if (err != XIAOTAI_OK) goto fail;
+
+        if (display->set_backlight) {
+            err = display->set_backlight(display->self, 100U);
+            if (err != XIAOTAI_OK) goto fail;
+            backlight_on = true;
+        }
+
+        local_out.width = desc->width;
+        local_out.height = desc->height;
+        local_out.strip_rows = strip_rows;
+        local_out.swap_bytes = (desc->flags & XIAOTAI_DISPLAY_SWAP_BYTES) != 0U;
+        local_out.present = live_display_present;
+        local_out.poll = live_display_poll;
+    }
+
+    if (key) {
+        err = prepare_key(key);
+        if (err != XIAOTAI_OK) goto fail;
+        if (!display) local_out.poll = live_display_poll;
+    }
+
+    atomic_store_explicit(&s_display_busy, false, memory_order_release);
+    atomic_store_explicit(&s_poll_busy, false, memory_order_release);
+
+    if (display && display->read_touch) {
+        atomic_store_explicit(&s_touch_seq, 0U, memory_order_relaxed);
+        atomic_store_explicit(&s_touch_err, XIAOTAI_OK, memory_order_relaxed);
+        atomic_store_explicit(&s_touch_down, false, memory_order_relaxed);
+        atomic_store_explicit(&s_touch_x, 0U, memory_order_relaxed);
+        atomic_store_explicit(&s_touch_y, 0U, memory_order_relaxed);
+        atomic_store_explicit(&s_touch_stop, false, memory_order_relaxed);
+        atomic_store_explicit(&s_touch_running, true, memory_order_release);
+
+        const xiaotai_task_config_t task_cfg = {
+            .name = "live_touch",
+            .entry = touch_sampler_task,
+            .arg = (void *)display,
+            .stack_bytes = LIVE_TOUCH_STACK_BYTES,
+            .stack = XIAOTAI_MEM_INTERNAL,
+            .priority = LIVE_TOUCH_TASK_PRIORITY,
+            .core = XIAOTAI_CORE_ANY,
+        };
+        err = xiaotai_task_create(&task_cfg, &s_touch_task);
+        if (err != XIAOTAI_OK) {
+            atomic_store_explicit(&s_touch_running, false, memory_order_release);
+            goto fail;
+        }
+    }
+
+    s_display = display;
+    s_key = key;
+    s_strip_raw = strip_raw;
+    s_strip = strip;
+    s_strip_rows = strip_rows;
+    s_available_needs = needs;
+    s_display_out = local_out;
+    atomic_store_explicit(&s_state, LIVE_STATE_READY, memory_order_release);
+
+    *available_needs = needs;
+    *out = local_out;
+    return XIAOTAI_OK;
+
+fail:
+    if (backlight_on && display && display->set_backlight) {
+        (void)display->set_backlight(display->self, 0U);
+    }
+    xiaotai_mem_free(strip_raw);
+    s_display = NULL;
+    s_key = NULL;
+    s_strip_raw = NULL;
+    s_strip = NULL;
+    s_strip_rows = 0U;
+    s_available_needs = 0U;
+    memset(&s_display_out, 0, sizeof(s_display_out));
+    atomic_store_explicit(&s_display_busy, false, memory_order_relaxed);
+    atomic_store_explicit(&s_poll_busy, false, memory_order_relaxed);
+    atomic_store_explicit(&s_state, LIVE_STATE_IDLE, memory_order_release);
+    return err;
+}
+
+#ifdef XIAOTAI_HAL_LIVE_TEST
+void xiaotai_hal_live_test_stop(void);
+void xiaotai_hal_live_test_stop(void)
+{
+    atomic_store_explicit(&s_touch_stop, true, memory_order_release);
+    while (atomic_load_explicit(&s_touch_running, memory_order_acquire)) {
+        xiaotai_task_notify(&s_touch_task);
+        xiaotai_delay_ms(1U);
+    }
+    xiaotai_mem_free(s_strip_raw);
+    s_display = NULL;
+    s_key = NULL;
+    s_strip_raw = NULL;
+    s_strip = NULL;
+    s_strip_rows = 0U;
+    s_available_needs = 0U;
+    memset(&s_display_out, 0, sizeof(s_display_out));
+    atomic_store_explicit(&s_display_busy, false, memory_order_relaxed);
+    atomic_store_explicit(&s_poll_busy, false, memory_order_relaxed);
+    atomic_store_explicit(&s_state, LIVE_STATE_IDLE, memory_order_release);
+}
+#endif
