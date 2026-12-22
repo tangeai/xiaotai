@@ -12,6 +12,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "xiaotai/framework.h"
 #include "xiaotai/port/err.h"
 
 #ifdef __cplusplus
@@ -172,6 +173,24 @@ xiaotai_err_t xiaotai_net_live_snapshot(xiaotai_live_network_t *out);
  * bridge handles. Returns XIAOTAI_ERR_INVALID_ARG on NULL out; errors leave
  * *out untouched. */
 xiaotai_err_t xiaotai_net_live_pump_get(xiaotai_live_pump_t *out);
+
+/* [glue] L4a production network module descriptor provider. Internally wraps
+ * xiaotai_net_configure() and xiaotai_engine_net_init/start, filling *out by
+ * value before xiaotai_framework_start(). Returns XIAOTAI_ERR_INVALID_ARG on
+ * NULL out; errors leave *out untouched. */
+xiaotai_err_t xiaotai_net_live_module(const char *url, xiaotai_module_t *out);
+
+/* [glue] L1 app/status_panel production UI application descriptor provider.
+ * Wraps live_screen binding and poll/render stepping, filling *out by value
+ * before xiaotai_framework_start(). Returns XIAOTAI_ERR_INVALID_ARG on NULL
+ * out; errors leave *out untouched. */
+xiaotai_err_t xiaotai_live_ui_app(xiaotai_application_t *out);
+
+/* [glue] L1 app/desk_console production console application descriptor
+ * provider. Wraps live_commands execution entry, filling *out by value before
+ * xiaotai_framework_start(). Returns XIAOTAI_ERR_INVALID_ARG on NULL out;
+ * errors leave *out untouched. */
+xiaotai_err_t xiaotai_live_console_app(xiaotai_application_t *out);
 
 #ifdef __cplusplus
 }
