@@ -17,12 +17,12 @@ static ft6336_config_t cfg = {.address = 0x38,
                               .mirror_x = true,
                               .swap_xy = true};
 static xiaotai_i2c_t *bus;
-static uint8_t chip = 0x64, vendor = 0x11, variant = 2, raw[13];
+static uint8_t chip = 0x64, firmware = 0x03, vendor = 0x20, mode, raw[13];
 static unsigned step, calls;
 static uint8_t regs[4];
 static int64_t low, high;
 static bool virtual_reset, timing, inject, slow, fail_pin, fail_sub;
-static uint8_t fail_reg;
+static int fail_reg = -1;
 static const xiaotai_gpio_ops_t *gpio;
 static atomic_bool hold, entered, stop;
 static xiaotai_gpio_irq_t handler;
@@ -118,8 +118,8 @@ static int respond(uint32_t addr, const uint8_t *tx, uint32_t n, uint8_t *rx, ui
     ft6336_frame_t nested;
     assert(ft6336_read(&dev, &nested, 0) == XIAOTAI_ERR_BUSY);
     assert(ft6336_driver.open(&dev, query, bus, &cfg, 0) == XIAOTAI_ERR_BUSY);
-    if (step < 3) {
-        const uint8_t regs[] = {0xa3, 0xa8, 0xa0}, values[] = {chip, vendor, variant};
+    if (step < 4) {
+        const uint8_t regs[] = {0xa3, 0xa6, 0xa8, 0x00}, values[] = {chip, firmware, vendor, mode};
         assert(*tx == regs[step] && len == 1);
         if (*tx == fail_reg)
             return XIAOTAI_FAIL;
@@ -185,7 +185,7 @@ static void frames(void)
     }
     fail_reg = 2;
     reject(XIAOTAI_FAIL);
-    fail_reg = 0;
+    fail_reg = -1;
     slow = true;
     reject(XIAOTAI_ERR_TIMEOUT);
     slow = false;
@@ -251,20 +251,37 @@ int main(void)
     cfg.address = 0x70;
     assert(start() == XIAOTAI_ERR_INVALID_ARG && !calls);
     cfg.address = 0x38;
-    chip = 0x36;
-    assert(start() == XIAOTAI_ERR_INVALID_RESPONSE);
+    // CoreS3-SE report (M5GFX #276): CIPHER/FIRMID/VENDID = 64/03/20.
+    assert(!start());
+    assert(step == 4 && !ft6336_close(&dev, 100));
+    const uint8_t bad[][4] = {
+        {0x36, 3, 0x20, 0}, {0, 0, 0, 0}, {0xff, 0xff, 0xff, 0xff},
+        {0x64, 0, 0x20, 0}, {0x64, 0xff, 0x20, 0}, {0x64, 3, 0, 0},
+        {0x64, 3, 0xff, 0}, {0x64, 3, 0x20, 0x40}, {0x64, 3, 0x20, 0xff},
+    };
+    for (unsigned j = 0; j < sizeof bad / sizeof bad[0]; j++) {
+        chip = bad[j][0];
+        firmware = bad[j][1];
+        vendor = bad[j][2];
+        mode = bad[j][3];
+        assert(start() == XIAOTAI_ERR_INVALID_RESPONSE);
+        assert(!ft6336_pending(&dev) && ft6336_read(&dev, &f, 0) == XIAOTAI_ERR_INVALID_STATE);
+    }
     chip = 0x64;
-    vendor = 3;
-    assert(start() == XIAOTAI_ERR_INVALID_RESPONSE);
+    firmware = 0x10;
     vendor = 0x11;
-    variant = 0;
-    assert(start() == XIAOTAI_ERR_INVALID_RESPONSE);
-    variant = 1;
-    fail_reg = 0xa8;
-    assert(start() == XIAOTAI_FAIL);
-    fail_reg = 0;
+    mode = 0;
+    const uint8_t faults[] = {0xa3, 0xa6, 0xa8, 0x00};
+    for (unsigned j = 0; j < sizeof faults; j++) {
+        fail_reg = faults[j];
+        assert(start() == XIAOTAI_FAIL && step == j);
+        assert(!ft6336_pending(&dev) && ft6336_read(&dev, &f, 0) == XIAOTAI_ERR_INVALID_STATE);
+        fail_reg = -1;
+        assert(!start() && !ft6336_close(&dev, 100));
+    }
+    firmware = 0x12;
+    vendor = 0x42; // Synthetic non-sentinel value, not a module allowlist.
     resets();
-    variant = 2;
     assert(!gpio->open(2, XIAOTAI_GPIO_INPUT, 0, 100, &cfg.irq));
     fail_sub = true;
     assert(start() == XIAOTAI_FAIL && !ft6336_pending(&dev));

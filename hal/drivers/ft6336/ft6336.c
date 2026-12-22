@@ -73,17 +73,21 @@ static int identify(ft6336_t *d, budget_t b)
         if (e)
             return e;
     }
-    // Work mode register map: CIPHER_HIGH is shared. Whitelist only
-    // default VENDOR and CIPHER_LOW 01 (G) / 02 (U).
-    uint8_t high, vendor, low;
-    int e = fetch(d, b, 0xa3, &high, 1);
+    // Assembly selects the model. A3 is shared, A6 is firmware and A8
+    // varies by module. A0 is not established for the target assemblies.
+    uint8_t chip, firmware, vendor, mode;
+    int e = fetch(d, b, 0xa3, &chip, 1);
+    if (!e)
+        e = fetch(d, b, 0xa6, &firmware, 1);
     if (!e)
         e = fetch(d, b, 0xa8, &vendor, 1);
     if (!e)
-        e = fetch(d, b, 0xa0, &low, 1);
+        e = fetch(d, b, 0x00, &mode, 1);
     if (e)
         return e;
-    return high == 0x64 && vendor == 0x11 && (low == 1 || low == 2) ? 0 : XIAOTAI_ERR_INVALID_RESPONSE;
+    if (chip != 0x64 || mode != 0 || !firmware || firmware == 0xff || !vendor || vendor == 0xff)
+        return XIAOTAI_ERR_INVALID_RESPONSE;
+    return 0;
 }
 static void edge(void *ctx, uint32_t level, uint64_t stamp)
 {
