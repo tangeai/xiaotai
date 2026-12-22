@@ -338,34 +338,65 @@ static void test_pending_key_release_on_busy_and_guards(void)
     assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && !acted);
     assert(g_post_count == 5U); /* MUST NOT post ROOM_LISTEN to new gen 202! */
 
-    /* Case 4: Already returned to non-TALK (ptt == 0) via another path clears pending
-     * without posting a redundant LISTEN. */
-    g_next_input = (xiaotai_live_input_t){.keys = XIAOTAI_LIVE_KEY_PRESSED};
+    /* Case 4: Same-generation rapid double press-release FIFO race:
+     * TALK1 active (ptt==1) -> LISTEN1 queued -> TALK2 queued (snapshot still
+     * reflects old ptt==1!) -> second KEY_RELEASED (LISTEN2) hits BUSY ->
+     * owner executes LISTEN1 so snapshot transiently shows ptt==0 while TALK2
+     * is still queued behind it -> next keys==0 poll MUST STILL deliver
+     * ROOM_LISTEN(202) so FIFO closes the mic after TALK2! */
+    g_snap.room.state = XIAOTAI_UI_SESSION_ACTIVE;
+    g_snap.room.generation = 202U;
+    g_snap.ptt = 1U; /* TALK1 active */
+
+    /* LISTEN1 queued while snapshot still shows ptt==1. */
+    g_next_input = (xiaotai_live_input_t){.keys = XIAOTAI_LIVE_KEY_RELEASED};
     assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && acted);
-    assert(g_post_count == 6U && g_last_post.generation == 202U);
-    g_snap.ptt = 1U;
+    assert(g_post_count == 6U && g_last_post.action == XIAOTAI_UI_ROOM_LISTEN && g_last_post.generation == 202U);
 
-    g_post_busy_left = 1U;
-    g_next_input = (xiaotai_live_input_t){.keys = XIAOTAI_LIVE_KEY_RELEASED};
-    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_ERR_BUSY && g_post_count == 6U);
-
-    g_snap.ptt = 0U; /* switched back to non-TALK already */
-    g_next_input = (xiaotai_live_input_t){.keys = 0U};
-    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && !acted && g_post_count == 6U);
-
-    /* Case 5: New KEY_PRESSED cancels stale pending release and posts TALK normally. */
-    g_snap.ptt = 1U;
-    g_post_busy_left = 1U;
-    g_next_input = (xiaotai_live_input_t){.keys = XIAOTAI_LIVE_KEY_RELEASED};
-    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_ERR_BUSY && g_post_count == 6U);
-
+    /* TALK2 queued while snapshot still shows old ptt==1 (owner has not drained LISTEN1 yet). */
     g_next_input = (xiaotai_live_input_t){.keys = XIAOTAI_LIVE_KEY_PRESSED};
     assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && acted);
     assert(g_post_count == 7U && g_last_post.action == XIAOTAI_UI_ROOM_TALK && g_last_post.generation == 202U);
 
+    /* Second release (LISTEN2) hits BUSY while snapshot still shows old ptt==1. */
+    g_post_busy_left = 1U;
+    g_next_input = (xiaotai_live_input_t){.keys = XIAOTAI_LIVE_KEY_RELEASED};
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_ERR_BUSY && g_post_count == 7U);
+
+    /* Owner now executes LISTEN1 -> snapshot transiently becomes ptt==0 while TALK2 is still queued! */
+    g_snap.ptt = 0U;
+    g_next_input = (xiaotai_live_input_t){.keys = 0U};
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && acted);
+    assert(g_post_count == 8U && g_last_post.action == XIAOTAI_UI_ROOM_LISTEN && g_last_post.generation == 202U);
+
+    /* Once LISTEN2 succeeds, further keys==0 polls do NOT repeat ROOM_LISTEN. */
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && !acted && g_post_count == 8U);
+
+    /* Case 4b: Room exit (state != ACTIVE) clears pending release cleanly without posting LISTEN. */
+    g_snap.ptt = 1U;
+    g_post_busy_left = 1U;
+    g_next_input = (xiaotai_live_input_t){.keys = XIAOTAI_LIVE_KEY_RELEASED};
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_ERR_BUSY && g_post_count == 8U);
+    g_snap.room.state = XIAOTAI_UI_SESSION_IDLE;
+    g_snap.ptt = 0U;
+    g_next_input = (xiaotai_live_input_t){.keys = 0U};
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && !acted && g_post_count == 8U);
+
+    /* Case 5: New KEY_PRESSED cancels stale pending release and posts TALK normally. */
+    g_snap.room.state = XIAOTAI_UI_SESSION_ACTIVE;
+    g_snap.room.generation = 202U;
+    g_snap.ptt = 1U;
+    g_post_busy_left = 1U;
+    g_next_input = (xiaotai_live_input_t){.keys = XIAOTAI_LIVE_KEY_RELEASED};
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_ERR_BUSY && g_post_count == 8U);
+
+    g_next_input = (xiaotai_live_input_t){.keys = XIAOTAI_LIVE_KEY_PRESSED};
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && acted);
+    assert(g_post_count == 9U && g_last_post.action == XIAOTAI_UI_ROOM_TALK && g_last_post.generation == 202U);
+
     /* Next keys==0 poll MUST NOT fire the canceled old pending release! */
     g_next_input = (xiaotai_live_input_t){.keys = 0U};
-    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && !acted && g_post_count == 7U);
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && !acted && g_post_count == 9U);
 
     xiaotai_live_ui_reset();
 }

@@ -901,7 +901,6 @@ static bool s_ui_touch_down;
 static uint64_t s_ui_last_room_gen;
 static bool s_ui_pending_release;
 static uint64_t s_ui_pending_release_gen;
-static uint64_t s_ui_talk_queued_gen;
 
 static void clear_pending_release(void)
 {
@@ -913,7 +912,6 @@ static void reset_ui_input_state(void)
 {
     s_ui_touch_down = false;
     s_ui_last_room_gen = 0U;
-    s_ui_talk_queued_gen = 0U;
     clear_pending_release();
 }
 
@@ -958,11 +956,6 @@ static xiaotai_err_t dispatch_key_edges(const xiaotai_live_screen_t *screen, uin
     }
 
     s_ui_last_room_gen = (snap.room.state == XIAOTAI_UI_SESSION_ACTIVE) ? snap.room.generation : 0U;
-    if (snap.room.state != XIAOTAI_UI_SESSION_ACTIVE ||
-        snap.room.generation != s_ui_talk_queued_gen ||
-        snap.ptt != 0U) {
-        s_ui_talk_queued_gen = 0U;
-    }
 
     if (released || (!pressed && s_ui_pending_release)) {
         const bool is_retry = !released && s_ui_pending_release;
@@ -970,27 +963,17 @@ static xiaotai_err_t dispatch_key_edges(const xiaotai_live_screen_t *screen, uin
             clear_pending_release();
             return XIAOTAI_OK;
         }
-        if (is_retry) {
-            if (s_ui_pending_release_gen != 0U) {
-                if (snap.room.generation != s_ui_pending_release_gen) {
-                    /* Room changed generation: clear pending release, never affect new room. */
-                    clear_pending_release();
-                    return XIAOTAI_OK;
-                }
-                if (snap.ptt == 0U && s_ui_talk_queued_gen != snap.room.generation) {
-                    /* Room already returned to non-TALK state. */
-                    clear_pending_release();
-                    return XIAOTAI_OK;
-                }
-            } else if (snap.ptt == 0U) {
-                clear_pending_release();
-                return XIAOTAI_OK;
-            }
+        if (is_retry && s_ui_pending_release_gen != 0U && snap.room.generation != s_ui_pending_release_gen) {
+            /* Room changed generation: clear pending release, never affect new room. */
+            clear_pending_release();
+            return XIAOTAI_OK;
         }
+        /* Never clear pending_release solely from transient snap.ptt == 0:
+         * an earlier LISTEN1 + queued TALK2 in FIFO can momentarily show ptt==0
+         * before TALK2 dequeues. Deliver one ROOM_LISTEN into FIFO to close. */
         const xiaotai_err_t perr = post_action(XIAOTAI_UI_ROOM_LISTEN, snap.room.generation, 0U, 0U);
         if (perr == XIAOTAI_OK) {
             clear_pending_release();
-            s_ui_talk_queued_gen = 0U;
             if (acted) *acted = true;
         } else if (perr == XIAOTAI_ERR_BUSY) {
             s_ui_pending_release = true;
@@ -1003,10 +986,7 @@ static xiaotai_err_t dispatch_key_edges(const xiaotai_live_screen_t *screen, uin
 
     if (snap.room.state == XIAOTAI_UI_SESSION_ACTIVE && pressed) {
         const xiaotai_err_t perr = post_action(XIAOTAI_UI_ROOM_TALK, snap.room.generation, 0U, 0U);
-        if (perr == XIAOTAI_OK) {
-            s_ui_talk_queued_gen = snap.room.generation;
-            if (acted) *acted = true;
-        }
+        if (perr == XIAOTAI_OK && acted) *acted = true;
         return perr;
     }
     if (!pressed) return XIAOTAI_OK;
