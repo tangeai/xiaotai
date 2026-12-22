@@ -205,14 +205,45 @@ int main(void)
     lines(false, false);
     lines(false, true);
     tinyusb_event_t detached = {.id = TINYUSB_EVENT_DETACHED};
+    tinyusb_event_t attached = {.id = TINYUSB_EVENT_ATTACHED};
     usb.event_cb(&detached, NULL);
     lines(true, false);
     assert(!downloads && !resets);
+
+    /* Missed disconnect followed by reconnect (ATTACHED only) must clear arming. */
+    lines(false, true);
+    usb.event_cb(&attached, NULL);
+    lines(false, false);
+    assert(!downloads && !resets);
+
+    lines(false, true);
+    lines(true, true);
+    usb.event_cb(&attached, NULL);
+    lines(true, false);
+    assert(!downloads && !resets);
+
+    /* Reconnect via ATTACHED must also clear any stale write-stall latch. */
+    assert(xiaotai_console_write("e", 1) == XIAOTAI_ERR_TIMEOUT);
+    const TickType_t stalled_at = now;
+    assert(xiaotai_console_write("f", 1) == XIAOTAI_ERR_TIMEOUT && now == stalled_at);
+    usb.event_cb(&attached, NULL);
+    assert(xiaotai_console_write("g", 1) == XIAOTAI_ERR_TIMEOUT &&
+           now == stalled_at + XIAOTAI_CONSOLE_WRITE_TIMEOUT_MS);
+
+    /* Forward reset sequences remain intact after reconnect cleanup. */
     lines(false, true);
     lines(true, true);
     lines(true, false);
 #if CONFIG_IDF_TARGET_ESP32S31
     assert(downloads == 1);
+#else
+    assert(!downloads);
+#endif
+    assert(!resets);
+    lines(false, true);
+    lines(true, false);
+#if CONFIG_IDF_TARGET_ESP32S31
+    assert(downloads == 2);
 #else
     assert(!downloads);
 #endif

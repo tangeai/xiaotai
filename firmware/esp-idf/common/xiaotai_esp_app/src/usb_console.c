@@ -171,6 +171,7 @@ static void on_line_state(int itf, cdcacm_event_t *event)
     const bool dtr = event->line_state_changed_data.dtr, rts = event->line_state_changed_data.rts;
     if (!dtr && rts) s_armed = true;
     else if (s_armed && s_prev_rts && !rts) {
+        s_armed = false;
         if (dtr) reboot_to_download();
         else esp_restart();
     } else if (!rts) s_armed = false;
@@ -186,7 +187,10 @@ static void on_rx(int itf, cdcacm_event_t *event)
 static void on_event(tinyusb_event_t *event, void *arg)
 {
     (void)arg;
-    if (event->id == TINYUSB_EVENT_DETACHED) s_armed = s_prev_rts = false;
+    if (event->id == TINYUSB_EVENT_ATTACHED || event->id == TINYUSB_EVENT_DETACHED) {
+        s_armed = s_prev_rts = false;
+        atomic_store(&s_stalled, false);
+    }
 }
 
 xiaotai_err_t usb_console_start(void)

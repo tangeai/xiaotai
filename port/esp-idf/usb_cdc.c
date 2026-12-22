@@ -153,7 +153,10 @@ static void on_rx(int itf, cdcacm_event_t *event)
 static void on_event(tinyusb_event_t *event, void *arg)
 {
     (void)arg;
-    if (event->id == TINYUSB_EVENT_DETACHED) s_armed = s_prev_rts = false;
+    if (event->id == TINYUSB_EVENT_ATTACHED || event->id == TINYUSB_EVENT_DETACHED) {
+        s_armed = s_prev_rts = false;
+        atomic_store(&s_stalled, false);
+    }
 }
 
 /* Bind the existing FILE objects, shared by tasks, before other users open

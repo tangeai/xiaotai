@@ -28,7 +28,8 @@ typedef int esp_err_t;
 #define ESP_ERR_NO_MEM 0x101
 #define ESP_MAC_BASE 0
 #define TINYUSB_CDC_ACM_0 0
-#define TINYUSB_EVENT_DETACHED 2
+#define TINYUSB_EVENT_ATTACHED 0
+#define TINYUSB_EVENT_DETACHED 1
 typedef struct { int id; } tinyusb_event_t;
 typedef struct { struct { bool dtr, rts; } line_state_changed_data; } cdcacm_event_t;
 typedef struct {
