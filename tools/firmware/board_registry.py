@@ -38,7 +38,9 @@ CAPABILITY_PERIPHERALS = {
 
 
 class ManifestError(ValueError):
-    pass
+    def __init__(self, message, path=""):
+        super().__init__(message)
+        self.path = path
 
 
 @dataclass(frozen=True)
@@ -157,9 +159,11 @@ def _validate_peripherals(spec: Any, capabilities: set[str], layout: str | None)
         if presence not in ("required", "optional", "absent"):
             raise ManifestError(f"peripherals.{name} requires required, optional, or absent presence")
         if presence == "absent" and len(device) != 1:
-            raise ManifestError(f"peripherals.{name}: absent devices cannot have specifications")
+            raise ManifestError(f"peripherals.{name}: absent devices cannot have specifications",
+                                f"/peripherals/{name}/presence")
         if ("width" in device) != ("height" in device):
-            raise ManifestError(f"peripherals.{name} requires both width and height")
+            raise ManifestError(f"peripherals.{name} requires both width and height",
+                                f"/peripherals/{name}/" + ("height" if "width" in device else "width"))
         for key in {"width", "height", "color_bits", "count", "sample_rate_hz", "channels"} & device.keys():
             if type(device[key]) is not int or device[key] <= 0:
                 raise ManifestError(f"peripherals.{name}.{key} must be a positive integer")
@@ -167,13 +171,13 @@ def _validate_peripherals(spec: Any, capabilities: set[str], layout: str | None)
             raise ManifestError(f"peripherals.{name}.part must be a non-empty string")
         if name == "display" and presence != "absent":
             if device.get("kind") not in ("color-lcd", "text-oled"):
-                raise ManifestError("peripherals.display requires color-lcd or text-oled kind")
+                raise ManifestError("peripherals.display requires color-lcd or text-oled kind", "/peripherals/display/kind")
             if device["kind"] == "color-lcd" and ("display" not in capabilities or layout == "none"):
-                raise ManifestError("peripherals.display requires a color display layout")
+                raise ManifestError("peripherals.display requires a color display layout", "/peripherals/display/kind")
         if "codec" in device:
             codec = device["codec"]
             if codec not in ("h264", "mjpeg") or f"camera-{codec}" not in capabilities:
-                raise ManifestError("peripherals.camera.codec disagrees with board capabilities")
+                raise ManifestError("peripherals.camera.codec disagrees with board capabilities", "/peripherals/camera/codec")
 
 
 def _validate_schema2_hardware(data: dict[str, Any], capabilities: set[str]) -> None:
@@ -181,7 +185,7 @@ def _validate_schema2_hardware(data: dict[str, Any], capabilities: set[str]) -> 
     if not isinstance(tier, str) or tier not in TIERS:
         raise ManifestError("tier must be T1, T2, or T3")
     if tier == "T3" and "camera-h264" not in capabilities:
-        raise ManifestError("tier T3 requires the camera-h264 capability")
+        raise ManifestError("tier T3 requires the camera-h264 capability", "/tier")
     peripherals = data["peripherals"]
     _validate_peripherals(peripherals, capabilities, None)
     present = {name for name, device in peripherals.items() if device["presence"] != "absent"}
@@ -189,13 +193,13 @@ def _validate_schema2_hardware(data: dict[str, Any], capabilities: set[str]) -> 
         missing = [name for name in names if name not in present]
         if capability in capabilities and missing:
             raise ManifestError(
-                f"capability {capability} requires peripherals: {', '.join(missing)}"
+                f"capability {capability} requires peripherals: {', '.join(missing)}", f"/peripherals/{missing[0]}"
             )
     declared = {name for names in CAPABILITY_PERIPHERALS.values() for name in names}
     for name in sorted(present & declared):
         backing = [cap for cap, names in CAPABILITY_PERIPHERALS.items() if name in names]
         if not capabilities & set(backing):
-            raise ManifestError(f"peripherals.{name} is declared without a matching capability")
+            raise ManifestError(f"peripherals.{name} is declared without a matching capability", f"/peripherals/{name}/presence")
 
 
 def validate_manifest(
@@ -253,12 +257,26 @@ def validate_manifest(
         raise ManifestError("capabilities must be unique lowercase kebab-case strings")
 
     resources = _require_type(data, "resources", dict)
-    if set(resources) != {"flash_bytes", "psram_bytes"}:
-        raise ManifestError("resources requires only flash_bytes and psram_bytes")
-    for key, value in resources.items():
-        if value is not None and (not isinstance(value, int) or isinstance(value, bool) or value <= 0):
-            raise ManifestError(f"resources.{key} must be a positive integer or null")
+    base = {"flash_bytes", "psram_bytes"}
+    optional = {"ram_bytes", "reserved_bytes", "octal_memory"} if version == 2 else set()
+    if not base <= resources.keys() <= base | optional:
+        raise ManifestError("resources requires flash_bytes and psram_bytes")
+    if type(resources.get("octal_memory", False)) is not bool:
+        raise ManifestError("resources.octal_memory must be boolean")
+    for key in base | ({"ram_bytes"} & resources.keys()):
+        value = resources[key]
+        if value is None and key in base:
+            continue
+        minimum = 0 if key == "psram_bytes" and version == 2 else 1
+        if type(value) is not int or value < minimum:
+            raise ManifestError(f"resources.{key} must be an integer >= {minimum}")
     if version == 2:
+        reserved = resources.get("reserved_bytes", {})
+        if not isinstance(reserved, dict) or ("reserved_bytes" in resources and not reserved):
+            raise ManifestError("invalid resources.reserved_bytes")
+        for key, amount in reserved.items():
+            if key not in base | {"ram_bytes"} or type(amount) is not int or not 0 <= amount <= (resources.get(key) or 0):
+                raise ManifestError(f"invalid resources.reserved_bytes.{key}")
         _validate_schema2_hardware(data, set(capabilities))
         if "wiring" in data:
             try:

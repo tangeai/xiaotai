@@ -31,7 +31,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from firmware import board_codegen, board_registry, product_registry  # noqa: E402
+from firmware import board_codegen, board_registry, product_registry, product_build  # noqa: E402
 
 HEADER_NAME = "xiaotai_product_config.h"
 CMAKE_NAME = "xiaotai_3_0.cmake"
@@ -224,13 +224,18 @@ def validate(root: Path, board_path: Path, product_path: Path) -> tuple[dict[str
         if board.get("schema_version") != 2:
             raise ConfigError("3.0 生成器只收 schema_version 2 的板清单")
         try:
+            if "wiring" in board and not board_path.resolve().is_relative_to((root / "boards").resolve()):
+                board = {**board, "project_dir": board_registry.GENERIC_APP}
             board_registry.validate_manifest(root, board_path, board,
                                              board_registry.load_interaction_profiles(root),
                                              board_registry.load_layout_profiles(root))
         except board_registry.ManifestError as exc:
             raise ConfigError(f"板清单不合格：{exc}") from None
     registry = product_registry.load_interaction_registry(root)
-    errors = product_registry.validate_product(product, product_path.parent.name, registry)
+    directory = product_path.parent.name
+    if "wiring" in board and not product_path.resolve().is_relative_to((root / "products").resolve()):
+        directory = product.get("id")
+    errors = product_registry.validate_product(product, directory, registry)
     if errors:
         raise ConfigError("产品清单不合格：\n  " + "\n  ".join(errors))
     try:
@@ -314,8 +319,23 @@ def board_title(board: dict[str, Any]) -> str:
     return title
 
 
-def render(root: Path, board_path: Path, product_path: Path) -> dict[str, bytes]:
+def standalone(board, board_path, product_path, root):
+    return "wiring" in board and (
+        not board_path.resolve().is_relative_to((root / "boards").resolve())
+        or "display" not in board["capabilities"]
+        or board["project_dir"] == board_registry.GENERIC_APP
+        or product_path.resolve() != (root / COMPANION).resolve())
+
+
+def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False) -> dict[str, bytes]:
     board, product = validate(root, board_path, product_path)
+    isolated = standalone(board, board_path, product_path, root)
+    if isolated:
+        board = product_build.select(board, product)
+        report = product_build.budget(board, product, tirtc)
+        failures = list(product_build.errors(report))
+        if failures:
+            raise ConfigError(json.dumps(failures))
     needs = product_needs(root, board, product)
     bits = need_bits(root)
     mask = sum(bits[name] for name in needs)
@@ -331,7 +351,8 @@ def render(root: Path, board_path: Path, product_path: Path) -> dict[str, bytes]
         board_rel = f'external/{board["id"]}/board.json'
     else:
         board_rel = relative(root, board_path)
-    product_rel = relative(root, product_path)
+    product_rel = (relative(root, product_path) if product_path.resolve().is_relative_to((root / "products").resolve())
+                   else f'external/{product["id"]}/product.json')
     source = f"{board_rel} + {product_rel} + {VERSION_FILE.as_posix()}"
     values = (
         ("PRODUCT_ID", c_string(product["id"])),
@@ -355,6 +376,26 @@ def render(root: Path, board_path: Path, product_path: Path) -> dict[str, bytes]
         ("PRODUCT_VOICE_CONTROL", "1" if voice else "0"),
         ("PRODUCT_RING_TIMEOUT_S", f"{timeout}"),
     )
+    if isolated:
+        shared = product_build.components(product)
+        selected = {"xiaotai_port", "xiaotai_hal", "xiaotai_hal_drivers", "xiaotai_hal_hosted",
+                    "xiaotai_hal_camera", *shared}
+        if selected & {"xiaotai_call", "xiaotai_intercom"}:
+            selected.update(("xiaotai_media", "xiaotai_rtc"))
+        if selected & {"xiaotai_ai_chat", "xiaotai_contacts"}:
+            selected.add("xiaotai_json")
+        components = [c for c, wanted in COMPONENTS if c in selected and
+                      (wanted(facts) or c == "xiaotai_hal_drivers")]
+        flags = {name: name in product["features"] for name in product_registry.FEATURE_CAPABILITIES}
+        flags["display"] = "display" in facts.caps
+        flags["color"] = board["peripherals"].get("display", {}).get("kind") == "color-lcd"
+        values += tuple(("ENABLE_" + k.upper(), str(int(v))) for k, v in flags.items())
+        values += tuple(("BOARD_" + k.upper(), str(v if v is not None else -1))
+                        for k, v in report["capacity"].items())
+        values += tuple(("ESTIMATED_" + k.upper(), str(v)) for k, v in report["total"].items())
+        values += tuple(("SCREEN_" + axis.upper(), str(board["peripherals"].get("display", {}).get(axis, 0)))
+                        for axis in ("width", "height"))
+        values += (("PRODUCT_APPS", ", ".join("{.name = " + c_string(a) + "}" for a in product["applications"])),)
     guard = "XIAOTAI_PRODUCT_CONFIG_H"
     header = [
         "/* SPDX-License-Identifier: MIT */",
@@ -398,6 +439,11 @@ def render(root: Path, board_path: Path, product_path: Path) -> dict[str, bytes]
         "",
     ]
     files = {HEADER_NAME: "\n".join(header).encode("utf-8")}
+    if isolated:
+        files["budget.json"] = (json.dumps(report, indent=2) + "\n").encode()
+        cmake.insert(-1, f'set(XIAOTAI_SHARED_COMPONENTS {" ".join(shared)})')
+        for key, enabled in flags.items():
+            cmake.insert(-1, f'set(XIAOTAI_ENABLE_{key.upper()} {int(enabled)})')
     if facts.esp:
         for cap, name in (("camera-h264", "H264"), ("camera-mjpeg", "MJPEG"),
                           ("wifi-hosted", "HOSTED"), ("usb-cdc", "USB_CDC")):
@@ -424,6 +470,8 @@ def main_component_drift(root: Path, board_path: Path) -> list[str]:
     main 也不该去要（否则换板或改清单后只在编译期才炸）。没有 main/CMakeLists.txt
     的工程（主机样例）不查。"""
     board = read_json(board_path)
+    if "wiring" in board and not board_path.resolve().is_relative_to((root / "boards").resolve()):
+        return []
     main = root / board["project_dir"] / "main" / "CMakeLists.txt"
     if not main.is_file():
         return []
@@ -436,9 +484,9 @@ def main_component_drift(root: Path, board_path: Path) -> list[str]:
             for name in sorted(required - allowed)]
 
 
-def run(root: Path, board: Path, product: Path, out: Path, check: bool) -> list[str]:
+def run(root: Path, board: Path, product: Path, out: Path, check: bool, *, tirtc=False) -> list[str]:
     """生成或比对一个目标，返回不一致的说明（空表示一致或已写好）。"""
-    files = render(root, board, product)
+    files = render(root, board, product, tirtc=tirtc)
     drift = main_component_drift(root, board)
     for name, content in files.items():
         target = out / name

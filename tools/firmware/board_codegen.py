@@ -15,7 +15,7 @@ def render(board, quote):
     wiring, parts = board["wiring"], board["peripherals"]
     buses, devices = wiring["buses"], wiring["devices"]
     hooks = wiring.get("hooks", [])
-    panel = devices["display"]["driver"]
+    panel = devices.get("display", {}).get("driver", "")
     network = devices["network"]["driver"]
     factories = {
         "buttons": ("button_gpio", ["input"]),
