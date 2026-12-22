@@ -296,6 +296,28 @@ void xiaotai_net_provision_status(xiaotai_net_provision_status_t *status)
     unlock();
 }
 
+xiaotai_err_t net_snapshot_try_read(xiaotai_net_status_t *status,
+                                    xiaotai_net_provision_status_t *provision)
+{
+    if (!status || !provision) return XIAOTAI_ERR_INVALID_ARG;
+    if (!atomic_load(&s_ready) || !net_state) {
+        memset(status, 0, sizeof(*status));
+        memset(provision, 0, sizeof(*provision));
+        return XIAOTAI_OK;
+    }
+    if (!xiaotai_mutex_lock(&s_snapshot_lock, 0U)) return XIAOTAI_ERR_BUSY;
+    if (!net_state) {
+        unlock();
+        memset(status, 0, sizeof(*status));
+        memset(provision, 0, sizeof(*provision));
+        return XIAOTAI_OK;
+    }
+    *status = net_state->status;
+    *provision = net_state->provision;
+    unlock();
+    return XIAOTAI_OK;
+}
+
 bool xiaotai_net_provisioning_boot(void)
 {
     return atomic_load(&s_ready) && net_state && net_state->provisioning_boot;

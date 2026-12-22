@@ -21,7 +21,7 @@
 #
 # Host tests supply in-memory HTTP and UDP ports; ordinary net tests keep
 # their explicitly registered providers.
-set(sources src/net.c src/state.c src/config.c src/drivers.c src/wifi_policy.c src/dns_fallback.c
+set(sources src/net.c src/state.c src/live_network.c src/config.c src/drivers.c src/wifi_policy.c src/dns_fallback.c
             src/link.c src/backoff.c src/maintenance.c src/store.c src/history.c src/scan.c src/provision.c
             src/trace.c src/probe.c src/trace_at.c src/coprocessor.c src/companion_at.c
             src/serial.c src/serial_forget.c src/diagnostics.c)

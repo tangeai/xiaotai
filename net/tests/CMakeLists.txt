@@ -140,3 +140,5 @@ if(TEST net_serial)
         set_tests_properties(net_serial_${case} PROPERTIES LABELS xiaotai_net TIMEOUT 20)
     endforeach()
 endif()
+
+xiaotai_host_test(net_live_network SOURCES live_network_test.c LINK xiaotai_net INCLUDE ../src)

@@ -1,0 +1,431 @@
+// SPDX-License-Identifier: MIT
+/* Host regression tests for L4a read-only network snapshot projection
+ * (net/src/live_network.c + net/src/state.c):
+ *   1. Provider signature & NULL / pre-init contract.
+ *   2. Full field projection: generation, up, ipv4 (IPv4 vs IPv6-only), held,
+ *      pending, all provisioning states -> xiaotai_ui_setup_state_t.
+ *   3. String bounds, UTF-8 boundary truncation, NUL termination, OFF clearing,
+ *      and zero credential leakage.
+ *   4. Nonblocking contention (XIAOTAI_ERR_BUSY) leaving *out untouched.
+ *   5. Real xiaotai_net engine lifecycle (provisioning, IPv4 up, disconnect->held,
+ *      retry->new generation).
+ *   6. Concurrent writer/reader consistency stress test. */
+#include "live_network.h"
+#include "internal.h"
+#include "xiaotai/live_assembly.h"
+#include "xiaotai/ui_contract.h"
+#include "xiaotai/framework.h"
+#include "xiaotai/hal.h"
+#include "xiaotai/net.h"
+#include "xiaotai/net_driver.h"
+#include "xiaotai/port/os.h"
+#include "xiaotai_net_host.h"
+
+#include <assert.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <string.h>
+
+/* Compile-time signature check against frozen live_assembly.h */
+_Static_assert(_Generic(&xiaotai_net_live_snapshot, xiaotai_live_snapshot_fn: 1, default: 0),
+               "snapshot signature");
+
+static xiaotai_network_t s_part = {
+    .desc = {
+        .kind = XIAOTAI_NETWORK_WIFI,
+        .provisioning = XIAOTAI_PROVISION_PORTAL | XIAOTAI_PROVISION_SERIAL,
+    },
+};
+
+size_t xiaotai_hal_network_count(void) { return 1U; }
+const xiaotai_network_t *xiaotai_hal_network(size_t index) { return index == 0U ? &s_part : NULL; }
+
+static xiaotai_err_t fake_portal_start(uint32_t ipv4)
+{
+    (void)ipv4;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t fake_portal_stop(void) { return XIAOTAI_OK; }
+
+static void test_provider_and_pre_init(void)
+{
+    xiaotai_live_snapshot_fn fn = xiaotai_net_live_snapshot;
+    assert(fn == xiaotai_net_live_snapshot);
+    assert(fn(NULL) == XIAOTAI_ERR_INVALID_ARG);
+
+    xiaotai_live_network_t out;
+    memset(&out, 0xA5, sizeof(out));
+    assert(fn(&out) == XIAOTAI_OK);
+    assert(out.generation == 0U);
+    assert(!out.up && !out.ipv4 && !out.held && !out.pending);
+    assert(out.provisioning == XIAOTAI_UI_SETUP_OFF);
+    assert(out.setup_name[0] == '\0');
+    assert(out.setup_address[0] == '\0');
+}
+
+static void test_field_projection_and_truncation(void)
+{
+    xiaotai_net_status_t st = {0};
+    xiaotai_net_provision_status_t pv = {0};
+    xiaotai_live_network_t out;
+
+    /* UP with IPv4 */
+    st.state = XIAOTAI_NET_UP;
+    st.generation = 42U;
+    st.ipv4 = 0x0102A8C0U;
+    st.control_pending = false;
+    pv.state = XIAOTAI_NET_PROVISION_CLOSED;
+    strcpy(pv.ap_ssid, "SHOULD_BE_CLEARED");
+    strcpy(pv.url, "http://192.168.6.1");
+    strcpy(pv.ap_password, "super-secret-pass");
+    strcpy(pv.ssid, "HomeWifi");
+    net_live_project(&st, &pv, &out);
+    assert(out.generation == 42U);
+    assert(out.up && out.ipv4 && !out.held && !out.pending);
+    assert(out.provisioning == XIAOTAI_UI_SETUP_OFF);
+    /* When OFF, setup_name and setup_address MUST be empty & zeroed */
+    for (size_t i = 0; i < sizeof(out.setup_name); ++i) assert(out.setup_name[i] == '\0');
+    for (size_t i = 0; i < sizeof(out.setup_address); ++i) assert(out.setup_address[i] == '\0');
+
+    /* UP with IPv6 only (ipv4 == 0) */
+    st.ipv4 = 0U;
+    st.ipv6_valid = true;
+    net_live_project(&st, &pv, &out);
+    assert(out.generation == 42U && out.up && !out.ipv4 && !out.held);
+
+    /* HELD with control_pending = true, then false */
+    st.state = XIAOTAI_NET_HELD;
+    st.generation = 99U; /* stale generation field must project as 0 when not UP */
+    st.ipv4 = 0x0102A8C0U;
+    st.control_pending = true;
+    net_live_project(&st, &pv, &out);
+    assert(out.generation == 0U && !out.up && !out.ipv4 && out.held && out.pending);
+    st.control_pending = false;
+    net_live_project(&st, &pv, &out);
+    assert(out.generation == 0U && !out.up && !out.ipv4 && out.held && !out.pending);
+
+    /* All provisioning state mappings */
+    const struct {
+        xiaotai_net_provision_state_t in;
+        uint8_t expect;
+    } map[] = {
+        {XIAOTAI_NET_PROVISION_CLOSED, XIAOTAI_UI_SETUP_OFF},
+        {XIAOTAI_NET_PROVISION_OPENING, XIAOTAI_UI_SETUP_WAITING},
+        {XIAOTAI_NET_PROVISION_OPEN, XIAOTAI_UI_SETUP_WAITING},
+        {XIAOTAI_NET_PROVISION_VERIFYING, XIAOTAI_UI_SETUP_CONNECTING},
+        {XIAOTAI_NET_PROVISION_REJECTED, XIAOTAI_UI_SETUP_REJECTED},
+        {XIAOTAI_NET_PROVISION_STORING, XIAOTAI_UI_SETUP_SAVING},
+        {XIAOTAI_NET_PROVISION_STORE_FAILED, XIAOTAI_UI_SETUP_SAVE_FAILED},
+        {XIAOTAI_NET_PROVISION_DONE, XIAOTAI_UI_SETUP_DONE},
+        {XIAOTAI_NET_PROVISION_CLOSING, XIAOTAI_UI_SETUP_OFF},
+        {(xiaotai_net_provision_state_t)99, XIAOTAI_UI_SETUP_OFF},
+    };
+    strcpy(pv.ap_ssid, "XiaoTai-1234");
+    strcpy(pv.url, "http://192.168.6.1");
+    for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); ++i) {
+        pv.state = map[i].in;
+        net_live_project(&st, &pv, &out);
+        assert(out.provisioning == map[i].expect);
+        if (map[i].expect == XIAOTAI_UI_SETUP_OFF) {
+            assert(out.setup_name[0] == '\0' && out.setup_address[0] == '\0');
+        } else {
+            assert(strcmp(out.setup_name, "XiaoTai-1234") == 0);
+            assert(strcmp(out.setup_address, "http://192.168.6.1") == 0);
+        }
+    }
+
+    /* Boundary: exact max ASCII lengths + unterminated source arrays (no OOB read) */
+    pv.state = XIAOTAI_NET_PROVISION_OPEN;
+    memset(pv.ap_ssid, 'N', sizeof(pv.ap_ssid));   /* 33 'N' bytes, NO NUL */
+    memset(pv.url, 'U', sizeof(pv.url));           /* 48 'U' bytes, NO NUL */
+    net_live_project(&st, &pv, &out);
+    assert(out.setup_name[XIAOTAI_LIVE_SETUP_NAME_MAX - 1U] == '\0');
+    assert(strlen(out.setup_name) == XIAOTAI_LIVE_SETUP_NAME_MAX - 1U);
+    assert(out.setup_address[XIAOTAI_LIVE_SETUP_ADDRESS_MAX - 1U] == '\0');
+    assert(strlen(out.setup_address) == XIAOTAI_LIVE_SETUP_ADDRESS_MAX - 1U);
+
+    /* UTF-8 multi-byte boundary truncation: 30 ASCII + 3-byte Chinese char "小" (E5 B0 8F) */
+    memset(pv.ap_ssid, 'A', 30);
+    pv.ap_ssid[30] = (char)0xE5;
+    pv.ap_ssid[31] = (char)0xB0;
+    pv.ap_ssid[32] = (char)0x8F; /* 33 bytes, cut at 32 would split 3-byte UTF-8 */
+    /* 45 ASCII + 4-byte emoji F0 9F 98 80 -> cut at 47 would split 4-byte UTF-8 */
+    memset(pv.url, 'h', 45);
+    pv.url[45] = (char)0xF0;
+    pv.url[46] = (char)0x9F;
+    pv.url[47] = (char)0x98;
+    net_live_project(&st, &pv, &out);
+    assert(strlen(out.setup_name) == 30U);
+    assert(out.setup_name[30] == '\0' && out.setup_name[31] == '\0' && out.setup_name[32] == '\0');
+    assert(strlen(out.setup_address) == 45U);
+    assert(out.setup_address[45] == '\0' && out.setup_address[46] == '\0' && out.setup_address[47] == '\0');
+
+    /* Complete multi-byte UTF-8 that fits exactly: 29 ASCII + 3-byte "小" = 32 bytes */
+    memset(pv.ap_ssid, 'B', 29);
+    pv.ap_ssid[29] = (char)0xE5;
+    pv.ap_ssid[30] = (char)0xB0;
+    pv.ap_ssid[31] = (char)0x8F;
+    pv.ap_ssid[32] = '\0';
+    net_live_project(&st, &pv, &out);
+    assert(strlen(out.setup_name) == 32U);
+    assert((unsigned char)out.setup_name[29] == 0xE5 &&
+           (unsigned char)out.setup_name[30] == 0xB0 &&
+           (unsigned char)out.setup_name[31] == 0x8F &&
+           out.setup_name[32] == '\0');
+}
+
+typedef struct {
+    xiaotai_signal_t locked;
+    xiaotai_signal_t release;
+} hold_lock_arg_t;
+
+static void *hold_snapshot_lock_thread(void *p)
+{
+    hold_lock_arg_t *arg = (hold_lock_arg_t *)p;
+    (void)net_status_edit();
+    xiaotai_signal_give(&arg->locked);
+    assert(xiaotai_signal_take(&arg->release, 3000));
+    net_snapshot_cancel();
+    return NULL;
+}
+
+typedef struct {
+    atomic_bool stop;
+    atomic_uint ok_reads;
+    atomic_uint busy_reads;
+    atomic_bool failed;
+} stress_state_t;
+
+static void *stress_writer_thread(void *p)
+{
+    stress_state_t *st = (stress_state_t *)p;
+    for (uint32_t i = 1; i <= 1500U && !atomic_load(&st->stop); ++i) {
+        xiaotai_net_status_t *ns = net_status_edit();
+        if (i & 1U) {
+            ns->state = XIAOTAI_NET_UP;
+            ns->generation = i;
+            ns->ipv4 = 0x0A000001U;
+            ns->control_pending = false;
+            net_state->provision.state = XIAOTAI_NET_PROVISION_CLOSED;
+            net_state->provision.ap_ssid[0] = '\0';
+            net_state->provision.url[0] = '\0';
+        } else {
+            ns->state = XIAOTAI_NET_HELD;
+            ns->generation = 0U;
+            ns->ipv4 = 0U;
+            ns->control_pending = (i % 4U) == 0U;
+            net_state->provision.state = XIAOTAI_NET_PROVISION_OPEN;
+            strcpy(net_state->provision.ap_ssid, "XiaoTai-AP");
+            strcpy(net_state->provision.url, "http://192.168.6.1");
+        }
+        net_snapshot_cancel();
+    }
+    atomic_store(&st->stop, true);
+    return NULL;
+}
+
+static void *stress_reader_thread(void *p)
+{
+    stress_state_t *st = (stress_state_t *)p;
+    xiaotai_live_network_t sentinel;
+    memset(&sentinel, 0x5A, sizeof(sentinel));
+    sentinel.generation = 0xDEADBEEFU;
+
+    while (!atomic_load(&st->stop)) {
+        xiaotai_live_network_t out = sentinel;
+        xiaotai_err_t err = xiaotai_net_live_snapshot(&out);
+        if (err == XIAOTAI_ERR_BUSY) {
+            if (memcmp(&out, &sentinel, sizeof(out)) != 0) {
+                atomic_store(&st->failed, true);
+                return NULL;
+            }
+            atomic_fetch_add(&st->busy_reads, 1U);
+            continue;
+        }
+        if (err != XIAOTAI_OK) {
+            atomic_store(&st->failed, true);
+            return NULL;
+        }
+        /* Consistency invariants across status + provision pair */
+        if (out.setup_name[XIAOTAI_LIVE_SETUP_NAME_MAX - 1U] != '\0' ||
+            out.setup_address[XIAOTAI_LIVE_SETUP_ADDRESS_MAX - 1U] != '\0') {
+            atomic_store(&st->failed, true);
+            return NULL;
+        }
+        if (out.up) {
+            if (!out.ipv4 || out.generation == 0U || out.held || out.pending ||
+                out.provisioning != XIAOTAI_UI_SETUP_OFF ||
+                out.setup_name[0] != '\0' || out.setup_address[0] != '\0') {
+                atomic_store(&st->failed, true);
+                return NULL;
+            }
+        } else if (out.held) {
+            if (out.ipv4 || out.generation != 0U ||
+                out.provisioning != XIAOTAI_UI_SETUP_WAITING ||
+                strcmp(out.setup_name, "XiaoTai-AP") != 0 ||
+                strcmp(out.setup_address, "http://192.168.6.1") != 0) {
+                atomic_store(&st->failed, true);
+                return NULL;
+            }
+        }
+        atomic_fetch_add(&st->ok_reads, 1U);
+    }
+    return NULL;
+}
+
+static bool wait_snapshot(bool (*pred)(const xiaotai_live_network_t *), xiaotai_live_network_t *out)
+{
+    int64_t deadline = xiaotai_time_us() + 3000000LL;
+    while (xiaotai_time_us() < deadline) {
+        xiaotai_err_t err = xiaotai_net_live_snapshot(out);
+        if (err == XIAOTAI_OK && pred(out)) return true;
+        assert(err == XIAOTAI_OK || err == XIAOTAI_ERR_BUSY);
+        xiaotai_delay_ms(2);
+    }
+    return false;
+}
+
+static bool is_setup_open(const xiaotai_live_network_t *n)
+{
+    return n->provisioning == XIAOTAI_UI_SETUP_WAITING && n->setup_name[0] != '\0' && n->setup_address[0] != '\0';
+}
+
+static bool is_up_ipv4(const xiaotai_live_network_t *n) { return n->up && n->ipv4 && n->generation > 0U; }
+
+static bool is_held_settled(const xiaotai_live_network_t *n) { return n->held && !n->pending; }
+
+static uint32_t last_join_token(void)
+{
+    xiaotai_net_host_record_t recs[XIAOTAI_NET_HOST_RECORDS_MAX];
+    const size_t n = xiaotai_net_host_records(recs, XIAOTAI_NET_HOST_RECORDS_MAX);
+    uint32_t tok = 0U;
+    for (size_t i = 0; i < n; ++i) {
+        if (recs[i].call == XIAOTAI_NET_HOST_JOIN) tok = recs[i].token;
+    }
+    return tok;
+}
+
+static void fw_restart(void) {}
+
+static void test_engine_lifecycle_contention_and_concurrency(void)
+{
+    xiaotai_net_host_reset();
+    const uint8_t mac[6] = {0xAA, 0xBB, 0xCC, 0xDD, 0x12, 0x34};
+    xiaotai_net_host_set_mac(XIAOTAI_OK, mac);
+
+    static const net_provision_portal_io_t portal_io = {
+        .server_start = fake_portal_start,
+        .server_stop = fake_portal_stop,
+        .dns_start = fake_portal_start,
+        .dns_stop = fake_portal_stop,
+    };
+    static const xiaotai_module_t net = {
+        .name = "net",
+        .init = xiaotai_engine_net_init,
+        .start = xiaotai_engine_net_start,
+    };
+    const xiaotai_module_t *mods[] = {&net};
+    const xiaotai_framework_config_t fcfg = {
+        .modules = mods,
+        .module_count = 1,
+        .restart = fw_restart,
+    };
+    assert(xiaotai_net_configure(&(xiaotai_net_config_t){.ap_prefix = "XiaoTai-"}) == XIAOTAI_OK);
+    assert(net_provision_portal_register(&portal_io) == XIAOTAI_OK);
+    assert(xiaotai_framework_start(&fcfg) == XIAOTAI_OK);
+
+    /* Unconfigured -> portal provisioning opens */
+    xiaotai_live_network_t snap = {0};
+    assert(wait_snapshot(is_setup_open, &snap));
+    assert(!snap.up && !snap.ipv4 && !snap.held && snap.generation == 0U);
+    assert(strcmp(snap.setup_name, "XiaoTai-1234") == 0);
+    assert(strcmp(snap.setup_address, "http://192.168.6.1") == 0);
+
+    /* Nonblocking contention check: hold snapshot lock on another thread */
+    hold_lock_arg_t harg;
+    assert(xiaotai_signal_init(&harg.locked) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&harg.release) == XIAOTAI_OK);
+    pthread_t hth;
+    assert(pthread_create(&hth, NULL, hold_snapshot_lock_thread, &harg) == 0);
+    assert(xiaotai_signal_take(&harg.locked, 3000));
+
+    xiaotai_live_network_t sentinel;
+    memset(&sentinel, 0xA5, sizeof(sentinel));
+    sentinel.generation = 0x12345678U;
+    strcpy(sentinel.setup_name, "KEEP_ME");
+    strcpy(sentinel.setup_address, "KEEP_ADDR");
+    xiaotai_live_network_t probe = sentinel;
+    assert(xiaotai_net_live_snapshot(&probe) == XIAOTAI_ERR_BUSY);
+    assert(memcmp(&probe, &sentinel, sizeof(probe)) == 0);
+
+    xiaotai_signal_give(&harg.release);
+    assert(pthread_join(hth, NULL) == 0);
+    xiaotai_signal_deinit(&harg.locked);
+    xiaotai_signal_deinit(&harg.release);
+
+    /* Provide credentials and bring link UP with IPv4 */
+    xiaotai_net_host_step_t join_ok = {
+        .result = XIAOTAI_OK,
+        .event_count = 2,
+        .events = {
+            {.kind = XIAOTAI_NET_DRIVER_JOINED, .ssid = "TestNet"},
+            {.kind = XIAOTAI_NET_DRIVER_ADDRESS, .ipv4 = 0x0501A8C0U},
+        },
+    };
+    assert(xiaotai_net_host_step(XIAOTAI_NET_HOST_JOIN, &join_ok) == XIAOTAI_OK);
+    xiaotai_net_credentials_t creds = {.ssid = "TestNet", .password = "password123"};
+    assert(xiaotai_net_set_credentials(&creds) == XIAOTAI_OK);
+    assert(xiaotai_net_retry() == XIAOTAI_OK);
+    assert(wait_snapshot(is_up_ipv4, &snap));
+    const uint32_t gen1 = snap.generation;
+    const uint32_t join1_token = last_join_token();
+    assert(join1_token > 0U);
+    assert(gen1 > 0U && snap.up && snap.ipv4 && !snap.held && !snap.pending);
+    assert(snap.provisioning == XIAOTAI_UI_SETUP_OFF);
+    assert(snap.setup_name[0] == '\0' && snap.setup_address[0] == '\0');
+
+    /* Disconnect -> HELD && !pending (mirrors live_check.c:114) */
+    assert(xiaotai_net_disconnect() == XIAOTAI_OK);
+    assert(xiaotai_net_host_wait_calls(XIAOTAI_NET_HOST_LEAVE, 1U, 3000U));
+    assert(xiaotai_net_host_emit(&(xiaotai_net_driver_event_t){
+               .kind = XIAOTAI_NET_DRIVER_LOST,
+               .token = join1_token,
+               .loss = XIAOTAI_NET_LOSS_REQUESTED,
+           }) == XIAOTAI_OK);
+    assert(wait_snapshot(is_held_settled, &snap));
+    assert(!snap.up && !snap.ipv4 && snap.generation == 0U && snap.held && !snap.pending);
+
+    /* Retry -> UP with strictly new generation */
+    assert(xiaotai_net_host_step(XIAOTAI_NET_HOST_JOIN, &join_ok) == XIAOTAI_OK);
+    assert(xiaotai_net_retry() == XIAOTAI_OK);
+    assert(wait_snapshot(is_up_ipv4, &snap));
+    assert(snap.generation > gen1);
+
+    /* Concurrent writer/reader consistency stress test */
+    assert(xiaotai_net_host_sync(3000) == XIAOTAI_OK);
+    stress_state_t stress = {0};
+    pthread_t wth, rth1, rth2;
+    assert(pthread_create(&wth, NULL, stress_writer_thread, &stress) == 0);
+    assert(pthread_create(&rth1, NULL, stress_reader_thread, &stress) == 0);
+    assert(pthread_create(&rth2, NULL, stress_reader_thread, &stress) == 0);
+    assert(pthread_join(wth, NULL) == 0);
+    assert(pthread_join(rth1, NULL) == 0);
+    assert(pthread_join(rth2, NULL) == 0);
+    assert(!atomic_load(&stress.failed));
+    assert(atomic_load(&stress.ok_reads) > 0U);
+
+    xiaotai_net_reset();
+    xiaotai_framework_reset();
+    xiaotai_net_host_reset();
+}
+
+int main(void)
+{
+    test_provider_and_pre_init();
+    test_field_projection_and_truncation();
+    test_engine_lifecycle_contention_and_concurrency();
+    printf("net_live_network: PASS\n");
+    return 0;
+}

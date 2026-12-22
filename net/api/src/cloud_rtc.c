@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "cloud_internal.h"
+#include "cloud_rtc_internal.h"
 #include "xiaotai/cloud_media_bridge.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/rtc_backend.h"
@@ -53,6 +54,8 @@ typedef struct CloudRtc {
     uint64_t generation;
     Mode mode;
     xiaotai_task_t task;
+    xiaotai_task_t owner_task;
+    atomic_bool owner_ready;
     xiaotai_signal_t wake;
     atomic_bool cancel, done;
     atomic_int phase;
@@ -286,6 +289,112 @@ static void on_key(void *ctx, xiaotai_rtc_conn_t conn, uint8_t stream)
 static atomic_uint pins = BLOCK_FRAME;
 static Run *active;
 
+#define LIVE_BLOCK (1u << 31)
+typedef void (*live_notify_fn)(void);
+static atomic_uint live_pins = LIVE_BLOCK;
+static Run *live_run;
+static _Atomic(live_notify_fn) live_notify;
+
+static void live_notify_call(void)
+{
+    live_notify_fn fn = atomic_load(&live_notify);
+    if (fn)
+        fn();
+}
+
+static Run *live_pin(void)
+{
+    unsigned old = atomic_load(&live_pins);
+    do {
+        if (old & LIVE_BLOCK)
+            return NULL;
+    } while (!atomic_compare_exchange_weak(&live_pins, &old, old + 1u));
+    return live_run;
+}
+
+static void live_unpin(void)
+{
+    atomic_fetch_sub(&live_pins, 1u);
+}
+
+static void live_publish(Run *r)
+{
+    live_run = r;
+    atomic_store(&live_pins, 0u);
+}
+
+static void live_unpublish(Run *r)
+{
+    atomic_fetch_or(&live_pins, LIVE_BLOCK);
+    while (atomic_load(&live_pins) != LIVE_BLOCK)
+        xiaotai_delay_ms(1);
+    if (live_run == r)
+        live_run = NULL;
+}
+
+bool cloud_rtc_live_is_owner_thread(void)
+{
+    Run *r = live_pin();
+    if (!r)
+        return false;
+    bool is_owner = atomic_load(&r->owner_ready) && xiaotai_task_is_current(&r->owner_task);
+    live_unpin();
+    return is_owner;
+}
+
+bool cloud_rtc_live_is_connected(uint64_t generation)
+{
+    if (!generation)
+        return false;
+    Run *r = live_pin();
+    if (!r)
+        return false;
+    bool connected = r->generation == generation && !stopping(r) &&
+                     atomic_load(&r->bridge_state) == BRIDGE_BOUND &&
+                     atomic_load(&r->phase) == CONNECTED;
+    live_unpin();
+    return connected;
+}
+
+bool cloud_rtc_live_is_stopping(uint64_t generation)
+{
+    if (!generation)
+        return true;
+    Run *r = live_pin();
+    if (!r)
+        return true;
+    bool stop = r->generation != generation || stopping(r) || atomic_load(&r->done);
+    live_unpin();
+    return stop;
+}
+
+xiaotai_err_t cloud_rtc_live_bind(uint64_t generation,
+                                  const xiaotai_cloud_media_bridge_options *options,
+                                  xiaotai_frame_sink_t *out_uplink)
+{
+    if (out_uplink)
+        *out_uplink = NULL;
+    if (!generation || !options || !out_uplink)
+        return XIAOTAI_ERR_INVALID_ARG;
+    Run *r = live_pin();
+    if (!r)
+        return XIAOTAI_ERR_INVALID_STATE;
+    xiaotai_err_t e;
+    if (atomic_load(&r->owner_ready) && xiaotai_task_is_current(&r->owner_task))
+        e = XIAOTAI_ERR_INVALID_STATE;
+    else if (r->generation != generation || atomic_load(&r->done))
+        e = XIAOTAI_ERR_INVALID_STATE;
+    else
+        e = xiaotai_cloud_media_bridge_bind(r->session, generation, options, out_uplink);
+    live_unpin();
+    return e;
+}
+
+void cloud_rtc_live_set_notify(void (*notify)(void))
+{
+    atomic_store(&live_notify, notify);
+}
+
 static bool valid_video(const Frame *f)
 {
     if (f->format == XIAOTAI_FRAME_MJPEG)
@@ -476,11 +585,13 @@ static void transmit(Run *r, xiaotai_rtc_backend_t b, Lane *lane)
     if (!b.ops->send || b.ops->send(b.self, r->conn, &lane->frame, lane->data, lane->size, &detail))
         r->delivery_failed = true;
     discard(lane);
+    live_notify_call();
 }
 
 static void seal(Run *r)
 {
     atomic_store(&r->bridge_state, BRIDGE_CLOSED);
+    live_notify_call();
     atomic_fetch_or(&pins, BLOCK_FRAME);
     while (atomic_load(&pins) != BLOCK_FRAME)
         xiaotai_delay_ms(1);
@@ -519,6 +630,7 @@ static void system_event(void *ctx, xiaotai_rtc_system_t event, int detail)
             r->result = XIAOTAI_FAIL;
         }
         atomic_store(&r->bridge_state, BRIDGE_CLOSED);
+        live_notify_call();
         r->stopped = true;
         r->conn = 0;
     }
@@ -565,6 +677,7 @@ static void ended(void *ctx, xiaotai_rtc_conn_t conn, xiaotai_rtc_end_t reason, 
     (void)detail;
     if (r->conn == conn) {
         atomic_store(&r->bridge_state, BRIDGE_CLOSED);
+        live_notify_call();
         r->ended = true;
         r->result = reason_error(reason);
     }
@@ -575,6 +688,7 @@ static void closed(void *ctx, xiaotai_rtc_conn_t conn)
     Run *r = ctx;
     if (r->conn == conn) {
         atomic_store(&r->bridge_state, BRIDGE_CLOSED);
+        live_notify_call();
         r->conn = 0;
         r->ended = true;
     }
@@ -621,6 +735,7 @@ static void drive(Run *r, xiaotai_rtc_backend_t b)
             atomic_store(&r->phase, CONNECTED);
             if ((r->result = emit(r, RTC(CONNECTED))))
                 break;
+            live_notify_call();
         } else if ((phase == STARTING || phase == DIALING) && !left_ms(r->deadline)) {
             r->result = XIAOTAI_ERR_TIMEOUT;
             break;
@@ -670,6 +785,8 @@ static void drain(Run *r, xiaotai_rtc_backend_t b)
 static void owner(void *arg)
 {
     Run *r = arg;
+    if (xiaotai_task_borrow_current(&r->owner_task) == XIAOTAI_OK)
+        atomic_store(&r->owner_ready, true);
     /* Login owns this identity copy. Login replacement and session release
      * both require done, so the owner can borrow it without taking the gate. */
     Session *s = r->session;
@@ -724,6 +841,7 @@ static void owner(void *arg)
         drain(r, b);
     erase(&r->access, sizeof r->access);
     emit(r, RTC(CLOSED));
+    live_unpublish(r);
     atomic_store(&occupied, false);
     atomic_store(&r->done, true); /* final access; session caller reclaims */
     xiaotai_task_exit();
@@ -747,6 +865,7 @@ bool cloud_rtc_drain(Session *s)
         return true;
     atomic_store(&s->rtc->cancel, true);
     atomic_store(&s->rtc->bridge_state, BRIDGE_CLOSED);
+    live_notify_call();
     wake(s->rtc);
     return false;
 }
@@ -771,6 +890,7 @@ static xiaotai_err_t launch(Session *s, Mode mode, uint64_t generation)
     atomic_init(&r->phase, STARTING);
     atomic_init(&r->cancel, false);
     atomic_init(&r->done, false);
+    atomic_init(&r->owner_ready, false);
     xiaotai_err_t e = xiaotai_signal_init(&r->wake);
     if (!e) {
         xiaotai_task_config_t cfg = {.name = "cloud_rtc",
@@ -780,9 +900,16 @@ static xiaotai_err_t launch(Session *s, Mode mode, uint64_t generation)
                                      .priority = 4,
                                      .core = XIAOTAI_CORE_ANY};
         uint64_t previous = highest;
+        uint64_t previous_last = s->last_rtc;
         highest = generation;
+        s->rtc = r;
+        s->last_rtc = generation;
+        live_publish(r);
         e = xiaotai_task_create(&cfg, &r->task);
         if (e) {
+            live_unpublish(r);
+            s->rtc = NULL;
+            s->last_rtc = previous_last;
             highest = previous;
             xiaotai_signal_deinit(&r->wake);
         }
@@ -791,8 +918,6 @@ static xiaotai_err_t launch(Session *s, Mode mode, uint64_t generation)
         xiaotai_mem_free(r);
         return mapped(e);
     }
-    s->rtc = r;
-    s->last_rtc = generation;
     return XIAOTAI_OK;
 }
 
