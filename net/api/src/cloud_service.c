@@ -120,6 +120,12 @@ xiaotai_err_t cloud_auth(Session *s, const Identity *id, const char *fingerprint
 xiaotai_err_t xiaotai_cloud_service_session_login(Session *s, const xiaotai_cloud_service_login_fields *in,
                                                   uint32_t timeout_ms)
 {
+    return xiaotai_cloud_service_session_login_with_client_id(s, in, NULL, timeout_ms);
+}
+
+xiaotai_err_t xiaotai_cloud_service_session_login_with_client_id(
+    Session *s, const xiaotai_cloud_service_login_fields *in, const char *client_id, uint32_t timeout_ms)
+{
     if (!in)
         return XIAOTAI_ERR_INVALID_ARG;
     xiaotai_err_t e = cloud_enter(s, EXCLUSIVE);
@@ -127,9 +133,17 @@ xiaotai_err_t xiaotai_cloud_service_session_login(Session *s, const xiaotai_clou
         return e;
     cloud_rtc_collect(s);
     if (s->online || s->binding || s->rtc)
-        e = XIAOTAI_ERR_BUSY;
-    else
-        e = cloud_auth(s, &in->identity, in->fingerprint, timeout_ms, NULL);
+        return cloud_leave(s, EXCLUSIVE, XIAOTAI_ERR_BUSY);
+    size_t length = client_id ? strnlen(client_id, sizeof s->rtc_client_id) : 0;
+    if (length == sizeof s->rtc_client_id)
+        return cloud_leave(s, EXCLUSIVE, XIAOTAI_ERR_INVALID_SIZE);
+    e = cloud_auth(s, &in->identity, in->fingerprint, timeout_ms, NULL);
+    /* Commit with the rest of the login generation before reopening admission. */
+    if (!e) {
+        erase(s->rtc_client_id, sizeof s->rtc_client_id);
+        if (length)
+            memcpy(s->rtc_client_id, client_id, length);
+    }
     return cloud_leave(s, EXCLUSIVE, e);
 }
 
