@@ -16,6 +16,7 @@ if(ESP_PLATFORM)
     idf_component_register(
         SRCS "${dir}/esp-idf/i2c_bus.c" "${dir}/esp-idf/audio_es8311.c" "${dir}/esp-idf/button_gpio.c"
              "${dir}/pca9557/pca9557.c" "${dir}/es8311/es8311.c" "${dir}/st7789/st7789.c"
+             "${dir}/ft6336/ft6336.c"
              "${dir}/esp-idf/power_gpio.c" "${dir}/esp-idf/network_wifi.c" "${dir}/esp-idf/display_spi_lcd.c"
              "${dir}/esp-idf/display_st7789.c" "${dir}/esp-idf/display_ssd1306.c"
         INCLUDE_DIRS "${dir}/include"
@@ -43,6 +44,8 @@ endif()
 
 # Standalone projects keep their own port and project setup.
 if(XIAOTAI_HOST_TESTS)
+    xiaotai_host_test(hal_ft6336 SOURCES ft6336/tests/contract.c ft6336/ft6336.c
+                      pca9557/pca9557.c LINK xiaotai_port)
     xiaotai_host_test(hal_st7789 SOURCES st7789/tests/contract.c st7789/st7789.c
                       pca9557/pca9557.c LINK xiaotai_port)
     foreach(model pca9557 es8311)

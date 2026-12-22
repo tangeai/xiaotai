@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "devices": {
+    "ft6336": {
+      "role": "touch",
+      "models": ["FT6336", "FT6336G", "FT6336U"],
+      "buses": ["i2c"],
+      "required_pins": [],
+      "required_parameters": ["address", "span_x", "span_y", "width", "height"],
+      "optional_parameters": ["left", "top", "mirror_x", "mirror_y", "swap_xy", "reset", "irq"],
+      "capabilities": ["two_points", "poll", "falling_edge"],
+      "sdk_components": [],
+      "targets": ["esp32s3", "host"]
+    }
+  }
+}
