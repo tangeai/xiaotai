@@ -21,17 +21,20 @@
 static bool g_fw_active;
 bool xiaotai_framework_active(void) { return g_fw_active; }
 static xiaotai_ui_snapshot_t g_snap;
+static xiaotai_err_t g_snap_err;
 static xiaotai_ui_contact_t g_contacts[4];
 static char g_local_pw[5];
 static bool g_has_local_pw;
 static xiaotai_ui_request_t g_last_post;
 static unsigned g_post_count;
+static unsigned g_post_busy_left;
 
 xiaotai_err_t xiaotai_ui_snapshot(xiaotai_ui_snapshot_t *out)
 {
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
     if (out->version != XIAOTAI_UI_CONTRACT_VERSION) return XIAOTAI_ERR_NOT_SUPPORTED;
     if (out->size != sizeof *out) return XIAOTAI_ERR_INVALID_SIZE;
+    if (g_snap_err != XIAOTAI_OK) return g_snap_err;
     *out = g_snap;
     out->version = XIAOTAI_UI_CONTRACT_VERSION;
     out->size = sizeof *out;
@@ -71,6 +74,10 @@ xiaotai_err_t xiaotai_ui_post(const xiaotai_ui_request_t *request)
     if (!request) return XIAOTAI_ERR_INVALID_ARG;
     if (request->version != XIAOTAI_UI_CONTRACT_VERSION) return XIAOTAI_ERR_NOT_SUPPORTED;
     if (request->size != sizeof *request) return XIAOTAI_ERR_INVALID_SIZE;
+    if (g_post_busy_left > 0U) {
+        --g_post_busy_left;
+        return XIAOTAI_ERR_BUSY;
+    }
     g_last_post = *request;
     ++g_post_count;
     return XIAOTAI_OK;
@@ -248,6 +255,121 @@ static void test_live_ui_install_and_modes(void)
     xiaotai_live_ui_reset();
 }
 
+static void test_pending_key_release_on_busy_and_guards(void)
+{
+    bool acted = false;
+    xiaotai_live_ui_reset();
+    g_fw_active = false;
+    g_poll_err = XIAOTAI_OK;
+    g_snap_err = XIAOTAI_OK;
+    g_post_busy_left = 0U;
+
+    const xiaotai_live_display_t keyed = {.poll = asm_poll_cb};
+    assert(xiaotai_live_ui_install(&keyed) == XIAOTAI_OK);
+
+    /* Case 1: Snapshot returns BUSY on KEY_RELEASED while in room TALK ->
+     * subsequent keys==0 poll MUST automatically retry and deliver ROOM_LISTEN! */
+    memset(&g_snap, 0, sizeof g_snap);
+    g_snap.revision = 20U;
+    g_snap.resident = 1U;
+    g_snap.room.state = XIAOTAI_UI_SESSION_ACTIVE;
+    g_snap.room.generation = 201U;
+    g_snap.ptt = 0U;
+    g_post_count = 0U;
+
+    /* Press enters TALK and records original room generation 201. */
+    g_next_input = (xiaotai_live_input_t){.keys = XIAOTAI_LIVE_KEY_PRESSED};
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && acted);
+    assert(g_post_count == 1U && g_last_post.action == XIAOTAI_UI_ROOM_TALK && g_last_post.generation == 201U);
+    g_snap.ptt = 1U;
+
+    /* Release arrives while snapshot read returns BUSY. */
+    g_snap_err = XIAOTAI_ERR_BUSY;
+    g_next_input = (xiaotai_live_input_t){.keys = XIAOTAI_LIVE_KEY_RELEASED};
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_ERR_BUSY);
+    assert(g_post_count == 1U);
+
+    /* Snapshot recovers; next poll has keys==0 (no new edge) -> MUST emit ROOM_LISTEN(201)! */
+    g_snap_err = XIAOTAI_OK;
+    g_next_input = (xiaotai_live_input_t){.keys = 0U};
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && acted);
+    assert(g_post_count == 2U && g_last_post.action == XIAOTAI_UI_ROOM_LISTEN && g_last_post.generation == 201U);
+    g_snap.ptt = 0U;
+
+    /* Further keys==0 poll does NOT duplicate ROOM_LISTEN. */
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && !acted && g_post_count == 2U);
+
+    /* Case 2: Post returns BUSY multiple consecutive times on KEY_RELEASED ->
+     * subsequent keys==0 polls keep retrying until ROOM_LISTEN succeeds! */
+    g_next_input = (xiaotai_live_input_t){.keys = XIAOTAI_LIVE_KEY_PRESSED};
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && acted);
+    assert(g_post_count == 3U && g_last_post.action == XIAOTAI_UI_ROOM_TALK && g_last_post.generation == 201U);
+    g_snap.ptt = 1U;
+
+    g_post_busy_left = 2U;
+    g_next_input = (xiaotai_live_input_t){.keys = XIAOTAI_LIVE_KEY_RELEASED};
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_ERR_BUSY && g_post_count == 3U);
+
+    /* First keys==0 retry still sees BUSY -> stays pending. */
+    g_next_input = (xiaotai_live_input_t){.keys = 0U};
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_ERR_BUSY && g_post_count == 3U);
+
+    /* Second keys==0 retry succeeds -> delivers ROOM_LISTEN(201) and clears pending. */
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && acted);
+    assert(g_post_count == 4U && g_last_post.action == XIAOTAI_UI_ROOM_LISTEN && g_last_post.generation == 201U);
+    g_snap.ptt = 0U;
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && !acted && g_post_count == 4U);
+
+    /* Case 3: Generation-change guard -> if room changes generation while release
+     * is pending, next keys==0 poll clears pending and NEVER posts LISTEN to new gen! */
+    g_next_input = (xiaotai_live_input_t){.keys = XIAOTAI_LIVE_KEY_PRESSED};
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && acted);
+    assert(g_post_count == 5U && g_last_post.generation == 201U);
+    g_snap.ptt = 1U;
+
+    g_post_busy_left = 1U;
+    g_next_input = (xiaotai_live_input_t){.keys = XIAOTAI_LIVE_KEY_RELEASED};
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_ERR_BUSY && g_post_count == 5U);
+
+    /* Room moved to generation 202 before retry! */
+    g_snap.room.generation = 202U;
+    g_snap.ptt = 1U;
+    g_next_input = (xiaotai_live_input_t){.keys = 0U};
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && !acted);
+    assert(g_post_count == 5U); /* MUST NOT post ROOM_LISTEN to new gen 202! */
+
+    /* Case 4: Already returned to non-TALK (ptt == 0) via another path clears pending
+     * without posting a redundant LISTEN. */
+    g_next_input = (xiaotai_live_input_t){.keys = XIAOTAI_LIVE_KEY_PRESSED};
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && acted);
+    assert(g_post_count == 6U && g_last_post.generation == 202U);
+    g_snap.ptt = 1U;
+
+    g_post_busy_left = 1U;
+    g_next_input = (xiaotai_live_input_t){.keys = XIAOTAI_LIVE_KEY_RELEASED};
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_ERR_BUSY && g_post_count == 6U);
+
+    g_snap.ptt = 0U; /* switched back to non-TALK already */
+    g_next_input = (xiaotai_live_input_t){.keys = 0U};
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && !acted && g_post_count == 6U);
+
+    /* Case 5: New KEY_PRESSED cancels stale pending release and posts TALK normally. */
+    g_snap.ptt = 1U;
+    g_post_busy_left = 1U;
+    g_next_input = (xiaotai_live_input_t){.keys = XIAOTAI_LIVE_KEY_RELEASED};
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_ERR_BUSY && g_post_count == 6U);
+
+    g_next_input = (xiaotai_live_input_t){.keys = XIAOTAI_LIVE_KEY_PRESSED};
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && acted);
+    assert(g_post_count == 7U && g_last_post.action == XIAOTAI_UI_ROOM_TALK && g_last_post.generation == 202U);
+
+    /* Next keys==0 poll MUST NOT fire the canceled old pending release! */
+    g_next_input = (xiaotai_live_input_t){.keys = 0U};
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && !acted && g_post_count == 7U);
+
+    xiaotai_live_ui_reset();
+}
+
 int main(void)
 {
     xiaotai_live_screen_t screen;
@@ -364,6 +486,7 @@ int main(void)
     assert(g_last_post.action == XIAOTAI_UI_BIND_CONFIRM && g_last_post.generation == 88U);
 
     test_live_ui_install_and_modes();
+    test_pending_key_release_on_busy_and_guards();
 
     puts("live_screen: OK");
     return 0;

@@ -898,6 +898,24 @@ enum {
 static atomic_uint s_ui_install_state;
 static xiaotai_live_display_t s_ui_display;
 static bool s_ui_touch_down;
+static uint64_t s_ui_last_room_gen;
+static bool s_ui_pending_release;
+static uint64_t s_ui_pending_release_gen;
+static uint64_t s_ui_talk_queued_gen;
+
+static void clear_pending_release(void)
+{
+    s_ui_pending_release = false;
+    s_ui_pending_release_gen = 0U;
+}
+
+static void reset_ui_input_state(void)
+{
+    s_ui_touch_down = false;
+    s_ui_last_room_gen = 0U;
+    s_ui_talk_queued_gen = 0U;
+    clear_pending_release();
+}
 
 static xiaotai_err_t installed_present_adapter(const xiaotai_live_screen_area_t *area, const uint16_t *pixels,
                                                void *ctx)
@@ -911,25 +929,85 @@ static xiaotai_err_t installed_present_adapter(const xiaotai_live_screen_area_t 
     return s_ui_display.present(area->x, area->y, area->width, area->height, pixels);
 }
 
-static xiaotai_err_t dispatch_key_edges(uint32_t keys, bool *acted)
+static xiaotai_err_t dispatch_key_edges(const xiaotai_live_screen_t *screen, uint32_t keys, bool *acted)
 {
     const bool pressed = (keys & XIAOTAI_LIVE_KEY_PRESSED) != 0U;
     const bool released = (keys & XIAOTAI_LIVE_KEY_RELEASED) != 0U;
-    if (!pressed && !released) return XIAOTAI_OK;
+
+    /* A fresh press immediately supersedes any stale pending release intent. */
+    if (pressed && !released) {
+        clear_pending_release();
+    }
+    if (!pressed && !released && !s_ui_pending_release) return XIAOTAI_OK;
 
     xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof snap};
     const xiaotai_err_t err = xiaotai_ui_snapshot(&snap);
-    if (err != XIAOTAI_OK) return err;
+    if (err != XIAOTAI_OK) {
+        if (released && err == XIAOTAI_ERR_BUSY) {
+            /* Never discard KEY_RELEASED when snapshot read contends: retain
+             * pending release locked to the last observed active room gen. */
+            uint64_t known_gen = s_ui_last_room_gen;
+            if (known_gen == 0U && screen != NULL && screen->drawn &&
+                screen->last_snapshot.room.state == XIAOTAI_UI_SESSION_ACTIVE) {
+                known_gen = screen->last_snapshot.room.generation;
+            }
+            s_ui_pending_release = true;
+            s_ui_pending_release_gen = known_gen;
+        }
+        return err;
+    }
 
-    if (snap.room.state == XIAOTAI_UI_SESSION_ACTIVE) {
-        if (pressed && !released) {
-            if (acted) *acted = true;
-            return post_action(XIAOTAI_UI_ROOM_TALK, snap.room.generation, 0U, 0U);
+    s_ui_last_room_gen = (snap.room.state == XIAOTAI_UI_SESSION_ACTIVE) ? snap.room.generation : 0U;
+    if (snap.room.state != XIAOTAI_UI_SESSION_ACTIVE ||
+        snap.room.generation != s_ui_talk_queued_gen ||
+        snap.ptt != 0U) {
+        s_ui_talk_queued_gen = 0U;
+    }
+
+    if (released || (!pressed && s_ui_pending_release)) {
+        const bool is_retry = !released && s_ui_pending_release;
+        if (snap.room.state != XIAOTAI_UI_SESSION_ACTIVE) {
+            clear_pending_release();
+            return XIAOTAI_OK;
         }
-        if (released) {
-            if (acted) *acted = true;
-            return post_action(XIAOTAI_UI_ROOM_LISTEN, snap.room.generation, 0U, 0U);
+        if (is_retry) {
+            if (s_ui_pending_release_gen != 0U) {
+                if (snap.room.generation != s_ui_pending_release_gen) {
+                    /* Room changed generation: clear pending release, never affect new room. */
+                    clear_pending_release();
+                    return XIAOTAI_OK;
+                }
+                if (snap.ptt == 0U && s_ui_talk_queued_gen != snap.room.generation) {
+                    /* Room already returned to non-TALK state. */
+                    clear_pending_release();
+                    return XIAOTAI_OK;
+                }
+            } else if (snap.ptt == 0U) {
+                clear_pending_release();
+                return XIAOTAI_OK;
+            }
         }
+        const xiaotai_err_t perr = post_action(XIAOTAI_UI_ROOM_LISTEN, snap.room.generation, 0U, 0U);
+        if (perr == XIAOTAI_OK) {
+            clear_pending_release();
+            s_ui_talk_queued_gen = 0U;
+            if (acted) *acted = true;
+        } else if (perr == XIAOTAI_ERR_BUSY) {
+            s_ui_pending_release = true;
+            s_ui_pending_release_gen = snap.room.generation;
+        } else {
+            clear_pending_release();
+        }
+        return perr;
+    }
+
+    if (snap.room.state == XIAOTAI_UI_SESSION_ACTIVE && pressed) {
+        const xiaotai_err_t perr = post_action(XIAOTAI_UI_ROOM_TALK, snap.room.generation, 0U, 0U);
+        if (perr == XIAOTAI_OK) {
+            s_ui_talk_queued_gen = snap.room.generation;
+            if (acted) *acted = true;
+        }
+        return perr;
     }
     if (!pressed) return XIAOTAI_OK;
 
@@ -975,7 +1053,7 @@ xiaotai_err_t xiaotai_live_ui_install(const xiaotai_live_display_t *display)
     }
 
     s_ui_display = *display;
-    s_ui_touch_down = false;
+    reset_ui_input_state();
     if (xiaotai_framework_active()) {
         wipe_bytes(&s_ui_display, sizeof s_ui_display);
         atomic_store_explicit(&s_ui_install_state, LIVE_UI_INSTALL_EMPTY, memory_order_release);
@@ -989,7 +1067,7 @@ void xiaotai_live_ui_reset(void)
 {
     (void)atomic_exchange_explicit(&s_ui_install_state, LIVE_UI_INSTALL_BUSY, memory_order_acq_rel);
     wipe_bytes(&s_ui_display, sizeof s_ui_display);
-    s_ui_touch_down = false;
+    reset_ui_input_state();
     atomic_store_explicit(&s_ui_install_state, LIVE_UI_INSTALL_EMPTY, memory_order_release);
 }
 
@@ -1034,7 +1112,7 @@ xiaotai_err_t xiaotai_live_ui_poll_input(xiaotai_live_screen_t *screen, xiaotai_
     if (out_sample) *out_sample = sample;
 
     bool key_acted = false;
-    const xiaotai_err_t kerr = dispatch_key_edges(sample.keys, &key_acted);
+    const xiaotai_err_t kerr = dispatch_key_edges(screen, sample.keys, &key_acted);
     if (key_acted && acted) *acted = true;
 
     const bool landing = sample.down && !s_ui_touch_down;
