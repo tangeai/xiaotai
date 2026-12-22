@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
 #include "bus_internal.h"
-#include <pthread.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 
 // Registry protects reservations only. Never block on a controller under it.
 // Controller locks live for the lifetime of the port, even across last close.
-static pthread_mutex_t registry = PTHREAD_MUTEX_INITIALIZER;
-static bool pins[BUS_PINS], timers[4];
+// Rollback and close can release reservations without a second fallible lock.
+static atomic_bool pins[BUS_PINS], timers[4];
 typedef struct {
     xiaotai_mutex_t lock;
     bool initialized, exclusive;
@@ -63,9 +63,13 @@ static int i_open(uint32_t port, uint32_t hz, xiaotai_i2c_t **out)
         return XIAOTAI_ERR_NO_MEM;
     *d = (xiaotai_i2c_t){port, hz};
     controller *c = i2c + port;
-    pthread_mutex_lock(&registry);
-    int err = manage(c);
-    pthread_mutex_unlock(&registry);
+    int err = bus_registry_lock();
+    if (err) {
+        free(d);
+        return err;
+    }
+    err = manage(c);
+    bus_registry_unlock();
     if (!err) {
         if (!c->refs)
             err = bus_i2c_start(port);
@@ -121,11 +125,15 @@ static int s_open(uint32_t port, uint32_t cs, uint32_t mode, uint32_t hz, xiaota
         return XIAOTAI_ERR_NO_MEM;
     *d = (xiaotai_spi_t){port, cs, hz, mode, NULL};
     controller *c = spi + port;
-    pthread_mutex_lock(&registry);
-    int e = (!external && pins[cs]) ? XIAOTAI_ERR_BUSY : manage(c);
+    int e = bus_registry_lock();
+    if (e) {
+        free(d);
+        return e;
+    }
+    e = (!external && pins[cs]) ? XIAOTAI_ERR_BUSY : manage(c);
     if (!e && !external)
         pins[cs] = true;
-    pthread_mutex_unlock(&registry);
+    bus_registry_unlock();
     if (!e) {
         if (c->exclusive || (external && c->refs))
             e = XIAOTAI_ERR_BUSY;
@@ -136,11 +144,8 @@ static int s_open(uint32_t port, uint32_t cs, uint32_t mode, uint32_t hz, xiaota
             c->exclusive = external;
         }
         xiaotai_mutex_unlock(&c->lock);
-        if (e && !external) {
-            pthread_mutex_lock(&registry);
+        if (e && !external)
             pins[cs] = false;
-            pthread_mutex_unlock(&registry);
-        }
     }
     if (e)
         free(d);
@@ -153,17 +158,12 @@ static int s_close(xiaotai_spi_t *d)
     if (!d)
         return XIAOTAI_ERR_INVALID_ARG;
     controller *c = spi + d->port;
-    pthread_mutex_lock(&registry);
-    int e = manage(c);
-    pthread_mutex_unlock(&registry);
+    int e = xiaotai_mutex_lock(&c->lock, 0) ? 0 : XIAOTAI_ERR_BUSY;
     if (!e) {
         e = bus_spi_remove(d, c->refs == 1);
         if (!e) {
-            if (!c->exclusive) {
-                pthread_mutex_lock(&registry);
+            if (!c->exclusive)
                 pins[d->cs] = false;
-                pthread_mutex_unlock(&registry);
-            }
             c->exclusive = false;
             c->refs--;
             free(d);
@@ -205,7 +205,7 @@ const xiaotai_spi_ops_t bus_spi = {s_open, s_transfer, s_close};
 struct xiaotai_gpio_binding {
     const xiaotai_gpio_provider_t *ops;
     uint32_t first, count;
-    uint64_t held;
+    atomic_uint held[2];
     bool stopping;
     struct xiaotai_gpio_binding *next;
 };
@@ -226,11 +226,13 @@ static int g_bind(uint32_t first, uint32_t count, const xiaotai_gpio_provider_t 
         return XIAOTAI_ERR_INVALID_ARG;
     if (!count || count > UINT32_MAX - first || count > BUS_VIRTUAL)
         return XIAOTAI_ERR_INVALID_SIZE;
-    pthread_mutex_lock(&registry);
+    int lock_err = bus_registry_lock();
+    if (lock_err)
+        return lock_err;
     uint32_t total = count;
     for (xiaotai_gpio_binding_t *it = bindings; it; it = it->next) {
         if (first < it->first + it->count && it->first < first + count) {
-            pthread_mutex_unlock(&registry);
+            bus_registry_unlock();
             return XIAOTAI_ERR_BUSY;
         }
         total += it->count;
@@ -243,12 +245,17 @@ static int g_bind(uint32_t first, uint32_t count, const xiaotai_gpio_provider_t 
         if (!v)
             e = XIAOTAI_ERR_NO_MEM;
         else {
-            *v = (xiaotai_gpio_binding_t){p, first, count, 0, false, bindings};
+            v->ops = p;
+            v->first = first;
+            v->count = count;
+            atomic_init(&v->held[0], 0);
+            atomic_init(&v->held[1], 0);
+            v->next = bindings;
             bindings = v;
             *out = v;
         }
     }
-    pthread_mutex_unlock(&registry);
+    bus_registry_unlock();
     return e;
 }
 static int g_unbind(xiaotai_gpio_binding_t *v, uint32_t ms)
@@ -256,34 +263,37 @@ static int g_unbind(xiaotai_gpio_binding_t *v, uint32_t ms)
     if (!v)
         return XIAOTAI_ERR_INVALID_ARG;
     bus_budget b = budget_start(ms);
-    pthread_mutex_lock(&registry);
+    int err = bus_registry_lock();
+    if (err)
+        return err;
     v->stopping = true;
-    while (v->held) {
-        pthread_mutex_unlock(&registry);
+    while (v->held[0] || v->held[1]) {
+        bus_registry_unlock();
         if (!remaining(b))
             return XIAOTAI_ERR_TIMEOUT;
         xiaotai_delay_ms(1);
         if (expired(b))
             return XIAOTAI_ERR_TIMEOUT;
-        pthread_mutex_lock(&registry);
+        err = bus_registry_lock();
+        if (err)
+            return err;
     }
     xiaotai_gpio_binding_t **it = &bindings;
     while (*it != v)
         it = &(*it)->next;
     *it = v->next;
-    pthread_mutex_unlock(&registry);
+    bus_registry_unlock();
     free(v);
     return 0;
 }
 // The reservation covers configure through close, including provider calls.
 static void drop_pin(xiaotai_gpio_t *d)
 {
-    pthread_mutex_lock(&registry);
+    // Clearing the bit is the last access to the borrowed binding.
     if (d->binding)
-        d->binding->held &= ~(UINT64_C(1) << d->pin);
+        atomic_fetch_and(&d->binding->held[d->pin / 32], ~(1u << (d->pin % 32)));
     else
         pins[d->pin] = false;
-    pthread_mutex_unlock(&registry);
     free(d);
 }
 static int g_open(uint32_t pin, uint32_t dir, uint32_t initial, uint32_t ms, xiaotai_gpio_t **out)
@@ -296,28 +306,31 @@ static int g_open(uint32_t pin, uint32_t dir, uint32_t initial, uint32_t ms, xia
         return XIAOTAI_ERR_NO_MEM;
     int e = XIAOTAI_ERR_NOT_FOUND;
     d->dir = dir;
-    pthread_mutex_lock(&registry);
+    int lock_err = bus_registry_lock();
+    if (lock_err) {
+        free(d);
+        return lock_err;
+    }
     if (pin < BUS_PINS) {
         d->pin = pin;
-        e = pins[pin] ? XIAOTAI_ERR_BUSY : 0;
-        pins[pin] = true;
+        e = atomic_exchange(&pins[pin], true) ? XIAOTAI_ERR_BUSY : 0;
     } else
         for (xiaotai_gpio_binding_t *v = bindings; v; v = v->next) {
             uint32_t offset = pin - v->first;
             if (offset >= v->count)
                 continue;
-            uint64_t bit = UINT64_C(1) << offset;
-            if (v->stopping || (v->held & bit))
+            unsigned bit = 1u << (offset % 32);
+            if (v->stopping || (v->held[offset / 32] & bit))
                 e = XIAOTAI_ERR_BUSY;
             else {
-                v->held |= bit;
+                atomic_fetch_or(&v->held[offset / 32], bit);
                 d->binding = v;
                 d->pin = offset;
                 e = 0;
             }
             break;
         }
-    pthread_mutex_unlock(&registry);
+    bus_registry_unlock();
     if (e) {
         free(d);
         return e;
@@ -412,12 +425,14 @@ static int p_open(uint32_t pin, xiaotai_pwm_t **out)
         return XIAOTAI_ERR_INVALID_ARG;
     if (pin >= BUS_PINS)
         return XIAOTAI_ERR_NOT_FOUND;
-    pthread_mutex_lock(&registry);
+    int err = bus_registry_lock();
+    if (err)
+        return err;
     uint32_t i = 0;
     while (i < 4 && timers[i])
         i++;
     if (i == 4 || pins[pin]) {
-        pthread_mutex_unlock(&registry);
+        bus_registry_unlock();
         return XIAOTAI_ERR_BUSY;
     }
     xiaotai_pwm_t *d = calloc(1, sizeof(*d));
@@ -429,7 +444,7 @@ static int p_open(uint32_t pin, xiaotai_pwm_t **out)
         *out = d;
     } else
         free(d);
-    pthread_mutex_unlock(&registry);
+    bus_registry_unlock();
     return e;
 }
 static int p_set(xiaotai_pwm_t *d, uint32_t hz, uint32_t duty, uint32_t *freq, uint32_t *ppm)
@@ -444,9 +459,7 @@ static int p_close(xiaotai_pwm_t *d)
         return XIAOTAI_ERR_INVALID_ARG;
     int e = bus_wave_stop(d);
     if (!e) {
-        pthread_mutex_lock(&registry);
         timers[d->index] = pins[d->pin] = false;
-        pthread_mutex_unlock(&registry);
         free(d);
     }
     return e;

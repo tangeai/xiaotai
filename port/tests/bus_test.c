@@ -13,6 +13,48 @@
 #include "bus_host.h"
 #include "xiaotai/port/os.h"
 
+#include <errno.h>
+#include "../common/bus_internal.h"
+#include "../esp-idf/include/bus_idf.h"
+
+static unsigned installs;
+static int install_service(int flags)
+{
+    assert(flags == 0);
+    return ++installs == 1 ? XIAOTAI_ERR_INVALID_STATE : 0;
+}
+static void test_admission(void)
+{
+    assert(bus_check_topology(BUS_I2C_UNKNOWN) == XIAOTAI_ERR_NOT_SUPPORTED);
+    assert(bus_check_topology(BUS_I2C_MULTI_MASTER) == XIAOTAI_ERR_NOT_SUPPORTED);
+    assert(bus_check_topology((bus_i2c_topology)99) == XIAOTAI_ERR_NOT_SUPPORTED);
+    assert(!bus_check_topology(BUS_I2C_SINGLE_MASTER));
+    bool owned = false;
+    assert(bus_claim_irq_service(&owned, install_service) == XIAOTAI_ERR_BUSY && !owned);
+    assert(!bus_claim_irq_service(&owned, install_service) && owned);
+    assert(!bus_claim_irq_service(&owned, install_service) && installs == 2);
+}
+
+static _Thread_local int fail_lock;
+static _Thread_local pthread_mutex_t *denied;
+int __real_pthread_mutex_lock(pthread_mutex_t *);
+int __real_pthread_mutex_unlock(pthread_mutex_t *);
+int __wrap_pthread_mutex_lock(pthread_mutex_t *m)
+{
+    if (fail_lock) {
+        int err = fail_lock;
+        fail_lock = 0;
+        denied = m;
+        return err;
+    }
+    denied = NULL;
+    return __real_pthread_mutex_lock(m);
+}
+int __wrap_pthread_mutex_unlock(pthread_mutex_t *m)
+{
+    assert(m != denied);
+    return __real_pthread_mutex_unlock(m);
+}
 static const xiaotai_i2c_ops_t *i2c;
 static const xiaotai_gpio_ops_t *gpio;
 static atomic_int active, hold, calls;
@@ -99,6 +141,9 @@ static void test_gpio(void)
     assert(!gpio->open(2, 0, 0, 100, &d));
     assert(gpio->write(d, 1, 0) == XIAOTAI_ERR_INVALID_STATE);
     assert(gpio->subscribe(d, 1, XIAOTAI_GPIO_ISR, irq, NULL) == XIAOTAI_ERR_NOT_SUPPORTED);
+    fail_lock = EAGAIN;
+    assert(gpio->subscribe(d, 1, XIAOTAI_GPIO_TASK, irq, &calls) == XIAOTAI_ERR_NO_MEM);
+    assert(gpio->unsubscribe(d, 0) == XIAOTAI_ERR_INVALID_STATE);
     assert(!gpio->subscribe(d, 1, XIAOTAI_GPIO_TASK, irq, &calls));
     assert(gpio->close(d) == XIAOTAI_ERR_BUSY);
     hold = 1;
@@ -175,6 +220,9 @@ static void test_pwm(void)
     xiaotai_pwm_t *d;
     xiaotai_gpio_t *g;
     unsigned hz = 0, ppm = 0;
+    d = NULL;
+    fail_lock = ENOMEM;
+    assert(p->open(0, &d) == XIAOTAI_ERR_NO_MEM && !d);
     assert(!p->open(0, &d) && !bus_host_level(0));
     assert(gpio->open(0, 1, 0, 0, &g) == XIAOTAI_ERR_BUSY);
     assert(!p->set(d, 1, 0, &hz, &ppm) && hz == 1 && ppm == 0);
@@ -187,17 +235,19 @@ static void test_pwm(void)
 int main(void)
 {
     unsigned ids[] = {XIAOTAI_CHIP_DISCOVERY, XIAOTAI_CHIP_SYSTEM, XIAOTAI_CHIP_NETWORK,
-                      XIAOTAI_CHIP_STORAGE, XIAOTAI_CHIP_HTTP, XIAOTAI_CHIP_MQTT, XIAOTAI_CHIP_I2C,
-                      XIAOTAI_CHIP_SPI, XIAOTAI_CHIP_GPIO, XIAOTAI_CHIP_PWM};
+                      XIAOTAI_CHIP_STORAGE,   XIAOTAI_CHIP_HTTP,   XIAOTAI_CHIP_MQTT,
+                      XIAOTAI_CHIP_I2C,       XIAOTAI_CHIP_SPI,    XIAOTAI_CHIP_GPIO,
+                      XIAOTAI_CHIP_PWM};
     for (unsigned i = 0; i < sizeof(ids) / sizeof(*ids); i++) {
         unsigned id = ids[i];
         assert(chip_check_cap(xiaotai_chip_query(id), id, 0) == 0);
     }
     assert(!xiaotai_chip_query(XIAOTAI_CHIP_PCM) && !xiaotai_chip_query(UINT32_MAX));
     gpio = xiaotai_chip_query(XIAOTAI_CHIP_GPIO)->ops;
+    test_admission();
+    test_pwm();
     test_i2c();
     test_spi();
     test_gpio();
     test_bridge();
-    test_pwm();
 }

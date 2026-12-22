@@ -7,7 +7,36 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
-#include <pthread.h>
+#include "freertos/semphr.h"
+#include <stdatomic.h>
+#include <stdlib.h>
+
+// Static storage, no pthread lazy-allocation sentinel. Only the winning
+// task constructs the mutex. A concurrent first caller can retry BUSY.
+static StaticSemaphore_t storage;
+static SemaphoreHandle_t registry;
+static atomic_uint state;
+int bus_registry_lock(void)
+{
+    enum { EMPTY, CREATING, READY };
+    unsigned expected = EMPTY;
+    if (atomic_compare_exchange_strong(&state, &expected, CREATING)) {
+        registry = xSemaphoreCreateMutexStatic(&storage);
+        if (!registry) {
+            state = EMPTY;
+            return XIAOTAI_ERR_NO_MEM;
+        }
+        state = READY;
+    } else if (expected != READY) {
+        return XIAOTAI_ERR_BUSY;
+    }
+    return xSemaphoreTake(registry, portMAX_DELAY) == pdTRUE ? 0 : XIAOTAI_ERR_BUSY;
+}
+void bus_registry_unlock(void)
+{
+    if (xSemaphoreGive(registry) != pdTRUE)
+        abort(); // Internal ownership invariant, never a recoverable acquisition failure.
+}
 
 int bus_pin_setup(uint32_t pin, uint32_t dir, uint32_t level)
 {
@@ -77,16 +106,17 @@ static void deliver(void *arg)
         }
     }
 }
-// One lazy process-wide dispatcher. Never uninstall a shared ISR service.
+// Never attach flash-backed handlers to a foreign (possibly IRAM) service.
+// The owned service lives for the process lifetime, including allocation
+// retries. No handler is registered until both queue and worker exist.
 static int start_dispatcher(void)
 {
-    static pthread_mutex_t init = PTHREAD_MUTEX_INITIALIZER;
-    pthread_mutex_lock(&init);
-    int e = 0;
+    static bool owned;
+    int e = bus_registry_lock();
+    if (e)
+        return e;
     if (!samples) {
-        e = gpio_install_isr_service(0);
-        if (e == ESP_ERR_INVALID_STATE)
-            e = 0;
+        e = bus_claim_irq_service(&owned, gpio_install_isr_service);
         if (!e) {
             samples = xQueueCreate(32, sizeof(sample));
             if (!samples)
@@ -98,7 +128,7 @@ static int start_dispatcher(void)
             }
         }
     }
-    pthread_mutex_unlock(&init);
+    bus_registry_unlock();
     return e;
 }
 int bus_watch(uint32_t pin, uint32_t edges, xiaotai_gpio_irq_t fn, void *ctx)

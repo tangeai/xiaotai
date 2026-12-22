@@ -199,7 +199,7 @@ static int test_spi(void)
     return 0;
 }
 
-enum fault { NORMAL, EARLY_RETURN, DOUBLE_RETURN, EARLY_CLOSE, ON_COMPLETE, JOB_FAILURE };
+enum fault { NORMAL, EARLY_RETURN, DOUBLE_RETURN, EARLY_CLOSE, ON_COMPLETE, JOB_FAILURE, BAD_PRODUCED };
 static enum fault fault;
 static uint32_t returned;
 static int ready;
@@ -255,7 +255,10 @@ static xiaotai_err_t submit(xiaotai_stream_t *stream, const uint8_t *input,
                             uint8_t *output, uint32_t capacity, xiaotai_job_t **job)
 {
     static xiaotai_job_t token;
-    if (!input || !info->bytes || reference || output || capacity) return XIAOTAI_ERR_INVALID_ARG;
+    if (!input || !info->bytes || reference) return XIAOTAI_ERR_INVALID_ARG;
+    if (fault == JOB_FAILURE || fault == BAD_PRODUCED) {
+        if (!output || capacity < info->bytes) return XIAOTAI_ERR_INVALID_SIZE;
+    } else if (output || capacity) return XIAOTAI_ERR_INVALID_ARG;
     stream->held = 1;
     token.owner = stream;
     *job = &token;
@@ -270,8 +273,8 @@ static xiaotai_err_t wait_job(xiaotai_job_t *job, uint32_t timeout_ms,
         if (fault == EARLY_RETURN) finish(job->owner);
         return XIAOTAI_ERR_TIMEOUT;
     }
-    *result = fault == JOB_FAILURE ? XIAOTAI_ERR_INVALID_RESPONSE : XIAOTAI_OK;
-    *produced = 0;
+    *result = (fault == JOB_FAILURE || fault == BAD_PRODUCED) ? XIAOTAI_ERR_INVALID_RESPONSE : XIAOTAI_OK;
+    *produced = fault == BAD_PRODUCED ? 1 : 0;
     return finish(job->owner);
 }
 
@@ -304,10 +307,19 @@ static int test_stream(void)
     f.config.mode = XIAOTAI_PCM_PLAYBACK;
     REQUIRE(chip_check_stream(&cap, id, &f, 0) == 0);
     REQUIRE(chip_check_stream(&cap, id, &f, 1) == 0);
+    uint8_t output[sizeof(payload)] = {0};
+    chip_stream_fixture_t transform = f;
+    transform.config.mode = XIAOTAI_CODEC_DENOISE;
+    transform.output = output;
+    transform.capacity = sizeof(output);
+    transform.expected_result = XIAOTAI_ERR_INVALID_RESPONSE;
+    xiaotai_chip_cap_t codec = cap;
+    codec.id = XIAOTAI_CHIP_CODEC;
+    codec.features = XIAOTAI_CODEC_DENOISE;
     fault = JOB_FAILURE;
-    f.expected_result = XIAOTAI_ERR_INVALID_RESPONSE;
-    REQUIRE(chip_check_stream(&cap, id, &f, 0) == 0);
-    f.expected_result = XIAOTAI_OK;
+    REQUIRE(chip_check_stream(&codec, codec.id, &transform, 0) == 0);
+    fault = BAD_PRODUCED;
+    REQUIRE(chip_check_stream(&codec, codec.id, &transform, 0) != 0);
     fault = ON_COMPLETE;
     REQUIRE(chip_check_stream(&cap, id, &f, 0) != 0);
     REQUIRE(chip_check_stream(&cap, id, &f, 1) != 0);

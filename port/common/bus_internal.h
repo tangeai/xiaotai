@@ -31,6 +31,21 @@ struct xiaotai_i2c {
     uint32_t port, hz;
 };
 
+int bus_registry_lock(void);
+void bus_registry_unlock(void);
+
+// Caller serializes startup. Only our successful non-IRAM install establishes
+// ownership. An already installed service may run with caches disabled.
+static inline int bus_claim_irq_service(bool *owned, int (*install)(int))
+{
+    if (*owned)
+        return 0;
+    int err = install(0);
+    if (!err)
+        *owned = true;
+    return err == XIAOTAI_ERR_INVALID_STATE ? XIAOTAI_ERR_BUSY : err;
+}
+
 int bus_reserve_route(int a, int b, int optional);
 int bus_i2c_start(uint32_t port);
 int bus_i2c_stop(uint32_t port);

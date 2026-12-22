@@ -9,7 +9,7 @@
 #include <string.h>
 
 static struct {
-    bool routed;
+    bus_i2c_topology topology;
     i2c_master_bus_config_t cfg;
     i2c_master_bus_handle_t bus;
 } wires[BUS_PORTS];
@@ -18,12 +18,16 @@ static struct {
     spi_bus_config_t cfg;
 } serial[BUS_PORTS];
 
-int bus_route_i2c(uint32_t p, int sda, int scl)
+int bus_route_i2c(uint32_t p, int sda, int scl, bus_i2c_topology topology)
 {
+    // IDF merges arbitration loss with timeout and can pulse SCL before
+    // transmit returns. Reject unsafe wiring before even reserving pins.
+    if (bus_check_topology(topology))
+        return XIAOTAI_ERR_NOT_SUPPORTED;
     if (p >= BUS_PORTS || p >= SOC_I2C_NUM || sda == scl || !GPIO_IS_VALID_OUTPUT_GPIO(sda) ||
         !GPIO_IS_VALID_OUTPUT_GPIO(scl))
         return XIAOTAI_ERR_INVALID_ARG;
-    if (wires[p].routed)
+    if (wires[p].topology != BUS_I2C_UNKNOWN)
         return XIAOTAI_ERR_BUSY;
     int err = bus_reserve_route(sda, scl, -1);
     if (err)
@@ -34,13 +38,13 @@ int bus_route_i2c(uint32_t p, int sda, int scl)
                                              .clk_source = I2C_CLK_SRC_DEFAULT,
                                              .glitch_ignore_cnt = 7,
                                              .flags.enable_internal_pullup = true};
-    wires[p].routed = true;
+    wires[p].topology = topology;
     return 0;
 }
 int bus_i2c_start(uint32_t p)
 {
-    if (!wires[p].routed)
-        return XIAOTAI_ERR_NOT_FOUND;
+    if (bus_check_topology(wires[p].topology))
+        return XIAOTAI_ERR_NOT_SUPPORTED;
     int e = i2c_new_master_bus(&wires[p].cfg, &wires[p].bus);
     return e == ESP_ERR_INVALID_STATE || e == ESP_ERR_NOT_FOUND ? XIAOTAI_ERR_BUSY : e;
 }
@@ -71,8 +75,6 @@ int bus_i2c_io(xiaotai_i2c_t *d, uint32_t addr, const uint8_t *tx, uint32_t n, u
         e = i2c_master_receive(dev, rx, m, timeout);
     else
         e = i2c_master_transmit(dev, tx, n, timeout);
-    // The synchronous master driver performs FSM recovery itself. Do not
-    // generate extra clock pulses on arbitration loss.
     int cleanup = i2c_master_bus_rm_device(dev);
     if (e == ESP_ERR_INVALID_RESPONSE || e == ESP_ERR_NOT_FOUND)
         return XIAOTAI_ERR_INVALID_RESPONSE;
