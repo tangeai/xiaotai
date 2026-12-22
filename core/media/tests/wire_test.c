@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: MIT
+#include "camera_fixture.h"
+#include "encoder_internal.h"
+#include <string.h>
+
+static const uint8_t key[] = {0, 0, 0, 1, 0x67, 66, 0, 30, 0x80, 0, 0, 1, 0x68, 1, 0x80, 0, 0, 1, 0x65, 0x80};
+static const uint8_t delta[] = {0, 0, 1, 0x41, 0x80};
+/* Minimal grey 320x240 JPEG. One quantizer, two one-symbol Huffman
+ * tables and 300 MCUs of six zero DC differences and EOBs (450 bytes). */
+static uint8_t image[2 + 69 + 40 + 19 + 14 + 450 + 2];
+static void make_image(void)
+{
+    const uint8_t prefix[] = {255, 216, 255, 219, 0, 67, 0};
+    const uint8_t tables[] = {255, 196, 0, 38, 0, 1, [22] = 16, 1, [39] = 0};
+    const uint8_t scan[] = {255,  192, 0,   17,  8, 0,  240, 1, 64, 3, 1, 0x22, 0, 2, 0x11, 0, 3,
+                            0x11, 0,   255, 218, 0, 12, 3,   1, 0,  2, 0, 3,    0, 0, 63,   0};
+    memcpy(image, prefix, sizeof(prefix));
+    memset(image + sizeof(prefix), 1, 64);
+    memcpy(image + 71, tables, sizeof(tables));
+    memcpy(image + 111, scan, sizeof(scan));
+    image[sizeof(image) - 2] = 255;
+    image[sizeof(image) - 1] = 217;
+}
+
+static bool available;
+static unsigned starts, finishes, attempts, packets, delivered;
+static int device;
+static xiaotai_signal_t pending, proceed;
+
+bool xiaotai_h264_available(void) { return available; }
+bool xiaotai_jpeg_available(void) { return available; }
+
+xiaotai_err_t xiaotai_h264_open(const xiaotai_h264_config_t *c, xiaotai_h264_encoder_t **out)
+{
+    assert(c->height == 238 && c->rows == 240 && c->fps == 30);
+    *out = (void *)&device;
+    ++starts;
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_h264_encode(xiaotai_h264_encoder_t *e, const xiaotai_camera_frame_t *f, bool force,
+                                  xiaotai_h264_packet_t *p)
+{
+    assert((void *)e == &device && f->format == XIAOTAI_CAMERA_YUV420_PAIRED);
+    ++attempts;
+    if (attempts == 2) return XIAOTAI_ERR_BUSY;
+    if (attempts == 4) {
+        assert(!force);
+        xiaotai_signal_give(&pending);
+        assert(xiaotai_signal_take(&proceed, 3000));
+    }
+    if (attempts <= 6) assert(force == (attempts != 4));
+    p->data = force ? key : delta;
+    p->size = force ? sizeof key : sizeof delta;
+    ++packets;
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_h264_finish(xiaotai_h264_encoder_t *e)
+{
+    assert((void *)e == &device && borrowed == returned);
+    ++finishes;
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_jpeg_open_reserved(const xiaotai_jpeg_config_t *c, size_t capacity, xiaotai_jpeg_encoder_t **out)
+{
+    assert(c->width == 320 && c->height == 240 && capacity >= sizeof image);
+    *out = (void *)&device;
+    ++starts;
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_jpeg_encode(xiaotai_jpeg_encoder_t *e, const xiaotai_camera_frame_t *f, xiaotai_jpeg_packet_t *p)
+{
+    assert((void *)e == &device && f->format == XIAOTAI_CAMERA_YUV422);
+    *p = (xiaotai_jpeg_packet_t){image, sizeof image, 5};
+    ++packets;
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_jpeg_finish(xiaotai_jpeg_encoder_t *e)
+{
+    assert((void *)e == &device && borrowed == returned);
+    ++finishes;
+    return XIAOTAI_FAIL;
+}
+
+static xiaotai_frame_result_t receive(uint64_t g, const xiaotai_media_frame_t *f)
+{
+    assert(borrowed == returned + 1 && f->timestamp_ms == 42);
+    if (g == 3) {
+        assert(f->format == XIAOTAI_FRAME_MJPEG && f->key && f->data == image && f->size == sizeof image);
+        return XIAOTAI_FRAME_OK;
+    }
+    assert(g == 2 && f->format == XIAOTAI_FRAME_H264);
+    ++delivered;
+    assert(f->key == (delivered != 3));
+    assert(f->data == (f->key ? key : delta) && f->size == (f->key ? sizeof key : sizeof delta));
+    if (delivered == 1) return XIAOTAI_FRAME_AGAIN;
+    if (delivered == 4) return XIAOTAI_FRAME_FAILED;
+    return XIAOTAI_FRAME_OK;
+}
+
+int main(void)
+{
+    camera_desc = (xiaotai_camera_desc_t){.formats = XIAOTAI_CAMERA_YUV420_PAIRED | XIAOTAI_CAMERA_JPEG,
+        .max_width = 320, .max_height = 238, .row_align = 16, .max_fps = 30};
+    assert(!xiaotai_hal_init());
+    assert(!xiaotai_signal_init(&pending) && !xiaotai_signal_init(&proceed));
+    xiaotai_media_config_t cfg = {.video = XIAOTAI_VIDEO_H264};
+    assert(xiaotai_media_prepare(1, &cfg) == XIAOTAI_MEDIA_UNSUPPORTED);
+    available = true;
+    assert(!xiaotai_media_prepare(2, &cfg));
+    assert(!xiaotai_media_start(2));
+    assert(!poll_video(2, receive) && delivered == 2);
+    assert(xiaotai_signal_take(&pending, 3000));
+    assert(!xiaotai_media_request_key(2));
+    xiaotai_signal_give(&proceed);
+    assert(!poll_video(2, receive));
+    assert(poll_video(2, receive) == XIAOTAI_FRAME_FAILED);
+    assert(!poll_video(2, receive));
+    assert(!xiaotai_media_stop(2, 0));
+    assert(delivered == 5 && finishes == 1 && attempts == packets + 1);
+    xiaotai_signal_deinit(&pending);
+    xiaotai_signal_deinit(&proceed);
+
+    make_image();
+    camera_desc.formats = XIAOTAI_CAMERA_YUV422;
+    camera_desc.max_height = 240;
+    camera_desc.max_fps = 0;
+    cfg.video = XIAOTAI_VIDEO_MJPEG;
+    assert(!xiaotai_media_prepare(3, &cfg) && !xiaotai_media_start(3));
+    assert(!poll_video(3, receive));
+    assert(xiaotai_media_stop(3, 0) == XIAOTAI_MEDIA_IO);
+    assert(starts == 2 && finishes == starts && !powered && opened == closed);
+    assert(borrowed == returned && packets + 1 == returned);
+}
