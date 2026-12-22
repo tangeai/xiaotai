@@ -92,10 +92,26 @@ typedef struct {
     uint16_t raw_width, raw_height;
     uint32_t raw_bytes, raw_wait_us;
     uint32_t encode_us; /* last successful encode, zero if unavailable */
-    /* Diagnostic checks only. Untested until a comparison completes,
-     * compare returned encoded bytes with sent bytes in order, including
-     * video key flags. Pass if all match, failure sticks until stop. */
+    /* Diagnostic checks only. Untested until the first check completes.
+     * Compare encoded bytes in order and video key flags. Each video
+     * round trip must finish with exactly one matching return. Missing
+     * (including the last frame), extra or mismatched returns fail that
+     * check immediately, without waiting for another send. Pass if all
+     * completed checks match. Failure sticks until stop. */
     xiaotai_loopback_result_t audio_loopback, video_loopback;
+
+    /* Independent of frame drops and fault events. Reset at each successful
+     * start. Retries, replacement frames and capture gating never erase
+     * errors. Count calls directly, never again via device error totals. */
+    uint64_t audio_read_errors; /* one per failed input read (including timeout)
+                                 * or byte count != requested, once if both */
+    /* Input blocks lost, not samples or read calls. Accumulate successive
+     * unsigned 32-bit deltas of the device overrun count, once per block.
+     * Baseline after settling each time capture opens, exclude closed
+     * intervals and preserve accumulated deltas across reopen. */
+    uint64_t capture_overruns;
+    uint64_t playback_write_errors; /* one per failed output write call,
+                                     * including each failed sub-block write */
 } xiaotai_media_diagnostics_t;
 
 /* Read one coherent snapshot of the running generation into caller storage.
