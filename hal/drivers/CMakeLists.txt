@@ -61,4 +61,6 @@ if(XIAOTAI_HOST_TESTS)
     endforeach()
     xiaotai_host_test(hal_es7210 SOURCES es7210/tests/contract.c es7210/es7210.c LINK xiaotai_port)
     xiaotai_host_test(hal_gt911 SOURCES gt911/tests/contract.c gt911/gt911.c LINK xiaotai_port)
+    xiaotai_host_test(hal_audio_es8311_idf SOURCES tests/audio_es8311_idf_test.c esp-idf/audio_es8311.c
+                      INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include tests/audio_es8311_idf)
 endif()

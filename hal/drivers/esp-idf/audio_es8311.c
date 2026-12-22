@@ -41,7 +41,8 @@ typedef struct {
     const audio_codec_if_t *codec, *adc;
     const audio_codec_data_if_t *data;
     esp_codec_dev_handle_t device;
-    bool input_open, output_open, running, amp_on;
+    bool input_open, output_open, running;
+    bool amp_known, amp_on;
     bool amp_configured; /* the amplifier pin is set up once: configuring it again makes IDF warn */
     xiaotai_err_t last_error;
     volatile uint32_t rx_overruns, tx_underruns;
@@ -74,15 +75,22 @@ static IRAM_ATTR bool on_tx_overflow(i2s_chan_handle_t handle, i2s_event_data_t 
     return false;
 }
 
-static void set_amp(es8311_t *a, bool on)
+static xiaotai_err_t set_amp(es8311_t *a, bool on)
 {
+    xiaotai_err_t err = XIAOTAI_OK;
     if (a->config.amp_pin >= 0)
-        gpio_set_level(a->config.amp_pin, on != a->config.amp_active_low);
+        err = from_esp(gpio_set_level(a->config.amp_pin, on != a->config.amp_active_low));
     else if (a->config.amp)
-        (void)a->config.amp(a->config.amp_ctx, on);
-    else
-        return;
+        err = a->config.amp(a->config.amp_ctx, on);
+
+    /* A failed write leaves even the previously confirmed level uncertain. */
+    a->amp_known = err == XIAOTAI_OK;
+    if (err != XIAOTAI_OK) {
+        a->last_error = err;
+        return err;
+    }
     a->amp_on = on;
+    return XIAOTAI_OK;
 }
 
 static uint8_t capture_slots(const es8311_t *a) { return a->config.adc_address ? ADC_SLOTS : 2U; }
@@ -175,8 +183,10 @@ static xiaotai_err_t start(es8311_t *a)
         const gpio_config_t pin = {.pin_bit_mask = 1ull << c->amp_pin, .mode = GPIO_MODE_OUTPUT};
         if (!a->amp_configured && gpio_config(&pin) != ESP_OK) return XIAOTAI_FAIL;
         a->amp_configured = true;
-        set_amp(a, false);
     }
+    /* Confirm silence before allocating any I2S or codec handles. */
+    const xiaotai_err_t amp_err = set_amp(a, false);
+    if (amp_err != XIAOTAI_OK) return amp_err;
     /* Playback drives the clocks (master); capture shares them as the slave of
      * the same controller, which the driver joins into full duplex. Adding the
      * second channel to a controller this driver already holds makes IDF 6.1
@@ -352,7 +362,11 @@ static es8311_t *of_output(void *self) { return self; }
 static xiaotai_err_t output_open(void *self)
 {
     es8311_t *a = of_output(self);
-    const xiaotai_err_t err = start(a);
+    xiaotai_err_t err = start(a);
+    /* Capture can keep the device running after a failed amplifier shutdown.
+     * In that case start() did not confirm the amplifier is off. */
+    if (err == XIAOTAI_OK && !a->output_open && (!a->amp_known || a->amp_on))
+        err = set_amp(a, false);
     if (err == XIAOTAI_OK) a->output_open = true;
     return err;
 }
@@ -392,9 +406,11 @@ static xiaotai_err_t output_set_enabled(void *self, bool enabled)
 {
     es8311_t *a = of_output(self);
     if (!a->output_open) return XIAOTAI_ERR_INVALID_STATE;
-    if (enabled == a->amp_on) return XIAOTAI_OK;
-    set_amp(a, enabled);
-    if (enabled && a->config.amp_enable_ms) vTaskDelay(pdMS_TO_TICKS(a->config.amp_enable_ms));
+    if (a->amp_known && enabled == a->amp_on) return XIAOTAI_OK;
+    const xiaotai_err_t err = set_amp(a, enabled);
+    if (err != XIAOTAI_OK) return err;
+    if (enabled && a->config.amp_enable_ms && (a->config.amp_pin >= 0 || a->config.amp))
+        vTaskDelay(pdMS_TO_TICKS(a->config.amp_enable_ms));
     return XIAOTAI_OK;
 }
 
@@ -407,10 +423,10 @@ static size_t output_flush_frames(void *self)
 static xiaotai_err_t output_close(void *self)
 {
     es8311_t *a = of_output(self);
-    set_amp(a, false);
+    const xiaotai_err_t err = set_amp(a, false);
     a->output_open = false;
     stop_if_idle(a);
-    return XIAOTAI_OK;
+    return err;
 }
 
 static void output_stats(void *self, xiaotai_audio_stats_t *stats)
