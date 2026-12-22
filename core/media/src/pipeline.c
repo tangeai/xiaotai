@@ -116,6 +116,15 @@ void media_finished(media_session_t *s)
 static xiaotai_err_t dispose(media_session_t *s)
 {
     xiaotai_err_t err = s->encoder ? s->ops->close(s->encoder) : XIAOTAI_OK;
+    for (unsigned i = 0; i < 2; i++) {
+        expected_t *node = s->lanes[i].first;
+        while (node) {
+            expected_t *next = node->next;
+            xiaotai_mem_free(node);
+            node = next;
+        }
+    }
+    xiaotai_mem_free(s->queue);
     xiaotai_mem_free(s->input);
     xiaotai_mem_free(s->output);
     xiaotai_mem_free(s);
@@ -124,11 +133,19 @@ static xiaotai_err_t dispose(media_session_t *s)
 
 xiaotai_media_status_t xiaotai_media_prepare(uint64_t g, const xiaotai_media_config_t *cfg)
 {
+    return xiaotai_media_prepare_profile(g, cfg, XIAOTAI_PLAYBACK_DEFAULT, XIAOTAI_H264_LIVE);
+}
+
+xiaotai_media_status_t xiaotai_media_prepare_profile(uint64_t g, const xiaotai_media_config_t *cfg,
+                                                     xiaotai_playback_policy_t policy, xiaotai_h264_profile_t profile)
+{
     CONTROL();
     if (!g) return leave(XIAOTAI_MEDIA_INVALID);
     if (active || g <= attempted) return leave(XIAOTAI_MEDIA_STATE);
     attempted = g;
-    if (!cfg || (!cfg->capture && !cfg->decode_audio && !cfg->video) || (cfg->transmit && !cfg->capture) ||
+    if (!cfg || (unsigned)policy > XIAOTAI_PLAYBACK_BURST || (unsigned)profile > XIAOTAI_H264_SELF_TEST ||
+        (policy && !cfg->playback) || (profile && cfg->video != XIAOTAI_VIDEO_H264) ||
+        (!cfg->capture && !cfg->decode_audio && !cfg->video) || (cfg->transmit && !cfg->capture) ||
         (cfg->playback && !cfg->decode_audio) || (unsigned)cfg->video > XIAOTAI_VIDEO_MJPEG)
         return leave(XIAOTAI_MEDIA_INVALID);
     media_unlock();
@@ -136,6 +153,8 @@ xiaotai_media_status_t xiaotai_media_prepare(uint64_t g, const xiaotai_media_con
     if (!s) return XIAOTAI_MEDIA_NO_MEMORY;
     s->generation = g;
     s->cfg = *cfg;
+    s->policy = policy;
+    s->profile = profile;
     s->volume = level;
     s->muted = mute;
     xiaotai_media_status_t result = media_audio_prepare(s);
@@ -146,6 +165,48 @@ xiaotai_media_status_t xiaotai_media_prepare(uint64_t g, const xiaotai_media_con
     }
     media_lock();
     active = s;
+    return leave(XIAOTAI_MEDIA_OK);
+}
+
+xiaotai_media_status_t xiaotai_media_enable_loopback(uint64_t g, bool audio, bool video)
+{
+    if (!g || (!audio && !video)) return XIAOTAI_MEDIA_INVALID;
+    CONTROL();
+    media_session_t *s = active;
+    if (!s || s->generation != g || s->phase != PREPARED) return leave(XIAOTAI_MEDIA_STATE);
+    media_lane_t *a = &s->lanes[XIAOTAI_FRAME_AUDIO], *v = &s->lanes[XIAOTAI_FRAME_VIDEO];
+    if (a->result || v->result)
+        return leave((a->result != NULL) == audio && (v->result != NULL) == video ? XIAOTAI_MEDIA_OK
+                                                                                  : XIAOTAI_MEDIA_STATE);
+    if ((audio && (!s->cfg.capture || !s->cfg.transmit || !s->cfg.decode_audio)) || (video && !s->cfg.video))
+        return leave(XIAOTAI_MEDIA_INVALID);
+    if (audio) a->result = &s->diag.audio_loopback;
+    if (video) v->result = &s->diag.video_loopback;
+    return leave(XIAOTAI_MEDIA_OK);
+}
+
+xiaotai_media_status_t xiaotai_media_finalize_loopback(uint64_t g)
+{
+    if (!g) return XIAOTAI_MEDIA_INVALID;
+    CONTROL();
+    media_session_t *s = active;
+    if (!s || s->generation != g || s->phase != RUNNING || (!s->lanes[0].result && !s->lanes[1].result))
+        return leave(XIAOTAI_MEDIA_STATE);
+    s->finalized = true;
+    for (unsigned i = 0; i < 2; i++) {
+        media_lane_t *lane = &s->lanes[i];
+        if (lane->result && (lane->copying || lane->first)) *lane->result = XIAOTAI_LOOPBACK_FAIL;
+    }
+    return leave(XIAOTAI_MEDIA_OK);
+}
+
+xiaotai_media_status_t xiaotai_media_get_diagnostics(uint64_t g, xiaotai_media_diagnostics_t *out)
+{
+    if (!g || !out) return XIAOTAI_MEDIA_INVALID;
+    if (!atomic_load(&initialized)) return XIAOTAI_MEDIA_STATE;
+    media_lock();
+    if (!active || active->generation != g || active->phase != RUNNING) return leave(XIAOTAI_MEDIA_STATE);
+    *out = active->diag;
     return leave(XIAOTAI_MEDIA_OK);
 }
 
@@ -170,6 +231,7 @@ xiaotai_media_status_t xiaotai_media_start(uint64_t g)
         }
     }
     media_lock();
+    if (!result) s->diag = (xiaotai_media_diagnostics_t){.generation = g};
     s->phase = result ? PREPARED : RUNNING;
     if (result) {
         while (s->workers) media_pause_locked();
@@ -263,6 +325,50 @@ static xiaotai_frame_result_t finish(xiaotai_frame_result_t r)
     return r;
 }
 
+/* The lane pins the producer loan during the copy. Publish the expected
+ * bytes before entering the sink: a different task may return them at once. */
+static void expect_locked(media_session_t *s, media_lane_t *lane)
+{
+    if (!lane->result || *lane->result == XIAOTAI_LOOPBACK_FAIL) return;
+    const xiaotai_media_frame_t *f = &lane->frame;
+    lane->copying = true;
+    media_unlock();
+    expected_t *node =
+        f->size <= SIZE_MAX - sizeof *node ? xiaotai_mem_alloc(XIAOTAI_MEM_BULK, sizeof *node + f->size) : NULL;
+    if (node) {
+        node->key = f->key;
+        node->size = f->size;
+        node->next = NULL;
+        memcpy(node->bytes, f->data, f->size);
+    }
+    media_lock();
+    lane->copying = false;
+    if (!node || s->finalized) *lane->result = XIAOTAI_LOOPBACK_FAIL;
+    if (!node) return;
+    if (lane->last)
+        lane->last->next = node;
+    else
+        lane->first = node;
+    lane->last = node;
+}
+
+/* Only admitted submissions reach this point. Detach before freeing outside
+ * the lock, so a concurrent stop cannot reach the same node. */
+static expected_t *match_locked(media_session_t *s, media_lane_t *lane, const xiaotai_media_frame_t *f)
+{
+    if (!lane->result) return NULL;
+    expected_t *node = lane->first;
+    if (s->finalized || !node || node->key != f->key || node->size != f->size || memcmp(node->bytes, f->data, f->size))
+        *lane->result = XIAOTAI_LOOPBACK_FAIL;
+    else if (*lane->result != XIAOTAI_LOOPBACK_FAIL)
+        *lane->result = XIAOTAI_LOOPBACK_PASS;
+    if (node) {
+        lane->first = node->next;
+        if (!lane->first) lane->last = NULL;
+    }
+    return node;
+}
+
 xiaotai_frame_result_t xiaotai_media_take(uint64_t g, xiaotai_frame_kind_t kind, xiaotai_frame_sink_t sink)
 {
     if (!sink || (unsigned)kind > XIAOTAI_FRAME_VIDEO) return XIAOTAI_FRAME_INVALID;
@@ -278,10 +384,14 @@ xiaotai_frame_result_t xiaotai_media_take(uint64_t g, xiaotai_frame_kind_t kind,
     if (xiaotai_task_borrow_current(&lane->caller)) return finish(XIAOTAI_FRAME_FAILED);
     lane->busy = true;
     lane->ready = false;
+    expect_locked(s, lane);
     media_unlock();
     xiaotai_frame_result_t result = sink(g, &lane->frame);
     media_lock();
-    if (kind == XIAOTAI_FRAME_VIDEO && result != XIAOTAI_FRAME_OK) s->key = true;
+    if (result != XIAOTAI_FRAME_OK) {
+        if (kind == XIAOTAI_FRAME_VIDEO) s->key = true;
+        media_add(kind == XIAOTAI_FRAME_VIDEO ? &s->diag.video_drops : &s->diag.audio_drops, 1);
+    }
     lane->busy = false;
     return finish(result);
 }
@@ -294,12 +404,27 @@ xiaotai_frame_result_t xiaotai_media_submit(uint64_t g, const xiaotai_media_fram
     media_session_t *s = active;
     if (in_sink()) return finish(XIAOTAI_FRAME_AGAIN);
     if (!s || g != s->generation || s->phase != RUNNING) return finish(XIAOTAI_FRAME_INACTIVE);
-    if (f->format != XIAOTAI_FRAME_PCMA) return finish(media_video_submit_locked(s, f));
-    if (f->key || f->size > XIAOTAI_PCMA_DOWN_MAX) return finish(XIAOTAI_FRAME_INVALID);
-    if (!s->cfg.decode_audio) return finish(XIAOTAI_FRAME_INACTIVE);
-    if (s->count == PLAY_DEPTH) return finish(XIAOTAI_FRAME_AGAIN);
-    audio_packet_t *p = &s->queue[(s->head + s->count++) % PLAY_DEPTH];
-    p->size = f->size;
-    memcpy(p->data, f->data, p->size);
-    return finish(XIAOTAI_FRAME_OK);
+    bool audio = f->format == XIAOTAI_FRAME_PCMA;
+    if (!audio) {
+        xiaotai_frame_result_t result = media_video_submit_locked(s, f);
+        if (result) return finish(result);
+    } else {
+        if (f->key || f->size > XIAOTAI_PCMA_DOWN_MAX) return finish(XIAOTAI_FRAME_INVALID);
+        if (!s->cfg.decode_audio) return finish(XIAOTAI_FRAME_INACTIVE);
+        if ((!s->policy && s->count == PLAY_DEPTH) || f->size > s->capacity - s->queued)
+            return finish(XIAOTAI_FRAME_AGAIN);
+        if (!s->prime_deadline && s->policy == XIAOTAI_PLAYBACK_CONTINUOUS)
+            s->prime_deadline = xiaotai_time_us() + 320000;
+        unsigned tail = (s->head + s->queued) % s->capacity;
+        for (size_t i = 0; i < f->size; i++) {
+            s->queue[tail] = f->data[i] | (i + 1 == f->size ? PACKET_END : 0);
+            if (++tail == s->capacity) tail = 0;
+        }
+        s->queued += f->size;
+        ++s->count;
+    }
+    expected_t *done = match_locked(s, &s->lanes[audio ? XIAOTAI_FRAME_AUDIO : XIAOTAI_FRAME_VIDEO], f);
+    media_unlock();
+    if (done) xiaotai_mem_free(done);
+    return XIAOTAI_FRAME_OK;
 }

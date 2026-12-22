@@ -32,6 +32,7 @@ bool xiaotai_jpeg_available(void) { return available; }
 
 xiaotai_err_t xiaotai_h264_open(const xiaotai_h264_config_t *c, xiaotai_h264_encoder_t **out)
 {
+    assert(c->bitrate_bps == (starts ? 2000000U : 800000U));
     assert(c->height == 238 && c->rows == 240 && c->fps == 30);
     *out = (void *)&device;
     ++starts;
@@ -43,6 +44,7 @@ xiaotai_err_t xiaotai_h264_encode(xiaotai_h264_encoder_t *e, const xiaotai_camer
 {
     assert((void *)e == &device && f->format == XIAOTAI_CAMERA_YUV420_PAIRED);
     ++attempts;
+    xiaotai_delay_ms(1);
     if (attempts == 2) return XIAOTAI_ERR_BUSY;
     if (attempts == 4) {
         assert(!force);
@@ -89,6 +91,10 @@ xiaotai_err_t xiaotai_jpeg_finish(xiaotai_jpeg_encoder_t *e)
 static xiaotai_frame_result_t receive(uint64_t g, const xiaotai_media_frame_t *f)
 {
     assert(borrowed == returned + 1 && f->timestamp_ms == 42);
+    if (g >= 4) {
+        assert(f->format == XIAOTAI_FRAME_H264 && f->key);
+        return XIAOTAI_FRAME_OK;
+    }
     if (g == 3) {
         assert(f->format == XIAOTAI_FRAME_MJPEG && f->key && f->data == image && f->size == sizeof image);
         return XIAOTAI_FRAME_OK;
@@ -112,6 +118,7 @@ int main(void)
     assert(xiaotai_media_prepare(1, &cfg) == XIAOTAI_MEDIA_UNSUPPORTED);
     available = true;
     assert(!xiaotai_media_prepare(2, &cfg));
+    assert(!xiaotai_media_enable_loopback(2, false, true));
     assert(!xiaotai_media_start(2));
     assert(!poll_video(2, receive) && delivered == 2);
     assert(xiaotai_signal_take(&pending, 3000));
@@ -120,11 +127,19 @@ int main(void)
     assert(!poll_video(2, receive));
     assert(poll_video(2, receive) == XIAOTAI_FRAME_FAILED);
     assert(!poll_video(2, receive));
+    xiaotai_media_diagnostics_t d;
+    assert(!xiaotai_media_finalize_loopback(2) && !xiaotai_media_get_diagnostics(2, &d));
+    assert(d.video_loopback == XIAOTAI_LOOPBACK_FAIL && d.video_drops == 3);
+    assert(d.raw_frames >= 6 && d.raw_checked == d.raw_frames && d.raw_invalid == d.raw_checked);
+    assert(d.encode_us > 0);
+    assert(d.raw_width == 320 && d.raw_height == 238 && d.raw_bytes == 320 * 240 * 2);
     assert(!xiaotai_media_stop(2, 0));
     assert(delivered == 5 && finishes == 1 && attempts == packets + 1);
     xiaotai_signal_deinit(&pending);
     xiaotai_signal_deinit(&proceed);
 
+    assert(borrowed == returned && (returned == attempts || returned == attempts + 1));
+    unsigned before = returned, before_packets = packets;
     make_image();
     camera_desc.formats = XIAOTAI_CAMERA_YUV422;
     camera_desc.max_height = 240;
@@ -132,7 +147,29 @@ int main(void)
     cfg.video = XIAOTAI_VIDEO_MJPEG;
     assert(!xiaotai_media_prepare(3, &cfg) && !xiaotai_media_start(3));
     assert(!poll_video(3, receive));
+    assert(!xiaotai_media_get_diagnostics(3, &d) && !d.video_loopback && !d.video_drops);
     assert(xiaotai_media_stop(3, 0) == XIAOTAI_MEDIA_IO);
     assert(starts == 2 && finishes == starts && !powered && opened == closed);
-    assert(borrowed == returned && packets + 1 == returned);
+    /* Stop may return one raw loan per run before encoding it. */
+    unsigned jpeg_loans = returned - before, jpeg_packets = packets - before_packets;
+    assert(borrowed == returned && (jpeg_loans == jpeg_packets || jpeg_loans == jpeg_packets + 1));
+    camera_desc.formats = XIAOTAI_CAMERA_YUV420_PAIRED;
+    camera_desc.max_height = 238;
+    cfg.video = XIAOTAI_VIDEO_H264;
+    for (unsigned g = 4; g <= 6; g++) {
+        assert(!xiaotai_media_prepare_profile(g, &cfg, 0, XIAOTAI_H264_SELF_TEST));
+        assert(!xiaotai_media_enable_loopback(g, false, true));
+        assert(!xiaotai_media_start(g));
+        assert(!poll_video(g, receive));
+        uint8_t bytes[sizeof key];
+        memcpy(bytes, key, sizeof key);
+        if (g == 5) bytes[5] ^= 1;
+        xiaotai_media_frame_t f = {XIAOTAI_FRAME_H264, bytes, sizeof bytes, 0, true};
+        if (g == 6) f = (xiaotai_media_frame_t){XIAOTAI_FRAME_H264, delta, sizeof delta, 0, false};
+        assert(!xiaotai_media_submit(g, &f));
+        assert(!xiaotai_media_finalize_loopback(g));
+        assert(!xiaotai_media_get_diagnostics(g, &d));
+        assert(d.video_loopback == (g == 4 ? XIAOTAI_LOOPBACK_PASS : XIAOTAI_LOOPBACK_FAIL));
+        assert(!xiaotai_media_stop(g, 0));
+    }
 }

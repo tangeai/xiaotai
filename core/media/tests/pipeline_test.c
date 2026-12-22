@@ -153,6 +153,9 @@ static void gate_interleave(void)
     assert(!xiaotai_signal_init(&gate_done));
     assert(!pthread_create(&poller, NULL, reader, NULL));
     assert(xiaotai_signal_take(&entered, 3000));
+    assert(!xiaotai_media_finalize_loopback(3));
+    xiaotai_media_diagnostics_t diag;
+    assert(!xiaotai_media_get_diagnostics(3, &diag) && diag.audio_loopback == XIAOTAI_LOOPBACK_FAIL);
     assert(!pthread_create(&controller, NULL, gate, NULL));
     int64_t until = xiaotai_time_us() + 3000000;
     while (xiaotai_media_take(3, XIAOTAI_FRAME_AUDIO, reject) != XIAOTAI_FRAME_INACTIVE)
@@ -319,7 +322,8 @@ int main(int argc, char **argv)
     assert(!xiaotai_media_stop(2, 2000) && writes == accepted * 2 && opens == closes);
     assert(!xiaotai_media_stop(2, 0));
     assert(xiaotai_media_prepare(2, &cfg) == XIAOTAI_MEDIA_STATE);
-    assert(!xiaotai_media_prepare(3, &cfg) && !xiaotai_media_start(3));
+    assert(!xiaotai_media_prepare(3, &cfg));
+    assert(!xiaotai_media_enable_loopback(3, true, false) && !xiaotai_media_start(3));
     assert(xiaotai_media_submit(2, &packet) == XIAOTAI_FRAME_INACTIVE);
     gate_interleave();
     assert(!xiaotai_media_stop(3, 0) && opens == closes);

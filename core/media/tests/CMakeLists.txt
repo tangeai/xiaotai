@@ -12,3 +12,4 @@ endif()
 xiaotai_host_test(core_media_wire SOURCES wire_test.c camera_fixture.c
                   ../../../hal/src/video_encoder.c LINK xiaotai_media xiaotai_hal)
 xiaotai_enable_video_camera(core_media_wire)
+xiaotai_host_test(core_media_diagnostics SOURCES diagnostics_test.c LINK xiaotai_media xiaotai_hal)
