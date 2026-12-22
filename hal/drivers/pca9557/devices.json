@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "devices": {
+    "pca9557": {
+      "role": "gpio_expander",
+      "models": ["PCA9557"],
+      "buses": ["i2c"],
+      "required_pins": [],
+      "required_parameters": ["address"],
+      "optional_parameters": ["outputs", "levels", "invert"],
+      "capabilities": ["virtual_gpio"],
+      "sdk_components": [],
+      "targets": ["esp32s3", "host"]
+    }
+  }
+}
