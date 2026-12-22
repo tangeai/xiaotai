@@ -22,7 +22,8 @@ static st7789_config_t cfg = {.dc = (void *)&handles[1],
                               .invert = true};
 // Trace tags: 0x0 command, 0x1 data, 0x2 DC, 0x3 RESX, 0x4 light (high byte).
 static unsigned calls, fail_at, dc, n, trace[64];
-static bool stall;
+static unsigned stall_at;
+static bool allow_light;
 static int64_t stamp[64];
 static int event(unsigned code)
 {
@@ -30,6 +31,7 @@ static int event(unsigned code)
     stamp[n] = xiaotai_time_us();
     trace[n++] = code;
     assert(st7789_close(&d, 0) == XIAOTAI_ERR_BUSY);
+    assert(st7789_frame_ready(&d, 0) == XIAOTAI_ERR_BUSY);
     return ++calls == fail_at ? XIAOTAI_FAIL : 0;
 }
 static int pin(xiaotai_gpio_t *p, uint32_t level, uint32_t ms)
@@ -39,6 +41,7 @@ static int pin(xiaotai_gpio_t *p, uint32_t level, uint32_t ms)
         dc = level;
     else
         assert(p == cfg.reset || p == cfg.light);
+    if (p == cfg.light && !allow_light) assert(level == cfg.active_low);
     return event((p == cfg.dc ? 0x200 : p == cfg.reset ? 0x300 : 0x400) + level);
 }
 static int send_bytes(xiaotai_spi_t *b, const xiaotai_spi_segment_t *s, uint32_t count, uint32_t ms)
@@ -46,7 +49,7 @@ static int send_bytes(xiaotai_spi_t *b, const xiaotai_spi_segment_t *s, uint32_t
     (void)ms;
     assert(b == bus && count == 1 && !s->pulse_cs && !s->rx && s->bytes && s->bytes <= 5);
     assert(dc ? !(s->bytes & 1) || s->bytes == 1 : s->bytes == 1);
-    if (stall) xiaotai_delay_ms(30);
+    if (calls + 1 == stall_at) xiaotai_delay_ms(30);
     assert(n + s->bytes <= 64);
     int e = event(s->tx[0] + dc * 256);
     for (unsigned i = 1; i < s->bytes; i++)
@@ -56,6 +59,7 @@ static int send_bytes(xiaotai_spi_t *b, const xiaotai_spi_segment_t *s, uint32_t
 static int duty(xiaotai_pwm_t *p, uint32_t hz, uint32_t ppm, uint32_t *a, uint32_t *b)
 {
     assert(p == cfg.pwm && hz == 5000);
+    if (!allow_light) assert(ppm == (cfg.active_low ? 1000000u : 0u));
     *a = hz;
     *b = ppm;
     return event(10000 + ppm);
@@ -100,14 +104,14 @@ static void windows(void)
     assert(xiaotai_time_us() - stamp[4] >= 120000);
     EXPECT(0x401, 0x200, 0x28, 0x200, 0x10);
     assert(!st7789_power(&d, false, 0));
+    assert(st7789_frame_ready(&d, 0) == XIAOTAI_ERR_INVALID_STATE);
     assert(st7789_write(&d, 0, 0, 1, 1, pixels, 2, 0) == XIAOTAI_ERR_INVALID_STATE);
     assert(!st7789_power(&d, true, 500));
     assert(stamp[2] - stamp[1] >= 120000);
-    EXPECT(0x200, 0x11, 0x200, 0x36, 0x201, 0x160, 0x200, 0x3a, 0x201, 0x155, 0x200, 0x21, 0x200, 0x29,
-           0x400);
-    stall = true;
+    EXPECT(0x200, 0x11, 0x200, 0x36, 0x201, 0x160, 0x200, 0x3a, 0x201, 0x155, 0x200, 0x21, 0x200, 0x29);
+    stall_at = calls + 2; // D/C, then the CASET transfer
     assert(st7789_write(&d, 0, 0, 1, 1, pixels, 2, 20) == XIAOTAI_ERR_TIMEOUT);
-    stall = false;
+    stall_at = 0;
     EXPECT(0x200, 0x2a, 0x401);
     assert(!st7789_close(&d, 1000));
     assert(!st7789_close(&d, 0));
@@ -137,7 +141,7 @@ static void faults(void)
     assert(!n);
     assert(!st7789_driver.open(&d, query, bus, &cfg, 500));
     EXPECT(10000, 0x200, 0x1, 0x200, 0x11, 0x200, 0x36, 0x201, 0x188, 0x200, 0x3a, 0x201, 0x155, 0x200, 0x20,
-           0x200, 0x29, 310000);
+           0x200, 0x29);
     assert(!st7789_write(&d, 199, 299, 1, 1, pixels, 2, 100));
     EXPECT(0x200, 0x2a, 0x201, 0x100, 0x1ef, 0x100, 0x1ef, 0x200, 0x2b, 0x201, 0x101, 0x13f, 0x101, 0x13f,
            0x200, 0x2c, 0x201, 0x1f8, 0x100);
@@ -151,8 +155,15 @@ static void faults(void)
     assert(!st7789_close(&d, 500));
     n = 0;
     cfg.active_low = true;
-    fail_at = calls + 18; // PWM enable may already be committed
-    assert(st7789_driver.open(&d, query, bus, &cfg, 500) == XIAOTAI_FAIL);
+    cfg.width = 3;
+    cfg.height = 1;
+    assert(!st7789_driver.open(&d, query, bus, &cfg, 500));
+    assert(!st7789_write(&d, 0, 0, 3, 1, pixels, sizeof(pixels), 100));
+    fail_at = calls + 1; // PWM enable may already be committed
+    allow_light = true;
+    assert(st7789_frame_ready(&d, 100) == XIAOTAI_FAIL);
+    allow_light = false;
+    assert(st7789_frame_ready(&d, 100) == XIAOTAI_ERR_INVALID_STATE);
     assert(trace[n - 2] == 710000 && trace[n - 1] == 1010000);
     assert(!st7789_close(&d, 500));
     n = 0;
@@ -165,6 +176,35 @@ static void faults(void)
     EXPECT(1010000, 0x200, 0x1, 1010000);
     assert(!st7789_close(&d, 500));
 }
+static void first_frame_faults(void)
+{
+    // Two SPI chunks. A late success after the deadline is also a failure.
+    for (unsigned i = 0; i < 4; ++i) {
+        n = 0;
+        cfg.active_low = i & 1;
+        assert(!st7789_driver.open(&d, query, bus, &cfg, 500));
+        unsigned chunk = calls + 12 + (i & 1);
+        if (i < 2)
+            fail_at = chunk;
+        else
+            stall_at = chunk;
+        int e = st7789_write(&d, 0, 0, 3, 1, pixels, sizeof(pixels), 20);
+        assert(e == (i < 2 ? XIAOTAI_FAIL : XIAOTAI_ERR_TIMEOUT));
+        assert(calls == chunk + 1 && trace[n - 1] == (cfg.active_low ? 1010000u : 10000u));
+        assert(st7789_frame_ready(&d, 100) == XIAOTAI_ERR_INVALID_STATE);
+        assert(!st7789_close(&d, 500));
+    }
+    n = 0;
+    cfg.active_low = false;
+    assert(!st7789_driver.open(&d, query, bus, &cfg, 500));
+    assert(!st7789_write(&d, 0, 0, 3, 1, pixels, sizeof(pixels), 100));
+    allow_light = true;
+    assert(!st7789_frame_ready(&d, 100));
+    assert(trace[n - 1] == 310000);
+    assert(!st7789_close(&d, 500));
+    allow_light = false;
+}
+
 static uint8_t regs[4];
 static bool selected;
 static int respond(uint32_t addr, const uint8_t *tx, uint32_t len, uint8_t *rx, uint32_t m, uint32_t ms)
@@ -178,6 +218,7 @@ static int respond(uint32_t addr, const uint8_t *tx, uint32_t len, uint8_t *rx, 
         assert(len == 2);
         regs[*tx] = tx[1];
     }
+    if (!allow_light) assert(!(regs[1] & 8));
     if (selected) assert(!((regs[1] | regs[3]) & 1));
     return 0;
 }
@@ -212,12 +253,17 @@ static void integrated(uint32_t cs)
         assert(!pca9557_write(&ext, 1, 0, 100));
         selected = true;
     }
-    st7789_config_t panel = {.width = 240, .height = 320};
+    st7789_config_t panel = {.width = 3, .height = 1};
     assert(!g->open(0x80000001, 1, 0, 100, &panel.dc));
     assert(!g->open(0x80000002, 1, 1, 100, &panel.reset));
     assert(!g->open(0x80000003, 1, 0, 100, &panel.light));
     assert(!st7789_driver.open(&d, xiaotai_chip_query, endpoint, &panel, 1000));
-    assert((regs[1] & 14) == 12);
+    assert((regs[1] & 14) == 4);
+    assert(!st7789_write(&d, 0, 0, 3, 1, pixels, sizeof(pixels), 100));
+    assert((regs[1] & 14) == 6);
+    allow_light = true;
+    assert(!st7789_frame_ready(&d, 100));
+    assert((regs[1] & 14) == 14);
     unsigned before = bus_host_bytes(1);
     pthread_t thread;
     assert(!pthread_create(&thread, NULL, writer, NULL));
@@ -227,6 +273,7 @@ static void integrated(uint32_t cs)
     assert((regs[1] & 14) == 14);
     assert(!st7789_close(&d, 1000));
     assert((regs[1] & 14) == 4);
+    allow_light = false;
     if (selected) {
         selected = false;
         assert(!pca9557_write(&ext, 1, 1, 100));
@@ -237,18 +284,61 @@ static void integrated(uint32_t cs)
     assert(!pca9557_close(&ext));
     assert(!i->close(control));
 }
+static void reopen_white(void)
+{
+    st7789_config_t saved = cfg;
+    cfg.width = 1;
+    cfg.height = 3;
+    const uint8_t white[] = {255, 255, 255, 255, 255, 255};
+    assert(!st7789_driver.open(&d, query, bus, &cfg, 1000));
+    assert(!st7789_write(&d, 0, 0, 3, 1, white, sizeof(white), 100));
+    allow_light = true;
+    assert(!st7789_frame_ready(&d, 100));
+    assert(trace[n - 1] == 0x400);
+    assert(!st7789_close(&d, 500));
+    allow_light = false;
+    n = 0;
+    // GRAM may still contain white across reset with power applied.
+    assert(!st7789_driver.open(&d, query, bus, &cfg, 1000));
+    for (unsigned i = 0; i < n; ++i) assert(trace[i] != 0x400);
+    assert(!st7789_power(&d, true, 100));
+    assert(!st7789_power(&d, false, 500));
+    assert(!st7789_power(&d, true, 500));
+    n = 0;
+    const uint8_t black[6] = {0};
+    assert(!st7789_write(&d, 0, 0, 3, 1, black, sizeof(black), 100));
+    EXPECT(0x200, 0x2a, 0x201, 0x100, 0x100, 0x100, 0x102, 0x200, 0x2b, 0x201, 0x100, 0x100, 0x100,
+           0x100, 0x200, 0x2c, 0x201, 0x100, 0x100, 0x100, 0x100, 0x100, 0x100);
+    allow_light = true;
+    assert(!st7789_frame_ready(&d, 100));
+    assert(!st7789_frame_ready(&d, 100));
+    EXPECT(0x400);
+    assert(!st7789_power(&d, false, 500));
+    EXPECT(0x401, 0x200, 0x28, 0x200, 0x10);
+    assert(!st7789_power(&d, true, 500));
+    EXPECT(0x200, 0x11, 0x200, 0x36, 0x201, 0x160, 0x200, 0x3a, 0x201, 0x155, 0x200, 0x21, 0x200, 0x29,
+           0x400);
+    assert(!st7789_close(&d, 500));
+    allow_light = false;
+    assert(st7789_frame_ready(&d, 100) == XIAOTAI_ERR_INVALID_STATE);
+    cfg = saved;
+    n = 0;
+}
+
 int main(void)
 {
+    reopen_white();
     assert(!strcmp(st7789_driver.model, "ST7789"));
     assert(!st7789_driver.open(&d, query, bus, &cfg, 1000));
     unsigned init[] = {0x401, 0x300, 0x301, 0x200, 1,     0x200, 17, 0x200, 54, 0x201,
-                       0x160, 0x200, 58,    0x201, 0x155, 0x200, 33, 0x200, 41, 0x400};
+                       0x160, 0x200, 58,    0x201, 0x155, 0x200, 33, 0x200, 41};
     assert(n == sizeof(init) / sizeof(*init) && !memcmp(trace, init, sizeof(init)));
     assert(stamp[2] - stamp[1] >= 1000 && stamp[4] - stamp[2] >= 120000 && stamp[6] - stamp[4] >= 120000 &&
            stamp[7] - stamp[6] >= 120000);
     n = 0;
     windows();
     faults();
+    first_frame_faults();
     n = 0;
     cfg.pwm = NULL;
     cfg.hz = cfg.brightness_ppm = 0;

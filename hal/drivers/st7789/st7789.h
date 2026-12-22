@@ -30,13 +30,22 @@ typedef struct {
     const xiaotai_pwm_ops_t *pwm;
     st7789_config_t cfg;
     uint32_t chunk;
-    bool awake, fault;
+    bool awake, fault, frame_ready;
 } st7789_t;
 typedef struct {
     const char *model;
     int (*open)(st7789_t *, xiaotai_chip_query_t, xiaotai_spi_t *, const st7789_config_t *, uint32_t ms);
 } st7789_driver_t;
 extern const st7789_driver_t st7789_driver;
+/* Open leaves the controller awake but the backlight off. After EACH open,
+ * the caller must explicitly confirm a completed full visible clear or frame.
+ * For external refresh, wait for actual successful completion, not submission.
+ * Serialize refresh with control operations and drain stale completions before
+ * close/reopen. A partial write never qualifies. Sleep retains confirmation
+ * only while panel power and GRAM are retained. Without a controllable light,
+ * assembly must gate visibility externally. GPIO/PWM failure also requires
+ * external isolation if darkness is safety critical. */
+int st7789_frame_ready(st7789_t *, uint32_t ms);
 int st7789_power(st7789_t *, bool awake, uint32_t ms);
 int st7789_close(st7789_t *, uint32_t ms);
 /* Synchronous diagnostic window + block. Clip first. Exactly w*h RGB565

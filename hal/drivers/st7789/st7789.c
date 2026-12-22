@@ -92,7 +92,8 @@ static int wake(transaction_t t)
     if (!e) e = command(t, 0x3a, &format, 1);
     if (!e) e = command(t, c->invert ? 0x21 : 0x20, NULL, 0);
     if (!e) e = command(t, 0x29, NULL, 0);
-    if (!e) e = light(t, true);
+    // DISPON and reset do not guarantee initialized GRAM.
+    if (!e && t.d->frame_ready) e = light(t, true);
     return e;
 }
 static int stop(transaction_t t)
@@ -117,6 +118,7 @@ static int finish(transaction_t t, int e, bool awake, bool close)
 {
     st7789_t *d = t.d;
     if (!e && expired(t)) e = XIAOTAI_ERR_TIMEOUT;
+    if (close || e) d->frame_ready = false;
     if (e) {
         // A failed transfer may have committed. Only close can recover.
         d->fault = true;
@@ -169,6 +171,18 @@ static int open_panel(st7789_t *d, xiaotai_chip_query_t query, xiaotai_spi_t *bu
     return finish(t, e, true, false);
 }
 const st7789_driver_t st7789_driver = {"ST7789", open_panel};
+
+int st7789_frame_ready(st7789_t *d, uint32_t ms)
+{
+    int e = enter(d);
+    if (e) return e;
+    if (!d->bus || d->fault || !d->awake) return leave(d, XIAOTAI_ERR_INVALID_STATE);
+    if (d->frame_ready) return leave(d, 0);
+    transaction_t t = {d, ms, xiaotai_time_us()};
+    e = light(t, true);
+    if (!e) d->frame_ready = true;
+    return finish(t, e, true, false);
+}
 
 int st7789_power(st7789_t *d, bool awake, uint32_t ms)
 {
