@@ -7,6 +7,7 @@
  * and uninit done once only; the services (WHIP connect, the command channel
  * with its own ring, audio subscription). Built twice: with the fake's jitter-buffer call
  * and (FAKE_TIRTC_NO_JITTER) without it, as the official 2.6.3 package is. */
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -583,6 +584,157 @@ static void live_view(void)
     (void)xiaotai_rtc_tirtc(NULL);
 }
 
+static void stopped_when_full(void)
+{
+    fresh(&(xiaotai_rtc_tirtc_config_t){.wake = wake});
+    started();
+    CHECK(xiaotai_rtc_session_stop(&s_session) == XIAOTAI_OK);
+    const TIRTCFRAMEINFO fi = {.media = TIRTC_MEDIA_MESSAGE, .length = 1};
+    uint8_t byte = 1;
+    for (unsigned i = 0; i < XIAOTAI_RTC_TIRTC_QUEUE; ++i)
+        fake_tirtc.cbs->on_message(CONN(0x55), &fi, &byte);
+    for (unsigned i = 0; i < XIAOTAI_RTC_TIRTC_COMMAND_QUEUE; ++i)
+        fake_tirtc.cbs->on_command(CONN(42), i, &byte, 1);
+    const unsigned wakes = s_wakes;
+    fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STOPPED, NULL, 0);
+    const unsigned delivered = xiaotai_rtc_tirtc_poll();
+    CHECK(state() == XIAOTAI_RTC_SESSION_IDLE);
+    CHECK(delivered == XIAOTAI_RTC_TIRTC_QUEUE + XIAOTAI_RTC_TIRTC_COMMAND_QUEUE + 1U && s_wakes > wakes);
+    CHECK(s_events[XIAOTAI_RTC_SESSION_EVENT_STOPPED] == 1 && fake_tirtc.uninits == 1);
+}
+
+/* Hold both producers inside their wake callbacks. The owner can consume
+ * their publications, but must not return the wake context to the caller. */
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
+static unsigned held, rearmed;
+static bool release_wakes;
+static pthread_t owner;
+
+static void hold_wake(void *ctx)
+{
+    CHECK(ctx == &held);
+    pthread_mutex_lock(&lock);
+    if (pthread_equal(owner, pthread_self())) {
+        ++rearmed;
+    } else {
+        ++held;
+        pthread_cond_broadcast(&changed);
+        while (!release_wakes) pthread_cond_wait(&changed, &lock);
+    }
+    pthread_mutex_unlock(&lock);
+}
+
+static void *produce(void *command)
+{
+    if (command)
+        fake_tirtc.cbs->on_command(CONN(42), 17, "hello", 5);
+    else
+        fake_tirtc.cbs->on_request_key_frame(CONN(42), 0);
+    return NULL;
+}
+
+static unsigned terminals, drained_commands;
+static void drain_command(void *ctx, xiaotai_rtc_conn_t conn, uint32_t word, const uint8_t *data, size_t size)
+{
+    (void)ctx;
+    CHECK(conn == 42 && word == 17 && size == 5 && !memcmp(data, "hello", size));
+    ++drained_commands;
+}
+
+static void terminal(void *ctx, xiaotai_rtc_system_t event, int detail)
+{
+    (void)detail;
+    if (event != XIAOTAI_RTC_SYSTEM_STOPPED) return;
+    const xiaotai_rtc_backend_t *b = ctx;
+    CHECK(drained_commands == 1);
+    ++terminals;
+    CHECK(xiaotai_rtc_tirtc_poll() == 0);
+    b->ops->uninit(b->self);
+}
+
+static void producers_during_stop(void)
+{
+    fake_tirtc_reset();
+    owner = pthread_self();
+    const xiaotai_rtc_tirtc_config_t config = {.wake = hold_wake, .wake_ctx = &held};
+    xiaotai_rtc_backend_t b = xiaotai_rtc_tirtc(&config);
+    const xiaotai_rtc_upcalls_t up = {.ctx = &b, .on_command = drain_command, .on_system = terminal};
+    int detail;
+    CHECK(b.ops->start(b.self, &options, &up, &detail) == XIAOTAI_OK);
+    pthread_t event, command;
+    CHECK(!pthread_create(&event, NULL, produce, NULL));
+    CHECK(!pthread_create(&command, NULL, produce, &b));
+    pthread_mutex_lock(&lock);
+    while (held != 2) pthread_cond_wait(&changed, &lock);
+    pthread_mutex_unlock(&lock);
+
+    fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STOPPED, NULL, 0);
+    fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STOPPED, NULL, 0);
+    fake_tirtc.cbs->on_command(CONN(42), 99, "late", 4);
+    fake_tirtc.cbs->on_request_key_frame(CONN(42), 1);
+    CHECK(rearmed == 1);
+    CHECK(xiaotai_rtc_tirtc_poll() == 2 && rearmed == 2 && terminals == 0);
+    b.ops->uninit(b.self);
+    CHECK(!fake_tirtc.uninits);
+    CHECK(b.ops->start(b.self, &options, &up, &detail) == XIAOTAI_ERR_INVALID_STATE);
+    pthread_mutex_lock(&lock);
+    release_wakes = true;
+    pthread_cond_broadcast(&changed);
+    pthread_mutex_unlock(&lock);
+    CHECK(!pthread_join(event, NULL) && !pthread_join(command, NULL));
+    CHECK(xiaotai_rtc_tirtc_poll() == 1 && terminals == 1 && fake_tirtc.uninits == 1);
+    fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STOPPED, NULL, 0);
+    CHECK(xiaotai_rtc_tirtc_poll() == 0 && rearmed == 2);
+    CHECK(b.ops->start(b.self, &options, &up, &detail) == XIAOTAI_OK);
+    CHECK(xiaotai_rtc_tirtc_poll() == 0);
+    /* An unsolicited stop on the new run is real, even before STARTED. */
+    fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STOPPED, NULL, 0);
+    CHECK(xiaotai_rtc_tirtc_poll() == 1 && terminals == 2 && fake_tirtc.uninits == 2);
+}
+
+#ifdef TIRTC_TEST_WRAP
+/* Extra GNU ld pass: --wrap=TiRtcStop --wrap=memcpy -fno-builtin-memcpy.
+ * Suspend the first writer of each ring between reservation and publication. */
+static bool inline_stop;
+static unsigned reservation;
+int __real_TiRtcStop(void);
+int __wrap_TiRtcStop(void)
+{
+    int result = __real_TiRtcStop();
+    if (!result && inline_stop) fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STOPPED, NULL, 0);
+    return result;
+}
+
+void *__real_memcpy(void *dst, const void *src, size_t size);
+void *__wrap_memcpy(void *dst, const void *src, size_t size)
+{
+    if (reservation == 1) {
+        reservation = 2;
+        fake_tirtc.cbs->on_command(CONN(42), 17, "hello", 5);
+        CHECK(reservation == 3 && xiaotai_rtc_tirtc_poll() == 1 && !fake_tirtc.uninits);
+    } else if (reservation == 2) {
+        reservation = 3;
+        CHECK(xiaotai_rtc_session_stop(&s_session) == XIAOTAI_OK);
+        CHECK(xiaotai_rtc_tirtc_poll() == 0 && !fake_tirtc.uninits);
+    }
+    return __real_memcpy(dst, src, size);
+}
+
+static void stop_while_reserved(void)
+{
+    fresh(NULL);
+    started();
+    inline_stop = true;
+    reservation = 1;
+    fake_tirtc.cbs->on_request_key_frame(CONN(42), 0);
+    CHECK(reservation == 3 && state() == XIAOTAI_RTC_SESSION_STOPPING);
+    CHECK(xiaotai_rtc_tirtc_poll() == 2 && state() == XIAOTAI_RTC_SESSION_IDLE);
+    CHECK(fake_tirtc.stops == 1 && fake_tirtc.uninits == 1);
+    inline_stop = false;
+}
+#endif
+
 int main(void)
 {
     error_codes();
@@ -594,6 +746,11 @@ int main(void)
     services();
     inbound_accepted();
     live_view();
+    stopped_when_full();
+    producers_during_stop();
+#ifdef TIRTC_TEST_WRAP
+    stop_while_reserved();
+#endif
 #ifdef FAKE_TIRTC_NO_JITTER
     printf("net_rtc_tirtc (package without the jitter-buffer call): all checks passed\n");
 #else
