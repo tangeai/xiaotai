@@ -36,6 +36,8 @@ static const xiaotai_board_ops_t *ready_board(void)
     return atomic_load_explicit(&s_state, memory_order_acquire) == STATE_READY ? xiaotai_board_selected() : NULL;
 }
 
+bool xiaotai_hal_board_ready(void) { return ready_board() != NULL; }
+
 xiaotai_err_t xiaotai_hal_init(void)
 {
     switch (atomic_load_explicit(&s_state, memory_order_acquire)) {

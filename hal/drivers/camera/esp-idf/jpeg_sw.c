@@ -3,7 +3,8 @@
  * esp_new_jpeg (ESP32-S3: SIMD). Input YCbYCr (packed YUYV), output 4:2:0.
  * The library wants 16-byte aligned input; a frame that is not is copied into
  * an aligned staging buffer first (taken on first need, external RAM). */
-#include "xiaotai/drivers/jpeg_encoder.h"
+#include "../src/encoder_internal.h"
+#include <limits.h>
 
 #include <string.h>
 
@@ -36,12 +37,13 @@ static xiaotai_err_t from_jpeg(jpeg_error_t err)
     }
 }
 
-bool xiaotai_jpeg_available(void) { return true; }
+bool xiaotai_jpeg_available(void) { return xiaotai_mem_has_external(); }
 
-xiaotai_err_t xiaotai_jpeg_open(const xiaotai_jpeg_config_t *config, xiaotai_jpeg_encoder_t **out)
+static xiaotai_err_t open_device(const xiaotai_jpeg_config_t *config, size_t capacity, bool reserve,
+                                 xiaotai_jpeg_encoder_t **out)
 {
     if (!config || !out || !config->width || !config->height || !config->quality || config->quality > 100U ||
-        config->width % 2U)
+        config->width % 2U || (uint32_t)config->width * config->height > INT_MAX / 2U || capacity > INT_MAX)
         return XIAOTAI_ERR_INVALID_ARG;
     *out = NULL;
     xiaotai_jpeg_encoder_t *e = xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1, sizeof(*e));
@@ -49,7 +51,8 @@ xiaotai_err_t xiaotai_jpeg_open(const xiaotai_jpeg_config_t *config, xiaotai_jpe
     e->config = *config;
     e->in_size = (size_t)config->width * config->height * 2U;
     /* Half the raw frame holds any sensible quality of a camera picture. */
-    e->out_capacity = e->in_size / 2U;
+    e->out_capacity = capacity ? capacity : e->in_size / 2U;
+    if (reserve) e->staging = jpeg_calloc_align(e->in_size, ALIGN);
     e->out = jpeg_calloc_align(e->out_capacity, ALIGN);
     jpeg_enc_config_t native = DEFAULT_JPEG_ENC_CONFIG();
     native.width = config->width;
@@ -59,9 +62,11 @@ xiaotai_err_t xiaotai_jpeg_open(const xiaotai_jpeg_config_t *config, xiaotai_jpe
     native.quality = config->quality;
     native.rotate = JPEG_ROTATE_0D;
     native.task_enable = false;
-    xiaotai_err_t err = e->out ? from_jpeg(jpeg_enc_open(&native, &e->handle)) : XIAOTAI_ERR_NO_MEM;
+    xiaotai_err_t err = e->out && (!reserve || e->staging)
+                            ? from_jpeg(jpeg_enc_open(&native, &e->handle)) : XIAOTAI_ERR_NO_MEM;
+    if (err == XIAOTAI_OK && !e->handle) err = XIAOTAI_FAIL;
     if (err != XIAOTAI_OK) {
-        xiaotai_jpeg_close(e);
+        if (xiaotai_jpeg_finish(e) != XIAOTAI_OK) return XIAOTAI_ERR_INVALID_STATE;
         return err;
     }
     *out = e;
@@ -88,26 +93,31 @@ xiaotai_err_t xiaotai_jpeg_encode(xiaotai_jpeg_encoder_t *e, const xiaotai_camer
     const xiaotai_err_t err = from_jpeg(jpeg_enc_process(e->handle, in, (int)e->in_size, e->out,
                                                          (int)e->out_capacity, &size));
     if (err != XIAOTAI_OK) return err;
+    if (size <= 0 || (size_t)size > e->out_capacity) return XIAOTAI_FAIL;
     *packet = (xiaotai_jpeg_packet_t){.data = e->out, .size = (size_t)size,
                                       .encode_us = (uint32_t)(xiaotai_time_us() - began)};
     return XIAOTAI_OK;
 }
 
-void xiaotai_jpeg_close(xiaotai_jpeg_encoder_t *e)
+xiaotai_err_t xiaotai_jpeg_finish(xiaotai_jpeg_encoder_t *e)
 {
-    if (!e) return;
-    if (e->handle) (void)jpeg_enc_close(e->handle);
+    if (!e) return XIAOTAI_OK;
+    xiaotai_err_t err = e->handle ? from_jpeg(jpeg_enc_close(e->handle)) : XIAOTAI_OK;
     if (e->out) jpeg_free_align(e->out);
     if (e->staging) jpeg_free_align(e->staging);
     xiaotai_mem_free(e);
+    return err;
 }
 
 #else /* no JPEG encoder for this chip */
 
 bool xiaotai_jpeg_available(void) { return false; }
 
-xiaotai_err_t xiaotai_jpeg_open(const xiaotai_jpeg_config_t *config, xiaotai_jpeg_encoder_t **out)
+static xiaotai_err_t open_device(const xiaotai_jpeg_config_t *config, size_t capacity, bool reserve,
+                                 xiaotai_jpeg_encoder_t **out)
 {
+    (void)capacity;
+    (void)reserve;
     (void)config;
     if (out) *out = NULL;
     return XIAOTAI_ERR_NOT_SUPPORTED;
@@ -122,6 +132,22 @@ xiaotai_err_t xiaotai_jpeg_encode(xiaotai_jpeg_encoder_t *encoder, const xiaotai
     return XIAOTAI_ERR_NOT_SUPPORTED;
 }
 
-void xiaotai_jpeg_close(xiaotai_jpeg_encoder_t *encoder) { (void)encoder; }
+xiaotai_err_t xiaotai_jpeg_finish(xiaotai_jpeg_encoder_t *encoder) { (void)encoder; return XIAOTAI_OK; }
 
 #endif
+
+xiaotai_err_t xiaotai_jpeg_open_reserved(const xiaotai_jpeg_config_t *config, size_t capacity,
+                                         xiaotai_jpeg_encoder_t **out)
+{
+    return open_device(config, capacity, true, out);
+}
+
+xiaotai_err_t xiaotai_jpeg_open(const xiaotai_jpeg_config_t *config, xiaotai_jpeg_encoder_t **out)
+{
+    return open_device(config, 0, false, out);
+}
+
+void xiaotai_jpeg_close(xiaotai_jpeg_encoder_t *encoder)
+{
+    (void)xiaotai_jpeg_finish(encoder);
+}

@@ -3,7 +3,7 @@
  * Espressif's esp_h264 (single-stream hardware encoder). Frames are the camera
  * part's YUV420 row pairs (esp_h264's O_UYY_E_VYY); reference pictures live in
  * external RAM, as the library places them. */
-#include "xiaotai/drivers/h264_encoder.h"
+#include "../src/encoder_internal.h"
 
 #include <string.h>
 #include "sdkconfig.h"
@@ -64,13 +64,18 @@ bool xiaotai_h264_available(void)
     return xiaotai_mem_has_external();
 }
 
-void xiaotai_h264_close(xiaotai_h264_encoder_t *encoder)
+xiaotai_err_t xiaotai_h264_finish(xiaotai_h264_encoder_t *encoder)
 {
-    if (!encoder) return;
-    if (encoder->opened) (void)esp_h264_enc_close(encoder->handle);
-    if (encoder->handle) (void)esp_h264_enc_del(encoder->handle);
+    if (!encoder) return XIAOTAI_OK;
+    xiaotai_err_t err = XIAOTAI_OK;
+    if (encoder->opened) err = result(esp_h264_enc_close(encoder->handle));
+    if (encoder->handle) {
+        const xiaotai_err_t deleted = result(esp_h264_enc_del(encoder->handle));
+        if (err == XIAOTAI_OK) err = deleted;
+    }
     xiaotai_mem_free(encoder->output);
     xiaotai_mem_free(encoder);
+    return err;
 }
 
 xiaotai_err_t xiaotai_h264_open(const xiaotai_h264_config_t *config, xiaotai_h264_encoder_t **encoder)
@@ -103,7 +108,7 @@ xiaotai_err_t xiaotai_h264_open(const xiaotai_h264_config_t *config, xiaotai_h26
     if (err == XIAOTAI_OK && !enc->param) err = XIAOTAI_FAIL;
     if (err == XIAOTAI_OK) err = result(esp_h264_enc_open(enc->handle));
     if (err != XIAOTAI_OK) {
-        xiaotai_h264_close(enc);
+        if (xiaotai_h264_finish(enc) != XIAOTAI_OK) return XIAOTAI_ERR_INVALID_STATE;
         return err;
     }
     enc->opened = true;
@@ -205,9 +210,15 @@ void xiaotai_h264_stats(const xiaotai_h264_encoder_t *encoder, xiaotai_h264_stat
     if (stats) memset(stats, 0, sizeof *stats);
 }
 
-void xiaotai_h264_close(xiaotai_h264_encoder_t *encoder)
+xiaotai_err_t xiaotai_h264_finish(xiaotai_h264_encoder_t *encoder)
 {
     (void)encoder;
+    return XIAOTAI_OK;
 }
 
 #endif
+
+void xiaotai_h264_close(xiaotai_h264_encoder_t *encoder)
+{
+    (void)xiaotai_h264_finish(encoder);
+}
