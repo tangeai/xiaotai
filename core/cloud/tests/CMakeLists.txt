@@ -21,3 +21,13 @@ foreach(case cache empty expired changed reentry unready zero malformed rejected
     add_test(NAME cloud_bind_${case} COMMAND cloud_first_bind ${case})
     set_tests_properties(cloud_bind_${case} PROPERTIES LABELS cloud TIMEOUT 10)
 endforeach()
+
+xiaotai_host_test(cloud_live_binding SOURCES live_binding_test.c LINK xiaotai_cloud xiaotai_desk identity_binding_fixture xiaotai_framework)
+target_link_options(cloud_live_binding PRIVATE
+    LINKER:--wrap=xiaotai_kv_backend_commit LINKER:--wrap=xiaotai_kv_get_str
+    LINKER:--wrap=xiaotai_clock_synced LINKER:--wrap=xiaotai_mqtt_create_with_options
+    LINKER:--wrap=xiaotai_mqtt_subscribe LINKER:--wrap=xiaotai_mqtt_publish)
+target_include_directories(cloud_live_binding PRIVATE ../src)
+if(TEST cloud_live_binding)
+    set_tests_properties(cloud_live_binding PROPERTIES LABELS cloud TIMEOUT 30)
+endif()

@@ -1,0 +1,886 @@
+// SPDX-License-Identifier: MIT
+/* Layer-1 live status screen: pure state layout, RGB565 strip rendering, and
+ * touch/key input mapping consuming ONLY common/framework/include/xiaotai/ui_contract.h. */
+#include "live_screen.h"
+
+#include <inttypes.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "status_panel_cjk.h"
+#include "status_panel_font.h"
+
+#define CELL_COLUMNS (STATUS_PANEL_GLYPH_COLUMNS + 1U)
+#define CELL_ROWS (STATUS_PANEL_GLYPH_ROWS + 1U)
+#define CONTACTS_SHOWN 3U
+#define VOLUME_STEP 10U
+
+enum {
+    BTN_NONE = 0,
+    BTN_TAB0 = 1,
+    BTN_OVERLAY_YES = 8,
+    BTN_OVERLAY_NO = 9,
+    BTN_AI_START = 16,
+    BTN_AI_SUBMIT,
+    BTN_AI_STOP,
+    BTN_CALL0,
+    BTN_CALL1,
+    BTN_CALL2,
+    BTN_MORE,
+    BTN_HANGUP,
+    BTN_ROOM_JOIN,
+    BTN_ROOM_TALK,
+    BTN_ROOM_LEAVE,
+    BTN_VOL_DOWN,
+    BTN_VOL_UP,
+    BTN_MUTE,
+    BTN_VIEW,
+    BTN_BIND_CONFIRM,
+    BTN_BIND_CANCEL,
+    BTN_BIND_RETRY
+};
+
+static void wipe_bytes(void *p, size_t n)
+{
+    volatile unsigned char *b = (volatile unsigned char *)p;
+    if (!b) return;
+    while (n--) *b++ = 0U;
+}
+
+static uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b)
+{
+    return (uint16_t)(((r & 0xF8U) << 8) | ((g & 0xFCU) << 3) | (b >> 3));
+}
+
+static uint16_t ink_color(uint8_t tone)
+{
+    switch (tone) {
+    case XIAOTAI_LIVE_INK_GOOD: return rgb565(96, 224, 128);
+    case XIAOTAI_LIVE_INK_BAD: return rgb565(255, 96, 80);
+    case XIAOTAI_LIVE_INK_QUIET: return rgb565(140, 152, 176);
+    default: return rgb565(232, 232, 232);
+    }
+}
+
+static const uint8_t *ascii_glyph(char c)
+{
+    if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+    unsigned index = (unsigned char)c - STATUS_PANEL_FIRST_CHAR;
+    if ((unsigned char)c < STATUS_PANEL_FIRST_CHAR || index >= STATUS_PANEL_GLYPHS) {
+        index = '?' - STATUS_PANEL_FIRST_CHAR;
+    }
+    return status_panel_font[index];
+}
+
+static bool point_in(const xiaotai_live_screen_area_t *r, uint16_t x, uint16_t y)
+{
+    return x >= r->x && x < (uint16_t)(r->x + r->width) &&
+           y >= r->y && y < (uint16_t)(r->y + r->height);
+}
+
+static uint32_t next_utf8(const char **cursor)
+{
+    const unsigned char *p = (const unsigned char *)*cursor;
+    uint32_t c = 0xFFFDU;
+    unsigned n = 1U;
+    if (p[0] < 0x80U) {
+        c = p[0];
+    } else if ((p[0] & 0xE0U) == 0xC0U && (p[1] & 0xC0U) == 0x80U) {
+        c = ((uint32_t)(p[0] & 0x1FU) << 6) | (p[1] & 0x3FU);
+        n = 2U;
+    } else if ((p[0] & 0xF0U) == 0xE0U && (p[1] & 0xC0U) == 0x80U && (p[2] & 0xC0U) == 0x80U) {
+        c = ((uint32_t)(p[0] & 0x0FU) << 12) | ((uint32_t)(p[1] & 0x3FU) << 6) | (p[2] & 0x3FU);
+        n = 3U;
+    } else if ((p[0] & 0xF8U) == 0xF0U && (p[1] & 0xC0U) == 0x80U && (p[2] & 0xC0U) == 0x80U &&
+               (p[3] & 0xC0U) == 0x80U) {
+        c = 0x10000U;
+        n = 4U;
+    }
+    *cursor += n;
+    return c;
+}
+
+static unsigned base_row(const xiaotai_live_screen_t *s)
+{
+    const unsigned ascii = STATUS_PANEL_GLYPH_ROWS * s->scale;
+    return ascii > STATUS_PANEL_CJK_SIZE - 2U ? ascii : STATUS_PANEL_CJK_SIZE - 2U;
+}
+
+static unsigned text_height(const xiaotai_live_screen_t *s) { return base_row(s) + 2U; }
+
+static unsigned char_advance(const xiaotai_live_screen_t *s, uint32_t c, unsigned *gap)
+{
+    if (c >= 0x80U && status_panel_cjk_glyph(c)) {
+        *gap = 2U;
+        return STATUS_PANEL_CJK_SIZE + 2U;
+    }
+    *gap = s->scale;
+    return CELL_COLUMNS * s->scale;
+}
+
+static unsigned text_width(const xiaotai_live_screen_t *s, const char *text)
+{
+    if (!text || !text[0]) return 0U;
+    unsigned width = 0U, gap = 0U;
+    for (const char *c = text; *c;) width += char_advance(s, next_utf8(&c), &gap);
+    return width - gap;
+}
+
+static size_t text_fit(const xiaotai_live_screen_t *s, const char *text, unsigned width)
+{
+    unsigned used = 0U, gap = 0U;
+    const char *c = text;
+    while (*c) {
+        const char *at = c;
+        const unsigned step = char_advance(s, next_utf8(&c), &gap);
+        if (used + step - gap > width) return (size_t)(at - text);
+        used += step;
+    }
+    return (size_t)(c - text);
+}
+
+typedef struct {
+    uint32_t cjk, missing;
+} glyph_count_t;
+
+static void draw_text_row(const xiaotai_live_screen_t *s, uint16_t *row, const char *text, unsigned x0,
+                          unsigned limit, unsigned y_in_text, uint16_t color, glyph_count_t *count, unsigned zoom)
+{
+    const unsigned scale = s->scale, base = base_row(s);
+    const bool first = (y_in_text == 0U);
+    y_in_text /= zoom;
+    const unsigned ascii_top = base - STATUS_PANEL_GLYPH_ROWS * scale;
+    const unsigned cjk_top = base + 2U - STATUS_PANEL_CJK_SIZE;
+    for (const char *c = text; *c && x0 < limit;) {
+        const uint32_t code = next_utf8(&c);
+        const uint8_t *cjk = code >= 0x80U ? status_panel_cjk_glyph(code) : NULL;
+        unsigned gap = 0U;
+        const unsigned step = char_advance(s, code, &gap);
+        if (count && first && code >= 0x80U) {
+            if (cjk) ++count->cjk;
+            else ++count->missing;
+        }
+        if (cjk) {
+            if (y_in_text >= cjk_top && y_in_text - cjk_top < STATUS_PANEL_CJK_SIZE) {
+                const unsigned r = y_in_text - cjk_top;
+                const unsigned bits = ((unsigned)cjk[2U * r] << 8) | cjk[2U * r + 1U];
+                for (unsigned gx = 0U; bits && gx < STATUS_PANEL_CJK_SIZE; ++gx) {
+                    if (!(bits & (0x8000U >> gx))) continue;
+                    for (unsigned k = 0U; k < zoom; ++k) {
+                        const unsigned px = x0 + gx * zoom + k;
+                        if (px < limit) row[px] = color;
+                    }
+                }
+            }
+        } else if (y_in_text >= ascii_top && (y_in_text - ascii_top) / scale < STATUS_PANEL_GLYPH_ROWS) {
+            const uint8_t bits = ascii_glyph(code < 0x80U ? (char)code : '?')[(y_in_text - ascii_top) / scale];
+            for (unsigned gx = 0U; bits && gx < STATUS_PANEL_GLYPH_COLUMNS; ++gx) {
+                if (!(bits & (0x10U >> gx))) continue;
+                for (unsigned k = 0U; k < scale * zoom; ++k) {
+                    const unsigned px = x0 + gx * scale * zoom + k;
+                    if (px < limit) row[px] = color;
+                }
+            }
+        }
+        x0 += step * zoom;
+    }
+}
+
+static void draw_box_row(const xiaotai_live_screen_t *s, uint16_t *row, const xiaotai_live_screen_area_t *r,
+                         uint16_t y, uint16_t fill, const char *label, uint16_t color, glyph_count_t *count)
+{
+    if (y < r->y || y >= (uint16_t)(r->y + r->height)) return;
+    for (unsigned x = r->x; x < (unsigned)r->x + r->width; ++x) row[x] = fill;
+    const unsigned gh = text_height(s);
+    const unsigned top = r->y + (r->height > gh ? (r->height - gh) / 2U : 0U);
+    if (y < top || y >= top + gh || !label[0]) return;
+    const unsigned tw = text_width(s, label);
+    const unsigned left = r->x + (r->width > tw ? (r->width - tw) / 2U : 0U);
+    draw_text_row(s, row, label, left, (unsigned)r->x + r->width, y - top, color, count, 1U);
+}
+
+static unsigned count_tabs(const xiaotai_live_screen_view_t *v)
+{
+    unsigned n = 0U;
+    while (n < XIAOTAI_LIVE_SCREEN_TABS && v->tabs[n][0] != '\0') ++n;
+    return n;
+}
+
+static unsigned count_buttons(const xiaotai_live_screen_view_t *v)
+{
+    unsigned n = 0U;
+    for (unsigned i = 0U; i < XIAOTAI_LIVE_SCREEN_BUTTONS; ++i) {
+        if (v->buttons[i].action != BTN_NONE) ++n;
+    }
+    return n;
+}
+
+static xiaotai_live_screen_area_t split_rect(const xiaotai_live_screen_area_t *parent, unsigned idx, unsigned total,
+                                             uint16_t gap)
+{
+    const uint16_t w = (uint16_t)((parent->width - gap * (total > 1U ? total - 1U : 0U)) / total);
+    return (xiaotai_live_screen_area_t){
+        .x = (uint16_t)(parent->x + idx * (w + gap)),
+        .y = parent->y,
+        .width = w,
+        .height = parent->height,
+    };
+}
+
+static void render_row(const xiaotai_live_screen_t *s, const xiaotai_live_screen_view_t *v, uint16_t y, uint16_t *row,
+                       glyph_count_t *count)
+{
+    const uint16_t bg = rgb565(16, 24, 40);
+    const uint16_t title_bg = rgb565(0, 112, 132);
+    const uint16_t btn_bg = rgb565(52, 68, 96);
+    const uint16_t btn_primary = rgb565(0, 150, 90);
+    const uint16_t btn_dim = rgb565(32, 40, 56);
+    const uint16_t tab_bg = rgb565(28, 38, 58);
+    const uint16_t tab_sel = rgb565(0, 112, 132);
+    const uint16_t ov_bg = rgb565(70, 40, 100);
+    const uint16_t yes_bg = rgb565(0, 150, 90);
+    const uint16_t no_bg = rgb565(190, 50, 50);
+    const uint16_t white = rgb565(255, 255, 255);
+
+    for (unsigned x = 0U; x < s->config.width; ++x) row[x] = bg;
+
+    /* Title bar */
+    if (y >= s->title_rect.y && y < (uint16_t)(s->title_rect.y + s->title_rect.height)) {
+        for (unsigned x = 0U; x < s->config.width; ++x) row[x] = title_bg;
+        const unsigned gh = text_height(s);
+        const unsigned top = s->title_rect.y + (s->title_rect.height > gh ? (s->title_rect.height - gh) / 2U : 0U);
+        if (y >= top && y < top + gh) {
+            draw_text_row(s, row, v->title, 4U * s->scale, s->config.width - 4U * s->scale, y - top, white, count, 1U);
+        }
+    }
+
+    /* Text lines */
+    if (y >= s->lines_rect.y && y < (uint16_t)(s->lines_rect.y + s->lines_rect.height)) {
+        const unsigned band = (y - s->lines_rect.y) / s->line_height;
+        if (band < XIAOTAI_LIVE_SCREEN_LINES) {
+            const xiaotai_live_screen_line_t *ln = &v->lines[band];
+            if (band > 0U && v->lines[band - 1U].big && v->lines[band - 1U].text[0]) {
+                const unsigned rel = (y - s->lines_rect.y) - (band - 1U) * s->line_height;
+                const unsigned gh = text_height(s) * 2U;
+                if (rel < gh) {
+                    draw_text_row(s, row, v->lines[band - 1U].text, 4U * s->scale, s->config.width - 4U * s->scale,
+                                  rel, ink_color(v->lines[band - 1U].ink), count, 2U);
+                }
+            } else if (ln->text[0]) {
+                const unsigned zoom = ln->big ? 2U : 1U;
+                const unsigned rel = (y - s->lines_rect.y) - band * s->line_height;
+                const unsigned gh = text_height(s) * zoom;
+                if (rel < gh) {
+                    draw_text_row(s, row, ln->text, 4U * s->scale, s->config.width - 4U * s->scale, rel,
+                                  ink_color(ln->ink), count, zoom);
+                }
+            }
+        }
+    }
+
+    /* Action buttons */
+    if (y >= s->row_rect.y && y < (uint16_t)(s->row_rect.y + s->row_rect.height)) {
+        const unsigned nb = count_buttons(v);
+        if (nb > 0U) {
+            unsigned slot = 0U;
+            for (unsigned i = 0U; i < XIAOTAI_LIVE_SCREEN_BUTTONS; ++i) {
+                if (v->buttons[i].action == BTN_NONE) continue;
+                const xiaotai_live_screen_area_t r = split_rect(&s->row_rect, slot++, nb, 4U);
+                const uint16_t fill = v->buttons[i].disabled ? btn_dim
+                                      : v->buttons[i].primary ? btn_primary
+                                                              : btn_bg;
+                const uint16_t fg = v->buttons[i].disabled ? ink_color(XIAOTAI_LIVE_INK_QUIET) : white;
+                draw_box_row(s, row, &r, y, fill, v->buttons[i].label, fg, count);
+            }
+        }
+    }
+
+    /* Tab bar */
+    if (y >= s->tabbar_rect.y && y < (uint16_t)(s->tabbar_rect.y + s->tabbar_rect.height)) {
+        const unsigned nt = count_tabs(v);
+        if (nt > 0U) {
+            for (unsigned i = 0U; i < nt; ++i) {
+                const xiaotai_live_screen_area_t r = split_rect(&s->tabbar_rect, i, nt, 2U);
+                draw_box_row(s, row, &r, y, i == v->tab ? tab_sel : tab_bg, v->tabs[i], white, count);
+            }
+        }
+    }
+
+    /* Incoming call overlay */
+    if (v->overlay && y >= s->overlay_rect.y && y < (uint16_t)(s->overlay_rect.y + s->overlay_rect.height)) {
+        for (unsigned x = s->overlay_rect.x; x < (unsigned)s->overlay_rect.x + s->overlay_rect.width; ++x) {
+            row[x] = ov_bg;
+        }
+        const uint16_t half_h = (uint16_t)(s->overlay_rect.height / 2U);
+        const unsigned gh = text_height(s);
+        const unsigned top = s->overlay_rect.y + (half_h > gh ? (half_h - gh) / 2U : 0U);
+        if (y >= top && y < top + gh) {
+            const unsigned tw = text_width(s, v->overlay_text);
+            const unsigned left = s->overlay_rect.x +
+                                  (s->overlay_rect.width > tw ? (s->overlay_rect.width - tw) / 2U : 0U);
+            draw_text_row(s, row, v->overlay_text, left, (unsigned)s->overlay_rect.x + s->overlay_rect.width, y - top,
+                          white, count, 1U);
+        }
+        const xiaotai_live_screen_area_t btn_band = {
+            .x = (uint16_t)(s->overlay_rect.x + 8U),
+            .y = (uint16_t)(s->overlay_rect.y + half_h + 4U),
+            .width = (uint16_t)(s->overlay_rect.width - 16U),
+            .height = (uint16_t)(s->overlay_rect.height - half_h - 10U),
+        };
+        const xiaotai_live_screen_area_t yes_r = split_rect(&btn_band, 0U, 2U, 8U);
+        const xiaotai_live_screen_area_t no_r = split_rect(&btn_band, 1U, 2U, 8U);
+        draw_box_row(s, row, &yes_r, y, yes_bg, v->overlay_yes, white, count);
+        draw_box_row(s, row, &no_r, y, no_bg, v->overlay_no, white, count);
+    }
+
+    if (s->config.swap_bytes) {
+        for (unsigned x = 0U; x < s->config.width; ++x) {
+            row[x] = (uint16_t)((row[x] >> 8) | (row[x] << 8));
+        }
+    }
+}
+
+/* ------------------------------------------- pure snapshot -> view builder */
+
+static const char *emotion_word(const char *emotion)
+{
+    static const char *const k_words[][2] = {
+        {"happy", "开心"},   {"gentle", "温和"}, {"sad", "难过"},     {"angry", "生气"},   {"surprised", "惊讶"},
+        {"calm", "平静"},    {"neutral", "平静"}, {"thinking", "思考"}, {"shy", "害羞"},    {"excited", "兴奋"},
+        {"worried", "担心"}, {"sleepy", "困了"}, {"cool", "酷"},      {"loving", "喜爱"},  {"confused", "疑惑"},
+    };
+    for (size_t i = 0U; i < sizeof k_words / sizeof k_words[0]; ++i) {
+        if (strcmp(emotion, k_words[i][0]) == 0) return k_words[i][1];
+    }
+    return emotion;
+}
+
+static void set_line(xiaotai_live_screen_view_t *v, unsigned i, uint8_t ink, const char *text)
+{
+    if (i >= XIAOTAI_LIVE_SCREEN_LINES) return;
+    snprintf(v->lines[i].text, sizeof v->lines[i].text, "%s", text ? text : "");
+    v->lines[i].ink = ink;
+}
+
+static void set_button(xiaotai_live_screen_view_t *v, unsigned i, const char *label, uint16_t action, bool primary,
+                       bool disabled)
+{
+    if (i >= XIAOTAI_LIVE_SCREEN_BUTTONS) return;
+    snprintf(v->buttons[i].label, sizeof v->buttons[i].label, "%s", label ? label : "");
+    v->buttons[i].action = action;
+    v->buttons[i].primary = primary;
+    v->buttons[i].disabled = disabled;
+}
+
+static void wrap_lines(const xiaotai_live_screen_t *s, xiaotai_live_screen_view_t *v, unsigned first, unsigned count,
+                       uint8_t ink, const char *text)
+{
+    const unsigned width = s->config.width - 8U * s->scale;
+    for (unsigned i = 0U; i < count && first + i < XIAOTAI_LIVE_SCREEN_LINES && text && *text; ++i) {
+        size_t n = text_fit(s, text, width);
+        if (n == 0U) break;
+        if (n > sizeof(v->lines[0].text) - 1U) n = sizeof(v->lines[0].text) - 1U;
+        memcpy(v->lines[first + i].text, text, n);
+        v->lines[first + i].text[n] = '\0';
+        v->lines[first + i].ink = ink;
+        text += n;
+    }
+}
+
+static void label_of_contact(const char *name, unsigned n, char *out, size_t size)
+{
+    if (!name || !name[0]) {
+        snprintf(out, size, "设备 %u", n + 1U);
+        return;
+    }
+    size_t kept = 0U;
+    while (name[kept]) {
+        const unsigned char c = (unsigned char)name[kept];
+        const size_t step = c < 0x80U ? 1U : (c & 0xE0U) == 0xC0U ? 2U : (c & 0xF0U) == 0xE0U ? 3U : 4U;
+        if (kept + step > size - 1U) break;
+        kept += step;
+    }
+    memcpy(out, name, kept);
+    out[kept] = '\0';
+}
+
+static bool binding_is_foreground(uint8_t state)
+{
+    return state == XIAOTAI_UI_BIND_WAITING || state == XIAOTAI_UI_BIND_PENDING_CONFIRM ||
+           state == XIAOTAI_UI_BIND_SAVING || state == XIAOTAI_UI_BIND_SAVE_FAILED ||
+           state == XIAOTAI_UI_BIND_FAILED;
+}
+
+static void build_setup_view(xiaotai_live_screen_view_t *v, const xiaotai_ui_snapshot_t *snap)
+{
+    char text[XIAOTAI_LIVE_SCREEN_TEXT_MAX];
+    snprintf(v->title, sizeof v->title, "小钛 3.0  初次设置");
+    snprintf(v->tabs[0], sizeof v->tabs[0], "1 连网");
+    snprintf(v->tabs[1], sizeof v->tabs[1], "2 绑定");
+    snprintf(v->tabs[2], sizeof v->tabs[2], "3 完成");
+    v->tab = 0U;
+    set_line(v, 0U, XIAOTAI_LIVE_INK_GOOD, "第 1 步：连接 Wi-Fi");
+    set_line(v, 1U, XIAOTAI_LIVE_INK_PLAIN, "用手机连接这个热点：");
+    set_line(v, 2U, XIAOTAI_LIVE_INK_PLAIN, snap->setup_name[0] ? snap->setup_name : "--");
+    v->lines[2].big = true;
+    const char *host = strstr(snap->setup_address, "://");
+    const char *display_addr = host ? host + 3 : snap->setup_address;
+    snprintf(text, sizeof text, "再用浏览器打开 %s", display_addr[0] ? display_addr : "--");
+    set_line(v, 4U, XIAOTAI_LIVE_INK_PLAIN, text);
+    const char *hint = "填好 Wi-Fi 名称和密码后提交";
+    uint8_t ink = XIAOTAI_LIVE_INK_QUIET;
+    switch ((xiaotai_ui_setup_state_t)snap->provisioning) {
+    case XIAOTAI_UI_SETUP_CONNECTING:
+        hint = "正在验证 Wi-Fi，请稍候";
+        break;
+    case XIAOTAI_UI_SETUP_REJECTED:
+        hint = "连不上：请核对名称和密码再提交";
+        ink = XIAOTAI_LIVE_INK_BAD;
+        break;
+    case XIAOTAI_UI_SETUP_SAVING:
+        hint = "正在保存 Wi-Fi";
+        break;
+    case XIAOTAI_UI_SETUP_SAVE_FAILED:
+        hint = "保存失败，正在重试";
+        ink = XIAOTAI_LIVE_INK_BAD;
+        break;
+    case XIAOTAI_UI_SETUP_DONE:
+        hint = "已保存，马上重启连网";
+        ink = XIAOTAI_LIVE_INK_GOOD;
+        break;
+    default:
+        break;
+    }
+    set_line(v, 5U, ink, hint);
+}
+
+static void build_binding_view(xiaotai_live_screen_view_t *v, const xiaotai_ui_snapshot_t *snap)
+{
+    snprintf(v->title, sizeof v->title, "小钛 3.0  初次设置");
+    snprintf(v->tabs[0], sizeof v->tabs[0], "1 连网");
+    snprintf(v->tabs[1], sizeof v->tabs[1], "2 绑定");
+    snprintf(v->tabs[2], sizeof v->tabs[2], "3 完成");
+    v->tab = 1U;
+    set_line(v, 0U, XIAOTAI_LIVE_INK_GOOD, "第 2 步：绑定到你的账号");
+    switch ((xiaotai_ui_bind_state_t)snap->binding.state) {
+    case XIAOTAI_UI_BIND_WAITING:
+        set_line(v, 1U, XIAOTAI_LIVE_INK_PLAIN, "在小钛小程序里输入绑定码：");
+        set_line(v, 2U, XIAOTAI_LIVE_INK_PLAIN, snap->binding.code[0] ? snap->binding.code : "------");
+        v->lines[2].big = true;
+        set_line(v, 4U, XIAOTAI_LIVE_INK_QUIET, "等待在手机上确认...");
+        set_button(v, 0U, "取消", BTN_BIND_CANCEL, false, false);
+        break;
+    case XIAOTAI_UI_BIND_PENDING_CONFIRM:
+        set_line(v, 1U, XIAOTAI_LIVE_INK_GOOD, "收到绑定授权，请本人确认");
+        set_line(v, 4U, XIAOTAI_LIVE_INK_PLAIN, "确认后将安全保存设备身份");
+        set_button(v, 0U, "确认绑定", BTN_BIND_CONFIRM, true, false);
+        set_button(v, 1U, "取消", BTN_BIND_CANCEL, false, false);
+        break;
+    case XIAOTAI_UI_BIND_SAVING:
+        set_line(v, 1U, XIAOTAI_LIVE_INK_PLAIN, "正在保存身份，请勿断电");
+        break;
+    case XIAOTAI_UI_BIND_SAVE_FAILED:
+        set_line(v, 1U, XIAOTAI_LIVE_INK_BAD, "保存失败，未激活身份");
+        set_button(v, 0U, "重试", BTN_BIND_RETRY, true, false);
+        break;
+    default:
+        set_line(v, 1U, XIAOTAI_LIVE_INK_BAD, "绑定失败，请重试");
+        set_button(v, 0U, "重试", BTN_BIND_RETRY, true, false);
+        break;
+    }
+    set_line(v, 5U, XIAOTAI_LIVE_INK_QUIET, "请保持设备通电和联网");
+}
+
+static void build_view(const xiaotai_live_screen_t *s, const xiaotai_ui_snapshot_t *snap,
+                       xiaotai_live_screen_view_t *v)
+{
+    memset(v, 0, sizeof *v);
+    if (snap->provisioning != XIAOTAI_UI_SETUP_OFF) {
+        build_setup_view(v, snap);
+        return;
+    }
+    if (binding_is_foreground(snap->binding.state)) {
+        build_binding_view(v, snap);
+        return;
+    }
+
+    const bool ai_busy = snap->ai.state != XIAOTAI_UI_SESSION_IDLE;
+    const bool room_busy = snap->room.state != XIAOTAI_UI_SESSION_IDLE;
+    const bool view_busy = snap->view.state != XIAOTAI_UI_SESSION_IDLE;
+    const bool call_busy = snap->call.state != XIAOTAI_UI_CALL_IDLE && snap->call.state != XIAOTAI_UI_CALL_RINGING;
+    const bool busy = ai_busy || room_busy || view_busy || call_busy;
+
+    snprintf(v->title, sizeof v->title, "小钛 3.0  %s",
+             snap->no_memory ? "内存不足" : snap->online ? "在线" : "离线");
+    snprintf(v->tabs[0], sizeof v->tabs[0], "AI 对话");
+    snprintf(v->tabs[1], sizeof v->tabs[1], "联系人");
+    snprintf(v->tabs[2], sizeof v->tabs[2], "对讲");
+    snprintf(v->tabs[3], sizeof v->tabs[3], "设置");
+    v->tab = s->page < XIAOTAI_LIVE_SCREEN_TABS ? s->page : 0U;
+
+    char text[XIAOTAI_LIVE_SCREEN_TEXT_MAX];
+    if (v->tab == 0U) {
+        const char *st = ai_busy ? (snap->ai.state == XIAOTAI_UI_SESSION_ACTIVE ? "对话中" : "连接中") : "待命";
+        if (ai_busy && snap->ai_emotion[0]) {
+            snprintf(text, sizeof text, "AI：%s  情绪：%s", st, emotion_word(snap->ai_emotion));
+        } else {
+            snprintf(text, sizeof text, "AI：%s", st);
+        }
+        set_line(v, 0U, ai_busy ? XIAOTAI_LIVE_INK_GOOD : XIAOTAI_LIVE_INK_QUIET, text);
+        if (snap->ai_text[0]) wrap_lines(s, v, 1U, 3U, XIAOTAI_LIVE_INK_PLAIN, snap->ai_text);
+        else set_line(v, 1U, XIAOTAI_LIVE_INK_QUIET, "AI 的回答显示在这里");
+        if (snap->ai.state == XIAOTAI_UI_SESSION_ACTIVE) {
+            snprintf(text, sizeof text, "已对话 %u:%02u", (unsigned)(snap->ai.elapsed_s / 60U),
+                     (unsigned)(snap->ai.elapsed_s % 60U));
+            set_line(v, 4U, XIAOTAI_LIVE_INK_QUIET, text);
+            set_line(v, 5U, XIAOTAI_LIVE_INK_QUIET, "说完后点「说完」，AI 马上回答");
+        }
+        if (!busy) {
+            set_button(v, 0U, "开始对话", BTN_AI_START, true, false);
+        } else if (ai_busy) {
+            set_button(v, 0U, "说完", BTN_AI_SUBMIT, true, snap->ai.state != XIAOTAI_UI_SESSION_ACTIVE);
+            set_button(v, 1U, "结束", BTN_AI_STOP, false, false);
+        } else {
+            set_button(v, 0U, "忙", BTN_AI_START, false, true);
+        }
+    } else if (v->tab == 1U) {
+        if (call_busy) {
+            char who[65];
+            label_of_contact(snap->call.peer, 0U, who, sizeof who);
+            snprintf(text, sizeof text, "%s：%s", snap->call.incoming ? "来电" : "去电", who);
+            set_line(v, 0U, XIAOTAI_LIVE_INK_GOOD, text);
+            const char *cst = snap->call.state == XIAOTAI_UI_CALL_TALKING      ? "通话中"
+                              : snap->call.state == XIAOTAI_UI_CALL_ANSWERING  ? "接听中"
+                              : snap->call.state == XIAOTAI_UI_CALL_CONNECTING ? "连接中"
+                                                                               : "呼叫中";
+            snprintf(text, sizeof text, "%s  %u:%02u", cst, (unsigned)(snap->call.talking_s / 60U),
+                     (unsigned)(snap->call.talking_s % 60U));
+            set_line(v, 1U, XIAOTAI_LIVE_INK_PLAIN, text);
+            set_line(v, 2U, XIAOTAI_LIVE_INK_QUIET, snap->call.video ? "视频通话" : "语音通话");
+            set_button(v, 0U, "挂断", BTN_HANGUP, true, false);
+        } else {
+            snprintf(text, sizeof text, "设备联系人（%s）", s->video_mode ? "视频呼叫" : "语音呼叫");
+            set_line(v, 0U, XIAOTAI_LIVE_INK_QUIET, text);
+            unsigned shown = 0U;
+            for (unsigned k = 0U; k < CONTACTS_SHOWN && snap->contacts_generation != 0U; ++k) {
+                xiaotai_ui_contact_t c = {0};
+                const uint16_t idx = (uint16_t)(s->contacts_from + k);
+                if (xiaotai_ui_contact(snap->contacts_generation, idx, &c) != XIAOTAI_OK) break;
+                char who[65];
+                label_of_contact(c.name, idx, who, sizeof who);
+                const bool online = c.online_known && c.online;
+                snprintf(text, sizeof text, "%u  %s  %s", k + 1U, who, online ? "在线" : "");
+                set_line(v, 1U + k, online ? XIAOTAI_LIVE_INK_GOOD : XIAOTAI_LIVE_INK_PLAIN, text);
+                char blabel[XIAOTAI_LIVE_SCREEN_LABEL_MAX];
+                snprintf(blabel, sizeof blabel, "呼叫 %u", k + 1U);
+                set_button(v, k, blabel, (uint16_t)(BTN_CALL0 + k), false, busy);
+                ++shown;
+            }
+            if (shown == 0U) set_line(v, 1U, XIAOTAI_LIVE_INK_QUIET, "没有设备联系人");
+            set_line(v, 5U, XIAOTAI_LIVE_INK_QUIET, "这里只列设备，不列微信联系人");
+            set_button(v, 3U, "更多/模式", BTN_MORE, false, false);
+        }
+    } else if (v->tab == 2U) {
+        if (room_busy) {
+            snprintf(text, sizeof text, "对讲房间 %s", snap->room_code);
+            set_line(v, 0U, XIAOTAI_LIVE_INK_GOOD, text);
+            set_line(v, 1U, snap->ptt ? XIAOTAI_LIVE_INK_GOOD : XIAOTAI_LIVE_INK_PLAIN,
+                     snap->ptt ? "正在说话" : "收听中");
+            if (snap->room.state == XIAOTAI_UI_SESSION_ACTIVE) {
+                xiaotai_ui_room_password_t pw = {0};
+                if (xiaotai_ui_room_password_local(snap->room.generation, &pw) == XIAOTAI_OK) {
+                    snprintf(text, sizeof text, "房间口令 %s", pw.digits);
+                    set_line(v, 2U, XIAOTAI_LIVE_INK_QUIET, text);
+                }
+                wipe_bytes(&pw, sizeof pw);
+            }
+            set_button(v, 0U, snap->ptt ? "停止说话" : "说话", BTN_ROOM_TALK, true,
+                       snap->room.state != XIAOTAI_UI_SESSION_ACTIVE);
+            set_button(v, 1U, "离开", BTN_ROOM_LEAVE, false, false);
+        } else {
+            set_line(v, 0U, XIAOTAI_LIVE_INK_QUIET, "未在对讲房间");
+            set_button(v, 0U, "加入房间", BTN_ROOM_JOIN, true, busy);
+        }
+    } else {
+        snprintf(text, sizeof text, "音量 %u%%%s", (unsigned)snap->volume_percent,
+                 snap->muted ? "（已静音）" : "");
+        set_line(v, 0U, snap->muted ? XIAOTAI_LIVE_INK_QUIET : XIAOTAI_LIVE_INK_PLAIN, text);
+        if (!view_busy) snprintf(text, sizeof text, "实时查看：未开放");
+        else if (snap->view.state == XIAOTAI_UI_SESSION_ACTIVE) {
+            snprintf(text, sizeof text, "实时查看：正在被查看 %u:%02u", (unsigned)(snap->view.elapsed_s / 60U),
+                     (unsigned)(snap->view.elapsed_s % 60U));
+        } else {
+            snprintf(text, sizeof text, "实时查看：已开放，等待查看");
+        }
+        set_line(v, 1U, view_busy ? XIAOTAI_LIVE_INK_GOOD : XIAOTAI_LIVE_INK_QUIET, text);
+        set_line(v, 2U, snap->online ? XIAOTAI_LIVE_INK_GOOD : XIAOTAI_LIVE_INK_BAD,
+                 snap->online ? "网络 在线" : "网络 离线");
+        set_button(v, 0U, "音量-", BTN_VOL_DOWN, false, snap->muted || snap->volume_percent == 0U);
+        set_button(v, 1U, "音量+", BTN_VOL_UP, false, snap->muted || snap->volume_percent >= 100U);
+        set_button(v, 2U, snap->muted ? "取消静音" : "静音", BTN_MUTE, snap->muted != 0U, false);
+        set_button(v, 3U, view_busy ? "关闭查看" : "开放查看", BTN_VIEW, view_busy, busy && !view_busy);
+    }
+
+    if (snap->call.ringing != 0U) {
+        v->overlay = true;
+        if (snap->call.peer[0]) snprintf(v->overlay_text, sizeof v->overlay_text, "来电：%s", snap->call.peer);
+        else snprintf(v->overlay_text, sizeof v->overlay_text, "设备来电");
+        snprintf(v->overlay_yes, sizeof v->overlay_yes, "接听");
+        snprintf(v->overlay_no, sizeof v->overlay_no, "拒接");
+    }
+}
+
+static uint16_t hit_test(const xiaotai_live_screen_t *s, uint16_t x, uint16_t y)
+{
+    if (!s->drawn) return BTN_NONE;
+    const xiaotai_live_screen_view_t *v = &s->shown;
+    if (v->overlay) {
+        if (!point_in(&s->overlay_rect, x, y)) return BTN_NONE;
+        const uint16_t half_h = (uint16_t)(s->overlay_rect.height / 2U);
+        const xiaotai_live_screen_area_t btn_band = {
+            .x = (uint16_t)(s->overlay_rect.x + 8U),
+            .y = (uint16_t)(s->overlay_rect.y + half_h + 4U),
+            .width = (uint16_t)(s->overlay_rect.width - 16U),
+            .height = (uint16_t)(s->overlay_rect.height - half_h - 10U),
+        };
+        const xiaotai_live_screen_area_t yes_r = split_rect(&btn_band, 0U, 2U, 8U);
+        const xiaotai_live_screen_area_t no_r = split_rect(&btn_band, 1U, 2U, 8U);
+        if (point_in(&yes_r, x, y)) return BTN_OVERLAY_YES;
+        if (point_in(&no_r, x, y)) return BTN_OVERLAY_NO;
+        return BTN_NONE;
+    }
+    if (point_in(&s->row_rect, x, y)) {
+        const unsigned nb = count_buttons(v);
+        unsigned slot = 0U;
+        for (unsigned i = 0U; i < XIAOTAI_LIVE_SCREEN_BUTTONS; ++i) {
+            if (v->buttons[i].action == BTN_NONE) continue;
+            const xiaotai_live_screen_area_t r = split_rect(&s->row_rect, slot++, nb, 4U);
+            if (point_in(&r, x, y)) return v->buttons[i].disabled ? BTN_NONE : v->buttons[i].action;
+        }
+    }
+    if (point_in(&s->tabbar_rect, x, y)) {
+        const unsigned nt = count_tabs(v);
+        for (unsigned i = 0U; i < nt; ++i) {
+            const xiaotai_live_screen_area_t r = split_rect(&s->tabbar_rect, i, nt, 2U);
+            if (point_in(&r, x, y)) return (uint16_t)(BTN_TAB0 + i);
+        }
+    }
+    return BTN_NONE;
+}
+
+static xiaotai_err_t post_action(xiaotai_ui_action_t action, uint64_t generation, uint16_t value, uint8_t muted)
+{
+    const xiaotai_ui_request_t req = {
+        .version = XIAOTAI_UI_CONTRACT_VERSION,
+        .size = sizeof req,
+        .action = (uint8_t)action,
+        .muted = muted,
+        .value = value,
+        .generation = generation,
+    };
+    return xiaotai_ui_post(&req);
+}
+
+/* ------------------------------------------------------------- public API */
+
+xiaotai_err_t xiaotai_live_screen_init(xiaotai_live_screen_t *screen, const xiaotai_live_screen_config_t *config)
+{
+    if (!screen || !config || !config->strip || !config->present || config->strip_rows == 0U ||
+        config->width < 240U || config->height < 160U) {
+        return XIAOTAI_ERR_INVALID_ARG;
+    }
+    memset(screen, 0, sizeof *screen);
+    screen->config = *config;
+    screen->scale = config->width >= 360U ? 2U : 1U;
+    const uint16_t title_h = (uint16_t)(text_height(screen) + 12U);
+    const uint16_t tab_h = (uint16_t)(text_height(screen) + 18U);
+    const uint16_t row_h = (uint16_t)(text_height(screen) + 20U);
+    const uint16_t body_h = (uint16_t)(config->height - title_h - tab_h - row_h - 12U);
+    screen->line_height = (uint16_t)(body_h / XIAOTAI_LIVE_SCREEN_LINES);
+    if (screen->line_height == 0U) screen->line_height = 16U;
+
+    screen->title_rect = (xiaotai_live_screen_area_t){0U, 0U, config->width, title_h};
+    screen->lines_rect = (xiaotai_live_screen_area_t){0U, (uint16_t)(title_h + 4U), config->width, body_h};
+    screen->row_rect = (xiaotai_live_screen_area_t){
+        4U, (uint16_t)(config->height - tab_h - row_h - 4U), (uint16_t)(config->width - 8U), row_h};
+    screen->tabbar_rect = (xiaotai_live_screen_area_t){0U, (uint16_t)(config->height - tab_h), config->width, tab_h};
+    const uint16_t ov_h = (uint16_t)(config->height / 2U);
+    screen->overlay_rect = (xiaotai_live_screen_area_t){
+        (uint16_t)(config->width / 10U),
+        (uint16_t)((config->height - ov_h) / 2U),
+        (uint16_t)(config->width - 2U * (config->width / 10U)),
+        ov_h,
+    };
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_live_screen_draw_snapshot(xiaotai_live_screen_t *screen, const xiaotai_ui_snapshot_t *snap,
+                                                bool *painted)
+{
+    if (painted) *painted = false;
+    if (!screen || !snap || !screen->config.present || !screen->config.strip) return XIAOTAI_ERR_INVALID_ARG;
+
+    xiaotai_live_screen_view_t view;
+    build_view(screen, snap, &view);
+    screen->last_snapshot = *snap;
+
+    if (screen->drawn && memcmp(&view, &screen->shown, sizeof view) == 0) {
+        wipe_bytes(&view, sizeof view);
+        return XIAOTAI_OK;
+    }
+
+    glyph_count_t gc = {0};
+    for (uint16_t y = 0U; y < screen->config.height;) {
+        uint16_t rows = screen->config.strip_rows;
+        if (y + rows > screen->config.height) rows = (uint16_t)(screen->config.height - y);
+        for (uint16_t r = 0U; r < rows; ++r) {
+            render_row(screen, &view, (uint16_t)(y + r), screen->config.strip + (size_t)r * screen->config.width, &gc);
+        }
+        const xiaotai_live_screen_area_t area = {0U, y, screen->config.width, rows};
+        const xiaotai_err_t err = screen->config.present(&area, screen->config.strip, screen->config.ctx);
+        ++screen->presents;
+        if (err != XIAOTAI_OK) {
+            ++screen->failures;
+            screen->drawn = false;
+            wipe_bytes(&view, sizeof view);
+            return err;
+        }
+        y = (uint16_t)(y + rows);
+    }
+
+    screen->shown = view;
+    wipe_bytes(&view, sizeof view);
+    screen->drawn = true;
+    ++screen->draws;
+    screen->cjk_shown = (uint16_t)gc.cjk;
+    screen->missing_shown = (uint16_t)gc.missing;
+    screen->cjk_drawn += gc.cjk;
+    screen->missing_drawn += gc.missing;
+    if (painted) *painted = true;
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_live_screen_draw(xiaotai_live_screen_t *screen, bool *painted)
+{
+    if (painted) *painted = false;
+    if (!screen) return XIAOTAI_ERR_INVALID_ARG;
+    xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof snap};
+    const xiaotai_err_t err = xiaotai_ui_snapshot(&snap);
+    if (err != XIAOTAI_OK) return err;
+    return xiaotai_live_screen_draw_snapshot(screen, &snap, painted);
+}
+
+xiaotai_err_t xiaotai_live_screen_touch(xiaotai_live_screen_t *screen, uint16_t x, uint16_t y, bool *hit)
+{
+    if (hit) *hit = false;
+    if (!screen) return XIAOTAI_ERR_INVALID_ARG;
+    const uint16_t action = hit_test(screen, x, y);
+    if (action == BTN_NONE) return XIAOTAI_OK;
+    if (hit) *hit = true;
+
+    const xiaotai_ui_snapshot_t *snap = &screen->last_snapshot;
+    if (action >= BTN_TAB0 && action < BTN_TAB0 + XIAOTAI_LIVE_SCREEN_TABS) {
+        if (snap->provisioning == XIAOTAI_UI_SETUP_OFF && !binding_is_foreground(snap->binding.state)) {
+            screen->page = (uint8_t)(action - BTN_TAB0);
+        }
+        return XIAOTAI_OK;
+    }
+
+    switch (action) {
+    case BTN_OVERLAY_YES:
+        screen->page = 1U;
+        return post_action(XIAOTAI_UI_ANSWER, snap->call.generation, 0U, 0U);
+    case BTN_OVERLAY_NO:
+        return post_action(XIAOTAI_UI_REJECT, snap->call.generation, 0U, 0U);
+    case BTN_AI_START:
+        return post_action(XIAOTAI_UI_AI_START, 0U, 0U, 0U);
+    case BTN_AI_SUBMIT:
+        return post_action(XIAOTAI_UI_AI_SUBMIT, snap->ai.generation, 0U, 0U);
+    case BTN_AI_STOP:
+        return post_action(XIAOTAI_UI_AI_STOP, snap->ai.generation, 0U, 0U);
+    case BTN_HANGUP:
+        return post_action(XIAOTAI_UI_HANGUP, snap->call.generation, 0U, 0U);
+    case BTN_ROOM_JOIN:
+        return post_action(XIAOTAI_UI_ROOM_JOIN, 0U, 0U, 0U);
+    case BTN_ROOM_TALK:
+        return post_action(snap->ptt ? XIAOTAI_UI_ROOM_LISTEN : XIAOTAI_UI_ROOM_TALK, snap->room.generation, 0U, 0U);
+    case BTN_ROOM_LEAVE:
+        return post_action(XIAOTAI_UI_ROOM_LEAVE, snap->room.generation, 0U, 0U);
+    case BTN_VOL_DOWN: {
+        const uint16_t next = snap->volume_percent > VOLUME_STEP ? (uint16_t)(snap->volume_percent - VOLUME_STEP) : 0U;
+        return post_action(XIAOTAI_UI_SET_OUTPUT, 0U, next, snap->muted);
+    }
+    case BTN_VOL_UP: {
+        const uint16_t next = snap->volume_percent + VOLUME_STEP > 100U ? 100U
+                                                                        : (uint16_t)(snap->volume_percent + VOLUME_STEP);
+        return post_action(XIAOTAI_UI_SET_OUTPUT, 0U, next, snap->muted);
+    }
+    case BTN_MUTE:
+        return post_action(XIAOTAI_UI_SET_OUTPUT, 0U, snap->volume_percent, snap->muted ? 0U : 1U);
+    case BTN_VIEW:
+        if (snap->view.state != XIAOTAI_UI_SESSION_IDLE) {
+            return post_action(XIAOTAI_UI_VIEW_CLOSE, snap->view.generation, 0U, 0U);
+        }
+        return post_action(XIAOTAI_UI_VIEW_OPEN, 0U, 0U, 0U);
+    case BTN_MORE: {
+        const uint16_t next = (uint16_t)(screen->contacts_from + CONTACTS_SHOWN);
+        if (next < snap->device_count) {
+            screen->contacts_from = next;
+        } else {
+            screen->contacts_from = 0U;
+            screen->video_mode = !screen->video_mode;
+        }
+        return XIAOTAI_OK;
+    }
+    case BTN_BIND_CONFIRM:
+        return post_action(XIAOTAI_UI_BIND_CONFIRM, snap->binding.generation, 0U, 0U);
+    case BTN_BIND_CANCEL:
+        return post_action(XIAOTAI_UI_BIND_CANCEL, snap->binding.generation, 0U, 0U);
+    case BTN_BIND_RETRY:
+        return post_action(XIAOTAI_UI_BIND_RETRY, snap->binding.generation, 0U, 0U);
+    default:
+        if (action >= BTN_CALL0 && action <= BTN_CALL2) {
+            const uint16_t idx = (uint16_t)(screen->contacts_from + (action - BTN_CALL0));
+            return post_action(screen->video_mode ? XIAOTAI_UI_VIDEO_DIAL : XIAOTAI_UI_DIAL,
+                               snap->contacts_generation, idx, 0U);
+        }
+        return XIAOTAI_ERR_NOT_FOUND;
+    }
+}
+
+xiaotai_err_t xiaotai_live_screen_key(xiaotai_live_screen_t *screen)
+{
+    if (!screen) return XIAOTAI_ERR_INVALID_ARG;
+    xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof snap};
+    const xiaotai_err_t err = xiaotai_ui_snapshot(&snap);
+    if (err != XIAOTAI_OK) return err;
+    if (!snap.resident) return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (snap.call.ringing != 0U) {
+        return post_action(XIAOTAI_UI_ANSWER, snap.call.generation, 0U, 0U);
+    }
+    if (snap.ai.state == XIAOTAI_UI_SESSION_ACTIVE) {
+        return post_action(XIAOTAI_UI_AI_SUBMIT, snap.ai.generation, 0U, 0U);
+    }
+    if (snap.ai.state != XIAOTAI_UI_SESSION_IDLE) {
+        return post_action(XIAOTAI_UI_AI_STOP, snap.ai.generation, 0U, 0U);
+    }
+    return post_action(XIAOTAI_UI_AI_START, 0U, 0U, 0U);
+}
+
+void xiaotai_live_screen_invalidate(xiaotai_live_screen_t *screen)
+{
+    if (!screen) return;
+    wipe_bytes(&screen->shown, sizeof screen->shown);
+    screen->drawn = false;
+}
+
+void xiaotai_live_screen_set_page(xiaotai_live_screen_t *screen, uint8_t page)
+{
+    if (!screen || page >= XIAOTAI_LIVE_SCREEN_TABS) return;
+    screen->page = page;
+}
+
+const xiaotai_live_screen_view_t *xiaotai_live_screen_view(const xiaotai_live_screen_t *screen)
+{
+    return screen ? &screen->shown : NULL;
+}

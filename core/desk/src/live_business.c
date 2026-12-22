@@ -1,0 +1,688 @@
+// SPDX-License-Identifier: MIT
+/* Live business contract entry points (ui_contract.h + live_business.h):
+ * registration, nonblocking consistent snapshots, contact/device book lookup,
+ * local-only room password projection, strict request validation with local
+ * vs external origin separation, and A0 callback-slot injection. */
+#include "live_state.h"
+
+#include <string.h>
+
+static live_state_t s_live;
+static xiaotai_mutex_t s_live_lock;
+static atomic_bool s_live_lock_ready;
+
+live_state_t *live_state_ptr(void) { return &s_live; }
+
+static const xiaotai_live_media_ops_t k_null_media_ops = {0};
+
+void xiaotai_live_wipe(void *data, size_t size)
+{
+    volatile unsigned char *p = (volatile unsigned char *)data;
+    if (!p) return;
+    while (size--) *p++ = 0U;
+}
+
+void live_lock_ensure(void)
+{
+    if (!atomic_load(&s_live_lock_ready)) {
+        if (xiaotai_mutex_init(&s_live_lock) == XIAOTAI_OK) {
+            atomic_store(&s_live_lock_ready, true);
+        }
+    }
+}
+
+void live_lock_acquire(void)
+{
+    live_lock_ensure();
+    (void)xiaotai_mutex_lock(&s_live_lock, XIAOTAI_WAIT_FOREVER);
+}
+
+bool live_lock_try_acquire(void)
+{
+    live_lock_ensure();
+    return xiaotai_mutex_lock(&s_live_lock, 0U);
+}
+
+void live_lock_release(void) { xiaotai_mutex_unlock(&s_live_lock); }
+
+const xiaotai_live_media_ops_t *live_media_ops(void)
+{
+    return g_live.has_custom_media ? &g_live.media_ops : &k_null_media_ops;
+}
+
+void live_copy_utf8(char *dst, size_t cap, const char *src)
+{
+    if (!dst || !cap) return;
+    if (!src || !src[0]) {
+        dst[0] = '\0';
+        return;
+    }
+    size_t kept = 0U;
+    while (src[kept]) {
+        const unsigned char c = (unsigned char)src[kept];
+        size_t step = 1U;
+        if (c < 0x80U) step = 1U;
+        else if ((c & 0xE0U) == 0xC0U) step = 2U;
+        else if ((c & 0xF0U) == 0xE0U) step = 3U;
+        else if ((c & 0xF8U) == 0xF0U) step = 4U;
+        /* Verify continuation bytes do not cross NUL. */
+        size_t ok = 1U;
+        for (size_t j = 1U; j < step; ++j) {
+            if (!src[kept + j]) {
+                ok = 0U;
+                break;
+            }
+        }
+        if (!ok || kept + step >= cap) break;
+        kept += step;
+    }
+    memcpy(dst, src, kept);
+    dst[kept] = '\0';
+}
+
+uint64_t live_alloc_gen_locked(void)
+{
+    ++g_live.next_gen;
+    if (g_live.next_gen == 0U) g_live.next_gen = 1U;
+    return g_live.next_gen;
+}
+
+uint64_t live_alloc_rtc_gen_locked(uint64_t floor_gen)
+{
+    uint64_t g = g_live.next_rtc_gen + 1U;
+    if (floor_gen > g) g = floor_gen;
+    if (g == 0U) g = 1U;
+    g_live.next_rtc_gen = g;
+    return g;
+}
+
+static bool fg_busy_locked(void)
+{
+    return g_live.snap.ai.state != XIAOTAI_UI_SESSION_IDLE ||
+           g_live.snap.room.state != XIAOTAI_UI_SESSION_IDLE ||
+           g_live.snap.view.state != XIAOTAI_UI_SESSION_IDLE ||
+           (g_live.snap.call.state != XIAOTAI_UI_CALL_IDLE && g_live.snap.call.state != XIAOTAI_UI_CALL_RINGING);
+}
+
+void live_recompute_actions_locked(void)
+{
+    uint64_t mask = 0U;
+    if (!g_live.registered) {
+        g_live.snap.actions = 0U;
+        return;
+    }
+    mask |= (UINT64_C(1) << XIAOTAI_UI_SET_OUTPUT);
+
+    const bool busy = fg_busy_locked();
+    if (!busy) {
+        mask |= (UINT64_C(1) << XIAOTAI_UI_AI_START);
+        mask |= (UINT64_C(1) << XIAOTAI_UI_ROOM_JOIN);
+        mask |= (UINT64_C(1) << XIAOTAI_UI_ROOM_JOIN_INVITE);
+        mask |= (UINT64_C(1) << XIAOTAI_UI_VIEW_OPEN);
+        if (g_live.snap.contacts_generation != 0U && g_live.snap.device_count > 0U) {
+            mask |= (UINT64_C(1) << XIAOTAI_UI_DIAL);
+            mask |= (UINT64_C(1) << XIAOTAI_UI_VIDEO_DIAL);
+        }
+    }
+
+    if (g_live.snap.ai.state == XIAOTAI_UI_SESSION_ACTIVE) {
+        mask |= (UINT64_C(1) << XIAOTAI_UI_AI_SUBMIT);
+        mask |= (UINT64_C(1) << XIAOTAI_UI_AI_STOP);
+    } else if (g_live.snap.ai.state == XIAOTAI_UI_SESSION_CONNECTING) {
+        mask |= (UINT64_C(1) << XIAOTAI_UI_AI_STOP);
+    }
+
+    if (g_live.snap.room.state == XIAOTAI_UI_SESSION_ACTIVE) {
+        mask |= (UINT64_C(1) << XIAOTAI_UI_ROOM_TALK);
+        mask |= (UINT64_C(1) << XIAOTAI_UI_ROOM_LISTEN);
+        mask |= (UINT64_C(1) << XIAOTAI_UI_ROOM_LEAVE);
+    } else if (g_live.snap.room.state == XIAOTAI_UI_SESSION_CONNECTING) {
+        mask |= (UINT64_C(1) << XIAOTAI_UI_ROOM_LEAVE);
+    }
+
+    if (g_live.snap.view.state == XIAOTAI_UI_SESSION_ACTIVE ||
+        g_live.snap.view.state == XIAOTAI_UI_SESSION_CONNECTING) {
+        mask |= (UINT64_C(1) << XIAOTAI_UI_VIEW_CLOSE);
+    }
+
+    switch (g_live.snap.call.state) {
+    case XIAOTAI_UI_CALL_RINGING:
+        mask |= (UINT64_C(1) << XIAOTAI_UI_ANSWER);
+        mask |= (UINT64_C(1) << XIAOTAI_UI_REJECT);
+        break;
+    case XIAOTAI_UI_CALL_DIALING:
+    case XIAOTAI_UI_CALL_ANSWERING:
+    case XIAOTAI_UI_CALL_CONNECTING:
+    case XIAOTAI_UI_CALL_TALKING:
+        mask |= (UINT64_C(1) << XIAOTAI_UI_HANGUP);
+        break;
+    default:
+        break;
+    }
+
+    switch (g_live.snap.binding.state) {
+    case XIAOTAI_UI_BIND_WAITING:
+        mask |= (UINT64_C(1) << XIAOTAI_UI_BIND_CANCEL);
+        break;
+    case XIAOTAI_UI_BIND_PENDING_CONFIRM:
+        mask |= (UINT64_C(1) << XIAOTAI_UI_BIND_CONFIRM);
+        mask |= (UINT64_C(1) << XIAOTAI_UI_BIND_CANCEL);
+        break;
+    case XIAOTAI_UI_BIND_SAVE_FAILED:
+    case XIAOTAI_UI_BIND_FAILED:
+        mask |= (UINT64_C(1) << XIAOTAI_UI_BIND_RETRY);
+        break;
+    case XIAOTAI_UI_BOUND:
+        if (g_live.snap.binding.delivery == XIAOTAI_UI_DELIVERY_UNKNOWN) {
+            mask |= (UINT64_C(1) << XIAOTAI_UI_BIND_RETRY);
+        }
+        break;
+    default:
+        break;
+    }
+
+    g_live.snap.actions = mask;
+}
+
+void live_publish_locked(void)
+{
+    live_recompute_actions_locked();
+    ++g_live.snap.revision;
+    if (g_live.snap.revision == 0U) g_live.snap.revision = 1U;
+}
+
+static bool is_ascii_digits(const char *s, size_t n)
+{
+    if (s[n] != '\0') return false;
+    for (size_t i = 0U; i < n; ++i) {
+        if (s[i] < '0' || s[i] > '9') return false;
+    }
+    return true;
+}
+
+static bool invite_is_zero(const xiaotai_ui_room_invite_t *inv)
+{
+    const unsigned char *p = (const unsigned char *)inv;
+    for (size_t i = 0U; i < sizeof(*inv); ++i) {
+        if (p[i] != 0U) return false;
+    }
+    return true;
+}
+
+static bool action_is_local_only(xiaotai_ui_action_t action)
+{
+    return action == XIAOTAI_UI_BIND_CONFIRM ||
+           action == XIAOTAI_UI_BIND_RETRY ||
+           action == XIAOTAI_UI_BIND_CANCEL;
+}
+
+static xiaotai_err_t validate_request(const xiaotai_ui_request_t *req)
+{
+    if (!req) return XIAOTAI_ERR_INVALID_ARG;
+    if (req->version != XIAOTAI_UI_CONTRACT_VERSION) return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (req->size != sizeof(*req)) return XIAOTAI_ERR_INVALID_SIZE;
+    for (size_t i = 0U; i < sizeof(req->reserved); ++i) {
+        if (req->reserved[i] != 0U) return XIAOTAI_ERR_INVALID_ARG;
+    }
+    if (req->action < XIAOTAI_UI_AI_START || req->action > XIAOTAI_UI_ROOM_JOIN_INVITE) {
+        return XIAOTAI_ERR_INVALID_ARG;
+    }
+    switch ((xiaotai_ui_action_t)req->action) {
+    case XIAOTAI_UI_AI_START:
+    case XIAOTAI_UI_ROOM_JOIN:
+    case XIAOTAI_UI_VIEW_OPEN:
+        if (req->generation != 0U || req->value != 0U || req->muted != 0U || !invite_is_zero(&req->invite))
+            return XIAOTAI_ERR_INVALID_ARG;
+        break;
+    case XIAOTAI_UI_ROOM_JOIN_INVITE:
+        if (req->generation != 0U || req->value != 0U || req->muted != 0U)
+            return XIAOTAI_ERR_INVALID_ARG;
+        if (!is_ascii_digits(req->invite.code, XIAOTAI_UI_ROOM_CODE_DIGITS) ||
+            !is_ascii_digits(req->invite.password, XIAOTAI_UI_ROOM_PASSWORD_DIGITS))
+            return XIAOTAI_ERR_INVALID_ARG;
+        break;
+    case XIAOTAI_UI_SET_OUTPUT:
+        if (req->generation != 0U || req->value > 100U || req->muted > 1U || !invite_is_zero(&req->invite))
+            return XIAOTAI_ERR_INVALID_ARG;
+        break;
+    case XIAOTAI_UI_DIAL:
+    case XIAOTAI_UI_VIDEO_DIAL:
+        if (req->generation == 0U || req->muted != 0U || !invite_is_zero(&req->invite))
+            return XIAOTAI_ERR_INVALID_ARG;
+        break;
+    case XIAOTAI_UI_AI_SUBMIT:
+    case XIAOTAI_UI_AI_STOP:
+    case XIAOTAI_UI_ANSWER:
+    case XIAOTAI_UI_REJECT:
+    case XIAOTAI_UI_HANGUP:
+    case XIAOTAI_UI_ROOM_TALK:
+    case XIAOTAI_UI_ROOM_LISTEN:
+    case XIAOTAI_UI_ROOM_LEAVE:
+    case XIAOTAI_UI_VIEW_CLOSE:
+    case XIAOTAI_UI_BIND_CONFIRM:
+    case XIAOTAI_UI_BIND_RETRY:
+    case XIAOTAI_UI_BIND_CANCEL:
+        if (req->generation == 0U || req->value != 0U || req->muted != 0U || !invite_is_zero(&req->invite))
+            return XIAOTAI_ERR_INVALID_ARG;
+        break;
+    }
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t check_target_locked(const xiaotai_ui_request_t *req)
+{
+    if (!g_live.registered) return XIAOTAI_ERR_NOT_FOUND;
+    const uint64_t bit = UINT64_C(1) << req->action;
+    if ((g_live.snap.actions & bit) == 0U) return XIAOTAI_ERR_INVALID_STATE;
+    switch ((xiaotai_ui_action_t)req->action) {
+    case XIAOTAI_UI_DIAL:
+    case XIAOTAI_UI_VIDEO_DIAL:
+        if (g_live.snap.contacts_generation == 0U || req->generation != g_live.snap.contacts_generation)
+            return XIAOTAI_ERR_INVALID_STATE;
+        if (req->value >= g_live.snap.device_count) return XIAOTAI_ERR_NOT_FOUND;
+        break;
+    case XIAOTAI_UI_AI_SUBMIT:
+    case XIAOTAI_UI_AI_STOP:
+        if (req->generation != g_live.snap.ai.generation) return XIAOTAI_ERR_INVALID_STATE;
+        break;
+    case XIAOTAI_UI_ROOM_TALK:
+    case XIAOTAI_UI_ROOM_LISTEN:
+    case XIAOTAI_UI_ROOM_LEAVE:
+        if (req->generation != g_live.snap.room.generation) return XIAOTAI_ERR_INVALID_STATE;
+        break;
+    case XIAOTAI_UI_VIEW_CLOSE:
+        if (req->generation != g_live.snap.view.generation) return XIAOTAI_ERR_INVALID_STATE;
+        break;
+    case XIAOTAI_UI_ANSWER:
+    case XIAOTAI_UI_REJECT:
+    case XIAOTAI_UI_HANGUP:
+        if (req->generation != g_live.snap.call.generation) return XIAOTAI_ERR_INVALID_STATE;
+        break;
+    case XIAOTAI_UI_BIND_CONFIRM:
+    case XIAOTAI_UI_BIND_RETRY:
+    case XIAOTAI_UI_BIND_CANCEL:
+        if (req->generation != g_live.snap.binding.generation) return XIAOTAI_ERR_INVALID_STATE;
+        break;
+    default:
+        break;
+    }
+    return XIAOTAI_OK;
+}
+
+static void owner_drain_queue(void *ctx)
+{
+    (void)ctx;
+    for (;;) {
+        live_queued_req_t item;
+        bool has = false;
+        live_lock_acquire();
+        if (g_live.q_count > 0U) {
+            item = g_live.queue[g_live.q_head];
+            xiaotai_live_wipe(&g_live.queue[g_live.q_head], sizeof(g_live.queue[g_live.q_head]));
+            g_live.q_head = (g_live.q_head + 1U) % LIVE_QUEUE_CAP;
+            --g_live.q_count;
+            has = true;
+        }
+        live_lock_release();
+        if (!has) break;
+        live_session_dispatch_request(&item.req, item.external);
+        xiaotai_live_wipe(&item, sizeof item);
+    }
+}
+
+static xiaotai_err_t post_impl(const xiaotai_ui_request_t *request, bool external)
+{
+    const xiaotai_err_t v = validate_request(request);
+    if (v != XIAOTAI_OK) return v;
+    if (external && action_is_local_only((xiaotai_ui_action_t)request->action)) {
+        return XIAOTAI_ERR_NOT_ALLOWED;
+    }
+    if (!live_lock_try_acquire()) return XIAOTAI_ERR_BUSY;
+    xiaotai_err_t err = check_target_locked(request);
+    if (err == XIAOTAI_OK) {
+        if (g_live.q_count >= LIVE_QUEUE_CAP) {
+            err = XIAOTAI_ERR_BUSY;
+        } else {
+            const size_t tail = (g_live.q_head + g_live.q_count) % LIVE_QUEUE_CAP;
+            g_live.queue[tail].req = *request;
+            g_live.queue[tail].external = external;
+            ++g_live.q_count;
+            const xiaotai_err_t run_err = xiaotai_run(owner_drain_queue, NULL);
+            if (run_err != XIAOTAI_OK) {
+                --g_live.q_count;
+                xiaotai_live_wipe(&g_live.queue[tail], sizeof(g_live.queue[tail]));
+                err = run_err == XIAOTAI_ERR_NO_MEM ? XIAOTAI_ERR_BUSY : run_err;
+            }
+        }
+    }
+    live_lock_release();
+    return err;
+}
+
+xiaotai_err_t xiaotai_ui_post(const xiaotai_ui_request_t *request) { return post_impl(request, false); }
+xiaotai_err_t xiaotai_ui_post_external(const xiaotai_ui_request_t *request) { return post_impl(request, true); }
+
+xiaotai_err_t xiaotai_live_register(const xiaotai_live_config_t *config)
+{
+    if (!config) return XIAOTAI_ERR_INVALID_ARG;
+    if (config->version != XIAOTAI_LIVE_CONFIG_VERSION) return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (config->size != sizeof(*config)) return XIAOTAI_ERR_INVALID_SIZE;
+    if (config->ring_timeout_ms == 0U || config->answer_timeout_ms == 0U) return XIAOTAI_ERR_INVALID_ARG;
+
+    live_lock_acquire();
+    if (g_live.registered) {
+        live_lock_release();
+        return XIAOTAI_ERR_INVALID_STATE;
+    }
+    g_live.config = *config;
+    g_live.registered = true;
+    g_live.snap.version = XIAOTAI_UI_CONTRACT_VERSION;
+    g_live.snap.size = sizeof(g_live.snap);
+    unsigned vol = 60U;
+    bool muted = false;
+    if (live_media_ops()->get_output && live_media_ops()->get_output(&vol, &muted) == XIAOTAI_MEDIA_OK) {
+        g_live.snap.volume_percent = (uint8_t)(vol > 100U ? 100U : vol);
+        g_live.snap.muted = muted ? 1U : 0U;
+    } else {
+        g_live.snap.volume_percent = 60U;
+        g_live.snap.muted = 0U;
+    }
+    live_publish_locked();
+    live_lock_release();
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_ui_snapshot(xiaotai_ui_snapshot_t *out)
+{
+    if (!out) return XIAOTAI_ERR_INVALID_ARG;
+    if (out->version != XIAOTAI_UI_CONTRACT_VERSION) return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (out->size != sizeof(*out)) return XIAOTAI_ERR_INVALID_SIZE;
+    if (!live_lock_try_acquire()) return XIAOTAI_ERR_BUSY;
+    if (!g_live.registered) {
+        live_lock_release();
+        return XIAOTAI_ERR_INVALID_STATE;
+    }
+    xiaotai_ui_snapshot_t copy = g_live.snap;
+    const int64_t now_us = xiaotai_time_us();
+    if (copy.call.state == XIAOTAI_UI_CALL_TALKING && g_live.call_talk_start_us > 0 && now_us >= g_live.call_talk_start_us) {
+        copy.call.talking_s = (uint32_t)((now_us - g_live.call_talk_start_us) / 1000000);
+    }
+    if (copy.ai.state == XIAOTAI_UI_SESSION_ACTIVE && g_live.ai_start_us > 0 && now_us >= g_live.ai_start_us) {
+        copy.ai.elapsed_s = (uint32_t)((now_us - g_live.ai_start_us) / 1000000);
+    }
+    if (copy.room.state == XIAOTAI_UI_SESSION_ACTIVE && g_live.room_start_us > 0 && now_us >= g_live.room_start_us) {
+        copy.room.elapsed_s = (uint32_t)((now_us - g_live.room_start_us) / 1000000);
+    }
+    if (copy.view.state == XIAOTAI_UI_SESSION_ACTIVE && g_live.view_start_us > 0 && now_us >= g_live.view_start_us) {
+        copy.view.elapsed_s = (uint32_t)((now_us - g_live.view_start_us) / 1000000);
+    }
+    live_lock_release();
+    copy.version = XIAOTAI_UI_CONTRACT_VERSION;
+    copy.size = sizeof(copy);
+    *out = copy;
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_ui_contact(uint64_t generation, uint16_t index, xiaotai_ui_contact_t *out)
+{
+    if (!out || generation == 0U) return XIAOTAI_ERR_INVALID_ARG;
+    if (!live_lock_try_acquire()) return XIAOTAI_ERR_BUSY;
+    if (!g_live.registered || g_live.snap.contacts_generation == 0U || generation != g_live.snap.contacts_generation) {
+        live_lock_release();
+        return XIAOTAI_ERR_INVALID_STATE;
+    }
+    if (index >= g_live.snap.device_count) {
+        live_lock_release();
+        return XIAOTAI_ERR_NOT_FOUND;
+    }
+    xiaotai_ui_contact_t copy = {0};
+    copy.online_known = g_live.devices[index].online_known;
+    copy.online = g_live.devices[index].online;
+    memcpy(copy.name, g_live.devices[index].name, sizeof(copy.name));
+    live_lock_release();
+    *out = copy;
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_ui_find_device(uint64_t book_generation, const xiaotai_ui_device_id_t *id, uint16_t *out_index)
+{
+    if (!id || !out_index || book_generation == 0U) return XIAOTAI_ERR_INVALID_ARG;
+    const size_t len = strnlen(id->text, sizeof(id->text));
+    if (len == 0U || len == sizeof(id->text)) return XIAOTAI_ERR_INVALID_ARG;
+    if (!live_lock_try_acquire()) return XIAOTAI_ERR_BUSY;
+    if (!g_live.registered || g_live.snap.contacts_generation == 0U ||
+        book_generation != g_live.snap.contacts_generation) {
+        live_lock_release();
+        return XIAOTAI_ERR_INVALID_STATE;
+    }
+    for (uint16_t i = 0U; i < g_live.snap.device_count; ++i) {
+        if (strcmp(g_live.devices[i].id, id->text) == 0) {
+            live_lock_release();
+            *out_index = i;
+            return XIAOTAI_OK;
+        }
+    }
+    live_lock_release();
+    return XIAOTAI_ERR_NOT_FOUND;
+}
+
+xiaotai_err_t xiaotai_ui_room_password_local(uint64_t room_generation, xiaotai_ui_room_password_t *out)
+{
+    if (out) xiaotai_live_wipe(out, sizeof(*out));
+    if (!out || room_generation == 0U) return XIAOTAI_ERR_INVALID_ARG;
+    if (xiaotai_intent_from_external()) return XIAOTAI_ERR_NOT_ALLOWED;
+    if (!live_lock_try_acquire()) return XIAOTAI_ERR_BUSY;
+    if (!g_live.registered || g_live.snap.room.state != XIAOTAI_UI_SESSION_ACTIVE ||
+        g_live.snap.room.generation != room_generation) {
+        live_lock_release();
+        return XIAOTAI_ERR_INVALID_STATE;
+    }
+    if (!g_live.room_created_locally || g_live.room_local_password[0] == '\0') {
+        live_lock_release();
+        return XIAOTAI_ERR_NOT_FOUND;
+    }
+    memcpy(out->digits, g_live.room_local_password, sizeof(out->digits));
+    live_lock_release();
+    return XIAOTAI_OK;
+}
+
+/* ------------------------------------------- assembly injection & helpers */
+
+void xiaotai_live_reset(void)
+{
+    live_lock_ensure();
+    live_lock_acquire();
+    live_session_reset_timers_locked();
+    xiaotai_live_wipe(&g_live, sizeof g_live);
+    live_lock_release();
+    live_diag_reset();
+}
+
+void xiaotai_live_set_assembly(const xiaotai_live_assembly_hooks_t *hooks)
+{
+    live_lock_acquire();
+    if (hooks) g_live.assembly = *hooks;
+    else memset(&g_live.assembly, 0, sizeof g_live.assembly);
+    live_lock_release();
+}
+
+void xiaotai_live_set_cloud(xiaotai_cloud_service_session *session, const xiaotai_live_cloud_ops_t *ops)
+{
+    live_lock_acquire();
+    g_live.cloud_session = session;
+    if (ops) {
+        g_live.cloud_ops = *ops;
+        g_live.has_cloud_ops = true;
+    } else {
+        memset(&g_live.cloud_ops, 0, sizeof g_live.cloud_ops);
+        g_live.has_cloud_ops = false;
+    }
+    live_lock_release();
+}
+
+void xiaotai_live_set_media(const xiaotai_live_media_ops_t *ops)
+{
+    live_lock_acquire();
+    if (ops) {
+        g_live.media_ops = *ops;
+        g_live.has_custom_media = true;
+    } else {
+        memset(&g_live.media_ops, 0, sizeof g_live.media_ops);
+        g_live.has_custom_media = false;
+    }
+    live_lock_release();
+}
+
+void xiaotai_live_set_bind_hooks(const xiaotai_live_bind_hooks_t *hooks)
+{
+    live_lock_acquire();
+    if (hooks) g_live.bind_hooks = *hooks;
+    else memset(&g_live.bind_hooks, 0, sizeof g_live.bind_hooks);
+    live_lock_release();
+}
+
+void xiaotai_live_set_handover_defer(bool defer)
+{
+    live_lock_acquire();
+    g_live.handover_defer = defer;
+    live_lock_release();
+}
+
+xiaotai_err_t xiaotai_live_set_online(bool online, uint64_t online_generation)
+{
+    live_lock_acquire();
+    g_live.snap.online = online ? 1U : 0U;
+    g_live.online_gen = online ? online_generation : 0U;
+    live_publish_locked();
+    live_lock_release();
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_live_set_resident(bool resident)
+{
+    live_lock_acquire();
+    g_live.snap.resident = resident ? 1U : 0U;
+    live_publish_locked();
+    live_lock_release();
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_live_set_contacts(const xiaotai_cloud_service_contact *items, size_t count)
+{
+    if (count > 0U && !items) return XIAOTAI_ERR_INVALID_ARG;
+    live_lock_acquire();
+    memset(g_live.devices, 0, sizeof g_live.devices);
+    uint16_t devices = 0U;
+    uint16_t wechat = 0U;
+    for (size_t i = 0U; i < count; ++i) {
+        if (items[i].source == XIAOTAI_CLOUD_SERVICE_CONTACT_WECHAT) {
+            ++wechat;
+            continue;
+        }
+        if (items[i].source == XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE) {
+            const size_t id_len = strnlen(items[i].id, sizeof(items[i].id));
+            if (id_len == 0U || id_len == sizeof(items[i].id)) continue;
+            if (devices < LIVE_MAX_DEVICES) {
+                memcpy(g_live.devices[devices].id, items[i].id, id_len + 1U);
+                live_copy_utf8(g_live.devices[devices].name, sizeof(g_live.devices[devices].name), items[i].name);
+                g_live.devices[devices].online_known = items[i].online_known ? 1U : 0U;
+                g_live.devices[devices].online = (items[i].online_known && items[i].online) ? 1U : 0U;
+                ++devices;
+            }
+        }
+    }
+    g_live.snap.device_count = devices;
+    g_live.snap.wechat_count = wechat;
+    g_live.snap.contacts_generation = live_alloc_gen_locked();
+    live_publish_locked();
+    live_lock_release();
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_live_set_setup(uint8_t state, const char *ap_name, const char *address)
+{
+    if (state > XIAOTAI_UI_SETUP_DONE) return XIAOTAI_ERR_INVALID_ARG;
+    live_lock_acquire();
+    g_live.snap.provisioning = state;
+    if (state == XIAOTAI_UI_SETUP_OFF) {
+        g_live.snap.setup_name[0] = '\0';
+        g_live.snap.setup_address[0] = '\0';
+    } else {
+        live_copy_utf8(g_live.snap.setup_name, sizeof(g_live.snap.setup_name), ap_name ? ap_name : "");
+        live_copy_utf8(g_live.snap.setup_address, sizeof(g_live.snap.setup_address), address ? address : "");
+    }
+    live_publish_locked();
+    live_lock_release();
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_live_set_binding(const xiaotai_ui_binding_t *binding)
+{
+    if (!binding) return XIAOTAI_ERR_INVALID_ARG;
+    if (binding->state > XIAOTAI_UI_BIND_FAILED || binding->delivery > XIAOTAI_UI_DELIVERY_CONFIRMED)
+        return XIAOTAI_ERR_INVALID_ARG;
+    live_lock_acquire();
+    g_live.snap.binding = *binding;
+    if (binding->state != XIAOTAI_UI_BIND_WAITING) {
+        xiaotai_live_wipe(g_live.snap.binding.code, sizeof(g_live.snap.binding.code));
+    } else {
+        g_live.snap.binding.code[sizeof(g_live.snap.binding.code) - 1U] = '\0';
+    }
+    live_publish_locked();
+    live_lock_release();
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_live_set_ai_caption(const char *text, const char *emotion)
+{
+    live_lock_acquire();
+    if (text) live_copy_utf8(g_live.snap.ai_text, sizeof(g_live.snap.ai_text), text);
+    if (emotion) live_copy_utf8(g_live.snap.ai_emotion, sizeof(g_live.snap.ai_emotion), emotion);
+    live_publish_locked();
+    live_lock_release();
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_live_set_room_metrics(uint64_t room_generation, uint16_t members, const char *talker,
+                                            uint32_t up, uint32_t down, uint32_t signal)
+{
+    live_lock_acquire();
+    if (g_live.snap.room.state == XIAOTAI_UI_SESSION_IDLE || g_live.snap.room.generation != room_generation) {
+        live_lock_release();
+        return XIAOTAI_ERR_INVALID_STATE;
+    }
+    g_live.snap.room_members = members;
+    live_copy_utf8(g_live.snap.talker, sizeof(g_live.snap.talker), talker ? talker : "");
+    g_live.snap.room_up = up;
+    g_live.snap.room_down = down;
+    g_live.snap.room_signal = signal;
+    live_publish_locked();
+    live_lock_release();
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_live_refresh_net_snapshot(void)
+{
+    live_lock_acquire();
+    const xiaotai_live_net_snapshot_fn fn = g_live.assembly.net_snapshot;
+    void *ctx = g_live.assembly.net_ctx;
+    live_lock_release();
+    if (!fn) return XIAOTAI_ERR_NOT_SUPPORTED;
+    xiaotai_live_net_snapshot_t net = {0};
+    const xiaotai_err_t err = fn(&net, ctx);
+    if (err != XIAOTAI_OK) return err;
+    if (net.setup_state > XIAOTAI_UI_SETUP_DONE) return XIAOTAI_ERR_INVALID_RESPONSE;
+    live_lock_acquire();
+    g_live.snap.online = net.online ? 1U : 0U;
+    g_live.snap.provisioning = net.setup_state;
+    if (net.setup_state == XIAOTAI_UI_SETUP_OFF) {
+        g_live.snap.setup_name[0] = '\0';
+        g_live.snap.setup_address[0] = '\0';
+    } else {
+        live_copy_utf8(g_live.snap.setup_name, sizeof(g_live.snap.setup_name), net.setup_name);
+        live_copy_utf8(g_live.snap.setup_address, sizeof(g_live.snap.setup_address), net.setup_address);
+    }
+    live_publish_locked();
+    live_lock_release();
+    return XIAOTAI_OK;
+}

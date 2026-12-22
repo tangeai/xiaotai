@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+/* Private assembly and testing interface for core/desk live business.
+ * Strictly depends only on frozen cloud_service.h, media_control.h,
+ * ui_contract.h, and live_business.h (never cloud_media_bridge.h or
+ * media_frame.h). Zero bare externs; A0 live_assembly.h binds via
+ * xiaotai_live_set_assembly(). */
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "xiaotai/cloud_service.h"
+#include "xiaotai/live_business.h"
+#include "xiaotai/media_control.h"
+#include "xiaotai/ui_contract.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct {
+    bool online;
+    uint8_t setup_state; /* xiaotai_ui_setup_state_t */
+    char setup_name[33];
+    char setup_address[XIAOTAI_UI_SETUP_ADDRESS_MAX];
+} xiaotai_live_net_snapshot_t;
+
+typedef xiaotai_err_t (*xiaotai_live_net_snapshot_fn)(xiaotai_live_net_snapshot_t *out, void *ctx);
+typedef xiaotai_err_t (*xiaotai_live_pump_start_fn)(uint64_t generation, bool video, void *ctx);
+typedef xiaotai_err_t (*xiaotai_live_pump_stop_fn)(uint64_t generation, void *ctx);
+
+/* Clean callback slots for A0 (live_assembly.h): network snapshot and
+ * per-generation frame pump start/stop. */
+typedef struct {
+    xiaotai_live_net_snapshot_fn net_snapshot;
+    void *net_ctx;
+    xiaotai_live_pump_start_fn pump_start;
+    xiaotai_live_pump_stop_fn pump_stop;
+    void *pump_ctx;
+} xiaotai_live_assembly_hooks_t;
+
+/* Cloud service call table (all types from frozen cloud_service.h). */
+typedef struct {
+    xiaotai_err_t (*ai_access)(xiaotai_cloud_service_session *s, xiaotai_cloud_service_access *out);
+    xiaotai_err_t (*room_join)(xiaotai_cloud_service_session *s, const char *code, const char *password);
+    xiaotai_err_t (*room_assignment)(xiaotai_cloud_service_session *s, xiaotai_cloud_service_room *out);
+    xiaotai_err_t (*room_create)(xiaotai_cloud_service_session *s, const char *password);
+    xiaotai_err_t (*room_connect)(xiaotai_cloud_service_session *s, const xiaotai_cloud_service_link *link,
+                                  xiaotai_cloud_service_access *out);
+    xiaotai_err_t (*room_presence)(xiaotai_cloud_service_session *s, const xiaotai_cloud_service_link *link,
+                                   xiaotai_cloud_service_state state);
+    xiaotai_err_t (*room_leave)(xiaotai_cloud_service_session *s, const xiaotai_cloud_service_room *room);
+    xiaotai_err_t (*call_info)(xiaotai_cloud_service_session *s, const char *peer, const char *room,
+                               xiaotai_cloud_service_access *out);
+    xiaotai_err_t (*call_request)(xiaotai_cloud_service_session *s, const char *peer, bool video,
+                                  char *room, size_t cap);
+    xiaotai_err_t (*call_reject)(xiaotai_cloud_service_session *s, const char *room);
+    xiaotai_err_t (*call_cancel)(xiaotai_cloud_service_session *s, const char *room);
+    xiaotai_err_t (*call_hangup)(xiaotai_cloud_service_session *s, const char *room);
+    xiaotai_err_t (*rtc_start)(xiaotai_cloud_service_session *s, xiaotai_cloud_service_rtc_mode mode,
+                               uint64_t generation);
+    xiaotai_err_t (*rtc_connect)(xiaotai_cloud_service_session *s, uint64_t generation,
+                                 xiaotai_cloud_service_access_ref ref);
+    xiaotai_err_t (*rtc_send_command)(xiaotai_cloud_service_session *s, uint64_t generation,
+                                      uint32_t word, const uint8_t *data, size_t size);
+    xiaotai_err_t (*online_generation)(xiaotai_cloud_service_session *s, uint64_t *out_generation);
+} xiaotai_live_cloud_ops_t;
+
+/* Production cloud table initializer (inline so bare M33 probes that omit
+ * net/api/src/cloud_service.c do not pull unresolved cloud symbols). */
+static inline xiaotai_live_cloud_ops_t xiaotai_live_cloud_ops_production(void)
+{
+    return (xiaotai_live_cloud_ops_t){
+        .ai_access = xiaotai_cloud_service_ai_access,
+        .room_join = xiaotai_cloud_service_room_join,
+        .room_assignment = xiaotai_cloud_service_room_assignment,
+        .room_create = xiaotai_cloud_service_room_create,
+        .room_connect = xiaotai_cloud_service_room_connect,
+        .room_presence = xiaotai_cloud_service_room_presence,
+        .room_leave = xiaotai_cloud_service_room_leave,
+        .call_info = xiaotai_cloud_service_call_info,
+        .call_request = xiaotai_cloud_service_call_request,
+        .call_reject = xiaotai_cloud_service_call_reject,
+        .call_cancel = xiaotai_cloud_service_call_cancel,
+        .call_hangup = xiaotai_cloud_service_call_hangup,
+        .rtc_start = xiaotai_cloud_service_rtc_start,
+        .rtc_connect = xiaotai_cloud_service_rtc_connect,
+        .rtc_send_command = xiaotai_cloud_service_rtc_send_command,
+        .online_generation = xiaotai_cloud_service_online_generation,
+    };
+}
+
+/* Media control table (all types from frozen media_control.h). */
+typedef struct {
+    xiaotai_media_status_t (*prepare_profile)(uint64_t generation, const xiaotai_media_config_t *config,
+                                              xiaotai_playback_policy_t policy, xiaotai_h264_profile_t profile);
+    xiaotai_media_status_t (*start)(uint64_t generation);
+    xiaotai_media_status_t (*set_capture)(uint64_t generation, bool transmit);
+    xiaotai_media_status_t (*request_key)(uint64_t generation);
+    xiaotai_media_status_t (*set_output)(unsigned percent, bool muted);
+    xiaotai_media_status_t (*get_output)(unsigned *percent, bool *muted);
+    xiaotai_media_status_t (*stop)(uint64_t generation, uint32_t drain_ms);
+} xiaotai_live_media_ops_t;
+
+/* Production media table initializer binding frozen media_control.h. */
+static inline xiaotai_live_media_ops_t xiaotai_live_media_ops_production(void)
+{
+    return (xiaotai_live_media_ops_t){
+        .prepare_profile = xiaotai_media_prepare_profile,
+        .start = xiaotai_media_start,
+        .set_capture = xiaotai_media_set_capture,
+        .request_key = xiaotai_media_request_key,
+        .set_output = xiaotai_media_set_output,
+        .get_output = xiaotai_media_get_output,
+        .stop = xiaotai_media_stop,
+    };
+}
+
+/* Bridge slot connecting local BIND_* actions to core/cloud live_binding. */
+typedef struct {
+    xiaotai_err_t (*on_action)(xiaotai_ui_action_t action, uint64_t generation, bool from_external, void *ctx);
+    void *ctx;
+} xiaotai_live_bind_hooks_t;
+
+/* Diagnostics for #144 rollback error retention and arbitration counters. */
+typedef struct {
+    uint64_t last_media_failed_generation;
+    xiaotai_media_status_t original_media_status;
+    xiaotai_media_status_t cleanup_media_status;
+    xiaotai_err_t cleanup_cloud_err;
+    xiaotai_err_t cleanup_pump_err;
+    uint32_t media_failures;
+    uint32_t cleanup_errors;
+    uint32_t stale_events_discarded;
+    uint32_t duplicate_rings_ignored;
+    uint32_t handovers_requested;
+    uint32_t handovers_completed;
+    uint32_t pump_starts;
+    uint32_t pump_stops;
+} xiaotai_live_diagnostics_t;
+
+void xiaotai_live_wipe(void *data, size_t size);
+void xiaotai_live_reset(void);
+void xiaotai_live_set_assembly(const xiaotai_live_assembly_hooks_t *hooks);
+void xiaotai_live_set_cloud(xiaotai_cloud_service_session *session, const xiaotai_live_cloud_ops_t *ops);
+void xiaotai_live_set_media(const xiaotai_live_media_ops_t *ops);
+void xiaotai_live_set_bind_hooks(const xiaotai_live_bind_hooks_t *hooks);
+
+/* Owner-serialized state projection and event injection entry points. */
+xiaotai_err_t xiaotai_live_set_online(bool online, uint64_t online_generation);
+xiaotai_err_t xiaotai_live_set_resident(bool resident);
+xiaotai_err_t xiaotai_live_set_contacts(const xiaotai_cloud_service_contact *items, size_t count);
+xiaotai_err_t xiaotai_live_set_setup(uint8_t state, const char *ap_name, const char *address);
+xiaotai_err_t xiaotai_live_set_binding(const xiaotai_ui_binding_t *binding);
+xiaotai_err_t xiaotai_live_set_ai_caption(const char *text, const char *emotion);
+xiaotai_err_t xiaotai_live_set_room_metrics(uint64_t room_generation, uint16_t members, const char *talker,
+                                            uint32_t up, uint32_t down, uint32_t signal);
+xiaotai_err_t xiaotai_live_refresh_net_snapshot(void);
+xiaotai_err_t xiaotai_live_feed_call_signal(const xiaotai_cloud_service_call_signal *signal);
+xiaotai_err_t xiaotai_live_feed_rtc_event(const xiaotai_cloud_service_rtc_event *event);
+xiaotai_err_t xiaotai_live_complete_handover(uint64_t generation, xiaotai_err_t result);
+void xiaotai_live_set_handover_defer(bool defer);
+void xiaotai_live_get_diagnostics(xiaotai_live_diagnostics_t *out);
+
+/* Internal diagnostics helpers (implemented in live_diagnostics.c). */
+void live_diag_reset(void);
+void live_diag_record_media_failure(uint64_t generation, xiaotai_media_status_t original,
+                                    xiaotai_media_status_t cleanup_media, xiaotai_err_t cleanup_cloud,
+                                    xiaotai_err_t cleanup_pump);
+void live_diag_count_stale(void);
+void live_diag_count_dup_ring(void);
+void live_diag_count_handover_req(void);
+void live_diag_count_handover_done(void);
+void live_diag_count_pump_start(void);
+void live_diag_count_pump_stop(void);
+void live_diag_snapshot(xiaotai_live_diagnostics_t *out);
+
+#ifdef __cplusplus
+}
+#endif

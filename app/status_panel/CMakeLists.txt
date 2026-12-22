@@ -8,7 +8,7 @@
 if(NOT DEFINED XIAOTAI_STATUS_PANEL_CJK)
     set(XIAOTAI_STATUS_PANEL_CJK ON)
 endif()
-set(panel_sources src/status_panel.c src/status_panel_font.c src/touch_ui.c src/status_panel_cjk.c)
+set(panel_sources src/status_panel.c src/status_panel_font.c src/touch_ui.c src/status_panel_cjk.c src/live_screen.c)
 if(XIAOTAI_STATUS_PANEL_CJK)
     list(APPEND panel_sources src/status_panel_cjk16.c)
     set(panel_cjk 1)
