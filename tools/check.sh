@@ -232,6 +232,10 @@ python3 "$repo_dir/firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/tools/verify
 python3 "$repo_dir/tools/run_c_sanitizers.py"
 python3 "$repo_dir/tools/product_coverage.py"
 python3 "$repo_dir/tools/build.py" --validate
+# Compile the HAL contract without requiring a production encoder.
+encoder_test=(-I"$repo_dir/hal/include" -I"$repo_dir/port/include" -Wall -Wextra -Werror -fsyntax-only "$repo_dir/hal/tests/video_encoder_contract.c")
+cc -std=c11 "${encoder_test[@]}"
+c++ -std=c++17 -x c++ "${encoder_test[@]}"
 # 3.0 layer boundaries: layout, dependency matrix, iron rules, ledger, manifests, skills and public docs.
 python3 "$repo_dir/tools/check_3_0_boundaries.py"
 python3 "$repo_dir/tools/tests/test_check_3_0_boundaries.py"

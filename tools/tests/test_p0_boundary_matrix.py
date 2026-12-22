@@ -74,6 +74,17 @@ class Fixture(unittest.TestCase):
 
 
 class BoundaryMatrix(Fixture):
+    def test_hal_video_encoder_visibility(self):
+        header = "xiaotai/hal_video_encoder.h"
+        full = f"hal/include/{header}"
+        write(self.root, full)
+        for path in (MEDIA, HAL, APP, CORE, ARB, NET, "net/src/link.c", "net/rtc/src/link.c",
+                     ADAPTER, DRIVER, PORT, BASE, BOOT):
+            for include in (header, full, f"./{header}", f"hal/include/./{header}"):
+                self.probe(path, f'#include "{include}"', path in (MEDIA, HAL))
+        table = json.loads((REPO / boundaries.HEADER_TABLE).read_text(encoding="utf-8"))
+        self.assertEqual(table["headers"].get(header), "hal")
+
     def test_media_contract_visibility(self):
         for name in ("media_frame", "media_control"):
             header = f"xiaotai/{name}.h"
