@@ -259,15 +259,6 @@
   {
     "rule": "CR-01",
     "path": "firmware/esp-idf/common/xiaotai_esp_app/src/esp_app.c",
-    "target": "xiaotai/cloud.h",
-    "count": 1,
-    "issue": 172,
-    "reason": "xiaotai_esp_app 存量 UI/业务编排胶水暂留 firmware/，待拆分归位至 ① 与 ②",
-    "remove_when": "完成 #172 拆分 xiaotai_esp_app（界面归 ①、业务归 ②）后删除"
-  },
-  {
-    "rule": "CR-01",
-    "path": "firmware/esp-idf/common/xiaotai_esp_app/src/esp_app.c",
     "target": "xiaotai/desk.h",
     "count": 1,
     "issue": 172,
