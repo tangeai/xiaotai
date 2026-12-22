@@ -32,6 +32,8 @@ typedef xiaotai_mqtt_t Client;
 
 static atomic_uint g_opens, g_publishes, g_logins, g_reports;
 static atomic_bool g_drop_puback, g_reject_commit, g_bad_readback, g_send_grant, g_block_report;
+static atomic_bool g_hold_bind_close_busy;
+static atomic_uint g_bind_close_calls;
 static atomic_int g_publish_err;
 static xiaotai_signal_t g_settled, g_report_entered, g_report_release;
 static const char k_grant[] =
@@ -105,6 +107,14 @@ xiaotai_err_t __wrap_xiaotai_kv_backend_commit(uint32_t handle)
 {
     if (atomic_load(&g_reject_commit)) return XIAOTAI_FAIL;
     return __real_xiaotai_kv_backend_commit(handle);
+}
+
+xiaotai_err_t __real_xiaotai_cloud_service_bind_close(Session *s);
+xiaotai_err_t __wrap_xiaotai_cloud_service_bind_close(Session *s)
+{
+    atomic_fetch_add(&g_bind_close_calls, 1U);
+    if (atomic_load(&g_hold_bind_close_busy)) return XIAOTAI_ERR_BUSY;
+    return __real_xiaotai_cloud_service_bind_close(s);
 }
 
 xiaotai_err_t __real_xiaotai_kv_get_str(const char *, const char *, char *, size_t, uint32_t);
@@ -502,6 +512,65 @@ static void test_p0_3_not_sent_receipt_retry_and_close(void)
     puts("  [pass] live_binding p0_3_not_sent_receipt_retry_and_close");
 }
 
+/* Commit 5 P0-3 gap: close_bound hitting BUSY for > 1 second must NEVER abandon
+ * closing or revoke retry eligibility; once BUSY clears, binding closes cleanly
+ * and subsequent cloud login succeeds. */
+static void test_c5_2_close_bound_busy_over_1s_never_abandons(void)
+{
+    Session *s = NULL;
+    atomic_store(&g_publishes, 0);
+    atomic_store(&g_logins, 0);
+    atomic_store(&g_drop_puback, true);
+    atomic_store(&g_publish_err, 0);
+    atomic_store(&g_reject_commit, false);
+    atomic_store(&g_bad_readback, false);
+    atomic_store(&g_send_grant, true);
+    atomic_store(&g_hold_bind_close_busy, false);
+    atomic_store(&g_bind_close_calls, 0);
+
+    boot(true, false, &s);
+    uint64_t g1 = 50U;
+    assert(run_on_owner(start_cb, &g1) == XIAOTAI_OK);
+    xiaotai_ui_binding_t b = wait_for_state(XIAOTAI_UI_BIND_PENDING_CONFIRM, 3000U);
+    assert(b.state == XIAOTAI_UI_BIND_PENDING_CONFIRM);
+
+    action_arg_t loc = {.action = XIAOTAI_UI_BIND_CONFIRM, .generation = g1, .external = false};
+    assert(run_on_owner(action_cb, &loc) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_wait_idle(4000U) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_state(&b) == XIAOTAI_OK);
+    assert(b.state == XIAOTAI_UI_BOUND && b.delivery == XIAOTAI_UI_DELIVERY_UNKNOWN);
+
+    /* Hold bind_close in BUSY for 1250ms (> old 1000ms abandon threshold!). */
+    atomic_store(&g_hold_bind_close_busy, true);
+    assert(xiaotai_live_binding_close_bound() == XIAOTAI_OK);
+    xiaotai_delay_ms(1250U);
+    assert(atomic_load(&g_bind_close_calls) > 0U);
+
+    /* Release BUSY: persistent close_pending must complete closing cleanly! */
+    atomic_store(&g_hold_bind_close_busy, false);
+    const int64_t deadline = xiaotai_time_us() + 3000000LL;
+    xiaotai_cloud_service_login_fields login = {
+        .identity = {.device_id = "live-dev-01", .device_key = "live-secret-01"},
+        .fingerprint = "AA:BB:CC:DD:EE:FF",
+    };
+    xiaotai_err_t lerr = XIAOTAI_ERR_BUSY;
+    while (xiaotai_time_us() < deadline) {
+        lerr = xiaotai_cloud_service_session_login(s, &login, 500U);
+        if (lerr == XIAOTAI_OK) break;
+        assert(lerr == XIAOTAI_ERR_BUSY);
+        xiaotai_delay_ms(20U);
+    }
+    assert(lerr == XIAOTAI_OK);
+    assert(atomic_load(&g_logins) == 1U);
+    /* Delivery must remain UNKNOWN (never forged CONFIRMED!). */
+    assert(xiaotai_live_binding_state(&b) == XIAOTAI_OK);
+    assert(b.state == XIAOTAI_UI_BOUND && b.delivery == XIAOTAI_UI_DELIVERY_UNKNOWN);
+
+    xiaotai_live_binding_reset();
+    assert(xiaotai_cloud_service_session_destroy(&s) == XIAOTAI_OK);
+    puts("  [pass] live_binding c5_2_close_bound_busy_over_1s_never_abandons");
+}
+
 int main(void)
 {
     assert(xiaotai_signal_init(&g_settled) == XIAOTAI_OK);
@@ -512,6 +581,7 @@ int main(void)
     test_unknown_delivery_retry_and_power_loss_reboot_login();
     test_p0_5_reset_timeout_while_worker_blocked_in_slow_call();
     test_p0_3_not_sent_receipt_retry_and_close();
+    test_c5_2_close_bound_busy_over_1s_never_abandons();
     xiaotai_live_binding_reset();
     xiaotai_framework_reset();
     xiaotai_signal_deinit(&g_report_release);

@@ -94,9 +94,11 @@ static bool s_mac_valid;
 static uint8_t s_mac[XIAOTAI_IDENTITY_MAC_BYTES];
 static bool s_online_active;
 static bool s_online_starting;
+static bool s_pending_drain_ready;
 static bool s_online_stop_pending;
 static uint32_t s_online_net_gen;
 static uint64_t s_online_gen;
+static uint64_t s_pending_drain_gen;
 static bool s_profile_dirty;
 static bool s_bind_started;
 static bool s_bind_auto_retried;
@@ -250,6 +252,8 @@ static xiaotai_err_t stop_cloud_online_session(xiaotai_cloud_service_session *se
     s_online_gen = 0U;
     s_profile_dirty = false;
     s_online_starting = false;
+    s_pending_drain_ready = false;
+    s_pending_drain_gen = 0U;
     s_pending_sig_head = 0U;
     s_pending_sig_count = 0U;
     coord_unlock();
@@ -270,18 +274,28 @@ static xiaotai_err_t stop_cloud_online_session(xiaotai_cloud_service_session *se
     return err;
 }
 
-static void drain_pending_signals(uint64_t expected_gen)
+/* Always runs strictly on the framework owner task, serialized with
+ * on_call_signal_event(). Never clears s_online_starting until every buffered
+ * signal has been synchronously delivered in strict arrival FIFO order. */
+static void drain_pending_signals_on_owner(void)
 {
     for (;;) {
         coord_lock();
+        if (!s_online_starting || !s_pending_drain_ready) {
+            coord_unlock();
+            return;
+        }
         if (s_pending_sig_count == 0U) {
             s_online_starting = false;
+            s_pending_drain_ready = false;
+            s_pending_drain_gen = 0U;
             coord_unlock();
             return;
         }
         const xiaotai_cloud_service_call_signal sig = s_pending_signals[s_pending_sig_head];
         s_pending_sig_head = (s_pending_sig_head + 1U) % LIVE_START_PENDING_SIG_CAP;
         --s_pending_sig_count;
+        const uint64_t expected_gen = s_pending_drain_gen;
         coord_unlock();
         if (expected_gen == 0U || sig.online_generation == expected_gen) {
             (void)xiaotai_live_feed_call_signal(&sig);
@@ -289,26 +303,39 @@ static void drain_pending_signals(uint64_t expected_gen)
     }
 }
 
+static void owner_drain_pending_signals(void *ctx)
+{
+    (void)ctx;
+    drain_pending_signals_on_owner();
+}
+
 static void handle_bound_receipt_busy(void)
 {
+    if (xiaotai_live_binding_close_pending()) {
+        (void)xiaotai_live_binding_close_bound();
+        return;
+    }
+
     xiaotai_ui_binding_t b = {0};
     if (xiaotai_live_binding_state(&b) != XIAOTAI_OK) return;
-    if (b.state != XIAOTAI_UI_BOUND || b.delivery != XIAOTAI_UI_DELIVERY_NOT_SENT) return;
+    if (b.state != XIAOTAI_UI_BOUND || b.delivery == XIAOTAI_UI_DELIVERY_CONFIRMED) return;
     if (xiaotai_live_binding_wait_idle(0U) != XIAOTAI_OK) return;
 
     coord_lock();
     const bool already_retried = s_bind_auto_retried;
-    if (!already_retried && b.generation != 0U) {
+    if (!already_retried && b.delivery == XIAOTAI_UI_DELIVERY_NOT_SENT && b.generation != 0U) {
         s_bind_auto_retried = true;
         s_pending_retry_gen = b.generation;
     }
     coord_unlock();
 
-    if (!already_retried && b.generation != 0U) {
+    if (!already_retried && b.delivery == XIAOTAI_UI_DELIVERY_NOT_SENT && b.generation != 0U) {
         if (xiaotai_run(owner_retry_bind_receipt, NULL) != XIAOTAI_OK) {
             (void)xiaotai_live_binding_close_bound();
         }
     } else {
+        /* Both UNKNOWN (e.g. dropped PUBACK after auto-retry) and repeated NOT_SENT
+         * cleanly close guest binding without ever forging CONFIRMED. */
         (void)xiaotai_live_binding_close_bound();
     }
 }
@@ -362,6 +389,8 @@ static xiaotai_err_t bring_cloud_online(xiaotai_cloud_service_session *session,
      * opening window never drops the first incoming packet. */
     coord_lock();
     s_online_starting = true;
+    s_pending_drain_ready = false;
+    s_pending_drain_gen = 0U;
     s_pending_sig_head = 0U;
     s_pending_sig_count = 0U;
     coord_unlock();
@@ -370,6 +399,8 @@ static xiaotai_err_t bring_cloud_online(xiaotai_cloud_service_session *session,
     if (err != XIAOTAI_OK) {
         coord_lock();
         s_online_starting = false;
+        s_pending_drain_ready = false;
+        s_pending_drain_gen = 0U;
         s_pending_sig_head = 0U;
         s_pending_sig_count = 0U;
         coord_unlock();
@@ -388,8 +419,9 @@ static xiaotai_err_t bring_cloud_online(xiaotai_cloud_service_session *session,
     uint64_t online_gen = 0U;
     (void)xiaotai_cloud_service_online_generation(session, &online_gen);
 
-    /* Arm online generation in L2 IMMEDIATELY (before HTTP /profile & /contacts)
-     * and replay any signals buffered during the online_start handshake. */
+    /* Arm online generation in L2 IMMEDIATELY (before HTTP /profile & /contacts),
+     * keep s_online_starting active until the owner task synchronously drains all
+     * buffered handshake signals in strict FIFO order. */
     (void)xiaotai_live_set_online(true, online_gen);
 
     coord_lock();
@@ -397,10 +429,20 @@ static xiaotai_err_t bring_cloud_online(xiaotai_cloud_service_session *session,
     s_online_stop_pending = false;
     s_online_net_gen = net_gen;
     s_online_gen = online_gen;
+    s_pending_drain_gen = online_gen;
+    s_pending_drain_ready = true;
     s_profile_dirty = false;
     coord_unlock();
 
-    drain_pending_signals(online_gen);
+    if (xiaotai_run(owner_drain_pending_signals, NULL) != XIAOTAI_OK) {
+        coord_lock();
+        s_online_starting = false;
+        s_pending_drain_ready = false;
+        s_pending_drain_gen = 0U;
+        s_pending_sig_head = 0U;
+        s_pending_sig_count = 0U;
+        coord_unlock();
+    }
 
     publish_profile_and_contacts(session, true);
     (void)xiaotai_live_set_resident(true);
@@ -557,8 +599,10 @@ static void stop_online_worker(void)
     memset(s_mac, 0, sizeof(s_mac));
     s_online_active = false;
     s_online_starting = false;
+    s_pending_drain_ready = false;
     s_online_net_gen = 0U;
     s_online_gen = 0U;
+    s_pending_drain_gen = 0U;
     s_profile_dirty = false;
     s_pending_sig_head = 0U;
     s_pending_sig_count = 0U;
@@ -622,6 +666,15 @@ static void on_call_signal_event(const xiaotai_event_t *event, void *ctx)
     memcpy(&sig, event->data, sizeof(sig));
     coord_lock();
     if (s_online_starting) {
+        if (s_pending_drain_ready) {
+            /* online_gen is already armed: drain all earlier buffered handshake
+             * signals synchronously on this owner task FIRST so no later signal
+             * (e.g. CANCEL) can overtake an earlier buffered signal (e.g. INCOMING). */
+            coord_unlock();
+            drain_pending_signals_on_owner();
+            (void)xiaotai_live_feed_call_signal(&sig);
+            return;
+        }
         if (s_pending_sig_count < LIVE_START_PENDING_SIG_CAP) {
             const size_t tail = (s_pending_sig_head + s_pending_sig_count) % LIVE_START_PENDING_SIG_CAP;
             s_pending_signals[tail] = sig;
@@ -692,6 +745,9 @@ static xiaotai_err_t live_start_cleanup_session(void)
 {
     stop_online_worker();
     xiaotai_live_binding_reset();
+    /* Never destroy s_cloud_session while any binding worker thread is still alive. */
+    while (xiaotai_live_binding_wait_workers_idle(200U) != XIAOTAI_OK) {
+    }
     xiaotai_live_set_bind_hooks(NULL);
     xiaotai_live_set_cloud(NULL, NULL);
     xiaotai_live_set_media(NULL);
