@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "cloud_internal.h"
 #include "xiaotai/json.h"
+#include "xiaotai/framework.h"
 #include "xiaotai/port/http.h"
 
 typedef struct {
@@ -252,6 +253,7 @@ static xiaotai_err_t decode(Session *s, const Input *a, Request *r)
             // A token lookup never ends a joined room or resets its due time.
             if (group)
                 s->heartbeat_s = hb > 0 && hb <= 300 ? (uint32_t)hb : 30;
+            s->ai_access = false;
             s->device_access = !group;
             s->access = access;
             *a->access = (xiaotai_cloud_service_access){.ref = {{s->serial, ++s->access_generation}},
@@ -722,6 +724,7 @@ xiaotai_err_t xiaotai_cloud_service_ai_access(Session *s, xiaotai_cloud_service_
     e = xiaotai_api_ai_token(&api, service(s, "ai"), s->token, &w->access, &r);
     e = response_error(e, &r);
     if (!e) {
+        s->ai_access = true;
         s->device_access = false;
         s->access = w->access;
         out->ref = (xiaotai_cloud_service_access_ref){{s->serial, ++s->access_generation}};
@@ -729,4 +732,93 @@ xiaotai_err_t xiaotai_cloud_service_ai_access(Session *s, xiaotai_cloud_service_
     erase(w, sizeof *w);
     xiaotai_mem_free(w);
     return cloud_leave(s, BUSINESS, e);
+}
+
+xiaotai_err_t xiaotai_cloud_service_ai_role_id(Session *s, xiaotai_cloud_service_access_ref ref,
+                                               char *out, size_t cap)
+{
+    if (!out)
+        return XIAOTAI_ERR_INVALID_ARG;
+    memset(out, 0, cap);
+    xiaotai_err_t e = cloud_enter(s, BUSINESS);
+    if (e)
+        return e;
+    if (!s->ai_access || ref.opaque[0] != s->serial || ref.opaque[1] != s->access_generation)
+        e = XIAOTAI_ERR_INVALID_STATE;
+    else {
+        size_t n = strlen(s->access.role) + 1;
+        if (n > cap)
+            e = XIAOTAI_ERR_INVALID_SIZE;
+        else
+            memcpy(out, s->access.role, n);
+    }
+    return cloud_leave(s, BUSINESS, e);
+}
+
+/* Reject duplicate routing fields as well as malformed or truncated strings. */
+static int member(const xiaotai_json_doc_t *doc, int obj, const char *key)
+{
+    int found = -1;
+    for (size_t i = 1; i < doc->count; i++)
+        if (doc->tokens[i].parent == obj && xiaotai_json_equals(doc, (int)i, key)) {
+            if (found >= 0)
+                return -2;
+            found = (int)i + 1;
+        }
+    return found;
+}
+
+static bool signal_field(const xiaotai_json_doc_t *doc, int obj, const char *key, char *out, size_t cap)
+{
+    int i = member(doc, obj, key);
+    return i == -1 || (i >= 0 && !xiaotai_json_string(doc, i, out, cap, NULL) && utf8(out));
+}
+
+static bool accepted_channel(const xiaotai_json_doc_t *doc, int obj)
+{
+    char channel[32] = {0};
+    return signal_field(doc, obj, "channel", channel, sizeof channel) &&
+           strcmp(channel, "wx") && strcmp(channel, "wechat") && strcmp(channel, "voip");
+}
+
+xiaotai_err_t cloud_signal(void *ctx, const char *data, size_t size)
+{
+    Session *s = ctx;
+    if (!atomic_load(&s->receiving))
+        return XIAOTAI_OK;
+    xiaotai_cloud_service_call_signal event = {.online_generation = online_generation(s)};
+    xiaotai_json_token_t tokens[128];
+    xiaotai_json_doc_t doc;
+    size_t count;
+    if (xiaotai_json_parse(data, size, tokens, 128, &count, &doc) ||
+        tokens[0].type != XIAOTAI_JSON_OBJECT || !accepted_channel(&doc, 0))
+        return XIAOTAI_OK;
+    int payload = member(&doc, 0, "payload");
+    if (payload == -2 || (payload >= 0 && !accepted_channel(&doc, payload)))
+        return XIAOTAI_OK;
+    char type[32] = {0};
+    if (!signal_field(&doc, 0, "type", type, sizeof type))
+        return XIAOTAI_OK;
+    /* Preserve the independent protocol envelope, never forward a call signal as raw JSON. */
+    if ((payload == -1 && member(&doc, 0, "type") == -1) ||
+        !strcmp(type, "device.profile") || !strcmp(type, "ai.caption") ||
+        !strcmp(type, "call.incoming") || !strcmp(type, "call.accept") || !strcmp(type, "call.reject") ||
+        !strcmp(type, "call.hangup"))
+        return XIAOTAI_ERR_NOT_FOUND;
+    static const char *const names[] = {"call_incoming", "callee_answered", "call_cancel",
+                                         "call_reject", "room_cancel"};
+    for (unsigned i = 0; i < sizeof names / sizeof *names; i++) {
+        if (strcmp(type, names[i]))
+            continue;
+        event.kind = (xiaotai_cloud_service_signal_kind)i;
+        if (payload < 0 || tokens[payload].type != XIAOTAI_JSON_OBJECT ||
+            !signal_field(&doc, payload, "room_id", event.room_id, sizeof event.room_id) ||
+            !signal_field(&doc, payload, "caller_id", event.caller_id, sizeof event.caller_id) ||
+            !event.room_id[0] || (!event.caller_id[0] && event.kind == XIAOTAI_CLOUD_SERVICE_CALL_INCOMING) ||
+            !atomic_load(&s->receiving))
+            break;
+        return xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_CALL_SIGNAL, NULL, &event, sizeof event)
+                   ? XIAOTAI_FAIL : XIAOTAI_OK;
+    }
+    return XIAOTAI_OK;
 }
