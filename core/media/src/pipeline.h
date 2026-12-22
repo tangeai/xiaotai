@@ -28,6 +28,7 @@ typedef struct {
     const xiaotai_audio_input_t *mic;
     const xiaotai_audio_output_t *speaker;
     unsigned slot, epoch;
+    bool park_input, reading, park_output, writing;
     int16_t *input, *output;
     uint8_t encoded[XIAOTAI_PCMA_UP_BYTES];
     audio_packet_t queue[PLAY_DEPTH];
@@ -56,6 +57,7 @@ void media_finished(media_session_t *s);
 void media_fault(media_session_t *s);
 xiaotai_media_status_t media_audio_prepare(media_session_t *s);
 xiaotai_media_status_t media_audio_start(media_session_t *s);
+xiaotai_media_status_t media_refresh_capture_locked(media_session_t *s);
 void media_audio_close(media_session_t *s);
 xiaotai_media_status_t media_video_prepare(media_session_t *s);
 void media_camera_task(void *arg);

@@ -28,4 +28,12 @@ int main(void)
     assert(!xiaotai_media_submit(2, &f));
     assert(!xiaotai_media_stop(2, 0));
     assert(borrowed == returned && opened == closed && !powered);
+    unsigned attempts = opened;
+    terminal_open = true;
+    assert(!xiaotai_media_prepare(3, &cfg));
+    assert(xiaotai_media_start(3) == XIAOTAI_MEDIA_IO);
+    assert(xiaotai_media_start(3) == XIAOTAI_MEDIA_IO);
+    assert(opened == attempts + 1 && opened == closed && !powered);
+    assert(!xiaotai_media_stop(3, 0));
+    assert(xiaotai_media_prepare(4, &cfg) == XIAOTAI_MEDIA_IO);
 }

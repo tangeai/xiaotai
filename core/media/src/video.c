@@ -60,9 +60,14 @@ xiaotai_frame_result_t media_video_submit_locked(media_session_t *s, const xiaot
     return XIAOTAI_FRAME_OK;
 }
 
+/* The selected camera is fixed until restart. Access is serialized by
+ * worker startup and the controller joining it before retry or disposal. */
+static bool camera_terminal;
+
 xiaotai_media_status_t media_video_prepare(media_session_t *s)
 {
-    const xiaotai_camera_t *c = s->camera = xiaotai_hal_camera(0);
+    if (camera_terminal) return XIAOTAI_MEDIA_IO;
+    const xiaotai_camera_t *c = s->camera = MEDIA_HAS_DEVICES ? xiaotai_hal_camera(0) : NULL;
     if (!c || !c->open || !c->close || !c->borrow || !c->release || !c->set_power) return XIAOTAI_MEDIA_UNSUPPORTED;
     uint32_t format = XIAOTAI_CAMERA_JPEG;
     if (s->cfg.video != XIAOTAI_VIDEO_MJPEG || !(c->desc.formats & format)) {
@@ -162,14 +167,17 @@ void media_camera_task(void *arg)
     static bool prepared;
     media_session_t *s = arg;
     const xiaotai_camera_t *c = s->camera;
-    xiaotai_err_t err = XIAOTAI_OK;
+    xiaotai_err_t err = camera_terminal ? XIAOTAI_ERR_INVALID_STATE : XIAOTAI_OK;
     if (!prepared && c->prepare) {
         prepared = true;
         err = c->prepare(c->self);
     }
     if (!err) err = c->set_power(c->self, true);
     bool power = !err;
-    if (power) err = c->open(c->self, &s->mode);
+    if (power) {
+        err = c->open(c->self, &s->mode);
+        if (err == XIAOTAI_ERR_INVALID_STATE) camera_terminal = true;
+    }
     media_lock();
     s->video_status = media_error(err);
     s->video_starting = false;

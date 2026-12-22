@@ -2,7 +2,7 @@
 #include "camera_fixture.h"
 
 unsigned borrowed, returned, powered, opened, closed;
-bool fail_open;
+bool fail_open, terminal_open;
 const uint8_t jpeg[] = {255, 216, 1, 2, 255, 217};
 static xiaotai_camera_mode_t mode;
 static xiaotai_task_t owner;
@@ -25,6 +25,7 @@ static xiaotai_err_t start(void *p, const xiaotai_camera_mode_t *m)
     assert(powered && xiaotai_task_is_current(&owner));
     ++opened;
     mode = *m;
+    if (terminal_open) return XIAOTAI_ERR_INVALID_STATE;
     return fail_open ? XIAOTAI_FAIL : XIAOTAI_OK;
 }
 static xiaotai_err_t stop(void *p)

@@ -6,6 +6,7 @@
 #undef NDEBUG
 #include <assert.h>
 #include <pthread.h>
+#include <stdio.h>
 #include <string.h>
 
 static xiaotai_media_config_t cfg = {.capture = true, .transmit = true, .decode_audio = true, .playback = true};
@@ -15,22 +16,50 @@ static unsigned opens, closes, writes, volume;
 static bool fail, hold, fail_close;
 static xiaotai_signal_t entered, resume;
 
+static unsigned mic_attempts, speaker_attempts;
+static bool mic_dead, speaker_dead, queued, reset_failed;
+static unsigned next_block;
+static bool flushed, speaker_live, unpaced;
+static int mic_tag;
+
 static xiaotai_err_t open_part(void *p)
 {
-    (void)p;
+    if (p == &mic_tag) {
+        ++mic_attempts;
+        if (mic_dead) return XIAOTAI_ERR_INVALID_STATE;
+    } else {
+        ++speaker_attempts;
+        if (speaker_dead) return XIAOTAI_ERR_INVALID_STATE;
+        speaker_live = true;
+    }
     ++opens;
     return XIAOTAI_OK;
 }
 static xiaotai_err_t close_part(void *p)
 {
-    (void)p;
+    if (p != &mic_tag) speaker_live = false;
+    if (p == &mic_tag && queued && !speaker_live) {
+        if (reset_failed) return XIAOTAI_FAIL;
+        flushed = true;
+        next_block = 2; /* close drops all unread input, including B */
+    }
     ++closes;
     return fail_close ? XIAOTAI_FAIL : XIAOTAI_OK;
 }
 static xiaotai_err_t record(void *p, void *data, size_t n, size_t *size)
 {
     (void)p;
-    memset(data, 0, n);
+    if (queued) {
+        if (next_block >= 3 || (next_block == 2 && !flushed)) return XIAOTAI_ERR_TIMEOUT;
+        unsigned block = next_block++;
+        if (!block) {
+            xiaotai_signal_give(&entered);
+            /* A completes on the old controller's return or at the device
+             * read deadline if a controller waits for the reader to park. */
+            (void)xiaotai_signal_take(&resume, 100);
+        }
+        memset(data, block == 0 ? 0x11 : block == 1 ? 0x22 : 0, n);
+    } else memset(data, 0, n);
     *size = n;
     return XIAOTAI_OK;
 }
@@ -56,7 +85,8 @@ static const xiaotai_audio_input_t *input(void *p, size_t i)
     (void)p;
     static const xiaotai_audio_input_t mic = {
         .desc = {.rate_hz = 16000, .channels = 1, .encoding = XIAOTAI_AUDIO_PCM16, .roles = {XIAOTAI_CHANNEL_MIC}},
-        .info = {.read_timeout_ms = 20},
+        .info = {.read_timeout_ms = 100, .group = 1},
+        .self = &mic_tag,
         .open = open_part,
         .close = close_part,
         .read = record};
@@ -65,13 +95,14 @@ static const xiaotai_audio_input_t *input(void *p, size_t i)
 static const xiaotai_audio_output_t *output(void *p, size_t i)
 {
     (void)p;
-    static const xiaotai_audio_output_t speaker = {
+    static xiaotai_audio_output_t speaker = {
         .desc = {.rate_hz = 16000, .channels = 1, .encoding = XIAOTAI_AUDIO_PCM16},
-        .info = {.max_write_frames = 160, .flags = XIAOTAI_AUDIO_OUTPUT_PACED},
+        .info = {.max_write_frames = 160, .group = 1},
         .open = open_part,
         .close = close_part,
         .write = play,
         .set_volume = level};
+    speaker.info.flags = unpaced ? 0 : XIAOTAI_AUDIO_OUTPUT_PACED;
     return i ? NULL : &speaker;
 }
 const xiaotai_board_ops_t *xiaotai_board_selected(void)
@@ -165,10 +196,90 @@ static void drain_interleave(drain_t d)
     assert(writes == 1 && opens == closes);
     fail_close = false;
 }
-int main(void)
+static xiaotai_frame_result_t fresh(uint64_t g, const xiaotai_media_frame_t *f)
 {
+    assert(g == 9 && f->size == 160);
+    fprintf(stderr, "first PCMA after reopening: %02x (fresh C is d5)\n", f->data[159]);
+    for (size_t i = 0; i < f->size; ++i) assert(f->data[i] == 0xd5);
+    return XIAOTAI_FRAME_OK;
+}
+
+static void privacy(void)
+{
+    xiaotai_media_config_t capture = {.capture = true, .decode_audio = true, .playback = true};
+    queued = true;
+    assert(!xiaotai_media_prepare(9, &capture) && !xiaotai_media_start(9));
+    assert(xiaotai_signal_take(&entered, 3000));
+    assert(!xiaotai_media_set_capture(9, true));
+    xiaotai_signal_give(&resume);
+    int64_t limit = xiaotai_time_us() + 3000000;
+    xiaotai_frame_result_t r;
+    do {
+        r = xiaotai_media_take(9, XIAOTAI_FRAME_AUDIO, fresh);
+        assert(xiaotai_time_us() < limit);
+    } while (r == XIAOTAI_FRAME_AGAIN);
+    assert(!r);
+    for (unsigned i = 0; i < 4; ++i) {
+        assert(!xiaotai_media_set_capture(9, false));
+        assert(!xiaotai_media_set_capture(9, true));
+    }
+    assert(!xiaotai_media_set_capture(9, false));
+    reset_failed = true;
+    assert(xiaotai_media_set_capture(9, true) == XIAOTAI_MEDIA_IO);
+    assert(xiaotai_media_take(9, XIAOTAI_FRAME_AUDIO, fresh) == XIAOTAI_FRAME_INACTIVE);
+    reset_failed = false;
+    assert(!xiaotai_media_stop(9, 0));
+    queued = false;
+}
+
+static void terminal(void)
+{
+    speaker_dead = true;
+    unsigned attempts = speaker_attempts;
+    assert(!xiaotai_media_prepare(10, &cfg));
+    assert(xiaotai_media_start(10) == XIAOTAI_MEDIA_IO && opens == closes);
+    assert(xiaotai_media_start(10) == XIAOTAI_MEDIA_IO && opens == closes);
+    assert(speaker_attempts == attempts + 1);
+    assert(!xiaotai_media_stop(10, 0));
+    assert(xiaotai_media_prepare(11, &cfg) == XIAOTAI_MEDIA_IO);
+    assert(speaker_attempts == attempts + 1);
+    xiaotai_media_config_t capture = {.capture = true};
+    assert(!xiaotai_media_prepare(12, &capture) && !xiaotai_media_start(12));
+    assert(!xiaotai_media_stop(12, 0));
+    attempts = mic_attempts;
+    mic_dead = true;
+    assert(!xiaotai_media_prepare(13, &capture));
+    assert(xiaotai_media_start(13) == XIAOTAI_MEDIA_IO);
+    assert(xiaotai_media_start(13) == XIAOTAI_MEDIA_IO);
+    assert(!xiaotai_media_stop(13, 0));
+    assert(xiaotai_media_prepare(14, &capture) == XIAOTAI_MEDIA_IO);
+    assert(mic_attempts == attempts + 1 && opens == closes);
+}
+
+int main(int argc, char **argv)
+{
+    unpaced = argc == 2 && !strcmp(argv[1], "unpaced");
     assert(!xiaotai_hal_init());
     assert(!xiaotai_signal_init(&entered) && !xiaotai_signal_init(&resume));
+    if (unpaced) {
+        hold = true;
+        drain_interleave((drain_t){1, 1, XIAOTAI_MEDIA_TIMEOUT});
+        drain_interleave((drain_t){2, 0, XIAOTAI_MEDIA_OK});
+        writes = 0;
+        hold = false;
+        assert(!xiaotai_media_prepare(3, &cfg) && !xiaotai_media_start(3));
+        assert(!xiaotai_media_submit(3, &packet));
+        assert(!xiaotai_media_stop(3, 1000) && writes == 2);
+        goto done;
+    }
+    if (argc == 2 && !strcmp(argv[1], "terminal")) {
+        terminal();
+        goto done;
+    }
+    if (argc == 2 && !strcmp(argv[1], "privacy")) {
+        privacy();
+        goto done;
+    }
     assert(xiaotai_media_prepare(0, &cfg) == XIAOTAI_MEDIA_INVALID);
     assert(xiaotai_media_prepare(1, NULL) == XIAOTAI_MEDIA_INVALID);
     assert(xiaotai_media_play_prompt(0) == XIAOTAI_MEDIA_INVALID);
@@ -225,6 +336,9 @@ int main(void)
     assert(!xiaotai_media_submit(7, &packet));
     assert(!xiaotai_media_stop(7, 1000));
     assert(!xiaotai_media_prepare(8, &cfg) && !xiaotai_media_stop(8, 0));
+    privacy();
+    terminal();
+done:
     xiaotai_signal_deinit(&entered);
     xiaotai_signal_deinit(&resume);
 }

@@ -6,7 +6,7 @@
 static const uint8_t key[] = {0, 0, 0, 1, 0x67, 1, 0, 0, 1, 0x68, 1, 0, 0, 1, 0x65, 9};
 static const uint8_t delta[] = {0, 0, 1, 0x41, 7};
 static unsigned loans, releases, opens, closes, attempts;
-static bool fail_init = true;
+static bool fail_init = true, stop_in_encode;
 static xiaotai_signal_t entered, resume, delta_ready, allow_delta;
 struct media_encoder {
     unsigned count;
@@ -25,6 +25,11 @@ static xiaotai_err_t encode(media_encoder_t *e, const xiaotai_camera_frame_t *ra
                             xiaotai_media_frame_t *f)
 {
     assert(e == &codec && raw->format == XIAOTAI_CAMERA_YUV422 && loans == releases);
+    if (stop_in_encode) {
+        assert(force);
+        xiaotai_signal_give(&entered);
+        assert(xiaotai_signal_take(&resume, 3000));
+    }
     ++attempts;
     if (attempts == 5) {
         xiaotai_signal_give(&delta_ready);
@@ -82,7 +87,10 @@ static void *poller(void *arg)
 }
 static void *stopper(void *arg)
 {
-    (void)arg;
+    if (arg) {
+        assert(!xiaotai_media_stop(3, 0));
+        return NULL;
+    }
     /* The injected malformed key is a runtime fault. */
     assert(xiaotai_media_stop(2, 0) == XIAOTAI_MEDIA_IO);
     return NULL;
@@ -117,6 +125,17 @@ int main(void)
         assert(xiaotai_time_us() < end);
     xiaotai_signal_give(&resume);
     assert(!pthread_join(reader, NULL) && !pthread_join(stop, NULL));
+    assert(!powered && opened == closed && borrowed == returned && opens == closes && loans == releases);
+    stop_in_encode = true;
+    assert(!xiaotai_media_prepare(3, &cfg) && !xiaotai_media_start(3));
+    assert(xiaotai_signal_take(&entered, 3000));
+    assert(!pthread_create(&stop, NULL, stopper, &cfg));
+    end = xiaotai_time_us() + 3000000;
+    while (xiaotai_media_take(3, XIAOTAI_FRAME_VIDEO, sink) != XIAOTAI_FRAME_INACTIVE)
+        assert(xiaotai_time_us() < end);
+    assert(borrowed == returned + 1 && opens == closes + 1);
+    xiaotai_signal_give(&resume);
+    assert(!pthread_join(stop, NULL));
     assert(!powered && opened == closed && borrowed == returned && opens == closes && loans == releases);
     xiaotai_signal_deinit(&delta_ready);
     xiaotai_signal_deinit(&allow_delta);

@@ -185,6 +185,10 @@ xiaotai_media_status_t xiaotai_media_set_capture(uint64_t g, bool transmit)
     media_session_t *s = active;
     if (!s || g != s->generation || s->phase != RUNNING || !s->mic) return leave(XIAOTAI_MEDIA_STATE);
     if (s->cfg.transmit != transmit) {
+        if (transmit) {
+            xiaotai_media_status_t result = media_refresh_capture_locked(s);
+            if (result) return leave(result);
+        }
         ++s->epoch;
         s->cfg.transmit = transmit;
         media_lane_t *lane = &s->lanes[XIAOTAI_FRAME_AUDIO];

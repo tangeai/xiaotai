@@ -1,6 +1,15 @@
 // SPDX-License-Identifier: MIT
 #pragma once
+/* Native codec-only consumers compile all media sources directly without
+ * linking the board query library. Keep its types but do not require symbols.
+ * Component builds explicitly require the full device interface. */
+#if defined(XIAOTAI_MEDIA_REQUIRE_HAL) || __has_include("xiaotai/hal.h")
 #include "xiaotai/hal.h"
+#define MEDIA_HAS_DEVICES 1
+#else
+#include "../../../hal/include/xiaotai/hal.h"
+#define MEDIA_HAS_DEVICES 0
+#endif
 #include "xiaotai/media_control.h"
 #include "xiaotai/media_frame.h"
 
