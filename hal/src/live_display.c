@@ -29,7 +29,7 @@ enum {
 };
 
 static atomic_uchar s_state = LIVE_STATE_IDLE;
-static atomic_bool s_present_busy = false;
+static atomic_bool s_display_busy = false;
 static atomic_bool s_poll_busy = false;
 
 static const xiaotai_display_t *s_display;
@@ -97,16 +97,19 @@ static void touch_sampler_task(void *arg)
 {
     const xiaotai_display_t *display = (const xiaotai_display_t *)arg;
     while (!atomic_load_explicit(&s_touch_stop, memory_order_acquire)) {
-        xiaotai_touch_point_t point = {0};
-        size_t count = 0U;
-        const xiaotai_err_t err = display->read_touch(display->self, &point, 1U, &count);
-        if (atomic_load_explicit(&s_touch_stop, memory_order_acquire)) break;
-        if (err == XIAOTAI_OK) {
-            publish_touch_sample(XIAOTAI_OK, count > 0U,
-                                 count > 0U ? point.x : 0U,
-                                 count > 0U ? point.y : 0U);
-        } else {
-            publish_touch_sample(err, false, 0U, 0U);
+        if (!atomic_exchange_explicit(&s_display_busy, true, memory_order_acquire)) {
+            xiaotai_touch_point_t point = {0};
+            size_t count = 0U;
+            const xiaotai_err_t err = display->read_touch(display->self, &point, 1U, &count);
+            atomic_store_explicit(&s_display_busy, false, memory_order_release);
+            if (atomic_load_explicit(&s_touch_stop, memory_order_acquire)) break;
+            if (err == XIAOTAI_OK) {
+                publish_touch_sample(XIAOTAI_OK, count > 0U,
+                                     count > 0U ? point.x : 0U,
+                                     count > 0U ? point.y : 0U);
+            } else {
+                publish_touch_sample(err, false, 0U, 0U);
+            }
         }
         (void)xiaotai_task_wait_notify(LIVE_TOUCH_POLL_MS);
     }
@@ -134,7 +137,7 @@ static xiaotai_err_t live_display_present(uint16_t x, uint16_t y, uint16_t w, ui
     if ((desc->flags & XIAOTAI_DISPLAY_EVEN_ROWS) != 0U && ((y | h) & 1U) != 0U) {
         return XIAOTAI_ERR_INVALID_ARG;
     }
-    if (atomic_exchange_explicit(&s_present_busy, true, memory_order_acquire)) {
+    if (atomic_exchange_explicit(&s_display_busy, true, memory_order_acquire)) {
         return XIAOTAI_ERR_BUSY;
     }
 
@@ -143,7 +146,7 @@ static xiaotai_err_t live_display_present(uint16_t x, uint16_t y, uint16_t w, ui
     const xiaotai_rect_t rect = {.x = x, .y = y, .width = w, .height = h};
     const xiaotai_err_t err = s_display->present(s_display->self, &rect, s_strip);
 
-    atomic_store_explicit(&s_present_busy, false, memory_order_release);
+    atomic_store_explicit(&s_display_busy, false, memory_order_release);
     return err;
 }
 
@@ -314,6 +317,9 @@ xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs, xiaotai_live_d
         if (!display) local_out.poll = live_display_poll;
     }
 
+    atomic_store_explicit(&s_display_busy, false, memory_order_release);
+    atomic_store_explicit(&s_poll_busy, false, memory_order_release);
+
     if (display && display->read_touch) {
         atomic_store_explicit(&s_touch_seq, 0U, memory_order_relaxed);
         atomic_store_explicit(&s_touch_err, XIAOTAI_OK, memory_order_relaxed);
@@ -346,8 +352,6 @@ xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs, xiaotai_live_d
     s_strip_rows = strip_rows;
     s_available_needs = needs;
     s_display_out = local_out;
-    atomic_store_explicit(&s_present_busy, false, memory_order_relaxed);
-    atomic_store_explicit(&s_poll_busy, false, memory_order_relaxed);
     atomic_store_explicit(&s_state, LIVE_STATE_READY, memory_order_release);
 
     *available_needs = needs;
@@ -366,6 +370,8 @@ fail:
     s_strip_rows = 0U;
     s_available_needs = 0U;
     memset(&s_display_out, 0, sizeof(s_display_out));
+    atomic_store_explicit(&s_display_busy, false, memory_order_relaxed);
+    atomic_store_explicit(&s_poll_busy, false, memory_order_relaxed);
     atomic_store_explicit(&s_state, LIVE_STATE_IDLE, memory_order_release);
     return err;
 }
@@ -387,7 +393,7 @@ void xiaotai_hal_live_test_stop(void)
     s_strip_rows = 0U;
     s_available_needs = 0U;
     memset(&s_display_out, 0, sizeof(s_display_out));
-    atomic_store_explicit(&s_present_busy, false, memory_order_relaxed);
+    atomic_store_explicit(&s_display_busy, false, memory_order_relaxed);
     atomic_store_explicit(&s_poll_busy, false, memory_order_relaxed);
     atomic_store_explicit(&s_state, LIVE_STATE_IDLE, memory_order_release);
 }

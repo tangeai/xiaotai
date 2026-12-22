@@ -93,6 +93,7 @@ static struct {
     xiaotai_err_t backlight_on_err;
 
     /* Accessed concurrently by touch_sampler_task and main test thread. */
+    atomic_bool in_display_op;
     atomic_int touch_calls;
     atomic_int touch_err;
     atomic_bool touch_down;
@@ -168,6 +169,7 @@ static xiaotai_err_t stub_display_set_backlight(void *self, uint8_t percent)
 static xiaotai_err_t stub_display_present(void *self, const xiaotai_rect_t *area, const void *pixels)
 {
     (void)self;
+    assert(!atomic_exchange_explicit(&g.in_display_op, true, memory_order_acq_rel));
     ++g.present_calls;
     g.last_pixels_ptr = pixels;
     g.last_rect = *area;
@@ -193,23 +195,31 @@ static xiaotai_err_t stub_display_present(void *self, const xiaotai_rect_t *area
         const uint16_t dummy[4] = {1, 2, 3, 4};
         g.reenter_present_err = g.live_present_cb(0, 0, 2, 2, dummy);
     }
+    xiaotai_err_t res = XIAOTAI_OK;
     if (g.fail_present_on_call && g.present_calls == g.fail_present_on_call) {
-        return g.present_err ? g.present_err : XIAOTAI_ERR_TIMEOUT;
+        res = g.present_err ? g.present_err : XIAOTAI_ERR_TIMEOUT;
+    } else if (g.present_err && !g.fail_present_on_call) {
+        res = g.present_err;
     }
-    return g.present_err && !g.fail_present_on_call ? g.present_err : XIAOTAI_OK;
+    atomic_store_explicit(&g.in_display_op, false, memory_order_release);
+    return res;
 }
 
 #if LIVE_DISPLAY_MODE != 1
 static xiaotai_err_t stub_display_read_touch(void *self, xiaotai_touch_point_t *points, size_t capacity, size_t *count)
 {
     (void)self;
+    assert(!atomic_exchange_explicit(&g.in_display_op, true, memory_order_acq_rel));
     atomic_fetch_add_explicit(&g.touch_calls, 1, memory_order_release);
     if (atomic_load_explicit(&g.touch_block, memory_order_acquire) && g.touch_signals_ready) {
         xiaotai_signal_give(&g.touch_entered);
         (void)xiaotai_signal_take(&g.touch_release, 1000U);
     }
     const xiaotai_err_t err = (xiaotai_err_t)atomic_load_explicit(&g.touch_err, memory_order_acquire);
-    if (err != XIAOTAI_OK) return err;
+    if (err != XIAOTAI_OK) {
+        atomic_store_explicit(&g.in_display_op, false, memory_order_release);
+        return err;
+    }
     if (atomic_load_explicit(&g.touch_down, memory_order_acquire) && capacity > 0U && points) {
         points[0].x = (uint16_t)atomic_load_explicit(&g.touch_x, memory_order_relaxed);
         points[0].y = (uint16_t)atomic_load_explicit(&g.touch_y, memory_order_relaxed);
@@ -217,6 +227,7 @@ static xiaotai_err_t stub_display_read_touch(void *self, xiaotai_touch_point_t *
     } else {
         *count = 0U;
     }
+    atomic_store_explicit(&g.in_display_op, false, memory_order_release);
     return XIAOTAI_OK;
 }
 #endif
@@ -433,57 +444,17 @@ static void run_headed_full(void)
            g.backlight_calls == 1 && g.key_open_calls == 1 && g.key_poll_calls == 20);
     assert(xiaotai_mem_host_allocations() == allocs_after_prepare);
 
-    /* present(): normal strip copy into private aligned DMA buffer, verbatim (no double swap), sync consumption. */
-    const size_t n_pixels = 32U * 12U;
-    uint16_t *caller_buf = malloc(n_pixels * sizeof(uint16_t));
-    assert(caller_buf != NULL);
-    for (size_t i = 0; i < n_pixels; ++i) caller_buf[i] = (uint16_t)(0x1234U ^ (uint16_t)(i * 17U));
-
-    assert(out.present(10U, 20U, 32U, 12U, caller_buf) == XIAOTAI_OK);
-    /* Immediately poison and free caller buffer to verify synchronous consumption & no dangling pointer. */
-    memset(caller_buf, 0xA5, n_pixels * sizeof(uint16_t));
-    free(caller_buf);
-
-    assert(g.present_calls == 11);
-    assert(g.last_pixels_ptr != NULL && g.last_pixels_ptr != caller_buf);
-    assert(((uintptr_t)g.last_pixels_ptr % 16U) == 0U);
-    assert(g.last_rect.x == 10U && g.last_rect.y == 20U && g.last_rect.width == 32U && g.last_rect.height == 12U);
-    assert(g.captured_pixels == n_pixels);
-    for (size_t i = 0; i < n_pixels; ++i) {
-        assert(g.captured[i] == (uint16_t)(0x1234U ^ (uint16_t)(i * 17U)));
-    }
-    assert(xiaotai_mem_host_allocations() == allocs_after_prepare);
-
-    /* present(): invalid args, out-of-bounds, 16-bit wrap overflow, oversize strip, EVEN_AREAS/EVEN_ROWS. */
+    /* Cross-task display serialization + nonblocking poll():
+     * Confirm background sampler is actively inside display->read_touch(). */
     const uint16_t sample[32 * 24] = {0xABCDu};
-    const int calls_before = g.present_calls;
-    assert(out.present(0U, 0U, 2U, 2U, NULL) == XIAOTAI_ERR_INVALID_ARG);
-    assert(out.present(0U, 0U, 0U, 2U, sample) == XIAOTAI_ERR_INVALID_ARG);
-    assert(out.present(0U, 0U, 2U, 0U, sample) == XIAOTAI_ERR_INVALID_ARG);
-    assert(out.present(0U, 0U, 2U, 26U, sample) == XIAOTAI_ERR_INVALID_ARG); /* h > strip_rows */
-    assert(out.present(300U, 0U, 22U, 2U, sample) == XIAOTAI_ERR_INVALID_ARG); /* x + w > width */
-    assert(out.present(0U, 230U, 2U, 12U, sample) == XIAOTAI_ERR_INVALID_ARG); /* y + h > height */
-    assert(out.present(65534U, 0U, 4U, 2U, sample) == XIAOTAI_ERR_INVALID_ARG); /* uint16 x+w overflow */
-    assert(out.present(0U, 65534U, 2U, 4U, sample) == XIAOTAI_ERR_INVALID_ARG); /* uint16 y+h overflow */
-    assert(out.present(1U, 0U, 2U, 2U, sample) == XIAOTAI_ERR_INVALID_ARG); /* odd x (EVEN_AREAS) */
-    assert(out.present(0U, 0U, 3U, 2U, sample) == XIAOTAI_ERR_INVALID_ARG); /* odd w (EVEN_AREAS) */
-    assert(out.present(0U, 1U, 2U, 2U, sample) == XIAOTAI_ERR_INVALID_ARG); /* odd y (EVEN_ROWS) */
-    assert(out.present(0U, 0U, 2U, 3U, sample) == XIAOTAI_ERR_INVALID_ARG); /* odd h (EVEN_ROWS) */
-    assert(g.present_calls == calls_before);
-
-    /* present(): driver error passthrough & reentry BUSY. */
-    g.present_err = XIAOTAI_ERR_TIMEOUT;
-    assert(out.present(0U, 0U, 2U, 2U, sample) == XIAOTAI_ERR_TIMEOUT);
-    g.present_err = XIAOTAI_OK;
-
-    g.live_present_cb = out.present;
-    g.reenter_present = true;
-    assert(out.present(0U, 0U, 2U, 2U, sample) == XIAOTAI_OK);
-    assert(g.reenter_present_err == XIAOTAI_ERR_BUSY);
-
-    /* P0-2 nonblocking poll(): confirm background sampler is actively blocked inside read_touch(). */
     assert(out.poll(NULL) == XIAOTAI_ERR_INVALID_ARG);
     assert(xiaotai_signal_take(&g.touch_entered, 1000U));
+
+    /* While background read_touch() holds the display part, present() must return
+     * XIAOTAI_ERR_BUSY without entering the driver's present() callback. */
+    const int calls_while_touch_blocked = g.present_calls;
+    assert(out.present(0U, 0U, 2U, 2U, sample) == XIAOTAI_ERR_BUSY);
+    assert(g.present_calls == calls_while_touch_blocked);
 
     const int64_t poll_t0 = xiaotai_time_us();
     xiaotai_live_input_t in = {.keys = 0xFFFFu, .x = 99U, .y = 88U, .down = true};
@@ -510,7 +481,8 @@ static void run_headed_full(void)
     assert(out.poll(&in) == XIAOTAI_OK);
     assert(in.keys == (XIAOTAI_LIVE_KEY_PRESSED | XIAOTAI_LIVE_KEY_RELEASED));
 
-    /* Unblock touch sampler and verify published touch coordinates + key+touch combination. */
+    /* Unblock touch sampler, wait for published sample (and release of display busy),
+     * then verify present() succeeds cleanly on retry. */
     atomic_store_explicit(&g.touch_block, false, memory_order_release);
     xiaotai_signal_give(&g.touch_release);
     const int64_t wait_end = xiaotai_time_us() + 1000000;
@@ -521,6 +493,68 @@ static void run_headed_full(void)
         xiaotai_delay_ms(5U);
     } while (true);
     assert(in.keys == 0U && in.down && in.x == 123U && in.y == 210U);
+
+    /* present(): normal strip copy into private aligned DMA buffer, verbatim (no double swap), sync consumption. */
+    const size_t n_pixels = 32U * 12U;
+    uint16_t *caller_buf = malloc(n_pixels * sizeof(uint16_t));
+    assert(caller_buf != NULL);
+    for (size_t i = 0; i < n_pixels; ++i) caller_buf[i] = (uint16_t)(0x1234U ^ (uint16_t)(i * 17U));
+
+    xiaotai_err_t perr = XIAOTAI_ERR_BUSY;
+    for (unsigned retry = 0U; retry < 20U && perr == XIAOTAI_ERR_BUSY; ++retry) {
+        perr = out.present(10U, 20U, 32U, 12U, caller_buf);
+        if (perr == XIAOTAI_ERR_BUSY) xiaotai_delay_ms(1U);
+    }
+    assert(perr == XIAOTAI_OK);
+    /* Immediately poison and free caller buffer to verify synchronous consumption & no dangling pointer. */
+    memset(caller_buf, 0xA5, n_pixels * sizeof(uint16_t));
+    free(caller_buf);
+
+    assert(g.present_calls == 11);
+    assert(g.last_pixels_ptr != NULL && g.last_pixels_ptr != caller_buf);
+    assert(((uintptr_t)g.last_pixels_ptr % 16U) == 0U);
+    assert(g.last_rect.x == 10U && g.last_rect.y == 20U && g.last_rect.width == 32U && g.last_rect.height == 12U);
+    assert(g.captured_pixels == n_pixels);
+    for (size_t i = 0; i < n_pixels; ++i) {
+        assert(g.captured[i] == (uint16_t)(0x1234U ^ (uint16_t)(i * 17U)));
+    }
+    assert(xiaotai_mem_host_allocations() == allocs_after_prepare);
+
+    /* present(): invalid args, out-of-bounds, 16-bit wrap overflow, oversize strip, EVEN_AREAS/EVEN_ROWS. */
+    const int calls_before = g.present_calls;
+    assert(out.present(0U, 0U, 2U, 2U, NULL) == XIAOTAI_ERR_INVALID_ARG);
+    assert(out.present(0U, 0U, 0U, 2U, sample) == XIAOTAI_ERR_INVALID_ARG);
+    assert(out.present(0U, 0U, 2U, 0U, sample) == XIAOTAI_ERR_INVALID_ARG);
+    assert(out.present(0U, 0U, 2U, 26U, sample) == XIAOTAI_ERR_INVALID_ARG); /* h > strip_rows */
+    assert(out.present(300U, 0U, 22U, 2U, sample) == XIAOTAI_ERR_INVALID_ARG); /* x + w > width */
+    assert(out.present(0U, 230U, 2U, 12U, sample) == XIAOTAI_ERR_INVALID_ARG); /* y + h > height */
+    assert(out.present(65534U, 0U, 4U, 2U, sample) == XIAOTAI_ERR_INVALID_ARG); /* uint16 x+w overflow */
+    assert(out.present(0U, 65534U, 2U, 4U, sample) == XIAOTAI_ERR_INVALID_ARG); /* uint16 y+h overflow */
+    assert(out.present(1U, 0U, 2U, 2U, sample) == XIAOTAI_ERR_INVALID_ARG); /* odd x (EVEN_AREAS) */
+    assert(out.present(0U, 0U, 3U, 2U, sample) == XIAOTAI_ERR_INVALID_ARG); /* odd w (EVEN_AREAS) */
+    assert(out.present(0U, 1U, 2U, 2U, sample) == XIAOTAI_ERR_INVALID_ARG); /* odd y (EVEN_ROWS) */
+    assert(out.present(0U, 0U, 2U, 3U, sample) == XIAOTAI_ERR_INVALID_ARG); /* odd h (EVEN_ROWS) */
+    assert(g.present_calls == calls_before);
+
+    /* present(): driver error passthrough & reentry BUSY. */
+    g.present_err = XIAOTAI_ERR_TIMEOUT;
+    perr = XIAOTAI_ERR_BUSY;
+    for (unsigned retry = 0U; retry < 20U && perr == XIAOTAI_ERR_BUSY; ++retry) {
+        perr = out.present(0U, 0U, 2U, 2U, sample);
+        if (perr == XIAOTAI_ERR_BUSY) xiaotai_delay_ms(1U);
+    }
+    assert(perr == XIAOTAI_ERR_TIMEOUT);
+    g.present_err = XIAOTAI_OK;
+
+    g.live_present_cb = out.present;
+    g.reenter_present = true;
+    perr = XIAOTAI_ERR_BUSY;
+    for (unsigned retry = 0U; retry < 20U && perr == XIAOTAI_ERR_BUSY; ++retry) {
+        perr = out.present(0U, 0U, 2U, 2U, sample);
+        if (perr == XIAOTAI_ERR_BUSY) xiaotai_delay_ms(1U);
+    }
+    assert(perr == XIAOTAI_OK);
+    assert(g.reenter_present_err == XIAOTAI_ERR_BUSY);
 
     g.next_key_raw = XIAOTAI_INPUT_PRESSED;
     assert(out.poll(&in) == XIAOTAI_OK);
@@ -763,7 +797,12 @@ static void run_rollback_and_retry(void)
     assert(xiaotai_mem_host_outstanding() == 1);
 
     const uint16_t px[4] = {0x1111u, 0x2222u, 0x3333u, 0x4444u};
-    assert(out.present(0U, 0U, 2U, 2U, px) == XIAOTAI_OK);
+    xiaotai_err_t perr = XIAOTAI_ERR_BUSY;
+    for (unsigned retry = 0U; retry < 20U && perr == XIAOTAI_ERR_BUSY; ++retry) {
+        perr = out.present(0U, 0U, 2U, 2U, px);
+        if (perr == XIAOTAI_ERR_BUSY) xiaotai_delay_ms(1U);
+    }
+    assert(perr == XIAOTAI_OK);
     assert(((uintptr_t)g.last_pixels_ptr % 16U) == 0U);
     xiaotai_live_input_t in = {0};
     g.next_key_raw = XIAOTAI_INPUT_PRESSED;
