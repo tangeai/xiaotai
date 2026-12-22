@@ -251,6 +251,7 @@ static xiaotai_err_t decode(Session *s, const Input *a, Request *r)
             // A token lookup never ends a joined room or resets its due time.
             if (group)
                 s->heartbeat_s = hb > 0 && hb <= 300 ? (uint32_t)hb : 30;
+            s->device_access = !group;
             s->access = access;
             *a->access = (xiaotai_cloud_service_access){.ref = {{s->serial, ++s->access_generation}},
                                                         .heartbeat_s = group ? s->heartbeat_s : 0};
@@ -509,4 +510,165 @@ xiaotai_err_t xiaotai_cloud_service_call_cancel(Session *s, const char *room)
 xiaotai_err_t xiaotai_cloud_service_call_hangup(Session *s, const char *room)
 {
     return run(s, (Input){.op = HANGUP, .room = room});
+}
+
+typedef xiaotai_cloud_service_contact Contact;
+typedef xiaotai_cloud_service_contact_stats ContactStats;
+
+static bool contact(const xiaotai_json_doc_t *doc, int item, Contact *c)
+{
+    int type = xiaotai_json_get(doc, item, "type");
+    if (xiaotai_json_equals(doc, type, "device"))
+        c->source = XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE;
+    else if (xiaotai_json_equals(doc, type, "voip"))
+        c->source = XIAOTAI_CLOUD_SERVICE_CONTACT_WECHAT;
+    else
+        return false;
+    if (xiaotai_json_string(doc, xiaotai_json_get(doc, item, "device_id"), c->id, sizeof c->id, NULL) ||
+        !*c->id || !utf8(c->id))
+        return false;
+    int number = xiaotai_json_get(doc, item, "number");
+    if (number >= 0) {
+        if (xiaotai_json_string(doc, number, c->number, sizeof c->number, NULL))
+            return false;
+        const char *digits = c->number + (c->number[0] == '+');
+        if (!*digits || digits[strspn(digits, "0123456789")])
+            return false;
+    }
+    const char *names[] = {"remark", "name", "device_name"};
+    for (size_t i = 0; i < 3; ++i) {
+        char name[257];
+        size_t len;
+        if (xiaotai_json_string(doc, xiaotai_json_get(doc, item, names[i]), name, sizeof name, &len) ||
+            !len || !utf8(name))
+            continue;
+        if (len >= sizeof c->name) {
+            len = sizeof c->name - 1;
+            while (((unsigned char)name[len] & 0xc0) == 0x80)
+                --len;
+        }
+        memcpy(c->name, name, len);
+        break;
+    }
+    if (c->source == XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE)
+        c->online_known = !xiaotai_json_bool(doc, xiaotai_json_get(doc, item, "online"), &c->online);
+    return true;
+}
+
+static xiaotai_err_t read_contacts(const xiaotai_json_doc_t *doc, Contact *items, size_t cap,
+                                   ContactStats *stats)
+{
+    int64_t code;
+    int list = xiaotai_json_find(doc, 0, "data.contacts");
+    if (xiaotai_json_int(doc, xiaotai_json_get(doc, 0, "code"), &code) || code != 200 || list < 0 ||
+        doc->tokens[list].type != XIAOTAI_JSON_ARRAY)
+        return XIAOTAI_ERR_INVALID_RESPONSE;
+    for (size_t i = 0;; i++) {
+        int item = xiaotai_json_at(doc, list, i);
+        if (item < 0)
+            break;
+        Contact c = {0};
+        bool valid = contact(doc, item, &c);
+        for (size_t j = 0; valid && j < stats->count; j++)
+            if (c.source == items[j].source && !strcmp(c.id, items[j].id))
+                valid = false;
+        if (!valid) {
+            ++stats->skipped;
+            continue;
+        }
+        if (c.source == XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE)
+            ++stats->devices;
+        else
+            ++stats->wechat;
+        if (stats->count < cap)
+            items[stats->count++] = c;
+        else
+            ++stats->dropped;
+    }
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t response_error(xiaotai_err_t e, const xiaotai_api_result_t *r)
+{
+    if (r->transport == XIAOTAI_ERR_NO_MEM)
+        return XIAOTAI_ERR_NO_MEM;
+    if (e == XIAOTAI_ERR_INVALID_SIZE || e == XIAOTAI_ERR_INVALID_ARG)
+        return XIAOTAI_ERR_INVALID_RESPONSE;
+    return e;
+}
+
+xiaotai_err_t xiaotai_cloud_service_contacts(Session *s, Contact *items, size_t cap, ContactStats *stats)
+{
+    if (stats)
+        *stats = (ContactStats){0};
+    if (items && cap <= 256)
+        memset(items, 0, cap * sizeof *items);
+    if (!items || !stats || !s)
+        return XIAOTAI_ERR_INVALID_ARG;
+    if (!cap || cap > 256)
+        return XIAOTAI_ERR_INVALID_SIZE;
+    xiaotai_err_t e = cloud_enter(s, BUSINESS);
+    if (e)
+        return e;
+    const size_t bytes = 32768;
+    char *body = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, bytes);
+    if (!body)
+        return cloud_leave(s, BUSINESS, XIAOTAI_ERR_NO_MEM);
+    xiaotai_api_t api = {.transport = xiaotai_api_http_transport,
+                         .body = body,
+                         .capacity = bytes,
+                         .timeout_ms = s->opts.http_ms};
+    size_t n = 0, count = 0;
+    xiaotai_api_result_t r = {0};
+    e = xiaotai_api_contacts(&api, service(s, "call"), s->token, &n, &r);
+    e = response_error(e, &r);
+    if (!e && (xiaotai_json_parse(body, n, NULL, 0, &count, NULL) || !count))
+        e = XIAOTAI_ERR_INVALID_RESPONSE;
+    if (!e) {
+        xiaotai_json_token_t *tokens = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, count * sizeof *tokens);
+        if (!tokens)
+            e = XIAOTAI_ERR_NO_MEM;
+        else {
+            xiaotai_json_doc_t doc;
+            if (xiaotai_json_parse(body, n, tokens, count, &count, &doc))
+                e = XIAOTAI_ERR_INVALID_RESPONSE;
+            else
+                e = read_contacts(&doc, items, cap, stats);
+            xiaotai_mem_free(tokens);
+        }
+    }
+    erase(body, bytes);
+    xiaotai_mem_free(body);
+    return cloud_leave(s, BUSINESS, e);
+}
+
+xiaotai_err_t xiaotai_cloud_service_ai_access(Session *s, xiaotai_cloud_service_access *out)
+{
+    if (!out)
+        return XIAOTAI_ERR_INVALID_ARG;
+    *out = (xiaotai_cloud_service_access){0};
+    xiaotai_err_t e = cloud_enter(s, BUSINESS);
+    if (e)
+        return e;
+    struct Work {
+        char body[8192];
+        xiaotai_api_ai_t access;
+    } *w = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof *w);
+    if (!w)
+        return cloud_leave(s, BUSINESS, XIAOTAI_ERR_NO_MEM);
+    xiaotai_api_t api = {.transport = xiaotai_api_http_transport,
+                         .body = w->body,
+                         .capacity = sizeof w->body,
+                         .timeout_ms = s->opts.http_ms};
+    xiaotai_api_result_t r = {0};
+    e = xiaotai_api_ai_token(&api, service(s, "ai"), s->token, &w->access, &r);
+    e = response_error(e, &r);
+    if (!e) {
+        s->device_access = false;
+        s->access = w->access;
+        out->ref = (xiaotai_cloud_service_access_ref){{s->serial, ++s->access_generation}};
+    }
+    erase(w, sizeof *w);
+    xiaotai_mem_free(w);
+    return cloud_leave(s, BUSINESS, e);
 }

@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <stdatomic.h>
 
-/* Freeze the caller ABI without linking the future implementation. */
+/* Keep the frozen caller signatures under compile-time checks. */
 #define CHECK_CLOUD_SIGNATURE(name, ...) \
     _Static_assert(_Generic(&xiaotai_cloud_service_##name, \
                             xiaotai_err_t (*)(xiaotai_cloud_service_session *, __VA_ARGS__): 1, default: 0), #name)
@@ -117,13 +117,15 @@ static xiaotai_cloud_service_report_fields report = {.fingerprint = "fixture"};
 static void matrix(void);
 static void extra(void);
 static void authenticated(xiaotai_cloud_service_session *s);
+void cloud_extension_test(void);
 int main(int argc, char **argv)
 {
     assert(strcmp(XIAOTAI_EVENT_CLOUD_SERVICE_RTC, "cloud.service.rtc") == 0);
     xiaotai_http_host_set_responder(respond, NULL, true);
     if (argc == 2) {
         synced = true;
-        regression(argv[1]);
+        if (!strcmp(argv[1], "extension")) cloud_extension_test();
+        else regression(argv[1]);
         return 0;
     }
     xiaotai_cloud_service_session *s = NULL;
@@ -153,6 +155,7 @@ int main(int argc, char **argv)
                            "fields", "slow",   "protocol", "reference", "room", "refused", "disconnected", "cancelled"};
     for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++)
         regression(cases[i]);
+    cloud_extension_test();
     return 0;
 }
 
@@ -515,7 +518,10 @@ xiaotai_err_t __wrap_xiaotai_mqtt_create(const xiaotai_mqtt_config_t *c, Client 
         assert(c->reconnect_ms >= config.bind_budget_ms + config.cleanup_margin_ms);
         fallback++;
     }
-    return __real_xiaotai_mqtt_create(c, out);
+    xiaotai_err_t result = __real_xiaotai_mqtt_create(c, out);
+    extern Client *online_client;
+    if (!result && !strcmp(c->client_id, "sn_fixture")) online_client = *out;
+    return result;
 }
 static void *rejecting_task(void *arg)
 {
