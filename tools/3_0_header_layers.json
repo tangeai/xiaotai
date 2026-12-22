@@ -22,6 +22,7 @@
   "xiaotai/framework.h": "common",
   "xiaotai/framework_config.h": "common",
   "xiaotai/hal.h": "hal",
+  "xiaotai/hal_audio_aec.h": "hal",
   "xiaotai/hal_video_encoder.h": "hal",
   "xiaotai/identity.h": "core",
   "xiaotai/interaction.h": "app",

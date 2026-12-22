@@ -114,16 +114,34 @@ class BoundaryMatrix(Fixture):
         self.probe(CORE, '#include "../include/xiaotai/cloud_media_bridge.h"', True)
         self.probe(CORE, '#include <../include/xiaotai/cloud_media_bridge.h>')
 
-    def test_hal_video_encoder_visibility(self):
-        header = "xiaotai/hal_video_encoder.h"
+    def check_hal_media_header(self, header, extra_callers=()):
         full = f"hal/include/{header}"
         write(self.root, full)
         for path in (MEDIA, HAL, APP, CORE, ARB, NET, "net/src/link.c", "net/rtc/src/link.c",
-                     ADAPTER, DRIVER, PORT, BASE, BOOT):
+                     ADAPTER, DRIVER, PORT, BASE, BOOT, *extra_callers):
             for include in (header, full, f"./{header}", f"hal/include/./{header}"):
                 self.probe(path, f'#include "{include}"', path in (MEDIA, HAL))
         table = json.loads((REPO / boundaries.HEADER_TABLE).read_text(encoding="utf-8"))
         self.assertEqual(table["headers"].get(header), "hal")
+
+    def test_hal_video_encoder_visibility(self):
+        self.check_hal_media_header("xiaotai/hal_video_encoder.h")
+
+    def test_hal_audio_aec_visibility(self):
+        self.check_hal_media_header("xiaotai/hal_audio_aec.h", ("boards/example/board_hooks.c",))
+
+    def test_hal_audio_aec_include_search_fallback(self):
+        full = "hal/include/xiaotai/hal_audio_aec.h"
+        write(self.root, full)
+        # 从调用方 src/ 解析会落到不存在的同层路径，从 -Ihal/include 才命中真实头。
+        for path in (NET, CORE):
+            for include in (f'"../../{full}"', f"<../../{full}>"):
+                with self.subTest(path=path, include=include):
+                    file = write(self.root, path, f"#include {include}\n")
+                    hits = [(f.rule, f.line, f.target) for f in boundaries.check_sources(self.root)
+                            if f.path == path]
+                    file.unlink()
+                    self.assertEqual(hits, [("CR-01", 1, full)])
 
     def test_media_contract_visibility(self):
         for name in ("media_frame", "media_control"):

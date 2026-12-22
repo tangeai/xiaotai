@@ -34,10 +34,12 @@ class ProtectedPathTests(unittest.TestCase):
                     return fields
         self.fail(f"No CODEOWNERS match for {path}")
 
-    def test_hal_video_encoder_requires_interface_change(self):
-        path = "hal/include/xiaotai/hal_video_encoder.h"
-        self.assertEqual(gates.protected_changes([path]), [path])
-        self.assertEqual(self.last_owner_rule(path)[1:], ["@tangeai-60"])
+    def test_hal_media_headers_require_interface_change(self):
+        for name in ("hal_audio_aec", "hal_video_encoder"):
+            path = f"hal/include/xiaotai/{name}.h"
+            with self.subTest(path=path):
+                self.assertEqual(gates.protected_changes([path]), [path])
+                self.assertEqual(self.last_owner_rule(path)[1:], ["@tangeai-60"])
 
     def test_cloud_media_bridge_requires_interface_change(self):
         path = "net/api/include/xiaotai/cloud_media_bridge.h"

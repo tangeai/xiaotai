@@ -40,6 +40,7 @@ LAYERS = (("hal/src", "hal/include"), ("net/rtc/src", "net/rtc/include"), ("core
 # 单个源文件进探针的：common/at 里只读现场诊断控制台自成一体，不带完整 AT 引擎。
 # net/api 只取请求与回环服务：HTTP 客户端那一个文件属于联网移植（port/http.h），探针不带。
 FILES = (("common/at/src/at_diag.c", "common/at/include"),
+         ("hal/tests/audio_aec_contract.c", "hal/include"),
          ("hal/tests/video_encoder_contract.c", "hal/include"),
          ("net/api/src/api.c", "net/api/include"), ("net/api/src/api_loopback.c", "net/api/include"))
 # 板级包提供的函数（xiaotai/board_ops.h）：每块板各自定义，不属于移植层。
