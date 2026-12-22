@@ -4,7 +4,7 @@
 #include "xiaotai/esp_app.h"
 #include "xiaotai/net.h"
 #ifdef XIAOTAI_APP_USB_CDC
-#include "usb_console.h"
+#include "xiaotai/port/console.h"
 #endif
 
 #ifdef XIAOTAI_APP_HOSTED
@@ -31,8 +31,7 @@ void xiaotai_esp_app_start(const char *discovery_url, void (*boot)(void))
 {
     static xiaotai_esp_app_board_t board;
 #ifdef XIAOTAI_APP_USB_CDC
-    const xiaotai_err_t usb = usb_console_start();
-    if (usb != XIAOTAI_OK) printf("usb console: start 0x%x\n", (unsigned)usb);
+    (void)xiaotai_console_open(NULL);
 #endif
     board.discovery_url = discovery_url;
     board.boot = boot;

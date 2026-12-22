@@ -13,6 +13,9 @@ include("${CMAKE_CURRENT_LIST_DIR}/../../xiaotai_components.cmake")
 # tools/generate_3_0_config.py; generated/ is committed and checked in CI. The
 # list is what the board can use; ESP-IDF compiles only what main requires.
 include("${CMAKE_CURRENT_LIST_DIR}/generated/xiaotai_3_0.cmake")
+if(XIAOTAI_APP_USB_CDC)
+    set(XIAOTAI_PORT_USB_CDC ON)
+endif()
 # The firmware version is the repository's VERSION, carried by the generated
 # file: the app descriptor, xiaotai_firmware() and the device profile show it.
 set(PROJECT_VER "${XIAOTAI_FIRMWARE_VERSION}")
