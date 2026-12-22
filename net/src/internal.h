@@ -291,6 +291,10 @@ void net_snapshot_cancel(void);
 void net_set_state(xiaotai_net_state_t state);
 /* [any] The state from the snapshot. */
 xiaotai_net_state_t net_state_now(void);
+/* [any] Copy status and provision snapshots together without blocking.
+ * Returns XIAOTAI_ERR_INVALID_ARG on NULL, XIAOTAI_ERR_BUSY on contention. */
+xiaotai_err_t net_snapshot_try_read(xiaotai_net_status_t *status,
+                                    xiaotai_net_provision_status_t *provision);
 /* [init, worker] Publish confirmed storage availability, not the live link. */
 void net_saved_credentials_update(bool available);
 

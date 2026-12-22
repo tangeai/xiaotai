@@ -15,3 +15,15 @@ target_link_options(cloud_service PRIVATE
     -Wl,--wrap=xiaotai_mqtt_subscribe -Wl,--wrap=xiaotai_mqtt_wait_stopped
     -Wl,--wrap=xiaotai_mqtt_request_stop -Wl,--wrap=xiaotai_mqtt_create)
 target_include_directories(cloud_service PRIVATE ../../rtc/include ../../rtc/tirtc/include)
+
+set_source_files_properties(live_pump_test.c ../src/live_pump.c PROPERTIES
+    INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/../../../core/media/include")
+xiaotai_host_test(net_live_pump SOURCES live_pump_test.c
+    ../src/cloud_rtc.c ../src/live_pump.c LINK xiaotai_api INCLUDE_ONLY xiaotai_hal)
+target_compile_definitions(net_live_pump PRIVATE XIAOTAI_CLOUD_TIRTC=1)
+target_link_options(net_live_pump PRIVATE
+    -Wl,--wrap=xiaotai_media_take -Wl,--wrap=xiaotai_media_submit
+    -Wl,--wrap=xiaotai_task_create
+    -Wl,--wrap=xiaotai_clock_synced -Wl,--wrap=xiaotai_clock_unix_ms
+    -Wl,--wrap=xiaotai_random)
+target_include_directories(net_live_pump PRIVATE ../src ../../rtc/include ../../rtc/tirtc/include)
