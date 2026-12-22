@@ -591,6 +591,14 @@ def check_include(
     if target_mod is None or target_mod == caller_mod:
         return None
 
+    # PRD §1.4、§5.5：④a 仅能交换标准帧，② 仍通过媒体控制口操作管线。
+    if target_mod == "media" and header in (
+        "xiaotai/media_frame.h", "core/media/include/xiaotai/media_frame.h",
+    ):
+        if caller_mod in NET_MODULES:
+            return None
+        return ("CR-01", f"{header} 仅限 ④a 传输与 ④b 媒体管线交换标准帧")
+
     # port 私有实现头严禁跨层引用
     if target_mod == "port" and caller_mod not in ("port", "port_public"):
         return ("CR-01", f"{header} 是 ⑦ 的内部实现，只能使用 port/include/ 的公开头")

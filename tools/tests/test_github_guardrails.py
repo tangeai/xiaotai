@@ -17,6 +17,12 @@ REPO = Path(__file__).resolve().parents[2]
 
 
 class ProtectedPathTests(unittest.TestCase):
+    def test_media_contracts_require_interface_change(self):
+        for name in ("media_control", "media_frame"):
+            path = f"core/media/include/xiaotai/{name}.h"
+            with self.subTest(path=path):
+                self.assertEqual(gates.protected_changes([path]), [path])
+
     def test_cloud_service_header_protection_is_exact(self):
         header = "net/api/include/xiaotai/cloud_service.h"
         rules = (REPO / ".github/CODEOWNERS").read_text(encoding="utf-8").splitlines()

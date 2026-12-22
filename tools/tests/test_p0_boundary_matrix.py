@@ -74,6 +74,27 @@ class Fixture(unittest.TestCase):
 
 
 class BoundaryMatrix(Fixture):
+    def test_media_contract_visibility(self):
+        for name in ("media_frame", "media_control"):
+            header = f"xiaotai/{name}.h"
+            full = f"core/media/include/{header}"
+            write(self.root, full)
+            for path, allowed in (
+                (MEDIA, True),
+                (APP, False),
+                (CORE, name == "media_control"),
+                ("net/rtc/src/transport.c", name == "media_frame"),
+                ("net/src/transport.c", name == "media_frame"),
+                (ADAPTER, name == "media_frame"),
+            ):
+                for include in (header, full):
+                    with self.subTest(path=path, include=include):
+                        file = write(self.root, path, f'#include "{include}"\n')
+                        hits = [f for f in boundaries.check_sources(self.root) if f.path == path]
+                        file.unlink()
+                        expected = [] if allowed else [("CR-01", 1)]
+                        self.assertEqual([(f.rule, f.line) for f in hits], expected)
+
     def test_cr01_matrix(self):
         for path, good, bad in ROWS:
             for names, allowed in ((good, True), (bad, False)):
