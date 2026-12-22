@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: MIT
 #include "xiaotai/media_control.h"
 
+#ifdef __cplusplus
+#include <type_traits>
+#define CHECK(name, args) static_assert(std::is_same_v<decltype(&xiaotai_media_##name), xiaotai_media_status_t (*) args>, #name)
+#else
 #define CHECK(name, args) _Static_assert(_Generic(&xiaotai_media_##name, xiaotai_media_status_t (*) args: 1, default: 0), #name)
+#endif
 CHECK(prepare, (uint64_t, const xiaotai_media_config_t *));
 CHECK(start, (uint64_t));
 CHECK(set_capture, (uint64_t, bool));
@@ -10,3 +15,15 @@ CHECK(set_output, (unsigned, bool));
 CHECK(get_output, (unsigned *, bool *));
 CHECK(play_prompt, (uint32_t));
 CHECK(stop, (uint64_t, uint32_t));
+CHECK(prepare_profile, (uint64_t, const xiaotai_media_config_t *, xiaotai_playback_policy_t,
+                        xiaotai_h264_profile_t));
+CHECK(get_diagnostics, (uint64_t, xiaotai_media_diagnostics_t *));
+
+#ifdef __cplusplus
+#define CHECK_COUNTER(field) static_assert(std::is_same_v<decltype(xiaotai_media_diagnostics_t::field), uint64_t>, #field)
+#else
+#define CHECK_COUNTER(field) _Static_assert(_Generic(((xiaotai_media_diagnostics_t *)0)->field, uint64_t: 1, default: 0), #field)
+#endif
+CHECK_COUNTER(audio_read_errors);
+CHECK_COUNTER(capture_overruns);
+CHECK_COUNTER(playback_write_errors);
