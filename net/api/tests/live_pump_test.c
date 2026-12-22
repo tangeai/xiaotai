@@ -7,7 +7,9 @@
  *      in-flight downlink callbacks and uplink borrows have drained.
  *   4. Stale/zero generation rejection (INVALID_STATE / INVALID_ARG).
  *   5. RTC owner thread / drive callback protection (no self-pumping).
- *   6. Teardown order independence & task_create failure cleanup. */
+ *   6. Teardown order independence & task_create failure cleanup.
+ *   7. Deterministic cross-generation double-stop ABA/TOCTOU isolation.
+ *   8. Concurrent multi-round cross-generation stop/start stress. */
 #include "xiaotai/live_assembly.h"
 #include "xiaotai/board_ops.h"
 #include "xiaotai/cloud_service.h"
@@ -42,8 +44,11 @@ static xiaotai_live_pump_t s_pump;
 static xiaotai_signal_t s_rtc_ev_sig, s_sent_sig, s_submit_sig;
 static xiaotai_signal_t s_hold_entered, s_hold_release;
 static xiaotai_signal_t s_owner_check_done;
+static xiaotai_signal_t s_aba_entered, s_aba_release;
+static atomic_uint_least64_t s_aba_trap_gen;
+static atomic_bool s_aba_armed;
 
-static xiaotai_cloud_service_rtc_event s_events[64];
+static xiaotai_cloud_service_rtc_event s_events[128];
 static atomic_uint s_ev_pub;
 static unsigned s_ev_cons;
 
@@ -403,6 +408,17 @@ typedef struct {
     atomic_int result;
 } stop_thread_arg_t;
 
+/* Test-only interleaving hook invoked inside live_pump_stop under LIVE_PUMP_INTERLEAVING_TEST. */
+void live_pump_test_stop_window(uint64_t gen);
+void live_pump_test_stop_window(uint64_t gen)
+{
+    if (atomic_load(&s_aba_armed) && gen == atomic_load(&s_aba_trap_gen) &&
+        atomic_exchange(&s_aba_armed, false)) {
+        xiaotai_signal_give(&s_aba_entered);
+        assert(xiaotai_signal_take(&s_aba_release, 3000));
+    }
+}
+
 static void *stop_thread_main(void *p)
 {
     stop_thread_arg_t *arg = (stop_thread_arg_t *)p;
@@ -422,6 +438,8 @@ int main(void)
     assert(xiaotai_signal_init(&s_hold_entered) == XIAOTAI_OK);
     assert(xiaotai_signal_init(&s_hold_release) == XIAOTAI_OK);
     assert(xiaotai_signal_init(&s_owner_check_done) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&s_aba_entered) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&s_aba_release) == XIAOTAI_OK);
 
     static const xiaotai_module_t mod = {.name = "live_pump_test", .init = fw_init};
     static const xiaotai_module_t *mods[] = {&mod};
@@ -657,6 +675,98 @@ int main(void)
     expect_rtc(4, RTC(ENDED));
     expect_rtc(4, RTC(CLOSED));
 
+    /* ---- Case 7: Deterministic cross-generation double-stop ABA/TOCTOU isolation ---- */
+    assert(CS(rtc_start)(s, RTC(LISTEN), 5) == XIAOTAI_OK);
+    expect_rtc(5, RTC(READY));
+    assert(pump.start(5, 7, 13) == XIAOTAI_OK);
+    atomic_store(&s_accept_inbound, true);
+    s_rtc_cfg.wake(s_rtc_cfg.wake_ctx);
+    expect_rtc(5, RTC(CONNECTED));
+
+    /* Thread A enters stop(5) and deterministically pauses before claiming stop ownership. */
+    atomic_store(&s_aba_trap_gen, 5U);
+    atomic_store(&s_aba_armed, true);
+    stop_thread_arg_t st_aba = {.pump = pump, .gen = 5};
+    pthread_t th_aba;
+    assert(pthread_create(&th_aba, NULL, stop_thread_main, &st_aba) == 0);
+    assert(xiaotai_signal_take(&s_aba_entered, 3000));
+
+    /* While Thread A is paused inside stop(5), Thread B stops gen 5, switches RTC to gen 6,
+     * and starts pump for gen 6 (RUNNING). */
+    assert(pump.stop(5) == XIAOTAI_OK);
+    stop_rtc_and_drain(s, 5);
+    expect_rtc(5, RTC(ENDED));
+    expect_rtc(5, RTC(CLOSED));
+
+    assert(CS(rtc_start)(s, RTC(LISTEN), 6) == XIAOTAI_OK);
+    expect_rtc(6, RTC(READY));
+    assert(pump.start(6, 8, 14) == XIAOTAI_OK);
+    atomic_store(&s_accept_inbound, true);
+    s_rtc_cfg.wake(s_rtc_cfg.wake_ctx);
+    expect_rtc(6, RTC(CONNECTED));
+
+    /* Release stale Thread A: MUST return INVALID_STATE and MUST NOT stop gen 6! */
+    xiaotai_signal_give(&s_aba_release);
+    assert(pthread_join(th_aba, NULL) == 0);
+    assert(atomic_load(&st_aba.finished));
+    assert(atomic_load(&st_aba.result) == XIAOTAI_ERR_INVALID_STATE);
+
+    /* Gen 6 uplink and downlink MUST remain completely healthy after stale stop(5) returns. */
+    const unsigned sent_audio_before_g6 = atomic_load(&s_sent_audio);
+    atomic_store(&s_take_supply_audio, true);
+    wait_u32(&s_sent_audio, sent_audio_before_g6 + 1U);
+    assert(atomic_load(&s_last_sent_audio_stream) == 8U);
+
+    const unsigned submit_audio_before_g6 = atomic_load(&s_submit_audio);
+    atomic_store(&s_down_audio_stream, 8U);
+    atomic_store(&s_inject_down_audio, true);
+    s_rtc_cfg.wake(s_rtc_cfg.wake_ctx);
+    wait_u32(&s_submit_audio, submit_audio_before_g6 + 1U);
+    assert(atomic_load(&s_last_submit_gen) == 6U);
+
+    /* Normal stop(6) drains and closes gen 6 cleanly. */
+    assert(pump.stop(6) == XIAOTAI_OK);
+    assert(pump.stop(6) == XIAOTAI_ERR_INVALID_STATE);
+    stop_rtc_and_drain(s, 6);
+    expect_rtc(6, RTC(ENDED));
+    expect_rtc(6, RTC(CLOSED));
+
+    /* ---- Case 8: Concurrent multi-round cross-generation stress (no hooks) ---- */
+    for (uint64_t g = 7U; g <= 12U; ++g) {
+        const uint8_t a_stream = (uint8_t)(g + 10U);
+        const uint8_t v_stream = (uint8_t)(g + 20U);
+        assert(CS(rtc_start)(s, RTC(LISTEN), g) == XIAOTAI_OK);
+        expect_rtc(g, RTC(READY));
+        assert(pump.start(g, a_stream, v_stream) == XIAOTAI_OK);
+        atomic_store(&s_accept_inbound, true);
+        s_rtc_cfg.wake(s_rtc_cfg.wake_ctx);
+        expect_rtc(g, RTC(CONNECTED));
+
+        /* Race a stale stop(g - 1) and two concurrent stop(g) calls. */
+        stop_thread_arg_t r_stale = {.pump = pump, .gen = g - 1U};
+        stop_thread_arg_t r_cur1 = {.pump = pump, .gen = g};
+        stop_thread_arg_t r_cur2 = {.pump = pump, .gen = g};
+        pthread_t t_stale, t_cur1, t_cur2;
+        assert(pthread_create(&t_stale, NULL, stop_thread_main, &r_stale) == 0);
+        assert(pthread_create(&t_cur1, NULL, stop_thread_main, &r_cur1) == 0);
+        assert(pthread_create(&t_cur2, NULL, stop_thread_main, &r_cur2) == 0);
+        assert(pthread_join(t_stale, NULL) == 0);
+        assert(pthread_join(t_cur1, NULL) == 0);
+        assert(pthread_join(t_cur2, NULL) == 0);
+
+        assert(atomic_load(&r_stale.result) == XIAOTAI_ERR_INVALID_STATE);
+        const int res1 = atomic_load(&r_cur1.result);
+        const int res2 = atomic_load(&r_cur2.result);
+        const bool one_ok =
+            (res1 == XIAOTAI_OK && (res2 == XIAOTAI_ERR_BUSY || res2 == XIAOTAI_ERR_INVALID_STATE)) ||
+            (res2 == XIAOTAI_OK && (res1 == XIAOTAI_ERR_BUSY || res1 == XIAOTAI_ERR_INVALID_STATE));
+        assert(one_ok);
+
+        stop_rtc_and_drain(s, g);
+        expect_rtc(g, RTC(ENDED));
+        expect_rtc(g, RTC(CLOSED));
+    }
+
     assert(CS(session_destroy)(&s) == XIAOTAI_OK);
     xiaotai_http_host_set_responder(NULL, NULL, false);
     xiaotai_framework_reset();
@@ -666,6 +776,8 @@ int main(void)
     xiaotai_signal_deinit(&s_hold_entered);
     xiaotai_signal_deinit(&s_hold_release);
     xiaotai_signal_deinit(&s_owner_check_done);
+    xiaotai_signal_deinit(&s_aba_entered);
+    xiaotai_signal_deinit(&s_aba_release);
     printf("net_live_pump: PASS\n");
     return 0;
 }
