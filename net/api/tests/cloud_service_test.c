@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "xiaotai/cloud_service.h"
 #include "xiaotai_http_host.h"
+#include "xiaotai_mem_host.h"
 #include "xiaotai_mqtt_host.h"
 #include "xiaotai/port/os.h"
 #include <assert.h>
@@ -57,9 +58,116 @@ int64_t __wrap_xiaotai_clock_unix_ms(void)
 {
     return 1800000000999LL;
 }
+static xiaotai_cloud_service_session_options config = {
+    .override_base = "http://base.test", .bind_budget_ms = 10000, .cleanup_margin_ms = 1000};
+typedef xiaotai_cloud_service_selftest_result Diagnostic;
+static const xiaotai_cloud_service_profile_fields sample = {
+    .version = "3.0.0-dev", .chip = "model", .board = "board", .family = "demo", .hw_rev = "1"};
+static atomic_uint http_calls;
+extern atomic_uint diagnostic_events;
+static xiaotai_cloud_service_session *during_login;
+static const char *services_document;
+
+static void diagnostic_error(const xiaotai_cloud_service_session *s,
+                             const xiaotai_cloud_service_session_options *opts,
+                             const xiaotai_cloud_service_profile_fields *f, xiaotai_err_t expected)
+{
+    Diagnostic r;
+    memset(&r, 1, sizeof r);
+    assert(xiaotai_cloud_service_selftest(s, opts, f, &r) == expected);
+    assert(!r.demo_code && !r.bind_reports && !r.granted && !r.logged_in && !r.profiled &&
+           !r.contacts && !r.devices && !r.wechat && !r.faults_total && !r.faults_safe &&
+           !r.requests && !r.refused);
+}
+
+static void diagnostic_ok(const xiaotai_cloud_service_session *s,
+                          const xiaotai_cloud_service_session_options *opts)
+{
+    unsigned calls = http_calls, events = diagnostic_events;
+    int64_t live = xiaotai_mem_host_outstanding();
+    Diagnostic r;
+    assert(!xiaotai_cloud_service_selftest(s, opts, &sample, &r));
+    assert(r.demo_code == 482913 && r.bind_reports == 2 && r.granted && r.logged_in && r.profiled);
+    assert(r.contacts == 4 && r.devices == 2 && r.wechat == 2);
+    assert(r.faults_total == 16 && r.faults_safe == 16 && r.requests == 21 && !r.refused);
+    assert(http_calls == calls && diagnostic_events == events && live == xiaotai_mem_host_outstanding());
+}
+
+static void diagnostics(void)
+{
+    diagnostic_ok(NULL, NULL);
+    diagnostic_error(NULL, NULL, NULL, XIAOTAI_ERR_INVALID_ARG);
+    assert(xiaotai_cloud_service_selftest(NULL, NULL, &sample, NULL) == XIAOTAI_ERR_INVALID_ARG);
+    xiaotai_mem_host_fail_nth(1);
+    diagnostic_error(NULL, NULL, &sample, XIAOTAI_ERR_NO_MEM);
+    assert(!xiaotai_mem_host_fail_pending());
+
+    xiaotai_cloud_service_session_options opts = {.builtin_url = "https://base.test/path/services"};
+    diagnostic_ok(NULL, &opts);
+    strcpy(opts.override_base, "ftp://x");
+    diagnostic_error(NULL, &opts, &sample, XIAOTAI_FAIL);
+    strcpy(opts.builtin_url, "ftp://x");
+    strcpy(opts.override_base, "http://base.test/");
+    diagnostic_ok(NULL, &opts);
+    opts.override_base[0] = 0;
+    diagnostic_error(NULL, &opts, &sample, XIAOTAI_FAIL);
+    opts.builtin_url[0] = 0;
+    diagnostic_error(NULL, &opts, &sample, XIAOTAI_FAIL);
+    xiaotai_cloud_service_profile_fields f = sample;
+#define UNTERMINATED(member) do { \
+        f = sample; opts = config; \
+        memset(member, 'x', sizeof member); \
+        diagnostic_error(NULL, &opts, &f, XIAOTAI_ERR_INVALID_SIZE); \
+    } while (0)
+    UNTERMINATED(opts.override_base);
+    UNTERMINATED(opts.builtin_url);
+    UNTERMINATED(f.version);
+    UNTERMINATED(f.chip);
+    UNTERMINATED(f.board);
+    UNTERMINATED(f.hw_rev);
+    UNTERMINATED(f.family);
+#undef UNTERMINATED
+    Diagnostic r;
+    f = sample;
+    strcpy(f.version, "next");
+    assert(xiaotai_cloud_service_selftest(NULL, NULL, &f, &r) == XIAOTAI_FAIL);
+    assert(r.logged_in && !r.profiled && !r.contacts && !r.faults_total && r.requests == 3);
+
+    const char *docs[] = {"{\"device-srv\":\"ftp://x\"}", "{\"device-srv\":\"http://dev.test\"}",
+                          "{\"device-srv\":\"http://dev.test\",\"call-srv\":\"ftp://x\"}"};
+    xiaotai_cloud_service_login_fields login = {.identity = {"fixture", "test"}, .fingerprint = "fixture"};
+    for (unsigned i = 0; i < 3; ++i) {
+        xiaotai_cloud_service_session *s;
+        assert(!xiaotai_cloud_service_session_create(&config, &s));
+        diagnostic_error(s, &config, &sample, XIAOTAI_ERR_INVALID_ARG);
+        diagnostic_ok(s, NULL);
+        assert(xiaotai_cloud_service_profile(s, &sample) == XIAOTAI_ERR_INVALID_STATE);
+        services_document = docs[i];
+        during_login = s;
+        xiaotai_err_t e = xiaotai_cloud_service_session_login(s, &login, 500);
+        assert(!during_login);
+        services_document = NULL;
+        unsigned calls = http_calls, events = diagnostic_events;
+        if (!i) {
+            assert(e);
+            diagnostic_error(s, NULL, &sample, XIAOTAI_FAIL);
+            assert(http_calls == calls && diagnostic_events == events);
+            assert(!xiaotai_cloud_service_session_login(s, &login, 500));
+            diagnostic_ok(s, NULL);
+        } else {
+            assert(!e && xiaotai_cloud_service_selftest(s, NULL, &sample, &r) == XIAOTAI_FAIL);
+            assert(r.logged_in && r.profiled && !r.contacts && r.requests == 4 && !r.faults_total);
+            assert(http_calls == calls && diagnostic_events == events);
+        }
+        assert(!xiaotai_cloud_service_profile(s, &sample));
+        assert(!xiaotai_cloud_service_session_destroy(&s));
+    }
+}
+
 static void respond(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_http_host_reply_t *r)
 {
     (void)ctx;
+    ++http_calls;
     if (strstr(q->url, "/presence")) {
         assert(!strcmp(q->url, "http://call.test/v1/call/group/device/presence") &&
                q->method == XIAOTAI_HTTP_POST);
@@ -107,14 +215,17 @@ static void respond(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_htt
         body = busy ? "{\"code\":40901}"
                     : "{\"code\":200,\"data\":{\"code\":\"123456\",\"temp_client_id\":\"guest\",\"temp_token\":"
                       "\"test\"}}";
+    if (during_login && strstr(q->url, "/services")) {
+        diagnostic_error(during_login, NULL, &sample, XIAOTAI_ERR_BUSY);
+        during_login = NULL;
+        body = services_document;
+    }
     if (reply)
         body = reply;
     r->body = (const uint8_t *)body;
     r->body_size = strlen(body);
     r->status = 200;
 }
-static xiaotai_cloud_service_session_options config = {
-    .override_base = "http://base.test", .bind_budget_ms = 10000, .cleanup_margin_ms = 1000};
 static xiaotai_cloud_service_report_fields report = {.fingerprint = "fixture"};
 static void matrix(void);
 static void extra(void);
@@ -141,7 +252,9 @@ int main(int argc, char **argv)
     assert(xiaotai_cloud_service_session_login(s, &login, 500) == XIAOTAI_ERR_INVALID_STATE && !stamp);
     synced = true;
     assert(!xiaotai_cloud_service_session_login(s, &login, 500) && stamp && nonce_calls == 2);
+    diagnostic_ok(s, NULL);
     authenticated(s);
+    diagnostics();
     assert(!xiaotai_cloud_service_session_destroy(&s) && !s);
     assert(!xiaotai_cloud_service_session_create(&config, &s));
     char code[17];
@@ -153,6 +266,7 @@ int main(int argc, char **argv)
     assert(!xiaotai_cloud_service_bind_report(s, &report, 500));
     busy = true;
     assert(xiaotai_cloud_service_bind_report(s, &report, 500) == XIAOTAI_ERR_BUSY);
+    diagnostic_ok(s, NULL);
     assert(!xiaotai_cloud_service_bind_code(s, code, sizeof code, &expiry) && !strcmp(code, "123456") &&
            !expiry.known && !expiry.remaining_ms);
     assert(!xiaotai_cloud_service_session_destroy(&s));
@@ -607,6 +721,7 @@ static void extra(void)
     assert(xiaotai_cloud_service_bind_close(s) == XIAOTAI_ERR_BUSY);
     assert(!xiaotai_cloud_service_call_cancel(s, "abc"));
     assert(xiaotai_cloud_service_session_destroy(&s) == XIAOTAI_ERR_BUSY && s);
+    diagnostic_error(s, NULL, &sample, XIAOTAI_ERR_INVALID_STATE);
     assert(xiaotai_cloud_service_call_reject(s, "abc") == XIAOTAI_ERR_INVALID_STATE);
     pause_reject = false;
     assert(!pthread_join(task, NULL));

@@ -15,12 +15,14 @@ typedef xiaotai_cloud_service_bind_reason Reason;
 typedef xiaotai_cloud_service_delivery Delivery;
 typedef xiaotai_cloud_service_grant_ref Grant;
 typedef struct Binding Binding;
+enum discovery_state { DISCOVERY_NEW, DISCOVERY_FAILED, DISCOVERY_READY };
 enum admission { BUSINESS = 1, REJECT = 2, EXCLUSIVE = 4, DRAINING = 8, TICK = 16 };
 struct xiaotai_cloud_service_session {
     xiaotai_cloud_service_session_options opts;
     char url[256], device[65], token[1024];
     xiaotai_discovery_t services;
-    bool discovered;
+    // Only READY publishes services. Once published the table is immutable.
+    atomic_uint discovery;
     atomic_uint gate;
     uint32_t serial, grant_generation;
     uint64_t access_generation, last_rtc;

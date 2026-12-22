@@ -47,13 +47,13 @@ void xiaotai_cloud_service_identity_clear(Identity *id)
 
 static xiaotai_err_t discover(Session *s, char *body, uint32_t ms)
 {
-    if (s->discovered)
+    if (atomic_load(&s->discovery) == DISCOVERY_READY)
         return XIAOTAI_OK;
     const char *required[] = {"device"};
     xiaotai_discovery_result_t r;
     xiaotai_err_t err =
         xiaotai_discovery_fetch(s->url, ms, required, 1, body, XIAOTAI_DISCOVERY_DOCUMENT_MAX, &s->services, &r);
-    s->discovered = !err;
+    atomic_store(&s->discovery, err ? DISCOVERY_FAILED : DISCOVERY_READY);
     return err;
 }
 
@@ -197,6 +197,7 @@ xiaotai_err_t xiaotai_cloud_service_session_create(const xiaotai_cloud_service_s
     Session *s = xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1, sizeof *s);
     if (!s)
         return XIAOTAI_ERR_NO_MEM;
+    atomic_init(&s->discovery, DISCOVERY_NEW);
     s->opts = *opts;
     if (!s->opts.http_ms)
         s->opts.http_ms = XIAOTAI_API_TIMEOUT_MS;
