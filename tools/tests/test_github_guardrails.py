@@ -23,23 +23,31 @@ class ProtectedPathTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(gates.protected_changes([path]), [path])
 
+    def last_owner_rule(self, path):
+        # Last matching rule wins. Directory rules cover their descendants.
+        rules = (REPO / ".github/CODEOWNERS").read_text(encoding="utf-8").splitlines()
+        for line in reversed(rules):
+            fields = line.partition("#")[0].split()
+            if fields:
+                pattern = fields[0].lstrip("/")
+                if gates._glob_match(path, pattern + "**" if pattern.endswith("/") else pattern):
+                    return fields
+        self.fail(f"No CODEOWNERS match for {path}")
+
+    def test_hal_video_encoder_requires_interface_change(self):
+        path = "hal/include/xiaotai/hal_video_encoder.h"
+        self.assertEqual(gates.protected_changes([path]), [path])
+        self.assertEqual(self.last_owner_rule(path)[1:], ["@tangeai-60"])
+
     def test_cloud_service_header_protection_is_exact(self):
         header = "net/api/include/xiaotai/cloud_service.h"
-        rules = (REPO / ".github/CODEOWNERS").read_text(encoding="utf-8").splitlines()
         for path in (header, "net/api/src/cloud_service.c", "net/api/include/xiaotai/api.h"):
             with self.subTest(path=path):
-                # Last matching rule wins. Directory rules cover their descendants.
-                matches = []
-                for line in rules:
-                    fields = line.partition("#")[0].split()
-                    if fields:
-                        pattern = fields[0].lstrip("/")
-                        if gates._glob_match(path, pattern + "**" if pattern.endswith("/") else pattern):
-                            matches.append(fields)
+                rule = self.last_owner_rule(path)
                 if path == header:
-                    self.assertEqual(matches[-1], ["/" + header, "@tangeai-60"])
+                    self.assertEqual(rule, ["/" + header, "@tangeai-60"])
                 else:
-                    self.assertEqual(matches[-1][1:], ["@tangeai/xiaozhengtai"])
+                    self.assertEqual(rule[1:], ["@tangeai/xiaozhengtai"])
             with self.subTest(guardrails=path):
                 self.assertEqual(gates.is_protected_path(path), path == header)
 

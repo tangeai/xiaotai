@@ -111,6 +111,9 @@ ALLOWED_MODULE_DEPS: dict[str, set[str]] = {
     "firmware": {"port_public"},  # 启动装配按路径模式额外许可，不整体豁免
 }
 FORBIDDEN_CALLER_HEADERS: dict[str, frozenset[str]] = {
+    # ④a 只交换标准媒体帧，不得通过存量 HAL 白名单直接操作视频编码器。
+    **{module: frozenset({"xiaotai/hal_video_encoder.h", "hal/include/xiaotai/hal_video_encoder.h"})
+       for module in NET_MODULES},
     "core": frozenset({"xiaotai/api.h", "net/api/include/xiaotai/api.h"}),
 }
 
