@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "devices": {
+    "axp2101": {
+      "role": "power",
+      "models": ["AXP2101"],
+      "buses": ["i2c"],
+      "required_pins": [],
+      "required_parameters": ["policy"],
+      "optional_parameters": [],
+      "capabilities": ["ldo", "battery_percent", "vbat", "charge_phase", "vbus_good", "charge_limit", "power_off"],
+      "sdk_components": [],
+      "targets": ["esp32s3", "host"]
+    }
+  }
+}
