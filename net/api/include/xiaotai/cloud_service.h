@@ -387,6 +387,102 @@ xiaotai_err_t xiaotai_cloud_service_online_snapshot(
     xiaotai_cloud_service_session *s,
     xiaotai_cloud_service_online_stats *out_snapshot);
 
+/* 在 rtc_connect 接纳前由串行工作线程只读复制 ai_access 返回的角色标识，
+ * 不发起 I/O，不消费引用。仅接受本会话当前登录代、当前访问代的 AI 引用；
+ * 其他来源、跨会话、重登、访问槽置换、退出或连接接纳后均为 INVALID_STATE。
+ * 仅返回非敏感 role_id，不返回凭据、令牌、端点或用户标识。副本归调用方，
+ * 引用失效不影响已取得的副本。角色缺省或为空时成功写入空串。
+ * cap 为字节数，含结尾 NUL（最多需 65 字节）。容量不足（含零）返回
+ * INVALID_SIZE，不截断。空指针 INVALID_ARG，准入冲突 BUSY，失败时清零可写输出。 */
+xiaotai_err_t xiaotai_cloud_service_ai_role_id(
+    xiaotai_cloud_service_session *s,
+    xiaotai_cloud_service_access_ref ref,
+    char *out_role_id,
+    size_t cap);
+
+/* 来电信令与 RTC 连接是两条独立的事件流。下列事件通过框架队列按来源顺序
+ * 复制整个值到 data，size 为对应结构大小。订阅者在回调中复制，交工作线程
+ * 按代过滤，不在回调中调用会话操作。事件不含会话指针或传输句柄。 */
+#define XIAOTAI_EVENT_CLOUD_SERVICE_CALL_SIGNAL "cloud.service.call_signal"
+typedef enum {
+    XIAOTAI_CLOUD_SERVICE_CALL_INCOMING,
+    XIAOTAI_CLOUD_SERVICE_CALLEE_ANSWERED,
+    XIAOTAI_CLOUD_SERVICE_CALL_CANCEL,
+    XIAOTAI_CLOUD_SERVICE_CALL_REJECT,
+    XIAOTAI_CLOUD_SERVICE_ROOM_CANCEL
+} xiaotai_cloud_service_signal_kind;
+
+typedef struct {
+    uint64_t online_generation;
+    xiaotai_cloud_service_signal_kind kind;
+    char room_id[64];
+    char caller_id[65];
+} xiaotai_cloud_service_call_signal;
+
+/* 每次 online_start 成功后读取一次本进程唯一、非零且不复用的在线代。
+ * 断线重连不换代。停止后旧代事件失效，再次启动须重新读取。沿用 online_snapshot
+ * 的准入，未启动或已停止 INVALID_STATE，空指针 INVALID_ARG，失败时输出清零。
+ * ④a 在接收时固定来源代。仅在本代在线服务有效时，按枚举顺序将 call_incoming、
+ * callee_answered、call_cancel、call_reject、room_cancel 分别映射为上列类型。
+ * 每条合法信令投递一次，不透传原始报文。房间必填，来电主叫必填，其余允许为空。
+ * 过滤顶层或载荷中标记的微信通道及微信通话，丢弃未知类型、
+ * 畸形或超长字段，不截断。入队失败计入丢弃，不伪造取消或自动拒接。
+ * ②按在线代、房间与业务状态处理重发及已接听通知，拒接仍走独立 call_reject。 */
+xiaotai_err_t xiaotai_cloud_service_online_generation(
+    xiaotai_cloud_service_session *s,
+    uint64_t *out_generation);
+
+#define XIAOTAI_CLOUD_SERVICE_RTC_COMMAND_MAX 2048U
+#define XIAOTAI_EVENT_CLOUD_SERVICE_RTC_COMMAND "cloud.service.rtc.command"
+#define XIAOTAI_EVENT_CLOUD_SERVICE_RTC_KEY "cloud.service.rtc.key"
+
+typedef struct {
+    uint64_t generation;
+    uint32_t word;
+    uint16_t size;
+    uint8_t data[XIAOTAI_CLOUD_SERVICE_RTC_COMMAND_MAX];
+} xiaotai_cloud_service_rtc_command_event;
+
+typedef struct {
+    uint64_t generation;
+    uint8_t stream;
+} xiaotai_cloud_service_rtc_key_event;
+
+/* COMMAND 保留对端完整命令字和前 size 字节，余下清零。不假设文本或终止符。
+ * KEY 表示对端请求本地指定视频流的关键帧。两者仅交付给当前 RTC 代，
+ * 在 CONNECTED 之后、ENDED 之前投递。连接成功同批收到的通知须按此序缓存交付。
+ * 丢弃旧连接的回调。④a 收到当前连接的非法长度、暂存溢出或事件入队失败时，
+ * 以 FAIL 结束该代并排空，不阻塞回调。已入队的迟到事件仍须由订阅者按代过滤。
+ *
+ * 以下三项由可阻塞工作线程串行调用，按需逐次提交给④a的 RTC 所有者执行。
+ * 要求该会话本代已 CONNECTED。空会话、零代次或非零长度却无数据 INVALID_ARG，
+ * 非当前代、未连接或已结束 INVALID_STATE，切换、排空或队列满 BUSY，不等空位。
+ * 输入借至返回，排队前复制。断开或销毁时停止接纳，取消未执行项并返回
+ * INVALID_STATE，已执行中的操作与其副本均排空后才允许 CLOSED 或销毁成功。
+ * OK 表示后端接受，不能推断对端已收到。等待上限为会话 http_ms，超时 TIMEOUT，
+ * 尚未执行的项撤销，已提交的结果未知，不自动重发。分配失败 NO_MEM，
+ * 缺后端能力 NOT_SUPPORTED，其他传输错误 FAIL。 */
+xiaotai_err_t xiaotai_cloud_service_rtc_subscribe_audio(
+    xiaotai_cloud_service_session *s,
+    uint64_t generation,
+    uint8_t stream,
+    bool on);
+
+/* 请求对端在指定视频流发送关键帧。 */
+xiaotai_err_t xiaotai_cloud_service_rtc_request_key(
+    xiaotai_cloud_service_session *s,
+    uint64_t generation,
+    uint8_t stream);
+
+/* 逐字节发送，不改写命令字。size 为 0 时允许 data 为 NULL，
+ * 超过 XIAOTAI_CLOUD_SERVICE_RTC_COMMAND_MAX 返回 INVALID_SIZE，不分片。 */
+xiaotai_err_t xiaotai_cloud_service_rtc_send_command(
+    xiaotai_cloud_service_session *s,
+    uint64_t generation,
+    uint32_t word,
+    const uint8_t *data,
+    size_t size);
+
 #ifdef __cplusplus
 }
 #endif

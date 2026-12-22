@@ -26,6 +26,7 @@ PROTECTED_GLOBS = (
     "core/media/include/xiaotai/media_frame.h",
     "core/media/include/xiaotai/media_control.h",
     "net/api/include/xiaotai/cloud_service.h",
+    "net/api/include/xiaotai/cloud_media_bridge.h",
     "hal/drivers/**/include/**",
     "boards/schema/**",
     "docs/framework/architecture/**",
