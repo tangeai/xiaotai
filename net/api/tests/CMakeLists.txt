@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 xiaotai_host_test(api SOURCES api_test.c LINK xiaotai_api)
-# Keep the frame include directory local to the bridge contract.
-set_source_files_properties(cloud_media_bridge_contract.c PROPERTIES
+# Only the bridge and its tests need the frame declarations.
+set_source_files_properties(cloud_media_bridge_contract.c cloud_extension_test.c ../src/cloud_rtc.c PROPERTIES
     INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/../../../core/media/include")
 xiaotai_host_test(cloud_service SOURCES cloud_service_test.c cloud_extension_test.c
     cloud_control_contract.c cloud_media_bridge_contract.c

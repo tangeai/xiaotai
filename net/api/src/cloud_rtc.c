@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "cloud_internal.h"
+#include "xiaotai/cloud_media_bridge.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/rtc_backend.h"
 #ifdef XIAOTAI_CLOUD_TIRTC
@@ -15,6 +16,38 @@ static atomic_bool occupied;
 static uint64_t highest;
 
 enum Phase { STARTING, READY, WRITING, PENDING, DIALING, CONNECTED, CLOSING };
+typedef xiaotai_cloud_service_rtc_command_event Command;
+typedef xiaotai_cloud_service_rtc_key_event Key;
+typedef xiaotai_cloud_media_bridge_options Options;
+typedef xiaotai_media_frame_t Frame;
+typedef xiaotai_frame_result_t Result;
+
+enum BridgeState { BRIDGE_OPEN, BRIDGE_BOUND, BRIDGE_CLOSED };
+enum Operation { AUDIO, KEY, COMMAND };
+enum RequestState { FREE, BUILDING, QUEUED, EXECUTING, COMPLETE, ABANDONED, SHUT };
+typedef struct {
+    atomic_int state;
+    enum Operation op;
+    uint8_t stream;
+    bool on;
+    Command command;
+    int64_t deadline;
+    xiaotai_err_t result;
+} Request;
+
+typedef struct {
+    bool key;
+    union { Command command; Key request; };
+} Notification;
+
+typedef struct {
+    atomic_bool producing, full;
+    bool need_key;
+    xiaotai_rtc_frame_t frame;
+    uint8_t *data;
+    size_t size;
+} Lane;
+
 typedef struct CloudRtc {
     Session *session;
     uint64_t generation;
@@ -26,7 +59,14 @@ typedef struct CloudRtc {
     /* Published together by WRITING -> PENDING. */
     xiaotai_api_ai_t access;
     bool device;
+    Request control;
+    atomic_int bridge_state;
+    Options bridge;
+    Lane audio, video;
     /* Owner only, including inline callbacks. */
+    bool delivery_failed, down_need_key;
+    Notification early[4];
+    unsigned count;
     bool started, stopped, ended, expired;
     int64_t deadline;
     xiaotai_rtc_conn_t conn;
@@ -68,6 +108,398 @@ static xiaotai_err_t mapped(xiaotai_err_t e)
     }
 }
 
+/* A single slot suffices for the serialized worker. A timed-out caller
+ * can revoke an unclaimed copy, but only the owner can release one in use. */
+static bool stopping(Run *r)
+{
+    return atomic_load(&r->bridge_state) == BRIDGE_CLOSED || atomic_load(&r->cancel) ||
+           (atomic_load(&r->session->gate) & DRAINING);
+}
+
+static void complete(Request *q, xiaotai_err_t result)
+{
+    q->result = result;
+    erase(&q->command, sizeof q->command);
+    int state = EXECUTING;
+    if (!atomic_compare_exchange_strong(&q->state, &state, COMPLETE))
+        atomic_store(&q->state, FREE); /* abandoned */
+}
+
+static void execute(Run *r, xiaotai_rtc_backend_t b)
+{
+    Request *q = &r->control;
+    int state = QUEUED;
+    if (!atomic_compare_exchange_strong(&q->state, &state, EXECUTING))
+        return;
+    int detail = 0;
+    xiaotai_err_t e = XIAOTAI_ERR_NOT_SUPPORTED;
+    const xiaotai_rtc_caps_t *caps = b.ops->caps ? b.ops->caps(b.self) : NULL;
+    if (stopping(r))
+        e = XIAOTAI_ERR_INVALID_STATE;
+    else if (!left_ms(q->deadline))
+        e = XIAOTAI_ERR_TIMEOUT;
+    else if (caps && !(q->op == KEY ? caps->key_requests : caps->services))
+        e = XIAOTAI_ERR_NOT_SUPPORTED;
+    else if (q->op == AUDIO && b.ops->subscribe_audio)
+        e = b.ops->subscribe_audio(b.self, r->conn, q->stream, q->on, &detail);
+    else if (q->op == KEY && b.ops->request_key)
+        e = b.ops->request_key(b.self, r->conn, q->stream, &detail);
+    else if (q->op == COMMAND && b.ops->command)
+        e = b.ops->command(b.self, r->conn, q->command.word, q->command.data, q->command.size, &detail);
+    if (!left_ms(q->deadline))
+        e = XIAOTAI_ERR_TIMEOUT;
+    if (e && e != XIAOTAI_ERR_NOT_SUPPORTED && e != XIAOTAI_ERR_INVALID_STATE &&
+        e != XIAOTAI_ERR_NO_MEM && e != XIAOTAI_ERR_TIMEOUT)
+        e = XIAOTAI_FAIL;
+    complete(q, e);
+}
+
+static xiaotai_err_t wait_control(Run *r)
+{
+    Request *q = &r->control;
+    for (;;) {
+        int state = atomic_load(&q->state);
+        if (state == COMPLETE) {
+            xiaotai_err_t e = q->result;
+            atomic_store(&q->state, FREE);
+            return e;
+        }
+        bool expired = !left_ms(q->deadline);
+        if (state == QUEUED && (expired || stopping(r))) {
+            if (!atomic_compare_exchange_strong(&q->state, &state, BUILDING))
+                continue;
+            erase(&q->command, sizeof q->command);
+            atomic_store(&q->state, FREE);
+            return expired ? XIAOTAI_ERR_TIMEOUT : XIAOTAI_ERR_INVALID_STATE;
+        }
+        if (state == EXECUTING && expired) {
+            if (atomic_compare_exchange_strong(&q->state, &state, ABANDONED))
+                return XIAOTAI_ERR_TIMEOUT;
+            continue;
+        }
+        xiaotai_delay_ms(1);
+    }
+}
+
+static xiaotai_err_t control(Session *s, uint64_t gen, enum Operation op, uint8_t stream, bool on,
+                              uint32_t word, const uint8_t *data, size_t size)
+{
+    if (!s || !gen || (size && !data))
+        return XIAOTAI_ERR_INVALID_ARG;
+    if (size > XIAOTAI_CLOUD_SERVICE_RTC_COMMAND_MAX)
+        return XIAOTAI_ERR_INVALID_SIZE;
+    xiaotai_err_t e = cloud_enter(s, BUSINESS);
+    if (e)
+        return e;
+    Run *r = s->rtc;
+    if (!r || r->generation != gen || atomic_load(&r->done))
+        return cloud_leave(s, BUSINESS, XIAOTAI_ERR_INVALID_STATE);
+    if (stopping(r) || xiaotai_task_is_current(&r->task))
+        return cloud_leave(s, BUSINESS, XIAOTAI_ERR_BUSY);
+    if (atomic_load(&r->phase) != CONNECTED)
+        return cloud_leave(s, BUSINESS, XIAOTAI_ERR_INVALID_STATE);
+    Request *q = &r->control;
+    int state = FREE;
+    if (!atomic_compare_exchange_strong(&q->state, &state, BUILDING))
+        return cloud_leave(s, BUSINESS, XIAOTAI_ERR_BUSY);
+    q->deadline = after_ms(s->opts.http_ms);
+    q->op = op;
+    q->stream = stream;
+    q->on = on;
+    q->command.word = word;
+    q->command.size = (uint16_t)size;
+    if (size)
+        memcpy(q->command.data, data, size);
+    atomic_store(&q->state, QUEUED);
+    wake(r);
+    return cloud_leave(s, BUSINESS, wait_control(r));
+}
+
+xiaotai_err_t xiaotai_cloud_service_rtc_subscribe_audio(Session *s, uint64_t gen, uint8_t stream, bool on)
+{
+    return control(s, gen, AUDIO, stream, on, 0, NULL, 0);
+}
+xiaotai_err_t xiaotai_cloud_service_rtc_request_key(Session *s, uint64_t gen, uint8_t stream)
+{
+    return control(s, gen, KEY, stream, false, 0, NULL, 0);
+}
+xiaotai_err_t xiaotai_cloud_service_rtc_send_command(Session *s, uint64_t gen, uint32_t word,
+                                                     const uint8_t *data, size_t size)
+{
+    return control(s, gen, COMMAND, 0, false, word, data, size);
+}
+
+static bool current(Run *r, xiaotai_rtc_conn_t conn)
+{
+    return conn && conn == r->conn && !r->delivery_failed && !r->ended && !r->stopped && !r->expired && !stopping(r);
+}
+
+static void post(Run *r, Notification *n)
+{
+    xiaotai_err_t e = n->key
+        ? xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_KEY, NULL, &n->request, sizeof n->request)
+        : xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_COMMAND, NULL, &n->command, sizeof n->command);
+    if (e)
+        r->delivery_failed = true;
+}
+
+static void notify(Run *r, xiaotai_rtc_conn_t conn, bool key, uint8_t stream, uint32_t word,
+                   const uint8_t *data, size_t size)
+{
+    if (!current(r, conn))
+        return;
+    if ((size && !data) || size > XIAOTAI_CLOUD_SERVICE_RTC_COMMAND_MAX ||
+        r->count == sizeof r->early / sizeof *r->early) {
+        r->delivery_failed = true;
+        return;
+    }
+    Notification *n = &r->early[r->count];
+    memset(n, 0, sizeof *n);
+    n->key = key;
+    if (key)
+        n->request = (Key){r->generation, stream};
+    else {
+        n->command.generation = r->generation;
+        n->command.word = word;
+        n->command.size = (uint16_t)size;
+        if (size)
+            memcpy(n->command.data, data, size);
+    }
+    if (atomic_load(&r->phase) == CONNECTED)
+        post(r, n);
+    else
+        ++r->count;
+}
+
+static void on_command(void *ctx, xiaotai_rtc_conn_t conn, uint32_t word, const uint8_t *data, size_t size)
+{
+    notify(ctx, conn, false, 0, word, data, size);
+}
+static void on_key(void *ctx, xiaotai_rtc_conn_t conn, uint8_t stream)
+{
+    notify(ctx, conn, true, stream, 0, NULL, 0);
+}
+
+/* One RTC backend, no context argument on a frame sink. Pin before loading
+ * the active pointer. Closing the high bit joins even a preempted producer. */
+#define BLOCK_FRAME (1u << 31)
+static atomic_uint pins = BLOCK_FRAME;
+static Run *active;
+
+static bool valid_video(const Frame *f)
+{
+    if (f->format == XIAOTAI_FRAME_MJPEG)
+        return f->key && f->size >= 4 && f->data[0] == 0xff && f->data[1] == 0xd8 &&
+               f->data[f->size - 2] == 0xff && f->data[f->size - 1] == 0xd9;
+    if (f->format != XIAOTAI_FRAME_H264)
+        return false;
+    /* Inspect Annex B framing only. An IDR without both parameter sets
+     * cannot be the first picture after loss. */
+    bool sps = false, pps = false, idr = false, delta = false, start = false;
+    size_t zeros = 0;
+    for (size_t i = 0; i < f->size; i++) {
+        uint8_t byte = f->data[i];
+        if (!byte) {
+            zeros++;
+            continue;
+        }
+        if (byte == 1 && zeros >= 2) {
+            if (++i == f->size || (f->data[i] & 128))
+                return false;
+            start = true;
+            unsigned nal = f->data[i] & 31;
+            if (!nal || nal >= 24)
+                return false;
+            if (nal == 7)
+                sps = true;
+            if (nal == 8)
+                pps = true;
+            if (nal == 5) {
+                if (!sps || !pps)
+                    return false;
+                idr = true;
+            }
+            if (nal == 1)
+                delta = true;
+        } else if (!start)
+            return false;
+        zeros = 0;
+    }
+    return f->key ? idr && !delta : delta && !idr;
+}
+
+/* Only a successfully accepted H.264 IDR with parameter sets (valid_video)
+ * can start or restore a prediction chain. JPEG pictures are independent. */
+static void video_result(bool *need_key, const Frame *f, Result result)
+{
+    if (result != XIAOTAI_FRAME_OK || f->format != XIAOTAI_FRAME_H264)
+        *need_key = true;
+    else if (f->key)
+        *need_key = false;
+}
+
+static Result enqueue(Run *r, Lane *lane, const Frame *f)
+{
+    bool audio = lane == &r->audio;
+    if (!audio) {
+        if (!valid_video(f))
+            return XIAOTAI_FRAME_INVALID;
+        if (lane->need_key && !f->key)
+            return XIAOTAI_FRAME_AGAIN;
+    }
+    if (atomic_load(&lane->full))
+        return XIAOTAI_FRAME_AGAIN;
+    uint8_t *copy = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, f->size);
+    if (!copy)
+        return XIAOTAI_FRAME_FAILED;
+    memcpy(copy, f->data, f->size);
+    if (stopping(r)) {
+        xiaotai_mem_free(copy);
+        return XIAOTAI_FRAME_INACTIVE;
+    }
+    lane->frame = (xiaotai_rtc_frame_t){
+        .media = audio ? XIAOTAI_RTC_MEDIA_AUDIO : XIAOTAI_RTC_MEDIA_VIDEO,
+        .stream = audio ? r->bridge.audio_stream : r->bridge.video_stream,
+        .key = f->key, .timestamp_ms = f->timestamp_ms,
+        .codec = audio ? XIAOTAI_RTC_VIDEO_NONE :
+                 f->format == XIAOTAI_FRAME_H264 ? XIAOTAI_RTC_VIDEO_H264 : XIAOTAI_RTC_VIDEO_MJPEG};
+    lane->data = copy;
+    lane->size = f->size;
+    atomic_store(&lane->full, true);
+    wake(r);
+    return XIAOTAI_FRAME_OK;
+}
+
+static Result uplink(uint64_t generation, const Frame *f)
+{
+    if (!generation || !f || !f->data || !f->size || f->size > UINT32_MAX ||
+        (f->format == XIAOTAI_FRAME_PCMA && (f->key || f->size != XIAOTAI_PCMA_UP_BYTES)))
+        return XIAOTAI_FRAME_INVALID;
+    unsigned old = atomic_load(&pins);
+    do {
+        if (old & BLOCK_FRAME)
+            return XIAOTAI_FRAME_INACTIVE;
+    } while (!atomic_compare_exchange_weak(&pins, &old, old + 1));
+    Run *r = active;
+    Result result = XIAOTAI_FRAME_INACTIVE;
+    if (generation == r->generation && !stopping(r) && atomic_load(&r->bridge_state) == BRIDGE_BOUND &&
+        atomic_load(&r->phase) == CONNECTED && !xiaotai_task_is_current(&r->task)) {
+        Lane *lane = f->format == XIAOTAI_FRAME_PCMA ? &r->audio : &r->video;
+        if (atomic_exchange(&lane->producing, true))
+            result = XIAOTAI_FRAME_AGAIN;
+        else {
+            result = enqueue(r, lane, f);
+            if (lane == &r->video)
+                video_result(&lane->need_key, f, result);
+            atomic_store(&lane->producing, false);
+        }
+    }
+    atomic_fetch_sub(&pins, 1);
+    return result;
+}
+
+xiaotai_err_t xiaotai_cloud_media_bridge_bind(Session *s, uint64_t gen, const Options *opt,
+                                              xiaotai_frame_sink_t *out)
+{
+    if (out)
+        *out = NULL;
+    if (!out || !opt || !gen)
+        return XIAOTAI_ERR_INVALID_ARG;
+    xiaotai_err_t e = cloud_enter(s, BUSINESS);
+    if (e)
+        return e;
+    Run *r = s->rtc;
+    if (!r || r->generation != gen || atomic_load(&r->done))
+        e = XIAOTAI_ERR_INVALID_STATE;
+    else if (stopping(r) || xiaotai_task_is_current(&r->task))
+        e = XIAOTAI_ERR_BUSY;
+    else if (atomic_load(&r->bridge_state) != BRIDGE_OPEN)
+        e = stopping(r) ? XIAOTAI_ERR_BUSY : XIAOTAI_ERR_INVALID_STATE;
+    else {
+        r->bridge = *opt;
+#ifdef CLOUD_INTERLEAVING_TEST
+        extern void cloud_test_bind_window(void);
+        cloud_test_bind_window();
+#endif
+        /* BUSINESS serializes binders. Publish the options and commit success
+         * in one step against owner close. Never revoke an exposed binding. */
+        int open = BRIDGE_OPEN;
+        *out = uplink;
+        if ((atomic_load(&s->gate) & DRAINING) ||
+            !atomic_compare_exchange_strong(&r->bridge_state, &open, BRIDGE_BOUND)) {
+            *out = NULL;
+            e = XIAOTAI_ERR_BUSY;
+        }
+    }
+    return cloud_leave(s, BUSINESS, e);
+}
+
+static void on_frame(void *ctx, xiaotai_rtc_conn_t conn, const xiaotai_rtc_frame_t *wire,
+                     const uint8_t *data, size_t size)
+{
+    Run *r = ctx;
+    if (!current(r, conn) || !wire || atomic_load(&r->bridge_state) != BRIDGE_BOUND ||
+        !r->bridge.downlink || atomic_load(&r->phase) != CONNECTED)
+        return;
+    Frame f = {.data = data, .size = size, .timestamp_ms = wire->timestamp_ms, .key = wire->key};
+    if (wire->media == XIAOTAI_RTC_MEDIA_AUDIO && wire->stream == r->bridge.audio_stream) {
+        if (!data || !size || size > XIAOTAI_PCMA_DOWN_MAX || wire->codec || wire->key)
+            return;
+        f.format = XIAOTAI_FRAME_PCMA;
+        r->bridge.downlink(r->generation, &f);
+    } else if (wire->media == XIAOTAI_RTC_MEDIA_VIDEO && wire->stream == r->bridge.video_stream) {
+        if (!data || !size || (r->down_need_key && !wire->key) ||
+            (wire->codec != XIAOTAI_RTC_VIDEO_H264 && wire->codec != XIAOTAI_RTC_VIDEO_MJPEG)) {
+            r->down_need_key = true;
+            return;
+        }
+        f.format = wire->codec == XIAOTAI_RTC_VIDEO_H264 ? XIAOTAI_FRAME_H264 : XIAOTAI_FRAME_MJPEG;
+        Result result = valid_video(&f) ? r->bridge.downlink(r->generation, &f) : XIAOTAI_FRAME_INVALID;
+        video_result(&r->down_need_key, &f, result);
+    }
+}
+
+static void discard(Lane *lane)
+{
+    if (atomic_load(&lane->full)) {
+        xiaotai_mem_free(lane->data);
+        lane->data = NULL;
+        atomic_store(&lane->full, false);
+    }
+}
+
+static void transmit(Run *r, xiaotai_rtc_backend_t b, Lane *lane)
+{
+    if (!atomic_load(&lane->full) || !current(r, r->conn))
+        return;
+    int detail = 0;
+    if (!b.ops->send || b.ops->send(b.self, r->conn, &lane->frame, lane->data, lane->size, &detail))
+        r->delivery_failed = true;
+    discard(lane);
+}
+
+static void seal(Run *r)
+{
+    atomic_store(&r->bridge_state, BRIDGE_CLOSED);
+    atomic_fetch_or(&pins, BLOCK_FRAME);
+    while (atomic_load(&pins) != BLOCK_FRAME)
+        xiaotai_delay_ms(1);
+    active = NULL;
+    discard(&r->audio);
+    discard(&r->video);
+    /* Wait for a worker copying, revoking or collecting a command. No
+     * transport operation can still be executing here on this owner. */
+    for (;;) {
+        int state = FREE;
+        if (atomic_compare_exchange_strong(&r->control.state, &state, SHUT))
+            return;
+        if (state == QUEUED && atomic_compare_exchange_strong(&r->control.state, &state, EXECUTING))
+            complete(&r->control, XIAOTAI_ERR_INVALID_STATE);
+        else
+            xiaotai_delay_ms(1);
+    }
+}
+
 static void system_event(void *ctx, xiaotai_rtc_system_t event, int detail)
 {
     Run *r = ctx;
@@ -86,6 +518,7 @@ static void system_event(void *ctx, xiaotai_rtc_system_t event, int detail)
                 r->expired = true;
             r->result = XIAOTAI_FAIL;
         }
+        atomic_store(&r->bridge_state, BRIDGE_CLOSED);
         r->stopped = true;
         r->conn = 0;
     }
@@ -131,6 +564,7 @@ static void ended(void *ctx, xiaotai_rtc_conn_t conn, xiaotai_rtc_end_t reason, 
     Run *r = ctx;
     (void)detail;
     if (r->conn == conn) {
+        atomic_store(&r->bridge_state, BRIDGE_CLOSED);
         r->ended = true;
         r->result = reason_error(reason);
     }
@@ -140,6 +574,7 @@ static void closed(void *ctx, xiaotai_rtc_conn_t conn)
 {
     Run *r = ctx;
     if (r->conn == conn) {
+        atomic_store(&r->bridge_state, BRIDGE_CLOSED);
         r->conn = 0;
         r->ended = true;
     }
@@ -155,13 +590,13 @@ static xiaotai_err_t emit(Run *r, State state)
 static void drive(Run *r, xiaotai_rtc_backend_t b)
 {
     int detail = 0;
-    while (!atomic_load(&r->cancel)) {
+    while (!stopping(r)) {
         unsigned progress = b.ops->poll ? b.ops->poll(b.self) : 0;
         if (r->expired) {
             r->result = XIAOTAI_ERR_TIMEOUT;
             break;
         }
-        if (r->stopped || r->ended || atomic_load(&r->cancel))
+        if (r->stopped || r->ended || stopping(r))
             break;
         int phase = atomic_load(&r->phase);
         if (phase == STARTING && r->started) {
@@ -190,6 +625,17 @@ static void drive(Run *r, xiaotai_rtc_backend_t b)
             r->result = XIAOTAI_ERR_TIMEOUT;
             break;
         }
+        if (atomic_load(&r->phase) == CONNECTED) {
+            for (unsigned i = 0; i < r->count && !r->delivery_failed && !stopping(r); i++)
+                post(r, &r->early[i]);
+            r->count = 0;
+            if (!r->delivery_failed)
+                execute(r, b);
+            transmit(r, b, &r->audio);
+            transmit(r, b, &r->video);
+        }
+        if (r->delivery_failed || stopping(r))
+            break;
         /* A synchronous re-arm can keep the signal permanently set while
          * a lower priority producer still holds its pin. Block a tick. */
         if (xiaotai_signal_take(&r->wake, 20) && !progress)
@@ -238,8 +684,13 @@ static void owner(void *arg)
                                 .on_connected = connected,
                                 .on_inbound = inbound,
                                 .on_closed = closed,
+                                .on_frame = on_frame,
+                                .on_command = on_command,
+                                .on_key_request = on_key,
                                 .on_ended = ended};
     int detail = 0;
+    active = r;
+    atomic_store(&pins, 0);
     r->deadline = after_ms(s->opts.http_ms);
     xiaotai_err_t e = b.ops ? b.ops->start(b.self, &options, &up, &detail) : XIAOTAI_FAIL;
     if (e)
@@ -247,6 +698,19 @@ static void owner(void *arg)
     else
         drive(r, b);
 
+    /* A peer can send a final command and hang up in the very batch
+     * that establishes the connection. Preserve that prefix before ENDED,
+     * without reopening outbound admission for the already closed link. */
+    if (r->count && !r->expired && !r->delivery_failed && (r->ended || r->stopped) &&
+        !atomic_load(&r->cancel) && !(atomic_load(&s->gate) & DRAINING)) {
+        if ((atomic_load(&r->phase) == STARTING && emit(r, RTC(READY))) || emit(r, RTC(CONNECTED)))
+            r->delivery_failed = true;
+        for (unsigned i = 0; i < r->count && !r->delivery_failed; ++i)
+            post(r, &r->early[i]);
+    }
+    seal(r);
+    if (r->delivery_failed)
+        r->result = XIAOTAI_FAIL;
     /* Never erase the command while the caller is pinning its access. */
     for (;;) {
         int phase = atomic_load(&r->phase);
@@ -282,6 +746,7 @@ bool cloud_rtc_drain(Session *s)
     if (!s->rtc)
         return true;
     atomic_store(&s->rtc->cancel, true);
+    atomic_store(&s->rtc->bridge_state, BRIDGE_CLOSED);
     wake(s->rtc);
     return false;
 }
@@ -296,6 +761,13 @@ static xiaotai_err_t launch(Session *s, Mode mode, uint64_t generation)
     r->session = s;
     r->generation = generation;
     r->mode = mode;
+    r->video.need_key = r->down_need_key = true;
+    atomic_init(&r->control.state, FREE);
+    atomic_init(&r->bridge_state, BRIDGE_OPEN);
+    atomic_init(&r->audio.producing, false);
+    atomic_init(&r->video.producing, false);
+    atomic_init(&r->audio.full, false);
+    atomic_init(&r->video.full, false);
     atomic_init(&r->phase, STARTING);
     atomic_init(&r->cancel, false);
     atomic_init(&r->done, false);

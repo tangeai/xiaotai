@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 /* Device presence over the port's MQTT client: include/xiaotai/presence.h. */
-#include "xiaotai/presence.h"
+#include "../internal/presence_frame.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
@@ -15,6 +15,8 @@ enum {
 
 struct xiaotai_presence {
     xiaotai_mqtt_t *client;
+    presence_receiver_t receiver;
+    void *receiver_ctx;
     char status_topic[XIAOTAI_MQTT_TOPIC_MAX];
     char signal_topic[XIAOTAI_MQTT_TOPIC_MAX];
     char frame_topic[XIAOTAI_MQTT_TOPIC_MAX];
@@ -140,6 +142,13 @@ static void on_frame(xiaotai_presence_t *p, const xiaotai_mqtt_event_t *event)
     if (p->frame_size < event->total) return;
     p->framing = false;
     count(p, FRAMES);
+    if (p->receiver) {
+        xiaotai_err_t e = p->receiver(p->receiver_ctx, p->frame, p->frame_size);
+        if (e != XIAOTAI_ERR_NOT_FOUND) {
+            if (e != XIAOTAI_OK) count(p, DROPPED);
+            return;
+        }
+    }
     const xiaotai_args_t args = {.value = (int32_t)p->frame_size};
     if (xiaotai_event_emit(XIAOTAI_EVENT_PRESENCE_FRAME, &args, p->frame, p->frame_size) != XIAOTAI_OK)
         count(p, DROPPED);
@@ -194,6 +203,12 @@ static void on_mqtt(void *ctx, const xiaotai_mqtt_event_t *event)
 
 xiaotai_err_t xiaotai_presence_create(const xiaotai_presence_config_t *config, xiaotai_presence_t **out)
 {
+    return presence_create_receiver(config, out, NULL, NULL);
+}
+
+xiaotai_err_t presence_create_receiver(const xiaotai_presence_config_t *config, xiaotai_presence_t **out,
+                                       presence_receiver_t receiver, void *ctx)
+{
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
     *out = NULL;
     if (!config || !config->uri || !config->client_id) return XIAOTAI_ERR_INVALID_ARG;
@@ -207,6 +222,8 @@ xiaotai_err_t xiaotai_presence_create(const xiaotai_presence_config_t *config, x
         xiaotai_mem_free(p);
         return XIAOTAI_ERR_INVALID_ARG;
     }
+    p->receiver = receiver;
+    p->receiver_ctx = ctx;
     atomic_init(&p->online, false);
     for (unsigned i = 0; i < COUNTERS; ++i) atomic_init(&p->counters[i], 0U);
     p->subscribe_id = -1;

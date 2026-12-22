@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "cloud_internal.h"
+#include "../../signaling/internal/presence_frame.h"
 #include "xiaotai/port/clock.h"
 #include "xiaotai/port/sys.h"
 #include <stdio.h>
@@ -206,6 +207,7 @@ xiaotai_err_t xiaotai_cloud_service_session_create(const xiaotai_cloud_service_s
             return XIAOTAI_ERR_NO_MEM;
         }
     } while (!atomic_compare_exchange_weak(&sequence, &serial, serial + 1));
+    atomic_init(&s->receiving, false);
     s->serial = serial + 1;
     e = xiaotai_discovery_url(opts->override_base, opts->builtin_url, s->url, sizeof s->url, NULL);
     if (!e)
@@ -231,6 +233,7 @@ static xiaotai_err_t stop_online(Session *s)
 {
     if (!s->online)
         return XIAOTAI_OK;
+    atomic_store(&s->receiving, false);
     s->online_ready = false;
     xiaotai_err_t e = xiaotai_presence_stop(s->online);
     if (!e)
@@ -276,7 +279,14 @@ xiaotai_err_t xiaotai_cloud_service_online_start(Session *s, uint32_t timeout_ms
                                    .frame_topic = cmd,
                                    .signal_topic = notify,
                                    .reply_topic = ack};
-    e = xiaotai_presence_create(&c, &s->online);
+    if (s->online_epoch == UINT32_MAX)
+        return cloud_leave(s, EXCLUSIVE, XIAOTAI_ERR_NO_MEM);
+    /* No next epoch until stop and destroy have joined this receiver. */
+    ++s->online_epoch;
+    c.task_stack_bytes = 12288;
+    e = presence_create_receiver(&c, &s->online, cloud_signal, s);
+    if (!e)
+        atomic_store(&s->receiving, true);
     if (!e)
         e = xiaotai_presence_start(s->online);
     while (!e) {
@@ -332,6 +342,21 @@ xiaotai_err_t xiaotai_cloud_service_session_destroy(Session **ptr)
     xiaotai_mem_free(s);
     *ptr = NULL;
     return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_cloud_service_online_generation(Session *s, uint64_t *out)
+{
+    if (!out)
+        return XIAOTAI_ERR_INVALID_ARG;
+    *out = 0;
+    xiaotai_err_t e = cloud_enter(s, BUSINESS);
+    if (e)
+        return e;
+    if (s->online_ready)
+        *out = online_generation(s);
+    else
+        e = XIAOTAI_ERR_INVALID_STATE;
+    return cloud_leave(s, BUSINESS, e);
 }
 
 xiaotai_err_t xiaotai_cloud_service_online_snapshot(Session *s, xiaotai_cloud_service_online_stats *out)
