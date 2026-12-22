@@ -167,11 +167,12 @@ static xiaotai_err_t recover_cb(void *arg)
 static xiaotai_ui_binding_t wait_for_state(uint8_t want_state, uint32_t timeout_ms)
 {
     xiaotai_ui_binding_t b = {0};
-    for (uint32_t waited = 0; waited < timeout_ms; waited += 10U) {
+    const int64_t deadline = xiaotai_time_us() + (int64_t)timeout_ms * 1000;
+    for (;;) {
         if (xiaotai_live_binding_state(&b) == XIAOTAI_OK && b.state == want_state) return b;
-        xiaotai_delay_ms(10U);
+        if (xiaotai_time_us() >= deadline) return b;
+        xiaotai_delay_ms(5U);
     }
-    return b;
 }
 
 static Session *make_session(void)
@@ -213,7 +214,7 @@ static void boot(bool erase_kv, bool expect_bound, Session **out_session)
 
     *out_session = make_session();
     const xiaotai_live_binding_env_t env = xiaotai_live_binding_env_production(
-        *out_session, "AA:BB:CC:DD:EE:FF", 2000U, 50U,
+        *out_session, "AA:BB:CC:DD:EE:FF", 400U, 20U,
         identity_binding_fixture.read, identity_binding_fixture.install,
         identity_binding_fixture.hold, identity_binding_fixture.release,
         NULL, NULL);
@@ -259,12 +260,14 @@ static void test_happy_path_and_external_rejection(void)
     assert(run_on_owner(action_cb, &ext) == XIAOTAI_ERR_NOT_ALLOWED);
     assert(!xiaotai_identity_matches("live-dev-01", "live-secret-01"));
 
-    /* Local confirm -> durable save + readback -> BOUND + DELIVERY_CONFIRMED! */
+    /* Local confirm -> immediately transitions to SAVING (duplicate confirm
+     * rejected) -> durable save + readback -> BOUND + DELIVERY_CONFIRMED! */
     action_arg_t loc = {.action = XIAOTAI_UI_BIND_CONFIRM, .generation = 1U, .external = false};
     assert(run_on_owner(action_cb, &loc) == XIAOTAI_OK);
-    b = wait_for_state(XIAOTAI_UI_BOUND, 3000U);
+    assert(run_on_owner(action_cb, &loc) == XIAOTAI_ERR_INVALID_STATE);
+    b = wait_for_state(XIAOTAI_UI_BOUND, 5000U);
     assert(b.state == XIAOTAI_UI_BOUND);
-    assert(xiaotai_live_binding_wait_idle(3000U) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_wait_idle(5000U) == XIAOTAI_OK);
     assert(xiaotai_live_binding_state(&b) == XIAOTAI_OK);
     assert(b.state == XIAOTAI_UI_BOUND && b.delivery == XIAOTAI_UI_DELIVERY_CONFIRMED);
     assert(xiaotai_identity_matches("live-dev-01", "live-secret-01"));

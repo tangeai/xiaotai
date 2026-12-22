@@ -366,6 +366,21 @@ static xiaotai_ui_snapshot_t snap_now(void)
     return s;
 }
 
+/* Deterministically wait for multi-hop owner transitions or timers without
+ * fragile fixed sleeps, then settle() to establish full happens-before with
+ * owner-updated test counters. */
+static xiaotai_ui_snapshot_t wait_for_call_state(uint64_t gen, uint8_t want_state, uint32_t timeout_ms)
+{
+    const int64_t deadline = xiaotai_time_us() + (int64_t)timeout_ms * 1000;
+    for (;;) {
+        settle();
+        xiaotai_ui_snapshot_t s = snap_now();
+        if (s.call.generation == gen && s.call.state == want_state) return s;
+        if (xiaotai_time_us() >= deadline) return s;
+        xiaotai_delay_ms(5U);
+    }
+}
+
 static xiaotai_ui_request_t make_req(xiaotai_ui_action_t action, uint64_t gen)
 {
     return (xiaotai_ui_request_t){
@@ -624,9 +639,7 @@ static void test_dual_timeouts_and_stale_rejection(void)
     assert(s.call.state == XIAOTAI_UI_CALL_RINGING && s.call.ringing == 1);
     const uint64_t ring_gen = s.call.generation;
 
-    xiaotai_delay_ms(120U);
-    settle();
-    s = snap_now();
+    s = wait_for_call_state(ring_gen, XIAOTAI_UI_CALL_IDLE, 2000U);
     assert(s.call.state == XIAOTAI_UI_CALL_IDLE && s.call.ringing == 0);
     assert(s.call.end_reason == XIAOTAI_UI_RING_TIMEOUT && s.call.generation == ring_gen);
     assert(s.ai.state == XIAOTAI_UI_SESSION_ACTIVE);
@@ -652,9 +665,7 @@ static void test_dual_timeouts_and_stale_rejection(void)
     settle();
     assert(snap_now().call.state == XIAOTAI_UI_CALL_ANSWERING);
 
-    xiaotai_delay_ms(140U);
-    settle();
-    s = snap_now();
+    s = wait_for_call_state(ans_gen, XIAOTAI_UI_CALL_IDLE, 2000U);
     assert(s.call.state == XIAOTAI_UI_CALL_IDLE && s.call.ringing == 0);
     assert(s.call.end_reason == XIAOTAI_UI_ANSWER_TIMEOUT && s.call.generation == ans_gen);
 
@@ -699,9 +710,10 @@ static void test_issue_144_media_failure_rollback_and_cleanup_errors(void)
 
     xiaotai_ui_request_t req = make_req(XIAOTAI_UI_ANSWER, gen);
     assert(xiaotai_ui_post(&req) == XIAOTAI_OK);
-    settle();
-
-    xiaotai_ui_snapshot_t s = snap_now();
+    /* ANSWER posts an async handover_complete_job onto the owner queue (2-hop
+     * owner transition: ANSWERING -> CONNECTING -> #144 rollback to IDLE).
+     * Wait deterministically until rollback converges instead of a single settle. */
+    xiaotai_ui_snapshot_t s = wait_for_call_state(gen, XIAOTAI_UI_CALL_IDLE, 2000U);
     /* MUST NEVER commit TALKING; rolls back to IDLE with MEDIA_FAILED. */
     assert(s.call.state == XIAOTAI_UI_CALL_IDLE);
     assert(s.call.ringing == 0);

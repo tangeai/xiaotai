@@ -152,7 +152,14 @@ static void teardown_fg_activity_owner(void)
     xiaotai_cloud_service_room room_copy = {0};
     xiaotai_cloud_service_link link_copy = {0};
 
+    xiaotai_cloud_service_session *cs = NULL;
+    xiaotai_live_cloud_ops_t cops = {0};
+    bool has_cloud = false;
+
     live_lock_acquire();
+    cs = g_live.cloud_session;
+    cops = g_live.cloud_ops;
+    has_cloud = g_live.has_cloud_ops && cs != NULL;
     if (g_live.snap.ai.state != XIAOTAI_UI_SESSION_IDLE) {
         gen = g_live.snap.ai.generation;
         g_live.snap.ai.state = XIAOTAI_UI_SESSION_IDLE;
@@ -184,11 +191,11 @@ static void teardown_fg_activity_owner(void)
     if (gen == 0U) return;
     (void)stop_pump_if_running(gen);
     (void)stop_media_for_gen(gen);
-    if (was_room && g_live.has_cloud_ops && g_live.cloud_session) {
-        if (g_live.cloud_ops.room_presence)
-            (void)g_live.cloud_ops.room_presence(g_live.cloud_session, &link_copy, XIAOTAI_CLOUD_SERVICE_LEFT);
-        if (g_live.cloud_ops.room_leave)
-            (void)g_live.cloud_ops.room_leave(g_live.cloud_session, &room_copy);
+    if (was_room && has_cloud) {
+        if (cops.room_presence)
+            (void)cops.room_presence(cs, &link_copy, XIAOTAI_CLOUD_SERVICE_LEFT);
+        if (cops.room_leave)
+            (void)cops.room_leave(cs, &room_copy);
     }
     (void)stop_cloud_rtc(gen);
 }
@@ -417,6 +424,13 @@ static void enter_call_connecting_owner(uint64_t gen)
             finish_call_owner(gen, XIAOTAI_UI_CLOUD_FAILED, true);
             return;
         }
+        /* Re-verify this generation is still CONNECTING in case rtc_start
+         * synchronously delivered a terminal event or timeout raced. */
+        live_lock_acquire();
+        const bool still_connecting = g_live.snap.call.generation == gen &&
+                                      g_live.snap.call.state == XIAOTAI_UI_CALL_CONNECTING;
+        live_lock_release();
+        if (!still_connecting) return;
     }
 
     /* Step 2: Prepare and start media pipeline (#144 strict gate). */

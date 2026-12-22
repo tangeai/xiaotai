@@ -114,7 +114,7 @@ static uint8_t map_delivery(first_delivery_t d, uint8_t previous)
 static void close_attempt(first_bind_t *fb)
 {
     if (!fb || !fb->session) return;
-    for (unsigned i = 0U; i < 40U && fb->session; ++i) {
+    for (unsigned i = 0U; i < 100U && fb->session; ++i) {
         const xiaotai_err_t err = first_bind_close(fb);
         if (err == XIAOTAI_OK || err != XIAOTAI_ERR_BUSY) break;
         xiaotai_delay_ms(10U);
@@ -213,10 +213,6 @@ static void run_start_flow(const xiaotai_live_binding_env_t *env, const char *fi
     }
 
     /* Revalidate grant and perform durable save + matching readback. */
-    lock();
-    publish_state_locked(XIAOTAI_UI_BIND_SAVING, XIAOTAI_UI_DELIVERY_NOT_SENT, NULL);
-    unlock();
-
     err = first_bind_save(&s_bind.fb, true);
     if (err != XIAOTAI_OK) {
         const bool storage_err = s_bind.fb.storage_failed || err != XIAOTAI_ERR_INVALID_RESPONSE;
@@ -254,7 +250,17 @@ static void run_start_flow(const xiaotai_live_binding_env_t *env, const char *fi
 static void run_retry_receipt(const xiaotai_live_binding_env_t *env)
 {
     const uint32_t step_ms = env->step_timeout_ms ? env->step_timeout_ms : 5000U;
-    (void)first_bind_retry(&s_bind.fb, step_ms);
+    const int64_t deadline = xiaotai_time_us() + (int64_t)step_ms * 1000;
+    xiaotai_err_t err = XIAOTAI_ERR_BUSY;
+    while (err == XIAOTAI_ERR_BUSY) {
+        lock();
+        const bool stopping = s_bind.worker_stopping;
+        unlock();
+        if (stopping) break;
+        err = first_bind_retry(&s_bind.fb, step_ms);
+        if (err != XIAOTAI_ERR_BUSY || xiaotai_time_us() >= deadline) break;
+        xiaotai_delay_ms(10U);
+    }
 
     lock();
     const uint8_t deliv = map_delivery(s_bind.fb.delivery, s_bind.state.delivery);
@@ -379,7 +385,15 @@ void xiaotai_live_binding_reset(void)
 
     if (running) {
         xiaotai_signal_give(&s_bind.wake);
-        (void)xiaotai_signal_take(&s_bind.worker_done, 5000U);
+        const int64_t deadline = xiaotai_time_us() + 5000000;
+        for (;;) {
+            lock();
+            const bool still = s_bind.worker_running;
+            unlock();
+            if (!still) break;
+            if (xiaotai_time_us() >= deadline) break;
+            (void)xiaotai_signal_take(&s_bind.worker_done, 20U);
+        }
     }
 
     lock();
@@ -463,18 +477,21 @@ xiaotai_err_t xiaotai_live_binding_action(xiaotai_ui_action_t action, uint64_t g
 
     switch (action) {
     case XIAOTAI_UI_BIND_CONFIRM:
-        if (s_bind.state.state != XIAOTAI_UI_BIND_PENDING_CONFIRM) {
+        if (s_bind.state.state != XIAOTAI_UI_BIND_PENDING_CONFIRM ||
+            s_bind.confirm_requested || s_bind.cancel_requested) {
             unlock();
             return XIAOTAI_ERR_INVALID_STATE;
         }
         s_bind.confirm_requested = true;
+        publish_state_locked(XIAOTAI_UI_BIND_SAVING, XIAOTAI_UI_DELIVERY_NOT_SENT, NULL);
         unlock();
         xiaotai_signal_give(&s_bind.wake);
         return XIAOTAI_OK;
 
     case XIAOTAI_UI_BIND_CANCEL:
-        if (s_bind.state.state != XIAOTAI_UI_BIND_WAITING &&
-            s_bind.state.state != XIAOTAI_UI_BIND_PENDING_CONFIRM) {
+        if ((s_bind.state.state != XIAOTAI_UI_BIND_WAITING &&
+             s_bind.state.state != XIAOTAI_UI_BIND_PENDING_CONFIRM) ||
+            s_bind.cancel_requested || s_bind.confirm_requested) {
             unlock();
             return XIAOTAI_ERR_INVALID_STATE;
         }
@@ -576,14 +593,13 @@ xiaotai_err_t xiaotai_live_binding_recover_login(void)
 xiaotai_err_t xiaotai_live_binding_wait_idle(uint32_t timeout_ms)
 {
     ensure_sync();
-    uint32_t waited = 0U;
+    const int64_t deadline = xiaotai_time_us() + (int64_t)timeout_ms * 1000;
     for (;;) {
         lock();
         const bool is_busy = s_bind.busy;
         unlock();
         if (!is_busy) return XIAOTAI_OK;
-        if (waited >= timeout_ms) return XIAOTAI_ERR_TIMEOUT;
+        if (xiaotai_time_us() >= deadline) return XIAOTAI_ERR_TIMEOUT;
         (void)xiaotai_signal_take(&s_bind.idle_sig, 20U);
-        waited += 20U;
     }
 }
