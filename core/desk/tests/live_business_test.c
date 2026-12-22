@@ -1017,6 +1017,92 @@ static void test_p0_1_old_rtc_drain_busy_waits_for_closed(void)
     puts("  [pass] p0_1_old_rtc_drain_busy_waits_for_closed");
 }
 
+static void test_p0_1_lost_rtc_closed_recheck_and_recovery(void)
+{
+    boot_env(300U, 60U);
+    g_cloud.auto_rtc_connect = true;
+    g_cloud.defer_rtc_connect = false;
+
+    /* Start AI and mark it active. */
+    xiaotai_ui_request_t req = make_req(XIAOTAI_UI_AI_START, 0);
+    assert(xiaotai_ui_post(&req) == XIAOTAI_OK);
+    settle();
+    const uint64_t ai_rtc_gen = g_cloud.last_rtc_gen;
+    assert(ai_rtc_gen > 0U);
+    assert(snap_now().ai.state == XIAOTAI_UI_SESSION_ACTIVE);
+
+    /* Incoming call #1 rings while AI runs; old RTC drain returns BUSY and
+     * its RTC_CLOSED event is lost -> call #1 times out in ANSWERING. */
+    const xiaotai_cloud_service_call_signal sig1 = {
+        .online_generation = 1U,
+        .kind = XIAOTAI_CLOUD_SERVICE_CALL_INCOMING,
+        .room_id = "p0-1b-room-1",
+        .caller_id = "p0-1b-peer-1",
+    };
+    assert(xiaotai_live_feed_call_signal(&sig1) == XIAOTAI_OK);
+    settle();
+    const uint64_t call1_gen = snap_now().call.generation;
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_RINGING);
+
+    g_cloud.rtc_idle_err = XIAOTAI_ERR_BUSY;
+    req = make_req(XIAOTAI_UI_ANSWER, call1_gen);
+    assert(xiaotai_ui_post(&req) == XIAOTAI_OK);
+    xiaotai_ui_snapshot_t s = wait_for_call_state(call1_gen, XIAOTAI_UI_CALL_IDLE, 2000U);
+    assert(s.call.state == XIAOTAI_UI_CALL_IDLE && s.call.end_reason == XIAOTAI_UI_ANSWER_TIMEOUT);
+    assert(g_asm.pump_starts <= 1U); /* only AI pump, never call #1 */
+
+    /* Step 1: Next incoming call #2 while idle, old RTC recheck STILL returns
+     * BUSY -> MUST remain blocked (never let call #2 connect or commit TALKING). */
+    const xiaotai_cloud_service_call_signal sig2 = {
+        .online_generation = 1U,
+        .kind = XIAOTAI_CLOUD_SERVICE_CALL_INCOMING,
+        .room_id = "p0-1b-room-2",
+        .caller_id = "p0-1b-peer-2",
+    };
+    assert(xiaotai_live_feed_call_signal(&sig2) == XIAOTAI_OK);
+    settle();
+    const uint64_t call2_gen = snap_now().call.generation;
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_RINGING);
+
+    const unsigned idle_before_2 = g_cloud.rtc_idle_calls;
+    const unsigned start_before_2 = g_cloud.rtc_start_calls;
+    req = make_req(XIAOTAI_UI_ANSWER, call2_gen);
+    assert(xiaotai_ui_post(&req) == XIAOTAI_OK);
+    settle();
+    assert(g_cloud.rtc_idle_calls > idle_before_2);
+    assert(g_cloud.last_rtc_mode == XIAOTAI_CLOUD_SERVICE_RTC_IDLE);
+    assert(g_cloud.last_rtc_gen == ai_rtc_gen);
+    assert(g_cloud.rtc_start_calls == start_before_2);
+
+    s = wait_for_call_state(call2_gen, XIAOTAI_UI_CALL_IDLE, 2000U);
+    assert(s.call.state == XIAOTAI_UI_CALL_IDLE && s.call.end_reason == XIAOTAI_UI_ANSWER_TIMEOUT);
+    assert(g_cloud.rtc_start_calls == start_before_2);
+
+    /* Step 2: Old RTC has now truly drained (IDLE recheck returns OK despite
+     * earlier lost RTC_CLOSED) -> call #3 MUST clear draining_rtc_gen, advance
+     * handover, and commit TALKING! */
+    g_cloud.rtc_idle_err = XIAOTAI_OK;
+    const xiaotai_cloud_service_call_signal sig3 = {
+        .online_generation = 1U,
+        .kind = XIAOTAI_CLOUD_SERVICE_CALL_INCOMING,
+        .room_id = "p0-1b-room-3",
+        .caller_id = "p0-1b-peer-3",
+    };
+    assert(xiaotai_live_feed_call_signal(&sig3) == XIAOTAI_OK);
+    settle();
+    const uint64_t call3_gen = snap_now().call.generation;
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_RINGING);
+
+    const unsigned idle_before_3 = g_cloud.rtc_idle_calls;
+    req = make_req(XIAOTAI_UI_ANSWER, call3_gen);
+    assert(xiaotai_ui_post(&req) == XIAOTAI_OK);
+    s = wait_for_call_state(call3_gen, XIAOTAI_UI_CALL_TALKING, 2000U);
+    assert(g_cloud.rtc_idle_calls > idle_before_3);
+    assert(s.call.state == XIAOTAI_UI_CALL_TALKING && s.call.ringing == 0U);
+    assert(s.call.previous_released == 1U && s.call.cloud_connected == 1U && s.call.media_ready == 1U);
+    puts("  [pass] p0_1_lost_rtc_closed_recheck_and_recovery");
+}
+
 static void test_p0_2_ai_during_ringing_monotonic_rtc_generation(void)
 {
     boot_env(400U, 500U);
@@ -1257,6 +1343,7 @@ int main(int argc, char **argv)
         test_device_lookup_external_gate_and_setup_states();
     }
     if (!only || !strcmp(only, "p0_1")) test_p0_1_old_rtc_drain_busy_waits_for_closed();
+    if (!only || !strcmp(only, "p0_1b")) test_p0_1_lost_rtc_closed_recheck_and_recovery();
     if (!only || !strcmp(only, "p0_2")) test_p0_2_ai_during_ringing_monotonic_rtc_generation();
     if (!only || !strcmp(only, "p0_3")) test_p0_3_deadline_enforcement_and_timer_start_failure();
     if (!only || !strcmp(only, "p0_4")) test_p0_4_room_requires_cloud_and_real_assignment();
