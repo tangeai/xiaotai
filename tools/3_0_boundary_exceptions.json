@@ -186,15 +186,6 @@
   },
   {
     "rule": "CR-01",
-    "path": "core/cloud/include/xiaotai/cloud.h",
-    "target": "xiaotai/api.h",
-    "count": 1,
-    "issue": 170,
-    "reason": "混合头 api.h 含裸透传口，② 云服务封装尚待切换至新云服务公开头",
-    "remove_when": "完成 #170 云服务公开头合入并移除 api.h 引用后删除"
-  },
-  {
-    "rule": "CR-01",
     "path": "core/desk/src/desk.c",
     "target": "xiaotai/rtc_loopback.h",
     "count": 1,
