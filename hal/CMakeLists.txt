@@ -37,6 +37,7 @@ add_library(xiaotai_hal STATIC src/hal.c src/video_encoder.c src/audio_aec.c src
 target_include_directories(xiaotai_hal PUBLIC include)
 target_link_libraries(xiaotai_hal PUBLIC xiaotai_port PRIVATE xiaotai_framework)
 if(XIAOTAI_HOST_TESTS)
+    target_compile_definitions(xiaotai_hal PRIVATE XIAOTAI_HAL_LIVE_TEST=1)
     add_subdirectory(tests)
     add_subdirectory(drivers)
 endif()

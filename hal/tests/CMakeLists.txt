@@ -27,3 +27,4 @@ foreach(case
     xiaotai_host_test(${target} SOURCES live_display_test.c LINK xiaotai_hal INCLUDE_ONLY xiaotai_framework)
     target_compile_definitions(${target} PRIVATE LIVE_DISPLAY_MODE=${mode})
 endforeach()
+target_link_options(hal_live_display_rollback PRIVATE "LINKER:--wrap=xiaotai_task_create")

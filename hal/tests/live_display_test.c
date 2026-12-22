@@ -7,12 +7,14 @@
  *   LIVE_DISPLAY_MODE=1  headed without SWAP_BYTES / touch / backlight (SSD1306 class)
  *   LIVE_DISPLAY_MODE=2  keyed headless (no display, main key present)
  *   LIVE_DISPLAY_MODE=3  headless without input (audio only)
- *   LIVE_DISPLAY_MODE=4  staged failure rollback, key selftest failure and clean retry
+ *   LIVE_DISPLAY_MODE=4  staged failure rollback (incl. touch task failure) and clean retry
  *   LIVE_DISPLAY_MODE=5  board->init() failure
  */
 #include "xiaotai/board_ops.h"
 #include "xiaotai/hal.h"
 #include "xiaotai/live_assembly.h"
+#include "xiaotai/port/atomic.h"
+#include "xiaotai/port/os.h"
 #include "xiaotai_mem_host.h"
 
 #include <assert.h>
@@ -24,6 +26,9 @@
 #ifndef LIVE_DISPLAY_MODE
 #define LIVE_DISPLAY_MODE 0
 #endif
+
+/* Internal test-only teardown compiled into xiaotai_hal when XIAOTAI_HOST_TESTS=ON. */
+void xiaotai_hal_live_test_stop(void);
 
 static uint32_t s_needs_sentinel = 0xDEADBEEFu;
 
@@ -87,13 +92,16 @@ static struct {
     int backlight_off_calls;
     xiaotai_err_t backlight_on_err;
 
-    int touch_calls;
-    xiaotai_err_t touch_err;
-    bool touch_down;
-    uint16_t touch_x, touch_y;
-    bool reenter_poll;
-    xiaotai_err_t (*live_poll_cb)(xiaotai_live_input_t *);
-    xiaotai_err_t reenter_poll_err;
+    /* Accessed concurrently by touch_sampler_task and main test thread. */
+    atomic_int touch_calls;
+    atomic_int touch_err;
+    atomic_bool touch_down;
+    atomic_uint touch_x;
+    atomic_uint touch_y;
+    atomic_bool touch_block;
+    xiaotai_signal_t touch_entered;
+    xiaotai_signal_t touch_release;
+    bool touch_signals_ready;
 
     int key_open_calls;
     xiaotai_err_t key_open_err;
@@ -101,6 +109,9 @@ static struct {
     uint32_t next_key_raw;
     int selftest_fault_poll;
     uint32_t selftest_fault_bits;
+    bool reenter_poll_in_key;
+    xiaotai_err_t (*live_poll_cb)(xiaotai_live_input_t *);
+    xiaotai_err_t reenter_poll_err;
 
     seq_event_t seq[64];
     size_t seq_len;
@@ -192,18 +203,16 @@ static xiaotai_err_t stub_display_present(void *self, const xiaotai_rect_t *area
 static xiaotai_err_t stub_display_read_touch(void *self, xiaotai_touch_point_t *points, size_t capacity, size_t *count)
 {
     (void)self;
-    ++g.touch_calls;
-    if (g.reenter_poll && g.live_poll_cb) {
-        g.reenter_poll = false;
-        xiaotai_live_input_t re = {.keys = 0xAA55u, .x = 9, .y = 8, .down = true};
-        const xiaotai_live_input_t expected = re;
-        g.reenter_poll_err = g.live_poll_cb(&re);
-        assert(memcmp(&re, &expected, sizeof(re)) == 0);
+    atomic_fetch_add_explicit(&g.touch_calls, 1, memory_order_release);
+    if (atomic_load_explicit(&g.touch_block, memory_order_acquire) && g.touch_signals_ready) {
+        xiaotai_signal_give(&g.touch_entered);
+        (void)xiaotai_signal_take(&g.touch_release, 1000U);
     }
-    if (g.touch_err != XIAOTAI_OK) return g.touch_err;
-    if (g.touch_down && capacity > 0U && points) {
-        points[0].x = g.touch_x;
-        points[0].y = g.touch_y;
+    const xiaotai_err_t err = (xiaotai_err_t)atomic_load_explicit(&g.touch_err, memory_order_acquire);
+    if (err != XIAOTAI_OK) return err;
+    if (atomic_load_explicit(&g.touch_down, memory_order_acquire) && capacity > 0U && points) {
+        points[0].x = (uint16_t)atomic_load_explicit(&g.touch_x, memory_order_relaxed);
+        points[0].y = (uint16_t)atomic_load_explicit(&g.touch_y, memory_order_relaxed);
         *count = 1U;
     } else {
         *count = 0U;
@@ -265,6 +274,13 @@ static uint32_t stub_key_poll(void *self)
     (void)self;
     ++g.key_poll_calls;
     if (g.key_poll_calls == 1) record_seq(SEQ_KEY_POLL);
+    if (g.reenter_poll_in_key && g.live_poll_cb) {
+        g.reenter_poll_in_key = false;
+        xiaotai_live_input_t re = {.keys = 0xAA55u, .x = 9U, .y = 8U, .down = true};
+        const xiaotai_live_input_t expected = re;
+        g.reenter_poll_err = g.live_poll_cb(&re);
+        assert(memcmp(&re, &expected, sizeof(re)) == 0);
+    }
     if (g.selftest_fault_poll && g.key_poll_calls == g.selftest_fault_poll) {
         return g.selftest_fault_bits;
     }
@@ -328,6 +344,20 @@ static const xiaotai_board_ops_t s_board = {
 
 const xiaotai_board_ops_t *xiaotai_board_selected(void) { return &s_board; }
 
+#if LIVE_DISPLAY_MODE == 0
+static void wait_touch_samples(int min_delta)
+{
+    const int start = atomic_load_explicit(&g.touch_calls, memory_order_acquire);
+    const int64_t deadline = xiaotai_time_us() + 1000000;
+    while (atomic_load_explicit(&g.touch_calls, memory_order_acquire) < start + min_delta) {
+        assert(xiaotai_time_us() < deadline);
+        xiaotai_delay_ms(5U);
+    }
+    /* Wait briefly for the sampler thread to finish publishing the sample after read_touch. */
+    xiaotai_delay_ms(5U);
+}
+#endif
+
 /* ----------------------------------------------------------- mode implementations */
 
 #if LIVE_DISPLAY_MODE == 0
@@ -335,6 +365,9 @@ static void run_headed_full(void)
 {
     xiaotai_mem_host_clear();
     xiaotai_mem_host_ledger_start();
+    assert(xiaotai_signal_init(&g.touch_entered) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&g.touch_release) == XIAOTAI_OK);
+    g.touch_signals_ready = true;
 
     /* Invalid args leave outputs untouched. */
     uint32_t needs = s_needs_sentinel;
@@ -346,6 +379,13 @@ static void run_headed_full(void)
     assert(needs == s_needs_sentinel);
     assert(xiaotai_hal_live_prepare(NULL, NULL) == XIAOTAI_ERR_INVALID_ARG);
     assert(xiaotai_mem_host_allocations() == 0U);
+
+    /* Hold the first touch sample on a barrier so we can prove poll() is nonblocking. */
+    atomic_store_explicit(&g.touch_block, true, memory_order_release);
+    atomic_store_explicit(&g.touch_down, true, memory_order_release);
+    atomic_store_explicit(&g.touch_x, 123U, memory_order_relaxed);
+    atomic_store_explicit(&g.touch_y, 210U, memory_order_relaxed);
+    atomic_store_explicit(&g.touch_err, XIAOTAI_OK, memory_order_release);
 
     /* Normal prepare with reentry check inside display->open(). */
     g.reenter_prepare_in_display_open = true;
@@ -366,12 +406,22 @@ static void run_headed_full(void)
     assert(g.seq[0] == SEQ_BOARD_INIT && g.seq[1] == SEQ_DISPLAY_OPEN && g.seq[2] == SEQ_DISPLAY_CLEAR &&
            g.seq[3] == SEQ_BACKLIGHT_ON && g.seq[4] == SEQ_KEY_OPEN && g.seq[5] == SEQ_KEY_POLL);
 
-    /* Verify single DMA allocation in ledger. */
+    /* Verify DMA strip allocation (manually aligned with pad) and live_touch internal task stack. */
     xiaotai_mem_host_ledger_entry_t entries[8];
     size_t count = 0U;
     assert(xiaotai_mem_host_ledger_snapshot(entries, 8U, &count));
-    assert(count == 1U && entries[0].kind == XIAOTAI_MEM_DMA &&
-           entries[0].bytes == (size_t)320U * 24U * sizeof(uint16_t));
+    bool saw_dma = false, saw_touch_task = false;
+    for (size_t i = 0; i < count; ++i) {
+        if (!entries[i].task && entries[i].kind == XIAOTAI_MEM_DMA &&
+            entries[i].bytes == (size_t)320U * 24U * sizeof(uint16_t) + 15U) {
+            saw_dma = true;
+        }
+        if (entries[i].task && entries[i].kind == XIAOTAI_MEM_INTERNAL &&
+            strcmp(entries[i].name, "live_touch") == 0) {
+            saw_touch_task = true;
+        }
+    }
+    assert(saw_dma && saw_touch_task);
     const uint32_t allocs_after_prepare = xiaotai_mem_host_allocations();
 
     /* Idempotency: repeat prepare returns cached outputs without re-running hardware steps or allocating. */
@@ -431,13 +481,18 @@ static void run_headed_full(void)
     assert(out.present(0U, 0U, 2U, 2U, sample) == XIAOTAI_OK);
     assert(g.reenter_present_err == XIAOTAI_ERR_BUSY);
 
-    /* poll(): NULL, idle, key mapping, undefined bit masking, touch, key+touch, touch failure no-swallow, BUSY. */
+    /* P0-2 nonblocking poll(): confirm background sampler is actively blocked inside read_touch(). */
     assert(out.poll(NULL) == XIAOTAI_ERR_INVALID_ARG);
+    assert(xiaotai_signal_take(&g.touch_entered, 1000U));
 
-    xiaotai_live_input_t in = {.keys = 0xFFFFu, .x = 99, .y = 88, .down = true};
+    const int64_t poll_t0 = xiaotai_time_us();
+    xiaotai_live_input_t in = {.keys = 0xFFFFu, .x = 99U, .y = 88U, .down = true};
     assert(out.poll(&in) == XIAOTAI_OK);
+    const int64_t poll_elapsed_us = xiaotai_time_us() - poll_t0;
+    assert(poll_elapsed_us < 20000); /* < 20 ms: never blocks on read_touch() */
     assert(in.keys == 0U && !in.down && in.x == 0U && in.y == 0U);
 
+    /* Key events are delivered immediately even while touch I2C is blocked. */
     g.next_key_raw = XIAOTAI_INPUT_PRESSED;
     assert(out.poll(&in) == XIAOTAI_OK);
     assert(in.keys == XIAOTAI_LIVE_KEY_PRESSED && !in.down);
@@ -455,36 +510,50 @@ static void run_headed_full(void)
     assert(out.poll(&in) == XIAOTAI_OK);
     assert(in.keys == (XIAOTAI_LIVE_KEY_PRESSED | XIAOTAI_LIVE_KEY_RELEASED));
 
-    /* Touch only & key + touch together. */
-    g.touch_down = true;
-    g.touch_x = 123U;
-    g.touch_y = 210U;
-    assert(out.poll(&in) == XIAOTAI_OK);
+    /* Unblock touch sampler and verify published touch coordinates + key+touch combination. */
+    atomic_store_explicit(&g.touch_block, false, memory_order_release);
+    xiaotai_signal_give(&g.touch_release);
+    const int64_t wait_end = xiaotai_time_us() + 1000000;
+    do {
+        xiaotai_err_t perr = out.poll(&in);
+        if (perr == XIAOTAI_OK && in.down) break;
+        assert(xiaotai_time_us() < wait_end);
+        xiaotai_delay_ms(5U);
+    } while (true);
     assert(in.keys == 0U && in.down && in.x == 123U && in.y == 210U);
 
     g.next_key_raw = XIAOTAI_INPUT_PRESSED;
     assert(out.poll(&in) == XIAOTAI_OK);
     assert(in.keys == XIAOTAI_LIVE_KEY_PRESSED && in.down && in.x == 123U && in.y == 210U);
 
-    /* Touch error leaves *out untouched AND must not swallow queued key edge. */
-    g.touch_err = XIAOTAI_ERR_TIMEOUT;
+    /* Touch error propagates asynchronously, leaves *out untouched, and must not swallow queued key edge. */
+    atomic_store_explicit(&g.touch_err, XIAOTAI_ERR_TIMEOUT, memory_order_release);
+    wait_touch_samples(2);
     g.next_key_raw = XIAOTAI_INPUT_PRESSED;
-    const xiaotai_live_input_t kept = {.keys = 0x1357u, .x = 77, .y = 66, .down = false};
+    const xiaotai_live_input_t kept = {.keys = 0x1357u, .x = 77U, .y = 66U, .down = false};
     in = kept;
     assert(out.poll(&in) == XIAOTAI_ERR_TIMEOUT);
     assert(memcmp(&in, &kept, sizeof(in)) == 0);
-    g.touch_err = XIAOTAI_OK;
-    g.touch_down = false;
+
+    atomic_store_explicit(&g.touch_err, XIAOTAI_OK, memory_order_release);
+    atomic_store_explicit(&g.touch_down, false, memory_order_release);
+    wait_touch_samples(2);
     assert(out.poll(&in) == XIAOTAI_OK);
     assert(in.keys == XIAOTAI_LIVE_KEY_PRESSED && !in.down);
 
     /* Reentry into poll returns BUSY and leaves inner output untouched. */
     g.live_poll_cb = out.poll;
-    g.reenter_poll = true;
+    g.reenter_poll_in_key = true;
     assert(out.poll(&in) == XIAOTAI_OK);
     assert(g.reenter_poll_err == XIAOTAI_ERR_BUSY);
 
     assert(xiaotai_mem_host_allocations() == allocs_after_prepare);
+
+    /* Clean teardown: background sampler exits and DMA buffer is freed with zero leaks. */
+    xiaotai_hal_live_test_stop();
+    assert(xiaotai_mem_host_outstanding() == 0);
+    xiaotai_signal_deinit(&g.touch_release);
+    xiaotai_signal_deinit(&g.touch_entered);
     puts("hal_live_display: ok");
 }
 #endif
@@ -506,12 +575,16 @@ static void run_headed_no_swap(void)
     assert(out.present(1U, 1U, 3U, 5U, pixels) == XIAOTAI_OK);
     assert(g.last_rect.x == 1U && g.last_rect.y == 1U && g.last_rect.width == 3U && g.last_rect.height == 5U);
     assert(g.last_pixels_ptr != pixels);
+    assert(((uintptr_t)g.last_pixels_ptr % 4U) == 0U);
 
-    /* poll() works without read_touch. */
+    /* poll() works without read_touch (no background task started). */
     xiaotai_live_input_t in = {.keys = 99U, .x = 5U, .y = 6U, .down = true};
     g.next_key_raw = XIAOTAI_INPUT_PRESSED | XIAOTAI_INPUT_LONG_PRESS;
     assert(out.poll(&in) == XIAOTAI_OK);
     assert(in.keys == XIAOTAI_LIVE_KEY_PRESSED && !in.down && in.x == 0U && in.y == 0U);
+
+    xiaotai_hal_live_test_stop();
+    assert(xiaotai_mem_host_outstanding() == 0);
     puts("hal_live_display_no_swap: ok");
 }
 #endif
@@ -545,6 +618,8 @@ static void run_headless_key(void)
     assert(xiaotai_hal_live_prepare(&needs2, &out2) == XIAOTAI_OK);
     assert(needs2 == needs && display_equals(&out2, &out));
     assert(g.key_open_calls == 1 && g.key_poll_calls == 22);
+
+    xiaotai_hal_live_test_stop();
     puts("hal_live_display_headless_key: ok");
 }
 #endif
@@ -564,11 +639,22 @@ static void run_headless_empty(void)
     xiaotai_live_display_t out2 = make_display_sentinel();
     assert(xiaotai_hal_live_prepare(&needs2, &out2) == XIAOTAI_OK);
     assert(needs2 == needs && display_is_zero(&out2));
+
+    xiaotai_hal_live_test_stop();
     puts("hal_live_display_headless_empty: ok");
 }
 #endif
 
 #if LIVE_DISPLAY_MODE == 4
+static bool s_fail_task_create;
+
+xiaotai_err_t __real_xiaotai_task_create(const xiaotai_task_config_t *config, xiaotai_task_t *task);
+xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *config, xiaotai_task_t *task)
+{
+    if (s_fail_task_create) return XIAOTAI_ERR_NO_MEM;
+    return __real_xiaotai_task_create(config, task);
+}
+
 static void expect_prepare_fail(xiaotai_err_t expected_err)
 {
     uint32_t needs = s_needs_sentinel;
@@ -655,7 +741,16 @@ static void run_rollback_and_retry(void)
     g.selftest_fault_poll = 0;
     g.selftest_fault_bits = 0U;
 
-    /* 12. Clean retry succeeds and callbacks work. */
+    /* 12. Background touch sampler task creation failure -> rollback backlight off + free DMA strip. */
+    g.backlight_off_calls = 0;
+    g.key_poll_calls = 0;
+    s_fail_task_create = true;
+    expect_prepare_fail(XIAOTAI_ERR_NO_MEM);
+    assert(g.key_poll_calls == 20);
+    assert(g.backlight_off_calls == 1 && g.last_backlight == 0U);
+    s_fail_task_create = false;
+
+    /* 13. Clean retry succeeds and callbacks work. */
     g.present_calls = 0;
     g.clear_calls = 0;
     g.backlight_calls = 0;
@@ -669,9 +764,13 @@ static void run_rollback_and_retry(void)
 
     const uint16_t px[4] = {0x1111u, 0x2222u, 0x3333u, 0x4444u};
     assert(out.present(0U, 0U, 2U, 2U, px) == XIAOTAI_OK);
+    assert(((uintptr_t)g.last_pixels_ptr % 16U) == 0U);
     xiaotai_live_input_t in = {0};
     g.next_key_raw = XIAOTAI_INPUT_PRESSED;
     assert(out.poll(&in) == XIAOTAI_OK && in.keys == XIAOTAI_LIVE_KEY_PRESSED);
+
+    xiaotai_hal_live_test_stop();
+    assert(xiaotai_mem_host_outstanding() == 0);
     puts("hal_live_display_rollback: ok");
 }
 #endif
