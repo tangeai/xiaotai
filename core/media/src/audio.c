@@ -1,11 +1,47 @@
 // SPDX-License-Identifier: MIT
 #include "pipeline.h"
 #include "xiaotai/framework.h"
+#include "xiaotai/port/log.h"
+#include <stdio.h>
 #include <string.h>
 
 /* Device 0 is immutable for the boot. Only the serialized controller
  * opens devices. A failed rollback in one direction never poisons the other. */
 static bool input_terminal, output_terminal;
+/* Tracks an attempted set_enabled(true) whose physical state may be uncertain
+ * even when set_enabled(true) fails, so rollback always confirms shutdown. */
+static bool output_enable_attempted;
+
+typedef enum {
+    CLEANUP_OUTPUT_DISABLE = 0,
+    CLEANUP_OUTPUT_CLOSE,
+    CLEANUP_INPUT_CLOSE,
+    CLEANUP_AEC_CLOSE,
+    CLEANUP_KIND_COUNT
+} cleanup_kind_t;
+
+static const char *const cleanup_names[CLEANUP_KIND_COUNT] = {
+    [CLEANUP_OUTPUT_DISABLE] = "output_disable",
+    [CLEANUP_OUTPUT_CLOSE] = "output_close",
+    [CLEANUP_INPUT_CLOSE] = "input_close",
+    [CLEANUP_AEC_CLOSE] = "aec_close",
+};
+static uint64_t cleanup_errors[CLEANUP_KIND_COUNT];
+
+static void record_cleanup_error(media_session_t *s, cleanup_kind_t kind, xiaotai_err_t err)
+{
+    media_lock();
+    media_add(&cleanup_errors[kind], 1);
+    uint64_t count = cleanup_errors[kind];
+    media_unlock();
+    const char *stage = cleanup_names[kind];
+    XIAOTAI_LOGW("media", "gen=%lu cleanup %s failed: err=0x%x (count=%lu)", (unsigned long)s->generation, stage,
+                 (unsigned)err, (unsigned long)count);
+    xiaotai_args_t args = {.value = (int32_t)err};
+    snprintf(args.text, sizeof args.text, "%s", stage);
+    const uint64_t data[] = {s->generation, count};
+    (void)xiaotai_event_emit("media.cleanup_error", &args, data, sizeof data);
+}
 
 #if MEDIA_HAS_DEVICES
 #include "xiaotai/hal_audio_aec.h"
@@ -47,7 +83,11 @@ static bool close_filter(media_session_t *s)
     if (!s->aec || !s->aec->handle) return true;
     xiaotai_err_t err = xiaotai_hal_audio_aec_close(s->aec->handle);
     s->aec->handle = NULL;
-    return !err;
+    if (err) {
+        record_cleanup_error(s, CLEANUP_AEC_CLOSE, err);
+        return false;
+    }
+    return true;
 }
 #endif
 
@@ -372,7 +412,7 @@ static void playback(void *arg)
             break;
         }
         if (!packet.size) {
-            if (s->enabled)
+            if (s->speaker && s->speaker_open && s->enabled)
                 write_samples(s, NULL, XIAOTAI_MEDIA_BOARD_FRAME);
             else
                 xiaotai_delay_ms(1);
@@ -393,7 +433,7 @@ static void playback(void *arg)
         s->writing = false;
     }
     media_unlock();
-    if (bridge.stats.frames_down && s->enabled && s->speaker->flush_frames)
+    if (bridge.stats.frames_down && s->speaker && s->speaker_open && s->enabled && s->speaker->flush_frames)
         write_samples(s, NULL, s->speaker->flush_frames(s->speaker->self));
     xiaotai_media_bridge_close(&bridge);
     media_finished(s);
@@ -423,21 +463,52 @@ static xiaotai_media_status_t open_output(media_session_t *s)
     if (err == XIAOTAI_ERR_INVALID_STATE) output_terminal = true;
     if (err) return media_error(err);
     s->speaker_open = true;
+    output_enable_attempted = false;
     s->output_dirty = true;
     if ((err = apply(s))) return media_error(err);
-    if (p->set_enabled && (err = p->set_enabled(p->self, true))) return media_error(err);
+    if (p->set_enabled) {
+        output_enable_attempted = true;
+        err = p->set_enabled(p->self, true);
+        if (err) {
+            XIAOTAI_LOGW("media", "gen=%lu output enable failed: err=0x%x", (unsigned long)s->generation,
+                         (unsigned)err);
+            return media_error(err);
+        }
+    }
     s->enabled = true;
     return XIAOTAI_MEDIA_OK;
 }
 
-static bool close_output(media_session_t *s)
+static bool close_output(media_session_t *s, bool clear_open_on_error)
 {
     const xiaotai_audio_output_t *p = s->speaker;
-    bool failed = s->enabled && p->set_enabled && p->set_enabled(p->self, false);
+    if (!p) {
+        s->enabled = false;
+        s->speaker_open = false;
+        output_enable_attempted = false;
+        return true;
+    }
+    bool ok = true;
+    if ((s->enabled || output_enable_attempted) && p->set_enabled) {
+        xiaotai_err_t disable_err = p->set_enabled(p->self, false);
+        if (disable_err != XIAOTAI_OK) {
+            record_cleanup_error(s, CLEANUP_OUTPUT_DISABLE, disable_err);
+            ok = false;
+        }
+    }
     s->enabled = false;
-    if (s->speaker_open && p->close(p->self)) return false;
-    s->speaker_open = false;
-    return !failed;
+    output_enable_attempted = false;
+    if (s->speaker_open) {
+        xiaotai_err_t close_err = p->close(p->self);
+        if (close_err != XIAOTAI_OK) {
+            record_cleanup_error(s, CLEANUP_OUTPUT_CLOSE, close_err);
+            ok = false;
+            if (clear_open_on_error) s->speaker_open = false;
+        } else {
+            s->speaker_open = false;
+        }
+    }
+    return ok;
 }
 
 static xiaotai_media_status_t start_reader(media_session_t *s)
@@ -463,19 +534,26 @@ xiaotai_media_status_t media_refresh_capture_locked(media_session_t *s)
 #if MEDIA_HAS_DEVICES
     if (!close_filter(s)) result = XIAOTAI_MEDIA_IO;
 #endif
-    if (shared && !close_output(s)) result = XIAOTAI_MEDIA_IO;
+    if (shared && !close_output(s, false)) {
+        if (!result) result = XIAOTAI_MEDIA_IO;
+    }
     if (s->mic_open) {
-        if (s->mic->close(s->mic->self)) result = XIAOTAI_MEDIA_IO;
-        else s->mic_open = false;
+        xiaotai_err_t mic_err = s->mic->close(s->mic->self);
+        if (mic_err) {
+            record_cleanup_error(s, CLEANUP_INPUT_CLOSE, mic_err);
+            if (!result) result = XIAOTAI_MEDIA_IO;
+        } else {
+            s->mic_open = false;
+        }
     }
     bool reopening = !result;
     if (reopening) result = open_input(s);
     if (shared && !s->speaker_open) {
         xiaotai_media_status_t output = open_output(s);
         if (output) {
-            close_output(s);
+            (void)close_output(s, true);
             media_fault(s);
-            result = output;
+            if (!result) result = output;
         }
     }
     /* Hold the replacement reader until the controller commits the epoch.
@@ -484,10 +562,13 @@ xiaotai_media_status_t media_refresh_capture_locked(media_session_t *s)
     if (!result) result = start_reader(s);
     if (result && reopening) {
 #if MEDIA_HAS_DEVICES
-        if (!close_filter(s)) result = XIAOTAI_MEDIA_IO;
+        (void)close_filter(s);
 #endif
-        if (s->mic_open && s->mic->close(s->mic->self)) result = XIAOTAI_MEDIA_IO;
-        else s->mic_open = false;
+        if (s->mic_open) {
+            xiaotai_err_t mic_err = s->mic->close(s->mic->self);
+            if (mic_err) record_cleanup_error(s, CLEANUP_INPUT_CLOSE, mic_err);
+            else s->mic_open = false;
+        }
     }
     media_lock();
     s->launching = false;
@@ -511,7 +592,13 @@ void media_audio_close(media_session_t *s)
 #if MEDIA_HAS_DEVICES
     if (!close_filter(s)) s->io = true;
 #endif
-    if (!close_output(s)) s->io = true;
-    if (s->mic_open && s->mic->close(s->mic->self)) s->io = true;
-    s->mic_open = false;
+    if (!close_output(s, true)) s->io = true;
+    if (s->mic_open) {
+        xiaotai_err_t mic_err = s->mic->close(s->mic->self);
+        if (mic_err != XIAOTAI_OK) {
+            record_cleanup_error(s, CLEANUP_INPUT_CLOSE, mic_err);
+            s->io = true;
+        }
+        s->mic_open = false;
+    }
 }
