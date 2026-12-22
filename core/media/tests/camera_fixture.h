@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+#include "xiaotai/board_ops.h"
+#include "xiaotai/media_control.h"
+#include "xiaotai/media_frame.h"
+#include "xiaotai/port/os.h"
+#undef NDEBUG
+#include <assert.h>
+
+extern unsigned borrowed, returned, powered, opened, closed;
+extern bool fail_open;
+extern const uint8_t jpeg[6];
+xiaotai_frame_result_t poll_video(uint64_t g, xiaotai_frame_sink_t sink);

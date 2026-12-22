@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+#include "encoder.h"
+#include "xiaotai/media.h"
+#include "xiaotai/port/os.h"
+
+enum { PLAY_DEPTH = 8 };
+typedef struct {
+    xiaotai_media_frame_t frame;
+    bool ready, busy;
+    xiaotai_task_t caller;
+} media_lane_t;
+
+typedef struct {
+    uint8_t data[XIAOTAI_PCMA_DOWN_MAX];
+    size_t size;
+} audio_packet_t;
+
+typedef struct {
+    uint64_t generation;
+    xiaotai_media_config_t cfg;
+    enum { PREPARED, STARTING, RUNNING, STOPPING } phase;
+    media_lane_t lanes[2];
+    bool io, timeout;
+    int64_t deadline;
+    unsigned workers;
+
+    const xiaotai_audio_input_t *mic;
+    const xiaotai_audio_output_t *speaker;
+    unsigned slot, epoch;
+    int16_t *input, *output;
+    uint8_t encoded[XIAOTAI_PCMA_UP_BYTES];
+    audio_packet_t queue[PLAY_DEPTH];
+    unsigned head, count;
+    bool mic_open, speaker_open, enabled;
+    unsigned volume;
+    bool muted, output_dirty;
+
+    const xiaotai_camera_t *camera;
+    const media_encoder_ops_t *ops;
+    media_encoder_t *encoder;
+    xiaotai_camera_mode_t mode;
+    bool key, video_starting, submitting;
+    xiaotai_media_status_t video_status;
+    xiaotai_media_frame_t diagnostic;
+} media_session_t;
+
+/* One device lock guards phase, queues, worker counts and callback identities.
+ * Never hold it over device operations, allocations, waits or callbacks. */
+void media_lock(void);
+void media_unlock(void);
+void media_pause_locked(void);
+xiaotai_media_status_t media_error(xiaotai_err_t err);
+xiaotai_media_status_t media_spawn(media_session_t *s, const char *name, xiaotai_task_fn_t fn);
+void media_finished(media_session_t *s);
+void media_fault(media_session_t *s);
+xiaotai_media_status_t media_audio_prepare(media_session_t *s);
+xiaotai_media_status_t media_audio_start(media_session_t *s);
+void media_audio_close(media_session_t *s);
+xiaotai_media_status_t media_video_prepare(media_session_t *s);
+void media_camera_task(void *arg);
+xiaotai_frame_result_t media_video_submit_locked(media_session_t *s, const xiaotai_media_frame_t *frame);

@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: MIT
+#include "camera_fixture.h"
+
+unsigned borrowed, returned, powered, opened, closed;
+bool fail_open;
+const uint8_t jpeg[] = {255, 216, 1, 2, 255, 217};
+static xiaotai_camera_mode_t mode;
+static xiaotai_task_t owner;
+static xiaotai_err_t power(void *p, bool on)
+{
+    (void)p;
+    if (on) {
+        assert(!powered);
+        ++powered;
+        assert(!xiaotai_task_borrow_current(&owner));
+    } else {
+        assert(powered && opened == closed && xiaotai_task_is_current(&owner));
+        --powered;
+    }
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t start(void *p, const xiaotai_camera_mode_t *m)
+{
+    (void)p;
+    assert(powered && xiaotai_task_is_current(&owner));
+    ++opened;
+    mode = *m;
+    return fail_open ? XIAOTAI_FAIL : XIAOTAI_OK;
+}
+static xiaotai_err_t stop(void *p)
+{
+    (void)p;
+    assert(borrowed == returned && xiaotai_task_is_current(&owner));
+    ++closed;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t borrow(void *p, xiaotai_camera_frame_t *frame)
+{
+    (void)p;
+    assert(borrowed == returned && xiaotai_task_is_current(&owner));
+    ++borrowed;
+    *frame =
+        (xiaotai_camera_frame_t){.data = jpeg, .size = sizeof jpeg, .format = mode.format, .captured_us = 42000};
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t release(void *p, xiaotai_camera_frame_t *f)
+{
+    (void)p;
+    assert(f->data == jpeg && borrowed == returned + 1 && xiaotai_task_is_current(&owner));
+    ++returned;
+    return XIAOTAI_OK;
+}
+static const xiaotai_camera_t *camera(void *p, size_t i)
+{
+    (void)p;
+    static const xiaotai_camera_t c = {
+        .desc = {.formats = XIAOTAI_CAMERA_JPEG | XIAOTAI_CAMERA_YUV422, .max_width = 2, .max_height = 2},
+        .set_power = power,
+        .open = start,
+        .close = stop,
+        .borrow = borrow,
+        .release = release};
+    return i ? NULL : &c;
+}
+const xiaotai_board_ops_t *xiaotai_board_selected(void)
+{
+    static const xiaotai_board_ops_t board = {.camera = camera};
+    return &board;
+}
+
+xiaotai_frame_result_t poll_video(uint64_t g, xiaotai_frame_sink_t sink)
+{
+    int64_t end = xiaotai_time_us() + 3000000;
+    xiaotai_frame_result_t r;
+    do {
+        assert(xiaotai_time_us() < end);
+        r = xiaotai_media_take(g, XIAOTAI_FRAME_VIDEO, sink);
+    } while (r == XIAOTAI_FRAME_AGAIN);
+    return r;
+}
