@@ -2,7 +2,9 @@
 set -euo pipefail
 
 repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+bash "$repo_dir/tools/tests/test_wx_krc.sh"
 
+python3 -m unittest discover -s "$repo_dir/tools/tests" -p "test_byle*.py"
 python3 "$repo_dir/tools/tests/test_aquarium.py"
 python3 "$repo_dir/tools/tests/test_aquarium_esp.py"
 python3 "$repo_dir/tools/tests/test_aquarium_save_upgrade.py"

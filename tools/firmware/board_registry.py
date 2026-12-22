@@ -14,6 +14,7 @@ ID_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 PLATFORM_TARGETS = {
     "esp-idf": {"esp32s3", "esp32p4"},
     "beken": {"bk7258", "bk7259"},
+    "byle": {"br28"},
 }
 MIGRATION_STAGES = {"legacy-project", "platform-project", "board-adapter"}
 
@@ -268,7 +269,7 @@ def validate_manifest(
     project_dir = _resolve_inside(root, data["project_dir"], "project_dir")
     if not project_dir.is_dir():
         raise ManifestError(f"project_dir does not exist: {data['project_dir']}")
-    required_marker = "CMakeLists.txt"
+    required_marker = "tools/build.sh" if platform == "byle" else "CMakeLists.txt"
     if not (project_dir / required_marker).is_file():
         raise ManifestError(f"project_dir is missing {required_marker}")
     if platform == "beken" and not (project_dir / "tools" / "build.sh").is_file():
@@ -340,6 +341,6 @@ def build_command(root: Path, board: Board, variant: str) -> tuple[list[str], Pa
             # Forward named singleton variants to override stale native caches.
             return ["idf.py", f"-DXIAOTAI_BOARD_VARIANT={variant}", "build"], project_dir
         return ["idf.py", "build"], project_dir
-    if board.data["platform"] == "beken":
+    if board.data["platform"] in ("beken", "byle"):
         return ["bash", "tools/build.sh", *([variant] if len(board.data["variants"]) > 1 else [])], project_dir
     raise ManifestError(f"unsupported platform: {board.data['platform']}")

@@ -1,0 +1,16 @@
+diff --git a/apps/watch/aec/br28/audio_aec.c b/apps/watch/aec/br28/audio_aec.c
+index 54fcbb1fe23689cf867c73d087d01be8dd87bcda..76ca68a7688c672b3f8c45c10bb074dada6d99db 100644
+--- a/apps/watch/aec/br28/audio_aec.c
++++ b/apps/watch/aec/br28/audio_aec.c
+@@ -172,1 +172,1 @@
++#define AEC_TAIL_LENGTH			2 /*range:2~10,default:4*/
+@@ -940,0 +941,5 @@
++    /*153 admission parameters are explicit and independent of stored EQ/call config. */
++    aec_param->toggle = 1;
++    aec_param->EnableBit = AEC_MODE_ADVANCE;
++    aec_param->aec_tail_length = 2;
++    aec_param->adc_ref_en = 0; /* internal four-argument audio_dac_read reference */
+@@ -941,0 +947,3 @@
++    printf("XCV153 init_rc=%d task_ok=%u rate=%u L=2 ans=2 mode=%u\n",ret,os_task_get_handle("aec")!=NULL,sample_rate,aec_param->EnableBit);
++    if (ret != 0) return ret; /* caller latches admission failure until reboot */
++    if (!os_task_get_handle("aec")) return -ENOMEM;

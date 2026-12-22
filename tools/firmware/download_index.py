@@ -43,9 +43,14 @@ def version_key(tag):
     return version.major, version.minor, version.patch
 
 
+def download_boards(boards):
+    # Byle packages are local .fw images, not published .bin assets.
+    return (board for board in boards if board.data["platform"] != "byle")
+
+
 def filenames(tag, boards):
     names = {}
-    for board in boards:
+    for board in download_boards(boards):
         image = {"esp-idf": "merged", "beken": "all-app"}[board.data["platform"]]
         for variant in board.data["variants"]:
             name = variant["name"]
@@ -174,8 +179,8 @@ def read_page(page, boards):
                     or release_url != f"{RELEASE_ROOT}/tag/{tag}"):
                 raise ValueError(f"invalid or duplicate download row for {board_id}")
             rows[key] = (tag, name, identity, label, release_label, row[0])
-    if {key[0] for key in rows} != {board.id for board in boards}:
-        raise ValueError("download page must cover every registered board")
+    if {key[0] for key in rows} != {board.id for board in download_boards(boards)}:
+        raise ValueError("download page must cover every registered download board")
     if page.count(HISTORY_START) != 1 or page.count(HISTORY_END) != 1:
         raise ValueError("expected one stable history section on each download page")
     history = page.split(HISTORY_START)[1].split(HISTORY_END)[0]

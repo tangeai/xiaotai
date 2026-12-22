@@ -1,0 +1,233 @@
+diff --git a/Makefile b/Makefile
+index 5bcf45a9c85c4b0b1b8e2dad43dc26318b7e4c6e..c1aa64178f1d4919b37466a735acfa1c3716dae5 100644
+--- a/Makefile
++++ b/Makefile
+@@ -17,1 +17,2 @@
++BYLE_TOOL_DIR ?= $(BYLE_PI32_DIR)/bin
++TOOL_DIR := $(BYLE_TOOL_DIR)
+@@ -26,3 +27,3 @@
++export SYS_LIB_DIR :=$(TOOL_DIR)/../pi32v2-lib/r3-large
++export SYS_INC_DIR :=$(TOOL_DIR)/../pi32v2-include
++export EXT_CFLAGS  := $(XIAOTAI_SDK_DEFINES) # Windows 下不需要 -D__SHELL__
+@@ -34,1 +35,1 @@
++export RUN_POST_SCRIPT := python apps/bylesdk/xiaotai_app/firmware/byle/br28/ace86s-xiaotai/tools/kernel_trace_safe_post.py
+@@ -61,1 +62,1 @@
++export LD  := python apps/bylesdk/xiaotai_app/firmware/byle/br28/ace86s-xiaotai/tools/progress141_link.py
+diff --git a/apps/bylesdk/ble_app/byle_protocol/le_byle_data.c b/apps/bylesdk/ble_app/byle_protocol/le_byle_data.c
+index 3b2b26bb4a500311ce73f627836bbf23597ac33b..a8dd8ea2e196657473a54439b60459a3151d878c 100644
+--- a/apps/bylesdk/ble_app/byle_protocol/le_byle_data.c
++++ b/apps/bylesdk/ble_app/byle_protocol/le_byle_data.c
+@@ -27,0 +28,4 @@
++/* XIAOTAI-NATIVE-BLE */
++#if XIAOTAI_APP_EN
++#include "xiaotai_network.h"
++#endif
+@@ -460,0 +465,3 @@
++#if XIAOTAI_APP_EN
++            xiaotai_network_ble_reset();
++#endif
+@@ -742,3 +749,5 @@
++#if XIAOTAI_APP_EN
++        xiaotai_network_ble_rx(buffer, buffer_size);
++#else
+@copy 744:744 8
++#endif
+@@ -1202,0 +1212,3 @@
++#if XIAOTAI_APP_EN
++        printf("[XBLE] native advertising request rc=%d\n", set_adv_enable(0, 1));
++#else
+@@ -1203,0 +1216,1 @@
++#endif
+diff --git a/apps/bylesdk/net_app/wifi/wifi_connect.c b/apps/bylesdk/net_app/wifi/wifi_connect.c
+index e02f538b9df86ac95258fb1d4417d264285f33f3..67a8a19d4e44bb677afdcf0ea6fe9b418b035cd6 100644
+--- a/apps/bylesdk/net_app/wifi/wifi_connect.c
++++ b/apps/bylesdk/net_app/wifi/wifi_connect.c
+@@ -4,0 +5,4 @@
++#if XIAOTAI_APP_EN
++#include "xiaotai_network.h"
++#include "xiaotai_net_port.h"
++#endif
+@@ -1085,0 +1090,3 @@
++#if XIAOTAI_APP_EN
++        xiaotai_net_on_dhcp();
++#endif
+@@ -1088,1 +1095,5 @@
++        
++#if XIAOTAI_APP_EN
++        if (!xiaotai_network_provisioning())
++#endif
+@copy 1088:1088 12
+@@ -1101,1 +1112,5 @@
++       
++#if XIAOTAI_APP_EN
++        if (!xiaotai_network_provisioning())
++#endif
+@copy 1101:1101 12
+@@ -1189,0 +1205,14 @@
++    /* XIAOTAI-WIFI-BEGIN */
++#if XIAOTAI_APP_EN
++    if (Cmd == SLAVE_NET_SET_WIFI_INFO || Cmd == SLAVE_SET_WIFI_INFO_OLD) {
++        if (xiaotai_network_submit_wifi(CmdData, datalen) != 0) {
++            ble_rsp_wifi_status(WIFI_STA_NETWORK_STACK_DHCP_TIMEOUT);
++        }
++        return;
++    }
++    if (Cmd == SLAVE_NET_GET_WIFI_INFO || Cmd == SLAVE_GET_WIFI_INFO_OLD) {
++        ResponseStatusCommand(Cmd, NULL, 0);
++        return;
++    }
++#endif
++
+diff --git a/build/genFileList.c b/build/genFileList.c
+index 5a040398719e73fde659bb0411a3990d0d2a5ce2..53ac4530873808fe8b49e1c0a3be4fbf43a9fd2e 100644
+--- a/build/genFileList.c
++++ b/build/genFileList.c
+@@ -3,0 +4,6 @@
++
++/* XIAOTAI-APP-BEGIN */
++#if XIAOTAI_APP_EN
++#include "../apps/bylesdk/xiaotai_app/firmware/byle/br28/ace86s-xiaotai/app/filelist.inc"
++#endif
++/* XIAOTAI-APP-END */
+diff --git a/build/include_dir.c b/build/include_dir.c
+index ce2f37190293c93abb74cc3ddd523c787bb04ec4..99940cc4452747123bf66abc557a34d0cb8ea8fe 100644
+--- a/build/include_dir.c
++++ b/build/include_dir.c
+@@ -2,0 +3,6 @@
++
++/* XIAOTAI-APP-BEGIN */
++#if XIAOTAI_APP_EN
++#include "../apps/bylesdk/xiaotai_app/firmware/byle/br28/ace86s-xiaotai/app/include_dir.inc"
++#endif
++/* XIAOTAI-APP-END */
+diff --git a/build/include_lib.c b/build/include_lib.c
+index b2ded45a2b4500e000c040918f291101f8cd89cd..e78989cae9fd8245662b9bde43e1292a1d577db1 100644
+--- a/build/include_lib.c
++++ b/build/include_lib.c
+@@ -2,0 +3,23 @@
++/* XIAOTAI-PACKET-DIAG-PORT */
++#if XIAOTAI_APP_EN && XIAOTAI_PACKET_DIAG
++#define XIAOTAI_PACKET_PORT_ARCHIVE apps/bylesdk/xiaotai_app/firmware/byle/br28/ace86s-xiaotai/build/lwip_port_packet.a
++#else
++#define XIAOTAI_PACKET_PORT_ARCHIVE apps/bylesdk/net_app/net/lwip_2_1_3/lwip_port.a
++#endif
++
++/* XIAOTAI-PAGE-DIAG-ARCHIVE */
++/* XIAOTAI-TX-DIAG-ARCHIVES */
++#if XIAOTAI_APP_EN && XIAOTAI_TX_DIAG
++#define XIAOTAI_WIFI_ARCHIVE apps/bylesdk/xiaotai_app/firmware/byle/br28/ace86s-xiaotai/build/wifi_tx_diag.a
++#else
++#define XIAOTAI_WIFI_ARCHIVE apps/bylesdk/net_app/wifi/lnwifi.a
++#endif
++
++#if XIAOTAI_APP_EN && XIAOTAI_TX_DIAG
++#define XIAOTAI_LWIP_ARCHIVE apps/bylesdk/xiaotai_app/firmware/byle/br28/ace86s-xiaotai/build/lwip_tx_diag.a
++#elif XIAOTAI_APP_EN && XIAOTAI_PAGE_DIAG
++#define XIAOTAI_LWIP_ARCHIVE apps/bylesdk/xiaotai_app/firmware/byle/br28/ace86s-xiaotai/build/lwip_diag.a
++#else
++#define XIAOTAI_LWIP_ARCHIVE apps/bylesdk/net_app/net/lwip_2_1_3/lwip_2_1_3_byle.a
++#endif
++
+@@ -3,0 +27,6 @@
++
++/* XIAOTAI-APP-BEGIN */
++#if XIAOTAI_APP_EN
++#include "../apps/bylesdk/xiaotai_app/firmware/byle/br28/ace86s-xiaotai/app/include_lib.inc"
++#endif
++/* XIAOTAI-APP-END */
+@@ -6,0 +36,23 @@
++#if XIAOTAI_APP_EN
++#define XIAOTAI_SYSTEM_ARCHIVE apps/bylesdk/xiaotai_app/firmware/byle/br28/ace86s-xiaotai/build/system_br28.a
++#else
++#define XIAOTAI_SYSTEM_ARCHIVE cpu/br28/liba/system.a
++#endif
++
++/* XIAOTAI-SPLIT139: original TX, cooperative owner, RX observer only */
++#if XIAOTAI_APP_EN
++#undef XIAOTAI_WIFI_ARCHIVE
++#define XIAOTAI_WIFI_ARCHIVE apps/bylesdk/net_app/wifi/lnwifi.a
++#undef XIAOTAI_LWIP_ARCHIVE
++#define XIAOTAI_LWIP_ARCHIVE apps/bylesdk/xiaotai_app/firmware/byle/br28/ace86s-xiaotai/build/lwip_service138.a
++#undef XIAOTAI_PACKET_PORT_ARCHIVE
++#define XIAOTAI_PACKET_PORT_ARCHIVE apps/bylesdk/net_app/net/lwip_2_1_3/lwip_port.a
++#endif
++
++/* XIAOTAI-QUIET-UART */
++#if XIAOTAI_APP_EN && XIAOTAI_QUIET_LOG
++#define XIAOTAI_CPU_ARCHIVE apps/bylesdk/xiaotai_app/firmware/byle/br28/ace86s-xiaotai/build/cpu_quiet.a
++#else
++#define XIAOTAI_CPU_ARCHIVE cpu/br28/liba/cpu.a
++#endif
++
+@@ -9,2 +61,2 @@
++	XIAOTAI_CPU_ARCHIVE \
++	XIAOTAI_SYSTEM_ARCHIVE \
+@@ -186,3 +238,1 @@
++	/* XiaoTai: standard Opus from apps/bylesdk/audio_app/lib_opus_byle.a */
+@@ -204,1 +254,1 @@
++		XIAOTAI_WIFI_ARCHIVE \
+@@ -218,2 +268,2 @@
++        XIAOTAI_LWIP_ARCHIVE \
++        XIAOTAI_PACKET_PORT_ARCHIVE \
+@@ -231,1 +281,1 @@
++	  XIAOTAI_LWIP_ARCHIVE 
+diff --git a/src/board_bylestudio_cfg.h b/src/board_bylestudio_cfg.h
+index 903fcd1364707bc98f6c8c1736835d62eefa990c..f4beabbd6547f2ce9fdf0a0064535e3ed460a3a3 100644
+--- a/src/board_bylestudio_cfg.h
++++ b/src/board_bylestudio_cfg.h
+@@ -858,1 +858,1 @@
++#define TCFG_AUDIO_CVP_NS_MODE				CVP_ANS_MODE
+diff --git a/src/byle_studio_cfg.h b/src/byle_studio_cfg.h
+index 82916155f6c3ad5015342c184a9da7a919852193..1060c44b2cdcfd966f90e8719188acedee701924 100644
+--- a/src/byle_studio_cfg.h
++++ b/src/byle_studio_cfg.h
+@@ -835,0 +836,5 @@
++
++
++/* XIAOTAI-APP-BEGIN */
++#include "../apps/bylesdk/xiaotai_app/firmware/byle/br28/ace86s-xiaotai/app/cfg.inc"
++/* XIAOTAI-APP-END */
+diff --git a/src/tool_ai_define.h b/src/tool_ai_define.h
+index c65198ebe14567a56b3043320e54225b1dbaa054..1afbf371653419f8b15caa4c75ef016cadb846bb 100644
+--- a/src/tool_ai_define.h
++++ b/src/tool_ai_define.h
+@@ -3,1 +3,1 @@
++#define BYLE_AI_EN 0 //  ai语音配置
+@@ -13,1 +13,1 @@
++#define TCFG_KWS_AI_WAKEUP_KEYWORD_ENABLE 0 // ai自定义唤醒词
+@@ -28,1 +28,1 @@
++#define TCFG_JOYINSIDE_API_EN 0 // 京东配置
+@@ -40,1 +40,1 @@
++#define JD_IOT_EN 0 // 京东iot(京东小家app)配置
+diff --git a/src/tool_audio_define.h b/src/tool_audio_define.h
+index f53b1fc622d9cc99514c3cea35777d0e8b0f40bb..d15460fb9f414ee8eeeb81654b4876a1748dd877 100644
+--- a/src/tool_audio_define.h
++++ b/src/tool_audio_define.h
+@@ -9,2 +9,2 @@
++#define POWER_ON_DEFAULT_VOL 23 // 开机系统音量
++#define TOOL_TONE_MODE_DEFAULE_VOLUME 23 // 提示音音量
+diff --git a/src/tool_bylesdk_define.h b/src/tool_bylesdk_define.h
+index 10fb989ce81ae10585ab82a2843e16f64c3a0c26..2441e96977fb8d888748d275e2aca46af2ac2fc2 100644
+--- a/src/tool_bylesdk_define.h
++++ b/src/tool_bylesdk_define.h
+@@ -3,1 +3,1 @@
++#define HARDWARE_BOARD_BYTE ACE86SV02 // demo板类型
+@@ -13,1 +13,1 @@
++#define BYLE_APP_ENABLE 1 // 手机 app
+diff --git a/src/tool_debug_log_define.h b/src/tool_debug_log_define.h
+index 1ff9eac6228268d280c1a722448849e8c4b7eebc..358629e5af6ebe13ca6ac7faa71c8d6174011156 100644
+--- a/src/tool_debug_log_define.h
++++ b/src/tool_debug_log_define.h
+@@ -3,1 +3,1 @@
++#define BYLE_USB_ONLINE_UPDATE 0 // USB在线调试升级使能
+@@ -8,2 +8,2 @@
++#define TCFG_UART0_BAUDRATE 115200 // 波特率
++#define TCFG_EXCEPTION_LOG_ENABLE 1 // 打印异常信息
+diff --git a/src/tool_updata_define.h b/src/tool_updata_define.h
+index c65dd755542f6072975941b5c06abb0edcdc402a..e54210a9b5b2c74e9f82d866a9f055f45d1c74ea 100644
+--- a/src/tool_updata_define.h
++++ b/src/tool_updata_define.h
+@@ -4,1 +4,1 @@
++#define USER_DOUBLE_BANK_ENABLE 0 // 双bank升级
+@@ -10,1 +10,1 @@
++#define byle_ota_package_tool_en 0 // 应用层双bank私有协议升级

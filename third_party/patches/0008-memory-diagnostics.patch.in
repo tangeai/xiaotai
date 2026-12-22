@@ -1,0 +1,15 @@
+diff --git a/apps/watch/log_config/lib_system_config.c b/apps/watch/log_config/lib_system_config.c
+index a7f3103415dd880c250e16607f655bf54b47e90a..4b9d42455475c32f5bf9b01e5f59488391ad98f6 100644
+--- a/apps/watch/log_config/lib_system_config.c
++++ b/apps/watch/log_config/lib_system_config.c
+@@ -239,1 +239,1 @@
++const char log_tag_const_d_HEAP_MEM AT(.LOG_TAG_CONST) = 1;
+diff --git a/include_lib/driver/cpu/br28/asm/cpu.h b/include_lib/driver/cpu/br28/asm/cpu.h
+index d987f9dbdad16e276f0ee08885030b292fd5d62b..760134a3721b7c1cd0e91be04dd0f09989bbbf80 100644
+--- a/include_lib/driver/cpu/br28/asm/cpu.h
++++ b/include_lib/driver/cpu/br28/asm/cpu.h
+@@ -11,1 +11,4 @@
++typedef unsigned char u8, BOOL;
++#ifndef bool
++typedef unsigned char bool;
++#endif

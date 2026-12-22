@@ -1,0 +1,37 @@
+# TiRTC API version and provenance of the local reference build.
+version = "2.7.0-jl701n.build25"
+
+[[libs]]
+name = "libTiRTC.a"
+path = "platforms/byle/third_party/tirtc/lib"
+sha256 = "96468daccdcd995a0f719b52bf21ca4de1bf4d995207363c398f21b549f5b30c"
+symbols = ["TiRtcInit", "TiRtcStart", "TiRtcWhipConnect", "TiRtcSendAudioStream",
+           "tgtrp_set_thread_stack_size", "jl701n_select", "jl701n_rtc_select",
+           "jl701n_thread_reap_finished", "byle_thread_reap_finished"]
+forbidden_imports = ["tgtrp_stats_begin", "tgtrp_stats_end", "strndup", "_malloc_r"]
+forbidden_import_prefixes = ["br28_", "xiaotai_"]
+references = { "rtc_thread.o" = ["jl701n_rtc_select"], "rtc_port.o" = ["jl701n_select", "jl701n_thread_reap_finished"] }
+
+[headers]
+"tirtc_jl701n.h" = "35ff303a5faf0239f5ff0fa34808f4596feff41fd961f8b18b03fd3955c5561b"
+"basedef.h" = "cd975b62ab89bc6b560ab8dc3936e31536c2beecffe979dbf41911c997a34ab0"
+"tiRTC.h" = "9ed194d81dbc798728e5aa9af85e10df5cea76590b1581073e9d0accf7ac1670"
+
+[built_from]
+TgSysAdpt = "5d54f3164513fc91eea3d5f6d19ec9d09a544ae3"
+tgwebrtc = "7cdd759bb84e90dc662c11dd573f3d4d0aba26e1"
+tirtc-nano = "6f50359ec706baeeb764393cdf0b364d57510ebe"
+tirtc-sdk-release = "aaac49756e5ed1d39fbafd889b9df80448363f4f"
+
+[recipe]
+profile = "standalone"
+builder = "byle-jl701n-ace86s"
+sdk_commit = "e7d78bb0431444f1da1151e53ecac5590b4d6460"
+abi = "pi32v2-r3"
+variant = "mini"
+
+[artifact]
+origin = "local-dry-run"
+version = "6f50359__20261222-220929"
+file = "tirtc__byle-jl701n-ace86s__byle-pi32v2-r3__6f50359__20261222-220929__mini.tgz"
+sha256 = "5e6b6f2f95259c5a8f5711e1a2d25d35b938fa67ab7028a9b30c3a5553fbee3f"

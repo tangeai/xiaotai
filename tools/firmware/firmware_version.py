@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from contextlib import contextmanager
-import fcntl
 from pathlib import Path
 import re
 
@@ -53,6 +52,7 @@ def reserve_esp_build(project: Path, product_version: str):
         return
     build_dir = project / "build"
     build_dir.mkdir(exist_ok=True)
+    import fcntl  # The ESP reservation is the only user of POSIX locks.
     with (build_dir / ".xiaotai-build.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -97,6 +97,9 @@ def read_board_version(root: Path, board_id: str) -> FirmwareVersion:
     }
     if board_id in ("lckfb-bk7258", "mgkfb-bk7258"):
         path = root / f"firmware/beken/bk7258/{board_id}-xiaotai/VERSION.md"
+        match = re.search(r"`([^`]+)`", path.read_text(encoding="utf-8"))
+    elif board_id == "ace86s-baseboard-v3":
+        path = root / "firmware/byle/br28/ace86s-xiaotai/VERSION.md"
         match = re.search(r"`([^`]+)`", path.read_text(encoding="utf-8"))
     elif board_id in projects:
         path = root / projects[board_id] / "CMakeLists.txt"

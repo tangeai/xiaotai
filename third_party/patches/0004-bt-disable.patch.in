@@ -1,0 +1,36 @@
+diff --git a/apps/common/config/bt_profile_config.c b/apps/common/config/bt_profile_config.c
+index 501e5e43c97fefb87df3265b362fcb40e82681f1..6305a409fab7705ce6362438e0c9d573bb7a9bef 100644
+--- a/apps/common/config/bt_profile_config.c
++++ b/apps/common/config/bt_profile_config.c
+@@ -15,1 +15,2 @@
++/* BLE must not force the classic host/profiles into a BLE-only product. */
++#if (TCFG_APP_BT_EN||TCFG_USER_BLE_ENABLE) && (!defined(XIAOTAI_CLASSIC_BT_OFF) || !XIAOTAI_CLASSIC_BT_OFF)
+diff --git a/apps/watch/include/app_config.h b/apps/watch/include/app_config.h
+index 0fdb228359d07b530f8a7be6565718081dbf6397..51fbc919758f8add9cae29011174ef97ef4d361d 100644
+--- a/apps/watch/include/app_config.h
++++ b/apps/watch/include/app_config.h
+@@ -363,0 +364,24 @@
++/* XiaoTai149: apply after vendor defaults, keeping the BLE/AI master switch. */
++#if defined(XIAOTAI_CLASSIC_BT_OFF) && XIAOTAI_CLASSIC_BT_OFF
++#undef TCFG_USER_BT_CLASSIC_ENABLE
++#define TCFG_USER_BT_CLASSIC_ENABLE 0
++#undef TCFG_USER_TWS_ENABLE
++#define TCFG_USER_TWS_ENABLE 0
++#undef TCFG_BT_MUSIC_EQ_ENABLE
++#define TCFG_BT_MUSIC_EQ_ENABLE 0
++#undef USER_SUPPORT_PROFILE_A2DP
++#define USER_SUPPORT_PROFILE_A2DP 0
++#undef USER_SUPPORT_PROFILE_AVCTP
++#define USER_SUPPORT_PROFILE_AVCTP 0
++#undef USER_SUPPORT_PROFILE_HFP_AG
++#define USER_SUPPORT_PROFILE_HFP_AG 0
++#undef TCFG_BLE_BRIDGE_EDR_ENALBE
++#define TCFG_BLE_BRIDGE_EDR_ENALBE 0
++#undef DOUBLE_BT_SAME_MAC
++#define DOUBLE_BT_SAME_MAC 0
++#if !TCFG_USER_BLE_ENABLE
++#error "XiaoTai BLE provisioning must remain enabled"
++#endif
++#endif
++
++

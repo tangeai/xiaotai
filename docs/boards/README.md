@@ -15,6 +15,7 @@
 
 | 板卡 ID（仓库中的开发板唯一名称） | 厂商与型号 | 平台 | 资源 | 能力 | 实板记录 | 说明 |
 |---|---|---|---|---|---|---|
+| `ace86s-baseboard-v3` | 百里 ACE86S + 底板 V3 | JL701N / BR28 SDK | 无 PSRAM | AI 语音、微信语音、AEC、按键、Wi-Fi | 正式版已做实板基础测试 | [自行构建](ace86s-baseboard-v3/README.md) |
 | `lckfb-esp32s3` | 立创·实战派 ESP32-S3（ESP32-S3-WROOM-1-N16R8，PCB V1.0.1） | ESP32-S3 / ESP-IDF 6.1.1 | 16 MB Flash / 8 MB PSRAM | AEC、音频、屏幕、触摸、摄像头、Wi-Fi | 已实板验证 | [下载固件与发布说明](../downloads.md#lckfb-esp32s3) · [开发板指南](lckfb-esp32s3/README.md) |
 | `waveshare-esp32p4-touch-lcd-43c-v10` | Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3（PCB V1.0） | ESP32-P4 / ESP-IDF 6.1.1 | 32 MB Flash / 32 MB PSRAM | AEC、音频、屏幕、触摸、摄像头、Hosted Wi-Fi | 已实板验证 | [下载固件与发布说明](../downloads.md#waveshare-esp32p4-touch-lcd-43c-v10) · [开发板指南](waveshare-esp32p4-touch-lcd-43c-v10/README.md) |
 | `lckfb-bk7258` | 立创·实战派 BK7258 | BK7258 / Beken AVDK | 8 MiB Flash / 16 MiB PSRAM / 640 KiB SRAM（构建配置） | 音频、屏幕、触摸、H.264 摄像头、Wi-Fi | 已实板验证 | [下载固件与发布说明](../downloads.md#lckfb-bk7258) · [开发板指南](lckfb-bk7258/README.md) |

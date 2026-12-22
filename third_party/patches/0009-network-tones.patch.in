@@ -1,0 +1,31 @@
+diff --git a/apps/bylesdk/net_app/net_app_common.c b/apps/bylesdk/net_app/net_app_common.c
+index 089327c3f92a359c327c50430fbf4e27e680b793..f7a35fd18ac841c6eae194d36a2429e5fc0120ba 100644
+--- a/apps/bylesdk/net_app/net_app_common.c
++++ b/apps/bylesdk/net_app/net_app_common.c
+@@ -763,0 +764,6 @@
++#ifdef XIAOTAI_204D2
++                  {
++                      extern void xiaotai_net_setup_dns(void);
++                      xiaotai_net_setup_dns();
++                  }
++#else
+@@ -764,0 +771,1 @@
++#endif
+@@ -772,0 +780,6 @@
++#ifdef XIAOTAI_204D1
++            {
++                extern void xiaotai_net_tone_event(int connected);
++                xiaotai_net_tone_event(0);
++            }
++#else
+@@ -773,0 +787,1 @@
++#endif
+@@ -864,0 +879,6 @@
++#ifdef XIAOTAI_204D1
++            {
++                extern void xiaotai_net_tone_event(int connected);
++                xiaotai_net_tone_event(1);
++            }
++#else
+@@ -865,0 +886,1 @@
++#endif

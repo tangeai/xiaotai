@@ -34,7 +34,8 @@ class MediaQueuePolicy(unittest.TestCase):
 
  def test_registered_audio_boards_reuse_replayed_adapters(self):
   bk=ROOT/'platforms/beken/runtime/src/xiaotai_audio.c'
-  replayed={MEDIA.resolve(),P4.resolve(),bk.resolve()}
+  byle=ROOT/'platforms/byle/runtime/src/xiaotai_audio.c'
+  replayed={MEDIA.resolve(),P4.resolve(),bk.resolve(),byle.resolve()}
   for board in load_boards(ROOT):
    if 'audio' not in board.data['capabilities']: continue
    with self.subTest(board=board.id):
@@ -42,6 +43,9 @@ class MediaQueuePolicy(unittest.TestCase):
     if board.data['platform']=='beken':
      self.assertIn('platforms/beken/runtime/CMakeLists.txt', (project/'ap/CMakeLists.txt').read_text())
      source=bk
+    elif board.data['platform']=='byle':
+     self.assertIn('platforms/byle/runtime/src/xiaotai_audio.c', (project/'app/filelist.inc').read_text())
+     source=byle
     else:
      component=project/'components/starter_media'
      cmake=(component/'CMakeLists.txt').read_text()
@@ -148,8 +152,10 @@ int main(void){
  assert(p.reset && !p.discard && !p.missing_frames);
 }
 ''', [ROOT/'platforms/common/include'])
-    # ESP keeps its existing decode path until its native capability is verified.
-    if not capable:
+    # Neither ESP nor Byle opts into native Opus recovery here.
+    if board.data['platform']=='byle':
+     self.assertNotIn('xiaotai_opus_plc_decode(',(ROOT/'platforms/byle/runtime/src/xiaotai_audio.c').read_text())
+    elif not capable:
      project=ROOT/board.project_dir
      cmake=(project/'components/starter_media/CMakeLists.txt').read_text()
      adapter=MEDIA if 'starter_media_s3/starter_media.c' in cmake else P4
@@ -203,6 +209,9 @@ int main(void){
    if capable:
     source=(ROOT/'platforms/beken/runtime/src/xiaotai_audio.c').read_text()
     self.assertIn('XIAOTAI_AUDIO_PAUSE_DECODER_SPAN_MS',source)
+   elif board.data['platform']=='byle':
+    source=(ROOT/'platforms/byle/runtime/src/xiaotai_audio.c').read_text()
+    self.assertIn('write_opus_pause(gap_ms, pcm)',source)
    else:
     source=(ROOT/'platforms/esp-idf/components/starter_media_common/src/starter_ai_playout.c').read_text()
     self.assertIn('xiaotai_audio_pause_plan(&s_pause, media_ms, stream, samples, 0U)',source)

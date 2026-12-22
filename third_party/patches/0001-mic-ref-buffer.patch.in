@@ -1,0 +1,99 @@
+diff --git a/apps/bylesdk/byle_kws_app/byle_mic_ssp.c b/apps/bylesdk/byle_kws_app/byle_mic_ssp.c
+index 526e7bc87faa228844337d44ab9da14a414852ac..e09b20b439f45fef119b805082f76e50a32c4bba 100644
+--- a/apps/bylesdk/byle_kws_app/byle_mic_ssp.c
++++ b/apps/bylesdk/byle_kws_app/byle_mic_ssp.c
+@@ -3,0 +4,60 @@
++
++/* XIAOTAI-MEM-DIAG: observe original calls and return values, no policy. */
++#if XIAOTAI_APP_EN
++#include "xiaotai_mem_diag.h"
++#if XIAOTAI_MEM_DIAG || defined(XIAOTAI_AEC194)
++/* Exact ABI/option from lib_ansA.c.o:get_ansA_aec_status (pinned SDK).
++ * A failed read or unwritten output is unknown, never a fabricated zero. */
++extern int UalSspGet(int option, void *value);
++static int memdiag_ans_live=-1, memdiag_aec=-1;
++static int memdiag_read_aec(void)
++{
++    int value=-1;
++    if(memdiag_ans_live!=1)return -1;
++    int rc=UalSspGet(536936454,&value);
++    return rc==0 && (value==0 || value==1)?value:-1;
++}
++static int memdiag_ans_open(int (*out)(s16 *,u16),int32_t mode)
++{
++    xiaotai_mem_component("ansA_open",0,-1,-2,-2);
++    int rc=ansA_open(out,mode);
++    memdiag_ans_live=rc==0?1:-1;memdiag_aec=memdiag_read_aec();
++    xiaotai_mem_component("ansA_open",1,rc,memdiag_ans_live,memdiag_aec);
++    return rc;
++}
++static int memdiag_ans_close(void)
++{
++    xiaotai_mem_component("ansA_close",0,-1,-2,-2);
++    int rc=ansA_close();
++    memdiag_ans_live=rc==0?0:-1;memdiag_aec=-1;
++    xiaotai_mem_component("ansA_close",1,rc,memdiag_ans_live,-1);
++    return rc;
++}
++static void memdiag_ans_enable(int on)
++{
++    xiaotai_mem_component("set_ansA_aec_enable",0,-1,-2,-2);
++    set_ansA_aec_onoff(on);
++    memdiag_aec=memdiag_read_aec();
++    xiaotai_mem_component("set_ansA_aec_enable",1,INT32_MIN,-2,memdiag_aec);
++}
++static void memdiag_ans_disable(void)
++{
++    xiaotai_mem_component("set_ansA_aec_disable",0,-1,-2,-2);
++    set_ansA_aec_disable();
++    memdiag_aec=memdiag_read_aec();
++    xiaotai_mem_component("set_ansA_aec_disable",1,INT32_MIN,-2,memdiag_aec);
++}
++static int memdiag_ans_run(s16 *input,int16_t *ref)
++{
++    int enabled=memdiag_aec;
++    int rc=ansA_run(input,ref);
++    xiaotai_mem_run(enabled);
++    return rc;
++}
++#define ansA_open memdiag_ans_open
++#define ansA_close memdiag_ans_close
++#define set_ansA_aec_onoff memdiag_ans_enable
++#define set_ansA_aec_disable memdiag_ans_disable
++#define ansA_run memdiag_ans_run
++#endif
++#endif
+@@ -391,2 +451,3 @@
++static s16 ssp_tmpbuf[ANS_MIC_FRAME_LEN] __attribute__((aligned(4)))={0};
++static s16 ref_tmpbuf[ANS_MIC_FRAME_LEN*3] __attribute__((aligned(4)))={0};
++unsigned xiaotai_aec181_refbuf_bytes(void) { return sizeof(ref_tmpbuf); }
+@@ -396,1 +457,12 @@
++	 /* 181: len and audio_dac_read length are BYTES, not samples.
++     * Check before multiplication; also bound every interleaved output index.
++     * Invalid input is not submitted by audio_ans_in (NULL is fail-closed).
++     */
++    if (len <= 0 || (len & 1) ||
++        (unsigned)len > sizeof(ref_tmpbuf)/3 ||
++        (unsigned)len > sizeof(ssp_tmpbuf)/(ANS_MIC_NUM+ANS_REF_NUM)) {
++        memset(ssp_tmpbuf, 0, sizeof(ssp_tmpbuf));
++        memset(ref_tmpbuf, 0, sizeof(ref_tmpbuf));
++        return NULL;
++    }
+@copy 396:396 4 keep-trailing
+@@ -1054,0 +1127,4 @@
++#ifdef XIAOTAI_AEC194
++extern int audio_dac_read(s16 offset, void *data, int len, u8 channel);
++#include "../xiaotai_app/platforms/byle/src/xiaotai_ans194.inc"
++#endif
+@@ -1064,2 +1140,9 @@
++#ifdef XIAOTAI_AEC194
++    if (x194_lock(&busy194)) {
++        if (!x194_worker()) ans_run();
++        x194_unlock(&busy194);
++    }
++#else
+@copy 1064:1064 4
++#endif
++
+@@ -1158,0 +1242,1 @@
++        if (ssp_data == NULL) return; /* 181: no oversized downstream read */

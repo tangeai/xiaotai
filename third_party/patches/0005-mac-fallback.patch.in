@@ -1,0 +1,17 @@
+diff --git a/apps/watch/common/user_cfg.c b/apps/watch/common/user_cfg.c
+index 698d7889ad65b914958a7558c195025b211f56ec..7f17dfed6ca3edd4e729610bbd04acd86f4aa7c2 100644
+--- a/apps/watch/common/user_cfg.c
++++ b/apps/watch/common/user_cfg.c
+@@ -1,0 +2,3 @@
++#if XIAOTAI_APP_EN
++extern const unsigned char *get_norflash_uuid(void);
++#endif
+@@ -514,0 +518,8 @@
++#if XIAOTAI_APP_EN
++                /* XIAOTAI-BLE-MAC */
++                if (!memcmp(mac_buf, mac_buf_tmp, 6) || !memcmp(mac_buf, mac_buf_tmp2, 6)) {
++                    get_random_number(mac_buf, 6);
++                    mac_buf[0] = (mac_buf[0] | 2U) & 0xFEU;
++                    printf("[XBLE] blank factory address; generated local address\n");
++                }
++#endif

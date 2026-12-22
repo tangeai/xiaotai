@@ -1,0 +1,15 @@
+/* Include paths for the XiaoTai sources (relative to Byle SDK root). */
+-Iapps/bylesdk/xiaotai_app/platforms/byle/runtime/include
+-Iapps/bylesdk/xiaotai_app/platforms/byle/runtime/assets
+-Iapps/bylesdk/xiaotai_app/platforms/byle/runtime/src
+-Iapps/bylesdk/xiaotai_app/platforms/byle/include
+-Iapps/bylesdk/xiaotai_app/platforms/byle/src
+-Iapps/bylesdk/xiaotai_app/platforms/byle/net
+-Iapps/bylesdk/xiaotai_app/platforms/byle/osal
+-Iapps/bylesdk/xiaotai_app/platforms/byle/third_party/tirtc/include
+-Iapps/bylesdk/xiaotai_app/platforms/common/include
+-Iapps/bylesdk/xiaotai_app/platforms/common/tirtc
+-Iapps/bylesdk/xiaotai_app/product/include
+-Iapps/bylesdk/xiaotai_app/product/interaction/include
+-Iapps/bylesdk/xiaotai_app/platforms/byle/compat_include
+-Iapps/bylesdk/xiaotai_app/firmware/byle/br28/ace86s-xiaotai/build

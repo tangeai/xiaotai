@@ -4,11 +4,12 @@
 
 This file records binaries distributed with the repository and firmware. The root MIT License covers project-owned source and documentation.
 
-The maintainer confirms that the TiRTC SDK, the `nihaoxiaotai` wake model, and the prompts and ringtones are project-owned and may be redistributed. None of the rows below block public release.
+The maintainer confirms that the in-house portions of the TiRTC SDK, the `nihaoxiaotai` wake model, and the prompts and ringtones are project-owned and may be redistributed. The Byle wake grammar has a separate distribution scope, described below.
 
 | Asset | Distribution | Source |
 | --- | --- | --- |
-| TiRTC static libraries and headers in `platforms/**/third_party/tirtc/` and `firmware/**/components/tirtc_sdk/` | Project-owned; redistribution allowed | Each SDK package README and manifest. ESP32-S3, ESP32-P4, and BK7258 packages are 2.6.3 |
+| TiRTC static libraries and headers in `platforms/**/third_party/tirtc/` and `firmware/**/components/tirtc_sdk/` | Redistribution allowed for in-house components. Include the [Byle notices](third_party/TIRTC-NOTICES.md). | Each SDK package README and manifest. ESP32-S3, ESP32-P4, and BK7258 packages are 2.6.3. See the [Byle library versions](third_party/tirtc.release.pin). |
+| `platforms/byle/kws/xiaotai-wake/wake_section.bin` | The maintainer confirmed permission to distribute this file publicly with XiaoTai. Devices require matching Byle KWS authorization. | The XiaoTai ByleStudio project generated this 504-byte Unisound wake grammar. See [origin and checksum](third_party/BINARIES.md). The developer’s SDK supplies the acoustic model and credentials. |
 | `platforms/esp-idf/components/starter_voice/vendor/` | Distributed with the repository | ESP32 preprocessing and postprocessing subset of Voicute onnx-wakeword. Commit below |
 | `product/assets/models/nihaoxiaotai/` and target-model copies in firmware projects | Project-owned; redistribution allowed | Project wake model and associated head data |
 | Shared ESP32 `ui_font_cn_16.c`, `ui_font_cn_24.c`, and P4 `main/ui/font/lv_font_cn_14.c` | SIL OFL 1.1 | Noto Sans CJK SC Regular 2.004. Pinned source and hash: [font provenance](product/assets/fonts/noto-sans-sc/README.en.md). Keep that directory's OFL and copyright notice with distributions |

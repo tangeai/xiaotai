@@ -1,0 +1,12 @@
+# Byle AI Audio UI SDK — vendor baseline pin.
+#
+# Every patch under patches/ is generated against this exact commit, and
+# apply_byle_patches.py refuses to run on any other HEAD. Re-pin only together
+# with regenerating the patches (see README.md "升级厂商版本").
+repo = https://git.byle-account.cn/byle/byle_ai_audio_ui_sdk.git
+commit = e7d78bb0431444f1da1151e53ecac5590b4d6460
+
+# No upstream tag covers this commit; it is an ancestor of origin/main, so a
+# fresh clone can still check it out directly.
+pull = git -c core.autocrlf=false clone https://git.byle-account.cn/byle/byle_ai_audio_ui_sdk.git byle-sdk
+checkout = git -C byle-sdk checkout --detach e7d78bb0431444f1da1151e53ecac5590b4d6460

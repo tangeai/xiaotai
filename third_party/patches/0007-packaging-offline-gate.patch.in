@@ -1,0 +1,28 @@
+diff --git a/byletools/output_byle.c b/byletools/output_byle.c
+index 727e0736736db6785dedfe736ac41204a695dbec..9b6f3800528cdf1dec462339f5803872f9732545 100644
+--- a/byletools/output_byle.c
++++ b/byletools/output_byle.c
+@@ -1,99 +1,7 @@
+@copy 2:2
++@echo off
++setlocal
++cd /d "%~dp0"
++if not exist "%~1" mkdir "%~1"
++if not exist "%~2.%~3" exit /b 1
++copy /y "%~2.%~3" "%~1\ace86s-xiaotai-boot-diag.%~3" || exit /b 1
+diff --git a/cpu/download_byle.c b/cpu/download_byle.c
+index fd48828fbab6bb27c1e628fc2e80567f40bad6bf..852cab71a5dc238e2e649449260afa20231c8f07 100644
+--- a/cpu/download_byle.c
++++ b/cpu/download_byle.c
+@@ -371,0 +372,1 @@
++            set /a xiaotai_payload_size=%flash_file_size%
+@@ -392,1 +393,7 @@
++            /* XIAOTAI-VM-LAYOUT */
++            @if %xiaotai_payload_size% GEQ 2920448 (
++                @echo ERROR: firmware payload overlaps the XiaoTai VM area.
++                @exit /b 1
++            )
++            set /a flash_file_size=0x2c9000
+@copy 392:392 12
+@@ -798,1 +805,1 @@
++			rem Offline artifact build

@@ -1,0 +1,9 @@
+0001-mic-ref-buffer.patch.in
+0002-kws-adc-handoff.patch.in
+0003-aec-mode-advance.patch.in
+0004-bt-disable.patch.in
+0005-mac-fallback.patch.in
+0006-build-system.patch.in
+0007-packaging-offline-gate.patch.in
+0008-memory-diagnostics.patch.in
+0009-network-tones.patch.in

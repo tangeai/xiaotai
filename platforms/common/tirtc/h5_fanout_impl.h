@@ -1,9 +1,18 @@
+/* Platforms may defer SDK disconnect until product API borrowers return. */
+#ifndef H5_FANOUT_SDK_DISCONNECT
+#define H5_FANOUT_SDK_DISCONNECT(c) (TiRtcDisconnect)(c)
+#endif
 /* Instantiated by the TiRTC adapter after its legacy callbacks. Four viewers
  * share one capture/encoder and one product session generation. The oldest
  * live viewer alone owns talkback/commands. All metadata needs the adapter's
  * bounded critical section; no SDK or product callback runs under it.
  * Each SDK call borrows a peer reference. A closing peer cannot be borrowed,
  * and TiRtcDisconnect is deferred until its final call returns. */
+#ifndef H5_FANOUT_LOCKED_LOAD
+#define H5_FANOUT_LOCKED_LOAD(address) atomic_load(address)
+#define H5_FANOUT_LOCKED_STORE(address, value) atomic_store(address, value)
+#endif
+
 typedef struct {
     tirtc_conn_t connection;
     uint32_t order;
@@ -55,16 +64,16 @@ static void h5_fanout_service(void)
             if (p->connection && !p->closing &&
                 (!oldest || (int32_t)(p->order - oldest->order) < 0)) oldest = p;
         }
-        if (oldest && atomic_load(&s_connection) != (uintptr_t)oldest->connection) {
+        if (oldest && H5_FANOUT_LOCKED_LOAD(&s_connection) != (uintptr_t)oldest->connection) {
             next_owner = oldest->connection;
             ++oldest->references;
-            atomic_store(&s_connection, (uintptr_t)next_owner);
+            H5_FANOUT_LOCKED_STORE(&s_connection, (uintptr_t)next_owner);
         }
         bool video = h5_fanout_any(true);
-        if (oldest && atomic_load(&s_video_subscribed) && !video)
+        if (oldest && H5_FANOUT_LOCKED_LOAD(&s_video_subscribed) && !video)
             stop_video = oldest->connection;
-        atomic_store(&s_audio_subscribed, h5_fanout_any(false));
-        atomic_store(&s_video_subscribed, video);
+        H5_FANOUT_LOCKED_STORE(&s_audio_subscribed, h5_fanout_any(false));
+        H5_FANOUT_LOCKED_STORE(&s_video_subscribed, video);
     }
     h5_fanout_unlock(token);
     if (H5_FANOUT_ACTIVE()) H5_FANOUT_UPLINK_CHANGED();
@@ -92,7 +101,7 @@ static void h5_fanout_service(void)
         }
         h5_fanout_unlock(token);
         if (close) {
-            int result = (TiRtcDisconnect)(close);
+            int result = H5_FANOUT_SDK_DISCONNECT(close);
             if (result == TIRTC_E_INVALID_HANDLE) h5_fanout_on_disconnected(close);
             else if (result < 0) {
                 token = h5_fanout_lock();
@@ -119,10 +128,10 @@ static void h5_fanout_on_conn_accepted(tirtc_conn_t connection)
         .connection = connection, .order = ++s_h5_order, .needs_key = true};
     h5_fanout_unlock(token);
     if (duplicate || additional) return;
-    if (count) { (void)(TiRtcDisconnect)(connection); return; }
+    if (count) { (void)H5_FANOUT_SDK_DISCONNECT(connection); return; }
     on_conn_accepted(connection);
     token = h5_fanout_lock();
-    if (H5_FANOUT_ACTIVE() && atomic_load(&s_connection) == (uintptr_t)connection) {
+    if (H5_FANOUT_ACTIVE() && H5_FANOUT_LOCKED_LOAD(&s_connection) == (uintptr_t)connection) {
         s_h5_stopping = false;
         s_h5_order = 1;
         s_h5_key_requested = false;
@@ -170,7 +179,7 @@ static int h5_fanout_disconnect(tirtc_conn_t connection)
             if (s_h5_peers[i].connection) s_h5_peers[i].closing = true;
     }
     h5_fanout_unlock(token);
-    if (!grouped) return (TiRtcDisconnect)(connection);
+    if (!grouped) return H5_FANOUT_SDK_DISCONNECT(connection);
     h5_fanout_service();
     return 0;
 }
@@ -183,7 +192,7 @@ static int h5_fanout_subscription(tirtc_conn_t connection, uint8_t stream_id,
     bool grouped = p != NULL;
     bool accepted = p && !p->closing &&
         stream_id == (video ? H5_FANOUT_VIDEO_ID : H5_FANOUT_AUDIO_ID);
-    tirtc_conn_t primary = (tirtc_conn_t)atomic_load(&s_connection);
+    tirtc_conn_t primary = (tirtc_conn_t)H5_FANOUT_LOCKED_LOAD(&s_connection);
     if (accepted) {
         if (video) { p->video = enable; if (enable) p->needs_key = true; }
         else p->audio = enable;
@@ -225,7 +234,8 @@ static void h5_fanout_on_request_key_frame(tirtc_conn_t c, uint8_t id)
 {
     unsigned token = h5_fanout_lock();
     h5_fanout_peer_t *p = h5_fanout_find(c);
-    tirtc_conn_t primary = p && !p->closing ? (tirtc_conn_t)atomic_load(&s_connection) : c;
+    tirtc_conn_t primary = p && !p->closing ?
+        (tirtc_conn_t)H5_FANOUT_LOCKED_LOAD(&s_connection) : c;
     h5_fanout_unlock(token);
     on_request_key_frame(primary,id);
 }
@@ -233,7 +243,7 @@ static void h5_fanout_on_audio(tirtc_conn_t c, const TIRTCFRAMEINFO *f, void *da
 {
     unsigned token = h5_fanout_lock();
     h5_fanout_peer_t *p = h5_fanout_find(c);
-    bool allowed = atomic_load(&s_connection) == (uintptr_t)c && (!p || !p->closing);
+    bool allowed = H5_FANOUT_LOCKED_LOAD(&s_connection) == (uintptr_t)c && (!p || !p->closing);
     h5_fanout_unlock(token);
     if (allowed) on_audio(c,f,data);
 }
@@ -242,6 +252,11 @@ static void h5_fanout_on_command(tirtc_conn_t c, uint32_t command, const void *d
     if (atomic_load(&s_connection) == (uintptr_t)c) on_command(c,command,data,size);
 }
 
+/* Optional platform observation at the real SDK boundary; other platforms
+ * expand to the exact original call. No routing/admission change. */
+#ifndef H5_FANOUT_SEND_AUDIO
+#define H5_FANOUT_SEND_AUDIO(c,f,d) (TiRtcSendAudioStream)((c),(f),(d))
+#endif
 static int h5_fanout_send(tirtc_conn_t connection, const TIRTCFRAMEINFO *frame,
                           const void *data, bool video)
 {
@@ -266,7 +281,7 @@ static int h5_fanout_send(tirtc_conn_t connection, const TIRTCFRAMEINFO *frame,
         if (!connection || atomic_load(&s_connection) != (uintptr_t)connection)
             return TIRTC_E_INVALID_HANDLE;
         return video ? (TiRtcSendVideoStream)(connection,frame,data) :
-                       (TiRtcSendAudioStream)(connection,frame,data);
+                       H5_FANOUT_SEND_AUDIO(connection,frame,data);
     }
     int result = TIRTC_E_BUSY;
     for (unsigned i = 0; i < count; ++i) {
@@ -276,7 +291,7 @@ static int h5_fanout_send(tirtc_conn_t connection, const TIRTCFRAMEINFO *frame,
         size_t budget = video ? limit - limit / 8U : limit;
         if (!limit || (used < budget && frame->length <= budget - used))
             sent = video ? (TiRtcSendVideoStream)(peers[i],frame,data) :
-                           (TiRtcSendAudioStream)(peers[i],frame,data);
+                           H5_FANOUT_SEND_AUDIO(peers[i],frame,data);
         if (sent >= 0) result = sent;
         token = h5_fanout_lock();
         h5_fanout_peer_t *p = h5_fanout_find(peers[i]);
@@ -332,7 +347,8 @@ static int h5_fanout_subscribe_audio(tirtc_conn_t connection, uint8_t stream_id)
 {
     unsigned token = h5_fanout_lock();
     bool grouped = H5_FANOUT_ACTIVE();
-    h5_fanout_peer_t *p = grouped ? h5_fanout_find((tirtc_conn_t)atomic_load(&s_connection)) : NULL;
+    h5_fanout_peer_t *p = grouped ?
+        h5_fanout_find((tirtc_conn_t)H5_FANOUT_LOCKED_LOAD(&s_connection)) : NULL;
     tirtc_conn_t owner = p && !p->closing ? p->connection : NULL;
     if (owner) ++p->references;
     h5_fanout_unlock(token);

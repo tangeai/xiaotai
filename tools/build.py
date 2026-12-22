@@ -22,6 +22,8 @@ def build_environment(release: bool,
     environment.pop("XIAOTAI_BUILD_PROFILE", None)
     if release:
         environment["XIAOTAI_BUILD_PROFILE"] = "release"
+        # An explicit release must never inherit an interactive diagnostics run.
+        environment.pop("BYLE_PROFILE", None)
     return environment
 
 

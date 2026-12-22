@@ -1,0 +1,90 @@
+diff --git a/apps/bylesdk/byle_kws_app/byle_kws_app.c b/apps/bylesdk/byle_kws_app/byle_kws_app.c
+index d575675e95528d49c4089ff4916bcd5fe1879f5b..758c1e48bb7798dd8352c93b7d6b9d6b1c845b94 100644
+--- a/apps/bylesdk/byle_kws_app/byle_kws_app.c
++++ b/apps/bylesdk/byle_kws_app/byle_kws_app.c
+@@ -3,0 +4,8 @@
++#if XIAOTAI_APP_EN
++#include "xiaotai_wake.h"
++#endif
++#if XIAOTAI_APP_EN && defined(XIAOTAI_204D1) && defined(XIAOTAI_203D1)
++#define XT_KWS_COUNT(field) (++xiaotai_kws_counts.field)
++#else
++#define XT_KWS_COUNT(field) ((void)0)
++#endif
+@@ -57,0 +66,1 @@
++    if (gByle_kws_ctl.is_aec_on) XT_KWS_COUNT(ans);
+@@ -93,0 +103,1 @@
++        XT_KWS_COUNT(feed);
+@@ -104,0 +115,1 @@
++    XT_KWS_COUNT(adc);
+@@ -116,0 +128,1 @@
++        XT_KWS_COUNT(gate);
+@@ -214,0 +227,13 @@
++ void byle_kws_audio_release_keep_ans(void)
+@copy 216:218
+@copy 225:228
++	 log_info("byle_kws_audio_release_keep_ans OK\n");
++
++}
++
++
+@@ -1052,1 +1077,10 @@
++#if XIAOTAI_APP_EN
++static int byle_kws_loop_inner(void);
+@copy 1052:1052 0
++{
++    return xiaotai_wake_run_kws(byle_kws_loop_inner);
++}
++static int byle_kws_loop_inner(void)
++#else
+@copy 1052:1052 0
++#endif
+@@ -1085,0 +1120,1 @@
++  XT_KWS_COUNT(run);
+@@ -1101,0 +1137,1 @@
++    XT_KWS_COUNT(candidate);
+@@ -1156,0 +1193,1 @@
++    XT_KWS_COUNT(pass);
+@@ -1783,0 +1821,45 @@
++int byle_kws_app_exit_keep_ans(void)
++{
+@copy 1732:1733
+@copy 1734:1735 4
++        log_info("byle_kws_app_exit_keep_ans\n");
+@copy 1738:1738 8
++        os_time_dly(10);
++#if KWS_TONE_EN
+@copy 1742:1742 8
+@copy 1743:1743 12
+@copy 1744:1744 8
++#endif
+@copy 1751:1752 8
++#if KWS_TONE_EN
+@copy 1754:1754 8
++#endif
+@copy 1756:1756 8
++        byle_kws_audio_release_keep_ans();
++        log_info("byle_kws_audio_release_keep_ans\n");
+@copy 1760:1761 8
+@copy 1762:1762 12
++        }
+@copy 1764:1764
+@copy 1766:1771 8
+@copy 1772:1772 12
+@copy 1773:1773 8
+@copy 1775:1775 8
++        log_info("byle_kws_app_exit_keep_ans ok free:%u\n",GetFreeHeapSize());
+@copy 1777:1777 8
++        err = 0;
++    }
++
+@copy 1780:1780 4
++}
++
++
+diff --git a/apps/bylesdk/byle_kws_app/byle_kws_app.h b/apps/bylesdk/byle_kws_app/byle_kws_app.h
+index 87a2f38336e56b8d123f7b1280ef9619ef183c0a..b68fc91911d7c12ef6281a98b5b4b0b51e7b0bde 100644
+--- a/apps/bylesdk/byle_kws_app/byle_kws_app.h
++++ b/apps/bylesdk/byle_kws_app/byle_kws_app.h
+@@ -172,0 +173,1 @@
++int byle_kws_app_exit_keep_ans(void);

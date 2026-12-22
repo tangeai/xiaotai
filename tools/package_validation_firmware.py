@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package every registered XiaoTai board build for hardware validation."""
+"""Package supported XiaoTai board builds for hardware validation."""
 
 from __future__ import annotations
 
@@ -192,10 +192,12 @@ def package_boards(root: Path, destinations: list[tuple[Board, Path]],
             package = package_board(root, board.project_path(root), output_dir, board.id,
                                     verification_status=args.verification_status)
             artifacts.extend((package, merge_package(package)))
-        else:
+        elif board.data["platform"] == "beken":
             package = package_beken(root, board, output_dir, args.beken_build_profile,
                                     args.verification_status, variant=args.variant)
             artifacts.append(package)
+        else:
+            raise ValueError(f"{board.id}: no validation package format")
         with zipfile.ZipFile(package) as bundle:
             manifest = json.loads(bundle.read("MANIFEST.json"))
         ota = manifest.get("ota")
@@ -276,7 +278,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--board",
-        help="package one registered board; defaults to every registered board",
+        help="package one registered board; defaults to boards with a validation packager",
     )
     parser.add_argument(
         '--variant', help='package one explicit board variant; defaults to its manifest default',
@@ -299,7 +301,14 @@ def main() -> int:
 
     root = Path(__file__).resolve().parents[1]
     boards = load_boards(root)
-    selected = [find_board(boards, args.board)] if args.board else boards
+    supported = [board for board in boards if board.data["platform"] in ("esp-idf", "beken")]
+    if args.board:
+        board = find_board(boards, args.board)
+        if board not in supported:
+            parser.error(f"{board.id}: use the native offline .fw steps in third_party/README.md")
+        selected = [board]
+    else:
+        selected = supported
     try:
         if args.output:
             output = (root / args.output).resolve()

@@ -4,6 +4,17 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+/* A platform can opt into fixed recovery limits before including this file.
+ * The default gate keeps its original state layout and adaptive thresholds. */
+#ifndef AI_BUFFER_SPLIT_RECOVERY
+#define AI_BUFFER_SPLIT_RECOVERY 0
+#endif
+#if AI_BUFFER_SPLIT_RECOVERY
+_Static_assert(AI_BUFFER_RECOVERY_TARGET_MS > 0U &&
+               AI_BUFFER_RECOVERY_TARGET_MS <= AI_BUFFER_RECOVERY_WAIT_LIMIT_MS,
+               "Recovery target must fit the separate bounded wait");
+#endif
+
 /** Small AI playout gate. Owned by the playback worker (or its queue lock).
  * Durations are media time, not packet counts. All time differences must be
  * shorter than INT32_MAX ms. End is a release hint, never packet admission. */
@@ -20,6 +31,9 @@ typedef struct {
     bool waiting;
     bool playing;
     bool recovering;
+#if AI_BUFFER_SPLIT_RECOVERY
+    bool wait_recovery;
+#endif
 } xiaotai_audio_buffer_t;
 
 #ifndef AI_BUFFER_DEFAULT_MS
@@ -66,6 +80,9 @@ static inline void xiaotai_audio_buffer_begin_round(xiaotai_audio_buffer_t *buff
     buffer->have_write = false;
     buffer->recovering = false;
     buffer->waiting = false;
+#if AI_BUFFER_SPLIT_RECOVERY
+    buffer->wait_recovery = false;
+#endif
 }
 
 /* An empty queue alone says nothing about the samples still in DMA. Use
@@ -109,6 +126,9 @@ static inline bool xiaotai_audio_buffer_ready(xiaotai_audio_buffer_t *buffer,
     }
     if (!buffer->waiting) {
         buffer->waiting = true;
+#if AI_BUFFER_SPLIT_RECOVERY
+        buffer->wait_recovery = buffer->recovering;
+#endif
         buffer->wait_started_ms = oldest_rx_ms;
         buffer->wait_target_ms = buffer->target_ms;
         if (buffer->recovering) {
@@ -118,22 +138,33 @@ static inline bool xiaotai_audio_buffer_ready(xiaotai_audio_buffer_t *buffer,
                     (int32_t)AI_BUFFER_STARVATION_GRACE_MS &&
                 (uint32_t)(oldest_rx_ms - buffer->starvation_ms) <
                     AI_BUFFER_TRAIN_GAP_MS) {
+#if !AI_BUFFER_SPLIT_RECOVERY
                 buffer->target_ms += 40U;
                 if (buffer->target_ms > AI_BUFFER_MAX_MS)
                     buffer->target_ms = AI_BUFFER_MAX_MS;
+#endif
                 buffer->stable_ms = 0U;
                 ++buffer->underruns;
             }
             buffer->recovering = false;
+#if AI_BUFFER_SPLIT_RECOVERY
+            buffer->wait_target_ms = AI_BUFFER_RECOVERY_TARGET_MS;
+#else
             buffer->wait_target_ms = buffer->target_ms;
             if (buffer->wait_target_ms < AI_BUFFER_RECOVERY_MS)
                 buffer->wait_target_ms = AI_BUFFER_RECOVERY_MS;
+#endif
         }
     }
     uint32_t target_ms = buffer->wait_target_ms;
+    uint32_t limit_ms = AI_BUFFER_WAIT_LIMIT_MS;
+#if AI_BUFFER_SPLIT_RECOVERY
+    if (buffer->wait_recovery)
+        limit_ms = AI_BUFFER_RECOVERY_WAIT_LIMIT_MS;
+#endif
     /* Short Opus frames can fill every slot before reaching the duration target. */
     if (!queue_full && queued_ms < target_ms &&
-        (uint32_t)(now_ms - buffer->wait_started_ms) < AI_BUFFER_WAIT_LIMIT_MS)
+        (uint32_t)(now_ms - buffer->wait_started_ms) < limit_ms)
         return false;
     if (!queue_full && queued_ms < target_ms) ++buffer->timeout_releases;
     buffer->playing = true;
@@ -149,11 +180,13 @@ static inline void xiaotai_audio_buffer_written(xiaotai_audio_buffer_t *buffer,
     buffer->stable_ms += duration_ms;
     if (buffer->stable_ms >= 10000U) {
         buffer->stable_ms = 0U;
+#if !AI_BUFFER_SPLIT_RECOVERY
         if (buffer->target_ms > AI_BUFFER_MIN_MS) {
             buffer->target_ms -= 20U;
             if (buffer->target_ms < AI_BUFFER_MIN_MS)
                 buffer->target_ms = AI_BUFFER_MIN_MS;
         }
+#endif
     }
 }
 
