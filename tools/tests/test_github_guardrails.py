@@ -39,6 +39,11 @@ class ProtectedPathTests(unittest.TestCase):
         self.assertEqual(gates.protected_changes([path]), [path])
         self.assertEqual(self.last_owner_rule(path)[1:], ["@tangeai-60"])
 
+    def test_cloud_media_bridge_requires_interface_change(self):
+        path = "net/api/include/xiaotai/cloud_media_bridge.h"
+        self.assertEqual(gates.protected_changes([path, "net/api/src/cloud_media_bridge.c"]), [path])
+        self.assertEqual(self.last_owner_rule(path), ["/" + path, "@tangeai-60"])
+
     def test_cloud_service_header_protection_is_exact(self):
         header = "net/api/include/xiaotai/cloud_service.h"
         for path in (header, "net/api/src/cloud_service.c", "net/api/include/xiaotai/api.h"):

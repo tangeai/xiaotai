@@ -11,6 +11,7 @@
   "xiaotai/at_command.h": "common",
   "xiaotai/at_config.h": "common",
   "xiaotai/call_outcome.h": "app",
+  "xiaotai/cloud_media_bridge.h": "net",
   "xiaotai/codec.h": "port",
   "xiaotai/config.h": "port",
   "xiaotai/detail/recognition_json.h": "core",

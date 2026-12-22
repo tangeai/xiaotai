@@ -74,6 +74,27 @@ class Fixture(unittest.TestCase):
 
 
 class BoundaryMatrix(Fixture):
+    def test_cloud_media_bridge_visibility(self):
+        header = "xiaotai/cloud_media_bridge.h"
+        full = f"net/api/include/{header}"
+        write(self.root, full, '#include "xiaotai/media_frame.h"\n')
+        write(self.root, "core/media/include/xiaotai/media_frame.h")
+        write(self.root, "net/api/include/xiaotai/cloud_service.h")
+        self.probe(CORE, '#include "xiaotai/cloud_service.h"', True)
+        for path in (CORE, APP, MEDIA, NET, "net/rtc/src/transport.c", "net/src/transport.c"):
+            for include in (header, full, f"./{header}", f"./{full}",
+                            "xiaotai/./cloud_media_bridge.h", "xiaotai/sub/../cloud_media_bridge.h",
+                            "net/api/include/./xiaotai/cloud_media_bridge.h",
+                            "net/api/src/../include/xiaotai/cloud_media_bridge.h",
+                            Path(os.path.relpath(full, Path(path).parent)).as_posix()):
+                with self.subTest(path=path, include=include):
+                    file = write(self.root, path, f'#include "{include}"\n')
+                    hits = [(f.rule, f.line) for f in boundaries.check_sources(self.root) if f.path == path]
+                    file.unlink()
+                    self.assertEqual(hits, [] if path.startswith("net/") else [("CR-01", 1)])
+        table = json.loads((REPO / boundaries.HEADER_TABLE).read_text(encoding="utf-8"))
+        self.assertEqual(table["headers"].get(header), "net")
+
     def test_hal_video_encoder_visibility(self):
         header = "xiaotai/hal_video_encoder.h"
         full = f"hal/include/{header}"

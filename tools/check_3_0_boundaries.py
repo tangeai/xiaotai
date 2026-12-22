@@ -114,7 +114,10 @@ FORBIDDEN_CALLER_HEADERS: dict[str, frozenset[str]] = {
     # ④a 只交换标准媒体帧，不得通过存量 HAL 白名单直接操作视频编码器。
     **{module: frozenset({"xiaotai/hal_video_encoder.h", "hal/include/xiaotai/hal_video_encoder.h"})
        for module in NET_MODULES},
-    "core": frozenset({"xiaotai/api.h", "net/api/include/xiaotai/api.h"}),
+    "core": frozenset({
+        "xiaotai/api.h", "net/api/include/xiaotai/api.h",
+        "xiaotai/cloud_media_bridge.h", "net/api/include/xiaotai/cloud_media_bridge.h",
+    }),
 }
 
 PORT_NET_ONLY = frozenset({"xiaotai/port/http.h", "xiaotai/port/mqtt.h"})
