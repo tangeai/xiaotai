@@ -78,7 +78,7 @@ xiaotai_media_status_t media_video_prepare(media_session_t *s)
     s->mode = (xiaotai_camera_mode_t){c->desc.max_width, c->desc.max_height, format, c->desc.max_fps};
     if (s->ops) {
         media_encoder_t *encoder = NULL;
-        xiaotai_err_t err = s->ops->open(&s->mode, &encoder);
+        xiaotai_err_t err = s->ops->open(&s->mode, &c->desc, &encoder);
         if (err) return media_error(err);
         if (!encoder) return XIAOTAI_MEDIA_IO;
         s->encoder = encoder;
@@ -134,7 +134,8 @@ static void stream(media_session_t *s)
             err = s->ops->encode(s->encoder, &raw, force, &packet);
             loan = !err;
         }
-        packet.timestamp_ms = (uint32_t)((raw.captured_us > 0 ? raw.captured_us : xiaotai_time_us()) / 1000);
+        else
+            packet.timestamp_ms = (uint32_t)((raw.captured_us > 0 ? raw.captured_us : xiaotai_time_us()) / 1000);
         bool good = !err && valid(s->cfg.video, &packet) && (!force || packet.key);
         media_lock();
         if (good && s->phase == RUNNING) {

@@ -5,6 +5,8 @@ unsigned borrowed, returned, powered, opened, closed;
 bool fail_open, terminal_open;
 const uint8_t jpeg[] = {255, 216, 1, 2, 255, 217};
 static xiaotai_camera_mode_t mode;
+xiaotai_camera_desc_t camera_desc;
+static _Alignas(16) uint8_t raw[320 * 240 * 2];
 static xiaotai_task_t owner;
 static xiaotai_err_t power(void *p, bool on)
 {
@@ -40,6 +42,11 @@ static xiaotai_err_t borrow(void *p, xiaotai_camera_frame_t *frame)
     (void)p;
     assert(borrowed == returned && xiaotai_task_is_current(&owner));
     ++borrowed;
+    if (camera_desc.formats) {
+        *frame = (xiaotai_camera_frame_t){.data = raw, .size = sizeof raw, .width = mode.width,
+            .height = mode.height, .rows = 240, .format = mode.format, .captured_us = 42000};
+        return XIAOTAI_OK;
+    }
     *frame =
         (xiaotai_camera_frame_t){.data = jpeg, .size = sizeof jpeg, .format = mode.format, .captured_us = 42000};
     return XIAOTAI_OK;
@@ -47,20 +54,21 @@ static xiaotai_err_t borrow(void *p, xiaotai_camera_frame_t *frame)
 static xiaotai_err_t release(void *p, xiaotai_camera_frame_t *f)
 {
     (void)p;
-    assert(f->data == jpeg && borrowed == returned + 1 && xiaotai_task_is_current(&owner));
+    assert(f->data == (camera_desc.formats ? raw : jpeg) && borrowed == returned + 1 && xiaotai_task_is_current(&owner));
     ++returned;
     return XIAOTAI_OK;
 }
 static const xiaotai_camera_t *camera(void *p, size_t i)
 {
     (void)p;
-    static const xiaotai_camera_t c = {
+    static xiaotai_camera_t c = {
         .desc = {.formats = XIAOTAI_CAMERA_JPEG | XIAOTAI_CAMERA_YUV422, .max_width = 2, .max_height = 2},
         .set_power = power,
         .open = start,
         .close = stop,
         .borrow = borrow,
         .release = release};
+    if (camera_desc.formats) c.desc = camera_desc;
     return i ? NULL : &c;
 }
 const xiaotai_board_ops_t *xiaotai_board_selected(void)

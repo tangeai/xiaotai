@@ -13,9 +13,10 @@ struct media_encoder {
 };
 static media_encoder_t codec;
 
-static xiaotai_err_t init(const xiaotai_camera_mode_t *mode, media_encoder_t **out)
+static xiaotai_err_t init(const xiaotai_camera_mode_t *mode, const xiaotai_camera_desc_t *desc,
+                          media_encoder_t **out)
 {
-    assert(mode->format == XIAOTAI_CAMERA_YUV422);
+    assert(desc && mode->format == XIAOTAI_CAMERA_YUV422);
     if (fail_init) return XIAOTAI_ERR_NO_MEM;
     ++opens;
     *out = &codec;
@@ -37,7 +38,7 @@ static xiaotai_err_t encode(media_encoder_t *e, const xiaotai_camera_frame_t *ra
     }
     if (attempts == 1) return XIAOTAI_ERR_BUSY;
     ++loans;
-    *f = (xiaotai_media_frame_t){XIAOTAI_FRAME_H264, force ? key : delta, force ? sizeof key : sizeof delta, 0,
+    *f = (xiaotai_media_frame_t){XIAOTAI_FRAME_H264, force ? key : delta, force ? sizeof key : sizeof delta, 42,
                                  force};
     if (attempts == 2) {
         assert(force);
@@ -52,10 +53,11 @@ static xiaotai_err_t release(media_encoder_t *e, const xiaotai_media_frame_t *f)
     ++releases;
     return XIAOTAI_OK;
 }
-static void destroy(media_encoder_t *e)
+static xiaotai_err_t destroy(media_encoder_t *e)
 {
     assert(e == &codec && loans == releases);
     ++closes;
+    return XIAOTAI_OK;
 }
 const media_encoder_ops_t *media_encoder_for(xiaotai_video_mode_t v)
 {

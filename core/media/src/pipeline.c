@@ -113,12 +113,13 @@ void media_finished(media_session_t *s)
     xiaotai_task_exit();
 }
 
-static void dispose(media_session_t *s)
+static xiaotai_err_t dispose(media_session_t *s)
 {
-    if (s->encoder) s->ops->close(s->encoder);
+    xiaotai_err_t err = s->encoder ? s->ops->close(s->encoder) : XIAOTAI_OK;
     xiaotai_mem_free(s->input);
     xiaotai_mem_free(s->output);
     xiaotai_mem_free(s);
+    return err;
 }
 
 xiaotai_media_status_t xiaotai_media_prepare(uint64_t g, const xiaotai_media_config_t *cfg)
@@ -253,8 +254,7 @@ xiaotai_media_status_t xiaotai_media_stop(uint64_t g, uint32_t ms)
     xiaotai_media_status_t result = s->io        ? XIAOTAI_MEDIA_IO
                                     : s->timeout ? XIAOTAI_MEDIA_TIMEOUT
                                                  : XIAOTAI_MEDIA_OK;
-    dispose(s);
-    return result;
+    return dispose(s) ? XIAOTAI_MEDIA_IO : result;
 }
 
 static xiaotai_frame_result_t finish(xiaotai_frame_result_t r)

@@ -1,10 +1,79 @@
 // SPDX-License-Identifier: MIT
 #include "encoder.h"
 
-/* No raw-frame encoder is available through the device abstraction yet.
- * Native JPEG capture does not need an encoder. */
+#if MEDIA_HAS_DEVICES
+#include "xiaotai/hal_video_encoder.h"
+
+/* The single pipeline owns this slot from prepare until the camera worker
+ * has joined. Keep the original loan descriptor at a stable address. */
+struct media_encoder {
+    xiaotai_hal_video_encoder_t *handle;
+    xiaotai_hal_video_packet_t packet;
+    xiaotai_frame_format_t format;
+};
+
+static xiaotai_err_t open_encoder(const xiaotai_camera_mode_t *mode, const xiaotai_camera_desc_t *desc,
+                                  media_encoder_t **out)
+{
+    static media_encoder_t slot;
+    const bool h264 = mode->format == XIAOTAI_CAMERA_YUV420_PAIRED;
+    const unsigned align = desc->row_align ? desc->row_align : 1;
+    const unsigned rows = (mode->height + align - 1) / align * align;
+    if (rows > UINT16_MAX || !mode->height || !mode->width) return XIAOTAI_ERR_NOT_SUPPORTED;
+    xiaotai_hal_video_encoder_config_t cfg = {
+        .codec = h264 ? XIAOTAI_CODEC_H264 : XIAOTAI_CODEC_JPEG,
+        .input = *mode,
+        .rows = (uint16_t)rows,
+        .full_range = (desc->flags & XIAOTAI_CAMERA_FULL_RANGE) != 0,
+    };
+    /* Use the live video profile. HAL open queries capability and validates
+     * the exact raw layout before reserving any device buffers. */
+    if (h264) {
+        if (!cfg.input.fps) cfg.input.fps = 30;
+        cfg.bitrate_bps = 800000;
+        cfg.key_interval = 30;
+        cfg.min_qp = 20;
+        cfg.max_qp = 40;
+    } else {
+        cfg.quality = 60;
+    }
+    xiaotai_err_t err = xiaotai_hal_video_encoder_open(&cfg, &slot.handle);
+    if (err) return err;
+    slot.format = h264 ? XIAOTAI_FRAME_H264 : XIAOTAI_FRAME_MJPEG;
+    *out = &slot;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t encode(media_encoder_t *e, const xiaotai_camera_frame_t *raw, bool force,
+                            xiaotai_media_frame_t *frame)
+{
+    xiaotai_hal_video_packet_t *p = &e->packet;
+    xiaotai_err_t err = xiaotai_hal_video_encoder_encode(e->handle, raw, force, p);
+    if (!err) *frame = (xiaotai_media_frame_t){e->format, p->data, p->size, p->timestamp_ms, p->key};
+    return err;
+}
+
+static xiaotai_err_t release(media_encoder_t *e, const xiaotai_media_frame_t *frame)
+{
+    (void)frame;
+    return xiaotai_hal_video_encoder_release(e->handle, &e->packet);
+}
+
+static xiaotai_err_t close_encoder(media_encoder_t *e)
+{
+    return xiaotai_hal_video_encoder_close(e->handle);
+}
+#endif
+
 const media_encoder_ops_t *media_encoder_for(xiaotai_video_mode_t mode)
 {
+#if MEDIA_HAS_DEVICES
+    static const media_encoder_ops_t h264 = {XIAOTAI_CAMERA_YUV420_PAIRED, open_encoder, encode, release, close_encoder};
+    static const media_encoder_ops_t jpeg = {XIAOTAI_CAMERA_YUV422, open_encoder, encode, release, close_encoder};
+    if (mode == XIAOTAI_VIDEO_H264) return &h264;
+    if (mode == XIAOTAI_VIDEO_MJPEG) return &jpeg;
+#else
     (void)mode;
+#endif
     return NULL;
 }
