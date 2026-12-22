@@ -4,11 +4,13 @@
 #include "live_screen.h"
 
 #include <inttypes.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "status_panel_cjk.h"
 #include "status_panel_font.h"
+#include "xiaotai/framework.h"
 
 #define CELL_COLUMNS (STATUS_PANEL_GLYPH_COLUMNS + 1U)
 #define CELL_ROWS (STATUS_PANEL_GLYPH_ROWS + 1U)
@@ -883,4 +885,242 @@ void xiaotai_live_screen_set_page(xiaotai_live_screen_t *screen, uint8_t page)
 const xiaotai_live_screen_view_t *xiaotai_live_screen_view(const xiaotai_live_screen_t *screen)
 {
     return screen ? &screen->shown : NULL;
+}
+
+/* ------------------------------------------- live_assembly.h L1 wiring */
+
+enum {
+    LIVE_UI_INSTALL_EMPTY = 0U,
+    LIVE_UI_INSTALL_BUSY = 1U,
+    LIVE_UI_INSTALL_DONE = 2U
+};
+
+static atomic_uint s_ui_install_state;
+static xiaotai_live_display_t s_ui_display;
+static bool s_ui_touch_down;
+static uint64_t s_ui_last_room_gen;
+static bool s_ui_pending_release;
+static uint64_t s_ui_pending_release_gen;
+
+static void clear_pending_release(void)
+{
+    s_ui_pending_release = false;
+    s_ui_pending_release_gen = 0U;
+}
+
+static void reset_ui_input_state(void)
+{
+    s_ui_touch_down = false;
+    s_ui_last_room_gen = 0U;
+    clear_pending_release();
+}
+
+static xiaotai_err_t installed_present_adapter(const xiaotai_live_screen_area_t *area, const uint16_t *pixels,
+                                               void *ctx)
+{
+    (void)ctx;
+    if (!area || !pixels) return XIAOTAI_ERR_INVALID_ARG;
+    if (atomic_load_explicit(&s_ui_install_state, memory_order_acquire) != LIVE_UI_INSTALL_DONE ||
+        !s_ui_display.present) {
+        return XIAOTAI_ERR_INVALID_STATE;
+    }
+    return s_ui_display.present(area->x, area->y, area->width, area->height, pixels);
+}
+
+static xiaotai_err_t dispatch_key_edges(const xiaotai_live_screen_t *screen, uint32_t keys, bool *acted)
+{
+    const bool pressed = (keys & XIAOTAI_LIVE_KEY_PRESSED) != 0U;
+    const bool released = (keys & XIAOTAI_LIVE_KEY_RELEASED) != 0U;
+
+    /* A fresh press immediately supersedes any stale pending release intent. */
+    if (pressed && !released) {
+        clear_pending_release();
+    }
+    if (!pressed && !released && !s_ui_pending_release) return XIAOTAI_OK;
+
+    xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof snap};
+    const xiaotai_err_t err = xiaotai_ui_snapshot(&snap);
+    if (err != XIAOTAI_OK) {
+        if (released && err == XIAOTAI_ERR_BUSY) {
+            /* Never discard KEY_RELEASED when snapshot read contends: retain
+             * pending release locked to the last observed active room gen. */
+            uint64_t known_gen = s_ui_last_room_gen;
+            if (known_gen == 0U && screen != NULL && screen->drawn &&
+                screen->last_snapshot.room.state == XIAOTAI_UI_SESSION_ACTIVE) {
+                known_gen = screen->last_snapshot.room.generation;
+            }
+            s_ui_pending_release = true;
+            s_ui_pending_release_gen = known_gen;
+        }
+        return err;
+    }
+
+    s_ui_last_room_gen = (snap.room.state == XIAOTAI_UI_SESSION_ACTIVE) ? snap.room.generation : 0U;
+
+    if (released || (!pressed && s_ui_pending_release)) {
+        const bool is_retry = !released && s_ui_pending_release;
+        if (snap.room.state != XIAOTAI_UI_SESSION_ACTIVE) {
+            clear_pending_release();
+            return XIAOTAI_OK;
+        }
+        if (is_retry && s_ui_pending_release_gen != 0U && snap.room.generation != s_ui_pending_release_gen) {
+            /* Room changed generation: clear pending release, never affect new room. */
+            clear_pending_release();
+            return XIAOTAI_OK;
+        }
+        /* Never clear pending_release solely from transient snap.ptt == 0:
+         * an earlier LISTEN1 + queued TALK2 in FIFO can momentarily show ptt==0
+         * before TALK2 dequeues. Deliver one ROOM_LISTEN into FIFO to close. */
+        const xiaotai_err_t perr = post_action(XIAOTAI_UI_ROOM_LISTEN, snap.room.generation, 0U, 0U);
+        if (perr == XIAOTAI_OK) {
+            clear_pending_release();
+            if (acted) *acted = true;
+        } else if (perr == XIAOTAI_ERR_BUSY) {
+            s_ui_pending_release = true;
+            s_ui_pending_release_gen = snap.room.generation;
+        } else {
+            clear_pending_release();
+        }
+        return perr;
+    }
+
+    if (snap.room.state == XIAOTAI_UI_SESSION_ACTIVE && pressed) {
+        const xiaotai_err_t perr = post_action(XIAOTAI_UI_ROOM_TALK, snap.room.generation, 0U, 0U);
+        if (perr == XIAOTAI_OK && acted) *acted = true;
+        return perr;
+    }
+    if (!pressed) return XIAOTAI_OK;
+
+    if (snap.binding.state == XIAOTAI_UI_BIND_PENDING_CONFIRM) {
+        if (acted) *acted = true;
+        return post_action(XIAOTAI_UI_BIND_CONFIRM, snap.binding.generation, 0U, 0U);
+    }
+    if (snap.call.ringing != 0U) {
+        if (acted) *acted = true;
+        return post_action(XIAOTAI_UI_ANSWER, snap.call.generation, 0U, 0U);
+    }
+    if (!snap.resident) return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (acted) *acted = true;
+    if (snap.ai.state == XIAOTAI_UI_SESSION_ACTIVE) {
+        return post_action(XIAOTAI_UI_AI_SUBMIT, snap.ai.generation, 0U, 0U);
+    }
+    if (snap.ai.state != XIAOTAI_UI_SESSION_IDLE) {
+        return post_action(XIAOTAI_UI_AI_STOP, snap.ai.generation, 0U, 0U);
+    }
+    return post_action(XIAOTAI_UI_AI_START, 0U, 0U, 0U);
+}
+
+xiaotai_err_t xiaotai_live_ui_install(const xiaotai_live_display_t *display)
+{
+    if (!display) return XIAOTAI_ERR_INVALID_ARG;
+    if (display->present != NULL) {
+        if (display->width == 0U || display->height == 0U || display->strip_rows == 0U ||
+            display->strip_rows > display->height) {
+            return XIAOTAI_ERR_INVALID_ARG;
+        }
+    } else {
+        /* Headless (with or without poll) MUST have all display geometry fields zeroed. */
+        if (display->width != 0U || display->height != 0U || display->strip_rows != 0U || display->swap_bytes) {
+            return XIAOTAI_ERR_INVALID_ARG;
+        }
+    }
+    if (xiaotai_framework_active()) return XIAOTAI_ERR_INVALID_STATE;
+
+    unsigned expected = LIVE_UI_INSTALL_EMPTY;
+    if (!atomic_compare_exchange_strong_explicit(&s_ui_install_state, &expected, LIVE_UI_INSTALL_BUSY,
+                                                 memory_order_acq_rel, memory_order_acquire)) {
+        return XIAOTAI_ERR_INVALID_STATE;
+    }
+
+    s_ui_display = *display;
+    reset_ui_input_state();
+    if (xiaotai_framework_active()) {
+        wipe_bytes(&s_ui_display, sizeof s_ui_display);
+        atomic_store_explicit(&s_ui_install_state, LIVE_UI_INSTALL_EMPTY, memory_order_release);
+        return XIAOTAI_ERR_INVALID_STATE;
+    }
+    atomic_store_explicit(&s_ui_install_state, LIVE_UI_INSTALL_DONE, memory_order_release);
+    return XIAOTAI_OK;
+}
+
+void xiaotai_live_ui_reset(void)
+{
+    (void)atomic_exchange_explicit(&s_ui_install_state, LIVE_UI_INSTALL_BUSY, memory_order_acq_rel);
+    wipe_bytes(&s_ui_display, sizeof s_ui_display);
+    reset_ui_input_state();
+    atomic_store_explicit(&s_ui_install_state, LIVE_UI_INSTALL_EMPTY, memory_order_release);
+}
+
+bool xiaotai_live_ui_installed(xiaotai_live_display_t *out)
+{
+    if (atomic_load_explicit(&s_ui_install_state, memory_order_acquire) != LIVE_UI_INSTALL_DONE) {
+        return false;
+    }
+    if (out) *out = s_ui_display;
+    return true;
+}
+
+xiaotai_err_t xiaotai_live_ui_bind_screen(xiaotai_live_screen_t *screen, uint16_t *strip)
+{
+    if (!screen || !strip) return XIAOTAI_ERR_INVALID_ARG;
+    xiaotai_live_display_t disp = {0};
+    if (!xiaotai_live_ui_installed(&disp)) return XIAOTAI_ERR_INVALID_STATE;
+    if (!disp.present) return XIAOTAI_ERR_NOT_SUPPORTED;
+
+    const xiaotai_live_screen_config_t cfg = {
+        .width = disp.width,
+        .height = disp.height,
+        .strip = strip,
+        .strip_rows = disp.strip_rows,
+        .swap_bytes = disp.swap_bytes,
+        .present = installed_present_adapter,
+        .ctx = NULL,
+    };
+    return xiaotai_live_screen_init(screen, &cfg);
+}
+
+xiaotai_err_t xiaotai_live_ui_poll_input(xiaotai_live_screen_t *screen, xiaotai_live_input_t *out_sample, bool *acted)
+{
+    if (acted) *acted = false;
+    xiaotai_live_display_t disp = {0};
+    if (!xiaotai_live_ui_installed(&disp)) return XIAOTAI_ERR_INVALID_STATE;
+    if (!disp.poll) return XIAOTAI_OK;
+
+    xiaotai_live_input_t sample = {0};
+    const xiaotai_err_t err = disp.poll(&sample);
+    if (err != XIAOTAI_OK) return err;
+    if (out_sample) *out_sample = sample;
+
+    bool key_acted = false;
+    const xiaotai_err_t kerr = dispatch_key_edges(screen, sample.keys, &key_acted);
+    if (key_acted && acted) *acted = true;
+
+    const bool landing = sample.down && !s_ui_touch_down;
+    s_ui_touch_down = sample.down;
+    if (kerr != XIAOTAI_OK) return kerr;
+
+    if (landing && disp.present != NULL && screen != NULL && screen->drawn) {
+        bool hit = false;
+        const xiaotai_err_t terr = xiaotai_live_screen_touch(screen, sample.x, sample.y, &hit);
+        if (hit && acted) *acted = true;
+        return terr;
+    }
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_live_ui_step(xiaotai_live_screen_t *screen, bool *painted, bool *acted)
+{
+    if (painted) *painted = false;
+    if (acted) *acted = false;
+    xiaotai_live_display_t disp = {0};
+    if (!xiaotai_live_ui_installed(&disp)) return XIAOTAI_ERR_INVALID_STATE;
+
+    if (disp.poll != NULL) {
+        const xiaotai_err_t perr = xiaotai_live_ui_poll_input(screen, NULL, acted);
+        if (perr != XIAOTAI_OK) return perr;
+    }
+    if (disp.present != NULL && screen != NULL) {
+        return xiaotai_live_screen_draw(screen, painted);
+    }
+    return XIAOTAI_OK;
 }

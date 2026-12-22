@@ -488,6 +488,26 @@ xiaotai_err_t xiaotai_ui_room_password_local(uint64_t room_generation, xiaotai_u
 
 /* ------------------------------------------- assembly injection & helpers */
 
+xiaotai_err_t xiaotai_live_business_install(xiaotai_live_snapshot_fn snapshot, const xiaotai_live_pump_t *pump)
+{
+    if (!snapshot || !pump || !pump->start || !pump->stop) {
+        return XIAOTAI_ERR_INVALID_ARG;
+    }
+    if (xiaotai_framework_active()) {
+        return XIAOTAI_ERR_INVALID_STATE;
+    }
+    live_lock_acquire();
+    if (g_live.business_installed || xiaotai_framework_active()) {
+        live_lock_release();
+        return XIAOTAI_ERR_INVALID_STATE;
+    }
+    g_live.net_snapshot_fn = snapshot;
+    g_live.pump_ops = *pump;
+    g_live.business_installed = true;
+    live_lock_release();
+    return XIAOTAI_OK;
+}
+
 void xiaotai_live_reset(void)
 {
     live_lock_ensure();
@@ -664,12 +684,42 @@ xiaotai_err_t xiaotai_live_set_room_metrics(uint64_t room_generation, uint16_t m
 xiaotai_err_t xiaotai_live_refresh_net_snapshot(void)
 {
     live_lock_acquire();
-    const xiaotai_live_net_snapshot_fn fn = g_live.assembly.net_snapshot;
+    const xiaotai_live_snapshot_fn installed_fn = g_live.net_snapshot_fn;
+    const xiaotai_live_net_snapshot_fn legacy_fn = g_live.assembly.net_snapshot;
     void *ctx = g_live.assembly.net_ctx;
     live_lock_release();
-    if (!fn) return XIAOTAI_ERR_NOT_SUPPORTED;
+
+    if (installed_fn) {
+        xiaotai_live_network_t net = {0};
+        const xiaotai_err_t err = installed_fn(&net);
+        if (err != XIAOTAI_OK) return err;
+        if (net.provisioning > XIAOTAI_UI_SETUP_DONE) return XIAOTAI_ERR_INVALID_RESPONSE;
+
+        char safe_name[XIAOTAI_LIVE_SETUP_NAME_MAX];
+        char safe_addr[XIAOTAI_LIVE_SETUP_ADDRESS_MAX];
+        memcpy(safe_name, net.setup_name, sizeof safe_name);
+        safe_name[sizeof(safe_name) - 1U] = '\0';
+        memcpy(safe_addr, net.setup_address, sizeof safe_addr);
+        safe_addr[sizeof(safe_addr) - 1U] = '\0';
+
+        live_lock_acquire();
+        g_live.snap.online = (net.up && net.ipv4) ? 1U : 0U;
+        g_live.snap.provisioning = net.provisioning;
+        if (net.provisioning == XIAOTAI_UI_SETUP_OFF) {
+            g_live.snap.setup_name[0] = '\0';
+            g_live.snap.setup_address[0] = '\0';
+        } else {
+            live_copy_utf8(g_live.snap.setup_name, sizeof(g_live.snap.setup_name), safe_name);
+            live_copy_utf8(g_live.snap.setup_address, sizeof(g_live.snap.setup_address), safe_addr);
+        }
+        live_publish_locked();
+        live_lock_release();
+        return XIAOTAI_OK;
+    }
+
+    if (!legacy_fn) return XIAOTAI_ERR_NOT_SUPPORTED;
     xiaotai_live_net_snapshot_t net = {0};
-    const xiaotai_err_t err = fn(&net, ctx);
+    const xiaotai_err_t err = legacy_fn(&net, ctx);
     if (err != XIAOTAI_OK) return err;
     if (net.setup_state > XIAOTAI_UI_SETUP_DONE) return XIAOTAI_ERR_INVALID_RESPONSE;
     live_lock_acquire();

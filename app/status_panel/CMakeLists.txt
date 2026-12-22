@@ -19,7 +19,7 @@ if(ESP_PLATFORM)
     list(TRANSFORM panel_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/")
     idf_component_register(SRCS ${panel_sources}
                            INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/include"
-                           REQUIRES xiaotai_desk xiaotai_port)
+                           REQUIRES xiaotai_desk xiaotai_framework xiaotai_port)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE XIAOTAI_STATUS_PANEL_CJK=${panel_cjk})
     return()
 endif()
