@@ -24,6 +24,8 @@ struct xiaotai_live_same_type<A, A> {
                   #struct_type "." #field " array")
 #define CHECK_TYPEDEF_TYPE(alias_type, expected_type) \
     static_assert(xiaotai_live_same_type<alias_type, expected_type>::value, #alias_type " type")
+#define CHECK_EXPR_TYPE(expr, expected_type) \
+    static_assert(xiaotai_live_same_type<decltype(expr), expected_type>::value, #expr " type")
 #else
 #define CHECK _Static_assert
 #define ALIGNOF _Alignof
@@ -36,6 +38,8 @@ struct xiaotai_live_same_type<A, A> {
                    #struct_type "." #field " array")
 #define CHECK_TYPEDEF_TYPE(alias_type, expected_type) \
     _Static_assert(_Generic(((alias_type *)0), expected_type *: 1, default: 0), #alias_type " type")
+#define CHECK_EXPR_TYPE(expr, expected_type) \
+    _Static_assert(_Generic((expr), expected_type: 1, default: 0), #expr " type")
 #endif
 
 #ifdef __cplusplus
@@ -48,6 +52,7 @@ typedef xiaotai_err_t (*xiaotai_expected_snapshot_fn)(xiaotai_live_network_t *);
 typedef xiaotai_err_t (*xiaotai_expected_pump_start_fn)(uint64_t, uint8_t, uint8_t);
 typedef xiaotai_err_t (*xiaotai_expected_pump_stop_fn)(uint64_t);
 typedef xiaotai_err_t (*xiaotai_expected_prepare_fn)(uint32_t *, xiaotai_live_display_t *);
+typedef xiaotai_err_t (*xiaotai_expected_pump_get_fn)(xiaotai_live_pump_t *);
 
 /* Conflicting types or missing C linkage must fail in a standalone unit. */
 xiaotai_err_t xiaotai_live_ui_install(const xiaotai_live_display_t *);
@@ -60,6 +65,24 @@ xiaotai_err_t xiaotai_live_business_install(xiaotai_live_snapshot_fn, const xiao
 CHECK(XIAOTAI_LIVE_ASSEMBLY_VERSION == 1U, "assembly version");
 CHECK(XIAOTAI_LIVE_SETUP_NAME_MAX == 33U, "setup name max");
 CHECK(XIAOTAI_LIVE_SETUP_ADDRESS_MAX == 48U, "setup address max");
+
+/* Neutral key edge bits for xiaotai_live_input_t.keys. */
+CHECK(XIAOTAI_LIVE_KEY_PRESSED == (1U << 5), "key pressed bit");
+CHECK(XIAOTAI_LIVE_KEY_RELEASED == (1U << 6), "key released bit");
+CHECK((XIAOTAI_LIVE_KEY_PRESSED & XIAOTAI_LIVE_KEY_RELEASED) == 0U, "key bits disjoint");
+CHECK(XIAOTAI_LIVE_KEY_PRESSED != 0U && XIAOTAI_LIVE_KEY_RELEASED != 0U, "key bits nonzero");
+CHECK((XIAOTAI_LIVE_KEY_PRESSED | XIAOTAI_LIVE_KEY_RELEASED) == ((1U << 5) | (1U << 6)),
+      "key bits mask");
+CHECK((~XIAOTAI_LIVE_KEY_PRESSED) > 0 && (~XIAOTAI_LIVE_KEY_RELEASED) > 0, "key bits unsigned");
+CHECK(sizeof(XIAOTAI_LIVE_KEY_PRESSED) <= sizeof(((xiaotai_live_input_t *)0)->keys) &&
+      sizeof(XIAOTAI_LIVE_KEY_RELEASED) <= sizeof(((xiaotai_live_input_t *)0)->keys),
+      "key bits fit keys mask");
+CHECK((uint32_t)(XIAOTAI_LIVE_KEY_PRESSED | XIAOTAI_LIVE_KEY_RELEASED) ==
+          (XIAOTAI_LIVE_KEY_PRESSED | XIAOTAI_LIVE_KEY_RELEASED),
+      "key bits exact in uint32_t");
+CHECK_EXPR_TYPE(((xiaotai_live_input_t *)0)->keys | XIAOTAI_LIVE_KEY_PRESSED |
+                    XIAOTAI_LIVE_KEY_RELEASED,
+                uint32_t);
 
 /* Input value struct: fields, types, layout and alignment. */
 CHECK_FIELD_TYPE(xiaotai_live_input_t, keys, uint32_t);
@@ -146,3 +169,23 @@ CHECK(sizeof(struct xiaotai_live_pump) == sizeof(xiaotai_live_pump_t), "pump tag
 CHECK(sizeof(struct xiaotai_live_providers) == sizeof(xiaotai_live_providers_t), "providers tag");
 CHECK(sizeof(&xiaotai_live_ui_install) > 0, "ui install symbol");
 CHECK(sizeof(&xiaotai_live_business_install) > 0, "business install symbol");
+
+/* Exported provider symbols and exact signatures (must match providers table). */
+CHECK_EXPR_TYPE(&xiaotai_hal_live_prepare, xiaotai_expected_prepare_fn);
+CHECK_EXPR_TYPE(&xiaotai_net_live_snapshot, xiaotai_live_snapshot_fn);
+CHECK_EXPR_TYPE(&xiaotai_net_live_snapshot, xiaotai_expected_snapshot_fn);
+CHECK_EXPR_TYPE(&xiaotai_net_live_pump_get, xiaotai_expected_pump_get_fn);
+CHECK(sizeof(&xiaotai_hal_live_prepare) > 0, "hal live prepare symbol");
+CHECK(sizeof(&xiaotai_net_live_snapshot) > 0, "net live snapshot symbol");
+CHECK(sizeof(&xiaotai_net_live_pump_get) > 0, "net live pump get symbol");
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+/* Conflicting linkage or signatures must fail in a standalone unit. */
+xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *, xiaotai_live_display_t *);
+xiaotai_err_t xiaotai_net_live_snapshot(xiaotai_live_network_t *);
+xiaotai_err_t xiaotai_net_live_pump_get(xiaotai_live_pump_t *);
+#ifdef __cplusplus
+}
+#endif
