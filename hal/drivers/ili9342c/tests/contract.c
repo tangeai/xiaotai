@@ -15,6 +15,8 @@ static const ili9342c_config_t panel = {
     .light = (void *)&handles[3], .width = 320, .height = 240,
     .bgr = true, .invert = true, .mirror_x = true, .mirror_y = true};
 static bool opened, selected, dc, lit, allow_light, race;
+static bool device_removed;
+static unsigned transfers, releases, release_failures;
 static unsigned calls, fail_at, stall_at, n, limit = 5, cmd;
 static int64_t now, selected_at, last_clock, reset_low, reset_high, stamp[256];
 static uint16_t wire[320 * 240 * 2 + 128]; // bit 8 is D/C
@@ -44,6 +46,7 @@ static int acquire(uint32_t controller, uint32_t cs, uint32_t mode, uint32_t hz,
     int e = event();
     if (!e) {
         opened = true;
+        device_removed = false;
         *out = bus;
     }
     return e;
@@ -51,7 +54,15 @@ static int acquire(uint32_t controller, uint32_t cs, uint32_t mode, uint32_t hz,
 static int release(xiaotai_spi_t *b)
 {
     assert(b == bus && opened && !selected && !lit);
+    ++releases;
     int e = event();
+    if (release_failures) {
+        // The device is gone, but freeing the controller failed. Its
+        // reservation and handle survive solely for another close.
+        device_removed = true;
+        --release_failures;
+        return XIAOTAI_FAIL;
+    }
     if (!e) opened = false;
     return e;
 }
@@ -93,6 +104,8 @@ static int transfer(xiaotai_spi_t *b, const xiaotai_spi_segment_t *s, uint32_t c
 {
     (void)ms;
     assert(opened && b == bus && count == 1 && !s->rx && s->tx && !s->pulse_cs);
+    ++transfers;
+    if (device_removed) return XIAOTAI_ERR_INVALID_STATE;
     assert(s->bytes && s->bytes <= limit && n + s->bytes <= sizeof(wire) / sizeof(*wire));
     if (cfg.external_cs) assert(selected && now > selected_at);
     if (!dc) {
@@ -238,6 +251,40 @@ static int cycle(void)
     if (!e) e = ili9342c_close(&d, 500);
     return e;
 }
+static void partial_release(bool from_fault)
+{
+    assert(!start() && !lit);
+    allow_light = true;
+    assert(!ili9342c_frame_ready(&d, 100) && lit);
+    if (from_fault) {
+        fail_at = calls + 1;
+        assert(ili9342c_write(&d, 0, 0, 1, 1, pixels, 2, 100) == XIAOTAI_FAIL);
+        fail_at = 0;
+        assert(!lit);
+    }
+    unsigned before = releases;
+    release_failures = 2;
+    assert(ili9342c_close(&d, 1000) == XIAOTAI_FAIL);
+    assert(releases == before + 1 && device_removed && opened && !selected && !lit);
+    assert(cmd == (from_fault ? 0x01 : 0x10));
+    unsigned sent = transfers, events = calls;
+    assert(start() == XIAOTAI_ERR_INVALID_STATE);
+    assert(ili9342c_power(&d, true, 1000) == XIAOTAI_ERR_INVALID_STATE);
+    assert(ili9342c_frame_ready(&d, 100) == XIAOTAI_ERR_INVALID_STATE);
+    assert(ili9342c_write(&d, 0, 0, 1, 1, pixels, 2, 100) == XIAOTAI_ERR_INVALID_STATE);
+    int retry = ili9342c_close(&d, 1000);
+    assert(transfers == sent && releases == before + 2);
+    assert(retry == XIAOTAI_FAIL && opened && !selected && !lit);
+    assert(start() == XIAOTAI_ERR_INVALID_STATE);
+    if (from_fault) stall_at = calls + 1; // late success must not double-free
+    assert(ili9342c_close(&d, 1) == (from_fault ? XIAOTAI_ERR_TIMEOUT : 0));
+    stall_at = 0;
+    assert(!opened && !selected && !lit && transfers == sent && releases == before + 3);
+    assert(!ili9342c_close(&d, 0) && calls == events + 2);
+    assert(!start() && !lit);
+    assert(!ili9342c_write(&d, 0, 0, 1, 1, pixels, 2, 100));
+    assert(!ili9342c_close(&d, 500) && !opened && !selected && !lit);
+}
 static void faults(bool external)
 {
     cfg = panel;
@@ -251,6 +298,8 @@ static void faults(bool external)
         cfg.hz = 5000;
         cfg.brightness_ppm = 300000;
     }
+    partial_release(false);
+    partial_release(true);
     calls = 0;
     assert(!cycle() && !lit && !opened && !selected);
     unsigned steps = calls;

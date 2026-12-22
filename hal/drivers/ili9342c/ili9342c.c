@@ -154,6 +154,21 @@ static int leave(ili9342c_t *d, int e)
     atomic_store(&d->busy, false);
     return e;
 }
+// Once panel shutdown and CS release succeed, retire the output ops.
+// A retained bus without GPIO ops is release-only: a failed close may
+// already have removed the device, making even SWRESET impossible.
+static int release_bus(transaction_t t)
+{
+    ili9342c_t *d = t.d;
+    int e = 0;
+    if (d->bus) {
+        e = d->spi->close(d->bus);
+        if (!e) d->bus = NULL; // late success still destroys the handle
+        if (!e && expired(t)) e = XIAOTAI_ERR_TIMEOUT;
+    }
+    d->fault = e != 0;
+    return leave(d, e);
+}
 static int finish(transaction_t t, int e, bool awake, bool close)
 {
     ili9342c_t *d = t.d;
@@ -165,12 +180,13 @@ static int finish(transaction_t t, int e, bool awake, bool close)
         e = light(t, true);
         if (!e && expired(t)) e = XIAOTAI_ERR_TIMEOUT;
     }
-    if (!e && close && d->bus) {
-        e = d->spi->close(d->bus);
-        if (!e) d->bus = NULL; // a late successful close still destroys the handle
-        if (!e && expired(t)) e = XIAOTAI_ERR_TIMEOUT;
-    }
     if (close || e) d->frame_ready = false;
+    if (!e && close) {
+        d->awake = false;
+        d->gpio = NULL;
+        d->pwm = NULL;
+        return release_bus(t);
+    }
     if (e) {
         // A zero-time poll cannot drive some virtual outputs. Give each
         // safety action a bounded cleanup attempt, preserving the first error.
@@ -260,6 +276,7 @@ int ili9342c_close(ili9342c_t *d, uint32_t ms)
     if (e) return e;
     if (!d->bus && !d->fault) return leave(d, 0);
     transaction_t t = {d, ms, xiaotai_time_us()};
+    if (!d->gpio) return release_bus(t);
     if (d->fault) {
         // Last sleep/reset command and RESX state unknown. Wait out any
         // outstanding transition, then restore sleep-in/display-off defaults.
