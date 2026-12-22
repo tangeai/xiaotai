@@ -12,3 +12,5 @@ extern bool fail_open, terminal_open;
 extern const uint8_t jpeg[6];
 xiaotai_frame_result_t poll_video(uint64_t g, xiaotai_frame_sink_t sink);
 extern xiaotai_camera_desc_t camera_desc;
+extern void (*on_camera_borrow)(void);
+extern void (*on_camera_release)(void);

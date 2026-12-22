@@ -4,10 +4,39 @@
 #include "xiaotai/media.h"
 #include "xiaotai/port/os.h"
 
-enum { PLAY_DEPTH = 8 };
+enum { PLAY_DEPTH = 8, PRIME_BYTES = XIAOTAI_PCMA_RATE_HZ * 320 / 1000, PACKET_END = 256 };
+static inline void media_add(uint64_t *counter, uint64_t n)
+{
+    *counter = UINT64_MAX - *counter < n ? UINT64_MAX : *counter + n;
+}
+
+typedef struct expected {
+    struct expected *next;
+    size_t size;
+    bool key;
+    uint8_t bytes[];
+} expected_t;
+
+/* Charge the complete allocation, including the queue node. Subtract
+ * before adding so even an unrepresentable allocation cannot wrap. */
+static inline bool media_copy_fits(xiaotai_frame_kind_t kind, size_t frames, size_t used, size_t payload)
+{
+    const bool audio = kind == XIAOTAI_FRAME_AUDIO;
+    const size_t limit = audio ? 64U * 1024U : 256U * 1024U;
+    return frames < (audio ? 256U : 8U) && used <= limit - sizeof(expected_t) &&
+           payload <= limit - sizeof(expected_t) - used;
+}
+
+typedef struct {
+    uint64_t low;
+    uint32_t high;
+} media_energy_t;
 typedef struct {
     xiaotai_media_frame_t frame;
-    bool ready, busy;
+    bool ready, busy, copying;
+    xiaotai_loopback_result_t *result;
+    expected_t *first, *last;
+    size_t pending_frames, pending_bytes;
     xiaotai_task_t caller;
 } media_lane_t;
 
@@ -28,10 +57,18 @@ typedef struct {
     const xiaotai_audio_input_t *mic;
     const xiaotai_audio_output_t *speaker;
     unsigned slot, epoch;
-    bool park_input, reading, park_output, writing;
+    bool park_input, reading, sampling_overruns, park_output, writing;
     int16_t *input, *output;
     uint8_t encoded[XIAOTAI_PCMA_UP_BYTES];
-    audio_packet_t queue[PLAY_DEPTH];
+    /* One end marker per sample preserves arbitrary packet boundaries. */
+    uint16_t *queue;
+    unsigned capacity, queued;
+    int64_t prime_deadline;
+    xiaotai_playback_policy_t policy;
+    xiaotai_h264_profile_t profile;
+    xiaotai_media_diagnostics_t diag;
+    media_energy_t input_energy, decoded_energy;
+    bool finalized;
     unsigned head, count;
     bool mic_open, speaker_open, enabled;
     unsigned volume;
@@ -43,11 +80,11 @@ typedef struct {
     xiaotai_camera_mode_t mode;
     bool key, video_starting, submitting;
     xiaotai_media_status_t video_status;
-    xiaotai_media_frame_t diagnostic;
 } media_session_t;
 
 /* One device lock guards phase, queues, worker counts and callback identities.
- * Never hold it over device operations, allocations, waits or callbacks. */
+ * Never hold it over device operations, allocations, waits or callbacks.
+ * Free retired diagnostic copies before unlocking to enforce the byte cap. */
 void media_lock(void);
 void media_unlock(void);
 void media_pause_locked(void);

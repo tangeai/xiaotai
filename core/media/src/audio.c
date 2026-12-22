@@ -35,6 +35,13 @@ xiaotai_media_status_t media_audio_prepare(media_session_t *s)
             xiaotai_mem_alloc(XIAOTAI_MEM_BULK, XIAOTAI_MEDIA_BOARD_FRAME * p->desc.channels * sizeof(int16_t));
         if (!s->output) return XIAOTAI_MEDIA_NO_MEMORY;
     }
+    if (s->cfg.decode_audio) {
+        s->capacity = s->policy == XIAOTAI_PLAYBACK_BURST        ? XIAOTAI_PCMA_RATE_HZ * 20
+                      : s->policy == XIAOTAI_PLAYBACK_CONTINUOUS ? PRIME_BYTES + XIAOTAI_PCMA_DOWN_MAX
+                                                                 : PLAY_DEPTH * XIAOTAI_PCMA_DOWN_MAX;
+        s->queue = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, s->capacity * sizeof *s->queue);
+        if (!s->queue) return XIAOTAI_MEDIA_NO_MEMORY;
+    }
     return XIAOTAI_MEDIA_OK;
 }
 
@@ -49,12 +56,44 @@ static void report_level(media_session_t *s, const int16_t *pcm, size_t n, bool 
     (void)xiaotai_event_emit(input ? "media.input_level" : "media.output_level", NULL, data, sizeof data);
 }
 
+/* PCM16 squares need up to 94 bits over a saturated sample count. Compare
+ * candidate^2 * count as three limbs so even a long run rounds down exactly. */
+static void measure(media_energy_t *energy, uint64_t *count, uint16_t *rms, const int16_t *pcm, size_t n)
+{
+    if (n > UINT64_MAX - *count) n = UINT64_MAX - *count;
+    if (!n) return;
+    uint64_t sum = 0;
+    for (size_t i = 0; i < n; i++)
+        sum += (int32_t)pcm[i] * pcm[i];
+    *count += n;
+    energy->low += sum;
+    energy->high += energy->low < sum;
+    uint32_t root = 0;
+    for (uint32_t bit = 32768; bit; bit >>= 1) {
+        uint64_t candidate = root + bit;
+        uint64_t square = candidate * candidate;
+        uint64_t lower = square * (uint32_t)*count;
+        uint64_t upper = square * (*count >> 32) + (lower >> 32);
+        uint64_t low = (upper << 32) | (uint32_t)lower;
+        if ((upper >> 32) < energy->high || ((upper >> 32) == energy->high && low <= energy->low)) root += bit;
+    }
+    *rms = (uint16_t)root;
+}
+
+static uint32_t overruns(const xiaotai_audio_input_t *m)
+{
+    xiaotai_audio_stats_t stats = {0};
+    if (m->stats) m->stats(m->self, &stats);
+    return stats.overruns;
+}
+
 static void capture(void *arg)
 {
     media_session_t *s = arg;
     const xiaotai_audio_input_t *m = s->mic;
     const size_t bytes = XIAOTAI_MEDIA_BOARD_FRAME * m->desc.channels * sizeof(int16_t);
     unsigned settle = 0;
+    uint32_t last = 0;
     xiaotai_media_bridge_t bridge = {0};
     media_lane_t *lane = &s->lanes[XIAOTAI_FRAME_AUDIO];
     unsigned previous = 0;
@@ -69,26 +108,48 @@ static void capture(void *arg)
         unsigned epoch = s->epoch;
         bool transmit = s->cfg.transmit;
         media_unlock();
+        if (transmit && (!bridge.open || previous != epoch)) {
+            settle = (m->info.settle_ms + 19U) / 20U;
+            xiaotai_media_bridge_close(&bridge);
+            xiaotai_media_bridge_open(&bridge);
+            previous = epoch;
+            if (!settle) last = overruns(m);
+        }
         size_t got = 0;
         xiaotai_err_t err = m->read(m->self, s->input, bytes, &got);
+        bool bad = err || got != bytes;
+        bool settling = settle != 0;
+        uint32_t delta = 0;
+        if (transmit) {
+            if (settle) {
+                if (!bad) {
+                    --settle;
+                    if (!settle) last = overruns(m);
+                }
+            } else {
+                /* Admit the sample before the gate closes. Reads that finish
+                 * after closure cannot charge the closed interval. */
+                media_lock();
+                bool sample = epoch == s->epoch;
+                s->sampling_overruns = sample;
+                media_unlock();
+                if (sample) {
+                    uint32_t now = overruns(m);
+                    delta = now - last;
+                    last = now;
+                }
+            }
+        }
         media_lock();
         s->reading = false;
+        if (bad) media_add(&s->diag.audio_read_errors, 1);
+        media_add(&s->diag.capture_overruns, delta);
+        s->sampling_overruns = false;
         media_unlock();
-        if (err || got != bytes) {
+        if (bad) {
             if (err != XIAOTAI_ERR_TIMEOUT) media_fault(s);
             xiaotai_delay_ms(1);
-        } else if (transmit) {
-            if (!bridge.open || previous != epoch) {
-                settle = (m->info.settle_ms + 19U) / 20U;
-                xiaotai_media_bridge_close(&bridge);
-                xiaotai_media_bridge_open(&bridge);
-                previous = epoch;
-            }
-            if (settle) {
-                --settle;
-                media_lock();
-                continue;
-            }
+        } else if (transmit && !settling) {
             for (size_t i = 0; i < XIAOTAI_MEDIA_BOARD_FRAME; i++)
                 s->input[i] = s->input[i * m->desc.channels + s->slot];
             uint8_t data[XIAOTAI_PCMA_UP_BYTES];
@@ -96,7 +157,13 @@ static void capture(void *arg)
             xiaotai_media_bridge_uplink(&bridge, s->input, XIAOTAI_MEDIA_BOARD_FRAME, data, sizeof data, &n);
             uint32_t stamp = (uint32_t)(xiaotai_time_us() / 1000);
             media_lock();
-            bool publish = s->phase == RUNNING && epoch == s->epoch && !lane->busy;
+            bool current = s->phase == RUNNING && epoch == s->epoch;
+            if (current) {
+                measure(&s->input_energy, &s->diag.input_samples, &s->diag.input_rms, s->input,
+                        XIAOTAI_MEDIA_BOARD_FRAME);
+                if (lane->ready || lane->busy) media_add(&s->diag.audio_drops, 1);
+            }
+            bool publish = current && !lane->busy;
             if (publish) {
                 memcpy(s->encoded, data, n);
                 lane->frame = (xiaotai_media_frame_t){XIAOTAI_FRAME_PCMA, s->encoded, n, stamp, false};
@@ -155,13 +222,15 @@ static void write_samples(media_session_t *s, const int16_t *samples, size_t n)
         size_t block = n < limit ? n : limit;
         for (size_t i = 0; i < block * p->desc.channels; ++i)
             s->output[i] = samples ? samples[i / p->desc.channels] : 0;
-        if (apply(s)) {
-            media_fault(s);
-            return;
-        }
+        bool setup_failed = apply(s) != XIAOTAI_OK;
         if (expired(s)) return;
-        if (p->write(p->self, s->output, block * p->desc.channels * sizeof(int16_t))) {
+        if (setup_failed || p->write(p->self, s->output, block * p->desc.channels * sizeof(int16_t))) {
+            media_lock();
+            if (!setup_failed) media_add(&s->diag.playback_write_errors, 1);
+            if (samples) media_add(&s->diag.audio_drops, 1);
+            media_unlock();
             media_fault(s);
+            if (!samples) xiaotai_delay_ms(1);
             return;
         }
         if (!(p->info.flags & XIAOTAI_AUDIO_OUTPUT_PACED)) {
@@ -183,14 +252,28 @@ static void playback(void *arg)
     xiaotai_media_bridge_open(&bridge);
     media_lock();
     while (s->phase == STARTING) media_pause_locked();
+    bool continuous = s->policy == XIAOTAI_PLAYBACK_CONTINUOUS;
+    bool primed = false;
     while (s->phase == RUNNING || s->count) {
-        if (s->park_output || !s->count) {
+        if (continuous && !primed && s->count)
+            primed = s->queued >= PRIME_BYTES || xiaotai_time_us() >= s->prime_deadline;
+        /* Draining bypasses priming. An empty primed queue emits silence only while running. */
+        if (s->park_output || (s->phase == RUNNING && (continuous ? !primed : !s->count))) {
             media_pause_locked();
             continue;
         }
-        audio_packet_t packet = s->queue[s->head];
-        s->head = (s->head + 1) % PLAY_DEPTH;
-        --s->count;
+        audio_packet_t packet;
+        packet.size = 0;
+        if (s->count) {
+            uint16_t sample;
+            do {
+                sample = s->queue[s->head];
+                packet.data[packet.size++] = (uint8_t)sample;
+                if (++s->head == s->capacity) s->head = 0;
+            } while (!(sample & PACKET_END));
+            s->queued -= packet.size;
+            --s->count;
+        }
         s->writing = true;
         media_unlock();
         if (expired(s)) {
@@ -198,9 +281,22 @@ static void playback(void *arg)
             s->writing = false;
             break;
         }
+        if (!packet.size) {
+            if (s->enabled)
+                write_samples(s, NULL, XIAOTAI_MEDIA_BOARD_FRAME);
+            else
+                xiaotai_delay_ms(1);
+            media_lock();
+            s->writing = false;
+            continue;
+        }
         int16_t pcm[2 * XIAOTAI_PCMA_DOWN_MAX];
         size_t n = 0;
         xiaotai_media_bridge_downlink(&bridge, packet.data, packet.size, pcm, 2 * XIAOTAI_PCMA_DOWN_MAX, &n);
+        media_lock();
+        measure(&s->decoded_energy, &s->diag.decoded_samples, &s->diag.decoded_rms, pcm, n);
+        if (s->speaker && !s->enabled) media_add(&s->diag.audio_drops, 1);
+        media_unlock();
         report_level(s, pcm, n, false);
         if (s->speaker && s->speaker_open && s->enabled) write_samples(s, pcm, n);
         media_lock();

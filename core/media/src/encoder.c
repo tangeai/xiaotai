@@ -13,7 +13,7 @@ struct media_encoder {
 };
 
 static xiaotai_err_t open_encoder(const xiaotai_camera_mode_t *mode, const xiaotai_camera_desc_t *desc,
-                                  media_encoder_t **out)
+                                  xiaotai_h264_profile_t profile, media_encoder_t **out)
 {
     static media_encoder_t slot;
     const bool h264 = mode->format == XIAOTAI_CAMERA_YUV420_PAIRED;
@@ -26,11 +26,11 @@ static xiaotai_err_t open_encoder(const xiaotai_camera_mode_t *mode, const xiaot
         .rows = (uint16_t)rows,
         .full_range = (desc->flags & XIAOTAI_CAMERA_FULL_RANGE) != 0,
     };
-    /* Use the live video profile. HAL open queries capability and validates
+    /* HAL open queries capability and validates
      * the exact raw layout before reserving any device buffers. */
     if (h264) {
         if (!cfg.input.fps) cfg.input.fps = 30;
-        cfg.bitrate_bps = 800000;
+        cfg.bitrate_bps = profile == XIAOTAI_H264_SELF_TEST ? 2000000 : 800000;
         cfg.key_interval = 30;
         cfg.min_qp = 20;
         cfg.max_qp = 40;

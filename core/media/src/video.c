@@ -45,19 +45,14 @@ static bool valid(xiaotai_video_mode_t mode, const xiaotai_media_frame_t *f)
 xiaotai_frame_result_t media_video_submit_locked(media_session_t *s, const xiaotai_media_frame_t *f)
 {
     if (!s->camera) return XIAOTAI_FRAME_INACTIVE;
-    if (s->submitting || s->diagnostic.data) return XIAOTAI_FRAME_AGAIN;
+    if (s->submitting) return XIAOTAI_FRAME_AGAIN;
     s->submitting = true;
     media_unlock();
     bool ok = valid(s->cfg.video, f);
-    uint8_t *copy = ok ? xiaotai_mem_alloc(XIAOTAI_MEM_BULK, f->size) : NULL;
-    if (copy) memcpy(copy, f->data, f->size);
     media_lock();
     s->submitting = false;
-    if (!ok) return XIAOTAI_FRAME_INVALID;
-    if (!copy) return XIAOTAI_FRAME_AGAIN;
-    s->diagnostic = *f;
-    s->diagnostic.data = copy;
-    return XIAOTAI_FRAME_OK;
+    if (s->phase != RUNNING) return XIAOTAI_FRAME_INACTIVE;
+    return ok ? XIAOTAI_FRAME_OK : XIAOTAI_FRAME_INVALID;
 }
 
 /* The selected camera is fixed until restart. Access is serialized by
@@ -78,7 +73,7 @@ xiaotai_media_status_t media_video_prepare(media_session_t *s)
     s->mode = (xiaotai_camera_mode_t){c->desc.max_width, c->desc.max_height, format, c->desc.max_fps};
     if (s->ops) {
         media_encoder_t *encoder = NULL;
-        xiaotai_err_t err = s->ops->open(&s->mode, &c->desc, &encoder);
+        xiaotai_err_t err = s->ops->open(&s->mode, &c->desc, s->profile, &encoder);
         if (err) return media_error(err);
         if (!encoder) return XIAOTAI_MEDIA_IO;
         s->encoder = encoder;
@@ -86,15 +81,10 @@ xiaotai_media_status_t media_video_prepare(media_session_t *s)
     return XIAOTAI_MEDIA_OK;
 }
 
-static void consume_diagnostic(media_session_t *s)
+static uint32_t elapsed(int64_t start)
 {
-    if (!s->diagnostic.data) return;
-    xiaotai_media_frame_t frame = s->diagnostic;
-    s->diagnostic.data = NULL;
-    media_unlock();
-    if (!valid(s->cfg.video, &frame)) media_fault(s);
-    xiaotai_mem_free((void *)frame.data);
-    media_lock();
+    int64_t us = xiaotai_time_us() - start;
+    return us > UINT32_MAX ? UINT32_MAX : us > 0 ? (uint32_t)us : 0;
 }
 
 static void stream(media_session_t *s)
@@ -103,19 +93,35 @@ static void stream(media_session_t *s)
     media_lane_t *lane = &s->lanes[XIAOTAI_FRAME_VIDEO];
     s->key = true;
     while (s->phase == RUNNING) {
-        consume_diagnostic(s);
-        if (s->phase != RUNNING) break;
         media_unlock();
         xiaotai_camera_frame_t raw = {0};
+        int64_t start = xiaotai_time_us();
         xiaotai_err_t err = c->borrow(c->self, &raw);
+        uint32_t wait = elapsed(start);
         if (err) {
             if (err != XIAOTAI_ERR_NOT_FOUND && err != XIAOTAI_ERR_TIMEOUT) media_fault(s);
             xiaotai_delay_ms(err == XIAOTAI_ERR_NOT_FOUND ? 1 : 20);
             media_lock();
             continue;
         }
+        const uint8_t *bytes = raw.data;
+        bool invalid = true;
+        for (size_t i = 1; bytes && i < raw.size; i++) {
+            if (bytes[i] != bytes[0]) {
+                invalid = false;
+                break;
+            }
+        }
         /* Consume requests only at encode admission, not on an empty poll. */
         media_lock();
+        xiaotai_media_diagnostics_t *d = &s->diag;
+        media_add(&d->raw_frames, 1);
+        media_add(&d->raw_checked, 1);
+        if (invalid) media_add(&d->raw_invalid, 1);
+        d->raw_width = raw.width;
+        d->raw_height = raw.height;
+        d->raw_bytes = raw.size > UINT32_MAX ? UINT32_MAX : (uint32_t)raw.size;
+        d->raw_wait_us = wait;
         bool force = s->key;
         s->key = false;
         bool running = s->phase == RUNNING;
@@ -127,22 +133,26 @@ static void stream(media_session_t *s)
         }
         xiaotai_media_frame_t packet = {
             .data = raw.data, .size = raw.size, .format = XIAOTAI_FRAME_MJPEG, .key = true};
+        uint32_t duration = 0;
         bool loan = false;
         if (!raw.data || !raw.size || raw.format != s->mode.format)
             err = XIAOTAI_ERR_INVALID_ARG;
         else if (s->ops) {
+            start = xiaotai_time_us();
             err = s->ops->encode(s->encoder, &raw, force, &packet);
+            duration = elapsed(start);
             loan = !err;
         }
         else
             packet.timestamp_ms = (uint32_t)((raw.captured_us > 0 ? raw.captured_us : xiaotai_time_us()) / 1000);
         bool good = !err && valid(s->cfg.video, &packet) && (!force || packet.key);
         media_lock();
+        if (loan) d->encode_us = duration;
+        if (!good) media_add(&d->video_drops, 1);
         if (good && s->phase == RUNNING) {
             lane->frame = packet;
             lane->ready = true;
             while ((lane->ready && s->phase == RUNNING) || lane->busy) {
-                consume_diagnostic(s);
                 media_pause_locked();
             }
             lane->ready = false;
@@ -157,8 +167,6 @@ static void stream(media_session_t *s)
         media_lock();
         if (failed || !good) s->key = true;
     }
-    while (s->submitting) media_pause_locked();
-    consume_diagnostic(s);
 }
 
 /* The camera loan never leaves this worker. A polling task only sees bytes

@@ -14,8 +14,9 @@ struct media_encoder {
 static media_encoder_t codec;
 
 static xiaotai_err_t init(const xiaotai_camera_mode_t *mode, const xiaotai_camera_desc_t *desc,
-                          media_encoder_t **out)
+                          xiaotai_h264_profile_t profile, media_encoder_t **out)
 {
+    assert(profile == XIAOTAI_H264_LIVE);
     assert(desc && mode->format == XIAOTAI_CAMERA_YUV422);
     if (fail_init) return XIAOTAI_ERR_NO_MEM;
     ++opens;
