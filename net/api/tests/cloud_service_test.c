@@ -11,6 +11,8 @@
 #define CHECK_CLOUD_SIGNATURE(name, ...) \
     _Static_assert(_Generic(&xiaotai_cloud_service_##name, \
                             xiaotai_err_t (*)(xiaotai_cloud_service_session *, __VA_ARGS__): 1, default: 0), #name)
+CHECK_CLOUD_SIGNATURE(session_login_with_client_id, const xiaotai_cloud_service_login_fields *,
+                      const char *, uint32_t);
 CHECK_CLOUD_SIGNATURE(contacts, xiaotai_cloud_service_contact *, size_t, xiaotai_cloud_service_contact_stats *);
 CHECK_CLOUD_SIGNATURE(ai_access, xiaotai_cloud_service_access *);
 CHECK_CLOUD_SIGNATURE(rtc_start, xiaotai_cloud_service_rtc_mode, uint64_t);
