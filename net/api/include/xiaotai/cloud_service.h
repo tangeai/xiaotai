@@ -496,8 +496,17 @@ typedef struct {
 } xiaotai_cloud_service_selftest_result;
 
 /* 可阻塞工作线程按需串行调用，禁止在回调或 ISR 调用。同步执行一轮，
- * 无需会话，不联网、不读写真实身份或会话、不发事件。④a 使用独立模拟数据，
- * 返回前擦除并释放私有工作区。profile 借至返回，out 归调用方，两者不得重叠。
+ * 不联网、不发事件、不要求登录、不读写真实身份，不修改会话运行态（含令牌、
+ * 发现缓存、绑定、在线、RTC 与定时器）。④a 使用独立模拟数据，返回前擦除并
+ * 释放私有工作区。输入借至返回，out 归调用方，输入输出不得重叠。
+ *
+ * s 与 options 至多传一项：两者均 NULL 使用内置样例地址；仅 s 非 NULL 时
+ * 只读复用该不透明会话内已发现或已配置的地址（已完成发现时校验并使用其
+ * device 与 call 地址；若该会话曾尝试发现并失败，不得静默回退到启动配置或
+ * 样例地址；尚未尝试发现时按该会话启动配置校验并推导回环基址，不触发网络
+ * 发现）；仅 options 非 NULL 时离线校验其启动配置地址（沿用 session_create
+ * 的 override_base 优先且不静默回退 builtin_url 与 HTTP 准入规则，忽略
+ * http_ms、bind_budget_ms 与 cleanup_margin_ms）。
  *
  * 首次上报模拟超时，第二次取得演示码，忽略畸形授权后接受有效授权，再登录、
  * 校验并提交档案、读取联系人（设备和微信各 2 个）。登录和联系人各注入
@@ -505,10 +514,19 @@ typedef struct {
  * faults_total 计实际注入次数，faults_safe 计按预期拒绝且原结果未变的次数。
  *
  * 全部通过且 16 次故障均安全拒绝、refused 为 0 返回 OK。任一诊断未通过
- * 返回 FAIL，保留本轮阶段和计数供定位，未完成项为零。档案内容按 profile
- * 接口的规则在档案阶段校验。空指针 INVALID_ARG，字段容量内无 NUL
- * INVALID_SIZE，分配失败 NO_MEM，以上三种错误清零可写输出。 */
+ * （含配置或发现的 device/call 地址缺失、非法或发现已失败，或档案内容不合法）
+ * 返回 FAIL，保留本轮阶段和计数供定位，未完成项为零：device 或启动配置地址
+ * 无效时在绑定阶段即失败（demo_code 为 0，granted、logged_in、profiled 均为
+ * false，contacts 为 0）；device 有效而 call 缺失或非法时在联系人阶段失败
+ * （contacts 为 0）；档案内容按 profile 接口规则在档案阶段校验。
+ *
+ * 准入与参数错误均清零可写输出：profile 或 out 为空、或 s 与 options 同时
+ * 非空返回 INVALID_ARG；profile 或 options 任一字符串字段容量内无 NUL 返回
+ * INVALID_SIZE；s 正在关闭或排空返回 INVALID_STATE；s 正处于独占切换返回
+ * BUSY；工作区分配失败返回 NO_MEM。 */
 xiaotai_err_t xiaotai_cloud_service_selftest(
+    const xiaotai_cloud_service_session *s,
+    const xiaotai_cloud_service_session_options *options,
     const xiaotai_cloud_service_profile_fields *profile,
     xiaotai_cloud_service_selftest_result *out);
 

@@ -36,10 +36,13 @@ _Static_assert(sizeof(((Command *)0)->word) == 4 && sizeof(((Command *)0)->data)
 _Static_assert(sizeof(Signal) <= XIAOTAI_EVENT_DATA_MAX && sizeof(Command) <= XIAOTAI_EVENT_DATA_MAX &&
                sizeof(Key) <= XIAOTAI_EVENT_DATA_MAX, "Queued events must fit the framework");
 
+typedef xiaotai_cloud_service_session_options SessionOptions;
 typedef xiaotai_cloud_service_selftest_result Selftest;
 _Static_assert(_Generic(&xiaotai_cloud_service_selftest,
-                        xiaotai_err_t (*)(const xiaotai_cloud_service_profile_fields *, Selftest *): 1,
-                        default: 0), "Local self-test needs only a profile and a result");
+                        xiaotai_err_t (*)(const Session *, const SessionOptions *,
+                                          const xiaotai_cloud_service_profile_fields *, Selftest *): 1,
+                        default: 0),
+               "Local self-test takes optional session or config reference, profile, and scalar result");
 
 #define CHECK_RESULT(field, type) \
     _Static_assert(_Generic(((Selftest *)0)->field, type: 1, default: 0), #field)
