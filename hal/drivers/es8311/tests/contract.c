@@ -6,6 +6,7 @@
 #include "xiaotai/port/os.h"
 #include <assert.h>
 #include <pthread.h>
+#include <stdlib.h>
 static es8311_t chip;
 static struct xiaotai_i2c {
     int unused;
@@ -15,14 +16,26 @@ static struct xiaotai_gpio {
 } pin;
 static uint8_t regs[256];
 static int n, fail, level, trace[128];
-static bool after;
-static atomic_llong now;
+static bool after, count_only;
+// A descheduled caller must not spend its mock deadline on another thread's I/O.
+static _Thread_local int64_t now;
 static uint32_t budget;
+
+// Driver callbacks are serialized by chip.busy. Change mode only outside worker lifetimes.
+static void record(int event)
+{
+    if (!count_only) {
+        if ((size_t)n >= sizeof(trace) / sizeof(trace[0])) abort();
+        trace[n] = event;
+    }
+    n++;
+}
+
 int64_t xiaotai_time_us(void) { return now; }
 void xiaotai_delay_ms(uint32_t ms)
 {
     now += 1000LL * ms;
-    trace[n++] = 0x20000 + ms;
+    record(0x20000 + ms);
 }
 
 static es8311_config_t cfg = {0x18,        16000, 4096000, 16,   ES8311_PHILIPS,
@@ -35,7 +48,7 @@ static int io(xiaotai_i2c_t *b, uint32_t a, const uint8_t *tx, uint32_t len, uin
     now += 1000;
     int r = tx[0];
     budget = ms;
-    trace[n++ % 128] = rx ? 0x10000 + r : r * 256 + tx[1];
+    record(rx ? 0x10000 + r : r * 256 + tx[1]);
     if (n != fail || after) {
         if (rx)
             *rx = regs[r];
@@ -49,7 +62,7 @@ static int pa(xiaotai_gpio_t *g, uint32_t v, uint32_t ms)
 {
     assert(g == &pin && v < 2 && ms <= 500);
     if (v != cfg.active_low) assert((regs[0x31] & 96) == 96);
-    trace[n++] = 0x30000 + v;
+    record(0x30000 + v);
     if (n != fail || after) level = v;
     return n == fail ? XIAOTAI_FAIL : 0;
 }
@@ -188,12 +201,28 @@ int main(void)
     stop();
     assert(!start());
     n = 0;
+    count_only = true;
+    // Exercise fault cleanup after more events than the trace can hold.
+    for (size_t i = 0; i < sizeof(trace) / sizeof(trace[0]); i++)
+        assert(!es8311_volume(&chip, 0, 500));
+    fail = n + 1;
+    assert(es8311_volume(&chip, 64, 500) == XIAOTAI_FAIL);
+    assert(n == fail + 3 && !level && trace[0] == init[0]);
+    count_only = false;
+    stop();
+    assert(n == (int)(sizeof(down) / sizeof(int)));
+    for (int i = 0; i < n; i++)
+        assert(trace[i] == down[i]);
+    assert(!start());
+    n = 0;
+    count_only = true;
     pthread_t workers[2];
     int values[] = {-191, 64};
     for (int i = 0; i < 2; i++)
         assert(!pthread_create(&workers[i], NULL, stress, &values[i]));
     for (int i = 0; i < 2; i++)
         assert(!pthread_join(workers[i], NULL));
+    count_only = false;
     assert(n == 20000);
     stop();
     cfg.address = 25;
