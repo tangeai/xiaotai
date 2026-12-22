@@ -483,6 +483,35 @@ xiaotai_err_t xiaotai_cloud_service_rtc_send_command(
     const uint8_t *data,
     size_t size);
 
+/* 本地回环诊断。demo_code 仅为固定演示值 482913，未取得时为 0，
+ * 不可用于绑定。bind_reports 为上报尝试次数。requests 包含注入故障的
+ * 回环请求，refused 仅计回环端校验不通过的请求。 */
+typedef struct {
+    uint32_t demo_code;
+    uint8_t bind_reports;
+    bool granted, logged_in, profiled;
+    uint16_t contacts, devices, wechat;
+    uint8_t faults_safe, faults_total;
+    uint32_t requests, refused;
+} xiaotai_cloud_service_selftest_result;
+
+/* 可阻塞工作线程按需串行调用，禁止在回调或 ISR 调用。同步执行一轮，
+ * 无需会话，不联网、不读写真实身份或会话、不发事件。④a 使用独立模拟数据，
+ * 返回前擦除并释放私有工作区。profile 借至返回，out 归调用方，两者不得重叠。
+ *
+ * 首次上报模拟超时，第二次取得演示码，忽略畸形授权后接受有效授权，再登录、
+ * 校验并提交档案、读取联系人（设备和微信各 2 个）。登录和联系人各注入
+ * 401、404、500、超时、非法 JSON、截断、超长和业务错误 8 种故障。
+ * faults_total 计实际注入次数，faults_safe 计按预期拒绝且原结果未变的次数。
+ *
+ * 全部通过且 16 次故障均安全拒绝、refused 为 0 返回 OK。任一诊断未通过
+ * 返回 FAIL，保留本轮阶段和计数供定位，未完成项为零。档案内容按 profile
+ * 接口的规则在档案阶段校验。空指针 INVALID_ARG，字段容量内无 NUL
+ * INVALID_SIZE，分配失败 NO_MEM，以上三种错误清零可写输出。 */
+xiaotai_err_t xiaotai_cloud_service_selftest(
+    const xiaotai_cloud_service_profile_fields *profile,
+    xiaotai_cloud_service_selftest_result *out);
+
 #ifdef __cplusplus
 }
 #endif

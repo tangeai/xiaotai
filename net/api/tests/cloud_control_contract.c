@@ -35,3 +35,24 @@ _Static_assert(sizeof(((Command *)0)->word) == 4 && sizeof(((Command *)0)->data)
                XIAOTAI_CLOUD_SERVICE_RTC_COMMAND_MAX == 2048, "Complete word and bounded command");
 _Static_assert(sizeof(Signal) <= XIAOTAI_EVENT_DATA_MAX && sizeof(Command) <= XIAOTAI_EVENT_DATA_MAX &&
                sizeof(Key) <= XIAOTAI_EVENT_DATA_MAX, "Queued events must fit the framework");
+
+typedef xiaotai_cloud_service_selftest_result Selftest;
+_Static_assert(_Generic(&xiaotai_cloud_service_selftest,
+                        xiaotai_err_t (*)(const xiaotai_cloud_service_profile_fields *, Selftest *): 1,
+                        default: 0), "Local self-test needs only a profile and a result");
+
+#define CHECK_RESULT(field, type) \
+    _Static_assert(_Generic(((Selftest *)0)->field, type: 1, default: 0), #field)
+CHECK_RESULT(demo_code, uint32_t);
+CHECK_RESULT(bind_reports, uint8_t);
+CHECK_RESULT(granted, bool);
+CHECK_RESULT(logged_in, bool);
+CHECK_RESULT(profiled, bool);
+CHECK_RESULT(contacts, uint16_t);
+CHECK_RESULT(devices, uint16_t);
+CHECK_RESULT(wechat, uint16_t);
+CHECK_RESULT(faults_safe, uint8_t);
+CHECK_RESULT(faults_total, uint8_t);
+CHECK_RESULT(requests, uint32_t);
+CHECK_RESULT(refused, uint32_t);
+#undef CHECK_RESULT
