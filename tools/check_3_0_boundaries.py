@@ -40,6 +40,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import os
+import posixpath
 from pathlib import Path
 import re
 import subprocess
@@ -533,10 +534,14 @@ def check_layout(root: Path) -> list[Finding]:
 
 def resolve_relative(root: Path, path: Path, header: str) -> str:
     """R3：相对路径 #include 按引用者目录解析为仓库相对路径后再判层。"""
+    normalized = posixpath.normpath(header)
     if not header.startswith(("./", "../")):
-        return header
-    resolved_root = root.resolve()
+        return normalized
     target = (path.parent / header).resolve()
+    # ./ 前缀不排除 -I 搜索。仅在本地没有同名文件时回退到公开头或仓库路径。
+    if (normalized.startswith("xiaotai/") or include_target_dir(normalized)) and not target.is_file():
+        return normalized
+    resolved_root = root.resolve()
     try:
         return target.relative_to(resolved_root).as_posix()
     except ValueError:

@@ -82,18 +82,31 @@ class BoundaryMatrix(Fixture):
             for path, allowed in (
                 (MEDIA, True),
                 (APP, False),
+                (ARB, False),
+                (HAL, False),
+                (DRIVER, False),
+                (PORT, False),
+                (NET, name == "media_frame"),
                 (CORE, name == "media_control"),
                 ("net/rtc/src/transport.c", name == "media_frame"),
                 ("net/src/transport.c", name == "media_frame"),
                 (ADAPTER, name == "media_frame"),
             ):
-                for include in (header, full):
+                for include in (header, full, f"./{header}", f"./{full}",
+                                f"core/media/include/xiaotai/./{name}.h",
+                                f"xiaotai//./{name}.h"):
                     with self.subTest(path=path, include=include):
                         file = write(self.root, path, f'#include "{include}"\n')
                         hits = [f for f in boundaries.check_sources(self.root) if f.path == path]
                         file.unlink()
                         expected = [] if allowed else [("CR-01", 1)]
                         self.assertEqual([(f.rule, f.line) for f in hits], expected)
+
+    def test_relative_local_header_precedes_include_search(self):
+        write(self.root, "core/media/include/xiaotai/media_frame.h")
+        write(self.root, "core/call/src/xiaotai/media_frame.h")
+        self.probe(CORE, '#include "./xiaotai/media_frame.h"', True)
+        self.probe(MEDIA, '#include "../include/xiaotai/./media_frame.h"', True)
 
     def test_cr01_matrix(self):
         for path, good, bad in ROWS:
