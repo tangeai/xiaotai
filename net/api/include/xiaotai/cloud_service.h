@@ -270,6 +270,111 @@ xiaotai_err_t xiaotai_cloud_service_call_hangup(
     xiaotai_cloud_service_session *s,
     const char *room);
 
+/* 以下操作沿用会话准入和所有权规则。登录后由可阻塞工作线程串行调用，
+ * 仅允许已有的独立拒接并行。输入借至返回，输出为调用方持有的值，失败清零
+ * 有效范围内的可写输出。空指针、非法枚举或零代次 INVALID_ARG，容量越界
+ * INVALID_SIZE，未登录、阶段不符或引用失效 INVALID_STATE，冲突或排空中 BUSY，
+ * 云端响应无效 INVALID_RESPONSE，超过会话请求时限 TIMEOUT，分配失败 NO_MEM，
+ * 其他传输失败 FAIL。异步失败使用相同错误码，不透出后端错误或凭据。 */
+typedef enum {
+    XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE,
+    XIAOTAI_CLOUD_SERVICE_CONTACT_WECHAT
+} xiaotai_cloud_service_contact_source;
+typedef struct {
+    xiaotai_cloud_service_contact_source source;
+    char id[65], name[65], number[21];
+    bool online_known, online;
+} xiaotai_cloud_service_contact;
+typedef struct {
+    size_t count, skipped, dropped;
+    size_t devices, wechat;
+} xiaotai_cloud_service_contact_stats;
+
+/* 每次刷新一次。items、out_stats 必填，cap 为 1..256 个元素，越界时不访问数组。
+ * 按平台顺序保留前 cap 个有效项；count 为写入数，其余槽清零。无效项、未知来源、
+ * 与已写入项同来源同 ID 的重复项计 skipped。满后继续检查，有效但放不下计 dropped。
+ * devices、wechat 分别统计有效项（含 dropped）。部分装满、溢出或空列表均 OK，
+ * 列表缺失或类型错误 INVALID_RESPONSE，整次失败不交付部分结果。
+ * 字符串均以 NUL 结尾。ID 为 1..64 字节 UTF-8，不截断。号码可缺省为空串，
+ * 提供时为可选前导 + 和至少一位数字，共最多 20 字节。名称依次取备注、名称、
+ * 设备名中首个非空且不超过 256 字节的 UTF-8 文本，均无则为空，展示时只保留
+ * 完整字符组成的最长 64 字节以内前缀。仅设备明确返回布尔值时 online_known
+ * 为真，否则 online_known 和 online 均为假。 */
+xiaotai_err_t xiaotai_cloud_service_contacts(
+    xiaotai_cloud_service_session *s,
+    xiaotai_cloud_service_contact *items,
+    size_t cap,
+    xiaotai_cloud_service_contact_stats *out_stats);
+
+/* 每轮 AI 启动前申请一次，heartbeat_s 为 0。与 room_connect、call_info 共用
+ * 同一访问槽和失效规则，成功才置换。端点、对端描述符和临时凭据均留在④a。 */
+xiaotai_err_t xiaotai_cloud_service_ai_access(
+    xiaotai_cloud_service_session *s,
+    xiaotai_cloud_service_access *out_access);
+
+typedef enum {
+    XIAOTAI_CLOUD_SERVICE_RTC_IDLE,
+    XIAOTAI_CLOUD_SERVICE_RTC_LISTEN,
+    XIAOTAI_CLOUD_SERVICE_RTC_DIAL
+} xiaotai_cloud_service_rtc_mode;
+typedef enum {
+    XIAOTAI_CLOUD_SERVICE_RTC_READY,
+    XIAOTAI_CLOUD_SERVICE_RTC_CONNECTED,
+    XIAOTAI_CLOUD_SERVICE_RTC_ENDED,
+    XIAOTAI_CLOUD_SERVICE_RTC_CLOSED
+} xiaotai_cloud_service_rtc_state;
+#define XIAOTAI_EVENT_CLOUD_SERVICE_RTC "cloud.service.rtc"
+typedef struct {
+    uint64_t generation;
+    xiaotai_cloud_service_rtc_state state;
+    xiaotai_err_t result;
+} xiaotai_cloud_service_rtc_event;
+
+/* ②仲裁后每轮选择一个模式，generation 由调用方为本进程所有会话分配，
+ * 非零、递增且不复用。④a独占后端、登录身份副本和单路连接，负责轮询和释放。
+ * LISTEN 仅监听对端拨入（如呼出后等待接听、被查看），无需访问引用。
+ * DIAL 仅启动，收到 READY 后由同一工作线程调用一次 rtc_connect。
+ * 非 IDLE 启动要求无活动代；同代重复启动 BUSY，复用已结束代 INVALID_STATE。
+ * 启动和连接的 OK 只表示接纳。后端回调只投递，④a按代串行向事件总线复制
+ * 上述事件至 data，size 为结构体大小，消费方在回调内复制并按代过滤。
+ * 正常顺序 READY、CONNECTED、ENDED、CLOSED；失败或取消可跳过未达到的阶段。
+ * ENDED 表示连接结束或启动/连接失败，result 为 OK 或对应错误，其他阶段为 OK。
+ * 旧代回调不得作用于新代。事件入队失败时进入排空，调用方可用 IDLE 核实收尾。
+ *
+ * IDLE 首次接纳后若尚未排空也返回 BUSY，OK 只表示已排空。
+ * IDLE 指定当前代取消监听或连接、断开并停止后端，不停止在线保活；自然结束也
+ * 走相同排空。撤销本代使用的引用，待回调和在途访问释放后擦除凭据副本，
+ * 仅排空后发一次 CLOSED。排空期间重复 IDLE 返回 BUSY，最近已收尾代重复
+ * IDLE 返回 OK，不匹配的代次 INVALID_STATE，禁止误关新代。新启动在旧代未
+ * 排空时 BUSY。重登须先结束 RTC；online_stop 只停止在线服务，不代替 IDLE。
+ * session_destroy 封门后自行驱动排空，BUSY 时仅重试销毁，不依赖事件被消费。 */
+xiaotai_err_t xiaotai_cloud_service_rtc_start(
+    xiaotai_cloud_service_session *s,
+    xiaotai_cloud_service_rtc_mode mode,
+    uint64_t generation);
+
+/* 同一会话、当前登录代和访问代才可接纳。call_info 连接设备，ai_access 和
+ * room_connect 连接服务，由④a按来源选择。非 DIAL、未就绪、代次不符或
+ * 已连接返回 INVALID_STATE，在途重复请求 BUSY。接纳时固定凭据直至排空，置换或
+ * 退出使旧引用立即不可再用，不影响已固定的在途访问。 */
+xiaotai_err_t xiaotai_cloud_service_rtc_connect(
+    xiaotai_cloud_service_session *s,
+    uint64_t generation,
+    xiaotai_cloud_service_access_ref ref);
+
+typedef struct {
+    bool connected;
+    uint32_t online, offline, heartbeats, heartbeats_skipped, publish_failures;
+} xiaotai_cloud_service_online_stats;
+
+/* 每次诊断采样一次。仅在 online_start 成功至停止前读取同一在线代的一致快照，
+ * 断线期间仍可读，停止后 INVALID_STATE。依次为当前连接态、上线、下线、
+ * 客户端接纳的心跳、离线时跳过的心跳、发布失败次数；计数从零开始，按
+ * 2^32 回绕，重连延续，新在线代重置。只读，不触发 I/O、续报或重置定时器。 */
+xiaotai_err_t xiaotai_cloud_service_online_snapshot(
+    xiaotai_cloud_service_session *s,
+    xiaotai_cloud_service_online_stats *out_snapshot);
+
 #ifdef __cplusplus
 }
 #endif

@@ -6,6 +6,27 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdatomic.h>
+
+/* Freeze the caller ABI without linking the future implementation. */
+#define CHECK_CLOUD_SIGNATURE(name, ...) \
+    _Static_assert(_Generic(&xiaotai_cloud_service_##name, \
+                            xiaotai_err_t (*)(xiaotai_cloud_service_session *, __VA_ARGS__): 1, default: 0), #name)
+CHECK_CLOUD_SIGNATURE(contacts, xiaotai_cloud_service_contact *, size_t, xiaotai_cloud_service_contact_stats *);
+CHECK_CLOUD_SIGNATURE(ai_access, xiaotai_cloud_service_access *);
+CHECK_CLOUD_SIGNATURE(rtc_start, xiaotai_cloud_service_rtc_mode, uint64_t);
+CHECK_CLOUD_SIGNATURE(rtc_connect, uint64_t, xiaotai_cloud_service_access_ref);
+CHECK_CLOUD_SIGNATURE(online_snapshot, xiaotai_cloud_service_online_stats *);
+#undef CHECK_CLOUD_SIGNATURE
+
+_Static_assert(sizeof(((xiaotai_cloud_service_contact *)0)->id) == 65 &&
+               sizeof(((xiaotai_cloud_service_contact *)0)->name) == 65 &&
+               sizeof(((xiaotai_cloud_service_contact *)0)->number) == 21, "contact capacities include NUL");
+_Static_assert(sizeof(((xiaotai_cloud_service_rtc_event *)0)->generation) == sizeof(uint64_t),
+               "RTC events must preserve the full caller generation");
+_Static_assert(XIAOTAI_CLOUD_SERVICE_RTC_IDLE != XIAOTAI_CLOUD_SERVICE_RTC_LISTEN &&
+               XIAOTAI_CLOUD_SERVICE_RTC_IDLE != XIAOTAI_CLOUD_SERVICE_RTC_DIAL &&
+               XIAOTAI_CLOUD_SERVICE_RTC_LISTEN != XIAOTAI_CLOUD_SERVICE_RTC_DIAL, "distinct RTC intents");
+
 static atomic_bool hold_sub, hold_renew, renewed;
 static atomic_bool hold_worker, paused, elapsed, hold_http, stalled, returned;
 static const char *reply;
@@ -98,6 +119,7 @@ static void extra(void);
 static void authenticated(xiaotai_cloud_service_session *s);
 int main(int argc, char **argv)
 {
+    assert(strcmp(XIAOTAI_EVENT_CLOUD_SERVICE_RTC, "cloud.service.rtc") == 0);
     xiaotai_http_host_set_responder(respond, NULL, true);
     if (argc == 2) {
         synced = true;
