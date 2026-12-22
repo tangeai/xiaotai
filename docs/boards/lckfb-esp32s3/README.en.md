@@ -219,6 +219,13 @@ On hardware, check display, touch, GC2145 camera, H5, AI, device calls, and WeCh
 
 ## Troubleshooting
 
+If the [XiaoTai Web Flasher](https://xiaotai.chat/web-flasher/) cannot connect to the board in Chrome or Edge, try these steps in order:
+
+1. If the browser lists no serial port, try a USB data cable. A charge-only cable powers the board but cannot carry serial data.
+2. Compare the ports before and after plugging in the board. On Windows, check **Ports (COM & LPT)** in Device Manager. On macOS, run `ls /dev/cu.*` in Terminal. If no new port appears, check the USB serial driver and install it if needed.
+3. If the port is busy, close any terminal, IDE serial monitor or serial utility using it, then click **连接设备** (connect device) again.
+4. If the connection fails, hold BOOT while cycling power, release BOOT and select the port again.
+
 - Incorrect display/touch orientation: verify PCB V1.0.1, display size, and coordinate transforms; do not use another S3 board's settings.
 - One-way H5 or WeChat silence: check stream IDs by direction, subscriptions, first-packet counts, and SDK return codes.
 - AI interrupts itself: verify AEC uses actual playback reference and continuous 16 kHz PCM for capture and reference.
