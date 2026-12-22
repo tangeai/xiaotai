@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: MIT
 # First binding uses the cloud service and verified identity storage.
-# Keep the original loopback and profile entry points for existing callers.
 set(cloud_sources src/cloud.c src/first_bind.c src/live_binding.c)
 if(ESP_PLATFORM)
     list(TRANSFORM cloud_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/")
