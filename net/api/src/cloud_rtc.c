@@ -27,7 +27,8 @@ typedef struct CloudRtc {
     xiaotai_api_ai_t access;
     bool device;
     /* Owner only, including inline callbacks. */
-    bool started, stopped, ended;
+    bool started, stopped, ended, expired;
+    int64_t deadline;
     xiaotai_rtc_conn_t conn;
     xiaotai_err_t result;
 } Run;
@@ -71,9 +72,11 @@ static void system_event(void *ctx, xiaotai_rtc_system_t event, int detail)
 {
     Run *r = ctx;
     (void)detail;
-    if (event == XIAOTAI_RTC_SYSTEM_STARTED)
+    if (event == XIAOTAI_RTC_SYSTEM_STARTED) {
+        if (!r->started && !left_ms(r->deadline))
+            r->expired = true;
         r->started = true;
-    else {
+    } else {
         r->stopped = true;
         r->conn = 0;
         if (!r->ended && !atomic_load(&r->cancel))
@@ -97,6 +100,10 @@ static void connected(void *ctx, uint32_t request, xiaotai_rtc_conn_t conn, xiao
     (void)detail;
     if (request != 1 || r->mode != RTC(DIAL) || r->stopped || r->conn)
         return;
+    /* Keep even a late handle for disconnect. Timestamp the upcall, not
+     * the return of poll, which can deliver other events in the same batch. */
+    if (!left_ms(r->deadline))
+        r->expired = true;
     if (conn)
         r->conn = conn;
     else {
@@ -141,10 +148,12 @@ static xiaotai_err_t emit(Run *r, State state)
 static void drive(Run *r, xiaotai_rtc_backend_t b)
 {
     int detail = 0;
-    int64_t deadline = after_ms(r->session->opts.http_ms);
     while (!atomic_load(&r->cancel)) {
-        if (b.ops->poll)
-            b.ops->poll(b.self);
+        unsigned progress = b.ops->poll ? b.ops->poll(b.self) : 0;
+        if (r->expired) {
+            r->result = XIAOTAI_ERR_TIMEOUT;
+            break;
+        }
         if (r->stopped || r->ended || atomic_load(&r->cancel))
             break;
         int phase = atomic_load(&r->phase);
@@ -156,12 +165,12 @@ static void drive(Run *r, xiaotai_rtc_backend_t b)
         }
         if (phase == PENDING) {
             atomic_store(&r->phase, DIALING);
-            deadline = after_ms(r->session->opts.http_ms);
+            r->deadline = after_ms(r->session->opts.http_ms);
             xiaotai_err_t (*dial)(void *, const char *, const char *, uint32_t, int *) =
                 r->device ? b.ops->connect : b.ops->connect_service;
             xiaotai_err_t e = dial ? dial(b.self, r->access.peer, r->access.token, 1, &detail) : XIAOTAI_FAIL;
             if (e) {
-                r->result = mapped(e);
+                r->result = left_ms(r->deadline) ? mapped(e) : XIAOTAI_ERR_TIMEOUT;
                 break;
             }
             continue;
@@ -170,11 +179,14 @@ static void drive(Run *r, xiaotai_rtc_backend_t b)
             atomic_store(&r->phase, CONNECTED);
             if ((r->result = emit(r, RTC(CONNECTED))))
                 break;
-        } else if ((phase == STARTING || phase == DIALING) && !left_ms(deadline)) {
+        } else if ((phase == STARTING || phase == DIALING) && !left_ms(r->deadline)) {
             r->result = XIAOTAI_ERR_TIMEOUT;
             break;
         }
-        xiaotai_signal_take(&r->wake, 20);
+        /* A synchronous re-arm can keep the signal permanently set while
+         * a lower priority producer still holds its pin. Block a tick. */
+        if (xiaotai_signal_take(&r->wake, 20) && !progress)
+            xiaotai_delay_ms(1);
     }
 }
 
@@ -222,9 +234,10 @@ static void owner(void *arg)
                                 .on_closed = closed,
                                 .on_ended = ended};
     int detail = 0;
+    r->deadline = after_ms(s->opts.http_ms);
     xiaotai_err_t e = b.ops ? b.ops->start(b.self, &options, &up, &detail) : XIAOTAI_FAIL;
     if (e)
-        r->result = mapped(e);
+        r->result = left_ms(r->deadline) ? mapped(e) : XIAOTAI_ERR_TIMEOUT;
     else
         drive(r, b);
 

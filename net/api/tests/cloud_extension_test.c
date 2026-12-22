@@ -7,7 +7,9 @@
 #include "xiaotai_http_host.h"
 #include "xiaotai_mqtt_host.h"
 #include "xiaotai_os_host.h"
+#include "xiaotai_mem_host.h"
 #include <assert.h>
+#include <stdio.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <string.h>
@@ -37,7 +39,7 @@ static void http(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_http_h
 }
 
 static xiaotai_signal_t delivered, stopped, frame;
-static Event events[48], last;
+static Event events[96], last;
 static atomic_uint published;
 static unsigned consumed;
 static xiaotai_signal_t dialing, resume, tick;
@@ -50,6 +52,28 @@ static xiaotai_rtc_tirtc_config_t cfg;
 static xiaotai_rtc_upcalls_t up;
 static pthread_t owner;
 static bool pending_stop, polling;
+static atomic_bool pin, closed_lost;
+static _Thread_local bool owner_thread, yielded;
+static _Thread_local int64_t now;
+static _Thread_local unsigned spins;
+static int64_t start_delay, dial_delay;
+static bool inline_result;
+static uint32_t delayed_request;
+static atomic_uint disconnects;
+static bool slow_poll_tail;
+
+int64_t __real_xiaotai_time_us(void);
+int64_t __wrap_xiaotai_time_us(void)
+{
+    return owner_thread ? now : __real_xiaotai_time_us();
+}
+void __real_xiaotai_delay_ms(uint32_t ms);
+void __wrap_xiaotai_delay_ms(uint32_t ms)
+{
+    __real_xiaotai_delay_ms(ms);
+    if (owner_thread && ms && pin && spins)
+        yielded = true;
+}
 static void event(const xiaotai_event_t *e, void *ctx)
 {
     (void)ctx;
@@ -69,6 +93,9 @@ xiaotai_err_t __real_xiaotai_event_emit(const char *, const xiaotai_args_t *, co
 xiaotai_err_t __wrap_xiaotai_event_emit(const char *name, const xiaotai_args_t *args, const void *data,
                                         size_t n)
 {
+    if (!strcmp(name, XIAOTAI_EVENT_CLOUD_SERVICE_RTC) &&
+        ((const Event *)data)->state == RTC(CLOSED) && atomic_exchange(&closed_lost, false))
+        return XIAOTAI_ERR_NO_MEM;
     if (!strcmp(name, XIAOTAI_EVENT_CLOUD_SERVICE_RTC) && atomic_exchange(&fail_event, false))
         return XIAOTAI_ERR_NO_MEM;
     return __real_xiaotai_event_emit(name, args, data, n);
@@ -105,6 +132,9 @@ static xiaotai_err_t start(void *self, const xiaotai_rtc_start_t *o, const xiaot
         return XIAOTAI_ERR_NO_MEM;
     if (expire_start)
         return XIAOTAI_OK;
+    if (start_delay && !inline_result)
+        return 0;
+    now += start_delay;
     if (starts == 2)
         polls_until_ready = 2;
     else
@@ -116,8 +146,27 @@ static unsigned poll_backend(void *self)
     (void)self;
     assert(!polling && pthread_equal(owner, pthread_self()));
     polling = true;
+    if (pin) {
+        assert(++spins <= 4 && "owner must block so the producer can unpin");
+        if (yielded) {
+            pin = false;
+            up.on_system(up.ctx, XIAOTAI_RTC_SYSTEM_STOPPED, 0);
+        } else {
+            cfg.wake(cfg.wake_ctx);
+        }
+    }
+    if (start_delay && !inline_result) {
+        now += start_delay;
+        start_delay = 0;
+        up.on_system(up.ctx, XIAOTAI_RTC_SYSTEM_STARTED, 0);
+    }
+    if (delayed_request) {
+        now += dial_delay;
+        up.on_connected(up.ctx, delayed_request, 7, XIAOTAI_RTC_END_NONE, 0);
+        delayed_request = 0;
+    }
     if (atomic_exchange(&expire_start, false))
-        xiaotai_os_host_advance_us(16000000);
+        now += 16000000;
     if (polls_until_ready && !--polls_until_ready)
         up.on_system(up.ctx, XIAOTAI_RTC_SYSTEM_STARTED, 0);
     if (atomic_exchange(&natural, false))
@@ -133,6 +182,8 @@ static unsigned poll_backend(void *self)
             up.on_system(up.ctx, XIAOTAI_RTC_SYSTEM_STOPPED, 0);
         }
     }
+    if (slow_poll_tail)
+        now += 20000000;
     polling = false;
     return 0;
 }
@@ -180,6 +231,11 @@ static xiaotai_err_t connect_service(void *self, const char *peer, const char *t
     }
     assert(!strcmp(peer, "agent") && !strcmp(token, "access"));
     services++;
+    if (dial_delay && !inline_result) {
+        delayed_request = request;
+        return 0;
+    }
+    now += dial_delay;
     if (!late)
         up.on_connected(up.ctx, request, 7, XIAOTAI_RTC_END_NONE, 0);
     return 0;
@@ -189,6 +245,7 @@ static xiaotai_err_t disconnect_peer(void *self, xiaotai_rtc_conn_t conn, int *d
     (void)self;
     (void)detail;
     assert(!polling && pthread_equal(owner, pthread_self()));
+    disconnects++;
     up.on_closed(up.ctx, conn);
     return 0;
 }
@@ -202,6 +259,7 @@ xiaotai_rtc_backend_t xiaotai_rtc_tirtc(const xiaotai_rtc_tirtc_config_t *config
                                                   .connect_service = connect_service,
                                                   .disconnect = disconnect_peer};
     cfg = *config;
+    owner_thread = true;
     assert(cfg.wake);
     return (xiaotai_rtc_backend_t){.ops = &ops};
 }
@@ -251,7 +309,71 @@ static void heartbeat(Session *s, unsigned count)
     }
     assert(false);
 }
-void cloud_extension_test(void)
+static void large_book(Session *s)
+{
+    static CS(contact) book[256];
+    CS(contact_stats) stats;
+    response = "{\"code\":200,\"data\":{\"contacts\":[]}}";
+    assert(!CS(contacts)(s, book, 256, &stats) && !stats.count && !stats.skipped && !stats.dropped);
+    static char body[512 * 1024];
+    response = body;
+    for (unsigned width = 96; width <= 256; width += 160) {
+        char *p = body;
+        p += sprintf(p, "{\"code\":200,\"data\":{\"contacts\":[");
+        for (unsigned i = 0; i < 256; i++) {
+            p += sprintf(p, "%s{\"type\":\"device\",\"device_id\":\"%u\",\"name\":\"", i ? "," : "", i);
+            for (unsigned j = 0; j < width; j++)
+                p += sprintf(p, "%s", width == 96 ? "A" : "\\u0041");
+            p += sprintf(p, "\"}");
+        }
+        strcpy(p, "]}}");
+        assert(!CS(contacts)(s, book, 256, &stats));
+        assert(stats.count == 256 && stats.devices == 256 && !stats.wechat && !stats.skipped && !stats.dropped);
+        for (unsigned i = 0; i < 256; i++) {
+            char id[8];
+            snprintf(id, sizeof id, "%u", i);
+            assert(!strcmp(book[i].id, id) && strlen(book[i].name) == 64 && strspn(book[i].name, "A") == 64);
+        }
+    }
+    /* Initial storage, HTTP client, then the first growth allocation. */
+    xiaotai_mem_host_fail_nth(3);
+    assert(CS(contacts)(s, book, 256, &stats) == XIAOTAI_ERR_NO_MEM);
+    assert(!stats.count && !book[255].name[0]);
+    char *p = body;
+    p += sprintf(p, "{\"code\":200,\"data\":{\"contacts\":[");
+    for (unsigned i = 0; i < 8200; i++)
+        p += sprintf(p, "%s0", i ? "," : "");
+    strcpy(p, "]}}");
+    assert(CS(contacts)(s, book, 256, &stats) == XIAOTAI_ERR_INVALID_RESPONSE && !stats.skipped);
+    static char oversized[2 * 1024 * 1024 + 2];
+    memset(oversized, ' ', sizeof oversized - 1);
+    response = oversized;
+    assert(CS(contacts)(s, book, 256, &stats) == XIAOTAI_ERR_INVALID_RESPONSE && !stats.count);
+    response = NULL;
+}
+
+static void deadline_case(Session *s, unsigned gen, bool dial, int64_t delay, bool sync)
+{
+    unsigned before = disconnects;
+    inline_result = sync;
+    start_delay = dial ? 0 : delay;
+    dial_delay = dial ? delay : 0;
+    inline_stop = true;
+    assert(!CS(rtc_start)(s, dial ? RTC(DIAL) : RTC(LISTEN), gen));
+    if (dial) {
+        Access a;
+        expect(gen, RTC(READY));
+        assert(!CS(ai_access)(s, &a) && !CS(rtc_connect)(s, gen, a.ref));
+    }
+    expect(gen, RTC(ENDED));
+    assert(last.result == XIAOTAI_ERR_TIMEOUT);
+    expect(gen, RTC(CLOSED));
+    idle(s, gen);
+    assert(disconnects == before + dial);
+    start_delay = dial_delay = 0;
+}
+
+void cloud_extension_test(const char *only)
 {
     static const xiaotai_module_t module = {.name = "cloud", .init = subscribe};
     static const xiaotai_module_t *const modules[] = {&module};
@@ -429,6 +551,53 @@ void cloud_extension_test(void)
     expect(10, RTC(CLOSED));
     idle(s, 10);
     assert(!reject_stop && !inline_stop && releases == 9);
+    assert(!only || !strcmp(only, "pin") || !strcmp(only, "late_start") ||
+           !strcmp(only, "late_dial") || !strcmp(only, "large"));
+    if (!only || !strcmp(only, "pin")) {
+        assert(!CS(rtc_start)(s, RTC(LISTEN), 11));
+        expect(11, RTC(READY));
+        pin = true;
+        expect(11, RTC(ENDED));
+        expect(11, RTC(CLOSED));
+        idle(s, 11);
+        assert(!pin && releases == 10);
+    }
+    if (!only || !strcmp(only, "late_start"))
+        deadline_case(s, 12, false, 16000000, false);
+    if (!only || !strcmp(only, "late_dial"))
+        deadline_case(s, 13, true, 16000000, false);
+    if (!only || !strcmp(only, "large"))
+        large_book(s);
+    if (!only) {
+        options.http_ms = 500;
+        assert(!CS(session_create)(&options, &other) && !CS(session_login)(other, &login, 500));
+        deadline_case(other, 14, false, 500000, true);
+        deadline_case(other, 15, true, 500000, true);
+        assert(!CS(session_destroy)(&other));
+        closed_lost = inline_stop = true;
+        assert(!CS(rtc_start)(s, RTC(LISTEN), 16));
+        expect(16, RTC(READY));
+        idle(s, 16);
+        expect(16, RTC(ENDED));
+        assert(!closed_lost && releases == 15);
+
+        /* Both callbacks arrive a microsecond early. The same poll returns
+         * after the cutoff and the owner remains live past both deadlines. */
+        inline_result = false;
+        slow_poll_tail = true;
+        start_delay = dial_delay = 14999999;
+        assert(!CS(rtc_start)(s, RTC(DIAL), 17));
+        expect(17, RTC(READY));
+        assert(!CS(ai_access)(s, &current) && !CS(rtc_connect)(s, 17, current.ref));
+        expect(17, RTC(CONNECTED));
+        pin = true;
+        expect(17, RTC(ENDED));
+        expect(17, RTC(CLOSED));
+        idle(s, 17);
+        assert(!pin && releases == 16);
+        slow_poll_tail = false;
+        dial_delay = 0;
+    }
     CS(online_stats) snapshot;
     assert(!CS(online_start)(s, 500));
     assert(!CS(online_snapshot)(s, &snapshot) && snapshot.connected && snapshot.online == 1);

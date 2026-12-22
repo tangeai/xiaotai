@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "cloud_internal.h"
 #include "xiaotai/json.h"
+#include "xiaotai/port/http.h"
 
 typedef struct {
     char json[2048], body[8192];
@@ -597,6 +598,65 @@ static xiaotai_err_t response_error(xiaotai_err_t e, const xiaotai_api_result_t 
     return e;
 }
 
+/* Budget 8 KiB per maximum-capacity entry: even six wire bytes per
+ * decoded byte of id, number and all three candidate names leave room for
+ * escaped keys and the envelope. Bound pathological JSON separately (32
+ * tokens per slot, versus 15 for seven scalar fields). Grow only on demand. */
+enum { BOOK_INITIAL = 4096, BOOK_LIMIT = 256 * 8192, BOOK_TOKENS = 256 * 32 };
+_Static_assert(BOOK_TOKENS <= SIZE_MAX / sizeof(xiaotai_json_token_t), "contact token size overflow");
+typedef struct {
+    xiaotai_api_t api;
+    size_t used;
+} BookReply;
+
+static xiaotai_err_t append_book(void *ctx, const uint8_t *data, size_t size)
+{
+    BookReply *book = ctx;
+    if (size > BOOK_LIMIT - book->used)
+        return XIAOTAI_ERR_INVALID_SIZE;
+    xiaotai_api_t *api = &book->api;
+    size_t needed = book->used + size;
+    if (needed > api->capacity) {
+        size_t cap = api->capacity;
+        while (cap < needed)
+            cap *= 2; /* powers of two up to BOOK_LIMIT */
+        char *next = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, cap);
+        if (!next)
+            return XIAOTAI_ERR_NO_MEM;
+        memcpy(next, api->body, book->used);
+        erase(api->body, book->used);
+        xiaotai_mem_free(api->body);
+        api->body = next;
+        api->capacity = cap;
+    }
+    memcpy(api->body + book->used, data, size);
+    book->used = needed;
+    return XIAOTAI_OK;
+}
+
+/* Keep URL and authorization construction in api_contacts. This one GET
+ * owns both sides of the reply buffer, so growth never requires a retry. */
+static xiaotai_err_t book_transport(void *ctx, const xiaotai_api_request_t *q, xiaotai_api_reply_t *reply)
+{
+    BookReply *book = ctx;
+    if (q->method != XIAOTAI_API_GET || q->header_count != 1)
+        return XIAOTAI_ERR_INVALID_ARG;
+    xiaotai_http_header_t header = {q->headers[0].name, q->headers[0].value};
+    xiaotai_http_request_t req = {.method = XIAOTAI_HTTP_GET, .url = q->url, .headers = &header,
+                                  .header_count = 1, .timeout_ms = q->timeout_ms};
+    xiaotai_http_response_t res = {.sink = append_book, .sink_ctx = book, .sink_limit = BOOK_LIMIT};
+    xiaotai_http_t *client = NULL;
+    xiaotai_err_t e = xiaotai_http_create(NULL, &client);
+    if (!e) {
+        e = xiaotai_http_perform(client, &req, &res);
+        xiaotai_http_destroy(client);
+    }
+    *reply = (xiaotai_api_reply_t){.body = book->api.body, .capacity = book->api.capacity,
+                                   .size = book->used, .status = res.status, .redirect = res.redirect,
+                                   .elapsed_ms = res.timing.total_ms};
+    return e;
+}
+
 xiaotai_err_t xiaotai_cloud_service_contacts(Session *s, Contact *items, size_t cap, ContactStats *stats)
 {
     if (stats)
@@ -610,19 +670,17 @@ xiaotai_err_t xiaotai_cloud_service_contacts(Session *s, Contact *items, size_t 
     xiaotai_err_t e = cloud_enter(s, BUSINESS);
     if (e)
         return e;
-    const size_t bytes = 32768;
-    char *body = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, bytes);
-    if (!body)
+    BookReply book = {.api = {.transport = book_transport, .transport_ctx = &book,
+                               .capacity = BOOK_INITIAL, .timeout_ms = s->opts.http_ms}};
+    book.api.body = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, BOOK_INITIAL);
+    if (!book.api.body)
         return cloud_leave(s, BUSINESS, XIAOTAI_ERR_NO_MEM);
-    xiaotai_api_t api = {.transport = xiaotai_api_http_transport,
-                         .body = body,
-                         .capacity = bytes,
-                         .timeout_ms = s->opts.http_ms};
     size_t n = 0, count = 0;
     xiaotai_api_result_t r = {0};
-    e = xiaotai_api_contacts(&api, service(s, "call"), s->token, &n, &r);
+    e = xiaotai_api_contacts(&book.api, service(s, "call"), s->token, &n, &r);
     e = response_error(e, &r);
-    if (!e && (xiaotai_json_parse(body, n, NULL, 0, &count, NULL) || !count))
+    char *body = book.api.body;
+    if (!e && (xiaotai_json_parse(body, n, NULL, 0, &count, NULL) || !count || count > BOOK_TOKENS))
         e = XIAOTAI_ERR_INVALID_RESPONSE;
     if (!e) {
         xiaotai_json_token_t *tokens = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, count * sizeof *tokens);
@@ -637,7 +695,7 @@ xiaotai_err_t xiaotai_cloud_service_contacts(Session *s, Contact *items, size_t 
             xiaotai_mem_free(tokens);
         }
     }
-    erase(body, bytes);
+    erase(body, book.used);
     xiaotai_mem_free(body);
     return cloud_leave(s, BUSINESS, e);
 }

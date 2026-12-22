@@ -117,14 +117,19 @@ static xiaotai_cloud_service_report_fields report = {.fingerprint = "fixture"};
 static void matrix(void);
 static void extra(void);
 static void authenticated(xiaotai_cloud_service_session *s);
-void cloud_extension_test(void);
+void cloud_extension_test(const char *only);
 int main(int argc, char **argv)
 {
     assert(strcmp(XIAOTAI_EVENT_CLOUD_SERVICE_RTC, "cloud.service.rtc") == 0);
     xiaotai_http_host_set_responder(respond, NULL, true);
+    if (argc == 3 && !strcmp(argv[1], "extension")) {
+        synced = true;
+        cloud_extension_test(argv[2]);
+        return 0;
+    }
     if (argc == 2) {
         synced = true;
-        if (!strcmp(argv[1], "extension")) cloud_extension_test();
+        if (!strcmp(argv[1], "extension")) cloud_extension_test(NULL);
         else regression(argv[1]);
         return 0;
     }
@@ -155,7 +160,7 @@ int main(int argc, char **argv)
                            "fields", "slow",   "protocol", "reference", "room", "refused", "disconnected", "cancelled"};
     for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++)
         regression(cases[i]);
-    cloud_extension_test();
+    cloud_extension_test(NULL);
     return 0;
 }
 
