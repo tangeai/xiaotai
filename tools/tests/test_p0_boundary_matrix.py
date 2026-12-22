@@ -74,6 +74,51 @@ class Fixture(unittest.TestCase):
 
 
 class BoundaryMatrix(Fixture):
+    def test_media_contract_visibility(self):
+        for name in ("media_frame", "media_control"):
+            header = f"xiaotai/{name}.h"
+            full = f"core/media/include/{header}"
+            write(self.root, full)
+            for path, allowed in (
+                (MEDIA, True),
+                (APP, False),
+                (ARB, False),
+                (HAL, False),
+                (DRIVER, False),
+                (PORT, False),
+                (NET, name == "media_frame"),
+                (CORE, name == "media_control"),
+                ("net/rtc/src/transport.c", name == "media_frame"),
+                ("net/src/transport.c", name == "media_frame"),
+                (ADAPTER, name == "media_frame"),
+            ):
+                for include in (header, full, f"./{header}", f"./{full}",
+                                f"core/media/include/xiaotai/./{name}.h",
+                                f"xiaotai//./{name}.h"):
+                    with self.subTest(path=path, include=include):
+                        file = write(self.root, path, f'#include "{include}"\n')
+                        hits = [f for f in boundaries.check_sources(self.root) if f.path == path]
+                        file.unlink()
+                        expected = [] if allowed else [("CR-01", 1)]
+                        self.assertEqual([(f.rule, f.line) for f in hits], expected)
+
+    def test_media_include_cannot_escape_managed_prefix(self):
+        for path, name in ((CORE, "media_frame"), (NET, "media_control")):
+            write(self.root, f"core/media/include/xiaotai/{name}.h")
+            for prefix in ("xiaotai/", "./xiaotai/"):
+                header = f"{prefix}../../include/xiaotai/{name}.h"
+                with self.subTest(path=path, header=header):
+                    file = write(self.root, path, f'#include "{header}"\n')
+                    hits = [f for f in boundaries.check_sources(self.root) if f.path == path]
+                    file.unlink()
+                    self.assertEqual([(f.rule, f.line) for f in hits], [("CR-01", 1)])
+
+    def test_relative_local_header_precedes_include_search(self):
+        write(self.root, "core/media/include/xiaotai/media_frame.h")
+        write(self.root, "core/call/src/xiaotai/media_frame.h")
+        self.probe(CORE, '#include "./xiaotai/media_frame.h"', True)
+        self.probe(MEDIA, '#include "../include/xiaotai/./media_frame.h"', True)
+
     def test_cr01_matrix(self):
         for path, good, bad in ROWS:
             for names, allowed in ((good, True), (bad, False)):

@@ -40,6 +40,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import os
+import posixpath
 from pathlib import Path
 import re
 import subprocess
@@ -531,12 +532,26 @@ def check_layout(root: Path) -> list[Finding]:
     return found
 
 
+def escapes_managed_prefix(header: str) -> bool:
+    """不能让 .. 把受管头改写成矩阵无法识别的路径。"""
+    if ".." not in header.split("/"):
+        return False
+    prefix = next((part for part in header.split("/") if part not in ("", ".")), "")
+    if prefix != "xiaotai" and prefix != include_target_dir(header):
+        return False
+    return not posixpath.normpath(header).startswith(prefix + "/")
+
+
 def resolve_relative(root: Path, path: Path, header: str) -> str:
     """R3：相对路径 #include 按引用者目录解析为仓库相对路径后再判层。"""
+    normalized = posixpath.normpath(header)
     if not header.startswith(("./", "../")):
-        return header
-    resolved_root = root.resolve()
+        return normalized
     target = (path.parent / header).resolve()
+    # ./ 前缀不排除 -I 搜索。仅在本地没有同名文件时回退到公开头或仓库路径。
+    if (normalized.startswith("xiaotai/") or include_target_dir(normalized)) and not target.is_file():
+        return normalized
+    resolved_root = root.resolve()
     try:
         return target.relative_to(resolved_root).as_posix()
     except ValueError:
@@ -590,6 +605,14 @@ def check_include(
 
     if target_mod is None or target_mod == caller_mod:
         return None
+
+    # PRD §1.4、§5.5：④a 仅能交换标准帧，② 仍通过媒体控制口操作管线。
+    if target_mod == "media" and header in (
+        "xiaotai/media_frame.h", "core/media/include/xiaotai/media_frame.h",
+    ):
+        if caller_mod in NET_MODULES:
+            return None
+        return ("CR-01", f"{header} 仅限 ④a 传输与 ④b 媒体管线交换标准帧")
 
     # port 私有实现头严禁跨层引用
     if target_mod == "port" and caller_mod not in ("port", "port_public"):
@@ -657,7 +680,10 @@ def check_sources(root: Path) -> list[Finding]:
                     continue
 
                 # CR-01 / CR-03：依赖矩阵与启动装配检查
-                problem = check_include(caller_mod, name, text, header, index)
+                if escapes_managed_prefix(raw_header):
+                    problem = ("CR-01", f"{raw_header} 通过 .. 逸出受管头文件目录")
+                else:
+                    problem = check_include(caller_mod, name, text, header, index)
                 if problem:
                     rule, msg = problem
                     found.append(Finding(rule, layer_label, name, lineno, msg, target=target_id))
