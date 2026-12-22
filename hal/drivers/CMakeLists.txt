@@ -15,6 +15,7 @@ if(ESP_PLATFORM)
     set(dir "${CMAKE_CURRENT_LIST_DIR}")
     idf_component_register(
         SRCS "${dir}/esp-idf/i2c_bus.c" "${dir}/esp-idf/audio_es8311.c" "${dir}/esp-idf/button_gpio.c"
+             "${dir}/gt911/gt911.c"
              "${dir}/es7210/es7210.c"
              "${dir}/pca9557/pca9557.c" "${dir}/es8311/es8311.c" "${dir}/st7789/st7789.c"
              "${dir}/ft6336/ft6336.c"
@@ -59,4 +60,5 @@ if(XIAOTAI_HOST_TESTS)
                           LINK xiaotai_port)
     endforeach()
     xiaotai_host_test(hal_es7210 SOURCES es7210/tests/contract.c es7210/es7210.c LINK xiaotai_port)
+    xiaotai_host_test(hal_gt911 SOURCES gt911/tests/contract.c gt911/gt911.c LINK xiaotai_port)
 endif()
