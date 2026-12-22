@@ -1,0 +1,341 @@
+// SPDX-License-Identifier: MIT
+#include "chip_suite.h"
+#include "xiaotai/port/chip.h"
+#include "xiaotai/port/i2c.h"
+#include "xiaotai/port/spi.h"
+#include "xiaotai/port/gpio.h"
+#include "xiaotai/port/pwm.h"
+#include "xiaotai/port/pcm.h"
+#include "xiaotai/port/display.h"
+#include "xiaotai/port/camera.h"
+#include "xiaotai/port/codec.h"
+#include "xiaotai/port/ota.h"
+#include "xiaotai/port/sleep.h"
+#include <stddef.h>
+
+#ifdef __cplusplus
+#define CHECK_LAYOUT static_assert
+#define ALIGN alignof
+#else
+#define CHECK_LAYOUT _Static_assert
+#define ALIGN _Alignof
+#endif
+
+#define TABLE(name, count) \
+    CHECK_LAYOUT(sizeof(xiaotai_##name##_ops_t) == (count) * sizeof(void *), #name); \
+    CHECK_LAYOUT(ALIGN(xiaotai_##name##_ops_t) == ALIGN(void *), #name)
+TABLE(i2c, 3);
+TABLE(spi, 3);
+TABLE(gpio, 8);
+TABLE(pwm, 3);
+TABLE(stream, 7);
+TABLE(pcm, 7);
+TABLE(camera, 7);
+TABLE(display, 7);
+TABLE(codec, 7);
+CHECK_LAYOUT(sizeof(xiaotai_spi_segment_t) == 2 * sizeof(void *) + 8, "segment stride");
+CHECK_LAYOUT(sizeof(xiaotai_gpio_provider_t) == 5 * sizeof(void *), "provider");
+CHECK_LAYOUT(ALIGN(xiaotai_buffer_t) == ALIGN(uint64_t), "timestamp alignment");
+CHECK_LAYOUT(sizeof(xiaotai_chip_cap_t) == 32 + sizeof(void *), "cap size");
+TABLE(ota, 8);
+TABLE(sleep, 2);
+CHECK_LAYOUT(sizeof(xiaotai_err_t) == 4, "status");
+CHECK_LAYOUT(offsetof(xiaotai_chip_cap_t, ops) == 32, "descriptor prefix");
+CHECK_LAYOUT(sizeof(xiaotai_stream_config_t) == 32, "config");
+CHECK_LAYOUT(offsetof(xiaotai_buffer_t, timestamp_us) == 8, "timestamp");
+CHECK_LAYOUT(sizeof(xiaotai_buffer_t) == 40, "buffer");
+CHECK_LAYOUT(XIAOTAI_I2C_API_VERSION_MAJOR == 1U, "i2c major");
+
+static xiaotai_err_t transfer(xiaotai_i2c_t *bus, uint32_t address,
+                              const uint8_t *tx, uint32_t written,
+                              uint8_t *rx, uint32_t read_len, uint32_t timeout_ms)
+{
+    (void)bus;
+    (void)timeout_ms;
+    if (address < 8 || address > 0x77 || (!written && !read_len) ||
+        (written && !tx) || (read_len && !rx))
+        return XIAOTAI_ERR_INVALID_ARG;
+    return XIAOTAI_OK;
+}
+
+#define REQUIRE(expr) do { if (!(expr)) return 1; } while (0)
+
+struct xiaotai_i2c { int active; };
+struct xiaotai_spi { uint32_t cs; };
+struct xiaotai_stream { uint32_t held; };
+struct xiaotai_loan { xiaotai_stream_t *owner; };
+struct xiaotai_job { xiaotai_stream_t *owner; };
+
+static xiaotai_err_t i2c_open(uint32_t controller, uint32_t hz, xiaotai_i2c_t **out)
+{
+    static xiaotai_i2c_t bus;
+    if (controller || !hz) return XIAOTAI_ERR_INVALID_ARG;
+    bus.active = 1;
+    *out = &bus;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t i2c_close(xiaotai_i2c_t *bus)
+{
+    bus->active = 0;
+    return XIAOTAI_OK;
+}
+
+static const xiaotai_chip_cap_t *query(uint32_t id)
+{
+    static const xiaotai_chip_cap_t discovery = {
+        sizeof(xiaotai_chip_cap_t), XIAOTAI_CHIP_DISCOVERY,
+        XIAOTAI_CHIP_API_VERSION_MAJOR, XIAOTAI_CHIP_API_VERSION_MINOR,
+        XIAOTAI_CHIP_API_VERSION_PATCH, 0, 0, 0, NULL
+    };
+    return id == XIAOTAI_CHIP_DISCOVERY ? &discovery : NULL;
+}
+
+static int test_i2c(void)
+{
+    xiaotai_i2c_ops_t ops = {i2c_open, transfer, i2c_close};
+    struct extended { xiaotai_chip_cap_t cap; uint32_t tail; };
+    struct extended item = {{sizeof(struct extended), XIAOTAI_CHIP_I2C, 1, 1, 0,
+                             UINT32_MAX, 256, sizeof(ops), &ops}, 42};
+    xiaotai_chip_cap_t *cap = &item.cap;
+    REQUIRE(chip_check_cap(NULL, XIAOTAI_CHIP_I2C, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    REQUIRE(chip_check_cap(cap, XIAOTAI_CHIP_I2C, 0) == XIAOTAI_OK);
+    REQUIRE(chip_check_cap(cap, XIAOTAI_CHIP_I2C, 2) == XIAOTAI_ERR_NOT_SUPPORTED);
+    REQUIRE(chip_check_cap(cap, XIAOTAI_CHIP_SPI, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    ops.open = NULL;
+    REQUIRE(chip_check_cap(cap, XIAOTAI_CHIP_I2C, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    ops.close = NULL;
+    REQUIRE(chip_check_cap(cap, XIAOTAI_CHIP_I2C, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    ops.open = i2c_open;
+    REQUIRE(chip_check_cap(cap, XIAOTAI_CHIP_I2C, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    ops.close = i2c_close;
+    ops.transfer = NULL;
+    REQUIRE(chip_check_cap(cap, XIAOTAI_CHIP_I2C, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    ops.transfer = transfer;
+    cap->major++;
+    REQUIRE(chip_check_cap(cap, XIAOTAI_CHIP_I2C, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    cap->major--;
+    cap->ops = NULL;
+    REQUIRE(chip_check_cap(cap, XIAOTAI_CHIP_I2C, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    cap->ops = &ops;
+    cap->ops_size--;
+    REQUIRE(chip_check_cap(cap, XIAOTAI_CHIP_I2C, 0) == XIAOTAI_ERR_INVALID_SIZE);
+    cap->ops_size++;
+    cap->struct_size = sizeof(*cap) - 1;
+    REQUIRE(chip_check_cap(cap, XIAOTAI_CHIP_I2C, 0) == XIAOTAI_ERR_INVALID_SIZE);
+    uint8_t reg = 1, value = 0;
+    xiaotai_i2c_t *bus = NULL;
+    REQUIRE(ops.open(0, 100000, &bus) == XIAOTAI_OK);
+    REQUIRE(ops.transfer(bus, 0x20, &reg, 1, &value, 1, 0) == XIAOTAI_OK);
+    REQUIRE(ops.transfer(bus, 0x80, &reg, 1, NULL, 0, 0) == XIAOTAI_ERR_INVALID_ARG);
+    REQUIRE(ops.transfer(bus, 8, NULL, 1, NULL, 0, UINT32_MAX) == XIAOTAI_ERR_INVALID_ARG);
+    REQUIRE(ops.transfer(bus, 8, NULL, 0, NULL, 0, 0) == XIAOTAI_ERR_INVALID_ARG);
+    REQUIRE(ops.close(bus) == XIAOTAI_OK);
+    return 0;
+}
+
+static uint32_t clocks, selected;
+static int occupied, late_reject;
+
+static uint32_t count_value(void *ctx)
+{
+    return *(uint32_t *)ctx;
+}
+
+static xiaotai_err_t select_pin(void *ctx, uint32_t active)
+{
+    (void)ctx;
+    selected = active;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t spi_open(uint32_t controller, uint32_t cs, uint32_t mode,
+                             uint32_t hz, xiaotai_spi_t **out)
+{
+    static xiaotai_spi_t bus;
+    if (controller || mode || !hz) return XIAOTAI_ERR_INVALID_ARG;
+    if (occupied) return XIAOTAI_ERR_BUSY;
+    occupied = 1;
+    bus.cs = cs;
+    *out = &bus;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t spi_transfer(xiaotai_spi_t *bus, const xiaotai_spi_segment_t *segments,
+                                  uint32_t count, uint32_t timeout_ms)
+{
+    (void)timeout_ms;
+    if (bus->cs == XIAOTAI_SPI_CS_EXTERNAL && !selected) return XIAOTAI_ERR_INVALID_STATE;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (segments[i].pulse_cs > 1) return XIAOTAI_ERR_INVALID_ARG;
+        if (!segments[i].pulse_cs) continue;
+        if (bus->cs == XIAOTAI_SPI_CS_EXTERNAL) {
+            if (late_reject) clocks += i;
+            return XIAOTAI_ERR_NOT_SUPPORTED;
+        }
+        if (i + 1 == count) return XIAOTAI_ERR_INVALID_ARG;
+    }
+    for (uint32_t i = 0; i < count; ++i) clocks += segments[i].bytes;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t spi_close(xiaotai_spi_t *bus)
+{
+    (void)bus;
+    if (selected) return XIAOTAI_ERR_BUSY;
+    occupied = 0;
+    return XIAOTAI_OK;
+}
+
+static int test_spi(void)
+{
+    const xiaotai_spi_ops_t ops = {spi_open, spi_transfer, spi_close};
+    const xiaotai_chip_cap_t cap = {sizeof(cap), XIAOTAI_CHIP_SPI, 1, 0, 0, 0, 8, sizeof(ops), &ops};
+    const chip_spi_fixture_t f = {0, 1, 100000, &clocks, select_pin, count_value};
+    REQUIRE(chip_check_spi(&cap, &f) == 0);
+    late_reject = 1;
+    REQUIRE(chip_check_spi(&cap, &f) != 0);
+    occupied = selected = 0;
+    return 0;
+}
+
+enum fault { NORMAL, EARLY_RETURN, DOUBLE_RETURN, EARLY_CLOSE };
+static enum fault fault;
+static uint32_t returned;
+static int ready;
+static uint8_t payload[2];
+
+static void complete(void *ctx)
+{
+    (void)ctx;
+    ready = 1;
+}
+
+static xiaotai_err_t stream_open(const xiaotai_stream_config_t *config, xiaotai_stream_t **out,
+                                 uint32_t *alignment)
+{
+    static xiaotai_stream_t stream;
+    (void)config;
+    ready = 0;
+    stream.held = 0;
+    *out = &stream;
+    *alignment = 1;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t acquire(xiaotai_stream_t *stream, xiaotai_loan_t **loan,
+                             const uint8_t **data, xiaotai_buffer_t *info, uint32_t timeout_ms)
+{
+    static xiaotai_loan_t token;
+    (void)timeout_ms;
+    token.owner = stream;
+    stream->held = 1;
+    *loan = &token;
+    *data = payload;
+    info->capacity = info->bytes = sizeof(payload);
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t finish(xiaotai_stream_t *stream)
+{
+    if (!stream->held) return XIAOTAI_ERR_INVALID_STATE;
+    stream->held = 0;
+    returned += fault == DOUBLE_RETURN ? 2 : 1;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t release(xiaotai_loan_t *loan)
+{
+    return finish(loan->owner);
+}
+
+static xiaotai_err_t submit(xiaotai_stream_t *stream, const uint8_t *input,
+                            const xiaotai_buffer_t *info, const uint8_t *reference,
+                            uint8_t *output, uint32_t capacity, xiaotai_job_t **job)
+{
+    static xiaotai_job_t token;
+    if (!input || !info->bytes || reference || output || capacity) return XIAOTAI_ERR_INVALID_ARG;
+    stream->held = 1;
+    token.owner = stream;
+    *job = &token;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t wait_job(xiaotai_job_t *job, uint32_t timeout_ms,
+                              xiaotai_err_t *result, uint32_t *produced)
+{
+    (void)timeout_ms;
+    if (!ready) {
+        if (fault == EARLY_RETURN) finish(job->owner);
+        return XIAOTAI_ERR_TIMEOUT;
+    }
+    *result = XIAOTAI_OK;
+    *produced = 0;
+    return finish(job->owner);
+}
+
+static xiaotai_err_t cancel_job(xiaotai_job_t *job, uint32_t timeout_ms)
+{
+    (void)timeout_ms;
+    return ready ? finish(job->owner) : XIAOTAI_ERR_TIMEOUT;
+}
+
+static xiaotai_err_t stream_close(xiaotai_stream_t *stream, uint32_t timeout_ms)
+{
+    (void)timeout_ms;
+    return stream->held && fault != EARLY_CLOSE ? XIAOTAI_ERR_BUSY : XIAOTAI_OK;
+}
+
+static int test_stream(void)
+{
+    xiaotai_stream_ops_t ops = {stream_open, acquire, release, submit, wait_job, cancel_job, stream_close};
+    const uint32_t id = XIAOTAI_CHIP_PCM;
+    xiaotai_chip_cap_t cap = {sizeof(cap), id, 1, 0, 0, XIAOTAI_PCM_CAPTURE | XIAOTAI_PCM_PLAYBACK,
+                              16, sizeof(ops), &ops};
+    chip_stream_fixture_t f = {
+        {sizeof(f.config), 0, XIAOTAI_PCM_CAPTURE, XIAOTAI_FORMAT_S16LE, 0, 0, 16000, 1},
+        {sizeof(f.info), 2, 0, 2, 0, 0, 0, 0, 0}, payload, NULL, NULL, 0, &returned, count_value, complete
+    };
+    REQUIRE(chip_check_stream(&cap, id, &f, 0) == 0);
+    fault = EARLY_CLOSE;
+    REQUIRE(chip_check_stream(&cap, id, &f, 0) != 0);
+    fault = NORMAL;
+    f.config.mode = XIAOTAI_PCM_PLAYBACK;
+    REQUIRE(chip_check_stream(&cap, id, &f, 0) == 0);
+    REQUIRE(chip_check_stream(&cap, id, &f, 1) == 0);
+    fault = EARLY_RETURN;
+    REQUIRE(chip_check_stream(&cap, id, &f, 0) != 0);
+    fault = DOUBLE_RETURN;
+    REQUIRE(chip_check_stream(&cap, id, &f, 1) != 0);
+    cap.features = 0;
+    REQUIRE(chip_check_cap(&cap, id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    cap.features = XIAOTAI_PCM_CAPTURE | XIAOTAI_PCM_PLAYBACK;
+    ops.release = NULL;
+    REQUIRE(chip_check_cap(&cap, id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    cap.features = XIAOTAI_PCM_PLAYBACK;
+    REQUIRE(chip_check_cap(&cap, id, 0) == XIAOTAI_OK);
+    ops.cancel = NULL;
+    REQUIRE(chip_check_cap(&cap, id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    cap.id = XIAOTAI_CHIP_DISPLAY;
+    cap.features = XIAOTAI_DISPLAY_REGION;
+    REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    cap.id = XIAOTAI_CHIP_CAMERA;
+    cap.features = XIAOTAI_CAMERA_CAPTURE;
+    REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    cap.id = XIAOTAI_CHIP_CODEC;
+    cap.features = XIAOTAI_CODEC_AEC;
+    REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    return 0;
+}
+
+int main(void)
+{
+    xiaotai_chip_query_t lookup = query;
+    REQUIRE(chip_check_cap(lookup(XIAOTAI_CHIP_DISCOVERY), XIAOTAI_CHIP_DISCOVERY, 0) == XIAOTAI_OK);
+    REQUIRE(lookup(UINT32_MAX) == NULL);
+    REQUIRE(lookup(XIAOTAI_CHIP_SLEEP) == NULL);
+    REQUIRE(test_i2c() == 0);
+    REQUIRE(test_spi() == 0);
+    REQUIRE(test_stream() == 0);
+    return 0;
+}
