@@ -1,53 +1,42 @@
 # SPDX-License-Identifier: MIT
-# The 3.0 basic application of the ESP-IDF boards (include/xiaotai/esp_app.h):
-# app_main's flow, the boot checks and the status screen, shared by the board
-# projects (firmware/esp-idf/<chip>/<board>), which keep their board table,
-# sdkconfig and hooks. Built once per project: the product's generated header
-# comes from that project's generated/ directory. The optional TiRTC build
-# (XIAOTAI_TIRTC_DIR, set by the project) adds the backend's boot probe.
+# Source-less ESP-IDF aggregator component for the 3.0 shared live entry
+# (include/xiaotai/esp_app.h). The single strong upper-layer definition of
+# xiaotai_esp_app_start() lives in core/cloud/assembly/live_start.c
+# (static target xiaotai_live_start).
 if(NOT ESP_PLATFORM)
     return()
 endif()
 idf_build_get_property(project_dir PROJECT_DIR)
+include("${project_dir}/generated/xiaotai_3_0.cmake")
 set(tirtc)
 if(XIAOTAI_TIRTC_DIR OR NOT "$ENV{XIAOTAI_TIRTC_DIR}" STREQUAL "")
     set(tirtc xiaotai_rtc_tirtc)
 endif()
-include("${project_dir}/generated/xiaotai_3_0.cmake")
-set(app_sources src/start.c src/esp_app.c src/status_screen.c src/signaling_check.c src/media_check.c src/live_check.c src/live_ai.c)
 set(adapters)
-set(definitions)
 if(XIAOTAI_APP_H264 OR XIAOTAI_APP_MJPEG)
     list(APPEND adapters xiaotai_hal_camera)
-    list(APPEND definitions XIAOTAI_APP_VIDEO=1)
-    if(XIAOTAI_APP_H264)
-        list(APPEND app_sources src/video_h264.c)
-        if(XIAOTAI_P4_H264_DUMP)
-            list(APPEND definitions XIAOTAI_P4_H264_DUMP=1)
-        endif()
-    else()
-        list(APPEND app_sources src/video_mjpeg.c)
+endif()
+# Keep xiaotai_identity, xiaotai_media, and xiaotai_desk before xiaotai_cloud so
+# core/cloud/CMakeLists.txt sees their idf:: targets and creates xiaotai_live_start.
+idf_component_register(
+    INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/include"
+    REQUIRES xiaotai_port xiaotai_framework xiaotai_hal xiaotai_hal_drivers
+             xiaotai_identity xiaotai_media xiaotai_desk xiaotai_api xiaotai_cloud
+             xiaotai_net xiaotai_status_panel xiaotai_desk_console
+             ${tirtc} ${adapters})
+if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+    if(NOT TARGET xiaotai_live_start)
+        message(FATAL_ERROR "xiaotai_esp_app: xiaotai_live_start target missing (check xiaotai_cloud evaluation order)")
     endif()
-endif()
-if(XIAOTAI_APP_HOSTED)
-    list(APPEND definitions XIAOTAI_APP_HOSTED=1)
-endif()
-if(XIAOTAI_APP_USB_CDC)
-    list(APPEND definitions XIAOTAI_APP_USB_CDC=1)
-endif()
-list(TRANSFORM app_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/")
-idf_component_register(SRCS ${app_sources}
-                       INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/include"
-                       PRIV_INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/src" "${project_dir}/generated"
-                       PRIV_REQUIRES xiaotai_port xiaotai_framework xiaotai_at xiaotai_hal xiaotai_identity xiaotai_discovery
-                                     xiaotai_desk xiaotai_status_panel xiaotai_desk_console xiaotai_net xiaotai_signaling
-                                     xiaotai_rtc xiaotai_media xiaotai_call xiaotai_ai_chat xiaotai_intercom xiaotai_protocol
-                                     xiaotai_contacts xiaotai_bridge xiaotai_api xiaotai_cloud xiaotai_discovery xiaotai_json
-                                     xiaotai_hal_drivers
-                                     ${tirtc} ${adapters})
-if(definitions)
-    target_compile_definitions(${COMPONENT_LIB} PRIVATE ${definitions})
-endif()
-if(tirtc)
-    target_compile_definitions(${COMPONENT_LIB} PRIVATE XIAOTAI_ESP_APP_TIRTC=1)
+    set(live_link_deps
+        idf::xiaotai_hal
+        idf::xiaotai_net
+        idf::xiaotai_status_panel
+        idf::xiaotai_desk_console)
+    if(TARGET idf::xiaotai_hal_camera)
+        list(APPEND live_link_deps idf::xiaotai_hal_camera)
+        idf_component_add_link_dependency(FROM xiaotai_hal TO xiaotai_hal_camera)
+    endif()
+    target_link_libraries(xiaotai_live_start INTERFACE ${live_link_deps})
+    target_link_libraries(${COMPONENT_LIB} INTERFACE xiaotai_live_start)
 endif()
