@@ -56,8 +56,9 @@ typedef struct {
 
     const xiaotai_audio_input_t *mic;
     const xiaotai_audio_output_t *speaker;
-    unsigned slot, epoch;
-    bool park_input, reading, sampling_overruns, park_output, writing;
+    struct media_aec *aec;
+    unsigned slot, reference, epoch;
+    bool park_input, launching, capturing, sampling_overruns, park_output, writing;
     int16_t *input, *output;
     uint8_t encoded[XIAOTAI_PCMA_UP_BYTES];
     /* One end marker per sample preserves arbitrary packet boundaries. */

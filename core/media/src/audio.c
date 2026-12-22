@@ -7,6 +7,97 @@
  * opens devices. A failed rollback in one direction never poisons the other. */
 static bool input_terminal, output_terminal;
 
+#if MEDIA_HAS_DEVICES
+#include "xiaotai/hal_audio_aec.h"
+
+/* Keep the original read cadence and publish at most one packet per read.
+ * A filter block can straddle reads in either direction. */
+typedef struct media_aec {
+    xiaotai_hal_audio_aec_t *handle;
+    size_t block, filled, ready;
+    bool primed, failed;
+    int16_t samples[];
+} media_aec_t;
+
+static const xiaotai_hal_audio_aec_config_t format = {XIAOTAI_MEDIA_BOARD_RATE, 16};
+
+static xiaotai_media_status_t prepare_filter(media_session_t *s)
+{
+    if (s->reference == s->mic->desc.channels) return XIAOTAI_MEDIA_OK;
+    xiaotai_hal_audio_aec_caps_t caps;
+    xiaotai_err_t err = xiaotai_hal_audio_aec_query(&format, &caps);
+    if (err) return media_error(err);
+    /* Limit buffering to 64 ms of filter input. Two input planes plus
+     * the clean queue (less than block + frame before each read). */
+    size_t n = caps.frame_samples;
+    if (caps.rate_hz != format.rate_hz || caps.reference_channels != 1 || !n || n > 1024)
+        return XIAOTAI_MEDIA_UNSUPPORTED;
+    size_t bytes = sizeof(media_aec_t) + (3 * n + 2 * XIAOTAI_MEDIA_BOARD_FRAME) * sizeof(int16_t);
+    media_aec_t *a = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, bytes);
+    if (!a) return XIAOTAI_MEDIA_NO_MEMORY;
+    *a = (media_aec_t){.block = n};
+    s->aec = a;
+    return XIAOTAI_MEDIA_OK;
+}
+
+static bool close_filter(media_session_t *s)
+{
+    if (!s->aec || !s->aec->handle) return true;
+    xiaotai_err_t err = xiaotai_hal_audio_aec_close(s->aec->handle);
+    s->aec->handle = NULL;
+    return !err;
+}
+#endif
+
+static bool capture_pcm(media_session_t *s, unsigned epoch)
+{
+    const size_t frame = XIAOTAI_MEDIA_BOARD_FRAME;
+    const unsigned channels = s->mic->desc.channels;
+#if MEDIA_HAS_DEVICES
+    media_aec_t *a = s->aec;
+    if (a) {
+        int16_t *mic = a->samples, *ref = mic + a->block, *clean = ref + a->block;
+        size_t pending = (a->ready + a->filled) / frame;
+        for (size_t i = 0; i < frame && !a->failed; ++i) {
+            mic[a->filled] = s->input[i * channels + s->slot];
+            ref[a->filled] = s->input[i * channels + s->reference];
+            if (++a->filled != a->block) continue;
+            if (xiaotai_hal_audio_aec_process(a->handle, mic, ref, clean + a->ready, a->block)) {
+                /* History is undefined. Resume only with a fresh handle. */
+                a->failed = true;
+                media_fault(s);
+                break;
+            }
+            a->ready += a->block;
+            a->filled = 0;
+        }
+        if (a->failed) {
+            media_lock();
+            if (s->phase == RUNNING && epoch == s->epoch) {
+                media_lane_t *lane = &s->lanes[XIAOTAI_FRAME_AUDIO];
+                media_add(&s->diag.audio_drops, pending + 1 + lane->ready);
+                lane->ready = false;
+            }
+            media_unlock();
+            a->ready = a->filled = 0;
+            return false;
+        }
+        /* At most block - 1 samples are incomplete. Once primed, every
+         * subsequent read guarantees another full output frame. */
+        if (!a->primed && frame % a->block && a->ready + a->filled < frame + a->block - 1) return false;
+        a->primed = true;
+        memcpy(s->input, clean, frame * sizeof *clean);
+        a->ready -= frame;
+        memmove(clean, clean + frame, a->ready * sizeof *clean);
+        return true;
+    }
+#else
+    (void)epoch;
+#endif
+    for (size_t i = 0; i < frame; ++i) s->input[i] = s->input[i * channels + s->slot];
+    return true;
+}
+
 static bool pcm(const xiaotai_audio_desc_t *d)
 {
     return d->encoding == XIAOTAI_AUDIO_PCM16 && d->rate_hz == XIAOTAI_MEDIA_BOARD_RATE && d->channels &&
@@ -22,7 +113,13 @@ xiaotai_media_status_t media_audio_prepare(media_session_t *s)
         if (!m || !pcm(&m->desc) || !m->open || !m->read || !m->close || !m->info.read_timeout_ms)
             return XIAOTAI_MEDIA_UNSUPPORTED;
         while (s->slot < m->desc.channels && m->desc.roles[s->slot] != XIAOTAI_CHANNEL_MIC) ++s->slot;
-        if (s->slot == m->desc.channels) return XIAOTAI_MEDIA_UNSUPPORTED;
+        while (s->reference < m->desc.channels && m->desc.roles[s->reference] != XIAOTAI_CHANNEL_REFERENCE)
+            ++s->reference;
+        if (m->desc.frame_ms || s->slot == m->desc.channels) return XIAOTAI_MEDIA_UNSUPPORTED;
+#if MEDIA_HAS_DEVICES
+        xiaotai_media_status_t status = prepare_filter(s);
+        if (status) return status;
+#endif
         s->input =
             xiaotai_mem_alloc(XIAOTAI_MEM_BULK, XIAOTAI_MEDIA_BOARD_FRAME * m->desc.channels * sizeof(int16_t));
         if (!s->input) return XIAOTAI_MEDIA_NO_MEMORY;
@@ -96,23 +193,15 @@ static void capture(void *arg)
     uint32_t last = 0;
     xiaotai_media_bridge_t bridge = {0};
     media_lane_t *lane = &s->lanes[XIAOTAI_FRAME_AUDIO];
-    unsigned previous = 0;
     media_lock();
-    while (s->phase == STARTING) media_pause_locked();
-    while (s->phase == RUNNING) {
-        if (s->park_input || !s->mic_open) {
-            media_pause_locked();
-            continue;
-        }
-        s->reading = true;
+    while (s->phase == STARTING || s->launching) media_pause_locked();
+    while (s->phase == RUNNING && !s->park_input) {
         unsigned epoch = s->epoch;
         bool transmit = s->cfg.transmit;
         media_unlock();
-        if (transmit && (!bridge.open || previous != epoch)) {
+        if (transmit && !bridge.open) {
             settle = (m->info.settle_ms + 19U) / 20U;
-            xiaotai_media_bridge_close(&bridge);
             xiaotai_media_bridge_open(&bridge);
-            previous = epoch;
             if (!settle) last = overruns(m);
         }
         size_t got = 0;
@@ -141,17 +230,15 @@ static void capture(void *arg)
             }
         }
         media_lock();
-        s->reading = false;
         if (bad) media_add(&s->diag.audio_read_errors, 1);
         media_add(&s->diag.capture_overruns, delta);
         s->sampling_overruns = false;
+        bool admit = transmit && !settling && epoch == s->epoch && s->phase == RUNNING;
         media_unlock();
         if (bad) {
             if (err != XIAOTAI_ERR_TIMEOUT) media_fault(s);
             xiaotai_delay_ms(1);
-        } else if (transmit && !settling) {
-            for (size_t i = 0; i < XIAOTAI_MEDIA_BOARD_FRAME; i++)
-                s->input[i] = s->input[i * m->desc.channels + s->slot];
+        } else if (admit && capture_pcm(s, epoch)) {
             uint8_t data[XIAOTAI_PCMA_UP_BYTES];
             size_t n = 0;
             xiaotai_media_bridge_uplink(&bridge, s->input, XIAOTAI_MEDIA_BOARD_FRAME, data, sizeof data, &n);
@@ -174,8 +261,9 @@ static void capture(void *arg)
         }
         media_lock();
     }
-    media_unlock();
     xiaotai_media_bridge_close(&bridge);
+    s->capturing = false;
+    media_unlock();
     media_finished(s);
 }
 
@@ -312,6 +400,13 @@ static void playback(void *arg)
 static xiaotai_media_status_t open_input(media_session_t *s)
 {
     if (input_terminal) return XIAOTAI_MEDIA_IO;
+#if MEDIA_HAS_DEVICES
+    if (s->aec) {
+        *s->aec = (media_aec_t){.block = s->aec->block};
+        xiaotai_err_t err = xiaotai_hal_audio_aec_open(&format, &s->aec->handle);
+        if (err) return media_error(err);
+    }
+#endif
     xiaotai_err_t err = s->mic->open(s->mic->self);
     if (err == XIAOTAI_ERR_INVALID_STATE) input_terminal = true;
     s->mic_open = !err;
@@ -343,6 +438,14 @@ static bool close_output(media_session_t *s)
     return !failed;
 }
 
+static xiaotai_media_status_t start_reader(media_session_t *s)
+{
+    s->capturing = true;
+    xiaotai_media_status_t status = media_spawn(s, "media_input", capture);
+    if (status) s->capturing = false;
+    return status;
+}
+
 /* The epoch alone cannot date samples queued below read(). Park the reader,
  * then use the HAL close/drop guarantee. A shared clock keeps capture alive
  * until the last part closes, so park and cycle that output as well. */
@@ -352,15 +455,19 @@ xiaotai_media_status_t media_refresh_capture_locked(media_session_t *s)
     if (input_terminal || (shared && output_terminal)) return XIAOTAI_MEDIA_IO;
     s->park_input = true;
     s->park_output = shared;
-    while (s->reading || (shared && s->writing)) media_pause_locked();
+    while (s->capturing || (shared && s->writing)) media_pause_locked();
     media_unlock();
     xiaotai_media_status_t result = XIAOTAI_MEDIA_OK;
+#if MEDIA_HAS_DEVICES
+    if (!close_filter(s)) result = XIAOTAI_MEDIA_IO;
+#endif
     if (shared && !close_output(s)) result = XIAOTAI_MEDIA_IO;
     if (s->mic_open) {
         if (s->mic->close(s->mic->self)) result = XIAOTAI_MEDIA_IO;
         else s->mic_open = false;
     }
-    if (!result) result = open_input(s);
+    bool reopening = !result;
+    if (reopening) result = open_input(s);
     if (shared && !s->speaker_open) {
         xiaotai_media_status_t output = open_output(s);
         if (output) {
@@ -369,7 +476,19 @@ xiaotai_media_status_t media_refresh_capture_locked(media_session_t *s)
             result = output;
         }
     }
+    /* Hold the replacement reader until the controller commits the epoch.
+     * The old reader has already released all access to its filter. */
+    s->launching = true;
+    if (!result) result = start_reader(s);
+    if (result && reopening) {
+#if MEDIA_HAS_DEVICES
+        if (!close_filter(s)) result = XIAOTAI_MEDIA_IO;
+#endif
+        if (s->mic_open && s->mic->close(s->mic->self)) result = XIAOTAI_MEDIA_IO;
+        else s->mic_open = false;
+    }
     media_lock();
+    s->launching = false;
     s->park_input = s->park_output = false;
     return result;
 }
@@ -380,13 +499,16 @@ xiaotai_media_status_t media_audio_start(media_session_t *s)
     xiaotai_media_status_t opened = s->mic ? open_input(s) : XIAOTAI_MEDIA_OK;
     if (!opened && s->speaker) opened = open_output(s);
     if (opened) return opened;
-    xiaotai_media_status_t result = s->mic ? media_spawn(s, "media_input", capture) : XIAOTAI_MEDIA_OK;
+    xiaotai_media_status_t result = s->mic ? start_reader(s) : XIAOTAI_MEDIA_OK;
     if (!result && s->cfg.decode_audio) result = media_spawn(s, "media_output", playback);
     return result;
 }
 
 void media_audio_close(media_session_t *s)
 {
+#if MEDIA_HAS_DEVICES
+    if (!close_filter(s)) s->io = true;
+#endif
     if (!close_output(s)) s->io = true;
     if (s->mic_open && s->mic->close(s->mic->self)) s->io = true;
     s->mic_open = false;

@@ -135,6 +135,7 @@ static xiaotai_err_t dispose(media_session_t *s)
     xiaotai_err_t err = s->encoder ? s->ops->close(s->encoder) : XIAOTAI_OK;
     for (unsigned i = 0; i < 2; i++) clear_copies(&s->lanes[i]);
     xiaotai_mem_free(s->queue);
+    xiaotai_mem_free(s->aec);
     xiaotai_mem_free(s->input);
     xiaotai_mem_free(s->output);
     xiaotai_mem_free(s);
