@@ -199,7 +199,7 @@ static int test_spi(void)
     return 0;
 }
 
-enum fault { NORMAL, EARLY_RETURN, DOUBLE_RETURN, EARLY_CLOSE };
+enum fault { NORMAL, EARLY_RETURN, DOUBLE_RETURN, EARLY_CLOSE, ON_COMPLETE, JOB_FAILURE };
 static enum fault fault;
 static uint32_t returned;
 static int ready;
@@ -209,6 +209,7 @@ static void complete(void *ctx)
 {
     (void)ctx;
     ready = 1;
+    if (fault == ON_COMPLETE) ++returned;
 }
 
 static xiaotai_err_t stream_open(const xiaotai_stream_config_t *config, xiaotai_stream_t **out,
@@ -240,7 +241,7 @@ static xiaotai_err_t finish(xiaotai_stream_t *stream)
 {
     if (!stream->held) return XIAOTAI_ERR_INVALID_STATE;
     stream->held = 0;
-    returned += fault == DOUBLE_RETURN ? 2 : 1;
+    if (fault != ON_COMPLETE) returned += fault == DOUBLE_RETURN ? 2 : 1;
     return XIAOTAI_OK;
 }
 
@@ -269,7 +270,7 @@ static xiaotai_err_t wait_job(xiaotai_job_t *job, uint32_t timeout_ms,
         if (fault == EARLY_RETURN) finish(job->owner);
         return XIAOTAI_ERR_TIMEOUT;
     }
-    *result = XIAOTAI_OK;
+    *result = fault == JOB_FAILURE ? XIAOTAI_ERR_INVALID_RESPONSE : XIAOTAI_OK;
     *produced = 0;
     return finish(job->owner);
 }
@@ -294,7 +295,7 @@ static int test_stream(void)
                               16, sizeof(ops), &ops};
     chip_stream_fixture_t f = {
         {sizeof(f.config), 0, XIAOTAI_PCM_CAPTURE, XIAOTAI_FORMAT_S16LE, 0, 0, 16000, 1},
-        {sizeof(f.info), 2, 0, 2, 0, 0, 0, 0, 0}, payload, NULL, NULL, 0, &returned, count_value, complete
+        {sizeof(f.info), 2, 0, 2, 0, 0, 0, 0, 0}, payload, NULL, NULL, 0, &returned, count_value, complete, XIAOTAI_OK
     };
     REQUIRE(chip_check_stream(&cap, id, &f, 0) == 0);
     fault = EARLY_CLOSE;
@@ -303,6 +304,13 @@ static int test_stream(void)
     f.config.mode = XIAOTAI_PCM_PLAYBACK;
     REQUIRE(chip_check_stream(&cap, id, &f, 0) == 0);
     REQUIRE(chip_check_stream(&cap, id, &f, 1) == 0);
+    fault = JOB_FAILURE;
+    f.expected_result = XIAOTAI_ERR_INVALID_RESPONSE;
+    REQUIRE(chip_check_stream(&cap, id, &f, 0) == 0);
+    f.expected_result = XIAOTAI_OK;
+    fault = ON_COMPLETE;
+    REQUIRE(chip_check_stream(&cap, id, &f, 0) != 0);
+    REQUIRE(chip_check_stream(&cap, id, &f, 1) != 0);
     fault = EARLY_RETURN;
     REQUIRE(chip_check_stream(&cap, id, &f, 0) != 0);
     fault = DOUBLE_RETURN;

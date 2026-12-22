@@ -182,11 +182,14 @@ int chip_check_stream(const xiaotai_chip_cap_t *cap, uint32_t id,
         if (cancel) {
             CHECK(ops->cancel(job, 0) == XIAOTAI_ERR_TIMEOUT && f->returns(f->ctx) == start);
             f->complete(f->ctx);
+            CHECK(f->returns(f->ctx) == start);
             CHECK(ops->cancel(job, 100) == XIAOTAI_OK);
         } else {
             f->complete(f->ctx);
+            CHECK(f->returns(f->ctx) == start);
             CHECK(ops->wait(job, 100, &result, &bytes) == XIAOTAI_OK);
-            CHECK(result == XIAOTAI_OK && bytes <= f->capacity);
+            CHECK(result == f->expected_result && bytes <= f->capacity);
+            CHECK(result == XIAOTAI_OK || bytes == 0);
         }
     }
     CHECK(f->returns(f->ctx) - start == 1);

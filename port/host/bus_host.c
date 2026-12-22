@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: MIT
+#include "bus_internal.h"
+#include "bus_host.h"
+#include <pthread.h>
+#include <stdatomic.h>
+#include <string.h>
+static bus_responder responders[BUS_PORTS];
+static atomic_uint clocks[BUS_PORTS], levels[BUS_PINS];
+void bus_host_i2c(uint32_t port, bus_responder fn)
+{
+    if (port < BUS_PORTS)
+        responders[port] = fn;
+}
+int bus_i2c_start(uint32_t port)
+{
+    (void)port;
+    return 0;
+}
+int bus_i2c_stop(uint32_t port)
+{
+    (void)port;
+    return 0;
+}
+int bus_i2c_io(xiaotai_i2c_t *d, uint32_t addr, const uint8_t *tx, uint32_t n, uint8_t *rx, uint32_t m,
+               bus_budget b)
+{
+    bus_responder fn = responders[d->port];
+    return fn ? fn(addr, tx, n, rx, m, remaining(b)) : XIAOTAI_ERR_INVALID_RESPONSE;
+}
+int bus_spi_add(xiaotai_spi_t *d, bool first)
+{
+    (void)first;
+    if (d->cs != UINT32_MAX)
+        levels[d->cs] = 1;
+    return 0;
+}
+int bus_spi_remove(xiaotai_spi_t *d, bool last)
+{
+    (void)d;
+    (void)last;
+    return 0;
+}
+uint32_t bus_host_bytes(uint32_t port) { return port < BUS_PORTS ? atomic_load(&clocks[port]) : 0; }
+int bus_spi_io(xiaotai_spi_t *d, const xiaotai_spi_segment_t *s, uint32_t count, bus_budget b)
+{
+    for (uint32_t i = 0; i < count; i++, s++) {
+        if (expired(b)) {
+            if (d->cs != UINT32_MAX)
+                levels[d->cs] = 1;
+            return XIAOTAI_ERR_TIMEOUT;
+        }
+        if (d->cs != UINT32_MAX)
+            levels[d->cs] = 0;
+        if (s->rx) {
+            if (s->tx)
+                memcpy(s->rx, s->tx, s->bytes);
+            else
+                memset(s->rx, 255, s->bytes);
+        }
+        clocks[d->port] += s->bytes;
+        if (d->cs != UINT32_MAX && (s->pulse_cs || expired(b) || i + 1 == count))
+            levels[d->cs] = 1;
+    }
+    return 0;
+}
+int bus_pin_setup(uint32_t pin, uint32_t dir, uint32_t level)
+{
+    (void)dir;
+    levels[pin] = level;
+    return 0;
+}
+int bus_pin_write(uint32_t pin, uint32_t level)
+{
+    levels[pin] = level;
+    return 0;
+}
+int bus_pin_read(uint32_t pin, uint32_t *out)
+{
+    *out = levels[pin];
+    return 0;
+}
+uint32_t bus_host_level(uint32_t pin) { return pin < BUS_PINS ? atomic_load(&levels[pin]) : 0; }
+int bus_pin_reset(uint32_t pin)
+{
+    levels[pin] = 0;
+    return 0;
+}
+int bus_wave_set(xiaotai_pwm_t *d, uint32_t hz, uint32_t duty, uint32_t *freq, uint32_t *ppm)
+{
+    *freq = d->hz = hz;
+    *ppm = d->duty = duty;
+    levels[d->pin] = duty == 1000000;
+    return 0;
+}
+int bus_wave_stop(xiaotai_pwm_t *d) { return bus_pin_reset(d->pin); }
+
+typedef struct {
+    xiaotai_gpio_irq_t fn;
+    void *ctx;
+    uint32_t edges, generation;
+    bool running;
+} subscription;
+typedef struct {
+    uint32_t pin, level, generation;
+    uint64_t stamp;
+} event;
+static subscription subs[BUS_PINS];
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t ready = PTHREAD_COND_INITIALIZER;
+static event queue[32];
+static uint32_t head, size, dropped;
+static void *dispatch(void *arg)
+{
+    (void)arg;
+    pthread_mutex_lock(&lock);
+    for (;;) {
+        while (!size)
+            pthread_cond_wait(&ready, &lock);
+        event e = queue[head++ % 32];
+        size--;
+        subscription *s = subs + e.pin;
+        if (!s->fn || s->generation != e.generation)
+            continue;
+        s->running = true;
+        xiaotai_gpio_irq_t fn = s->fn;
+        void *ctx = s->ctx;
+        pthread_mutex_unlock(&lock);
+        fn(ctx, e.level, e.stamp);
+        pthread_mutex_lock(&lock);
+        s->running = false;
+    }
+    return NULL;
+}
+void bus_host_edge(uint32_t pin, uint32_t level)
+{
+    if (pin >= BUS_PINS || level > 1)
+        return;
+    pthread_mutex_lock(&lock);
+    subscription *s = subs + pin;
+    if (atomic_exchange(&levels[pin], level) != level && s->fn && (s->edges & (level ? 1 : 2))) {
+        if (size == 32)
+            dropped++;
+        else {
+            queue[(head + size++) % 32] = (event){pin, level, s->generation, xiaotai_time_us()};
+            pthread_cond_signal(&ready);
+        }
+    }
+    pthread_mutex_unlock(&lock);
+}
+int bus_watch(uint32_t pin, uint32_t edges, xiaotai_gpio_irq_t fn, void *ctx)
+{
+    static bool started;
+    pthread_mutex_lock(&lock);
+    if (!started) {
+        pthread_t thread;
+        if (pthread_create(&thread, NULL, dispatch, NULL)) {
+            pthread_mutex_unlock(&lock);
+            return XIAOTAI_ERR_NO_MEM;
+        }
+        pthread_detach(thread);
+        started = true;
+    }
+    subscription *s = subs + pin;
+    *s = (subscription){fn, ctx, edges, s->generation + 1, false};
+    pthread_mutex_unlock(&lock);
+    return 0;
+}
+int bus_unwatch(uint32_t pin, bus_budget b)
+{
+    pthread_mutex_lock(&lock);
+    subscription *s = subs + pin;
+    s->fn = NULL;
+    s->ctx = NULL;
+    while (s->running) {
+        pthread_mutex_unlock(&lock);
+        if (!remaining(b))
+            return XIAOTAI_ERR_TIMEOUT;
+        xiaotai_delay_ms(1);
+        pthread_mutex_lock(&lock);
+    }
+    pthread_mutex_unlock(&lock);
+    return 0;
+}

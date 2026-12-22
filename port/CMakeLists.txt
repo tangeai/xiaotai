@@ -19,7 +19,8 @@ if(ESP_PLATFORM)
         endif()
     endif()
     idf_component_register(
-        SRCS "${dir}/esp-idf/os.c" "${dir}/esp-idf/mem.c" "${dir}/esp-idf/sys.c" "${dir}/esp-idf/diag.c"
+        SRCS "${dir}/common/bus.c" "${dir}/common/chip.c" "${dir}/esp-idf/bus_idf.c" "${dir}/esp-idf/pins_idf.c"
+             "${dir}/esp-idf/os.c" "${dir}/esp-idf/mem.c" "${dir}/esp-idf/sys.c" "${dir}/esp-idf/diag.c"
              "${dir}/esp-idf/kv_nvs.c" "${dir}/esp-idf/digest.c" "${dir}/esp-idf/clock.c"
              "${dir}/esp-idf/mem_diag.c" "${dir}/esp-idf/console.c" "${dir}/esp-idf/log.c"
              "${dir}/esp-idf/scratch.c" "${dir}/esp-idf/cache_arbiter.c" "${dir}/esp-idf/http.c"
@@ -29,9 +30,14 @@ if(ESP_PLATFORM)
         INCLUDE_DIRS "${dir}/include" "${dir}/esp-idf/include"
         PRIV_INCLUDE_DIRS "${dir}/common"
         REQUIRES freertos heap log
-        PRIV_REQUIRES esp_timer esp_hw_support esp_system esp_app_format nvs_flash mbedtls lwip spi_flash
+        PRIV_REQUIRES esp_driver_i2c esp_driver_spi esp_driver_gpio esp_driver_ledc pthread
+                      esp_timer esp_hw_support esp_system esp_app_format nvs_flash mbedtls lwip spi_flash
                       http_parser esp_partition esp_driver_uart esp_driver_usb_serial_jtag esp_http_client)
+    if(CONFIG_SOC_WIFI_SUPPORTED)
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE BUS_WIFI=1)
+    endif()
     if(native_mqtt)
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE BUS_NATIVE_MQTT=1)
         idf_component_optional_requires(PRIVATE espressif__mqtt)
         idf_component_get_property(mqtt_dir espressif__mqtt COMPONENT_DIR)
         include("${dir}/esp-idf/mqtt_gate.cmake")
@@ -61,7 +67,7 @@ endif()
 
 set(port_common common/clock_gate.c common/clock_ntp.c common/console_text.c common/http_rules.c
     common/kv_worker.c common/mqtt_stop.c common/mqtt_config.c common/log_gate.c common/log_store.c)
-set(port_host host/os.c host/mem.c host/sys.c host/diag.c host/kv_memory.c host/digest.c
+set(port_host common/bus.c common/chip.c host/bus_host.c host/os.c host/mem.c host/sys.c host/diag.c host/kv_memory.c host/digest.c
     host/clock.c host/console.c host/http.c host/mqtt.c host/scratch.c)
 find_package(Threads REQUIRED)
 function(xiaotai_port_host_library name)

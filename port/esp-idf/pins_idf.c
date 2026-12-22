@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: MIT
+#include "bus_internal.h"
+#include "driver/gpio.h"
+#include "driver/ledc.h"
+#include "esp_timer.h"
+#include "esp_idf_version.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
+#include <pthread.h>
+
+int bus_pin_setup(uint32_t pin, uint32_t dir, uint32_t level)
+{
+    if (pin >= 64 || !GPIO_IS_VALID_GPIO((int)pin) || (dir && !GPIO_IS_VALID_OUTPUT_GPIO((int)pin)))
+        return XIAOTAI_ERR_NOT_FOUND;
+    gpio_config_t cfg = {.pin_bit_mask = UINT64_C(1) << pin,
+                         .mode = dir ? GPIO_MODE_INPUT_OUTPUT : GPIO_MODE_INPUT};
+    int e = dir ? gpio_set_level(pin, level) : 0;
+    return e ? e : gpio_config(&cfg);
+}
+int bus_pin_write(uint32_t pin, uint32_t level) { return gpio_set_level(pin, level); }
+int bus_pin_read(uint32_t pin, uint32_t *out)
+{
+    *out = gpio_get_level(pin);
+    return 0;
+}
+int bus_pin_reset(uint32_t pin) { return gpio_reset_pin(pin); }
+
+// IRQ records contain no pointers into caller storage. A generation cookie
+// also invalidates samples queued before a previous detach on the same pin.
+typedef struct {
+    uint32_t key, level;
+    uint64_t stamp;
+} sample;
+typedef struct {
+    uint32_t key;
+    xiaotai_gpio_irq_t fn;
+    void *ctx;
+    bool running, attached;
+} listener;
+static listener slots[BUS_PINS];
+static portMUX_TYPE guard = portMUX_INITIALIZER_UNLOCKED;
+static QueueHandle_t samples;
+static uint32_t dropped;
+static void edge(void *arg)
+{
+    uint32_t key = (uintptr_t)arg;
+    sample s = {key, gpio_get_level(key & 255), esp_timer_get_time()};
+    BaseType_t wake = pdFALSE;
+    if (xQueueSendFromISR(samples, &s, &wake) != pdTRUE) {
+        portENTER_CRITICAL_ISR(&guard);
+        dropped++;
+        portEXIT_CRITICAL_ISR(&guard);
+    }
+    if (wake)
+        portYIELD_FROM_ISR();
+}
+static void deliver(void *arg)
+{
+    (void)arg;
+    sample s;
+    for (;;) {
+        if (xQueueReceive(samples, &s, portMAX_DELAY) != pdTRUE)
+            continue;
+        listener *l = slots + (s.key & 255);
+        portENTER_CRITICAL(&guard);
+        xiaotai_gpio_irq_t fn = l->key == s.key ? l->fn : NULL;
+        void *ctx = l->ctx;
+        if (fn)
+            l->running = true;
+        portEXIT_CRITICAL(&guard);
+        if (fn) {
+            fn(ctx, s.level, s.stamp);
+            portENTER_CRITICAL(&guard);
+            l->running = false;
+            portEXIT_CRITICAL(&guard);
+        }
+    }
+}
+// One lazy process-wide dispatcher. Never uninstall a shared ISR service.
+static int start_dispatcher(void)
+{
+    static pthread_mutex_t init = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&init);
+    int e = 0;
+    if (!samples) {
+        e = gpio_install_isr_service(0);
+        if (e == ESP_ERR_INVALID_STATE)
+            e = 0;
+        if (!e) {
+            samples = xQueueCreate(32, sizeof(sample));
+            if (!samples)
+                e = XIAOTAI_ERR_NO_MEM;
+            else if (xTaskCreate(deliver, "gpio_events", 3072, NULL, 5, NULL) != pdPASS) {
+                vQueueDelete(samples);
+                samples = NULL;
+                e = XIAOTAI_ERR_NO_MEM;
+            }
+        }
+    }
+    pthread_mutex_unlock(&init);
+    return e;
+}
+int bus_watch(uint32_t pin, uint32_t edges, xiaotai_gpio_irq_t fn, void *ctx)
+{
+    int e = start_dispatcher();
+    if (e)
+        return e;
+    listener *l = slots + pin;
+    uint32_t key = ((l->key + 256) & ~255u) | pin;
+    e = gpio_set_intr_type(pin, edges == 3   ? GPIO_INTR_ANYEDGE
+                                : edges == 1 ? GPIO_INTR_POSEDGE
+                                             : GPIO_INTR_NEGEDGE);
+    if (e)
+        return e;
+    e = gpio_isr_handler_add(pin, edge, (void *)(uintptr_t)key);
+    if (e) {
+        gpio_set_intr_type(pin, GPIO_INTR_DISABLE);
+        return e;
+    }
+    portENTER_CRITICAL(&guard);
+    *l = (listener){key, fn, ctx, false, true};
+    portEXIT_CRITICAL(&guard);
+    return 0;
+}
+int bus_unwatch(uint32_t pin, bus_budget b)
+{
+    listener *l = slots + pin;
+    portENTER_CRITICAL(&guard);
+    bool attached = l->attached;
+    l->fn = NULL;
+    l->ctx = NULL;
+    portEXIT_CRITICAL(&guard);
+    if (attached) {
+        int e = gpio_isr_handler_remove(pin);
+        if (e)
+            return e;
+        l->attached = false;
+    }
+    for (;;) {
+        portENTER_CRITICAL(&guard);
+        bool running = l->running;
+        portEXIT_CRITICAL(&guard);
+        if (!running)
+            return 0;
+        if (!remaining(b))
+            return XIAOTAI_ERR_TIMEOUT;
+        vTaskDelay(1);
+    }
+}
+
+#define SPEED LEDC_LOW_SPEED_MODE
+static int release_timer(uint32_t i)
+{
+    int e = ledc_timer_pause(SPEED, i);
+    if (e)
+        return e;
+    ledc_timer_config_t cfg = {.speed_mode = SPEED, .timer_num = i, .deconfigure = true};
+    return ledc_timer_config(&cfg);
+}
+// LEDC uses an 18-bit divider with eight fractional bits. Compare
+// actual frequencies before rounding to Hz. Prefer the finer duty grid
+// when several resolutions yield the same frequency.
+static uint32_t resolution(uint32_t hz)
+{
+    const uint64_t clock = (uint64_t)CONFIG_XTAL_FREQ * 1000000 * 256;
+    uint32_t best = 0;
+    double error = 0, actual = 0;
+    for (uint32_t bits = 1; bits <= SOC_LEDC_TIMER_BIT_WIDTH; bits++) {
+        uint64_t target = (uint64_t)hz << bits;
+        uint64_t div = (clock + target / 2) / target;
+        if (div < 256 || div > 0x3ffff)
+            continue;
+        double f = (double)clock / (div << bits);
+        double delta = f > hz ? f - hz : hz - f;
+        if (!best || delta < error || (delta == error && f <= actual)) {
+            best = bits;
+            error = delta;
+            actual = f;
+        }
+    }
+    return best;
+}
+static int program(xiaotai_pwm_t *d, uint32_t hz, uint32_t duty, uint32_t *ppm)
+{
+    uint32_t bits = resolution(hz);
+    if (!bits)
+        return XIAOTAI_ERR_NOT_SUPPORTED;
+    uint32_t scale = 1u << bits;
+    uint32_t ticks = ((uint64_t)duty * scale + 499999) / 1000000;
+    if (duty && duty < 1000000 && (!ticks || ticks == scale))
+        return XIAOTAI_ERR_NOT_SUPPORTED;
+    ledc_timer_config_t timer = {.speed_mode = SPEED,
+                                 .timer_num = d->index,
+                                 .freq_hz = hz,
+                                 .duty_resolution = bits,
+                                 .clk_cfg = LEDC_USE_XTAL_CLK};
+    int e = ledc_timer_config(&timer);
+    if (e)
+        return e;
+    ledc_channel_config_t channel = {.speed_mode = SPEED,
+                                     .timer_sel = d->index,
+                                     .channel = d->index,
+                                     .gpio_num = d->pin,
+                                     .duty = ticks == scale ? 0 : ticks};
+    e = ledc_channel_config(&channel);
+    if (!e && (!ticks || ticks == scale))
+        e = ledc_stop(SPEED, d->index, ticks == scale);
+    if (e && !d->hz)
+        release_timer(d->index);
+    if (!e)
+        *ppm = ((uint64_t)ticks * 1000000 + scale / 2) / scale;
+    return e;
+}
+int bus_wave_set(xiaotai_pwm_t *d, uint32_t hz, uint32_t duty, uint32_t *freq, uint32_t *ppm)
+{
+    uint32_t quantized;
+    int e = program(d, hz, duty, &quantized);
+    if (e) {
+        if (d->hz && e != XIAOTAI_ERR_NOT_SUPPORTED)
+            program(d, d->hz, d->duty, &quantized);
+        return e;
+    }
+    d->hz = hz;
+    d->duty = duty;
+    *freq = ledc_get_freq(SPEED, d->index);
+    *ppm = quantized;
+    return 0;
+}
+int bus_wave_stop(xiaotai_pwm_t *d)
+{
+    if (d->hz) {
+        int e = ledc_stop(SPEED, d->index, 0);
+        if (e)
+            return e;
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 1, 0)
+        ledc_channel_config_t cfg = {.speed_mode = SPEED, .channel = d->index, .deconfigure = true};
+        e = ledc_channel_config(&cfg);
+        if (e)
+            return e;
+#endif
+        e = release_timer(d->index);
+        if (e)
+            return e;
+        d->hz = 0;
+    }
+    return bus_pin_setup(d->pin, 1, 0);
+}

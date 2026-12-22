@@ -28,6 +28,7 @@ typedef struct {
     void *ctx;
     uint32_t (*returns)(void *ctx);
     void (*complete)(void *ctx);
+    xiaotai_err_t expected_result;
 } chip_stream_fixture_t;
 
 /* Hold completion until complete(). Run submit modes twice, wait then cancel. */
