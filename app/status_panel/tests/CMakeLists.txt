@@ -1,3 +1,20 @@
 # SPDX-License-Identifier: MIT
 xiaotai_host_test(status_panel SOURCES status_panel_test.c LINK xiaotai_status_panel)
 xiaotai_host_test(touch_ui SOURCES touch_ui_test.c LINK xiaotai_status_panel)
+
+set(live_screen_sources live_screen_test.c ../src/live_screen.c ../src/status_panel_font.c ../src/status_panel_cjk.c)
+if(XIAOTAI_STATUS_PANEL_CJK)
+    list(APPEND live_screen_sources ../src/status_panel_cjk16.c)
+    set(live_screen_cjk 1)
+else()
+    set(live_screen_cjk 0)
+endif()
+xiaotai_host_test(live_screen SOURCES ${live_screen_sources} INCLUDE_ONLY xiaotai_framework xiaotai_port INCLUDE ../src)
+target_compile_definitions(live_screen PRIVATE XIAOTAI_STATUS_PANEL_CJK=${live_screen_cjk})
+if(XIAOTAI_HOST_SANITIZE)
+    add_test(NAME app_live_screen_headers_c11
+             COMMAND ${CMAKE_C_COMPILER} -std=c11 -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
+             "-I${XIAOTAI_ROOT}/common/framework/include" "-I${XIAOTAI_ROOT}/port/include"
+             "-I${CMAKE_CURRENT_SOURCE_DIR}/../src"
+             "${CMAKE_CURRENT_SOURCE_DIR}/../src/live_screen.c")
+endif()

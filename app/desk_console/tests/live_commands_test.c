@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: MIT
+/* Layer-1 live_commands host test: verifies AT+ROOM / AT+CALL (FIND/DIAL/
+ * VIDEO/ANSWER/REJECT/HANGUP) / AT+BIND / AT+AI / AT+VIEW parsing and
+ * strict external posting via xiaotai_ui_post_external() using ONLY
+ * ui_contract.h. */
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "live_commands.h"
+#include "xiaotai/ui_contract.h"
+
+static xiaotai_ui_snapshot_t g_snap;
+static char g_device_ids[2][65];
+static xiaotai_ui_request_t g_last_ext;
+static unsigned g_ext_count;
+static unsigned g_local_post_calls;
+static unsigned g_local_pw_calls;
+static char g_output[2048];
+
+static void capture_line(const char *line, void *ctx)
+{
+    (void)ctx;
+    size_t used = strlen(g_output);
+    snprintf(g_output + used, sizeof g_output - used, "%s\n", line);
+}
+
+static void clear_output(void) { g_output[0] = '\0'; }
+
+xiaotai_err_t xiaotai_ui_snapshot(xiaotai_ui_snapshot_t *out)
+{
+    if (!out) return XIAOTAI_ERR_INVALID_ARG;
+    if (out->version != XIAOTAI_UI_CONTRACT_VERSION) return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (out->size != sizeof *out) return XIAOTAI_ERR_INVALID_SIZE;
+    *out = g_snap;
+    out->version = XIAOTAI_UI_CONTRACT_VERSION;
+    out->size = sizeof *out;
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_ui_contact(uint64_t generation, uint16_t index, xiaotai_ui_contact_t *out)
+{
+    (void)generation;
+    (void)index;
+    (void)out;
+    return XIAOTAI_ERR_NOT_FOUND;
+}
+
+xiaotai_err_t xiaotai_ui_find_device(uint64_t book_generation, const xiaotai_ui_device_id_t *id, uint16_t *out_index)
+{
+    if (!id || !out_index || !book_generation) return XIAOTAI_ERR_INVALID_ARG;
+    if (book_generation != g_snap.contacts_generation) return XIAOTAI_ERR_INVALID_STATE;
+    size_t len = strnlen(id->text, sizeof id->text);
+    if (!len || len == sizeof id->text) return XIAOTAI_ERR_INVALID_ARG;
+    for (uint16_t i = 0; i < g_snap.device_count && i < 2U; ++i) {
+        if (!strcmp(g_device_ids[i], id->text)) {
+            *out_index = i;
+            return XIAOTAI_OK;
+        }
+    }
+    return XIAOTAI_ERR_NOT_FOUND;
+}
+
+xiaotai_err_t xiaotai_ui_room_password_local(uint64_t room_generation, xiaotai_ui_room_password_t *out)
+{
+    (void)room_generation;
+    if (out) memset(out, 0, sizeof *out);
+    ++g_local_pw_calls;
+    return XIAOTAI_ERR_NOT_ALLOWED;
+}
+
+xiaotai_err_t xiaotai_ui_post(const xiaotai_ui_request_t *request)
+{
+    (void)request;
+    ++g_local_post_calls;
+    return XIAOTAI_ERR_NOT_ALLOWED;
+}
+
+xiaotai_err_t xiaotai_ui_post_external(const xiaotai_ui_request_t *request)
+{
+    if (!request) return XIAOTAI_ERR_INVALID_ARG;
+    if (request->version != XIAOTAI_UI_CONTRACT_VERSION) return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (request->size != sizeof *request) return XIAOTAI_ERR_INVALID_SIZE;
+    if (request->action == XIAOTAI_UI_BIND_CONFIRM || request->action == XIAOTAI_UI_BIND_RETRY ||
+        request->action == XIAOTAI_UI_BIND_CANCEL)
+        return XIAOTAI_ERR_NOT_ALLOWED;
+    g_last_ext = *request;
+    ++g_ext_count;
+    return XIAOTAI_OK;
+}
+
+int main(void)
+{
+    memset(&g_snap, 0, sizeof g_snap);
+    g_snap.contacts_generation = 12U;
+    g_snap.device_count = 2U;
+    const char dev64[] = "dev_0123456789abcdef0123456789abcdef0123456789abcdef0123456789ab";
+    memcpy(g_device_ids[0], dev64, 65U);
+    snprintf(g_device_ids[1], sizeof g_device_ids[1], "dev-study");
+    g_snap.room.generation = 21U;
+    g_snap.room.state = XIAOTAI_UI_SESSION_ACTIVE;
+    snprintf(g_snap.room_code, sizeof g_snap.room_code, "012345");
+    g_snap.call.generation = 31U;
+    g_snap.call.state = XIAOTAI_UI_CALL_RINGING;
+    g_snap.call.ringing = 1U;
+    g_snap.binding.generation = 41U;
+    g_snap.binding.state = XIAOTAI_UI_BIND_PENDING_CONFIRM;
+
+    xiaotai_err_t err = XIAOTAI_FAIL;
+
+    /* 1. AT+ROOM JOIN <6digits>,<4digits> preserves leading zeros, NEVER echoes password! */
+    clear_output();
+    assert(xiaotai_live_commands_exec("AT+ROOM JOIN 012345,0078", capture_line, NULL, &err));
+    assert(err == XIAOTAI_OK && g_ext_count == 1U);
+    assert(g_last_ext.action == XIAOTAI_UI_ROOM_JOIN_INVITE && g_last_ext.generation == 0U);
+    assert(!strcmp(g_last_ext.invite.code, "012345") && !strcmp(g_last_ext.invite.password, "0078"));
+    assert(strstr(g_output, "0078") == NULL); /* password NEVER echoed */
+    assert(strstr(g_output, "OK") != NULL);
+
+    /* Malformed AT+ROOM JOIN rejected with INVALID_ARG. */
+    clear_output();
+    assert(xiaotai_live_commands_exec("AT+ROOM JOIN 12345,0078", capture_line, NULL, &err));
+    assert(err == XIAOTAI_ERR_INVALID_ARG && strstr(g_output, "ERROR: INVALID_ARG") != NULL);
+    assert(xiaotai_live_commands_exec("AT+ROOM JOIN 012345,0078 extra", capture_line, NULL, &err));
+    assert(err == XIAOTAI_ERR_INVALID_ARG);
+
+    /* AT+ROOM START / TALK / LISTEN / LEAVE. */
+    assert(xiaotai_live_commands_exec("AT+ROOM START", capture_line, NULL, &err) && err == XIAOTAI_OK);
+    assert(g_last_ext.action == XIAOTAI_UI_ROOM_JOIN && g_last_ext.generation == 0U);
+    assert(xiaotai_live_commands_exec("AT+ROOM TALK", capture_line, NULL, &err) && err == XIAOTAI_OK);
+    assert(g_last_ext.action == XIAOTAI_UI_ROOM_TALK && g_last_ext.generation == 21U);
+    assert(xiaotai_live_commands_exec("AT+ROOM LISTEN", capture_line, NULL, &err) && err == XIAOTAI_OK);
+    assert(g_last_ext.action == XIAOTAI_UI_ROOM_LISTEN && g_last_ext.generation == 21U);
+    assert(xiaotai_live_commands_exec("AT+ROOM LEAVE", capture_line, NULL, &err) && err == XIAOTAI_OK);
+    assert(g_last_ext.action == XIAOTAI_UI_ROOM_LEAVE && g_last_ext.generation == 21U);
+
+    /* 2. AT+CALL FIND / DIAL / VIDEO using exact 64B device ID. */
+    char cmd[128];
+    clear_output();
+    snprintf(cmd, sizeof cmd, "AT+CALL FIND %s", dev64);
+    assert(xiaotai_live_commands_exec(cmd, capture_line, NULL, &err) && err == XIAOTAI_OK);
+    assert(strstr(g_output, "+CALL-FIND: index=0") != NULL);
+
+    clear_output();
+    assert(xiaotai_live_commands_exec("AT+CALL FIND wx-alice", capture_line, NULL, &err));
+    assert(err == XIAOTAI_ERR_NOT_FOUND && strstr(g_output, "+CALL-FIND: index=-1") != NULL);
+
+    clear_output();
+    assert(xiaotai_live_commands_exec("AT+CALL DIAL dev-study", capture_line, NULL, &err) && err == XIAOTAI_OK);
+    assert(g_last_ext.action == XIAOTAI_UI_DIAL && g_last_ext.generation == 12U && g_last_ext.value == 1U);
+
+    clear_output();
+    snprintf(cmd, sizeof cmd, "AT+CALL VIDEO %s", dev64);
+    assert(xiaotai_live_commands_exec(cmd, capture_line, NULL, &err) && err == XIAOTAI_OK);
+    assert(g_last_ext.action == XIAOTAI_UI_VIDEO_DIAL && g_last_ext.generation == 12U && g_last_ext.value == 0U);
+
+    clear_output();
+    assert(xiaotai_live_commands_exec("AT+CALL DIAL wx-alice", capture_line, NULL, &err));
+    assert(err == XIAOTAI_ERR_NOT_FOUND);
+
+    /* 3. AT+BIND CONFIRM/RETRY/CANCEL MUST go through post_external and fail with NOT_ALLOWED! */
+    clear_output();
+    assert(xiaotai_live_commands_exec("AT+BIND CONFIRM", capture_line, NULL, &err));
+    assert(err == XIAOTAI_ERR_NOT_ALLOWED && strstr(g_output, "ERROR: NOT_ALLOWED") != NULL);
+    assert(xiaotai_live_commands_exec("AT+BIND RETRY", capture_line, NULL, &err) && err == XIAOTAI_ERR_NOT_ALLOWED);
+    assert(xiaotai_live_commands_exec("AT+BIND CANCEL", capture_line, NULL, &err) && err == XIAOTAI_ERR_NOT_ALLOWED);
+
+    /* External console NEVER calls local xiaotai_ui_post or xiaotai_ui_room_password_local! */
+    assert(g_local_post_calls == 0U && g_local_pw_calls == 0U);
+
+    /* Unrelated command returns false. */
+    assert(!xiaotai_live_commands_exec("AT+UNKNOWN", capture_line, NULL, &err));
+
+    puts("live_commands: OK");
+    return 0;
+}

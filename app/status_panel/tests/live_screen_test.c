@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: MIT
+/* Layer-1 live_screen host test: verifies RGB565 strip rendering purely from
+ * ui_contract.h snapshots, local room password display only for active
+ * locally created rooms, provisioning 48B address + SAVING/SAVE_FAILED/DONE
+ * rendering, binding screen confirmation buttons, and touch/key input mapping
+ * to xiaotai_ui_post() with exact generation echoing and zero polling. */
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "live_screen.h"
+#include "xiaotai/ui_contract.h"
+
+#define W 480U
+#define H 320U
+#define ROWS 24U
+
+/* Test stub state implementing ui_contract.h for pure Layer-1 verification. */
+static xiaotai_ui_snapshot_t g_snap;
+static xiaotai_ui_contact_t g_contacts[4];
+static char g_local_pw[5];
+static bool g_has_local_pw;
+static xiaotai_ui_request_t g_last_post;
+static unsigned g_post_count;
+
+xiaotai_err_t xiaotai_ui_snapshot(xiaotai_ui_snapshot_t *out)
+{
+    if (!out) return XIAOTAI_ERR_INVALID_ARG;
+    if (out->version != XIAOTAI_UI_CONTRACT_VERSION) return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (out->size != sizeof *out) return XIAOTAI_ERR_INVALID_SIZE;
+    *out = g_snap;
+    out->version = XIAOTAI_UI_CONTRACT_VERSION;
+    out->size = sizeof *out;
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_ui_contact(uint64_t generation, uint16_t index, xiaotai_ui_contact_t *out)
+{
+    if (!out || !generation) return XIAOTAI_ERR_INVALID_ARG;
+    if (generation != g_snap.contacts_generation) return XIAOTAI_ERR_INVALID_STATE;
+    if (index >= g_snap.device_count || index >= 4U) return XIAOTAI_ERR_NOT_FOUND;
+    *out = g_contacts[index];
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_ui_find_device(uint64_t book_generation, const xiaotai_ui_device_id_t *id, uint16_t *out_index)
+{
+    (void)book_generation;
+    (void)id;
+    (void)out_index;
+    return XIAOTAI_ERR_NOT_FOUND;
+}
+
+xiaotai_err_t xiaotai_ui_room_password_local(uint64_t room_generation, xiaotai_ui_room_password_t *out)
+{
+    if (out) memset(out, 0, sizeof *out);
+    if (!out || !room_generation) return XIAOTAI_ERR_INVALID_ARG;
+    if (g_snap.room.state != XIAOTAI_UI_SESSION_ACTIVE || g_snap.room.generation != room_generation)
+        return XIAOTAI_ERR_INVALID_STATE;
+    if (!g_has_local_pw) return XIAOTAI_ERR_NOT_FOUND;
+    memcpy(out->digits, g_local_pw, 5U);
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_ui_post(const xiaotai_ui_request_t *request)
+{
+    if (!request) return XIAOTAI_ERR_INVALID_ARG;
+    if (request->version != XIAOTAI_UI_CONTRACT_VERSION) return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (request->size != sizeof *request) return XIAOTAI_ERR_INVALID_SIZE;
+    g_last_post = *request;
+    ++g_post_count;
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_ui_post_external(const xiaotai_ui_request_t *request)
+{
+    (void)request;
+    return XIAOTAI_ERR_NOT_ALLOWED;
+}
+
+static uint16_t g_screen[H][W];
+static uint16_t g_strip[W * ROWS];
+static unsigned g_covered[H];
+
+static xiaotai_err_t present_cb(const xiaotai_live_screen_area_t *area, const uint16_t *pixels, void *ctx)
+{
+    (void)ctx;
+    assert(area->x == 0 && area->width == W && area->y + area->height <= H);
+    for (unsigned r = 0; r < area->height; ++r) {
+        memcpy(g_screen[area->y + r], pixels + (size_t)r * W, W * sizeof(uint16_t));
+        ++g_covered[area->y + r];
+    }
+    return XIAOTAI_OK;
+}
+
+int main(void)
+{
+    xiaotai_live_screen_t screen;
+    const xiaotai_live_screen_config_t cfg = {
+        .width = W,
+        .height = H,
+        .strip = g_strip,
+        .strip_rows = ROWS,
+        .present = present_cb,
+    };
+    assert(xiaotai_live_screen_init(&screen, &cfg) == XIAOTAI_OK);
+
+    /* 1. AI active page renders full RGB565 strips and translates emotion. */
+    memset(&g_snap, 0, sizeof g_snap);
+    g_snap.revision = 1U;
+    g_snap.resident = 1U;
+    g_snap.online = 1U;
+    g_snap.volume_percent = 60U;
+    g_snap.ai.state = XIAOTAI_UI_SESSION_ACTIVE;
+    g_snap.ai.generation = 7U;
+    g_snap.ai.elapsed_s = 65U;
+    snprintf(g_snap.ai_emotion, sizeof g_snap.ai_emotion, "happy");
+    snprintf(g_snap.ai_text, sizeof g_snap.ai_text, "你好，小钛已就绪。");
+
+    bool painted = false;
+    memset(g_covered, 0, sizeof g_covered);
+    assert(xiaotai_live_screen_draw(&screen, &painted) == XIAOTAI_OK && painted);
+    for (unsigned y = 0; y < H; ++y) assert(g_covered[y] == 1U);
+    assert(strstr(xiaotai_live_screen_view(&screen)->lines[0].text, "开心") != NULL);
+
+    /* Unchanged draw paints nothing. */
+    assert(xiaotai_live_screen_draw(&screen, &painted) == XIAOTAI_OK && !painted);
+
+    /* Key press during active AI posts AI_SUBMIT echoing generation 7. */
+    g_post_count = 0;
+    assert(xiaotai_live_screen_key(&screen) == XIAOTAI_OK);
+    assert(g_post_count == 1U && g_last_post.action == XIAOTAI_UI_AI_SUBMIT && g_last_post.generation == 7U);
+
+    /* 2. Incoming call overlay: touching YES posts ANSWER echoing call.generation (zero polling). */
+    g_snap.revision = 2U;
+    g_snap.call.state = XIAOTAI_UI_CALL_RINGING;
+    g_snap.call.ringing = 1U;
+    g_snap.call.generation = 19U;
+    snprintf(g_snap.call.peer, sizeof g_snap.call.peer, "Kitchen");
+    assert(xiaotai_live_screen_draw(&screen, &painted) == XIAOTAI_OK && painted);
+    assert(xiaotai_live_screen_view(&screen)->overlay);
+
+    const uint16_t oy = (uint16_t)(screen.overlay_rect.y + 3U * screen.overlay_rect.height / 4U);
+    const uint16_t ox_yes = (uint16_t)(screen.overlay_rect.x + screen.overlay_rect.width / 4U);
+    bool hit = false;
+    assert(xiaotai_live_screen_touch(&screen, ox_yes, oy, &hit) == XIAOTAI_OK && hit);
+    assert(g_last_post.action == XIAOTAI_UI_ANSWER && g_last_post.generation == 19U);
+
+    /* 3. Room page shows local password ONLY when room was created locally. */
+    g_snap.revision = 3U;
+    g_snap.call.ringing = 0U;
+    g_snap.call.state = XIAOTAI_UI_CALL_IDLE;
+    g_snap.ai.state = XIAOTAI_UI_SESSION_IDLE;
+    g_snap.room.state = XIAOTAI_UI_SESSION_ACTIVE;
+    g_snap.room.generation = 25U;
+    snprintf(g_snap.room_code, sizeof g_snap.room_code, "123456");
+    g_has_local_pw = true;
+    memcpy(g_local_pw, "0482", 5U);
+    xiaotai_live_screen_set_page(&screen, 2U);
+    assert(xiaotai_live_screen_draw(&screen, &painted) == XIAOTAI_OK && painted);
+    assert(strstr(xiaotai_live_screen_view(&screen)->lines[2].text, "0482") != NULL);
+
+    /* Invite room (not created locally) must NOT show a password line. */
+    g_has_local_pw = false;
+    g_snap.revision = 4U;
+    assert(xiaotai_live_screen_draw(&screen, &painted) == XIAOTAI_OK && painted);
+    assert(xiaotai_live_screen_view(&screen)->lines[2].text[0] == '\0');
+
+    /* 4. Contacts page dials using contacts_generation + zero-based index. */
+    g_snap.revision = 5U;
+    g_snap.room.state = XIAOTAI_UI_SESSION_IDLE;
+    g_snap.contacts_generation = 33U;
+    g_snap.device_count = 1U;
+    g_contacts[0] = (xiaotai_ui_contact_t){.online_known = true, .online = true, .name = "LivingRoom"};
+    xiaotai_live_screen_set_page(&screen, 1U);
+    assert(xiaotai_live_screen_draw(&screen, &painted) == XIAOTAI_OK && painted);
+    assert(strstr(xiaotai_live_screen_view(&screen)->lines[1].text, "LivingRoom") != NULL);
+    const uint16_t row_y = (uint16_t)(screen.row_rect.y + screen.row_rect.height / 2U);
+    assert(xiaotai_live_screen_touch(&screen, W / 8U, row_y, &hit) == XIAOTAI_OK && hit);
+    assert(g_last_post.action == XIAOTAI_UI_DIAL && g_last_post.generation == 33U && g_last_post.value == 0U);
+
+    /* 5. Provisioning 48B address & SAVING / SAVE_FAILED / DONE states. */
+    g_snap.revision = 6U;
+    g_snap.provisioning = XIAOTAI_UI_SETUP_SAVING;
+    snprintf(g_snap.setup_name, sizeof g_snap.setup_name, "XiaoTai-ABCD");
+    snprintf(g_snap.setup_address, sizeof g_snap.setup_address, "http://192.168.4.1/portal-setup-address-123456");
+    assert(xiaotai_live_screen_draw(&screen, &painted) == XIAOTAI_OK && painted);
+    assert(strstr(xiaotai_live_screen_view(&screen)->lines[4].text, "192.168.4.1/portal-setup-address-123456") != NULL);
+    assert(strstr(xiaotai_live_screen_view(&screen)->lines[5].text, "正在保存") != NULL);
+
+    g_snap.revision = 7U;
+    g_snap.provisioning = XIAOTAI_UI_SETUP_SAVE_FAILED;
+    assert(xiaotai_live_screen_draw(&screen, &painted) == XIAOTAI_OK && painted);
+    assert(strstr(xiaotai_live_screen_view(&screen)->lines[5].text, "保存失败") != NULL);
+
+    g_snap.revision = 8U;
+    g_snap.provisioning = XIAOTAI_UI_SETUP_DONE;
+    assert(xiaotai_live_screen_draw(&screen, &painted) == XIAOTAI_OK && painted);
+    assert(strstr(xiaotai_live_screen_view(&screen)->lines[5].text, "已保存") != NULL);
+
+    /* 6. Binding PENDING_CONFIRM shows local confirm & cancel buttons echoing binding.generation. */
+    g_snap.revision = 9U;
+    g_snap.provisioning = XIAOTAI_UI_SETUP_OFF;
+    g_snap.setup_address[0] = '\0';
+    g_snap.binding.generation = 88U;
+    g_snap.binding.state = XIAOTAI_UI_BIND_PENDING_CONFIRM;
+    assert(xiaotai_live_screen_draw(&screen, &painted) == XIAOTAI_OK && painted);
+    assert(xiaotai_live_screen_touch(&screen, W / 4U, row_y, &hit) == XIAOTAI_OK && hit);
+    assert(g_last_post.action == XIAOTAI_UI_BIND_CONFIRM && g_last_post.generation == 88U);
+
+    puts("live_screen: OK");
+    return 0;
+}

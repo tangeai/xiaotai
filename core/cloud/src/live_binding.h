@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+/* Production first-binding controller (#152) built over core/cloud first_bind
+ * and core/identity first_identity. Never invokes setup drill, loopback grant
+ * or self-test. */
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "first_bind.h"
+#include "xiaotai/live_business.h"
+#include "xiaotai/ui_contract.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef void (*xiaotai_live_binding_state_fn)(const xiaotai_ui_binding_t *binding, void *ctx);
+
+typedef struct {
+    xiaotai_cloud_service_session *session;
+    const char *fingerprint;
+    const first_service_t *service;
+    first_read_fn load;
+    first_pair_fn install;
+    first_pair_fn hold;
+    void (*release)(void);
+    uint32_t step_timeout_ms;
+    uint32_t poll_timeout_ms;
+    xiaotai_live_binding_state_fn on_state;
+    void *on_state_ctx;
+} xiaotai_live_binding_env_t;
+
+/* Production environment builder wiring the real cloud_service.h operations. */
+static inline xiaotai_live_binding_env_t xiaotai_live_binding_env_production(
+    xiaotai_cloud_service_session *session,
+    const char *fingerprint,
+    uint32_t step_timeout_ms,
+    uint32_t poll_timeout_ms,
+    first_read_fn load,
+    first_pair_fn install,
+    first_pair_fn hold,
+    void (*release)(void),
+    xiaotai_live_binding_state_fn on_state,
+    void *on_state_ctx)
+{
+    static const first_service_t service = {
+        .report = xiaotai_cloud_service_bind_report,
+        .code = xiaotai_cloud_service_bind_code,
+        .open = xiaotai_cloud_service_bind_open,
+        .receive = xiaotai_cloud_service_bind_receive,
+        .read = xiaotai_cloud_service_bind_read_identity,
+        .confirm = xiaotai_cloud_service_bind_confirm,
+        .retry = xiaotai_cloud_service_bind_retry,
+        .close = xiaotai_cloud_service_bind_close,
+        .login = xiaotai_cloud_service_session_login,
+        .clear = xiaotai_cloud_service_identity_clear,
+    };
+    return (xiaotai_live_binding_env_t){
+        .session = session,
+        .fingerprint = fingerprint,
+        .service = &service,
+        .load = load,
+        .install = install,
+        .hold = hold,
+        .release = release,
+        .step_timeout_ms = step_timeout_ms,
+        .poll_timeout_ms = poll_timeout_ms,
+        .on_state = on_state,
+        .on_state_ctx = on_state_ctx,
+    };
+}
+
+xiaotai_err_t xiaotai_live_binding_configure(const xiaotai_live_binding_env_t *env);
+void xiaotai_live_binding_reset(void);
+xiaotai_err_t xiaotai_live_binding_action(xiaotai_ui_action_t action, uint64_t generation, bool from_external);
+xiaotai_err_t xiaotai_live_binding_state(xiaotai_ui_binding_t *out);
+xiaotai_err_t xiaotai_live_binding_recover_login(void);
+xiaotai_err_t xiaotai_live_binding_wait_idle(uint32_t timeout_ms);
+
+#ifdef __cplusplus
+}
+#endif

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Text front end and boot self-test of the desk sample (include/xiaotai/desk_console.h).
 if(ESP_PLATFORM)
-    idf_component_register(SRCS "${CMAKE_CURRENT_LIST_DIR}/src/desk_console.c"
+    idf_component_register(SRCS "${CMAKE_CURRENT_LIST_DIR}/src/desk_console.c" "${CMAKE_CURRENT_LIST_DIR}/src/live_commands.c"
                            INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/include"
                            REQUIRES xiaotai_framework xiaotai_port xiaotai_at xiaotai_call xiaotai_ai_chat xiaotai_intercom xiaotai_desk
                                     xiaotai_bridge xiaotai_contacts xiaotai_cloud)
@@ -9,7 +9,7 @@ if(ESP_PLATFORM)
 endif()
 
 xiaotai_host_require(xiaotai_framework xiaotai_at xiaotai_call xiaotai_ai_chat xiaotai_intercom xiaotai_desk xiaotai_bridge xiaotai_contacts xiaotai_cloud)
-add_library(xiaotai_desk_console STATIC src/desk_console.c)
+add_library(xiaotai_desk_console STATIC src/desk_console.c src/live_commands.c)
 target_include_directories(xiaotai_desk_console PUBLIC include)
 target_link_libraries(xiaotai_desk_console PUBLIC xiaotai_framework xiaotai_at xiaotai_call xiaotai_ai_chat xiaotai_intercom xiaotai_desk
                       xiaotai_bridge xiaotai_contacts xiaotai_cloud)
