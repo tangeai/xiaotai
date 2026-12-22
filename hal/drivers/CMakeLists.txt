@@ -15,6 +15,7 @@ if(ESP_PLATFORM)
     set(dir "${CMAKE_CURRENT_LIST_DIR}")
     idf_component_register(
         SRCS "${dir}/esp-idf/i2c_bus.c" "${dir}/esp-idf/audio_es8311.c" "${dir}/esp-idf/button_gpio.c"
+             "${dir}/pca9557/pca9557.c"
              "${dir}/esp-idf/power_gpio.c" "${dir}/esp-idf/network_wifi.c" "${dir}/esp-idf/display_spi_lcd.c"
              "${dir}/esp-idf/display_st7789.c" "${dir}/esp-idf/display_ssd1306.c"
         INCLUDE_DIRS "${dir}/include"
