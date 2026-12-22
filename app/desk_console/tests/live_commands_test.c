@@ -8,7 +8,28 @@
 #include <string.h>
 
 #include "live_commands.h"
+#include "xiaotai/live_assembly.h"
 #include "xiaotai/ui_contract.h"
+
+static bool g_fw_active;
+static struct {
+    const char *name;
+    const char *help;
+    xiaotai_command_fn_t handler;
+} g_reg_cmds[8];
+static size_t g_reg_count;
+
+bool xiaotai_framework_active(void) { return g_fw_active; }
+xiaotai_err_t xiaotai_command_register(const char *name, const char *help, xiaotai_command_fn_t handler)
+{
+    if (!name || !handler) return XIAOTAI_ERR_INVALID_ARG;
+    if (g_reg_count >= 8U) return XIAOTAI_ERR_NO_MEM;
+    g_reg_cmds[g_reg_count].name = name;
+    g_reg_cmds[g_reg_count].help = help;
+    g_reg_cmds[g_reg_count].handler = handler;
+    ++g_reg_count;
+    return XIAOTAI_OK;
+}
 
 static xiaotai_ui_snapshot_t g_snap;
 static char g_device_ids[2][65];
@@ -24,6 +45,8 @@ static void capture_line(const char *line, void *ctx)
     size_t used = strlen(g_output);
     snprintf(g_output + used, sizeof g_output - used, "%s\n", line);
 }
+
+static void reply_capture(void *ctx, const char *text) { capture_line(text, ctx); }
 
 static void clear_output(void) { g_output[0] = '\0'; }
 
@@ -170,6 +193,42 @@ int main(void)
 
     /* Unrelated command returns false. */
     assert(!xiaotai_live_commands_exec("AT+UNKNOWN", capture_line, NULL, &err));
+
+    /* 4. xiaotai_live_console_app() descriptor provider & command registration. */
+    assert(xiaotai_live_console_app(NULL) == XIAOTAI_ERR_INVALID_ARG);
+
+    xiaotai_application_t sentinel;
+    memset(&sentinel, 0x5A, sizeof(sentinel));
+    xiaotai_application_t app = sentinel;
+    g_fw_active = true;
+    assert(xiaotai_live_console_app(&app) == XIAOTAI_ERR_INVALID_STATE);
+    assert(memcmp(&app, &sentinel, sizeof(app)) == 0);
+    g_fw_active = false;
+
+    assert(xiaotai_live_console_app(&app) == XIAOTAI_OK);
+    assert(app.name != NULL && strcmp(app.name, "live_console") == 0);
+    assert(app.init != NULL);
+
+    g_reg_count = 0U;
+    assert(app.init() == XIAOTAI_OK);
+    assert(g_reg_count == 5U);
+    assert(strcmp(g_reg_cmds[0].name, "AT+ROOM") == 0);
+    assert(strcmp(g_reg_cmds[1].name, "AT+CALL") == 0);
+    assert(strcmp(g_reg_cmds[2].name, "AT+BIND") == 0);
+    assert(strcmp(g_reg_cmds[3].name, "AT+AI") == 0);
+    assert(strcmp(g_reg_cmds[4].name, "AT+VIEW") == 0);
+
+    const xiaotai_reply_t reply = {.write = reply_capture, .ctx = NULL};
+    clear_output();
+    const char *argv_room[] = {"AT+ROOM", "JOIN", "012345,0078"};
+    assert(g_reg_cmds[0].handler(3, argv_room, &reply) == XIAOTAI_OK);
+    assert(strstr(g_output, "+ROOM: ") != NULL);
+    assert(strstr(g_output, "0078") == NULL);
+
+    clear_output();
+    const char *argv_bind[] = {"AT+BIND", "CONFIRM"};
+    assert(g_reg_cmds[2].handler(2, argv_bind, &reply) == XIAOTAI_ERR_NOT_ALLOWED);
+    assert(g_local_post_calls == 0U && g_local_pw_calls == 0U);
 
     puts("live_commands: OK");
     return 0;

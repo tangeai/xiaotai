@@ -6,20 +6,48 @@
  * to xiaotai_ui_post() with exact generation echoing and zero polling. */
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "live_screen.h"
 #include "xiaotai/live_assembly.h"
+#include "xiaotai/port/mem.h"
 #include "xiaotai/ui_contract.h"
 
 #define W 480U
 #define H 320U
 #define ROWS 24U
 
-/* Test stub state implementing ui_contract.h and framework active query for
- * pure Layer-1 verification. */
+/* Test stub state implementing ui_contract.h and framework timer/active queries
+ * for pure Layer-1 verification. */
 static bool g_fw_active;
+static xiaotai_timer_fn_t g_last_timer_fn;
+static void *g_last_timer_ctx;
+static uint32_t g_last_timer_ms;
+static uint32_t g_timer_starts;
+static uint32_t g_timer_cancels;
+static uint32_t g_next_timer_id = 1U;
 bool xiaotai_framework_active(void) { return g_fw_active; }
+xiaotai_err_t xiaotai_timer_start(uint32_t delay_ms, xiaotai_timer_fn_t handler, void *ctx, uint32_t *id)
+{
+    if (!handler || !id) return XIAOTAI_ERR_INVALID_ARG;
+    g_last_timer_ms = delay_ms;
+    g_last_timer_fn = handler;
+    g_last_timer_ctx = ctx;
+    ++g_timer_starts;
+    *id = g_next_timer_id++;
+    return XIAOTAI_OK;
+}
+void xiaotai_timer_cancel(uint32_t id)
+{
+    if (id != 0U) ++g_timer_cancels;
+}
+void *xiaotai_mem_calloc(xiaotai_mem_kind_t kind, size_t count, size_t size)
+{
+    (void)kind;
+    return calloc(count, size);
+}
+void xiaotai_mem_free(void *ptr) { free(ptr); }
 static xiaotai_ui_snapshot_t g_snap;
 static xiaotai_err_t g_snap_err;
 static xiaotai_ui_contact_t g_contacts[4];
@@ -401,6 +429,107 @@ static void test_pending_key_release_on_busy_and_guards(void)
     xiaotai_live_ui_reset();
 }
 
+static void test_live_ui_app_provider(void)
+{
+    xiaotai_live_ui_reset();
+    g_fw_active = false;
+    g_timer_starts = 0U;
+    g_timer_cancels = 0U;
+    g_last_timer_fn = NULL;
+    g_snap_err = XIAOTAI_OK;
+    g_post_busy_left = 0U;
+    g_post_count = 0U;
+    g_asm_present_calls = 0U;
+    g_poll_calls = 0U;
+
+    /* NULL out -> INVALID_ARG */
+    assert(xiaotai_live_ui_app(NULL) == XIAOTAI_ERR_INVALID_ARG);
+
+    /* Active framework -> INVALID_STATE, leaves *out untouched */
+    xiaotai_application_t sentinel;
+    memset(&sentinel, 0x5A, sizeof(sentinel));
+    xiaotai_application_t app = sentinel;
+    g_fw_active = true;
+    assert(xiaotai_live_ui_app(&app) == XIAOTAI_ERR_INVALID_STATE);
+    assert(memcmp(&app, &sentinel, sizeof(app)) == 0);
+    g_fw_active = false;
+
+    /* Normal descriptor fill by value */
+    assert(xiaotai_live_ui_app(&app) == XIAOTAI_OK);
+    assert(app.name != NULL && strcmp(app.name, "live_ui") == 0);
+    assert(app.init != NULL && app.start != NULL && app.foreground != NULL);
+
+    /* init() before xiaotai_live_ui_install() -> INVALID_STATE */
+    assert(app.init() == XIAOTAI_ERR_INVALID_STATE);
+
+    /* 1. Display + input mode: init allocates strip & binds screen, start steps + arms timer */
+    const xiaotai_live_display_t full_disp = {
+        .width = W,
+        .height = H,
+        .strip_rows = ROWS,
+        .swap_bytes = false,
+        .present = asm_present_cb,
+        .poll = asm_poll_cb,
+    };
+    assert(xiaotai_live_ui_install(&full_disp) == XIAOTAI_OK);
+    assert(app.init() == XIAOTAI_OK);
+
+    memset(&g_snap, 0, sizeof g_snap);
+    g_snap.revision = 101U;
+    g_snap.online = 1U;
+    g_snap.resident = 1U;
+    g_next_input = (xiaotai_live_input_t){0};
+
+    g_fw_active = true;
+    app.start();
+    assert(g_asm_present_calls > 0U);
+    assert(g_poll_calls == 1U);
+    assert(g_timer_starts == 1U && g_last_timer_fn != NULL && g_last_timer_ms > 0U);
+
+    /* Foreground notification invalidates and next timer tick repaints + polls */
+    const unsigned presents_before = g_asm_present_calls;
+    app.foreground(true);
+    g_next_input = (xiaotai_live_input_t){.keys = XIAOTAI_LIVE_KEY_PRESSED};
+    g_last_timer_fn(g_last_timer_ctx);
+    assert(g_asm_present_calls > presents_before);
+    assert(g_post_count == 1U && g_last_post.action == XIAOTAI_UI_AI_START);
+    assert(g_timer_starts == 2U);
+
+    g_fw_active = false;
+    xiaotai_live_ui_reset();
+
+    /* 2. Keyed headless mode (present == NULL, poll != NULL): succeeds without strip allocation */
+    const xiaotai_live_display_t headless_key = {
+        .width = 0U,
+        .height = 0U,
+        .strip_rows = 0U,
+        .swap_bytes = false,
+        .present = NULL,
+        .poll = asm_poll_cb,
+    };
+    assert(xiaotai_live_ui_install(&headless_key) == XIAOTAI_OK);
+    assert(app.init() == XIAOTAI_OK);
+    g_poll_calls = 0U;
+    g_timer_starts = 0U;
+    g_fw_active = true;
+    g_next_input = (xiaotai_live_input_t){0};
+    app.start();
+    assert(g_poll_calls == 1U && g_timer_starts == 1U);
+    g_fw_active = false;
+    xiaotai_live_ui_reset();
+
+    /* 3. No display, no input (present == NULL, poll == NULL): safe degradation */
+    const xiaotai_live_display_t headless_none = {0};
+    assert(xiaotai_live_ui_install(&headless_none) == XIAOTAI_OK);
+    assert(app.init() == XIAOTAI_OK);
+    g_timer_starts = 0U;
+    g_fw_active = true;
+    app.start();
+    assert(g_timer_starts == 0U);
+    g_fw_active = false;
+    xiaotai_live_ui_reset();
+}
+
 int main(void)
 {
     xiaotai_live_screen_t screen;
@@ -518,6 +647,7 @@ int main(void)
 
     test_live_ui_install_and_modes();
     test_pending_key_release_on_busy_and_guards();
+    test_live_ui_app_provider();
 
     puts("live_screen: OK");
     return 0;

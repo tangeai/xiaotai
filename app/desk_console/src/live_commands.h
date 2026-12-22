@@ -8,6 +8,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "xiaotai/framework.h"
+#include "xiaotai/live_assembly.h"
 #include "xiaotai/ui_contract.h"
 
 #ifdef __cplusplus
@@ -22,6 +24,9 @@ bool xiaotai_live_commands_run(const char *line, xiaotai_live_commands_write_fn 
 /* Same as above, additionally reporting the action/query result in *out_err. */
 bool xiaotai_live_commands_exec(const char *line, xiaotai_live_commands_write_fn write, void *ctx,
                                 xiaotai_err_t *out_err);
+
+/* L1 production console application descriptor provider (live_assembly.h). */
+xiaotai_err_t xiaotai_live_console_app(xiaotai_application_t *out);
 
 #ifdef __cplusplus
 }

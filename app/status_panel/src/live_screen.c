@@ -11,6 +11,7 @@
 #include "status_panel_cjk.h"
 #include "status_panel_font.h"
 #include "xiaotai/framework.h"
+#include "xiaotai/port/mem.h"
 
 #define CELL_COLUMNS (STATUS_PANEL_GLYPH_COLUMNS + 1U)
 #define CELL_ROWS (STATUS_PANEL_GLYPH_ROWS + 1U)
@@ -895,12 +896,18 @@ enum {
     LIVE_UI_INSTALL_DONE = 2U
 };
 
+#define LIVE_UI_STEP_PERIOD_MS 20U
+
 static atomic_uint s_ui_install_state;
 static xiaotai_live_display_t s_ui_display;
 static bool s_ui_touch_down;
 static uint64_t s_ui_last_room_gen;
 static bool s_ui_pending_release;
 static uint64_t s_ui_pending_release_gen;
+static xiaotai_live_screen_t s_ui_app_screen;
+static uint16_t *s_ui_app_strip;
+static bool s_ui_app_bound;
+static uint32_t s_ui_app_timer;
 
 static void clear_pending_release(void)
 {
@@ -908,11 +915,26 @@ static void clear_pending_release(void)
     s_ui_pending_release_gen = 0U;
 }
 
+static void release_ui_app_resources(void)
+{
+    if (s_ui_app_timer != 0U) {
+        if (xiaotai_framework_active()) xiaotai_timer_cancel(s_ui_app_timer);
+        s_ui_app_timer = 0U;
+    }
+    s_ui_app_bound = false;
+    memset(&s_ui_app_screen, 0, sizeof s_ui_app_screen);
+    if (s_ui_app_strip) {
+        xiaotai_mem_free(s_ui_app_strip);
+        s_ui_app_strip = NULL;
+    }
+}
+
 static void reset_ui_input_state(void)
 {
     s_ui_touch_down = false;
     s_ui_last_room_gen = 0U;
     clear_pending_release();
+    release_ui_app_resources();
 }
 
 static xiaotai_err_t installed_present_adapter(const xiaotai_live_screen_area_t *area, const uint16_t *pixels,
@@ -1122,5 +1144,75 @@ xiaotai_err_t xiaotai_live_ui_step(xiaotai_live_screen_t *screen, bool *painted,
     if (disp.present != NULL && screen != NULL) {
         return xiaotai_live_screen_draw(screen, painted);
     }
+    return XIAOTAI_OK;
+}
+
+static void live_ui_app_tick(void *ctx)
+{
+    (void)ctx;
+    s_ui_app_timer = 0U;
+    if (!xiaotai_framework_active()) return;
+    xiaotai_live_display_t disp = {0};
+    if (!xiaotai_live_ui_installed(&disp)) return;
+    if (!disp.present && !disp.poll) return;
+
+    (void)xiaotai_live_ui_step(s_ui_app_bound ? &s_ui_app_screen : NULL, NULL, NULL);
+    (void)xiaotai_timer_start(LIVE_UI_STEP_PERIOD_MS, live_ui_app_tick, NULL, &s_ui_app_timer);
+}
+
+static xiaotai_err_t live_ui_app_init(void)
+{
+    xiaotai_live_display_t disp = {0};
+    if (!xiaotai_live_ui_installed(&disp)) return XIAOTAI_ERR_INVALID_STATE;
+
+    release_ui_app_resources();
+    if (disp.present != NULL) {
+        if (disp.width == 0U || disp.strip_rows == 0U) return XIAOTAI_ERR_INVALID_ARG;
+        const size_t pixels = (size_t)disp.width * (size_t)disp.strip_rows;
+        if (pixels / (size_t)disp.width != (size_t)disp.strip_rows ||
+            pixels > SIZE_MAX / sizeof(uint16_t)) {
+            return XIAOTAI_ERR_INVALID_SIZE;
+        }
+        s_ui_app_strip = (uint16_t *)xiaotai_mem_calloc(XIAOTAI_MEM_BULK, pixels, sizeof(uint16_t));
+        if (!s_ui_app_strip) return XIAOTAI_ERR_NO_MEM;
+        const xiaotai_err_t err = xiaotai_live_ui_bind_screen(&s_ui_app_screen, s_ui_app_strip);
+        if (err != XIAOTAI_OK) {
+            release_ui_app_resources();
+            return err;
+        }
+        s_ui_app_bound = true;
+    }
+    return XIAOTAI_OK;
+}
+
+static void live_ui_app_start(void)
+{
+    xiaotai_live_display_t disp = {0};
+    if (!xiaotai_live_ui_installed(&disp)) return;
+    if (!disp.present && !disp.poll) return;
+
+    (void)xiaotai_live_ui_step(s_ui_app_bound ? &s_ui_app_screen : NULL, NULL, NULL);
+    (void)xiaotai_timer_start(LIVE_UI_STEP_PERIOD_MS, live_ui_app_tick, NULL, &s_ui_app_timer);
+}
+
+static void live_ui_app_foreground(bool foreground)
+{
+    if (foreground && s_ui_app_bound) {
+        xiaotai_live_screen_invalidate(&s_ui_app_screen);
+    }
+}
+
+xiaotai_err_t xiaotai_live_ui_app(xiaotai_application_t *out)
+{
+    if (!out) return XIAOTAI_ERR_INVALID_ARG;
+    if (xiaotai_framework_active()) return XIAOTAI_ERR_INVALID_STATE;
+
+    const xiaotai_application_t app = {
+        .name = "live_ui",
+        .init = live_ui_app_init,
+        .start = live_ui_app_start,
+        .foreground = live_ui_app_foreground,
+    };
+    *out = app;
     return XIAOTAI_OK;
 }

@@ -55,7 +55,7 @@ static bool version(char *v, unsigned *build)
 }
 
 static xiaotai_err_t submit_profile(const xiaotai_api_t *api, const char *base, const char *token,
-                                    const xiaotai_cloud_service_profile_fields *f, Request *r)
+                                    const xiaotai_cloud_service_profile_fields *f, Request *r, size_t *out_len)
 {
     if (!f)
         return XIAOTAI_ERR_INVALID_ARG;
@@ -91,6 +91,8 @@ static xiaotai_err_t submit_profile(const xiaotai_api_t *api, const char *base, 
     xiaotai_err_t e = xiaotai_json_writer_end(&w, &len);
     if (e)
         return e;
+    if (out_len)
+        *out_len = len;
     return xiaotai_api_profile(api, base, token, r->json, len, NULL);
 }
 
@@ -100,7 +102,11 @@ static xiaotai_err_t profile(Session *s, const xiaotai_cloud_service_profile_fie
                          .body = r->body,
                          .capacity = sizeof r->body,
                          .timeout_ms = s->opts.http_ms};
-    return submit_profile(&api, service(s, "device"), s->token, f, r);
+    size_t len = 0;
+    const xiaotai_err_t err = submit_profile(&api, service(s, "device"), s->token, f, r, &len);
+    if (err == XIAOTAI_OK && s->online_ready && s->online && len > 0)
+        (void)xiaotai_presence_publish(s->online, r->json, len);
+    return err;
 }
 
 typedef enum {
@@ -972,7 +978,7 @@ static bool replay(Replay *w, const xiaotai_cloud_service_profile_fields *f, Dia
         strcmp(w->token, w->server.session))
         return false;
     out->logged_in = true;
-    if (submit_profile(&w->api, w->device, w->token, f, &w->request))
+    if (submit_profile(&w->api, w->device, w->token, f, &w->request, NULL))
         return false;
     out->profiled = true;
     if (!*w->call || replay_contacts(w))

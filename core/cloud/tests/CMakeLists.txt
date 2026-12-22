@@ -31,3 +31,15 @@ target_include_directories(cloud_live_binding PRIVATE ../src)
 if(TEST cloud_live_binding)
     set_tests_properties(cloud_live_binding PROPERTIES LABELS cloud TIMEOUT 30)
 endif()
+
+xiaotai_host_test(cloud_live_start SOURCES live_start_test.c LINK xiaotai_live_start INCLUDE_ONLY xiaotai_hal)
+target_include_directories(cloud_live_start PRIVATE ../src ../../desk/src ../../identity/src)
+target_link_options(cloud_live_start PRIVATE
+    LINKER:--wrap=xiaotai_hal_live_prepare LINKER:--wrap=xiaotai_net_live_pump_get
+    LINKER:--wrap=xiaotai_live_business_install LINKER:--wrap=xiaotai_framework_start
+    LINKER:--wrap=xiaotai_mqtt_create LINKER:--wrap=xiaotai_mqtt_create_with_options LINKER:--wrap=xiaotai_mqtt_subscribe
+    LINKER:--wrap=xiaotai_mqtt_publish LINKER:--wrap=xiaotai_presence_publish
+    LINKER:--wrap=xiaotai_cloud_service_online_start LINKER:--wrap=xiaotai_cloud_service_online_stop)
+if(TEST cloud_live_start)
+    set_tests_properties(cloud_live_start PROPERTIES LABELS cloud TIMEOUT 30)
+endif()
