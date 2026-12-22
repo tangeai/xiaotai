@@ -22,7 +22,11 @@ struct xiaotai_cloud_service_session {
     xiaotai_discovery_t services;
     bool discovered;
     atomic_uint gate;
-    uint32_t serial, access_generation, grant_generation;
+    uint32_t serial, grant_generation;
+    uint64_t access_generation, last_rtc;
+    bool device_access, online_ready;
+    char device_secret[257];
+    struct CloudRtc *rtc;
     uint64_t login_generation, room_generation;
     struct Renewal *renewal;
     xiaotai_api_ai_t access;
@@ -75,3 +79,5 @@ static inline void invalidate_access(Session *s)
 }
 bool cloud_collect_room(Session *s);
 void cloud_repeat_room(Session *s);
+bool cloud_rtc_drain(Session *s);
+void cloud_rtc_collect(Session *s);

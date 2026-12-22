@@ -102,6 +102,8 @@ xiaotai_err_t cloud_auth(Session *s, const Identity *id, const char *fingerprint
             if (!err) {
                 memcpy(s->token, token, sizeof token);
                 strcpy(s->device, id->device_id);
+                erase(s->device_secret, sizeof s->device_secret);
+                strcpy(s->device_secret, id->device_key);
                 invalidate_access(s);
                 ++s->login_generation;
                 s->heartbeat_s = 0;
@@ -123,7 +125,8 @@ xiaotai_err_t xiaotai_cloud_service_session_login(Session *s, const xiaotai_clou
     xiaotai_err_t e = cloud_enter(s, EXCLUSIVE);
     if (e)
         return e;
-    if (s->online || s->binding)
+    cloud_rtc_collect(s);
+    if (s->online || s->binding || s->rtc)
         e = XIAOTAI_ERR_BUSY;
     else
         e = cloud_auth(s, &in->identity, in->fingerprint, timeout_ms, NULL);
@@ -138,7 +141,7 @@ static void scheduler(void *ctx)
     while (!atomic_load(&s->quit)) {
         uint32_t delay = 100;
         if (!cloud_enter(s, TICK)) {
-            if (s->online) {
+            if (s->online_ready) {
                 xiaotai_presence_stats_t st;
                 xiaotai_presence_stats(s->online, &st);
                 if (!st.connected)
@@ -180,6 +183,8 @@ xiaotai_err_t xiaotai_cloud_service_session_create(const xiaotai_cloud_service_s
     if (!s)
         return XIAOTAI_ERR_NO_MEM;
     s->opts = *opts;
+    if (!s->opts.http_ms)
+        s->opts.http_ms = XIAOTAI_API_TIMEOUT_MS;
     unsigned serial = atomic_load(&sequence);
     do {
         if (serial == UINT_MAX) {
@@ -212,6 +217,7 @@ static xiaotai_err_t stop_online(Session *s)
 {
     if (!s->online)
         return XIAOTAI_OK;
+    s->online_ready = false;
     xiaotai_err_t e = xiaotai_presence_stop(s->online);
     if (!e)
         e = xiaotai_presence_destroy(s->online);
@@ -269,6 +275,7 @@ xiaotai_err_t xiaotai_cloud_service_online_start(Session *s, uint32_t timeout_ms
         if (st.connected) {
             s->next_online = after_ms(30000);
             s->online_count = st.online;
+            s->online_ready = true;
             break;
         }
         xiaotai_delay_ms(1);
@@ -294,7 +301,7 @@ xiaotai_err_t xiaotai_cloud_service_session_destroy(Session **ptr)
         return XIAOTAI_ERR_BUSY;
     if (atomic_fetch_or(&s->gate, EXCLUSIVE) & EXCLUSIVE)
         return XIAOTAI_ERR_BUSY;
-    if (!cloud_collect_room(s))
+    if (!cloud_rtc_drain(s) || !cloud_collect_room(s))
         return cloud_leave(s, EXCLUSIVE, XIAOTAI_ERR_BUSY);
     atomic_store(&s->quit, true);
     xiaotai_signal_give(&s->tick);
@@ -311,4 +318,30 @@ xiaotai_err_t xiaotai_cloud_service_session_destroy(Session **ptr)
     xiaotai_mem_free(s);
     *ptr = NULL;
     return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_cloud_service_online_snapshot(Session *s, xiaotai_cloud_service_online_stats *out)
+{
+    if (!out)
+        return XIAOTAI_ERR_INVALID_ARG;
+    *out = (xiaotai_cloud_service_online_stats){0};
+    xiaotai_err_t e = cloud_enter(s, BUSINESS);
+    if (e)
+        return e;
+    if (!s->online_ready)
+        return cloud_leave(s, BUSINESS, XIAOTAI_ERR_INVALID_STATE);
+    /* Presence flips connected before incrementing the transition counter. */
+    for (unsigned i = 0; i < 8; i++) {
+        xiaotai_presence_stats_t p, q;
+        xiaotai_presence_stats(s->online, &p);
+        xiaotai_presence_stats(s->online, &q);
+        if (p.online - p.offline != (unsigned)p.connected || p.connected != q.connected ||
+            p.online != q.online || p.offline != q.offline || p.heartbeats != q.heartbeats ||
+            p.heartbeats_skipped != q.heartbeats_skipped || p.publish_failures != q.publish_failures)
+            continue;
+        *out = (xiaotai_cloud_service_online_stats){
+            p.connected, p.online, p.offline, p.heartbeats, p.heartbeats_skipped, p.publish_failures};
+        return cloud_leave(s, BUSINESS, XIAOTAI_OK);
+    }
+    return cloud_leave(s, BUSINESS, XIAOTAI_ERR_BUSY);
 }
