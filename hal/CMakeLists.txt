@@ -3,15 +3,26 @@
 # as a C function table (include/xiaotai/board_ops.h) and the query layer
 # (src/hal.c). Plain C11; the selected board package defines
 # xiaotai_board_selected().
+function(xiaotai_enable_video_camera target)
+    target_compile_definitions(${target} PRIVATE XIAOTAI_VIDEO_CAMERA=1)
+    target_include_directories(${target} PRIVATE
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/drivers/camera/include"
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/drivers/camera/src")
+endfunction()
+
 if(ESP_PLATFORM)
-    idf_component_register(SRCS "${CMAKE_CURRENT_LIST_DIR}/src/hal.c"
+    idf_component_register(SRCS "${CMAKE_CURRENT_LIST_DIR}/src/hal.c" "${CMAKE_CURRENT_LIST_DIR}/src/video_encoder.c"
                            INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/include"
                            REQUIRES xiaotai_port)
+    idf_build_get_property(parts BUILD_COMPONENTS)
+    if("xiaotai_hal_camera" IN_LIST parts)
+        xiaotai_enable_video_camera(${COMPONENT_LIB})
+    endif()
     return()
 endif()
 
 xiaotai_host_require(xiaotai_port)
-add_library(xiaotai_hal STATIC src/hal.c)
+add_library(xiaotai_hal STATIC src/hal.c src/video_encoder.c)
 target_include_directories(xiaotai_hal PUBLIC include)
 target_link_libraries(xiaotai_hal PUBLIC xiaotai_port)
 if(XIAOTAI_HOST_TESTS)
