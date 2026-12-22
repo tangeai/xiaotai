@@ -1,0 +1,717 @@
+// SPDX-License-Identifier: MIT
+/* Host regression tests for xiaotai_hal_live_prepare() and the L5 handle-less
+ * display/input callbacks (xiaotai/live_assembly.h).
+ *
+ * Built in multiple modes so each board profile runs in a fresh process:
+ *   LIVE_DISPLAY_MODE=0  headed (display + touch + key, SWAP_BYTES, EVEN_AREAS|EVEN_ROWS)
+ *   LIVE_DISPLAY_MODE=1  headed without SWAP_BYTES / touch / backlight (SSD1306 class)
+ *   LIVE_DISPLAY_MODE=2  keyed headless (no display, main key present)
+ *   LIVE_DISPLAY_MODE=3  headless without input (audio only)
+ *   LIVE_DISPLAY_MODE=4  staged failure rollback, key selftest failure and clean retry
+ *   LIVE_DISPLAY_MODE=5  board->init() failure
+ */
+#include "xiaotai/board_ops.h"
+#include "xiaotai/hal.h"
+#include "xiaotai/live_assembly.h"
+#include "xiaotai_mem_host.h"
+
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifndef LIVE_DISPLAY_MODE
+#define LIVE_DISPLAY_MODE 0
+#endif
+
+static uint32_t s_needs_sentinel = 0xDEADBEEFu;
+
+static xiaotai_live_display_t make_display_sentinel(void)
+{
+    xiaotai_live_display_t d;
+    memset(&d, 0x5A, sizeof(d));
+    return d;
+}
+
+#if LIVE_DISPLAY_MODE != 3
+static bool display_equals(const xiaotai_live_display_t *a, const xiaotai_live_display_t *b)
+{
+    return memcmp(a, b, sizeof(*a)) == 0;
+}
+#endif
+
+#if LIVE_DISPLAY_MODE == 3
+static bool display_is_zero(const xiaotai_live_display_t *d)
+{
+    const xiaotai_live_display_t zero = {0};
+    return memcmp(d, &zero, sizeof(zero)) == 0;
+}
+#endif
+
+/* ----------------------------------------------------------- shared stub state */
+
+typedef enum {
+    SEQ_BOARD_INIT = 1,
+    SEQ_DISPLAY_OPEN,
+    SEQ_DISPLAY_CLEAR,
+    SEQ_BACKLIGHT_ON,
+    SEQ_BACKLIGHT_OFF,
+    SEQ_KEY_OPEN,
+    SEQ_KEY_POLL,
+} seq_event_t;
+
+static struct {
+    int board_init_calls;
+    xiaotai_err_t board_init_err;
+
+    int display_open_calls;
+    xiaotai_err_t display_open_err;
+    bool reenter_prepare_in_display_open;
+    xiaotai_err_t reenter_prepare_err;
+
+    int present_calls;
+    int clear_calls;
+    int fail_present_on_call;
+    xiaotai_err_t present_err;
+    bool reenter_present;
+    xiaotai_err_t (*live_present_cb)(uint16_t, uint16_t, uint16_t, uint16_t, const uint16_t *);
+    xiaotai_err_t reenter_present_err;
+    const void *last_pixels_ptr;
+    xiaotai_rect_t last_rect;
+    uint16_t captured[32 * 24];
+    size_t captured_pixels;
+
+    int backlight_calls;
+    uint8_t last_backlight;
+    int backlight_off_calls;
+    xiaotai_err_t backlight_on_err;
+
+    int touch_calls;
+    xiaotai_err_t touch_err;
+    bool touch_down;
+    uint16_t touch_x, touch_y;
+    bool reenter_poll;
+    xiaotai_err_t (*live_poll_cb)(xiaotai_live_input_t *);
+    xiaotai_err_t reenter_poll_err;
+
+    int key_open_calls;
+    xiaotai_err_t key_open_err;
+    int key_poll_calls;
+    uint32_t next_key_raw;
+    int selftest_fault_poll;
+    uint32_t selftest_fault_bits;
+
+    seq_event_t seq[64];
+    size_t seq_len;
+} g;
+
+static void record_seq(seq_event_t ev)
+{
+    if (g.seq_len < sizeof(g.seq) / sizeof(g.seq[0])) g.seq[g.seq_len++] = ev;
+}
+
+static xiaotai_err_t stub_board_init(void *ctx)
+{
+    (void)ctx;
+    ++g.board_init_calls;
+    record_seq(SEQ_BOARD_INIT);
+    return g.board_init_err;
+}
+
+#if LIVE_DISPLAY_MODE != 2 && LIVE_DISPLAY_MODE != 3
+static xiaotai_err_t stub_display_open(void *self, xiaotai_display_handles_t *handles)
+{
+    (void)self;
+    if (handles) memset(handles, 0, sizeof(*handles));
+    ++g.display_open_calls;
+    record_seq(SEQ_DISPLAY_OPEN);
+    if (g.reenter_prepare_in_display_open) {
+        g.reenter_prepare_in_display_open = false;
+        uint32_t re_needs = s_needs_sentinel;
+        xiaotai_live_display_t re_out = make_display_sentinel();
+        const xiaotai_live_display_t expected = re_out;
+        g.reenter_prepare_err = xiaotai_hal_live_prepare(&re_needs, &re_out);
+        assert(re_needs == s_needs_sentinel);
+        assert(display_equals(&re_out, &expected));
+    }
+    return g.display_open_err;
+}
+
+#if LIVE_DISPLAY_MODE != 1
+static xiaotai_err_t stub_display_set_backlight(void *self, uint8_t percent)
+{
+    (void)self;
+    ++g.backlight_calls;
+    g.last_backlight = percent;
+    if (percent == 0U) {
+        ++g.backlight_off_calls;
+        record_seq(SEQ_BACKLIGHT_OFF);
+        return XIAOTAI_OK;
+    }
+    record_seq(SEQ_BACKLIGHT_ON);
+    return g.backlight_on_err;
+}
+#endif
+
+static xiaotai_err_t stub_display_present(void *self, const xiaotai_rect_t *area, const void *pixels)
+{
+    (void)self;
+    ++g.present_calls;
+    g.last_pixels_ptr = pixels;
+    g.last_rect = *area;
+    const size_t count = (size_t)area->width * (size_t)area->height;
+    const uint16_t *src = pixels;
+    bool all_zero = true;
+    for (size_t i = 0; i < count; ++i) {
+        if (src[i] != 0U) {
+            all_zero = false;
+            break;
+        }
+    }
+    if (all_zero && g.backlight_calls == 0) {
+        ++g.clear_calls;
+        if (g.clear_calls == 1) record_seq(SEQ_DISPLAY_CLEAR);
+    }
+    if (count <= sizeof(g.captured) / sizeof(g.captured[0])) {
+        memcpy(g.captured, src, count * sizeof(uint16_t));
+        g.captured_pixels = count;
+    }
+    if (g.reenter_present && g.live_present_cb) {
+        g.reenter_present = false;
+        const uint16_t dummy[4] = {1, 2, 3, 4};
+        g.reenter_present_err = g.live_present_cb(0, 0, 2, 2, dummy);
+    }
+    if (g.fail_present_on_call && g.present_calls == g.fail_present_on_call) {
+        return g.present_err ? g.present_err : XIAOTAI_ERR_TIMEOUT;
+    }
+    return g.present_err && !g.fail_present_on_call ? g.present_err : XIAOTAI_OK;
+}
+
+#if LIVE_DISPLAY_MODE != 1
+static xiaotai_err_t stub_display_read_touch(void *self, xiaotai_touch_point_t *points, size_t capacity, size_t *count)
+{
+    (void)self;
+    ++g.touch_calls;
+    if (g.reenter_poll && g.live_poll_cb) {
+        g.reenter_poll = false;
+        xiaotai_live_input_t re = {.keys = 0xAA55u, .x = 9, .y = 8, .down = true};
+        const xiaotai_live_input_t expected = re;
+        g.reenter_poll_err = g.live_poll_cb(&re);
+        assert(memcmp(&re, &expected, sizeof(re)) == 0);
+    }
+    if (g.touch_err != XIAOTAI_OK) return g.touch_err;
+    if (g.touch_down && capacity > 0U && points) {
+        points[0].x = g.touch_x;
+        points[0].y = g.touch_y;
+        *count = 1U;
+    } else {
+        *count = 0U;
+    }
+    return XIAOTAI_OK;
+}
+#endif
+
+static xiaotai_display_t s_display = {
+#if LIVE_DISPLAY_MODE == 1
+    .desc = {
+        .width = 128,
+        .height = 64,
+        .pixel = XIAOTAI_PIXEL_RGB565,
+        .touch = false,
+        .render = XIAOTAI_RENDER_PARTIAL,
+        .rotation = 0,
+        .buffer_align = 0,
+        .transfer_pixels = 128U * 8U,
+        .flags = 0U,
+    },
+    .open = stub_display_open,
+    .set_backlight = NULL,
+    .present = stub_display_present,
+    .read_touch = NULL,
+#else
+    .desc = {
+        .width = 320,
+        .height = 240,
+        .pixel = XIAOTAI_PIXEL_RGB565,
+        .touch = true,
+        .render = XIAOTAI_RENDER_PARTIAL,
+        .rotation = 0,
+        .buffer_align = 16,
+        .transfer_pixels = 320U * 30U,
+        .flags = XIAOTAI_DISPLAY_SWAP_BYTES | XIAOTAI_DISPLAY_DMA_BUFFER | XIAOTAI_DISPLAY_DIMMABLE |
+                 XIAOTAI_DISPLAY_EVEN_AREAS | XIAOTAI_DISPLAY_EVEN_ROWS,
+    },
+    .open = stub_display_open,
+    .set_backlight = stub_display_set_backlight,
+    .present = stub_display_present,
+    .read_touch = stub_display_read_touch,
+#endif
+    .self = &g,
+};
+#endif
+
+#if LIVE_DISPLAY_MODE != 3
+static xiaotai_err_t stub_key_open(void *self)
+{
+    (void)self;
+    ++g.key_open_calls;
+    record_seq(SEQ_KEY_OPEN);
+    return g.key_open_err;
+}
+
+static uint32_t stub_key_poll(void *self)
+{
+    (void)self;
+    ++g.key_poll_calls;
+    if (g.key_poll_calls == 1) record_seq(SEQ_KEY_POLL);
+    if (g.selftest_fault_poll && g.key_poll_calls == g.selftest_fault_poll) {
+        return g.selftest_fault_bits;
+    }
+    const uint32_t ev = g.next_key_raw;
+    g.next_key_raw = 0U;
+    return ev;
+}
+
+static xiaotai_input_t s_key = {
+    .desc = {
+        .kind = XIAOTAI_INPUT_BUTTON,
+        .role = "main",
+        .events = XIAOTAI_INPUT_PRESSED | XIAOTAI_INPUT_RELEASED,
+    },
+    .open = stub_key_open,
+    .poll = stub_key_poll,
+    .self = &g,
+};
+#endif
+
+static const xiaotai_audio_input_t s_mic = {
+    .desc = {.encoding = XIAOTAI_CODEC_PCM16, .rate_hz = 16000, .channels = 1},
+};
+
+static const xiaotai_display_t *board_display(void *ctx, size_t index)
+{
+    (void)ctx;
+#if LIVE_DISPLAY_MODE == 2 || LIVE_DISPLAY_MODE == 3
+    (void)index;
+    return NULL;
+#else
+    return index == 0U ? &s_display : NULL;
+#endif
+}
+
+static const xiaotai_input_t *board_input(void *ctx, size_t index)
+{
+    (void)ctx;
+#if LIVE_DISPLAY_MODE == 3
+    (void)index;
+    return NULL;
+#else
+    return index == 0U ? &s_key : NULL;
+#endif
+}
+
+static const xiaotai_audio_input_t *board_mic(void *ctx, size_t index)
+{
+    (void)ctx;
+    return index == 0U ? &s_mic : NULL;
+}
+
+static const xiaotai_board_ops_t s_board = {
+    .identity = {.model = "live-test", .revision = "v1"},
+    .init = stub_board_init,
+    .audio_input = board_mic,
+    .display = board_display,
+    .input = board_input,
+    .ctx = &g,
+};
+
+const xiaotai_board_ops_t *xiaotai_board_selected(void) { return &s_board; }
+
+/* ----------------------------------------------------------- mode implementations */
+
+#if LIVE_DISPLAY_MODE == 0
+static void run_headed_full(void)
+{
+    xiaotai_mem_host_clear();
+    xiaotai_mem_host_ledger_start();
+
+    /* Invalid args leave outputs untouched. */
+    uint32_t needs = s_needs_sentinel;
+    xiaotai_live_display_t out = make_display_sentinel();
+    const xiaotai_live_display_t out_sentinel = out;
+    assert(xiaotai_hal_live_prepare(NULL, &out) == XIAOTAI_ERR_INVALID_ARG);
+    assert(display_equals(&out, &out_sentinel));
+    assert(xiaotai_hal_live_prepare(&needs, NULL) == XIAOTAI_ERR_INVALID_ARG);
+    assert(needs == s_needs_sentinel);
+    assert(xiaotai_hal_live_prepare(NULL, NULL) == XIAOTAI_ERR_INVALID_ARG);
+    assert(xiaotai_mem_host_allocations() == 0U);
+
+    /* Normal prepare with reentry check inside display->open(). */
+    g.reenter_prepare_in_display_open = true;
+    assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK);
+    assert(g.reenter_prepare_err == XIAOTAI_ERR_BUSY);
+    assert(needs == (XIAOTAI_NEED_AUDIO_IN | XIAOTAI_NEED_PCM_IN | XIAOTAI_NEED_DISPLAY |
+                     XIAOTAI_NEED_TOUCH | XIAOTAI_NEED_KEY));
+    assert(out.width == 320U && out.height == 240U && out.strip_rows == 24U && out.swap_bytes);
+    assert(out.present != NULL && out.poll != NULL);
+
+    /* Exact sequence: board init -> display open -> clear black (10 strips) -> backlight 100 -> key open -> 20 polls. */
+    assert(g.board_init_calls == 1);
+    assert(g.display_open_calls == 1);
+    assert(g.clear_calls == 10 && g.present_calls == 10);
+    assert(g.backlight_calls == 1 && g.last_backlight == 100U && g.backlight_off_calls == 0);
+    assert(g.key_open_calls == 1 && g.key_poll_calls == 20);
+    assert(g.seq_len >= 6U);
+    assert(g.seq[0] == SEQ_BOARD_INIT && g.seq[1] == SEQ_DISPLAY_OPEN && g.seq[2] == SEQ_DISPLAY_CLEAR &&
+           g.seq[3] == SEQ_BACKLIGHT_ON && g.seq[4] == SEQ_KEY_OPEN && g.seq[5] == SEQ_KEY_POLL);
+
+    /* Verify single DMA allocation in ledger. */
+    xiaotai_mem_host_ledger_entry_t entries[8];
+    size_t count = 0U;
+    assert(xiaotai_mem_host_ledger_snapshot(entries, 8U, &count));
+    assert(count == 1U && entries[0].kind == XIAOTAI_MEM_DMA &&
+           entries[0].bytes == (size_t)320U * 24U * sizeof(uint16_t));
+    const uint32_t allocs_after_prepare = xiaotai_mem_host_allocations();
+
+    /* Idempotency: repeat prepare returns cached outputs without re-running hardware steps or allocating. */
+    uint32_t needs2 = 0U;
+    xiaotai_live_display_t out2 = {0};
+    assert(xiaotai_hal_live_prepare(&needs2, &out2) == XIAOTAI_OK);
+    assert(needs2 == needs && display_equals(&out2, &out));
+    assert(g.board_init_calls == 1 && g.display_open_calls == 1 && g.present_calls == 10 &&
+           g.backlight_calls == 1 && g.key_open_calls == 1 && g.key_poll_calls == 20);
+    assert(xiaotai_mem_host_allocations() == allocs_after_prepare);
+
+    /* present(): normal strip copy into private aligned DMA buffer, verbatim (no double swap), sync consumption. */
+    const size_t n_pixels = 32U * 12U;
+    uint16_t *caller_buf = malloc(n_pixels * sizeof(uint16_t));
+    assert(caller_buf != NULL);
+    for (size_t i = 0; i < n_pixels; ++i) caller_buf[i] = (uint16_t)(0x1234U ^ (uint16_t)(i * 17U));
+
+    assert(out.present(10U, 20U, 32U, 12U, caller_buf) == XIAOTAI_OK);
+    /* Immediately poison and free caller buffer to verify synchronous consumption & no dangling pointer. */
+    memset(caller_buf, 0xA5, n_pixels * sizeof(uint16_t));
+    free(caller_buf);
+
+    assert(g.present_calls == 11);
+    assert(g.last_pixels_ptr != NULL && g.last_pixels_ptr != caller_buf);
+    assert(((uintptr_t)g.last_pixels_ptr % 16U) == 0U);
+    assert(g.last_rect.x == 10U && g.last_rect.y == 20U && g.last_rect.width == 32U && g.last_rect.height == 12U);
+    assert(g.captured_pixels == n_pixels);
+    for (size_t i = 0; i < n_pixels; ++i) {
+        assert(g.captured[i] == (uint16_t)(0x1234U ^ (uint16_t)(i * 17U)));
+    }
+    assert(xiaotai_mem_host_allocations() == allocs_after_prepare);
+
+    /* present(): invalid args, out-of-bounds, 16-bit wrap overflow, oversize strip, EVEN_AREAS/EVEN_ROWS. */
+    const uint16_t sample[32 * 24] = {0xABCDu};
+    const int calls_before = g.present_calls;
+    assert(out.present(0U, 0U, 2U, 2U, NULL) == XIAOTAI_ERR_INVALID_ARG);
+    assert(out.present(0U, 0U, 0U, 2U, sample) == XIAOTAI_ERR_INVALID_ARG);
+    assert(out.present(0U, 0U, 2U, 0U, sample) == XIAOTAI_ERR_INVALID_ARG);
+    assert(out.present(0U, 0U, 2U, 26U, sample) == XIAOTAI_ERR_INVALID_ARG); /* h > strip_rows */
+    assert(out.present(300U, 0U, 22U, 2U, sample) == XIAOTAI_ERR_INVALID_ARG); /* x + w > width */
+    assert(out.present(0U, 230U, 2U, 12U, sample) == XIAOTAI_ERR_INVALID_ARG); /* y + h > height */
+    assert(out.present(65534U, 0U, 4U, 2U, sample) == XIAOTAI_ERR_INVALID_ARG); /* uint16 x+w overflow */
+    assert(out.present(0U, 65534U, 2U, 4U, sample) == XIAOTAI_ERR_INVALID_ARG); /* uint16 y+h overflow */
+    assert(out.present(1U, 0U, 2U, 2U, sample) == XIAOTAI_ERR_INVALID_ARG); /* odd x (EVEN_AREAS) */
+    assert(out.present(0U, 0U, 3U, 2U, sample) == XIAOTAI_ERR_INVALID_ARG); /* odd w (EVEN_AREAS) */
+    assert(out.present(0U, 1U, 2U, 2U, sample) == XIAOTAI_ERR_INVALID_ARG); /* odd y (EVEN_ROWS) */
+    assert(out.present(0U, 0U, 2U, 3U, sample) == XIAOTAI_ERR_INVALID_ARG); /* odd h (EVEN_ROWS) */
+    assert(g.present_calls == calls_before);
+
+    /* present(): driver error passthrough & reentry BUSY. */
+    g.present_err = XIAOTAI_ERR_TIMEOUT;
+    assert(out.present(0U, 0U, 2U, 2U, sample) == XIAOTAI_ERR_TIMEOUT);
+    g.present_err = XIAOTAI_OK;
+
+    g.live_present_cb = out.present;
+    g.reenter_present = true;
+    assert(out.present(0U, 0U, 2U, 2U, sample) == XIAOTAI_OK);
+    assert(g.reenter_present_err == XIAOTAI_ERR_BUSY);
+
+    /* poll(): NULL, idle, key mapping, undefined bit masking, touch, key+touch, touch failure no-swallow, BUSY. */
+    assert(out.poll(NULL) == XIAOTAI_ERR_INVALID_ARG);
+
+    xiaotai_live_input_t in = {.keys = 0xFFFFu, .x = 99, .y = 88, .down = true};
+    assert(out.poll(&in) == XIAOTAI_OK);
+    assert(in.keys == 0U && !in.down && in.x == 0U && in.y == 0U);
+
+    g.next_key_raw = XIAOTAI_INPUT_PRESSED;
+    assert(out.poll(&in) == XIAOTAI_OK);
+    assert(in.keys == XIAOTAI_LIVE_KEY_PRESSED && !in.down);
+
+    g.next_key_raw = XIAOTAI_INPUT_RELEASED;
+    assert(out.poll(&in) == XIAOTAI_OK);
+    assert(in.keys == XIAOTAI_LIVE_KEY_RELEASED && !in.down);
+
+    /* Undefined raw HAL bits must never leak into xiaotai_live_input_t.keys. */
+    g.next_key_raw = XIAOTAI_INPUT_CLICK | XIAOTAI_INPUT_LONG_PRESS | XIAOTAI_INPUT_DOUBLE_CLICK | (1U << 31);
+    assert(out.poll(&in) == XIAOTAI_OK);
+    assert(in.keys == 0U);
+
+    g.next_key_raw = XIAOTAI_INPUT_CLICK | XIAOTAI_INPUT_PRESSED | XIAOTAI_INPUT_RELEASED | XIAOTAI_INPUT_DATA;
+    assert(out.poll(&in) == XIAOTAI_OK);
+    assert(in.keys == (XIAOTAI_LIVE_KEY_PRESSED | XIAOTAI_LIVE_KEY_RELEASED));
+
+    /* Touch only & key + touch together. */
+    g.touch_down = true;
+    g.touch_x = 123U;
+    g.touch_y = 210U;
+    assert(out.poll(&in) == XIAOTAI_OK);
+    assert(in.keys == 0U && in.down && in.x == 123U && in.y == 210U);
+
+    g.next_key_raw = XIAOTAI_INPUT_PRESSED;
+    assert(out.poll(&in) == XIAOTAI_OK);
+    assert(in.keys == XIAOTAI_LIVE_KEY_PRESSED && in.down && in.x == 123U && in.y == 210U);
+
+    /* Touch error leaves *out untouched AND must not swallow queued key edge. */
+    g.touch_err = XIAOTAI_ERR_TIMEOUT;
+    g.next_key_raw = XIAOTAI_INPUT_PRESSED;
+    const xiaotai_live_input_t kept = {.keys = 0x1357u, .x = 77, .y = 66, .down = false};
+    in = kept;
+    assert(out.poll(&in) == XIAOTAI_ERR_TIMEOUT);
+    assert(memcmp(&in, &kept, sizeof(in)) == 0);
+    g.touch_err = XIAOTAI_OK;
+    g.touch_down = false;
+    assert(out.poll(&in) == XIAOTAI_OK);
+    assert(in.keys == XIAOTAI_LIVE_KEY_PRESSED && !in.down);
+
+    /* Reentry into poll returns BUSY and leaves inner output untouched. */
+    g.live_poll_cb = out.poll;
+    g.reenter_poll = true;
+    assert(out.poll(&in) == XIAOTAI_OK);
+    assert(g.reenter_poll_err == XIAOTAI_ERR_BUSY);
+
+    assert(xiaotai_mem_host_allocations() == allocs_after_prepare);
+    puts("hal_live_display: ok");
+}
+#endif
+
+#if LIVE_DISPLAY_MODE == 1
+static void run_headed_no_swap(void)
+{
+    xiaotai_mem_host_clear();
+    uint32_t needs = 0U;
+    xiaotai_live_display_t out = make_display_sentinel();
+    assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK);
+    assert(needs == (XIAOTAI_NEED_AUDIO_IN | XIAOTAI_NEED_PCM_IN | XIAOTAI_NEED_DISPLAY | XIAOTAI_NEED_KEY));
+    assert(out.width == 128U && out.height == 64U && out.strip_rows == 8U && !out.swap_bytes);
+    assert(out.present != NULL && out.poll != NULL);
+    assert(g.clear_calls == 8 && g.backlight_calls == 0 && g.key_poll_calls == 20);
+
+    /* Odd coordinates/dimensions are permitted when EVEN_AREAS/EVEN_ROWS are not set. */
+    const uint16_t pixels[3 * 5] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+    assert(out.present(1U, 1U, 3U, 5U, pixels) == XIAOTAI_OK);
+    assert(g.last_rect.x == 1U && g.last_rect.y == 1U && g.last_rect.width == 3U && g.last_rect.height == 5U);
+    assert(g.last_pixels_ptr != pixels);
+
+    /* poll() works without read_touch. */
+    xiaotai_live_input_t in = {.keys = 99U, .x = 5U, .y = 6U, .down = true};
+    g.next_key_raw = XIAOTAI_INPUT_PRESSED | XIAOTAI_INPUT_LONG_PRESS;
+    assert(out.poll(&in) == XIAOTAI_OK);
+    assert(in.keys == XIAOTAI_LIVE_KEY_PRESSED && !in.down && in.x == 0U && in.y == 0U);
+    puts("hal_live_display_no_swap: ok");
+}
+#endif
+
+#if LIVE_DISPLAY_MODE == 2
+static void run_headless_key(void)
+{
+    xiaotai_mem_host_clear();
+    uint32_t needs = s_needs_sentinel;
+    xiaotai_live_display_t out = make_display_sentinel();
+    assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK);
+    assert(needs == (XIAOTAI_NEED_AUDIO_IN | XIAOTAI_NEED_PCM_IN | XIAOTAI_NEED_KEY));
+    assert(!(needs & (XIAOTAI_NEED_DISPLAY | XIAOTAI_NEED_TOUCH)));
+    assert(out.width == 0U && out.height == 0U && out.strip_rows == 0U && !out.swap_bytes);
+    assert(out.present == NULL && out.poll != NULL);
+    assert(g.key_open_calls == 1 && g.key_poll_calls == 20);
+    assert(xiaotai_mem_host_allocations() == 0U && xiaotai_mem_host_outstanding() == 0);
+
+    xiaotai_live_input_t in = {.keys = 0xFFU, .x = 12U, .y = 34U, .down = true};
+    g.next_key_raw = XIAOTAI_INPUT_PRESSED | XIAOTAI_INPUT_CLICK;
+    assert(out.poll(&in) == XIAOTAI_OK);
+    assert(in.keys == XIAOTAI_LIVE_KEY_PRESSED && !in.down && in.x == 0U && in.y == 0U);
+
+    g.next_key_raw = XIAOTAI_INPUT_RELEASED;
+    assert(out.poll(&in) == XIAOTAI_OK);
+    assert(in.keys == XIAOTAI_LIVE_KEY_RELEASED && !in.down);
+
+    /* Idempotency on keyed headless. */
+    uint32_t needs2 = 0U;
+    xiaotai_live_display_t out2 = make_display_sentinel();
+    assert(xiaotai_hal_live_prepare(&needs2, &out2) == XIAOTAI_OK);
+    assert(needs2 == needs && display_equals(&out2, &out));
+    assert(g.key_open_calls == 1 && g.key_poll_calls == 22);
+    puts("hal_live_display_headless_key: ok");
+}
+#endif
+
+#if LIVE_DISPLAY_MODE == 3
+static void run_headless_empty(void)
+{
+    xiaotai_mem_host_clear();
+    uint32_t needs = s_needs_sentinel;
+    xiaotai_live_display_t out = make_display_sentinel();
+    assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK);
+    assert(needs == (XIAOTAI_NEED_AUDIO_IN | XIAOTAI_NEED_PCM_IN));
+    assert(display_is_zero(&out));
+    assert(xiaotai_mem_host_allocations() == 0U && xiaotai_mem_host_outstanding() == 0);
+
+    uint32_t needs2 = 0U;
+    xiaotai_live_display_t out2 = make_display_sentinel();
+    assert(xiaotai_hal_live_prepare(&needs2, &out2) == XIAOTAI_OK);
+    assert(needs2 == needs && display_is_zero(&out2));
+    puts("hal_live_display_headless_empty: ok");
+}
+#endif
+
+#if LIVE_DISPLAY_MODE == 4
+static void expect_prepare_fail(xiaotai_err_t expected_err)
+{
+    uint32_t needs = s_needs_sentinel;
+    xiaotai_live_display_t out = make_display_sentinel();
+    const xiaotai_live_display_t sentinel = out;
+    assert(xiaotai_hal_live_prepare(&needs, &out) == expected_err);
+    assert(needs == s_needs_sentinel);
+    assert(display_equals(&out, &sentinel));
+    assert(xiaotai_mem_host_outstanding() == 0);
+}
+
+static void run_rollback_and_retry(void)
+{
+    const xiaotai_display_desc_t good_desc = s_display.desc;
+    xiaotai_mem_host_clear();
+
+    /* 1. Unsupported pixel format. */
+    s_display.desc = good_desc;
+    s_display.desc.pixel = XIAOTAI_PIXEL_MONO1;
+    expect_prepare_fail(XIAOTAI_ERR_NOT_SUPPORTED);
+
+    /* 2. Unsupported rotation. */
+    s_display.desc = good_desc;
+    s_display.desc.rotation = 1U;
+    expect_prepare_fail(XIAOTAI_ERR_NOT_SUPPORTED);
+
+    /* 3. transfer_pixels too small for one row. */
+    s_display.desc = good_desc;
+    s_display.desc.transfer_pixels = 100U;
+    expect_prepare_fail(XIAOTAI_ERR_NOT_SUPPORTED);
+
+    /* 4. Non-power-of-two buffer alignment. */
+    s_display.desc = good_desc;
+    s_display.desc.buffer_align = 6U;
+    expect_prepare_fail(XIAOTAI_ERR_NOT_SUPPORTED);
+
+    /* 5. Odd width with EVEN_AREAS. */
+    s_display.desc = good_desc;
+    s_display.desc.width = 319U;
+    expect_prepare_fail(XIAOTAI_ERR_NOT_SUPPORTED);
+
+    s_display.desc = good_desc;
+
+    /* 6. DMA strip OOM. */
+    xiaotai_mem_host_fail_nth(1U);
+    expect_prepare_fail(XIAOTAI_ERR_NO_MEM);
+    assert(!xiaotai_mem_host_fail_pending());
+
+    /* 7. display->open() failure frees DMA strip. */
+    g.display_open_err = XIAOTAI_FAIL;
+    expect_prepare_fail(XIAOTAI_FAIL);
+    g.display_open_err = XIAOTAI_OK;
+
+    /* 8. Clear-black present failure on strip #2 frees DMA strip and skips backlight. */
+    g.present_calls = 0;
+    g.backlight_calls = 0;
+    g.fail_present_on_call = 2;
+    g.present_err = XIAOTAI_ERR_TIMEOUT;
+    expect_prepare_fail(XIAOTAI_ERR_TIMEOUT);
+    assert(g.backlight_calls == 0);
+    g.fail_present_on_call = 0;
+    g.present_err = XIAOTAI_OK;
+
+    /* 9. set_backlight(100) failure frees DMA strip. */
+    g.backlight_on_err = XIAOTAI_FAIL;
+    expect_prepare_fail(XIAOTAI_FAIL);
+    g.backlight_on_err = XIAOTAI_OK;
+
+    /* 10. key->open() failure turns backlight off and frees DMA strip. */
+    g.backlight_off_calls = 0;
+    g.key_open_err = XIAOTAI_ERR_INVALID_STATE;
+    expect_prepare_fail(XIAOTAI_ERR_INVALID_STATE);
+    assert(g.backlight_off_calls == 1 && g.last_backlight == 0U);
+    g.key_open_err = XIAOTAI_OK;
+
+    /* 11. Boot 20x10ms key selftest catches raw hardware event (even unmapped CLICK) -> rollback + backlight off. */
+    g.backlight_off_calls = 0;
+    g.key_poll_calls = 0;
+    g.selftest_fault_poll = 5;
+    g.selftest_fault_bits = XIAOTAI_INPUT_CLICK;
+    expect_prepare_fail(XIAOTAI_FAIL);
+    assert(g.key_poll_calls == 20);
+    assert(g.backlight_off_calls == 1 && g.last_backlight == 0U);
+    g.selftest_fault_poll = 0;
+    g.selftest_fault_bits = 0U;
+
+    /* 12. Clean retry succeeds and callbacks work. */
+    g.present_calls = 0;
+    g.clear_calls = 0;
+    g.backlight_calls = 0;
+    g.key_poll_calls = 0;
+    uint32_t needs = 0U;
+    xiaotai_live_display_t out = make_display_sentinel();
+    assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK);
+    assert(out.width == 320U && out.height == 240U && out.strip_rows == 24U);
+    assert(g.clear_calls == 10 && g.last_backlight == 100U && g.key_poll_calls == 20);
+    assert(xiaotai_mem_host_outstanding() == 1);
+
+    const uint16_t px[4] = {0x1111u, 0x2222u, 0x3333u, 0x4444u};
+    assert(out.present(0U, 0U, 2U, 2U, px) == XIAOTAI_OK);
+    xiaotai_live_input_t in = {0};
+    g.next_key_raw = XIAOTAI_INPUT_PRESSED;
+    assert(out.poll(&in) == XIAOTAI_OK && in.keys == XIAOTAI_LIVE_KEY_PRESSED);
+    puts("hal_live_display_rollback: ok");
+}
+#endif
+
+#if LIVE_DISPLAY_MODE == 5
+static void run_board_fail(void)
+{
+    xiaotai_mem_host_clear();
+    g.board_init_err = XIAOTAI_FAIL;
+    uint32_t needs = s_needs_sentinel;
+    xiaotai_live_display_t out = make_display_sentinel();
+    const xiaotai_live_display_t sentinel = out;
+    assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_FAIL);
+    assert(needs == s_needs_sentinel && display_equals(&out, &sentinel));
+    assert(xiaotai_mem_host_allocations() == 0U && xiaotai_mem_host_outstanding() == 0);
+
+    /* Repeat call remembers board init failure and keeps outputs untouched. */
+    assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_FAIL);
+    assert(needs == s_needs_sentinel && display_equals(&out, &sentinel));
+    assert(g.board_init_calls == 1);
+    puts("hal_live_display_board_fail: ok");
+}
+#endif
+
+int main(void)
+{
+#if LIVE_DISPLAY_MODE == 0
+    run_headed_full();
+#elif LIVE_DISPLAY_MODE == 1
+    run_headed_no_swap();
+#elif LIVE_DISPLAY_MODE == 2
+    run_headless_key();
+#elif LIVE_DISPLAY_MODE == 3
+    run_headless_empty();
+#elif LIVE_DISPLAY_MODE == 4
+    run_rollback_and_retry();
+#elif LIVE_DISPLAY_MODE == 5
+    run_board_fail();
+#else
+#error "Unknown LIVE_DISPLAY_MODE"
+#endif
+    return 0;
+}

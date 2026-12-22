@@ -13,3 +13,17 @@ xiaotai_host_test(hal_audio_aec SOURCES audio_aec_test.c LINK xiaotai_hal)
 target_sources(hal_audio_aec PRIVATE ../src/audio_aec.c)
 target_compile_definitions(hal_audio_aec PRIVATE XIAOTAI_AUDIO_AEC=1)
 target_include_directories(hal_audio_aec PRIVATE "${aec_dir}")
+
+foreach(case
+        "hal_live_display:0"
+        "hal_live_display_no_swap:1"
+        "hal_live_display_headless_key:2"
+        "hal_live_display_headless_empty:3"
+        "hal_live_display_rollback:4"
+        "hal_live_display_board_fail:5")
+    string(REPLACE ":" ";" pair "${case}")
+    list(GET pair 0 target)
+    list(GET pair 1 mode)
+    xiaotai_host_test(${target} SOURCES live_display_test.c LINK xiaotai_hal INCLUDE_ONLY xiaotai_framework)
+    target_compile_definitions(${target} PRIVATE LIVE_DISPLAY_MODE=${mode})
+endforeach()
