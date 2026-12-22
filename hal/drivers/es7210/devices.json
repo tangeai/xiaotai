@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "devices": {
+    "es7210": {
+      "role": "audio",
+      "models": ["ES7210"],
+      "buses": ["i2c"],
+      "required_pins": [],
+      "required_parameters": ["address", "rate_hz", "mclk_hz", "sclk_hz", "bits", "format", "mask", "gain_half_db"],
+      "optional_parameters": [],
+      "capabilities": ["adc_gain", "adc_mute", "standby", "i2s", "tdm_i2s"],
+      "sdk_components": [],
+      "targets": ["esp32s3", "host"]
+    }
+  }
+}
