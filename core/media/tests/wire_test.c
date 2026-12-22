@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "camera_fixture.h"
 #include "encoder_internal.h"
+#include <pthread.h>
 #include <string.h>
 
 static const uint8_t key[] = {0, 0, 0, 1, 0x67, 66, 0, 30, 0x80, 0, 0, 1, 0x68, 1, 0x80, 0, 0, 1, 0x65, 0x80};
@@ -27,6 +28,38 @@ static unsigned starts, finishes, attempts, packets, delivered;
 static int device;
 static xiaotai_signal_t pending, proceed;
 
+/* The camera worker identifies each loan by its monotonically increasing
+ * ordinal. Only the loan held across stop may bypass the encoder. */
+static unsigned stop_loan, encoded_loan, direct_returns;
+static bool fenced;
+
+static void borrowed_frame(void)
+{
+    assert(borrowed <= stop_loan);
+    if (borrowed != stop_loan) return;
+    xiaotai_signal_give(&pending);
+    assert(xiaotai_signal_take(&proceed, 3000));
+    fenced = true;
+}
+
+static void encoding_frame(void)
+{
+    assert(!fenced && encoded_loan != borrowed);
+    encoded_loan = borrowed;
+}
+
+static void released_frame(void)
+{
+    if (fenced) {
+        assert(borrowed == stop_loan && encoded_loan != borrowed);
+        ++direct_returns;
+    } else {
+        assert(encoded_loan == borrowed);
+    }
+    /* Exactly one busy attempt, on the second H.264 input. */
+    assert(borrowed == packets + (attempts >= 2) + direct_returns);
+}
+
 bool xiaotai_h264_available(void) { return available; }
 bool xiaotai_jpeg_available(void) { return available; }
 
@@ -43,6 +76,7 @@ xiaotai_err_t xiaotai_h264_encode(xiaotai_h264_encoder_t *e, const xiaotai_camer
                                   xiaotai_h264_packet_t *p)
 {
     assert((void *)e == &device && f->format == XIAOTAI_CAMERA_YUV420_PAIRED);
+    encoding_frame();
     ++attempts;
     xiaotai_delay_ms(1);
     if (attempts == 2) return XIAOTAI_ERR_BUSY;
@@ -76,6 +110,7 @@ xiaotai_err_t xiaotai_jpeg_open_reserved(const xiaotai_jpeg_config_t *c, size_t 
 xiaotai_err_t xiaotai_jpeg_encode(xiaotai_jpeg_encoder_t *e, const xiaotai_camera_frame_t *f, xiaotai_jpeg_packet_t *p)
 {
     assert((void *)e == &device && f->format == XIAOTAI_CAMERA_YUV422);
+    encoding_frame();
     *p = (xiaotai_jpeg_packet_t){image, sizeof image, 5};
     ++packets;
     return XIAOTAI_OK;
@@ -108,6 +143,34 @@ static xiaotai_frame_result_t receive(uint64_t g, const xiaotai_media_frame_t *f
     return XIAOTAI_FRAME_OK;
 }
 
+static void *stop_stream(void *arg)
+{
+    uint64_t g = *(uint64_t *)arg;
+    assert(xiaotai_media_stop(g, 0) == (g == 3 ? XIAOTAI_MEDIA_IO : XIAOTAI_MEDIA_OK));
+    return NULL;
+}
+
+static void stop_during_borrow(uint64_t g)
+{
+    assert(xiaotai_signal_take(&pending, 3000));
+    assert(borrowed == stop_loan && returned + 1 == borrowed);
+    unsigned before = packets, direct = direct_returns;
+    pthread_t controller;
+    assert(!pthread_create(&controller, NULL, stop_stream, &g));
+    int64_t end = xiaotai_time_us() + 3000000;
+    xiaotai_frame_result_t result;
+    do {
+        assert(xiaotai_time_us() < end);
+        result = xiaotai_media_take(g, XIAOTAI_FRAME_VIDEO, receive);
+    } while (result == XIAOTAI_FRAME_AGAIN);
+    assert(result == XIAOTAI_FRAME_INACTIVE);
+    xiaotai_signal_give(&proceed);
+    assert(!pthread_join(controller, NULL));
+    assert(returned == stop_loan && borrowed == returned && direct_returns == direct + 1 && packets == before);
+    fenced = false;
+    stop_loan = returned + 2; /* Subsequent runs each deliver one packet. */
+}
+
 int main(void)
 {
     camera_desc = (xiaotai_camera_desc_t){.formats = XIAOTAI_CAMERA_YUV420_PAIRED | XIAOTAI_CAMERA_JPEG,
@@ -117,6 +180,9 @@ int main(void)
     xiaotai_media_config_t cfg = {.video = XIAOTAI_VIDEO_H264};
     assert(xiaotai_media_prepare(1, &cfg) == XIAOTAI_MEDIA_UNSUPPORTED);
     available = true;
+    on_camera_borrow = borrowed_frame;
+    on_camera_release = released_frame;
+    stop_loan = 7; /* Five packets, one busy attempt, then the stop loan. */
     assert(!xiaotai_media_prepare(2, &cfg));
     assert(!xiaotai_media_enable_loopback(2, false, true));
     assert(!xiaotai_media_start(2));
@@ -130,16 +196,11 @@ int main(void)
     xiaotai_media_diagnostics_t d;
     assert(!xiaotai_media_finalize_loopback(2) && !xiaotai_media_get_diagnostics(2, &d));
     assert(d.video_loopback == XIAOTAI_LOOPBACK_FAIL && d.video_drops == 3);
-    assert(d.raw_frames >= 6 && d.raw_checked == d.raw_frames && d.raw_invalid == d.raw_checked);
+    assert(d.raw_frames == 6 && d.raw_checked == d.raw_frames && d.raw_invalid == d.raw_checked);
     assert(d.encode_us > 0);
     assert(d.raw_width == 320 && d.raw_height == 238 && d.raw_bytes == 320 * 240 * 2);
-    assert(!xiaotai_media_stop(2, 0));
+    stop_during_borrow(2);
     assert(delivered == 5 && finishes == 1 && attempts == packets + 1);
-    xiaotai_signal_deinit(&pending);
-    xiaotai_signal_deinit(&proceed);
-
-    assert(borrowed == returned && (returned == attempts || returned == attempts + 1));
-    unsigned before = returned, before_packets = packets;
     make_image();
     camera_desc.formats = XIAOTAI_CAMERA_YUV422;
     camera_desc.max_height = 240;
@@ -148,11 +209,8 @@ int main(void)
     assert(!xiaotai_media_prepare(3, &cfg) && !xiaotai_media_start(3));
     assert(!poll_video(3, receive));
     assert(!xiaotai_media_get_diagnostics(3, &d) && !d.video_loopback && !d.video_drops);
-    assert(xiaotai_media_stop(3, 0) == XIAOTAI_MEDIA_IO);
+    stop_during_borrow(3);
     assert(starts == 2 && finishes == starts && !powered && opened == closed);
-    /* Stop may return one raw loan per run before encoding it. */
-    unsigned jpeg_loans = returned - before, jpeg_packets = packets - before_packets;
-    assert(borrowed == returned && (jpeg_loans == jpeg_packets || jpeg_loans == jpeg_packets + 1));
     camera_desc.formats = XIAOTAI_CAMERA_YUV420_PAIRED;
     camera_desc.max_height = 238;
     cfg.video = XIAOTAI_VIDEO_H264;
@@ -170,6 +228,9 @@ int main(void)
         assert(!xiaotai_media_finalize_loopback(g));
         assert(!xiaotai_media_get_diagnostics(g, &d));
         assert(d.video_loopback == (g == 4 ? XIAOTAI_LOOPBACK_PASS : XIAOTAI_LOOPBACK_FAIL));
-        assert(!xiaotai_media_stop(g, 0));
+        stop_during_borrow(g);
     }
+    assert(direct_returns == 5);
+    xiaotai_signal_deinit(&pending);
+    xiaotai_signal_deinit(&proceed);
 }

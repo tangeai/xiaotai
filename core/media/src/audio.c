@@ -127,15 +127,24 @@ static void capture(void *arg)
                     if (!settle) last = overruns(m);
                 }
             } else {
-                uint32_t now = overruns(m);
-                delta = now - last;
-                last = now;
+                /* Admit the sample before the gate closes. Reads that finish
+                 * after closure cannot charge the closed interval. */
+                media_lock();
+                bool sample = epoch == s->epoch;
+                s->sampling_overruns = sample;
+                media_unlock();
+                if (sample) {
+                    uint32_t now = overruns(m);
+                    delta = now - last;
+                    last = now;
+                }
             }
         }
         media_lock();
         s->reading = false;
         if (bad) media_add(&s->diag.audio_read_errors, 1);
-        if (epoch == s->epoch) media_add(&s->diag.capture_overruns, delta);
+        media_add(&s->diag.capture_overruns, delta);
+        s->sampling_overruns = false;
         media_unlock();
         if (bad) {
             if (err != XIAOTAI_ERR_TIMEOUT) media_fault(s);

@@ -17,6 +17,16 @@ typedef struct expected {
     uint8_t bytes[];
 } expected_t;
 
+/* Charge the complete allocation, including the queue node. Subtract
+ * before adding so even an unrepresentable allocation cannot wrap. */
+static inline bool media_copy_fits(xiaotai_frame_kind_t kind, size_t frames, size_t used, size_t payload)
+{
+    const bool audio = kind == XIAOTAI_FRAME_AUDIO;
+    const size_t limit = audio ? 64U * 1024U : 256U * 1024U;
+    return frames < (audio ? 256U : 8U) && used <= limit - sizeof(expected_t) &&
+           payload <= limit - sizeof(expected_t) - used;
+}
+
 typedef struct {
     uint64_t low;
     uint32_t high;
@@ -26,6 +36,7 @@ typedef struct {
     bool ready, busy, copying;
     xiaotai_loopback_result_t *result;
     expected_t *first, *last;
+    size_t pending_frames, pending_bytes;
     xiaotai_task_t caller;
 } media_lane_t;
 
@@ -46,7 +57,7 @@ typedef struct {
     const xiaotai_audio_input_t *mic;
     const xiaotai_audio_output_t *speaker;
     unsigned slot, epoch;
-    bool park_input, reading, park_output, writing;
+    bool park_input, reading, sampling_overruns, park_output, writing;
     int16_t *input, *output;
     uint8_t encoded[XIAOTAI_PCMA_UP_BYTES];
     /* One end marker per sample preserves arbitrary packet boundaries. */
@@ -72,7 +83,8 @@ typedef struct {
 } media_session_t;
 
 /* One device lock guards phase, queues, worker counts and callback identities.
- * Never hold it over device operations, allocations, waits or callbacks. */
+ * Never hold it over device operations, allocations, waits or callbacks.
+ * Free retired diagnostic copies before unlocking to enforce the byte cap. */
 void media_lock(void);
 void media_unlock(void);
 void media_pause_locked(void);

@@ -3,6 +3,8 @@
 
 unsigned borrowed, returned, powered, opened, closed;
 bool fail_open, terminal_open;
+void (*on_camera_borrow)(void);
+void (*on_camera_release)(void);
 const uint8_t jpeg[] = {255, 216, 1, 2, 255, 217};
 static xiaotai_camera_mode_t mode;
 xiaotai_camera_desc_t camera_desc;
@@ -42,6 +44,7 @@ static xiaotai_err_t borrow(void *p, xiaotai_camera_frame_t *frame)
     (void)p;
     assert(borrowed == returned && xiaotai_task_is_current(&owner));
     ++borrowed;
+    if (on_camera_borrow) on_camera_borrow();
     if (camera_desc.formats) {
         *frame = (xiaotai_camera_frame_t){.data = raw, .size = sizeof raw, .width = mode.width,
             .height = mode.height, .rows = 240, .format = mode.format, .captured_us = 42000};
@@ -55,6 +58,7 @@ static xiaotai_err_t release(void *p, xiaotai_camera_frame_t *f)
 {
     (void)p;
     assert(f->data == (camera_desc.formats ? raw : jpeg) && borrowed == returned + 1 && xiaotai_task_is_current(&owner));
+    if (on_camera_release) on_camera_release();
     ++returned;
     return XIAOTAI_OK;
 }
