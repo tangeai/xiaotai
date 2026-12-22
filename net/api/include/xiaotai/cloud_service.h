@@ -64,6 +64,18 @@ xiaotai_err_t xiaotai_cloud_service_session_login(
     const xiaotai_cloud_service_login_fields *in,
     uint32_t timeout_ms);
 
+/* 由可阻塞工作线程串行调用，沿用 session_login 的准入、超时和返回码。
+ * 防重号标识 client_id 为 NULL 或空串时等价于 session_login；否则须以 NUL 结尾，
+ * 不含终止符最多 64 字节，超长返回 XIAOTAI_ERR_INVALID_SIZE，不截断。
+ * 输入仅借至返回。成功时按登录代复制标识，失败不改变已有登录代。置换和销毁时
+ * 擦除旧副本，重登未提供标识或传空串时不得沿用上代标识。
+ * 标识仅传给 RTC 启动，不用于 MQTT、临时绑定或登录指纹，也不得从三者推导或复用。 */
+xiaotai_err_t xiaotai_cloud_service_session_login_with_client_id(
+    xiaotai_cloud_service_session *s,
+    const xiaotai_cloud_service_login_fields *login,
+    const char *client_id,
+    uint32_t timeout_ms);
+
 /* login、online_stop、bind_close、destroy 与拒接同锁准入。拒接在先，重登及普通关闭
  * 返回 BUSY，不换凭据。切换在先，拒绝新请求。destroy 先封门，在途调用或清理未排空
  * 返回 BUSY 并保留指针，仅允许排空和继续销毁。关闭幂等，清理未完 BUSY，销毁成功
