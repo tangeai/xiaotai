@@ -191,21 +191,49 @@ static void failed_open_and_close(bool board)
     finish();
 }
 
-/* With capture still open, reopening playback skips start(). The failed
- * close must have invalidated the previous confirmed "on" state. */
-static void close_while_capturing(void)
+/* Capture keeps the shared device running. Reopening playback must confirm
+ * the amplifier is off without restarting capture. */
+static void close_while_capturing(bool board)
 {
-    create(-1, false, true);
+    create(board ? -1 : AMP_PIN, false, board);
     assert(in->open(in->self) == XIAOTAI_OK);
+    const unsigned active_handles = handles;
+    assert(active_handles && amp.writes == 1 && !amp.level);
     assert(out->open(out->self) == XIAOTAI_OK);
+    assert(amp.writes == 1);
     assert(out->set_enabled(out->self, true) == XIAOTAI_OK);
+    assert(out->open(out->self) == XIAOTAI_OK);
+    assert(amp.writes == 2 && amp.level && amp.delays == 1);
+
     amp.board_error = XIAOTAI_ERR_TIMEOUT;
+    amp.gpio_error = ESP_ERR_TIMEOUT;
     assert(out->close(out->self) == XIAOTAI_ERR_TIMEOUT);
-    assert(handles && amp.writes == 3 && !amp.level);
+    assert(handles == active_handles && amp.writes == 3 && !amp.level);
+
+    amp.board_error = XIAOTAI_ERR_NOT_FOUND;
+    amp.gpio_error = ESP_FAIL;
+    const xiaotai_err_t expected = board ? XIAOTAI_ERR_NOT_FOUND : XIAOTAI_FAIL;
+    assert(out->open(out->self) == expected);
+    check_error(expected);
+    assert(out->set_enabled(out->self, true) == XIAOTAI_ERR_INVALID_STATE);
+    assert(amp.writes == 4 && !amp.level && amp.delays == 1);
+    assert(handles == active_handles);
+    xiaotai_audio_es8311_report(in, check_report, "running (opens 1,");
+    /* The I2S stub has no samples. A closed input would reject the read. */
+    int16_t frame[2];
+    size_t size;
+    assert(in->read(in->self, frame, sizeof(frame), &size) == XIAOTAI_ERR_TIMEOUT);
+    assert(size == 0);
+
     amp.board_error = XIAOTAI_OK;
+    amp.gpio_error = ESP_OK;
     assert(out->open(out->self) == XIAOTAI_OK);
+    assert(amp.writes == 5 && !amp.level && amp.delays == 1);
+    assert(out->set_enabled(out->self, false) == XIAOTAI_OK);
+    assert(amp.writes == 5);
     assert(out->set_enabled(out->self, true) == XIAOTAI_OK);
-    assert(amp.writes == 4 && amp.level && amp.delays == 2);
+    assert(amp.writes == 6 && amp.level && amp.delays == 2);
+    xiaotai_audio_es8311_report(in, check_report, "running (opens 1,");
     assert(in->close(in->self) == XIAOTAI_OK);
     finish();
 }
@@ -220,7 +248,8 @@ int main(void)
     disable_retry(true);
     failed_open_and_close(true);
     failed_open_and_close(false);
-    close_while_capturing();
+    close_while_capturing(true);
+    close_while_capturing(false);
 
     create(-1, false, false);
     assert(out->open(out->self) == XIAOTAI_OK);

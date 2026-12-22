@@ -362,7 +362,11 @@ static es8311_t *of_output(void *self) { return self; }
 static xiaotai_err_t output_open(void *self)
 {
     es8311_t *a = of_output(self);
-    const xiaotai_err_t err = start(a);
+    xiaotai_err_t err = start(a);
+    /* Capture can keep the device running after a failed amplifier shutdown.
+     * In that case start() did not confirm the amplifier is off. */
+    if (err == XIAOTAI_OK && !a->output_open && (!a->amp_known || a->amp_on))
+        err = set_amp(a, false);
     if (err == XIAOTAI_OK) a->output_open = true;
     return err;
 }
