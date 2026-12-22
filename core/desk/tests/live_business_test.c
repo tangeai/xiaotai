@@ -58,6 +58,8 @@ typedef struct {
     bool last_dial_video;
     bool auto_rtc_connect;
     bool defer_rtc_connect;
+    bool enforce_monotonic_rtc_gen;
+    uint64_t highest_rtc_gen;
     uint64_t last_rtc_gen;
     xiaotai_cloud_service_rtc_mode last_rtc_mode;
 } fake_cloud_t;
@@ -184,6 +186,12 @@ static xiaotai_err_t fc_rtc_start(xiaotai_cloud_service_session *s, xiaotai_clou
         return g_cloud.rtc_idle_err;
     }
     ++g_cloud.rtc_start_calls;
+    if (g_cloud.enforce_monotonic_rtc_gen) {
+        if (generation == 0U || generation <= g_cloud.highest_rtc_gen) {
+            return XIAOTAI_ERR_INVALID_STATE;
+        }
+        g_cloud.highest_rtc_gen = generation;
+    }
     if (g_cloud.rtc_start_err != XIAOTAI_OK) return g_cloud.rtc_start_err;
     if (g_cloud.auto_rtc_connect && !g_cloud.defer_rtc_connect) {
         xiaotai_cloud_service_rtc_event ev = {.generation = generation,
@@ -254,6 +262,9 @@ typedef struct {
     bool last_transmit;
     unsigned volume;
     bool muted;
+    bool enforce_monotonic_media_gen;
+    uint64_t highest_media_gen;
+    uint32_t start_delay_ms;
     uint64_t last_gen;
 } fake_media_t;
 
@@ -266,6 +277,12 @@ static xiaotai_media_status_t fm_prepare(uint64_t generation, const xiaotai_medi
     (void)policy;
     (void)profile;
     ++g_media.prepare_calls;
+    if (g_media.enforce_monotonic_media_gen) {
+        if (generation == 0U || generation <= g_media.highest_media_gen) {
+            return XIAOTAI_MEDIA_STATE;
+        }
+        g_media.highest_media_gen = generation;
+    }
     g_media.last_gen = generation;
     return g_media.prepare_status;
 }
@@ -274,6 +291,9 @@ static xiaotai_media_status_t fm_start(uint64_t generation)
 {
     ++g_media.start_calls;
     g_media.last_gen = generation;
+    if (g_media.start_delay_ms > 0U) {
+        xiaotai_delay_ms(g_media.start_delay_ms);
+    }
     return g_media.start_status;
 }
 
@@ -375,7 +395,13 @@ static xiaotai_ui_snapshot_t wait_for_call_state(uint64_t gen, uint8_t want_stat
     for (;;) {
         settle();
         xiaotai_ui_snapshot_t s = snap_now();
-        if (s.call.generation == gen && s.call.state == want_state) return s;
+        if (s.call.generation == gen && s.call.state == want_state) {
+            /* Drain any in-flight owner handler that just published want_state
+             * so all companion fields (e.g. media_ready, last_rtc_gen) are
+             * fully committed before returning. */
+            settle();
+            return snap_now();
+        }
         if (xiaotai_time_us() >= deadline) return s;
         xiaotai_delay_ms(5U);
     }
@@ -916,15 +942,324 @@ static void test_device_lookup_external_gate_and_setup_states(void)
     puts("  [pass] device_lookup_external_gate_and_setup_states");
 }
 
-int main(void)
+static void test_p0_1_old_rtc_drain_busy_waits_for_closed(void)
 {
+    boot_env(300U, 500U);
+    g_cloud.defer_rtc_connect = true;
+
+    /* Start AI and mark it active. */
+    xiaotai_ui_request_t req = make_req(XIAOTAI_UI_AI_START, 0);
+    assert(xiaotai_ui_post(&req) == XIAOTAI_OK);
+    settle();
+    const uint64_t ai_rtc_gen = g_cloud.last_rtc_gen;
+    assert(ai_rtc_gen > 0U);
+    xiaotai_cloud_service_rtc_event ev = {.generation = ai_rtc_gen,
+                                          .state = XIAOTAI_CLOUD_SERVICE_RTC_CONNECTED,
+                                          .result = XIAOTAI_OK};
+    assert(xiaotai_live_feed_rtc_event(&ev) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().ai.state == XIAOTAI_UI_SESSION_ACTIVE);
+
+    /* Incoming call rings while AI runs. */
+    const xiaotai_cloud_service_call_signal sig = {
+        .online_generation = 1U,
+        .kind = XIAOTAI_CLOUD_SERVICE_CALL_INCOMING,
+        .room_id = "p0-1-room",
+        .caller_id = "p0-1-peer",
+    };
+    assert(xiaotai_live_feed_call_signal(&sig) == XIAOTAI_OK);
+    settle();
+    const uint64_t call_gen = snap_now().call.generation;
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_RINGING);
+
+    /* Old RTC drain returns BUSY: handover MUST NOT self-report complete! */
+    g_cloud.rtc_idle_err = XIAOTAI_ERR_BUSY;
+    const unsigned rtc_starts_before = g_cloud.rtc_start_calls;
+    req = make_req(XIAOTAI_UI_ANSWER, call_gen);
+    assert(xiaotai_ui_post(&req) == XIAOTAI_OK);
+    settle();
+    xiaotai_delay_ms(20U);
+    settle();
+
+    xiaotai_ui_snapshot_t s = snap_now();
+    assert(g_cloud.rtc_idle_calls >= 1U);
+    assert(s.call.state == XIAOTAI_UI_CALL_ANSWERING);
+    assert(s.call.previous_released == 0U);
+    assert(g_cloud.rtc_start_calls == rtc_starts_before);
+
+    /* Unrelated CLOSED event must NOT complete handover. */
+    ev = (xiaotai_cloud_service_rtc_event){.generation = ai_rtc_gen + 77U,
+                                           .state = XIAOTAI_CLOUD_SERVICE_RTC_CLOSED,
+                                           .result = XIAOTAI_OK};
+    assert(xiaotai_live_feed_rtc_event(&ev) == XIAOTAI_OK);
+    settle();
+    s = snap_now();
+    assert(s.call.state == XIAOTAI_UI_CALL_ANSWERING && s.call.previous_released == 0U);
+
+    /* Real CLOSED for draining AI RTC generation completes handover -> CONNECTING. */
+    g_cloud.rtc_idle_err = XIAOTAI_OK;
+    ev = (xiaotai_cloud_service_rtc_event){.generation = ai_rtc_gen,
+                                           .state = XIAOTAI_CLOUD_SERVICE_RTC_CLOSED,
+                                           .result = XIAOTAI_OK};
+    assert(xiaotai_live_feed_rtc_event(&ev) == XIAOTAI_OK);
+    s = wait_for_call_state(call_gen, XIAOTAI_UI_CALL_CONNECTING, 1000U);
+    assert(s.call.state == XIAOTAI_UI_CALL_CONNECTING);
+    assert(s.call.previous_released == 1U && s.call.media_ready == 1U);
+    assert(g_cloud.rtc_start_calls == rtc_starts_before + 1U);
+
+    /* Cloud CONNECTED for call RTC generation commits TALKING. */
+    ev = (xiaotai_cloud_service_rtc_event){.generation = g_cloud.last_rtc_gen,
+                                           .state = XIAOTAI_CLOUD_SERVICE_RTC_CONNECTED,
+                                           .result = XIAOTAI_OK};
+    assert(xiaotai_live_feed_rtc_event(&ev) == XIAOTAI_OK);
+    s = wait_for_call_state(call_gen, XIAOTAI_UI_CALL_TALKING, 1000U);
+    assert(s.call.state == XIAOTAI_UI_CALL_TALKING && s.call.ringing == 0U);
+    puts("  [pass] p0_1_old_rtc_drain_busy_waits_for_closed");
+}
+
+static void test_p0_2_ai_during_ringing_monotonic_rtc_generation(void)
+{
+    boot_env(400U, 500U);
+    g_cloud.defer_rtc_connect = true;
+    g_cloud.enforce_monotonic_rtc_gen = true;
+    g_media.enforce_monotonic_media_gen = true;
+
+    /* 1. Incoming call arrives FIRST -> allocates lower business call_gen. */
+    const xiaotai_cloud_service_call_signal sig = {
+        .online_generation = 1U,
+        .kind = XIAOTAI_CLOUD_SERVICE_CALL_INCOMING,
+        .room_id = "p0-2-room",
+        .caller_id = "p0-2-peer",
+    };
+    assert(xiaotai_live_feed_call_signal(&sig) == XIAOTAI_OK);
+    settle();
+    xiaotai_ui_snapshot_t s = snap_now();
+    assert(s.call.state == XIAOTAI_UI_CALL_RINGING);
+    const uint64_t call_gen = s.call.generation;
+
+    /* 2. While call is ringing, AI starts and consumes a HIGHER RTC generation. */
+    xiaotai_ui_request_t req = make_req(XIAOTAI_UI_AI_START, 0);
+    assert(xiaotai_ui_post(&req) == XIAOTAI_OK);
+    settle();
+    s = snap_now();
+    assert(s.ai.state == XIAOTAI_UI_SESSION_CONNECTING && s.ai.generation > call_gen);
+    const uint64_t ai_rtc_gen = g_cloud.last_rtc_gen;
+    assert(ai_rtc_gen > call_gen);
+    xiaotai_cloud_service_rtc_event ev = {.generation = ai_rtc_gen,
+                                          .state = XIAOTAI_CLOUD_SERVICE_RTC_CONNECTED,
+                                          .result = XIAOTAI_OK};
+    assert(xiaotai_live_feed_rtc_event(&ev) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().ai.state == XIAOTAI_UI_SESSION_ACTIVE);
+
+    /* 3. Answering the ringing call MUST allocate a strictly higher RTC gen
+     *    than ai_rtc_gen while preserving business call_gen in UI snapshot. */
+    req = make_req(XIAOTAI_UI_ANSWER, call_gen);
+    assert(xiaotai_ui_post(&req) == XIAOTAI_OK);
+    s = wait_for_call_state(call_gen, XIAOTAI_UI_CALL_CONNECTING, 1000U);
+    assert(s.call.state == XIAOTAI_UI_CALL_CONNECTING);
+    assert(s.call.generation == call_gen);
+    assert(s.call.previous_released == 1U && s.call.media_ready == 1U);
+    const uint64_t call_rtc_gen = g_cloud.last_rtc_gen;
+    assert(call_rtc_gen > ai_rtc_gen);
+    assert(g_media.last_gen == call_rtc_gen);
+
+    /* 4. Stale RTC events carrying business call_gen or ai_rtc_gen are ignored. */
+    ev = (xiaotai_cloud_service_rtc_event){.generation = call_gen,
+                                           .state = XIAOTAI_CLOUD_SERVICE_RTC_CONNECTED,
+                                           .result = XIAOTAI_OK};
+    assert(xiaotai_live_feed_rtc_event(&ev) == XIAOTAI_OK);
+    ev.generation = ai_rtc_gen;
+    assert(xiaotai_live_feed_rtc_event(&ev) == XIAOTAI_OK);
+    settle();
+    s = snap_now();
+    assert(s.call.state == XIAOTAI_UI_CALL_CONNECTING && s.call.cloud_connected == 0U);
+
+    /* 5. Real RTC_CONNECTED for call_rtc_gen commits TALKING cleanly. */
+    ev = (xiaotai_cloud_service_rtc_event){.generation = call_rtc_gen,
+                                           .state = XIAOTAI_CLOUD_SERVICE_RTC_CONNECTED,
+                                           .result = XIAOTAI_OK};
+    assert(xiaotai_live_feed_rtc_event(&ev) == XIAOTAI_OK);
+    s = wait_for_call_state(call_gen, XIAOTAI_UI_CALL_TALKING, 1000U);
+    assert(s.call.state == XIAOTAI_UI_CALL_TALKING && s.call.generation == call_gen);
+    assert(g_asm.last_pump_gen == call_rtc_gen);
+
+    /* 6. Local hangup echoes business call_gen and stops call_rtc_gen. */
+    req = make_req(XIAOTAI_UI_HANGUP, call_gen);
+    assert(xiaotai_ui_post(&req) == XIAOTAI_OK);
+    s = wait_for_call_state(call_gen, XIAOTAI_UI_CALL_IDLE, 1000U);
+    assert(s.call.state == XIAOTAI_UI_CALL_IDLE && s.call.end_reason == XIAOTAI_UI_LOCAL_HANGUP);
+    assert(g_cloud.last_rtc_mode == XIAOTAI_CLOUD_SERVICE_RTC_IDLE && g_cloud.last_rtc_gen == call_rtc_gen);
+    puts("  [pass] p0_2_ai_during_ringing_monotonic_rtc_generation");
+}
+
+typedef struct {
+    uint32_t ids[XIAOTAI_FRAMEWORK_MAX_TIMERS + 4U];
+    size_t count;
+    size_t leave_free;
+} timer_fill_t;
+
+static void dummy_timer_cb(void *ctx) { (void)ctx; }
+
+static void fill_timers_owner(void *ctx)
+{
+    timer_fill_t *f = (timer_fill_t *)ctx;
+    f->count = 0U;
+    while (f->count < XIAOTAI_FRAMEWORK_MAX_TIMERS + 4U) {
+        uint32_t id = 0U;
+        if (xiaotai_timer_start(60000U, dummy_timer_cb, NULL, &id) != XIAOTAI_OK) break;
+        f->ids[f->count++] = id;
+    }
+    while (f->leave_free > 0U && f->count > 0U) {
+        xiaotai_timer_cancel(f->ids[--f->count]);
+        --f->leave_free;
+    }
+}
+
+static void free_timers_owner(void *ctx)
+{
+    timer_fill_t *f = (timer_fill_t *)ctx;
+    for (size_t i = 0U; i < f->count; ++i) {
+        xiaotai_timer_cancel(f->ids[i]);
+    }
+    f->count = 0U;
+}
+
+static void test_p0_3_deadline_enforcement_and_timer_start_failure(void)
+{
+    /* Part A: Slow media_start pushes monotonic time past answer_timeout_ms
+     * while still inside the owner handler (before on_answer_timeout can run).
+     * Monotonic deadline check MUST reject TALKING with ANSWER_TIMEOUT! */
+    boot_env(300U, 50U);
+    g_cloud.auto_rtc_connect = true;
+    g_media.start_delay_ms = 90U;
+
+    const xiaotai_cloud_service_call_signal sig = {
+        .online_generation = 1U,
+        .kind = XIAOTAI_CLOUD_SERVICE_CALL_INCOMING,
+        .room_id = "p0-3-deadline",
+        .caller_id = "p0-3-peer",
+    };
+    assert(xiaotai_live_feed_call_signal(&sig) == XIAOTAI_OK);
+    settle();
+    const uint64_t g1 = snap_now().call.generation;
+    xiaotai_ui_request_t req = make_req(XIAOTAI_UI_ANSWER, g1);
+    assert(xiaotai_ui_post(&req) == XIAOTAI_OK);
+
+    xiaotai_ui_snapshot_t s = wait_for_call_state(g1, XIAOTAI_UI_CALL_IDLE, 2000U);
+    assert(s.call.state == XIAOTAI_UI_CALL_IDLE);
+    assert(s.call.end_reason == XIAOTAI_UI_ANSWER_TIMEOUT);
+    assert(g_asm.pump_starts == 0U);
+
+    /* Part B1: Exhaust ALL framework timer slots -> CALL_INCOMING must NOT
+     * enter RINGING without an active ring timer. */
+    boot_env(300U, 300U);
+    timer_fill_t fill = {.leave_free = 0U};
+    assert(xiaotai_run(fill_timers_owner, &fill) == XIAOTAI_OK);
+    settle();
+    assert(fill.count > 0U);
+
+    assert(xiaotai_live_feed_call_signal(&sig) == XIAOTAI_OK);
+    settle();
+    s = snap_now();
+    assert(s.call.state == XIAOTAI_UI_CALL_IDLE);
+
+    assert(xiaotai_run(free_timers_owner, &fill) == XIAOTAI_OK);
+    settle();
+
+    /* Part B2: Allow 1 slot for RINGING, then exhaust remaining slots so
+     * answer timer start fails -> ANSWER MUST abort and NEVER commit TALKING! */
+    fill = (timer_fill_t){.leave_free = 1U};
+    assert(xiaotai_run(fill_timers_owner, &fill) == XIAOTAI_OK);
+    settle();
+
+    assert(xiaotai_live_feed_call_signal(&sig) == XIAOTAI_OK);
+    settle();
+    s = snap_now();
+    assert(s.call.state == XIAOTAI_UI_CALL_RINGING);
+    const uint64_t g2 = s.call.generation;
+
+    /* Answer timer must fail to start while all remaining slots are occupied. */
+    req = make_req(XIAOTAI_UI_ANSWER, g2);
+    assert(xiaotai_ui_post(&req) == XIAOTAI_OK);
+    s = wait_for_call_state(g2, XIAOTAI_UI_CALL_IDLE, 2000U);
+    assert(s.call.state == XIAOTAI_UI_CALL_IDLE);
+    assert(s.call.end_reason == XIAOTAI_UI_HANDOVER_FAILED || s.call.end_reason == XIAOTAI_UI_ANSWER_TIMEOUT);
+    assert(g_asm.pump_starts == 0U);
+
+    assert(xiaotai_run(free_timers_owner, &fill) == XIAOTAI_OK);
+    settle();
+    puts("  [pass] p0_3_deadline_enforcement_and_timer_start_failure");
+}
+
+static void test_p0_4_room_requires_cloud_and_real_assignment(void)
+{
+    boot_env(300U, 300U);
+
+    /* 1. Detach cloud session completely -> ROOM_JOIN and ROOM_JOIN_INVITE
+     *    MUST be rejected and NEVER fabricate an assignment or enter ACTIVE! */
+    xiaotai_live_set_cloud(NULL, NULL);
+    settle();
+
+    xiaotai_ui_request_t join = make_req(XIAOTAI_UI_ROOM_JOIN, 0);
+    assert(xiaotai_ui_post(&join) == XIAOTAI_OK);
+    settle();
+    xiaotai_ui_snapshot_t s = snap_now();
+    assert(s.room.state == XIAOTAI_UI_SESSION_IDLE);
+    assert(s.room_code[0] == '\0');
+
+    xiaotai_ui_request_t inv = make_req(XIAOTAI_UI_ROOM_JOIN_INVITE, 0);
+    memcpy(inv.invite.code, "007123", 7);
+    memcpy(inv.invite.password, "0042", 5);
+    assert(xiaotai_ui_post_external(&inv) == XIAOTAI_OK);
+    settle();
+    s = snap_now();
+    assert(s.room.state == XIAOTAI_UI_SESSION_IDLE);
+    assert(s.room_code[0] == '\0');
+
+    /* 2. Cloud session present but missing room_assignment/room_create ops ->
+     *    MUST reject and stay IDLE, never fabricating room-local/100001! */
+    xiaotai_live_cloud_ops_t partial = k_fake_cloud_ops;
+    partial.room_create = NULL;
+    xiaotai_live_set_cloud((xiaotai_cloud_service_session *)(uintptr_t)0x1, &partial);
+    g_cloud.assigned_room = (xiaotai_cloud_service_room){0};
+    settle();
+
+    assert(xiaotai_ui_post(&join) == XIAOTAI_OK);
+    settle();
+    s = snap_now();
+    assert(s.room.state == XIAOTAI_UI_SESSION_IDLE);
+    assert(s.room_code[0] == '\0');
+
+    partial = k_fake_cloud_ops;
+    partial.room_assignment = NULL;
+    xiaotai_live_set_cloud((xiaotai_cloud_service_session *)(uintptr_t)0x1, &partial);
+    settle();
+
+    assert(xiaotai_ui_post_external(&inv) == XIAOTAI_OK);
+    settle();
+    s = snap_now();
+    assert(s.room.state == XIAOTAI_UI_SESSION_IDLE);
+    assert(s.room_code[0] == '\0');
+    puts("  [pass] p0_4_room_requires_cloud_and_real_assignment");
+}
+
+int main(int argc, char **argv)
+{
+    const char *only = argc > 1 ? argv[1] : NULL;
     assert(xiaotai_signal_init(&s_settled) == XIAOTAI_OK);
-    test_config_and_validation();
-    test_ai_answer_three_conditions_and_second_busy();
-    test_dual_timeouts_and_stale_rejection();
-    test_issue_144_media_failure_rollback_and_cleanup_errors();
-    test_room_invite_and_local_password_projection();
-    test_device_lookup_external_gate_and_setup_states();
+    if (!only) {
+        test_config_and_validation();
+        test_ai_answer_three_conditions_and_second_busy();
+        test_dual_timeouts_and_stale_rejection();
+        test_issue_144_media_failure_rollback_and_cleanup_errors();
+        test_room_invite_and_local_password_projection();
+        test_device_lookup_external_gate_and_setup_states();
+    }
+    if (!only || !strcmp(only, "p0_1")) test_p0_1_old_rtc_drain_busy_waits_for_closed();
+    if (!only || !strcmp(only, "p0_2")) test_p0_2_ai_during_ringing_monotonic_rtc_generation();
+    if (!only || !strcmp(only, "p0_3")) test_p0_3_deadline_enforcement_and_timer_start_failure();
+    if (!only || !strcmp(only, "p0_4")) test_p0_4_room_requires_cloud_and_real_assignment();
     xiaotai_live_reset();
     xiaotai_framework_reset();
     xiaotai_signal_deinit(&s_settled);

@@ -38,6 +38,7 @@ typedef struct {
     xiaotai_live_bind_hooks_t bind_hooks;
 
     uint64_t next_gen;
+    uint64_t next_rtc_gen;
     uint64_t online_gen;
 
     /* Active session tracking (owner serialized). */
@@ -51,8 +52,14 @@ typedef struct {
     bool call_has_access;
     uint32_t ring_timer_id;
     uint32_t answer_timer_id;
+    int64_t ring_deadline_us;
+    int64_t answer_deadline_us;
     uint32_t call_activity_id;
     uint32_t fg_activity_id;
+    uint64_t call_rtc_gen;
+    uint64_t fg_rtc_gen;
+    uint64_t draining_rtc_gen;
+    xiaotai_err_t handover_drain_err;
     int64_t call_talk_start_us;
     int64_t ai_start_us;
     int64_t room_start_us;
@@ -91,6 +98,7 @@ void live_copy_utf8(char *dst, size_t cap, const char *src);
 void live_recompute_actions_locked(void);
 void live_publish_locked(void);
 uint64_t live_alloc_gen_locked(void);
+uint64_t live_alloc_rtc_gen_locked(uint64_t floor_gen);
 const xiaotai_live_media_ops_t *live_media_ops(void);
 
 /* Session/call state machine entry points (live_session.c, called on owner). */

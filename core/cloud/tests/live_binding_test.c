@@ -31,8 +31,8 @@ typedef xiaotai_cloud_service_session Session;
 typedef xiaotai_mqtt_t Client;
 
 static atomic_uint g_opens, g_publishes, g_logins, g_reports;
-static atomic_bool g_drop_puback, g_reject_commit, g_bad_readback, g_send_grant;
-static xiaotai_signal_t g_settled;
+static atomic_bool g_drop_puback, g_reject_commit, g_bad_readback, g_send_grant, g_block_report;
+static xiaotai_signal_t g_settled, g_report_entered, g_report_release;
 static const char k_grant[] =
     "{\"type\":\"auth_grant\",\"payload\":{\"device_id\":\"live-dev-01\",\"device_key\":\"live-secret-01\"}}";
 
@@ -45,6 +45,10 @@ static void respond(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_htt
                        "\"mqtt-srv\":\"mqtt://broker.test\"}";
     if (strstr(q->url, "/report")) {
         atomic_fetch_add(&g_reports, 1U);
+        if (atomic_load(&g_block_report)) {
+            xiaotai_signal_give(&g_report_entered);
+            (void)xiaotai_signal_take(&g_report_release, 10000U);
+        }
         body = "{\"code\":200,\"data\":{\"code\":\"654321\",\"temp_client_id\":\"guest\",\"temp_token\":\"tok\"}}";
     } else if (strstr(q->url, "/token")) {
         assert(xiaotai_identity_matches("live-dev-01", "live-secret-01"));
@@ -375,14 +379,60 @@ static void test_unknown_delivery_retry_and_power_loss_reboot_login(void)
     puts("  [pass] live_binding unknown_delivery_retry_and_power_loss_reboot_login");
 }
 
+static void test_p0_5_reset_timeout_while_worker_blocked_in_slow_call(void)
+{
+    Session *s = NULL;
+    atomic_store(&g_reports, 0);
+    atomic_store(&g_send_grant, false);
+    atomic_store(&g_block_report, true);
+
+    boot(true, false, &s);
+    /* Configure a realistic 10s step timeout (> 5s reset wait window) so a slow
+     * report() succeeds AFTER reset() times out; unpatched reset() zeroes fb
+     * while the worker is still inside first_bind_start() -> NULL deref! */
+    const xiaotai_live_binding_env_t slow_env = xiaotai_live_binding_env_production(
+        s, "AA:BB:CC:DD:EE:FF", 10000U, 20U,
+        identity_binding_fixture.read, identity_binding_fixture.install,
+        identity_binding_fixture.hold, identity_binding_fixture.release,
+        NULL, NULL);
+    assert(xiaotai_live_binding_configure(&slow_env) == XIAOTAI_OK);
+    uint64_t g1 = 30U;
+    assert(run_on_owner(start_cb, &g1) == XIAOTAI_OK);
+    /* Wait until bind_worker is actively blocked inside first_bind_start -> report(). */
+    assert(xiaotai_signal_take(&g_report_entered, 3000U));
+
+    /* Reset with a short timeout while worker is still blocked in report()
+     * (worker has NOT exited when reset returns). Reset MUST NOT clear/zero
+     * the fb/env still used by the live worker! */
+    xiaotai_live_binding_reset_timeout(60U);
+
+    /* Now unblock report() AFTER reset has returned: detached worker must
+     * unwind cleanly without NULL dereference, UAF, or leaking memory! */
+    atomic_store(&g_block_report, false);
+    xiaotai_signal_give(&g_report_release);
+    assert(xiaotai_live_binding_wait_workers_idle(3000U) == XIAOTAI_OK);
+
+    /* State remains clean UNBOUND after detached worker unwound. */
+    xiaotai_ui_binding_t b = {0};
+    assert(xiaotai_live_binding_state(&b) == XIAOTAI_OK && b.state == XIAOTAI_UI_UNBOUND);
+
+    assert(xiaotai_cloud_service_session_destroy(&s) == XIAOTAI_OK);
+    puts("  [pass] live_binding p0_5_reset_timeout_while_worker_blocked_in_slow_call");
+}
+
 int main(void)
 {
     assert(xiaotai_signal_init(&g_settled) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&g_report_entered) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&g_report_release) == XIAOTAI_OK);
     test_happy_path_and_external_rejection();
     test_save_failed_and_cancel_and_retry();
     test_unknown_delivery_retry_and_power_loss_reboot_login();
+    test_p0_5_reset_timeout_while_worker_blocked_in_slow_call();
     xiaotai_live_binding_reset();
     xiaotai_framework_reset();
+    xiaotai_signal_deinit(&g_report_release);
+    xiaotai_signal_deinit(&g_report_entered);
     xiaotai_signal_deinit(&g_settled);
     puts("live_binding: OK");
     return 0;

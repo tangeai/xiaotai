@@ -73,6 +73,8 @@ static inline xiaotai_live_binding_env_t xiaotai_live_binding_env_production(
 
 xiaotai_err_t xiaotai_live_binding_configure(const xiaotai_live_binding_env_t *env);
 void xiaotai_live_binding_reset(void);
+void xiaotai_live_binding_reset_timeout(uint32_t wait_ms);
+xiaotai_err_t xiaotai_live_binding_wait_workers_idle(uint32_t timeout_ms);
 xiaotai_err_t xiaotai_live_binding_action(xiaotai_ui_action_t action, uint64_t generation, bool from_external);
 xiaotai_err_t xiaotai_live_binding_state(xiaotai_ui_binding_t *out);
 xiaotai_err_t xiaotai_live_binding_recover_login(void);

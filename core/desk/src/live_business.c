@@ -87,6 +87,15 @@ uint64_t live_alloc_gen_locked(void)
     return g_live.next_gen;
 }
 
+uint64_t live_alloc_rtc_gen_locked(uint64_t floor_gen)
+{
+    uint64_t g = g_live.next_rtc_gen + 1U;
+    if (floor_gen > g) g = floor_gen;
+    if (g == 0U) g = 1U;
+    g_live.next_rtc_gen = g;
+    return g;
+}
+
 static bool fg_busy_locked(void)
 {
     return g_live.snap.ai.state != XIAOTAI_UI_SESSION_IDLE ||
