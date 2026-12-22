@@ -387,6 +387,19 @@ xiaotai_err_t xiaotai_cloud_service_online_snapshot(
     xiaotai_cloud_service_session *s,
     xiaotai_cloud_service_online_stats *out_snapshot);
 
+/* 在 rtc_connect 接纳前由串行工作线程只读复制 ai_access 返回的角色标识，
+ * 不发起 I/O，不消费引用。仅接受本会话当前登录代、当前访问代的 AI 引用；
+ * 其他来源、跨会话、重登、访问槽置换、退出或连接接纳后均为 INVALID_STATE。
+ * 仅返回非敏感 role_id，不返回凭据、令牌、端点或用户标识。副本归调用方，
+ * 引用失效不影响已取得的副本。角色缺省或为空时成功写入空串。
+ * cap 为字节数，含结尾 NUL（最多需 65 字节）。容量不足（含零）返回
+ * INVALID_SIZE，不截断。空指针 INVALID_ARG，准入冲突 BUSY，失败时清零可写输出。 */
+xiaotai_err_t xiaotai_cloud_service_ai_role_id(
+    xiaotai_cloud_service_session *s,
+    xiaotai_cloud_service_access_ref ref,
+    char *out_role_id,
+    size_t cap);
+
 /* 来电信令与 RTC 连接是两条独立的事件流。下列事件通过框架队列按来源顺序
  * 复制整个值到 data，size 为对应结构大小。订阅者在回调中复制，交工作线程
  * 按代过滤，不在回调中调用会话操作。事件不含会话指针或传输句柄。 */

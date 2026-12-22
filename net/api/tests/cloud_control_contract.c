@@ -15,6 +15,7 @@ typedef xiaotai_cloud_service_rtc_key_event Key;
 #define CHECK(name, ...) \
     _Static_assert(_Generic(&xiaotai_cloud_service_##name, \
                             xiaotai_err_t (*)(Session *, __VA_ARGS__): 1, default: 0), #name)
+CHECK(ai_role_id, xiaotai_cloud_service_access_ref, char *, size_t);
 CHECK(online_generation, uint64_t *);
 CHECK(rtc_subscribe_audio, uint64_t, uint8_t, bool);
 CHECK(rtc_request_key, uint64_t, uint8_t);

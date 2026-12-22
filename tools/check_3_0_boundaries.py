@@ -651,6 +651,9 @@ def check_include(
 def check_sources(root: Path) -> list[Finding]:
     found: list[Finding] = []
     index = header_index(root)
+    # 用仓库已登记的头位置还原 -I 搜索根，避免把不存在的同层路径当成已解析。
+    include_dirs = sorted({owner.where[:-len(key)] for key, owner in index.items()
+                           if owner.where.endswith("/include/" + key)})
     for top in tuple(LAYERS) + ("boards",):
         for path in source_files(root, top):
             name = rel(root, path)
@@ -690,6 +693,19 @@ def check_sources(root: Path) -> list[Finding]:
                     problem = ("CR-01", f"{raw_header} 通过 .. 逸出受管头文件目录")
                 else:
                     problem = check_include(caller_mod, name, text, header, index)
+                    # 引号优先取实际存在的本地头，尖括号直接搜索包含目录。
+                    # 保留原路径检查，补查 -I 能命中的真实仓库路径（含头级禁用）。
+                    if not problem and raw_header.startswith(("./", "../")) and (
+                        match[0].endswith(">") or not (path.parent / raw_header).is_file()
+                    ):
+                        for directory in include_dirs:
+                            candidate = posixpath.normpath(posixpath.join(directory, raw_header))
+                            if candidate == header or candidate.startswith("../") or not (root / candidate).is_file():
+                                continue
+                            problem = check_include(caller_mod, name, text, candidate, index)
+                            if problem:
+                                target_id = candidate
+                                break
                 if problem:
                     rule, msg = problem
                     found.append(Finding(rule, layer_label, name, lineno, msg, target=target_id))

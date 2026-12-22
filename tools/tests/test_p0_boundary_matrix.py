@@ -95,6 +95,25 @@ class BoundaryMatrix(Fixture):
         table = json.loads((REPO / boundaries.HEADER_TABLE).read_text(encoding="utf-8"))
         self.assertEqual(table["headers"].get(header), "net")
 
+    def test_bridge_include_search_fallback(self):
+        header = "xiaotai/cloud_media_bridge.h"
+        write(self.root, f"net/api/include/{header}")
+        for path in ("app/desk_console/src/desk.c", CORE, NET):
+            for include in (f"../include/{header}", f"./../include/./{header}",
+                            f"../include/xiaotai/../{header}", f"../../api/include/{header}"):
+                for left, right in (('"', '"'), ("<", ">")):
+                    with self.subTest(path=path, include=include, delimiter=left):
+                        file = write(self.root, path, f"#include {left}{include}{right}\n")
+                        hits = [(f.rule, f.line) for f in boundaries.check_sources(self.root) if f.path == path]
+                        file.unlink()
+                        self.assertEqual(hits, [] if path == NET else [("CR-01", 1)])
+
+    def test_bridge_quoted_local_file_has_priority(self):
+        write(self.root, "net/api/include/xiaotai/cloud_media_bridge.h")
+        write(self.root, "core/call/include/xiaotai/cloud_media_bridge.h")
+        self.probe(CORE, '#include "../include/xiaotai/cloud_media_bridge.h"', True)
+        self.probe(CORE, '#include <../include/xiaotai/cloud_media_bridge.h>')
+
     def test_hal_video_encoder_visibility(self):
         header = "xiaotai/hal_video_encoder.h"
         full = f"hal/include/{header}"
