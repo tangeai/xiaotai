@@ -44,6 +44,67 @@ typedef struct {
  * require the active generation. Errors preserve phase except as noted below. */
 xiaotai_media_status_t xiaotai_media_prepare(uint64_t generation, const xiaotai_media_config_t *config);
 
+typedef enum {
+    XIAOTAI_PLAYBACK_DEFAULT = 0, /* existing playback behavior */
+    XIAOTAI_PLAYBACK_CONTINUOUS,  /* prime once, fill underruns with silence */
+    XIAOTAI_PLAYBACK_BURST        /* buffer bursts, play without initial priming */
+} xiaotai_playback_policy_t;
+
+typedef enum {
+    XIAOTAI_H264_LIVE = 0,  /* 800000 bits/s */
+    XIAOTAI_H264_SELF_TEST  /* 2000000 bits/s */
+} xiaotai_h264_profile_t;
+
+/* Same lifecycle and rollback as prepare. The original prepare selects
+ * DEFAULT and LIVE. Choices apply only to this generation. Continuous
+ * playback primes for 320 ms of audio or 320 ms from the first block,
+ * whichever comes first. Burst playback accommodates 20 s of queued audio.
+ * Unknown values, non-default policy without playback or SELF_TEST without
+ * H.264 return INVALID. Missing capability returns UNSUPPORTED and buffer
+ * allocation failure returns NO_MEMORY. Never substitute another profile. */
+xiaotai_media_status_t xiaotai_media_prepare_profile(uint64_t generation, const xiaotai_media_config_t *config,
+                                                     xiaotai_playback_policy_t policy, xiaotai_h264_profile_t profile);
+
+typedef enum {
+    XIAOTAI_LOOPBACK_UNTESTED = 0,
+    XIAOTAI_LOOPBACK_PASS,
+    XIAOTAI_LOOPBACK_FAIL
+} xiaotai_loopback_result_t;
+
+typedef struct {
+    uint64_t generation;
+    /* Cumulative mono sample counts and RMS in signed PCM16 amplitude
+     * units (0..32768, rounded down), before encoding and after decoding
+     * before volume, including silent checks. Zero samples means unmeasured
+     * and the corresponding RMS is zero. */
+    uint64_t input_samples, decoded_samples;
+    uint16_t input_rms, decoded_rms;
+    /* Whole frames lost inside enabled paths since start, both directions.
+     * Count each discard once, excluding gating and rejected submissions.
+     * Zero means no observed loss, including on disabled paths. */
+    uint64_t audio_drops, video_drops;
+    /* Raw camera frames acquired and latest raw frame before encoding.
+     * Dimensions in pixels, size including padding, acquisition wait in us.
+     * Zero frames means no measurement and all raw fields are zero.
+     * raw_invalid counts checks only when raw_checked is nonzero. */
+    uint64_t raw_frames;
+    uint64_t raw_checked, raw_invalid; /* empty or constant-byte frames */
+    uint16_t raw_width, raw_height;
+    uint32_t raw_bytes, raw_wait_us;
+    uint32_t encode_us; /* last successful encode, zero if unavailable */
+    /* Diagnostic checks only. Untested until a comparison completes,
+     * compare returned encoded bytes with sent bytes in order, including
+     * video key flags. Pass if all match, failure sticks until stop. */
+    xiaotai_loopback_result_t audio_loopback, video_loopback;
+} xiaotai_media_diagnostics_t;
+
+/* Read one coherent snapshot of the running generation into caller storage.
+ * Reset on successful start, invalidate on stop. No reset on read or capture
+ * gating. Counters saturate. Null out or zero generation returns INVALID,
+ * otherwise idle, prepared, stopping or mismatched generation returns STATE.
+ * Only OK writes out. No frame data or ownership crosses this interface. */
+xiaotai_media_status_t xiaotai_media_get_diagnostics(uint64_t generation, xiaotai_media_diagnostics_t *out);
+
 /* Prepared -> running. Reset filters, open selected paths and enable frame
  * exchange. Failure rolls back to prepared. Device audio is mono signed
  * 16-bit PCM at 16000 Hz after channel selection, 320 samples per block. */
