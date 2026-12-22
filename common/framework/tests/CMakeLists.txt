@@ -1,6 +1,18 @@
 # SPDX-License-Identifier: MIT
 # Host tests of the event-scheduling framework (depends only on the port).
 # framework_core is in core/identity/tests: its fixture boots the identity engine (L2) as the setting store.
+if(XIAOTAI_HOST_SANITIZE)
+    set(live_assembly_contract_flags -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
+        "-I${XIAOTAI_ROOT}/common/framework/include"
+        "-I${XIAOTAI_ROOT}/port/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../src/live_assembly_contract_test.c")
+    add_test(NAME framework_live_assembly_contract_c11
+             COMMAND ${CMAKE_C_COMPILER} -std=c11 ${live_assembly_contract_flags})
+    add_test(NAME framework_live_assembly_contract_cpp17
+             COMMAND ${CMAKE_CXX_COMPILER} -std=c++17 -x c++ ${live_assembly_contract_flags})
+    set_tests_properties(framework_live_assembly_contract_c11 framework_live_assembly_contract_cpp17
+                         PROPERTIES LABELS "xiaotai_framework" TIMEOUT 30)
+endif()
 xiaotai_host_test(framework_stack_measure STACK SOURCES stack_measure_test.c LINK xiaotai_framework)
 xiaotai_host_test(framework_command_completion SOURCES command_completion_test.c LINK xiaotai_framework)
 target_link_options(framework_command_completion PRIVATE "LINKER:--wrap=xiaotai_signal_give")
