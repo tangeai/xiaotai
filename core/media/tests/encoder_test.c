@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: MIT
+#include "camera_fixture.h"
+#include "../src/encoder.h"
+#include <pthread.h>
+
+static const uint8_t key[] = {0, 0, 0, 1, 0x67, 1, 0, 0, 1, 0x68, 1, 0, 0, 1, 0x65, 9};
+static const uint8_t delta[] = {0, 0, 1, 0x41, 7};
+static unsigned loans, releases, opens, closes, attempts;
+static bool fail_init = true, stop_in_encode;
+static xiaotai_signal_t entered, resume, delta_ready, allow_delta;
+struct media_encoder {
+    unsigned count;
+};
+static media_encoder_t codec;
+
+static xiaotai_err_t init(const xiaotai_camera_mode_t *mode, media_encoder_t **out)
+{
+    assert(mode->format == XIAOTAI_CAMERA_YUV422);
+    if (fail_init) return XIAOTAI_ERR_NO_MEM;
+    ++opens;
+    *out = &codec;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t encode(media_encoder_t *e, const xiaotai_camera_frame_t *raw, bool force,
+                            xiaotai_media_frame_t *f)
+{
+    assert(e == &codec && raw->format == XIAOTAI_CAMERA_YUV422 && loans == releases);
+    if (stop_in_encode) {
+        assert(force);
+        xiaotai_signal_give(&entered);
+        assert(xiaotai_signal_take(&resume, 3000));
+    }
+    ++attempts;
+    if (attempts == 5) {
+        xiaotai_signal_give(&delta_ready);
+        assert(xiaotai_signal_take(&allow_delta, 3000));
+    }
+    if (attempts == 1) return XIAOTAI_ERR_BUSY;
+    ++loans;
+    *f = (xiaotai_media_frame_t){XIAOTAI_FRAME_H264, force ? key : delta, force ? sizeof key : sizeof delta, 0,
+                                 force};
+    if (attempts == 2) {
+        assert(force);
+        f->data = delta;
+        f->size = sizeof delta;
+    }
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t release(media_encoder_t *e, const xiaotai_media_frame_t *f)
+{
+    assert(e == &codec && f->data && loans == releases + 1);
+    ++releases;
+    return XIAOTAI_OK;
+}
+static void destroy(media_encoder_t *e)
+{
+    assert(e == &codec && loans == releases);
+    ++closes;
+}
+const media_encoder_ops_t *media_encoder_for(xiaotai_video_mode_t v)
+{
+    static const media_encoder_ops_t ops = {XIAOTAI_CAMERA_YUV422, init, encode, release, destroy};
+    return v == XIAOTAI_VIDEO_H264 ? &ops : NULL;
+}
+
+static unsigned calls;
+static xiaotai_frame_result_t sink(uint64_t g, const xiaotai_media_frame_t *f)
+{
+    assert(g == 2 && f->format == XIAOTAI_FRAME_H264 && f->timestamp_ms == 42);
+    assert(loans == releases + 1 && borrowed == returned + 1);
+    ++calls;
+    assert(f->key == (calls != 3));
+    assert(f->data == (f->key ? key : delta));
+    if (calls == 1) return XIAOTAI_FRAME_FAILED;
+    if (calls == 4) {
+        xiaotai_signal_give(&entered);
+        assert(xiaotai_signal_take(&resume, 3000));
+        assert(f->data == key && loans == releases + 1 && borrowed == returned + 1);
+    }
+    return XIAOTAI_FRAME_OK;
+}
+static void *poller(void *arg)
+{
+    (void)arg;
+    assert(!poll_video(2, sink));
+    return NULL;
+}
+static void *stopper(void *arg)
+{
+    if (arg) {
+        assert(!xiaotai_media_stop(3, 0));
+        return NULL;
+    }
+    /* The injected malformed key is a runtime fault. */
+    assert(xiaotai_media_stop(2, 0) == XIAOTAI_MEDIA_IO);
+    return NULL;
+}
+int main(void)
+{
+    assert(!xiaotai_hal_init());
+    assert(!xiaotai_signal_init(&delta_ready) && !xiaotai_signal_init(&allow_delta));
+    assert(!xiaotai_signal_init(&entered) && !xiaotai_signal_init(&resume));
+    xiaotai_media_config_t cfg = {.video = XIAOTAI_VIDEO_H264};
+    assert(xiaotai_media_prepare(1, &cfg) == XIAOTAI_MEDIA_NO_MEMORY);
+    fail_init = false;
+    assert(xiaotai_media_prepare(1, &cfg) == XIAOTAI_MEDIA_STATE);
+    assert(!xiaotai_media_prepare(2, &cfg) && !xiaotai_media_start(2));
+    assert(poll_video(2, sink) == XIAOTAI_FRAME_FAILED);
+    assert(!poll_video(2, sink));
+    assert(xiaotai_signal_take(&delta_ready, 3000));
+    assert(!xiaotai_media_request_key(2) && !xiaotai_media_request_key(2));
+    xiaotai_signal_give(&allow_delta);
+    assert(!poll_video(2, sink));
+    xiaotai_media_frame_t f = {XIAOTAI_FRAME_H264, key + 10, sizeof key - 10, 0, true};
+    assert(xiaotai_media_submit(2, &f) == XIAOTAI_FRAME_INVALID);
+    f.data = key;
+    f.size = sizeof key;
+    assert(!xiaotai_media_submit(2, &f));
+    pthread_t reader, stop;
+    assert(!pthread_create(&reader, NULL, poller, NULL));
+    assert(xiaotai_signal_take(&entered, 3000));
+    assert(!pthread_create(&stop, NULL, stopper, NULL));
+    int64_t end = xiaotai_time_us() + 3000000;
+    while (xiaotai_media_take(2, XIAOTAI_FRAME_VIDEO, sink) != XIAOTAI_FRAME_INACTIVE)
+        assert(xiaotai_time_us() < end);
+    xiaotai_signal_give(&resume);
+    assert(!pthread_join(reader, NULL) && !pthread_join(stop, NULL));
+    assert(!powered && opened == closed && borrowed == returned && opens == closes && loans == releases);
+    stop_in_encode = true;
+    assert(!xiaotai_media_prepare(3, &cfg) && !xiaotai_media_start(3));
+    assert(xiaotai_signal_take(&entered, 3000));
+    assert(!pthread_create(&stop, NULL, stopper, &cfg));
+    end = xiaotai_time_us() + 3000000;
+    while (xiaotai_media_take(3, XIAOTAI_FRAME_VIDEO, sink) != XIAOTAI_FRAME_INACTIVE)
+        assert(xiaotai_time_us() < end);
+    assert(borrowed == returned + 1 && opens == closes + 1);
+    xiaotai_signal_give(&resume);
+    assert(!pthread_join(stop, NULL));
+    assert(!powered && opened == closed && borrowed == returned && opens == closes && loans == releases);
+    xiaotai_signal_deinit(&delta_ready);
+    xiaotai_signal_deinit(&allow_delta);
+    xiaotai_signal_deinit(&entered);
+    xiaotai_signal_deinit(&resume);
+}
