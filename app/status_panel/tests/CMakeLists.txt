@@ -19,3 +19,14 @@ if(XIAOTAI_HOST_SANITIZE)
              "-I${CMAKE_CURRENT_SOURCE_DIR}/../src"
              "${CMAKE_CURRENT_SOURCE_DIR}/../src/live_screen.c")
 endif()
+
+xiaotai_host_test(live_assembly_smoke SOURCES live_assembly_smoke_test.c
+                  LINK xiaotai_live_start xiaotai_status_panel xiaotai_desk_console xiaotai_net
+                  INCLUDE ../src ../../../core/desk/src)
+target_link_options(live_assembly_smoke PRIVATE
+    LINKER:--wrap=xiaotai_hal_live_prepare
+    LINKER:--wrap=xiaotai_hal_network_count
+    LINKER:--wrap=xiaotai_hal_network)
+if(TEST live_assembly_smoke)
+    set_tests_properties(live_assembly_smoke PROPERTIES LABELS status_panel TIMEOUT 30)
+endif()

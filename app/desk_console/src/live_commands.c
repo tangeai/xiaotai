@@ -186,8 +186,8 @@ static void reply_status(xiaotai_live_commands_write_fn write, void *ctx, xiaota
     }
 }
 
-bool xiaotai_live_commands_exec(const char *line, xiaotai_live_commands_write_fn write, void *ctx,
-                                xiaotai_err_t *out_err)
+static bool live_commands_exec_core(const char *line, xiaotai_live_commands_write_fn write, void *ctx,
+                                    xiaotai_err_t *out_err, bool emit_status)
 {
     if (!line) return false;
     const char *cursor = line;
@@ -364,12 +364,86 @@ bool xiaotai_live_commands_exec(const char *line, xiaotai_live_commands_write_fn
     }
 
     wipe_bytes(extra, sizeof extra);
-    reply_status(write, ctx, err);
+    if (emit_status) reply_status(write, ctx, err);
     if (out_err) *out_err = err;
     return true;
+}
+
+bool xiaotai_live_commands_exec(const char *line, xiaotai_live_commands_write_fn write, void *ctx,
+                                xiaotai_err_t *out_err)
+{
+    return live_commands_exec_core(line, write, ctx, out_err, true);
 }
 
 bool xiaotai_live_commands_run(const char *line, xiaotai_live_commands_write_fn write, void *ctx)
 {
     return xiaotai_live_commands_exec(line, write, ctx, NULL);
+}
+
+static void reply_line_adapter(const char *line, void *ctx)
+{
+    const xiaotai_reply_t *reply = (const xiaotai_reply_t *)ctx;
+    if (reply && reply->write && line) {
+        reply->write(reply->ctx, line);
+    }
+}
+
+static xiaotai_err_t live_console_cmd_handler(int argc, const char *const *argv, const xiaotai_reply_t *reply)
+{
+    if (argc <= 0 || !argv || !argv[0]) return XIAOTAI_ERR_INVALID_ARG;
+    char line[XIAOTAI_COMMAND_LINE_MAX];
+    size_t pos = 0U;
+    for (int i = 0; i < argc; ++i) {
+        if (!argv[i]) {
+            wipe_bytes(line, sizeof line);
+            return XIAOTAI_ERR_INVALID_ARG;
+        }
+        const size_t wlen = bounded_len(argv[i], sizeof(line) - pos);
+        const size_t sep = i > 0 ? 1U : 0U;
+        if (wlen + sep >= sizeof(line) - pos) {
+            wipe_bytes(line, sizeof line);
+            return XIAOTAI_ERR_INVALID_SIZE;
+        }
+        if (sep) line[pos++] = ' ';
+        memcpy(line + pos, argv[i], wlen);
+        pos += wlen;
+    }
+    line[pos] = '\0';
+
+    xiaotai_err_t err = XIAOTAI_ERR_NOT_FOUND;
+    const bool handled = live_commands_exec_core(line, reply_line_adapter, (void *)reply, &err, false);
+    wipe_bytes(line, sizeof line);
+    return handled ? err : XIAOTAI_ERR_NOT_FOUND;
+}
+
+static xiaotai_err_t live_console_app_init(void)
+{
+    static const struct {
+        const char *name;
+        const char *help;
+    } k_cmds[] = {
+        {"AT+ROOM", "[START|JOIN <code>,<pin>|TALK|LISTEN|LEAVE]"},
+        {"AT+CALL", "[FIND <id>|DIAL <id>|VIDEO <id>|ANSWER|REJECT|HANGUP]"},
+        {"AT+BIND", "[CONFIRM|RETRY|CANCEL]"},
+        {"AT+AI", "[START|SUBMIT|STOP]"},
+        {"AT+VIEW", "[OPEN|CLOSE]"},
+    };
+    for (size_t i = 0U; i < sizeof(k_cmds) / sizeof(k_cmds[0]); ++i) {
+        const xiaotai_err_t err = xiaotai_command_register(k_cmds[i].name, k_cmds[i].help, live_console_cmd_handler);
+        if (err != XIAOTAI_OK) return err;
+    }
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_live_console_app(xiaotai_application_t *out)
+{
+    if (!out) return XIAOTAI_ERR_INVALID_ARG;
+    if (xiaotai_framework_active()) return XIAOTAI_ERR_INVALID_STATE;
+
+    const xiaotai_application_t app = {
+        .name = "live_console",
+        .init = live_console_app_init,
+    };
+    *out = app;
+    return XIAOTAI_OK;
 }

@@ -7,6 +7,15 @@ if(ESP_PLATFORM)
     idf_component_register(SRCS ${cloud_sources} INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/include"
                            REQUIRES xiaotai_api xiaotai_contacts xiaotai_json xiaotai_port xiaotai_framework
                            PRIV_REQUIRES xiaotai_protocol xiaotai_desk)
+    if(NOT CMAKE_BUILD_EARLY_EXPANSION AND TARGET idf::xiaotai_desk AND TARGET idf::xiaotai_identity AND TARGET idf::xiaotai_media)
+        add_library(xiaotai_live_start STATIC "${CMAKE_CURRENT_LIST_DIR}/assembly/live_start.c")
+        target_include_directories(xiaotai_live_start
+            PUBLIC "${CMAKE_CURRENT_LIST_DIR}/assembly"
+            PRIVATE "${CMAKE_CURRENT_LIST_DIR}/src"
+                    "${CMAKE_CURRENT_LIST_DIR}/../desk/src"
+                    "${CMAKE_CURRENT_LIST_DIR}/../identity/src")
+        target_link_libraries(xiaotai_live_start PUBLIC ${COMPONENT_LIB} idf::xiaotai_desk idf::xiaotai_identity idf::xiaotai_media)
+    endif()
     return()
 endif()
 
@@ -14,6 +23,11 @@ xiaotai_host_require(xiaotai_api xiaotai_contacts xiaotai_protocol xiaotai_json 
 add_library(xiaotai_cloud STATIC ${cloud_sources})
 target_include_directories(xiaotai_cloud PUBLIC include)
 target_link_libraries(xiaotai_cloud PUBLIC xiaotai_api xiaotai_contacts xiaotai_json xiaotai_framework PRIVATE xiaotai_protocol xiaotai_desk)
+
+xiaotai_host_require(xiaotai_identity xiaotai_media)
+add_library(xiaotai_live_start STATIC assembly/live_start.c)
+target_include_directories(xiaotai_live_start PUBLIC assembly PRIVATE src ../desk/src ../identity/src)
+target_link_libraries(xiaotai_live_start PUBLIC xiaotai_cloud xiaotai_desk xiaotai_identity xiaotai_media xiaotai_framework)
 if(XIAOTAI_HOST_TESTS)
     add_subdirectory(tests)
 endif()

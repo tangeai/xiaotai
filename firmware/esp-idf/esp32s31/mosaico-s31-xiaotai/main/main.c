@@ -1,16 +1,12 @@
 // SPDX-License-Identifier: MIT
-/* ESP32-S31 Mosaico, 3.0 basic build: the shared ESP-IDF application
- * (firmware/esp-idf/common/xiaotai_esp_app: the framework with the desk
- * sample, its self-test, the display, audio and key checks, the network engine
- * on the chip's own Wi-Fi with its HTTP and business API checks, the
- * signalling, call and room media checks, the live status screen and the AT
- * field console) with this board's hook: first of all it keeps the boot
- * contract of an application installed by the board's own system
- * (boot_contract.h). No camera. Everything goes to the console. */
+/* ESP32-S31 Mosaico, 3.0 basic build: opens the board's early TinyUSB CDC
+ * console before starting the shared 3.0 live stack with the board boot
+ * contract (boot_contract.h: BBPLL restore and 10 s OTA confirmation). */
 #include <stdio.h>
 
 #include "sdkconfig.h"
 #include "xiaotai/esp_app.h"
+#include "xiaotai/port/console.h"
 #include "boot_contract.h"
 
 static void boot(void)
@@ -21,5 +17,6 @@ static void boot(void)
 
 void app_main(void)
 {
+    (void)xiaotai_console_open(NULL);
     xiaotai_esp_app_start(CONFIG_XIAOTAI_S31_DISCOVERY_URL, boot);
 }

@@ -9,6 +9,7 @@ if(XIAOTAI_HOST_SANITIZE)
     add_test(NAME app_live_commands_headers_c11
              COMMAND ${CMAKE_C_COMPILER} -std=c11 -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
              "-I${XIAOTAI_ROOT}/common/framework/include" "-I${XIAOTAI_ROOT}/port/include"
+             "-I${XIAOTAI_ROOT}/port/host/include"
              "-I${CMAKE_CURRENT_SOURCE_DIR}/../src"
              "${CMAKE_CURRENT_SOURCE_DIR}/../src/live_commands.c")
 endif()

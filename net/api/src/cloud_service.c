@@ -236,11 +236,17 @@ static xiaotai_err_t stop_online(Session *s)
         return XIAOTAI_OK;
     atomic_store(&s->receiving, false);
     s->online_ready = false;
-    xiaotai_err_t e = xiaotai_presence_stop(s->online);
+    xiaotai_err_t e = XIAOTAI_OK;
+    if (!s->online_stopped) {
+        e = xiaotai_presence_stop(s->online);
+        if (!e)
+            s->online_stopped = true;
+    }
     if (!e)
         e = xiaotai_presence_destroy(s->online);
     if (!e) {
         s->online = NULL;
+        s->online_stopped = false;
         s->next_online = 0;
     }
     return e;
@@ -286,8 +292,10 @@ xiaotai_err_t xiaotai_cloud_service_online_start(Session *s, uint32_t timeout_ms
     ++s->online_epoch;
     c.task_stack_bytes = 12288;
     e = presence_create_receiver(&c, &s->online, cloud_signal, s);
-    if (!e)
+    if (!e) {
+        s->online_stopped = false;
         atomic_store(&s->receiving, true);
+    }
     if (!e)
         e = xiaotai_presence_start(s->online);
     while (!e) {

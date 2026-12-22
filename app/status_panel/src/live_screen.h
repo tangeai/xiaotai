@@ -8,6 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "xiaotai/framework.h"
 #include "xiaotai/live_assembly.h"
 #include "xiaotai/ui_contract.h"
 
@@ -101,6 +102,7 @@ bool xiaotai_live_ui_installed(xiaotai_live_display_t *out);
 xiaotai_err_t xiaotai_live_ui_bind_screen(xiaotai_live_screen_t *screen, uint16_t *strip);
 xiaotai_err_t xiaotai_live_ui_poll_input(xiaotai_live_screen_t *screen, xiaotai_live_input_t *out_sample, bool *acted);
 xiaotai_err_t xiaotai_live_ui_step(xiaotai_live_screen_t *screen, bool *painted, bool *acted);
+xiaotai_err_t xiaotai_live_ui_app(xiaotai_application_t *out);
 
 #ifdef __cplusplus
 }

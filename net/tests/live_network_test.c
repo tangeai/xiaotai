@@ -421,10 +421,114 @@ static void test_engine_lifecycle_contention_and_concurrency(void)
     xiaotai_net_host_reset();
 }
 
+static atomic_uint g_mac_events;
+static uint8_t g_last_mac[6];
+
+static void on_live_mac_event(const xiaotai_event_t *event, void *ctx)
+{
+    (void)ctx;
+    if (event && event->data && event->size == sizeof(g_last_mac)) {
+        memcpy(g_last_mac, event->data, sizeof(g_last_mac));
+        atomic_fetch_add(&g_mac_events, 1U);
+    }
+}
+
+static xiaotai_err_t mac_observer_init(void)
+{
+    return xiaotai_event_subscribe("net.live.mac", on_live_mac_event, NULL);
+}
+
+static void test_live_module_provider(void)
+{
+    xiaotai_net_reset();
+    xiaotai_framework_reset();
+
+    /* NULL out -> INVALID_ARG */
+    assert(xiaotai_net_live_module("https://ep.example.test/services", NULL) == XIAOTAI_ERR_INVALID_ARG);
+
+    /* Error paths MUST leave caller's *out untouched */
+    xiaotai_module_t sentinel;
+    memset(&sentinel, 0x5A, sizeof(sentinel));
+    xiaotai_module_t out = sentinel;
+
+    /* Invalid URLs */
+    assert(xiaotai_net_live_module("ftp://ep.example.test/services", &out) == XIAOTAI_ERR_INVALID_ARG);
+    assert(memcmp(&out, &sentinel, sizeof(out)) == 0);
+    assert(xiaotai_net_live_module("http://bad host/services", &out) == XIAOTAI_ERR_INVALID_ARG);
+    assert(memcmp(&out, &sentinel, sizeof(out)) == 0);
+    assert(xiaotai_net_live_module("https://", &out) == XIAOTAI_ERR_INVALID_ARG);
+    assert(memcmp(&out, &sentinel, sizeof(out)) == 0);
+
+    /* Oversized URL (>= 256 bytes) MUST fail with INVALID_SIZE, never truncate */
+    char long_url[300];
+    memcpy(long_url, "https://", 8U);
+    memset(long_url + 8U, 'a', 260U);
+    long_url[268] = '\0';
+    assert(xiaotai_net_live_module(long_url, &out) == XIAOTAI_ERR_INVALID_SIZE);
+    assert(memcmp(&out, &sentinel, sizeof(out)) == 0);
+
+    /* NULL and empty URL are valid (discovery off) */
+    assert(xiaotai_net_live_module(NULL, &out) == XIAOTAI_OK);
+    assert(out.name != NULL && strcmp(out.name, "net") == 0);
+    assert(out.needs == XIAOTAI_NEED_NETWORK);
+    assert(out.init != NULL);
+    assert(out.start == xiaotai_engine_net_start);
+    assert(strcmp(net_live_discovery_url(), "") == 0);
+
+    /* Stack-local URL must be copied internally (no dangling pointer after overwrite) */
+    char stack_url[64];
+    snprintf(stack_url, sizeof(stack_url), "https://ep.example.test/services");
+    out = sentinel;
+    assert(xiaotai_net_live_module(stack_url, &out) == XIAOTAI_OK);
+    memset(stack_url, 'X', sizeof(stack_url) - 1U);
+    assert(strcmp(net_live_discovery_url(), "https://ep.example.test/services") == 0);
+
+    /* Verify xiaotai_net_configure was applied */
+    xiaotai_net_config_t cfg = {0};
+    net_config_configured(&cfg);
+    assert(cfg.space != NULL && strcmp(cfg.space, "xiaotai_net") == 0);
+    assert(cfg.import_space != NULL && strcmp(cfg.import_space, "wifi_cfg") == 0);
+    assert(cfg.dns_fallback == XIAOTAI_NET_DNS_FALLBACK_NEVER);
+
+    /* Once framework starts with this module, repeat call returns INVALID_STATE
+     * and leaves *out untouched; net.up with valid MAC emits net.live.mac. */
+    atomic_store(&g_mac_events, 0U);
+    memset(g_last_mac, 0, sizeof(g_last_mac));
+    static const xiaotai_module_t obs_mod = {.name = "mac_obs", .init = mac_observer_init};
+    const xiaotai_module_t *mods[] = {&out, &obs_mod};
+    const xiaotai_framework_config_t fw = {
+        .modules = mods,
+        .module_count = 2U,
+        .available_needs = XIAOTAI_NEED_NETWORK,
+    };
+    assert(xiaotai_framework_start(&fw) == XIAOTAI_OK);
+    xiaotai_module_t out2 = sentinel;
+    assert(xiaotai_net_live_module("https://ep.example.test/services", &out2) == XIAOTAI_ERR_INVALID_STATE);
+    assert(memcmp(&out2, &sentinel, sizeof(out2)) == 0);
+
+    xiaotai_net_status_t fake_up = {
+        .state = XIAOTAI_NET_UP,
+        .generation = 7U,
+        .mac_valid = true,
+        .mac = {0x12U, 0x34U, 0x56U, 0x78U, 0x9AU, 0xBCU},
+    };
+    assert(xiaotai_event_emit(XIAOTAI_EVENT_NET_UP, NULL, &fake_up, sizeof(fake_up)) == XIAOTAI_OK);
+    for (unsigned i = 0U; i < 100U && atomic_load(&g_mac_events) == 0U; ++i) {
+        xiaotai_delay_ms(5U);
+    }
+    assert(atomic_load(&g_mac_events) == 1U);
+    assert(memcmp(g_last_mac, fake_up.mac, sizeof(fake_up.mac)) == 0);
+
+    xiaotai_net_reset();
+    xiaotai_framework_reset();
+    xiaotai_net_host_reset();
+}
+
 int main(void)
 {
     test_provider_and_pre_init();
     test_field_projection_and_truncation();
+    test_live_module_provider();
     test_engine_lifecycle_contention_and_concurrency();
     printf("net_live_network: PASS\n");
     return 0;
