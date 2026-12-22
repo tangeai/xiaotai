@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "xiaotai/cloud_service.h"
+#include "xiaotai/presence.h"
 #include "xiaotai_http_host.h"
 #include "xiaotai_mem_host.h"
 #include "xiaotai_mqtt_host.h"
@@ -374,6 +375,28 @@ xiaotai_err_t __wrap_xiaotai_mqtt_create_with_options(const xiaotai_mqtt_config_
     }
     return e;
 }
+static bool presence_stop_fail_once, presence_destroy_fail_once;
+static unsigned presence_stop_calls;
+xiaotai_err_t __real_xiaotai_presence_stop(xiaotai_presence_t *);
+xiaotai_err_t __wrap_xiaotai_presence_stop(xiaotai_presence_t *p)
+{
+    presence_stop_calls++;
+    if (presence_stop_fail_once) {
+        presence_stop_fail_once = false;
+        return XIAOTAI_ERR_BUSY;
+    }
+    return __real_xiaotai_presence_stop(p);
+}
+xiaotai_err_t __real_xiaotai_presence_destroy(xiaotai_presence_t *);
+xiaotai_err_t __wrap_xiaotai_presence_destroy(xiaotai_presence_t *p)
+{
+    if (presence_destroy_fail_once) {
+        presence_destroy_fail_once = false;
+        return XIAOTAI_ERR_BUSY;
+    }
+    return __real_xiaotai_presence_destroy(p);
+}
+
 xiaotai_err_t __real_xiaotai_mqtt_wait_stopped(Client *, xiaotai_mqtt_stop_ticket_t, uint32_t);
 xiaotai_err_t __wrap_xiaotai_mqtt_wait_stopped(Client *c, xiaotai_mqtt_stop_ticket_t ticket, uint32_t ms)
 {
@@ -708,6 +731,22 @@ static void extra(void)
     assert(!xiaotai_cloud_service_online_stop(s));
     xiaotai_os_host_advance_us(31000000);
     assert(heartbeat == 1);
+    /* P0-2: online_stop transient failure in stop/destroy must allow retry without
+     * leaking s->online or leaving login/online_start permanently BUSY. */
+    assert(!xiaotai_cloud_service_online_start(s, 500));
+    presence_stop_fail_once = true;
+    assert(xiaotai_cloud_service_online_stop(s) == XIAOTAI_ERR_BUSY);
+    assert(xiaotai_cloud_service_session_login(s, &login, 500) == XIAOTAI_ERR_BUSY);
+    presence_destroy_fail_once = true;
+    const unsigned stops_before_destroy_retry = presence_stop_calls;
+    assert(xiaotai_cloud_service_online_stop(s) == XIAOTAI_ERR_BUSY);
+    assert(presence_stop_calls == stops_before_destroy_retry + 1U);
+    assert(!xiaotai_cloud_service_online_stop(s));
+    /* Second retry after presence_stop already succeeded must NOT redundantly re-stop. */
+    assert(presence_stop_calls == stops_before_destroy_retry + 1U);
+    assert(!xiaotai_cloud_service_session_login(s, &login, 500));
+    assert(!xiaotai_cloud_service_online_start(s, 500));
+    assert(!xiaotai_cloud_service_online_stop(s));
     pthread_t task;
     pause_reject = true;
     assert(!pthread_create(&task, NULL, rejecting_task, s));

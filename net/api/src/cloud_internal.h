@@ -26,7 +26,7 @@ struct xiaotai_cloud_service_session {
     atomic_uint gate;
     uint32_t serial, grant_generation;
     uint64_t access_generation, last_rtc;
-    bool device_access, ai_access, online_ready;
+    bool device_access, ai_access, online_ready, online_stopped;
     uint32_t online_epoch;
     atomic_bool receiving;
     char device_secret[257], rtc_client_id[65];

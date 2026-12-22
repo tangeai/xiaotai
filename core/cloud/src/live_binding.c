@@ -26,6 +26,7 @@ typedef enum {
     WORK_START,
     WORK_CONFIRM,
     WORK_RETRY_RECEIPT,
+    WORK_CLOSE_BOUND,
     WORK_CANCEL
 } bind_work_t;
 
@@ -262,11 +263,13 @@ static void run_start_flow(bind_worker_ctx_t *w)
     /* Hold verified identity through receipt submission (inside first_bind_confirm). */
     (void)first_bind_confirm(&w->fb, step_ms);
     const uint8_t deliv = map_delivery(w->fb.delivery, XIAOTAI_UI_DELIVERY_NOT_SENT);
-    if (deliv == XIAOTAI_UI_DELIVERY_CONFIRMED) {
+    const bool can_retry =
+        (deliv == XIAOTAI_UI_DELIVERY_UNKNOWN || deliv == XIAOTAI_UI_DELIVERY_NOT_SENT) &&
+        w->fb.session != NULL && w->fb.phase != FIRST_STOPPED;
+    if (deliv == XIAOTAI_UI_DELIVERY_CONFIRMED || !can_retry) {
         close_attempt(&w->fb);
     }
 
-    const bool can_retry = (deliv == XIAOTAI_UI_DELIVERY_UNKNOWN && w->fb.session != NULL);
     worker_publish(w, XIAOTAI_UI_BOUND, deliv, NULL, true, true, can_retry);
 }
 
@@ -290,11 +293,13 @@ static void run_retry_receipt(bind_worker_ctx_t *w)
     unlock();
     const uint8_t deliv = map_delivery(w->fb.delivery, prev_deliv);
 
-    if (deliv == XIAOTAI_UI_DELIVERY_CONFIRMED) {
+    const bool can_retry =
+        (deliv == XIAOTAI_UI_DELIVERY_UNKNOWN || deliv == XIAOTAI_UI_DELIVERY_NOT_SENT) &&
+        w->fb.session != NULL && w->fb.phase != FIRST_STOPPED;
+    if (deliv == XIAOTAI_UI_DELIVERY_CONFIRMED || !can_retry) {
         close_attempt(&w->fb);
     }
 
-    const bool can_retry = (deliv == XIAOTAI_UI_DELIVERY_UNKNOWN && w->fb.session != NULL);
     worker_publish(w, XIAOTAI_UI_BOUND, deliv, NULL, true, true, can_retry);
 }
 
@@ -329,6 +334,13 @@ static void bind_worker(void *arg)
             run_start_flow(w);
         } else if (work == WORK_RETRY_RECEIPT) {
             run_retry_receipt(w);
+        } else if (work == WORK_CLOSE_BOUND) {
+            lock();
+            const uint8_t prev_deliv =
+                (!w->detached && s_bind.worker == w) ? s_bind.state.delivery : XIAOTAI_UI_DELIVERY_NOT_SENT;
+            unlock();
+            close_attempt(&w->fb);
+            worker_publish(w, XIAOTAI_UI_BOUND, prev_deliv, NULL, true, true, false);
         } else if (work == WORK_CANCEL) {
             close_attempt(&w->fb);
             worker_publish(w, XIAOTAI_UI_UNBOUND, XIAOTAI_UI_DELIVERY_NOT_SENT, NULL, true, true, false);
@@ -601,10 +613,12 @@ xiaotai_err_t xiaotai_live_binding_action(xiaotai_ui_action_t action, uint64_t g
             return XIAOTAI_ERR_BUSY;
         }
         if (s_bind.state.state == XIAOTAI_UI_BOUND) {
-            /* Never retry after broker confirmation! */
+            /* Never retry after broker confirmation! Allow retry on both UNKNOWN
+             * and retryable NOT_SENT receipts when the attempt is still open. */
             if (!s_bind.worker ||
                 s_bind.state.delivery == XIAOTAI_UI_DELIVERY_CONFIRMED ||
-                s_bind.state.delivery != XIAOTAI_UI_DELIVERY_UNKNOWN ||
+                (s_bind.state.delivery != XIAOTAI_UI_DELIVERY_UNKNOWN &&
+                 s_bind.state.delivery != XIAOTAI_UI_DELIVERY_NOT_SENT) ||
                 !s_bind.receipt_retryable) {
                 unlock();
                 return XIAOTAI_ERR_INVALID_STATE;
@@ -641,6 +655,25 @@ xiaotai_err_t xiaotai_live_binding_action(xiaotai_ui_action_t action, uint64_t g
         unlock();
         return XIAOTAI_ERR_INVALID_ARG;
     }
+}
+
+xiaotai_err_t xiaotai_live_binding_close_bound(void)
+{
+    lock();
+    if (s_bind.busy) {
+        unlock();
+        return XIAOTAI_ERR_BUSY;
+    }
+    if (s_bind.state.state != XIAOTAI_UI_BOUND || !s_bind.receipt_retryable || !s_bind.worker) {
+        unlock();
+        return XIAOTAI_OK;
+    }
+    s_bind.busy = true;
+    s_bind.receipt_retryable = false;
+    s_bind.worker->pending_work = WORK_CLOSE_BOUND;
+    xiaotai_signal_give(&s_bind.worker->wake);
+    unlock();
+    return XIAOTAI_OK;
 }
 
 xiaotai_err_t xiaotai_live_binding_state(xiaotai_ui_binding_t *out)

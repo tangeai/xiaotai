@@ -32,6 +32,7 @@ typedef xiaotai_mqtt_t Client;
 
 static atomic_uint g_opens, g_publishes, g_logins, g_reports;
 static atomic_bool g_drop_puback, g_reject_commit, g_bad_readback, g_send_grant, g_block_report;
+static atomic_int g_publish_err;
 static xiaotai_signal_t g_settled, g_report_entered, g_report_release;
 static const char k_grant[] =
     "{\"type\":\"auth_grant\",\"payload\":{\"device_id\":\"live-dev-01\",\"device_key\":\"live-secret-01\"}}";
@@ -93,6 +94,8 @@ xiaotai_err_t __wrap_xiaotai_mqtt_publish(Client *c, const char *topic, const vo
 {
     assert(xiaotai_identity_matches("live-dev-01", "live-secret-01"));
     atomic_fetch_add(&g_publishes, 1U);
+    const int err = atomic_exchange(&g_publish_err, 0);
+    if (err != 0) return (xiaotai_err_t)err;
     xiaotai_mqtt_host_puback(c, !atomic_load(&g_drop_puback));
     return __real_xiaotai_mqtt_publish(c, topic, data, n, qos, mode, id);
 }
@@ -420,6 +423,85 @@ static void test_p0_5_reset_timeout_while_worker_blocked_in_slow_call(void)
     puts("  [pass] live_binding p0_5_reset_timeout_while_worker_blocked_in_slow_call");
 }
 
+/* P0-3: When durable identity save succeeds (BOUND) but receipt publish returns NOT_SENT:
+ *   Part A (retryable NO_MEM): delivery stays NOT_SENT (never forged CONFIRMED), BIND_RETRY
+ *     IS permitted and retries receipt to CONFIRMED, closing s->binding so login succeeds.
+ *   Part B (non-retryable INVALID_ARG -> FIRST_STOPPED): delivery stays NOT_SENT, s->binding
+ *     is closed immediately so subsequent cloud login succeeds instead of permanently BUSY. */
+static void test_p0_3_not_sent_receipt_retry_and_close(void)
+{
+    /* Part A: retryable NOT_SENT (XIAOTAI_ERR_NO_MEM) */
+    Session *s = NULL;
+    atomic_store(&g_publishes, 0);
+    atomic_store(&g_logins, 0);
+    atomic_store(&g_drop_puback, false);
+    atomic_store(&g_publish_err, (int)XIAOTAI_ERR_NO_MEM);
+    atomic_store(&g_reject_commit, false);
+    atomic_store(&g_bad_readback, false);
+    atomic_store(&g_send_grant, true);
+
+    boot(true, false, &s);
+    uint64_t g1 = 40U;
+    assert(run_on_owner(start_cb, &g1) == XIAOTAI_OK);
+    xiaotai_ui_binding_t b = wait_for_state(XIAOTAI_UI_BIND_PENDING_CONFIRM, 3000U);
+    assert(b.state == XIAOTAI_UI_BIND_PENDING_CONFIRM);
+
+    action_arg_t loc = {.action = XIAOTAI_UI_BIND_CONFIRM, .generation = g1, .external = false};
+    assert(run_on_owner(action_cb, &loc) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_wait_idle(4000U) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_state(&b) == XIAOTAI_OK);
+    /* Identity IS durably saved, receipt is genuinely NOT_SENT (never forged CONFIRMED). */
+    assert(b.state == XIAOTAI_UI_BOUND && b.delivery == XIAOTAI_UI_DELIVERY_NOT_SENT);
+    assert(xiaotai_identity_matches("live-dev-01", "live-secret-01"));
+
+    /* BIND_RETRY MUST be allowed on retryable NOT_SENT -> succeeds -> CONFIRMED -> closes binding! */
+    action_arg_t ret = {.action = XIAOTAI_UI_BIND_RETRY, .generation = g1, .external = false};
+    assert(run_on_owner(action_cb, &ret) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_wait_idle(4000U) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_state(&b) == XIAOTAI_OK);
+    assert(b.state == XIAOTAI_UI_BOUND && b.delivery == XIAOTAI_UI_DELIVERY_CONFIRMED);
+    assert(atomic_load(&g_publishes) == 2U);
+
+    /* s->binding MUST now be closed so cloud login succeeds immediately (not BUSY)! */
+    xiaotai_cloud_service_login_fields login = {
+        .identity = {.device_id = "live-dev-01", .device_key = "live-secret-01"},
+        .fingerprint = "AA:BB:CC:DD:EE:FF",
+    };
+    assert(xiaotai_cloud_service_session_login(s, &login, 1000U) == XIAOTAI_OK);
+    assert(atomic_load(&g_logins) == 1U);
+
+    xiaotai_live_binding_reset();
+    assert(xiaotai_cloud_service_session_destroy(&s) == XIAOTAI_OK);
+
+    /* Part B: non-retryable NOT_SENT (XIAOTAI_ERR_INVALID_ARG -> FIRST_STOPPED) */
+    atomic_store(&g_publishes, 0);
+    atomic_store(&g_logins, 0);
+    atomic_store(&g_drop_puback, false);
+    atomic_store(&g_publish_err, (int)XIAOTAI_ERR_INVALID_ARG);
+    atomic_store(&g_send_grant, true);
+
+    boot(true, false, &s);
+    uint64_t g2 = 41U;
+    assert(run_on_owner(start_cb, &g2) == XIAOTAI_OK);
+    b = wait_for_state(XIAOTAI_UI_BIND_PENDING_CONFIRM, 3000U);
+    assert(b.state == XIAOTAI_UI_BIND_PENDING_CONFIRM);
+
+    action_arg_t loc2 = {.action = XIAOTAI_UI_BIND_CONFIRM, .generation = g2, .external = false};
+    assert(run_on_owner(action_cb, &loc2) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_wait_idle(4000U) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_state(&b) == XIAOTAI_OK);
+    assert(b.state == XIAOTAI_UI_BOUND && b.delivery == XIAOTAI_UI_DELIVERY_NOT_SENT);
+    assert(xiaotai_identity_matches("live-dev-01", "live-secret-01"));
+
+    /* Non-retryable NOT_SENT must have closed s->binding immediately so login succeeds! */
+    assert(xiaotai_cloud_service_session_login(s, &login, 1000U) == XIAOTAI_OK);
+    assert(atomic_load(&g_logins) == 1U);
+
+    xiaotai_live_binding_reset();
+    assert(xiaotai_cloud_service_session_destroy(&s) == XIAOTAI_OK);
+    puts("  [pass] live_binding p0_3_not_sent_receipt_retry_and_close");
+}
+
 int main(void)
 {
     assert(xiaotai_signal_init(&g_settled) == XIAOTAI_OK);
@@ -429,6 +511,7 @@ int main(void)
     test_save_failed_and_cancel_and_retry();
     test_unknown_delivery_retry_and_power_loss_reboot_login();
     test_p0_5_reset_timeout_while_worker_blocked_in_slow_call();
+    test_p0_3_not_sent_receipt_retry_and_close();
     xiaotai_live_binding_reset();
     xiaotai_framework_reset();
     xiaotai_signal_deinit(&g_report_release);
