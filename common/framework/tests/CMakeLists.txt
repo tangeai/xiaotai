@@ -5,6 +5,7 @@ if(XIAOTAI_HOST_SANITIZE)
     set(live_assembly_contract_flags -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
         "-I${XIAOTAI_ROOT}/common/framework/include"
         "-I${XIAOTAI_ROOT}/port/include"
+        "-I${XIAOTAI_ROOT}/port/host/include"
         "${CMAKE_CURRENT_SOURCE_DIR}/../src/live_assembly_contract_test.c")
     add_test(NAME framework_live_assembly_contract_c11
              COMMAND ${CMAKE_C_COMPILER} -std=c11 ${live_assembly_contract_flags})

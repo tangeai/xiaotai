@@ -53,6 +53,9 @@ typedef xiaotai_err_t (*xiaotai_expected_pump_start_fn)(uint64_t, uint8_t, uint8
 typedef xiaotai_err_t (*xiaotai_expected_pump_stop_fn)(uint64_t);
 typedef xiaotai_err_t (*xiaotai_expected_prepare_fn)(uint32_t *, xiaotai_live_display_t *);
 typedef xiaotai_err_t (*xiaotai_expected_pump_get_fn)(xiaotai_live_pump_t *);
+typedef xiaotai_err_t (*xiaotai_expected_net_live_module_fn)(const char *, xiaotai_module_t *);
+typedef xiaotai_err_t (*xiaotai_expected_live_ui_app_fn)(xiaotai_application_t *);
+typedef xiaotai_err_t (*xiaotai_expected_live_console_app_fn)(xiaotai_application_t *);
 
 /* Conflicting types or missing C linkage must fail in a standalone unit. */
 xiaotai_err_t xiaotai_live_ui_install(const xiaotai_live_display_t *);
@@ -179,6 +182,16 @@ CHECK(sizeof(&xiaotai_hal_live_prepare) > 0, "hal live prepare symbol");
 CHECK(sizeof(&xiaotai_net_live_snapshot) > 0, "net live snapshot symbol");
 CHECK(sizeof(&xiaotai_net_live_pump_get) > 0, "net live pump get symbol");
 
+/* Exported production module/application descriptor providers and exact signatures. */
+CHECK(sizeof(xiaotai_module_t) > 0, "framework module type visible");
+CHECK(sizeof(xiaotai_application_t) > 0, "framework application type visible");
+CHECK_EXPR_TYPE(&xiaotai_net_live_module, xiaotai_expected_net_live_module_fn);
+CHECK_EXPR_TYPE(&xiaotai_live_ui_app, xiaotai_expected_live_ui_app_fn);
+CHECK_EXPR_TYPE(&xiaotai_live_console_app, xiaotai_expected_live_console_app_fn);
+CHECK(sizeof(&xiaotai_net_live_module) > 0, "net live module symbol");
+CHECK(sizeof(&xiaotai_live_ui_app) > 0, "live ui app symbol");
+CHECK(sizeof(&xiaotai_live_console_app) > 0, "live console app symbol");
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -186,6 +199,9 @@ extern "C" {
 xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *, xiaotai_live_display_t *);
 xiaotai_err_t xiaotai_net_live_snapshot(xiaotai_live_network_t *);
 xiaotai_err_t xiaotai_net_live_pump_get(xiaotai_live_pump_t *);
+xiaotai_err_t xiaotai_net_live_module(const char *, xiaotai_module_t *);
+xiaotai_err_t xiaotai_live_ui_app(xiaotai_application_t *);
+xiaotai_err_t xiaotai_live_console_app(xiaotai_application_t *);
 #ifdef __cplusplus
 }
 #endif
