@@ -19,7 +19,8 @@ typedef xiaotai_cloud_service_access Access;
 typedef xiaotai_cloud_service_rtc_event Event;
 #define CS(name) xiaotai_cloud_service_##name
 #define RTC(name) XIAOTAI_CLOUD_SERVICE_RTC_##name
-static const char *response;
+static const char *response, *expected_id;
+static bool reject_login, check_login;
 xiaotai_mqtt_t *online_client;
 static void http(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_http_host_reply_t *r)
 {
@@ -31,15 +32,30 @@ static void http(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_http_h
                "broker.test\"}";
     else if (strstr(q->url, "/device/token"))
         body = "{\"code\":200,\"data\":{\"mqtt_token\":\"test\"}}";
-    else if (!body)
+    else if (strstr(q->url, "/device/report")) {
+        const char expected[] = "{\"mac\":\"binding\"}";
+        assert(q->body_size == sizeof expected - 1 && !memcmp(q->body, expected, q->body_size));
+        body = "{\"code\":200,\"data\":{\"code\":\"123456\",\"temp_client_id\":\"guest\",\"temp_token\":\"test\"}}";
+    } else if (!body)
         body = "{\"code\":200,\"data\":{\"peer_id\":\"agent\",\"device_id\":\"peer\",\"token\":\"access\"}}";
+    if (check_login && strstr(q->url, "/device/token")) {
+        bool found = false;
+        for (size_t i = 0; i < q->header_count; ++i)
+            if (!strcmp(q->headers[i].name, "X-Mac")) {
+                assert(!strcmp(q->headers[i].value, "other"));
+                found = true;
+            }
+        assert(found);
+        if (reject_login)
+            body = "{}";
+    }
     r->body = (const uint8_t *)body;
     r->body_size = strlen(body);
     r->status = 200;
 }
 
 static xiaotai_signal_t delivered, stopped, frame;
-static Event events[96], last;
+static Event events[144], last;
 static atomic_uint published;
 static unsigned consumed;
 static xiaotai_signal_t dialing, resume, tick;
@@ -61,6 +77,8 @@ static bool inline_result;
 static uint32_t delayed_request;
 static atomic_uint disconnects;
 static bool slow_poll_tail;
+enum StopBatch { NONE, NO_RESULT, SUCCESS, CANCEL };
+static enum StopBatch batch;
 
 int64_t __real_xiaotai_time_us(void);
 int64_t __wrap_xiaotai_time_us(void)
@@ -119,7 +137,10 @@ static xiaotai_err_t start(void *self, const xiaotai_rtc_start_t *o, const xiaot
     (void)self;
     (void)detail;
     owner = pthread_self();
-    assert(!o->client_id);
+    if (expected_id)
+        assert(o->client_id && !strcmp(o->client_id, expected_id));
+    else
+        assert(!o->client_id);
     if (starts == 3) {
         assert(!strcmp(o->device_id, "other") && !strcmp(o->device_secret, "different"));
     } else {
@@ -155,15 +176,25 @@ static unsigned poll_backend(void *self)
             cfg.wake(cfg.wake_ctx);
         }
     }
-    if (start_delay && !inline_result) {
-        now += start_delay;
-        start_delay = 0;
-        up.on_system(up.ctx, XIAOTAI_RTC_SYSTEM_STARTED, 0);
-    }
-    if (delayed_request) {
-        now += dial_delay;
-        up.on_connected(up.ctx, delayed_request, 7, XIAOTAI_RTC_END_NONE, 0);
+    if ((start_delay && !inline_result) || delayed_request) {
+        now += delayed_request ? dial_delay : start_delay;
+        if (batch == CANCEL) {
+            xiaotai_signal_give(&dialing);
+            assert(xiaotai_signal_take(&resume, 3000));
+        }
+        if (batch == NONE || batch == SUCCESS) {
+            if (delayed_request)
+                up.on_connected(up.ctx, delayed_request, 7, XIAOTAI_RTC_END_NONE, 0);
+            else
+                up.on_system(up.ctx, XIAOTAI_RTC_SYSTEM_STARTED, 0);
+        }
+        if (batch != NONE) {
+            if (batch == SUCCESS)
+                now += 20000000;
+            up.on_system(up.ctx, XIAOTAI_RTC_SYSTEM_STOPPED, 0);
+        }
         delayed_request = 0;
+        start_delay = 0;
     }
     if (atomic_exchange(&expire_start, false))
         now += 16000000;
@@ -373,6 +404,87 @@ static void deadline_case(Session *s, unsigned gen, bool dial, int64_t delay, bo
     start_delay = dial_delay = 0;
 }
 
+static void stopped_batch(Session *s, unsigned gen, bool dial, enum StopBatch result,
+                          int64_t elapsed, xiaotai_err_t expected)
+{
+    unsigned before = releases;
+    batch = result;
+    inline_result = false;
+    start_delay = dial ? 0 : elapsed;
+    dial_delay = dial ? elapsed : 0;
+    assert(!CS(rtc_start)(s, dial ? RTC(DIAL) : RTC(LISTEN), gen));
+    if (dial) {
+        Access a;
+        expect(gen, RTC(READY));
+        assert(!CS(ai_access)(s, &a) && !CS(rtc_connect)(s, gen, a.ref));
+    }
+    if (result == CANCEL) {
+        assert(xiaotai_signal_take(&dialing, 3000));
+        assert(CS(rtc_start)(s, RTC(IDLE), gen) == XIAOTAI_ERR_BUSY);
+        xiaotai_signal_give(&resume);
+    }
+    expect(gen, RTC(ENDED));
+    assert(last.result == expected);
+    expect(gen, RTC(CLOSED));
+    idle(s, gen);
+    assert(releases == before + 1);
+    batch = NONE;
+    dial_delay = 0;
+}
+
+static void verify_id(Session *s, unsigned gen, const char *id, const CS(login_fields) *login)
+{
+    expected_id = id;
+    inline_stop = true;
+    assert(!CS(rtc_start)(s, RTC(LISTEN), gen));
+    expect(gen, RTC(READY));
+    assert(CS(session_login_with_client_id)(s, login, "busy", 500) == XIAOTAI_ERR_BUSY);
+    idle(s, gen);
+    expect(gen, RTC(ENDED));
+    expect(gen, RTC(CLOSED));
+    expected_id = NULL;
+}
+
+static void login_cases(Session *s, const CS(session_options) *options, const CS(login_fields) *login)
+{
+    Session *other;
+    char id[66], original[65];
+    memset(id, 'x', sizeof id);
+    id[64] = 0;
+    memcpy(original, id, sizeof original);
+    check_login = true;
+    assert(!CS(session_login_with_client_id)(s, login, id, 500));
+    memset(id, 'y', 65);
+    id[65] = 0;
+    assert(CS(session_login_with_client_id)(s, login, id, 500) == XIAOTAI_ERR_INVALID_SIZE);
+    assert(CS(session_login_with_client_id)(s, login, "invalid", 0) == XIAOTAI_ERR_INVALID_ARG);
+    reject_login = true;
+    assert(CS(session_login_with_client_id)(s, login, "rejected", 500) == XIAOTAI_ERR_INVALID_RESPONSE);
+    reject_login = false;
+    verify_id(s, 25, original, login);
+    assert(!CS(session_create)(options, &other));
+    assert(!CS(session_login_with_client_id)(other, login, "second", 500));
+    verify_id(other, 26, "second", login);
+    verify_id(s, 27, original, login);
+    assert(!CS(session_destroy)(&other));
+    assert(!CS(session_login_with_client_id)(s, login, "replacement", 500));
+    CS(report_fields) report = {.fingerprint = "binding"};
+    assert(!CS(bind_report)(s, &report, 500));
+    assert(CS(session_login_with_client_id)(s, login, "busy", 500) == XIAOTAI_ERR_BUSY);
+    assert(!CS(bind_close)(s));
+    verify_id(s, 28, "replacement", login);
+    assert(!CS(session_login_with_client_id)(s, login, "", 500));
+    verify_id(s, 29, NULL, login);
+    assert(!CS(session_login_with_client_id)(s, login, "before-null", 500));
+    assert(!CS(session_login_with_client_id)(s, login, NULL, 500));
+    verify_id(s, 30, NULL, login);
+    assert(!CS(session_login_with_client_id)(s, login, "before-old", 500));
+    assert(!CS(session_login)(s, login, 500));
+    verify_id(s, 31, NULL, login);
+    assert(!CS(session_login_with_client_id)(s, login, "rtc-only", 500));
+    check_login = false;
+}
+
 void cloud_extension_test(const char *only)
 {
     static const xiaotai_module_t module = {.name = "cloud", .init = subscribe};
@@ -552,7 +664,8 @@ void cloud_extension_test(const char *only)
     idle(s, 10);
     assert(!reject_stop && !inline_stop && releases == 9);
     assert(!only || !strcmp(only, "pin") || !strcmp(only, "late_start") ||
-           !strcmp(only, "late_dial") || !strcmp(only, "large"));
+           !strcmp(only, "late_dial") || !strcmp(only, "large") ||
+           !strcmp(only, "stop_start") || !strcmp(only, "stop_dial"));
     if (!only || !strcmp(only, "pin")) {
         assert(!CS(rtc_start)(s, RTC(LISTEN), 11));
         expect(11, RTC(READY));
@@ -598,8 +711,23 @@ void cloud_extension_test(const char *only)
         slow_poll_tail = false;
         dial_delay = 0;
     }
+    if (!only || !strcmp(only, "stop_start"))
+        stopped_batch(s, 18, false, NO_RESULT, 15000000, XIAOTAI_ERR_TIMEOUT);
+    if (!only || !strcmp(only, "stop_dial"))
+        stopped_batch(s, 19, true, NO_RESULT, 16000000, XIAOTAI_ERR_TIMEOUT);
+    if (!only) {
+        stopped_batch(s, 20, false, SUCCESS, 14999999, XIAOTAI_FAIL);
+        stopped_batch(s, 21, true, SUCCESS, 14999999, XIAOTAI_FAIL);
+        stopped_batch(s, 22, false, NO_RESULT, 14999999, XIAOTAI_FAIL);
+        stopped_batch(s, 23, true, NO_RESULT, 14999999, XIAOTAI_FAIL);
+        stopped_batch(s, 24, true, CANCEL, 16000000, XIAOTAI_OK);
+    }
+    if (!only)
+        login_cases(s, &options, &login);
+    online_client = NULL;
     CS(online_stats) snapshot;
     assert(!CS(online_start)(s, 500));
+    assert(online_client); /* MQTT still uses sn_fixture. */
     assert(!CS(online_snapshot)(s, &snapshot) && snapshot.connected && snapshot.online == 1);
     assert(!xiaotai_mqtt_host_message(online_client, "device/sn_fixture/cmd", "{}", 2, 1, 5, false, false, NULL, 0));
     assert(xiaotai_signal_take(&frame, 3000));

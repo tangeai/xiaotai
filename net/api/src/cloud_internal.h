@@ -25,7 +25,7 @@ struct xiaotai_cloud_service_session {
     uint32_t serial, grant_generation;
     uint64_t access_generation, last_rtc;
     bool device_access, online_ready;
-    char device_secret[257];
+    char device_secret[257], rtc_client_id[65];
     struct CloudRtc *rtc;
     uint64_t login_generation, room_generation;
     struct Renewal *renewal;

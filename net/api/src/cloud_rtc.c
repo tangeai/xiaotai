@@ -77,10 +77,17 @@ static void system_event(void *ctx, xiaotai_rtc_system_t event, int detail)
             r->expired = true;
         r->started = true;
     } else {
+        /* Check before clearing the handle: a timely result can precede
+         * STOPPED in the very same poll, before drive advances the phase. */
+        if (!r->ended && !atomic_load(&r->cancel)) {
+            int phase = atomic_load(&r->phase);
+            if (((phase == STARTING && !r->started) || (phase == DIALING && !r->conn)) &&
+                !left_ms(r->deadline))
+                r->expired = true;
+            r->result = XIAOTAI_FAIL;
+        }
         r->stopped = true;
         r->conn = 0;
-        if (!r->ended && !atomic_load(&r->cancel))
-            r->result = XIAOTAI_FAIL;
     }
 }
 
@@ -218,14 +225,13 @@ static void owner(void *arg)
 {
     Run *r = arg;
     /* Login owns this identity copy. Login replacement and session release
-     * both require done, so the owner can borrow it without taking the gate.
-     * The frozen login fields carry no RTC client id. */
+     * both require done, so the owner can borrow it without taking the gate. */
     Session *s = r->session;
     xiaotai_rtc_backend_t b = backend(r);
     xiaotai_rtc_start_t options = {.device_id = s->device,
                                    .device_secret = s->device_secret,
                                    .endpoint = service(s, "tirtc"),
-                                   .client_id = NULL,
+                                   .client_id = s->rtc_client_id[0] ? s->rtc_client_id : NULL,
                                    .links = 1};
     xiaotai_rtc_upcalls_t up = {.ctx = r,
                                 .on_system = system_event,

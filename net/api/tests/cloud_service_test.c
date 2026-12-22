@@ -602,6 +602,7 @@ static void extra(void)
     assert(rejecting);
     assert(xiaotai_cloud_service_call_reject(s, "abc") == XIAOTAI_ERR_BUSY);
     assert(xiaotai_cloud_service_session_login(s, &login, 500) == XIAOTAI_ERR_BUSY);
+    assert(xiaotai_cloud_service_session_login_with_client_id(s, &login, "busy", 500) == XIAOTAI_ERR_BUSY);
     assert(xiaotai_cloud_service_online_stop(s) == XIAOTAI_ERR_BUSY);
     assert(xiaotai_cloud_service_bind_close(s) == XIAOTAI_ERR_BUSY);
     assert(!xiaotai_cloud_service_call_cancel(s, "abc"));
