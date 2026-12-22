@@ -5,6 +5,7 @@
  * part. Built twice: HAL_TEST_FAIL makes the board's init() fail. */
 #include "xiaotai/board_ops.h"
 #include "xiaotai/hal.h"
+#include "xiaotai/hal_audio_aec.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -202,6 +203,13 @@ int main(void)
 #else
     ready();
 #endif
+    /* The ordinary host build must never advertise the test backend. */
+    const xiaotai_hal_audio_aec_config_t config = {16000, 16};
+    xiaotai_hal_audio_aec_caps_t caps;
+    xiaotai_hal_audio_aec_t *stream = (xiaotai_hal_audio_aec_t *)1;
+    const int unavailable = expected == XIAOTAI_OK ? XIAOTAI_ERR_NOT_SUPPORTED : XIAOTAI_ERR_INVALID_STATE;
+    assert(xiaotai_hal_audio_aec_query(&config, &caps) == unavailable);
+    assert(xiaotai_hal_audio_aec_open(&config, &stream) == unavailable && !stream);
     claims();
     puts("hal: ok");
     return 0;
