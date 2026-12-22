@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "devices": {
+    "st7789": {
+      "role": "display",
+      "models": ["ST7789"],
+      "buses": ["spi"],
+      "required_pins": ["dc"],
+      "required_parameters": ["width", "height"],
+      "optional_parameters": ["col", "row", "swap_xy", "mirror_x", "mirror_y", "bgr", "invert", "reset", "light", "pwm", "active_low", "hz", "brightness_ppm"],
+      "capabilities": ["rgb565_be", "window", "sleep", "gpio_backlight", "pwm_backlight"],
+      "sdk_components": [],
+      "targets": ["esp32s3", "host"]
+    }
+  }
+}
