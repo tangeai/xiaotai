@@ -120,6 +120,8 @@ def main(argv, contract_errors):
             print(json.dumps(errors, ensure_ascii=False))
             return 2 if errors else 0
         file = "project"
+        if args.action == "build" and not args.generate_only:
+            build_3_0.idf_script()  # Fail before staging so --out remains reusable.
         out = args.out.resolve() if args.out else Path(tempfile.mkdtemp(prefix="xiaotai-"))
         target, project = build_3_0.stage(board, product, out, None)
         print(f"Output: {out}", flush=True)

@@ -76,6 +76,8 @@ def main():
     parser.add_argument("--tirtc-dir", type=Path)
     parser.add_argument("--generate-only", action="store_true")
     args = parser.parse_args()
+    if not args.generate_only:
+        idf_script()  # Fail before creating an output directory.
     out = args.out.resolve() if args.out else Path(tempfile.mkdtemp(prefix="xiaotai-"))
     print(f"Output: {out}", flush=True)
     sdk_dir = args.tirtc_dir or os.environ.get("XIAOTAI_TIRTC_DIR")
@@ -89,10 +91,19 @@ def main():
     return compile_project(target, project, out, sdk)
 
 
-def compile_project(target, project, out, sdk):
-    idf = Path(os.environ.get("IDF_PATH", "")) / "tools/idf.py"
+def idf_script() -> Path:
+    # Never resolve a missing or relative SDK against an external project's cwd.
+    root = os.environ.get("IDF_PATH")
+    if not root or not Path(root).is_absolute():
+        raise SystemExit("IDF_PATH must be an absolute path to an activated ESP-IDF 6.1 installation")
+    idf = Path(root) / "tools/idf.py"
     if not idf.is_file():
-        raise SystemExit("activate the ESP-IDF 6.1 environment first")
+        raise SystemExit("IDF_PATH does not contain tools/idf.py")
+    return idf
+
+
+def compile_project(target, project, out, sdk):
+    idf = idf_script()
     env = os.environ.copy()
     env.pop("XIAOTAI_TIRTC_DIR", None)
     return subprocess.call([sys.executable, str(idf), "--preview", "-C", str(project), "-B", str(out / "build"),

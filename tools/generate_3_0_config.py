@@ -440,6 +440,10 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False) -> 
     ]
     files = {HEADER_NAME: "\n".join(header).encode("utf-8")}
     if isolated:
+        if flags["display"]:
+            files["xiaotai_frame_sink.h"] = product_build.FRAME_SINK_HEADER
+            files["xiaotai_home.c"] = product_build.HOME_SOURCE
+            files["xiaotai_display_adapter.c"] = board_codegen.DISPLAY_ADAPTER
         files["budget.json"] = (json.dumps(report, indent=2) + "\n").encode()
         cmake.insert(-1, f'set(XIAOTAI_SHARED_COMPONENTS {" ".join(shared)})')
         for key, enabled in flags.items():

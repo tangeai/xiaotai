@@ -34,6 +34,47 @@ class ExternalProject(unittest.TestCase):
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
         return result.stdout
 
+    def test_build_never_uses_local_idf_from_external_cwd(self):
+        self.cli("init", self.directory)
+        tools = self.directory / "tools"
+        tools.mkdir()
+        (tools / "idf.py").write_text("from pathlib import Path\nPath(__file__).with_suffix('.ran').touch()\n")
+        marker = tools / "idf.ran"
+        for index, value in enumerate((None, "", ".", "./tools/..")):
+            with self.subTest(idf_path=value):
+                marker.unlink(missing_ok=True)
+                env = os.environ.copy()
+                env.pop("IDF_PATH", None)
+                if value is not None:
+                    env["IDF_PATH"] = value
+                result = subprocess.run([sys.executable, str(ROOT / "tools/build.py"), "build", ".",
+                                         "--out", f"build-{index}"], cwd=self.directory, env=env,
+                                        text=True, capture_output=True)
+                self.assertFalse(marker.exists(), "executed project-local tools/idf.py")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("IDF_PATH", result.stderr + result.stdout)
+                self.assertFalse((self.directory / f"build-{index}").exists())
+
+    def test_bootstrap_keeps_home_and_display_separate(self):
+        for template in ("touch", "oled", "headless"):
+            with self.subTest(template=template):
+                path = self.directory / template
+                self.cli("init", path, "--template", template)
+                self.cli("build", path, "--generate-only", "--out", path / "out")
+                project = path / "out/project"
+                entry = (project / "main/main.c").read_text()
+                self.assertNotRegex(entry, r"xiaotai_hal_display|xiaotai_display_t|->(?:open|present|set_backlight)"
+                                           r"|xiaotai_ui_|status_panel|touch_ui|show_home")
+                home = project / "generated/xiaotai_home.c"
+                adapter = project / "generated/xiaotai_display_adapter.c"
+                if template == "headless":
+                    self.assertFalse(home.exists() or adapter.exists())
+                    continue
+                self.assertIn("xiaotai_app_home()", home.read_text())
+                self.assertNotRegex(home.read_text(), r"xiaotai/hal|xiaotai_hal_|xiaotai_display_t|set_backlight")
+                self.assertIn("xiaotai_hal_display(0)", adapter.read_text())
+                self.assertNotRegex(adapter.read_text(), r"xiaotai_app_|xiaotai_ui_|XIAOTAI_PRODUCT_FEATURES")
+
     def test_headless_hardware_pointers(self):
         data = json.loads((ROOT / "boards/xmini/c3-v3-v3/board.json").read_text())
         data["capabilities"].remove("display")
@@ -169,10 +210,19 @@ class ExternalProject(unittest.TestCase):
             else:
                 nm, exe = "xtensa-esp32s3-elf-nm", out / "build/xiaotai_app.elf"
                 image = exe.with_suffix(".bin")
-            symbols.append(subprocess.check_output([nm, str(exe)], text=True))
+            listing = subprocess.check_output([nm, str(exe)], text=True)
+            # Mach-O prefixes C symbols with one underscore. Ignore undefined references.
+            defined = set()
+            for line in listing.splitlines():
+                parts = line.split()
+                if len(parts) == 3 and parts[1] in ("T", "t", "D", "d", "R", "r", "S", "s"):
+                    defined.add(parts[2].removeprefix("_") if action == "sim" and sys.platform == "darwin"
+                                else parts[2])
+            symbols.append(defined)
             sizes.append(image.stat().st_size)
             self.assertIn("xiaotai_call_module", symbols[-1])
-        removed = ["xiaotai_ai_chat_module", "xiaotai_intercom_module", "xiaotai_contacts_init", "xiaotai_ui_draw"]
+        removed = ["xiaotai_ai_chat_module", "xiaotai_intercom_module", "xiaotai_contacts_init",
+                   "xiaotai_ui_draw", "xiaotai_home_start", "xiaotai_frame_sink"]
         if action == "build":
             removed.append("xiaotai_display_st7789_create")
         for symbol in removed:

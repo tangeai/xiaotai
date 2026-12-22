@@ -30,6 +30,7 @@ endif()
 
 # Only the independent renderer. The full desk sample requires every business module.
 if(XIAOTAI_ENABLE_DISPLAY)
+    target_sources(${target} PRIVATE "${generated}/xiaotai_home.c" "${generated}/xiaotai_display_adapter.c")
     set(panel "${XIAOTAI_ROOT}/app/status_panel")
     target_include_directories(${target} PRIVATE "${panel}/include" "${panel}/src" "${XIAOTAI_ROOT}/core/desk/include")
     target_sources(${target} PRIVATE "${panel}/src/status_panel_font.c")

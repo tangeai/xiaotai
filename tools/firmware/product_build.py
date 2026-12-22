@@ -138,3 +138,77 @@ def configure(project, board):
             text = re.sub(rf"(?m)^  espressif/{dep}:\n    version: .*\n", "", text)
     manifest.write_text(text)
     (project / "dependencies.lock").unlink(missing_ok=True)
+
+
+# Private to the generated standalone target. No platform handles cross the
+# renderer boundary. Only the startup unit binds the renderer to a sink.
+FRAME_SINK_HEADER = b"""// SPDX-License-Identifier: MIT
+#pragma once
+#include <stdint.h>
+#include "xiaotai/port/err.h"
+
+typedef struct {
+    xiaotai_err_t (*begin)(uint16_t *width, uint16_t *height);
+    xiaotai_err_t (*write)(uint16_t x, uint16_t y, uint16_t w, uint16_t h, const uint16_t *pixels);
+    xiaotai_err_t (*finish)(void);
+} xiaotai_frame_sink_t;
+
+extern const xiaotai_frame_sink_t xiaotai_frame_sink;
+xiaotai_err_t xiaotai_home_start(const xiaotai_frame_sink_t *sink);
+"""
+
+HOME_SOURCE = b"""// SPDX-License-Identifier: MIT
+#include <stdio.h>
+#include "xiaotai_frame_sink.h"
+#include "xiaotai_product_config.h"
+#include "xiaotai/framework.h"
+#if XIAOTAI_ENABLE_COLOR
+#include "xiaotai/touch_ui.h"
+
+static xiaotai_err_t present(const xiaotai_status_panel_area_t *area, const uint16_t *pixels, void *ctx)
+{
+    const xiaotai_frame_sink_t *sink = ctx;
+    return sink->write(area->x, area->y, area->width, area->height, pixels);
+}
+#else
+#include "status_panel_font.h"
+#endif
+
+xiaotai_err_t xiaotai_home_start(const xiaotai_frame_sink_t *sink)
+{
+    uint16_t width, height;
+    xiaotai_err_t err = sink->begin(&width, &height);
+    if (err != XIAOTAI_OK) return err;
+    static uint16_t row[XIAOTAI_SCREEN_WIDTH + XIAOTAI_SCREEN_HEIGHT];
+    if (width > sizeof(row) / sizeof(row[0])) return XIAOTAI_ERR_INVALID_ARG;
+    const char *title = xiaotai_app_home();
+#if XIAOTAI_ENABLE_COLOR
+    static xiaotai_ui_t ui;
+    static xiaotai_ui_view_t view;
+    const xiaotai_status_panel_config_t config = {
+        .width = width, .height = height, .strip = row, .strip_rows = 1,
+        .swap_bytes = true, .present = present, .ctx = (void *)sink,
+    };
+    err = xiaotai_ui_init(&ui, &config);
+    if (err != XIAOTAI_OK) return err;
+    snprintf(view.title, sizeof(view.title), "%s", title);
+    snprintf(view.lines[0].text, sizeof(view.lines[0].text), "%s", XIAOTAI_PRODUCT_FEATURES);
+    err = xiaotai_ui_draw(&ui, &view, NULL);
+    if (err != XIAOTAI_OK) return err;
+#else
+    for (unsigned y = 0; y < height; ++y) {
+        for (unsigned x = 0; x < width; ++x) row[x] = 0;
+        for (unsigned i = 0; y < STATUS_PANEL_GLYPH_ROWS && title[i] && i * 6 + 5 <= width; ++i) {
+            unsigned c = (unsigned char)title[i];
+            if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
+            if (c < STATUS_PANEL_FIRST_CHAR || c >= STATUS_PANEL_FIRST_CHAR + STATUS_PANEL_GLYPHS) continue;
+            unsigned bits = status_panel_font[c - STATUS_PANEL_FIRST_CHAR][y];
+            for (unsigned x = 0; x < 5; ++x) row[i * 6 + x] = bits & (16u >> x) ? 0xffff : 0;
+        }
+        err = sink->write(0, y, width, 1, row);
+        if (err != XIAOTAI_OK) return err;
+    }
+#endif
+    return sink->finish();
+}
+"""

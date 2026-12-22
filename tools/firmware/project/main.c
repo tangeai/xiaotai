@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-/* Standalone bring-up: start the selected framework modules and show the home application. */
+/* Assemble the selected board, framework modules and product startup. */
 #include <stdio.h>
 #include "xiaotai_product_config.h"
 #include "xiaotai/framework.h"
@@ -20,73 +20,7 @@
 #endif
 
 #if XIAOTAI_ENABLE_DISPLAY
-#include "status_panel_font.h"
-#include "xiaotai/status_panel.h"
-#if XIAOTAI_ENABLE_COLOR
-#include "xiaotai/touch_ui.h"
-#endif
-
-static xiaotai_err_t present(const xiaotai_status_panel_area_t *area, const uint16_t *pixels, void *ctx)
-{
-#ifdef ESP_PLATFORM
-    const xiaotai_display_t *display = ctx;
-    const xiaotai_rect_t rect = {area->x, area->y, area->width, area->height};
-    return display->present(display->self, &rect, pixels);
-#else
-    (void)ctx;
-    (void)area;
-    (void)pixels;
-    return XIAOTAI_OK;
-#endif
-}
-
-static xiaotai_err_t show_home(void)
-{
-    void *ctx = NULL;
-    unsigned width = XIAOTAI_SCREEN_WIDTH, height = XIAOTAI_SCREEN_HEIGHT;
-#ifdef ESP_PLATFORM
-    const xiaotai_display_t *display = xiaotai_hal_display(0);
-    if (!display || display->open(display->self, NULL) != XIAOTAI_OK) return XIAOTAI_ERR_INVALID_STATE;
-    ctx = (void *)display;
-    width = display->desc.width;
-    height = display->desc.height;
-#endif
-    static uint16_t row[XIAOTAI_SCREEN_WIDTH + XIAOTAI_SCREEN_HEIGHT];
-    if (width > sizeof(row) / sizeof(row[0])) return XIAOTAI_ERR_INVALID_ARG;
-#if XIAOTAI_ENABLE_COLOR
-    static xiaotai_ui_t ui;
-    static xiaotai_ui_view_t view;
-    const xiaotai_status_panel_config_t config = {
-        .width = width, .height = height, .strip = row, .strip_rows = 1,
-        .swap_bytes = true, .present = present, .ctx = ctx,
-    };
-    xiaotai_err_t err = xiaotai_ui_init(&ui, &config);
-    if (err != XIAOTAI_OK) return err;
-    snprintf(view.title, sizeof(view.title), "%s", xiaotai_app_home());
-    snprintf(view.lines[0].text, sizeof(view.lines[0].text), "%s", XIAOTAI_PRODUCT_FEATURES);
-    err = xiaotai_ui_draw(&ui, &view, NULL);
-    if (err != XIAOTAI_OK) return err;
-#else
-    const char *title = xiaotai_app_home();
-    for (unsigned y = 0; y < height; ++y) {
-        for (unsigned x = 0; x < width; ++x) row[x] = 0;
-        for (unsigned i = 0; y < STATUS_PANEL_GLYPH_ROWS && title[i] && i * 6 + 5 <= width; ++i) {
-            unsigned c = (unsigned char)title[i];
-            if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
-            if (c < STATUS_PANEL_FIRST_CHAR || c >= STATUS_PANEL_FIRST_CHAR + STATUS_PANEL_GLYPHS) continue;
-            unsigned bits = status_panel_font[c - STATUS_PANEL_FIRST_CHAR][y];
-            for (unsigned x = 0; x < 5; ++x) row[i * 6 + x] = bits & (16u >> x) ? 0xffff : 0;
-        }
-        const xiaotai_status_panel_area_t area = {0, y, width, 1};
-        xiaotai_err_t err = present(&area, row, ctx);
-        if (err != XIAOTAI_OK) return err;
-    }
-#endif
-#ifdef ESP_PLATFORM
-    if (display->set_backlight) return display->set_backlight(display->self, 100);
-#endif
-    return XIAOTAI_OK;
-}
+#include "xiaotai_frame_sink.h"
 #endif
 
 static xiaotai_err_t start_product(void)
@@ -125,10 +59,12 @@ static xiaotai_err_t start_product(void)
     };
     xiaotai_err_t err = xiaotai_framework_start(&config);
     if (err != XIAOTAI_OK) return err;
+#ifndef ESP_PLATFORM
     printf("home=%s profile=%s features=%s\n", xiaotai_app_home(), XIAOTAI_PRODUCT_INTERACTION,
            XIAOTAI_PRODUCT_FEATURES);
+#endif
 #if XIAOTAI_ENABLE_DISPLAY
-    return show_home();
+    return xiaotai_home_start(&xiaotai_frame_sink);
 #else
     return XIAOTAI_OK;
 #endif

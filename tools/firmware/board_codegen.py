@@ -129,3 +129,59 @@ def render(board, quote):
         "const xiaotai_board_ops_t *xiaotai_board_selected(void) { return &s_board; }", "",
     ])
     return "\n".join(lines).encode("ascii")
+
+
+# Generated independently of the board table so a host build can supply the
+# same pixel sink without linking HAL. Only the adapter owns the display.
+DISPLAY_ADAPTER = b"""// SPDX-License-Identifier: MIT
+#include "xiaotai_frame_sink.h"
+#ifdef ESP_PLATFORM
+#include "xiaotai/hal.h"
+
+static const xiaotai_display_t *display;
+
+static xiaotai_err_t begin_frame(uint16_t *width, uint16_t *height)
+{
+    display = xiaotai_hal_display(0);
+    if (!display) return XIAOTAI_ERR_INVALID_STATE;
+    xiaotai_err_t err = display->open(display->self, NULL);
+    if (err != XIAOTAI_OK) return err;
+    *width = display->desc.width;
+    *height = display->desc.height;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t write_pixels(uint16_t x, uint16_t y, uint16_t w, uint16_t h, const uint16_t *pixels)
+{
+    const xiaotai_rect_t area = {x, y, w, h};
+    return display->present(display->self, &area, pixels);
+}
+
+static xiaotai_err_t finish_frame(void)
+{
+    return display->set_backlight ? display->set_backlight(display->self, 100) : XIAOTAI_OK;
+}
+#else
+#include "xiaotai_product_config.h"
+
+static xiaotai_err_t begin_frame(uint16_t *width, uint16_t *height)
+{
+    *width = XIAOTAI_SCREEN_WIDTH;
+    *height = XIAOTAI_SCREEN_HEIGHT;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t write_pixels(uint16_t x, uint16_t y, uint16_t w, uint16_t h, const uint16_t *pixels)
+{
+    if (!pixels || !w || !h || x + w > XIAOTAI_SCREEN_WIDTH || y + h > XIAOTAI_SCREEN_HEIGHT)
+        return XIAOTAI_ERR_INVALID_ARG;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t finish_frame(void) { return XIAOTAI_OK; }
+#endif
+
+const xiaotai_frame_sink_t xiaotai_frame_sink = {
+    .begin = begin_frame, .write = write_pixels, .finish = finish_frame,
+};
+"""
