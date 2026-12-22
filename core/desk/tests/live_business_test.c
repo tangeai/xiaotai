@@ -14,6 +14,7 @@
 
 #include "live_internal.h"
 #include "xiaotai/framework.h"
+#include "xiaotai/live_assembly.h"
 #include "xiaotai/port/os.h"
 
 static xiaotai_signal_t s_settled;
@@ -1330,6 +1331,200 @@ static void test_p0_4_room_requires_cloud_and_real_assignment(void)
     puts("  [pass] p0_4_room_requires_cloud_and_real_assignment");
 }
 
+typedef struct {
+    xiaotai_live_network_t net;
+    xiaotai_err_t net_err;
+    xiaotai_err_t pump_start_err;
+    xiaotai_err_t pump_stop_err;
+    unsigned net_calls;
+    unsigned pump_starts;
+    unsigned pump_stops;
+    uint64_t last_start_gen;
+    uint64_t last_stop_gen;
+    uint8_t last_audio_stream;
+    uint8_t last_video_stream;
+} live_asm_stub_t;
+
+static live_asm_stub_t g_live_asm;
+
+static xiaotai_err_t asm_net_snapshot_cb(xiaotai_live_network_t *out)
+{
+    ++g_live_asm.net_calls;
+    if (!out) return XIAOTAI_ERR_INVALID_ARG;
+    if (g_live_asm.net_err != XIAOTAI_OK) return g_live_asm.net_err;
+    *out = g_live_asm.net;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t asm_pump_start_cb(uint64_t g, uint8_t audio_stream, uint8_t video_stream)
+{
+    ++g_live_asm.pump_starts;
+    g_live_asm.last_start_gen = g;
+    g_live_asm.last_audio_stream = audio_stream;
+    g_live_asm.last_video_stream = video_stream;
+    return g_live_asm.pump_start_err;
+}
+
+static xiaotai_err_t asm_pump_stop_cb(uint64_t g)
+{
+    ++g_live_asm.pump_stops;
+    g_live_asm.last_stop_gen = g;
+    return g_live_asm.pump_stop_err;
+}
+
+static void test_live_assembly_install_and_wiring(void)
+{
+    memset(&g_live_asm, 0, sizeof g_live_asm);
+    memset(&g_cloud, 0, sizeof g_cloud);
+    g_cloud.auto_rtc_connect = true;
+    memset(&g_media, 0, sizeof g_media);
+    g_media.volume = 60U;
+
+    xiaotai_framework_reset();
+    xiaotai_live_reset();
+
+    /* 1. Argument validation before framework startup (invalid args do NOT consume install). */
+    xiaotai_live_pump_t pump = {.start = asm_pump_start_cb, .stop = asm_pump_stop_cb};
+    const xiaotai_live_pump_t no_start = {.start = NULL, .stop = asm_pump_stop_cb};
+    const xiaotai_live_pump_t no_stop = {.start = asm_pump_start_cb, .stop = NULL};
+    assert(xiaotai_live_business_install(NULL, &pump) == XIAOTAI_ERR_INVALID_ARG);
+    assert(xiaotai_live_business_install(asm_net_snapshot_cb, NULL) == XIAOTAI_ERR_INVALID_ARG);
+    assert(xiaotai_live_business_install(asm_net_snapshot_cb, &no_start) == XIAOTAI_ERR_INVALID_ARG);
+    assert(xiaotai_live_business_install(asm_net_snapshot_cb, &no_stop) == XIAOTAI_ERR_INVALID_ARG);
+
+    /* 2. Single-shot install before framework startup copies by value; repeat install rejected. */
+    assert(xiaotai_live_business_install(asm_net_snapshot_cb, &pump) == XIAOTAI_OK);
+    memset(&pump, 0, sizeof pump); /* caller struct wiped; installed copy must survive */
+    const xiaotai_live_pump_t pump2 = {.start = asm_pump_start_cb, .stop = asm_pump_stop_cb};
+    assert(xiaotai_live_business_install(asm_net_snapshot_cb, &pump2) == XIAOTAI_ERR_INVALID_STATE);
+
+    /* Start framework and verify post-startup install is rejected even on a fresh reset. */
+    static const xiaotai_priority_t k_priorities[] = {
+        {"call", 10}, {"ai", 5}, {"room", 4}, {"view", 3}, {NULL, 0},
+    };
+    const xiaotai_framework_config_t fw = {.priorities = k_priorities};
+    assert(xiaotai_framework_start(&fw) == XIAOTAI_OK);
+    assert(xiaotai_live_business_install(asm_net_snapshot_cb, &pump2) == XIAOTAI_ERR_INVALID_STATE);
+
+    /* Wire cloud + media + register live business (without calling legacy set_assembly!). */
+    xiaotai_live_set_cloud((xiaotai_cloud_service_session *)(uintptr_t)0x1, &k_fake_cloud_ops);
+    xiaotai_live_set_media(&k_fake_media_ops);
+    const xiaotai_live_config_t cfg = {
+        .version = XIAOTAI_LIVE_CONFIG_VERSION,
+        .size = sizeof cfg,
+        .ring_timeout_ms = 300U,
+        .answer_timeout_ms = 400U,
+    };
+    assert(xiaotai_live_register(&cfg) == XIAOTAI_OK);
+    assert(xiaotai_live_set_resident(true) == XIAOTAI_OK);
+    assert(xiaotai_live_set_online(true, 1U) == XIAOTAI_OK);
+    settle();
+
+    /* 3. Network snapshot projection via installed xiaotai_live_snapshot_fn. */
+    const char addr47[] = "http://192.168.4.1/wire-setup-0123456789abcdef0";
+    assert(strlen(addr47) == 47U);
+    g_live_asm.net = (xiaotai_live_network_t){
+        .generation = 4U,
+        .up = true,
+        .ipv4 = true,
+        .provisioning = XIAOTAI_UI_SETUP_SAVING,
+    };
+    snprintf(g_live_asm.net.setup_name, sizeof g_live_asm.net.setup_name, "XiaoTai-WIRE");
+    memcpy(g_live_asm.net.setup_address, addr47, 48U);
+    assert(xiaotai_live_refresh_net_snapshot() == XIAOTAI_OK);
+    xiaotai_ui_snapshot_t s = snap_now();
+    assert(g_live_asm.net_calls == 1U);
+    assert(s.online == 1U && s.provisioning == XIAOTAI_UI_SETUP_SAVING);
+    assert(!strcmp(s.setup_name, "XiaoTai-WIRE") && !strcmp(s.setup_address, addr47));
+
+    /* Contention (BUSY) leaves previous snapshot untouched. */
+    g_live_asm.net_err = XIAOTAI_ERR_BUSY;
+    assert(xiaotai_live_refresh_net_snapshot() == XIAOTAI_ERR_BUSY);
+    s = snap_now();
+    assert(s.online == 1U && s.provisioning == XIAOTAI_UI_SETUP_SAVING);
+    g_live_asm.net_err = XIAOTAI_OK;
+
+    /* Transition to offline + SETUP_OFF clears setup strings. */
+    g_live_asm.net = (xiaotai_live_network_t){.generation = 5U, .up = false, .ipv4 = false, .provisioning = XIAOTAI_UI_SETUP_OFF};
+    assert(xiaotai_live_refresh_net_snapshot() == XIAOTAI_OK);
+    s = snap_now();
+    assert(s.online == 0U && s.provisioning == XIAOTAI_UI_SETUP_OFF);
+    assert(s.setup_name[0] == '\0' && s.setup_address[0] == '\0');
+    assert(xiaotai_live_set_online(true, 1U) == XIAOTAI_OK);
+
+    /* 4. Generation-scoped pump start/stop across AI and Call lifecycles. */
+    xiaotai_ui_request_t req = make_req(XIAOTAI_UI_AI_START, 0);
+    assert(xiaotai_ui_post(&req) == XIAOTAI_OK);
+    settle();
+    s = snap_now();
+    assert(s.ai.state == XIAOTAI_UI_SESSION_ACTIVE);
+    const uint64_t ai_rtc_gen = g_cloud.last_rtc_gen;
+    assert(g_live_asm.pump_starts == 1U && g_live_asm.last_start_gen == ai_rtc_gen);
+    assert(g_live_asm.last_audio_stream == 1U && g_live_asm.last_video_stream == 0U);
+
+    req = make_req(XIAOTAI_UI_AI_STOP, s.ai.generation);
+    assert(xiaotai_ui_post(&req) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().ai.state == XIAOTAI_UI_SESSION_IDLE);
+    assert(g_live_asm.pump_stops == 1U && g_live_asm.last_stop_gen == ai_rtc_gen);
+
+    /* Incoming call -> TALKING calls pump.start(call_rtc_gen, 10, 0); hangup calls pump.stop. */
+    const xiaotai_cloud_service_call_signal sig1 = {
+        .online_generation = 1U,
+        .kind = XIAOTAI_CLOUD_SERVICE_CALL_INCOMING,
+        .room_id = "wire-call-1",
+        .caller_id = "wire-peer-1",
+    };
+    assert(xiaotai_live_feed_call_signal(&sig1) == XIAOTAI_OK);
+    settle();
+    const uint64_t call1_gen = snap_now().call.generation;
+    req = make_req(XIAOTAI_UI_ANSWER, call1_gen);
+    assert(xiaotai_ui_post(&req) == XIAOTAI_OK);
+    s = wait_for_call_state(call1_gen, XIAOTAI_UI_CALL_TALKING, 2000U);
+    assert(s.call.state == XIAOTAI_UI_CALL_TALKING);
+    const uint64_t call1_rtc_gen = g_cloud.last_rtc_gen;
+    assert(g_live_asm.pump_starts == 2U && g_live_asm.last_start_gen == call1_rtc_gen);
+    assert(g_live_asm.last_audio_stream == 10U && g_live_asm.last_video_stream == 0U);
+
+    req = make_req(XIAOTAI_UI_HANGUP, call1_gen);
+    assert(xiaotai_ui_post(&req) == XIAOTAI_OK);
+    s = wait_for_call_state(call1_gen, XIAOTAI_UI_CALL_IDLE, 2000U);
+    assert(s.call.state == XIAOTAI_UI_CALL_IDLE);
+    assert(g_live_asm.pump_stops == 2U && g_live_asm.last_stop_gen == call1_rtc_gen);
+
+    /* 5. Pump start failure strictly rolls back call (MEDIA_FAILED) and AI (IDLE),
+     *    recording diagnostics and never committing TALKING/ACTIVE. */
+    g_live_asm.pump_start_err = XIAOTAI_FAIL;
+    const xiaotai_cloud_service_call_signal sig2 = {
+        .online_generation = 1U,
+        .kind = XIAOTAI_CLOUD_SERVICE_CALL_INCOMING,
+        .room_id = "wire-call-2",
+        .caller_id = "wire-peer-2",
+    };
+    assert(xiaotai_live_feed_call_signal(&sig2) == XIAOTAI_OK);
+    settle();
+    const uint64_t call2_gen = snap_now().call.generation;
+    req = make_req(XIAOTAI_UI_ANSWER, call2_gen);
+    assert(xiaotai_ui_post(&req) == XIAOTAI_OK);
+    s = wait_for_call_state(call2_gen, XIAOTAI_UI_CALL_IDLE, 2000U);
+    assert(s.call.state == XIAOTAI_UI_CALL_IDLE && s.call.end_reason == XIAOTAI_UI_MEDIA_FAILED);
+    xiaotai_live_diagnostics_t diag;
+    xiaotai_live_get_diagnostics(&diag);
+    assert(diag.last_media_failed_generation == call2_gen && diag.cleanup_pump_err == XIAOTAI_FAIL);
+
+    /* AI pump start failure also rolls back cleanly to IDLE (never stuck in CONNECTING). */
+    req = make_req(XIAOTAI_UI_AI_START, 0);
+    assert(xiaotai_ui_post(&req) == XIAOTAI_OK);
+    settle();
+    s = snap_now();
+    assert(s.ai.state == XIAOTAI_UI_SESSION_IDLE);
+
+    /* 6. Post-framework-start install must be refused even when not yet installed. */
+    xiaotai_live_reset();
+    assert(xiaotai_live_business_install(asm_net_snapshot_cb, &pump2) == XIAOTAI_ERR_INVALID_STATE);
+    puts("  [pass] live_assembly_install_and_wiring");
+}
+
 int main(int argc, char **argv)
 {
     const char *only = argc > 1 ? argv[1] : NULL;
@@ -1347,6 +1542,7 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "p0_2")) test_p0_2_ai_during_ringing_monotonic_rtc_generation();
     if (!only || !strcmp(only, "p0_3")) test_p0_3_deadline_enforcement_and_timer_start_failure();
     if (!only || !strcmp(only, "p0_4")) test_p0_4_room_requires_cloud_and_real_assignment();
+    if (!only || !strcmp(only, "wire")) test_live_assembly_install_and_wiring();
     xiaotai_live_reset();
     xiaotai_framework_reset();
     xiaotai_signal_deinit(&s_settled);

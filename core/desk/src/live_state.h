@@ -8,6 +8,7 @@
 
 #include "live_internal.h"
 #include "xiaotai/framework.h"
+#include "xiaotai/live_assembly.h"
 #include "xiaotai/port/atomic.h"
 #include "xiaotai/port/os.h"
 
@@ -28,7 +29,10 @@ typedef struct {
 
 typedef struct {
     bool registered;
+    bool business_installed;
     xiaotai_live_config_t config;
+    xiaotai_live_snapshot_fn net_snapshot_fn;
+    xiaotai_live_pump_t pump_ops;
     xiaotai_live_assembly_hooks_t assembly;
     xiaotai_cloud_service_session *cloud_session;
     xiaotai_live_cloud_ops_t cloud_ops;
