@@ -18,6 +18,8 @@ CHECK(stop, (uint64_t, uint32_t));
 CHECK(prepare_profile, (uint64_t, const xiaotai_media_config_t *, xiaotai_playback_policy_t,
                         xiaotai_h264_profile_t));
 CHECK(get_diagnostics, (uint64_t, xiaotai_media_diagnostics_t *));
+CHECK(enable_loopback, (uint64_t, bool, bool));
+CHECK(finalize_loopback, (uint64_t));
 
 #ifdef __cplusplus
 #define CHECK_COUNTER(field) static_assert(std::is_same_v<decltype(xiaotai_media_diagnostics_t::field), uint64_t>, #field)

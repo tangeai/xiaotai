@@ -153,6 +153,25 @@ xiaotai_media_status_t xiaotai_media_play_prompt(uint32_t asset_id);
  * A repeat for the last stopped generation while idle succeeds. */
 xiaotai_media_status_t xiaotai_media_stop(uint64_t generation, uint32_t drain_ms);
 
+/* 仅在 prepared 阶段为当前代次启用诊断回环。代次为零或两个通道均未选时
+ * 返回 INVALID。阶段不符（包括已启动）或代次不匹配时返回 STATE。
+ * 音频要求 capture、transmit 和 decode_audio 均为 true，视频要求 video
+ * 为 H.264 或 MJPEG。所选通道不满足条件时返回 INVALID。
+ * 音视频可单独或同时启用。未启用的通道在普通直播中无回环开销，结果
+ * 保持 UNTESTED。stop 清除本代次的回环设置和结果。 */
+xiaotai_media_status_t xiaotai_media_enable_loopback(uint64_t generation, bool audio, bool video);
+
+/* 调用方确定本次会话的回环等待窗口。窗口截止后，控制任务在查询诊断
+ * 和 stop 之前调用本接口，非阻塞地结算已启用的各通道。sink 不得阻塞
+ * 或重入，get_diagnostics 只读。代次为零返回 INVALID，非 running 阶段、
+ * 代次不匹配或未启用任何回环通道时返回 STATE。
+ * 每个已取出的帧（take）须按顺序恰好收到一次匹配返回（submit），
+ * 比较编码字节及视频关键帧标志。结算时仍缺返回（包括末帧）立即判 FAIL。
+ * 已有 FAIL 保持至 stop。否则，全部匹配且至少一帧为 PASS，未取出帧
+ * 为 UNTESTED。结算后至 stop，任何多余的 submit 都立即将对应已启用
+ * 通道的结果锁存为 FAIL。 */
+xiaotai_media_status_t xiaotai_media_finalize_loopback(uint64_t generation);
+
 #ifdef __cplusplus
 }
 #endif
