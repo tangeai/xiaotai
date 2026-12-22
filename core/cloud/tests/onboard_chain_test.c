@@ -12,6 +12,7 @@
 #include "xiaotai/identity.h"
 #include "xiaotai/port/kv.h"
 #include "xiaotai/port/os.h"
+#include "xiaotai/port/sys.h"
 #include "xiaotai/preferences.h"
 #include "xiaotai_kv_host.h"
 
@@ -54,15 +55,56 @@ static void saved(xiaotai_err_t result, void *ctx)
 }
 
 typedef xiaotai_mqtt_t Client;
-static unsigned reports, logins;
+static unsigned reports, logins, rejected, profiles;
+#define SESSION_TOKEN "onboard-original-session"
 static const char k_grant[] =
     "{\"type\":\"auth_grant\",\"payload\":{\"device_id\":\"granted-device\",\"device_key\":\"granted-device-key\"}}";
 
 bool __wrap_xiaotai_clock_synced(void) { return true; }
 
+static const char *header(const xiaotai_http_host_request_t *q, const char *name)
+{
+    for (size_t i = 0; i < q->header_count; ++i)
+        if (!strcmp(q->headers[i].name, name)) return q->headers[i].value;
+    return "";
+}
+
+/* Recompute the signature from the wire fields and the peer's own grant.
+ * Never use the key supplied by the caller of session_login. */
+static bool signed_by_grantee(const xiaotai_http_host_request_t *q)
+{
+    static const char key[] = "granted-device-key";
+    static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const char *device = header(q, "X-Device-Id");
+    const char *stamp = header(q, "X-Timestamp");
+    const char *nonce = header(q, "X-Nonce");
+    const char *signature = header(q, "X-Signature");
+    CHECK(!strcmp(device, "granted-device") && *stamp && strlen(nonce) == 16);
+    CHECK(strlen(signature) == 44 && signature[43] == '=');
+    char text[128];
+    int n = snprintf(text, sizeof text, "%s%s%s", device, stamp, nonce);
+    CHECK(n > 0 && (size_t)n < sizeof text);
+    uint8_t digest[XIAOTAI_SHA256_BYTES];
+    CHECK(xiaotai_hmac_sha256(key, sizeof key - 1, text, (size_t)n, digest) == XIAOTAI_OK);
+
+    /* Compare the Base64 sextets, including the final zero-padded bits. */
+    unsigned bits = 0, pending = 0;
+    size_t pos = 0;
+    for (size_t i = 0; i < sizeof digest; ++i) {
+        bits = (bits << 8) | digest[i];
+        pending += 8;
+        while (pending >= 6) {
+            pending -= 6;
+            if (signature[pos++] != alphabet[(bits >> pending) & 63U]) return false;
+        }
+    }
+    return signature[pos] == alphabet[(bits << (6 - pending)) & 63U];
+}
+
 static void respond(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_http_host_reply_t *r)
 {
     (void)ctx;
+    r->status = 200;
     const char *body = "{\"device-srv\":\"http://dev.test\",\"call-srv\":\"http://call.test\","
                        "\"mqtt-srv\":\"mqtt://broker.test\"}";
     if (strstr(q->url, "/report")) {
@@ -73,11 +115,20 @@ static void respond(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_htt
         body = "{\"code\":200,\"data\":{\"code\":\"654321\",\"temp_client_id\":\"guest\",\"temp_token\":\"tok\"}}";
     } else if (strstr(q->url, "/token")) {
         ++logins;
-        body = "{\"code\":200,\"data\":{\"mqtt_token\":\"tok\"}}";
+        if (signed_by_grantee(q)) {
+            body = "{\"code\":200,\"data\":{\"mqtt_token\":\"" SESSION_TOKEN "\"}}";
+        } else {
+            ++rejected;
+            r->status = 401;
+            body = "{\"code\":401}";
+        }
+    } else if (strstr(q->url, "/profile")) {
+        ++profiles;
+        if (strcmp(header(q, "Authorization"), "Bearer " SESSION_TOKEN)) r->status = 401;
+        body = r->status == 200 ? "{\"code\":200}" : "{\"code\":401}";
     }
     r->body = (const uint8_t *)body;
     r->body_size = strlen(body);
-    r->status = logins > 1 ? 401 : 200;
 }
 
 xiaotai_err_t __real_xiaotai_mqtt_create_with_options(const xiaotai_mqtt_config_t *,
@@ -180,9 +231,12 @@ int main(void)
     CHECK(xiaotai_cloud_service_session_create(&opt, &session) == XIAOTAI_OK);
     strcpy(login.identity.device_id, loaded.device_id);
     strcpy(login.identity.device_key, loaded.device_key);
-    CHECK(xiaotai_cloud_service_session_login(session, &login, 1000) == XIAOTAI_OK && logins == 1);
+    CHECK(xiaotai_cloud_service_session_login(session, &login, 1000) == XIAOTAI_OK && logins == 1 && !rejected);
     strcpy(login.identity.device_key, "not-the-key");
-    CHECK(xiaotai_cloud_service_session_login(session, &login, 1000) != XIAOTAI_OK && logins == 2);
+    CHECK(xiaotai_cloud_service_session_login(session, &login, 1000) == XIAOTAI_FAIL && logins == 2 && rejected == 1);
+    /* A refused login must leave the previous authenticated session usable. */
+    const xiaotai_cloud_service_profile_fields profile = {.version = "3.0.0", .chip = "host", .board = "virtual"};
+    CHECK(xiaotai_cloud_service_profile(session, &profile) == XIAOTAI_OK && profiles == 1);
     xiaotai_cloud_service_identity_clear(&login.identity);
     CHECK(xiaotai_cloud_service_session_destroy(&session) == XIAOTAI_OK);
 
