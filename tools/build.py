@@ -66,7 +66,8 @@ def normalize_dependency_lock(project_dir: Path) -> bool:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     epilog="External 3.0 projects: init / validate / build / sim DIR --help")
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--list-boards", action="store_true", help="list registered boards")
     action.add_argument("--validate", action="store_true", help="validate manifests")
@@ -173,10 +174,10 @@ def contract_errors(root: Path, manifest: Path | None) -> list[dict[str, str]]:
         if data.get("schema_version") == 2 and len(errors) == before:
             try:
                 board_registry._validate_schema2_hardware(data, set(data["capabilities"]))
-                if "wiring" in data and "display" in data["wiring"]["devices"]:
+                if "wiring" in data:
                     board_wiring.validate(data)
-            except ValueError as exc:
-                report("HARDWARE", "/wiring" if str(exc).startswith("wiring:") else "/peripherals",
+            except (ManifestError, board_wiring.WiringError) as exc:
+                report("HARDWARE", exc.path,
                        str(exc), "Align capabilities, parts and buses with the selected drivers.")
     if not manifest and not errors:
         try:
@@ -234,6 +235,9 @@ def check_wiring(data, chip, devices, report):
 
 
 def main() -> int:
+    if len(sys.argv) > 1 and sys.argv[1] in ("init", "validate", "build", "sim"):
+        from firmware.external_project import main as project_main
+        return project_main(sys.argv[1:], contract_errors)
     args = parse_args()
     root = Path(__file__).resolve().parents[1]
     if getattr(args, "validate_only", False):

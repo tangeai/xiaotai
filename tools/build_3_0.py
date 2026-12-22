@@ -12,6 +12,7 @@ import sys
 import tempfile
 
 import generate_3_0_config as gen
+from firmware import product_build
 
 IDF = gen.ROOT / "firmware/esp-idf"
 # Chip profiles pin IDF dependencies, flash layout, memory and ABI settings.
@@ -24,7 +25,7 @@ PROFILES = {
 
 
 def stage(board_path: Path, product: Path, out: Path, sdk: Path | None):
-    board, _ = gen.validate(gen.ROOT, board_path, product)
+    board, resolved = gen.validate(gen.ROOT, board_path, product)
     target = board["target"]
     if board["platform"] != "esp-idf" or target not in PROFILES:
         raise gen.ConfigError("no IDF profile for this platform/target")
@@ -35,13 +36,12 @@ def stage(board_path: Path, product: Path, out: Path, sdk: Path | None):
     if not wiring and not any(board_path.resolve() == (gen.ROOT / b).resolve() and
                               (gen.ROOT / o).parent == profile for b, _, o in gen.TARGETS):
         raise gen.ConfigError("new boards require wiring")
-    if wiring and board["resources"]["flash_bytes"] != 16 * 1024 * 1024:
-        raise gen.ConfigError("the current flash profiles require 16 MiB")
+    isolated = gen.standalone(board, board_path, product, gen.ROOT)
     if out.exists() and (not out.is_dir() or any(out.iterdir())):
         raise gen.ConfigError("--out must be a new or empty directory (avoid stale sdkconfig)")
     project = out / "project"
     generated = project / "generated"
-    drift = gen.run(gen.ROOT, board_path, product, generated, False)
+    drift = gen.run(gen.ROOT, board_path, product, generated, False, tirtc=bool(sdk))
     if drift:
         raise gen.ConfigError("; ".join(drift))
     shutil.copyfile(IDF / "app/CMakeLists.txt", project / "CMakeLists.txt")
@@ -53,9 +53,13 @@ def stage(board_path: Path, product: Path, out: Path, sdk: Path | None):
     for name in ("Kconfig.projbuild", "idf_component.yml"):
         shutil.copyfile(profile / "main" / name, main / name)
     if wiring:
-        shutil.copyfile(IDF / "app/main/CMakeLists.txt", main / "CMakeLists.txt")
-        shutil.copyfile(IDF / "app/main/main.c", main / "main.c")
-        if wiring.get("hooks"):
+        template = gen.ROOT / "tools/firmware/project" if isolated else IDF / "app/main"
+        if isolated:
+            board = product_build.select(board, resolved)
+            product_build.configure(project, board)
+        for name in ("CMakeLists.txt", "main.c"):
+            shutil.copyfile(template / name, main / name)
+        if board["wiring"].get("hooks"):
             shutil.copyfile(board_path.with_name("board_hooks.c"), main / "board_hooks.c")
     else:
         for name in ("CMakeLists.txt", "main.c", "boot_contract.h", "boot_contract.c"):
@@ -72,6 +76,8 @@ def main():
     parser.add_argument("--tirtc-dir", type=Path)
     parser.add_argument("--generate-only", action="store_true")
     args = parser.parse_args()
+    if not args.generate_only:
+        idf_script()  # Fail before creating an output directory.
     out = args.out.resolve() if args.out else Path(tempfile.mkdtemp(prefix="xiaotai-"))
     print(f"Output: {out}", flush=True)
     sdk_dir = args.tirtc_dir or os.environ.get("XIAOTAI_TIRTC_DIR")
@@ -82,9 +88,22 @@ def main():
         parser.error(str(exc))
     if args.generate_only:
         return 0
-    idf = Path(os.environ.get("IDF_PATH", "")) / "tools/idf.py"
+    return compile_project(target, project, out, sdk)
+
+
+def idf_script() -> Path:
+    # Never resolve a missing or relative SDK against an external project's cwd.
+    root = os.environ.get("IDF_PATH")
+    if not root or not Path(root).is_absolute():
+        raise SystemExit("IDF_PATH must be an absolute path to an activated ESP-IDF 6.1 installation")
+    idf = Path(root) / "tools/idf.py"
     if not idf.is_file():
-        parser.error("activate the ESP-IDF 6.1 environment first")
+        raise SystemExit("IDF_PATH does not contain tools/idf.py")
+    return idf
+
+
+def compile_project(target, project, out, sdk):
+    idf = idf_script()
     env = os.environ.copy()
     env.pop("XIAOTAI_TIRTC_DIR", None)
     return subprocess.call([sys.executable, str(idf), "--preview", "-C", str(project), "-B", str(out / "build"),
