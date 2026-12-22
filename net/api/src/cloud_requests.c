@@ -54,7 +54,8 @@ static bool version(char *v, unsigned *build)
     return true;
 }
 
-static xiaotai_err_t profile(Session *s, const xiaotai_cloud_service_profile_fields *f, Request *r)
+static xiaotai_err_t submit_profile(const xiaotai_api_t *api, const char *base, const char *token,
+                                    const xiaotai_cloud_service_profile_fields *f, Request *r)
 {
     if (!f)
         return XIAOTAI_ERR_INVALID_ARG;
@@ -90,11 +91,16 @@ static xiaotai_err_t profile(Session *s, const xiaotai_cloud_service_profile_fie
     xiaotai_err_t e = xiaotai_json_writer_end(&w, &len);
     if (e)
         return e;
+    return xiaotai_api_profile(api, base, token, r->json, len, NULL);
+}
+
+static xiaotai_err_t profile(Session *s, const xiaotai_cloud_service_profile_fields *f, Request *r)
+{
     xiaotai_api_t api = {.transport = xiaotai_api_http_transport,
                          .body = r->body,
                          .capacity = sizeof r->body,
                          .timeout_ms = s->opts.http_ms};
-    return xiaotai_api_profile(&api, service(s, "device"), s->token, r->json, len, NULL);
+    return submit_profile(&api, service(s, "device"), s->token, f, r);
 }
 
 typedef enum {
@@ -821,4 +827,190 @@ xiaotai_err_t cloud_signal(void *ctx, const char *data, size_t size)
                    ? XIAOTAI_FAIL : XIAOTAI_OK;
     }
     return XIAOTAI_OK;
+}
+
+/* Offline diagnostics share the production profile encoder and contact parser.
+ * No session, transport callbacks or borrowed addresses escape into the replay. */
+typedef xiaotai_cloud_service_selftest_result Diagnostic;
+typedef struct {
+    Contact items[4];
+    ContactStats stats;
+} DemoBook;
+typedef struct {
+    Request request;
+    char device[XIAOTAI_ENDPOINT_URL_MAX], call[XIAOTAI_ENDPOINT_URL_MAX];
+    xiaotai_api_loopback_t server;
+    xiaotai_api_t api;
+    xiaotai_api_binding_t binding;
+    Identity identity;
+    char token[64];
+    DemoBook book, saved;
+} Replay;
+
+static bool replay_addresses(Replay *w, const Session *s, const xiaotai_cloud_service_session_options *opts)
+{
+    if (s) {
+        // The caller pins s. Discovery may retry after failure, but never
+        // rewrites a published table. Read neither partial results nor auth.
+        unsigned state = atomic_load(&s->discovery);
+        if (state == DISCOVERY_FAILED)
+            return false;
+        if (state == DISCOVERY_READY) {
+            const char *device = xiaotai_discovery_find(&s->services, "device");
+            const char *call = xiaotai_discovery_find(&s->services, "call");
+            if (xiaotai_endpoint_http(device, true, w->device, sizeof w->device))
+                return false;
+            // A missing call service only fails the contacts stage.
+            (void)xiaotai_endpoint_http(call, true, w->call, sizeof w->call);
+            return true;
+        }
+        opts = &s->opts;
+    }
+    if (!opts) {
+        strcpy(w->device, "http://device.example.test");
+        strcpy(w->call, "http://call.example.test");
+        return true;
+    }
+    if (xiaotai_discovery_url(opts->override_base, opts->builtin_url, w->device, sizeof w->device, NULL))
+        return false;
+    char *path = strchr(w->device + strlen("http://"), '/');
+    if (path)
+        *path = 0;
+    strcpy(w->call, w->device);
+    return true;
+}
+
+static xiaotai_err_t replay_contacts(Replay *w)
+{
+    size_t n, count;
+    Request *r = &w->request;
+    xiaotai_err_t e = xiaotai_api_contacts(&w->api, w->call, w->token, &n, NULL);
+    if (e)
+        return e;
+    if (xiaotai_json_parse(r->body, n, r->tokens, sizeof r->tokens / sizeof *r->tokens, &count, &r->doc))
+        return XIAOTAI_ERR_INVALID_RESPONSE;
+    ContactStats stats = {0};
+    e = read_contacts(&r->doc, w->book.items, 4, &stats);
+    if (!e)
+        w->book.stats = stats;
+    return e;
+}
+
+static bool replay_faults(Replay *w, const xiaotai_api_auth_t *auth, Diagnostic *out)
+{
+    static const struct {
+        xiaotai_api_fault_t fault;
+        xiaotai_err_t expected;
+    } cases[] = {
+        {XIAOTAI_API_FAULT_401, XIAOTAI_FAIL},
+        {XIAOTAI_API_FAULT_404, XIAOTAI_FAIL},
+        {XIAOTAI_API_FAULT_500, XIAOTAI_FAIL},
+        {XIAOTAI_API_FAULT_TIMEOUT, XIAOTAI_ERR_TIMEOUT},
+        {XIAOTAI_API_FAULT_BAD_JSON, XIAOTAI_ERR_INVALID_RESPONSE},
+        {XIAOTAI_API_FAULT_TRUNCATED, XIAOTAI_FAIL},
+        {XIAOTAI_API_FAULT_OVERSIZE, XIAOTAI_ERR_INVALID_SIZE},
+        {XIAOTAI_API_FAULT_CODE, XIAOTAI_FAIL},
+    };
+    memcpy(&w->saved, &w->book, sizeof w->book);
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        w->server.fault = cases[i].fault;
+        xiaotai_err_t e = replay_contacts(w);
+        // The contact decoder rejects a non-200 business code as an invalid envelope.
+        xiaotai_err_t expected = cases[i].fault == XIAOTAI_API_FAULT_CODE
+                                     ? XIAOTAI_ERR_INVALID_RESPONSE : cases[i].expected;
+        if (w->server.fault == XIAOTAI_API_FAULT_NONE) {
+            ++out->faults_total;
+            if (e == expected && !memcmp(&w->saved, &w->book, sizeof w->book))
+                ++out->faults_safe;
+        }
+        // Distinguish an erroneous successful write from the original token.
+        strcpy(w->token, "kept");
+        w->server.fault = cases[i].fault;
+        e = xiaotai_api_login(&w->api, w->device, auth, w->token, sizeof w->token, NULL);
+        if (w->server.fault == XIAOTAI_API_FAULT_NONE) {
+            ++out->faults_total;
+            if (e == cases[i].expected && !strcmp(w->token, "kept"))
+                ++out->faults_safe;
+        }
+        strcpy(w->token, w->server.session);
+    }
+    return out->faults_total == 16 && out->faults_safe == 16;
+}
+
+static bool replay(Replay *w, const xiaotai_cloud_service_profile_fields *f, Diagnostic *out)
+{
+    static const char malformed[] = "{\"payload\":{\"device_id\":1}}";
+    w->server = (xiaotai_api_loopback_t){.device_id = "loop-device", .device_key = "loop-device-key",
+                                         .fingerprint = "02:00:00:00:00:01", .session = "loop-session-token",
+                                         .fault = XIAOTAI_API_FAULT_TIMEOUT};
+    w->api = (xiaotai_api_t){.transport = xiaotai_api_loopback_transport, .transport_ctx = &w->server,
+                             .body = w->request.body, .capacity = sizeof w->request.body};
+    xiaotai_api_auth_t auth = {.fingerprint = w->server.fingerprint, .unix_s = 1};
+    ++out->bind_reports;
+    if (xiaotai_api_report(&w->api, w->device, &auth, &w->binding, NULL) != XIAOTAI_ERR_TIMEOUT)
+        return false;
+    ++out->bind_reports;
+    if (xiaotai_api_report(&w->api, w->device, &auth, &w->binding, NULL) ||
+        strcmp(w->binding.code, "482913") || w->server.unsigned_reports != 1)
+        return false;
+    out->demo_code = 482913;
+    Identity *id = &w->identity;
+    size_t n;
+    if (xiaotai_api_grant_parse("auth_grant", malformed, sizeof malformed - 1, id->device_id,
+                                sizeof id->device_id, id->device_key, sizeof id->device_key) !=
+            XIAOTAI_API_GRANT_MALFORMED ||
+        xiaotai_api_loopback_grant(&w->server, w->request.body, sizeof w->request.body, &n) ||
+        xiaotai_api_grant_parse("auth_grant", w->request.body, n, id->device_id, sizeof id->device_id,
+                                id->device_key, sizeof id->device_key) != XIAOTAI_API_GRANT_IDENTITY)
+        return false;
+    out->granted = true;
+    auth.device_id = id->device_id;
+    auth.device_key = id->device_key;
+    auth.nonce_high = 1;
+    auth.nonce_low = 2;
+    if (xiaotai_api_login(&w->api, w->device, &auth, w->token, sizeof w->token, NULL) ||
+        strcmp(w->token, w->server.session))
+        return false;
+    out->logged_in = true;
+    if (submit_profile(&w->api, w->device, w->token, f, &w->request))
+        return false;
+    out->profiled = true;
+    if (!*w->call || replay_contacts(w))
+        return false;
+    out->contacts = w->book.stats.count;
+    out->devices = w->book.stats.devices;
+    out->wechat = w->book.stats.wechat;
+    return out->contacts == 4 && out->devices == 2 && out->wechat == 2 && replay_faults(w, &auth, out);
+}
+
+xiaotai_err_t xiaotai_cloud_service_selftest(const Session *s, const xiaotai_cloud_service_session_options *opts,
+                                             const xiaotai_cloud_service_profile_fields *f, Diagnostic *out)
+{
+    if (!out)
+        return XIAOTAI_ERR_INVALID_ARG;
+    memset(out, 0, sizeof *out);
+    if (!f || (s && opts))
+        return XIAOTAI_ERR_INVALID_ARG;
+    if (field(f->version, sizeof f->version, false) || field(f->chip, sizeof f->chip, false) ||
+        field(f->board, sizeof f->board, false) || field(f->hw_rev, sizeof f->hw_rev, false) ||
+        field(f->family, sizeof f->family, false) ||
+        (opts && (field(opts->override_base, sizeof opts->override_base, false) ||
+                  field(opts->builtin_url, sizeof opts->builtin_url, false))))
+        return XIAOTAI_ERR_INVALID_SIZE;
+    if (s) {
+        unsigned gate = atomic_load(&s->gate);
+        if (gate & DRAINING)
+            return XIAOTAI_ERR_INVALID_STATE;
+        if (gate & EXCLUSIVE)
+            return XIAOTAI_ERR_BUSY;
+    }
+    Replay *w = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof *w);
+    if (!w)
+        return XIAOTAI_ERR_NO_MEM;
+    bool ok = replay_addresses(w, s, opts) && replay(w, f, out);
+    out->requests = w->server.requests;
+    out->refused = w->server.refused;
+    erase(w, sizeof *w);
+    xiaotai_mem_free(w);
+    return ok && !out->refused ? XIAOTAI_OK : XIAOTAI_FAIL;
 }

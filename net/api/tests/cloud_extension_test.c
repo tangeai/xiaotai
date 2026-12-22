@@ -154,9 +154,11 @@ static void event(const xiaotai_event_t *e, void *ctx)
     xiaotai_signal_give(&delivered);
 }
 xiaotai_err_t __real_xiaotai_event_emit(const char *, const xiaotai_args_t *, const void *, size_t);
+atomic_uint diagnostic_events;
 xiaotai_err_t __wrap_xiaotai_event_emit(const char *name, const xiaotai_args_t *args, const void *data,
                                         size_t n)
 {
+    ++diagnostic_events;
     if (!strcmp(name, XIAOTAI_EVENT_CLOUD_SERVICE_RTC) &&
         ((const Event *)data)->state == RTC(CLOSED) && atomic_exchange(&closed_lost, false))
         return XIAOTAI_ERR_NO_MEM;
