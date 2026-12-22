@@ -69,6 +69,8 @@ xiaotai_media_status_t media_error(xiaotai_err_t err)
         return XIAOTAI_MEDIA_BUSY;
     case XIAOTAI_ERR_NOT_SUPPORTED:
         return XIAOTAI_MEDIA_UNSUPPORTED;
+    case XIAOTAI_ERR_TIMEOUT:
+        return XIAOTAI_MEDIA_TIMEOUT;
     default:
         return XIAOTAI_MEDIA_IO;
     }
@@ -248,7 +250,7 @@ xiaotai_media_status_t xiaotai_media_start(uint64_t g)
         while (s->workers) media_pause_locked();
         media_unlock();
         media_audio_close(s);
-        return s->io ? XIAOTAI_MEDIA_IO : result;
+        return result;
     }
     return leave(result);
 }
