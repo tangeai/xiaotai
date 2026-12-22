@@ -38,6 +38,9 @@ typedef struct {
  * nor setup clears the incoming indication.
  * Commit TALKING and clear ringing atomically only when previous_released,
  * cloud_connected AND media_ready hold for this generation before expiry.
+ * Playback or amplifier enable failure (#144) must keep media_ready false.
+ * Roll back safely, exit with MEDIA_FAILED and record any shutdown or
+ * cleanup errors without masking the original failure.
  * Timeout in either setup phase ends with ANSWER_TIMEOUT. On any terminal
  * result clear ringing, publish IDLE with the reason and invalidate work. */
 xiaotai_err_t xiaotai_live_register(const xiaotai_live_config_t *config);

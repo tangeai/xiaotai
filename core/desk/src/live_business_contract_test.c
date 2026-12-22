@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 /* Compile only. No backend, registration or production definitions. */
 #include "xiaotai/live_business.h"
+#include <stddef.h>
 
 #ifdef __cplusplus
 #define CHECK static_assert
@@ -8,7 +9,9 @@
 #define CHECK _Static_assert
 #endif
 
-CHECK(sizeof(xiaotai_live_config_t) == 12, "config layout");
+CHECK(XIAOTAI_LIVE_CONFIG_VERSION == 1 && sizeof(xiaotai_live_config_t) == 12, "owner config ABI");
+CHECK(offsetof(xiaotai_live_config_t, ring_timeout_ms) == 4 &&
+      offsetof(xiaotai_live_config_t, answer_timeout_ms) == 8, "independent owner deadlines");
 CHECK(sizeof(((xiaotai_live_config_t *)0)->ring_timeout_ms) == 4, "ring deadline");
 CHECK(sizeof(((xiaotai_live_config_t *)0)->answer_timeout_ms) == 4, "answer deadline");
 CHECK(sizeof(&xiaotai_live_register) > 0, "registration");

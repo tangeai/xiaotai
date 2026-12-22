@@ -9,10 +9,14 @@ extern "C" {
 #endif
 
 /* Shared value catalogue for ① and ②. Only ② owns and changes state.
- * Version 1.0.0. Append IDs only. In structs all enum codes are uint8_t,
+ * Version 2.0.0 (larger request and snapshot). Append IDs only.
+ * In structs all enum codes are uint8_t,
  * flags are 0/1 and text is UTF-8, NUL-terminated even when truncated at
  * a character boundary. Empty text means absent. No borrowed storage. */
-#define XIAOTAI_UI_CONTRACT_VERSION 1U
+#define XIAOTAI_UI_CONTRACT_VERSION 2U
+#define XIAOTAI_UI_ROOM_CODE_DIGITS 6U
+#define XIAOTAI_UI_ROOM_PASSWORD_DIGITS 4U
+#define XIAOTAI_UI_SETUP_ADDRESS_MAX 48U /* includes NUL */
 
 typedef enum {
     XIAOTAI_UI_AI_START = 1,
@@ -32,12 +36,29 @@ typedef enum {
     XIAOTAI_UI_SET_OUTPUT,
     XIAOTAI_UI_BIND_CONFIRM,
     XIAOTAI_UI_BIND_RETRY,
-    XIAOTAI_UI_BIND_CANCEL
+    XIAOTAI_UI_BIND_CANCEL,
+    XIAOTAI_UI_ROOM_JOIN_INVITE
 } xiaotai_ui_action_t;
 
+/* ROOM_JOIN_INVITE only, including external console input. Both fields
+ * require exactly the stated number of ASCII digits followed by NUL.
+ * Preserve leading zeros. Reject malformed input with INVALID_ARG before
+ * enqueueing. Never log or echo the password. Wipe copies after use or
+ * discard, including the caller's copy after post returns. */
+typedef struct {
+    char code[XIAOTAI_UI_ROOM_CODE_DIGITS + 1U];
+    char password[XIAOTAI_UI_ROOM_PASSWORD_DIGITS + 1U];
+} xiaotai_ui_room_invite_t;
+
+typedef struct {
+    char digits[XIAOTAI_UI_ROOM_PASSWORD_DIGITS + 1U];
+} xiaotai_ui_room_password_t;
+
 /* DIAL/VIDEO_DIAL select a device index in contacts_generation. SET_OUTPUT
- * supplies percent (0..100) and muted. ROOM_JOIN uses the assignment held
- * by ②. AI_START, ROOM_JOIN, VIEW_OPEN and SET_OUTPUT use generation 0.
+ * supplies percent (0..100) and muted. ROOM_JOIN uses the assigned room
+ * or creates one if absent. ROOM_JOIN_INVITE requires a matching assignment
+ * after joining, never falls back to creation. AI_START, either room join,
+ * VIEW_OPEN and SET_OUTPUT use generation 0.
  * For an existing call, binding or other session, echo its nonzero
  * generation, never "whichever is current". Zero every unused field. */
 typedef struct {
@@ -45,6 +66,8 @@ typedef struct {
     uint8_t action, muted;
     uint16_t value; /* device index or percent */
     uint64_t generation;
+    xiaotai_ui_room_invite_t invite;
+    uint8_t reserved[4]; /* must be zero, fixed 32-byte layout */
 } xiaotai_ui_request_t;
 
 typedef enum {
@@ -122,11 +145,18 @@ typedef struct {
     char name[65];
 } xiaotai_ui_contact_t;
 
+typedef struct {
+    char text[65]; /* 1..64 bytes plus NUL, never truncate */
+} xiaotai_ui_device_id_t;
+
 typedef enum {
     XIAOTAI_UI_SETUP_OFF = 0,
     XIAOTAI_UI_SETUP_WAITING,
     XIAOTAI_UI_SETUP_CONNECTING,
-    XIAOTAI_UI_SETUP_REJECTED
+    XIAOTAI_UI_SETUP_REJECTED,
+    XIAOTAI_UI_SETUP_SAVING,
+    XIAOTAI_UI_SETUP_SAVE_FAILED, /* storage retry pending */
+    XIAOTAI_UI_SETUP_DONE         /* saved, restart pending */
 } xiaotai_ui_setup_state_t;
 
 typedef struct {
@@ -142,6 +172,7 @@ typedef struct {
     uint8_t provisioning; /* xiaotai_ui_setup_state_t */
     uint8_t no_memory, ptt, view_video;
     char setup_name[33];
+    char setup_address[XIAOTAI_UI_SETUP_ADDRESS_MAX]; /* display only, no credentials, empty when off */
     char room_code[8];
     char talker[65];
     char ai_text[97], ai_emotion[12];
@@ -153,12 +184,30 @@ typedef struct {
 /* [any task] Caller initializes version and size to XIAOTAI_UI_CONTRACT_VERSION and
  * sizeof(struct) for post and snapshot. INVALID_ARG for null or malformed
  * values, NOT_SUPPORTED for another version, INVALID_SIZE for wrong size.
+ * Check the version and size prefix before accessing the rest of either struct.
  * Read one consistent copy on entry, change or UI switch. No session reset.
  * Contact reads use the same book generation and zero-based device order
  * as dial. NOT_FOUND past the end, INVALID_STATE on a stale generation.
  * Reads return BUSY instead of waiting. Errors leave outputs untouched. */
 xiaotai_err_t xiaotai_ui_snapshot(xiaotai_ui_snapshot_t *out);
 xiaotai_err_t xiaotai_ui_contact(uint64_t generation, uint16_t index, xiaotai_ui_contact_t *out);
+
+/* [any task] ② resolves an exact case-sensitive ID in the device list only.
+ * Use snapshot.contacts_generation as book_generation. On OK pass that
+ * same generation and zero-based index to contact or DIAL/VIDEO_DIAL.
+ * INVALID_ARG on null, zero generation, empty or unterminated ID. A stale
+ * book gives INVALID_STATE, no device match gives NOT_FOUND. No retained
+ * pointers. BUSY on contention. Errors leave the index untouched. */
+xiaotai_err_t xiaotai_ui_find_device(uint64_t book_generation, const xiaotai_ui_device_id_t *id,
+                                     uint16_t *out_index);
+
+/* [trusted local display only] Copy the four digits and NUL only for an
+ * active room created here. Never publish in the general snapshot, expose
+ * to external commands or return an invite password. Wipe after display.
+ * INVALID_ARG on null or zero generation, INVALID_STATE on stale/inactive,
+ * NOT_FOUND if not created here, NOT_ALLOWED for external callers, BUSY
+ * on contention. Clear the entire non-null output on failure. */
+xiaotai_err_t xiaotai_ui_room_password_local(uint64_t room_generation, xiaotai_ui_room_password_t *out);
 
 /* [any task] One nonblocking copy per user action. OK means queued only.
  * BUSY on contention/full queue, NOT_FOUND if unregistered, INVALID_STATE
