@@ -4,6 +4,9 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <stdio.h>
+#if XIAOTAI_PORT_USB_CDC
+#include "usb_cdc.h"
+#endif
 
 #if CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG
 #include "driver/usb_serial_jtag.h"
@@ -46,7 +49,9 @@ static TickType_t ticks(uint32_t ms)
 xiaotai_err_t console_io_open(size_t rx)
 {
     if (console_backend) return console_backend->open(rx);
-#if CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG
+#if XIAOTAI_PORT_USB_CDC
+    return usb_cdc_start();
+#elif CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG
     if (!usb_serial_jtag_is_driver_installed()) {
         usb_serial_jtag_driver_config_t settings = {.tx_buffer_size = 512, .rx_buffer_size = rx};
         const esp_err_t err = usb_serial_jtag_driver_install(&settings);
