@@ -22,6 +22,7 @@ typedef xiaotai_cloud_media_bridge_options Options;
 typedef xiaotai_media_frame_t Frame;
 typedef xiaotai_frame_result_t Result;
 
+enum BridgeState { BRIDGE_OPEN, BRIDGE_BOUND, BRIDGE_CLOSED };
 enum Operation { AUDIO, KEY, COMMAND };
 enum RequestState { FREE, BUILDING, QUEUED, EXECUTING, COMPLETE, ABANDONED, SHUT };
 typedef struct {
@@ -59,7 +60,7 @@ typedef struct CloudRtc {
     xiaotai_api_ai_t access;
     bool device;
     Request control;
-    atomic_bool bound, closing;
+    atomic_int bridge_state;
     Options bridge;
     Lane audio, video;
     /* Owner only, including inline callbacks. */
@@ -111,7 +112,7 @@ static xiaotai_err_t mapped(xiaotai_err_t e)
  * can revoke an unclaimed copy, but only the owner can release one in use. */
 static bool stopping(Run *r)
 {
-    return atomic_load(&r->closing) || atomic_load(&r->cancel) ||
+    return atomic_load(&r->bridge_state) == BRIDGE_CLOSED || atomic_load(&r->cancel) ||
            (atomic_load(&r->session->gate) & DRAINING);
 }
 
@@ -327,15 +328,23 @@ static bool valid_video(const Frame *f)
     return f->key ? idr && !delta : delta && !idr;
 }
 
+/* Only a successfully accepted H.264 IDR with parameter sets (valid_video)
+ * can start or restore a prediction chain. JPEG pictures are independent. */
+static void video_result(bool *need_key, const Frame *f, Result result)
+{
+    if (result != XIAOTAI_FRAME_OK || f->format != XIAOTAI_FRAME_H264)
+        *need_key = true;
+    else if (f->key)
+        *need_key = false;
+}
+
 static Result enqueue(Run *r, Lane *lane, const Frame *f)
 {
     bool audio = lane == &r->audio;
     if (!audio) {
-        bool need = lane->need_key;
-        lane->need_key = true;
         if (!valid_video(f))
             return XIAOTAI_FRAME_INVALID;
-        if (need && !f->key)
+        if (lane->need_key && !f->key)
             return XIAOTAI_FRAME_AGAIN;
     }
     if (atomic_load(&lane->full))
@@ -356,7 +365,6 @@ static Result enqueue(Run *r, Lane *lane, const Frame *f)
                  f->format == XIAOTAI_FRAME_H264 ? XIAOTAI_RTC_VIDEO_H264 : XIAOTAI_RTC_VIDEO_MJPEG};
     lane->data = copy;
     lane->size = f->size;
-    lane->need_key = false;
     atomic_store(&lane->full, true);
     wake(r);
     return XIAOTAI_FRAME_OK;
@@ -374,13 +382,15 @@ static Result uplink(uint64_t generation, const Frame *f)
     } while (!atomic_compare_exchange_weak(&pins, &old, old + 1));
     Run *r = active;
     Result result = XIAOTAI_FRAME_INACTIVE;
-    if (generation == r->generation && !stopping(r) && atomic_load(&r->bound) &&
+    if (generation == r->generation && !stopping(r) && atomic_load(&r->bridge_state) == BRIDGE_BOUND &&
         atomic_load(&r->phase) == CONNECTED && !xiaotai_task_is_current(&r->task)) {
         Lane *lane = f->format == XIAOTAI_FRAME_PCMA ? &r->audio : &r->video;
         if (atomic_exchange(&lane->producing, true))
             result = XIAOTAI_FRAME_AGAIN;
         else {
             result = enqueue(r, lane, f);
+            if (lane == &r->video)
+                video_result(&lane->need_key, f, result);
             atomic_store(&lane->producing, false);
         }
     }
@@ -403,15 +413,23 @@ xiaotai_err_t xiaotai_cloud_media_bridge_bind(Session *s, uint64_t gen, const Op
         e = XIAOTAI_ERR_INVALID_STATE;
     else if (stopping(r) || xiaotai_task_is_current(&r->task))
         e = XIAOTAI_ERR_BUSY;
-    else if (atomic_load(&r->bound))
-        e = XIAOTAI_ERR_INVALID_STATE;
+    else if (atomic_load(&r->bridge_state) != BRIDGE_OPEN)
+        e = stopping(r) ? XIAOTAI_ERR_BUSY : XIAOTAI_ERR_INVALID_STATE;
     else {
         r->bridge = *opt;
-        atomic_store(&r->bound, true);
-        if (stopping(r))
+#ifdef CLOUD_INTERLEAVING_TEST
+        extern void cloud_test_bind_window(void);
+        cloud_test_bind_window();
+#endif
+        /* BUSINESS serializes binders. Publish the options and commit success
+         * in one step against owner close. Never revoke an exposed binding. */
+        int open = BRIDGE_OPEN;
+        *out = uplink;
+        if ((atomic_load(&s->gate) & DRAINING) ||
+            !atomic_compare_exchange_strong(&r->bridge_state, &open, BRIDGE_BOUND)) {
+            *out = NULL;
             e = XIAOTAI_ERR_BUSY;
-        else
-            *out = uplink;
+        }
     }
     return cloud_leave(s, BUSINESS, e);
 }
@@ -420,8 +438,8 @@ static void on_frame(void *ctx, xiaotai_rtc_conn_t conn, const xiaotai_rtc_frame
                      const uint8_t *data, size_t size)
 {
     Run *r = ctx;
-    if (!current(r, conn) || !wire || !atomic_load(&r->bound) || !r->bridge.downlink ||
-        atomic_load(&r->phase) != CONNECTED)
+    if (!current(r, conn) || !wire || atomic_load(&r->bridge_state) != BRIDGE_BOUND ||
+        !r->bridge.downlink || atomic_load(&r->phase) != CONNECTED)
         return;
     Frame f = {.data = data, .size = size, .timestamp_ms = wire->timestamp_ms, .key = wire->key};
     if (wire->media == XIAOTAI_RTC_MEDIA_AUDIO && wire->stream == r->bridge.audio_stream) {
@@ -430,14 +448,14 @@ static void on_frame(void *ctx, xiaotai_rtc_conn_t conn, const xiaotai_rtc_frame
         f.format = XIAOTAI_FRAME_PCMA;
         r->bridge.downlink(r->generation, &f);
     } else if (wire->media == XIAOTAI_RTC_MEDIA_VIDEO && wire->stream == r->bridge.video_stream) {
-        bool need = r->down_need_key;
-        r->down_need_key = true;
-        if (!data || !size || (need && !wire->key) ||
-            (wire->codec != XIAOTAI_RTC_VIDEO_H264 && wire->codec != XIAOTAI_RTC_VIDEO_MJPEG))
+        if (!data || !size || (r->down_need_key && !wire->key) ||
+            (wire->codec != XIAOTAI_RTC_VIDEO_H264 && wire->codec != XIAOTAI_RTC_VIDEO_MJPEG)) {
+            r->down_need_key = true;
             return;
+        }
         f.format = wire->codec == XIAOTAI_RTC_VIDEO_H264 ? XIAOTAI_FRAME_H264 : XIAOTAI_FRAME_MJPEG;
-        if (valid_video(&f) && r->bridge.downlink(r->generation, &f) == XIAOTAI_FRAME_OK)
-            r->down_need_key = false;
+        Result result = valid_video(&f) ? r->bridge.downlink(r->generation, &f) : XIAOTAI_FRAME_INVALID;
+        video_result(&r->down_need_key, &f, result);
     }
 }
 
@@ -462,7 +480,7 @@ static void transmit(Run *r, xiaotai_rtc_backend_t b, Lane *lane)
 
 static void seal(Run *r)
 {
-    atomic_store(&r->closing, true);
+    atomic_store(&r->bridge_state, BRIDGE_CLOSED);
     atomic_fetch_or(&pins, BLOCK_FRAME);
     while (atomic_load(&pins) != BLOCK_FRAME)
         xiaotai_delay_ms(1);
@@ -500,7 +518,7 @@ static void system_event(void *ctx, xiaotai_rtc_system_t event, int detail)
                 r->expired = true;
             r->result = XIAOTAI_FAIL;
         }
-        atomic_store(&r->closing, true);
+        atomic_store(&r->bridge_state, BRIDGE_CLOSED);
         r->stopped = true;
         r->conn = 0;
     }
@@ -546,7 +564,7 @@ static void ended(void *ctx, xiaotai_rtc_conn_t conn, xiaotai_rtc_end_t reason, 
     Run *r = ctx;
     (void)detail;
     if (r->conn == conn) {
-        atomic_store(&r->closing, true);
+        atomic_store(&r->bridge_state, BRIDGE_CLOSED);
         r->ended = true;
         r->result = reason_error(reason);
     }
@@ -556,7 +574,7 @@ static void closed(void *ctx, xiaotai_rtc_conn_t conn)
 {
     Run *r = ctx;
     if (r->conn == conn) {
-        atomic_store(&r->closing, true);
+        atomic_store(&r->bridge_state, BRIDGE_CLOSED);
         r->conn = 0;
         r->ended = true;
     }
@@ -728,6 +746,7 @@ bool cloud_rtc_drain(Session *s)
     if (!s->rtc)
         return true;
     atomic_store(&s->rtc->cancel, true);
+    atomic_store(&s->rtc->bridge_state, BRIDGE_CLOSED);
     wake(s->rtc);
     return false;
 }
@@ -744,8 +763,7 @@ static xiaotai_err_t launch(Session *s, Mode mode, uint64_t generation)
     r->mode = mode;
     r->video.need_key = r->down_need_key = true;
     atomic_init(&r->control.state, FREE);
-    atomic_init(&r->bound, false);
-    atomic_init(&r->closing, false);
+    atomic_init(&r->bridge_state, BRIDGE_OPEN);
     atomic_init(&r->audio.producing, false);
     atomic_init(&r->video.producing, false);
     atomic_init(&r->audio.full, false);

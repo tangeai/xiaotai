@@ -213,11 +213,41 @@ static xiaotai_err_t start(void *self, const xiaotai_rtc_start_t *o, const xiaot
         up.on_system(up.ctx, XIAOTAI_RTC_SYSTEM_STARTED, 0);
     return 0;
 }
+static atomic_bool pause_bind, frame_and_end;
+static atomic_uint bind_frames;
+static void deliver_and_end(void)
+{
+    frame_and_end = true;
+    cfg.wake(cfg.wake_ctx);
+    assert(xiaotai_signal_take(&dialing, 3000));
+}
+
+/* Hold the binding worker until the owner finishes the entire batch. */
+void cloud_test_bind_window(void)
+{
+    if (atomic_exchange(&pause_bind, false))
+        deliver_and_end();
+}
+
+static xiaotai_frame_result_t bind_down(uint64_t gen, const xiaotai_media_frame_t *f)
+{
+    assert((gen == 38 || gen == 39) && f->format == XIAOTAI_FRAME_PCMA && f->size == 160);
+    bind_frames++;
+    return XIAOTAI_FRAME_OK;
+}
+
 static unsigned poll_backend(void *self)
 {
     (void)self;
     assert(!polling && pthread_equal(owner, pthread_self()));
     polling = true;
+    if (atomic_exchange(&frame_and_end, false)) {
+        const uint8_t data[160] = {42};
+        xiaotai_rtc_frame_t wire = {.media = XIAOTAI_RTC_MEDIA_AUDIO, .stream = 3};
+        up.on_frame(up.ctx, 7, &wire, data, sizeof data);
+        up.on_ended(up.ctx, 7, XIAOTAI_RTC_END_REMOTE, 0);
+        xiaotai_signal_give(&dialing);
+    }
     if (pin) {
         assert(++spins <= 4 && "owner must block so the producer can unpin");
         if (yielded) {
@@ -360,11 +390,24 @@ static xiaotai_err_t audio(void *self, xiaotai_rtc_conn_t c, uint8_t stream, boo
     assert(pthread_equal(owner, pthread_self()) && c == 7 && stream == 3 && on);
     return XIAOTAI_OK;
 }
+static atomic_bool inject_delta, inject_incomplete;
+static const uint8_t delta_frame[] = {0, 0, 1, 0x41, 1};
 static xiaotai_err_t key(void *self, xiaotai_rtc_conn_t c, uint8_t stream, int *d)
 {
     (void)self;
     (void)d;
     assert(pthread_equal(owner, pthread_self()) && c == 7 && stream == 9);
+    if (atomic_exchange(&inject_incomplete, false)) {
+        const uint8_t missing_params[] = {0, 0, 1, 5, 1};
+        xiaotai_rtc_frame_t wire = {.media = XIAOTAI_RTC_MEDIA_VIDEO, .stream = stream,
+                                   .codec = XIAOTAI_RTC_VIDEO_H264, .timestamp_ms = 123, .key = true};
+        up.on_frame(up.ctx, c, &wire, missing_params, sizeof missing_params);
+    }
+    if (atomic_exchange(&inject_delta, false)) {
+        xiaotai_rtc_frame_t wire = {.media = XIAOTAI_RTC_MEDIA_VIDEO, .stream = stream,
+                                   .codec = XIAOTAI_RTC_VIDEO_H264, .timestamp_ms = 123};
+        up.on_frame(up.ctx, c, &wire, delta_frame, sizeof delta_frame);
+    }
     if (lose_key)
         up.on_key_request(up.ctx, c, stream);
     return XIAOTAI_OK;
@@ -398,6 +441,9 @@ static xiaotai_err_t send_frame(void *self, xiaotai_rtc_conn_t c, const xiaotai_
     assert(n && f->timestamp_ms == 123);
     if (f->media == XIAOTAI_RTC_MEDIA_AUDIO)
         assert(f->stream == 3 && n == 160 && data[0] == 42);
+    else if (!f->key)
+        assert(f->stream == 9 && f->codec == XIAOTAI_RTC_VIDEO_H264 &&
+               n == sizeof delta_frame && !memcmp(data, delta_frame, n));
     else
         assert(f->stream == 9 && f->key &&
                f->codec == (data[0] ? XIAOTAI_RTC_VIDEO_MJPEG : XIAOTAI_RTC_VIDEO_H264));
@@ -415,6 +461,8 @@ static xiaotai_frame_result_t down(uint64_t gen, const xiaotai_media_frame_t *f)
     assert(gen == 32 && f->timestamp_ms == 123 && f->data);
     if (f->key)
         assert(f->format == (f->data[0] ? XIAOTAI_FRAME_MJPEG : XIAOTAI_FRAME_H264));
+    else if (f->format == XIAOTAI_FRAME_H264)
+        assert(f->size == sizeof delta_frame && !memcmp(f->data, delta_frame, f->size));
     else
         assert(f->format == XIAOTAI_FRAME_PCMA);
     received++;
@@ -702,22 +750,38 @@ static void bridge_cases(Session *s)
     assert(sink(32, &a) == XIAOTAI_FRAME_OK);
     data[0] = 0;
     wait_count(&sent, 1);
-    uint8_t delta[] = {0,0,1,0x41,1}, idr[] = {0,0,1,7,1,0,0,1,8,1,0,0,1,5,1};
-    xiaotai_media_frame_t v = {XIAOTAI_FRAME_H264, delta, sizeof delta, 123, false};
-    assert(sink(32, &v) != XIAOTAI_FRAME_OK);
-    v = (xiaotai_media_frame_t){XIAOTAI_FRAME_H264, idr, sizeof idr, 123, true};
-    assert(sink(32, &v) == XIAOTAI_FRAME_OK);
-    wait_count(&sent, 2);
-    assert(received == 2);
-    /* A synchronous command is an owner barrier after transmit. */
-    assert(!CS(rtc_request_key)(s, 32, 9));
+    uint8_t idr[] = {0, 0, 1, 7, 1, 0, 0, 1, 8, 1, 0, 0, 1, 5, 1};
+    xiaotai_media_frame_t delta = {XIAOTAI_FRAME_H264, delta_frame, sizeof delta_frame, 123, false};
+    assert(sink(32, &delta) == XIAOTAI_FRAME_AGAIN);
+    xiaotai_media_frame_t v = {XIAOTAI_FRAME_H264, idr, sizeof idr, 123, true};
     uint8_t jpeg[] = {0xff, 0xd8, 1, 0xff, 0xd9};
-    xiaotai_media_frame_t j = {XIAOTAI_FRAME_MJPEG, jpeg, sizeof jpeg, 123, false};
-    assert(sink(32, &j) == XIAOTAI_FRAME_INVALID);
-    j.key = true;
-    assert(sink(32, &j) == XIAOTAI_FRAME_OK);
-    wait_count(&sent, 3);
-    assert(received == 3);
+    xiaotai_media_frame_t j = {XIAOTAI_FRAME_MJPEG, jpeg, sizeof jpeg, 123, true};
+    /* First video, then recovery after loss. A synchronous command is an
+     * owner barrier after transmit. Inject downlink independently of uplink. */
+    for (unsigned base = 1; base <= 4; base += 3) {
+        if (base > 1) {
+            inject_incomplete = true;
+            assert(!CS(rtc_request_key)(s, 32, 9));
+            assert(!inject_incomplete && received == base);
+            j.key = false;
+            assert(sink(32, &j) == XIAOTAI_FRAME_INVALID);
+            j.key = true;
+        }
+        assert(sink(32, &j) == XIAOTAI_FRAME_OK);
+        wait_count(&sent, base + 1);
+        assert(received == base + 1);
+        inject_delta = true;
+        assert(!CS(rtc_request_key)(s, 32, 9));
+        assert(!inject_delta && received == base + 1);
+        assert(sink(32, &delta) == XIAOTAI_FRAME_AGAIN);
+        assert(sink(32, &v) == XIAOTAI_FRAME_OK);
+        wait_count(&sent, base + 2);
+        assert(!CS(rtc_request_key)(s, 32, 9));
+        assert(received == base + 2 && sink(32, &delta) == XIAOTAI_FRAME_OK);
+        wait_count(&sent, base + 3);
+        assert(!CS(rtc_request_key)(s, 32, 9));
+        assert(received == base + 3);
+    }
     lose_key = true;
     assert(!CS(rtc_request_key)(s, 32, 9));
     expect(32, RTC(ENDED));
@@ -791,6 +855,28 @@ static void bridge_cases(Session *s)
     expect(37, RTC(CLOSED));
     idle(s, 37);
     broken_batch = 0;
+
+    opt.downlink = bind_down;
+    for (unsigned gen = 38; gen <= 39; ++gen) {
+        assert(!CS(ai_access)(s, &access));
+        assert(!CS(rtc_start)(s, RTC(DIAL), gen));
+        expect(gen, RTC(READY));
+        assert(!CS(rtc_connect)(s, gen, access.ref));
+        expect(gen, RTC(CONNECTED));
+        pause_bind = gen == 38;
+        xiaotai_err_t result = xiaotai_cloud_media_bridge_bind(s, gen, &opt, &sink);
+        if (gen == 38) {
+            assert(!pause_bind && result == XIAOTAI_ERR_BUSY && !sink);
+            assert(bind_frames == 0);
+        } else {
+            assert(result == XIAOTAI_OK && sink);
+            deliver_and_end();
+            assert(bind_frames == 1 && sink(gen, &a) == XIAOTAI_FRAME_INACTIVE);
+        }
+        expect(gen, RTC(ENDED));
+        expect(gen, RTC(CLOSED));
+        idle(s, gen);
+    }
     expected_id = NULL;
 }
 
