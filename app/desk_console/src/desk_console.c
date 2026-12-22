@@ -15,7 +15,6 @@
 #include "xiaotai/desk_status.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/intercom.h"
-#include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
 
 #define HANDLED_WAIT_MS 2000U
@@ -363,30 +362,38 @@ void xiaotai_desk_console_api_config(const xiaotai_desk_console_api_t *config)
     if (!s_api.board) s_api.board = defaults.board;
 }
 
+/* Never run a diagnostic against a truncated address or profile. Empty
+ * required fields let the service report the corresponding failed stage. */
+static void diagnostic_field(char *dst, size_t cap, const char *value)
+{
+    if (value && strlen(value) < cap) strcpy(dst, value);
+}
+
 bool xiaotai_desk_console_api_selftest(void)
 {
-    const xiaotai_cloud_selftest_t in = {
-        .device_base = s_api.device_base, .call_base = s_api.call_base, .fingerprint = s_api.fingerprint,
-        .version = s_api.version, .chip = s_api.chip, .board = s_api.board, .unix_s = s_api.unix_s,
-    };
+    xiaotai_cloud_options_t device = {0}, call = {0};
+    xiaotai_cloud_profile_t profile = {0};
+    diagnostic_field(device.override_base, sizeof device.override_base, s_api.device_base);
+    diagnostic_field(call.override_base, sizeof call.override_base, s_api.call_base);
+    diagnostic_field(profile.version, sizeof profile.version, s_api.version);
+    diagnostic_field(profile.chip, sizeof profile.chip, s_api.chip);
+    diagnostic_field(profile.board, sizeof profile.board, s_api.board);
     xiaotai_cloud_report_t r;
-    /* The run's storage is borrowed for the run only: no product keeps it. */
-    xiaotai_cloud_selftest_work_t *work = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, sizeof *work);
-    if (!work) {
+    const xiaotai_err_t err = xiaotai_cloud_selftest(s_api.device_base ? &device : NULL,
+                                                     s_api.call_base ? &call : NULL, &profile, &r);
+    if (err == XIAOTAI_ERR_NO_MEM) {
         xiaotai_desk_console_say("API 回环未通过：内存不足", NULL);
         return false;
     }
-    const xiaotai_err_t err = xiaotai_cloud_selftest(&in, work, &r);
-    xiaotai_mem_free(work);
     char text[256];
     if (err == XIAOTAI_OK) {
         snprintf(text, sizeof text,
-                 "API 回环：绑定码 %s（上报 %u 次）→授权→登录→档案→联系人 %u 个（设备 %u，微信 %u）；"
+                 "API 回环：绑定码 %06u（上报 %u 次）→授权→登录→档案→联系人 %u 个（设备 %u，微信 %u）；"
                  "故障 %u/%u 安全拒绝，请求 %u 拒 %u",
-                 r.code, (unsigned)r.bind_reports, (unsigned)r.contacts, (unsigned)r.devices, (unsigned)r.wechat,
-                 (unsigned)r.faults_safe, (unsigned)r.faults_total, r.requests, r.refused);
+                 (unsigned)r.demo_code, (unsigned)r.bind_reports, (unsigned)r.contacts, (unsigned)r.devices, (unsigned)r.wechat,
+                 (unsigned)r.faults_safe, (unsigned)r.faults_total, (unsigned)r.requests, (unsigned)r.refused);
     } else {
-        const char *step = !r.code[0]       ? "绑定码"
+        const char *step = !r.demo_code       ? "绑定码"
                            : !r.granted     ? "授权"
                            : !r.logged_in   ? "登录"
                            : !r.profiled    ? "档案"
@@ -394,7 +401,7 @@ bool xiaotai_desk_console_api_selftest(void)
                            : r.faults_safe != r.faults_total ? "故障"
                                                              : "校验";
         snprintf(text, sizeof text, "API 回环未通过：%s（故障 %u/%u，请求 %u 拒 %u）", step,
-                 (unsigned)r.faults_safe, (unsigned)r.faults_total, r.requests, r.refused);
+                 (unsigned)r.faults_safe, (unsigned)r.faults_total, (unsigned)r.requests, (unsigned)r.refused);
     }
     xiaotai_desk_console_say(text, NULL);
     return err == XIAOTAI_OK;

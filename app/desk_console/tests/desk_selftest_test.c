@@ -21,7 +21,7 @@
 #include "xiaotai/port/os.h"
 
 static unsigned s_lines;
-static char s_last[160];
+static char s_last[256];
 
 static void count(const char *line, void *ctx)
 {
@@ -97,6 +97,15 @@ int main(void)
     assert(!xiaotai_desk_console_run(NULL));
     assert(!xiaotai_desk_console_run("AT+STATUS")); /* no diagnostics configured yet */
     assert(s_lines == 0);
+    assert(xiaotai_desk_console_run("api"));
+    assert(strstr(s_last, "绑定码 482913（上报 2 次）") && strstr(s_last, "16/16 安全拒绝，请求 21 拒 0"));
+    xiaotai_desk_console_api_config(&(xiaotai_desk_console_api_t){.device_base = "ftp://x"});
+    assert(!xiaotai_desk_console_api_selftest() && strstr(s_last, "未通过：绑定码"));
+    xiaotai_desk_console_api_config(&(xiaotai_desk_console_api_t){.call_base = "ftp://x"});
+    assert(!xiaotai_desk_console_api_selftest() && strstr(s_last, "未通过：联系人"));
+    xiaotai_desk_console_api_config(&(xiaotai_desk_console_api_t){.version = "next"});
+    assert(!xiaotai_desk_console_api_selftest() && strstr(s_last, "未通过：档案"));
+    xiaotai_desk_console_api_config(&(xiaotai_desk_console_api_t){.version = "3.0.0-dev"});
     assert(xiaotai_desk_console_selftest() == XIAOTAI_DESK_CONSOLE_STEPS);
     assert(xiaotai_signal_init(&s_handled) == XIAOTAI_OK);
 

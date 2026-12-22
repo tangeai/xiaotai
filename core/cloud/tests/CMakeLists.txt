@@ -5,6 +5,9 @@ xiaotai_host_test(cloud SOURCES cloud_test.c LINK xiaotai_cloud)
 xiaotai_host_require(xiaotai_identity xiaotai_framework)
 xiaotai_host_test(cloud_onboard SOURCES onboard_chain_test.c LINK xiaotai_cloud identity_binding_fixture xiaotai_framework)
 
+target_link_options(cloud_onboard PRIVATE LINKER:--wrap=xiaotai_clock_synced
+    LINKER:--wrap=xiaotai_mqtt_create_with_options LINKER:--wrap=xiaotai_mqtt_subscribe)
+
 # Exercise the real cloud service, replacing only the host's external peers.
 xiaotai_host_test(cloud_first_bind SOURCES first_bind_test.c LINK xiaotai_cloud identity_binding_fixture)
 target_link_options(cloud_first_bind PRIVATE

@@ -2,8 +2,8 @@
 #pragma once
 #include "xiaotai/cloud_service.h"
 #include "xiaotai/api.h"
-#include "xiaotai/discovery.h"
-#include "xiaotai/presence.h"
+#include "../../discovery/include/xiaotai/discovery.h"
+#include "../../signaling/include/xiaotai/presence.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/atomic.h"
