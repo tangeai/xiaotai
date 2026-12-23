@@ -394,6 +394,31 @@ typedef struct {
     uint64_t last_gen;
 } fake_media_t;
 
+enum view_pause { VIEW_NONE, VIEW_MEDIA, VIEW_PUMP, VIEW_ROLLBACK, VIEW_PREPARE, VIEW_REENTRANT };
+static enum view_pause pause_at;
+static xiaotai_signal_t view_entered, view_resume, reset_entered;
+
+static void pause_view(enum view_pause point)
+{
+    if (pause_at != point) return;
+    xiaotai_signal_give(&view_entered);
+    assert(xiaotai_signal_take(&view_resume, 2000));
+}
+
+static void view_activity_end(uint32_t id, uint32_t generation, void *ctx)
+{
+    (void)id;
+    (void)generation;
+    (void)ctx;
+    pause_view(VIEW_ROLLBACK);
+}
+
+static xiaotai_err_t attach_view(void)
+{
+    const xiaotai_attachment_t hooks = {.end = view_activity_end};
+    return xiaotai_activity_attach("view", &hooks);
+}
+
 static fake_media_t g_media;
 static xiaotai_ui_snapshot_t snap_now(void);
 
@@ -408,6 +433,7 @@ static xiaotai_media_status_t fm_prepare(uint64_t generation, const xiaotai_medi
         assert(xiaotai_live_feed_rtc_event(&ev) == XIAOTAI_OK);
     }
     ++g_media.prepare_calls;
+    pause_view(VIEW_PREPARE);
     if (g_media.enforce_monotonic_media_gen) {
         if (generation == 0U || generation <= g_media.highest_media_gen) {
             return XIAOTAI_MEDIA_STATE;
@@ -432,6 +458,7 @@ static xiaotai_media_status_t fm_start(uint64_t generation)
         xiaotai_activity_end(id);
     }
     ++g_media.start_calls;
+    pause_view(VIEW_MEDIA);
     g_media.last_gen = generation;
     if (g_media.start_delay_ms > 0U) {
         xiaotai_delay_ms(g_media.start_delay_ms);
@@ -516,6 +543,8 @@ static xiaotai_err_t fa_pump_start(uint64_t generation, bool video, void *ctx)
         }
     }
     ++g_asm.pump_starts;
+    pause_view(VIEW_PUMP);
+    if (pause_at == VIEW_REENTRANT) xiaotai_live_reset();
     g_asm.last_pump_gen = generation;
     g_asm.last_pump_video = video;
     return g_asm.pump_start_err;
@@ -601,7 +630,11 @@ static void boot_env(uint32_t ring_ms, uint32_t answer_ms)
     static const xiaotai_priority_t k_priorities[] = {
         {"call", 10}, {"ai", 5}, {"room", 4}, {"view", 3}, {NULL, 0},
     };
-    const xiaotai_framework_config_t fw = {.priorities = k_priorities};
+    static const xiaotai_module_t observer = {.name = "view_observer", .init = attach_view};
+    static const xiaotai_module_t *const modules[] = {&observer};
+    const xiaotai_framework_config_t fw = {
+        .priorities = k_priorities, .modules = modules, .module_count = pause_at == VIEW_ROLLBACK ? 1U : 0U,
+    };
     assert(xiaotai_framework_start(&fw) == XIAOTAI_OK);
 
     /* Register on owner task via xiaotai_run wrapper. */
@@ -2227,7 +2260,7 @@ static void test_reg_p0_2_oom_fail_delivery(void)
 static atomic_bool g_p0_3_reset_done;
 static void p0_3_reset_thread(void *arg)
 {
-    (void)arg;
+    if (arg) xiaotai_signal_give(arg);
     xiaotai_live_reset();
     atomic_store(&g_p0_3_reset_done, true);
     xiaotai_task_exit();
@@ -2294,6 +2327,64 @@ static void view_connected(uint64_t rtc)
     const xiaotai_cloud_service_rtc_event ev = {.generation = rtc, .state = XIAOTAI_CLOUD_SERVICE_RTC_CONNECTED};
     assert(xiaotai_live_feed_rtc_event(&ev) == XIAOTAI_OK);
     settle();
+}
+
+static void test_view_closed(void)
+{
+    boot_env(300, 300);
+    view_post(XIAOTAI_UI_VIEW_OPEN, 0);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE);
+    xiaotai_cloud_service_rtc_event ev = {.generation = g_cloud.last_rtc_gen, .state = XIAOTAI_CLOUD_SERVICE_RTC_CLOSED};
+    assert(xiaotai_live_feed_rtc_event(&ev) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE && !xiaotai_activity_active());
+    assert(g_media.stop_calls == 1 && g_asm.pump_stops == 1 && g_cloud.rtc_idle_calls == 1);
+
+    g_cloud.auto_rtc_connect = false;
+    view_post(XIAOTAI_UI_VIEW_OPEN, 0);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_CONNECTING);
+    ev.generation = g_cloud.last_rtc_gen;
+    assert(xiaotai_live_feed_rtc_event(&ev) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE && !xiaotai_activity_active());
+    assert(g_media.stop_calls == 1 && g_asm.pump_stops == 1 && g_cloud.rtc_idle_calls == 2);
+}
+
+static void test_view_reset(enum view_pause point)
+{
+    pause_at = point;
+    boot_env(300, 300);
+    assert(xiaotai_signal_init(&view_entered) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&view_resume) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&reset_entered) == XIAOTAI_OK);
+    if (point == VIEW_ROLLBACK) g_asm.pump_start_err = XIAOTAI_FAIL;
+    const xiaotai_ui_request_t req = make_req(XIAOTAI_UI_VIEW_OPEN, 0);
+    assert(xiaotai_ui_post(&req) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&view_entered, 2000));
+    atomic_store(&g_p0_3_reset_done, false);
+    xiaotai_task_t task;
+    const xiaotai_task_config_t cfg = {
+        .name = "view_reset", .entry = p0_3_reset_thread, .arg = &reset_entered,
+        .stack_bytes = 8192U, .stack = XIAOTAI_MEM_INTERNAL, .priority = 4U, .core = XIAOTAI_CORE_ANY,
+    };
+    assert(xiaotai_task_create(&cfg, &task) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&reset_entered, 2000));
+    xiaotai_delay_ms(30);
+    const bool early = atomic_load(&g_p0_3_reset_done);
+    xiaotai_signal_give(&view_resume);
+    const int64_t deadline = xiaotai_time_us() + 2000000;
+    while (!atomic_load(&g_p0_3_reset_done) && xiaotai_time_us() < deadline) xiaotai_delay_ms(1);
+    assert(atomic_load(&g_p0_3_reset_done));
+    settle();
+    fprintf(stderr, "view reset %d early=%d media=%u pump=%u rtc=%u\n", point, early,
+            g_media.stop_calls, g_asm.pump_stops, g_cloud.rtc_idle_calls);
+    assert(!early && !xiaotai_activity_active());
+    assert(g_media.stop_calls == 1 && g_cloud.rtc_idle_calls == 1);
+    assert(g_asm.pump_stops == (point == VIEW_PUMP));
+    xiaotai_signal_deinit(&reset_entered);
+    xiaotai_signal_deinit(&view_entered);
+    xiaotai_signal_deinit(&view_resume);
+    pause_at = VIEW_NONE;
 }
 
 static void test_view_frames(void)
@@ -2418,6 +2509,24 @@ int main(int argc, char **argv)
 {
     const char *only = argc > 1 ? argv[1] : NULL;
     assert(xiaotai_signal_init(&s_settled) == XIAOTAI_OK);
+    if (!only || !strcmp(only, "closed")) test_view_closed();
+    if (!only || !strcmp(only, "reset_prepare")) test_view_reset(VIEW_PREPARE);
+    if (!only || !strcmp(only, "reset_owner")) {
+        boot_env(300, 300);
+        pause_at = VIEW_REENTRANT;
+        view_post(XIAOTAI_UI_VIEW_OPEN, 0);
+        pause_at = VIEW_NONE;
+        assert(!xiaotai_activity_active() && g_media.stop_calls == 1 && g_asm.pump_stops == 1 && g_cloud.rtc_idle_calls == 1);
+        boot_env(300, 300);
+        view_post(XIAOTAI_UI_VIEW_OPEN, 0);
+        assert(snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE);
+        g_cloud.busy_once = true;
+        xiaotai_live_reset();
+        assert(!xiaotai_activity_active() && g_media.stop_calls == 1 && g_asm.pump_stops == 1 && g_cloud.rtc_idle_calls == 2);
+    }
+    if (!only || !strcmp(only, "reset_media")) test_view_reset(VIEW_MEDIA);
+    if (!only || !strcmp(only, "reset_pump")) test_view_reset(VIEW_PUMP);
+    if (!only || !strcmp(only, "reset_rollback")) test_view_reset(VIEW_ROLLBACK);
     if (!only || !strcmp(only, "view")) test_view_start();
     if (!only || !strcmp(only, "frames")) test_view_frames();
     if (!only) {
