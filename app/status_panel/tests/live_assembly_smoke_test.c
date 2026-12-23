@@ -15,19 +15,24 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "live_commands.h"
 #include "live_internal.h"
 #include "live_screen.h"
 #include "live_start.h"
+#include "xiaotai/at.h"
 #include "xiaotai/board_ops.h"
+#include "xiaotai/eventlog.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/hal.h"
 #include "xiaotai/identity.h"
 #include "xiaotai/live_assembly.h"
 #include "xiaotai/needs.h"
 #include "xiaotai/net.h"
+#include "xiaotai/port/console.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai/preferences.h"
 #include "xiaotai/ui_contract.h"
+#include "xiaotai_console_host.h"
 #include "xiaotai_net_host.h"
 
 static xiaotai_network_t s_net_part = {
@@ -57,7 +62,18 @@ static atomic_uint g_boot_calls;
 static atomic_uint g_prepare_calls;
 static atomic_uint g_present_calls;
 static atomic_uint g_poll_calls;
+static atomic_bool g_fail_console_open;
+static atomic_uint g_non_black_pixels;
 static char g_reply_buf[1024];
+
+xiaotai_err_t __real_xiaotai_console_open(const xiaotai_console_config_t *config);
+xiaotai_err_t __wrap_xiaotai_console_open(const xiaotai_console_config_t *config)
+{
+    if (atomic_load(&g_fail_console_open)) {
+        return XIAOTAI_FAIL;
+    }
+    return __real_xiaotai_console_open(config);
+}
 
 static void boot_hook(void)
 {
@@ -70,9 +86,13 @@ static xiaotai_err_t smoke_present(uint16_t x, uint16_t y, uint16_t w, uint16_t 
 {
     (void)x;
     (void)y;
-    (void)w;
-    (void)h;
     assert(rgb565 != NULL);
+    unsigned non_black = 0U;
+    const size_t total = (size_t)w * (size_t)h;
+    for (size_t i = 0U; i < total; ++i) {
+        if (rgb565[i] != 0U) ++non_black;
+    }
+    if (non_black > 0U) atomic_fetch_add(&g_non_black_pixels, non_black);
     atomic_fetch_add(&g_present_calls, 1U);
     return XIAOTAI_OK;
 }
@@ -109,32 +129,70 @@ static void capture_reply(void *ctx, const char *text)
     snprintf(g_reply_buf + used, sizeof g_reply_buf - used, "%s\n", text);
 }
 
-int main(void)
+static bool wait_console_text(char *buf, size_t cap, const char *needle, uint32_t timeout_ms)
 {
-    xiaotai_net_host_reset();
+    size_t used = 0U;
+    buf[0] = '\0';
+    for (uint32_t elapsed = 0U; elapsed < timeout_ms; elapsed += 5U) {
+        if (used + 1U < cap) {
+            const size_t got = xiaotai_console_host_take(buf + used, cap - 1U - used);
+            used += got;
+            buf[used] = '\0';
+        }
+        if (strstr(buf, needle) != NULL) return true;
+        xiaotai_delay_ms(5U);
+    }
+    return strstr(buf, needle) != NULL;
+}
+
+static void reset_all(void)
+{
     xiaotai_net_reset();
     xiaotai_framework_reset();
+    xiaotai_live_console_reset();
     xiaotai_live_start_reset();
     xiaotai_live_reset();
     xiaotai_live_ui_reset();
     xiaotai_preferences_reset();
     xiaotai_identity_reset();
+    xiaotai_net_host_reset();
+}
 
-    /* Launch entire real upper-layer live stack through xiaotai_esp_app_start()! */
+int main(void)
+{
+    reset_all();
+    xiaotai_console_host_pipe();
+    atomic_store(&g_fail_console_open, false);
+    atomic_store(&g_boot_calls, 0U);
+    atomic_store(&g_prepare_calls, 0U);
+    atomic_store(&g_present_calls, 0U);
+    atomic_store(&g_poll_calls, 0U);
+    atomic_store(&g_non_black_pixels, 0U);
+
+    /* Phase 1: Full production stack with real live_ui + live_console (common/at). */
     xiaotai_esp_app_start("http://ep.example.test/services", boot_hook);
     assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
     assert(atomic_load(&g_boot_calls) == 1U);
     assert(atomic_load(&g_prepare_calls) == 1U);
     assert(xiaotai_framework_active());
+    assert(xiaotai_at_active());
 
     /* UI snapshot from real L2 business works */
     xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(snap)};
     assert(xiaotai_ui_snapshot(&snap) == XIAOTAI_OK);
     assert(snap.binding.state == XIAOTAI_UI_UNBOUND);
 
-    /* Real L1 live_ui app already painted & polled at least once on start */
+    /* Real L1 live_ui app already painted non-black first frame & polled at least once on start */
     assert(atomic_load(&g_present_calls) > 0U);
+    assert(atomic_load(&g_non_black_pixels) > 0U);
     assert(atomic_load(&g_poll_calls) > 0U);
+
+    /* Real L1 live_console app accepts serial AT commands end-to-end */
+    char console_rx[1024];
+    assert(wait_console_text(console_rx, sizeof console_rx, "+READY: at=1 source=platform", 1000U));
+    assert(xiaotai_console_host_feed("AT+ROOM\r\n", 9U) == 9U);
+    assert(wait_console_text(console_rx, sizeof console_rx, "OK\r\n", 1000U));
+    assert(strstr(console_rx, "+ROOM: state=idle") != NULL);
 
     /* Real L1 live_console app registered AT+ROOM / AT+CALL / AT+BIND / AT+AI / AT+VIEW */
     const xiaotai_reply_t reply = {.write = capture_reply, .ctx = NULL};
@@ -154,14 +212,32 @@ int main(void)
     assert(atomic_load(&g_poll_calls) > polls_before);
 
     /* Clean teardown with zero leaks under ASan/LSan */
-    xiaotai_net_reset();
-    xiaotai_framework_reset();
-    xiaotai_live_start_reset();
-    xiaotai_live_reset();
-    xiaotai_live_ui_reset();
-    xiaotai_preferences_reset();
-    xiaotai_identity_reset();
-    xiaotai_net_host_reset();
+    reset_all();
+
+    /* Phase 2: Console open failure MUST degrade gracefully without blocking framework or UI first frame! */
+    xiaotai_console_host_pipe();
+    atomic_store(&g_fail_console_open, true);
+    atomic_store(&g_boot_calls, 0U);
+    atomic_store(&g_prepare_calls, 0U);
+    atomic_store(&g_present_calls, 0U);
+    atomic_store(&g_poll_calls, 0U);
+    atomic_store(&g_non_black_pixels, 0U);
+
+    xiaotai_esp_app_start("http://ep.example.test/services", boot_hook);
+    assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
+    assert(xiaotai_framework_active());
+    assert(!xiaotai_at_active());
+    assert(atomic_load(&g_present_calls) > 0U);
+    assert(atomic_load(&g_non_black_pixels) > 0U);
+    assert(atomic_load(&g_poll_calls) > 0U);
+
+    /* Registered business command still works even when interactive console degraded. */
+    g_reply_buf[0] = '\0';
+    assert(xiaotai_command_run("AT+ROOM", &reply, 2000U) == XIAOTAI_OK);
+    assert(strstr(g_reply_buf, "+ROOM: state=idle") != NULL);
+
+    reset_all();
+    atomic_store(&g_fail_console_open, false);
 
     printf("live_assembly_smoke: PASS\n");
     return 0;

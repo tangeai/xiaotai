@@ -4,12 +4,24 @@ if(TEST desk_selftest)
     set_tests_properties(desk_selftest PROPERTIES TIMEOUT 30)
 endif()
 
-xiaotai_host_test(live_commands SOURCES live_commands_test.c ../src/live_commands.c INCLUDE_ONLY xiaotai_framework xiaotai_port INCLUDE ../src)
+xiaotai_host_test(live_commands SOURCES live_commands_test.c ../src/live_commands.c ../assembly/live_console_app.c
+                  INCLUDE_ONLY xiaotai_framework xiaotai_port xiaotai_at xiaotai_eventlog INCLUDE ../src)
 if(XIAOTAI_HOST_SANITIZE)
     add_test(NAME app_live_commands_headers_c11
              COMMAND ${CMAKE_C_COMPILER} -std=c11 -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
              "-I${XIAOTAI_ROOT}/common/framework/include" "-I${XIAOTAI_ROOT}/port/include"
              "-I${XIAOTAI_ROOT}/port/host/include"
+             "-I${XIAOTAI_ROOT}/common/at/include"
+             "-I${XIAOTAI_ROOT}/common/eventlog/include"
              "-I${CMAKE_CURRENT_SOURCE_DIR}/../src"
-             "${CMAKE_CURRENT_SOURCE_DIR}/../src/live_commands.c")
+             "${CMAKE_CURRENT_SOURCE_DIR}/../src/live_commands.c"
+             "${CMAKE_CURRENT_SOURCE_DIR}/../assembly/live_console_app.c")
+endif()
+
+xiaotai_host_test(live_console_at SOURCES live_console_at_test.c
+                  LINK xiaotai_desk_console xiaotai_at xiaotai_eventlog xiaotai_framework xiaotai_port
+                  INCLUDE ../src)
+target_link_options(live_console_at PRIVATE LINKER:--wrap=xiaotai_task_create)
+if(TEST live_console_at)
+    set_tests_properties(live_console_at PROPERTIES LABELS desk_console TIMEOUT 30)
 endif()

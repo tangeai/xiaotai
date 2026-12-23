@@ -8,10 +8,21 @@
 #include <string.h>
 
 #include "live_commands.h"
+#include "xiaotai/at.h"
+#include "xiaotai/eventlog.h"
 #include "xiaotai/live_assembly.h"
+#include "xiaotai/port/log.h"
 #include "xiaotai/ui_contract.h"
 
 static bool g_fw_active;
+static xiaotai_err_t g_at_init_err;
+static unsigned g_at_init_calls;
+static unsigned g_at_start_calls;
+static unsigned g_at_reset_calls;
+static unsigned g_ev_init_calls;
+static unsigned g_ev_reset_calls;
+static bool g_ev_ready;
+static bool g_at_active;
 static struct {
     const char *name;
     const char *help;
@@ -20,6 +31,44 @@ static struct {
 static size_t g_reg_count;
 
 bool xiaotai_framework_active(void) { return g_fw_active; }
+bool xiaotai_log_enabled(uint8_t level, const char *tag)
+{
+    (void)level;
+    (void)tag;
+    return false;
+}
+void xiaotai_eventlog_stats(xiaotai_eventlog_stats_t *stats)
+{
+    if (!stats) return;
+    memset(stats, 0, sizeof *stats);
+    stats->capacity = g_ev_ready ? 64U : 0U;
+}
+xiaotai_err_t xiaotai_eventlog_init(const xiaotai_eventlog_config_t *config)
+{
+    (void)config;
+    ++g_ev_init_calls;
+    g_ev_ready = true;
+    return XIAOTAI_OK;
+}
+void xiaotai_eventlog_reset(void)
+{
+    ++g_ev_reset_calls;
+    g_ev_ready = false;
+}
+xiaotai_err_t xiaotai_engine_at_init(void)
+{
+    ++g_at_init_calls;
+    if (g_at_init_err != XIAOTAI_OK) return g_at_init_err;
+    g_at_active = true;
+    return XIAOTAI_OK;
+}
+void xiaotai_engine_at_start(void) { ++g_at_start_calls; }
+void xiaotai_at_reset(void)
+{
+    ++g_at_reset_calls;
+    g_at_active = false;
+}
+bool xiaotai_at_active(void) { return g_at_active; }
 xiaotai_err_t xiaotai_command_register(const char *name, const char *help, xiaotai_command_fn_t handler)
 {
     if (!name || !handler) return XIAOTAI_ERR_INVALID_ARG;
@@ -207,11 +256,23 @@ int main(void)
 
     assert(xiaotai_live_console_app(&app) == XIAOTAI_OK);
     assert(app.name != NULL && strcmp(app.name, "live_console") == 0);
-    assert(app.init != NULL);
+    assert(app.init != NULL && app.start != NULL);
 
     g_reg_count = 0U;
+    g_at_init_err = XIAOTAI_OK;
+    g_at_init_calls = 0U;
+    g_at_start_calls = 0U;
+    g_at_reset_calls = 0U;
+    g_ev_init_calls = 0U;
+    g_ev_reset_calls = 0U;
+    g_ev_ready = false;
     assert(app.init() == XIAOTAI_OK);
     assert(g_reg_count == 5U);
+    assert(g_ev_init_calls == 1U && g_at_init_calls == 1U);
+    assert(xiaotai_live_console_at_ready(&err) && err == XIAOTAI_OK);
+    app.start();
+    app.start(); /* Idempotent: second start must not duplicate AT engine start. */
+    assert(g_at_start_calls == 1U);
     assert(strcmp(g_reg_cmds[0].name, "AT+ROOM") == 0);
     assert(strcmp(g_reg_cmds[1].name, "AT+CALL") == 0);
     assert(strcmp(g_reg_cmds[2].name, "AT+BIND") == 0);
@@ -229,6 +290,24 @@ int main(void)
     const char *argv_bind[] = {"AT+BIND", "CONFIRM"};
     assert(g_reg_cmds[2].handler(2, argv_bind, &reply) == XIAOTAI_ERR_NOT_ALLOWED);
     assert(g_local_post_calls == 0U && g_local_pw_calls == 0U);
+
+    xiaotai_live_console_reset();
+    assert(g_at_reset_calls == 1U && g_ev_reset_calls == 1U);
+
+    /* Degraded AT init: logs and returns OK without blocking framework or calling start(). */
+    g_reg_count = 0U;
+    g_at_init_err = XIAOTAI_FAIL;
+    g_at_init_calls = 0U;
+    g_at_start_calls = 0U;
+    g_at_reset_calls = 0U;
+    g_ev_reset_calls = 0U;
+    assert(xiaotai_live_console_app(&app) == XIAOTAI_OK);
+    assert(app.init() == XIAOTAI_OK);
+    assert(g_reg_count == 5U && g_at_init_calls == 1U && g_at_reset_calls == 1U && g_ev_reset_calls == 1U);
+    assert(!xiaotai_live_console_at_ready(&err) && err == XIAOTAI_FAIL);
+    app.start();
+    assert(g_at_start_calls == 0U);
+    xiaotai_live_console_reset();
 
     puts("live_commands: OK");
     return 0;

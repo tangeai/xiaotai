@@ -25,8 +25,17 @@ bool xiaotai_live_commands_run(const char *line, xiaotai_live_commands_write_fn 
 bool xiaotai_live_commands_exec(const char *line, xiaotai_live_commands_write_fn write, void *ctx,
                                 xiaotai_err_t *out_err);
 
+/* Registers the 5 business AT commands on the framework command registry. */
+xiaotai_err_t xiaotai_live_commands_register(void);
+
 /* L1 production console application descriptor provider (live_assembly.h). */
 xiaotai_err_t xiaotai_live_console_app(xiaotai_application_t *out);
+
+/* Stops and resets the AT console engine state owned by live_console. */
+void xiaotai_live_console_reset(void);
+
+/* Returns whether the interactive AT engine initialized cleanly; optionally reports last error. */
+bool xiaotai_live_console_at_ready(xiaotai_err_t *out_err);
 
 #ifdef __cplusplus
 }

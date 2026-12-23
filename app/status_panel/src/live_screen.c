@@ -11,7 +11,10 @@
 #include "status_panel_cjk.h"
 #include "status_panel_font.h"
 #include "xiaotai/framework.h"
+#include "xiaotai/port/log.h"
 #include "xiaotai/port/mem.h"
+
+#define LIVE_UI_TAG "live_ui"
 
 #define CELL_COLUMNS (STATUS_PANEL_GLYPH_COLUMNS + 1U)
 #define CELL_ROWS (STATUS_PANEL_GLYPH_ROWS + 1U)
@@ -714,6 +717,7 @@ xiaotai_err_t xiaotai_live_screen_init(xiaotai_live_screen_t *screen, const xiao
         (uint16_t)(config->width - 2U * (config->width / 10U)),
         ov_h,
     };
+    screen->dirty = true;
     return XIAOTAI_OK;
 }
 
@@ -727,32 +731,73 @@ xiaotai_err_t xiaotai_live_screen_draw_snapshot(xiaotai_live_screen_t *screen, c
     build_view(screen, snap, &view);
     screen->last_snapshot = *snap;
 
-    if (screen->drawn && memcmp(&view, &screen->shown, sizeof view) == 0) {
+    if (screen->drawn && !screen->dirty && !screen->in_progress && memcmp(&view, &screen->shown, sizeof view) == 0) {
         wipe_bytes(&view, sizeof view);
         return XIAOTAI_OK;
     }
 
+    uint16_t y = 0U;
     glyph_count_t gc = {0};
-    for (uint16_t y = 0U; y < screen->config.height;) {
+    if (screen->in_progress && screen->resume_y < screen->config.height &&
+        memcmp(&view, &screen->pending_view, sizeof view) == 0) {
+        y = screen->resume_y;
+        gc.cjk = screen->pending_cjk;
+        gc.missing = screen->pending_missing;
+    } else {
+        screen->pending_view = view;
+        screen->in_progress = true;
+        screen->resume_y = 0U;
+        screen->pending_cjk = 0U;
+        screen->pending_missing = 0U;
+    }
+
+    while (y < screen->config.height) {
         uint16_t rows = screen->config.strip_rows;
         if (y + rows > screen->config.height) rows = (uint16_t)(screen->config.height - y);
+        glyph_count_t strip_gc = {0};
         for (uint16_t r = 0U; r < rows; ++r) {
-            render_row(screen, &view, (uint16_t)(y + r), screen->config.strip + (size_t)r * screen->config.width, &gc);
+            render_row(screen, &view, (uint16_t)(y + r), screen->config.strip + (size_t)r * screen->config.width,
+                       &strip_gc);
         }
         const xiaotai_live_screen_area_t area = {0U, y, screen->config.width, rows};
         const xiaotai_err_t err = screen->config.present(&area, screen->config.strip, screen->config.ctx);
         ++screen->presents;
+        if (err == XIAOTAI_ERR_BUSY) {
+            ++screen->failures;
+            screen->dirty = true;
+            screen->in_progress = true;
+            screen->resume_y = y;
+            screen->pending_cjk = gc.cjk;
+            screen->pending_missing = gc.missing;
+            wipe_bytes(&view, sizeof view);
+            return XIAOTAI_ERR_BUSY;
+        }
         if (err != XIAOTAI_OK) {
             ++screen->failures;
             screen->drawn = false;
+            screen->dirty = true;
+            screen->in_progress = false;
+            screen->resume_y = 0U;
+            screen->pending_cjk = 0U;
+            screen->pending_missing = 0U;
+            wipe_bytes(&screen->pending_view, sizeof screen->pending_view);
             wipe_bytes(&view, sizeof view);
             return err;
         }
+        gc.cjk += strip_gc.cjk;
+        gc.missing += strip_gc.missing;
         y = (uint16_t)(y + rows);
+        screen->resume_y = y;
     }
 
     screen->shown = view;
     wipe_bytes(&view, sizeof view);
+    wipe_bytes(&screen->pending_view, sizeof screen->pending_view);
+    screen->in_progress = false;
+    screen->resume_y = 0U;
+    screen->pending_cjk = 0U;
+    screen->pending_missing = 0U;
+    screen->dirty = false;
     screen->drawn = true;
     ++screen->draws;
     screen->cjk_shown = (uint16_t)gc.cjk;
@@ -874,7 +919,13 @@ void xiaotai_live_screen_invalidate(xiaotai_live_screen_t *screen)
 {
     if (!screen) return;
     wipe_bytes(&screen->shown, sizeof screen->shown);
+    wipe_bytes(&screen->pending_view, sizeof screen->pending_view);
     screen->drawn = false;
+    screen->dirty = true;
+    screen->in_progress = false;
+    screen->resume_y = 0U;
+    screen->pending_cjk = 0U;
+    screen->pending_missing = 0U;
 }
 
 void xiaotai_live_screen_set_page(xiaotai_live_screen_t *screen, uint8_t page)
@@ -908,6 +959,19 @@ static xiaotai_live_screen_t s_ui_app_screen;
 static uint16_t *s_ui_app_strip;
 static bool s_ui_app_bound;
 static uint32_t s_ui_app_timer;
+static uint32_t s_ui_poll_err_count;
+static xiaotai_err_t s_ui_poll_last_err;
+static uint32_t s_ui_draw_err_count;
+static xiaotai_err_t s_ui_draw_last_err;
+static uint32_t s_ui_step_err_count;
+static xiaotai_err_t s_ui_step_last_err;
+
+#define LIVE_UI_LOG_REPEAT_STRIDE 256U
+
+static bool should_log_repeated_error(uint32_t count, xiaotai_err_t err, xiaotai_err_t prev_err)
+{
+    return count == 1U || err != prev_err || (count % LIVE_UI_LOG_REPEAT_STRIDE) == 0U;
+}
 
 static void clear_pending_release(void)
 {
@@ -922,7 +986,7 @@ static void release_ui_app_resources(void)
         s_ui_app_timer = 0U;
     }
     s_ui_app_bound = false;
-    memset(&s_ui_app_screen, 0, sizeof s_ui_app_screen);
+    wipe_bytes(&s_ui_app_screen, sizeof s_ui_app_screen);
     if (s_ui_app_strip) {
         xiaotai_mem_free(s_ui_app_strip);
         s_ui_app_strip = NULL;
@@ -933,6 +997,12 @@ static void reset_ui_input_state(void)
 {
     s_ui_touch_down = false;
     s_ui_last_room_gen = 0U;
+    s_ui_poll_err_count = 0U;
+    s_ui_poll_last_err = XIAOTAI_OK;
+    s_ui_draw_err_count = 0U;
+    s_ui_draw_last_err = XIAOTAI_OK;
+    s_ui_step_err_count = 0U;
+    s_ui_step_last_err = XIAOTAI_OK;
     clear_pending_release();
     release_ui_app_resources();
 }
@@ -1137,14 +1207,80 @@ xiaotai_err_t xiaotai_live_ui_step(xiaotai_live_screen_t *screen, bool *painted,
     xiaotai_live_display_t disp = {0};
     if (!xiaotai_live_ui_installed(&disp)) return XIAOTAI_ERR_INVALID_STATE;
 
+    xiaotai_err_t perr = XIAOTAI_OK;
     if (disp.poll != NULL) {
-        const xiaotai_err_t perr = xiaotai_live_ui_poll_input(screen, NULL, acted);
-        if (perr != XIAOTAI_OK) return perr;
+        perr = xiaotai_live_ui_poll_input(screen, NULL, acted);
+        if (perr != XIAOTAI_OK) {
+            const xiaotai_err_t prev = s_ui_poll_last_err;
+            ++s_ui_poll_err_count;
+            s_ui_poll_last_err = perr;
+            if (should_log_repeated_error(s_ui_poll_err_count, perr, prev)) {
+                XIAOTAI_LOGW(LIVE_UI_TAG, "input poll failed: err=%d count=%" PRIu32, (int)perr, s_ui_poll_err_count);
+            }
+        } else if (s_ui_poll_err_count > 0U) {
+            XIAOTAI_LOGI(LIVE_UI_TAG, "input poll recovered after %" PRIu32 " errors", s_ui_poll_err_count);
+            s_ui_poll_err_count = 0U;
+            s_ui_poll_last_err = XIAOTAI_OK;
+        }
     }
+
     if (disp.present != NULL && screen != NULL) {
-        return xiaotai_live_screen_draw(screen, painted);
+        const bool first_pending = (screen->draws == 0U);
+        bool local_painted = false;
+        const xiaotai_err_t derr = xiaotai_live_screen_draw(screen, &local_painted);
+        if (painted) *painted = local_painted;
+        if (derr != XIAOTAI_OK) {
+            const xiaotai_err_t prev = s_ui_draw_last_err;
+            ++s_ui_draw_err_count;
+            s_ui_draw_last_err = derr;
+            if (should_log_repeated_error(s_ui_draw_err_count, derr, prev)) {
+                if (derr == XIAOTAI_ERR_BUSY) {
+                    XIAOTAI_LOGW(LIVE_UI_TAG, "display present busy: retry next tick (y=%u count=%" PRIu32 ")",
+                                 (unsigned)screen->resume_y, s_ui_draw_err_count);
+                } else {
+                    XIAOTAI_LOGE(LIVE_UI_TAG, "display present failed: err=%d count=%" PRIu32,
+                                 (int)derr, s_ui_draw_err_count);
+                }
+            }
+            return derr;
+        }
+        if (s_ui_draw_err_count > 0U) {
+            XIAOTAI_LOGI(LIVE_UI_TAG, "display present recovered after %" PRIu32 " errors", s_ui_draw_err_count);
+            s_ui_draw_err_count = 0U;
+            s_ui_draw_last_err = XIAOTAI_OK;
+        }
+        if (first_pending && local_painted && screen->drawn) {
+            XIAOTAI_LOGI(LIVE_UI_TAG, "first frame painted (%ux%u strip_rows=%u swap=%u)",
+                         (unsigned)screen->config.width, (unsigned)screen->config.height,
+                         (unsigned)screen->config.strip_rows, (unsigned)screen->config.swap_bytes);
+        }
+        return XIAOTAI_OK;
     }
-    return XIAOTAI_OK;
+
+    return perr;
+}
+
+static void live_ui_app_tick(void *ctx);
+
+static void live_ui_app_run_step(void)
+{
+    const xiaotai_err_t serr = xiaotai_live_ui_step(s_ui_app_bound ? &s_ui_app_screen : NULL, NULL, NULL);
+    if (serr == XIAOTAI_ERR_INVALID_STATE) {
+        const xiaotai_err_t prev = s_ui_step_last_err;
+        ++s_ui_step_err_count;
+        s_ui_step_last_err = serr;
+        if (should_log_repeated_error(s_ui_step_err_count, serr, prev)) {
+            XIAOTAI_LOGW(LIVE_UI_TAG, "ui step invalid state: err=%d count=%" PRIu32,
+                         (int)serr, s_ui_step_err_count);
+        }
+    } else if (serr == XIAOTAI_OK && s_ui_step_err_count > 0U) {
+        s_ui_step_err_count = 0U;
+        s_ui_step_last_err = XIAOTAI_OK;
+    }
+    const xiaotai_err_t terr = xiaotai_timer_start(LIVE_UI_STEP_PERIOD_MS, live_ui_app_tick, NULL, &s_ui_app_timer);
+    if (terr != XIAOTAI_OK) {
+        XIAOTAI_LOGE(LIVE_UI_TAG, "ui timer start failed: err=%d", (int)terr);
+    }
 }
 
 static void live_ui_app_tick(void *ctx)
@@ -1156,8 +1292,7 @@ static void live_ui_app_tick(void *ctx)
     if (!xiaotai_live_ui_installed(&disp)) return;
     if (!disp.present && !disp.poll) return;
 
-    (void)xiaotai_live_ui_step(s_ui_app_bound ? &s_ui_app_screen : NULL, NULL, NULL);
-    (void)xiaotai_timer_start(LIVE_UI_STEP_PERIOD_MS, live_ui_app_tick, NULL, &s_ui_app_timer);
+    live_ui_app_run_step();
 }
 
 static xiaotai_err_t live_ui_app_init(void)
@@ -1191,8 +1326,7 @@ static void live_ui_app_start(void)
     if (!xiaotai_live_ui_installed(&disp)) return;
     if (!disp.present && !disp.poll) return;
 
-    (void)xiaotai_live_ui_step(s_ui_app_bound ? &s_ui_app_screen : NULL, NULL, NULL);
-    (void)xiaotai_timer_start(LIVE_UI_STEP_PERIOD_MS, live_ui_app_tick, NULL, &s_ui_app_timer);
+    live_ui_app_run_step();
 }
 
 static void live_ui_app_foreground(bool foreground)
