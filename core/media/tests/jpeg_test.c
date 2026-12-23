@@ -22,6 +22,7 @@ int main(void)
     assert(xiaotai_media_request_key(1) == XIAOTAI_MEDIA_STATE);
     cfg.video = XIAOTAI_VIDEO_MJPEG;
     assert(!xiaotai_media_prepare(2, &cfg));
+    assert(!xiaotai_media_enable_loopback(2, false, true));
     fail_open = true;
     assert(xiaotai_media_start(2) == XIAOTAI_MEDIA_IO);
     assert(opened == closed && !powered);

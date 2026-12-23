@@ -135,6 +135,7 @@ static void fail_locked(media_lane_t *lane)
 static xiaotai_err_t dispose(media_session_t *s)
 {
     xiaotai_err_t err = s->encoder ? s->ops->close(s->encoder) : XIAOTAI_OK;
+    if (s->decoder && s->decoder->close()) err = XIAOTAI_FAIL;
     for (unsigned i = 0; i < 2; i++) clear_copies(&s->lanes[i]);
     xiaotai_mem_free(s->queue);
     xiaotai_mem_free(s->aec);
@@ -158,7 +159,8 @@ xiaotai_media_status_t xiaotai_media_prepare_profile(uint64_t g, const xiaotai_m
     attempted = g;
     if (!cfg || (unsigned)policy > XIAOTAI_PLAYBACK_BURST || (unsigned)profile > XIAOTAI_H264_SELF_TEST ||
         (policy && !cfg->playback) || (profile && cfg->video != XIAOTAI_VIDEO_H264) ||
-        (!cfg->capture && !cfg->decode_audio && !cfg->video) || (cfg->transmit && !cfg->capture) ||
+        (!cfg->capture && !cfg->decode_audio && !cfg->video && !cfg->down_video) ||
+        cfg->down_video > XIAOTAI_VIDEO_MJPEG || (cfg->transmit && !cfg->capture) ||
         (cfg->playback && !cfg->decode_audio) || (unsigned)cfg->video > XIAOTAI_VIDEO_MJPEG)
         return leave(XIAOTAI_MEDIA_INVALID);
     media_unlock();
@@ -171,6 +173,16 @@ xiaotai_media_status_t xiaotai_media_prepare_profile(uint64_t g, const xiaotai_m
     s->volume = level;
     s->muted = mute;
     xiaotai_media_status_t result = media_audio_prepare(s);
+    if (!result && cfg->down_video) {
+        xiaotai_media_video_capabilities_t caps;
+        xiaotai_media_get_video_capabilities(&caps);
+        unsigned down = cfg->down_video;
+        bool supported = cfg->video ? (caps.duplex_mask & (1u << (2 * (cfg->video - 1) + down - 1)))
+                                    : (caps.down_mask & (1u << down));
+        const media_decoder_ops_t *d = media_decoder();
+        result = supported && d ? d->open(down) : XIAOTAI_MEDIA_UNSUPPORTED;
+        if (!result) s->decoder = d;
+    }
     if (!result && cfg->video) result = media_video_prepare(s);
     if (result) {
         dispose(s);

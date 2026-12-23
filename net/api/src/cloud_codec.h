@@ -3,6 +3,7 @@
 /* The production requests and the standalone replay use identical codecs. */
 #include "cloud_internal.h"
 #include "xiaotai/json.h"
+#include "xiaotai/port/log.h"
 
 static size_t decimal_length(const char *text)
 {
@@ -62,6 +63,41 @@ static bool version(char *v, unsigned *build)
     return true;
 }
 
+static bool scene(xiaotai_json_writer_t *w, const char *name, xiaotai_cloud_service_profile_scene value, bool voip)
+{
+    const char *keys[] = {"up_audio_mt", "down_audio_mt", "up_video_mt", "down_video_mt"};
+#define CODEC(name) XIAOTAI_CLOUD_SERVICE_CODEC_##name
+    const char *codec[] = {
+        [CODEC(NONE)] = "none", [CODEC(PCMA)] = "alaw", [CODEC(H264)] = "h264", [CODEC(MJPEG)] = "mjpeg"};
+    uint8_t fields[] = {value.up_audio, value.down_audio, value.up_video, value.down_video};
+    if (value.op > XIAOTAI_CLOUD_SERVICE_PROFILE_REPLACE) return false;
+    bool replace = value.op == XIAOTAI_CLOUD_SERVICE_PROFILE_REPLACE;
+    if (replace != !!(fields[0] | fields[1] | fields[2] | fields[3])) return false;
+    if (!value.op) return true;
+    xiaotai_json_object_begin(w, name);
+    for (unsigned i = 0; i < 4; ++i) {
+        unsigned c = fields[i];
+        if (!c) continue;
+        if (i < 2 ? c > CODEC(PCMA) : (c == CODEC(PCMA) || c > (voip ? CODEC(MJPEG) : CODEC(MJPEG_THEN_H264))))
+            return false;
+        if (voip)
+            xiaotai_json_put_string(w, keys[i], codec[c]);
+        else {
+            xiaotai_json_array_begin(w, keys[i]);
+            if (c == CODEC(H264_THEN_MJPEG) || c == CODEC(MJPEG_THEN_H264)) {
+                bool h264_first = c == CODEC(H264_THEN_MJPEG);
+                xiaotai_json_put_string(w, NULL, h264_first ? "h264" : "mjpeg");
+                xiaotai_json_put_string(w, NULL, h264_first ? "mjpeg" : "h264");
+            } else if (c != CODEC(NONE))
+                xiaotai_json_put_string(w, NULL, codec[c]);
+            xiaotai_json_array_end(w);
+        }
+    }
+#undef CODEC
+    xiaotai_json_object_end(w);
+    return true;
+}
+
 static xiaotai_err_t submit_profile(const xiaotai_api_t *api, const char *base, const char *token,
                                     const xiaotai_cloud_service_profile_fields *f, Request *r, size_t *out_len)
 {
@@ -94,6 +130,12 @@ static xiaotai_err_t submit_profile(const xiaotai_api_t *api, const char *base, 
         xiaotai_json_put_string(&w, "firmware_family", f->family);
     xiaotai_json_put_string(&w, "firmware_version", core);
     xiaotai_json_put_int(&w, "build_number", build);
+    bool profiles = f->stream.op || f->call.op || f->voip.op;
+    if (profiles) xiaotai_json_object_begin(&w, "profiles");
+    if (!scene(&w, "stream", f->stream, false) || !scene(&w, "call", f->call, false) ||
+        !scene(&w, "voip", f->voip, true))
+        return XIAOTAI_ERR_INVALID_ARG;
+    if (profiles) xiaotai_json_object_end(&w);
     xiaotai_json_object_end(&w);
     size_t len;
     xiaotai_err_t e = xiaotai_json_writer_end(&w, &len);
@@ -101,7 +143,10 @@ static xiaotai_err_t submit_profile(const xiaotai_api_t *api, const char *base, 
         return e;
     if (out_len)
         *out_len = len;
-    return xiaotai_api_profile(api, base, token, r->json, len, NULL);
+    xiaotai_api_result_t result = {0};
+    e = xiaotai_api_profile(api, base, token, r->json, len, &result);
+    if (e) XIAOTAI_LOGW("profile", "http=%d code=%lld", result.status, (long long)(result.has_code ? result.code : -1));
+    return e;
 }
 
 typedef xiaotai_cloud_service_contact Contact;
@@ -170,8 +215,20 @@ static xiaotai_err_t read_contacts(const xiaotai_json_doc_t *doc, Contact *items
         }
         if (c.source == XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE)
             ++stats->devices;
-        else
-            ++stats->wechat;
+        else if (!stats->wechat++) {
+            xiaotai_cloud_service_voip_contact *first = &stats->first_wechat;
+            stats->has_first_wechat = true;
+            strcpy(first->name, c.name);
+            const char *keys[] = {"wx_app_id", "wx_model_id", "wx_user_openid"};
+            char *values[] = {first->wx_app_id, first->wx_model_id, first->wx_user_openid};
+            for (unsigned k = 0; k < 3; ++k) {
+                int index = xiaotai_json_get(doc, item, keys[k]);
+                if (index < 0 && k == 2)
+                    strcpy(values[k], c.id);
+                else if (xiaotai_json_string(doc, index, values[k], 65, NULL) || !utf8(values[k]))
+                    memset(values[k], 0, 65);
+            }
+        }
         if (stats->count < cap)
             items[stats->count++] = c;
         else

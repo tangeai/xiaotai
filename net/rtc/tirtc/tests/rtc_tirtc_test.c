@@ -526,15 +526,39 @@ static void view_closed(void *ctx, xiaotai_rtc_conn_t conn)
     if (conn == s_view.conn) ++s_view.closed;
 }
 
+static unsigned subscriptions, pictures;
+static void subscription(void *ctx, xiaotai_rtc_conn_t conn, xiaotai_rtc_media_t media, uint8_t stream, bool remote,
+                         bool on)
+{
+    (void)ctx;
+    CHECK(conn == 0x51 && on);
+    if (media == XIAOTAI_RTC_MEDIA_AUDIO) return;
+    CHECK(stream == 11 && remote == (subscriptions != 0));
+    ++subscriptions;
+}
+static void picture_received(void *ctx, xiaotai_rtc_conn_t conn, const xiaotai_rtc_frame_t *frame, const uint8_t *bytes,
+                             size_t size)
+{
+    (void)ctx;
+    CHECK(conn == 0x51 && frame->media == XIAOTAI_RTC_MEDIA_VIDEO && size == 1024);
+    CHECK(bytes[0] == 42 && bytes[1023] == 19);
+    ++pictures;
+}
 static void live_view(void)
 {
     fake_tirtc_reset();
     memset(&s_view, 0, sizeof s_view);
-    const xiaotai_rtc_tirtc_config_t config = {.accept_inbound = true};
+    uint8_t pool[1024];
+    const xiaotai_rtc_tirtc_config_t config = {.accept_inbound = true, .video_pool = {pool, 1, sizeof pool}};
     const xiaotai_rtc_backend_t b = xiaotai_rtc_tirtc(&config);
     int detail = 0;
-    const xiaotai_rtc_upcalls_t up = {.on_inbound = view_inbound, .on_key_request = view_key,
-                                      .on_command = view_command, .on_ended = view_ended, .on_closed = view_closed};
+    const xiaotai_rtc_upcalls_t up = {.on_subscription = subscription,
+                                      .on_frame = picture_received,
+                                      .on_inbound = view_inbound,
+                                      .on_key_request = view_key,
+                                      .on_command = view_command,
+                                      .on_ended = view_ended,
+                                      .on_closed = view_closed};
     CHECK(b.ops->start(b.self, &options, &up, &detail) == XIAOTAI_OK);
     fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STARTED, NULL, 0);
     (void)xiaotai_rtc_tirtc_poll();
@@ -546,8 +570,28 @@ static void live_view(void)
           fake_tirtc.subscribe_stream == 10 && fake_tirtc.subscribe_on == 1);
     xiaotai_rtc_tirtc_stats_t st0, st1;
     xiaotai_rtc_tirtc_stats(&st0);
+    CHECK(b.ops->subscribe_video && b.ops->reject_service);
+    CHECK(!b.ops->subscribe_video(b.self, s_view.conn, 11, true, &detail));
+    CHECK(subscriptions == 1 && !fake_tirtc.cbs->on_subscribe_video(CONN(0x51), 11));
+    CHECK(subscriptions == 1 && xiaotai_rtc_tirtc_poll() == 1 && subscriptions == 2);
+    CHECK(!b.ops->reject_service(b.self, "{}", "private", 1, &detail));
+    uint8_t large[1025] = {42};
+    large[1023] = 19;
+    TIRTCFRAMEINFO picture = {.media = TIRTC_VIDEO_H264, .length = 1024};
+    fake_tirtc.cbs->on_video(CONN(0x51), &picture, large);
+    fake_tirtc.cbs->on_video(CONN(0x51), &picture, large);
+    picture.length++;
+    fake_tirtc.cbs->on_video(CONN(0x51), &picture, large);
+    large[1023] = 0;
+    CHECK(xiaotai_rtc_tirtc_poll() == 1 && pictures == 1 && pool[0] == 42);
+    large[1023] = 19;
+    xiaotai_rtc_tirtc_stats(&st1);
+    CHECK(st1.dropped == st0.dropped + 2);
+    picture.length--;
+    fake_tirtc.cbs->on_video(CONN(0x51), &picture, large);
+    CHECK(xiaotai_rtc_tirtc_poll() == 1);
     /* Up: a key frame first, then a delta; the voice beside it. */
-    uint8_t nal[96];
+    uint8_t nal[1024];
     memset(nal, 0x41, sizeof nal);
     xiaotai_rtc_frame_t video = {.media = XIAOTAI_RTC_MEDIA_VIDEO, .stream = 11, .key = true, .timestamp_ms = 0,
                                  .codec = XIAOTAI_RTC_VIDEO_H264};

@@ -166,3 +166,13 @@ static int subscribe(tirtc_conn_t hconn, uint8_t stream_id, int on)
 
 int TiRtcSubscribeAudio(tirtc_conn_t hconn, uint8_t stream_id) { return subscribe(hconn, stream_id, 1); }
 int TiRtcUnsubscribeAudio(tirtc_conn_t hconn, uint8_t stream_id) { return subscribe(hconn, stream_id, 0); }
+
+int TiRtcSubscribeVideo(tirtc_conn_t c, uint8_t id) { return subscribe(c, id, 1); }
+int TiRtcUnsubscribeVideo(tirtc_conn_t c, uint8_t id) { return subscribe(c, id, 0); }
+int TiRtcServiceRequest(const char *path, const char *body, const char *token, void (*cb)(const char *, void *),
+                        void *ctx)
+{
+    if (strcmp(path, "/v1/wxvoip/reject") || !body || token) return TIRTC_E_INVALID_PARAMETER;
+    cb(NULL, ctx);
+    return 0;
+}

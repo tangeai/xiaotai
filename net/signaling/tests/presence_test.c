@@ -9,6 +9,7 @@
 #include "xiaotai/framework.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai/presence.h"
+#include "../internal/presence_frame.h"
 #include "xiaotai_mqtt_host.h"
 
 #define CHECK(condition)                                                                  \
@@ -298,6 +299,14 @@ static void lifecycle(void)
 
 /* Frames for L2: gathered whole across fragments, handed on with their bytes;
  * too long ones counted and dropped; frames of L2 published to the reply topic. */
+static const char CLOSED[] = "{\"type\":\"room_closed\",\"room_id\":\"r\",\"assignment_version\":2}";
+static xiaotai_err_t room_only(void *ctx, const char *data, size_t n)
+{
+    CHECK(n == sizeof CLOSED - 1 && !memcmp(data, CLOSED, n));
+    ++*(unsigned *)ctx;
+    return XIAOTAI_OK;
+}
+
 static void frames(void)
 {
     s_count = 0;
@@ -373,6 +382,21 @@ static void frames(void)
     CHECK(xiaotai_presence_stop(p) == XIAOTAI_OK);
     drain(NULL);
     CHECK(xiaotai_presence_destroy(p) == XIAOTAI_OK);
+
+    unsigned received = 0;
+    CHECK(!presence_create_receiver(&config, &p, room_only, &received));
+    CHECK(!xiaotai_presence_start(p));
+    drain(p);
+    size_t pieces[] = {5, 12, sizeof CLOSED - 18};
+    message(p, SIGNAL, CLOSED, pieces, 3);
+    message(p, SIGNAL, "{\"type\":\"unbind\"}", NULL, 0);
+    message(p, SIGNAL, "{\"type\":\"call_incoming\"}", NULL, 0);
+    drain(p);
+    xiaotai_presence_stats(p, &stats);
+    CHECK(received == 1 && stats.unbinds == 1 && stats.signals == 3);
+    CHECK(!xiaotai_presence_stop(p));
+    drain(NULL);
+    CHECK(!xiaotai_presence_destroy(p));
 
     /* Without a reply topic there is nowhere to publish. */
     config.reply_topic = NULL;

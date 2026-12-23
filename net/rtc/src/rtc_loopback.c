@@ -152,10 +152,30 @@ static xiaotai_err_t lb_request_key(void *self, xiaotai_rtc_conn_t conn, uint8_t
     return XIAOTAI_OK;
 }
 
+static xiaotai_err_t lb_subscribe_video(void *self, xiaotai_rtc_conn_t conn, uint8_t stream, bool on, int *detail)
+{
+    xiaotai_rtc_loopback_t *l = self;
+    *detail = 0;
+    if (!conn || conn != l->live) return XIAOTAI_ERR_INVALID_STATE;
+    if (l->up->on_subscription) {
+        l->up->on_subscription(l->up->ctx, conn, XIAOTAI_RTC_MEDIA_VIDEO, stream, false, on);
+        if (l->live == conn) l->up->on_subscription(l->up->ctx, conn, XIAOTAI_RTC_MEDIA_VIDEO, stream, true, on);
+    }
+    return XIAOTAI_OK;
+}
+
 static const xiaotai_rtc_backend_ops_t OPS = {
-    .caps = lb_caps, .start = lb_start, .stop = lb_stop, .uninit = lb_uninit, .connect = lb_connect,
-    .cancel = lb_cancel, .disconnect = lb_disconnect, .send = lb_send, .poll = lb_poll,
+    .caps = lb_caps,
+    .start = lb_start,
+    .stop = lb_stop,
+    .uninit = lb_uninit,
+    .connect = lb_connect,
+    .cancel = lb_cancel,
+    .disconnect = lb_disconnect,
+    .send = lb_send,
+    .poll = lb_poll,
     .request_key = lb_request_key,
+    .subscribe_video = lb_subscribe_video,
 };
 
 xiaotai_rtc_backend_t xiaotai_rtc_loopback(xiaotai_rtc_loopback_t *l)

@@ -3,6 +3,7 @@
 #include "cloud_codec.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/port/http.h"
+#include "xiaotai/port/clock.h"
 
 static xiaotai_err_t profile(Session *s, const xiaotai_cloud_service_profile_fields *f, Request *r)
 {
@@ -151,7 +152,10 @@ static xiaotai_err_t decode(Session *s, const Input *a, Request *r)
                 return XIAOTAI_ERR_INVALID_RESPONSE;
             room.assigned = true;
         }
-        *a->assigned = room;
+        signal_lock(s);
+        if (!room.assigned || room.version >= s->signals.room.version) s->signals.room = room;
+        *a->assigned = s->signals.room;
+        signal_unlock(s);
     } else if (a->op == CALL) {
         char room[64];
         if ((e = read_text(r, "data.room_id", room, sizeof room)))
@@ -173,6 +177,14 @@ static xiaotai_err_t decode(Session *s, const Input *a, Request *r)
             // A token lookup never ends a joined room or resets its due time.
             if (group)
                 s->heartbeat_s = hb > 0 && hb <= 300 ? (uint32_t)hb : 30;
+            s->voip_access_id = 0;
+            s->access_room[0] = 0;
+            if (group) {
+                strcpy(s->access_room, a->link->room.id);
+                signal_lock(s);
+                if (a->link->room.version >= s->signals.room.version) s->signals.room = a->link->room;
+                signal_unlock(s);
+            }
             s->ai_access = false;
             s->device_access = !group;
             s->access = access;
@@ -217,11 +229,19 @@ static xiaotai_err_t request(Session *s, const Input *a, Request *r)
         r->tokens[0].type != XIAOTAI_JSON_OBJECT)
         return XIAOTAI_ERR_INVALID_RESPONSE;
     if (a->op == PRESENCE && a->state == XIAOTAI_CLOUD_SERVICE_JOINED) {
+        signal_lock(s);
+        if (a->link->room.version >= s->signals.room.version) s->signals.room = a->link->room;
+        signal_unlock(s);
         ++s->room_generation;
         s->joined = *a->link;
         s->joined_interval_s = s->heartbeat_s ? s->heartbeat_s : 30;
         s->next_room = after_ms(s->joined_interval_s * 1000);
         xiaotai_signal_give(&s->tick);
+    }
+    if (a->op == LEAVE) {
+        signal_lock(s);
+        if (!strcmp(a->assignment->id, s->signals.room.id)) s->signals.room = (xiaotai_cloud_service_room){0};
+        signal_unlock(s);
     }
     if (a->op == LEAVE || a->op == HANGUP || a->op == CANCEL)
         invalidate_access(s);
@@ -568,6 +588,8 @@ xiaotai_err_t xiaotai_cloud_service_ai_access(Session *s, xiaotai_cloud_service_
     e = xiaotai_api_ai_token(&api, service(s, "ai"), s->token, &w->access, &r);
     e = response_error(e, &r);
     if (!e) {
+        s->voip_access_id = 0;
+        s->access_room[0] = 0;
         s->ai_access = true;
         s->device_access = false;
         s->access = w->access;
@@ -618,11 +640,282 @@ static bool signal_field(const xiaotai_json_doc_t *doc, int obj, const char *key
     return i == -1 || (i >= 0 && !xiaotai_json_string(doc, i, out, cap, NULL) && utf8(out));
 }
 
-static bool accepted_channel(const xiaotai_json_doc_t *doc, int obj)
+#define CLOUD(name) XIAOTAI_CLOUD_SERVICE_##name
+typedef xiaotai_cloud_service_voip_ref VoipRef;
+
+static Invitation *invitation(Session *s, VoipRef ref)
 {
-    char channel[32] = {0};
-    return signal_field(doc, obj, "channel", channel, sizeof channel) &&
-           strcmp(channel, "wx") && strcmp(channel, "wechat") && strcmp(channel, "voip");
+    if (!s->online_ready || ref.opaque[0] != online_generation(s) || !ref.opaque[1]) return NULL;
+    if (s->signals.incoming.id == ref.opaque[1]) return &s->signals.incoming;
+    if (s->signals.outgoing.id == ref.opaque[1]) return &s->signals.outgoing;
+    return NULL;
+}
+
+xiaotai_err_t xiaotai_cloud_service_voip_access(Session *s, VoipRef ref, xiaotai_cloud_service_access *out)
+{
+    if (!out) return XIAOTAI_ERR_INVALID_ARG;
+    *out = (xiaotai_cloud_service_access){0};
+    xiaotai_err_t e = cloud_enter(s, BUSINESS);
+    if (e) return e;
+    signal_lock(s);
+    Invitation *v = invitation(s, ref);
+    if (!v || !v->access.token[0])
+        e = XIAOTAI_ERR_INVALID_STATE;
+    else {
+        invalidate_access(s);
+        s->device_access = false;
+        s->access = v->access;
+        s->voip_access_id = v->id;
+        out->ref = (xiaotai_cloud_service_access_ref){{s->serial, s->access_generation}};
+    }
+    signal_unlock(s);
+    return cloud_leave(s, BUSINESS, e);
+}
+
+xiaotai_err_t xiaotai_cloud_service_voip_call(Session *s, const xiaotai_cloud_service_voip_contact *c, uint8_t dir,
+                                              uint64_t attempt)
+{
+    if (!c || !attempt || dir > CLOUD(VOIP_SENDRECV)) return XIAOTAI_ERR_INVALID_ARG;
+    const char *fields[] = {c->wx_app_id, c->wx_user_openid, c->wx_model_id, c->name};
+    const char *keys[] = {"wx_app_id", "wx_user_openid", "wx_model_id"};
+    for (unsigned i = 0; i < 4; i++) {
+        xiaotai_err_t err = field(fields[i], 65, i < 3);
+        if (err) return err;
+        if (!utf8(fields[i])) return XIAOTAI_ERR_INVALID_ARG;
+    }
+    xiaotai_err_t e = cloud_enter(s, BUSINESS);
+    if (e) return e;
+    if (!s->online_ready || attempt == s->signals.last_attempt)
+        return cloud_leave(s, BUSINESS, XIAOTAI_ERR_INVALID_STATE);
+    if (!service(s, "voip")) return cloud_leave(s, BUSINESS, XIAOTAI_ERR_NOT_FOUND);
+    Request *r = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof *r);
+    if (!r) return cloud_leave(s, BUSINESS, XIAOTAI_ERR_NO_MEM);
+    xiaotai_json_writer_t w;
+    xiaotai_json_writer_init(&w, r->json, sizeof r->json);
+    xiaotai_json_object_begin(&w, NULL);
+    xiaotai_json_put_string(&w, "device_id", s->device);
+    for (unsigned i = 0; i < 3; i++)
+        xiaotai_json_put_string(&w, keys[i], fields[i]);
+    xiaotai_json_put_string(&w, "wx_room_type", dir ? "video" : "voice");
+    xiaotai_json_put_int(&w, "wx_version_type", 0);
+    xiaotai_json_object_end(&w);
+    size_t len, n, count;
+    e = xiaotai_json_writer_end(&w, &len);
+    xiaotai_api_t api = {.transport = xiaotai_api_http_transport,
+                         .body = r->body,
+                         .capacity = sizeof r->body,
+                         .timeout_ms = s->opts.http_ms};
+    signal_lock(s);
+    Invitation *v = &s->signals.outgoing;
+    if (v->attempt) e = XIAOTAI_ERR_BUSY;
+    if (!e) {
+        v->attempt = attempt;
+        s->signals.last_attempt = attempt;
+    }
+    signal_unlock(s);
+    if (!e) {
+        e = xiaotai_api_session(&api, service(s, "voip"), "/v1/voip/device/call", s->token, r->json, len, &n, NULL);
+        char id[65] = {0};
+        if (!e && (xiaotai_json_parse(r->body, n, r->tokens, 128, &count, &r->doc) ||
+                   read_text(r, "data.call_id", id, sizeof id)))
+            e = XIAOTAI_ERR_INVALID_RESPONSE;
+        signal_lock(s);
+        if (e)
+            erase(v, sizeof *v);
+        else {
+            strcpy(v->call, id);
+            v->id = ++s->signals.next;
+        }
+        /* A callback may precede the HTTP reply. Resolve only after the
+         * platform call ID is known, on this same online generation. */
+        size_t early = s->signals.early_size;
+        if (early) memcpy(r->json, s->signals.early, early);
+        erase(s->signals.early, early);
+        s->signals.early_size = 0;
+        signal_unlock(s);
+        if (!e && early) e = cloud_signal(s, r->json, early);
+    }
+    erase(r, sizeof *r);
+    xiaotai_mem_free(r);
+    return cloud_leave(s, BUSINESS, e);
+}
+
+xiaotai_err_t xiaotai_cloud_service_voip_cancel(Session *s, uint64_t attempt)
+{
+    if (!attempt) return XIAOTAI_ERR_INVALID_ARG;
+    xiaotai_err_t e = cloud_enter(s, BUSINESS);
+    if (e) return e;
+    signal_lock(s);
+    Invitation *v = &s->signals.outgoing;
+    if (!s->online_ready || v->attempt != attempt)
+        e = XIAOTAI_ERR_INVALID_STATE;
+    else {
+        strcpy(s->signals.cancelled, v->call);
+        if (v->id && s->voip_access_id == v->id) invalidate_access(s);
+        erase(v, sizeof *v);
+    }
+    signal_unlock(s);
+    return cloud_leave(s, BUSINESS, e);
+}
+
+xiaotai_err_t xiaotai_cloud_service_voip_reject(Session *s, VoipRef ref, uint8_t reason)
+{
+    if (reason != CLOUD(VOIP_DECLINED) && reason != CLOUD(VOIP_BUSY)) return XIAOTAI_ERR_INVALID_ARG;
+    xiaotai_err_t e = cloud_enter(s, BUSINESS);
+    if (e) return e;
+    Request *r = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof *r);
+    if (!r) return cloud_leave(s, BUSINESS, XIAOTAI_ERR_NO_MEM);
+    signal_lock(s);
+    Invitation *v = invitation(s, ref);
+    if (!v || v->attempt)
+        e = XIAOTAI_ERR_INVALID_STATE;
+    else {
+        xiaotai_json_writer_t w;
+        xiaotai_json_writer_init(&w, r->body, sizeof r->body);
+        xiaotai_json_object_begin(&w, NULL);
+        xiaotai_json_put_string(&w, "wx_app_id", v->app);
+        xiaotai_json_put_string(&w, "wx_model_id", v->model);
+        xiaotai_json_put_string(&w, "wx_session_token", v->server);
+        xiaotai_json_put_string(&w, "wx_room_id", v->room);
+        xiaotai_json_put_string(&w, "wx_payload", v->payload);
+        xiaotai_json_put_int(&w, "hangup_reason", reason == CLOUD(VOIP_DECLINED) ? 7 : 8);
+        xiaotai_json_object_end(&w);
+        size_t len;
+        e = xiaotai_json_writer_end(&w, &len);
+        strcpy(r->json, v->access.token);
+    }
+    signal_unlock(s);
+    if (!e) e = cloud_reject_invite(s, r->body, r->json, reason);
+    if (!e) {
+        signal_lock(s);
+        v = invitation(s, ref);
+        if (v) {
+            if (s->voip_access_id == v->id) invalidate_access(s);
+            erase(v, sizeof *v);
+        }
+        signal_unlock(s);
+    }
+    erase(r, sizeof *r);
+    xiaotai_mem_free(r);
+    return cloud_leave(s, BUSINESS, e);
+}
+
+static xiaotai_err_t room_notice(Session *s, const xiaotai_json_doc_t *doc, bool close)
+{
+    xiaotai_cloud_service_room_signal event = {.online_generation = online_generation(s),
+                                               .kind = close ? CLOUD(ROOM_CLOSED) : CLOUD(ROOM_ASSIGNMENT_CHANGED)};
+    if (xiaotai_json_int(doc, member(doc, 0, "assignment_version"), &event.assignment_version) ||
+        event.assignment_version < 0 || event.assignment_version > INT64_C(9007199254740991) ||
+        !signal_field(doc, 0, "room_id", event.room_id, sizeof event.room_id))
+        return XIAOTAI_OK;
+    if (!close) {
+        char request[65] = {0}, ack[512];
+        int64_t expires;
+        if (!signal_field(doc, 0, "request_id", request, sizeof request) || !*request ||
+            xiaotai_json_int(doc, member(doc, 0, "expires_at"), &expires) || expires <= 0 ||
+            (xiaotai_clock_synced() && expires <= xiaotai_clock_unix_ms() / 1000))
+            return XIAOTAI_OK;
+        xiaotai_json_writer_t w;
+        xiaotai_json_writer_init(&w, ack, sizeof ack);
+        xiaotai_json_object_begin(&w, NULL);
+        xiaotai_json_put_string(&w, "request_id", request);
+        xiaotai_json_put_bool(&w, "ack", true);
+        xiaotai_json_object_end(&w);
+        size_t size;
+        if (xiaotai_json_writer_end(&w, &size) || xiaotai_presence_publish(s->online, ack, size)) return XIAOTAI_FAIL;
+    }
+    if (atomic_exchange(&s->signal_busy, true)) return XIAOTAI_FAIL;
+    Signals *state = &s->signals;
+    xiaotai_err_t e = XIAOTAI_OK;
+    bool current = close ? *event.room_id && !strcmp(event.room_id, state->room.id) &&
+                               event.assignment_version >= state->room.version &&
+                               event.assignment_version >= state->version
+                         : !state->version_known || event.assignment_version > state->version;
+    if (current && atomic_load(&s->receiving)) {
+        e = xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_ROOM_SIGNAL, NULL, &event, sizeof event);
+        if (!e) {
+            state->version_known = true;
+            state->version = event.assignment_version;
+            if (close) {
+                strcpy(state->closed_room, event.room_id);
+                state->room = (xiaotai_cloud_service_room){.version = event.assignment_version};
+                xiaotai_signal_give(&s->tick);
+            }
+        }
+    }
+    signal_unlock(s);
+    return e;
+}
+
+static bool wechat(const char *channel)
+{
+    return !strcmp(channel, "wx") || !strcmp(channel, "wechat") || !strcmp(channel, "voip");
+}
+
+static xiaotai_err_t wx_notice(Session *s, const xiaotai_json_doc_t *doc, int obj, unsigned kind, const char *data,
+                               size_t size)
+{
+    char call[65] = {0}, from[65] = {0}, room[129] = {0}, mode[16] = {0};
+    if (!signal_field(doc, obj, "wx_call_id", call, sizeof call) ||
+        (!*call && !signal_field(doc, obj, "call_id", call, sizeof call)) ||
+        !signal_field(doc, obj, "wx_from", from, sizeof from) ||
+        !signal_field(doc, obj, "wx_room_id", room, sizeof room) ||
+        !signal_field(doc, obj, "wx_room_type", mode, sizeof mode))
+        return XIAOTAI_OK;
+    if (atomic_exchange(&s->signal_busy, true)) return XIAOTAI_FAIL;
+    Signals *state = &s->signals;
+    Invitation *out = &state->outgoing;
+    bool local = *from && !strcmp(from, s->device);
+    if (out->attempt && !*out->call && (local || !*from) && size <= sizeof state->early) {
+        if (!state->early_size) {
+            memcpy(state->early, data, size);
+            state->early_size = size;
+        }
+        signal_unlock(s);
+        return XIAOTAI_OK;
+    }
+    bool outgoing =
+        out->attempt && (!*from || local) &&
+        ((*call && !strcmp(call, out->call)) || (!*call && local) || (!*call && *room && !strcmp(room, out->room)));
+    Invitation *v = outgoing ? out : &state->incoming;
+    xiaotai_cloud_service_voip_signal event = {
+        .online_gen = online_generation(s), .attempt = v->attempt, .video = !strcmp(mode, "video")};
+    xiaotai_err_t e = XIAOTAI_OK;
+    if (!atomic_load(&s->receiving) || (!outgoing && (local || (*call && !strcmp(call, state->cancelled))))) goto done;
+    if (kind == CLOUD(CALL_INCOMING) || kind == CLOUD(CALLEE_ANSWERED)) {
+        if (!*room || (v->id && !strcmp(v->room, room)) || (outgoing && *v->room)) goto done;
+        if (kind == CLOUD(CALLEE_ANSWERED) && !outgoing) goto done;
+        Invitation next = {.attempt = v->attempt};
+#define WX(key, dst) signal_field(doc, obj, key, dst, sizeof dst)
+        bool ok = WX("peer_id", next.access.peer) && *next.access.peer && WX("token", next.access.token) &&
+                  *next.access.token && WX("wx_app_id", next.app) && WX("wx_model_id", next.model) &&
+                  WX("wx_server_token", next.server) && WX("wx_payload", next.payload) &&
+                  WX("wx_user_remark", event.name);
+#undef WX
+        if (ok) {
+            strcpy(next.call, *call ? call : outgoing ? v->call : "");
+            strcpy(next.room, room);
+            next.id = outgoing ? v->id : ++state->next;
+            *v = next;
+        }
+        erase(&next, sizeof next);
+        if (!ok) goto done;
+        event.kind = outgoing ? CLOUD(VOIP_ANSWERED) : CLOUD(VOIP_INCOMING);
+    } else {
+        if (!v->id || (*call ? strcmp(call, v->call) : (!*room || strcmp(room, v->room)))) goto done;
+        event.kind = kind == CLOUD(CALL_CANCEL)   ? CLOUD(VOIP_CANCELLED)
+                     : kind == CLOUD(CALL_REJECT) ? CLOUD(VOIP_REJECTED)
+                                                  : CLOUD(VOIP_ENDED);
+    }
+    event.ref = (VoipRef){{event.online_gen, v->id}};
+    e = xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_VOIP_SIGNAL, NULL, &event, sizeof event);
+    if (e || event.kind >= CLOUD(VOIP_CANCELLED)) {
+        if (outgoing) strcpy(state->cancelled, v->call);
+        erase(v, sizeof *v);
+    }
+done:
+    signal_unlock(s);
+    return e;
 }
 
 xiaotai_err_t cloud_signal(void *ctx, const char *data, size_t size)
@@ -634,16 +927,22 @@ xiaotai_err_t cloud_signal(void *ctx, const char *data, size_t size)
     xiaotai_json_token_t tokens[128];
     xiaotai_json_doc_t doc;
     size_t count;
-    if (xiaotai_json_parse(data, size, tokens, 128, &count, &doc) ||
-        tokens[0].type != XIAOTAI_JSON_OBJECT || !accepted_channel(&doc, 0))
+    if (xiaotai_json_parse(data, size, tokens, 128, &count, &doc) || tokens[0].type != XIAOTAI_JSON_OBJECT)
         return XIAOTAI_OK;
     int payload = member(&doc, 0, "payload");
-    if (payload == -2 || (payload >= 0 && !accepted_channel(&doc, payload)))
+    char channel[32] = {0}, nested[32] = {0};
+    if (payload == -2 || !signal_field(&doc, 0, "channel", channel, sizeof channel) ||
+        (payload >= 0 && !signal_field(&doc, payload, "channel", nested, sizeof nested)))
         return XIAOTAI_OK;
     char type[32] = {0};
     if (!signal_field(&doc, 0, "type", type, sizeof type))
         return XIAOTAI_OK;
+    if (!strcmp(type, "room_assignment_changed") || !strcmp(type, "room_closed"))
+        return room_notice(s, &doc, !strcmp(type, "room_closed"));
+    bool wx = wechat(channel) || wechat(nested);
     /* Preserve the independent protocol envelope, never forward a call signal as raw JSON. */
+    if (wx && (!*type || !strcmp(type, "device.profile") || !strcmp(type, "ai.caption") || !strncmp(type, "call.", 5)))
+        return XIAOTAI_OK;
     if ((payload == -1 && member(&doc, 0, "type") == -1) ||
         !strcmp(type, "device.profile") || !strcmp(type, "ai.caption") ||
         !strcmp(type, "call.incoming") || !strcmp(type, "call.accept") || !strcmp(type, "call.reject") ||
@@ -654,6 +953,10 @@ xiaotai_err_t cloud_signal(void *ctx, const char *data, size_t size)
     for (unsigned i = 0; i < sizeof names / sizeof *names; i++) {
         if (strcmp(type, names[i]))
             continue;
+        if (wx) return payload >= 0 ? wx_notice(s, &doc, payload, i, data, size) : XIAOTAI_OK;
+        char mode[16] = {0};
+        if (payload < 0 || !signal_field(&doc, payload, "call_type", mode, sizeof mode)) break;
+        event.video = !strcmp(mode, "video");
         event.kind = (xiaotai_cloud_service_signal_kind)i;
         if (payload < 0 || tokens[payload].type != XIAOTAI_JSON_OBJECT ||
             !signal_field(&doc, payload, "room_id", event.room_id, sizeof event.room_id) ||

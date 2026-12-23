@@ -113,7 +113,8 @@ int main(void)
     assert(xiaotai_media_prepare(1, &cfg) == XIAOTAI_MEDIA_NO_MEMORY);
     fail_init = false;
     assert(xiaotai_media_prepare(1, &cfg) == XIAOTAI_MEDIA_STATE);
-    assert(!xiaotai_media_prepare(2, &cfg) && !xiaotai_media_start(2));
+    assert(!xiaotai_media_prepare(2, &cfg) && !xiaotai_media_enable_loopback(2, false, true) &&
+           !xiaotai_media_start(2));
     assert(poll_video(2, sink) == XIAOTAI_FRAME_FAILED);
     assert(!poll_video(2, sink));
     assert(xiaotai_signal_take(&delta_ready, 3000));
