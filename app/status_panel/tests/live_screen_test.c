@@ -100,6 +100,30 @@ xiaotai_err_t xiaotai_ui_find_device(uint64_t book_generation, const xiaotai_ui_
     return XIAOTAI_ERR_NOT_FOUND;
 }
 
+static uint8_t guide;
+
+xiaotai_err_t xiaotai_ui_wechat_view(uint64_t revision, xiaotai_ui_wechat_view_t *out)
+{
+    assert(revision == g_snap.revision);
+    out->guide = guide;
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_ui_video_view(uint64_t revision, xiaotai_ui_video_view_t *out)
+{
+    if (revision != g_snap.revision) return XIAOTAI_ERR_INVALID_STATE;
+    *out = (xiaotai_ui_video_view_t){.up_mask = 4};
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_ui_room_member(uint64_t revision, uint16_t index, xiaotai_ui_room_member_t *out)
+{
+    (void)revision;
+    (void)index;
+    (void)out;
+    return XIAOTAI_ERR_NOT_FOUND;
+}
+
 xiaotai_err_t xiaotai_ui_room_password_local(uint64_t room_generation, xiaotai_ui_room_password_t *out)
 {
     if (out) memset(out, 0, sizeof *out);
@@ -896,6 +920,16 @@ static void test_mid_frame_busy_blocks_stale_touch(void)
     assert(g_post_count == 1U && g_last_post.action == XIAOTAI_UI_DIAL && g_last_post.generation == 11U &&
            g_last_post.value == 0U);
 
+    xiaotai_live_screen_set_page(&screen, 0);
+    g_strip10_busy_once_y = 220;
+    g_strip10_busy_once_fired = false;
+    g_post_count = 0;
+    assert(xiaotai_live_screen_draw(&screen, &painted) == XIAOTAI_ERR_BUSY);
+    assert(!xiaotai_live_screen_touch(&screen, 160, call_y, &hit) && !hit && !g_post_count);
+    g_strip10_busy_once_y = -1;
+    assert(!xiaotai_live_screen_draw(&screen, &painted) && painted);
+    assert(!xiaotai_live_screen_touch(&screen, 160, call_y, &hit) && hit);
+    assert(g_last_post.action == XIAOTAI_UI_WECHAT_VIDEO_DIAL && g_last_post.generation == 11);
     xiaotai_live_ui_reset();
 }
 
@@ -1065,6 +1099,17 @@ int main(void)
     const uint16_t row_y = (uint16_t)(screen.row_rect.y + screen.row_rect.height / 2U);
     assert(xiaotai_live_screen_touch(&screen, W / 8U, row_y, &hit) == XIAOTAI_OK && hit);
     assert(g_last_post.action == XIAOTAI_UI_DIAL && g_last_post.generation == 33U && g_last_post.value == 0U);
+
+    xiaotai_live_screen_set_page(&screen, 0U);
+    guide = XIAOTAI_UI_WECHAT_SHOW_MINI_PROGRAM;
+    g_snap.revision++;
+    assert(!xiaotai_live_screen_draw(&screen, &painted) && painted);
+    assert(strstr(xiaotai_live_screen_view(&screen)->lines[3].text, "授权"));
+    assert(!xiaotai_live_screen_touch(&screen, W / 2U, row_y, &hit) && hit);
+    assert(g_last_post.action == XIAOTAI_UI_WECHAT_VIDEO_DIAL && g_last_post.generation == 33);
+    assert(!xiaotai_live_screen_touch(&screen, 5 * W / 6U, row_y, &hit) && hit);
+    assert(g_last_post.action == XIAOTAI_UI_WECHAT_AUDIO_DIAL);
+    guide = 0;
 
     /* 5. Provisioning 48B address & SAVING / SAVE_FAILED / DONE states. */
     g_snap.revision = 6U;

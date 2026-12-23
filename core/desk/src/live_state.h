@@ -35,6 +35,7 @@ typedef struct {
     live_ai_io_kind_t kind;
     uint64_t biz_gen;
     uint64_t rtc_gen;
+    bool wechat, subscribe_video, join, talk;
     uint32_t word;
     size_t payload_len;
     uint8_t payload[XIAOTAI_AI_WIRE_REQUEST_MAX];
@@ -80,6 +81,15 @@ typedef struct {
     live_device_entry_t devices[LIVE_MAX_DEVICES];
 
     /* Call private state (owner serialized). */
+    xiaotai_media_video_capabilities_t caps;
+    xiaotai_cloud_service_voip_contact first_wechat;
+    bool has_wechat, wechat, confirmed;
+    uint8_t guide, call_down;
+    xiaotai_cloud_service_voip_ref voip_ref, last_incoming;
+    uint64_t call_online, room_online;
+    int64_t assignment_version;
+    xiaotai_ui_room_member_t members[100];
+    uint16_t member_count;
     char call_room[64];
     char call_peer_id[65];
     xiaotai_cloud_service_access_ref call_access_ref;

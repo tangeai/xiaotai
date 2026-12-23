@@ -163,7 +163,7 @@ static xiaotai_err_t read_snapshot(xiaotai_ui_snapshot_t *snap)
     return xiaotai_ui_snapshot(snap);
 }
 
-static xiaotai_err_t post_ext(xiaotai_ui_action_t action, uint64_t generation, uint16_t value)
+static xiaotai_err_t post_ext(uint8_t action, uint64_t generation, uint16_t value)
 {
     const xiaotai_ui_request_t req = {
         .version = XIAOTAI_UI_CONTRACT_VERSION,
@@ -236,6 +236,8 @@ static bool live_commands_exec_core(const char *line, xiaotai_live_commands_writ
                 }
             } else if (has_extra) {
                 err = XIAOTAI_ERR_INVALID_ARG;
+            } else if (same_word(arg, "REFRESH")) {
+                err = post_ext(XIAOTAI_UI_ROOM_SYNC, 0, 0);
             } else if (same_word(arg, "START")) {
                 err = post_ext(XIAOTAI_UI_ROOM_JOIN, 0U, 0U);
             } else if (same_word(arg, "TALK")) {
@@ -258,7 +260,14 @@ static bool live_commands_exec_core(const char *line, xiaotai_live_commands_writ
         emit(write, ctx, out_line);
     } else if (err == XIAOTAI_OK && is_call) {
         if (has_arg) {
-            if (same_word(arg, "INDEX")) {
+            if (same_word(arg, "WECHAT")) {
+                const bool audio = has_extra && same_word(extra, "AUDIO");
+                if (has_trailing || (has_extra && !audio && !same_word(extra, "VIDEO")))
+                    err = XIAOTAI_ERR_INVALID_ARG;
+                else if (!snap.contacts_generation) err = XIAOTAI_ERR_INVALID_STATE;
+                else err = post_ext(audio ? XIAOTAI_UI_WECHAT_AUDIO_DIAL : XIAOTAI_UI_WECHAT_VIDEO_DIAL,
+                                    snap.contacts_generation, 0);
+            } else if (same_word(arg, "INDEX")) {
                 unsigned idx = 0;
                 if (!has_extra || has_trailing) err = XIAOTAI_ERR_INVALID_ARG;
                 for (const char *p = extra; !err && *p; ++p) {
@@ -284,7 +293,8 @@ static bool live_commands_exec_core(const char *line, xiaotai_live_commands_writ
                         emit(write, ctx, out_line);
                     }
                 }
-            } else if (same_word(arg, "DIAL") || same_word(arg, "VIDEO")) {
+            } else if (same_word(arg, "DIAL") || same_word(arg, "VIDEO") ||
+                       same_word(arg, "SENDONLY") || same_word(arg, "SENDRECV")) {
                 if (!has_extra || has_trailing) {
                     err = XIAOTAI_ERR_INVALID_ARG;
                 } else {
@@ -297,8 +307,10 @@ static bool live_commands_exec_core(const char *line, xiaotai_live_commands_writ
                         uint16_t idx = 0U;
                         err = xiaotai_ui_find_device(snap.contacts_generation, &id, &idx);
                         if (err == XIAOTAI_OK) {
-                            err = post_ext(same_word(arg, "VIDEO") ? XIAOTAI_UI_VIDEO_DIAL : XIAOTAI_UI_DIAL,
-                                           snap.contacts_generation, idx);
+                            const uint8_t action = same_word(arg, "SENDONLY") ? XIAOTAI_UI_DEVICE_VIDEO_SENDONLY :
+                                                   same_word(arg, "SENDRECV") ? XIAOTAI_UI_DEVICE_VIDEO_SENDRECV :
+                                                   same_word(arg, "VIDEO") ? XIAOTAI_UI_VIDEO_DIAL : XIAOTAI_UI_DIAL;
+                            err = post_ext(action, snap.contacts_generation, idx);
                         }
                     }
                 }
@@ -436,8 +448,8 @@ xiaotai_err_t xiaotai_live_commands_register(void)
         const char *name;
         const char *help;
     } k_cmds[] = {
-        {"AT+ROOM", "[START|JOIN <code>,<pin>|TALK|LISTEN|LEAVE]"},
-        {"AT+CALL", "[INDEX <n>|FIND <id>|DIAL <id>|VIDEO <id>|ANSWER|REJECT|HANGUP]"},
+        {"AT+ROOM", "[REFRESH|START|JOIN <code>,<pin>|TALK|LISTEN|LEAVE]"},
+        {"AT+CALL", "[WECHAT [AUDIO|VIDEO]|INDEX <n>|FIND <id>|DIAL <id>|VIDEO <id>|SENDONLY <id>|SENDRECV <id>|ANSWER|REJECT|HANGUP]"},
         {"AT+BIND", "[CONFIRM|RETRY|CANCEL]"},
         {"AT+AI", "[START|SUBMIT|STOP]"},
         {"AT+VIEW", "[OPEN|CLOSE]"},

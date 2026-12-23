@@ -551,8 +551,15 @@ static xiaotai_err_t reject_invite(void *self, const char *body, const char *tok
 {
     (void)self;
     (void)detail;
-    assert(strstr(body, "wx_room_id") && !strcmp(token, "secret") && reason == 1);
-    return XIAOTAI_OK;
+    assert(strstr(body, "wx_room_id") && !strcmp(token, "secret"));
+    assert(reason == (strstr(body, "busy-room") ? XIAOTAI_CLOUD_SERVICE_VOIP_BUSY : XIAOTAI_CLOUD_SERVICE_VOIP_DECLINED));
+    if (strstr(body, "busy-room-C")) {
+        static bool retried;
+        if (retried) return XIAOTAI_FAIL;
+        retried = true;
+        return XIAOTAI_ERR_BUSY;
+    }
+    return strstr(body, "offline-A") ? XIAOTAI_FAIL : XIAOTAI_OK;
 }
 xiaotai_rtc_backend_t xiaotai_rtc_tirtc(const xiaotai_rtc_tirtc_config_t *config)
 {
@@ -851,11 +858,37 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
     wait_count(&wx_count, 3);
     assert(wx.attempt == 43 && wx.kind == XIAOTAI_CLOUD_SERVICE_VOIP_ENDED);
     if (full) finish(s, 40);
+    if (full) {
+        message(one, false,
+                "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_room_id\":\"primary\","
+                "\"peer_id\":\"agent\",\"token\":\"access\"}}");
+        wait_count(&wx_count, 4);
+        CS(voip_ref) primary = wx.ref;
+        message(one, false,
+                "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_room_id\":\"busy-room\","
+                "\"peer_id\":\"second\",\"token\":\"secret\"}}");
+        wait_count(&wx_count, 5);
+        assert(!CS(voip_reject)(s, wx.ref, XIAOTAI_CLOUD_SERVICE_VOIP_BUSY));
+        assert(!CS(voip_access)(s, primary, &access));
+        expected_id = "rtc-only";
+        assert(!CS(rtc_start)(s, RTC(DIAL), 41));
+        expect(41, RTC(READY));
+        assert(!CS(rtc_connect)(s, 41, access.ref));
+        expect(41, RTC(CONNECTED));
+        message(one, false,
+                "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_room_id\":\"busy-room-2\","
+                "\"peer_id\":\"third\",\"token\":\"secret\"}}");
+        wait_count(&wx_count, 6);
+        assert(!CS(voip_reject)(s, wx.ref, XIAOTAI_CLOUD_SERVICE_VOIP_BUSY));
+        assert(!CS(voip_access)(s, primary, &access));
+        finish(s, 41);
+        expected_id = NULL;
+    }
     message(one, false,
             "{\"type\":\"call_incoming\",\"payload\":{\"channel\":\"wechat\",\"wx_room_id\":\"in\","
             "\"peer_id\":\"secret\",\"token\":\"secret\",\"wx_user_remark\":\"Alice\",\"wx_app_id\":\"app\",\"wx_model_"
             "id\":\"m\"}}");
-    wait_count(&wx_count, 4);
+    wait_count(&wx_count, full ? 7 : 4);
     assert(!wx.attempt && !strcmp(wx.name, "Alice"));
     assert(!CS(voip_reject)(s, wx.ref, 1));
     assert(!owner_thread);
@@ -1353,10 +1386,16 @@ void cloud_extension_test(const char *only)
     uint64_t before, after;
     assert(!CS(online_generation)(s, &before));
     heartbeat(s, 1);
+    unsigned arrivals = wx_count;
+    message(online_client, false,
+            "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_room_id\":\"offline-A\","
+            "\"peer_id\":\"agent\",\"token\":\"secret\"}}");
+    wait_count(&wx_count, ++arrivals);
     assert(!xiaotai_mqtt_host_disconnect(online_client));
     assert(!xiaotai_mqtt_host_flush(online_client, 3000));
     assert(!CS(online_snapshot)(s, &snapshot) && !snapshot.connected && snapshot.offline == 1 &&
            snapshot.heartbeats == 1);
+    assert(CS(voip_reject)(s, wx.ref, XIAOTAI_CLOUD_SERVICE_VOIP_DECLINED) == XIAOTAI_FAIL);
     reconnected = true;
     xiaotai_mqtt_host_advance_ms(online_client, 30000);
     assert(xiaotai_signal_take(&tick, 3000));
@@ -1364,6 +1403,22 @@ void cloud_extension_test(const char *only)
     reconnected = false;
     heartbeat(s, 2);
     assert(!CS(online_generation)(s, &after) && after == before);
+    message(online_client, false,
+            "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_room_id\":\"reconnected-B\","
+            "\"peer_id\":\"agent\",\"token\":\"secret\"}}");
+    wait_count(&wx_count, ++arrivals);
+    CS(voip_ref) b_ref = wx.ref;
+    Access incoming_access;
+    assert(!CS(voip_access)(s, b_ref, &incoming_access));
+    message(online_client, false,
+            "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_room_id\":\"busy-room-C\","
+            "\"peer_id\":\"agent\",\"token\":\"secret\"}}");
+    wait_count(&wx_count, ++arrivals);
+    assert(CS(voip_reject)(s, wx.ref, XIAOTAI_CLOUD_SERVICE_VOIP_BUSY) == XIAOTAI_ERR_BUSY);
+    assert(CS(voip_reject)(s, wx.ref, XIAOTAI_CLOUD_SERVICE_VOIP_BUSY) == XIAOTAI_FAIL);
+    assert(CS(voip_reject)(s, wx.ref, XIAOTAI_CLOUD_SERVICE_VOIP_BUSY) == XIAOTAI_ERR_INVALID_STATE);
+    assert(!CS(voip_access)(s, b_ref, &incoming_access));
+    assert(!CS(voip_reject)(s, b_ref, XIAOTAI_CLOUD_SERVICE_VOIP_DECLINED));
     assert(!CS(online_stop)(s));
     assert(CS(online_generation)(s, &after) == XIAOTAI_ERR_INVALID_STATE && !after);
     assert(CS(online_snapshot)(s, &snapshot) == XIAOTAI_ERR_INVALID_STATE && !snapshot.online);
