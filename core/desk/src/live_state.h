@@ -16,6 +16,7 @@
 #define LIVE_MAX_DEVICES 64U
 #define LIVE_QUEUE_CAP 32U
 #define LIVE_AI_IO_CAP 4U
+#define LIVE_AI_CONNECT_TIMEOUT_MS 20000U
 #define LIVE_AI_HANDSHAKE_TIMEOUT_MS 10000U
 
 typedef enum {
@@ -117,14 +118,26 @@ typedef struct {
     bool ai_handshake_acked;
     bool ai_caption_appending;
     bool ai_round_started;
+    uint32_t ai_connect_timer_id;
+    uint64_t ai_connect_timer_gen;
+    uint32_t ai_connect_timeout_ms;
     uint32_t ai_handshake_timer_id;
+    uint64_t ai_handshake_timer_gen;
     uint32_t ai_handshake_timeout_ms;
 
-    /* Serialized async AI I/O queue (guarded by live_lock). */
+    /* Serialized async AI I/O queue and static failure slot (guarded by live_lock). */
     live_ai_io_op_t ai_io_queue[LIVE_AI_IO_CAP];
     size_t ai_io_head;
     size_t ai_io_count;
     bool ai_io_running;
+    bool ai_io_stopping;
+    uint64_t ai_cancel_drain_rtc_gen;
+    bool ai_fail_pending;
+    uint64_t ai_fail_biz_gen;
+    uint64_t ai_fail_rtc_gen;
+    const char *ai_fail_stage;
+    xiaotai_err_t ai_fail_err;
+    bool ai_fail_stop_rtc;
 
     /* Bounded nonblocking UI action queue (guarded by s_lock). */
     live_queued_req_t queue[LIVE_QUEUE_CAP];

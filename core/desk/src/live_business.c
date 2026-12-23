@@ -573,6 +573,13 @@ void xiaotai_live_set_handover_defer(bool defer)
     live_lock_release();
 }
 
+void xiaotai_live_set_ai_connect_timeout_ms(uint32_t timeout_ms)
+{
+    live_lock_acquire();
+    g_live.ai_connect_timeout_ms = timeout_ms;
+    live_lock_release();
+}
+
 void xiaotai_live_set_ai_handshake_timeout_ms(uint32_t timeout_ms)
 {
     live_lock_acquire();

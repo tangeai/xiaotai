@@ -35,16 +35,27 @@ static void ensure_ai_io_sig(void)
     }
 }
 
+static void cancel_ai_connect_timer_locked(void)
+{
+    if (g_live.ai_connect_timer_id != 0U) {
+        xiaotai_timer_cancel(g_live.ai_connect_timer_id);
+        g_live.ai_connect_timer_id = 0U;
+    }
+    g_live.ai_connect_timer_gen = 0U;
+}
+
 static void cancel_ai_handshake_timer_locked(void)
 {
     if (g_live.ai_handshake_timer_id != 0U) {
         xiaotai_timer_cancel(g_live.ai_handshake_timer_id);
         g_live.ai_handshake_timer_id = 0U;
     }
+    g_live.ai_handshake_timer_gen = 0U;
 }
 
 static void clear_ai_protocol_locked(void)
 {
+    cancel_ai_connect_timer_locked();
     cancel_ai_handshake_timer_locked();
     g_live.ai_role_id[0] = '\0';
     g_live.ai_request_id[0] = '\0';
@@ -52,6 +63,12 @@ static void clear_ai_protocol_locked(void)
     g_live.ai_handshake_acked = false;
     g_live.ai_caption_appending = false;
     g_live.ai_round_started = false;
+    g_live.ai_fail_pending = false;
+    g_live.ai_fail_biz_gen = 0U;
+    g_live.ai_fail_rtc_gen = 0U;
+    g_live.ai_fail_stage = NULL;
+    g_live.ai_fail_err = XIAOTAI_OK;
+    g_live.ai_fail_stop_rtc = false;
 }
 
 /* ----------------------------------------------------------- helper calls */
@@ -78,6 +95,7 @@ static bool deadline_expired(int64_t deadline_us)
 void live_session_reset_timers_locked(void)
 {
     cancel_call_timers_locked();
+    cancel_ai_connect_timer_locked();
     cancel_ai_handshake_timer_locked();
 }
 
@@ -105,13 +123,20 @@ xiaotai_err_t xiaotai_live_wait_workers_idle(uint32_t timeout_ms)
 void live_session_prepare_reset(void)
 {
     live_lock_acquire();
+    g_live.ai_io_stopping = true;
+    cancel_ai_connect_timer_locked();
+    cancel_ai_handshake_timer_locked();
+    g_live.ai_fail_pending = false;
+    g_live.ai_cancel_drain_rtc_gen = 0U;
     for (size_t i = 0U; i < LIVE_AI_IO_CAP; ++i) {
         xiaotai_live_wipe(&g_live.ai_io_queue[i], sizeof g_live.ai_io_queue[i]);
     }
     g_live.ai_io_head = 0U;
     g_live.ai_io_count = 0U;
     live_lock_release();
-    (void)xiaotai_live_wait_workers_idle(5000U);
+    /* Never wipe g_live while an in-flight async AI I/O call is still active. */
+    while (xiaotai_live_wait_workers_idle(200U) != XIAOTAI_OK) {
+    }
 }
 
 #define LIVE_AUDIO_STREAM_AI   1U
@@ -288,6 +313,9 @@ static void teardown_fg_activity_owner(void)
     g_live.fg_rtc_started = false;
     if (g_live.snap.ai.state != XIAOTAI_UI_SESSION_IDLE) {
         biz_gen = g_live.snap.ai.generation;
+        if (rtc_gen != 0U && rtc_started && g_live.ai_io_running) {
+            g_live.ai_cancel_drain_rtc_gen = rtc_gen;
+        }
         g_live.snap.ai.state = XIAOTAI_UI_SESSION_IDLE;
         g_live.snap.ai.elapsed_s = 0U;
         g_live.ai_start_us = 0;
@@ -334,9 +362,11 @@ static void teardown_fg_activity_owner(void)
             g_live.handover_drain_err = XIAOTAI_OK;
         } else if (rtc_err != XIAOTAI_OK) {
             if (g_live.draining_rtc_gen == rtc_gen) g_live.draining_rtc_gen = 0U;
+            if (g_live.ai_cancel_drain_rtc_gen == rtc_gen) g_live.ai_cancel_drain_rtc_gen = 0U;
             if (g_live.handover_pending) g_live.handover_drain_err = rtc_err;
-        } else if (g_live.draining_rtc_gen == rtc_gen) {
-            g_live.draining_rtc_gen = 0U;
+        } else {
+            if (g_live.draining_rtc_gen == rtc_gen) g_live.draining_rtc_gen = 0U;
+            if (g_live.ai_cancel_drain_rtc_gen == rtc_gen) g_live.ai_cancel_drain_rtc_gen = 0U;
         }
         live_lock_release();
     }
@@ -961,11 +991,16 @@ static void fail_ai_session_owner(uint64_t biz_gen, uint64_t rtc_gen, const char
                                   bool stop_rtc)
 {
     bool matched = false;
+    bool rtc_started = false;
     live_lock_acquire();
     if (g_live.snap.ai.state != XIAOTAI_UI_SESSION_IDLE &&
         g_live.snap.ai.generation == biz_gen &&
         g_live.fg_rtc_gen == rtc_gen) {
         matched = true;
+        rtc_started = g_live.fg_rtc_started;
+        if (stop_rtc && rtc_gen != 0U && rtc_started && g_live.ai_io_running) {
+            g_live.ai_cancel_drain_rtc_gen = rtc_gen;
+        }
         g_live.fg_rtc_gen = 0U;
         g_live.fg_rtc_started = false;
         g_live.snap.ai.state = XIAOTAI_UI_SESSION_IDLE;
@@ -989,56 +1024,164 @@ static void fail_ai_session_owner(uint64_t biz_gen, uint64_t rtc_gen, const char
     if (rtc_gen != 0U) {
         (void)stop_pump_if_running(rtc_gen);
         (void)stop_media_for_gen(rtc_gen);
-        if (stop_rtc) {
+        if (stop_rtc && rtc_started) {
             const xiaotai_err_t rtc_err = stop_cloud_rtc(rtc_gen);
             live_lock_acquire();
             if (rtc_err == XIAOTAI_ERR_BUSY) {
                 g_live.draining_rtc_gen = rtc_gen;
                 g_live.handover_drain_err = XIAOTAI_OK;
-            } else if (rtc_err == XIAOTAI_OK && g_live.draining_rtc_gen == rtc_gen) {
-                g_live.draining_rtc_gen = 0U;
+            } else {
+                if (g_live.draining_rtc_gen == rtc_gen) g_live.draining_rtc_gen = 0U;
+                if (g_live.ai_cancel_drain_rtc_gen == rtc_gen) g_live.ai_cancel_drain_rtc_gen = 0U;
             }
             live_lock_release();
         }
     }
 }
 
-typedef struct {
-    uint64_t biz_gen;
-    uint64_t rtc_gen;
-    const char *stage;
-    xiaotai_err_t err;
-    bool stop_rtc;
-} ai_io_fail_msg_t;
+static void flush_pending_ai_fail_owner(void)
+{
+    bool has_fail = false;
+    uint64_t biz_gen = 0U;
+    uint64_t rtc_gen = 0U;
+    const char *stage = NULL;
+    xiaotai_err_t err = XIAOTAI_OK;
+    bool stop_rtc = false;
+
+    live_lock_acquire();
+    if (g_live.ai_fail_pending) {
+        has_fail = true;
+        biz_gen = g_live.ai_fail_biz_gen;
+        rtc_gen = g_live.ai_fail_rtc_gen;
+        stage = g_live.ai_fail_stage;
+        err = g_live.ai_fail_err;
+        stop_rtc = g_live.ai_fail_stop_rtc;
+        g_live.ai_fail_pending = false;
+        g_live.ai_fail_biz_gen = 0U;
+        g_live.ai_fail_rtc_gen = 0U;
+        g_live.ai_fail_stage = NULL;
+        g_live.ai_fail_err = XIAOTAI_OK;
+        g_live.ai_fail_stop_rtc = false;
+    }
+    live_lock_release();
+
+    if (has_fail) {
+        fail_ai_session_owner(biz_gen, rtc_gen, stage, err, stop_rtc);
+    }
+}
 
 static void ai_io_fail_job(void *ctx)
 {
-    ai_io_fail_msg_t *msg = (ai_io_fail_msg_t *)ctx;
-    const uint64_t biz_gen = msg->biz_gen;
-    const uint64_t rtc_gen = msg->rtc_gen;
-    const char *stage = msg->stage;
-    const xiaotai_err_t err = msg->err;
-    const bool stop_rtc = msg->stop_rtc;
-    xiaotai_mem_free(msg);
-    fail_ai_session_owner(biz_gen, rtc_gen, stage, err, stop_rtc);
+    (void)ctx;
+    flush_pending_ai_fail_owner();
 }
 
 static void post_ai_io_fail(uint64_t biz_gen, uint64_t rtc_gen, const char *stage, xiaotai_err_t err, bool stop_rtc)
 {
-    if (!xiaotai_framework_active()) return;
-    ai_io_fail_msg_t *msg = (ai_io_fail_msg_t *)xiaotai_mem_alloc(XIAOTAI_MEM_BULK, sizeof(*msg));
-    if (!msg) {
-        XIAOTAI_LOGE(LIVE_TAG, "ai %s fail notify alloc failed: gen=%llu err=%d",
-                     stage ? stage : "unknown", (unsigned long long)biz_gen, (int)err);
-        return;
+    /* Static failure slot inside g_live: zero heap allocation (immune to OOM). */
+    live_lock_acquire();
+    const bool match = !g_live.ai_io_stopping &&
+                       g_live.snap.ai.state != XIAOTAI_UI_SESSION_IDLE &&
+                       g_live.snap.ai.generation == biz_gen &&
+                       g_live.fg_rtc_gen == rtc_gen;
+    if (match) {
+        g_live.ai_fail_pending = true;
+        g_live.ai_fail_biz_gen = biz_gen;
+        g_live.ai_fail_rtc_gen = rtc_gen;
+        g_live.ai_fail_stage = stage;
+        g_live.ai_fail_err = err;
+        g_live.ai_fail_stop_rtc = stop_rtc;
     }
-    msg->biz_gen = biz_gen;
-    msg->rtc_gen = rtc_gen;
-    msg->stage = stage;
-    msg->err = err;
-    msg->stop_rtc = stop_rtc;
-    if (xiaotai_run(ai_io_fail_job, msg) != XIAOTAI_OK) {
-        xiaotai_mem_free(msg);
+    live_lock_release();
+
+    if (!match || !xiaotai_framework_active()) return;
+
+    const int64_t deadline = xiaotai_time_us() + 500000LL;
+    for (;;) {
+        if (xiaotai_run(ai_io_fail_job, NULL) == XIAOTAI_OK) return;
+        live_lock_acquire();
+        const bool still_pending = g_live.ai_fail_pending &&
+                                   g_live.ai_fail_biz_gen == biz_gen &&
+                                   g_live.ai_fail_rtc_gen == rtc_gen &&
+                                   !g_live.ai_io_stopping;
+        live_lock_release();
+        if (!still_pending || !xiaotai_framework_active() || xiaotai_time_us() >= deadline) {
+            if (still_pending) {
+                XIAOTAI_LOGW(LIVE_TAG, "ai %s fail owner notify deferred to watchdog: gen=%llu err=%d",
+                             stage ? stage : "unknown", (unsigned long long)biz_gen, (int)err);
+            }
+            return;
+        }
+        xiaotai_delay_ms(5U);
+    }
+}
+
+/* Re-issue real RTC_IDLE drain from ai_io_worker after BUSINESS is released so
+ * a hangup/cancel during rtc_subscribe_audio or rtc_send_command never leaves
+ * the old RTC occupying the cloud_rtc slot. */
+static void drain_cancelled_rtc_worker(xiaotai_cloud_service_session *cs, const xiaotai_live_cloud_ops_t *cops,
+                                       uint64_t rtc_gen)
+{
+    if (!cs || !cops || !cops->rtc_start || rtc_gen == 0U) return;
+    const int64_t deadline = xiaotai_time_us() + 2000000LL;
+    for (;;) {
+        const xiaotai_err_t rtc_err = cops->rtc_start(cs, XIAOTAI_CLOUD_SERVICE_RTC_IDLE, rtc_gen);
+        bool complete_handover = false;
+        uint64_t hgen = 0U;
+        bool stop_retry = false;
+
+        live_lock_acquire();
+        if (rtc_err == XIAOTAI_OK) {
+            if (g_live.ai_cancel_drain_rtc_gen == rtc_gen) g_live.ai_cancel_drain_rtc_gen = 0U;
+            if (g_live.draining_rtc_gen == rtc_gen) {
+                g_live.draining_rtc_gen = 0U;
+                complete_handover = g_live.handover_pending &&
+                                    !g_live.handover_defer &&
+                                    g_live.snap.call.state == XIAOTAI_UI_CALL_ANSWERING &&
+                                    g_live.handover_gen == g_live.snap.call.generation;
+                hgen = g_live.handover_gen;
+            }
+            stop_retry = true;
+        } else if (rtc_err != XIAOTAI_ERR_BUSY) {
+            if (g_live.ai_cancel_drain_rtc_gen == rtc_gen) g_live.ai_cancel_drain_rtc_gen = 0U;
+            if (g_live.draining_rtc_gen == rtc_gen) g_live.draining_rtc_gen = 0U;
+            if (g_live.handover_pending && rtc_err != XIAOTAI_ERR_INVALID_STATE) {
+                g_live.handover_drain_err = rtc_err;
+            }
+            stop_retry = true;
+        } else {
+            if (g_live.draining_rtc_gen == 0U || g_live.draining_rtc_gen < rtc_gen) {
+                g_live.draining_rtc_gen = rtc_gen;
+                g_live.handover_drain_err = XIAOTAI_OK;
+            }
+            stop_retry = g_live.ai_io_stopping || (g_live.draining_rtc_gen != rtc_gen);
+        }
+        live_lock_release();
+
+        if (complete_handover && hgen != 0U) {
+            (void)xiaotai_live_complete_handover(hgen, XIAOTAI_OK);
+        }
+        if (stop_retry || xiaotai_time_us() >= deadline) return;
+        xiaotai_delay_ms(10U);
+    }
+}
+
+static void post_op_drain_if_needed(xiaotai_cloud_service_session *cs, const xiaotai_live_cloud_ops_t *cops,
+                                    uint64_t op_rtc_gen)
+{
+    uint64_t drain_gen = 0U;
+    live_lock_acquire();
+    if (!g_live.ai_io_stopping && g_live.ai_cancel_drain_rtc_gen != 0U &&
+        (op_rtc_gen == 0U || g_live.ai_cancel_drain_rtc_gen <= op_rtc_gen)) {
+        drain_gen = g_live.ai_cancel_drain_rtc_gen;
+        g_live.ai_cancel_drain_rtc_gen = 0U;
+        if (g_live.draining_rtc_gen == 0U || g_live.draining_rtc_gen < drain_gen) {
+            g_live.draining_rtc_gen = drain_gen;
+        }
+    }
+    live_lock_release();
+    if (drain_gen != 0U) {
+        drain_cancelled_rtc_worker(cs, cops, drain_gen);
     }
 }
 
@@ -1048,7 +1191,8 @@ static void execute_ai_io_op(const live_ai_io_op_t *op)
     switch (op->kind) {
     case LIVE_AI_IO_CONNECT: {
         live_lock_acquire();
-        const bool still_connecting = g_live.snap.ai.state == XIAOTAI_UI_SESSION_CONNECTING &&
+        const bool still_connecting = !g_live.ai_io_stopping &&
+                                      g_live.snap.ai.state == XIAOTAI_UI_SESSION_CONNECTING &&
                                       g_live.snap.ai.generation == op->biz_gen &&
                                       g_live.fg_rtc_gen == op->rtc_gen;
         live_lock_release();
@@ -1071,8 +1215,10 @@ static void execute_ai_io_op(const live_ai_io_op_t *op)
             }
         }
 
+        uint64_t older_drain_gen = 0U;
         live_lock_acquire();
-        const bool valid_before_rtc = g_live.snap.ai.state == XIAOTAI_UI_SESSION_CONNECTING &&
+        const bool valid_before_rtc = !g_live.ai_io_stopping &&
+                                      g_live.snap.ai.state == XIAOTAI_UI_SESSION_CONNECTING &&
                                       g_live.snap.ai.generation == op->biz_gen &&
                                       g_live.fg_rtc_gen == op->rtc_gen;
         if (valid_before_rtc) {
@@ -1080,11 +1226,25 @@ static void execute_ai_io_op(const live_ai_io_op_t *op)
             g_live.fg_has_access = true;
             g_live.fg_rtc_started = true;
             live_copy_utf8(g_live.ai_role_id, sizeof g_live.ai_role_id, role_id);
+            if (g_live.draining_rtc_gen != 0U && g_live.draining_rtc_gen < op->rtc_gen) {
+                older_drain_gen = g_live.draining_rtc_gen;
+            }
         }
         live_lock_release();
         if (!valid_before_rtc) {
             XIAOTAI_LOGI(LIVE_TAG, "ai cancelled during ai_access: gen=%llu", (unsigned long long)op->biz_gen);
             return;
+        }
+
+        if (older_drain_gen != 0U) {
+            drain_cancelled_rtc_worker(op->cs, &op->cops, older_drain_gen);
+            live_lock_acquire();
+            const bool still_valid = !g_live.ai_io_stopping &&
+                                     g_live.snap.ai.state == XIAOTAI_UI_SESSION_CONNECTING &&
+                                     g_live.snap.ai.generation == op->biz_gen &&
+                                     g_live.fg_rtc_gen == op->rtc_gen;
+            live_lock_release();
+            if (!still_valid) return;
         }
 
         cerr = op->cops.rtc_start ? op->cops.rtc_start(op->cs, XIAOTAI_CLOUD_SERVICE_RTC_DIAL, op->rtc_gen)
@@ -1095,48 +1255,92 @@ static void execute_ai_io_op(const live_ai_io_op_t *op)
         }
 
         live_lock_acquire();
-        const bool valid_after_rtc = g_live.snap.ai.state != XIAOTAI_UI_SESSION_IDLE &&
+        const bool valid_after_rtc = !g_live.ai_io_stopping &&
+                                     g_live.snap.ai.state != XIAOTAI_UI_SESSION_IDLE &&
                                      g_live.snap.ai.generation == op->biz_gen &&
                                      g_live.fg_rtc_gen == op->rtc_gen;
         if (valid_after_rtc) {
             clear_older_draining_locked(op->rtc_gen);
+        } else if (g_live.draining_rtc_gen == 0U || g_live.draining_rtc_gen < op->rtc_gen) {
+            g_live.draining_rtc_gen = op->rtc_gen;
         }
         live_lock_release();
 
         if (!valid_after_rtc) {
             XIAOTAI_LOGI(LIVE_TAG, "ai cancelled during rtc_start: gen=%llu rtc_gen=%llu",
                          (unsigned long long)op->biz_gen, (unsigned long long)op->rtc_gen);
-            const xiaotai_err_t derr =
-                op->cops.rtc_start ? op->cops.rtc_start(op->cs, XIAOTAI_CLOUD_SERVICE_RTC_IDLE, op->rtc_gen)
-                                   : XIAOTAI_OK;
-            if (derr == XIAOTAI_ERR_BUSY) {
-                live_lock_acquire();
-                g_live.draining_rtc_gen = op->rtc_gen;
-                live_lock_release();
-            }
+            drain_cancelled_rtc_worker(op->cs, &op->cops, op->rtc_gen);
         }
         break;
     }
     case LIVE_AI_IO_HANDSHAKE: {
         live_lock_acquire();
-        const bool still_waiting = g_live.snap.ai.state == XIAOTAI_UI_SESSION_CONNECTING &&
+        const bool still_waiting = !g_live.ai_io_stopping &&
+                                   g_live.snap.ai.state == XIAOTAI_UI_SESSION_CONNECTING &&
                                    g_live.snap.ai.generation == op->biz_gen &&
                                    g_live.fg_rtc_gen == op->rtc_gen;
         live_lock_release();
-        if (!still_waiting) return;
+        if (!still_waiting) {
+            post_op_drain_if_needed(op->cs, &op->cops, op->rtc_gen);
+            return;
+        }
 
+        xiaotai_err_t serr = XIAOTAI_OK;
         if (op->cops.rtc_subscribe_audio) {
-            const xiaotai_err_t serr =
-                op->cops.rtc_subscribe_audio(op->cs, op->rtc_gen, XIAOTAI_AI_WIRE_STREAM, true);
-            if (serr != XIAOTAI_OK) {
-                post_ai_io_fail(op->biz_gen, op->rtc_gen, "rtc_subscribe_audio", serr, true);
-                return;
+            serr = op->cops.rtc_subscribe_audio(op->cs, op->rtc_gen, XIAOTAI_AI_WIRE_STREAM, true);
+        }
+
+        /* Re-verify cancellation AFTER rtc_subscribe_audio releases BUSINESS:
+         * never send start_session for a hung-up session, and immediately issue
+         * real RTC_IDLE drain so the old RTC cannot stay occupying the slot! */
+        live_lock_acquire();
+        const bool valid_after_sub = !g_live.ai_io_stopping &&
+                                     g_live.snap.ai.state == XIAOTAI_UI_SESSION_CONNECTING &&
+                                     g_live.snap.ai.generation == op->biz_gen &&
+                                     g_live.fg_rtc_gen == op->rtc_gen;
+        if (!valid_after_sub && !g_live.ai_io_stopping) {
+            if (g_live.ai_cancel_drain_rtc_gen == op->rtc_gen) {
+                g_live.ai_cancel_drain_rtc_gen = 0U;
+            }
+            if (g_live.draining_rtc_gen == 0U || g_live.draining_rtc_gen < op->rtc_gen) {
+                g_live.draining_rtc_gen = op->rtc_gen;
             }
         }
+        live_lock_release();
+        if (!valid_after_sub) {
+            XIAOTAI_LOGI(LIVE_TAG, "ai cancelled during rtc_subscribe_audio: gen=%llu rtc_gen=%llu",
+                         (unsigned long long)op->biz_gen, (unsigned long long)op->rtc_gen);
+            drain_cancelled_rtc_worker(op->cs, &op->cops, op->rtc_gen);
+            return;
+        }
+        if (serr != XIAOTAI_OK) {
+            post_ai_io_fail(op->biz_gen, op->rtc_gen, "rtc_subscribe_audio", serr, true);
+            return;
+        }
+
         const xiaotai_err_t cerr =
             op->cops.rtc_send_command
                 ? op->cops.rtc_send_command(op->cs, op->rtc_gen, op->word, op->payload, op->payload_len)
                 : XIAOTAI_ERR_NOT_SUPPORTED;
+
+        live_lock_acquire();
+        const bool valid_after_cmd = !g_live.ai_io_stopping &&
+                                     g_live.snap.ai.state != XIAOTAI_UI_SESSION_IDLE &&
+                                     g_live.snap.ai.generation == op->biz_gen &&
+                                     g_live.fg_rtc_gen == op->rtc_gen;
+        if (!valid_after_cmd && !g_live.ai_io_stopping) {
+            if (g_live.ai_cancel_drain_rtc_gen == op->rtc_gen) {
+                g_live.ai_cancel_drain_rtc_gen = 0U;
+            }
+            if (g_live.draining_rtc_gen == 0U || g_live.draining_rtc_gen < op->rtc_gen) {
+                g_live.draining_rtc_gen = op->rtc_gen;
+            }
+        }
+        live_lock_release();
+        if (!valid_after_cmd) {
+            drain_cancelled_rtc_worker(op->cs, &op->cops, op->rtc_gen);
+            return;
+        }
         if (cerr != XIAOTAI_OK) {
             post_ai_io_fail(op->biz_gen, op->rtc_gen, "start_session_send", cerr, true);
             return;
@@ -1147,11 +1351,15 @@ static void execute_ai_io_op(const live_ai_io_op_t *op)
     }
     case LIVE_AI_IO_SEND_CMD: {
         live_lock_acquire();
-        const bool still_active = g_live.snap.ai.state == XIAOTAI_UI_SESSION_ACTIVE &&
+        const bool still_active = !g_live.ai_io_stopping &&
+                                  g_live.snap.ai.state == XIAOTAI_UI_SESSION_ACTIVE &&
                                   g_live.snap.ai.generation == op->biz_gen &&
                                   g_live.fg_rtc_gen == op->rtc_gen;
         live_lock_release();
-        if (!still_active) return;
+        if (!still_active) {
+            post_op_drain_if_needed(op->cs, &op->cops, op->rtc_gen);
+            return;
+        }
 
         if (op->cops.rtc_send_command) {
             const xiaotai_err_t cerr =
@@ -1162,6 +1370,7 @@ static void execute_ai_io_op(const live_ai_io_op_t *op)
                              (unsigned long)op->word, (int)cerr);
             }
         }
+        post_op_drain_if_needed(op->cs, &op->cops, op->rtc_gen);
         break;
     }
     case LIVE_AI_IO_END_AND_STOP: {
@@ -1174,18 +1383,7 @@ static void execute_ai_io_op(const live_ai_io_op_t *op)
             }
         }
         if (op->cs && op->cops.rtc_start && op->rtc_gen != 0U) {
-            const xiaotai_err_t rtc_err = op->cops.rtc_start(op->cs, XIAOTAI_CLOUD_SERVICE_RTC_IDLE, op->rtc_gen);
-            live_lock_acquire();
-            if (rtc_err == XIAOTAI_ERR_BUSY) {
-                g_live.draining_rtc_gen = op->rtc_gen;
-                g_live.handover_drain_err = XIAOTAI_OK;
-            } else if (rtc_err != XIAOTAI_OK) {
-                if (g_live.draining_rtc_gen == op->rtc_gen) g_live.draining_rtc_gen = 0U;
-                if (g_live.handover_pending) g_live.handover_drain_err = rtc_err;
-            } else if (g_live.draining_rtc_gen == op->rtc_gen) {
-                g_live.draining_rtc_gen = 0U;
-            }
-            live_lock_release();
+            drain_cancelled_rtc_worker(op->cs, &op->cops, op->rtc_gen);
         }
         break;
     }
@@ -1200,7 +1398,7 @@ static void ai_io_worker(void *arg)
     for (;;) {
         live_ai_io_op_t op;
         live_lock_acquire();
-        if (g_live.ai_io_count == 0U) {
+        if (g_live.ai_io_stopping || g_live.ai_io_count == 0U) {
             g_live.ai_io_running = false;
             live_lock_release();
             break;
@@ -1227,6 +1425,10 @@ static xiaotai_err_t enqueue_ai_io(const live_ai_io_op_t *op)
 
     bool spawn = false;
     live_lock_acquire();
+    if (g_live.ai_io_stopping) {
+        live_lock_release();
+        return XIAOTAI_ERR_INVALID_STATE;
+    }
     if (g_live.ai_io_count >= LIVE_AI_IO_CAP) {
         live_lock_release();
         return XIAOTAI_ERR_BUSY;
@@ -1269,18 +1471,53 @@ static xiaotai_err_t enqueue_ai_io(const live_ai_io_op_t *op)
     return err;
 }
 
-static void on_ai_handshake_timeout(void *ctx)
+static void on_ai_connect_timeout(void *ctx)
 {
-    const uint64_t rtc_gen = (uint64_t)(uintptr_t)ctx;
+    flush_pending_ai_fail_owner();
+    const uint32_t expected_lo = (uint32_t)(uintptr_t)ctx;
     uint64_t biz_gen = 0U;
+    uint64_t rtc_gen = 0U;
+    bool rtc_started = false;
     bool timed_out = false;
     live_lock_acquire();
     if (g_live.snap.ai.state == XIAOTAI_UI_SESSION_CONNECTING &&
-        g_live.fg_rtc_gen == rtc_gen &&
+        g_live.fg_rtc_gen != 0U &&
+        g_live.ai_connect_timer_gen == g_live.fg_rtc_gen &&
+        (uint32_t)g_live.fg_rtc_gen == expected_lo &&
+        !g_live.ai_handshake_sent) {
+        g_live.ai_connect_timer_id = 0U;
+        g_live.ai_connect_timer_gen = 0U;
+        biz_gen = g_live.snap.ai.generation;
+        rtc_gen = g_live.fg_rtc_gen;
+        rtc_started = g_live.fg_rtc_started;
+        timed_out = true;
+    }
+    live_lock_release();
+    if (!timed_out) {
+        live_diag_count_stale();
+        return;
+    }
+    fail_ai_session_owner(biz_gen, rtc_gen, "connect_timeout", XIAOTAI_ERR_TIMEOUT, rtc_started);
+}
+
+static void on_ai_handshake_timeout(void *ctx)
+{
+    flush_pending_ai_fail_owner();
+    const uint32_t expected_lo = (uint32_t)(uintptr_t)ctx;
+    uint64_t biz_gen = 0U;
+    uint64_t rtc_gen = 0U;
+    bool timed_out = false;
+    live_lock_acquire();
+    if (g_live.snap.ai.state == XIAOTAI_UI_SESSION_CONNECTING &&
+        g_live.fg_rtc_gen != 0U &&
+        g_live.ai_handshake_timer_gen == g_live.fg_rtc_gen &&
+        (uint32_t)g_live.fg_rtc_gen == expected_lo &&
         g_live.ai_handshake_sent &&
         !g_live.ai_handshake_acked) {
         g_live.ai_handshake_timer_id = 0U;
+        g_live.ai_handshake_timer_gen = 0U;
         biz_gen = g_live.snap.ai.generation;
+        rtc_gen = g_live.fg_rtc_gen;
         timed_out = true;
     }
     live_lock_release();
@@ -1378,6 +1615,34 @@ static void start_ai_owner(void)
     }
 
     if (has_cloud) {
+        live_lock_acquire();
+        const uint32_t conn_timeout =
+            g_live.ai_connect_timeout_ms ? g_live.ai_connect_timeout_ms : LIVE_AI_CONNECT_TIMEOUT_MS;
+        live_lock_release();
+
+        uint32_t tid = 0U;
+        const xiaotai_err_t terr =
+            xiaotai_timer_start(conn_timeout, on_ai_connect_timeout, (void *)(uintptr_t)(uint32_t)rtc_gen, &tid);
+        if (terr != XIAOTAI_OK) {
+            fail_ai_session_owner(gen, rtc_gen, "connect_timer", terr, false);
+            return;
+        }
+        bool armed = false;
+        live_lock_acquire();
+        if (g_live.snap.ai.generation == gen &&
+            g_live.fg_rtc_gen == rtc_gen &&
+            g_live.snap.ai.state == XIAOTAI_UI_SESSION_CONNECTING) {
+            cancel_ai_connect_timer_locked();
+            g_live.ai_connect_timer_id = tid;
+            g_live.ai_connect_timer_gen = rtc_gen;
+            armed = true;
+        }
+        live_lock_release();
+        if (!armed) {
+            xiaotai_timer_cancel(tid);
+            return;
+        }
+
         live_ai_io_op_t op = {
             .kind = LIVE_AI_IO_CONNECT,
             .biz_gen = gen,
@@ -1565,6 +1830,7 @@ static void start_room_owner(const xiaotai_ui_room_invite_t *invite)
         g_live.fg_access_ref = acc.ref;
         g_live.fg_has_access = true;
         live_lock_release();
+        (void)recheck_draining_rtc_owner();
         cerr = cops.rtc_start(cs, XIAOTAI_CLOUD_SERVICE_RTC_DIAL, rtc_gen);
     }
     if (cerr == XIAOTAI_OK) {
@@ -1621,6 +1887,7 @@ static void start_view_owner(void)
     live_lock_release();
 
     if (has_cloud && cops.rtc_start) {
+        (void)recheck_draining_rtc_owner();
         if (cops.rtc_start(cs, XIAOTAI_CLOUD_SERVICE_RTC_LISTEN, rtc_gen) == XIAOTAI_OK) {
             live_lock_acquire();
             clear_older_draining_locked(rtc_gen);
@@ -1703,6 +1970,7 @@ static void start_dial_owner(uint64_t book_gen, uint16_t index, bool video)
     live_lock_release();
 
     if (has_cloud && cops.rtc_start) {
+        (void)recheck_draining_rtc_owner();
         if (cops.rtc_start(cs, XIAOTAI_CLOUD_SERVICE_RTC_LISTEN, rtc_gen) == XIAOTAI_OK) {
             live_lock_acquire();
             clear_older_draining_locked(rtc_gen);
@@ -1717,6 +1985,7 @@ static void start_dial_owner(uint64_t book_gen, uint16_t index, bool video)
 
 void live_session_dispatch_request(const xiaotai_ui_request_t *req, bool external)
 {
+    flush_pending_ai_fail_owner();
     if (!req) return;
     /* Recheck origin gate on owner dispatch (defense in depth). */
     if (external && (req->action == XIAOTAI_UI_BIND_CONFIRM ||
@@ -1820,12 +2089,20 @@ void live_session_dispatch_request(const xiaotai_ui_request_t *req, bool externa
             };
             memcpy(op.payload, XIAOTAI_AI_WIRE_END_SESSION, op.payload_len);
             if (enqueue_ai_io(&op) != XIAOTAI_OK) {
-                const xiaotai_err_t rtc_err = stop_cloud_rtc(rtc_gen);
-                if (rtc_err == XIAOTAI_ERR_BUSY) {
-                    live_lock_acquire();
-                    g_live.draining_rtc_gen = rtc_gen;
-                    live_lock_release();
+                live_lock_acquire();
+                if (rtc_gen != 0U && g_live.ai_io_running) {
+                    g_live.ai_cancel_drain_rtc_gen = rtc_gen;
                 }
+                live_lock_release();
+                const xiaotai_err_t rtc_err = stop_cloud_rtc(rtc_gen);
+                live_lock_acquire();
+                if (rtc_err == XIAOTAI_ERR_BUSY) {
+                    g_live.draining_rtc_gen = rtc_gen;
+                } else {
+                    if (g_live.draining_rtc_gen == rtc_gen) g_live.draining_rtc_gen = 0U;
+                    if (g_live.ai_cancel_drain_rtc_gen == rtc_gen) g_live.ai_cancel_drain_rtc_gen = 0U;
+                }
+                live_lock_release();
             }
         } else {
             teardown_fg_activity_owner();
@@ -2087,6 +2364,7 @@ void live_session_on_call_signal(const xiaotai_cloud_service_call_signal *sig)
 
 void live_session_on_rtc_event(const xiaotai_cloud_service_rtc_event *ev)
 {
+    flush_pending_ai_fail_owner();
     if (!ev || ev->generation == 0U) {
         live_diag_count_stale();
         return;
@@ -2254,7 +2532,8 @@ void live_session_on_rtc_event(const xiaotai_cloud_service_rtc_event *ev)
             }
             uint32_t tid = 0U;
             const xiaotai_err_t terr =
-                xiaotai_timer_start(hs_timeout, on_ai_handshake_timeout, (void *)(uintptr_t)ev->generation, &tid);
+                xiaotai_timer_start(hs_timeout, on_ai_handshake_timeout,
+                                    (void *)(uintptr_t)(uint32_t)ev->generation, &tid);
             if (terr != XIAOTAI_OK) {
                 fail_ai_session_owner(biz_gen, ev->generation, "start_session_timer", terr, true);
                 return;
@@ -2264,8 +2543,10 @@ void live_session_on_rtc_event(const xiaotai_cloud_service_rtc_event *ev)
             if (g_live.snap.ai.generation == biz_gen &&
                 g_live.fg_rtc_gen == ev->generation &&
                 g_live.snap.ai.state == XIAOTAI_UI_SESSION_CONNECTING) {
+                cancel_ai_connect_timer_locked();
                 cancel_ai_handshake_timer_locked();
                 g_live.ai_handshake_timer_id = tid;
+                g_live.ai_handshake_timer_gen = ev->generation;
                 memcpy(g_live.ai_request_id, req_id, sizeof g_live.ai_request_id);
                 g_live.ai_handshake_sent = true;
                 g_live.ai_handshake_acked = false;
@@ -2388,6 +2669,7 @@ void live_session_on_rtc_event(const xiaotai_cloud_service_rtc_event *ev)
 
 void live_session_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *ev)
 {
+    flush_pending_ai_fail_owner();
     if (!ev || ev->generation == 0U) {
         live_diag_count_stale();
         return;

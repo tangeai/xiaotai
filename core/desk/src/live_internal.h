@@ -170,6 +170,7 @@ xiaotai_err_t xiaotai_live_feed_rtc_event(const xiaotai_cloud_service_rtc_event 
 xiaotai_err_t xiaotai_live_feed_rtc_command(const xiaotai_cloud_service_rtc_command_event *event);
 xiaotai_err_t xiaotai_live_complete_handover(uint64_t generation, xiaotai_err_t result);
 void xiaotai_live_set_handover_defer(bool defer);
+void xiaotai_live_set_ai_connect_timeout_ms(uint32_t timeout_ms);
 void xiaotai_live_set_ai_handshake_timeout_ms(uint32_t timeout_ms);
 xiaotai_err_t xiaotai_live_wait_workers_idle(uint32_t timeout_ms);
 void xiaotai_live_get_diagnostics(xiaotai_live_diagnostics_t *out);
