@@ -152,21 +152,20 @@ static xiaotai_err_t csi_power(void *self, bool enabled)
     return err;
 }
 
-static void park(csi_t *c)
+static xiaotai_err_t park(csi_t *c)
 {
-    if (c->fd < 0) return;
+    if (c->fd < 0) return XIAOTAI_OK;
+    const xiaotai_err_t lock_err = xiaotai_i2c_bus_esp_lock(c->config.sccb);
+    if (lock_err != XIAOTAI_OK) return lock_err;
     int type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-    if (xiaotai_i2c_bus_esp_lock(c->config.sccb) == XIAOTAI_OK) {
-        (void)ioctl(c->fd, VIDIOC_STREAMOFF, &type);
-        xiaotai_i2c_bus_esp_unlock(c->config.sccb);
-    } else {
-        (void)ioctl(c->fd, VIDIOC_STREAMOFF, &type);
-    }
+    (void)ioctl(c->fd, VIDIOC_STREAMOFF, &type);
+    xiaotai_i2c_bus_esp_unlock(c->config.sccb);
     struct v4l2_requestbuffers none = {.count = 0, .type = V4L2_BUF_TYPE_VIDEO_CAPTURE, .memory = V4L2_MEMORY_USERPTR};
     (void)ioctl(c->fd, VIDIOC_REQBUFS, &none);
     (void)close(c->fd);
     c->fd = -1;
     c->loan = -1;
+    return XIAOTAI_OK;
 }
 
 static xiaotai_err_t queue(csi_t *c, unsigned index)
@@ -263,7 +262,7 @@ static xiaotai_err_t csi_open(void *self, const xiaotai_camera_mode_t *mode)
     ++c->opens;
     c->last_errno = 0;
     c->last_error = open_stream(c);
-    if (c->last_error != XIAOTAI_OK) park(c);
+    if (c->last_error != XIAOTAI_OK) (void)park(c);
     return c->last_error;
 }
 
@@ -271,8 +270,7 @@ static xiaotai_err_t csi_close(void *self)
 {
     csi_t *c = self;
     if (c->loan >= 0) return XIAOTAI_ERR_INVALID_STATE;
-    park(c);
-    return XIAOTAI_OK;
+    return park(c);
 }
 
 static xiaotai_err_t csi_borrow(void *self, xiaotai_camera_frame_t *frame)

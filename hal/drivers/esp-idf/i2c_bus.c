@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 /* ESP-IDF: xiaotai/drivers/i2c_bus.h on the I2C master driver with per-bus
- * serialization and persistent cached device handles for xiaotai_i2c_bus_write. */
+ * serialization, persistent cached device handles for xiaotai_i2c_bus_write,
+ * and deferred retirement retry if i2c_master_bus_rm_device() ever fails. */
 #include "xiaotai/drivers/i2c_bus.h"
 
 #include "driver/i2c_master.h"
@@ -11,6 +12,7 @@
 
 #define PROBE_TIMEOUT_MS 20
 #define I2C_BUS_CACHED_DEVICES_MAX 8U
+#define I2C_BUS_RETIRED_DEVICES_MAX 16U
 #define I2C_BUS_LOG_TAG "i2c_bus"
 
 typedef struct {
@@ -26,6 +28,8 @@ struct xiaotai_i2c_bus {
     uint32_t hz;
     int port;
     i2c_cached_dev_t cache[I2C_BUS_CACHED_DEVICES_MAX];
+    i2c_master_dev_handle_t retired[I2C_BUS_RETIRED_DEVICES_MAX];
+    size_t retired_count;
 };
 
 static xiaotai_err_t from_esp(esp_err_t err)
@@ -48,11 +52,46 @@ static xiaotai_err_t from_esp_io(esp_err_t err)
     return XIAOTAI_ERR_NOT_FOUND;
 }
 
-static xiaotai_err_t rm_device_locked(xiaotai_i2c_bus_t *bus, i2c_master_dev_handle_t dev)
+static void enqueue_retired_locked(xiaotai_i2c_bus_t *bus, i2c_master_dev_handle_t dev)
+{
+    for (size_t i = 0; i < I2C_BUS_RETIRED_DEVICES_MAX; ++i) {
+        if (bus->retired[i] == dev) return;
+    }
+    for (size_t i = 0; i < I2C_BUS_RETIRED_DEVICES_MAX; ++i) {
+        if (!bus->retired[i]) {
+            bus->retired[i] = dev;
+            ++bus->retired_count;
+            return;
+        }
+    }
+    XIAOTAI_LOGE(I2C_BUS_LOG_TAG, "i2c%d retired device queue full (%u)", bus->port,
+                 (unsigned)I2C_BUS_RETIRED_DEVICES_MAX);
+}
+
+static xiaotai_err_t drain_retired_locked(xiaotai_i2c_bus_t *bus)
+{
+    if (!bus->retired_count) return XIAOTAI_OK;
+    xiaotai_err_t first_err = XIAOTAI_OK;
+    for (size_t i = 0; i < I2C_BUS_RETIRED_DEVICES_MAX; ++i) {
+        if (!bus->retired[i]) continue;
+        const esp_err_t err = i2c_master_bus_rm_device(bus->retired[i]);
+        if (err == ESP_OK) {
+            bus->retired[i] = NULL;
+            --bus->retired_count;
+        } else {
+            XIAOTAI_LOGE(I2C_BUS_LOG_TAG, "i2c%d retry rm_device failed: 0x%x", bus->port, (unsigned)err);
+            if (first_err == XIAOTAI_OK) first_err = from_esp(err);
+        }
+    }
+    return first_err;
+}
+
+static xiaotai_err_t rm_device_locked(xiaotai_i2c_bus_t *bus, i2c_master_dev_handle_t dev, bool queue_on_fail)
 {
     const esp_err_t err = i2c_master_bus_rm_device(dev);
     if (err != ESP_OK) {
         XIAOTAI_LOGE(I2C_BUS_LOG_TAG, "i2c%d rm_device failed: 0x%x", bus->port, (unsigned)err);
+        if (queue_on_fail) enqueue_retired_locked(bus, dev);
         return from_esp(err);
     }
     return XIAOTAI_OK;
@@ -141,6 +180,7 @@ xiaotai_err_t xiaotai_i2c_bus_probe(xiaotai_i2c_bus_t *bus, uint8_t address)
     if (!bus || address > 0x7f) return XIAOTAI_ERR_INVALID_ARG;
     const xiaotai_err_t lock_err = xiaotai_i2c_bus_esp_lock(bus);
     if (lock_err != XIAOTAI_OK) return lock_err;
+    (void)drain_retired_locked(bus);
     const esp_err_t err = i2c_master_probe(bus->handle, address, PROBE_TIMEOUT_MS);
     xiaotai_i2c_bus_esp_unlock(bus);
     return from_esp_io(err);
@@ -151,6 +191,7 @@ xiaotai_err_t xiaotai_i2c_bus_write(xiaotai_i2c_bus_t *bus, uint8_t address, con
     if (!bus || address > 0x7f || !data || !size) return XIAOTAI_ERR_INVALID_ARG;
     const xiaotai_err_t lock_err = xiaotai_i2c_bus_esp_lock(bus);
     if (lock_err != XIAOTAI_OK) return lock_err;
+    (void)drain_retired_locked(bus);
     i2c_master_dev_handle_t device = NULL;
     bool ephemeral = false;
     xiaotai_err_t result = get_or_add_cached_locked(bus, address, bus->hz, &device, &ephemeral);
@@ -158,7 +199,7 @@ xiaotai_err_t xiaotai_i2c_bus_write(xiaotai_i2c_bus_t *bus, uint8_t address, con
         const esp_err_t tx_err = i2c_master_transmit(device, data, size, PROBE_TIMEOUT_MS);
         result = from_esp_io(tx_err);
         if (ephemeral) {
-            const xiaotai_err_t rm_err = rm_device_locked(bus, device);
+            const xiaotai_err_t rm_err = rm_device_locked(bus, device, true);
             if (result == XIAOTAI_OK && rm_err != XIAOTAI_OK) result = rm_err;
         }
     }
@@ -174,6 +215,7 @@ xiaotai_err_t xiaotai_i2c_bus_esp_add_device(xiaotai_i2c_bus_t *bus, uint8_t add
     if (!speed) return XIAOTAI_ERR_INVALID_ARG;
     const xiaotai_err_t lock_err = xiaotai_i2c_bus_esp_lock(bus);
     if (lock_err != XIAOTAI_OK) return lock_err;
+    (void)drain_retired_locked(bus);
     const i2c_device_config_t config = {
         .dev_addr_length = I2C_ADDR_BIT_LEN_7,
         .device_address = address,
@@ -196,7 +238,8 @@ xiaotai_err_t xiaotai_i2c_bus_esp_rm_device(xiaotai_i2c_bus_t *bus, void *dev)
     if (!bus || !dev) return XIAOTAI_ERR_INVALID_ARG;
     const xiaotai_err_t lock_err = xiaotai_i2c_bus_esp_lock(bus);
     if (lock_err != XIAOTAI_OK) return lock_err;
-    const xiaotai_err_t err = rm_device_locked(bus, (i2c_master_dev_handle_t)dev);
+    (void)drain_retired_locked(bus);
+    const xiaotai_err_t err = rm_device_locked(bus, (i2c_master_dev_handle_t)dev, true);
     xiaotai_i2c_bus_esp_unlock(bus);
     return err;
 }
@@ -207,6 +250,7 @@ xiaotai_err_t xiaotai_i2c_bus_esp_transmit(xiaotai_i2c_bus_t *bus, void *dev, co
     if (!bus || !dev || !tx || !tx_size) return XIAOTAI_ERR_INVALID_ARG;
     const xiaotai_err_t lock_err = xiaotai_i2c_bus_esp_lock(bus);
     if (lock_err != XIAOTAI_OK) return lock_err;
+    (void)drain_retired_locked(bus);
     const esp_err_t err = i2c_master_transmit((i2c_master_dev_handle_t)dev, tx, tx_size, timeout_ms);
     xiaotai_i2c_bus_esp_unlock(bus);
     return from_esp(err);
@@ -218,6 +262,7 @@ xiaotai_err_t xiaotai_i2c_bus_esp_transmit_receive(xiaotai_i2c_bus_t *bus, void 
     if (!bus || !dev || !tx || !tx_size || !rx || !rx_size) return XIAOTAI_ERR_INVALID_ARG;
     const xiaotai_err_t lock_err = xiaotai_i2c_bus_esp_lock(bus);
     if (lock_err != XIAOTAI_OK) return lock_err;
+    (void)drain_retired_locked(bus);
     const esp_err_t err = i2c_master_transmit_receive((i2c_master_dev_handle_t)dev, tx, tx_size, rx, rx_size,
                                                       timeout_ms);
     xiaotai_i2c_bus_esp_unlock(bus);
@@ -229,12 +274,15 @@ xiaotai_err_t xiaotai_i2c_bus_esp_release_cached(xiaotai_i2c_bus_t *bus)
     if (!bus) return XIAOTAI_ERR_INVALID_ARG;
     const xiaotai_err_t lock_err = xiaotai_i2c_bus_esp_lock(bus);
     if (lock_err != XIAOTAI_OK) return lock_err;
-    xiaotai_err_t first_err = XIAOTAI_OK;
+    xiaotai_err_t first_err = drain_retired_locked(bus);
     for (size_t i = 0; i < I2C_BUS_CACHED_DEVICES_MAX; ++i) {
         if (!bus->cache[i].used) continue;
-        const xiaotai_err_t err = rm_device_locked(bus, bus->cache[i].handle);
-        if (first_err == XIAOTAI_OK && err != XIAOTAI_OK) first_err = err;
-        bus->cache[i] = (i2c_cached_dev_t){0};
+        const xiaotai_err_t err = rm_device_locked(bus, bus->cache[i].handle, false);
+        if (err == XIAOTAI_OK) {
+            bus->cache[i] = (i2c_cached_dev_t){0};
+        } else if (first_err == XIAOTAI_OK) {
+            first_err = err;
+        }
     }
     xiaotai_i2c_bus_esp_unlock(bus);
     return first_err;

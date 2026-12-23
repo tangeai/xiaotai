@@ -167,7 +167,8 @@ esp_err_t i2c_master_bus_rm_device(i2c_master_dev_handle_t handle)
     }
     if (atomic_exchange(&bus->fail_next_rm, 0) != 0) {
         bus_leave(bus, false);
-        free(dev);
+        /* Faithful ESP-IDF v6.1.1 i2c_master.c:1216: on failure the device is
+         * neither unlinked nor freed; the caller/bus must retain and retry. */
         return ESP_ERR_INVALID_STATE;
     }
     atomic_fetch_add(&bus->rm_count[dev->address], 1u);
@@ -683,8 +684,11 @@ int main(void)
     assert(atomic_load(&bus1->add_count[0x19]) == 40u);
     assert(atomic_load(&bus1->rm_count[0x19]) == 40u);
 
-    /* 4) rm_device failure must NOT be silently ignored: error logged and recorded in report. */
+    /* 4) rm_device failure must NOT be silently ignored or leak the handle:
+     * error is logged/recorded, and the handle is retained & reclaimed on retry. */
     assert(mic1->open(mic1->self) == XIAOTAI_OK);
+    assert(atomic_load(&bus1->add_count[0x19]) == 41u);
+    assert(atomic_load(&bus1->rm_count[0x19]) == 40u);
     const unsigned logs_before = atomic_load(&s_esp_error_logs);
     atomic_store(&bus1->fail_next_rm, 1);
     assert(mic1->close(mic1->self) == XIAOTAI_OK);
@@ -692,13 +696,19 @@ int main(void)
     xiaotai_audio_es8311_report(mic1, capture_report, report_line);
     assert(strstr(report_line, "last 0x0)") == NULL);
     assert(atomic_load(&s_esp_error_logs) > logs_before);
+    /* Failed rm_device did not delete the device yet; next bus op retries and reclaims it. */
+    assert(atomic_load(&bus1->rm_count[0x19]) == 40u);
+    assert(xiaotai_i2c_bus_probe(bus1_obj, 0x38) == XIAOTAI_OK);
+    assert(atomic_load(&bus1->rm_count[0x19]) == 41u);
 
-    /* 5) Cached device release checks & surfaces rm_device errors; normal release succeeds. */
+    /* 5) Cached device release failure retains the cached slot (no leak, no duplicate add)
+     * and succeeds on retry. */
     atomic_store(&bus1->fail_next_rm, 1);
     assert(xiaotai_i2c_bus_esp_release_cached(bus1_obj) == XIAOTAI_ERR_INVALID_STATE);
+    assert(atomic_load(&bus1->rm_count[0x3c]) == 0u);
     const uint8_t oled_cmd2[2] = {0x00, 0xae};
     assert(xiaotai_i2c_bus_write(bus1_obj, 0x3c, oled_cmd2, sizeof(oled_cmd2)) == XIAOTAI_OK);
-    assert(atomic_load(&bus1->add_count[0x3c]) == 2u);
+    assert(atomic_load(&bus1->add_count[0x3c]) == 1u);
     assert(xiaotai_i2c_bus_esp_release_cached(bus1_obj) == XIAOTAI_OK);
     assert(atomic_load(&bus1->rm_count[0x3c]) == 1u);
 

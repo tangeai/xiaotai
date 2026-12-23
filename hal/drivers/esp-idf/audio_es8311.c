@@ -10,7 +10,6 @@
 #include "xiaotai/drivers/audio_es8311.h"
 
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 #include "driver/gpio.h"
@@ -35,11 +34,27 @@
 /* ES7210 inputs that are microphones (MIC3 is the speaker loopback). */
 #define ADC_MICS (ES7210_SEL_MIC1 | ES7210_SEL_MIC2)
 
+/* Serialized audio_codec_ctrl_if_t embedded directly in es8311_t (zero heap
+ * allocation) and backed by xiaotai_i2c_bus_esp_*: guarantees every
+ * ES8311/ES7210 add_device, register transfer, and rm_device shares the same
+ * per-bus mutex with touch/expander/camera and retains/retries any failed
+ * rm_device handle inside xiaotai_i2c_bus_t. */
+typedef struct {
+    audio_codec_ctrl_if_t base;
+    xiaotai_i2c_bus_t *bus;
+    void *dev;
+    uint8_t port;
+    uint8_t addr;
+    uint32_t hz;
+    bool is_open;
+} locked_i2c_ctrl_t;
+
 typedef struct {
     xiaotai_audio_input_t input;
     xiaotai_audio_output_t output;
     xiaotai_audio_es8311_config_t config;
     i2s_chan_handle_t tx, rx;
+    locked_i2c_ctrl_t ctrl_storage, adc_ctrl_storage;
     const audio_codec_ctrl_if_t *ctrl, *adc_ctrl;
     const audio_codec_gpio_if_t *gpio;
     const audio_codec_if_t *codec, *adc;
@@ -100,20 +115,6 @@ static xiaotai_err_t set_amp(es8311_t *a, bool on)
 static uint8_t capture_slots(const es8311_t *a) { return a->config.adc_address ? ADC_SLOTS : 2U; }
 
 static xiaotai_err_t from_codec(int err) { return err == ESP_CODEC_DEV_OK ? XIAOTAI_OK : XIAOTAI_FAIL; }
-
-/* Serialized audio_codec_ctrl_if_t backed by xiaotai_i2c_bus_esp_*:
- * guarantees every ES8311/ES7210 add_device, register transfer, and rm_device
- * shares the same per-bus mutex with touch/expander/camera and never swallows
- * i2c_master_bus_rm_device() failures. */
-typedef struct {
-    audio_codec_ctrl_if_t base;
-    xiaotai_i2c_bus_t *bus;
-    void *dev;
-    uint8_t port;
-    uint8_t addr;
-    uint32_t hz;
-    bool is_open;
-} locked_i2c_ctrl_t;
 
 static int locked_ctrl_open(const audio_codec_ctrl_if_t *ctrl, void *cfg, int cfg_size)
 {
@@ -201,6 +202,7 @@ static int locked_ctrl_close(const audio_codec_ctrl_if_t *ctrl)
     locked_i2c_ctrl_t *c = (locked_i2c_ctrl_t *)ctrl;
     xiaotai_err_t err = XIAOTAI_OK;
     if (c->dev) {
+        /* Ownership transfers to bus (retained & retried on failure). */
         err = xiaotai_i2c_bus_esp_rm_device(c->bus, c->dev);
         c->dev = NULL;
     }
@@ -208,11 +210,11 @@ static int locked_ctrl_close(const audio_codec_ctrl_if_t *ctrl)
     return err == XIAOTAI_OK ? ESP_CODEC_DEV_OK : ESP_CODEC_DEV_DRV_ERR;
 }
 
-static const audio_codec_ctrl_if_t *locked_i2c_ctrl_new(xiaotai_i2c_bus_t *bus, uint8_t addr_8bit, uint32_t hz)
+static const audio_codec_ctrl_if_t *locked_i2c_ctrl_init(locked_i2c_ctrl_t *c, xiaotai_i2c_bus_t *bus,
+                                                         uint8_t addr_8bit, uint32_t hz)
 {
-    if (!bus) return NULL;
-    locked_i2c_ctrl_t *c = calloc(1, sizeof(*c));
-    if (!c) return NULL;
+    if (!c || !bus) return NULL;
+    memset(c, 0, sizeof(*c));
     const int port = xiaotai_i2c_bus_port(bus);
     c->base.open = locked_ctrl_open;
     c->base.is_open = locked_ctrl_is_open;
@@ -225,7 +227,7 @@ static const audio_codec_ctrl_if_t *locked_i2c_ctrl_new(xiaotai_i2c_bus_t *bus, 
     c->addr = addr_8bit;
     c->hz = hz ? hz : xiaotai_i2c_bus_hz(bus);
     if (locked_ctrl_open(&c->base, NULL, 0) != ESP_CODEC_DEV_OK) {
-        free(c);
+        memset(c, 0, sizeof(*c));
         return NULL;
     }
     return &c->base;
@@ -260,7 +262,7 @@ static esp_err_t init_tdm_rx(i2s_chan_handle_t rx, const xiaotai_audio_es8311_co
 static xiaotai_err_t start_codecs_direct(es8311_t *a)
 {
     const xiaotai_audio_es8311_config_t *c = &a->config;
-    a->adc_ctrl = locked_i2c_ctrl_new(c->bus, (uint8_t)(c->adc_address << 1), c->i2c_hz);
+    a->adc_ctrl = locked_i2c_ctrl_init(&a->adc_ctrl_storage, c->bus, (uint8_t)(c->adc_address << 1), c->i2c_hz);
     if (!a->adc_ctrl) return XIAOTAI_ERR_NO_MEM;
     es7210_codec_cfg_t adc = {
         .ctrl_if = a->adc_ctrl, .mic_selected = ES7210_SEL_MIC1 | ES7210_SEL_MIC2 | ES7210_SEL_MIC3 | ES7210_SEL_MIC4,
@@ -287,18 +289,18 @@ static void teardown(es8311_t *a)
     if (a->device) esp_codec_dev_delete(a->device);
     if (a->adc) audio_codec_delete_codec_if(a->adc);
     if (a->adc_ctrl) {
-        const int rc = audio_codec_delete_ctrl_if(a->adc_ctrl);
+        const int rc = locked_ctrl_close(a->adc_ctrl);
         if (rc != ESP_CODEC_DEV_OK) {
-            ESP_LOGE(AUDIO_LOG_TAG, "delete adc i2c ctrl failed (%d)", rc);
+            ESP_LOGE(AUDIO_LOG_TAG, "close adc i2c ctrl failed (%d)", rc);
             if (a->last_error == XIAOTAI_OK) a->last_error = XIAOTAI_FAIL;
         }
     }
     if (a->codec) audio_codec_delete_codec_if(a->codec);
     if (a->data) audio_codec_delete_data_if(a->data);
     if (a->ctrl) {
-        const int rc = audio_codec_delete_ctrl_if(a->ctrl);
+        const int rc = locked_ctrl_close(a->ctrl);
         if (rc != ESP_CODEC_DEV_OK) {
-            ESP_LOGE(AUDIO_LOG_TAG, "delete codec i2c ctrl failed (%d)", rc);
+            ESP_LOGE(AUDIO_LOG_TAG, "close codec i2c ctrl failed (%d)", rc);
             if (a->last_error == XIAOTAI_OK) a->last_error = XIAOTAI_FAIL;
         }
     }
@@ -378,7 +380,7 @@ static xiaotai_err_t start(es8311_t *a)
         audio_codec_i2s_cfg_t i2s = {.port = (uint8_t)c->i2s_port, .rx_handle = a->rx, .tx_handle = a->tx};
         const uint8_t codec_addr = (uint8_t)((c->address ? c->address : ES8311_CODEC_DEFAULT_ADDR >> 1) << 1);
         if (!c->adc_address) a->data = audio_codec_new_i2s_data(&i2s);
-        a->ctrl = locked_i2c_ctrl_new(c->bus, codec_addr, c->i2c_hz);
+        a->ctrl = locked_i2c_ctrl_init(&a->ctrl_storage, c->bus, codec_addr, c->i2c_hz);
         a->gpio = audio_codec_new_gpio();
         if ((!c->adc_address && !a->data) || !a->ctrl || !a->gpio) result = XIAOTAI_ERR_NO_MEM;
     }
