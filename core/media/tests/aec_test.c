@@ -7,7 +7,9 @@
 #include "xiaotai/port/os.h"
 #undef NDEBUG
 #include <assert.h>
+#include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 /* Synthetic HAL filter. Verify alignment across reads and the encoded stream
  * independently. The device algorithm itself is not exercised here. */
@@ -223,12 +225,33 @@ static void exercise_filter(xiaotai_media_config_t cfg)
     assert(!xiaotai_media_stop(6, 0) && !live && opens == closes);
 }
 
+/* The host log port writes warnings to stderr. Capture only the prepare call. */
+static void prepare_passthrough(xiaotai_media_config_t *cfg)
+{
+    FILE *log = tmpfile();
+    int saved = dup(STDERR_FILENO);
+    assert(log && saved >= 0 && dup2(fileno(log), STDERR_FILENO) >= 0);
+    xiaotai_media_status_t status = xiaotai_media_prepare(1, cfg);
+    assert(!fflush(stderr) && dup2(saved, STDERR_FILENO) >= 0);
+    close(saved);
+    assert(status == XIAOTAI_MEDIA_OK);
+
+    rewind(log);
+    char line[256];
+    unsigned warnings = 0;
+    while (fgets(line, sizeof line, log)) {
+        if (strstr(line, "W (media)") && strstr(line, "AEC backend unavailable")) ++warnings;
+    }
+    fclose(log);
+    assert(warnings == (bypass ? 0u : 1u));
+}
+
 static void without_backend(xiaotai_media_config_t cfg, bool duplex)
 {
     query_error = XIAOTAI_ERR_NOT_SUPPORTED;
     cfg.playback = cfg.decode_audio = duplex;
     assert(!xiaotai_signal_init(&played));
-    assert(!xiaotai_media_prepare(1, &cfg));
+    prepare_passthrough(&cfg);
     assert(queries == 1 && !xiaotai_media_start(1));
     stream(1, 6);
     if (duplex) {
@@ -254,7 +277,8 @@ int main(int argc, char **argv)
     assert(!xiaotai_hal_init());
     xiaotai_media_config_t cfg = {.capture = true, .transmit = true};
     if (bypass) {
-        assert(!xiaotai_media_prepare(1, &cfg) && !xiaotai_media_start(1));
+        prepare_passthrough(&cfg);
+        assert(!xiaotai_media_start(1));
         stream(1, 6);
         assert(!xiaotai_media_stop(1, 0) && opens == closes);
     } else if (argc > 1) {
