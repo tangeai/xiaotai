@@ -264,6 +264,58 @@ class RepositoryTargets(unittest.TestCase):
             self.assertEqual(len(drift), 1)
             self.assertIn("xiaotai_hal_camera", drift[0])
 
+    def test_aec_boards_declare_esp_sr_dependency(self):
+        """所有 3.0 ESP-IDF 板级清单：声明 aec 能力的工程必须声明 espressif/esp-sr 依赖，未声明的不得多余引入。"""
+        seen = set()
+        board_paths = []
+        for b, _, _ in gen.TARGETS:
+            p = (REPO / b).resolve()
+            if p not in seen:
+                seen.add(p)
+                board_paths.append(p)
+        for p in sorted(REPO.glob("boards/**/board.json")):
+            rp = p.resolve()
+            if rp not in seen:
+                seen.add(rp)
+                board_paths.append(rp)
+
+        checked = 0
+        for board_path in board_paths:
+            board = gen.read_json(board_path)
+            if board.get("schema_version") != 2 or board.get("platform") != "esp-idf":
+                continue
+            checked += 1
+            manifest = REPO / board["project_dir"] / "main" / "idf_component.yml"
+            self.assertTrue(manifest.is_file(), f"{board['id']}: 缺少 {manifest.relative_to(REPO)}")
+            lines = [line.split("#", 1)[0] for line in manifest.read_text(encoding="utf-8").splitlines()]
+            in_deps = False
+            has_esp_sr = False
+            for line in lines:
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                if not line[0].isspace():
+                    in_deps = stripped == "dependencies:"
+                    continue
+                if in_deps and stripped.startswith("espressif/esp-sr:"):
+                    has_esp_sr = True
+                    break
+            wants_aec = "aec" in board.get("capabilities", [])
+            with self.subTest(board=board["id"]):
+                if wants_aec:
+                    self.assertTrue(
+                        has_esp_sr,
+                        f"{board['id']} ({board_path.relative_to(REPO)}) 声明了 aec 能力，"
+                        f"但 {manifest.relative_to(REPO)} 缺少 espressif/esp-sr 依赖",
+                    )
+                else:
+                    self.assertFalse(
+                        has_esp_sr,
+                        f"{board['id']} ({board_path.relative_to(REPO)}) 未声明 aec 能力，"
+                        f"但 {manifest.relative_to(REPO)} 多余引入了 espressif/esp-sr 依赖",
+                    )
+        self.assertGreaterEqual(checked, 4)
+
     def test_titles(self):
         self.assertEqual(gen.board_title({"platform": "esp-idf", "vendor": "Waveshare", "target": "esp32p4",
                                           "model": "x"}), "Waveshare P4")
