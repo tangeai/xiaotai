@@ -8,7 +8,7 @@
 
 默认使用正式配置和仓库内的预编译库 `libTiRTC.a`。日常编译无需同级 TiRTC
 源码。构建工具核对 [固定版本](tirtc.release.pin) 和[二进制清单](BINARIES.md)，
-直接链接实测的 Build 25 库。更换库时参阅[升级步骤](TIRTC-UPGRADE.md)。
+直接链接云端 Release 包中的静态库。更换库时参阅[升级步骤](TIRTC-UPGRADE.md)。
 原厂 SDK、下载账号、完整 KWS 交付包、密钥和本机工作区不随代码分发。
 
 ## 从官方源码构建

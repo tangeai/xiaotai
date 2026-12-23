@@ -2,13 +2,13 @@
 
 ## TiRTC
 
-本参考分支保留 Build 25 实板使用的 TiRTC 2.7.0 静态库。该库来自固定远端提交的本地
-Builder 试构建，尚未作为官网版本发布。包名、整包摘要、四个源码提交和原厂 SDK 基线见
+本分支使用 TiRTC Nano 2.7.0 的云端 Release 构建包（mini，`26243aa__20261223-161313`）。
+包名、整包摘要、tirtc-nano 提交和原厂 SDK 基线见
 [来源清单](tirtc.release.pin)，工具链与能力见[原包构建信息](manifest/build-info.env)。
 
 | 文件 | SHA-256 |
 |---|---|
-| `platforms/byle/third_party/tirtc/lib/libTiRTC.a` | `96468daccdcd995a0f719b52bf21ca4de1bf4d995207363c398f21b549f5b30c` |
+| `platforms/byle/third_party/tirtc/lib/libTiRTC.a` | `350258006ed0912d2e0fa9698cd0175cf8a76f756561d2619f95e6ae5c4843ed` |
 
 百里固件使用原包中的 `basedef.h`、`tiRTC.h` 和 `tirtc_jl701n.h`。构建入口逐个核对头文件、
 库摘要和符号。TiRTC 基于纯净百里 SDK 编译。整机使用下列补丁，直接链接上述库。

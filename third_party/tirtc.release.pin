@@ -1,10 +1,10 @@
-# TiRTC API version and provenance of the local reference build.
-version = "2.7.0-jl701n.build25"
+# TiRTC public API version. The release package ID is recorded under [artifact].
+version = "2.7.0"
 
 [[libs]]
 name = "libTiRTC.a"
 path = "platforms/byle/third_party/tirtc/lib"
-sha256 = "96468daccdcd995a0f719b52bf21ca4de1bf4d995207363c398f21b549f5b30c"
+sha256 = "350258006ed0912d2e0fa9698cd0175cf8a76f756561d2619f95e6ae5c4843ed"
 symbols = ["TiRtcInit", "TiRtcStart", "TiRtcWhipConnect", "TiRtcSendAudioStream",
            "tgtrp_set_thread_stack_size", "jl701n_select", "jl701n_rtc_select",
            "jl701n_thread_reap_finished", "byle_thread_reap_finished"]
@@ -13,15 +13,12 @@ forbidden_import_prefixes = ["br28_", "xiaotai_"]
 references = { "rtc_thread.o" = ["jl701n_rtc_select"], "rtc_port.o" = ["jl701n_select", "jl701n_thread_reap_finished"] }
 
 [headers]
-"tirtc_jl701n.h" = "35ff303a5faf0239f5ff0fa34808f4596feff41fd961f8b18b03fd3955c5561b"
+"tirtc_jl701n.h" = "f6f5f5f446fed46ea2c8c3485b2789e6a1a8fdda8f3c51777db8b94179918737"
 "basedef.h" = "cd975b62ab89bc6b560ab8dc3936e31536c2beecffe979dbf41911c997a34ab0"
 "tiRTC.h" = "9ed194d81dbc798728e5aa9af85e10df5cea76590b1581073e9d0accf7ac1670"
 
 [built_from]
-TgSysAdpt = "5d54f3164513fc91eea3d5f6d19ec9d09a544ae3"
-tgwebrtc = "7cdd759bb84e90dc662c11dd573f3d4d0aba26e1"
-tirtc-nano = "6f50359ec706baeeb764393cdf0b364d57510ebe"
-tirtc-sdk-release = "aaac49756e5ed1d39fbafd889b9df80448363f4f"
+tirtc-nano = "26243aaa76152b0b8596ba9641c62ba4f905e9b6"
 
 [recipe]
 profile = "standalone"
@@ -31,7 +28,7 @@ abi = "pi32v2-r3"
 variant = "mini"
 
 [artifact]
-origin = "local-dry-run"
-version = "6f50359__20261222-220929"
-file = "tirtc__byle-jl701n-ace86s__byle-pi32v2-r3__6f50359__20261222-220929__mini.tgz"
-sha256 = "5e6b6f2f95259c5a8f5711e1a2d25d35b938fa67ab7028a9b30c3a5553fbee3f"
+origin = "release"
+version = "26243aa__20261223-161313"
+file = "tirtc__byle-jl701n-ace86s__byle-pi32v2-r3__26243aa__20261223-161313__mini.tgz"
+sha256 = "2465ff4b288db9873c3be23517839a2c5ea095bbe65a4aacb2e6c6fb92af7c91"
