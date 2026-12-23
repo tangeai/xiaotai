@@ -816,11 +816,17 @@ xiaotai_err_t xiaotai_cloud_service_voip_call(Session *s, const xiaotai_cloud_se
         /* A callback may precede the HTTP reply. Resolve only after the
          * platform reply is known, on this same online generation. */
         size_t early = s->signals.early_size;
-        if (early) memcpy(r->json, s->signals.early, early);
+        /* The HTTP round trip can outlast the cancellation guard. Never
+         * downgrade an ID-only callback to a target match during replay. */
+        bool replay = early && !e && (!s->signals.strict_call_id_only ||
+                                     (*id && !strcmp(id, s->signals.early_call)));
+        if (replay) memcpy(r->json, s->signals.early, early);
+        s->signals.strict_call_id_only = false;
+        erase(s->signals.early_call, sizeof s->signals.early_call);
         erase(s->signals.early, early);
         s->signals.early_size = 0;
         signal_unlock(s);
-        if (!e && early) e = cloud_signal(s, r->json, early);
+        if (replay) e = cloud_signal(s, r->json, early);
     }
     voip_result(path, r, e);
     erase(r, sizeof *r);
@@ -861,6 +867,15 @@ static bool ambiguous_target(const Session *s, const char *openid)
     return false;
 }
 
+static void retire_outgoing(Signals *state, const Invitation *v)
+{
+    if (!*v->call && !*v->room) return;
+    unsigned i = state->cancel_next;
+    strcpy(state->cancelled[i].call, v->call);
+    strcpy(state->cancelled[i].room, v->room);
+    state->cancel_next = (i + 1) % (sizeof state->cancelled / sizeof state->cancelled[0]);
+}
+
 xiaotai_err_t xiaotai_cloud_service_voip_cancel(Session *s, uint64_t attempt)
 {
     static const char path[] = "/v1/voip/device/cancel";
@@ -873,8 +888,7 @@ xiaotai_err_t xiaotai_cloud_service_voip_cancel(Session *s, uint64_t attempt)
         e = XIAOTAI_ERR_INVALID_STATE;
     else {
         if (!*v->call && !*v->room) remember_cancel(s, v->openid);
-        strcpy(s->signals.cancelled, v->call);
-        strcpy(s->signals.cancelled_room, v->room);
+        else retire_outgoing(&s->signals, v);
         if (v->id && s->voip_access_id == v->id) invalidate_access(s);
         erase(v, sizeof *v);
     }
@@ -1003,17 +1017,21 @@ static xiaotai_err_t wx_notice(Session *s, const xiaotai_json_doc_t *doc, int ob
     bool early = candidate && !out->id && (*call || (binding && local));
     bool by_target = out->id && !*out->call && local && binding && !strcmp(openid, out->openid);
     xiaotai_err_t e = XIAOTAI_OK;
-    if (!atomic_load(&s->receiving) || (*call && !strcmp(call, state->cancelled))) goto done;
-    if (by_target && *room && !strcmp(room, state->cancelled_room)) goto done;
-    /* A buffered ring is checked again after the HTTP reply. Only an exact
-     * server ID may override a pending cancellation for this target. */
-    if ((by_target || (early && binding && !*call)) && ambiguous_target(s, openid)) goto done;
+    if (!atomic_load(&s->receiving)) goto done;
+    for (size_t i = 0; i < sizeof state->cancelled / sizeof state->cancelled[0]; ++i)
+        if ((*call && !strcmp(call, state->cancelled[i].call)) ||
+            (candidate && binding && *room && !strcmp(room, state->cancelled[i].room)))
+            goto done;
+    bool strict = (by_target || (early && binding)) && ambiguous_target(s, openid);
+    if (strict && (by_target || !*call)) goto done;
     if (candidate && (early || by_call) && binding && strcmp(openid, out->openid))
         goto done;
     if (early) {
         if (!state->early_size && size <= sizeof state->early) {
             memcpy(state->early, data, size);
             state->early_size = size;
+            state->strict_call_id_only = strict;
+            if (strict) strcpy(state->early_call, call);
         }
         goto done;
     }
@@ -1063,10 +1081,7 @@ static xiaotai_err_t wx_notice(Session *s, const xiaotai_json_doc_t *doc, int ob
     event.ref = (VoipRef){{event.online_gen, v->id}};
     e = xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_VOIP_SIGNAL, NULL, &event, sizeof event);
     if (e || event.kind >= CLOUD(VOIP_CANCELLED)) {
-        if (outgoing) {
-            strcpy(state->cancelled, v->call);
-            strcpy(state->cancelled_room, v->room);
-        }
+        if (outgoing) retire_outgoing(state, v);
         erase(v, sizeof *v);
     }
 done:

@@ -28,6 +28,7 @@ static const char late_ring[] =
     "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_from\":\"fixture\","
     "\"wx_user_openid\":\"fallback\",\"wx_room_id\":\"old\",\"peer_id\":\"agent\",\"token\":\"access\"}}";
 static xiaotai_mqtt_t *early_ring;
+static bool cross_deadline;
 static void message(xiaotai_mqtt_t *client, bool notify, const char *json);
 static void stale_ring(xiaotai_mqtt_t *client)
 {
@@ -57,8 +58,16 @@ static void http(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_http_h
             else
                 assert(!strstr(json, "\"profiles\""));
         } else if (strstr(json, "\"wx_user_openid\":\"fallback\"")) {
-            if (early_ring) message(early_ring, false, late_ring);
+            if (cross_deadline) {
+                message(early_ring, false,
+                        "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_from\":\"fixture\","
+                        "\"wx_user_openid\":\"fallback\",\"wx_room_id\":\"delayed\",\"call_id\":\"cached\","
+                        "\"peer_id\":\"agent\",\"token\":\"access\"}}");
+                xiaotai_os_host_advance_us(1100000);
+            } else if (early_ring) message(early_ring, false, late_ring);
             assert(strstr(json, "\"wx_app_id\":\"\"") && strstr(json, "\"wx_model_id\":\"\""));
+        } else if (strstr(json, "\"wx_user_openid\":\"slot-")) {
+            assert(strstr(json, "\"wx_room_type\":\"voice\""));
         } else if (strstr(json, "\"wx_user_openid\":\"bob\"")) {
             stale_ring(early_ring);
             body = "{\"code\":200,\"data\":{\"call_id\":\"second\"}}";
@@ -983,14 +992,14 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
         if (!i) assert(strstr(line, "code=40000") && strstr(line, "msg=invalid parameter"));
     }
     fclose(log);
+    const char *first_room =
+        "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_from\":\"fixture\","
+        "\"wx_user_openid\":\"fallback\",\"wx_room_id\":\"x\",\"peer_id\":\"agent\",\"token\":\"access\"}}";
     unsigned before = wx_count;
     for (unsigned i = 0; i < 2; ++i) {
         response = i ? "{\"code\":200,\"data\":{\"call_id\":\"\"}}" : "{\"code\":200,\"data\":{}}";
         assert(!CS(voip_call)(s, &fallback, 0, 45 + i));
         stale_ring(one);
-        const char *first_room =
-            "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_from\":\"fixture\","
-            "\"wx_user_openid\":\"fallback\",\"wx_room_id\":\"x\",\"peer_id\":\"agent\",\"token\":\"access\"}}";
         message(one, false,
                 "{\"channel\":\"wx\",\"type\":\"callee_answered\",\"payload\":{\"wx_from\":\"other\","
                 "\"wx_user_openid\":\"fallback\",\"wx_room_id\":\"y\",\"peer_id\":\"agent\",\"token\":\"access\"}}");
@@ -1005,7 +1014,10 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
     }
     /* Cancel before a room exists. Replay both sides of the next HTTP response. */
     response = "{\"code\":200,\"data\":{}}";
-    assert(!CS(voip_call)(s, &fallback, 0, 47) && !CS(voip_cancel)(s, 47));
+    assert(!CS(voip_call)(s, &fallback, 0, 47));
+    message(one, false, first_room); /* room x must survive cancellation of z */
+    assert(wx_emitted == before);
+    assert(!CS(voip_cancel)(s, 47));
     early_ring = one;
     assert(!CS(voip_call)(s, &fallback, 0, 48));
     early_ring = NULL;
@@ -1594,6 +1606,37 @@ void cloud_extension_test(const char *only)
     assert(!CS(online_start)(s, 500));
     assert(!CS(online_snapshot)(s, &snapshot) && snapshot.online == 1 && !snapshot.heartbeats);
     assert(!CS(online_generation)(s, &after));
+    /* Fill the four target guards, then exercise the conservative overflow
+     * guard using a target absent from every slot. */
+    response = "{\"code\":200,\"data\":{}}";
+    for (unsigned i = 0; i < 5; ++i) {
+        CS(voip_contact) target = {0};
+        snprintf(target.wx_user_openid, sizeof target.wx_user_openid, "slot-%u", i);
+        assert(!CS(voip_call)(s, &target, 0, 51 + i));
+        assert(!CS(voip_cancel)(s, 51 + i));
+    }
+    assert(!CS(voip_call)(s, &retry, 0, 56));
+    message(online_client, false, late_ring);
+    assert(wx_emitted == arrivals && !CS(voip_cancel)(s, 56));
+    /* Cache at 29s, replay at 30.1s. Only an exact HTTP ID can release it. */
+    for (unsigned attempt = 57; attempt <= 59; ++attempt) {
+        /* 57 uses overflow, 58 a target slot, 59 a matching server ID. */
+        const bool exact = attempt == 59;
+        xiaotai_os_host_advance_us(29000000);
+        early_ring = online_client;
+        cross_deadline = true;
+        response = exact ? "{\"code\":200,\"data\":{\"call_id\":\"cached\"}}" : "{\"code\":200,\"data\":{}}";
+        assert(!CS(voip_call)(s, &retry, 0, attempt));
+        cross_deadline = false;
+        early_ring = NULL;
+        if (exact) {
+            wait_count(&wx_count, ++arrivals);
+            assert(wx.attempt == attempt && !CS(voip_access)(s, wx.ref, &incoming_access));
+        }
+        assert(wx_emitted == arrivals);
+        assert(!CS(voip_cancel)(s, attempt));
+    }
+    response = NULL;
     assert(!CS(session_destroy)(&s));
     assert(before != after && calls[0].online_generation == before && calls[0].online_generation != after);
     xiaotai_framework_reset();
