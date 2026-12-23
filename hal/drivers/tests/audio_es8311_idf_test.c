@@ -8,6 +8,8 @@
 #include <string.h>
 
 #include "driver/i2s_std.h"
+#include "es7210_adc.h"
+#include "es8311_codec.h"
 #include "esp_codec_dev.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -90,6 +92,52 @@ void fake_handle_delete(const void *handle)
     assert(handle && handles);
     free((void *)handle);
     --handles;
+}
+
+static struct {
+    unsigned calls;
+    int masks[8];
+    float gains[8];
+    int fail_mask;
+} adc_gain;
+
+static int fake_codec_mute(const audio_codec_if_t *h, bool muted) { (void)h; (void)muted; return ESP_CODEC_DEV_OK; }
+static int fake_codec_enable(const audio_codec_if_t *h, bool enabled) { (void)h; (void)enabled; return ESP_CODEC_DEV_OK; }
+static int fake_codec_set_fs(const audio_codec_if_t *h, esp_codec_dev_sample_info_t *fs) { (void)h; (void)fs; return ESP_CODEC_DEV_OK; }
+static int fake_codec_set_vol(const audio_codec_if_t *h, float db) { (void)h; (void)db; return ESP_CODEC_DEV_OK; }
+
+static int fake_adc_set_gain(const audio_codec_if_t *h, int mask, float db)
+{
+    (void)h;
+    assert(adc_gain.calls < 8u);
+    adc_gain.masks[adc_gain.calls] = mask;
+    adc_gain.gains[adc_gain.calls] = db;
+    ++adc_gain.calls;
+    if (adc_gain.fail_mask && (mask & adc_gain.fail_mask)) return ESP_CODEC_DEV_WRITE_FAIL;
+    return ESP_CODEC_DEV_OK;
+}
+
+static audio_codec_if_t *fake_codec_alloc(void)
+{
+    audio_codec_if_t *c = fake_handle_new();
+    c->mute = fake_codec_mute;
+    c->enable = fake_codec_enable;
+    c->set_fs = fake_codec_set_fs;
+    c->set_mic_channel_gain = fake_adc_set_gain;
+    c->set_vol = fake_codec_set_vol;
+    return c;
+}
+
+const audio_codec_if_t *fake_es8311_new(es8311_codec_cfg_t *cfg)
+{
+    (void)cfg;
+    return fake_codec_alloc();
+}
+
+const audio_codec_if_t *fake_es7210_new(es7210_codec_cfg_t *cfg)
+{
+    (void)cfg;
+    return fake_codec_alloc();
 }
 
 esp_err_t i2s_new_channel(const i2s_chan_config_t *cfg, i2s_chan_handle_t *tx, i2s_chan_handle_t *rx)
@@ -280,6 +328,39 @@ static void close_while_capturing(bool board)
     finish();
 }
 
+static void es7210_reference_gain(void)
+{
+    memset(&amp, 0, sizeof(amp));
+    memset(&adc_gain, 0, sizeof(adc_gain));
+    const xiaotai_audio_es8311_config_t cfg = {
+        .bus = &bus, .adc_address = 0x41, .rate_hz = 16000, .group = 1,
+        .amp_pin = -1, .mic_gain_db = 24,
+    };
+    assert(xiaotai_audio_es8311_create(&cfg, &in, &out) == XIAOTAI_OK);
+    assert(in->desc.channels == 4);
+    assert(in->desc.roles[0] == XIAOTAI_CHANNEL_MIC);
+    assert(in->desc.roles[1] == XIAOTAI_CHANNEL_REFERENCE);
+    assert(in->open(in->self) == XIAOTAI_OK);
+    assert(adc_gain.calls == 2u);
+    assert(adc_gain.masks[0] == (ES7210_SEL_MIC1 | ES7210_SEL_MIC2) && adc_gain.gains[0] == 24.0f);
+    assert(adc_gain.masks[1] == ES7210_SEL_MIC3 && adc_gain.gains[1] == 0.0f);
+
+    /* Updating mic gain adjusts MIC1|MIC2 only, keeping MIC3 reference at 0 dB. */
+    assert(in->set_gain_db(in->self, 18) == XIAOTAI_OK);
+    assert(adc_gain.calls == 3u);
+    assert(adc_gain.masks[2] == (ES7210_SEL_MIC1 | ES7210_SEL_MIC2) && adc_gain.gains[2] == 18.0f);
+    assert(in->close(in->self) == XIAOTAI_OK);
+    assert(!handles);
+
+    /* Failure while zeroing MIC3 reference gain fails open and rolls back cleanly. */
+    memset(&adc_gain, 0, sizeof(adc_gain));
+    adc_gain.fail_mask = ES7210_SEL_MIC3;
+    assert(in->open(in->self) == XIAOTAI_FAIL);
+    assert(!handles);
+    free(part);
+    part = NULL;
+}
+
 int main(void)
 {
     enable_retry(false, false, ESP_FAIL, XIAOTAI_FAIL);
@@ -292,6 +373,7 @@ int main(void)
     failed_open_and_close(false);
     close_while_capturing(true);
     close_while_capturing(false);
+    es7210_reference_gain();
 
     create(-1, false, false);
     assert(out->open(out->self) == XIAOTAI_OK);

@@ -2,8 +2,18 @@
 #include "aec_internal.h"
 #include "esp_aec.h"
 #include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "sdkconfig.h"
 #include "xiaotai/port/mem.h"
 #include <string.h>
+
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+#define XT_AEC_MODE AEC_MODE_FD_LOW_COST
+#else
+#define XT_AEC_MODE AEC_MODE_FD_HIGH_PERF
+#endif
+
+static const char *const k_tag = "audio_aec_sr";
 
 /* ESP-SR needs mutable 16-byte aligned blocks. Each row is 1024 bytes. */
 struct xt_aec_device {
@@ -20,7 +30,7 @@ xiaotai_err_t xt_aec_create(xt_aec_device_t **out)
         .mic_num = 1, .ref_num = 1, .out_num = 1,
         .filter_length = 4, .sample_rate = XT_AEC_RATE,
         .caps = MALLOC_CAP_8BIT | (xiaotai_mem_has_external() ? MALLOC_CAP_SPIRAM : MALLOC_CAP_INTERNAL),
-        .mode = AEC_MODE_FD_HIGH_PERF, .nlp_level = AEC_NLP_LEVEL_AGGR,
+        .mode = XT_AEC_MODE, .nlp_level = AEC_NLP_LEVEL_AGGR,
     };
     device->filter = aec_create_from_config(&cfg);
     if (!device->filter) {
@@ -31,6 +41,11 @@ xiaotai_err_t xt_aec_create(xt_aec_device_t **out)
         xt_aec_destroy(device);
         return XIAOTAI_ERR_NOT_SUPPORTED;
     }
+    const char *mode_name = aec_get_mode_string(cfg.mode);
+    const char *nlp_name = aec_get_nlp_string(cfg.nlp_level);
+    ESP_LOGI(k_tag, "AEC enabled: mode=%s nlp=%s rate=%dHz chunk=%d mic=%d ref=%d out=%d filter=%d",
+             mode_name ? mode_name : "unknown", nlp_name ? nlp_name : "unknown",
+             cfg.sample_rate, XT_AEC_SAMPLES, cfg.mic_num, cfg.ref_num, cfg.out_num, cfg.filter_length);
     *out = device;
     return XIAOTAI_OK;
 }

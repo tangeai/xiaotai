@@ -10,4 +10,5 @@ typedef struct {
     bool use_mclk, no_dac_ref;
     struct { float pa_voltage, codec_dac_voltage; } hw_gain;
 } es8311_codec_cfg_t;
-#define es8311_codec_new(cfg) ((void)(cfg), fake_handle_new())
+const audio_codec_if_t *fake_es8311_new(es8311_codec_cfg_t *cfg);
+#define es8311_codec_new(cfg) fake_es8311_new(cfg)

@@ -33,6 +33,8 @@
 #define ADC_SLOTS 4U
 /* ES7210 inputs that are microphones (MIC3 is the speaker loopback). */
 #define ADC_MICS (ES7210_SEL_MIC1 | ES7210_SEL_MIC2)
+#define ADC_REF_MIC ES7210_SEL_MIC3
+#define ADC_REF_GAIN_DB 0.0f
 
 /* Serialized audio_codec_ctrl_if_t embedded directly in es8311_t (zero heap
  * allocation) and backed by xiaotai_i2c_bus_esp_*: guarantees every
@@ -281,6 +283,7 @@ static xiaotai_err_t start_codecs_direct(es8311_t *a)
     if (err == XIAOTAI_OK) err = from_codec(a->adc->set_fs(a->adc, &in));
     if (err == XIAOTAI_OK) err = from_codec(a->adc->enable(a->adc, true));
     if (err == XIAOTAI_OK) err = from_codec(a->adc->set_mic_channel_gain(a->adc, ADC_MICS, (float)c->mic_gain_db));
+    if (err == XIAOTAI_OK) err = from_codec(a->adc->set_mic_channel_gain(a->adc, ADC_REF_MIC, ADC_REF_GAIN_DB));
     return err;
 }
 
