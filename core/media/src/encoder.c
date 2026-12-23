@@ -12,18 +12,43 @@ struct media_encoder {
     xiaotai_frame_format_t format;
 };
 
+static unsigned input_rows(const xiaotai_camera_mode_t *mode, const xiaotai_camera_desc_t *desc)
+{
+    const unsigned align = desc->row_align ? desc->row_align : 1;
+    return (mode->height + align - 1) / align * align;
+}
+
+/* HAL query reports the envelope. Also enforce the raw layout constraints
+ * of HAL open without reserving the encoder or any packet buffers. */
+static xiaotai_err_t query_encoder(const xiaotai_camera_mode_t *mode, const xiaotai_camera_desc_t *desc)
+{
+    const bool h264 = mode->format == XIAOTAI_CAMERA_YUV420_PAIRED;
+    xiaotai_hal_video_encoder_caps_t caps;
+    xiaotai_err_t err = xiaotai_hal_video_encoder_query(h264 ? XIAOTAI_CODEC_H264 : XIAOTAI_CODEC_JPEG, &caps);
+    if (err) return err;
+    const unsigned rows = input_rows(mode, desc);
+    if (mode->format != caps.input_formats || mode->width > caps.max_width || mode->height > caps.max_height ||
+        (caps.max_fps && mode->fps > caps.max_fps) || (desc->flags & XIAOTAI_CAMERA_FULL_RANGE) ||
+        rows > UINT16_MAX || mode->height % 2)
+        return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (h264) {
+        if (mode->width < 80 || mode->height < 80 || mode->width % 16 || rows != ((mode->height + 15U) & ~15U))
+            return XIAOTAI_ERR_NOT_SUPPORTED;
+    } else if (mode->width % 2 || rows != mode->height) {
+        return XIAOTAI_ERR_NOT_SUPPORTED;
+    }
+    return XIAOTAI_OK;
+}
+
 static xiaotai_err_t open_encoder(const xiaotai_camera_mode_t *mode, const xiaotai_camera_desc_t *desc,
                                   xiaotai_h264_profile_t profile, media_encoder_t **out)
 {
     static media_encoder_t slot;
     const bool h264 = mode->format == XIAOTAI_CAMERA_YUV420_PAIRED;
-    const unsigned align = desc->row_align ? desc->row_align : 1;
-    const unsigned rows = (mode->height + align - 1) / align * align;
-    if (rows > UINT16_MAX || !mode->height || !mode->width) return XIAOTAI_ERR_NOT_SUPPORTED;
     xiaotai_hal_video_encoder_config_t cfg = {
         .codec = h264 ? XIAOTAI_CODEC_H264 : XIAOTAI_CODEC_JPEG,
         .input = *mode,
-        .rows = (uint16_t)rows,
+        .rows = (uint16_t)input_rows(mode, desc),
         .full_range = (desc->flags & XIAOTAI_CAMERA_FULL_RANGE) != 0,
     };
     /* HAL open queries capability and validates
@@ -68,8 +93,8 @@ static xiaotai_err_t close_encoder(media_encoder_t *e)
 const media_encoder_ops_t *media_encoder_for(xiaotai_video_mode_t mode)
 {
 #if MEDIA_HAS_DEVICES
-    static const media_encoder_ops_t h264 = {XIAOTAI_CAMERA_YUV420_PAIRED, open_encoder, encode, release, close_encoder};
-    static const media_encoder_ops_t jpeg = {XIAOTAI_CAMERA_YUV422, open_encoder, encode, release, close_encoder};
+    static const media_encoder_ops_t h264 = {XIAOTAI_CAMERA_YUV420_PAIRED, query_encoder, open_encoder, encode, release, close_encoder};
+    static const media_encoder_ops_t jpeg = {XIAOTAI_CAMERA_YUV422, query_encoder, open_encoder, encode, release, close_encoder};
     if (mode == XIAOTAI_VIDEO_H264) return &h264;
     if (mode == XIAOTAI_VIDEO_MJPEG) return &jpeg;
 #else

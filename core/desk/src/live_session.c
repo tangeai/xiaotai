@@ -193,7 +193,15 @@ void live_session_prepare_reset(void)
 #define LIVE_AUDIO_STREAM_ROOM 1U
 #define LIVE_AUDIO_STREAM_CALL 10U
 #define LIVE_VIDEO_STREAM_NONE 0U
-#define LIVE_VIDEO_STREAM_H264 11U
+#define LIVE_VIDEO_STREAM_CAMERA 11U
+
+typedef xiaotai_video_mode_t (*video_query_t)(void);
+
+static xiaotai_video_mode_t preferred_video(video_query_t query)
+{
+    const xiaotai_video_mode_t mode = query ? query() : XIAOTAI_VIDEO_OFF;
+    return mode == XIAOTAI_VIDEO_H264 || mode == XIAOTAI_VIDEO_MJPEG ? mode : XIAOTAI_VIDEO_OFF;
+}
 
 static xiaotai_err_t stop_pump_if_running(uint64_t generation)
 {
@@ -802,7 +810,7 @@ static void try_commit_talking_owner(uint64_t gen)
     if (!ready) return;
 
     const xiaotai_err_t pump_err =
-        start_pump_for_gen(rtc_gen, LIVE_AUDIO_STREAM_CALL, video ? LIVE_VIDEO_STREAM_H264 : LIVE_VIDEO_STREAM_NONE);
+        start_pump_for_gen(rtc_gen, LIVE_AUDIO_STREAM_CALL, video ? LIVE_VIDEO_STREAM_CAMERA : LIVE_VIDEO_STREAM_NONE);
     if (pump_err != XIAOTAI_OK) {
         rollback_call_media_failure_owner(gen, rtc_gen, XIAOTAI_MEDIA_IO, pump_err);
         return;
@@ -873,7 +881,7 @@ static void enter_call_connecting_owner(uint64_t gen)
 {
     char peer_id[65];
     char room_id[64];
-    bool video = false;
+    xiaotai_video_mode_t video;
     xiaotai_cloud_service_session *cs = NULL;
     xiaotai_live_cloud_ops_t cops = {0};
     bool has_cloud = false;
@@ -902,7 +910,7 @@ static void enter_call_connecting_owner(uint64_t gen)
     g_live.snap.call.state = XIAOTAI_UI_CALL_CONNECTING;
     memcpy(peer_id, g_live.call_peer_id, sizeof peer_id);
     memcpy(room_id, g_live.call_room, sizeof room_id);
-    video = g_live.snap.call.video != 0U;
+    video = g_live.call_video_mode;
     cs = g_live.cloud_session;
     cops = g_live.cloud_ops;
     has_cloud = g_live.has_cloud_ops && cs != NULL;
@@ -948,7 +956,7 @@ static void enter_call_connecting_owner(uint64_t gen)
         .transmit = true,
         .decode_audio = true,
         .playback = true,
-        .video = video ? XIAOTAI_VIDEO_H264 : XIAOTAI_VIDEO_OFF,
+        .video = video,
     };
     xiaotai_media_status_t mst = XIAOTAI_MEDIA_OK;
     if (mops->prepare_profile) {
@@ -1021,6 +1029,7 @@ static void start_answer_owner(uint64_t gen)
         live_diag_count_stale();
         return;
     }
+    const video_query_t query = g_live.snap.call.video ? live_media_ops()->get_preferred_video_mode : NULL;
     if (deadline_expired(g_live.ring_deadline_us)) {
         ring_expired = true;
     } else {
@@ -1034,6 +1043,7 @@ static void start_answer_owner(uint64_t gen)
         return;
     }
 
+    const xiaotai_video_mode_t mode = preferred_video(query);
     /* Arm independent answer deadline timer BEFORE revoking existing activity
      * or entering ANSWERING. Refusing to proceed when timer allocation fails
      * ensures TALKING can never be committed without an active deadline. */
@@ -1058,6 +1068,8 @@ static void start_answer_owner(uint64_t gen)
     g_live.ring_deadline_us = 0;
     g_live.answer_timer_id = tid;
     g_live.answer_deadline_us = ans_deadline;
+    g_live.call_video_mode = mode;
+    g_live.snap.call.video = mode != XIAOTAI_VIDEO_OFF;
     g_live.snap.call.state = XIAOTAI_UI_CALL_ANSWERING;
     /* ringing stays set through incoming setup until TALKING or terminal exit. */
     g_live.snap.call.previous_released = 0U;
@@ -1077,7 +1089,8 @@ static void start_answer_owner(uint64_t gen)
      * records draining_rtc_gen when stop_cloud_rtc() returns BUSY. */
     const xiaotai_activity_t call_act = {
         .name = "call",
-        .resources = XIAOTAI_RESOURCE_AUDIO_IN | XIAOTAI_RESOURCE_AUDIO_OUT | XIAOTAI_RESOURCE_LINK,
+        .resources = XIAOTAI_RESOURCE_AUDIO_IN | XIAOTAI_RESOURCE_AUDIO_OUT | XIAOTAI_RESOURCE_LINK |
+                     (mode != XIAOTAI_VIDEO_OFF ? XIAOTAI_RESOURCE_CAMERA : 0U),
         .revoked = on_call_activity_revoked,
         .ctx = NULL,
         .generation = (uint32_t)gen,
@@ -2171,13 +2184,14 @@ static void connect_view_locked(uint64_t biz_gen, uint64_t rtc_gen)
     ++s_view_depth;
     s_view_starting = rtc_gen;
     s_view_cancel_cloud = XIAOTAI_OK;
+    const xiaotai_video_mode_t mode = g_live.view_video_mode;
     const xiaotai_live_media_ops_t media = *live_media_ops();
     const bool has_pump = (g_live.pump_ops.start && g_live.pump_ops.stop) ||
                           (g_live.assembly.pump_start && g_live.assembly.pump_stop);
     live_lock_release();
 
     const xiaotai_media_config_t config = {
-        .capture = true, .transmit = true, .decode_audio = false, .playback = false, .video = XIAOTAI_VIDEO_H264,
+        .capture = true, .transmit = true, .decode_audio = false, .playback = false, .video = mode,
     };
     xiaotai_err_t pump_err = XIAOTAI_OK;
     xiaotai_media_status_t status;
@@ -2203,7 +2217,7 @@ static void connect_view_locked(uint64_t biz_gen, uint64_t rtc_gen)
     }
     if (status == XIAOTAI_MEDIA_OK && !g_live.ai_io_stopping && view_connecting_locked(biz_gen, rtc_gen)) {
         live_lock_release();
-        pump_err = start_pump_for_gen(rtc_gen, LIVE_AUDIO_STREAM_CALL, LIVE_VIDEO_STREAM_H264);
+        pump_err = start_pump_for_gen(rtc_gen, LIVE_AUDIO_STREAM_CALL, LIVE_VIDEO_STREAM_CAMERA);
         if (pump_err != XIAOTAI_OK) status = XIAOTAI_MEDIA_IO;
         live_lock_acquire();
     }
@@ -2250,8 +2264,18 @@ static void start_view_owner(void)
     xiaotai_cloud_service_session *cs = g_live.cloud_session;
     xiaotai_live_cloud_ops_t cops = g_live.cloud_ops;
     const bool has_cloud = g_live.has_cloud_ops && cs != NULL;
+    const video_query_t query = live_media_ops()->get_preferred_video_mode;
     live_lock_release();
 
+    const xiaotai_video_mode_t mode = preferred_video(query);
+    if (mode == XIAOTAI_VIDEO_OFF) {
+        live_lock_acquire();
+        g_live.snap.view.generation = gen;
+        live_publish_locked();
+        live_lock_release();
+        live_diag_record_media_failure(gen, XIAOTAI_MEDIA_UNSUPPORTED, XIAOTAI_MEDIA_OK, XIAOTAI_OK, XIAOTAI_OK);
+        goto done;
+    }
     const xiaotai_activity_t act = {
         .name = "view",
         .resources = XIAOTAI_RESOURCE_AUDIO_IN | XIAOTAI_RESOURCE_CAMERA | XIAOTAI_RESOURCE_LINK,
@@ -2267,6 +2291,7 @@ static void start_view_owner(void)
     g_live.fg_activity_id = act_id;
     g_live.fg_rtc_gen = rtc_gen;
     g_live.fg_rtc_started = true;
+    g_live.view_video_mode = mode;
     g_live.snap.view.generation = gen;
     g_live.snap.view.state = XIAOTAI_UI_SESSION_CONNECTING;
     g_live.snap.view_video = 1U;
@@ -2315,8 +2340,11 @@ static void start_dial_owner(uint64_t book_gen, uint16_t index, bool video)
     cops = g_live.cloud_ops;
     has_cloud = g_live.has_cloud_ops && cs != NULL;
     const uint64_t gen = live_alloc_gen_locked();
+    const video_query_t query = video ? live_media_ops()->get_preferred_video_mode : NULL;
     live_lock_release();
 
+    const xiaotai_video_mode_t mode = preferred_video(query);
+    video = mode != XIAOTAI_VIDEO_OFF;
     const xiaotai_activity_t call_act = {
         .name = "call",
         .resources = XIAOTAI_RESOURCE_AUDIO_IN | XIAOTAI_RESOURCE_AUDIO_OUT | XIAOTAI_RESOURCE_LINK |
@@ -2344,6 +2372,7 @@ static void start_dial_owner(uint64_t book_gen, uint16_t index, bool video)
 
     live_lock_acquire();
     const uint64_t rtc_gen = live_alloc_rtc_gen_locked(gen);
+    g_live.call_video_mode = mode;
     g_live.call_activity_id = act_id;
     g_live.call_rtc_gen = rtc_gen;
     g_live.snap.call = (xiaotai_ui_call_t){
@@ -2841,13 +2870,13 @@ void live_session_on_rtc_event(const xiaotai_cloud_service_rtc_event *ev)
                 live_lock_acquire();
                 g_live.snap.call.state = XIAOTAI_UI_CALL_CONNECTING;
                 g_live.snap.call.cloud_connected = 1U;
-                const bool video = g_live.snap.call.video != 0U;
+                const xiaotai_video_mode_t video = g_live.call_video_mode;
                 const xiaotai_live_media_ops_t *mops = live_media_ops();
                 live_publish_locked();
                 live_lock_release();
                 const xiaotai_media_config_t mcfg = {
                     .capture = true, .transmit = true, .decode_audio = true, .playback = true,
-                    .video = video ? XIAOTAI_VIDEO_H264 : XIAOTAI_VIDEO_OFF,
+                    .video = video,
                 };
                 xiaotai_media_status_t mst = mops->prepare_profile
                                                  ? mops->prepare_profile(ev->generation, &mcfg,

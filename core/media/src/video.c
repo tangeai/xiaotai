@@ -59,18 +59,39 @@ xiaotai_frame_result_t media_video_submit_locked(media_session_t *s, const xiaot
  * worker startup and the controller joining it before retry or disposal. */
 static bool camera_terminal;
 
+static xiaotai_media_status_t select_video(const xiaotai_camera_t *c, xiaotai_video_mode_t video,
+                                           xiaotai_camera_mode_t *mode, const media_encoder_ops_t **ops)
+{
+    if (!c || !c->open || !c->close || !c->borrow || !c->release || !c->set_power ||
+        !c->desc.max_width || !c->desc.max_height)
+        return XIAOTAI_MEDIA_UNSUPPORTED;
+    *ops = NULL;
+    uint32_t format = XIAOTAI_CAMERA_JPEG;
+    if (video != XIAOTAI_VIDEO_MJPEG || !(c->desc.formats & format)) {
+        *ops = media_encoder_for(video);
+        if (!*ops || !(c->desc.formats & (*ops)->input_format)) return XIAOTAI_MEDIA_UNSUPPORTED;
+        format = (*ops)->input_format;
+    }
+    *mode = (xiaotai_camera_mode_t){c->desc.max_width, c->desc.max_height, format, c->desc.max_fps};
+    return *ops ? media_error((*ops)->query(mode, &c->desc)) : XIAOTAI_MEDIA_OK;
+}
+
+xiaotai_video_mode_t xiaotai_media_get_preferred_video_mode(void)
+{
+    const xiaotai_camera_t *c = MEDIA_HAS_DEVICES ? xiaotai_hal_camera(0) : NULL;
+    xiaotai_camera_mode_t mode;
+    const media_encoder_ops_t *ops;
+    if (!select_video(c, XIAOTAI_VIDEO_H264, &mode, &ops)) return XIAOTAI_VIDEO_H264;
+    if (!select_video(c, XIAOTAI_VIDEO_MJPEG, &mode, &ops)) return XIAOTAI_VIDEO_MJPEG;
+    return XIAOTAI_VIDEO_OFF;
+}
+
 xiaotai_media_status_t media_video_prepare(media_session_t *s)
 {
     if (camera_terminal) return XIAOTAI_MEDIA_IO;
     const xiaotai_camera_t *c = s->camera = MEDIA_HAS_DEVICES ? xiaotai_hal_camera(0) : NULL;
-    if (!c || !c->open || !c->close || !c->borrow || !c->release || !c->set_power) return XIAOTAI_MEDIA_UNSUPPORTED;
-    uint32_t format = XIAOTAI_CAMERA_JPEG;
-    if (s->cfg.video != XIAOTAI_VIDEO_MJPEG || !(c->desc.formats & format)) {
-        s->ops = media_encoder_for(s->cfg.video);
-        if (!s->ops || !(c->desc.formats & s->ops->input_format)) return XIAOTAI_MEDIA_UNSUPPORTED;
-        format = s->ops->input_format;
-    }
-    s->mode = (xiaotai_camera_mode_t){c->desc.max_width, c->desc.max_height, format, c->desc.max_fps};
+    xiaotai_media_status_t status = select_video(c, s->cfg.video, &s->mode, &s->ops);
+    if (status) return status;
     if (s->ops) {
         media_encoder_t *encoder = NULL;
         xiaotai_err_t err = s->ops->open(&s->mode, &c->desc, s->profile, &encoder);

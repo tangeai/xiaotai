@@ -87,6 +87,8 @@ typedef struct {
     int64_t answer_deadline_us;
     uint32_t call_activity_id;
     uint32_t fg_activity_id;
+    xiaotai_video_mode_t call_video_mode;
+    xiaotai_video_mode_t view_video_mode;
     uint64_t call_rtc_gen;
     uint64_t fg_rtc_gen;
     uint64_t draining_rtc_gen;

@@ -60,9 +60,15 @@ static xiaotai_err_t destroy(media_encoder_t *e)
     ++closes;
     return XIAOTAI_OK;
 }
+static xiaotai_err_t query_codec(const xiaotai_camera_mode_t *mode, const xiaotai_camera_desc_t *desc)
+{
+    assert(mode && desc);
+    return XIAOTAI_OK;
+}
+
 const media_encoder_ops_t *media_encoder_for(xiaotai_video_mode_t v)
 {
-    static const media_encoder_ops_t ops = {XIAOTAI_CAMERA_YUV422, init, encode, release, destroy};
+    static const media_encoder_ops_t ops = {XIAOTAI_CAMERA_YUV422, query_codec, init, encode, release, destroy};
     return v == XIAOTAI_VIDEO_H264 ? &ops : NULL;
 }
 
