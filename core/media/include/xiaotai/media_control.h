@@ -29,6 +29,19 @@ typedef enum {
     XIAOTAI_VIDEO_MJPEG
 } xiaotai_video_mode_t;
 
+/* Read-only query on the serial media control task (owner thread). No
+ * generation required. Never open, reserve or alter the camera or encoder.
+ * Match registered camera callbacks and capabilities against the HAL video
+ * encoder query for pixel format, dimensions, row alignment and color space.
+ * Prefer XIAOTAI_VIDEO_H264 (e.g. YUV420_PAIRED with hardware H.264), then
+ * XIAOTAI_VIDEO_MJPEG for native JPEG or YUV422 with software or hardware
+ * JPEG encoding (e.g. 320x240 YUV422 with software JPEG). Return
+ * XIAOTAI_VIDEO_OFF if no camera is registered or no compatible format
+ * and encoding path can be confirmed. Current capabilities alone do not
+ * guarantee prepare or start success. Both must report runtime I/O errors,
+ * memory shortages and resource conflicts as usual. */
+xiaotai_video_mode_t xiaotai_media_get_preferred_video_mode(void);
+
 typedef struct {
     bool capture;         /* reserve microphone, initially gated by transmit */
     bool transmit;        /* requires capture */
