@@ -11,6 +11,7 @@
 #include "esp_codec_dev.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "i2c_bus_esp.h"
 #include "xiaotai/drivers/audio_es8311.h"
 #include "xiaotai/port/mem.h"
 
@@ -32,8 +33,49 @@ void *xiaotai_mem_calloc(xiaotai_mem_kind_t kind, size_t count, size_t size)
     return part;
 }
 
+int xiaotai_i2c_bus_port(const xiaotai_i2c_bus_t *b) { return b ? b->port : -1; }
 uint32_t xiaotai_i2c_bus_hz(const xiaotai_i2c_bus_t *b) { (void)b; return 100000; }
 void *xiaotai_i2c_bus_native(xiaotai_i2c_bus_t *b) { return b; }
+
+void *fake_handle_new(void);
+void fake_handle_delete(const void *handle);
+
+xiaotai_err_t xiaotai_i2c_bus_esp_add_device(xiaotai_i2c_bus_t *b, uint8_t address, uint32_t hz, void **out_dev)
+{
+    (void)b; (void)address; (void)hz;
+    *out_dev = fake_handle_new();
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_i2c_bus_esp_rm_device(xiaotai_i2c_bus_t *b, void *dev)
+{
+    (void)b;
+    fake_handle_delete(dev);
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_i2c_bus_esp_transmit(xiaotai_i2c_bus_t *b, void *dev, const uint8_t *tx, size_t tx_size,
+                                           int timeout_ms)
+{
+    (void)b; (void)dev; (void)tx; (void)tx_size; (void)timeout_ms;
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_i2c_bus_esp_transmit_receive(xiaotai_i2c_bus_t *b, void *dev, const uint8_t *tx,
+                                                   size_t tx_size, uint8_t *rx, size_t rx_size, int timeout_ms)
+{
+    (void)b; (void)dev; (void)tx; (void)tx_size; (void)timeout_ms;
+    memset(rx, 0, rx_size);
+    return XIAOTAI_OK;
+}
+
+int fake_ctrl_delete(const audio_codec_ctrl_if_t *ctrl)
+{
+    if (!ctrl) return ESP_CODEC_DEV_INVALID_ARG;
+    const int rc = ctrl->close ? ctrl->close(ctrl) : ESP_CODEC_DEV_OK;
+    free((void *)ctrl);
+    return rc;
+}
 
 void *fake_handle_new(void)
 {

@@ -17,6 +17,7 @@
 #include "esp_lcd_panel_ops.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "i2c_bus_esp.h"
 #include "xiaotai/port/mem.h"
 
 #define TOUCH_DEFAULT_ADDRESS 0x5a
@@ -64,7 +65,7 @@ static bool on_transfer_done(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_even
 
 static void close_all(co5300_t *d)
 {
-    if (d->touch) i2c_master_bus_rm_device(d->touch);
+    if (d->touch) (void)xiaotai_i2c_bus_esp_rm_device(d->config.touch_bus, d->touch);
     if (d->panel) esp_lcd_panel_del(d->panel);
     if (d->io) esp_lcd_panel_io_del(d->io);
     if (d->bus_ready) spi_bus_free(d->config.spi_host);
@@ -115,7 +116,8 @@ static xiaotai_err_t clear(co5300_t *d)
 static xiaotai_err_t touch_read(co5300_t *d, uint8_t *data, size_t size)
 {
     const uint8_t reg[2] = {TOUCH_REPORT >> 8, TOUCH_REPORT & 0xff};
-    return from_esp(i2c_master_transmit_receive(d->touch, reg, sizeof reg, data, size, TOUCH_TIMEOUT_MS));
+    return xiaotai_i2c_bus_esp_transmit_receive(d->config.touch_bus, d->touch, reg, sizeof reg, data, size,
+                                                TOUCH_TIMEOUT_MS);
 }
 
 static xiaotai_err_t open_touch(co5300_t *d)
@@ -124,12 +126,11 @@ static xiaotai_err_t open_touch(co5300_t *d)
     const uint8_t address = c->touch_address ? c->touch_address : TOUCH_DEFAULT_ADDRESS;
     xiaotai_err_t err = xiaotai_i2c_bus_probe(c->touch_bus, address);
     if (err != XIAOTAI_OK) return err;
-    const i2c_device_config_t device = {
-        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
-        .device_address = address,
-        .scl_speed_hz = c->touch_hz ? c->touch_hz : xiaotai_i2c_bus_hz(c->touch_bus),
-    };
-    return from_esp(i2c_master_bus_add_device(xiaotai_i2c_bus_native(c->touch_bus), &device, &d->touch));
+    void *dev = NULL;
+    err = xiaotai_i2c_bus_esp_add_device(c->touch_bus, address,
+                                         c->touch_hz ? c->touch_hz : xiaotai_i2c_bus_hz(c->touch_bus), &dev);
+    if (err == XIAOTAI_OK) d->touch = (i2c_master_dev_handle_t)dev;
+    return err;
 }
 
 static xiaotai_err_t display_open(void *self, xiaotai_display_handles_t *handles)
@@ -225,7 +226,9 @@ static xiaotai_err_t display_read_touch(void *self, xiaotai_touch_point_t *point
     xiaotai_err_t err = touch_read(d, raw, sizeof raw);
     /* The controller holds the report until the host acknowledges it. */
     static const uint8_t ack[] = {TOUCH_REPORT >> 8, TOUCH_REPORT & 0xff, TOUCH_MARKER};
-    if (err == XIAOTAI_OK) err = from_esp(i2c_master_transmit(d->touch, ack, sizeof ack, TOUCH_TIMEOUT_MS));
+    if (err == XIAOTAI_OK) {
+        err = xiaotai_i2c_bus_esp_transmit(d->config.touch_bus, d->touch, ack, sizeof ack, TOUCH_TIMEOUT_MS);
+    }
     ++d->touch_reads;
     if (err != XIAOTAI_OK) {
         ++d->touch_errors;

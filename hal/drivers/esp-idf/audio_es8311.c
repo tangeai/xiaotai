@@ -10,6 +10,7 @@
 #include "xiaotai/drivers/audio_es8311.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "driver/gpio.h"
@@ -23,8 +24,11 @@
 #include "esp_codec_dev_defaults.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "i2c_bus_esp.h"
 #include "xiaotai/port/mem.h"
 
+#define AUDIO_LOG_TAG "audio_es8311"
+#define CODEC_I2C_TIMEOUT_MS 100
 #define READ_TIMEOUT_MS 100
 #define GAIN_MAX_DB 30
 #define ADC_SLOTS 4U
@@ -97,6 +101,136 @@ static uint8_t capture_slots(const es8311_t *a) { return a->config.adc_address ?
 
 static xiaotai_err_t from_codec(int err) { return err == ESP_CODEC_DEV_OK ? XIAOTAI_OK : XIAOTAI_FAIL; }
 
+/* Serialized audio_codec_ctrl_if_t backed by xiaotai_i2c_bus_esp_*:
+ * guarantees every ES8311/ES7210 add_device, register transfer, and rm_device
+ * shares the same per-bus mutex with touch/expander/camera and never swallows
+ * i2c_master_bus_rm_device() failures. */
+typedef struct {
+    audio_codec_ctrl_if_t base;
+    xiaotai_i2c_bus_t *bus;
+    void *dev;
+    uint8_t port;
+    uint8_t addr;
+    uint32_t hz;
+    bool is_open;
+} locked_i2c_ctrl_t;
+
+static int locked_ctrl_open(const audio_codec_ctrl_if_t *ctrl, void *cfg, int cfg_size)
+{
+    (void)cfg;
+    (void)cfg_size;
+    if (!ctrl) return ESP_CODEC_DEV_INVALID_ARG;
+    locked_i2c_ctrl_t *c = (locked_i2c_ctrl_t *)ctrl;
+    if (c->is_open && c->dev) return ESP_CODEC_DEV_OK;
+    if (!c->bus) return ESP_CODEC_DEV_INVALID_ARG;
+    const xiaotai_err_t err = xiaotai_i2c_bus_esp_add_device(c->bus, (uint8_t)(c->addr >> 1), c->hz, &c->dev);
+    if (err != XIAOTAI_OK) return ESP_CODEC_DEV_DRV_ERR;
+    c->is_open = true;
+    return ESP_CODEC_DEV_OK;
+}
+
+static bool locked_ctrl_is_open(const audio_codec_ctrl_if_t *ctrl)
+{
+    return ctrl && ((const locked_i2c_ctrl_t *)ctrl)->is_open;
+}
+
+static int locked_ctrl_read_reg(const audio_codec_ctrl_if_t *ctrl, int reg, int reg_len, void *data, int data_len)
+{
+    if (!ctrl || !data || reg_len < 1 || reg_len > 2 || data_len <= 0) return ESP_CODEC_DEV_INVALID_ARG;
+    const locked_i2c_ctrl_t *c = (const locked_i2c_ctrl_t *)ctrl;
+    if (!c->is_open || !c->dev) return ESP_CODEC_DEV_WRONG_STATE;
+    uint8_t addr_data[2] = {0};
+    if (reg_len > 1) {
+        addr_data[0] = (uint8_t)(reg >> 8);
+        addr_data[1] = (uint8_t)(reg & 0xff);
+    } else {
+        addr_data[0] = (uint8_t)(reg & 0xff);
+    }
+    const xiaotai_err_t err = xiaotai_i2c_bus_esp_transmit_receive(c->bus, c->dev, addr_data, (size_t)reg_len,
+                                                                   (uint8_t *)data, (size_t)data_len,
+                                                                   CODEC_I2C_TIMEOUT_MS);
+    if (err != XIAOTAI_OK) {
+        ESP_LOGE(AUDIO_LOG_TAG, "i2c read_reg dev 0x%02x reg 0x%x failed (0x%x)", (unsigned)c->addr, (unsigned)reg,
+                 (unsigned)err);
+        return ESP_CODEC_DEV_READ_FAIL;
+    }
+    return ESP_CODEC_DEV_OK;
+}
+
+static int locked_ctrl_write_reg(const audio_codec_ctrl_if_t *ctrl, int reg, int reg_len, void *data, int data_len)
+{
+    if (!ctrl || (data_len > 0 && !data) || reg_len < 1 || reg_len > 2 || data_len < 0) {
+        return ESP_CODEC_DEV_INVALID_ARG;
+    }
+    const locked_i2c_ctrl_t *c = (const locked_i2c_ctrl_t *)ctrl;
+    if (!c->is_open || !c->dev) return ESP_CODEC_DEV_WRONG_STATE;
+    const int len = reg_len + data_len;
+    uint8_t write_data[16];
+    if (len > (int)sizeof(write_data)) return ESP_CODEC_DEV_NOT_SUPPORT;
+    int idx = 0;
+    if (reg_len > 1) {
+        write_data[idx++] = (uint8_t)(reg >> 8);
+        write_data[idx++] = (uint8_t)(reg & 0xff);
+    } else {
+        write_data[idx++] = (uint8_t)(reg & 0xff);
+    }
+    if (data_len > 0) memcpy(write_data + idx, data, (size_t)data_len);
+    const xiaotai_err_t err = xiaotai_i2c_bus_esp_transmit(c->bus, c->dev, write_data, (size_t)len,
+                                                           CODEC_I2C_TIMEOUT_MS);
+    if (err != XIAOTAI_OK) {
+        ESP_LOGE(AUDIO_LOG_TAG, "i2c write_reg dev 0x%02x reg 0x%x failed (0x%x)", (unsigned)c->addr, (unsigned)reg,
+                 (unsigned)err);
+        return ESP_CODEC_DEV_WRITE_FAIL;
+    }
+    return ESP_CODEC_DEV_OK;
+}
+
+static int locked_ctrl_get_info(const audio_codec_ctrl_if_t *ctrl, audio_codec_ctrl_info_t *info)
+{
+    if (!ctrl || !info) return ESP_CODEC_DEV_INVALID_ARG;
+    const locked_i2c_ctrl_t *c = (const locked_i2c_ctrl_t *)ctrl;
+    info->type = AUDIO_CODEC_CTRL_I2C;
+    info->i2c.addr = c->addr;
+    info->i2c.port = c->port;
+    return ESP_CODEC_DEV_OK;
+}
+
+static int locked_ctrl_close(const audio_codec_ctrl_if_t *ctrl)
+{
+    if (!ctrl) return ESP_CODEC_DEV_INVALID_ARG;
+    locked_i2c_ctrl_t *c = (locked_i2c_ctrl_t *)ctrl;
+    xiaotai_err_t err = XIAOTAI_OK;
+    if (c->dev) {
+        err = xiaotai_i2c_bus_esp_rm_device(c->bus, c->dev);
+        c->dev = NULL;
+    }
+    c->is_open = false;
+    return err == XIAOTAI_OK ? ESP_CODEC_DEV_OK : ESP_CODEC_DEV_DRV_ERR;
+}
+
+static const audio_codec_ctrl_if_t *locked_i2c_ctrl_new(xiaotai_i2c_bus_t *bus, uint8_t addr_8bit, uint32_t hz)
+{
+    if (!bus) return NULL;
+    locked_i2c_ctrl_t *c = calloc(1, sizeof(*c));
+    if (!c) return NULL;
+    const int port = xiaotai_i2c_bus_port(bus);
+    c->base.open = locked_ctrl_open;
+    c->base.is_open = locked_ctrl_is_open;
+    c->base.read_reg = locked_ctrl_read_reg;
+    c->base.write_reg = locked_ctrl_write_reg;
+    c->base.get_info = locked_ctrl_get_info;
+    c->base.close = locked_ctrl_close;
+    c->bus = bus;
+    c->port = (uint8_t)(port >= 0 ? port : 0);
+    c->addr = addr_8bit;
+    c->hz = hz ? hz : xiaotai_i2c_bus_hz(bus);
+    if (locked_ctrl_open(&c->base, NULL, 0) != ESP_CODEC_DEV_OK) {
+        free(c);
+        return NULL;
+    }
+    return &c->base;
+}
+
 /* The ES7210's TDM capture: 4 slots of 16 bits, a 32-bit word select. */
 static esp_err_t init_tdm_rx(i2s_chan_handle_t rx, const xiaotai_audio_es8311_config_t *c)
 {
@@ -126,11 +260,7 @@ static esp_err_t init_tdm_rx(i2s_chan_handle_t rx, const xiaotai_audio_es8311_co
 static xiaotai_err_t start_codecs_direct(es8311_t *a)
 {
     const xiaotai_audio_es8311_config_t *c = &a->config;
-    audio_codec_i2c_cfg_t i2c = {
-        .port = 0, .addr = (uint8_t)(c->adc_address << 1), .bus_handle = xiaotai_i2c_bus_native(c->bus),
-        .clock_speed_hz = (int)(c->i2c_hz ? c->i2c_hz : xiaotai_i2c_bus_hz(c->bus)),
-    };
-    a->adc_ctrl = audio_codec_new_i2c_ctrl(&i2c);
+    a->adc_ctrl = locked_i2c_ctrl_new(c->bus, (uint8_t)(c->adc_address << 1), c->i2c_hz);
     if (!a->adc_ctrl) return XIAOTAI_ERR_NO_MEM;
     es7210_codec_cfg_t adc = {
         .ctrl_if = a->adc_ctrl, .mic_selected = ES7210_SEL_MIC1 | ES7210_SEL_MIC2 | ES7210_SEL_MIC3 | ES7210_SEL_MIC4,
@@ -156,10 +286,22 @@ static void teardown(es8311_t *a)
 {
     if (a->device) esp_codec_dev_delete(a->device);
     if (a->adc) audio_codec_delete_codec_if(a->adc);
-    if (a->adc_ctrl) audio_codec_delete_ctrl_if(a->adc_ctrl);
+    if (a->adc_ctrl) {
+        const int rc = audio_codec_delete_ctrl_if(a->adc_ctrl);
+        if (rc != ESP_CODEC_DEV_OK) {
+            ESP_LOGE(AUDIO_LOG_TAG, "delete adc i2c ctrl failed (%d)", rc);
+            if (a->last_error == XIAOTAI_OK) a->last_error = XIAOTAI_FAIL;
+        }
+    }
     if (a->codec) audio_codec_delete_codec_if(a->codec);
     if (a->data) audio_codec_delete_data_if(a->data);
-    if (a->ctrl) audio_codec_delete_ctrl_if(a->ctrl);
+    if (a->ctrl) {
+        const int rc = audio_codec_delete_ctrl_if(a->ctrl);
+        if (rc != ESP_CODEC_DEV_OK) {
+            ESP_LOGE(AUDIO_LOG_TAG, "delete codec i2c ctrl failed (%d)", rc);
+            if (a->last_error == XIAOTAI_OK) a->last_error = XIAOTAI_FAIL;
+        }
+    }
     if (a->gpio) audio_codec_delete_gpio_if(a->gpio);
     if (a->tx) i2s_del_channel(a->tx);
     if (a->rx) i2s_del_channel(a->rx);
@@ -234,13 +376,9 @@ static xiaotai_err_t start(es8311_t *a)
     xiaotai_err_t result = from_esp(err);
     if (result == XIAOTAI_OK) {
         audio_codec_i2s_cfg_t i2s = {.port = (uint8_t)c->i2s_port, .rx_handle = a->rx, .tx_handle = a->tx};
-        audio_codec_i2c_cfg_t i2c = {
-            .port = 0, .addr = (uint8_t)((c->address ? c->address : ES8311_CODEC_DEFAULT_ADDR >> 1) << 1),
-            .bus_handle = xiaotai_i2c_bus_native(c->bus),
-            .clock_speed_hz = (int)(c->i2c_hz ? c->i2c_hz : xiaotai_i2c_bus_hz(c->bus)),
-        };
+        const uint8_t codec_addr = (uint8_t)((c->address ? c->address : ES8311_CODEC_DEFAULT_ADDR >> 1) << 1);
         if (!c->adc_address) a->data = audio_codec_new_i2s_data(&i2s);
-        a->ctrl = audio_codec_new_i2c_ctrl(&i2c);
+        a->ctrl = locked_i2c_ctrl_new(c->bus, codec_addr, c->i2c_hz);
         a->gpio = audio_codec_new_gpio();
         if ((!c->adc_address && !a->data) || !a->ctrl || !a->gpio) result = XIAOTAI_ERR_NO_MEM;
     }

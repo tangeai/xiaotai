@@ -19,6 +19,7 @@
 #include "esp_lcd_panel_ops.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "i2c_bus_esp.h"
 #include "xiaotai/port/mem.h"
 
 #define TOUCH_DEFAULT_ADDRESS 0x38
@@ -65,7 +66,7 @@ static bool on_transfer_done(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_even
 
 static xiaotai_err_t touch_read(spi_lcd_t *d, uint8_t reg, uint8_t *data, size_t size)
 {
-    return from_esp(i2c_master_transmit_receive(d->touch, &reg, 1, data, size, TOUCH_TIMEOUT_MS));
+    return xiaotai_i2c_bus_esp_transmit_receive(d->config.touch_bus, d->touch, &reg, 1, data, size, TOUCH_TIMEOUT_MS);
 }
 
 static xiaotai_err_t open_touch(spi_lcd_t *d)
@@ -80,17 +81,15 @@ static xiaotai_err_t open_touch(spi_lcd_t *d)
         gpio_set_level(c->touch_reset_pin, 1);
         vTaskDelay(pdMS_TO_TICKS(200));
     }
-    const i2c_device_config_t device = {
-        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
-        .device_address = c->touch_address ? c->touch_address : TOUCH_DEFAULT_ADDRESS,
-        .scl_speed_hz = xiaotai_i2c_bus_hz(c->touch_bus),
-    };
-    xiaotai_err_t err = from_esp(i2c_master_bus_add_device(xiaotai_i2c_bus_native(c->touch_bus), &device, &d->touch));
+    const uint8_t address = c->touch_address ? c->touch_address : TOUCH_DEFAULT_ADDRESS;
+    void *dev = NULL;
+    xiaotai_err_t err = xiaotai_i2c_bus_esp_add_device(c->touch_bus, address, xiaotai_i2c_bus_hz(c->touch_bus), &dev);
     if (err != XIAOTAI_OK) return err;
+    d->touch = (i2c_master_dev_handle_t)dev;
     err = touch_read(d, 0xA3, &d->touch_chip, 1);              /* chip id */
     if (err == XIAOTAI_OK) err = touch_read(d, 0xA8, &d->touch_vendor, 1);  /* vendor id */
     if (err != XIAOTAI_OK) {
-        i2c_master_bus_rm_device(d->touch);
+        (void)xiaotai_i2c_bus_esp_rm_device(c->touch_bus, d->touch);
         d->touch = NULL;
     }
     return err;
@@ -114,7 +113,7 @@ static uint32_t backlight_pwm_duty(uint8_t percent, bool active_low)
 
 static void close_all(spi_lcd_t *d)
 {
-    if (d->touch) i2c_master_bus_rm_device(d->touch);
+    if (d->touch) (void)xiaotai_i2c_bus_esp_rm_device(d->config.touch_bus, d->touch);
     if (d->panel) esp_lcd_panel_del(d->panel);
     if (d->io) esp_lcd_panel_io_del(d->io);
     if (d->ext_cs_selected) {

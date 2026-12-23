@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "sdkconfig.h"
+#include "../../esp-idf/i2c_bus_esp.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
 
@@ -66,9 +67,16 @@ static xiaotai_err_t open_camera(void *self, const xiaotai_camera_mode_t *mode)
         .pixel_format = PIXFORMAT_YUV422, .frame_size = FRAMESIZE_QVGA, .jpeg_quality = 12,
         .fb_count = c->buffers, .fb_location = CAMERA_FB_IN_PSRAM, .grab_mode = CAMERA_GRAB_LATEST,
     };
-    /* The SCCB goes through the I2C port the board opened. */
+    /* The SCCB goes through the I2C port the board opened; hold the shared bus
+     * lock while esp_camera_init() probes and configures the sensor over SCCB. */
     native.sccb_i2c_port = xiaotai_i2c_bus_port(c->sccb);
+    const xiaotai_err_t lock_err = xiaotai_i2c_bus_esp_lock(c->sccb);
+    if (lock_err != XIAOTAI_OK) {
+        d->last_error = lock_err;
+        return lock_err;
+    }
     const esp_err_t err = esp_camera_init(&native);
+    xiaotai_i2c_bus_esp_unlock(c->sccb);
     if (err != ESP_OK) {
         d->last_error = err == ESP_ERR_NO_MEM ? XIAOTAI_ERR_NO_MEM : XIAOTAI_ERR_NOT_FOUND;
         return d->last_error;
@@ -90,7 +98,10 @@ static xiaotai_err_t close_camera(void *self)
     dvp_t *d = self;
     if (d->loan) return XIAOTAI_ERR_INVALID_STATE;
     if (!d->open) return XIAOTAI_OK;
+    const xiaotai_err_t lock_err = xiaotai_i2c_bus_esp_lock(d->config.sccb);
+    if (lock_err != XIAOTAI_OK) return lock_err;
     const esp_err_t err = esp_camera_deinit();
+    xiaotai_i2c_bus_esp_unlock(d->config.sccb);
     d->open = false;
     return err == ESP_OK ? XIAOTAI_OK : XIAOTAI_FAIL;
 }
