@@ -8,10 +8,11 @@
  *
  * The panel's chip select, the speaker amplifier and the camera supply sit on
  * a PCA9557 I/O expander (I2C0, 0x19): IO0 panel CS (low selects), IO1
- * amplifier (high on), IO2 camera supply (low on). The panel is the only
- * device on its SPI bus, so the board selects it once and keeps it selected;
- * the audio part switches the amplifier and the camera part the camera supply
- * through the board (expander_line). */
+ * amplifier (high on), IO2 camera supply (low on). Panel CS stays high
+ * (deselected) during boot and SPI3 Mode 2 setup/reset, then is pulled low by
+ * xiaotai_board_spi_lcd_select() right before esp_lcd_panel_init() (matching
+ * the verified 2.x sequence); the audio and camera parts switch their lines
+ * through expander_line() while keeping s_levels synchronized. */
 #include <stdbool.h>
 #include <stdio.h>
 
@@ -22,16 +23,19 @@
 #include "xiaotai/drivers/display_st7789.h"
 #include "xiaotai/drivers/i2c_bus.h"
 #include "xiaotai/drivers/network_wifi.h"
+#include "xiaotai/port/os.h"
 
 #define EXPANDER_ADDRESS 0x19
 #define EXPANDER_OUTPUT 0x01
 #define EXPANDER_CONFIG 0x03
-/* Outputs: IO0 low (panel selected), IO1 low (amplifier off), IO2 high
- * (camera off). Directions: IO0..IO2 outputs, the rest inputs as at reset. */
-#define EXPANDER_LEVELS 0x04
-#define EXPANDER_DIRECTIONS 0xf8
+#define LINE_LCD_CS 0x01U
 #define LINE_AMP 0x02U
 #define LINE_CAMERA_OFF 0x04U
+/* Outputs: IO0 high (panel deselected until SPI3 Mode 2 clock polarity settles),
+ * IO1 low (amplifier off), IO2 high (camera off).
+ * Directions: IO0..IO2 outputs, the rest inputs as at reset. */
+#define EXPANDER_LEVELS (LINE_LCD_CS | LINE_CAMERA_OFF)
+#define EXPANDER_DIRECTIONS 0xf8
 
 static xiaotai_i2c_bus_t *s_i2c;
 static const xiaotai_display_t *s_display;
@@ -40,28 +44,44 @@ static const xiaotai_input_t *s_key;
 static const xiaotai_audio_input_t *s_mic;
 static const xiaotai_audio_output_t *s_speaker;
 static const xiaotai_camera_t *s_camera;
-/* What the expander's output register holds. The amplifier (audio task) and
- * the camera supply (camera worker) change their own line; each change is one
- * register write of the whole byte. */
-static volatile uint8_t s_levels = EXPANDER_LEVELS;
+/* What the expander's output register holds. Display CS, amplifier (audio
+ * task) and camera supply (camera worker) share this byte under a mutex. */
+static xiaotai_mutex_t s_expander_lock;
+static bool s_expander_lock_ready;
+static uint8_t s_levels = EXPANDER_LEVELS;
 
 static xiaotai_err_t expander(void)
 {
+    if (!s_expander_lock_ready) {
+        const xiaotai_err_t lock_err = xiaotai_mutex_init(&s_expander_lock);
+        if (lock_err != XIAOTAI_OK) return lock_err;
+        s_expander_lock_ready = true;
+    }
     /* Levels before directions, so no pin glitches when it turns to output. */
     const uint8_t levels[] = {EXPANDER_OUTPUT, EXPANDER_LEVELS};
     const uint8_t directions[] = {EXPANDER_CONFIG, EXPANDER_DIRECTIONS};
     xiaotai_err_t err = xiaotai_i2c_bus_write(s_i2c, EXPANDER_ADDRESS, levels, sizeof(levels));
     if (err == XIAOTAI_OK) err = xiaotai_i2c_bus_write(s_i2c, EXPANDER_ADDRESS, directions, sizeof(directions));
+    if (err == XIAOTAI_OK) s_levels = EXPANDER_LEVELS;
     return err;
 }
 
 static xiaotai_err_t expander_line(uint8_t line, bool high)
 {
+    if (!s_i2c || !s_expander_lock_ready) return XIAOTAI_ERR_INVALID_STATE;
+    if (!xiaotai_mutex_lock(&s_expander_lock, XIAOTAI_WAIT_FOREVER)) return XIAOTAI_ERR_TIMEOUT;
     const uint8_t levels = high ? (uint8_t)(s_levels | line) : (uint8_t)(s_levels & ~line);
     const uint8_t write[] = {EXPANDER_OUTPUT, levels};
     const xiaotai_err_t err = xiaotai_i2c_bus_write(s_i2c, EXPANDER_ADDRESS, write, sizeof(write));
     if (err == XIAOTAI_OK) s_levels = levels;
+    xiaotai_mutex_unlock(&s_expander_lock);
     return err;
+}
+
+xiaotai_err_t xiaotai_board_spi_lcd_select(bool selected);
+xiaotai_err_t xiaotai_board_spi_lcd_select(bool selected)
+{
+    return expander_line(LINE_LCD_CS, !selected);
 }
 
 static xiaotai_err_t amplifier(void *ctx, bool on)
@@ -93,9 +113,10 @@ static xiaotai_err_t init(void *ctx)
         .native_width = 240, .native_height = 320,
         .invert = true, .swap_xy = true, .mirror_x = true,
         .transfer_pixels = 320 * 10,
-        /* Timer and channel 0: the 2.x board kept 1 for the camera's clock. */
-        .backlight_pin = 42, .backlight_active_low = true, .backlight_hz = 5000,
-        .backlight_timer = 0, .backlight_channel = 0,
+        /* GPIO42 drives the SI2301C active-low high-side MOSFET gate: fixed GPIO
+         * level (backlight_hz = 0) matches the verified 2.x board drive and avoids
+         * LEDC timer/clock contention with the DVP camera XCLK. */
+        .backlight_pin = 42, .backlight_active_low = true, .backlight_hz = 0,
         /* The controller reports the native frame turned: mirror x, then swap. */
         .touch_bus = s_i2c, .touch_reset_pin = -1,
         .touch_mirror_x = true, .touch_swap_xy = true,

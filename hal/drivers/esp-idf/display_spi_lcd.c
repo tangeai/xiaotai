@@ -25,14 +25,14 @@
 #define TOUCH_TIMEOUT_MS 50
 #define TRANSFER_TIMEOUT_MS 1000
 #define BACKLIGHT_BITS LEDC_TIMER_10_BIT
-#define BACKLIGHT_MAX ((1u << 10) - 1u)
+#define BACKLIGHT_FULL (1u << 10)
 
 typedef struct {
     xiaotai_display_t part;
     xiaotai_display_spi_lcd_config_t config;
     const char *name;
     xiaotai_spi_lcd_new_panel_t new_panel;
-    bool open, bus_ready, backlight_ready;
+    bool open, bus_ready, backlight_ready, ext_cs_selected;
     esp_lcd_panel_io_handle_t io;
     esp_lcd_panel_handle_t panel;
     i2c_master_dev_handle_t touch;
@@ -96,13 +96,40 @@ static xiaotai_err_t open_touch(spi_lcd_t *d)
     return err;
 }
 
+xiaotai_err_t xiaotai_board_spi_lcd_select(bool selected);
+/* Optional board hook for panels whose chip-select sits on an I/O expander
+ * (cs_pin < 0): asserted after SPI bus + panel_reset establish the bus idle
+ * clock polarity (e.g. SPI Mode 2 CPOL=1) and deasserted on rollback. */
+__attribute__((weak)) xiaotai_err_t xiaotai_board_spi_lcd_select(bool selected)
+{
+    (void)selected;
+    return XIAOTAI_OK;
+}
+
+static uint32_t backlight_pwm_duty(uint8_t percent, bool active_low)
+{
+    const uint32_t on_duty = (BACKLIGHT_FULL * percent + 50u) / 100u;
+    return active_low ? (BACKLIGHT_FULL - on_duty) : on_duty;
+}
+
 static void close_all(spi_lcd_t *d)
 {
     if (d->touch) i2c_master_bus_rm_device(d->touch);
     if (d->panel) esp_lcd_panel_del(d->panel);
     if (d->io) esp_lcd_panel_io_del(d->io);
+    if (d->ext_cs_selected) {
+        (void)xiaotai_board_spi_lcd_select(false);
+        d->ext_cs_selected = false;
+    }
     if (d->bus_ready) spi_bus_free(d->config.spi_host);
-    if (d->backlight_ready) ledc_stop(LEDC_LOW_SPEED_MODE, d->config.backlight_channel, d->config.backlight_active_low);
+    if (d->backlight_ready) {
+        const uint32_t off_level = d->config.backlight_active_low ? 1u : 0u;
+        if (d->config.backlight_hz == 0u) {
+            gpio_set_level(d->config.backlight_pin, off_level);
+        } else {
+            ledc_stop(LEDC_LOW_SPEED_MODE, d->config.backlight_channel, off_level);
+        }
+    }
     d->touch = NULL;
     d->panel = NULL;
     d->io = NULL;
@@ -113,13 +140,23 @@ static xiaotai_err_t open_backlight(spi_lcd_t *d)
 {
     const xiaotai_display_spi_lcd_config_t *c = &d->config;
     if (c->backlight_pin < 0) return XIAOTAI_OK;
+    if (c->backlight_hz == 0u) {
+        const uint32_t off_level = c->backlight_active_low ? 1u : 0u;
+        const gpio_config_t pin = {.pin_bit_mask = 1ull << c->backlight_pin, .mode = GPIO_MODE_OUTPUT};
+        esp_err_t err = gpio_set_level(c->backlight_pin, off_level);
+        if (err == ESP_OK) err = gpio_config(&pin);
+        if (err == ESP_OK) err = gpio_set_level(c->backlight_pin, off_level);
+        d->backlight_ready = err == ESP_OK;
+        return from_esp(err);
+    }
     const ledc_timer_config_t timer = {
         .speed_mode = LEDC_LOW_SPEED_MODE, .duty_resolution = BACKLIGHT_BITS, .timer_num = c->backlight_timer,
         .freq_hz = c->backlight_hz, .clk_cfg = LEDC_AUTO_CLK,
     };
     const ledc_channel_config_t channel = {
         .gpio_num = c->backlight_pin, .speed_mode = LEDC_LOW_SPEED_MODE, .channel = c->backlight_channel,
-        .timer_sel = c->backlight_timer, .duty = 0, .flags.output_invert = c->backlight_active_low,
+        .timer_sel = c->backlight_timer, .duty = backlight_pwm_duty(0u, c->backlight_active_low),
+        .flags.output_invert = 0,
     };
     esp_err_t err = ledc_timer_config(&timer);
     if (err == ESP_OK) err = ledc_channel_config(&channel);
@@ -132,36 +169,45 @@ static xiaotai_err_t display_open(void *self, xiaotai_display_handles_t *handles
     spi_lcd_t *d = self;
     const xiaotai_display_spi_lcd_config_t *c = &d->config;
     if (!d->open) {
-        const spi_bus_config_t bus = {
-            .sclk_io_num = c->sclk_pin, .mosi_io_num = c->mosi_pin, .miso_io_num = -1,
-            .quadwp_io_num = -1, .quadhd_io_num = -1, .max_transfer_sz = (int)(c->transfer_pixels * 2),
-        };
-        esp_err_t err = spi_bus_initialize(c->spi_host, &bus, SPI_DMA_CH_AUTO);
-        d->bus_ready = err == ESP_OK;
-        if (err == ESP_OK) {
-            const esp_lcd_panel_io_spi_config_t io = {
-                .cs_gpio_num = c->cs_pin, .dc_gpio_num = c->dc_pin, .spi_mode = c->spi_mode, .pclk_hz = c->hz,
-                .trans_queue_depth = 10, .on_color_trans_done = on_transfer_done, .user_ctx = d,
-                .lcd_cmd_bits = 8, .lcd_param_bits = 8,
+        xiaotai_err_t result = open_backlight(d);
+        if (result == XIAOTAI_OK) {
+            const spi_bus_config_t bus = {
+                .sclk_io_num = c->sclk_pin, .mosi_io_num = c->mosi_pin, .miso_io_num = -1,
+                .quadwp_io_num = -1, .quadhd_io_num = -1, .max_transfer_sz = (int)(c->transfer_pixels * 2),
             };
-            err = esp_lcd_new_panel_io_spi((esp_lcd_spi_bus_handle_t)c->spi_host, &io, &d->io);
+            esp_err_t err = spi_bus_initialize(c->spi_host, &bus, SPI_DMA_CH_AUTO);
+            d->bus_ready = err == ESP_OK;
+            if (err == ESP_OK) {
+                const esp_lcd_panel_io_spi_config_t io = {
+                    .cs_gpio_num = c->cs_pin, .dc_gpio_num = c->dc_pin, .spi_mode = c->spi_mode, .pclk_hz = c->hz,
+                    .trans_queue_depth = 10, .on_color_trans_done = on_transfer_done, .user_ctx = d,
+                    .lcd_cmd_bits = 8, .lcd_param_bits = 8,
+                };
+                err = esp_lcd_new_panel_io_spi((esp_lcd_spi_bus_handle_t)c->spi_host, &io, &d->io);
+            }
+            if (err == ESP_OK) {
+                const esp_lcd_panel_dev_config_t dev = {
+                    .reset_gpio_num = c->reset_pin,
+                    .rgb_ele_order = c->bgr ? LCD_RGB_ELEMENT_ORDER_BGR : LCD_RGB_ELEMENT_ORDER_RGB,
+                    .bits_per_pixel = 16,
+                };
+                err = d->new_panel(d->io, &dev, &d->panel);
+            }
+            if (err == ESP_OK) err = esp_lcd_panel_reset(d->panel);
+            result = from_esp(err);
         }
-        if (err == ESP_OK) {
-            const esp_lcd_panel_dev_config_t dev = {
-                .reset_gpio_num = c->reset_pin,
-                .rgb_ele_order = c->bgr ? LCD_RGB_ELEMENT_ORDER_BGR : LCD_RGB_ELEMENT_ORDER_RGB,
-                .bits_per_pixel = 16,
-            };
-            err = d->new_panel(d->io, &dev, &d->panel);
+        if (result == XIAOTAI_OK && c->cs_pin < 0) {
+            result = xiaotai_board_spi_lcd_select(true);
+            if (result == XIAOTAI_OK) d->ext_cs_selected = true;
         }
-        if (err == ESP_OK) err = esp_lcd_panel_reset(d->panel);
-        if (err == ESP_OK) err = esp_lcd_panel_init(d->panel);
-        if (err == ESP_OK) err = esp_lcd_panel_invert_color(d->panel, c->invert);
-        if (err == ESP_OK) err = esp_lcd_panel_swap_xy(d->panel, c->swap_xy);
-        if (err == ESP_OK) err = esp_lcd_panel_mirror(d->panel, c->mirror_x, c->mirror_y);
-        if (err == ESP_OK) err = esp_lcd_panel_disp_on_off(d->panel, true);
-        xiaotai_err_t result = from_esp(err);
-        if (result == XIAOTAI_OK) result = open_backlight(d);
+        if (result == XIAOTAI_OK) {
+            esp_err_t err = esp_lcd_panel_init(d->panel);
+            if (err == ESP_OK) err = esp_lcd_panel_invert_color(d->panel, c->invert);
+            if (err == ESP_OK) err = esp_lcd_panel_swap_xy(d->panel, c->swap_xy);
+            if (err == ESP_OK) err = esp_lcd_panel_mirror(d->panel, c->mirror_x, c->mirror_y);
+            if (err == ESP_OK) err = esp_lcd_panel_disp_on_off(d->panel, true);
+            result = from_esp(err);
+        }
         if (result == XIAOTAI_OK && c->touch_bus) result = d->touch_error = open_touch(d);
         if (result != XIAOTAI_OK) {
             close_all(d);
@@ -186,9 +232,14 @@ static xiaotai_err_t display_set_backlight(void *self, uint8_t percent)
     if (!d->open) return XIAOTAI_ERR_INVALID_STATE;
     if (percent > 100) return XIAOTAI_ERR_INVALID_ARG;
     if (!d->backlight_ready) return XIAOTAI_OK;
-    const uint32_t duty = (BACKLIGHT_MAX * percent + 50u) / 100u;
-    esp_err_t err = ledc_set_duty(LEDC_LOW_SPEED_MODE, d->config.backlight_channel, duty);
-    if (err == ESP_OK) err = ledc_update_duty(LEDC_LOW_SPEED_MODE, d->config.backlight_channel);
+    const xiaotai_display_spi_lcd_config_t *c = &d->config;
+    if (c->backlight_hz == 0u) {
+        const uint32_t level = ((percent > 0u) != c->backlight_active_low) ? 1u : 0u;
+        return from_esp(gpio_set_level(c->backlight_pin, level));
+    }
+    const uint32_t duty = backlight_pwm_duty(percent, c->backlight_active_low);
+    esp_err_t err = ledc_set_duty(LEDC_LOW_SPEED_MODE, c->backlight_channel, duty);
+    if (err == ESP_OK) err = ledc_update_duty(LEDC_LOW_SPEED_MODE, c->backlight_channel);
     return from_esp(err);
 }
 
@@ -204,7 +255,8 @@ static xiaotai_err_t display_present(void *self, const xiaotai_rect_t *area, con
     if (!rows) return XIAOTAI_ERR_INVALID_ARG;
     const uint8_t *source = pixels;
     for (uint16_t y = 0; y < area->height; y = (uint16_t)(y + rows)) {
-        const uint16_t n = (uint16_t)(area->height - y < rows ? area->height - y : rows);
+        const uint32_t remaining = (uint32_t)(area->height - y);
+        const uint16_t n = (uint16_t)(remaining < rows ? remaining : rows);
         xSemaphoreTake(d->done, 0);
         const esp_err_t err = esp_lcd_panel_draw_bitmap(d->panel, area->x, area->y + y, area->x + area->width,
                                                        area->y + y + n, source + (size_t)y * area->width * 2u);
@@ -264,7 +316,7 @@ xiaotai_err_t xiaotai_display_spi_lcd_create(const xiaotai_display_spi_lcd_confi
         .pixel = XIAOTAI_PIXEL_RGB565, .touch = config->touch_bus != NULL, .render = XIAOTAI_RENDER_PARTIAL,
         .buffer_align = 4, .transfer_pixels = config->transfer_pixels,
         .flags = XIAOTAI_DISPLAY_SWAP_BYTES | XIAOTAI_DISPLAY_DMA_BUFFER |
-                 (config->backlight_pin >= 0 ? XIAOTAI_DISPLAY_DIMMABLE : 0u),
+                 (config->backlight_pin >= 0 && config->backlight_hz > 0u ? XIAOTAI_DISPLAY_DIMMABLE : 0u),
     };
     d->part.open = display_open;
     d->part.set_backlight = display_set_backlight;
