@@ -512,17 +512,6 @@ xiaotai_err_t xiaotai_live_business_install(xiaotai_live_snapshot_fn snapshot, c
     return XIAOTAI_OK;
 }
 
-void xiaotai_live_reset(void)
-{
-    live_lock_ensure();
-    live_session_prepare_reset();
-    live_lock_acquire();
-    live_session_reset_timers_locked();
-    xiaotai_live_wipe(&g_live, sizeof g_live);
-    live_lock_release();
-    live_diag_reset();
-}
-
 void xiaotai_live_set_assembly(const xiaotai_live_assembly_hooks_t *hooks)
 {
     live_lock_acquire();
