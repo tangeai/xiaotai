@@ -806,11 +806,13 @@ static void test_mid_frame_busy_blocks_stale_touch(void)
      * Tapping (280, 184) during mid-frame BUSY MUST NOT misfire Settings VIEW_OPEN! */
     memset(&g_snap, 0, sizeof g_snap);
     g_snap.revision = 501U;
+    g_snap.call.end_reason = XIAOTAI_UI_CLOUD_FAILED;
     g_snap.online = 1U;
     g_snap.resident = 1U;
     g_snap.volume_percent = 50U;
     g_snap.contacts_generation = 10U;
-    g_snap.device_count = 1U;
+    g_snap.device_count = 2U;
+    g_contacts[1] = (xiaotai_ui_contact_t){.name = "Carol"};
     g_contacts[0] = (xiaotai_ui_contact_t){.online_known = true, .online = true, .name = "Alice"};
 
     g_strip10_present_calls = 0U;
@@ -841,6 +843,7 @@ static void test_mid_frame_busy_blocks_stale_touch(void)
     assert(xiaotai_live_ui_step(&screen, &painted, &acted) == XIAOTAI_OK && painted && !acted);
     assert(g_post_count == 0U && screen.drawn && !screen.in_progress);
 
+    assert(strstr(xiaotai_live_screen_view(&screen)->lines[0].text, "失败"));
     /* Finger lift, then tap on completed Contacts page (slot 0: 呼叫 1) works normally. */
     g_next_input = (xiaotai_live_input_t){0};
     assert(xiaotai_live_ui_poll_input(&screen, NULL, &acted) == XIAOTAI_OK && !acted);
@@ -851,6 +854,15 @@ static void test_mid_frame_busy_blocks_stale_touch(void)
     assert(g_post_count == 1U && g_last_post.action == XIAOTAI_UI_DIAL && g_last_post.generation == 10U &&
            g_last_post.value == 0U);
 
+    g_next_input = (xiaotai_live_input_t){0};
+    assert(!xiaotai_live_ui_poll_input(&screen, NULL, &acted));
+    g_next_input = (xiaotai_live_input_t){.x = 319, .y = screen.lines_rect.y + screen.line_height, .down = true};
+    assert(!xiaotai_live_ui_poll_input(&screen, NULL, &acted) && acted);
+    assert(g_last_post.action == XIAOTAI_UI_DIAL && g_last_post.value == 0 && g_last_post.generation == 10);
+    assert(g_post_count == 2);
+    assert(!xiaotai_live_screen_touch(&screen, 0, screen.lines_rect.y + 3 * screen.line_height - 1, &hit) && hit);
+    assert(g_last_post.value == 1 && g_last_post.generation == 10);
+    assert(!xiaotai_live_screen_touch(&screen, 0, screen.lines_rect.y + 3 * screen.line_height, &hit) && !hit);
     /* Release finger before Case 2. */
     g_next_input = (xiaotai_live_input_t){0};
     assert(xiaotai_live_ui_poll_input(&screen, NULL, &acted) == XIAOTAI_OK && !acted);
@@ -868,6 +880,7 @@ static void test_mid_frame_busy_blocks_stale_touch(void)
     /* Tapping call button during mid-frame BUSY posts ZERO commands; step finishes painting Bob. */
     g_post_count = 0U;
     hit = true;
+    assert(!xiaotai_live_screen_touch(&screen, 0, screen.lines_rect.y + screen.line_height, &hit) && !hit);
     assert(xiaotai_live_screen_touch(&screen, call_x, call_y, &hit) == XIAOTAI_OK && !hit && g_post_count == 0U);
     g_strip10_busy_once_y = -1;
     g_next_input = (xiaotai_live_input_t){.x = call_x, .y = call_y, .down = true};

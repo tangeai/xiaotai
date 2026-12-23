@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "cloud_internal.h"
+#include "xiaotai/port/log.h"
 #include "cloud_codec.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/port/http.h"
@@ -129,6 +130,7 @@ static xiaotai_err_t payload(const Input *a, Request *r, size_t *len)
 
 static xiaotai_err_t read_text(Request *r, const char *path, char *out, size_t cap)
 {
+    r->failed_field = path;
     xiaotai_err_t e = xiaotai_json_string(&r->doc, xiaotai_json_find(&r->doc, 0, path), out, cap, NULL);
     return e || !*out ? XIAOTAI_ERR_INVALID_RESPONSE : 0;
 }
@@ -137,18 +139,33 @@ static xiaotai_err_t decode(Session *s, const Input *a, Request *r)
     xiaotai_err_t e;
     if (a->op == ASSIGN) {
         xiaotai_cloud_service_room room = {0};
+        r->failed_field = "data";
         int data = xiaotai_json_get(&r->doc, 0, "data");
         if (data < 0 || (r->tokens[data].type != XIAOTAI_JSON_OBJECT && r->tokens[data].type != XIAOTAI_JSON_NULL))
             return XIAOTAI_ERR_INVALID_RESPONSE;
         int i = xiaotai_json_find(&r->doc, 0, "data.room_id");
-        if (i >= 0 && r->tokens[i].type != XIAOTAI_JSON_NULL) {
+        int desired = xiaotai_json_get(&r->doc, data, "desired_state");
+        bool want_assigned = false;
+        if (desired >= 0) {
+            char state[16];
+            if ((e = read_text(r, "data.desired_state", state, sizeof state))) return e;
+            want_assigned = !strcmp(state, "joined");
+        } else {
+            /* Legacy replies omit desired_state and indicate assignment by id. */
+            want_assigned = i >= 0 && r->tokens[i].type != XIAOTAI_JSON_NULL;
+        }
+        if (want_assigned) {
             if ((e = read_text(r, "data.room_id", room.id, sizeof room.id)))
                 return e;
             int code = xiaotai_json_find(&r->doc, 0, "data.room_code");
             if (code >= 0 && r->tokens[code].type != XIAOTAI_JSON_NULL &&
                 (e = read_text(r, "data.room_code", room.code, sizeof room.code)))
                 return e;
-            if (xiaotai_json_int(&r->doc, xiaotai_json_find(&r->doc, 0, "data.assignment_version"), &room.version))
+            r->failed_field = "data.room_code";
+            if (desired >= 0 && decimal_field(room.code, 6)) return XIAOTAI_ERR_INVALID_RESPONSE;
+            r->failed_field = "data.assignment_version";
+            if (xiaotai_json_int(&r->doc, xiaotai_json_find(&r->doc, 0, "data.assignment_version"), &room.version) ||
+                room.version < 0)
                 return XIAOTAI_ERR_INVALID_RESPONSE;
             room.assigned = true;
         }
@@ -217,7 +234,7 @@ static xiaotai_err_t request(Session *s, const Input *a, Request *r)
                          .timeout_ms = s->opts.http_ms};
     bool get = a->op == ASSIGN;
     e = xiaotai_api_session(&api, service(s, "call"), paths[a->op], s->token, get ? NULL : r->json, get ? 0 : len,
-                            &size, NULL);
+                            &size, &r->result);
     // This transport buffer is internal. A remote body that cannot fit
     // cannot be repaired by increasing a caller's output capacity.
     if (e == XIAOTAI_ERR_INVALID_SIZE)
@@ -253,7 +270,15 @@ static xiaotai_err_t invoke(Session *s, Input a)
     Request *r = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof *r);
     if (!r)
         return XIAOTAI_ERR_NO_MEM;
+    const int64_t start = xiaotai_time_us();
     xiaotai_err_t e = request(s, &a, r);
+    if (e && (a.op == PROFILE || a.op == CALL || a.op == ASSIGN || a.op == CREATE || a.op == JOIN)) {
+        const xiaotai_api_result_t *res = &r->result;
+        XIAOTAI_LOGW("cloud", "%s http_status=%d has_code=%d code=%lld transport=%d elapsed_ms=%lld field=%s err=%d",
+                     a.op == PROFILE ? XIAOTAI_API_PATH_PROFILE : paths[a.op], res->status, res->has_code,
+                     (long long)res->code, (int)res->transport, (long long)((xiaotai_time_us() - start) / 1000),
+                     r->failed_field ? r->failed_field : (res->has_code ? "code" : "envelope"), (int)e);
+    }
     erase(r, sizeof *r);
     xiaotai_mem_free(r);
     return e;

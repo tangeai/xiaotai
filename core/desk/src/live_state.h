@@ -22,6 +22,9 @@
 
 typedef enum {
     LIVE_AI_IO_NONE = 0,
+    LIVE_CALL_SUBSCRIBE,
+    LIVE_ROOM_COMMAND,
+    LIVE_ROOM_LEAVE,
     LIVE_AI_IO_CONNECT,
     LIVE_AI_IO_HANDSHAKE,
     LIVE_AI_IO_SEND_CMD,
@@ -81,6 +84,12 @@ typedef struct {
     char call_peer_id[65];
     xiaotai_cloud_service_access_ref call_access_ref;
     bool call_has_access;
+    bool peer_answered, peer_confirmed, subscribing, subscribed;
+    uint32_t confirm_timer_id;
+    uint32_t room_timer_id;
+    int64_t room_deadline_us;
+    bool join_sent, leaving, mic_pending;
+    uint32_t mic_request;
     uint32_t ring_timer_id;
     uint32_t answer_timer_id;
     int64_t ring_deadline_us;

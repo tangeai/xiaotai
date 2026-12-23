@@ -311,6 +311,11 @@ static void on_contact(void *ctx, const char *line)
  * uses) until the contact is on the shown page, then dials it there. */
 static at_result_t call_contact(const xiaotai_at_io_t *io, const plain_t *cmd, const plain_args_t *args)
 {
+    if (!available("AT+CONTACTS PAGE") && !strcmp(cmd->name, "device-call") && args->argc) {
+        const char *id = args->argv[0];
+        bool numeric = *id && strspn(id, "0123456789") == strlen(id);
+        return run_at(io, numeric ? "AT+CALL INDEX $1" : "AT+CALL DIAL $1", args);
+    }
     if (!available("AT+CONTACTS PAGE") || !available(cmd->at)) return missing();
     const char *wanted = args->argc ? args->argv[0] : NULL;
     char name_hex[2 * 96 + 1];
@@ -429,8 +434,8 @@ static const plain_t s_plain[] = {
     {"room-status", "", "AT+ROOM", 0, 0, NULL},
     {"room-sync", "", "AT+ROOM REFRESH", 0, 0, NULL},
     {"room-join", "<code> [password]", "AT+ROOM JOIN $1 $2?", 1, 2, NULL},
-    {"room-talk-start", "", "AT+ROOM PTT 1", 0, 0, NULL},
-    {"room-talk-stop", "", "AT+ROOM PTT 0", 0, 0, NULL},
+    {"room-talk-start", "", "AT+ROOM TALK", 0, 0, NULL},
+    {"room-talk-stop", "", "AT+ROOM LISTEN", 0, 0, NULL},
     {"room-leave", "", "AT+ROOM LEAVE", 0, 0, NULL},
     {"ep-show", "", "AT+EP", 0, 0, NULL},
     {"ep-set", "<url>", "AT+EP SET $1", 1, 1, NULL},

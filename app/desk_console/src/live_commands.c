@@ -205,7 +205,12 @@ static bool live_commands_exec_core(const char *line, xiaotai_live_commands_writ
     char extra[72] = {0};
     const bool has_arg = next_token(&cursor, arg, sizeof arg);
     const bool has_extra = has_arg && next_token(&cursor, extra, sizeof extra);
-    const bool has_trailing = has_extra && has_more_tokens(cursor);
+    bool has_trailing = has_extra && has_more_tokens(cursor);
+    if (is_room && same_word(arg, "JOIN") && has_trailing && strlen(extra) == XIAOTAI_UI_ROOM_CODE_DIGITS) {
+        extra[XIAOTAI_UI_ROOM_CODE_DIGITS] = ',';
+        if (next_token(&cursor, extra + XIAOTAI_UI_ROOM_CODE_DIGITS + 1U, sizeof extra - XIAOTAI_UI_ROOM_CODE_DIGITS - 1U))
+            has_trailing = has_more_tokens(cursor);
+    }
 
     xiaotai_ui_snapshot_t snap;
     xiaotai_err_t err = read_snapshot(&snap);
@@ -253,7 +258,16 @@ static bool live_commands_exec_core(const char *line, xiaotai_live_commands_writ
         emit(write, ctx, out_line);
     } else if (err == XIAOTAI_OK && is_call) {
         if (has_arg) {
-            if (same_word(arg, "FIND")) {
+            if (same_word(arg, "INDEX")) {
+                unsigned idx = 0;
+                if (!has_extra || has_trailing) err = XIAOTAI_ERR_INVALID_ARG;
+                for (const char *p = extra; !err && *p; ++p) {
+                    if (*p < '0' || *p > '9') err = XIAOTAI_ERR_INVALID_ARG;
+                    else if ((idx = idx * 10U + (unsigned)(*p - '0')) >= snap.device_count)
+                        err = XIAOTAI_ERR_INVALID_ARG;
+                }
+                if (!err) err = post_ext(XIAOTAI_UI_DIAL, snap.contacts_generation, (uint16_t)idx);
+            } else if (same_word(arg, "FIND")) {
                 if (!has_extra || has_trailing) {
                     err = XIAOTAI_ERR_INVALID_ARG;
                 } else {
@@ -423,7 +437,7 @@ xiaotai_err_t xiaotai_live_commands_register(void)
         const char *help;
     } k_cmds[] = {
         {"AT+ROOM", "[START|JOIN <code>,<pin>|TALK|LISTEN|LEAVE]"},
-        {"AT+CALL", "[FIND <id>|DIAL <id>|VIDEO <id>|ANSWER|REJECT|HANGUP]"},
+        {"AT+CALL", "[INDEX <n>|FIND <id>|DIAL <id>|VIDEO <id>|ANSWER|REJECT|HANGUP]"},
         {"AT+BIND", "[CONFIRM|RETRY|CANCEL]"},
         {"AT+AI", "[START|SUBMIT|STOP]"},
         {"AT+VIEW", "[OPEN|CLOSE]"},
