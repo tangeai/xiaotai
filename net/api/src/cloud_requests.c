@@ -2,6 +2,7 @@
 #include "cloud_internal.h"
 #include "xiaotai/port/log.h"
 #include "cloud_codec.h"
+#include "../../signaling/internal/presence_frame.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/port/http.h"
 #include "xiaotai/port/clock.h"
@@ -17,9 +18,19 @@ static xiaotai_err_t profile(Session *s, const xiaotai_cloud_service_profile_fie
     if (err == XIAOTAI_OK && s->online_ready && s->online && len > 0) {
         /* MQTT alone needs the event discriminator. Reuse the response buffer. */
         static const char prefix[] = "{\"type\":\"device.profile\",";
+        _Static_assert(sizeof r->json + sizeof prefix <= PRESENCE_PROFILE_MAX, "profile exceeds MQTT budget");
+        _Static_assert(sizeof r->body >= PRESENCE_PROFILE_MAX, "profile staging buffer too small");
+        const size_t size = sizeof prefix - 2 + len;
         memcpy(r->body, prefix, sizeof prefix - 1);
         memcpy(r->body + sizeof prefix - 1, r->json + 1, len);
-        (void)xiaotai_presence_publish(s->online, r->body, sizeof prefix - 2 + len);
+        xiaotai_err_t sent = size <= XIAOTAI_PRESENCE_FRAME_MAX
+                                 ? xiaotai_presence_publish(s->online, r->body, size)
+                                 : presence_publish_profile(s->online, r->body, size);
+        if (sent) {
+            r->failed_field = "mqtt.device.profile";
+            r->result.body_bytes = 0; /* The staging buffer no longer contains the HTTP response. */
+            return sent;
+        }
     }
     return err;
 }
@@ -817,6 +828,39 @@ xiaotai_err_t xiaotai_cloud_service_voip_call(Session *s, const xiaotai_cloud_se
     return cloud_leave(s, BUSINESS, e);
 }
 
+/* No room or server ID exists before the first ring. Keep the target
+ * ambiguous for one advertised ringing interval. Never evict a live guard. */
+static void remember_cancel(Session *s, const char *openid)
+{
+    const int64_t now = xiaotai_time_us();
+    const int64_t until = now + 30000000LL;
+    PendingCancel *slot = NULL;
+    for (size_t i = 0; i < sizeof s->ambiguous / sizeof s->ambiguous[0]; ++i) {
+        PendingCancel *p = &s->ambiguous[i];
+        if (p->until <= now) slot = p;
+        else if (!strcmp(p->openid, openid)) {
+            slot = p;
+            break;
+        }
+    }
+    if (slot) {
+        strcpy(slot->openid, openid);
+        slot->until = until;
+    } else {
+        /* Fail closed for uncorrelated replies when every slot is occupied. */
+        s->overflow_until = until;
+    }
+}
+
+static bool ambiguous_target(const Session *s, const char *openid)
+{
+    const int64_t now = xiaotai_time_us();
+    if (s->overflow_until > now) return true;
+    for (size_t i = 0; i < sizeof s->ambiguous / sizeof s->ambiguous[0]; ++i)
+        if (s->ambiguous[i].until > now && !strcmp(s->ambiguous[i].openid, openid)) return true;
+    return false;
+}
+
 xiaotai_err_t xiaotai_cloud_service_voip_cancel(Session *s, uint64_t attempt)
 {
     static const char path[] = "/v1/voip/device/cancel";
@@ -828,6 +872,7 @@ xiaotai_err_t xiaotai_cloud_service_voip_cancel(Session *s, uint64_t attempt)
     if (!s->online_ready || v->attempt != attempt)
         e = XIAOTAI_ERR_INVALID_STATE;
     else {
+        if (!*v->call && !*v->room) remember_cancel(s, v->openid);
         strcpy(s->signals.cancelled, v->call);
         strcpy(s->signals.cancelled_room, v->room);
         if (v->id && s->voip_access_id == v->id) invalidate_access(s);
@@ -960,6 +1005,9 @@ static xiaotai_err_t wx_notice(Session *s, const xiaotai_json_doc_t *doc, int ob
     xiaotai_err_t e = XIAOTAI_OK;
     if (!atomic_load(&s->receiving) || (*call && !strcmp(call, state->cancelled))) goto done;
     if (by_target && *room && !strcmp(room, state->cancelled_room)) goto done;
+    /* A buffered ring is checked again after the HTTP reply. Only an exact
+     * server ID may override a pending cancellation for this target. */
+    if ((by_target || (early && binding && !*call)) && ambiguous_target(s, openid)) goto done;
     if (candidate && (early || by_call) && binding && strcmp(openid, out->openid))
         goto done;
     if (early) {

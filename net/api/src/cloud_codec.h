@@ -15,7 +15,7 @@ static size_t decimal_length(const char *text)
 typedef struct {
     xiaotai_api_result_t result;
     const char *failed_field;
-    char json[2048], body[8192];
+    char json[2304], body[8192];
     xiaotai_json_token_t tokens[128];
     xiaotai_json_doc_t doc;
 } Request;
@@ -81,7 +81,6 @@ static bool scene(xiaotai_json_writer_t *w, const char *name, xiaotai_cloud_serv
         if (!c) continue;
         if (i < 2 ? c > CODEC(PCMA) : (c == CODEC(PCMA) || c > (voip ? CODEC(MJPEG) : CODEC(MJPEG_THEN_H264))))
             return false;
-        if (!voip && i >= 2 && c == CODEC(NONE)) continue;
         if (voip)
             xiaotai_json_put_string(w, keys[i], codec[c]);
         else {

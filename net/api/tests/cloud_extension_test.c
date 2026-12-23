@@ -24,6 +24,9 @@ typedef xiaotai_cloud_service_rtc_event Event;
 static const char *response, *expected_id;
 static bool reject_login, check_login;
 static const char *expected_profiles;
+static const char late_ring[] =
+    "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_from\":\"fixture\","
+    "\"wx_user_openid\":\"fallback\",\"wx_room_id\":\"old\",\"peer_id\":\"agent\",\"token\":\"access\"}}";
 static xiaotai_mqtt_t *early_ring;
 static void message(xiaotai_mqtt_t *client, bool notify, const char *json);
 static void stale_ring(xiaotai_mqtt_t *client)
@@ -44,7 +47,7 @@ static void http(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_http_h
     (void)ctx;
     const char *body = response;
     if (strstr(q->url, "/device/profile") || strstr(q->url, "/voip/device/call")) {
-        char json[2048] = {0};
+        char json[2304] = {0};
         assert(q->body_size < sizeof json);
         memcpy(json, q->body, q->body_size);
         if (strstr(q->url, "/device/profile")) {
@@ -54,6 +57,7 @@ static void http(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_http_h
             else
                 assert(!strstr(json, "\"profiles\""));
         } else if (strstr(json, "\"wx_user_openid\":\"fallback\"")) {
+            if (early_ring) message(early_ring, false, late_ring);
             assert(strstr(json, "\"wx_app_id\":\"\"") && strstr(json, "\"wx_model_id\":\"\""));
         } else if (strstr(json, "\"wx_user_openid\":\"bob\"")) {
             stale_ring(early_ring);
@@ -149,6 +153,7 @@ static CS(room_signal) room_event;
 static atomic_uint wx_count, wx_emitted, room_count;
 static CS(call_signal) calls[12];
 static atomic_uint signals, commands, keys, sent, received;
+static atomic_bool fatal_send;
 static atomic_bool lose_key, fail_send, hold_send;
 static xiaotai_signal_t changed;
 static void wait_count(atomic_uint *p, unsigned n)
@@ -519,6 +524,7 @@ static xiaotai_err_t send_frame(void *self, xiaotai_rtc_conn_t c, const xiaotai_
         xiaotai_signal_give(&dialing);
         assert(xiaotai_signal_take(&resume, 3000));
     }
+    if (atomic_exchange(&fatal_send, false)) return XIAOTAI_ERR_INVALID_STATE;
     if (fail_send && !hold_send) {
         fail_send = false;
         return XIAOTAI_ERR_BUSY;
@@ -801,7 +807,7 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
     profile = {.version = "3.0.0-dev",
                .chip = "model",
                .board = "board",
-               .stream = {2, 2, 0, 0, 1},
+               .stream = {2, 2, 0, 0, 0},
                .call = {1, 0, 0, 0, 0},
                .voip = {2, 0, 0, 3, 1}};
     response = "{\"code\":200}";
@@ -809,8 +815,9 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
                         "\"up_audio_streamid\":10,\"down_audio_streamid\":14},\"call\":{},"
                         "\"voip\":{\"up_video_mt\":\"h264\",\"down_video_mt\":\"none\",\"calling_timeout_sec\":30}}";
     assert(!CS(profile)(s, &profile));
-    profile.stream = (CS(profile_scene)){2, 2, 2, 3, 1};
-    profile.call = profile.voip = (CS(profile_scene)){2, 2, 2, 1, 1};
+    profile.stream = (CS(profile_scene)){2, 2, 2, 3, 0};
+    profile.call = (CS(profile_scene)){2, 2, 2, 0, 0};
+    profile.voip = (CS(profile_scene)){2, 2, 2, 1, 1};
     expected_profiles = "\"profiles\":{\"stream\":{\"up_audio_mt\":[\"alaw\"],\"down_audio_mt\":[\"alaw\"],"
                         "\"up_video_mt\":[\"h264\"],\"audio_rate\":8000,\"audio_channels\":1,\"up_audio_streamid\":10,"
                         "\"down_audio_streamid\":14,\"up_video_streamid\":11},\"call\":{\"up_audio_mt\":[\"alaw\"],"
@@ -818,6 +825,43 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
                         "\"voip\":{\"up_audio_mt\":\"alaw\",\"down_audio_mt\":\"alaw\",\"up_video_mt\":\"none\","
                         "\"down_video_mt\":\"none\",\"audio_rate\":8000,\"audio_channels\":1,\"calling_timeout_sec\":30}}";
     assert(!CS(profile)(s, &profile));
+    CS(profile_fields) withdraw = profile;
+    withdraw.stream = withdraw.call = (CS(profile_scene)){2, 0, 0, 1, 1};
+    const char *prior = expected_profiles;
+    expected_profiles = "\"stream\":{\"up_video_mt\":[],\"down_video_mt\":[],\"up_audio_streamid\":10,"
+                        "\"down_audio_streamid\":14},\"call\":{\"up_video_mt\":[],\"down_video_mt\":[]}";
+    assert(!CS(profile)(s, &withdraw));
+    expected_profiles = prior;
+    extern size_t profile_bytes;
+    extern xiaotai_err_t profile_error;
+    assert(profile_bytes && profile_bytes < 1024);
+    CS(profile_fields) large = profile;
+    memset(large.chip, 1, sizeof large.chip - 1);
+    memset(large.board, 1, sizeof large.board - 1);
+    memset(large.family, 1, sizeof large.family - 1);
+    memset(large.hw_rev, 1, sizeof large.hw_rev - 1);
+    large.stream.up_video = large.stream.down_video = 5;
+    large.call.up_video = large.call.down_video = 6;
+    expected_profiles = "\"up_video_mt\":[\"h264\",\"mjpeg\"],\"down_video_mt\":[\"h264\",\"mjpeg\"]";
+    assert(!CS(profile)(s, &large) && profile_bytes > 1024);
+    FILE *warnings = tmpfile();
+    int original = dup(STDERR_FILENO);
+    assert(warnings && original >= 0 && dup2(fileno(warnings), STDERR_FILENO) >= 0);
+    profile_error = XIAOTAI_ERR_INVALID_SIZE;
+    assert(CS(profile)(s, &large) == XIAOTAI_ERR_INVALID_SIZE);
+    expected_profiles = prior;
+    assert(CS(profile)(s, &profile) == XIAOTAI_ERR_INVALID_SIZE);
+    profile_error = XIAOTAI_OK;
+    fflush(stderr);
+    assert(dup2(original, STDERR_FILENO) >= 0);
+    close(original);
+    rewind(warnings);
+    for (unsigned i = 0; i < 2; ++i) {
+        char warning[512];
+        assert(fgets(warning, sizeof warning, warnings) && strstr(warning, "field=mqtt.device.profile") &&
+               strstr(warning, "err=") && !strstr(warning, "firmware_version") && !strstr(warning, "token"));
+    }
+    fclose(warnings);
     CS(profile_fields) variant = {.version = "3.0.0", .chip = "model", .board = "board"};
     expected_profiles = NULL;
     assert(!CS(profile)(s, &variant));
@@ -959,6 +1003,24 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
         wait_count(&wx_count, ++before);
         assert(wx.attempt == 45 + i && !CS(voip_cancel)(s, wx.attempt));
     }
+    /* Cancel before a room exists. Replay both sides of the next HTTP response. */
+    response = "{\"code\":200,\"data\":{}}";
+    assert(!CS(voip_call)(s, &fallback, 0, 47) && !CS(voip_cancel)(s, 47));
+    early_ring = one;
+    assert(!CS(voip_call)(s, &fallback, 0, 48));
+    early_ring = NULL;
+    assert(wx_emitted == before);
+    message(one, false, late_ring);
+    assert(wx_emitted == before && !CS(voip_cancel)(s, 48));
+    response = "{\"code\":200,\"data\":{\"call_id\":\"unique\"}}";
+    assert(!CS(voip_call)(s, &fallback, 0, 49));
+    message(one, false, late_ring);
+    assert(wx_emitted == before);
+    message(one, false,
+            "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_from\":\"fixture\",\"call_id\":\"unique\","
+            "\"wx_user_openid\":\"fallback\",\"wx_room_id\":\"fresh\",\"peer_id\":\"agent\",\"token\":\"access\"}}");
+    wait_count(&wx_count, ++before);
+    assert(wx.attempt == 49 && !CS(voip_access)(s, wx.ref, &access) && !CS(voip_cancel)(s, 49));
     response = "{\"code\":200,\"data\":{\"room_id\":\"current\",\"assignment_version\":1}}";
     CS(room) assigned;
     assert(!CS(room_assignment)(s, &assigned));
@@ -1459,10 +1521,41 @@ void cloud_extension_test(const char *only)
     assert(!xiaotai_mqtt_host_message(online_client, "device/sn_fixture/cmd", "{}", 2, 1, 5, false, false, NULL, 0));
     assert(xiaotai_signal_take(&frame, 3000));
     signal_cases(s, &options, &login, !only);
+    if (!only) {
+        expected_id = "rtc-only";
+        Access access;
+        uint8_t data[160] = {42};
+        xiaotai_media_frame_t audio = {XIAOTAI_FRAME_PCMA, data, sizeof data, 123, false};
+        xiaotai_cloud_media_bridge_options opt = {3, 9, down};
+        xiaotai_frame_sink_t sink;
+        assert(!CS(ai_access)(s, &access));
+        assert(!CS(rtc_start)(s, RTC(DIAL), 42));
+        expect(42, RTC(READY));
+        assert(!CS(rtc_connect)(s, 42, access.ref));
+        expect(42, RTC(CONNECTED));
+        assert(!xiaotai_cloud_media_bridge_bind(s, 42, &opt, &sink));
+        permit_stop = fatal_send = true;
+        assert(sink(42, &audio) == XIAOTAI_FRAME_OK);
+        expect(42, RTC(ENDED));
+        assert(last.result == XIAOTAI_FAIL && !fatal_send);
+        expect(42, RTC(CLOSED));
+        idle(s, 42);
+        expected_id = NULL;
+        permit_stop = false;
+    }
     uint64_t before, after;
     assert(!CS(online_generation)(s, &before));
-    heartbeat(s, 1);
+    heartbeat(s, 1); /* advances monotonic time by 31 seconds */
     unsigned arrivals = wx_count;
+    CS(voip_contact) retry = {.wx_user_openid = "fallback"};
+    response = "{\"code\":200,\"data\":{}}";
+    assert(!CS(voip_call)(s, &retry, 0, 50));
+    message(online_client, false,
+            "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_from\":\"fixture\","
+            "\"wx_user_openid\":\"fallback\",\"wx_room_id\":\"new\",\"peer_id\":\"agent\",\"token\":\"access\"}}");
+    wait_count(&wx_count, ++arrivals);
+    assert(wx.attempt == 50 && !CS(voip_cancel)(s, 50));
+    response = NULL;
     message(online_client, false,
             "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_room_id\":\"offline-A\","
             "\"peer_id\":\"agent\",\"token\":\"secret\"}}");

@@ -143,6 +143,7 @@ static void prod_http_responder(void *ctx, const xiaotai_http_host_request_t *q,
             char json[2048] = {0};
             assert(q->body && q->body_size < sizeof json);
             memcpy(json, q->body, q->body_size);
+            assert(!strstr(json, "\"up_video_mt\":[]") && !strstr(json, "\"down_video_mt\":[]"));
             assert(strstr(json, "\"stream\":{\"up_audio_mt\":[\"alaw\"]"));
             assert(strstr(json, "\"call\":{\"up_audio_mt\":[\"alaw\"]"));
             assert(strstr(json, "\"voip\":{\"up_audio_mt\":\"alaw\""));

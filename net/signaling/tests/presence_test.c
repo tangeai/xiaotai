@@ -378,6 +378,9 @@ static void frames(void)
     xiaotai_presence_stats_t stats;
     xiaotai_presence_stats(p, &stats);
     CHECK(stats.frames == 3 && stats.frames_rejected == 2 && stats.frames_sent == 2);
+    static char profile[PRESENCE_PROFILE_MAX + 1U];
+    CHECK(!presence_publish_profile(p, profile, PRESENCE_PROFILE_MAX));
+    CHECK(presence_publish_profile(p, profile, sizeof profile) == XIAOTAI_ERR_INVALID_ARG);
     CHECK(stats.signals == 1 && stats.subscribe_failures == 1 && stats.events_dropped == 0);
     CHECK(xiaotai_presence_stop(p) == XIAOTAI_OK);
     drain(NULL);

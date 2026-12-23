@@ -32,7 +32,14 @@ typedef struct {
     int64_t version;
     bool version_known;
 } Signals;
+typedef struct {
+    int64_t until;
+    char openid[65];
+} PendingCancel;
 struct xiaotai_cloud_service_session {
+    /* Protected by signal_busy. Preserve through a presence reconnect. */
+    PendingCancel ambiguous[4];
+    int64_t overflow_until;
     atomic_bool signal_busy;
     Signals signals;
     uint64_t voip_access_id;

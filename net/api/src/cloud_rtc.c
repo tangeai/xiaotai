@@ -864,7 +864,9 @@ static void transmit(Run *r, xiaotai_rtc_backend_t b, Lane *lane)
         XIAOTAI_LOGI("rtc", "first audio tx stream_id=%u err=%d", (unsigned)lane->frame.stream, (int)err);
     }
     /* Subscription may lag connection. Drop this frame without stalling the next one. */
-    if (err && (err == XIAOTAI_ERR_NOT_SUPPORTED || !current(r, r->conn))) {
+    const bool transient = err == XIAOTAI_ERR_BUSY || err == XIAOTAI_ERR_TIMEOUT;
+    if (err && (!transient || !current(r, r->conn))) {
+        XIAOTAI_LOGW("rtc", "send stopped stream_id=%u err=%d", (unsigned)lane->frame.stream, (int)err);
         r->delivery_failed = true;
     } else if (err && xiaotai_time_us() >= r->next_send_warning) {
         r->next_send_warning = after_ms(1000);
