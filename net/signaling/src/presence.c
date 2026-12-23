@@ -7,6 +7,7 @@
 #include "xiaotai/framework.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/signal_scan.h"
+#include "xiaotai/json.h"
 
 enum {
     ONLINE, OFFLINE, HEARTBEATS, SKIPPED, PUBLISH_FAILURES, SUBSCRIBE_FAILURES,
@@ -27,7 +28,9 @@ struct xiaotai_presence {
     uint32_t heartbeat_seq, online_seq;
     int32_t subscribe_id;
     xiaotai_signal_scan_t scan;
-    bool scanning;
+    bool scanning, collecting;
+    size_t notify_size, notify_total;
+    char notify[XIAOTAI_PRESENCE_FRAME_MAX];
     int32_t subscribe_count;
     /* The frame being gathered: valid while framing, frame_size bytes so far. */
     bool framing, frame_dropping;
@@ -145,6 +148,8 @@ static void on_frame(xiaotai_presence_t *p, const xiaotai_mqtt_event_t *event)
     if (p->receiver) {
         xiaotai_err_t e = p->receiver(p->receiver_ctx, p->frame, p->frame_size);
         if (e != XIAOTAI_ERR_NOT_FOUND) {
+            /* The private receiver may have consumed a credential-bearing invitation. */
+            memset(p->frame, 0, p->frame_size);
             if (e != XIAOTAI_OK) count(p, DROPPED);
             return;
         }
@@ -166,8 +171,20 @@ static void on_data(xiaotai_presence_t *p, const xiaotai_mqtt_event_t *event)
     if (event->offset == 0) {
         memset(&p->scan, 0, sizeof(p->scan));
         p->scanning = true;
+        p->notify_size = 0;
+        p->notify_total = event->total;
+        p->collecting = p->receiver && event->total <= sizeof p->notify && !event->retained;
     }
     if (!p->scanning) return; /* joined in the middle of a message */
+    if (p->collecting) {
+        if (event->offset != p->notify_size || event->total != p->notify_total ||
+            event->size > event->total - p->notify_size)
+            p->collecting = false;
+        else if (event->size) {
+            memcpy(p->notify + p->notify_size, event->data, event->size);
+            p->notify_size += event->size;
+        }
+    }
     xiaotai_signal_scan_feed(&p->scan, event->data, event->size);
     if (event->offset + event->size < event->total) return;
     p->scanning = false;
@@ -176,6 +193,18 @@ static void on_data(xiaotai_presence_t *p, const xiaotai_mqtt_event_t *event)
         return;
     }
     const bool unbind = xiaotai_signal_scan_unbind(&p->scan);
+    if (!unbind && p->collecting && p->notify_size == p->notify_total) {
+        xiaotai_json_token_t tokens[32];
+        xiaotai_json_doc_t doc;
+        size_t n;
+        if (!xiaotai_json_parse(p->notify, p->notify_size, tokens, 32, &n, &doc)) {
+            int type = xiaotai_json_get(&doc, 0, "type");
+            if ((xiaotai_json_equals(&doc, type, "room_closed") ||
+                 xiaotai_json_equals(&doc, type, "room_assignment_changed")) &&
+                p->receiver(p->receiver_ctx, p->notify, p->notify_size))
+                count(p, DROPPED);
+        }
+    }
     count(p, SIGNALS);
     if (unbind) count(p, UNBINDS);
     emit(p, XIAOTAI_EVENT_PRESENCE_SIGNAL, event->total > INT32_MAX ? INT32_MAX : (int32_t)event->total,

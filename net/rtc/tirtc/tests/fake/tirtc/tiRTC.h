@@ -82,6 +82,10 @@ typedef struct TIRTCCALLBACKS {
     void (*on_audio)(tirtc_conn_t hconn, const TIRTCFRAMEINFO *pFi, void *data);
     void (*on_video)(tirtc_conn_t hconn, const TIRTCFRAMEINFO *pFi, void *data);
     void (*on_message)(tirtc_conn_t hconn, const TIRTCFRAMEINFO *pFi, void *data);
+    int (*on_subscribe_video)(tirtc_conn_t, uint8_t);
+    int (*on_subscribe_audio)(tirtc_conn_t, uint8_t);
+    void (*on_unsubscribe_video)(tirtc_conn_t, uint8_t);
+    void (*on_unsubscribe_audio)(tirtc_conn_t, uint8_t);
     void (*on_command)(tirtc_conn_t hconn, uint32_t cmdw, const void *data, uint32_t len);
     void (*on_request_key_frame)(tirtc_conn_t hconn, uint8_t stream_id);
 } TIRTCCALLBACKS;
@@ -102,6 +106,9 @@ int TiRtcSendVideoStream(tirtc_conn_t hconn, const TIRTCFRAMEINFO *pFi, const vo
 int TiRtcRequestKeyFrame(tirtc_conn_t hconn, uint8_t stream_id);
 int TiRtcWhipConnect(const char *service_desc, const char *token, TIRTCCONNECTCALLBACK cb, void *user_data);
 int TiRtcSendCommand(tirtc_conn_t hconn, uint32_t cmdw, const void *data, uint32_t length);
+int TiRtcSubscribeVideo(tirtc_conn_t, uint8_t);
+int TiRtcUnsubscribeVideo(tirtc_conn_t, uint8_t);
+int TiRtcServiceRequest(const char *, const char *, const char *, void (*)(const char *, void *), void *);
 int TiRtcSubscribeAudio(tirtc_conn_t hconn, uint8_t stream_id);
 int TiRtcUnsubscribeAudio(tirtc_conn_t hconn, uint8_t stream_id);
 

@@ -431,9 +431,15 @@ xiaotai_err_t __wrap_xiaotai_mqtt_subscribe(Client *c, const xiaotai_mqtt_topic_
 }
 xiaotai_err_t __real_xiaotai_mqtt_publish(Client *, const char *, const void *, size_t, uint8_t,
                                           xiaotai_mqtt_send_t, int32_t *);
+atomic_uint room_acks;
 xiaotai_err_t __wrap_xiaotai_mqtt_publish(Client *c, const char *topic, const void *data, size_t n, uint8_t qos,
                                           xiaotai_mqtt_send_t mode, int32_t *id)
 {
+    const char ack[] = "{\"request_id\":\"uuid\",\"ack\":true}";
+    if (!strcmp(topic, "device/sn_fixture/ack") && n == sizeof ack - 1 && !memcmp(data, ack, n)) {
+        assert(qos == 1 && mode == XIAOTAI_MQTT_SEND_QUEUED);
+        room_acks++;
+    }
     if (qos == 0 && strstr(topic, "/up"))
         heartbeat++;
     if (mode == XIAOTAI_MQTT_SEND_NOW) {

@@ -45,7 +45,19 @@ typedef struct {
     size_t size;
 } audio_packet_t;
 
+/* Optional media-local decoder/display bridge. query is read-only and
+ * confirms a pair only when both codecs can run together. submit copies
+ * before return without waiting. close drains and releases all storage. */
 typedef struct {
+    bool (*query)(xiaotai_video_mode_t up, xiaotai_video_mode_t down);
+    xiaotai_media_status_t (*open)(xiaotai_video_mode_t down);
+    xiaotai_frame_result_t (*submit)(const xiaotai_media_frame_t *);
+    xiaotai_err_t (*close)(void);
+} media_decoder_ops_t;
+const media_decoder_ops_t *media_decoder(void);
+
+typedef struct {
+    const media_decoder_ops_t *decoder;
     uint64_t generation;
     xiaotai_media_config_t cfg;
     enum { PREPARED, STARTING, RUNNING, STOPPING } phase;

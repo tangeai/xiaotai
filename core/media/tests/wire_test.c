@@ -171,12 +171,46 @@ static void stop_during_borrow(uint64_t g)
     stop_loan = returned + 2; /* Subsequent runs each deliver one packet. */
 }
 
+#include "../src/pipeline.h"
+static bool down_available, decoding;
+static uint8_t copy[6];
+static bool supports(xiaotai_video_mode_t up, xiaotai_video_mode_t down)
+{
+    return down == XIAOTAI_VIDEO_MJPEG && up != XIAOTAI_VIDEO_MJPEG;
+}
+static xiaotai_media_status_t open_down(xiaotai_video_mode_t mode)
+{
+    assert(!decoding && mode == XIAOTAI_VIDEO_MJPEG);
+    decoding = true;
+    return XIAOTAI_MEDIA_OK;
+}
+static xiaotai_frame_result_t submit_down(const xiaotai_media_frame_t *f)
+{
+    assert(decoding && f->size == sizeof copy);
+    memcpy(copy, f->data, sizeof copy);
+    return XIAOTAI_FRAME_OK;
+}
+static xiaotai_err_t close_down(void)
+{
+    decoding = false;
+    return XIAOTAI_OK;
+}
+const media_decoder_ops_t *media_decoder(void)
+{
+    static const media_decoder_ops_t ops = {supports, open_down, submit_down, close_down};
+    return down_available ? &ops : NULL;
+}
+
 int main(void)
 {
     camera_desc = (xiaotai_camera_desc_t){.formats = XIAOTAI_CAMERA_YUV420_PAIRED | XIAOTAI_CAMERA_JPEG,
         .max_width = 320, .max_height = 238, .row_align = 16, .max_fps = 30};
     assert(xiaotai_media_get_preferred_video_mode() == XIAOTAI_VIDEO_OFF);
+    xiaotai_media_video_capabilities_t caps;
+    assert(xiaotai_media_get_video_capabilities(NULL) == XIAOTAI_MEDIA_INVALID);
+    assert(!xiaotai_media_get_video_capabilities(&caps) && !caps.up_mask && !caps.down_mask);
     assert(!xiaotai_hal_init());
+    assert(!xiaotai_media_get_video_capabilities(&caps) && caps.up_mask == 4 && !caps.duplex_mask);
     assert(xiaotai_media_get_preferred_video_mode() == XIAOTAI_VIDEO_MJPEG);
     const xiaotai_camera_desc_t original = camera_desc;
     camera_desc.formats = XIAOTAI_CAMERA_YUV422;
@@ -197,6 +231,9 @@ int main(void)
     camera_desc.row_align = 1;
     assert(xiaotai_media_get_preferred_video_mode() == XIAOTAI_VIDEO_MJPEG);
     camera_desc = original;
+    down_available = true;
+    assert(!xiaotai_media_get_video_capabilities(&caps));
+    assert(caps.up_mask == 6 && caps.down_mask == 4 && caps.duplex_mask == 2 && !decoding);
     assert(!powered && !opened && !starts);
     available = false;
     assert(!xiaotai_signal_init(&pending) && !xiaotai_signal_init(&proceed));
@@ -255,6 +292,16 @@ int main(void)
         stop_during_borrow(g);
     }
     assert(direct_returns == 5);
+    cfg = (xiaotai_media_config_t){.down_video = XIAOTAI_VIDEO_MJPEG};
+    assert(!xiaotai_media_prepare(7, &cfg) && decoding && !xiaotai_media_start(7));
+    xiaotai_media_frame_t picture = {XIAOTAI_FRAME_MJPEG, jpeg, sizeof jpeg, 0, true};
+    assert(!xiaotai_media_submit(7, &picture) && !memcmp(copy, jpeg, sizeof copy));
+    picture.format = XIAOTAI_FRAME_H264;
+    assert(xiaotai_media_submit(7, &picture) == XIAOTAI_FRAME_INVALID);
+    assert(!xiaotai_media_stop(7, 0) && !decoding);
+    assert(xiaotai_media_submit(7, &picture) == XIAOTAI_FRAME_INACTIVE);
+    down_available = false;
+    assert(xiaotai_media_prepare(8, &cfg) == XIAOTAI_MEDIA_UNSUPPORTED);
     xiaotai_signal_deinit(&pending);
     xiaotai_signal_deinit(&proceed);
 }

@@ -30,6 +30,7 @@ typedef enum {
     EV_FRAME,
     EV_INBOUND,
     EV_KEY_REQUEST,
+    EV_SUBSCRIPTION,
 } event_kind_t;
 
 typedef struct {
@@ -38,7 +39,8 @@ typedef struct {
     uint32_t request;
     uintptr_t conn;
     xiaotai_rtc_frame_t frame;
-    uint16_t size;
+    uint32_t size;
+    uint8_t slot; /* one-based, zero selects inline data */
     uint8_t data[XIAOTAI_RTC_TIRTC_FRAME_MAX];
 } event_t;
 
@@ -69,6 +71,7 @@ static struct {
     bool inited, started, stopping;
     xiaotai_rtc_tirtc_jitter_t jitter;
     int jitter_detail;
+    atomic_bool held[XIAOTAI_RTC_TIRTC_VIDEO_SLOTS_MAX];
     cell_t cells[XIAOTAI_RTC_TIRTC_QUEUE];
     atomic_uint head;
     unsigned tail;
@@ -227,7 +230,7 @@ static bool pop(event_t *out)
     cell_t *cell = &s.cells[s.tail & (XIAOTAI_RTC_TIRTC_QUEUE - 1U)];
     const unsigned seq = atomic_load_explicit(&cell->seq, memory_order_acquire);
     if ((int)(seq - (s.tail + 1U)) < 0) return false;
-    memcpy(out, &cell->event, offsetof(event_t, data) + cell->event.size);
+    memcpy(out, &cell->event, offsetof(event_t, data) + (cell->event.slot ? 0 : cell->event.size));
     atomic_store_explicit(&cell->seq, s.tail + XIAOTAI_RTC_TIRTC_QUEUE, memory_order_release);
     ++s.tail;
     return true;
@@ -322,17 +325,34 @@ static bool enqueue_frame(tirtc_conn_t hconn, xiaotai_rtc_media_t media, uint8_t
                      const void *data)
 {
     if (!fi || (fi->length && !data)) return false;
-    if (fi->length > XIAOTAI_RTC_TIRTC_FRAME_MAX) {
+    const xiaotai_rtc_tirtc_video_pool_t *pool = &s.config.video_pool;
+    bool pooled = media == XIAOTAI_RTC_MEDIA_VIDEO && pool->slots;
+    if (fi->length > (pooled ? pool->frame_bytes : XIAOTAI_RTC_TIRTC_FRAME_MAX)) {
         atomic_fetch_add(&s.dropped, 1U);
         return false;
     }
     event_t e = {
         .kind = EV_FRAME,
         .conn = (uintptr_t)hconn,
-        .frame = {.media = media, .stream = fi->stream_id, .key = TIRTC_IS_KEY_FRAME(fi->flags) != 0,
-                  .timestamp_ms = fi->ts, .codec = codec},
-        .size = (uint16_t)fi->length,
+        .frame = {.media = media,
+                  .stream = fi->stream_id,
+                  .key = TIRTC_IS_KEY_FRAME(fi->flags) != 0,
+                  .timestamp_ms = fi->ts,
+                  .codec = codec},
+        .size = fi->length,
     };
+    if (pooled) {
+        for (unsigned i = 0; i < pool->slots; ++i) {
+            if (atomic_exchange(&s.held[i], true)) continue;
+            e.slot = i + 1;
+            if (fi->length) memcpy(pool->storage + i * pool->frame_bytes, data, fi->length);
+            if (enqueue(&e, 0)) return true;
+            atomic_store(&s.held[i], false);
+            return false;
+        }
+        atomic_fetch_add(&s.dropped, 1U);
+        return false;
+    }
     if (fi->length) memcpy(e.data, data, fi->length);
     return enqueue(&e, fi->length);
 }
@@ -396,6 +416,22 @@ static void on_connect_result(int error, tirtc_conn_t hconn, void *user_data)
     push(&e, 0);
 }
 
+static int subscription(tirtc_conn_t c, uint8_t stream, xiaotai_rtc_media_t media, bool on)
+{
+    if (!enter_callback(false)) return TIRTC_E_BUSY;
+    event_t e = {.kind = EV_SUBSCRIPTION,
+                 .conn = (uintptr_t)c,
+                 .event_or_detail = on,
+                 .frame = {.media = media, .stream = stream}};
+    bool queued = enqueue(&e, 0);
+    leave_callback(queued);
+    return queued ? 0 : TIRTC_E_BUSY;
+}
+static int sub_video(tirtc_conn_t c, uint8_t id) { return subscription(c, id, XIAOTAI_RTC_MEDIA_VIDEO, true); }
+static int sub_audio(tirtc_conn_t c, uint8_t id) { return subscription(c, id, XIAOTAI_RTC_MEDIA_AUDIO, true); }
+static void unsub_video(tirtc_conn_t c, uint8_t id) { subscription(c, id, XIAOTAI_RTC_MEDIA_VIDEO, false); }
+static void unsub_audio(tirtc_conn_t c, uint8_t id) { subscription(c, id, XIAOTAI_RTC_MEDIA_AUDIO, false); }
+
 /* Must outlive the SDK run: TiRtcStart() keeps the pointer. */
 static const TIRTCCALLBACKS callbacks = {
     .on_event = on_event,
@@ -406,6 +442,10 @@ static const TIRTCCALLBACKS callbacks = {
     .on_video = on_video,
     .on_message = on_message,
     .on_command = on_command,
+    .on_subscribe_video = sub_video,
+    .on_unsubscribe_video = unsub_video,
+    .on_subscribe_audio = sub_audio,
+    .on_unsubscribe_audio = unsub_audio,
     .on_request_key_frame = on_request_key_frame,
 };
 
@@ -449,8 +489,16 @@ static void deliver(const event_t *e)
         if (up->on_closed) up->on_closed(up->ctx, e->conn);
         break;
     }
-    case EV_FRAME:
-        if (up->on_frame) up->on_frame(up->ctx, e->conn, &e->frame, e->data, e->size);
+    case EV_FRAME: {
+        const xiaotai_rtc_tirtc_video_pool_t *p = &s.config.video_pool;
+        const uint8_t *bytes = e->slot ? p->storage + (e->slot - 1) * p->frame_bytes : e->data;
+        if (up->on_frame) up->on_frame(up->ctx, e->conn, &e->frame, bytes, e->size);
+        if (e->slot) atomic_store(&s.held[e->slot - 1], false);
+        break;
+    }
+    case EV_SUBSCRIPTION:
+        if (up->on_subscription && !refused(e->conn))
+            up->on_subscription(up->ctx, e->conn, e->frame.media, e->frame.stream, true, e->event_or_detail);
         break;
     case EV_KEY_REQUEST:
         if (refused(e->conn)) break;
@@ -537,6 +585,13 @@ static xiaotai_err_t op_start(void *self, const xiaotai_rtc_start_t *options, co
 {
     (void)self;
     *detail = 0;
+    const xiaotai_rtc_tirtc_video_pool_t p = s.config.video_pool;
+    if ((p.storage || p.slots || p.frame_bytes) &&
+        (!p.storage || !p.slots || !p.frame_bytes || p.slots > XIAOTAI_RTC_TIRTC_VIDEO_SLOTS_MAX ||
+         p.frame_bytes > XIAOTAI_RTC_TIRTC_VIDEO_FRAME_MAX))
+        return XIAOTAI_ERR_INVALID_ARG;
+    for (unsigned i = 0; !s.inited && i < p.slots; i++)
+        atomic_store(&s.held[i], false);
     if (!options || !upcalls || !options->device_id || !options->device_id[0] || !options->device_secret ||
         !options->device_secret[0] || options->links < 1 || options->links > XIAOTAI_RTC_LINKS_MAX)
         return XIAOTAI_ERR_INVALID_ARG;
@@ -709,8 +764,45 @@ static xiaotai_err_t op_subscribe_audio(void *self, xiaotai_rtc_conn_t conn, uin
         *detail = code;
         return xiaotai_rtc_tirtc_err(code);
     }
+    if (s.upcalls.on_subscription)
+        s.upcalls.on_subscription(s.upcalls.ctx, conn, XIAOTAI_RTC_MEDIA_AUDIO, stream, false, on);
     ++s.subscribes;
     return XIAOTAI_OK;
+}
+
+static xiaotai_err_t op_subscribe_video(void *self, xiaotai_rtc_conn_t conn, uint8_t stream, bool on, int *detail)
+{
+    (void)self;
+    *detail = 0;
+    if (!conn) return XIAOTAI_ERR_INVALID_ARG;
+    if (!s.started) return XIAOTAI_ERR_INVALID_STATE;
+    int code = on ? TiRtcSubscribeVideo((tirtc_conn_t)conn, stream) : TiRtcUnsubscribeVideo((tirtc_conn_t)conn, stream);
+    if (code < 0) {
+        *detail = code;
+        return xiaotai_rtc_tirtc_err(code);
+    }
+    if (s.upcalls.on_subscription)
+        s.upcalls.on_subscription(s.upcalls.ctx, conn, XIAOTAI_RTC_MEDIA_VIDEO, stream, false, on);
+    return XIAOTAI_OK;
+}
+
+static void ignored_reply(const char *body, void *ctx)
+{
+    (void)body;
+    (void)ctx;
+}
+
+/* The service layer supplies the complete escaped rejection object. */
+static xiaotai_err_t op_reject(void *self, const char *service, const char *token, uint8_t reason, int *detail)
+{
+    (void)self;
+    *detail = 0;
+    if (!service || !*service || !token || !*token || !reason) return XIAOTAI_ERR_INVALID_ARG;
+    /* Device authentication is implicit. Never send the WHIP token to the service endpoint. */
+    int code = TiRtcServiceRequest("/v1/wxvoip/reject", service, NULL, ignored_reply, NULL);
+    if (code > 0) return XIAOTAI_FAIL;
+    if (code < 0) *detail = code;
+    return xiaotai_rtc_tirtc_err(code);
 }
 
 static xiaotai_err_t op_disconnect(void *self, xiaotai_rtc_conn_t conn, int *detail)
@@ -800,6 +892,8 @@ static const xiaotai_rtc_backend_ops_t ops = {
     .connect_service = op_connect_service,
     .command = op_command,
     .subscribe_audio = op_subscribe_audio,
+    .subscribe_video = op_subscribe_video,
+    .reject_service = op_reject,
 };
 
 xiaotai_rtc_backend_t xiaotai_rtc_tirtc(const xiaotai_rtc_tirtc_config_t *config)

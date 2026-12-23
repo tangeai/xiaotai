@@ -141,6 +141,7 @@ xiaotai_err_t xiaotai_cloud_service_session_login_with_client_id(
     e = cloud_auth(s, &in->identity, in->fingerprint, timeout_ms, NULL);
     /* Commit with the rest of the login generation before reopening admission. */
     if (!e) {
+        erase(&s->signals, sizeof s->signals);
         erase(s->rtc_client_id, sizeof s->rtc_client_id);
         if (length)
             memcpy(s->rtc_client_id, client_id, length);
@@ -168,6 +169,19 @@ static void scheduler(void *ctx)
                     xiaotai_presence_heartbeat(s->online);
                     s->next_online = after_ms(30000);
                 }
+            }
+            if (s->online_ready && !atomic_exchange(&s->signal_busy, true)) {
+                if (*s->signals.closed_room && !strcmp(s->signals.closed_room, s->joined.room.id) &&
+                    s->signals.version >= s->joined.room.version) {
+                    s->next_room = 0;
+                    ++s->room_generation;
+                    erase(&s->joined, sizeof s->joined);
+                    s->signals.closed_room[0] = 0;
+                }
+                if (s->voip_access_id && s->voip_access_id != s->signals.incoming.id &&
+                    s->voip_access_id != s->signals.outgoing.id)
+                    invalidate_access(s);
+                signal_unlock(s);
             }
             if (cloud_collect_room(s) && s->next_room && !left_ms(s->next_room))
                 cloud_repeat_room(s);
@@ -208,6 +222,7 @@ xiaotai_err_t xiaotai_cloud_service_session_create(const xiaotai_cloud_service_s
             return XIAOTAI_ERR_NO_MEM;
         }
     } while (!atomic_compare_exchange_weak(&sequence, &serial, serial + 1));
+    atomic_init(&s->signal_busy, false);
     atomic_init(&s->receiving, false);
     s->serial = serial + 1;
     e = xiaotai_discovery_url(opts->override_base, opts->builtin_url, s->url, sizeof s->url, NULL);
@@ -245,6 +260,12 @@ static xiaotai_err_t stop_online(Session *s)
     if (!e)
         e = xiaotai_presence_destroy(s->online);
     if (!e) {
+        if (s->voip_access_id) invalidate_access(s);
+        signal_lock(s);
+        xiaotai_cloud_service_room assignment = s->signals.room;
+        erase(&s->signals, sizeof s->signals);
+        s->signals.room = assignment;
+        signal_unlock(s);
         s->online = NULL;
         s->online_stopped = false;
         s->next_online = 0;
@@ -289,7 +310,9 @@ xiaotai_err_t xiaotai_cloud_service_online_start(Session *s, uint32_t timeout_ms
     if (s->online_epoch == UINT32_MAX)
         return cloud_leave(s, EXCLUSIVE, XIAOTAI_ERR_NO_MEM);
     /* No next epoch until stop and destroy have joined this receiver. */
+    signal_lock(s);
     ++s->online_epoch;
+    signal_unlock(s);
     c.task_stack_bytes = 12288;
     e = presence_create_receiver(&c, &s->online, cloud_signal, s);
     if (!e) {
@@ -305,7 +328,7 @@ xiaotai_err_t xiaotai_cloud_service_online_start(Session *s, uint32_t timeout_ms
             e = XIAOTAI_ERR_TIMEOUT;
             break;
         }
-        if (st.connected) {
+        if (st.connected && st.online - st.offline == 1U) {
             s->next_online = after_ms(30000);
             s->online_count = st.online;
             s->online_ready = true;

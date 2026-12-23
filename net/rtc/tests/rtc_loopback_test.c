@@ -54,6 +54,9 @@ int main(void)
     /* Inline: connected, one frame back, local hang-up closes at once. */
     CHECK(xiaotai_rtc_session_dial(&s, "peer", NULL) == XIAOTAI_OK);
     CHECK(xiaotai_rtc_session_state(&s) == XIAOTAI_RTC_SESSION_TALKING && lb.live);
+    int detail = 0;
+    CHECK(backend.ops->subscribe_video && !backend.ops->subscribe_video(&lb, lb.live, 1, true, &detail));
+    CHECK(backend.ops->subscribe_video(&lb, 0, 1, false, &detail) == XIAOTAI_ERR_INVALID_STATE);
     const uint8_t pcm[4] = {1, 2, 3, 4};
     const xiaotai_rtc_frame_t frame = {.media = XIAOTAI_RTC_MEDIA_AUDIO};
     CHECK(xiaotai_rtc_session_send(&s, &frame, pcm, sizeof pcm) == XIAOTAI_OK);

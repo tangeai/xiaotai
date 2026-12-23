@@ -17,7 +17,26 @@ typedef xiaotai_cloud_service_grant_ref Grant;
 typedef struct Binding Binding;
 enum discovery_state { DISCOVERY_NEW, DISCOVERY_FAILED, DISCOVERY_READY };
 enum admission { BUSINESS = 1, REJECT = 2, EXCLUSIVE = 4, DRAINING = 8, TICK = 16 };
+typedef struct {
+    uint64_t id, attempt;
+    char call[65], openid[65], room[129], app[65], model[65], server[257], payload[513];
+    xiaotai_api_ai_t access;
+} Invitation;
+typedef struct {
+    Invitation incoming, outgoing;
+    uint64_t next, last_attempt;
+    char cancelled[65], closed_room[64];
+    size_t early_size;
+    char early[XIAOTAI_PRESENCE_FRAME_MAX];
+    xiaotai_cloud_service_room room;
+    int64_t version;
+    bool version_known;
+} Signals;
 struct xiaotai_cloud_service_session {
+    atomic_bool signal_busy;
+    Signals signals;
+    uint64_t voip_access_id;
+    char access_room[64];
     xiaotai_cloud_service_session_options opts;
     char url[256], device[65], token[1024];
     xiaotai_discovery_t services;
@@ -78,10 +97,19 @@ xiaotai_err_t cloud_release_binding(Session *s);
 
 static inline void invalidate_access(Session *s)
 {
+    s->voip_access_id = 0;
+    s->access_room[0] = 0;
     s->ai_access = false;
     erase(&s->access, sizeof s->access);
     ++s->access_generation;
 }
+static inline void signal_lock(Session *s)
+{
+    while (atomic_exchange(&s->signal_busy, true))
+        xiaotai_delay_ms(1);
+}
+static inline void signal_unlock(Session *s) { atomic_store(&s->signal_busy, false); }
+xiaotai_err_t cloud_reject_invite(Session *s, const char *body, const char *token, uint8_t reason);
 bool cloud_collect_room(Session *s);
 void cloud_repeat_room(Session *s);
 bool cloud_rtc_drain(Session *s);
