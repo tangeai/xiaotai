@@ -25,6 +25,18 @@ static bool reject_login, check_login;
 static const char *expected_profiles;
 static xiaotai_mqtt_t *early_ring;
 static void message(xiaotai_mqtt_t *client, bool notify, const char *json);
+static void stale_ring(xiaotai_mqtt_t *client)
+{
+    const char *fields[] = {"\"wx_user_openid\":\"openid\",", "",
+                            "\"call_id\":\"second\",\"wx_user_openid\":\"openid\","};
+    for (unsigned i = 0; i < 3; ++i) {
+        char json[256];
+        snprintf(json, sizeof json,
+                 "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_from\":\"fixture\",%s"
+                 "\"wx_room_id\":\"r\",\"peer_id\":\"wrong\",\"token\":\"wrong\"}}", fields[i]);
+        message(client, false, json);
+    }
+}
 xiaotai_mqtt_t *online_client;
 static void http(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_http_host_reply_t *r)
 {
@@ -39,6 +51,9 @@ static void http(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_http_h
                 assert(strstr(json, expected_profiles));
             else
                 assert(!strstr(json, "\"profiles\""));
+        } else if (strstr(json, "\"wx_user_openid\":\"bob\"")) {
+            stale_ring(early_ring);
+            body = "{\"code\":200,\"data\":{\"call_id\":\"second\"}}";
         } else {
             assert(strstr(json, "\"wx_room_type\":\"video\"") && strstr(json, "\"wx_version_type\":0"));
             assert(strstr(json, "\"wx_app_id\":\"app\"") && strstr(json, "\"wx_model_id\":\"model\"") &&
@@ -127,7 +142,7 @@ void __wrap_xiaotai_delay_ms(uint32_t ms)
 }
 static CS(voip_signal) wx;
 static CS(room_signal) room_event;
-static atomic_uint wx_count, room_count;
+static atomic_uint wx_count, wx_emitted, room_count;
 static CS(call_signal) calls[12];
 static atomic_uint signals, commands, keys, sent, received;
 static atomic_bool lose_key, fail_send, hold_send;
@@ -198,6 +213,8 @@ xiaotai_err_t __wrap_xiaotai_event_emit(const char *name, const xiaotai_args_t *
                                         size_t n)
 {
     ++diagnostic_events;
+    if (!strcmp(name, XIAOTAI_EVENT_CLOUD_SERVICE_VOIP_SIGNAL))
+        ++wx_emitted;
     if (!strcmp(name, XIAOTAI_EVENT_CLOUD_SERVICE_RTC) &&
         ((const Event *)data)->state == RTC(CLOSED) && atomic_exchange(&closed_lost, false))
         return XIAOTAI_ERR_NO_MEM;
@@ -756,7 +773,7 @@ static void message(xiaotai_mqtt_t *client, bool notify, const char *json)
                                       strlen(json), 1, 5, false, false, NULL, 0));
     assert(!xiaotai_mqtt_host_flush(client, 3000));
 }
-static void signal_cases(Session *s, const CS(session_options) *opt, const CS(login_fields) *login)
+static void signal_cases(Session *s, const CS(session_options) *opt, const CS(login_fields) *login, bool full)
 {
     uint64_t first, second;
     assert(!CS(online_generation)(s, &first) && first);
@@ -807,11 +824,38 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
     assert(!CS(voip_access)(s, wx.ref, &access) && !access.heartbeat_s);
     assert(CS(voip_cancel)(s, 41) == XIAOTAI_ERR_INVALID_STATE && !CS(voip_cancel)(s, 42));
     assert(CS(voip_access)(s, wx.ref, &access) == XIAOTAI_ERR_INVALID_STATE);
+    strcpy(target.wx_user_openid, "bob");
+    early_ring = one;
+    assert(!CS(voip_call)(s, &target, 2, 43));
+    early_ring = NULL;
+    assert(wx_emitted == 1);
+    stale_ring(one);
+    assert(wx_emitted == 1);
+    message(one, false,
+            "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_from\":\"fixture\",\"call_id\":\"second\","
+            "\"wx_user_openid\":\"bob\",\"wx_room_id\":\"b\",\"peer_id\":\"agent\",\"token\":\"access\"}}");
+    wait_count(&wx_count, 2);
+    assert(wx.attempt == 43 && wx.kind == XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED);
+    assert(!CS(voip_access)(s, wx.ref, &access));
+    if (full) {
+        expected_id = "rtc-only";
+        permit_stop = false;
+        assert(!CS(rtc_start)(s, RTC(DIAL), 40));
+        expect(40, RTC(READY));
+        assert(!CS(rtc_connect)(s, 40, access.ref)); /* connect_service checks both credentials. */
+        expect(40, RTC(CONNECTED));
+        expected_id = NULL;
+    }
+    message(one, false,
+            "{\"channel\":\"wx\",\"type\":\"room_cancel\",\"payload\":{\"wx_from\":\"fixture\",\"wx_room_id\":\"b\"}}");
+    wait_count(&wx_count, 3);
+    assert(wx.attempt == 43 && wx.kind == XIAOTAI_CLOUD_SERVICE_VOIP_ENDED);
+    if (full) finish(s, 40);
     message(one, false,
             "{\"type\":\"call_incoming\",\"payload\":{\"channel\":\"wechat\",\"wx_room_id\":\"in\","
             "\"peer_id\":\"secret\",\"token\":\"secret\",\"wx_user_remark\":\"Alice\",\"wx_app_id\":\"app\",\"wx_model_"
             "id\":\"m\"}}");
-    wait_count(&wx_count, 2);
+    wait_count(&wx_count, 4);
     assert(!wx.attempt && !strcmp(wx.name, "Alice"));
     assert(!CS(voip_reject)(s, wx.ref, 1));
     assert(!owner_thread);
@@ -1305,7 +1349,7 @@ void cloud_extension_test(const char *only)
     assert(!CS(online_snapshot)(s, &snapshot) && snapshot.connected && snapshot.online == 1);
     assert(!xiaotai_mqtt_host_message(online_client, "device/sn_fixture/cmd", "{}", 2, 1, 5, false, false, NULL, 0));
     assert(xiaotai_signal_take(&frame, 3000));
-    signal_cases(s, &options, &login);
+    signal_cases(s, &options, &login, !only);
     uint64_t before, after;
     assert(!CS(online_generation)(s, &before));
     heartbeat(s, 1);

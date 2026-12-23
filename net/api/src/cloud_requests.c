@@ -710,6 +710,7 @@ xiaotai_err_t xiaotai_cloud_service_voip_call(Session *s, const xiaotai_cloud_se
     if (v->attempt) e = XIAOTAI_ERR_BUSY;
     if (!e) {
         v->attempt = attempt;
+        strcpy(v->openid, c->wx_user_openid);
         s->signals.last_attempt = attempt;
     }
     signal_unlock(s);
@@ -855,9 +856,10 @@ static bool wechat(const char *channel)
 static xiaotai_err_t wx_notice(Session *s, const xiaotai_json_doc_t *doc, int obj, unsigned kind, const char *data,
                                size_t size)
 {
-    char call[65] = {0}, from[65] = {0}, room[129] = {0}, mode[16] = {0};
+    char call[65] = {0}, openid[65] = {0}, from[65] = {0}, room[129] = {0}, mode[16] = {0};
     if (!signal_field(doc, obj, "wx_call_id", call, sizeof call) ||
         (!*call && !signal_field(doc, obj, "call_id", call, sizeof call)) ||
+        !signal_field(doc, obj, "wx_user_openid", openid, sizeof openid) ||
         !signal_field(doc, obj, "wx_from", from, sizeof from) ||
         !signal_field(doc, obj, "wx_room_id", room, sizeof room) ||
         !signal_field(doc, obj, "wx_room_type", mode, sizeof mode))
@@ -866,23 +868,29 @@ static xiaotai_err_t wx_notice(Session *s, const xiaotai_json_doc_t *doc, int ob
     Signals *state = &s->signals;
     Invitation *out = &state->outgoing;
     bool local = *from && !strcmp(from, s->device);
-    if (out->attempt && !*out->call && (local || !*from) && size <= sizeof state->early) {
-        if (!state->early_size) {
+    bool binding = kind == CLOUD(CALL_INCOMING) || kind == CLOUD(CALLEE_ANSWERED);
+    bool candidate = out->attempt && (local || !*from);
+    bool by_call = *call && !strcmp(call, out->call);
+    bool early = candidate && *call && !*out->call;
+    xiaotai_err_t e = XIAOTAI_OK;
+    if (!atomic_load(&s->receiving) || (*call && !strcmp(call, state->cancelled))) goto done;
+    if (candidate && (early || by_call) && binding && member(doc, obj, "wx_user_openid") != -1 &&
+        strcmp(openid, out->openid))
+        goto done;
+    if (early) {
+        if (!state->early_size && size <= sizeof state->early) {
             memcpy(state->early, data, size);
             state->early_size = size;
         }
-        signal_unlock(s);
-        return XIAOTAI_OK;
+        goto done;
     }
-    bool outgoing =
-        out->attempt && (!*from || local) &&
-        ((*call && !strcmp(call, out->call)) || (!*call && local) || (!*call && *room && !strcmp(room, out->room)));
+    /* Only a terminal signal can use a room established by a matching call ID. */
+    bool outgoing = candidate && (by_call || (!binding && !*call && *room && !strcmp(room, out->room)));
+    if (local && !outgoing) goto done;
     Invitation *v = outgoing ? out : &state->incoming;
     xiaotai_cloud_service_voip_signal event = {
         .online_gen = online_generation(s), .attempt = v->attempt, .video = !strcmp(mode, "video")};
-    xiaotai_err_t e = XIAOTAI_OK;
-    if (!atomic_load(&s->receiving) || (!outgoing && (local || (*call && !strcmp(call, state->cancelled))))) goto done;
-    if (kind == CLOUD(CALL_INCOMING) || kind == CLOUD(CALLEE_ANSWERED)) {
+    if (binding) {
         if (!*room || (v->id && !strcmp(v->room, room)) || (outgoing && *v->room)) goto done;
         if (kind == CLOUD(CALLEE_ANSWERED) && !outgoing) goto done;
         Invitation next = {.attempt = v->attempt};
@@ -893,7 +901,7 @@ static xiaotai_err_t wx_notice(Session *s, const xiaotai_json_doc_t *doc, int ob
                   WX("wx_user_remark", event.name);
 #undef WX
         if (ok) {
-            strcpy(next.call, *call ? call : outgoing ? v->call : "");
+            strcpy(next.call, call);
             strcpy(next.room, room);
             next.id = outgoing ? v->id : ++state->next;
             *v = next;
