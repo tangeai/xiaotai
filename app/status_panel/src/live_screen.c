@@ -638,7 +638,7 @@ static void build_view(const xiaotai_live_screen_t *s, const xiaotai_ui_snapshot
 
 static uint16_t hit_test(const xiaotai_live_screen_t *s, uint16_t x, uint16_t y)
 {
-    if (!s->drawn) return BTN_NONE;
+    if (!s->drawn || s->in_progress || s->dirty) return BTN_NONE;
     const xiaotai_live_screen_view_t *v = &s->shown;
     if (v->overlay) {
         if (!point_in(&s->overlay_rect, x, y)) return BTN_NONE;
@@ -1191,7 +1191,7 @@ xiaotai_err_t xiaotai_live_ui_poll_input(xiaotai_live_screen_t *screen, xiaotai_
     s_ui_touch_down = sample.down;
     if (kerr != XIAOTAI_OK) return kerr;
 
-    if (landing && disp.present != NULL && screen != NULL && screen->drawn) {
+    if (landing && disp.present != NULL && screen != NULL && screen->drawn && !screen->in_progress && !screen->dirty) {
         bool hit = false;
         const xiaotai_err_t terr = xiaotai_live_screen_touch(screen, sample.x, sample.y, &hit);
         if (hit && acted) *acted = true;

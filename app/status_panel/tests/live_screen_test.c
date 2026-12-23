@@ -144,6 +144,7 @@ static unsigned g_strip10_present_calls;
 static unsigned g_strip10_busy_period;
 static unsigned g_strip10_busy_once_at;
 static bool g_strip10_busy_once_fired;
+static int g_strip10_busy_once_y = -1;
 
 static xiaotai_err_t present_cb(const xiaotai_live_screen_area_t *area, const uint16_t *pixels, void *ctx)
 {
@@ -554,6 +555,10 @@ static xiaotai_err_t strip10_present_cb(uint16_t x, uint16_t y, uint16_t w, uint
 {
     assert(rgb565 != NULL && x == 0U && w == 320U && h > 0U && h <= 10U && (unsigned)y + h <= 240U);
     ++g_strip10_present_calls;
+    if (g_strip10_busy_once_y >= 0 && !g_strip10_busy_once_fired && (int)y == g_strip10_busy_once_y) {
+        g_strip10_busy_once_fired = true;
+        return XIAOTAI_ERR_BUSY;
+    }
     if (g_strip10_busy_once_at != 0U && !g_strip10_busy_once_fired &&
         g_strip10_present_calls == g_strip10_busy_once_at) {
         g_strip10_busy_once_fired = true;
@@ -768,6 +773,119 @@ static void test_strip10_swap_bytes_busy_retry_first_frame(void)
     xiaotai_live_ui_reset();
 }
 
+static void test_mid_frame_busy_blocks_stale_touch(void)
+{
+    xiaotai_live_ui_reset();
+    g_fw_active = false;
+    g_timer_starts = 0U;
+    g_timer_cancels = 0U;
+    g_timer_start_err = XIAOTAI_OK;
+    g_last_timer_fn = NULL;
+    g_snap_err = XIAOTAI_OK;
+    g_post_busy_left = 0U;
+    g_post_count = 0U;
+    g_poll_calls = 0U;
+    g_poll_err = XIAOTAI_OK;
+    g_next_input = (xiaotai_live_input_t){0};
+
+    const xiaotai_live_display_t disp = {
+        .width = 320U,
+        .height = 240U,
+        .strip_rows = 10U,
+        .swap_bytes = true,
+        .present = strip10_present_cb,
+        .poll = asm_poll_cb,
+    };
+    assert(xiaotai_live_ui_install(&disp) == XIAOTAI_OK);
+
+    uint16_t strip10_buf[320U * 10U];
+    xiaotai_live_screen_t screen;
+    assert(xiaotai_live_ui_bind_screen(&screen, strip10_buf) == XIAOTAI_OK);
+
+    /* Case 1: Settings -> Contacts page switch hits BUSY at y=220.
+     * Tapping (280, 184) during mid-frame BUSY MUST NOT misfire Settings VIEW_OPEN! */
+    memset(&g_snap, 0, sizeof g_snap);
+    g_snap.revision = 501U;
+    g_snap.online = 1U;
+    g_snap.resident = 1U;
+    g_snap.volume_percent = 50U;
+    g_snap.contacts_generation = 10U;
+    g_snap.device_count = 1U;
+    g_contacts[0] = (xiaotai_ui_contact_t){.online_known = true, .online = true, .name = "Alice"};
+
+    g_strip10_present_calls = 0U;
+    g_strip10_busy_period = 0U;
+    g_strip10_busy_once_at = 0U;
+    g_strip10_busy_once_y = -1;
+    g_strip10_busy_once_fired = false;
+
+    xiaotai_live_screen_set_page(&screen, 3U); /* Settings */
+    bool painted = false;
+    bool acted = false;
+    assert(xiaotai_live_ui_step(&screen, &painted, &acted) == XIAOTAI_OK && painted && screen.drawn);
+
+    /* Switch to Contacts and inject BUSY at y=220 (after row_rect y=166..202 already redrawn). */
+    xiaotai_live_screen_set_page(&screen, 1U); /* Contacts */
+    g_strip10_busy_once_y = 220;
+    g_strip10_busy_once_fired = false;
+    assert(xiaotai_live_ui_step(&screen, &painted, &acted) == XIAOTAI_ERR_BUSY && !painted);
+    assert(g_strip10_busy_once_fired && screen.in_progress && screen.resume_y == 220U);
+
+    /* Direct touch and poll_input at (280, 184) during mid-frame BUSY MUST emit ZERO actions. */
+    g_post_count = 0U;
+    bool hit = true;
+    assert(xiaotai_live_screen_touch(&screen, 280U, 184U, &hit) == XIAOTAI_OK && !hit && g_post_count == 0U);
+
+    g_strip10_busy_once_y = -1;
+    g_next_input = (xiaotai_live_input_t){.x = 280U, .y = 184U, .down = true};
+    assert(xiaotai_live_ui_step(&screen, &painted, &acted) == XIAOTAI_OK && painted && !acted);
+    assert(g_post_count == 0U && screen.drawn && !screen.in_progress);
+
+    /* Finger lift, then tap on completed Contacts page (slot 0: 呼叫 1) works normally. */
+    g_next_input = (xiaotai_live_input_t){0};
+    assert(xiaotai_live_ui_poll_input(&screen, NULL, &acted) == XIAOTAI_OK && !acted);
+    const uint16_t call_x = (uint16_t)(screen.row_rect.x + 20U);
+    const uint16_t call_y = (uint16_t)(screen.row_rect.y + screen.row_rect.height / 2U);
+    g_next_input = (xiaotai_live_input_t){.x = call_x, .y = call_y, .down = true};
+    assert(xiaotai_live_ui_poll_input(&screen, NULL, &acted) == XIAOTAI_OK && acted);
+    assert(g_post_count == 1U && g_last_post.action == XIAOTAI_UI_DIAL && g_last_post.generation == 10U &&
+           g_last_post.value == 0U);
+
+    /* Release finger before Case 2. */
+    g_next_input = (xiaotai_live_input_t){0};
+    assert(xiaotai_live_ui_poll_input(&screen, NULL, &acted) == XIAOTAI_OK && !acted);
+
+    /* Case 2: Contacts Alice (gen 10) -> Bob (gen 11) hits BUSY at y=10 (screen still shows Alice).
+     * Tapping call button during mid-frame BUSY MUST NOT dial Bob on stale screen! */
+    g_snap.revision = 502U;
+    g_snap.contacts_generation = 11U;
+    g_contacts[0] = (xiaotai_ui_contact_t){.online_known = true, .online = true, .name = "Bob"};
+    g_strip10_busy_once_y = 10;
+    g_strip10_busy_once_fired = false;
+    assert(xiaotai_live_ui_step(&screen, &painted, &acted) == XIAOTAI_ERR_BUSY && !painted);
+    assert(g_strip10_busy_once_fired && screen.in_progress && screen.resume_y == 10U);
+
+    /* Tapping call button during mid-frame BUSY posts ZERO commands; step finishes painting Bob. */
+    g_post_count = 0U;
+    hit = true;
+    assert(xiaotai_live_screen_touch(&screen, call_x, call_y, &hit) == XIAOTAI_OK && !hit && g_post_count == 0U);
+    g_strip10_busy_once_y = -1;
+    g_next_input = (xiaotai_live_input_t){.x = call_x, .y = call_y, .down = true};
+    assert(xiaotai_live_ui_step(&screen, &painted, &acted) == XIAOTAI_OK && painted && !acted);
+    assert(g_post_count == 0U && screen.drawn && !screen.in_progress);
+    assert(strstr(xiaotai_live_screen_view(&screen)->lines[1].text, "Bob") != NULL);
+
+    /* Finger lift, then tapping call button on completed Bob screen dials gen 11 normally. */
+    g_next_input = (xiaotai_live_input_t){0};
+    assert(xiaotai_live_ui_poll_input(&screen, NULL, &acted) == XIAOTAI_OK && !acted);
+    g_next_input = (xiaotai_live_input_t){.x = call_x, .y = call_y, .down = true};
+    assert(xiaotai_live_ui_poll_input(&screen, NULL, &acted) == XIAOTAI_OK && acted);
+    assert(g_post_count == 1U && g_last_post.action == XIAOTAI_UI_DIAL && g_last_post.generation == 11U &&
+           g_last_post.value == 0U);
+
+    xiaotai_live_ui_reset();
+}
+
 int main(void)
 {
     xiaotai_live_screen_t screen;
@@ -888,6 +1006,7 @@ int main(void)
     test_live_ui_app_provider();
     test_poll_failure_does_not_block_first_frame();
     test_strip10_swap_bytes_busy_retry_first_frame();
+    test_mid_frame_busy_blocks_stale_touch();
 
     puts("live_screen: OK");
     return 0;
