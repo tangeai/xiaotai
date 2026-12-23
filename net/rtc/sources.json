@@ -61,7 +61,8 @@
       "system": "ESP-IDF 6.1.0",
       "toolchain": "riscv32-esp15.2.0_20251204",
       "idf_versions": [
-        "6.1.0"
+        "6.1.0",
+        "6.1.1"
       ],
       "commit": "b17179ae7fe875fbf734543a1848d31c4a93d51f",
       "contract": "tirtc/contracts/6.1/esp32p4.json",
@@ -98,7 +99,8 @@
       "system": "ESP-IDF 6.1.0",
       "toolchain": "riscv32-esp15.2.0_20251204",
       "idf_versions": [
-        "6.1.0"
+        "6.1.0",
+        "6.1.1"
       ],
       "commit": "b17179ae7fe875fbf734543a1848d31c4a93d51f",
       "contract": "tirtc/contracts/6.1/esp32s31.json",
@@ -135,7 +137,8 @@
       "system": "ESP-IDF 6.1.0",
       "toolchain": "xtensa-esp15.2.0_20251204",
       "idf_versions": [
-        "6.1.0"
+        "6.1.0",
+        "6.1.1"
       ],
       "commit": "b17179ae7fe875fbf734543a1848d31c4a93d51f",
       "contract": "tirtc/contracts/6.1/esp32s3.json",
