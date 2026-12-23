@@ -106,6 +106,8 @@ typedef struct {
     xiaotai_media_status_t (*set_output)(unsigned percent, bool muted);
     xiaotai_media_status_t (*get_output)(unsigned *percent, bool *muted);
     xiaotai_media_status_t (*stop)(uint64_t generation, uint32_t drain_ms);
+    /* NULL means no confirmed video path. */
+    xiaotai_video_mode_t (*get_preferred_video_mode)(void);
 } xiaotai_live_media_ops_t;
 
 /* Production media table initializer binding frozen media_control.h. */
@@ -119,6 +121,7 @@ static inline xiaotai_live_media_ops_t xiaotai_live_media_ops_production(void)
         .set_output = xiaotai_media_set_output,
         .get_output = xiaotai_media_get_output,
         .stop = xiaotai_media_stop,
+        .get_preferred_video_mode = xiaotai_media_get_preferred_video_mode,
     };
 }
 

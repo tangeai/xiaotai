@@ -7,6 +7,13 @@
 #include <string.h>
 
 static atomic_uint sent;
+static bool native_jpeg;
+
+void view_use_jpeg(void)
+{
+    native_jpeg = true;
+    atomic_store(&sent, 0);
+}
 static uint64_t bound;
 
 unsigned view_video_frames(void) { return atomic_load(&sent); }
@@ -14,7 +21,7 @@ unsigned view_video_frames(void) { return atomic_load(&sent); }
 static xiaotai_frame_result_t send_frame(uint64_t generation, const xiaotai_media_frame_t *frame)
 {
     assert(generation == bound);
-    if (frame->format == XIAOTAI_FRAME_H264) atomic_fetch_add(&sent, 1U);
+    if (frame->format == (native_jpeg ? XIAOTAI_FRAME_MJPEG : XIAOTAI_FRAME_H264)) atomic_fetch_add(&sent, 1U);
     return XIAOTAI_FRAME_OK;
 }
 
@@ -101,10 +108,16 @@ static xiaotai_err_t release(media_encoder_t *codec, const xiaotai_media_frame_t
 
 static xiaotai_err_t close_codec(media_encoder_t *codec) { return ok(codec); }
 
+static xiaotai_err_t query_codec(const xiaotai_camera_mode_t *mode, const xiaotai_camera_desc_t *desc)
+{
+    assert(mode && desc);
+    return XIAOTAI_OK;
+}
+
 const media_encoder_ops_t *media_encoder_for(xiaotai_video_mode_t mode)
 {
-    static const media_encoder_ops_t ops = {XIAOTAI_CAMERA_YUV422, open_codec, encode, release, close_codec};
-    return mode == XIAOTAI_VIDEO_H264 ? &ops : NULL;
+    static const media_encoder_ops_t ops = {XIAOTAI_CAMERA_YUV422, query_codec, open_codec, encode, release, close_codec};
+    return !native_jpeg && mode == XIAOTAI_VIDEO_H264 ? &ops : NULL;
 }
 
 void view_devices_init(void) { assert(xiaotai_hal_init() == XIAOTAI_OK); }

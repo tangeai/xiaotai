@@ -175,7 +175,30 @@ int main(void)
 {
     camera_desc = (xiaotai_camera_desc_t){.formats = XIAOTAI_CAMERA_YUV420_PAIRED | XIAOTAI_CAMERA_JPEG,
         .max_width = 320, .max_height = 238, .row_align = 16, .max_fps = 30};
+    assert(xiaotai_media_get_preferred_video_mode() == XIAOTAI_VIDEO_OFF);
     assert(!xiaotai_hal_init());
+    assert(xiaotai_media_get_preferred_video_mode() == XIAOTAI_VIDEO_MJPEG);
+    const xiaotai_camera_desc_t original = camera_desc;
+    camera_desc.formats = XIAOTAI_CAMERA_YUV422;
+    camera_desc.max_height = 240;
+    assert(xiaotai_media_get_preferred_video_mode() == XIAOTAI_VIDEO_OFF);
+    available = true;
+    assert(xiaotai_media_get_preferred_video_mode() == XIAOTAI_VIDEO_MJPEG);
+    camera_desc.max_width = 322;
+    assert(xiaotai_media_get_preferred_video_mode() == XIAOTAI_VIDEO_OFF);
+    camera_desc.max_width = 320;
+    camera_desc.flags = XIAOTAI_CAMERA_FULL_RANGE;
+    assert(xiaotai_media_get_preferred_video_mode() == XIAOTAI_VIDEO_OFF);
+    camera_desc.flags = 0;
+    camera_desc.max_height = 238;
+    assert(xiaotai_media_get_preferred_video_mode() == XIAOTAI_VIDEO_OFF);
+    camera_desc = original;
+    assert(xiaotai_media_get_preferred_video_mode() == XIAOTAI_VIDEO_H264);
+    camera_desc.row_align = 1;
+    assert(xiaotai_media_get_preferred_video_mode() == XIAOTAI_VIDEO_MJPEG);
+    camera_desc = original;
+    assert(!powered && !opened && !starts);
+    available = false;
     assert(!xiaotai_signal_init(&pending) && !xiaotai_signal_init(&proceed));
     xiaotai_media_config_t cfg = {.video = XIAOTAI_VIDEO_H264};
     assert(xiaotai_media_prepare(1, &cfg) == XIAOTAI_MEDIA_UNSUPPORTED);
@@ -205,7 +228,8 @@ int main(void)
     camera_desc.formats = XIAOTAI_CAMERA_YUV422;
     camera_desc.max_height = 240;
     camera_desc.max_fps = 0;
-    cfg.video = XIAOTAI_VIDEO_MJPEG;
+    cfg.video = xiaotai_media_get_preferred_video_mode();
+    assert(cfg.video == XIAOTAI_VIDEO_MJPEG);
     assert(!xiaotai_media_prepare(3, &cfg) && !xiaotai_media_start(3));
     assert(!poll_video(3, receive));
     assert(!xiaotai_media_get_diagnostics(3, &d) && !d.video_loopback && !d.video_drops);
