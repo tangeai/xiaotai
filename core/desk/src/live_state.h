@@ -7,6 +7,7 @@
 #include <stdint.h>
 
 #include "live_internal.h"
+#include "xiaotai/ai_wire.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/live_assembly.h"
 #include "xiaotai/port/atomic.h"
@@ -14,6 +15,27 @@
 
 #define LIVE_MAX_DEVICES 64U
 #define LIVE_QUEUE_CAP 32U
+#define LIVE_AI_IO_CAP 4U
+#define LIVE_AI_HANDSHAKE_TIMEOUT_MS 10000U
+
+typedef enum {
+    LIVE_AI_IO_NONE = 0,
+    LIVE_AI_IO_CONNECT,
+    LIVE_AI_IO_HANDSHAKE,
+    LIVE_AI_IO_SEND_CMD,
+    LIVE_AI_IO_END_AND_STOP,
+} live_ai_io_kind_t;
+
+typedef struct {
+    live_ai_io_kind_t kind;
+    uint64_t biz_gen;
+    uint64_t rtc_gen;
+    uint32_t word;
+    size_t payload_len;
+    uint8_t payload[XIAOTAI_AI_WIRE_REQUEST_MAX];
+    xiaotai_cloud_service_session *cs;
+    xiaotai_live_cloud_ops_t cops;
+} live_ai_io_op_t;
 
 typedef struct {
     char id[65];
@@ -44,6 +66,9 @@ typedef struct {
     uint64_t next_gen;
     uint64_t next_rtc_gen;
     uint64_t online_gen;
+    bool net_connected;
+    bool cloud_online;
+    char device_id[65];
 
     /* Active session tracking (owner serialized). */
     xiaotai_ui_snapshot_t snap;
@@ -83,6 +108,23 @@ typedef struct {
     char room_local_password[XIAOTAI_UI_ROOM_PASSWORD_DIGITS + 1U];
     xiaotai_cloud_service_access_ref fg_access_ref;
     bool fg_has_access;
+    bool fg_rtc_started;
+
+    /* Private AI 0x2100 protocol state (owner serialized). */
+    char ai_role_id[65];
+    char ai_request_id[XIAOTAI_AI_WIRE_REQUEST_ID_MAX];
+    bool ai_handshake_sent;
+    bool ai_handshake_acked;
+    bool ai_caption_appending;
+    bool ai_round_started;
+    uint32_t ai_handshake_timer_id;
+    uint32_t ai_handshake_timeout_ms;
+
+    /* Serialized async AI I/O queue (guarded by live_lock). */
+    live_ai_io_op_t ai_io_queue[LIVE_AI_IO_CAP];
+    size_t ai_io_head;
+    size_t ai_io_count;
+    bool ai_io_running;
 
     /* Bounded nonblocking UI action queue (guarded by s_lock). */
     live_queued_req_t queue[LIVE_QUEUE_CAP];
@@ -109,5 +151,7 @@ const xiaotai_live_media_ops_t *live_media_ops(void);
 void live_session_dispatch_request(const xiaotai_ui_request_t *req, bool external);
 void live_session_on_call_signal(const xiaotai_cloud_service_call_signal *sig);
 void live_session_on_rtc_event(const xiaotai_cloud_service_rtc_event *ev);
+void live_session_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *ev);
 void live_session_on_handover_complete(uint64_t generation, xiaotai_err_t result);
 void live_session_reset_timers_locked(void);
+void live_session_prepare_reset(void);

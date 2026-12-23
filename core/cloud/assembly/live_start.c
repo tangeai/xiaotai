@@ -62,6 +62,8 @@
 #define LIVE_START_CLEANUP_MARGIN_MS 10000U
 #define LIVE_START_BUSY_RETRY_MS 50U
 #define LIVE_START_RETRY_MS 2000U
+#define LIVE_START_CONTACTS_RETRY_BASE_MS 2000U
+#define LIVE_START_CONTACTS_RETRY_MAX_MS 60000U
 #define LIVE_START_WORKER_STACK_BYTES 8192U
 #define LIVE_START_WORKER_PRIORITY 4U
 #define LIVE_START_CONTACTS_CAP 64U
@@ -100,6 +102,11 @@ static uint32_t s_online_net_gen;
 static uint64_t s_online_gen;
 static uint64_t s_pending_drain_gen;
 static bool s_profile_dirty;
+static bool s_contacts_dirty;
+static uint32_t s_contacts_retry_count;
+static int64_t s_contacts_next_retry_us;
+static uint32_t s_contacts_retry_base_ms;
+static bool s_stats_log_dirty;
 static bool s_bind_started;
 static bool s_bind_auto_retried;
 static uint64_t s_bind_gen;
@@ -225,38 +232,110 @@ static void owner_retry_bind_receipt(void *ctx)
     }
 }
 
-static void publish_profile_and_contacts(xiaotai_cloud_service_session *session, bool fetch_contacts)
+static void log_mqtt_stats(xiaotai_cloud_service_session *session, const char *reason)
+{
+    if (!session) return;
+    xiaotai_cloud_service_online_stats st = {0};
+    const xiaotai_err_t serr = xiaotai_cloud_service_online_snapshot(session, &st);
+    if (serr == XIAOTAI_OK) {
+        XIAOTAI_LOGI(TAG,
+                     "cloud mqtt stats (%s): connected=%u online=%lu offline=%lu heartbeats=%lu skipped=%lu publish_failures=%lu",
+                     reason ? reason : "poll", st.connected ? 1U : 0U, (unsigned long)st.online,
+                     (unsigned long)st.offline, (unsigned long)st.heartbeats,
+                     (unsigned long)st.heartbeats_skipped, (unsigned long)st.publish_failures);
+    } else if (serr != XIAOTAI_ERR_BUSY) {
+        XIAOTAI_LOGW(TAG, "cloud mqtt stats (%s) unavailable: err=%d", reason ? reason : "poll", (int)serr);
+    }
+}
+
+static uint32_t contacts_retry_delay_ms(xiaotai_err_t err, uint32_t attempt)
+{
+    if (err == XIAOTAI_ERR_BUSY) return LIVE_START_BUSY_RETRY_MS;
+    coord_lock();
+    const uint32_t base = s_contacts_retry_base_ms ? s_contacts_retry_base_ms : LIVE_START_CONTACTS_RETRY_BASE_MS;
+    coord_unlock();
+    const unsigned shift = attempt > 5U ? 5U : (unsigned)attempt;
+    const uint64_t scaled = (uint64_t)base << shift;
+    const uint64_t cap = base > LIVE_START_CONTACTS_RETRY_MAX_MS ? (uint64_t)base : (uint64_t)LIVE_START_CONTACTS_RETRY_MAX_MS;
+    return (uint32_t)(scaled > cap ? cap : scaled);
+}
+
+static void publish_profile(xiaotai_cloud_service_session *session)
 {
     xiaotai_cloud_service_profile_fields profile = {0};
     build_profile_fields(&profile);
     const xiaotai_err_t perr = xiaotai_cloud_service_profile(session, &profile);
-    if (perr != XIAOTAI_OK) {
-        XIAOTAI_LOGW(TAG, "cloud profile publish returned %d", (int)perr);
+    if (perr == XIAOTAI_OK) {
+        XIAOTAI_LOGI(TAG, "cloud online stage=profile ok");
+    } else {
+        XIAOTAI_LOGW(TAG, "cloud online stage=profile failed: err=%d", (int)perr);
     }
+}
 
-    if (!fetch_contacts) return;
+static xiaotai_err_t sync_contacts(xiaotai_cloud_service_session *session)
+{
     xiaotai_cloud_service_contact *items =
         (xiaotai_cloud_service_contact *)xiaotai_mem_calloc(XIAOTAI_MEM_BULK, LIVE_START_CONTACTS_CAP, sizeof(*items));
-    if (!items) return;
     xiaotai_cloud_service_contact_stats stats = {0};
-    const xiaotai_err_t cerr = xiaotai_cloud_service_contacts(session, items, LIVE_START_CONTACTS_CAP, &stats);
+    xiaotai_err_t cerr = items ? xiaotai_cloud_service_contacts(session, items, LIVE_START_CONTACTS_CAP, &stats)
+                               : XIAOTAI_ERR_NO_MEM;
     if (cerr == XIAOTAI_OK) {
-        (void)xiaotai_live_set_contacts(items, stats.count);
+        cerr = xiaotai_live_set_contacts(items, stats.count);
     }
-    xiaotai_mem_free(items);
+    if (items) xiaotai_mem_free(items);
+
+    if (cerr == XIAOTAI_OK) {
+        xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(snap)};
+        (void)xiaotai_ui_snapshot(&snap);
+        coord_lock();
+        s_contacts_dirty = false;
+        s_contacts_retry_count = 0U;
+        s_contacts_next_retry_us = 0;
+        coord_unlock();
+        XIAOTAI_LOGI(TAG,
+                     "cloud online stage=contacts ok gen=%llu devices=%u wechat=%u count=%u skipped=%u dropped=%u",
+                     (unsigned long long)snap.contacts_generation, (unsigned)snap.device_count,
+                     (unsigned)snap.wechat_count, (unsigned)stats.count, (unsigned)stats.skipped,
+                     (unsigned)stats.dropped);
+        return XIAOTAI_OK;
+    }
+
+    coord_lock();
+    const uint32_t attempt = s_contacts_retry_count;
+    const uint32_t next_attempt = attempt < UINT32_MAX ? attempt + 1U : attempt;
+    coord_unlock();
+    const uint32_t delay_ms = contacts_retry_delay_ms(cerr, attempt);
+    const int64_t next_us = xiaotai_time_us() + (int64_t)delay_ms * 1000LL;
+    coord_lock();
+    s_contacts_dirty = true;
+    s_contacts_retry_count = next_attempt;
+    s_contacts_next_retry_us = next_us;
+    coord_unlock();
+    XIAOTAI_LOGW(TAG, "cloud online stage=contacts failed: err=%d attempt=%lu retry_ms=%lu",
+                 (int)cerr, (unsigned long)next_attempt, (unsigned long)delay_ms);
+    return cerr;
 }
 
 static xiaotai_err_t stop_cloud_online_session(xiaotai_cloud_service_session *session)
 {
     coord_lock();
+    const bool was_active = s_online_active;
     s_online_gen = 0U;
     s_profile_dirty = false;
+    s_contacts_dirty = false;
+    s_contacts_retry_count = 0U;
+    s_contacts_next_retry_us = 0;
+    s_stats_log_dirty = false;
     s_online_starting = false;
     s_pending_drain_ready = false;
     s_pending_drain_gen = 0U;
     s_pending_sig_head = 0U;
     s_pending_sig_count = 0U;
     coord_unlock();
+
+    if (was_active && session) {
+        log_mqtt_stats(session, "stop");
+    }
 
     (void)xiaotai_live_set_online(false, 0U);
     (void)xiaotai_live_set_resident(false);
@@ -348,15 +427,21 @@ static xiaotai_err_t bring_cloud_online(xiaotai_cloud_service_session *session,
         coord_lock();
         const bool stopping = s_worker_stop || !s_net_up;
         coord_unlock();
-        return stopping ? XIAOTAI_ERR_INVALID_STATE : XIAOTAI_ERR_TIMEOUT;
+        const xiaotai_err_t cerr = stopping ? XIAOTAI_ERR_INVALID_STATE : XIAOTAI_ERR_TIMEOUT;
+        XIAOTAI_LOGW(TAG, "cloud online stage=clock_sync failed: err=%d", (int)cerr);
+        return cerr;
     }
+    XIAOTAI_LOGI(TAG, "cloud online stage=clock_sync ok");
 
     xiaotai_identity_t id = {0};
     xiaotai_err_t err = xiaotai_identity_get(&id);
     if (err != XIAOTAI_OK) {
         xiaotai_identity_wipe(&id, sizeof(id));
+        XIAOTAI_LOGW(TAG, "cloud online stage=identity failed: err=%d", (int)err);
         return err;
     }
+    (void)xiaotai_live_set_device_id(id.device_id);
+    XIAOTAI_LOGI(TAG, "cloud online stage=identity ok");
 
     xiaotai_cloud_service_login_fields login = {0};
     copy_bounded(login.identity.device_id, sizeof(login.identity.device_id), id.device_id);
@@ -379,11 +464,11 @@ static xiaotai_err_t bring_cloud_online(xiaotai_cloud_service_session *session,
     if (err != XIAOTAI_OK) {
         if (err == XIAOTAI_ERR_BUSY) {
             handle_bound_receipt_busy();
-        } else {
-            XIAOTAI_LOGW(TAG, "cloud login failed: %d", (int)err);
         }
+        XIAOTAI_LOGW(TAG, "cloud online stage=login failed: err=%d", (int)err);
         return err;
     }
+    XIAOTAI_LOGI(TAG, "cloud online stage=login ok");
 
     /* Buffer any call signals emitted while online_start is connecting so the
      * opening window never drops the first incoming packet. */
@@ -410,9 +495,7 @@ static xiaotai_err_t bring_cloud_online(xiaotai_cloud_service_session *session,
             s_online_stop_pending = true;
             coord_unlock();
         }
-        if (err != XIAOTAI_ERR_BUSY) {
-            XIAOTAI_LOGW(TAG, "cloud online start failed: %d", (int)err);
-        }
+        XIAOTAI_LOGW(TAG, "cloud online stage=online_start failed: err=%d", (int)err);
         return err;
     }
 
@@ -436,6 +519,7 @@ static xiaotai_err_t bring_cloud_online(xiaotai_cloud_service_session *session,
         (void)xiaotai_signal_take(&s_worker_sig, LIVE_START_BUSY_RETRY_MS);
     }
     if (gen_err != XIAOTAI_OK || online_gen == 0U) {
+        XIAOTAI_LOGW(TAG, "cloud online stage=online_generation failed: err=%d", (int)gen_err);
         (void)stop_cloud_online_session(session);
         return gen_err;
     }
@@ -444,6 +528,8 @@ static xiaotai_err_t bring_cloud_online(xiaotai_cloud_service_session *session,
      * keep s_online_starting active until the owner task synchronously drains all
      * buffered handshake signals in strict FIFO order. */
     (void)xiaotai_live_set_online(true, online_gen);
+    XIAOTAI_LOGI(TAG, "cloud online stage=online_start ok gen=%llu", (unsigned long long)online_gen);
+    log_mqtt_stats(session, "online_start");
 
     coord_lock();
     s_online_active = true;
@@ -453,6 +539,10 @@ static xiaotai_err_t bring_cloud_online(xiaotai_cloud_service_session *session,
     s_pending_drain_gen = online_gen;
     s_pending_drain_ready = true;
     s_profile_dirty = false;
+    s_contacts_dirty = true;
+    s_contacts_retry_count = 0U;
+    s_contacts_next_retry_us = 0;
+    s_stats_log_dirty = false;
     coord_unlock();
 
     if (xiaotai_run(owner_drain_pending_signals, NULL) != XIAOTAI_OK) {
@@ -465,7 +555,8 @@ static xiaotai_err_t bring_cloud_online(xiaotai_cloud_service_session *session,
         coord_unlock();
     }
 
-    publish_profile_and_contacts(session, true);
+    publish_profile(session);
+    (void)sync_contacts(session);
     (void)xiaotai_live_set_resident(true);
     return XIAOTAI_OK;
 }
@@ -485,6 +576,9 @@ static void live_online_worker(void *arg)
         const bool online_stop_pending = s_online_stop_pending;
         const uint32_t online_net_gen = s_online_net_gen;
         const bool profile_dirty = s_profile_dirty;
+        const bool contacts_dirty = s_contacts_dirty;
+        const int64_t contacts_next_us = s_contacts_next_retry_us;
+        const bool stats_log_dirty = s_stats_log_dirty;
         const bool bind_started = s_bind_started;
         coord_unlock();
 
@@ -569,6 +663,8 @@ static void live_online_worker(void *arg)
             const xiaotai_err_t oerr = bring_cloud_online(session, mac, net_gen);
             if (oerr != XIAOTAI_OK) {
                 const uint32_t wait_ms = (oerr == XIAOTAI_ERR_BUSY) ? LIVE_START_BUSY_RETRY_MS : LIVE_START_RETRY_MS;
+                XIAOTAI_LOGW(TAG, "cloud online retry scheduled: err=%d retry_ms=%lu", (int)oerr,
+                             (unsigned long)wait_ms);
                 (void)xiaotai_signal_take(&s_worker_sig, wait_ms);
                 continue;
             }
@@ -584,14 +680,40 @@ static void live_online_worker(void *arg)
             }
             coord_lock();
             s_profile_dirty = false;
+            s_stats_log_dirty = false;
             if (gerr == XIAOTAI_OK && online_gen != 0U) {
                 s_online_gen = online_gen;
+                s_contacts_dirty = true;
+                s_contacts_retry_count = 0U;
+                s_contacts_next_retry_us = 0;
             }
             coord_unlock();
             if (gerr == XIAOTAI_OK && online_gen != 0U) {
                 (void)xiaotai_live_set_online(true, online_gen);
-                publish_profile_and_contacts(session, false);
+                log_mqtt_stats(session, "presence_reconnect");
+                publish_profile(session);
+                (void)sync_contacts(session);
             }
+            continue;
+        }
+
+        if (stats_log_dirty) {
+            coord_lock();
+            s_stats_log_dirty = false;
+            coord_unlock();
+            log_mqtt_stats(session, "presence");
+            continue;
+        }
+
+        if (contacts_dirty) {
+            const int64_t now = xiaotai_time_us();
+            if (now >= contacts_next_us) {
+                (void)sync_contacts(session);
+                continue;
+            }
+            const int64_t rem_ms = (contacts_next_us - now + 999LL) / 1000LL;
+            const uint32_t wait_ms = rem_ms > 0LL ? (uint32_t)rem_ms : 1U;
+            (void)xiaotai_signal_take(&s_worker_sig, wait_ms);
             continue;
         }
 
@@ -633,6 +755,10 @@ static void stop_online_worker(void)
     s_online_gen = 0U;
     s_pending_drain_gen = 0U;
     s_profile_dirty = false;
+    s_contacts_dirty = false;
+    s_contacts_retry_count = 0U;
+    s_contacts_next_retry_us = 0;
+    s_stats_log_dirty = false;
     s_pending_sig_head = 0U;
     s_pending_sig_count = 0U;
     s_bind_started = false;
@@ -725,12 +851,33 @@ static void on_rtc_event(const xiaotai_event_t *event, void *ctx)
     (void)xiaotai_live_feed_rtc_event(&ev);
 }
 
+static void on_rtc_command_event(const xiaotai_event_t *event, void *ctx)
+{
+    (void)ctx;
+    if (!event || !event->data || event->size != sizeof(xiaotai_cloud_service_rtc_command_event)) return;
+    xiaotai_cloud_service_rtc_command_event *ev =
+        (xiaotai_cloud_service_rtc_command_event *)xiaotai_mem_alloc(XIAOTAI_MEM_BULK, sizeof(*ev));
+    if (!ev) return;
+    memcpy(ev, event->data, sizeof(*ev));
+    (void)xiaotai_live_feed_rtc_command(ev);
+    xiaotai_mem_free(ev);
+}
+
 static void on_presence_changed_event(const xiaotai_event_t *event, void *ctx)
 {
     (void)ctx;
     if (!event) return;
     if (event->args.value == 0) {
+        XIAOTAI_LOGW(TAG, "cloud mqtt disconnected (presence.changed=0)");
         (void)xiaotai_live_set_online(false, 0U);
+        bool wake = false;
+        coord_lock();
+        if (s_online_active) {
+            s_stats_log_dirty = true;
+            wake = true;
+        }
+        coord_unlock();
+        if (wake) wake_worker();
         return;
     }
     coord_lock();
@@ -744,6 +891,17 @@ static void on_presence_changed_event(const xiaotai_event_t *event, void *ctx)
         }
         wake_worker();
     }
+}
+
+static void on_presence_heartbeat_event(const xiaotai_event_t *event, void *ctx)
+{
+    (void)event;
+    (void)ctx;
+    coord_lock();
+    const bool active = s_online_active;
+    if (active) s_stats_log_dirty = true;
+    coord_unlock();
+    if (active) wake_worker();
 }
 
 static xiaotai_err_t live_bind_action_bridge(xiaotai_ui_action_t action, uint64_t generation, bool from_external,
@@ -774,8 +932,10 @@ static xiaotai_err_t live_start_cleanup_session(void)
 {
     stop_online_worker();
     xiaotai_live_binding_reset();
-    /* Never destroy s_cloud_session while any binding worker thread is still alive. */
+    /* Never destroy s_cloud_session while any binding or AI worker thread is still alive. */
     while (xiaotai_live_binding_wait_workers_idle(200U) != XIAOTAI_OK) {
+    }
+    while (xiaotai_live_wait_workers_idle(200U) != XIAOTAI_OK) {
     }
     xiaotai_live_set_bind_hooks(NULL);
     xiaotai_live_set_cloud(NULL, NULL);
@@ -853,11 +1013,15 @@ static xiaotai_err_t live_module_init(void)
     if (err == XIAOTAI_OK) err = xiaotai_event_subscribe("net.down", on_net_down_event, NULL);
     if (err == XIAOTAI_OK) err = xiaotai_event_subscribe("net.provision", on_net_provision_event, NULL);
     if (err == XIAOTAI_OK) err = xiaotai_event_subscribe("presence.changed", on_presence_changed_event, NULL);
+    if (err == XIAOTAI_OK) err = xiaotai_event_subscribe("presence.heartbeat", on_presence_heartbeat_event, NULL);
     if (err == XIAOTAI_OK) {
         err = xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_CALL_SIGNAL, on_call_signal_event, NULL);
     }
     if (err == XIAOTAI_OK) {
         err = xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_RTC, on_rtc_event, NULL);
+    }
+    if (err == XIAOTAI_OK) {
+        err = xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_COMMAND, on_rtc_command_event, NULL);
     }
     if (err != XIAOTAI_OK) {
         XIAOTAI_LOGE(TAG, "live module init failed: %d", (int)err);
@@ -866,9 +1030,15 @@ static xiaotai_err_t live_module_init(void)
     }
 
     xiaotai_ui_binding_t initial_bind = {0};
-    initial_bind.state = (xiaotai_identity_state() == XIAOTAI_IDENTITY_VALID)
-                             ? (uint8_t)XIAOTAI_UI_BOUND
-                             : (uint8_t)XIAOTAI_UI_UNBOUND;
+    if (xiaotai_identity_state() == XIAOTAI_IDENTITY_VALID) {
+        initial_bind.state = (uint8_t)XIAOTAI_UI_BOUND;
+        char dev_id[XIAOTAI_IDENTITY_DEVICE_ID_MAX + 1U] = {0};
+        if (xiaotai_identity_device_id(dev_id, sizeof(dev_id)) == XIAOTAI_OK) {
+            (void)xiaotai_live_set_device_id(dev_id);
+        }
+    } else {
+        initial_bind.state = (uint8_t)XIAOTAI_UI_UNBOUND;
+    }
     (void)xiaotai_live_set_binding(&initial_bind);
     return XIAOTAI_OK;
 }
@@ -932,9 +1102,27 @@ xiaotai_err_t xiaotai_live_start_bind_fingerprint(const uint8_t mac[XIAOTAI_IDEN
 
 xiaotai_err_t xiaotai_live_start_last_error(void) { return s_last_err; }
 
+xiaotai_err_t xiaotai_live_start_online_stats(xiaotai_cloud_service_online_stats *out)
+{
+    if (!out) return XIAOTAI_ERR_INVALID_ARG;
+    *out = (xiaotai_cloud_service_online_stats){0};
+    if (!s_cloud_session) return XIAOTAI_ERR_INVALID_STATE;
+    return xiaotai_cloud_service_online_snapshot(s_cloud_session, out);
+}
+
+void xiaotai_live_start_set_contacts_retry_base_ms(uint32_t base_ms)
+{
+    coord_lock();
+    s_contacts_retry_base_ms = base_ms;
+    coord_unlock();
+}
+
 void xiaotai_live_start_reset(void)
 {
     (void)live_start_cleanup_session();
+    coord_lock();
+    s_contacts_retry_base_ms = 0U;
+    coord_unlock();
     memset(s_url, 0, sizeof(s_url));
     if (!xiaotai_framework_active()) {
         memset(&s_identity_mod, 0, sizeof(s_identity_mod));

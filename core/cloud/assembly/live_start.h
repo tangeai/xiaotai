@@ -6,6 +6,7 @@
  * without including esp_app.h, net.h, hal.h, or any L1 app header. */
 #include <stdint.h>
 
+#include "xiaotai/cloud_service.h"
 #include "xiaotai/identity.h"
 #include "xiaotai/port/err.h"
 
@@ -28,6 +29,12 @@ xiaotai_err_t xiaotai_live_start_last_error(void);
 
 /* [any] Configure #152 production first-binding with the real station MAC once known. */
 xiaotai_err_t xiaotai_live_start_bind_fingerprint(const uint8_t mac[XIAOTAI_IDENTITY_MAC_BYTES]);
+
+/* [any] Query live persistent MQTT connection / heartbeat / publish-failure counts. */
+xiaotai_err_t xiaotai_live_start_online_stats(xiaotai_cloud_service_online_stats *out);
+
+/* [host tests] Override contacts backoff retry base interval in ms (0 restores default). */
+void xiaotai_live_start_set_contacts_retry_base_ms(uint32_t base_ms);
 
 /* [host tests] Release assembly-owned cloud session and reset startup state. */
 void xiaotai_live_start_reset(void);

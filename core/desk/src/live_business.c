@@ -7,6 +7,10 @@
 
 #include <string.h>
 
+#include "xiaotai/port/log.h"
+
+#define LIVE_BIZ_TAG "live_biz"
+
 static live_state_t s_live;
 static xiaotai_mutex_t s_live_lock;
 static atomic_bool s_live_lock_ready;
@@ -511,6 +515,7 @@ xiaotai_err_t xiaotai_live_business_install(xiaotai_live_snapshot_fn snapshot, c
 void xiaotai_live_reset(void)
 {
     live_lock_ensure();
+    live_session_prepare_reset();
     live_lock_acquire();
     live_session_reset_timers_locked();
     xiaotai_live_wipe(&g_live, sizeof g_live);
@@ -568,13 +573,55 @@ void xiaotai_live_set_handover_defer(bool defer)
     live_lock_release();
 }
 
-xiaotai_err_t xiaotai_live_set_online(bool online, uint64_t online_generation)
+void xiaotai_live_set_ai_handshake_timeout_ms(uint32_t timeout_ms)
 {
     live_lock_acquire();
-    g_live.snap.online = online ? 1U : 0U;
-    g_live.online_gen = online ? online_generation : 0U;
+    g_live.ai_handshake_timeout_ms = timeout_ms;
+    live_lock_release();
+}
+
+xiaotai_err_t xiaotai_live_set_device_id(const char *device_id)
+{
+    live_lock_acquire();
+    if (device_id && device_id[0] != '\0') {
+        live_copy_utf8(g_live.device_id, sizeof g_live.device_id, device_id);
+    } else {
+        g_live.device_id[0] = '\0';
+    }
+    live_lock_release();
+    return XIAOTAI_OK;
+}
+
+bool xiaotai_live_net_connected(void)
+{
+    live_lock_acquire();
+    const bool connected = g_live.net_connected;
+    live_lock_release();
+    return connected;
+}
+
+bool xiaotai_live_cloud_online(void)
+{
+    live_lock_acquire();
+    const bool online = g_live.cloud_online;
+    live_lock_release();
+    return online;
+}
+
+xiaotai_err_t xiaotai_live_set_online(bool online, uint64_t online_generation)
+{
+    const bool cloud_ok = online && online_generation != 0U;
+    live_lock_acquire();
+    const bool changed = g_live.cloud_online != cloud_ok || g_live.online_gen != (cloud_ok ? online_generation : 0U);
+    g_live.cloud_online = cloud_ok;
+    g_live.online_gen = cloud_ok ? online_generation : 0U;
+    g_live.snap.online = cloud_ok ? 1U : 0U;
     live_publish_locked();
     live_lock_release();
+    if (changed) {
+        XIAOTAI_LOGI(LIVE_BIZ_TAG, "cloud online=%u gen=%llu", cloud_ok ? 1U : 0U,
+                     (unsigned long long)(cloud_ok ? online_generation : 0U));
+    }
     return XIAOTAI_OK;
 }
 
@@ -594,6 +641,8 @@ xiaotai_err_t xiaotai_live_set_contacts(const xiaotai_cloud_service_contact *ite
     memset(g_live.devices, 0, sizeof g_live.devices);
     uint16_t devices = 0U;
     uint16_t wechat = 0U;
+    uint16_t skipped = 0U;
+    uint16_t dropped = 0U;
     for (size_t i = 0U; i < count; ++i) {
         if (items[i].source == XIAOTAI_CLOUD_SERVICE_CONTACT_WECHAT) {
             ++wechat;
@@ -601,21 +650,32 @@ xiaotai_err_t xiaotai_live_set_contacts(const xiaotai_cloud_service_contact *ite
         }
         if (items[i].source == XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE) {
             const size_t id_len = strnlen(items[i].id, sizeof(items[i].id));
-            if (id_len == 0U || id_len == sizeof(items[i].id)) continue;
+            if (id_len == 0U || id_len == sizeof(items[i].id)) {
+                ++skipped;
+                continue;
+            }
             if (devices < LIVE_MAX_DEVICES) {
                 memcpy(g_live.devices[devices].id, items[i].id, id_len + 1U);
                 live_copy_utf8(g_live.devices[devices].name, sizeof(g_live.devices[devices].name), items[i].name);
                 g_live.devices[devices].online_known = items[i].online_known ? 1U : 0U;
                 g_live.devices[devices].online = (items[i].online_known && items[i].online) ? 1U : 0U;
                 ++devices;
+            } else {
+                ++dropped;
             }
+        } else {
+            ++skipped;
         }
     }
     g_live.snap.device_count = devices;
     g_live.snap.wechat_count = wechat;
-    g_live.snap.contacts_generation = live_alloc_gen_locked();
+    const uint64_t book_gen = live_alloc_gen_locked();
+    g_live.snap.contacts_generation = book_gen;
     live_publish_locked();
     live_lock_release();
+    XIAOTAI_LOGI(LIVE_BIZ_TAG, "contacts updated: gen=%llu devices=%u wechat=%u skipped=%u dropped=%u",
+                 (unsigned long long)book_gen, (unsigned)devices, (unsigned)wechat, (unsigned)skipped,
+                 (unsigned)dropped);
     return XIAOTAI_OK;
 }
 
@@ -702,8 +762,17 @@ xiaotai_err_t xiaotai_live_refresh_net_snapshot(void)
         memcpy(safe_addr, net.setup_address, sizeof safe_addr);
         safe_addr[sizeof(safe_addr) - 1U] = '\0';
 
+        const bool link_ready = net.up && net.ipv4;
         live_lock_acquire();
-        g_live.snap.online = (net.up && net.ipv4) ? 1U : 0U;
+        const bool link_changed = g_live.net_connected != link_ready;
+        g_live.net_connected = link_ready;
+        if (!link_ready) {
+            g_live.cloud_online = false;
+            g_live.online_gen = 0U;
+        }
+        /* Local Wi-Fi/IPv4 connectivity NEVER masquerades as cloud MQTT online. */
+        g_live.snap.online = (link_ready && g_live.cloud_online) ? 1U : 0U;
+        const uint8_t cloud_now = g_live.snap.online;
         g_live.snap.provisioning = net.provisioning;
         if (net.provisioning == XIAOTAI_UI_SETUP_OFF) {
             g_live.snap.setup_name[0] = '\0';
@@ -714,6 +783,9 @@ xiaotai_err_t xiaotai_live_refresh_net_snapshot(void)
         }
         live_publish_locked();
         live_lock_release();
+        if (link_changed) {
+            XIAOTAI_LOGI(LIVE_BIZ_TAG, "local net link=%u cloud_online=%u", link_ready ? 1U : 0U, (unsigned)cloud_now);
+        }
         return XIAOTAI_OK;
     }
 
@@ -723,7 +795,12 @@ xiaotai_err_t xiaotai_live_refresh_net_snapshot(void)
     if (err != XIAOTAI_OK) return err;
     if (net.setup_state > XIAOTAI_UI_SETUP_DONE) return XIAOTAI_ERR_INVALID_RESPONSE;
     live_lock_acquire();
-    g_live.snap.online = net.online ? 1U : 0U;
+    g_live.net_connected = net.online;
+    if (!net.online) {
+        g_live.cloud_online = false;
+        g_live.online_gen = 0U;
+    }
+    g_live.snap.online = (net.online && g_live.cloud_online) ? 1U : 0U;
     g_live.snap.provisioning = net.setup_state;
     if (net.setup_state == XIAOTAI_UI_SETUP_OFF) {
         g_live.snap.setup_name[0] = '\0';

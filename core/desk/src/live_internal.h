@@ -42,6 +42,8 @@ typedef struct {
 /* Cloud service call table (all types from frozen cloud_service.h). */
 typedef struct {
     xiaotai_err_t (*ai_access)(xiaotai_cloud_service_session *s, xiaotai_cloud_service_access *out);
+    xiaotai_err_t (*ai_role_id)(xiaotai_cloud_service_session *s, xiaotai_cloud_service_access_ref ref,
+                                char *out_role_id, size_t cap);
     xiaotai_err_t (*room_join)(xiaotai_cloud_service_session *s, const char *code, const char *password);
     xiaotai_err_t (*room_assignment)(xiaotai_cloud_service_session *s, xiaotai_cloud_service_room *out);
     xiaotai_err_t (*room_create)(xiaotai_cloud_service_session *s, const char *password);
@@ -61,6 +63,8 @@ typedef struct {
                                uint64_t generation);
     xiaotai_err_t (*rtc_connect)(xiaotai_cloud_service_session *s, uint64_t generation,
                                  xiaotai_cloud_service_access_ref ref);
+    xiaotai_err_t (*rtc_subscribe_audio)(xiaotai_cloud_service_session *s, uint64_t generation,
+                                         uint8_t stream, bool on);
     xiaotai_err_t (*rtc_send_command)(xiaotai_cloud_service_session *s, uint64_t generation,
                                       uint32_t word, const uint8_t *data, size_t size);
     xiaotai_err_t (*online_generation)(xiaotai_cloud_service_session *s, uint64_t *out_generation);
@@ -72,6 +76,7 @@ static inline xiaotai_live_cloud_ops_t xiaotai_live_cloud_ops_production(void)
 {
     return (xiaotai_live_cloud_ops_t){
         .ai_access = xiaotai_cloud_service_ai_access,
+        .ai_role_id = xiaotai_cloud_service_ai_role_id,
         .room_join = xiaotai_cloud_service_room_join,
         .room_assignment = xiaotai_cloud_service_room_assignment,
         .room_create = xiaotai_cloud_service_room_create,
@@ -85,6 +90,7 @@ static inline xiaotai_live_cloud_ops_t xiaotai_live_cloud_ops_production(void)
         .call_hangup = xiaotai_cloud_service_call_hangup,
         .rtc_start = xiaotai_cloud_service_rtc_start,
         .rtc_connect = xiaotai_cloud_service_rtc_connect,
+        .rtc_subscribe_audio = xiaotai_cloud_service_rtc_subscribe_audio,
         .rtc_send_command = xiaotai_cloud_service_rtc_send_command,
         .online_generation = xiaotai_cloud_service_online_generation,
     };
@@ -149,6 +155,7 @@ void xiaotai_live_set_bind_hooks(const xiaotai_live_bind_hooks_t *hooks);
 /* Owner-serialized state projection and event injection entry points. */
 xiaotai_err_t xiaotai_live_set_online(bool online, uint64_t online_generation);
 xiaotai_err_t xiaotai_live_set_resident(bool resident);
+xiaotai_err_t xiaotai_live_set_device_id(const char *device_id);
 xiaotai_err_t xiaotai_live_set_contacts(const xiaotai_cloud_service_contact *items, size_t count);
 xiaotai_err_t xiaotai_live_set_setup(uint8_t state, const char *ap_name, const char *address);
 xiaotai_err_t xiaotai_live_set_binding(const xiaotai_ui_binding_t *binding);
@@ -156,10 +163,15 @@ xiaotai_err_t xiaotai_live_set_ai_caption(const char *text, const char *emotion)
 xiaotai_err_t xiaotai_live_set_room_metrics(uint64_t room_generation, uint16_t members, const char *talker,
                                             uint32_t up, uint32_t down, uint32_t signal);
 xiaotai_err_t xiaotai_live_refresh_net_snapshot(void);
+bool xiaotai_live_net_connected(void);
+bool xiaotai_live_cloud_online(void);
 xiaotai_err_t xiaotai_live_feed_call_signal(const xiaotai_cloud_service_call_signal *signal);
 xiaotai_err_t xiaotai_live_feed_rtc_event(const xiaotai_cloud_service_rtc_event *event);
+xiaotai_err_t xiaotai_live_feed_rtc_command(const xiaotai_cloud_service_rtc_command_event *event);
 xiaotai_err_t xiaotai_live_complete_handover(uint64_t generation, xiaotai_err_t result);
 void xiaotai_live_set_handover_defer(bool defer);
+void xiaotai_live_set_ai_handshake_timeout_ms(uint32_t timeout_ms);
+xiaotai_err_t xiaotai_live_wait_workers_idle(uint32_t timeout_ms);
 void xiaotai_live_get_diagnostics(xiaotai_live_diagnostics_t *out);
 
 /* Internal diagnostics helpers (implemented in live_diagnostics.c). */

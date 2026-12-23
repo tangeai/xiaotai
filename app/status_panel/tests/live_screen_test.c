@@ -886,6 +886,87 @@ static void test_mid_frame_busy_blocks_stale_touch(void)
     xiaotai_live_ui_reset();
 }
 
+static void test_reg_contacts_pagination_reset_and_status_copy(void)
+{
+    xiaotai_live_screen_t screen;
+    const xiaotai_live_screen_config_t cfg = {
+        .width = W,
+        .height = H,
+        .strip = g_strip,
+        .strip_rows = ROWS,
+        .present = present_cb,
+    };
+    assert(xiaotai_live_screen_init(&screen, &cfg) == XIAOTAI_OK);
+    xiaotai_live_screen_set_page(&screen, 1U);
+
+    /* 0. Offline with contacts_generation==0 -> waiting for cloud online. */
+    memset(&g_snap, 0, sizeof g_snap);
+    g_snap.revision = 599U;
+    g_snap.online = 0U;
+    g_snap.resident = 0U;
+    g_snap.contacts_generation = 0U;
+    bool painted = false;
+    assert(xiaotai_live_screen_draw(&screen, &painted) == XIAOTAI_OK && painted);
+    assert(strstr(xiaotai_live_screen_view(&screen)->lines[1].text, "未在线") != NULL);
+    assert(screen.missing_shown == 0U);
+
+    /* 1. Online & not yet resident with contacts_generation==0 -> loading message. */
+    g_snap.revision = 600U;
+    g_snap.online = 1U;
+    g_snap.resident = 0U;
+    g_snap.contacts_generation = 0U;
+    assert(xiaotai_live_screen_draw(&screen, &painted) == XIAOTAI_OK && painted);
+    assert(strstr(xiaotai_live_screen_view(&screen)->lines[1].text, "加载") != NULL);
+    assert(screen.missing_shown == 0U);
+
+    /* 2. Online & resident with contacts_generation==0 -> sync failure message. */
+    g_snap.revision = 601U;
+    g_snap.resident = 1U;
+    assert(xiaotai_live_screen_draw(&screen, &painted) == XIAOTAI_OK && painted);
+    assert(strstr(xiaotai_live_screen_view(&screen)->lines[1].text, "失败") != NULL);
+    assert(screen.missing_shown == 0U);
+
+    /* 3. Loaded book with 0 devices & 2 WeChat contacts -> no device contacts + WeChat count hint. */
+    g_snap.revision = 602U;
+    g_snap.contacts_generation = 50U;
+    g_snap.device_count = 0U;
+    g_snap.wechat_count = 2U;
+    assert(xiaotai_live_screen_draw(&screen, &painted) == XIAOTAI_OK && painted);
+    assert(strstr(xiaotai_live_screen_view(&screen)->lines[1].text, "暂无设备联系人") != NULL);
+    assert(strstr(xiaotai_live_screen_view(&screen)->lines[2].text, "2") != NULL);
+    assert(strstr(xiaotai_live_screen_view(&screen)->lines[5].text, "2") != NULL);
+    assert(screen.missing_shown == 0U);
+
+    /* 4. Pagination reset on contacts_generation change: page to offset 3 then shrink to 2 devices. */
+    g_snap.revision = 603U;
+    g_snap.contacts_generation = 51U;
+    g_snap.device_count = 4U;
+    g_snap.wechat_count = 0U;
+    g_contacts[0] = (xiaotai_ui_contact_t){.online_known = true, .online = true, .name = "DevA"};
+    g_contacts[1] = (xiaotai_ui_contact_t){.online_known = true, .online = true, .name = "DevB"};
+    g_contacts[2] = (xiaotai_ui_contact_t){.online_known = true, .online = true, .name = "DevC"};
+    g_contacts[3] = (xiaotai_ui_contact_t){.online_known = true, .online = true, .name = "DevD"};
+    assert(xiaotai_live_screen_draw(&screen, &painted) == XIAOTAI_OK && painted);
+    /* Tap BTN_MORE (slot 3 in row_rect) to advance contacts_from to 3. */
+    const uint16_t more_x = (uint16_t)(screen.row_rect.x + 7U * screen.row_rect.width / 8U);
+    const uint16_t more_y = (uint16_t)(screen.row_rect.y + screen.row_rect.height / 2U);
+    bool hit = false;
+    assert(xiaotai_live_screen_touch(&screen, more_x, more_y, &hit) == XIAOTAI_OK && hit);
+    assert(screen.contacts_from == 3U);
+    assert(xiaotai_live_screen_draw(&screen, &painted) == XIAOTAI_OK && painted);
+    assert(strstr(xiaotai_live_screen_view(&screen)->lines[1].text, "DevD") != NULL);
+
+    /* Replace contacts book with new generation (52) and only 2 devices -> MUST reset contacts_from to 0! */
+    g_snap.revision = 604U;
+    g_snap.contacts_generation = 52U;
+    g_snap.device_count = 2U;
+    g_contacts[0] = (xiaotai_ui_contact_t){.online_known = true, .online = true, .name = "Fresh1"};
+    g_contacts[1] = (xiaotai_ui_contact_t){.online_known = true, .online = true, .name = "Fresh2"};
+    assert(xiaotai_live_screen_draw(&screen, &painted) == XIAOTAI_OK && painted);
+    assert(screen.contacts_from == 0U);
+    assert(strstr(xiaotai_live_screen_view(&screen)->lines[1].text, "Fresh1") != NULL);
+}
+
 int main(void)
 {
     xiaotai_live_screen_t screen;
@@ -1007,6 +1088,7 @@ int main(void)
     test_poll_failure_does_not_block_first_frame();
     test_strip10_swap_bytes_busy_retry_first_frame();
     test_mid_frame_busy_blocks_stale_touch();
+    test_reg_contacts_pagination_reset_and_status_copy();
 
     puts("live_screen: OK");
     return 0;

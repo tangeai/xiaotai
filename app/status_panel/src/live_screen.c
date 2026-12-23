@@ -582,8 +582,31 @@ static void build_view(const xiaotai_live_screen_t *s, const xiaotai_ui_snapshot
                 set_button(v, k, blabel, (uint16_t)(BTN_CALL0 + k), false, busy);
                 ++shown;
             }
-            if (shown == 0U) set_line(v, 1U, XIAOTAI_LIVE_INK_QUIET, "没有设备联系人");
-            set_line(v, 5U, XIAOTAI_LIVE_INK_QUIET, "这里只列设备，不列微信联系人");
+            if (shown == 0U) {
+                if (snap->contacts_generation == 0U) {
+                    if (!snap->online) {
+                        set_line(v, 1U, XIAOTAI_LIVE_INK_QUIET, "云端未在线，等待同步联系人");
+                    } else if (!snap->resident) {
+                        set_line(v, 1U, XIAOTAI_LIVE_INK_QUIET, "正在加载联系人...");
+                    } else {
+                        set_line(v, 1U, XIAOTAI_LIVE_INK_BAD, "联系人同步失败，正在重试");
+                    }
+                } else if (snap->device_count > 0U) {
+                    set_line(v, 1U, XIAOTAI_LIVE_INK_QUIET, "正在刷新联系人...");
+                } else {
+                    set_line(v, 1U, XIAOTAI_LIVE_INK_QUIET, "暂无设备联系人");
+                    if (snap->wechat_count > 0U) {
+                        snprintf(text, sizeof text, "已同步 %u 位微信联系人", (unsigned)snap->wechat_count);
+                        set_line(v, 2U, XIAOTAI_LIVE_INK_QUIET, text);
+                    }
+                }
+            }
+            if (snap->wechat_count > 0U) {
+                snprintf(text, sizeof text, "仅列设备（另有 %u 位微信联系人）", (unsigned)snap->wechat_count);
+                set_line(v, 5U, XIAOTAI_LIVE_INK_QUIET, text);
+            } else {
+                set_line(v, 5U, XIAOTAI_LIVE_INK_QUIET, "这里只列设备，不列微信联系人");
+            }
             set_button(v, 3U, "更多/模式", BTN_MORE, false, false);
         }
     } else if (v->tab == 2U) {
@@ -620,7 +643,7 @@ static void build_view(const xiaotai_live_screen_t *s, const xiaotai_ui_snapshot
         }
         set_line(v, 1U, view_busy ? XIAOTAI_LIVE_INK_GOOD : XIAOTAI_LIVE_INK_QUIET, text);
         set_line(v, 2U, snap->online ? XIAOTAI_LIVE_INK_GOOD : XIAOTAI_LIVE_INK_BAD,
-                 snap->online ? "网络 在线" : "网络 离线");
+                 snap->online ? "云端 在线" : "云端 离线");
         set_button(v, 0U, "音量-", BTN_VOL_DOWN, false, snap->muted || snap->volume_percent == 0U);
         set_button(v, 1U, "音量+", BTN_VOL_UP, false, snap->muted || snap->volume_percent >= 100U);
         set_button(v, 2U, snap->muted ? "取消静音" : "静音", BTN_MUTE, snap->muted != 0U, false);
@@ -726,6 +749,11 @@ xiaotai_err_t xiaotai_live_screen_draw_snapshot(xiaotai_live_screen_t *screen, c
 {
     if (painted) *painted = false;
     if (!screen || !snap || !screen->config.present || !screen->config.strip) return XIAOTAI_ERR_INVALID_ARG;
+
+    if (snap->contacts_generation != screen->last_snapshot.contacts_generation ||
+        (snap->device_count > 0U && screen->contacts_from >= snap->device_count)) {
+        screen->contacts_from = 0U;
+    }
 
     xiaotai_live_screen_view_t view;
     build_view(screen, snap, &view);
