@@ -1663,6 +1663,60 @@ void cloud_extension_test(const char *only)
             "\"wx_user_openid\":\"fallback\",\"wx_room_id\":\"normal-60\",\"peer_id\":\"agent\",\"token\":\"access\"}}");
     wait_count(&wx_count, ++arrivals);
     assert(wx.attempt == 60 && !CS(voip_access)(s, wx.ref, &incoming_access) && !CS(voip_cancel)(s, 60));
+    /* Strict call B caches stale A (both with and without wx_from). When B's
+     * HTTP returns call_id B, replay must reject and retire A (never falling
+     * back to incoming), so a later no-ID call C still blocks redelivered A. */
+    for (unsigned i = 0; i < 2; ++i) {
+        const unsigned base = 61 + i * 3;
+        char stale[256], stale_local[256], reply_b[64];
+        snprintf(stale, sizeof stale,
+                 "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{%s"
+                 "\"wx_user_openid\":\"fallback\",\"wx_room_id\":\"stale-r-%u\",\"call_id\":\"stale-a-%u\","
+                 "\"peer_id\":\"agent\",\"token\":\"access\"}}",
+                 i ? "" : "\"wx_from\":\"fixture\",", i, i);
+        snprintf(stale_local, sizeof stale_local,
+                 "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_from\":\"fixture\","
+                 "\"wx_user_openid\":\"fallback\",\"wx_room_id\":\"stale-r-%u\",\"call_id\":\"stale-a-%u\","
+                 "\"peer_id\":\"agent\",\"token\":\"access\"}}",
+                 i, i);
+        snprintf(reply_b, sizeof reply_b, "{\"code\":200,\"data\":{\"call_id\":\"call-b-%u\"}}", i);
+        response = "{\"code\":200,\"data\":{}}";
+        assert(!CS(voip_call)(s, &retry, 0, base));
+        assert(!CS(voip_cancel)(s, base));
+        xiaotai_os_host_advance_us(29000000);
+        early_ring = online_client;
+        cross_deadline = stale;
+        response = reply_b;
+        assert(!CS(voip_call)(s, &retry, 0, base + 1));
+        cross_deadline = NULL;
+        early_ring = NULL;
+        assert(wx_emitted == arrivals); /* must not emit incoming even without wx_from */
+        assert(!CS(voip_cancel)(s, base + 1));
+        response = "{\"code\":200,\"data\":{}}";
+        assert(!CS(voip_call)(s, &retry, 0, base + 2));
+        message(online_client, false, stale_local);
+        if (i) message(online_client, false, stale);
+        assert(wx_emitted == arrivals); /* retired A stays blocked on no-ID call C */
+        assert(!CS(voip_cancel)(s, base + 2));
+    }
+    /* An early no-ID ring carrying room R is rejected under the strict guard,
+     * but a subsequent exact call_id match for B in room R must still pass. */
+    early_ring = online_client;
+    cross_deadline =
+        "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_from\":\"fixture\","
+        "\"wx_user_openid\":\"fallback\",\"wx_room_id\":\"shared-R\",\"peer_id\":\"agent\",\"token\":\"access\"}}";
+    response = "{\"code\":200,\"data\":{\"call_id\":\"exact-same-room\"}}";
+    assert(!CS(voip_call)(s, &retry, 0, 67));
+    cross_deadline = NULL;
+    early_ring = NULL;
+    assert(wx_emitted == arrivals);
+    message(online_client, false,
+            "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_from\":\"fixture\","
+            "\"wx_user_openid\":\"fallback\",\"wx_room_id\":\"shared-R\",\"call_id\":\"exact-same-room\","
+            "\"peer_id\":\"agent\",\"token\":\"access\"}}");
+    assert(wx_emitted == arrivals + 1);
+    wait_count(&wx_count, ++arrivals);
+    assert(wx.attempt == 67 && !CS(voip_access)(s, wx.ref, &incoming_access) && !CS(voip_cancel)(s, 67));
     response = NULL;
     assert(!CS(session_destroy)(&s));
     assert(before != after && calls[0].online_generation == before && calls[0].online_generation != after);
