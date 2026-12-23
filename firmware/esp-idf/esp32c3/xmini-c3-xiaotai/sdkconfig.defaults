@@ -34,3 +34,5 @@ CONFIG_CODEC_DATA_ADC_SUPPORT=n
 # network never opens a setup method (the same as the P4, S31 and S3 builds).
 # CONFIG_XIAOTAI_NET_PROVISION_PORTAL is not set
 # CONFIG_XIAOTAI_NET_PROVISION_SERIAL is not set
+# Cloud online clock_sync configures 2 NTP servers (ntp.aliyun.com, pool.ntp.org).
+CONFIG_LWIP_SNTP_MAX_SERVERS=2

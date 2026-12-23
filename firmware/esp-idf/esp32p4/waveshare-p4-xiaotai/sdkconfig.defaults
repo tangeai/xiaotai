@@ -62,3 +62,5 @@ CONFIG_ESP_VIDEO_ENABLE_ISP_PIPELINE_CONTROLLER=y
 # A device call keeps several sockets for its P2P link while the HTTP client
 # still needs one for the hangup: 16, as the other boards of the 2.x line.
 CONFIG_LWIP_MAX_SOCKETS=16
+# Cloud online clock_sync configures 2 NTP servers (ntp.aliyun.com, pool.ntp.org).
+CONFIG_LWIP_SNTP_MAX_SERVERS=2
