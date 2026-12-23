@@ -23,7 +23,7 @@ typedef struct {
     xiaotai_api_ai_t access;
 } Invitation;
 typedef struct {
-    Invitation incoming, outgoing;
+    Invitation incoming, secondary, outgoing;
     uint64_t next, last_attempt;
     char cancelled[65], closed_room[64];
     size_t early_size;

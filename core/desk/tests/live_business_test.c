@@ -2548,13 +2548,9 @@ static void test_video_modes(void)
         if (cases[i].incoming) {
             const xiaotai_cloud_service_call_signal sig = {
                 .online_generation = 1, .kind = XIAOTAI_CLOUD_SERVICE_CALL_INCOMING,
-                .room_id = "room", .caller_id = "peer"};
+                .video = true, .room_id = "room", .caller_id = "peer"};
             assert(!xiaotai_live_feed_call_signal(&sig));
             settle();
-            /* The current cloud signal has no video bit. Seed the ringing intent. */
-            live_lock_acquire();
-            g_live.snap.call.video = 1;
-            live_lock_release();
             view_post(XIAOTAI_UI_ANSWER, snap_now().call.generation);
         } else {
             const xiaotai_cloud_service_contact peer = {.source = XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE, .id = "peer"};
@@ -2676,8 +2672,11 @@ static void drain_reset_thread(void *arg)
 }
 
 static uint8_t wx_dir, sub_video;
-static uint64_t wx_attempt;
-static unsigned wx_cancel_count, wx_reject_count;
+static uint64_t wx_attempt, occupied_attempt, valid_invite;
+static xiaotai_cloud_service_session *attempt_owner;
+static unsigned cancel_busy;
+static atomic_uint wx_cancel_count;
+static unsigned wx_reject_count;
 static xiaotai_media_video_capabilities_t test_caps;
 
 static xiaotai_media_status_t query_caps(xiaotai_media_video_capabilities_t *out)
@@ -2690,6 +2689,9 @@ static xiaotai_err_t wx_call(xiaotai_cloud_service_session *cs, const xiaotai_cl
                              uint8_t dir, uint64_t attempt)
 {
     assert(cs && !strcmp(c->name, "First") && attempt);
+    if (occupied_attempt) return XIAOTAI_ERR_BUSY;
+    occupied_attempt = attempt;
+    attempt_owner = cs;
     wx_dir = dir;
     wx_attempt = attempt;
     pause_view(WX_DIAL);
@@ -2700,16 +2702,22 @@ static xiaotai_err_t wx_call(xiaotai_cloud_service_session *cs, const xiaotai_cl
 static xiaotai_err_t wx_access(xiaotai_cloud_service_session *cs, xiaotai_cloud_service_voip_ref ref,
                                xiaotai_cloud_service_access *access)
 {
-    assert(cs && ref.opaque[1] == 17);
+    if (!cs || !valid_invite || ref.opaque[1] != valid_invite) return XIAOTAI_ERR_INVALID_STATE;
     *access = (xiaotai_cloud_service_access){.ref = {{1, 99}}};
     return XIAOTAI_OK;
 }
 
 static xiaotai_err_t wx_cancel(xiaotai_cloud_service_session *cs, uint64_t attempt)
 {
-    assert(cs && wx_attempt == attempt);
+    assert(cs == attempt_owner && wx_attempt == attempt);
+    if (cancel_busy) {
+        --cancel_busy;
+        return XIAOTAI_ERR_BUSY;
+    }
     pause_view(WX_CANCEL);
     if (pause_at == WX_CANCEL) assert(*(uint32_t *)cs == 0xC10D5E55U);
+    assert(occupied_attempt == attempt);
+    occupied_attempt = 0;
     ++wx_cancel_count;
     return XIAOTAI_OK;
 }
@@ -2717,6 +2725,7 @@ static xiaotai_err_t wx_cancel(xiaotai_cloud_service_session *cs, uint64_t attem
 static xiaotai_err_t wx_reject(xiaotai_cloud_service_session *cs, xiaotai_cloud_service_voip_ref ref, uint8_t reason)
 {
     assert(cs && ref.opaque[1] && reason);
+    if (valid_invite == ref.opaque[1]) valid_invite = 0;
     ++wx_reject_count;
     return XIAOTAI_OK;
 }
@@ -2759,6 +2768,7 @@ static void install_extensions(void *ctx)
     media.get_video_capabilities = query_caps;
     xiaotai_live_set_media(&media);
     g_media.preferred = XIAOTAI_VIDEO_OFF;
+    occupied_attempt = valid_invite = cancel_busy = 0;
     wx_attempt = sub_video = wx_cancel_count = wx_reject_count = 0;
     const xiaotai_cloud_service_contact_stats stats = {
         .has_first_wechat = true, .wechat = 1, .dropped = 1, .first_wechat.name = "First"};
@@ -2772,6 +2782,10 @@ static void room_job(void *ctx) { live_room_signal(ctx); }
 static void wx_event(uint8_t kind, uint64_t attempt, uint64_t ref)
 {
     xiaotai_cloud_service_voip_signal sig = {.online_gen = 1, .attempt = attempt, .kind = kind, .ref = {{1, ref}}};
+    if ((kind == XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING && snap_now().call.state == XIAOTAI_UI_CALL_IDLE) ||
+        (kind == XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED && attempt == occupied_attempt)) valid_invite = ref;
+    if (attempt && attempt == occupied_attempt && kind == XIAOTAI_CLOUD_SERVICE_VOIP_REJECTED)
+        occupied_attempt = 0;
     assert(!xiaotai_run(wx_job, &sig));
     settle();
 }
@@ -2782,6 +2796,81 @@ static void closed_event(uint64_t rtc)
     assert(!xiaotai_live_feed_rtc_event(&ev));
     settle();
     assert(!xiaotai_activity_active());
+}
+
+static void quiesce_call(void *ctx)
+{
+    (void)ctx;
+    uint32_t ticket;
+    assert(!xiaotai_quiesce_begin("test", &ticket));
+    xiaotai_quiesce_end(ticket);
+}
+
+static void test_revoked_confirmation(void)
+{
+    boot_env(500, 500);
+    install_extensions(&g_cloud);
+    view_post(20, snap_now().contacts_generation);
+    wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED, wx_attempt, 17);
+    feed_wire(g_cloud.last_rtc_gen, 0x2000, "{}");
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
+    assert(!xiaotai_run(quiesce_call, NULL));
+    settle();
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_IDLE && g_asm.pump_stops == 1);
+    wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0, 18);
+    view_post(XIAOTAI_UI_ANSWER, snap_now().call.generation);
+    assert(g_asm.pump_starts == 1 && snap_now().call.state == XIAOTAI_UI_CALL_CONNECTING);
+    feed_wire(g_cloud.last_rtc_gen, 0x2000, "{}");
+    assert(g_asm.pump_starts == 2);
+    closed_event(g_cloud.last_rtc_gen);
+}
+
+static void test_incoming_duplex(void)
+{
+    const xiaotai_live_pump_t pump = {.start = asm_pump_start_cb, .stop = asm_pump_stop_cb};
+    boot_with_pump(500, 500, &pump);
+    test_caps = (xiaotai_media_video_capabilities_t){.up_mask = 4, .down_mask = 2, .duplex_mask = 4};
+    install_extensions(&g_cloud);
+    const xiaotai_cloud_service_call_signal sig = {.online_generation = 1,
+        .kind = XIAOTAI_CLOUD_SERVICE_CALL_INCOMING, .room_id = "video", .caller_id = "peer", .video = true};
+    assert(!xiaotai_live_feed_call_signal(&sig));
+    settle();
+    view_post(XIAOTAI_UI_ANSWER, snap_now().call.generation);
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING && snap_now().call.video);
+    assert(g_media.down == 1 && g_media.prepared == 2 && sub_video == 11 && g_live_asm.last_video_stream == 11);
+    closed_event(g_cloud.last_rtc_gen);
+}
+
+static void test_offline_cancel(void)
+{
+    for (unsigned timeout = 0; timeout < 2; ++timeout) {
+        boot_env(120, 500);
+        install_extensions(&g_cloud);
+        view_post(20, snap_now().contacts_generation);
+        assert(occupied_attempt && !g_cloud.rtc_start_calls);
+        assert(!xiaotai_live_set_online(false, 0));
+        cancel_busy = 1;
+        if (timeout) (void)wait_for_call_state(wx_attempt, XIAOTAI_UI_CALL_IDLE, 1000);
+        else view_post(XIAOTAI_UI_HANGUP, wx_attempt);
+        const int64_t deadline = xiaotai_time_us() + 1000000;
+        do {
+            xiaotai_delay_ms(10);
+            settle();
+        } while (!wx_cancel_count && xiaotai_time_us() < deadline);
+        assert(wx_cancel_count == 1 && !occupied_attempt);
+        assert(!xiaotai_live_set_online(true, 2));
+        const xiaotai_cloud_service_contact_stats stats = {.has_first_wechat = true, .first_wechat.name = "First"};
+        assert(!xiaotai_live_set_book(NULL, 0, &stats));
+        view_post(20, snap_now().contacts_generation);
+        assert(snap_now().call.state == XIAOTAI_UI_CALL_DIALING && occupied_attempt);
+        /* Reset has to drain an offline cancellation even with its retry
+         * timer disabled and the live binding already detached. */
+        assert(!xiaotai_live_set_online(false, 0));
+        xiaotai_live_set_cloud(NULL, NULL);
+        cancel_busy = 2;
+        xiaotai_live_reset();
+        assert(wx_cancel_count == 2 && !occupied_attempt);
+    }
 }
 
 static void test_extensions(void)
@@ -2925,6 +3014,8 @@ static void test_drain_reset(enum view_pause point)
         if (point == ROOM_SYNC) req = make_req(22, 0);
         if (point == WX_CANCEL) {
             view_post(20, req.generation);
+            assert(!xiaotai_live_set_online(false, 0));
+            cancel_busy = 1;
             req = make_req(XIAOTAI_UI_HANGUP, wx_attempt);
         }
         assert(!xiaotai_ui_post(&req));
@@ -3173,6 +3264,9 @@ int main(int argc, char **argv)
 {
     const char *only = argc > 1 ? argv[1] : NULL;
     assert(xiaotai_signal_init(&s_settled) == XIAOTAI_OK);
+    if (!only || !strcmp(only, "revoke_wx")) test_revoked_confirmation();
+    if (!only || !strcmp(only, "duplex_in")) test_incoming_duplex();
+    if (!only || !strcmp(only, "offline_wx")) test_offline_cancel();
     if (!only || !strcmp(only, "extensions")) {
         test_extensions();
         test_drain_reset(WX_DIAL);

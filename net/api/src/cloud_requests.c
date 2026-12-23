@@ -672,6 +672,7 @@ static Invitation *invitation(Session *s, VoipRef ref)
 {
     if (!s->online_ready || ref.opaque[0] != online_generation(s) || !ref.opaque[1]) return NULL;
     if (s->signals.incoming.id == ref.opaque[1]) return &s->signals.incoming;
+    if (s->signals.secondary.id == ref.opaque[1]) return &s->signals.secondary;
     if (s->signals.outgoing.id == ref.opaque[1]) return &s->signals.outgoing;
     return NULL;
 }
@@ -684,7 +685,14 @@ xiaotai_err_t xiaotai_cloud_service_voip_access(Session *s, VoipRef ref, xiaotai
     if (e) return e;
     signal_lock(s);
     Invitation *v = invitation(s, ref);
-    if (!v || !v->access.token[0])
+    /* The RTC owner tracks the primary slot. Promote only when the previous
+     * invitation has ended between delivery and acceptance. */
+    if (v == &s->signals.secondary && !s->signals.incoming.id) {
+        s->signals.incoming = *v;
+        erase(v, sizeof *v);
+        v = &s->signals.incoming;
+    }
+    if (!v || v == &s->signals.secondary || !v->access.token[0])
         e = XIAOTAI_ERR_INVALID_STATE;
     else {
         invalidate_access(s);
@@ -913,6 +921,18 @@ static xiaotai_err_t wx_notice(Session *s, const xiaotai_json_doc_t *doc, int ob
     bool outgoing = candidate && (by_call || (!binding && !*call && *room && !strcmp(room, out->room)));
     if (local && !outgoing) goto done;
     Invitation *v = outgoing ? out : &state->incoming;
+    if (!outgoing) {
+        Invitation *other = &state->secondary;
+        if (binding) {
+            /* Never replace the ringing or connected primary. Duplicate
+             * notifications and overflow must not evict either reference. */
+            if ((v->id && !strcmp(v->room, room)) || (other->id && !strcmp(other->room, room))) goto done;
+            if (v->id) v = other;
+            if (v->id) goto done;
+        } else if (other->id && (*call ? !strcmp(other->call, call) : !strcmp(other->room, room))) {
+            v = other;
+        }
+    }
     xiaotai_cloud_service_voip_signal event = {
         .online_gen = online_generation(s), .attempt = v->attempt, .video = !strcmp(mode, "video")};
     if (binding) {
