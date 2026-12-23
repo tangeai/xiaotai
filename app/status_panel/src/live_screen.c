@@ -43,7 +43,9 @@ enum {
     BTN_VIEW,
     BTN_BIND_CONFIRM,
     BTN_BIND_CANCEL,
-    BTN_BIND_RETRY
+    BTN_BIND_RETRY,
+    BTN_WECHAT_VIDEO,
+    BTN_WECHAT_AUDIO
 };
 
 static void wipe_bytes(void *p, size_t n)
@@ -525,6 +527,7 @@ static void build_view(const xiaotai_live_screen_t *s, const xiaotai_ui_snapshot
     v->tab = s->page < XIAOTAI_LIVE_SCREEN_TABS ? s->page : 0U;
 
     char text[XIAOTAI_LIVE_SCREEN_TEXT_MAX];
+    if (call_busy && !v->tab) v->tab = 1;
     if (v->tab == 0U) {
         const char *st = ai_busy ? (snap->ai.state == XIAOTAI_UI_SESSION_ACTIVE ? "对话中" : "连接中") : "待命";
         if (ai_busy && snap->ai_emotion[0]) {
@@ -543,6 +546,13 @@ static void build_view(const xiaotai_live_screen_t *s, const xiaotai_ui_snapshot
         }
         if (!busy) {
             set_button(v, 0U, "开始对话", BTN_AI_START, true, false);
+            if (snap->contacts_generation) {
+                xiaotai_ui_wechat_view_t wx = {0};
+                if (!xiaotai_ui_wechat_view(snap->revision, &wx) && wx.guide)
+                    set_line(v, 3U, XIAOTAI_LIVE_INK_BAD, "请用微信扫码，在小程序授权联系人");
+                set_button(v, 1U, "微信视频", BTN_WECHAT_VIDEO, false, false);
+                set_button(v, 2U, "微信语音", BTN_WECHAT_AUDIO, false, false);
+            }
         } else if (ai_busy) {
             set_button(v, 0U, "说完", BTN_AI_SUBMIT, true, snap->ai.state != XIAOTAI_UI_SESSION_ACTIVE);
             set_button(v, 1U, "结束", BTN_AI_STOP, false, false);
@@ -562,7 +572,10 @@ static void build_view(const xiaotai_live_screen_t *s, const xiaotai_ui_snapshot
             snprintf(text, sizeof text, "%s  %u:%02u", cst, (unsigned)(snap->call.talking_s / 60U),
                      (unsigned)(snap->call.talking_s % 60U));
             set_line(v, 1U, XIAOTAI_LIVE_INK_PLAIN, text);
-            set_line(v, 2U, XIAOTAI_LIVE_INK_QUIET, snap->call.video ? "视频通话" : "语音通话");
+            xiaotai_ui_video_view_t video = {0};
+            (void)xiaotai_ui_video_view(snap->revision, &video);
+            set_line(v, 2U, XIAOTAI_LIVE_INK_QUIET, !snap->call.video ? "语音通话" :
+                     video.down_video ? "双向视频" : "单向视频");
             set_button(v, 0U, "挂断", BTN_HANGUP, true, false);
         } else {
             snprintf(text, sizeof text, "设备联系人（%s）", s->video_mode ? "视频呼叫" : "语音呼叫");
@@ -633,12 +646,23 @@ static void build_view(const xiaotai_live_screen_t *s, const xiaotai_ui_snapshot
                     set_line(v, 2U, XIAOTAI_LIVE_INK_QUIET, text);
                 }
                 wipe_bytes(&pw, sizeof pw);
+                unsigned row = 3;
+                for (uint16_t i = 0; i < snap->room_members && row < 6; ++i) {
+                    xiaotai_ui_room_member_t member;
+                    if (xiaotai_ui_room_member(snap->revision, i, &member)) break;
+                    if (!member.speaking) continue;
+                    snprintf(text, sizeof text, "%s 正在说话", member.name);
+                    set_line(v, row++, XIAOTAI_LIVE_INK_GOOD, text);
+                }
             }
             set_button(v, 0U, snap->ptt ? "停止说话" : "说话", BTN_ROOM_TALK, true,
                        snap->room.state != XIAOTAI_UI_SESSION_ACTIVE);
             set_button(v, 1U, "离开", BTN_ROOM_LEAVE, false, false);
         } else {
-            set_line(v, 0U, XIAOTAI_LIVE_INK_QUIET, "未在对讲房间");
+            if (snap->room_code[0]) {
+                snprintf(text, sizeof text, "对讲房间 %s", snap->room_code);
+                set_line(v, 0U, XIAOTAI_LIVE_INK_QUIET, text);
+            } else set_line(v, 0U, XIAOTAI_LIVE_INK_QUIET, "未在对讲房间");
             if (snap->last_failures) {
                 snprintf(text, sizeof text, "会话失败次数 %u，请检查网络", (unsigned)snap->last_failures);
                 set_line(v, 1U, XIAOTAI_LIVE_INK_BAD, text);
@@ -720,7 +744,7 @@ static uint16_t hit_test(const xiaotai_live_screen_t *s, uint16_t x, uint16_t y)
     return BTN_NONE;
 }
 
-static xiaotai_err_t post_action(xiaotai_ui_action_t action, uint64_t generation, uint16_t value, uint8_t muted)
+static xiaotai_err_t post_action(uint8_t action, uint64_t generation, uint16_t value, uint8_t muted)
 {
     const xiaotai_ui_request_t req = {
         .version = XIAOTAI_UI_CONTRACT_VERSION,
@@ -881,6 +905,8 @@ xiaotai_err_t xiaotai_live_screen_touch(xiaotai_live_screen_t *screen, uint16_t 
     if (action >= BTN_TAB0 && action < BTN_TAB0 + XIAOTAI_LIVE_SCREEN_TABS) {
         if (snap->provisioning == XIAOTAI_UI_SETUP_OFF && !binding_is_foreground(snap->binding.state)) {
             screen->page = (uint8_t)(action - BTN_TAB0);
+            if (screen->page == 2 && snap->room.state == XIAOTAI_UI_SESSION_IDLE)
+                return post_action(XIAOTAI_UI_ROOM_SYNC, 0, 0, 0);
         }
         return XIAOTAI_OK;
     }
@@ -891,6 +917,10 @@ xiaotai_err_t xiaotai_live_screen_touch(xiaotai_live_screen_t *screen, uint16_t 
         return post_action(XIAOTAI_UI_ANSWER, snap->call.generation, 0U, 0U);
     case BTN_OVERLAY_NO:
         return post_action(XIAOTAI_UI_REJECT, snap->call.generation, 0U, 0U);
+    case BTN_WECHAT_AUDIO:
+    case BTN_WECHAT_VIDEO:
+        return post_action(action == BTN_WECHAT_AUDIO ? XIAOTAI_UI_WECHAT_AUDIO_DIAL : XIAOTAI_UI_WECHAT_VIDEO_DIAL,
+                           snap->contacts_generation, 0, 0);
     case BTN_AI_START:
         return post_action(XIAOTAI_UI_AI_START, 0U, 0U, 0U);
     case BTN_AI_SUBMIT:
@@ -940,8 +970,14 @@ xiaotai_err_t xiaotai_live_screen_touch(xiaotai_live_screen_t *screen, uint16_t 
     default:
         if (action >= BTN_CALL0 && action <= BTN_CALL2) {
             const uint16_t idx = (uint16_t)(screen->contacts_from + (action - BTN_CALL0));
-            return post_action(screen->video_mode ? XIAOTAI_UI_VIDEO_DIAL : XIAOTAI_UI_DIAL,
-                               snap->contacts_generation, idx, 0U);
+            uint8_t dial = XIAOTAI_UI_DIAL;
+            if (screen->video_mode) {
+                xiaotai_ui_video_view_t video;
+                xiaotai_err_t err = xiaotai_ui_video_view(snap->revision, &video);
+                if (err) return err;
+                dial = video.duplex_mask ? XIAOTAI_UI_DEVICE_VIDEO_SENDRECV : XIAOTAI_UI_DEVICE_VIDEO_SENDONLY;
+            }
+            return post_action(dial, snap->contacts_generation, idx, 0U);
         }
         return XIAOTAI_ERR_NOT_FOUND;
     }

@@ -84,6 +84,7 @@ static unsigned g_console_init_calls;
 static atomic_uint g_http_reports;
 static atomic_uint g_http_logins;
 static atomic_uint g_http_profiles;
+static atomic_bool fail_profile_once;
 static atomic_uint g_http_contacts;
 static atomic_int g_fail_contacts_left;
 static atomic_uint g_mqtt_creates_plain;
@@ -139,7 +140,18 @@ static void prod_http_responder(void *ctx, const xiaotai_http_host_request_t *q,
             (void)xiaotai_signal_take(&g_bus_release, 10000U);
             body = "{\"code\":200,\"data\":{}}";
         } else {
+            char json[2048] = {0};
+            assert(q->body && q->body_size < sizeof json);
+            memcpy(json, q->body, q->body_size);
+            assert(strstr(json, "\"stream\":{\"up_audio_mt\":[\"alaw\"]"));
+            assert(strstr(json, "\"call\":{\"up_audio_mt\":[\"alaw\"]"));
+            assert(strstr(json, "\"voip\":{\"up_audio_mt\":\"alaw\""));
             atomic_fetch_add(&g_http_profiles, 1U);
+            if (atomic_exchange(&fail_profile_once, false)) {
+                r->body = (const uint8_t *)"{\"code\":500}";
+                r->body_size = strlen((const char *)r->body);
+                return;
+            }
             if (atomic_load(&g_inject_signal_during_profile) && !atomic_exchange(&g_profile_signal_injected, true)) {
                 const uint64_t og = atomic_load(&g_last_online_gen);
                 if (og != 0U) {
@@ -883,12 +895,13 @@ static void test_production_online_binding_and_presence_chain(void)
         .action = XIAOTAI_UI_BIND_CONFIRM,
         .generation = snap.binding.generation,
     };
+    atomic_store(&fail_profile_once, true);
     assert(xiaotai_ui_post(&confirm_req) == XIAOTAI_OK);
     assert(wait_snap(snap_resident_with_contacts, &snap, 5000U));
 
     assert(atomic_load(&g_http_logins) == 1U);
     assert(atomic_load(&g_online_starts) == 1U);
-    assert(atomic_load(&g_http_profiles) >= 1U);
+    assert(atomic_load(&g_http_profiles) >= 2U);
     assert(atomic_load(&g_presence_publishes) >= 1U);
     assert(atomic_load(&g_http_contacts) >= 1U);
     assert(atomic_load(&g_mqtt_creates_plain) >= 1U);
@@ -1578,6 +1591,51 @@ static void test_reg_p0_4_nonbusy_rollback_ignores_stale_wakeup(void)
     reset_harness();
 }
 
+static void test_profile_directions(void)
+{
+    xiaotai_media_video_capabilities_t caps = {.up_mask = 4, .down_mask = 2};
+    for (unsigned duplex = 0; duplex < 2; ++duplex) {
+        caps.duplex_mask = duplex ? 4 : 0;
+        xiaotai_cloud_service_profile_fields profile = {0};
+        live_profile_scenes(&profile, caps);
+        const xiaotai_cloud_service_profile_scene scenes[] = {profile.stream, profile.call, profile.voip};
+        for (unsigned i = 0; i < 3; ++i) {
+            assert(scenes[i].op == XIAOTAI_CLOUD_SERVICE_PROFILE_REPLACE);
+            assert(scenes[i].up_audio == XIAOTAI_CLOUD_SERVICE_CODEC_PCMA);
+            assert(scenes[i].down_audio == XIAOTAI_CLOUD_SERVICE_CODEC_PCMA);
+            assert(scenes[i].up_video == XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG);
+            assert(scenes[i].down_video == (duplex ? XIAOTAI_CLOUD_SERVICE_CODEC_H264 :
+                                                    XIAOTAI_CLOUD_SERVICE_CODEC_NONE));
+        }
+    }
+}
+
+static void test_profile_shutdown(void)
+{
+    reset_harness();
+    xiaotai_kv_host_clear();
+    xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
+    g_delegate_fw_start = true;
+    xiaotai_esp_app_start("http://ep.example.test/services", fake_boot);
+    assert(!xiaotai_live_start_last_error());
+    install_bound_identity();
+    atomic_store(&fail_profile_once, true);
+    const uint8_t mac[6] = {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF};
+    const xiaotai_args_t up = {.value = 1};
+    assert(!xiaotai_event_emit("net.live.mac", &up, mac, sizeof mac));
+    assert(!xiaotai_event_emit("net.up", &up, NULL, 0));
+    int64_t deadline = xiaotai_time_us() + 3000000;
+    while (atomic_load(&fail_profile_once) && xiaotai_time_us() < deadline) xiaotai_delay_ms(1);
+    assert(!atomic_load(&fail_profile_once));
+    const int64_t start = xiaotai_time_us();
+    xiaotai_live_start_reset();
+    assert(xiaotai_time_us() - start < 2000000);
+    unsigned attempts = atomic_load(&g_http_profiles);
+    xiaotai_delay_ms(200);
+    assert(attempts && attempts <= 3 && attempts == atomic_load(&g_http_profiles));
+    reset_harness();
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2) {
@@ -1593,6 +1651,8 @@ int main(int argc, char **argv)
         if (strcmp(argv[1], "reg_p0_3") == 0) { test_reg_p0_3_online_stats_concurrent_with_reset(); return 0; }
         if (strcmp(argv[1], "reg_p0_4") == 0) { test_reg_p0_4_nonbusy_rollback_ignores_stale_wakeup(); return 0; }
     }
+    test_profile_directions();
+    test_profile_shutdown();
     test_exact_order_and_boot_once();
     test_step_failure_aborts_without_advancing();
     test_real_framework_mount_and_cleanup_on_failure();

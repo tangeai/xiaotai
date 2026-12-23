@@ -311,6 +311,8 @@ static void on_contact(void *ctx, const char *line)
  * uses) until the contact is on the shown page, then dials it there. */
 static at_result_t call_contact(const xiaotai_at_io_t *io, const plain_t *cmd, const plain_args_t *args)
 {
+    if (!available("AT+CONTACTS PAGE") && !strcmp(cmd->name, "wechat-call"))
+        return run_at(io, args->argc ? "AT+CALL WECHAT $1" : "AT+CALL WECHAT", args);
     if (!available("AT+CONTACTS PAGE") && !strcmp(cmd->name, "device-call") && args->argc) {
         const char *id = args->argv[0];
         bool numeric = *id && strspn(id, "0123456789") == strlen(id);

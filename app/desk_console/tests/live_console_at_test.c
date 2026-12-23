@@ -210,10 +210,15 @@ static void test_serial_at_roundtrip(void)
         assert(g_last_ext.action == actions[i]);
         if (i < 2) assert(g_last_ext.value == i);
     }
-    unsigned before = atomic_load(&g_ext_count);
     feed_line("room-sync\r\n");
-    assert(wait_for_output(rx, sizeof rx, "ERROR", 1000U));
-    assert(atomic_load(&g_ext_count) == before);
+    assert(wait_for_output(rx, sizeof rx, "OK\r\n", 1000U));
+    assert(g_last_ext.action == XIAOTAI_UI_ROOM_SYNC && !g_last_ext.generation);
+    feed_line("wechat-call\r\n");
+    assert(wait_for_output(rx, sizeof rx, "OK\r\n", 1000U));
+    assert(g_last_ext.action == XIAOTAI_UI_WECHAT_VIDEO_DIAL);
+    feed_line("wechat-call audio\r\n");
+    assert(wait_for_output(rx, sizeof rx, "OK\r\n", 1000U));
+    assert(g_last_ext.action == XIAOTAI_UI_WECHAT_AUDIO_DIAL);
     /* Clean teardown and second start/stop verifies idempotency and zero leaks. */
     xiaotai_err_t ready_err = XIAOTAI_FAIL;
     assert(xiaotai_live_console_at_ready(&ready_err) && ready_err == XIAOTAI_OK);

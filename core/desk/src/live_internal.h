@@ -67,6 +67,27 @@ typedef struct {
                                          uint8_t stream, bool on);
     xiaotai_err_t (*rtc_send_command)(xiaotai_cloud_service_session *s, uint64_t generation,
                                       uint32_t word, const uint8_t *data, size_t size);
+    xiaotai_err_t (*voip_call)(
+        xiaotai_cloud_service_session *s, const xiaotai_cloud_service_voip_contact *contact,
+        uint8_t dir, uint64_t attempt);
+    xiaotai_err_t (*voip_access)(
+        xiaotai_cloud_service_session *s, xiaotai_cloud_service_voip_ref ref,
+        xiaotai_cloud_service_access *out);
+    xiaotai_err_t (*voip_reject)(
+        xiaotai_cloud_service_session *s, xiaotai_cloud_service_voip_ref ref, uint8_t reason);
+    xiaotai_err_t (*voip_cancel)(
+        xiaotai_cloud_service_session *s, uint64_t attempt);
+    xiaotai_err_t (*rtc_subscribe_video)(
+        xiaotai_cloud_service_session *s, uint64_t generation, uint8_t stream, bool on);
+    xiaotai_err_t (*room_rtc_join)(
+        xiaotai_cloud_service_session *s, uint64_t generation);
+    xiaotai_err_t (*room_rtc_mic)(
+        xiaotai_cloud_service_session *s, uint64_t generation, bool speaking);
+    xiaotai_err_t (*room_rtc_leave)(
+        xiaotai_cloud_service_session *s, uint64_t generation);
+    xiaotai_err_t (*room_member_read)(
+        xiaotai_cloud_service_session *s, uint64_t generation, uint64_t revision,
+        uint16_t index, xiaotai_cloud_service_room_member *out);
     xiaotai_err_t (*online_generation)(xiaotai_cloud_service_session *s, uint64_t *out_generation);
 } xiaotai_live_cloud_ops_t;
 
@@ -92,6 +113,15 @@ static inline xiaotai_live_cloud_ops_t xiaotai_live_cloud_ops_production(void)
         .rtc_connect = xiaotai_cloud_service_rtc_connect,
         .rtc_subscribe_audio = xiaotai_cloud_service_rtc_subscribe_audio,
         .rtc_send_command = xiaotai_cloud_service_rtc_send_command,
+        .voip_call = xiaotai_cloud_service_voip_call,
+        .voip_access = xiaotai_cloud_service_voip_access,
+        .voip_reject = xiaotai_cloud_service_voip_reject,
+        .voip_cancel = xiaotai_cloud_service_voip_cancel,
+        .rtc_subscribe_video = xiaotai_cloud_service_rtc_subscribe_video,
+        .room_rtc_join = xiaotai_cloud_service_room_rtc_join,
+        .room_rtc_mic = xiaotai_cloud_service_room_rtc_mic,
+        .room_rtc_leave = xiaotai_cloud_service_room_rtc_leave,
+        .room_member_read = xiaotai_cloud_service_room_member_read,
         .online_generation = xiaotai_cloud_service_online_generation,
     };
 }
@@ -107,6 +137,8 @@ typedef struct {
     xiaotai_media_status_t (*get_output)(unsigned *percent, bool *muted);
     xiaotai_media_status_t (*stop)(uint64_t generation, uint32_t drain_ms);
     /* NULL means no confirmed video path. */
+    xiaotai_media_status_t (*get_video_capabilities)(
+        xiaotai_media_video_capabilities_t *out);
     xiaotai_video_mode_t (*get_preferred_video_mode)(void);
 } xiaotai_live_media_ops_t;
 
@@ -121,6 +153,7 @@ static inline xiaotai_live_media_ops_t xiaotai_live_media_ops_production(void)
         .set_output = xiaotai_media_set_output,
         .get_output = xiaotai_media_get_output,
         .stop = xiaotai_media_stop,
+        .get_video_capabilities = xiaotai_media_get_video_capabilities,
         .get_preferred_video_mode = xiaotai_media_get_preferred_video_mode,
     };
 }
@@ -152,6 +185,53 @@ void xiaotai_live_wipe(void *data, size_t size);
 void xiaotai_live_reset(void);
 void xiaotai_live_set_assembly(const xiaotai_live_assembly_hooks_t *hooks);
 void xiaotai_live_set_cloud(xiaotai_cloud_service_session *session, const xiaotai_live_cloud_ops_t *ops);
+xiaotai_err_t xiaotai_live_set_book(const xiaotai_cloud_service_contact *items, size_t count,
+                                    const xiaotai_cloud_service_contact_stats *stats);
+void live_voip_signal(const xiaotai_cloud_service_voip_signal *sig);
+void live_room_signal(const xiaotai_cloud_service_room_signal *sig);
+
+/* Never infer concurrent support from two independent directions. */
+static inline void live_video_pair(xiaotai_media_video_capabilities_t caps, bool duplex,
+                                   uint8_t *up, uint8_t *down)
+{
+    *up = *down = 0;
+    for (unsigned u = 1; u <= 2; ++u) {
+        if (!(caps.up_mask & (1U << u))) continue;
+        if (!*up) *up = u;
+        if (!duplex) return;
+        for (unsigned v = 1; v <= 2; ++v) {
+            if ((caps.down_mask & (1U << v)) &&
+                (caps.duplex_mask & (1U << (2 * (u - 1) + v - 1)))) {
+                *up = u;
+                *down = v;
+                return;
+            }
+        }
+    }
+}
+
+static inline uint8_t live_profile_video(uint8_t mode)
+{
+    if (mode == XIAOTAI_VIDEO_H264) return XIAOTAI_CLOUD_SERVICE_CODEC_H264;
+    if (mode == XIAOTAI_VIDEO_MJPEG) return XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG;
+    return XIAOTAI_CLOUD_SERVICE_CODEC_NONE;
+}
+
+static inline void live_profile_scenes(xiaotai_cloud_service_profile_fields *out,
+                                       xiaotai_media_video_capabilities_t caps)
+{
+    uint8_t up, down;
+    live_video_pair(caps, true, &up, &down);
+    if (!up && caps.down_mask) down = (caps.down_mask & (1U << XIAOTAI_VIDEO_H264))
+        ? XIAOTAI_VIDEO_H264 : XIAOTAI_VIDEO_MJPEG;
+    out->stream = out->call = out->voip = (xiaotai_cloud_service_profile_scene){
+        .op = XIAOTAI_CLOUD_SERVICE_PROFILE_REPLACE,
+        .up_audio = XIAOTAI_CLOUD_SERVICE_CODEC_PCMA, .down_audio = XIAOTAI_CLOUD_SERVICE_CODEC_PCMA,
+        .up_video = live_profile_video(up), .down_video = live_profile_video(down),
+    };
+}
+
+void live_set_video_caps(xiaotai_media_video_capabilities_t caps);
 void xiaotai_live_set_media(const xiaotai_live_media_ops_t *ops);
 void xiaotai_live_set_bind_hooks(const xiaotai_live_bind_hooks_t *hooks);
 

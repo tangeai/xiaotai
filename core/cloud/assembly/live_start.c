@@ -115,7 +115,25 @@ static bool s_bind_auto_retried;
 static uint64_t s_bind_gen;
 static uint64_t s_pending_bind_gen;
 static uint64_t s_pending_retry_gen;
-static xiaotai_cloud_service_call_signal s_pending_signals[LIVE_START_PENDING_SIG_CAP];
+typedef struct {
+    enum { DEVICE_SIGNAL, VOIP_SIGNAL, ROOM_SIGNAL } kind;
+    union {
+        xiaotai_cloud_service_call_signal device;
+        xiaotai_cloud_service_voip_signal voip;
+        xiaotai_cloud_service_room_signal room;
+    };
+} pending_signal_t;
+
+static void deliver_signal(const pending_signal_t *sig)
+{
+    switch (sig->kind) {
+    case VOIP_SIGNAL: live_voip_signal(&sig->voip); break;
+    case ROOM_SIGNAL: live_room_signal(&sig->room); break;
+    case DEVICE_SIGNAL: (void)xiaotai_live_feed_call_signal(&sig->device); break;
+    }
+}
+
+static pending_signal_t s_pending_signals[LIVE_START_PENDING_SIG_CAP];
 static size_t s_pending_sig_head;
 static size_t s_pending_sig_count;
 
@@ -174,9 +192,15 @@ static bool version_text_valid(const char *v)
     return v != NULL && v[0] >= '0' && v[0] <= '9';
 }
 
+static xiaotai_media_video_capabilities_t s_video;
+
 static void build_profile_fields(xiaotai_cloud_service_profile_fields *out)
 {
     memset(out, 0, sizeof(*out));
+    coord_lock();
+    const xiaotai_media_video_capabilities_t caps = s_video;
+    coord_unlock();
+    live_profile_scenes(out, caps);
     xiaotai_firmware_t fw = {0};
     xiaotai_firmware(&fw);
     copy_bounded(out->version, sizeof(out->version), version_text_valid(fw.version) ? fw.version : "3.0.0-dev");
@@ -275,16 +299,29 @@ static uint32_t contacts_retry_delay_ms(xiaotai_err_t err, uint32_t attempt)
     return (uint32_t)(scaled > cap ? cap : scaled);
 }
 
-static void publish_profile(xiaotai_cloud_service_session *session)
+static bool publish_profile(xiaotai_cloud_service_session *session)
 {
     xiaotai_cloud_service_profile_fields profile = {0};
     build_profile_fields(&profile);
-    const xiaotai_err_t perr = xiaotai_cloud_service_profile(session, &profile);
+    xiaotai_err_t perr = XIAOTAI_FAIL;
+    for (unsigned n = 0; n < 3; ++n) {
+        if (n) (void)xiaotai_signal_take(&s_worker_sig, 150U * n);
+        coord_lock();
+        const bool stop = s_worker_stop || !s_net_up || s_net_gen != s_online_net_gen;
+        coord_unlock();
+        if (stop) return false;
+        perr = xiaotai_cloud_service_profile(session, &profile);
+        if (!perr || perr == XIAOTAI_ERR_INVALID_ARG) break;
+    }
     if (perr == XIAOTAI_OK) {
         XIAOTAI_LOGI(TAG, "cloud online stage=profile ok");
     } else {
         XIAOTAI_LOGW(TAG, "cloud online stage=profile failed: err=%d", (int)perr);
     }
+    coord_lock();
+    const bool current = !s_worker_stop && s_net_up && s_net_gen == s_online_net_gen;
+    coord_unlock();
+    return current;
 }
 
 static xiaotai_err_t sync_contacts(xiaotai_cloud_service_session *session)
@@ -295,7 +332,7 @@ static xiaotai_err_t sync_contacts(xiaotai_cloud_service_session *session)
     xiaotai_err_t cerr = items ? xiaotai_cloud_service_contacts(session, items, LIVE_START_CONTACTS_CAP, &stats)
                                : XIAOTAI_ERR_NO_MEM;
     if (cerr == XIAOTAI_OK) {
-        cerr = xiaotai_live_set_contacts(items, stats.count);
+        cerr = xiaotai_live_set_book(items, stats.count, &stats);
     }
     if (items) xiaotai_mem_free(items);
 
@@ -386,13 +423,13 @@ static void drain_pending_signals_on_owner(void)
             coord_unlock();
             return;
         }
-        const xiaotai_cloud_service_call_signal sig = s_pending_signals[s_pending_sig_head];
+        const pending_signal_t sig = s_pending_signals[s_pending_sig_head];
         s_pending_sig_head = (s_pending_sig_head + 1U) % LIVE_START_PENDING_SIG_CAP;
         --s_pending_sig_count;
         const uint64_t expected_gen = s_pending_drain_gen;
         coord_unlock();
-        if (expected_gen == 0U || sig.online_generation == expected_gen) {
-            (void)xiaotai_live_feed_call_signal(&sig);
+        if (sig.kind != DEVICE_SIGNAL || expected_gen == 0U || sig.device.online_generation == expected_gen) {
+            deliver_signal(&sig);
         }
     }
 }
@@ -570,7 +607,7 @@ static xiaotai_err_t bring_cloud_online(xiaotai_cloud_service_session *session,
         coord_unlock();
     }
 
-    publish_profile(session);
+    if (!publish_profile(session)) return XIAOTAI_ERR_INVALID_STATE;
     (void)sync_contacts(session);
     (void)xiaotai_live_set_resident(true);
     return XIAOTAI_OK;
@@ -727,8 +764,7 @@ static void live_online_worker(void *arg)
             if (gerr == XIAOTAI_OK && online_gen != 0U) {
                 (void)xiaotai_live_set_online(true, online_gen);
                 log_mqtt_stats(session, "presence_reconnect");
-                publish_profile(session);
-                (void)sync_contacts(session);
+                if (publish_profile(session)) (void)sync_contacts(session);
             }
             continue;
         }
@@ -810,7 +846,11 @@ static void on_net_up_event(const xiaotai_event_t *event, void *ctx)
 {
     (void)ctx;
     (void)xiaotai_live_refresh_net_snapshot();
+    xiaotai_media_video_capabilities_t caps = {0};
+    (void)xiaotai_media_get_video_capabilities(&caps);
+    live_set_video_caps(caps);
     coord_lock();
+    s_video = caps;
     const bool was_up = s_net_up;
     const uint32_t old_gen = s_net_gen;
     s_net_up = true;
@@ -861,10 +901,15 @@ static void on_net_provision_event(const xiaotai_event_t *event, void *ctx)
 
 static void on_call_signal_event(const xiaotai_event_t *event, void *ctx)
 {
-    (void)ctx;
-    if (!event || !event->data || event->size != sizeof(xiaotai_cloud_service_call_signal)) return;
-    xiaotai_cloud_service_call_signal sig;
-    memcpy(&sig, event->data, sizeof(sig));
+    if (!event || !event->data) return;
+    pending_signal_t sig = {.kind = (uintptr_t)ctx};
+    if (sig.kind == VOIP_SIGNAL && event->size == sizeof sig.voip)
+        memcpy(&sig.voip, event->data, sizeof sig.voip);
+    else if (sig.kind == ROOM_SIGNAL && event->size == sizeof sig.room)
+        memcpy(&sig.room, event->data, sizeof sig.room);
+    else if (sig.kind == DEVICE_SIGNAL && event->size == sizeof sig.device)
+        memcpy(&sig.device, event->data, sizeof sig.device);
+    else return;
     coord_lock();
     if (s_online_starting) {
         if (s_pending_drain_ready) {
@@ -873,7 +918,7 @@ static void on_call_signal_event(const xiaotai_event_t *event, void *ctx)
              * (e.g. CANCEL) can overtake an earlier buffered signal (e.g. INCOMING). */
             coord_unlock();
             drain_pending_signals_on_owner();
-            (void)xiaotai_live_feed_call_signal(&sig);
+            deliver_signal(&sig);
             return;
         }
         if (s_pending_sig_count < LIVE_START_PENDING_SIG_CAP) {
@@ -885,7 +930,7 @@ static void on_call_signal_event(const xiaotai_event_t *event, void *ctx)
         return;
     }
     coord_unlock();
-    (void)xiaotai_live_feed_call_signal(&sig);
+    deliver_signal(&sig);
 }
 
 static void on_rtc_event(const xiaotai_event_t *event, void *ctx)
@@ -1077,6 +1122,10 @@ static xiaotai_err_t live_module_init(void)
     if (err == XIAOTAI_OK) {
         err = xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_CALL_SIGNAL, on_call_signal_event, NULL);
     }
+    if (!err) err = xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_VOIP_SIGNAL, on_call_signal_event,
+                                             (void *)(uintptr_t)VOIP_SIGNAL);
+    if (!err) err = xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_ROOM_SIGNAL, on_call_signal_event,
+                                             (void *)(uintptr_t)ROOM_SIGNAL);
     if (err == XIAOTAI_OK) {
         err = xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_RTC, on_rtc_event, NULL);
     }
@@ -1183,6 +1232,8 @@ void xiaotai_live_start_set_contacts_retry_base_ms(uint32_t base_ms)
 
 void xiaotai_live_start_reset(void)
 {
+    stop_online_worker();
+    xiaotai_live_reset();
     (void)live_start_cleanup_session();
     coord_lock();
     s_contacts_retry_base_ms = 0U;

@@ -231,6 +231,11 @@ int main(void)
     assert(g_last_ext.action == XIAOTAI_UI_VIDEO_DIAL && g_last_ext.generation == 12U && g_last_ext.value == 0U);
 
     clear_output();
+    assert(xiaotai_live_commands_exec("AT+CALL SENDONLY dev-study", capture_line, NULL, &err) && !err);
+    assert(g_last_ext.action == XIAOTAI_UI_DEVICE_VIDEO_SENDONLY && g_last_ext.value == 1);
+    assert(xiaotai_live_commands_exec("AT+CALL SENDRECV dev-study", capture_line, NULL, &err) && !err);
+    assert(g_last_ext.action == XIAOTAI_UI_DEVICE_VIDEO_SENDRECV && g_last_ext.value == 1);
+    clear_output();
     assert(xiaotai_live_commands_exec("AT+CALL DIAL wx-alice", capture_line, NULL, &err));
     assert(err == XIAOTAI_ERR_NOT_FOUND);
 
