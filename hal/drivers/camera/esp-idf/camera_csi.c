@@ -24,6 +24,7 @@
 #include "esp_video_init.h"
 #include "esp_video_ioctl.h"
 #include "linux/videodev2.h"
+#include "../../esp-idf/i2c_bus_esp.h"
 #include "xiaotai/port/mem.h"
 
 #define MAX_BUFFERS 4U
@@ -73,14 +74,16 @@ static xiaotai_err_t ioctl_error(csi_t *c)
 static xiaotai_err_t sccb_read(csi_t *c, uint16_t reg, uint8_t *value)
 {
     const uint8_t address[] = {(uint8_t)(reg >> 8), (uint8_t)reg};
-    return i2c_master_transmit_receive(c->sensor, address, sizeof(address), value, 1, SCCB_TIMEOUT_MS) == ESP_OK
+    return xiaotai_i2c_bus_esp_transmit_receive(c->config.sccb, c->sensor, address, sizeof(address), value, 1,
+                                                SCCB_TIMEOUT_MS) == XIAOTAI_OK
                ? XIAOTAI_OK : XIAOTAI_FAIL;
 }
 
 static xiaotai_err_t sccb_write(csi_t *c, uint16_t reg, uint8_t value)
 {
     const uint8_t data[] = {(uint8_t)(reg >> 8), (uint8_t)reg, value};
-    return i2c_master_transmit(c->sensor, data, sizeof(data), SCCB_TIMEOUT_MS) == ESP_OK ? XIAOTAI_OK : XIAOTAI_FAIL;
+    return xiaotai_i2c_bus_esp_transmit(c->config.sccb, c->sensor, data, sizeof(data), SCCB_TIMEOUT_MS) == XIAOTAI_OK
+               ? XIAOTAI_OK : XIAOTAI_FAIL;
 }
 
 /* Keeps the CSI DMA group's clock on for the whole run: destroying its last
@@ -108,15 +111,20 @@ static xiaotai_err_t start_video(csi_t *c)
     if (err != XIAOTAI_OK) return err;
     const uint32_t hz = c->config.sccb_hz ? c->config.sccb_hz : 100000U;
     if (!c->sensor) {
-        const i2c_device_config_t device = {.dev_addr_length = I2C_ADDR_BIT_LEN_7,
-                                            .device_address = c->config.sensor_address, .scl_speed_hz = hz};
-        if (i2c_master_bus_add_device(bus, &device, &c->sensor) != ESP_OK) return XIAOTAI_FAIL;
+        void *dev = NULL;
+        if (xiaotai_i2c_bus_esp_add_device(c->config.sccb, c->config.sensor_address, hz, &dev) != XIAOTAI_OK) {
+            return XIAOTAI_FAIL;
+        }
+        c->sensor = (i2c_master_dev_handle_t)dev;
     }
     const esp_video_init_csi_config_t csi = {
         .sccb_config = {.init_sccb = false, .i2c_handle = bus, .freq = hz}, .reset_pin = -1, .pwdn_pin = -1,
     };
     const esp_video_init_config_t video = {.csi = &csi};
-    if (esp_video_init(&video) != ESP_OK) return XIAOTAI_ERR_NOT_FOUND;
+    if (xiaotai_i2c_bus_esp_lock(c->config.sccb) != XIAOTAI_OK) return XIAOTAI_ERR_TIMEOUT;
+    const esp_err_t init_err = esp_video_init(&video);
+    xiaotai_i2c_bus_esp_unlock(c->config.sccb);
+    if (init_err != ESP_OK) return XIAOTAI_ERR_NOT_FOUND;
     c->video_ready = true;
     return XIAOTAI_OK;
 }
@@ -144,16 +152,20 @@ static xiaotai_err_t csi_power(void *self, bool enabled)
     return err;
 }
 
-static void park(csi_t *c)
+static xiaotai_err_t park(csi_t *c)
 {
-    if (c->fd < 0) return;
+    if (c->fd < 0) return XIAOTAI_OK;
+    const xiaotai_err_t lock_err = xiaotai_i2c_bus_esp_lock(c->config.sccb);
+    if (lock_err != XIAOTAI_OK) return lock_err;
     int type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
     (void)ioctl(c->fd, VIDIOC_STREAMOFF, &type);
+    xiaotai_i2c_bus_esp_unlock(c->config.sccb);
     struct v4l2_requestbuffers none = {.count = 0, .type = V4L2_BUF_TYPE_VIDEO_CAPTURE, .memory = V4L2_MEMORY_USERPTR};
     (void)ioctl(c->fd, VIDIOC_REQBUFS, &none);
     (void)close(c->fd);
     c->fd = -1;
     c->loan = -1;
+    return XIAOTAI_OK;
 }
 
 static xiaotai_err_t queue(csi_t *c, unsigned index)
@@ -182,7 +194,10 @@ static xiaotai_err_t open_stream(csi_t *c)
             .fmt.pix = {.width = c->config.width, .height = c->config.height, .pixelformat = V4L2_PIX_FMT_YUV420,
                         .field = V4L2_FIELD_NONE},
         };
-        if (ioctl(c->fd, VIDIOC_S_FMT, &wanted) != 0) return ioctl_error(c);
+        if (xiaotai_i2c_bus_esp_lock(c->config.sccb) != XIAOTAI_OK) return XIAOTAI_ERR_TIMEOUT;
+        const int fmt_rc = ioctl(c->fd, VIDIOC_S_FMT, &wanted);
+        xiaotai_i2c_bus_esp_unlock(c->config.sccb);
+        if (fmt_rc != 0) return ioctl_error(c);
         if (ioctl(c->fd, VIDIOC_G_FMT, &format) != 0) return ioctl_error(c);
         if (pix->pixelformat != V4L2_PIX_FMT_YUV420 || pix->width != c->config.width ||
             pix->height != c->config.height)
@@ -228,7 +243,10 @@ static xiaotai_err_t open_stream(csi_t *c)
     }
     c->buffers = request.count;
     int type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-    if (ioctl(c->fd, VIDIOC_STREAMON, &type) != 0) return ioctl_error(c);
+    if (xiaotai_i2c_bus_esp_lock(c->config.sccb) != XIAOTAI_OK) return XIAOTAI_ERR_TIMEOUT;
+    const int streamon_rc = ioctl(c->fd, VIDIOC_STREAMON, &type);
+    xiaotai_i2c_bus_esp_unlock(c->config.sccb);
+    if (streamon_rc != 0) return ioctl_error(c);
     return XIAOTAI_OK;
 }
 
@@ -244,7 +262,7 @@ static xiaotai_err_t csi_open(void *self, const xiaotai_camera_mode_t *mode)
     ++c->opens;
     c->last_errno = 0;
     c->last_error = open_stream(c);
-    if (c->last_error != XIAOTAI_OK) park(c);
+    if (c->last_error != XIAOTAI_OK) (void)park(c);
     return c->last_error;
 }
 
@@ -252,8 +270,7 @@ static xiaotai_err_t csi_close(void *self)
 {
     csi_t *c = self;
     if (c->loan >= 0) return XIAOTAI_ERR_INVALID_STATE;
-    park(c);
-    return XIAOTAI_OK;
+    return park(c);
 }
 
 static xiaotai_err_t csi_borrow(void *self, xiaotai_camera_frame_t *frame)

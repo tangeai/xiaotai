@@ -58,11 +58,13 @@ static xiaotai_err_t expander(void)
         s_expander_lock_ready = true;
     }
     /* Levels before directions, so no pin glitches when it turns to output. */
+    if (!xiaotai_mutex_lock(&s_expander_lock, XIAOTAI_WAIT_FOREVER)) return XIAOTAI_ERR_TIMEOUT;
     const uint8_t levels[] = {EXPANDER_OUTPUT, EXPANDER_LEVELS};
     const uint8_t directions[] = {EXPANDER_CONFIG, EXPANDER_DIRECTIONS};
     xiaotai_err_t err = xiaotai_i2c_bus_write(s_i2c, EXPANDER_ADDRESS, levels, sizeof(levels));
     if (err == XIAOTAI_OK) err = xiaotai_i2c_bus_write(s_i2c, EXPANDER_ADDRESS, directions, sizeof(directions));
     if (err == XIAOTAI_OK) s_levels = EXPANDER_LEVELS;
+    xiaotai_mutex_unlock(&s_expander_lock);
     return err;
 }
 

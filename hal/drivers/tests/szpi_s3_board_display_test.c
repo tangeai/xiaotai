@@ -20,6 +20,7 @@
 #include "esp_lcd_panel_st7789.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "i2c_bus_esp.h"
 #include "xiaotai/board_ops.h"
 #include "xiaotai/drivers/audio_es8311.h"
 #include "xiaotai/drivers/button_gpio.h"
@@ -291,6 +292,32 @@ esp_err_t i2c_master_transmit_receive(i2c_master_dev_handle_t dev, const uint8_t
     (void)dev; (void)tx; (void)tx_size; (void)timeout_ms;
     memset(rx, 0x11, rx_size);
     return ESP_OK;
+}
+
+xiaotai_err_t xiaotai_i2c_bus_esp_add_device(xiaotai_i2c_bus_t *bus, uint8_t address, uint32_t hz, void **out_dev)
+{
+    const i2c_device_config_t cfg = {
+        .dev_addr_length = I2C_ADDR_BIT_LEN_7, .device_address = address, .scl_speed_hz = hz,
+    };
+    i2c_master_dev_handle_t dev = NULL;
+    const esp_err_t err = i2c_master_bus_add_device(xiaotai_i2c_bus_native(bus), &cfg, &dev);
+    if (err != ESP_OK) return XIAOTAI_FAIL;
+    *out_dev = dev;
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_i2c_bus_esp_rm_device(xiaotai_i2c_bus_t *bus, void *dev)
+{
+    (void)bus;
+    return i2c_master_bus_rm_device((i2c_master_dev_handle_t)dev) == ESP_OK ? XIAOTAI_OK : XIAOTAI_FAIL;
+}
+
+xiaotai_err_t xiaotai_i2c_bus_esp_transmit_receive(xiaotai_i2c_bus_t *bus, void *dev, const uint8_t *tx,
+                                                   size_t tx_size, uint8_t *rx, size_t rx_size, int timeout_ms)
+{
+    (void)bus;
+    return i2c_master_transmit_receive((i2c_master_dev_handle_t)dev, tx, tx_size, rx, rx_size, timeout_ms) == ESP_OK
+               ? XIAOTAI_OK : XIAOTAI_FAIL;
 }
 
 int main(void)

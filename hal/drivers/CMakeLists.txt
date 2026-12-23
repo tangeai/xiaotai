@@ -62,11 +62,16 @@ if(XIAOTAI_HOST_TESTS)
     xiaotai_host_test(hal_es7210 SOURCES es7210/tests/contract.c es7210/es7210.c LINK xiaotai_port)
     xiaotai_host_test(hal_gt911 SOURCES gt911/tests/contract.c gt911/gt911.c LINK xiaotai_port)
     xiaotai_host_test(hal_audio_es8311_idf SOURCES tests/audio_es8311_idf_test.c esp-idf/audio_es8311.c
-                      INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include tests/audio_es8311_idf)
+                      INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include esp-idf tests/audio_es8311_idf)
     xiaotai_host_test(hal_display_spi_lcd_idf SOURCES tests/display_spi_lcd_idf_test.c esp-idf/display_spi_lcd.c
                       INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include esp-idf tests/display_spi_lcd_idf)
     xiaotai_host_test(hal_szpi_s3_board_display SOURCES tests/szpi_s3_board_display_test.c
                       ../../boards/lckfb/szpi-esp32s3-v3/board.c esp-idf/display_st7789.c esp-idf/display_spi_lcd.c
                       LINK xiaotai_port INCLUDE_ONLY xiaotai_hal
                       INCLUDE include esp-idf camera/include tests/display_spi_lcd_idf)
+    xiaotai_host_test(hal_i2c_bus_concurrency_idf SOURCES tests/i2c_bus_concurrency_idf_test.c
+                      ../../boards/lckfb/szpi-esp32s3-v3/board.c
+                      esp-idf/i2c_bus.c esp-idf/display_st7789.c esp-idf/display_spi_lcd.c esp-idf/audio_es8311.c
+                      LINK xiaotai_port pthread INCLUDE_ONLY xiaotai_hal
+                      INCLUDE include esp-idf camera/include tests/i2c_bus_idf)
 endif()
