@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "clock_internal.h"
 #include "xiaotai/port/os.h"
+#include "esp_log.h"
 #include "esp_random.h"
 /* The callbacks below are already on the TCP/IP task. Suppress IDF's legacy
  * inline names, which conflict with lwIP and requeue operations to that task. */
@@ -19,6 +20,8 @@
 #include <fcntl.h>
 #include <sys/time.h>
 #include <unistd.h>
+
+static const char *TAG = "xiaotai_clock";
 
 static portMUX_TYPE s_ref_lock = portMUX_INITIALIZER_UNLOCKED;
 static int64_t s_reference_ms, s_reference_us;
@@ -131,6 +134,8 @@ static void start_tcpip(void *ctx)
         return;
     }
     if (servers->count > SNTP_MAX_SERVERS) {
+        ESP_LOGE(TAG, "SNTP server count %u exceeds SNTP_MAX_SERVERS (%u)",
+                 (unsigned)servers->count, (unsigned)SNTP_MAX_SERVERS);
         clock_service_started(false);
         return;
     }

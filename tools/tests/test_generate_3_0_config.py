@@ -6,6 +6,7 @@ import copy
 import io
 import json
 from pathlib import Path
+import re
 import shutil
 import sys
 import tempfile
@@ -273,6 +274,25 @@ class RepositoryTargets(unittest.TestCase):
         with self.assertRaises(gen.ConfigError):
             gen.c_string("line\nbreak")
         self.assertEqual(gen.c_string('a"b\\c'), '"a\\042b\\134c"')
+
+    def test_esp_idf_profiles_declare_sntp_max_servers_at_least_two(self):
+        """4 个 3.0 ESP-IDF 工程的 sdkconfig.defaults 均需声明 CONFIG_LWIP_SNTP_MAX_SERVERS>=2，
+        与 live_start 传入 2 个 NTP 服务器匹配，避免 port/esp-idf/clock.c 拒绝启动 SNTP。"""
+        self.assertEqual(len(build.PROFILES), 4)
+        for target, profile in sorted(build.PROFILES.items()):
+            defaults = build.IDF / target / profile / "sdkconfig.defaults"
+            with self.subTest(target=target, profile=profile):
+                self.assertTrue(defaults.is_file(), f"缺少 {defaults}")
+                text = defaults.read_text(encoding="utf-8")
+                matches = re.findall(r"(?m)^CONFIG_LWIP_SNTP_MAX_SERVERS=(\d+)\s*$", text)
+                self.assertEqual(
+                    len(matches), 1,
+                    f"{defaults.relative_to(REPO)} 须明确声明一次 CONFIG_LWIP_SNTP_MAX_SERVERS>=2",
+                )
+                self.assertGreaterEqual(
+                    int(matches[0]), 2,
+                    f"{defaults.relative_to(REPO)} 的 CONFIG_LWIP_SNTP_MAX_SERVERS={matches[0]} 小于 2",
+                )
 
     def test_output_is_the_same_on_every_system(self):
         """Windows 和 Linux 字节相同：只用 LF，不写本机路径，路径写法不影响结果。"""
