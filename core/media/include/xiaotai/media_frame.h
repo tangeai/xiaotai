@@ -57,8 +57,9 @@ typedef xiaotai_frame_result_t (*xiaotai_frame_sink_t)(uint64_t generation,
 xiaotai_frame_result_t xiaotai_media_take(uint64_t generation, xiaotai_frame_kind_t kind,
                                           xiaotai_frame_sink_t sink);
 
-/* Downlink: enqueue a copy for decoding (matching video for diagnostic
- * validation only). On failure caller retains the whole frame and may
+/* Downlink: copy encoded audio or video for decoding. Video must match
+ * down_video independently of uplink. With down_video OFF only diagnostic
+ * loopback may accept matching uplink video for validation. On failure caller retains the whole frame and may
  * retry AGAIN only while current, or drop it. */
 xiaotai_frame_result_t xiaotai_media_submit(uint64_t generation, const xiaotai_media_frame_t *frame);
 

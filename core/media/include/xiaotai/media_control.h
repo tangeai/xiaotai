@@ -42,17 +42,34 @@ typedef enum {
  * memory shortages and resource conflicts as usual. */
 xiaotai_video_mode_t xiaotai_media_get_preferred_video_mode(void);
 
+/* up_mask and down_mask use bit (1u << mode) for each non-OFF encoder
+ * and decoder/display path. duplex_mask bit (2 * (up - 1) + down - 1)
+ * denotes an actually concurrent pair (H264=1, MJPEG=2). Never infer
+ * sendrecv from independent paths. Caller sendonly needs an encoder
+ * and a receive-only callee with the matching decoder. */
+typedef struct {
+    uint8_t up_mask, down_mask, duplex_mask;
+    uint16_t screen_width, screen_height; /* logical pixels, both zero if absent */
+} xiaotai_media_video_capabilities_t;
+
+/* Serial read on the media control task (owner), without a generation.
+ * Never open, reserve or alter hardware. Apply the same uplink checks and
+ * preference as xiaotai_media_get_preferred_video_mode(). NULL: INVALID. */
+xiaotai_media_status_t xiaotai_media_get_video_capabilities(
+    xiaotai_media_video_capabilities_t *out);
+
 typedef struct {
     bool capture;         /* reserve microphone, initially gated by transmit */
     bool transmit;        /* requires capture */
     bool decode_audio;    /* accept incoming audio */
     bool playback;        /* requires decode_audio, false for silent checks */
     xiaotai_video_mode_t video; /* camera uplink, also permits diagnostic loopback */
+    uint8_t down_video; /* decoder, xiaotai_video_mode_t, zero = XIAOTAI_VIDEO_OFF */
 } xiaotai_media_config_t;
 
 /* Idle -> prepared. Caller supplies a strictly increasing nonzero generation
  * per attempt, shared with the frame endpoint. Require capture, decode_audio
- * or video. Copy config, reserve resources and warm codecs without publishing
+ * or either video direction. Copy config, reserve resources and warm codecs without publishing
  * frames. Failure releases partial acquisition. All subsequent stream calls
  * require the active generation. Errors preserve phase except as noted below. */
 xiaotai_media_status_t xiaotai_media_prepare(uint64_t generation, const xiaotai_media_config_t *config);

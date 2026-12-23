@@ -40,6 +40,15 @@ typedef enum {
     XIAOTAI_UI_ROOM_JOIN_INVITE
 } xiaotai_ui_action_t;
 
+/* Independent IDs keep existing exhaustive v2 dispatch switches valid. */
+enum {
+    XIAOTAI_UI_WECHAT_AUDIO_DIAL = 20,
+    XIAOTAI_UI_WECHAT_VIDEO_DIAL = 21,
+    XIAOTAI_UI_ROOM_SYNC = 22, /* read assignment only, never JOIN or START */
+    XIAOTAI_UI_DEVICE_VIDEO_SENDONLY = 23,
+    XIAOTAI_UI_DEVICE_VIDEO_SENDRECV = 24
+};
+
 /* ROOM_JOIN_INVITE only, including external console input. Both fields
  * require exactly the stated number of ASCII digits followed by NUL.
  * Preserve leading zeros. Reject malformed input with INVALID_ARG before
@@ -55,7 +64,11 @@ typedef struct {
 } xiaotai_ui_room_password_t;
 
 /* DIAL/VIDEO_DIAL select a device index in contacts_generation. SET_OUTPUT
- * supplies percent (0..100) and muted. ROOM_JOIN uses the assigned room
+ * supplies percent (0..100) and muted. Device video actions use the same
+ * index and generation as DIAL. WeChat uses the first WeChat contact in
+ * platform order for contacts_generation, or shows authorization guidance
+ * if absent. ROOM_SYNC uses generation zero on explicit user entry only.
+ * ROOM_JOIN uses the assigned room
  * or creates one if absent. ROOM_JOIN_INVITE requires a matching assignment
  * after joining, never falls back to creation. AI_START, either room join,
  * VIEW_OPEN and SET_OUTPUT use generation 0.
@@ -200,6 +213,37 @@ xiaotai_err_t xiaotai_ui_contact(uint64_t generation, uint16_t index, xiaotai_ui
  * pointers. BUSY on contention. Errors leave the index untouched. */
 xiaotai_err_t xiaotai_ui_find_device(uint64_t book_generation, const xiaotai_ui_device_id_t *id,
                                      uint16_t *out_index);
+
+typedef enum {
+    XIAOTAI_UI_WECHAT_NO_GUIDE = 0,
+    XIAOTAI_UI_WECHAT_SHOW_MINI_PROGRAM,
+    XIAOTAI_UI_WECHAT_PROMPT_SCAN_DEVICE
+} xiaotai_ui_wechat_guide_t;
+
+typedef struct {
+    uint8_t guide; /* xiaotai_ui_wechat_guide_t */
+} xiaotai_ui_wechat_view_t;
+
+typedef struct {
+    /* H264=1, MJPEG=2. Bit (1u << mode) per direction and bit
+     * (2 * (up - 1) + down - 1) per concurrent pair. */
+    uint8_t up_mask, down_mask, duplex_mask;
+    uint8_t up_video, down_video; /* active local modes, zero when off */
+} xiaotai_ui_video_view_t;
+
+typedef struct {
+    char name[65];
+    uint8_t speaking; /* independent for each member */
+} xiaotai_ui_room_member_t;
+
+/* [any task] Thread-safe read-only copies at exactly snapshot.revision.
+ * View changes advance that revision. No I/O, tokens, keys or credentials.
+ * Read indices 0..room_members-1 at one revision. INVALID_ARG on NULL,
+ * INVALID_STATE on stale revision, NOT_FOUND past the end, BUSY on
+ * contention. Errors leave outputs untouched. */
+xiaotai_err_t xiaotai_ui_wechat_view(uint64_t revision, xiaotai_ui_wechat_view_t *out);
+xiaotai_err_t xiaotai_ui_video_view(uint64_t revision, xiaotai_ui_video_view_t *out);
+xiaotai_err_t xiaotai_ui_room_member(uint64_t revision, uint16_t index, xiaotai_ui_room_member_t *out);
 
 /* [trusted local display only] Copy the four digits and NUL only for an
  * active room created here. Never publish in the general snapshot, expose

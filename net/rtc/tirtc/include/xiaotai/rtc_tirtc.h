@@ -10,12 +10,12 @@
  *
  * Video goes out as TiRTC's H.264 or JPEG frames (key flag kept) through
  * TiRtcSendVideoStream(); the package wants the first frame of a stream to be
- * a key frame. Received pictures come up as VIDEO frames when they fit
- * XIAOTAI_RTC_TIRTC_FRAME_MAX; larger ones are dropped and counted (the ring
- * is sized for audio).
+ * a key frame. Received VIDEO frames use the separate
+ * video pool when configured. Without it the legacy small-frame limit
+ * applies. Commands retain their own queue.
  *
- * TiRTC calls back from its own threads. The backend copies each callback
- * into a fixed ring (no heap, no lock: producers never block) and hands it to
+ * TiRTC calls back from its own threads. The backend copies callbacks
+ * into bounded storage (producers never block) and hands them to
  * the core only in xiaotai_rtc_tirtc_poll(), on the session's owner task, as
  * xiaotai/rtc_session.h requires. config.wake, if given, is called on the
  * TiRTC thread after something was queued, so the owner can schedule a poll.
@@ -52,6 +52,19 @@ extern "C" {
 #define XIAOTAI_RTC_TIRTC_COMMAND_MAX 2048U
 #define XIAOTAI_RTC_TIRTC_COMMAND_QUEUE 8U
 
+/* Optional downlink pool. Caller lends exclusive static storage of at
+ * least slots * frame_bytes bytes until uninit. Both sizes must be positive
+ * and within the limits below. All zero disables the pool. No video heap
+ * allocation. Hold each slot through on_frame return. If full, oversized
+ * or unable to queue a descriptor, drop the incoming whole frame once,
+ * increment stats.dropped and release any acquired slot. Never truncate. */
+#define XIAOTAI_RTC_TIRTC_VIDEO_SLOTS_MAX 4U
+#define XIAOTAI_RTC_TIRTC_VIDEO_FRAME_MAX 262144U
+typedef struct {
+    uint8_t *storage;
+    uint32_t slots, frame_bytes;
+} xiaotai_rtc_tirtc_video_pool_t;
+
 typedef struct {
     void (*wake)(void *ctx); /* [TiRTC thread] something was queued */
     void *wake_ctx;
@@ -59,6 +72,7 @@ typedef struct {
     /* Connections a peer opens come up through on_inbound (when given);
      * otherwise they are refused and released here. */
     bool accept_inbound;
+    xiaotai_rtc_tirtc_video_pool_t video_pool;
 } xiaotai_rtc_tirtc_config_t;
 
 typedef enum {
