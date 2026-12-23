@@ -63,6 +63,7 @@ typedef struct {
     atomic_int wrong_status_errors;
     atomic_int total_ops;
     atomic_int fail_next_rm;
+    atomic_bool force_rm_fail;
     atomic_uint add_count[128];
     atomic_uint rm_count[128];
 } fake_i2c_bus_t;
@@ -165,7 +166,7 @@ esp_err_t i2c_master_bus_rm_device(i2c_master_dev_handle_t handle)
         bus_leave(bus, false);
         return ESP_ERR_INVALID_STATE;
     }
-    if (atomic_exchange(&bus->fail_next_rm, 0) != 0) {
+    if (atomic_load(&bus->force_rm_fail) || atomic_exchange(&bus->fail_next_rm, 0) != 0) {
         bus_leave(bus, false);
         /* Faithful ESP-IDF v6.1.1 i2c_master.c:1216: on failure the device is
          * neither unlinked nor freed; the caller/bus must retain and retry. */
@@ -711,6 +712,61 @@ int main(void)
     assert(atomic_load(&bus1->add_count[0x3c]) == 1u);
     assert(xiaotai_i2c_bus_esp_release_cached(bus1_obj) == XIAOTAI_OK);
     assert(atomic_load(&bus1->rm_count[0x3c]) == 1u);
+
+    /* 6) Sustained rm_device failures beyond retired capacity (16):
+     * once full, new unmanaged add_device must be rejected with XIAOTAI_ERR_BUSY
+     * so no handle is ever dropped; once recovered, all pending handles drain
+     * and total_add == total_rm with zero LSan leaks. */
+    atomic_store(&bus1->force_rm_fail, true);
+    unsigned added_under_fault = 0;
+    unsigned rejected_busy = 0;
+    for (unsigned i = 0; i < 20; ++i) {
+        void *dev = NULL;
+        const xiaotai_err_t add_err = xiaotai_i2c_bus_esp_add_device(bus1_obj, 0x20, 100000, &dev);
+        if (add_err == XIAOTAI_OK) {
+            assert(dev != NULL);
+            ++added_under_fault;
+            assert(xiaotai_i2c_bus_esp_rm_device(bus1_obj, dev) == XIAOTAI_ERR_INVALID_STATE);
+        } else {
+            assert(add_err == XIAOTAI_ERR_BUSY);
+            assert(dev == NULL);
+            ++rejected_busy;
+        }
+    }
+    assert(added_under_fault == 16u);
+    assert(rejected_busy == 4u);
+    assert(atomic_load(&bus1->add_count[0x20]) == 16u);
+    assert(atomic_load(&bus1->rm_count[0x20]) == 0u);
+
+    /* Fill all 8 persistent cache slots while retired[16] is full, then verify
+     * a 9th address (ephemeral write) is also rejected with XIAOTAI_ERR_BUSY. */
+    const uint8_t byte_cmd = 0x55;
+    for (uint8_t addr = 0x50; addr < 0x58; ++addr) {
+        assert(xiaotai_i2c_bus_write(bus1_obj, addr, &byte_cmd, 1) == XIAOTAI_OK);
+    }
+    assert(xiaotai_i2c_bus_write(bus1_obj, 0x58, &byte_cmd, 1) == XIAOTAI_ERR_BUSY);
+    assert(atomic_load(&bus1->add_count[0x58]) == 0u);
+
+    /* Recover: subsequent bus op drains all 16 retired handles and unblocks new adds. */
+    atomic_store(&bus1->force_rm_fail, false);
+    assert(xiaotai_i2c_bus_probe(bus1_obj, 0x38) == XIAOTAI_OK);
+    assert(atomic_load(&bus1->rm_count[0x20]) == 16u);
+
+    void *dev_after = NULL;
+    assert(xiaotai_i2c_bus_esp_add_device(bus1_obj, 0x20, 100000, &dev_after) == XIAOTAI_OK);
+    assert(dev_after != NULL);
+    assert(xiaotai_i2c_bus_esp_rm_device(bus1_obj, dev_after) == XIAOTAI_OK);
+    assert(atomic_load(&bus1->add_count[0x20]) == 17u);
+    assert(atomic_load(&bus1->rm_count[0x20]) == 17u);
+
+    /* Release the 8 cached test slots and verify total_add == total_rm across bus1. */
+    assert(xiaotai_i2c_bus_esp_release_cached(bus1_obj) == XIAOTAI_OK);
+    unsigned total_add = 0, total_rm = 0;
+    for (unsigned addr = 0; addr < 128; ++addr) {
+        total_add += atomic_load(&bus1->add_count[addr]);
+        total_rm += atomic_load(&bus1->rm_count[addr]);
+    }
+    assert(total_add == total_rm);
 
     /* Clean up cached PCA9557 handle on bus0 and test allocations so LeakSanitizer stays clean. */
     assert(xiaotai_i2c_bus_esp_release_cached(s_board_i2c) == XIAOTAI_OK);

@@ -29,6 +29,7 @@ struct xiaotai_i2c_bus {
     int port;
     i2c_cached_dev_t cache[I2C_BUS_CACHED_DEVICES_MAX];
     i2c_master_dev_handle_t retired[I2C_BUS_RETIRED_DEVICES_MAX];
+    size_t active_unmanaged;
     size_t retired_count;
 };
 
@@ -52,20 +53,26 @@ static xiaotai_err_t from_esp_io(esp_err_t err)
     return XIAOTAI_ERR_NOT_FOUND;
 }
 
-static void enqueue_retired_locked(xiaotai_i2c_bus_t *bus, i2c_master_dev_handle_t dev)
+static bool has_unmanaged_capacity_locked(const xiaotai_i2c_bus_t *bus)
+{
+    return bus->active_unmanaged + bus->retired_count < I2C_BUS_RETIRED_DEVICES_MAX;
+}
+
+static bool enqueue_retired_locked(xiaotai_i2c_bus_t *bus, i2c_master_dev_handle_t dev)
 {
     for (size_t i = 0; i < I2C_BUS_RETIRED_DEVICES_MAX; ++i) {
-        if (bus->retired[i] == dev) return;
+        if (bus->retired[i] == dev) return false;
     }
     for (size_t i = 0; i < I2C_BUS_RETIRED_DEVICES_MAX; ++i) {
         if (!bus->retired[i]) {
             bus->retired[i] = dev;
             ++bus->retired_count;
-            return;
+            return true;
         }
     }
     XIAOTAI_LOGE(I2C_BUS_LOG_TAG, "i2c%d retired device queue full (%u)", bus->port,
                  (unsigned)I2C_BUS_RETIRED_DEVICES_MAX);
+    return false;
 }
 
 static xiaotai_err_t drain_retired_locked(xiaotai_i2c_bus_t *bus)
@@ -91,9 +98,12 @@ static xiaotai_err_t rm_device_locked(xiaotai_i2c_bus_t *bus, i2c_master_dev_han
     const esp_err_t err = i2c_master_bus_rm_device(dev);
     if (err != ESP_OK) {
         XIAOTAI_LOGE(I2C_BUS_LOG_TAG, "i2c%d rm_device failed: 0x%x", bus->port, (unsigned)err);
-        if (queue_on_fail) enqueue_retired_locked(bus, dev);
+        if (queue_on_fail && enqueue_retired_locked(bus, dev) && bus->active_unmanaged) {
+            --bus->active_unmanaged;
+        }
         return from_esp(err);
     }
+    if (queue_on_fail && bus->active_unmanaged) --bus->active_unmanaged;
     return XIAOTAI_OK;
 }
 
@@ -111,6 +121,11 @@ static xiaotai_err_t get_or_add_cached_locked(xiaotai_i2c_bus_t *bus, uint8_t ad
         } else if (!free_slot) {
             free_slot = &bus->cache[i];
         }
+    }
+    if (!free_slot && !has_unmanaged_capacity_locked(bus)) {
+        XIAOTAI_LOGE(I2C_BUS_LOG_TAG, "i2c%d unmanaged capacity full (active=%u retired=%u)",
+                     bus->port, (unsigned)bus->active_unmanaged, (unsigned)bus->retired_count);
+        return XIAOTAI_ERR_BUSY;
     }
     const i2c_device_config_t config = {
         .dev_addr_length = I2C_ADDR_BIT_LEN_7,
@@ -131,6 +146,7 @@ static xiaotai_err_t get_or_add_cached_locked(xiaotai_i2c_bus_t *bus, uint8_t ad
         free_slot->handle = device;
         *out_ephemeral = false;
     } else {
+        ++bus->active_unmanaged;
         *out_ephemeral = true;
     }
     *out_dev = device;
@@ -216,6 +232,12 @@ xiaotai_err_t xiaotai_i2c_bus_esp_add_device(xiaotai_i2c_bus_t *bus, uint8_t add
     const xiaotai_err_t lock_err = xiaotai_i2c_bus_esp_lock(bus);
     if (lock_err != XIAOTAI_OK) return lock_err;
     (void)drain_retired_locked(bus);
+    if (!has_unmanaged_capacity_locked(bus)) {
+        XIAOTAI_LOGE(I2C_BUS_LOG_TAG, "i2c%d unmanaged capacity full (active=%u retired=%u)",
+                     bus->port, (unsigned)bus->active_unmanaged, (unsigned)bus->retired_count);
+        xiaotai_i2c_bus_esp_unlock(bus);
+        return XIAOTAI_ERR_BUSY;
+    }
     const i2c_device_config_t config = {
         .dev_addr_length = I2C_ADDR_BIT_LEN_7,
         .device_address = address,
@@ -223,6 +245,7 @@ xiaotai_err_t xiaotai_i2c_bus_esp_add_device(xiaotai_i2c_bus_t *bus, uint8_t add
     };
     i2c_master_dev_handle_t device = NULL;
     const esp_err_t err = i2c_master_bus_add_device(bus->handle, &config, &device);
+    if (err == ESP_OK) ++bus->active_unmanaged;
     xiaotai_i2c_bus_esp_unlock(bus);
     if (err != ESP_OK) {
         XIAOTAI_LOGE(I2C_BUS_LOG_TAG, "i2c%d add_device 0x%02x failed: 0x%x",
