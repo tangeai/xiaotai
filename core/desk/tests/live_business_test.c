@@ -2726,6 +2726,8 @@ static xiaotai_err_t wx_cancel(xiaotai_cloud_service_session *cs, uint64_t attem
 static xiaotai_err_t wx_reject(xiaotai_cloud_service_session *cs, xiaotai_cloud_service_voip_ref ref, uint8_t reason)
 {
     assert(cs && ref.opaque[1] && reason);
+    /* READY has not been consumed. Only RTC_IDLE frees this backend. */
+    if (g_cloud.simulate_business_slot && atomic_load(&g_cloud.slot_occupied)) return XIAOTAI_ERR_BUSY;
     if (ref.opaque[1] == 25) assert((void *)cs == &g_cloud);
     if (reject_busy) {
         --reject_busy;
@@ -2847,6 +2849,34 @@ static void test_incoming_duplex(void)
     assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING && snap_now().call.video);
     assert(g_media.down == 1 && g_media.prepared == 2 && sub_video == 11 && g_live_asm.last_video_stream == 11);
     closed_event(g_cloud.last_rtc_gen);
+}
+
+static void test_reset_ringing_with_ai_before_ready(void)
+{
+    boot_env(5000, 500);
+    install_extensions(&g_cloud);
+    g_cloud.simulate_business_slot = true;
+    g_cloud.defer_rtc_connect = true;
+    wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0, 33);
+    view_post(XIAOTAI_UI_AI_START, 0);
+    assert(xiaotai_live_wait_workers_idle(0) == XIAOTAI_OK);
+    const xiaotai_ui_snapshot_t snap = snap_now();
+    assert(snap.call.state == XIAOTAI_UI_CALL_RINGING && snap.ai.state == XIAOTAI_UI_SESSION_CONNECTING);
+    assert(g_cloud.rtc_start_calls == 1 && atomic_load(&g_cloud.slot_occupied));
+    const uint64_t rtc = g_cloud.last_rtc_gen;
+
+    atomic_store(&g_p0_3_reset_done, false);
+    xiaotai_task_t task;
+    const xiaotai_task_config_t cfg = {
+        .name = "ai_wx_reset", .entry = p0_3_reset_thread, .stack_bytes = 8192U,
+        .stack = XIAOTAI_MEM_INTERNAL, .priority = 4U, .core = XIAOTAI_CORE_ANY,
+    };
+    assert(!xiaotai_task_create(&cfg, &task));
+    const int64_t deadline = xiaotai_time_us() + 2000000;
+    while (!atomic_load(&g_p0_3_reset_done) && xiaotai_time_us() < deadline) xiaotai_delay_ms(1);
+    assert(atomic_load(&g_p0_3_reset_done));
+    assert(g_cloud.rtc_idle_calls == 1 && g_cloud.last_rtc_gen == rtc && !atomic_load(&g_cloud.slot_occupied));
+    assert(wx_reject_count == 1 && !valid_invite && !xiaotai_activity_active());
 }
 
 static void test_offline_reject(void)
@@ -3319,6 +3349,7 @@ int main(int argc, char **argv)
     assert(xiaotai_signal_init(&s_settled) == XIAOTAI_OK);
     if (!only || !strcmp(only, "revoke_wx")) test_revoked_confirmation();
     if (!only || !strcmp(only, "duplex_in")) test_incoming_duplex();
+    if (!only || !strcmp(only, "ai_wx_reset")) test_reset_ringing_with_ai_before_ready();
     if (!only || !strcmp(only, "reject_wx")) test_offline_reject();
     if (!only || !strcmp(only, "busy_wx")) test_drain_reset(WX_REJECT);
     if (!only || !strcmp(only, "offline_wx")) test_offline_cancel();

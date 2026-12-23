@@ -858,19 +858,24 @@ static fg_cleanup_t teardown_fg_activity_owner(void)
  * If the framework has stopped, it already discarded the lease. */
 static void finish_call_owner(uint64_t gen, xiaotai_ui_call_reason_t reason, bool teardown_resources);
 
+static bool foreground_open_locked(void)
+{
+    return g_live.snap.ai.state != XIAOTAI_UI_SESSION_IDLE ||
+           g_live.snap.view.state != XIAOTAI_UI_SESSION_IDLE ||
+           g_live.snap.room.state != XIAOTAI_UI_SESSION_IDLE;
+}
+
 static bool session_open_locked(void)
 {
-    return g_live.snap.view.state != XIAOTAI_UI_SESSION_IDLE ||
-           g_live.snap.room.state != XIAOTAI_UI_SESSION_IDLE ||
-           g_live.snap.call.state != XIAOTAI_UI_CALL_IDLE;
+    return foreground_open_locked() || g_live.snap.call.state != XIAOTAI_UI_CALL_IDLE;
 }
 
 static void close_view_for_reset(void *ctx)
 {
     (void)ctx;
     live_lock_acquire();
-    const bool close = g_live.ai_io_stopping && (g_live.snap.view.state != XIAOTAI_UI_SESSION_IDLE ||
-                                                g_live.snap.room.state != XIAOTAI_UI_SESSION_IDLE);
+    /* An AI dial awaiting READY owns the backend needed to reject a ringing call. */
+    const bool close = g_live.ai_io_stopping && foreground_open_locked();
     const uint64_t call = g_live.ai_io_stopping && g_live.snap.call.state != XIAOTAI_UI_CALL_IDLE
                               ? g_live.snap.call.generation : 0;
     ++s_view_depth;
