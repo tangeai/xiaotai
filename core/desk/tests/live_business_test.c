@@ -60,7 +60,8 @@ typedef struct {
     xiaotai_cloud_service_room assigned_room;
     unsigned room_create_calls;
     unsigned room_join_calls;
-    unsigned room_leave_calls;
+    unsigned room_leave_calls, left_calls;
+    bool renewing;
     unsigned call_reject_calls;
     unsigned call_hangup_calls;
     unsigned call_cancel_calls;
@@ -170,19 +171,43 @@ static xiaotai_err_t fc_room_connect(xiaotai_cloud_service_session *s, const xia
     return XIAOTAI_OK;
 }
 
+enum view_pause { VIEW_NONE, VIEW_MEDIA, VIEW_PUMP, VIEW_ROLLBACK, VIEW_PREPARE, VIEW_REENTRANT, VIEW_DRAIN, ROOM_HANDSHAKE, CALL_CANCEL, ROOM_PTT, ROOM_LEAVE };
+static enum view_pause pause_at;
+static xiaotai_signal_t view_entered, view_resume, reset_entered;
+
+static void pause_view(enum view_pause point)
+{
+    if (pause_at != point) return;
+    xiaotai_signal_give(&view_entered);
+    assert(xiaotai_signal_take(&view_resume, 2000));
+}
+
 static xiaotai_err_t fc_room_presence(xiaotai_cloud_service_session *s, const xiaotai_cloud_service_link *link,
                                       xiaotai_cloud_service_state state)
 {
-    (void)s;
-    (void)link;
-    (void)state;
+    if (pause_at == ROOM_PTT || pause_at == ROOM_LEAVE) {
+        const uint32_t *magic = (const uint32_t *)s;
+        assert(magic != NULL && *magic == 0xC10D5E55U);
+    }
+    if (atomic_load(&g_cloud.business_held)) return XIAOTAI_ERR_BUSY;
+    g_cloud.renewing = state == XIAOTAI_CLOUD_SERVICE_JOINED;
+    if (!g_cloud.renewing) {
+        assert(link->room.id[0] && link->session_id[0]);
+        if (g_cloud.assigned_room.id[0]) assert(!strcmp(link->room.id, g_cloud.assigned_room.id));
+        ++g_cloud.left_calls;
+    }
     return XIAOTAI_OK;
 }
 
 static xiaotai_err_t fc_room_leave(xiaotai_cloud_service_session *s, const xiaotai_cloud_service_room *room)
 {
-    (void)s;
-    (void)room;
+    if (pause_at == ROOM_PTT || pause_at == ROOM_LEAVE) {
+        const uint32_t *magic = (const uint32_t *)s;
+        assert(magic != NULL && *magic == 0xC10D5E55U);
+    }
+    if (atomic_load(&g_cloud.business_held)) return XIAOTAI_ERR_BUSY;
+    assert(room->id[0]);
+    if (g_cloud.assigned_room.id[0]) assert(!strcmp(room->id, g_cloud.assigned_room.id));
     ++g_cloud.room_leave_calls;
     return XIAOTAI_OK;
 }
@@ -221,6 +246,10 @@ static xiaotai_err_t fc_call_cancel(xiaotai_cloud_service_session *s, const char
 {
     (void)s;
     (void)room;
+    if (pause_at == CALL_CANCEL) {
+        pause_view(CALL_CANCEL);
+        assert(*(uint32_t *)s == 0xC10D5E55U);
+    }
     ++g_cloud.call_cancel_calls;
     return XIAOTAI_OK;
 }
@@ -231,17 +260,6 @@ static xiaotai_err_t fc_call_hangup(xiaotai_cloud_service_session *s, const char
     (void)room;
     ++g_cloud.call_hangup_calls;
     return XIAOTAI_OK;
-}
-
-enum view_pause { VIEW_NONE, VIEW_MEDIA, VIEW_PUMP, VIEW_ROLLBACK, VIEW_PREPARE, VIEW_REENTRANT, VIEW_DRAIN, ROOM_HANDSHAKE };
-static enum view_pause pause_at;
-static xiaotai_signal_t view_entered, view_resume, reset_entered;
-
-static void pause_view(enum view_pause point)
-{
-    if (pause_at != point) return;
-    xiaotai_signal_give(&view_entered);
-    assert(xiaotai_signal_take(&view_resume, 2000));
 }
 
 static xiaotai_err_t fc_rtc_start(xiaotai_cloud_service_session *s, xiaotai_cloud_service_rtc_mode mode,
@@ -258,6 +276,10 @@ static xiaotai_err_t fc_rtc_start(xiaotai_cloud_service_session *s, xiaotai_clou
             assert(magic != NULL && *magic == 0xC10D5E55U);
             if (n == 2U) pause_view(VIEW_DRAIN);
             assert(*magic == 0xC10D5E55U);
+        }
+        if (pause_at == ROOM_PTT || pause_at == ROOM_LEAVE) {
+            const uint32_t *magic = (const uint32_t *)s;
+            assert(magic != NULL && *magic == 0xC10D5E55U);
         }
         if (g_cloud.simulate_business_slot) {
             if (atomic_load(&g_cloud.business_held)) return XIAOTAI_ERR_BUSY;
@@ -345,6 +367,12 @@ static xiaotai_err_t fc_rtc_send_command(xiaotai_cloud_service_session *s, uint6
     const size_t copy_n = size < sizeof(g_cloud.last_cmd_payload) - 1U ? size : sizeof(g_cloud.last_cmd_payload) - 1U;
     if (data && copy_n > 0U) memcpy(g_cloud.last_cmd_payload, data, copy_n);
     g_cloud.last_cmd_payload[copy_n] = '\0';
+    if ((pause_at == ROOM_PTT && strstr(g_cloud.last_cmd_payload, "set_mic_state")) ||
+        (pause_at == ROOM_LEAVE && strstr(g_cloud.last_cmd_payload, "leave_room"))) {
+        atomic_store(&g_cloud.business_held, true);
+        pause_view(pause_at);
+        atomic_store(&g_cloud.business_held, false);
+    }
     if (g_cloud.rtc_cmd_err != XIAOTAI_OK) return g_cloud.rtc_cmd_err;
     if (g_cloud.auto_ai_handshake && word == XIAOTAI_AI_WIRE_COMMAND &&
         strstr(g_cloud.last_cmd_payload, "\"start_session\"") != NULL) {
@@ -2622,9 +2650,9 @@ static void drain_reset_thread(void *arg)
     xiaotai_task_exit();
 }
 
-static void test_view_drain_reset(void)
+static void test_drain_reset(enum view_pause point)
 {
-    pause_at = VIEW_DRAIN;
+    pause_at = point;
     boot_env(300, 300);
     uint32_t *mock_ctx = (uint32_t *)malloc(sizeof *mock_ctx);
     assert(mock_ctx != NULL);
@@ -2633,13 +2661,37 @@ static void test_view_drain_reset(void)
     assert(xiaotai_signal_init(&view_entered) == XIAOTAI_OK);
     assert(xiaotai_signal_init(&view_resume) == XIAOTAI_OK);
     assert(xiaotai_signal_init(&reset_entered) == XIAOTAI_OK);
-    g_media.check_view = true;
-    g_cloud.busy_once = true;
-    g_media.start_status = XIAOTAI_MEDIA_IO;
-
-    const xiaotai_ui_request_t req = make_req(XIAOTAI_UI_VIEW_OPEN, 0);
-    assert(xiaotai_ui_post(&req) == XIAOTAI_OK);
-    assert(xiaotai_signal_take(&view_entered, 2000));
+    if (point == VIEW_DRAIN) {
+        g_media.check_view = true;
+        g_cloud.busy_once = true;
+        g_media.start_status = XIAOTAI_MEDIA_IO;
+        const xiaotai_ui_request_t req = make_req(XIAOTAI_UI_VIEW_OPEN, 0);
+        assert(xiaotai_ui_post(&req) == XIAOTAI_OK);
+    } else if (point == CALL_CANCEL) {
+        const xiaotai_cloud_service_contact peer = {.source = XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE, .id = "peer"};
+        assert(!xiaotai_live_set_contacts(&peer, 1));
+        settle();
+        view_post(XIAOTAI_UI_DIAL, snap_now().contacts_generation);
+    } else {
+        g_cloud.simulate_business_slot = true;
+        view_post(XIAOTAI_UI_ROOM_JOIN, 0);
+        join_ack("room-local-1");
+        assert(g_cloud.renewing && atomic_load(&g_cloud.slot_occupied));
+        uint64_t gen = snap_now().room.generation;
+        if (point == ROOM_PTT) {
+            xiaotai_ui_request_t talk = make_req(XIAOTAI_UI_ROOM_TALK, gen);
+            assert(!xiaotai_ui_post(&talk));
+            assert(xiaotai_signal_take(&view_entered, 2000));
+        }
+        xiaotai_ui_request_t leave = make_req(XIAOTAI_UI_ROOM_LEAVE, gen);
+        assert(!xiaotai_ui_post(&leave));
+    }
+    if (point != ROOM_PTT) assert(xiaotai_signal_take(&view_entered, 2000));
+    if (point == ROOM_PTT || point == ROOM_LEAVE) {
+        const int64_t until = xiaotai_time_us() + 1200000;
+        while (!atomic_load(&g_cloud.idle_seq) && xiaotai_time_us() < until) xiaotai_delay_ms(2);
+        assert(atomic_load(&g_cloud.idle_seq) && snap_now().room.state == XIAOTAI_UI_SESSION_IDLE);
+    }
 
     atomic_store(&g_p0_3_reset_done, false);
     drain_reset_arg_t rarg = {.entered = &reset_entered, .cloud_ctx = mock_ctx};
@@ -2663,11 +2715,74 @@ static void test_view_drain_reset(void)
     fprintf(stderr, "view drain reset early=%d paused_idle=%u final_idle=%u media=%u\n",
             early, idle_while_paused, atomic_load(&g_cloud.idle_seq), g_media.stop_calls);
     assert(!early && !xiaotai_activity_active());
-    assert(idle_while_paused == 2U && atomic_load(&g_cloud.idle_seq) == 2U && g_media.stop_calls == 1U);
+    if (point == VIEW_DRAIN) {
+        assert(idle_while_paused == 2U && atomic_load(&g_cloud.idle_seq) == 2U && g_media.stop_calls == 1U);
+    } else if (point == CALL_CANCEL) {
+        assert(g_cloud.call_cancel_calls == 1);
+    } else {
+        assert(g_cloud.left_calls == 1 && g_cloud.room_leave_calls == 1 && !g_cloud.renewing);
+        assert(!atomic_load(&g_cloud.slot_occupied));
+    }
     xiaotai_signal_deinit(&reset_entered);
     xiaotai_signal_deinit(&view_entered);
     xiaotai_signal_deinit(&view_resume);
     pause_at = VIEW_NONE;
+}
+
+static void test_room_busy_retry_without_reset(enum view_pause point)
+{
+    pause_at = point;
+    boot_env(300, 300);
+    uint32_t *mock_ctx = (uint32_t *)malloc(sizeof *mock_ctx);
+    assert(mock_ctx != NULL);
+    *mock_ctx = 0xC10D5E55U;
+    xiaotai_live_set_cloud((xiaotai_cloud_service_session *)mock_ctx, &k_fake_cloud_ops);
+    assert(xiaotai_signal_init(&view_entered) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&view_resume) == XIAOTAI_OK);
+    g_cloud.simulate_business_slot = true;
+    view_post(XIAOTAI_UI_ROOM_JOIN, 0);
+    join_ack("room-local-1");
+    assert(g_cloud.renewing && atomic_load(&g_cloud.slot_occupied));
+    const uint64_t gen = snap_now().room.generation;
+    if (point == ROOM_PTT) {
+        xiaotai_ui_request_t talk = make_req(XIAOTAI_UI_ROOM_TALK, gen);
+        assert(!xiaotai_ui_post(&talk));
+        assert(xiaotai_signal_take(&view_entered, 2000));
+    }
+    xiaotai_ui_request_t leave = make_req(XIAOTAI_UI_ROOM_LEAVE, gen);
+    assert(!xiaotai_ui_post(&leave));
+    if (point != ROOM_PTT) assert(xiaotai_signal_take(&view_entered, 2000));
+
+    const int64_t until = xiaotai_time_us() + 1200000;
+    while (!atomic_load(&g_cloud.idle_seq) && xiaotai_time_us() < until) xiaotai_delay_ms(2);
+    assert(atomic_load(&g_cloud.idle_seq) && snap_now().room.state == XIAOTAI_UI_SESSION_IDLE);
+    assert(g_cloud.left_calls == 0 && g_cloud.room_leave_calls == 0 && g_cloud.renewing);
+    assert(atomic_load(&g_cloud.slot_occupied));
+
+    xiaotai_signal_give(&view_resume);
+    const int64_t dl = xiaotai_time_us() + 1500000;
+    while ((atomic_load(&g_cloud.slot_occupied) || g_cloud.renewing ||
+            g_cloud.left_calls < 1 || g_cloud.room_leave_calls < 1) &&
+           xiaotai_time_us() < dl) {
+        xiaotai_delay_ms(5);
+    }
+    settle();
+    assert(g_cloud.left_calls == 1 && g_cloud.room_leave_calls == 1 && !g_cloud.renewing);
+    assert(!atomic_load(&g_cloud.slot_occupied));
+
+    /* Subsequent room join must succeed cleanly once drained. */
+    pause_at = VIEW_NONE;
+    view_post(XIAOTAI_UI_ROOM_JOIN, 0);
+    join_ack("room-local-1");
+    assert(snap_now().room.state == XIAOTAI_UI_SESSION_ACTIVE && g_cloud.renewing);
+    view_post(XIAOTAI_UI_ROOM_LEAVE, snap_now().room.generation);
+    assert(snap_now().room.state == XIAOTAI_UI_SESSION_IDLE && !g_cloud.renewing);
+    assert(!atomic_load(&g_cloud.slot_occupied));
+
+    xiaotai_live_reset();
+    free(mock_ctx);
+    xiaotai_signal_deinit(&view_entered);
+    xiaotai_signal_deinit(&view_resume);
 }
 
 static void test_view_frames(void)
@@ -2816,7 +2931,13 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "reset_media")) test_view_reset(VIEW_MEDIA);
     if (!only || !strcmp(only, "reset_pump")) test_view_reset(VIEW_PUMP);
     if (!only || !strcmp(only, "reset_rollback")) test_view_reset(VIEW_ROLLBACK);
-    if (!only || !strcmp(only, "reset_drain")) test_view_drain_reset();
+    if (!only || !strcmp(only, "reset_drain")) test_drain_reset(VIEW_DRAIN);
+    if (!only || !strcmp(only, "cancel_reset")) test_drain_reset(CALL_CANCEL);
+    if (!only || !strcmp(only, "room_busy")) {
+        test_room_busy_retry_without_reset(ROOM_PTT);
+        test_drain_reset(ROOM_PTT);
+        test_drain_reset(ROOM_LEAVE);
+    }
     if (!only || !strcmp(only, "view")) test_view_start();
     if (!only || !strcmp(only, "frames")) test_view_frames();
     if (!only) {

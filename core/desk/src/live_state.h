@@ -103,6 +103,10 @@ typedef struct {
     uint64_t draining_rtc_gen;
     uint32_t drain_timer_id;
     uint64_t drain_timer_gen;
+    uint64_t drain_timer_seq;
+    bool room_drain_left;
+    bool room_drain_leave;
+    xiaotai_cloud_service_link room_drain_link;
     xiaotai_err_t handover_drain_err;
     int64_t call_talk_start_us;
     int64_t ai_start_us;
