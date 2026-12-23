@@ -416,7 +416,7 @@ static xiaotai_err_t live_console_cmd_handler(int argc, const char *const *argv,
     return handled ? err : XIAOTAI_ERR_NOT_FOUND;
 }
 
-static xiaotai_err_t live_console_app_init(void)
+xiaotai_err_t xiaotai_live_commands_register(void)
 {
     static const struct {
         const char *name;
@@ -432,18 +432,5 @@ static xiaotai_err_t live_console_app_init(void)
         const xiaotai_err_t err = xiaotai_command_register(k_cmds[i].name, k_cmds[i].help, live_console_cmd_handler);
         if (err != XIAOTAI_OK) return err;
     }
-    return XIAOTAI_OK;
-}
-
-xiaotai_err_t xiaotai_live_console_app(xiaotai_application_t *out)
-{
-    if (!out) return XIAOTAI_ERR_INVALID_ARG;
-    if (xiaotai_framework_active()) return XIAOTAI_ERR_INVALID_STATE;
-
-    const xiaotai_application_t app = {
-        .name = "live_console",
-        .init = live_console_app_init,
-    };
-    *out = app;
     return XIAOTAI_OK;
 }

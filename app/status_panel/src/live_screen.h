@@ -79,7 +79,12 @@ typedef struct {
     uint16_t contacts_from;
     bool video_mode;
     bool drawn;
+    bool dirty;
+    bool in_progress;
+    uint16_t resume_y;
+    uint32_t pending_cjk, pending_missing;
     xiaotai_live_screen_view_t shown;
+    xiaotai_live_screen_view_t pending_view;
     xiaotai_ui_snapshot_t last_snapshot;
     uint32_t draws, presents, failures;
     uint32_t cjk_drawn, missing_drawn;
