@@ -10,6 +10,7 @@
 #include <assert.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "live_internal.h"
@@ -65,6 +66,7 @@ typedef struct {
     unsigned call_cancel_calls;
     unsigned rtc_start_calls;
     unsigned rtc_idle_calls;
+    atomic_uint idle_seq;
     unsigned rtc_connect_calls;
     unsigned ai_access_calls;
     char last_join_code[16];
@@ -231,15 +233,32 @@ static xiaotai_err_t fc_call_hangup(xiaotai_cloud_service_session *s, const char
     return XIAOTAI_OK;
 }
 
+enum view_pause { VIEW_NONE, VIEW_MEDIA, VIEW_PUMP, VIEW_ROLLBACK, VIEW_PREPARE, VIEW_REENTRANT, VIEW_DRAIN };
+static enum view_pause pause_at;
+static xiaotai_signal_t view_entered, view_resume, reset_entered;
+
+static void pause_view(enum view_pause point)
+{
+    if (pause_at != point) return;
+    xiaotai_signal_give(&view_entered);
+    assert(xiaotai_signal_take(&view_resume, 2000));
+}
+
 static xiaotai_err_t fc_rtc_start(xiaotai_cloud_service_session *s, xiaotai_cloud_service_rtc_mode mode,
                                   uint64_t generation)
 {
-    (void)s;
     g_cloud.last_rtc_mode = mode;
     g_cloud.last_rtc_gen = generation;
     if (mode == XIAOTAI_CLOUD_SERVICE_RTC_IDLE) {
-        ++g_cloud.rtc_idle_calls;
-        if (g_cloud.busy_once && g_cloud.rtc_idle_calls == 1) return XIAOTAI_ERR_BUSY;
+        const unsigned n = atomic_fetch_add(&g_cloud.idle_seq, 1U) + 1U;
+        g_cloud.rtc_idle_calls = n;
+        if (g_cloud.busy_once && n == 1U) return XIAOTAI_ERR_BUSY;
+        if (pause_at == VIEW_DRAIN) {
+            const uint32_t *magic = (const uint32_t *)s;
+            assert(magic != NULL && *magic == 0xC10D5E55U);
+            if (n == 2U) pause_view(VIEW_DRAIN);
+            assert(*magic == 0xC10D5E55U);
+        }
         if (g_cloud.simulate_business_slot) {
             if (atomic_load(&g_cloud.business_held)) return XIAOTAI_ERR_BUSY;
             atomic_store(&g_cloud.slot_occupied, false);
@@ -393,17 +412,6 @@ typedef struct {
     uint32_t start_delay_ms;
     uint64_t last_gen;
 } fake_media_t;
-
-enum view_pause { VIEW_NONE, VIEW_MEDIA, VIEW_PUMP, VIEW_ROLLBACK, VIEW_PREPARE, VIEW_REENTRANT };
-static enum view_pause pause_at;
-static xiaotai_signal_t view_entered, view_resume, reset_entered;
-
-static void pause_view(enum view_pause point)
-{
-    if (pause_at != point) return;
-    xiaotai_signal_give(&view_entered);
-    assert(xiaotai_signal_take(&view_resume, 2000));
-}
 
 static void view_activity_end(uint32_t id, uint32_t generation, void *ctx)
 {
@@ -2387,6 +2395,72 @@ static void test_view_reset(enum view_pause point)
     pause_at = VIEW_NONE;
 }
 
+typedef struct {
+    xiaotai_signal_t *entered;
+    uint32_t *cloud_ctx;
+} drain_reset_arg_t;
+
+static void drain_reset_thread(void *arg)
+{
+    drain_reset_arg_t *a = (drain_reset_arg_t *)arg;
+    xiaotai_signal_give(a->entered);
+    xiaotai_live_reset();
+    if (a->cloud_ctx) {
+        *a->cloud_ctx = 0xDEADDEADU;
+        free(a->cloud_ctx);
+    }
+    atomic_store(&g_p0_3_reset_done, true);
+    xiaotai_task_exit();
+}
+
+static void test_view_drain_reset(void)
+{
+    pause_at = VIEW_DRAIN;
+    boot_env(300, 300);
+    uint32_t *mock_ctx = (uint32_t *)malloc(sizeof *mock_ctx);
+    assert(mock_ctx != NULL);
+    *mock_ctx = 0xC10D5E55U;
+    xiaotai_live_set_cloud((xiaotai_cloud_service_session *)mock_ctx, &k_fake_cloud_ops);
+    assert(xiaotai_signal_init(&view_entered) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&view_resume) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&reset_entered) == XIAOTAI_OK);
+    g_media.check_view = true;
+    g_cloud.busy_once = true;
+    g_media.start_status = XIAOTAI_MEDIA_IO;
+
+    const xiaotai_ui_request_t req = make_req(XIAOTAI_UI_VIEW_OPEN, 0);
+    assert(xiaotai_ui_post(&req) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&view_entered, 2000));
+
+    atomic_store(&g_p0_3_reset_done, false);
+    drain_reset_arg_t rarg = {.entered = &reset_entered, .cloud_ctx = mock_ctx};
+    xiaotai_task_t task;
+    const xiaotai_task_config_t cfg = {
+        .name = "drain_reset", .entry = drain_reset_thread, .arg = &rarg,
+        .stack_bytes = 8192U, .stack = XIAOTAI_MEM_INTERNAL, .priority = 4U, .core = XIAOTAI_CORE_ANY,
+    };
+    assert(xiaotai_task_create(&cfg, &task) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&reset_entered, 2000));
+    xiaotai_delay_ms(30);
+    const bool early = atomic_load(&g_p0_3_reset_done);
+    const unsigned idle_while_paused = atomic_load(&g_cloud.idle_seq);
+    xiaotai_signal_give(&view_resume);
+
+    const int64_t deadline = xiaotai_time_us() + 2000000;
+    while (!atomic_load(&g_p0_3_reset_done) && xiaotai_time_us() < deadline) xiaotai_delay_ms(1);
+    assert(atomic_load(&g_p0_3_reset_done));
+    xiaotai_delay_ms(120);
+    settle();
+    fprintf(stderr, "view drain reset early=%d paused_idle=%u final_idle=%u media=%u\n",
+            early, idle_while_paused, atomic_load(&g_cloud.idle_seq), g_media.stop_calls);
+    assert(!early && !xiaotai_activity_active());
+    assert(idle_while_paused == 2U && atomic_load(&g_cloud.idle_seq) == 2U && g_media.stop_calls == 1U);
+    xiaotai_signal_deinit(&reset_entered);
+    xiaotai_signal_deinit(&view_entered);
+    xiaotai_signal_deinit(&view_resume);
+    pause_at = VIEW_NONE;
+}
+
 static void test_view_frames(void)
 {
     view_devices_init();
@@ -2527,6 +2601,7 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "reset_media")) test_view_reset(VIEW_MEDIA);
     if (!only || !strcmp(only, "reset_pump")) test_view_reset(VIEW_PUMP);
     if (!only || !strcmp(only, "reset_rollback")) test_view_reset(VIEW_ROLLBACK);
+    if (!only || !strcmp(only, "reset_drain")) test_view_drain_reset();
     if (!only || !strcmp(only, "view")) test_view_start();
     if (!only || !strcmp(only, "frames")) test_view_frames();
     if (!only) {

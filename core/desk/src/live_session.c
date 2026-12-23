@@ -355,6 +355,7 @@ static void on_rtc_drain_retry_timeout(void *ctx)
         g_live.drain_timer_id = 0U;
         g_live.drain_timer_gen = 0U;
         drain_gen = g_live.draining_rtc_gen;
+        ++s_view_depth;
     } else if (g_live.drain_timer_gen != 0U && (uint32_t)g_live.drain_timer_gen == expected_lo) {
         g_live.drain_timer_id = 0U;
         g_live.drain_timer_gen = 0U;
@@ -373,7 +374,8 @@ static void on_rtc_drain_retry_timeout(void *ctx)
         if (rtc_err == XIAOTAI_OK) {
             g_live.draining_rtc_gen = 0U;
             if (g_live.ai_cancel_drain_rtc_gen == drain_gen) g_live.ai_cancel_drain_rtc_gen = 0U;
-            complete_handover = g_live.handover_pending &&
+            complete_handover = !g_live.ai_io_stopping &&
+                                g_live.handover_pending &&
                                 !g_live.handover_defer &&
                                 g_live.snap.call.state == XIAOTAI_UI_CALL_ANSWERING &&
                                 g_live.handover_gen == g_live.snap.call.generation;
@@ -388,6 +390,7 @@ static void on_rtc_drain_retry_timeout(void *ctx)
             }
         }
     }
+    leave_view_locked();
     live_lock_release();
 
     if (complete_handover && hgen != 0U) {
