@@ -18,6 +18,7 @@
 #define LIVE_AI_IO_CAP 4U
 #define LIVE_AI_CONNECT_TIMEOUT_MS 20000U
 #define LIVE_AI_HANDSHAKE_TIMEOUT_MS 10000U
+#define LIVE_RTC_DRAIN_RETRY_MS 80U
 
 typedef enum {
     LIVE_AI_IO_NONE = 0,
@@ -89,6 +90,8 @@ typedef struct {
     uint64_t call_rtc_gen;
     uint64_t fg_rtc_gen;
     uint64_t draining_rtc_gen;
+    uint32_t drain_timer_id;
+    uint64_t drain_timer_gen;
     xiaotai_err_t handover_drain_err;
     int64_t call_talk_start_us;
     int64_t ai_start_us;

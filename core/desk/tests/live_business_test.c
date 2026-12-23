@@ -277,6 +277,9 @@ static xiaotai_err_t fc_rtc_connect(xiaotai_cloud_service_session *s, uint64_t g
     (void)generation;
     (void)ref;
     ++g_cloud.rtc_connect_calls;
+    if (g_cloud.simulate_business_slot && atomic_load(&g_cloud.business_held)) {
+        return XIAOTAI_ERR_BUSY;
+    }
     return g_cloud.rtc_connect_err;
 }
 
@@ -1201,6 +1204,7 @@ static void test_p0_1_lost_rtc_closed_recheck_and_recovery(void)
     /* Step 2: Old RTC has now truly drained (IDLE recheck returns OK despite
      * earlier lost RTC_CLOSED) -> call #3 MUST clear draining_rtc_gen, advance
      * handover, and commit TALKING! */
+    const unsigned idle_before_3 = g_cloud.rtc_idle_calls;
     g_cloud.rtc_idle_err = XIAOTAI_OK;
     const xiaotai_cloud_service_call_signal sig3 = {
         .online_generation = 1U,
@@ -1213,7 +1217,6 @@ static void test_p0_1_lost_rtc_closed_recheck_and_recovery(void)
     const uint64_t call3_gen = snap_now().call.generation;
     assert(snap_now().call.state == XIAOTAI_UI_CALL_RINGING);
 
-    const unsigned idle_before_3 = g_cloud.rtc_idle_calls;
     req = make_req(XIAOTAI_UI_ANSWER, call3_gen);
     assert(xiaotai_ui_post(&req) == XIAOTAI_OK);
     s = wait_for_call_state(call3_gen, XIAOTAI_UI_CALL_TALKING, 2000U);
@@ -2000,6 +2003,66 @@ static void test_reg_p0_1_hangup_during_subscribe_drains_and_no_start_session(vo
     puts("  [pass] reg_p0_1_hangup_during_subscribe_drains_and_no_start_session");
 }
 
+static void test_reg_p0_1_ready_business_busy_drains_without_worker(void)
+{
+    boot_env(300U, 400U);
+    g_cloud.simulate_business_slot = true;
+    atomic_store(&g_cloud.business_held, false);
+    atomic_store(&g_cloud.slot_occupied, false);
+    g_cloud.defer_rtc_connect = true;
+    g_cloud.auto_ai_handshake = true;
+
+    /* 1. Start AI -> DIAL completes and AI worker exits completely. */
+    xiaotai_ui_request_t start_req = make_req(XIAOTAI_UI_AI_START, 0);
+    assert(xiaotai_ui_post(&start_req) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().ai.state == XIAOTAI_UI_SESSION_CONNECTING);
+    assert(xiaotai_live_wait_workers_idle(0U) == XIAOTAI_OK);
+    assert(atomic_load(&g_cloud.slot_occupied));
+    const uint64_t rtc_gen1 = g_cloud.last_rtc_gen;
+
+    /* 2. External request (e.g. contacts refetch) holds BUSINESS while READY arrives:
+     *    both rtc_connect AND the immediate RTC_IDLE fail with XIAOTAI_ERR_BUSY. */
+    atomic_store(&g_cloud.business_held, true);
+    const xiaotai_cloud_service_rtc_event ready_ev = {
+        .generation = rtc_gen1,
+        .state = XIAOTAI_CLOUD_SERVICE_RTC_READY,
+        .result = XIAOTAI_OK,
+    };
+    assert(xiaotai_live_feed_rtc_event(&ready_ev) == XIAOTAI_OK);
+    settle();
+    const xiaotai_ui_snapshot_t failed_snap = snap_now();
+    assert(failed_snap.ai.state == XIAOTAI_UI_SESSION_IDLE);
+    assert(failed_snap.last_failures == 1U);
+    assert(atomic_load(&g_cloud.slot_occupied));
+
+    /* Hold BUSINESS across multiple retry ticks, then release WITHOUT any user action. */
+    xiaotai_delay_ms(120U);
+    assert(atomic_load(&g_cloud.slot_occupied));
+    atomic_store(&g_cloud.business_held, false);
+
+    /* 3. Independent owner drain retry timer MUST automatically drain rtc_gen1
+     *    once BUSINESS is free (no AI worker, no user action). */
+    const int64_t dl = xiaotai_time_us() + 1500000LL;
+    while (xiaotai_time_us() < dl && atomic_load(&g_cloud.slot_occupied)) {
+        xiaotai_delay_ms(10U);
+    }
+    assert(!atomic_load(&g_cloud.slot_occupied));
+
+    /* 4. Subsequent AI session (higher generation) starts cleanly and is never
+     *    disturbed by any stale timer from rtc_gen1. */
+    g_cloud.defer_rtc_connect = false;
+    assert(xiaotai_ui_post(&start_req) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().ai.state == XIAOTAI_UI_SESSION_ACTIVE);
+    assert(atomic_load(&g_cloud.slot_occupied));
+    xiaotai_delay_ms(150U);
+    assert(snap_now().ai.state == XIAOTAI_UI_SESSION_ACTIVE);
+    assert(atomic_load(&g_cloud.slot_occupied));
+
+    puts("  [pass] reg_p0_1_ready_business_busy_drains_without_worker");
+}
+
 static void test_reg_p0_2_oom_fail_delivery(void)
 {
     boot_env(300U, 400U);
@@ -2125,6 +2188,7 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "reg_ai_async")) test_reg_ai_start_nonblocking_owner();
     if (!only || !strcmp(only, "reg_online")) test_reg_wifi_ip_does_not_forge_cloud_online();
     if (!only || !strcmp(only, "reg_p0_1")) test_reg_p0_1_hangup_during_subscribe_drains_and_no_start_session();
+    if (!only || !strcmp(only, "reg_p0_1_ready")) test_reg_p0_1_ready_business_busy_drains_without_worker();
     if (!only || !strcmp(only, "reg_p0_2")) test_reg_p0_2_oom_fail_delivery();
     if (!only || !strcmp(only, "reg_p0_3")) test_reg_p0_3_reset_waits_for_slow_ai_io();
     xiaotai_live_reset();
