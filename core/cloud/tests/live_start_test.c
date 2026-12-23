@@ -85,6 +85,7 @@ static atomic_uint g_http_reports;
 static atomic_uint g_http_logins;
 static atomic_uint g_http_profiles;
 static atomic_uint g_http_contacts;
+static atomic_int g_fail_contacts_left;
 static atomic_uint g_mqtt_creates_plain;
 static atomic_uint g_mqtt_creates_opts;
 static atomic_uint g_mqtt_publishes;
@@ -156,6 +157,16 @@ static void prod_http_responder(void *ctx, const xiaotai_http_host_request_t *q,
         }
     } else if (strstr(q->url, "/contacts")) {
         atomic_fetch_add(&g_http_contacts, 1U);
+        int fail_left = atomic_load(&g_fail_contacts_left);
+        while (fail_left > 0) {
+            if (atomic_compare_exchange_weak(&g_fail_contacts_left, &fail_left, fail_left - 1)) {
+                body = "{\"code\":500,\"message\":\"temporary error\"}";
+                r->body = (const uint8_t *)body;
+                r->body_size = strlen(body);
+                r->status = 500;
+                return;
+            }
+        }
         body = "{\"code\":200,\"data\":{\"contacts\":["
                "{\"type\":\"device\",\"device_id\":\"peer-dev-01\",\"remark\":\"Kitchen\",\"online\":true}]}}";
     }
@@ -436,6 +447,7 @@ static void reset_harness(void)
     atomic_store(&g_http_logins, 0U);
     atomic_store(&g_http_profiles, 0U);
     atomic_store(&g_http_contacts, 0U);
+    atomic_store(&g_fail_contacts_left, 0);
     atomic_store(&g_mqtt_creates_plain, 0U);
     atomic_store(&g_mqtt_creates_opts, 0U);
     atomic_store(&g_mqtt_publishes, 0U);
@@ -782,10 +794,12 @@ static void test_real_framework_mount_and_cleanup_on_failure(void)
     assert(xiaotai_live_start_last_error() == XIAOTAI_ERR_INVALID_STATE);
     assert(g_boot_calls == 1U);
 
-    /* UI snapshot works and reflects initial online projection from live_module_start */
+    /* UI snapshot works: local Wi-Fi link is up, but cloud MQTT is NOT online yet! */
     xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(snap)};
     assert(xiaotai_ui_snapshot(&snap) == XIAOTAI_OK);
-    assert(snap.online == 1U);
+    assert(xiaotai_live_net_connected());
+    assert(!xiaotai_live_cloud_online());
+    assert(snap.online == 0U);
 
     /* Real #152 production binding fingerprint wiring succeeds once MAC is known */
     const uint8_t mac[6] = {0xAAU, 0xBBU, 0xCCU, 0xDDU, 0xEEU, 0xFFU};
@@ -1355,6 +1369,13 @@ static void test_c6_online_gen_busy_retry_and_error_rollback(void)
         xiaotai_delay_ms(5U);
     }
     assert(!atomic_load(&g_inject_gen_nonbusy_err));
+    /* Wait deterministically until rollback calls online_stop(), then verify
+     * online/resident remain 0 and retry backoff is respected. */
+    const int64_t rb_dl = xiaotai_time_us() + 3000000LL;
+    while (xiaotai_time_us() < rb_dl && atomic_load(&g_online_stops) < 1U) {
+        xiaotai_delay_ms(5U);
+    }
+    assert(atomic_load(&g_online_stops) >= 1U);
     xiaotai_delay_ms(80U);
     snap = (xiaotai_ui_snapshot_t){.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(snap)};
     assert(xiaotai_ui_snapshot(&snap) == XIAOTAI_OK);
@@ -1400,6 +1421,163 @@ static void test_c6_online_gen_busy_retry_and_error_rollback(void)
     reset_harness();
 }
 
+static void test_reg_contacts_retry_and_presence_reconnect_refetch(void)
+{
+    reset_harness();
+    xiaotai_kv_host_clear();
+    xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
+    /* Fail first 2 /contacts requests to verify exponential backoff retry succeeds on 3rd attempt. */
+    atomic_store(&g_fail_contacts_left, 2);
+    xiaotai_live_start_set_contacts_retry_base_ms(40U);
+
+    g_delegate_fw_start = true;
+    xiaotai_esp_app_start("http://ep.example.test/services", fake_boot);
+    assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
+    install_bound_identity();
+
+    /* Before cloud online, Wi-Fi IP alone MUST NOT report snap.online == 1. */
+    xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(snap)};
+    assert(xiaotai_ui_snapshot(&snap) == XIAOTAI_OK);
+    assert(xiaotai_live_net_connected());
+    assert(!xiaotai_live_cloud_online());
+    assert(snap.online == 0U);
+
+    const uint8_t mac[6] = {0xAAU, 0xBBU, 0xCCU, 0xDDU, 0xEEU, 0xFFU};
+    const xiaotai_args_t up1 = {.value = 1};
+    assert(xiaotai_event_emit("net.live.mac", &up1, mac, sizeof(mac)) == XIAOTAI_OK);
+    assert(xiaotai_event_emit("net.up", &up1, NULL, 0U) == XIAOTAI_OK);
+
+    /* First 2 /contacts fail (HTTP 500), backoff retry MUST eventually load contacts! */
+    assert(wait_snap(snap_resident_with_contacts, &snap, 6000U));
+    assert(atomic_load(&g_http_contacts) >= 3U);
+
+    /* Persistent MQTT online stats are queryable and reflect live connected/heartbeat/publish counters. */
+    xiaotai_cloud_service_online_stats mst = {0};
+    assert(xiaotai_live_start_online_stats(&mst) == XIAOTAI_OK);
+    assert(mst.connected && mst.online >= 1U && mst.publish_failures == 0U);
+
+    /* presence.changed disconnect -> snap.online drops to 0; reconnect -> re-fetches contacts! */
+    const xiaotai_args_t pres_down = {.value = 0};
+    assert(xiaotai_event_emit("presence.changed", &pres_down, NULL, 0U) == XIAOTAI_OK);
+    const int64_t off_dl = xiaotai_time_us() + 2000000LL;
+    while (xiaotai_time_us() < off_dl) {
+        snap = (xiaotai_ui_snapshot_t){.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(snap)};
+        if (xiaotai_ui_snapshot(&snap) == XIAOTAI_OK && snap.online == 0U) break;
+        xiaotai_delay_ms(5U);
+    }
+    assert(snap.online == 0U);
+
+    const unsigned contacts_before = atomic_load(&g_http_contacts);
+    const xiaotai_args_t pres_up = {.value = 1};
+    assert(xiaotai_event_emit("presence.changed", &pres_up, NULL, 0U) == XIAOTAI_OK);
+    const int64_t dl = xiaotai_time_us() + 3000000LL;
+    while (xiaotai_time_us() < dl && atomic_load(&g_http_contacts) <= contacts_before) {
+        xiaotai_delay_ms(10U);
+    }
+    assert(atomic_load(&g_http_contacts) > contacts_before);
+    snap = (xiaotai_ui_snapshot_t){.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(snap)};
+    assert(xiaotai_ui_snapshot(&snap) == XIAOTAI_OK && snap.online == 1U);
+
+    /* presence.heartbeat event wakes worker to log MQTT stats without errors. */
+    const xiaotai_args_t hb = {.value = 1};
+    assert(xiaotai_event_emit("presence.heartbeat", &hb, NULL, 0U) == XIAOTAI_OK);
+    xiaotai_delay_ms(30U);
+
+    reset_harness();
+}
+
+static atomic_bool g_stats_reader_stop;
+static atomic_bool g_stats_reader_done;
+
+static void stats_reader_thread(void *arg)
+{
+    (void)arg;
+    while (!atomic_load(&g_stats_reader_stop)) {
+        xiaotai_cloud_service_online_stats st = {0};
+        (void)xiaotai_live_start_online_stats(&st);
+    }
+    atomic_store(&g_stats_reader_done, true);
+    xiaotai_task_exit();
+}
+
+static void test_reg_p0_3_online_stats_concurrent_with_reset(void)
+{
+    reset_harness();
+    atomic_store(&g_stats_reader_stop, false);
+    atomic_store(&g_stats_reader_done, false);
+
+    xiaotai_task_t reader;
+    const xiaotai_task_config_t cfg = {
+        .name = "p0_3_stats",
+        .entry = stats_reader_thread,
+        .arg = NULL,
+        .stack_bytes = 8192U,
+        .stack = XIAOTAI_MEM_INTERNAL,
+        .priority = 4U,
+        .core = XIAOTAI_CORE_ANY,
+    };
+    assert(xiaotai_task_create(&cfg, &reader) == XIAOTAI_OK);
+
+    const uint8_t mac[6] = {0xAAU, 0xBBU, 0xCCU, 0xDDU, 0xEEU, 0xFFU};
+    const xiaotai_args_t up1 = {.value = 1};
+    for (unsigned i = 0U; i < 6U; ++i) {
+        xiaotai_kv_host_clear();
+        xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
+        g_delegate_fw_start = true;
+        xiaotai_esp_app_start("http://ep.example.test/services", fake_boot);
+        assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
+        install_bound_identity();
+        assert(xiaotai_event_emit("net.live.mac", &up1, mac, sizeof(mac)) == XIAOTAI_OK);
+        assert(xiaotai_event_emit("net.up", &up1, NULL, 0U) == XIAOTAI_OK);
+        xiaotai_ui_snapshot_t snap = {0};
+        assert(wait_snap(snap_resident_with_contacts, &snap, 5000U));
+        /* Destroy s_cloud_session while reader hammers xiaotai_live_start_online_stats(). */
+        reset_harness();
+    }
+
+    atomic_store(&g_stats_reader_stop, true);
+    const int64_t dl = xiaotai_time_us() + 2000000LL;
+    while (xiaotai_time_us() < dl && !atomic_load(&g_stats_reader_done)) {
+        xiaotai_delay_ms(5U);
+    }
+    assert(atomic_load(&g_stats_reader_done));
+}
+
+static void test_reg_p0_4_nonbusy_rollback_ignores_stale_wakeup(void)
+{
+    const uint8_t mac[6] = {0xAAU, 0xBBU, 0xCCU, 0xDDU, 0xEEU, 0xFFU};
+    const xiaotai_args_t up1 = {.value = 1};
+
+    reset_harness();
+    xiaotai_kv_host_clear();
+    xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
+    g_delegate_fw_start = true;
+    xiaotai_esp_app_start("http://ep.example.test/services", fake_boot);
+    assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
+    install_bound_identity();
+
+    atomic_store(&g_inject_gen_nonbusy_err, true);
+    assert(xiaotai_event_emit("net.live.mac", &up1, mac, sizeof(mac)) == XIAOTAI_OK);
+    assert(xiaotai_event_emit("net.up", &up1, NULL, 0U) == XIAOTAI_OK);
+
+    const int64_t nb_dl = xiaotai_time_us() + 3000000LL;
+    while (xiaotai_time_us() < nb_dl && atomic_load(&g_inject_gen_nonbusy_err)) {
+        xiaotai_delay_ms(2U);
+    }
+    assert(!atomic_load(&g_inject_gen_nonbusy_err));
+
+    /* Inject stale/duplicate net.up (same net_gen=1) right during failure rollback:
+     * worker MUST still honor its 2000ms retry backoff and NOT immediately go online! */
+    assert(xiaotai_event_emit("net.up", &up1, NULL, 0U) == XIAOTAI_OK);
+    xiaotai_delay_ms(120U);
+
+    xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(snap)};
+    assert(xiaotai_ui_snapshot(&snap) == XIAOTAI_OK);
+    assert(snap.online == 0U && snap.resident == 0U);
+    assert(atomic_load(&g_http_profiles) == 0U);
+    reset_harness();
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2) {
@@ -1411,6 +1589,9 @@ int main(int argc, char **argv)
         if (strcmp(argv[1], "c5_2") == 0) { test_c5_2_auto_retry_unknown_closes_binding_and_goes_online(); return 0; }
         if (strcmp(argv[1], "c5_3") == 0) { test_c5_3_destroy_waits_for_blocked_bind_worker_no_uaf(); return 0; }
         if (strcmp(argv[1], "c6") == 0) { test_c6_online_gen_busy_retry_and_error_rollback(); return 0; }
+        if (strcmp(argv[1], "reg_contacts") == 0) { test_reg_contacts_retry_and_presence_reconnect_refetch(); return 0; }
+        if (strcmp(argv[1], "reg_p0_3") == 0) { test_reg_p0_3_online_stats_concurrent_with_reset(); return 0; }
+        if (strcmp(argv[1], "reg_p0_4") == 0) { test_reg_p0_4_nonbusy_rollback_ignores_stale_wakeup(); return 0; }
     }
     test_exact_order_and_boot_once();
     test_step_failure_aborts_without_advancing();
@@ -1424,6 +1605,9 @@ int main(int argc, char **argv)
     test_c5_2_auto_retry_unknown_closes_binding_and_goes_online();
     test_c5_3_destroy_waits_for_blocked_bind_worker_no_uaf();
     test_c6_online_gen_busy_retry_and_error_rollback();
+    test_reg_contacts_retry_and_presence_reconnect_refetch();
+    test_reg_p0_3_online_stats_concurrent_with_reset();
+    test_reg_p0_4_nonbusy_rollback_ignores_stale_wakeup();
     printf("cloud_live_start: PASS\n");
     return 0;
 }
