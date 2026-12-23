@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "cloud_internal.h"
+#include "xiaotai/port/log.h"
 #include "cloud_rtc_internal.h"
 #include "xiaotai/cloud_media_bridge.h"
 #include "xiaotai/framework.h"
@@ -93,7 +94,8 @@ typedef struct CloudRtc {
     Lane audio, video;
     uint8_t *pool;
     /* Owner only, including inline callbacks. */
-    bool delivery_failed, down_need_key;
+    bool delivery_failed, down_need_key, audio_sent, audio_received;
+    int64_t next_send_warning;
     Notification early[4];
     unsigned count;
     bool started, stopped, ended, expired;
@@ -290,6 +292,8 @@ static void execute(Run *r, xiaotai_rtc_backend_t b)
     if (e && e != XIAOTAI_ERR_NOT_SUPPORTED && e != XIAOTAI_ERR_INVALID_STATE &&
         e != XIAOTAI_ERR_NO_MEM && e != XIAOTAI_ERR_TIMEOUT)
         e = XIAOTAI_FAIL;
+    if (q->op == AUDIO || q->op == VIDEO)
+        XIAOTAI_LOGI("rtc", "subscribe stream_id=%u on=%d err=%d", (unsigned)q->stream, q->on, (int)e);
     complete(q, e);
 }
 
@@ -803,6 +807,13 @@ xiaotai_err_t xiaotai_cloud_media_bridge_bind(Session *s, uint64_t gen, const Op
     return cloud_leave(s, BUSINESS, e);
 }
 
+static void on_subscription(void *ctx, xiaotai_rtc_conn_t conn, xiaotai_rtc_media_t media,
+                            uint8_t stream, bool remote, bool on)
+{
+    if (current(ctx, conn) && media == XIAOTAI_RTC_MEDIA_AUDIO)
+        XIAOTAI_LOGI("rtc", "audio subscription stream_id=%u remote=%d on=%d", (unsigned)stream, remote, on);
+}
+
 static void on_frame(void *ctx, xiaotai_rtc_conn_t conn, const xiaotai_rtc_frame_t *wire,
                      const uint8_t *data, size_t size)
 {
@@ -814,6 +825,10 @@ static void on_frame(void *ctx, xiaotai_rtc_conn_t conn, const xiaotai_rtc_frame
     if (wire->media == XIAOTAI_RTC_MEDIA_AUDIO && wire->stream == r->bridge.audio_stream) {
         if (!data || !size || size > XIAOTAI_PCMA_DOWN_MAX || wire->codec || wire->key)
             return;
+        if (!r->audio_received) {
+            r->audio_received = true;
+            XIAOTAI_LOGI("rtc", "first audio rx stream_id=%u", (unsigned)wire->stream);
+        }
         f.format = XIAOTAI_FRAME_PCMA;
         r->bridge.downlink(r->generation, &f);
     } else if (wire->media == XIAOTAI_RTC_MEDIA_VIDEO && wire->stream == r->bridge.video_stream) {
@@ -842,8 +857,19 @@ static void transmit(Run *r, xiaotai_rtc_backend_t b, Lane *lane)
     if (!atomic_load(&lane->full) || !current(r, r->conn))
         return;
     int detail = 0;
-    if (!b.ops->send || b.ops->send(b.self, r->conn, &lane->frame, lane->data, lane->size, &detail))
+    xiaotai_err_t err = b.ops->send ? b.ops->send(b.self, r->conn, &lane->frame, lane->data, lane->size, &detail)
+                                     : XIAOTAI_ERR_NOT_SUPPORTED;
+    if (lane->frame.media == XIAOTAI_RTC_MEDIA_AUDIO && !r->audio_sent) {
+        r->audio_sent = true;
+        XIAOTAI_LOGI("rtc", "first audio tx stream_id=%u err=%d", (unsigned)lane->frame.stream, (int)err);
+    }
+    /* Subscription may lag connection. Drop this frame without stalling the next one. */
+    if (err && (err == XIAOTAI_ERR_NOT_SUPPORTED || !current(r, r->conn))) {
         r->delivery_failed = true;
+    } else if (err && xiaotai_time_us() >= r->next_send_warning) {
+        r->next_send_warning = after_ms(1000);
+        XIAOTAI_LOGW("rtc", "frame dropped stream_id=%u err=%d", (unsigned)lane->frame.stream, (int)err);
+    }
     discard(lane);
     live_notify_call();
 }
@@ -1066,6 +1092,7 @@ static void owner(void *arg)
                                 .on_inbound = inbound,
                                 .on_closed = closed,
                                 .on_frame = on_frame,
+                                .on_subscription = on_subscription,
                                 .on_command = on_command,
                                 .on_key_request = on_key,
                                 .on_ended = ended};

@@ -226,7 +226,7 @@ static void respond(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_htt
         body = reply;
     r->body = (const uint8_t *)body;
     r->body_size = strlen(body);
-    r->status = 200;
+    r->status = strstr(body, "\"code\":40000") ? 400 : 200;
 }
 static xiaotai_cloud_service_report_fields report = {.fingerprint = "fixture"};
 static void matrix(void);
@@ -1078,6 +1078,10 @@ static void review(const char *name)
         reply = "{\"code\":403,\"data\":{\"token\":\"NEVER_PRINT_KEY\",\"key\":\"NEVER_PRINT_KEY\"}}";
         char failed_room[64];
         assert(xiaotai_cloud_service_profile(s, &sample));
+        const char *prior = reply;
+        reply = "{\"code\":40000,\"message\":\"invalid parameter\",\"room_id\":\"NEVER_PRINT_KEY\"}";
+        assert(xiaotai_cloud_service_profile(s, &sample));
+        reply = prior;
         assert(xiaotai_cloud_service_call_request(s, "peer", false, failed_room, sizeof failed_room));
         assert(xiaotai_cloud_service_room_create(s, "0123"));
         assert(xiaotai_cloud_service_room_join(s, "123456", "0123"));
@@ -1089,15 +1093,18 @@ static void review(const char *name)
         assert(fgets(line, sizeof line, log));
         assert(strstr(line, "http_status=200") && strstr(line, "has_code=1") && strstr(line, "code=200") &&
                strstr(line, "transport=0") && strstr(line, "elapsed_ms=") && strstr(line, "field=data.room_id"));
-        const char *paths[] = {"/assignment", "/device/profile", "/call/request", "/device/create", "/device/join"};
+        const char *paths[] = {"/assignment", "/device/profile", "/device/profile", "/call/request", "/device/create", "/device/join"};
         unsigned logs = 0;
         do {
-            assert(logs < 5 && strstr(line, paths[logs]));
-            if (logs) assert(strstr(line, "code=403"));
+            assert(logs < 6 && strstr(line, paths[logs]));
+            if (logs == 2)
+                assert(strstr(line, "http_status=400") && strstr(line, "code=40000") && strstr(line, "msg=invalid parameter"));
+            else if (logs) assert(strstr(line, "code=403"));
+            if (logs == 1) assert(strstr(line, "msg="));
             ++logs;
             assert(!strstr(line, "NEVER_PRINT_KEY") && !strstr(line, "Authorization") && !strstr(line, "token"));
         } while (fgets(line, sizeof line, log));
-        assert(logs == 5);
+        assert(logs == 6);
         fclose(log);
         const char *bad[] = {"{\"code\":200}", "{\"code\":200,\"data\":1}", "{\"code\":200,\"data\":[]}"};
         for (unsigned i = 0; i < 3; i++) {

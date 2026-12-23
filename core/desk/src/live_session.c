@@ -1081,7 +1081,7 @@ static void subscribe_call_owner(uint64_t gen)
     bool incoming = g_live.snap.call.incoming;
     if (g_live.ai_io_stopping || g_live.snap.call.generation != gen ||
         !g_live.snap.call.cloud_connected || g_live.subscribing || g_live.subscribed ||
-        (incoming ? !g_live.snap.call.media_ready : !g_live.peer_answered)) {
+        (!incoming && !g_live.peer_answered)) {
         live_lock_release();
         return;
     }
@@ -1213,7 +1213,7 @@ static void on_answer_timeout(void *ctx)
     char room[64] = {0};
     xiaotai_cloud_service_session *cs = g_live.cloud_session;
     xiaotai_live_cloud_ops_t cops = g_live.cloud_ops;
-    if (g_live.snap.call.generation == gen &&
+    if (g_live.snap.call.generation == gen && deadline_expired(g_live.answer_deadline_us) &&
         (g_live.snap.call.state == XIAOTAI_UI_CALL_DIALING ||
          g_live.snap.call.state == XIAOTAI_UI_CALL_ANSWERING ||
          g_live.snap.call.state == XIAOTAI_UI_CALL_CONNECTING)) {
@@ -1232,6 +1232,29 @@ static void on_answer_timeout(void *ctx)
     live_lock_acquire();
     leave_view_locked();
     live_lock_release();
+}
+
+/* Only the first verified answer exchanges the ringing budget for a connection budget. */
+static void device_answer_owner(uint64_t gen)
+{
+    live_lock_acquire();
+    if (g_live.ai_io_stopping || g_live.snap.call.generation != gen || g_live.wechat ||
+        g_live.snap.call.state != XIAOTAI_UI_CALL_DIALING) {
+        live_lock_release();
+        return;
+    }
+    xiaotai_err_t err = XIAOTAI_OK;
+    if (!g_live.peer_answered && !deadline_expired(g_live.answer_deadline_us)) {
+        g_live.peer_answered = true;
+        if (g_live.answer_timer_id) xiaotai_timer_cancel(g_live.answer_timer_id);
+        g_live.answer_timer_id = 0;
+        const uint32_t ms = g_live.config.answer_timeout_ms;
+        g_live.answer_deadline_us = xiaotai_time_us() + (int64_t)ms * 1000;
+        err = xiaotai_timer_start(ms, on_answer_timeout, (void *)(uintptr_t)gen, &g_live.answer_timer_id);
+    }
+    live_lock_release();
+    if (err) finish_call_owner(gen, XIAOTAI_UI_CLOUD_FAILED, true);
+    else try_commit_talking_owner(gen);
 }
 
 static void enter_call_connecting_owner(uint64_t gen)
@@ -1310,6 +1333,9 @@ static void enter_call_connecting_owner(uint64_t gen)
         }
         if (!still_connecting) return;
     }
+
+    /* Device media starts only in call_subscribed_owner, after confirmation. */
+    if (!wechat) return;
 
     /* Step 2: Prepare and start media pipeline (#144 strict gate). */
     const xiaotai_media_config_t mcfg = {
@@ -1904,9 +1930,15 @@ static void call_subscribed_owner(void *ctx)
         live_lock_release();
         return;
     }
+    if (!g_live.snap.call.cloud_connected || deadline_expired(g_live.answer_deadline_us)) {
+        bool connected = g_live.snap.call.cloud_connected;
+        live_lock_release();
+        finish_call_owner(biz_gen, connected ? XIAOTAI_UI_ANSWER_TIMEOUT : XIAOTAI_UI_CLOUD_FAILED, true);
+        return;
+    }
     g_live.subscribed = true;
     g_live.subscribing = false;
-    if (g_live.snap.call.incoming || g_live.wechat) {
+    if (g_live.wechat) {
         live_lock_release();
         try_commit_talking_owner(biz_gen);
         return;
@@ -1929,7 +1961,10 @@ static void call_subscribed_owner(void *ctx)
         live_lock_acquire();
         g_live.media_started = true;
         g_live.media_gen = rtc;
+        bool stopping = g_live.ai_io_stopping;
         live_lock_release();
+        /* Reset waits for this operation and owns the prepared pipeline. */
+        if (stopping) return;
         if (mops->start) mst = mops->start(rtc);
     }
     if (mst != XIAOTAI_MEDIA_OK) {
@@ -1937,6 +1972,10 @@ static void call_subscribed_owner(void *ctx)
         return;
     }
     live_lock_acquire();
+    if (g_live.ai_io_stopping) {
+        live_lock_release();
+        return;
+    }
     if (g_live.snap.call.generation == biz_gen && g_live.call_rtc_gen == rtc) {
         g_live.snap.call.media_ready = 1U;
         live_publish_locked();
@@ -1992,6 +2031,7 @@ static void execute_ai_io_op(const live_ai_io_op_t *op)
             e = op->cops.rtc_send_command
                 ? op->cops.rtc_send_command(op->cs, op->rtc_gen, op->word, op->payload, op->payload_len)
                 : XIAOTAI_ERR_NOT_SUPPORTED;
+            if (op->kind == LIVE_CALL_SUBSCRIBE) XIAOTAI_LOGI(LIVE_TAG, "call tx 0x2000 err=%d", (int)e);
         }
         if (op->kind == LIVE_ROOM_LEAVE) {
             if (wire_current(op)) (void)xiaotai_run(room_left, (void *)(uintptr_t)op->rtc_gen);
@@ -3230,6 +3270,7 @@ static void start_dial_owner(uint64_t book_gen, uint16_t index, uint8_t action)
     memcpy(g_live.call_peer_id, peer_id, sizeof g_live.call_peer_id);
     live_copy_utf8(g_live.call_room, sizeof g_live.call_room, room);
     uint32_t timeout = g_live.config.ring_timeout_ms;
+    g_live.answer_deadline_us = xiaotai_time_us() + (int64_t)timeout * 1000;
     live_publish_locked();
     live_lock_release();
     uint32_t tid;
@@ -3240,7 +3281,6 @@ static void start_dial_owner(uint64_t book_gen, uint16_t index, uint8_t action)
     }
     live_lock_acquire();
     g_live.answer_timer_id = tid;
-    g_live.answer_deadline_us = xiaotai_time_us() + (int64_t)timeout * 1000;
     live_lock_release();
     if (wechat) return;
     (void)recheck_draining_rtc_owner();
@@ -3657,9 +3697,8 @@ static void live_session_on_call_signal_impl(const xiaotai_cloud_service_call_si
         bool match = g_live.snap.call.state == XIAOTAI_UI_CALL_DIALING && !g_live.peer_answered &&
                      sig->room_id[0] && !strcmp(g_live.call_room, sig->room_id);
         uint64_t gen = g_live.snap.call.generation;
-        if (match) g_live.peer_answered = true;
         live_lock_release();
-        if (match) try_commit_talking_owner(gen);
+        if (match) device_answer_owner(gen);
         return;
     }
 
@@ -3974,14 +4013,17 @@ static void peer_command(const xiaotai_cloud_service_rtc_command_event *ev)
         live_lock_acquire();
         uint64_t gen = g_live.snap.call.generation;
         bool match = g_live.call_rtc_gen == ev->generation && g_live.snap.call.state == XIAOTAI_UI_CALL_DIALING &&
-                     !g_live.peer_confirmed && room[0] && !strcmp(room, g_live.call_room);
+                     !g_live.wechat && !g_live.peer_confirmed && room[0] && !strcmp(room, g_live.call_room);
         if (match) {
             g_live.peer_confirmed = true;
             if (g_live.confirm_timer_id) xiaotai_timer_cancel(g_live.confirm_timer_id);
             g_live.confirm_timer_id = 0;
         }
         live_lock_release();
-        if (match) try_commit_talking_owner(gen);
+        if (match) {
+            XIAOTAI_LOGI(LIVE_TAG, "call rx 0x2000");
+            device_answer_owner(gen);
+        }
         return;
     }
     int64_t id;

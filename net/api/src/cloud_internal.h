@@ -25,7 +25,7 @@ typedef struct {
 typedef struct {
     Invitation incoming, secondary, outgoing;
     uint64_t next, last_attempt;
-    char cancelled[65], closed_room[64];
+    char cancelled[65], cancelled_room[129], closed_room[64];
     size_t early_size;
     char early[XIAOTAI_PRESENCE_FRAME_MAX];
     xiaotai_cloud_service_room room;
