@@ -338,6 +338,41 @@ static xiaotai_err_t flush_voip_cancel(void)
     return err;
 }
 
+/* Mirror the two invitation slots in the cloud service. A BUSY rejection
+ * retains its source binding even if MQTT or the live binding disappears. */
+typedef struct {
+    xiaotai_cloud_service_session *session;
+    xiaotai_err_t (*reject)(xiaotai_cloud_service_session *, xiaotai_cloud_service_voip_ref, uint8_t);
+    xiaotai_cloud_service_voip_ref ref;
+    uint8_t reason;
+} voip_rejection_t;
+
+static voip_rejection_t s_incoming, s_reject_pending[2];
+
+static bool has_rejection_locked(void)
+{
+    return s_reject_pending[0].session || s_reject_pending[1].session;
+}
+
+static bool flush_voip_rejections(void)
+{
+    bool busy = false;
+    for (unsigned i = 0; i < 2; ++i) {
+        live_lock_acquire();
+        const voip_rejection_t op = s_reject_pending[i];
+        if (op.session) ++s_view_depth;
+        live_lock_release();
+        if (!op.session) continue;
+        const xiaotai_err_t err = op.reject(op.session, op.ref, op.reason);
+        live_lock_acquire();
+        if (err == XIAOTAI_ERR_BUSY) busy = true;
+        else s_reject_pending[i] = (voip_rejection_t){0};
+        leave_view_locked();
+        live_lock_release();
+    }
+    return busy;
+}
+
 static bool has_pending_room_drain_locked(void)
 {
     return g_live.room_drain_left || g_live.room_drain_leave;
@@ -345,7 +380,8 @@ static bool has_pending_room_drain_locked(void)
 
 static bool has_pending_drain_locked(void)
 {
-    return g_live.draining_rtc_gen != 0U || has_pending_room_drain_locked() || s_cancel_pending.attempt;
+    return g_live.draining_rtc_gen != 0U || has_pending_room_drain_locked() ||
+           s_cancel_pending.attempt || has_rejection_locked();
 }
 
 static void cancel_rtc_drain_timer_if_idle_locked(void)
@@ -496,10 +532,20 @@ static void request_rtc_drain_retry(uint64_t rtc_gen)
     request_drain_retry();
 }
 
+static void reject_voip_owner(voip_rejection_t op)
+{
+    if (!op.session || !op.reject) return;
+    live_lock_acquire();
+    /* The cloud retains both references until rejection or peer expiry. */
+    s_reject_pending[s_reject_pending[0].session ? 1 : 0] = op;
+    live_lock_release();
+    if (flush_voip_rejections()) arm_drain_retry_owner();
+}
+
 static void run_pending_drain_owner(void)
 {
     uint64_t drain_gen = 0U;
-    bool has_room = false, has_cancel = false;
+    bool has_room = false, has_cancel = false, has_reject = false;
 
     live_lock_acquire();
     /* Never clear draining_rtc_gen merely because a newer fg_rtc_gen/call_rtc_gen
@@ -510,11 +556,13 @@ static void run_pending_drain_owner(void)
         drain_gen = g_live.draining_rtc_gen;
         has_room = has_pending_room_drain_locked();
         has_cancel = s_cancel_pending.attempt != 0;
+        has_reject = has_rejection_locked();
         ++s_view_depth;
     }
     live_lock_release();
 
-    if (!drain_gen && !has_room && !has_cancel) return;
+    if (!drain_gen && !has_room && !has_cancel && !has_reject) return;
+    if (has_reject) (void)flush_voip_rejections();
     if (has_cancel) (void)flush_voip_cancel();
 
     if (has_room) {
@@ -860,10 +908,12 @@ static void drain_pending_cloud_for_reset(void)
      * workers to exit. Complete any outstanding room cleanup (LEFT/leave)
      * and RTC drain before the session handle disappears. */
     for (;;) {
+        const bool reject_busy = flush_voip_rejections();
         const xiaotai_err_t cancel_err = flush_voip_cancel();
         const xiaotai_err_t room_err = flush_pending_room_drain();
         const xiaotai_err_t rtc_err = recheck_draining_rtc_owner();
-        if (cancel_err != XIAOTAI_ERR_BUSY && room_err != XIAOTAI_ERR_BUSY && rtc_err != XIAOTAI_ERR_BUSY) break;
+        if (!reject_busy && cancel_err != XIAOTAI_ERR_BUSY && room_err != XIAOTAI_ERR_BUSY &&
+            rtc_err != XIAOTAI_ERR_BUSY) break;
         xiaotai_delay_ms(5U);
     }
 }
@@ -916,23 +966,19 @@ static void resolve_peer_name_locked(const char *peer_id, char out[65])
 static void finish_call_owner(uint64_t gen, xiaotai_ui_call_reason_t reason, bool teardown_resources)
 {
     bool active_match = false;
-    bool cancel = false, decline = false;
-    xiaotai_cloud_service_voip_ref ref = {0};
-    xiaotai_cloud_service_session *session = NULL;
-    xiaotai_live_cloud_ops_t ops = {0};
+    bool cancel = false;
+    voip_rejection_t decline = {0};
     uint64_t rtc_gen = 0U;
     live_lock_acquire();
     if (g_live.snap.call.generation == gen && g_live.snap.call.state != XIAOTAI_UI_CALL_IDLE) {
         active_match = true;
         if (g_live.wechat) {
-            session = g_live.cloud_session;
-            ops = g_live.cloud_ops;
-            ref = g_live.voip_ref;
-            cancel = s_outgoing.attempt == gen && reason != XIAOTAI_UI_PEER_CANCEL &&
-                     reason != XIAOTAI_UI_PEER_REJECT && reason != XIAOTAI_UI_PEER_HANGUP;
-            decline = g_live.call_online == g_live.online_gen && g_live.snap.call.incoming &&
-                      (reason == XIAOTAI_UI_RING_TIMEOUT || reason == XIAOTAI_UI_LOCAL_REJECT);
+            const bool local = reason != XIAOTAI_UI_PEER_CANCEL && reason != XIAOTAI_UI_PEER_REJECT &&
+                               reason != XIAOTAI_UI_PEER_HANGUP;
+            cancel = local && s_outgoing.attempt == gen;
+            if (local && g_live.snap.call.incoming) decline = s_incoming;
         }
+        s_incoming = (voip_rejection_t){0};
         if (cancel) s_cancel_pending = s_outgoing;
         s_outgoing = (voip_attempt_t){0};
         g_live.call_online = 0;
@@ -957,8 +1003,7 @@ static void finish_call_owner(uint64_t gen, xiaotai_ui_call_reason_t reason, boo
     live_lock_release();
 
     if (cancel && flush_voip_cancel() == XIAOTAI_ERR_BUSY) arm_drain_retry_owner();
-    if (session && decline && ops.voip_reject)
-        (void)ops.voip_reject(session, ref, XIAOTAI_CLOUD_SERVICE_VOIP_DECLINED);
+    if (decline.session) reject_voip_owner(decline);
     if (active_match && teardown_resources) {
         if (rtc_gen != 0U) {
             (void)stop_pump_if_running(rtc_gen);
@@ -2982,6 +3027,16 @@ static void voip_owner(const xiaotai_cloud_service_voip_signal *sig)
         live_lock_release();
         return;
     }
+    /* A peer terminal event also frees its cloud slot. Do not carry that
+     * retry into the next invitation while BUSINESS remains occupied. */
+    for (unsigned i = 0; i < 2; ++i) {
+        voip_rejection_t *pending = &s_reject_pending[i];
+        if (!pending->session) continue;
+        if (pending->ref.opaque[0] != sig->online_gen ||
+            (sig->kind >= XIAOTAI_CLOUD_SERVICE_VOIP_CANCELLED &&
+             !memcmp(&pending->ref, &sig->ref, sizeof sig->ref)))
+            *pending = (voip_rejection_t){0};
+    }
     const uint64_t gen = g_live.snap.call.generation;
     const uint8_t state = g_live.snap.call.state;
     if (sig->kind == XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING) {
@@ -2991,20 +3046,21 @@ static void voip_owner(const xiaotai_cloud_service_voip_signal *sig)
             return;
         }
         g_live.last_incoming = sig->ref;
+        voip_rejection_t invitation = {g_live.cloud_session, g_live.cloud_ops.voip_reject, sig->ref,
+                                       XIAOTAI_CLOUD_SERVICE_VOIP_DECLINED};
         const bool busy = state != XIAOTAI_UI_CALL_IDLE;
         const uint64_t incoming = live_alloc_gen_locked();
         uint32_t timer;
         if (busy || xiaotai_timer_start(g_live.config.ring_timeout_ms, on_ring_timeout,
                                         (void *)(uintptr_t)incoming, &timer)) {
-            const xiaotai_live_cloud_ops_t ops = g_live.cloud_ops;
-            xiaotai_cloud_service_session *cs = g_live.cloud_session;
             if (busy) {
                 ++g_live.snap.call.busy_rejects;
                 g_live.snap.call.second_reason = XIAOTAI_UI_BUSY_REJECT;
                 live_publish_locked();
             }
             live_lock_release();
-            if (cs && ops.voip_reject) (void)ops.voip_reject(cs, sig->ref, XIAOTAI_CLOUD_SERVICE_VOIP_BUSY);
+            invitation.reason = XIAOTAI_CLOUD_SERVICE_VOIP_BUSY;
+            reject_voip_owner(invitation);
             return;
         }
         g_live.ring_timer_id = timer;
@@ -3014,6 +3070,7 @@ static void voip_owner(const xiaotai_cloud_service_voip_signal *sig)
         g_live.wechat = true;
         g_live.call_online = sig->online_gen;
         g_live.call_room[0] = g_live.call_peer_id[0] = 0;
+        s_incoming = invitation;
         g_live.voip_ref = sig->ref;
         g_live.snap.call = (xiaotai_ui_call_t){.state = XIAOTAI_UI_CALL_RINGING, .incoming = 1,
                                                .generation = incoming, .ringing = 1, .video = sig->video};
@@ -3695,6 +3752,11 @@ static void live_session_on_rtc_event_impl(const xiaotai_cloud_service_rtc_event
             if (state == XIAOTAI_UI_CALL_CONNECTING && has_acc && cs && cops.rtc_connect) {
                 if (cops.rtc_connect(cs, ev->generation, ref) != XIAOTAI_OK) {
                     finish_call_owner(biz_gen, XIAOTAI_UI_CLOUD_FAILED, true);
+                } else {
+                    /* rtc_connect transferred the invitation to RTC teardown. */
+                    live_lock_acquire();
+                    if (g_live.call_rtc_gen == ev->generation) s_incoming = (voip_rejection_t){0};
+                    live_lock_release();
                 }
             }
             return;

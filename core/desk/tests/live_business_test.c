@@ -171,7 +171,7 @@ static xiaotai_err_t fc_room_connect(xiaotai_cloud_service_session *s, const xia
     return XIAOTAI_OK;
 }
 
-enum view_pause { VIEW_NONE, VIEW_MEDIA, VIEW_PUMP, VIEW_ROLLBACK, VIEW_PREPARE, VIEW_REENTRANT, VIEW_DRAIN, ROOM_HANDSHAKE, CALL_CANCEL, WX_DIAL, WX_CANCEL, ROOM_SYNC, ROOM_PTT, ROOM_LEAVE };
+enum view_pause { VIEW_NONE, VIEW_MEDIA, VIEW_PUMP, VIEW_ROLLBACK, VIEW_PREPARE, VIEW_REENTRANT, VIEW_DRAIN, ROOM_HANDSHAKE, CALL_CANCEL, WX_DIAL, WX_CANCEL, WX_REJECT, ROOM_SYNC, ROOM_PTT, ROOM_LEAVE };
 static enum view_pause pause_at;
 static xiaotai_signal_t view_entered, view_resume, reset_entered;
 
@@ -2676,7 +2676,8 @@ static uint64_t wx_attempt, occupied_attempt, valid_invite;
 static xiaotai_cloud_service_session *attempt_owner;
 static unsigned cancel_busy;
 static atomic_uint wx_cancel_count;
-static unsigned wx_reject_count;
+static atomic_uint wx_reject_count;
+static unsigned reject_busy;
 static xiaotai_media_video_capabilities_t test_caps;
 
 static xiaotai_media_status_t query_caps(xiaotai_media_video_capabilities_t *out)
@@ -2725,6 +2726,13 @@ static xiaotai_err_t wx_cancel(xiaotai_cloud_service_session *cs, uint64_t attem
 static xiaotai_err_t wx_reject(xiaotai_cloud_service_session *cs, xiaotai_cloud_service_voip_ref ref, uint8_t reason)
 {
     assert(cs && ref.opaque[1] && reason);
+    if (ref.opaque[1] == 25) assert((void *)cs == &g_cloud);
+    if (reject_busy) {
+        --reject_busy;
+        return XIAOTAI_ERR_BUSY;
+    }
+    if (reason == XIAOTAI_CLOUD_SERVICE_VOIP_BUSY) pause_view(WX_REJECT);
+    if (pause_at == WX_REJECT) assert(*(uint32_t *)cs == 0xC10D5E55U);
     if (valid_invite == ref.opaque[1]) valid_invite = 0;
     ++wx_reject_count;
     return XIAOTAI_OK;
@@ -2839,6 +2847,44 @@ static void test_incoming_duplex(void)
     assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING && snap_now().call.video);
     assert(g_media.down == 1 && g_media.prepared == 2 && sub_video == 11 && g_live_asm.last_video_stream == 11);
     closed_event(g_cloud.last_rtc_gen);
+}
+
+static void test_offline_reject(void)
+{
+    for (unsigned timeout = 0; timeout < 2; ++timeout) {
+        boot_env(150, 500);
+        install_extensions(&g_cloud);
+        wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0, 21);
+        const uint64_t gen = snap_now().call.generation;
+        assert(!xiaotai_live_set_online(false, 0));
+        reject_busy = 1;
+        if (timeout) (void)wait_for_call_state(gen, XIAOTAI_UI_CALL_IDLE, 1000);
+        else view_post(XIAOTAI_UI_REJECT, gen);
+        const int64_t until = xiaotai_time_us() + 1000000;
+        while (!wx_reject_count && xiaotai_time_us() < until) xiaotai_delay_ms(5);
+        assert(wx_reject_count == 1 && !valid_invite);
+        assert(!xiaotai_live_set_online(true, 1));
+        wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0, 22);
+        view_post(XIAOTAI_UI_ANSWER, snap_now().call.generation);
+        feed_wire(g_cloud.last_rtc_gen, 0x2000, "{}");
+        assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
+        wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0, 23);
+        assert(wx_reject_count == 2);
+        xiaotai_live_reset();
+        assert(wx_reject_count == 2); /* RTC already owns B. */
+    }
+    boot_env(500, 500);
+    install_extensions(&g_cloud);
+    wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0, 24);
+    g_cloud.rtc_start_err = XIAOTAI_FAIL;
+    view_post(XIAOTAI_UI_ANSWER, snap_now().call.generation);
+    assert(wx_reject_count == 1 && !valid_invite);
+    wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0, 25);
+    assert(!xiaotai_live_set_online(false, 0));
+    xiaotai_live_set_cloud(NULL, NULL);
+    reject_busy = 2;
+    xiaotai_live_reset();
+    assert(wx_reject_count == 2 && !valid_invite);
 }
 
 static void test_offline_cancel(void)
@@ -3008,6 +3054,11 @@ static void test_drain_reset(enum view_pause point)
         g_media.start_status = XIAOTAI_MEDIA_IO;
         const xiaotai_ui_request_t req = make_req(XIAOTAI_UI_VIEW_OPEN, 0);
         assert(xiaotai_ui_post(&req) == XIAOTAI_OK);
+    } else if (point == WX_REJECT) {
+        install_extensions(mock_ctx);
+        wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0, 31);
+        reject_busy = 1;
+        wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0, 32);
     } else if (point == WX_DIAL || point == WX_CANCEL || point == ROOM_SYNC) {
         install_extensions(mock_ctx);
         xiaotai_ui_request_t req = make_req(20, snap_now().contacts_generation);
@@ -3073,6 +3124,8 @@ static void test_drain_reset(enum view_pause point)
         assert(g_cloud.call_cancel_calls == 1);
     } else if (point == WX_DIAL || point == WX_CANCEL || point == ROOM_SYNC) {
         assert(!g_cloud.room_create_calls);
+    } else if (point == WX_REJECT) {
+        assert(wx_reject_count == 2 && !valid_invite);
     } else {
         assert(g_cloud.left_calls == 1 && g_cloud.room_leave_calls == 1 && !g_cloud.renewing);
         assert(!atomic_load(&g_cloud.slot_occupied));
@@ -3266,6 +3319,8 @@ int main(int argc, char **argv)
     assert(xiaotai_signal_init(&s_settled) == XIAOTAI_OK);
     if (!only || !strcmp(only, "revoke_wx")) test_revoked_confirmation();
     if (!only || !strcmp(only, "duplex_in")) test_incoming_duplex();
+    if (!only || !strcmp(only, "reject_wx")) test_offline_reject();
+    if (!only || !strcmp(only, "busy_wx")) test_drain_reset(WX_REJECT);
     if (!only || !strcmp(only, "offline_wx")) test_offline_cancel();
     if (!only || !strcmp(only, "extensions")) {
         test_extensions();

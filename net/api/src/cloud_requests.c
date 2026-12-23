@@ -798,11 +798,12 @@ xiaotai_err_t xiaotai_cloud_service_voip_reject(Session *s, VoipRef ref, uint8_t
     xiaotai_err_t e = cloud_enter(s, BUSINESS);
     if (e) return e;
     Request *r = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof *r);
-    if (!r) return cloud_leave(s, BUSINESS, XIAOTAI_ERR_NO_MEM);
     signal_lock(s);
     Invitation *v = invitation(s, ref);
     if (!v || v->attempt)
         e = XIAOTAI_ERR_INVALID_STATE;
+    else if (!r)
+        e = XIAOTAI_ERR_NO_MEM;
     else {
         xiaotai_json_writer_t w;
         xiaotai_json_writer_init(&w, r->body, sizeof r->body);
@@ -820,17 +821,21 @@ xiaotai_err_t xiaotai_cloud_service_voip_reject(Session *s, VoipRef ref, uint8_t
     }
     signal_unlock(s);
     if (!e) e = cloud_reject_invite(s, r->body, r->json, reason);
-    if (!e) {
+    /* Only contention allows the caller to retry. A failed notification
+     * still terminates the local invitation, including on allocation failure. */
+    if (e != XIAOTAI_ERR_BUSY) {
         signal_lock(s);
         v = invitation(s, ref);
-        if (v) {
+        if (v && !v->attempt) {
             if (s->voip_access_id == v->id) invalidate_access(s);
             erase(v, sizeof *v);
         }
         signal_unlock(s);
     }
-    erase(r, sizeof *r);
-    xiaotai_mem_free(r);
+    if (r) {
+        erase(r, sizeof *r);
+        xiaotai_mem_free(r);
+    }
     return cloud_leave(s, BUSINESS, e);
 }
 
