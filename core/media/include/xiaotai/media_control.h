@@ -50,6 +50,13 @@ xiaotai_video_mode_t xiaotai_media_get_preferred_video_mode(void);
 typedef struct {
     uint8_t up_mask, down_mask, duplex_mask;
     uint16_t screen_width, screen_height; /* logical pixels, both zero if absent */
+    /* Actual uplink camera capture size in pixels before rotation.
+     * Zero if the camera is absent or the dimension is unknown. */
+    uint16_t up_width;
+    uint16_t up_height;
+    /* Normalized camera rotation: 0, 90, 180 or 270 degrees.
+     * Treat unspecified or other values as 0. */
+    uint16_t up_rotation_deg;
 } xiaotai_media_video_capabilities_t;
 
 /* Serial read on the media control task (owner), without a generation.
