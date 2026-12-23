@@ -19,6 +19,7 @@ enum discovery_state { DISCOVERY_NEW, DISCOVERY_FAILED, DISCOVERY_READY };
 enum admission { BUSINESS = 1, REJECT = 2, EXCLUSIVE = 4, DRAINING = 8, TICK = 16 };
 typedef struct {
     uint64_t id, attempt;
+    bool strict_call_id_only;
     char call[65], openid[65], room[129], app[65], model[65], server[257], payload[513];
     xiaotai_api_ai_t access;
 } Invitation;
@@ -30,8 +31,6 @@ typedef struct {
         char call[65], room[129];
     } cancelled[8];
     unsigned cancel_next;
-    bool strict_call_id_only;
-    char early_call[65];
     size_t early_size;
     char early[XIAOTAI_PRESENCE_FRAME_MAX];
     xiaotai_cloud_service_room room;

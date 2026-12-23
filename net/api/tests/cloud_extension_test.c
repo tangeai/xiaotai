@@ -28,7 +28,7 @@ static const char late_ring[] =
     "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_from\":\"fixture\","
     "\"wx_user_openid\":\"fallback\",\"wx_room_id\":\"old\",\"peer_id\":\"agent\",\"token\":\"access\"}}";
 static xiaotai_mqtt_t *early_ring;
-static bool cross_deadline;
+static const char *cross_deadline;
 static void message(xiaotai_mqtt_t *client, bool notify, const char *json);
 static void stale_ring(xiaotai_mqtt_t *client)
 {
@@ -59,10 +59,7 @@ static void http(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_http_h
                 assert(!strstr(json, "\"profiles\""));
         } else if (strstr(json, "\"wx_user_openid\":\"fallback\"")) {
             if (cross_deadline) {
-                message(early_ring, false,
-                        "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_from\":\"fixture\","
-                        "\"wx_user_openid\":\"fallback\",\"wx_room_id\":\"delayed\",\"call_id\":\"cached\","
-                        "\"peer_id\":\"agent\",\"token\":\"access\"}}");
+                message(early_ring, false, cross_deadline);
                 xiaotai_os_host_advance_us(1100000);
             } else if (early_ring) message(early_ring, false, late_ring);
             assert(strstr(json, "\"wx_app_id\":\"\"") && strstr(json, "\"wx_model_id\":\"\""));
@@ -1619,23 +1616,53 @@ void cloud_extension_test(const char *only)
     message(online_client, false, late_ring);
     assert(wx_emitted == arrivals && !CS(voip_cancel)(s, 56));
     /* Cache at 29s, replay at 30.1s. Only an exact HTTP ID can release it. */
+    char rejected_delayed[256] = {0};
     for (unsigned attempt = 57; attempt <= 59; ++attempt) {
         /* 57 uses overflow, 58 a target slot, 59 a matching server ID. */
         const bool exact = attempt == 59;
+        char delayed[256];
+        snprintf(delayed, sizeof delayed,
+                 "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_from\":\"fixture\","
+                 "\"wx_user_openid\":\"fallback\",\"wx_room_id\":\"delayed-%u\",\"call_id\":\"cached-%u\","
+                 "\"peer_id\":\"agent\",\"token\":\"access\"}}",
+                 attempt, attempt);
         xiaotai_os_host_advance_us(29000000);
         early_ring = online_client;
-        cross_deadline = true;
-        response = exact ? "{\"code\":200,\"data\":{\"call_id\":\"cached\"}}" : "{\"code\":200,\"data\":{}}";
+        cross_deadline = delayed;
+        response = exact ? "{\"code\":200,\"data\":{\"call_id\":\"cached-59\"}}" : "{\"code\":200,\"data\":{}}";
         assert(!CS(voip_call)(s, &retry, 0, attempt));
-        cross_deadline = false;
+        cross_deadline = NULL;
         early_ring = NULL;
         if (exact) {
             wait_count(&wx_count, ++arrivals);
             assert(wx.attempt == attempt && !CS(voip_access)(s, wx.ref, &incoming_access));
+        } else {
+            /* MQTT QoS 1 redelivery of the rejected frame and any other
+             * uncorrelated frame after the 30s window expires stay blocked. */
+            message(online_client, false, delayed);
+            char uncached[256];
+            snprintf(uncached, sizeof uncached,
+                     "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_from\":\"fixture\","
+                     "\"wx_user_openid\":\"fallback\",\"wx_room_id\":\"after-%u\",\"peer_id\":\"agent\","
+                     "\"token\":\"access\"}}",
+                     attempt);
+            message(online_client, false, uncached);
+            if (attempt == 58) strcpy(rejected_delayed, delayed);
         }
         assert(wx_emitted == arrivals);
         assert(!CS(voip_cancel)(s, attempt));
     }
+    /* After the 30s guard expires, a rejected ambiguous ring stays blocked by
+     * the ring buffer while a normal unambiguous call still binds by target. */
+    response = "{\"code\":200,\"data\":{}}";
+    assert(!CS(voip_call)(s, &retry, 0, 60));
+    message(online_client, false, rejected_delayed);
+    assert(wx_emitted == arrivals);
+    message(online_client, false,
+            "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_from\":\"fixture\","
+            "\"wx_user_openid\":\"fallback\",\"wx_room_id\":\"normal-60\",\"peer_id\":\"agent\",\"token\":\"access\"}}");
+    wait_count(&wx_count, ++arrivals);
+    assert(wx.attempt == 60 && !CS(voip_access)(s, wx.ref, &incoming_access) && !CS(voip_cancel)(s, 60));
     response = NULL;
     assert(!CS(session_destroy)(&s));
     assert(before != after && calls[0].online_generation == before && calls[0].online_generation != after);

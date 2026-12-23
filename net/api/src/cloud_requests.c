@@ -750,6 +750,8 @@ xiaotai_err_t xiaotai_cloud_service_voip_access(Session *s, VoipRef ref, xiaotai
     return cloud_leave(s, BUSINESS, voip_result(path, NULL, e));
 }
 
+static bool ambiguous_target(const Session *s, const char *openid);
+
 xiaotai_err_t xiaotai_cloud_service_voip_call(Session *s, const xiaotai_cloud_service_voip_contact *c, uint8_t dir,
                                               uint64_t attempt)
 {
@@ -789,6 +791,7 @@ xiaotai_err_t xiaotai_cloud_service_voip_call(Session *s, const xiaotai_cloud_se
     if (v->attempt) e = XIAOTAI_ERR_BUSY;
     if (!e) {
         v->attempt = attempt;
+        v->strict_call_id_only = ambiguous_target(s, c->wx_user_openid);
         strcpy(v->openid, c->wx_user_openid);
         s->signals.last_attempt = attempt;
     }
@@ -816,17 +819,11 @@ xiaotai_err_t xiaotai_cloud_service_voip_call(Session *s, const xiaotai_cloud_se
         /* A callback may precede the HTTP reply. Resolve only after the
          * platform reply is known, on this same online generation. */
         size_t early = s->signals.early_size;
-        /* The HTTP round trip can outlast the cancellation guard. Never
-         * downgrade an ID-only callback to a target match during replay. */
-        bool replay = early && !e && (!s->signals.strict_call_id_only ||
-                                     (*id && !strcmp(id, s->signals.early_call)));
-        if (replay) memcpy(r->json, s->signals.early, early);
-        s->signals.strict_call_id_only = false;
-        erase(s->signals.early_call, sizeof s->signals.early_call);
+        if (early) memcpy(r->json, s->signals.early, early);
         erase(s->signals.early, early);
         s->signals.early_size = 0;
         signal_unlock(s);
-        if (replay) e = cloud_signal(s, r->json, early);
+        if (!e && early) e = cloud_signal(s, r->json, early);
     }
     voip_result(path, r, e);
     erase(r, sizeof *r);
@@ -867,13 +864,18 @@ static bool ambiguous_target(const Session *s, const char *openid)
     return false;
 }
 
+static void retire_ids(Signals *state, const char *call, const char *room)
+{
+    if (!*call && !*room) return;
+    unsigned i = state->cancel_next;
+    strcpy(state->cancelled[i].call, call);
+    strcpy(state->cancelled[i].room, room);
+    state->cancel_next = (i + 1) % (sizeof state->cancelled / sizeof state->cancelled[0]);
+}
+
 static void retire_outgoing(Signals *state, const Invitation *v)
 {
-    if (!*v->call && !*v->room) return;
-    unsigned i = state->cancel_next;
-    strcpy(state->cancelled[i].call, v->call);
-    strcpy(state->cancelled[i].room, v->room);
-    state->cancel_next = (i + 1) % (sizeof state->cancelled / sizeof state->cancelled[0]);
+    retire_ids(state, v->call, v->room);
 }
 
 xiaotai_err_t xiaotai_cloud_service_voip_cancel(Session *s, uint64_t attempt)
@@ -1022,16 +1024,19 @@ static xiaotai_err_t wx_notice(Session *s, const xiaotai_json_doc_t *doc, int ob
         if ((*call && !strcmp(call, state->cancelled[i].call)) ||
             (candidate && binding && *room && !strcmp(room, state->cancelled[i].room)))
             goto done;
-    bool strict = (by_target || (early && binding)) && ambiguous_target(s, openid);
-    if (strict && (by_target || !*call)) goto done;
     if (candidate && (early || by_call) && binding && strcmp(openid, out->openid))
         goto done;
+    bool strict = (by_target || (early && binding)) &&
+                  (out->strict_call_id_only || ambiguous_target(s, openid));
+    if (strict) out->strict_call_id_only = true;
+    if (strict && (by_target || !*call)) {
+        retire_ids(state, call, room);
+        goto done;
+    }
     if (early) {
         if (!state->early_size && size <= sizeof state->early) {
             memcpy(state->early, data, size);
             state->early_size = size;
-            state->strict_call_id_only = strict;
-            if (strict) strcpy(state->early_call, call);
         }
         goto done;
     }
@@ -1056,7 +1061,7 @@ static xiaotai_err_t wx_notice(Session *s, const xiaotai_json_doc_t *doc, int ob
     if (binding) {
         if (!*room || (v->id && !strcmp(v->room, room)) || (outgoing && *v->room)) goto done;
         if (kind == CLOUD(CALLEE_ANSWERED) && !outgoing) goto done;
-        Invitation next = {.attempt = v->attempt};
+        Invitation next = {.attempt = v->attempt, .strict_call_id_only = v->strict_call_id_only};
 #define WX(key, dst) signal_field(doc, obj, key, dst, sizeof dst)
         bool ok = WX("peer_id", next.access.peer) && *next.access.peer && WX("token", next.access.token) &&
                   *next.access.token && WX("wx_app_id", next.app) && WX("wx_model_id", next.model) &&
