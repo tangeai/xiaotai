@@ -7,6 +7,7 @@
 #include "xiaotai/port/os.h"
 #include <assert.h>
 #include <stdio.h>
+#include <unistd.h>
 #include <stdatomic.h>
 
 /* Keep the frozen caller signatures under compile-time checks. */
@@ -1067,6 +1068,37 @@ static void review(const char *name)
     xiaotai_cloud_service_link l = {.session_id = "0123456789abcdef0123456789abcdef"};
     xiaotai_cloud_service_access access;
     if (!strcmp(name, "fields")) {
+        reply = "{\"code\":200,\"data\":{\"desired_state\":\"left\",\"room_id\":\"\"}}";
+        assert(!xiaotai_cloud_service_room_assignment(s, &l.room) && !l.room.assigned);
+        FILE *log = tmpfile();
+        int saved = dup(STDERR_FILENO);
+        assert(log && saved >= 0 && dup2(fileno(log), STDERR_FILENO) >= 0);
+        reply = "{\"code\":200,\"data\":{\"desired_state\":\"joined\",\"room_id\":\"\",\"token\":\"NEVER_PRINT_KEY\"}}";
+        assert(xiaotai_cloud_service_room_assignment(s, &l.room) == XIAOTAI_ERR_INVALID_RESPONSE);
+        reply = "{\"code\":403,\"data\":{\"token\":\"NEVER_PRINT_KEY\",\"key\":\"NEVER_PRINT_KEY\"}}";
+        char failed_room[64];
+        assert(xiaotai_cloud_service_profile(s, &sample));
+        assert(xiaotai_cloud_service_call_request(s, "peer", false, failed_room, sizeof failed_room));
+        assert(xiaotai_cloud_service_room_create(s, "0123"));
+        assert(xiaotai_cloud_service_room_join(s, "123456", "0123"));
+        fflush(stderr);
+        assert(dup2(saved, STDERR_FILENO) >= 0);
+        close(saved);
+        rewind(log);
+        char line[512];
+        assert(fgets(line, sizeof line, log));
+        assert(strstr(line, "http_status=200") && strstr(line, "has_code=1") && strstr(line, "code=200") &&
+               strstr(line, "transport=0") && strstr(line, "elapsed_ms=") && strstr(line, "field=data.room_id"));
+        const char *paths[] = {"/assignment", "/device/profile", "/call/request", "/device/create", "/device/join"};
+        unsigned logs = 0;
+        do {
+            assert(logs < 5 && strstr(line, paths[logs]));
+            if (logs) assert(strstr(line, "code=403"));
+            ++logs;
+            assert(!strstr(line, "NEVER_PRINT_KEY") && !strstr(line, "Authorization") && !strstr(line, "token"));
+        } while (fgets(line, sizeof line, log));
+        assert(logs == 5);
+        fclose(log);
         const char *bad[] = {"{\"code\":200}", "{\"code\":200,\"data\":1}", "{\"code\":200,\"data\":[]}"};
         for (unsigned i = 0; i < 3; i++) {
             reply = bad[i];

@@ -189,6 +189,8 @@ int main(void)
     assert(strstr(g_output, "0078") == NULL); /* password NEVER echoed */
     assert(strstr(g_output, "OK") != NULL);
 
+    assert(xiaotai_live_commands_exec("AT+ROOM JOIN 012345 0078", capture_line, NULL, &err) && !err);
+    assert(!strcmp(g_last_ext.invite.password, "0078"));
     /* Malformed AT+ROOM JOIN rejected with INVALID_ARG. */
     clear_output();
     assert(xiaotai_live_commands_exec("AT+ROOM JOIN 12345,0078", capture_line, NULL, &err));
@@ -206,6 +208,8 @@ int main(void)
     assert(xiaotai_live_commands_exec("AT+ROOM LEAVE", capture_line, NULL, &err) && err == XIAOTAI_OK);
     assert(g_last_ext.action == XIAOTAI_UI_ROOM_LEAVE && g_last_ext.generation == 21U);
 
+    assert(xiaotai_live_commands_exec("AT+CALL INDEX 1", capture_line, NULL, &err) && !err);
+    assert(g_last_ext.value == 1 && g_last_ext.action == XIAOTAI_UI_DIAL);
     /* 2. AT+CALL FIND / DIAL / VIDEO using exact 64B device ID. */
     char cmd[128];
     clear_output();

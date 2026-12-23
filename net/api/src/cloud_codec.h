@@ -3,7 +3,6 @@
 /* The production requests and the standalone replay use identical codecs. */
 #include "cloud_internal.h"
 #include "xiaotai/json.h"
-#include "xiaotai/port/log.h"
 
 static size_t decimal_length(const char *text)
 {
@@ -14,6 +13,8 @@ static size_t decimal_length(const char *text)
 }
 
 typedef struct {
+    xiaotai_api_result_t result;
+    const char *failed_field;
     char json[2048], body[8192];
     xiaotai_json_token_t tokens[128];
     xiaotai_json_doc_t doc;
@@ -143,10 +144,7 @@ static xiaotai_err_t submit_profile(const xiaotai_api_t *api, const char *base, 
         return e;
     if (out_len)
         *out_len = len;
-    xiaotai_api_result_t result = {0};
-    e = xiaotai_api_profile(api, base, token, r->json, len, &result);
-    if (e) XIAOTAI_LOGW("profile", "http=%d code=%lld", result.status, (long long)(result.has_code ? result.code : -1));
-    return e;
+    return xiaotai_api_profile(api, base, token, r->json, len, &r->result);
 }
 
 typedef xiaotai_cloud_service_contact Contact;

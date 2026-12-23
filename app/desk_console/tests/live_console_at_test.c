@@ -198,6 +198,22 @@ static void test_serial_at_roundtrip(void)
     assert(wait_for_output(rx, sizeof rx, "OK\r\n", 1000U));
     assert(g_last_ext.action == XIAOTAI_UI_VIEW_OPEN);
 
+    const char *aliases[] = {"device-call 0", "device-call dev-study", "room-join 012345 0078",
+                             "room-talk-start", "room-talk-stop", "room-leave"};
+    const unsigned actions[] = {XIAOTAI_UI_DIAL, XIAOTAI_UI_DIAL, XIAOTAI_UI_ROOM_JOIN_INVITE,
+                                XIAOTAI_UI_ROOM_TALK, XIAOTAI_UI_ROOM_LISTEN, XIAOTAI_UI_ROOM_LEAVE};
+    for (unsigned i = 0; i < sizeof actions / sizeof *actions; ++i) {
+        char line[64];
+        snprintf(line, sizeof line, "%s\r\n", aliases[i]);
+        feed_line(line);
+        assert(wait_for_output(rx, sizeof rx, "OK\r\n", 1000U));
+        assert(g_last_ext.action == actions[i]);
+        if (i < 2) assert(g_last_ext.value == i);
+    }
+    unsigned before = atomic_load(&g_ext_count);
+    feed_line("room-sync\r\n");
+    assert(wait_for_output(rx, sizeof rx, "ERROR", 1000U));
+    assert(atomic_load(&g_ext_count) == before);
     /* Clean teardown and second start/stop verifies idempotency and zero leaks. */
     xiaotai_err_t ready_err = XIAOTAI_FAIL;
     assert(xiaotai_live_console_at_ready(&ready_err) && ready_err == XIAOTAI_OK);

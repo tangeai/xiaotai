@@ -567,6 +567,17 @@ static void build_view(const xiaotai_live_screen_t *s, const xiaotai_ui_snapshot
         } else {
             snprintf(text, sizeof text, "设备联系人（%s）", s->video_mode ? "视频呼叫" : "语音呼叫");
             set_line(v, 0U, XIAOTAI_LIVE_INK_QUIET, text);
+            const char *failure = NULL;
+            switch (snap->call.end_reason) {
+            case XIAOTAI_UI_CLOUD_FAILED: failure = "呼叫失败，请检查网络"; break;
+            case XIAOTAI_UI_MEDIA_FAILED: failure = "音频启动失败"; break;
+            case XIAOTAI_UI_HANDOVER_FAILED: failure = "通话切换失败"; break;
+            case XIAOTAI_UI_PEER_REJECT: failure = "对方已拒接"; break;
+            case XIAOTAI_UI_RING_TIMEOUT:
+            case XIAOTAI_UI_ANSWER_TIMEOUT: failure = "呼叫超时"; break;
+            default: break;
+            }
+            if (failure) set_line(v, 0U, XIAOTAI_LIVE_INK_BAD, failure);
             unsigned shown = 0U;
             for (unsigned k = 0U; k < CONTACTS_SHOWN && snap->contacts_generation != 0U; ++k) {
                 xiaotai_ui_contact_t c = {0};
@@ -628,6 +639,10 @@ static void build_view(const xiaotai_live_screen_t *s, const xiaotai_ui_snapshot
             set_button(v, 1U, "离开", BTN_ROOM_LEAVE, false, false);
         } else {
             set_line(v, 0U, XIAOTAI_LIVE_INK_QUIET, "未在对讲房间");
+            if (snap->last_failures) {
+                snprintf(text, sizeof text, "会话失败次数 %u，请检查网络", (unsigned)snap->last_failures);
+                set_line(v, 1U, XIAOTAI_LIVE_INK_BAD, text);
+            }
             set_button(v, 0U, "加入房间", BTN_ROOM_JOIN, true, busy);
         }
     } else {
@@ -677,6 +692,14 @@ static uint16_t hit_test(const xiaotai_live_screen_t *s, uint16_t x, uint16_t y)
         if (point_in(&yes_r, x, y)) return BTN_OVERLAY_YES;
         if (point_in(&no_r, x, y)) return BTN_OVERLAY_NO;
         return BTN_NONE;
+    }
+    if (v->tab == 1U && point_in(&s->lines_rect, x, y)) {
+        unsigned band = (y - s->lines_rect.y) / s->line_height;
+        if (band && band <= CONTACTS_SHOWN) {
+            unsigned k = band - 1U;
+            if (v->buttons[k].action == BTN_CALL0 + k && !v->buttons[k].disabled)
+                return v->buttons[k].action;
+        }
     }
     if (point_in(&s->row_rect, x, y)) {
         const unsigned nb = count_buttons(v);
