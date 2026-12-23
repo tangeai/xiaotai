@@ -5,7 +5,7 @@
  *
  * A backend is an ops table plus its own state. The TiRTC backend of a chip is
  * the only place that includes the package's headers; a host test backend is
- * plain C. Nothing here names TiRTC, ESP-IDF or an RTOS, so the business layer
+ * plain C. Nothing here names a vendor API or an RTOS, so the business layer
  * and the host tests see the same contract as the boards.
  *
  * Rules every backend keeps:
@@ -137,6 +137,10 @@ typedef struct {
      * the core owns conn like one from on_connected and releases it with
      * disconnect(). */
     void (*on_inbound)(void *ctx, xiaotai_rtc_conn_t conn);
+    /* Optional, owner task. remote=true: peer subscribes to our stream,
+     * false: local subscription to peer. NULL ignores changes. */
+    void (*on_subscription)(void *ctx, xiaotai_rtc_conn_t conn, xiaotai_rtc_media_t media,
+                            uint8_t stream, bool remote, bool on);
 } xiaotai_rtc_upcalls_t;
 
 typedef struct {
@@ -186,6 +190,11 @@ typedef struct {
     /* Optional, caps.services. Asks the peer to send (on) or stop sending its
      * audio stream `stream`. */
     xiaotai_err_t (*subscribe_audio)(void *self, xiaotai_rtc_conn_t conn, uint8_t stream, bool on, int *detail);
+    /* Both optional, NULL means NOT_SUPPORTED. Like subscribe_audio for video. */
+    xiaotai_err_t (*subscribe_video)(void *self, xiaotai_rtc_conn_t conn, uint8_t stream, bool on, int *detail);
+    /* Internal to ④a only. Reject the specified service invitation without
+     * opening a connection. Borrow strings until return, never log them. */
+    xiaotai_err_t (*reject_service)(void *self, const char *service, const char *token, uint8_t reason, int *detail);
 } xiaotai_rtc_backend_ops_t;
 
 /* A backend: its ops and its state. */
