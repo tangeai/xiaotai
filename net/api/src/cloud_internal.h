@@ -19,20 +19,32 @@ enum discovery_state { DISCOVERY_NEW, DISCOVERY_FAILED, DISCOVERY_READY };
 enum admission { BUSINESS = 1, REJECT = 2, EXCLUSIVE = 4, DRAINING = 8, TICK = 16 };
 typedef struct {
     uint64_t id, attempt;
+    bool strict_call_id_only;
     char call[65], openid[65], room[129], app[65], model[65], server[257], payload[513];
     xiaotai_api_ai_t access;
 } Invitation;
 typedef struct {
     Invitation incoming, secondary, outgoing;
     uint64_t next, last_attempt;
-    char cancelled[65], closed_room[64];
+    char closed_room[64];
+    struct {
+        char call[65], room[129];
+    } cancelled[8];
+    unsigned cancel_next;
     size_t early_size;
     char early[XIAOTAI_PRESENCE_FRAME_MAX];
     xiaotai_cloud_service_room room;
     int64_t version;
     bool version_known;
 } Signals;
+typedef struct {
+    int64_t until;
+    char openid[65];
+} PendingCancel;
 struct xiaotai_cloud_service_session {
+    /* Protected by signal_busy. Preserve through a presence reconnect. */
+    PendingCancel ambiguous[4];
+    int64_t overflow_until;
     atomic_bool signal_busy;
     Signals signals;
     uint64_t voip_access_id;

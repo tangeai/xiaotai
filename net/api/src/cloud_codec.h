@@ -15,7 +15,7 @@ static size_t decimal_length(const char *text)
 typedef struct {
     xiaotai_api_result_t result;
     const char *failed_field;
-    char json[2048], body[8192];
+    char json[2304], body[8192];
     xiaotai_json_token_t tokens[128];
     xiaotai_json_doc_t doc;
 } Request;
@@ -94,6 +94,16 @@ static bool scene(xiaotai_json_writer_t *w, const char *name, xiaotai_cloud_serv
             xiaotai_json_array_end(w);
         }
     }
+    if (value.up_audio == CODEC(PCMA) || value.down_audio == CODEC(PCMA)) {
+        xiaotai_json_put_int(w, "audio_rate", 8000);
+        xiaotai_json_put_int(w, "audio_channels", 1);
+    }
+    if (replace && !strcmp(name, "stream")) {
+        xiaotai_json_put_int(w, "up_audio_streamid", 10);
+        xiaotai_json_put_int(w, "down_audio_streamid", 14);
+        if (value.up_video > CODEC(NONE)) xiaotai_json_put_int(w, "up_video_streamid", 11);
+    }
+    if (replace && voip) xiaotai_json_put_int(w, "calling_timeout_sec", 30);
 #undef CODEC
     xiaotai_json_object_end(w);
     return true;
@@ -120,7 +130,6 @@ static xiaotai_err_t submit_profile(const xiaotai_api_t *api, const char *base, 
     xiaotai_json_writer_t w;
     xiaotai_json_writer_init(&w, r->json, sizeof r->json);
     xiaotai_json_object_begin(&w, NULL);
-    xiaotai_json_put_string(&w, "type", "device.profile");
     xiaotai_json_object_begin(&w, "hardware");
     xiaotai_json_put_string(&w, "chip_model", f->chip);
     xiaotai_json_put_string(&w, "board_model", f->board);
@@ -130,7 +139,7 @@ static xiaotai_err_t submit_profile(const xiaotai_api_t *api, const char *base, 
     if (*f->family)
         xiaotai_json_put_string(&w, "firmware_family", f->family);
     xiaotai_json_put_string(&w, "firmware_version", core);
-    xiaotai_json_put_int(&w, "build_number", build);
+    if (build) xiaotai_json_put_int(&w, "build_number", build);
     bool profiles = f->stream.op || f->call.op || f->voip.op;
     if (profiles) xiaotai_json_object_begin(&w, "profiles");
     if (!scene(&w, "stream", f->stream, false) || !scene(&w, "call", f->call, false) ||
@@ -221,7 +230,8 @@ static xiaotai_err_t read_contacts(const xiaotai_json_doc_t *doc, Contact *items
             char *values[] = {first->wx_app_id, first->wx_model_id, first->wx_user_openid};
             for (unsigned k = 0; k < 3; ++k) {
                 int index = xiaotai_json_get(doc, item, keys[k]);
-                if (index < 0 && k == 2)
+                if (k == 2 && (index < 0 || doc->tokens[index].type == XIAOTAI_JSON_NULL ||
+                               xiaotai_json_equals(doc, index, "")))
                     strcpy(values[k], c.id);
                 else if (xiaotai_json_string(doc, index, values[k], 65, NULL) || !utf8(values[k]))
                     memset(values[k], 0, 65);

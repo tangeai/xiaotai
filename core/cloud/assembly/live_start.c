@@ -201,6 +201,12 @@ static void build_profile_fields(xiaotai_cloud_service_profile_fields *out)
     const xiaotai_media_video_capabilities_t caps = s_video;
     coord_unlock();
     live_profile_scenes(out, caps);
+    /* Boot reports available video directions. Only an explicit withdrawal
+     * should send an empty array. VoIP always describes both directions. */
+    if (out->stream.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE)
+        out->stream.up_video = out->call.up_video = XIAOTAI_CLOUD_SERVICE_CODEC_UNKNOWN;
+    if (out->stream.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE)
+        out->stream.down_video = out->call.down_video = XIAOTAI_CLOUD_SERVICE_CODEC_UNKNOWN;
     xiaotai_firmware_t fw = {0};
     xiaotai_firmware(&fw);
     copy_bounded(out->version, sizeof(out->version), version_text_valid(fw.version) ? fw.version : "3.0.0-dev");

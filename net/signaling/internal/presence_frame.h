@@ -8,3 +8,7 @@
 typedef xiaotai_err_t (*presence_receiver_t)(void *ctx, const char *data, size_t size);
 xiaotai_err_t presence_create_receiver(const xiaotai_presence_config_t *config, xiaotai_presence_t **out,
                                        presence_receiver_t receiver, void *ctx);
+
+/* Outgoing capability reports may exceed the bidirectional protocol frame. */
+#define PRESENCE_PROFILE_MAX 2560U
+xiaotai_err_t presence_publish_profile(xiaotai_presence_t *p, const void *data, size_t size);

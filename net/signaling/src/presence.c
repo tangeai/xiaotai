@@ -303,15 +303,25 @@ xiaotai_err_t xiaotai_presence_destroy(xiaotai_presence_t *p)
     return XIAOTAI_OK;
 }
 
-xiaotai_err_t xiaotai_presence_publish(xiaotai_presence_t *p, const void *data, size_t size)
+static xiaotai_err_t publish_reply(xiaotai_presence_t *p, const void *data, size_t size, size_t limit)
 {
-    if (!p || !data || size == 0 || size > XIAOTAI_PRESENCE_FRAME_MAX) return XIAOTAI_ERR_INVALID_ARG;
+    if (!p || !data || size == 0 || size > limit) return XIAOTAI_ERR_INVALID_ARG;
     if (!p->reply_topic[0]) return XIAOTAI_ERR_NOT_SUPPORTED;
     if (!atomic_load(&p->online)) return XIAOTAI_ERR_INVALID_STATE;
     const xiaotai_err_t sent =
         xiaotai_mqtt_publish(p->client, p->reply_topic, data, size, 1, XIAOTAI_MQTT_SEND_QUEUED, NULL);
     count(p, sent == XIAOTAI_OK ? FRAMES_SENT : PUBLISH_FAILURES);
     return sent;
+}
+
+xiaotai_err_t xiaotai_presence_publish(xiaotai_presence_t *p, const void *data, size_t size)
+{
+    return publish_reply(p, data, size, XIAOTAI_PRESENCE_FRAME_MAX);
+}
+
+xiaotai_err_t presence_publish_profile(xiaotai_presence_t *p, const void *data, size_t size)
+{
+    return publish_reply(p, data, size, PRESENCE_PROFILE_MAX);
 }
 
 xiaotai_mqtt_t *xiaotai_presence_client(xiaotai_presence_t *p) { return p ? p->client : NULL; }
