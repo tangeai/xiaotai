@@ -2522,6 +2522,49 @@ static void test_pr330_memo_fresh_snapshot_and_sub250ms_press_binding(void)
     poll_keys_at(NULL, XIAOTAI_LIVE_KEY_VOL_UP_RELEASED | XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED, &acted);
     assert(!acted && g_post_count == 1U);
 
+    /* Memo 4 (P1-4, live_screen.c:1393-1419): Stale IDLE last_snapshot -> backend opens new room
+     * with PTT -> leave hits snapshot BUSY with unknown room_gen (0) -> next fresh snapshot MUST
+     * still post ROOM_LISTEN for that active room! */
+    g_fw_active = false;
+    xiaotai_live_ui_reset();
+    assert(xiaotai_live_ui_install(&touch_key_disp) == XIAOTAI_OK);
+    assert(xiaotai_live_ui_bind_screen(&screen, g_strip) == XIAOTAI_OK);
+    memset(&g_snap, 0, sizeof g_snap);
+    g_snap.revision = 1100U;
+    g_snap.online = 1U;
+    g_snap.resident = 1U;
+    g_snap.room.state = XIAOTAI_UI_SESSION_IDLE;
+    xiaotai_live_screen_set_page(&screen, 2U);
+    assert(xiaotai_live_screen_draw(&screen, &painted) == XIAOTAI_OK && painted);
+    /* Backend enters room gen 960 with ptt=1 before UI redraws; leave hits snapshot BUSY! */
+    g_snap.room.state = XIAOTAI_UI_SESSION_ACTIVE;
+    g_snap.room.generation = 960U;
+    g_snap.ptt = 1U;
+    ++g_snap.revision;
+    g_post_count = 0U;
+    g_snap_err = XIAOTAI_ERR_BUSY;
+    xiaotai_live_screen_set_page(&screen, 0U);
+    assert(g_post_count == 0U);
+    /* Snapshot recovers -> next poll MUST emit ROOM_LISTEN(960)! */
+    g_snap_err = XIAOTAI_OK;
+    g_next_input = (xiaotai_live_input_t){0};
+    advance_ms(20U);
+    assert(xiaotai_live_ui_poll_input(&screen, NULL, &acted) == XIAOTAI_OK && acted);
+    assert(g_post_count == 1U && g_last_post.action == XIAOTAI_UI_ROOM_LISTEN &&
+           g_last_post.generation == 960U);
+    /* Verify unknown-gen BUSY leave when room is actually IDLE or ptt==0 emits NO spurious ROOM_LISTEN. */
+    g_snap.room.state = XIAOTAI_UI_SESSION_IDLE;
+    g_snap.room.generation = 0U;
+    g_snap.ptt = 0U;
+    xiaotai_live_screen_set_page(&screen, 2U);
+    g_post_count = 0U;
+    g_snap_err = XIAOTAI_ERR_BUSY;
+    xiaotai_live_screen_set_page(&screen, 0U);
+    g_snap_err = XIAOTAI_OK;
+    g_next_input = (xiaotai_live_input_t){0};
+    advance_ms(20U);
+    assert(xiaotai_live_ui_poll_input(&screen, NULL, &acted) == XIAOTAI_OK && !acted && g_post_count == 0U);
+
     g_fw_active = false;
     xiaotai_live_ui_reset();
 }

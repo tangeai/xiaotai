@@ -463,6 +463,9 @@ static void test_engine_lifecycle_contention_and_concurrency(void)
 
 static atomic_uint g_mac_events;
 static uint8_t g_last_mac[6];
+static atomic_uint g_reprov_done_events;
+static atomic_int g_reprov_done_req_id;
+static atomic_int g_reprov_done_err;
 
 static void on_live_mac_event(const xiaotai_event_t *event, void *ctx)
 {
@@ -473,9 +476,24 @@ static void on_live_mac_event(const xiaotai_event_t *event, void *ctx)
     }
 }
 
+static void on_live_reprov_done_event(const xiaotai_event_t *event, void *ctx)
+{
+    (void)ctx;
+    if (!event) return;
+    atomic_store(&g_reprov_done_req_id, event->args.value);
+    int32_t code = (int32_t)XIAOTAI_FAIL;
+    if (event->data && event->size == sizeof(code)) {
+        memcpy(&code, event->data, sizeof(code));
+    }
+    atomic_store(&g_reprov_done_err, code);
+    atomic_fetch_add(&g_reprov_done_events, 1U);
+}
+
 static xiaotai_err_t mac_observer_init(void)
 {
-    return xiaotai_event_subscribe("net.live.mac", on_live_mac_event, NULL);
+    xiaotai_err_t err = xiaotai_event_subscribe("net.live.mac", on_live_mac_event, NULL);
+    if (err != XIAOTAI_OK) return err;
+    return xiaotai_event_subscribe("net.live.reprovision.done", on_live_reprov_done_event, NULL);
 }
 
 static void test_live_module_provider(void)
@@ -558,6 +576,31 @@ static void test_live_module_provider(void)
     }
     assert(atomic_load(&g_mac_events) == 1U);
     assert(memcmp(g_last_mac, fake_up.mac, sizeof(fake_up.mac)) == 0);
+
+    /* Local-only net.live.reprovision intent MUST be registered with XIAOTAI_INTENT_LOCAL
+     * so L2 live_start triggers reprovision without handwritten extern or xiaotai/net.h.
+     * Verify: external post is rejected (credentials intact), and local post actually forgets
+     * saved Wi-Fi credentials and emits net.live.reprovision.done(req_id, OK) upon convergence. */
+    xiaotai_net_credentials_t saved = {.ssid = "LiveReprovTest", .password = "secret-pass"};
+    assert(xiaotai_net_set_credentials(&saved) == XIAOTAI_OK);
+    assert(xiaotai_net_has_saved_credentials());
+
+    atomic_store(&g_reprov_done_events, 0U);
+    atomic_store(&g_reprov_done_req_id, 0);
+    atomic_store(&g_reprov_done_err, (int)XIAOTAI_FAIL);
+    assert(xiaotai_intent_exists("net.live.reprovision"));
+    const xiaotai_args_t rep_args = {.value = 77};
+    assert(xiaotai_intent_post_external("net.live.reprovision", &rep_args) == XIAOTAI_ERR_NOT_ALLOWED);
+    assert(xiaotai_net_has_saved_credentials());
+
+    assert(xiaotai_intent_post("net.live.reprovision", &rep_args) == XIAOTAI_OK);
+    for (unsigned i = 0U; i < 200U && atomic_load(&g_reprov_done_events) == 0U; ++i) {
+        xiaotai_delay_ms(5U);
+    }
+    assert(atomic_load(&g_reprov_done_events) == 1U);
+    assert(atomic_load(&g_reprov_done_req_id) == 77);
+    assert(atomic_load(&g_reprov_done_err) == (int)XIAOTAI_OK);
+    assert(!xiaotai_net_has_saved_credentials());
 
     xiaotai_net_reset();
     xiaotai_framework_reset();

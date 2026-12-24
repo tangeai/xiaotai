@@ -5619,8 +5619,44 @@ static void test_issue_313_actions_25_26_27_full(void)
     xiaotai_live_notify_system_reset_failed();
     assert((snap_now().actions & (UINT64_C(1) << XIAOTAI_UI_FACTORY_RESET)) != 0U);
 
-    /* 9. Operation barrier: concurrent xiaotai_live_reset() while reprovision or factory_reset
+    /* 9. P1-3: Queueing AI_START or VIEW_OPEN right behind FACTORY_RESET(26) before owner
+     * drains MUST reject both and never start a session during system_resetting! */
+    boot_env(300U, 300U);
+    assert(xiaotai_live_set_online(true, 1U) == XIAOTAI_OK);
+    fix.reprov_err = XIAOTAI_OK;
+    fix.reset_err = XIAOTAI_OK;
+    fix.pause_reprov = false;
+    fix.pause_reset = false;
+    xiaotai_live_set_system_hooks(&sys_hooks);
+    assert(xiaotai_signal_init(&g_ai313_owner_entered) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&g_ai313_owner_release) == XIAOTAI_OK);
+    assert(xiaotai_run(ai313_hold_owner_job, NULL) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&g_ai313_owner_entered, 2000U));
+    assert(xiaotai_ui_post(&req_reset) == XIAOTAI_OK);
+    assert(xiaotai_ui_post(&ai_start) == XIAOTAI_OK);
+    xiaotai_signal_give(&g_ai313_owner_release);
+    settle();
+    assert(snap_now().ai.state == XIAOTAI_UI_SESSION_IDLE && !xiaotai_activity_active());
+
+    boot_env(300U, 300U);
+    assert(xiaotai_live_set_online(true, 1U) == XIAOTAI_OK);
+    xiaotai_live_set_system_hooks(&sys_hooks);
+    assert(xiaotai_run(ai313_hold_owner_job, NULL) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&g_ai313_owner_entered, 2000U));
+    xiaotai_ui_request_t view_open = make_req(XIAOTAI_UI_VIEW_OPEN, 0U);
+    assert(xiaotai_ui_post(&req_reset) == XIAOTAI_OK);
+    assert(xiaotai_ui_post(&view_open) == XIAOTAI_OK);
+    xiaotai_signal_give(&g_ai313_owner_release);
+    settle();
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE && !xiaotai_activity_active());
+    xiaotai_signal_deinit(&g_ai313_owner_entered);
+    xiaotai_signal_deinit(&g_ai313_owner_release);
+
+    /* 10. Operation barrier: concurrent xiaotai_live_reset() while reprovision or factory_reset
      * hook is in flight MUST wait until callback exits (zero UAF / zero deadlock). */
+    boot_env(300U, 300U);
+    assert(xiaotai_live_set_online(true, 1U) == XIAOTAI_OK);
+    xiaotai_live_set_system_hooks(&sys_hooks);
     fix.pause_reprov = true;
     xiaotai_signal_t reset_done;
     assert(xiaotai_signal_init(&reset_done) == XIAOTAI_OK);

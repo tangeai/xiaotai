@@ -33,6 +33,9 @@ xiaotai_err_t xiaotai_live_start_online_stats(xiaotai_cloud_service_online_stats
 /* [host tests] Override contacts backoff retry base interval in ms (0 restores default). */
 void xiaotai_live_start_set_contacts_retry_base_ms(uint32_t base_ms);
 
+/* [host tests] Override factory-reset net credential-forget timeout in ms (0 restores default). */
+void xiaotai_live_start_set_factory_reset_timeout_ms(uint32_t timeout_ms);
+
 /* [host tests] Release assembly-owned cloud session and reset startup state. */
 void xiaotai_live_start_reset(void);
 

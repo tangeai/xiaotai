@@ -1406,10 +1406,11 @@ static xiaotai_err_t release_room_mic_for_leave_fresh(xiaotai_live_screen_t *scr
                 (screen == NULL || screen->last_snapshot.ptt != 0U)) {
                 known_gen = s_ui_last_room_gen;
             }
-            if (known_gen != 0U) {
-                s_ui_pending_release = true;
-                s_ui_pending_release_gen = known_gen;
-            }
+            /* Even when known_gen == 0U (e.g., stale IDLE last_snapshot before
+             * backend opened room+PTT), arm pending release with gen=0U so the
+             * next fresh snapshot releases an active PTT or clears cleanly. */
+            s_ui_pending_release = true;
+            s_ui_pending_release_gen = known_gen;
         }
         if (screen) {
             screen->room_mic_latched = false;
@@ -1430,6 +1431,10 @@ static xiaotai_err_t service_pending_room_release(const xiaotai_ui_snapshot_t *s
         return XIAOTAI_OK;
     }
     if (s_ui_pending_release_gen != 0U && snap->room.generation != s_ui_pending_release_gen) {
+        clear_pending_release();
+        return XIAOTAI_OK;
+    }
+    if (s_ui_pending_release_gen == 0U && snap->ptt == 0U) {
         clear_pending_release();
         return XIAOTAI_OK;
     }
@@ -1456,10 +1461,8 @@ static void release_mic_on_background(xiaotai_live_screen_t *screen)
                 (screen == NULL || screen->last_snapshot.ptt != 0U)) {
                 known_gen = s_ui_last_room_gen;
             }
-            if (known_gen != 0U) {
-                s_ui_pending_release = true;
-                s_ui_pending_release_gen = known_gen;
-            }
+            s_ui_pending_release = true;
+            s_ui_pending_release_gen = known_gen;
         }
         s_ui_room_hold_gen = 0U;
         if (screen) {
