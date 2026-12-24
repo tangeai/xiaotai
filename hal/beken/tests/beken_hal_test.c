@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 /* Host unit tests (ASan + UBSan) for L5 hal/beken/ adapters:
  *   - xiaotai_dual_eye_split_rect() geometry & seam boundary cases
- *   - button_gpio_port.c (1-key & 3-key debounce, active polarity, pullup true/false, rollback, boot-held arming)
- *   - network_wifi_port.c (provisioning + explicit store!=NULL rejection)
+ *   - hal/adapters/button_gpio.c (1-key & 3-key debounce, active polarity, GPIO 1.1 pull_up/no_pull, rollback, boot-held arming)
+ *   - hal/adapters/network_wifi.c (provisioning + explicit store!=NULL rejection when KV_RO absent)
  *   - beken_sdk_ops.c compiled twice:
  *       1) single-panel ST7789 (large >4092 B present, backlight off->on) + FT6336 touch + dual_gpio amp + DVP camera
  *       2) dual-eye 320x160 GC9D01 (backlight off->on, seam split) + no touch + enable_gpio amp + shared rail + indicators
@@ -33,7 +33,10 @@
 extern const xiaotai_board_ops_t xiaotai_beken_sdk_ops;
 extern void xiaotai_beken_sdk_ops_test_reset(void);
 extern void xiaotai_beken_sdk_ops_test_set_time_fn(int64_t (*fn)(void));
-extern void xiaotai_beken_button_gpio_test_reset(void);
+extern void xiaotai_button_gpio_test_reset(void);
+extern void xiaotai_button_gpio_test_set_query(xiaotai_chip_query_t fn);
+extern void xiaotai_network_wifi_test_set_query(xiaotai_chip_query_t fn);
+extern void xiaotai_network_wifi_test_destroy(const xiaotai_network_t *network);
 
 static int64_t s_fake_time_us = 0;
 static int64_t fake_time_us(void) { return s_fake_time_us; }
@@ -82,7 +85,7 @@ static struct xiaotai_gpio s_pins[FAKE_MAX_PINS];
 static uint32_t s_pin_level[FAKE_MAX_PINS];
 static uint32_t s_pin_writes[FAKE_MAX_PINS];
 static uint32_t s_pin_pull_calls[FAKE_MAX_PINS];
-static bool s_pin_pull_up[FAKE_MAX_PINS];
+static uint32_t s_pin_pull_mode[FAKE_MAX_PINS];
 static int s_pull_fail_pin = -1;
 
 static struct xiaotai_spi s_fake_spi;
@@ -163,10 +166,19 @@ static xiaotai_err_t fake_gpio_open(uint32_t pin, uint32_t direction, uint32_t i
     (void)timeout_ms;
     if (!out || pin >= FAKE_MAX_PINS) return XIAOTAI_ERR_INVALID_ARG;
     if (s_pins[pin].open) return XIAOTAI_ERR_BUSY;
+    if ((direction == XIAOTAI_GPIO_INPUT_PULL_UP || direction == XIAOTAI_GPIO_INPUT_NO_PULL ||
+         direction == XIAOTAI_GPIO_INPUT_PULL_DOWN) &&
+        (int)pin == s_pull_fail_pin) {
+        return XIAOTAI_FAIL;
+    }
     s_pins[pin] = (struct xiaotai_gpio){.pin = pin, .mode = direction, .open = true};
     if (direction == XIAOTAI_GPIO_OUTPUT) {
         s_pin_level[pin] = initial ? 1U : 0U;
         ++s_pin_writes[pin];
+    } else if (direction == XIAOTAI_GPIO_INPUT_PULL_UP || direction == XIAOTAI_GPIO_INPUT_NO_PULL ||
+               direction == XIAOTAI_GPIO_INPUT_PULL_DOWN) {
+        ++s_pin_pull_calls[pin];
+        s_pin_pull_mode[pin] = direction;
     }
     *out = &s_pins[pin];
     return XIAOTAI_OK;
@@ -499,7 +511,7 @@ static const xiaotai_stream_ops_t s_fake_cam_ops = {
 const xiaotai_chip_cap_t *xiaotai_beken_chip_query(uint32_t id)
 {
     static const xiaotai_chip_cap_t caps[] = {
-        {sizeof(xiaotai_chip_cap_t), XIAOTAI_CHIP_GPIO, 1, 0, 0, XIAOTAI_GPIO_TASK, 0U,
+        {sizeof(xiaotai_chip_cap_t), XIAOTAI_CHIP_GPIO, 1, 1, 0, XIAOTAI_GPIO_TASK | XIAOTAI_GPIO_PULL, 0U,
          sizeof(s_fake_gpio_ops), &s_fake_gpio_ops},
         {sizeof(xiaotai_chip_cap_t), XIAOTAI_CHIP_SPI, 1, 0, 0, 0U, 4096U,
          sizeof(s_fake_spi_ops), &s_fake_spi_ops},
@@ -516,15 +528,6 @@ const xiaotai_chip_cap_t *xiaotai_beken_chip_query(uint32_t id)
         if (caps[i].id == id) return &caps[i];
     }
     return NULL;
-}
-
-xiaotai_err_t xiaotai_beken_gpio_set_pull(uint32_t pin, bool pullup)
-{
-    if (pin >= FAKE_MAX_PINS) return XIAOTAI_ERR_INVALID_ARG;
-    if ((int)pin == s_pull_fail_pin) return XIAOTAI_FAIL;
-    ++s_pin_pull_calls[pin];
-    s_pin_pull_up[pin] = pullup;
-    return XIAOTAI_OK;
 }
 
 xiaotai_err_t xiaotai_beken_dual_eye_panel_init(uint32_t left_bus, int left_reset, int left_dc,
@@ -546,12 +549,14 @@ xiaotai_err_t xiaotai_beken_camera_request_keyframe(xiaotai_stream_t *stream)
 static void reset_fakes(void)
 {
     xiaotai_beken_sdk_ops_test_reset();
-    xiaotai_beken_button_gpio_test_reset();
+    xiaotai_button_gpio_test_reset();
+    xiaotai_button_gpio_test_set_query(xiaotai_beken_chip_query);
+    xiaotai_network_wifi_test_set_query(xiaotai_beken_chip_query);
     memset(s_pins, 0, sizeof(s_pins));
     memset(s_pin_level, 0, sizeof(s_pin_level));
     memset(s_pin_writes, 0, sizeof(s_pin_writes));
     memset(s_pin_pull_calls, 0, sizeof(s_pin_pull_calls));
-    memset(s_pin_pull_up, 0, sizeof(s_pin_pull_up));
+    memset(s_pin_pull_mode, 0, sizeof(s_pin_pull_mode));
     s_pull_fail_pin = -1;
     memset(&s_fake_spi, 0, sizeof(s_fake_spi));
     s_spi_transfers = 0U;
@@ -645,10 +650,10 @@ static void test_buttons_and_wifi(void)
         assert(btns[i]->open(btns[i]->self) == XIAOTAI_OK);
     }
 
-    /* P1 #6: pullup=true vs pullup=false MUST be applied to hardware pin! */
-    assert(s_pin_pull_calls[12] == 1U && s_pin_pull_up[12]);
-    assert(s_pin_pull_calls[13] == 1U && s_pin_pull_up[13]);
-    assert(s_pin_pull_calls[8] == 1U && !s_pin_pull_up[8]);
+    /* P1 #6: pullup=true vs pullup=false MUST be applied via GPIO 1.1 direction! */
+    assert(s_pin_pull_calls[12] == 1U && s_pin_pull_mode[12] == XIAOTAI_GPIO_INPUT_PULL_UP);
+    assert(s_pin_pull_calls[13] == 1U && s_pin_pull_mode[13] == XIAOTAI_GPIO_INPUT_PULL_UP);
+    assert(s_pin_pull_calls[8] == 1U && s_pin_pull_mode[8] == XIAOTAI_GPIO_INPUT_NO_PULL);
 
     /* Pull setup failure must close the opened GPIO handle (rollback). */
     s_pull_fail_pin = 14;
@@ -688,6 +693,8 @@ static void test_buttons_and_wifi(void)
     assert(xiaotai_network_wifi_create(&wcfg, &net) == XIAOTAI_OK);
     assert(net && net->desc.kind == XIAOTAI_NETWORK_WIFI);
     assert(net->desc.provisioning == (XIAOTAI_PROVISION_PORTAL | XIAOTAI_PROVISION_SERIAL));
+    xiaotai_network_wifi_test_destroy(net);
+    net = NULL;
 
     const xiaotai_network_wifi_config_t wcfg_store = {
         .provisioning = XIAOTAI_PROVISION_PORTAL,

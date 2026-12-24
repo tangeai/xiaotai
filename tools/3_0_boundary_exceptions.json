@@ -684,15 +684,6 @@
   },
   {
     "rule": "CR-05",
-    "path": "hal/drivers/esp-idf/button_gpio.c",
-    "target": "driver/gpio.h",
-    "count": 1,
-    "issue": 174,
-    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
-    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
-  },
-  {
-    "rule": "CR-05",
     "path": "hal/drivers/esp-idf/display_co5300.c",
     "target": "driver/i2c_master.h",
     "count": 1,
@@ -884,24 +875,6 @@
     "rule": "CR-05",
     "path": "hal/drivers/esp-idf/i2c_bus.c",
     "target": "driver/i2c_master.h",
-    "count": 1,
-    "issue": 174,
-    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
-    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
-  },
-  {
-    "rule": "CR-05",
-    "path": "hal/drivers/esp-idf/network_wifi.c",
-    "target": "nvs.h",
-    "count": 1,
-    "issue": 174,
-    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
-    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
-  },
-  {
-    "rule": "CR-05",
-    "path": "hal/drivers/esp-idf/network_wifi.c",
-    "target": "nvs_flash.h",
     "count": 1,
     "issue": 174,
     "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",

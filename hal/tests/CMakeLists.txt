@@ -44,3 +44,9 @@ xiaotai_host_test(hal_touch_gt911 SOURCES touch_gt911_test.c ../adapters/touch_g
                   ../drivers/gt911/gt911.c LINK xiaotai_hal xiaotai_port
                   INCLUDE ../drivers/include ../drivers/esp-idf)
 target_compile_definitions(hal_touch_gt911 PRIVATE XIAOTAI_HAL_TOUCH_GT911_TEST=1)
+xiaotai_host_test(hal_button_gpio SOURCES button_gpio_test.c ../adapters/button_gpio.c
+                  LINK xiaotai_hal xiaotai_port INCLUDE ../drivers/include)
+target_compile_definitions(hal_button_gpio PRIVATE XIAOTAI_BUTTON_GPIO_TEST=1)
+xiaotai_host_test(hal_network_wifi SOURCES network_wifi_test.c ../adapters/network_wifi.c
+                  LINK xiaotai_hal xiaotai_port INCLUDE ../drivers/include)
+target_compile_definitions(hal_network_wifi PRIVATE XIAOTAI_NETWORK_WIFI_TEST=1)

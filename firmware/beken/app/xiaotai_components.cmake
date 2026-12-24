@@ -142,11 +142,11 @@ endif()")
     REQUIRES xiaotai_port
 )")
 
-    # 4. L5 HAL + Beken pure-C11 adapters + generated board table
+    # 4. L5 HAL + portable cross-chip adapters + Beken pure-C11 adapters + generated board table
     _xt_prefix(_srcs "${repo_root}/hal"
         src/hal.c src/video_encoder.c src/audio_aec.c src/live_display.c
+        adapters/button_gpio.c adapters/network_wifi.c
         beken/beken_sdk_ops.c beken/dual_eye_split.c
-        beken/button_gpio_port.c beken/network_wifi_port.c
         "${gen_dir}/xiaotai_board_gen.c")
     _xt_prefix(_incs "${repo_root}/hal" include "${gen_dir}")
     _xt_prefix(_priv "${repo_root}/hal" beken)
