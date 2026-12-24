@@ -284,19 +284,20 @@ def main() -> int:
             if index:
                 print()
             variant = args.variant or board.default_variant()
-            if args.product is not None:
+            override = getattr(args, "product", None)
+            if override is not None:
                 import generate_3_0_config as gen
 
-                _, resolved = gen.validate(root, board.manifest_path, root / args.product)
-                if resolved["id"] != args.product.parent.name:
+                _, resolved = gen.validate(root, board.manifest_path, root / override)
+                if resolved["id"] != override.parent.name:
                     raise ManifestError("--product directory must match the product ID")
-            command, cwd = print_build(root, board, variant, args.product)
+            command, cwd = print_build(root, board, variant, override)
             if args.dry_run:
                 continue
             if board.data["platform"] == "beken" and board.data["schema_version"] == 2:
                 import generate_3_0_config as gen
 
-                product = args.product or Path(board_registry.COMPANION)
+                product = override or Path(board_registry.COMPANION)
                 work = board_registry.beken_build_dir(root, board, variant, product)
                 drift = gen.run(root, board.manifest_path, root / product,
                                 work / "generated", False)
