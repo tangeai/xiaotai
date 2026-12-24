@@ -95,8 +95,8 @@ typedef struct CloudRtc {
     uint8_t *pool;
     /* Owner only, including inline callbacks. */
     bool delivery_failed, down_need_key, audio_sent, audio_received, video_attempted;
-    bool down_audio_explicit, down_audio_subscribed;
-    uint8_t down_audio_stream;
+    atomic_bool down_audio_explicit, down_audio_subscribed;
+    atomic_uint down_audio_stream;
     int64_t next_send_warning, next_video_warning;
     Notification early[4];
     unsigned count;
@@ -294,16 +294,19 @@ static void execute(Run *r, xiaotai_rtc_backend_t b)
     if (e && e != XIAOTAI_ERR_NOT_SUPPORTED && e != XIAOTAI_ERR_INVALID_STATE &&
         e != XIAOTAI_ERR_NO_MEM && e != XIAOTAI_ERR_TIMEOUT)
         e = XIAOTAI_FAIL;
-    if (q->op == AUDIO && e == XIAOTAI_OK) {
-        if (q->on) {
-            r->down_audio_explicit = true;
-            r->down_audio_subscribed = true;
-            r->down_audio_stream = q->stream;
-        } else if ((r->down_audio_explicit && r->down_audio_stream == q->stream) ||
-                   (!r->down_audio_explicit && q->stream == r->bridge.audio_stream)) {
-            r->down_audio_explicit = true;
-            r->down_audio_subscribed = false;
-            r->down_audio_stream = q->stream;
+    if (q->op == AUDIO) {
+        if (q->on && e == XIAOTAI_OK) {
+            atomic_store(&r->down_audio_stream, q->stream);
+            atomic_store(&r->down_audio_explicit, true);
+            atomic_store(&r->down_audio_subscribed, true);
+        } else if (q->on && !atomic_load(&r->down_audio_subscribed)) {
+            atomic_store(&r->down_audio_explicit, true);
+            atomic_store(&r->down_audio_subscribed, false);
+        } else if (!q->on && (!atomic_load(&r->down_audio_explicit) ||
+                              atomic_load(&r->down_audio_stream) == q->stream)) {
+            atomic_store(&r->down_audio_explicit, true);
+            atomic_store(&r->down_audio_subscribed, false);
+            atomic_store(&r->down_audio_stream, q->stream);
         }
     }
     if (q->op == AUDIO || q->op == VIDEO)
@@ -363,6 +366,12 @@ static xiaotai_err_t control(Session *s, uint64_t gen, enum Operation op, uint8_
     q->op = op;
     q->stream = stream;
     q->on = on;
+    if (op == AUDIO) {
+        if (!on && (!atomic_load(&r->down_audio_explicit) || atomic_load(&r->down_audio_stream) == stream)) {
+            atomic_store(&r->down_audio_subscribed, false);
+        }
+        atomic_store(&r->down_audio_explicit, true);
+    }
     q->command.word = word;
     q->command.size = (uint16_t)size;
     if (size)
@@ -836,8 +845,8 @@ static void on_frame(void *ctx, xiaotai_rtc_conn_t conn, const xiaotai_rtc_frame
         !r->bridge.downlink || atomic_load(&r->phase) != CONNECTED)
         return;
     Frame f = {.data = data, .size = size, .timestamp_ms = wire->timestamp_ms, .key = wire->key};
-    const bool audio_match = r->down_audio_explicit
-        ? (r->down_audio_subscribed && wire->stream == r->down_audio_stream)
+    const bool audio_match = atomic_load(&r->down_audio_explicit)
+        ? (atomic_load(&r->down_audio_subscribed) && wire->stream == (uint8_t)atomic_load(&r->down_audio_stream))
         : (wire->stream == r->bridge.audio_stream);
     if (wire->media == XIAOTAI_RTC_MEDIA_AUDIO && audio_match) {
         if (!data || !size || size > XIAOTAI_PCMA_DOWN_MAX || wire->codec || wire->key)
@@ -1025,6 +1034,8 @@ static void drive(Run *r, xiaotai_rtc_backend_t b)
 {
     int detail = 0;
     while (!stopping(r)) {
+        if (atomic_load(&r->phase) == CONNECTED && !r->delivery_failed)
+            execute(r, b);
         unsigned progress = b.ops->poll ? b.ops->poll(b.self) : 0;
         if (r->expired) {
             r->result = XIAOTAI_ERR_TIMEOUT;

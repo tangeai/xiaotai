@@ -23,6 +23,51 @@
 
 static xiaotai_signal_t s_settled;
 
+typedef enum {
+    VT_NONE = 0,
+    VT_SUB_14,
+    VT_UNSUB_14,
+    VT_PUMP_START,
+    VT_PUMP_STOP,
+    VT_MEDIA_STOP,
+    VT_RTC_IDLE,
+    VT_VIEW_ACTIVITY_END,
+    VT_HIGH_ACTIVITY_BEGIN,
+} view_trace_evt_t;
+
+#define VT_CAP 64U
+static atomic_uint s_vt_count;
+static atomic_int s_vt_log[VT_CAP];
+static atomic_uint s_view_act_id;
+
+static void vt_reset(void)
+{
+    atomic_store(&s_vt_count, 0U);
+    for (unsigned i = 0U; i < VT_CAP; ++i) atomic_store(&s_vt_log[i], (int)VT_NONE);
+}
+
+static void vt_push(view_trace_evt_t ev)
+{
+    const unsigned idx = atomic_fetch_add(&s_vt_count, 1U);
+    if (idx < VT_CAP) atomic_store(&s_vt_log[idx], (int)ev);
+}
+
+static int vt_find_nth(view_trace_evt_t ev, unsigned nth)
+{
+    const unsigned n = atomic_load(&s_vt_count);
+    const unsigned limit = n < VT_CAP ? n : VT_CAP;
+    unsigned seen = 0U;
+    for (unsigned i = 0U; i < limit; ++i) {
+        if ((view_trace_evt_t)atomic_load(&s_vt_log[i]) == ev) {
+            if (seen == nth) return (int)i;
+            ++seen;
+        }
+    }
+    return -1;
+}
+
+static int vt_first(view_trace_evt_t ev) { return vt_find_nth(ev, 0U); }
+
 static void on_settled(void *ctx)
 {
     (void)ctx;
@@ -270,6 +315,7 @@ static xiaotai_err_t fc_rtc_start(xiaotai_cloud_service_session *s, xiaotai_clou
     g_cloud.last_rtc_mode = mode;
     g_cloud.last_rtc_gen = generation;
     if (mode == XIAOTAI_CLOUD_SERVICE_RTC_IDLE) {
+        vt_push(VT_RTC_IDLE);
         const unsigned n = atomic_fetch_add(&g_cloud.idle_seq, 1U) + 1U;
         g_cloud.rtc_idle_calls = n;
         if (g_cloud.busy_once && n == 1U) return XIAOTAI_ERR_BUSY;
@@ -328,6 +374,16 @@ static xiaotai_err_t fc_rtc_connect(xiaotai_cloud_service_session *s, uint64_t g
     return g_cloud.rtc_connect_err;
 }
 
+static void revoke_view_on_owner_job(void *ctx)
+{
+    xiaotai_signal_t *done = (xiaotai_signal_t *)ctx;
+    const xiaotai_activity_t call = {.name = "call", .resources = XIAOTAI_RESOURCE_LINK};
+    uint32_t id = 0U;
+    assert(xiaotai_activity_begin(&call, &id) == XIAOTAI_OK);
+    xiaotai_activity_end(id);
+    if (done) xiaotai_signal_give(done);
+}
+
 static xiaotai_err_t fc_rtc_subscribe_audio(xiaotai_cloud_service_session *s, uint64_t generation,
                                             uint8_t stream, bool on)
 {
@@ -336,13 +392,19 @@ static xiaotai_err_t fc_rtc_subscribe_audio(xiaotai_cloud_service_session *s, ui
     ++g_cloud.rtc_sub_audio_calls;
     g_cloud.last_sub_audio_stream = stream;
     g_cloud.last_sub_audio_on = on;
+    if (stream == 14U) vt_push(on ? VT_SUB_14 : VT_UNSUB_14);
     if (g_cloud.simulate_business_slot) atomic_store(&g_cloud.business_held, true);
     if (g_cloud.revoke_in_sub_audio && on) {
         g_cloud.revoke_in_sub_audio = false;
-        const xiaotai_activity_t call = {.name = "call", .resources = XIAOTAI_RESOURCE_LINK};
-        uint32_t id = 0U;
-        assert(xiaotai_activity_begin(&call, &id) == XIAOTAI_OK);
-        xiaotai_activity_end(id);
+        if (xiaotai_on_owner()) {
+            revoke_view_on_owner_job(NULL);
+        } else {
+            xiaotai_signal_t done;
+            assert(xiaotai_signal_init(&done) == XIAOTAI_OK);
+            assert(xiaotai_run(revoke_view_on_owner_job, &done) == XIAOTAI_OK);
+            assert(xiaotai_signal_take(&done, 2000U));
+            xiaotai_signal_deinit(&done);
+        }
     }
     if (g_cloud.block_sub_audio && g_cloud.sub_audio_sigs_ready) {
         xiaotai_signal_give(&g_cloud.sub_audio_entered);
@@ -577,6 +639,7 @@ static xiaotai_media_status_t fm_stop(uint64_t generation, uint32_t drain_ms)
 {
     (void)generation;
     (void)drain_ms;
+    vt_push(VT_MEDIA_STOP);
     ++g_media.stop_calls;
     return g_media.stop_status;
 }
@@ -624,6 +687,7 @@ static xiaotai_err_t fa_pump_start(uint64_t generation, bool video, void *ctx)
             assert(xiaotai_live_feed_rtc_event(&ev) == XIAOTAI_OK);
         }
     }
+    vt_push(VT_PUMP_START);
     ++g_asm.pump_starts;
     pause_view(VIEW_PUMP);
     if (pause_at == VIEW_REENTRANT) xiaotai_live_reset();
@@ -635,6 +699,7 @@ static xiaotai_err_t fa_pump_start(uint64_t generation, bool video, void *ctx)
 static xiaotai_err_t fa_pump_stop(uint64_t generation, void *ctx)
 {
     (void)ctx;
+    vt_push(VT_PUMP_STOP);
     ++g_asm.pump_stops;
     g_asm.last_pump_gen = generation;
     return g_asm.pump_stop_err;
@@ -2484,7 +2549,25 @@ xiaotai_err_t __wrap_xiaotai_activity_begin(const xiaotai_activity_t *act, uint3
     } else if (!strcmp(act->name, "view")) {
         view_resources = act->resources;
     }
-    return __real_xiaotai_activity_begin(act, id);
+    const xiaotai_err_t err = __real_xiaotai_activity_begin(act, id);
+    if (err == XIAOTAI_OK && id) {
+        if (!strcmp(act->name, "view")) {
+            atomic_store(&s_view_act_id, *id);
+        } else if (!strcmp(act->name, "ai") || !strcmp(act->name, "room") || !strcmp(act->name, "call")) {
+            vt_push(VT_HIGH_ACTIVITY_BEGIN);
+        }
+    }
+    return err;
+}
+
+void __real_xiaotai_activity_end(uint32_t id);
+void __wrap_xiaotai_activity_end(uint32_t id)
+{
+    if (id != 0U && id == atomic_load(&s_view_act_id)) {
+        atomic_store(&s_view_act_id, 0U);
+        vt_push(VT_VIEW_ACTIVITY_END);
+    }
+    __real_xiaotai_activity_end(id);
 }
 
 static void test_handshake_abort(void)
@@ -3686,14 +3769,14 @@ static void test_view_downlink_intercom(void)
     assert(g_asm.pump_stops == 1U && g_media.stop_calls == 1U && g_cloud.rtc_idle_calls == 1U);
     assert(g_cloud.rtc_sub_audio_calls == 2U && !g_cloud.last_sub_audio_on);
 
-    /* 3. Subscribe stream 14 failure rolls back media, pump, RTC and lease (no one-way ACTIVE). */
+    /* 3. Subscribe stream 14 failure rolls back media, RTC and lease without ever starting pump. */
     boot_env(300, 300);
     g_cloud.rtc_sub_audio_err = XIAOTAI_FAIL;
     view_post(XIAOTAI_UI_VIEW_OPEN, 0);
     const xiaotai_ui_snapshot_t failed_snap = snap_now();
     assert(failed_snap.view.state == XIAOTAI_UI_SESSION_IDLE && !xiaotai_activity_active());
     assert(g_cloud.rtc_sub_audio_calls == 1U && g_cloud.last_sub_audio_stream == 14U);
-    assert(g_asm.pump_starts == 1U && g_asm.pump_stops == 1U);
+    assert(g_asm.pump_starts == 0U && g_asm.pump_stops == 0U);
     assert(g_media.start_calls == 1U && g_media.stop_calls == 1U);
     assert(g_cloud.rtc_idle_calls == 1U);
     xiaotai_live_diagnostics_t diag;
@@ -3701,12 +3784,12 @@ static void test_view_downlink_intercom(void)
     assert(diag.media_failures == 1U && diag.original_media_status == XIAOTAI_MEDIA_IO &&
            diag.cleanup_cloud_err == XIAOTAI_FAIL);
 
-    /* 4. Synchronous revocation mid-subscribe cleans up without leaks and recovers cleanly. */
+    /* 4. Revocation mid-subscribe cleans up without leaks, never starts pump, and recovers cleanly. */
     boot_env(300, 300);
     g_cloud.revoke_in_sub_audio = true;
     view_post(XIAOTAI_UI_VIEW_OPEN, 0);
     assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE && !xiaotai_activity_active());
-    assert(g_asm.pump_stops == 1U && g_media.stop_calls == 1U && g_cloud.rtc_idle_calls == 1U);
+    assert(g_asm.pump_starts == 0U && g_asm.pump_stops == 0U && g_media.stop_calls == 1U && g_cloud.rtc_idle_calls == 1U);
     assert(!g_cloud.last_sub_audio_on);
     view_post(XIAOTAI_UI_VIEW_OPEN, 0);
     assert(snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE);
@@ -3839,6 +3922,296 @@ static void test_view_downlink_intercom(void)
     puts("  [pass] view_downlink_intercom");
 }
 
+static void owner_ping_only(void)
+{
+    assert(xiaotai_run(on_settled, NULL) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&s_settled, 300U));
+}
+
+static void test_p1_1_view_async_nonblocking_owner(void)
+{
+    /* 1a. Slow/blocking rtc_subscribe_audio(14, true) MUST NOT block business owner thread,
+     *     and real incoming call ANSWER must proceed into ANSWERING without starving. */
+    boot_env(1500, 1500);
+    assert(xiaotai_signal_init(&g_cloud.sub_audio_entered) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&g_cloud.sub_audio_release) == XIAOTAI_OK);
+    g_cloud.sub_audio_sigs_ready = true;
+    g_cloud.block_sub_audio = true;
+
+    const xiaotai_ui_request_t open_req = make_req(XIAOTAI_UI_VIEW_OPEN, 0);
+    assert(xiaotai_ui_post(&open_req) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&g_cloud.sub_audio_entered, 1500U));
+
+    /* While subscribe(14, true) is blocked on worker, owner MUST stay responsive. */
+    xiaotai_ui_request_t vol = make_req(XIAOTAI_UI_SET_OUTPUT, 0);
+    vol.value = 66U;
+    vol.muted = 0U;
+    assert(xiaotai_ui_post(&vol) == XIAOTAI_OK);
+    owner_ping_only();
+    assert(snap_now().volume_percent == 66U);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_CONNECTING);
+
+    /* Incoming call + real ANSWER during blocked subscribe(14, true) MUST NOT block owner. */
+    const xiaotai_cloud_service_call_signal dev_in = {
+        .online_generation = 1U, .kind = XIAOTAI_CLOUD_SERVICE_CALL_INCOMING,
+        .room_id = "room-p1-1", .caller_id = "peer-p1-1", .video = false,
+    };
+    assert(xiaotai_live_feed_call_signal(&dev_in) == XIAOTAI_OK);
+    owner_ping_only();
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_RINGING);
+    const xiaotai_ui_request_t ans = make_req(XIAOTAI_UI_ANSWER, snap_now().call.generation);
+    assert(xiaotai_ui_post(&ans) == XIAOTAI_OK);
+    owner_ping_only();
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_ANSWERING);
+
+    /* Release blocked subscribe(14, true); subsequent unsub(14, false) + call sub(10, true) proceed cleanly. */
+    g_cloud.block_sub_audio = false;
+    xiaotai_signal_give(&g_cloud.sub_audio_release);
+    settle();
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE);
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
+    view_post(XIAOTAI_UI_HANGUP, snap_now().call.generation);
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_IDLE && !xiaotai_activity_active());
+
+    /* 1b. Slow/blocking rtc_subscribe_audio(14, false) on VIEW_CLOSE MUST NOT block owner thread. */
+    view_post(XIAOTAI_UI_VIEW_OPEN, 0);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE);
+    g_cloud.block_sub_audio = true;
+    const xiaotai_ui_request_t close_req = make_req(XIAOTAI_UI_VIEW_CLOSE, snap_now().view.generation);
+    assert(xiaotai_ui_post(&close_req) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&g_cloud.sub_audio_entered, 1500U));
+
+    vol.value = 55U;
+    assert(xiaotai_ui_post(&vol) == XIAOTAI_OK);
+    owner_ping_only();
+    assert(snap_now().volume_percent == 55U);
+
+    g_cloud.block_sub_audio = false;
+    xiaotai_signal_give(&g_cloud.sub_audio_release);
+    settle();
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE && !xiaotai_activity_active());
+
+    xiaotai_signal_deinit(&g_cloud.sub_audio_entered);
+    xiaotai_signal_deinit(&g_cloud.sub_audio_release);
+    g_cloud.sub_audio_sigs_ready = false;
+    puts("  [pass] p1_1_view_async_nonblocking_owner");
+}
+
+static void test_p1_2_view_no_stream10_before_sub14(void)
+{
+    /* 2a. Stream-14 subscribe MUST finish BEFORE pump_start is ever called. */
+    boot_env(300, 300);
+    vt_reset();
+    view_post(XIAOTAI_UI_VIEW_OPEN, 0);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE);
+    const int i_sub = vt_first(VT_SUB_14);
+    const int i_pump = vt_first(VT_PUMP_START);
+    assert(i_sub >= 0 && i_pump >= 0 && i_sub < i_pump);
+    view_post(XIAOTAI_UI_VIEW_CLOSE, snap_now().view.generation);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE);
+
+    /* 2b. Failed stream-14 subscribe MUST NEVER start the pump (zero stream-10 misplay window). */
+    boot_env(300, 300);
+    vt_reset();
+    g_cloud.rtc_sub_audio_err = XIAOTAI_FAIL;
+    view_post(XIAOTAI_UI_VIEW_OPEN, 0);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE && !xiaotai_activity_active());
+    assert(g_asm.pump_starts == 0U && g_asm.pump_stops == 0U);
+    assert(vt_first(VT_PUMP_START) == -1);
+    puts("  [pass] p1_2_view_no_stream10_before_sub14");
+}
+
+static void test_p1_3_real_entry_preemption(void)
+{
+    /* 3a. Real XIAOTAI_UI_AI_START preempts active live_view directly (no synthetic activity_begin). */
+    boot_env(500, 500);
+    g_cloud.auto_ai_handshake = true;
+    const xiaotai_cloud_service_contact dev = {.source = XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE, .id = "dev-1"};
+    assert(xiaotai_live_set_contacts(&dev, 1U) == XIAOTAI_OK);
+    settle();
+    view_post(XIAOTAI_UI_VIEW_OPEN, 0);
+    xiaotai_ui_snapshot_t s = snap_now();
+    assert(s.view.state == XIAOTAI_UI_SESSION_ACTIVE);
+    assert((s.actions & (UINT64_C(1) << XIAOTAI_UI_AI_START)) != 0U);
+    assert((s.actions & (UINT64_C(1) << XIAOTAI_UI_ROOM_JOIN)) != 0U);
+    assert((s.actions & (UINT64_C(1) << XIAOTAI_UI_ROOM_JOIN_INVITE)) != 0U);
+    assert((s.actions & (UINT64_C(1) << XIAOTAI_UI_DIAL)) != 0U);
+    assert((s.actions & (UINT64_C(1) << XIAOTAI_UI_VIEW_OPEN)) == 0U);
+
+    view_post(XIAOTAI_UI_AI_START, 0);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE);
+    assert(snap_now().ai.state == XIAOTAI_UI_SESSION_ACTIVE);
+    assert(g_cloud.last_sub_audio_stream == 1U && g_cloud.last_sub_audio_on);
+    /* Lower-priority VIEW_OPEN must stay blocked while AI is active. */
+    assert((snap_now().actions & (UINT64_C(1) << XIAOTAI_UI_VIEW_OPEN)) == 0U);
+    const xiaotai_ui_request_t blocked_view = make_req(XIAOTAI_UI_VIEW_OPEN, 0);
+    assert(xiaotai_ui_post(&blocked_view) != XIAOTAI_OK);
+    settle();
+    assert(snap_now().ai.state == XIAOTAI_UI_SESSION_ACTIVE && snap_now().view.state == XIAOTAI_UI_SESSION_IDLE);
+    view_post(XIAOTAI_UI_AI_STOP, snap_now().ai.generation);
+    assert(snap_now().ai.state == XIAOTAI_UI_SESSION_IDLE && !xiaotai_activity_active());
+
+    /* 3b. Real XIAOTAI_UI_ROOM_JOIN preempts active live_view directly. */
+    boot_env(500, 500);
+    g_cloud.assigned_room = (xiaotai_cloud_service_room){
+        .id = "room-p1-3", .code = "223344", .version = 1, .assigned = true,
+    };
+    view_post(XIAOTAI_UI_VIEW_OPEN, 0);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE);
+    view_post(XIAOTAI_UI_ROOM_JOIN, 0);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE);
+    assert(snap_now().room.state == XIAOTAI_UI_SESSION_CONNECTING);
+    join_ack("room-p1-3");
+    assert(snap_now().room.state == XIAOTAI_UI_SESSION_ACTIVE);
+    /* Lower-priority VIEW_OPEN must NOT preempt active room. */
+    assert((snap_now().actions & (UINT64_C(1) << XIAOTAI_UI_VIEW_OPEN)) == 0U);
+    assert(xiaotai_ui_post(&blocked_view) != XIAOTAI_OK);
+    settle();
+    assert(snap_now().room.state == XIAOTAI_UI_SESSION_ACTIVE && snap_now().view.state == XIAOTAI_UI_SESSION_IDLE);
+    view_post(XIAOTAI_UI_ROOM_LEAVE, snap_now().room.generation);
+    assert(snap_now().room.state == XIAOTAI_UI_SESSION_IDLE && !xiaotai_activity_active());
+
+    /* 3c. Real XIAOTAI_UI_DIAL preempts active live_view directly. */
+    boot_env(500, 500);
+    assert(xiaotai_live_set_contacts(&dev, 1U) == XIAOTAI_OK);
+    settle();
+    view_post(XIAOTAI_UI_VIEW_OPEN, 0);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE);
+    view_post(XIAOTAI_UI_DIAL, snap_now().contacts_generation);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE);
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_DIALING);
+    view_post(XIAOTAI_UI_HANGUP, snap_now().call.generation);
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_IDLE && !xiaotai_activity_active());
+    puts("  [pass] p1_3_real_entry_preemption");
+}
+
+static void assert_strict_view_teardown_order(bool expect_unsub, bool expect_pump, bool expect_act_end,
+                                              bool expect_high_after)
+{
+    const int i_unsub = vt_first(VT_UNSUB_14);
+    const int i_pump = vt_first(VT_PUMP_STOP);
+    const int i_media = vt_first(VT_MEDIA_STOP);
+    const int i_idle = vt_first(VT_RTC_IDLE);
+    const int i_end = vt_first(VT_VIEW_ACTIVITY_END);
+    const int i_high = vt_first(VT_HIGH_ACTIVITY_BEGIN);
+
+    if (expect_unsub) assert(i_unsub >= 0);
+    else assert(i_unsub == -1);
+    if (expect_pump) assert(i_pump >= 0);
+    else assert(i_pump == -1);
+    assert(i_media >= 0 && i_idle >= 0);
+    if (expect_unsub && expect_pump) assert(i_unsub < i_pump);
+    if (expect_unsub) assert(i_unsub < i_media);
+    if (expect_pump) assert(i_pump < i_media);
+    assert(i_media < i_idle);
+    if (expect_act_end) {
+        assert(i_end >= 0 && i_idle < i_end);
+        if (expect_high_after) assert(i_high >= 0 && i_end < i_high);
+    }
+}
+
+static void test_p1_4_strict_teardown_order(void)
+{
+    /* 4a. Normal VIEW_CLOSE: unsub_14 < pump_stop < media_stop < rtc_idle < activity_end. */
+    boot_env(300, 300);
+    view_post(XIAOTAI_UI_VIEW_OPEN, 0);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE);
+    vt_reset();
+    view_post(XIAOTAI_UI_VIEW_CLOSE, snap_now().view.generation);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE && !xiaotai_activity_active());
+    assert_strict_view_teardown_order(true, true, true, false);
+
+    /* 4b. Subscribe-14 failure rollback: no pump, media_stop < rtc_idle < activity_end. */
+    boot_env(300, 300);
+    vt_reset();
+    g_cloud.rtc_sub_audio_err = XIAOTAI_FAIL;
+    view_post(XIAOTAI_UI_VIEW_OPEN, 0);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE && !xiaotai_activity_active());
+    assert_strict_view_teardown_order(false, false, true, false);
+
+    /* 4c. Preemption revocation (AI_START, ROOM_JOIN, ANSWER): strict 5-step order before new activity_begin. */
+    boot_env(500, 500);
+    g_cloud.auto_ai_handshake = true;
+    view_post(XIAOTAI_UI_VIEW_OPEN, 0);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE);
+    vt_reset();
+    view_post(XIAOTAI_UI_AI_START, 0);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE && snap_now().ai.state == XIAOTAI_UI_SESSION_ACTIVE);
+    assert_strict_view_teardown_order(true, true, true, true);
+    view_post(XIAOTAI_UI_AI_STOP, snap_now().ai.generation);
+
+    boot_env(500, 500);
+    g_cloud.assigned_room = (xiaotai_cloud_service_room){
+        .id = "room-p1-4-r", .code = "334455", .version = 1, .assigned = true,
+    };
+    view_post(XIAOTAI_UI_VIEW_OPEN, 0);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE);
+    vt_reset();
+    view_post(XIAOTAI_UI_ROOM_JOIN, 0);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE &&
+           snap_now().room.state == XIAOTAI_UI_SESSION_CONNECTING);
+    assert_strict_view_teardown_order(true, true, true, true);
+    view_post(XIAOTAI_UI_ROOM_LEAVE, snap_now().room.generation);
+
+    boot_env(500, 500);
+    view_post(XIAOTAI_UI_VIEW_OPEN, 0);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE);
+    const xiaotai_cloud_service_call_signal call_in = {
+        .online_generation = 1U, .kind = XIAOTAI_CLOUD_SERVICE_CALL_INCOMING,
+        .room_id = "room-p1-4", .caller_id = "peer-p1-4", .video = false,
+    };
+    assert(xiaotai_live_feed_call_signal(&call_in) == XIAOTAI_OK);
+    settle();
+    vt_reset();
+    view_post(XIAOTAI_UI_ANSWER, snap_now().call.generation);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE && snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
+    assert_strict_view_teardown_order(true, true, true, true);
+    view_post(XIAOTAI_UI_HANGUP, snap_now().call.generation);
+
+    /* 4d. Re-entrant cancel during pump_start (end_in_pump): unsub_14 < pump_stop < media_stop < rtc_idle < activity_end. */
+    boot_env(300, 300);
+    vt_reset();
+    g_media.check_view = true;
+    g_media.end_in_pump = true;
+    view_post(XIAOTAI_UI_VIEW_OPEN, 0);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE && !xiaotai_activity_active());
+    assert_strict_view_teardown_order(true, true, true, false);
+
+    /* 4e. Re-entrant revocation during media.start & mid-subscribe: unsub_14/media_stop < rtc_idle. */
+    boot_env(300, 300);
+    vt_reset();
+    g_media.check_view = true;
+    g_media.revoke_in_start = true;
+    view_post(XIAOTAI_UI_VIEW_OPEN, 0);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE && !xiaotai_activity_active());
+    assert_strict_view_teardown_order(false, false, false, false);
+
+    boot_env(300, 300);
+    vt_reset();
+    g_cloud.revoke_in_sub_audio = true;
+    view_post(XIAOTAI_UI_VIEW_OPEN, 0);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE && !xiaotai_activity_active());
+    assert_strict_view_teardown_order(true, false, false, false);
+
+    /* 4f. BUSY RTC_IDLE drain on VIEW_CLOSE: activity_end MUST wait until second RTC_IDLE completes. */
+    boot_env(300, 300);
+    view_post(XIAOTAI_UI_VIEW_OPEN, 0);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE);
+    vt_reset();
+    g_cloud.busy_once = true;
+    view_post(XIAOTAI_UI_VIEW_CLOSE, snap_now().view.generation);
+    xiaotai_delay_ms(220U);
+    settle();
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE && !xiaotai_activity_active());
+    const int i_idle0 = vt_find_nth(VT_RTC_IDLE, 0U);
+    const int i_idle1 = vt_find_nth(VT_RTC_IDLE, 1U);
+    const int i_end = vt_first(VT_VIEW_ACTIVITY_END);
+    assert(vt_first(VT_UNSUB_14) < vt_first(VT_PUMP_STOP));
+    assert(vt_first(VT_PUMP_STOP) < vt_first(VT_MEDIA_STOP));
+    assert(vt_first(VT_MEDIA_STOP) < i_idle0 && i_idle0 < i_idle1 && i_idle1 < i_end);
+    puts("  [pass] p1_4_strict_teardown_order");
+}
+
 int main(int argc, char **argv)
 {
     const char *only = argc > 1 ? argv[1] : NULL;
@@ -3889,6 +4262,10 @@ int main(int argc, char **argv)
     }
     if (!only || !strcmp(only, "view")) test_view_start();
     if (!only || !strcmp(only, "view_intercom")) test_view_downlink_intercom();
+    if (!only || !strcmp(only, "p1_1")) test_p1_1_view_async_nonblocking_owner();
+    if (!only || !strcmp(only, "p1_2")) test_p1_2_view_no_stream10_before_sub14();
+    if (!only || !strcmp(only, "p1_3")) test_p1_3_real_entry_preemption();
+    if (!only || !strcmp(only, "p1_4")) test_p1_4_strict_teardown_order();
     if (!only || !strcmp(only, "frames")) test_view_frames();
     if (!only) {
         test_config_and_validation();

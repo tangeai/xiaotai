@@ -15,7 +15,7 @@
 
 #define LIVE_MAX_DEVICES 64U
 #define LIVE_QUEUE_CAP 32U
-#define LIVE_AI_IO_CAP 4U
+#define LIVE_AI_IO_CAP 6U
 #define LIVE_AI_CONNECT_TIMEOUT_MS 20000U
 #define LIVE_AI_HANDSHAKE_TIMEOUT_MS 10000U
 #define LIVE_RTC_DRAIN_RETRY_MS 80U
@@ -25,6 +25,8 @@ typedef enum {
     LIVE_CALL_SUBSCRIBE,
     LIVE_ROOM_COMMAND,
     LIVE_ROOM_LEAVE,
+    LIVE_VIEW_SUBSCRIBE,
+    LIVE_VIEW_UNSUBSCRIBE,
     LIVE_AI_IO_CONNECT,
     LIVE_AI_IO_HANDSHAKE,
     LIVE_AI_IO_SEND_CMD,
@@ -111,6 +113,25 @@ typedef struct {
     bool view_playback_disabled;
     bool view_audio_playback;
     bool view_audio_subscribed;
+    bool view_subscribing;
+    bool view_unsubscribing;
+    bool view_closing;
+    bool view_waiting_drain;
+    bool view_teardown_has_diag;
+    uint64_t view_teardown_biz_gen;
+    xiaotai_media_status_t view_teardown_orig_media;
+    xiaotai_err_t view_teardown_sub_err;
+    xiaotai_err_t view_teardown_pump_err;
+    bool view_sub_done_pending;
+    uint64_t view_sub_done_rtc_gen;
+    xiaotai_err_t view_sub_done_err;
+    bool view_sub_done_unsubscribed;
+    bool view_unsub_done_pending;
+    uint64_t view_unsub_done_rtc_gen;
+    bool view_preempt_pending;
+    xiaotai_ui_request_t view_preempt_req;
+    bool view_preempt_external;
+    uint64_t view_answer_handover_gen;
     uint64_t call_rtc_gen;
     uint64_t fg_rtc_gen;
     uint64_t draining_rtc_gen;

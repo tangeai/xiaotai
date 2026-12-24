@@ -84,6 +84,7 @@ static atomic_uint s_sub_audio_calls;
 static atomic_uint s_last_sub_audio_stream;
 static atomic_bool s_last_sub_audio_on;
 static atomic_int s_sub_audio_err;
+static atomic_bool s_inject_during_sub_audio;
 
 /* Wrapped xiaotai_media_take / xiaotai_media_submit instrumentation */
 static atomic_uint s_take_calls;
@@ -348,11 +349,24 @@ static xiaotai_err_t rtc_subscribe_audio_cb(void *self, xiaotai_rtc_conn_t conn,
                                             uint8_t stream, bool on, int *detail)
 {
     (void)self;
-    (void)conn;
     *detail = 0;
     atomic_store(&s_last_sub_audio_stream, stream);
     atomic_store(&s_last_sub_audio_on, on);
     atomic_fetch_add(&s_sub_audio_calls, 1U);
+    if (atomic_exchange(&s_inject_during_sub_audio, false)) {
+        uint8_t pcm[XIAOTAI_PCMA_UP_BYTES];
+        memset(pcm, 0x7A, sizeof(pcm));
+        xiaotai_rtc_frame_t w10 = {
+            .media = XIAOTAI_RTC_MEDIA_AUDIO, .stream = 10U,
+            .timestamp_ms = 5560U, .key = false, .codec = XIAOTAI_RTC_VIDEO_NONE,
+        };
+        s_rtc_up.on_frame(s_rtc_up.ctx, conn, &w10, pcm, sizeof(pcm));
+        xiaotai_rtc_frame_t w14 = {
+            .media = XIAOTAI_RTC_MEDIA_AUDIO, .stream = 14U,
+            .timestamp_ms = 5561U, .key = false, .codec = XIAOTAI_RTC_VIDEO_NONE,
+        };
+        s_rtc_up.on_frame(s_rtc_up.ctx, conn, &w14, pcm, sizeof(pcm));
+    }
     return (xiaotai_err_t)atomic_load(&s_sub_audio_err);
 }
 
@@ -836,7 +850,7 @@ int main(void)
     expect_rtc(13, RTC(ENDED));
     expect_rtc(13, RTC(CLOSED));
 
-    /* Failed subscribe on gen 14 must NOT alter fallback downlink routing; fresh gen starts unsubscribed. */
+    /* Failed subscribe on gen 14 must gate BOTH stream 14 and stream 10 (no misplay fallback to stream 10). */
     atomic_store(&s_sub_audio_calls, 0U);
     atomic_store(&s_sub_audio_err, (int)XIAOTAI_FAIL);
     assert(CS(rtc_start)(s, RTC(LISTEN), 14) == XIAOTAI_OK);
@@ -855,13 +869,62 @@ int main(void)
     atomic_store(&s_down_audio_stream, 10U);
     atomic_store(&s_inject_down_audio, true);
     s_rtc_cfg.wake(s_rtc_cfg.wake_ctx);
-    wait_u32(&s_submit_audio, sub_a_g14 + 1U);
-    assert(atomic_load(&s_last_submit_gen) == 14U);
+    xiaotai_delay_ms(40U);
+    assert(atomic_load(&s_submit_audio) == sub_a_g14);
     atomic_store(&s_sub_audio_err, (int)XIAOTAI_OK);
     assert(pump.stop(14) == XIAOTAI_OK);
     stop_rtc_and_drain(s, 14);
     expect_rtc(14, RTC(ENDED));
     expect_rtc(14, RTC(CLOSED));
+
+    /* ---- Case 10: Zero stream-10/14 misplay before subscribe 14 completes & after failed unsub ---- */
+    atomic_store(&s_sub_audio_calls, 0U);
+    atomic_store(&s_sub_audio_err, (int)XIAOTAI_OK);
+    assert(CS(rtc_start)(s, RTC(LISTEN), 15) == XIAOTAI_OK);
+    expect_rtc(15, RTC(READY));
+    assert(pump.start(15, 10, 11) == XIAOTAI_OK);
+    atomic_store(&s_accept_inbound, true);
+    s_rtc_cfg.wake(s_rtc_cfg.wake_ctx);
+    expect_rtc(15, RTC(CONNECTED));
+
+    /* Inject stream 10 & 14 while subscribe_audio(14, true) is in flight: BOTH MUST be blocked. */
+    const unsigned sub_a_g15 = atomic_load(&s_submit_audio);
+    atomic_store(&s_inject_during_sub_audio, true);
+    assert(CS(rtc_subscribe_audio)(s, 15, 14, true) == XIAOTAI_OK);
+    assert(atomic_load(&s_submit_audio) == sub_a_g15);
+
+    /* After subscribe 14 succeeds: stream 10 stays blocked, stream 14 delivers. */
+    atomic_store(&s_down_audio_stream, 10U);
+    atomic_store(&s_inject_down_audio, true);
+    s_rtc_cfg.wake(s_rtc_cfg.wake_ctx);
+    xiaotai_delay_ms(40U);
+    assert(atomic_load(&s_submit_audio) == sub_a_g15);
+
+    atomic_store(&s_down_audio_stream, 14U);
+    atomic_store(&s_inject_down_audio, true);
+    s_rtc_cfg.wake(s_rtc_cfg.wake_ctx);
+    wait_u32(&s_submit_audio, sub_a_g15 + 1U);
+    assert(atomic_load(&s_last_submit_gen) == 15U);
+
+    /* Even if backend unsubscribe returns error, both stream 14 and stream 10 MUST be sealed off. */
+    const unsigned sub_a_after_unsub = atomic_load(&s_submit_audio);
+    atomic_store(&s_sub_audio_err, (int)XIAOTAI_FAIL);
+    assert(CS(rtc_subscribe_audio)(s, 15, 14, false) == XIAOTAI_FAIL);
+    atomic_store(&s_sub_audio_err, (int)XIAOTAI_OK);
+    atomic_store(&s_down_audio_stream, 14U);
+    atomic_store(&s_inject_down_audio, true);
+    s_rtc_cfg.wake(s_rtc_cfg.wake_ctx);
+    xiaotai_delay_ms(40U);
+    atomic_store(&s_down_audio_stream, 10U);
+    atomic_store(&s_inject_down_audio, true);
+    s_rtc_cfg.wake(s_rtc_cfg.wake_ctx);
+    xiaotai_delay_ms(40U);
+    assert(atomic_load(&s_submit_audio) == sub_a_after_unsub);
+
+    assert(pump.stop(15) == XIAOTAI_OK);
+    stop_rtc_and_drain(s, 15);
+    expect_rtc(15, RTC(ENDED));
+    expect_rtc(15, RTC(CLOSED));
 
     assert(CS(session_destroy)(&s) == XIAOTAI_OK);
     xiaotai_http_host_set_responder(NULL, NULL, false);
