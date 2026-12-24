@@ -23,6 +23,7 @@ if(ESP_PLATFORM)
              "${dir}/ili9342c/ili9342c.c"
              "${dir}/esp-idf/power_gpio.c" "${dir}/esp-idf/network_wifi.c" "${dir}/esp-idf/display_spi_lcd.c"
              "${dir}/esp-idf/display_st7789.c" "${dir}/esp-idf/display_ssd1306.c"
+             "${dir}/../adapters/touch_gt911.c"
         INCLUDE_DIRS "${dir}/include"
         REQUIRES xiaotai_hal xiaotai_port
         PRIV_REQUIRES esp_lcd esp_driver_i2c esp_driver_spi esp_driver_gpio esp_driver_ledc esp_driver_i2s freertos
