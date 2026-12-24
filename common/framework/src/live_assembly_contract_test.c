@@ -70,59 +70,139 @@ CHECK(XIAOTAI_LIVE_ASSEMBLY_VERSION == 1U, "assembly version");
 CHECK(XIAOTAI_LIVE_SETUP_NAME_MAX == 33U, "setup name max");
 CHECK(XIAOTAI_LIVE_SETUP_ADDRESS_MAX == 48U, "setup address max");
 
-/* Neutral key edge bits for xiaotai_live_input_t.keys. */
+/* Neutral key edge bits for xiaotai_live_input_t.keys (7 standard user keys, bits 5..18). */
 CHECK(XIAOTAI_LIVE_KEY_PRESSED == (1U << 5), "key pressed bit");
 CHECK(XIAOTAI_LIVE_KEY_RELEASED == (1U << 6), "key released bit");
 CHECK(XIAOTAI_LIVE_KEY_VOL_UP_PRESSED == (1U << 7), "vol up pressed bit");
 CHECK(XIAOTAI_LIVE_KEY_VOL_UP_RELEASED == (1U << 8), "vol up released bit");
 CHECK(XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED == (1U << 9), "vol down pressed bit");
 CHECK(XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED == (1U << 10), "vol down released bit");
-CHECK((XIAOTAI_LIVE_KEY_PRESSED & XIAOTAI_LIVE_KEY_RELEASED) == 0U, "key bits disjoint");
-CHECK((XIAOTAI_LIVE_KEY_VOL_UP_PRESSED & XIAOTAI_LIVE_KEY_VOL_UP_RELEASED) == 0U,
-      "vol up key bits disjoint");
-CHECK((XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED & XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED) == 0U,
-      "vol down key bits disjoint");
-CHECK(((XIAOTAI_LIVE_KEY_PRESSED | XIAOTAI_LIVE_KEY_RELEASED) &
-       (XIAOTAI_LIVE_KEY_VOL_UP_PRESSED | XIAOTAI_LIVE_KEY_VOL_UP_RELEASED |
-        XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED | XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED)) == 0U,
-      "main and volume key bits disjoint");
-CHECK(((XIAOTAI_LIVE_KEY_VOL_UP_PRESSED | XIAOTAI_LIVE_KEY_VOL_UP_RELEASED) &
-       (XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED | XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED)) == 0U,
-      "vol up and vol down key bits disjoint");
-CHECK(XIAOTAI_LIVE_KEY_PRESSED != 0U && XIAOTAI_LIVE_KEY_RELEASED != 0U &&
-      XIAOTAI_LIVE_KEY_VOL_UP_PRESSED != 0U && XIAOTAI_LIVE_KEY_VOL_UP_RELEASED != 0U &&
-      XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED != 0U && XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED != 0U,
-      "key bits nonzero");
-CHECK((XIAOTAI_LIVE_KEY_PRESSED | XIAOTAI_LIVE_KEY_RELEASED) == ((1U << 5) | (1U << 6)),
-      "key bits mask");
-CHECK((XIAOTAI_LIVE_KEY_PRESSED | XIAOTAI_LIVE_KEY_RELEASED |
-       XIAOTAI_LIVE_KEY_VOL_UP_PRESSED | XIAOTAI_LIVE_KEY_VOL_UP_RELEASED |
-       XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED | XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED) ==
-          ((1U << 5) | (1U << 6) | (1U << 7) | (1U << 8) | (1U << 9) | (1U << 10)),
-      "all key bits mask");
+CHECK(XIAOTAI_LIVE_KEY_PTT_PRESSED == (1U << 11), "ptt pressed bit");
+CHECK(XIAOTAI_LIVE_KEY_PTT_RELEASED == (1U << 12), "ptt released bit");
+CHECK(XIAOTAI_LIVE_KEY_CALL_PRESSED == (1U << 13), "call pressed bit");
+CHECK(XIAOTAI_LIVE_KEY_CALL_RELEASED == (1U << 14), "call released bit");
+CHECK(XIAOTAI_LIVE_KEY_AUX1_PRESSED == (1U << 15), "aux1 pressed bit");
+CHECK(XIAOTAI_LIVE_KEY_AUX1_RELEASED == (1U << 16), "aux1 released bit");
+CHECK(XIAOTAI_LIVE_KEY_AUX2_PRESSED == (1U << 17), "aux2 pressed bit");
+CHECK(XIAOTAI_LIVE_KEY_AUX2_RELEASED == (1U << 18), "aux2 released bit");
+
+#define LIVE_IS_SINGLE_BIT(b) ((b) != 0U && (((b) & ((b) - 1U)) == 0U))
+
+#define LIVE_KEY_MAIN_MASK     (XIAOTAI_LIVE_KEY_PRESSED | XIAOTAI_LIVE_KEY_RELEASED)
+#define LIVE_KEY_VOL_UP_MASK   (XIAOTAI_LIVE_KEY_VOL_UP_PRESSED | XIAOTAI_LIVE_KEY_VOL_UP_RELEASED)
+#define LIVE_KEY_VOL_DOWN_MASK (XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED | XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED)
+#define LIVE_KEY_PTT_MASK      (XIAOTAI_LIVE_KEY_PTT_PRESSED | XIAOTAI_LIVE_KEY_PTT_RELEASED)
+#define LIVE_KEY_CALL_MASK     (XIAOTAI_LIVE_KEY_CALL_PRESSED | XIAOTAI_LIVE_KEY_CALL_RELEASED)
+#define LIVE_KEY_AUX1_MASK     (XIAOTAI_LIVE_KEY_AUX1_PRESSED | XIAOTAI_LIVE_KEY_AUX1_RELEASED)
+#define LIVE_KEY_AUX2_MASK     (XIAOTAI_LIVE_KEY_AUX2_PRESSED | XIAOTAI_LIVE_KEY_AUX2_RELEASED)
+#define LIVE_KEY_ALL_EDGE_MASK                                                                             \
+    (LIVE_KEY_MAIN_MASK | LIVE_KEY_VOL_UP_MASK | LIVE_KEY_VOL_DOWN_MASK | LIVE_KEY_PTT_MASK |              \
+     LIVE_KEY_CALL_MASK | LIVE_KEY_AUX1_MASK | LIVE_KEY_AUX2_MASK)
+#define LIVE_KEY_ALL_EDGE_SUM                                                                              \
+    (XIAOTAI_LIVE_KEY_PRESSED + XIAOTAI_LIVE_KEY_RELEASED + XIAOTAI_LIVE_KEY_VOL_UP_PRESSED +              \
+     XIAOTAI_LIVE_KEY_VOL_UP_RELEASED + XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED +                                \
+     XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED + XIAOTAI_LIVE_KEY_PTT_PRESSED + XIAOTAI_LIVE_KEY_PTT_RELEASED +   \
+     XIAOTAI_LIVE_KEY_CALL_PRESSED + XIAOTAI_LIVE_KEY_CALL_RELEASED + XIAOTAI_LIVE_KEY_AUX1_PRESSED +      \
+     XIAOTAI_LIVE_KEY_AUX1_RELEASED + XIAOTAI_LIVE_KEY_AUX2_PRESSED + XIAOTAI_LIVE_KEY_AUX2_RELEASED)
+
+CHECK(LIVE_IS_SINGLE_BIT(XIAOTAI_LIVE_KEY_PRESSED) && LIVE_IS_SINGLE_BIT(XIAOTAI_LIVE_KEY_RELEASED) &&
+      LIVE_IS_SINGLE_BIT(XIAOTAI_LIVE_KEY_VOL_UP_PRESSED) &&
+      LIVE_IS_SINGLE_BIT(XIAOTAI_LIVE_KEY_VOL_UP_RELEASED) &&
+      LIVE_IS_SINGLE_BIT(XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED) &&
+      LIVE_IS_SINGLE_BIT(XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED) &&
+      LIVE_IS_SINGLE_BIT(XIAOTAI_LIVE_KEY_PTT_PRESSED) &&
+      LIVE_IS_SINGLE_BIT(XIAOTAI_LIVE_KEY_PTT_RELEASED) &&
+      LIVE_IS_SINGLE_BIT(XIAOTAI_LIVE_KEY_CALL_PRESSED) &&
+      LIVE_IS_SINGLE_BIT(XIAOTAI_LIVE_KEY_CALL_RELEASED) &&
+      LIVE_IS_SINGLE_BIT(XIAOTAI_LIVE_KEY_AUX1_PRESSED) &&
+      LIVE_IS_SINGLE_BIT(XIAOTAI_LIVE_KEY_AUX1_RELEASED) &&
+      LIVE_IS_SINGLE_BIT(XIAOTAI_LIVE_KEY_AUX2_PRESSED) &&
+      LIVE_IS_SINGLE_BIT(XIAOTAI_LIVE_KEY_AUX2_RELEASED),
+      "each key edge bit is a single nonzero bit");
+
+/* Real non-overlapping accumulation across all 7 key pairs + exact sum == union. */
+#define LIVE_KEY_ACC1 (LIVE_KEY_MAIN_MASK)
+#define LIVE_KEY_ACC2 (LIVE_KEY_ACC1 | LIVE_KEY_VOL_UP_MASK)
+#define LIVE_KEY_ACC3 (LIVE_KEY_ACC2 | LIVE_KEY_VOL_DOWN_MASK)
+#define LIVE_KEY_ACC4 (LIVE_KEY_ACC3 | LIVE_KEY_PTT_MASK)
+#define LIVE_KEY_ACC5 (LIVE_KEY_ACC4 | LIVE_KEY_CALL_MASK)
+#define LIVE_KEY_ACC6 (LIVE_KEY_ACC5 | LIVE_KEY_AUX1_MASK)
+
+CHECK((XIAOTAI_LIVE_KEY_PRESSED & XIAOTAI_LIVE_KEY_RELEASED) == 0U &&
+      (XIAOTAI_LIVE_KEY_VOL_UP_PRESSED & XIAOTAI_LIVE_KEY_VOL_UP_RELEASED) == 0U &&
+      (XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED & XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED) == 0U &&
+      (XIAOTAI_LIVE_KEY_PTT_PRESSED & XIAOTAI_LIVE_KEY_PTT_RELEASED) == 0U &&
+      (XIAOTAI_LIVE_KEY_CALL_PRESSED & XIAOTAI_LIVE_KEY_CALL_RELEASED) == 0U &&
+      (XIAOTAI_LIVE_KEY_AUX1_PRESSED & XIAOTAI_LIVE_KEY_AUX1_RELEASED) == 0U &&
+      (XIAOTAI_LIVE_KEY_AUX2_PRESSED & XIAOTAI_LIVE_KEY_AUX2_RELEASED) == 0U,
+      "pressed/released pair bits disjoint");
+CHECK((LIVE_KEY_ACC1 & LIVE_KEY_VOL_UP_MASK) == 0U &&
+      (LIVE_KEY_ACC2 & LIVE_KEY_VOL_DOWN_MASK) == 0U &&
+      (LIVE_KEY_ACC3 & LIVE_KEY_PTT_MASK) == 0U &&
+      (LIVE_KEY_ACC4 & LIVE_KEY_CALL_MASK) == 0U &&
+      (LIVE_KEY_ACC5 & LIVE_KEY_AUX1_MASK) == 0U &&
+      (LIVE_KEY_ACC6 & LIVE_KEY_AUX2_MASK) == 0U,
+      "all 7 key edge masks pairwise disjoint");
+CHECK(LIVE_KEY_ALL_EDGE_SUM == LIVE_KEY_ALL_EDGE_MASK,
+      "all 14 key edge bits pairwise disjoint (sum == union)");
+CHECK(LIVE_KEY_MAIN_MASK == ((1U << 5) | (1U << 6)), "main key bits mask");
+CHECK(LIVE_KEY_ALL_EDGE_MASK == 0x0007FFE0U, "all 14 key edge bits cover bits 5..18");
+CHECK((LIVE_KEY_ALL_EDGE_MASK & ~0x0007FFE0U) == 0U, "no out-of-range key edge bits");
 CHECK((~XIAOTAI_LIVE_KEY_PRESSED) > 0 && (~XIAOTAI_LIVE_KEY_RELEASED) > 0 &&
       (~XIAOTAI_LIVE_KEY_VOL_UP_PRESSED) > 0 && (~XIAOTAI_LIVE_KEY_VOL_UP_RELEASED) > 0 &&
-      (~XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED) > 0 && (~XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED) > 0,
-      "key bits unsigned");
-CHECK(sizeof(XIAOTAI_LIVE_KEY_PRESSED) <= sizeof(((xiaotai_live_input_t *)0)->keys) &&
-      sizeof(XIAOTAI_LIVE_KEY_RELEASED) <= sizeof(((xiaotai_live_input_t *)0)->keys) &&
-      sizeof(XIAOTAI_LIVE_KEY_VOL_UP_PRESSED) <= sizeof(((xiaotai_live_input_t *)0)->keys) &&
-      sizeof(XIAOTAI_LIVE_KEY_VOL_UP_RELEASED) <= sizeof(((xiaotai_live_input_t *)0)->keys) &&
-      sizeof(XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED) <= sizeof(((xiaotai_live_input_t *)0)->keys) &&
-      sizeof(XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED) <= sizeof(((xiaotai_live_input_t *)0)->keys),
-      "key bits fit keys mask");
-CHECK((uint32_t)(XIAOTAI_LIVE_KEY_PRESSED | XIAOTAI_LIVE_KEY_RELEASED |
-                 XIAOTAI_LIVE_KEY_VOL_UP_PRESSED | XIAOTAI_LIVE_KEY_VOL_UP_RELEASED |
-                 XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED | XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED) ==
-          (XIAOTAI_LIVE_KEY_PRESSED | XIAOTAI_LIVE_KEY_RELEASED |
-           XIAOTAI_LIVE_KEY_VOL_UP_PRESSED | XIAOTAI_LIVE_KEY_VOL_UP_RELEASED |
-           XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED | XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED),
-      "key bits exact in uint32_t");
-CHECK_EXPR_TYPE(((xiaotai_live_input_t *)0)->keys | XIAOTAI_LIVE_KEY_PRESSED |
-                    XIAOTAI_LIVE_KEY_RELEASED | XIAOTAI_LIVE_KEY_VOL_UP_PRESSED |
-                    XIAOTAI_LIVE_KEY_VOL_UP_RELEASED | XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED |
-                    XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED,
-                uint32_t);
+      (~XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED) > 0 && (~XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED) > 0 &&
+      (~XIAOTAI_LIVE_KEY_PTT_PRESSED) > 0 && (~XIAOTAI_LIVE_KEY_PTT_RELEASED) > 0 &&
+      (~XIAOTAI_LIVE_KEY_CALL_PRESSED) > 0 && (~XIAOTAI_LIVE_KEY_CALL_RELEASED) > 0 &&
+      (~XIAOTAI_LIVE_KEY_AUX1_PRESSED) > 0 && (~XIAOTAI_LIVE_KEY_AUX1_RELEASED) > 0 &&
+      (~XIAOTAI_LIVE_KEY_AUX2_PRESSED) > 0 && (~XIAOTAI_LIVE_KEY_AUX2_RELEASED) > 0,
+      "key edge bits unsigned");
+CHECK(sizeof(LIVE_KEY_ALL_EDGE_MASK) <= sizeof(((xiaotai_live_input_t *)0)->keys),
+      "key edge bits fit keys mask");
+CHECK((uint32_t)LIVE_KEY_ALL_EDGE_MASK == LIVE_KEY_ALL_EDGE_MASK, "key edge bits exact in uint32_t");
+CHECK_EXPR_TYPE(((xiaotai_live_input_t *)0)->keys | LIVE_KEY_ALL_EDGE_MASK, uint32_t);
+
+/* Declared key capability bits for xiaotai_live_display_t.declared_keys (bits 0..7). */
+CHECK(XIAOTAI_LIVE_KEY_CAPS_EXPLICIT == (1U << 0), "key caps explicit bit");
+CHECK(XIAOTAI_LIVE_KEY_CAP_MAIN == (1U << 1), "key cap main bit");
+CHECK(XIAOTAI_LIVE_KEY_CAP_VOL_UP == (1U << 2), "key cap vol up bit");
+CHECK(XIAOTAI_LIVE_KEY_CAP_VOL_DOWN == (1U << 3), "key cap vol down bit");
+CHECK(XIAOTAI_LIVE_KEY_CAP_PTT == (1U << 4), "key cap ptt bit");
+CHECK(XIAOTAI_LIVE_KEY_CAP_CALL == (1U << 5), "key cap call bit");
+CHECK(XIAOTAI_LIVE_KEY_CAP_AUX1 == (1U << 6), "key cap aux1 bit");
+CHECK(XIAOTAI_LIVE_KEY_CAP_AUX2 == (1U << 7), "key cap aux2 bit");
+
+#define LIVE_KEY_CAP_KEYS_MASK                                                                             \
+    (XIAOTAI_LIVE_KEY_CAP_MAIN | XIAOTAI_LIVE_KEY_CAP_VOL_UP | XIAOTAI_LIVE_KEY_CAP_VOL_DOWN |             \
+     XIAOTAI_LIVE_KEY_CAP_PTT | XIAOTAI_LIVE_KEY_CAP_CALL | XIAOTAI_LIVE_KEY_CAP_AUX1 |                    \
+     XIAOTAI_LIVE_KEY_CAP_AUX2)
+#define LIVE_KEY_CAP_ALL_MASK (XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | LIVE_KEY_CAP_KEYS_MASK)
+#define LIVE_KEY_CAP_ALL_SUM                                                                               \
+    (XIAOTAI_LIVE_KEY_CAPS_EXPLICIT + XIAOTAI_LIVE_KEY_CAP_MAIN + XIAOTAI_LIVE_KEY_CAP_VOL_UP +            \
+     XIAOTAI_LIVE_KEY_CAP_VOL_DOWN + XIAOTAI_LIVE_KEY_CAP_PTT + XIAOTAI_LIVE_KEY_CAP_CALL +                \
+     XIAOTAI_LIVE_KEY_CAP_AUX1 + XIAOTAI_LIVE_KEY_CAP_AUX2)
+
+CHECK(LIVE_IS_SINGLE_BIT(XIAOTAI_LIVE_KEY_CAPS_EXPLICIT) &&
+      LIVE_IS_SINGLE_BIT(XIAOTAI_LIVE_KEY_CAP_MAIN) &&
+      LIVE_IS_SINGLE_BIT(XIAOTAI_LIVE_KEY_CAP_VOL_UP) &&
+      LIVE_IS_SINGLE_BIT(XIAOTAI_LIVE_KEY_CAP_VOL_DOWN) &&
+      LIVE_IS_SINGLE_BIT(XIAOTAI_LIVE_KEY_CAP_PTT) &&
+      LIVE_IS_SINGLE_BIT(XIAOTAI_LIVE_KEY_CAP_CALL) &&
+      LIVE_IS_SINGLE_BIT(XIAOTAI_LIVE_KEY_CAP_AUX1) &&
+      LIVE_IS_SINGLE_BIT(XIAOTAI_LIVE_KEY_CAP_AUX2),
+      "each key cap bit is a single nonzero bit");
+CHECK(LIVE_KEY_CAP_ALL_MASK == 0xFFU, "all 8 key cap bits cover bits 0..7");
+CHECK((LIVE_KEY_CAP_ALL_MASK & ~0xFFU) == 0U, "no out-of-range key cap bits");
+/* EXPLICIT alone uniquely expresses keys: [] (0 keys), distinct from legacy 0U zero-init. */
+CHECK(XIAOTAI_LIVE_KEY_CAPS_EXPLICIT != 0U, "explicit zero-key distinct from legacy 0");
+CHECK((XIAOTAI_LIVE_KEY_CAPS_EXPLICIT & LIVE_KEY_CAP_KEYS_MASK) == 0U,
+      "explicit bit disjoint from key cap bits");
+CHECK(LIVE_KEY_CAP_ALL_SUM == LIVE_KEY_CAP_ALL_MASK,
+      "all 8 key cap bits pairwise disjoint (sum == union)");
+CHECK((~XIAOTAI_LIVE_KEY_CAPS_EXPLICIT) > 0 && (~LIVE_KEY_CAP_KEYS_MASK) > 0, "key cap bits unsigned");
+CHECK(sizeof(LIVE_KEY_CAP_ALL_MASK) <= sizeof(((xiaotai_live_display_t *)0)->declared_keys),
+      "key cap bits fit declared_keys");
+CHECK((uint32_t)LIVE_KEY_CAP_ALL_MASK == LIVE_KEY_CAP_ALL_MASK, "key cap bits exact in uint32_t");
+CHECK_EXPR_TYPE(((xiaotai_live_display_t *)0)->declared_keys | LIVE_KEY_CAP_ALL_MASK, uint32_t);
 
 /* Input value struct: fields, types, layout and alignment. */
 CHECK_FIELD_TYPE(xiaotai_live_input_t, keys, uint32_t);
@@ -143,15 +223,102 @@ CHECK_FIELD_TYPE(xiaotai_live_display_t, strip_rows, uint16_t);
 CHECK_FIELD_TYPE(xiaotai_live_display_t, swap_bytes, bool);
 CHECK_FIELD_TYPE(xiaotai_live_display_t, present, xiaotai_expected_present_fn);
 CHECK_FIELD_TYPE(xiaotai_live_display_t, poll, xiaotai_expected_poll_fn);
+CHECK_FIELD_TYPE(xiaotai_live_display_t, declared_keys, uint32_t);
+#define LIVE_DISPLAY_ALIGN                                                                                 \
+    (ALIGNOF(xiaotai_expected_present_fn) > ALIGNOF(uint32_t) ? ALIGNOF(xiaotai_expected_present_fn)       \
+                                                              : ALIGNOF(uint32_t))
+#define LIVE_DISPLAY_RAW_SIZE                                                                              \
+    (8U + sizeof(xiaotai_expected_present_fn) + sizeof(xiaotai_expected_poll_fn) + sizeof(uint32_t))
+#define LIVE_DISPLAY_ALIGNED_SIZE                                                                          \
+    (((LIVE_DISPLAY_RAW_SIZE + LIVE_DISPLAY_ALIGN - 1U) / LIVE_DISPLAY_ALIGN) * LIVE_DISPLAY_ALIGN)
 CHECK(offsetof(xiaotai_live_display_t, width) == 0 &&
       offsetof(xiaotai_live_display_t, height) == 2 &&
       offsetof(xiaotai_live_display_t, strip_rows) == 4 &&
       offsetof(xiaotai_live_display_t, swap_bytes) == 6 &&
       offsetof(xiaotai_live_display_t, present) == 8 &&
       offsetof(xiaotai_live_display_t, poll) == 8 + sizeof(xiaotai_expected_present_fn) &&
-      sizeof(xiaotai_live_display_t) == 8 + sizeof(xiaotai_expected_present_fn) +
-                                        sizeof(xiaotai_expected_poll_fn) &&
-      ALIGNOF(xiaotai_live_display_t) == ALIGNOF(xiaotai_expected_present_fn), "display layout");
+      offsetof(xiaotai_live_display_t, declared_keys) ==
+          8 + sizeof(xiaotai_expected_present_fn) + sizeof(xiaotai_expected_poll_fn) &&
+      sizeof(xiaotai_live_display_t) == LIVE_DISPLAY_ALIGNED_SIZE &&
+      ALIGNOF(xiaotai_live_display_t) == LIVE_DISPLAY_ALIGN, "display layout");
+
+/* Legacy zero-initialization leaves declared_keys == 0U (unspecified, non-EXPLICIT);
+ * EXPLICIT keyless board keeps geometry/callbacks zeroed with declared_keys == EXPLICIT. */
+#ifdef __cplusplus
+constexpr xiaotai_live_display_t xiaotai_live_display_legacy_zero{};
+constexpr xiaotai_live_display_t xiaotai_live_display_explicit_keyless{
+    0U, 0U, 0U, false, nullptr, nullptr, XIAOTAI_LIVE_KEY_CAPS_EXPLICIT,
+};
+CHECK(xiaotai_live_display_legacy_zero.width == 0U &&
+      xiaotai_live_display_legacy_zero.height == 0U &&
+      xiaotai_live_display_legacy_zero.strip_rows == 0U &&
+      !xiaotai_live_display_legacy_zero.swap_bytes &&
+      xiaotai_live_display_legacy_zero.present == nullptr &&
+      xiaotai_live_display_legacy_zero.poll == nullptr &&
+      xiaotai_live_display_legacy_zero.declared_keys == 0U &&
+      (xiaotai_live_display_legacy_zero.declared_keys & XIAOTAI_LIVE_KEY_CAPS_EXPLICIT) == 0U,
+      "legacy zero-init display fields");
+CHECK(xiaotai_live_display_explicit_keyless.width == 0U &&
+      xiaotai_live_display_explicit_keyless.height == 0U &&
+      xiaotai_live_display_explicit_keyless.strip_rows == 0U &&
+      !xiaotai_live_display_explicit_keyless.swap_bytes &&
+      xiaotai_live_display_explicit_keyless.present == nullptr &&
+      xiaotai_live_display_explicit_keyless.poll == nullptr &&
+      xiaotai_live_display_explicit_keyless.declared_keys == XIAOTAI_LIVE_KEY_CAPS_EXPLICIT &&
+      (xiaotai_live_display_explicit_keyless.declared_keys & LIVE_KEY_CAP_KEYS_MASK) == 0U,
+      "explicit keyless display fields");
+#endif
+
+/* Exported runtime verifier: inspects actual field values in both C11 and C++17
+ * without leaving unneeded internal-linkage declarations under Apple Clang. */
+#ifdef __cplusplus
+extern "C"
+#endif
+bool xiaotai_live_assembly_contract_check_init(void);
+
+#ifdef __cplusplus
+extern "C"
+#endif
+bool xiaotai_live_assembly_contract_check_init(void)
+{
+#ifdef __cplusplus
+    const xiaotai_live_display_t legacy_zero{};
+    const xiaotai_live_display_t explicit_keyless{
+        0U, 0U, 0U, false, nullptr, nullptr, XIAOTAI_LIVE_KEY_CAPS_EXPLICIT,
+    };
+#else
+    const xiaotai_live_display_t legacy_zero = {0};
+    const xiaotai_live_display_t legacy_designated = {.width = 320U, .height = 240U};
+    const xiaotai_live_display_t explicit_keyless = {
+        .declared_keys = XIAOTAI_LIVE_KEY_CAPS_EXPLICIT,
+    };
+    if (legacy_designated.width != 320U || legacy_designated.height != 240U ||
+        legacy_designated.strip_rows != 0U || legacy_designated.swap_bytes ||
+        legacy_designated.present != NULL || legacy_designated.poll != NULL ||
+        legacy_designated.declared_keys != 0U ||
+        (legacy_designated.declared_keys & XIAOTAI_LIVE_KEY_CAPS_EXPLICIT) != 0U) {
+        return false;
+    }
+#endif
+    if (legacy_zero.width != 0U || legacy_zero.height != 0U || legacy_zero.strip_rows != 0U ||
+        legacy_zero.swap_bytes || legacy_zero.present != NULL || legacy_zero.poll != NULL ||
+        legacy_zero.declared_keys != 0U ||
+        (legacy_zero.declared_keys & XIAOTAI_LIVE_KEY_CAPS_EXPLICIT) != 0U) {
+        return false;
+    }
+    if (explicit_keyless.width != 0U || explicit_keyless.height != 0U ||
+        explicit_keyless.strip_rows != 0U || explicit_keyless.swap_bytes ||
+        explicit_keyless.present != NULL || explicit_keyless.poll != NULL ||
+        explicit_keyless.declared_keys != XIAOTAI_LIVE_KEY_CAPS_EXPLICIT ||
+        (explicit_keyless.declared_keys & LIVE_KEY_CAP_KEYS_MASK) != 0U) {
+        return false;
+    }
+    return true;
+}
+
+#ifdef XIAOTAI_LIVE_ASSEMBLY_CONTRACT_RUN_MAIN
+int main(void) { return xiaotai_live_assembly_contract_check_init() ? 0 : 1; }
+#endif
 
 /* Network snapshot struct and callback typedef. */
 CHECK_FIELD_TYPE(xiaotai_live_network_t, generation, uint32_t);
