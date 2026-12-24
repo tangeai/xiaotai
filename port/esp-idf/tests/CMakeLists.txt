@@ -28,3 +28,4 @@ xiaotai_host_test(port_gpio_kvro_idf
                           ../../host/os.c ../../host/mem.c ../../tests/chip_suite.c
                   INCLUDE_ONLY xiaotai_port LINK pthread
                   INCLUDE gpio_kvro_idf ../include ../../common ../../tests)
+target_link_options(port_gpio_kvro_idf PRIVATE "LINKER:--wrap=xiaotai_mem_has_external")

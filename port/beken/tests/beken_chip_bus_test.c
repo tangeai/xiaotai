@@ -86,6 +86,8 @@ static struct {
     gpio_config_t gpio_configs[64];
     int gpio_set_config_calls[64];
     int gpio_disable_pull_calls[64];
+    int gpio_disable_output_calls[64];
+    int gpio_disable_irq_calls[64];
     int gpio_unmap_calls[64];
     bk_err_t gpio_unmap_next_err;
     bk_err_t gpio_set_config_next_err;
@@ -304,7 +306,11 @@ bk_err_t gpio_dev_unmap(gpio_id_t id)
     return BK_OK;
 }
 bk_err_t bk_gpio_enable_output(gpio_id_t id) { (void)id; return BK_OK; }
-bk_err_t bk_gpio_disable_output(gpio_id_t id) { (void)id; return BK_OK; }
+bk_err_t bk_gpio_disable_output(gpio_id_t id)
+{
+    if (id < 64U) ++m.gpio_disable_output_calls[id];
+    return BK_OK;
+}
 bk_err_t bk_gpio_enable_input(gpio_id_t id) { (void)id; return BK_OK; }
 bk_err_t bk_gpio_disable_pull(gpio_id_t id)
 {
@@ -337,7 +343,14 @@ bk_err_t bk_gpio_set_interrupt_type(gpio_id_t id, gpio_int_type_t type)
 }
 bk_err_t bk_gpio_register_isr(gpio_id_t id, gpio_isr_t isr) { if (id < 64U) m.gpio_isrs[id] = isr; return BK_OK; }
 bk_err_t bk_gpio_enable_interrupt(gpio_id_t id) { if (id < 64U) m.gpio_irq_enabled[id] = true; return BK_OK; }
-bk_err_t bk_gpio_disable_interrupt(gpio_id_t id) { if (id < 64U) m.gpio_irq_enabled[id] = false; return BK_OK; }
+bk_err_t bk_gpio_disable_interrupt(gpio_id_t id)
+{
+    if (id < 64U) {
+        m.gpio_irq_enabled[id] = false;
+        ++m.gpio_disable_irq_calls[id];
+    }
+    return BK_OK;
+}
 
 bk_err_t bk_pwm_init(pwm_chan_t ch, const pwm_init_config_t *cfg)
 {
@@ -935,11 +948,17 @@ static void test_gpio_dual_edge_pwm_display_pcm_codec(void)
     assert(gpio->open(9U, XIAOTAI_GPIO_INPUT_PULL_UP, 0U, 100U, &sent) == XIAOTAI_ERR_NOT_SUPPORTED &&
            sent == (xiaotai_gpio_t *)(uintptr_t)0xDEADBEEFU);
     const int unmap_before = m.gpio_unmap_calls[9];
+    const int dis_irq_before = m.gpio_disable_irq_calls[9];
+    const int dis_pull_before = m.gpio_disable_pull_calls[9];
+    const int dis_out_before = m.gpio_disable_output_calls[9];
     m.gpio_set_config_next_err = BK_ERR_GPIO_INVALID_MODE;
     assert(gpio->open(9U, XIAOTAI_GPIO_INPUT_PULL_DOWN, 0U, 100U, &sent) == XIAOTAI_ERR_NOT_SUPPORTED &&
            sent == (xiaotai_gpio_t *)(uintptr_t)0xDEADBEEFU);
-    /* Rollback calls gpio_dev_unmap twice (initial + rollback) and frees reservation. */
+    /* P2: Rollback matches bus_pin_reset (disable irq/pull/output + unmap) and frees reservation. */
     assert(m.gpio_unmap_calls[9] == unmap_before + 2);
+    assert(m.gpio_disable_irq_calls[9] == dis_irq_before + 1);
+    assert(m.gpio_disable_pull_calls[9] == dis_pull_before + 1);
+    assert(m.gpio_disable_output_calls[9] == dis_out_before + 1);
 
     /* NO_PULL, PULL_UP, PULL_DOWN configure io_mode/pull_mode/func_mode together. */
     static const struct { uint32_t dir; gpio_pull_mode_t pull; } pull_cases[] = {

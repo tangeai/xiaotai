@@ -292,6 +292,19 @@ static void test_pwm(void)
     assert(!p->close(d) && !bus_host_level(0));
     assert(!gpio->open(0, 1, 0, 0, &g) && !gpio->write(g, 1, 0) && !gpio->close(g));
 }
+typedef struct {
+    const xiaotai_kv_ro_ops_t *ops;
+    xiaotai_err_t result;
+    char out[32];
+} kvro_holder_t;
+
+static void *kvro_holder_thread(void *arg)
+{
+    kvro_holder_t *h = (kvro_holder_t *)arg;
+    h->result = h->ops->get_str("launcher", "wifi", "ssid", h->out, sizeof(h->out), UINT32_MAX);
+    return NULL;
+}
+
 static void test_kv_ro(void)
 {
     const xiaotai_chip_cap_t *cap = xiaotai_chip_query(XIAOTAI_CHIP_KV_RO);
@@ -365,6 +378,33 @@ static void test_kv_ro(void)
     xiaotai_kv_ro_host_fail(XIAOTAI_FAIL);
     assert(kv->get_str("launcher", "wifi", "ssid", buf, sizeof(buf), 100U) == XIAOTAI_FAIL);
     assert(memcmp(buf, untouched, sizeof(buf)) == 0);
+    xiaotai_kv_ro_host_fail(XIAOTAI_OK);
+
+    /* P1-1: Concurrent lock contention honors timeout_ms (0 poll & finite ms) and preserves out. */
+    kvro_holder_t holder = {.ops = kv, .result = XIAOTAI_FAIL};
+    xiaotai_kv_ro_host_gate(false);
+    pthread_t th;
+    assert(pthread_create(&th, NULL, kvro_holder_thread, &holder) == 0);
+    assert(xiaotai_kv_ro_host_wait_held(1000U));
+
+    memset(buf, 0x5A, sizeof(buf));
+    const int64_t t0 = xiaotai_time_us();
+    assert(kv->get_str("factory", "wifi", "ssid", buf, sizeof(buf), 0U) == XIAOTAI_ERR_TIMEOUT);
+    assert((xiaotai_time_us() - t0) / 1000 < 200);
+    assert(memcmp(buf, untouched, sizeof(buf)) == 0);
+
+    const int64_t t1 = xiaotai_time_us();
+    assert(kv->get_str("factory", "wifi", "ssid", buf, sizeof(buf), 25U) == XIAOTAI_ERR_TIMEOUT);
+    const int64_t dt_ms = (xiaotai_time_us() - t1) / 1000;
+    assert(dt_ms >= 15 && dt_ms < 500);
+    assert(memcmp(buf, untouched, sizeof(buf)) == 0);
+
+    xiaotai_kv_ro_host_gate(true);
+    assert(pthread_join(th, NULL) == 0);
+    assert(holder.result == XIAOTAI_OK && strcmp(holder.out, "LauncherHost") == 0);
+    assert(kv->get_str("factory", "wifi", "ssid", buf, sizeof(buf), 100U) == XIAOTAI_OK);
+    assert(strcmp(buf, "FactoryHost") == 0);
+
     xiaotai_kv_ro_host_clear();
     xiaotai_kv_host_clear();
 }

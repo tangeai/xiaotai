@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MIT
 /* Host read-only named partition KV store (xiaotai/port/kv_ro.h).
  * Completely isolated from default KV (port/host/kv_memory.c): never falls back
- * to default KV, never modifies caller output buffer on failure, and never logs
- * stored values. */
+ * to default KV, honors timeout_ms budget (0 polls, UINT32_MAX waits forever),
+ * never modifies caller output buffer on failure, and never logs stored values. */
 #include "bus_internal.h"
 #include "xiaotai_kv_host.h"
 
 #include <pthread.h>
 #include <string.h>
+#include <time.h>
 
 #define KV_RO_HOST_ENTRIES 16U
 #define KV_RO_HOST_PART_MAX 16U
@@ -22,9 +23,29 @@ typedef struct {
     char value[KV_RO_HOST_VALUE_STORAGE];
 } kv_ro_entry_t;
 
-static pthread_mutex_t s_ro_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_once_t s_ro_once = PTHREAD_ONCE_INIT;
+static xiaotai_mutex_t s_ro_mutex;
+static xiaotai_err_t s_ro_init_err = XIAOTAI_OK;
 static kv_ro_entry_t s_ro_entries[KV_RO_HOST_ENTRIES];
 static xiaotai_err_t s_ro_fail = XIAOTAI_OK;
+
+/* Test gate controls so concurrent timeout tests can hold s_ro_mutex. */
+static pthread_mutex_t s_gate_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t s_gate_changed = PTHREAD_COND_INITIALIZER;
+static bool s_gate_closed;
+static bool s_gate_held;
+
+static void ro_mutex_init_once(void)
+{
+    s_ro_init_err = xiaotai_mutex_init(&s_ro_mutex);
+}
+
+static xiaotai_err_t ro_lock(uint32_t timeout_ms)
+{
+    pthread_once(&s_ro_once, ro_mutex_init_once);
+    if (s_ro_init_err != XIAOTAI_OK) return s_ro_init_err;
+    return xiaotai_mutex_lock(&s_ro_mutex, timeout_ms) ? XIAOTAI_OK : XIAOTAI_ERR_TIMEOUT;
+}
 
 static void wipe_bytes(void *ptr, size_t len)
 {
@@ -50,7 +71,9 @@ xiaotai_err_t xiaotai_kv_ro_host_set_str(const char *partition, const char *spac
     const size_t len = strlen(value) + 1U;
     if (len > KV_RO_HOST_VALUE_STORAGE) return XIAOTAI_ERR_INVALID_SIZE;
 
-    pthread_mutex_lock(&s_ro_lock);
+    const xiaotai_err_t lock_err = ro_lock(XIAOTAI_WAIT_FOREVER);
+    if (lock_err != XIAOTAI_OK) return lock_err;
+
     kv_ro_entry_t *slot = NULL;
     for (unsigned i = 0U; i < KV_RO_HOST_ENTRIES; ++i) {
         if (s_ro_entries[i].used &&
@@ -65,7 +88,7 @@ xiaotai_err_t xiaotai_kv_ro_host_set_str(const char *partition, const char *spac
         }
     }
     if (!slot) {
-        pthread_mutex_unlock(&s_ro_lock);
+        xiaotai_mutex_unlock(&s_ro_mutex);
         return XIAOTAI_ERR_NO_MEM;
     }
     wipe_bytes(slot, sizeof(*slot));
@@ -75,29 +98,55 @@ xiaotai_err_t xiaotai_kv_ro_host_set_str(const char *partition, const char *spac
     strcpy(slot->key, key);
     memcpy(slot->value, value, len);
     slot->size = len;
-    pthread_mutex_unlock(&s_ro_lock);
+    xiaotai_mutex_unlock(&s_ro_mutex);
     return XIAOTAI_OK;
 }
 
 void xiaotai_kv_ro_host_fail(xiaotai_err_t error)
 {
-    pthread_mutex_lock(&s_ro_lock);
+    if (ro_lock(XIAOTAI_WAIT_FOREVER) != XIAOTAI_OK) return;
     s_ro_fail = error;
-    pthread_mutex_unlock(&s_ro_lock);
+    xiaotai_mutex_unlock(&s_ro_mutex);
+}
+
+void xiaotai_kv_ro_host_gate(bool open)
+{
+    pthread_mutex_lock(&s_gate_lock);
+    s_gate_closed = !open;
+    pthread_cond_broadcast(&s_gate_changed);
+    pthread_mutex_unlock(&s_gate_lock);
+}
+
+bool xiaotai_kv_ro_host_wait_held(uint32_t timeout_ms)
+{
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec += timeout_ms / 1000U;
+    until.tv_nsec += (long)(timeout_ms % 1000U) * 1000000L;
+    if (until.tv_nsec >= 1000000000L) {
+        until.tv_sec += 1;
+        until.tv_nsec -= 1000000000L;
+    }
+    pthread_mutex_lock(&s_gate_lock);
+    while (!s_gate_held && pthread_cond_timedwait(&s_gate_changed, &s_gate_lock, &until) == 0) {
+    }
+    const bool held = s_gate_held;
+    pthread_mutex_unlock(&s_gate_lock);
+    return held;
 }
 
 void xiaotai_kv_ro_host_clear(void)
 {
-    pthread_mutex_lock(&s_ro_lock);
+    xiaotai_kv_ro_host_gate(true);
+    if (ro_lock(XIAOTAI_WAIT_FOREVER) != XIAOTAI_OK) return;
     wipe_bytes(s_ro_entries, sizeof(s_ro_entries));
     s_ro_fail = XIAOTAI_OK;
-    pthread_mutex_unlock(&s_ro_lock);
+    xiaotai_mutex_unlock(&s_ro_mutex);
 }
 
 static xiaotai_err_t host_kv_ro_get_str(const char *partition, const char *space, const char *key,
                                         char *out, size_t capacity, uint32_t timeout_ms)
 {
-    (void)timeout_ms;
     if (!out || capacity == 0U || !valid_names(partition, space, key)) {
         return XIAOTAI_ERR_INVALID_ARG;
     }
@@ -105,8 +154,26 @@ static xiaotai_err_t host_kv_ro_get_str(const char *partition, const char *space
         return XIAOTAI_ERR_INVALID_STATE;
     }
 
-    pthread_mutex_lock(&s_ro_lock);
-    xiaotai_err_t rc = s_ro_fail;
+    const bus_budget b = budget_start(timeout_ms);
+    xiaotai_err_t rc = ro_lock(remaining(b));
+    if (rc != XIAOTAI_OK) return rc;
+
+    /* Hold s_ro_mutex while test gate is closed to exercise concurrent timeout_ms. */
+    pthread_mutex_lock(&s_gate_lock);
+    while (s_gate_closed) {
+        s_gate_held = true;
+        pthread_cond_broadcast(&s_gate_changed);
+        pthread_cond_wait(&s_gate_changed, &s_gate_lock);
+    }
+    s_gate_held = false;
+    pthread_mutex_unlock(&s_gate_lock);
+
+    if (expired(b)) {
+        xiaotai_mutex_unlock(&s_ro_mutex);
+        return XIAOTAI_ERR_TIMEOUT;
+    }
+
+    rc = s_ro_fail;
     if (rc == XIAOTAI_OK) {
         rc = XIAOTAI_ERR_NOT_FOUND;
         for (unsigned i = 0U; i < KV_RO_HOST_ENTRIES; ++i) {
@@ -125,7 +192,7 @@ static xiaotai_err_t host_kv_ro_get_str(const char *partition, const char *space
             break;
         }
     }
-    pthread_mutex_unlock(&s_ro_lock);
+    xiaotai_mutex_unlock(&s_ro_mutex);
     return rc;
 }
 

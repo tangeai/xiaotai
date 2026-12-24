@@ -195,6 +195,14 @@ BaseType_t xTaskCreate(TaskFunction_t fn, const char *name, uint32_t stack, void
     return pdPASS;
 }
 
+/* Wrap xiaotai_mem_has_external() so we can spawn an external-stack (PSRAM)
+ * caller task and verify NVS always runs on an internal-RAM stack worker. */
+static atomic_bool s_sim_external_ram;
+bool __wrap_xiaotai_mem_has_external(void)
+{
+    return atomic_load_explicit(&s_sim_external_ram, memory_order_acquire);
+}
+
 /* ----------------------------------------------------- mock IDF NVS */
 
 typedef struct {
@@ -258,6 +266,8 @@ static bool any_part_inited(void)
 esp_err_t nvs_flash_init_partition(const char *partition_label)
 {
     assert(partition_label != NULL);
+    /* P0-2: NVS/Flash init must always run on an internal-RAM stack. */
+    assert(xiaotai_require_internal_stack("mock_nvs_init") == XIAOTAI_OK);
     if (s_nvs.next_init_err != ESP_OK) {
         esp_err_t rc = s_nvs.next_init_err;
         s_nvs.next_init_err = ESP_OK;
@@ -272,11 +282,10 @@ esp_err_t nvs_flash_init_partition(const char *partition_label)
 
 esp_err_t nvs_flash_deinit_partition(const char *partition_label)
 {
-    assert(partition_label != NULL);
     mock_part_t *p = find_part(partition_label);
-    if (!p || !p->initialized) return ESP_ERR_NVS_NOT_INITIALIZED;
-    ++p->deinit_calls;
-    p->initialized = false;
+    if (p) ++p->deinit_calls;
+    /* P0-1: kv_ro must NEVER deinit a partition (destroys active NVS handles). */
+    assert(0 && "kv_ro must never call nvs_flash_deinit_partition");
     return ESP_OK;
 }
 
@@ -293,6 +302,7 @@ esp_err_t nvs_open_from_partition(const char *part_name, const char *namespace_n
                                   nvs_open_mode_t open_mode, nvs_handle_t *out_handle)
 {
     assert(part_name && namespace_name && out_handle);
+    assert(xiaotai_require_internal_stack("mock_nvs_open") == XIAOTAI_OK);
     ++s_nvs.open_calls;
     if (open_mode != NVS_READONLY) {
         ++s_nvs.open_rw_calls;
@@ -328,6 +338,7 @@ esp_err_t nvs_open_from_partition(const char *part_name, const char *namespace_n
 esp_err_t nvs_get_str(nvs_handle_t handle, const char *key, char *out_value, size_t *length)
 {
     assert(handle >= 1 && handle <= 8 && s_nvs.handles[handle - 1].open && key && length);
+    assert(xiaotai_require_internal_stack("mock_nvs_get_str") == XIAOTAI_OK);
     const mock_nvs_handle_t *h = &s_nvs.handles[handle - 1];
     if (out_value != NULL) {
         atomic_store(&s_nvs.in_get, true);
@@ -515,15 +526,20 @@ static void test_idf_gpio_pull(void)
 
 typedef struct {
     const xiaotai_kv_ro_ops_t *ops;
+    xiaotai_signal_t done;
+    xiaotai_err_t caller_stack_check;
     xiaotai_err_t result;
     char out[32];
-} kvro_worker_t;
+} ext_stack_worker_t;
 
-static void *kvro_hold_worker(void *arg)
+static void ext_stack_task(void *arg)
 {
-    kvro_worker_t *w = (kvro_worker_t *)arg;
-    w->result = w->ops->get_str("launcher", "wifi", "ssid", w->out, sizeof(w->out), 2000U);
-    return NULL;
+    ext_stack_worker_t *w = (ext_stack_worker_t *)arg;
+    /* Prove this caller task really runs on an external (PSRAM) stack. */
+    w->caller_stack_check = xiaotai_require_internal_stack("caller_ext_stack");
+    w->result = w->ops->get_str("launcher", "wifi", "ssid", w->out, sizeof(w->out), 1000U);
+    xiaotai_signal_give(&w->done);
+    xiaotai_task_exit();
 }
 
 static void add_entry(int idx, const char *part, const char *space, const char *key,
@@ -590,11 +606,24 @@ static void test_idf_kv_ro(void)
     assert(memcmp(buf, expected_untouched, sizeof(buf)) == 0);
     assert(s_nvs.open_calls == 0);
 
-    /* 2. Reading uninitialized named partition initializes, reads NVS_READONLY, closes, and deinits. */
+    /* 2. P0-1: Reading uninitialized named partition initializes it ONCE, reads
+     *    NVS_READONLY, closes its own handle, and NEVER calls nvs_flash_deinit_partition. */
     assert(kv->get_str("launcher", "wifi", "ssid", buf, sizeof(buf), 100U) == XIAOTAI_OK);
     assert(strcmp(buf, "LauncherNet") == 0);
-    assert(s_nvs.parts[1].init_calls == 1 && s_nvs.parts[1].deinit_calls == 1 && !s_nvs.parts[1].initialized);
+    assert(s_nvs.parts[1].init_calls == 1 && s_nvs.parts[1].deinit_calls == 0 && s_nvs.parts[1].initialized);
     assert(s_nvs.parts[0].initialized && s_nvs.parts[0].deinit_calls == 0);
+
+    /* P0-1 regression: an external active NVS handle on the same partition remains
+     * completely valid across kv_ro->get_str() calls (no deinit / handle teardown). */
+    nvs_handle_t ext_launcher_h = 0;
+    assert(nvs_open_from_partition("launcher", "wifi", NVS_READONLY, &ext_launcher_h) == ESP_OK);
+    assert(kv->get_str("launcher", "wifi", "ssid", buf, sizeof(buf), 100U) == XIAOTAI_OK);
+    assert(strcmp(buf, "LauncherNet") == 0);
+    assert(s_nvs.parts[1].init_calls == 1 && s_nvs.parts[1].deinit_calls == 0 && s_nvs.parts[1].initialized);
+    assert(s_nvs.handles[ext_launcher_h - 1].open);
+    size_t ext_len = sizeof(buf);
+    assert(nvs_get_str(ext_launcher_h, "ssid", buf, &ext_len) == ESP_OK && strcmp(buf, "LauncherNet") == 0);
+    nvs_close(ext_launcher_h);
 
     /* 3. Exact capacity == strlen + 1 succeeds; capacity == strlen fails INVALID_SIZE & preserves out. */
     memset(buf, 0x5A, sizeof(buf));
@@ -608,11 +637,11 @@ static void test_idf_kv_ro(void)
     assert(kv->get_str("launcher", "wifi", "empty", buf, 1U, 100U) == XIAOTAI_OK);
     assert(buf[0] == '\0' && (unsigned char)buf[1] == 0x5AU);
 
-    /* 5. Multi-partition isolation: "factory" returns FactoryNet, missing partition returns NOT_FOUND
-     *    and NEVER falls back to default "nvs". */
+    /* 5. Multi-partition isolation: "factory" initializes once and stays initialized;
+     *    missing partition returns NOT_FOUND and NEVER falls back to default "nvs". */
     assert(kv->get_str("factory", "wifi", "ssid", buf, sizeof(buf), 100U) == XIAOTAI_OK);
     assert(strcmp(buf, "FactoryNet") == 0);
-    assert(s_nvs.parts[2].init_calls == 1 && s_nvs.parts[2].deinit_calls == 1 && !s_nvs.parts[2].initialized);
+    assert(s_nvs.parts[2].init_calls == 1 && s_nvs.parts[2].deinit_calls == 0 && s_nvs.parts[2].initialized);
 
     memset(buf, 0x5A, sizeof(buf));
     assert(kv->get_str("missing", "wifi", "ssid", buf, sizeof(buf), 100U) == XIAOTAI_ERR_NOT_FOUND);
@@ -620,7 +649,6 @@ static void test_idf_kv_ro(void)
     assert(kv->get_str("launcher", "wifi", "missing_key", buf, sizeof(buf), 100U) == XIAOTAI_ERR_NOT_FOUND);
     assert(kv->get_str("launcher", "wifi", "numkey", buf, sizeof(buf), 100U) == XIAOTAI_ERR_NOT_FOUND);
     assert(memcmp(buf, expected_untouched, sizeof(buf)) == 0);
-    assert(!s_nvs.parts[1].initialized);
 
     /* 6. Reading an ALREADY initialized partition ("nvs") does NOT deinit it afterwards! */
     assert(kv->get_str("nvs", "wifi", "ssid", buf, sizeof(buf), 100U) == XIAOTAI_OK);
@@ -637,38 +665,77 @@ static void test_idf_kv_ro(void)
     assert(memcmp(big, max_str, BUS_KV_RO_LIMIT) == 0);
     free(big);
 
-    /* 8. Mid-read flash/CRC error or missing NUL must leave caller out unchanged & close/deinit cleanly. */
+    /* 8. Mid-read flash/CRC error or missing NUL must leave caller out unchanged & close handle cleanly. */
     memset(buf, 0x5A, sizeof(buf));
     s_nvs.corrupt_second_read_buf = true;
     s_nvs.next_get_second_err = ESP_FAIL;
     assert(kv->get_str("launcher", "wifi", "ssid", buf, sizeof(buf), 100U) == XIAOTAI_FAIL);
     assert(memcmp(buf, expected_untouched, sizeof(buf)) == 0);
-    assert(!s_nvs.parts[1].initialized);
 
     s_nvs.drop_nul_on_second_read = true;
     assert(kv->get_str("launcher", "wifi", "ssid", buf, sizeof(buf), 100U) == XIAOTAI_FAIL);
     assert(memcmp(buf, expected_untouched, sizeof(buf)) == 0);
 
-    /* 9. NVS init error (e.g. NO_FREE_PAGES) returns error and NEVER erases partition. */
+    /* 9. NVS init error on an uninitialized partition (e.g. NO_FREE_PAGES) returns error
+     *    and NEVER erases partition. */
+    s_nvs.parts[3] = (mock_part_t){.present = true, .initialized = false, .name = "corrupt"};
     s_nvs.next_init_err = ESP_ERR_NVS_NO_FREE_PAGES;
-    assert(kv->get_str("launcher", "wifi", "ssid", buf, sizeof(buf), 100U) == XIAOTAI_FAIL);
+    assert(kv->get_str("corrupt", "wifi", "ssid", buf, sizeof(buf), 100U) == XIAOTAI_FAIL);
     assert(memcmp(buf, expected_untouched, sizeof(buf)) == 0);
-    assert(s_nvs.parts[1].erase_calls == 0 && s_nvs.open_rw_calls == 0);
+    assert(s_nvs.parts[3].erase_calls == 0 && s_nvs.open_rw_calls == 0);
 
-    /* 10. Concurrent caller honors timeout_ms while lock is held and preserves out. */
-    kvro_worker_t w = {.ops = kv, .result = XIAOTAI_FAIL};
+    /* 10. P0-2: Caller on external (PSRAM) stack routes NVS read to internal-RAM-stack worker. */
+    ext_stack_worker_t ew = {.ops = kv, .caller_stack_check = XIAOTAI_OK, .result = XIAOTAI_FAIL};
+    assert(xiaotai_signal_init(&ew.done) == XIAOTAI_OK);
+    atomic_store_explicit(&s_sim_external_ram, true, memory_order_release);
+    xiaotai_task_t ext_task;
+    const xiaotai_task_config_t ext_cfg = {
+        .name = "ext_caller", .entry = ext_stack_task, .arg = &ew,
+        .stack_bytes = 4096U, .stack = XIAOTAI_MEM_BULK, .priority = 1U, .core = XIAOTAI_CORE_ANY,
+    };
+    assert(xiaotai_task_create(&ext_cfg, &ext_task) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&ew.done, 2000U));
+    atomic_store_explicit(&s_sim_external_ram, false, memory_order_release);
+    assert(ew.caller_stack_check == XIAOTAI_ERR_INVALID_STATE);
+    assert(ew.result == XIAOTAI_OK && strcmp(ew.out, "LauncherNet") == 0);
+    xiaotai_signal_deinit(&ew.done);
+
+    /* 11. P0-2 timeout + caller buffer free safety (no UAF when worker completes late):
+     *     Hold worker inside nvs_get_str, time out caller with heap-allocated out,
+     *     immediately poison & free caller out, then release worker and confirm ASan/LSan clean
+     *     and subsequent reads succeed. */
     atomic_store(&s_nvs.hold_in_get, true);
-    pthread_t th;
-    assert(pthread_create(&th, NULL, kvro_hold_worker, &w) == 0);
-    while (!atomic_load(&s_nvs.in_get)) xiaotai_delay_ms(1U);
+    char *ephemeral = (char *)malloc(32U);
+    assert(ephemeral != NULL);
+    memset(ephemeral, 0x5A, 32U);
+    assert(kv->get_str("launcher", "wifi", "ssid", ephemeral, 32U, 15U) == XIAOTAI_ERR_TIMEOUT);
+    for (size_t i = 0U; i < 32U; ++i) assert((unsigned char)ephemeral[i] == 0x5AU);
+    /* Destroy caller output buffer BEFORE releasing the blocked worker! */
+    memset(ephemeral, 0xCC, 32U);
+    free(ephemeral);
+    /* Concurrent second caller while worker is still blocked also times out cleanly. */
     memset(buf, 0x5A, sizeof(buf));
     assert(kv->get_str("factory", "wifi", "ssid", buf, sizeof(buf), 10U) == XIAOTAI_ERR_TIMEOUT);
     assert(memcmp(buf, expected_untouched, sizeof(buf)) == 0);
+    /* Release worker and wait for abandoned jobs to drain & wipe cleanly. */
     atomic_store(&s_nvs.hold_in_get, false);
-    assert(pthread_join(th, NULL) == 0 && w.result == XIAOTAI_OK && strcmp(w.out, "LauncherNet") == 0);
+    assert(kv->get_str("factory", "wifi", "ssid", buf, sizeof(buf), 1000U) == XIAOTAI_OK);
+    assert(strcmp(buf, "FactoryNet") == 0);
 
-    /* Every opened handle was closed. */
+    /* Also test abandoned large (>128 B) read does not leak slot->large under LSan. */
+    atomic_store(&s_nvs.hold_in_get, true);
+    char *ephemeral_big = (char *)malloc(BUS_KV_RO_LIMIT);
+    assert(ephemeral_big != NULL);
+    memset(ephemeral_big, 0x5A, BUS_KV_RO_LIMIT);
+    assert(kv->get_str("factory", "prov", "maxstr", ephemeral_big, BUS_KV_RO_LIMIT, 15U) == XIAOTAI_ERR_TIMEOUT);
+    free(ephemeral_big);
+    atomic_store(&s_nvs.hold_in_get, false);
+    assert(kv->get_str("launcher", "wifi", "ssid", buf, sizeof(buf), 1000U) == XIAOTAI_OK);
+    assert(strcmp(buf, "LauncherNet") == 0);
+
+    /* Every opened handle was closed; deinit was NEVER called on any partition. */
     for (int i = 0; i < 8; ++i) assert(!s_nvs.handles[i].open);
+    for (int i = 0; i < 4; ++i) assert(s_nvs.parts[i].deinit_calls == 0);
 }
 
 int main(void)
