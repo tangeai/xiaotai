@@ -11,7 +11,7 @@
 #include "xiaotai_product_config.h"
 
 static bool configured, running;
-/* The transport borrows this storage until the link worker has joined. */
+/* Static lifetime is required if the backend never confirms shutdown. */
 enum { DOWNLINK_SLOTS=3 };
 static uint8_t pictures[DOWNLINK_SLOTS * XIAOTAI_RTC_TIRTC_VIDEO_FRAME_MAX];
 _Static_assert(DOWNLINK_SLOTS <= XIAOTAI_RTC_TIRTC_VIDEO_SLOTS_MAX,"transport pool is too small");
@@ -49,7 +49,7 @@ int xt_service_start(const xiaotai_entry_options_t *options, size_t max_video_by
     if (!rc && !options->offline) {
         rc=xt_managed_station_configure(options->fingerprint);
         configured=rc==0;
-        if (rc) xt_link_stop();
+        if (rc) (void)xt_link_stop(); /* No login before station configuration. */
     }
     if (rc) xt_cloud_stop();
     return rc;
@@ -93,8 +93,9 @@ void xt_service_reset(void)
     if (configured) xiaotai_at_reset();
     configured=false;
 }
-void xt_service_stop(void)
+int xt_service_stop(void)
 {
-    xt_link_stop();
+    int rc=xt_link_stop();
     xt_cloud_stop();
+    return rc;
 }

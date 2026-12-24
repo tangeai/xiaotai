@@ -2,10 +2,10 @@
  * Sample-indexed RAM recorder. Caller owns serialization; this never blocks on
  * network/hardware and never retains the producer's borrowed frame pointer. */
 #include "capture.h"
+#include "xiaotai/port/mem.h"
 #include <errno.h>
 #include <math.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 static void segment_clear(RecSegment *segment) {
@@ -32,17 +32,30 @@ int rec_capture_init(RecCapture *capture,const char *prefix) {
     if(!capture||!prefix||strlen(prefix)>16)return -EINVAL;
     memset(capture,0,sizeof(*capture));capture->current=-1;
     snprintf(capture->prefix,sizeof(capture->prefix),"%s",prefix);
-    capture->ring=calloc(REC_PREROLL_SAMPLES,sizeof(int16_t));
-    capture->preroll=calloc(REC_PREROLL_SAMPLES,sizeof(int16_t));
-    for(unsigned i=0;i<REC_BUFFER_COUNT;++i)capture->buffers[i].pcm=calloc(REC_CAP_MAX,sizeof(int16_t));
-    if(!capture->ring||!capture->preroll||!capture->buffers[0].pcm||!capture->buffers[1].pcm){rec_capture_destroy(capture);return -ENOMEM;}
+    capture->ring=xiaotai_mem_calloc(XIAOTAI_MEM_BULK,REC_PREROLL_SAMPLES,sizeof(int16_t));
+    if(!capture->ring)goto no_memory;
+    capture->preroll=xiaotai_mem_calloc(XIAOTAI_MEM_BULK,REC_PREROLL_SAMPLES,sizeof(int16_t));
+    if(!capture->preroll)goto no_memory;
+    for(unsigned i=0;i<REC_BUFFER_COUNT;++i) {
+        capture->buffers[i].pcm=xiaotai_mem_calloc(XIAOTAI_MEM_BULK,REC_CAP_MAX,sizeof(int16_t));
+        if(!capture->buffers[i].pcm)goto no_memory;
+    }
     capture->state=XT_CAPTURE_OFF;capture->cooldown_seconds=REC_DEFAULT_COOLDOWN_SECONDS;return 0;
+no_memory:
+    rec_capture_destroy(capture);
+    return -ENOMEM;
+}
+static void release_samples(int16_t *pcm,size_t samples)
+{
+    if(!pcm)return;
+    rec_erase(pcm,samples*sizeof(*pcm));
+    xiaotai_mem_free(pcm);
 }
 void rec_capture_destroy(RecCapture *capture) {
     if(!capture)return;
-    if(capture->ring){rec_erase(capture->ring,REC_PREROLL_SAMPLES*2u);free(capture->ring);}
-    if(capture->preroll){rec_erase(capture->preroll,REC_PREROLL_SAMPLES*2u);free(capture->preroll);}
-    for(unsigned i=0;i<REC_BUFFER_COUNT;++i)if(capture->buffers[i].pcm){rec_erase(capture->buffers[i].pcm,REC_CAP_MAX*2u);free(capture->buffers[i].pcm);}
+    release_samples(capture->ring,REC_PREROLL_SAMPLES);
+    release_samples(capture->preroll,REC_PREROLL_SAMPLES);
+    for(unsigned i=0;i<REC_BUFFER_COUNT;++i)release_samples(capture->buffers[i].pcm,REC_CAP_MAX);
     memset(capture,0,sizeof(*capture));capture->current=-1;
 }
 void rec_capture_abort(RecCapture *capture,xt_capture_state_t state,const char *reason,int clear_ring) {

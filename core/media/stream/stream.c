@@ -122,7 +122,9 @@ int xt_stream_init(void)
         s.picture = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, VIDEO_MAX);
         if (!s.picture) return -ENOMEM;
     }
-    if (xiaotai_signal_init(&s.work)) goto memory;
+    if (!audio_queue_init(&s.tx, s.audio_tx, XIAOTAI_UPLINK_SLOTS)) goto memory;
+    if (!audio_queue_init(&s.rx, s.audio_rx, XIAOTAI_AI_PACKET_CAPACITY)) goto tx;
+    if (xiaotai_signal_init(&s.work)) goto rx;
     if (xiaotai_signal_init(&s.rx_work)) goto work;
     atomic_store(&s.phase, XT_STREAM_IDLE);
     atomic_store(&s.quit, false);
@@ -130,6 +132,10 @@ int xt_stream_init(void)
     xiaotai_signal_deinit(&s.rx_work);
 work:
     xiaotai_signal_deinit(&s.work);
+rx:
+    audio_queue_deinit(&s.rx);
+tx:
+    audio_queue_deinit(&s.tx);
 memory:
     xiaotai_mem_free(s.picture);
     s.picture = NULL;
@@ -143,6 +149,8 @@ void xt_stream_shutdown(void)
     atomic_store(&s.stopped, true);
     xiaotai_signal_give(&s.work);
     xt_worker_join(&s.controller);
+    audio_queue_deinit(&s.rx);
+    audio_queue_deinit(&s.tx);
     xiaotai_signal_deinit(&s.work);
     xiaotai_signal_deinit(&s.rx_work);
     xiaotai_mem_free(s.picture);
@@ -166,14 +174,14 @@ int xt_stream_begin(const xt_stream_config_t *cfg)
     atomic_store(&s.audio_gate, cfg->send_audio ? SEND : 0);
     atomic_store(&s.camera_off_ack, ~0u);
     atomic_store(&s.video_gate, cfg->camera ? SEND : 0);
-    atomic_store(&s.audio_written, 0);
-    atomic_store(&s.audio_read, 0);
+    if (!audio_queue_reset(&s.tx, XIAOTAI_UPLINK_SLOTS, XIAOTAI_UPLINK_SLOTS * PCM_COUNT, false) ||
+        !audio_queue_reset(&s.rx, cfg->buffered ? XIAOTAI_AI_PACKET_CAPACITY : XIAOTAI_LIVE_RX_SLOTS,
+                           (cfg->buffered ? PLAYOUT_MS : XIAOTAI_LIVE_RX_MS) * 16u, cfg->buffered))
+        return -EIO;
     atomic_store(&s.video_ready, false);
-    atomic_store(&s.rx_written, 0);
-    atomic_store(&s.rx_read, 0);
-    atomic_store(&s.rx_samples, 0);
     atomic_store(&s.applied, 1);
     atomic_store(&s.round, 1);
+    atomic_store(&s.admitted, 1);
     atomic_store(&s.round_ended, false);
     atomic_store(&s.dac_tail_ms, tick());
     atomic_store(&s.playing, false);
@@ -262,24 +270,18 @@ static bool peek_packet(bool video, xt_stream_packet_t *out)
         *out = s.image;
         return true;
     }
-    unsigned rd = atomic_load(&s.audio_read);
-    for (unsigned n = 0; n < XIAOTAI_UPLINK_SLOTS && rd != atomic_load(&s.audio_written); ++n) {
-        const AudioBlock *block = &s.audio_tx[rd % XIAOTAI_UPLINK_SLOTS];
+    for (unsigned n = 0; n < XIAOTAI_UPLINK_SLOTS; ++n) {
+        AudioBlock *block = audio_take(&s.tx);
+        if (!block) break;
         if (block->ticket == atomic_load(&s.audio_gate) &&
             !xiaotai_media_expired(tick(), block->stamp, XIAOTAI_UPLINK_MAX_AGE_MS)) {
-            *out = (xt_stream_packet_t){.data = block->data, .size = block->size,
+            *out = (xt_stream_packet_t){.data = block->data, .size = block->size, .loan = block,
                 .generation = s.cfg.generation, .timestamp_ms = block->stamp, .opus = block->format == OPUS};
             return true;
         }
-        atomic_store(&s.audio_read, ++rd);
+        audio_release(&s.tx, block);
     }
     return false;
-}
-
-static void return_packet(bool video)
-{
-    if (video) atomic_store(&s.video_ready, false);
-    else if (atomic_load(&s.audio_read) != atomic_load(&s.audio_written)) ++s.audio_read;
 }
 
 xiaotai_frame_result_t xiaotai_media_take(uint64_t generation, xiaotai_frame_kind_t kind,
@@ -307,7 +309,8 @@ xiaotai_frame_result_t xiaotai_media_take(uint64_t generation, xiaotai_frame_kin
                 if (s.need_key) atomic_store(&s.key, true);
             }
         }
-        return_packet(video);
+        if (video) atomic_store(&s.video_ready, false);
+        else audio_release(&s.tx, packet.loan);
     }
     atomic_fetch_and(&s.lanes, ~lane);
     return result;
@@ -317,23 +320,23 @@ static int accept(uint32_t generation, unsigned format, const void *data, size_t
 {
     if (!current(generation)) return -ESTALE;
     if (xt_stream_phase() != XT_STREAM_READY) return -EAGAIN;
+    /* Capture before validation or queue work. The business owner closes
+     * admission at interrupt, before the transport has consumed its job.
+     * A racing submission can only publish a retired ticket. */
+    const unsigned round = atomic_load(&s.round);
+    if (format == OPUS && s.cfg.buffered && round != atomic_load(&s.admitted)) return -EAGAIN;
     if (!data || !len || len > AUDIO_MAX || (format == PCMA && len > XIAOTAI_PCMA_DOWN_MAX)) return -EINVAL;
     int samples = format == OPUS ? opus_packet_get_nb_samples(data, (opus_int32)len, 16000) :
                   format == PCMA ? (int)len * 2 : (int)len / 2;
     if (samples <= 0 || samples > 1920) return -EINVAL;
-    unsigned wr = atomic_load(&s.rx_written);
-    unsigned cap = s.cfg.buffered ? XIAOTAI_AI_PACKET_CAPACITY : XIAOTAI_LIVE_RX_SLOTS;
-    if (wr - atomic_load(&s.rx_read) >= cap ||
-        atomic_load(&s.rx_samples) + (unsigned)samples > PLAYOUT_MS * 16u) return -EAGAIN;
-    AudioBlock *block = &s.audio_rx[wr % XIAOTAI_AI_PACKET_CAPACITY];
-    block->ticket = atomic_load(&s.round);
+    AudioBlock *block = audio_reserve(&s.rx, (unsigned)samples);
+    if (!block) return -EAGAIN;
+    block->ticket = round;
     block->format = format;
-    block->samples = (unsigned)samples;
     block->stamp = tick();
     block->size = len;
     memcpy(block->data, data, len);
-    atomic_fetch_add(&s.rx_samples, block->samples);
-    atomic_store(&s.rx_written, wr + 1u);
+    if (!audio_publish(&s.rx, block)) return -EIO;
     xiaotai_signal_give(&s.rx_work);
     return 0;
 }
@@ -355,7 +358,9 @@ int xt_stream_prompt(uint32_t generation, const int16_t *pcm, size_t n)
 
 void xt_stream_round_begin(uint32_t generation)
 {
-    if (current(generation)) atomic_store(&s.round_ended, false);
+    if (!current(generation)) return;
+    atomic_store(&s.round_ended, false);
+    atomic_store(&s.admitted, atomic_load(&s.round));
 }
 
 void xt_stream_round_end(uint32_t generation)
@@ -376,6 +381,6 @@ void xt_stream_interrupt(uint32_t generation)
 bool xt_stream_drained(uint32_t generation)
 {
     return current(generation) && atomic_load(&s.applied) == atomic_load(&s.round) &&
-           !atomic_load(&s.rx_samples) && !atomic_load(&s.playing) &&
+           !atomic_load(&s.rx.samples) && !atomic_load(&s.playing) &&
            (int32_t)(tick() - atomic_load(&s.dac_tail_ms)) >= 0;
 }

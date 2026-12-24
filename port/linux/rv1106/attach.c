@@ -50,8 +50,7 @@ int xt_linux_attach(void)
     }
     xt_get_devices_t load=(xt_get_devices_t)dlsym(lib,"xt_board_peripherals_v1");
     xt_device_ops_t ops={0};
-    if (!load || load(&ops,sizeof(ops)) || !ops.av.open || !ops.av.recover ||
-        !ops.begin || !ops.fit || !ops.end) {
+    if (!load || load(&ops,sizeof(ops)) || !xt_device_complete(&ops)) {
         dlclose(lib);
         return -EPROTO;
     }

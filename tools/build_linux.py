@@ -22,6 +22,8 @@ def stage(board: Path, product: Path, build: Path) -> tuple[dict, dict]:
     if not {"audio", "display", "touch", "wifi", "camera-h264"} <= set(facts["capabilities"]):
         raise gen.ConfigError("this integrated profile requires audio, display, touch, Wi-Fi and camera")
     devices = facts["peripherals"]
+    if (devices["microphone"].get("channels"), devices["speaker"].get("channels")) != (1, 2):
+        raise gen.ConfigError("this audio profile requires one input and two output channels")
     screen, cam = devices["display"], devices["camera"]
     expected = (screen.get("width"), screen.get("height"), screen.get("color_bits"),
                 cam.get("width"), cam.get("height"), cam.get("codec"),

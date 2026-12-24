@@ -145,8 +145,20 @@ static void stream(media_session_t *s)
 {
     const xiaotai_camera_t *c = s->camera;
     media_lane_t *lane = &s->lanes[XIAOTAI_FRAME_VIDEO];
+    const bool pace = s->ops && s->cfg.video == XIAOTAI_VIDEO_MJPEG && s->cfg.decode_audio;
+    int64_t next_us = 0;
     s->key = true;
     while (s->phase == RUNNING) {
+        /* Wait without a camera loan. Recheck stop at least every 20 ms. */
+        if (pace && next_us) {
+            int64_t left = next_us - xiaotai_time_us();
+            if (left > 0) {
+                media_unlock();
+                xiaotai_delay_ms(left > 20000 ? 20 : (uint32_t)((left + 999) / 1000));
+                media_lock();
+                continue;
+            }
+        }
         media_unlock();
         xiaotai_camera_frame_t raw = {0};
         int64_t start = xiaotai_time_us();
@@ -193,6 +205,7 @@ static void stream(media_session_t *s)
             err = XIAOTAI_ERR_INVALID_ARG;
         else if (s->ops) {
             start = xiaotai_time_us();
+            if (pace) next_us = start + 125000; /* 8 fps */
             err = s->ops->encode(s->encoder, &raw, force, &packet);
             duration = elapsed(start);
             loan = !err;

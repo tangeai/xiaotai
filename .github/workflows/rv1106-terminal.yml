@@ -1,0 +1,73 @@
+name: RV1106 terminal tests
+
+on:
+  push:
+    paths: &terminal_paths
+      - '.github/workflows/rv1106-terminal.yml'
+      - 'boards/luckfox/pico-ultra-w/**'
+      - 'products/smart-terminal/**'
+      - 'firmware/linux/CMakeLists.txt'
+      - 'firmware/linux/main.c'
+      - 'app/terminal/**'
+      - 'app/contract/include/xiaotai/terminal*'
+      - 'core/terminal/**'
+      - 'core/media/stream/**'
+      - 'core/media/vision/**'
+      - 'core/media/sense/**'
+      - 'core/media/tests/stream_test.c'
+      - 'core/media/tests/sound_test.c'
+      - 'core/media/tests/vision_test.c'
+      - 'core/media/tests/canvas_test.c'
+      - 'core/media/tests/terminal_queue_test.c'
+      - 'net/terminal/**'
+      - 'net/api/include/xiaotai/terminal*'
+      - 'net/linux/**'
+      - 'hal/src/integrated*.c'
+      - 'hal/src/panel.c'
+      - 'hal/src/surface.c'
+      - 'hal/tests/integrated_av_test.c'
+      - 'port/linux/**'
+      - 'common/framework/src/resource_leases.inc'
+      - 'tests/host/terminal/**'
+      - 'tools/build_linux.py'
+      - 'tools/run_terminal_tests.py'
+      - 'tools/tests/terminal_*.py'
+      - 'tools/tests/test_terminal_layers.py'
+      - 'tools/tests/test_embedded_linux.py'
+  pull_request:
+    branches: ['3.0']
+    paths: *terminal_paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rv1106-terminal-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  terminal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Linux terminal test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes build-essential pkg-config python3 python3-jsonschema \
+            libcjson-dev libcurl4-openssl-dev libjpeg-dev libmosquitto-dev libopus-dev
+      - name: Check board selection and ownership
+        run: |
+          python3 tools/tests/test_embedded_linux.py
+          python3 tools/tests/test_terminal_layers.py
+          python3 tools/tests/test_media_queue_policy.py
+      - name: Run every terminal test on both OS implementations
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: |
+          python3 tools/run_terminal_tests.py --sanitize --jobs 3
+          python3 tools/run_terminal_tests.py --native --sanitize --jobs 3

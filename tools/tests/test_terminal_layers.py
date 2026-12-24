@@ -25,6 +25,13 @@ class TerminalLayers(unittest.TestCase):
         self.assertNotRegex(panel, r"\blv_\w+")
         self.assertIn("xiaotai_hal_display", (ROOT / "hal/src/surface.c").read_text(encoding="utf-8"))
 
+    def test_device_settings(self):
+        for path, body in self.sources("app/terminal"):
+            self.assertNotRegex(body, r"\b(?:xt_surface_brightness|ui_platform_brightness|set_backlight)\b", str(path))
+        capture = (ROOT / "core/media/sense/capture.c").read_text(encoding="utf-8")
+        self.assertNotRegex(capture, r"\b(?:calloc|malloc|free)\s*\(")
+        self.assertIn("XIAOTAI_MEM_BULK", capture)
+
     def test_media(self):
         for path, body in self.sources("core/media/stream"):
             self.assertNotRegex(body, r"\b(?:RK_MPI|TiRtc|mosquitto_|curl_|rk_aiq|pthread_|cJSON)", str(path))
@@ -110,8 +117,13 @@ class TerminalLayers(unittest.TestCase):
     def test_integration(self):
         for path, body in self.sources("net/terminal"):
             self.assertNotRegex(body, r"\b(?:TiRtc|lv_|RK_MPI|opus_(?:en|de)code)", str(path))
-        cmake = (ROOT / "port/linux/rv1106/target.cmake").read_text(encoding="utf-8")
-        self.assertNotRegex(cmake, r"vendor/device-core|platforms/rk/|firmware/rk/")
+        cmake = (ROOT / "firmware/linux/CMakeLists.txt").read_text(encoding="utf-8")
+        target = (ROOT / "port/linux/rv1106/target.cmake").read_text(encoding="utf-8")
+        self.assertNotRegex(cmake + target, r"vendor/device-core|platforms/rk/|firmware/rk/")
+        self.assertNotRegex(target, r"(?<!port/)(?:app|core|hal|net|common)/|\bxt_(?:core|net|media|hal|ui|common)\b")
+        self.assertIn("xt_peripherals", target)
+        self.assertIn("xt_device", target)
+        self.assertIn("target.cmake", cmake)
         for name in ("net/rtc/tirtc", "common/framework", "hal/src", "core/terminal", "app/terminal"):
             self.assertIn(name, cmake)
 

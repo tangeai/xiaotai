@@ -26,9 +26,20 @@ static void check(void *ctx)
     assert(!xiaotai_activity_generation(camera));
     assert(xiaotai_activity_generation(speaker)==21);
     uint32_t active=0;
+    /* A forced logical revoke is not proof that the device finished closing. */
+    assert(xiaotai_activity_begin(&priority,&active)==XIAOTAI_ERR_BUSY && !active);
+    assert(xiaotai_activity_resize(speaker,XIAOTAI_RESOURCE_CAMERA)==XIAOTAI_ERR_BUSY);
+    xiaotai_activity_set_generation(camera,99);
+    assert(!xiaotai_activity_generation(camera) && revocations==2);
+    const xiaotai_activity_t display={.name="display",.resources=XIAOTAI_RESOURCE_SCREEN};
+    uint32_t independent=0;
+    assert(!xiaotai_activity_begin(&display,&independent));
+    xiaotai_activity_end(independent);
+    xiaotai_activity_end(camera); /* The original worker confirms the physical close. */
     assert(!xiaotai_activity_begin(&priority,&active));
     assert(xiaotai_activity_resources()==(priority.resources|XIAOTAI_RESOURCE_AUDIO_OUT));
-    xiaotai_activity_end(camera);
+    xiaotai_activity_end(camera); /* Repeated stale ACK cannot release the successor. */
+    assert(xiaotai_activity_generation(active)==30 && xiaotai_activity_forced_releases()==1);
     xiaotai_activity_end(speaker);
     assert(xiaotai_activity_resources()==priority.resources);
     assert(!xiaotai_activity_resize(active,XIAOTAI_RESOURCE_LINK));

@@ -10,6 +10,7 @@
 #include "xiaotai/terminal_ui.h"
 #include "ui_platform.h"
 #include "ui_fonts.h"
+#include "ui_caption.h"
 #include "ui_expression.h"
 #include <stdbool.h>
 #include <stdint.h>
@@ -54,8 +55,7 @@ typedef struct {
     bool manual_ssid, room_create, room_switch, ptt;
     bool contacts_dirty, aps_dirty, room_dirty;
     uint64_t last_snapshot, last_ptt, notice_until;
-    int last_second, brightness_requested, call_layout_state;
-    uint64_t brightness_retry_ms;
+    int last_second, call_layout_state;
     uint64_t call_generation;
     AppUiSession call_session;
     XtActionScope call_scope,ring_shown[APP_UI_INCOMING_MAX];
@@ -571,7 +571,7 @@ static void render_home(void)
     lv_obj_set_scroll_dir(u.subtitle_view,LV_DIR_VER);lv_obj_set_scrollbar_mode(u.subtitle_view,LV_SCROLLBAR_MODE_AUTO);
     lv_obj_set_style_width(u.subtitle_view,3,LV_PART_SCROLLBAR);lv_obj_set_style_bg_color(u.subtitle_view,color(ACCENT),LV_PART_SCROLLBAR);
     lv_obj_set_style_bg_opa(u.subtitle_view,LV_OPA_40,LV_PART_SCROLLBAR);
-    u.caption=label(u.subtitle_view,"",0,0,548,LV_SIZE_CONTENT,&ui_font_28,TEXT);centered(u.caption);
+    u.caption=label(u.subtitle_view,"",0,0,548,LV_SIZE_CONTENT,&ui_font_caption_28,TEXT);centered(u.caption);
     u.home_end=button(u.screen,"结束对话",54,650,236,48,0x493B48,end_cb,0);
     home_shortcuts();
 }
@@ -2244,13 +2244,6 @@ static void refresh(bool force)
         u.ai_was_connected=u.app.connected!=0;
     }
     u.ai_active=ai;
-    if(u.brightness_requested!=u.app.brightness || (u.brightness_retry_ms && now>=u.brightness_retry_ms)){
-        u.brightness_requested=u.app.brightness;
-        if(ui_platform_brightness(u.app.brightness)<0){
-            if(!u.brightness_retry_ms)fprintf(stderr,"UI: backlight brightness unavailable\n");
-            u.brightness_retry_ms=now+5000;
-        }else u.brightness_retry_ms=0;
-    }
     time_t utc=time(NULL);struct tm tm;localtime_r(&utc,&tm);
     bool time_valid=utc>=1704067200;
     if(u.clock && (force || tm.tm_sec!=u.last_second)){
@@ -2296,7 +2289,9 @@ static void refresh(bool force)
          * scroll position alone without redundant redraws. */
         if(strcmp(u.subtitle_text,caption)){
             copy_text(u.subtitle_text,sizeof(u.subtitle_text),caption);
-            lv_label_set_text(u.caption,u.subtitle_text);
+            char printable[sizeof(u.subtitle_text)*4];
+            ui_caption_format(printable,sizeof(printable),u.subtitle_text);
+            lv_label_set_text(u.caption,printable);
             lv_obj_update_layout(u.subtitle_view);
             lv_coord_t tail=lv_obj_get_scroll_y(u.subtitle_view)+lv_obj_get_scroll_bottom(u.subtitle_view);
             lv_obj_scroll_to_y(u.subtitle_view,tail>0?tail:0,LV_ANIM_OFF);
@@ -2488,7 +2483,6 @@ static uint64_t previous;
 int app_ui_start(void)
 {
     memset(&u, 0, sizeof(u));
-    u.brightness_requested = -1;
     if(!lv_is_initialized())lv_init();
     int rc=ui_platform_open();
     if(!rc){app_ui_snapshot(&u.app);app_network_snapshot(&u.net);app_wakeword_snapshot(&u.wakeword);u.recognition_error=app_recognition_snapshot(&u.recognition)<0;render(u.app.phase==APP_UI_BINDING?BIND:HOME);}

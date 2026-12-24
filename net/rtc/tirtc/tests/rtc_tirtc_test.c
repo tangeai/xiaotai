@@ -16,6 +16,13 @@
 #include "xiaotai/rtc_session.h"
 #include "xiaotai/rtc_tirtc.h"
 
+static size_t queued_bytes;
+size_t TiRtcGetSendBufferUsed(tirtc_conn_t conn)
+{
+    (void)conn;
+    return queued_bytes;
+}
+
 #define CHECK(condition)                                                                  \
     do {                                                                                  \
         if (!(condition)) {                                                               \
@@ -222,6 +229,15 @@ static void one_call(void)
     xiaotai_rtc_tirtc_stats(&st);
     CHECK(st.audio_sent == 1 && st.audio_received == 1 && st.audio_rejected == 2 && st.dropped == 2);
     CHECK(st.video_received == vs1.video_received + 2U && st.video_rejected == vs1.video_rejected + 1U);
+
+    video.codec = XIAOTAI_RTC_VIDEO_MJPEG;
+    queued_bytes = 100U * 1024U - 16U;
+    CHECK(xiaotai_rtc_session_send(&s_session, &video, pcma, 4) == XIAOTAI_ERR_BUSY);
+    CHECK(xiaotai_rtc_session_send(&s_session, &audio, pcma, sizeof pcma) == XIAOTAI_OK);
+    queued_bytes = 0;
+    fake_tirtc.send_result = TIRTC_E_CONN_REMOTECLOSE;
+    CHECK(xiaotai_rtc_session_send(&s_session, &video, pcma, 4) == XIAOTAI_ERR_INVALID_STATE);
+    fake_tirtc.send_result = 0;
 
     /* Key frames: ours goes to TiRtcRequestKeyFrame(); the peer's comes up
      * through the ring as a KEY_REQUEST on its stream, never inline. */
@@ -858,6 +874,14 @@ static void bulk_frame(void *ctx, xiaotai_rtc_conn_t conn, const xiaotai_rtc_fra
     }
     ++received;
 }
+static unsigned boundaries;
+static void bulk_command(void *ctx, xiaotai_rtc_conn_t conn, uint32_t word, const uint8_t *data, size_t size)
+{
+    (void)ctx;
+    CHECK(conn == 77 && word == 0x2100 && size == 1);
+    CHECK(received == data[0]);
+    ++boundaries;
+}
 static void bulk_closed(void *ctx, xiaotai_rtc_conn_t conn)
 {
     (void)ctx;
@@ -888,7 +912,8 @@ static void full_duplex_media(void)
     static uint8_t pool[BULK_SLOTS * sizeof jpeg];
     const xiaotai_rtc_tirtc_config_t cfg = {.opus_16k = true, .video_pool = {pool, BULK_SLOTS, sizeof jpeg}};
     const xiaotai_rtc_backend_t b = xiaotai_rtc_tirtc(&cfg);
-    const xiaotai_rtc_upcalls_t up = {.on_frame = bulk_frame, .on_closed = bulk_closed, .on_subscription = bulk_subscription};
+    const xiaotai_rtc_upcalls_t up = {.on_frame = bulk_frame, .on_closed = bulk_closed,
+                                        .on_subscription = bulk_subscription, .on_command = bulk_command};
     int detail = 0;
     CHECK(b.ops->start(b.self, &options, &up, &detail) == XIAOTAI_OK);
     const xiaotai_rtc_frame_t audio = {.stream = 1, .media = XIAOTAI_RTC_MEDIA_AUDIO, .codec = XIAOTAI_RTC_AUDIO_OPUS_16K};
@@ -910,13 +935,24 @@ static void full_duplex_media(void)
     jpeg[0] = 0; /* the borrow ended at the callback boundary */
     fi = (TIRTCFRAMEINFO){.stream_id = 1, .media = TIRTC_AUDIO_OPUS, .length = sizeof opus,
                           .flags = TIRTC_AUDIOSAMPLE_16K16B1C};
-    fake_tirtc.cbs->on_audio(CONN(77), &fi, opus);
+    /* A boundary belongs between the frames that preceded and followed
+     * its callback, even if the owner polls only after a whole burst. */
+    uint8_t expected = BULK_SLOTS;
+    fake_tirtc.cbs->on_command(CONN(77), 0x2100, &expected, 1);
+    enum { BURST = 10 };
+    for (int i = 0; i < BURST; ++i) {
+        fake_tirtc.cbs->on_audio(CONN(77), &fi, opus);
+        if (i == 3) {
+            expected += 4;
+            fake_tirtc.cbs->on_command(CONN(77), 0x2100, &expected, 1);
+        }
+    }
     opus[520] = 0;
     fake_tirtc.cbs->on_disconnected(CONN(77));
     CHECK(!received && !closed && !remote_changes && local_changes == 2);
     (void)xiaotai_rtc_tirtc_poll();
     xiaotai_rtc_tirtc_stats(&after);
-    CHECK(received == BULK_SLOTS + 1 && closed == 1 && remote_changes == 1 && local_changes == 2);
+    CHECK(boundaries == 2 && received == BULK_SLOTS + BURST && closed == 1 && remote_changes == 1 && local_changes == 2);
     CHECK(after.dropped - before.dropped == 13 - BULK_SLOTS);
 
     /* Refill the frame pool, then fill the control ring. A stopped latch
@@ -929,7 +965,7 @@ static void full_duplex_media(void)
     CHECK(b.ops->stop(b.self, &detail) == XIAOTAI_OK);
     fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STOPPED, NULL, 0);
     CHECK(b.ops->poll(b.self) == XIAOTAI_RTC_TIRTC_QUEUE + 1U);
-    CHECK(received == 2 * BULK_SLOTS + 1);
+    CHECK(received == 2 * BULK_SLOTS + BURST);
     CHECK(fake_tirtc.cbs->on_subscribe_video(CONN(77), 11) == TIRTC_E_BUSY);
     CHECK(b.ops->reject_service(b.self, "{}", "private", 1, &detail) == XIAOTAI_ERR_INVALID_STATE);
     fake_tirtc.cbs->on_video(CONN(77), &fi, jpeg);

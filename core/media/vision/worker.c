@@ -78,7 +78,14 @@ static int sample(uint32_t gen,const xiaotai_camera_t *cam,uint8_t *rgb)
     const xiaotai_camera_mode_t mode={.format=XIAOTAI_CAMERA_NV12,
         .width=VISION_CAMERA_WIDTH,.height=VISION_CAMERA_HEIGHT,.fps=4};
     if (cam->set_power(cam->self,true)) return -EIO;
-    if (cam->open(cam->self,&mode)) {
+    if (done()) {
+        (void)cam->set_power(cam->self,false);
+        return 0;
+    }
+    const xiaotai_err_t opened=cam->open(cam->self,&mode);
+    if (opened) {
+        /* INVALID_STATE reports an existing session, not our partial open. */
+        if (opened!=XIAOTAI_ERR_INVALID_STATE) (void)cam->close(cam->self);
         (void)cam->set_power(cam->self,false);
         return -EIO;
     }

@@ -8,7 +8,7 @@
 #include "xiaotai_product_config.h"
 
 static struct {
-    const xiaotai_entry_options_t *options;
+    xiaotai_runtime_t *runtime;
     bool sound, vision;
     uint32_t reported;
     int64_t next;
@@ -34,14 +34,18 @@ static unsigned poll_terminal(void)
 {
     if (xt_terminal_idle()) return XIAOTAI_RUNTIME_DONE;
     int64_t now=xiaotai_time_us();
-    if (!run.options->offline && now>=run.next) {
+    if (!run.runtime->options->offline && now>=run.next) {
         AppUiSnapshot state;
         app_ui_snapshot(&state);
+        if (state.brightness>=5 && state.brightness<=100) {
+            run.runtime->backlight.percent=(uint8_t)state.brightness;
+            run.runtime->backlight.valid=true;
+        }
         uint32_t generation=xt_service_poll(state.online,
             !!(xiaotai_activity_resources()&XIAOTAI_RESOURCE_LINK));
         if (generation!=run.reported) {
             run.reported=generation;
-            xt_terminal_network(generation,run.options->fingerprint);
+            xt_terminal_network(generation,run.runtime->options->fingerprint);
         }
         run.next=now+200000;
     }
@@ -69,7 +73,10 @@ static int stop(void)
     xt_service_quiesce();
     xiaotai_framework_reset();
     xt_service_reset();
-    xt_service_stop();
+    if (xt_service_stop()) {
+        fputs("shutdown incomplete waiting for RTC stop\n",stderr);
+        return 75;
+    }
     xt_terminal_release();
     release_media();
     return 0;
@@ -79,7 +86,7 @@ static int start(xiaotai_runtime_t *ctx)
 {
     const xiaotai_entry_options_t *o=ctx->options;
     memset(&run,0,sizeof(run));
-    run.options=o;
+    run.runtime=ctx;
     if (xt_stream_init()) return 75;
     if (app_video_init(15)) {
         xt_stream_shutdown();
@@ -98,7 +105,7 @@ static int start(xiaotai_runtime_t *ctx)
     if (start_framework(ctx)) {
         xt_service_quiesce();
         xt_service_reset();
-        xt_service_stop();
+        if (xt_service_stop()) return 75;
         goto release;
     }
     if (o->probe) {

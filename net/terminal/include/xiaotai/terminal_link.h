@@ -14,7 +14,8 @@ typedef struct {
     xiaotai_registration_source_t registration;
 } XtLinkConfig;
 int xt_link_start(const XtLinkConfig *config);
-void xt_link_stop(void);
+/* -ETIMEDOUT if the backend is still borrowed. Only process exit is safe. */
+int xt_link_stop(void);
 
 #ifdef __cplusplus
 }

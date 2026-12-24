@@ -29,9 +29,9 @@ typedef struct {
     xiaotai_cloud_service_voip_reason reason;
 } Service;
 typedef struct {
-    uint32_t generation, pending;
+    uint32_t generation, pending, round;
     XtSessionKind kind;
-    bool video,failed,closing,blocked,defer_ai_start;
+    bool video,failed,closing,blocked,defer_ai_start,awaiting_cut;
     int64_t close_deadline;
     char room[128],role[65],session[128],request[24];
 } Route;
@@ -45,7 +45,8 @@ static struct {
     atomic_bool quit,stop_service;
     atomic_uint overflow;
     uint32_t epoch,tickets,dials;
-    bool initialized,online,stopped;
+    bool initialized,online,stopped,draining;
+    int64_t retry_stop;
     char device[65];
     Route route;
     AiPrefix prefix;
@@ -80,7 +81,7 @@ static void failed(int error)
 }
 static Peer *find(Conn handle)
 {
-    if (!handle) return NULL;
+    if (link.draining || !handle) return NULL;
     for (unsigned i=0;i<XIAOTAI_RTC_LINKS_MAX;++i)
         if (link.peers[i].handle==handle) return &link.peers[i];
     return NULL;
@@ -184,9 +185,12 @@ static void command(void *ctx,Conn handle,uint32_t word,const uint8_t *data,size
     if (e.wire.type==XT_W_INTERRUPT) {
         prefix_clear(&link.prefix);
         link.route.blocked=true;
-        if (e.wire.request[0]) (void)control(p,XT_WC_ACK,&e.wire);
+        ++link.route.round;
+        link.route.awaiting_cut=true;
+        if (e.wire.request[0] && control(p,XT_WC_ACK,&e.wire)) { failed(-EIO); return; }
     }
     if (e.wire.type==XT_W_BEGIN) link.route.blocked=false;
+    e.round=link.route.round;
     deliver(&e);
 }
 static int subscribe(Peer *p,bool viewer)
@@ -201,6 +205,7 @@ static int subscribe(Peer *p,bool viewer)
 static void inbound(void *ctx,Conn handle)
 {
     (void)ctx;
+    if (link.draining) return;
     Peer *p=reserve(handle);
     if (p) signal_event(XT_LE_INBOUND,0,p->ticket);
     else if (handle && !find(handle)) {
@@ -211,6 +216,7 @@ static void inbound(void *ctx,Conn handle)
 static void connected(void *ctx,uint32_t request,Conn conn,xiaotai_rtc_end_t reason,int detail)
 {
     (void)ctx;
+    if (link.draining) return;
     Route *r=&link.route;
     if (!request || request!=r->pending || !r->generation || r->closing || r->failed) {
         if (conn && !find(conn)) {
@@ -256,9 +262,10 @@ static void system_event(void *ctx,xiaotai_rtc_system_t state,int detail)
 {
     (void)ctx;
     if (state==XIAOTAI_RTC_SYSTEM_STARTED) {
+        if (link.draining || link.stopped) return;
         link.online=!detail;
         signal_event(detail?XT_LE_FAILED:XT_LE_ONLINE,detail,0);
-    } else {
+    } else if (state==XIAOTAI_RTC_SYSTEM_STOPPED) {
         link.stopped=true;
         link.online=false;
     }
@@ -312,12 +319,17 @@ static void incoming_frame(void *ctx,Conn h,const xiaotai_rtc_frame_t *f,const u
         .data=data,.size=n,.timestamp_ms=f->timestamp_ms,.key=video
     };
     if (r->kind!=XT_W_AI) {
-        (void)xiaotai_media_submit(p->generation,&frame);
+        /* A live endpoint may be busy or already closing. Retrying those
+         * packets would reintroduce latency. Surface a processing fault. */
+        if (xiaotai_media_submit(p->generation,&frame)==XIAOTAI_FRAME_FAILED) failed(-EIO);
         return;
     }
     /* Only a confirmed peer with no older packet may take the fast path. */
-    if (p->ready && !link.prefix.count &&
-        xiaotai_media_submit(p->generation,&frame)!=XIAOTAI_FRAME_AGAIN) return;
+    if (p->ready && !r->awaiting_cut && !link.prefix.count) {
+        xiaotai_frame_result_t result=xiaotai_media_submit(p->generation,&frame);
+        if (result==XIAOTAI_FRAME_FAILED) failed(-EIO);
+        if (result!=XIAOTAI_FRAME_AGAIN) return;
+    }
     int rc=prefix_hold(&link.prefix,p->generation,p->ticket,&frame,now_ms());
     if (rc) failed(rc);
 }
@@ -328,7 +340,7 @@ static void retry_prefix(void)
     for (unsigned i=0;i<XIAOTAI_RTC_LINKS_MAX;++i) {
         const Peer *p=&link.peers[i];
         if (!owned(p) || p->closing || p->ticket!=q->ticket || p->generation!=q->generation) continue;
-        int rc=prefix_drain(q,p->ready,now_ms());
+        int rc=prefix_drain(q,p->ready && !link.route.awaiting_cut,now_ms());
         if (rc) failed(rc);
         return;
     }
@@ -408,31 +420,58 @@ static void service_worker(void *arg)
         memset(&request,0,sizeof(request));
     }
 }
-static void logout(void)
+/* All downcalls and upcalls run on the pump. A timed-out stop closes the
+ * logical media route, but the backend, callback table and video pool remain
+ * live. Only a confirmed STOPPED, outside poll(), permits uninit and reuse. */
+static void finish_stop(void)
 {
-    if (!link.initialized) return;
+    if (!link.stopped) return;
+    link.ops->uninit(link.self);
+    link.initialized=link.online=link.stopped=link.draining=false;
+    link.retry_stop=0;
+    memset(link.peers,0,sizeof(link.peers));
+    link.route=(Route){0};
+    memset(link.device,0,sizeof(link.device));
+}
+static int request_stop(void)
+{
+    int detail=0;
+    int rc=link.ops->stop(link.self,&detail);
+    /* Only a rejected request can be retried. */
+    link.retry_stop=rc?now_ms()+250:0;
+    return rc;
+}
+static int logout(void)
+{
+    if (!link.initialized) return 0;
+    if (link.draining) return -EBUSY;
+    link.draining=true;
+    link.online=false;
+    link.route.closing=true;
+    prefix_clear(&link.prefix);
     atomic_store(&link.stop_service,true);
     xt_worker_join(&link.service);
     xiaotai_queue_reset(&link.services);
-    int detail=0;
-    link.route.closing=true;
-    prefix_clear(&link.prefix);
-    if (!link.stopped && !link.ops->stop(link.self,&detail)) {
+    if (!link.stopped) {
+        int rc=request_stop();
+        if (rc && !link.stopped) return rc;
         int64_t end=now_ms()+2500;
         while (!link.stopped && now_ms()<end) {
             link.ops->poll(link.self);
             if (!link.stopped) xiaotai_delay_ms(5);
         }
     }
-    link.ops->uninit(link.self);
-    link.initialized=link.online=link.stopped=false;
-    memset(link.peers,0,sizeof(link.peers));
-    link.route=(Route){0};
-    memset(link.device,0,sizeof(link.device));
+    if (!link.stopped) return -ETIMEDOUT;
+    finish_stop();
+    return 0;
 }
 static void login(const XtLinkJob *j)
 {
-    logout();
+    int error=logout();
+    if (error) {
+        deliver(&(XtLinkEvent){.type=XT_LE_FAILED,.epoch=j->epoch,.error=error});
+        return;
+    }
     link.epoch=j->epoch;
     XtTransportSecret auth;
     if (xt_access_take(j->epoch,j->access,XT_W_NONE,"",&auth)) {
@@ -496,12 +535,16 @@ static void process(const XtLinkJob *j)
 {
     if (j->op==XT_LINK_LOGIN) { login(j); return; }
     if (j->op==XT_LINK_LOGOUT) {
-        logout();
+        int error=link.draining?0:logout();
         link.epoch=j->epoch;
-        signal_event(XT_LE_OFFLINE,0,0);
+        deliver(&(XtLinkEvent){.type=XT_LE_OFFLINE,.epoch=j->epoch,.error=error});
         return;
     }
     if (j->epoch!=link.epoch) return;
+    if (link.draining) {
+        deliver(&(XtLinkEvent){.type=XT_LE_OFFLINE,.epoch=j->epoch,.error=-EBUSY});
+        return;
+    }
     Route *r=&link.route;
     if (j->op==XT_LINK_CLOSE) {
         if (r->generation!=j->generation) {
@@ -525,6 +568,11 @@ static void process(const XtLinkJob *j)
     }
     if (!link.online) {
         deliver(&(XtLinkEvent){.type=XT_LE_FAILED,.epoch=j->epoch,.generation=j->generation,.error=-ENOTCONN});
+        return;
+    }
+    if (j->op==XT_LINK_ROUND_APPLIED) {
+        if (r->kind==XT_W_AI && r->generation==j->generation && r->round==j->round)
+            r->awaiting_cut=false;
         return;
     }
     if (j->op==XT_LINK_REJECT) {
@@ -571,17 +619,20 @@ static void process(const XtLinkJob *j)
         memcpy(reply.request,j->request,sizeof(reply.request));
         memcpy(reply.target,j->target,sizeof(reply.target));
         memcpy(reply.source,j->source,sizeof(reply.source));
+        if (j->action==XT_WC_INTERRUPT) {
+            prefix_clear(&link.prefix);
+            r->blocked=true;
+            r->awaiting_cut=false; /* Local playout was cut before submission. */
+            ++r->round;
+        }
         bool sent=false;
         for (unsigned i=0;i<XIAOTAI_RTC_LINKS_MAX;++i) {
             Peer *p=&link.peers[i];
             if (!owned(p) || !p->ready || p->closing) continue;
-            if (j->action==XT_WC_INTERRUPT) {
-                prefix_clear(&link.prefix);
-                r->blocked=true;
-            }
             if (control(p,j->action,&reply)) { failed(-EIO); return; }
             sent=true;
         }
+        if (j->action==XT_WC_INTERRUPT && !sent) { failed(-ENOTCONN); return; }
         /* Successful submission to the SDK, not a receipt from the peer. */
         if (j->action==XT_WC_DIAL_OK) {
             if (!sent) { failed(-ENOTCONN); return; }
@@ -604,9 +655,9 @@ static void deadlines(void)
     }
     if (reset) {
         uint32_t generation=link.route.generation;
-        logout();
-        if (generation) deliver(&(XtLinkEvent){.type=XT_LE_RELEASED,.epoch=link.epoch,.generation=generation});
-        signal_event(XT_LE_OFFLINE,-ETIMEDOUT,0);
+        int error=logout();
+        if (!error && generation) deliver(&(XtLinkEvent){.type=XT_LE_RELEASED,.epoch=link.epoch,.generation=generation});
+        signal_event(XT_LE_OFFLINE,error?error:-ETIMEDOUT,0);
     }
 }
 static void owner(void *arg)
@@ -614,23 +665,29 @@ static void owner(void *arg)
     (void)arg;
     XtLinkJob job;
     while (!atomic_load(&link.quit)) {
-        if (xiaotai_queue_receive(&link.jobs,&job,link.initialized?2:50)) {
+        if (xiaotai_queue_receive(&link.jobs,&job,link.initialized && !link.draining?2:50)) {
             process(&job);
             memset(&job,0,sizeof(job));
         }
         if (link.initialized) {
             link.ops->poll(link.self);
+            if (link.draining) {
+                if (!link.stopped && link.retry_stop && now_ms()>=link.retry_stop) (void)request_stop();
+                finish_stop();
+                continue;
+            }
             deadlines();
             retry_prefix();
             publish(false);
             publish(true);
         }
     }
-    logout();
+    if (!link.draining) (void)logout();
 }
 int xt_link_start(const XtLinkConfig *config)
 {
     if (!config || link.worker) return -EINVAL;
+    if (link.initialized) return -EBUSY; /* Unconfirmed shutdown: process restart required. */
     const xiaotai_rtc_backend_ops_t *ops=config->backend.ops;
     if (!ops || !ops->start || !ops->uninit || !ops->stop || !ops->poll || !ops->connect ||
         !ops->connect_service || !ops->disconnect || !ops->command || !ops->send) return -EINVAL;
@@ -671,13 +728,15 @@ bool xt_link_next(XtLinkEvent *out)
     }
     return xiaotai_queue_receive(&link.events,out,0);
 }
-void xt_link_stop(void)
+int xt_link_stop(void)
 {
-    if (!link.worker) return;
+    if (!link.worker) return link.initialized?-ETIMEDOUT:0;
     atomic_store(&link.quit,true);
     xt_worker_join(&link.worker);
     link.registration=(xiaotai_registration_source_t){0};
+    if (link.initialized) return -ETIMEDOUT; /* Keep callback storage through process exit. */
     xiaotai_queue_deinit(&link.services);
     xiaotai_queue_deinit(&link.events);
     xiaotai_queue_deinit(&link.jobs);
+    return 0;
 }

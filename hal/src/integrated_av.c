@@ -9,6 +9,7 @@
 #include "xiaotai_board_gen.h"
 #include <errno.h>
 #include <string.h>
+#include <stdatomic.h>
 
 enum { INPUT = 1, OUTPUT = 2, PCM_MAX = 4096, AVC_MAX = 2 * 1024 * 1024 };
 static struct {
@@ -24,7 +25,7 @@ static struct {
     uint8_t *bytes;
     size_t capacity;
     uint32_t sequence;
-    bool powered, key, request_key;
+    bool key, request_key;
     xiaotai_camera_frame_t *loan;
 } camera;
 
@@ -53,8 +54,17 @@ bool xt_hal_camera_portrait(void)
     const xt_av_ops_t *driver=xt_port_av();
     return driver->video_portrait && driver->video_portrait()>0;
 }
-void xt_hal_camera_key(void) { camera.request_key = true; }
-bool xt_hal_camera_is_key(void) { return camera.key; }
+/* hal.h assigns one worker to the complete power-to-power cycle. Claim
+ * it before accessing any shared fields. The token stays set throughout a
+ * slow close, including time spent in the vendor driver without its lock. */
+static atomic_uint camera_owner, camera_sequence;
+static _Thread_local unsigned camera_token;
+static bool camera_owned(void)
+{
+    return camera_token && atomic_load(&camera_owner) == camera_token;
+}
+void xt_hal_camera_key(void) { if (camera_owned()) camera.request_key = true; }
+bool xt_hal_camera_is_key(void) { return camera_owned() && camera.key; }
 
 static xiaotai_err_t audio_open(void *self)
 {
@@ -183,15 +193,25 @@ const xiaotai_audio_output_t *xt_integrated_speaker(void *ctx, size_t index)
 static xiaotai_err_t power(void *self, bool on)
 {
     (void)self;
-    if (camera.mode.format || camera.loan) return XIAOTAI_ERR_INVALID_STATE;
-    camera.powered = on;
+    if (on) {
+        unsigned expected = 0;
+        unsigned token = ++camera_sequence;
+        if (!token) token = ++camera_sequence;
+        if (!atomic_compare_exchange_strong(&camera_owner, &expected, token))
+            return XIAOTAI_ERR_INVALID_STATE;
+        camera_token = token;
+    } else {
+        if (!camera_owned() || camera.mode.format || camera.loan) return XIAOTAI_ERR_INVALID_STATE;
+        camera_token = 0;
+        atomic_store(&camera_owner, 0);
+    }
     return XIAOTAI_OK;
 }
 
 static xiaotai_err_t camera_open(void *self, const xiaotai_camera_mode_t *mode)
 {
     (void)self;
-    if (!camera.powered || camera.mode.format) return XIAOTAI_ERR_INVALID_STATE;
+    if (!camera_owned() || camera.mode.format) return XIAOTAI_ERR_INVALID_STATE;
     if (!mode || mode->fps > 15) return XIAOTAI_ERR_INVALID_ARG;
     bool raw = mode->format == XIAOTAI_CAMERA_NV12;
     if (raw) {
@@ -212,6 +232,7 @@ static xiaotai_err_t camera_open(void *self, const xiaotai_camera_mode_t *mode)
         }
     }
     camera.mode = *mode;
+    camera.key = false;
     camera.request_key = true;
     return XIAOTAI_OK;
 }
@@ -220,7 +241,7 @@ static xiaotai_err_t borrow(void *self, xiaotai_camera_frame_t *out)
 {
     (void)self;
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
-    if (!camera.mode.format || camera.loan) return XIAOTAI_ERR_INVALID_STATE;
+    if (!camera_owned() || !camera.mode.format || camera.loan) return XIAOTAI_ERR_INVALID_STATE;
     xt_video_meta_t info = {0};
     int rc;
     if (camera.mode.format == XIAOTAI_CAMERA_NV12) {
@@ -245,7 +266,7 @@ static xiaotai_err_t borrow(void *self, xiaotai_camera_frame_t *out)
 static xiaotai_err_t release(void *self, xiaotai_camera_frame_t *frame)
 {
     (void)self;
-    if (!frame || camera.loan != frame || frame->data != camera.bytes) return XIAOTAI_ERR_INVALID_ARG;
+    if (!camera_owned() || !frame || camera.loan != frame || frame->data != camera.bytes) return XIAOTAI_ERR_INVALID_ARG;
     camera.loan = NULL;
     *frame = (xiaotai_camera_frame_t){0};
     return XIAOTAI_OK;
@@ -254,7 +275,7 @@ static xiaotai_err_t release(void *self, xiaotai_camera_frame_t *frame)
 static xiaotai_err_t camera_close(void *self)
 {
     (void)self;
-    if (camera.loan) return XIAOTAI_ERR_INVALID_STATE;
+    if (!camera_owned() || camera.loan) return XIAOTAI_ERR_INVALID_STATE;
     if (camera.mode.format == XIAOTAI_CAMERA_NV12) xt_port_av()->nv12_close();
     else if (camera.mode.format) xt_port_av()->video_close();
     xiaotai_mem_free(camera.bytes);

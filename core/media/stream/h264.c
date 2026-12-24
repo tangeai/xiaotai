@@ -67,8 +67,18 @@ void xt_h264_capture(void *ctx)
                 stream_fail(s, -ETIMEDOUT);
                 break;
             }
-            if (cam->set_power(cam->self, true) || cam->open(cam->self, &mode)) {
-                close_camera(cam);
+            const bool powered = !cam->set_power(cam->self, true);
+            if (powered && (atomic_load(&s->stopped) || gate != atomic_load(&s->video_gate))) {
+                (void)cam->set_power(cam->self, false);
+                continue;
+            }
+            const xiaotai_err_t rc = powered ? cam->open(cam->self, &mode) : XIAOTAI_ERR_INVALID_STATE;
+            if (rc) {
+                if (powered) {
+                    /* An existing session is never a partial open of ours. */
+                    if (rc != XIAOTAI_ERR_INVALID_STATE) (void)cam->close(cam->self);
+                    (void)cam->set_power(cam->self, false);
+                }
                 if (atomic_load(&s->stopped) || gate != atomic_load(&s->video_gate)) continue;
                 stream_fail(s, -EIO);
                 break;

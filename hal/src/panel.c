@@ -5,7 +5,6 @@
 #include "xiaotai_board_gen.h"
 #include <string.h>
 
-static int more;
 static xiaotai_err_t open_display(void *self, xiaotai_display_handles_t *out)
 {
     (void)self;
@@ -27,14 +26,28 @@ static xiaotai_err_t present(void *self, const xiaotai_rect_t *r, const void *pi
     return xt_panel_present(r->x, r->y, r->width, r->height, pixels);
 }
 
+static int sample(void *self, int *x, int *y, int *down, int *more)
+{
+    (void)self;
+    return xt_panel_touch(x, y, down, more);
+}
+
+const xt_hal_touch_t *xt_hal_touch(size_t index)
+{
+    static const xt_hal_touch_t input = {.sample = sample};
+    return index ? NULL : &input;
+}
+
+/* Compatibility with existing display consumers. The rendering service
+ * selects its own input source and does not require this callback. */
 static xiaotai_err_t read_touch(void *self, xiaotai_touch_point_t *pt, size_t capacity, size_t *count)
 {
     (void)self;
     if (!count || (capacity && !pt)) return XIAOTAI_ERR_INVALID_ARG;
     *count = 0;
-    more = 0;
-    int x, y, pressed;
-    if (xt_panel_touch(&x, &y, &pressed, &more)) return XIAOTAI_FAIL;
+    const xt_hal_touch_t *input = xt_hal_touch(0);
+    int x, y, pressed, more;
+    if (!input || input->sample(input->self, &x, &y, &pressed, &more)) return XIAOTAI_FAIL;
     if (pressed && capacity) {
         pt->x = (uint16_t)x;
         pt->y = (uint16_t)y;
@@ -56,7 +69,6 @@ const xiaotai_display_t *xt_hal_panel(void *ctx, size_t index)
     return index ? NULL : &display;
 }
 
-int xt_hal_panel_more(void) { return more; }
 const char *xt_hal_panel_error(void) { return xt_panel_error(); }
-void xt_hal_panel_close(void) { xt_panel_close(); more = 0; }
+void xt_hal_panel_close(void) { xt_panel_close(); }
 #endif /* XIAOTAI_HAL_PANEL */

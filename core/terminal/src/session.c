@@ -349,7 +349,20 @@ void session_link(const XtLinkEvent *e)
     case XT_LE_MESSAGE:
         if (e->wire.type==XT_W_ENDED && !(s->kind==APP_UI_AI && s->active)) session_end(true,NULL);
         else if (s->kind==APP_UI_ROOM) room_wire(&e->wire);
-        else if (s->kind==APP_UI_AI && s->linked) session_conversation(&e->wire);
+        else if (s->kind==APP_UI_AI && s->linked) {
+            /* A queued BEGIN from before a local interrupt cannot reopen
+             * playout. Both owners count each local and peer cut once. */
+            XtSessionMessageKind type=e->wire.type;
+            if (type==XT_W_INTERRUPT) {
+                ++s->round;
+                session_conversation(&e->wire);
+                XtLinkJob ack={.op=XT_LINK_ROUND_APPLIED,.epoch=terminal.auth.epoch,
+                               .generation=s->generation,.round=e->round};
+                if (xt_link_submit(&ack)) session_end(false,"控制通道繁忙");
+            } else if (type==XT_W_ENDED || e->round==s->round) {
+                session_conversation(&e->wire);
+            }
+        }
         break;
     default: break;
     }
@@ -552,6 +565,7 @@ void session_action(const AppUiRequest *q)
         break;
     case APP_UI_ACT_AI_INTERRUPT:
         if (s->kind==APP_UI_AI && s->active && action_matches(&q->action_scope)) {
+            ++s->round;
             xt_stream_interrupt(s->generation);
             s->draining=false;
             t->view.talking=0;

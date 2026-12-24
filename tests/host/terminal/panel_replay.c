@@ -4,6 +4,8 @@
 #include "xiaotai/surface.h"
 #include "xiaotai/terminal_ui.h"
 #include "xiaotai/terminal_view.h"
+#include "ui_fonts.h"
+#include "ui_caption.h"
 #include <assert.h>
 #include <stdbool.h>
 #include <errno.h>
@@ -42,7 +44,6 @@ int xt_surface_pointer(int *a,int *b,int *down,int *more)
     *a=x; *b=y; *down=press; *more=0;
     return 0;
 }
-int xt_surface_brightness(int n) { return n<5 || n>100?-EINVAL:0; }
 const char *xt_surface_error(void) { return "test surface"; }
 uint64_t xt_surface_millis(void) { return now; }
 
@@ -218,6 +219,36 @@ static void room_forms(void)
     tap(340,342,APP_UI_ACT_ROOM_JOIN,0);
     assert(!strcmp(last.text,"000123") && !strcmp(last.secret,"0123"));
 }
+static void captions(void)
+{
+    view=(AppUiSnapshot){.phase=APP_UI_ONLINE,.bound=1,.online=1,.session=APP_UI_AI,
+        .connected=1,.ai_session_epoch=71,.ai_speaker=APP_UI_SPEAKER_ASSISTANT,.revision=1000};
+    strcpy(view.ai_text,"欸，我在呢。诶，你好呀！😊");
+    assert(!app_ui_start());
+    capture("caption.bgra");
+    lv_font_glyph_dsc_t a,b;
+    assert(lv_font_get_glyph_dsc(&ui_font_caption_28,&a,0x6b38,0) && !a.is_placeholder);
+    assert(lv_font_get_glyph_dsc(&ui_font_caption_28,&b,0x8bf6,0) && !b.is_placeholder);
+    assert(a.resolved_font==&ui_font_caption_28 && b.resolved_font==&ui_font_28);
+    assert(a.box_w && a.box_h && b.box_w && b.box_h);
+    assert(lv_font_get_glyph_bitmap(a.resolved_font,0x6b38));
+    assert(lv_font_get_glyph_bitmap(b.resolved_font,0x8bf6));
+    char text[128];
+    ui_caption_format(text,sizeof(text),view.ai_text);
+    assert(!strcmp(text,"欸，我在呢。诶，你好呀！[微笑]"));
+    assert(!strcmp(view.ai_text,"欸，我在呢。诶，你好呀！😊"));
+    ui_caption_format(text,sizeof(text),"喔～啰囧，啊！👍🏽\n🙂\ufe0f");
+    assert(!strcmp(text,"喔～啰囧，啊！[赞]\n[微笑]"));
+    ui_caption_format(text,sizeof(text),"a\U000323ab" "b");
+    assert(!strcmp(text,"a[U+323AB]b"));
+    ui_caption_format(text,5,"欸诶");
+    assert(!strcmp(text,"欸"));
+    ui_caption_format(text,sizeof(text),"\xe6" "a\xf0\x9f");
+    assert(!strcmp(text,"…a……"));
+    app_ui_stop();
+    assert(!opened);
+}
+
 int main(void)
 {
     view=(AppUiSnapshot){.phase=APP_UI_BINDING,.brightness=75,.volume=50,.revision=1};
@@ -331,6 +362,7 @@ int main(void)
         app_ui_stop();
         assert(!opened);
     }
-    puts("LVGL: binding, home, swipe, dial, wake controls, open and locked rooms, incoming tickets, active call and 3 UI lifecycles passed");
+    captions();
+    puts("LVGL: binding, home, swipe, dial, wake controls, open and locked rooms, calls, captions and 4 UI lifecycles passed");
     return 0;
 }

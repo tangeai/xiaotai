@@ -1085,7 +1085,7 @@ static void subscribe_call_owner(uint64_t gen)
         live_lock_release();
         return;
     }
-    if (g_live.wechat && (!g_live.confirmed || !g_live.snap.call.media_ready)) {
+    if (g_live.wechat && !g_live.confirmed) {
         live_lock_release();
         return;
     }
@@ -1267,11 +1267,9 @@ static void enter_call_connecting_owner(uint64_t gen)
 {
     char peer_id[65];
     char room_id[64];
-    xiaotai_video_mode_t video;
     xiaotai_cloud_service_session *cs = NULL;
     xiaotai_live_cloud_ops_t cops = {0};
     bool has_cloud = false;
-    const xiaotai_live_media_ops_t *mops = NULL;
     uint64_t rtc_gen = 0U;
 
     live_lock_acquire();
@@ -1296,14 +1294,11 @@ static void enter_call_connecting_owner(uint64_t gen)
     g_live.snap.call.state = XIAOTAI_UI_CALL_CONNECTING;
     memcpy(peer_id, g_live.call_peer_id, sizeof peer_id);
     memcpy(room_id, g_live.call_room, sizeof room_id);
-    video = g_live.call_video_mode;
-    const uint8_t down = g_live.call_down;
     const bool wechat = g_live.wechat;
     const xiaotai_cloud_service_voip_ref ref = g_live.voip_ref;
     cs = g_live.cloud_session;
     cops = g_live.cloud_ops;
     has_cloud = g_live.has_cloud_ops && cs != NULL;
-    mops = live_media_ops();
     live_publish_locked();
     live_lock_release();
 
@@ -1340,60 +1335,7 @@ static void enter_call_connecting_owner(uint64_t gen)
         if (!still_connecting) return;
     }
 
-    /* Device media starts only in call_subscribed_owner, after confirmation. */
-    if (!wechat) return;
-
-    /* Step 2: Prepare and start media pipeline (#144 strict gate). */
-    const xiaotai_media_config_t mcfg = {
-        .capture = true,
-        .transmit = true,
-        .decode_audio = true,
-        .playback = true,
-        .video = video, .down_video = down,
-    };
-    xiaotai_media_status_t mst = XIAOTAI_MEDIA_OK;
-    if (mops->prepare_profile) {
-        mst = mops->prepare_profile(rtc_gen, &mcfg, XIAOTAI_PLAYBACK_CONTINUOUS, XIAOTAI_H264_LIVE);
-    }
-    if (mst != XIAOTAI_MEDIA_OK) {
-        rollback_call_media_failure_owner(gen, rtc_gen, mst, XIAOTAI_OK);
-        return;
-    }
-    live_lock_acquire();
-    g_live.media_started = true;
-    g_live.media_gen = rtc_gen;
-    live_lock_release();
-
-    if (mops->start) {
-        mst = mops->start(rtc_gen);
-    }
-    if (mst != XIAOTAI_MEDIA_OK) {
-        /* Playback or amplifier enable failure (#144): NEVER set media_ready,
-         * NEVER commit TALKING, roll back safely and retain cleanup errors. */
-        rollback_call_media_failure_owner(gen, rtc_gen, mst, XIAOTAI_OK);
-        return;
-    }
-
-    bool expired_after_media = false;
-    live_lock_acquire();
-    if (g_live.snap.call.generation == gen &&
-        g_live.snap.call.state == XIAOTAI_UI_CALL_CONNECTING &&
-        g_live.call_rtc_gen == rtc_gen) {
-        if (g_live.snap.call.incoming != 0U &&
-            (g_live.answer_deadline_us <= 0 || deadline_expired(g_live.answer_deadline_us))) {
-            expired_after_media = true;
-        } else {
-            g_live.snap.call.media_ready = 1U;
-            live_publish_locked();
-        }
-    }
-    live_lock_release();
-    if (expired_after_media) {
-        finish_call_owner(gen, XIAOTAI_UI_ANSWER_TIMEOUT, true);
-        return;
-    }
-
-    try_commit_talking_owner(gen);
+    /* Both call types start media only after confirmation and subscription. */
 }
 
 typedef struct {
@@ -1944,11 +1886,7 @@ static void call_subscribed_owner(void *ctx)
     }
     g_live.subscribed = true;
     g_live.subscribing = false;
-    if (g_live.wechat) {
-        live_lock_release();
-        try_commit_talking_owner(biz_gen);
-        return;
-    }
+    const bool wechat = g_live.wechat;
     g_live.snap.call.state = XIAOTAI_UI_CALL_CONNECTING;
     const uint8_t down = g_live.call_down;
     const xiaotai_video_mode_t video = g_live.call_video_mode;
@@ -1963,6 +1901,8 @@ static void call_subscribed_owner(void *ctx)
                                      ? mops->prepare_profile(rtc, &mcfg,
                                                              XIAOTAI_PLAYBACK_CONTINUOUS, XIAOTAI_H264_LIVE)
                                      : XIAOTAI_MEDIA_OK;
+    if (wechat) XIAOTAI_LOGI(LIVE_TAG, "wx media_prepare rtc=%llu video_mode=%u rc=%d",
+                             (unsigned long long)rtc, (unsigned)video, (int)mst);
     if (mst == XIAOTAI_MEDIA_OK) {
         live_lock_acquire();
         g_live.media_started = true;
@@ -1972,6 +1912,8 @@ static void call_subscribed_owner(void *ctx)
         /* Reset waits for this operation and owns the prepared pipeline. */
         if (stopping) return;
         if (mops->start) mst = mops->start(rtc);
+        if (wechat) XIAOTAI_LOGI(LIVE_TAG, "wx media_start rtc=%llu video_mode=%u rc=%d",
+                                 (unsigned long long)rtc, (unsigned)video, (int)mst);
     }
     if (mst != XIAOTAI_MEDIA_OK) {
         rollback_call_media_failure_owner(biz_gen, rtc, mst, XIAOTAI_OK);
@@ -3147,6 +3089,11 @@ static void voip_owner(const xiaotai_cloud_service_voip_signal *sig)
             finish_call_owner(gen, XIAOTAI_UI_CLOUD_FAILED, true);
             return;
         }
+        if (!sig->video) {
+            g_live.snap.call.video = 0;
+            g_live.call_video_mode = XIAOTAI_VIDEO_OFF;
+            g_live.call_down = 0;
+        }
         g_live.voip_ref = sig->ref;
         g_live.peer_answered = true;
         g_live.snap.call.state = XIAOTAI_UI_CALL_ANSWERING;
@@ -3183,10 +3130,8 @@ static void publish_dial_failure(uint64_t gen)
 static void start_dial_owner(uint64_t book_gen, uint16_t index, uint8_t action)
 {
     const bool wechat = action == XIAOTAI_UI_WECHAT_AUDIO_DIAL || action == XIAOTAI_UI_WECHAT_VIDEO_DIAL;
-    if (wechat && flush_voip_cancel() == XIAOTAI_ERR_BUSY) {
-        arm_drain_retry_owner();
-        return;
-    }
+    const bool cancel_busy = wechat && flush_voip_cancel() == XIAOTAI_ERR_BUSY;
+    if (cancel_busy) arm_drain_retry_owner();
     bool video = action != XIAOTAI_UI_DIAL && action != XIAOTAI_UI_WECHAT_AUDIO_DIAL;
     char peer_id[65] = {0};
     char peer_name[65] = {0};
@@ -3224,6 +3169,11 @@ static void start_dial_owner(uint64_t book_gen, uint16_t index, uint8_t action)
     const video_query_t query = video ? live_media_ops()->get_preferred_video_mode : NULL;
     live_lock_release();
 
+    if (cancel_busy) {
+        publish_dial_failure(gen);
+        return;
+    }
+
     uint8_t up = 0, down = 0;
     if (video) live_video_pair(caps, action != XIAOTAI_UI_DEVICE_VIDEO_SENDONLY, &up, &down);
     const xiaotai_video_mode_t mode = use_caps ? up : preferred_video(query);
@@ -3248,6 +3198,8 @@ static void start_dial_owner(uint64_t book_gen, uint16_t index, uint8_t action)
         const uint8_t dir = down ? XIAOTAI_CLOUD_SERVICE_VOIP_SENDRECV :
                             video ? XIAOTAI_CLOUD_SERVICE_VOIP_SENDONLY : XIAOTAI_CLOUD_SERVICE_VOIP_AUDIO;
         xiaotai_err_t err = XIAOTAI_ERR_NOT_SUPPORTED;
+        if (wechat) XIAOTAI_LOGI(LIVE_TAG, "wx dial gen=%llu %s", (unsigned long long)gen,
+                                 video ? "video" : "audio");
         if (wechat && online && cops.voip_call && cops.voip_cancel) err = cops.voip_call(cs, &contact, dir, gen);
         if (!wechat && cops.call_request) err = cops.call_request(cs, peer_id, video, room, sizeof room);
         if (err) {
@@ -4097,7 +4049,10 @@ void live_session_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *
         const uint64_t gen = g_live.snap.call.generation;
         if (confirm) g_live.confirmed = true;
         live_lock_release();
-        if (confirm) try_commit_talking_owner(gen);
+        if (confirm) {
+            XIAOTAI_LOGI(LIVE_TAG, "wx rx 0x2000 rtc=%llu", (unsigned long long)ev->generation);
+            try_commit_talking_owner(gen);
+        }
         if (!wx) peer_command(ev);
         if ((ev->word & ~1U) == ROOM_COMMAND) refresh_members(ev->generation);
         live_lock_acquire();

@@ -21,10 +21,22 @@ ownership. The upstream application MIT texts are retained beside this notice.
 Noto Sans SC comes from google/fonts at commit
 `2894aab31764f10f29c421bdfd2340d3b382d384`, under SIL Open Font License 1.1.
 The source URL, checksum and OFL text are in `app/terminal/assets/fonts/`.
-The original RV1106 font builder produced the LVGL subsets. The application
-uses `app/terminal/tools/assets.py` to verify and unpack these generated
-C sources. The device does not need the source TTF.
+The original RV1106 font builder produced the four base LVGL subsets.
+The 28 px caption supplement uses additional glyphs from the same source
+at weight 400 and 2 bits per pixel. Existing glyphs retain their original
+bitmaps. The application uses `app/terminal/tools/assets.py` to verify and
+unpack the generated C sources. The device does not need the source TTF.
 Generated C bitmaps remain covered by the font's OFL terms.
+
+To reproduce the caption supplement, use the source file identified by
+`source_url` and `source_sha256` in [manifest.json](../assets/fonts/manifest.json).
+Run from the repository root with Python 3.12, Pillow 10.2.0 and FreeType 2.13.2.
+The generator verifies the input digest before loading the font.
+
+```bash
+python3 app/terminal/tools/caption_font.py --source /path/to/NotoSansSC-wght.ttf --out build/caption-font
+cmp build/caption-font/generated.json app/terminal/assets/fonts/generated.json
+```
 
 LVGL code uses its MIT license. The enabled LVGL built-in fonts (14/24/48 px)
 also contain Montserrat Medium 7.200 and Font Awesome 5.9.0 glyphs, which use

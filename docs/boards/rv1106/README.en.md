@@ -2,7 +2,15 @@
 
 [中文](README.md) · [English](README.en.md) · [Architecture and integration, Chinese](architecture.md)
 
-This is a 3.0 bring-up target for the eMMC board with the MIS5001 camera and the 720×720 touchscreen. There is no public release. On-device acceptance is pending.
+Connect a 720×720 touchscreen and an MIS5001 camera to the eMMC version of the Pico Ultra W to build a Linux audio and video terminal.
+
+Tap the face to talk to the AI assistant. Use Contacts to call another device or make a WeChat voice or video call. The terminal also supports push-to-talk rooms, live video and two-way audio from a linked browser.
+
+<img src="../../images/boards/luckfox-pico-ultra-w.png" alt="Luckfox Pico Ultra W connected to the MIS5001 camera, antenna and square touchscreen showing the home screen" width="300">
+
+The board ID is [`rv1106`](../../../boards/luckfox/pico-ultra-w/board.json) and the product is [`smart-terminal`](../../../products/smart-terminal/product.json). The 3.0 port is under development. There is no public firmware release yet.
+
+On a compatible Linux system, [build from source](#build) and [install the application](#install-the-application). Review the [hardware checks](#verification-and-known-limitations) before deployment.
 
 ## Install the application
 
@@ -56,11 +64,14 @@ Group intercom uses a six-digit room code. Leave the password blank for an open 
 ## Hardware and media
 
 - ARMv7 Cortex-A7, Linux 5.10.160, uClibc 1.0.31 hard-float. The original probe detected about 7.28 GiB of eMMC. DDR capacity is unverified.
-- 16 kHz microphone PCM, PCMA 8 kHz calls, Opus 16 kHz AI. Uplink uses H.264 at 15 fps. The normal mode is 1280×720. WeChat uses 960×720 with a default encoder rotation of 270°.
+- The microphone records mono PCM at 16 kHz. Speaker output is stereo at 16 kHz. Calls use 8 kHz PCMA and AI sessions use 16 kHz Opus. Uplink uses H.264 at 15 fps. The normal mode is 1280×720. WeChat uses 960×720 with a default encoder rotation of 270°.
+- Speaker volume in device settings applies to AI replies, calls, intercom and prompts. Zero mutes local playback. The microphone switch controls what the other person hears.
 - Downlink JPEG uses a 720×512 viewport. Local monitoring takes bounded 640×480 NV12 frames.
 - See the [board declaration](../../../boards/luckfox/pico-ultra-w/board.json) and [prior hardware probe](../../../boards/luckfox/pico-ultra-w/probe-report.hardware.json).
 
 ## Build
+
+This board supports the `default` hardware variant. Linux applications have their own package format. Check the [third-party notices](../../../THIRD_PARTY.md) before distribution.
 
 Use Linux with Python 3, CMake, build tools, patchelf and the vendor build dependencies. Select the Ultra eMMC Buildroot IPC configuration in the pinned SDK and run `./build.sh`. Set `SDK_ROOT` to that built tree and `TIRTC` to the extracted official rockchip-rv1103 standard 2.3.0 package.
 
@@ -88,7 +99,21 @@ Room assignment is requested when entering the room screen, refreshing it explic
 
 ## Test and troubleshoot
 
-Use `python3 tools/run_terminal_tests.py --sanitize` and `bash tools/check.sh`. On the board, check the library manifest, time and trusted CA bundle first. Keep certificate checks enabled. Restore the previous app, hook and init script together if rollback is needed.
+For a caption check, try “欸，我在呢。诶，你好呀！😊”. The 28 px font distinguishes 欸 and 诶. The display uses labels for unsupported emoji and Unicode codes for missing ideographs. The original message stays intact. See [font sources and generation](../../../app/terminal/third_party/ui-notices.md).
+
+The [terminal test workflow](../../../.github/workflows/rv1106-terminal.yml) requires a C compiler, Python 3, pkg-config, jsonschema and development packages for cJSON, curl, JPEG, Mosquitto and Opus.
+
+Run both terminal commands for complete coverage. The general repository check may skip cases if dependencies are missing.
+
+```bash
+python3 tools/check_3_0_boundaries.py
+python3 tools/run_3_0_host_tests.py --jobs 1
+python3 tools/run_terminal_tests.py --sanitize --jobs 2
+python3 tools/run_terminal_tests.py --native --sanitize --jobs 2
+bash tools/check.sh
+```
+
+On the board, check the library manifest, time and trusted CA bundle first. Keep certificate checks enabled. Restore the previous app, hook and init script together if rollback is needed.
 
 After building the package, use `cmake --build build/rv1106-smart-terminal --target xt_arm_tests` and run [the ARM harness](../../../tools/tests/terminal_arm.py) with `--build`, `--package` and `--sysroot`. The [Chinese guide](README.md#测试) gives the full commands.
 
@@ -96,6 +121,17 @@ These tests use the target libraries, temporary HTTPS and MQTT fixtures, simulat
 
 For each H.264 send or privacy revision, the media worker may reopen a silent camera once after 550 ms without a frame. The original three-second publishing timeout still applies. Check that a fresh key frame arrives when leaving privacy mode.
 
-The local r7i evaluation on one board exercised login with outgoing calls blocked, local audio and video, and twelve media cycles. Camera startup diagnostics still included CSI errors. This is a bring-up target. Check kernel logs and confirm frame delivery on each board.
+## Verification and known limitations
 
-External calls, wireless recovery, power loss, upgrade and rollback on the target, acoustic quality and endurance need separate acceptance.
+Host and emulator tests cover the ARM build, offline startup, simulated services, media ordering and LVGL rendering. A simulated device tree only exercises library loading and configuration. The following checks remain pending on hardware for this build.
+
+| Area | Hardware check |
+| --- | --- |
+| Installation and recovery | Install, reboot, upgrade and roll back. Check the application version, binding and Wi-Fi state. |
+| Display and sound | Swipe between the face and clock. Check brightness, volume, mute and persistence after a restart. |
+| AI conversations | Measure the time from tap to first packet and first audible sound. Listen for the entire greeting. Interrupt repeatedly and check both the previous and next replies. |
+| Camera and vendor process | Alternate monitoring and video calls. Verify first frames and key frames after camera serial interface (CSI) errors. Check ownership, recovery markers and release after a vendor process stop timeout. |
+| Interoperability | With authorized test accounts, check device calls, WeChat voice and video, rooms, web viewing, incoming calls, rapid redial and Wi-Fi recovery. |
+| Optional models and endurance | Measure wake and detection accuracy, memory, temperature and repeated startup and shutdown. |
+
+Record the board revision, application checksum, test mode, observations and recovery. Use the camera, microphone, alerts and outgoing calls only with permission.

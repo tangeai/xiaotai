@@ -232,11 +232,12 @@ int xt_cloud_submit(const XtCloudJob *q)
     cloud(reply);
     return 0;
 }
-static atomic_uint last_refusal;
+static atomic_uint last_refusal,cuts,begins,applied_cut;
 int xt_link_submit(const XtLinkJob *j)
 {
     assert(xiaotai_on_owner());
     if (j->op==XT_LINK_REFUSE) last_refusal=j->ticket;
+    if (j->op==XT_LINK_ROUND_APPLIED) applied_cut=j->round;
     if (j->op==XT_LINK_LOGIN) link_event((XtLinkEvent){.type=XT_LE_ONLINE});
     if (j->op==XT_LINK_OPEN || j->op==XT_LINK_ADOPT) {
         last_mode=j->kind;
@@ -288,8 +289,8 @@ int xt_stream_privacy(uint32_t gen,bool mic,bool camera) { (void)mic;(void)camer
 void xt_stream_key(uint32_t gen) { (void)gen; }
 void xt_stream_volume(int value) { (void)value; }
 int xt_stream_error(void) { return 0; }
-void xt_stream_interrupt(uint32_t gen) { (void)gen; }
-void xt_stream_round_begin(uint32_t gen) { (void)gen; }
+void xt_stream_interrupt(uint32_t gen) { assert(gen==media); ++cuts; }
+void xt_stream_round_begin(uint32_t gen) { assert(gen==media); ++begins; }
 void xt_stream_round_end(uint32_t gen) { (void)gen; }
 bool xt_stream_drained(uint32_t gen) { (void)gen;return true; }
 int app_video_reset_fitted(int kind,uint64_t gen,unsigned degrees,AppVideoFit fit)
@@ -637,8 +638,36 @@ int main(void)
     link_event((XtLinkEvent){.type=XT_LE_MESSAGE,.generation=ai,.wire={
         .type=XT_W_CAPTION,.speaker=1,.utterance="u1",.sequence=1,.text="late"}});
     WAIT(!strcmp(v.ai_text,"hello world"));
+    link_event((XtLinkEvent){.type=XT_LE_MESSAGE,.generation=ai,.wire={
+        .type=XT_W_CAPTION,.speaker=1,.utterance="u2",.sequence=1,.text="欸，"}});
+    WAIT(!strcmp(v.ai_text,"欸，"));
+    link_event((XtLinkEvent){.type=XT_LE_MESSAGE,.generation=ai,.wire={
+        .type=XT_W_CAPTION,.speaker=1,.utterance="u2",.sequence=2,.append=true,.text="诶😊"}});
+    WAIT(!strcmp(v.ai_text,"欸，诶😊"));
+    XtLinkEvent paragraph={.type=XT_LE_MESSAGE,.generation=ai,.wire={
+        .type=XT_W_CAPTION,.speaker=1,.utterance="u3",.sequence=1}};
+    memset(paragraph.wire.text,'a',sizeof(v.ai_text)-5);
+    link_event(paragraph);
+    WAIT(!strcmp(v.ai_text,paragraph.wire.text));
+    paragraph.wire.append=true;
+    paragraph.wire.sequence++;
+    strcpy(paragraph.wire.text,"欸诶");
+    link_event(paragraph);
+    WAIT(strlen(v.ai_text)==sizeof(v.ai_text)-2);
+    assert(!strcmp(v.ai_text+sizeof(v.ai_text)-5,"欸"));
+    /* Local cut races a peer cut and a BEGIN already in the event queue. */
+    unsigned before_cuts=cuts,before_begins=begins;
+    command("interrupt",true);
+    WAIT(cuts==before_cuts+1);
+    link_event((XtLinkEvent){.type=XT_LE_MESSAGE,.generation=ai,.wire={.type=XT_W_BEGIN}});
+    link_event((XtLinkEvent){.type=XT_LE_MESSAGE,.generation=ai,.round=1,.wire={.type=XT_W_INTERRUPT}});
+    link_event((XtLinkEvent){.type=XT_LE_MESSAGE,.generation=ai,.round=1,.wire={.type=XT_W_BEGIN}});
+    link_event((XtLinkEvent){.type=XT_LE_MESSAGE,.generation=ai,.round=2,.wire={.type=XT_W_BEGIN}});
+    WAIT(applied_cut==1 && v.talking);
+    assert(cuts==before_cuts+2 && begins==before_begins+1);
+    puts("session: crossed local and remote interrupts fence obsolete begins");
     dial_fixture=true;
-    XtLinkEvent tool={.type=XT_LE_MESSAGE,.generation=ai,.wire={
+    XtLinkEvent tool={.type=XT_LE_MESSAGE,.generation=ai,.round=2,.wire={
         .type=XT_W_DIAL,.source="device",.target="Kitchen",.request="ambiguous"}};
     link_event(tool);
     WAIT(declined==1);
@@ -772,6 +801,7 @@ int main(void)
     command("ai",true);
     WAIT(v.session==APP_UI_AI && v.connected);
     tool.generation=v.media_generation;
+    tool.round=0; /* A new session has no prior interrupts. */
     strcpy(tool.wire.request,"held");
     link_event(tool);
     WAIT(held_serial!=0);

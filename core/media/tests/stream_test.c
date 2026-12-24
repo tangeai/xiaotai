@@ -26,7 +26,7 @@ int xt_ingest_jpeg(uint32_t generation,uint32_t stamp,const void *data,size_t n)
 }
 
 static atomic_int writes, opens, closes, fail_open, cameras, mic, flushes;
-static atomic_bool hold_open;
+static atomic_bool hold_open, hold_write, writing;
 static int start(void)
 {
     if (atomic_load(&fail_open)) return -EBUSY;
@@ -58,6 +58,11 @@ static int play(const int16_t *p, unsigned n, int gain, int ms)
 {
     (void)gain;
     assert(p && n <= 320 && ms <= 100);
+    if (hold_write) {
+        writing=true;
+        for (int i=0;i<2000 && hold_write;++i) xiaotai_delay_ms(1);
+        assert(!hold_write);
+    }
     int peak=0;
     for (unsigned i=0;i<n;++i) {
         int magnitude=p[i]<0?-(int)p[i]:p[i];
@@ -145,6 +150,46 @@ static xiaotai_media_frame_t take(bool picture)
     assert(!"missing outgoing frame");
     return (xiaotai_media_frame_t){0};
 }
+static void realtime_pressure(void)
+{
+    const xt_stream_config_t cfg={.generation=44,.volume=30};
+    assert(!xt_stream_begin(&cfg));
+    wait_phase(XT_STREAM_READY);
+    unsigned char data[160]={0};
+    xiaotai_media_frame_t frame={.data=data,.size=sizeof data,.format=XIAOTAI_FRAME_PCMA};
+    hold_write=true;
+    assert(xiaotai_media_submit(44,&frame)==XIAOTAI_FRAME_OK);
+    for (int i=0;i<500 && !writing;++i) xiaotai_delay_ms(2);
+    assert(writing);
+    /* One slot is being played. A ninth arrival must displace a waiter. */
+    for (unsigned i=2;i<=9;++i) {
+        memset(data,(int)i,sizeof data);
+        assert(xiaotai_media_submit(44,&frame)==XIAOTAI_FRAME_OK);
+    }
+    hold_write=false;
+    xt_stream_end(44);
+    wait_phase(XT_STREAM_IDLE);
+    puts("stream: live ingress keeps the newest audio while the sink holds a frame");
+}
+
+static void camera_ownership(void)
+{
+    const xiaotai_camera_t *a=xiaotai_hal_camera(0);
+    const xiaotai_camera_mode_t mode={.width=960,.height=720,.fps=15,.format=XIAOTAI_CAMERA_H264};
+    assert(a && !a->set_power(a->self,true) && !a->open(a->self,&mode));
+    const xt_stream_config_t cfg={.generation=45,.volume=30,.camera=true,.four_three=true};
+    starve_forever=0;
+    assert(!xt_stream_begin(&cfg));
+    wait_phase(XT_STREAM_FAILED);
+    xt_stream_end(45);
+    wait_phase(XT_STREAM_IDLE);
+    xiaotai_camera_frame_t frame;
+    assert(cameras==1 && !a->borrow(a->self,&frame));
+    assert(!a->release(a->self,&frame) && !a->close(a->self));
+    assert(!a->set_power(a->self,false) && cameras==0);
+    puts("stream: failed acquisition leaves the incumbent camera running");
+}
+
 int main(void)
 {
     assert(!xiaotai_hal_init());
@@ -280,8 +325,15 @@ int main(void)
     assert(writes==before+2);
     puts("stream: long AI packet reaches the speaker in two periods");
     xt_stream_interrupt(42);
+    /* The owner can still have an old packet on its stack at interruption. */
+    assert(xiaotai_media_submit(42,&first)==XIAOTAI_FRAME_AGAIN);
     for (int i=0; i<500 && !xt_stream_drained(42); ++i) xiaotai_delay_ms(4);
     assert(xt_stream_drained(42));
+    xt_stream_round_begin(42);
+    assert(xiaotai_media_submit(42,&first)==XIAOTAI_FRAME_OK);
+    xt_stream_round_end(42);
+    for (int i=0;i<500 && writes<before+4;i++) xiaotai_delay_ms(4);
+    assert(writes==before+4);
     xt_stream_end(42);
     wait_phase(XT_STREAM_IDLE);
     assert(xiaotai_media_submit(42,&a)==XIAOTAI_FRAME_INACTIVE);
@@ -300,8 +352,11 @@ int main(void)
     xt_stream_end(43);
     wait_phase(XT_STREAM_IDLE);
     puts("stream: persistent starvation times out after one local reopen");
-    xt_stream_shutdown();
     assert(atomic_load(&opens)==3 && atomic_load(&closes)==3);
+    realtime_pressure();
+    camera_ownership();
+    xt_stream_shutdown();
+    assert(opens==closes);
     puts("stream: async start failure, PCMA, Opus, key frames, privacy, drain and teardown passed");
     return 0;
 }

@@ -42,5 +42,15 @@
     "src/ui/ui_font_clock_112.c": "755b436f1c07f3fc2192da10743c99757f8c2f806c8f0c264e169471eec1cd08",
     "assets/ui/fonts/NotoSansSC-wght.ttf": "a3041811a78c361b1de50f953c805e0244951c21c5bd412f7232ef0d899af0da",
     "assets/ui/fonts/OFL-NotoSansSC.txt": "1c05c68c34f9708415aada51f17e1b0092d2cea709bf4a94cd38114f9e73d7d9"
+  },
+  "caption_supplement": {
+    "generator": "tools/caption_font.py",
+    "size": 28,
+    "weight": 400,
+    "bpp": 2,
+    "glyphs": 23989,
+    "bitmap_bytes": 4406322,
+    "source_bytes": 14780986,
+    "sha256": "0e9291c66a501dd8011bc587beeaa0a480dd4d26efe829da82849c4020482fa8"
   }
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "xt_linux.h"
 #include "../rv1106/output_pcm.h"
+#include "../rv1106/peripherals.h"
 #include <assert.h>
 #include <stdio.h>
 
@@ -116,6 +117,28 @@ static int raw(uint8_t *buf)
     return opens==fail_at?-EIO:0;
 }
 
+static int sink(const int16_t *buf,unsigned n,int boost,int ms)
+{
+    (void)buf; (void)n; (void)boost; (void)ms;
+    return 0;
+}
+static void check_table(void)
+{
+    const xt_device_ops_t complete={
+        .av={.recover=begin,.open=begin,.close=end,.volume=enter,.get_volume=begin,
+             .read=mic,.write=sink,.flush=end,.video_portrait=begin,.video_open=enter,
+             .video=coded,.video_close=leave,.nv12=raw,.nv12_close=leave},
+        .begin=xt_port_scaler_open,.fit=xt_port_scaler_fit,.end=xt_port_scaler_close};
+    assert(xt_device_complete(&complete) && !xt_device_complete(NULL));
+#define MISSING(field) do { xt_device_ops_t copy=complete; copy.field=NULL; assert(!xt_device_complete(&copy)); } while (0)
+    MISSING(av.open); MISSING(av.close); MISSING(av.recover); MISSING(av.get_volume);
+    MISSING(av.volume); MISSING(av.read); MISSING(av.write); MISSING(av.flush);
+    MISSING(av.video_portrait); MISSING(av.video_open); MISSING(av.video); MISSING(av.video_close);
+    MISSING(av.nv12); MISSING(av.nv12_close); MISSING(begin); MISSING(fit); MISSING(end);
+#undef MISSING
+    puts("device: complete and 17 partial peripheral tables checked");
+}
+
 int main(int argc,char **argv)
 {
     if (argc!=1) {
@@ -126,6 +149,7 @@ int main(int argc,char **argv)
         printf("HIL camera restart rc=%d\n",rc);
         return rc?1:0;
     }
+    check_table();
     check_master_volume();
     const xt_av_ops_t fake={.open=begin,.close=end,.read=mic,
         .video_open=enter,.video=coded,.video_close=leave,.nv12=raw,.nv12_close=leave};

@@ -53,7 +53,7 @@ typedef struct {
     XtPerson match;
 } ContactLookup;
 typedef struct {
-    uint32_t generation,lease,serial,ticket,camera_lease;
+    uint32_t generation,lease,serial,ticket,camera_lease,round;
     AppUiSession kind;
     bool video,answer,closing,link,linked,stream,ending,audio_send,video_send,draining;
     bool remote,stop_posted,stop_media,muted,private_video;

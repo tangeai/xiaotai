@@ -86,7 +86,9 @@ typedef enum {
 } XtSessionAction;
 typedef enum {
     XT_LINK_LOGIN, XT_LINK_LOGOUT, XT_LINK_OPEN, XT_LINK_ADOPT, XT_LINK_REFUSE,
-    XT_LINK_CONTROL, XT_LINK_CLOSE, XT_LINK_REJECT
+    XT_LINK_CONTROL, XT_LINK_CLOSE, XT_LINK_REJECT,
+    /* Owner has applied a peer interruption to local playout. No wire I/O. */
+    XT_LINK_ROUND_APPLIED
 } XtLinkOp;
 typedef struct {
     XtLinkOp op;
@@ -104,6 +106,7 @@ typedef struct {
     XtSessionAction action;
     char request[128],source[32],target[96];
     bool number_id;
+    uint32_t round; /* XT_LINK_ROUND_APPLIED echoes the interrupt event. */
 } XtLinkJob;
 typedef enum {
     XT_LE_ONLINE, XT_LE_OFFLINE, XT_LE_INBOUND, XT_LE_READY, XT_LE_SUBSCRIPTION,
@@ -116,6 +119,7 @@ typedef struct {
     bool audio,video;
     int error;
     XtSessionMessage wire;
+    uint32_t round; /* Interrupts observed on this route, initially zero. */
 } XtLinkEvent;
 
 /* Single-use handover to the approved identity worker. No credential on

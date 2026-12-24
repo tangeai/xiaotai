@@ -6,6 +6,8 @@
 #include "xiaotai/port/av.h"
 #include "xiaotai/panel.h"
 #include "xiaotai/port/panel.h"
+#include "xiaotai/runtime.h"
+#include "xiaotai/surface.h"
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
@@ -67,23 +69,42 @@ const xt_av_ops_t *xt_port_av(void)
 int xt_panel_open(unsigned w, unsigned h) { return w == 720 && h == 720 ? 0 : -1; }
 void xt_panel_close(void) {}
 const char *xt_panel_error(void) { return ""; }
-int xt_panel_brightness(int v) { return v > 100 ? -1 : 0; }
+static int attempts, backlight, reject;
+int xt_panel_brightness(int v)
+{
+    ++attempts;
+    if (v > 100 || reject) return -1;
+    backlight = v;
+    return 0;
+}
 int xt_panel_present(unsigned x, unsigned y, unsigned w, unsigned h, const void *pixels)
 {
     return !x && !y && w == 1 && h == 1 && pixels ? 0 : -1;
 }
+static int fail_touch;
 int xt_panel_touch(int *x, int *y, int *pressed, int *more)
 {
+    if (fail_touch) return -1;
     *x = 19; *y = 53; *pressed = 1; *more = 0; return 0;
+}
+
+static int alternate_touch(void *self, int *x, int *y, int *pressed, int *more)
+{
+    ++*(int *)self;
+    *x = 40; *y = 55; *pressed = *more = 1; return 0;
 }
 
 int main(void)
 {
     assert(!xiaotai_hal_audio_input(0));
-    assert(!xiaotai_hal_init());
+    extern const xiaotai_entry_module_t xt_hardware_entry;
+    const xiaotai_entry_options_t options = {.probe = true};
+    xiaotai_runtime_t runtime = {.options = &options};
+    assert(!xt_hardware_entry.start(&runtime));
     const uint32_t needs = XIAOTAI_NEED_AUDIO_IN | XIAOTAI_NEED_PCM_IN | XIAOTAI_NEED_AUDIO_OUT |
         XIAOTAI_NEED_NETWORK | XIAOTAI_NEED_CAMERA | XIAOTAI_NEED_TOUCH | XIAOTAI_NEED_DISPLAY;
     assert((xiaotai_hal_needs() & needs) == needs);
+    assert((runtime.available_needs & needs) == needs);
     assert(!xiaotai_hal_audio_input(1) && !xiaotai_hal_camera(1) && !xiaotai_hal_display(1));
     const xiaotai_audio_input_t *mic = xiaotai_hal_audio_input(0);
     const xiaotai_audio_output_t *spk = xiaotai_hal_audio_output(0);
@@ -152,6 +173,47 @@ int main(void)
     assert(!d->read_touch(d->self, &pt, 1, &size) && size == 1 && pt.x == 19 && pt.y == 53);
     assert(d->set_backlight(d->self, 101) == XIAOTAI_ERR_INVALID_ARG);
     xt_hal_panel_close();
+    unsigned width, height;
+    assert(!xt_surface_open(&width, &height));
+    int px = 0, py = 0, down = 0, more = 0;
+    assert(!xt_surface_pointer(&px, &py, &down, &more) && down && px == 19 && py == 53);
+    fail_touch = more = 1;
+    assert(xt_surface_pointer(&px, &py, &down, &more) < 0 && !down && !more);
+    assert(!xt_surface_present(0, 0, 1, 1, p));
+    fail_touch = 0;
+    assert(!xt_surface_pointer(&px, &py, &down, &more) && down);
+    assert(xt_hardware_entry.poll() == 25 && attempts == 0);
+    runtime.backlight.valid = true;
+    runtime.backlight.percent = 70;
+    assert(xt_hardware_entry.poll() == 25 && attempts == 1 && backlight == 70);
+    assert(xt_hardware_entry.poll() == 25 && attempts == 1);
+    reject = 1;
+    xt_hal_panel_sync(40, 1000);
+    reject = 0;
+    xt_hal_panel_sync(40, 5999);
+    assert(attempts == 2 && backlight == 70);
+    xt_hal_panel_sync(40, 6000);
+    assert(attempts == 3 && backlight == 40);
+    xt_surface_close();
+    assert(xt_hardware_entry.poll() == 25 && attempts == 3);
+    assert(xt_hal_touch(0) && !xt_hal_touch(1));
+    assert(xt_hal_surface_open(&(xt_hal_touch_t){0}, &width, &height) < 0);
+    fail_touch = 1;
+    assert(!xt_hal_surface_open(NULL, &width, &height));
+    down = more = 1;
+    assert(!xt_surface_pointer(&px, &py, &down, &more) && !down && !more);
+    assert(!xt_surface_present(0, 0, 1, 1, p));
+    xt_surface_close();
+    int samples = 0;
+    const xt_hal_touch_t pointer = {.self = &samples, .sample = alternate_touch};
+    assert(!xt_hal_surface_open(&pointer, &width, &height));
+    assert(!xt_surface_pointer(&px, &py, &down, &more) && down && more);
+    assert(samples == 1 && px == 40 && py == 55);
+    xt_surface_close();
+    assert(xt_surface_pointer(&px, &py, &down, &more) < 0 && !down && !more && samples == 1);
+    puts("integrated HAL: independent touch, read failure, display-only and replacement passed");
+    assert(!xt_hardware_entry.stop());
+    puts("integrated HAL: backlight snapshot, retry and display close passed");
     puts("integrated HAL: grouped PCM, discontinuity, AVC/NV12 loans and display passed");
     return 0;
 }

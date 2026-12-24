@@ -10,6 +10,9 @@
 typedef struct {
     const xiaotai_entry_options_t *options;
     uint32_t available_needs;
+    /* A preference snapshot exchanged only by poll functions on the runtime
+     * task. Modules without a display leave it unset. */
+    struct { bool valid; uint8_t percent; } backlight;
 } xiaotai_runtime_t;
 #define XIAOTAI_RUNTIME_DONE UINT32_MAX
 struct xiaotai_entry_module {

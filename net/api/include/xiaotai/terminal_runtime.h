@@ -15,7 +15,8 @@ int xt_service_enable_station(const xiaotai_entry_options_t *options);
 uint32_t xt_service_poll(bool online, bool active);
 void xt_service_quiesce(void);
 void xt_service_reset(void);
-void xt_service_stop(void);
+/* A nonzero status requires process exit before any device teardown. */
+int xt_service_stop(void);
 
 #ifdef __cplusplus
 }

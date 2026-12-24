@@ -1,6 +1,8 @@
 # Luckfox Pico Ultra W · RV1106
 
-[硬件清单](board.json) · [探针记录](probe-report.hardware.json) · [嵌入式 Linux 工程](../../../firmware/linux/README.md)
+[实物与使用指南](../../../docs/boards/rv1106/README.md) · [硬件清单](board.json) · [探针记录](probe-report.hardware.json) · [嵌入式 Linux 工程](../../../firmware/linux/README.md)
+
+在 [smart-terminal 产品配置](../../../products/smart-terminal/product.json)下，这块板可以用作触屏音视频终端，提供 AI 语音对话、设备互呼、微信音视频通话、多人对讲和网页实时查看。
 
 平台为 Buildroot Linux 5.10.160、ARMv7 hard-float、uClibc 1.0.31。幸狐 SDK 固定在
 [824b817f889c2cbff1d48fcdb18ab494a68f69d1](https://github.com/LuckfoxTECH/luckfox-pico/tree/824b817f889c2cbff1d48fcdb18ab494a68f69d1)。

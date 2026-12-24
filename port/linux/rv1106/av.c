@@ -507,6 +507,14 @@ done:
     return result;
 }
 
+/* The mapped address on this target is already positioned at the start
+ * of the payload. Check the actual MB before touching borrowed bytes. */
+static void *map_payload(MB_BLK block, size_t bytes)
+{
+    if (!block || !bytes || RK_MPI_MB_GetSize(block) < bytes) return NULL;
+    return RK_MPI_MB_Handle2VirAddr(block);
+}
+
 static int write_pcm(const int16_t *mono, unsigned count, int boost, int wait_ms)
 {
     if (!mono || !count || count > 4096 || !g.ao_chn || wait_ms < 0 || wait_ms > 100) return -EINVAL;
@@ -514,8 +522,11 @@ static int write_pcm(const int16_t *mono, unsigned count, int boost, int wait_ms
     MB_BLK block = NULL;
     unsigned bytes = count * 2 * sizeof(int16_t);
     CHECK_RK(RK_MPI_SYS_MmzAlloc(&block, NULL, NULL, bytes));
-    int16_t *stereo = RK_MPI_MB_Handle2VirAddr(block);
-    if (!stereo) { RK_MPI_MB_ReleaseMB(block); return -EIO; }
+    int16_t *stereo = map_payload(block, bytes);
+    if (!stereo) {
+        if (block && RK_MPI_MB_ReleaseMB(block)) return -EIO;
+        return -EPROTO;
+    }
     (void)boost; /* Fixed hardware echo reference, independent of the caller. */
     xt_output_stereo(stereo, mono, count, playback_volume());
     frame.pMbBlk = block;
@@ -526,7 +537,7 @@ static int write_pcm(const int16_t *mono, unsigned count, int boost, int wait_ms
     frame.u64TimeStamp = (RK_U64)now * 1000;
     int result = RK_MPI_AO_SendFrame(0, 0, &frame, wait_ms);
     /* SendFrame retains a reference while AO consumes the asynchronous frame. */
-    RK_MPI_MB_ReleaseMB(block);
+    if (RK_MPI_MB_ReleaseMB(block)) return -EIO;
     if ((result == RK_ERR_AO_BUF_FULL || result == RK_ERR_AO_BUSY ||
                  result == -EAGAIN || result == -ETIMEDOUT)) return -EAGAIN;
     return result ? -EIO : 0;
@@ -542,7 +553,7 @@ static int read_pcm(int16_t *pcm, size_t capacity, xt_audio_meta_t *info, int de
     if (!pcm || !info || !g.ai_chn) return -EINVAL;
     AUDIO_FRAME_S frame = {0};
     if (RK_MPI_AI_GetFrame(0, 0, &frame, NULL, 40)) return -EAGAIN;
-    void *data = RK_MPI_MB_Handle2VirAddr(frame.pMbBlk);
+    const void *data = map_payload(frame.pMbBlk, frame.u32Len);
     size_t n = frame.u32Len / sizeof(int16_t);
     int rc = -EPROTO;
     if (data && n && n <= capacity && !(frame.u32Len & 1u) &&
@@ -562,7 +573,7 @@ static int read_pcm(int16_t *pcm, size_t capacity, xt_audio_meta_t *info, int de
         }
         rc = 0;
     }
-    RK_MPI_AI_ReleaseFrame(0, 0, &frame, NULL);
+    if (RK_MPI_AI_ReleaseFrame(0, 0, &frame, NULL)) return -EIO;
     return rc;
 }
 
@@ -979,12 +990,12 @@ static int read_video(uint8_t *dst, size_t cap, xt_video_meta_t *out, int key)
     if (RK_MPI_VENC_GetStream(0, &stream, 40)) return -EAGAIN;
     int rc = -EOVERFLOW;
     size_t n = 0;
-    if (!stream.u32PackCount || stream.u32PackCount > 16) goto done;
+    if (stream.pstPack != packs || !stream.u32PackCount || stream.u32PackCount > 16) goto done;
     for (unsigned i = 0; i < stream.u32PackCount; i++) {
         VENC_PACK_S *p = &packs[i];
         if (p->u32Len > cap - n) goto done;
         /* This SDK maps the payload at byte zero. u32Offset is ring metadata. */
-        void *data = RK_MPI_MB_Handle2VirAddr(p->pMbBlk);
+        const void *data = map_payload(p->pMbBlk, p->u32Len);
         if (!data) { rc = -EIO; goto done; }
         memcpy(dst + n, data, p->u32Len);
         n += p->u32Len;
@@ -993,7 +1004,7 @@ static int read_video(uint8_t *dst, size_t cap, xt_video_meta_t *out, int key)
     *out = (xt_video_meta_t){.size = n, .pts_us = packs[0].u64PTS, .key = contains_idr(dst, n)};
     rc = 0;
 done:
-    RK_MPI_VENC_ReleaseStream(0, &stream);
+    if (RK_MPI_VENC_ReleaseStream(0, &stream)) return -EIO;
     return rc;
 }
 

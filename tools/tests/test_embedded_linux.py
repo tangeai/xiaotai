@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: MIT
 """Exercise the public builder. Native host tests must not need the board SDK."""
 import copy
+import gzip
 import importlib.util
+import re
 import tarfile
 import hashlib
 import json
@@ -10,18 +12,48 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 from firmware import board_registry as boards  # noqa: E402
 import generate_3_0_config as gen  # noqa: E402
 import tirtc_sources as sdk  # noqa: E402
+import build_linux  # noqa: E402
+import package_validation_firmware as packages  # noqa: E402
 
 MANIFEST = ROOT / "boards/luckfox/pico-ultra-w/board.json"
 PRODUCT = ROOT / "products/smart-terminal/product.json"
 
 
 class LinuxBoard(unittest.TestCase):
+    def test_caption_font_and_original_glyphs(self):
+        fonts = ROOT / "app/terminal/assets/fonts"
+        manifest = json.loads((fonts / "manifest.json").read_bytes())
+        generated = json.loads((fonts / "generated.json").read_bytes())
+        self.assertEqual(generated["ui_font_caption_28.c"], manifest["caption_supplement"]["sha256"])
+        for name, digest in generated.items():
+            data = gzip.decompress((fonts / (name + ".gz")).read_bytes())
+            self.assertEqual(hashlib.sha256(data).hexdigest(), digest, name)
+            if name == "ui_font_28.c":
+                table = data.split(b"unicode[] = {", 1)[1].split(b"};", 1)[0]
+                original = {32 + int(v) for v in table.split(b",") if v.strip()}
+            elif name == "ui_font_caption_28.c":
+                supplement = data.decode("ascii")
+        self.assertIn(".fallback=&ui_font_28", supplement)
+        extra = set()
+        for start, index in re.findall(r"\.range_start=(\d+), .*?\.unicode_list=codes_(\d+)", supplement):
+            table = supplement.split(f"codes_{index}[] = {{", 1)[1].split("};", 1)[0]
+            offsets = [int(n) for n in table.split(",") if n.strip()]
+            self.assertEqual(offsets, sorted(set(offsets)))
+            self.assertLess(max(offsets), 65535)
+            extra.update(int(start) + n for n in offsets)
+        self.assertEqual(len(extra), manifest["caption_supplement"]["glyphs"])
+        self.assertFalse(original & extra)
+        self.assertIn(ord("欸"), extra)
+        self.assertIn(ord("诶"), original)
+        self.assertFalse(set(map(ord, "欸咦嗯诶嘿哦噢啰囧喵，。！？……“”")) - (original | extra))
+
     def test_rtc_uses_the_official_linux_artifact(self):
         catalog = sdk.load()
         pkg = sdk.package(catalog, "rockchip-rv1103-linux")
@@ -68,6 +100,48 @@ class LinuxBoard(unittest.TestCase):
         self.assertTrue({"NETWORK", "AUDIO_IN", "AUDIO_OUT", "DISPLAY", "TOUCH", "CAMERA"}
                         <= set(gen.product_needs(ROOT, board, profile)))
         self.assertEqual(gen.registered_platform("rv1106"), "linux")
+
+    def test_unsupported_hardware_is_rejected_before_generation(self):
+        found = boards.find_board(boards.load_boards(ROOT), "rv1106")
+        read = gen.read_json
+        with tempfile.TemporaryDirectory() as folder:
+            build = Path(folder) / "unused"
+            for what in ("microphone", "speaker", "alternate", "override"):
+                data = copy.deepcopy(found.data)
+                if what in ("microphone", "speaker"):
+                    data["peripherals"][what]["channels"] = 2 if what == "microphone" else 1
+                else:
+                    if what == "alternate":
+                        data["variants"].append({"name": "extra", "default": False})
+                    else:
+                        data["variants"][0]["peripherals"] = data["peripherals"]
+                    for variant in data["variants"]:
+                        with self.subTest(variant=variant["name"]), self.assertRaises(boards.ManifestError):
+                            boards.build_command(ROOT, boards.Board(MANIFEST, data), variant["name"])
+                with self.subTest(what=what), patch.object(
+                    gen, "read_json", lambda p: data if p.resolve() == MANIFEST.resolve() else read(p)
+                ):
+                    with self.assertRaises(gen.ConfigError):
+                        build_linux.stage(MANIFEST, PRODUCT, build)
+                    self.assertFalse(build.exists())
+
+    def test_validation_images_do_not_include_application_bundles(self):
+        registry = boards.load_boards(ROOT)
+        found = boards.find_board(registry, "rv1106")
+        with patch.object(sys, "argv", ["package_validation_firmware.py"]), \
+                patch.object(packages, "package_candidates", return_value=[]) as collect:
+            self.assertEqual(packages.main(), 0)
+            self.assertEqual(collect.call_args.args[2], [b for b in registry if b != found])
+        with tempfile.TemporaryDirectory() as folder:
+            destination = Path(folder) / "unused"
+            with self.assertRaisesRegex(ValueError, "build_linux.py"):
+                packages.package_boards(ROOT, [(found, destination)], None)
+            for extra in ([], ["--output", str(destination)]):
+                result = subprocess.run([sys.executable, "tools/package_validation_firmware.py",
+                                         "--board", found.id, *extra], cwd=ROOT, text=True, capture_output=True)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("tools/build_linux.py --package", result.stderr)
+            self.assertFalse(destination.exists())
 
     def test_platform_resources_cannot_leak_into_other_targets(self):
         try:

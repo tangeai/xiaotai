@@ -62,7 +62,7 @@ TESTS = {
     "console": ("port/linux/tests/console_test.c port/common/console_text.c port/linux/console.c", []),
     "media_lease": ("port/linux/tests/media_lease_test.c port/linux/rv1106/media_lease.c", []),
     "local": ("port/linux/tests/local_test.c port/linux/local.c", []),
-    "sound": (f"core/media/tests/sound_test.c {SOUND}", []),
+    "sound": (f"core/media/tests/sound_test.c {SOUND} -Wl,--wrap=xiaotai_mem_calloc", []),
     "vision": (f"core/media/tests/vision_test.c core/terminal/src/vision_alarm.c {VISION} -Wl,--wrap=xt_detector_open", []),
     "session": (f"{SESSION} -Wl,--wrap=xiaotai_kv_get", []),
     "leases": (f"common/framework/tests/resource_leases_test.c {FRAMEWORK} -DXIAOTAI_LEASE_REVOKE_MS=100", []),
@@ -71,7 +71,8 @@ TESTS = {
     "protocol": (f"net/terminal/tests/protocol_test.c {API} port/host/sys.c port/host/digest.c port/linux/http.c port/common/http_rules.c", ["libcurl", "libcjson"]),
     "transport": ("port/linux/tests/transport_test.c port/linux/http.c port/common/http_rules.c port/linux/mqtt.c port/common/mqtt_config.c port/common/mqtt_stop.c", ["libcurl", "libmosquitto"]),
     "kv": ("port/linux/tests/kv_file_test.c port/linux/kv_file.c", ["libcjson"]),
-    "integrated_av": (f"hal/tests/integrated_av_test.c {HAL} hal/src/panel.c -DXIAOTAI_HAL_PANEL=1", []),
+    "integrated_av": (f"hal/tests/integrated_av_test.c {HAL} hal/src/panel.c hal/src/surface.c "
+                      "hal/src/integrated_entry.c -DXIAOTAI_HAL_PANEL=1", []),
     "stream": (f"core/media/tests/stream_test.c core/media/stream/ingress.c core/media/stream/stream.c core/media/stream/pcm.c core/media/stream/h264.c {HAL} {MEDIA}", ["opus"]),
     "canvas": (f"core/media/tests/canvas_test.c core/media/stream/ingress.c core/media/stream/canvas.c {SCALE}", ["libjpeg"]),
 }
@@ -94,7 +95,7 @@ def main():
         include = ["common/contract/include", "app/contract/include", "net/include", "net/src", "common/at/include", "common/eventlog/include", "app/terminal/include", "port/include", "port/common", "port/host/include", "hal/include",
                    "net/api/include", "net/discovery/include", "common/json/include", "common/framework/include", "common/framework/internal", "core/media/include",
                    "core/terminal/include", "core/identity/include", "net/terminal/include", "net/terminal/src", "net/rtc/include",
-                   "net/rtc/tirtc/include", ]
+                   "net/rtc/tirtc/include", "platforms/common/include"]
         flags = ["-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-UNDEBUG", "-pthread"]
         if args.sanitize:
             flags += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-fno-pie"]

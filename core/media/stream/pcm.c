@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "stream_internal.h"
-#include "playout_gate.h"
+#include "xiaotai_audio_buffer.h"
 
 static void reset_input(Stream *s, xiaotai_media_down2_t *down)
 {
@@ -47,16 +47,15 @@ void xt_pcm_capture(void *ctx)
                 .pcm = pcm, .pts_us = info.pts_us, .sequence = sequence, .generation = s->cfg.generation,
                 .db = info.level_db, .event = info.event, .loud = info.loud,
                 .event_error = info.event_error,
-                .playing = atomic_load(&s->playing) || atomic_load(&s->rx_samples) ||
+                .playing = atomic_load(&s->playing) || atomic_load(&s->rx.samples) ||
                            (int32_t)(tick() - atomic_load(&s->dac_tail_ms)) < 0
             };
             s->cfg.observe(&observation);
             continue;
         }
         if (!(gate & SEND)) continue;
-        unsigned wr = atomic_load(&s->audio_written);
-        if (wr - atomic_load(&s->audio_read) >= XIAOTAI_UPLINK_SLOTS) continue;
-        AudioBlock *block = &s->audio_tx[wr % XIAOTAI_UPLINK_SLOTS];
+        AudioBlock *block = audio_reserve(&s->tx, PCM_COUNT);
+        if (!block) continue;
         if (gate & PRIVATE) memset(pcm, 0, sizeof(pcm));
         if (s->encoder) {
             int len = opus_encode(s->encoder, pcm, PCM_COUNT, block->data, AUDIO_MAX);
@@ -72,7 +71,7 @@ void xt_pcm_capture(void *ctx)
         }
         block->stamp = (uint32_t)(pts / 1000);
         block->ticket = gate;
-        atomic_store(&s->audio_written, wr + 1u);
+        if (!audio_publish(&s->tx, block)) { stream_fail(s, -EIO); break; }
     }
     memset(pcm, 0, sizeof(pcm));
 }
@@ -90,12 +89,6 @@ static int decode(Stream *s, xiaotai_media_up2_t *up, const AudioBlock *b, int16
     return (int)xiaotai_media_up2_process(up, narrow, b->size, pcm, 1920);
 }
 
-static void consume(Stream *s, unsigned rd, const AudioBlock *b)
-{
-    atomic_fetch_sub(&s->rx_samples, b->samples);
-    atomic_store(&s->rx_read, rd + 1u);
-}
-
 void xt_pcm_playback(void *ctx)
 {
     Stream *s = ctx;
@@ -104,6 +97,7 @@ void xt_pcm_playback(void *ctx)
     int16_t pcm[1920];
     unsigned volume = UINT32_MAX, errors = 0;
     uint32_t tail = tick();
+    AudioBlock *b = NULL;
     xiaotai_audio_buffer_reset(&gate);
     while (!atomic_load(&s->stopped)) {
         unsigned wanted = atomic_load(&s->volume);
@@ -128,24 +122,28 @@ void xt_pcm_playback(void *ctx)
             atomic_store(&s->dac_tail_ms, tail);
             atomic_store(&s->applied, round);
         }
-        unsigned rd = atomic_load(&s->rx_read), wr = atomic_load(&s->rx_written);
-        AudioBlock *b = &s->audio_rx[rd % XIAOTAI_AI_PACKET_CAPACITY];
+        if (!b) b = audio_take(&s->rx);
         uint32_t now = tick();
-        if (rd == wr) {
+        if (!b) {
             if (s->cfg.buffered)
                 (void)xiaotai_audio_buffer_ready(&gate, now, 0, 0, tail,
                                                 atomic_load(&s->round_ended), false);
             (void)xiaotai_signal_take(&s->rx_work, 20);
             continue;
         }
+        /* The producer may have started a new round between the snapshot
+         * and dequeue. Keep the loan until the decoder advances as well. */
+        if (atomic_load(&s->round) != round) continue;
         if (b->ticket != round || (!s->cfg.buffered &&
             xiaotai_media_expired(now, b->stamp, XIAOTAI_LIVE_RX_MS))) {
-            consume(s, rd, b);
+            audio_release(&s->rx, b);
+            b = NULL;
             continue;
         }
-        unsigned queued = (atomic_load(&s->rx_samples) + 15u) / 16u;
+        unsigned queued = (atomic_load(&s->rx.samples) + 15u) / 16u;
         if (s->cfg.buffered && !xiaotai_audio_buffer_ready(&gate, now, queued, b->stamp, tail,
-                atomic_load(&s->round_ended), wr-rd >= XIAOTAI_AI_PACKET_CAPACITY || queued >= PLAYOUT_MS)) {
+                atomic_load(&s->round_ended), queued >= PLAYOUT_MS ||
+                xiaotai_queue_count(&s->rx.pending) + 1 >= XIAOTAI_AI_PACKET_CAPACITY)) {
             (void)xiaotai_signal_take(&s->rx_work, 8);
             continue;
         }
@@ -176,8 +174,10 @@ void xt_pcm_playback(void *ctx)
             atomic_store(&s->dac_tail_ms, tail);
             if (s->cfg.buffered) xiaotai_audio_buffer_written(&gate, duration, now);
         }
-        consume(s, rd, b);
+        audio_release(&s->rx, b);
+        b = NULL;
         atomic_store(&s->playing, false);
     }
+    if (b) audio_release(&s->rx, b);
     memset(pcm, 0, sizeof(pcm));
 }

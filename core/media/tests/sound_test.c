@@ -2,10 +2,38 @@
 #include "xiaotai/listener.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai/port/mem.h"
+#include "../sense/capture.h"
+#include <errno.h>
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdatomic.h>
+static unsigned fail_at,attempt;
+static size_t allocated;
+void *__real_xiaotai_mem_calloc(xiaotai_mem_kind_t,size_t,size_t);
+void *__wrap_xiaotai_mem_calloc(xiaotai_mem_kind_t kind,size_t n,size_t width)
+{
+    if(fail_at) {
+        assert(kind==XIAOTAI_MEM_BULK);
+        allocated+=n*width;
+        if(++attempt==fail_at)return NULL;
+    }
+    return __real_xiaotai_mem_calloc(kind,n,width);
+}
+static void test_capture_budget(void)
+{
+    RecCapture capture;
+    for(fail_at=1;fail_at<=REC_BUFFER_COUNT+2;fail_at++) {
+        attempt=0;
+        allocated=0;
+        assert(rec_capture_init(&capture,"test")==-ENOMEM);
+        assert(attempt==fail_at && !capture.ring && !capture.preroll);
+        for(unsigned i=0;i<REC_BUFFER_COUNT;i++)assert(!capture.buffers[i].pcm);
+    }
+    assert(allocated==4160000);
+    fail_at=0;
+    puts("sound: four bulk allocation failures unwind cleanly");
+}
 static atomic_uint played;
 static uint32_t g=103;
 bool xt_stream_drained(uint32_t generation) { assert(generation==g); return true; }
@@ -41,6 +69,7 @@ static void feed(unsigned first,unsigned n,int sound)
 }
 int main(void)
 {
+    test_capture_budget();
     assert(!xt_listener_init());
     xt_listener_config_t cfg={.generation=g,.cap_samples=320000,.revision=2,.capture=true,.cooldown=30};
     assert(!xt_listener_configure(&cfg));

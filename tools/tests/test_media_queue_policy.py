@@ -12,7 +12,7 @@ P4=ROOT/'firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/components/starter_med
 
 def has_media_adapter(board):
  """A bring-up board joins the media replays once its project has an adapter."""
- return board.released or (ROOT/board.project_dir/'components/starter_media').is_dir()
+ return board.released or board.data['platform']=='linux' or (ROOT/board.project_dir/'components/starter_media').is_dir()
 
 class MediaQueuePolicy(unittest.TestCase):
  def test_gc0308_wechat_qvga_scales_the_full_sensor_window(self):
@@ -39,12 +39,18 @@ class MediaQueuePolicy(unittest.TestCase):
 
  def test_registered_audio_boards_reuse_replayed_adapters(self):
   bk=ROOT/'platforms/beken/runtime/src/xiaotai_audio.c'
-  replayed={MEDIA.resolve(),P4.resolve(),bk.resolve()}
+  terminal=ROOT/'core/media/stream/pcm.c'
+  replayed={MEDIA.resolve(),P4.resolve(),bk.resolve(),terminal.resolve()}
   for board in load_boards(ROOT):
    if 'audio' not in board.data['capabilities'] or not has_media_adapter(board): continue
    with self.subTest(board=board.id):
     project=ROOT/board.project_dir
-    if board.data['platform']=='beken':
+    if board.data['platform']=='linux':
+     cmake=(project/'CMakeLists.txt').read_text()
+     self.assertIn('core/media/stream/pcm.c',cmake)
+     self.assertIn('core/media/stream/stream.c',cmake)
+     source=terminal
+    elif board.data['platform']=='beken':
      self.assertIn('platforms/beken/runtime/CMakeLists.txt', (project/'ap/CMakeLists.txt').read_text())
      source=bk
     else:
@@ -56,9 +62,20 @@ class MediaQueuePolicy(unittest.TestCase):
     self.assertIn(source.resolve(),replayed,
       'New adapter requires the same AI/live ingress, expiry and ownership replays')
     text=source.read_text()
+    if source==terminal:
+     self.assertIn('xiaotai_audio_buffer.h',text)
+     self.assertIn('audio_reserve(&s->tx',text)
+     self.assertIn('audio_reserve(&s.rx',(source.parent/'stream.c').read_text())
+     text+=(source.parent/'audio_queue.h').read_text()
     self.assertIn('xiaotai_media_policy.h',text)
     self.assertIn('xiaotai_media_overflow(',text)
     self.assertIn('xiaotai_media_expired(',text)
+
+ def test_terminal_audio_queue_replay(self):
+  from test_s3_product_regressions import run_c
+  run_c('', sources=[ROOT/'core/media/tests/terminal_queue_test.c', ROOT/'port/host/os.c', ROOT/'port/host/mem.c'],
+        include_dirs=[ROOT/p for p in ('platforms/common/include','port/include','port/host/include','port/common')],
+        libraries=['pthread'], cflags=['-std=gnu11'])
 
  def test_bk_h264_switches_capture_profiles_at_session_boundaries(self):
   from test_s3_product_regressions import run_c
@@ -153,11 +170,15 @@ int main(void){
  assert(p.reset && !p.discard && !p.missing_frames);
 }
 ''', [ROOT/'platforms/common/include'])
-    # ESP keeps its existing decode path until its native capability is verified.
+    # Only adapters with a verified native capability may enable PLC.
     if not capable:
-     project=ROOT/board.project_dir
-     cmake=(project/'components/starter_media/CMakeLists.txt').read_text()
-     adapter=MEDIA if 'starter_media_s3/starter_media.c' in cmake else P4
+     if board.data['platform']=='linux':
+      adapter=ROOT/'core/media/stream/pcm.c'
+      self.assertIn('opus_decode(',adapter.read_text())
+     else:
+      project=ROOT/board.project_dir
+      cmake=(project/'components/starter_media/CMakeLists.txt').read_text()
+      adapter=MEDIA if 'starter_media_s3/starter_media.c' in cmake else P4
      self.assertNotIn('xiaotai_opus_plc_decode(',adapter.read_text())
 
  def test_sender_pauses_replay_for_every_audio_board(self):

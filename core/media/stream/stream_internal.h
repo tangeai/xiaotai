@@ -6,24 +6,21 @@
 #include "xiaotai/port/os.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/media.h"
-#include "queue_policy.h"
+#include "audio_queue.h"
 #include <errno.h>
 #include <opus/opus.h>
 #include <stdatomic.h>
 #include <string.h>
 
-enum { PCM_COUNT = 320, AUDIO_MAX = 1500, VIDEO_MAX = 2 * 1024 * 1024, PLAYOUT_MS = 640 };
+enum { PCM_COUNT = 320, VIDEO_MAX = 2 * 1024 * 1024, PLAYOUT_MS = 640 };
 enum { PCMA, OPUS, RAW };
 typedef struct {
     const uint8_t *data;
     size_t size;
     uint32_t generation, timestamp_ms;
     bool key, opus;
+    AudioBlock *loan;
 } xt_stream_packet_t;
-typedef struct {
-    uint8_t data[AUDIO_MAX];
-    unsigned size, format, ticket, stamp, samples;
-} AudioBlock;
 
 typedef struct {
     xt_worker_t *controller, *capture, *playback, *video;
@@ -40,13 +37,13 @@ typedef struct {
     /* A monotonic revision also covers a quick mute/unmute between reads. */
     atomic_uint audio_gate, video_gate, camera_off_ack;
     bool mic_open, speaker_open;
-    atomic_uint audio_written, audio_read;
+    AudioQueue tx, rx;
     AudioBlock audio_tx[XIAOTAI_UPLINK_SLOTS];
     atomic_bool video_ready;
     unsigned video_ticket;
     xt_stream_packet_t image;
     uint8_t *picture;
-    atomic_uint rx_written, rx_read, rx_samples, round, applied, dac_tail_ms;
+    atomic_uint round, admitted, applied, dac_tail_ms;
     atomic_bool round_ended, playing;
     AudioBlock audio_rx[XIAOTAI_AI_PACKET_CAPACITY];
     xiaotai_signal_t work, rx_work;

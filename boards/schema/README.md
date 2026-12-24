@@ -33,6 +33,25 @@ python3 tools/build.py --validate --json
 - 无屏时移除 `display` 能力，省略 `peripherals.display` 或只填 `{"presence":"absent"}`。有接线表时同时省略 `wiring.devices.display` 和显示专用总线。当前生成器只装配带屏接线表。
 - `wiring.hooks` 声明相邻 `board_hooks.c` 提供的钩子。可选 `init`、`amp`、`camera_power`，分别用于 I2C 就绪后的初始化、功放控制和 DVP 摄像头供电。使用 `amp` 时 `amp_pin` 须为 -1。
 
+## 百里 BR28 草稿
+
+[ACE86S V3 样本](fixtures/ace86s-br28.json) 供单文件校验使用。它不占用正式板卡路径，也不出现在 `--list-boards` 中。
+
+```sh
+python3 tools/build.py --validate-only boards/schema/fixtures/ace86s-br28.json --format json
+python3 boards/schema/test_br28.py
+```
+
+当前 `byle/br28` 只描述已核对的 ACE86S V3 接法。板表使用版本 2，工程根为 `firmware/byle/app`，只保留默认变体。
+`peripherals` 声明单麦、扬声器和一个按键。与 ESP-IDF 的 `wiring` 互斥的 `sdk_managed` 描述厂商 SDK 管理的硬件。
+
+- `audio` 使用集成 ADC、DAC 和 DAC 内部回声参考。
+- `network` 指定 BK7238 和 UART。串口路由由 SDK 管理，不推测 TX/RX 引脚。
+- `buttons` 使用上拉、低电平有效的 PB1。该键也用于进入下载模式，上电或复位时应松开。
+
+`chips.json` 和 `devices.json` 的 `sdk_managed` 按目标名索引。前者记录平台、芯片和板级启动键证据，后者列出该接法的固定参数。原有 `chips` 和 `devices` 只列已接入接线工厂的目标与驱动。
+PB1 为 SDK 符号引脚，当前目录未声明 BR28 的完整 GPIO 路由或存储保留脚。样本的容量为 `null`，T1 仅供草稿校验。正式登记、构建分发和实板资源验证由后续阶段完成。
+
 ## 查询硬件目录
 
 [器件目录](devices.json) 按 [接线工厂](../../tools/firmware/board_wiring.py) 的驱动名索引。先按 `targets` 和 `role` 筛选，再按 `buses` 查询板级 Schema 中对应的总线引脚。器件自有引脚与参数分开列出。`sdk_components` 记录直接相关的 SDK 组件，来源见 [驱动](../../hal/drivers/CMakeLists.txt)、[摄像头](../../hal/drivers/camera/CMakeLists.txt) 和 [协处理器](../../hal/drivers/hosted/CMakeLists.txt) 的构建配置。

@@ -41,8 +41,24 @@ static int start(void *ctx,const xiaotai_rtc_start_t *s,const xiaotai_rtc_upcall
     atomic_store(&connected,1);
     return 0;
 }
-static int stop(void *ctx,int *detail) { (void)ctx; (void)detail; atomic_store(&connected,-1); return 0; }
-static void off(void *ctx) { (void)ctx; }
+static atomic_int stop_calls,uninit_calls;
+static atomic_bool hold_stop,deny_stop;
+static bool confirmed_stop;
+static int stop(void *ctx,int *detail)
+{
+    (void)ctx; (void)detail;
+    ++stop_calls;
+    if (deny_stop) return -EIO;
+    if (!hold_stop) atomic_store(&connected,-1);
+    return 0;
+}
+static void off(void *ctx)
+{
+    (void)ctx;
+    assert(confirmed_stop);
+    confirmed_stop=false;
+    ++uninit_calls;
+}
 static int dial(void *ctx,const char *peer,const char *token,uint32_t n,int *detail)
 {
     (void)ctx; (void)detail;
@@ -100,6 +116,7 @@ static unsigned pump(void *arg)
 {
     (void)arg;
     int system=atomic_exchange(&connected,0);
+    if (system<0) confirmed_stop=true;
     if (system) up.on_system(up.ctx,system>0 ? XIAOTAI_RTC_SYSTEM_STARTED : XIAOTAI_RTC_SYSTEM_STOPPED,0);
     if (closing) {
         xiaotai_rtc_conn_t c=closing; closing=0;
@@ -121,6 +138,10 @@ static unsigned pump(void *arg)
             "\"input_audio\":{\"codec\":\"opus\",\"sample_rate\":16000,\"channels\":1},"
             "\"output_audio\":{\"codec\":\"opus\",\"sample_rate\":16000,\"channels\":1}}}";
         up.on_command(up.ctx,99,0x2100,(const uint8_t *)reply,strlen(reply));
+        const char *caption="{\"jsonrpc\":\"2.0\",\"method\":\"caption\",\"params\":{"
+            "\"session_id\":\"s\",\"caption_type\":1,\"mode\":1,\"seq_num\":42,"
+            "\"utterance_id\":9,\"is_final\":false,\"text\":\"欸，诶\\ud83d\\ude0a\"}}";
+        up.on_command(up.ctx,99,0x2100,(const uint8_t *)caption,strlen(caption));
         incoming(98,0);
         incoming(99,6);
     } else if (action==3) {
@@ -148,6 +169,13 @@ static unsigned pump(void *arg)
         up.on_command(up.ctx,99,0x2100,(const uint8_t *)round,strlen(round));
         incoming(99,7);
     } else if (action==11) {
+        incoming(99,9);
+    } else if (action==14) {
+        const char *cut="{\"jsonrpc\":\"2.0\",\"method\":\"interrupt\",\"params\":{\"session_id\":\"s\"}}";
+        const char *round="{\"jsonrpc\":\"2.0\",\"method\":\"round_start\",\"params\":{\"session_id\":\"s\"}}";
+        up.on_command(up.ctx,99,0x2100,(const uint8_t *)cut,strlen(cut));
+        incoming(99,0);
+        up.on_command(up.ctx,99,0x2100,(const uint8_t *)round,strlen(round));
         incoming(99,8);
     }
     return 0;
@@ -221,13 +249,16 @@ int main(void)
     stalled=true;
     next=2;
     expect(XT_LE_READY);
+    assert(event.generation==9 && event.audio);
+    expect(XT_LE_MESSAGE);
+    assert(event.generation==9 && event.wire.type==XT_W_CAPTION && event.wire.speaker==1 && event.wire.append &&
+           event.wire.sequence==42 && !strcmp(event.wire.text,"欸，诶😊"));
     WAIT(tries>=2);
     assert(!frames);
     stalled=false;
     /* There are no more callbacks to help drain the greeting. */
     WAIT(frames==3 && tx==1 && !available);
     puts("link: AI pre-ack packets held, then retried in order with owned data");
-    assert(event.generation==9 && event.audio);
     job.action=XT_WC_DIAL_OK;
     strcpy(job.request,"dial-1");
     strcpy(job.source,"device");
@@ -250,8 +281,20 @@ int main(void)
     stalled=false;
     next=10;
     expect(XT_LE_MESSAGE);
-    assert(event.wire.type==XT_W_BEGIN);
+    assert(event.wire.type==XT_W_BEGIN && event.round==1);
     WAIT(frames==4);
+    next=14;
+    expect(XT_LE_MESSAGE);
+    assert(event.wire.type==XT_W_INTERRUPT && event.round==2);
+    expect(XT_LE_MESSAGE);
+    assert(event.wire.type==XT_W_BEGIN && event.round==2);
+    job.round=1;
+    submit(XT_LINK_ROUND_APPLIED);
+    xiaotai_delay_ms(25);
+    assert(frames==4);
+    job.round=2;
+    submit(XT_LINK_ROUND_APPLIED);
+    WAIT(frames==5);
     attempts=tries;
     stalled=true;
     next=11;
@@ -289,7 +332,7 @@ int main(void)
     expect(XT_LE_RELEASED);
     next=5;
     WAIT(closed==3);
-    assert(frames==4);
+    assert(frames==5);
     puts("link: interrupt and close discard pending AI packets");
     next=3;
     expect(XT_LE_INBOUND);
@@ -326,7 +369,8 @@ int main(void)
     assert(closed==5);
     submit(XT_LINK_LOGOUT);
     expect(XT_LE_OFFLINE);
-    xt_link_stop();
+    assert(!xt_link_stop());
+    assert(!xt_link_stop());
 
     /* The registered identifier is optional and per login. Device identity
      * alone must not supply it. Malformed or failed reads fail closed. */
@@ -350,7 +394,43 @@ int main(void)
         submit(XT_LINK_LOGOUT);
         expect(XT_LE_OFFLINE);
     }
+    registration_step=3;
+    for (int rejected=0; rejected<=1; ++rejected) {
+        assert(!xt_access_issue(1,5,XT_W_NONE,"",&auth,&job.access));
+        submit(XT_LINK_LOGIN);
+        expect(XT_LE_ONLINE);
+        int releases=uninit_calls, requests=stop_calls;
+        hold_stop=true;
+        deny_stop=rejected;
+        submit(XT_LINK_LOGOUT);
+        expect(XT_LE_OFFLINE);
+        assert(event.error==(rejected?-EIO:-ETIMEDOUT));
+        assert(uninit_calls==releases && stop_calls==requests+1);
+        /* A new login and an obsolete STARTED cannot revive the old run. */
+        connected=1;
+        assert(!xt_access_issue(1,5,XT_W_NONE,"",&auth,&job.access));
+        submit(XT_LINK_LOGIN);
+        expect(XT_LE_FAILED);
+        assert(event.error==-EBUSY && !event.generation);
+        assert(uninit_calls==releases);
+        deny_stop=false;
+        hold_stop=false;
+        if (!rejected) connected=-1; /* An accepted stop is never reissued. */
+        WAIT(uninit_calls==releases+1);
+        assert(stop_calls==requests+1+rejected);
+    }
+    assert(!xt_access_issue(1,5,XT_W_NONE,"",&auth,&job.access));
+    submit(XT_LINK_LOGIN);
+    expect(XT_LE_ONLINE);
     xt_secret_clear(&auth);
-    xt_link_stop();
+    int releases=uninit_calls, requests=stop_calls;
+    int64_t begin=xiaotai_time_us();
+    hold_stop=true;
+    assert(xt_link_stop()==-ETIMEDOUT);
+    assert(xt_link_stop()==-ETIMEDOUT);
+    assert(xiaotai_time_us()-begin<5000000);
+    assert(uninit_calls==releases && stop_calls==requests+1);
+    assert(xt_link_start(&cfg)==-EBUSY);
+    puts("link: stop rejection, delayed STOPPED, quarantine and bounded shutdown passed");
     puts("link: handshake, frame fences, close ack, late dial, wrong room, remote-only subscriptions passed");
 }

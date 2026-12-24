@@ -365,6 +365,8 @@ def validate_manifest(
         default_count += int(variant["default"])
     if "wiring" in data and variants != [{"name": "default", "default": True}]:
         raise ManifestError("wiring requires a single default variant")
+    if platform == "linux":
+        _require_linux_variant(data)
     if len(variant_names) != len(set(variant_names)):
         raise ManifestError("variant names must be unique")
     if default_count != 1:
@@ -445,11 +447,19 @@ def find_board(boards: Iterable[Board], board_id: str) -> Board:
     return matches[0]
 
 
+def _require_linux_variant(data: dict[str, Any]) -> None:
+    # The integrated builder consumes top-level peripherals. Never silently
+    # ignore an alternate hardware description or an override in a variant.
+    if data["variants"] != [{"name": "default", "default": True}]:
+        raise ManifestError("embedded Linux currently supports only the default hardware variant")
+
+
 def build_command(root: Path, board: Board, variant: str) -> tuple[list[str], Path]:
     if not board.has_variant(variant):
         raise ManifestError(f"{board.id}: unknown variant {variant}")
     project_dir = board.project_path(root)
     if board.data["platform"] == "linux":
+        _require_linux_variant(board.data)
         return [sys.executable, "tools/build_linux.py", "--board", str(board.manifest_path.resolve()),
                 "--product", "products/smart-terminal/product.json"], root
     if board.project_dir == GENERIC_APP:

@@ -96,7 +96,7 @@ typedef struct {
     xiaotai_activity_t activity;
 #if XIAOTAI_FRAMEWORK_RESOURCE_LEASES
     int64_t release_by;
-    bool ending;
+    bool ending, quarantined;
 #endif
     uint8_t priority;
     int16_t app;               /* application that began it; -1: an engine or module */
