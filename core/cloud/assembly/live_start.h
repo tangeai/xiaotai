@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "xiaotai/app_start.h"
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "xiaotai/cloud_service.h"
@@ -19,6 +20,12 @@ xiaotai_err_t xiaotai_live_start_last_error(void);
 
 /* [any] Configure #152 production first-binding with the real station MAC once known. */
 xiaotai_err_t xiaotai_live_start_bind_fingerprint(const uint8_t mac[XIAOTAI_IDENTITY_MAC_BYTES]);
+
+/* [any] Optional secondary-development switch (#311): configure whether first
+ * binding requires explicit local physical key/touch confirmation
+ * (XIAOTAI_UI_BIND_PENDING_CONFIRM). Defaults to false unless compiled with
+ * XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM=1. */
+void xiaotai_live_start_set_bind_local_confirm(bool require_local_confirm);
 
 /* [any] Query live persistent MQTT connection / heartbeat / publish-failure counts. */
 xiaotai_err_t xiaotai_live_start_online_stats(xiaotai_cloud_service_online_stats *out);

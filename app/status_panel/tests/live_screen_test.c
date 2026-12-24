@@ -1246,6 +1246,123 @@ static void test_eye_display(void)
     xiaotai_live_ui_reset();
 }
 
+static void test_default_bind_transition_no_confirm_residue(void)
+{
+    bool painted = false;
+
+    /* 1. 320x240 full UI: WAITING -> SAVING -> BOUND (online+resident) without PENDING_CONFIRM. */
+    xiaotai_live_screen_t full;
+    const xiaotai_live_screen_config_t full_cfg = {
+        .width = W,
+        .height = H,
+        .strip = g_strip,
+        .strip_rows = ROWS,
+        .present = present_cb,
+    };
+    assert(xiaotai_live_screen_init(&full, &full_cfg) == XIAOTAI_OK);
+    memset(&g_snap, 0, sizeof g_snap);
+    g_snap.revision = 301U;
+    g_snap.binding.generation = 1U;
+    g_snap.binding.state = XIAOTAI_UI_BIND_WAITING;
+    snprintf(g_snap.binding.code, sizeof g_snap.binding.code, "048219");
+    assert(xiaotai_live_screen_draw(&full, &painted) == XIAOTAI_OK && painted);
+    assert(strcmp(xiaotai_live_screen_view(&full)->lines[2].text, "048219") == 0);
+
+    g_snap.revision = 302U;
+    g_snap.binding.state = XIAOTAI_UI_BIND_SAVING;
+    g_snap.binding.code[0] = '\0';
+    assert(xiaotai_live_screen_draw(&full, &painted) == XIAOTAI_OK && painted);
+    assert(strstr(xiaotai_live_screen_view(&full)->lines[1].text, "正在保存") != NULL);
+    assert(xiaotai_live_screen_view(&full)->lines[2].text[0] == '\0');
+    assert(xiaotai_live_screen_view(&full)->buttons[0].action == 0U);
+
+    g_snap.revision = 303U;
+    g_snap.binding.state = XIAOTAI_UI_BOUND;
+    g_snap.online = 1U;
+    g_snap.resident = 1U;
+    assert(xiaotai_live_screen_draw(&full, &painted) == XIAOTAI_OK && painted);
+    assert(strstr(xiaotai_live_screen_view(&full)->title, "在线") != NULL);
+    assert(strstr(xiaotai_live_screen_view(&full)->lines[1].text, "确认") == NULL);
+
+    /* 2. 128x64 compact OLED: WAITING -> SAVING -> BOUND without "PRESS TO CONFIRM". */
+    xiaotai_live_ui_reset();
+    g_fw_active = false;
+    g_snap_err = g_poll_err = XIAOTAI_OK;
+    g_next_input = (xiaotai_live_input_t){0};
+    memset(g_covered, 0, sizeof g_covered);
+    xiaotai_live_screen_t compact;
+    uint16_t cstrip[128U * 8U];
+    const xiaotai_live_display_t cdisp = {
+        .width = 128U,
+        .height = 64U,
+        .strip_rows = 8U,
+        .present = compact_present,
+        .poll = asm_poll_cb,
+    };
+    assert(xiaotai_live_ui_install(&cdisp) == XIAOTAI_OK);
+    assert(xiaotai_live_ui_bind_screen(&compact, cstrip) == XIAOTAI_OK);
+    g_snap = (xiaotai_ui_snapshot_t){
+        .revision = 304U,
+        .binding = {.generation = 2U, .state = XIAOTAI_UI_BIND_WAITING, .code = "007123"},
+    };
+    assert(xiaotai_live_screen_draw(&compact, &painted) == XIAOTAI_OK && painted);
+    assert(strcmp(xiaotai_live_screen_view(&compact)->lines[0].text, "BIND CODE") == 0);
+    assert(strcmp(xiaotai_live_screen_view(&compact)->lines[1].text, "007123") == 0);
+
+    g_snap.revision = 305U;
+    g_snap.binding.state = XIAOTAI_UI_BIND_SAVING;
+    g_snap.binding.code[0] = '\0';
+    assert(xiaotai_live_screen_draw(&compact, &painted) == XIAOTAI_OK && painted);
+    assert(strcmp(xiaotai_live_screen_view(&compact)->lines[0].text, "SAVING IDENTITY") == 0);
+    assert(xiaotai_live_screen_view(&compact)->lines[1].text[0] == '\0');
+
+    g_snap.revision = 306U;
+    g_snap.binding.state = XIAOTAI_UI_BOUND;
+    g_snap.online = 1U;
+    g_snap.resident = 1U;
+    assert(xiaotai_live_screen_draw(&compact, &painted) == XIAOTAI_OK && painted);
+    assert(strcmp(xiaotai_live_screen_view(&compact)->lines[0].text, "BOUND") == 0);
+    assert(strcmp(xiaotai_live_screen_view(&compact)->lines[1].text, "AI IDLE") == 0);
+    xiaotai_live_ui_reset();
+
+    /* 3. 320x160 dual_eyes: WAITING -> SAVING -> BOUND restores eyes without confirm prompt. */
+    static uint16_t estrip[320U * 10U];
+    bool busy = false;
+    xiaotai_live_screen_t eyes;
+    const xiaotai_live_screen_config_t eyes_cfg = {
+        .width = 320U,
+        .height = 160U,
+        .strip = estrip,
+        .strip_rows = 10U,
+        .swap_bytes = true,
+        .present = eye_present,
+        .ctx = &busy,
+        .dual_eyes = true,
+    };
+    assert(xiaotai_live_screen_init(&eyes, &eyes_cfg) == XIAOTAI_OK);
+    g_snap = (xiaotai_ui_snapshot_t){
+        .revision = 307U,
+        .binding = {.generation = 3U, .state = XIAOTAI_UI_BIND_WAITING, .code = "123456"},
+    };
+    eye_frame(&eyes);
+    assert(strcmp(eyes.shown.lines[1].text, "123456") == 0);
+
+    g_snap.revision = 308U;
+    g_snap.binding.state = XIAOTAI_UI_BIND_SAVING;
+    g_snap.binding.code[0] = '\0';
+    eye_frame(&eyes);
+    assert(strstr(eyes.shown.lines[3].text, "正在保存") != NULL);
+    assert(eyes.shown.lines[1].text[0] == '\0');
+
+    g_snap.revision = 309U;
+    g_snap.binding.state = XIAOTAI_UI_BOUND;
+    g_snap.online = 1U;
+    g_snap.resident = 1U;
+    eye_frame(&eyes);
+    assert(eyes.shown.eye != 0U);
+    assert(eyes.shown.lines[3].text[0] == '\0');
+}
+
 int main(void)
 {
     xiaotai_live_screen_t screen;
@@ -1395,6 +1512,7 @@ int main(void)
     test_compact_key_display();
     test_volume_edges();
     test_eye_display();
+    test_default_bind_transition_no_confirm_residue();
 
     puts("live_screen: OK");
     return 0;

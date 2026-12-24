@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: MIT
-/* Production first-binding regression test (#152) exercising
+/* Production first-binding regression test (#152, #311) exercising
  * xiaotai_live_first_bind_start() with the real cloud_service.h + first_bind.c
  * + core/identity first_identity storage hooks:
- * - verified absent identity admission (zero/stale/busy/bound rejection)
- * - WAITING -> PENDING_CONFIRM -> ONLY local BIND_CONFIRM -> SAVING -> BOUND
- * - external post_external cannot forge confirmation (NOT_ALLOWED)
- * - durable commit + matching readback of BOTH device_id and device_key
- * - SAVE_FAILED never activates cached data or acknowledges
- * - BIND_CANCEL in WAITING and PENDING_CONFIRM closes without saving/ack
- * - BIND_RETRY after SAVE_FAILED rechecks storage & starts fresh attempt
- * - BIND_RETRY after BOUND+DELIVERY_UNKNOWN retries receipt only, never after CONFIRMED
- * - power-loss reboot login recovery without replaying grant references. */
+ * - default mode (XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM == 0): WAITING -> SAVING ->
+ *   BOUND + receipt without ever publishing PENDING_CONFIRM or blocking on local
+ *   key/touch input, including SAVE_FAILED/retry, WAITING cancel, UNKNOWN/NOT_SENT
+ *   receipt recovery, and reboot login
+ * - opt-in mode (require_local_confirm = true): WAITING -> PENDING_CONFIRM ->
+ *   ONLY local BIND_CONFIRM -> SAVING -> BOUND, external confirmation rejected
+ *   with NOT_ALLOWED, local BIND_CANCEL in WAITING and PENDING_CONFIRM closes
+ *   without saving/ack, and retry/reboot/reset safety invariants preserved. */
 #include <assert.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -35,9 +34,17 @@ static atomic_bool g_drop_puback, g_reject_commit, g_bad_readback, g_send_grant,
 static atomic_bool g_hold_bind_close_busy;
 static atomic_uint g_bind_close_calls;
 static atomic_int g_publish_err;
+static atomic_bool g_saw_pending_confirm, g_saw_saving;
 static xiaotai_signal_t g_settled, g_report_entered, g_report_release;
 static const char k_grant[] =
     "{\"type\":\"auth_grant\",\"payload\":{\"device_id\":\"live-dev-01\",\"device_key\":\"live-secret-01\"}}";
+
+static void observe_bind_state(const xiaotai_ui_binding_t *binding, void *ctx)
+{
+    (void)ctx;
+    if (!binding) return;
+    if (binding->state == XIAOTAI_UI_BIND_PENDING_CONFIRM) atomic_store(&g_saw_pending_confirm, true);
+}
 
 bool __wrap_xiaotai_clock_synced(void) { return true; }
 
@@ -105,6 +112,11 @@ xiaotai_err_t __wrap_xiaotai_mqtt_publish(Client *c, const char *topic, const vo
 xiaotai_err_t __real_xiaotai_kv_backend_commit(uint32_t handle);
 xiaotai_err_t __wrap_xiaotai_kv_backend_commit(uint32_t handle)
 {
+    xiaotai_ui_binding_t snap = {0};
+    if (xiaotai_live_binding_state(&snap) == XIAOTAI_OK && snap.state == XIAOTAI_UI_BIND_SAVING) {
+        assert(snap.code[0] == '\0');
+        atomic_store(&g_saw_saving, true);
+    }
     if (atomic_load(&g_reject_commit)) return XIAOTAI_FAIL;
     return __real_xiaotai_kv_backend_commit(handle);
 }
@@ -204,7 +216,10 @@ static Session *make_session(void)
     return s;
 }
 
-static void boot(bool erase_kv, bool expect_bound, Session **out_session)
+_Static_assert(XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM == 0,
+               "default build must disable local bind confirmation (#311)");
+
+static void boot(bool erase_kv, bool expect_bound, bool require_local_confirm, Session **out_session)
 {
     if (*out_session) {
         xiaotai_live_binding_reset();
@@ -230,16 +245,19 @@ static void boot(bool erase_kv, bool expect_bound, Session **out_session)
     assert(xiaotai_identity_matches("live-dev-01", "live-secret-01") == expect_bound);
 
     *out_session = make_session();
-    const xiaotai_live_binding_env_t env = xiaotai_live_binding_env_production(
+    xiaotai_live_binding_env_t env = xiaotai_live_binding_env_production(
         *out_session, "AA:BB:CC:DD:EE:FF", 400U, 20U,
         identity_binding_fixture.read, identity_binding_fixture.install,
         identity_binding_fixture.hold, identity_binding_fixture.release,
-        NULL, NULL);
+        observe_bind_state, NULL);
+    /* Verify default production builder disables local confirmation unless opted in. */
+    assert(!env.require_local_confirm);
+    env.require_local_confirm = require_local_confirm;
     assert(xiaotai_live_binding_configure(&env) == XIAOTAI_OK);
     settle();
 }
 
-static void test_happy_path_and_external_rejection(void)
+static void test_default_auto_bind_without_local_confirm(void)
 {
     Session *s = NULL;
     atomic_store(&g_opens, 0);
@@ -250,8 +268,225 @@ static void test_happy_path_and_external_rejection(void)
     atomic_store(&g_reject_commit, false);
     atomic_store(&g_bad_readback, false);
     atomic_store(&g_send_grant, true);
+    atomic_store(&g_publish_err, 0);
+    atomic_store(&g_saw_pending_confirm, false);
+    atomic_store(&g_saw_saving, false);
 
-    boot(true, false, &s);
+    boot(true, false, false, &s);
+
+    /* Zero generation rejected. */
+    uint64_t g0 = 0U;
+    assert(run_on_owner(start_cb, &g0) == XIAOTAI_ERR_INVALID_ARG);
+
+    uint64_t g1 = 1U;
+    assert(run_on_owner(start_cb, &g1) == XIAOTAI_OK);
+
+    /* Default mode (#311): receiving a valid grant MUST NOT publish
+     * PENDING_CONFIRM and MUST NOT block waiting for local BIND_CONFIRM. */
+    assert(xiaotai_live_binding_wait_idle(5000U) == XIAOTAI_OK);
+    settle();
+
+    xiaotai_ui_binding_t b = {0};
+    assert(xiaotai_live_binding_state(&b) == XIAOTAI_OK);
+    assert(!atomic_load(&g_saw_pending_confirm));
+    assert(atomic_load(&g_saw_saving));
+    assert(b.state == XIAOTAI_UI_BOUND && b.delivery == XIAOTAI_UI_DELIVERY_CONFIRMED);
+    assert(b.code[0] == '\0');
+    assert(xiaotai_identity_matches("live-dev-01", "live-secret-01"));
+    assert(atomic_load(&g_publishes) == 1U);
+
+    /* External confirm still refused with NOT_ALLOWED; local confirm invalid once bound. */
+    action_arg_t ext = {.action = XIAOTAI_UI_BIND_CONFIRM, .generation = g1, .external = true};
+    assert(run_on_owner(action_cb, &ext) == XIAOTAI_ERR_NOT_ALLOWED);
+    action_arg_t loc = {.action = XIAOTAI_UI_BIND_CONFIRM, .generation = g1, .external = false};
+    assert(run_on_owner(action_cb, &loc) == XIAOTAI_ERR_INVALID_STATE);
+
+    /* Never retry after broker confirmation, and already-bound cannot start again. */
+    action_arg_t ret = {.action = XIAOTAI_UI_BIND_RETRY, .generation = g1, .external = false};
+    assert(run_on_owner(action_cb, &ret) == XIAOTAI_ERR_INVALID_STATE);
+    uint64_t g2 = 2U;
+    assert(run_on_owner(start_cb, &g2) == XIAOTAI_ERR_INVALID_STATE);
+
+    xiaotai_live_binding_reset();
+    assert(xiaotai_cloud_service_session_destroy(&s) == XIAOTAI_OK);
+    puts("  [pass] live_binding default_auto_bind_without_local_confirm");
+}
+
+static void test_default_auto_bind_save_failed_retry_and_waiting_cancel(void)
+{
+    Session *s = NULL;
+    atomic_store(&g_publishes, 0);
+    atomic_store(&g_drop_puback, false);
+    atomic_store(&g_reject_commit, false);
+    atomic_store(&g_bad_readback, true);
+    atomic_store(&g_send_grant, true);
+    atomic_store(&g_publish_err, 0);
+    atomic_store(&g_saw_pending_confirm, false);
+    atomic_store(&g_saw_saving, false);
+
+    boot(true, false, false, &s);
+
+    /* Bad readback in default mode -> SAVE_FAILED without PENDING_CONFIRM,
+     * never activates cached identity and never sends receipt! */
+    uint64_t g1 = 10U;
+    assert(run_on_owner(start_cb, &g1) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_wait_idle(5000U) == XIAOTAI_OK);
+    settle();
+
+    xiaotai_ui_binding_t b = {0};
+    assert(xiaotai_live_binding_state(&b) == XIAOTAI_OK);
+    assert(!atomic_load(&g_saw_pending_confirm));
+    assert(atomic_load(&g_saw_saving));
+    assert(b.state == XIAOTAI_UI_BIND_SAVE_FAILED && b.delivery == XIAOTAI_UI_DELIVERY_NOT_SENT);
+    assert(!xiaotai_identity_matches("live-dev-01", "live-secret-01"));
+    assert(atomic_load(&g_publishes) == 0U);
+
+    /* Fix storage, local BIND_RETRY starts fresh attempt and completes automatically. */
+    atomic_store(&g_bad_readback, false);
+    atomic_store(&g_saw_pending_confirm, false);
+    action_arg_t ret = {.action = XIAOTAI_UI_BIND_RETRY, .generation = g1, .external = false};
+    assert(run_on_owner(action_cb, &ret) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_wait_idle(5000U) == XIAOTAI_OK);
+    settle();
+    assert(xiaotai_live_binding_state(&b) == XIAOTAI_OK);
+    assert(!atomic_load(&g_saw_pending_confirm));
+    assert(b.state == XIAOTAI_UI_BOUND && b.delivery == XIAOTAI_UI_DELIVERY_CONFIRMED && b.generation > g1);
+    assert(xiaotai_identity_matches("live-dev-01", "live-secret-01"));
+    assert(atomic_load(&g_publishes) == 1U);
+
+    xiaotai_live_binding_reset();
+    assert(xiaotai_cloud_service_session_destroy(&s) == XIAOTAI_OK);
+
+    /* Cancel while WAITING in default mode: external refused, local closes cleanly. */
+    atomic_store(&g_publishes, 0);
+    atomic_store(&g_send_grant, false);
+    atomic_store(&g_saw_pending_confirm, false);
+    boot(true, false, false, &s);
+
+    uint64_t g2 = 12U;
+    assert(run_on_owner(start_cb, &g2) == XIAOTAI_OK);
+    const int64_t code_dl = xiaotai_time_us() + 3000000LL;
+    while (xiaotai_time_us() < code_dl) {
+        if (xiaotai_live_binding_state(&b) == XIAOTAI_OK &&
+            b.state == XIAOTAI_UI_BIND_WAITING && b.code[0] != '\0') {
+            break;
+        }
+        xiaotai_delay_ms(5U);
+    }
+    assert(b.state == XIAOTAI_UI_BIND_WAITING && strcmp(b.code, "654321") == 0);
+
+    action_arg_t ext_cancel = {.action = XIAOTAI_UI_BIND_CANCEL, .generation = g2, .external = true};
+    assert(run_on_owner(action_cb, &ext_cancel) == XIAOTAI_ERR_NOT_ALLOWED);
+
+    action_arg_t loc_cancel = {.action = XIAOTAI_UI_BIND_CANCEL, .generation = g2, .external = false};
+    assert(run_on_owner(action_cb, &loc_cancel) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_wait_idle(3000U) == XIAOTAI_OK);
+    settle();
+    assert(xiaotai_live_binding_state(&b) == XIAOTAI_OK);
+    assert(!atomic_load(&g_saw_pending_confirm));
+    assert(b.state == XIAOTAI_UI_UNBOUND && b.code[0] == '\0');
+    assert(!xiaotai_identity_matches("live-dev-01", "live-secret-01"));
+    assert(atomic_load(&g_publishes) == 0U);
+
+    xiaotai_live_binding_reset();
+    assert(xiaotai_cloud_service_session_destroy(&s) == XIAOTAI_OK);
+    puts("  [pass] live_binding default_auto_bind_save_failed_retry_and_waiting_cancel");
+}
+
+static void test_default_auto_bind_unknown_delivery_not_sent_and_reboot_login(void)
+{
+    /* Part A: dropped PUBACK -> BOUND + DELIVERY_UNKNOWN -> BIND_RETRY -> CONFIRMED -> reboot login. */
+    Session *s = NULL;
+    atomic_store(&g_publishes, 0);
+    atomic_store(&g_logins, 0);
+    atomic_store(&g_drop_puback, true);
+    atomic_store(&g_publish_err, 0);
+    atomic_store(&g_reject_commit, false);
+    atomic_store(&g_bad_readback, false);
+    atomic_store(&g_send_grant, true);
+    atomic_store(&g_saw_pending_confirm, false);
+
+    boot(true, false, false, &s);
+    uint64_t g1 = 15U;
+    assert(run_on_owner(start_cb, &g1) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_wait_idle(5000U) == XIAOTAI_OK);
+    settle();
+
+    xiaotai_ui_binding_t b = {0};
+    assert(xiaotai_live_binding_state(&b) == XIAOTAI_OK);
+    assert(!atomic_load(&g_saw_pending_confirm));
+    assert(b.state == XIAOTAI_UI_BOUND && b.delivery == XIAOTAI_UI_DELIVERY_UNKNOWN);
+    assert(xiaotai_identity_matches("live-dev-01", "live-secret-01"));
+    assert(atomic_load(&g_publishes) == 1U);
+
+    atomic_store(&g_drop_puback, false);
+    action_arg_t ret = {.action = XIAOTAI_UI_BIND_RETRY, .generation = g1, .external = false};
+    assert(run_on_owner(action_cb, &ret) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_wait_idle(4000U) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_state(&b) == XIAOTAI_OK);
+    assert(b.state == XIAOTAI_UI_BOUND && b.delivery == XIAOTAI_UI_DELIVERY_CONFIRMED);
+    assert(atomic_load(&g_publishes) == 2U);
+
+    boot(false, true, false, &s);
+    assert(run_on_owner(recover_cb, NULL) == XIAOTAI_OK);
+    assert(atomic_load(&g_logins) == 1U);
+    assert(xiaotai_live_binding_state(&b) == XIAOTAI_OK && b.state == XIAOTAI_UI_BOUND);
+
+    xiaotai_live_binding_reset();
+    assert(xiaotai_cloud_service_session_destroy(&s) == XIAOTAI_OK);
+
+    /* Part B: retryable NOT_SENT (NO_MEM) in default mode -> BOUND + NOT_SENT -> BIND_RETRY -> CONFIRMED. */
+    atomic_store(&g_publishes, 0);
+    atomic_store(&g_logins, 0);
+    atomic_store(&g_drop_puback, false);
+    atomic_store(&g_publish_err, (int)XIAOTAI_ERR_NO_MEM);
+    atomic_store(&g_send_grant, true);
+    atomic_store(&g_saw_pending_confirm, false);
+
+    boot(true, false, false, &s);
+    uint64_t g2 = 16U;
+    assert(run_on_owner(start_cb, &g2) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_wait_idle(5000U) == XIAOTAI_OK);
+    settle();
+    assert(xiaotai_live_binding_state(&b) == XIAOTAI_OK);
+    assert(!atomic_load(&g_saw_pending_confirm));
+    assert(b.state == XIAOTAI_UI_BOUND && b.delivery == XIAOTAI_UI_DELIVERY_NOT_SENT);
+    assert(xiaotai_identity_matches("live-dev-01", "live-secret-01"));
+
+    action_arg_t ret2 = {.action = XIAOTAI_UI_BIND_RETRY, .generation = g2, .external = false};
+    assert(run_on_owner(action_cb, &ret2) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_wait_idle(4000U) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_state(&b) == XIAOTAI_OK);
+    assert(b.state == XIAOTAI_UI_BOUND && b.delivery == XIAOTAI_UI_DELIVERY_CONFIRMED);
+    assert(atomic_load(&g_publishes) == 2U);
+
+    xiaotai_cloud_service_login_fields login = {
+        .identity = {.device_id = "live-dev-01", .device_key = "live-secret-01"},
+        .fingerprint = "AA:BB:CC:DD:EE:FF",
+    };
+    assert(xiaotai_cloud_service_session_login(s, &login, 1000U) == XIAOTAI_OK);
+    assert(atomic_load(&g_logins) == 1U);
+
+    xiaotai_live_binding_reset();
+    assert(xiaotai_cloud_service_session_destroy(&s) == XIAOTAI_OK);
+    puts("  [pass] live_binding default_auto_bind_unknown_delivery_not_sent_and_reboot_login");
+}
+
+static void test_optin_local_confirm_happy_path_and_external_rejection(void)
+{
+    Session *s = NULL;
+    atomic_store(&g_opens, 0);
+    atomic_store(&g_publishes, 0);
+    atomic_store(&g_logins, 0);
+    atomic_store(&g_reports, 0);
+    atomic_store(&g_drop_puback, false);
+    atomic_store(&g_reject_commit, false);
+    atomic_store(&g_bad_readback, false);
+    atomic_store(&g_send_grant, true);
+    atomic_store(&g_publish_err, 0);
+    atomic_store(&g_saw_pending_confirm, false);
+
+    boot(true, false, true, &s);
 
     /* Zero generation rejected. */
     uint64_t g0 = 0U;
@@ -299,10 +534,10 @@ static void test_happy_path_and_external_rejection(void)
 
     xiaotai_live_binding_reset();
     assert(xiaotai_cloud_service_session_destroy(&s) == XIAOTAI_OK);
-    puts("  [pass] live_binding happy_path_and_external_rejection");
+    puts("  [pass] live_binding optin_local_confirm_happy_path_and_external_rejection");
 }
 
-static void test_save_failed_and_cancel_and_retry(void)
+static void test_optin_local_confirm_save_failed_and_cancel_and_retry(void)
 {
     Session *s = NULL;
     atomic_store(&g_publishes, 0);
@@ -311,7 +546,7 @@ static void test_save_failed_and_cancel_and_retry(void)
     atomic_store(&g_bad_readback, true);
     atomic_store(&g_send_grant, true);
 
-    boot(true, false, &s);
+    boot(true, false, true, &s);
 
     uint64_t g1 = 10U;
     assert(run_on_owner(start_cb, &g1) == XIAOTAI_OK);
@@ -345,10 +580,10 @@ static void test_save_failed_and_cancel_and_retry(void)
 
     xiaotai_live_binding_reset();
     assert(xiaotai_cloud_service_session_destroy(&s) == XIAOTAI_OK);
-    puts("  [pass] live_binding save_failed_and_cancel_and_retry");
+    puts("  [pass] live_binding optin_local_confirm_save_failed_and_cancel_and_retry");
 }
 
-static void test_unknown_delivery_retry_and_power_loss_reboot_login(void)
+static void test_optin_local_confirm_unknown_delivery_retry_and_power_loss_reboot_login(void)
 {
     Session *s = NULL;
     atomic_store(&g_publishes, 0);
@@ -358,7 +593,7 @@ static void test_unknown_delivery_retry_and_power_loss_reboot_login(void)
     atomic_store(&g_bad_readback, false);
     atomic_store(&g_send_grant, true);
 
-    boot(true, false, &s);
+    boot(true, false, true, &s);
     uint64_t g1 = 20U;
     assert(run_on_owner(start_cb, &g1) == XIAOTAI_OK);
     xiaotai_ui_binding_t b = wait_for_state(XIAOTAI_UI_BIND_PENDING_CONFIRM, 3000U);
@@ -382,14 +617,14 @@ static void test_unknown_delivery_retry_and_power_loss_reboot_login(void)
     assert(atomic_load(&g_publishes) == 2U);
 
     /* Power-loss reboot recovery: reboot preserving KV -> identity loaded -> login succeeds! */
-    boot(false, true, &s);
+    boot(false, true, true, &s);
     assert(run_on_owner(recover_cb, NULL) == XIAOTAI_OK);
     assert(atomic_load(&g_logins) == 1U);
     assert(xiaotai_live_binding_state(&b) == XIAOTAI_OK && b.state == XIAOTAI_UI_BOUND);
 
     xiaotai_live_binding_reset();
     assert(xiaotai_cloud_service_session_destroy(&s) == XIAOTAI_OK);
-    puts("  [pass] live_binding unknown_delivery_retry_and_power_loss_reboot_login");
+    puts("  [pass] live_binding optin_local_confirm_unknown_delivery_retry_and_power_loss_reboot_login");
 }
 
 static void test_p0_5_reset_timeout_while_worker_blocked_in_slow_call(void)
@@ -399,7 +634,7 @@ static void test_p0_5_reset_timeout_while_worker_blocked_in_slow_call(void)
     atomic_store(&g_send_grant, false);
     atomic_store(&g_block_report, true);
 
-    boot(true, false, &s);
+    boot(true, false, false, &s);
     /* Configure a realistic 10s step timeout (> 5s reset wait window) so a slow
      * report() succeeds AFTER reset() times out; unpatched reset() zeroes fb
      * while the worker is still inside first_bind_start() -> NULL deref! */
@@ -450,7 +685,7 @@ static void test_p0_3_not_sent_receipt_retry_and_close(void)
     atomic_store(&g_bad_readback, false);
     atomic_store(&g_send_grant, true);
 
-    boot(true, false, &s);
+    boot(true, false, true, &s);
     uint64_t g1 = 40U;
     assert(run_on_owner(start_cb, &g1) == XIAOTAI_OK);
     xiaotai_ui_binding_t b = wait_for_state(XIAOTAI_UI_BIND_PENDING_CONFIRM, 3000U);
@@ -490,7 +725,7 @@ static void test_p0_3_not_sent_receipt_retry_and_close(void)
     atomic_store(&g_publish_err, (int)XIAOTAI_ERR_INVALID_ARG);
     atomic_store(&g_send_grant, true);
 
-    boot(true, false, &s);
+    boot(true, false, true, &s);
     uint64_t g2 = 41U;
     assert(run_on_owner(start_cb, &g2) == XIAOTAI_OK);
     b = wait_for_state(XIAOTAI_UI_BIND_PENDING_CONFIRM, 3000U);
@@ -528,7 +763,7 @@ static void test_c5_2_close_bound_busy_over_1s_never_abandons(void)
     atomic_store(&g_hold_bind_close_busy, false);
     atomic_store(&g_bind_close_calls, 0);
 
-    boot(true, false, &s);
+    boot(true, false, true, &s);
     uint64_t g1 = 50U;
     assert(run_on_owner(start_cb, &g1) == XIAOTAI_OK);
     xiaotai_ui_binding_t b = wait_for_state(XIAOTAI_UI_BIND_PENDING_CONFIRM, 3000U);
@@ -576,9 +811,12 @@ int main(void)
     assert(xiaotai_signal_init(&g_settled) == XIAOTAI_OK);
     assert(xiaotai_signal_init(&g_report_entered) == XIAOTAI_OK);
     assert(xiaotai_signal_init(&g_report_release) == XIAOTAI_OK);
-    test_happy_path_and_external_rejection();
-    test_save_failed_and_cancel_and_retry();
-    test_unknown_delivery_retry_and_power_loss_reboot_login();
+    test_default_auto_bind_without_local_confirm();
+    test_default_auto_bind_save_failed_retry_and_waiting_cancel();
+    test_default_auto_bind_unknown_delivery_not_sent_and_reboot_login();
+    test_optin_local_confirm_happy_path_and_external_rejection();
+    test_optin_local_confirm_save_failed_and_cancel_and_retry();
+    test_optin_local_confirm_unknown_delivery_retry_and_power_loss_reboot_login();
     test_p0_5_reset_timeout_while_worker_blocked_in_slow_call();
     test_p0_3_not_sent_receipt_retry_and_close();
     test_c5_2_close_bound_busy_over_1s_never_abandons();
