@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: MIT
 /* Host unit tests (ASan + UBSan) for L5 hal/beken/ adapters:
  *   - xiaotai_dual_eye_split_rect() geometry & seam boundary cases
- *   - button_gpio_port.c (1-key & 3-key debounce, active polarity, boot-held arming)
- *   - network_wifi_port.c
+ *   - button_gpio_port.c (1-key & 3-key debounce, active polarity, pullup true/false, rollback, boot-held arming)
+ *   - network_wifi_port.c (provisioning + explicit store!=NULL rejection)
  *   - beken_sdk_ops.c compiled twice:
- *       1) single-panel ST7789 + FT6336 touch + dual_gpio amp + DVP camera (TEST_DUAL_EYE=0)
- *       2) dual-eye 320x160 GC9D01 + no touch + enable_gpio amp + shared rail + indicators (TEST_DUAL_EYE=1)
+ *       1) single-panel ST7789 (large >4092 B present, backlight off->on) + FT6336 touch + dual_gpio amp + DVP camera
+ *       2) dual-eye 320x160 GC9D01 (backlight off->on, seam split) + no touch + enable_gpio amp + shared rail + indicators
+ *   - audio short-read accumulation (1280 B from 2x640 B, short-read timeout rejection, 320 B stash)
+ *   - camera FIFO stale-frame drain, 32-bit->64-bit monotonic timestamp wraparound,
+ *     wrong-frame release UAF guard, and strict H.264 IDR (type 5) vs SPS (type 7) detection.
  */
 #include <assert.h>
 #include <stdbool.h>
@@ -74,9 +77,14 @@ struct xiaotai_job {
 static struct xiaotai_gpio s_pins[FAKE_MAX_PINS];
 static uint32_t s_pin_level[FAKE_MAX_PINS];
 static uint32_t s_pin_writes[FAKE_MAX_PINS];
+static uint32_t s_pin_pull_calls[FAKE_MAX_PINS];
+static bool s_pin_pull_up[FAKE_MAX_PINS];
+static int s_pull_fail_pin = -1;
+
 static struct xiaotai_spi s_fake_spi;
 static uint32_t s_spi_transfers;
 static uint32_t s_spi_bytes;
+static uint32_t s_spi_max_seg_bytes;
 static struct xiaotai_i2c s_fake_i2c;
 static uint32_t s_i2c_transfers;
 static bool s_touch_pressed;
@@ -96,18 +104,54 @@ static fake_disp_ep_t s_disp_log[2];
 static uint32_t s_dual_panel_inits;
 static uint32_t s_keyframe_reqs;
 
+/* PCM capture fake queue (supports scripted 640-byte chunks and short-read timeouts) */
+#define FAKE_PCM_QUEUE_MAX 8U
+typedef struct {
+    int16_t samples[320];
+    uint32_t bytes;
+} fake_pcm_chunk_t;
 static struct xiaotai_stream s_pcm_cap_stream;
 static struct xiaotai_stream s_pcm_play_stream;
 static struct xiaotai_loan s_pcm_loan;
 static struct xiaotai_job s_pcm_job;
-static int16_t s_pcm_cap_buf[320];
+static fake_pcm_chunk_t s_pcm_queue[FAKE_PCM_QUEUE_MAX];
+static uint32_t s_pcm_q_head;
+static uint32_t s_pcm_q_tail;
 static int16_t s_pcm_last_play[320];
 static uint32_t s_pcm_play_writes;
 
+/* Camera fake FIFO queue (enforces single active loan like port/beken/camera.c) */
+#define FAKE_CAM_QUEUE_MAX 8U
+typedef struct {
+    const uint8_t *data;
+    uint32_t bytes;
+    uint64_t timestamp_us;
+} fake_cam_item_t;
 static struct xiaotai_stream s_cam_stream;
 static struct xiaotai_loan s_cam_loan;
-static bool s_cam_has_frame;
-static const uint8_t s_cam_idr_frame[] = {0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84};
+static fake_cam_item_t s_cam_queue[FAKE_CAM_QUEUE_MAX];
+static uint32_t s_cam_q_head;
+static uint32_t s_cam_q_tail;
+static uint32_t s_cam_releases;
+
+static void push_pcm_chunk(int16_t fill_sample, uint32_t bytes)
+{
+    assert(s_pcm_q_tail < FAKE_PCM_QUEUE_MAX);
+    assert(bytes <= sizeof(s_pcm_queue[0].samples));
+    fake_pcm_chunk_t *c = &s_pcm_queue[s_pcm_q_tail++];
+    for (size_t i = 0U; i < 320U; ++i) c->samples[i] = fill_sample;
+    c->bytes = bytes;
+}
+
+static void push_cam_frame(const uint8_t *data, uint32_t bytes, uint64_t ts_us)
+{
+    assert(s_cam_q_tail < FAKE_CAM_QUEUE_MAX);
+    s_cam_queue[s_cam_q_tail++] = (fake_cam_item_t){
+        .data = data,
+        .bytes = bytes,
+        .timestamp_us = ts_us,
+    };
+}
 
 static xiaotai_err_t fake_gpio_open(uint32_t pin, uint32_t direction, uint32_t initial,
                                     uint32_t timeout_ms, xiaotai_gpio_t **out)
@@ -144,18 +188,13 @@ static xiaotai_err_t fake_gpio_write(xiaotai_gpio_t *pin, uint32_t level, uint32
 static xiaotai_err_t fake_gpio_subscribe(xiaotai_gpio_t *pin, uint32_t edge, uint32_t mode,
                                          xiaotai_gpio_irq_t cb, void *ctx)
 {
-    (void)pin;
-    (void)edge;
-    (void)mode;
-    (void)cb;
-    (void)ctx;
+    (void)pin; (void)edge; (void)mode; (void)cb; (void)ctx;
     return XIAOTAI_OK;
 }
 
 static xiaotai_err_t fake_gpio_unsubscribe(xiaotai_gpio_t *pin, uint32_t ms)
 {
-    (void)pin;
-    (void)ms;
+    (void)pin; (void)ms;
     return XIAOTAI_OK;
 }
 
@@ -178,8 +217,7 @@ static const xiaotai_gpio_ops_t s_fake_gpio_ops = {
 static xiaotai_err_t fake_spi_open(uint32_t controller, uint32_t cs, uint32_t mode,
                                    uint32_t hz, xiaotai_spi_t **out)
 {
-    (void)mode;
-    (void)hz;
+    (void)mode; (void)hz;
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
     s_fake_spi = (struct xiaotai_spi){.controller = controller, .cs = cs, .open = true};
     *out = &s_fake_spi;
@@ -192,7 +230,10 @@ static xiaotai_err_t fake_spi_transfer(xiaotai_spi_t *bus, const xiaotai_spi_seg
     (void)ms;
     if (!bus || !bus->open || !segs || count == 0U) return XIAOTAI_ERR_INVALID_ARG;
     ++s_spi_transfers;
-    for (uint32_t i = 0U; i < count; ++i) s_spi_bytes += segs[i].bytes;
+    for (uint32_t i = 0U; i < count; ++i) {
+        s_spi_bytes += segs[i].bytes;
+        if (segs[i].bytes > s_spi_max_seg_bytes) s_spi_max_seg_bytes = segs[i].bytes;
+    }
     return XIAOTAI_OK;
 }
 
@@ -280,9 +321,7 @@ static xiaotai_err_t fake_disp_submit(xiaotai_stream_t *stream, const uint8_t *i
                                       const xiaotai_buffer_t *info, const uint8_t *ref,
                                       uint8_t *output, uint32_t cap, xiaotai_job_t **job)
 {
-    (void)ref;
-    (void)output;
-    (void)cap;
+    (void)ref; (void)output; (void)cap;
     if (!stream || !stream->open || !input || !info || !job) return XIAOTAI_ERR_INVALID_ARG;
     fake_disp_ep_t *log = &s_disp_log[stream->endpoint];
     if (log->fail_submit != XIAOTAI_OK) return log->fail_submit;
@@ -343,11 +382,14 @@ static xiaotai_err_t fake_pcm_acquire(xiaotai_stream_t *stream, xiaotai_loan_t *
                                       const uint8_t **data, xiaotai_buffer_t *info, uint32_t ms)
 {
     (void)ms;
+    if (s_pcm_q_head >= s_pcm_q_tail) return XIAOTAI_ERR_TIMEOUT;
+    assert(!s_pcm_loan.active);
+    const fake_pcm_chunk_t *c = &s_pcm_queue[s_pcm_q_head++];
     s_pcm_loan = (struct xiaotai_loan){.stream = stream, .active = true};
     *loan = &s_pcm_loan;
-    *data = (const uint8_t *)s_pcm_cap_buf;
-    info->bytes = sizeof(s_pcm_cap_buf);
-    info->capacity = sizeof(s_pcm_cap_buf);
+    *data = (const uint8_t *)c->samples;
+    info->bytes = c->bytes;
+    info->capacity = sizeof(c->samples);
     return XIAOTAI_OK;
 }
 
@@ -361,9 +403,7 @@ static xiaotai_err_t fake_pcm_submit(xiaotai_stream_t *stream, const uint8_t *in
                                      const xiaotai_buffer_t *info, const uint8_t *ref,
                                      uint8_t *output, uint32_t cap, xiaotai_job_t **job)
 {
-    (void)ref;
-    (void)output;
-    (void)cap;
+    (void)ref; (void)output; (void)cap;
     const size_t n = info->bytes < sizeof(s_pcm_last_play) ? info->bytes : sizeof(s_pcm_last_play);
     memcpy(s_pcm_last_play, input, n);
     ++s_pcm_play_writes;
@@ -416,21 +456,25 @@ static xiaotai_err_t fake_cam_acquire(xiaotai_stream_t *stream, xiaotai_loan_t *
                                       const uint8_t **data, xiaotai_buffer_t *info, uint32_t ms)
 {
     (void)ms;
-    if (!s_cam_has_frame) return XIAOTAI_ERR_TIMEOUT;
+    if (s_cam_loan.active) return XIAOTAI_ERR_BUSY;
+    if (s_cam_q_head >= s_cam_q_tail) return XIAOTAI_ERR_TIMEOUT;
+    const fake_cam_item_t *item = &s_cam_queue[s_cam_q_head++];
     s_cam_loan = (struct xiaotai_loan){.stream = stream, .active = true};
     *loan = &s_cam_loan;
-    *data = s_cam_idr_frame;
-    info->bytes = sizeof(s_cam_idr_frame);
-    info->capacity = sizeof(s_cam_idr_frame);
+    *data = item->data;
+    info->bytes = item->bytes;
+    info->capacity = item->bytes;
     info->width = stream->width;
     info->height = stream->height;
-    info->timestamp_us = 123456U;
+    info->timestamp_us = item->timestamp_us;
     return XIAOTAI_OK;
 }
 
 static xiaotai_err_t fake_cam_release(xiaotai_loan_t *loan)
 {
-    if (loan) loan->active = false;
+    if (!loan || !loan->active) return XIAOTAI_ERR_INVALID_STATE;
+    loan->active = false;
+    ++s_cam_releases;
     return XIAOTAI_OK;
 }
 
@@ -470,6 +514,15 @@ const xiaotai_chip_cap_t *xiaotai_beken_chip_query(uint32_t id)
     return NULL;
 }
 
+xiaotai_err_t xiaotai_beken_gpio_set_pull(uint32_t pin, bool pullup)
+{
+    if (pin >= FAKE_MAX_PINS) return XIAOTAI_ERR_INVALID_ARG;
+    if ((int)pin == s_pull_fail_pin) return XIAOTAI_FAIL;
+    ++s_pin_pull_calls[pin];
+    s_pin_pull_up[pin] = pullup;
+    return XIAOTAI_OK;
+}
+
 xiaotai_err_t xiaotai_beken_dual_eye_panel_init(uint32_t left_bus, int left_reset, int left_dc,
                                                 uint32_t right_bus, int right_reset, int right_dc)
 {
@@ -493,9 +546,13 @@ static void reset_fakes(void)
     memset(s_pins, 0, sizeof(s_pins));
     memset(s_pin_level, 0, sizeof(s_pin_level));
     memset(s_pin_writes, 0, sizeof(s_pin_writes));
+    memset(s_pin_pull_calls, 0, sizeof(s_pin_pull_calls));
+    memset(s_pin_pull_up, 0, sizeof(s_pin_pull_up));
+    s_pull_fail_pin = -1;
     memset(&s_fake_spi, 0, sizeof(s_fake_spi));
     s_spi_transfers = 0U;
     s_spi_bytes = 0U;
+    s_spi_max_seg_bytes = 0U;
     memset(&s_fake_i2c, 0, sizeof(s_fake_i2c));
     s_i2c_transfers = 0U;
     s_touch_pressed = false;
@@ -506,9 +563,15 @@ static void reset_fakes(void)
     s_keyframe_reqs = 0U;
     memset(&s_pcm_cap_stream, 0, sizeof(s_pcm_cap_stream));
     memset(&s_pcm_play_stream, 0, sizeof(s_pcm_play_stream));
+    memset(&s_pcm_loan, 0, sizeof(s_pcm_loan));
+    s_pcm_q_head = 0U;
+    s_pcm_q_tail = 0U;
     s_pcm_play_writes = 0U;
     memset(&s_cam_stream, 0, sizeof(s_cam_stream));
-    s_cam_has_frame = false;
+    memset(&s_cam_loan, 0, sizeof(s_cam_loan));
+    s_cam_q_head = 0U;
+    s_cam_q_tail = 0U;
+    s_cam_releases = 0U;
 }
 
 /* ----------------------------------------------------- unit test cases */
@@ -562,12 +625,12 @@ static void test_buttons_and_wifi(void)
     reset_fakes();
     s_pin_level[12] = 1U; /* released (active-low) */
     s_pin_level[13] = 0U; /* held at boot (must arm only after release) */
-    s_pin_level[8] = 1U;
+    s_pin_level[8] = 0U;  /* active-high, pullup=false */
 
     const xiaotai_button_gpio_config_t cfgs[3] = {
         {.role = "main", .pin = 12, .active_low = true, .pullup = true, .debounce_ms = 20U},
         {.role = "volume_up", .pin = 13, .active_low = true, .pullup = true, .debounce_ms = 20U},
-        {.role = "volume_down", .pin = 8, .active_low = true, .pullup = true, .debounce_ms = 20U},
+        {.role = "volume_down", .pin = 8, .active_low = false, .pullup = false, .debounce_ms = 20U},
     };
     const xiaotai_input_t *btns[3] = {NULL};
     for (int i = 0; i < 3; ++i) {
@@ -576,7 +639,22 @@ static void test_buttons_and_wifi(void)
         assert(btns[i]->open(btns[i]->self) == XIAOTAI_OK);
     }
 
-    /* Press main button and hold through debounce (1st latches candidate, 2nd=10ms, 3rd=20ms) */
+    /* P1 #6: pullup=true vs pullup=false MUST be applied to hardware pin! */
+    assert(s_pin_pull_calls[12] == 1U && s_pin_pull_up[12]);
+    assert(s_pin_pull_calls[13] == 1U && s_pin_pull_up[13]);
+    assert(s_pin_pull_calls[8] == 1U && !s_pin_pull_up[8]);
+
+    /* Pull setup failure must close the opened GPIO handle (rollback). */
+    s_pull_fail_pin = 14;
+    const xiaotai_button_gpio_config_t bad_pull = {
+        .role = "aux", .pin = 14, .active_low = true, .pullup = true, .debounce_ms = 20U,
+    };
+    const xiaotai_input_t *bad_btn = NULL;
+    assert(xiaotai_button_gpio_create(&bad_pull, &bad_btn) == XIAOTAI_FAIL);
+    assert(bad_btn == NULL && !s_pins[14].open);
+    s_pull_fail_pin = -1;
+
+    /* Press main button and hold through debounce */
     s_pin_level[12] = 0U;
     assert(btns[0]->poll(btns[0]->self) == 0U);
     assert(btns[0]->poll(btns[0]->self) == 0U);
@@ -591,12 +669,12 @@ static void test_buttons_and_wifi(void)
     assert(btns[1]->poll(btns[1]->self) == 0U);
     assert(btns[1]->poll(btns[1]->self) == 0U);
     assert(btns[1]->poll(btns[1]->self) == 0U);
-    /* Subsequent press emits PRESSED */
     s_pin_level[13] = 0U;
     assert(btns[1]->poll(btns[1]->self) == 0U);
     assert(btns[1]->poll(btns[1]->self) == 0U);
     assert(btns[1]->poll(btns[1]->self) == XIAOTAI_INPUT_PRESSED);
 
+    /* P2 #10: network_wifi accepts store==NULL and explicitly rejects store!=NULL */
     const xiaotai_network_wifi_config_t wcfg = {
         .provisioning = XIAOTAI_PROVISION_PORTAL | XIAOTAI_PROVISION_SERIAL,
     };
@@ -604,6 +682,17 @@ static void test_buttons_and_wifi(void)
     assert(xiaotai_network_wifi_create(&wcfg, &net) == XIAOTAI_OK);
     assert(net && net->desc.kind == XIAOTAI_NETWORK_WIFI);
     assert(net->desc.provisioning == (XIAOTAI_PROVISION_PORTAL | XIAOTAI_PROVISION_SERIAL));
+
+    const xiaotai_network_wifi_config_t wcfg_store = {
+        .provisioning = XIAOTAI_PROVISION_PORTAL,
+        .store = "launcher",
+        .space = "wifi",
+        .ssid_key = "ssid",
+        .password_key = "pass",
+    };
+    const xiaotai_network_t *net_bad = NULL;
+    assert(xiaotai_network_wifi_create(&wcfg_store, &net_bad) == XIAOTAI_ERR_NOT_SUPPORTED);
+    assert(net_bad == NULL);
 }
 
 static void test_sdk_ops_common_audio_and_camera(void)
@@ -616,12 +705,31 @@ static void test_sdk_ops_common_audio_and_camera(void)
     assert(ain && aout);
     assert(ops->audio_input(ops->ctx, 1U) == NULL);
 
+    /* P1 #4 Audio short-read & accumulation regression tests:
+     * 1) 1280 B request with two 640 B backend blocks -> *size == 1280 B with contiguous data. */
     assert(ain->open(ain->self) == XIAOTAI_OK);
-    s_pcm_cap_buf[0] = 1234;
-    int16_t rx[320] = {0};
+    push_pcm_chunk(1111, 640U);
+    push_pcm_chunk(2222, 640U);
+    int16_t rx1280[640] = {0};
     size_t got = 0U;
-    assert(ain->read(ain->self, rx, sizeof(rx), &got) == XIAOTAI_OK);
-    assert(got == sizeof(rx) && rx[0] == 1234);
+    assert(ain->read(ain->self, rx1280, sizeof(rx1280), &got) == XIAOTAI_OK);
+    assert(got == sizeof(rx1280));
+    assert(rx1280[0] == 1111 && rx1280[319] == 1111 && rx1280[320] == 2222 && rx1280[639] == 2222);
+
+    /* 2) 1280 B request when only ONE 640 B block arrives before timeout ->
+     *    MUST NOT silently return XIAOTAI_OK with 640 B! */
+    push_pcm_chunk(3333, 640U);
+    got = 999U;
+    assert(ain->read(ain->self, rx1280, sizeof(rx1280), &got) == XIAOTAI_ERR_TIMEOUT);
+    assert(got == 0U);
+
+    /* 3) Sub-block 320 B reads split a single 640 B backend block via stash cleanly. */
+    push_pcm_chunk(4444, 640U);
+    int16_t rx320[160] = {0};
+    assert(ain->read(ain->self, rx320, sizeof(rx320), &got) == XIAOTAI_OK && got == sizeof(rx320));
+    assert(rx320[0] == 4444 && rx320[159] == 4444);
+    assert(ain->read(ain->self, rx320, sizeof(rx320), &got) == XIAOTAI_OK && got == sizeof(rx320));
+    assert(rx320[0] == 4444 && rx320[159] == 4444);
     assert(ain->close(ain->self) == XIAOTAI_OK);
 
     assert(aout->open(aout->self) == XIAOTAI_OK);
@@ -636,19 +744,80 @@ static void test_sdk_ops_common_audio_and_camera(void)
     assert(s_pcm_last_play[0] == 0);
     assert(aout->close(aout->self) == XIAOTAI_OK);
 
+    /* Camera P1 #3 (wrong-frame release UAF guard), P1 #5 (FIFO stale-frame drain &
+     * 32-bit monotonic timestamp wraparound), and P2 #9 (SPS type 7 vs IDR type 5). */
     const xiaotai_camera_t *cam = ops->camera(ops->ctx, 0U);
     assert(cam != NULL);
     assert((cam->desc.formats & XIAOTAI_CAMERA_H264) != 0U);
     assert(cam->set_power(cam->self, true) == XIAOTAI_OK);
     const xiaotai_camera_mode_t mode = {.width = 640U, .height = 480U, .format = XIAOTAI_CAMERA_H264, .fps = 20U};
     assert(cam->open(cam->self, &mode) == XIAOTAI_OK);
+
     xiaotai_camera_frame_t frame = {0};
     assert(cam->borrow(cam->self, &frame) == XIAOTAI_ERR_NOT_FOUND);
-    s_cam_has_frame = true;
+
+    static const uint8_t sps_only[] = {0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x1E};
+    static const uint8_t sps_pps_only[] = {
+        0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x1E,
+        0x00, 0x00, 0x00, 0x01, 0x68, 0xCE, 0x3C, 0x80,
+    };
+    static const uint8_t p_slice[] = {0x00, 0x00, 0x00, 0x01, 0x41, 0x9A, 0x22, 0x11};
+    static const uint8_t sps_pps_idr[] = {
+        0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x1E,
+        0x00, 0x00, 0x00, 0x01, 0x68, 0xCE, 0x3C, 0x80,
+        0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x21,
+    };
+    static const uint8_t idr_3byte_sc[] = {0x00, 0x00, 0x01, 0x65};
+
+    /* P2 #9: SPS-only (NAL type 7) MUST NOT be misclassified as IDR keyframe! */
+    push_cam_frame(sps_only, sizeof(sps_only), 0xFFFFF000ULL);
     assert(cam->borrow(cam->self, &frame) == XIAOTAI_OK);
-    assert(frame.size == sizeof(s_cam_idr_frame) && frame.key);
+    assert(frame.size == sizeof(sps_only) && !frame.key && frame.skipped == 0U);
+    assert(frame.captured_us == (int64_t)0xFFFFF000ULL);
+
+    /* P1 #3: NULL / mismatched data / mismatched size / mismatched sequence release
+     * MUST fail with INVALID_ARG and MUST NOT release the active borrowed frame! */
+    assert(cam->release(cam->self, NULL) == XIAOTAI_ERR_INVALID_ARG);
+    xiaotai_camera_frame_t bogus = frame;
+    bogus.data = sps_only; /* wrong pointer (borrowed frame lives in adapter buffer) */
+    assert(cam->release(cam->self, &bogus) == XIAOTAI_ERR_INVALID_ARG);
+    bogus = frame;
+    bogus.size = frame.size - 1U;
+    assert(cam->release(cam->self, &bogus) == XIAOTAI_ERR_INVALID_ARG);
+    bogus = frame;
+    bogus.sequence = frame.sequence + 1U;
+    assert(cam->release(cam->self, &bogus) == XIAOTAI_ERR_INVALID_ARG);
+    /* Active loan is STILL held: close() must still reject with INVALID_STATE. */
     assert(cam->close(cam->self) == XIAOTAI_ERR_INVALID_STATE);
+    /* Releasing exact borrowed descriptor succeeds; duplicate release fails. */
     assert(cam->release(cam->self, &frame) == XIAOTAI_OK);
+    assert(cam->release(cam->self, &frame) == XIAOTAI_ERR_INVALID_STATE);
+
+    /* P1 #5: Queue stale frames + empty corrupt frame + newest SPS+PPS+IDR after 32-bit
+     * timestamp wraparound (0xFFFFF000 -> 0x00001000 => monotonic +0x2000 = 0x100001000). */
+    push_cam_frame(p_slice, sizeof(p_slice), 0xFFFFF800ULL);
+    push_cam_frame(sps_pps_only, 0U, 0xFFFFF900ULL); /* empty/corrupt */
+    push_cam_frame(sps_pps_only, sizeof(sps_pps_only), 0xFFFFFC00ULL);
+    push_cam_frame(sps_pps_idr, sizeof(sps_pps_idr), 0x00001000ULL);
+    assert(cam->borrow(cam->self, &frame) == XIAOTAI_OK);
+    assert(frame.size == sizeof(sps_pps_idr) && frame.key);
+    assert(frame.skipped == 3U); /* 2 stale valid frames + 1 corrupt frame skipped */
+    assert(frame.captured_us == (int64_t)0x100001000ULL);
+    assert(cam->release(cam->self, &frame) == XIAOTAI_OK);
+
+    /* Minor backward 32-bit jitter (0x00001000 -> 0x00000FF0) must clamp monotonically
+     * instead of falsely adding 2^32 (~71 minutes). */
+    push_cam_frame(p_slice, sizeof(p_slice), 0x00000FF0ULL);
+    assert(cam->borrow(cam->self, &frame) == XIAOTAI_OK);
+    assert(!frame.key && frame.captured_us == (int64_t)0x100001000ULL);
+    assert(cam->release(cam->self, &frame) == XIAOTAI_OK);
+
+    /* 3-byte start code IDR right at end of buffer */
+    push_cam_frame(idr_3byte_sc, sizeof(idr_3byte_sc), 0x00002000ULL);
+    assert(cam->borrow(cam->self, &frame) == XIAOTAI_OK);
+    assert(frame.key && frame.captured_us == (int64_t)0x100002000ULL);
+    assert(cam->release(cam->self, &frame) == XIAOTAI_OK);
+
     assert(cam->request_keyframe(cam->self) == XIAOTAI_OK && s_keyframe_reqs == 1U);
     assert(cam->close(cam->self) == XIAOTAI_OK);
 }
@@ -669,14 +838,27 @@ static void test_single_panel_and_touch(void)
     assert(s_pin_level[22] == 1U && s_pin_level[13] == 1U);
     assert(s_pin_level[25] == 1U); /* active-low backlight still off until frame_ready */
 
-    uint16_t pixels[320 * 2];
+    /* P0 large transfer (> 4092 B > 244 B): 320x8 RGB565 = 5120 B via L6 st7789 */
+    uint16_t pixels[320 * 8];
     memset(pixels, 0xAA, sizeof(pixels));
-    const xiaotai_rect_t rect = {.x = 0U, .y = 0U, .width = 320U, .height = 2U};
+    const xiaotai_rect_t rect = {.x = 0U, .y = 0U, .width = 320U, .height = 8U};
+    const uint32_t bytes_before = s_spi_bytes;
     assert(disp->present(disp->self, &rect, pixels) == XIAOTAI_OK);
+    assert(s_spi_bytes - bytes_before >= sizeof(pixels));
+
+    /* Out-of-bounds present rejected cleanly */
+    const xiaotai_rect_t oob = {.x = 300U, .y = 0U, .width = 21U, .height = 2U};
+    assert(disp->present(disp->self, &oob, pixels) == XIAOTAI_ERR_INVALID_ARG);
+
+    /* P1 #2 Backlight off -> on -> off -> on regression test (active-low GPIO25) */
     assert(disp->set_backlight(disp->self, 100U) == XIAOTAI_OK);
-    assert(s_pin_level[25] == 0U); /* active-low backlight on */
+    assert(s_pin_level[25] == 0U); /* ON */
     assert(disp->set_backlight(disp->self, 0U) == XIAOTAI_OK);
-    assert(s_pin_level[25] == 1U);
+    assert(s_pin_level[25] == 1U); /* OFF */
+    assert(disp->set_backlight(disp->self, 80U) == XIAOTAI_OK);
+    assert(s_pin_level[25] == 0U); /* MUST turn back ON after off! */
+    assert(disp->set_backlight(disp->self, 0U) == XIAOTAI_OK);
+    assert(s_pin_level[25] == 1U); /* OFF again */
 
     /* Independent FT6336 touch */
     const xiaotai_touch_t *touch = ops->touch(ops->ctx, 0U);
@@ -733,7 +915,12 @@ static void test_dual_eye_no_touch_and_indicators(void)
     assert(s_disp_log[0].submits == 2U && s_disp_log[0].waits == 2U);
     s_disp_log[1].fail_submit = XIAOTAI_OK;
 
+    /* Dual-eye backlight off -> on -> off -> on (active-high GPIO25) */
     assert(disp->set_backlight(disp->self, 100U) == XIAOTAI_OK);
+    assert(s_pin_level[25] == 1U);
+    assert(disp->set_backlight(disp->self, 0U) == XIAOTAI_OK);
+    assert(s_pin_level[25] == 0U);
+    assert(disp->set_backlight(disp->self, 50U) == XIAOTAI_OK);
     assert(s_pin_level[25] == 1U);
 
     /* Dual-color indicators on GPIO40/41 */

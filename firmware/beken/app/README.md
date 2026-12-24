@@ -8,7 +8,7 @@
 
 | 依赖项 | 锁定版本 / 提交 | 官方来源 | 校验值（SHA-256） |
 |---|---|---|---|
-| Armino SDK | `bk_avdk_smp` 分支 `release/v3.1.1.10`，锁定提交 `398cab28b938e69ba2071a597daf00845dd080b6`（短号 `398cab28`） | [GitHub 官方仓库](https://github.com/bekencorp/bk_avdk_smp)（[分支 `release/v3.1.1.10`](https://github.com/bekencorp/bk_avdk_smp/tree/release/v3.1.1.10) / [Gitee 官方镜像](https://gitee.com/bekencorp/bk_avdk_smp.git)） | 由 `git rev-parse HEAD` 核对精确提交 |
+| Armino SDK | `bk_avdk_smp` 分支 `release/v3.1.1.10`，锁定提交 `398cab28b938e69ba2071a597daf00845dd080b6`（短号 `398cab28`） | [GitHub 官方仓库](https://github.com/bekencorp/bk_avdk_smp)（[分支 `release/v3.1.1.10`](https://github.com/bekencorp/bk_avdk_smp/tree/release/v3.1.1.10) / [Gitee 官方镜像](https://gitee.com/bekencorp/bk_avdk_smp.git)） | 锁定提交 `398cab28b938e69ba2071a597daf00845dd080b6`；`git archive --format=tar HEAD` 归档 SHA-256：`0748cd735d167434d84dcd9da27a578d8348e5e760befb762b7f1fb24dcdd8e6` |
 | ARM 交叉工具链 | `gcc-arm-none-eabi-10.3-2021.10`（`arm-none-eabi-gcc 10.3.1 20210824`） | [Arm 官方下载页](https://developer.arm.com/downloads/-/gnu-rm) / [Beken 官方工具链目录](https://dl.bekencorp.com/tools/toolchain/arm/)（`gcc-arm-none-eabi-10.3-2021.10-x86_64-linux.tar.bz2`） | `97dbb4f019ad1650b732faffcc881689cedc14e2b7ee863d390e0a41ef16c9a3` |
 
 ## 二、干净环境搭建与校验步骤
@@ -23,11 +23,14 @@ git clone --depth 1 --branch release/v3.1.1.10 \
     https://github.com/bekencorp/bk_avdk_smp.git \
     .tools/bk_avdk_smp-release-v3.1.1.10
 
-# 校验锁定提交（必须输出 398cab28b938e69ba2071a597daf00845dd080b6）
+# 1) 校验锁定提交（必须输出 398cab28b938e69ba2071a597daf00845dd080b6）
 git -C .tools/bk_avdk_smp-release-v3.1.1.10 rev-parse HEAD
+
+# 2) 校验确定性归档 SHA-256（须与 0748cd735d167434d84dcd9da27a578d8348e5e760befb762b7f1fb24dcdd8e6 一致）
+git -C .tools/bk_avdk_smp-release-v3.1.1.10 archive --format=tar HEAD | sha256sum
 ```
 
-如 GitHub 访问受限，可将克隆地址替换为官方镜像 `https://gitee.com/bekencorp/bk_avdk_smp.git`，仍须校验相同精确提交哈希。
+如 GitHub 访问受限，可将克隆地址替换为官方镜像 `https://gitee.com/bekencorp/bk_avdk_smp.git`，仍须校验相同精确提交哈希与归档 SHA-256。
 
 ### 2. 下载、校验并配置 `gcc-arm-none-eabi-10.3-2021.10`
 
@@ -68,7 +71,9 @@ bash firmware/beken/app/tools/build.sh \
     --generated-dir <生成配置目录>
 ```
 
-示例（以当前 v2 夹具清单为例，产物与中间目录放在仓库外临时目录中）：
+`tools/build.sh` 会自动校验 `--variant` 是否在所选 `--board` 清单声明范围内；若复用同一 `--out` 或 `--generated-dir` 目录切换不同开发板/产品/配置，脚本会通过配置签名自动清理旧生成物与 `.build` 缓存，防止串板残留。
+
+示例（以当前 v2 夹具清单为例，两板统一使用 `products/companion/product.json`，产物与中间目录放在仓库外临时目录中）：
 
 ```bash
 # 1) 单屏 + 独立触摸（lckfb-bk7258）
@@ -82,7 +87,7 @@ bash firmware/beken/app/tools/build.sh \
 # 2) 双眼屏 + 多按键无触摸（mgkfb-bk7258）
 bash firmware/beken/app/tools/build.sh \
     --board boards/schema/fixtures/mgkfb-bk7258-v3.json \
-    --product products/eyes-key/product.json \
+    --product products/companion/product.json \
     --variant default \
     --out /tmp/bk7258-out/mgkfb \
     --generated-dir /tmp/bk7258-gen/mgkfb
@@ -91,5 +96,5 @@ bash firmware/beken/app/tools/build.sh \
 ## 四、工程分层与配置约定
 
 - **启动入口**（`main/main.c`）：仅执行 `bk_init()`、`media_service_init()` 并调用芯片中立入口 `xiaotai_app_start()`（`xiaotai/app_start.h`），不编写产品 UI、业务状态机或媒体流控，不引用遗留 `platforms/beken/` 头文件。
-- **按板配置与共享 CP 基线**：`tools/render_kconfig.py` 依据 `--board` JSON 中的 `sdk_managed` 自动生成临时 AP/CP Kconfig 覆写（退出时自动清理，不污染仓库），并始终在 CP 配置中开启 `CONFIG_BSSID_CONNECT=y` 以对齐 `net/beken/wifi_driver.c` 入网安全策略。
+- **按板配置与共享 CP 基线**：`tools/render_kconfig.py` 依据 `--board` JSON 中的 `sdk_managed` 自动生成临时 AP/CP Kconfig 覆写（退出时自动清理，不污染仓库），始终在 CP 配置中开启 `CONFIG_BSSID_CONNECT=y` 以对齐 `net/beken/wifi_driver.c` 入网安全策略，并对单线 SPI/QSPI 显示板设置 `CONFIG_QSPI_LINE_MODE=1` 以免误占 LCD DC（GPIO5）与按键（GPIO7）引脚。
 - **L5/L6 复用**：单屏 ST7789 与 FT6336 触摸在 `hal/beken/` 直接复用 `hal/drivers/st7789` 与 `hal/drivers/ft6336`；双眼 GC9D01 经 `hal/beken/dual_eye_split.c` 对外暴露单一逻辑画布；TiRTC 通过 `net/rtc/tirtc/CMakeLists.txt` 的 `ARMINO_SOC=bk7258` 与 `-mfpu=fpv5-sp-d16` 硬浮点 ABI 守卫链接。

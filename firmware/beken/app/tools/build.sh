@@ -82,24 +82,15 @@ board_path=$(abs_path "$board_path")
 product_path=$(abs_path "$product_path")
 out_dir=$(abs_path "$out_dir")
 generated_dir=$(abs_path "$generated_dir")
+discovery_url="${XIAOTAI_DISCOVERY_URL:-}"
 
 expected_sdk_commit="398cab28b938e69ba2071a597daf00845dd080b6"
 sdk_dir="${SDK_DIR:-$repo_dir/.tools/bk_avdk_smp-release-v3.1.1.10}"
 toolchain_bin="${XIAOTAI_TOOLCHAIN_DIR:-$repo_dir/.tools/gcc-arm-none-eabi-10.3-2021.10/bin}"
 python_bin="${XIAOTAI_PYTHON_BIN:-$repo_dir/.tools/bk-python/bin}"
 
-# Ensure generated config inputs exist and match the selected board + product.
-if [ ! -f "$generated_dir/xiaotai_3_0.cmake" ] ||
-   [ ! -f "$generated_dir/xiaotai_product_config.h" ] ||
-   [ ! -f "$generated_dir/xiaotai_board_gen.c" ] ||
-   [ ! -f "$generated_dir/xiaotai_sdk_managed.h" ]; then
-    python3 "$repo_dir/tools/generate_3_0_config.py" \
-        --board "$board_path" \
-        --product "$product_path" \
-        --out "$generated_dir"
-fi
-
-# Render board-specific AP/CP Kconfig overrides without mutating tracked base configs.
+# Validate --variant against board.json and render board-specific AP/CP Kconfig
+# overrides without mutating tracked base configs.
 cfg_name="xiaotai_$$.generated.config"
 tmp_ap_cfg="$project_dir/ap/config/bk7258_ap/$cfg_name"
 tmp_cp_cfg="$project_dir/cp/config/bk7258/$cfg_name"
@@ -108,21 +99,57 @@ cleanup() {
 }
 trap cleanup EXIT
 
-python3 "$project_dir/tools/render_kconfig.py" \
+build_sig=$(python3 "$project_dir/tools/render_kconfig.py" \
     --board "$board_path" \
+    --product "$product_path" \
+    --validate-variant "$variant" \
+    --discovery-url "$discovery_url" \
     --base-ap "$project_dir/ap/config/bk7258_ap/config" \
     --base-cp "$project_dir/cp/config/bk7258/config" \
     --out-ap "$tmp_ap_cfg" \
-    --out-cp "$tmp_cp_cfg"
+    --out-cp "$tmp_cp_cfg" \
+    --print-sig)
 
 if ! grep -Fxq "CONFIG_BSSID_CONNECT=y" "$tmp_cp_cfg"; then
     echo "error: rendered CP Kconfig is missing CONFIG_BSSID_CONNECT=y" >&2
     exit 1
 fi
 
+# Always regenerate --generated-dir when missing or when board/product/variant
+# changed so switching boards on a reused directory never leaves stale headers.
+gen_sig_file="$generated_dir/.xiaotai_build_sig"
+prev_gen_sig=""
+[ -f "$gen_sig_file" ] && prev_gen_sig=$(cat "$gen_sig_file")
+if [ "$prev_gen_sig" != "$build_sig" ] ||
+   [ ! -f "$generated_dir/xiaotai_3_0.cmake" ] ||
+   [ ! -f "$generated_dir/xiaotai_product_config.h" ] ||
+   [ ! -f "$generated_dir/xiaotai_board_gen.c" ] ||
+   [ ! -f "$generated_dir/xiaotai_sdk_managed.h" ]; then
+    rm -f \
+        "$generated_dir/xiaotai_3_0.cmake" \
+        "$generated_dir/xiaotai_product_config.h" \
+        "$generated_dir/xiaotai_board_gen.c" \
+        "$generated_dir/xiaotai_sdk_managed.h" \
+        "$gen_sig_file"
+    python3 "$repo_dir/tools/generate_3_0_config.py" \
+        --board "$board_path" \
+        --product "$product_path" \
+        --out "$generated_dir"
+    printf '%s\n' "$build_sig" > "$gen_sig_file"
+fi
+
 if [ "$dry_run" -eq 1 ]; then
+    stale_out="no"
+    if [ -d "$out_dir" ]; then
+        out_sig_file="$out_dir/.xiaotai_build_sig"
+        prev_out_sig=""
+        [ -f "$out_sig_file" ] && prev_out_sig=$(cat "$out_sig_file")
+        if [ "$prev_out_sig" != "$build_sig" ] && [ -n "$(ls -A "$out_dir" 2>/dev/null)" ]; then
+            stale_out="yes"
+        fi
+    fi
     echo "DRY_RUN board=$board_path product=$product_path variant=$variant"
-    echo "DRY_RUN generated_dir=$generated_dir out_dir=$out_dir"
+    echo "DRY_RUN generated_dir=$generated_dir out_dir=$out_dir stale_out=$stale_out"
     echo "DRY_RUN cp_bssid_connect=y"
     exit 0
 fi
@@ -147,9 +174,27 @@ fi
 export XIAOTAI_TOOLCHAIN_DIR="$toolchain_bin"
 export XIAOTAI_GENERATED_DIR="$generated_dir"
 export CONFIG_SUBTITUTE_FILE="$cfg_name"
+if [ -n "$discovery_url" ]; then
+    export XIAOTAI_DISCOVERY_URL="$discovery_url"
+fi
+
+# Invalidate stale build tree and firmware outputs if --out was previously used
+# for a different board, product, variant, or configuration.
+mkdir -p "$out_dir"
+clean_state=$(python3 "$project_dir/tools/render_kconfig.py" \
+    --board "$board_path" \
+    --product "$product_path" \
+    --validate-variant "$variant" \
+    --discovery-url "$discovery_url" \
+    --out-ap "$tmp_ap_cfg" \
+    --out-cp "$tmp_cp_cfg" \
+    --clean-stale-out "$out_dir")
+if [ "$clean_state" = "cleaned" ]; then
+    echo "info: board/config changed; cleaned stale build state in $out_dir"
+fi
 
 work_build_dir="$out_dir/.build"
-mkdir -p "$out_dir" "$work_build_dir"
+mkdir -p "$work_build_dir"
 
 make -C "$sdk_dir" bk7258 \
     PROJECT=app \
@@ -197,6 +242,8 @@ if [ "$undef_count" != "0" ]; then
     "$toolchain_bin/arm-none-eabi-nm" -u "$out_dir/ap.elf" >&2
     exit 1
 fi
+
+printf '%s\n' "$build_sig" > "$out_dir/.xiaotai_build_sig"
 
 echo "BUILD_OK out=$out_dir"
 ls -la "$out_dir/all-app.bin" "$out_dir/ap.elf" "$out_dir/cp.elf"

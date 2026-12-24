@@ -30,9 +30,15 @@
 #define SOC_I2C_UNIT_NUM 2U
 #endif
 
-/* BK7258 QSPI1/LCD fast path pins (CLK=GPIO2, CS/DC=GPIO3, MOSI=GPIO4). */
+/* BK7258 QSPI1/LCD fast path pins (CLK=GPIO2, CS/DC=GPIO3, MOSI=GPIO4).
+ * Per bk_avdk_smp 398cab28 qspi_struct.h:394 and qspi_ll.h:554-566,
+ * qspi_hw_t.fifo_data has 61 32-bit words (244 bytes) and qspi_ll_io_write()
+ * writes ceil(data_len / 4) words directly into hw->fifo_data without bounds
+ * checks. Every indirect write MUST stage <= 244 bytes and trigger bk_qspi_command(). */
 #define BK_QSPI1_CLK_PIN 2
 #define BK_QSPI1_MOSI_PIN 4
+#define BK_QSPI_FIFO_WORDS 61U
+#define BK_QSPI_FIFO_BYTES (BK_QSPI_FIFO_WORDS * 4U)
 
 typedef struct {
     bus_bk_i2c_topology_t topology;
@@ -246,7 +252,10 @@ int bus_spi_add(xiaotai_spi_t *d, bool first)
 
     if (first) {
         if (s_spi_routes[p].qspi1_accel) {
-            const bk_err_t qrc = bk_qspi_driver_init();
+            bk_err_t qrc = bk_qspi_driver_init();
+            if (qrc == BK_OK) {
+                qrc = bk_qspi_init_by_freq((qspi_id_t)p, d->hz);
+            }
             if (qrc != BK_OK) return bk_err_to_xiaotai(qrc);
         } else {
             const spi_config_t cfg = {
@@ -266,7 +275,13 @@ int bus_spi_add(xiaotai_spi_t *d, bool first)
     if (native) {
         const int pin_err = bus_pin_setup(d->cs, XIAOTAI_GPIO_OUTPUT, 1U);
         if (pin_err != XIAOTAI_OK) {
-            if (first && !s_spi_routes[p].qspi1_accel) (void)bk_spi_deinit((spi_id_t)p);
+            if (first) {
+                if (s_spi_routes[p].qspi1_accel) {
+                    (void)bk_qspi_deinit((qspi_id_t)p);
+                } else {
+                    (void)bk_spi_deinit((spi_id_t)p);
+                }
+            }
             return pin_err;
         }
     }
@@ -277,14 +292,54 @@ int bus_spi_add(xiaotai_spi_t *d, bool first)
 int bus_spi_remove(xiaotai_spi_t *d, bool last)
 {
     int err = XIAOTAI_OK;
-    if (last && d->port < BUS_PORTS && !s_spi_routes[d->port].qspi1_accel) {
-        err = bk_err_to_xiaotai(bk_spi_deinit((spi_id_t)d->port));
+    if (last && d->port < BUS_PORTS) {
+        if (s_spi_routes[d->port].qspi1_accel) {
+            err = bk_err_to_xiaotai(bk_qspi_deinit((qspi_id_t)d->port));
+        } else {
+            err = bk_err_to_xiaotai(bk_spi_deinit((spi_id_t)d->port));
+        }
         if (err != XIAOTAI_OK) return err;
     }
     if (d->cs != XIAOTAI_SPI_CS_EXTERNAL) {
         (void)bus_pin_reset(d->cs);
     }
     d->device = NULL;
+    return XIAOTAI_OK;
+}
+
+static int qspi_write_chunked(qspi_id_t id, const uint8_t *tx_buf, uint32_t bytes, bus_budget b)
+{
+    uint32_t offset = 0U;
+    while (offset < bytes) {
+        if (expired(b)) return XIAOTAI_ERR_TIMEOUT;
+        const uint8_t cmd_byte = tx_buf[offset++];
+        uint32_t data_len = bytes - offset;
+        if (data_len > BK_QSPI_FIFO_BYTES) data_len = BK_QSPI_FIFO_BYTES;
+        if (data_len > 0U) {
+            uint32_t fifo_words[BK_QSPI_FIFO_WORDS];
+            const uint32_t word_count = (data_len + 3U) / 4U;
+            fifo_words[word_count - 1U] = 0U;
+            memcpy(fifo_words, tx_buf + offset, data_len);
+            const bk_err_t wrc = bk_qspi_write(id, fifo_words, data_len);
+            if (wrc != BK_OK) return bk_err_to_xiaotai(wrc);
+        }
+        const qspi_cmd_t cmd = {
+            .work_mode = INDIRECT_MODE,
+            .op = QSPI_WRITE,
+            .cmd = cmd_byte,
+            .addr = 0U,
+            .addr_len = 0U,
+            .addr_wire_mode = QSPI_1WIRE,
+            .dummy_cycle = 0U,
+            .dummy_mode = 0U,
+            .data_len = data_len,
+            .data_wire_mode = QSPI_1WIRE,
+            .device = QSPI_FLASH,
+        };
+        const bk_err_t crc = bk_qspi_command(id, &cmd);
+        if (crc != BK_OK) return bk_err_to_xiaotai(crc);
+        offset += data_len;
+    }
     return XIAOTAI_OK;
 }
 
@@ -316,15 +371,14 @@ int bus_spi_io(xiaotai_spi_t *d, const xiaotai_spi_segment_t *s, uint32_t count,
         }
         if (err == XIAOTAI_OK) {
             const uint8_t *tx_buf = s[i].tx ? s[i].tx : ones;
-            bk_err_t rc;
             if (route->qspi1_accel) {
-                rc = bk_qspi_write((qspi_id_t)d->port, tx_buf, s[i].bytes);
+                err = qspi_write_chunked((qspi_id_t)d->port, tx_buf, s[i].bytes, b);
             } else if (s[i].rx) {
-                rc = bk_spi_transmit((spi_id_t)d->port, tx_buf, s[i].bytes, s[i].rx, s[i].bytes);
+                err = bk_err_to_xiaotai(
+                    bk_spi_transmit((spi_id_t)d->port, tx_buf, s[i].bytes, s[i].rx, s[i].bytes));
             } else {
-                rc = bk_spi_write_bytes((spi_id_t)d->port, tx_buf, s[i].bytes);
+                err = bk_err_to_xiaotai(bk_spi_write_bytes((spi_id_t)d->port, tx_buf, s[i].bytes));
             }
-            err = bk_err_to_xiaotai(rc);
         }
         if (native && s[i].pulse_cs && err == XIAOTAI_OK) {
             err = bus_pin_write(d->cs, 1U);

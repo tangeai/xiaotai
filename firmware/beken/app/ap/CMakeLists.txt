@@ -56,3 +56,10 @@ armino_component_register(
         xiaotai_status_panel
         xiaotai_desk_console
 )
+
+if(NOT CMAKE_BUILD_EARLY_EXPANSION AND
+   DEFINED ENV{XIAOTAI_DISCOVERY_URL} AND
+   NOT "$ENV{XIAOTAI_DISCOVERY_URL}" STREQUAL "")
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE
+        "XIAOTAI_DISCOVERY_URL=\"$ENV{XIAOTAI_DISCOVERY_URL}\"")
+endif()

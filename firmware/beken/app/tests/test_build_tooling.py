@@ -33,6 +33,8 @@ class BekenSharedBuildToolingTests(unittest.TestCase):
             cp_text = out_cp.read_text(encoding="utf-8")
             self.assertIn("CONFIG_LCD_SPI_ST7789V2=y", ap_text)
             self.assertIn("# CONFIG_LCD_SPI_GC9D01 is not set", ap_text)
+            self.assertIn("CONFIG_QSPI_LINE_MODE=1", ap_text)
+            self.assertIn("CONFIG_PWM=y", ap_text)
             self.assertIn("CONFIG_DVP_CTRL_POWER_GPIO_ID=9", ap_text)
             self.assertIn("CONFIG_DVP_GC0308=y", ap_text)
             self.assertIn("CONFIG_DVP_GC2145=y", ap_text)
@@ -64,7 +66,23 @@ class BekenSharedBuildToolingTests(unittest.TestCase):
             self.assertIn("CONFIG_QSPI=y", cp_text)
             self.assertIn("CONFIG_LDO3V3_CTRL_GPIO=52", cp_text)
 
-    def test_build_sh_argument_validation_and_dry_run(self) -> None:
+    def _select_compatible_product(self, board: Path) -> Path:
+        board_data = json.loads(board.read_text(encoding="utf-8"))
+        if str(REPO_DIR) not in sys.path:
+            sys.path.insert(0, str(REPO_DIR))
+        from tools.firmware import product_registry  # noqa: E402
+
+        registry = product_registry.load_interaction_registry(REPO_DIR)
+        for p in sorted((REPO_DIR / "products").glob("*/product.json")):
+            data = json.loads(p.read_text(encoding="utf-8"))
+            try:
+                product_registry.resolve_product(data, board_data, registry)
+                return p
+            except ValueError:
+                continue
+        raise AssertionError(f"no compatible product found for {board}")
+
+    def test_build_sh_argument_validation_and_invalid_variant(self) -> None:
         build_sh = APP_DIR / "tools/build.sh"
         bad = subprocess.run(["bash", str(build_sh), "--unknown"], capture_output=True, text=True, check=False)
         self.assertEqual(bad.returncode, 2)
@@ -72,36 +90,52 @@ class BekenSharedBuildToolingTests(unittest.TestCase):
         missing = subprocess.run(["bash", str(build_sh), "--dry-run"], capture_output=True, text=True, check=False)
         self.assertEqual(missing.returncode, 2)
 
-        # Dynamically select any compatible product manifest for the board fixture.
         board = REPO_DIR / "boards/schema/fixtures/lckfb-bk7258-v3.json"
-        board_data = json.loads(board.read_text(encoding="utf-8"))
-        if str(REPO_DIR) not in sys.path:
-            sys.path.insert(0, str(REPO_DIR))
-        from tools.firmware import product_registry  # noqa: E402
-
-        registry = product_registry.load_interaction_registry(REPO_DIR)
-        selected_product = None
-        for p in sorted((REPO_DIR / "products").glob("*/product.json")):
-            data = json.loads(p.read_text(encoding="utf-8"))
-            try:
-                product_registry.resolve_product(data, board_data, registry)
-                selected_product = p
-                break
-            except ValueError:
-                continue
-        self.assertIsNotNone(selected_product)
-
+        product = self._select_compatible_product(board)
         with tempfile.TemporaryDirectory() as tmp:
-            gen_dir = Path(tmp) / "gen"
-            out_dir = Path(tmp) / "out"
-            res = subprocess.run(
+            bad_var = subprocess.run(
                 [
                     "bash",
                     str(build_sh),
                     "--board",
                     str(board),
                     "--product",
-                    str(selected_product),
+                    str(product),
+                    "--variant",
+                    "nonexistent-variant",
+                    "--out",
+                    str(Path(tmp) / "out"),
+                    "--generated-dir",
+                    str(Path(tmp) / "gen"),
+                    "--dry-run",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(bad_var.returncode, 0)
+            self.assertIn("unsupported --variant 'nonexistent-variant'", bad_var.stderr)
+
+    def test_board_switch_invalidates_generated_dir_and_stale_out(self) -> None:
+        build_sh = APP_DIR / "tools/build.sh"
+        board_a = REPO_DIR / "boards/schema/fixtures/lckfb-bk7258-v3.json"
+        board_b = REPO_DIR / "boards/schema/fixtures/mgkfb-bk7258-v3.json"
+        product_a = self._select_compatible_product(board_a)
+        product_b = self._select_compatible_product(board_b)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            gen_dir = Path(tmp) / "gen"
+            out_dir = Path(tmp) / "out"
+
+            # 1) First run for single-panel board A
+            res_a = subprocess.run(
+                [
+                    "bash",
+                    str(build_sh),
+                    "--board",
+                    str(board_a),
+                    "--product",
+                    str(product_a),
                     "--variant",
                     "default",
                     "--out",
@@ -114,11 +148,59 @@ class BekenSharedBuildToolingTests(unittest.TestCase):
                 text=True,
                 check=False,
             )
-            self.assertEqual(res.returncode, 0, msg=res.stderr)
-            self.assertIn("DRY_RUN cp_bssid_connect=y", res.stdout)
-            self.assertTrue((gen_dir / "xiaotai_3_0.cmake").is_file())
-            self.assertTrue((gen_dir / "xiaotai_board_gen.c").is_file())
-            self.assertTrue((gen_dir / "xiaotai_sdk_managed.h").is_file())
+            self.assertEqual(res_a.returncode, 0, msg=res_a.stderr)
+            self.assertIn("DRY_RUN cp_bssid_connect=y", res_a.stdout)
+            hdr_a = (gen_dir / "xiaotai_sdk_managed.h").read_text(encoding="utf-8")
+            self.assertIn("XIAOTAI_SDK_DISPLAY_SPI_ID", hdr_a)
+            self.assertNotIn("XIAOTAI_SDK_DISPLAY_LEFT_BUS", hdr_a)
+
+            # Seed simulated board-A build outputs in out_dir
+            (out_dir / ".build" / "bk7258").mkdir(parents=True)
+            (out_dir / ".build" / "bk7258" / "stale.obj").write_bytes(b"old")
+            (out_dir / "all-app.bin").write_bytes(b"old-fw")
+            sig_a = (gen_dir / ".xiaotai_build_sig").read_text(encoding="utf-8").strip()
+            (out_dir / ".xiaotai_build_sig").write_text(sig_a + "\n", encoding="utf-8")
+
+            # 2) Switch to dual-panel board B reusing the SAME gen_dir and out_dir
+            res_b = subprocess.run(
+                [
+                    "bash",
+                    str(build_sh),
+                    "--board",
+                    str(board_b),
+                    "--product",
+                    str(product_b),
+                    "--variant",
+                    "default",
+                    "--out",
+                    str(out_dir),
+                    "--generated-dir",
+                    str(gen_dir),
+                    "--dry-run",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res_b.returncode, 0, msg=res_b.stderr)
+            self.assertIn("stale_out=yes", res_b.stdout)
+            hdr_b = (gen_dir / "xiaotai_sdk_managed.h").read_text(encoding="utf-8")
+            self.assertIn("XIAOTAI_SDK_DISPLAY_LEFT_BUS", hdr_b)
+            self.assertNotIn("XIAOTAI_SDK_DISPLAY_SPI_ID", hdr_b)
+
+            # 3) clean_stale_out() MUST remove .build and stale firmware binaries on switch,
+            #    and be a no-op once the signature matches.
+            sig_b = (gen_dir / ".xiaotai_build_sig").read_text(encoding="utf-8").strip()
+            self.assertNotEqual(sig_a, sig_b)
+            self.assertTrue(render_kconfig.clean_stale_out(out_dir, sig_b))
+            self.assertFalse((out_dir / ".build").exists())
+            self.assertFalse((out_dir / "all-app.bin").exists())
+
+            (out_dir / ".xiaotai_build_sig").write_text(sig_b + "\n", encoding="utf-8")
+            (out_dir / "all-app.bin").write_bytes(b"new-fw")
+            self.assertFalse(render_kconfig.clean_stale_out(out_dir, sig_b))
+            self.assertTrue((out_dir / "all-app.bin").exists())
+
             # Temporary rendered configs must be cleaned up on exit.
             self.assertEqual(list((APP_DIR / "ap/config/bk7258_ap").glob("*.generated.config")), [])
             self.assertEqual(list((APP_DIR / "cp/config/bk7258").glob("*.generated.config")), [])

@@ -112,6 +112,12 @@ xiaotai_err_t xiaotai_button_gpio_create(const xiaotai_button_gpio_config_t *con
     const xiaotai_err_t rc = gpio->open((uint32_t)config->pin, XIAOTAI_GPIO_INPUT, 0U, 50U, &handle);
     if (rc != XIAOTAI_OK) return rc;
 
+    const xiaotai_err_t pull_rc = xiaotai_beken_gpio_set_pull((uint32_t)config->pin, config->pullup);
+    if (pull_rc != XIAOTAI_OK) {
+        (void)gpio->close(handle);
+        return pull_rc;
+    }
+
     bk_button_t *b = &s_buttons[s_count++];
     memset(b, 0, sizeof(*b));
     b->config = *config;

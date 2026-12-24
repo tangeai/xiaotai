@@ -66,7 +66,17 @@ static struct {
     uint32_t spi_clocked_bytes;
     uint32_t qspi_write_calls;
     uint32_t qspi_write_bytes;
+    uint32_t qspi_cmd_calls;
+    uint32_t qspi_max_write_chunk;
+    uint32_t qspi_init_hz[2];
     bool qspi_inited;
+    bool qspi_id_inited[2];
+    int qspi_deinit_calls[2];
+    uint8_t qspi_staged[244];
+    uint32_t qspi_staged_len;
+    uint8_t qspi_wire_log[4200];
+    uint32_t qspi_wire_len;
+    bool qspi_cs_was_high_mid_xfer;
     uint32_t external_cs_active;
 
     uint32_t gpio_levels[64];
@@ -229,12 +239,51 @@ bk_err_t bk_spi_transmit(spi_id_t id, const void *tx, uint32_t tx_size, void *rx
 }
 
 bk_err_t bk_qspi_driver_init(void) { m.qspi_inited = true; return BK_OK; }
+bk_err_t bk_qspi_init_by_freq(qspi_id_t id, uint32_t clk_hz)
+{
+    assert(m.qspi_inited);
+    assert((uint32_t)id < 2U);
+    m.qspi_id_inited[id] = true;
+    m.qspi_init_hz[id] = clk_hz;
+    return BK_OK;
+}
+bk_err_t bk_qspi_deinit(qspi_id_t id)
+{
+    assert((uint32_t)id < 2U);
+    m.qspi_id_inited[id] = false;
+    ++m.qspi_deinit_calls[id];
+    return BK_OK;
+}
 bk_err_t bk_qspi_write(qspi_id_t id, const void *data, uint32_t size)
 {
-    (void)id; (void)data;
+    assert(m.qspi_inited && (uint32_t)id < 2U && m.qspi_id_inited[id]);
+    assert(data != NULL && size > 0U && size <= 244U);
+    if (m.gpio_levels[3] != 0U) m.qspi_cs_was_high_mid_xfer = true;
     ++m.qspi_write_calls;
     m.qspi_write_bytes += size;
-    m.spi_clocked_bytes += size;
+    if (size > m.qspi_max_write_chunk) m.qspi_max_write_chunk = size;
+    memcpy(m.qspi_staged, data, size);
+    m.qspi_staged_len = size;
+    return BK_OK;
+}
+bk_err_t bk_qspi_command(qspi_id_t id, const qspi_cmd_t *cmd)
+{
+    assert(m.qspi_inited && (uint32_t)id < 2U && m.qspi_id_inited[id]);
+    assert(cmd != NULL);
+    assert(cmd->device == QSPI_FLASH && cmd->work_mode == INDIRECT_MODE &&
+           cmd->op == QSPI_WRITE && cmd->data_wire_mode == QSPI_1WIRE &&
+           cmd->addr_len == 0U && cmd->data_len <= 244U);
+    assert(cmd->data_len == m.qspi_staged_len);
+    if (m.gpio_levels[3] != 0U) m.qspi_cs_was_high_mid_xfer = true;
+    ++m.qspi_cmd_calls;
+    if (m.qspi_wire_len < sizeof(m.qspi_wire_log)) {
+        m.qspi_wire_log[m.qspi_wire_len++] = (uint8_t)(cmd->cmd & 0xFFU);
+    }
+    for (uint32_t i = 0U; i < cmd->data_len && m.qspi_wire_len < sizeof(m.qspi_wire_log); ++i) {
+        m.qspi_wire_log[m.qspi_wire_len++] = m.qspi_staged[i];
+    }
+    m.spi_clocked_bytes += 1U + cmd->data_len;
+    m.qspi_staged_len = 0U;
     return BK_OK;
 }
 
@@ -484,17 +533,54 @@ static void test_spi_and_d4_qspi1(void)
     };
     assert(chip_check_spi(xiaotai_chip_query(XIAOTAI_CHIP_SPI), &f) == 0);
 
-    /* D4 transparent QSPI1 acceleration on GPIO2 (CLK) + GPIO4 (MOSI), write-only. */
+    /* D4 transparent QSPI1 acceleration on GPIO2 (CLK) + GPIO4 (MOSI), write-only.
+     * Verify bk_qspi_init_by_freq() init, <=244 B hardware FIFO chunking,
+     * bk_qspi_command() trigger, continuous low CS across chunks, and deinit. */
     assert(bus_bk_route_spi(1U, 4, -1, 2) == XIAOTAI_OK);
     const xiaotai_spi_ops_t *spi = (const xiaotai_spi_ops_t *)xiaotai_chip_query(XIAOTAI_CHIP_SPI)->ops;
     xiaotai_spi_t *dev = NULL;
     assert(spi->open(1U, 3U, 0U, 40000000U, &dev) == XIAOTAI_OK && dev != NULL);
-    assert(m.qspi_inited);
+    assert(m.qspi_inited && m.qspi_id_inited[1] && m.qspi_init_hz[1] == 40000000U);
+    assert(m.gpio_levels[3] == 1U); /* CS idle HIGH */
+
+    /* 1-byte command: issues bk_qspi_command with data_len=0, no bk_qspi_write. */
+    const uint8_t cmd_only = 0x2CU;
+    const xiaotai_spi_segment_t seg1 = {.tx = &cmd_only, .rx = NULL, .bytes = 1U, .pulse_cs = 0U};
+    m.qspi_wire_len = 0U;
+    assert(spi->transfer(dev, &seg1, 1U, 100U) == XIAOTAI_OK);
+    assert(m.qspi_write_calls == 0U && m.qspi_cmd_calls == 1U);
+    assert(m.qspi_wire_len == 1U && m.qspi_wire_log[0] == 0x2CU);
+    assert(m.gpio_levels[3] == 1U && !m.qspi_cs_was_high_mid_xfer);
+
+    /* 6-byte short transfer (non-multiple-of-4 payload): 1 cmd + 5 FIFO bytes. */
     const uint8_t payload[6] = {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF};
-    const xiaotai_spi_segment_t seg = {.tx = payload, .rx = NULL, .bytes = sizeof(payload), .pulse_cs = 0U};
-    assert(spi->transfer(dev, &seg, 1U, 100U) == XIAOTAI_OK);
-    assert(m.qspi_write_calls == 1U && m.qspi_write_bytes == sizeof(payload));
+    const xiaotai_spi_segment_t seg6 = {.tx = payload, .rx = NULL, .bytes = sizeof(payload), .pulse_cs = 0U};
+    m.qspi_wire_len = 0U;
+    assert(spi->transfer(dev, &seg6, 1U, 100U) == XIAOTAI_OK);
+    assert(m.qspi_write_calls == 1U && m.qspi_write_bytes == 5U && m.qspi_cmd_calls == 2U);
+    assert(m.qspi_wire_len == sizeof(payload) && memcmp(m.qspi_wire_log, payload, sizeof(payload)) == 0);
+
+    /* Large 4092-byte ST7789 pixel write (> 244 B hardware FIFO ceiling!):
+     * Must split into 17 chunks (16 * 245 B + 1 * 172 B), NEVER calling
+     * bk_qspi_write with size > 244 B, keeping CS low across all chunks,
+     * and preserving every byte in exact order. */
+    uint8_t big[4092];
+    for (uint32_t i = 0U; i < sizeof(big); ++i) big[i] = (uint8_t)((i * 37U + 13U) & 0xFFU);
+    const xiaotai_spi_segment_t seg_big = {.tx = big, .rx = NULL, .bytes = sizeof(big), .pulse_cs = 0U};
+    m.qspi_wire_len = 0U;
+    m.qspi_write_calls = 0U;
+    m.qspi_write_bytes = 0U;
+    m.qspi_cmd_calls = 0U;
+    m.qspi_max_write_chunk = 0U;
+    m.qspi_cs_was_high_mid_xfer = false;
+    assert(spi->transfer(dev, &seg_big, 1U, 500U) == XIAOTAI_OK);
+    assert(m.qspi_max_write_chunk == 244U);
+    assert(m.qspi_cmd_calls == 17U && m.qspi_write_calls == 17U);
+    assert(m.qspi_wire_len == sizeof(big) && memcmp(m.qspi_wire_log, big, sizeof(big)) == 0);
+    assert(!m.qspi_cs_was_high_mid_xfer && m.gpio_levels[3] == 1U);
+
     assert(spi->close(dev) == XIAOTAI_OK);
+    assert(!m.qspi_id_inited[1] && m.qspi_deinit_calls[1] == 1);
 }
 
 typedef struct {

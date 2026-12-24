@@ -106,10 +106,15 @@ static xiaotai_err_t ensure_shared_rail(int pin)
 
 #define BK_AUDIO_RATE_HZ 16000U
 #define BK_AUDIO_BLOCK_FRAMES 320U
+#define BK_AUDIO_READ_TIMEOUT_MS 200U
+#define BK_AUDIO_STASH_BYTES 2048U
 
 static struct {
     const xiaotai_stream_ops_t *pcm;
     xiaotai_stream_t *stream;
+    uint8_t stash[BK_AUDIO_STASH_BYTES];
+    size_t stash_pos;
+    size_t stash_len;
     xiaotai_audio_stats_t stats;
 } s_audio_in;
 
@@ -136,6 +141,8 @@ static xiaotai_err_t audio_in_open(void *self)
     if (err != XIAOTAI_OK) return err;
     s_audio_in.pcm = pcm;
     s_audio_in.stream = stream;
+    s_audio_in.stash_pos = 0U;
+    s_audio_in.stash_len = 0U;
     return XIAOTAI_OK;
 }
 
@@ -146,22 +153,68 @@ static xiaotai_err_t audio_in_read(void *self, void *data, size_t capacity, size
     if (!s_audio_in.stream || !s_audio_in.pcm) return XIAOTAI_ERR_INVALID_STATE;
     *size = 0U;
 
-    xiaotai_loan_t *loan = NULL;
-    const uint8_t *buf = NULL;
-    xiaotai_buffer_t info = {.struct_size = sizeof(info)};
-    const xiaotai_err_t err = s_audio_in.pcm->acquire(s_audio_in.stream, &loan, &buf, &info, 200U);
-    if (err != XIAOTAI_OK) {
-        if (err != XIAOTAI_ERR_TIMEOUT) ++s_audio_in.stats.errors;
-        return err;
-    }
-    if (info.bytes == 0U || info.bytes > capacity) {
+    uint8_t *dst = (uint8_t *)data;
+    size_t filled = 0U;
+    const int64_t deadline_us = xiaotai_time_us() + (int64_t)BK_AUDIO_READ_TIMEOUT_MS * 1000LL;
+
+    while (filled < capacity) {
+        if (s_audio_in.stash_pos < s_audio_in.stash_len) {
+            const size_t avail = s_audio_in.stash_len - s_audio_in.stash_pos;
+            const size_t need = capacity - filled;
+            const size_t take = avail < need ? avail : need;
+            memcpy(dst + filled, s_audio_in.stash + s_audio_in.stash_pos, take);
+            s_audio_in.stash_pos += take;
+            if (s_audio_in.stash_pos == s_audio_in.stash_len) {
+                s_audio_in.stash_pos = 0U;
+                s_audio_in.stash_len = 0U;
+            }
+            filled += take;
+            continue;
+        }
+
+        uint32_t wait_ms = BK_AUDIO_READ_TIMEOUT_MS;
+        if (filled > 0U) {
+            const int64_t left_us = deadline_us - xiaotai_time_us();
+            if (left_us <= 0) {
+                return XIAOTAI_ERR_TIMEOUT;
+            }
+            wait_ms = (uint32_t)((left_us + 999LL) / 1000LL);
+        }
+
+        xiaotai_loan_t *loan = NULL;
+        const uint8_t *buf = NULL;
+        xiaotai_buffer_t info = {.struct_size = sizeof(info)};
+        const xiaotai_err_t err = s_audio_in.pcm->acquire(s_audio_in.stream, &loan, &buf, &info, wait_ms);
+        if (err != XIAOTAI_OK) {
+            if (err != XIAOTAI_ERR_TIMEOUT) ++s_audio_in.stats.errors;
+            return err;
+        }
+        if (!buf || info.bytes == 0U || (info.bytes & 1U) != 0U) {
+            (void)s_audio_in.pcm->release(loan);
+            ++s_audio_in.stats.errors;
+            return XIAOTAI_ERR_INVALID_SIZE;
+        }
+
+        const size_t need = capacity - filled;
+        const size_t take = info.bytes < need ? info.bytes : need;
+        memcpy(dst + filled, buf, take);
+        filled += take;
+
+        const size_t leftover = info.bytes - take;
+        if (leftover > 0U) {
+            if (leftover > sizeof(s_audio_in.stash)) {
+                (void)s_audio_in.pcm->release(loan);
+                ++s_audio_in.stats.errors;
+                return XIAOTAI_ERR_INVALID_SIZE;
+            }
+            memcpy(s_audio_in.stash, buf + take, leftover);
+            s_audio_in.stash_pos = 0U;
+            s_audio_in.stash_len = leftover;
+        }
         (void)s_audio_in.pcm->release(loan);
-        ++s_audio_in.stats.errors;
-        return XIAOTAI_ERR_INVALID_SIZE;
     }
-    memcpy(data, buf, info.bytes);
-    *size = info.bytes;
-    (void)s_audio_in.pcm->release(loan);
+
+    *size = filled;
     return XIAOTAI_OK;
 }
 
@@ -170,7 +223,11 @@ static xiaotai_err_t audio_in_close(void *self)
     (void)self;
     if (!s_audio_in.stream || !s_audio_in.pcm) return XIAOTAI_OK;
     const xiaotai_err_t err = s_audio_in.pcm->close(s_audio_in.stream, 1000U);
-    if (err == XIAOTAI_OK) s_audio_in.stream = NULL;
+    if (err == XIAOTAI_OK) {
+        s_audio_in.stream = NULL;
+        s_audio_in.stash_pos = 0U;
+        s_audio_in.stash_len = 0U;
+    }
     return err;
 }
 
@@ -488,6 +545,13 @@ static xiaotai_err_t disp_st7789_open(void *self, xiaotai_display_handles_t *han
     }
 #endif
     if (err == XIAOTAI_OK) {
+        /* Open SPI controller before DC/RESET pins so controller pin muxing
+         * cannot disturb panel control GPIOs. */
+        err = spi->open((uint32_t)XIAOTAI_SDK_DISPLAY_SPI_ID,
+                        (uint32_t)XIAOTAI_SDK_DISPLAY_CS_PIN,
+                        0U, 40000000U, &s_disp_st7789.bus);
+    }
+    if (err == XIAOTAI_OK) {
         err = open_gpio_out(gpio, XIAOTAI_SDK_DISPLAY_BACKLIGHT_PIN, bl_off_high,
                             &s_disp_st7789.light);
     }
@@ -496,11 +560,6 @@ static xiaotai_err_t disp_st7789_open(void *self, xiaotai_display_handles_t *han
     }
     if (err == XIAOTAI_OK) {
         err = open_gpio_out(gpio, XIAOTAI_SDK_DISPLAY_RESET_PIN, true, &s_disp_st7789.reset);
-    }
-    if (err == XIAOTAI_OK) {
-        err = spi->open((uint32_t)XIAOTAI_SDK_DISPLAY_SPI_ID,
-                        (uint32_t)XIAOTAI_SDK_DISPLAY_CS_PIN,
-                        0U, 40000000U, &s_disp_st7789.bus);
     }
     if (err == XIAOTAI_OK) {
         const bool swap_xy = (XIAOTAI_SDK_DISPLAY_SWAP_XY != 0);
@@ -540,18 +599,31 @@ static xiaotai_err_t disp_st7789_set_backlight(void *self, uint8_t percent)
     (void)self;
     if (!s_disp_st7789.open) return XIAOTAI_ERR_INVALID_STATE;
     if (percent > 100U) return XIAOTAI_ERR_INVALID_ARG;
+    const bool bl_off_high = (XIAOTAI_SDK_DISPLAY_BACKLIGHT_ACTIVE_LOW != 0);
     if (percent > 0U) {
-        return (xiaotai_err_t)st7789_frame_ready(&s_disp_st7789.panel, 500U);
+        /* st7789_frame_ready() is a one-shot latch that returns early once
+         * frame_ready is true; always drive the backlight GPIO explicitly so
+         * off -> on transitions reliably re-enable illumination. */
+        const xiaotai_err_t err = (xiaotai_err_t)st7789_frame_ready(&s_disp_st7789.panel, 500U);
+        if (err != XIAOTAI_OK) return err;
+        return (xiaotai_err_t)s_disp_st7789.gpio->write(s_disp_st7789.light,
+                                                        bl_off_high ? 0U : 1U, 50U);
     }
-    const bool high = (XIAOTAI_SDK_DISPLAY_BACKLIGHT_ACTIVE_LOW != 0);
-    return (xiaotai_err_t)s_disp_st7789.gpio->write(s_disp_st7789.light, high ? 1U : 0U, 50U);
+    return (xiaotai_err_t)s_disp_st7789.gpio->write(s_disp_st7789.light,
+                                                    bl_off_high ? 1U : 0U, 50U);
 }
 
 static xiaotai_err_t disp_st7789_present(void *self, const xiaotai_rect_t *area, const void *pixels)
 {
     (void)self;
     if (!s_disp_st7789.open) return XIAOTAI_ERR_INVALID_STATE;
-    if (!area || !pixels) return XIAOTAI_ERR_INVALID_ARG;
+    if (!area || !pixels || area->width == 0U || area->height == 0U ||
+        area->x >= (uint16_t)XIAOTAI_SDK_DISPLAY_WIDTH ||
+        area->y >= (uint16_t)XIAOTAI_SDK_DISPLAY_HEIGHT ||
+        area->width > (uint16_t)XIAOTAI_SDK_DISPLAY_WIDTH - area->x ||
+        area->height > (uint16_t)XIAOTAI_SDK_DISPLAY_HEIGHT - area->y) {
+        return XIAOTAI_ERR_INVALID_ARG;
+    }
     const size_t bytes = (size_t)area->width * (size_t)area->height * 2U;
     return (xiaotai_err_t)st7789_write(&s_disp_st7789.panel, area->x, area->y,
                                        area->width, area->height,
@@ -917,32 +989,77 @@ static const xiaotai_touch_t s_touch_part = {
 
 #if defined(XIAOTAI_SDK_CAMERA_MCLK_PIN)
 
+#define BK_CAMERA_MAX_DRAIN 8U
+
 static struct {
     const xiaotai_stream_ops_t *cam;
     xiaotai_stream_t *stream;
-    xiaotai_loan_t *loan;
+    uint8_t *frame_buf;
+    size_t frame_cap;
+    bool borrowed;
+    const uint8_t *loan_data;
+    size_t loan_size;
+    uint32_t loan_sequence;
     uint32_t format;
     uint32_t sequence;
+    bool ts32_inited;
+    uint32_t ts32_last;
+    uint64_t ts32_high;
+    bool ts_has_last;
+    int64_t ts_last_out;
 } s_camera;
 
 static bool h264_annexb_is_keyframe(const uint8_t *data, size_t size)
 {
-    if (!data || size < 5U) return false;
-    for (size_t i = 0U; i + 4U < size; ++i) {
+    if (!data || size < 4U) return false;
+    for (size_t i = 0U; i + 3U < size; ++i) {
         if (data[i] == 0x00U && data[i + 1U] == 0x00U) {
             size_t nal_idx = 0U;
             if (data[i + 2U] == 0x01U) {
                 nal_idx = i + 3U;
-            } else if (data[i + 2U] == 0x00U && data[i + 3U] == 0x01U && i + 4U < size) {
+            } else if (data[i + 2U] == 0x00U && i + 4U < size && data[i + 3U] == 0x01U) {
                 nal_idx = i + 4U;
             }
             if (nal_idx > 0U && nal_idx < size) {
                 const uint8_t nal_type = (uint8_t)(data[nal_idx] & 0x1FU);
-                if (nal_type == 5U || nal_type == 7U) return true;
+                /* Strictly identify IDR slice (NAL type 5); SPS (type 7) alone is not a keyframe. */
+                if (nal_type == 5U) return true;
             }
         }
     }
     return false;
+}
+
+static int64_t camera_extend_timestamp_us(uint64_t raw_ts)
+{
+    int64_t out = 0;
+    if (raw_ts == 0ULL) {
+        out = xiaotai_time_us();
+    } else if (raw_ts <= 0xFFFFFFFFULL) {
+        const uint32_t raw32 = (uint32_t)raw_ts;
+        if (!s_camera.ts32_inited) {
+            s_camera.ts32_inited = true;
+            s_camera.ts32_last = raw32;
+            s_camera.ts32_high = 0ULL;
+        } else {
+            const uint32_t fwd = (uint32_t)(raw32 - s_camera.ts32_last);
+            if (fwd < 0x80000000U) {
+                if (raw32 < s_camera.ts32_last) {
+                    s_camera.ts32_high += (1ULL << 32);
+                }
+                s_camera.ts32_last = raw32;
+            }
+        }
+        out = (int64_t)(s_camera.ts32_high | (uint64_t)s_camera.ts32_last);
+    } else {
+        out = (int64_t)raw_ts;
+    }
+    if (s_camera.ts_has_last && out < s_camera.ts_last_out) {
+        out = s_camera.ts_last_out;
+    }
+    s_camera.ts_has_last = true;
+    s_camera.ts_last_out = out;
+    return out;
 }
 
 static xiaotai_err_t camera_set_power(void *self, bool enabled)
@@ -991,9 +1108,17 @@ static xiaotai_err_t camera_open(void *self, const xiaotai_camera_mode_t *mode)
     if (err != XIAOTAI_OK) return err;
     s_camera.cam = cam;
     s_camera.stream = stream;
-    s_camera.loan = NULL;
+    s_camera.borrowed = false;
+    s_camera.loan_data = NULL;
+    s_camera.loan_size = 0U;
+    s_camera.loan_sequence = 0U;
     s_camera.format = mode->format;
     s_camera.sequence = 0U;
+    s_camera.ts32_inited = false;
+    s_camera.ts32_last = 0U;
+    s_camera.ts32_high = 0ULL;
+    s_camera.ts_has_last = false;
+    s_camera.ts_last_out = 0;
     return XIAOTAI_OK;
 }
 
@@ -1001,9 +1126,14 @@ static xiaotai_err_t camera_close(void *self)
 {
     (void)self;
     if (!s_camera.stream) return XIAOTAI_OK;
-    if (s_camera.loan) return XIAOTAI_ERR_INVALID_STATE;
+    if (s_camera.borrowed) return XIAOTAI_ERR_INVALID_STATE;
     const xiaotai_err_t err = s_camera.cam->close(s_camera.stream, 2000U);
-    if (err == XIAOTAI_OK) s_camera.stream = NULL;
+    if (err == XIAOTAI_OK) {
+        s_camera.stream = NULL;
+        xiaotai_mem_free(s_camera.frame_buf);
+        s_camera.frame_buf = NULL;
+        s_camera.frame_cap = 0U;
+    }
     return err;
 }
 
@@ -1011,28 +1141,75 @@ static xiaotai_err_t camera_borrow(void *self, xiaotai_camera_frame_t *frame)
 {
     (void)self;
     if (!frame) return XIAOTAI_ERR_INVALID_ARG;
-    if (!s_camera.stream || s_camera.loan) return XIAOTAI_ERR_INVALID_STATE;
+    if (!s_camera.stream || s_camera.borrowed) return XIAOTAI_ERR_INVALID_STATE;
 
-    xiaotai_loan_t *loan = NULL;
-    const uint8_t *data = NULL;
-    xiaotai_buffer_t info = {.struct_size = sizeof(info)};
-    const xiaotai_err_t err = s_camera.cam->acquire(s_camera.stream, &loan, &data, &info, 0U);
-    if (err == XIAOTAI_ERR_TIMEOUT) return XIAOTAI_ERR_NOT_FOUND;
-    if (err != XIAOTAI_OK) return err;
+    bool have_frame = false;
+    xiaotai_buffer_t latest_info = {.struct_size = sizeof(latest_info)};
+    uint32_t skipped = 0U;
 
-    s_camera.loan = loan;
+    /* Drain stale FIFO frames so borrow() always delivers the newest valid frame
+     * and releases the single-slot port/beken loan immediately between polls. */
+    for (uint32_t iter = 0U; iter < BK_CAMERA_MAX_DRAIN; ++iter) {
+        xiaotai_loan_t *loan = NULL;
+        const uint8_t *data = NULL;
+        xiaotai_buffer_t info = {.struct_size = sizeof(info)};
+        const xiaotai_err_t err = s_camera.cam->acquire(s_camera.stream, &loan, &data, &info, 0U);
+        if (err == XIAOTAI_ERR_TIMEOUT) {
+            break;
+        }
+        if (err != XIAOTAI_OK) {
+            if (have_frame) break;
+            return err;
+        }
+        if (!data || info.bytes == 0U) {
+            (void)s_camera.cam->release(loan);
+            ++skipped;
+            continue;
+        }
+        if (info.bytes > s_camera.frame_cap) {
+            uint8_t *grown = (uint8_t *)xiaotai_mem_alloc(XIAOTAI_MEM_BULK, info.bytes);
+            if (!grown) {
+                (void)s_camera.cam->release(loan);
+                if (have_frame) {
+                    ++skipped;
+                    break;
+                }
+                return XIAOTAI_ERR_NO_MEM;
+            }
+            xiaotai_mem_free(s_camera.frame_buf);
+            s_camera.frame_buf = grown;
+            s_camera.frame_cap = info.bytes;
+        }
+        if (have_frame) {
+            ++skipped;
+        }
+        memcpy(s_camera.frame_buf, data, info.bytes);
+        latest_info = info;
+        have_frame = true;
+        (void)s_camera.cam->release(loan);
+    }
+
+    if (!have_frame) return XIAOTAI_ERR_NOT_FOUND;
+
     ++s_camera.sequence;
+    s_camera.borrowed = true;
+    s_camera.loan_data = s_camera.frame_buf;
+    s_camera.loan_size = latest_info.bytes;
+    s_camera.loan_sequence = s_camera.sequence;
+
     *frame = (xiaotai_camera_frame_t){
-        .data = data,
-        .size = info.bytes,
-        .width = (uint16_t)info.width,
-        .height = (uint16_t)info.height,
-        .rows = (uint16_t)info.height,
+        .data = s_camera.frame_buf,
+        .size = latest_info.bytes,
+        .width = (uint16_t)latest_info.width,
+        .height = (uint16_t)latest_info.height,
+        .rows = (uint16_t)latest_info.height,
         .format = s_camera.format,
-        .captured_us = (int64_t)info.timestamp_us,
+        .captured_us = camera_extend_timestamp_us(latest_info.timestamp_us),
         .sequence = s_camera.sequence,
-        .skipped = 0U,
-        .key = (s_camera.format == XIAOTAI_CAMERA_H264) ? h264_annexb_is_keyframe(data, info.bytes) : false,
+        .skipped = skipped,
+        .key = (s_camera.format == XIAOTAI_CAMERA_H264)
+                   ? h264_annexb_is_keyframe(s_camera.frame_buf, latest_info.bytes)
+                   : false,
     };
     return XIAOTAI_OK;
 }
@@ -1040,11 +1217,20 @@ static xiaotai_err_t camera_borrow(void *self, xiaotai_camera_frame_t *frame)
 static xiaotai_err_t camera_release(void *self, xiaotai_camera_frame_t *frame)
 {
     (void)self;
-    (void)frame;
-    if (!s_camera.stream || !s_camera.loan) return XIAOTAI_ERR_INVALID_STATE;
-    xiaotai_loan_t *loan = s_camera.loan;
-    s_camera.loan = NULL;
-    return s_camera.cam->release(loan);
+    if (!frame) return XIAOTAI_ERR_INVALID_ARG;
+    if (!s_camera.stream || !s_camera.borrowed) return XIAOTAI_ERR_INVALID_STATE;
+    if (frame->data != s_camera.loan_data ||
+        frame->size != s_camera.loan_size ||
+        frame->sequence != s_camera.loan_sequence) {
+        return XIAOTAI_ERR_INVALID_ARG;
+    }
+    s_camera.borrowed = false;
+    s_camera.loan_data = NULL;
+    s_camera.loan_size = 0U;
+    s_camera.loan_sequence = 0U;
+    frame->data = NULL;
+    frame->size = 0U;
+    return XIAOTAI_OK;
 }
 
 static xiaotai_err_t camera_request_keyframe(void *self)
@@ -1252,8 +1438,9 @@ void xiaotai_beken_sdk_ops_test_reset(void)
 #endif
 
 #if defined(XIAOTAI_SDK_CAMERA_MCLK_PIN)
-    if (s_camera.loan) (void)camera_release(NULL, NULL);
+    s_camera.borrowed = false;
     (void)camera_close(NULL);
+    xiaotai_mem_free(s_camera.frame_buf);
     memset(&s_camera, 0, sizeof(s_camera));
 #endif
 

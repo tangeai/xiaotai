@@ -4,6 +4,7 @@
 #include "beken_sdk_hooks.h"
 
 #include <components/log.h>
+#include <driver/gpio.h>
 #include <driver/lcd.h>
 #include <driver/lcd_spi.h>
 #include <driver/qspi.h>
@@ -25,19 +26,10 @@ static uint32_t resolve_i2c_controller(const char *bus_name)
 void xiaotai_beken_pre_assembly_boot(void)
 {
 #if defined(XIAOTAI_SDK_DISPLAY_SPI_ID)
+    /* Single-panel ST7789 is driven via L6 hal/drivers/st7789 over XIAOTAI_CHIP_SPI. */
     (void)bus_bk_route_spi((uint32_t)XIAOTAI_SDK_DISPLAY_SPI_ID,
                            XIAOTAI_SDK_DISPLAY_MOSI_PIN, -1,
                            XIAOTAI_SDK_DISPLAY_SCLK_PIN);
-    {
-        const xiaotai_bk_display_route_t route = {
-            .bus_id = (uint32_t)XIAOTAI_SDK_DISPLAY_SPI_ID,
-            .dc_pin = XIAOTAI_SDK_DISPLAY_DC_PIN,
-            .reset_pin = XIAOTAI_SDK_DISPLAY_RESET_PIN,
-            .te_pin = -1,
-            .clock_hz = 64000000U,
-        };
-        (void)xiaotai_bk_display_set_route(0U, &route);
-    }
 #elif defined(XIAOTAI_SDK_DISPLAY_LEFT_BUS) && defined(XIAOTAI_SDK_DISPLAY_RIGHT_BUS)
     {
         const xiaotai_bk_display_route_t left = {
@@ -90,6 +82,17 @@ void xiaotai_beken_pre_assembly_boot(void)
 const xiaotai_chip_cap_t *xiaotai_beken_chip_query(uint32_t id)
 {
     return xiaotai_chip_query(id);
+}
+
+xiaotai_err_t xiaotai_beken_gpio_set_pull(uint32_t pin, bool pullup)
+{
+    if (pin >= 56U) return XIAOTAI_ERR_INVALID_ARG;
+    const gpio_id_t id = (gpio_id_t)pin;
+    bk_err_t rc = pullup ? bk_gpio_enable_pull(id) : bk_gpio_disable_pull(id);
+    if (rc == BK_OK && pullup) {
+        rc = bk_gpio_pull_up(id);
+    }
+    return rc == BK_OK ? XIAOTAI_OK : XIAOTAI_FAIL;
 }
 
 xiaotai_err_t xiaotai_beken_dual_eye_panel_init(uint32_t left_bus, int left_reset, int left_dc,

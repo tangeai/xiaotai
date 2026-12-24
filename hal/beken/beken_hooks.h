@@ -3,6 +3,7 @@
 /* Internal C11 contract between L5 hal/beken/ adapters and L7 firmware/beken/app/
  * SDK hooks (or host test fakes). Strictly plain C11 and L7 public port headers;
  * zero vendor SDK or RTOS types. */
+#include <stdbool.h>
 #include <stdint.h>
 #include "xiaotai/port/chip.h"
 #include "xiaotai/port/err.h"
@@ -15,6 +16,9 @@ extern "C" {
 /* L7 chip capability discovery entry point (implemented by port/beken/chip_bk.c
  * on target or a fake in host tests). */
 const xiaotai_chip_cap_t *xiaotai_beken_chip_query(uint32_t id);
+
+/* Configure internal pull-up resistor on an already-opened input GPIO pin. */
+xiaotai_err_t xiaotai_beken_gpio_set_pull(uint32_t pin, bool pullup);
 
 /* SDK-managed dual-eye panel controller initialization (FR-HAL-05): initializes
  * both independent QSPI display controllers using the SDK panel registry before
