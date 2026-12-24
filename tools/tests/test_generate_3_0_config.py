@@ -179,6 +179,12 @@ class WiringTests(unittest.TestCase):
         for i in range(4):
             self.assertIn(f"CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D{i}={14 + i}", settings)
 
+    def test_szpi_s3_camera_rotation_is_zero(self):
+        board_c = (REPO / "boards/lckfb/szpi-esp32s3-v3/board.c").read_text(encoding="utf-8")
+        dvp = re.search(r"xiaotai_camera_dvp_config_t\s+dvp\s*=\s*\{(?P<body>.*?)\};", board_c, re.S)
+        self.assertIsNotNone(dvp)
+        self.assertRegex(dvp.group("body"), r"\.rotation\s*=\s*0\b")
+
     def test_sdk_cli_overrides_environment(self):
         root = self.path.parent
         (root / "tools").mkdir()

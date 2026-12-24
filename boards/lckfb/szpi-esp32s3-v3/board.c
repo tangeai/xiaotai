@@ -136,11 +136,11 @@ static xiaotai_err_t init(void *ctx)
     err = xiaotai_audio_es8311_create(&audio, &s_mic, &s_speaker);
     if (err != XIAOTAI_OK) return err;
     /* GC2145 or GC0308, QVGA YUV422; the clock on PWM timer 1 channel 1. The
-     * picture stands upright after three quarter turns clockwise. */
+     * picture stands upright without extra rotation (0 degrees). */
     const xiaotai_camera_dvp_config_t dvp = {
         .sccb = s_i2c, .xclk_pin = 5, .xclk_hz = 20000000, .xclk_timer = 1, .xclk_channel = 1,
         .data_pins = {16, 18, 8, 17, 15, 6, 4, 9}, .vsync_pin = 3, .href_pin = 46, .pclk_pin = 7,
-        .sensor_id = 0x2145, .alternate_sensor_id = 0x009b, .width = 320, .height = 240, .rotation = 3,
+        .sensor_id = 0x2145, .alternate_sensor_id = 0x009b, .width = 320, .height = 240, .rotation = 0,
         .buffers = 2, .power = camera_supply, .power_settle_ms = 10,
     };
     err = xiaotai_camera_dvp_create(&dvp, &s_camera);
