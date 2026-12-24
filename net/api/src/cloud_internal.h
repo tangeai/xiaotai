@@ -24,6 +24,12 @@ typedef struct {
     xiaotai_api_ai_t access;
 } Invitation;
 typedef struct {
+    uint16_t size;
+    uint8_t kind;
+    char data[PRESENCE_SIGNAL_MAX];
+} EarlySignal;
+_Static_assert(2 * sizeof(EarlySignal) <= 2 * (PRESENCE_SIGNAL_MAX + 1U) + sizeof(size_t), "early signal budget");
+typedef struct {
     Invitation incoming, secondary, outgoing;
     uint64_t next, last_attempt;
     char closed_room[64];
@@ -32,8 +38,7 @@ typedef struct {
         bool bound;
     } cancelled[8];
     unsigned cancel_next;
-    size_t early_size;
-    char early[PRESENCE_SIGNAL_MAX + 1U];
+    EarlySignal early[2];
     xiaotai_cloud_service_room room;
     int64_t version;
     bool version_known;
@@ -48,7 +53,6 @@ struct xiaotai_cloud_service_session {
     int64_t overflow_until;
     atomic_bool signal_busy;
     Signals signals;
-    char replay[PRESENCE_SIGNAL_MAX + 1U];
     uint64_t voip_access_id;
     char access_room[64];
     xiaotai_cloud_service_session_options opts;

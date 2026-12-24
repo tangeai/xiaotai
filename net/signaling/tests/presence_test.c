@@ -432,6 +432,13 @@ static void frames(void)
     drain(p);
     xiaotai_presence_stats(p, &stats);
     CHECK(s_count == prior && stats.frames_rejected == 3 && stats.frames == 0);
+    for (int id = 21; id <= 22; ++id) {
+        orphan.message_id = id;
+        handler(p, &orphan);
+        handler(p, &orphan);
+    }
+    xiaotai_presence_stats(p, &stats);
+    CHECK(s_count == prior && stats.frames_rejected == 5 && stats.frames == 0);
     size_t pieces[] = {5, 12, sizeof CLOSED - 18};
     message(p, SIGNAL, CLOSED, pieces, 3);
     message(p, SIGNAL, "{\"type\":\"unbind\"}", NULL, 0);

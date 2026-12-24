@@ -930,6 +930,19 @@ static void test_mid_frame_busy_blocks_stale_touch(void)
     assert(!xiaotai_live_screen_draw(&screen, &painted) && painted);
     assert(!xiaotai_live_screen_touch(&screen, 160, call_y, &hit) && hit);
     assert(g_last_post.action == XIAOTAI_UI_WECHAT_VIDEO_DIAL && g_last_post.generation == 11);
+    /* A held press during a status-only home redraw is handled once after paint. */
+    g_next_input = (xiaotai_live_input_t){0};
+    assert(!xiaotai_live_ui_poll_input(&screen, NULL, &acted) && !acted);
+    ++g_snap.call.generation;
+    g_snap.call.end_reason = XIAOTAI_UI_CLOUD_FAILED;
+    g_strip10_busy_once_y = 10;
+    g_strip10_busy_once_fired = false;
+    assert(xiaotai_live_screen_draw(&screen, &painted) == XIAOTAI_ERR_BUSY);
+    g_next_input = (xiaotai_live_input_t){.x = 160, .y = call_y, .down = true};
+    assert(!xiaotai_live_ui_step(&screen, &painted, &acted) && painted && !acted);
+    assert(!xiaotai_live_ui_poll_input(&screen, NULL, &acted) && acted);
+    assert(!xiaotai_live_ui_poll_input(&screen, NULL, &acted) && !acted);
+    assert(g_post_count == 2 && g_last_post.action == XIAOTAI_UI_WECHAT_VIDEO_DIAL);
     xiaotai_live_ui_reset();
 }
 
@@ -1110,6 +1123,19 @@ int main(void)
     assert(!xiaotai_live_screen_touch(&screen, 5 * W / 6U, row_y, &hit) && hit);
     assert(g_last_post.action == XIAOTAI_UI_WECHAT_AUDIO_DIAL);
     guide = 0;
+    ++g_snap.call.generation;
+    g_snap.call.end_reason = XIAOTAI_UI_CLOUD_FAILED;
+    assert(!xiaotai_live_screen_draw(&screen, &painted) && painted);
+    assert(strstr(screen.shown.lines[0].text, "呼叫失败"));
+    ++g_snap.revision;
+    assert(!xiaotai_live_screen_draw(&screen, &painted) && !painted);
+    assert(!xiaotai_live_screen_touch(&screen, W / 2U, row_y, &hit) && hit);
+    assert(!xiaotai_live_screen_draw(&screen, &painted) && painted);
+    assert(!strstr(screen.shown.lines[0].text, "失败"));
+    g_post_busy_left = 1;
+    assert(xiaotai_live_screen_touch(&screen, W / 2U, row_y, &hit) == XIAOTAI_ERR_BUSY && hit);
+    assert(!xiaotai_live_screen_draw(&screen, &painted) && painted);
+    assert(strstr(screen.shown.lines[0].text, "呼叫失败"));
 
     /* 5. Provisioning 48B address & SAVING / SAVE_FAILED / DONE states. */
     g_snap.revision = 6U;
