@@ -4,7 +4,7 @@ set -euo pipefail
 repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 szpi_tools="$repo_dir/firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/tools"
 bk7258_tools="$repo_dir/platforms/beken/tools"
-p4_43_tools="$repo_dir/firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/tools"
+p4_43_tools="$repo_dir/platforms/esp-idf/waveshare_p4/tools"
 
 python3 -m unittest discover -s "$repo_dir/tools/tests" -p 'test_*.py'
 

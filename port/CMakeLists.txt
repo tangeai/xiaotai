@@ -25,7 +25,7 @@ if(ESP_PLATFORM)
     idf_component_register(
         SRCS "${dir}/common/bus.c" "${dir}/common/chip.c" "${dir}/esp-idf/bus_idf.c" "${dir}/esp-idf/pins_idf.c"
              "${dir}/esp-idf/os.c" "${dir}/esp-idf/mem.c" "${dir}/esp-idf/sys.c" "${dir}/esp-idf/diag.c"
-             "${dir}/esp-idf/kv_nvs.c" "${dir}/esp-idf/digest.c" "${dir}/esp-idf/clock.c"
+             "${dir}/esp-idf/kv_nvs.c" "${dir}/esp-idf/kv_ro_idf.c" "${dir}/esp-idf/digest.c" "${dir}/esp-idf/clock.c"
              "${dir}/esp-idf/mem_diag.c" "${dir}/esp-idf/console.c" "${dir}/esp-idf/log.c"
              "${dir}/esp-idf/scratch.c" "${dir}/esp-idf/cache_arbiter.c" "${dir}/esp-idf/http.c"
              "${dir}/common/clock_gate.c" "${dir}/common/clock_ntp.c" "${dir}/common/console_text.c"
@@ -96,7 +96,7 @@ endif()
 
 set(port_common common/clock_gate.c common/clock_ntp.c common/console_text.c common/http_rules.c
     common/kv_worker.c common/mqtt_stop.c common/mqtt_config.c common/log_gate.c common/log_store.c)
-set(port_host common/bus.c common/chip.c host/bus_host.c host/os.c host/mem.c host/sys.c host/diag.c host/kv_memory.c host/digest.c
+set(port_host common/bus.c common/chip.c host/bus_host.c host/os.c host/mem.c host/sys.c host/diag.c host/kv_memory.c host/kv_ro_host.c host/digest.c
     host/clock.c host/console.c host/http.c host/mqtt.c host/scratch.c)
 find_package(Threads REQUIRED)
 function(xiaotai_port_host_library name)

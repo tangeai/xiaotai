@@ -1,0 +1,349 @@
+// SPDX-License-Identifier: MIT
+/* Host ASan+UBSan+LSan tests for portable L5 button_gpio adapter
+ * (hal/adapters/button_gpio.c) over unified L7 GPIO 1.1 (XIAOTAI_CHIP_GPIO). */
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "bus_host.h"
+#include "xiaotai/drivers/button_gpio.h"
+#include "xiaotai/hal.h"
+#include "xiaotai/port/chip.h"
+#include "xiaotai/port/gpio.h"
+
+extern void xiaotai_button_gpio_test_reset(void);
+extern void xiaotai_button_gpio_test_set_query(xiaotai_chip_query_t fn);
+extern void xiaotai_button_gpio_test_set_time(int64_t (*fn)(void));
+
+static int64_t s_now_us = 1000000;
+static int64_t fake_time_us(void) { return s_now_us; }
+
+/* --------------------------------------------------- mock GPIO capability */
+
+struct mock_gpio_handle {
+    uint32_t pin;
+    uint32_t dir;
+    bool open;
+};
+
+static struct mock_gpio_handle s_mock_handle;
+static uint32_t s_mock_close_calls;
+static xiaotai_err_t s_mock_open_rc = XIAOTAI_OK;
+static bool s_mock_open_leaks_handle;
+static xiaotai_err_t s_mock_read_rc = XIAOTAI_OK;
+static uint32_t s_mock_read_level = 1U;
+
+static xiaotai_err_t mock_open(uint32_t pin, uint32_t dir, uint32_t initial,
+                               uint32_t timeout_ms, xiaotai_gpio_t **out)
+{
+    (void)timeout_ms;
+    assert(initial == 0U);
+    if (s_mock_open_rc != XIAOTAI_OK) {
+        if (s_mock_open_leaks_handle && out) {
+            s_mock_handle = (struct mock_gpio_handle){.pin = pin, .dir = dir, .open = true};
+            *out = (xiaotai_gpio_t *)&s_mock_handle;
+        }
+        return s_mock_open_rc;
+    }
+    s_mock_handle = (struct mock_gpio_handle){.pin = pin, .dir = dir, .open = true};
+    *out = (xiaotai_gpio_t *)&s_mock_handle;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t mock_read(xiaotai_gpio_t *h, uint32_t *level, uint32_t timeout_ms)
+{
+    (void)timeout_ms;
+    const struct mock_gpio_handle *m = (const struct mock_gpio_handle *)h;
+    assert(m == &s_mock_handle && m->open);
+    if (s_mock_read_rc != XIAOTAI_OK) return s_mock_read_rc;
+    *level = s_mock_read_level;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t mock_close(xiaotai_gpio_t *h)
+{
+    struct mock_gpio_handle *m = (struct mock_gpio_handle *)h;
+    assert(m == &s_mock_handle);
+    m->open = false;
+    ++s_mock_close_calls;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_gpio_ops_t s_mock_ops = {
+    .open = mock_open,
+    .read = mock_read,
+    .close = mock_close,
+};
+
+static xiaotai_chip_cap_t s_mock_cap;
+static bool s_mock_return_null;
+
+static const xiaotai_chip_cap_t *mock_query(uint32_t id)
+{
+    if (id != XIAOTAI_CHIP_GPIO || s_mock_return_null) return NULL;
+    return &s_mock_cap;
+}
+
+static void reset_mock_cap(void)
+{
+    s_mock_return_null = false;
+    s_mock_close_calls = 0U;
+    s_mock_open_rc = XIAOTAI_OK;
+    s_mock_open_leaks_handle = false;
+    s_mock_read_rc = XIAOTAI_OK;
+    s_mock_read_level = 1U;
+    memset(&s_mock_handle, 0, sizeof(s_mock_handle));
+    s_mock_ops = (xiaotai_gpio_ops_t){
+        .open = mock_open,
+        .read = mock_read,
+        .close = mock_close,
+    };
+    s_mock_cap = (xiaotai_chip_cap_t){
+        .struct_size = sizeof(xiaotai_chip_cap_t),
+        .id = XIAOTAI_CHIP_GPIO,
+        .major = 1U,
+        .minor = 1U,
+        .patch = 0U,
+        .features = XIAOTAI_GPIO_PULL,
+        .limit = 0U,
+        .ops_size = sizeof(xiaotai_gpio_ops_t),
+        .ops = &s_mock_ops,
+    };
+}
+
+typedef struct {
+    char lines[4][128];
+    size_t count;
+} report_capture_t;
+
+static void capture_line(void *ctx, const char *line)
+{
+    report_capture_t *cap = (report_capture_t *)ctx;
+    if (cap->count < 4U) {
+        snprintf(cap->lines[cap->count++], sizeof(cap->lines[0]), "%s", line);
+    }
+}
+
+/* -------------------------------------------------------------- test cases */
+
+static void test_invalid_args_and_cap_validation(void)
+{
+    xiaotai_button_gpio_test_reset();
+    const xiaotai_input_t *in = (const xiaotai_input_t *)(uintptr_t)0x1;
+    const xiaotai_button_gpio_config_t valid = {
+        .pin = 4, .active_low = true, .pullup = true, .role = "main", .debounce_ms = 20U,
+    };
+
+    assert(xiaotai_button_gpio_create(NULL, &in) == XIAOTAI_ERR_INVALID_ARG && in == NULL);
+    assert(xiaotai_button_gpio_create(&valid, NULL) == XIAOTAI_ERR_INVALID_ARG);
+
+    xiaotai_button_gpio_config_t bad = valid;
+    bad.pin = -1;
+    assert(xiaotai_button_gpio_create(&bad, &in) == XIAOTAI_ERR_INVALID_ARG && in == NULL);
+
+    bad = valid;
+    bad.role = NULL;
+    assert(xiaotai_button_gpio_create(&bad, &in) == XIAOTAI_ERR_INVALID_ARG && in == NULL);
+
+    bad = valid;
+    bad.role = "";
+    assert(xiaotai_button_gpio_create(&bad, &in) == XIAOTAI_ERR_INVALID_ARG && in == NULL);
+
+    bool pressed = false;
+    assert(xiaotai_button_gpio_pressed(NULL, &pressed) == XIAOTAI_ERR_INVALID_ARG);
+    xiaotai_button_gpio_report(NULL, capture_line, NULL);
+
+    /* Capability validation failures via mock query */
+    xiaotai_button_gpio_test_set_query(mock_query);
+
+    reset_mock_cap();
+    s_mock_return_null = true;
+    assert(xiaotai_button_gpio_create(&valid, &in) == XIAOTAI_ERR_NOT_SUPPORTED && in == NULL);
+
+    reset_mock_cap();
+    s_mock_cap.minor = 0U; /* GPIO 1.0 without pull support */
+    assert(xiaotai_button_gpio_create(&valid, &in) == XIAOTAI_ERR_NOT_SUPPORTED && in == NULL);
+
+    reset_mock_cap();
+    s_mock_cap.features = 0U; /* missing XIAOTAI_GPIO_PULL */
+    assert(xiaotai_button_gpio_create(&valid, &in) == XIAOTAI_ERR_NOT_SUPPORTED && in == NULL);
+
+    reset_mock_cap();
+    s_mock_cap.major = 2U;
+    assert(xiaotai_button_gpio_create(&valid, &in) == XIAOTAI_ERR_NOT_SUPPORTED && in == NULL);
+
+    reset_mock_cap();
+    s_mock_cap.struct_size = sizeof(xiaotai_chip_cap_t) - 1U;
+    assert(xiaotai_button_gpio_create(&valid, &in) == XIAOTAI_ERR_NOT_SUPPORTED && in == NULL);
+
+    reset_mock_cap();
+    s_mock_cap.ops_size = sizeof(xiaotai_gpio_ops_t) - 1U;
+    assert(xiaotai_button_gpio_create(&valid, &in) == XIAOTAI_ERR_NOT_SUPPORTED && in == NULL);
+
+    reset_mock_cap();
+    s_mock_ops.read = NULL;
+    assert(xiaotai_button_gpio_create(&valid, &in) == XIAOTAI_ERR_NOT_SUPPORTED && in == NULL);
+
+    /* Defensive rollback if open() returns error while populating *out */
+    reset_mock_cap();
+    s_mock_open_rc = XIAOTAI_FAIL;
+    s_mock_open_leaks_handle = true;
+    assert(xiaotai_button_gpio_create(&valid, &in) == XIAOTAI_FAIL && in == NULL);
+    assert(s_mock_close_calls == 1U && !s_mock_handle.open);
+
+    /* Transient read error during poll holds stable state rather than false edge */
+    reset_mock_cap();
+    s_mock_read_level = 1U; /* released */
+    assert(xiaotai_button_gpio_create(&valid, &in) == XIAOTAI_OK && in != NULL);
+    assert(s_mock_handle.dir == XIAOTAI_GPIO_INPUT_PULL_UP);
+    assert(in->open(in->self) == XIAOTAI_OK);
+    s_mock_read_rc = XIAOTAI_ERR_TIMEOUT;
+    assert(in->poll(in->self) == 0U);
+    assert(in->poll(in->self) == 0U);
+    assert(in->poll(in->self) == 0U);
+    assert(xiaotai_button_gpio_pressed(in, &pressed) == XIAOTAI_OK && !pressed);
+
+    xiaotai_button_gpio_test_reset();
+}
+
+static void test_host_pull_rollback_and_eight_button_limit(void)
+{
+    xiaotai_button_gpio_test_reset();
+
+    /* Real host port: pullup=true -> PULL_UP, pullup=false -> NO_PULL */
+    const xiaotai_button_gpio_config_t pull_on = {
+        .pin = 1, .active_low = true, .pullup = true, .role = "main", .debounce_ms = 20U,
+    };
+    const xiaotai_button_gpio_config_t pull_off = {
+        .pin = 2, .active_low = false, .pullup = false, .role = "aux1", .debounce_ms = 20U,
+    };
+    const xiaotai_input_t *b1 = NULL;
+    const xiaotai_input_t *b2 = NULL;
+    assert(xiaotai_button_gpio_create(&pull_on, &b1) == XIAOTAI_OK && b1 != NULL);
+    assert(bus_host_pin_dir(1U) == XIAOTAI_GPIO_INPUT_PULL_UP);
+    assert(xiaotai_button_gpio_create(&pull_off, &b2) == XIAOTAI_OK && b2 != NULL);
+    assert(bus_host_pin_dir(2U) == XIAOTAI_GPIO_INPUT_NO_PULL);
+
+    /* Pull-up setup failure rolls back cleanly: pin is NOT reserved, retry succeeds */
+    bus_host_pin_fail(3U, XIAOTAI_ERR_NOT_SUPPORTED);
+    const xiaotai_button_gpio_config_t retry_cfg = {
+        .pin = 3, .active_low = true, .pullup = true, .role = "vol_up", .debounce_ms = 20U,
+    };
+    const xiaotai_input_t *b3 = NULL;
+    assert(xiaotai_button_gpio_create(&retry_cfg, &b3) == XIAOTAI_ERR_NOT_SUPPORTED && b3 == NULL);
+    assert(xiaotai_button_gpio_create(&retry_cfg, &b3) == XIAOTAI_OK && b3 != NULL);
+    assert(bus_host_pin_dir(3U) == XIAOTAI_GPIO_INPUT_PULL_UP);
+
+    /* Fill up to 8 buttons total; 9th must fail with XIAOTAI_ERR_NO_MEM */
+    const xiaotai_input_t *more[6] = {NULL};
+    static const char *roles[6] = {"vol_down", "ptt", "call", "aux2", "extra1", "extra2"};
+    for (int i = 0; i < 5; ++i) {
+        const xiaotai_button_gpio_config_t cfg = {
+            .pin = 4 + i, .active_low = true, .pullup = (i % 2 == 0), .role = roles[i],
+        };
+        assert(xiaotai_button_gpio_create(&cfg, &more[i]) == XIAOTAI_OK && more[i] != NULL);
+    }
+    /* Now 8 buttons exist (pins 1..8). 9th on pin 9 must fail with NO_MEM. */
+    const xiaotai_button_gpio_config_t ninth = {
+        .pin = 9, .active_low = true, .pullup = true, .role = roles[5],
+    };
+    assert(xiaotai_button_gpio_create(&ninth, &more[5]) == XIAOTAI_ERR_NO_MEM && more[5] == NULL);
+
+    xiaotai_button_gpio_test_reset();
+}
+
+static void test_debounce_edges_boot_held_and_report(void)
+{
+    xiaotai_button_gpio_test_reset();
+    s_now_us = 1000000;
+    xiaotai_button_gpio_test_set_time(fake_time_us);
+
+    /* Pin 10: active-low, default debounce (50 ms) */
+    const xiaotai_button_gpio_config_t main_cfg = {
+        .pin = 10, .active_low = true, .pullup = true, .role = "main", .debounce_ms = 0U,
+    };
+    const xiaotai_input_t *btn = NULL;
+    assert(xiaotai_button_gpio_create(&main_cfg, &btn) == XIAOTAI_OK);
+    assert(btn->desc.kind == XIAOTAI_INPUT_BUTTON);
+    assert(strcmp(btn->desc.role, "main") == 0);
+    assert(btn->desc.events == (XIAOTAI_INPUT_PRESSED | XIAOTAI_INPUT_RELEASED));
+
+    /* Poll before open() returns 0 */
+    assert(btn->poll(btn->self) == 0U);
+
+    /* Pull-up starts high (released). Open and verify pressed == false. */
+    bool pressed = true;
+    assert(btn->open(btn->self) == XIAOTAI_OK);
+    assert(xiaotai_button_gpio_pressed(btn, &pressed) == XIAOTAI_OK && !pressed);
+
+    /* Short 20 ms glitch must not trigger PRESSED */
+    bus_host_edge(10U, 0U);
+    s_now_us += 10000;
+    assert(btn->poll(btn->self) == 0U);
+    s_now_us += 10000;
+    assert(btn->poll(btn->self) == 0U);
+    bus_host_edge(10U, 1U);
+    s_now_us += 10000;
+    assert(btn->poll(btn->self) == 0U);
+
+    /* Sustained hold for 50 ms emits PRESSED exactly once */
+    bus_host_edge(10U, 0U);
+    for (int i = 0; i < 5; ++i) {
+        s_now_us += 10000;
+        assert(btn->poll(btn->self) == 0U); /* 1st poll detects edge (held_ms=0), next 4 accumulate 40ms */
+    }
+    s_now_us += 10000;
+    assert(btn->poll(btn->self) == XIAOTAI_INPUT_PRESSED);
+    s_now_us += 10000;
+    assert(btn->poll(btn->self) == 0U);
+    assert(xiaotai_button_gpio_pressed(btn, &pressed) == XIAOTAI_OK && pressed);
+
+    /* Late poll (e.g. 200 ms elapsed after release) counts real elapsed time up to 1000 ms */
+    bus_host_edge(10U, 1U);
+    s_now_us += 10000;
+    assert(btn->poll(btn->self) == 0U); /* candidate changes, held_ms = 0 */
+    s_now_us += 200000;                 /* 200 ms later -> exceeds 50 ms debounce */
+    assert(btn->poll(btn->self) == XIAOTAI_INPUT_RELEASED);
+
+    /* Report output check */
+    report_capture_t cap = {0};
+    xiaotai_button_gpio_report(btn, capture_line, &cap);
+    assert(cap.count == 1U);
+    assert(strstr(cap.lines[0], "button main on gpio 10 (active low):") != NULL);
+    assert(strstr(cap.lines[0], "open, 1 presses 1 releases") != NULL);
+
+    /* Pin 11: held at boot -> releasing arms without emitting RELEASED */
+    const xiaotai_button_gpio_config_t held_cfg = {
+        .pin = 11, .active_low = true, .pullup = true, .role = "call", .debounce_ms = 20U,
+    };
+    const xiaotai_input_t *held = NULL;
+    assert(xiaotai_button_gpio_create(&held_cfg, &held) == XIAOTAI_OK);
+    bus_host_edge(11U, 0U); /* held down before open() */
+    assert(held->open(held->self) == XIAOTAI_OK);
+    assert(xiaotai_button_gpio_pressed(held, &pressed) == XIAOTAI_OK && pressed);
+
+    bus_host_edge(11U, 1U); /* release -> arms silently */
+    s_now_us += 10000;
+    assert(held->poll(held->self) == 0U);
+    s_now_us += 30000;
+    assert(held->poll(held->self) == 0U);
+
+    bus_host_edge(11U, 0U); /* subsequent press -> emits PRESSED */
+    s_now_us += 10000;
+    assert(held->poll(held->self) == 0U);
+    s_now_us += 30000;
+    assert(held->poll(held->self) == XIAOTAI_INPUT_PRESSED);
+
+    xiaotai_button_gpio_test_reset();
+}
+
+int main(void)
+{
+    test_invalid_args_and_cap_validation();
+    test_host_pull_rollback_and_eight_button_limit();
+    test_debounce_edges_boot_held_and_report();
+    printf("PASS hal_button_gpio\n");
+    return 0;
+}

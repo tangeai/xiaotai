@@ -17,9 +17,6 @@ extern "C" {
  * on target or a fake in host tests). */
 const xiaotai_chip_cap_t *xiaotai_beken_chip_query(uint32_t id);
 
-/* Configure internal pull-up resistor on an already-opened input GPIO pin. */
-xiaotai_err_t xiaotai_beken_gpio_set_pull(uint32_t pin, bool pullup);
-
 /* SDK-managed dual-eye panel controller initialization (FR-HAL-05): initializes
  * both independent QSPI display controllers using the SDK panel registry before
  * opening XIAOTAI_CHIP_DISPLAY endpoints 0 and 1. */

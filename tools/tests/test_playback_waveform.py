@@ -84,7 +84,7 @@ int main(void) {
 ''')
 
     def test_public_media_snapshot_gates_mute_owner_and_generation(self):
-        for board in ('esp32s3/lckfb-esp32s3-xiaotai', 'esp32p4/waveshare-touch-lcd-43c'):
+        for board in ('esp32s3/lckfb-esp32s3-xiaotai',):
             source = (ROOT / 'firmware/esp-idf' / board / 'components/starter_media/src/starter_media.c').read_text()
             run_c(f'#include "{INCLUDE / "starter_playback_scope.h"}"\n' + r'''
 #include <assert.h>
@@ -118,7 +118,7 @@ int main(void){
 
     def test_console_switch_uses_public_media_control(self):
         console = (ROOT / 'platforms/esp-idf/components/starter_console/src/starter_console.c').read_text()
-        source = (ROOT / 'firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/components/starter_media/src/starter_media.c').read_text()
+        source = (ROOT / 'platforms/esp-idf/components/starter_media_s3/starter_media.c').read_text()
         run_c(f'#include "{INCLUDE / "starter_playback_scope.h"}"\n' + r'''
 #include <assert.h>
 #include <stdio.h>

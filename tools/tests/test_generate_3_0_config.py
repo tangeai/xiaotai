@@ -798,7 +798,10 @@ class RepositoryTargets(unittest.TestCase):
             if board.get("schema_version") != 2 or board.get("platform") != "esp-idf":
                 continue
             checked += 1
-            manifest = REPO / board["project_dir"] / "main" / "idf_component.yml"
+            if board["project_dir"] == "firmware/esp-idf/app":
+                manifest = REPO / "firmware/esp-idf" / board["target"] / build.PROFILES[board["target"]] / "main/idf_component.yml"
+            else:
+                manifest = REPO / board["project_dir"] / "main" / "idf_component.yml"
             self.assertTrue(manifest.is_file(), f"{board['id']}: 缺少 {manifest.relative_to(REPO)}")
             lines = [line.split("#", 1)[0] for line in manifest.read_text(encoding="utf-8").splitlines()]
             in_deps = False
@@ -1844,6 +1847,56 @@ int main(void) {{
                 with self.assertRaises(gen.board_registry.ManifestError) as caught:
                     gen.board_registry.validate_manifest(REPO, path, board, {}, {}, check_project=False)
                 self.assertEqual(caught.exception.path, expected_ptr)
+
+    def test_flash_factory_cmake_rejects_flash_encryption(self):
+        """flash_factory.cmake 必须在开启 CONFIG_SECURE_FLASH_ENC_ENABLED 时直接拒绝未适配的加密烧录组合。"""
+        flash_cmake = REPO / "firmware/esp-idf/app/flash_factory.cmake"
+        text = flash_cmake.read_text(encoding="utf-8")
+        self.assertIn("CONFIG_SECURE_FLASH_ENC_ENABLED", text)
+        self.assertIn("FATAL_ERROR", text)
+        script = self.work / "check_enc_guard.cmake"
+        script.write_text(
+            'set(CONFIG_SECURE_FLASH_ENC_ENABLED ON)\n'
+            'set(CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE ON)\n'
+            f'include("{flash_cmake.as_posix()}")\n',
+            encoding="ascii",
+        )
+        result = subprocess.run(["cmake", "-P", str(script)], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("CONFIG_SECURE_FLASH_ENC_ENABLED", result.stderr)
+
+    def test_registered_waveshare_p4_43c_manifest_stages_and_compiles_board_table(self):
+        """已切板的微雪 4.3C 正式清单必须通过代码生成、冒烟编译与 factory-dual-ota 装配。"""
+        manifest = REPO / "boards/waveshare/esp32p4-touch-lcd-43c/board.json"
+        board = gen.read_json(manifest)
+        self.assertEqual(board["schema_version"], 2)
+        self.assertEqual(board["id"], "waveshare-esp32p4-touch-lcd-43c-v10")
+        self.assertEqual(board["project_dir"], "firmware/esp-idf/app")
+        self.assertNotIn("status", board)
+        self.assertEqual(board["wiring"]["p4"]["partition_layout"], "factory-dual-ota")
+        if find_spec("jsonschema") is not None:
+            self.assertEqual(dispatcher.contract_errors(REPO, manifest), [])
+        out = self.work / "waveshare_43c_staged"
+        target, project = stage(manifest, P4_PRODUCT, out, None)
+        self.assertEqual(target, "esp32p4")
+        generated = project / "generated"
+        code = (generated / "xiaotai_board_gen.c").read_text(encoding="ascii")
+        for token in (
+            '.model = "waveshare-esp32p4-touch-lcd-43c-v10"',
+            "xiaotai_display_st7701_create",
+            "xiaotai_touch_gt911_create",
+            ".adc_address_count = 4,",
+            ".mic_slot = 2,",
+            ".reference_slot = 1,",
+            '.role = "main"',
+            '.role = "power"',
+            '.role = "aux1"',
+        ):
+            self.assertIn(token, code)
+        board_smoke.compile_board(REPO, generated / "xiaotai_board_gen.c", self.work)
+        partitions = (project / "partitions.csv").read_text(encoding="ascii")
+        self.assertIn("factory,    app,  factory,  0x10000,   0x1F0000,", partitions)
+        self.assertIn("ota_0,      app,  ota_0,    0x200000,  0x730000,", partitions)
 
 
 if __name__ == "__main__":

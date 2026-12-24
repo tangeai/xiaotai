@@ -47,7 +47,6 @@ def main() -> None:
     source_head = source_dir / "head.h"
     targets = (
         PROJECT / "components/starter_voice/model",
-        REPO / "firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/components/starter_voice/model",
     )
     for path in (source_model, source_head):
         assert path.is_file(), f"missing wake asset: {path.relative_to(REPO)}"

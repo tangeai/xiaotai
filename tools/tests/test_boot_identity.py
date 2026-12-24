@@ -11,7 +11,6 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 BK_SHARED = ROOT / 'firmware/beken/app'
-P4 = ROOT / 'firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c'
 S3 = ROOT / 'platforms/esp-idf/main/app_main.c'
 
 
@@ -176,18 +175,13 @@ class BootIdentityTest(unittest.TestCase):
             self.assertEqual(json.loads(body)['build_number'], 40)
 
     def test_esp_boots_use_embedded_app_descriptor(self):
-        for path in (P4 / 'main/app_main.c', S3):
-            with self.subTest(path=path):
-                entry = path.read_text()
-                self.assertIn('XIAOTAI_BOOT project=%s version=%s', entry)
-                self.assertIn('esp_app_get_description()', entry)
-                self.assertIn('esp_get_idf_version()', entry)
-                self.assertLess(entry.index('XIAOTAI_BOOT'),
-                                entry.index('ESP_ERROR_CHECK(app_init())')
-                                if path == P4 / 'main/app_main.c' else
-                                entry.index('starter_media_init()'))
-        p4_app = (P4 / 'main/application/app.c').read_text()
-        self.assertNotIn('"firmware version: %s project=%s built=%s %s"', p4_app)
+        entry = S3.read_text()
+        self.assertIn('XIAOTAI_BOOT project=%s version=%s', entry)
+        self.assertIn('esp_app_get_description()', entry)
+        self.assertIn('esp_get_idf_version()', entry)
+        self.assertLess(entry.index('XIAOTAI_BOOT'), entry.index('starter_media_init()'))
+        app_cmake = (ROOT / 'firmware/esp-idf/app/CMakeLists.txt').read_text()
+        self.assertIn('set(PROJECT_VER "${XIAOTAI_FIRMWARE_VERSION}")', app_cmake)
 
 
 if __name__ == '__main__':

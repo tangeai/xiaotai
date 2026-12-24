@@ -24,7 +24,8 @@ int bus_registry_lock(void) { return take(&registry); }
 void bus_registry_unlock(void) { give(&registry); }
 
 static bus_responder responders[BUS_PORTS];
-static atomic_uint clocks[BUS_PORTS], levels[BUS_PINS];
+static atomic_uint clocks[BUS_PORTS], levels[BUS_PINS], dirs[BUS_PINS];
+static atomic_int pin_fail_err[BUS_PINS];
 void bus_host_i2c(uint32_t port, bus_responder fn)
 {
     if (port < BUS_PORTS)
@@ -84,8 +85,18 @@ int bus_spi_io(xiaotai_spi_t *d, const xiaotai_spi_segment_t *s, uint32_t count,
 }
 int bus_pin_setup(uint32_t pin, uint32_t dir, uint32_t level)
 {
-    (void)dir;
-    levels[pin] = level;
+    if (pin >= BUS_PINS)
+        return XIAOTAI_ERR_NOT_FOUND;
+    const int injected = atomic_exchange(&pin_fail_err[pin], XIAOTAI_OK);
+    if (injected != XIAOTAI_OK)
+        return injected;
+    dirs[pin] = dir;
+    if (dir == XIAOTAI_GPIO_INPUT_PULL_UP)
+        levels[pin] = 1U;
+    else if (dir == XIAOTAI_GPIO_INPUT_PULL_DOWN || dir == XIAOTAI_GPIO_INPUT_NO_PULL)
+        levels[pin] = 0U;
+    else
+        levels[pin] = level;
     return 0;
 }
 int bus_pin_write(uint32_t pin, uint32_t level)
@@ -99,8 +110,15 @@ int bus_pin_read(uint32_t pin, uint32_t *out)
     return 0;
 }
 uint32_t bus_host_level(uint32_t pin) { return pin < BUS_PINS ? atomic_load(&levels[pin]) : 0; }
+uint32_t bus_host_pin_dir(uint32_t pin) { return pin < BUS_PINS ? atomic_load(&dirs[pin]) : 0; }
+void bus_host_pin_fail(uint32_t pin, xiaotai_err_t error)
+{
+    if (pin < BUS_PINS)
+        atomic_store(&pin_fail_err[pin], error);
+}
 int bus_pin_reset(uint32_t pin)
 {
+    dirs[pin] = 0;
     levels[pin] = 0;
     return 0;
 }

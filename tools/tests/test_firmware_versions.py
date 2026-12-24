@@ -65,13 +65,16 @@ class FirmwareVersionTests(unittest.TestCase):
     def test_all_board_firmware_versions_use_user_selected_semver(self) -> None:
         projects = (
             "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/CMakeLists.txt",
-            "firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/CMakeLists.txt",
         )
         for relative in projects:
             text = (REPO_ROOT / relative).read_text()
             match = re.search(r'set\(PROJECT_VER\s+"([^"]+)"\)', text)
             self.assertIsNotNone(match, relative)
             self.assertRegex(match.group(1), rf"^{SEMVER.pattern}$", relative)
+
+        repo_version = (REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip()
+        self.assertEqual(str(read_board_version(REPO_ROOT, "waveshare-esp32p4-touch-lcd-43c-v10")),
+                         repo_version)
 
         from firmware.firmware_version import BK7258_BASELINES
         self.assertEqual(BK7258_BASELINES["lckfb-bk7258"], ("2.1.6", 127))
@@ -162,6 +165,81 @@ class FirmwareVersionTests(unittest.TestCase):
                  mock.patch.object(build, "print_build", return_value=(cmd, home)):
                 self.assertEqual(build.main(), 0)
             self.assertEqual((home / "selected-arguments").read_text().splitlines(), cmd[1:])
+
+    def test_dispatches_generic_esp_shared_app_via_build_3_0(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            out_dir = Path(temporary) / "out"
+            updater = Path(temporary) / "c6-updater.img"
+            updater.write_bytes(b"UPDATER")
+            board = next(b for b in build.load_boards(REPO_ROOT)
+                         if b.id == "waveshare-esp32p4-touch-lcd-43c-v10")
+            args = SimpleNamespace(
+                list_boards=False, validate=False, all=False,
+                board=board.id, variant=None, product=None,
+                out=out_dir, factory_updater=updater,
+                release=False, dry_run=False, keep_going=False,
+            )
+            seen = {}
+
+            def fake_run(cmd, cwd=None, check=False, env=None):
+                seen["cmd"] = cmd
+                seen["cwd"] = cwd
+                return SimpleNamespace(returncode=0)
+
+            with mock.patch.dict(os.environ, {"IDF_PATH": "/opt/esp-idf"}), \
+                 mock.patch.object(build, "parse_args", return_value=args), \
+                 mock.patch.object(build.subprocess, "run", side_effect=fake_run), \
+                 mock.patch("builtins.print"):
+                self.assertEqual(build.main(), 0)
+            self.assertEqual(seen["cwd"], REPO_ROOT)
+            self.assertEqual(seen["cmd"][0], sys.executable)
+            self.assertEqual(seen["cmd"][1], "tools/build_3_0.py")
+            self.assertIn("--out", seen["cmd"])
+            self.assertIn(str(out_dir.resolve()), seen["cmd"])
+            self.assertIn("--factory-updater", seen["cmd"])
+            self.assertIn(str(updater.resolve()), seen["cmd"])
+
+    def test_dispatches_generic_esp_activates_idf_venv_python_when_idf_path_unset(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            sdk = home / "esp/esp-idf-v6.1.1"
+            venv_bin = home / "idf-venv/bin"
+            sdk.mkdir(parents=True)
+            venv_bin.mkdir(parents=True)
+            (sdk / "export.sh").write_text(
+                'export IDF_PATH="$HOME/esp/esp-idf-v6.1.1"\n'
+                'export PATH="$HOME/idf-venv/bin:$PATH"\n',
+                encoding="utf-8",
+            )
+            fake_python = venv_bin / "python3"
+            fake_python.write_text(
+                '#!/bin/sh\n'
+                'printf "IDF_PATH=%s\\n" "$IDF_PATH" > "$HOME/venv-invocation.txt"\n'
+                'printf "%s\\n" "$@" >> "$HOME/venv-invocation.txt"\n',
+                encoding="utf-8",
+            )
+            fake_python.chmod(0o755)
+            board = next(b for b in build.load_boards(REPO_ROOT)
+                         if b.id == "waveshare-esp32p4-touch-lcd-43c-v10")
+            args = SimpleNamespace(
+                list_boards=False, validate=False, all=False,
+                board=board.id, variant=None, product=None,
+                out=None, factory_updater=None,
+                release=False, dry_run=False, keep_going=False,
+            )
+            cmd = [sys.executable, "tools/build_3_0.py", "--board", "b.json", "--product", "p.json"]
+            clean_env = {k: v for k, v in os.environ.items() if k != "IDF_PATH"}
+            clean_env["HOME"] = str(home)
+            with mock.patch.dict(os.environ, clean_env, clear=True), \
+                 mock.patch.object(build, "parse_args", return_value=args), \
+                 mock.patch.object(build, "print_build", return_value=(cmd, home)), \
+                 mock.patch("builtins.print"):
+                self.assertEqual(build.main(), 0)
+            recorded = (home / "venv-invocation.txt").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(
+                recorded,
+                [f"IDF_PATH={sdk}", "tools/build_3_0.py", "--board", "b.json", "--product", "p.json"],
+            )
 
     def test_every_real_build_reads_version_without_changing_it(self) -> None:
         for release in (False, True):

@@ -1,2 +1,0 @@
-# 4 MB flash, as the openthread host examples. The factory app slot matches their 1800K.
-CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y

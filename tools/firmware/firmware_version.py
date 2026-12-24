@@ -161,8 +161,6 @@ def read_board_version(root: Path, board_id: str) -> FirmwareVersion | str:
             "firmware/esp-idf/esp32s3/m5stack-cores3-lite",
         "lckfb-esp32s3":
             "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai",
-        "waveshare-esp32p4-touch-lcd-43c-v10":
-            "firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c",
     }
     if _has_v2_board_manifest(root, board_id):
         return read_repo_version(root)[0]

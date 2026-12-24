@@ -66,10 +66,13 @@ Linux 用 `sha256sum "实际BIN路径"`，macOS 用 `shasum -a 256 "实际BIN路
 
 ```bash
 . tools/activate_esp_idf.sh
-python3 tools/build.py --board waveshare-esp32p4-touch-lcd-43c-v10
-cd firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c
-idf.py -p <串口> flash monitor
+python3 tools/build.py --board waveshare-esp32p4-touch-lcd-43c-v10 --out <构建输出目录>
+idf.py -C <构建输出目录>/project -B <构建输出目录>/build -p <串口> flash monitor
 ```
+
+本板使用 `factory-dual-ota` 分区布局：`factory` 保留在 `0x10000`，主应用 `xiaotai_app.bin`
+默认重定向写入 `ota_0 (0x200000)`，避免覆盖出厂 C6 更新器。如需随完整首刷写入外部准备的
+C6 更新器镜像，可在构建命令后追加 `--factory-updater <c6-updater.img 路径>`。
 
 `<串口>` 换成本机实际端口；`idf.py` 会使用工程烧录清单和正确地址。
 普通升级不执行 `erase-flash`。示例命令截图不代表已在当前硬件执行：
@@ -160,7 +163,7 @@ TODO：下一次实板回归时，重新保存主叫、被叫、上行首包和�
 | C/C++ 编译器 | `riscv32-esp-elf-gcc 15.2.0`，构建标识 `esp-15.2.0_20251204` | [ESP-IDF 工具清单](https://github.com/espressif/esp-idf/blob/051e4c4eb20346e043cdd47bc388fde75ff8af63/tools/tools.json) | 无，安装器按工具清单校验下载文件 |
 | TiRTC | 2.6.3，`lib/libTiRTC.a` | [rev < 3 SDK 说明](../../../platforms/esp-idf/third_party/tirtc/esp32p4/rev-lt3-idf6.1.1/README.md) | `6e3f319e83681be976d3bbb626f3a394878b6161af3a99be8a54f2011059523d` |
 | TiRTC | 2.6.3，`lib/libTiRTC.a` | [rev ≥ 3.1 SDK 说明](../../../platforms/esp-idf/third_party/tirtc/esp32p4/rev-ge3-idf6.1.1/README.md) | `a69998af384df2a8037c5b01ab46639ab47def42ca737007444bcfb393cbe68a` |
-| ESP-IDF 组件 | esp_wifi_remote 1.6.5 / ESP-Hosted 2.13.1、ESP-SR 2.4.7、`esp_h264` 1.3.8、`esp_codec_dev` 1.5.10、Waveshare 4.3 BSP v1.0.1 | [工程依赖锁定文件](../../../firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/dependencies.lock) | 无 |
+| ESP-IDF 组件 | esp_wifi_remote / ESP-Hosted 2.13.1、ESP-SR、`esp_h264`、`esp_codec_dev`、ST7701/GT911 驱动 | 由共享工程 `firmware/esp-idf/app/` 统一管理 | 无 |
 | C6 从机固件 | 2.13.1，SDIO streaming，4 MB；rev v1.3 实测旧 C6 升级、版本读回、配网和绑定通过。build.73 在绑定后触发 TiRTC 非法指令异常 | [上游从机源码](https://github.com/espressif/esp-hosted-mcu/tree/v2.13.1/slave) | 应用 BIN：`37646ad5cd708ff207afc9012de964bfffce1cffc68c5e68dae3e89c70410c8b` |
 
 Hardware IR 指定的 SDK 路径必须与构建配置一致。本板芯片 rev 1.3 启用 `CONFIG_ESP32P4_SELECTS_REV_LESS_V3`，使用 `rev-lt3-idf6.1.1`。关闭该选项时，CMake 要求使用 `rev-ge3-idf6.1.1`，且配置的最低芯片修订至少为 3.1。
@@ -196,52 +199,37 @@ ABI 校验和链接配置。升级时仅替换前者，并核对后者锁定的�
 
 ```text
 xiaotai/
-├── boards/waveshare/esp32p4-touch-lcd-43c/ # 板卡身份、硬件参数与媒体接入
-├── product/                                # 跨芯片复用的业务状态、协议与测试
-├── platforms/esp-idf/main/                 # 共享启动入口
-├── platforms/esp-idf/components/           # runtime、TiRTC、媒体和产品界面
-├── platforms/esp-idf/waveshare_p4/         # P4 摄像头、显示、内存和板级公共实现
-└── firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/
-    ├── main/CMakeLists.txt                 # 引入共享启动入口
-    ├── main/drivers/display/              # DSI 显示适配
-    ├── main/media/                         # 摄像头管线和媒体负载控制
-    ├── main/services/call_video_renderer_config.h # 下行渲染参数
-    ├── components/                         # BSP、ESP-Hosted 和公共组件接入
-    └── *-contract.json                     # 硬件、交互和媒体契约
+├── boards/waveshare/esp32p4-touch-lcd-43c/ # 声明式板卡清单（board.json）与硬件接线事实
+├── products/companion/                     # 产品能力、交互与布局配置（product.json）
+├── app/、core/、common/、net/              # 跨芯片界面、业务、框架与网络服务
+├── hal/、port/                             # 逻辑外设、跨芯片驱动（ST7701/GT911/ES7210/ES8311）与芯片接口
+└── firmware/esp-idf/app/                   # ESP-IDF 共享启动工程与 factory-dual-ota 烧录规则
 ```
 
-`build/` 是构建生成目录，不是源码入口。依赖组件通过 `idf_component.yml` 和锁定文件
-更新，不要直接修改 `managed_components/` 中的下载副本。
-
-P4 的版本改动记在工程 [`CHANGELOG.md`](../../../firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/CHANGELOG.md)；
-采集、编解码和显示的试验过程及踩坑数据记在[媒体诊断记录](../../development/MEDIA_PIPELINE_DIAGNOSTICS.md)。
+构建产物由 `tools/build.py`（底层调用 `tools/build_3_0.py`）隔离生成在 `--out` 指定的外部目录中，
+不污染源码树。采集、编解码和显示的历史诊断数据记在[媒体诊断记录](../../development/MEDIA_PIPELINE_DIAGNOSTICS.md)。
 
 面向用户的音视频参数以[媒体合同](../../product/MEDIA_CONTRACT.md)为准；
 未完成的实板验收项见[开发板问题清单](../ISSUES_AND_REQUIREMENTS.md)。
-引脚、外设及证据等级以工程 `hardware-ir.json` 为准。
+引脚、外设及证据等级以本板 [`hardware-ir.json`](hardware-ir.json) 为准。
 
 ### 按任务查找代码
 
 | 要修改的内容 | 首先查看 | 边界说明 |
 | --- | --- | --- |
-| 板卡型号、引脚和媒体入口 | `boards/waveshare/esp32p4-touch-lcd-43c/` | 只放该 PCB 和外设组合特有的事实 |
-| 启动流程和产品装配 | `platforms/esp-idf/main/` | 由工程 `main/CMakeLists.txt` 注册 |
-| H5、AI、设备呼叫和微信 VoIP 的状态与优先级 | `product/src/`、`platforms/esp-idf/components/starter_runtime/` | 公共规则优先落在可测试的产品接口 |
-| C6 联网、配网和网络状态 | `platforms/esp-idf/components/wifi_manager/`、工程 `components/espressif__esp_hosted/` | P4 不直接假设 Wi-Fi 已就绪 |
-| 麦克风、扬声器、AEC 和播放控制 | 工程 `components/starter_media/`、`platforms/esp-idf/components/starter_media_common/` | 同时核对音频契约和实际播放参考 |
-| MIPI-CSI 摄像头、视频转换和负载控制 | `main/media/`、`platforms/esp-idf/waveshare_p4/` | 采集、转换和业务编码参数分层维护 |
-| TiRTC 连接、流编号和媒体桥接 | `platforms/esp-idf/components/starter_tirtc/` | 不把 H5、设备呼叫和微信流配置混用 |
-| 平台 HTTP/MQTT 与绑定 | `platforms/esp-idf/components/platform_client/` | 信令结果交由 runtime 处理 |
-| 页面、触摸反馈和显示布局 | `platforms/esp-idf/components/starter_product/`、工程 `main/drivers/display/` | 页面不直接接管会话状态 |
-| 回归测试和构建约束 | `product/tests/`、`tools/tests/` | 修改行为时先补失败用例，再改实现 |
+| 板卡型号、引脚、分区布局与按键声明 | `boards/waveshare/esp32p4-touch-lcd-43c/board.json` | 只放该 PCB 和外设组合特有的硬件事实 |
+| 共享构建与板表代码生成 | `tools/build.py`、`tools/build_3_0.py`、`tools/generate_3_0_config.py` | 校验清单并生成板表与 SDK 默认配置 |
+| H5、AI、设备呼叫和微信 VoIP 业务状态 | `core/`、`common/` | 纯 C 状态机与资源仲裁，不含芯片或器件名 |
+| 屏幕显示、触摸、音频、摄像头与 Hosted 驱动 | `hal/drivers/`、`port/esp-idf/` | ST7701、GT911、ES8311/ES7210、OV5647 CSI 与 C6 SDIO |
+| 共享固件入口与 `factory-dual-ota` 烧录规则 | `firmware/esp-idf/app/` | 保持 `ota_0 (0x200000)` 写入与 `factory (0x10000)` 保护 |
+| 回归测试和构建约束 | `tests/`、`tools/tests/` | 修改行为时先补失败用例，再改实现 |
 
 ### 推荐修改顺序
 
 1. 先读根目录 [`AGENTS.md`](../../../AGENTS.md)、[`ARCHITECTURE.md`](../../../ARCHITECTURE.md)
-   和[测试说明](../../../tests/README.md)，确认改动属于产品、服务、平台还是板级代码。
-2. 修改媒体链路前核对 `board-audio-contract.json`、`board-video-contract.json` 和
-   `platform-media-contract.json`，明确业务类型、流编号、格式和资源预算。
-3. 先修改公共业务接口和主机测试，再接入 P4/C6、摄像头、显示或音频实现。
+   和[测试说明](../../../tests/README.md)，确认改动属于产品、业务、驱动还是板级清单。
+2. 调整板级硬件接线时修改 `boards/waveshare/esp32p4-touch-lcd-43c/board.json`，并运行 `python3 tools/build.py --validate` 核对约束。
+3. 先补齐主机回归测试，再修改实现或重新编译目标固件。
 4. 运行本页“测试”中的命令，最后上板验证双向媒体、会话互斥和资源释放。
 
 ## 编译
@@ -249,10 +237,11 @@ P4 的版本改动记在工程 [`CHANGELOG.md`](../../../firmware/esp-idf/esp32p
 ```bash
 bash tools/setup_esp_idf.sh esp32p4
 . tools/activate_esp_idf.sh
-python3 tools/build.py --board waveshare-esp32p4-touch-lcd-43c-v10
+python3 tools/build.py --board waveshare-esp32p4-touch-lcd-43c-v10 --out <构建输出目录>
 ```
 
-工程目录为 `firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/`。
+共享工程入口为 `firmware/esp-idf/app/`。如需附带出厂 ESP32-C6 更新器镜像，追加
+`--factory-updater <c6-updater.img 路径>`，并在生成目录确认 `flash_args` 将应用写入 `0x200000`。
 
 ## 测试
 
@@ -305,8 +294,8 @@ AI 对话和房间业务期间暂停。首页 AI 图标可开关，框内底色�
 旧版 build.87 与 build.101/103 的 H.264 试验仅作历史对照。双机日志、比较条件和限制见
 [通话诊断记录](../../development/MEDIA_PIPELINE_DIAGNOSTICS.md)及[视频性能记录](../../product/P4_VIDEO_PERFORMANCE.md)。
 
-板级配置位于 `boards/waveshare/esp32p4-touch-lcd-43c/`；硬件事实和证据等级见工程
-`hardware-ir.json`。
+板级配置位于 `boards/waveshare/esp32p4-touch-lcd-43c/board.json`；硬件事实和证据等级见
+[`hardware-ir.json`](hardware-ir.json)。
 
 ## 串口配置时间服务器
 

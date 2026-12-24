@@ -3,10 +3,19 @@
 #include "xiaotai/port/i2c.h"
 #include "xiaotai/port/spi.h"
 #include "xiaotai/port/gpio.h"
+#include "xiaotai/port/kv.h"
+#include "xiaotai/port/kv_ro.h"
 #include "xiaotai/port/pwm.h"
 #include "xiaotai/port/os.h"
 
-enum { BUS_BYTES = 4092, BUS_PINS = 96, BUS_PORTS = 4, BUS_VIRTUAL = 64, PWM_LIMIT = 40000 };
+enum {
+    BUS_BYTES = 4092,
+    BUS_PINS = 96,
+    BUS_PORTS = 4,
+    BUS_VIRTUAL = 64,
+    PWM_LIMIT = 40000,
+    BUS_KV_RO_LIMIT = XIAOTAI_KV_VALUE_MAX,
+};
 typedef struct {
     int64_t start;
     uint32_t ms;
@@ -63,6 +72,7 @@ int bus_unwatch(uint32_t pin, bus_budget);
 int bus_wave_set(xiaotai_pwm_t *, uint32_t, uint32_t, uint32_t *, uint32_t *);
 int bus_wave_stop(xiaotai_pwm_t *);
 extern const xiaotai_gpio_ops_t bus_gpio;
+extern const xiaotai_kv_ro_ops_t bus_kv_ro;
 extern const xiaotai_pwm_ops_t bus_pwm;
 extern const xiaotai_i2c_ops_t bus_i2c;
 extern const xiaotai_spi_ops_t bus_spi;

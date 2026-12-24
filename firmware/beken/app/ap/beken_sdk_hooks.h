@@ -14,7 +14,6 @@ extern "C" {
 
 void xiaotai_beken_pre_assembly_boot(void);
 const xiaotai_chip_cap_t *xiaotai_beken_chip_query(uint32_t id);
-xiaotai_err_t xiaotai_beken_gpio_set_pull(uint32_t pin, bool pullup);
 xiaotai_err_t xiaotai_beken_dual_eye_panel_init(uint32_t left_bus, int left_reset, int left_dc,
                                                 uint32_t right_bus, int right_reset, int right_dc);
 xiaotai_err_t xiaotai_beken_camera_request_keyframe(xiaotai_stream_t *stream);

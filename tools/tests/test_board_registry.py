@@ -35,15 +35,19 @@ class BoardRegistryTest(unittest.TestCase):
 
     def test_registered_models_match_catalog(self):
         catalog = {"lckfb-esp32s3": "lckfb-esp32s3",
-                   "m5stack-cores3-lite": "m5stack-esp32s3-cores3-lite",
-                   "waveshare-esp32p4-touch-lcd-43c-v10": "waveshare-p4-4.3"}
+                   "m5stack-cores3-lite": "m5stack-esp32s3-cores3-lite"}
         root = Path(__file__).resolve().parents[2]
-        beken_v2_seen = set()
+        v2_shared_seen = set()
         for board in load_boards(root):
             if board.id in ("lckfb-bk7258", "mgkfb-bk7258"):
                 self.assertEqual(board.data["schema_version"], 2)
                 self.assertEqual(board.project_dir, "firmware/beken/app")
-                beken_v2_seen.add(board.id)
+                v2_shared_seen.add(board.id)
+                continue
+            if board.id == "waveshare-esp32p4-touch-lcd-43c-v10":
+                self.assertEqual(board.data["schema_version"], 2)
+                self.assertEqual(board.project_dir, "firmware/esp-idf/app")
+                v2_shared_seen.add(board.id)
                 continue
             project = root / board.project_dir
             cmake = project / ("ap/CMakeLists.txt" if board.data["platform"] == "beken"
@@ -51,7 +55,8 @@ class BoardRegistryTest(unittest.TestCase):
             if board.id in catalog:
                 self.assertIn(f'set(XIAOTAI_BOARD_MODEL "{catalog.pop(board.id)}")',
                               cmake.read_text(encoding="utf-8"))
-        self.assertEqual(beken_v2_seen, {"lckfb-bk7258", "mgkfb-bk7258"})
+        self.assertEqual(v2_shared_seen,
+                         {"lckfb-bk7258", "mgkfb-bk7258", "waveshare-esp32p4-touch-lcd-43c-v10"})
         self.assertFalse(catalog)
 
     def test_stock_s3_spec_matches_board_driver_configuration(self):

@@ -1,26 +1,5 @@
 [
   {
-    "rule": "CR-01",
-    "path": "firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/",
-    "issue": 160,
-    "reason": "2.x 遗留按板固件工程目录存量 CR-01（跨层与 2.x 目录依赖），按目录按规则过渡登记",
-    "remove_when": "完成 #160 迁入共享工程并删除该按板固件目录"
-  },
-  {
-    "rule": "CR-03",
-    "path": "firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/",
-    "issue": 160,
-    "reason": "2.x 遗留按板固件工程目录存量 CR-03（云端路径/Topic 或底层传输调用），按目录按规则过渡登记",
-    "remove_when": "完成 #160 迁入共享工程并删除该按板固件目录"
-  },
-  {
-    "rule": "CR-04",
-    "path": "firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/",
-    "issue": 160,
-    "reason": "2.x 遗留按板固件工程目录存量 CR-04（TiRTC 头文件或符号调用），按目录按规则过渡登记",
-    "remove_when": "完成 #160 迁入共享工程并删除该按板固件目录"
-  },
-  {
     "rule": "CR-05",
     "path": "boards/lckfb/esp32s3/",
     "issue": 156,
@@ -114,15 +93,6 @@
     "issue": 178,
     "reason": "界面契约（app/contract/）尚未落地，① 过渡期直接引用 ② 业务头，见 #178",
     "remove_when": "完成 #178 落地界面契约公开头并改为只消费界面契约后删除"
-  },
-  {
-    "rule": "CR-01",
-    "path": "boards/waveshare/esp32p4-touch-lcd-43c/board_config.h",
-    "target": "platforms/esp-idf/waveshare_p4/board_defaults.h",
-    "count": 1,
-    "issue": 160,
-    "reason": "2.x P4 板级配置头仍引用 platforms/ 目录",
-    "remove_when": "完成 #160 迁入共享工程后删除 board_config.h"
   },
   {
     "rule": "CR-01",
@@ -684,15 +654,6 @@
   },
   {
     "rule": "CR-05",
-    "path": "hal/drivers/esp-idf/button_gpio.c",
-    "target": "driver/gpio.h",
-    "count": 1,
-    "issue": 174,
-    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
-    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
-  },
-  {
-    "rule": "CR-05",
     "path": "hal/drivers/esp-idf/display_co5300.c",
     "target": "driver/i2c_master.h",
     "count": 1,
@@ -884,24 +845,6 @@
     "rule": "CR-05",
     "path": "hal/drivers/esp-idf/i2c_bus.c",
     "target": "driver/i2c_master.h",
-    "count": 1,
-    "issue": 174,
-    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
-    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
-  },
-  {
-    "rule": "CR-05",
-    "path": "hal/drivers/esp-idf/network_wifi.c",
-    "target": "nvs.h",
-    "count": 1,
-    "issue": 174,
-    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
-    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
-  },
-  {
-    "rule": "CR-05",
-    "path": "hal/drivers/esp-idf/network_wifi.c",
-    "target": "nvs_flash.h",
     "count": 1,
     "issue": 174,
     "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
