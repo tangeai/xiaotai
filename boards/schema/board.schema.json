@@ -162,6 +162,27 @@
       }
     },
     {
+      "if": {
+        "required": ["keys"],
+        "properties": {"keys": {"contains": {"$ref": "#/$defs/readableKey"}}}
+      },
+      "then": {
+        "properties": {
+          "capabilities": {"contains": {"const": "buttons"}},
+          "peripherals": {
+            "required": ["buttons"],
+            "properties": {"buttons": {"properties": {"presence": {"enum": ["optional", "required"]}}}}
+          }
+        },
+        "if": {
+          "properties": {
+            "peripherals": {"properties": {"buttons": {"required": ["count"], "properties": {"count": {"const": 1}}}}}
+          }
+        },
+        "then": {"properties": {"keys": {"contains": {"$ref": "#/$defs/readableKey"}, "maxContains": 1}}}
+      }
+    },
+    {
       "if": {"required": ["tier"], "properties": {"tier": {"const": "T3"}}},
       "then": {"properties": {"capabilities": {"contains": {"const": "camera-h264"}}}}
     },
@@ -823,6 +844,11 @@
       "then": {"required": ["kind"]}
     },
     "touch": {"$ref": "#/$defs/device", "unevaluatedProperties": false},
+    "readableKey": {
+      "description": "Only software-readable keys consume a button input. Hardware-only keys do not.",
+      "required": ["software_readable"],
+      "properties": {"software_readable": {"const": true}}
+    },
     "key": {
       "type": "object",
       "additionalProperties": false,

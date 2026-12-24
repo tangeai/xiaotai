@@ -159,9 +159,44 @@ class Bk7258Schema(unittest.TestCase):
         for keys in ([dict(boot, software_readable=False)], [{**reset, "as": "main"}],
                      [dict(reset, software_readable=True)], [dict(main, role="system")],
                      [dict(main, name="volume_up")], [main, main], [boot, main],
-                     [boot, dict(boot, name="power")], [boot, {**boot, "as": "call"}]):
+                     [boot, dict(boot, name="power")], [{**boot, "as": "call"}], [{**main, "as": "main"}]):
             with self.subTest(keys=keys):
-                self.assertFalse(self.validator.is_valid(dict(self.lckfb, keys=keys)))
+                self.assertFalse(self.validator.is_valid(dict(self.mgkfb, keys=keys)))
+        for name in ("power", "boot"):
+            key = dict(reset, name=name)
+            keys = [key, dict(key, software_readable=True)]
+            self.assertFalse(self.validator.is_valid(dict(self.mgkfb, keys=keys)))
+
+    def test_readable_keys_require_buttons_capability_and_peripheral(self):
+        board = read(ROOT / "boards/xmini/c3-v3-v3/board.json")
+        del board["wiring"]["devices"]["buttons"]
+        main = {"name": "main", "role": "user", "software_readable": True}
+        power = {"name": "power", "role": "system", "software_readable": False}
+        reset = dict(power, name="reset")
+        boot = {**power, "name": "boot", "software_readable": True, "as": "main"}
+        for capability, presence in ((False, "absent"), (False, "required"), (True, "absent"), (True, None)):
+            case = copy.deepcopy(board)
+            if not capability:
+                case["capabilities"].remove("buttons")
+            if presence is None:
+                del case["peripherals"]["buttons"]
+            else:
+                case["peripherals"]["buttons"] = {"presence": presence}
+            if not capability and presence == "absent":
+                self.validator.validate(dict(case, keys=[power, reset]))
+            for key in (main, boot, dict(power, software_readable=True)):
+                with self.subTest(capability=capability, presence=presence, key=key):
+                    self.assertFalse(self.validator.is_valid(dict(case, keys=[reset, key])))
+
+    def test_single_button_counts_only_readable_keys(self):
+        reset = {"name": "reset", "role": "system", "software_readable": False}
+        main = {"name": "main", "role": "user", "software_readable": True}
+        call = dict(main, name="call")
+        for board in (self.lckfb, read(HERE / "fixtures/ace86s-br28.json")):
+            with self.subTest(board=board["id"]):
+                self.validator.validate(dict(board, keys=[reset, main]))
+                self.assertFalse(self.validator.is_valid(dict(board, keys=[main, call])))
+        self.validator.validate(dict(self.mgkfb, keys=[main, call, dict(main, name="ptt")]))
 
     def test_touchless_mgkfb_and_decoupled_touch(self):
         self.validator.validate(self.lckfb)
