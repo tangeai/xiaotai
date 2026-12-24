@@ -80,6 +80,10 @@ static atomic_uint s_last_sent_video_stream;
 static atomic_uint s_last_sent_audio_ts;
 static atomic_uint s_last_sent_video_ts;
 static atomic_bool s_last_sent_video_key;
+static atomic_uint s_sub_audio_calls;
+static atomic_uint s_last_sub_audio_stream;
+static atomic_bool s_last_sub_audio_on;
+static atomic_int s_sub_audio_err;
 
 /* Wrapped xiaotai_media_take / xiaotai_media_submit instrumentation */
 static atomic_uint s_take_calls;
@@ -340,6 +344,18 @@ static xiaotai_err_t rtc_send_cb(void *self, xiaotai_rtc_conn_t conn, const xiao
     return XIAOTAI_OK;
 }
 
+static xiaotai_err_t rtc_subscribe_audio_cb(void *self, xiaotai_rtc_conn_t conn,
+                                            uint8_t stream, bool on, int *detail)
+{
+    (void)self;
+    (void)conn;
+    *detail = 0;
+    atomic_store(&s_last_sub_audio_stream, stream);
+    atomic_store(&s_last_sub_audio_on, on);
+    atomic_fetch_add(&s_sub_audio_calls, 1U);
+    return (xiaotai_err_t)atomic_load(&s_sub_audio_err);
+}
+
 xiaotai_rtc_backend_t xiaotai_rtc_tirtc(const xiaotai_rtc_tirtc_config_t *config)
 {
     static const xiaotai_rtc_backend_ops_t ops = {
@@ -350,6 +366,7 @@ xiaotai_rtc_backend_t xiaotai_rtc_tirtc(const xiaotai_rtc_tirtc_config_t *config
         .connect_service = rtc_connect_service_cb,
         .disconnect = rtc_disconnect_cb,
         .send = rtc_send_cb,
+        .subscribe_audio = rtc_subscribe_audio_cb,
     };
     s_rtc_cfg = *config;
     return (xiaotai_rtc_backend_t){.ops = &ops, .self = &s_rtc_cfg};
@@ -766,6 +783,85 @@ int main(void)
         expect_rtc(g, RTC(ENDED));
         expect_rtc(g, RTC(CLOSED));
     }
+
+    /* ---- Case 9: H5 live_view asymmetric audio (uplink 10, subscribed downlink 14) ---- */
+    atomic_store(&s_sub_audio_calls, 0U);
+    atomic_store(&s_sub_audio_err, (int)XIAOTAI_OK);
+    assert(CS(rtc_start)(s, RTC(LISTEN), 13) == XIAOTAI_OK);
+    expect_rtc(13, RTC(READY));
+    assert(pump.start(13, 10, 11) == XIAOTAI_OK);
+    atomic_store(&s_accept_inbound, true);
+    s_rtc_cfg.wake(s_rtc_cfg.wake_ctx);
+    expect_rtc(13, RTC(CONNECTED));
+
+    /* Subscribe H5 downlink intercom stream 14 while uplink stays on stream 10. */
+    assert(CS(rtc_subscribe_audio)(s, 13, 14, true) == XIAOTAI_OK);
+    assert(atomic_load(&s_sub_audio_calls) == 1U);
+    assert(atomic_load(&s_last_sub_audio_stream) == 14U && atomic_load(&s_last_sub_audio_on));
+
+    /* Uplink audio MUST still go out on stream 10. */
+    const unsigned sent_a_h5 = atomic_load(&s_sent_audio);
+    atomic_store(&s_take_supply_audio, true);
+    wait_u32(&s_sent_audio, sent_a_h5 + 1U);
+    assert(atomic_load(&s_last_sent_audio_stream) == 10U);
+
+    /* Downlink audio on subscribed stream 14 MUST reach xiaotai_media_submit. */
+    const unsigned sub_a_h5 = atomic_load(&s_submit_audio);
+    atomic_store(&s_down_audio_stream, 14U);
+    atomic_store(&s_inject_down_audio, true);
+    s_rtc_cfg.wake(s_rtc_cfg.wake_ctx);
+    wait_u32(&s_submit_audio, sub_a_h5 + 1U);
+    assert(atomic_load(&s_last_submit_gen) == 13U);
+
+    /* Stray downlink audio on stream 10 MUST be ignored while stream 14 is subscribed. */
+    const unsigned sub_a_before_stray = atomic_load(&s_submit_audio);
+    atomic_store(&s_down_audio_stream, 10U);
+    atomic_store(&s_inject_down_audio, true);
+    s_rtc_cfg.wake(s_rtc_cfg.wake_ctx);
+    xiaotai_delay_ms(40U);
+    assert(atomic_load(&s_submit_audio) == sub_a_before_stray);
+
+    /* Unsubscribe stream 14: subsequent stream 14 frames MUST be dropped. */
+    assert(CS(rtc_subscribe_audio)(s, 13, 14, false) == XIAOTAI_OK);
+    assert(atomic_load(&s_sub_audio_calls) == 2U);
+    assert(atomic_load(&s_last_sub_audio_stream) == 14U && !atomic_load(&s_last_sub_audio_on));
+    atomic_store(&s_down_audio_stream, 14U);
+    atomic_store(&s_inject_down_audio, true);
+    s_rtc_cfg.wake(s_rtc_cfg.wake_ctx);
+    xiaotai_delay_ms(40U);
+    assert(atomic_load(&s_submit_audio) == sub_a_before_stray);
+
+    assert(pump.stop(13) == XIAOTAI_OK);
+    stop_rtc_and_drain(s, 13);
+    expect_rtc(13, RTC(ENDED));
+    expect_rtc(13, RTC(CLOSED));
+
+    /* Failed subscribe on gen 14 must NOT alter fallback downlink routing; fresh gen starts unsubscribed. */
+    atomic_store(&s_sub_audio_calls, 0U);
+    atomic_store(&s_sub_audio_err, (int)XIAOTAI_FAIL);
+    assert(CS(rtc_start)(s, RTC(LISTEN), 14) == XIAOTAI_OK);
+    expect_rtc(14, RTC(READY));
+    assert(pump.start(14, 10, 11) == XIAOTAI_OK);
+    atomic_store(&s_accept_inbound, true);
+    s_rtc_cfg.wake(s_rtc_cfg.wake_ctx);
+    expect_rtc(14, RTC(CONNECTED));
+    assert(CS(rtc_subscribe_audio)(s, 14, 14, true) == XIAOTAI_FAIL);
+    const unsigned sub_a_g14 = atomic_load(&s_submit_audio);
+    atomic_store(&s_down_audio_stream, 14U);
+    atomic_store(&s_inject_down_audio, true);
+    s_rtc_cfg.wake(s_rtc_cfg.wake_ctx);
+    xiaotai_delay_ms(40U);
+    assert(atomic_load(&s_submit_audio) == sub_a_g14);
+    atomic_store(&s_down_audio_stream, 10U);
+    atomic_store(&s_inject_down_audio, true);
+    s_rtc_cfg.wake(s_rtc_cfg.wake_ctx);
+    wait_u32(&s_submit_audio, sub_a_g14 + 1U);
+    assert(atomic_load(&s_last_submit_gen) == 14U);
+    atomic_store(&s_sub_audio_err, (int)XIAOTAI_OK);
+    assert(pump.stop(14) == XIAOTAI_OK);
+    stop_rtc_and_drain(s, 14);
+    expect_rtc(14, RTC(ENDED));
+    expect_rtc(14, RTC(CLOSED));
 
     assert(CS(session_destroy)(&s) == XIAOTAI_OK);
     xiaotai_http_host_set_responder(NULL, NULL, false);

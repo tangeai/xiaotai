@@ -108,6 +108,9 @@ typedef struct {
     uint32_t fg_activity_id;
     xiaotai_video_mode_t call_video_mode;
     xiaotai_video_mode_t view_video_mode;
+    bool view_playback_disabled;
+    bool view_audio_playback;
+    bool view_audio_subscribed;
     uint64_t call_rtc_gen;
     uint64_t fg_rtc_gen;
     uint64_t draining_rtc_gen;

@@ -97,6 +97,7 @@ typedef struct {
     atomic_bool business_held;
     atomic_bool slot_occupied;
     bool block_sub_audio;
+    bool revoke_in_sub_audio;
     xiaotai_signal_t sub_audio_entered;
     xiaotai_signal_t sub_audio_release;
     bool sub_audio_sigs_ready;
@@ -336,6 +337,13 @@ static xiaotai_err_t fc_rtc_subscribe_audio(xiaotai_cloud_service_session *s, ui
     g_cloud.last_sub_audio_stream = stream;
     g_cloud.last_sub_audio_on = on;
     if (g_cloud.simulate_business_slot) atomic_store(&g_cloud.business_held, true);
+    if (g_cloud.revoke_in_sub_audio && on) {
+        g_cloud.revoke_in_sub_audio = false;
+        const xiaotai_activity_t call = {.name = "call", .resources = XIAOTAI_RESOURCE_LINK};
+        uint32_t id = 0U;
+        assert(xiaotai_activity_begin(&call, &id) == XIAOTAI_OK);
+        xiaotai_activity_end(id);
+    }
     if (g_cloud.block_sub_audio && g_cloud.sub_audio_sigs_ready) {
         xiaotai_signal_give(&g_cloud.sub_audio_entered);
         (void)xiaotai_signal_take(&g_cloud.sub_audio_release, 3000U);
@@ -458,6 +466,8 @@ typedef struct {
     uint8_t down;
     xiaotai_video_mode_t preferred, prepared;
     bool check_view;
+    bool last_decode_audio;
+    bool last_playback;
     bool end_in_pump;
     bool revoke_in_start;
     bool enforce_monotonic_media_gen;
@@ -488,13 +498,15 @@ static xiaotai_media_status_t fm_prepare(uint64_t generation, const xiaotai_medi
 {
     if (g_media.check_view) {
         assert(snap_now().view.state == XIAOTAI_UI_SESSION_CONNECTING && generation == g_cloud.last_rtc_gen);
-        assert(config->capture && config->transmit && !config->decode_audio && !config->playback);
+        assert(config->capture && config->transmit && config->decode_audio && config->playback);
         assert(config->video == XIAOTAI_VIDEO_H264 && policy == XIAOTAI_PLAYBACK_DEFAULT && profile == XIAOTAI_H264_LIVE);
         const xiaotai_cloud_service_rtc_event ev = {.generation = generation, .state = XIAOTAI_CLOUD_SERVICE_RTC_CONNECTED};
         assert(xiaotai_live_feed_rtc_event(&ev) == XIAOTAI_OK);
     }
     g_media.down = config->down_video;
     g_media.prepared = config->video;
+    g_media.last_decode_audio = config->decode_audio;
+    g_media.last_playback = config->playback;
     ++g_media.prepare_calls;
     if (pause_at == CALL_PREPARE) {
         assert(g_cloud.rtc_sub_audio_calls == 1 && g_cloud.last_cmd_word == 0x2000);
@@ -2433,8 +2445,19 @@ static void test_reg_p0_3_reset_waits_for_slow_ai_io(void)
 
 void view_devices_init(void);
 void view_use_jpeg(void);
+void view_reset_media_stats(void);
+void view_set_speaker_present(bool present);
 void view_assert_inactive(uint64_t generation);
 unsigned view_video_frames(void);
+unsigned view_audio_frames(void);
+unsigned view_speaker_writes(void);
+unsigned view_speaker_nonzero_pcm(void);
+unsigned view_speaker_volume(void);
+bool view_speaker_muted(void);
+bool view_speaker_enabled(void);
+unsigned view_speaker_opens(void);
+unsigned view_speaker_closes(void);
+int view_inject_downlink_pcma(uint64_t generation, uint8_t alaw_byte);
 
 static void view_post(uint8_t action, uint64_t gen)
 {
@@ -2450,7 +2473,7 @@ static void view_connected(uint64_t rtc)
     settle();
 }
 
-static uint32_t call_resources;
+static uint32_t call_resources, view_resources;
 static bool deny_call;
 xiaotai_err_t __real_xiaotai_activity_begin(const xiaotai_activity_t *, uint32_t *);
 xiaotai_err_t __wrap_xiaotai_activity_begin(const xiaotai_activity_t *act, uint32_t *id)
@@ -2458,6 +2481,8 @@ xiaotai_err_t __wrap_xiaotai_activity_begin(const xiaotai_activity_t *act, uint3
     if (!strcmp(act->name, "call")) {
         call_resources = act->resources;
         if (deny_call) return XIAOTAI_ERR_BUSY;
+    } else if (!strcmp(act->name, "view")) {
+        view_resources = act->resources;
     }
     return __real_xiaotai_activity_begin(act, id);
 }
@@ -3401,6 +3426,7 @@ static void test_room_busy_retry_without_reset(enum view_pause point)
 static void test_view_frames(void)
 {
     view_devices_init();
+    view_reset_media_stats();
     xiaotai_framework_reset();
     xiaotai_live_reset();
     xiaotai_live_pump_t pump;
@@ -3413,25 +3439,110 @@ static void test_view_frames(void)
     const xiaotai_live_media_ops_t media = xiaotai_live_media_ops_production();
     xiaotai_live_set_media(&media);
     assert(reg_module_init() == XIAOTAI_OK);
+    xiaotai_ui_request_t vol = make_req(XIAOTAI_UI_SET_OUTPUT, 0);
+    vol.value = 80U;
+    vol.muted = 0U;
+    assert(xiaotai_ui_post(&vol) == XIAOTAI_OK);
+    settle();
+
     for (unsigned i = 0; i < 2; ++i) {
         if (i) view_use_jpeg();
+        const unsigned sub_before = g_cloud.rtc_sub_audio_calls;
         view_post(XIAOTAI_UI_VIEW_OPEN, 0);
         assert(snap_now().view.state == XIAOTAI_UI_SESSION_CONNECTING);
         view_assert_inactive(g_cloud.last_rtc_gen);
         assert(view_video_frames() == 0);
         view_connected(g_cloud.last_rtc_gen);
         assert(snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE);
+        assert(g_cloud.rtc_sub_audio_calls == sub_before + 1U);
+        assert(g_cloud.last_sub_audio_stream == 14U && g_cloud.last_sub_audio_on);
+
+        /* Inject real 8kHz G.711 A-law downlink frames (0x80 decodes to non-zero PCM16). */
+        const unsigned writes_before = view_speaker_writes();
+        const unsigned nonzero_before = view_speaker_nonzero_pcm();
+        assert(view_inject_downlink_pcma(g_cloud.last_rtc_gen, 0x80U) == 0);
+        assert(view_inject_downlink_pcma(g_cloud.last_rtc_gen, 0x80U) == 0);
+
         const int64_t deadline = xiaotai_time_us() + 2000000;
-        while (view_video_frames() < 3 && xiaotai_time_us() < deadline) xiaotai_delay_ms(5);
-        fprintf(stderr, "view %s before=0 active=%u\n", i ? "MJPEG" : "H264", view_video_frames());
-        assert(view_video_frames() >= 3);
+        while ((view_video_frames() < 3 || view_audio_frames() < 1 ||
+                view_speaker_writes() < writes_before + 2U ||
+                view_speaker_nonzero_pcm() <= nonzero_before) &&
+               xiaotai_time_us() < deadline) {
+            xiaotai_delay_ms(5);
+        }
+        fprintf(stderr, "view %s before=0 active=%u audio_up=%u spk_writes=%u spk_nz=%u\n",
+                i ? "MJPEG" : "H264", view_video_frames(), view_audio_frames(),
+                view_speaker_writes(), view_speaker_nonzero_pcm());
+        assert(view_video_frames() >= 3 && view_audio_frames() >= 1);
+        assert(view_speaker_writes() >= writes_before + 2U && view_speaker_nonzero_pcm() > nonzero_before);
+        assert(view_speaker_enabled() && !view_speaker_muted() && view_speaker_volume() == 80U);
+
+        /* Mute and unmute mid-session without crashing or disrupting video/uplink audio. */
+        if (i == 0) {
+            vol.value = 80U;
+            vol.muted = 1U;
+            assert(xiaotai_ui_post(&vol) == XIAOTAI_OK);
+            settle();
+            const unsigned w_mute = view_speaker_writes();
+            assert(view_inject_downlink_pcma(g_cloud.last_rtc_gen, 0x80U) == 0);
+            const int64_t m_dl = xiaotai_time_us() + 1000000;
+            while (view_speaker_writes() <= w_mute && xiaotai_time_us() < m_dl) xiaotai_delay_ms(5);
+            assert(view_speaker_writes() > w_mute && view_speaker_muted() && view_speaker_volume() == 0U);
+
+            vol.value = 70U;
+            vol.muted = 0U;
+            assert(xiaotai_ui_post(&vol) == XIAOTAI_OK);
+            settle();
+            const unsigned w_unmute = view_speaker_writes();
+            assert(view_inject_downlink_pcma(g_cloud.last_rtc_gen, 0x80U) == 0);
+            const int64_t u_dl = xiaotai_time_us() + 1000000;
+            while (view_speaker_writes() <= w_unmute && xiaotai_time_us() < u_dl) xiaotai_delay_ms(5);
+            assert(view_speaker_writes() > w_unmute && !view_speaker_muted() && view_speaker_volume() == 70U);
+            vol.value = 80U;
+            assert(xiaotai_ui_post(&vol) == XIAOTAI_OK);
+            settle();
+        }
+
         view_post(XIAOTAI_UI_VIEW_CLOSE, snap_now().view.generation);
+        assert(g_cloud.rtc_sub_audio_calls == sub_before + 2U);
+        assert(g_cloud.last_sub_audio_stream == 14U && !g_cloud.last_sub_audio_on);
+        assert(!view_speaker_enabled() && view_speaker_opens() == view_speaker_closes());
         view_assert_inactive(g_cloud.last_rtc_gen);
         unsigned stopped = view_video_frames();
+        unsigned spk_stopped = view_speaker_writes();
         xiaotai_delay_ms(80);
-        assert(view_video_frames() == stopped);
+        assert(view_video_frames() == stopped && view_speaker_writes() == spk_stopped);
         fprintf(stderr, "view %s after stop delta=0\n", i ? "MJPEG" : "H264");
     }
+
+    /* Hardware without speaker / playback capability disabled: safe degradation
+     * preserves live_view video + uplink audio without claiming AUDIO_OUT or subscribing 14. */
+    view_set_speaker_present(false);
+    live_set_view_playback_capable(false);
+    const unsigned sub_no_spk = g_cloud.rtc_sub_audio_calls;
+    const unsigned opens_no_spk = view_speaker_opens();
+    const unsigned vid_no_spk = view_video_frames();
+    const unsigned aud_no_spk = view_audio_frames();
+    view_resources = 0U;
+    view_post(XIAOTAI_UI_VIEW_OPEN, 0);
+    assert((view_resources & XIAOTAI_RESOURCE_AUDIO_OUT) == 0U);
+    view_connected(g_cloud.last_rtc_gen);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE);
+    assert(g_cloud.rtc_sub_audio_calls == sub_no_spk);
+    assert(view_speaker_opens() == opens_no_spk);
+    /* Stray downlink PCMA must be cleanly rejected (INACTIVE), never crash. */
+    assert(view_inject_downlink_pcma(g_cloud.last_rtc_gen, 0x80U) == 2 /* XIAOTAI_FRAME_INACTIVE */);
+    const int64_t ns_dl = xiaotai_time_us() + 2000000;
+    while ((view_video_frames() < vid_no_spk + 3U || view_audio_frames() < aud_no_spk + 1U) &&
+           xiaotai_time_us() < ns_dl) {
+        xiaotai_delay_ms(5);
+    }
+    assert(view_video_frames() >= vid_no_spk + 3U && view_audio_frames() >= aud_no_spk + 1U);
+    view_post(XIAOTAI_UI_VIEW_CLOSE, snap_now().view.generation);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE);
+    assert(g_cloud.rtc_sub_audio_calls == sub_no_spk);
+    view_set_speaker_present(true);
+    live_set_view_playback_capable(true);
 }
 
 static void test_view_start(void)
@@ -3519,6 +3630,215 @@ static void test_view_start(void)
     view_post(XIAOTAI_UI_VIEW_CLOSE, snap_now().view.generation);
 }
 
+typedef struct {
+    const char *name;
+    uint32_t resources;
+    xiaotai_err_t err;
+} preempt_job_ctx_t;
+
+static void preempt_on_owner(void *ctx)
+{
+    preempt_job_ctx_t *job = (preempt_job_ctx_t *)ctx;
+    const xiaotai_activity_t act = {.name = job->name, .resources = job->resources};
+    uint32_t id = 0U;
+    job->err = xiaotai_activity_begin(&act, &id);
+    if (job->err == XIAOTAI_OK) xiaotai_activity_end(id);
+}
+
+static void test_view_downlink_intercom(void)
+{
+    /* 1. Normal H5 live_view: claims AUDIO_OUT, prepares decode_audio+playback,
+     *    subscribes stream 14 after media/pump ready, and unsubscribes on close. */
+    boot_env(300, 300);
+    g_cloud.auto_rtc_connect = false;
+    view_resources = 0U;
+    view_post(XIAOTAI_UI_VIEW_OPEN, 0);
+    assert((view_resources & (XIAOTAI_RESOURCE_AUDIO_IN | XIAOTAI_RESOURCE_AUDIO_OUT |
+                              XIAOTAI_RESOURCE_CAMERA | XIAOTAI_RESOURCE_LINK)) ==
+           (XIAOTAI_RESOURCE_AUDIO_IN | XIAOTAI_RESOURCE_AUDIO_OUT |
+            XIAOTAI_RESOURCE_CAMERA | XIAOTAI_RESOURCE_LINK));
+    assert(g_cloud.rtc_sub_audio_calls == 0U);
+    view_connected(g_cloud.last_rtc_gen);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE);
+    assert(g_media.last_decode_audio && g_media.last_playback);
+    assert(g_media.start_calls == 1U && g_asm.pump_starts == 1U);
+    assert(g_cloud.rtc_sub_audio_calls == 1U);
+    assert(g_cloud.last_sub_audio_stream == 14U && g_cloud.last_sub_audio_on);
+
+    view_post(XIAOTAI_UI_VIEW_CLOSE, snap_now().view.generation);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE && !xiaotai_activity_active());
+    assert(g_cloud.rtc_sub_audio_calls == 2U);
+    assert(g_cloud.last_sub_audio_stream == 14U && !g_cloud.last_sub_audio_on);
+    assert(g_asm.pump_stops == 1U && g_media.stop_calls == 1U && g_cloud.rtc_idle_calls == 1U);
+
+    /* 2. Network/RTC disconnect (RTC_ENDED) cleans up pump, media, lease and unsubscribes. */
+    boot_env(300, 300);
+    view_post(XIAOTAI_UI_VIEW_OPEN, 0);
+    const uint64_t ended_rtc = g_cloud.last_rtc_gen;
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE);
+    assert(g_cloud.rtc_sub_audio_calls == 1U && g_cloud.last_sub_audio_stream == 14U && g_cloud.last_sub_audio_on);
+    const xiaotai_cloud_service_rtc_event ended_ev = {
+        .generation = ended_rtc, .state = XIAOTAI_CLOUD_SERVICE_RTC_ENDED, .result = XIAOTAI_FAIL,
+    };
+    assert(xiaotai_live_feed_rtc_event(&ended_ev) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE && !xiaotai_activity_active());
+    assert(g_asm.pump_stops == 1U && g_media.stop_calls == 1U && g_cloud.rtc_idle_calls == 1U);
+    assert(g_cloud.rtc_sub_audio_calls == 2U && !g_cloud.last_sub_audio_on);
+
+    /* 3. Subscribe stream 14 failure rolls back media, pump, RTC and lease (no one-way ACTIVE). */
+    boot_env(300, 300);
+    g_cloud.rtc_sub_audio_err = XIAOTAI_FAIL;
+    view_post(XIAOTAI_UI_VIEW_OPEN, 0);
+    const xiaotai_ui_snapshot_t failed_snap = snap_now();
+    assert(failed_snap.view.state == XIAOTAI_UI_SESSION_IDLE && !xiaotai_activity_active());
+    assert(g_cloud.rtc_sub_audio_calls == 1U && g_cloud.last_sub_audio_stream == 14U);
+    assert(g_asm.pump_starts == 1U && g_asm.pump_stops == 1U);
+    assert(g_media.start_calls == 1U && g_media.stop_calls == 1U);
+    assert(g_cloud.rtc_idle_calls == 1U);
+    xiaotai_live_diagnostics_t diag;
+    xiaotai_live_get_diagnostics(&diag);
+    assert(diag.media_failures == 1U && diag.original_media_status == XIAOTAI_MEDIA_IO &&
+           diag.cleanup_cloud_err == XIAOTAI_FAIL);
+
+    /* 4. Synchronous revocation mid-subscribe cleans up without leaks and recovers cleanly. */
+    boot_env(300, 300);
+    g_cloud.revoke_in_sub_audio = true;
+    view_post(XIAOTAI_UI_VIEW_OPEN, 0);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE && !xiaotai_activity_active());
+    assert(g_asm.pump_stops == 1U && g_media.stop_calls == 1U && g_cloud.rtc_idle_calls == 1U);
+    assert(!g_cloud.last_sub_audio_on);
+    view_post(XIAOTAI_UI_VIEW_OPEN, 0);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE);
+    view_post(XIAOTAI_UI_VIEW_CLOSE, snap_now().view.generation);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE && !xiaotai_activity_active());
+
+    /* 5a. Preemption: active live_view -> incoming device call RINGING (continues) -> ANSWER -> call TALKING. */
+    boot_env(500, 500);
+    view_post(XIAOTAI_UI_VIEW_OPEN, 0);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE);
+    assert(g_cloud.rtc_sub_audio_calls == 1U && g_cloud.last_sub_audio_stream == 14U && g_cloud.last_sub_audio_on);
+    const xiaotai_cloud_service_call_signal dev_in = {
+        .online_generation = 1U, .kind = XIAOTAI_CLOUD_SERVICE_CALL_INCOMING,
+        .room_id = "room-preempt-call", .caller_id = "peer-call", .video = false,
+    };
+    assert(xiaotai_live_feed_call_signal(&dev_in) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE);
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_RINGING);
+    view_post(XIAOTAI_UI_ANSWER, snap_now().call.generation);
+    assert(xiaotai_live_wait_workers_idle(2000U) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE);
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
+    assert(g_media.stop_calls >= 1U && g_asm.pump_stops >= 1U);
+    assert(g_cloud.last_sub_audio_stream == 10U && g_cloud.last_sub_audio_on);
+    view_post(XIAOTAI_UI_HANGUP, snap_now().call.generation);
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_IDLE && !xiaotai_activity_active());
+
+    /* 5b. Preemption: active live_view -> incoming WeChat VoIP -> ANSWER -> wechat TALKING. */
+    boot_env(500, 500);
+    install_extensions(&g_cloud);
+    g_media.preferred = XIAOTAI_VIDEO_H264;
+    view_post(XIAOTAI_UI_VIEW_OPEN, 0);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE);
+    wx_reply(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0U, 9U, false);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE);
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_RINGING);
+    view_post(XIAOTAI_UI_ANSWER, snap_now().call.generation);
+    assert(xiaotai_live_wait_workers_idle(2000U) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE);
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_CONNECTING);
+    assert(g_media.stop_calls >= 1U && g_asm.pump_stops >= 1U);
+    assert(g_cloud.last_sub_audio_stream == 14U && !g_cloud.last_sub_audio_on);
+    feed_wire(g_cloud.last_rtc_gen, 0x2000, "{}");
+    assert(xiaotai_live_wait_workers_idle(2000U) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
+    assert(g_cloud.last_sub_audio_stream == 0U && g_cloud.last_sub_audio_on);
+    view_post(XIAOTAI_UI_HANGUP, snap_now().call.generation);
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_IDLE && !xiaotai_activity_active());
+
+    /* 5c. Preemption into ai_talk: higher-priority ai preempts view (unsub 14, stop media/pump), then AI_START runs. */
+    boot_env(500, 500);
+    g_cloud.auto_ai_handshake = true;
+    view_post(XIAOTAI_UI_VIEW_OPEN, 0);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE);
+    assert(g_cloud.rtc_sub_audio_calls == 1U && g_cloud.last_sub_audio_stream == 14U && g_cloud.last_sub_audio_on);
+    preempt_job_ctx_t p_ai = {.name = "ai", .resources = XIAOTAI_RESOURCE_AUDIO_OUT, .err = XIAOTAI_FAIL};
+    assert(xiaotai_run(preempt_on_owner, &p_ai) == XIAOTAI_OK);
+    settle();
+    assert(p_ai.err == XIAOTAI_OK);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE && !xiaotai_activity_active());
+    assert(g_cloud.rtc_sub_audio_calls == 2U && g_cloud.last_sub_audio_stream == 14U && !g_cloud.last_sub_audio_on);
+    assert(g_media.stop_calls == 1U && g_asm.pump_stops == 1U && g_cloud.rtc_idle_calls == 1U);
+    view_post(XIAOTAI_UI_AI_START, 0);
+    assert(xiaotai_live_wait_workers_idle(2000U) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().ai.state == XIAOTAI_UI_SESSION_ACTIVE);
+    assert(g_cloud.last_sub_audio_stream == 1U && g_cloud.last_sub_audio_on);
+    view_post(XIAOTAI_UI_AI_STOP, snap_now().ai.generation);
+    assert(xiaotai_live_wait_workers_idle(2000U) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().ai.state == XIAOTAI_UI_SESSION_IDLE && !xiaotai_activity_active());
+
+    /* 5d. Preemption into room: higher-priority room preempts view (unsub 14, stop media/pump), then ROOM_JOIN runs. */
+    boot_env(500, 500);
+    g_cloud.assigned_room = (xiaotai_cloud_service_room){
+        .id = "room-preempt-1", .code = "123456", .version = 1, .assigned = true,
+    };
+    view_post(XIAOTAI_UI_VIEW_OPEN, 0);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE);
+    preempt_job_ctx_t p_room = {.name = "room", .resources = XIAOTAI_RESOURCE_AUDIO_OUT, .err = XIAOTAI_FAIL};
+    assert(xiaotai_run(preempt_on_owner, &p_room) == XIAOTAI_OK);
+    settle();
+    assert(p_room.err == XIAOTAI_OK);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE && !xiaotai_activity_active());
+    assert(g_cloud.rtc_sub_audio_calls == 2U && g_cloud.last_sub_audio_stream == 14U && !g_cloud.last_sub_audio_on);
+    assert(g_media.stop_calls == 1U && g_asm.pump_stops == 1U && g_cloud.rtc_idle_calls == 1U);
+    view_post(XIAOTAI_UI_ROOM_JOIN, 0);
+    assert(xiaotai_live_wait_workers_idle(2000U) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().room.state == XIAOTAI_UI_SESSION_CONNECTING);
+    view_post(XIAOTAI_UI_ROOM_LEAVE, snap_now().room.generation);
+    assert(xiaotai_live_wait_workers_idle(2000U) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().room.state == XIAOTAI_UI_SESSION_IDLE && !xiaotai_activity_active());
+
+    /* 6. Safe degradation: playback capability disabled + muted toggle. */
+    boot_env(300, 300);
+    live_set_view_playback_capable(false);
+    view_resources = 0U;
+    view_post(XIAOTAI_UI_VIEW_OPEN, 0);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE);
+    assert((view_resources & XIAOTAI_RESOURCE_AUDIO_OUT) == 0U);
+    assert(!g_media.last_decode_audio && !g_media.last_playback);
+    assert(g_cloud.rtc_sub_audio_calls == 0U);
+    view_post(XIAOTAI_UI_VIEW_CLOSE, snap_now().view.generation);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE && !xiaotai_activity_active());
+    assert(g_cloud.rtc_sub_audio_calls == 0U);
+
+    live_set_view_playback_capable(true);
+    xiaotai_ui_request_t mute_req = make_req(XIAOTAI_UI_SET_OUTPUT, 0);
+    mute_req.value = 0U;
+    mute_req.muted = 1U;
+    assert(xiaotai_ui_post(&mute_req) == XIAOTAI_OK);
+    settle();
+    assert(g_media.muted && g_media.volume == 0U);
+    view_post(XIAOTAI_UI_VIEW_OPEN, 0);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE && g_media.muted);
+    assert(g_cloud.rtc_sub_audio_calls == 1U && g_cloud.last_sub_audio_stream == 14U && g_cloud.last_sub_audio_on);
+    mute_req.value = 75U;
+    mute_req.muted = 0U;
+    assert(xiaotai_ui_post(&mute_req) == XIAOTAI_OK);
+    settle();
+    assert(!g_media.muted && g_media.volume == 75U);
+    view_post(XIAOTAI_UI_VIEW_CLOSE, snap_now().view.generation);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE && !xiaotai_activity_active());
+    puts("  [pass] view_downlink_intercom");
+}
+
 int main(int argc, char **argv)
 {
     const char *only = argc > 1 ? argv[1] : NULL;
@@ -3568,6 +3888,7 @@ int main(int argc, char **argv)
         test_drain_reset(ROOM_LEAVE);
     }
     if (!only || !strcmp(only, "view")) test_view_start();
+    if (!only || !strcmp(only, "view_intercom")) test_view_downlink_intercom();
     if (!only || !strcmp(only, "frames")) test_view_frames();
     if (!only) {
         test_config_and_validation();

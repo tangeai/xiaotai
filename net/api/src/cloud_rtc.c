@@ -95,6 +95,8 @@ typedef struct CloudRtc {
     uint8_t *pool;
     /* Owner only, including inline callbacks. */
     bool delivery_failed, down_need_key, audio_sent, audio_received, video_attempted;
+    bool down_audio_explicit, down_audio_subscribed;
+    uint8_t down_audio_stream;
     int64_t next_send_warning, next_video_warning;
     Notification early[4];
     unsigned count;
@@ -292,6 +294,18 @@ static void execute(Run *r, xiaotai_rtc_backend_t b)
     if (e && e != XIAOTAI_ERR_NOT_SUPPORTED && e != XIAOTAI_ERR_INVALID_STATE &&
         e != XIAOTAI_ERR_NO_MEM && e != XIAOTAI_ERR_TIMEOUT)
         e = XIAOTAI_FAIL;
+    if (q->op == AUDIO && e == XIAOTAI_OK) {
+        if (q->on) {
+            r->down_audio_explicit = true;
+            r->down_audio_subscribed = true;
+            r->down_audio_stream = q->stream;
+        } else if ((r->down_audio_explicit && r->down_audio_stream == q->stream) ||
+                   (!r->down_audio_explicit && q->stream == r->bridge.audio_stream)) {
+            r->down_audio_explicit = true;
+            r->down_audio_subscribed = false;
+            r->down_audio_stream = q->stream;
+        }
+    }
     if (q->op == AUDIO || q->op == VIDEO)
         XIAOTAI_LOGI("rtc", "subscribe stream_id=%u on=%d err=%d", (unsigned)q->stream, q->on, (int)e);
     complete(q, e);
@@ -822,7 +836,10 @@ static void on_frame(void *ctx, xiaotai_rtc_conn_t conn, const xiaotai_rtc_frame
         !r->bridge.downlink || atomic_load(&r->phase) != CONNECTED)
         return;
     Frame f = {.data = data, .size = size, .timestamp_ms = wire->timestamp_ms, .key = wire->key};
-    if (wire->media == XIAOTAI_RTC_MEDIA_AUDIO && wire->stream == r->bridge.audio_stream) {
+    const bool audio_match = r->down_audio_explicit
+        ? (r->down_audio_subscribed && wire->stream == r->down_audio_stream)
+        : (wire->stream == r->bridge.audio_stream);
+    if (wire->media == XIAOTAI_RTC_MEDIA_AUDIO && audio_match) {
         if (!data || !size || size > XIAOTAI_PCMA_DOWN_MAX || wire->codec || wire->key)
             return;
         if (!r->audio_received) {

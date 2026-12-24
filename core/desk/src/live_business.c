@@ -562,6 +562,13 @@ void live_set_video_caps(xiaotai_media_video_capabilities_t caps)
     live_lock_release();
 }
 
+void live_set_view_playback_capable(bool capable)
+{
+    live_lock_acquire();
+    g_live.view_playback_disabled = !capable;
+    live_lock_release();
+}
+
 void xiaotai_live_set_media(const xiaotai_live_media_ops_t *ops)
 {
     xiaotai_media_video_capabilities_t caps = {0};
