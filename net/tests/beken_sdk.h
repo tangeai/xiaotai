@@ -7,7 +7,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-enum { BK_OK, BK_ERR_WIFI_NOT_INIT, BK_ERR_WIFI_STA_NOT_STARTED, BK_ERR_WIFI_AP_NOT_STARTED };
+enum { BK_OK, BK_ERR_EVENT_CB_EXIST, BK_ERR_WIFI_NOT_INIT, BK_ERR_WIFI_STA_NOT_STARTED, BK_ERR_WIFI_AP_NOT_STARTED };
 enum { EVENT_MOD_NETIF, EVENT_MOD_WIFI, NETIF_IF_STA, NETIF_IF_AP };
 enum { EVENT_WIFI_STA_CONNECTED, EVENT_WIFI_STA_DISCONNECTED, EVENT_WIFI_SCAN_DONE, EVENT_NETIF_GOT_IP4 };
 enum {
@@ -19,6 +19,7 @@ enum {
     WIFI_REASON_BEACON_LOST,
     WIFI_REASON_DHCP_TIMEOUT,
     WIFI_REASON_DISCONNECT_BY_APP,
+    WIFI_REASON_DEAUTH_LEAVING,
     WIFI_LINKSTATE_STA_DISCONNECTED,
     WIFI_LINKSTATE_STA_CONNECT_FAILED,
     WIFI_LINKSTATE_STA_CONNECTING,
@@ -71,6 +72,7 @@ typedef struct {
     }
 typedef struct {
     uint8_t bssid[6];
+    char ssid[33];
     int state, rssi, security;
 } wifi_link_status_t;
 typedef struct {
@@ -91,7 +93,10 @@ extern unsigned released_lists;
 extern ip_addr_t servers[2];
 extern unsigned dns_depth, dns_locks, starts, stops;
 extern int scanned, negotiated, link_state;
-extern bool stop_callback;
+extern bool stop_callback, silent_scan, query_failed;
+extern unsigned scan_stops;
+extern int second_security;
+typedef struct { uint32_t scan_id, scan_use_time; } wifi_event_scan_done_t;
 typedef struct { int state, reason_code; } wifi_linkstate_reason_t;
 typedef struct { char ssid[33]; } wifi_scan_config_t;
 #define LWIP_TCPIP_CORE_LOCKING 1
@@ -103,6 +108,7 @@ static inline int bk_event_register_cb(int m, int id, event_cb_t cb, void *p)
 {
     (void)m;
     (void)p;
+    if (callbacks[id] == cb) return BK_ERR_EVENT_CB_EXIST;
     callbacks[id] = cb;
     return 0;
 }
@@ -125,14 +131,16 @@ static inline int bk_wifi_sta_stop(void)
 }
 static inline int bk_wifi_sta_get_linkstate_with_reason(wifi_linkstate_reason_t *info)
 {
+    if (query_failed) return -1;
     info->state = link_state;
     return BK_OK;
 }
 static inline int bk_wifi_sta_get_link_status(wifi_link_status_t *l)
 {
     l->state = WIFI_LINKSTATE_STA_GOT_IP;
+    strcpy(l->ssid, "one");
     l->security = negotiated;
-    l->bssid[0] = 2;
+    l->bssid[0] = second_security ? 4 : 2;
     l->rssi = -54;
     return 0;
 }
@@ -157,15 +165,19 @@ static inline int bk_wifi_ap_start(void) { return 0; }
 static inline int bk_wifi_ap_stop(void) { return 0; }
 static inline int bk_wifi_scan_start(const wifi_scan_config_t *p)
 {
-    if (p) callbacks[EVENT_WIFI_SCAN_DONE](NULL, EVENT_MOD_WIFI, EVENT_WIFI_SCAN_DONE, NULL);
+    if (p && !silent_scan) callbacks[EVENT_WIFI_SCAN_DONE](NULL, EVENT_MOD_WIFI, EVENT_WIFI_SCAN_DONE, NULL);
     return BK_OK;
 }
+static inline int bk_wifi_scan_stop(void) { ++scan_stops; return BK_OK; }
 static inline int bk_wifi_scan_get_result(wifi_scan_result_t *list)
 {
     static wifi_scan_ap_info_t aps[] = {
         {.ssid = ""}, {.ssid = "one", .security = WIFI_SECURITY_WPA2_AES}, {.ssid = "two"}};
     aps[1].security = scanned;
     aps[1].bssid[0] = 2;
+    strcpy(aps[2].ssid, second_security ? "one" : "two");
+    aps[2].security = second_security;
+    aps[2].bssid[0] = 4;
     list->aps = aps;
     list->ap_num = 3;
     return 0;

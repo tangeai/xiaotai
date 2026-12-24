@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "net_platform.h"
 #include "wifi_policy.h"
+#include "xiaotai/net_config.h"
 #include "xiaotai/port/os.h"
 #ifdef NET_WIFI_TEST
 #include "beken_sdk.h"
@@ -25,7 +26,8 @@ static struct {
     net_wifi_flow_t flow;
     xiaotai_net_driver_start_t config;
     bool ap, checking, strict;
-    uint8_t bssid[6];
+    char ssid[XIAOTAI_NET_SSID_MAX + 1];
+    int64_t scan_started;
 } wifi;
 
 static void publish(const xiaotai_net_driver_event_t *e) { wifi.config.emit(wifi.config.emit_ctx, e); }
@@ -107,7 +109,7 @@ static int on_event(void *ctx, event_module_t module, int id, void *data)
 {
     (void)ctx;
     xiaotai_net_driver_event_t e = {0};
-    bool send = false, discard = false;
+    bool send = false;
     if (module == EVENT_MOD_NETIF) {
         const netif_event_got_ip4_t *got = data;
         if (!got || got->netif_if != NETIF_IF_STA)
@@ -128,19 +130,32 @@ static int on_event(void *ctx, event_module_t module, int id, void *data)
         e.gateway_ipv4 = gateway == INADDR_NONE ? 0 : gateway;
         xiaotai_critical_exit(&wifi.lock);
     } else if (id == EVENT_WIFI_SCAN_DONE) {
+        const wifi_event_scan_done_t *done = data;
+        const int64_t now = xiaotai_time_us();
         xiaotai_critical_enter(&wifi.lock);
+        /* CP uses a thread ID, not a per-request scan ID. A scan longer
+         * than the current request started before it. */
+        if (done && done->scan_use_time > now - wifi.scan_started) {
+            xiaotai_critical_exit(&wifi.lock);
+            return BK_OK;
+        }
         if (wifi.checking) {
             wifi.checking = false;
             xiaotai_critical_exit(&wifi.lock);
             return BK_OK;
         }
-        discard = wifi.flow.scan_canceling;
+        if (wifi.flow.scan_canceling) {
+            /* Keep the cancellation visible until the old list is released. */
+            xiaotai_critical_exit(&wifi.lock);
+            discard_scan();
+            xiaotai_critical_enter(&wifi.lock);
+        }
         send = net_wifi_flow_scan_done(&wifi.flow, XIAOTAI_OK, &e);
         xiaotai_critical_exit(&wifi.lock);
     } else {
         xiaotai_critical_enter(&wifi.lock);
         const uint32_t token = wifi.flow.join;
-        const bool strict = wifi.strict, leaving = wifi.flow.leaving;
+        const bool strict = wifi.strict, leaving = wifi.flow.leaving, associated = wifi.flow.associated;
         xiaotai_critical_exit(&wifi.lock);
         if (!token) return BK_OK;
         if (id == EVENT_WIFI_STA_CONNECTED && data && !leaving) {
@@ -149,7 +164,7 @@ static int on_event(void *ctx, event_module_t module, int id, void *data)
             bool valid = !strict || (bk_wifi_sta_get_link_status(&link) == BK_OK && secure_mode(link.security));
             xiaotai_critical_enter(&wifi.lock);
             if (token == wifi.flow.join && !wifi.flow.leaving) {
-                if (!valid || (strict && memcmp(link.bssid, wifi.bssid, sizeof wifi.bssid)))
+                if (!valid || (strict && strncmp(link.ssid, wifi.ssid, sizeof wifi.ssid)))
                     send = net_wifi_flow_lost(&wifi.flow, XIAOTAI_NET_LOSS_SECURITY, 0, &e);
                 else
                     send = net_wifi_flow_joined(&wifi.flow, (const uint8_t *)ap->ssid,
@@ -164,18 +179,17 @@ static int on_event(void *ctx, event_module_t module, int id, void *data)
              * attempt must not terminate a new association. */
             if (!leaving) {
                 wifi_linkstate_reason_t current = {0};
-                if (!lost || reason == WIFI_REASON_DISCONNECT_BY_APP ||
-                    bk_wifi_sta_get_linkstate_with_reason(&current) != BK_OK ||
-                    (current.state != WIFI_LINKSTATE_STA_DISCONNECTED &&
-                     current.state != WIFI_LINKSTATE_STA_CONNECT_FAILED)) return BK_OK;
+                if (!lost || reason == WIFI_REASON_DISCONNECT_BY_APP) return BK_OK;
+                if (bk_wifi_sta_get_linkstate_with_reason(&current) != BK_OK) {
+                    if (!associated || (lost->local_generated && reason == WIFI_REASON_DEAUTH_LEAVING)) return BK_OK;
+                } else if (current.state != WIFI_LINKSTATE_STA_DISCONNECTED &&
+                           current.state != WIFI_LINKSTATE_STA_CONNECT_FAILED) return BK_OK;
             }
             xiaotai_critical_enter(&wifi.lock);
             if (token == wifi.flow.join) send = net_wifi_flow_lost(&wifi.flow, classify(reason), reason, &e);
             xiaotai_critical_exit(&wifi.lock);
         }
     }
-    if (discard)
-        discard_scan();
     if (send)
         publish(&e);
     return BK_OK;
@@ -210,18 +224,44 @@ fail:
     return XIAOTAI_FAIL;
 }
 
+/* Worker only. A cancelled scan may never post DONE. Stop an orphaned
+ * pure scan, but never take down an associated STA. Registration is a
+ * synchronous FIFO barrier in bk_event, including for an existing callback. */
+static xiaotai_err_t reserve_scan(uint32_t token)
+{
+    xiaotai_critical_enter(&wifi.lock);
+    const bool canceling = wifi.flow.scan_canceling, linked = wifi.flow.join != 0;
+    const int64_t started = wifi.scan_started;
+    xiaotai_critical_exit(&wifi.lock);
+    if (canceling) {
+        if (linked && xiaotai_time_us() - started < (int64_t)XIAOTAI_NET_SCAN_TIMEOUT_MS * 1000)
+            return XIAOTAI_ERR_BUSY;
+        if (!linked && bk_wifi_scan_stop() != BK_OK) return XIAOTAI_FAIL;
+        int rc = bk_event_register_cb(EVENT_MOD_WIFI, EVENT_WIFI_SCAN_DONE, on_event, NULL);
+        if (rc != BK_OK && rc != BK_ERR_EVENT_CB_EXIST) return XIAOTAI_FAIL;
+    }
+    const int64_t now = xiaotai_time_us();
+    xiaotai_critical_enter(&wifi.lock);
+    bool busy = wifi.flow.scan || wifi.flow.scan_result || wifi.checking;
+    if (!busy) {
+        wifi.flow.scan_canceling = false;
+        wifi.scan_started = now;
+        wifi.flow.scan = token;
+        wifi.checking = !token;
+    }
+    xiaotai_critical_exit(&wifi.lock);
+    return busy ? XIAOTAI_ERR_BUSY : XIAOTAI_OK;
+}
+
 /* The supplicant enables WPA as well as RSN irrespective of sta.security.
- * Check the advertised cipher before supplying credentials, pin the BSSID,
+ * Check all same-name candidates before supplying credentials, hint the first,
  * and check the associated BSS again before publishing JOINED. */
 static xiaotai_err_t select_secure_ap(wifi_sta_config_t *sta, xiaotai_net_loss_t *loss)
 {
     wifi_scan_config_t query = {0};
     memcpy(query.ssid, sta->ssid, sizeof query.ssid);
-    xiaotai_critical_enter(&wifi.lock);
-    bool busy = wifi.flow.scan_canceling || wifi.flow.scan || wifi.flow.scan_result;
-    if (!busy) wifi.checking = true;
-    xiaotai_critical_exit(&wifi.lock);
-    if (busy) return XIAOTAI_ERR_BUSY;
+    xiaotai_err_t err = reserve_scan(0);
+    if (err != XIAOTAI_OK) return err;
     int rc = bk_wifi_scan_start(&query);
     const int64_t deadline = xiaotai_time_us() + 4000000;
     for (;;) {
@@ -250,7 +290,10 @@ static xiaotai_err_t select_secure_ap(wifi_sta_config_t *sta, xiaotai_net_loss_t
             *loss = XIAOTAI_NET_LOSS_SECURITY;
             break;
         }
-        if (*loss == XIAOTAI_NET_LOSS_UNKNOWN) continue;
+        if (*loss == XIAOTAI_NET_LOSS_UNKNOWN) {
+            memset(sta->bssid, 0, sizeof sta->bssid);
+            continue;
+        }
         sta->security = ap->security;
         memcpy(sta->bssid, ap->bssid, sizeof sta->bssid);
         *loss = XIAOTAI_NET_LOSS_UNKNOWN;
@@ -287,7 +330,7 @@ static xiaotai_err_t join(void *self, uint32_t token, const xiaotai_net_credenti
         xiaotai_critical_enter(&wifi.lock);
         wifi.flow.join = token;
         wifi.strict = strict;
-        memcpy(wifi.bssid, sta.bssid, sizeof wifi.bssid);
+        memcpy(wifi.ssid, sta.ssid, sizeof wifi.ssid);
         xiaotai_critical_exit(&wifi.lock);
         rc = bk_wifi_sta_start();
         if (rc != BK_OK) {
@@ -334,13 +377,8 @@ static xiaotai_err_t scan(void *self, uint32_t token)
     (void)self;
     if (!token)
         return XIAOTAI_ERR_INVALID_ARG;
-    xiaotai_critical_enter(&wifi.lock);
-    bool busy = wifi.flow.scan || wifi.flow.scan_canceling || wifi.flow.scan_result;
-    if (!busy)
-        wifi.flow.scan = token;
-    xiaotai_critical_exit(&wifi.lock);
-    if (busy)
-        return XIAOTAI_ERR_BUSY;
+    xiaotai_err_t err = reserve_scan(token);
+    if (err != XIAOTAI_OK) return err;
     if (bk_wifi_scan_start(NULL) == BK_OK)
         return XIAOTAI_OK;
     xiaotai_critical_enter(&wifi.lock);
