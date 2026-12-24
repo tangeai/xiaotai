@@ -103,6 +103,11 @@ class ProductRegistryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "P3"):
             resolve_product(PRODUCT, dict(HEADLESS_BOARD, tier="T0"), REGISTRY)
 
+    def test_resolver_rejects_invalid_screen_facts_before_fallback(self):
+        for facts in ({"count": 0}, {"count": True}, {"full_ui_capable": 0}):
+            with self.subTest(facts=facts), self.assertRaisesRegex(ValueError, "peripherals.display"):
+                resolve_product(PRODUCT, dict(SCREEN_BOARD, peripherals={"display": facts}), REGISTRY)
+
     def test_display_content_is_independent_of_panel_count_and_touch(self):
         for value in (None, True, [], "unknown"):
             product = dict(PRODUCT, interaction=dict(PRODUCT["interaction"], display_content=value))

@@ -193,6 +193,7 @@ def resolve_product(data: dict[str, Any], board: dict[str, Any], registry: dict[
 
     ui = dict(data["interaction"])
     display = board.get("peripherals", {}).get("display", {})
+    board_registry.validate_display(display)
     # Legacy profiles are preferences. Explicit content requirements precede fallback.
     content = ui.get("display_content")
     capable = display.get("full_ui_capable")
@@ -208,7 +209,7 @@ def resolve_product(data: dict[str, Any], board: dict[str, Any], registry: dict[
             raise ValueError("P5 interaction.display_content=none 需要 headless-key")
     elif content is not None and ("display" not in caps or ui["profile"] == "headless-key"):
         raise ValueError(f"P5 interaction.display_content={content} 需要显示屏和有屏交互档")
-    if "display" not in caps:
+    if "display" not in caps or ui["profile"] == "headless-key":
         ui.update(profile="headless-key", layout="none")
     else:
         if ui["profile"] == "touch-full" and "touch" not in caps:

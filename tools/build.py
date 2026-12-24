@@ -177,11 +177,11 @@ def contract_errors(root: Path, manifest: Path | None) -> list[dict[str, str]]:
         target = data.get("target")
         if isinstance(target, str) and target in chips and isinstance(data.get("wiring"), dict):
             check_wiring(data, chips[target], devices, report)
-        if data.get("schema_version") == 2 and len(errors) == before:
+        if len(errors) == before:
             try:
-                board_registry._validate_schema2_hardware(data, set(data["capabilities"]))
-                if "wiring" in data or data.get("platform") == "beken":
-                    board_wiring.validate(data)
+                data = board_registry.validate_board_facts(root, path, data)
+                if data["schema_version"] == 2 and ("wiring" in data or data["platform"] == "beken"):
+                    board_wiring.validate_drivers(data)
             except (ManifestError, board_wiring.WiringError) as exc:
                 report("HARDWARE", exc.path,
                        str(exc), "Align capabilities, parts and buses with the selected drivers.")
