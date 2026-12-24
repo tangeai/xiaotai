@@ -132,6 +132,20 @@ class Bk7258Schema(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("/peripherals/display/width", [e["path"] for e in errors])
 
+    def test_optional_camera_rotation(self):
+        board = copy.deepcopy(self.lckfb)
+        camera = board["sdk_managed"]["camera"]
+        camera.pop("rotation", None)
+        self.validator.validate(board)
+        for rotation in (0, 1, 2, 3):
+            with self.subTest(rotation=rotation):
+                camera["rotation"] = rotation
+                self.validator.validate(board)
+        for rotation in (-1, 4, "1", 1.5):
+            with self.subTest(rotation=rotation):
+                camera["rotation"] = rotation
+                self.assertFalse(self.validator.is_valid(board))
+
     def test_screen_capability_is_independent_of_touch_and_content(self):
         for fixture in (self.lckfb, self.mgkfb):
             board = copy.deepcopy(fixture)

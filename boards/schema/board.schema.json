@@ -604,6 +604,7 @@
           ],
           "properties": {
             "driver": {"const": "dvp_h264_sdk"},
+            "rotation": {"type": "integer", "minimum": 0, "maximum": 3},
             "sensors": {
               "type": "array",
               "minItems": 1,
