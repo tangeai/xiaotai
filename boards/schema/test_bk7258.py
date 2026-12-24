@@ -132,6 +132,37 @@ class Bk7258Schema(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("/peripherals/display/width", [e["path"] for e in errors])
 
+    def test_screen_capability_is_independent_of_touch_and_content(self):
+        for fixture in (self.lckfb, self.mgkfb):
+            board = copy.deepcopy(fixture)
+            display = board["peripherals"]["display"]
+            for capable in (False, True):
+                display["full_ui_capable"] = capable
+                self.validator.validate(board)
+            display["full_ui_capable"] = 1
+            self.assertFalse(self.validator.is_valid(board))
+            display.update(full_ui_capable=True, display_content="full")
+            self.assertFalse(self.validator.is_valid(board))
+        board = copy.deepcopy(self.lckfb)
+        for count in (0, 1, 2, 65536, 65537):
+            board["peripherals"]["display"]["count"] = count
+            self.assertEqual(self.validator.is_valid(board), 1 <= count <= 65536)
+
+    def test_standard_keys_are_separate_from_wiring_roles(self):
+        boot = {"name": "boot", "role": "system", "software_readable": True, "as": "main"}
+        reset = {"name": "reset", "role": "system", "software_readable": False}
+        main = {"name": "main", "role": "user", "software_readable": True}
+        for keys in ([], [boot, reset], [dict(boot, name="power")], [main]):
+            self.validator.validate(dict(self.lckfb, keys=keys))
+        for name in ("vol_up", "vol_down", "ptt", "call", "aux1", "aux2"):
+            self.validator.validate(dict(self.lckfb, keys=[dict(main, name=name)]))
+        for keys in ([dict(boot, software_readable=False)], [{**reset, "as": "main"}],
+                     [dict(reset, software_readable=True)], [dict(main, role="system")],
+                     [dict(main, name="volume_up")], [main, main], [boot, main],
+                     [boot, dict(boot, name="power")], [boot, {**boot, "as": "call"}]):
+            with self.subTest(keys=keys):
+                self.assertFalse(self.validator.is_valid(dict(self.lckfb, keys=keys)))
+
     def test_touchless_mgkfb_and_decoupled_touch(self):
         self.validator.validate(self.lckfb)
         self.validator.validate(self.mgkfb)
