@@ -296,11 +296,23 @@ static void drop_pin(xiaotai_gpio_t *d)
         pins[d->pin] = false;
     free(d);
 }
+static bool gpio_is_pull_input(uint32_t dir)
+{
+    return dir == XIAOTAI_GPIO_INPUT_NO_PULL || dir == XIAOTAI_GPIO_INPUT_PULL_UP ||
+           dir == XIAOTAI_GPIO_INPUT_PULL_DOWN;
+}
+static bool gpio_is_input(uint32_t dir)
+{
+    return dir == XIAOTAI_GPIO_INPUT || gpio_is_pull_input(dir);
+}
 static int g_open(uint32_t pin, uint32_t dir, uint32_t initial, uint32_t ms, xiaotai_gpio_t **out)
 {
     bus_budget b = budget_start(ms);
-    if (!out || dir > 1 || initial > dir)
+    if (!out || dir > XIAOTAI_GPIO_INPUT_PULL_DOWN ||
+        (dir == XIAOTAI_GPIO_OUTPUT ? initial > 1 : initial != 0))
         return XIAOTAI_ERR_INVALID_ARG;
+    if (gpio_is_pull_input(dir) && pin >= BUS_PINS)
+        return XIAOTAI_ERR_NOT_SUPPORTED;
     xiaotai_gpio_t *d = calloc(1, sizeof(*d));
     if (!d)
         return XIAOTAI_ERR_NO_MEM;
@@ -373,7 +385,7 @@ static int g_write(xiaotai_gpio_t *d, uint32_t level, uint32_t ms)
 {
     if (!d || level > 1)
         return XIAOTAI_ERR_INVALID_ARG;
-    if (!d->dir)
+    if (d->dir != XIAOTAI_GPIO_OUTPUT)
         return XIAOTAI_ERR_INVALID_STATE;
     bus_budget b = budget_start(ms);
     const xiaotai_gpio_provider_t *p = d->binding ? d->binding->ops : NULL;
@@ -386,7 +398,7 @@ static int g_sub(xiaotai_gpio_t *d, uint32_t edges, uint32_t dispatch, xiaotai_g
         return XIAOTAI_ERR_INVALID_ARG;
     if (d->binding || edges > 3 || dispatch != XIAOTAI_GPIO_TASK)
         return XIAOTAI_ERR_NOT_SUPPORTED;
-    if (d->dir)
+    if (!gpio_is_input(d->dir))
         return XIAOTAI_ERR_INVALID_STATE;
     if (d->subscribed)
         return XIAOTAI_ERR_BUSY;

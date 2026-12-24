@@ -40,12 +40,49 @@ void bus_registry_unlock(void)
 
 int bus_pin_setup(uint32_t pin, uint32_t dir, uint32_t level)
 {
-    if (pin >= 64 || !GPIO_IS_VALID_GPIO((int)pin) || (dir && !GPIO_IS_VALID_OUTPUT_GPIO((int)pin)))
-        return XIAOTAI_ERR_NOT_FOUND;
-    gpio_config_t cfg = {.pin_bit_mask = UINT64_C(1) << pin,
-                         .mode = dir ? GPIO_MODE_INPUT_OUTPUT : GPIO_MODE_INPUT};
-    int e = dir ? gpio_set_level(pin, level) : 0;
-    return e ? e : gpio_config(&cfg);
+    const bool is_pull = dir == XIAOTAI_GPIO_INPUT_NO_PULL ||
+                         dir == XIAOTAI_GPIO_INPUT_PULL_UP ||
+                         dir == XIAOTAI_GPIO_INPUT_PULL_DOWN;
+    if (pin >= 64 || !GPIO_IS_VALID_GPIO((int)pin))
+        return is_pull ? XIAOTAI_ERR_NOT_SUPPORTED : XIAOTAI_ERR_NOT_FOUND;
+    if (dir == XIAOTAI_GPIO_OUTPUT) {
+        if (!GPIO_IS_VALID_OUTPUT_GPIO((int)pin))
+            return XIAOTAI_ERR_NOT_FOUND;
+        gpio_config_t cfg = {.pin_bit_mask = UINT64_C(1) << pin,
+                             .mode = GPIO_MODE_INPUT_OUTPUT};
+        int e = gpio_set_level(pin, level);
+        if (!e) {
+            e = gpio_config(&cfg);
+            if (e)
+                (void)gpio_reset_pin(pin);
+        }
+        return e;
+    }
+    if (dir == XIAOTAI_GPIO_INPUT) {
+        gpio_config_t cfg = {.pin_bit_mask = UINT64_C(1) << pin,
+                             .mode = GPIO_MODE_INPUT};
+        int e = gpio_config(&cfg);
+        if (e)
+            (void)gpio_reset_pin(pin);
+        return e;
+    }
+    if (is_pull) {
+        if ((dir == XIAOTAI_GPIO_INPUT_PULL_UP || dir == XIAOTAI_GPIO_INPUT_PULL_DOWN) &&
+            !GPIO_IS_VALID_OUTPUT_GPIO((int)pin))
+            return XIAOTAI_ERR_NOT_SUPPORTED;
+        gpio_config_t cfg = {
+            .pin_bit_mask = UINT64_C(1) << pin,
+            .mode = GPIO_MODE_INPUT,
+            .pull_up_en = dir == XIAOTAI_GPIO_INPUT_PULL_UP ? GPIO_PULLUP_ENABLE : GPIO_PULLUP_DISABLE,
+            .pull_down_en = dir == XIAOTAI_GPIO_INPUT_PULL_DOWN ? GPIO_PULLDOWN_ENABLE : GPIO_PULLDOWN_DISABLE,
+            .intr_type = GPIO_INTR_DISABLE,
+        };
+        int e = gpio_config(&cfg);
+        if (e)
+            (void)gpio_reset_pin(pin);
+        return e;
+    }
+    return XIAOTAI_ERR_INVALID_ARG;
 }
 int bus_pin_write(uint32_t pin, uint32_t level) { return gpio_set_level(pin, level); }
 int bus_pin_read(uint32_t pin, uint32_t *out)

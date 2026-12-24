@@ -27,9 +27,10 @@ static const xiaotai_chip_cap_t caps[] = {
 #if !defined(ESP_PLATFORM) || defined(BUS_NATIVE_MQTT)
     META(MQTT, MQTT, 0),
 #endif
+    BUS(KV_RO, 0, BUS_KV_RO_LIMIT, bus_kv_ro),
     BUS(I2C, 0, BUS_BYTES, bus_i2c),
     BUS(SPI, 0, BUS_BYTES, bus_spi),
-    BUS(GPIO, XIAOTAI_GPIO_TASK | XIAOTAI_GPIO_VIRTUAL, BUS_VIRTUAL, bus_gpio),
+    BUS(GPIO, XIAOTAI_GPIO_TASK | XIAOTAI_GPIO_VIRTUAL | XIAOTAI_GPIO_PULL, BUS_VIRTUAL, bus_gpio),
     BUS(PWM, 0, PWM_LIMIT, bus_pwm),
 #ifdef BUS_MIPI_DSI
     BUS(DSI, 0, BUS_DSI_MAX_PARAMS, bus_dsi),

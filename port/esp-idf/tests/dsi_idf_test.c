@@ -44,6 +44,13 @@ int bus_wave_set(xiaotai_pwm_t *d, uint32_t hz, uint32_t duty, uint32_t *f, uint
     return XIAOTAI_ERR_NOT_SUPPORTED;
 }
 int bus_wave_stop(xiaotai_pwm_t *d) { (void)d; return 0; }
+static xiaotai_err_t stub_kv_ro_get_str(const char *p, const char *s, const char *k,
+                                        char *out, size_t cap, uint32_t ms)
+{
+    (void)p; (void)s; (void)k; (void)out; (void)cap; (void)ms;
+    return XIAOTAI_ERR_NOT_FOUND;
+}
+const xiaotai_kv_ro_ops_t bus_kv_ro = {stub_kv_ro_get_str};
 
 /* ----------------------------------------------------- mock IDF DSI + LDO */
 
