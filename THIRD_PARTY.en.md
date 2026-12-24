@@ -22,3 +22,14 @@ The maintainer confirms that the TiRTC SDK, the `nihaoxiaotai` wake model, and t
 | IDF managed components | Subject to each component license | 待确认 | Vendor components pinned by `dependencies.lock`. Keep each component's LICENSE and NOTICE |
 
 The locally referenced Voicute source is commit `61e76c5a12ac33da0def7bceba2e07228ad03e63`.
+
+## JL701N development package
+
+The `development` section of the [source manifest](net/rtc/sources.json) records a TiRTC Nano 2.7.0 mini CI build from the publisher.
+`commit` identifies the TiRTC source, `sdk_commit` identifies the vendor SDK, and `build` names the original build.
+The code owner reviews the URL and digests. Hashes verify integrity. Only the publisher's channel is accepted.
+The repository contains the record only. Switch to the publisher's release and revalidate before shipping.
+
+Run `python3 tools/tirtc_sources.py url jl701n-nano-mini-ci` and download the original archive outside the repository.
+Run `python3 tools/tirtc_sources.py verify jl701n-nano-mini-ci <archive>` to verify the archive, library, headers and build metadata.
+`check` only checks manifest rules and the repository binary policy. ESP-IDF selection and release downloads exclude this build.

@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: MIT
-"""net/rtc/sources.json: official TiRTC packages only, hashes enforced, no binaries in the tree."""
+"""net/rtc/sources.json: publisher sources, pinned digests and no binaries in the tree."""
 import copy
 import hashlib
+import io
 from pathlib import Path
 import sys
+import tarfile
 import tempfile
 import unittest
 
@@ -117,6 +119,107 @@ class TirtcSources(unittest.TestCase):
             self.assertEqual(ts.tracked_binaries(root), [])
             (root / "net/rtc/lib/libtirtc.a").write_bytes(b"!<arch>\n")
             self.assertEqual(len(ts.tracked_binaries(root)), 1)
+
+
+class DevelopmentSources(unittest.TestCase):
+    def setUp(self):
+        self.data = ts.load()
+        self.entry = ts.package(self.data, "jl701n-nano-mini-ci")
+
+    def test_ci_is_separate_from_esp_and_release_downloads(self):
+        self.assertIn(self.entry, self.data["development"])
+        self.assertNotIn("idf_versions", self.entry)
+        self.assertEqual(ts.find(self.data, "jl701n", "6.1"), (None, None))
+        self.assertEqual(ts.url(self.data, self.entry), self.entry["url"])
+        self.assertIn("/ci/byle-jl701n-ace86s/", self.entry["url"])
+        with self.assertRaisesRegex(ts.SourceError, "development"):
+            ts.fetch(self.data, self.entry, None)
+        del self.data["development"]
+        ts.validate(self.data)
+        with self.assertRaises(ts.SourceError):
+            ts.package(self.data, "jl701n-nano-mini-ci")
+
+    def test_rejects_missing_fields_and_mixed_origins(self):
+        for key in self.entry:
+            with self.subTest(missing=key), self.assertRaises(ts.SourceError):
+                data = copy.deepcopy(self.data)
+                del data["development"][0][key]
+                ts.validate(data)
+        url = self.entry["url"]
+        for key, value in (
+            ("id", self.data["packages"][0]["id"]), ("chip", "esp32s3"), ("variant", "standard"),
+            ("idf_versions", ["6.1.0"]), ("version", "2.6.3"), ("toolchain", "other"),
+            ("system", "linux"), ("abi", "pi32v2"), ("commit", "26243aa"),
+            ("commit", "a" * 40), ("sdk_commit", "e7d78bb0"), ("sha256", "a" * 63),
+            ("url", url.replace("/ci/", "/releases/")), ("url", url.replace(".com/", ".com.example/")),
+            ("url", url + "?token=x"), ("url", url.replace("/ci/", "/ci/../")),
+        ):
+            with self.subTest(key=key, value=value), self.assertRaises(ts.SourceError):
+                data = copy.deepcopy(self.data)
+                data["development"][0][key] = value
+                ts.validate(data)
+        for name in self.entry["members"]:
+            with self.subTest(member=name), self.assertRaises(ts.SourceError):
+                data = copy.deepcopy(self.data)
+                del data["development"][0]["members"][name]
+                ts.validate(data)
+        duplicate = copy.deepcopy(self.data)
+        duplicate["development"].append(self.entry)
+        with self.assertRaisesRegex(ts.SourceError, "duplicate package"):
+            ts.validate(duplicate)
+        self.entry["members"]["lib/libTiRTC.a"] = None
+        with self.assertRaises(ts.SourceError):
+            ts.validate(self.data)
+
+    def make_archive(self, path, *, omit=None, extra=None, abi="pi32v2-r3"):
+        # The fixture contains only test strings and metadata. Never download an SDK in CI.
+        files = [(name, name.encode()) for name in self.entry["members"] if name != omit]
+        info = (f"SDK_NAME=TiRTC-Nano\nSDK_VERSION={self.entry['build']}\nTARGET=byle-jl701n-ace86s\n"
+                f"VARIANT=mini\nABI={abi}\nTARGET_OS=ucos2\nBUILD_TOOLCHAIN=Clang\n"
+                f"BUILD_TOOLCHAIN_VERSION=4.0.1\nBUILD_PLATFORM_SDK=Byle-JL701N\n"
+                f"BUILD_PLATFORM_SDK_VERSION={self.entry['sdk_commit'][:8]}\n")
+        if omit != "manifest/build-info.env":
+            files.append(("manifest/build-info.env", info.encode()))
+        if extra:
+            files.append((extra, b"unexpected"))
+        prefix = self.entry["url"].split("/")[-2]
+        with tarfile.open(path, "w:gz") as archive:
+            for name, content in files:
+                item = tarfile.TarInfo(f"{prefix}/{name}")
+                item.size = len(content)
+                archive.addfile(item, io.BytesIO(content))
+                if name in self.entry["members"]:
+                    self.entry["members"][name] = hashlib.sha256(content).hexdigest()
+        self.entry["sha256"] = ts.sha256(path)
+
+    def test_verify_checks_package_library_and_every_header(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sample.tgz"
+            self.make_archive(path)
+            ts.validate(self.data)
+            ts.verify(self.entry, path)
+            for member in self.entry["members"]:
+                with self.subTest(member=member), self.assertRaisesRegex(ts.SourceError, "SHA-256"):
+                    bad = copy.deepcopy(self.entry)
+                    bad["members"][member] = "a" * 64
+                    ts.verify(bad, path)
+            path.write_bytes(b"untrusted")
+            with self.assertRaisesRegex(ts.SourceError, "SHA-256"):
+                ts.verify(self.entry, path)
+
+    def test_matching_outer_hash_is_not_enough(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sample.tgz"
+            for changes in ({"omit": "lib/libTiRTC.a"}, {"omit": "manifest/build-info.env"},
+                            {"extra": "lib/libTiRTC.a"},
+                            {"extra": "../outside"}, {"abi": "wrong"}):
+                with self.subTest(changes=changes), self.assertRaises(ts.SourceError):
+                    self.make_archive(path, **changes)
+                    ts.verify(self.entry, path)
+            path.write_bytes(b"invalid tar")
+            self.entry["sha256"] = ts.sha256(path)
+            with self.assertRaises(ts.SourceError):
+                ts.verify(self.entry, path)
 
 
 if __name__ == "__main__":

@@ -22,3 +22,14 @@
 | IDF managed components | 遵循各组件许可证 | 待确认 | `dependencies.lock` 锁定的供应商组件。保留各组件 LICENSE 和 NOTICE |
 
 Voicute 本地参考源码提交：`61e76c5a12ac33da0def7bceba2e07228ad03e63`。
+
+## JL701N 开发测试包
+
+[来源清单](net/rtc/sources.json) 的 `development` 单独登记 TiRTC Nano 2.7.0 mini 的发布方 CI 构建。
+`commit` 是 TiRTC 源码提交，`sdk_commit` 是厂商 SDK 提交，`build` 是原包构建号。
+下载地址和摘要须经代码所有者审核。摘要用于校验文件完整性，来源仍限发布方渠道。
+仓库只登记来源，不随仓库分发此包。正式发布前须换用发布方正式包并重新验证。
+
+用 `python3 tools/tirtc_sources.py url jl701n-nano-mini-ci` 查询地址，下载原包到仓库外。
+用 `python3 tools/tirtc_sources.py verify jl701n-nano-mini-ci <原包路径>` 核对整包、库、头文件及构建信息。
+`check` 仅检查清单和仓库中的二进制文件。ESP-IDF 选包和正式下载流程不会选中此测试包。
