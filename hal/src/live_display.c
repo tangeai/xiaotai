@@ -28,15 +28,84 @@ enum {
     LIVE_STATE_READY,
 };
 
+enum {
+    LIVE_KEY_SLOT_MAIN = 0,
+    LIVE_KEY_SLOT_VOL_UP,
+    LIVE_KEY_SLOT_VOL_DOWN,
+    LIVE_KEY_SLOT_PTT,
+    LIVE_KEY_SLOT_CALL,
+    LIVE_KEY_SLOT_AUX1,
+    LIVE_KEY_SLOT_AUX2,
+    LIVE_KEY_SLOT_COUNT,
+};
+
+typedef struct {
+    const char *role;
+    const char *alias;
+    uint32_t cap_bit;
+    uint32_t pressed_bit;
+    uint32_t released_bit;
+} live_key_spec_t;
+
+static const live_key_spec_t s_key_specs[LIVE_KEY_SLOT_COUNT] = {
+    [LIVE_KEY_SLOT_MAIN] = {
+        .role = "main",
+        .alias = NULL,
+        .cap_bit = XIAOTAI_LIVE_KEY_CAP_MAIN,
+        .pressed_bit = XIAOTAI_LIVE_KEY_PRESSED,
+        .released_bit = XIAOTAI_LIVE_KEY_RELEASED,
+    },
+    [LIVE_KEY_SLOT_VOL_UP] = {
+        .role = "vol_up",
+        .alias = "volume_up",
+        .cap_bit = XIAOTAI_LIVE_KEY_CAP_VOL_UP,
+        .pressed_bit = XIAOTAI_LIVE_KEY_VOL_UP_PRESSED,
+        .released_bit = XIAOTAI_LIVE_KEY_VOL_UP_RELEASED,
+    },
+    [LIVE_KEY_SLOT_VOL_DOWN] = {
+        .role = "vol_down",
+        .alias = "volume_down",
+        .cap_bit = XIAOTAI_LIVE_KEY_CAP_VOL_DOWN,
+        .pressed_bit = XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED,
+        .released_bit = XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED,
+    },
+    [LIVE_KEY_SLOT_PTT] = {
+        .role = "ptt",
+        .alias = NULL,
+        .cap_bit = XIAOTAI_LIVE_KEY_CAP_PTT,
+        .pressed_bit = XIAOTAI_LIVE_KEY_PTT_PRESSED,
+        .released_bit = XIAOTAI_LIVE_KEY_PTT_RELEASED,
+    },
+    [LIVE_KEY_SLOT_CALL] = {
+        .role = "call",
+        .alias = NULL,
+        .cap_bit = XIAOTAI_LIVE_KEY_CAP_CALL,
+        .pressed_bit = XIAOTAI_LIVE_KEY_CALL_PRESSED,
+        .released_bit = XIAOTAI_LIVE_KEY_CALL_RELEASED,
+    },
+    [LIVE_KEY_SLOT_AUX1] = {
+        .role = "aux1",
+        .alias = NULL,
+        .cap_bit = XIAOTAI_LIVE_KEY_CAP_AUX1,
+        .pressed_bit = XIAOTAI_LIVE_KEY_AUX1_PRESSED,
+        .released_bit = XIAOTAI_LIVE_KEY_AUX1_RELEASED,
+    },
+    [LIVE_KEY_SLOT_AUX2] = {
+        .role = "aux2",
+        .alias = NULL,
+        .cap_bit = XIAOTAI_LIVE_KEY_CAP_AUX2,
+        .pressed_bit = XIAOTAI_LIVE_KEY_AUX2_PRESSED,
+        .released_bit = XIAOTAI_LIVE_KEY_AUX2_RELEASED,
+    },
+};
+
 static atomic_uchar s_state = LIVE_STATE_IDLE;
 static atomic_bool s_display_busy = false;
 static atomic_bool s_poll_busy = false;
 
 static const xiaotai_display_t *s_display;
 static const xiaotai_touch_t *s_touch;
-static const xiaotai_input_t *s_key;
-static const xiaotai_input_t *s_key_vol_up;
-static const xiaotai_input_t *s_key_vol_down;
+static const xiaotai_input_t *s_keys[LIVE_KEY_SLOT_COUNT];
 static void *s_strip_raw;
 static uint16_t *s_strip;
 static uint16_t s_strip_rows;
@@ -177,9 +246,61 @@ static xiaotai_err_t live_display_present(uint16_t x, uint16_t y, uint16_t w, ui
     return err;
 }
 
+static bool has_any_key(const xiaotai_input_t *const keys[LIVE_KEY_SLOT_COUNT])
+{
+    for (size_t i = 0U; i < LIVE_KEY_SLOT_COUNT; ++i) {
+        if (keys[i]) return true;
+    }
+    return false;
+}
+
+static bool match_key_slot(const char *role, size_t *slot_out)
+{
+    if (!role || !*role) return false;
+    for (size_t i = 0U; i < LIVE_KEY_SLOT_COUNT; ++i) {
+        if (strcmp(role, s_key_specs[i].role) == 0 ||
+            (s_key_specs[i].alias && strcmp(role, s_key_specs[i].alias) == 0)) {
+            *slot_out = i;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool key_already_bound(const xiaotai_input_t *const keys[LIVE_KEY_SLOT_COUNT],
+                              const xiaotai_input_t *part)
+{
+    for (size_t i = 0U; i < LIVE_KEY_SLOT_COUNT; ++i) {
+        if (keys[i] == part) return true;
+    }
+    return false;
+}
+
+static bool discover_keys(const xiaotai_input_t *keys[LIVE_KEY_SLOT_COUNT], uint32_t *declared_keys_out)
+{
+    memset(keys, 0, sizeof(*keys) * LIVE_KEY_SLOT_COUNT);
+    uint32_t declared = XIAOTAI_LIVE_KEY_CAPS_EXPLICIT;
+    bool any = false;
+
+    for (size_t i = 0U; ; ++i) {
+        const xiaotai_input_t *part = xiaotai_hal_input(i);
+        if (!part) break;
+        if (part->desc.kind != XIAOTAI_INPUT_BUTTON) continue;
+        size_t slot = 0U;
+        if (!match_key_slot(part->desc.role, &slot)) continue;
+        if (keys[slot] || key_already_bound(keys, part)) continue;
+        keys[slot] = part;
+        declared |= s_key_specs[slot].cap_bit;
+        any = true;
+    }
+
+    *declared_keys_out = declared;
+    return any;
+}
+
 static uint32_t map_key_edges(const xiaotai_input_t *key, uint32_t pressed_bit, uint32_t released_bit)
 {
-    if (!key) return 0U;
+    if (!key || !key->poll) return 0U;
     const uint32_t raw = key->poll(key->self);
     uint32_t mapped = 0U;
     if ((raw & XIAOTAI_INPUT_PRESSED) != 0U) mapped |= pressed_bit;
@@ -191,7 +312,7 @@ static xiaotai_err_t live_display_poll(xiaotai_live_input_t *out)
 {
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
     if (atomic_load_explicit(&s_state, memory_order_acquire) != LIVE_STATE_READY ||
-        (!s_display && !s_touch && !s_key && !s_key_vol_up && !s_key_vol_down)) {
+        (!s_display && !s_touch && !has_any_key(s_keys))) {
         return XIAOTAI_ERR_INVALID_STATE;
     }
     if (atomic_exchange_explicit(&s_poll_busy, true, memory_order_acquire)) {
@@ -206,9 +327,9 @@ static xiaotai_err_t live_display_poll(xiaotai_live_input_t *out)
             return err;
         }
     }
-    sample.keys |= map_key_edges(s_key, XIAOTAI_LIVE_KEY_PRESSED, XIAOTAI_LIVE_KEY_RELEASED);
-    sample.keys |= map_key_edges(s_key_vol_up, XIAOTAI_LIVE_KEY_VOL_UP_PRESSED, XIAOTAI_LIVE_KEY_VOL_UP_RELEASED);
-    sample.keys |= map_key_edges(s_key_vol_down, XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED, XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED);
+    for (size_t i = 0U; i < LIVE_KEY_SLOT_COUNT; ++i) {
+        sample.keys |= map_key_edges(s_keys[i], s_key_specs[i].pressed_bit, s_key_specs[i].released_bit);
+    }
 
     *out = sample;
     atomic_store_explicit(&s_poll_busy, false, memory_order_release);
@@ -275,9 +396,8 @@ xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs, xiaotai_live_d
     bool touch_opened = false;
     const xiaotai_display_t *display = NULL;
     const xiaotai_touch_t *touch = NULL;
-    const xiaotai_input_t *key = NULL;
-    const xiaotai_input_t *key_vol_up = NULL;
-    const xiaotai_input_t *key_vol_down = NULL;
+    const xiaotai_input_t *keys[LIVE_KEY_SLOT_COUNT] = {0};
+    uint32_t declared_keys = XIAOTAI_LIVE_KEY_CAPS_EXPLICIT;
     xiaotai_live_display_t local_out = {0};
 
     xiaotai_err_t err = xiaotai_hal_init();
@@ -286,15 +406,8 @@ xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs, xiaotai_live_d
     const uint32_t needs = xiaotai_hal_needs();
     display = xiaotai_hal_display(0U);
     touch = xiaotai_hal_touch(0U);
-    key_vol_up = xiaotai_hal_input_by_role("volume_up");
-    key_vol_down = xiaotai_hal_input_by_role("volume_down");
-    key = xiaotai_hal_input_by_role("main");
-    if (!key) {
-        const xiaotai_input_t *first = xiaotai_hal_input(0U);
-        if (first && first != key_vol_up && first != key_vol_down) key = first;
-    }
-    if (key_vol_up == key) key_vol_up = NULL;
-    if (key_vol_down == key || key_vol_down == key_vol_up) key_vol_down = NULL;
+    const bool any_key = discover_keys(keys, &declared_keys);
+    local_out.declared_keys = declared_keys;
 
     if (display) {
         if (!display->open || !display->present) {
@@ -379,9 +492,8 @@ xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs, xiaotai_live_d
         if (!display) local_out.poll = live_display_poll;
     }
 
-    const xiaotai_input_t *const keys[3] = {key, key_vol_up, key_vol_down};
-    if (key || key_vol_up || key_vol_down) {
-        err = prepare_keys(keys, 3U);
+    if (any_key) {
+        err = prepare_keys(keys, LIVE_KEY_SLOT_COUNT);
         if (err != XIAOTAI_OK) goto fail;
         if (!display) local_out.poll = live_display_poll;
     }
@@ -416,9 +528,7 @@ xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs, xiaotai_live_d
 
     s_display = display;
     s_touch = touch;
-    s_key = key;
-    s_key_vol_up = key_vol_up;
-    s_key_vol_down = key_vol_down;
+    memcpy(s_keys, keys, sizeof(s_keys));
     s_strip_raw = strip_raw;
     s_strip = strip;
     s_strip_rows = strip_rows;
@@ -440,9 +550,7 @@ fail:
     xiaotai_mem_free(strip_raw);
     s_display = NULL;
     s_touch = NULL;
-    s_key = NULL;
-    s_key_vol_up = NULL;
-    s_key_vol_down = NULL;
+    memset(s_keys, 0, sizeof(s_keys));
     s_strip_raw = NULL;
     s_strip = NULL;
     s_strip_rows = 0U;
@@ -469,9 +577,7 @@ void xiaotai_hal_live_test_stop(void)
     xiaotai_mem_free(s_strip_raw);
     s_display = NULL;
     s_touch = NULL;
-    s_key = NULL;
-    s_key_vol_up = NULL;
-    s_key_vol_down = NULL;
+    memset(s_keys, 0, sizeof(s_keys));
     s_strip_raw = NULL;
     s_strip = NULL;
     s_strip_rows = 0U;
