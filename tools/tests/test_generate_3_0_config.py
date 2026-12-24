@@ -56,7 +56,7 @@ class Bk7258GenerationTests(unittest.TestCase):
         board = REPO / "boards/schema/fixtures/mgkfb-bk7258-v3.json"
         with tempfile.TemporaryDirectory() as tmp:
             product = Path(tmp) / "product.json"
-            product.write_text(json.dumps(dict(HOST_PRODUCT, id="eyes-key")))
+            product.write_text(json.dumps(dict(HOST_PRODUCT, id="companion")))
             files = gen.render(REPO, board, product)
             header = files[gen.HEADER_NAME].decode()
             self.assertRegex(header, r'XIAOTAI_PRODUCT_FEATURES\s+"ai_talk"')
