@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "stream_internal.h"
 #include "xiaotai_audio_buffer.h"
+#include "xiaotai_audio_pause.h"
 
 static void reset_input(Stream *s, xiaotai_media_down2_t *down)
 {
@@ -94,6 +95,9 @@ void xt_pcm_playback(void *ctx)
     Stream *s = ctx;
     xiaotai_media_up2_t up = {0};
     xiaotai_audio_buffer_t gate;
+    xiaotai_audio_pause_t pause = {0};
+    int16_t silence[PCM_COUNT] = {0};
+    unsigned turn = 0;
     int16_t pcm[1920];
     unsigned volume = UINT32_MAX, errors = 0;
     uint32_t tail = tick();
@@ -110,6 +114,7 @@ void xt_pcm_playback(void *ctx)
                 stream_fail(s, -EIO);
                 break;
             }
+            if (!wanted || !volume) xiaotai_audio_pause_reset(&pause);
             volume = wanted;
         }
         unsigned round = atomic_load(&s->round);
@@ -118,6 +123,7 @@ void xt_pcm_playback(void *ctx)
             (void)opus_decoder_ctl(s->decoder, OPUS_RESET_STATE);
             up = (xiaotai_media_up2_t){0};
             xiaotai_audio_buffer_begin_round(&gate);
+            xiaotai_audio_pause_reset(&pause);
             tail = tick();
             atomic_store(&s->dac_tail_ms, tail);
             atomic_store(&s->applied, round);
@@ -154,18 +160,33 @@ void xt_pcm_playback(void *ctx)
         unsigned limit = s->speaker->info.max_write_frames;
         if (!limit || limit > PCM_COUNT) limit = PCM_COUNT;
         unsigned samples = count > 0 && count <= 1920 ? (unsigned)count : 0;
-        for (unsigned at = 0; at < samples; at += limit) {
+        /* Only AI omits silence on the wire. Keep its media clock separate
+         * from arrival, expiry and buffering. Pace silence in normal device
+         * periods so that mute, cut and teardown remain interruptible. */
+        unsigned quiet = 0;
+        if (s->cfg.buffered && volume && samples && b->format == OPUS) {
+            if (turn != b->turn) {
+                xiaotai_audio_pause_reset(&pause);
+                turn = b->turn;
+            }
+            quiet = 16u * xiaotai_audio_pause_plan(&pause, b->media_ms, 1, b->samples, 0);
+        }
+        for (unsigned at = 0; quiet || at < samples;) {
             if (round != atomic_load(&s->round) || atomic_load(&s->stopped) ||
                 (volume && !atomic_load(&s->volume))) break;
             uint32_t age = tick() - b->stamp;
             unsigned timeout = s->cfg.buffered ? 100 : age >= XIAOTAI_LIVE_RX_MS ? 0 : XIAOTAI_LIVE_RX_MS - age;
             if (!timeout) break;
-            unsigned take = samples - at < limit ? samples - at : limit;
+            unsigned remaining = quiet ? quiet : samples - at;
+            unsigned take = remaining < limit ? remaining : limit;
             xt_hal_av_output_mode(s->cfg.boost, timeout);
-            if (s->speaker->write(s->speaker->self, pcm + at, take * sizeof(*pcm))) {
+            if (s->speaker->write(s->speaker->self, quiet ? silence : pcm + at, take * sizeof(*pcm))) {
+                xiaotai_audio_pause_reset(&pause);
                 if (++errors >= 8) stream_fail(s, -EIO);
                 break;
             }
+            if (quiet) quiet -= take;
+            else at += take;
             errors = 0;
             now = tick();
             uint32_t duration = (take + 15u) / 16u;

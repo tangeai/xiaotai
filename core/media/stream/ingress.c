@@ -19,7 +19,7 @@ xiaotai_frame_result_t xiaotai_media_submit(uint64_t generation, const xiaotai_m
         if (frame->key || (frame->format == XIAOTAI_FRAME_PCMA && frame->size > XIAOTAI_PCMA_DOWN_MAX))
             return XIAOTAI_FRAME_INVALID;
         rc = xt_ingest_audio((uint32_t)generation, frame->format == XIAOTAI_FRAME_OPUS_16K,
-                             frame->data, frame->size);
+                             frame->timestamp_ms, frame->data, frame->size);
         break;
     default:
         return XIAOTAI_FRAME_INVALID;

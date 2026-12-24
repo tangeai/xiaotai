@@ -13,9 +13,9 @@
 #include "../stream/frame_input.h"
 #include "xiaotai/port/os.h"
 
-int xt_ingest_audio(uint32_t generation,bool opus,const void *data,size_t n)
+int xt_ingest_audio(uint32_t generation,bool opus,uint32_t media_ms,const void *data,size_t n)
 {
-    (void)generation; (void)opus; (void)data; (void)n;
+    (void)generation; (void)opus; (void)media_ms; (void)data; (void)n;
     assert(!"unexpected audio");
     return -EINVAL;
 }

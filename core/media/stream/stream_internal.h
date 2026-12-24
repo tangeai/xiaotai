@@ -44,6 +44,7 @@ typedef struct {
     xt_stream_packet_t image;
     uint8_t *picture;
     atomic_uint round, admitted, applied, dac_tail_ms;
+    atomic_uint turn; /* Each BEGIN starts a new sender timeline, even without a cut. */
     atomic_bool round_ended, playing;
     AudioBlock audio_rx[XIAOTAI_AI_PACKET_CAPACITY];
     xiaotai_signal_t work, rx_work;

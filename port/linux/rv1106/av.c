@@ -4,6 +4,7 @@
 #include "xiaotai/port/av.h"
 #include <stdbool.h>
 #include "media_lease.h"
+#include "annexb.h"
 #include "output_pcm.h"
 #include <rk_mpi_sys.h>
 #include <rk_mpi_ai.h>
@@ -971,16 +972,6 @@ static void close_video(void)
     pthread_mutex_unlock(&g.lock);
 }
 
-static int contains_idr(const unsigned char *data, size_t size) {
-    for (size_t i = 0; i + 4 < size; ++i) {
-        if (data[i] || data[i + 1]) continue;
-        size_t nal = data[i + 2] == 1 ? i + 3 : (data[i + 2] == 0 && data[i + 3] == 1 ? i + 4 : 0);
-        if (nal && nal < size && (data[nal] & 31) == 5) return 1;
-    }
-    return 0;
-}
-
-
 static int read_video(uint8_t *dst, size_t cap, xt_video_meta_t *out, int key)
 {
     if (!dst || !out || !g.bound) return -EINVAL;
@@ -1000,8 +991,9 @@ static int read_video(uint8_t *dst, size_t cap, xt_video_meta_t *out, int key)
         memcpy(dst + n, data, p->u32Len);
         n += p->u32Len;
     }
-    if (!n) { rc = -EPROTO; goto done; }
-    *out = (xt_video_meta_t){.size = n, .pts_us = packs[0].u64PTS, .key = contains_idr(dst, n)};
+    rc = xt_avc_picture(dst, n);
+    if (rc < 0) goto done;
+    *out = (xt_video_meta_t){.size = n, .pts_us = packs[0].u64PTS, .key = rc};
     rc = 0;
 done:
     if (RK_MPI_VENC_ReleaseStream(0, &stream)) return -EIO;

@@ -6,12 +6,13 @@
 
 <img src="../../images/boards/luckfox-pico-ultra-w.png" alt="幸狐 Pico Ultra W 实物，连接 MIS5001 摄像头、天线和显示表情首页的方形触摸屏" width="300">
 
-板卡 ID 为 [`rv1106`](../../../boards/luckfox/pico-ultra-w/board.json)，产品为 [`smart-terminal`](../../../products/smart-terminal/product.json)。3.0 适配中，暂无正式固件下载。已有匹配的 Linux 系统时，请先[从源码编译](#编译)，再按下文[安装应用](#烧录与应用安装)。部署前请核对[验证状态与已知限制](#验证状态与已知限制)。
+板卡 ID 为 [`rv1106`](../../../boards/luckfox/pico-ultra-w/board.json)，产品为 [`smart-terminal`](../../../products/smart-terminal/product.json)。本板处于 3.0 适配阶段。部署前请核对[验证状态与已知限制](#验证状态与已知限制)。
 
 ## 烧录与应用安装
 
-这份构建更新 Linux 用户态应用。原厂系统、分区表、内核、驱动、IQ 文件均保持原样。
-板上已有匹配的 Buildroot 系统时，使用应用包即可。空板或系统不匹配时，先按[幸狐 SDK 指南](https://github.com/LuckfoxTECH/luckfox-pico/blob/824b817f889c2cbff1d48fcdb18ab494a68f69d1/README_CN.md)核对板型与镜像。
+- **新板首次安装**。下载[幸狐 Ultra W eMMC 250607 底包](https://drive.google.com/file/d/1Wo6tgt87K7lm7Wf-PU910qxi_0KgFcHN/view?usp=sharing)和[小钛测试应用](../../../boards/luckfox/pico-ultra-w/download/xiaotai-3.0.0-dev-r9b.zip?raw=true)，按 [Windows 烧录指南](../../../boards/luckfox/pico-ultra-w/flash.md)先刷系统再装应用。幸狐底包只含原厂系统。
+- **自制整机镜像**。先[编译应用](#编译)，再[制作整机固件](#制作整机固件)，将小钛集成到 `update.img` 中。整机烧录会覆盖用户分区。
+- **已有匹配的 Buildroot 系统**可以只安装应用包。下面的步骤使用 `.tar`，保留原厂分区表、内核、驱动和图像参数文件。
 
 安装前记录 `readlink /userdata/luckfox-tirtc/current`，备份当前应用包、启动脚本、DHCP 钩子和私有状态目录。
 保留原权限，禁止把身份、配网数据或完整日志加入工单和版本库。
@@ -87,9 +88,10 @@ sh "$work/$label/scripts/install-on-board.sh" "$work/$label"
 ## 音视频参数
 
 - 麦克风采样为 16 kHz 单声道，扬声器输出为 16 kHz 双声道。设备和微信通话用 PCMA 8 kHz，AI 通道用 Opus 16 kHz。语音质量增强（VQE）使用应用包中的配置。
+- 按[媒体契约](../../product/MEDIA_CONTRACT.md#产品功能与流编号)，微信在接听确认后订阅音频流 0，视频通话还订阅视频流 1。设备互呼使用音频流 10 和视频流 11。网页查看接收设备的 10 和 11，通过流 14 回传语音。
 - “设备设置”中的“喇叭音量”统一调节本机的 AI 回复、通话、对讲和提示音。调到 0 时本机静音。麦克风开关独立控制对方能否听到本机声音。
 - 摄像头上行 H.264，常规 1280×720，微信档 960×720，15 fps。微信编码器默认旋转 270°。隐私黑帧随编码方向切换。
-- H.264 采集端连续 550 毫秒未交出帧时，同一次发送与隐私状态内最多重开相机一次。保留 3 秒未能发布的超时检查。恢复需要新的关键帧。停止请求优先，驱动阻塞可能延迟收尾。
+- H.264 采集端连续 550 毫秒未交出帧时，同一次发送与隐私状态内最多重开相机一次。保留 3 秒未能发布的超时检查。取帧后若发生丢帧，等到带 SPS、PPS 的 IDR 关键帧再恢复发送。停止请求优先，驱动阻塞可能延迟收尾。
 - 手机下行使用 MJPEG，微信默认请求 320×240，由独立解码线程裁剪、旋转后放入 720×512 区域。
 - 本地监看使用 640×480 NV12。RGA 为可选缩放后端，默认 CPU 路径。实际帧率、声学效果和功耗待板测。
 
@@ -174,6 +176,30 @@ python3 tools/build_linux.py --board boards/luckfox/pico-ultra-w/board.json \
 
 若只需要语音唤醒，可省略最后一行的 `--rga --rknn-include "$RKNN_INCLUDE"`，并取消已有的 `RKNN_INCLUDE` 环境变量。
 
+### 为原厂系统制作应用安装包
+
+沿用同一份幸狐 SDK 的完整构建输出，保留 libcurl 8.4.0 的许可文件。USB 安装包支持基础版或 Voice R2 版，首次安装会检查板型、原厂文件和应用摘要。见[应用包说明与校验值](../../../boards/luckfox/pico-ultra-w/download/README.md)。
+
+```bash
+python3 port/linux/rv1106/scripts/pack_usb.py --sdk "$SDK_ROOT" \
+  --package port/linux/rv1106/dist/xt3-local.tar \
+  --output xiaotai-ultra-w.zip
+```
+
+### 制作整机固件
+
+在 Linux 主机上用 Python 3.11 及以上版本，安装 `binutils`、`e2fsprogs` 和 `device-tree-compiler`。使用上文同一份干净的幸狐 SDK 完整构建输出，保留 `output/image/` 和 Buildroot 的 `output/images/rootfs.tar`。从仓库根目录运行，输出目录必须尚不存在。
+
+```bash
+python3 port/linux/rv1106/scripts/pack_emmc.py --sdk "$SDK_ROOT" \
+  --package port/linux/rv1106/dist/xt3-local.tar \
+  --output output/validation/3.0.0-candidate/rv1106
+```
+
+把 `xt3-local.tar` 换成已构建的 `xt3-voice.tar` 可制作带唤醒功能的镜像。程序仅在副本中装入应用、启动脚本和联网钩子，保留原厂引导与内核。首次启动通过 USB 调试，默认关闭原厂网络登录、文件共享、摄像头 RTSP 预览和开机测试音。设备使用系统校时。
+
+交付目录含 `update.img`、`SHA256SUMS.txt`、构建信息和[烧录指南](../../../boards/luckfox/pico-ultra-w/flash.md)。打包时会回读分区并核对内容。整机首刷仍需在目标板验收。对外分发前应核对[第三方许可](../../../THIRD_PARTY.md)。
+
 ## 测试
 
 AI 字幕使用本产品的 28 像素字库。可用“欸，我在呢。诶，你好呀！😊”核对两个不同的语气词、中文标点和表情。缺少字形的常见表情显示为“[微笑]”等文字，其他无字形的汉字显示 Unicode 编号。原始消息保持不变。[字库来源与复现方法](../../../app/terminal/third_party/ui-notices.md)。
@@ -232,6 +258,8 @@ rm -f -- "$fixture"
 
 ## 验证状态与已知限制
 
+已在隔离的 ARM 用户空间中，用幸狐 250607 原版分区完成应用安装验证，并在样机临时目录运行配置检查和离线回放。整机首刷、真实通话和相机故障恢复仍需按下表验收。
+
 主机和模拟器可验证 ARM 应用的交叉编译与离线启动、模拟服务、媒体时序及 LVGL 界面。模拟设备树仅覆盖库加载和配置。[硬件探针](../../../boards/luckfox/pico-ultra-w/probe-report.hardware.json)记录的是样机硬件。下表列出当前构建仍需在目标板确认的项目。
 
 | 项目 | 状态 | 验收方法 |
@@ -240,7 +268,8 @@ rm -f -- "$fixture"
 | 显示与声音 | 待实板验证 | 左右滑动切换表情与时钟，调整亮度及音量，核对静音、恢复和重启后的设置。 |
 | AI 对话 | 待实板验证 | 对照按下、首个音频包与实际出声的时间，听完整开场白。连续打断后确认上一轮停止，下一轮开头清晰。 |
 | 相机与原厂服务 | 待实板验证 | 交替启动监测与视频通话，核对摄像头串行接口（CSI）报错后的首帧和关键帧。原厂进程停止超时时检查占用、恢复标记和资源归还。 |
-| 跨端互通 | 待实板验证 | 在授权测试账号上分别验证设备互呼、微信音视频、多人对讲、网页查看与通话抢占，覆盖挂断重拨和 Wi-Fi 断开重连。 |
+| 微信通话 | 待实板验证 | 分别从设备和手机发起语音及视频通话，确认接听后双向有声、画面方向正确。记录流号和首包时间，并检查网络拥塞后画面恢复。 |
+| 跨端互通 | 待实板验证 | 在授权测试账号上分别验证设备互呼、多人对讲、网页查看与通话抢占，覆盖挂断重拨和 Wi-Fi 断开重连。 |
 | 可选模型与长时间运行 | 待实板验证 | 分别记录唤醒与检测效果、内存、温度和多轮启停结果。 |
 
 记录板型、应用包校验值、测试模式、观测结果和恢复情况。仅在授权范围内测试摄像头、麦克风、告警和外呼。

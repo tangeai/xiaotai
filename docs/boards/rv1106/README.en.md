@@ -8,15 +8,13 @@ Tap the face to talk to the AI assistant. Use Contacts to call another device or
 
 <img src="../../images/boards/luckfox-pico-ultra-w.png" alt="Luckfox Pico Ultra W connected to the MIS5001 camera, antenna and square touchscreen showing the home screen" width="300">
 
-The board ID is [`rv1106`](../../../boards/luckfox/pico-ultra-w/board.json) and the product is [`smart-terminal`](../../../products/smart-terminal/product.json). The 3.0 port is under development. There is no public firmware release yet.
-
-On a compatible Linux system, [build from source](#build) and [install the application](#install-the-application). Review the [hardware checks](#verification-and-known-limitations) before deployment.
+The board ID is [`rv1106`](../../../boards/luckfox/pico-ultra-w/board.json) and the product is [`smart-terminal`](../../../products/smart-terminal/product.json). The 3.0 port is under development. Review the [hardware checks](#verification-and-known-limitations) before deployment.
 
 ## Install the application
 
-Keep the existing compatible Buildroot installation, partition layout, sensor driver and IQ files. The application archive updates user space only.
-
-For initial system provisioning, follow the [pinned vendor SDK](https://github.com/LuckfoxTECH/luckfox-pico/tree/824b817f889c2cbff1d48fcdb18ab494a68f69d1) for your hardware revision.
+- **New board**. Download the [official Ultra W eMMC 250607 image](https://drive.google.com/file/d/1Wo6tgt87K7lm7Wf-PU910qxi_0KgFcHN/view?usp=sharing) and the [Xiaotai test application](../../../boards/luckfox/pico-ultra-w/download/xiaotai-3.0.0-dev-r9b.zip?raw=true). Follow the [Windows flashing guide](../../../boards/luckfox/pico-ultra-w/flash.en.md). The official image contains the system only.
+- **Custom full image**. [Build the app](#build), then [create a full image](#create-the-full-image) to include Xiaotai in `update.img`. Flashing erases user data.
+- **Compatible Buildroot already installed**. Use the `.tar` application update below to keep the partition layout, kernel, drivers and camera tuning files.
 
 Back up the previous application, init script, DHCP hook and private state with their original permissions. Verify the SHA-256 of the archive on the development host. Transfer the plain tar file to a protected board directory.
 
@@ -65,6 +63,8 @@ Group intercom uses a six-digit room code. Leave the password blank for an open 
 
 - ARMv7 Cortex-A7, Linux 5.10.160, uClibc 1.0.31 hard-float. The original probe detected about 7.28 GiB of eMMC. DDR capacity is unverified.
 - The microphone records mono PCM at 16 kHz. Speaker output is stereo at 16 kHz. Calls use 8 kHz PCMA and AI sessions use 16 kHz Opus. Uplink uses H.264 at 15 fps. The normal mode is 1280×720. WeChat uses 960×720 with a default encoder rotation of 270°.
+- After call confirmation, WeChat subscribes to audio stream 0 and, for video calls, video stream 1. Device calls use streams 10 and 11. A browser receives streams 10 and 11 and returns audio on stream 14. See the [media contract](../../product/MEDIA_CONTRACT.md#产品功能与流编号).
+- After a lost H.264 picture, transmission resumes on an IDR key frame with SPS and PPS. A silent source can trigger one camera restart after 550 ms. Failure to publish within three seconds stops the stream.
 - Speaker volume in device settings applies to AI replies, calls, intercom and prompts. Zero mutes local playback. The microphone switch controls what the other person hears.
 - Downlink JPEG uses a 720×512 viewport. Local monitoring takes bounded 640×480 NV12 frames.
 - See the [board declaration](../../../boards/luckfox/pico-ultra-w/board.json) and [prior hardware probe](../../../boards/luckfox/pico-ultra-w/probe-report.hardware.json).
@@ -97,6 +97,32 @@ The build validates both files and selects the matching output quantization. On 
 
 Room assignment is requested when entering the room screen, refreshing it explicitly or receiving an assignment change over MQTT. Startup, reconnect and a failed query do not trigger background polling. Reopen the screen to retry. A connected room renews its presence independently.
 
+### Package the application for a fresh factory image
+
+Use the full build output of the same SDK, including the libcurl 8.4.0 license file. The USB kit supports the base build and Voice R2. The installer checks the board, factory files and application hashes. [Package contents and checksums](../../../boards/luckfox/pico-ultra-w/download/README.md)
+
+```bash
+python3 port/linux/rv1106/scripts/pack_usb.py --sdk "$SDK_ROOT" \
+  --package port/linux/rv1106/dist/xt3-local.tar \
+  --output xiaotai-ultra-w.zip
+```
+
+### Create the full image
+
+Use Linux, Python 3.11 or later, `binutils`, `e2fsprogs` and `device-tree-compiler`. Keep `output/image/` and Buildroot's `output/images/rootfs.tar` from the same clean Luckfox SDK build. Run this from the repository root and choose a new output directory.
+
+```bash
+python3 port/linux/rv1106/scripts/pack_emmc.py --sdk "$SDK_ROOT" \
+  --package port/linux/rv1106/dist/xt3-local.tar \
+  --output output/validation/3.0.0-candidate/rv1106
+```
+
+Substitute a package built with `--kws-voice-r2` for wake word support. The tool adds the application, startup script and network hook to copies, preserving the vendor bootloader and kernel.
+
+Use USB for local debugging. The image disables vendor network logins, file sharing, RTSP camera preview and the startup test tone by default. The system handles time synchronization.
+
+The kit contains `update.img`, `SHA256SUMS.txt`, build information and the [flashing guide](../../../boards/luckfox/pico-ultra-w/flash.en.md). The packer reads back and compares the partitions. Verify first boot on hardware and review [third-party terms](../../../THIRD_PARTY.en.md) before distribution.
+
 ## Test and troubleshoot
 
 For a caption check, try “欸，我在呢。诶，你好呀！😊”. The 28 px font distinguishes 欸 and 诶. The display uses labels for unsupported emoji and Unicode codes for missing ideographs. The original message stays intact. See [font sources and generation](../../../app/terminal/third_party/ui-notices.md).
@@ -123,6 +149,8 @@ For each H.264 send or privacy revision, the media worker may reopen a silent ca
 
 ## Verification and known limitations
 
+The application was installed in an isolated ARM userspace using the official 250607 partitions. Configuration and offline checks also ran on a physical board under temporary paths. These checks do not cover a fresh eMMC boot, a live call or camera recovery.
+
 Host and emulator tests cover the ARM build, offline startup, simulated services, media ordering and LVGL rendering. A simulated device tree only exercises library loading and configuration. The following checks remain pending on hardware for this build.
 
 | Area | Hardware check |
@@ -131,7 +159,8 @@ Host and emulator tests cover the ARM build, offline startup, simulated services
 | Display and sound | Swipe between the face and clock. Check brightness, volume, mute and persistence after a restart. |
 | AI conversations | Measure the time from tap to first packet and first audible sound. Listen for the entire greeting. Interrupt repeatedly and check both the previous and next replies. |
 | Camera and vendor process | Alternate monitoring and video calls. Verify first frames and key frames after camera serial interface (CSI) errors. Check ownership, recovery markers and release after a vendor process stop timeout. |
-| Interoperability | With authorized test accounts, check device calls, WeChat voice and video, rooms, web viewing, incoming calls, rapid redial and Wi-Fi recovery. |
+| WeChat calls | Initiate voice and video calls from both the device and the phone. Verify two-way audio and video orientation. Record stream IDs and first-packet times, then check video recovery after congestion. |
+| Interoperability | With authorized test accounts, check device calls, rooms, web viewing, incoming calls, rapid redial and Wi-Fi recovery. |
 | Optional models and endurance | Measure wake and detection accuracy, memory, temperature and repeated startup and shutdown. |
 
 Record the board revision, application checksum, test mode, observations and recovery. Use the camera, microphone, alerts and outgoing calls only with permission.

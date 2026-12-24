@@ -107,7 +107,13 @@ void xt_h264_capture(void *ctx)
                 if (!wait_key) last = now;
             }
             (void)cam->release(cam->self, &f);
-        } else if (rc != XIAOTAI_ERR_NOT_FOUND) xiaotai_delay_ms(10);
+        } else if (rc != XIAOTAI_ERR_NOT_FOUND) {
+            /* The driver may already have retired an access unit, including
+             * on copy or return failure. Polling an empty source is benign. */
+            if (!wait_key) requested = 0;
+            wait_key = true;
+            xiaotai_delay_ms(10);
+        }
         if (gate != atomic_load(&s->video_gate) || atomic_load(&s->stopped)) continue;
         if (now - last > PUBLISH_TIMEOUT_US) { stream_fail(s, -ETIMEDOUT); break; }
         /* Some sources acknowledge open but provide no frames after unmute.

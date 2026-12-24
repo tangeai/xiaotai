@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "xt_linux.h"
 #include "../rv1106/output_pcm.h"
+#include "../rv1106/annexb.h"
 #include "../rv1106/peripherals.h"
 #include <assert.h>
 #include <stdio.h>
@@ -10,6 +11,20 @@
 #include <inttypes.h>
 #include <string.h>
 #include <time.h>
+
+static void check_recovery_picture(void)
+{
+    const uint8_t key[]={0,0,0,1,0x67,0x42,0,0,3,1,0x80, 0,0,1,0x68,0x81, 0,0,1,0x65,0x88};
+    const uint8_t delta[]={0,0,1,0x41,0x80};
+    const uint8_t no_pps[]={0,0,1,0x67,0x81, 0,0,0,1,0x65,0x88};
+    assert(xt_avc_picture(key,sizeof key)==1);
+    assert(xt_avc_picture(delta,sizeof delta)==0);
+    assert(xt_avc_picture(key+11,sizeof key-11)<0);
+    assert(xt_avc_picture(key+16,sizeof key-16)<0);
+    assert(xt_avc_picture(key,sizeof key-1)<0);
+    assert(xt_avc_picture(no_pps,sizeof no_pps)<0);
+    assert(xt_avc_picture(delta,0)<0);
+}
 
 static void check_master_volume(void)
 {
@@ -151,6 +166,7 @@ int main(int argc,char **argv)
     }
     check_table();
     check_master_volume();
+    check_recovery_picture();
     const xt_av_ops_t fake={.open=begin,.close=end,.read=mic,
         .video_open=enter,.video=coded,.video_close=leave,.nv12=raw,.nv12_close=leave};
     for (fail_at=0;fail_at<=7;++fail_at) {

@@ -19,7 +19,7 @@ typedef struct {
     uint32_t ticket, generation;
     int64_t deadline;
     bool ready, closing, audio, video, key, confirmed;
-    unsigned failures;
+    unsigned audio_failures,video_failures;
     char confirmation[256];
     size_t confirmation_size;
 } Peer;
@@ -31,6 +31,8 @@ typedef struct {
 typedef struct {
     uint32_t generation, pending, round;
     XtSessionKind kind;
+    XtSessionMessageKind pending_end;
+    bool ended;
     bool video,failed,closing,blocked,defer_ai_start,awaiting_cut;
     int64_t close_deadline;
     char room[128],role[65],session[128],request[24];
@@ -137,6 +139,27 @@ static int control(Peer *p,XtSessionAction action,const XtSessionMessage *reply)
         cfg.kind==XT_W_WECHAT?0x2001:0x2000;
     return link.ops->command(link.self,p->handle,word,(const uint8_t *)body,(size_t)n,&detail);
 }
+/* Call and viewer uplinks share 10/11. WeChat is a service channel,
+ * with its own confirmation and 0/1 in both directions. */
+static uint8_t audio_stream(XtSessionKind kind)
+{
+    if (kind==XT_W_WECHAT) return 0;
+    return kind==XT_W_AI || kind==XT_W_ROOM?1:10;
+}
+static uint8_t video_stream(XtSessionKind kind)
+{
+    return kind==XT_W_WECHAT?1:kind==XT_W_AI?0:11;
+}
+static int subscribe(Peer *p,bool viewer)
+{
+    int detail=0;
+    XtSessionKind kind=link.route.kind;
+    if (!link.ops->subscribe_audio ||
+        link.ops->subscribe_audio(link.self,p->handle,viewer?14:audio_stream(kind),true,&detail)) return -EIO;
+    if (!viewer && link.route.video && (!link.ops->subscribe_video ||
+        link.ops->subscribe_video(link.self,p->handle,video_stream(kind),true,&detail))) return -EIO;
+    return 0;
+}
 static void ready(Peer *p)
 {
     if (p->ready || p->closing || link.route.failed || link.route.closing) return;
@@ -161,7 +184,7 @@ static void command(void *ctx,Conn handle,uint32_t word,const uint8_t *data,size
         }
         return;
     }
-    if (link.route.defer_ai_start) return;
+    if (link.route.defer_ai_start || link.route.ended) return;
     XtWireStart cfg=current();
     XtLinkEvent e={.epoch=link.epoch,.type=XT_LE_MESSAGE,.generation=p->generation,.ticket=p->ticket};
     int error=xt_wire_read(&cfg,word,data,n,&e.wire);
@@ -172,6 +195,7 @@ static void command(void *ctx,Conn handle,uint32_t word,const uint8_t *data,size
     if (e.wire.type==XT_W_INVALID) { if (!p->ready) failed(-EPROTO); return; }
     if (e.wire.type==XT_W_READY) {
         if (p->ready) return;
+        if (cfg.kind==XT_W_WECHAT && subscribe(p,false)) { failed(-EIO); return; }
         memcpy(link.route.session,e.wire.session,sizeof(link.route.session));
         if (cfg.kind==XT_W_ROOM && control(p,XT_WC_LISTEN,NULL)) { failed(-EIO); return; }
         ready(p);
@@ -184,23 +208,28 @@ static void command(void *ctx,Conn handle,uint32_t word,const uint8_t *data,size
     }
     if (e.wire.type==XT_W_INTERRUPT) {
         prefix_clear(&link.prefix);
+        link.route.pending_end=XT_W_INVALID;
         link.route.blocked=true;
         ++link.route.round;
         link.route.awaiting_cut=true;
         if (e.wire.request[0] && control(p,XT_WC_ACK,&e.wire)) { failed(-EIO); return; }
     }
-    if (e.wire.type==XT_W_BEGIN) link.route.blocked=false;
+    if (e.wire.type==XT_W_BEGIN) {
+        link.route.pending_end=XT_W_INVALID;
+        link.route.blocked=false;
+    }
+    if (cfg.kind==XT_W_AI && (e.wire.type==XT_W_END || e.wire.type==XT_W_ENDED)) {
+        /* The business owner only sees media that has reached its queue.
+         * Do not let a drain hint overtake audio still held by this pump.
+         * A terminal end supersedes a pending round end. */
+        if (e.wire.type==XT_W_ENDED) link.route.ended=true;
+        if (link.prefix.count) {
+            link.route.pending_end=e.wire.type;
+            return;
+        }
+    }
     e.round=link.route.round;
     deliver(&e);
-}
-static int subscribe(Peer *p,bool viewer)
-{
-    int detail=0;
-    if (!link.ops->subscribe_audio || link.ops->subscribe_audio(link.self,p->handle,viewer?14:10,true,&detail))
-        return -EIO;
-    if (!viewer && link.route.video && (!link.ops->subscribe_video ||
-        link.ops->subscribe_video(link.self,p->handle,11,true,&detail))) return -EIO;
-    return 0;
 }
 static void inbound(void *ctx,Conn handle)
 {
@@ -277,10 +306,14 @@ static void subscription(void *ctx,Conn h,xiaotai_rtc_media_t media,uint8_t stre
     if (!remote) return;
     Peer *p=find(h);
     if (!p || p->closing) return;
-    if (media==XIAOTAI_RTC_MEDIA_AUDIO && stream==10) p->audio=on;
-    else if (media==XIAOTAI_RTC_MEDIA_VIDEO && stream==11) { p->video=on; p->key=true; }
+    /* Inbound P2P subscriptions may precede adoption. Never interpret
+     * those as subscriptions for the current service connection. */
+    XtSessionKind kind=owned(p)?link.route.kind:XT_W_CALL;
+    if (kind!=XT_W_CALL && kind!=XT_W_VIEW && kind!=XT_W_WECHAT) return;
+    if (media==XIAOTAI_RTC_MEDIA_AUDIO && stream==audio_stream(kind)) p->audio=on;
+    else if (media==XIAOTAI_RTC_MEDIA_VIDEO && stream==video_stream(kind)) { p->video=on; p->key=true; }
     else return;
-    if (owned(p) && p->ready && (link.route.kind==XT_W_CALL || link.route.kind==XT_W_VIEW)) {
+    if (owned(p) && p->ready) {
         signal_event(XT_LE_SUBSCRIPTION,0,p->ticket);
         if (p->video && p->key) signal_event(XT_LE_KEY,0,p->ticket);
     }
@@ -289,7 +322,7 @@ static void request_key(void *ctx,Conn h,uint8_t stream)
 {
     (void)ctx;
     Peer *p=find(h);
-    if (owned(p) && stream==(link.route.kind==XT_W_AI?0:11) && p->ready && !p->closing) {
+    if (owned(p) && link.route.video && stream==video_stream(link.route.kind) && p->ready && !p->closing) {
         p->key=true;
         signal_event(XT_LE_KEY,0,p->ticket);
     }
@@ -300,18 +333,16 @@ static void incoming_frame(void *ctx,Conn h,const xiaotai_rtc_frame_t *f,const u
     Peer *p=find(h);
     Route *r=&link.route;
     if (!owned(p) || p->closing || r->failed || r->closing || r->blocked || !f || !data || !n) return;
-    if (r->defer_ai_start || (!p->ready && r->kind!=XT_W_AI)) return;
+    if (r->ended || r->defer_ai_start || (!p->ready && r->kind!=XT_W_AI)) return;
     bool video=f->media==XIAOTAI_RTC_MEDIA_VIDEO;
     bool opus=!video && f->codec==XIAOTAI_RTC_AUDIO_OPUS_16K;
     if (video) {
         if (!r->video || f->codec!=XIAOTAI_RTC_VIDEO_MJPEG ||
-            (r->kind!=XT_W_WECHAT && (r->kind!=XT_W_CALL || f->stream!=11))) return;
+            (r->kind!=XT_W_WECHAT && r->kind!=XT_W_CALL) || f->stream!=video_stream(r->kind)) return;
     } else {
         if (f->media!=XIAOTAI_RTC_MEDIA_AUDIO) return;
-        if (r->kind==XT_W_AI || r->kind==XT_W_ROOM) {
-            if (f->stream!=1 || !opus) return;
-        } else if (r->kind==XT_W_CALL && f->stream!=10) return;
-        else if (r->kind==XT_W_VIEW && f->stream!=14) return;
+        if (f->stream!=(r->kind==XT_W_VIEW?14:audio_stream(r->kind))) return;
+        if ((r->kind==XT_W_AI || r->kind==XT_W_ROOM) && !opus) return;
     }
     if (!video && !opus && f->codec!=XIAOTAI_RTC_AUDIO_PCMA_8K) return;
     const xiaotai_media_frame_t frame={
@@ -328,10 +359,21 @@ static void incoming_frame(void *ctx,Conn h,const xiaotai_rtc_frame_t *f,const u
     if (p->ready && !r->awaiting_cut && !link.prefix.count) {
         xiaotai_frame_result_t result=xiaotai_media_submit(p->generation,&frame);
         if (result==XIAOTAI_FRAME_FAILED) failed(-EIO);
-        if (result!=XIAOTAI_FRAME_AGAIN) return;
+        if (result==XIAOTAI_FRAME_OK) link.prefix.admitted=true;
+        /* Once the turn is playing, AGAIN is a counted media rejection.
+         * Do not build a second queue or start a negotiation timer. */
+        if (result!=XIAOTAI_FRAME_AGAIN || link.prefix.admitted) return;
     }
     int rc=prefix_hold(&link.prefix,p->generation,p->ticket,&frame,now_ms());
-    if (rc) failed(rc);
+    if (rc && rc!=-ENOBUFS) failed(rc);
+}
+static void emit_pending_end(const Peer *p)
+{
+    Route *r=&link.route;
+    if (!r->pending_end || r->closing || r->failed) return;
+    deliver(&(XtLinkEvent){.epoch=link.epoch,.generation=p->generation,.ticket=p->ticket,
+        .type=XT_LE_MESSAGE,.round=r->round,.wire={.type=r->pending_end}});
+    r->pending_end=XT_W_INVALID;
 }
 static void retry_prefix(void)
 {
@@ -342,6 +384,7 @@ static void retry_prefix(void)
         if (!owned(p) || p->closing || p->ticket!=q->ticket || p->generation!=q->generation) continue;
         int rc=prefix_drain(q,p->ready && !link.route.awaiting_cut,now_ms());
         if (rc) failed(rc);
+        else if (!q->count) emit_pending_end(p);
         return;
     }
     prefix_clear(q);
@@ -365,25 +408,35 @@ static xiaotai_frame_result_t send_frame(uint64_t generation,const xiaotai_media
         return XIAOTAI_FRAME_INVALID;
     const xiaotai_rtc_frame_t desc={.media=video?XIAOTAI_RTC_MEDIA_VIDEO:XIAOTAI_RTC_MEDIA_AUDIO,
         .key=f->key,.timestamp_ms=f->timestamp_ms,
-        .stream=video?(r->kind==XT_W_AI?0:11):(r->kind==XT_W_AI || r->kind==XT_W_ROOM?1:10),
+        .stream=video?video_stream(r->kind):audio_stream(r->kind),
         .codec=video?XIAOTAI_RTC_VIDEO_H264:opus?XIAOTAI_RTC_AUDIO_OPUS_16K:XIAOTAI_RTC_AUDIO_PCMA_8K};
-    bool sent=false;
+    bool sent=false,transient=false,fault=false,need_key=false;
     for (unsigned i=0;i<XIAOTAI_RTC_LINKS_MAX;++i) {
         Peer *p=&link.peers[i];
         if (!owned(p) || !p->ready || p->closing || !(video?p->video:p->audio)) continue;
         if (video && p->key && !f->key) continue;
         int detail=0;
         int rc=link.ops->send(link.self,p->handle,&desc,f->data,f->size,&detail);
+        unsigned *failures=video?&p->video_failures:&p->audio_failures;
         if (!rc) {
             sent=true;
-            p->failures=0;
+            *failures=0;
             if (video) p->key=false;
-        } else {
-            if (video) { p->key=true; signal_event(XT_LE_KEY,0,p->ticket); }
-            if (++p->failures>=3) disconnect_peer(p);
+            continue;
         }
+        if (video) p->key=need_key=true;
+        /* A congested transport retires this frame without changing the
+         * hard-error streak of either lane. Audio still gets its budget. */
+        if (rc==XIAOTAI_ERR_BUSY || rc==XIAOTAI_ERR_TIMEOUT) { transient=true; continue; }
+        fault=true;
+        if (rc==XIAOTAI_ERR_INVALID_STATE || ++*failures>=3) disconnect_peer(p);
     }
-    return sent?XIAOTAI_FRAME_OK:XIAOTAI_FRAME_FAILED;
+    /* On a total loss the media source automatically requests a key.
+     * Partial delivery still needs a fresh key for the lagging viewer. */
+    if (sent && need_key) signal_event(XT_LE_KEY,0,0);
+    if (sent) return XIAOTAI_FRAME_OK;
+    if (fault && !another_peer()) failed(-ECONNRESET);
+    return transient && !fault?XIAOTAI_FRAME_AGAIN:XIAOTAI_FRAME_FAILED;
 }
 
 static void publish(bool video)
@@ -620,7 +673,9 @@ static void process(const XtLinkJob *j)
         memcpy(reply.target,j->target,sizeof(reply.target));
         memcpy(reply.source,j->source,sizeof(reply.source));
         if (j->action==XT_WC_INTERRUPT) {
+            if (r->ended) return;
             prefix_clear(&link.prefix);
+            r->pending_end=XT_W_INVALID;
             r->blocked=true;
             r->awaiting_cut=false; /* Local playout was cut before submission. */
             ++r->round;

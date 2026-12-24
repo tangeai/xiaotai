@@ -27,6 +27,96 @@ PRODUCT = ROOT / "products/smart-terminal/product.json"
 
 
 class LinuxBoard(unittest.TestCase):
+    def test_ultra_w_installer_reuses_the_exact_factory_files_only(self):
+        root = ROOT / "port/linux/rv1106"
+        spec = importlib.util.spec_from_file_location("pack_usb", root / "scripts/pack_usb.py")
+        usb = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(usb)
+        stock = (root / "config/ultra-w-250607.sha256").read_bytes()
+        libs = usb.system_libraries(stock)
+        self.assertEqual(len(libs), 14)
+        self.assertNotIn("lib/libxt-peripherals.so", libs)
+        name = "lib/librockit.so"
+        source, digest = libs[name]
+        self.assertEqual(source, "/oem/usr/lib/librockit.so")
+        receipt = {"files": [{"file": name}, {"file": "bin/luckfox-tirtc", "sha256": "unchanged"}]}
+        result = json.loads(usb.runtime_inventory(json.dumps(receipt), libs))
+        self.assertEqual(result["files"][0]["sha256"], digest)
+        self.assertEqual(result["files"][1], receipt["files"][1])
+        with self.assertRaisesRegex(ValueError, "conflicting"):
+            usb.system_libraries(stock + stock)
+        with self.assertRaisesRegex(ValueError, "unreviewed"):
+            usb.runtime_inventory('{"files":[{"file":"lib/libextra.so"}]}', libs)
+        with self.assertRaisesRegex(ValueError, "libcurl"):
+            usb.runtime_inventory('{"files":[{"file":"lib/libcurl.so.4","source_sha256":"bad"}]}', libs)
+
+    def test_ultra_w_installer_omits_system_files_but_checks_final_payload(self):
+        root = ROOT / "port/linux/rv1106"
+        spec = importlib.util.spec_from_file_location("pack_usb", root / "scripts/pack_usb.py")
+        usb = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(usb)
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "source.tar"
+            with tarfile.open(archive, "w") as package:
+                for name in ("lib/librockit.so", "lib/libxt-peripherals.so", "config/trust/cacert.pem"):
+                    package.addfile(tarfile.TarInfo("test/" + name))
+            stock = (root / "config/ultra-w-250607.sha256").read_bytes()
+            ca = "config/trust/cacert.pem"
+            output = usb.application(archive, "test", stock, b"notice", {ca: ("", usb.sha(b""))})
+            archive.write_bytes(output)
+            with tarfile.open(archive) as package:
+                names = package.getnames()
+                sums = package.extractfile("test/SHA256SUMS").read().decode()
+                self.assertIn("test/lib/libxt-peripherals.so", names)
+                for path in ("lib/librockit.so", ca):
+                    self.assertNotIn("test/" + path, names)
+                    self.assertIn("  " + path + "\n", sums)
+                self.assertIn(usb.system_libraries(stock)["lib/librockit.so"][1], sums)
+                self.assertIn("test/licenses/curl-COPYING.txt", names)
+
+    def test_emmc_requires_matching_board_and_empty_factory_userdata(self):
+        spec = importlib.util.spec_from_file_location(
+            "pack_emmc", ROOT / "port/linux/rv1106/scripts/pack_emmc.py")
+        image = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(image)
+        layout = b"blkdevparts=mmcblk0:32K(env),512K@32K(idblock),256K(uboot),32M(boot),512M(oem),256M(userdata),6G(rootfs)\0"
+        image.check_layout(layout, {"/lost+found"})
+        for bad in (layout.replace(b"256M", b"128M"), layout.replace(b"mmcblk0", b"mmcblk1"),
+                    layout.replace(b"6G(rootfs)", b"6G(rootfs),32M(extra)")):
+            with self.assertRaises(ValueError):
+                image.check_layout(bad, set())
+        with self.assertRaisesRegex(ValueError, "userdata"):
+            image.check_layout(layout, {"/lost+found", "/tirtc"})
+
+    def test_emmc_preserves_other_features_and_rejects_unknown_overlays(self):
+        spec = importlib.util.spec_from_file_location(
+            "pack_emmc", ROOT / "port/linux/rv1106/scripts/pack_emmc.py")
+        image = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(image)
+        ini = b"[video]\nenable = 1\n[network.ntp]\nenable = 1\n[other]\nenable = 1\n"
+        self.assertEqual(image.system_clock(ini), ini.replace(b"ntp]\nenable = 1", b"ntp]\nenable = 0"))
+        with self.assertRaises(ValueError):
+            image.system_clock(b"[other]\nenable = 1\n")
+        dhcp = image.dhcp(b"hostname\ndenyinterfaces eth1\n")
+        self.assertIn(b"denyinterfaces eth1 wlan0 usb0", dhcp)
+        self.assertEqual(image.dhcp(dhcp), dhcp)
+        with self.assertRaises(ValueError):
+            image.quiet_boot(b"#!/bin/sh\nother_program\n")
+
+    def test_emmc_never_overwrites_an_existing_delivery(self):
+        tool = ROOT / "port/linux/rv1106/scripts/pack_emmc.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "kit"
+            target.mkdir()
+            marker = target / "update.img"
+            marker.write_bytes(b"existing")
+            result = subprocess.run([sys.executable, str(tool), "--sdk", tmp, "--package",
+                                     str(Path(tmp) / "missing.tar"), "--output", str(target)],
+                                    text=True, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("already exists", result.stderr)
+            self.assertEqual(marker.read_bytes(), b"existing")
+
     def test_caption_font_and_original_glyphs(self):
         fonts = ROOT / "app/terminal/assets/fonts"
         manifest = json.loads((fonts / "manifest.json").read_bytes())

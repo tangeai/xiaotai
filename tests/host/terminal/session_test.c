@@ -56,6 +56,7 @@ static atomic_uint epoch,open_generation,close_generation,last_mode,acknowledged
 static atomic_int media_phase,unmute;
 static atomic_uint deferred,ai_starts;
 static atomic_bool automatic_close,hold_sensor,hold_media,hold_ai_ready,deny_ai;
+static atomic_bool brief_reply,drain_pending;
 static AppUiSnapshot v;
 static uint32_t media;
 static void cloud(XtCloudEvent e)
@@ -245,6 +246,10 @@ int xt_link_submit(const XtLinkJob *j)
         if (j->kind==XT_W_AI && j->defer_ai_start) { deferred=j->generation;return 0; }
         if (j->kind==XT_W_AI && hold_ai_ready) return 0;
         link_event((XtLinkEvent){.type=XT_LE_READY,.generation=j->generation,.audio=true,.video=j->video});
+        if (j->kind==XT_W_AI && brief_reply) {
+            link_event((XtLinkEvent){.type=XT_LE_MESSAGE,.generation=j->generation,.wire={.type=XT_W_BEGIN}});
+            link_event((XtLinkEvent){.type=XT_LE_MESSAGE,.generation=j->generation,.wire={.type=XT_W_ENDED}});
+        }
     }
     if (j->op==XT_LINK_CONTROL && j->action==XT_WC_START) {
         assert(j->generation==deferred && media_phase==XT_STREAM_READY && !unmute);
@@ -291,8 +296,8 @@ void xt_stream_volume(int value) { (void)value; }
 int xt_stream_error(void) { return 0; }
 void xt_stream_interrupt(uint32_t gen) { assert(gen==media); ++cuts; }
 void xt_stream_round_begin(uint32_t gen) { assert(gen==media); ++begins; }
-void xt_stream_round_end(uint32_t gen) { (void)gen; }
-bool xt_stream_drained(uint32_t gen) { (void)gen;return true; }
+void xt_stream_round_end(uint32_t gen) { assert(gen==media); if (brief_reply) drain_pending=true; }
+bool xt_stream_drained(uint32_t gen) { (void)gen;return !drain_pending; }
 int app_video_reset_fitted(int kind,uint64_t gen,unsigned degrees,AppVideoFit fit)
 { (void)kind;(void)gen;(void)degrees;(void)fit;return 0; }
 void app_video_flush(int kind,uint64_t gen) { (void)kind;(void)gen; }
@@ -794,6 +799,17 @@ int main(void)
     assert(!unmute && ai_starts==1);
     puts("session: 3.6 s cold start overlaps dialing and starts AI exactly once when ready");
     puts("session: denied access and cancelled AI setup release audio without publishing");
+    /* READY and END arrive in a single owner pass, before media_ready().
+     * Even a one-packet greeting must keep the lease through its DAC tail. */
+    brief_reply=true;
+    command("ai",true);
+    WAIT(drain_pending || ends>6);
+    WAIT(v.connected || ends>6);
+    assert(drain_pending && ends==6 && v.connected && v.session==APP_UI_AI);
+    brief_reply=false;
+    drain_pending=false;
+    WAIT(v.session==APP_UI_IDLE && ends==7 && !xiaotai_activity_active());
+    puts("session: same-batch ready and end wait for the audio tail before releasing");
     /* Late lookups cannot outlive AI. A current, unique match still needs
      * a receipt from the matching SDK send before it can initiate a call. */
     dial_fixture=true;

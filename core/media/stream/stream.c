@@ -181,6 +181,7 @@ int xt_stream_begin(const xt_stream_config_t *cfg)
     atomic_store(&s.video_ready, false);
     atomic_store(&s.applied, 1);
     atomic_store(&s.round, 1);
+    atomic_store(&s.turn, 0);
     atomic_store(&s.admitted, 1);
     atomic_store(&s.round_ended, false);
     atomic_store(&s.dac_tail_ms, tick());
@@ -316,7 +317,7 @@ xiaotai_frame_result_t xiaotai_media_take(uint64_t generation, xiaotai_frame_kin
     return result;
 }
 
-static int accept(uint32_t generation, unsigned format, const void *data, size_t len)
+static int accept(uint32_t generation, unsigned format, uint32_t media_ms, const void *data, size_t len)
 {
     if (!current(generation)) return -ESTALE;
     if (xt_stream_phase() != XT_STREAM_READY) return -EAGAIN;
@@ -324,6 +325,7 @@ static int accept(uint32_t generation, unsigned format, const void *data, size_t
      * admission at interrupt, before the transport has consumed its job.
      * A racing submission can only publish a retired ticket. */
     const unsigned round = atomic_load(&s.round);
+    const unsigned turn = atomic_load(&s.turn);
     if (format == OPUS && s.cfg.buffered && round != atomic_load(&s.admitted)) return -EAGAIN;
     if (!data || !len || len > AUDIO_MAX || (format == PCMA && len > XIAOTAI_PCMA_DOWN_MAX)) return -EINVAL;
     int samples = format == OPUS ? opus_packet_get_nb_samples(data, (opus_int32)len, 16000) :
@@ -334,6 +336,8 @@ static int accept(uint32_t generation, unsigned format, const void *data, size_t
     block->ticket = round;
     block->format = format;
     block->stamp = tick();
+    block->media_ms = media_ms;
+    block->turn = turn;
     block->size = len;
     memcpy(block->data, data, len);
     if (!audio_publish(&s.rx, block)) return -EIO;
@@ -341,11 +345,11 @@ static int accept(uint32_t generation, unsigned format, const void *data, size_t
     return 0;
 }
 
-int xt_ingest_audio(uint32_t generation, bool opus, const void *data, size_t size)
+int xt_ingest_audio(uint32_t generation, bool opus, uint32_t media_ms, const void *data, size_t size)
 {
     int rc = enter_lane(generation, RX_AUDIO);
     if (rc) return rc;
-    rc = accept(generation, opus ? OPUS : PCMA, data, size);
+    rc = accept(generation, opus ? OPUS : PCMA, media_ms, data, size);
     atomic_fetch_and(&s.lanes, ~RX_AUDIO);
     return rc;
 }
@@ -353,12 +357,13 @@ int xt_ingest_audio(uint32_t generation, bool opus, const void *data, size_t siz
 int xt_stream_prompt(uint32_t generation, const int16_t *pcm, size_t n)
 {
     if (!s.cfg.observe || n > PCM_COUNT) return -EINVAL;
-    return accept(generation, RAW, pcm, n*2);
+    return accept(generation, RAW, 0, pcm, n*2);
 }
 
 void xt_stream_round_begin(uint32_t generation)
 {
     if (!current(generation)) return;
+    ++s.turn;
     atomic_store(&s.round_ended, false);
     atomic_store(&s.admitted, atomic_load(&s.round));
 }

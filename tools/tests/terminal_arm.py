@@ -18,7 +18,7 @@ import terminal_cloud
 import terminal_smoke
 
 
-CASES = ("device", "tasks", "access", "protocol", "transport", "mqtt_cycles",
+CASES = ("device", "tasks", "access", "link", "protocol", "transport", "mqtt_cycles",
          "binding", "cloud", "integrated_av", "stream", "canvas", "local", "media_lease", "kv")
 
 

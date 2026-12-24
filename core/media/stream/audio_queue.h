@@ -12,6 +12,8 @@ enum { AUDIO_MAX = 1500 };
 typedef struct {
     uint8_t data[AUDIO_MAX];
     unsigned size, format, ticket, stamp, samples;
+    /* Downlink only. stamp is local arrival time, never the sender clock. */
+    uint32_t media_ms, turn;
 } AudioBlock;
 
 typedef struct {

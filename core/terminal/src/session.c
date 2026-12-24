@@ -347,7 +347,9 @@ void session_link(const XtLinkEvent *e)
         break;
     case XT_LE_FAILED: session_end(true,"实时连接已断开"); break;
     case XT_LE_MESSAGE:
-        if (e->wire.type==XT_W_ENDED && !(s->kind==APP_UI_AI && s->active)) session_end(true,NULL);
+        /* READY, the entire greeting and END can precede the next tick
+         * that marks the running stream active. Let that stream drain. */
+        if (e->wire.type==XT_W_ENDED && !(s->kind==APP_UI_AI && s->linked && s->stream)) session_end(true,NULL);
         else if (s->kind==APP_UI_ROOM) room_wire(&e->wire);
         else if (s->kind==APP_UI_AI && s->linked) {
             /* A queued BEGIN from before a local interrupt cannot reopen

@@ -229,6 +229,10 @@ int main(void){
    if capable:
     source=(ROOT/'platforms/beken/runtime/src/xiaotai_audio.c').read_text()
     self.assertIn('XIAOTAI_AUDIO_PAUSE_DECODER_SPAN_MS',source)
+   elif board.data['platform']=='linux':
+    source=(ROOT/'core/media/stream/pcm.c').read_text()
+    self.assertIn('xiaotai_audio_pause_plan(&pause, b->media_ms, 1, b->samples, 0)',source)
+    self.assertIn('xiaotai_audio_pause_reset(&pause)',source)
    else:
     source=(ROOT/'platforms/esp-idf/components/starter_media_common/src/starter_ai_playout.c').read_text()
     self.assertIn('xiaotai_audio_pause_plan(&s_pause, media_ms, stream, samples, 0U)',source)

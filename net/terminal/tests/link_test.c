@@ -29,6 +29,9 @@ static xiaotai_rtc_upcalls_t up;
 static atomic_int next,connected,dials,commands,closed,frames,tx,available,requests;
 static uint32_t pending;
 static xiaotai_rtc_conn_t closing;
+static atomic_int wx_audio,wx_video,wx_rx_audio,wx_rx_video,wx_tx_audio,wx_tx_video;
+static atomic_int wx_packet,wx_result,wx_send_rc;
+static atomic_bool wx_ack;
 static const xiaotai_rtc_caps_t caps={.name="fixture",.services=true,.video=true};
 static const xiaotai_rtc_caps_t *cap(void *ctx) { (void)ctx; return &caps; }
 static int start(void *ctx,const xiaotai_rtc_start_t *s,const xiaotai_rtc_upcalls_t *cb,int *detail)
@@ -77,6 +80,17 @@ static int close_link(void *ctx,xiaotai_rtc_conn_t c,int *detail)
 static int send(void *ctx,xiaotai_rtc_conn_t c,const xiaotai_rtc_frame_t *f,const uint8_t *data,size_t n,int *d)
 {
     (void)ctx;(void)d;
+    if (c==71) {
+        assert(wx_ack && data && n);
+        if (f->media==XIAOTAI_RTC_MEDIA_AUDIO) {
+            assert(f->stream==0 && !f->key && f->codec==XIAOTAI_RTC_AUDIO_PCMA_8K);
+            ++wx_tx_audio;
+        } else {
+            assert(f->stream==1 && f->key && f->codec==XIAOTAI_RTC_VIDEO_H264);
+            ++wx_tx_video;
+        }
+        return wx_send_rc;
+    }
     assert(c==99 && f->stream==1 && data[0]==3 && n==1);
     assert(f->media==XIAOTAI_RTC_MEDIA_AUDIO && f->codec==XIAOTAI_RTC_AUDIO_OPUS_16K && f->timestamp_ms==39);
     ++tx;
@@ -91,7 +105,20 @@ static int cmd(void *ctx,xiaotai_rtc_conn_t c,uint32_t word,const uint8_t *data,
 }
 static int sub(void *ctx,xiaotai_rtc_conn_t c,uint8_t stream,bool on,int *d)
 {
-    (void)ctx;(void)c;(void)stream;(void)on;(void)d;
+    (void)ctx;(void)d;
+    if (c==71) {
+        assert(wx_ack && stream==0 && on);
+        ++wx_audio;
+    }
+    return 0;
+}
+static int sub_video(void *ctx,xiaotai_rtc_conn_t c,uint8_t stream,bool on,int *d)
+{
+    (void)ctx;(void)d;
+    if (c==71) {
+        assert(wx_ack && stream==1 && on);
+        ++wx_video;
+    }
     return 0;
 }
 static int service(void *ctx,const char *body,const char *token,uint8_t reason,int *detail)
@@ -170,19 +197,51 @@ static unsigned pump(void *arg)
         incoming(99,7);
     } else if (action==11) {
         incoming(99,9);
-    } else if (action==14) {
+    } else if (action==16) {
+        wx_ack=false;
+        up.on_connected(up.ctx,pending,71,XIAOTAI_RTC_END_NONE,0);
+        wx_ack=true;
+        up.on_command(up.ctx,71,0x2000,NULL,0);
+        up.on_command(up.ctx,71,0x2000,NULL,0); /* confirmation can repeat */
+    } else if (action==17) {
+        const uint8_t data[]={1};
+        xiaotai_rtc_frame_t f={.media=XIAOTAI_RTC_MEDIA_AUDIO,.codec=XIAOTAI_RTC_AUDIO_PCMA_8K};
+        up.on_frame(up.ctx,71,&f,data,1);
+        f.stream=10;
+        up.on_frame(up.ctx,71,&f,data,1);
+        f=(xiaotai_rtc_frame_t){.media=XIAOTAI_RTC_MEDIA_VIDEO,.codec=XIAOTAI_RTC_VIDEO_MJPEG,.stream=1,.key=true};
+        up.on_frame(up.ctx,71,&f,data,1);
+        f.stream=11;
+        up.on_frame(up.ctx,71,&f,data,1);
+        up.on_key_request(up.ctx,71,11);
+        up.on_key_request(up.ctx,71,1);
+    } else if (action==14 || action==15) {
         const char *cut="{\"jsonrpc\":\"2.0\",\"method\":\"interrupt\",\"params\":{\"session_id\":\"s\"}}";
         const char *round="{\"jsonrpc\":\"2.0\",\"method\":\"round_start\",\"params\":{\"session_id\":\"s\"}}";
         up.on_command(up.ctx,99,0x2100,(const uint8_t *)cut,strlen(cut));
         incoming(99,0);
         up.on_command(up.ctx,99,0x2100,(const uint8_t *)round,strlen(round));
-        incoming(99,8);
+        incoming(99,action==14?8:9);
+        if (action==15) {
+            const char *end="{\"jsonrpc\":\"2.0\",\"method\":\"end_session\",\"params\":{\"session_id\":\"s\"}}";
+            up.on_command(up.ctx,99,0x2100,(const uint8_t *)end,strlen(end));
+        }
     }
     return 0;
 }
 xiaotai_frame_result_t xiaotai_media_take(uint64_t generation,xiaotai_frame_kind_t kind,xiaotai_frame_sink_t sink)
 {
     static const uint8_t bytes[]={3};
+    if (generation==17 && wx_packet==(kind==XIAOTAI_FRAME_VIDEO?2:1)) {
+        static const uint8_t data[XIAOTAI_PCMA_UP_BYTES]={1};
+        bool video=kind==XIAOTAI_FRAME_VIDEO;
+        xiaotai_media_frame_t packet={.data=data,.size=sizeof data,.key=video,
+            .format=video?XIAOTAI_FRAME_H264:XIAOTAI_FRAME_PCMA};
+        xiaotai_frame_result_t result=sink(generation,&packet);
+        wx_result=result;
+        wx_packet=0;
+        return result;
+    }
     if (kind!=XIAOTAI_FRAME_AUDIO || !available) return XIAOTAI_FRAME_AGAIN;
     assert(generation==9 && sink);
     xiaotai_media_frame_t f={.format=XIAOTAI_FRAME_OPUS_16K,.data=bytes,.size=1,.timestamp_ms=39};
@@ -193,6 +252,11 @@ xiaotai_frame_result_t xiaotai_media_take(uint64_t generation,xiaotai_frame_kind
 }
 xiaotai_frame_result_t xiaotai_media_submit(uint64_t generation,const xiaotai_media_frame_t *f)
 {
+    if (generation==17) {
+        if (f->format==XIAOTAI_FRAME_PCMA) ++wx_rx_audio;
+        else { assert(f->format==XIAOTAI_FRAME_MJPEG); ++wx_rx_video; }
+        return XIAOTAI_FRAME_OK;
+    }
     assert(generation==9 && f->format==XIAOTAI_FRAME_OPUS_16K && f->size==1);
     assert(f->data[0]==4+frames && !f->key && f->timestamp_ms==(unsigned)(129+frames));
     ++tries;
@@ -211,11 +275,58 @@ static void expect(XtLinkEventType type)
 }
 static XtLinkJob job;
 static void submit(XtLinkOp op) { job.op=op; assert(!xt_link_submit(&job)); }
+static void offer(bool video,int rc,int expected)
+{
+    wx_send_rc=rc;
+    wx_packet=video?2:1;
+    WAIT(!wx_packet);
+    assert(wx_result==expected);
+}
+static void wechat(XtTransportSecret *auth)
+{
+    int calls=dials,closes=closed;
+    for (int video=0;video<=1;video++) {
+        job=(XtLinkJob){.kind=XT_W_WECHAT,.generation=16+video,.epoch=5,.video=video,.remote=true};
+        assert(!xt_access_issue(1,5,XT_W_WECHAT,"",auth,&job.access));
+        submit(XT_LINK_OPEN);
+        ++calls;
+        WAIT(dials==calls);
+        next=16;
+        expect(XT_LE_READY);
+        assert(event.audio && event.video==video);
+        assert(wx_audio==1+video && wx_video==video);
+        if (!video) {
+            submit(XT_LINK_CLOSE);
+            expect(XT_LE_RELEASED);
+            ++closes;
+        }
+    }
+    next=17;
+    expect(XT_LE_KEY);
+    assert(wx_rx_audio==1 && wx_rx_video==1);
+    offer(false,0,XIAOTAI_FRAME_OK);
+    offer(true,0,XIAOTAI_FRAME_OK);
+    for (int i=0;i<4;i++) offer(true,XIAOTAI_ERR_BUSY,XIAOTAI_FRAME_AGAIN);
+    offer(true,XIAOTAI_ERR_TIMEOUT,XIAOTAI_FRAME_AGAIN);
+    assert(closed==closes && wx_tx_video==6 && wx_tx_audio==1);
+    offer(true,0,XIAOTAI_FRAME_OK);
+    for (int i=0;i<3;i++) {
+        offer(false,0,XIAOTAI_FRAME_OK);
+        offer(true,XIAOTAI_FAIL,XIAOTAI_FRAME_FAILED);
+        if (i!=2) assert(closed==closes);
+    }
+    WAIT(closed==closes+1);
+    do { WAIT(xt_link_next(&event)); } while (event.type==XT_LE_KEY);
+    assert(event.type==XT_LE_FAILED && event.generation==17);
+    submit(XT_LINK_CLOSE);
+    expect(XT_LE_RELEASED);
+    puts("link: WeChat 0/1 after confirmation, transient pressure and independent send errors passed");
+}
 int main(void)
 {
     static const xiaotai_rtc_backend_ops_t ops={.caps=cap,.start=start,.stop=stop,.uninit=off,.connect=dial,
         .connect_service=dial,.send=send,.disconnect=close_link,.poll=pump,.command=cmd,
-        .subscribe_audio=sub,.subscribe_video=sub,.reject_service=service};
+        .subscribe_audio=sub,.subscribe_video=sub_video,.reject_service=service};
     assert(!xt_link_start(&(XtLinkConfig){.backend={.ops=&ops}}));
     job.epoch=5;
     XtTransportSecret auth={.identity={.device_id="d",.device_key="k"},
@@ -299,6 +410,24 @@ int main(void)
     stalled=true;
     next=11;
     WAIT(tries>attempts);
+    /* Established queue pressure must not become a handshake timeout. */
+    xiaotai_delay_ms(1100);
+    assert(!xt_link_next(&event));
+    assert(tries==attempts+1 && frames==5);
+    stalled=false;
+    next=15; /* peer cut, start, first audio and end_session in one poll */
+    expect(XT_LE_MESSAGE);
+    assert(event.wire.type==XT_W_INTERRUPT && event.round==3);
+    expect(XT_LE_MESSAGE);
+    assert(event.wire.type==XT_W_BEGIN && event.round==3);
+    submit(XT_LINK_ROUND_APPLIED); /* stale ACK for the preceding turn */
+    xiaotai_delay_ms(25);
+    assert(!xt_link_next(&event) && frames==5);
+    job.round=3;
+    submit(XT_LINK_ROUND_APPLIED);
+    expect(XT_LE_MESSAGE);
+    assert(event.wire.type==XT_W_ENDED && event.round==3 && frames==6);
+    puts("link: overflow is nonfatal and a same-poll end follows the first admitted packet");
     submit(XT_LINK_CLOSE);
     expect(XT_LE_RELEASED);
     assert(closed==1);
@@ -332,7 +461,7 @@ int main(void)
     expect(XT_LE_RELEASED);
     next=5;
     WAIT(closed==3);
-    assert(frames==5);
+    assert(frames==6);
     puts("link: interrupt and close discard pending AI packets");
     next=3;
     expect(XT_LE_INBOUND);
@@ -367,6 +496,10 @@ int main(void)
     submit(XT_LINK_CLOSE);
     expect(XT_LE_RELEASED);
     assert(closed==5);
+    strcpy(auth.peer,"p");
+    strcpy(auth.token,"t");
+    wechat(&auth);
+    xt_secret_clear(&auth);
     submit(XT_LINK_LOGOUT);
     expect(XT_LE_OFFLINE);
     assert(!xt_link_stop());

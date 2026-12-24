@@ -74,6 +74,8 @@ static int play(const int16_t *p, unsigned n, int gain, int ms)
 }
 static int portrait(void) { return 1; }
 static atomic_int camera_starts,starve_at,starve_forever,hold_close,closing_camera;
+static atomic_int camera_step;
+static atomic_bool requested_after_loss;
 static int camera(int four_three)
 {
     assert(four_three);
@@ -92,10 +94,22 @@ static void camera_stop(void)
 }
 static int video(uint8_t *dst, size_t cap, xt_video_meta_t *out, int key)
 {
-    (void)key;
     assert(cap >= 32);
     xiaotai_delay_ms(18);
     if (starve_forever || camera_starts==starve_at) return -EAGAIN;
+    int step=camera_step;
+    if (step) {
+        /* No frame, consumed-but-lost frame, dependent picture and
+         * finally the requested recovery point are distinct results. */
+        if (step==2 || step==6) return -EAGAIN;
+        if (step==3) { camera_step=4; return -EOVERFLOW; }
+        if (step>=4 && key) requested_after_loss=true;
+        if (step==5 && !requested_after_loss) return -EAGAIN;
+        memset(dst,step,32);
+        *out=(xt_video_meta_t){.size=32,.pts_us=(uint64_t)xiaotai_time_us(),.key=step!=4};
+        ++camera_step;
+        return 0;
+    }
     memset(dst, 0x59, 32);
     *out = (xt_video_meta_t){.size=32, .pts_us=(uint64_t)xiaotai_time_us(), .key=true};
     return 0;
@@ -170,6 +184,54 @@ static void realtime_pressure(void)
     xt_stream_end(44);
     wait_phase(XT_STREAM_IDLE);
     puts("stream: live ingress keeps the newest audio while the sink holds a frame");
+}
+
+static void camera_loss(void)
+{
+    const xt_stream_config_t cfg={.generation=46,.volume=30,.camera=true,.four_three=true};
+    expected_generation=46;
+    camera_step=1;
+    starve_forever=0;
+    assert(!xt_stream_begin(&cfg));
+    wait_phase(XT_STREAM_READY);
+    xiaotai_media_frame_t f=take(true);
+    assert(f.key && f.data[0]==1 && camera_step==2);
+    camera_step=3;
+    f=take(true);
+    assert(f.key && f.data[0]==5 && requested_after_loss);
+    xt_stream_end(46);
+    wait_phase(XT_STREAM_IDLE);
+    camera_step=0;
+    puts("stream: a consumed camera error drops dependent pictures until a fresh key");
+}
+
+static void sender_pauses(void)
+{
+    const xt_stream_config_t cfg={.generation=47,.volume=40,.opus=true,.buffered=true};
+    const uint8_t data[]={0xf8,0xff,0xfe};
+    xiaotai_media_frame_t packet={.format=XIAOTAI_FRAME_OPUS_16K,.data=data,.size=sizeof data};
+    assert(!xt_stream_begin(&cfg));
+    wait_phase(XT_STREAM_READY);
+    int before=writes;
+    xt_stream_round_begin(47);
+    /* The timeline wraps after this 20 ms packet. The next starts 60 ms
+     * later. Arrival time must remain local for the playout gate. */
+    packet.timestamp_ms=UINT32_MAX-19;
+    assert(xiaotai_media_submit(47,&packet)==XIAOTAI_FRAME_OK);
+    packet.timestamp_ms=60;
+    assert(xiaotai_media_submit(47,&packet)==XIAOTAI_FRAME_OK);
+    xt_stream_round_end(47);
+    for (int i=0;i<500 && !xt_stream_drained(47);i++) xiaotai_delay_ms(4);
+    assert(xt_stream_drained(47) && writes==before+5);
+    xt_stream_round_begin(47);
+    packet.timestamp_ms=9000;
+    assert(xiaotai_media_submit(47,&packet)==XIAOTAI_FRAME_OK);
+    xt_stream_round_end(47);
+    for (int i=0;i<500 && !xt_stream_drained(47);i++) xiaotai_delay_ms(4);
+    assert(xt_stream_drained(47) && writes==before+6);
+    xt_stream_end(47);
+    wait_phase(XT_STREAM_IDLE);
+    puts("stream: sender pauses survive wrap and reset before a new round");
 }
 
 static void camera_ownership(void)
@@ -355,6 +417,8 @@ int main(void)
     assert(atomic_load(&opens)==3 && atomic_load(&closes)==3);
     realtime_pressure();
     camera_ownership();
+    camera_loss();
+    sender_pauses();
     xt_stream_shutdown();
     assert(opens==closes);
     puts("stream: async start failure, PCMA, Opus, key frames, privacy, drain and teardown passed");
