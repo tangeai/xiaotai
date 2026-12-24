@@ -846,6 +846,11 @@ static bool wait_snap(bool (*pred)(const xiaotai_ui_snapshot_t *), xiaotai_ui_sn
     return false;
 }
 
+static bool snap_unbound(const xiaotai_ui_snapshot_t *s)
+{
+    return s->binding.state == XIAOTAI_UI_UNBOUND;
+}
+
 static bool snap_pending_confirm(const xiaotai_ui_snapshot_t *s)
 {
     return s->binding.state == XIAOTAI_UI_BIND_PENDING_CONFIRM && s->binding.generation != 0U;
@@ -854,6 +859,11 @@ static bool snap_pending_confirm(const xiaotai_ui_snapshot_t *s)
 static bool snap_resident_with_contacts(const xiaotai_ui_snapshot_t *s)
 {
     return s->binding.state == XIAOTAI_UI_BOUND && s->online == 1U && s->resident == 1U && s->device_count == 1U;
+}
+
+static bool snap_resident_with_contacts_confirmed(const xiaotai_ui_snapshot_t *s)
+{
+    return snap_resident_with_contacts(s) && s->binding.delivery == XIAOTAI_UI_DELIVERY_CONFIRMED;
 }
 
 static bool snap_ringing(const xiaotai_ui_snapshot_t *s)
@@ -878,28 +888,22 @@ static void test_production_online_binding_and_presence_chain(void)
     assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
     assert(xiaotai_framework_active());
 
-    /* 1. Network up + station MAC triggers #152 first binding automatically when unbound. */
+    /* 1. Default mode (#311): network up + station MAC triggers #152 first binding
+     * automatically when unbound, persists identity + sends cloud receipt without
+     * blocking on local BIND_CONFIRM, then automatically logs in, starts cloud online
+     * MQTT, publishes device.profile via xiaotai_presence_publish(), and loads contacts! */
     const uint8_t mac[6] = {0xAAU, 0xBBU, 0xCCU, 0xDDU, 0xEEU, 0xFFU};
     const xiaotai_args_t up_args = {.value = 1};
+    atomic_store(&fail_profile_once, true);
     assert(xiaotai_event_emit("net.live.mac", &up_args, mac, sizeof(mac)) == XIAOTAI_OK);
     assert(xiaotai_event_emit("net.up", &up_args, NULL, 0U) == XIAOTAI_OK);
 
     xiaotai_ui_snapshot_t snap = {0};
-    assert(wait_snap(snap_pending_confirm, &snap, 5000U));
+    assert(wait_snap(snap_resident_with_contacts_confirmed, &snap, 5000U));
+    assert(xiaotai_live_binding_wait_idle(5000U) == XIAOTAI_OK);
     assert(atomic_load(&g_http_reports) >= 1U);
-
-    /* 2. Local BIND_CONFIRM persists identity -> BOUND -> automatically logs in,
-     * starts cloud online MQTT, publishes device.profile via xiaotai_presence_publish(),
-     * and loads contacts into L2 business! */
-    const xiaotai_ui_request_t confirm_req = {
-        .version = XIAOTAI_UI_CONTRACT_VERSION,
-        .size = sizeof(confirm_req),
-        .action = XIAOTAI_UI_BIND_CONFIRM,
-        .generation = snap.binding.generation,
-    };
-    atomic_store(&fail_profile_once, true);
-    assert(xiaotai_ui_post(&confirm_req) == XIAOTAI_OK);
-    assert(wait_snap(snap_resident_with_contacts, &snap, 5000U));
+    assert(snap.binding.state == XIAOTAI_UI_BOUND);
+    assert(snap.binding.delivery == XIAOTAI_UI_DELIVERY_CONFIRMED);
 
     assert(atomic_load(&g_http_logins) == 1U);
     assert(atomic_load(&g_online_starts) == 1U);
@@ -929,7 +933,14 @@ static void test_production_online_binding_and_presence_chain(void)
     /* 4. Incoming cloud call signal feeds L2 business state machine -> RINGING. */
     uint64_t online_gen = 0U;
     assert(g_last_online_session != NULL);
-    assert(xiaotai_cloud_service_online_generation(g_last_online_session, &online_gen) == XIAOTAI_OK && online_gen != 0U);
+    xiaotai_err_t gerr = XIAOTAI_ERR_BUSY;
+    const int64_t gen_deadline = xiaotai_time_us() + 3000000LL;
+    while (xiaotai_time_us() < gen_deadline) {
+        gerr = xiaotai_cloud_service_online_generation(g_last_online_session, &online_gen);
+        if (gerr != XIAOTAI_ERR_BUSY) break;
+        xiaotai_delay_ms(5U);
+    }
+    assert(gerr == XIAOTAI_OK && online_gen != 0U);
     xiaotai_cloud_service_call_signal sig = {
         .online_generation = online_gen,
         .kind = XIAOTAI_CLOUD_SERVICE_CALL_INCOMING,
@@ -943,6 +954,86 @@ static void test_production_online_binding_and_presence_chain(void)
     assert(xiaotai_event_emit("net.down", NULL, NULL, 0U) == XIAOTAI_OK);
     assert(wait_snap(snap_offline, &snap, 5000U));
     assert(atomic_load(&g_online_stops) >= 1U);
+
+    reset_harness();
+}
+
+/* Opt-in secondary-development switch (#311): when explicitly enabled via
+ * xiaotai_live_start_set_bind_local_confirm(true), first binding MUST enter
+ * PENDING_CONFIRM, reject external/serial BIND_CONFIRM and BIND_CANCEL with
+ * NOT_ALLOWED, and complete/cancel only via local physical input. */
+static void test_production_online_binding_optin_local_confirm(void)
+{
+    const uint8_t mac[6] = {0xAAU, 0xBBU, 0xCCU, 0xDDU, 0xEEU, 0xFFU};
+    const xiaotai_args_t up_args = {.value = 1};
+
+    /* Part A: Opt-in local confirm path + external forgery rejection. */
+    reset_harness();
+    xiaotai_kv_host_clear();
+    xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
+    atomic_store(&g_send_bind_grant, true);
+    xiaotai_live_start_set_bind_local_confirm(true);
+
+    g_delegate_fw_start = true;
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
+    assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
+
+    assert(xiaotai_event_emit("net.live.mac", &up_args, mac, sizeof(mac)) == XIAOTAI_OK);
+    assert(xiaotai_event_emit("net.up", &up_args, NULL, 0U) == XIAOTAI_OK);
+
+    xiaotai_ui_snapshot_t snap = {0};
+    assert(wait_snap(snap_pending_confirm, &snap, 5000U));
+    assert(snap.online == 0U && snap.resident == 0U);
+    assert(xiaotai_identity_state() == XIAOTAI_IDENTITY_ABSENT);
+
+    /* External (serial/AT) confirm MUST be rejected with NOT_ALLOWED! */
+    const xiaotai_ui_request_t confirm_req = {
+        .version = XIAOTAI_UI_CONTRACT_VERSION,
+        .size = sizeof(confirm_req),
+        .action = XIAOTAI_UI_BIND_CONFIRM,
+        .generation = snap.binding.generation,
+    };
+    assert(xiaotai_ui_post_external(&confirm_req) == XIAOTAI_ERR_NOT_ALLOWED);
+    xiaotai_delay_ms(50U);
+    snap = (xiaotai_ui_snapshot_t){.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(snap)};
+    assert(xiaotai_ui_snapshot(&snap) == XIAOTAI_OK);
+    assert(snap.binding.state == XIAOTAI_UI_BIND_PENDING_CONFIRM);
+    assert(xiaotai_identity_state() == XIAOTAI_IDENTITY_ABSENT);
+
+    /* Local confirm completes binding and brings device online + resident. */
+    assert(xiaotai_ui_post(&confirm_req) == XIAOTAI_OK);
+    assert(wait_snap(snap_resident_with_contacts, &snap, 5000U));
+    assert(snap.binding.state == XIAOTAI_UI_BOUND);
+    assert(atomic_load(&g_online_starts) == 1U);
+
+    reset_harness();
+
+    /* Part B: Opt-in local cancel path + external cancel rejection. */
+    xiaotai_kv_host_clear();
+    xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
+    atomic_store(&g_send_bind_grant, true);
+    xiaotai_live_start_set_bind_local_confirm(true);
+
+    g_delegate_fw_start = true;
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
+    assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
+
+    assert(xiaotai_event_emit("net.live.mac", &up_args, mac, sizeof(mac)) == XIAOTAI_OK);
+    assert(xiaotai_event_emit("net.up", &up_args, NULL, 0U) == XIAOTAI_OK);
+    assert(wait_snap(snap_pending_confirm, &snap, 5000U));
+
+    const xiaotai_ui_request_t cancel_req = {
+        .version = XIAOTAI_UI_CONTRACT_VERSION,
+        .size = sizeof(cancel_req),
+        .action = XIAOTAI_UI_BIND_CANCEL,
+        .generation = snap.binding.generation,
+    };
+    assert(xiaotai_ui_post_external(&cancel_req) == XIAOTAI_ERR_NOT_ALLOWED);
+    assert(xiaotai_ui_post(&cancel_req) == XIAOTAI_OK);
+    assert(wait_snap(snap_unbound, &snap, 5000U));
+    assert(snap.online == 0U && snap.resident == 0U);
+    assert(xiaotai_identity_state() == XIAOTAI_IDENTITY_ABSENT);
+    assert(atomic_load(&g_online_starts) == 0U);
 
     reset_harness();
 }
@@ -1072,18 +1163,9 @@ static void test_p0_3_not_sent_receipt_unblocks_production_online(void)
     assert(xiaotai_event_emit("net.live.mac", &up1, mac, sizeof(mac)) == XIAOTAI_OK);
     assert(xiaotai_event_emit("net.up", &up1, NULL, 0U) == XIAOTAI_OK);
 
+    /* Default mode (#311): auto-saves identity, hits initial NOT_SENT, auto-retries,
+     * and reaches bound online + resident + contacts without manual BIND_CONFIRM! */
     xiaotai_ui_snapshot_t snap = {0};
-    assert(wait_snap(snap_pending_confirm, &snap, 5000U));
-
-    const xiaotai_ui_request_t confirm_req = {
-        .version = XIAOTAI_UI_CONTRACT_VERSION,
-        .size = sizeof(confirm_req),
-        .action = XIAOTAI_UI_BIND_CONFIRM,
-        .generation = snap.binding.generation,
-    };
-    assert(xiaotai_ui_post(&confirm_req) == XIAOTAI_OK);
-
-    /* Must recover and reach bound online + resident + contacts despite initial NOT_SENT! */
     assert(wait_snap(snap_resident_with_contacts, &snap, 5000U));
     assert(atomic_load(&g_online_starts) == 1U);
     assert(atomic_load(&g_presence_publishes) >= 1U);
@@ -1221,18 +1303,8 @@ static void test_c5_2_auto_retry_unknown_closes_binding_and_goes_online(void)
     assert(xiaotai_event_emit("net.live.mac", &up1, mac, sizeof(mac)) == XIAOTAI_OK);
     assert(xiaotai_event_emit("net.up", &up1, NULL, 0U) == XIAOTAI_OK);
 
-    xiaotai_ui_snapshot_t snap = {0};
-    assert(wait_snap(snap_pending_confirm, &snap, 5000U));
-
-    const xiaotai_ui_request_t confirm_req = {
-        .version = XIAOTAI_UI_CONTRACT_VERSION,
-        .size = sizeof(confirm_req),
-        .action = XIAOTAI_UI_BIND_CONFIRM,
-        .generation = snap.binding.generation,
-    };
-    assert(xiaotai_ui_post(&confirm_req) == XIAOTAI_OK);
-
     /* Must reach bound online + resident + contacts despite auto-retry landing in UNKNOWN! */
+    xiaotai_ui_snapshot_t snap = {0};
     assert(wait_snap(snap_resident_with_contacts, &snap, 5000U));
     assert(snap.binding.state == XIAOTAI_UI_BOUND);
     assert(snap.binding.delivery == XIAOTAI_UI_DELIVERY_UNKNOWN);
@@ -1266,24 +1338,13 @@ static void test_c5_3_destroy_waits_for_blocked_bind_worker_no_uaf(void)
     xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
 
+    /* Block inside first_identity_install() as soon as the default auto-bind path saves. */
+    atomic_store(&g_block_identity_install, true);
     const uint8_t mac[6] = {0xAAU, 0xBBU, 0xCCU, 0xDDU, 0xEEU, 0xFFU};
     const xiaotai_args_t up1 = {.value = 1};
     assert(xiaotai_event_emit("net.live.mac", &up1, mac, sizeof(mac)) == XIAOTAI_OK);
     assert(xiaotai_event_emit("net.up", &up1, NULL, 0U) == XIAOTAI_OK);
-
-    xiaotai_ui_snapshot_t snap = {0};
-    assert(wait_snap(snap_pending_confirm, &snap, 5000U));
-
-    /* Block inside first_identity_install() during BIND_CONFIRM. */
-    atomic_store(&g_block_identity_install, true);
-    const xiaotai_ui_request_t confirm_req = {
-        .version = XIAOTAI_UI_CONTRACT_VERSION,
-        .size = sizeof(confirm_req),
-        .action = XIAOTAI_UI_BIND_CONFIRM,
-        .generation = snap.binding.generation,
-    };
-    assert(xiaotai_ui_post(&confirm_req) == XIAOTAI_OK);
-    assert(xiaotai_signal_take(&g_install_entered, 3000U));
+    assert(xiaotai_signal_take(&g_install_entered, 5000U));
 
     /* Simulate detached live bind_worker (as happens after a 5s timeout) and trigger
      * full live_start teardown in a worker thread: cloud_service_session_destroy MUST
@@ -1688,6 +1749,7 @@ int main(int argc, char **argv)
         if (strcmp(argv[1], "c6") == 0) { test_c6_online_gen_busy_retry_and_error_rollback(); return 0; }
         if (strcmp(argv[1], "reg_contacts") == 0) { test_reg_contacts_retry_and_presence_reconnect_refetch(); return 0; }
         if (strcmp(argv[1], "reg_p0_3") == 0) { test_reg_p0_3_online_stats_concurrent_with_reset(); return 0; }
+        if (strcmp(argv[1], "optin_bind") == 0) { test_production_online_binding_optin_local_confirm(); return 0; }
         if (strcmp(argv[1], "reg_p0_4") == 0) { test_reg_p0_4_nonbusy_rollback_ignores_stale_wakeup(); return 0; }
     }
     test_profile_directions();
@@ -1697,6 +1759,7 @@ int main(int argc, char **argv)
     test_step_failure_aborts_without_advancing();
     test_real_framework_mount_and_cleanup_on_failure();
     test_production_online_binding_and_presence_chain();
+    test_production_online_binding_optin_local_confirm();
     test_p0_1_online_window_first_packet_not_dropped();
     test_p0_2_online_stop_busy_retry_and_recovery();
     test_p0_3_not_sent_receipt_unblocks_production_online();

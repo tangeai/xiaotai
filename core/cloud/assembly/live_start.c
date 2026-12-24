@@ -112,6 +112,7 @@ static uint32_t s_contacts_retry_base_ms;
 static bool s_stats_log_dirty;
 static bool s_bind_started;
 static bool s_bind_auto_retried;
+static bool s_bind_require_local_confirm = (XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM != 0);
 static uint32_t s_available_needs;
 static bool s_has_available_needs;
 static uint64_t s_bind_gen;
@@ -1207,7 +1208,11 @@ xiaotai_err_t xiaotai_live_start_bind_fingerprint(const uint8_t mac[XIAOTAI_IDEN
     const xiaotai_err_t fperr = xiaotai_identity_fingerprint(mac, fingerprint, sizeof(fingerprint));
     if (fperr != XIAOTAI_OK) return fperr;
 
-    const xiaotai_live_binding_env_t env = xiaotai_live_binding_env_production(
+    coord_lock();
+    const bool require_local_confirm = s_bind_require_local_confirm;
+    coord_unlock();
+
+    xiaotai_live_binding_env_t env = xiaotai_live_binding_env_production(
         s_cloud_session,
         fingerprint,
         LIVE_START_HTTP_TIMEOUT_MS,
@@ -1218,7 +1223,15 @@ xiaotai_err_t xiaotai_live_start_bind_fingerprint(const uint8_t mac[XIAOTAI_IDEN
         first_identity_release,
         live_bind_state_bridge,
         NULL);
+    env.require_local_confirm = require_local_confirm;
     return xiaotai_live_binding_configure(&env);
+}
+
+void xiaotai_live_start_set_bind_local_confirm(bool require_local_confirm)
+{
+    coord_lock();
+    s_bind_require_local_confirm = require_local_confirm;
+    coord_unlock();
 }
 
 xiaotai_err_t xiaotai_live_start_last_error(void) { return s_last_err; }
@@ -1249,6 +1262,7 @@ void xiaotai_live_start_reset(void)
     (void)live_start_cleanup_session();
     coord_lock();
     s_contacts_retry_base_ms = 0U;
+    s_bind_require_local_confirm = (XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM != 0);
     coord_unlock();
     memset(s_url, 0, sizeof(s_url));
     if (!xiaotai_framework_active()) {
