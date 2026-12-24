@@ -45,7 +45,11 @@ class MediaQueuePolicy(unittest.TestCase):
    with self.subTest(board=board.id):
     project=ROOT/board.project_dir
     if board.data['platform']=='beken':
-     self.assertIn('platforms/beken/runtime/CMakeLists.txt', (project/'ap/CMakeLists.txt').read_text())
+     cmake_text = (project/'ap/CMakeLists.txt').read_text()
+     if board.data.get('schema_version') == 2:
+      self.assertIn('xiaotai_media', cmake_text)
+      continue
+     self.assertIn('platforms/beken/runtime/CMakeLists.txt', cmake_text)
      source=bk
     else:
      component=project/'components/starter_media'

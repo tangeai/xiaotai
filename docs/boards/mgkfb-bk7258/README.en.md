@@ -129,7 +129,7 @@ Flashing releases does not require a development environment. For source builds,
 - Beken AVDK SMP `release/v3.1.1.10`, commit `398cab28b938e69ba2071a597daf00845dd080b6`; [official SDK source](https://github.com/bekencorp/bk_avdk_smp/tree/release/v3.1.1.10).
 - Linux or WSL2 with Git, Python 3, CMake, and Ninja.
 - ARM GCC `10.3-2021.10`; select `gcc-arm-none-eabi-10.3-2021.10-x86_64-linux.tar.bz2` from the [official toolchain directory](https://dl.bekencorp.com/tools/toolchain/arm/).
-- TiRTC in `platforms/beken/third_party/tirtc`; see [Source provenance (Chinese)](../../../firmware/beken/bk7258/lckfb-bk7258-xiaotai/SOURCE_PROVENANCE.md) for compiler/library ABI requirements.
+- TiRTC in `platforms/beken/third_party/tirtc`; see [Source provenance (Chinese)](../lckfb-bk7258/SOURCE_PROVENANCE.md) for compiler/library ABI requirements.
 
 The build script defaults to `.tools/bk_avdk_smp-release-v3.1.1.10` for the SDK and `.tools/gcc-arm-none-eabi-10.3-2021.10/bin` for the compiler. Set `SDK_DIR` and `XIAOTAI_TOOLCHAIN_DIR` for other locations.
 

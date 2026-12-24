@@ -173,21 +173,16 @@ Familiarity with C, Git, and serial logs is required. The project builds applica
 
 ```text
 xiaotai/
-├── boards/lckfb/bk7258/                       LCKFB pins and peripherals
-├── product/                                  Shared product state and protocols
-├── platforms/common/                         Common board C interfaces
-├── platforms/beken/
-│   ├── runtime/{src,include,assets}/          Shared BK business, network, media, display
-│   ├── src/                                  Audio lifecycle and interaction adapters
-│   ├── third_party/tirtc/                     Pinned headers, libraries, provenance
-│   └── tools/                                Build, versions, SDK patches
-└── firmware/beken/bk7258/lckfb-bk7258-xiaotai/
-    ├── ap/                                   AP startup, probes, configuration
-    ├── cp/                                   CP and AP bring-up entry
-    ├── partitions/                           Partition configuration
-    ├── tools/                                Native build wrappers, diagnostics, host tests
-    ├── CMakeLists.txt、Makefile、pj_config.mk Build entry points
-    └── probe-report.*.json                    Hardware probes and pre-build checks
+├── boards/lckfb/bk7258/                       LCKFB v2 board manifest and notes
+├── products/companion/product.json            Product feature and interaction manifest
+├── hal/beken/, hal/drivers/                   BK7258 HAL and shared ST7789/FT6336 drivers
+├── port/beken/, net/beken/                    BK7258 port, network, and TiRTC glue
+├── firmware/beken/app/                        Shared BK7258 3.0 AP/CP SDK project
+│   ├── main/                                  Minimal AP entry (xiaotai_app_start)
+│   ├── ap/, cp/                               Shared AP/CP configs and startup
+│   ├── partitions/                            8 MiB Flash partition and RAM layout
+│   └── tools/                                 Shared build.sh and Kconfig renderer
+└── docs/boards/lckfb-bk7258/                  Probe reports, hardware notes, and records
 ```
 
 `build/`, `output/`, and `tools/__pycache__/` are generated directories. Do not edit them directly or make source depend on them.
@@ -196,19 +191,19 @@ xiaotai/
 
 | Task | Start here | Boundary |
 | --- | --- | --- |
-| Model, build entry, capabilities | [`board.json`](../../../boards/lckfb/bk7258/board.json) | Build metadata, not wiring evidence |
-| GPIO, power, buttons, touch, display, camera, audio wiring | [`boards/lckfb/bk7258/`](../../../boards/lckfb/bk7258/) | `board_config.h` contains constants; `board_*.c` adapts peripherals |
-| AP/CP startup and composition | [`ap/ap_main.c`](../../../firmware/beken/bk7258/lckfb-bk7258-xiaotai/ap/ap_main.c), [`cp/cp_main.c`](../../../firmware/beken/bk7258/lckfb-bk7258-xiaotai/cp/cp_main.c), [`ap/CMakeLists.txt`](../../../firmware/beken/bk7258/lckfb-bk7258-xiaotai/ap/CMakeLists.txt) | CP starts the platform; main product features run on AP |
+| Model, build entry, capabilities | [`board.json`](../../../boards/lckfb/bk7258/board.json) | v2 declarative manifest targeting `firmware/beken/app/` |
+| GPIO, power, buttons, touch, display, camera, audio wiring | [`board.json`](../../../boards/lckfb/bk7258/board.json), [`BK7258_SCHEMATIC_REFERENCE.md`](BK7258_SCHEMATIC_REFERENCE.md) | Pins and peripherals are declared in `board.json` |
+| AP/CP startup and composition | [`main/main.c`](../../../firmware/beken/app/main/main.c), [`cp/cp_main.c`](../../../firmware/beken/app/cp/cp_main.c), [`ap/CMakeLists.txt`](../../../firmware/beken/app/ap/CMakeLists.txt) | CP starts the platform; AP boots via `xiaotai_app_start()` |
 | H5, AI, device/WeChat calls, and room priority | [`xiaotai_runtime.c`](../../../product/src/xiaotai_runtime.c), [`xiaotai_app.c`](../../../platforms/beken/runtime/src/xiaotai_app.c) | Shared rules in the former; serialized BK7258 transitions in the latter |
 | Contacts, calls, rooms, AI protocols | [`product/src/`](../../../product/src/) | Update shared modules and `product/tests/`; do not duplicate protocols in BK adapters |
 | Hotspot and `192.168.6.1` page | [`xiaotai_network.c`](../../../platforms/beken/runtime/src/xiaotai_network.c) | Router-client STA, setup SoftAP, and setup page |
 | Binding, discovery, HTTP, MQTT | [`xiaotai_platform_client.c`](../../../platforms/beken/runtime/src/xiaotai_platform_client.c) | Platform interfaces and messaging, not media ownership |
 | TiRTC, stream IDs, callbacks, recovery | [`xiaotai_tirtc.c`](../../../platforms/beken/runtime/src/xiaotai_tirtc.c), [`xiaotai_tirtc_recovery.c`](../../../platforms/beken/runtime/src/xiaotai_tirtc_recovery.c) | SDK callbacks post bounded events; no direct product-state mutation |
-| Microphone, speaker, codecs, AEC | [`xiaotai_audio.c`](../../../platforms/beken/runtime/src/xiaotai_audio.c), [`board_audio.c`](../../../boards/lckfb/bk7258/board_audio.c) | Media flow in AP adapter; ADC, DAC, DMA, amplifier in board code |
-| Camera, H.264, video sending | [`xiaotai_video.c`](../../../platforms/beken/runtime/src/xiaotai_video.c), [`board_camera.c`](../../../boards/lckfb/bk7258/board_camera.c) | Reuse `product/src/xiaotai_video_pacer.c` pacing rules |
-| Pages, touch areas, button intents | [`xiaotai_ui.c`](../../../platforms/beken/runtime/src/xiaotai_ui.c), [`xiaotai_touch.c`](../../../platforms/beken/runtime/src/xiaotai_touch.c), [`xiaotai_button.c`](../../../platforms/beken/runtime/src/xiaotai_button.c) | Render in adapters; runtime retains business state |
-| Persistence, console, metrics, probes | [`platforms/beken/runtime/src/`](../../../platforms/beken/runtime/src/) | Start with `xiaotai_storage.c`, `xiaotai_console.c`, `xiaotai_metrics.c`, `xiaotai_probe.c` |
-| Partitions, build environment, packaging | [`partitions/`](../../../firmware/beken/bk7258/lckfb-bk7258-xiaotai/partitions/), [`tools/`](../../../firmware/beken/bk7258/lckfb-bk7258-xiaotai/tools/) | Validate AP, CP, complete package, and Flash layout together |
+| Microphone, speaker, codecs, AEC | [`hal/beken/`](../../../hal/beken/), [`core/media/`](../../../core/media/) | Shared 3.0 media pipeline; audio and amp pins declared in `board.json` |
+| Camera, H.264, video sending | [`hal/beken/`](../../../hal/beken/), [`CAMERA_HARDWARE_CHECKLIST.md`](CAMERA_HARDWARE_CHECKLIST.md) | DVP/H.264 adapted in the shared BK7258 project |
+| Pages, touch areas, button intents | [`app/`](../../../app/), [`hal/drivers/`](../../../hal/drivers/) | Shared ST7789 and FT6336 drivers; business state stays in `core/` |
+| Persistence, console, metrics, probes | [`port/beken/`](../../../port/beken/), [`probe-report.hardware.json`](probe-report.hardware.json) | EasyFlash and bus adapters live in `port/beken/`; hardware evidence stays here |
+| Partitions, build environment, packaging | [`partitions/`](../../../firmware/beken/app/partitions/), [`tools/`](../../../firmware/beken/app/tools/) | Validate AP, CP, complete package, and Flash layout together |
 
 ### Display layout and font constraints
 
@@ -226,29 +221,20 @@ A new screen requires registered resolution, orientation, and layout, plus font,
 4. Before UI, button, or flow changes, read [`PRODUCT_INTERACTION_PROFILES.md` (Chinese)](../../product/PRODUCT_INTERACTION_PROFILES.md). Room-assignment triggers follow its room-refresh section.
 5. Run the checks and builds under Testing. Peripheral and media changes also require hardware validation; build success is insufficient.
 
-The project's [`AGENTS.md` (Chinese)](../../../firmware/beken/bk7258/lckfb-bk7258-xiaotai/AGENTS.md) adds BK7258 constraints. Root [`ARCHITECTURE.md`](../../../ARCHITECTURE.en.md) explains layers, and [Testing](../../../tests/README.en.md) defines test requirements.
+See [`firmware/beken/app/README.md` (Chinese)](../../../firmware/beken/app/README.md) for shared BK7258 project details. Root [`ARCHITECTURE.md`](../../../ARCHITECTURE.en.md) explains layers, and [Testing](../../../tests/README.en.md) defines test requirements.
 
 ## Building
 
 ```bash
-bash firmware/beken/bk7258/lckfb-bk7258-xiaotai/tools/setup_build_env.sh
-python3 tools/build.py --board lckfb-bk7258
+bash platforms/beken/tools/setup_build_env.sh
+python3 tools/build.py --board lckfb-bk7258 --product products/companion/product.json
 ```
 
-The complete image is `firmware/beken/bk7258/lckfb-bk7258-xiaotai/build/bk7258/lckfb-bk7258-xiaotai/package/all-app.bin`. Development, diagnostics, and releases use this fixed directory. Pass `--release` explicitly for publication; `build_identity.json` records configuration without adding a separate output directory.
+The complete image is `firmware/beken/app/build/lckfb-bk7258/companion/default/out/all-app.bin`, along with `ap.bin`, `cp.bin`, `ap.elf`, `cp.elf`, and `app_pack.rbl` (`app_pack.rbl` is OTA-only).
 
-Check configuration, version, and SHA-256 before flashing. `app_pack.rbl` is OTA-only.
+Board tables and headers are generated automatically from `board.json` and `product.json` via `tools/generate_3_0_config.py`.
 
-The board's `BUILD_NUMBER` increments; `VERSION.md` stores product version. `build/bk7258/lckfb-bk7258-xiaotai/build_identity.json` records version, configuration, and complete-image checksum. The same `package/` also contains a board/version/build-named BIN identical to `all-app.bin`.
-
-Build release firmware and a ZIP:
-
-```bash
-python3 tools/build.py --board lckfb-bk7258 --release
-python3 tools/package_validation_firmware.py --board lckfb-bk7258 --beken-build-profile release
-```
-
-Development and release configurations share the output directory; packaging uses the preceding build. See [Firmware versions and releases](../../../CONTRIBUTING.en.md#firmware-versions-and-releases).
+The 3.0 firmware version comes from root `VERSION`; the 2.x regression baseline remains `2.1.6 / 127` per ADR 0003. See [Firmware versions and releases](../../../CONTRIBUTING.en.md#firmware-versions-and-releases).
 
 ## Testing
 

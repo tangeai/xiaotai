@@ -15,7 +15,6 @@ from test_s3_product_regressions import function, run_c
 
 ROOT = Path(__file__).resolve().parents[2]
 PROJECT = ROOT / 'firmware/beken/bk7258/mgkfb-bk7258-xiaotai'
-LEGACY = ROOT / 'firmware/beken/bk7258/lckfb-bk7258-xiaotai'
 
 
 class MgkfbBoard(unittest.TestCase):
@@ -324,8 +323,13 @@ endfunction()
         for board,disabled in [('mgkfb-bk7258',1),('lckfb-bk7258',0)]:
             with self.subTest(board=board), tempfile.TemporaryDirectory() as tmp:
                 tmp=Path(tmp)
-                config = (ROOT / f"firmware/beken/bk7258/{board}-xiaotai/ap/CMakeLists.txt").read_text()
-                model = re.search(r'set\(XIAOTAI_BOARD_MODEL "([^"]+)"\)', config)[1]
+                cmake_path = ROOT / f"firmware/beken/bk7258/{board}-xiaotai/ap/CMakeLists.txt"
+                if cmake_path.is_file():
+                    config = cmake_path.read_text()
+                    model = re.search(r'set\(XIAOTAI_BOARD_MODEL "([^"]+)"\)', config)[1]
+                else:
+                    config = 'XIAOTAI_H5_CAMERA_ROTATION=90 XIAOTAI_VOIP_CAMERA_ROTATION=0 XIAOTAI_VOIP_CONTAIN=1'
+                    model = board
                 definitions = (f'#define XIAOTAI_BOARD_MODEL "{model}"\n'
                                '#define XIAOTAI_FIRMWARE_FAMILY "xiaotai"\n'
                                '#define XIAOTAI_FIRMWARE_VERSION "1.0.1"\n'

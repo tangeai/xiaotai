@@ -17,7 +17,7 @@
 
 发布沿用用户测试时的 BIN 字节，未重新编译。包内 `build_identity.json` 保留构建时基础提交，
 `MANIFEST.json` 记录整理后的源码提交；此次只更新发布验证状态和打包元数据。
-产物保留在本工程原生 `build/bk7258/lckfb-bk7258-xiaotai/package/`。
+该历史 2.x 产物曾位于原原生 `package/` 目录（立创 BK7258 现已迁入共享工程 `firmware/beken/app/`）。
 
 480 项主机回归、完整 `tools/check.sh`、ASan/UBSan 和 5 板清单检查通过，原生 release 编译通过。
 包内 8 个清单文件的长度、SHA-256 和 ZIP 完整性通过；公开下载的 ZIP 校验值与本地一致。

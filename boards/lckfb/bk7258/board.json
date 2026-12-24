@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "id": "lckfb-bk7258",
   "vendor": "LCKFB",
   "model": "立创·实战派 BK7258",
@@ -7,22 +7,82 @@
   "platform": "beken",
   "target": "bk7258",
   "sdk": {"name": "bk_avdk_smp", "version": "release/v3.1.1.10"},
-  "project_dir": "firmware/beken/bk7258/lckfb-bk7258-xiaotai",
+  "project_dir": "firmware/beken/app",
+  "tier": "T3",
   "capabilities": ["audio", "buttons", "camera-h264", "display", "touch", "wifi"],
-  "resources": {"flash_bytes": 8388608, "psram_bytes": 16777216},
+  "resources": {"flash_bytes": 8388608, "psram_bytes": 16777216, "ram_bytes": 655360},
   "evidence": {
-    "probe_report": "firmware/beken/bk7258/lckfb-bk7258-xiaotai/probe-report.hardware.json"
+    "probe_report": "docs/boards/lckfb-bk7258/probe-report.hardware.json"
   },
-  "variants": [
-    {"name": "default", "default": true, "interaction_profile": "touch-full", "layout_profile": "compact",
-      "peripherals": {
-        "display": {"presence": "required", "kind": "color-lcd", "width": 320, "height": 240},
-        "camera": {"presence": "required", "codec": "h264", "width": 640, "height": 480},
-        "microphone": {"presence": "required"},
-        "speaker": {"presence": "required"},
-        "touch": {"presence": "required"}
-      }
-    }
-  ],
-  "migration": {"stage": "platform-project"}
+  "peripherals": {
+    "display": {"presence": "required", "kind": "color-lcd", "part": "ST7789V2", "width": 320, "height": 240, "color_bits": 16},
+    "touch": {"presence": "required", "part": "FT6336"},
+    "camera": {"presence": "required", "codec": "h264", "part": "GC0308", "width": 640, "height": 480},
+    "microphone": {"presence": "required", "channels": 1},
+    "speaker": {"presence": "required", "channels": 1},
+    "buttons": {"presence": "required", "count": 1}
+  },
+  "sdk_managed": {
+    "audio": {
+      "input": "adc",
+      "output": "dac",
+      "aec_reference": "none",
+      "amp": {"kind": "dual_gpio", "power_pin": 8, "play_pin": 23, "play_active_low": true}
+    },
+    "network": {"type": "wifi"},
+    "display": {
+      "driver": "st7789_spi",
+      "spi_id": 1,
+      "sclk_pin": 2,
+      "cs_pin": 3,
+      "mosi_pin": 4,
+      "dc_pin": 5,
+      "reset_pin": 12,
+      "backlight_pin": 25,
+      "backlight_active_low": true,
+      "master_power_pin": 22,
+      "power_pin": 13,
+      "width": 320,
+      "height": 240,
+      "invert": true,
+      "swap_xy": true,
+      "mirror_x": true,
+      "mirror_y": false,
+      "qspi_mapping_mode": true
+    },
+    "touch": {
+      "driver": "ft6336",
+      "i2c_bus": "sim_i2c1",
+      "scl_pin": 42,
+      "sda_pin": 43,
+      "address": 56,
+      "int_pin": 45,
+      "reset_pin": 46,
+      "shared_with_camera_sccb": true,
+      "mirror_x": true,
+      "mirror_y": false,
+      "swap_xy": true,
+      "native_width": 240,
+      "native_height": 320
+    },
+    "camera": {
+      "driver": "dvp_h264_sdk",
+      "sensors": ["GC0308", "GC2145"],
+      "power_pin": 9,
+      "pwdn_pin": 40,
+      "reset_pin": 41,
+      "sccb_scl_pin": 42,
+      "sccb_sda_pin": 43,
+      "mclk_pin": 27,
+      "pclk_pin": 29,
+      "hsync_pin": 30,
+      "vsync_pin": 31,
+      "data_pins": [32, 33, 34, 35, 36, 37, 38, 39]
+    },
+    "buttons": [
+      {"role": "main", "pin": 7, "active_low": true, "pullup": true}
+    ]
+  },
+  "variants": [{"name": "default", "default": true}],
+  "migration": {"stage": "board-adapter"}
 }

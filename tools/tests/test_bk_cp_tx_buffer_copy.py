@@ -8,10 +8,10 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-PROJECT = ROOT / 'firmware/beken/bk7258/lckfb-bk7258-xiaotai'
+PROJECT = ROOT / 'firmware/beken/app'
 AP_CONFIG = PROJECT / 'ap/config/bk7258_ap/config'
 CP_CONFIG = PROJECT / 'cp/config/bk7258/config'
-CP_ELF = PROJECT / 'build/bk7258/lckfb-bk7258-xiaotai/bk7258/app.elf'
+CP_ELF = PROJECT / 'build/lckfb-bk7258/companion/default/out/cp.elf'
 OBJDUMP = ROOT / '.tools/gcc-arm-none-eabi-10.3-2021.10/bin/arm-none-eabi-objdump'
 
 

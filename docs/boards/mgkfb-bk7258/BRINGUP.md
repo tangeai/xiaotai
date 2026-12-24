@@ -9,7 +9,7 @@
 本板使用独立原生工程 `firmware/beken/bk7258/mgkfb-bk7258-xiaotai`，
 基于 AVDK SMP（对称多处理）`release/v3.1.1.10`，采用 AP/CP 架构。
 工程选择本板的 GPIO、供电、屏幕、相机与音频适配器；公共运行时位于 `platforms/beken`。
-SDK、编译器和 TiRTC 库必须满足[来源及二进制接口约束](../../../firmware/beken/bk7258/lckfb-bk7258-xiaotai/SOURCE_PROVENANCE.md)。
+SDK、编译器和 TiRTC 库必须满足[来源及二进制接口约束](../lckfb-bk7258/SOURCE_PROVENANCE.md)。
 
 Beken AIDK 只用作硬件与驱动参考，不混入其 CPU0/CPU1/CPU2 二进制库、分区或云端业务。
 官方参考入口见[Beken 硬件资料](https://docs.bekencorp.com/arminodoc/bk_aidk/bk7258/zh_CN/v2.0.1/hw-reference/index.html)。

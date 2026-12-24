@@ -184,21 +184,16 @@ CP（通信核）镜像，再打包为完整烧录文件；入口和配置见下
 
 ```text
 xiaotai/
-├── boards/lckfb/bk7258/                       立创板级引脚和外设适配
-├── product/                                  跨芯片产品状态与协议
-├── platforms/common/                         公共板级 C 接口
-├── platforms/beken/
-│   ├── runtime/{src,include,assets}/          BK 公共业务、网络、音视频和显示实现
-│   ├── src/                                  公共音频生命周期和交互适配
-│   ├── third_party/tirtc/                     固定 TiRTC 头文件、库及来源记录
-│   └── tools/                                公共构建、版本与 SDK 补丁
-└── firmware/beken/bk7258/lckfb-bk7258-xiaotai/
-    ├── ap/                                   立创 AP 启动入口、探针与工程配置
-    ├── cp/                                   CP 通信核及 AP 拉起入口
-    ├── partitions/                           本工程分区配置
-    ├── tools/                                原生构建封装、诊断和主机测试
-    ├── CMakeLists.txt、Makefile、pj_config.mk 工程构建入口
-    └── probe-report.*.json                    硬件探测与构建前检查结果
+├── boards/lckfb/bk7258/                       立创 v2 板清单与说明
+├── products/companion/product.json            产品能力与交互清单
+├── hal/beken/、hal/drivers/                   BK7258 外设抽象与复用驱动（ST7789/FT6336）
+├── port/beken/、net/beken/                    BK7258 芯片移植、网络与 TiRTC 适配
+├── firmware/beken/app/                        BK7258 3.0 AP/CP 共享原厂工程
+│   ├── main/                                  最小 AP 启动入口（xiaotai_app_start）
+│   ├── ap/、cp/                               共享 AP/CP 配置与启动入口
+│   ├── partitions/                            8 MiB Flash 分区与内存布局
+│   └── tools/                                 共享构建入口 build.sh 与 Kconfig 渲染
+└── docs/boards/lckfb-bk7258/                  硬件探针报告、原理图参考与验收记录
 ```
 
 `build/`、`output/` 和 `tools/__pycache__/` 是生成目录，不是源码入口。不要直接修改其中
@@ -208,19 +203,19 @@ xiaotai/
 
 | 要修改的内容 | 首先查看 | 说明 |
 | --- | --- | --- |
-| 开发板型号、构建入口和能力声明 | [`boards/lckfb/bk7258/board.json`](../../../boards/lckfb/bk7258/board.json) | 只记录构建元数据，不作为硬件接线证据 |
-| GPIO、电源、按键、触摸、显示、摄像头和音频接线 | [`boards/lckfb/bk7258/`](../../../boards/lckfb/bk7258/) | `board_config.h` 保存板级常量，`board_*.c` 实现具体外设适配 |
-| AP/CP 启动顺序或组件装配 | [`ap/ap_main.c`](../../../firmware/beken/bk7258/lckfb-bk7258-xiaotai/ap/ap_main.c)、[`cp/cp_main.c`](../../../firmware/beken/bk7258/lckfb-bk7258-xiaotai/cp/cp_main.c)、[`ap/CMakeLists.txt`](../../../firmware/beken/bk7258/lckfb-bk7258-xiaotai/ap/CMakeLists.txt) | CP 负责平台启动，主要产品功能运行在 AP |
+| 开发板型号、构建入口和能力声明 | [`boards/lckfb/bk7258/board.json`](../../../boards/lckfb/bk7258/board.json) | v2 声明式板清单，对接 `firmware/beken/app/` |
+| GPIO、电源、按键、触摸、显示、摄像头和音频接线 | [`boards/lckfb/bk7258/board.json`](../../../boards/lckfb/bk7258/board.json)、[`BK7258_SCHEMATIC_REFERENCE.md`](BK7258_SCHEMATIC_REFERENCE.md) | 引脚与外设参数由 `board.json` 声明并生成板表 |
+| AP/CP 启动顺序或组件装配 | [`main/main.c`](../../../firmware/beken/app/main/main.c)、[`cp/cp_main.c`](../../../firmware/beken/app/cp/cp_main.c)、[`ap/CMakeLists.txt`](../../../firmware/beken/app/ap/CMakeLists.txt) | CP 负责平台启动，AP 经 `xiaotai_app_start()` 启动 |
 | H5、AI、设备呼叫、微信 VoIP 和多人对讲的优先级 | [`product/src/xiaotai_runtime.c`](../../../product/src/xiaotai_runtime.c)、[`platforms/beken/runtime/src/xiaotai_app.c`](../../../platforms/beken/runtime/src/xiaotai_app.c) | 前者维护跨芯片会话规则，后者串行执行 BK7258 上的状态切换 |
 | 联系人、呼叫协议、多人房间和 AI 协议 | [`product/src/`](../../../product/src/) | 先改公共模块及对应 `product/tests/`，不要在 BK 适配层复制一套协议 |
 | 配网热点和 `192.168.6.1` 页面 | [`xiaotai_network.c`](../../../platforms/beken/runtime/src/xiaotai_network.c) | 管理 STA（连接路由器的工作模式）、SoftAP（设备配网热点）和配网页 |
 | 设备绑定、服务发现、HTTP 和 MQTT | [`xiaotai_platform_client.c`](../../../platforms/beken/runtime/src/xiaotai_platform_client.c) | 负责平台接口和消息通道，不负责媒体资源所有权 |
 | TiRTC 连接、流编号、回调和异常恢复 | [`xiaotai_tirtc.c`](../../../platforms/beken/runtime/src/xiaotai_tirtc.c)、[`xiaotai_tirtc_recovery.c`](../../../platforms/beken/runtime/src/xiaotai_tirtc_recovery.c) | SDK 回调只投递有界事件，不能直接修改产品状态 |
-| 麦克风、扬声器、编解码和 AEC | [`xiaotai_audio.c`](../../../platforms/beken/runtime/src/xiaotai_audio.c)、[`board_audio.c`](../../../boards/lckfb/bk7258/board_audio.c) | 通用媒体流程放 AP 适配层，ADC、DAC、DMA 和功放控制放板级代码 |
-| 摄像头采集、H.264 和视频发送 | [`xiaotai_video.c`](../../../platforms/beken/runtime/src/xiaotai_video.c)、[`board_camera.c`](../../../boards/lckfb/bk7258/board_camera.c) | 业务节流规则复用 `product/src/xiaotai_video_pacer.c` |
-| 屏幕页面、触摸区域和按键意图 | [`xiaotai_ui.c`](../../../platforms/beken/runtime/src/xiaotai_ui.c)、[`xiaotai_touch.c`](../../../platforms/beken/runtime/src/xiaotai_touch.c)、[`xiaotai_button.c`](../../../platforms/beken/runtime/src/xiaotai_button.c) | 页面渲染留在适配层，业务状态仍由产品运行时管理 |
-| 持久化、串口命令、运行指标和硬件探针 | [`platforms/beken/runtime/src/`](../../../platforms/beken/runtime/src/) | 分别从 `xiaotai_storage.c`、`xiaotai_console.c`、`xiaotai_metrics.c` 和 `xiaotai_probe.c` 开始 |
-| 分区、编译环境和打包 | [`partitions/`](../../../firmware/beken/bk7258/lckfb-bk7258-xiaotai/partitions/)、[`tools/`](../../../firmware/beken/bk7258/lckfb-bk7258-xiaotai/tools/) | 修改后同时验证 AP、CP、整包和 Flash 布局 |
+| 麦克风、扬声器、编解码和 AEC | [`hal/beken/`](../../../hal/beken/)、[`core/media/`](../../../core/media/) | 媒体流复用 3.0 公共管线，音频与功放引脚由板表声明 |
+| 摄像头采集、H.264 和视频发送 | [`hal/beken/`](../../../hal/beken/)、[`CAMERA_HARDWARE_CHECKLIST.md`](CAMERA_HARDWARE_CHECKLIST.md) | DVP/H.264 由共享工程适配 |
+| 屏幕页面、触摸区域和按键意图 | [`app/`](../../../app/)、[`hal/drivers/`](../../../hal/drivers/) | 复用 ST7789 与 FT6336 控制面驱动，业务状态由 `core/` 管理 |
+| 持久化、串口命令、运行指标和硬件探针 | [`port/beken/`](../../../port/beken/)、[`probe-report.hardware.json`](probe-report.hardware.json) | EasyFlash/总线上移至 `port/beken/`，实测证据归档在本目录 |
+| 分区、编译环境和打包 | [`partitions/`](../../../firmware/beken/app/partitions/)、[`tools/`](../../../firmware/beken/app/tools/) | 修改后同时验证 AP、CP、整包和 Flash 布局 |
 
 ### 屏幕布局与字体约束
 
@@ -245,35 +240,23 @@ xiaotai/
 5. 完成后运行本页“测试”一节中的检查和构建命令；涉及外设或媒体时，还要执行对应实板
    验证，不能只看编译结果。
 
-工程内 [`AGENTS.md`](../../../firmware/beken/bk7258/lckfb-bk7258-xiaotai/AGENTS.md) 记录
-BK7258 的额外修改约束；根目录 [`ARCHITECTURE.md`](../../../ARCHITECTURE.md) 说明整体
-分层，[测试说明](../../../tests/README.md)说明测试要求。
+共享工程说明见 [`firmware/beken/app/README.md`](../../../firmware/beken/app/README.md)，
+根目录 [`ARCHITECTURE.md`](../../../ARCHITECTURE.md) 说明整体分层，
+[测试说明](../../../tests/README.md)说明测试要求。
 
 ## 编译
 
 ```bash
-bash firmware/beken/bk7258/lckfb-bk7258-xiaotai/tools/setup_build_env.sh
-python3 tools/build.py --board lckfb-bk7258
+bash platforms/beken/tools/setup_build_env.sh
+python3 tools/build.py --board lckfb-bk7258 --product products/companion/product.json
 ```
 
 整包产物位于
-`firmware/beken/bk7258/lckfb-bk7258-xiaotai/build/bk7258/lckfb-bk7258-xiaotai/package/all-app.bin`。
-开发、诊断和发布都使用这个固定目录；准备线上发布时显式传入 `--release`，
-本次配置记录在 `build_identity.json`，不会增加另一套输出目录。烧录前应核对所选构建配置、
-版本和文件 SHA-256；`app_pack.rbl` 仅用于 OTA。
+`firmware/beken/app/build/lckfb-bk7258/companion/default/out/all-app.bin`，
+同步输出 `ap.bin`、`cp.bin`、`ap.elf`、`cp.elf` 与 `app_pack.rbl`（`app_pack.rbl` 仅用于 OTA）。
+构建前由 `tools/generate_3_0_config.py` 按 `board.json` 与 `product.json` 自动生成板表与配置。
 
-构建号在本板 `BUILD_NUMBER` 中递增，产品版本保存在 `VERSION.md`。
-`build/bk7258/lckfb-bk7258-xiaotai/build_identity.json` 记录本次版本、配置及完整镜像校验值。
-同一 `package/` 目录还会生成带板卡名、版本和构建号的完整 BIN，内容与 `all-app.bin` 相同。
-
-生成发布配置的固件和 ZIP 包：
-
-```bash
-python3 tools/build.py --board lckfb-bk7258 --release
-python3 tools/package_validation_firmware.py --board lckfb-bk7258 --beken-build-profile release
-```
-
-开发配置和发布配置共用上述输出目录，打包命令使用前一条命令生成的固件。
+3.0 版本号来自仓库根 `VERSION`，2.x 回归对照基线保留为 `2.1.6 / 127`（见 ADR 0003）。
 版本、打包和发布要求见[固件版本与发布](../../../CONTRIBUTING.md#固件版本与发布)。
 
 ## 测试

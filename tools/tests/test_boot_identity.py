@@ -10,7 +10,8 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[2]
-BK = ROOT / 'firmware/beken/bk7258/lckfb-bk7258-xiaotai'
+BK = ROOT / 'firmware/beken/bk7258/mgkfb-bk7258-xiaotai'
+BK_SHARED = ROOT / 'firmware/beken/app'
 P4 = ROOT / 'firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c'
 S3 = ROOT / 'platforms/esp-idf/main/app_main.c'
 
@@ -81,7 +82,8 @@ class BootIdentityTest(unittest.TestCase):
         entry = (BK / 'ap/ap_main.c').read_text()
         self.assertIn('VERSION.md', cmake)
         self.assertIn('XIAOTAI_FIRMWARE_VERSION', cmake)
-        self.assertIn('XIAOTAI_BOOT project=lckfb-bk7258-xiaotai version=%s', entry)
+        self.assertIn('XIAOTAI_BOOT project=mgkfb-bk7258-xiaotai version=%s', entry)
+        self.assertIn('xiaotai_app_start()', (BK_SHARED / 'main/main.c').read_text())
         self.assertIn('XIAOTAI_BUILD_VERSION', entry)
         self.assertIn('bk_printf_raw(BK_LOG_NONE, NULL,', entry)
         self.assertIn('APP_VERSION="$build_version"', build)

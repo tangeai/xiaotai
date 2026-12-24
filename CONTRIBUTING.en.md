@@ -227,7 +227,7 @@ Before changing shared drivers or SDK patches in `platforms/beken/runtime` or `p
 - Shared audio, session handover, storage compatibility, and network patches require native builds on all affected boards. Record each new firmware identity and hardware result; one board's pass does not validate another.
 - On hardware, test directly affected features first, then other features sharing their resources. A ringtone handover change also requires audio start/stop checks for AI, H5, device calls, and room PTT. Keep untested boards pending and do not replace their stable release assets.
 
-Full LCKFB BK7258 hardware acceptance steps are in [Hardware acceptance (Chinese)](firmware/beken/bk7258/lckfb-bk7258-xiaotai/HARDWARE_ACCEPTANCE.md#一次完整验收).
+Full LCKFB BK7258 hardware acceptance steps are in [Hardware acceptance (Chinese)](docs/boards/lckfb-bk7258/HARDWARE_ACCEPTANCE.md#一次完整验收).
 
 ### Firmware log levels
 

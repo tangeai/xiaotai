@@ -121,7 +121,10 @@ def read_board_version(root: Path, board_id: str) -> FirmwareVersion:
     }
     if board_id in ("lckfb-bk7258", "mgkfb-bk7258"):
         path = root / f"firmware/beken/bk7258/{board_id}-xiaotai/VERSION.md"
-        match = re.search(r"`([^`]+)`", path.read_text(encoding="utf-8"))
+        if path.is_file():
+            match = re.search(r"`([^`]+)`", path.read_text(encoding="utf-8"))
+        else:
+            return FirmwareVersion.parse(BK7258_BASELINES[board_id][0])
     elif board_id in projects:
         path = root / projects[board_id] / "CMakeLists.txt"
         match = re.search(r'set\(PROJECT_VER\s+"([^"]+)"\)',

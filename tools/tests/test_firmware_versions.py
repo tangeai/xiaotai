@@ -74,10 +74,12 @@ class FirmwareVersionTests(unittest.TestCase):
             self.assertRegex(match.group(1), rf"^{SEMVER.pattern}$", relative)
 
         bk_version = (REPO_ROOT / "firmware/beken/bk7258/"
-                      "lckfb-bk7258-xiaotai/VERSION.md").read_text()
+                      "mgkfb-bk7258-xiaotai/VERSION.md").read_text()
         match = re.search(r"`([^`]+)`", bk_version)
         self.assertIsNotNone(match)
         self.assertRegex(match.group(1), rf"^{SEMVER.pattern}$")
+        from firmware.firmware_version import BK7258_BASELINES
+        self.assertEqual(BK7258_BASELINES["lckfb-bk7258"], ("2.1.6", 127))
 
     def test_boards_select_the_expected_product_version(self):
         for board in build.load_boards(REPO_ROOT):

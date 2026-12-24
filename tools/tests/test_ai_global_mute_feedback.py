@@ -2,7 +2,6 @@
 import unittest
 from test_s3_product_regressions import ROOT, function, run_c
 
-BK = ROOT / 'firmware/beken/bk7258/lckfb-bk7258-xiaotai'
 RUNTIME = ROOT / 'platforms/esp-idf/components/starter_runtime/src/starter_runtime.c'
 
 class AIGlobalMuteFeedback(unittest.TestCase):

@@ -34,18 +34,25 @@ class BoardRegistryTest(unittest.TestCase):
                     self.assertNotIn("CONFIG_STARTER_AQUARIUM_LUA_ONLY=y", defaults)
 
     def test_registered_models_match_catalog(self):
-        catalog = {"lckfb-bk7258": "lckfb-bk7258", "mgkfb-bk7258": "mgkfb-bk7258",
+        catalog = {"mgkfb-bk7258": "mgkfb-bk7258",
                    "lckfb-esp32s3": "lckfb-esp32s3",
                    "m5stack-cores3-lite": "m5stack-esp32s3-cores3-lite",
                    "waveshare-esp32p4-touch-lcd-43c-v10": "waveshare-p4-4.3"}
         root = Path(__file__).resolve().parents[2]
+        lckfb_v2_seen = False
         for board in load_boards(root):
+            if board.id == "lckfb-bk7258":
+                self.assertEqual(board.data["schema_version"], 2)
+                self.assertEqual(board.project_dir, "firmware/beken/app")
+                lckfb_v2_seen = True
+                continue
             project = root / board.project_dir
             cmake = project / ("ap/CMakeLists.txt" if board.data["platform"] == "beken"
                                else "components/starter_runtime/CMakeLists.txt")
             if board.id in catalog:
                 self.assertIn(f'set(XIAOTAI_BOARD_MODEL "{catalog.pop(board.id)}")',
                               cmake.read_text(encoding="utf-8"))
+        self.assertTrue(lckfb_v2_seen)
         self.assertFalse(catalog)
 
     def test_stock_s3_spec_matches_board_driver_configuration(self):

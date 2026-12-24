@@ -13,7 +13,7 @@
   "capabilities": ["audio", "buttons", "camera-h264", "display", "touch", "wifi"],
   "resources": {"flash_bytes": 8388608, "psram_bytes": 16777216, "ram_bytes": 655360},
   "evidence": {
-    "probe_report": "firmware/beken/bk7258/lckfb-bk7258-xiaotai/probe-report.hardware.json"
+    "probe_report": "docs/boards/lckfb-bk7258/probe-report.hardware.json"
   },
   "peripherals": {
     "display": {"presence": "required", "kind": "color-lcd", "part": "ST7789V2", "width": 320, "height": 240, "color_bits": 16},
