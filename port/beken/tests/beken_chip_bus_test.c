@@ -1,0 +1,966 @@
+// SPDX-License-Identifier: MIT
+/* Host unit tests for port/beken/ capability discovery, 4 peripheral buses,
+ * default GPIO42/43 I2C controller 2 (SIM_I2C1) & DVP camera SCCB shared mutex
+ * (concurrency, error-path unlock, close-failure rollback, bus restore),
+ * camera 3-arg complete error-frame dropping, D4 QSPI1 SPI acceleration,
+ * GPIO dual-edge flipping, display stride/overflow, and PCM capture timeout. */
+#include "bus_bk.h"
+#include "chip_suite.h"
+#include "i2c_lock.h"
+#include "xiaotai/port/camera.h"
+#include "xiaotai/port/codec.h"
+#include "xiaotai/port/display.h"
+#include "xiaotai/port/gpio.h"
+#include "xiaotai/port/i2c.h"
+#include "xiaotai/port/os.h"
+#include "xiaotai/port/pcm.h"
+#include "xiaotai/port/pwm.h"
+#include "xiaotai/port/spi.h"
+
+#include <audio_play.h>
+#include <audio_record.h>
+#include <components/bk_camera_ctlr.h>
+#include <driver/gpio.h>
+#include <driver/i2c.h>
+#include <driver/lcd_spi.h>
+#include <driver/pwm.h>
+#include <driver/qspi.h>
+#include <driver/spi.h>
+#include <gpio_driver.h>
+#include <modules/aec.h>
+
+#include <assert.h>
+#include <limits.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+void pins_bk_test_shutdown(void);
+
+/* ----------------------------------------------------------- mock Armino SDK */
+
+static struct {
+    atomic_bool hw_i2c_active[4];
+    atomic_int i2c_overlap_faults;
+    bool i2c_hw_inited[4];
+    int i2c_init_calls[4];
+    int i2c_deinit_calls[4];
+    int i2c_write_calls;
+    int i2c_read_calls;
+    int i2c_mem_write_calls;
+    int i2c_mem_read_calls;
+    bk_err_t i2c_init_next_err;
+    bk_err_t i2c_next_err;
+
+    bool cam_block_open;
+    xiaotai_signal_t cam_in_open;
+    xiaotai_signal_t cam_resume_open;
+    avdk_err_t cam_open_err;
+    avdk_err_t cam_close_err;
+    int cam_close_calls;
+    int cam_idr_calls;
+    uint8_t cam_last_i2c_id;
+    const bk_dvp_callback_t *cam_cbs;
+
+    uint32_t spi_clocked_bytes;
+    uint32_t qspi_write_calls;
+    uint32_t qspi_write_bytes;
+    bool qspi_inited;
+    uint32_t external_cs_active;
+
+    uint32_t gpio_levels[64];
+    gpio_isr_t gpio_isrs[64];
+    gpio_int_type_t gpio_int_types[64];
+    bool gpio_irq_enabled[64];
+
+    int pwm_init_calls;
+    int pwm_stop_calls;
+    uint32_t pwm_last_period;
+    uint32_t pwm_last_duty;
+
+    int lcd_partial_calls;
+    int lcd_frame_calls;
+    int lcd_wait_calls;
+    uint8_t lcd_last_bus;
+    uint8_t lcd_last_pixels[64];
+    uint32_t lcd_last_pixel_bytes;
+
+    atomic_bool pcm_block_read;
+    atomic_bool pcm_in_read;
+    atomic_bool pcm_closed;
+    atomic_int pcm_close_while_reading_faults;
+    xiaotai_signal_t pcm_unblock_read;
+    atomic_int pcm_reads;
+    atomic_int pcm_read_seq;
+    int pcm_writes;
+    int pcm_record_closes;
+    int pcm_record_destroys;
+    int pcm_play_closes;
+    int pcm_play_destroys;
+    uint32_t pcm_last_rec_frame_size;
+    int aec_procs;
+} m;
+
+static void check_i2c_enter(uint32_t id)
+{
+    if (id < 4U) {
+        if (atomic_exchange_explicit(&m.hw_i2c_active[id], true, memory_order_acq_rel)) {
+            atomic_fetch_add_explicit(&m.i2c_overlap_faults, 1, memory_order_relaxed);
+        }
+    }
+}
+
+static void check_i2c_leave(uint32_t id)
+{
+    if (id < 4U) {
+        atomic_store_explicit(&m.hw_i2c_active[id], false, memory_order_release);
+    }
+}
+
+bk_err_t bk_i2c_init(i2c_id_t id, const i2c_config_t *cfg)
+{
+    (void)cfg;
+    if (m.i2c_init_next_err != BK_OK) {
+        const bk_err_t rc = m.i2c_init_next_err;
+        m.i2c_init_next_err = BK_OK;
+        return rc;
+    }
+    if ((uint32_t)id < 4U) {
+        ++m.i2c_init_calls[id];
+        m.i2c_hw_inited[id] = true;
+    }
+    return BK_OK;
+}
+
+bk_err_t bk_i2c_deinit(i2c_id_t id)
+{
+    if ((uint32_t)id < 4U) {
+        ++m.i2c_deinit_calls[id];
+        m.i2c_hw_inited[id] = false;
+    }
+    return BK_OK;
+}
+
+bk_err_t bk_i2c_master_write(i2c_id_t id, uint32_t dev_addr, const uint8_t *data,
+                             uint32_t size, uint32_t timeout_ms)
+{
+    (void)dev_addr; (void)data; (void)size; (void)timeout_ms;
+    /* Real BK7258 i2c_driver.c has s_i2c[SOC_I2C_UNIT_NUM=2]; id>=2 crashes OOB! */
+    assert((uint32_t)id < 2U);
+    check_i2c_enter((uint32_t)id);
+    if (!m.i2c_hw_inited[id]) {
+        check_i2c_leave((uint32_t)id);
+        return BK_ERR_I2C_ID_NOT_INIT;
+    }
+    ++m.i2c_write_calls;
+    xiaotai_delay_ms(2U);
+    const bk_err_t rc = m.i2c_next_err;
+    m.i2c_next_err = BK_OK;
+    check_i2c_leave((uint32_t)id);
+    return rc;
+}
+
+bk_err_t bk_i2c_master_read(i2c_id_t id, uint32_t dev_addr, uint8_t *data,
+                            uint32_t size, uint32_t timeout_ms)
+{
+    (void)dev_addr; (void)timeout_ms;
+    /* Real BK7258 i2c_driver.c has s_i2c[SOC_I2C_UNIT_NUM=2]; id>=2 crashes OOB! */
+    assert((uint32_t)id < 2U);
+    check_i2c_enter((uint32_t)id);
+    if (!m.i2c_hw_inited[id]) {
+        check_i2c_leave((uint32_t)id);
+        return BK_ERR_I2C_ID_NOT_INIT;
+    }
+    ++m.i2c_read_calls;
+    if (data && size) memset(data, 0x5A, size);
+    const bk_err_t rc = m.i2c_next_err;
+    m.i2c_next_err = BK_OK;
+    check_i2c_leave((uint32_t)id);
+    return rc;
+}
+
+bk_err_t bk_i2c_memory_write(i2c_id_t id, const i2c_mem_param_t *param)
+{
+    (void)param;
+    check_i2c_enter((uint32_t)id);
+    if ((uint32_t)id < 4U && !m.i2c_hw_inited[id]) {
+        check_i2c_leave((uint32_t)id);
+        return BK_ERR_I2C_ID_NOT_INIT;
+    }
+    ++m.i2c_mem_write_calls;
+    const bk_err_t rc = m.i2c_next_err;
+    m.i2c_next_err = BK_OK;
+    check_i2c_leave((uint32_t)id);
+    return rc;
+}
+
+bk_err_t bk_i2c_memory_read(i2c_id_t id, const i2c_mem_param_t *param)
+{
+    check_i2c_enter((uint32_t)id);
+    if ((uint32_t)id < 4U && !m.i2c_hw_inited[id]) {
+        check_i2c_leave((uint32_t)id);
+        return BK_ERR_I2C_ID_NOT_INIT;
+    }
+    ++m.i2c_mem_read_calls;
+    if (param && param->data && param->data_size) {
+        memset(param->data, 0xA5, param->data_size);
+    }
+    const bk_err_t rc = m.i2c_next_err;
+    m.i2c_next_err = BK_OK;
+    check_i2c_leave((uint32_t)id);
+    return rc;
+}
+
+bk_err_t bk_spi_init(spi_id_t id, const spi_config_t *cfg) { (void)id; (void)cfg; return BK_OK; }
+bk_err_t bk_spi_deinit(spi_id_t id) { (void)id; return BK_OK; }
+bk_err_t bk_spi_write_bytes(spi_id_t id, const void *data, uint32_t size)
+{
+    (void)id; (void)data;
+    m.spi_clocked_bytes += size;
+    return BK_OK;
+}
+bk_err_t bk_spi_transmit(spi_id_t id, const void *tx, uint32_t tx_size, void *rx, uint32_t rx_size)
+{
+    (void)id; (void)tx;
+    m.spi_clocked_bytes += tx_size;
+    if (rx && rx_size) memset(rx, 0x3C, rx_size);
+    return BK_OK;
+}
+
+bk_err_t bk_qspi_driver_init(void) { m.qspi_inited = true; return BK_OK; }
+bk_err_t bk_qspi_write(qspi_id_t id, const void *data, uint32_t size)
+{
+    (void)id; (void)data;
+    ++m.qspi_write_calls;
+    m.qspi_write_bytes += size;
+    m.spi_clocked_bytes += size;
+    return BK_OK;
+}
+
+bk_err_t gpio_dev_unmap(gpio_id_t id) { (void)id; return BK_OK; }
+bk_err_t bk_gpio_enable_output(gpio_id_t id) { (void)id; return BK_OK; }
+bk_err_t bk_gpio_disable_output(gpio_id_t id) { (void)id; return BK_OK; }
+bk_err_t bk_gpio_enable_input(gpio_id_t id) { (void)id; return BK_OK; }
+bk_err_t bk_gpio_set_output_high(gpio_id_t id) { if (id < 64U) m.gpio_levels[id] = 1U; return BK_OK; }
+bk_err_t bk_gpio_set_output_low(gpio_id_t id) { if (id < 64U) m.gpio_levels[id] = 0U; return BK_OK; }
+uint32_t bk_gpio_get_input(gpio_id_t id) { return id < 64U ? m.gpio_levels[id] : 0U; }
+bk_err_t bk_gpio_set_interrupt_type(gpio_id_t id, gpio_int_type_t type)
+{
+    if (id < 64U) m.gpio_int_types[id] = type;
+    return BK_OK;
+}
+bk_err_t bk_gpio_register_isr(gpio_id_t id, gpio_isr_t isr) { if (id < 64U) m.gpio_isrs[id] = isr; return BK_OK; }
+bk_err_t bk_gpio_enable_interrupt(gpio_id_t id) { if (id < 64U) m.gpio_irq_enabled[id] = true; return BK_OK; }
+bk_err_t bk_gpio_disable_interrupt(gpio_id_t id) { if (id < 64U) m.gpio_irq_enabled[id] = false; return BK_OK; }
+
+bk_err_t bk_pwm_init(pwm_chan_t ch, const pwm_init_config_t *cfg)
+{
+    (void)ch;
+    ++m.pwm_init_calls;
+    m.pwm_last_period = cfg->period_cycle;
+    m.pwm_last_duty = cfg->duty_cycle;
+    return BK_OK;
+}
+bk_err_t bk_pwm_start(pwm_chan_t ch) { (void)ch; return BK_OK; }
+bk_err_t bk_pwm_stop(pwm_chan_t ch) { (void)ch; ++m.pwm_stop_calls; return BK_OK; }
+bk_err_t bk_pwm_deinit(pwm_chan_t ch) { (void)ch; return BK_OK; }
+
+bk_err_t bk_lcd_spi_partial_display(uint8_t id, lcd_display_area_t *area, uint8_t *pixels)
+{
+    ++m.lcd_partial_calls;
+    m.lcd_last_bus = id;
+    if (area && pixels) {
+        const uint32_t w = (uint32_t)(area->x_end - area->x_start + 1U);
+        const uint32_t h = (uint32_t)(area->y_end - area->y_start + 1U);
+        const uint32_t bytes = w * h * 2U;
+        m.lcd_last_pixel_bytes = bytes;
+        if (bytes <= sizeof(m.lcd_last_pixels)) {
+            memcpy(m.lcd_last_pixels, pixels, bytes);
+        }
+    }
+    return BK_OK;
+}
+bk_err_t bk_lcd_spi_frame_display(uint8_t id, uint8_t *pixels, uint32_t size)
+{
+    (void)pixels;
+    ++m.lcd_frame_calls;
+    m.lcd_last_bus = id;
+    m.lcd_last_pixel_bytes = size;
+    return BK_OK;
+}
+bk_err_t bk_lcd_spi_wait_display_complete(qspi_id_t id)
+{
+    (void)id;
+    ++m.lcd_wait_calls;
+    return BK_OK;
+}
+
+static int s_dummy_cam_obj;
+avdk_err_t bk_camera_dvp_ctlr_new(bk_camera_ctlr_handle_t *handle, bk_dvp_ctlr_config_t *cfg)
+{
+    m.cam_cbs = cfg->cbs;
+    m.cam_last_i2c_id = cfg->config.i2c_config.id;
+    *handle = &s_dummy_cam_obj;
+    return AVDK_ERR_OK;
+}
+
+/* Mirrors real bk_avdk_smp 398cab28 bk_dvp.c:1517 (calls bk_i2c_init on open). */
+avdk_err_t bk_camera_open(bk_camera_ctlr_handle_t handle)
+{
+    (void)handle;
+    const uint32_t id = m.cam_last_i2c_id;
+    check_i2c_enter(id);
+    const i2c_config_t cfg = {.baud_rate = I2C_DEFAULT_BAUD_RATE, .addr_mode = I2C_ADDR_MODE_7BIT};
+    (void)bk_i2c_init((i2c_id_t)id, &cfg);
+    if (m.cam_block_open) {
+        xiaotai_signal_give(&m.cam_in_open);
+        (void)xiaotai_signal_take(&m.cam_resume_open, 2000U);
+    }
+    const avdk_err_t rc = m.cam_open_err;
+    if (rc != AVDK_ERR_OK) {
+        (void)bk_i2c_deinit((i2c_id_t)id);
+    }
+    check_i2c_leave(id);
+    return rc;
+}
+
+/* Mirrors real bk_avdk_smp 398cab28 bk_dvp.c:379 (calls bk_i2c_deinit on close). */
+avdk_err_t bk_camera_close(bk_camera_ctlr_handle_t handle)
+{
+    (void)handle;
+    ++m.cam_close_calls;
+    const uint32_t id = m.cam_last_i2c_id;
+    check_i2c_enter(id);
+    xiaotai_delay_ms(2U);
+    const avdk_err_t rc = m.cam_close_err;
+    if (rc == AVDK_ERR_OK) {
+        (void)bk_i2c_deinit((i2c_id_t)id);
+    }
+    check_i2c_leave(id);
+    return rc;
+}
+
+avdk_err_t bk_camera_delete(bk_camera_ctlr_handle_t handle) { (void)handle; return AVDK_ERR_OK; }
+
+avdk_err_t bk_camera_ioctl(bk_camera_ctlr_handle_t handle, uint32_t cmd, void *arg)
+{
+    (void)handle; (void)arg;
+    if (cmd == (uint32_t)DVP_IOCTL_CMD_H264_IDR_RESET) ++m.cam_idr_calls;
+    return AVDK_ERR_OK;
+}
+
+struct audio_record { uint32_t rate; };
+struct audio_play { uint32_t rate; };
+static struct audio_record s_rec;
+static struct audio_play s_play;
+
+audio_record_t *audio_record_create(audio_record_type_t type, audio_record_cfg_t *cfg)
+{
+    (void)type;
+    s_rec.rate = cfg->sampRate;
+    m.pcm_last_rec_frame_size = cfg->frame_size;
+    return &s_rec;
+}
+bk_err_t audio_record_open(audio_record_t *rec)
+{
+    (void)rec;
+    atomic_store_explicit(&m.pcm_closed, false, memory_order_release);
+    return BK_OK;
+}
+bk_err_t audio_record_close(audio_record_t *rec)
+{
+    (void)rec;
+    if (atomic_load_explicit(&m.pcm_in_read, memory_order_acquire)) {
+        atomic_fetch_add_explicit(&m.pcm_close_while_reading_faults, 1, memory_order_relaxed);
+    }
+    ++m.pcm_record_closes;
+    atomic_store_explicit(&m.pcm_closed, true, memory_order_release);
+    xiaotai_signal_give(&m.pcm_unblock_read);
+    return BK_OK;
+}
+int audio_record_read_data(audio_record_t *rec, char *buf, uint32_t size)
+{
+    (void)rec;
+    atomic_store_explicit(&m.pcm_in_read, true, memory_order_release);
+    while (atomic_load_explicit(&m.pcm_block_read, memory_order_acquire) &&
+           !atomic_load_explicit(&m.pcm_closed, memory_order_acquire)) {
+        (void)xiaotai_signal_take(&m.pcm_unblock_read, 10U);
+    }
+    if (atomic_load_explicit(&m.pcm_closed, memory_order_acquire)) {
+        atomic_store_explicit(&m.pcm_in_read, false, memory_order_release);
+        return -1;
+    }
+    const int seq = atomic_fetch_add_explicit(&m.pcm_read_seq, 1, memory_order_acq_rel) + 1;
+    atomic_fetch_add_explicit(&m.pcm_reads, 1, memory_order_release);
+    memset(buf, (uint8_t)(seq & 0xFF), size);
+    atomic_store_explicit(&m.pcm_in_read, false, memory_order_release);
+    xiaotai_delay_ms(1U);
+    return (int)size;
+}
+bk_err_t audio_record_control(audio_record_t *rec, audio_record_ctl_t ctl) { (void)rec; (void)ctl; return BK_OK; }
+bk_err_t audio_record_destroy(audio_record_t *rec)
+{
+    /* Mirrors real 398cab28 audio_record.c:93: destroy calls close internally. */
+    (void)audio_record_close(rec);
+    ++m.pcm_record_destroys;
+    return BK_OK;
+}
+
+audio_play_t *audio_play_create(audio_play_type_t type, audio_play_cfg_t *cfg)
+{
+    (void)type;
+    s_play.rate = cfg->sampRate;
+    return &s_play;
+}
+bk_err_t audio_play_open(audio_play_t *play) { (void)play; return BK_OK; }
+bk_err_t audio_play_close(audio_play_t *play) { (void)play; ++m.pcm_play_closes; return BK_OK; }
+bk_err_t audio_play_write_data(audio_play_t *play, char *buf, uint32_t size)
+{
+    (void)play; (void)buf; (void)size;
+    ++m.pcm_writes;
+    return BK_OK;
+}
+bk_err_t audio_play_control(audio_play_t *play, audio_play_ctl_t ctl) { (void)play; (void)ctl; return BK_OK; }
+bk_err_t audio_play_destroy(audio_play_t *play)
+{
+    (void)audio_play_close(play);
+    ++m.pcm_play_destroys;
+    return BK_OK;
+}
+
+uint32_t aec_size(uint32_t delay_max) { (void)delay_max; return 256U; }
+void aec_init(AECContext *aec, int16_t sample_rate) { (void)aec; (void)sample_rate; }
+void aec_proc(AECContext *aec, int16_t *ref, int16_t *mic, int16_t *out)
+{
+    (void)aec;
+    ++m.aec_procs;
+    for (int i = 0; i < 160; ++i) out[i] = (int16_t)(mic[i] - ref[i]);
+}
+
+/* ----------------------------------------------------------- test routines */
+
+static void test_capabilities(void)
+{
+    static const uint32_t ids[] = {
+        XIAOTAI_CHIP_DISCOVERY, XIAOTAI_CHIP_SYSTEM, XIAOTAI_CHIP_NETWORK,
+        XIAOTAI_CHIP_STORAGE, XIAOTAI_CHIP_HTTP, XIAOTAI_CHIP_MQTT,
+        XIAOTAI_CHIP_I2C, XIAOTAI_CHIP_SPI, XIAOTAI_CHIP_GPIO, XIAOTAI_CHIP_PWM,
+        XIAOTAI_CHIP_PCM, XIAOTAI_CHIP_DISPLAY, XIAOTAI_CHIP_CAMERA, XIAOTAI_CHIP_CODEC,
+    };
+    for (size_t i = 0U; i < sizeof(ids) / sizeof(ids[0]); ++i) {
+        const xiaotai_chip_cap_t *cap = xiaotai_chip_query(ids[i]);
+        assert(cap != NULL);
+        assert(chip_check_cap(cap, ids[i], 0U) == XIAOTAI_OK);
+    }
+    /* Honest capability check: without a compiled default CA bundle, NETWORK
+     * must advertise WIFI only and NOT over-claim TLS. */
+    const xiaotai_chip_cap_t *net = xiaotai_chip_query(XIAOTAI_CHIP_NETWORK);
+    assert(net != NULL);
+    assert((net->features & XIAOTAI_CHIP_NETWORK_WIFI) != 0U);
+    assert((net->features & XIAOTAI_CHIP_NETWORK_TLS) == 0U);
+    assert(xiaotai_chip_query(999U) == NULL);
+}
+
+static xiaotai_err_t spi_ext_select(void *ctx, uint32_t active)
+{
+    (void)ctx;
+    m.external_cs_active = active;
+    return XIAOTAI_OK;
+}
+static uint32_t spi_clocked_bytes(void *ctx) { (void)ctx; return m.spi_clocked_bytes; }
+
+static void test_spi_and_d4_qspi1(void)
+{
+    /* Standard SPI0 passes full chip_suite SPI conformance checks. */
+    assert(bus_bk_route_spi(0U, 15, 16, 14) == XIAOTAI_OK);
+    const chip_spi_fixture_t f = {
+        .controller = 0U,
+        .native_cs = 17U,
+        .hz = 10000000U,
+        .ctx = NULL,
+        .select_external = spi_ext_select,
+        .clocked_bytes = spi_clocked_bytes,
+    };
+    assert(chip_check_spi(xiaotai_chip_query(XIAOTAI_CHIP_SPI), &f) == 0);
+
+    /* D4 transparent QSPI1 acceleration on GPIO2 (CLK) + GPIO4 (MOSI), write-only. */
+    assert(bus_bk_route_spi(1U, 4, -1, 2) == XIAOTAI_OK);
+    const xiaotai_spi_ops_t *spi = (const xiaotai_spi_ops_t *)xiaotai_chip_query(XIAOTAI_CHIP_SPI)->ops;
+    xiaotai_spi_t *dev = NULL;
+    assert(spi->open(1U, 3U, 0U, 40000000U, &dev) == XIAOTAI_OK && dev != NULL);
+    assert(m.qspi_inited);
+    const uint8_t payload[6] = {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF};
+    const xiaotai_spi_segment_t seg = {.tx = payload, .rx = NULL, .bytes = sizeof(payload), .pulse_cs = 0U};
+    assert(spi->transfer(dev, &seg, 1U, 100U) == XIAOTAI_OK);
+    assert(m.qspi_write_calls == 1U && m.qspi_write_bytes == sizeof(payload));
+    assert(spi->close(dev) == XIAOTAI_OK);
+}
+
+typedef struct {
+    const xiaotai_i2c_ops_t *ops;
+    xiaotai_i2c_t *bus;
+    xiaotai_signal_t started;
+    xiaotai_signal_t finished;
+    xiaotai_err_t result;
+} i2c_worker_arg_t;
+
+static void i2c_contender_task(void *arg)
+{
+    i2c_worker_arg_t *w = (i2c_worker_arg_t *)arg;
+    const uint8_t reg = 0x02U;
+    uint8_t rx[4] = {0};
+    xiaotai_signal_give(&w->started);
+    w->result = w->ops->transfer(w->bus, 0x38U, &reg, 1U, rx, sizeof(rx), 1000U);
+    xiaotai_signal_give(&w->finished);
+    xiaotai_task_exit();
+}
+
+typedef struct {
+    const xiaotai_stream_ops_t *ops;
+    const xiaotai_stream_config_t *cfg;
+    xiaotai_stream_t *stream;
+    uint32_t align;
+    xiaotai_err_t err;
+    xiaotai_signal_t done;
+} cam_open_worker_t;
+
+static void cam_open_task(void *arg)
+{
+    cam_open_worker_t *w = (cam_open_worker_t *)arg;
+    w->err = w->ops->open(w->cfg, &w->stream, &w->align);
+    xiaotai_signal_give(&w->done);
+    xiaotai_task_exit();
+}
+
+static void test_shared_i2c2_camera_mutex_errors_and_rollback(void)
+{
+    assert(xiaotai_signal_init(&m.cam_in_open) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&m.cam_resume_open) == XIAOTAI_OK);
+
+    /* Route default SIM_I2C1 controller 2 (I2C_ID_2) to GPIO42 (SCL) / GPIO43 (SDA). */
+    const uint32_t ctrl = BK_I2C_SIM_CONTROLLER_DEFAULT;
+    assert(ctrl == 2U);
+    assert(bus_bk_route_i2c(ctrl, 43, 42, BUS_BK_I2C_SINGLE_MASTER) == XIAOTAI_OK);
+    const xiaotai_i2c_ops_t *i2c = (const xiaotai_i2c_ops_t *)xiaotai_chip_query(XIAOTAI_CHIP_I2C)->ops;
+    const xiaotai_stream_ops_t *cam = (const xiaotai_stream_ops_t *)xiaotai_chip_query(XIAOTAI_CHIP_CAMERA)->ops;
+
+    xiaotai_i2c_t *touch_bus = NULL;
+    assert(i2c->open(ctrl, 400000U, &touch_bus) == XIAOTAI_OK && touch_bus != NULL);
+    assert(m.i2c_hw_inited[ctrl] && bk_i2c_shared_hw_refs(ctrl) == 1U);
+
+    /* 1. Real 398cab28 I2C error codes map properly & release shared lock cleanly. */
+    const uint8_t reg = 0x02U;
+    uint8_t buf[4] = {0};
+    m.i2c_next_err = BK_ERR_I2C_ACK_TIMEOUT;
+    assert(i2c->transfer(touch_bus, 0x38U, &reg, 1U, buf, sizeof(buf), 100U) == XIAOTAI_ERR_INVALID_RESPONSE);
+    m.i2c_next_err = BK_ERR_I2C_SCL_TIMEOUT;
+    assert(i2c->transfer(touch_bus, 0x38U, &reg, 1U, buf, sizeof(buf), 100U) == XIAOTAI_ERR_TIMEOUT);
+    m.i2c_next_err = BK_ERR_I2C_SM_BUS_BUSY;
+    assert(i2c->transfer(touch_bus, 0x38U, &reg, 1U, buf, sizeof(buf), 100U) == XIAOTAI_ERR_BUSY);
+    assert(bus_bk_i2c_shared_lock(ctrl, 0U) == XIAOTAI_OK);
+    bus_bk_i2c_shared_unlock(ctrl);
+
+    /* 1b. P0-1 Simulated I2C (id=2 >= SOC_I2C_UNIT_NUM=2) safety:
+     * - 1..2 byte reg read uses memory_read; write uses memory_write (NO master_write OOB!).
+     * - Long-prefix write-then-read (n>2, m>0) and pure read (n==0, m>0) return NOT_SUPPORTED. */
+    const uint8_t reg2[2] = {0x01U, 0x02U};
+    const uint8_t wdata[3] = {0x10U, 0x20U, 0x30U};
+    assert(i2c->transfer(touch_bus, 0x38U, reg2, 2U, buf, sizeof(buf), 100U) == XIAOTAI_OK);
+    assert(i2c->transfer(touch_bus, 0x38U, wdata, sizeof(wdata), NULL, 0U, 100U) == XIAOTAI_OK);
+    assert(i2c->transfer(touch_bus, 0x38U, &reg, 1U, NULL, 0U, 100U) == XIAOTAI_OK);
+    assert(m.i2c_mem_write_calls == 2 && m.i2c_write_calls == 0 && m.i2c_read_calls == 0);
+    assert(i2c->transfer(touch_bus, 0x38U, wdata, 3U, buf, 2U, 100U) == XIAOTAI_ERR_NOT_SUPPORTED);
+    assert(i2c->transfer(touch_bus, 0x38U, NULL, 0U, buf, 4U, 100U) == XIAOTAI_ERR_NOT_SUPPORTED);
+    assert(m.i2c_write_calls == 0 && m.i2c_read_calls == 0);
+
+    /* Hardware I2C id=0 (< SOC_I2C_UNIT_NUM=2) still supports pure read & long prefix. */
+    assert(bus_bk_route_i2c(0U, 21, 20, BUS_BK_I2C_SINGLE_MASTER) == XIAOTAI_OK);
+    xiaotai_i2c_t *hw_bus = NULL;
+    assert(i2c->open(0U, 100000U, &hw_bus) == XIAOTAI_OK && hw_bus != NULL);
+    assert(i2c->transfer(hw_bus, 0x20U, NULL, 0U, buf, 2U, 100U) == XIAOTAI_OK);
+    assert(i2c->transfer(hw_bus, 0x20U, wdata, 3U, buf, 2U, 100U) == XIAOTAI_OK);
+    assert(m.i2c_write_calls == 1 && m.i2c_read_calls == 2);
+    assert(i2c->close(hw_bus) == XIAOTAI_OK);
+
+    /* 2. Camera open failure MUST release shared lock AND restore touch I2C controller 2! */
+    const xiaotai_stream_config_t cam_cfg = {
+        .struct_size = sizeof(cam_cfg),
+        .endpoint = 0U,
+        .mode = XIAOTAI_CAMERA_CAPTURE,
+        .format = XIAOTAI_FORMAT_H264,
+        .width = 640U,
+        .height = 480U,
+    };
+    xiaotai_stream_t *cam_stream = NULL;
+    uint32_t align = 0U;
+    m.cam_open_err = AVDK_ERR_GENERIC;
+    assert(cam->open(&cam_cfg, &cam_stream, &align) == XIAOTAI_FAIL && cam_stream == NULL);
+    assert(m.cam_last_i2c_id == 2U);
+    assert(m.i2c_hw_inited[ctrl] && bk_i2c_shared_hw_refs(ctrl) == 1U);
+    assert(i2c->transfer(touch_bus, 0x38U, &reg, 1U, buf, sizeof(buf), 100U) == XIAOTAI_OK);
+    m.cam_open_err = AVDK_ERR_OK;
+
+    /* 3. Deterministic concurrency test on controller 2 (SIM_I2C1): hold camera
+     * inside bk_camera_open() while a concurrent touch I2C transfer contends. */
+    cam_open_worker_t cam_worker = {.ops = cam, .cfg = &cam_cfg};
+    assert(xiaotai_signal_init(&cam_worker.done) == XIAOTAI_OK);
+    i2c_worker_arg_t i2c_worker = {.ops = i2c, .bus = touch_bus};
+    assert(xiaotai_signal_init(&i2c_worker.started) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&i2c_worker.finished) == XIAOTAI_OK);
+
+    m.cam_block_open = true;
+    xiaotai_task_t cam_task, i2c_task;
+    const xiaotai_task_config_t c_tcfg = {
+        .name = "cam_open_t", .entry = cam_open_task, .arg = &cam_worker,
+        .stack_bytes = 4096U, .stack = XIAOTAI_MEM_INTERNAL, .priority = 3U, .core = XIAOTAI_CORE_ANY,
+    };
+    assert(xiaotai_task_create(&c_tcfg, &cam_task) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&m.cam_in_open, 1000U));
+
+    const xiaotai_task_config_t i_tcfg = {
+        .name = "i2c_contend", .entry = i2c_contender_task, .arg = &i2c_worker,
+        .stack_bytes = 4096U, .stack = XIAOTAI_MEM_INTERNAL, .priority = 3U, .core = XIAOTAI_CORE_ANY,
+    };
+    assert(xiaotai_task_create(&i_tcfg, &i2c_task) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&i2c_worker.started, 1000U));
+    xiaotai_delay_ms(20U);
+    assert(!xiaotai_signal_take(&i2c_worker.finished, 0U));
+    assert(atomic_load(&m.i2c_overlap_faults) == 0);
+
+    m.cam_block_open = false;
+    xiaotai_signal_give(&m.cam_resume_open);
+    assert(xiaotai_signal_take(&cam_worker.done, 1000U));
+    assert(xiaotai_signal_take(&i2c_worker.finished, 1000U));
+    assert(cam_worker.err == XIAOTAI_OK && cam_worker.stream != NULL);
+    assert(i2c_worker.result == XIAOTAI_OK);
+    assert(atomic_load(&m.i2c_overlap_faults) == 0);
+    assert(bk_i2c_shared_hw_refs(ctrl) == 2U);
+    cam_stream = cam_worker.stream;
+
+    xiaotai_signal_deinit(&i2c_worker.finished);
+    xiaotai_signal_deinit(&i2c_worker.started);
+    xiaotai_signal_deinit(&cam_worker.done);
+
+    /* 4. Request H.264 IDR keyframe via DVP_IOCTL_CMD_H264_IDR_RESET. */
+    assert(xiaotai_bk_camera_request_keyframe(cam_stream) == XIAOTAI_OK);
+    assert(m.cam_idr_calls == 1);
+
+    /* 5. Camera error frames (result!=0, length==0, length>size, format mismatch)
+     * MUST be dropped and freed, NEVER delivered with capacity as length! */
+    assert(m.cam_cbs != NULL && m.cam_cbs->malloc != NULL && m.cam_cbs->complete != NULL);
+    frame_buffer_t *err_fb = m.cam_cbs->malloc(IMAGE_H264, 128U);
+    assert(err_fb != NULL);
+    err_fb->length = 64U;
+    m.cam_cbs->complete(IMAGE_H264, err_fb, -1); /* DVP_FRAME_ERR */
+
+    frame_buffer_t *zero_fb = m.cam_cbs->malloc(IMAGE_H264, 128U);
+    assert(zero_fb != NULL && zero_fb->length == 0U);
+    m.cam_cbs->complete(IMAGE_H264, zero_fb, 0); /* length == 0 */
+
+    frame_buffer_t *over_fb = m.cam_cbs->malloc(IMAGE_H264, 128U);
+    assert(over_fb != NULL);
+    over_fb->length = 256U; /* length > size */
+    m.cam_cbs->complete(IMAGE_H264, over_fb, 0);
+
+    frame_buffer_t *fmt_fb = m.cam_cbs->malloc(IMAGE_MJPEG, 128U);
+    assert(fmt_fb != NULL);
+    fmt_fb->length = 32U;
+    m.cam_cbs->complete(IMAGE_MJPEG, fmt_fb, 0); /* wrong format */
+
+    xiaotai_loan_t *loan = NULL;
+    const uint8_t *fdata = NULL;
+    xiaotai_buffer_t finfo = {.struct_size = sizeof(finfo)};
+    assert(cam->acquire(cam_stream, &loan, &fdata, &finfo, 10U) == XIAOTAI_ERR_TIMEOUT);
+
+    /* Deliver valid H.264 frame and verify exact length & BUSY while loaned. */
+    frame_buffer_t *good_fb = m.cam_cbs->malloc(IMAGE_H264, 128U);
+    assert(good_fb != NULL);
+    good_fb->frame[0] = 0x00; good_fb->frame[1] = 0x00; good_fb->frame[2] = 0x00;
+    good_fb->frame[3] = 0x01; good_fb->frame[4] = 0x65;
+    good_fb->length = 64U;
+    m.cam_cbs->complete(IMAGE_H264, good_fb, 0);
+
+    assert(cam->acquire(cam_stream, &loan, &fdata, &finfo, 100U) == XIAOTAI_OK);
+    assert(loan != NULL && fdata != NULL && finfo.bytes == 64U && finfo.capacity == 128U);
+    assert(cam->close(cam_stream, 0U) == XIAOTAI_ERR_BUSY);
+    assert(cam->release(loan) == XIAOTAI_OK);
+
+    /* 6. Camera close failure rollback:
+     * MUST release shared mutex, keep hw_refs == 2 (NOT drop refcount!), and
+     * roll back closing flag so stream remains usable and retry close works. */
+    m.cam_close_err = AVDK_ERR_GENERIC;
+    assert(cam->close(cam_stream, 100U) == XIAOTAI_FAIL);
+    assert(bk_i2c_shared_hw_refs(ctrl) == 2U);
+    assert(bus_bk_i2c_shared_lock(ctrl, 0U) == XIAOTAI_OK);
+    bus_bk_i2c_shared_unlock(ctrl);
+    assert(xiaotai_bk_camera_request_keyframe(cam_stream) == XIAOTAI_OK);
+    m.cam_close_err = AVDK_ERR_OK;
+
+    /* 7. Successful camera close drops ref 2->1 and restores controller 2 for
+     * the still-open touch I2C bus (since real bk_dvp.c called bk_i2c_deinit). */
+    assert(cam->close(cam_stream, 100U) == XIAOTAI_OK);
+    assert(bk_i2c_shared_hw_refs(ctrl) == 1U);
+    assert(m.i2c_hw_inited[ctrl]);
+    assert(i2c->transfer(touch_bus, 0x38U, &reg, 1U, buf, sizeof(buf), 100U) == XIAOTAI_OK);
+
+    /* 8. P0-2 / P1-7 Camera close bus-restore failure MUST propagate error,
+     * retain stream/lock/shared ref (docs/framework/chip-interface.md:57),
+     * and allow retry close to complete bus restore cleanly without calling
+     * bk_camera_close() twice or triggering UAF. */
+    assert(cam->open(&cam_cfg, &cam_stream, &align) == XIAOTAI_OK && cam_stream != NULL);
+    const int closes_before = m.cam_close_calls;
+    m.i2c_init_next_err = BK_FAIL;
+    assert(cam->close(cam_stream, 100U) == XIAOTAI_FAIL);
+    assert(m.cam_close_calls == closes_before + 1);
+    assert(bk_i2c_shared_hw_refs(ctrl) == 2U);
+    assert(!m.i2c_hw_inited[ctrl]);
+    assert(bus_bk_i2c_shared_lock(ctrl, 0U) == XIAOTAI_OK);
+    bus_bk_i2c_shared_unlock(ctrl);
+
+    /* Retry close: skips duplicate bk_camera_close(), restores controller 2,
+     * drops ref 2->1, frees stream cleanly, and leaves touch I2C operational. */
+    assert(cam->close(cam_stream, 100U) == XIAOTAI_OK);
+    assert(m.cam_close_calls == closes_before + 1);
+    assert(bk_i2c_shared_hw_refs(ctrl) == 1U);
+    assert(m.i2c_hw_inited[ctrl]);
+    assert(i2c->transfer(touch_bus, 0x38U, &reg, 1U, buf, sizeof(buf), 100U) == XIAOTAI_OK);
+
+    /* Closing touch bus last deinitializes hardware cleanly. */
+    assert(i2c->close(touch_bus) == XIAOTAI_OK);
+    assert(bk_i2c_shared_hw_refs(ctrl) == 0U && !m.i2c_hw_inited[ctrl]);
+    assert(atomic_load(&m.i2c_overlap_faults) == 0);
+
+    xiaotai_signal_deinit(&m.cam_resume_open);
+    xiaotai_signal_deinit(&m.cam_in_open);
+}
+
+static atomic_int s_gpio_irq_hits;
+static atomic_uint s_gpio_last_level;
+static xiaotai_signal_t s_gpio_irq_sig;
+static void test_gpio_irq_cb(void *ctx, uint32_t level, uint64_t timestamp_us)
+{
+    (void)ctx; (void)timestamp_us;
+    atomic_store_explicit(&s_gpio_last_level, level, memory_order_release);
+    atomic_fetch_add_explicit(&s_gpio_irq_hits, 1, memory_order_release);
+    xiaotai_signal_give(&s_gpio_irq_sig);
+}
+
+static void test_gpio_dual_edge_pwm_display_pcm_codec(void)
+{
+    /* GPIO dual-edge (RISING | FALLING) arms opposite edge and flips in ISR. */
+    assert(xiaotai_signal_init(&s_gpio_irq_sig) == XIAOTAI_OK);
+    const xiaotai_gpio_ops_t *gpio = (const xiaotai_gpio_ops_t *)xiaotai_chip_query(XIAOTAI_CHIP_GPIO)->ops;
+    xiaotai_gpio_t *pin = NULL;
+    m.gpio_levels[7] = 1U; /* idle HIGH */
+    assert(gpio->open(7U, XIAOTAI_GPIO_INPUT, 0U, 100U, &pin) == XIAOTAI_OK && pin != NULL);
+    assert(gpio->subscribe(pin, XIAOTAI_GPIO_RISING | XIAOTAI_GPIO_FALLING,
+                           XIAOTAI_GPIO_TASK, test_gpio_irq_cb, NULL) == XIAOTAI_OK);
+    assert(m.gpio_isrs[7] != NULL && m.gpio_irq_enabled[7]);
+    assert(m.gpio_int_types[7] == GPIO_INT_TYPE_FALLING_EDGE);
+
+    /* Press (falling edge -> pin LOW): ISR must flip armed edge to RISING. */
+    m.gpio_levels[7] = 0U;
+    m.gpio_isrs[7](7U);
+    assert(xiaotai_signal_take(&s_gpio_irq_sig, 1000U));
+    assert(atomic_load(&s_gpio_irq_hits) == 1 && atomic_load(&s_gpio_last_level) == 0U);
+    assert(m.gpio_int_types[7] == GPIO_INT_TYPE_RISING_EDGE);
+
+    /* Release (rising edge -> pin HIGH): ISR must flip armed edge back to FALLING. */
+    m.gpio_levels[7] = 1U;
+    m.gpio_isrs[7](7U);
+    assert(xiaotai_signal_take(&s_gpio_irq_sig, 1000U));
+    assert(atomic_load(&s_gpio_irq_hits) == 2 && atomic_load(&s_gpio_last_level) == 1U);
+    assert(m.gpio_int_types[7] == GPIO_INT_TYPE_FALLING_EDGE);
+
+    assert(gpio->unsubscribe(pin, 100U) == XIAOTAI_OK);
+    assert(gpio->close(pin) == XIAOTAI_OK);
+    xiaotai_signal_deinit(&s_gpio_irq_sig);
+
+    /* PWM quantization + non-endpoint rejection. */
+    const xiaotai_pwm_ops_t *pwm = (const xiaotai_pwm_ops_t *)xiaotai_chip_query(XIAOTAI_CHIP_PWM)->ops;
+    xiaotai_pwm_t *ch = NULL;
+    assert(pwm->open(25U, &ch) == XIAOTAI_OK && ch != NULL);
+    uint32_t actual_hz = 0U, actual_ppm = 0U;
+    assert(pwm->set(ch, 1000U, 500000U, &actual_hz, &actual_ppm) == XIAOTAI_OK);
+    assert(actual_hz == 1000U && actual_ppm == 500000U);
+    assert(pwm->set(ch, 40000U, 1U, &actual_hz, &actual_ppm) == XIAOTAI_ERR_NOT_SUPPORTED);
+    assert(pwm->close(ch) == XIAOTAI_OK);
+
+    /* Display: overflow rejection, stride rejection, and strided REGION packing. */
+    const xiaotai_stream_ops_t *disp = (const xiaotai_stream_ops_t *)xiaotai_chip_query(XIAOTAI_CHIP_DISPLAY)->ops;
+    xiaotai_stream_t *d0 = NULL, *d1 = NULL;
+    uint32_t align = 0U;
+    const xiaotai_stream_config_t d0_cfg = {
+        .struct_size = sizeof(d0_cfg), .endpoint = 0U, .mode = XIAOTAI_DISPLAY_REGION,
+        .format = XIAOTAI_FORMAT_RGB565LE, .width = 320U, .height = 240U,
+    };
+    const xiaotai_stream_config_t d1_cfg = {
+        .struct_size = sizeof(d1_cfg), .endpoint = 1U, .mode = XIAOTAI_DISPLAY_FULL,
+        .format = XIAOTAI_FORMAT_RGB565LE, .width = 160U, .height = 160U,
+    };
+    assert(disp->open(&d0_cfg, &d0, &align) == XIAOTAI_OK);
+    assert(disp->open(&d1_cfg, &d1, &align) == XIAOTAI_OK);
+
+    /* Coordinate addition integer overflow MUST be rejected (not wrap to 0!). */
+    uint8_t strided[32] = {0};
+    xiaotai_job_t *job = NULL;
+    const xiaotai_buffer_t ovf_x = {
+        .struct_size = sizeof(ovf_x), .capacity = sizeof(strided), .bytes = sizeof(strided),
+        .x = UINT32_MAX, .y = 0U, .width = 2U, .height = 1U,
+    };
+    assert(disp->submit(d0, strided, &ovf_x, NULL, NULL, 0U, &job) == XIAOTAI_ERR_INVALID_ARG);
+    const xiaotai_buffer_t ovf_y = {
+        .struct_size = sizeof(ovf_y), .capacity = sizeof(strided), .bytes = sizeof(strided),
+        .x = 0U, .y = UINT32_MAX, .width = 2U, .height = 2U,
+    };
+    assert(disp->submit(d0, strided, &ovf_y, NULL, NULL, 0U, &job) == XIAOTAI_ERR_INVALID_ARG);
+
+    /* Stride smaller than row_bytes MUST be rejected. */
+    const xiaotai_buffer_t bad_stride = {
+        .struct_size = sizeof(bad_stride), .capacity = sizeof(strided), .bytes = sizeof(strided),
+        .stride = 4U, .x = 0U, .y = 0U, .width = 4U, .height = 2U,
+    };
+    assert(disp->submit(d0, strided, &bad_stride, NULL, NULL, 0U, &job) == XIAOTAI_ERR_INVALID_ARG);
+
+    /* Valid strided 4x2 region (row_bytes=8, stride=16): row 0 = 0xAA, padding = 0x00, row 1 = 0xBB. */
+    memset(strided, 0x00, sizeof(strided));
+    memset(strided + 0, 0xAA, 8U);
+    memset(strided + 16, 0xBB, 8U);
+    const xiaotai_buffer_t d0_info = {
+        .struct_size = sizeof(d0_info), .capacity = sizeof(strided), .bytes = sizeof(strided),
+        .stride = 16U, .x = 10U, .y = 20U, .width = 4U, .height = 2U,
+    };
+    xiaotai_err_t res = XIAOTAI_FAIL;
+    uint32_t produced = 99U;
+    assert(disp->submit(d0, strided, &d0_info, NULL, NULL, 0U, &job) == XIAOTAI_OK);
+    assert(disp->close(d0, 0U) == XIAOTAI_ERR_BUSY);
+    assert(disp->wait(job, 100U, &res, &produced) == XIAOTAI_OK && res == XIAOTAI_OK && produced == 0U);
+    assert(m.lcd_partial_calls == 1 && m.lcd_last_bus == 1U && m.lcd_last_pixel_bytes == 16U);
+    for (int i = 0; i < 8; ++i) assert(m.lcd_last_pixels[i] == 0xAA);
+    for (int i = 8; i < 16; ++i) assert(m.lcd_last_pixels[i] == 0xBB);
+    assert(disp->close(d0, 100U) == XIAOTAI_OK);
+
+    uint8_t *eye = (uint8_t *)calloc(1U, 160U * 160U * 2U);
+    assert(eye != NULL);
+    const xiaotai_buffer_t d1_info = {
+        .struct_size = sizeof(d1_info), .capacity = 160U * 160U * 2U, .bytes = 160U * 160U * 2U,
+        .x = 0U, .y = 0U, .width = 160U, .height = 160U,
+    };
+    assert(disp->submit(d1, eye, &d1_info, NULL, NULL, 0U, &job) == XIAOTAI_OK);
+    assert(disp->wait(job, 100U, &res, &produced) == XIAOTAI_OK && res == XIAOTAI_OK);
+    assert(m.lcd_frame_calls == 1 && m.lcd_last_bus == 0U);
+    assert(disp->close(d1, 100U) == XIAOTAI_OK);
+    free(eye);
+
+    /* PCM capture (16 kHz): MUST honor timeout_ms when mic has no data yet! */
+    assert(xiaotai_signal_init(&m.pcm_unblock_read) == XIAOTAI_OK);
+    atomic_store_explicit(&m.pcm_block_read, true, memory_order_release);
+    const xiaotai_stream_ops_t *pcm = (const xiaotai_stream_ops_t *)xiaotai_chip_query(XIAOTAI_CHIP_PCM)->ops;
+    xiaotai_stream_t *mic = NULL, *spk = NULL;
+    const xiaotai_stream_config_t mic_cfg = {
+        .struct_size = sizeof(mic_cfg), .endpoint = 0U, .mode = XIAOTAI_PCM_CAPTURE,
+        .format = XIAOTAI_FORMAT_S16LE, .rate_hz = 16000U, .channels = 1U,
+    };
+    const xiaotai_stream_config_t spk_cfg = {
+        .struct_size = sizeof(spk_cfg), .endpoint = 0U, .mode = XIAOTAI_PCM_PLAYBACK,
+        .format = XIAOTAI_FORMAT_S16LE, .rate_hz = 8000U, .channels = 1U,
+    };
+    assert(pcm->open(&mic_cfg, &mic, &align) == XIAOTAI_OK);
+    assert(m.pcm_last_rec_frame_size == 640U); /* frame_size is in BYTES per 398cab28! */
+    assert(pcm->open(&spk_cfg, &spk, &align) == XIAOTAI_OK);
+
+    xiaotai_loan_t *mloan = NULL;
+    const uint8_t *mdata = NULL;
+    xiaotai_buffer_t minfo = {.struct_size = sizeof(minfo)};
+    assert(pcm->acquire(mic, &mloan, &mdata, &minfo, 0U) == XIAOTAI_ERR_TIMEOUT);
+    const int64_t t0 = xiaotai_time_us();
+    assert(pcm->acquire(mic, &mloan, &mdata, &minfo, 25U) == XIAOTAI_ERR_TIMEOUT);
+    const int64_t dt_ms = (xiaotai_time_us() - t0) / 1000;
+    assert(dt_ms >= 15 && dt_ms < 500);
+
+    /* P1-4 Full-pool policy (docs/framework/chip-interface.md:128):
+     * Let capture worker produce >= 6 tagged frames while caller holds off
+     * acquire(). The 3-slot pool fills with frames [1, 2, 3], and newer frames
+     * (4, 5, 6+) MUST be dropped into discard_buf rather than evicting [1, 2, 3]. */
+    atomic_store_explicit(&m.pcm_read_seq, 0, memory_order_release);
+    atomic_store_explicit(&m.pcm_reads, 0, memory_order_release);
+    atomic_store_explicit(&m.pcm_block_read, false, memory_order_release);
+    xiaotai_signal_give(&m.pcm_unblock_read);
+    for (int w = 0; w < 200 && atomic_load_explicit(&m.pcm_reads, memory_order_acquire) < 6; ++w) {
+        xiaotai_delay_ms(2U);
+    }
+    assert(atomic_load_explicit(&m.pcm_reads, memory_order_acquire) >= 6);
+    atomic_store_explicit(&m.pcm_block_read, true, memory_order_release);
+    while (!atomic_load_explicit(&m.pcm_in_read, memory_order_acquire)) {
+        xiaotai_delay_ms(2U);
+    }
+    for (uint8_t expect_seq = 1U; expect_seq <= 3U; ++expect_seq) {
+        assert(pcm->acquire(mic, &mloan, &mdata, &minfo, 500U) == XIAOTAI_OK && minfo.bytes == 640U);
+        assert(mdata[0] == expect_seq && mdata[639] == expect_seq);
+        assert(pcm->release(mloan) == XIAOTAI_OK);
+    }
+
+    /* P0-1 PCM close-before-join / exit-signal UAF & repeated timeout retry:
+     * Worker is blocked inside audio_record_read_data(). Multiple timed-out
+     * close() calls MUST retain cap_exited, audio_record, and stream intact! */
+    const int64_t tc0 = xiaotai_time_us();
+    assert(pcm->close(mic, 30U) == XIAOTAI_ERR_TIMEOUT);
+    const int64_t tcdt = (xiaotai_time_us() - tc0) / 1000;
+    assert(tcdt >= 20 && tcdt < 500);
+    assert(pcm->close(mic, 10U) == XIAOTAI_ERR_TIMEOUT);
+    assert(m.pcm_record_destroys == 0 && m.pcm_record_closes == 0);
+    assert(atomic_load(&m.pcm_close_while_reading_faults) == 0);
+
+    /* Unblock reader so worker gives cap_exited & exits; retry close -> OK. */
+    atomic_store_explicit(&m.pcm_block_read, false, memory_order_release);
+    xiaotai_signal_give(&m.pcm_unblock_read);
+    assert(pcm->close(mic, 500U) == XIAOTAI_OK);
+    assert(m.pcm_record_destroys == 1 && m.pcm_record_closes == 1);
+    assert(atomic_load(&m.pcm_close_while_reading_faults) == 0);
+
+    /* Exercise close/exit-signal interleaving across rapid open/close cycles. */
+    for (int iter = 0; iter < 5; ++iter) {
+        assert(pcm->open(&mic_cfg, &mic, &align) == XIAOTAI_OK);
+        if (iter & 1) xiaotai_delay_ms(2U);
+        assert(pcm->close(mic, 500U) == XIAOTAI_OK);
+    }
+    assert(m.pcm_record_destroys == 6 && m.pcm_record_closes == 6);
+    assert(atomic_load(&m.pcm_close_while_reading_faults) == 0);
+
+    int16_t spk_pcm[160] = {0};
+    const xiaotai_buffer_t sinfo = {.struct_size = sizeof(sinfo), .capacity = sizeof(spk_pcm), .bytes = sizeof(spk_pcm)};
+    assert(pcm->submit(spk, (const uint8_t *)spk_pcm, &sinfo, NULL, NULL, 0U, &job) == XIAOTAI_OK);
+    assert(pcm->wait(job, 100U, &res, &produced) == XIAOTAI_OK && res == XIAOTAI_OK);
+    assert(pcm->close(spk, 100U) == XIAOTAI_OK && m.pcm_play_destroys == 1 && m.pcm_play_closes == 1);
+    xiaotai_signal_deinit(&m.pcm_unblock_read);
+
+    /* Codec AEC (8 kHz, 160 samples). */
+    const xiaotai_stream_ops_t *codec = (const xiaotai_stream_ops_t *)xiaotai_chip_query(XIAOTAI_CHIP_CODEC)->ops;
+    xiaotai_stream_t *aec = NULL;
+    const xiaotai_stream_config_t aec_cfg = {
+        .struct_size = sizeof(aec_cfg), .endpoint = 0U, .mode = XIAOTAI_CODEC_AEC,
+        .format = XIAOTAI_FORMAT_S16LE, .rate_hz = 8000U, .channels = 1U,
+    };
+    assert(codec->open(&aec_cfg, &aec, &align) == XIAOTAI_OK);
+    int16_t in_mic[160], in_ref[160], out_aec[160];
+    for (int i = 0; i < 160; ++i) { in_mic[i] = 100; in_ref[i] = 30; }
+    const xiaotai_buffer_t ainfo = {.struct_size = sizeof(ainfo), .capacity = sizeof(in_mic), .bytes = sizeof(in_mic)};
+    assert(codec->submit(aec, (const uint8_t *)in_mic, &ainfo, (const uint8_t *)in_ref,
+                         (uint8_t *)out_aec, sizeof(out_aec), &job) == XIAOTAI_OK);
+    assert(codec->wait(job, 100U, &res, &produced) == XIAOTAI_OK && res == XIAOTAI_OK && produced == sizeof(out_aec));
+    assert(out_aec[0] == 70 && m.aec_procs == 1);
+    assert(codec->close(aec, 100U) == XIAOTAI_OK);
+}
+
+int main(void)
+{
+    test_capabilities();
+    test_spi_and_d4_qspi1();
+    test_shared_i2c2_camera_mutex_errors_and_rollback();
+    test_gpio_dual_edge_pwm_display_pcm_codec();
+    pins_bk_test_shutdown();
+    bk_i2c_shared_test_reset();
+    puts("port_beken_chip_bus: ok");
+    return 0;
+}

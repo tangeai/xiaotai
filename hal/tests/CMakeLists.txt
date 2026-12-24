@@ -21,7 +21,9 @@ foreach(case
         "hal_live_display_headless_key:2"
         "hal_live_display_headless_empty:3"
         "hal_live_display_rollback:4"
-        "hal_live_display_board_fail:5")
+        "hal_live_display_board_fail:5"
+        "hal_live_display_standalone_touch:6"
+        "hal_live_display_multi_key_no_touch:7")
     string(REPLACE ":" ";" pair "${case}")
     list(GET pair 0 target)
     list(GET pair 1 mode)

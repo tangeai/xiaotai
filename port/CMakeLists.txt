@@ -80,6 +80,11 @@ if(ESP_PLATFORM)
     return()
 endif()
 
+if(XIAOTAI_PLATFORM_BEKEN OR ARMINO_SOC OR CONFIG_SOC_BK7258)
+    include("${CMAKE_CURRENT_LIST_DIR}/beken/CMakeLists.txt")
+    return()
+endif()
+
 set(port_common common/clock_gate.c common/clock_ntp.c common/console_text.c common/http_rules.c
     common/kv_worker.c common/mqtt_stop.c common/mqtt_config.c common/log_gate.c common/log_store.c)
 set(port_host common/bus.c common/chip.c host/bus_host.c host/os.c host/mem.c host/sys.c host/diag.c host/kv_memory.c host/digest.c
@@ -101,4 +106,5 @@ target_compile_definitions(xiaotai_port_events_fallback PRIVATE XIAOTAI_PORT_EVE
 if(XIAOTAI_HOST_TESTS)
     add_subdirectory(tests)
     add_subdirectory(esp-idf/tests)
+    add_subdirectory(beken/tests)
 endif()

@@ -9,6 +9,8 @@
  *   LIVE_DISPLAY_MODE=3  headless without input (audio only)
  *   LIVE_DISPLAY_MODE=4  staged failure rollback (incl. touch task failure) and clean retry
  *   LIVE_DISPLAY_MODE=5  board->init() failure
+ *   LIVE_DISPLAY_MODE=6  standalone xiaotai_hal_touch(0) decoupled from display->present()
+ *   LIVE_DISPLAY_MODE=7  no-touch multi-key (main + volume_up + volume_down -> bits 5..10)
  */
 #include "xiaotai/board_ops.h"
 #include "xiaotai/hal.h"
@@ -114,6 +116,20 @@ static struct {
     xiaotai_err_t (*live_poll_cb)(xiaotai_live_input_t *);
     xiaotai_err_t reenter_poll_err;
 
+#if LIVE_DISPLAY_MODE == 6
+    int standalone_touch_open_calls;
+    int standalone_touch_close_calls;
+    xiaotai_err_t standalone_touch_open_err;
+#endif
+#if LIVE_DISPLAY_MODE == 7
+    int vol_up_open_calls;
+    int vol_up_poll_calls;
+    uint32_t next_vol_up_raw;
+    int vol_down_open_calls;
+    int vol_down_poll_calls;
+    uint32_t next_vol_down_raw;
+#endif
+
     seq_event_t seq[64];
     size_t seq_len;
 } g;
@@ -205,7 +221,7 @@ static xiaotai_err_t stub_display_present(void *self, const xiaotai_rect_t *area
     return res;
 }
 
-#if LIVE_DISPLAY_MODE != 1
+#if LIVE_DISPLAY_MODE != 1 && LIVE_DISPLAY_MODE != 6 && LIVE_DISPLAY_MODE != 7
 static xiaotai_err_t stub_display_read_touch(void *self, xiaotai_touch_point_t *points, size_t capacity, size_t *count)
 {
     (void)self;
@@ -232,6 +248,62 @@ static xiaotai_err_t stub_display_read_touch(void *self, xiaotai_touch_point_t *
 }
 #endif
 
+#if LIVE_DISPLAY_MODE == 6
+static xiaotai_err_t stub_legacy_read_touch_forbidden(void *self, xiaotai_touch_point_t *points,
+                                                      size_t capacity, size_t *count)
+{
+    (void)self;
+    (void)points;
+    (void)capacity;
+    (void)count;
+    assert(false && "legacy display->read_touch must not run when xiaotai_hal_touch(0) is present");
+    return XIAOTAI_FAIL;
+}
+
+static xiaotai_err_t stub_standalone_touch_open(void *self)
+{
+    (void)self;
+    ++g.standalone_touch_open_calls;
+    return g.standalone_touch_open_err;
+}
+
+static xiaotai_err_t stub_standalone_touch_read(void *self, xiaotai_touch_point_t *points,
+                                                size_t capacity, size_t *count)
+{
+    (void)self;
+    atomic_fetch_add_explicit(&g.touch_calls, 1, memory_order_release);
+    if (atomic_load_explicit(&g.touch_block, memory_order_acquire) && g.touch_signals_ready) {
+        xiaotai_signal_give(&g.touch_entered);
+        (void)xiaotai_signal_take(&g.touch_release, 1000U);
+    }
+    const xiaotai_err_t err = (xiaotai_err_t)atomic_load_explicit(&g.touch_err, memory_order_acquire);
+    if (err != XIAOTAI_OK) return err;
+    if (atomic_load_explicit(&g.touch_down, memory_order_acquire) && capacity > 0U && points) {
+        points[0].x = (uint16_t)atomic_load_explicit(&g.touch_x, memory_order_relaxed);
+        points[0].y = (uint16_t)atomic_load_explicit(&g.touch_y, memory_order_relaxed);
+        *count = 1U;
+    } else {
+        *count = 0U;
+    }
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t stub_standalone_touch_close(void *self)
+{
+    (void)self;
+    ++g.standalone_touch_close_calls;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_touch_t s_standalone_touch = {
+    .desc = {.width = 320, .height = 240, .max_points = 1},
+    .open = stub_standalone_touch_open,
+    .read = stub_standalone_touch_read,
+    .close = stub_standalone_touch_close,
+    .self = &g,
+};
+#endif
+
 static xiaotai_display_t s_display = {
 #if LIVE_DISPLAY_MODE == 1
     .desc = {
@@ -247,6 +319,38 @@ static xiaotai_display_t s_display = {
     },
     .open = stub_display_open,
     .set_backlight = NULL,
+    .present = stub_display_present,
+    .read_touch = NULL,
+#elif LIVE_DISPLAY_MODE == 6
+    .desc = {
+        .width = 320,
+        .height = 240,
+        .pixel = XIAOTAI_PIXEL_RGB565,
+        .touch = false,
+        .render = XIAOTAI_RENDER_PARTIAL,
+        .rotation = 0,
+        .buffer_align = 16,
+        .transfer_pixels = 320U * 24U,
+        .flags = XIAOTAI_DISPLAY_SWAP_BYTES | XIAOTAI_DISPLAY_DMA_BUFFER,
+    },
+    .open = stub_display_open,
+    .set_backlight = stub_display_set_backlight,
+    .present = stub_display_present,
+    .read_touch = stub_legacy_read_touch_forbidden,
+#elif LIVE_DISPLAY_MODE == 7
+    .desc = {
+        .width = 320,
+        .height = 160,
+        .pixel = XIAOTAI_PIXEL_RGB565,
+        .touch = false,
+        .render = XIAOTAI_RENDER_PARTIAL,
+        .rotation = 0,
+        .buffer_align = 4,
+        .transfer_pixels = 320U * 16U,
+        .flags = XIAOTAI_DISPLAY_SWAP_BYTES,
+    },
+    .open = stub_display_open,
+    .set_backlight = stub_display_set_backlight,
     .present = stub_display_present,
     .read_touch = NULL,
 #else
@@ -310,6 +414,62 @@ static xiaotai_input_t s_key = {
     .poll = stub_key_poll,
     .self = &g,
 };
+
+#if LIVE_DISPLAY_MODE == 7
+static xiaotai_err_t stub_vol_up_open(void *self)
+{
+    (void)self;
+    ++g.vol_up_open_calls;
+    return XIAOTAI_OK;
+}
+
+static uint32_t stub_vol_up_poll(void *self)
+{
+    (void)self;
+    ++g.vol_up_poll_calls;
+    const uint32_t ev = g.next_vol_up_raw;
+    g.next_vol_up_raw = 0U;
+    return ev;
+}
+
+static xiaotai_err_t stub_vol_down_open(void *self)
+{
+    (void)self;
+    ++g.vol_down_open_calls;
+    return XIAOTAI_OK;
+}
+
+static uint32_t stub_vol_down_poll(void *self)
+{
+    (void)self;
+    ++g.vol_down_poll_calls;
+    const uint32_t ev = g.next_vol_down_raw;
+    g.next_vol_down_raw = 0U;
+    return ev;
+}
+
+static xiaotai_input_t s_key_vol_up = {
+    .desc = {
+        .kind = XIAOTAI_INPUT_BUTTON,
+        .role = "volume_up",
+        .events = XIAOTAI_INPUT_PRESSED | XIAOTAI_INPUT_RELEASED,
+    },
+    .open = stub_vol_up_open,
+    .poll = stub_vol_up_poll,
+    .self = &g,
+};
+
+static xiaotai_input_t s_key_vol_down = {
+    .desc = {
+        .kind = XIAOTAI_INPUT_BUTTON,
+        .role = "volume_down",
+        .events = XIAOTAI_INPUT_PRESSED | XIAOTAI_INPUT_RELEASED,
+    },
+    .open = stub_vol_down_open,
+    .poll = stub_vol_down_poll,
+    .self = &g,
+};
+#endif
 #endif
 
 static const xiaotai_audio_input_t s_mic = {
@@ -333,8 +493,24 @@ static const xiaotai_input_t *board_input(void *ctx, size_t index)
 #if LIVE_DISPLAY_MODE == 3
     (void)index;
     return NULL;
+#elif LIVE_DISPLAY_MODE == 7
+    if (index == 0U) return &s_key;
+    if (index == 1U) return &s_key_vol_up;
+    if (index == 2U) return &s_key_vol_down;
+    return NULL;
 #else
     return index == 0U ? &s_key : NULL;
+#endif
+}
+
+static const xiaotai_touch_t *board_touch(void *ctx, size_t index)
+{
+    (void)ctx;
+#if LIVE_DISPLAY_MODE == 6
+    return index == 0U ? &s_standalone_touch : NULL;
+#else
+    (void)index;
+    return NULL;
 #endif
 }
 
@@ -351,6 +527,7 @@ static const xiaotai_board_ops_t s_board = {
     .display = board_display,
     .input = board_input,
     .ctx = &g,
+    .touch = board_touch,
 };
 
 const xiaotai_board_ops_t *xiaotai_board_selected(void) { return &s_board; }
@@ -834,6 +1011,162 @@ static void run_board_fail(void)
 }
 #endif
 
+#if LIVE_DISPLAY_MODE == 6
+static void run_standalone_touch(void)
+{
+    xiaotai_mem_host_clear();
+    assert(xiaotai_signal_init(&g.touch_entered) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&g.touch_release) == XIAOTAI_OK);
+    g.touch_signals_ready = true;
+
+    /* 1. touch->open() failure rolls back backlight and DMA buffer cleanly. */
+    g.standalone_touch_open_err = XIAOTAI_FAIL;
+    uint32_t needs = s_needs_sentinel;
+    xiaotai_live_display_t out = make_display_sentinel();
+    const xiaotai_live_display_t sentinel = out;
+    assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_FAIL);
+    assert(needs == s_needs_sentinel && display_equals(&out, &sentinel));
+    assert(g.standalone_touch_open_calls == 1 && g.standalone_touch_close_calls == 0);
+    assert(g.backlight_off_calls == 1 && xiaotai_mem_host_outstanding() == 0);
+    g.standalone_touch_open_err = XIAOTAI_OK;
+
+    /* 2. Prepare succeeds, opens standalone touch, and starts sampler without
+     * contending on s_display_busy with display->present(). */
+    atomic_store_explicit(&g.touch_block, true, memory_order_release);
+    atomic_store_explicit(&g.touch_down, true, memory_order_release);
+    atomic_store_explicit(&g.touch_x, 144U, memory_order_relaxed);
+    atomic_store_explicit(&g.touch_y, 88U, memory_order_relaxed);
+    atomic_store_explicit(&g.touch_err, XIAOTAI_OK, memory_order_release);
+
+    assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK);
+    assert(g.standalone_touch_open_calls == 2);
+    assert((needs & XIAOTAI_NEED_TOUCH) != 0U);
+    assert((needs & XIAOTAI_NEED_DISPLAY) != 0U);
+    assert(out.present != NULL && out.poll != NULL);
+
+    /* Wait until background sampler is actively blocked inside touch->read(). */
+    assert(xiaotai_signal_take(&g.touch_entered, 1000U));
+
+    /* Decoupling check: display->present() MUST succeed while standalone touch->read() is blocked! */
+    const uint16_t pixels[4] = {0x1111u, 0x2222u, 0x3333u, 0x4444u};
+    assert(out.present(0U, 0U, 2U, 2U, pixels) == XIAOTAI_OK);
+
+    /* poll() stays nonblocking while touch->read() is blocked. */
+    xiaotai_live_input_t in = {.keys = 0xFFFFu, .x = 99U, .y = 88U, .down = true};
+    assert(out.poll(&in) == XIAOTAI_OK);
+    assert(in.keys == 0U && !in.down);
+
+    /* Unblock touch->read() and verify published coordinates. */
+    atomic_store_explicit(&g.touch_block, false, memory_order_release);
+    xiaotai_signal_give(&g.touch_release);
+    const int64_t deadline = xiaotai_time_us() + 1000000;
+    do {
+        xiaotai_err_t perr = out.poll(&in);
+        if (perr == XIAOTAI_OK && in.down) break;
+        assert(xiaotai_time_us() < deadline);
+        xiaotai_delay_ms(5U);
+    } while (true);
+    assert(in.down && in.x == 144U && in.y == 88U && in.keys == 0U);
+
+    xiaotai_hal_live_test_stop();
+    assert(g.standalone_touch_close_calls == 1);
+    assert(xiaotai_mem_host_outstanding() == 0);
+    xiaotai_signal_deinit(&g.touch_release);
+    xiaotai_signal_deinit(&g.touch_entered);
+    puts("hal_live_display_standalone_touch: ok");
+}
+#endif
+
+#if LIVE_DISPLAY_MODE == 7
+static void run_multi_key_no_touch(void)
+{
+    xiaotai_mem_host_clear();
+    xiaotai_mem_host_ledger_start();
+
+    uint32_t needs = s_needs_sentinel;
+    xiaotai_live_display_t out = make_display_sentinel();
+    assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK);
+    assert((needs & XIAOTAI_NEED_DISPLAY) != 0U);
+    assert((needs & XIAOTAI_NEED_KEY) != 0U);
+    assert((needs & XIAOTAI_NEED_TOUCH) == 0U);
+    assert(out.width == 320U && out.height == 160U && out.present != NULL && out.poll != NULL);
+
+    /* All 3 keys opened and selftested (20 polls each). */
+    assert(g.key_open_calls == 1 && g.key_poll_calls == 20);
+    assert(g.vol_up_open_calls == 1 && g.vol_up_poll_calls == 20);
+    assert(g.vol_down_open_calls == 1 && g.vol_down_poll_calls == 20);
+
+    /* Confirm no live_touch task was spawned on a no-touch board. */
+    xiaotai_mem_host_ledger_entry_t entries[8];
+    size_t count = 0U;
+    assert(xiaotai_mem_host_ledger_snapshot(entries, 8U, &count));
+    for (size_t i = 0; i < count; ++i) {
+        assert(!(entries[i].task && strcmp(entries[i].name, "live_touch") == 0));
+    }
+
+    /* Individual semantic mapping: main (5/6), volume_up (7/8), volume_down (9/10). */
+    xiaotai_live_input_t in = {0};
+    g.next_key_raw = XIAOTAI_INPUT_PRESSED;
+    assert(out.poll(&in) == XIAOTAI_OK);
+    assert(in.keys == XIAOTAI_LIVE_KEY_PRESSED && !in.down && in.x == 0U && in.y == 0U);
+
+    g.next_key_raw = XIAOTAI_INPUT_RELEASED;
+    assert(out.poll(&in) == XIAOTAI_OK);
+    assert(in.keys == XIAOTAI_LIVE_KEY_RELEASED);
+
+    g.next_vol_up_raw = XIAOTAI_INPUT_PRESSED;
+    assert(out.poll(&in) == XIAOTAI_OK);
+    assert(in.keys == XIAOTAI_LIVE_KEY_VOL_UP_PRESSED);
+
+    g.next_vol_up_raw = XIAOTAI_INPUT_RELEASED;
+    assert(out.poll(&in) == XIAOTAI_OK);
+    assert(in.keys == XIAOTAI_LIVE_KEY_VOL_UP_RELEASED);
+
+    g.next_vol_down_raw = XIAOTAI_INPUT_PRESSED;
+    assert(out.poll(&in) == XIAOTAI_OK);
+    assert(in.keys == XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED);
+
+    g.next_vol_down_raw = XIAOTAI_INPUT_RELEASED;
+    assert(out.poll(&in) == XIAOTAI_OK);
+    assert(in.keys == XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED);
+
+    /* Simultaneous presses and releases combine without collision. */
+    g.next_key_raw = XIAOTAI_INPUT_PRESSED;
+    g.next_vol_up_raw = XIAOTAI_INPUT_PRESSED;
+    g.next_vol_down_raw = XIAOTAI_INPUT_PRESSED;
+    assert(out.poll(&in) == XIAOTAI_OK);
+    assert(in.keys == (XIAOTAI_LIVE_KEY_PRESSED | XIAOTAI_LIVE_KEY_VOL_UP_PRESSED |
+                       XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED));
+
+    g.next_key_raw = XIAOTAI_INPUT_RELEASED;
+    g.next_vol_up_raw = XIAOTAI_INPUT_RELEASED;
+    g.next_vol_down_raw = XIAOTAI_INPUT_RELEASED;
+    assert(out.poll(&in) == XIAOTAI_OK);
+    assert(in.keys == (XIAOTAI_LIVE_KEY_RELEASED | XIAOTAI_LIVE_KEY_VOL_UP_RELEASED |
+                       XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED));
+
+    /* Raw hal.h bits (including DATA=bit7, LEVEL=bit8, CLICK, LONG_PRESS, high bits)
+     * must NEVER leak into xiaotai_live_input_t.keys from any key! */
+    const uint32_t spurious = XIAOTAI_INPUT_CLICK | XIAOTAI_INPUT_LONG_PRESS |
+                              XIAOTAI_INPUT_DOUBLE_CLICK | XIAOTAI_INPUT_TURN_UP |
+                              XIAOTAI_INPUT_TURN_DOWN | XIAOTAI_INPUT_DATA |
+                              XIAOTAI_INPUT_LEVEL | (1U << 9) | (1U << 10) | (1U << 31);
+    g.next_key_raw = spurious;
+    g.next_vol_up_raw = spurious;
+    g.next_vol_down_raw = spurious;
+    assert(out.poll(&in) == XIAOTAI_OK);
+    assert(in.keys == 0U && !in.down);
+
+    /* Display present works cleanly with zero touch contention. */
+    const uint16_t pixels[4] = {0xAAAAu, 0xBBBBu, 0xCCCCu, 0xDDDDu};
+    assert(out.present(0U, 0U, 2U, 2U, pixels) == XIAOTAI_OK);
+
+    xiaotai_hal_live_test_stop();
+    assert(xiaotai_mem_host_outstanding() == 0);
+    puts("hal_live_display_multi_key_no_touch: ok");
+}
+#endif
+
 int main(void)
 {
 #if LIVE_DISPLAY_MODE == 0
@@ -848,6 +1181,10 @@ int main(void)
     run_rollback_and_retry();
 #elif LIVE_DISPLAY_MODE == 5
     run_board_fail();
+#elif LIVE_DISPLAY_MODE == 6
+    run_standalone_touch();
+#elif LIVE_DISPLAY_MODE == 7
+    run_multi_key_no_touch();
 #else
 #error "Unknown LIVE_DISPLAY_MODE"
 #endif
