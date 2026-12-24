@@ -78,6 +78,8 @@ typedef struct {
     uint8_t page;
     uint16_t contacts_from;
     bool video_mode;
+    bool dial_failed;
+    uint16_t held_dial;
     bool drawn;
     bool dirty;
     bool in_progress;

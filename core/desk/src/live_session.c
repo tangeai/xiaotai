@@ -3171,6 +3171,15 @@ void live_voip_signal(const xiaotai_cloud_service_voip_signal *sig)
     leave_operation();
 }
 
+static void publish_dial_failure(uint64_t gen)
+{
+    live_lock_acquire();
+    g_live.snap.call = (xiaotai_ui_call_t){
+        .generation = gen, .state = XIAOTAI_UI_CALL_IDLE, .end_reason = XIAOTAI_UI_CLOUD_FAILED};
+    live_publish_locked();
+    live_lock_release();
+}
+
 static void start_dial_owner(uint64_t book_gen, uint16_t index, uint8_t action)
 {
     const bool wechat = action == XIAOTAI_UI_WECHAT_AUDIO_DIAL || action == XIAOTAI_UI_WECHAT_VIDEO_DIAL;
@@ -3229,7 +3238,10 @@ static void start_dial_owner(uint64_t book_gen, uint16_t index, uint8_t action)
         .generation = (uint32_t)gen,
     };
     uint32_t act_id = 0U;
-    if (xiaotai_activity_begin(&call_act, &act_id) != XIAOTAI_OK) return;
+    if (xiaotai_activity_begin(&call_act, &act_id) != XIAOTAI_OK) {
+        publish_dial_failure(gen);
+        return;
+    }
 
     char room[64] = {0};
     if (has_cloud) {
@@ -3240,12 +3252,7 @@ static void start_dial_owner(uint64_t book_gen, uint16_t index, uint8_t action)
         if (!wechat && cops.call_request) err = cops.call_request(cs, peer_id, video, room, sizeof room);
         if (err) {
             xiaotai_activity_end(act_id);
-            live_lock_acquire();
-            g_live.snap.call.generation = gen;
-            g_live.snap.call.state = XIAOTAI_UI_CALL_IDLE;
-            g_live.snap.call.end_reason = XIAOTAI_UI_CLOUD_FAILED;
-            live_publish_locked();
-            live_lock_release();
+            publish_dial_failure(gen);
             return;
         }
     }

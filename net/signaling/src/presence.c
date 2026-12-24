@@ -135,7 +135,8 @@ static void on_data(xiaotai_presence_t *p, const xiaotai_mqtt_event_t *event)
         if (notify) memset(&p->scan, 0, sizeof p->scan);
     }
     if (!p->framing && !p->scanning) {
-        if (cmd && !p->frame_dropping) {
+        if (cmd && (!p->frame_dropping || p->message_id != event->message_id)) {
+            p->message_id = event->message_id;
             p->frame_dropping = true;
             XIAOTAI_LOGW("presence", "topic=cmd total_len=%zu over=0 drop=1", event->total);
             count(p, FRAMES_REJECTED);
@@ -150,7 +151,10 @@ static void on_data(xiaotai_presence_t *p, const xiaotai_mqtt_event_t *event)
         (cmd && (!p->total || over))) {
         XIAOTAI_LOGW("presence", "topic=%s total_len=%zu over=%d drop=1", p->framing ? "cmd" : "notify",
                      p->total, over);
-        if (p->framing) p->frame_dropping = true;
+        if (p->framing) {
+            p->message_id = event->message_id;
+            p->frame_dropping = true;
+        }
         count(p, p->framing ? FRAMES_REJECTED : REJECTED);
         p->framing = p->scanning = false;
         return;

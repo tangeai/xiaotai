@@ -499,6 +499,8 @@ static void build_binding_view(xiaotai_live_screen_view_t *v, const xiaotai_ui_s
     set_line(v, 5U, XIAOTAI_LIVE_INK_QUIET, "请保持设备通电和联网");
 }
 
+static const char dial_failure[] = "呼叫失败，请检查网络";
+
 static void build_view(const xiaotai_live_screen_t *s, const xiaotai_ui_snapshot_t *snap,
                        xiaotai_live_screen_view_t *v)
 {
@@ -550,6 +552,8 @@ static void build_view(const xiaotai_live_screen_t *s, const xiaotai_ui_snapshot
                 xiaotai_ui_wechat_view_t wx = {0};
                 if (!xiaotai_ui_wechat_view(snap->revision, &wx) && wx.guide)
                     set_line(v, 3U, XIAOTAI_LIVE_INK_BAD, "请用微信扫码，在小程序授权联系人");
+                else if (s->dial_failed)
+                    set_line(v, 0U, XIAOTAI_LIVE_INK_BAD, dial_failure);
                 set_button(v, 1U, "微信视频", BTN_WECHAT_VIDEO, false, false);
                 set_button(v, 2U, "微信语音", BTN_WECHAT_AUDIO, false, false);
             }
@@ -582,7 +586,7 @@ static void build_view(const xiaotai_live_screen_t *s, const xiaotai_ui_snapshot
             set_line(v, 0U, XIAOTAI_LIVE_INK_QUIET, text);
             const char *failure = NULL;
             switch (snap->call.end_reason) {
-            case XIAOTAI_UI_CLOUD_FAILED: failure = "呼叫失败，请检查网络"; break;
+            case XIAOTAI_UI_CLOUD_FAILED: failure = dial_failure; break;
             case XIAOTAI_UI_MEDIA_FAILED: failure = "音频启动失败"; break;
             case XIAOTAI_UI_HANDOVER_FAILED: failure = "通话切换失败"; break;
             case XIAOTAI_UI_PEER_REJECT: failure = "对方已拒接"; break;
@@ -698,9 +702,8 @@ static void build_view(const xiaotai_live_screen_t *s, const xiaotai_ui_snapshot
     }
 }
 
-static uint16_t hit_test(const xiaotai_live_screen_t *s, uint16_t x, uint16_t y)
+static uint16_t shown_action(const xiaotai_live_screen_t *s, uint16_t x, uint16_t y)
 {
-    if (!s->drawn || s->in_progress || s->dirty) return BTN_NONE;
     const xiaotai_live_screen_view_t *v = &s->shown;
     if (v->overlay) {
         if (!point_in(&s->overlay_rect, x, y)) return BTN_NONE;
@@ -800,7 +803,15 @@ xiaotai_err_t xiaotai_live_screen_draw_snapshot(xiaotai_live_screen_t *screen, c
     if (snap->contacts_generation != screen->last_snapshot.contacts_generation ||
         (snap->device_count > 0U && screen->contacts_from >= snap->device_count)) {
         screen->contacts_from = 0U;
+        screen->held_dial = BTN_NONE;
     }
+
+    if (screen->page || snap->call.state != XIAOTAI_UI_CALL_IDLE || snap->ai.state ||
+        snap->room.state || snap->view.state || !snap->contacts_generation)
+        screen->dial_failed = false;
+    else if (snap->call.generation != screen->last_snapshot.call.generation ||
+             snap->call.end_reason != screen->last_snapshot.call.end_reason)
+        screen->dial_failed = snap->call.generation && snap->call.end_reason == XIAOTAI_UI_CLOUD_FAILED;
 
     xiaotai_live_screen_view_t view;
     build_view(screen, snap, &view);
@@ -897,7 +908,8 @@ xiaotai_err_t xiaotai_live_screen_touch(xiaotai_live_screen_t *screen, uint16_t 
 {
     if (hit) *hit = false;
     if (!screen) return XIAOTAI_ERR_INVALID_ARG;
-    const uint16_t action = hit_test(screen, x, y);
+    if (!screen->drawn || screen->in_progress || screen->dirty) return XIAOTAI_OK;
+    const uint16_t action = shown_action(screen, x, y);
     if (action == BTN_NONE) return XIAOTAI_OK;
     if (hit) *hit = true;
 
@@ -918,9 +930,12 @@ xiaotai_err_t xiaotai_live_screen_touch(xiaotai_live_screen_t *screen, uint16_t 
     case BTN_OVERLAY_NO:
         return post_action(XIAOTAI_UI_REJECT, snap->call.generation, 0U, 0U);
     case BTN_WECHAT_AUDIO:
-    case BTN_WECHAT_VIDEO:
-        return post_action(action == BTN_WECHAT_AUDIO ? XIAOTAI_UI_WECHAT_AUDIO_DIAL : XIAOTAI_UI_WECHAT_VIDEO_DIAL,
-                           snap->contacts_generation, 0, 0);
+    case BTN_WECHAT_VIDEO: {
+        const uint8_t dial = action == BTN_WECHAT_AUDIO ? XIAOTAI_UI_WECHAT_AUDIO_DIAL : XIAOTAI_UI_WECHAT_VIDEO_DIAL;
+        const xiaotai_err_t err = post_action(dial, snap->contacts_generation, 0, 0);
+        screen->dial_failed = err != XIAOTAI_OK;
+        return err;
+    }
     case BTN_AI_START:
         return post_action(XIAOTAI_UI_AI_START, 0U, 0U, 0U);
     case BTN_AI_SUBMIT:
@@ -1008,6 +1023,7 @@ void xiaotai_live_screen_invalidate(xiaotai_live_screen_t *screen)
     wipe_bytes(&screen->shown, sizeof screen->shown);
     wipe_bytes(&screen->pending_view, sizeof screen->pending_view);
     screen->drawn = false;
+    screen->held_dial = BTN_NONE;
     screen->dirty = true;
     screen->in_progress = false;
     screen->resume_y = 0U;
@@ -1274,7 +1290,21 @@ xiaotai_err_t xiaotai_live_ui_poll_input(xiaotai_live_screen_t *screen, xiaotai_
     const xiaotai_err_t kerr = dispatch_key_edges(screen, sample.keys, &key_acted);
     if (key_acted && acted) *acted = true;
 
-    const bool landing = sample.down && !s_ui_touch_down;
+    bool landing = sample.down && !s_ui_touch_down;
+    /* While painting, only remember a held home dial. Never translate it
+     * into another action when a different page or overlay becomes visible. */
+    if (screen && screen->drawn) {
+        const uint16_t action = shown_action(screen, sample.x, sample.y);
+        if (!sample.down || action != screen->held_dial) screen->held_dial = BTN_NONE;
+        if (landing && screen->in_progress && (action == BTN_WECHAT_VIDEO || action == BTN_WECHAT_AUDIO) &&
+            !screen->pending_view.overlay && !memcmp(screen->shown.buttons, screen->pending_view.buttons,
+                                                     sizeof screen->shown.buttons))
+            screen->held_dial = action;
+        if (screen->held_dial && !screen->in_progress && !screen->dirty) {
+            landing = true;
+            screen->held_dial = BTN_NONE;
+        }
+    }
     s_ui_touch_down = sample.down;
     if (kerr != XIAOTAI_OK) return kerr;
 

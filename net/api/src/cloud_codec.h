@@ -5,6 +5,8 @@
 #include "xiaotai/json.h"
 #include <stdio.h>
 
+xiaotai_err_t cloud_decode_ai(const char *body, size_t size, xiaotai_api_ai_t *out);
+
 static size_t decimal_length(const char *text)
 {
     size_t n = 0;
@@ -241,8 +243,8 @@ static xiaotai_err_t read_contacts(const xiaotai_json_doc_t *doc, Contact *items
 {
     int64_t code;
     int list = xiaotai_json_find(doc, 0, "data.contacts");
-    if (xiaotai_json_int(doc, xiaotai_json_get(doc, 0, "code"), &code) || code != 200 || list < 0 ||
-        doc->tokens[list].type != XIAOTAI_JSON_ARRAY)
+    if (xiaotai_json_int(doc, xiaotai_json_get(doc, 0, "code"), &code) || (code != 200 && code != 0) ||
+        list < 0 || doc->tokens[list].type != XIAOTAI_JSON_ARRAY)
         return XIAOTAI_ERR_INVALID_RESPONSE;
     for (size_t i = 0;; i++) {
         int item = xiaotai_json_at(doc, list, i);

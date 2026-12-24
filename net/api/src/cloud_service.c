@@ -249,7 +249,9 @@ static xiaotai_err_t stop_online(Session *s)
     if (!s->online)
         return XIAOTAI_OK;
     atomic_store(&s->receiving, false);
+    signal_lock(s);
     s->online_ready = false;
+    signal_unlock(s);
     xiaotai_err_t e = XIAOTAI_OK;
     if (!s->online_stopped) {
         e = xiaotai_presence_stop(s->online);
@@ -330,7 +332,9 @@ xiaotai_err_t xiaotai_cloud_service_online_start(Session *s, uint32_t timeout_ms
         if (st.connected && st.online - st.offline == 1U) {
             s->next_online = after_ms(30000);
             s->online_count = st.online;
+            signal_lock(s);
             s->online_ready = true;
+            signal_unlock(s);
             break;
         }
         xiaotai_delay_ms(1);

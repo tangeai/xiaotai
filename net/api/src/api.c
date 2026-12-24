@@ -289,6 +289,26 @@ xiaotai_err_t xiaotai_api_contacts(const xiaotai_api_t *api, const char *call_ba
     return XIAOTAI_OK;
 }
 
+xiaotai_err_t cloud_decode_ai(const char *body, size_t size, xiaotai_api_ai_t *out)
+{
+    reply_doc_t r;
+    int64_t code = 0;
+    if (open_envelope(body, size, &r, &code) != XIAOTAI_OK) return XIAOTAI_ERR_INVALID_RESPONSE;
+    xiaotai_api_ai_t value;
+    bool ok = take_string(&r.doc, xiaotai_json_find(&r.doc, 0, "data.peer_id"), value.peer, sizeof value.peer) &&
+              printable(value.peer, sizeof value.peer) &&
+              take_string(&r.doc, xiaotai_json_find(&r.doc, 0, "data.token"), value.token, sizeof value.token) &&
+              printable(value.token, sizeof value.token);
+    /* The role is optional: absent or empty is "", anything else printable. */
+    if (ok && !take_string(&r.doc, xiaotai_json_find(&r.doc, 0, "data.role_id"), value.role, sizeof value.role))
+        value.role[0] = '\0';
+    else if (ok && !printable(value.role, sizeof value.role))
+        ok = false;
+    if (ok) *out = value;
+    wipe(&value, sizeof value);
+    return ok ? XIAOTAI_OK : XIAOTAI_ERR_INVALID_RESPONSE;
+}
+
 xiaotai_err_t xiaotai_api_ai_token(const xiaotai_api_t *api, const char *ai_base, const char *bearer,
                                    xiaotai_api_ai_t *out, xiaotai_api_result_t *result)
 {
@@ -305,22 +325,7 @@ xiaotai_err_t xiaotai_api_ai_token(const xiaotai_api_t *api, const char *ai_base
     if (err != XIAOTAI_OK) return err;
     err = envelope_ok(result);
     if (err != XIAOTAI_OK) return err;
-    reply_doc_t r;
-    int64_t code = 0;
-    if (open_envelope(api->body, size, &r, &code) != XIAOTAI_OK) return XIAOTAI_ERR_INVALID_RESPONSE;
-    xiaotai_api_ai_t value;
-    bool ok = take_string(&r.doc, xiaotai_json_find(&r.doc, 0, "data.peer_id"), value.peer, sizeof value.peer) &&
-              printable(value.peer, sizeof value.peer) &&
-              take_string(&r.doc, xiaotai_json_find(&r.doc, 0, "data.token"), value.token, sizeof value.token) &&
-              printable(value.token, sizeof value.token);
-    /* The role is optional: absent or empty is "", anything else printable. */
-    if (ok && !take_string(&r.doc, xiaotai_json_find(&r.doc, 0, "data.role_id"), value.role, sizeof value.role))
-        value.role[0] = '\0';
-    else if (ok && !printable(value.role, sizeof value.role))
-        ok = false;
-    if (ok) *out = value;
-    wipe(&value, sizeof value);
-    return ok ? XIAOTAI_OK : XIAOTAI_ERR_INVALID_RESPONSE;
+    return cloud_decode_ai(api->body, size, out);
 }
 
 xiaotai_err_t xiaotai_api_session(const xiaotai_api_t *api, const char *base, const char *path, const char *bearer,

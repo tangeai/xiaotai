@@ -2451,10 +2451,14 @@ static void view_connected(uint64_t rtc)
 }
 
 static uint32_t call_resources;
+static bool deny_call;
 xiaotai_err_t __real_xiaotai_activity_begin(const xiaotai_activity_t *, uint32_t *);
 xiaotai_err_t __wrap_xiaotai_activity_begin(const xiaotai_activity_t *act, uint32_t *id)
 {
-    if (!strcmp(act->name, "call")) call_resources = act->resources;
+    if (!strcmp(act->name, "call")) {
+        call_resources = act->resources;
+        if (deny_call) return XIAOTAI_ERR_BUSY;
+    }
     return __real_xiaotai_activity_begin(act, id);
 }
 
@@ -2865,6 +2869,17 @@ static void test_revoked_confirmation(void)
 {
     boot_env(500, 500);
     install_extensions(&g_cloud);
+    deny_call = true;
+    const uint8_t actions[] = {XIAOTAI_UI_WECHAT_VIDEO_DIAL, XIAOTAI_UI_WECHAT_AUDIO_DIAL, XIAOTAI_UI_DIAL};
+    for (unsigned i = 0; i < sizeof actions; ++i) {
+        const xiaotai_ui_snapshot_t before = snap_now();
+        view_post(actions[i], before.contacts_generation);
+        const xiaotai_ui_snapshot_t after = snap_now();
+        assert(after.call.generation > before.call.generation && after.revision > before.revision);
+        assert(after.call.state == XIAOTAI_UI_CALL_IDLE && after.call.end_reason == XIAOTAI_UI_CLOUD_FAILED);
+        assert(!wx_attempt && !xiaotai_activity_active());
+    }
+    deny_call = false;
     view_post(20, snap_now().contacts_generation);
     wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED, wx_attempt, 17);
     feed_wire(g_cloud.last_rtc_gen, 0x2000, "{}");

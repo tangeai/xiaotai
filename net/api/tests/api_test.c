@@ -170,6 +170,9 @@ static void login(void)
     CHECK(r.path && !strcmp(r.path, XIAOTAI_API_PATH_TOKEN));
 
     strcpy(token, KEEP);
+    peer(200, "{\"code\":0,\"data\":{\"mqtt_token\":\"session-abc\"}}");
+    CHECK(xiaotai_api_login(&HTTP, BASE, &AUTH, token, sizeof token, &r) == XIAOTAI_FAIL);
+    CHECK(!strcmp(token, KEEP) && r.has_code && r.code == 0);
     peer(410, "{\"code\":6006,\"msg\":\"unbound\"}");
     CHECK(xiaotai_api_login(&HTTP, BASE, &AUTH, token, sizeof token, &r) == XIAOTAI_ERR_NOT_FOUND);
     CHECK(!strcmp(token, KEEP) && r.code == 6006);
@@ -215,6 +218,11 @@ static void profile_and_contacts(void)
 
     static const char LIST[] = "{\"code\":200,\"data\":{\"contacts\":[]}}";
     size_t size = 99;
+    static const char ZERO[] = "{\"code\":0,\"data\":{\"call_id\":\"legacy\"}}";
+    peer(200, ZERO);
+    CHECK(xiaotai_api_session(&HTTP, CALL_BASE, "/v1/voip/device/call", "session-abc", "{}", 2, &size, &r) ==
+          XIAOTAI_FAIL);
+    CHECK(!size && r.body_bytes == strlen(ZERO) && !memcmp(s_buffer, ZERO, r.body_bytes));
     peer(200, LIST);
     CHECK(xiaotai_api_contacts(&HTTP, CALL_BASE, "session-abc", &size, &r) == XIAOTAI_OK);
     CHECK(size == strlen(LIST) && !memcmp(s_buffer, LIST, size) && !s_peer.post);
@@ -246,6 +254,8 @@ static void report(void)
     CHECK(xiaotai_api_report(&HTTP, BASE, &AUTH, &binding, &r) == XIAOTAI_OK && s_peer.signature[0] != '\0');
 
     strcpy(binding.code, KEEP);
+    peer(200, "{\"code\":0,\"data\":{\"code\":\"123456\",\"temp_token\":\"tt\",\"temp_client_id\":\"guest-1\"}}");
+    CHECK(xiaotai_api_report(&HTTP, BASE, &FIRST, &binding, &r) == XIAOTAI_FAIL && !strcmp(binding.code, KEEP));
     peer(200, "{\"code\":40901,\"msg\":\"code still valid\"}");
     CHECK(xiaotai_api_report(&HTTP, BASE, &FIRST, &binding, &r) == XIAOTAI_ERR_BUSY && !strcmp(binding.code, KEEP));
     peer(200, "{\"code\":200,\"data\":{\"code\":\"123456\",\"temp_token\":\"\",\"temp_client_id\":\"g\"}}");
