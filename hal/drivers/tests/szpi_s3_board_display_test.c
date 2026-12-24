@@ -40,6 +40,7 @@ static board_switch_fn_t s_amp_fn;
 static void *s_amp_ctx;
 static board_switch_fn_t s_cam_fn;
 static void *s_cam_ctx;
+static xiaotai_camera_dvp_config_t s_cam_config;
 
 static struct {
     uint8_t pca_output;
@@ -136,6 +137,7 @@ void xiaotai_audio_es8311_report(const xiaotai_audio_input_t *mic, xiaotai_hal_w
 xiaotai_err_t xiaotai_camera_dvp_create(const xiaotai_camera_dvp_config_t *config, const xiaotai_camera_t **out)
 {
     static const xiaotai_camera_t cam = {0};
+    s_cam_config = *config;
     s_cam_fn = config->power;
     s_cam_ctx = config->power_ctx;
     *out = &cam;
@@ -327,10 +329,13 @@ int main(void)
 
     /* Phase 1: Board init must keep LCD_CS HIGH (0x05) and configure IO0..2 outputs (0xF8). */
     memset(&s_hw, 0, sizeof(s_hw));
+    memset(&s_cam_config, 0xff, sizeof(s_cam_config));
     s_hw.gpio42_level = -1;
     assert(board->init(NULL) == XIAOTAI_OK);
     assert(s_hw.pca_output == 0x05u && s_hw.pca_config == 0xf8u);
     assert(s_hw.pca_output_writes == 1u && s_hw.pca_config_writes == 1u);
+    /* Camera reports 0° upright rotation (320x240 landscape), independent of display rotation. */
+    assert(s_cam_config.width == 320 && s_cam_config.height == 240 && s_cam_config.rotation == 0);
 
     const xiaotai_display_t *disp = board->display(NULL, 0);
     assert(disp && disp->desc.width == 320 && disp->desc.height == 240);
