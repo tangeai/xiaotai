@@ -1107,6 +1107,145 @@ static void test_compact_key_display(void)
     xiaotai_live_ui_reset();
 }
 
+static void test_volume_edges(void)
+{
+    xiaotai_live_ui_reset();
+    g_snap_err = g_poll_err = XIAOTAI_OK;
+    g_post_busy_left = g_post_count = 0;
+    const xiaotai_live_display_t keyed = {.poll = asm_poll_cb};
+    assert(xiaotai_live_ui_install(&keyed) == XIAOTAI_OK);
+    bool acted = false;
+    g_snap = (xiaotai_ui_snapshot_t){.volume_percent = 50};
+    const uint32_t up = XIAOTAI_LIVE_KEY_VOL_UP_PRESSED, down = XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED;
+    g_next_input = (xiaotai_live_input_t){.keys = up};
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && acted);
+    assert(g_last_post.action == XIAOTAI_UI_SET_OUTPUT && g_last_post.value == 60);
+    g_next_input.keys = down;
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && g_last_post.value == 40);
+    g_snap.volume_percent = 5;
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && g_last_post.value == 0);
+    g_snap.volume_percent = 95;
+    g_next_input.keys = up;
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && g_last_post.value == 100);
+    g_next_input.keys = up | down;
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && !acted);
+    g_next_input.keys = XIAOTAI_LIVE_KEY_VOL_UP_RELEASED | XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED;
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && !acted);
+    g_snap.muted = 1;
+    g_next_input.keys = down;
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && !acted && g_post_count == 4);
+    g_snap.muted = 0;
+    g_post_busy_left = 1;
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_ERR_BUSY && !acted);
+    g_snap.room.state = XIAOTAI_UI_SESSION_ACTIVE;
+    g_snap.room.generation = 901;
+    g_post_busy_left = 1;
+    g_next_input.keys = XIAOTAI_LIVE_KEY_RELEASED | up;
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_ERR_BUSY);
+    g_next_input.keys = 0;
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_OK && acted);
+    assert(g_last_post.action == XIAOTAI_UI_ROOM_LISTEN && g_last_post.generation == 901);
+    xiaotai_live_ui_reset();
+}
+
+static unsigned eye_pixels[2], eye_rows;
+
+static xiaotai_err_t eye_present(const xiaotai_live_screen_area_t *area, const uint16_t *pixels, void *ctx)
+{
+    bool *busy = ctx;
+    assert(area->width == 320 && area->y == eye_rows && area->y + area->height <= 160);
+    if (*busy && area->y == 70) {
+        *busy = false;
+        return XIAOTAI_ERR_BUSY;
+    }
+    for (unsigned y = 0; y < area->height; ++y, pixels += 320) {
+        for (unsigned x = 0; x < 320; ++x) {
+            if (pixels[x] == pixels[0]) continue;
+            assert(x < 156 || x >= 164);
+            ++eye_pixels[x / 160];
+        }
+    }
+    eye_rows += area->height;
+    return XIAOTAI_OK;
+}
+
+static unsigned eye_frame(xiaotai_live_screen_t *screen)
+{
+    bool painted;
+    eye_pixels[0] = eye_pixels[1] = 0;
+    if (!screen->in_progress) eye_rows = 0;
+    xiaotai_live_screen_invalidate(screen);
+    assert(xiaotai_live_screen_draw_snapshot(screen, &g_snap, &painted) == XIAOTAI_OK && painted);
+    assert(eye_rows == 160 && eye_pixels[0] && eye_pixels[1] && !screen->shown.tabs[0][0]);
+    assert(!screen->missing_shown);
+    return eye_pixels[0];
+}
+
+static void test_eye_display(void)
+{
+    static uint16_t strip[320 * 10];
+    xiaotai_live_screen_t screen;
+    const xiaotai_live_display_t display = {.width = 320, .height = 160, .strip_rows = 10, .present = asm_present_cb};
+    assert(xiaotai_live_ui_install(&display) == XIAOTAI_OK);
+    assert(xiaotai_live_ui_bind_screen(&screen, strip) == XIAOTAI_OK);
+#if defined(XIAOTAI_DUAL_EYES) && XIAOTAI_DUAL_EYES
+    assert(screen.config.dual_eyes);
+#else
+    assert(!screen.config.dual_eyes);
+#endif
+    xiaotai_live_ui_reset();
+    bool busy = true, painted;
+    const xiaotai_live_screen_config_t cfg = {.width = 320, .height = 160, .strip_rows = 10, .strip = strip,
+        .swap_bytes = true, .present = eye_present, .ctx = &busy, .dual_eyes = true};
+    assert(xiaotai_live_screen_init(&screen, &cfg) == XIAOTAI_OK);
+    assert(screen.config.dual_eyes);
+    g_snap = (xiaotai_ui_snapshot_t){0};
+    assert(xiaotai_live_screen_draw_snapshot(&screen, &g_snap, &painted) == XIAOTAI_ERR_BUSY);
+    assert(screen.resume_y == 70);
+    assert(xiaotai_live_screen_draw_snapshot(&screen, &g_snap, &painted) == XIAOTAI_OK && eye_rows == 160);
+    unsigned idle = eye_frame(&screen);
+    g_snap.ai.state = XIAOTAI_UI_SESSION_CONNECTING;
+    unsigned thinking = eye_frame(&screen);
+    assert(thinking != idle);
+    g_snap.ai.state = XIAOTAI_UI_SESSION_ACTIVE;
+    unsigned listening = eye_frame(&screen);
+    assert(listening != idle);
+    strcpy(g_snap.ai_text, "reply");
+    unsigned reply = eye_frame(&screen);
+    assert(reply != listening);
+    strcpy(g_snap.ai_emotion, "unknown");
+    assert(eye_frame(&screen) == reply);
+    strcpy(g_snap.ai_emotion, "neutral");
+    assert(eye_frame(&screen) == idle);
+    strcpy(g_snap.ai_emotion, "thinking");
+    assert(eye_frame(&screen) == thinking);
+    g_snap.provisioning = XIAOTAI_UI_SETUP_WAITING;
+    strcpy(g_snap.setup_name, "12345678901234567890123456789012");
+    eye_frame(&screen);
+    assert(screen.shown.lines[1].text[0] && screen.shown.lines[3].text[0]);
+    g_snap.provisioning = XIAOTAI_UI_SETUP_OFF;
+    g_snap.binding.state = XIAOTAI_UI_BIND_WAITING;
+    strcpy(g_snap.binding.code, "123456");
+    eye_frame(&screen);
+    assert(!strcmp(screen.shown.lines[1].text, "123456"));
+    g_snap.binding.state = XIAOTAI_UI_BOUND;
+    g_snap.call.ringing = 1;
+    eye_frame(&screen);
+    assert(strstr(screen.shown.lines[3].text, "接听"));
+    g_snap.call.ringing = 0;
+    g_snap.call.state = XIAOTAI_UI_CALL_TALKING;
+    g_snap.call.generation = 81;
+    eye_frame(&screen);
+    assert(strstr(screen.shown.lines[3].text, "挂断"));
+    const xiaotai_live_display_t keyed = {.poll = asm_poll_cb};
+    assert(xiaotai_live_ui_install(&keyed) == XIAOTAI_OK);
+    g_next_input = (xiaotai_live_input_t){.keys = XIAOTAI_LIVE_KEY_PRESSED};
+    bool acted;
+    assert(xiaotai_live_ui_poll_input(&screen, NULL, &acted) == XIAOTAI_OK && acted);
+    assert(g_last_post.action == XIAOTAI_UI_HANGUP && g_last_post.generation == 81);
+    xiaotai_live_ui_reset();
+}
+
 int main(void)
 {
     xiaotai_live_screen_t screen;
@@ -1254,6 +1393,8 @@ int main(void)
     test_mid_frame_busy_blocks_stale_touch();
     test_reg_contacts_pagination_reset_and_status_copy();
     test_compact_key_display();
+    test_volume_edges();
+    test_eye_display();
 
     puts("live_screen: OK");
     return 0;

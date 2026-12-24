@@ -240,6 +240,34 @@ static xiaotai_live_screen_area_t split_rect(const xiaotai_live_screen_area_t *p
     };
 }
 
+enum { CALM = 1, SMILE, THINK, WIDE, TIRED, FOCUS };
+
+static void render_eyes(const xiaotai_live_screen_t *s, const xiaotai_live_screen_view_t *v,
+                        unsigned y, uint16_t *row, glyph_count_t *count)
+{
+    for (unsigned side = 0; side < 2; ++side) {
+        unsigned left = side * 160;
+        if (!v->eye) {
+            for (unsigned i = 0; i < 3; ++i) {
+                unsigned top = 36 + i * 34;
+                if (y >= top && y < top + 26)
+                    draw_text_row(s, row, v->lines[side * 3 + i].text, left + 6, left + 154,
+                                  y - top, rgb565(232, 252, 255), count, 1);
+            }
+            continue;
+        }
+        int h = v->eye == WIDE ? 49 : v->eye == TIRED ? 10 : v->eye == THINK ? 24 : 36;
+        int dy = (int)y - 80 + (v->eye == THINK ? 13 : 0);
+        for (int dx = -30; dx <= 30; ++dx) {
+            int arc = dy + 12 - dx * dx / 36;
+            bool lit = dx * dx * h * h + dy * dy * 900 <= 900 * h * h;
+            if (v->eye == SMILE) lit = arc >= -6 && arc <= 6;
+            if (v->eye == FOCUS && dy < (side ? -dx : dx) / 2 - 10) lit = false;
+            if (lit) row[(int)left + 80 + dx] = rgb565(64, 224, 244);
+        }
+    }
+}
+
 static void render_row(const xiaotai_live_screen_t *s, const xiaotai_live_screen_view_t *v, uint16_t y, uint16_t *row,
                        glyph_count_t *count)
 {
@@ -256,6 +284,10 @@ static void render_row(const xiaotai_live_screen_t *s, const xiaotai_live_screen
     const uint16_t white = rgb565(255, 255, 255);
 
     for (unsigned x = 0U; x < s->config.width; ++x) row[x] = bg;
+    if (s->config.dual_eyes) {
+        render_eyes(s, v, y, row, count);
+        goto finish_row;
+    }
 
     /* Title bar */
     if (y >= s->title_rect.y && y < (uint16_t)(s->title_rect.y + s->title_rect.height)) {
@@ -346,6 +378,7 @@ static void render_row(const xiaotai_live_screen_t *s, const xiaotai_live_screen
         draw_box_row(s, row, &no_r, y, no_bg, v->overlay_no, white, count);
     }
 
+finish_row:
     if (s->config.swap_bytes) {
         for (unsigned x = 0U; x < s->config.width; ++x) {
             row[x] = (uint16_t)((row[x] >> 8) | (row[x] << 8));
@@ -564,10 +597,79 @@ static void build_compact_view(const xiaotai_live_screen_t *s, const xiaotai_ui_
     }
 }
 
+static uint8_t eye_shape(const xiaotai_ui_snapshot_t *snap)
+{
+    static const struct { const char *tag; uint8_t shape; } tags[] = {
+        {"neutral", CALM}, {"calm", CALM}, {"happy", SMILE}, {"laughing", SMILE},
+        {"excited", SMILE}, {"loving", SMILE}, {"gentle", CALM}, {"relaxed", CALM},
+        {"thinking", THINK}, {"confused", THINK}, {"worried", THINK}, {"sad", TIRED},
+        {"sleepy", TIRED}, {"shy", TIRED}, {"surprised", WIDE}, {"cool", FOCUS},
+        {"confident", FOCUS}, {"angry", FOCUS},
+    };
+    for (unsigned i = 0; i < sizeof tags / sizeof tags[0]; ++i)
+        if (!strcmp(snap->ai_emotion, tags[i].tag)) return tags[i].shape;
+    /* The snapshot exposes session state and captions, no separate speech phase. */
+    if (snap->ai.state == XIAOTAI_UI_SESSION_CONNECTING) return THINK;
+    if (snap->ai.state == XIAOTAI_UI_SESSION_ACTIVE) return snap->ai_text[0] ? SMILE : WIDE;
+    return CALM;
+}
+
+static void build_eye_view(const xiaotai_live_screen_t *s, const xiaotai_ui_snapshot_t *snap,
+                           xiaotai_live_screen_view_t *v)
+{
+    const char *status, *detail, *guide, *address = "";
+    if (snap->provisioning) {
+        switch (snap->provisioning) {
+        case XIAOTAI_UI_SETUP_CONNECTING: status = "正在连接"; break;
+        case XIAOTAI_UI_SETUP_REJECTED: status = "请核对密码"; break;
+        case XIAOTAI_UI_SETUP_SAVING: status = "正在保存"; break;
+        case XIAOTAI_UI_SETUP_SAVE_FAILED: status = "保存失败"; break;
+        case XIAOTAI_UI_SETUP_DONE: status = "已保存"; break;
+        default: status = "连接 Wi-Fi"; break;
+        }
+        detail = snap->setup_name;
+        guide = "手机连接热点";
+        address = snap->setup_address;
+    } else if (binding_is_foreground(snap->binding.state)) {
+        status = "绑定设备";
+        detail = "";
+        switch (snap->binding.state) {
+        case XIAOTAI_UI_BIND_WAITING:
+            detail = snap->binding.code;
+            guide = "小程序输入绑定码";
+            break;
+        case XIAOTAI_UI_BIND_PENDING_CONFIRM: guide = "按键确认绑定"; break;
+        case XIAOTAI_UI_BIND_SAVING: guide = "正在保存"; break;
+        default: guide = "绑定失败"; break;
+        }
+    } else if (snap->call.ringing || snap->call.state != XIAOTAI_UI_CALL_IDLE) {
+        status = snap->call.ringing ? "来电" : "通话中";
+        detail = snap->call.peer;
+        guide = snap->call.ringing ? "按键接听" : "按键挂断";
+    } else {
+        v->eye = eye_shape(snap);
+        return;
+    }
+    const char *columns[] = {status, detail, guide, address};
+    for (unsigned i = 0; i < 4; ++i) {
+        const char *text = columns[i];
+        const unsigned first = (i / 2) * 3 + i % 2;
+        for (unsigned j = 0; j <= i % 2 && *text; ++j) {
+            size_t n = text_fit(s, text, 148);
+            snprintf(v->lines[first + j].text, sizeof v->lines[0].text, "%.*s", (int)n, text);
+            text += n;
+        }
+    }
+}
+
 static void build_view(const xiaotai_live_screen_t *s, const xiaotai_ui_snapshot_t *snap,
                        xiaotai_live_screen_view_t *v)
 {
     memset(v, 0, sizeof *v);
+    if (s->config.dual_eyes) {
+        build_eye_view(s, snap, v);
+        return;
+    }
     if (compact_panel(&s->config)) {
         build_compact_view(s, snap, v);
         return;
@@ -837,6 +939,7 @@ xiaotai_err_t xiaotai_live_screen_init(xiaotai_live_screen_t *screen, const xiao
     }
     memset(screen, 0, sizeof *screen);
     screen->config = *config;
+    screen->config.dual_eyes = config->dual_eyes && config->width == 320 && config->height == 160;
     screen->scale = config->width >= 360U ? 2U : 1U;
     if (compact_panel(config)) {
         /* Text only: keep the existing strip renderer and key dispatch.
@@ -984,6 +1087,17 @@ xiaotai_err_t xiaotai_live_screen_draw(xiaotai_live_screen_t *screen, bool *pain
     return xiaotai_live_screen_draw_snapshot(screen, &snap, painted);
 }
 
+static xiaotai_err_t adjust_volume(const xiaotai_ui_snapshot_t *snap, bool up, bool *acted)
+{
+    int next = snap->volume_percent + (up ? (int)VOLUME_STEP : -(int)VOLUME_STEP);
+    if (next < 0) next = 0;
+    if (next > 100) next = 100;
+    if (snap->muted || next == snap->volume_percent) return XIAOTAI_OK;
+    xiaotai_err_t err = post_action(XIAOTAI_UI_SET_OUTPUT, 0, (uint16_t)next, snap->muted);
+    if (acted && err == XIAOTAI_OK) *acted = true;
+    return err;
+}
+
 xiaotai_err_t xiaotai_live_screen_touch(xiaotai_live_screen_t *screen, uint16_t x, uint16_t y, bool *hit)
 {
     if (hit) *hit = false;
@@ -1030,15 +1144,9 @@ xiaotai_err_t xiaotai_live_screen_touch(xiaotai_live_screen_t *screen, uint16_t 
         return post_action(snap->ptt ? XIAOTAI_UI_ROOM_LISTEN : XIAOTAI_UI_ROOM_TALK, snap->room.generation, 0U, 0U);
     case BTN_ROOM_LEAVE:
         return post_action(XIAOTAI_UI_ROOM_LEAVE, snap->room.generation, 0U, 0U);
-    case BTN_VOL_DOWN: {
-        const uint16_t next = snap->volume_percent > VOLUME_STEP ? (uint16_t)(snap->volume_percent - VOLUME_STEP) : 0U;
-        return post_action(XIAOTAI_UI_SET_OUTPUT, 0U, next, snap->muted);
-    }
-    case BTN_VOL_UP: {
-        const uint16_t next = snap->volume_percent + VOLUME_STEP > 100U ? 100U
-                                                                        : (uint16_t)(snap->volume_percent + VOLUME_STEP);
-        return post_action(XIAOTAI_UI_SET_OUTPUT, 0U, next, snap->muted);
-    }
+    case BTN_VOL_DOWN:
+    case BTN_VOL_UP:
+        return adjust_volume(snap, action == BTN_VOL_UP, NULL);
     case BTN_MUTE:
         return post_action(XIAOTAI_UI_SET_OUTPUT, 0U, snap->volume_percent, snap->muted ? 0U : 1U);
     case BTN_VIEW:
@@ -1202,7 +1310,7 @@ static xiaotai_err_t installed_present_adapter(const xiaotai_live_screen_area_t 
     return s_ui_display.present(area->x, area->y, area->width, area->height, pixels);
 }
 
-static xiaotai_err_t dispatch_key_edges(const xiaotai_live_screen_t *screen, uint32_t keys, bool *acted)
+static xiaotai_err_t dispatch_main_key(const xiaotai_live_screen_t *screen, uint32_t keys, bool *acted)
 {
     const bool pressed = (keys & XIAOTAI_LIVE_KEY_PRESSED) != 0U;
     const bool released = (keys & XIAOTAI_LIVE_KEY_RELEASED) != 0U;
@@ -1274,6 +1382,10 @@ static xiaotai_err_t dispatch_key_edges(const xiaotai_live_screen_t *screen, uin
         if (acted) *acted = true;
         return post_action(XIAOTAI_UI_ANSWER, snap.call.generation, 0U, 0U);
     }
+    if (screen && screen->config.dual_eyes && snap.call.state != XIAOTAI_UI_CALL_IDLE) {
+        if (acted) *acted = true;
+        return post_action(XIAOTAI_UI_HANGUP, snap.call.generation, 0U, 0U);
+    }
     if (!snap.resident) return XIAOTAI_ERR_NOT_SUPPORTED;
     if (acted) *acted = true;
     if (snap.ai.state == XIAOTAI_UI_SESSION_ACTIVE) {
@@ -1283,6 +1395,18 @@ static xiaotai_err_t dispatch_key_edges(const xiaotai_live_screen_t *screen, uin
         return post_action(XIAOTAI_UI_AI_STOP, snap.ai.generation, 0U, 0U);
     }
     return post_action(XIAOTAI_UI_AI_START, 0U, 0U, 0U);
+}
+
+static xiaotai_err_t dispatch_key_edges(const xiaotai_live_screen_t *screen, uint32_t keys, bool *acted)
+{
+    /* Always service a pending room release before spending another queue slot. */
+    xiaotai_err_t err = dispatch_main_key(screen, keys, acted);
+    const bool up = (keys & XIAOTAI_LIVE_KEY_VOL_UP_PRESSED) != 0;
+    const bool down = (keys & XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED) != 0;
+    if (err != XIAOTAI_OK || up == down) return err;
+    xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof snap};
+    err = xiaotai_ui_snapshot(&snap);
+    return err == XIAOTAI_OK ? adjust_volume(&snap, up, acted) : err;
 }
 
 xiaotai_err_t xiaotai_live_ui_install(const xiaotai_live_display_t *display)
@@ -1343,6 +1467,9 @@ xiaotai_err_t xiaotai_live_ui_bind_screen(xiaotai_live_screen_t *screen, uint16_
     if (!disp.present) return XIAOTAI_ERR_NOT_SUPPORTED;
 
     const xiaotai_live_screen_config_t cfg = {
+#if defined(XIAOTAI_DUAL_EYES) && XIAOTAI_DUAL_EYES
+        .dual_eyes = true,
+#endif
         .width = disp.width,
         .height = disp.height,
         .strip = strip,

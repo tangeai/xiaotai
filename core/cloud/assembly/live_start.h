@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-/* Private live startup assembly interface (core/cloud/assembly/live_start.c).
- * Provides the single strong upper-layer definition of xiaotai_esp_app_start()
- * matching firmware/esp-idf/common/xiaotai_esp_app/include/xiaotai/esp_app.h
- * without including esp_app.h, net.h, hal.h, or any L1 app header. */
+#include "xiaotai/app_start.h"
 #include <stdint.h>
 
 #include "xiaotai/cloud_service.h"
@@ -14,17 +11,10 @@
 extern "C" {
 #endif
 
-/* [glue] Production live startup entry point:
- *   1. boot() once before HAL init (when non-NULL);
- *   2. xiaotai_hal_live_prepare(&available_needs, &display);
- *   3. xiaotai_net_live_pump_get(&pump);
- *   4. xiaotai_live_ui_install(&display);
- *   5. xiaotai_live_business_install(xiaotai_net_live_snapshot, &pump);
- *   6. Assemble modules (identity, net, live) & applications (live_ui,
- *      live_console) and invoke xiaotai_framework_start() with available_needs. */
+/* Compatibility entry for existing startup glue. */
 void xiaotai_esp_app_start(const char *url, void (*boot)(void));
 
-/* [any] Last startup error recorded by xiaotai_esp_app_start() (XIAOTAI_OK on success). */
+/* [any] Last startup error recorded by xiaotai_app_start() (XIAOTAI_OK on success). */
 xiaotai_err_t xiaotai_live_start_last_error(void);
 
 /* [any] Configure #152 production first-binding with the real station MAC once known. */

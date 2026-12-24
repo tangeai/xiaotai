@@ -21,6 +21,7 @@
 #include "live_binding.h"
 #include "live_internal.h"
 #include "live_start.h"
+#include "xiaotai/app_start.h"
 #include "xiaotai/board_ops.h"
 #include "xiaotai/cloud_service.h"
 #include "xiaotai/framework.h"
@@ -695,7 +696,7 @@ xiaotai_err_t xiaotai_live_console_app(xiaotai_application_t *out)
 static void test_exact_order_and_boot_once(void)
 {
     reset_harness();
-    xiaotai_esp_app_start("http://ep.example.test/services", fake_boot);
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
     assert(g_boot_calls == 1U);
     assert(g_step_count == 9U);
@@ -725,7 +726,7 @@ static void test_exact_order_and_boot_once(void)
 
     /* boot == NULL safely skipped, still runs steps 2..6 in order */
     reset_harness();
-    xiaotai_esp_app_start(NULL, NULL);
+    xiaotai_app_start(NULL, NULL);
     assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
     assert(g_boot_calls == 0U);
     assert(g_step_count == 8U);
@@ -738,56 +739,56 @@ static void test_step_failure_aborts_without_advancing(void)
     /* Fail at step 2: hal_live_prepare */
     reset_harness();
     g_prepare_err = XIAOTAI_FAIL;
-    xiaotai_esp_app_start("http://ep.example.test/services", fake_boot);
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_FAIL);
     assert(g_step_count == 2U && g_steps[0] == STEP_BOOT && g_steps[1] == STEP_HAL_PREPARE);
 
     /* Fail at step 3: net_live_pump_get */
     reset_harness();
     g_pump_err = XIAOTAI_ERR_INVALID_STATE;
-    xiaotai_esp_app_start("http://ep.example.test/services", fake_boot);
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_ERR_INVALID_STATE);
     assert(g_step_count == 3U && g_steps[2] == STEP_PUMP_GET);
 
     /* Fail at step 4: live_ui_install */
     reset_harness();
     g_ui_install_err = XIAOTAI_ERR_INVALID_ARG;
-    xiaotai_esp_app_start("http://ep.example.test/services", fake_boot);
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_ERR_INVALID_ARG);
     assert(g_step_count == 4U && g_steps[3] == STEP_UI_INSTALL);
 
     /* Fail at step 5: live_business_install */
     reset_harness();
     g_biz_install_err = XIAOTAI_ERR_INVALID_STATE;
-    xiaotai_esp_app_start("http://ep.example.test/services", fake_boot);
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_ERR_INVALID_STATE);
     assert(g_step_count == 5U && g_steps[4] == STEP_BIZ_INSTALL);
 
     /* Fail at step 6a: net_live_module */
     reset_harness();
     g_net_mod_err = XIAOTAI_ERR_INVALID_ARG;
-    xiaotai_esp_app_start("http://ep.example.test/services", fake_boot);
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_ERR_INVALID_ARG);
     assert(g_step_count == 6U && g_steps[5] == STEP_NET_MODULE);
 
     /* Fail at step 6b: live_ui_app */
     reset_harness();
     g_ui_app_err = XIAOTAI_ERR_INVALID_STATE;
-    xiaotai_esp_app_start("http://ep.example.test/services", fake_boot);
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_ERR_INVALID_STATE);
     assert(g_step_count == 7U && g_steps[6] == STEP_UI_APP);
 
     /* Fail at step 6c: live_console_app */
     reset_harness();
     g_console_app_err = XIAOTAI_ERR_INVALID_STATE;
-    xiaotai_esp_app_start("http://ep.example.test/services", fake_boot);
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_ERR_INVALID_STATE);
     assert(g_step_count == 8U && g_steps[7] == STEP_CONSOLE_APP);
 
     /* Fail at step 6d: framework_start */
     reset_harness();
     g_fw_start_err = XIAOTAI_ERR_NO_MEM;
-    xiaotai_esp_app_start("http://ep.example.test/services", fake_boot);
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_ERR_NO_MEM);
     assert(g_step_count == 9U && g_steps[8] == STEP_FW_START);
 }
@@ -797,13 +798,13 @@ static void test_real_framework_mount_and_cleanup_on_failure(void)
     /* 1. Full real framework_start mounts identity + net + live + ui + console */
     reset_harness();
     g_delegate_fw_start = true;
-    xiaotai_esp_app_start("http://ep.example.test/services", fake_boot);
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
     assert(xiaotai_framework_active());
     assert(g_net_init_calls == 1U && g_ui_init_calls == 1U && g_console_init_calls == 1U);
 
-    /* Calling xiaotai_esp_app_start while active must reject without calling boot() again */
-    xiaotai_esp_app_start("http://ep.example.test/services", fake_boot);
+    /* Calling xiaotai_app_start while active must reject without calling boot() again */
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_ERR_INVALID_STATE);
     assert(g_boot_calls == 1U);
 
@@ -823,7 +824,7 @@ static void test_real_framework_mount_and_cleanup_on_failure(void)
     reset_harness();
     g_delegate_fw_start = true;
     g_fail_ui_app_init = true;
-    xiaotai_esp_app_start("http://ep.example.test/services", fake_boot);
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_FAIL);
     assert(!xiaotai_framework_active());
     assert(xiaotai_live_start_bind_fingerprint(mac) == XIAOTAI_ERR_INVALID_STATE);
@@ -873,7 +874,7 @@ static void test_production_online_binding_and_presence_chain(void)
     atomic_store(&g_send_bind_grant, true);
 
     g_delegate_fw_start = true;
-    xiaotai_esp_app_start("http://ep.example.test/services", fake_boot);
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
     assert(xiaotai_framework_active());
 
@@ -962,7 +963,7 @@ static void test_p0_1_online_window_first_packet_not_dropped(void)
     xiaotai_kv_host_clear();
     xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
     g_delegate_fw_start = true;
-    xiaotai_esp_app_start("http://ep.example.test/services", fake_boot);
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
     install_bound_identity();
 
@@ -1018,7 +1019,7 @@ static void test_p0_2_online_stop_busy_retry_and_recovery(void)
     xiaotai_kv_host_clear();
     xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
     g_delegate_fw_start = true;
-    xiaotai_esp_app_start("http://ep.example.test/services", fake_boot);
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
     install_bound_identity();
 
@@ -1063,7 +1064,7 @@ static void test_p0_3_not_sent_receipt_unblocks_production_online(void)
     atomic_store(&g_fail_guest_publish_err, (int)XIAOTAI_ERR_NO_MEM);
 
     g_delegate_fw_start = true;
-    xiaotai_esp_app_start("http://ep.example.test/services", fake_boot);
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
 
     const uint8_t mac[6] = {0xAAU, 0xBBU, 0xCCU, 0xDDU, 0xEEU, 0xFFU};
@@ -1101,7 +1102,7 @@ static void test_p0_4_clock_sync_interrupt_and_busy_handle_retention(void)
     xiaotai_clock_host_hold(true);
 
     g_delegate_fw_start = true;
-    xiaotai_esp_app_start("http://ep.example.test/services", fake_boot);
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
     install_bound_identity();
 
@@ -1132,7 +1133,7 @@ static void test_p0_4_clock_sync_interrupt_and_busy_handle_retention(void)
     xiaotai_kv_host_clear();
     xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
     g_delegate_fw_start = true;
-    xiaotai_esp_app_start("http://ep.example.test/services", fake_boot);
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
     install_bound_identity();
 
@@ -1164,7 +1165,7 @@ static void test_c5_1_online_window_incoming_then_cancel_fifo(void)
     xiaotai_kv_host_clear();
     xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
     g_delegate_fw_start = true;
-    xiaotai_esp_app_start("http://ep.example.test/services", fake_boot);
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
     install_bound_identity();
 
@@ -1212,7 +1213,7 @@ static void test_c5_2_auto_retry_unknown_closes_binding_and_goes_online(void)
     atomic_store(&g_drop_guest_puback, true);
 
     g_delegate_fw_start = true;
-    xiaotai_esp_app_start("http://ep.example.test/services", fake_boot);
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
 
     const uint8_t mac[6] = {0xAAU, 0xBBU, 0xCCU, 0xDDU, 0xEEU, 0xFFU};
@@ -1262,7 +1263,7 @@ static void test_c5_3_destroy_waits_for_blocked_bind_worker_no_uaf(void)
     atomic_store(&g_send_bind_grant, true);
 
     g_delegate_fw_start = true;
-    xiaotai_esp_app_start("http://ep.example.test/services", fake_boot);
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
 
     const uint8_t mac[6] = {0xAAU, 0xBBU, 0xCCU, 0xDDU, 0xEEU, 0xFFU};
@@ -1338,7 +1339,7 @@ static void test_c6_online_gen_busy_retry_and_error_rollback(void)
     xiaotai_kv_host_clear();
     xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
     g_delegate_fw_start = true;
-    xiaotai_esp_app_start("http://ep.example.test/services", fake_boot);
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
     install_bound_identity();
 
@@ -1370,7 +1371,7 @@ static void test_c6_online_gen_busy_retry_and_error_rollback(void)
     xiaotai_kv_host_clear();
     xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
     g_delegate_fw_start = true;
-    xiaotai_esp_app_start("http://ep.example.test/services", fake_boot);
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
     install_bound_identity();
 
@@ -1402,7 +1403,7 @@ static void test_c6_online_gen_busy_retry_and_error_rollback(void)
     xiaotai_kv_host_clear();
     xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
     g_delegate_fw_start = true;
-    xiaotai_esp_app_start("http://ep.example.test/services", fake_boot);
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
     install_bound_identity();
 
@@ -1445,7 +1446,7 @@ static void test_reg_contacts_retry_and_presence_reconnect_refetch(void)
     xiaotai_live_start_set_contacts_retry_base_ms(40U);
 
     g_delegate_fw_start = true;
-    xiaotai_esp_app_start("http://ep.example.test/services", fake_boot);
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
     install_bound_identity();
 
@@ -1538,7 +1539,7 @@ static void test_reg_p0_3_online_stats_concurrent_with_reset(void)
         xiaotai_kv_host_clear();
         xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
         g_delegate_fw_start = true;
-        xiaotai_esp_app_start("http://ep.example.test/services", fake_boot);
+        xiaotai_app_start("http://ep.example.test/services", fake_boot);
         assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
         install_bound_identity();
         assert(xiaotai_event_emit("net.live.mac", &up1, mac, sizeof(mac)) == XIAOTAI_OK);
@@ -1566,7 +1567,7 @@ static void test_reg_p0_4_nonbusy_rollback_ignores_stale_wakeup(void)
     xiaotai_kv_host_clear();
     xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
     g_delegate_fw_start = true;
-    xiaotai_esp_app_start("http://ep.example.test/services", fake_boot);
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
     install_bound_identity();
 

@@ -18,12 +18,15 @@ if(ESP_PLATFORM)
     return()
 endif()
 
-xiaotai_host_require(xiaotai_api xiaotai_contacts xiaotai_protocol xiaotai_json xiaotai_framework xiaotai_desk)
+# Generic builds supply these targets from the parent project.
+if(COMMAND xiaotai_host_require)
+    xiaotai_host_require(xiaotai_api xiaotai_contacts xiaotai_protocol xiaotai_json xiaotai_framework xiaotai_desk)
+    xiaotai_host_require(xiaotai_identity xiaotai_media)
+endif()
 add_library(xiaotai_cloud STATIC ${cloud_sources})
 target_include_directories(xiaotai_cloud PUBLIC include)
 target_link_libraries(xiaotai_cloud PUBLIC xiaotai_api xiaotai_contacts xiaotai_json xiaotai_framework PRIVATE xiaotai_protocol xiaotai_desk)
 
-xiaotai_host_require(xiaotai_identity xiaotai_media)
 add_library(xiaotai_live_start STATIC assembly/live_start.c)
 target_include_directories(xiaotai_live_start PUBLIC assembly PRIVATE src ../desk/src ../identity/src)
 target_link_libraries(xiaotai_live_start PUBLIC xiaotai_cloud xiaotai_desk xiaotai_identity xiaotai_media xiaotai_framework)
