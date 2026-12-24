@@ -334,8 +334,18 @@ int main(int argc, char **argv)
     assert(!xiaotai_media_prepare(7, &silent));
     assert(xiaotai_media_submit(7, &packet) == XIAOTAI_FRAME_INACTIVE);
     assert(!xiaotai_media_start(7));
-    packet.size = 321;
-    assert(xiaotai_media_submit(7, &packet) == XIAOTAI_FRAME_INVALID);
+    /* A 40 ms PCMA downlink and a 20 ms wideband uplink can both use 320
+     * bytes. Only the configured tag may enter this legacy audio queue. */
+    uint8_t payload[XIAOTAI_PCMA_DOWN_MAX + 1] = {0};
+    xiaotai_media_frame_t down = {.format = XIAOTAI_FRAME_ALAW_16K, .data = payload,
+                                  .size = XIAOTAI_ALAW_16K_UP_BYTES};
+    assert(xiaotai_media_submit(7, &down) == XIAOTAI_FRAME_INVALID);
+    down.format = XIAOTAI_FRAME_OPUS_16K;
+    assert(xiaotai_media_submit(7, &down) == XIAOTAI_FRAME_INVALID);
+    down.format = XIAOTAI_FRAME_PCMA;
+    assert(xiaotai_media_submit(7, &down) == XIAOTAI_FRAME_OK);
+    down.size = sizeof payload;
+    assert(xiaotai_media_submit(7, &down) == XIAOTAI_FRAME_INVALID);
     packet.size = 1;
     assert(!xiaotai_media_submit(7, &packet));
     assert(!xiaotai_media_stop(7, 1000));

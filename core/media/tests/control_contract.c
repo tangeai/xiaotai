@@ -17,6 +17,10 @@ CHECK(play_prompt, (uint32_t));
 CHECK(stop, (uint64_t, uint32_t));
 CHECK(prepare_profile, (uint64_t, const xiaotai_media_config_t *, xiaotai_playback_policy_t,
                         xiaotai_h264_profile_t));
+CHECK(prepare_audio_profile, (uint64_t, const xiaotai_media_config_t *, xiaotai_playback_policy_t,
+                              xiaotai_h264_profile_t, xiaotai_media_audio_pair_t));
+CHECK(mix_start, (uint64_t, uint64_t, uint32_t, uint32_t));
+CHECK(mix_cancel, (uint64_t, uint64_t));
 CHECK(get_diagnostics, (uint64_t, xiaotai_media_diagnostics_t *));
 CHECK(enable_loopback, (uint64_t, bool, bool));
 CHECK(finalize_loopback, (uint64_t));

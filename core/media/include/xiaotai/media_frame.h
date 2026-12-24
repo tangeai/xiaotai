@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "xiaotai/media_audio_format.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -13,6 +14,8 @@ extern "C" {
 #define XIAOTAI_PCMA_RATE_HZ 8000U
 #define XIAOTAI_PCMA_UP_BYTES 160U /* 20 ms */
 #define XIAOTAI_PCMA_DOWN_MAX 320U /* 40 ms */
+#define XIAOTAI_ALAW_16K_UP_BYTES 320U     /* 20 ms, one byte per sample */
+#define XIAOTAI_OPUS_16K_DOWN_SAMPLES 320U /* decoded samples, not encoded bytes */
 
 typedef enum {
     XIAOTAI_FRAME_AUDIO,
@@ -22,11 +25,13 @@ typedef enum {
 typedef enum {
     XIAOTAI_FRAME_PCMA,  /* mono G.711 A-law, one byte per sample */
     XIAOTAI_FRAME_H264,  /* one Annex B access unit, key = IDR with SPS/PPS */
-    XIAOTAI_FRAME_MJPEG  /* one complete JPEG, always key */
+    XIAOTAI_FRAME_MJPEG, /* one complete JPEG, always key */
+    XIAOTAI_FRAME_ALAW_16K = 3, /* mono A-law uplink */
+    XIAOTAI_FRAME_OPUS_16K = 4  /* mono Opus downlink */
 } xiaotai_frame_format_t;
 
 typedef struct {
-    xiaotai_frame_format_t format; /* PCMA implies audio, others video */
+    xiaotai_frame_format_t format; /* only H264 and MJPEG are video */
     const uint8_t *data;           /* non-null, read only */
     size_t size;                   /* bytes, positive; PCMA downlink 1..320 */
     uint32_t timestamp_ms;         /* source monotonic milliseconds modulo 2^32 */
@@ -40,6 +45,13 @@ typedef enum {
     XIAOTAI_FRAME_AGAIN,     /* empty source, busy endpoint or full sink */
     XIAOTAI_FRAME_FAILED     /* processing or delivery fault */
 } xiaotai_frame_result_t;
+
+/* Match the exact tag for this generation and direction. PCMA/PCMA uses
+ * FRAME_PCMA both ways (160 bytes up, 1..320 down). ALAW/OPUS uses
+ * FRAME_ALAW_16K up (exactly 320 bytes) and FRAME_OPUS_16K down (one
+ * nonempty variable-size packet decoding to 20 ms). Reject wrong tags,
+ * direction or invalid sizes with FRAME_INVALID before queueing. Never
+ * infer a format from length. The decoder checks the decoded duration. */
 
 /* Pass the nonzero generation bound at stream setup, never retag late work.
  * Only running streams accept frames. One task per direction per kind,

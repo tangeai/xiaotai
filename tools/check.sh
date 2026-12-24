@@ -240,6 +240,11 @@ hal_contracts=(-I"$repo_dir/hal/include" -I"$repo_dir/port/include" -Wall -Wextr
                "$repo_dir/hal/tests/video_encoder_contract.c")
 cc -std=c11 "${hal_contracts[@]}"
 c++ -std=c++17 -x c++ "${hal_contracts[@]}"
+# Check both public media endpoints without linking a codec or device.
+media_contracts=(-I"$repo_dir/core/media/include" -Wall -Wextra -Werror -fsyntax-only
+                 "$repo_dir/core/media/tests/control_contract.c" "$repo_dir/core/media/tests/frame_contract.c")
+cc -std=c11 "${media_contracts[@]}"
+c++ -std=c++17 -x c++ "${media_contracts[@]}"
 # 3.0 layer boundaries: layout, dependency matrix, iron rules, ledger, manifests, skills and public docs.
 python3 "$repo_dir/tools/check_3_0_boundaries.py"
 python3 "$repo_dir/tools/tests/test_check_3_0_boundaries.py"
