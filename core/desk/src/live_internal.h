@@ -229,6 +229,16 @@ static inline void live_profile_scenes(xiaotai_cloud_service_profile_fields *out
         .up_audio = XIAOTAI_CLOUD_SERVICE_CODEC_PCMA, .down_audio = XIAOTAI_CLOUD_SERVICE_CODEC_PCMA,
         .up_video = live_profile_video(up), .down_video = live_profile_video(down),
     };
+    out->screen_width = caps.screen_width;
+    out->screen_height = caps.screen_height;
+    const xiaotai_cloud_service_video_layout layout = {
+        .up_width = caps.up_width, .up_height = caps.up_height,
+        .camera_rotation_deg = caps.up_rotation_deg, .has_video_layout = true,
+    };
+    const xiaotai_cloud_service_video_layout absent = {0};
+    out->stream_layout = out->stream.up_video > XIAOTAI_CLOUD_SERVICE_CODEC_NONE ? layout : absent;
+    out->call_layout = out->call.up_video > XIAOTAI_CLOUD_SERVICE_CODEC_NONE ? layout : absent;
+    out->voip_layout = out->voip.up_video > XIAOTAI_CLOUD_SERVICE_CODEC_NONE ? layout : absent;
 }
 
 void live_set_video_caps(xiaotai_media_video_capabilities_t caps);

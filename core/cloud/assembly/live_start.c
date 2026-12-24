@@ -853,7 +853,8 @@ static void on_net_up_event(const xiaotai_event_t *event, void *ctx)
     (void)ctx;
     (void)xiaotai_live_refresh_net_snapshot();
     xiaotai_media_video_capabilities_t caps = {0};
-    (void)xiaotai_media_get_video_capabilities(&caps);
+    if (xiaotai_media_get_video_capabilities(&caps) != XIAOTAI_MEDIA_OK)
+        caps = (xiaotai_media_video_capabilities_t){0};
     live_set_video_caps(caps);
     coord_lock();
     s_video = caps;

@@ -209,7 +209,16 @@ int main(void)
     xiaotai_media_video_capabilities_t caps;
     assert(xiaotai_media_get_video_capabilities(NULL) == XIAOTAI_MEDIA_INVALID);
     assert(!xiaotai_media_get_video_capabilities(&caps) && !caps.up_mask && !caps.down_mask);
+    assert(!caps.up_width && !caps.up_height && !caps.up_rotation_deg);
     assert(!xiaotai_hal_init());
+    for (unsigned turns = 0; turns <= 4; ++turns) {
+        camera_desc.rotation = turns;
+        assert(!xiaotai_media_get_video_capabilities(&caps));
+        assert(caps.up_width == 320 && caps.up_height == 238);
+        assert(caps.up_rotation_deg == (turns < 4 ? turns * 90 : 0));
+        assert(!powered && !opened && !starts);
+    }
+    camera_desc.rotation = 0;
     assert(!xiaotai_media_get_video_capabilities(&caps) && caps.up_mask == 4 && !caps.duplex_mask);
     assert(xiaotai_media_get_preferred_video_mode() == XIAOTAI_VIDEO_MJPEG);
     const xiaotai_camera_desc_t original = camera_desc;

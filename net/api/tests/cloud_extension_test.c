@@ -24,11 +24,12 @@ typedef xiaotai_cloud_service_rtc_event Event;
 static const char *response, *expected_id;
 static bool reject_login, check_login;
 static const char *expected_profiles;
+char http_profile[2304];
 static const char late_ring[] =
     "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_from\":\"fixture\","
     "\"wx_user_openid\":\"fallback\",\"wx_room_id\":\"old\",\"peer_id\":\"agent\",\"token\":\"access\"}}";
 static xiaotai_mqtt_t *early_ring;
-static const char *cross_deadline;
+static const char *cross_deadline, *second_ring;
 static void message(xiaotai_mqtt_t *client, bool notify, const char *json);
 static void stale_ring(xiaotai_mqtt_t *client)
 {
@@ -53,6 +54,7 @@ static void http(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_http_h
         memcpy(json, q->body, q->body_size);
         if (strstr(q->url, "/device/profile")) {
             assert(!strstr(json, "\"type\"") && !strstr(json, "\"build_number\":0"));
+            strcpy(http_profile, json);
             if (expected_profiles)
                 assert(strstr(json, expected_profiles));
             else
@@ -60,6 +62,7 @@ static void http(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_http_h
         } else if (strstr(json, "\"wx_user_openid\":\"fallback\"")) {
             if (cross_deadline) {
                 message(early_ring, false, cross_deadline);
+                if (second_ring) message(early_ring, false, second_ring);
                 xiaotai_os_host_advance_us(1100000);
             } else if (early_ring) message(early_ring, false, late_ring);
             assert(strstr(json, "\"wx_app_id\":\"\"") && strstr(json, "\"wx_model_id\":\"\""));
@@ -841,6 +844,41 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
     extern size_t profile_bytes;
     extern xiaotai_err_t profile_error;
     assert(profile_bytes && profile_bytes < 1024);
+    CS(profile_fields) layout = profile;
+    layout.build_number = 2026;
+    layout.screen_width = 240;
+    layout.screen_height = 320;
+    const struct {
+        uint16_t width, height, rotation, normalized;
+        const char *ratio;
+    } cases[] = {
+        {320, 240, 270, 270, "0.75"}, {1280, 960, 270, 270, "0.75"},
+        {1280, 720, 0, 0, "1.7777777778"}, {1280, 720, 180, 180, "1.7777777778"},
+        {1280, 720, 45, 0, "1.7777777778"}, {0, 720, 0, 0, "1.3333333333"},
+        {320, 0, 180, 180, "1.3333333333"}, {0, 0, 90, 90, "0.75"}, {0, 720, 270, 270, "0.75"},
+    };
+    expected_profiles = "\"build_number\":2026,";
+    for (unsigned i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        layout.stream_layout = (CS(video_layout)){cases[i].width, cases[i].height, cases[i].rotation, true};
+        assert(!CS(profile)(s, &layout));
+        char fields[128];
+        snprintf(fields, sizeof fields, "\"aspect_ratio\":%s,\"camera_rotation\":%u,\"object_fit\":\"contain\"",
+                 cases[i].ratio, cases[i].normalized);
+        assert(strstr(http_profile, fields) && strstr(http_profile, fields) < strstr(http_profile, "\"call\":"));
+        assert(strstr(strstr(http_profile, "\"voip\":"), "\"screen_width\":240,\"screen_height\":320"));
+    }
+    layout.build_number = 0;
+    expected_profiles = "\"profiles\":";
+    layout.call_layout = layout.voip_layout = layout.stream_layout;
+    for (unsigned i = 0; i < 2; ++i) {
+        layout.stream.up_video = i;
+        layout.screen_width = i ? 240 : 0;
+        layout.screen_height = i ? 0 : 320;
+        assert(!CS(profile)(s, &layout));
+        assert(!strstr(http_profile, "aspect_ratio") && !strstr(http_profile, "camera_rotation") &&
+               !strstr(http_profile, "object_fit") && !strstr(http_profile, "screen_width") &&
+               !strstr(http_profile, "screen_height") && !strstr(http_profile, "build_number"));
+    }
     CS(profile_fields) large = profile;
     memset(large.chip, 1, sizeof large.chip - 1);
     memset(large.board, 1, sizeof large.board - 1);
@@ -850,6 +888,20 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
     large.call.up_video = large.call.down_video = 6;
     expected_profiles = "\"up_video_mt\":[\"h264\",\"mjpeg\"],\"down_video_mt\":[\"h264\",\"mjpeg\"]";
     assert(!CS(profile)(s, &large) && profile_bytes > 1024);
+    large.voip.up_video = large.voip.down_video = 3;
+    large.stream_layout = large.call_layout = large.voip_layout = (CS(video_layout)){65535, 7, 180, true};
+    large.screen_width = large.screen_height = UINT16_MAX;
+    large.build_number = UINT32_MAX;
+    strcpy(large.version, "99999.99999.99999");
+    assert(!CS(profile)(s, &large) && profile_bytes > 2048 && profile_bytes < 2560);
+    assert(strstr(http_profile, "\"build_number\":4294967295,"));
+    const char *cursor = http_profile;
+    for (unsigned i = 0; i < 3; ++i) {
+        cursor = strstr(cursor, "\"object_fit\":\"contain\"");
+        assert(cursor);
+        ++cursor;
+    }
+    assert(strstr(cursor, "\"screen_width\":65535,\"screen_height\":65535"));
     FILE *warnings = tmpfile();
     int original = dup(STDERR_FILENO);
     assert(warnings && original >= 0 && dup2(fileno(warnings), STDERR_FILENO) >= 0);
@@ -1717,6 +1769,44 @@ void cloud_extension_test(const char *only)
     assert(wx_emitted == arrivals + 1);
     wait_count(&wx_count, ++arrivals);
     assert(wx.attempt == 67 && !CS(voip_access)(s, wx.ref, &incoming_access) && !CS(voip_cancel)(s, 67));
+    /* Both rings arrive before HTTP. Only an exact reply can rescue the second. */
+    const char *replies[] = {"{\"code\":200,\"data\":{\"call_id\":\"new-0\"}}",
+                             "{\"code\":200,\"data\":{\"call_id\":\"different\"}}", "{\"code\":200,\"data\":{}}"};
+    for (unsigned i = 0; i < 3; ++i) {
+        char old[256], newer[256];
+        const char *format = "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_from\":\"fixture\","
+                             "\"wx_user_openid\":\"fallback\",\"wx_room_id\":\"both-%u\",%s"
+                             "\"peer_id\":\"agent\",\"token\":\"access\"}}";
+        char id[32];
+        snprintf(id, sizeof id, "\"call_id\":\"new-%u\",", i);
+        snprintf(old, sizeof old, format, i, "");
+        snprintf(newer, sizeof newer, format, i, id);
+        unsigned attempt = 68 + 2 * i;
+        response = "{\"code\":200,\"data\":{}}";
+        assert(!CS(voip_call)(s, &retry, 0, attempt));
+        assert(!CS(voip_cancel)(s, attempt));
+        early_ring = online_client;
+        cross_deadline = old;
+        second_ring = newer;
+        response = replies[i];
+        assert(!CS(voip_call)(s, &retry, 0, attempt + 1));
+        early_ring = NULL;
+        cross_deadline = second_ring = NULL;
+        if (!i) {
+            assert(wx_emitted == arrivals + 1);
+            wait_count(&wx_count, ++arrivals);
+            assert(wx.attempt == attempt + 1 && !CS(voip_access)(s, wx.ref, &incoming_access));
+        }
+        assert(wx_emitted == arrivals);
+        assert(!CS(voip_cancel)(s, attempt + 1));
+        /* Without a sender, an unretired ID would now surface as incoming. */
+        char *sender = strstr(newer, "\"wx_from\":");
+        assert(sender);
+        char *next = strchr(sender, ',') + 1;
+        memmove(sender, next, strlen(next) + 1);
+        message(online_client, false, newer);
+        assert(wx_emitted == arrivals);
+    }
     response = NULL;
     assert(!CS(session_destroy)(&s));
     assert(before != after && calls[0].online_generation == before && calls[0].online_generation != after);

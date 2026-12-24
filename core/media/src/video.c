@@ -93,7 +93,13 @@ xiaotai_media_status_t xiaotai_media_get_video_capabilities(xiaotai_media_video_
     for (unsigned mode = 1; mode <= XIAOTAI_VIDEO_MJPEG; ++mode) {
         xiaotai_camera_mode_t selection;
         const media_encoder_ops_t *ops;
-        if (!select_video(camera, mode, &selection, &ops)) out->up_mask |= 1u << mode;
+        if (!select_video(camera, mode, &selection, &ops)) {
+            out->up_mask |= 1u << mode;
+            out->up_width = selection.width;
+            out->up_height = selection.height;
+            /* HAL describes the sensor mounting in clockwise quarter turns. */
+            out->up_rotation_deg = camera->desc.rotation < 4 ? camera->desc.rotation * 90 : 0;
+        }
         if (d && d->query && d->open && d->submit && d->close && d->query(0, mode)) out->down_mask |= 1u << mode;
     }
     for (unsigned up = 1; up <= 2; ++up)

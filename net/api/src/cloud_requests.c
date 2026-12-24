@@ -1021,10 +1021,17 @@ static xiaotai_err_t wx_notice(Session *s, const xiaotai_json_doc_t *doc, int ob
     bool by_target = out->id && !*out->call && local && binding && !strcmp(openid, out->openid);
     xiaotai_err_t e = XIAOTAI_OK;
     if (!atomic_load(&s->receiving)) goto done;
-    for (size_t i = 0; i < sizeof state->cancelled / sizeof state->cancelled[0]; ++i)
-        if ((*call && !strcmp(call, state->cancelled[i].call)) ||
-            (!by_call && candidate && binding && *room && !strcmp(room, state->cancelled[i].room)))
-            goto done;
+    /* A pending HTTP reply can still identify a new call in a retired room.
+     * Cancelled IDs remain final. Retire a mismatched replay before dropping it. */
+    bool retired_room = false;
+    for (size_t i = 0; i < sizeof state->cancelled / sizeof state->cancelled[0]; ++i) {
+        if (*call && !strcmp(call, state->cancelled[i].call)) goto done;
+        if (*room && !strcmp(room, state->cancelled[i].room)) retired_room = true;
+    }
+    if (retired_room && candidate && binding && !by_call && !(early && *call)) {
+        if (replayed && *call) retire_ids(state, call, room);
+        goto done;
+    }
     if (candidate && (early || by_call) && binding && strcmp(openid, out->openid))
         goto done;
     bool strict = (by_target || (early && binding)) &&
