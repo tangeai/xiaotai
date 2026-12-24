@@ -727,11 +727,13 @@ static void live_online_worker(void *arg)
                         xiaotai_args_t rargs = {0};
                         copy_bounded(rargs.text, sizeof(rargs.text), XIAOTAI_QUIESCE_BINDING);
                         if (xiaotai_intent_post(XIAOTAI_INTENT_SYSTEM_RESTART, &rargs) != XIAOTAI_OK) {
+                            void (*volatile restart_fn)(void) = xiaotai_restart;
                             coord_lock();
                             s_worker_running = false;
                             coord_unlock();
                             xiaotai_signal_give(&s_worker_done);
-                            xiaotai_restart();
+                            restart_fn();
+                            xiaotai_task_exit();
                         }
                     } else {
                         xiaotai_live_notify_system_reset_failed();

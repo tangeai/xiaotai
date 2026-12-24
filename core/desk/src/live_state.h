@@ -282,6 +282,7 @@ typedef struct {
     bool ai_io_running;
     bool ai_io_stopping;
     uint64_t ai_cancel_drain_rtc_gen;
+    uint64_t ai_end_stop_rtc_gen;
     bool ai_fail_pending;
     uint64_t ai_fail_biz_gen;
     uint64_t ai_fail_rtc_gen;

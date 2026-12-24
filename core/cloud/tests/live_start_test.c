@@ -11,6 +11,7 @@
  *      xiaotai_live_start_bind_fingerprint) and cleans up s_cloud_session on
  *      downstream app init failure with zero leaks under LSan. */
 #include <assert.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -327,11 +328,29 @@ xiaotai_err_t __wrap_xiaotai_intent_post(const char *name, const xiaotai_args_t 
     return __real_xiaotai_intent_post(name, args);
 }
 
+static atomic_bool g_restart_returns;
+static atomic_bool g_restart_worker_tid_set;
+static pthread_t g_restart_worker_tid;
+static atomic_uint g_restart_worker_exits;
+
+void __real_xiaotai_task_exit(void);
+void __wrap_xiaotai_task_exit(void)
+{
+    if (atomic_load(&g_restart_worker_tid_set) && pthread_equal(pthread_self(), g_restart_worker_tid)) {
+        atomic_fetch_add(&g_restart_worker_exits, 1U);
+    }
+    __real_xiaotai_task_exit();
+}
+
 void __real_xiaotai_restart(void);
 void __wrap_xiaotai_restart(void)
 {
+    g_restart_worker_tid = pthread_self();
+    atomic_store(&g_restart_worker_tid_set, true);
     atomic_fetch_add(&g_fallback_restart_calls, 1U);
-    xiaotai_task_exit();
+    if (!atomic_load(&g_restart_returns)) {
+        xiaotai_task_exit();
+    }
 }
 
 static void owner_pause_cb(void *ctx)
@@ -2238,6 +2257,73 @@ static void test_b2_2_memo6_factory_reset_online_stop_and_queue_exhaust(void)
     printf("  [pass] b2_2_memo6_factory_reset_online_stop_and_queue_exhaust\n");
 }
 
+static void test_b2_2_c2_p1_3_fallback_restart_returns_exits_worker(void)
+{
+    reset_harness();
+    xiaotai_kv_host_clear();
+    atomic_store(&g_net_reprovision_calls, 0U);
+    atomic_store(&g_net_reprovision_err, (int)XIAOTAI_OK);
+    atomic_store(&g_defer_net_reprovision_done, true);
+    atomic_store(&g_fail_online_stop_busy, 0);
+    atomic_store(&g_fail_xiaotai_run_non_owner, 0);
+    atomic_store(&g_fail_restart_intent, false);
+    atomic_store(&g_fallback_restart_calls, 0U);
+    atomic_store(&g_restart_worker_tid_set, false);
+    atomic_store(&g_restart_worker_exits, 0U);
+    atomic_store(&g_restart_returns, true);
+    xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
+    g_delegate_fw_start = true;
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
+    assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
+    install_bound_identity();
+
+    xiaotai_restart_hold();
+    const xiaotai_ui_request_t req_reset = {
+        .version = XIAOTAI_UI_CONTRACT_VERSION,
+        .size = sizeof req_reset,
+        .action = XIAOTAI_UI_FACTORY_RESET,
+    };
+    assert(xiaotai_ui_post(&req_reset) == XIAOTAI_OK);
+    const int64_t net_dl = xiaotai_time_us() + 2000000LL;
+    while (xiaotai_time_us() < net_dl && atomic_load(&g_net_reprovision_calls) == 0U) xiaotai_delay_ms(5U);
+    assert(atomic_load(&g_net_reprovision_calls) == 1U);
+    const int32_t req_id = atomic_load(&g_net_reprovision_last_req_id);
+    assert(req_id > 0);
+
+    atomic_store(&g_fail_xiaotai_run_non_owner, 200);
+    atomic_store(&g_fail_restart_intent, true);
+    const xiaotai_args_t done_args = {.value = req_id};
+    const int32_t ok_code = (int32_t)XIAOTAI_OK;
+    assert(xiaotai_event_emit("net.live.reprovision.done", &done_args, &ok_code, sizeof(ok_code)) == XIAOTAI_OK);
+
+    const int64_t exh_dl = xiaotai_time_us() + 4000000LL;
+    while (xiaotai_time_us() < exh_dl && atomic_load(&g_fallback_restart_calls) == 0U) xiaotai_delay_ms(10U);
+    assert(atomic_load(&g_fallback_restart_calls) == 1U);
+
+    /* Even when xiaotai_restart() returns (host/ASan), live_online_worker MUST exit
+     * immediately via xiaotai_task_exit() instead of continuing to loop after
+     * clearing s_worker_running (which would cause stop_online_worker() to free
+     * s_cloud_session out from under a still-running worker thread!). */
+    const int64_t exit_dl = xiaotai_time_us() + 500000LL;
+    while (xiaotai_time_us() < exit_dl && atomic_load(&g_restart_worker_exits) == 0U) {
+        xiaotai_delay_ms(5U);
+    }
+    assert(atomic_load(&g_restart_worker_exits) == 1U);
+
+    atomic_store(&g_fail_xiaotai_run_non_owner, 0);
+    atomic_store(&g_fail_restart_intent, false);
+    atomic_store(&g_restart_returns, false);
+    atomic_store(&g_restart_worker_tid_set, false);
+    atomic_store(&g_defer_net_reprovision_done, false);
+    xiaotai_live_start_reset();
+    xiaotai_framework_reset();
+    xiaotai_restart_release();
+    xiaotai_preferences_reset();
+    xiaotai_identity_reset();
+    reset_harness();
+    printf("  [pass] b2_2_c2_p1_3_fallback_restart_returns_exits_worker\n");
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2) {
@@ -2256,6 +2342,7 @@ int main(int argc, char **argv)
         if (strcmp(argv[1], "actions_25_27") == 0) { test_issue_313_production_actions_25_26_27_wiring(); return 0; }
         if (strcmp(argv[1], "b2_2_memo4") == 0) { test_b2_2_memo4_rtc_command_wipe(); return 0; }
         if (strcmp(argv[1], "b2_2_memo6") == 0) { test_b2_2_memo6_factory_reset_online_stop_and_queue_exhaust(); return 0; }
+        if (strcmp(argv[1], "b2_2_c2_p1_3") == 0) { test_b2_2_c2_p1_3_fallback_restart_returns_exits_worker(); return 0; }
     }
     test_profile_directions();
     test_profile_shutdown();
@@ -2279,6 +2366,7 @@ int main(int argc, char **argv)
     test_issue_313_production_actions_25_26_27_wiring();
     test_b2_2_memo4_rtc_command_wipe();
     test_b2_2_memo6_factory_reset_online_stop_and_queue_exhaust();
+    test_b2_2_c2_p1_3_fallback_restart_returns_exits_worker();
     printf("cloud_live_start: PASS\n");
     return 0;
 }

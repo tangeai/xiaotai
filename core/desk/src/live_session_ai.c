@@ -90,14 +90,12 @@ static void fail_ai_session_owner(uint64_t biz_gen, uint64_t rtc_gen, const char
 {
     bool matched = false;
     bool rtc_started = false;
-    bool lease_returning = false;
     live_lock_acquire();
     if (g_live.snap.ai.state != XIAOTAI_UI_SESSION_IDLE &&
         g_live.snap.ai.generation == biz_gen &&
         g_live.fg_rtc_gen == rtc_gen) {
         matched = true;
         rtc_started = g_live.fg_rtc_started;
-        lease_returning = g_live.fg_lease.active && (g_live.fg_lease.returning || g_live.fg_lease.reclaimed);
         if (stop_rtc && rtc_gen != 0U && rtc_started && g_live.ai_io_running) {
             g_live.ai_cancel_drain_rtc_gen = rtc_gen;
         }
@@ -131,7 +129,7 @@ static void fail_ai_session_owner(uint64_t biz_gen, uint64_t rtc_gen, const char
             if (rtc_err == XIAOTAI_ERR_BUSY) {
                 g_live.draining_rtc_gen = rtc_gen;
                 g_live.handover_drain_err = XIAOTAI_OK;
-                if (lease_returning && !g_live.ai_io_stopping) {
+                if (g_live.fg_lease.active && !g_live.ai_io_stopping) {
                     g_live.fg_lease_draining_rtc_gen = rtc_gen;
                     hold_lease_for_drain = true;
                 }
@@ -578,8 +576,15 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
                              (unsigned long long)op->biz_gen, (unsigned long long)op->rtc_gen, (int)cerr);
             }
         }
+        live_lock_acquire();
+        if (g_live.ai_end_stop_rtc_gen == op->rtc_gen) {
+            g_live.ai_end_stop_rtc_gen = 0U;
+        }
+        live_lock_release();
         if (op->cs && op->cops.rtc_start && op->rtc_gen != 0U) {
             live_sess_drain_cancelled_rtc_worker(op->cs, &op->cops, op->rtc_gen);
+        } else {
+            live_sess_post_wire_drain_if_needed();
         }
         break;
     }
@@ -1127,6 +1132,17 @@ void live_sess_ai_stop_action_owner(uint64_t generation)
     if (send_end) {
         (void)live_sess_stop_pump_if_running(rtc_gen);
         (void)live_sess_stop_media_for_gen(rtc_gen);
+        bool hold_lease_for_drain = false;
+        live_lock_acquire();
+        if (rtc_gen != 0U && !g_live.ai_io_stopping) {
+            g_live.draining_rtc_gen = rtc_gen;
+            g_live.ai_end_stop_rtc_gen = rtc_gen;
+            if (g_live.fg_lease.active) {
+                g_live.fg_lease_draining_rtc_gen = rtc_gen;
+                hold_lease_for_drain = true;
+            }
+        }
+        live_lock_release();
         live_ai_io_op_t op = {
             .kind = LIVE_AI_IO_END_AND_STOP,
             .biz_gen = biz_gen,
@@ -1137,21 +1153,32 @@ void live_sess_ai_stop_action_owner(uint64_t generation)
             .cops = cops,
         };
         memcpy(op.payload, XIAOTAI_AI_WIRE_END_SESSION, op.payload_len);
-        if (live_sess_enqueue_ai_io(&op) != XIAOTAI_OK) {
+        if (live_sess_enqueue_ai_io(&op) == XIAOTAI_OK) {
+            if (rtc_gen != 0U) {
+                live_sess_arm_rtc_drain_retry_owner(rtc_gen);
+            }
+        } else {
             live_lock_acquire();
+            if (g_live.ai_end_stop_rtc_gen == rtc_gen) g_live.ai_end_stop_rtc_gen = 0U;
             if (rtc_gen != 0U && g_live.ai_io_running) {
                 g_live.ai_cancel_drain_rtc_gen = rtc_gen;
             }
             live_lock_release();
             const xiaotai_err_t rtc_err = live_sess_stop_cloud_rtc(rtc_gen);
+            hold_lease_for_drain = false;
             live_lock_acquire();
             if (rtc_err == XIAOTAI_ERR_BUSY) {
                 g_live.draining_rtc_gen = rtc_gen;
+                if (g_live.fg_lease.active && !g_live.ai_io_stopping) {
+                    g_live.fg_lease_draining_rtc_gen = rtc_gen;
+                    hold_lease_for_drain = true;
+                }
             } else {
                 if (g_live.draining_rtc_gen == rtc_gen) {
                     g_live.draining_rtc_gen = 0U;
                     live_sess_cancel_rtc_drain_timer_if_idle_locked();
                 }
+                if (g_live.fg_lease_draining_rtc_gen == rtc_gen) g_live.fg_lease_draining_rtc_gen = 0U;
                 if (g_live.ai_cancel_drain_rtc_gen == rtc_gen) g_live.ai_cancel_drain_rtc_gen = 0U;
             }
             live_lock_release();
@@ -1159,7 +1186,9 @@ void live_sess_ai_stop_action_owner(uint64_t generation)
                 live_sess_arm_rtc_drain_retry_owner(rtc_gen);
             }
         }
-        live_sess_lease_release_owner(&g_live.fg_lease);
+        if (!hold_lease_for_drain) {
+            live_sess_lease_release_owner(&g_live.fg_lease);
+        }
     } else {
         (void)live_sess_teardown_fg_activity_owner();
     }

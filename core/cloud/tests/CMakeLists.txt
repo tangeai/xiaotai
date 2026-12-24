@@ -46,7 +46,7 @@ target_link_options(cloud_live_start PRIVATE
     LINKER:--wrap=xiaotai_cloud_service_online_start LINKER:--wrap=xiaotai_cloud_service_online_stop
     LINKER:--wrap=xiaotai_cloud_service_session_destroy LINKER:--wrap=first_identity_install
     LINKER:--wrap=xiaotai_mem_free LINKER:--wrap=xiaotai_live_wipe LINKER:--wrap=xiaotai_run LINKER:--wrap=xiaotai_restart
-    LINKER:--wrap=xiaotai_intent_post)
+    LINKER:--wrap=xiaotai_intent_post LINKER:--wrap=xiaotai_task_exit)
 if(TEST cloud_live_start)
     set_tests_properties(cloud_live_start PROPERTIES LABELS cloud TIMEOUT 30)
 endif()

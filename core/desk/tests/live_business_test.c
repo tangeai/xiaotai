@@ -166,6 +166,10 @@ typedef struct {
     xiaotai_signal_t sub_audio_entered;
     xiaotai_signal_t sub_audio_release;
     bool sub_audio_sigs_ready;
+    const char *pause_cmd_substr;
+    xiaotai_signal_t cmd_entered;
+    xiaotai_signal_t cmd_release;
+    bool cmd_sigs_ready;
 } fake_cloud_t;
 
 static fake_cloud_t g_cloud;
@@ -490,6 +494,14 @@ static xiaotai_err_t fc_rtc_send_command(xiaotai_cloud_service_session *s, uint6
         pause_view(pause_at);
         atomic_store(&g_cloud.business_held, false);
     }
+    if (g_cloud.pause_cmd_substr && g_cloud.cmd_sigs_ready &&
+        strstr(g_cloud.last_cmd_payload, g_cloud.pause_cmd_substr) != NULL) {
+        g_cloud.pause_cmd_substr = NULL;
+        if (g_cloud.simulate_business_slot) atomic_store(&g_cloud.business_held, true);
+        xiaotai_signal_give(&g_cloud.cmd_entered);
+        (void)xiaotai_signal_take(&g_cloud.cmd_release, 3000U);
+        if (g_cloud.simulate_business_slot) atomic_store(&g_cloud.business_held, false);
+    }
     if (g_cloud.rtc_cmd_err != XIAOTAI_OK) return g_cloud.rtc_cmd_err;
     if (g_cloud.auto_ai_handshake && word == XIAOTAI_AI_WIRE_COMMAND &&
         strstr(g_cloud.last_cmd_payload, "\"start_session\"") != NULL) {
@@ -596,9 +608,17 @@ static void on_test_lease_changed(const xiaotai_event_t *event, void *ctx)
     }
 }
 
+static void on_test_lease_idle(const xiaotai_event_t *event, void *ctx)
+{
+    (void)event;
+    (void)ctx;
+}
+
 static xiaotai_err_t attach_view(void)
 {
-    return xiaotai_event_subscribe(XIAOTAI_EVENT_LEASE_CHANGED, on_test_lease_changed, NULL);
+    const xiaotai_err_t err = xiaotai_event_subscribe(XIAOTAI_EVENT_LEASE_CHANGED, on_test_lease_changed, NULL);
+    if (err != XIAOTAI_OK) return err;
+    return xiaotai_event_subscribe(XIAOTAI_EVENT_LEASE_IDLE, on_test_lease_idle, NULL);
 }
 
 static fake_media_t g_media;
@@ -767,7 +787,13 @@ static xiaotai_err_t fa_pump_stop(uint64_t generation, void *ctx)
 static xiaotai_ui_snapshot_t snap_now(void)
 {
     xiaotai_ui_snapshot_t s = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof s};
-    assert(xiaotai_ui_snapshot(&s) == XIAOTAI_OK);
+    const int64_t deadline = xiaotai_time_us() + 200000LL;
+    xiaotai_err_t err = xiaotai_ui_snapshot(&s);
+    while (err == XIAOTAI_ERR_BUSY && xiaotai_time_us() < deadline) {
+        xiaotai_delay_ms(1U);
+        err = xiaotai_ui_snapshot(&s);
+    }
+    assert(err == XIAOTAI_OK);
     return s;
 }
 
@@ -2423,48 +2449,35 @@ static void test_reg_p0_1_retry_ai_during_busy_does_not_clear_draining(void)
     assert(snap_now().last_failures == 1U);
     assert(atomic_load(&g_cloud.slot_occupied));
 
-    /* 3. Immediately retry AI #2 whose ai_access blocks across >160ms (2 drain ticks)
-     *    before ever calling rtc_start(DIAL): owner drain timer MUST NOT clear
-     *    draining_rtc_gen just because fg_rtc_gen increased! */
-    g_cloud.block_ai_access = true;
+    /* 3. Immediately retry AI #2 while old rtc_gen1 is still BUSY-draining:
+     *    Under resource_lease.h (P2-1), AI #1 keeps fg_lease held until RTC_IDLE
+     *    genuinely completes, so equal-priority AI #2 is rejected BUSY without
+     *    entering ai_access or clearing draining_rtc_gen across >160ms (2 drain ticks). */
+    const unsigned access_before = g_cloud.ai_access_calls;
+    assert(!xiaotai_lease_idle());
     assert(xiaotai_ui_post(&start_req) == XIAOTAI_OK);
-    assert(xiaotai_signal_take(&g_cloud.ai_access_entered, 1500U));
+    settle();
     xiaotai_delay_ms(160U);
+    assert(g_cloud.ai_access_calls == access_before);
+    assert(atomic_load(&g_cloud.slot_occupied));
+    assert(!xiaotai_lease_idle());
 
-    /* Release ai_access while BUSINESS is still held briefly -> release BUSINESS after 80ms
-     * with NO further user action -> old rtc_gen1 MUST still drain completely! */
-    g_cloud.block_ai_access = false;
-    xiaotai_signal_give(&g_cloud.ai_access_release);
-    xiaotai_delay_ms(80U);
+    /* Release BUSINESS with NO further user action -> old rtc_gen1 MUST drain
+     * completely and return fg_lease so a fresh AI #3 succeeds! */
     atomic_store(&g_cloud.business_held, false);
 
-    /* Wait for AI #2 to either connect or fail, and ensure old slot drains cleanly. */
     const int64_t dl = xiaotai_time_us() + 3000000LL;
-    while (xiaotai_time_us() < dl &&
-           (atomic_load(&g_cloud.slot_occupied) && snap_now().ai.state == XIAOTAI_UI_SESSION_IDLE)) {
+    while (xiaotai_time_us() < dl && (atomic_load(&g_cloud.slot_occupied) || !xiaotai_lease_idle())) {
         xiaotai_delay_ms(10U);
     }
     settle();
+    assert(!atomic_load(&g_cloud.slot_occupied));
+    assert(xiaotai_lease_idle());
 
-    /* If AI #2 failed on BUSY DIAL, slot MUST now be drained (!slot_occupied) so
-     * cloud re-login or a fresh AI #3 succeeds without being blocked! */
-    if (snap_now().ai.state == XIAOTAI_UI_SESSION_IDLE) {
-        assert(!atomic_load(&g_cloud.slot_occupied));
-        g_cloud.defer_rtc_connect = false;
-        assert(xiaotai_ui_post(&start_req) == XIAOTAI_OK);
-        settle();
-        assert(snap_now().ai.state == XIAOTAI_UI_SESSION_ACTIVE);
-    } else {
-        /* If AI #2 itself drained gen1 and succeeded DIAL, finish its handshake -> ACTIVE. */
-        const xiaotai_cloud_service_rtc_event conn2 = {
-            .generation = g_cloud.last_rtc_gen,
-            .state = XIAOTAI_CLOUD_SERVICE_RTC_CONNECTED,
-            .result = XIAOTAI_OK,
-        };
-        assert(xiaotai_live_feed_rtc_event(&conn2) == XIAOTAI_OK);
-        settle();
-        assert(snap_now().ai.state == XIAOTAI_UI_SESSION_ACTIVE);
-    }
+    g_cloud.defer_rtc_connect = false;
+    assert(xiaotai_ui_post(&start_req) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().ai.state == XIAOTAI_UI_SESSION_ACTIVE);
 
     xiaotai_signal_deinit(&g_cloud.ai_access_entered);
     xiaotai_signal_deinit(&g_cloud.ai_access_release);
@@ -6192,6 +6205,191 @@ static void test_b2_2_memo7_actions25_26_drain_and_late_call_guard(void)
     puts("  [pass] b2_2_memo7_actions25_26_drain_and_late_call_guard");
 }
 
+static void test_b2_2_c2_p0_worker_drain_keeps_fg_lease_and_gates_call_lease(void)
+{
+    /* P0: Active AI executes LIVE_AI_IO_SEND_CMD on ai_io_worker while holding BUSINESS.
+     * Incoming device call ANSWER preempts AI -> AI teardown hits RTC_IDLE BUSY ->
+     * sets draining_rtc_gen + fg_lease_draining_rtc_gen and keeps fg_lease held (call_lease
+     * stays pending). When ai_io_worker finishes SEND_CMD and calls
+     * live_sess_drain_cancelled_rtc_worker():
+     *   1) It MUST NOT clear draining_rtc_gen without owner releasing fg_lease (otherwise
+     *      fg_lease is reclaimed after 3s and permanently wedged in recovering!).
+     *   2) It MUST NOT call xiaotai_live_complete_handover() while call_lease is still
+     *      ungranted (and live_session_call.c:904 MUST reject ungranted handover complete). */
+    boot_env(500U, 500U);
+    g_cloud.auto_ai_handshake = true;
+    g_cloud.simulate_business_slot = true;
+    assert(xiaotai_signal_init(&g_cloud.cmd_entered) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&g_cloud.cmd_release) == XIAOTAI_OK);
+    g_cloud.cmd_sigs_ready = true;
+
+    view_post(XIAOTAI_UI_AI_START, 0U);
+    assert(snap_now().ai.state == XIAOTAI_UI_SESSION_ACTIVE);
+    const uint64_t ai_gen = snap_now().ai.generation;
+
+    /* Trigger LIVE_AI_IO_SEND_CMD (submit_speech) and pause ai_io_worker holding BUSINESS. */
+    g_cloud.pause_cmd_substr = "submit_speech";
+    const xiaotai_ui_request_t submit_req = make_req(XIAOTAI_UI_AI_SUBMIT, ai_gen);
+    assert(xiaotai_ui_post(&submit_req) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&g_cloud.cmd_entered, 2000U));
+
+    /* Incoming device call + ANSWER while ai_io_worker holds BUSINESS. */
+    const xiaotai_cloud_service_call_signal inc = {
+        .online_generation = 1U,
+        .kind = XIAOTAI_CLOUD_SERVICE_CALL_INCOMING,
+        .room_id = "room-c2-p0",
+        .caller_id = "peer-c2-p0",
+        .video = false,
+    };
+    assert(xiaotai_live_feed_call_signal(&inc) == XIAOTAI_OK);
+    owner_ping_only();
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_RINGING);
+    const uint64_t call_gen = snap_now().call.generation;
+
+    const xiaotai_ui_request_t ans = make_req(XIAOTAI_UI_ANSWER, call_gen);
+    assert(xiaotai_ui_post(&ans) == XIAOTAI_OK);
+    /* Give owner loop a few pings to process RETURN_REQUESTED and hit BUSY RTC_IDLE. */
+    for (unsigned i = 0U; i < 6U; ++i) owner_ping_only();
+    assert(snap_now().ai.state == XIAOTAI_UI_SESSION_IDLE);
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_ANSWERING);
+    assert(!xiaotai_lease_idle());
+
+    /* Defense-in-depth: premature xiaotai_live_complete_handover while call_lease is STILL
+     * ungranted (fg_lease held for BUSY drain) MUST NOT enter CONNECTING/TALKING! */
+    assert(xiaotai_live_complete_handover(call_gen, XIAOTAI_OK) == XIAOTAI_OK);
+    owner_ping_only();
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_ANSWERING);
+
+    /* Unblock SEND_CMD -> ai_io_worker runs live_sess_drain_cancelled_rtc_worker().
+     * Owner MUST release fg_lease, framework grants call_lease, call reaches TALKING,
+     * and after HANGUP all leases MUST be 100% idle (NOT wedged in recovering!). */
+    xiaotai_signal_give(&g_cloud.cmd_release);
+    settle();
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
+
+    /* Advance past 3s to prove fg_lease was genuinely returned (never reclaimed/wedged!). */
+    int64_t advance = 3200000LL;
+    assert(xiaotai_run(lease_probe_advance_owner, &advance) == XIAOTAI_OK);
+    settle();
+
+    view_post(XIAOTAI_UI_HANGUP, call_gen);
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_IDLE);
+    assert(xiaotai_lease_idle());
+
+    /* Subsequent session must acquire leases cleanly (not permanently BUSY). */
+    view_post(XIAOTAI_UI_VIEW_OPEN, 0U);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE);
+    view_post(XIAOTAI_UI_VIEW_CLOSE, snap_now().view.generation);
+    assert(xiaotai_lease_idle());
+
+    g_cloud.cmd_sigs_ready = false;
+    xiaotai_signal_deinit(&g_cloud.cmd_entered);
+    xiaotai_signal_deinit(&g_cloud.cmd_release);
+    puts("  [pass] b2_2_c2_p0_worker_drain_keeps_fg_lease_and_gates_call_lease");
+}
+
+static void test_b2_2_c2_p1_1_answer_reads_authoritative_returning_snapshot(void)
+{
+    /* P1-1: Active live_view + incoming call RINGING. Hold owner and queue [AI_START, ANSWER]:
+     * owner_drain_queue() runs both in the same owner turn before owner_loop() can dispatch
+     * queued XIAOTAI_LEASE_RETURN_REQUESTED:
+     *   1) AI_START calls xiaotai_lease_request("ai") -> framework sets view.returning != 0
+     *      and queues RETURN_REQUESTED(view) on the lease FIFO.
+     *   2) ANSWER immediately cancels ai waiter and calls xiaotai_lease_request("call") ->
+     *      returns XIAOTAI_ERR_BUSY while local g_live.fg_lease.returning is STILL false!
+     * request_answer_lease_owner MUST query xiaotai_lease_snapshot(fg_key), observe
+     * returning != 0, wait for view teardown, and complete ANSWER -> TALKING (NOT
+     * HANDOVER_FAILED!). */
+    boot_env(500U, 500U);
+    assert(xiaotai_signal_init(&g_ai313_owner_entered) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&g_ai313_owner_release) == XIAOTAI_OK);
+
+    view_post(XIAOTAI_UI_VIEW_OPEN, 0U);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE);
+
+    const xiaotai_cloud_service_call_signal inc = {
+        .online_generation = 1U,
+        .kind = XIAOTAI_CLOUD_SERVICE_CALL_INCOMING,
+        .room_id = "room-c2-p1-1",
+        .caller_id = "peer-c2-p1-1",
+        .video = false,
+    };
+    assert(xiaotai_live_feed_call_signal(&inc) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE);
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_RINGING);
+    const uint64_t call_gen = snap_now().call.generation;
+
+    assert(xiaotai_run(ai313_hold_owner_job, NULL) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&g_ai313_owner_entered, 2000U));
+
+    const xiaotai_ui_request_t req_ai = make_req(XIAOTAI_UI_AI_START, 0U);
+    const xiaotai_ui_request_t req_ans = make_req(XIAOTAI_UI_ANSWER, call_gen);
+    assert(xiaotai_ui_post(&req_ai) == XIAOTAI_OK);
+    assert(xiaotai_ui_post(&req_ans) == XIAOTAI_OK);
+
+    xiaotai_signal_give(&g_ai313_owner_release);
+    settle();
+
+    const xiaotai_ui_snapshot_t s = snap_now();
+    assert(s.view.state == XIAOTAI_UI_SESSION_IDLE);
+    assert(s.call.state == XIAOTAI_UI_CALL_TALKING);
+
+    view_post(XIAOTAI_UI_HANGUP, call_gen);
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_IDLE && xiaotai_lease_idle());
+
+    xiaotai_signal_deinit(&g_ai313_owner_entered);
+    xiaotai_signal_deinit(&g_ai313_owner_release);
+    puts("  [pass] b2_2_c2_p1_1_answer_reads_authoritative_returning_snapshot");
+}
+
+static void test_b2_2_c2_p1_2_ai_stop_holds_lease_until_end_and_idle(void)
+{
+    /* P1-2: AI_STOP with handshake acked enqueues async LIVE_AI_IO_END_AND_STOP.
+     * fg_lease MUST remain held (!xiaotai_lease_idle()) while end_session is still
+     * in flight AND while RTC_IDLE returns BUSY, and only confirm_return once both
+     * LIVE_AI_IO_END_AND_STOP and RTC_IDLE truly complete! */
+    boot_env(500U, 500U);
+    g_cloud.auto_ai_handshake = true;
+    assert(xiaotai_signal_init(&g_cloud.cmd_entered) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&g_cloud.cmd_release) == XIAOTAI_OK);
+    g_cloud.cmd_sigs_ready = true;
+
+    view_post(XIAOTAI_UI_AI_START, 0U);
+    assert(snap_now().ai.state == XIAOTAI_UI_SESSION_ACTIVE);
+    assert(!xiaotai_lease_idle());
+    const uint64_t ai_gen = snap_now().ai.generation;
+
+    g_cloud.pause_cmd_substr = "end_session";
+    const xiaotai_ui_request_t stop_req = make_req(XIAOTAI_UI_AI_STOP, ai_gen);
+    assert(xiaotai_ui_post(&stop_req) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&g_cloud.cmd_entered, 2000U));
+    owner_ping_only();
+
+    /* While LIVE_AI_IO_END_AND_STOP is blocked in flight, fg_lease MUST NOT be returned! */
+    assert(!xiaotai_lease_idle());
+
+    /* Also keep RTC_IDLE BUSY when end_session finishes: fg_lease MUST stay held! */
+    g_cloud.rtc_idle_err = XIAOTAI_ERR_BUSY;
+    xiaotai_signal_give(&g_cloud.cmd_release);
+    xiaotai_delay_ms(120U);
+    owner_ping_only();
+    assert(!xiaotai_lease_idle());
+
+    /* Once RTC_IDLE succeeds, owner confirms return and framework becomes idle. */
+    g_cloud.rtc_idle_err = XIAOTAI_OK;
+    const int64_t dl = xiaotai_time_us() + 2000000LL;
+    while (!xiaotai_lease_idle() && xiaotai_time_us() < dl) xiaotai_delay_ms(10U);
+    settle();
+    assert(snap_now().ai.state == XIAOTAI_UI_SESSION_IDLE);
+    assert(xiaotai_lease_idle());
+
+    g_cloud.cmd_sigs_ready = false;
+    xiaotai_signal_deinit(&g_cloud.cmd_entered);
+    xiaotai_signal_deinit(&g_cloud.cmd_release);
+    puts("  [pass] b2_2_c2_p1_2_ai_stop_holds_lease_until_end_and_idle");
+}
+
 int main(int argc, char **argv)
 {
     const char *only = argc > 1 ? argv[1] : NULL;
@@ -6282,6 +6480,9 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "b2_2_memo2")) test_b2_2_memo2_bus_backlog_gt80ms_terminal_order();
     if (!only || !strcmp(only, "b2_2_memo3")) test_b2_2_memo3_room_closed_or_cancel_during_token_window();
     if (!only || !strcmp(only, "b2_2_memo7")) test_b2_2_memo7_actions25_26_drain_and_late_call_guard();
+    if (!only || !strcmp(only, "b2_2_c2_p0")) test_b2_2_c2_p0_worker_drain_keeps_fg_lease_and_gates_call_lease();
+    if (!only || !strcmp(only, "b2_2_c2_p1_1")) test_b2_2_c2_p1_1_answer_reads_authoritative_returning_snapshot();
+    if (!only || !strcmp(only, "b2_2_c2_p1_2")) test_b2_2_c2_p1_2_ai_stop_holds_lease_until_end_and_idle();
     xiaotai_live_reset();
     xiaotai_framework_reset();
     xiaotai_signal_deinit(&s_settled);
