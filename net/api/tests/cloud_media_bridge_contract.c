@@ -1,15 +1,32 @@
 // SPDX-License-Identifier: MIT
 #include "xiaotai/cloud_media_bridge.h"
+#include "xiaotai/rtc_backend.h"
+
+#ifdef __cplusplus
+#include <type_traits>
+#define CHECK static_assert
+#define CHECK_TYPE(expr, type) static_assert(std::is_same_v<decltype(expr), type>, #expr)
+#else
+#define CHECK _Static_assert
+#define CHECK_TYPE(expr, type) _Static_assert(_Generic((expr), type: 1, default: 0), #expr)
+#endif
 
 typedef xiaotai_cloud_media_bridge_options Options;
 typedef xiaotai_err_t (*Bind)(xiaotai_cloud_service_session *, uint64_t, const Options *,
                               xiaotai_frame_sink_t *);
+typedef xiaotai_err_t (*BindAudio)(xiaotai_cloud_service_session *, uint64_t, const Options *,
+                                   xiaotai_media_audio_pair_t, xiaotai_frame_sink_t *);
+typedef xiaotai_frame_result_t (*Take)(uint64_t, xiaotai_frame_kind_t, xiaotai_frame_sink_t);
 
-_Static_assert(_Generic(&xiaotai_cloud_media_bridge_bind, Bind: 1, default: 0), "Binding signature");
-_Static_assert(_Generic(((Options *)0)->downlink, xiaotai_frame_sink_t: 1, default: 0),
-               "Downlink accepts the standard frame sink");
-_Static_assert(_Generic(&xiaotai_media_submit, xiaotai_frame_sink_t: 1, default: 0),
-               "Downlink can feed the media pipeline directly");
-_Static_assert(_Generic(&xiaotai_media_take,
-                        xiaotai_frame_result_t (*)(uint64_t, xiaotai_frame_kind_t, xiaotai_frame_sink_t): 1,
-                        default: 0), "Uplink passes a sink directly to take");
+CHECK_TYPE(&xiaotai_cloud_media_bridge_bind, Bind);
+CHECK_TYPE(&xiaotai_cloud_media_bridge_bind_audio_profile, BindAudio);
+CHECK_TYPE(((Options *)0)->downlink, xiaotai_frame_sink_t);
+CHECK_TYPE(&xiaotai_media_submit, xiaotai_frame_sink_t);
+CHECK_TYPE(&xiaotai_media_take, Take);
+CHECK_TYPE(((xiaotai_rtc_frame_t *)0)->codec, uint8_t);
+CHECK_TYPE(((xiaotai_rtc_caps_t *)0)->alaw_16k_up_opus_16k_down, bool);
+CHECK(XIAOTAI_RTC_AUDIO_PCMA_8K == 0, "legacy audio uses codec zero");
+CHECK(XIAOTAI_RTC_VIDEO_NONE == 0 && XIAOTAI_RTC_VIDEO_H264 == 1 && XIAOTAI_RTC_VIDEO_MJPEG == 2,
+      "legacy video codecs");
+CHECK(XIAOTAI_RTC_AUDIO_ALAW_16K == 3 && XIAOTAI_RTC_AUDIO_OPUS_16K == 4,
+      "directional audio must not alias a legacy video codec");

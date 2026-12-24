@@ -600,9 +600,17 @@ static xiaotai_err_t send_frame(void *self, xiaotai_rtc_conn_t c, const xiaotai_
     if (fail_send)
         return XIAOTAI_FAIL;
     assert(n && f->timestamp_ms == 123);
-    if (f->media == XIAOTAI_RTC_MEDIA_AUDIO)
-        assert(f->stream == 3 && n == 160 && data[0] == 42);
-    else if (!f->key)
+    if (f->media == XIAOTAI_RTC_MEDIA_AUDIO) {
+        assert(f->stream == 3 && n == 160 && data[0] == 42 && f->codec == XIAOTAI_RTC_AUDIO_PCMA_8K);
+        /* Same stream, connection and PCMA-sized payload. Only the codec differs. */
+        unsigned before = received;
+        xiaotai_rtc_frame_t other = *f;
+        other.codec = XIAOTAI_RTC_AUDIO_ALAW_16K;
+        up.on_frame(up.ctx, c, &other, data, n);
+        other.codec = XIAOTAI_RTC_AUDIO_OPUS_16K;
+        up.on_frame(up.ctx, c, &other, data, n);
+        assert(received == before);
+    } else if (!f->key)
         assert(f->stream == 9 && f->codec == XIAOTAI_RTC_VIDEO_H264 &&
                n == sizeof delta_frame && !memcmp(data, delta_frame, n));
     else
@@ -1221,6 +1229,14 @@ static void bridge_cases(Session *s)
     assert(!CS(rtc_send_command)(s, 32, UINT32_MAX, NULL, 0));
     assert(CS(rtc_send_command)(s, 32, 0, data, 2049) == XIAOTAI_ERR_INVALID_SIZE);
     assert(sink(31, &a) == XIAOTAI_FRAME_INACTIVE);
+    /* The default binding must reject other tags even at the PCMA length. */
+    xiaotai_media_frame_t wrong = a;
+    wrong.format = XIAOTAI_FRAME_ALAW_16K;
+    assert(sink(32, &wrong) == XIAOTAI_FRAME_INVALID);
+    wrong.size = XIAOTAI_ALAW_16K_UP_BYTES;
+    assert(sink(32, &wrong) == XIAOTAI_FRAME_INVALID);
+    wrong.format = XIAOTAI_FRAME_OPUS_16K;
+    assert(sink(32, &wrong) == XIAOTAI_FRAME_INVALID);
     a.size--;
     assert(sink(32, &a) == XIAOTAI_FRAME_INVALID);
     a.size++;

@@ -245,6 +245,12 @@ media_contracts=(-I"$repo_dir/core/media/include" -Wall -Wextra -Werror -fsyntax
                  "$repo_dir/core/media/tests/control_contract.c" "$repo_dir/core/media/tests/frame_contract.c")
 cc -std=c11 "${media_contracts[@]}"
 c++ -std=c++17 -x c++ "${media_contracts[@]}"
+# Compile the RTC frame bridge against the standard frame API, without a vendor SDK.
+bridge_contract=(-I"$repo_dir/net/api/include" -I"$repo_dir/net/rtc/include" -I"$repo_dir/core/media/include"
+                 -I"$repo_dir/port/include" -Wall -Wextra -Werror -fsyntax-only
+                 "$repo_dir/net/api/tests/cloud_media_bridge_contract.c")
+cc -std=c11 "${bridge_contract[@]}"
+c++ -std=c++17 -x c++ "${bridge_contract[@]}"
 # 3.0 layer boundaries: layout, dependency matrix, iron rules, ledger, manifests, skills and public docs.
 python3 "$repo_dir/tools/check_3_0_boundaries.py"
 python3 "$repo_dir/tools/tests/test_check_3_0_boundaries.py"

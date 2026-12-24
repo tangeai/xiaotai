@@ -36,12 +36,32 @@ typedef struct {
  * 其他故障 FAILED。不部分接纳、不隐式重试。上行接纳后的发送失败按 RTC
  * 故障结束并排空，不能静默丢弃后继续发依赖帧。下行由④a同步调用 downlink，
  * 按实际格式和流号匹配，保留时间戳与关键帧标记。不支持的帧、未挂载或接收
- * 失败均整帧丢弃。PCMA 上行 160 字节、下行 1..320 字节。H.264 首帧以及
- * 丢帧后须从带参数集的关键帧恢复，MJPEG 每帧均为关键帧。 */
+ * 失败均整帧丢弃。此入口固定使用 8 kHz PCMA，上行 160 字节、下行 1..320 字节。
+ * H.264 首帧以及丢帧后须从带参数集的关键帧恢复，MJPEG 每帧均为关键帧。 */
 xiaotai_err_t xiaotai_cloud_media_bridge_bind(
     xiaotai_cloud_service_session *s,
     uint64_t generation,
     const xiaotai_cloud_media_bridge_options *options,
+    xiaotai_frame_sink_t *out_uplink);
+
+/* 与 bind 共用一次绑定机会、线程、代次、借用、排空和视频规则。
+ * 按值固定本代格式，装配方须与同代媒体管线选择一致。零值等同 bind。
+ * 格式不改变流号、订阅、设备能力上报或会话模式，不开启已禁用的方向。
+ *
+ * 非默认组合仅允许单声道 16 kHz A-law 上行 / Opus 下行，每帧 20 ms。
+ * 在 READY 后绑定。后端能力快照尚未就绪返回 BUSY，未明确支持该组合
+ * 返回 NOT_SUPPORTED，不得降级。未知值或混搭返回 INVALID_ARG。
+ * 失败清空可写的 out_uplink，不占用绑定机会，不改变已存在的绑定。
+ *
+ * 音频 key 必须为 false。上行只接收本代上行标记，FRAME_ALAW_16K
+ * 恰为 320 字节，错标或错长在入队前返回 FRAME_INVALID。下行同时匹配
+ * 连接、流号和实际编码，不符则整帧丢弃。FRAME_OPUS_16K 原样转交一个
+ * 非空变长包，解码时长由④b校验。不得按字节数推断编码或改标。 */
+xiaotai_err_t xiaotai_cloud_media_bridge_bind_audio_profile(
+    xiaotai_cloud_service_session *s,
+    uint64_t generation,
+    const xiaotai_cloud_media_bridge_options *options,
+    xiaotai_media_audio_pair_t formats,
     xiaotai_frame_sink_t *out_uplink);
 
 #ifdef __cplusplus
