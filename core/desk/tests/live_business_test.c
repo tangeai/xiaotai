@@ -2723,7 +2723,7 @@ static void drain_reset_thread(void *arg)
 static uint8_t wx_dir, sub_video;
 static uint64_t wx_attempt, occupied_attempt, valid_invite;
 static xiaotai_cloud_service_session *attempt_owner;
-static unsigned cancel_busy;
+static unsigned cancel_busy, wx_calls;
 static atomic_uint wx_cancel_count;
 static atomic_uint wx_reject_count;
 static unsigned reject_busy;
@@ -2739,6 +2739,7 @@ static xiaotai_err_t wx_call(xiaotai_cloud_service_session *cs, const xiaotai_cl
                              uint8_t dir, uint64_t attempt)
 {
     assert(cs && !strcmp(c->name, "First") && attempt);
+    ++wx_calls;
     if (occupied_attempt) return XIAOTAI_ERR_BUSY;
     occupied_attempt = attempt;
     attempt_owner = cs;
@@ -2760,6 +2761,7 @@ static xiaotai_err_t wx_access(xiaotai_cloud_service_session *cs, xiaotai_cloud_
 static xiaotai_err_t wx_cancel(xiaotai_cloud_service_session *cs, uint64_t attempt)
 {
     assert(cs == attempt_owner && wx_attempt == attempt);
+    if (atomic_load(&g_cloud.business_held)) return XIAOTAI_ERR_BUSY;
     if (cancel_busy) {
         --cancel_busy;
         return XIAOTAI_ERR_BUSY;
@@ -2827,7 +2829,7 @@ static void install_extensions(void *ctx)
     media.get_video_capabilities = query_caps;
     xiaotai_live_set_media(&media);
     g_media.preferred = XIAOTAI_VIDEO_OFF;
-    occupied_attempt = valid_invite = cancel_busy = 0;
+    occupied_attempt = valid_invite = cancel_busy = wx_calls = 0;
     wx_attempt = sub_video = wx_cancel_count = wx_reject_count = 0;
     const xiaotai_cloud_service_contact_stats stats = {
         .has_first_wechat = true, .wechat = 1, .dropped = 1, .first_wechat.name = "First"};
@@ -2982,6 +2984,61 @@ static void test_offline_reject(void)
     reject_busy = 2;
     xiaotai_live_reset();
     assert(wx_reject_count == 2 && !valid_invite);
+}
+
+static void post_while_subscribing(uint8_t action, uint64_t gen)
+{
+    const xiaotai_ui_request_t req = make_req(action, gen);
+    assert(!xiaotai_ui_post(&req));
+    assert(!xiaotai_run(on_settled, NULL));
+    assert(xiaotai_signal_take(&s_settled, 500));
+    assert(atomic_load(&g_cloud.business_held));
+}
+
+static void test_wechat_redial_during_cancel(void)
+{
+    boot_env(1000, 1000);
+    test_caps = (xiaotai_media_video_capabilities_t){.up_mask = 4, .down_mask = 2, .duplex_mask = 4};
+    install_extensions(&g_cloud);
+    assert(!xiaotai_signal_init(&g_cloud.sub_audio_entered));
+    assert(!xiaotai_signal_init(&g_cloud.sub_audio_release));
+    g_cloud.sub_audio_sigs_ready = g_cloud.block_sub_audio = g_cloud.simulate_business_slot = true;
+    view_post(XIAOTAI_UI_WECHAT_VIDEO_DIAL, snap_now().contacts_generation);
+    const uint64_t first = wx_attempt;
+    wx_reply(XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED, first, 17, true);
+    assert(snap_now().call.video);
+    const xiaotai_cloud_service_rtc_command_event cmd = {
+        .generation = g_cloud.last_rtc_gen, .word = 0x2000, .size = 2, .data = "{}"};
+    assert(!xiaotai_live_feed_rtc_command(&cmd));
+    assert(xiaotai_signal_take(&g_cloud.sub_audio_entered, 1500));
+    post_while_subscribing(XIAOTAI_UI_HANGUP, first);
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_IDLE && occupied_attempt == first);
+
+    assert(!xiaotai_live_set_contacts(NULL, 0));
+    post_while_subscribing(XIAOTAI_UI_WECHAT_AUDIO_DIAL, snap_now().contacts_generation);
+    xiaotai_ui_wechat_view_t guide;
+    assert(!xiaotai_ui_wechat_view(snap_now().revision, &guide) && guide.guide);
+    assert(snap_now().call.end_reason != XIAOTAI_UI_CLOUD_FAILED && wx_calls == 1);
+
+    const xiaotai_cloud_service_contact_stats stats = {
+        .has_first_wechat = true, .wechat = 1, .first_wechat.name = "First"};
+    assert(!xiaotai_live_set_book(NULL, 0, &stats));
+    post_while_subscribing(XIAOTAI_UI_WECHAT_VIDEO_DIAL, snap_now().contacts_generation);
+    const xiaotai_ui_call_t failed = snap_now().call;
+    assert(failed.state == XIAOTAI_UI_CALL_IDLE && failed.generation > first);
+    assert(failed.end_reason == XIAOTAI_UI_CLOUD_FAILED && wx_calls == 1 && !wx_cancel_count);
+
+    xiaotai_signal_give(&g_cloud.sub_audio_release);
+    settle();
+    const int64_t deadline = xiaotai_time_us() + 1000000;
+    while (!wx_cancel_count && xiaotai_time_us() < deadline) xiaotai_delay_ms(10);
+    assert(wx_cancel_count == 1 && !occupied_attempt && wx_calls == 1);
+    xiaotai_signal_deinit(&g_cloud.sub_audio_entered);
+    xiaotai_signal_deinit(&g_cloud.sub_audio_release);
+    g_cloud.sub_audio_sigs_ready = false;
+    view_post(XIAOTAI_UI_WECHAT_VIDEO_DIAL, snap_now().contacts_generation);
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_DIALING && wx_attempt > failed.generation && wx_calls == 2);
+    view_post(XIAOTAI_UI_HANGUP, wx_attempt);
 }
 
 static void test_offline_cancel(void)
@@ -3471,6 +3528,7 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "ai_wx_reset")) test_reset_ringing_with_ai_before_ready();
     if (!only || !strcmp(only, "reject_wx")) test_offline_reject();
     if (!only || !strcmp(only, "busy_wx")) test_drain_reset(WX_REJECT);
+    if (!only || !strcmp(only, "redial_wx")) test_wechat_redial_during_cancel();
     if (!only || !strcmp(only, "offline_wx")) test_offline_cancel();
     if (!only || !strcmp(only, "extensions")) {
         test_extensions();

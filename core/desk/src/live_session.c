@@ -3130,10 +3130,8 @@ static void publish_dial_failure(uint64_t gen)
 static void start_dial_owner(uint64_t book_gen, uint16_t index, uint8_t action)
 {
     const bool wechat = action == XIAOTAI_UI_WECHAT_AUDIO_DIAL || action == XIAOTAI_UI_WECHAT_VIDEO_DIAL;
-    if (wechat && flush_voip_cancel() == XIAOTAI_ERR_BUSY) {
-        arm_drain_retry_owner();
-        return;
-    }
+    const bool cancel_busy = wechat && flush_voip_cancel() == XIAOTAI_ERR_BUSY;
+    if (cancel_busy) arm_drain_retry_owner();
     bool video = action != XIAOTAI_UI_DIAL && action != XIAOTAI_UI_WECHAT_AUDIO_DIAL;
     char peer_id[65] = {0};
     char peer_name[65] = {0};
@@ -3170,6 +3168,11 @@ static void start_dial_owner(uint64_t book_gen, uint16_t index, uint8_t action)
     const uint64_t gen = live_alloc_gen_locked();
     const video_query_t query = video ? live_media_ops()->get_preferred_video_mode : NULL;
     live_lock_release();
+
+    if (cancel_busy) {
+        publish_dial_failure(gen);
+        return;
+    }
 
     uint8_t up = 0, down = 0;
     if (video) live_video_pair(caps, action != XIAOTAI_UI_DEVICE_VIDEO_SENDONLY, &up, &down);
