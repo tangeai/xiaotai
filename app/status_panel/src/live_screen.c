@@ -553,7 +553,7 @@ static void build_view(const xiaotai_live_screen_t *s, const xiaotai_ui_snapshot
                 if (!xiaotai_ui_wechat_view(snap->revision, &wx) && wx.guide)
                     set_line(v, 3U, XIAOTAI_LIVE_INK_BAD, "请用微信扫码，在小程序授权联系人");
                 else if (s->dial_failed)
-                    set_line(v, 0U, XIAOTAI_LIVE_INK_BAD, dial_failure);
+                    set_line(v, 0U, XIAOTAI_LIVE_INK_BAD, "呼叫失败，请稍后再拨");
                 set_button(v, 1U, "微信视频", BTN_WECHAT_VIDEO, false, false);
                 set_button(v, 2U, "微信语音", BTN_WECHAT_AUDIO, false, false);
             }
@@ -802,6 +802,8 @@ xiaotai_err_t xiaotai_live_screen_draw_snapshot(xiaotai_live_screen_t *screen, c
 
     if (snap->contacts_generation != screen->last_snapshot.contacts_generation ||
         (snap->device_count > 0U && screen->contacts_from >= snap->device_count)) {
+        /* Identical home buttons can target a different contact after refresh. */
+        if (!screen->page) screen->drawn = false;
         screen->contacts_from = 0U;
         screen->held_dial = BTN_NONE;
     }

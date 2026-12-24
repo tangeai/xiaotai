@@ -943,6 +943,16 @@ static void test_mid_frame_busy_blocks_stale_touch(void)
     assert(!xiaotai_live_ui_poll_input(&screen, NULL, &acted) && acted);
     assert(!xiaotai_live_ui_poll_input(&screen, NULL, &acted) && !acted);
     assert(g_post_count == 2 && g_last_post.action == XIAOTAI_UI_WECHAT_VIDEO_DIAL);
+
+    /* Identical buttons may now target a different first contact. */
+    g_next_input.down = false;
+    assert(!xiaotai_live_ui_poll_input(&screen, NULL, &acted) && !acted);
+    ++g_snap.contacts_generation;
+    g_strip10_busy_once_fired = false;
+    assert(xiaotai_live_screen_draw(&screen, &painted) == XIAOTAI_ERR_BUSY);
+    g_next_input.down = true;
+    assert(!xiaotai_live_ui_step(&screen, &painted, &acted) && painted && !acted);
+    assert(!xiaotai_live_ui_poll_input(&screen, NULL, &acted) && !acted && g_post_count == 2);
     xiaotai_live_ui_reset();
 }
 
@@ -1126,7 +1136,7 @@ int main(void)
     ++g_snap.call.generation;
     g_snap.call.end_reason = XIAOTAI_UI_CLOUD_FAILED;
     assert(!xiaotai_live_screen_draw(&screen, &painted) && painted);
-    assert(strstr(screen.shown.lines[0].text, "呼叫失败"));
+    assert(!strcmp(screen.shown.lines[0].text, "呼叫失败，请稍后再拨"));
     ++g_snap.revision;
     assert(!xiaotai_live_screen_draw(&screen, &painted) && !painted);
     assert(!xiaotai_live_screen_touch(&screen, W / 2U, row_y, &hit) && hit);
