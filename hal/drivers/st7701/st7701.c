@@ -200,19 +200,20 @@ static xiaotai_err_t release_handles(st7701_t *d)
         else if (first == XIAOTAI_OK) first = e;
     }
     if (d->bl_pwm) {
-        /* For active-low backlight, port pwm->close() stops the pin LOW
-         * (pins_idf.c bus_wave_stop). Immediately drive HIGH via GPIO and then
-         * release GPIO (gpio_reset_pin) so the pin is never left driven LOW. */
+        /* Park PWM at the OFF idle level BEFORE closing PWM (active-low: 100%
+         * = idle HIGH; active-high: 0% = idle LOW) so teardown never drives
+         * an active-low backlight LOW-then-HIGH, and propagate every error
+         * without swallowing failures. */
+        if (d->cfg.backlight_hz > 0u) {
+            uint32_t off_duty = d->cfg.backlight_active_low ? 1000000u : 0u;
+            uint32_t ahz = 0u, appm = 0u;
+            xiaotai_err_t pe = d->pwm_ops->set(d->bl_pwm, d->cfg.backlight_hz, off_duty, &ahz, &appm);
+            if (pe == XIAOTAI_OK && (!ahz || appm != off_duty)) pe = XIAOTAI_ERR_INVALID_RESPONSE;
+            if (pe != XIAOTAI_OK && first == XIAOTAI_OK) first = pe;
+        }
         xiaotai_err_t e = d->pwm_ops->close(d->bl_pwm);
         if (e == XIAOTAI_OK) {
             d->bl_pwm = NULL;
-            if (d->cfg.backlight_active_low && d->cfg.backlight_pin >= 0 && d->gpio_ops) {
-                xiaotai_gpio_t *safe_off = NULL;
-                if (d->gpio_ops->open((uint32_t)d->cfg.backlight_pin, XIAOTAI_GPIO_OUTPUT, 1u,
-                                      0u, &safe_off) == XIAOTAI_OK && safe_off) {
-                    (void)d->gpio_ops->close(safe_off);
-                }
-            }
         } else if (first == XIAOTAI_OK) {
             first = e;
         }

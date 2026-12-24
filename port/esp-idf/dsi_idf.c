@@ -19,8 +19,11 @@
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_ldo_regulator.h"
+#include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+
+static const char *const DSI_TAG = "xiaotai_dsi";
 
 enum {
     DSI_ENDPOINTS = 1,
@@ -390,16 +393,41 @@ static xiaotai_err_t disp_open(const xiaotai_stream_config_t *cfg, xiaotai_strea
     }
     if (err != ESP_OK) {
         /* ESP-IDF v6.1.1 esp_lcd_panel_dpi.c refuses esp_lcd_panel_del() while
-         * DMA2D is still enabled; disable DMA2D before deleting the panel. */
-        if (panel && dma2d_enabled) (void)esp_lcd_dpi_panel_disable_dma2d(panel);
-        if (panel) (void)esp_lcd_panel_del(panel);
-        if (slot->done_sem) {
-            vSemaphoreDelete(slot->done_sem);
-            slot->done_sem = NULL;
+         * DMA2D is still enabled; disable DMA2D before deleting the panel. If
+         * either teardown step fails, log the error and retain the live panel
+         * and slot state instead of blindly clearing them so hardware is never
+         * reopened or its DSI bus closed beneath an un-released panel. */
+        bool rollback_ok = true;
+        if (panel && dma2d_enabled) {
+            esp_err_t de = esp_lcd_dpi_panel_disable_dma2d(panel);
+            if (de == ESP_OK) {
+                dma2d_enabled = false;
+            } else {
+                ESP_LOGE(DSI_TAG, "disp_open rollback: disable_dma2d failed (err=%d)", (int)de);
+                rollback_ok = false;
+            }
         }
-        if (bus_registry_lock() == XIAOTAI_OK) {
-            slot->disp_open = false;
-            bus_registry_unlock();
+        if (panel && rollback_ok) {
+            esp_err_t pe = esp_lcd_panel_del(panel);
+            if (pe == ESP_OK) {
+                panel = NULL;
+            } else {
+                ESP_LOGE(DSI_TAG, "disp_open rollback: panel_del failed (err=%d)", (int)pe);
+                rollback_ok = false;
+            }
+        }
+        if (rollback_ok) {
+            if (slot->done_sem) {
+                vSemaphoreDelete(slot->done_sem);
+                slot->done_sem = NULL;
+            }
+            if (bus_registry_lock() == XIAOTAI_OK) {
+                slot->disp_open = false;
+                bus_registry_unlock();
+            }
+        } else {
+            slot->dpi_panel = panel;
+            slot->dma2d_enabled = dma2d_enabled;
         }
         return map_esp_err(err);
     }
@@ -448,8 +476,9 @@ static xiaotai_err_t disp_submit(xiaotai_stream_t *stream, const uint8_t *input,
         return XIAOTAI_ERR_INVALID_ARG;
 
     const uint64_t row_bytes = (uint64_t)info->width * 2ULL;
-    const uint64_t stride = info->stride != 0u ? (uint64_t)info->stride : row_bytes;
-    if (stride < row_bytes) return XIAOTAI_ERR_INVALID_ARG;
+    if (info->stride == 0u || (uint64_t)info->stride < row_bytes)
+        return XIAOTAI_ERR_INVALID_ARG;
+    const uint64_t stride = (uint64_t)info->stride;
     if (stride > (uint64_t)DSI_DISPLAY_MAX_BYTES / (uint64_t)info->height)
         return XIAOTAI_ERR_INVALID_SIZE;
     const uint64_t expected_bytes = stride * (uint64_t)info->height;

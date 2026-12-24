@@ -18,6 +18,7 @@
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_ldo_regulator.h"
+#include "esp_log.h"
 #include "xiaotai/port/display.h"
 #include "xiaotai/port/dsi.h"
 #include "xiaotai/port/os.h"
@@ -90,7 +91,15 @@ static struct {
     esp_err_t panel_init_err;
     esp_err_t draw_err;
     esp_err_t del_dpi_err;
+    unsigned log_errors;
 } s_dsi_mock;
+
+void dsi_test_record_log_error(const char *tag, const char *fmt, ...)
+{
+    (void)tag;
+    (void)fmt;
+    ++s_dsi_mock.log_errors;
+}
 
 static int s_ldo_token, s_bus_token, s_io_token, s_dpi_token;
 
@@ -511,13 +520,15 @@ static void test_dsi_and_ldo3(void)
     /* DSI control cannot close while display stream is scanning */
     assert(dsi->close(h) == XIAOTAI_ERR_BUSY);
 
-    /* P1 regression: stride/bytes integer overflow and boundary rejections */
+    /* P1 regression: stride==0, stride<row_bytes, and bytes/capacity overflow rejections */
     uint16_t pixels[4] = {0xF800, 0x07E0, 0x001F, 0xFFFF};
     xiaotai_job_t *job = NULL;
     xiaotai_buffer_t bad = {
         .struct_size = sizeof(bad), .capacity = sizeof(pixels), .bytes = sizeof(pixels),
-        .stride = 2, .x = 0, .y = 0, .width = 2, .height = 2,
+        .stride = 0, .x = 0, .y = 0, .width = 2, .height = 2,
     };
+    assert(disp->submit(stream, (const uint8_t *)pixels, &bad, NULL, NULL, 0, &job) == XIAOTAI_ERR_INVALID_ARG);
+    bad.stride = 2;
     assert(disp->submit(stream, (const uint8_t *)pixels, &bad, NULL, NULL, 0, &job) == XIAOTAI_ERR_INVALID_ARG);
     bad.stride = UINT32_MAX;
     assert(disp->submit(stream, (const uint8_t *)pixels, &bad, NULL, NULL, 0, &job) == XIAOTAI_ERR_INVALID_SIZE);
@@ -620,6 +631,22 @@ static void test_dsi_and_ldo3(void)
     assert(dsi->close(h) == XIAOTAI_OK);
     assert(s_dsi_mock.io_live == 0 && s_dsi_mock.bus_live == 0 && s_dsi_mock.ldo_live == 0);
     assert(s_dsi_mock.ldo_acquires == s_dsi_mock.ldo_releases);
+
+    /* P1 regression: if disp_open() rollback itself fails (disable_dma2d fails),
+     * log ESP_LOGE and retain live panel/slot state instead of blindly clearing
+     * it so hardware cannot be reopened or DSI/LDO torn down underneath it. */
+    assert(dsi->open(0, &h) == XIAOTAI_OK && h != NULL);
+    s_dsi_mock.log_errors = 0;
+    s_dsi_mock.panel_init_err = ESP_FAIL;
+    s_dsi_mock.disable_dma2d_err = ESP_FAIL;
+    stream = NULL;
+    assert(disp->open(&scfg, &stream, &align) == XIAOTAI_FAIL && stream == NULL);
+    assert(s_dsi_mock.log_errors == 1u && s_dsi_mock.dma2d_enabled && s_dsi_mock.dpi_live == 1);
+    s_dsi_mock.panel_init_err = ESP_OK;
+    s_dsi_mock.disable_dma2d_err = ESP_OK;
+    /* Retained slot must reject both reopen and DSI bus close with BUSY. */
+    assert(disp->open(&scfg, &stream, &align) == XIAOTAI_ERR_BUSY && stream == NULL);
+    assert(dsi->close(h) == XIAOTAI_ERR_BUSY);
 }
 #else
 static void test_non_dsi_target(void)

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 /* L5 adapter contract tests for xiaotai_display_st7701_create()
  * (hal/drivers/include/xiaotai/drivers/display_st7701.h -> hal/adapters/display_st7701.c),
- * including first-frame backlight gate deferral, active-low startup safety,
- * delayed DMA callback pixel-borrow safety under ASan, and in-flight job
- * retention when cancel() fails. */
+ * covering full first-frame backlight gate (rejecting partial 2x2 strips),
+ * active-low startup safety, wait+cancel double-failure lock without infinite
+ * wait, refusal of secondary DMA submission & panel teardown while locked,
+ * and recovery once DMA drains. */
 #include "xiaotai/drivers/display_st7701.h"
 #include "xiaotai/hal.h"
 #include "xiaotai/port/display.h"
@@ -14,7 +15,6 @@
 #include "xiaotai_mem_host.h"
 
 #include <assert.h>
-#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,39 +24,19 @@ static struct {
     int dsi_live, disp_live, rst_live, bl_gpio_live, pwm_live;
     int bl_pin_level;
     int job_live;
-    unsigned dcs_count, submit_count, wait_count, cancel_count;
+    unsigned dcs_count, submit_count, wait_count, cancel_count, disp_close_count;
     uint32_t last_ppm;
+    uint32_t last_wait_ms;
     xiaotai_err_t disp_open_err;
     xiaotai_err_t submit_err;
     xiaotai_err_t wait_result;
     bool hide_display_cap;
     xiaotai_rect_t last_area;
 
-    /* P0 delayed DMA / cancel failure fault injection */
-    bool delayed_dma_mode;
-    const uint16_t *borrowed_pixels;
-    size_t borrowed_count;
-    bool dma_verified;
-    xiaotai_signal_t dma_done_sig;
-    pthread_t dma_thread;
-    bool dma_thread_active;
-    bool force_wait_fail;
-    bool force_cancel_fail;
+    /* Fault injection for wait + cancel double-failure lock */
+    xiaotai_err_t force_wait_err;
+    xiaotai_err_t force_cancel_err;
 } g;
-
-static void *mock_dma_reader(void *arg)
-{
-    (void)arg;
-    xiaotai_delay_ms(30);
-    bool ok = (g.borrowed_pixels != NULL && g.borrowed_count == 4u &&
-               g.borrowed_pixels[0] == 0x1111u && g.borrowed_pixels[3] == 0x4444u);
-    for (size_t i = 0; i < g.borrowed_count; ++i) {
-        if (g.borrowed_pixels[i] == 0xEEEEu) ok = false;
-    }
-    g.dma_verified = ok;
-    xiaotai_signal_give(&g.dma_done_sig);
-    return NULL;
-}
 
 static xiaotai_err_t m_dsi_open(uint32_t ep, xiaotai_dsi_t **out)
 {
@@ -120,6 +100,7 @@ static xiaotai_err_t m_pwm_open(uint32_t pin, xiaotai_pwm_t **out)
     (void)pin;
     assert(g.bl_gpio_live == 0);
     g.bl_pin_level = 0;
+    g.last_ppm = 0u;
     ++g.pwm_live;
     *out = (xiaotai_pwm_t *)&s_pwm_tok;
     return XIAOTAI_OK;
@@ -137,7 +118,7 @@ static xiaotai_err_t m_pwm_close(xiaotai_pwm_t *p)
 {
     assert(p == (xiaotai_pwm_t *)&s_pwm_tok && g.pwm_live > 0);
     --g.pwm_live;
-    g.bl_pin_level = 0;
+    g.bl_pin_level = (g.last_ppm >= 1000000u) ? 1 : 0;
     return XIAOTAI_OK;
 }
 
@@ -155,36 +136,23 @@ static xiaotai_err_t m_disp_submit(xiaotai_stream_t *s, const uint8_t *in, const
                                    const uint8_t *ref, uint8_t *out, uint32_t cap, xiaotai_job_t **job)
 {
     assert(s == (xiaotai_stream_t *)&s_disp_tok && in && info && !ref && !out && cap == 0 && job);
+    assert(info->stride > 0u && info->stride == (uint32_t)info->width * 2u);
     assert(g.job_live == 0); /* Adapter must NEVER submit concurrently while an in-flight job exists */
     ++g.submit_count;
     g.last_area = (xiaotai_rect_t){(uint16_t)info->x, (uint16_t)info->y, (uint16_t)info->width, (uint16_t)info->height};
     if (g.submit_err != XIAOTAI_OK) return g.submit_err;
     g.job_live = 1;
-    if (g.delayed_dma_mode) {
-        g.borrowed_pixels = (const uint16_t *)in;
-        g.borrowed_count = info->bytes / sizeof(uint16_t);
-        g.dma_verified = false;
-        assert(pthread_create(&g.dma_thread, NULL, mock_dma_reader, NULL) == 0);
-        g.dma_thread_active = true;
-    }
     *job = (xiaotai_job_t *)&s_job_tok;
     return XIAOTAI_OK;
 }
 static xiaotai_err_t m_disp_wait(xiaotai_job_t *j, uint32_t ms, xiaotai_err_t *res, uint32_t *prod)
 {
     assert(j == (xiaotai_job_t *)&s_job_tok && g.job_live == 1 && res && prod);
+    /* Adapter must NEVER pass UINT32_MAX (infinite wait) on hardware fault. */
+    assert(ms != UINT32_MAX);
+    g.last_wait_ms = ms;
     ++g.wait_count;
-    if (g.force_wait_fail) return XIAOTAI_FAIL;
-    if (g.delayed_dma_mode) {
-        /* Bounded wait simulates timeout while DMA is still reading pixels;
-         * UINT32_MAX wait drains until the DMA thread finishes reading. */
-        if (ms != UINT32_MAX) return XIAOTAI_ERR_TIMEOUT;
-        assert(xiaotai_signal_take(&g.dma_done_sig, 2000));
-        g.job_live = 0;
-        *res = XIAOTAI_OK;
-        *prod = 0;
-        return XIAOTAI_OK;
-    }
+    if (g.force_wait_err != XIAOTAI_OK) return g.force_wait_err;
     g.job_live = 0;
     *res = g.wait_result;
     *prod = 0;
@@ -193,14 +161,9 @@ static xiaotai_err_t m_disp_wait(xiaotai_job_t *j, uint32_t ms, xiaotai_err_t *r
 static xiaotai_err_t m_disp_cancel(xiaotai_job_t *j, uint32_t ms)
 {
     assert(j == (xiaotai_job_t *)&s_job_tok && g.job_live == 1);
+    assert(ms != UINT32_MAX);
     ++g.cancel_count;
-    if (g.force_cancel_fail) return XIAOTAI_FAIL;
-    if (g.delayed_dma_mode) {
-        if (ms != UINT32_MAX) return XIAOTAI_ERR_TIMEOUT;
-        assert(xiaotai_signal_take(&g.dma_done_sig, 2000));
-        g.job_live = 0;
-        return XIAOTAI_OK;
-    }
+    if (g.force_cancel_err != XIAOTAI_OK) return g.force_cancel_err;
     g.job_live = 0;
     return XIAOTAI_OK;
 }
@@ -208,6 +171,9 @@ static xiaotai_err_t m_disp_close(xiaotai_stream_t *s, uint32_t ms)
 {
     (void)ms;
     assert(s == (xiaotai_stream_t *)&s_disp_tok && g.disp_live > 0);
+    /* Teardown must NEVER happen while hardware DMA still owns a pixel buffer! */
+    assert(g.job_live == 0);
+    ++g.disp_close_count;
     --g.disp_live;
     return XIAOTAI_OK;
 }
@@ -238,12 +204,38 @@ static const xiaotai_chip_cap_t *m_query(uint32_t id)
     }
 }
 
+typedef struct {
+    const xiaotai_display_t *disp;
+    bool present_before_fail;
+    bool set_released;
+    xiaotai_err_t present_err;
+    int64_t present_elapsed_us;
+} bind_ctx_t;
+
+static xiaotai_err_t failing_binder(void *arg, const xiaotai_display_handles_t *handles, bool *released)
+{
+    bind_ctx_t *ctx = (bind_ctx_t *)arg;
+    assert(handles && handles->panel == NULL && handles->touch == NULL && released);
+    /* Backlight must remain rejected before open_bound completes. */
+    assert(ctx->disp->set_backlight(ctx->disp->self, 50) == XIAOTAI_ERR_INVALID_STATE);
+    /* Reentrant open during open_bound must return BUSY. */
+    assert(ctx->disp->open(ctx->disp->self, NULL) == XIAOTAI_ERR_BUSY);
+    if (ctx->present_before_fail) {
+        static const uint16_t px[4] = {1, 2, 3, 4};
+        xiaotai_rect_t a = {0, 0, 2, 2};
+        int64_t pt0 = xiaotai_time_us();
+        ctx->present_err = ctx->disp->present(ctx->disp->self, &a, px);
+        ctx->present_elapsed_us = xiaotai_time_us() - pt0;
+    }
+    *released = ctx->set_released;
+    return XIAOTAI_FAIL;
+}
+
 int main(void)
 {
     xiaotai_mem_host_clear();
     memset(&g, 0, sizeof(g));
     g.bl_pin_level = -1;
-    assert(xiaotai_signal_init(&g.dma_done_sig) == XIAOTAI_OK);
 
     const xiaotai_display_t *disp = NULL;
     xiaotai_display_st7701_config_t cfg = {
@@ -296,14 +288,26 @@ int main(void)
     unsigned dcs_before = g.dcs_count;
     assert(disp->open(disp->self, NULL) == XIAOTAI_OK && g.dcs_count == dcs_before);
 
-    /* First-frame gate: set_backlight(70) before first present() defers lighting */
+    /* Full first-frame gate:
+     * 1. set_backlight(70) before full first frame defers lighting
+     * 2. partial 2x2 top-left patch MUST NOT light backlight
+     * 3. partial 2x2 bottom-left corner (x+w < native_width) MUST NOT light backlight
+     * 4. full-width bottom band covering last row (x=0, y=798, w=480, h=2) unlocks backlight! */
     assert(disp->set_backlight(disp->self, 70) == XIAOTAI_OK);
     assert(g.pwm_live == 0 && g.bl_gpio_live == 1 && g.bl_pin_level == 1);
 
-    /* First present completes and automatically releases first-frame gate to 70% (300000 ppm) */
     assert(disp->present(disp->self, &area, pixels) == XIAOTAI_OK);
     assert(g.submit_count == 1 && g.wait_count == 1 && g.last_area.width == 2 && g.last_area.height == 2);
-    assert(g.pwm_live == 1 && g.bl_gpio_live == 0 && g.last_ppm == 300000u);
+    assert(g.pwm_live == 0 && g.bl_gpio_live == 1 && g.bl_pin_level == 1);
+
+    xiaotai_rect_t bottom_corner = {0, 798, 2, 2};
+    assert(disp->present(disp->self, &bottom_corner, pixels) == XIAOTAI_OK);
+    assert(g.pwm_live == 0 && g.bl_gpio_live == 1 && g.bl_pin_level == 1);
+
+    static uint16_t bottom_band_pixels[480 * 2];
+    xiaotai_rect_t bottom_band = {0, 798, 480, 2};
+    assert(disp->present(disp->self, &bottom_band, bottom_band_pixels) == XIAOTAI_OK);
+    assert(g.pwm_live == 1 && g.bl_gpio_live == 0 && g.last_ppm == 300000u); /* 70% active-low */
 
     /* Out-of-native-bounds rejected (481 > native_width 480) */
     xiaotai_rect_t oob = {479, 0, 2, 2};
@@ -317,47 +321,64 @@ int main(void)
     assert(disp->set_backlight(disp->self, 100) == XIAOTAI_OK && g.last_ppm == 0u);
     assert(xiaotai_mem_host_allocations() == 0);
 
-    /* P0 regression 1: delayed DMA callback timeout — present() MUST NOT return
-     * caller's borrowed pixel buffer until DMA completion is confirmed. */
-    g.delayed_dma_mode = true;
-    uint16_t *heap_pixels = (uint16_t *)malloc(4u * sizeof(uint16_t));
-    assert(heap_pixels != NULL);
-    heap_pixels[0] = 0x1111u;
-    heap_pixels[1] = 0x2222u;
-    heap_pixels[2] = 0x3333u;
-    heap_pixels[3] = 0x4444u;
-    assert(disp->present(disp->self, &area, heap_pixels) == XIAOTAI_ERR_TIMEOUT);
-    /* Immediately poison and free: ASan catches any early return before DMA stops reading */
-    memset(heap_pixels, 0xEE, 4u * sizeof(uint16_t));
-    free(heap_pixels);
-    assert(g.dma_thread_active);
-    assert(pthread_join(g.dma_thread, NULL) == 0);
-    g.dma_thread_active = false;
-    assert(g.dma_verified && g.job_live == 0);
-    g.delayed_dma_mode = false;
-    /* Subsequent present succeeds cleanly */
-    assert(disp->present(disp->self, &area, pixels) == XIAOTAI_OK && g.job_live == 0);
-
-    /* P0 regression 2: cancel() non-timeout failure MUST retain inflight_job,
-     * refuse concurrent submit with BUSY while still un-reclaimed, and recover
-     * once drain succeeds. */
-    g.force_wait_fail = true;
-    g.force_cancel_fail = true;
+    /* Double-failure lock 1 (wait TIMEOUT + cancel TIMEOUT):
+     * Must return error immediately without infinite wait, lock state, reject
+     * subsequent present() and open() with BUSY (no secondary submit), and
+     * recover cleanly once DMA finally drains. */
+    g.force_wait_err = XIAOTAI_ERR_TIMEOUT;
+    g.force_cancel_err = XIAOTAI_ERR_TIMEOUT;
     unsigned submits_before = g.submit_count;
-    assert(disp->present(disp->self, &area, pixels) == XIAOTAI_FAIL);
+    int64_t t0 = xiaotai_time_us();
+    assert(disp->present(disp->self, &area, pixels) == XIAOTAI_ERR_TIMEOUT);
+    assert(xiaotai_time_us() - t0 < 200000); /* bounded, never hangs */
     assert(g.submit_count == submits_before + 1u && g.job_live == 1);
 
-    /* Next present tries to drain retained job without calling submit(), returns BUSY */
+    /* Locked state rejects new present() non-blockingly without calling submit() */
     assert(disp->present(disp->self, &area, pixels) == XIAOTAI_ERR_BUSY);
-    assert(g.submit_count == submits_before + 1u && g.job_live == 1);
+    assert(g.submit_count == submits_before + 1u && g.last_wait_ms == 0u && g.job_live == 1);
+    assert(disp->open(disp->self, NULL) == XIAOTAI_ERR_BUSY);
 
-    /* Once stream allows wait() to drain, next present reclaims old job and presents new frame */
-    g.force_wait_fail = false;
-    g.force_cancel_fail = false;
+    /* Once stream finishes draining, next present reclaims old job and submits new frame */
+    g.force_wait_err = XIAOTAI_OK;
+    g.force_cancel_err = XIAOTAI_OK;
     assert(disp->present(disp->self, &area, pixels) == XIAOTAI_OK);
     assert(g.submit_count == submits_before + 2u && g.job_live == 0);
 
-    xiaotai_signal_deinit(&g.dma_done_sig);
+    /* Double-failure lock 2 (wait FAIL + cancel FAIL) */
+    g.force_wait_err = XIAOTAI_FAIL;
+    g.force_cancel_err = XIAOTAI_FAIL;
+    submits_before = g.submit_count;
+    assert(disp->present(disp->self, &area, pixels) == XIAOTAI_FAIL);
+    assert(g.submit_count == submits_before + 1u && g.job_live == 1);
+    assert(disp->present(disp->self, &area, pixels) == XIAOTAI_ERR_BUSY);
+    assert(g.submit_count == submits_before + 1u && g.job_live == 1);
+    g.force_wait_err = XIAOTAI_OK;
+    g.force_cancel_err = XIAOTAI_OK;
+    assert(disp->present(disp->self, &area, pixels) == XIAOTAI_OK && g.job_live == 0);
+
+    /* Double-failure teardown refusal via open_bound():
+     * First verify clean rollback when no DMA job is locked, then verify that
+     * wait+cancel double failure inside open_bound() REFUSES to close/delete
+     * stream or panel even when binder sets released=true! */
+    memset(&g, 0, sizeof(g));
+    g.bl_pin_level = -1;
+    const xiaotai_display_t *disp2 = NULL;
+    assert(xiaotai_display_st7701_create(&cfg, &disp2) == XIAOTAI_OK && disp2 != NULL);
+
+    bind_ctx_t bctx = {.disp = disp2, .present_before_fail = false, .set_released = true};
+    assert(disp2->open_bound(disp2->self, failing_binder, &bctx) == XIAOTAI_FAIL);
+    assert(g.disp_close_count == 1u && g.disp_live == 0 && g.dsi_live == 0 && g.job_live == 0);
+
+    g.force_wait_err = XIAOTAI_ERR_TIMEOUT;
+    g.force_cancel_err = XIAOTAI_ERR_TIMEOUT;
+    bctx = (bind_ctx_t){.disp = disp2, .present_before_fail = true, .set_released = true};
+    assert(disp2->open_bound(disp2->self, failing_binder, &bctx) == XIAOTAI_FAIL);
+    assert(bctx.present_err == XIAOTAI_ERR_TIMEOUT && bctx.present_elapsed_us < 100000);
+    /* Panel and stream MUST NOT be released while DMA is still locked! */
+    assert(g.disp_close_count == 1u && g.disp_live == 1 && g.dsi_live == 1 && g.job_live == 1);
+    assert(disp2->open(disp2->self, NULL) == XIAOTAI_ERR_BUSY);
+    assert(disp2->open_bound(disp2->self, failing_binder, &bctx) == XIAOTAI_ERR_BUSY);
+
     puts("hal_display_st7701: ok");
     return 0;
 }
