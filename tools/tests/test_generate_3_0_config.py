@@ -250,6 +250,29 @@ class WiringTests(unittest.TestCase):
                     self.assertIn("CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CLK=15\n", defaults)
                     self.assertEqual(defaults.count("CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CLK="), 1)
 
+    def test_p4_shared_touch_and_audio_wiring(self):
+        _, project = stage(P4_BOARD, P4_PRODUCT, self.path.parent / "p4", None)
+        code = (project / "generated/xiaotai_board_gen.c").read_text(encoding="ascii")
+
+        # Pin the rev3 wiring independently of the legacy table: regenerating
+        # both from a swapped DIN/DOUT pair would still give identical files.
+        def check_config(driver, **expected):
+            block = re.search(rf"\bxiaotai_{driver}_config_t\s+\w+\s*=\s*\{{([^}}]*)\}};", code)
+            self.assertIsNotNone(block, driver)
+            fields = dict(re.findall(r"\.(\w+)\s*=\s*(\w+)", block.group(1)))
+            for key, value in expected.items():
+                with self.subTest(driver=driver, field=key):
+                    self.assertEqual(fields.get(key), str(value))
+            return fields
+
+        check_config("i2c_bus", port=1, sda_pin=7, scl_pin=8, hz=400000)
+        display = check_config("display_st7796", touch_bus="s_i2c", touch_address=0x38,
+                               touch_reset_pin=29, touch_mirror_y="true", touch_swap_xy="true")
+        self.assertEqual(display.get("touch_mirror_x", "false"), "false")
+        check_config("audio_es8311", bus="s_i2c", i2c_hz=100000, i2s_port=1,
+                     mclk_pin=13, bclk_pin=12, ws_pin=10, din_pin=11, dout_pin=9,
+                     rate_hz=16000, mclk_multiple=256, amp_pin=53)
+
     def test_p4_shared_pins_and_sensor_mode(self):
         self.assertFalse(P4_BOARD.with_name("board.c").exists())
         _, project = stage(P4_BOARD, P4_PRODUCT, self.path.parent / "p4", None)
