@@ -311,6 +311,19 @@ class ViolationTest(unittest.TestCase):
                 self.write_board(**{field: ["doorbell"]})
                 self.assertRejected("BOARD", "⑤ 板级", "boards/demo/board/board.json")
 
+    def test_board_accepts_amp_enable_wiring(self):
+        amp = {"kind": "enable_gpio", "enable_pin": 12, "enable_active_low": True, "shared_power_pin": -1}
+        self.write_board(sdk_managed={"audio": {"amp": amp}})
+        code, out = run(self.root)
+        self.assertEqual(code, 0, out)
+
+    def test_board_rejects_toggles_inside_amp(self):
+        for field in ("enable_ai_talk", "enable_wechat", "disable_cloud", "feature_enabled", "enable_pin_feature"):
+            with self.subTest(field=field):
+                self.write_board(sdk_managed={"audio": {"amp": {field: True}}})
+                out = self.assertRejected("BOARD", "⑤ 板级", "boards/demo/board/board.json")
+                self.assertIn(f"sdk_managed.audio.amp.{field}", out)
+
     def test_board_rejects_feature_toggle(self):
         self.write_board(enable_wechat=True)
         self.assertRejected("BOARD", "⑤ 板级", "boards/demo/board/board.json")
