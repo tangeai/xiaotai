@@ -103,6 +103,31 @@ def check_layout(cmd, source, cwd, layouts):
             raise SystemExit(f"MQTT ABI mismatch: {source.name} {expr}={value}")
 
 
+def compile_argv(entry):
+    if "arguments" in entry:
+        return entry["arguments"].copy()
+    command = entry["command"]
+    if sys.platform != "win32":
+        return shlex.split(command)
+
+    # CMake emits native Windows paths. POSIX shlex consumes unquoted backslashes.
+    import ctypes
+    split = ctypes.WinDLL("shell32").CommandLineToArgvW
+    split.argtypes = [ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_int)]
+    split.restype = ctypes.POINTER(ctypes.c_wchar_p)
+    free = ctypes.WinDLL("kernel32").LocalFree
+    free.argtypes = [ctypes.c_void_p]
+    free.restype = ctypes.c_void_p
+    count = ctypes.c_int()
+    argv = split(command.lstrip(), ctypes.byref(count))
+    if not argv:
+        raise ctypes.WinError()
+    try:
+        return argv[:count.value]
+    finally:
+        free(argv)
+
+
 def check_sources(root):
     layouts = {"sizeof(void *)": 4, "sizeof(enum { XT_ENUM = 1 })": 4, "sizeof(mqtt_client_state_t)": 4}
     compiler = None
@@ -120,7 +145,7 @@ def check_sources(root):
             continue
         if source.resolve() != expected[source.name]:
             raise SystemExit(f"unverified MQTT build path: {source}")
-        cmd = shlex.split(entry["command"])
+        cmd = compile_argv(entry)
         cwd = Path(entry["directory"])
         machine = audit_flags(cmd, cwd)
         if compiler and compiler != cmd[0]:
