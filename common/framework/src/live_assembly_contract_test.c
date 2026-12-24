@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 /* Compile only. Both M33 audits discover this unit via common/framework/src. */
+#include "xiaotai/app_start.h"
 #include "xiaotai/live_assembly.h"
 #include <stdbool.h>
 #include <stddef.h>
@@ -200,6 +201,9 @@ CHECK(offsetof(xiaotai_live_providers_t, version) == 0 &&
       sizeof(xiaotai_live_providers_t) <= UINT16_MAX &&
       ALIGNOF(xiaotai_live_providers_t) == ALIGNOF(xiaotai_expected_prepare_fn), "providers layout");
 
+typedef void (*xiaotai_expected_app_start_fn)(const char *, void (*)(void));
+CHECK_EXPR_TYPE(&xiaotai_app_start, xiaotai_expected_app_start_fn);
+
 /* Struct tag presence and single-shot install symbols. */
 CHECK(sizeof(struct xiaotai_live_input) == sizeof(xiaotai_live_input_t), "input tag");
 CHECK(sizeof(struct xiaotai_live_display) == sizeof(xiaotai_live_display_t), "display tag");
@@ -232,6 +236,7 @@ CHECK(sizeof(&xiaotai_live_console_app) > 0, "live console app symbol");
 extern "C" {
 #endif
 /* Conflicting linkage or signatures must fail in a standalone unit. */
+void xiaotai_app_start(const char *, void (*)(void));
 xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *, xiaotai_live_display_t *);
 xiaotai_err_t xiaotai_net_live_snapshot(xiaotai_live_network_t *);
 xiaotai_err_t xiaotai_net_live_pump_get(xiaotai_live_pump_t *);
