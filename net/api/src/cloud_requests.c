@@ -6,6 +6,14 @@
 #include "xiaotai/port/http.h"
 #include "xiaotai/port/clock.h"
 
+/* Legacy business endpoints also return numeric zero. Authentication and
+ * binding reports keep the strict public API contract. */
+static xiaotai_err_t business_result(xiaotai_err_t err, const xiaotai_api_result_t *r)
+{
+    return err == XIAOTAI_FAIL && !r->transport && r->status == 200 && r->has_code && r->code == 0
+               ? XIAOTAI_OK : err;
+}
+
 static xiaotai_err_t profile(Session *s, const xiaotai_cloud_service_profile_fields *f, Request *r)
 {
     xiaotai_api_t api = {.transport = xiaotai_api_http_transport,
@@ -13,7 +21,8 @@ static xiaotai_err_t profile(Session *s, const xiaotai_cloud_service_profile_fie
                          .capacity = sizeof r->body,
                          .timeout_ms = s->opts.http_ms};
     size_t len = 0;
-    const xiaotai_err_t err = submit_profile(&api, service(s, "device"), s->token, f, r, &len);
+    xiaotai_err_t err = submit_profile(&api, service(s, "device"), s->token, f, r, &len);
+    err = business_result(err, &r->result);
     if (err == XIAOTAI_OK && s->online_ready && s->online && len > 0) {
         /* MQTT alone needs the event discriminator. Reuse the response buffer. */
         static const char prefix[] = "{\"type\":\"device.profile\",";
@@ -250,6 +259,7 @@ static xiaotai_err_t request(Session *s, const Input *a, Request *r)
     bool get = a->op == ASSIGN;
     e = xiaotai_api_session(&api, service(s, "call"), paths[a->op], s->token, get ? NULL : r->json, get ? 0 : len,
                             &size, &r->result);
+    e = business_result(e, &r->result);
     // This transport buffer is internal. A remote body that cannot fit
     // cannot be repaired by increasing a caller's output capacity.
     if (e == XIAOTAI_ERR_INVALID_SIZE)
@@ -257,7 +267,7 @@ static xiaotai_err_t request(Session *s, const Input *a, Request *r)
     if (e)
         return e;
     size_t count;
-    if (xiaotai_json_parse(r->body, size, r->tokens, 128, &count, &r->doc) ||
+    if (xiaotai_json_parse(r->body, r->result.body_bytes, r->tokens, 128, &count, &r->doc) ||
         r->tokens[0].type != XIAOTAI_JSON_OBJECT)
         return XIAOTAI_ERR_INVALID_RESPONSE;
     if (a->op == PRESENCE && a->state == XIAOTAI_CLOUD_SERVICE_JOINED) {
@@ -391,7 +401,8 @@ static void renew(void *arg)
                          .timeout_ms = job->timeout_ms};
     size_t size;
     job->result =
-        xiaotai_api_session(&api, job->base, paths[PRESENCE], job->token, r->json, job->len, &size, NULL);
+        xiaotai_api_session(&api, job->base, paths[PRESENCE], job->token, r->json, job->len, &size, &r->result);
+    job->result = business_result(job->result, &r->result);
     erase(job->token, sizeof job->token);
     erase(r, sizeof *r);
     RENEW_PROBE("renewed");
@@ -642,6 +653,8 @@ xiaotai_err_t xiaotai_cloud_service_ai_access(Session *s, xiaotai_cloud_service_
                          .timeout_ms = s->opts.http_ms};
     xiaotai_api_result_t r = {0};
     e = xiaotai_api_ai_token(&api, service(s, "ai"), s->token, &w->access, &r);
+    if (e != XIAOTAI_OK && business_result(e, &r) == XIAOTAI_OK)
+        e = cloud_decode_ai(w->body, r.body_bytes, &w->access);
     e = response_error(e, &r);
     if (!e) {
         s->voip_access_id = 0;
@@ -753,8 +766,24 @@ static void remember_cancel(Session *s, const char *openid);
 static void retire_outgoing(Signals *state, const Invitation *v);
 static bool ambiguous_target(const Session *s, const char *openid);
 typedef xiaotai_cloud_service_voip_signal WxEvent;
+typedef struct {
+    size_t len;
+    bool local, http_id, mqtt_id, openid, bound;
+} WxRing;
+typedef struct {
+    WxEvent event;
+    WxRing rings[2];
+    unsigned count;
+} WxReplay;
+
+static void log_ring(WxRing ring, const char *outcome)
+{
+    XIAOTAI_LOGI("cloud", "len=%zu local_from=%d has_http_id=%d has_mqtt_id=%d has_openid=%d outcome=%s",
+                 ring.len, ring.local, ring.http_id, ring.mqtt_id, ring.openid, outcome);
+}
+
 static xiaotai_err_t wx_notice(Session *s, const xiaotai_json_doc_t *doc, int obj, unsigned kind,
-                               const char *data, size_t size, WxEvent *pending);
+                               const char *data, size_t size, WxReplay *pending);
 static xiaotai_err_t emit_wx(Session *s, const WxEvent *event);
 
 
@@ -804,9 +833,10 @@ xiaotai_err_t xiaotai_cloud_service_voip_call(Session *s, const xiaotai_cloud_se
     signal_unlock(s);
     if (!e) {
         e = xiaotai_api_session(&api, service(s, "voip"), path, s->token, r->json, len, &n, &r->result);
+        e = business_result(e, &r->result);
         char id[65] = {0};
         if (!e) {
-            e = xiaotai_json_parse(r->body, n, r->tokens, 128, &count, &r->doc);
+            e = xiaotai_json_parse(r->body, r->result.body_bytes, r->tokens, 128, &count, &r->doc);
             if (!e) {
                 int data = member(&r->doc, 0, "data");
                 if (data == -2 || (data >= 0 && r->tokens[data].type != XIAOTAI_JSON_NULL &&
@@ -825,7 +855,7 @@ xiaotai_err_t xiaotai_cloud_service_voip_call(Session *s, const xiaotai_cloud_se
         /* Only validated WeChat envelopes enter these slots. Resolve both
          * before a concurrent cancel can inspect the HTTP result. A terminal
          * event supersedes an answer that has not been published yet. */
-        WxEvent pending = {0};
+        WxReplay pending = {0};
         for (unsigned i = 0; i < 2; ++i) {
             EarlySignal *slot = &s->signals.early[i];
             if (!slot->size) break;
@@ -834,7 +864,10 @@ xiaotai_err_t xiaotai_cloud_service_voip_call(Session *s, const xiaotai_cloud_se
             erase(slot, sizeof *slot);
         }
         signal_unlock(s);
-        if (pending.attempt) e = emit_wx(s, &pending);
+        if (pending.event.attempt) e = emit_wx(s, &pending.event);
+        const bool answered = !e && pending.event.kind == CLOUD(VOIP_ANSWERED);
+        for (unsigned i = 0; i < pending.count; ++i)
+            log_ring(pending.rings[i], pending.rings[i].bound && answered ? "bound" : "drop");
     }
     voip_result(path, r, e);
     erase(r, sizeof *r);
@@ -1036,7 +1069,7 @@ static xiaotai_err_t emit_wx(Session *s, const WxEvent *event)
 }
 
 static xiaotai_err_t wx_notice(Session *s, const xiaotai_json_doc_t *doc, int obj, unsigned kind, const char *data,
-                               size_t size, WxEvent *pending)
+                               size_t size, WxReplay *pending)
 {
     const bool replayed = pending != NULL;
     char call[65] = {0}, openid[65] = {0}, from[65] = {0}, room[129] = {0}, mode[16] = {0};
@@ -1063,6 +1096,7 @@ static xiaotai_err_t wx_notice(Session *s, const xiaotai_json_doc_t *doc, int ob
     bool early = candidate && !out->id && (*call || binding);
     bool match = *openid && !strcmp(openid, out->openid);
     bool http_id = *out->call != 0;
+    WxRing ring = {size, local, http_id, *call != 0, *openid != 0, false};
     bool strict = out->strict_call_id_only;
     const char *outcome = "drop";
     bool by_target = candidate && binding && out->id &&
@@ -1180,7 +1214,9 @@ static xiaotai_err_t wx_notice(Session *s, const xiaotai_json_doc_t *doc, int ob
     }
 done:
     if (pending) {
-        if (emit) *pending = event;
+        if (emit) pending->event = event;
+        ring.bound = emit;
+        if (binding) pending->rings[pending->count++] = ring;
         return XIAOTAI_OK;
     }
     signal_unlock(s);
@@ -1189,13 +1225,11 @@ done:
         if (!e) outcome = outgoing ? "bound" : "incoming";
     }
     if (bare_during_outgoing)
-        XIAOTAI_LOGW("cloud", "size=%zu has_from=0 local_from=0 has_http_id=%d has_mqtt_id=0 "
+        XIAOTAI_LOGW("cloud", "len=%zu has_from=0 local_from=0 has_http_id=%d has_mqtt_id=0 "
                      "has_openid=0 openid_match=0 strict=%d outcome=%s",
                      size, http_id, strict, outcome);
-    else if (candidate && binding)
-        XIAOTAI_LOGI("cloud", "size=%zu has_from=%d local_from=%d has_http_id=%d has_mqtt_id=%d "
-                     "has_openid=%d openid_match=%d strict=%d outcome=%s",
-                     size, !!*from, local, http_id, !!*call, !!*openid, match, strict, outcome);
+    else if (binding)
+        log_ring(ring, outcome);
     return e;
 }
 

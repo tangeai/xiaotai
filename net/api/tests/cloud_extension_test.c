@@ -2177,6 +2177,41 @@ void cloud_extension_test(const char *only)
         assert(!((const unsigned char *)s->signals.early)[i]);
     early_ring = NULL;
     cross_deadline = second_ring = NULL;
+
+    /* Legacy business success, followed by the two observed MQTT frame lengths. */
+    xiaotai_os_host_advance_us(31000000);
+    for (unsigned i = 0; i < 2; ++i) {
+        response = i ? "{\"code\":0,\"data\":{}}" : "{\"code\":0,\"data\":{\"call_id\":\"legacy-0\"}}";
+        assert(!CS(voip_call)(s, &retry, i, 109 + i));
+        char ring[1984];
+        int n = snprintf(ring, sizeof ring, "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{"
+                         "\"wx_from\":\"fixture\",\"wx_call_id\":\"legacy-%u\",\"wx_room_id\":\"legacy-room-%u\","
+                         "\"peer_id\":\"agent\",\"token\":\"%0900u\"}}", i, i, i);
+        size_t len = i ? 1911 : 1983;
+        assert(n > 0 && (size_t)n < len);
+        memset(ring + n, ' ', len - n);
+        ring[len] = 0;
+        message(online_client, false, ring);
+        wait_count(&wx_count, ++arrivals);
+        assert(wx.kind == XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED && wx.attempt == 109 + i);
+        assert(!CS(voip_access)(s, wx.ref, &incoming_access) && !CS(voip_cancel)(s, 109 + i));
+    }
+    response = "{\"code\":0,\"data\":{\"room_id\":\"legacy\",\"assignment_version\":900}}";
+    char dial_room[64];
+    CS(room) assignment;
+    assert(!CS(call_request)(s, "peer", false, dial_room, sizeof dial_room) && !strcmp(dial_room, "legacy"));
+    assert(!CS(room_assignment)(s, &assignment) && !strcmp(assignment.id, "legacy"));
+    response = "{\"code\":0,\"data\":{\"contacts\":[{\"type\":\"device\",\"device_id\":\"legacy\"}]}}";
+    assert(!CS(contacts)(s, items, 2, &stats) && stats.count == 1 && !strcmp(items[0].id, "legacy"));
+    response = "{\"code\":0,\"data\":{\"peer_id\":\"agent\",\"token\":\"access\",\"role_id\":\"legacy\"}}";
+    assert(!CS(ai_access)(s, &current));
+    assert(!CS(ai_role_id)(s, current.ref, role, sizeof role) && !strcmp(role, "legacy"));
+    response = "{\"code\":0,\"data\":{\"peer_id\":\"agent\"}}";
+    assert(CS(ai_access)(s, &current) == XIAOTAI_ERR_INVALID_RESPONSE && !current.ref.opaque[0]);
+    response = "{\"code\":0}";
+    expected_profiles = NULL;
+    const CS(profile_fields) legacy = {.version = "3.0.0", .chip = "model", .board = "board"};
+    assert(!CS(profile)(s, &legacy));
     voip_lock_check_session = NULL;
     response = NULL;
     assert(!CS(session_destroy)(&s));
