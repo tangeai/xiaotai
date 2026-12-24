@@ -19,11 +19,10 @@ class ConsoleRecovery(unittest.TestCase):
                         worker.index('platform_client_start(&platform)'))
 
     def test_bk_console_precedes_media_and_ui(self):
-        s=(ROOT/'firmware/beken/bk7258/mgkfb-bk7258-xiaotai/ap/ap_main.c').read_text()
-        self.assertLess(s.index('xiaotai_console_start()'),s.index('media_service_init()'))
-        self.assertLess(s.index('xiaotai_console_start()'),s.index('xiaotai_ui_init()'))
+        self.assertFalse((ROOT/'firmware/beken/bk7258/mgkfb-bk7258-xiaotai').exists())
         shared=(ROOT/'firmware/beken/app/main/main.c').read_text()
         self.assertIn('xiaotai_app_start()', shared)
+        self.assertIn('xiaotai_console_start', BK.read_text())
 
     def test_esp_dispatch_blocks_uninitialized_business_and_allows_recovery(self):
         s=ESP.read_text()

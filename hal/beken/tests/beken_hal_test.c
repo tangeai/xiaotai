@@ -32,7 +32,11 @@
 
 extern const xiaotai_board_ops_t xiaotai_beken_sdk_ops;
 extern void xiaotai_beken_sdk_ops_test_reset(void);
+extern void xiaotai_beken_sdk_ops_test_set_time_fn(int64_t (*fn)(void));
 extern void xiaotai_beken_button_gpio_test_reset(void);
+
+static int64_t s_fake_time_us = 0;
+static int64_t fake_time_us(void) { return s_fake_time_us; }
 
 /* ----------------------------------------------------- fake port backends */
 
@@ -121,7 +125,7 @@ static int16_t s_pcm_last_play[320];
 static uint32_t s_pcm_play_writes;
 
 /* Camera fake FIFO queue (enforces single active loan like port/beken/camera.c) */
-#define FAKE_CAM_QUEUE_MAX 8U
+#define FAKE_CAM_QUEUE_MAX 16U
 typedef struct {
     const uint8_t *data;
     uint32_t bytes;
@@ -572,6 +576,8 @@ static void reset_fakes(void)
     s_cam_q_head = 0U;
     s_cam_q_tail = 0U;
     s_cam_releases = 0U;
+    s_fake_time_us = 0;
+    xiaotai_beken_sdk_ops_test_set_time_fn(NULL);
 }
 
 /* ----------------------------------------------------- unit test cases */
@@ -777,12 +783,14 @@ static void test_sdk_ops_common_audio_and_camera(void)
     static const uint8_t idr_3byte_sc[] = {0x00, 0x00, 0x01, 0x65};
 
     /* P2 #9: SPS-only (NAL type 7) MUST NOT be misclassified as IDR keyframe! */
+    s_fake_time_us = (int64_t)0xFFFFF000ULL;
+    xiaotai_beken_sdk_ops_test_set_time_fn(fake_time_us);
     push_cam_frame(sps_only, sizeof(sps_only), 0xFFFFF000ULL);
     assert(cam->borrow(cam->self, &frame) == XIAOTAI_OK);
     assert(frame.size == sizeof(sps_only) && !frame.key && frame.skipped == 0U);
     assert(frame.captured_us == (int64_t)0xFFFFF000ULL);
 
-    /* P1 #3: NULL / mismatched data / mismatched size / mismatched sequence release
+    /* P1 #3 + PR #306: NULL or mismatched data/size/width/height/rows/captured_us/sequence
      * MUST fail with INVALID_ARG and MUST NOT release the active borrowed frame! */
     assert(cam->release(cam->self, NULL) == XIAOTAI_ERR_INVALID_ARG);
     xiaotai_camera_frame_t bogus = frame;
@@ -790,6 +798,18 @@ static void test_sdk_ops_common_audio_and_camera(void)
     assert(cam->release(cam->self, &bogus) == XIAOTAI_ERR_INVALID_ARG);
     bogus = frame;
     bogus.size = frame.size - 1U;
+    assert(cam->release(cam->self, &bogus) == XIAOTAI_ERR_INVALID_ARG);
+    bogus = frame;
+    bogus.width = (uint16_t)(frame.width - 1U);
+    assert(cam->release(cam->self, &bogus) == XIAOTAI_ERR_INVALID_ARG);
+    bogus = frame;
+    bogus.height = (uint16_t)(frame.height - 1U);
+    assert(cam->release(cam->self, &bogus) == XIAOTAI_ERR_INVALID_ARG);
+    bogus = frame;
+    bogus.rows = (uint16_t)(frame.rows - 1U);
+    assert(cam->release(cam->self, &bogus) == XIAOTAI_ERR_INVALID_ARG);
+    bogus = frame;
+    bogus.captured_us = frame.captured_us + 1;
     assert(cam->release(cam->self, &bogus) == XIAOTAI_ERR_INVALID_ARG);
     bogus = frame;
     bogus.sequence = frame.sequence + 1U;
@@ -827,6 +847,26 @@ static void test_sdk_ops_common_audio_and_camera(void)
 
     assert(cam->request_keyframe(cam->self) == XIAOTAI_OK && s_keyframe_reqs == 1U);
     assert(cam->close(cam->self) == XIAOTAI_OK);
+
+    /* PR #306: After 32-bit microsecond wraparound (>71.5 min uptime), reopening the
+     * camera must anchor high 32 bits from xiaotai_time_us() instead of resetting to 0. */
+    s_fake_time_us = (int64_t)((2ULL << 32) | 0x00005000ULL);
+    assert(cam->open(cam->self, &mode) == XIAOTAI_OK);
+    push_cam_frame(sps_pps_idr, sizeof(sps_pps_idr), 0x00005100ULL);
+    assert(cam->borrow(cam->self, &frame) == XIAOTAI_OK);
+    assert(frame.captured_us == (int64_t)((2ULL << 32) | 0x00005100ULL));
+    assert(cam->release(cam->self, &frame) == XIAOTAI_OK);
+    assert(cam->close(cam->self) == XIAOTAI_OK);
+
+    /* Reopen straddling a 32-bit wrap: now is just past wrap, first frame came just before wrap. */
+    s_fake_time_us = (int64_t)((2ULL << 32) | 0x00000100ULL);
+    assert(cam->open(cam->self, &mode) == XIAOTAI_OK);
+    push_cam_frame(sps_pps_idr, sizeof(sps_pps_idr), 0xFFFFFF00ULL);
+    assert(cam->borrow(cam->self, &frame) == XIAOTAI_OK);
+    assert(frame.captured_us == (int64_t)((1ULL << 32) | 0xFFFFFF00ULL));
+    assert(cam->release(cam->self, &frame) == XIAOTAI_OK);
+    assert(cam->close(cam->self) == XIAOTAI_OK);
+    xiaotai_beken_sdk_ops_test_set_time_fn(NULL);
 }
 
 #if !TEST_DUAL_EYE

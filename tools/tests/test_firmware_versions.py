@@ -73,13 +73,9 @@ class FirmwareVersionTests(unittest.TestCase):
             self.assertIsNotNone(match, relative)
             self.assertRegex(match.group(1), rf"^{SEMVER.pattern}$", relative)
 
-        bk_version = (REPO_ROOT / "firmware/beken/bk7258/"
-                      "mgkfb-bk7258-xiaotai/VERSION.md").read_text()
-        match = re.search(r"`([^`]+)`", bk_version)
-        self.assertIsNotNone(match)
-        self.assertRegex(match.group(1), rf"^{SEMVER.pattern}$")
         from firmware.firmware_version import BK7258_BASELINES
         self.assertEqual(BK7258_BASELINES["lckfb-bk7258"], ("2.1.6", 127))
+        self.assertEqual(BK7258_BASELINES["mgkfb-bk7258"], ("2.1.6", 71))
 
     def test_boards_select_the_expected_product_version(self):
         repo_version = (REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip()
@@ -93,27 +89,28 @@ class FirmwareVersionTests(unittest.TestCase):
     def test_v2_beken_board_uses_root_version_distinct_from_migration_baseline(self) -> None:
         from firmware.firmware_version import BK7258_BASELINES
         repo_version = (REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip()
-        self.assertEqual(str(read_board_version(REPO_ROOT, "lckfb-bk7258")), repo_version)
-        self.assertNotEqual(str(read_board_version(REPO_ROOT, "lckfb-bk7258")),
-                            BK7258_BASELINES["lckfb-bk7258"][0])
-        self.assertEqual(BK7258_BASELINES["lckfb-bk7258"], ("2.1.6", 127))
-        # Legacy v1 mgkfb-bk7258 still resolves from its own VERSION.md.
-        self.assertEqual(str(read_board_version(REPO_ROOT, "mgkfb-bk7258")), "2.1.6")
+        for board_id, baseline in (("lckfb-bk7258", ("2.1.6", 127)), ("mgkfb-bk7258", ("2.1.6", 71))):
+            with self.subTest(board=board_id):
+                self.assertEqual(str(read_board_version(REPO_ROOT, board_id)), repo_version)
+                self.assertNotEqual(str(read_board_version(REPO_ROOT, board_id)),
+                                    BK7258_BASELINES[board_id][0])
+                self.assertEqual(BK7258_BASELINES[board_id], baseline)
 
     def test_v2_board_ignores_stale_legacy_version_md_in_workspace(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            (root / "VERSION").write_text("3.0.0-dev\n", encoding="utf-8")
-            manifest = root / "boards/lckfb/bk7258/board.json"
-            manifest.parent.mkdir(parents=True)
-            manifest.write_text(
-                '{"schema_version": 2, "id": "lckfb-bk7258", "project_dir": "firmware/beken/app"}\n',
-                encoding="utf-8",
-            )
-            stale_legacy = root / "firmware/beken/bk7258/lckfb-bk7258-xiaotai/VERSION.md"
-            stale_legacy.parent.mkdir(parents=True)
-            stale_legacy.write_text("`2.1.6`\n", encoding="utf-8")
-            self.assertEqual(str(read_board_version(root, "lckfb-bk7258")), "3.0.0-dev")
+        for vendor, board_id in (("lckfb", "lckfb-bk7258"), ("mgkfb", "mgkfb-bk7258")):
+            with self.subTest(board=board_id), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                (root / "VERSION").write_text("3.0.0-dev\n", encoding="utf-8")
+                manifest = root / f"boards/{vendor}/bk7258/board.json"
+                manifest.parent.mkdir(parents=True)
+                manifest.write_text(
+                    f'{{"schema_version": 2, "id": "{board_id}", "project_dir": "firmware/beken/app"}}\n',
+                    encoding="utf-8",
+                )
+                stale_legacy = root / f"firmware/beken/bk7258/{board_id}-xiaotai/VERSION.md"
+                stale_legacy.parent.mkdir(parents=True)
+                stale_legacy.write_text("`2.1.6`\n", encoding="utf-8")
+                self.assertEqual(str(read_board_version(root, board_id)), "3.0.0-dev")
 
     def dispatch(self, *, release=False, dry_run=False, return_code=0):
         args = SimpleNamespace(list_boards=False, validate=False, all=False,

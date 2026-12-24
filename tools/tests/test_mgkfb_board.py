@@ -14,7 +14,8 @@ from firmware.firmware_version import read_board_version
 from test_s3_product_regressions import function, run_c
 
 ROOT = Path(__file__).resolve().parents[2]
-PROJECT = ROOT / 'firmware/beken/bk7258/mgkfb-bk7258-xiaotai'
+PROJECT = ROOT / 'firmware/beken/app'
+BOARD_MANIFEST = ROOT / 'boards/mgkfb/bk7258/board.json'
 
 
 class MgkfbBoard(unittest.TestCase):
@@ -38,6 +39,8 @@ class MgkfbBoard(unittest.TestCase):
 #include <assert.h>
 #include <stdint.h>
 #include <stddef.h>
+#define CONFIG_LCD_SPI_GC9D01 1
+#define CONFIG_QSPI_LINE_MODE 1
 #define BK_OK 0
 #define HAL_LOGV(...) ((void)0)
 #define gpio_hal_output_enable(...) ((void)0)
@@ -70,8 +73,9 @@ int main(void) {
 
     def test_sdk_gpio_admission_allows_board_startup(self):
         fixture=(ROOT/'tools/tests/fixtures/bk7258_gpio_admission.c').read_text()
-        board=(ROOT/'boards/mgkfb/bk7258/board_button.c').read_text()
-        board=re.sub(r'^#include.*$', '', board, flags=re.M)
+        manifest=json.loads(BOARD_MANIFEST.read_text(encoding='utf-8'))
+        btn_pins=[b['pin'] for b in manifest['sdk_managed']['buttons']]
+        self.assertEqual(btn_pins, [12, 13, 8])
         for core, soc in (('ap','bk7258_ap'),('cp','bk7258')):
             with self.subTest(core=core):
                 header=(PROJECT/f'{core}/config/{soc}/usr_gpio_cfg.h').read_text()
@@ -83,6 +87,8 @@ int main(void) {
 #include <assert.h>
 #include <stdbool.h>
 #include <stddef.h>
+#define CONFIG_LCD_SPI_GC9D01 1
+#define CONFIG_QSPI_LINE_MODE 1
 #define BK_OK 0
 #define BK_ERR_GPIO_INVALID_OPERATE -9
 #define CONFIG_GPIO_DEFAULT_SET_SUPPORT 1
@@ -95,18 +101,9 @@ int main(void) {
 typedef int gpio_id_t;
 typedef int bk_err_t;
 typedef struct {int gpio_id,a,b,c,d,e,f,g,h,i,j;} gpio_default_map_t;
-#define AI_BUTTON 12
-#define VOLUME_UP_BUTTON 13
-#define VOLUME_DOWN_BUTTON 8
-static int bk_gpio_disable_output(int p){(void)p;return 0;}
-static int bk_gpio_enable_input(int p){(void)p;return 0;}
-static int bk_gpio_pull_up(int p){(void)p;return 0;}
-static int bk_gpio_get_input(int p){(void)p;return 1;}
-''' + macros+'\n'+header.replace('#pragma once','')+'\n'+fixture+board+r'''
+''' + macros+'\n'+header.replace('#pragma once','')+'\n'+fixture+r'''
 int main(void) {
- /* app_start stops before network_start if this public adapter fails. */
- assert(xiaotai_board_button_init()==BK_OK);
- int pins[]={27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,49,50,52};
+ int pins[]={8,12,13,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,49,50,52};
  for(unsigned i=0;i<sizeof(pins)/sizeof(pins[0]);i++) assert(gpio_dev_unmap(pins[i])==BK_OK);
  assert(gpio_dev_unmap(63)==BK_ERR_GPIO_INVALID_OPERATE);
 }
@@ -140,35 +137,116 @@ int main(void) {
                 self.assertEqual(len(list(root.glob('*-all-app.bin'))), 1)
 
     def test_amplifier_controls_only_its_mute_and_shared_rail(self):
-        source=(ROOT/'boards/mgkfb/bk7258/board_audio.c').read_text()
-        source=re.sub(r'^#include.*$', '', source, flags=re.M)
-        run_c(r'''
+        import generate_3_0_config as gen
+        manifest = json.loads(BOARD_MANIFEST.read_text(encoding='utf-8'))
+        amp = manifest['sdk_managed']['audio']['amp']
+        self.assertEqual(amp, {
+            'kind': 'enable_gpio',
+            'enable_pin': 50,
+            'enable_active_low': False,
+            'shared_power_pin': 52,
+        })
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            files = gen.render(ROOT, BOARD_MANIFEST, ROOT / 'products/companion/product.json')
+            for name, content in files.items():
+                (tmp / name).write_bytes(content)
+            managed = (tmp / 'xiaotai_sdk_managed.h').read_text(encoding='utf-8')
+            self.assertIn('#define XIAOTAI_SDK_AUDIO_AMP_ENABLE_PIN 50', managed)
+            self.assertIn('#define XIAOTAI_SDK_AUDIO_AMP_ENABLE_ACTIVE_LOW 0', managed)
+            self.assertIn('#define XIAOTAI_SDK_AUDIO_AMP_SHARED_POWER_PIN 52', managed)
+            driver = tmp / 'check_amp.c'
+            driver.write_text(r'''
 #include <assert.h>
 #include <stdbool.h>
-typedef int gpio_id_t;
-typedef int bk_err_t;
-#define AMPLIFIER_MUTE_GPIO 50
-#define PERIPHERAL_POWER_GPIO 52
-#define BK_OK 0
-#define BK_ERR_NOT_INIT -1
-static int values[64], failure=-1, writes;
-static int gpio_dev_unmap(int p){assert(p==50 || p==52);return p==failure?-7:0;}
-static int bk_gpio_disable_input(int p){(void)p;return 0;}
-static int bk_gpio_set_output_value(int p,bool v){assert(p==50 || (p==52 && v));values[p]=v;writes++;return 0;}
-static void rtos_delay_milliseconds(unsigned ms){assert(ms<=20);}
-''' + source + r'''
-int main(void){
- assert(xiaotai_board_amplifier_set_playing(true)==BK_ERR_NOT_INIT);
- assert(writes==0);
- assert(xiaotai_board_amplifier_prepare()==0 && values[52]==1 && values[50]==0);
- assert(xiaotai_board_amplifier_set_playing(true)==0 && values[50]==1);
- xiaotai_board_amplifier_power_off();assert(values[50]==0 && values[52]==1);
- failure=50;assert(xiaotai_board_amplifier_prepare()==-7);
- assert(!xiaotai_board_amplifier_prepared());
- failure=52;assert(xiaotai_board_amplifier_prepare()==-7);
- assert(!xiaotai_board_amplifier_prepared());
+#include <stdint.h>
+#include <stdlib.h>
+#include "xiaotai/board_ops.h"
+#include "xiaotai/hal.h"
+#include "xiaotai/port/chip.h"
+#include "xiaotai/port/gpio.h"
+#include "xiaotai/port/mem.h"
+#include "xiaotai/port/os.h"
+#include "xiaotai/port/pcm.h"
+#include "beken_hooks.h"
+extern const xiaotai_board_ops_t xiaotai_beken_sdk_ops;
+struct xiaotai_gpio { uint32_t pin; bool open; };
+struct xiaotai_stream { bool open; };
+static struct xiaotai_gpio s_gpio[64];
+static uint32_t s_level[64];
+static struct xiaotai_stream s_pcm;
+static xiaotai_err_t g_open(uint32_t pin, uint32_t dir, uint32_t init, uint32_t ms, xiaotai_gpio_t **out) {
+    (void)dir; (void)ms;
+    assert(pin == 50U || pin == 52U);
+    assert(pin != 52U || init == 1U);
+    s_gpio[pin] = (struct xiaotai_gpio){.pin = pin, .open = true};
+    s_level[pin] = init ? 1U : 0U;
+    *out = &s_gpio[pin];
+    return XIAOTAI_OK;
 }
-''')
+static xiaotai_err_t g_write(xiaotai_gpio_t *h, uint32_t lv, uint32_t ms) {
+    (void)ms;
+    assert(h && (h->pin == 50U || (h->pin == 52U && lv == 1U)));
+    s_level[h->pin] = lv ? 1U : 0U;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t g_close(xiaotai_gpio_t *h) {
+    assert(h && h->pin == 50U);
+    h->open = false;
+    return XIAOTAI_OK;
+}
+static const xiaotai_gpio_ops_t s_gpio_ops = {.open = g_open, .write = g_write, .close = g_close};
+static xiaotai_err_t p_open(const xiaotai_stream_config_t *c, xiaotai_stream_t **o, uint32_t *a) {
+    (void)c; *a = 4U; s_pcm.open = true; *o = &s_pcm; return XIAOTAI_OK;
+}
+static xiaotai_err_t p_submit(xiaotai_stream_t *s, const uint8_t *in, const xiaotai_buffer_t *info,
+                              const uint8_t *ref, uint8_t *out, uint32_t cap, xiaotai_job_t **job) {
+    (void)s; (void)in; (void)info; (void)ref; (void)out; (void)cap; (void)job; return XIAOTAI_OK;
+}
+static xiaotai_err_t p_wait(xiaotai_job_t *j, uint32_t ms, xiaotai_err_t *res, uint32_t *prod) {
+    (void)j; (void)ms; if (res) *res = XIAOTAI_OK; if (prod) *prod = 0U; return XIAOTAI_OK;
+}
+static xiaotai_err_t p_close(xiaotai_stream_t *s, uint32_t ms) { (void)ms; s->open = false; return XIAOTAI_OK; }
+static const xiaotai_stream_ops_t s_pcm_ops = {.open = p_open, .submit = p_submit, .wait = p_wait, .close = p_close};
+const xiaotai_chip_cap_t *xiaotai_beken_chip_query(uint32_t id) {
+    static const xiaotai_chip_cap_t caps[] = {
+        {sizeof(xiaotai_chip_cap_t), XIAOTAI_CHIP_GPIO, 1, 0, 0, 0, 0, sizeof(s_gpio_ops), &s_gpio_ops},
+        {sizeof(xiaotai_chip_cap_t), XIAOTAI_CHIP_PCM, 1, 0, 0, XIAOTAI_PCM_PLAYBACK, 0, sizeof(s_pcm_ops), &s_pcm_ops},
+    };
+    for (size_t i = 0; i < 2; ++i) if (caps[i].id == id) return &caps[i];
+    return NULL;
+}
+xiaotai_err_t xiaotai_beken_dual_eye_panel_init(uint32_t a, int b, int c, uint32_t d, int e, int f) {
+    (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; return XIAOTAI_OK;
+}
+xiaotai_err_t xiaotai_beken_camera_request_keyframe(xiaotai_stream_t *s) { (void)s; return XIAOTAI_OK; }
+void *xiaotai_mem_alloc(xiaotai_mem_kind_t k, size_t n) { (void)k; return malloc(n); }
+void xiaotai_mem_free(void *p) { free(p); }
+void xiaotai_delay_ms(uint32_t ms) { (void)ms; }
+int64_t xiaotai_time_us(void) { return 0; }
+int main(void) {
+    const xiaotai_audio_output_t *aout = xiaotai_beken_sdk_ops.audio_output(xiaotai_beken_sdk_ops.ctx, 0U);
+    assert(aout != NULL);
+    assert(aout->open(aout->self) == XIAOTAI_OK);
+    assert(s_level[52] == 1U && s_level[50] == 0U);
+    assert(aout->set_enabled(aout->self, true) == XIAOTAI_OK && s_level[50] == 1U && s_level[52] == 1U);
+    assert(aout->set_enabled(aout->self, false) == XIAOTAI_OK && s_level[50] == 0U && s_level[52] == 1U);
+    assert(aout->close(aout->self) == XIAOTAI_OK && s_level[50] == 0U && s_level[52] == 1U);
+    return 0;
+}
+''', encoding='utf-8')
+            subprocess.run([
+                'cc', '-std=c11', '-Wall', '-Wextra', '-Werror',
+                str(driver),
+                str(ROOT / 'hal/beken/beken_sdk_ops.c'),
+                str(ROOT / 'hal/beken/dual_eye_split.c'),
+                '-I', str(tmp),
+                '-I', str(ROOT / 'hal/beken'),
+                '-I', str(ROOT / 'hal/include'),
+                '-I', str(ROOT / 'port/include'),
+                '-o', str(tmp / 'check_amp'),
+            ], check=True)
+            subprocess.run([str(tmp / 'check_amp')], check=True)
 
     def test_status_and_incoming_call_use_board_indicator(self):
         source=(ROOT/'platforms/beken/src/xiaotai_headless_ui.c').read_text()
@@ -283,38 +361,24 @@ int main(void) {
 ''')
 
     def test_selected_cmake_sources_are_platform_and_mgkfb_only(self):
+        import generate_3_0_config as gen
+        self.assertFalse((ROOT / 'firmware/beken/bk7258/mgkfb-bk7258-xiaotai').exists())
+        self.assertFalse((ROOT / 'boards/mgkfb/bk7258/board_camera.c').exists())
         with tempfile.TemporaryDirectory() as temp:
             temp = Path(temp)
-            (temp/'xiaotai_build_identity.h').write_text('/* test identity */')
-            script = temp/'selection.cmake'
-            script.write_text('''
-function(set_property)
-endfunction()
-function(armino_component_register)
-  cmake_parse_arguments(A "" "" "SRCS;INCLUDE_DIRS;PRIV_REQUIRES" ${ARGN})
-  file(WRITE "${CMAKE_BINARY_DIR}/../sources.txt" "${A_SRCS}")
-endfunction()
-function(target_sources)
-endfunction()
-function(target_compile_definitions)
-endfunction()
-function(target_include_directories)
-endfunction()
-function(target_link_libraries)
-endfunction()
-function(add_prebuilt_library)
-endfunction()
-''' + f'set(CMAKE_BINARY_DIR "{temp}/build")\n' +
-                f'include("{PROJECT}/ap/CMakeLists.txt")\n')
-            subprocess.run(['cmake','-P',str(script)],check=True,capture_output=True,
-                           env={**os.environ,'XIAOTAI_BOARD_VARIANT':''})
-            sources=(temp/'sources.txt').read_text().split(';')
-            self.assertTrue(all(Path(s).is_file() for s in sources))
-            self.assertFalse(any('lckfb-bk7258-xiaotai' in s for s in sources))
-            self.assertFalse(any(Path(s).name in ('board_display.c','board_touch.c',
-                'xiaotai_ui.c','xiaotai_touch.c') for s in sources))
-            self.assertIn(str(ROOT/'boards/mgkfb/bk7258/board_camera.c'),sources)
-            self.assertIn(str(ROOT/'platforms/beken/runtime/src/xiaotai_app.c'),sources)
+            files = gen.render(ROOT, BOARD_MANIFEST, ROOT / 'products/companion/product.json')
+            code = files['xiaotai_board_gen.c'].decode('ascii')
+            sdk = files['xiaotai_sdk_managed.h'].decode('ascii')
+            cmake = files['xiaotai_3_0.cmake'].decode('utf-8')
+            self.assertIn('.model = "mgkfb-bk7258"', code)
+            self.assertIn('.output = get_output,', code)
+            self.assertNotIn('.touch =', code)
+            self.assertIn('XIAOTAI_SDK_DISPLAY_LEFT_BUS 1', sdk)
+            self.assertIn('XIAOTAI_SDK_DISPLAY_RIGHT_BUS 0', sdk)
+            self.assertNotIn('XIAOTAI_SDK_DISPLAY_SPI_ID', sdk)
+            self.assertNotIn('XIAOTAI_SDK_TOUCH_ADDRESS', sdk)
+            self.assertIn('set(XIAOTAI_GENERATED_BOARD ON)', cmake)
+            self.assertIn('set(XIAOTAI_SDK_MANAGED ON)', cmake)
 
     def test_reported_identity_and_capabilities_match_selected_board(self):
         source=(ROOT/'platforms/beken/runtime/src/xiaotai_platform_client.c').read_text()
@@ -323,14 +387,12 @@ endfunction()
         for board,disabled in [('mgkfb-bk7258',1)]:
             with self.subTest(board=board), tempfile.TemporaryDirectory() as tmp:
                 tmp=Path(tmp)
-                config = (ROOT / f"firmware/beken/bk7258/{board}-xiaotai/ap/CMakeLists.txt").read_text()
-                model = re.search(r'set\(XIAOTAI_BOARD_MODEL "([^"]+)"\)', config)[1]
-                definitions = (f'#define XIAOTAI_BOARD_MODEL "{model}"\n'
+                definitions = (f'#define XIAOTAI_BOARD_MODEL "{board}"\n'
                                '#define XIAOTAI_FIRMWARE_FAMILY "xiaotai"\n'
                                '#define XIAOTAI_FIRMWARE_VERSION "1.0.1"\n'
-                               '#define XIAOTAI_BUILD_ID "112"\n')
-                for name, value in re.findall(r'(XIAOTAI_(?:H5_CAMERA_ROTATION|VOIP_CAMERA_ROTATION|VOIP_CONTAIN))=(\d+)', config):
-                    definitions += f'#define {name} {value}\n'
+                               '#define XIAOTAI_BUILD_ID "112"\n'
+                               '#define XIAOTAI_VOIP_CAMERA_ROTATION 90\n'
+                               '#define XIAOTAI_VOIP_CONTAIN 1\n')
                 ota_body = re.search(r'static const char body\[\] =.*?;',source[source.index("static void check_firmware_update"):],re.S).group(0)
                 (tmp/'report.c').write_text('#include <stdio.h>\n' +
                     definitions + f'#define XIAOTAI_DISABLE_DEVICE_CALL {disabled}\n' +
@@ -428,30 +490,32 @@ int main(void) {
             out = subprocess.check_output([str(tmp / 'check_rotation')], text=True).strip()
             self.assertEqual(out, '1 90')
 
-    def test_board_selects_independent_smp_project(self):
+    def test_board_selects_shared_v2_smp_project(self):
         boards = load_boards(ROOT)
         board = next(b for b in boards if b.id == 'mgkfb-bk7258')
         self.assertEqual(board.data['platform'], 'beken')
-        data = json.loads((ROOT / 'boards/mgkfb/bk7258/board.json').read_text())
+        self.assertEqual(board.data['schema_version'], 2)
+        self.assertEqual(board.project_dir, 'firmware/beken/app')
+        data = json.loads(BOARD_MANIFEST.read_text(encoding='utf-8'))
         self.assertEqual(data['sdk'], {'name': 'bk_avdk_smp', 'version': 'release/v3.1.1.10'})
         variant, = data["variants"]
         self.assertEqual(variant["name"], "default")
         self.assertTrue(variant["default"])
-        self.assertEqual(variant["interaction_profile"], "display-key")
-        ir = json.loads((ROOT / "docs/boards/mgkfb-bk7258/hardware-ir.json").read_text())
-        self.assertEqual(ir["product_scope"]["interaction_profile"], variant["interaction_profile"])
-        self.assertEqual(variant["layout_profile"], "compact")
+        self.assertEqual(data["peripherals"]["display"]["count"], 2)
+        self.assertEqual((data["peripherals"]["display"]["width"], data["peripherals"]["display"]["height"]), (320, 160))
+        self.assertEqual(data["peripherals"]["touch"], {"presence": "absent"})
+        self.assertEqual([k["name"] for k in data["keys"]], ["main", "vol_up", "vol_down", "reset"])
         self.assertNotIn('touch', data['capabilities'])
         self.assertIn('buttons', data['capabilities'])
         self.assertIn('camera-h264', data['capabilities'])
         self.assertEqual(str(read_board_version(ROOT, board.id)),
-                         re.search(r'`([^`]+)`', (PROJECT/'VERSION.md').read_text()).group(1))
-        before = (PROJECT / 'BUILD_NUMBER').read_bytes()
+                         (ROOT / 'VERSION').read_text(encoding='utf-8').strip())
         result = subprocess.run([sys.executable, str(ROOT/'tools/build.py'),
-            '--board', board.id, '--dry-run'], capture_output=True, text=True)
+            '--board', board.id, '--product', 'products/companion/product.json', '--dry-run'],
+            capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('mgkfb-bk7258-xiaotai', result.stdout)
-        self.assertEqual((PROJECT/'BUILD_NUMBER').read_bytes(), before)
+        self.assertIn('firmware/beken/app', result.stdout)
+        self.assertIn('boards/mgkfb/bk7258/board.json', result.stdout)
 
     def test_unsupported_public_requests_never_queue_work(self):
         source = (ROOT / 'platforms/beken/runtime/src/xiaotai_app.c').read_text()
@@ -490,18 +554,34 @@ int main(void) {
 ''')
 
     def test_native_configuration_does_not_claim_lckfb_pins_or_screen(self):
-        for core in ('ap/config/bk7258_ap', 'cp/config/bk7258'):
-            config = (PROJECT/core/'config').read_text()
-            if core.startswith('ap'):
-                self.assertIn('CONFIG_SOC_SMP=y', config)
-            else:
-                self.assertIn('# CONFIG_SOC_SMP is not set', config)
-            self.assertNotIn('\nCONFIG_TP=y', config)
-            self.assertEqual('\nCONFIG_LCD_SPI=y' in config, core.startswith('ap'))
-            self.assertNotIn('\nCONFIG_LDO3V3_CTRL_GPIO=13\n', config)
-        config = (PROJECT/'ap/config/bk7258_ap/config').read_text()
-        self.assertIn('CONFIG_LDO3V3_CTRL_GPIO=52', config)
-        self.assertIn('CONFIG_DVP_CTRL_POWER_GPIO_ID=49', config)
+        sys.path.insert(0, str(PROJECT / 'tools'))
+        import render_kconfig
+        with tempfile.TemporaryDirectory() as tmp:
+            out_ap = Path(tmp) / 'ap.config'
+            out_cp = Path(tmp) / 'cp.config'
+            render_kconfig.render(
+                BOARD_MANIFEST,
+                PROJECT / 'ap/config/bk7258_ap/config',
+                PROJECT / 'cp/config/bk7258/config',
+                out_ap,
+                out_cp,
+            )
+            ap_config = out_ap.read_text(encoding='utf-8')
+            cp_config = out_cp.read_text(encoding='utf-8')
+            self.assertIn('CONFIG_SOC_SMP=y', ap_config)
+            self.assertIn('# CONFIG_SOC_SMP is not set', cp_config)
+            for cfg in (ap_config, cp_config):
+                self.assertNotIn('\nCONFIG_TP=y', cfg)
+                self.assertNotIn('\nCONFIG_LDO3V3_CTRL_GPIO=13\n', cfg)
+                self.assertIn('CONFIG_LDO3V3_CTRL_GPIO=52', cfg)
+                self.assertIn('CONFIG_BSSID_CONNECT=y', cfg)
+            self.assertIn('\nCONFIG_LCD_SPI=y', ap_config)
+            self.assertNotIn('\nCONFIG_LCD_SPI=y', cp_config)
+            self.assertIn('CONFIG_LCD_SPI_GC9D01=y', ap_config)
+            self.assertIn('# CONFIG_LCD_SPI_ST7789V2 is not set', ap_config)
+            self.assertIn('CONFIG_DVP_CTRL_POWER_GPIO_ID=49', ap_config)
+            self.assertIn('CONFIG_DVP_GC2145=y', ap_config)
+            self.assertIn('# CONFIG_DVP_GC0308 is not set', ap_config)
 
 
 if __name__ == '__main__':

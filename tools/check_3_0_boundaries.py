@@ -1000,7 +1000,9 @@ def load_board_manifests(root: Path, found: list[Finding]) -> dict[str, dict]:
             elif key in BOARD_PRODUCT_KEYS and (top_level or not trail.startswith("variants[")):
                 found.append(Finding("BOARD", "⑤ 板级", name, 0,
                                      f"{trail} 是产品字段，board.json 只写硬件事实"))
-            elif key and BOARD_TOGGLE_RE.search(key):
+            elif key and BOARD_TOGGLE_RE.search(key) and trail not in {
+                "sdk_managed.audio.amp.enable_pin", "sdk_managed.audio.amp.enable_active_low",
+            }:
                 found.append(Finding("BOARD", "⑤ 板级", name, 0,
                                      f"{trail} 像业务功能开关，应写进 product.json"))
         tier = data.get("tier")

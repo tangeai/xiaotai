@@ -533,6 +533,12 @@ static void test_spi_and_d4_qspi1(void)
     };
     assert(chip_check_spi(xiaotai_chip_query(XIAOTAI_CHIP_SPI), &f) == 0);
 
+    /* BK7258 QSPI1 fast path pins (GPIO2 CLK / GPIO4 MOSI) belong exclusively to
+     * controller ID 1; reject controller 0/2/3 without leaking reserved pins. */
+    assert(bus_bk_route_spi(0U, 4, -1, 2) == XIAOTAI_ERR_INVALID_ARG);
+    assert(bus_bk_route_spi(2U, 4, -1, 2) == XIAOTAI_ERR_INVALID_ARG);
+    assert(bus_bk_route_spi(3U, 4, -1, 2) == XIAOTAI_ERR_INVALID_ARG);
+
     /* D4 transparent QSPI1 acceleration on GPIO2 (CLK) + GPIO4 (MOSI), write-only.
      * Verify bk_qspi_init_by_freq() init, <=244 B hardware FIFO chunking,
      * bk_qspi_command() trigger, continuous low CS across chunks, and deinit. */

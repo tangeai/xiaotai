@@ -58,6 +58,25 @@ function(xiaotai_beken_prepare_components repo_root gen_dir)
         set(cjk_def 0)
     endif()
 
+    if(NOT DEFINED XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM)
+        if(DEFINED ENV{XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM} AND
+           NOT "$ENV{XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM}" STREQUAL "" AND
+           NOT "$ENV{XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM}" STREQUAL "0" AND
+           NOT "$ENV{XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM}" STREQUAL "OFF")
+            set(XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM ON)
+        else()
+            option(XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM
+                   "Require local physical key/touch confirmation during first binding" OFF)
+        endif()
+    endif()
+    set(_bind_confirm_block "")
+    if(XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM)
+        set(_bind_confirm_block
+"if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+    target_compile_definitions(\${COMPONENT_LIB} PRIVATE XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM=1)
+endif()")
+    endif()
+
     # 1. Native Armino L7 port (port/beken/CMakeLists.txt)
     # Armino defaults to -std=gnu99; port/beken uses C11 (e.g. max_align_t).
     _xt_write_component("${comp_root}" "xiaotai_port"
@@ -312,11 +331,12 @@ endif()")
     REQUIRES xiaotai_api xiaotai_contacts xiaotai_json xiaotai_port xiaotai_framework
              xiaotai_identity xiaotai_media xiaotai_desk
     PRIV_REQUIRES xiaotai_protocol xiaotai_hal xiaotai_net xiaotai_status_panel xiaotai_desk_console
-)")
+)
+${_bind_confirm_block}")
 
     # 9. L1 UI & console front-end
     set(_panel_rel src/status_panel.c src/status_panel_font.c src/touch_ui.c
-                   src/status_panel_cjk.c src/live_screen.c)
+                   src/status_panel_cjk.c src/key_gesture.c src/live_screen.c)
     if(cjk_def)
         list(APPEND _panel_rel src/status_panel_cjk16.c)
     endif()

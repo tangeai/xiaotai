@@ -341,11 +341,24 @@ class Bk7258Schema(unittest.TestCase):
         del bad_lckfb["sdk_managed"]
         self.assertFalse(self.validator.is_valid(bad_lckfb))
 
-        # Legacy v1 MGKFB BK7258 board continues to validate and rejects sdk_managed.
-        legacy = read(ROOT / "boards/mgkfb/bk7258/board.json")
-        self.validator.validate(legacy)
-        legacy["sdk_managed"] = self.lckfb["sdk_managed"]
-        self.assertFalse(self.validator.is_valid(legacy))
+        # Migrated MGKFB board manifest validates as v2 with sdk_managed, dual-eye display,
+        # and explicit physical keys, and rejects missing sdk_managed or ESP wiring.
+        mgkfb_live = read(ROOT / "boards/mgkfb/bk7258/board.json")
+        self.assertEqual(mgkfb_live["schema_version"], 2)
+        self.assertEqual(mgkfb_live["project_dir"], "firmware/beken/app")
+        self.assertEqual(mgkfb_live["peripherals"]["display"]["count"], 2)
+        self.assertEqual(mgkfb_live["peripherals"]["touch"], {"presence": "absent"})
+        self.assertNotIn("touch", mgkfb_live["capabilities"])
+        self.assertNotIn("touch", mgkfb_live["sdk_managed"])
+        self.assertEqual(
+            [k["name"] for k in mgkfb_live["keys"]],
+            ["main", "vol_up", "vol_down", "reset"],
+        )
+        self.assertIsNone(mgkfb_live["resources"]["psram_bytes"])
+        self.validator.validate(mgkfb_live)
+        bad_mgkfb = copy.deepcopy(mgkfb_live)
+        del bad_mgkfb["sdk_managed"]
+        self.assertFalse(self.validator.is_valid(bad_mgkfb))
 
         # ESP-IDF rejects sdk_managed; BK7258 v2 rejects ESP wiring.
         esp = read(ROOT / "boards/xmini/c3-v3-v3/board.json")

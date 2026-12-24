@@ -39,8 +39,18 @@ typedef struct {
     void *amp_ctx;
     uint16_t amp_enable_ms;
     int8_t mic_gain_db;                /* after open(), 0..30 */
-    uint8_t adc_address;               /* 7-bit address of an ES7210 that captures; 0: none */
+    uint8_t adc_address;               /* legacy fixed ES7210 address (7-bit); 0: none */
     uint8_t group;                     /* non-zero */
+
+    /* Optional ES7210 probe list. Count 0 ignores the list and slots:
+     * keep the fixed adc_address mapping above, or ES8311 full duplex if
+     * adc_address is also 0. Count 1..4 requires adc_address == 0. Probe
+     * distinct 7-bit addresses 0x40..0x43 in the supplied order at open. */
+    uint8_t adc_addresses[4];
+    uint8_t adc_address_count;
+    /* With a list, both slots are required and distinct. These are physical
+     * TDM4 positions 0..3 before DMA compaction (0 is a valid slot). */
+    uint8_t mic_slot, reference_slot;
 } xiaotai_audio_es8311_config_t;
 
 /* [board] Creates both parts without touching the hardware. The configuration

@@ -19,7 +19,7 @@ int xiaotai_ui_init(void)
     if(rc!=0) BK_LOGE(TAG,"eye display unavailable rc=%d; keys/network remain available\n",rc);
 #endif
 #if XIAOTAI_DUAL_EYES
-    BK_LOGI(TAG,"eyes-key: dual eyes and setup text; touch disabled\n");
+    BK_LOGI(TAG,"display-key: dual eyes and setup text; touch disabled\n");
 #else
     BK_LOGI(TAG,"headless-key: LCD/touch disabled; binding uses spoken code\n");
 #endif
