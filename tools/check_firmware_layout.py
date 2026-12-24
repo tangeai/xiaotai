@@ -23,6 +23,7 @@ SHARED_PROJECTS = (
     "firmware/linux/xiaotai-linux-sample",
     "firmware/win32/xiaotai-win32-sample",
     "firmware/beken/app",
+    "firmware/byle/app",
 )
 ALLOWED_FILES = frozenset({
     "firmware/AGENTS.md",
@@ -31,6 +32,7 @@ ALLOWED_FILES = frozenset({
 ALLOWED_ROOTS = frozenset({
     "firmware/esp-idf",
     "firmware/beken",
+    "firmware/byle",
     "firmware/linux",
     "firmware/win32",
 })
