@@ -26,6 +26,17 @@ def display_flags(display):
     return flags
 
 
+_KEY_ROLE_ALIASES = {"vol_up": "volume_up", "vol_down": "volume_down"}
+_NO_REPORT_DRIVERS = frozenset({"display_st7701", "touch_gt911"})
+
+
+def _readable_key_roles(board):
+    """Return explicit logical roles when board['keys'] is declared, else None."""
+    if "keys" not in board:
+        return None
+    return [key.get("as", key["name"]) for key in board["keys"] if key["software_readable"]]
+
+
 def capability_values(board):
     display = board["peripherals"].get("display", {})
     count = display.get("count", 1) if "display" in board["capabilities"] else 0
@@ -85,23 +96,34 @@ def _render_beken(board, quote):
     display = board["peripherals"].get("display", {})
     describe = "count" in display or "full_ui_capable" in display
     getters = ["audio_input", "audio_output", *[k for k in ("display", "touch", "camera") if k in sdk]]
+    explicit_roles = _readable_key_roles(board)
+    if explicit_roles is None:
+        bound_buttons = list(sdk["buttons"])
+    else:
+        bound_buttons = []
+        for button, logical in zip(sdk["buttons"], explicit_roles):
+            role = button["role"] if button["role"] == _KEY_ROLE_ALIASES.get(logical) else logical
+            bound_buttons.append({**button, "role": role})
     lines = [
         *BOARD_PREAMBLE,
         '#include "xiaotai/board_ops.h"',
-        '#include "xiaotai/drivers/button_gpio.h"',
+        *(['#include "xiaotai/drivers/button_gpio.h"'] if bound_buttons else []),
         '#include "xiaotai/drivers/network_wifi.h"',
         "",
         "extern const xiaotai_board_ops_t xiaotai_beken_sdk_ops;",
-        "static const xiaotai_button_gpio_config_t buttons[] = {",
     ]
-    for button in sdk["buttons"]:
-        lines.append(f'    {{.role = {quote(button["role"])}, .pin = {button["pin"]}, '
-                     f'.active_low = {literal(button["active_low"])}, .pullup = {literal(button["pullup"])}, '
-                     f'.debounce_ms = {button.get("debounce_ms", 0)}}},')
+    if bound_buttons:
+        lines.append("static const xiaotai_button_gpio_config_t buttons[] = {")
+        for button in bound_buttons:
+            lines.append(f'    {{.role = {quote(button["role"])}, .pin = {button["pin"]}, '
+                         f'.active_low = {literal(button["active_low"])}, .pullup = {literal(button["pullup"])}, '
+                         f'.debounce_ms = {button.get("debounce_ms", 0)}}},')
+        lines.extend([
+            "};",
+            "enum { BUTTON_COUNT = sizeof(buttons) / sizeof(buttons[0]) };",
+            "static const xiaotai_input_t *inputs[BUTTON_COUNT];",
+        ])
     lines.extend([
-        "};",
-        "enum { BUTTON_COUNT = sizeof(buttons) / sizeof(buttons[0]) };",
-        "static const xiaotai_input_t *inputs[BUTTON_COUNT];",
         "static const xiaotai_network_t *network;",
         *(["static const xiaotai_display_t *s_display;"] if describe else []),
         "",
@@ -113,18 +135,22 @@ def _render_beken(board, quote):
         "        if (err != XIAOTAI_OK) return err;",
         "    }",
         *(_display_init(display, "sdk->display ? sdk->display(sdk->ctx, 0) : NULL") if describe else []),
-        "    for (size_t i = 0; i < BUTTON_COUNT; ++i) {",
-        "        xiaotai_err_t err = xiaotai_button_gpio_create(&buttons[i], &inputs[i]);",
-        "        if (err != XIAOTAI_OK) return err;",
-        "    }",
+        *([
+            "    for (size_t i = 0; i < BUTTON_COUNT; ++i) {",
+            "        xiaotai_err_t err = xiaotai_button_gpio_create(&buttons[i], &inputs[i]);",
+            "        if (err != XIAOTAI_OK) return err;",
+            "    }",
+        ] if bound_buttons else []),
         "    const xiaotai_network_wifi_config_t wifi = {",
         "        .provisioning = XIAOTAI_PROVISION_PORTAL | XIAOTAI_PROVISION_SERIAL,",
         "    };",
         "    return xiaotai_network_wifi_create(&wifi, &network);",
         "}",
-        "",
-        "static const xiaotai_input_t *get_input(void *ctx, size_t index)", "{",
-        "    (void)ctx;", "    return index < BUTTON_COUNT ? inputs[index] : NULL;", "}",
+        *([
+            "",
+            "static const xiaotai_input_t *get_input(void *ctx, size_t index)", "{",
+            "    (void)ctx;", "    return index < BUTTON_COUNT ? inputs[index] : NULL;", "}",
+        ] if bound_buttons else []),
         "",
         "static const xiaotai_network_t *get_network(void *ctx, size_t index)", "{",
         "    (void)ctx;", "    return index == 0 ? network : NULL;", "}",
@@ -147,7 +173,9 @@ def _render_beken(board, quote):
         "", "static const xiaotai_board_ops_t s_board = {",
         f'    .identity = {{.model = {quote(board["id"])}, .revision = {quote(board.get("revision") or "")},',
         f'                 .profile_model = {quote(board["model"])}, .profile_chip = {quote(board["target"].upper())}}},',
-        "    .init = init,", "    .input = get_input,", "    .network = get_network,",
+        "    .init = init,",
+        *(["    .input = get_input,"] if bound_buttons else []),
+        "    .network = get_network,",
         *[f"    .{name} = get_{name}," for name in getters],
         "};", "", "const xiaotai_board_ops_t *xiaotai_board_selected(void) { return &s_board; }", "",
     ])
@@ -162,26 +190,54 @@ def render(board, quote):
     hooks = wiring.get("hooks", [])
     panel = devices.get("display", {}).get("driver", "")
     network = devices["network"]["driver"]
-    factories = {
-        "buttons": ("button_gpio", ["input"]),
-        "display": ("display_" + panel, ["display"]),
-        "audio": ("audio_es8311", ["audio_input", "audio_output"]),
-        "network": ("network_wifi" if network == "wifi" else "coprocessor_hosted", ["network"]),
-    }
+    explicit_roles = _readable_key_roles(board)
+    wired_buttons = []
+    if "buttons" in devices:
+        raw_buttons = devices["buttons"] if isinstance(devices["buttons"], list) else [devices["buttons"]]
+        if explicit_roles is None:
+            wired_buttons = [{**raw_buttons[0], "_role": "main"}]
+        else:
+            wired_buttons = [{**btn, "_role": role} for btn, role in zip(raw_buttons, explicit_roles)]
+    multi_buttons = len(wired_buttons) >= 2
+    factories = {}
+    if wired_buttons:
+        factories["buttons"] = ("button_gpio", ["input"])
+    if "display" in devices:
+        factories["display"] = ("display_" + panel, ["display"])
+    if "touch" in devices:
+        factories["touch"] = ("touch_" + devices["touch"]["driver"], ["touch"])
+    factories["audio"] = ("audio_es8311", ["audio_input", "audio_output"])
+    factories["network"] = ("network_wifi" if network == "wifi" else "coprocessor_hosted", ["network"])
     if "camera" in devices:
         factories["camera"] = ("camera_" + devices["camera"]["driver"], ["camera"])
-    active = [(role, name, outputs) for role, (name, outputs) in factories.items() if role in devices]
+    active = [(role, name, outputs) for role, (name, outputs) in factories.items()]
     getters = [item for _, _, outputs in active for item in outputs]
     lines = [
         *BOARD_PREAMBLE,
         "#include <stdio.h>",
+        *(['#include "bus_idf.h"'] if panel == "st7701" else []),
         '#include "xiaotai/board_ops.h"',
         '#include "xiaotai/drivers/i2c_bus.h"',
         *[f'#include "xiaotai/drivers/{name}.h"' for _, name, _ in active],
         "",
         "static xiaotai_i2c_bus_t *s_i2c;",
-        *[f"static const xiaotai_{g}_t *s_{g};" for g in getters],
     ]
+    for g in getters:
+        if g == "input" and multi_buttons:
+            continue
+        lines.append(f"static const xiaotai_{g}_t *s_{g};")
+    if multi_buttons:
+        lines.append("static const xiaotai_button_gpio_config_t s_buttons[] = {")
+        for btn in wired_buttons:
+            lines.append(
+                f'    {{.active_low = {literal(btn["active_low"])}, .debounce_ms = {btn.get("debounce_ms", 0)}, '
+                f'.pin = {btn["pin"]}, .pullup = {literal(btn["pullup"])}, .role = {quote(btn["_role"])}}},'
+            )
+        lines.extend([
+            "};",
+            "enum { BUTTON_COUNT = sizeof(s_buttons) / sizeof(s_buttons[0]) };",
+            "static const xiaotai_input_t *s_inputs[BUTTON_COUNT];",
+        ])
     for hook in hooks:
         args = "xiaotai_i2c_bus_t *bus" if hook == "init" else "void *ctx, bool on"
         lines.append(f"extern xiaotai_err_t xiaotai_board_hook_{hook}({args});")
@@ -204,9 +260,17 @@ def render(board, quote):
     if "init" in hooks:
         check("xiaotai_board_hook_init(s_i2c)")
     for role, name, outputs in active:
-        spec = dict(devices[role])
-        del spec["driver"]
-        if "alternate_address" in spec:
+        if role == "buttons" and multi_buttons:
+            lines.extend([
+                "    for (size_t i = 0; i < BUTTON_COUNT; ++i) {",
+                "        err = xiaotai_button_gpio_create(&s_buttons[i], &s_inputs[i]);",
+                "        if (err != XIAOTAI_OK) return err;",
+                "    }",
+            ])
+            continue
+        spec = dict(wired_buttons[0] if role == "buttons" else devices[role])
+        spec.pop("driver", None)
+        if "alternate_address" in spec and role != "touch":
             alt = spec.pop("alternate_address")
             lines.extend([
                 f'    uint8_t {role}_addr = {spec["address"]};',
@@ -217,13 +281,53 @@ def render(board, quote):
             ])
             spec["address"] = role + "_addr"
         if role == "buttons":
-            spec["role"] = '"main"'
+            btn_role = spec.pop("_role")
+            spec["role"] = quote(btn_role)
         elif role == "display":
             w, h = parts[role]["width"], parts[role]["height"]
             if panel == "ssd1306":
                 spec.update(bus="s_i2c", width=w, height=h)
             elif panel == "co5300":
                 spec.update(buses["qspi"], width=w, height=h)
+            elif panel == "st7701":
+                rot = spec["rotation"]
+                native_w, native_h = (h, w) if rot in (90, 270) else (w, h)
+                dsi = buses["dsi"]
+                route = {
+                    "buffers": spec["buffers"],
+                    "bus_id": 0,
+                    "h_size": native_w,
+                    "hbp": spec["hbp"],
+                    "hfp": spec["hfp"],
+                    "hsync": spec["hsync"],
+                    "lane_mbps": dsi["lane_mbps"],
+                    "lanes": dsi["lanes"],
+                    "ldo_channel": dsi.get("ldo_channel", 0),
+                    "ldo_mv": dsi.get("ldo_mv", 0),
+                    "pixel_clock_hz": spec["pixel_clock_hz"],
+                    "v_size": native_h,
+                    "vbp": spec["vbp"],
+                    "vfp": spec["vfp"],
+                    "vsync": spec["vsync"],
+                }
+                lines.append("    const bus_dsi_route_t dsi_route = {")
+                lines.extend(f"        .{k} = {literal(v)}," for k, v in sorted(route.items()))
+                lines.append("    };")
+                check("bus_route_dsi(0u, &dsi_route)")
+                st_spec = {
+                    "backlight_pin": spec["backlight_pin"],
+                    "endpoint": "0u",
+                    "native_height": native_h,
+                    "native_width": native_w,
+                    "query": "xiaotai_chip_query",
+                    "reset_pin": spec["reset_pin"],
+                    "rotation": rot,
+                }
+                if "backlight_hz" in spec:
+                    st_spec["backlight_hz"] = spec["backlight_hz"]
+                if "backlight_active_low" in spec:
+                    st_spec["backlight_active_low"] = spec["backlight_active_low"]
+                spec = st_spec
             else:
                 if spec.get("swap_xy"):
                     w, h = h, w
@@ -231,8 +335,42 @@ def render(board, quote):
                 spec.setdefault("touch_reset_pin", -1)
             if "touch_address" in spec:
                 spec["touch_bus"] = "s_i2c"
+        elif role == "touch":
+            w, h = parts["display"]["width"], parts["display"]["height"]
+            if panel == "st7701":
+                rot = devices["display"]["rotation"]
+                native_w, native_h = (h, w) if rot in (90, 270) else (w, h)
+            else:
+                rot = 0
+                native_w, native_h = (h, w) if devices["display"].get("swap_xy") else (w, h)
+            pins_explicit = "reset_pin" in spec or "int_pin" in spec
+            gt_spec = {
+                "address": spec["address"],
+                "bus": "s_i2c",
+                "native_height": native_h,
+                "native_width": native_w,
+            }
+            if "alternate_address" in spec:
+                gt_spec["alternate_address"] = spec["alternate_address"]
+            if pins_explicit:
+                gt_spec["pins_explicit"] = True
+                gt_spec["reset_pin"] = spec.get("reset_pin", -1)
+                gt_spec["int_pin"] = spec.get("int_pin", -1)
+            if spec.get("polling", True) is False:
+                gt_spec["use_interrupt"] = True
+            if rot:
+                gt_spec["rotation"] = rot
+            spec = gt_spec
         elif role == "audio":
             spec.update(buses["i2s"], bus="s_i2c", rate_hz=parts["speaker"]["sample_rate_hz"], group=1)
+            if "adc" in devices:
+                adc = devices["adc"]
+                spec.update(
+                    adc_addresses=list(adc["addresses"]),
+                    adc_address_count=len(adc["addresses"]),
+                    mic_slot=adc["mic_slot"],
+                    reference_slot=adc["reference_slot"],
+                )
             if "amp" in hooks:
                 spec.update(amp="xiaotai_board_hook_amp", amp_ctx="s_i2c")
         elif role == "network":
@@ -249,8 +387,12 @@ def render(board, quote):
             lines.extend(_display_init(parts[role], "s_display"))
     lines.extend(["    return XIAOTAI_OK;", "}"])
     for g in getters:
-        lines.extend(["", f"static const xiaotai_{g}_t *get_{g}(void *ctx, size_t index)", "{",
-                      "    (void)ctx;", f"    return index == 0 ? s_{g} : NULL;", "}"])
+        if g == "input" and multi_buttons:
+            lines.extend(["", "static const xiaotai_input_t *get_input(void *ctx, size_t index)", "{",
+                          "    (void)ctx;", "    return index < BUTTON_COUNT ? s_inputs[index] : NULL;", "}"])
+        else:
+            lines.extend(["", f"static const xiaotai_{g}_t *get_{g}(void *ctx, size_t index)", "{",
+                          "    (void)ctx;", f"    return index == 0 ? s_{g} : NULL;", "}"])
     chip = board["target"].upper().replace("ESP32", "ESP32-")
     model = board["model"]
     revision = board.get("revision") or ""
@@ -259,6 +401,17 @@ def render(board, quote):
         model += "-" + revision
     desc = f"board {board['id']} ({chip}, {board['tier']})"
     scan = f'i2c{i2c["port"]} (sda {i2c["sda_pin"]}, scl {i2c["scl_pin"]}, {i2c["hz"] // 1000} kHz) answers at:'
+    report_lines = []
+    for role, name, outputs in active:
+        if name in _NO_REPORT_DRIVERS:
+            continue
+        if role == "buttons" and multi_buttons:
+            report_lines.extend([
+                "    for (size_t i = 0; i < BUTTON_COUNT; ++i)",
+                "        xiaotai_button_gpio_report(s_inputs[i], write, write_ctx);",
+            ])
+        else:
+            report_lines.append(f"    xiaotai_{name}_report(s_{outputs[0]}, write, write_ctx);")
     lines.extend([
         "", "static void report(void *ctx, xiaotai_hal_write_fn_t write, void *write_ctx)", "{",
         "    (void)ctx;", f"    write(write_ctx, {quote(desc)});",
@@ -267,7 +420,7 @@ def render(board, quote):
         "        if (xiaotai_i2c_bus_probe(s_i2c, (uint8_t)a) == XIAOTAI_OK)",
         '            at += (size_t)snprintf(line + at, sizeof(line) - at, " 0x%02x", a);',
         "    }", "    write(write_ctx, line);",
-        *[f"    xiaotai_{name}_report(s_{outputs[0]}, write, write_ctx);" for _, name, outputs in active],
+        *report_lines,
         "}", "", "static const xiaotai_board_ops_t s_board = {",
         f'    .identity = {{.model = {quote(board["id"])}, .revision = {quote(revision)},',
         f"                 .profile_model = {quote(model)}, .profile_chip = {quote(chip)}}},",

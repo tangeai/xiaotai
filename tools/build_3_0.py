@@ -57,6 +57,8 @@ def stage(board_path: Path, product: Path, out: Path, sdk: Path | None):
         if isolated:
             board = product_build.select(board, resolved)
             product_build.configure(project, board)
+        else:
+            product_build.write_p4_partitions(project, board)
         for name in ("CMakeLists.txt", "main.c"):
             shutil.copyfile(template / name, main / name)
         if board["wiring"].get("hooks"):
