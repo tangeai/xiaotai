@@ -18,6 +18,10 @@ if(ESP_PLATFORM)
                             "${dir}/common/mqtt_stop.c")
         endif()
     endif()
+    set(dsi_priv_requires)
+    if(IDF_TARGET STREQUAL "esp32p4")
+        set(dsi_priv_requires esp_lcd)
+    endif()
     idf_component_register(
         SRCS "${dir}/common/bus.c" "${dir}/common/chip.c" "${dir}/esp-idf/bus_idf.c" "${dir}/esp-idf/pins_idf.c"
              "${dir}/esp-idf/os.c" "${dir}/esp-idf/mem.c" "${dir}/esp-idf/sys.c" "${dir}/esp-idf/diag.c"
@@ -32,7 +36,12 @@ if(ESP_PLATFORM)
         REQUIRES freertos heap log
         PRIV_REQUIRES esp_driver_i2c esp_driver_spi esp_driver_gpio esp_driver_ledc pthread
                       esp_timer esp_hw_support esp_system esp_app_format nvs_flash mbedtls lwip spi_flash
-                      http_parser esp_partition esp_driver_uart esp_driver_usb_serial_jtag esp_http_client)
+                      http_parser esp_partition esp_driver_uart esp_driver_usb_serial_jtag esp_http_client
+                      ${dsi_priv_requires})
+    if(CONFIG_SOC_MIPI_DSI_SUPPORTED)
+        target_sources(${COMPONENT_LIB} PRIVATE "${dir}/esp-idf/dsi_idf.c")
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE BUS_MIPI_DSI=1)
+    endif()
     # The project opts in explicitly and pins esp_tinyusb in its own manifest.
     # An application may already own CDC, even with CONFIG_TINYUSB_CDC_ENABLED.
     if(XIAOTAI_PORT_USB_CDC)

@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "devices": {
+    "st7701": {
+      "role": "display",
+      "models": ["ST7701"],
+      "buses": ["dsi"],
+      "required_pins": [],
+      "required_parameters": ["endpoint", "native_width", "native_height", "rotation"],
+      "optional_parameters": ["reset_pin", "backlight_pin", "backlight_hz", "backlight_active_low"],
+      "capabilities": ["rgb565_le", "rotation", "sleep", "gpio_backlight", "pwm_backlight", "frame_ready"],
+      "sdk_components": [],
+      "targets": ["esp32p4", "host"]
+    }
+  }
+}

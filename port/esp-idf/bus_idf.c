@@ -12,11 +12,32 @@ static struct {
     bus_i2c_topology topology;
     i2c_master_bus_config_t cfg;
     i2c_master_bus_handle_t bus;
+    xiaotai_mutex_t io_lock;
+    bool io_lock_ready;
 } wires[BUS_PORTS];
 static struct {
     bool routed;
     spi_bus_config_t cfg;
 } serial[BUS_PORTS];
+
+static int i2c_io_lock_ensure(uint32_t p)
+{
+    if (wires[p].io_lock_ready) return XIAOTAI_OK;
+    int err = xiaotai_mutex_init(&wires[p].io_lock);
+    if (err == XIAOTAI_OK) wires[p].io_lock_ready = true;
+    return err;
+}
+
+static int i2c_io_enter(uint32_t p, bus_budget b)
+{
+    if (p >= BUS_PORTS || !wires[p].io_lock_ready) return XIAOTAI_ERR_INVALID_STATE;
+    if (!xiaotai_mutex_lock(&wires[p].io_lock, remaining(b))) return XIAOTAI_ERR_TIMEOUT;
+    if (expired(b)) {
+        xiaotai_mutex_unlock(&wires[p].io_lock);
+        return XIAOTAI_ERR_TIMEOUT;
+    }
+    return XIAOTAI_OK;
+}
 
 int bus_route_i2c(uint32_t p, int sda, int scl, bus_i2c_topology topology)
 {
@@ -45,16 +66,40 @@ int bus_i2c_start(uint32_t p)
 {
     if (bus_check_topology(wires[p].topology))
         return XIAOTAI_ERR_NOT_SUPPORTED;
+    int lock_err = i2c_io_lock_ensure(p);
+    if (lock_err)
+        return lock_err;
+    if (!xiaotai_mutex_lock(&wires[p].io_lock, XIAOTAI_WAIT_FOREVER))
+        return XIAOTAI_ERR_BUSY;
     int e = i2c_new_master_bus(&wires[p].cfg, &wires[p].bus);
+    xiaotai_mutex_unlock(&wires[p].io_lock);
     return e == ESP_ERR_INVALID_STATE || e == ESP_ERR_NOT_FOUND ? XIAOTAI_ERR_BUSY : e;
 }
-int bus_i2c_stop(uint32_t p) { return i2c_del_master_bus(wires[p].bus); }
+int bus_i2c_stop(uint32_t p)
+{
+    if (p >= BUS_PORTS || !wires[p].io_lock_ready)
+        return XIAOTAI_ERR_INVALID_STATE;
+    if (!xiaotai_mutex_lock(&wires[p].io_lock, XIAOTAI_WAIT_FOREVER))
+        return XIAOTAI_ERR_BUSY;
+    int e = wires[p].bus ? i2c_del_master_bus(wires[p].bus) : XIAOTAI_OK;
+    if (!e)
+        wires[p].bus = NULL;
+    xiaotai_mutex_unlock(&wires[p].io_lock);
+    return e;
+}
 int bus_i2c_io(xiaotai_i2c_t *d, uint32_t addr, const uint8_t *tx, uint32_t n, uint8_t *rx, uint32_t m,
                bus_budget b)
 {
     if (!remaining(b))
         return XIAOTAI_ERR_TIMEOUT;
+    int lock_err = i2c_io_enter(d->port, b);
+    if (lock_err)
+        return lock_err;
     i2c_master_bus_handle_t bus = wires[d->port].bus;
+    if (!bus) {
+        xiaotai_mutex_unlock(&wires[d->port].io_lock);
+        return XIAOTAI_ERR_INVALID_STATE;
+    }
     // Use standard rates below the requested ceiling.
     i2c_device_config_t cfg = {.dev_addr_length = I2C_ADDR_BIT_LEN_7,
                                .device_address = addr,
@@ -63,8 +108,10 @@ int bus_i2c_io(xiaotai_i2c_t *d, uint32_t addr, const uint8_t *tx, uint32_t n, u
                                                                  : 10000};
     i2c_master_dev_handle_t dev;
     int e = i2c_master_bus_add_device(bus, &cfg, &dev);
-    if (e)
+    if (e) {
+        xiaotai_mutex_unlock(&wires[d->port].io_lock);
         return e;
+    }
     uint32_t left = remaining(b);
     int timeout = left == UINT32_MAX ? -1 : left > INT_MAX ? INT_MAX : (int)left;
     if (!left)
@@ -76,9 +123,63 @@ int bus_i2c_io(xiaotai_i2c_t *d, uint32_t addr, const uint8_t *tx, uint32_t n, u
     else
         e = i2c_master_transmit(dev, tx, n, timeout);
     int cleanup = i2c_master_bus_rm_device(dev);
+    xiaotai_mutex_unlock(&wires[d->port].io_lock);
     if (e == ESP_ERR_INVALID_RESPONSE || e == ESP_ERR_NOT_FOUND)
         return XIAOTAI_ERR_INVALID_RESPONSE;
     return e ? e : cleanup;
+}
+
+xiaotai_err_t bus_i2c_probe(xiaotai_i2c_t *d, uint32_t address, uint32_t timeout_ms)
+{
+    if (!d || address < 8u || address > 119u)
+        return XIAOTAI_ERR_INVALID_ARG;
+    if (d->port >= BUS_PORTS || !wires[d->port].io_lock_ready)
+        return XIAOTAI_ERR_INVALID_STATE;
+    bus_budget b = budget_start(timeout_ms);
+    int lock_err = i2c_io_enter(d->port, b);
+    if (lock_err)
+        return lock_err;
+    i2c_master_bus_handle_t bus = wires[d->port].bus;
+    if (!bus) {
+        xiaotai_mutex_unlock(&wires[d->port].io_lock);
+        return XIAOTAI_ERR_INVALID_STATE;
+    }
+    uint32_t left = remaining(b);
+    int timeout = left == UINT32_MAX ? -1 : left > INT_MAX ? INT_MAX : (int)left;
+    esp_err_t e = (b.ms && !left) ? ESP_ERR_TIMEOUT : i2c_master_probe(bus, (uint16_t)address, timeout);
+    xiaotai_mutex_unlock(&wires[d->port].io_lock);
+    if (e == ESP_OK)
+        return expired(b) ? XIAOTAI_ERR_TIMEOUT : XIAOTAI_OK;
+    if (e == ESP_ERR_TIMEOUT)
+        return XIAOTAI_ERR_TIMEOUT;
+    if (e == ESP_ERR_NOT_FOUND || e == ESP_ERR_INVALID_RESPONSE)
+        return XIAOTAI_ERR_NOT_FOUND;
+    return XIAOTAI_FAIL;
+}
+
+xiaotai_err_t bus_i2c_probe_first(xiaotai_i2c_t *d, const uint8_t *addresses, size_t count,
+                                  uint32_t timeout_ms, uint8_t *found_out)
+{
+    if (!d || !addresses || !count || !found_out)
+        return XIAOTAI_ERR_INVALID_ARG;
+    for (size_t i = 0; i < count; ++i) {
+        if (addresses[i] < 8u || addresses[i] > 119u)
+            return XIAOTAI_ERR_INVALID_ARG;
+    }
+    bus_budget b = budget_start(timeout_ms);
+    for (size_t i = 0; i < count; ++i) {
+        uint32_t left = remaining(b);
+        if (b.ms && !left)
+            return XIAOTAI_ERR_TIMEOUT;
+        xiaotai_err_t err = bus_i2c_probe(d, addresses[i], left);
+        if (err == XIAOTAI_OK) {
+            *found_out = addresses[i];
+            return XIAOTAI_OK;
+        }
+        if (err != XIAOTAI_ERR_NOT_FOUND)
+            return err;
+    }
+    return XIAOTAI_ERR_NOT_FOUND;
 }
 
 int bus_route_spi(uint32_t p, int mosi, int miso, int clk)

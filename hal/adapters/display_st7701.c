@@ -1,0 +1,383 @@
+// SPDX-License-Identifier: MIT
+/* L5 HAL display adapter for xiaotai_display_st7701_create()
+ * (xiaotai/drivers/display_st7701.h -> xiaotai/hal.h).
+ * Bridges the pure C11 L6 ST7701 control plane (hal/drivers/st7701) and the L7
+ * display stream (XIAOTAI_CHIP_DISPLAY) without vendor SDK/RTOS headers or
+ * heap allocations. */
+#include "xiaotai/drivers/display_st7701.h"
+#include "xiaotai/hal.h"
+#include "../drivers/st7701/st7701.h"
+
+#include <string.h>
+
+#include "xiaotai/port/atomic.h"
+#include "xiaotai/port/display.h"
+#include "xiaotai/port/os.h"
+
+enum {
+    ST7701_PART_SLOTS = 4,
+    ST7701_OPEN_TIMEOUT_MS = 2000,
+    ST7701_IO_TIMEOUT_MS = 1000,
+};
+
+typedef struct {
+    atomic_bool allocated;
+    xiaotai_display_t part;
+    xiaotai_display_st7701_config_t cfg;
+    st7701_t ctrl;
+    const xiaotai_display_ops_t *disp_ops;
+    xiaotai_stream_t *stream;
+    xiaotai_job_t *inflight_job; /* retained until wait()/cancel() succeeds */
+    uint32_t stream_mode;
+    uint16_t first_frame_y; /* contiguous full-width rows [0, first_frame_y) flushed */
+    uint16_t first_frame_x; /* contiguous full-height cols [0, first_frame_x) flushed */
+    uint8_t desired_backlight;
+    bool frame_ready;
+    bool dma_locked; /* latched when wait() and cancel() both fail */
+    bool starting;
+    bool retained; /* failed open_bound() could not release hardware */
+    bool open;
+} st7701_part_t;
+
+static st7701_part_t s_parts[ST7701_PART_SLOTS];
+
+static bool valid_cap(const xiaotai_chip_cap_t *cap, uint32_t id, size_t ops_size, uint32_t min_limit)
+{
+    return cap && cap->struct_size >= sizeof(*cap) && cap->id == id && cap->major == 1u &&
+           cap->ops && cap->ops_size >= ops_size && cap->limit >= min_limit;
+}
+
+static bool valid_rotation(uint16_t rot)
+{
+    return rot == 0u || rot == 90u || rot == 180u || rot == 270u;
+}
+
+static xiaotai_err_t drain_inflight(st7701_part_t *p, uint32_t timeout_ms, xiaotai_err_t *job_result);
+
+static xiaotai_err_t bring_up_panel(st7701_part_t *p)
+{
+    const st7701_config_t ctrl_cfg = {
+        .endpoint = p->cfg.endpoint,
+        .native_width = p->cfg.native_width,
+        .native_height = p->cfg.native_height,
+        .rotation = p->cfg.rotation,
+        .reset_pin = p->cfg.reset_pin,
+        .backlight_pin = p->cfg.backlight_pin,
+        .backlight_hz = p->cfg.backlight_hz,
+        .backlight_active_low = p->cfg.backlight_active_low,
+    };
+    xiaotai_err_t err = st7701_driver.open(&p->ctrl, p->cfg.query, &ctrl_cfg, ST7701_OPEN_TIMEOUT_MS);
+    if (err != XIAOTAI_OK) return err;
+
+    const xiaotai_stream_config_t scfg = {
+        .struct_size = sizeof(scfg),
+        .endpoint = p->cfg.endpoint,
+        .mode = p->stream_mode,
+        .format = XIAOTAI_FORMAT_RGB565LE,
+        .width = p->cfg.native_width,
+        .height = p->cfg.native_height,
+    };
+    uint32_t alignment = 0u;
+    err = p->disp_ops->open(&scfg, &p->stream, &alignment);
+    if (err != XIAOTAI_OK) {
+        (void)st7701_close(&p->ctrl, ST7701_OPEN_TIMEOUT_MS);
+        p->stream = NULL;
+        return err;
+    }
+    p->inflight_job = NULL;
+    p->first_frame_y = 0u;
+    p->first_frame_x = 0u;
+    p->desired_backlight = 0u;
+    p->frame_ready = false;
+    p->dma_locked = false;
+    return XIAOTAI_OK;
+}
+
+/* Never tear down stream/panel while a DMA job is still in flight or locked. */
+static xiaotai_err_t release_panel(st7701_part_t *p)
+{
+    if (p->inflight_job) {
+        (void)drain_inflight(p, 0u, NULL);
+        if (p->inflight_job || p->dma_locked) return XIAOTAI_ERR_BUSY;
+    } else if (p->dma_locked) {
+        return XIAOTAI_ERR_BUSY;
+    }
+    xiaotai_err_t first = XIAOTAI_OK;
+    if (p->stream) {
+        xiaotai_err_t se = p->disp_ops->close(p->stream, ST7701_OPEN_TIMEOUT_MS);
+        if (se == XIAOTAI_OK) p->stream = NULL;
+        else first = se;
+    }
+    if (!p->stream) {
+        xiaotai_err_t ce = st7701_close(&p->ctrl, ST7701_OPEN_TIMEOUT_MS);
+        if (ce != XIAOTAI_OK && first == XIAOTAI_OK) first = ce;
+    }
+    return first;
+}
+
+static xiaotai_err_t part_open(void *self, xiaotai_display_handles_t *handles)
+{
+    st7701_part_t *p = (st7701_part_t *)self;
+    if (!p) return XIAOTAI_ERR_INVALID_ARG;
+    if (p->starting || p->retained || p->dma_locked) return XIAOTAI_ERR_BUSY;
+    if (!p->open) {
+        xiaotai_err_t err = bring_up_panel(p);
+        if (err != XIAOTAI_OK) return err;
+        p->open = true;
+    }
+    if (handles) memset(handles, 0, sizeof(*handles));
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t part_open_bound(void *self, xiaotai_display_bind_fn bind, void *ctx)
+{
+    st7701_part_t *p = (st7701_part_t *)self;
+    if (!p || !bind) return XIAOTAI_ERR_INVALID_ARG;
+    if (p->starting || p->retained || p->dma_locked) return XIAOTAI_ERR_BUSY;
+
+    const bool was_open = p->open;
+    if (!was_open) {
+        xiaotai_err_t err = bring_up_panel(p);
+        if (err != XIAOTAI_OK) return err;
+    }
+    p->starting = true;
+    xiaotai_display_handles_t handles = {0};
+    bool released = false;
+    xiaotai_err_t berr = bind(ctx, &handles, &released);
+    p->starting = false;
+
+    if (berr == XIAOTAI_OK) {
+        p->open = true;
+        return XIAOTAI_OK;
+    }
+    if (!was_open) {
+        /* Roll back only if binder released handles AND no DMA job is locked. */
+        if (released && !p->dma_locked && !p->inflight_job && release_panel(p) == XIAOTAI_OK) {
+            p->open = false;
+        } else {
+            p->retained = true;
+        }
+    }
+    return berr;
+}
+
+static xiaotai_err_t part_set_backlight(void *self, uint8_t percent)
+{
+    st7701_part_t *p = (st7701_part_t *)self;
+    if (!p) return XIAOTAI_ERR_INVALID_ARG;
+    if (!p->open) return XIAOTAI_ERR_INVALID_STATE;
+    if (percent > 100u) return XIAOTAI_ERR_INVALID_ARG;
+
+    p->desired_backlight = percent;
+    /* First-frame gate: defer lighting the panel until a valid frame has been
+     * presented so uninitialized scanout RAM never flashes white. */
+    if (!p->frame_ready) {
+        return percent == 0u ? st7701_set_backlight_percent(&p->ctrl, 0u, ST7701_IO_TIMEOUT_MS) : XIAOTAI_OK;
+    }
+    return st7701_set_backlight_percent(&p->ctrl, percent, ST7701_IO_TIMEOUT_MS);
+}
+
+/* Reclaim any retained in-flight job with bounded waits only.
+ * Never discards inflight_job until wait() or cancel() returns XIAOTAI_OK.
+ * If BOTH wait() and cancel() fail (hardware fault), do NOT block/spin
+ * indefinitely: latch dma_locked = true, retain inflight_job, and return the
+ * error immediately so subsequent submissions and panel teardown are refused
+ * until the job genuinely drains or the system resets. */
+static xiaotai_err_t drain_inflight(st7701_part_t *p, uint32_t timeout_ms, xiaotai_err_t *job_result)
+{
+    if (!p->inflight_job) {
+        p->dma_locked = false;
+        return XIAOTAI_OK;
+    }
+    xiaotai_err_t res = XIAOTAI_OK;
+    uint32_t produced = 0u;
+    xiaotai_err_t err = p->disp_ops->wait(p->inflight_job, timeout_ms, &res, &produced);
+    if (err == XIAOTAI_OK) {
+        p->inflight_job = NULL;
+        p->dma_locked = false;
+        if (job_result) *job_result = res;
+        return XIAOTAI_OK;
+    }
+    if (p->disp_ops->cancel) {
+        xiaotai_err_t cerr = p->disp_ops->cancel(p->inflight_job, timeout_ms);
+        if (cerr == XIAOTAI_OK) {
+            p->inflight_job = NULL;
+            p->dma_locked = false;
+            return err;
+        }
+        p->dma_locked = true;
+        return err != XIAOTAI_OK ? err : cerr;
+    }
+    p->dma_locked = true;
+    return err;
+}
+
+/* Track contiguous first-frame coverage starting from (0, 0) so a standalone
+ * bottom-right 2x2 patch or gapped strip never unlocks the backlight early.
+ * Supports single full-screen flush, top-to-bottom full-width horizontal bands,
+ * and left-to-right full-height vertical bands (e.g. rotated partial render). */
+static bool advance_first_frame(st7701_part_t *p, const xiaotai_rect_t *area)
+{
+    const uint32_t nw = p->cfg.native_width;
+    const uint32_t nh = p->cfg.native_height;
+    const uint32_t x0 = area->x;
+    const uint32_t y0 = area->y;
+    const uint32_t x1 = x0 + area->width;
+    const uint32_t y1 = y0 + area->height;
+
+    if (x0 == 0u && x1 >= nw && y0 <= p->first_frame_y && y1 > p->first_frame_y) {
+        p->first_frame_y = (uint16_t)(y1 > nh ? nh : y1);
+    }
+    if (y0 == 0u && y1 >= nh && x0 <= p->first_frame_x && x1 > p->first_frame_x) {
+        p->first_frame_x = (uint16_t)(x1 > nw ? nw : x1);
+    }
+    return p->first_frame_y >= nh || p->first_frame_x >= nw;
+}
+
+static xiaotai_err_t part_present(void *self, const xiaotai_rect_t *area, const void *pixels)
+{
+    st7701_part_t *p = (st7701_part_t *)self;
+    if (!p) return XIAOTAI_ERR_INVALID_ARG;
+    if ((!p->open && !p->starting) || !p->stream) return XIAOTAI_ERR_INVALID_STATE;
+    if (!area || !pixels || !area->width || !area->height) return XIAOTAI_ERR_INVALID_ARG;
+    if ((uint64_t)area->x + (uint64_t)area->width > (uint64_t)p->cfg.native_width ||
+        (uint64_t)area->y + (uint64_t)area->height > (uint64_t)p->cfg.native_height)
+        return XIAOTAI_ERR_INVALID_ARG;
+    if (p->stream_mode == XIAOTAI_DISPLAY_FULL &&
+        (area->x != 0u || area->y != 0u || area->width != p->cfg.native_width || area->height != p->cfg.native_height))
+        return XIAOTAI_ERR_INVALID_ARG;
+
+    /* If a previous job is still in flight / locked after wait+cancel double
+     * failure, poll non-blockingly first; refuse new submissions with BUSY
+     * until the stream confirms DMA release. */
+    if (p->inflight_job || p->dma_locked) {
+        (void)drain_inflight(p, 0u, NULL);
+        if (p->inflight_job || p->dma_locked) return XIAOTAI_ERR_BUSY;
+    }
+
+    const uint64_t stride = (uint64_t)area->width * 2ULL;
+    const uint64_t bytes = stride * (uint64_t)area->height;
+    if (bytes == 0ULL || bytes > UINT32_MAX) return XIAOTAI_ERR_INVALID_SIZE;
+    const xiaotai_buffer_t buf = {
+        .struct_size = sizeof(buf),
+        .capacity = (uint32_t)bytes,
+        .bytes = (uint32_t)bytes,
+        .stride = (uint32_t)stride,
+        .x = area->x,
+        .y = area->y,
+        .width = area->width,
+        .height = area->height,
+    };
+    xiaotai_job_t *job = NULL;
+    xiaotai_err_t err = p->disp_ops->submit(p->stream, (const uint8_t *)pixels, &buf, NULL, NULL, 0u, &job);
+    if (err != XIAOTAI_OK) return err;
+    p->inflight_job = job;
+
+    xiaotai_err_t result = XIAOTAI_OK;
+    err = drain_inflight(p, ST7701_IO_TIMEOUT_MS, &result);
+    if (err != XIAOTAI_OK) return err;
+    if (result != XIAOTAI_OK) return result;
+
+    /* First-frame gate: unlock backlight only after contiguous coverage from
+     * (0, 0) reaches the full panel extent (single full-screen or continuous
+     * bands), preventing a standalone bottom-right 2x2 patch from lighting early. */
+    if (!p->frame_ready && advance_first_frame(p, area)) {
+        err = st7701_frame_ready(&p->ctrl, p->desired_backlight, ST7701_IO_TIMEOUT_MS);
+        if (err != XIAOTAI_OK) return err;
+        p->frame_ready = true;
+    }
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_display_st7701_create(const xiaotai_display_st7701_config_t *config,
+                                            const struct xiaotai_display **out)
+{
+    if (!config || !out || !config->query || !config->native_width || !config->native_height ||
+        !valid_rotation(config->rotation) || config->reset_pin < -1 || config->backlight_pin < -1 ||
+        (config->reset_pin >= 0 && config->reset_pin == config->backlight_pin) ||
+        (config->backlight_pin < 0 && config->backlight_hz != 0u))
+        return XIAOTAI_ERR_INVALID_ARG;
+
+    const uint64_t frame_bytes = (uint64_t)config->native_width * (uint64_t)config->native_height * 2ULL;
+    if (frame_bytes == 0ULL || frame_bytes > UINT32_MAX) return XIAOTAI_ERR_INVALID_SIZE;
+
+    const bool use_pwm = config->backlight_pin >= 0 && config->backlight_hz > 0u;
+    const bool use_bl_gpio = config->backlight_pin >= 0 && config->backlight_hz == 0u;
+    /* Active-low PWM also uses GPIO to hold the backlight HIGH (OFF) before
+     * first frame and during close/rollback so PWM open/close never drives LOW. */
+    const bool need_gpio = config->reset_pin >= 0 || use_bl_gpio || (use_pwm && config->backlight_active_low);
+
+    const xiaotai_chip_cap_t *dsi_cap = config->query(XIAOTAI_CHIP_DSI);
+    const xiaotai_chip_cap_t *disp_cap = config->query(XIAOTAI_CHIP_DISPLAY);
+    const xiaotai_chip_cap_t *gpio_cap = need_gpio ? config->query(XIAOTAI_CHIP_GPIO) : NULL;
+    const xiaotai_chip_cap_t *pwm_cap = use_pwm ? config->query(XIAOTAI_CHIP_PWM) : NULL;
+
+    if (!valid_cap(dsi_cap, XIAOTAI_CHIP_DSI, sizeof(xiaotai_dsi_ops_t), 16u) ||
+        !valid_cap(disp_cap, XIAOTAI_CHIP_DISPLAY, sizeof(xiaotai_display_ops_t), (uint32_t)frame_bytes) ||
+        (need_gpio && !valid_cap(gpio_cap, XIAOTAI_CHIP_GPIO, sizeof(xiaotai_gpio_ops_t), 0u)) ||
+        (use_pwm && !valid_cap(pwm_cap, XIAOTAI_CHIP_PWM, sizeof(xiaotai_pwm_ops_t), config->backlight_hz)))
+        return XIAOTAI_ERR_NOT_SUPPORTED;
+
+    const xiaotai_dsi_ops_t *dsi_ops = (const xiaotai_dsi_ops_t *)dsi_cap->ops;
+    const xiaotai_display_ops_t *disp_ops = (const xiaotai_display_ops_t *)disp_cap->ops;
+    const xiaotai_gpio_ops_t *gpio_ops = gpio_cap ? (const xiaotai_gpio_ops_t *)gpio_cap->ops : NULL;
+    const xiaotai_pwm_ops_t *pwm_ops = pwm_cap ? (const xiaotai_pwm_ops_t *)pwm_cap->ops : NULL;
+
+    const uint32_t mode = (disp_cap->features & XIAOTAI_DISPLAY_REGION) ? XIAOTAI_DISPLAY_REGION
+                        : (disp_cap->features & XIAOTAI_DISPLAY_FULL)   ? XIAOTAI_DISPLAY_FULL
+                                                                        : 0u;
+    if (!mode || !dsi_ops->open || !dsi_ops->write_dcs || !dsi_ops->close ||
+        !disp_ops->open || !disp_ops->submit || !disp_ops->wait || !disp_ops->cancel || !disp_ops->close ||
+        (need_gpio && (!gpio_ops->open || !gpio_ops->write || !gpio_ops->close)) ||
+        (use_pwm && (!pwm_ops->open || !pwm_ops->set || !pwm_ops->close)))
+        return XIAOTAI_ERR_NOT_SUPPORTED;
+
+    st7701_part_t *p = NULL;
+    for (size_t i = 0; i < ST7701_PART_SLOTS; ++i) {
+        if (!atomic_exchange(&s_parts[i].allocated, true)) {
+            p = &s_parts[i];
+            break;
+        }
+    }
+    if (!p) return XIAOTAI_ERR_NO_MEM;
+
+    memset(&p->part, 0, sizeof(p->part));
+    memset(&p->ctrl, 0, sizeof(p->ctrl));
+    p->cfg = *config;
+    p->disp_ops = disp_ops;
+    p->stream = NULL;
+    p->inflight_job = NULL;
+    p->stream_mode = mode;
+    p->first_frame_y = 0u;
+    p->first_frame_x = 0u;
+    p->desired_backlight = 0u;
+    p->frame_ready = false;
+    p->dma_locked = false;
+    p->starting = false;
+    p->retained = false;
+    p->open = false;
+
+    const bool swapped = (config->rotation == 90u || config->rotation == 270u);
+    p->part.desc = (xiaotai_display_desc_t){
+        .width = swapped ? config->native_height : config->native_width,
+        .height = swapped ? config->native_width : config->native_height,
+        .pixel = XIAOTAI_PIXEL_RGB565,
+        .touch = false,
+        .round = false,
+        .render = mode == XIAOTAI_DISPLAY_REGION ? XIAOTAI_RENDER_PARTIAL : XIAOTAI_RENDER_FULL,
+        .rotation = (uint8_t)(config->rotation / 90u),
+        .buffers = 0u,
+        .buffer_align = 4u,
+        .transfer_pixels = 0u,
+        .flags = use_pwm ? XIAOTAI_DISPLAY_DIMMABLE : 0u,
+    };
+    p->part.open = part_open;
+    p->part.set_backlight = part_set_backlight;
+    p->part.present = part_present;
+    p->part.read_touch = NULL;
+    p->part.self = p;
+    p->part.open_bound = part_open_bound;
+
+    *out = &p->part;
+    return XIAOTAI_OK;
+}
