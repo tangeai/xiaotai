@@ -16,18 +16,18 @@ def runtime_config(source):
                   source.index("#define RUNTIME_QUEUE_DEPTH")]
 
 
-EXPECTED_MODELS = {"p4": "waveshare-p4-4.3", "lckfb": "lckfb-esp32s3",
+EXPECTED_MODELS = {"lckfb": "lckfb-esp32s3",
                    "m5stack": "m5stack-esp32s3-cores3-lite"}
 
 
 def selected_defines(board):
-    paths = {"p4": "esp32p4/waveshare-touch-lcd-43c", "lckfb": "esp32s3/lckfb-esp32s3-xiaotai",
+    paths = {"lckfb": "esp32s3/lckfb-esp32s3-xiaotai",
              "m5stack": "esp32s3/m5stack-cores3-lite"}
     cmake = (ROOT / "firmware/esp-idf" / paths[board] / "components/starter_runtime/CMakeLists.txt").read_text()
     definitions = re.findall(r'(XIAOTAI_(?:BOARD_\w+|FIRMWARE_FAMILY))=("[^"\n]+"|\d+(?:\.\d+)?)', cmake)
     definitions.extend([("XIAOTAI_BOARD_MODEL", re.search(r'set\(XIAOTAI_BOARD_MODEL ("[^"]+")\)', cmake)[1]),
                         ("XIAOTAI_FIRMWARE_FAMILY", '"xiaotai"')])
-    return f"#define CONFIG_IDF_TARGET_ESP32P4 {int(board == 'p4')}\n" + "".join(
+    return "#define CONFIG_IDF_TARGET_ESP32P4 0\n" + "".join(
         f"#define {name} {value}\n" for name, value in definitions)
 
 
@@ -140,13 +140,13 @@ def requests(board, build_number=112, camera=True, screen=(320, 240), declared=T
 
 class CameraRotationReportTest(unittest.TestCase):
     def test_firmware_identity_in_profile(self):
-        for board in ("p4", "lckfb", "m5stack"):
+        for board in ("lckfb", "m5stack"):
             for number in (112, None):
                 with self.subTest(board=board, number=number):
                     result = requests(board, number)
                     profile = result["/v1/device/profile"]
                     expected = {"board_model": EXPECTED_MODELS[board],
-                                "chip_model": "ESP32-P4" if board == "p4" else "ESP32-S3",
+                                "chip_model": "ESP32-S3",
                                 "firmware_family": "xiaotai", "firmware_version": "1.2.3"}
                     if number is not None:
                         expected["build_number"] = number
@@ -222,12 +222,11 @@ class CameraRotationReportTest(unittest.TestCase):
             self.assertEqual(result[url]["camera_rotation"], 270)
 
     def test_p4_keeps_its_presentation_contract(self):
-        result = requests("p4")
-        profiles = result["/v1/device/profile"]["profiles"]
-        for scene, angle in (("stream", 270), ("call", 270), ("voip", 180)):
-            self.assertEqual(profiles[scene]["camera_rotation"], angle)
-        for url in ("/v1/call/request", "/v1/call/device/info"):
-            self.assertEqual(result[url]["camera_rotation"], 270)
+        manifest = json.loads((ROOT / "boards/waveshare/esp32p4-touch-lcd-43c/board.json").read_text())
+        self.assertEqual(manifest["schema_version"], 2)
+        self.assertEqual(manifest["project_dir"], "firmware/esp-idf/app")
+        self.assertEqual(manifest["wiring"]["devices"]["camera"]["rotation"], 3)
+        self.assertEqual(manifest["wiring"]["devices"]["display"]["rotation"], 90)
 
 
 if __name__ == "__main__":

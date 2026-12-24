@@ -7,7 +7,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from firmware.board_registry import load_boards
 from test_s3_product_regressions import ROOT, MEDIA, function
 from test_esp_ai_playout import run_media_c
-P4=ROOT/'firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/components/starter_media/src/starter_media.c'
 
 
 def has_media_adapter(board):
@@ -41,7 +40,7 @@ class MediaQueuePolicy(unittest.TestCase):
   bk=ROOT/'platforms/beken/runtime/src/xiaotai_audio.c'
   core_pipeline=ROOT/'core/media/src/pipeline.c'
   core_audio=ROOT/'core/media/src/audio.c'
-  replayed={MEDIA.resolve(),P4.resolve(),bk.resolve(),core_pipeline.resolve()}
+  replayed={MEDIA.resolve(),bk.resolve(),core_pipeline.resolve()}
   for board in load_boards(ROOT):
    if 'audio' not in board.data['capabilities'] or not has_media_adapter(board): continue
    with self.subTest(board=board.id):
@@ -54,6 +53,10 @@ class MediaQueuePolicy(unittest.TestCase):
      else:
       self.assertIn('platforms/beken/runtime/CMakeLists.txt', cmake_text)
       source=bk
+    elif board.data.get('schema_version') == 2 and board.project_dir == 'firmware/esp-idf/app':
+     cmake_text = (project/'CMakeLists.txt').read_text()
+     self.assertIn('xiaotai_components(${XIAOTAI_COMPONENTS})', cmake_text)
+     source = core_pipeline
     else:
      component=project/'components/starter_media'
      cmake=(component/'CMakeLists.txt').read_text()
@@ -180,10 +183,10 @@ int main(void){
 }
 ''', [ROOT/'platforms/common/include'])
     # ESP keeps its existing decode path until its native capability is verified.
-    if not capable:
+    if not capable and board.data.get('schema_version') != 2:
      project=ROOT/board.project_dir
      cmake=(project/'components/starter_media/CMakeLists.txt').read_text()
-     adapter=MEDIA if 'starter_media_s3/starter_media.c' in cmake else P4
+     adapter=MEDIA if 'starter_media_s3/starter_media.c' in cmake else project/'components/starter_media/src/starter_media.c'
      self.assertNotIn('xiaotai_opus_plc_decode(',adapter.read_text())
 
  def test_sender_pauses_replay_for_every_audio_board(self):
@@ -297,7 +300,7 @@ int main(void){
   self.replay(True)
 
  def replay(self, threaded):
-  for path in (MEDIA,P4):
+  for path in (MEDIA,):
    source=path.read_text()
    helpers=function(source,'update_max_counter')
    if 'static void audio_rx_record_arrival(' in source:

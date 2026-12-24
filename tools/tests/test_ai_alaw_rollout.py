@@ -1,120 +1,14 @@
-"""Replay P4/BK AI uplink workers through DSP, codec and SDK boundaries."""
+"""Replay BK AI uplink workers through DSP, codec and SDK boundaries."""
 import unittest
 from test_s3_product_regressions import ROOT, function, run_c
 import test_s3_opus_media as opus
 COMMON = opus.COMMON
 
-P4=ROOT/'firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/components/starter_media/src/starter_media.c'
 BK=ROOT/'platforms/beken/runtime/src'
 RESAMPLER=ROOT/'platforms/common'
 FIR=(RESAMPLER/'src/starter_audio_resampler.c').read_text()
 
 class AiAlawRollout(unittest.TestCase):
-    def test_p4_selects_16k_ai_profile_and_encoder(self):
-        defaults = ROOT/'firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/sdkconfig.defaults'
-        self.assertIn('CONFIG_STARTER_AI_UPLINK_G711A_16K=y', defaults.read_text())
-        source=P4.read_text()
-        run_c(r'''
-#define CONFIG_STARTER_AI_UPLINK_G711A_16K 1
-#include <assert.h>
-#include <stddef.h>
-#include <stdint.h>
-#define ESP_OK 0
-#define ESP_FAIL -1
-#define ESP_AUDIO_ERR_OK 0
-#define ESP_AUDIO_SAMPLE_RATE_8K 8000
-#define ESP_AUDIO_SAMPLE_RATE_16K 16000
-#define ESP_AUDIO_MONO 1
-#define ESP_AUDIO_BIT16 16
-#define AUDIO_PACKET_MS 20
-typedef int esp_err_t;
-typedef struct {int sample_rate,channel,bits_per_sample,frame_duration;} esp_g711_enc_config_t;
-#define ESP_G711_ENC_CONFIG_DEFAULT() {0}
-static void *s_g711_encoder,*s_ai_g711_encoder,*s_g711_decoder;
-static int opens;
-static int esp_g711a_enc_open(void *cfg,size_t size,void **handle){
- esp_g711_enc_config_t *c=cfg;assert(size==sizeof(*c));
- assert(c->sample_rate==(opens?16000:8000));
- *handle=(void *)(uintptr_t)(++opens);return 0;
-}
-static int esp_g711_dec_open(void *cfg,size_t size,void **handle){*handle=(void *)3;return 0;}
-static void esp_g711_enc_close(void *handle){}
-''' + function(source,'g711_init') + r'''
-int main(void){assert(g711_init()==ESP_OK && opens==2 && s_ai_g711_encoder);}
-''')
-
-    def test_p4_preroll_tail_and_live_join(self):
-        opus.S3OpusMedia().check_preroll(g711=False, source_path=P4)
-
-    def test_p4_keeps_16k_dsp_before_8k_wire_encoding(self):
-        source=P4.read_text()
-        run_c('#define CONFIG_STARTER_AI_UPLINK_G711A 1\n'+COMMON+FIR+r'''
-#define AUDIO_PROCESS_16K_SAMPLES 160
-#define AUDIO_PROCESS_8K_SAMPLES 80
-#define OPUS_SAMPLE_RATE_HZ 16000
-#define AUDIO_TRANSPORT_SAMPLE_RATE_HZ 8000
-#define ESP_AGC_SUCCESS 0
-#undef ESP_LOGW
-#define ESP_LOGW(...) ((void)++encode_warnings)
-static unsigned encode_warnings;
-static void *s_ns_16k,*s_agc_16k=(void *)1,*s_agc_8k=(void *)2;
-static unsigned ns_calls,agc_calls,alaw_calls,sends,reads,returned;
-static bool bad_count,stale,muted,fail_codec,late_mute,late_session;
-static int16_t expected_pcm;
-static atomic_uint s_audio_sent,s_mute_epoch,s_agc_failures,s_audio_dropped;
-static atomic_bool s_microphone_muted;
-static int s_audio_tx_ready_queue=1,s_audio_tx_free_queue=2;
-typedef struct {int mode;uint32_t generation,timestamp_ms,queued_at_ms;unsigned mute_epoch;size_t sample_count;int16_t pcm[320];} audio_tx_item_t;
-static audio_tx_item_t pool[1],*s_audio_tx_pool=pool;
-static jmp_buf done;
-static int64_t esp_timer_get_time(void){return 1000000;}
-static bool starter_tirtc_audio_ready(void){return true;}
-static bool uplink_allowed(int m){return true;}
-static int xQueueReceive(int q,uint8_t *slot,int wait){
- if(reads++==4)longjmp(done,1);
- mode=reads==3 ? STARTER_TIRTC_H5 : STARTER_TIRTC_AI;
- active_generation=reads>2 ? 8:7;
- pool[0]=(audio_tx_item_t){.mode=mode,.generation=stale?1:active_generation,.timestamp_ms=20*reads,.queued_at_ms=1000,
- .sample_count=bad_count?159:(mode==STARTER_TIRTC_AI?320:160)};
- s_microphone_muted=muted;
- for(unsigned i=0;i<pool[0].sample_count;i++)pool[0].pcm[i]=100;
- *slot=0;return 1;
-}
-static int xQueueSend(int q,uint8_t *slot,int wait){returned++;return 1;}
-static void ns_process(void *h,int16_t *in,int16_t *out){
- assert(mode==STARTER_TIRTC_AI);ns_calls++;
- for(int i=0;i<160;i++){assert(in[i]==100);out[i]=200;}
-}
-static int esp_agc_process(void *h,int16_t *in,int16_t *out,size_t count,unsigned rate){
- bool ai=mode==STARTER_TIRTC_AI;
- assert(h==(ai?s_agc_16k:s_agc_8k) && count==(ai?160:80) && rate==(ai?16000:8000));
- agc_calls++;expected_pcm=ai?400:200;
- for(unsigned i=0;i<count;i++){assert(in[i]==(ai?200:100));out[i]=expected_pcm;}
- return 0;
-}
-static int esp_opus_enc_process(void *h,esp_audio_enc_in_frame_t *in,esp_audio_enc_out_frame_t *out){assert(!"AI must not encode Opus");return -1;}
-static int esp_g711_enc_process(void *h,esp_audio_enc_in_frame_t *in,esp_audio_enc_out_frame_t *out){
- assert(in->len==320);alaw_calls++;
- for(unsigned i=0;i<160;i++)assert(((int16_t *)in->buffer)[i]>=expected_pcm-1 && ((int16_t *)in->buffer)[i]<=expected_pcm+1);
- if(late_mute){s_microphone_muted=true;atomic_fetch_add(&s_mute_epoch,1);}
- if(late_session)active_generation++;
- out->encoded_bytes=160;return fail_codec?-1:0;
-}
-static int starter_tirtc_send_opus(uint32_t ts,const void *d,uint32_t n){assert(0);return -1;}
-static int starter_tirtc_send_alaw(uint32_t ts,const void *d,uint32_t n){assert(n==160 && ts==reads*20);sends++;return 0;}
-''' + function(source,'audio_uplink_task')+r'''
-static void replay(void){reads=0;if(!setjmp(done))audio_uplink_task(NULL);}
-int main(void){
- replay();assert(sends==4 && ns_calls==6 && agc_calls==8 && alaw_calls==4 && returned==4);
- muted=true;replay();muted=false;stale=true;replay();stale=false;
- bad_count=true;replay();bad_count=false;
- assert(sends==4 && alaw_calls==4 && returned==16);
- fail_codec=true;replay();assert(sends==4 && returned==20 && encode_warnings==4);fail_codec=false;
- late_session=true;replay();late_session=false;assert(sends==4 && returned==24 && encode_warnings==4);
- late_mute=true;replay();assert(sends==4 && returned==28 && encode_warnings==4);
-}
-''',include_dirs=[RESAMPLER/'include'])
-
     def test_bk_capture_preserves_aec_ns_agc_and_selects_ai_16k(self):
         source=(BK/'xiaotai_audio.c').read_text()
         run_c(FIR+r'''

@@ -58,10 +58,13 @@ Follow [Building from source](../../../README.en.md#build-from-source) to obtain
 
 ```bash
 . tools/activate_esp_idf.sh
-python3 tools/build.py --board waveshare-esp32p4-touch-lcd-43c-v10
-cd firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c
-idf.py -p <serial-port> flash monitor
+python3 tools/build.py --board waveshare-esp32p4-touch-lcd-43c-v10 --out <build-output-dir>
+idf.py -C <build-output-dir>/project -B <build-output-dir>/build -p <serial-port> flash monitor
 ```
+
+This board uses the `factory-dual-ota` partition layout: `factory` stays at `0x10000`, and the main application `xiaotai_app.bin` is redirected to `ota_0 (0x200000)` so the C6 updater slot is preserved.
+
+To bundle an externally prepared C6 updater image on initial flashing, pass `--factory-updater <path-to-c6-updater.img>`.
 
 Replace `<serial-port>` with the actual port. `idf.py` uses the project manifest and correct addresses. Ordinary upgrades do not use `erase-flash`. The screenshot is an example, not proof of execution on current hardware:
 
@@ -140,7 +143,7 @@ Screen changes require registered resolution, orientation, and layout plus font,
 | C/C++ compiler | `riscv32-esp-elf-gcc 15.2.0`, build `esp-15.2.0_20251204` | [ESP-IDF tools manifest](https://github.com/espressif/esp-idf/blob/051e4c4eb20346e043cdd47bc388fde75ff8af63/tools/tools.json) | Installer checks downloads against manifest |
 | TiRTC | 2.6.3, `lib/libTiRTC.a` | [rev < 3 SDK notes](../../../platforms/esp-idf/third_party/tirtc/esp32p4/rev-lt3-idf6.1.1/README.md) | `6e3f319e83681be976d3bbb626f3a394878b6161af3a99be8a54f2011059523d` |
 | TiRTC | 2.6.3, `lib/libTiRTC.a` | [rev ≥ 3.1 SDK notes](../../../platforms/esp-idf/third_party/tirtc/esp32p4/rev-ge3-idf6.1.1/README.md) | `a69998af384df2a8037c5b01ab46639ab47def42ca737007444bcfb393cbe68a` |
-| ESP-IDF components | esp_wifi_remote 1.6.5 / ESP-Hosted 2.13.1, ESP-SR 2.4.7, `esp_h264` 1.3.8, `esp_codec_dev` 1.5.10, Waveshare 4.3 BSP v1.0.1 | [Dependency lockfile](../../../firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/dependencies.lock) | — |
+| ESP-IDF components | esp_wifi_remote / ESP-Hosted 2.13.1, ESP-SR, `esp_h264`, `esp_codec_dev`, ST7701/GT911 drivers | Managed by shared project `firmware/esp-idf/app/` | — |
 | C6 slave firmware | 2.13.1, SDIO streaming, 4 MB. Rev v1.3 verified legacy C6 upgrade, version readback, provisioning and binding. Build.73 halts on an illegal instruction in TiRTC after binding | [Upstream firmware](https://github.com/espressif/esp-hosted-mcu/tree/v2.13.1/slave) | Application BIN: `37646ad5cd708ff207afc9012de964bfffce1cffc68c5e68dae3e89c70410c8b` |
 
 The SDK path in Hardware IR must match the build configuration. With `CONFIG_ESP32P4_SELECTS_REV_LESS_V3` enabled, this rev 1.3 board uses `rev-lt3-idf6.1.1`. Otherwise CMake requires `rev-ge3-idf6.1.1` and a configured minimum silicon revision of at least 3.1.
@@ -177,46 +180,33 @@ Paths from the repository root:
 
 ```text
 xiaotai/
-├── boards/waveshare/esp32p4-touch-lcd-43c/ # Identity, hardware parameters, media entry
-├── product/                                # Shared state, protocols, tests
-├── platforms/esp-idf/main/                 # Shared startup
-├── platforms/esp-idf/components/           # Runtime, TiRTC, media, product UI
-├── platforms/esp-idf/waveshare_p4/         # Camera, display, memory, shared board code
-└── firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/
-    ├── main/CMakeLists.txt                 # Include shared startup
-    ├── main/drivers/display/              # DSI display adapter
-    ├── main/media/                         # Camera pipeline and media load control
-    ├── main/services/call_video_renderer_config.h # Downlink rendering parameters
-    ├── components/                         # BSP, ESP-Hosted, shared components
-    └── *-contract.json                     # Hardware, interaction, media contracts
+├── boards/waveshare/esp32p4-touch-lcd-43c/ # Declarative board manifest (board.json) and wiring facts
+├── products/companion/                     # Product capabilities, interaction, and layout (product.json)
+├── app/, core/, common/, net/              # Cross-chip UI, business logic, framework, and cloud services
+├── hal/, port/                             # Logical peripherals, drivers (ST7701/GT911/ES7210/ES8311), chip port
+└── firmware/esp-idf/app/                   # Shared ESP-IDF entry project and factory-dual-ota flash rules
 ```
 
-`build/` is generated output, not a source entry point. Update dependencies via `idf_component.yml` and the lockfile, not downloaded `managed_components/` copies.
+Build outputs are staged outside the source tree in the `--out` directory by `tools/build.py` (via `tools/build_3_0.py`). Capture, codec, and display diagnostic records live in [Media diagnostics (Chinese)](../../development/MEDIA_PIPELINE_DIAGNOSTICS.md).
 
-P4 changes are recorded in project [`CHANGELOG.md` (Chinese)](../../../firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/CHANGELOG.md). Capture, codec, and display experiments and diagnostic data are in [Media diagnostics (Chinese)](../../development/MEDIA_PIPELINE_DIAGNOSTICS.md).
-
-The [Media contract (Chinese)](../../product/MEDIA_CONTRACT.md) defines user-facing parameters. Outstanding hardware checks are in [Board issues (Chinese)](../ISSUES_AND_REQUIREMENTS.md); project `hardware-ir.json` defines pins, peripherals, and evidence grades.
+The [Media contract (Chinese)](../../product/MEDIA_CONTRACT.md) defines user-facing parameters. Outstanding hardware checks are in [Board issues (Chinese)](../ISSUES_AND_REQUIREMENTS.md); [`hardware-ir.json`](hardware-ir.json) records pins, peripherals, and evidence grades.
 
 ### Find code by task
 
 | Task | Start here | Boundary |
 | --- | --- | --- |
-| Model, pins, media entry | `boards/waveshare/esp32p4-touch-lcd-43c/` | Facts specific to this PCB/peripheral combination |
-| Startup and product composition | `platforms/esp-idf/main/` | Registered by project `main/CMakeLists.txt` |
-| H5, AI, device/WeChat state and priority | `product/src/`, `platforms/esp-idf/components/starter_runtime/` | Shared rules through testable product interfaces |
-| C6 networking, setup, network state | `platforms/esp-idf/components/wifi_manager/`, project `components/espressif__esp_hosted/` | P4 must not assume Wi-Fi readiness |
-| Microphone, speaker, AEC, playback | Project `components/starter_media/`, `platforms/esp-idf/components/starter_media_common/` | Check audio contracts and actual playback reference |
-| MIPI-CSI, conversion, load control | `main/media/`, `platforms/esp-idf/waveshare_p4/` | Separate capture, conversion, and feature encoding parameters |
-| TiRTC, stream IDs, media bridge | `platforms/esp-idf/components/starter_tirtc/` | Keep H5, device, and WeChat stream configurations separate |
-| Platform HTTP/MQTT and binding | `platforms/esp-idf/components/platform_client/` | Runtime handles signaling results |
-| Pages, touch feedback, layout | `platforms/esp-idf/components/starter_product/`, project `main/drivers/display/` | Pages do not directly own session state |
-| Regressions and build constraints | `product/tests/`, `tools/tests/` | Add a failing case before changing behavior |
+| Model, pins, partition layout, keys | `boards/waveshare/esp32p4-touch-lcd-43c/board.json` | Hardware facts specific to this PCB/peripheral combination |
+| Shared build and board codegen | `tools/build.py`, `tools/build_3_0.py`, `tools/generate_3_0_config.py` | Validates manifests and generates board tables and SDK defaults |
+| H5, AI, device/WeChat state and priority | `core/`, `common/` | Pure C state machines and resource arbitration, chip-agnostic |
+| Display, touch, audio, camera, Hosted | `hal/drivers/`, `port/esp-idf/` | ST7701, GT911, ES8311/ES7210, OV5647 CSI, and C6 SDIO |
+| Shared entry and `factory-dual-ota` flash | `firmware/esp-idf/app/` | Writes app to `ota_0 (0x200000)` and preserves `factory (0x10000)` |
+| Regressions and build constraints | `tests/`, `tools/tests/` | Add a failing case before changing behavior |
 
 ### Recommended workflow
 
-1. Read root [`AGENTS.md` (Chinese)](../../../AGENTS.md), [`ARCHITECTURE.md`](../../../ARCHITECTURE.en.md), and [Testing](../../../tests/README.en.md); identify product, service, platform, or board scope.
-2. Before media changes, check `board-audio-contract.json`, `board-video-contract.json`, and `platform-media-contract.json` for feature, IDs, formats, and resource budgets.
-3. Change public business interfaces and host tests before integrating P4/C6, camera, display, or audio implementations.
+1. Read root [`AGENTS.md` (Chinese)](../../../AGENTS.md), [`ARCHITECTURE.md`](../../../ARCHITECTURE.en.md), and [Testing](../../../tests/README.en.md); identify product, business, driver, or board scope.
+2. Update hardware wiring in `boards/waveshare/esp32p4-touch-lcd-43c/board.json` and run `python3 tools/build.py --validate`.
+3. Add or update host tests before modifying implementation or rebuilding firmware.
 4. Run the tests below, then verify bidirectional media, session exclusion, and resource release on hardware.
 
 ## Building
@@ -224,10 +214,10 @@ The [Media contract (Chinese)](../../product/MEDIA_CONTRACT.md) defines user-fac
 ```bash
 bash tools/setup_esp_idf.sh esp32p4
 . tools/activate_esp_idf.sh
-python3 tools/build.py --board waveshare-esp32p4-touch-lcd-43c-v10
+python3 tools/build.py --board waveshare-esp32p4-touch-lcd-43c-v10 --out <build-output-dir>
 ```
 
-Project directory: `firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/`.
+Shared project entry: `firmware/esp-idf/app/`. To include an externally prepared C6 updater image, pass `--factory-updater <path-to-c6-updater.img>` and verify `flash_args` targets `0x200000` for `xiaotai_app.bin`.
 
 ## Testing
 
@@ -269,7 +259,7 @@ User call logs show a 10-second uplink window at 7.9 fps with 80 frames sent and
 
 Older build.87 and build.101/103 H.264 experiments are historical comparisons only. See [Call diagnostics (Chinese)](../../development/MEDIA_PIPELINE_DIAGNOSTICS.md) and [Video performance records (Chinese)](../../product/P4_VIDEO_PERFORMANCE.md) for paired logs, conditions, and limits.
 
-Board configuration is in `boards/waveshare/esp32p4-touch-lcd-43c/`; project `hardware-ir.json` contains hardware facts and evidence grades.
+Board configuration is in `boards/waveshare/esp32p4-touch-lcd-43c/board.json`; [`hardware-ir.json`](hardware-ir.json) contains hardware facts and evidence grades.
 
 ## Serial time-server configuration
 

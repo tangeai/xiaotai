@@ -76,7 +76,7 @@ PPA 的 `byte_swap` 是输入侧功能，不能直接代替 YUV→RGB565 的输�
 分析保存的日志：
 
 ```bash
-python3 firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/tools/analyze_media_performance.py --help
+python3 platforms/esp-idf/waveshare_p4/tools/analyze_media_performance.py --help
 ```
 
 有效：匹配场景下转换/排队降低，显示帧率不下降、声音和画面无回退。

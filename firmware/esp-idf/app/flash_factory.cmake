@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: MIT
 # Redirect product flashing from factory (0x10000) to ota_0 (0x200000) so the
 # C6 updater partition is preserved, and optionally attach a staged updater.
+if(CONFIG_SECURE_FLASH_ENC_ENABLED)
+    message(FATAL_ERROR "factory-dual-ota flash redirect does not support CONFIG_SECURE_FLASH_ENC_ENABLED=y.")
+endif()
 if(NOT CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE)
     message(FATAL_ERROR "factory-dual-ota requires CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y.")
 endif()

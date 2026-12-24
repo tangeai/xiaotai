@@ -73,7 +73,13 @@ def parse_args() -> argparse.Namespace:
     action.add_argument("--validate", action="store_true", help="validate manifests")
     action.add_argument("--board", metavar="ID", help="build one registered board")
     action.add_argument("--all", action="store_true", help="build every registered board")
-    parser.add_argument("--product", type=Path, help="BK7258 v2 product ID or products/<id>/product.json")
+    parser.add_argument("--product", type=Path, help="schema 2 shared-app product ID or products/<id>/product.json")
+    parser.add_argument("--out", type=Path, help="output directory for schema 2 ESP-IDF shared-app builds")
+    parser.add_argument(
+        "--factory-updater",
+        type=Path,
+        help="optional C6 factory updater image for factory-dual-ota ESP-IDF shared-app builds",
+    )
     parser.add_argument("--variant", help="build variant; defaults to the manifest default")
     parser.add_argument("--dry-run", action="store_true", help="print the selected command only")
     parser.add_argument(
@@ -96,6 +102,8 @@ def parse_args() -> argparse.Namespace:
             parser.error("--product requires --board")
         if board_registry.ID_PATTERN.fullmatch(str(args.product)):
             args.product = Path("products") / args.product / "product.json"
+    if (args.out is not None or args.factory_updater is not None) and not args.board:
+        parser.error("--out and --factory-updater require --board")
     if (args.json or args.format) and not (args.validate or args.validate_only):
         parser.error("JSON output requires --validate or --validate-only")
     if args.validate and (args.json or args.format):
@@ -103,8 +111,16 @@ def parse_args() -> argparse.Namespace:
     return args
 
 
-def print_build(root: Path, board, variant: str, product: Path | None = None) -> tuple[list[str], Path]:
-    command, cwd = build_command(root, board, variant, product)
+def print_build(
+    root: Path,
+    board,
+    variant: str,
+    product: Path | None = None,
+    *,
+    out: Path | None = None,
+    factory_updater: Path | None = None,
+) -> tuple[list[str], Path]:
+    command, cwd = build_command(root, board, variant, product, out=out, factory_updater=factory_updater)
     variant_data = next(item for item in board.data["variants"] if item["name"] == variant)
     print(f"board: {board.id}")
     print(f"variant: {variant}")
@@ -293,13 +309,20 @@ def main() -> int:
                 print()
             variant = args.variant or board.default_variant()
             override = getattr(args, "product", None)
+            out_dir = getattr(args, "out", None)
+            factory_updater = getattr(args, "factory_updater", None)
             if override is not None:
                 import generate_3_0_config as gen
 
                 _, resolved = gen.validate(root, board.manifest_path, root / override)
                 if resolved["id"] != override.parent.name:
                     raise ManifestError("--product directory must match the product ID")
-            command, cwd = print_build(root, board, variant, override)
+            if out_dir is not None or factory_updater is not None:
+                command, cwd = print_build(
+                    root, board, variant, override, out=out_dir, factory_updater=factory_updater
+                )
+            else:
+                command, cwd = print_build(root, board, variant, override)
             if args.dry_run:
                 continue
             if board.data["platform"] == "beken" and board.data["schema_version"] == 2:
@@ -316,8 +339,18 @@ def main() -> int:
                 version = read_board_version(root, board.id)
             label = "product-version" if board.data["platform"] == "beken" else "firmware-version"
             print(f"{label}: {version}")
-            is_esp = board.data["platform"] == "esp-idf"
-            if is_esp:
+            is_generic_esp = (
+                board.data["platform"] == "esp-idf"
+                and getattr(board, "project_dir", None) == board_registry.GENERIC_APP
+            )
+            is_esp = board.data["platform"] == "esp-idf" and not is_generic_esp
+            if is_generic_esp and not os.environ.get("IDF_PATH"):
+                command = [
+                    "bash", "-c",
+                    'XIAOTAI_PRODUCT_VERSION="$2" source "$1" && shift 2 && exec "$@"',
+                    "xiaotai-build", str(root / "tools/activate_esp_idf.sh"), str(version), *command,
+                ]
+            elif is_esp:
                 command = ["bash", "-c", 'XIAOTAI_PRODUCT_VERSION="$2" source "$1" && shift 2 && exec "$IDF_PATH/tools/idf.py" "$@"',
                            "xiaotai-build", str(root / "tools/activate_esp_idf.sh"), str(version), *command[1:]]
             reservation = reserve_esp_build(cwd, str(version)) if is_esp else nullcontext()

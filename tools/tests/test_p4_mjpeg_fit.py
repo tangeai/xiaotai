@@ -9,7 +9,6 @@ import tempfile
 repo = Path(__file__).resolve().parents[2]
 converter = (repo / "platforms/esp-idf/waveshare_p4/video_frame_converter.c").read_text()
 renderer = (repo / "platforms/esp-idf/waveshare_p4/call_video_renderer.c").read_text()
-video = (repo / "firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/components/p4_hardware/p4_video.c").read_text()
 
 
 def function(source, signature):
@@ -90,7 +89,6 @@ with tempfile.TemporaryDirectory(prefix="p4-mjpeg-fit-") as directory:
                     str(path / "test.c"), "-o", str(path / "test")], check=True)
     subprocess.run([str(path / "test")], check=True)
 
-assert "presentation.fit_cover = mode == STARTER_TIRTC_VOIP;" in video
 assert re.search(r"video_frame_converter_set_fit_mode\(\s*s_renderer\.mjpeg_converter,", renderer)
 assert "CALL_VIDEO_MJPEG_FIT_MODE" not in renderer
 print("PASS: CALL MJPEG contains four rotations; VoIP covers; converter resets between sessions")

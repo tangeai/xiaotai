@@ -56,9 +56,7 @@ int main(void)
 }
 ''')
             esp_product = ROOT / 'platforms/esp-idf/components/starter_product/src'
-            p4_font = ROOT / ('firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/'
-                              'main/ui/font/lv_font_cn_14.c')
-            for font in (esp_product / 'ui_font_cn_16.c', esp_product / 'ui_font_cn_24.c', p4_font):
+            for font in (esp_product / 'ui_font_cn_16.c', esp_product / 'ui_font_cn_24.c'):
                 with self.subTest(font=font.name):
                     exe = path / 'lookup'
                     subprocess.run(
@@ -72,7 +70,6 @@ int main(void)
 
     def test_distributed_character_maps_respect_lvgl_lookup_bounds(self):
         paths = list((ROOT / 'platforms/esp-idf/components/starter_product/src').glob('ui_font_cn_*.c'))
-        paths.append(ROOT / 'firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/main/ui/font/lv_font_cn_14.c')
         for path in paths:
             with self.subTest(path=path):
                 source = path.read_text()
@@ -103,7 +100,6 @@ int main(void)
 
     def test_distributed_fonts_identify_licensed_source(self):
         paths = list((ROOT / 'platforms/esp-idf/components/starter_product/src').glob('ui_font_cn_*.c'))
-        paths.append(ROOT / 'firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/main/ui/font/lv_font_cn_14.c')
         for path in paths:
             with self.subTest(path=path):
                 header = path.read_text()[:2000]

@@ -10,8 +10,7 @@ UI = ROOT / "platforms/esp-idf/components/starter_product/src/starter_product.c"
 
 class S3AsyncRegressions(unittest.TestCase):
     def test_room_media_gate_is_independent_for_s3_and_p4(self):
-        paths=[ROOT / 'firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai',
-               ROOT / 'firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c']
+        paths=[ROOT / 'firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai']
         for path in paths:
             with self.subTest(board=path.name):
                 source=(path / 'components/starter_media/src/starter_media.c').read_text()

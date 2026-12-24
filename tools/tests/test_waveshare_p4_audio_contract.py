@@ -1,8 +1,8 @@
-"""Keep the Waveshare 4.3-inch audio gate anchored to the migrated board sources."""
+"""Keep the Waveshare 4.3-inch audio contract anchored to the schema v2 board manifest and HAL driver."""
 
 from __future__ import annotations
 
-import importlib.util
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -15,68 +15,46 @@ from firmware.board_registry import find_board, load_boards  # noqa: E402
 
 
 BOARDS = load_boards(ROOT)
-PROJECT = find_board(
-    BOARDS, "waveshare-esp32p4-touch-lcd-43c-v10"
-).project_path(ROOT)
-VERIFIER = PROJECT / "tools/verify_audio_contract.py"
-SPEC = importlib.util.spec_from_file_location("p4_audio_contract", VERIFIER)
-assert SPEC is not None and SPEC.loader is not None
-MODULE = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(MODULE)
 
 
 class WaveshareP4AudioContractTest(unittest.TestCase):
-    def test_project_selects_shared_board_implementation(self) -> None:
-        family_sources = ROOT / "platforms/esp-idf/waveshare_p4/component_sources.cmake"
-        source_set = family_sources.read_text()
-        self.assertIn('"${xiaotai_platform}/hardware_board.c"', source_set)
-        self.assertIn('"${xiaotai_platform}/camera_driver.c"', source_set)
-        self.assertIn('"${xiaotai_platform}/app_memory_policy.c"', source_set)
-        cmake = (PROJECT / "components/p4_hardware/CMakeLists.txt").read_text()
-        self.assertIn('include("${xiaotai_platform}/component_sources.cmake")', cmake)
-        self.assertIn("${XIAOTAI_P4_FAMILY_SRCS}", cmake)
-        self.assertFalse((PROJECT / "main/hardware/hardware_board.c").exists())
-        self.assertFalse((PROJECT / "main/drivers/camera/camera_driver.c").exists())
-        self.assertFalse((PROJECT / "main/platform/app_memory_policy.c").exists())
-        compatibility_header = PROJECT / "main/hardware/hardware_board.h"
-        self.assertIn(
-            "platforms/esp-idf/waveshare_p4/hardware_board.h",
-            compatibility_header.read_text(),
-        )
-        for header_name in ("hardware_board.h", "hardware_board_config.h"):
-            header = PROJECT / "main/hardware" / header_name
-            include_line = next(
-                line for line in header.read_text().splitlines()
-                if line.startswith("#include \"")
-            )
-            include_target = include_line.split('"')[1]
-            self.assertTrue(
-                (header.parent / include_target).resolve().is_file(),
-                f"broken compatibility include: {header} -> {include_target}",
-            )
+    def test_v2_manifest_declares_es7210_tdm4_and_es8311_wiring(self) -> None:
+        board = find_board(BOARDS, "waveshare-esp32p4-touch-lcd-43c-v10")
+        self.assertEqual(board.data["schema_version"], 2)
+        self.assertEqual(board.project_dir, "firmware/esp-idf/app")
+        self.assertFalse((ROOT / "boards/waveshare/esp32p4-touch-lcd-43c/board_config.h").exists())
+        self.assertFalse((ROOT / "firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c").exists())
 
-    def test_wechat_voip_uses_protocol_audio_stream_zero(self) -> None:
-        source = (
-            PROJECT / "main/services/wechat_voip/wechat_voip_media.c"
-        ).read_text(encoding="utf-8")
-        self.assertIn("#define WECHAT_VOIP_AUDIO_STREAM_ID       0U", source)
-        self.assertNotIn("#define WECHAT_VOIP_AUDIO_STREAM_ID       10U", source)
+        buses = board.data["wiring"]["buses"]
+        self.assertEqual(buses["i2s"]["i2s_port"], 1)
+        self.assertEqual((buses["i2s"]["mclk_pin"], buses["i2s"]["bclk_pin"], buses["i2s"]["ws_pin"]),
+                         (13, 12, 10))
+        self.assertEqual((buses["i2s"]["din_pin"], buses["i2s"]["dout_pin"]), (11, 9))
 
-    def test_board_config_and_shared_adapter_pass_semantic_gate(self) -> None:
-        result = MODULE.verify_contract(PROJECT / "board-audio-contract.json", PROJECT)
-        self.assertTrue(result["ok"], result["errors"])
-        self.assertIn(
-            "@repo/boards/waveshare/esp32p4-touch-lcd-43c/board_config.h",
-            result["inputs"],
-        )
-        self.assertIn(
-            "@repo/platforms/esp-idf/waveshare_p4/hardware_board.c",
-            result["inputs"],
-        )
+        audio = board.data["wiring"]["devices"]["audio"]
+        adc = board.data["wiring"]["devices"]["adc"]
+        self.assertEqual(audio["driver"], "es8311")
+        self.assertEqual(audio["address"], 0x18)
+        self.assertEqual(audio["amp_pin"], 53)
+        self.assertEqual(adc["driver"], "es7210")
+        self.assertEqual(adc["addresses"], [0x40, 0x41, 0x42, 0x43])
+        self.assertEqual((adc["tdm_slots"], adc["mic_slot"], adc["reference_slot"]), (4, 2, 1))
 
-    def test_repo_source_cannot_escape_workspace(self) -> None:
-        with self.assertRaises(ValueError):
-            MODULE.project_file(PROJECT, "@repo/../outside.c", "test.file")
+    def test_hal_audio_driver_implements_es7210_probe_and_reference_channel(self) -> None:
+        driver = (ROOT / "hal/drivers/esp-idf/audio_es8311.c").read_text(encoding="utf-8")
+        self.assertIn("ES7210_SEL_MIC1 | ES7210_SEL_MIC2", driver)
+        self.assertIn("ES7210_SEL_MIC3", driver)
+        self.assertIn("adc_address_count", driver)
+        self.assertIn("mic_slot", driver)
+        self.assertIn("reference_slot", driver)
+
+    def test_hardware_ir_evidence_exists_under_board_docs(self) -> None:
+        board = find_board(BOARDS, "waveshare-esp32p4-touch-lcd-43c-v10")
+        rel = board.data["evidence"]["hardware_ir"]
+        self.assertEqual(rel, "docs/boards/waveshare-esp32p4-touch-lcd-43c-v10/hardware-ir.json")
+        ir = json.loads((ROOT / rel).read_text(encoding="utf-8"))
+        self.assertEqual(ir["soc"]["target"], "esp32p4")
+        self.assertEqual(ir["soc"]["flash_mb"], 32)
 
 
 if __name__ == "__main__":
