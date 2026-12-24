@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-/* Media (L2): the audio formats the device speaks and the bridge between
- * them. Inside the device audio is 16-bit PCM at 16 kHz, mono; on the network
- * it is G.711 A-law (PCMA) at 8 kHz, mono, always. The bridge turns one 20 ms
- * board frame (320 samples) into one 20 ms network frame (160 bytes) and back.
+/* Default PCMA bridge. It converts between mono 16-bit PCM at 16 kHz
+ * (320 samples) and mono G.711 A-law at 8 kHz (160 bytes) every 20 ms.
+ * The constants below describe this fixed bridge only. The pipeline's
+ * directional audio selection is declared in media_control.h.
  *
  * Plain C11, fixed point, no allocation, no RTOS, vendor or RTC header: the
  * same code runs on the host, the Windows sample and every chip. Each bridge
