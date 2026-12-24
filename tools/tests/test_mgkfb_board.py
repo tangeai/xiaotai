@@ -320,16 +320,11 @@ endfunction()
         source=(ROOT/'platforms/beken/runtime/src/xiaotai_platform_client.c').read_text()
         declaration = re.search(r'#ifndef XIAOTAI_H5_CAMERA_ROTATION.*?static const char s_device_profile\[\].*?;',
                                 source, re.S).group(0)
-        for board,disabled in [('mgkfb-bk7258',1),('lckfb-bk7258',0)]:
+        for board,disabled in [('mgkfb-bk7258',1)]:
             with self.subTest(board=board), tempfile.TemporaryDirectory() as tmp:
                 tmp=Path(tmp)
-                cmake_path = ROOT / f"firmware/beken/bk7258/{board}-xiaotai/ap/CMakeLists.txt"
-                if cmake_path.is_file():
-                    config = cmake_path.read_text()
-                    model = re.search(r'set\(XIAOTAI_BOARD_MODEL "([^"]+)"\)', config)[1]
-                else:
-                    config = 'XIAOTAI_H5_CAMERA_ROTATION=90 XIAOTAI_VOIP_CAMERA_ROTATION=0 XIAOTAI_VOIP_CONTAIN=1'
-                    model = board
+                config = (ROOT / f"firmware/beken/bk7258/{board}-xiaotai/ap/CMakeLists.txt").read_text()
+                model = re.search(r'set\(XIAOTAI_BOARD_MODEL "([^"]+)"\)', config)[1]
                 definitions = (f'#define XIAOTAI_BOARD_MODEL "{model}"\n'
                                '#define XIAOTAI_FIRMWARE_FAMILY "xiaotai"\n'
                                '#define XIAOTAI_FIRMWARE_VERSION "1.0.1"\n'
@@ -368,12 +363,70 @@ endfunction()
                                  (8000, 'alaw', 'alaw'))
                 self.assertAlmostEqual(voip.get('aspect_ratio', 0), 4 / 3)
                 self.assertEqual(voip.get('object_fit'), 'contain')
-                if board == 'lckfb-bk7258':
-                    self.assertEqual(body['profiles']['stream']['camera_rotation'], 90)
-                    self.assertEqual(voip.get('camera_rotation'), 0)
-                else:
-                    self.assertEqual(body['profiles']['stream']['camera_rotation'], 0)
-                    self.assertEqual(voip.get('camera_rotation'), 90)
+                self.assertEqual(body['profiles']['stream']['camera_rotation'], 0)
+                self.assertEqual(voip.get('camera_rotation'), 90)
+
+    def test_lckfb_v2_camera_rotation_reaches_hal_descriptor_end_to_end(self):
+        import generate_3_0_config as gen
+        video_src = (ROOT / 'core/media/src/video.c').read_text(encoding='utf-8')
+        self.assertIn('camera->desc.rotation < 4 ? camera->desc.rotation * 90 : 0', video_src)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            files = gen.render(
+                ROOT,
+                ROOT / 'boards/lckfb/bk7258/board.json',
+                ROOT / 'products/companion/product.json',
+            )
+            for name, content in files.items():
+                (tmp / name).write_bytes(content)
+            managed = (tmp / 'xiaotai_sdk_managed.h').read_text(encoding='utf-8')
+            product_cfg = (tmp / 'xiaotai_product_config.h').read_text(encoding='utf-8')
+            self.assertIn('#define XIAOTAI_SDK_CAMERA_ROTATION 1', managed)
+            self.assertIn('#define XIAOTAI_BOARD_ID               "lckfb-bk7258"', product_cfg)
+            driver = tmp / 'check_rotation.c'
+            driver.write_text(r'''
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include "xiaotai/board_ops.h"
+#include "xiaotai/hal.h"
+#include "xiaotai/port/camera.h"
+#include "xiaotai/port/chip.h"
+#include "xiaotai/port/mem.h"
+#include "xiaotai/port/os.h"
+#include "beken_hooks.h"
+extern const xiaotai_board_ops_t xiaotai_beken_sdk_ops;
+const xiaotai_chip_cap_t *xiaotai_beken_chip_query(uint32_t id) { (void)id; return NULL; }
+xiaotai_err_t xiaotai_beken_camera_request_keyframe(xiaotai_stream_t *s) { (void)s; return XIAOTAI_OK; }
+void *xiaotai_mem_alloc(xiaotai_mem_kind_t k, size_t n) { (void)k; return malloc(n); }
+void xiaotai_mem_free(void *p) { free(p); }
+void xiaotai_delay_ms(uint32_t ms) { (void)ms; }
+int64_t xiaotai_time_us(void) { return 0; }
+int main(void) {
+    const xiaotai_camera_t *cam = xiaotai_beken_sdk_ops.camera(xiaotai_beken_sdk_ops.ctx, 0U);
+    assert(cam != NULL);
+    unsigned deg = cam->desc.rotation < 4U ? cam->desc.rotation * 90U : 0U;
+    printf("%u %u\n", (unsigned)cam->desc.rotation, deg);
+    return 0;
+}
+''', encoding='utf-8')
+            subprocess.run([
+                'cc', '-std=c11', '-Wall', '-Wextra', '-Werror',
+                str(driver),
+                str(ROOT / 'hal/beken/beken_sdk_ops.c'),
+                str(ROOT / 'hal/drivers/st7789/st7789.c'),
+                str(ROOT / 'hal/drivers/ft6336/ft6336.c'),
+                '-I', str(tmp),
+                '-I', str(ROOT / 'hal/beken'),
+                '-I', str(ROOT / 'hal/include'),
+                '-I', str(ROOT / 'port/include'),
+                '-I', str(ROOT / 'hal/drivers/include'),
+                '-I', str(ROOT / 'hal/drivers/st7789'),
+                '-I', str(ROOT / 'hal/drivers/ft6336'),
+                '-o', str(tmp / 'check_rotation'),
+            ], check=True)
+            out = subprocess.check_output([str(tmp / 'check_rotation')], text=True).strip()
+            self.assertEqual(out, '1 90')
 
     def test_board_selects_independent_smp_project(self):
         boards = load_boards(ROOT)

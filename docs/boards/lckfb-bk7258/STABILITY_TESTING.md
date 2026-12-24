@@ -2,7 +2,7 @@
 
 ## 测试分层
 
-1. 每次提交运行 `python3 tools/test_contract.py` 和完整 AP+CP 构建。
+1. 每次提交运行 `bash tools/check.sh` 和完整 3.0 共享工程 AP+CP 构建（`python3 tools/build.py --board lckfb-bk7258 --product products/companion/product.json`）。
 2. 真机冒烟执行 20 次短连接，确认浏览器首帧、音频和设备回到空闲态。
 3. 固定随机种子执行 1000 次随机连接；70% 保持 5–30 秒，25% 保持
    1–5 分钟，5% 保持 10–30 分钟；10% 的轮次直接关闭浏览器上下文。
@@ -21,7 +21,7 @@ python3 -m playwright install chromium
 状态，不得提交仓库。测试脚本不接受明文密码或 Token 参数。
 
 ```bash
-python3 tools/web_stability.py \
+python3 platforms/beken/tools/web_stability.py \
   --base-url http://127.0.0.1:18011 \
   --device-id DEVICE_ID \
   --storage-state /secure/path/storage_state.json \
@@ -32,7 +32,7 @@ python3 tools/web_stability.py \
 1 分钟、30 次 5 分钟和 10 次 10 分钟：
 
 ```bash
-python3 tools/web_stability.py --base-url https://xiaotai.chat \
+python3 platforms/beken/tools/web_stability.py --base-url https://xiaotai.chat \
   --device-name BK --storage-state /tmp/xiaotai-state.json \
   --dwell-plan 60:60,300:30,600:10 --seed 7258 \
   --output output/bk7258-web-100.jsonl
@@ -40,7 +40,7 @@ python3 tools/web_stability.py --base-url https://xiaotai.chat \
 
 脚本每 10 秒确认连接状态和画布尺寸，按观看时长分别统计成功率与首帧
 时间，并生成相邻的 `.summary.json`。登录状态可用
-`tools/create_web_test_state.py` 交互生成；账号和密码不会进入命令行、源码或
+`platforms/beken/tools/create_web_test_state.py` 交互生成；账号和密码不会进入命令行、源码或
 结果文件。
 
 输出为 `output/bk7258-web-stability.jsonl`。每轮不仅等待连接状态，还要求视频
@@ -53,7 +53,7 @@ python3 tools/web_stability.py --base-url https://xiaotai.chat \
 对保存的串口日志运行：
 
 ```bash
-python3 tools/analyze_runtime_log.py output/device-serial.log \
+python3 platforms/beken/tools/analyze_runtime_log.py output/device-serial.log \
   --output output/device-serial.summary.json
 ```
 
@@ -66,7 +66,7 @@ BusFault、AP crash 等直接判失败。Beken FreeRTOS 的
 只有建立板级声学基线后才使用可选的 AEC 阈值。例如：
 
 ```bash
-python3 tools/analyze_runtime_log.py output/device-serial.log \
+python3 platforms/beken/tools/analyze_runtime_log.py output/device-serial.log \
   --max-ref-under-percent 20
 ```
 

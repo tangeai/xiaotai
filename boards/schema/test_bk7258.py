@@ -253,7 +253,22 @@ class Bk7258Schema(unittest.TestCase):
         lckfb_live = read(ROOT / "boards/lckfb/bk7258/board.json")
         self.assertEqual(lckfb_live["schema_version"], 2)
         self.assertEqual(lckfb_live["project_dir"], "firmware/beken/app")
+        self.assertEqual(lckfb_live["sdk_managed"]["camera"]["rotation"], 1)
+        self.assertEqual(self.lckfb["sdk_managed"]["camera"]["rotation"], 1)
+        self.assertNotIn("rotation", self.mgkfb["sdk_managed"]["camera"])
         self.validator.validate(lckfb_live)
+        for valid_rot in (0, 1, 2, 3):
+            ok_rot = copy.deepcopy(lckfb_live)
+            ok_rot["sdk_managed"]["camera"]["rotation"] = valid_rot
+            self.validator.validate(ok_rot)
+        for bad_rot in (-1, 4, "90", True):
+            with self.subTest(bad_rotation=bad_rot):
+                invalid = copy.deepcopy(lckfb_live)
+                invalid["sdk_managed"]["camera"]["rotation"] = bad_rot
+                self.assertFalse(self.validator.is_valid(invalid))
+                code, errors, _ = self.run_validate_only(invalid)
+                self.assertEqual(code, 2)
+                self.assertIn("/sdk_managed/camera/rotation", [e["path"] for e in errors])
         bad_lckfb = copy.deepcopy(lckfb_live)
         del bad_lckfb["sdk_managed"]
         self.assertFalse(self.validator.is_valid(bad_lckfb))

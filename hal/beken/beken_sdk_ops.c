@@ -1240,6 +1240,12 @@ static xiaotai_err_t camera_request_keyframe(void *self)
     return xiaotai_beken_camera_request_keyframe(s_camera.stream);
 }
 
+#ifndef XIAOTAI_SDK_CAMERA_ROTATION
+#define XIAOTAI_SDK_CAMERA_ROTATION 0
+#endif
+_Static_assert((XIAOTAI_SDK_CAMERA_ROTATION) >= 0 && (XIAOTAI_SDK_CAMERA_ROTATION) <= 3,
+               "XIAOTAI_SDK_CAMERA_ROTATION must be in 0..3 quarter turns");
+
 static const xiaotai_camera_t s_camera_part = {
     .desc = {
         .formats = XIAOTAI_CAMERA_H264 | XIAOTAI_CAMERA_JPEG | XIAOTAI_CAMERA_YUV422,
@@ -1248,7 +1254,7 @@ static const xiaotai_camera_t s_camera_part = {
         .min_width = 320U,
         .min_height = 240U,
         .max_fps = 20U,
-        .rotation = 0U,
+        .rotation = (uint8_t)(XIAOTAI_SDK_CAMERA_ROTATION),
         .row_align = 0U,
         .flags = 0U,
     },

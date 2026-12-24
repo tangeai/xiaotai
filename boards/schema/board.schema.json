@@ -591,7 +591,8 @@
               "maxItems": 8,
               "uniqueItems": true,
               "items": {"$ref": "#/$defs/bk7258Pin"}
-            }
+            },
+            "rotation": {"type": "integer", "minimum": 0, "maximum": 3}
           }
         },
         "buttons": {

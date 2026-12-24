@@ -749,6 +749,13 @@ static void test_sdk_ops_common_audio_and_camera(void)
     const xiaotai_camera_t *cam = ops->camera(ops->ctx, 0U);
     assert(cam != NULL);
     assert((cam->desc.formats & XIAOTAI_CAMERA_H264) != 0U);
+#if !TEST_DUAL_EYE
+    /* LCKFB mounts the DVP sensor rotated 90 degrees clockwise (1 quarter turn). */
+    assert(cam->desc.rotation == 1U);
+#else
+    /* MGKFB omits sdk_managed.camera.rotation and defaults to 0 degrees. */
+    assert(cam->desc.rotation == 0U);
+#endif
     assert(cam->set_power(cam->self, true) == XIAOTAI_OK);
     const xiaotai_camera_mode_t mode = {.width = 640U, .height = 480U, .format = XIAOTAI_CAMERA_H264, .fps = 20U};
     assert(cam->open(cam->self, &mode) == XIAOTAI_OK);

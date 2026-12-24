@@ -82,12 +82,23 @@ class FirmwareVersionTests(unittest.TestCase):
         self.assertEqual(BK7258_BASELINES["lckfb-bk7258"], ("2.1.6", 127))
 
     def test_boards_select_the_expected_product_version(self):
+        repo_version = (REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip()
         for board in build.load_boards(REPO_ROOT):
             if not board.released:
                 continue  # Bring-up boards have no product version yet.
             with self.subTest(board=board.id):
-                expected = "2.1.6"
+                expected = repo_version if board.data.get("schema_version") == 2 else "2.1.6"
                 self.assertEqual(str(read_board_version(REPO_ROOT, board.id)), expected)
+
+    def test_v2_beken_board_uses_root_version_distinct_from_migration_baseline(self) -> None:
+        from firmware.firmware_version import BK7258_BASELINES
+        repo_version = (REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip()
+        self.assertEqual(str(read_board_version(REPO_ROOT, "lckfb-bk7258")), repo_version)
+        self.assertNotEqual(str(read_board_version(REPO_ROOT, "lckfb-bk7258")),
+                            BK7258_BASELINES["lckfb-bk7258"][0])
+        self.assertEqual(BK7258_BASELINES["lckfb-bk7258"], ("2.1.6", 127))
+        # Legacy v1 mgkfb-bk7258 still resolves from its own VERSION.md.
+        self.assertEqual(str(read_board_version(REPO_ROOT, "mgkfb-bk7258")), "2.1.6")
 
     def dispatch(self, *, release=False, dry_run=False, return_code=0):
         args = SimpleNamespace(list_boards=False, validate=False, all=False,

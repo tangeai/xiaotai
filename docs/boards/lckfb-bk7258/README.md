@@ -206,11 +206,11 @@ xiaotai/
 | 开发板型号、构建入口和能力声明 | [`boards/lckfb/bk7258/board.json`](../../../boards/lckfb/bk7258/board.json) | v2 声明式板清单，对接 `firmware/beken/app/` |
 | GPIO、电源、按键、触摸、显示、摄像头和音频接线 | [`boards/lckfb/bk7258/board.json`](../../../boards/lckfb/bk7258/board.json)、[`BK7258_SCHEMATIC_REFERENCE.md`](BK7258_SCHEMATIC_REFERENCE.md) | 引脚与外设参数由 `board.json` 声明并生成板表 |
 | AP/CP 启动顺序或组件装配 | [`main/main.c`](../../../firmware/beken/app/main/main.c)、[`cp/cp_main.c`](../../../firmware/beken/app/cp/cp_main.c)、[`ap/CMakeLists.txt`](../../../firmware/beken/app/ap/CMakeLists.txt) | CP 负责平台启动，AP 经 `xiaotai_app_start()` 启动 |
-| H5、AI、设备呼叫、微信 VoIP 和多人对讲的优先级 | [`product/src/xiaotai_runtime.c`](../../../product/src/xiaotai_runtime.c)、[`platforms/beken/runtime/src/xiaotai_app.c`](../../../platforms/beken/runtime/src/xiaotai_app.c) | 前者维护跨芯片会话规则，后者串行执行 BK7258 上的状态切换 |
-| 联系人、呼叫协议、多人房间和 AI 协议 | [`product/src/`](../../../product/src/) | 先改公共模块及对应 `product/tests/`，不要在 BK 适配层复制一套协议 |
-| 配网热点和 `192.168.6.1` 页面 | [`xiaotai_network.c`](../../../platforms/beken/runtime/src/xiaotai_network.c) | 管理 STA（连接路由器的工作模式）、SoftAP（设备配网热点）和配网页 |
-| 设备绑定、服务发现、HTTP 和 MQTT | [`xiaotai_platform_client.c`](../../../platforms/beken/runtime/src/xiaotai_platform_client.c) | 负责平台接口和消息通道，不负责媒体资源所有权 |
-| TiRTC 连接、流编号、回调和异常恢复 | [`xiaotai_tirtc.c`](../../../platforms/beken/runtime/src/xiaotai_tirtc.c)、[`xiaotai_tirtc_recovery.c`](../../../platforms/beken/runtime/src/xiaotai_tirtc_recovery.c) | SDK 回调只投递有界事件，不能直接修改产品状态 |
+| H5、AI、设备呼叫、微信 VoIP 和多人对讲的优先级与仲裁 | [`core/desk/`](../../../core/desk/)、[`common/framework/`](../../../common/framework/) | 3.0 纯 C 业务编排与资源租约仲裁，不绑定芯片实现 |
+| 联系人、呼叫协议、多人房间和 AI 协议 | [`core/protocol/`](../../../core/protocol/)、[`core/contacts/`](../../../core/contacts/)、[`core/call/`](../../../core/call/)、[`core/intercom/`](../../../core/intercom/)、[`core/ai_chat/`](../../../core/ai_chat/) | 先改 3.0 公共业务模块及对应主机单测，不要在板级或芯片层复制协议 |
+| 配网热点和 `192.168.6.1` 页面 | [`net/beken/`](../../../net/beken/)、[`net/web/setup.html`](../../../net/web/setup.html) | 管理 STA、SoftAP 配网热点与 3.0 共享配网页面 |
+| 设备绑定、服务发现、HTTP 和 MQTT | [`net/discovery/`](../../../net/discovery/)、[`net/signaling/`](../../../net/signaling/)、[`core/cloud/`](../../../core/cloud/) | 负责云服务接口与消息通道，不持有媒体设备资源 |
+| TiRTC 连接、流编号、回调和异常恢复 | [`net/rtc/tirtc/`](../../../net/rtc/tirtc/) | 全仓仅本目录允许包含 TiRTC 头文件，只负责传输、不做媒体处理 |
 | 麦克风、扬声器、编解码和 AEC | [`hal/beken/`](../../../hal/beken/)、[`core/media/`](../../../core/media/) | 媒体流复用 3.0 公共管线，音频与功放引脚由板表声明 |
 | 摄像头采集、H.264 和视频发送 | [`hal/beken/`](../../../hal/beken/)、[`CAMERA_HARDWARE_CHECKLIST.md`](CAMERA_HARDWARE_CHECKLIST.md) | DVP/H.264 由共享工程适配 |
 | 屏幕页面、触摸区域和按键意图 | [`app/`](../../../app/)、[`hal/drivers/`](../../../hal/drivers/) | 复用 ST7789 与 FT6336 控制面驱动，业务状态由 `core/` 管理 |

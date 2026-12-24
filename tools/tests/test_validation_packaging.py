@@ -284,6 +284,71 @@ class ValidationPackagingTests(unittest.TestCase):
         self.assertNotIn("ESP_PROJECTS", source)
         self.assertNotIn("BEKEN_PROJECT", source)
 
+    def test_beken_v2_shared_project_packages_from_out_dir_and_root_version(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "VERSION").write_text("3.0.0-dev\n", encoding="utf-8")
+            board_path = root / "boards/lckfb/bk7258/board.json"
+            board_path.parent.mkdir(parents=True)
+            board_data = {
+                "schema_version": 2,
+                "id": "lckfb-bk7258",
+                "project_dir": "firmware/beken/app",
+                "platform": "beken",
+                "target": "bk7258",
+                "vendor": "LCKFB",
+                "model": "立创·实战派 BK7258",
+                "sdk": {"name": "bk_avdk_smp", "version": "release/v3.1.1.10"},
+                "variants": [{"name": "default", "default": True}],
+            }
+            board_path.write_text(json.dumps(board_data), encoding="utf-8")
+            board = Board(board_path, board_data)
+            work = root / "firmware/beken/app/build/lckfb-bk7258/companion/default"
+            out = work / "out"
+            gen = work / "generated"
+            out.mkdir(parents=True)
+            gen.mkdir(parents=True)
+            flash_bytes = b"bk7258-v2-all-app"
+            ota_bytes = b"bk7258-v2-ota"
+            (out / "all-app.bin").write_bytes(flash_bytes)
+            (out / "app_pack.rbl").write_bytes(ota_bytes)
+            (out / "ap.elf").write_bytes(b"ELF lckfb-bk7258 3.0.0-dev\0")
+            (out / "cp.elf").write_bytes(b"ELF cp\0")
+            (gen / "xiaotai_product_config.h").write_text(
+                '#define XIAOTAI_BOARD_ID "lckfb-bk7258"\n'
+                '#define XIAOTAI_FIRMWARE_VERSION "3.0.0-dev"\n',
+                encoding="utf-8",
+            )
+            (gen / "xiaotai_sdk_managed.h").write_text(
+                "#define XIAOTAI_SDK_CAMERA_ROTATION 1\n", encoding="utf-8"
+            )
+            with mock.patch.object(sys, "argv", ["package_validation_firmware.py", "--board", "lckfb-bk7258"]), \
+                 mock.patch.object(packaging, "__file__", str(root / "tools/package_validation_firmware.py")), \
+                 mock.patch.object(packaging, "load_boards", return_value=[board]), \
+                 mock.patch("package_validation_firmware.git_output", return_value=""):
+                self.assertEqual(packaging.main(), 0)
+            delivery = root / "output/validation/3.0.0-dev-candidate/lckfb-bk7258"
+            archive = delivery / "lckfb-bk7258-3.0.0-dev-validation.zip"
+            self.assertTrue(archive.is_file())
+            self.assertEqual((delivery / "lckfb-bk7258-3.0.0-dev-all-app.bin").read_bytes(), flash_bytes)
+            self.assertEqual((delivery / "lckfb-bk7258-3.0.0-dev-ota.bin").read_bytes(), ota_bytes)
+            with zipfile.ZipFile(archive) as zipped:
+                manifest = json.loads(zipped.read("MANIFEST.json"))
+                self.assertEqual(manifest["board_schema_version"], 2)
+                self.assertEqual(manifest["project_version"], "3.0.0-dev")
+                self.assertEqual(manifest["firmware_version"], "3.0.0-dev")
+                self.assertEqual(manifest["migration_baseline"], {"version": "2.1.6", "build_number": 127})
+                self.assertEqual(manifest["ota"]["firmware_version"], "3.0.0-dev")
+                self.assertEqual(manifest["ota"]["board_model"], "lckfb-bk7258")
+                self.assertIn("symbols/bk7258_ap.elf", zipped.namelist())
+                self.assertIn("symbols/bk7258_cp.elf", zipped.namelist())
+                self.assertIn("generated/xiaotai_sdk_managed.h", zipped.namelist())
+            # Reject mismatched AP ELF version before packaging.
+            (out / "ap.elf").write_bytes(b"ELF lckfb-bk7258 2.1.6\0")
+            with mock.patch("package_validation_firmware.git_output", return_value=""):
+                with self.assertRaisesRegex(ValueError, "3.0 firmware version"):
+                    package_beken(root, board, root / "bad-out")
+
     def test_beken_delivery_keeps_full_flash_ota_and_symbols_distinct(self) -> None:
         source = (ROOT / "tools" / "package_validation_firmware.py").read_text()
         self.assertIn('application = package_dir / "all-app.bin"', source)
