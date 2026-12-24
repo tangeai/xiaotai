@@ -47,18 +47,7 @@ BUILD_RELEASE = 1000
 # 仓库里由生成器管的目标：(板清单, 产品清单, 生成目录)。
 COMPANION = board_registry.COMPANION
 LEGACY_TARGETS = (
-    ("boards/waveshare/p4-rev3-v3/board.json",
-     COMPANION,
-     "firmware/esp-idf/esp32p4/waveshare-p4-xiaotai/generated"),
-    ("boards/espressif/esp-mosaico-v3/board.json",
-     COMPANION,
-     "firmware/esp-idf/esp32s31/mosaico-s31-xiaotai/generated"),
-    ("boards/lckfb/szpi-esp32s3-v3/board.json",
-     COMPANION,
-     "firmware/esp-idf/esp32s3/szpi-s3-xiaotai/generated"),
-    ("boards/xmini/c3-v3-v3/board.json",
-     COMPANION,
-     "firmware/esp-idf/esp32c3/xmini-c3-xiaotai/generated"),
+    *((board, COMPANION, project + "/generated") for board, project in board_registry.LEGACY_PROJECTS.items()),
     ("firmware/win32/xiaotai-win32-sample/manifest/win32-virtual-v3/board.json",
      COMPANION,
      "firmware/win32/xiaotai-win32-sample/generated"),
@@ -207,13 +196,18 @@ def validate_host_board(root: Path, path: Path, data: dict[str, Any]) -> None:
     if not isinstance(variants, list) or sum(1 for v in variants if isinstance(v, dict) and v.get("default") is True) != 1:
         raise ConfigError("variants 里必须恰好一个 default")
     try:
-        board_registry._validate_schema2_hardware(data, set(data["capabilities"]))
+        board_registry.validate_board_facts(root, path, data)
     except board_registry.ManifestError as exc:
         raise ConfigError(str(exc)) from None
 
 
 def validate(root: Path, board_path: Path, product_path: Path, *,
              variant: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+    board, product, _, _ = _validate_assembly(root, board_path, product_path, variant=variant)
+    return board, product
+
+
+def _resolve_pair(root: Path, board_path: Path, product_path: Path, *, variant: str | None):
     board = read_json(board_path)
     product = read_json(product_path)
     if not isinstance(board, dict) or not isinstance(product, dict):
@@ -252,6 +246,21 @@ def validate(root: Path, board_path: Path, product_path: Path, *,
         raise ConfigError(f"产品与板不兼容：{exc}") from None
 
 
+def _validate_assembly(root, board_path, product_path, *, variant, generating=False, tirtc=False):
+    """Constrained targets always need a budget. All wired builds check it before emission."""
+    board, product = _resolve_pair(root, board_path, product_path, variant=variant)
+    if board["target"] not in board_registry.RAM_LIMITS and not (generating and "wiring" in board):
+        return board, product, board, None
+    if "wiring" not in board:
+        raise ConfigError("shared memory budget requires wiring")
+    selected = product_build.select(board, product)
+    report = product_build.budget(selected, product, tirtc)
+    failures = list(product_build.errors(report))
+    if failures:
+        raise ConfigError(json.dumps(failures))
+    return board, product, selected, report
+
+
 def need_bits(root: Path) -> dict[str, int]:
     text = (root / NEEDS_HEADER).read_text(encoding="utf-8")
     bits = {name: 1 << int(shift) for name, shift in
@@ -265,6 +274,10 @@ def product_needs(root: Path, board: dict[str, Any], product: dict[str, Any]) ->
     caps = set(board["capabilities"])
     names: set[str] = set()
     for name, device in board["peripherals"].items():
+        if name == "touch" and product["interaction"]["profile"] != "touch-full":
+            continue
+        if name == "display" and product["interaction"]["profile"] == "headless-key":
+            continue
         if device.get("presence") == "required":
             names.update(PERIPHERAL_NEEDS.get(name, ()))
     if BoardFacts(board).network:
@@ -337,15 +350,10 @@ def standalone(board, board_path, product_path, root):
 
 def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
            variant: str | None = None) -> dict[str, bytes]:
-    board, product = validate(root, board_path, product_path, variant=variant)
-    physical_board = board
-    isolated = standalone(board, board_path, product_path, root)
-    if isolated:
-        board = product_build.select(board, product)
-        report = product_build.budget(board, product, tirtc)
-        failures = list(product_build.errors(report))
-        if failures:
-            raise ConfigError(json.dumps(failures))
+    physical_board, product, selected_board, report = _validate_assembly(
+        root, board_path, product_path, variant=variant, generating=True, tirtc=tirtc)
+    isolated = standalone(physical_board, board_path, product_path, root)
+    board = selected_board if isolated else physical_board
     needs = product_needs(root, board, product)
     bits = need_bits(root)
     mask = sum(bits[name] for name in needs)

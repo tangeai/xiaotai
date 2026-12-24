@@ -68,6 +68,58 @@ def button_capacity(board):
     return int(isinstance(buttons, dict) and "pin" in buttons)
 
 
+def _gpio_fields(node, path):
+    """Walk signal names, including indexed data buses and lists of keys."""
+    if isinstance(node, list):
+        for index, child in enumerate(node):
+            yield from _gpio_fields(child, f"{path}/{index}")
+    elif isinstance(node, dict):
+        for key, value in node.items():
+            child = f"{path}/{key}"
+            if key == "pin" or key.endswith("_pin"):
+                yield child, value
+            elif key.endswith("_pins") and isinstance(value, list):
+                for index, pin in enumerate(value):
+                    yield f"{child}/{index}", pin
+            else:
+                yield from _gpio_fields(value, child)
+
+
+def validate_routes(board):
+    """Check physical routing before dispatching to a platform driver validator."""
+    wiring = board.get("wiring", {})
+    devices = board.get("sdk_managed", wiring.get("devices") if isinstance(wiring, dict) else None)
+    panel = devices.get("display") if isinstance(devices, dict) else None
+    if isinstance(panel, dict):
+        expected = 2 if panel.get("driver") == "gc9d01_dual_sdk" else 1
+        if board["peripherals"].get("display", {}).get("count", 1) != expected:
+            raise WiringError("/peripherals/display/count", "peripherals.display.count does not match panel driver")
+    _validate_gpio_ownership(board)
+
+
+def _validate_gpio_ownership(board):
+    """Polarity changes the signal level, never the identity of a GPIO."""
+    aliases = {}
+    sdk = board.get("sdk_managed")
+    if board.get("target") == "bk7258" and isinstance(sdk, dict):
+        for role in ("audio/amp", "camera", "display"):
+            aliases[f"/sdk_managed/{role}/shared_power_pin"] = "shared_power"
+        touch = sdk.get("touch")
+        if isinstance(touch, dict) and touch.get("shared_with_camera_sccb") is True:
+            for line in ("scl", "sda"):
+                aliases[f"/sdk_managed/touch/{line}_pin"] = line
+                aliases[f"/sdk_managed/camera/sccb_{line}_pin"] = line
+
+    owners = {}
+    for section in ("wiring", "sdk_managed"):
+        for path, pin in _gpio_fields(board.get(section), "/" + section):
+            if type(pin) not in (int, str) or pin == -1:
+                continue
+            previous = owners.setdefault(pin, path)
+            if aliases.get(previous, previous) != aliases.get(path, path):
+                raise WiringError(path, f"{path}: GPIO {pin} already in use by {previous}")
+
+
 def _validate_bk7258(board):
     """Cross-check SDK routing against the approved chip and device catalogs."""
     def require(condition, path, message):
@@ -150,8 +202,7 @@ def _validate_bk7258(board):
         fields(panel, definitions["bk7258_" + driver], "/sdk_managed/display")
         dual = driver == "gc9d01_dual_sdk"
         display = parts.get("display", {})
-        require(display.get("count", 1) == (2 if dual else 1), "/peripherals/display/count",
-                "count does not match panel driver")
+
         if dual:
             for side in ("left", "right"):
                 fields(panel[side], definitions["bk7258_qspi_eye"], f"/sdk_managed/display/{side}")
@@ -183,37 +234,19 @@ def _validate_bk7258(board):
         require(touch.get("shared_with_camera_sccb") is shared, "/sdk_managed/touch/shared_with_camera_sccb",
                 "sharing must match camera SCCB routing")
 
-    # Each GPIO has one owner except explicit shared rails and paired touch/SCCB lines.
-    owners = {}
-
-    def claim(node, path):
-        if isinstance(node, list):
-            for index, item in enumerate(node):
-                claim(item, f"{path}/{index}")
-        elif isinstance(node, dict):
-            for key, value in node.items():
-                child = path + "/" + key
-                if key != "pin" and not key.endswith("_pin"):
-                    claim(value, child)
-                    continue
-                if value == -1:
-                    continue
-                limits = chip["observed_gpio_range"]
-                require(type(value) is int and limits["min"] <= value <= limits["max"]
-                        and value not in chip["uart0_pins"].values(), child, "invalid GPIO or reserved for UART0")
-                owner = child
-                if key == "shared_power_pin":
-                    owner = key
-                elif shared and key in ("scl_pin", "sda_pin", "sccb_scl_pin", "sccb_sda_pin"):
-                    owner = key.removeprefix("sccb_")
-                require(owners.setdefault(value, owner) == owner, child, f"GPIO {value} already in use")
-
-    if camera:
-        owners.update(dict.fromkeys(camera["data_pins"], "DVP data"))
-    claim(sdk, "/sdk_managed")
+    limits = chip["observed_gpio_range"]
+    for path, pin in _gpio_fields(sdk, "/sdk_managed"):
+        if pin != -1:
+            require(type(pin) is int and limits["min"] <= pin <= limits["max"]
+                    and pin not in chip["uart0_pins"].values(), path, "invalid GPIO or reserved for UART0")
 
 
 def validate(board):
+    validate_routes(board)
+    validate_drivers(board)
+
+
+def validate_drivers(board):
     if board["platform"] == "beken" and board.get("schema_version") == 2:
         return _validate_bk7258(board)
     path = "/wiring"
@@ -230,14 +263,13 @@ def validate(board):
     buses, devices = wiring["buses"], wiring["devices"]
     require(isinstance(devices, dict) and {"audio", "network"} <= devices.keys() <= DRIVERS.keys(),
             "expected audio, network and optional display/buttons/camera")
-    pins, addresses = set(), set()
+    addresses = set()
 
     def pin(value, field):
         require(type(value) is int, field + " must be a GPIO number")
         if value == -1 and field in ("amp_pin", "reset_pin", "touch_reset_pin", "backlight_pin"):
             return
-        require(value in GPIO[target] and value not in pins, f"invalid or reused GPIO {value}: {field}")
-        pins.add(value)
+        require(value in GPIO[target], f"invalid GPIO {value}: {field}")
 
     def fields(kind, values, prefix):
         nonlocal path

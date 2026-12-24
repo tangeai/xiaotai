@@ -65,6 +65,61 @@ class BoardCapabilityTests(unittest.TestCase):
         with self.assertRaisesRegex(gen.board_registry.ManifestError, message):
             self.validate(data)
 
+    def test_repository_project_is_bound_to_the_original_board_and_chip(self):
+        path = REPO / "boards/xmini/c3-v3-v3/board.json"
+        legacy = gen.read_json(path)
+        new = REPO / "boards/new/design/board.json"
+        for location, board in (
+            (new, legacy), (path, dict(legacy, id="copy")),
+            (path, dict(legacy, target="esp32c6")),
+            (self.path, dict(self.board, project_dir=legacy["project_dir"])),
+        ):
+            with self.subTest(path=location, target=board["target"], id=board["id"]):
+                with self.assertRaisesRegex(gen.board_registry.ManifestError, "project_dir.*firmware/esp-idf/app"):
+                    gen.board_registry.validate_manifest(REPO, location, board, {}, {}, check_project=False)
+                with mock.patch.object(gen, "read_json", side_effect=[board, gen.read_json(P4_PRODUCT)]):
+                    with self.assertRaisesRegex(gen.ConfigError, "project_dir.*firmware/esp-idf/app"):
+                        gen.render(REPO, location, P4_PRODUCT)
+
+    def test_removed_legacy_project_cannot_be_reused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / self.path.relative_to(REPO)
+            path.parent.mkdir(parents=True)
+            (root / self.board["project_dir"]).mkdir(parents=True)
+            (root / "tools").mkdir()
+            (root / "tools/firmware_layout_allowlist.txt").write_text("")
+            with self.assertRaisesRegex(gen.board_registry.ManifestError, "project_dir.*firmware/esp-idf/app"):
+                gen.board_registry.validate_manifest(root, path, self.board, {}, {}, check_project=False)
+
+    @unittest.skipUnless(find_spec("jsonschema"), "strict contract tests require jsonschema >= 4.10")
+    def test_strict_validation_uses_declared_target_ram_limit(self):
+        # Exercise a target policy through the strict entry without extending the chip schema.
+        board = gen.read_json(REPO / "boards/xmini/c3-v3-v3/board.json")
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(gen.board_registry.RAM_LIMITS, esp32c3=524288):
+            path = Path(tmp) / "board.json"
+            for ram, reserved in ((524289, 0), (524288, 524287), (524288, 0)):
+                with self.subTest(ram=ram, reserved=reserved):
+                    board["resources"].update(ram_bytes=ram, reserved_bytes={"ram_bytes": reserved})
+                    path.write_text(json.dumps(board))
+                    errors = dispatcher.contract_errors(REPO, path)
+                    if ram == 524288 and not reserved:
+                        self.assertEqual(errors, [])
+                    else:
+                        self.assertEqual([(e["code"], e["path"]) for e in errors],
+                                         [("HARDWARE", "/resources/ram_bytes")])
+                        if reserved:
+                            self.assertIn("OVER_BUDGET", errors[0]["message"])
+
+    def test_constrained_target_precedes_platform_dispatch(self):
+        board = dict(self.board, target="esp32c6", project_dir="firmware/esp-idf/app")
+        for ram in (None, 524289):
+            with self.subTest(ram=ram):
+                if ram is not None:
+                    board["resources"]["ram_bytes"] = ram
+                with self.assertRaisesRegex(gen.board_registry.ManifestError, "ram_bytes.*524288"):
+                    self.validate(board)
+
     def test_readable_keys_require_physical_inputs(self):
         boot = {"name": "boot", "role": "system", "software_readable": True, "as": "main"}
         power = {"name": "power", "role": "system", "software_readable": True}
@@ -321,6 +376,36 @@ class WiringTests(unittest.TestCase):
         self.path.write_text(json.dumps(board), encoding="utf-8")
         return self.path
 
+    def test_button_gpio_conflict_precedes_driver_selection(self):
+        board = gen.read_json(P4_BOARD)
+        devices = board["wiring"]["devices"]
+        first = devices["buttons"]
+        board["peripherals"]["buttons"]["count"] = 2
+        board["keys"] = [dict(name=name, role="user", software_readable=True) for name in ("main", "ptt")]
+        for pin, low in ((35, False), (35, True), (7, False), (16, True)):
+            with self.subTest(pin=pin, low=low):
+                devices["buttons"] = [first, dict(first, pin=pin, active_low=low, pullup=False)]
+                path = self.manifest(board)
+                with self.assertRaisesRegex(gen.ConfigError, f"GPIO {pin}.*already"):
+                    gen.render(REPO, path, P4_PRODUCT)
+                if find_spec("jsonschema") is not None:
+                    errors = dispatcher.contract_errors(REPO, path)
+                    self.assertEqual([e["path"] for e in errors], ["/wiring/devices/buttons/1/pin"])
+
+    def test_legacy_output_format_does_not_skip_product_budget(self):
+        board = gen.read_json(P4_BOARD)
+        board["resources"]["ram_bytes"] = 512 * 1024
+        board["wiring"]["devices"]["display"]["transfer_pixels"] = 368 * 448
+        with mock.patch.object(gen, "read_json", side_effect=[board, gen.read_json(P4_PRODUCT)]):
+            with self.assertRaisesRegex(gen.ConfigError, "OVER_BUDGET.*524288"):
+                gen.render(REPO, P4_BOARD, P4_PRODUCT)
+
+    def test_validation_checks_selected_product_against_declared_budget(self):
+        self.board["resources"].update(ram_bytes=524288, reserved_bytes={"ram_bytes": 340000})
+        with mock.patch.dict(gen.board_registry.RAM_LIMITS, esp32c3=524288):
+            with self.assertRaisesRegex(gen.ConfigError, "OVER_BUDGET.*524288"):
+                gen.validate(REPO, self.manifest(self.board), P4_PRODUCT)
+
     def test_pruned_touch_requires_voice_when_no_keys_remain(self):
         board = dict(gen.read_json(P4_BOARD), keys=[])
         path = self.manifest(board)
@@ -337,6 +422,11 @@ class WiringTests(unittest.TestCase):
                 product.write_text(json.dumps(dict(HOST_PRODUCT, interaction=ui)))
                 with self.assertRaisesRegex(gen.ConfigError, "P5.*voice_control"):
                     gen.render(REPO, path, product)
+
+    def test_single_panel_wiring_rejects_two_physical_displays(self):
+        self.board["peripherals"]["display"]["count"] = 2
+        with self.assertRaisesRegex(gen.ConfigError, "display.count"):
+            gen.render(REPO, self.manifest(self.board), P4_PRODUCT)
 
     def test_screen_defaults_and_explicit_capacity(self):
         self.board["keys"] = []
@@ -779,6 +869,31 @@ class Negatives(unittest.TestCase):
         header = gen.render(self.root, self.board, self.product)[gen.HEADER_NAME].decode()
         self.assertRegex(header, r"XIAOTAI_BOARD_DISPLAY_COUNT\s+2\b")
         self.assertRegex(header, r"XIAOTAI_BOARD_FULL_UI_CAPABLE\s+0\b")
+
+    def test_unwired_variant_cannot_invent_touch_without_capability(self):
+        board = copy.deepcopy(HOST_BOARD)
+        board["capabilities"].remove("touch")
+        board["peripherals"]["touch"] = {"presence": "absent"}
+        board["variants"].append({"name": "extra", "default": False,
+                                  "peripherals": {"touch": {"presence": "required"}}})
+        self.assertIn("extra", self.rejected(board))
+
+    def test_headless_profile_cannot_restore_pruned_panel_through_layout(self):
+        product = dict(HOST_PRODUCT, interaction={"profile": "headless-key", "layout": "large"})
+        self.write(HOST_BOARD, product)
+        header = gen.render(self.root, self.board, self.product)[gen.HEADER_NAME].decode()
+        self.assertNotRegex(header, "XIAOTAI_NEED_(DISPLAY|TOUCH)")
+        self.assertRegex(header, r'XIAOTAI_PRODUCT_LAYOUT\s+"none"')
+
+    def test_unwired_pruned_inputs_require_voice_and_drop_touch_need(self):
+        board = dict(HOST_BOARD, keys=[])
+        product = dict(HOST_PRODUCT, interaction={"profile": "display-key", "layout": "compact"})
+        self.write(board, product)
+        header = gen.render(self.root, self.board, self.product)[gen.HEADER_NAME].decode()
+        self.assertRegex(header, r"XIAOTAI_PRODUCT_VOICE_CONTROL\s+1\b")
+        self.assertNotIn("XIAOTAI_NEED_TOUCH", header)
+        product["interaction"]["voice_control"] = False
+        self.assertIn("voice_control", self.rejected(board, product))
 
     def test_absent_variant_inputs_do_not_leak_into_config(self):
         board = copy.deepcopy(HOST_BOARD)
