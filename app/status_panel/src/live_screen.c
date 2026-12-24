@@ -108,6 +108,11 @@ static uint32_t next_utf8(const char **cursor)
     return c;
 }
 
+static bool compact_panel(const xiaotai_live_screen_config_t *cfg)
+{
+    return cfg->width == 128U && cfg->height == 64U;
+}
+
 static unsigned base_row(const xiaotai_live_screen_t *s)
 {
     const unsigned ascii = STATUS_PANEL_GLYPH_ROWS * s->scale;
@@ -157,7 +162,7 @@ static void draw_text_row(const xiaotai_live_screen_t *s, uint16_t *row, const c
     const unsigned scale = s->scale, base = base_row(s);
     const bool first = (y_in_text == 0U);
     y_in_text /= zoom;
-    const unsigned ascii_top = base - STATUS_PANEL_GLYPH_ROWS * scale;
+    const unsigned ascii_top = compact_panel(&s->config) ? 0U : base - STATUS_PANEL_GLYPH_ROWS * scale;
     const unsigned cjk_top = base + 2U - STATUS_PANEL_CJK_SIZE;
     for (const char *c = text; *c && x0 < limit;) {
         const uint32_t code = next_utf8(&c);
@@ -501,10 +506,72 @@ static void build_binding_view(xiaotai_live_screen_view_t *v, const xiaotai_ui_s
 
 static const char dial_failure[] = "呼叫失败，请检查网络";
 
+/* The compact font has no wide glyphs. Keep the status legible even if a
+ * display name or caption cannot be represented by the 5x7 character set. */
+static bool compact_text(const char *text)
+{
+    for (; *text; ++text) {
+        if ((*text < ' ' || *text > '_') && (*text < 'a' || *text > 'z')) return false;
+    }
+    return true;
+}
+
+static void build_compact_view(const xiaotai_live_screen_t *s, const xiaotai_ui_snapshot_t *snap,
+                               xiaotai_live_screen_view_t *v)
+{
+    snprintf(v->title, sizeof v->title, "XIAOTAI 3.0  %s",
+             snap->no_memory ? "LOW MEM" : snap->online ? "ONLINE" : "OFFLINE");
+    if (snap->provisioning != XIAOTAI_UI_SETUP_OFF) {
+        const char *status = "WI-FI SETUP";
+        switch (snap->provisioning) {
+        case XIAOTAI_UI_SETUP_CONNECTING: status = "WI-FI CONNECTING"; break;
+        case XIAOTAI_UI_SETUP_REJECTED: status = "CHECK WI-FI SETTINGS"; break;
+        case XIAOTAI_UI_SETUP_SAVING: status = "SAVING WI-FI"; break;
+        case XIAOTAI_UI_SETUP_SAVE_FAILED: status = "SAVE FAILED - RETRY"; break;
+        case XIAOTAI_UI_SETUP_DONE: status = "SAVED - RESTARTING"; break;
+        default: break;
+        }
+        set_line(v, 0, XIAOTAI_LIVE_INK_PLAIN, status);
+        if (compact_text(snap->setup_name)) wrap_lines(s, v, 1, 2, XIAOTAI_LIVE_INK_PLAIN, snap->setup_name);
+        if (compact_text(snap->setup_address)) wrap_lines(s, v, 3, 3, XIAOTAI_LIVE_INK_PLAIN, snap->setup_address);
+    } else if (binding_is_foreground(snap->binding.state)) {
+        const char *status = "BIND FAILED";
+        switch (snap->binding.state) {
+        case XIAOTAI_UI_BIND_WAITING:
+            status = "BIND CODE";
+            set_line(v, 1, XIAOTAI_LIVE_INK_PLAIN, snap->binding.code[0] ? snap->binding.code : "------");
+            break;
+        case XIAOTAI_UI_BIND_PENDING_CONFIRM: status = "PRESS TO CONFIRM"; break;
+        case XIAOTAI_UI_BIND_SAVING: status = "SAVING IDENTITY"; break;
+        case XIAOTAI_UI_BIND_SAVE_FAILED: status = "BIND SAVE FAILED"; break;
+        default: break;
+        }
+        set_line(v, 0, XIAOTAI_LIVE_INK_PLAIN, status);
+    } else if (snap->call.ringing || snap->call.state != XIAOTAI_UI_CALL_IDLE) {
+        set_line(v, 0, XIAOTAI_LIVE_INK_PLAIN, snap->call.ringing ? "INCOMING CALL" :
+                 snap->call.state == XIAOTAI_UI_CALL_TALKING ? "IN CALL" : "CALL CONNECTING");
+        if (compact_text(snap->call.peer)) wrap_lines(s, v, 1, 4, XIAOTAI_LIVE_INK_PLAIN, snap->call.peer);
+    } else if (snap->room.state != XIAOTAI_UI_SESSION_IDLE) {
+        set_line(v, 0, XIAOTAI_LIVE_INK_PLAIN, snap->ptt ? "ROOM TALK" : "ROOM");
+        set_line(v, 1, XIAOTAI_LIVE_INK_PLAIN, snap->room_code);
+    } else if (snap->ai.state != XIAOTAI_UI_SESSION_IDLE) {
+        set_line(v, 0, XIAOTAI_LIVE_INK_PLAIN, snap->ai.state == XIAOTAI_UI_SESSION_ACTIVE ? "AI ACTIVE" :
+                 snap->ai.state == XIAOTAI_UI_SESSION_ENDING ? "AI ENDING" : "AI CONNECTING");
+        if (compact_text(snap->ai_text)) wrap_lines(s, v, 1, 5, XIAOTAI_LIVE_INK_PLAIN, snap->ai_text);
+    } else {
+        set_line(v, 0, XIAOTAI_LIVE_INK_PLAIN, snap->binding.state == XIAOTAI_UI_BOUND ? "BOUND" : "NOT BOUND");
+        if (snap->resident) set_line(v, 1, XIAOTAI_LIVE_INK_PLAIN, "AI IDLE");
+    }
+}
+
 static void build_view(const xiaotai_live_screen_t *s, const xiaotai_ui_snapshot_t *snap,
                        xiaotai_live_screen_view_t *v)
 {
     memset(v, 0, sizeof *v);
+    if (compact_panel(&s->config)) {
+        build_compact_view(s, snap, v);
+        return;
+    }
     if (snap->provisioning != XIAOTAI_UI_SETUP_OFF) {
         build_setup_view(v, snap);
         return;
@@ -765,12 +832,23 @@ static xiaotai_err_t post_action(uint8_t action, uint64_t generation, uint16_t v
 xiaotai_err_t xiaotai_live_screen_init(xiaotai_live_screen_t *screen, const xiaotai_live_screen_config_t *config)
 {
     if (!screen || !config || !config->strip || !config->present || config->strip_rows == 0U ||
-        config->width < 240U || config->height < 160U) {
+        (!compact_panel(config) && (config->width < 240U || config->height < 160U))) {
         return XIAOTAI_ERR_INVALID_ARG;
     }
     memset(screen, 0, sizeof *screen);
     screen->config = *config;
     screen->scale = config->width >= 360U ? 2U : 1U;
+    if (compact_panel(config)) {
+        /* Text only: keep the existing strip renderer and key dispatch.
+         * No tab, touch target or overlay geometry on this panel. */
+        screen->line_height = CELL_ROWS + 1U;
+        const uint16_t body = XIAOTAI_LIVE_SCREEN_LINES * screen->line_height;
+        const uint16_t title = (uint16_t)(config->height - body);
+        screen->title_rect = (xiaotai_live_screen_area_t){0U, 0U, config->width, title};
+        screen->lines_rect = (xiaotai_live_screen_area_t){0U, title, config->width, body};
+        screen->dirty = true;
+        return XIAOTAI_OK;
+    }
     const uint16_t title_h = (uint16_t)(text_height(screen) + 12U);
     const uint16_t tab_h = (uint16_t)(text_height(screen) + 18U);
     const uint16_t row_h = (uint16_t)(text_height(screen) + 20U);

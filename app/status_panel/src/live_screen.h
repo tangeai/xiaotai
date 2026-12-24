@@ -37,7 +37,7 @@ typedef xiaotai_err_t (*xiaotai_live_screen_present_fn)(const xiaotai_live_scree
                                                         const uint16_t *pixels, void *ctx);
 
 typedef struct {
-    uint16_t width, height; /* >= 240 x 160 */
+    uint16_t width, height; /* 128 x 64 text panel, or >= 240 x 160 */
     uint16_t *strip;        /* width * strip_rows RGB565 pixels, caller-owned */
     uint16_t strip_rows;    /* >= 1 */
     bool swap_bytes;

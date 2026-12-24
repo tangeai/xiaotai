@@ -64,6 +64,7 @@ static atomic_uint g_present_calls;
 static atomic_uint g_poll_calls;
 static atomic_bool g_fail_console_open;
 static atomic_uint g_non_black_pixels;
+static bool g_compact;
 static char g_reply_buf[1024];
 
 xiaotai_err_t __real_xiaotai_console_open(const xiaotai_console_config_t *config);
@@ -112,9 +113,9 @@ xiaotai_err_t __wrap_xiaotai_hal_live_prepare(uint32_t *available_needs, xiaotai
     atomic_fetch_add(&g_prepare_calls, 1U);
     *available_needs = XIAOTAI_NEED_NETWORK | XIAOTAI_NEED_DISPLAY | XIAOTAI_NEED_KEY;
     *out = (xiaotai_live_display_t){
-        .width = 320U,
-        .height = 240U,
-        .strip_rows = 24U,
+        .width = g_compact ? 128U : 320U,
+        .height = g_compact ? 64U : 240U,
+        .strip_rows = g_compact ? 8U : 24U,
         .swap_bytes = false,
         .present = smoke_present,
         .poll = smoke_poll,
@@ -238,6 +239,19 @@ int main(void)
 
     reset_all();
     atomic_store(&g_fail_console_open, false);
+
+    /* The key-only display must not abort framework init before the console. */
+    g_compact = true;
+    xiaotai_console_host_pipe();
+    atomic_store(&g_prepare_calls, 0U);
+    atomic_store(&g_present_calls, 0U);
+    atomic_store(&g_poll_calls, 0U);
+    xiaotai_esp_app_start("http://ep.example.test/services", NULL);
+    assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
+    assert(xiaotai_framework_active() && xiaotai_at_active());
+    assert(atomic_load(&g_present_calls) >= 8U && atomic_load(&g_poll_calls) > 0U);
+    assert(wait_console_text(console_rx, sizeof console_rx, "+READY: at=1 source=platform", 1000U));
+    reset_all();
 
     printf("live_assembly_smoke: PASS\n");
     return 0;

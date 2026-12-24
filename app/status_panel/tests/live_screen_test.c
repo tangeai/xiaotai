@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "live_screen.h"
+#include "status_panel_font.h"
 #include "xiaotai/live_assembly.h"
 #include "xiaotai/port/log.h"
 #include "xiaotai/port/mem.h"
@@ -1037,6 +1038,75 @@ static void test_reg_contacts_pagination_reset_and_status_copy(void)
     assert(strstr(xiaotai_live_screen_view(&screen)->lines[1].text, "Fresh1") != NULL);
 }
 
+static xiaotai_err_t compact_present(uint16_t x, uint16_t y, uint16_t w, uint16_t h, const uint16_t *pixels)
+{
+    assert(x == 0U && w == 128U && h == 8U && y % 8U == 0U && y + h <= 64U);
+    for (unsigned r = 0; r < h; ++r) {
+        memcpy(g_screen[y + r], pixels + r * w, w * sizeof *pixels);
+        ++g_covered[y + r];
+    }
+    return XIAOTAI_OK;
+}
+
+static void test_compact_key_display(void)
+{
+    xiaotai_live_ui_reset();
+    g_fw_active = false;
+    g_snap_err = g_poll_err = XIAOTAI_OK;
+    g_next_input = (xiaotai_live_input_t){0};
+    g_snap = (xiaotai_ui_snapshot_t){.binding = {.state = XIAOTAI_UI_BIND_WAITING, .code = "012345"}};
+    memset(g_covered, 0, sizeof g_covered);
+    xiaotai_live_screen_t screen;
+    uint16_t strip[128U * 8U];
+    xiaotai_live_screen_config_t cfg = {.width = 240, .height = 160, .strip_rows = 8,
+                                        .strip = g_strip, .present = present_cb};
+    assert(xiaotai_live_screen_init(&screen, &cfg) == XIAOTAI_OK);
+    assert(screen.tabbar_rect.height && screen.row_rect.height);
+    cfg.width = 239;
+    assert(xiaotai_live_screen_init(&screen, &cfg) == XIAOTAI_ERR_INVALID_ARG);
+    cfg.width = 128;
+    cfg.height = 63;
+    assert(xiaotai_live_screen_init(&screen, &cfg) == XIAOTAI_ERR_INVALID_ARG);
+    cfg.width = 127;
+    cfg.height = 64;
+    assert(xiaotai_live_screen_init(&screen, &cfg) == XIAOTAI_ERR_INVALID_ARG);
+
+    const xiaotai_live_display_t disp = {.width = 128, .height = 64, .strip_rows = 8,
+                                         .present = compact_present, .poll = asm_poll_cb};
+    assert(xiaotai_live_ui_install(&disp) == XIAOTAI_OK);
+    assert(xiaotai_live_ui_bind_screen(&screen, strip) == XIAOTAI_OK);
+    assert(!screen.tabbar_rect.height && !screen.row_rect.height);
+    bool painted, acted;
+    assert(xiaotai_live_ui_step(&screen, &painted, &acted) == XIAOTAI_OK && painted && !acted);
+    for (unsigned y = 0; y < 64U; ++y) assert(g_covered[y] == 1U);
+    assert(!screen.missing_shown && !screen.cjk_shown);
+    assert(strcmp(screen.shown.lines[1].text, "012345") == 0);
+    /* All seven rows of each digit must survive strip boundaries, including the leading zero. */
+    for (unsigned i = 0; i < 6U; ++i) {
+        const uint8_t *digit = status_panel_font['0' + i - STATUS_PANEL_FIRST_CHAR];
+        for (unsigned y = 0; y < 7U; ++y) {
+            const uint16_t *row = g_screen[screen.lines_rect.y + screen.line_height + y];
+            for (unsigned x = 0; x < 5U; ++x)
+                assert((row[4U + i * 6U + x] != row[0]) == !!(digit[y] & (16U >> x)));
+        }
+    }
+    assert(xiaotai_live_ui_step(&screen, &painted, &acted) == XIAOTAI_OK && !painted);
+    g_snap.binding.state = XIAOTAI_UI_BIND_PENDING_CONFIRM;
+    g_snap.binding.generation = 73U;
+    g_next_input.keys = XIAOTAI_LIVE_KEY_PRESSED;
+    g_post_count = 0;
+    assert(xiaotai_live_ui_step(&screen, &painted, &acted) == XIAOTAI_OK && painted && acted);
+    assert(g_post_count == 1 && g_last_post.action == XIAOTAI_UI_BIND_CONFIRM && g_last_post.generation == 73U);
+    assert(!screen.shown.lines[1].text[0]);
+    g_next_input.keys = XIAOTAI_LIVE_KEY_RELEASED;
+    assert(xiaotai_live_ui_step(&screen, &painted, &acted) == XIAOTAI_OK && !acted && g_post_count == 1);
+    g_snap = (xiaotai_ui_snapshot_t){.resident = 1, .call = {.ringing = 1, .generation = 81}};
+    g_next_input.keys = XIAOTAI_LIVE_KEY_PRESSED;
+    assert(xiaotai_live_ui_step(&screen, &painted, &acted) == XIAOTAI_OK && painted && acted);
+    assert(g_last_post.action == XIAOTAI_UI_ANSWER && g_last_post.generation == 81U);
+    xiaotai_live_ui_reset();
+}
+
 int main(void)
 {
     xiaotai_live_screen_t screen;
@@ -1183,6 +1253,7 @@ int main(void)
     test_strip10_swap_bytes_busy_retry_first_frame();
     test_mid_frame_busy_blocks_stale_touch();
     test_reg_contacts_pagination_reset_and_status_copy();
+    test_compact_key_display();
 
     puts("live_screen: OK");
     return 0;
