@@ -191,12 +191,25 @@ static void *hold_snapshot_lock_thread(void *p)
     return NULL;
 }
 
+enum { STRESS_READERS = 2 };
+
 typedef struct {
     atomic_bool stop;
     atomic_uint ok_reads;
     atomic_uint busy_reads;
+    atomic_uint held_readers;
+    atomic_uint up_after_held_readers;
     atomic_bool failed;
 } stress_state_t;
+
+static void wait_for_readers(const atomic_uint *count)
+{
+    const int64_t deadline = xiaotai_time_us() + 3000000LL;
+    while (atomic_load(count) < STRESS_READERS && xiaotai_time_us() < deadline) {
+        xiaotai_delay_ms(1);
+    }
+    assert(atomic_load(count) == STRESS_READERS);
+}
 
 static void *stress_writer_thread(void *p)
 {
@@ -221,6 +234,11 @@ static void *stress_writer_thread(void *p)
             strcpy(net_state->provision.url, "http://192.168.6.1");
         }
         net_snapshot_cancel();
+        /* The engine starts UP. Require both readers to validate our first
+         * HELD -> UP transition before the remaining writes run freely.
+         * Wait only after unlocking so try-read can make progress. */
+        if (i == 2U) wait_for_readers(&st->held_readers);
+        if (i == 3U) wait_for_readers(&st->up_after_held_readers);
     }
     atomic_store(&st->stop, true);
     return NULL;
@@ -229,6 +247,8 @@ static void *stress_writer_thread(void *p)
 static void *stress_reader_thread(void *p)
 {
     stress_state_t *st = (stress_state_t *)p;
+    bool saw_held = false;
+    bool saw_up_after_held = false;
     xiaotai_live_network_t sentinel;
     memset(&sentinel, 0x5A, sizeof(sentinel));
     sentinel.generation = 0xDEADBEEFU;
@@ -261,6 +281,10 @@ static void *stress_reader_thread(void *p)
                 atomic_store(&st->failed, true);
                 return NULL;
             }
+            if (saw_held && !saw_up_after_held) {
+                saw_up_after_held = true;
+                atomic_fetch_add(&st->up_after_held_readers, 1U);
+            }
         } else if (out.held) {
             if (out.ipv4 || out.generation != 0U ||
                 out.provisioning != XIAOTAI_UI_SETUP_WAITING ||
@@ -269,6 +293,13 @@ static void *stress_reader_thread(void *p)
                 atomic_store(&st->failed, true);
                 return NULL;
             }
+            if (!saw_held) {
+                saw_held = true;
+                atomic_fetch_add(&st->held_readers, 1U);
+            }
+        } else {
+            atomic_store(&st->failed, true);
+            return NULL;
         }
         atomic_fetch_add(&st->ok_reads, 1U);
     }
@@ -292,7 +323,12 @@ static bool is_setup_open(const xiaotai_live_network_t *n)
     return n->provisioning == XIAOTAI_UI_SETUP_WAITING && n->setup_name[0] != '\0' && n->setup_address[0] != '\0';
 }
 
-static bool is_up_ipv4(const xiaotai_live_network_t *n) { return n->up && n->ipv4 && n->generation > 0U; }
+static bool is_up_ipv4_settled(const xiaotai_live_network_t *n)
+{
+    /* publish_address commits UP before it closes provisioning. */
+    return n->up && n->ipv4 && n->generation > 0U && !n->pending &&
+           n->provisioning == XIAOTAI_UI_SETUP_OFF;
+}
 
 static bool is_held_settled(const xiaotai_live_network_t *n) { return n->held && !n->pending; }
 
@@ -378,7 +414,7 @@ static void test_engine_lifecycle_contention_and_concurrency(void)
     xiaotai_net_credentials_t creds = {.ssid = "TestNet", .password = "password123"};
     assert(xiaotai_net_set_credentials(&creds) == XIAOTAI_OK);
     assert(xiaotai_net_retry() == XIAOTAI_OK);
-    assert(wait_snapshot(is_up_ipv4, &snap));
+    assert(wait_snapshot(is_up_ipv4_settled, &snap));
     const uint32_t gen1 = snap.generation;
     const uint32_t join1_token = last_join_token();
     assert(join1_token > 0U);
@@ -400,21 +436,25 @@ static void test_engine_lifecycle_contention_and_concurrency(void)
     /* Retry -> UP with strictly new generation */
     assert(xiaotai_net_host_step(XIAOTAI_NET_HOST_JOIN, &join_ok) == XIAOTAI_OK);
     assert(xiaotai_net_retry() == XIAOTAI_OK);
-    assert(wait_snapshot(is_up_ipv4, &snap));
+    assert(wait_snapshot(is_up_ipv4_settled, &snap));
     assert(snap.generation > gen1);
 
     /* Concurrent writer/reader consistency stress test */
     assert(xiaotai_net_host_sync(3000) == XIAOTAI_OK);
     stress_state_t stress = {0};
-    pthread_t wth, rth1, rth2;
+    pthread_t wth, readers[STRESS_READERS];
     assert(pthread_create(&wth, NULL, stress_writer_thread, &stress) == 0);
-    assert(pthread_create(&rth1, NULL, stress_reader_thread, &stress) == 0);
-    assert(pthread_create(&rth2, NULL, stress_reader_thread, &stress) == 0);
+    for (size_t i = 0; i < STRESS_READERS; ++i) {
+        assert(pthread_create(&readers[i], NULL, stress_reader_thread, &stress) == 0);
+    }
     assert(pthread_join(wth, NULL) == 0);
-    assert(pthread_join(rth1, NULL) == 0);
-    assert(pthread_join(rth2, NULL) == 0);
+    for (size_t i = 0; i < STRESS_READERS; ++i) {
+        assert(pthread_join(readers[i], NULL) == 0);
+    }
     assert(!atomic_load(&stress.failed));
     assert(atomic_load(&stress.ok_reads) > 0U);
+    assert(atomic_load(&stress.held_readers) == STRESS_READERS);
+    assert(atomic_load(&stress.up_after_held_readers) == STRESS_READERS);
 
     xiaotai_net_reset();
     xiaotai_framework_reset();
