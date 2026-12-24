@@ -345,11 +345,18 @@ def main() -> int:
             )
             is_esp = board.data["platform"] == "esp-idf" and not is_generic_esp
             if is_generic_esp and not os.environ.get("IDF_PATH"):
-                command = [
-                    "bash", "-c",
-                    'XIAOTAI_PRODUCT_VERSION="$2" source "$1" && shift 2 && exec "$@"',
-                    "xiaotai-build", str(root / "tools/activate_esp_idf.sh"), str(version), *command,
-                ]
+                if command and command[0] == sys.executable:
+                    command = [
+                        "bash", "-c",
+                        'XIAOTAI_PRODUCT_VERSION="$2" source "$1" && shift 2 && exec python3 "$@"',
+                        "xiaotai-build", str(root / "tools/activate_esp_idf.sh"), str(version), *command[1:],
+                    ]
+                else:
+                    command = [
+                        "bash", "-c",
+                        'XIAOTAI_PRODUCT_VERSION="$2" source "$1" && shift 2 && exec "$@"',
+                        "xiaotai-build", str(root / "tools/activate_esp_idf.sh"), str(version), *command,
+                    ]
             elif is_esp:
                 command = ["bash", "-c", 'XIAOTAI_PRODUCT_VERSION="$2" source "$1" && shift 2 && exec "$IDF_PATH/tools/idf.py" "$@"',
                            "xiaotai-build", str(root / "tools/activate_esp_idf.sh"), str(version), *command[1:]]
