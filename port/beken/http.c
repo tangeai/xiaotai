@@ -1,18 +1,29 @@
 // SPDX-License-Identifier: MIT
 /* xiaotai/port/http.h on Beken BK7258 (lwIP TCP sockets + mbedTLS 3.5.2),
- * reusing port/common/http_rules.c for URL/header/body/timeout policy. */
+ * reusing port/common/http_rules.c for URL/header/body/timeout policy.
+ *
+ * Implements:
+ *   - TLS CA chain verification (MBEDTLS_SSL_VERIFY_REQUIRED via bk_tls_ca_pem;
+ *     returns XIAOTAI_ERR_NOT_SUPPORTED for https:// when no CA store is configured).
+ *   - Strict monotonic deadline & per-I/O budget enforcement across nonblocking
+ *     connect, TLS handshake, send, and receive, with responsive cancellation.
+ *   - Strict Content-Length and streaming Transfer-Encoding: chunked parsing. */
 #include "xiaotai/port/http.h"
 #include "bk_internal.h"
 #include "http_rules.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
 
+#include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
 #include <lwip/netdb.h>
 #include <lwip/sockets.h>
 #include <mbedtls/ctr_drbg.h>
 #include <mbedtls/entropy.h>
 #include <mbedtls/ssl.h>
+#include <mbedtls/x509_crt.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,6 +31,7 @@
 
 #define BK_HTTP_DEFAULT_RX 1024U
 #define BK_HTTP_DEFAULT_TX 512U
+#define BK_HTTP_POLL_SLICE_MS 25U
 
 struct xiaotai_http {
     xiaotai_http_options_t opts;
@@ -29,6 +41,7 @@ struct xiaotai_http {
     http_origin_t origin;
     mbedtls_ssl_context ssl;
     mbedtls_ssl_config conf;
+    mbedtls_x509_crt cacert;
     mbedtls_ctr_drbg_context drbg;
     mbedtls_entropy_context entropy;
     atomic_bool busy;
@@ -43,12 +56,63 @@ static uint32_t elapsed_ms(int64_t start_us)
     return dt > 0 ? (uint32_t)(dt / 1000) : 0U;
 }
 
+static bool ascii_ieq(const char *a, const char *b)
+{
+    while (*a && *b) {
+        if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) return false;
+        ++a;
+        ++b;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+static bool header_has_chunked(const char *val)
+{
+    const char *p = val;
+    while (*p) {
+        while (*p == ' ' || *p == '\t' || *p == ',') ++p;
+        const char *start = p;
+        while (*p && *p != ',' && *p != ' ' && *p != '\t') ++p;
+        const size_t len = (size_t)(p - start);
+        if (len == 7U &&
+            tolower((unsigned char)start[0]) == 'c' &&
+            tolower((unsigned char)start[1]) == 'h' &&
+            tolower((unsigned char)start[2]) == 'u' &&
+            tolower((unsigned char)start[3]) == 'n' &&
+            tolower((unsigned char)start[4]) == 'k' &&
+            tolower((unsigned char)start[5]) == 'e' &&
+            tolower((unsigned char)start[6]) == 'd') {
+            return true;
+        }
+        while (*p && *p != ',') ++p;
+    }
+    return false;
+}
+
+static bool parse_content_length(const char *val, int64_t *out)
+{
+    while (*val == ' ' || *val == '\t') ++val;
+    if (*val < '0' || *val > '9') return false;
+    uint64_t acc = 0U;
+    while (*val >= '0' && *val <= '9') {
+        const uint64_t d = (uint64_t)(*val - '0');
+        if (acc > ((uint64_t)INT64_MAX - d) / 10ULL) return false;
+        acc = acc * 10ULL + d;
+        ++val;
+    }
+    while (*val == ' ' || *val == '\t') ++val;
+    if (*val != '\0') return false;
+    *out = (int64_t)acc;
+    return true;
+}
+
 static void drop_connection(xiaotai_http_t *c)
 {
     if (c->tls_active) {
         (void)mbedtls_ssl_close_notify(&c->ssl);
         mbedtls_ssl_free(&c->ssl);
         mbedtls_ssl_config_free(&c->conf);
+        mbedtls_x509_crt_free(&c->cacert);
         mbedtls_ctr_drbg_free(&c->drbg);
         mbedtls_entropy_free(&c->entropy);
         c->tls_active = false;
@@ -76,50 +140,122 @@ static int tls_bio_recv(void *ctx, unsigned char *buf, size_t len)
     return (errno == EAGAIN || errno == EWOULDBLOCK) ? MBEDTLS_ERR_SSL_WANT_READ : -1;
 }
 
-static void set_socket_timeout(int fd, uint32_t ms)
+/* Wait for socket readability/writability up to op_budget_ms while honoring
+ * request cancellation and total request deadline. */
+static xiaotai_err_t wait_socket_io(xiaotai_http_t *c, bool for_write,
+                                    const xiaotai_http_request_t *request,
+                                    int64_t req_start_us, int64_t op_start_us)
 {
-    struct timeval tv = {.tv_sec = (time_t)(ms / 1000U), .tv_usec = (suseconds_t)((ms % 1000U) * 1000U)};
-    (void)lwip_setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    (void)lwip_setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    for (;;) {
+        if (atomic_load_explicit(&c->cancel, memory_order_acquire)) {
+            return XIAOTAI_ERR_INVALID_STATE;
+        }
+        const uint32_t total_left = http_rules_io_budget(request, elapsed_ms(req_start_us));
+        if (total_left == 0U) return XIAOTAI_ERR_TIMEOUT;
+
+        uint32_t op_left = total_left;
+        if (request->io_timeout_ms > 0U) {
+            const uint32_t op_el = elapsed_ms(op_start_us);
+            if (op_el >= request->io_timeout_ms) return XIAOTAI_ERR_TIMEOUT;
+            const uint32_t rem = request->io_timeout_ms - op_el;
+            if (rem < op_left) op_left = rem;
+        }
+
+        const uint32_t slice = op_left < BK_HTTP_POLL_SLICE_MS ? op_left : BK_HTTP_POLL_SLICE_MS;
+        fd_set fds;
+        FD_ZERO(&fds);
+        FD_SET(c->fd, &fds);
+        struct timeval tv = {
+            .tv_sec = (time_t)(slice / 1000U),
+            .tv_usec = (suseconds_t)((slice % 1000U) * 1000U),
+        };
+        const int r = lwip_select(c->fd + 1, for_write ? NULL : &fds, for_write ? &fds : NULL, NULL, &tv);
+        if (r > 0) return XIAOTAI_OK;
+        if (r < 0 && errno != EINTR) return XIAOTAI_FAIL;
+    }
 }
 
 static xiaotai_err_t transport_send_all(xiaotai_http_t *c, const uint8_t *data, size_t len,
-                                        uint32_t timeout_ms, int32_t *plat_err)
+                                        const xiaotai_http_request_t *request, int64_t req_start_us,
+                                        int32_t *plat_err)
 {
-    set_socket_timeout(c->fd, timeout_ms);
     size_t sent = 0U;
     while (sent < len) {
         if (atomic_load_explicit(&c->cancel, memory_order_acquire)) return XIAOTAI_ERR_INVALID_STATE;
-        int n;
-        if (c->tls_active) {
-            n = mbedtls_ssl_write(&c->ssl, data + sent, len - sent);
-            if (n == MBEDTLS_ERR_SSL_WANT_WRITE || n == MBEDTLS_ERR_SSL_WANT_READ) continue;
-        } else {
-            n = (int)lwip_send(c->fd, data + sent, len - sent, 0);
+        if (http_rules_io_budget(request, elapsed_ms(req_start_us)) == 0U) {
+            return XIAOTAI_ERR_TIMEOUT;
         }
-        if (n <= 0) {
-            if (plat_err) *plat_err = c->tls_active ? n : errno;
-            return (errno == EAGAIN || errno == EWOULDBLOCK) ? XIAOTAI_ERR_TIMEOUT : XIAOTAI_FAIL;
+        const int64_t op_start = xiaotai_time_us();
+        for (;;) {
+            if (atomic_load_explicit(&c->cancel, memory_order_acquire)) {
+                return XIAOTAI_ERR_INVALID_STATE;
+            }
+            int n;
+            if (c->tls_active) {
+                n = mbedtls_ssl_write(&c->ssl, data + sent, len - sent);
+                if (n == MBEDTLS_ERR_SSL_WANT_WRITE || n == MBEDTLS_ERR_SSL_WANT_READ) {
+                    const xiaotai_err_t werr = wait_socket_io(c, n == MBEDTLS_ERR_SSL_WANT_WRITE,
+                                                              request, req_start_us, op_start);
+                    if (werr != XIAOTAI_OK) return werr;
+                    continue;
+                }
+            } else {
+                n = (int)lwip_send(c->fd, data + sent, len - sent, 0);
+                if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                    const xiaotai_err_t werr =
+                        wait_socket_io(c, true, request, req_start_us, op_start);
+                    if (werr != XIAOTAI_OK) return werr;
+                    continue;
+                }
+            }
+            if (n <= 0) {
+                if (plat_err) *plat_err = c->tls_active ? n : errno;
+                return XIAOTAI_FAIL;
+            }
+            sent += (size_t)n;
+            break;
         }
-        sent += (size_t)n;
     }
     return XIAOTAI_OK;
 }
 
-static int transport_recv_some(xiaotai_http_t *c, uint8_t *buf, size_t cap,
-                               uint32_t timeout_ms, int32_t *plat_err)
+/* Returns XIAOTAI_OK with *got >= 0 (0 == EOF), or TIMEOUT / INVALID_STATE / FAIL. */
+static xiaotai_err_t transport_recv_some(xiaotai_http_t *c, uint8_t *buf, size_t cap,
+                                         const xiaotai_http_request_t *request, int64_t req_start_us,
+                                         size_t *got, int32_t *plat_err)
 {
-    set_socket_timeout(c->fd, timeout_ms);
-    if (atomic_load_explicit(&c->cancel, memory_order_acquire)) return -2;
-    int n;
-    if (c->tls_active) {
-        n = mbedtls_ssl_read(&c->ssl, buf, cap);
-        if (n == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) return 0;
-    } else {
-        n = (int)lwip_recv(c->fd, buf, cap, 0);
+    *got = 0U;
+    const int64_t op_start = xiaotai_time_us();
+    for (;;) {
+        if (atomic_load_explicit(&c->cancel, memory_order_acquire)) {
+            return XIAOTAI_ERR_INVALID_STATE;
+        }
+        int n;
+        if (c->tls_active) {
+            n = mbedtls_ssl_read(&c->ssl, buf, cap);
+            if (n == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) return XIAOTAI_OK;
+            if (n == MBEDTLS_ERR_SSL_WANT_READ || n == MBEDTLS_ERR_SSL_WANT_WRITE) {
+                const xiaotai_err_t werr = wait_socket_io(c, n == MBEDTLS_ERR_SSL_WANT_WRITE,
+                                                          request, req_start_us, op_start);
+                if (werr != XIAOTAI_OK) return werr;
+                continue;
+            }
+        } else {
+            n = (int)lwip_recv(c->fd, buf, cap, 0);
+            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                const xiaotai_err_t werr =
+                    wait_socket_io(c, false, request, req_start_us, op_start);
+                if (werr != XIAOTAI_OK) return werr;
+                continue;
+            }
+        }
+        if (n < 0) {
+            if (plat_err) *plat_err = c->tls_active ? n : errno;
+            return XIAOTAI_FAIL;
+        }
+        *got = (size_t)n;
+        return XIAOTAI_OK;
     }
-    if (n < 0 && plat_err) *plat_err = c->tls_active ? n : errno;
-    return n;
 }
 
 static const char *method_name(xiaotai_http_method_t m)
@@ -138,6 +274,115 @@ static const char *url_path(const char *url)
     const char *scheme = strstr(url, "://");
     const char *slash = scheme ? strchr(scheme + 3, '/') : NULL;
     return slash ? slash : "/";
+}
+
+/* Streaming HTTP/1.1 Transfer-Encoding: chunked decoder. */
+typedef enum {
+    CHUNK_SIZE_HEX = 0,
+    CHUNK_SIZE_EXT,
+    CHUNK_SIZE_LF,
+    CHUNK_DATA,
+    CHUNK_DATA_CR,
+    CHUNK_DATA_LF,
+    CHUNK_TRAILER_START,
+    CHUNK_TRAILER_LINE,
+    CHUNK_TRAILER_LF,
+    CHUNK_DONE,
+} chunk_state_t;
+
+typedef struct {
+    chunk_state_t state;
+    uint64_t remaining;
+    bool saw_digit;
+} chunk_decoder_t;
+
+static xiaotai_err_t chunk_feed(chunk_decoder_t *dec, xiaotai_http_response_t *resp,
+                                const uint8_t *buf, size_t len)
+{
+    size_t i = 0U;
+    while (i < len && dec->state != CHUNK_DONE) {
+        const uint8_t ch = buf[i];
+        switch (dec->state) {
+        case CHUNK_SIZE_HEX:
+            if (ch >= '0' && ch <= '9') {
+                if (dec->remaining > (UINT64_MAX >> 4)) return XIAOTAI_FAIL;
+                dec->remaining = (dec->remaining << 4) | (uint64_t)(ch - '0');
+                dec->saw_digit = true;
+                ++i;
+            } else if (ch >= 'a' && ch <= 'f') {
+                if (dec->remaining > (UINT64_MAX >> 4)) return XIAOTAI_FAIL;
+                dec->remaining = (dec->remaining << 4) | (uint64_t)(ch - 'a' + 10);
+                dec->saw_digit = true;
+                ++i;
+            } else if (ch >= 'A' && ch <= 'F') {
+                if (dec->remaining > (UINT64_MAX >> 4)) return XIAOTAI_FAIL;
+                dec->remaining = (dec->remaining << 4) | (uint64_t)(ch - 'A' + 10);
+                dec->saw_digit = true;
+                ++i;
+            } else if (dec->saw_digit && (ch == ';' || ch == ' ' || ch == '\t')) {
+                dec->state = CHUNK_SIZE_EXT;
+                ++i;
+            } else if (dec->saw_digit && ch == '\r') {
+                dec->state = CHUNK_SIZE_LF;
+                ++i;
+            } else {
+                return XIAOTAI_FAIL;
+            }
+            break;
+        case CHUNK_SIZE_EXT:
+            if (ch == '\r') dec->state = CHUNK_SIZE_LF;
+            ++i;
+            break;
+        case CHUNK_SIZE_LF:
+            if (ch != '\n') return XIAOTAI_FAIL;
+            ++i;
+            dec->saw_digit = false;
+            dec->state = dec->remaining == 0U ? CHUNK_TRAILER_START : CHUNK_DATA;
+            break;
+        case CHUNK_DATA: {
+            const size_t avail = len - i;
+            const size_t take = (uint64_t)avail < dec->remaining ? avail : (size_t)dec->remaining;
+            const xiaotai_err_t err = http_rules_consume(resp, buf + i, take);
+            if (err != XIAOTAI_OK) return err;
+            i += take;
+            dec->remaining -= (uint64_t)take;
+            if (dec->remaining == 0U) dec->state = CHUNK_DATA_CR;
+            break;
+        }
+        case CHUNK_DATA_CR:
+            if (ch != '\r') return XIAOTAI_FAIL;
+            dec->state = CHUNK_DATA_LF;
+            ++i;
+            break;
+        case CHUNK_DATA_LF:
+            if (ch != '\n') return XIAOTAI_FAIL;
+            dec->remaining = 0U;
+            dec->saw_digit = false;
+            dec->state = CHUNK_SIZE_HEX;
+            ++i;
+            break;
+        case CHUNK_TRAILER_START:
+            if (ch == '\r') {
+                dec->state = CHUNK_TRAILER_LF;
+            } else {
+                dec->state = CHUNK_TRAILER_LINE;
+            }
+            ++i;
+            break;
+        case CHUNK_TRAILER_LINE:
+            if (ch == '\n') dec->state = CHUNK_TRAILER_START;
+            ++i;
+            break;
+        case CHUNK_TRAILER_LF:
+            if (ch != '\n') return XIAOTAI_FAIL;
+            dec->state = CHUNK_DONE;
+            ++i;
+            break;
+        case CHUNK_DONE:
+            break;
+        }
+    }
+    return XIAOTAI_OK;
 }
 
 xiaotai_err_t xiaotai_http_create(const xiaotai_http_options_t *options, xiaotai_http_t **client)
@@ -189,8 +434,15 @@ void xiaotai_http_stats(xiaotai_http_stats_t *stats)
 }
 
 static xiaotai_err_t open_connection(xiaotai_http_t *c, const http_origin_t *origin,
-                                     uint32_t timeout_ms, xiaotai_http_response_t *resp)
+                                     const xiaotai_http_request_t *request, int64_t req_start_us,
+                                     xiaotai_http_response_t *resp)
 {
+    size_t ca_len = 0U;
+    const char *ca_pem = origin->tls ? bk_tls_ca_pem(&ca_len) : NULL;
+    if (origin->tls && (!ca_pem || ca_len == 0U)) {
+        return XIAOTAI_ERR_NOT_SUPPORTED;
+    }
+
     const int64_t t_res = xiaotai_time_us();
     resp->stage = XIAOTAI_HTTP_STAGE_RESOLVE;
     char port_str[8];
@@ -214,22 +466,43 @@ static xiaotai_err_t open_connection(xiaotai_http_t *c, const http_origin_t *ori
         lwip_freeaddrinfo(res);
         return XIAOTAI_FAIL;
     }
-    set_socket_timeout(c->fd, timeout_ms);
+    int flags = lwip_fcntl(c->fd, F_GETFL, 0);
+    if (flags >= 0) (void)lwip_fcntl(c->fd, F_SETFL, flags | O_NONBLOCK);
+
     if (c->opts.no_delay) {
         int one = 1;
         (void)lwip_setsockopt(c->fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
     }
-    if (lwip_connect(c->fd, res->ai_addr, res->ai_addrlen) != 0) {
+
+    const int64_t op_start = xiaotai_time_us();
+    int crc = lwip_connect(c->fd, res->ai_addr, res->ai_addrlen);
+    if (crc != 0 && errno == EINPROGRESS) {
+        const xiaotai_err_t werr = wait_socket_io(c, true, request, req_start_us, op_start);
+        if (werr != XIAOTAI_OK) {
+            lwip_freeaddrinfo(res);
+            drop_connection(c);
+            return werr;
+        }
+        int so_err = 0;
+        socklen_t slen = sizeof(so_err);
+        if (lwip_getsockopt(c->fd, SOL_SOCKET, SO_ERROR, &so_err, &slen) == 0 && so_err == 0) {
+            crc = 0;
+        } else {
+            resp->platform_error = so_err;
+        }
+    } else if (crc != 0) {
         resp->platform_error = errno;
-        lwip_freeaddrinfo(res);
+    }
+    lwip_freeaddrinfo(res);
+    if (crc != 0) {
         drop_connection(c);
         return XIAOTAI_FAIL;
     }
-    lwip_freeaddrinfo(res);
 
     if (origin->tls) {
         mbedtls_ssl_init(&c->ssl);
         mbedtls_ssl_config_init(&c->conf);
+        mbedtls_x509_crt_init(&c->cacert);
         mbedtls_ctr_drbg_init(&c->drbg);
         mbedtls_entropy_init(&c->entropy);
         c->tls_active = true;
@@ -237,19 +510,40 @@ static xiaotai_err_t open_connection(xiaotai_http_t *c, const http_origin_t *ori
         int rc = mbedtls_ctr_drbg_seed(&c->drbg, mbedtls_entropy_func, &c->entropy,
                                        (const unsigned char *)"xt_http", 7U);
         if (rc == 0) {
+            rc = mbedtls_x509_crt_parse(&c->cacert, (const unsigned char *)ca_pem, ca_len);
+        }
+        if (rc == 0) {
             rc = mbedtls_ssl_config_defaults(&c->conf, MBEDTLS_SSL_IS_CLIENT,
                                              MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
         }
         if (rc == 0) {
+            mbedtls_ssl_conf_ca_chain(&c->conf, &c->cacert, NULL);
+            mbedtls_ssl_conf_authmode(&c->conf, MBEDTLS_SSL_VERIFY_REQUIRED);
             mbedtls_ssl_conf_rng(&c->conf, mbedtls_ctr_drbg_random, &c->drbg);
             rc = mbedtls_ssl_setup(&c->ssl, &c->conf);
         }
         if (rc == 0) rc = mbedtls_ssl_set_hostname(&c->ssl, origin->host);
         if (rc == 0) {
             mbedtls_ssl_set_bio(&c->ssl, c, tls_bio_send, tls_bio_recv, NULL);
-            do {
+            const int64_t hs_start = xiaotai_time_us();
+            for (;;) {
+                if (atomic_load_explicit(&c->cancel, memory_order_acquire)) {
+                    drop_connection(c);
+                    return XIAOTAI_ERR_INVALID_STATE;
+                }
                 rc = mbedtls_ssl_handshake(&c->ssl);
-            } while (rc == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE);
+                if (rc == 0) break;
+                if (rc == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE) {
+                    const xiaotai_err_t werr = wait_socket_io(c, rc == MBEDTLS_ERR_SSL_WANT_WRITE,
+                                                              request, req_start_us, hs_start);
+                    if (werr != XIAOTAI_OK) {
+                        drop_connection(c);
+                        return werr;
+                    }
+                    continue;
+                }
+                break;
+            }
         }
         if (rc != 0) {
             resp->platform_error = rc;
@@ -275,6 +569,10 @@ xiaotai_err_t xiaotai_http_perform(xiaotai_http_t *client, const xiaotai_http_re
     xiaotai_err_t err = http_rules_validate(request, response, &origin);
     if (err != XIAOTAI_OK) return err;
 
+    if (origin.tls && !xiaotai_bk_tls_has_ca()) {
+        return XIAOTAI_ERR_NOT_SUPPORTED;
+    }
+
     if (atomic_exchange_explicit(&client->busy, true, memory_order_acq_rel)) {
         return XIAOTAI_ERR_INVALID_STATE;
     }
@@ -295,7 +593,7 @@ xiaotai_err_t xiaotai_http_perform(xiaotai_http_t *client, const xiaotai_http_re
         ++s_stats.reused;
     } else {
         drop_connection(client);
-        err = open_connection(client, &origin, http_rules_io_budget(request, 0U), response);
+        err = open_connection(client, &origin, request, t_total, response);
         if (err != XIAOTAI_OK) goto done;
     }
 
@@ -335,8 +633,8 @@ xiaotai_err_t xiaotai_http_perform(xiaotai_http_t *client, const xiaotai_http_re
     head[off++] = '\r';
     head[off++] = '\n';
 
-    err = transport_send_all(client, (const uint8_t *)head, (size_t)off,
-                             http_rules_io_budget(request, elapsed_ms(t_total)), &response->platform_error);
+    err = transport_send_all(client, (const uint8_t *)head, (size_t)off, request, t_total,
+                             &response->platform_error);
     if (err != XIAOTAI_OK) goto done;
 
     if (request->source) {
@@ -346,16 +644,14 @@ xiaotai_err_t xiaotai_http_perform(xiaotai_http_t *client, const xiaotai_http_re
             size_t produced = 0U;
             err = http_rules_source(request, chunk, rem, &produced);
             if (err != XIAOTAI_OK) goto done;
-            err = transport_send_all(client, chunk, produced,
-                                     http_rules_io_budget(request, elapsed_ms(t_total)),
+            err = transport_send_all(client, chunk, produced, request, t_total,
                                      &response->platform_error);
             if (err != XIAOTAI_OK) goto done;
             rem -= produced;
         }
     } else if (request->body && request->body_size > 0U) {
         err = transport_send_all(client, (const uint8_t *)request->body, request->body_size,
-                                 http_rules_io_budget(request, elapsed_ms(t_total)),
-                                 &response->platform_error);
+                                 request, t_total, &response->platform_error);
         if (err != XIAOTAI_OK) goto done;
     }
     response->timing.send_ms = elapsed_ms(t_send);
@@ -367,30 +663,29 @@ xiaotai_err_t xiaotai_http_perform(xiaotai_http_t *client, const xiaotai_http_re
     size_t rx_len = 0U;
     bool head_done = false;
     bool peer_closes = false;
+    bool is_chunked = false;
+    bool has_cl = false;
+    chunk_decoder_t chunk_dec = {.state = CHUNK_SIZE_HEX};
     int64_t t_recv = 0;
 
     while (!head_done) {
-        const uint32_t budget = http_rules_io_budget(request, elapsed_ms(t_total));
-        if (budget == 0U) {
-            err = XIAOTAI_ERR_TIMEOUT;
+        size_t got = 0U;
+        err = transport_recv_some(client, rx + rx_len, sizeof(rx) - 1U - rx_len,
+                                  request, t_total, &got, &response->platform_error);
+        if (err != XIAOTAI_OK) {
+            if (err == XIAOTAI_FAIL) response->receive_fault = XIAOTAI_HTTP_RECEIVE_FAULT_HEAD;
             goto done;
         }
-        const int n = transport_recv_some(client, rx + rx_len, sizeof(rx) - 1U - rx_len,
-                                          budget, &response->platform_error);
-        if (n == -2) {
-            err = XIAOTAI_ERR_INVALID_STATE;
-            goto done;
-        }
-        if (n <= 0) {
+        if (got == 0U) {
             response->receive_fault = XIAOTAI_HTTP_RECEIVE_FAULT_HEAD;
-            err = (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) ? XIAOTAI_ERR_TIMEOUT : XIAOTAI_FAIL;
+            err = XIAOTAI_FAIL;
             goto done;
         }
         if (rx_len == 0U) {
             t_recv = xiaotai_time_us();
             response->timing.wait_ms = elapsed_ms(t_wait);
         }
-        rx_len += (size_t)n;
+        rx_len += got;
         rx[rx_len] = '\0';
         char *sep = strstr((char *)rx, "\r\n\r\n");
         if (sep) {
@@ -400,6 +695,11 @@ xiaotai_err_t xiaotai_http_perform(xiaotai_http_t *client, const xiaotai_http_re
             if (crlf) *crlf = '\0';
             const char *sp = strchr(line, ' ');
             response->status = sp ? atoi(sp + 1) : 0;
+            if (response->status < 100 || response->status > 599) {
+                response->receive_fault = XIAOTAI_HTTP_RECEIVE_FAULT_HEAD;
+                err = XIAOTAI_FAIL;
+                goto done;
+            }
             if (crlf) {
                 line = crlf + 2;
                 while (line && *line) {
@@ -410,15 +710,52 @@ xiaotai_err_t xiaotai_http_perform(xiaotai_http_t *client, const xiaotai_http_re
                         *colon++ = '\0';
                         while (*colon == ' ' || *colon == '\t') ++colon;
                         http_rules_header(response, line, colon, &peer_closes);
+                        if (ascii_ieq(line, "Content-Length")) {
+                            int64_t parsed_cl = -1;
+                            if (!parse_content_length(colon, &parsed_cl) ||
+                                (has_cl && response->content_length != parsed_cl)) {
+                                response->receive_fault = XIAOTAI_HTTP_RECEIVE_FAULT_HEAD;
+                                err = XIAOTAI_FAIL;
+                                goto done;
+                            }
+                            response->content_length = parsed_cl;
+                            has_cl = true;
+                        } else if (ascii_ieq(line, "Transfer-Encoding")) {
+                            if (header_has_chunked(colon)) is_chunked = true;
+                        }
                     }
                     line = next ? next + 2 : NULL;
                 }
             }
+            if (is_chunked) {
+                response->content_length = -1;
+                has_cl = false;
+            }
+
             const size_t consumed_head = (size_t)((uint8_t *)(sep + 4) - rx);
             const size_t extra = rx_len - consumed_head;
-            if (extra > 0U) {
-                err = http_rules_consume(response, rx + consumed_head, extra);
-                if (err != XIAOTAI_OK) goto done;
+            const bool no_body = (response->status == 204 || response->status == 304 ||
+                                  (response->status >= 100 && response->status < 200));
+            if (no_body) {
+                response->content_length = 0;
+                has_cl = true;
+                is_chunked = false;
+            } else if (extra > 0U) {
+                if (is_chunked) {
+                    err = chunk_feed(&chunk_dec, response, rx + consumed_head, extra);
+                    if (err == XIAOTAI_FAIL) response->receive_fault = XIAOTAI_HTTP_RECEIVE_FAULT_BODY;
+                    if (err != XIAOTAI_OK) goto done;
+                } else if (has_cl) {
+                    const size_t want = (size_t)response->content_length;
+                    const size_t take = extra < want ? extra : want;
+                    if (take > 0U) {
+                        err = http_rules_consume(response, rx + consumed_head, take);
+                        if (err != XIAOTAI_OK) goto done;
+                    }
+                } else {
+                    err = http_rules_consume(response, rx + consumed_head, extra);
+                    if (err != XIAOTAI_OK) goto done;
+                }
             }
             head_done = true;
         } else if (rx_len >= sizeof(rx) - 1U) {
@@ -428,19 +765,27 @@ xiaotai_err_t xiaotai_http_perform(xiaotai_http_t *client, const xiaotai_http_re
         }
     }
 
-    while (response->content_length < 0 || (int64_t)response->size < response->content_length) {
-        const uint32_t budget = http_rules_io_budget(request, elapsed_ms(t_total));
-        if (budget == 0U) {
-            err = XIAOTAI_ERR_TIMEOUT;
+    for (;;) {
+        if (is_chunked) {
+            if (chunk_dec.state == CHUNK_DONE) break;
+        } else if (has_cl) {
+            if ((int64_t)response->size >= response->content_length) break;
+        }
+
+        size_t got = 0U;
+        err = transport_recv_some(client, rx, sizeof(rx), request, t_total,
+                                  &got, &response->platform_error);
+        if (err != XIAOTAI_OK) {
+            if (err == XIAOTAI_FAIL) response->receive_fault = XIAOTAI_HTTP_RECEIVE_FAULT_BODY;
             goto done;
         }
-        const int n = transport_recv_some(client, rx, sizeof(rx), budget, &response->platform_error);
-        if (n == -2) {
-            err = XIAOTAI_ERR_INVALID_STATE;
-            goto done;
-        }
-        if (n == 0) {
-            if (response->content_length >= 0 && (int64_t)response->size < response->content_length) {
+        if (got == 0U) {
+            if (is_chunked && chunk_dec.state != CHUNK_DONE) {
+                response->receive_fault = XIAOTAI_HTTP_RECEIVE_FAULT_BODY_TRUNCATED;
+                err = XIAOTAI_FAIL;
+                goto done;
+            }
+            if (has_cl && (int64_t)response->size < response->content_length) {
                 response->receive_fault = XIAOTAI_HTTP_RECEIVE_FAULT_BODY_TRUNCATED;
                 err = XIAOTAI_FAIL;
                 goto done;
@@ -448,13 +793,22 @@ xiaotai_err_t xiaotai_http_perform(xiaotai_http_t *client, const xiaotai_http_re
             peer_closes = true;
             break;
         }
-        if (n < 0) {
-            response->receive_fault = XIAOTAI_HTTP_RECEIVE_FAULT_BODY;
-            err = (errno == EAGAIN || errno == EWOULDBLOCK) ? XIAOTAI_ERR_TIMEOUT : XIAOTAI_FAIL;
-            goto done;
+
+        if (is_chunked) {
+            err = chunk_feed(&chunk_dec, response, rx, got);
+            if (err == XIAOTAI_FAIL) response->receive_fault = XIAOTAI_HTTP_RECEIVE_FAULT_BODY;
+            if (err != XIAOTAI_OK) goto done;
+        } else if (has_cl) {
+            const size_t rem = (size_t)(response->content_length - (int64_t)response->size);
+            const size_t take = got < rem ? got : rem;
+            if (take > 0U) {
+                err = http_rules_consume(response, rx, take);
+                if (err != XIAOTAI_OK) goto done;
+            }
+        } else {
+            err = http_rules_consume(response, rx, got);
+            if (err != XIAOTAI_OK) goto done;
         }
-        err = http_rules_consume(response, rx, (size_t)n);
-        if (err != XIAOTAI_OK) goto done;
     }
 
     response->timing.receive_ms = t_recv ? elapsed_ms(t_recv) : 0U;

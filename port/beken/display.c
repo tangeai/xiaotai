@@ -3,7 +3,8 @@
  *
  * Supports both single-panel SPI/QSPI1 (endpoint 0, e.g. ST7789V2 on lckfb)
  * and dual QSPI eye channels (endpoint 0 = QSPI1, endpoint 1 = QSPI0, e.g.
- * GC9D01 on mgkfb), delivering RGB565LE FULL and REGION transfers. */
+ * GC9D01 on mgkfb), delivering RGB565LE FULL and REGION transfers with
+ * overflow-safe geometry checks and full stride support. */
 #include "xiaotai/port/display.h"
 #include "bus_bk.h"
 #include "bk_internal.h"
@@ -112,35 +113,62 @@ static xiaotai_err_t disp_submit(xiaotai_stream_t *stream, const uint8_t *input,
     if (stream->closing) return XIAOTAI_ERR_INVALID_STATE;
     if (stream->job_slot.active) return XIAOTAI_ERR_BUSY;
 
+    /* Overflow-safe 64-bit coordinate and rectangle bounds checks. */
     if (info->width == 0U || info->height == 0U ||
-        info->x + info->width > stream->width || info->y + info->height > stream->height) {
+        (uint64_t)info->x + (uint64_t)info->width > (uint64_t)stream->width ||
+        (uint64_t)info->y + (uint64_t)info->height > (uint64_t)stream->height) {
         return XIAOTAI_ERR_INVALID_ARG;
     }
     if (stream->mode == XIAOTAI_DISPLAY_FULL &&
         (info->x != 0U || info->y != 0U || info->width != stream->width || info->height != stream->height)) {
         return XIAOTAI_ERR_INVALID_ARG;
     }
-    const uint32_t expected_bytes = info->width * info->height * 2U;
-    if (info->bytes == 0U || info->bytes < expected_bytes || info->bytes > info->capacity ||
-        info->capacity > BK_DISPLAY_LIMIT_BYTES) {
+
+    const uint64_t row_bytes = (uint64_t)info->width * 2ULL;
+    const uint64_t stride = info->stride != 0U ? (uint64_t)info->stride : row_bytes;
+    if (stride < row_bytes) {
+        return XIAOTAI_ERR_INVALID_ARG;
+    }
+    const uint64_t packed_bytes = row_bytes * (uint64_t)info->height;
+    const uint64_t min_src_bytes =
+        ((uint64_t)info->height - 1ULL) * stride + row_bytes;
+    if (packed_bytes == 0ULL || packed_bytes > BK_DISPLAY_LIMIT_BYTES ||
+        info->bytes == 0U || (uint64_t)info->bytes < min_src_bytes ||
+        info->bytes > info->capacity || info->capacity > BK_DISPLAY_LIMIT_BYTES) {
         return XIAOTAI_ERR_INVALID_SIZE;
+    }
+
+    uint8_t *packed = NULL;
+    uint8_t *tx_pixels = (uint8_t *)input;
+    if (stride > row_bytes) {
+        packed = (uint8_t *)xiaotai_mem_alloc(XIAOTAI_MEM_DMA, (size_t)packed_bytes);
+        if (!packed) return XIAOTAI_ERR_NO_MEM;
+        for (uint32_t row = 0U; row < info->height; ++row) {
+            memcpy(packed + (size_t)row * (size_t)row_bytes,
+                   input + (size_t)row * (size_t)stride,
+                   (size_t)row_bytes);
+        }
+        tx_pixels = packed;
     }
 
     bk_err_t rc;
     if (stream->mode == XIAOTAI_DISPLAY_REGION) {
-        const lcd_display_area_t area = {
+        lcd_display_area_t area = {
             .x_start = (uint16_t)info->x,
             .y_start = (uint16_t)info->y,
             .x_end = (uint16_t)(info->x + info->width - 1U),
             .y_end = (uint16_t)(info->y + info->height - 1U),
         };
-        rc = bk_lcd_spi_partial_display((uint8_t)stream->bus_id, &area, (uint8_t *)input);
+        rc = bk_lcd_spi_partial_display((uint8_t)stream->bus_id, &area, tx_pixels);
     } else {
-        rc = bk_lcd_spi_frame_display((uint8_t)stream->bus_id, (uint8_t *)input, info->bytes);
+        rc = bk_lcd_spi_frame_display((uint8_t)stream->bus_id, tx_pixels, (uint32_t)packed_bytes);
     }
+#if defined(CONFIG_LCD_SPI_REFRESH_WITH_QSPI_MAPPING_MODE) && CONFIG_LCD_SPI_REFRESH_WITH_QSPI_MAPPING_MODE
     if (rc == BK_OK) {
-        rc = bk_lcd_spi_wait_display_complete((uint8_t)stream->bus_id);
+        rc = bk_lcd_spi_wait_display_complete((qspi_id_t)stream->bus_id);
     }
+#endif
+    xiaotai_mem_free(packed);
 
     stream->job_slot = (struct xiaotai_job){
         .stream = stream,

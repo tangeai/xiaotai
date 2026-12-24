@@ -97,6 +97,7 @@ typedef struct {
 
 typedef struct {
     uint32_t key;
+    uint32_t edges;
     xiaotai_gpio_irq_t fn;
     void *ctx;
     bool running;
@@ -115,15 +116,26 @@ static uint32_t s_irq_dropped;
 static void gpio_isr_cb(gpio_id_t gpio_id)
 {
     if ((uint32_t)gpio_id >= BK_GPIO_PIN_COUNT) return;
+    const uint32_t level = bk_gpio_get_input(gpio_id) ? 1U : 0U;
+
     xiaotai_critical_enter(&s_irq_guard);
     const uint32_t key = s_listeners[gpio_id].key;
+    const uint32_t edges = s_listeners[gpio_id].edges;
     const bool active = s_listeners[gpio_id].fn != NULL;
     xiaotai_critical_exit(&s_irq_guard);
     if (!active) return;
 
+    /* BK7258 gpio_int_type_t has single-edge hardware triggers only; emulate
+     * dual-edge (RISING | FALLING) by re-arming the opposite edge from current level. */
+    if (edges == (XIAOTAI_GPIO_RISING | XIAOTAI_GPIO_FALLING)) {
+        const gpio_int_type_t next_type =
+            level ? GPIO_INT_TYPE_FALLING_EDGE : GPIO_INT_TYPE_RISING_EDGE;
+        (void)bk_gpio_set_interrupt_type(gpio_id, next_type);
+    }
+
     const gpio_event_sample_t sample = {
         .key = key,
-        .level = bk_gpio_get_input(gpio_id) ? 1U : 0U,
+        .level = level,
         .stamp_us = (uint64_t)xiaotai_time_us(),
     };
     if (!xiaotai_queue_send(&s_event_queue, &sample, 0U)) {
@@ -200,7 +212,8 @@ int bus_watch(uint32_t pin, uint32_t edges, xiaotai_gpio_irq_t fn, void *ctx)
     const gpio_id_t id = (gpio_id_t)pin;
     gpio_int_type_t type = GPIO_INT_TYPE_FALLING_EDGE;
     if (edges == (XIAOTAI_GPIO_RISING | XIAOTAI_GPIO_FALLING)) {
-        type = GPIO_INT_TYPE_RISING_EDGE;
+        /* Arm opposite edge from current input level; gpio_isr_cb flips polarity on each edge. */
+        type = bk_gpio_get_input(id) ? GPIO_INT_TYPE_FALLING_EDGE : GPIO_INT_TYPE_RISING_EDGE;
     } else if (edges == XIAOTAI_GPIO_RISING) {
         type = GPIO_INT_TYPE_RISING_EDGE;
     } else {
@@ -210,7 +223,14 @@ int bus_watch(uint32_t pin, uint32_t edges, xiaotai_gpio_irq_t fn, void *ctx)
     gpio_listener_t *l = &s_listeners[pin];
     const uint32_t key = ((l->key + 256U) & ~255U) | pin;
     xiaotai_critical_enter(&s_irq_guard);
-    *l = (gpio_listener_t){.key = key, .fn = fn, .ctx = ctx, .running = false, .attached = true};
+    *l = (gpio_listener_t){
+        .key = key,
+        .edges = edges,
+        .fn = fn,
+        .ctx = ctx,
+        .running = false,
+        .attached = true,
+    };
     xiaotai_critical_exit(&s_irq_guard);
 
     bk_err_t rc = bk_gpio_set_interrupt_type(id, type);

@@ -35,6 +35,7 @@ set(XIAOTAI_PORT_BEKEN_SRCS
     "${_bk_dir}/console.c"
     "${_bk_dir}/clock.c"
     "${_bk_dir}/wifi.c"
+    "${_bk_dir}/tls_ca.c"
     "${_bk_dir}/http.c"
     "${_bk_dir}/mqtt.c"
     "${_bk_dir}/pcm.c"

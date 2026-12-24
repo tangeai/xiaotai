@@ -36,6 +36,11 @@ xiaotai_err_t xiaotai_bk_wifi_ap_stop(void);
 xiaotai_err_t xiaotai_bk_wifi_scan(xiaotai_bk_wifi_ap_t *out, size_t capacity, size_t *count);
 xiaotai_err_t xiaotai_bk_wifi_status(xiaotai_bk_wifi_status_t *out);
 
+/* Configure or clear the PEM root CA bundle used by https:// and mqtts://.
+ * Pass pem=NULL, pem_len=0 to clear runtime override. */
+xiaotai_err_t xiaotai_bk_tls_set_ca_pem(const char *pem, size_t pem_len);
+bool xiaotai_bk_tls_has_ca(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -6,6 +6,7 @@
 #include "bk_internal.h"
 
 #include <components/log.h>
+#include <components/system.h>
 #include <stdatomic.h>
 #include "xiaotai/port/os.h"
 

@@ -29,8 +29,6 @@ typedef struct {
 } bk_mem_hdr_t;
 
 static atomic_uint s_failures XIAOTAI_BK_SPINLOCK_ATTR;
-static size_t s_min_largest[3];
-static unsigned s_sampled_mask;
 static uint32_t s_samples;
 
 static bool is_power_of_two(size_t n)
@@ -120,16 +118,6 @@ void xiaotai_mem_free(void *pointer)
     }
 }
 
-static size_t note_largest(xiaotai_mem_kind_t kind, size_t largest)
-{
-    const unsigned idx = (unsigned)kind < 3U ? (unsigned)kind : (unsigned)XIAOTAI_MEM_INTERNAL;
-    if (!(s_sampled_mask & (1U << idx)) || largest < s_min_largest[idx]) {
-        s_min_largest[idx] = largest;
-    }
-    s_sampled_mask |= (1U << idx);
-    return s_min_largest[idx];
-}
-
 void xiaotai_mem_stats(xiaotai_mem_kind_t kind, xiaotai_mem_stats_t *stats)
 {
     if (!stats) return;
@@ -143,8 +131,10 @@ void xiaotai_mem_stats(xiaotai_mem_kind_t kind, xiaotai_mem_stats_t *stats)
         stats->free = rtos_get_free_heap_size();
         stats->minimum_free = rtos_get_minimum_free_heap_size();
     }
-    stats->largest_block = stats->free;
-    stats->minimum_largest_block = note_largest(kind, stats->largest_block);
+    /* Armino SMP os.h exposes total/free/minimum_free only (no largest contiguous
+     * block query); report 0 honestly rather than substituting total free bytes. */
+    stats->largest_block = 0U;
+    stats->minimum_largest_block = 0U;
     stats->samples = s_samples;
 }
 

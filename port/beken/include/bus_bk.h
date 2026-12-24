@@ -37,7 +37,7 @@ void bus_bk_i2c_shared_unlock(uint32_t controller);
 
 /* Camera DVP board-level pin/SCCB routing registered before opening XIAOTAI_CHIP_CAMERA. */
 typedef struct {
-    uint32_t sccb_controller; /* physical I2C controller shared with touch (e.g. 1 for GPIO42/43) */
+    uint32_t sccb_controller; /* physical I2C controller shared with touch (default 2 = SIM_I2C1 on GPIO42/43) */
     int scl_pin;
     int sda_pin;
     int pwdn_pin;             /* -1 or 0xff if unused */

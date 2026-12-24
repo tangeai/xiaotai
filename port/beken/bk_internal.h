@@ -2,6 +2,8 @@
 #pragma once
 /* Internal helpers shared across port/beken/ translation units only.
  * In Armino SMP, <os/os.h> transitively provides bk_err_t and BK_* codes. */
+#include <stdbool.h>
+#include <stddef.h>
 #include <os/os.h>
 #include "xiaotai/port/err.h"
 #include "xiaotai/port/stream.h"
@@ -35,6 +37,10 @@ extern const xiaotai_stream_ops_t bk_pcm_ops;
 extern const xiaotai_stream_ops_t bk_display_ops;
 extern const xiaotai_stream_ops_t bk_camera_ops;
 extern const xiaotai_stream_ops_t bk_codec_ops;
+
+/* Platform PEM root CA store shared by http.c and mqtt.c. */
+const char *bk_tls_ca_pem(size_t *out_len);
+bool xiaotai_bk_tls_has_ca(void);
 
 enum {
     BK_PCM_LIMIT_BYTES = 16384U,

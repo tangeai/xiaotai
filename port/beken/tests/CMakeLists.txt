@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: MIT
 # Host unit tests for port/beken/ compiled against minimal mock Armino headers
-# in mock_armino/. Exercises capability discovery, SPI/D4 QSPI1, GPIO42/43
-# I2C + camera SCCB shared mutex, H.264 IDR keyframe, GPIO task IRQ, PWM,
-# display/PCM/codec channels, EasyFlash KV, and BK7258 mem/sys/log/scratch/console.
+# in mock_armino/. Exercises capability discovery, SPI/D4 QSPI1, default
+# controller 2 (SIM_I2C1 GPIO42/43) I2C + camera SCCB shared mutex & close
+# rollback, camera error-frame drop, H.264 IDR keyframe, GPIO dual-edge IRQ,
+# PWM, display stride/overflow, PCM timeout, codec, EasyFlash KV, runtime/Wi-Fi,
+# OS mutex timeout, and loopback HTTP/MQTT/TLS/clock.
 
 xiaotai_host_test(port_beken_chip_bus
     SOURCES
@@ -45,6 +47,7 @@ xiaotai_host_test(port_beken_runtime
         ../log.c
         ../scratch.c
         ../console.c
+        ../wifi.c
         ../../common/log_gate.c
         ../../common/console_text.c
         ../../host/os.c
@@ -52,3 +55,32 @@ xiaotai_host_test(port_beken_runtime
     INCLUDE mock_armino .. ../include ../../common)
 target_compile_definitions(port_beken_runtime PRIVATE XIAOTAI_BEKEN_HOST_TEST=1)
 target_link_libraries(port_beken_runtime PRIVATE Threads::Threads)
+
+xiaotai_host_test(port_beken_os
+    SOURCES
+        beken_os_test.c
+        ../os.c
+    INCLUDE_ONLY xiaotai_port
+    INCLUDE mock_armino .. ../include ../../common)
+target_compile_definitions(port_beken_os PRIVATE XIAOTAI_BEKEN_HOST_TEST=1)
+
+if(UNIX)
+    xiaotai_host_test(port_beken_net
+        SOURCES
+            beken_net_test.c
+            ../tls_ca.c
+            ../http.c
+            ../mqtt.c
+            ../clock.c
+            ../../common/http_rules.c
+            ../../common/mqtt_config.c
+            ../../common/mqtt_stop.c
+            ../../common/clock_gate.c
+            ../../common/clock_ntp.c
+            ../../host/os.c
+            ../../host/mem.c
+        INCLUDE_ONLY xiaotai_port
+        INCLUDE mock_armino .. ../include ../../common)
+    target_compile_definitions(port_beken_net PRIVATE XIAOTAI_BEKEN_HOST_TEST=1)
+    target_link_libraries(port_beken_net PRIVATE Threads::Threads)
+endif()

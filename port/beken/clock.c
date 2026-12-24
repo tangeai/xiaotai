@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: MIT
-/* Wall-clock and NTP probe backend on Beken BK7258 (AON RTC + lwIP UDP)
- * under port/common/clock_gate.c and port/common/clock_ntp.c. */
+/* Wall-clock and NTP sync service backend on Beken BK7258 (AON RTC + lwIP UDP)
+ * under port/common/clock_gate.c and port/common/clock_ntp.c.
+ *
+ * Implements both clock_parallel_probe() and an asynchronous background NTP
+ * sync service (clock_service_start()) so xiaotai_clock_sync() operates
+ * reliably in both probe=true and probe=false configurations. */
 #include "clock_internal.h"
+#include "bk_internal.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai/port/sys.h"
 
@@ -10,8 +15,20 @@
 #include <fcntl.h>
 #include <lwip/netdb.h>
 #include <lwip/sockets.h>
+#include <stdatomic.h>
 #include <string.h>
 #include <sys/time.h>
+
+#define BK_CLOCK_SVC_STACK 4096U
+#define BK_CLOCK_SVC_PRIO 3U
+#define BK_CLOCK_RESYNC_INTERVAL_MS 3600000U
+#define BK_CLOCK_RETRY_INTERVAL_MS 3000U
+
+static clock_servers_t s_svc_servers;
+static bool s_svc_release_after;
+static xiaotai_task_t s_svc_task;
+static atomic_bool s_svc_running XIAOTAI_BK_SPINLOCK_ATTR;
+static atomic_bool s_svc_stop XIAOTAI_BK_SPINLOCK_ATTR;
 
 static int64_t tv_to_ms(const struct timeval *tv)
 {
@@ -41,13 +58,73 @@ uint32_t clock_service_budget(size_t servers)
     return ((uint32_t)servers + 1U) * 3000U;
 }
 
+static void clock_service_worker(void *arg)
+{
+    (void)arg;
+    clock_service_started(true);
+
+    if (s_svc_release_after) {
+        clock_service_stopped();
+        atomic_store_explicit(&s_svc_running, false, memory_order_release);
+        xiaotai_task_exit();
+    }
+
+    while (!atomic_load_explicit(&s_svc_stop, memory_order_acquire)) {
+        int64_t sample = 0;
+        uint32_t invalid = 0U;
+        if (clock_parallel_probe(&s_svc_servers, &sample, &invalid)) {
+            const int64_t before = clock_wall_ms();
+            const bool set_ok = clock_wall_set(sample);
+            const bool stop = clock_service_answer(before, set_ok ? sample : 0);
+            if (stop || !s_svc_servers.keep_running) break;
+            for (uint32_t waited = 0U;
+                 waited < BK_CLOCK_RESYNC_INTERVAL_MS &&
+                 !atomic_load_explicit(&s_svc_stop, memory_order_acquire);
+                 waited += 50U) {
+                (void)xiaotai_task_wait_notify(50U);
+            }
+        } else {
+            if (!s_svc_servers.keep_running) {
+                (void)clock_service_answer(clock_wall_ms(), 0);
+                break;
+            }
+            for (uint32_t waited = 0U;
+                 waited < BK_CLOCK_RETRY_INTERVAL_MS &&
+                 !atomic_load_explicit(&s_svc_stop, memory_order_acquire);
+                 waited += 50U) {
+                (void)xiaotai_task_wait_notify(50U);
+            }
+        }
+    }
+
+    clock_service_stopped();
+    atomic_store_explicit(&s_svc_running, false, memory_order_release);
+    xiaotai_task_exit();
+}
+
 bool clock_service_start(const clock_servers_t *servers, bool release_after_start)
 {
-    /* BK7258 relies on clock_parallel_probe() over UDP/123 rather than lwIP's
-     * background SNTP daemon so NTP synchronization stays deterministic. */
-    (void)servers;
-    (void)release_after_start;
-    return false;
+    if (!servers || servers->count == 0U) return false;
+    if (atomic_exchange_explicit(&s_svc_running, true, memory_order_acq_rel)) return true;
+
+    s_svc_servers = *servers;
+    s_svc_release_after = release_after_start;
+    atomic_store_explicit(&s_svc_stop, false, memory_order_release);
+
+    const xiaotai_task_config_t tcfg = {
+        .name = "bk_ntp_svc",
+        .entry = clock_service_worker,
+        .arg = NULL,
+        .stack_bytes = BK_CLOCK_SVC_STACK,
+        .stack = XIAOTAI_MEM_INTERNAL,
+        .priority = BK_CLOCK_SVC_PRIO,
+        .core = XIAOTAI_CORE_ANY,
+    };
+    if (xiaotai_task_create(&tcfg, &s_svc_task) != XIAOTAI_OK) {
+        atomic_store_explicit(&s_svc_running, false, memory_order_release);
+        return false;
+    }
+    return true;
 }
 
 void clock_service_poll(void) {}
@@ -154,3 +231,16 @@ bool clock_parallel_probe(const clock_servers_t *servers, int64_t *unix_ms, uint
     *unix_ms = (int64_t)(mean_us / 1000U);
     return true;
 }
+
+#ifdef XIAOTAI_BEKEN_HOST_TEST
+void clock_bk_test_shutdown(void)
+{
+    atomic_store_explicit(&s_svc_stop, true, memory_order_release);
+    if (atomic_load_explicit(&s_svc_running, memory_order_acquire)) {
+        xiaotai_task_notify(&s_svc_task);
+    }
+    while (atomic_load_explicit(&s_svc_running, memory_order_acquire)) {
+        xiaotai_delay_ms(2U);
+    }
+}
+#endif

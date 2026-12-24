@@ -5,11 +5,12 @@
  * JPEG/YUYV capture over Armino's DVP controller, including on-demand IDR
  * keyframe resets (DVP_IOCTL_CMD_H264_IDR_RESET).
  *
- * Hardware safety: bk_camera_open() and bk_camera_close() probe and configure
- * the sensor over SCCB (GPIO42/43 on lckfb/mgkfb, physical I2C controller 1),
- * which is physically shared with FT6336 touch I2C transactions. Both open()
- * and close() acquire bk_i2c_shared_lock() + coordinate bk_i2c_shared_acquire_hw()
- * and ALWAYS unlock on every error path. */
+ * Hardware safety: per bk_avdk_smp 398cab28 dvp_camera_types.h & bk_dvp.c,
+ * DVP defaults to controller id=2 (SIM_I2C1, GPIO42/43) and calls bk_i2c_init()
+ * inside bk_camera_open() and bk_i2c_deinit() inside bk_camera_close().
+ * Both open() and close() hold bk_i2c_shared_lock(sccb_controller), preserve
+ * refs/state on close failure rollback, and restore the shared I2C controller
+ * for active touch clients after camera close or failed open. */
 #include "xiaotai/port/camera.h"
 #include "bus_bk.h"
 #include "bk_internal.h"
@@ -44,6 +45,7 @@ struct xiaotai_loan {
 struct xiaotai_stream {
     uint32_t endpoint;
     uint32_t format;
+    image_format_t img_fmt;
     uint32_t width;
     uint32_t height;
     uint32_t sccb_controller;
@@ -62,7 +64,7 @@ static bk_camera_endpoint_t s_endpoints[BK_CAMERA_MAX_ENDPOINTS] = {
     {
         .configured = true,
         .pins = {
-            .sccb_controller = 1U,
+            .sccb_controller = BK_I2C_SIM_CONTROLLER_DEFAULT,
             .scl_pin = 42,
             .sda_pin = 43,
             .pwdn_pin = 40,
@@ -108,6 +110,7 @@ static frame_buffer_t *dvp_frame_malloc(image_format_t format, uint32_t size)
         return NULL;
     }
     fb->size = size;
+    fb->length = 0U;
     return fb;
 }
 
@@ -118,11 +121,14 @@ static void dvp_frame_free(frame_buffer_t *fb)
     xiaotai_mem_free(fb);
 }
 
-static void dvp_frame_complete(image_format_t format, frame_buffer_t *fb)
+/* Matches bk_avdk_smp 398cab28 ap/include/components/dvp_camera_types.h:137.
+ * Error frames (result != 0), format mismatches, empty frames, or frames whose
+ * length exceeds allocated capacity are dropped immediately and never delivered. */
+static void dvp_frame_complete(image_format_t format, frame_buffer_t *fb, int result)
 {
-    (void)format;
     struct xiaotai_stream *s = s_active_stream;
-    if (!s || !fb || s->closing) {
+    if (!s || !fb || s->closing || result != 0 || format != s->img_fmt ||
+        fb->frame == NULL || fb->length == 0U || fb->length > fb->size) {
         dvp_frame_free(fb);
         return;
     }
@@ -186,6 +192,7 @@ static xiaotai_err_t cam_open(const xiaotai_stream_config_t *cfg, xiaotai_stream
     const xiaotai_bk_camera_pins_t *pins = &s_endpoints[cfg->endpoint].pins;
     s->endpoint = cfg->endpoint;
     s->format = cfg->format;
+    s->img_fmt = img_fmt;
     s->width = cfg->width;
     s->height = cfg->height;
     s->sccb_controller = pins->sccb_controller;
@@ -195,14 +202,15 @@ static xiaotai_err_t cam_open(const xiaotai_stream_config_t *cfg, xiaotai_stream
         .config = BK_DVP_864X480_30FPS_MJPEG_CONFIG(),
         .cbs = &s_dvp_cbs,
     };
-    dvp_cfg.config.img_format = img_fmt;
+    dvp_cfg.config.img_format = (uint16_t)img_fmt;
     dvp_cfg.config.width = (uint16_t)cfg->width;
     dvp_cfg.config.height = (uint16_t)cfg->height;
     dvp_cfg.config.fps = FPS20;
-    dvp_cfg.config.pwdn_pin = pins->pwdn_pin >= 0 ? (uint16_t)pins->pwdn_pin : BK_GPIO_INVALID;
-    dvp_cfg.config.reset_pin = pins->reset_pin >= 0 ? (uint16_t)pins->reset_pin : BK_GPIO_INVALID;
-    dvp_cfg.config.i2c_config.scl_pin = (uint16_t)pins->scl_pin;
-    dvp_cfg.config.i2c_config.sda_pin = (uint16_t)pins->sda_pin;
+    dvp_cfg.config.pwdn_pin = pins->pwdn_pin >= 0 ? (uint8_t)pins->pwdn_pin : (uint8_t)BK_GPIO_INVALID;
+    dvp_cfg.config.reset_pin = pins->reset_pin >= 0 ? (uint8_t)pins->reset_pin : (uint8_t)BK_GPIO_INVALID;
+    dvp_cfg.config.i2c_config.id = (uint8_t)pins->sccb_controller;
+    dvp_cfg.config.i2c_config.scl_pin = (uint8_t)pins->scl_pin;
+    dvp_cfg.config.i2c_config.sda_pin = (uint8_t)pins->sda_pin;
 
     if (bk_camera_dvp_ctlr_new(&s->ctlr, &dvp_cfg) != AVDK_ERR_OK) {
         err = XIAOTAI_ERR_NO_MEM;
@@ -213,28 +221,22 @@ static xiaotai_err_t cam_open(const xiaotai_stream_config_t *cfg, xiaotai_stream
     if (err != XIAOTAI_OK) goto fail_ctlr;
 
     /* Serialize SCCB probe/open with FT6336 touch on the same physical I2C
-     * controller (GPIO42/43) and coordinate hardware init refcount so an active
-     * touch controller is never reset under flight. */
+     * controller (default id=2 / SIM_I2C1, GPIO42/43). Armino's bk_dvp.c calls
+     * bk_i2c_init() internally; restore the bus if open fails while touch is active. */
     err = bk_i2c_shared_lock(s->sccb_controller, BK_CAMERA_SCCB_LOCK_TIMEOUT_MS);
     if (err != XIAOTAI_OK) goto fail_power;
-
-    err = bk_i2c_shared_acquire_hw(s->sccb_controller, 100000U);
-    if (err != XIAOTAI_OK) {
-        bk_i2c_shared_unlock(s->sccb_controller);
-        goto fail_power;
-    }
-    s->hw_ref_held = true;
 
     s_active_stream = s;
     const avdk_err_t open_rc = bk_camera_open(s->ctlr);
     if (open_rc != AVDK_ERR_OK) {
         s_active_stream = NULL;
-        (void)bk_i2c_shared_release_hw(s->sccb_controller);
-        s->hw_ref_held = false;
+        (void)bk_i2c_shared_restore_hw(s->sccb_controller);
         bk_i2c_shared_unlock(s->sccb_controller);
         err = XIAOTAI_FAIL;
         goto fail_power;
     }
+    (void)bk_i2c_shared_camera_acquired(s->sccb_controller);
+    s->hw_ref_held = true;
     bk_i2c_shared_unlock(s->sccb_controller);
 
     s->opened = true;
@@ -275,6 +277,10 @@ static xiaotai_err_t cam_acquire(xiaotai_stream_t *stream, xiaotai_loan_t **loan
     if (!xiaotai_queue_receive(&stream->frames, &fb, timeout_ms) || !fb) {
         return XIAOTAI_ERR_TIMEOUT;
     }
+    if (fb->frame == NULL || fb->length == 0U || fb->length > fb->size) {
+        dvp_frame_free(fb);
+        return XIAOTAI_FAIL;
+    }
 
     xiaotai_mutex_lock(&stream->lock, XIAOTAI_WAIT_FOREVER);
     if (stream->closing || stream->loan_slot.in_use) {
@@ -290,10 +296,9 @@ static xiaotai_err_t cam_acquire(xiaotai_stream_t *stream, xiaotai_loan_t **loan
     ++stream->active_loans;
     xiaotai_mutex_unlock(&stream->lock);
 
-    const uint32_t bytes = fb->length != 0U ? fb->length : fb->size;
     info->capacity = fb->size;
-    info->timestamp_us = fb->timestamp != 0U ? fb->timestamp : (uint64_t)xiaotai_time_us();
-    info->bytes = bytes;
+    info->timestamp_us = fb->timestamp != 0U ? (uint64_t)fb->timestamp : (uint64_t)xiaotai_time_us();
+    info->bytes = fb->length;
     info->stride = (stream->format == XIAOTAI_FORMAT_YUYV) ? (stream->width * 2U) : 0U;
     info->x = 0U;
     info->y = 0U;
@@ -327,29 +332,41 @@ static xiaotai_err_t cam_close(xiaotai_stream_t *stream, uint32_t timeout_ms)
 {
     if (!stream) return XIAOTAI_ERR_INVALID_ARG;
     xiaotai_mutex_lock(&stream->lock, XIAOTAI_WAIT_FOREVER);
-    stream->closing = true;
     if (stream->active_loans > 0U) {
         xiaotai_mutex_unlock(&stream->lock);
         return XIAOTAI_ERR_BUSY;
     }
+    stream->closing = true;
     xiaotai_mutex_unlock(&stream->lock);
 
     /* Acquire the shared GPIO42/43 I2C mutex across bk_camera_close() SCCB
-     * teardown; guarantee unlock on every error path. */
+     * teardown; on close failure roll back closing state and retain refs so
+     * retry close can succeed cleanly without dropping shared refcount. */
     const xiaotai_err_t lock_err = bk_i2c_shared_lock(stream->sccb_controller, timeout_ms);
-    if (lock_err != XIAOTAI_OK) return lock_err;
+    if (lock_err != XIAOTAI_OK) {
+        xiaotai_mutex_lock(&stream->lock, XIAOTAI_WAIT_FOREVER);
+        stream->closing = false;
+        xiaotai_mutex_unlock(&stream->lock);
+        return lock_err;
+    }
 
     avdk_err_t close_rc = AVDK_ERR_OK;
     if (stream->opened && stream->ctlr) {
         close_rc = bk_camera_close(stream->ctlr);
     }
+    if (close_rc != AVDK_ERR_OK) {
+        bk_i2c_shared_unlock(stream->sccb_controller);
+        xiaotai_mutex_lock(&stream->lock, XIAOTAI_WAIT_FOREVER);
+        stream->closing = false;
+        xiaotai_mutex_unlock(&stream->lock);
+        return XIAOTAI_FAIL;
+    }
+
     if (stream->hw_ref_held) {
-        (void)bk_i2c_shared_release_hw(stream->sccb_controller);
+        (void)bk_i2c_shared_camera_released(stream->sccb_controller);
         stream->hw_ref_held = false;
     }
     bk_i2c_shared_unlock(stream->sccb_controller);
-
-    if (close_rc != AVDK_ERR_OK) return XIAOTAI_FAIL;
 
     stream->opened = false;
     if (s_active_stream == stream) s_active_stream = NULL;
@@ -375,7 +392,7 @@ xiaotai_err_t xiaotai_bk_camera_request_keyframe(xiaotai_stream_t *stream)
     if (!stream->opened || !stream->ctlr || stream->format != XIAOTAI_FORMAT_H264) {
         return XIAOTAI_ERR_INVALID_STATE;
     }
-    return bk_camera_ioctl(stream->ctlr, DVP_IOCTL_CMD_H264_IDR_RESET, NULL) == AVDK_ERR_OK
+    return bk_camera_ioctl(stream->ctlr, (uint32_t)DVP_IOCTL_CMD_H264_IDR_RESET, NULL) == AVDK_ERR_OK
                ? XIAOTAI_OK
                : XIAOTAI_FAIL;
 }

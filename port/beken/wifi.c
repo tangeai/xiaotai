@@ -6,7 +6,6 @@
 #include <components/netif.h>
 #include <components/system.h>
 #include <modules/wifi.h>
-#include <stdio.h>
 #include <string.h>
 
 static bool s_ap_active;
@@ -17,9 +16,13 @@ xiaotai_err_t xiaotai_bk_wifi_sta_connect(const char *ssid, const char *password
     if (password && strlen(password) >= XIAOTAI_BK_WIFI_PASS_MAX) return XIAOTAI_ERR_INVALID_ARG;
 
     wifi_sta_config_t cfg = WIFI_DEFAULT_STA_CONFIG();
+    memset(cfg.ssid, 0, sizeof(cfg.ssid));
+    memset(cfg.password, 0, sizeof(cfg.password));
     strncpy(cfg.ssid, ssid, sizeof(cfg.ssid) - 1U);
     if (password && *password) {
         strncpy(cfg.password, password, sizeof(cfg.password) - 1U);
+    } else {
+        cfg.security = WIFI_SECURITY_NONE;
     }
     bk_err_t rc = bk_wifi_sta_set_config(&cfg);
     if (rc == BK_OK) rc = bk_wifi_sta_start();
@@ -37,13 +40,17 @@ xiaotai_err_t xiaotai_bk_wifi_ap_start(const char *ssid, const char *password, u
     if (password && strlen(password) >= XIAOTAI_BK_WIFI_PASS_MAX) return XIAOTAI_ERR_INVALID_ARG;
 
     wifi_ap_config_t cfg = WIFI_DEFAULT_AP_CONFIG();
+    memset(cfg.ssid, 0, sizeof(cfg.ssid));
+    memset(cfg.password, 0, sizeof(cfg.password));
     strncpy(cfg.ssid, ssid, sizeof(cfg.ssid) - 1U);
     if (password && *password) {
         strncpy(cfg.password, password, sizeof(cfg.password) - 1U);
+    } else {
+        cfg.security = WIFI_SECURITY_NONE;
     }
-    if (channel >= 1U && channel <= 13U) {
-        (void)snprintf(cfg.channel, sizeof(cfg.channel), "%u", (unsigned)channel);
-    }
+    /* Per bk_avdk_smp 398cab28 ap/include/modules/wifi_types.h:542, channel is uint8_t (0=default). */
+    cfg.channel = (channel >= 1U && channel <= 13U) ? channel : 0U;
+
     bk_err_t rc = bk_wifi_ap_set_config(&cfg);
     if (rc == BK_OK) rc = bk_wifi_ap_start();
     if (rc == BK_OK) s_ap_active = true;
@@ -69,13 +76,15 @@ xiaotai_err_t xiaotai_bk_wifi_scan(xiaotai_bk_wifi_ap_t *out, size_t capacity, s
     if (grc != BK_OK) return bk_err_to_xiaotai(grc);
 
     size_t copied = 0U;
-    for (uint32_t i = 0U; i < result.ap_num && copied < capacity; ++i) {
-        xiaotai_bk_wifi_ap_t *dst = &out[copied++];
-        memset(dst, 0, sizeof(*dst));
-        strncpy(dst->ssid, result.aps[i].ssid, sizeof(dst->ssid) - 1U);
-        dst->rssi = (int8_t)result.aps[i].rssi;
-        dst->channel = (uint8_t)result.aps[i].channel;
-        dst->secure = result.aps[i].security != WIFI_SECURITY_NONE;
+    if (result.ap_num > 0 && result.aps != NULL) {
+        for (int i = 0; i < result.ap_num && copied < capacity; ++i) {
+            xiaotai_bk_wifi_ap_t *dst = &out[copied++];
+            memset(dst, 0, sizeof(*dst));
+            strncpy(dst->ssid, result.aps[i].ssid, sizeof(dst->ssid) - 1U);
+            dst->rssi = (int8_t)result.aps[i].rssi;
+            dst->channel = (uint8_t)result.aps[i].channel;
+            dst->secure = result.aps[i].security != WIFI_SECURITY_NONE;
+        }
     }
     bk_wifi_scan_free_result(&result);
     *count = copied;

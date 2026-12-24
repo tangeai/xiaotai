@@ -10,7 +10,7 @@
 
 | 依赖项 | 固定版本 / 标识 | 官方来源 | 校验值（SHA-256） |
 |---|---|---|---|
-| Armino SDK | `bk_avdk_smp` 分支 `release/v3.1.1.10`，锁定提交 `398cab28b938e69ba2071a597daf00845dd080b6`（短号 `398cab28`） | [GitHub 官方仓库](https://github.com/bekencorp/bk_avdk_smp)（[发布页](https://github.com/bekencorp/bk_avdk_smp/releases/tag/release%2Fv3.1.1.10) / [Gitee 镜像](https://gitee.com/bekencorp/bk_avdk_smp.git)） | 由 `git rev-parse HEAD` 核对精确提交 |
+| Armino SDK | `bk_avdk_smp` 分支 `release/v3.1.1.10`，锁定提交 `398cab28b938e69ba2071a597daf00845dd080b6`（短号 `398cab28`） | [GitHub 官方仓库](https://github.com/bekencorp/bk_avdk_smp)（[分支 `release/v3.1.1.10`](https://github.com/bekencorp/bk_avdk_smp/tree/release/v3.1.1.10) / [Gitee 镜像](https://gitee.com/bekencorp/bk_avdk_smp.git)） | 由 `git rev-parse HEAD` 核对精确提交 |
 | 交叉工具链 | `gcc-arm-none-eabi-10.3-2021.10`（`arm-none-eabi-gcc 10.3.1 20210824`） | [Arm 官方下载页](https://developer.arm.com/downloads/-/gnu-rm) / [Beken 官方工具链目录](https://dl.bekencorp.com/tools/toolchain/arm/)（`gcc-arm-none-eabi-10.3-2021.10-x86_64-linux.tar.bz2`） | `97dbb4f019ad1650b732faffcc881689cedc14e2b7ee863d390e0a41ef16c9a3` |
 
 ## 二、本地环境搭建步骤
@@ -64,7 +64,7 @@ python3 -m venv .tools/bk-python
 | 能力域 | 源文件 | 说明 |
 |---|---|---|
 | 能力发现表 | `chip_bk.c` | 注册 `DISCOVERY`、`SYSTEM`、`NETWORK`、`STORAGE`、`HTTP`、`MQTT`、`I2C`、`SPI`、`GPIO`、`PWM`、`PCM`、`DISPLAY`、`CAMERA`、`CODEC` |
-| 共享 I2C 控制器锁 | `i2c_lock.h`、`i2c_lock.c` | 对物理控制器（含 GPIO42/43 `SIM_I2C1`）提供统一互斥锁与初始化引用计数，同步包裹 `XIAOTAI_CHIP_I2C` 事务与 `bk_camera_open()`/`bk_camera_close()` 的 SCCB 阶段，防止触摸与摄像头并发竞争或重复初始化/反初始化 |
+| 共享 I2C 控制器锁 | `i2c_lock.h`、`i2c_lock.c` | 对物理控制器（默认 `id=2` / `SIM_I2C1` on GPIO42/43）提供统一互斥锁与引用计数，同步包裹 `XIAOTAI_CHIP_I2C` 事务与 `bk_camera_open()`/`bk_camera_close()` 的 SCCB 阶段，并在相机关闭后为活跃触摸客户端自动恢复总线 |
 | 四大外设总线 | `bus_bk.c`、`pins_bk.c`（复用 `port/common/bus.c`） | GPIO（含 `XIAOTAI_GPIO_TASK` 异步分发与注销排空）、I2C、SPI（内部对 GPIO2/3/4 透明封装硬件 SPI/QSPI1 加速，不向 ⑤/⑥ 暴露双控制器交接）、PWM |
 | 基础运行时 | `os.c`、`mem.c`、`sys.c`、`diag.c`、`digest.c`、`scratch.c` | Armino SMP FreeRTOS / `rtos_*`、SRAM/PSRAM（`XIAOTAI_MEM_BULK`）、TRNG、mbedTLS SHA-256/HMAC-SHA256、Flash 分区 scratch |
 | 存储 / 日志 / 控制台 / 时钟 | `kv_ef.c`、`log.c`、`console.c`、`clock.c` | EasyFlash 命名空间与严格类型隔离 KV、系统日志阈值、UART0 控制台、AON RTC + lwIP UDP 并行 NTP |

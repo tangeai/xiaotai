@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 /* Shared physical I2C controller mutex and hardware init reference counter for
- * BK7258 (e.g. GPIO42/43 SIM_I2C1 shared between FT6336 touch and DVP camera
- * SCCB probe/open/close). */
+ * BK7258 (default controller id=2 / SIM_I2C1 on GPIO42/43 shared between
+ * FT6336 touch and DVP camera SCCB probe/open/close). */
 #include "i2c_lock.h"
 #include "bus_bk.h"
 #include "bk_internal.h"
@@ -19,12 +19,21 @@ enum {
 
 typedef struct {
     xiaotai_mutex_t mutex;
-    uint32_t hw_refs;
+    uint32_t bus_refs;
+    uint32_t cam_refs;
     uint32_t hz;
 } shared_i2c_ctrl_t;
 
 static atomic_uint s_lock_state[BK_I2C_SHARED_CONTROLLERS] XIAOTAI_BK_SPINLOCK_ATTR;
 static shared_i2c_ctrl_t s_ctrl[BK_I2C_SHARED_CONTROLLERS];
+
+static uint32_t normalize_baud(uint32_t hz)
+{
+    if (hz >= I2C_BAUD_RATE_400KHZ) return I2C_BAUD_RATE_400KHZ;
+    if (hz >= I2C_BAUD_RATE_200KHZ) return I2C_BAUD_RATE_200KHZ;
+    if (hz >= I2C_BAUD_RATE_100KHZ || hz == 0U) return I2C_DEFAULT_BAUD_RATE;
+    return I2C_BAUD_RATE_50KHZ;
+}
 
 static xiaotai_err_t ensure_mutex(uint32_t controller)
 {
@@ -40,7 +49,8 @@ static xiaotai_err_t ensure_mutex(uint32_t controller)
             atomic_store_explicit(&s_lock_state[controller], LOCK_EMPTY, memory_order_release);
             return err;
         }
-        s_ctrl[controller].hw_refs = 0U;
+        s_ctrl[controller].bus_refs = 0U;
+        s_ctrl[controller].cam_refs = 0U;
         s_ctrl[controller].hz = 0U;
         atomic_store_explicit(&s_lock_state[controller], LOCK_READY, memory_order_release);
         return XIAOTAI_OK;
@@ -84,17 +94,18 @@ xiaotai_err_t bk_i2c_shared_acquire_hw(uint32_t controller, uint32_t hz)
 {
     if (controller >= BK_I2C_SHARED_CONTROLLERS) return XIAOTAI_ERR_NOT_FOUND;
     shared_i2c_ctrl_t *c = &s_ctrl[controller];
-    if (c->hw_refs == 0U) {
-        const uint32_t rate = hz >= 400000U ? I2C_DEFAULT_BAUD_RATE_FAST : I2C_DEFAULT_BAUD_RATE;
+    const uint32_t rate = normalize_baud(hz);
+    if (c->bus_refs == 0U && c->cam_refs == 0U) {
         const i2c_config_t cfg = {
             .baud_rate = rate,
             .addr_mode = I2C_ADDR_MODE_7BIT,
+            .slave_addr = 0U,
         };
         const bk_err_t rc = bk_i2c_init((i2c_id_t)controller, &cfg);
         if (rc != BK_OK) return bk_err_to_xiaotai(rc);
-        c->hz = rate;
     }
-    ++c->hw_refs;
+    if (c->bus_refs == 0U) c->hz = rate;
+    ++c->bus_refs;
     return XIAOTAI_OK;
 }
 
@@ -102,22 +113,59 @@ xiaotai_err_t bk_i2c_shared_release_hw(uint32_t controller)
 {
     if (controller >= BK_I2C_SHARED_CONTROLLERS) return XIAOTAI_ERR_NOT_FOUND;
     shared_i2c_ctrl_t *c = &s_ctrl[controller];
-    if (c->hw_refs == 0U) return XIAOTAI_ERR_INVALID_STATE;
-    if (c->hw_refs == 1U) {
+    if (c->bus_refs == 0U) return XIAOTAI_ERR_INVALID_STATE;
+    if (c->bus_refs == 1U && c->cam_refs == 0U) {
         const bk_err_t rc = bk_i2c_deinit((i2c_id_t)controller);
         if (rc != BK_OK) return bk_err_to_xiaotai(rc);
-        c->hw_refs = 0U;
+        c->bus_refs = 0U;
         c->hz = 0U;
         return XIAOTAI_OK;
     }
-    --c->hw_refs;
+    --c->bus_refs;
+    if (c->bus_refs == 0U) c->hz = 0U;
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t bk_i2c_shared_camera_acquired(uint32_t controller)
+{
+    if (controller >= BK_I2C_SHARED_CONTROLLERS) return XIAOTAI_ERR_NOT_FOUND;
+    ++s_ctrl[controller].cam_refs;
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t bk_i2c_shared_restore_hw(uint32_t controller)
+{
+    if (controller >= BK_I2C_SHARED_CONTROLLERS) return XIAOTAI_ERR_NOT_FOUND;
+    shared_i2c_ctrl_t *c = &s_ctrl[controller];
+    if (c->bus_refs == 0U) return XIAOTAI_OK;
+    const i2c_config_t cfg = {
+        .baud_rate = normalize_baud(c->hz),
+        .addr_mode = I2C_ADDR_MODE_7BIT,
+        .slave_addr = 0U,
+    };
+    const bk_err_t rc = bk_i2c_init((i2c_id_t)controller, &cfg);
+    return bk_err_to_xiaotai(rc);
+}
+
+xiaotai_err_t bk_i2c_shared_camera_released(uint32_t controller)
+{
+    if (controller >= BK_I2C_SHARED_CONTROLLERS) return XIAOTAI_ERR_NOT_FOUND;
+    shared_i2c_ctrl_t *c = &s_ctrl[controller];
+    if (c->cam_refs == 0U) return XIAOTAI_ERR_INVALID_STATE;
+    --c->cam_refs;
+    /* Real Armino bk_dvp.c:379 unconditionally calls bk_i2c_deinit() inside
+     * bk_camera_close(). If any I2C bus client (e.g. touch) is still open,
+     * immediately re-initialize the controller before releasing the mutex. */
+    if (c->cam_refs == 0U && c->bus_refs > 0U) {
+        return bk_i2c_shared_restore_hw(controller);
+    }
     return XIAOTAI_OK;
 }
 
 uint32_t bk_i2c_shared_hw_refs(uint32_t controller)
 {
     if (controller >= BK_I2C_SHARED_CONTROLLERS) return 0U;
-    return s_ctrl[controller].hw_refs;
+    return s_ctrl[controller].bus_refs + s_ctrl[controller].cam_refs;
 }
 
 #ifdef XIAOTAI_BEKEN_HOST_TEST
@@ -127,7 +175,8 @@ void bk_i2c_shared_test_reset(void)
         if (atomic_load_explicit(&s_lock_state[i], memory_order_acquire) == LOCK_READY) {
             xiaotai_mutex_deinit(&s_ctrl[i].mutex);
         }
-        s_ctrl[i].hw_refs = 0U;
+        s_ctrl[i].bus_refs = 0U;
+        s_ctrl[i].cam_refs = 0U;
         s_ctrl[i].hz = 0U;
         atomic_store_explicit(&s_lock_state[i], LOCK_EMPTY, memory_order_release);
     }

@@ -2,8 +2,8 @@
 /* Beken BK7258 I2C and SPI bus backends under port/common/bus.c.
  *
  * - I2C coordinates with camera SCCB via bk_i2c_shared_lock / acquire_hw so
- *   GPIO42/43 (controller 1 / SIM_I2C1) is never torn down or raced between
- *   FT6336 touch transactions and DVP camera open/close.
+ *   GPIO42/43 (default controller 2 / SIM_I2C1) is never torn down or raced
+ *   between FT6336 touch transactions and DVP camera open/close.
  * - SPI transparently accelerates GPIO2/3/4 (LCD QSPI1/SPI1 wiring, D4) inside
  *   port/beken without exposing dual-controller handoff to L5/L6. */
 #include "bus_internal.h"
@@ -45,6 +45,20 @@ static bk_spi_route_t s_spi_routes[BUS_PORTS];
 static bool valid_bk_pin(int pin)
 {
     return pin >= 0 && (uint32_t)pin < BK_GPIO_PIN_COUNT;
+}
+
+static xiaotai_err_t i2c_err_to_xiaotai(bk_err_t rc)
+{
+    switch (rc) {
+    case BK_OK: return XIAOTAI_OK;
+    case BK_ERR_I2C_ACK_TIMEOUT: return XIAOTAI_ERR_INVALID_RESPONSE;
+    case BK_ERR_I2C_SCL_TIMEOUT: return XIAOTAI_ERR_TIMEOUT;
+    case BK_ERR_I2C_SM_BUS_BUSY: return XIAOTAI_ERR_BUSY;
+    case BK_ERR_I2C_INVALID_ID: return XIAOTAI_ERR_NOT_FOUND;
+    case BK_ERR_I2C_NOT_INIT:
+    case BK_ERR_I2C_ID_NOT_INIT: return XIAOTAI_ERR_INVALID_STATE;
+    default: return bk_err_to_xiaotai(rc);
+    }
 }
 
 int bus_bk_route_i2c(uint32_t controller, int sda, int scl, bus_bk_i2c_topology_t topology)
@@ -111,7 +125,7 @@ int bus_i2c_io(xiaotai_i2c_t *d, uint32_t addr, const uint8_t *tx, uint32_t n,
                 addr_size = I2C_MEM_ADDR_SIZE_16BIT;
             }
             const i2c_mem_param_t param = {
-                .dev_addr = (uint16_t)addr,
+                .dev_addr = addr,
                 .mem_addr = mem_addr,
                 .mem_addr_size = addr_size,
                 .data = rx,
@@ -120,22 +134,21 @@ int bus_i2c_io(xiaotai_i2c_t *d, uint32_t addr, const uint8_t *tx, uint32_t n,
             };
             rc = bk_i2c_memory_read((i2c_id_t)d->port, &param);
         } else {
-            rc = bk_i2c_master_write((i2c_id_t)d->port, (uint16_t)addr, tx, n, left);
+            rc = bk_i2c_master_write((i2c_id_t)d->port, addr, tx, n, left);
             if (rc == BK_OK) {
                 left = remaining(b);
-                rc = left ? bk_i2c_master_read((i2c_id_t)d->port, (uint16_t)addr, rx, m, left)
+                rc = left ? bk_i2c_master_read((i2c_id_t)d->port, addr, rx, m, left)
                           : BK_ERR_TIMEOUT;
             }
         }
     } else if (n > 0U) {
-        rc = bk_i2c_master_write((i2c_id_t)d->port, (uint16_t)addr, tx, n, left);
+        rc = bk_i2c_master_write((i2c_id_t)d->port, addr, tx, n, left);
     } else {
-        rc = bk_i2c_master_read((i2c_id_t)d->port, (uint16_t)addr, rx, m, left);
+        rc = bk_i2c_master_read((i2c_id_t)d->port, addr, rx, m, left);
     }
 
     bk_i2c_shared_unlock(d->port);
-    if (rc == BK_ERR_I2C_ACK_TIMEOUT || rc == BK_ERR_I2C_NACK) return XIAOTAI_ERR_INVALID_RESPONSE;
-    return bk_err_to_xiaotai(rc);
+    return i2c_err_to_xiaotai(rc);
 }
 
 int bus_bk_route_spi(uint32_t controller, int mosi, int miso, int clk)

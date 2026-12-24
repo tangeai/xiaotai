@@ -7,6 +7,7 @@
 #include <os/os.h>
 #include <FreeRTOS.h>
 #include <event_groups.h>
+#include <queue.h>
 #include <task.h>
 #include <string.h>
 
@@ -153,9 +154,14 @@ xiaotai_err_t xiaotai_mutex_init(xiaotai_mutex_t *mutex)
 
 bool xiaotai_mutex_lock(xiaotai_mutex_t *mutex, uint32_t timeout_ms)
 {
-    (void)timeout_ms;
     if (!mutex || !BK_OBJ(mutex, mutex)->handle) return false;
-    return rtos_lock_mutex(&BK_OBJ(mutex, mutex)->handle) == BK_OK;
+    if (timeout_ms == XIAOTAI_WAIT_FOREVER) {
+        return rtos_lock_mutex(&BK_OBJ(mutex, mutex)->handle) == BK_OK;
+    }
+    if (timeout_ms == 0U) {
+        return rtos_trylock_mutex(&BK_OBJ(mutex, mutex)->handle) == BK_OK;
+    }
+    return rtos_lock_mutex_timeout(&BK_OBJ(mutex, mutex)->handle, timeout_ms) == BK_OK;
 }
 
 void xiaotai_mutex_unlock(xiaotai_mutex_t *mutex)
