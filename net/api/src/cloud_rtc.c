@@ -95,6 +95,8 @@ typedef struct CloudRtc {
     uint8_t *pool;
     /* Owner only, including inline callbacks. */
     bool delivery_failed, down_need_key, audio_sent, audio_received, video_attempted;
+    atomic_bool down_audio_explicit, down_audio_subscribed;
+    atomic_uint down_audio_stream;
     int64_t next_send_warning, next_video_warning;
     Notification early[4];
     unsigned count;
@@ -292,6 +294,21 @@ static void execute(Run *r, xiaotai_rtc_backend_t b)
     if (e && e != XIAOTAI_ERR_NOT_SUPPORTED && e != XIAOTAI_ERR_INVALID_STATE &&
         e != XIAOTAI_ERR_NO_MEM && e != XIAOTAI_ERR_TIMEOUT)
         e = XIAOTAI_FAIL;
+    if (q->op == AUDIO) {
+        if (q->on && e == XIAOTAI_OK) {
+            atomic_store(&r->down_audio_stream, q->stream);
+            atomic_store(&r->down_audio_explicit, true);
+            atomic_store(&r->down_audio_subscribed, true);
+        } else if (q->on && !atomic_load(&r->down_audio_subscribed)) {
+            atomic_store(&r->down_audio_explicit, true);
+            atomic_store(&r->down_audio_subscribed, false);
+        } else if (!q->on && (!atomic_load(&r->down_audio_explicit) ||
+                              atomic_load(&r->down_audio_stream) == q->stream)) {
+            atomic_store(&r->down_audio_explicit, true);
+            atomic_store(&r->down_audio_subscribed, false);
+            atomic_store(&r->down_audio_stream, q->stream);
+        }
+    }
     if (q->op == AUDIO || q->op == VIDEO)
         XIAOTAI_LOGI("rtc", "subscribe stream_id=%u on=%d err=%d", (unsigned)q->stream, q->on, (int)e);
     complete(q, e);
@@ -349,6 +366,12 @@ static xiaotai_err_t control(Session *s, uint64_t gen, enum Operation op, uint8_
     q->op = op;
     q->stream = stream;
     q->on = on;
+    if (op == AUDIO) {
+        if (!on && (!atomic_load(&r->down_audio_explicit) || atomic_load(&r->down_audio_stream) == stream)) {
+            atomic_store(&r->down_audio_subscribed, false);
+        }
+        atomic_store(&r->down_audio_explicit, true);
+    }
     q->command.word = word;
     q->command.size = (uint16_t)size;
     if (size)
@@ -822,7 +845,10 @@ static void on_frame(void *ctx, xiaotai_rtc_conn_t conn, const xiaotai_rtc_frame
         !r->bridge.downlink || atomic_load(&r->phase) != CONNECTED)
         return;
     Frame f = {.data = data, .size = size, .timestamp_ms = wire->timestamp_ms, .key = wire->key};
-    if (wire->media == XIAOTAI_RTC_MEDIA_AUDIO && wire->stream == r->bridge.audio_stream) {
+    const bool audio_match = atomic_load(&r->down_audio_explicit)
+        ? (atomic_load(&r->down_audio_subscribed) && wire->stream == (uint8_t)atomic_load(&r->down_audio_stream))
+        : (wire->stream == r->bridge.audio_stream);
+    if (wire->media == XIAOTAI_RTC_MEDIA_AUDIO && audio_match) {
         if (!data || !size || size > XIAOTAI_PCMA_DOWN_MAX || wire->codec || wire->key)
             return;
         if (!r->audio_received) {
@@ -1008,6 +1034,8 @@ static void drive(Run *r, xiaotai_rtc_backend_t b)
 {
     int detail = 0;
     while (!stopping(r)) {
+        if (atomic_load(&r->phase) == CONNECTED && !r->delivery_failed)
+            execute(r, b);
         unsigned progress = b.ops->poll ? b.ops->poll(b.self) : 0;
         if (r->expired) {
             r->result = XIAOTAI_ERR_TIMEOUT;
@@ -1157,11 +1185,15 @@ static void owner(void *arg)
                 erase(slots[i], sizeof *slots[i]);
         signal_unlock(s);
     }
+    const uint64_t closed_gen = r->generation;
     erase(&r->access, sizeof r->access);
-    emit(r, RTC(CLOSED));
     live_unpublish(r);
     atomic_store(&occupied, false);
     atomic_store(&r->done, true); /* final access; session caller reclaims */
+    const xiaotai_cloud_service_rtc_event closed_ev = {
+        .generation = closed_gen, .state = RTC(CLOSED), .result = XIAOTAI_OK,
+    };
+    (void)xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_RTC, NULL, &closed_ev, sizeof closed_ev);
     xiaotai_task_exit();
 }
 
@@ -1211,6 +1243,9 @@ static xiaotai_err_t launch(Session *s, Mode mode, uint64_t generation)
     atomic_init(&r->cancel, false);
     atomic_init(&r->done, false);
     atomic_init(&r->owner_ready, false);
+    atomic_init(&r->down_audio_explicit, false);
+    atomic_init(&r->down_audio_subscribed, false);
+    atomic_init(&r->down_audio_stream, 0U);
     xiaotai_err_t e = xiaotai_signal_init(&r->wake);
     if (!e) {
         xiaotai_task_config_t cfg = {.name = "cloud_rtc",

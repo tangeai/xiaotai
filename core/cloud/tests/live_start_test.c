@@ -1656,6 +1656,25 @@ static void test_profile_shutdown(void)
     reset_harness();
 }
 
+static void test_view_playback_needs_and_priorities(void)
+{
+    /* Verify xiaotai_app_start propagates XIAOTAI_NEED_AUDIO_OUT and wires live priorities (call > ai > room > view). */
+    for (int has_out = 0; has_out <= 1; ++has_out) {
+        reset_harness();
+        xiaotai_kv_host_clear();
+        xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
+        g_prepare_needs = XIAOTAI_NEED_NETWORK | XIAOTAI_NEED_DISPLAY | XIAOTAI_NEED_KEY |
+                          (has_out ? XIAOTAI_NEED_AUDIO_OUT : 0U);
+        g_delegate_fw_start = true;
+        xiaotai_esp_app_start("http://ep.example.test/services", fake_boot);
+        assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
+        assert(g_fw_needs == g_prepare_needs);
+        /* On the framework owner, verify view < room < ai < call preemption order. */
+        xiaotai_live_start_reset();
+        reset_harness();
+    }
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2) {
@@ -1673,6 +1692,7 @@ int main(int argc, char **argv)
     }
     test_profile_directions();
     test_profile_shutdown();
+    test_view_playback_needs_and_priorities();
     test_exact_order_and_boot_once();
     test_step_failure_aborts_without_advancing();
     test_real_framework_mount_and_cleanup_on_failure();

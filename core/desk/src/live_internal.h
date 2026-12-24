@@ -242,6 +242,7 @@ static inline void live_profile_scenes(xiaotai_cloud_service_profile_fields *out
 }
 
 void live_set_video_caps(xiaotai_media_video_capabilities_t caps);
+void live_set_view_playback_capable(bool capable);
 void xiaotai_live_set_media(const xiaotai_live_media_ops_t *ops);
 void xiaotai_live_set_bind_hooks(const xiaotai_live_bind_hooks_t *hooks);
 

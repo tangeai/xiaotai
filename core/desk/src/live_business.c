@@ -100,12 +100,17 @@ uint64_t live_alloc_rtc_gen_locked(uint64_t floor_gen)
     return g;
 }
 
-static bool fg_busy_locked(void)
+static bool fg_non_view_busy_locked(void)
 {
     return g_live.snap.ai.state != XIAOTAI_UI_SESSION_IDLE ||
            g_live.snap.room.state != XIAOTAI_UI_SESSION_IDLE ||
-           g_live.snap.view.state != XIAOTAI_UI_SESSION_IDLE ||
            (g_live.snap.call.state != XIAOTAI_UI_CALL_IDLE && g_live.snap.call.state != XIAOTAI_UI_CALL_RINGING);
+}
+
+static bool view_open_locked(void)
+{
+    return g_live.snap.view.state != XIAOTAI_UI_SESSION_IDLE ||
+           g_live.view_closing || g_live.view_waiting_drain;
 }
 
 void live_recompute_actions_locked(void)
@@ -117,7 +122,8 @@ void live_recompute_actions_locked(void)
     }
     mask |= (UINT64_C(1) << XIAOTAI_UI_SET_OUTPUT);
 
-    const bool busy = fg_busy_locked();
+    const bool busy = fg_non_view_busy_locked();
+    const bool view_open = view_open_locked();
     mask |= UINT64_C(1) << XIAOTAI_UI_ROOM_SYNC;
     if (!busy) {
         if (g_live.snap.contacts_generation && g_live.snap.call.state == XIAOTAI_UI_CALL_IDLE) {
@@ -127,7 +133,9 @@ void live_recompute_actions_locked(void)
         mask |= (UINT64_C(1) << XIAOTAI_UI_AI_START);
         mask |= (UINT64_C(1) << XIAOTAI_UI_ROOM_JOIN);
         mask |= (UINT64_C(1) << XIAOTAI_UI_ROOM_JOIN_INVITE);
-        mask |= (UINT64_C(1) << XIAOTAI_UI_VIEW_OPEN);
+        if (!view_open) {
+            mask |= (UINT64_C(1) << XIAOTAI_UI_VIEW_OPEN);
+        }
         if (g_live.snap.contacts_generation != 0U && g_live.snap.device_count > 0U) {
             mask |= UINT64_C(1) << XIAOTAI_UI_DEVICE_VIDEO_SENDONLY;
             mask |= UINT64_C(1) << XIAOTAI_UI_DEVICE_VIDEO_SENDRECV;
@@ -151,8 +159,9 @@ void live_recompute_actions_locked(void)
         mask |= (UINT64_C(1) << XIAOTAI_UI_ROOM_LEAVE);
     }
 
-    if (g_live.snap.view.state == XIAOTAI_UI_SESSION_ACTIVE ||
-        g_live.snap.view.state == XIAOTAI_UI_SESSION_CONNECTING) {
+    if ((g_live.snap.view.state == XIAOTAI_UI_SESSION_ACTIVE ||
+         g_live.snap.view.state == XIAOTAI_UI_SESSION_CONNECTING) &&
+        !g_live.view_closing && !g_live.view_waiting_drain) {
         mask |= (UINT64_C(1) << XIAOTAI_UI_VIEW_CLOSE);
     }
 
@@ -559,6 +568,13 @@ void live_set_video_caps(xiaotai_media_video_capabilities_t caps)
     live_lock_acquire();
     g_live.caps = caps;
     if (g_live.registered) live_publish_locked();
+    live_lock_release();
+}
+
+void live_set_view_playback_capable(bool capable)
+{
+    live_lock_acquire();
+    g_live.view_playback_disabled = !capable;
     live_lock_release();
 }
 
