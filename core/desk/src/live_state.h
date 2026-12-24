@@ -12,6 +12,7 @@
 #include "xiaotai/live_assembly.h"
 #include "xiaotai/port/atomic.h"
 #include "xiaotai/port/os.h"
+#include "xiaotai/resource_lease.h"
 
 #define LIVE_MAX_DEVICES 64U
 #define LIVE_MAX_WECHATS 64U
@@ -20,6 +21,48 @@
 #define LIVE_AI_CONNECT_TIMEOUT_MS 20000U
 #define LIVE_AI_HANDSHAKE_TIMEOUT_MS 10000U
 #define LIVE_RTC_DRAIN_RETRY_MS 80U
+#define LIVE_LEASE_HANDOFF_TIMEOUT_US 3000000LL
+#define LIVE_SYS_DRAIN_TIMEOUT_MS 3000U
+#define LIVE_VOIP_ACCESS_RETRY_MAX 25U
+#define LIVE_ROOM_CLOSED_TRACK_CAP 4U
+
+typedef struct {
+    xiaotai_lease_key_t key;
+    uint32_t mask;
+    bool active;
+    bool granted;
+    bool returning;
+    bool reclaimed;
+} live_lease_t;
+
+typedef enum {
+    LIVE_PENDING_FG_NONE = 0,
+    LIVE_PENDING_FG_AI,
+    LIVE_PENDING_FG_ROOM,
+} live_pending_fg_kind_t;
+
+typedef struct {
+    live_pending_fg_kind_t kind;
+    live_lease_t lease;
+    uint64_t biz_gen;
+    bool room_has_invite;
+    bool room_allow_create;
+    xiaotai_ui_room_invite_t room_invite;
+} live_pending_fg_t;
+
+typedef struct {
+    bool active;
+    uint64_t biz_gen;
+    uint64_t book_gen;
+    uint16_t index;
+    uint8_t action;
+} live_pending_dial_t;
+
+typedef enum {
+    LIVE_SYS_PENDING_NONE = 0,
+    LIVE_SYS_PENDING_REPROVISION,
+    LIVE_SYS_PENDING_FACTORY_RESET,
+} live_sys_pending_t;
 
 typedef enum {
     LIVE_AI_IO_NONE = 0,
@@ -154,8 +197,19 @@ typedef struct {
     uint32_t answer_timer_id;
     int64_t ring_deadline_us;
     int64_t answer_deadline_us;
-    uint32_t call_activity_id;
-    uint32_t fg_activity_id;
+    live_lease_t call_lease;
+    live_lease_t fg_lease;
+    uint64_t call_lease_draining_rtc_gen;
+    uint64_t fg_lease_draining_rtc_gen;
+    live_pending_fg_t pending_fg;
+    live_pending_dial_t pending_dial;
+    bool answer_wait_lease_retry;
+    bool voip_access_retry_pending;
+    uint64_t voip_access_retry_gen;
+    uint8_t voip_access_retry_count;
+    live_sys_pending_t sys_pending;
+    int64_t sys_pending_deadline_us;
+    uint32_t sys_pending_timer_id;
     xiaotai_video_mode_t call_video_mode;
     xiaotai_video_mode_t view_video_mode;
     bool view_playback_disabled;
@@ -176,10 +230,6 @@ typedef struct {
     bool view_sub_done_unsubscribed;
     bool view_unsub_done_pending;
     uint64_t view_unsub_done_rtc_gen;
-    bool view_preempt_pending;
-    xiaotai_ui_request_t view_preempt_req;
-    bool view_preempt_external;
-    uint64_t view_answer_handover_gen;
     uint64_t call_rtc_gen;
     uint64_t fg_rtc_gen;
     uint64_t draining_rtc_gen;
@@ -243,6 +293,7 @@ typedef struct {
     live_ai_handoff_t ai_handoff;
     bool ai_handoff_pending;
     bool ai_handoff_done_pending;
+    bool ai_handoff_done_queued;
     bool ai_handoff_reply_failed;
     bool ai_handoff_wait_drain;
     bool ai_handoff_remote_ended;
@@ -252,6 +303,7 @@ typedef struct {
     /* Off-owner async target dial/room HTTP completion slot (guarded by live_lock). */
     bool ai_handoff_target_inflight;
     bool ai_handoff_target_done_pending;
+    bool ai_handoff_target_done_queued;
     live_ai_handoff_kind_t ai_handoff_target_kind;
     uint64_t ai_handoff_target_biz_gen;
     uint64_t ai_handoff_target_rtc_gen;
@@ -259,6 +311,10 @@ typedef struct {
     xiaotai_err_t ai_handoff_target_err;
     const char *ai_handoff_target_stage;
     char ai_handoff_target_call_room[64];
+    char ai_handoff_target_pending_room_id[65];
+    char room_closed_during_join[LIVE_ROOM_CLOSED_TRACK_CAP][65];
+    uint8_t room_closed_during_join_count;
+    uint64_t room_closed_during_join_gen;
     xiaotai_cloud_service_room ai_handoff_target_room;
     xiaotai_cloud_service_access_ref ai_handoff_target_access_ref;
 
@@ -289,5 +345,6 @@ void live_session_on_call_signal(const xiaotai_cloud_service_call_signal *sig);
 void live_session_on_rtc_event(const xiaotai_cloud_service_rtc_event *ev);
 void live_session_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *ev);
 void live_session_on_handover_complete(uint64_t generation, xiaotai_err_t result);
+void live_session_on_lease_event(const xiaotai_event_t *event, void *ctx);
 void live_session_reset_timers_locked(void);
 void live_session_prepare_reset(void);
