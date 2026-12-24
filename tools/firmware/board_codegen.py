@@ -189,7 +189,7 @@ def render(board, quote):
     buses, devices = wiring["buses"], wiring["devices"]
     hooks = wiring.get("hooks", [])
     panel = devices.get("display", {}).get("driver", "")
-    network = devices["network"]["driver"]
+    network = devices.get("network", {}).get("driver", "")
     explicit_roles = _readable_key_roles(board)
     wired_buttons = []
     if "buttons" in devices:
@@ -206,8 +206,10 @@ def render(board, quote):
         factories["display"] = ("display_" + panel, ["display"])
     if "touch" in devices:
         factories["touch"] = ("touch_" + devices["touch"]["driver"], ["touch"])
-    factories["audio"] = ("audio_es8311", ["audio_input", "audio_output"])
-    factories["network"] = ("network_wifi" if network == "wifi" else "coprocessor_hosted", ["network"])
+    if "audio" in devices:
+        factories["audio"] = ("audio_es8311", ["audio_input", "audio_output"])
+    if network:
+        factories["network"] = ("network_wifi" if network == "wifi" else "coprocessor_hosted", ["network"])
     if "camera" in devices:
         factories["camera"] = ("camera_" + devices["camera"]["driver"], ["camera"])
     active = [(role, name, outputs) for role, (name, outputs) in factories.items()]
@@ -339,10 +341,12 @@ def render(board, quote):
             w, h = parts["display"]["width"], parts["display"]["height"]
             if panel == "st7701":
                 rot = devices["display"]["rotation"]
+                swap_xy = False
                 native_w, native_h = (h, w) if rot in (90, 270) else (w, h)
             else:
                 rot = 0
-                native_w, native_h = (h, w) if devices["display"].get("swap_xy") else (w, h)
+                swap_xy = bool(devices["display"].get("swap_xy"))
+                native_w, native_h = (h, w) if swap_xy else (w, h)
             pins_explicit = "reset_pin" in spec or "int_pin" in spec
             gt_spec = {
                 "address": spec["address"],
@@ -360,6 +364,8 @@ def render(board, quote):
                 gt_spec["use_interrupt"] = True
             if rot:
                 gt_spec["rotation"] = rot
+            if swap_xy:
+                gt_spec["swap_xy"] = True
             spec = gt_spec
         elif role == "audio":
             spec.update(buses["i2s"], bus="s_i2c", rate_hz=parts["speaker"]["sample_rate_hz"], group=1)

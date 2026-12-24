@@ -32,7 +32,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from firmware import board_codegen, board_registry, product_registry, product_build  # noqa: E402
+from firmware import board_codegen, board_registry, board_wiring, product_registry, product_build  # noqa: E402
 
 HEADER_NAME = "xiaotai_product_config.h"
 CMAKE_NAME = "xiaotai_3_0.cmake"
@@ -523,7 +523,13 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
             p4_lines: list[str] = []
             if p4:
                 rev = p4["revision_min"]
-                if rev < 300:
+                if rev not in board_wiring.P4_REVISION_CPU_MHZ:
+                    raise ConfigError(f"unsupported esp32p4 revision_min: {rev}")
+                cpu = p4["cpu_mhz"]
+                expected_cpu = board_wiring.P4_REVISION_CPU_MHZ[rev]
+                if cpu != expected_cpu:
+                    raise ConfigError(f"esp32p4 revision_min {rev} requires {expected_cpu} MHz")
+                if rev == 100:
                     p4_lines.extend([
                         "CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y\n",
                         "# CONFIG_ESP32P4_REV_MIN_300 is not set\n",
@@ -537,20 +543,19 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
                         "CONFIG_ESP32P4_REV_MIN_300=y\n",
                         "# CONFIG_ESP32P4_REV_MIN_301 is not set\n",
                     ])
-                else:
+                elif rev == 301:
                     p4_lines.extend([
                         "# CONFIG_ESP32P4_SELECTS_REV_LESS_V3 is not set\n",
                         "# CONFIG_ESP32P4_REV_MIN_100 is not set\n",
                         "# CONFIG_ESP32P4_REV_MIN_300 is not set\n",
                         "CONFIG_ESP32P4_REV_MIN_301=y\n",
                     ])
-                cpu = p4["cpu_mhz"]
                 if cpu == 360:
                     p4_lines.extend([
                         "CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_360=y\n",
                         "# CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_400 is not set\n",
                     ])
-                else:
+                elif cpu == 400:
                     p4_lines.extend([
                         "# CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_360 is not set\n",
                         "CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_400=y\n",

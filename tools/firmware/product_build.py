@@ -2,6 +2,7 @@
 """Resolve the standalone assembly before emitting C, CMake or SDK inputs."""
 from copy import deepcopy
 import re
+import shutil
 
 from . import product_registry
 from .firmware_version import BK7258_BASELINES
@@ -152,6 +153,9 @@ P4_PARTITIONS = {
 }
 
 
+FACTORY_SLOT_BYTES = 0x1F0000
+
+
 def write_p4_partitions(project, board):
     """Write the declared 32 MiB P4 dual-OTA partition table when specified."""
     layout = board.get("wiring", {}).get("p4", {}).get("partition_layout")
@@ -159,6 +163,24 @@ def write_p4_partitions(project, board):
         return False
     (project / "partitions.csv").write_text(P4_PARTITIONS[layout], encoding="ascii", newline="\n")
     return True
+
+
+def stage_factory_updater(project, board, updater_path):
+    """Copy a validated C6 factory updater image into project/factory/c6-updater.img."""
+    layout = board.get("wiring", {}).get("p4", {}).get("partition_layout")
+    if layout != "factory-dual-ota":
+        raise ValueError("factory updater requires wiring.p4.partition_layout = factory-dual-ota")
+    if not updater_path.is_file():
+        raise ValueError(f"missing factory updater image: {updater_path}")
+    size = updater_path.stat().st_size
+    if size == 0 or size > FACTORY_SLOT_BYTES:
+        raise ValueError(
+            f"factory updater image {updater_path} ({size} bytes) must be 1..{FACTORY_SLOT_BYTES} bytes"
+        )
+    dest = project / "factory" / "c6-updater.img"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(updater_path, dest)
+    return dest
 
 
 def configure(project, board):

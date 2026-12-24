@@ -29,6 +29,9 @@ DSI_MAX_DIM = 1280
 DSI_DISPLAY_MAX_BYTES = 1280 * 800 * 2
 # Matches hal/drivers/esp-idf/button_gpio.c MAX_BUTTONS (within board.schema.json maxItems=9).
 ESP_MAX_BUTTONS = 4
+# Exact ESP32-P4 revision/frequency pairs supported by ESP-IDF v6.1.1
+# (Kconfig.hw_support ESP32P4_REV_MIN_{100,300,301} + Kconfig.cpu).
+P4_REVISION_CPU_MHZ = {100: 360, 300: 400, 301: 400}
 SLAVE_VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+\Z")
 # Required and optional members. Names map to HAL fields, never free-form C.
 FIELDS = {
@@ -385,8 +388,15 @@ def validate_drivers(board):
         require(target == "esp32p4", "p4 configuration requires esp32p4", "/wiring/p4")
         fields("p4", wiring["p4"], "/wiring/p4")
         p4 = wiring["p4"]
-        if p4["revision_min"] <= 299:
-            require(p4["cpu_mhz"] == 360, "esp32p4 rev < 3.0 requires 360 MHz", "/wiring/p4/cpu_mhz")
+        rev = p4["revision_min"]
+        require(rev in P4_REVISION_CPU_MHZ,
+                f"esp32p4 revision_min {rev} not supported by ESP-IDF v6.1.1 "
+                f"(supported: {sorted(P4_REVISION_CPU_MHZ)})",
+                "/wiring/p4/revision_min")
+        expected_cpu = P4_REVISION_CPU_MHZ[rev]
+        require(p4["cpu_mhz"] == expected_cpu,
+                f"esp32p4 revision_min {rev} requires {expected_cpu} MHz in ESP-IDF v6.1.1",
+                "/wiring/p4/cpu_mhz")
         if "partition_layout" in p4:
             require(board.get("resources", {}).get("flash_bytes") == 33554432,
                     "p4 partition_layout requires 32 MiB flash", "/resources/flash_bytes")
@@ -444,9 +454,15 @@ def validate_drivers(board):
         touch_dev = devices["touch"]
         require("touch_address" not in display,
                 "cannot mix devices.touch with display.touch_address", "/wiring/devices/display/touch_address")
-        if touch_dev.get("polling", True) is False:
-            require(touch_dev.get("int_pin", -1) >= 0,
-                    "gt911 interrupt mode requires int_pin >= 0", "/wiring/devices/touch/int_pin")
+        require(touch_dev.get("polling", True) is not False,
+                "NOT_SUPPORTED: gt911 interrupt mode (polling=false) is not supported by touch_gt911",
+                "/wiring/devices/touch/polling")
+        require(touch_dev.get("reset_pin", -1) < 0,
+                "NOT_SUPPORTED: gt911 reset_pin >= 0 is not supported by touch_gt911",
+                "/wiring/devices/touch/reset_pin")
+        require(touch_dev.get("int_pin", -1) < 0,
+                "NOT_SUPPORTED: gt911 int_pin >= 0 is not supported by touch_gt911",
+                "/wiring/devices/touch/int_pin")
         required.add("touch")
         require(parts.get("touch", {}).get("part") == "GT911",
                 "touch controller mismatch", "/peripherals/touch/part")
@@ -493,11 +509,12 @@ def validate_drivers(board):
                     require(value == (320 if axis == "width" else 240), "unsupported DVP size")
     if panel == "st7701":
         disp_w, disp_h = parts["display"]["width"], parts["display"]["height"]
-        native_w, native_h = (disp_h, disp_w) if display["rotation"] in (90, 270) else (disp_w, disp_h)
-        require(native_w <= DSI_MAX_DIM, f"st7701 native width {native_w} exceeds {DSI_MAX_DIM}",
-                "/peripherals/display/width")
-        require(native_h <= DSI_MAX_DIM, f"st7701 native height {native_h} exceeds {DSI_MAX_DIM}",
-                "/peripherals/display/height")
+        rotated = display["rotation"] in (90, 270)
+        native_w, native_h = (disp_h, disp_w) if rotated else (disp_w, disp_h)
+        nw_ptr = "/peripherals/display/height" if rotated else "/peripherals/display/width"
+        nh_ptr = "/peripherals/display/width" if rotated else "/peripherals/display/height"
+        require(native_w <= DSI_MAX_DIM, f"st7701 native width {native_w} exceeds {DSI_MAX_DIM}", nw_ptr)
+        require(native_h <= DSI_MAX_DIM, f"st7701 native height {native_h} exceeds {DSI_MAX_DIM}", nh_ptr)
         require(native_w * native_h * 2 <= DSI_DISPLAY_MAX_BYTES,
                 "st7701 framebuffer exceeds DSI limit", "/peripherals/display/width")
         if "color_bits" in parts["display"]:
