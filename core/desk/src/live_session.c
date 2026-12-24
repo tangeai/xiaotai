@@ -1234,6 +1234,16 @@ static void on_answer_timeout(void *ctx)
     live_lock_release();
 }
 
+#define WECHAT_STAGE_MS 35000U
+
+static xiaotai_err_t restart_answer_locked(uint64_t gen, uint32_t ms)
+{
+    if (g_live.answer_timer_id) xiaotai_timer_cancel(g_live.answer_timer_id);
+    g_live.answer_timer_id = 0;
+    g_live.answer_deadline_us = xiaotai_time_us() + (int64_t)ms * 1000;
+    return xiaotai_timer_start(ms, on_answer_timeout, (void *)(uintptr_t)gen, &g_live.answer_timer_id);
+}
+
 /* Only the first verified answer exchanges the ringing budget for a connection budget. */
 static void device_answer_owner(uint64_t gen)
 {
@@ -1246,11 +1256,7 @@ static void device_answer_owner(uint64_t gen)
     xiaotai_err_t err = XIAOTAI_OK;
     if (!g_live.peer_answered && !deadline_expired(g_live.answer_deadline_us)) {
         g_live.peer_answered = true;
-        if (g_live.answer_timer_id) xiaotai_timer_cancel(g_live.answer_timer_id);
-        g_live.answer_timer_id = 0;
-        const uint32_t ms = g_live.config.answer_timeout_ms;
-        g_live.answer_deadline_us = xiaotai_time_us() + (int64_t)ms * 1000;
-        err = xiaotai_timer_start(ms, on_answer_timeout, (void *)(uintptr_t)gen, &g_live.answer_timer_id);
+        err = restart_answer_locked(gen, g_live.config.answer_timeout_ms);
     }
     live_lock_release();
     if (err) finish_call_owner(gen, XIAOTAI_UI_CLOUD_FAILED, true);
@@ -3067,7 +3073,7 @@ static void refresh_members(uint64_t rtc)
 static void voip_owner(const xiaotai_cloud_service_voip_signal *sig)
 {
     live_lock_acquire();
-    if (!sig->online_gen || sig->online_gen != g_live.online_gen ||
+    if (g_live.ai_io_stopping || !sig->online_gen || sig->online_gen != g_live.online_gen ||
         sig->ref.opaque[0] != sig->online_gen || !sig->ref.opaque[1]) {
         live_lock_release();
         return;
@@ -3134,6 +3140,11 @@ static void voip_owner(const xiaotai_cloud_service_voip_signal *sig)
         if (deadline_expired(g_live.answer_deadline_us)) {
             live_lock_release();
             finish_call_owner(gen, XIAOTAI_UI_ANSWER_TIMEOUT, true);
+            return;
+        }
+        if (restart_answer_locked(gen, WECHAT_STAGE_MS)) {
+            live_lock_release();
+            finish_call_owner(gen, XIAOTAI_UI_CLOUD_FAILED, true);
             return;
         }
         g_live.voip_ref = sig->ref;
@@ -3779,7 +3790,7 @@ static void live_session_on_rtc_event_impl(const xiaotai_cloud_service_rtc_event
         const uint64_t biz_gen = g_live.snap.call.generation;
         const uint8_t state = g_live.snap.call.state;
         const bool incoming = g_live.snap.call.incoming != 0U;
-        const bool expired = incoming && state == XIAOTAI_UI_CALL_CONNECTING &&
+        const bool expired = (incoming || g_live.wechat) && state == XIAOTAI_UI_CALL_CONNECTING &&
                              (g_live.answer_deadline_us <= 0 || deadline_expired(g_live.answer_deadline_us));
         const bool has_acc = g_live.call_has_access;
         const xiaotai_cloud_service_access_ref ref = g_live.call_access_ref;
@@ -3807,21 +3818,26 @@ static void live_session_on_rtc_event_impl(const xiaotai_cloud_service_rtc_event
         }
         if (ev->state == XIAOTAI_CLOUD_SERVICE_RTC_CONNECTED) {
             if (state == XIAOTAI_UI_CALL_CONNECTING || state == XIAOTAI_UI_CALL_DIALING) {
-                bool late_expired = false;
+                bool late_expired = false, timer_failed = false;
                 live_lock_acquire();
-                if (g_live.snap.call.generation == biz_gen &&
+                if (!g_live.ai_io_stopping && g_live.snap.call.generation == biz_gen &&
                     g_live.call_rtc_gen == ev->generation &&
                     g_live.snap.call.state == state) {
-                    if (g_live.snap.call.incoming != 0U &&
+                    if ((incoming || g_live.wechat) &&
                         (g_live.answer_deadline_us <= 0 || deadline_expired(g_live.answer_deadline_us))) {
                         late_expired = true;
+                    } else if (g_live.wechat && !g_live.snap.call.cloud_connected &&
+                               restart_answer_locked(biz_gen, WECHAT_STAGE_MS)) {
+                        timer_failed = true;
                     } else {
                         g_live.snap.call.cloud_connected = 1U;
                         live_publish_locked();
                     }
                 }
                 live_lock_release();
-                if (late_expired) {
+                if (timer_failed) {
+                    finish_call_owner(biz_gen, XIAOTAI_UI_CLOUD_FAILED, true);
+                } else if (late_expired) {
                     finish_call_owner(biz_gen, XIAOTAI_UI_ANSWER_TIMEOUT, true);
                 } else {
                     try_commit_talking_owner(biz_gen);

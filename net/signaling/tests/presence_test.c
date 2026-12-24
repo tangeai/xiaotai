@@ -300,10 +300,14 @@ static void lifecycle(void)
 /* Frames for L2: gathered whole across fragments, handed on with their bytes;
  * too long ones counted and dropped; frames of L2 published to the reply topic. */
 static const char CLOSED[] = "{\"type\":\"room_closed\",\"room_id\":\"r\",\"assignment_version\":2}";
-static xiaotai_err_t room_only(void *ctx, const char *data, size_t n)
+static xiaotai_err_t receive_notice(void *ctx, presence_source_t source, const char *data, size_t n)
 {
-    CHECK(n == sizeof CLOSED - 1 && !memcmp(data, CLOSED, n));
-    ++*(unsigned *)ctx;
+    CHECK(source == PRESENCE_NOTIFY);
+    static const char CALL[] = "{\"type\":\"call_incoming\"}";
+    unsigned *received = ctx;
+    if (!*received) CHECK(n == sizeof CLOSED - 1 && !memcmp(data, CLOSED, n));
+    else CHECK(n == sizeof CALL - 1 && !memcmp(data, CALL, n));
+    ++*received;
     return XIAOTAI_OK;
 }
 
@@ -387,7 +391,7 @@ static void frames(void)
     CHECK(xiaotai_presence_destroy(p) == XIAOTAI_OK);
 
     unsigned received = 0;
-    CHECK(!presence_create_receiver(&config, &p, room_only, &received));
+    CHECK(!presence_create_receiver(&config, &p, receive_notice, &received));
     CHECK(!xiaotai_presence_start(p));
     drain(p);
     size_t pieces[] = {5, 12, sizeof CLOSED - 18};
@@ -396,7 +400,7 @@ static void frames(void)
     message(p, SIGNAL, "{\"type\":\"call_incoming\"}", NULL, 0);
     drain(p);
     xiaotai_presence_stats(p, &stats);
-    CHECK(received == 1 && stats.unbinds == 1 && stats.signals == 3);
+    CHECK(received == 2 && stats.unbinds == 1 && stats.signals == 3);
     CHECK(!xiaotai_presence_stop(p));
     drain(NULL);
     CHECK(!xiaotai_presence_destroy(p));

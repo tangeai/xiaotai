@@ -29,6 +29,7 @@ static const char late_ring[] =
     "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_from\":\"fixture\","
     "\"wx_user_openid\":\"fallback\",\"wx_room_id\":\"old\",\"peer_id\":\"agent\",\"token\":\"access\"}}";
 static xiaotai_mqtt_t *early_ring;
+static bool early_notify;
 static const char *cross_deadline, *second_ring;
 static void message(xiaotai_mqtt_t *client, bool notify, const char *json);
 static void stale_ring(xiaotai_mqtt_t *client)
@@ -61,7 +62,7 @@ static void http(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_http_h
                 assert(!strstr(json, "\"profiles\""));
         } else if (strstr(json, "\"wx_user_openid\":\"fallback\"")) {
             if (cross_deadline) {
-                message(early_ring, false, cross_deadline);
+                message(early_ring, early_notify, cross_deadline);
                 if (second_ring) message(early_ring, false, second_ring);
                 xiaotai_os_host_advance_us(1100000);
             } else if (early_ring) message(early_ring, false, late_ring);
@@ -1807,6 +1808,70 @@ void cloud_extension_test(const char *only)
         message(online_client, false, newer);
         assert(wx_emitted == arrivals);
     }
+    xiaotai_os_host_advance_us(31000000);
+    const char *optional[] = {"", "\"wx_call_id\":\"match-1\",", "null", "123", "true",
+        "\"0123456789012345678901234567890123456789012345678901234567890123456789\""};
+    for (unsigned i = 0; i < sizeof optional / sizeof *optional; ++i) {
+        char fields[320], reply[80], ring[4097];
+        if (i < 2) strcpy(fields, optional[i]);
+        else snprintf(fields, sizeof fields, "\"wx_call_id\":%s,\"wx_from\":%s,\"wx_user_openid\":%s,",
+                      optional[i], optional[i], optional[i]);
+        snprintf(reply, sizeof reply, "{\"code\":200,\"data\":{\"call_id\":\"match-%u\"}}", i);
+        response = reply;
+        int n = snprintf(ring, sizeof ring, "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{%s"
+                         "\"wx_room_id\":\"new-room-%u\",\"peer_id\":\"agent\",\"token\":\"%0900u\"}}", fields, i, i);
+        assert(n > 0 && n < 2600);
+        size_t len = i == 1 ? 4095 : 2600;
+        memset(ring + n, ' ', len - n);
+        ring[len] = 0;
+        if (i < 2) {
+            early_ring = online_client;
+            early_notify = !i;
+            cross_deadline = ring;
+        }
+        assert(!CS(voip_call)(s, &retry, 0, 80 + i));
+        early_ring = NULL;
+        early_notify = false;
+        cross_deadline = NULL;
+        if (i >= 2) {
+            message(online_client, false, "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{"
+                    "\"wx_user_openid\":\"wrong\",\"wx_room_id\":\"wrong-room\",\"peer_id\":\"a\",\"token\":\"b\"}}");
+            memset(ring + len, ' ', 4096 - len);
+            ring[4096] = 0;
+            message(online_client, i % 2, ring);
+            ring[len] = 0;
+            assert(!xiaotai_mqtt_host_message(online_client, i % 2 ? "device/sn_fixture/notify" : "device/sn_fixture/cmd",
+                                              ring, len, 1, 5, true, false, NULL, 0));
+            assert(!xiaotai_mqtt_host_flush(online_client, 3000));
+            assert(wx_emitted == arrivals);
+            message(online_client, i % 2, ring);
+        }
+        assert(wx_emitted == arrivals + 1);
+        wait_count(&wx_count, ++arrivals);
+        assert(wx.kind == XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED && wx.attempt == 80 + i);
+        assert(!CS(voip_access)(s, wx.ref, &incoming_access) && !CS(voip_cancel)(s, wx.attempt));
+    }
+    /* An HTTP ID on cancelled A does not guarantee the late MQTT ring carries it. */
+    response = "{\"code\":200,\"data\":{\"call_id\":\"cancelled-a\"}}";
+    assert(!CS(voip_call)(s, &retry, 0, 90) && !CS(voip_cancel)(s, 90));
+    response = "{\"code\":200,\"data\":{\"call_id\":\"active-b\"}}";
+    assert(!CS(voip_call)(s, &retry, 0, 91));
+    const char *rejected[] = {"", "\"wx_call_id\":\"cancelled-a\",", "\"wx_call_id\":\"different-id\",",
+                              "\"wx_call_id\":\"active-b\",\"wx_user_openid\":\"different-target\","};
+    for (unsigned i = 0; i < sizeof rejected / sizeof *rejected; ++i) {
+        char ring[256];
+        snprintf(ring, sizeof ring, "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{%s"
+                 "\"wx_room_id\":\"late-%u\",\"peer_id\":\"agent\",\"token\":\"access\"}}", rejected[i], i);
+        message(online_client, true, ring);
+        assert(wx_emitted == arrivals);
+    }
+    message(online_client, true, "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{"
+            "\"wx_call_id\":\"active-b\",\"wx_room_id\":\"new-room-5\",\"peer_id\":\"agent\",\"token\":\"access\"}}");
+    assert(wx_emitted == arrivals);
+    message(online_client, true, "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{"
+            "\"wx_call_id\":\"active-b\",\"wx_room_id\":\"valid-b\",\"peer_id\":\"agent\",\"token\":\"access\"}}");
+    wait_count(&wx_count, ++arrivals);
+    assert(wx.attempt == 91 && !CS(voip_cancel)(s, 91));
     response = NULL;
     assert(!CS(session_destroy)(&s));
     assert(before != after && calls[0].online_generation == before && calls[0].online_generation != after);

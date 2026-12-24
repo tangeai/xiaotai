@@ -19,6 +19,7 @@
 #include "xiaotai/live_assembly.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai_mem_host.h"
+#include "xiaotai_os_host.h"
 
 static xiaotai_signal_t s_settled;
 
@@ -2996,6 +2997,33 @@ static void test_offline_cancel(void)
 static void test_extensions(void)
 {
     const xiaotai_live_pump_t pump = {.start = asm_pump_start_cb, .stop = asm_pump_stop_cb};
+    for (unsigned phase = 0; phase < 2; ++phase) {
+        boot_with_pump(30000, 30000, &pump);
+        install_extensions(&g_cloud);
+        g_cloud.defer_rtc_connect = true;
+        view_post(20, snap_now().contacts_generation);
+        xiaotai_os_host_advance_us(25000000);
+        wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED, wx_attempt, 17);
+        xiaotai_cloud_service_rtc_event ev = {.generation = g_cloud.last_rtc_gen,
+                                              .state = XIAOTAI_CLOUD_SERVICE_RTC_READY};
+        assert(!xiaotai_live_feed_rtc_event(&ev));
+        settle();
+        xiaotai_os_host_advance_us(30000000);
+        settle();
+        assert(snap_now().call.state == XIAOTAI_UI_CALL_CONNECTING);
+        if (phase) {
+            ev.state = XIAOTAI_CLOUD_SERVICE_RTC_CONNECTED;
+            assert(!xiaotai_live_feed_rtc_event(&ev));
+            settle();
+            xiaotai_os_host_advance_us(30000000);
+            assert(!xiaotai_live_feed_rtc_event(&ev)); /* duplicate must not extend confirmation */
+            settle();
+            assert(snap_now().call.cloud_connected);
+        }
+        xiaotai_os_host_advance_us(6000000);
+        settle();
+        assert(snap_now().call.state == XIAOTAI_UI_CALL_IDLE);
+    }
     for (unsigned i = 0; i < 6; ++i) {
         memset(&g_live_asm, 0, sizeof g_live_asm);
         boot_with_pump(600, 600, &pump);

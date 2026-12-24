@@ -7,7 +7,7 @@
 #include "xiaotai/framework.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/signal_scan.h"
-#include "xiaotai/json.h"
+#include "xiaotai/port/log.h"
 
 enum {
     ONLINE, OFFLINE, HEARTBEATS, SKIPPED, PUBLISH_FAILURES, SUBSCRIBE_FAILURES,
@@ -28,14 +28,10 @@ struct xiaotai_presence {
     uint32_t heartbeat_seq, online_seq;
     int32_t subscribe_id;
     xiaotai_signal_scan_t scan;
-    bool scanning, collecting;
-    size_t notify_size, notify_total;
-    char notify[XIAOTAI_PRESENCE_FRAME_MAX];
-    int32_t subscribe_count;
-    /* The frame being gathered: valid while framing, frame_size bytes so far. */
-    bool framing, frame_dropping;
-    size_t frame_size;
-    char frame[XIAOTAI_PRESENCE_FRAME_MAX];
+    int32_t subscribe_count, message_id;
+    bool scanning, framing, retained;
+    size_t frame_size, total;
+    char frame[PRESENCE_SIGNAL_MAX];
 };
 
 static void count(xiaotai_presence_t *p, unsigned which) { atomic_fetch_add(&p->counters[which], 1U); }
@@ -81,7 +77,6 @@ static void on_connected(xiaotai_presence_t *p)
 {
     p->scanning = false;
     p->framing = false;
-    p->frame_dropping = false;
     p->subscribe_id = -1;
     xiaotai_mqtt_topic_t topics[2];
     size_t n = 0;
@@ -122,92 +117,66 @@ static bool topic_is(const char *topic, const xiaotai_mqtt_event_t *event)
     return topic[0] && event->topic_size == strlen(topic) && memcmp(event->topic, topic, event->topic_size) == 0;
 }
 
-/* Gathers a frame whole and hands it on; the event queue copies it. A
- * message that cannot be a frame is counted once and its rest ignored. */
-static void on_frame(xiaotai_presence_t *p, const xiaotai_mqtt_event_t *event)
-{
-    if (event->offset == 0) {
-        p->framing = true;
-        p->frame_dropping = false;
-        p->frame_size = 0;
-    }
-    if (p->frame_dropping) return;
-    if (!p->framing || event->total == 0 || event->total > XIAOTAI_PRESENCE_FRAME_MAX ||
-        event->offset != p->frame_size || event->size > event->total - p->frame_size) {
-        /* Joined in the middle, too long, or fragments that do not add up. */
-        p->framing = false;
-        p->frame_dropping = true;
-        count(p, FRAMES_REJECTED);
-        return;
-    }
-    if (event->size) memcpy(p->frame + p->frame_size, event->data, event->size);
-    p->frame_size += event->size;
-    if (p->frame_size < event->total) return;
-    p->framing = false;
-    count(p, FRAMES);
-    if (p->receiver) {
-        xiaotai_err_t e = p->receiver(p->receiver_ctx, p->frame, p->frame_size);
-        if (e != XIAOTAI_ERR_NOT_FOUND) {
-            /* The private receiver may have consumed a credential-bearing invitation. */
-            memset(p->frame, 0, p->frame_size);
-            if (e != XIAOTAI_OK) count(p, DROPPED);
-            return;
-        }
-    }
-    const xiaotai_args_t args = {.value = (int32_t)p->frame_size};
-    if (xiaotai_event_emit(XIAOTAI_EVENT_PRESENCE_FRAME, &args, p->frame, p->frame_size) != XIAOTAI_OK)
-        count(p, DROPPED);
-}
-
+/* MQTT serializes messages. A new first fragment always replaces the
+ * previous assembly, including when it belongs to another subscription. */
 static void on_data(xiaotai_presence_t *p, const xiaotai_mqtt_event_t *event)
 {
-    if (topic_is(p->frame_topic, event)) {
-        on_frame(p, event);
+    const bool cmd = topic_is(p->frame_topic, event);
+    const bool notify = topic_is(p->signal_topic, event);
+    if (!event->offset) {
+        p->framing = cmd;
+        p->scanning = notify;
+        p->frame_size = 0;
+        p->total = event->total;
+        p->message_id = event->message_id;
+        p->retained = event->retained;
+        if (notify) memset(&p->scan, 0, sizeof p->scan);
+    }
+    if (!p->framing && !p->scanning) return;
+    const size_t limit = p->receiver ? PRESENCE_SIGNAL_MAX : XIAOTAI_PRESENCE_FRAME_MAX;
+    const bool over = p->total > limit;
+    if (cmd != p->framing || notify != p->scanning || event->message_id != p->message_id ||
+        event->retained != p->retained || event->total != p->total || event->offset != p->frame_size ||
+        event->size > p->total - p->frame_size || (event->size && !event->data) ||
+        (cmd && (!p->total || over))) {
+        XIAOTAI_LOGW("presence", "topic=%s total_len=%zu over=%d drop=1", p->framing ? "cmd" : "notify",
+                     p->total, over);
+        count(p, p->framing ? FRAMES_REJECTED : REJECTED);
+        p->framing = p->scanning = false;
         return;
     }
-    if (!p->signal_topic[0] || event->topic_size != strlen(p->signal_topic) ||
-        memcmp(event->topic, p->signal_topic, event->topic_size) != 0)
-        return;
-    if (event->offset == 0) {
-        memset(&p->scan, 0, sizeof(p->scan));
-        p->scanning = true;
-        p->notify_size = 0;
-        p->notify_total = event->total;
-        p->collecting = p->receiver && event->total <= sizeof p->notify && !event->retained;
-    }
-    if (!p->scanning) return; /* joined in the middle of a message */
-    if (p->collecting) {
-        if (event->offset != p->notify_size || event->total != p->notify_total ||
-            event->size > event->total - p->notify_size)
-            p->collecting = false;
-        else if (event->size) {
-            memcpy(p->notify + p->notify_size, event->data, event->size);
-            p->notify_size += event->size;
-        }
-    }
-    xiaotai_signal_scan_feed(&p->scan, event->data, event->size);
-    if (event->offset + event->size < event->total) return;
-    p->scanning = false;
-    if (!xiaotai_signal_scan_valid(&p->scan)) {
+    /* Unbind scanning is streaming and independent of the private size cap. */
+    if (notify) xiaotai_signal_scan_feed(&p->scan, event->data, event->size);
+    if (!over && (cmd || (p->receiver && !p->retained)) && event->size) memcpy(p->frame + p->frame_size, event->data, event->size);
+    p->frame_size += event->size;
+    if (p->frame_size != p->total) return;
+    p->framing = p->scanning = false;
+    if (over && p->receiver)
+        XIAOTAI_LOGW("presence", "topic=notify total_len=%zu over=1 drop=1", p->total);
+    if (!over && p->receiver && !p->retained)
+        XIAOTAI_LOGI("presence", "topic=%s total_len=%zu over=0 drop=0", cmd ? "cmd" : "notify", p->total);
+    if (notify && !xiaotai_signal_scan_valid(&p->scan)) {
         count(p, REJECTED);
         return;
     }
-    const bool unbind = xiaotai_signal_scan_unbind(&p->scan);
-    if (!unbind && p->collecting && p->notify_size == p->notify_total) {
-        xiaotai_json_token_t tokens[32];
-        xiaotai_json_doc_t doc;
-        size_t n;
-        if (!xiaotai_json_parse(p->notify, p->notify_size, tokens, 32, &n, &doc)) {
-            int type = xiaotai_json_get(&doc, 0, "type");
-            if ((xiaotai_json_equals(&doc, type, "room_closed") ||
-                 xiaotai_json_equals(&doc, type, "room_assignment_changed")) &&
-                p->receiver(p->receiver_ctx, p->notify, p->notify_size))
-                count(p, DROPPED);
-        }
+    const bool unbind = notify && xiaotai_signal_scan_unbind(&p->scan);
+    if (cmd) count(p, FRAMES);
+    bool raw = cmd && p->total <= XIAOTAI_PRESENCE_FRAME_MAX;
+    if (p->receiver && !over && !unbind && (cmd || !p->retained)) {
+        presence_source_t source = notify ? PRESENCE_NOTIFY : p->retained ? PRESENCE_RETAINED_CMD : PRESENCE_CMD;
+        xiaotai_err_t e = p->receiver(p->receiver_ctx, source, p->frame, p->total);
+        raw = raw && e == XIAOTAI_ERR_NOT_FOUND;
+        if (e && e != XIAOTAI_ERR_NOT_FOUND) count(p, DROPPED);
+        if (!raw) memset(p->frame, 0, p->total);
     }
+    if (raw) {
+        const xiaotai_args_t args = {.value = (int32_t)p->total};
+        if (xiaotai_event_emit(XIAOTAI_EVENT_PRESENCE_FRAME, &args, p->frame, p->total)) count(p, DROPPED);
+    }
+    if (!notify) return;
     count(p, SIGNALS);
     if (unbind) count(p, UNBINDS);
-    emit(p, XIAOTAI_EVENT_PRESENCE_SIGNAL, event->total > INT32_MAX ? INT32_MAX : (int32_t)event->total,
+    emit(p, XIAOTAI_EVENT_PRESENCE_SIGNAL, p->total > INT32_MAX ? INT32_MAX : (int32_t)p->total,
          unbind ? "unbind" : NULL);
 }
 
@@ -219,7 +188,6 @@ static void on_mqtt(void *ctx, const xiaotai_mqtt_event_t *event)
     case XIAOTAI_MQTT_DISCONNECTED:
         p->scanning = false;
         p->framing = false;
-        p->frame_dropping = false;
         set_online(p, false);
         break;
     case XIAOTAI_MQTT_SUBSCRIBED: on_subscribed(p, event); break;

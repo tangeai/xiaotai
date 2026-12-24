@@ -3,7 +3,7 @@
 #include "xiaotai/cloud_service.h"
 #include "xiaotai/api.h"
 #include "../../discovery/include/xiaotai/discovery.h"
-#include "../../signaling/include/xiaotai/presence.h"
+#include "../../signaling/internal/presence_frame.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/atomic.h"
@@ -29,10 +29,11 @@ typedef struct {
     char closed_room[64];
     struct {
         char call[65], room[129];
+        bool bound;
     } cancelled[8];
     unsigned cancel_next;
     size_t early_size;
-    char early[XIAOTAI_PRESENCE_FRAME_MAX];
+    char early[PRESENCE_SIGNAL_MAX + 1U];
     xiaotai_cloud_service_room room;
     int64_t version;
     bool version_known;
@@ -130,4 +131,4 @@ static inline uint64_t online_generation(const Session *s)
 {
     return ((uint64_t)s->serial << 32) | s->online_epoch;
 }
-xiaotai_err_t cloud_signal(void *ctx, const char *data, size_t size);
+xiaotai_err_t cloud_signal(void *ctx, presence_source_t source, const char *data, size_t size);
