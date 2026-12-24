@@ -81,6 +81,72 @@ class BoardCapabilityTests(unittest.TestCase):
                     with self.assertRaisesRegex(gen.ConfigError, "project_dir.*firmware/esp-idf/app"):
                         gen.render(REPO, location, P4_PRODUCT)
 
+    @unittest.skipUnless(find_spec("jsonschema"), "strict contract tests require jsonschema >= 4.10")
+    def test_single_file_validation_checks_registered_project_owner(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copytree(REPO / "boards/schema", root / "boards/schema")
+            (root / "tools").mkdir()
+            shutil.copy(REPO / "tools/firmware_layout_allowlist.txt", root / "tools")
+            c3 = gen.read_json(REPO / "boards/xmini/c3-v3-v3/board.json")
+            for source in (P4_BOARD, REPO / "boards/lckfb/esp32s3/board.json"):
+                with self.subTest(manifest=source):
+                    path = root / source.relative_to(REPO)
+                    path.parent.mkdir(parents=True)
+                    data = gen.read_json(source)
+                    path.write_text(json.dumps(data))
+                    self.assertEqual(dispatcher.contract_errors(root, path), [])
+                    data["project_dir"] = c3["project_dir"] + "/."
+                    path.write_text(json.dumps(data))
+                    errors = dispatcher.contract_errors(root, path)
+                    self.assertEqual([e["path"] for e in errors], ["/project_dir"])
+
+    @unittest.skipUnless(find_spec("jsonschema"), "strict contract tests require jsonschema >= 4.10")
+    def test_single_file_copy_of_registered_board_cannot_claim_another_project(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "board.json"
+            board = gen.read_json(P4_BOARD)
+            path.write_text(json.dumps(board))
+            self.assertEqual(dispatcher.contract_errors(REPO, path), [])
+            board["project_dir"] = "firmware/esp-idf/esp32c3/xmini-c3-xiaotai"
+            path.write_text(json.dumps(board))
+            self.assertEqual([e["path"] for e in dispatcher.contract_errors(REPO, path)], ["/project_dir"])
+
+    def test_native_project_aliases_cannot_borrow_another_board(self):
+        path = REPO / "boards/lckfb/esp32s3/board.json"
+        original = gen.read_json(path)
+        profiles = gen.board_registry.load_interaction_profiles(REPO)
+        layouts = gen.board_registry.load_layout_profiles(REPO)
+
+        def validate(project):
+            return gen.board_registry.validate_manifest(REPO, path, dict(original, project_dir=project),
+                                                        profiles, layouts)
+
+        for project in ("firmware/esp-idf/esp32c3/xmini-c3-xiaotai/.",
+                        "firmware/esp-idf/esp32s3/../esp32s3/m5stack-cores3-lite",
+                        "firmware//esp-idf/esp32s3/szpi-s3-xiaotai/"):
+            with self.subTest(project=project), self.assertRaisesRegex(gen.board_registry.ManifestError, "project_dir"):
+                validate(project)
+        self.assertEqual(validate(original["project_dir"] + "/.").project_dir, original["project_dir"])
+
+    def test_catalog_uniqueness_compares_normalized_project_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "product/interaction").mkdir(parents=True)
+            shutil.copy(REPO / "product/interaction/profiles.json", root / "product/interaction")
+            (root / "native").mkdir()
+            (root / "native/CMakeLists.txt").touch()
+            for name, project in (("first", "native"), ("second", "./native/.")):
+                directory = root / "boards/vendor" / name
+                directory.mkdir(parents=True)
+                (directory / "README.md").touch()
+                data = gen.read_json(REPO / "boards/lckfb/esp32s3/board.json")
+                data.pop("evidence", None)
+                data.update(id=name, project_dir=project)
+                (directory / "board.json").write_text(json.dumps(data))
+            with self.assertRaisesRegex(gen.board_registry.ManifestError, "registered by multiple boards"):
+                gen.board_registry.load_boards(root)
+
     def test_removed_legacy_project_cannot_be_reused(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -399,6 +465,33 @@ class WiringTests(unittest.TestCase):
         with mock.patch.object(gen, "read_json", side_effect=[board, gen.read_json(P4_PRODUCT)]):
             with self.assertRaisesRegex(gen.ConfigError, "OVER_BUDGET.*524288"):
                 gen.render(REPO, P4_BOARD, P4_PRODUCT)
+
+    def test_budget_uses_exact_wiring_emitted_for_headless_product(self):
+        board = gen.read_json(P4_BOARD)
+        board["wiring"]["devices"]["display"]["transfer_pixels"] = 368 * 448
+        board["resources"]["ram_bytes"] = 524288
+        product = gen.read_json(P4_PRODUCT)
+        product["interaction"].update(profile="headless-key", layout="none")
+        for entry in (gen.validate, gen.render):
+            with self.subTest(entry=entry.__name__), mock.patch.object(gen, "read_json", side_effect=[board, product]):
+                with self.assertRaisesRegex(gen.ConfigError, "OVER_BUDGET.*576768.*524288"):
+                    entry(REPO, P4_BOARD, P4_PRODUCT)
+
+        # External builds really prune the panel. They must keep the smaller estimate.
+        external = self.manifest(board)
+        custom = self.path.with_name("product.json")
+        custom.write_text(json.dumps(product))
+        gen.validate(REPO, external, custom)
+        files = gen.render(REPO, external, custom)
+        self.assertEqual(json.loads(files["budget.json"])["total"]["ram_bytes"], 236800)
+        self.assertNotIn(b"xiaotai_display_st7796_create", files["xiaotai_board_gen.c"])
+
+    def test_custom_ram_limit_applies_to_validation_and_render(self):
+        self.board["resources"]["ram_bytes"] = 131072
+        path = self.manifest(self.board)
+        for entry in (gen.validate, gen.render):
+            with self.subTest(entry=entry.__name__), self.assertRaisesRegex(gen.ConfigError, "OVER_BUDGET.*131072"):
+                entry(REPO, path, P4_PRODUCT)
 
     def test_validation_checks_selected_product_against_declared_budget(self):
         self.board["resources"].update(ram_bytes=524288, reserved_bytes={"ram_bytes": 340000})

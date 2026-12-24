@@ -125,6 +125,13 @@ class ConfigError(ValueError):
     pass
 
 
+class BudgetError(ConfigError):
+    """Keep machine-readable diagnostics for callers as well as CLI text."""
+    def __init__(self, errors: list[dict[str, str]]) -> None:
+        super().__init__(json.dumps(errors))
+        self.errors = errors
+
+
 class BoardFacts:
     def __init__(self, data: dict[str, Any]) -> None:
         self.caps = set(data["capabilities"])
@@ -203,7 +210,7 @@ def validate_host_board(root: Path, path: Path, data: dict[str, Any]) -> None:
 
 def validate(root: Path, board_path: Path, product_path: Path, *,
              variant: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
-    board, product, _, _ = _validate_assembly(root, board_path, product_path, variant=variant)
+    board, product, _, _, _ = _validate_assembly(root, board_path, product_path, variant=variant)
     return board, product
 
 
@@ -225,10 +232,9 @@ def _resolve_pair(root: Path, board_path: Path, product_path: Path, *, variant: 
         try:
             if "wiring" in board and not board_path.resolve().is_relative_to((root / "boards").resolve()):
                 board = {**board, "project_dir": board_registry.GENERIC_APP}
-            board_registry.validate_manifest(root, board_path, board,
-                                             board_registry.load_interaction_profiles(root),
-                                             board_registry.load_layout_profiles(root),
-                                             check_project=platform != "beken")
+            board = board_registry.validate_manifest(
+                root, board_path, board, board_registry.load_interaction_profiles(root),
+                board_registry.load_layout_profiles(root), check_project=platform != "beken").data
         except board_registry.ManifestError as exc:
             raise ConfigError(f"板清单不合格：{exc}") from None
     registry = product_registry.load_interaction_registry(root)
@@ -246,19 +252,20 @@ def _resolve_pair(root: Path, board_path: Path, product_path: Path, *, variant: 
         raise ConfigError(f"产品与板不兼容：{exc}") from None
 
 
-def _validate_assembly(root, board_path, product_path, *, variant, generating=False, tirtc=False):
-    """Constrained targets always need a budget. All wired builds check it before emission."""
-    board, product = _resolve_pair(root, board_path, product_path, variant=variant)
-    if board["target"] not in board_registry.RAM_LIMITS and not (generating and "wiring" in board):
-        return board, product, board, None
-    if "wiring" not in board:
+def _validate_assembly(root, board_path, product_path, *, variant, tirtc=False):
+    """Budget exactly the wiring passed to the C generator, including retained legacy drivers."""
+    physical, product = _resolve_pair(root, board_path, product_path, variant=variant)
+    isolated = standalone(physical, board_path, product_path, root)
+    board = product_build.select(physical, product) if isolated else physical
+    report = None
+    if "wiring" in board:
+        report = product_build.budget(board, product, tirtc)
+        failures = list(product_build.errors(report))
+        if failures:
+            raise BudgetError(failures)
+    elif board["target"] in board_registry.RAM_LIMITS:
         raise ConfigError("shared memory budget requires wiring")
-    selected = product_build.select(board, product)
-    report = product_build.budget(selected, product, tirtc)
-    failures = list(product_build.errors(report))
-    if failures:
-        raise ConfigError(json.dumps(failures))
-    return board, product, selected, report
+    return physical, product, board, report, isolated
 
 
 def need_bits(root: Path) -> dict[str, int]:
@@ -350,10 +357,8 @@ def standalone(board, board_path, product_path, root):
 
 def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
            variant: str | None = None) -> dict[str, bytes]:
-    physical_board, product, selected_board, report = _validate_assembly(
-        root, board_path, product_path, variant=variant, generating=True, tirtc=tirtc)
-    isolated = standalone(physical_board, board_path, product_path, root)
-    board = selected_board if isolated else physical_board
+    physical_board, product, board, report, isolated = _validate_assembly(
+        root, board_path, product_path, variant=variant, tirtc=tirtc)
     needs = product_needs(root, board, product)
     bits = need_bits(root)
     mask = sum(bits[name] for name in needs)
