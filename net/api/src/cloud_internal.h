@@ -48,6 +48,7 @@ struct xiaotai_cloud_service_session {
     int64_t overflow_until;
     atomic_bool signal_busy;
     Signals signals;
+    char replay[PRESENCE_SIGNAL_MAX + 1U];
     uint64_t voip_access_id;
     char access_room[64];
     xiaotai_cloud_service_session_options opts;

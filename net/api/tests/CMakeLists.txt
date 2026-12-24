@@ -8,6 +8,7 @@ xiaotai_host_test(cloud_service SOURCES cloud_service_test.c cloud_extension_tes
     ../src/cloud_binding.c ../src/cloud_requests.c ../src/cloud_rtc.c LINK xiaotai_api)
 target_compile_definitions(cloud_service PRIVATE CLOUD_INTERLEAVING_TEST XIAOTAI_CLOUD_TIRTC=1)
 target_link_options(cloud_service PRIVATE
+    -Wl,--wrap=xiaotai_json_parse
     -Wl,--wrap=xiaotai_delay_ms -Wl,--wrap=xiaotai_time_us
     -Wl,--wrap=xiaotai_event_emit -Wl,--wrap=xiaotai_presence_stats
     -Wl,--wrap=xiaotai_presence_stop -Wl,--wrap=xiaotai_presence_destroy

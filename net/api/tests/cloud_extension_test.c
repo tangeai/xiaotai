@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-#include "xiaotai/cloud_service.h"
+#include "../src/cloud_internal.h"
+#include "xiaotai/json.h"
 #include "xiaotai/cloud_media_bridge.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/presence.h"
@@ -21,6 +22,22 @@ typedef xiaotai_cloud_service_access Access;
 typedef xiaotai_cloud_service_rtc_event Event;
 #define CS(name) xiaotai_cloud_service_##name
 #define RTC(name) XIAOTAI_CLOUD_SERVICE_RTC_##name
+/* On the HTTP thread only, simulate a competing MQTT try-lock exactly
+ * where the cached signal is parsed for the second time. */
+static _Thread_local Session *replay_session;
+static _Thread_local bool replay_seen, acquired;
+xiaotai_err_t __real_xiaotai_json_parse(const char *, size_t, xiaotai_json_token_t *, size_t,
+                                        size_t *, xiaotai_json_doc_t *);
+xiaotai_err_t __wrap_xiaotai_json_parse(const char *data, size_t size, xiaotai_json_token_t *tokens,
+                                        size_t cap, size_t *count, xiaotai_json_doc_t *doc)
+{
+    if (replay_session && size == 4095 && !replay_seen) {
+        replay_seen = true;
+        acquired = !atomic_exchange(&replay_session->signal_busy, true);
+    }
+    return __real_xiaotai_json_parse(data, size, tokens, cap, count, doc);
+}
+
 static const char *response, *expected_id;
 static bool reject_login, check_login;
 static const char *expected_profiles;
@@ -1809,13 +1826,73 @@ void cloud_extension_test(const char *only)
         assert(wx_emitted == arrivals);
     }
     xiaotai_os_host_advance_us(31000000);
-    const char *optional[] = {"", "\"wx_call_id\":\"match-1\",", "null", "123", "true",
+    FILE *errors = tmpfile();
+    int saved_err = dup(STDERR_FILENO);
+    assert(errors && saved_err >= 0 && dup2(fileno(errors), STDERR_FILENO) >= 0);
+    response = "{\"code\":40000,\"message\":\"invalid parameter\",\"token\":\"NEVER_PRINT\"}";
+    early_ring = online_client;
+    assert(CS(voip_call)(s, &retry, 0, 74) == XIAOTAI_FAIL);
+    early_ring = NULL;
+    fflush(stderr);
+    assert(dup2(saved_err, STDERR_FILENO) >= 0);
+    close(saved_err);
+    rewind(errors);
+    char line[512];
+    bool preserved = false;
+    while (fgets(line, sizeof line, errors)) {
+        assert(!strstr(line, "NEVER_PRINT"));
+        if (strstr(line, "code=40000") && strstr(line, "msg=invalid parameter")) preserved = true;
+    }
+    fclose(errors);
+    assert(preserved && wx_emitted == arrivals);
+
+    response = "{\"code\":200,\"data\":{\"call_id\":\"peer-a\"}}";
+    assert(!CS(voip_call)(s, &retry, 0, 75));
+    FILE *bare_log = tmpfile();
+    int saved_bare = dup(STDERR_FILENO);
+    assert(bare_log && saved_bare >= 0 && dup2(fileno(bare_log), STDERR_FILENO) >= 0);
+    message(online_client, true, "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{"
+            "\"wx_room_id\":\"busy-room-bare\",\"peer_id\":\"agent\",\"token\":\"secret\"}}");
+    wait_count(&wx_count, ++arrivals);
+    fflush(stderr);
+    assert(dup2(saved_bare, STDERR_FILENO) >= 0);
+    close(saved_bare);
+    assert(wx.kind == XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING && !wx.attempt);
+    rewind(bare_log);
+    bool bare_warned = false;
+    while (fgets(line, sizeof line, bare_log)) {
+        assert(!strstr(line, "secret") && !strstr(line, "busy-room-bare"));
+        if (strstr(line, "W (cloud)") && strstr(line, "has_from=0") &&
+            strstr(line, "has_mqtt_id=0") && strstr(line, "has_openid=0"))
+            bare_warned = true;
+    }
+    fclose(bare_log);
+    assert(bare_warned);
+    assert(!CS(voip_reject)(s, wx.ref, XIAOTAI_CLOUD_SERVICE_VOIP_BUSY));
+    message(online_client, false, "{\"channel\":\"wx\",\"type\":\"call_cancel\",\"payload\":{\"wx_call_id\":\"peer-a\"}}");
+    wait_count(&wx_count, ++arrivals);
+    assert(wx.kind == XIAOTAI_CLOUD_SERVICE_VOIP_CANCELLED && wx.attempt == 75);
+    response = "{\"code\":200,\"data\":{\"call_id\":\"peer-b\"}}";
+    assert(!CS(voip_call)(s, &retry, 0, 76));
+    message(online_client, true, "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{"
+            "\"wx_user_openid\":\"fallback\",\"wx_room_id\":\"peer-late\",\"peer_id\":\"agent\",\"token\":\"access\"}}");
+    assert(wx_emitted == arrivals);
+    message(online_client, true, "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{"
+            "\"wx_call_id\":\"peer-b\",\"wx_room_id\":\"peer-valid\",\"peer_id\":\"agent\",\"token\":\"access\"}}");
+    wait_count(&wx_count, ++arrivals);
+    assert(wx.attempt == 76 && !CS(voip_cancel)(s, 76));
+    xiaotai_os_host_advance_us(31000000);
+    const char *optional[] = {"\"wx_from\":\"fixture\",", "\"wx_call_id\":\"match-1\",", "null", "123", "true",
         "\"0123456789012345678901234567890123456789012345678901234567890123456789\""};
     for (unsigned i = 0; i < sizeof optional / sizeof *optional; ++i) {
         char fields[320], reply[80], ring[4097];
         if (i < 2) strcpy(fields, optional[i]);
-        else snprintf(fields, sizeof fields, "\"wx_call_id\":%s,\"wx_from\":%s,\"wx_user_openid\":%s,",
-                      optional[i], optional[i], optional[i]);
+        else if (i % 2)
+            snprintf(fields, sizeof fields, "\"wx_call_id\":%s,\"wx_from\":%s,\"wx_user_openid\":\"fallback\",",
+                     optional[i], optional[i]);
+        else
+            snprintf(fields, sizeof fields, "\"wx_call_id\":%s,\"wx_from\":\"fixture\",\"wx_user_openid\":%s,",
+                     optional[i], optional[i]);
         snprintf(reply, sizeof reply, "{\"code\":200,\"data\":{\"call_id\":\"match-%u\"}}", i);
         response = reply;
         int n = snprintf(ring, sizeof ring, "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{%s"
@@ -1829,7 +1906,14 @@ void cloud_extension_test(const char *only)
             early_notify = !i;
             cross_deadline = ring;
         }
-        assert(!CS(voip_call)(s, &retry, 0, 80 + i));
+        if (i == 1) replay_session = s;
+        xiaotai_err_t result = CS(voip_call)(s, &retry, 0, 80 + i);
+        if (i == 1) {
+            replay_session = NULL;
+            if (acquired) signal_unlock(s);
+            assert(replay_seen && !acquired);
+        }
+        assert(!result);
         early_ring = NULL;
         early_notify = false;
         cross_deadline = NULL;
@@ -1856,7 +1940,7 @@ void cloud_extension_test(const char *only)
     assert(!CS(voip_call)(s, &retry, 0, 90) && !CS(voip_cancel)(s, 90));
     response = "{\"code\":200,\"data\":{\"call_id\":\"active-b\"}}";
     assert(!CS(voip_call)(s, &retry, 0, 91));
-    const char *rejected[] = {"", "\"wx_call_id\":\"cancelled-a\",", "\"wx_call_id\":\"different-id\",",
+    const char *rejected[] = {"\"wx_from\":\"fixture\",", "\"wx_call_id\":\"cancelled-a\",", "\"wx_call_id\":\"different-id\",",
                               "\"wx_call_id\":\"active-b\",\"wx_user_openid\":\"different-target\","};
     for (unsigned i = 0; i < sizeof rejected / sizeof *rejected; ++i) {
         char ring[256];

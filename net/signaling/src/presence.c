@@ -160,14 +160,19 @@ static void on_data(xiaotai_presence_t *p, const xiaotai_mqtt_event_t *event)
         return;
     }
     const bool unbind = notify && xiaotai_signal_scan_unbind(&p->scan);
-    if (cmd) count(p, FRAMES);
     bool raw = cmd && p->total <= XIAOTAI_PRESENCE_FRAME_MAX;
+    bool rejected = false;
     if (p->receiver && !over && !unbind && (cmd || !p->retained)) {
         presence_source_t source = notify ? PRESENCE_NOTIFY : p->retained ? PRESENCE_RETAINED_CMD : PRESENCE_CMD;
         xiaotai_err_t e = p->receiver(p->receiver_ctx, source, p->frame, p->total);
+        rejected = cmd && !raw && e == XIAOTAI_ERR_NOT_FOUND;
         raw = raw && e == XIAOTAI_ERR_NOT_FOUND;
         if (e && e != XIAOTAI_ERR_NOT_FOUND) count(p, DROPPED);
         if (!raw) memset(p->frame, 0, p->total);
+    }
+    if (cmd) {
+        if (rejected) XIAOTAI_LOGW("presence", "topic=cmd total_len=%zu over=1 drop=1", p->total);
+        count(p, rejected ? FRAMES_REJECTED : FRAMES);
     }
     if (raw) {
         const xiaotai_args_t args = {.value = (int32_t)p->total};
