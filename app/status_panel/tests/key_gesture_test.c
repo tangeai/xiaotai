@@ -149,6 +149,150 @@ static void test_room_click_then_hold_and_ptt_zero_delay(void)
     assert(ev[0].key == XIAOTAI_KEY_ID_PTT && ev[0].kind == XIAOTAI_KEY_GESTURE_HOLD_END);
 }
 
+static void test_preemption_emits_hold_end(void)
+{
+    xiaotai_key_gesture_state_t st;
+    xiaotai_key_gesture_event_t ev[XIAOTAI_KEY_EVENTS_MAX];
+
+    /* 1. Main holding room PTT -> incoming call preemption MUST emit HOLD_END immediately. */
+    xiaotai_key_gesture_init(&st, XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN);
+    assert(step(&st, XIAOTAI_LIVE_KEY_PRESSED, 1000U, XIAOTAI_KEY_CTX_ROOM_ACTIVE, ev) == 0U);
+    assert(step(&st, 0U, 1250U, XIAOTAI_KEY_CTX_ROOM_ACTIVE, ev) == 1U);
+    assert(ev[0].key == XIAOTAI_KEY_ID_MAIN && ev[0].kind == XIAOTAI_KEY_GESTURE_HOLD_START);
+    assert(xiaotai_key_gesture_room_hold_active(&st));
+
+    assert(step(&st, 0U, 1300U, XIAOTAI_KEY_CTX_RINGING, ev) == 1U);
+    assert(ev[0].key == XIAOTAI_KEY_ID_MAIN && ev[0].kind == XIAOTAI_KEY_GESTURE_HOLD_END);
+    assert(!xiaotai_key_gesture_room_hold_active(&st));
+    /* Later release while ringing MUST NOT double-emit HOLD_END or trigger ANSWER. */
+    assert(step(&st, XIAOTAI_LIVE_KEY_RELEASED, 1400U, XIAOTAI_KEY_CTX_RINGING, ev) == 0U);
+    assert(step(&st, 0U, 1800U, XIAOTAI_KEY_CTX_RINGING, ev) == 0U);
+
+    /* 2. Independent ptt holding room PTT -> preemption MUST emit HOLD_END immediately. */
+    xiaotai_key_gesture_init(&st, XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN |
+                                      XIAOTAI_LIVE_KEY_CAP_PTT);
+    assert(step(&st, XIAOTAI_LIVE_KEY_PTT_PRESSED, 2000U, XIAOTAI_KEY_CTX_ROOM_ACTIVE, ev) == 1U);
+    assert(ev[0].key == XIAOTAI_KEY_ID_PTT && ev[0].kind == XIAOTAI_KEY_GESTURE_HOLD_START);
+    assert(step(&st, 0U, 2100U, XIAOTAI_KEY_CTX_RINGING, ev) == 1U);
+    assert(ev[0].key == XIAOTAI_KEY_ID_PTT && ev[0].kind == XIAOTAI_KEY_GESTURE_HOLD_END);
+    assert(!xiaotai_key_gesture_room_hold_active(&st));
+    assert(step(&st, XIAOTAI_LIVE_KEY_PTT_RELEASED, 2200U, XIAOTAI_KEY_CTX_RINGING, ev) == 0U);
+}
+
+static void test_same_tick_threshold_and_release(void)
+{
+    xiaotai_key_gesture_state_t st;
+    xiaotai_key_gesture_event_t ev[XIAOTAI_KEY_EVENTS_MAX];
+
+    /* 1. AI 700ms reached on the exact same tick as RELEASED -> MUST emit LONG_700. */
+    xiaotai_key_gesture_init(&st, XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN);
+    assert(step(&st, XIAOTAI_LIVE_KEY_PRESSED, 1000U, XIAOTAI_KEY_CTX_AI, ev) == 0U);
+    assert(step(&st, XIAOTAI_LIVE_KEY_RELEASED, 1700U, XIAOTAI_KEY_CTX_AI, ev) == 1U);
+    assert(ev[0].key == XIAOTAI_KEY_ID_MAIN && ev[0].kind == XIAOTAI_KEY_GESTURE_LONG_700);
+
+    /* 2. Single-key IDLE: 3000ms reached on same tick as RELEASED -> REPROVISION. */
+    xiaotai_key_gesture_init(&st, XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN);
+    assert(step(&st, XIAOTAI_LIVE_KEY_PRESSED, 2000U, XIAOTAI_KEY_CTX_IDLE, ev) == 0U);
+    assert(step(&st, XIAOTAI_LIVE_KEY_RELEASED, 5000U, XIAOTAI_KEY_CTX_IDLE, ev) == 1U);
+    assert(ev[0].key == XIAOTAI_KEY_ID_MAIN && ev[0].kind == XIAOTAI_KEY_GESTURE_REPROVISION);
+
+    /* 3. Single-key IDLE: 10000ms reached on same tick as RELEASED -> FACTORY_RESET (never REPROVISION!). */
+    xiaotai_key_gesture_init(&st, XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN);
+    assert(step(&st, XIAOTAI_LIVE_KEY_PRESSED, 10000U, XIAOTAI_KEY_CTX_IDLE, ev) == 0U);
+    assert(step(&st, XIAOTAI_LIVE_KEY_RELEASED, 20000U, XIAOTAI_KEY_CTX_IDLE, ev) == 1U);
+    assert(ev[0].key == XIAOTAI_KEY_ID_MAIN && ev[0].kind == XIAOTAI_KEY_GESTURE_FACTORY_RESET);
+
+    /* 4. Multi-key IDLE: vol_up 3000ms on same tick as RELEASED -> REPROVISION (not dropped!). */
+    xiaotai_key_gesture_init(&st, XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN |
+                                      XIAOTAI_LIVE_KEY_CAP_VOL_UP | XIAOTAI_LIVE_KEY_CAP_VOL_DOWN);
+    assert(step(&st, XIAOTAI_LIVE_KEY_VOL_UP_PRESSED, 30000U, XIAOTAI_KEY_CTX_IDLE, ev) == 0U);
+    assert(step(&st, XIAOTAI_LIVE_KEY_VOL_UP_RELEASED, 33000U, XIAOTAI_KEY_CTX_IDLE, ev) == 1U);
+    assert(ev[0].key == XIAOTAI_KEY_ID_VOL_UP && ev[0].kind == XIAOTAI_KEY_GESTURE_REPROVISION);
+
+    /* 5. Multi-key IDLE: main 10000ms on same tick as RELEASED -> FACTORY_RESET. */
+    assert(step(&st, XIAOTAI_LIVE_KEY_PRESSED, 40000U, XIAOTAI_KEY_CTX_IDLE, ev) == 0U);
+    assert(step(&st, XIAOTAI_LIVE_KEY_RELEASED, 50000U, XIAOTAI_KEY_CTX_IDLE, ev) == 1U);
+    assert(ev[0].key == XIAOTAI_KEY_ID_MAIN && ev[0].kind == XIAOTAI_KEY_GESTURE_FACTORY_RESET);
+
+    /* 6. Multi-key IDLE: vol_up + vol_down 5000ms on same tick as RELEASED -> FACTORY_RESET. */
+    assert(step(&st, XIAOTAI_LIVE_KEY_VOL_UP_PRESSED | XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED, 60000U,
+                XIAOTAI_KEY_CTX_IDLE, ev) == 0U);
+    assert(step(&st, XIAOTAI_LIVE_KEY_VOL_UP_RELEASED | XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED, 65000U,
+                XIAOTAI_KEY_CTX_IDLE, ev) == 1U);
+    assert(ev[0].key == XIAOTAI_KEY_ID_VOL_UP && ev[0].kind == XIAOTAI_KEY_GESTURE_FACTORY_RESET);
+}
+
+static void test_combo_cross_context_suppresses_rescue(void)
+{
+    xiaotai_key_gesture_state_t st;
+    xiaotai_key_gesture_event_t ev[XIAOTAI_KEY_EVENTS_MAX];
+    xiaotai_key_gesture_init(&st, XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN |
+                                      XIAOTAI_LIVE_KEY_CAP_VOL_UP | XIAOTAI_LIVE_KEY_CAP_VOL_DOWN);
+
+    /* 1. Combo started in IN_CALL, call ends -> IDLE, held 6s: MUST NOT fire FACTORY_RESET,
+     * and single keys stay suppressed until both released. */
+    assert(step(&st, XIAOTAI_LIVE_KEY_VOL_UP_PRESSED | XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED, 1000U,
+                XIAOTAI_KEY_CTX_IN_CALL, ev) == 0U);
+    assert(step(&st, 0U, 2000U, XIAOTAI_KEY_CTX_IDLE, ev) == 0U);
+    assert(step(&st, 0U, 8000U, XIAOTAI_KEY_CTX_IDLE, ev) == 0U);
+    /* Even re-pressing vol_up while vol_down stays down MUST NOT re-arm rescue. */
+    assert(step(&st, XIAOTAI_LIVE_KEY_VOL_UP_RELEASED, 8100U, XIAOTAI_KEY_CTX_IDLE, ev) == 0U);
+    assert(step(&st, XIAOTAI_LIVE_KEY_VOL_UP_PRESSED, 8200U, XIAOTAI_KEY_CTX_IDLE, ev) == 0U);
+    assert(step(&st, 0U, 14000U, XIAOTAI_KEY_CTX_IDLE, ev) == 0U);
+    assert(step(&st, XIAOTAI_LIVE_KEY_VOL_UP_RELEASED, 14100U, XIAOTAI_KEY_CTX_IDLE, ev) == 0U);
+    assert(step(&st, XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED, 14200U, XIAOTAI_KEY_CTX_IDLE, ev) == 0U);
+    assert(xiaotai_key_gesture_idle(&st));
+
+    /* 2. Combo started in IDLE, preempted by RINGING, returns to IDLE -> MUST NOT fire FACTORY_RESET. */
+    assert(step(&st, XIAOTAI_LIVE_KEY_VOL_UP_PRESSED | XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED, 20000U,
+                XIAOTAI_KEY_CTX_IDLE, ev) == 0U);
+    assert(step(&st, 0U, 21000U, XIAOTAI_KEY_CTX_RINGING, ev) == 0U);
+    assert(step(&st, 0U, 22000U, XIAOTAI_KEY_CTX_IDLE, ev) == 0U);
+    assert(step(&st, 0U, 29000U, XIAOTAI_KEY_CTX_IDLE, ev) == 0U);
+    assert(step(&st, XIAOTAI_LIVE_KEY_VOL_UP_RELEASED | XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED, 29100U,
+                XIAOTAI_KEY_CTX_IDLE, ev) == 0U);
+    assert(xiaotai_key_gesture_idle(&st));
+
+    /* 3. After full release, a clean IDLE combo for 5000ms still fires FACTORY_RESET. */
+    assert(step(&st, XIAOTAI_LIVE_KEY_VOL_UP_PRESSED | XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED, 30000U,
+                XIAOTAI_KEY_CTX_IDLE, ev) == 0U);
+    assert(step(&st, 0U, 35000U, XIAOTAI_KEY_CTX_IDLE, ev) == 1U);
+    assert(ev[0].key == XIAOTAI_KEY_ID_VOL_UP && ev[0].kind == XIAOTAI_KEY_GESTURE_FACTORY_RESET);
+    assert(step(&st, XIAOTAI_LIVE_KEY_VOL_UP_RELEASED | XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED, 35100U,
+                XIAOTAI_KEY_CTX_IDLE, ev) == 0U);
+}
+
+static void test_double_click_320ms_strict_boundary(void)
+{
+    xiaotai_key_gesture_state_t st;
+    xiaotai_key_gesture_event_t ev[XIAOTAI_KEY_EVENTS_MAX];
+    xiaotai_key_gesture_init(&st, XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN);
+
+    /* 1. Room: 319ms gap (< 320ms) -> hits DOUBLE (leave room). */
+    assert(step(&st, XIAOTAI_LIVE_KEY_PRESSED, 100U, XIAOTAI_KEY_CTX_ROOM_ACTIVE, ev) == 0U);
+    assert(step(&st, XIAOTAI_LIVE_KEY_RELEASED, 160U, XIAOTAI_KEY_CTX_ROOM_ACTIVE, ev) == 0U);
+    assert(step(&st, XIAOTAI_LIVE_KEY_PRESSED, 479U, XIAOTAI_KEY_CTX_ROOM_ACTIVE, ev) == 0U);
+    assert(step(&st, XIAOTAI_LIVE_KEY_RELEASED, 530U, XIAOTAI_KEY_CTX_ROOM_ACTIVE, ev) == 1U);
+    assert(ev[0].key == XIAOTAI_KEY_ID_MAIN && ev[0].kind == XIAOTAI_KEY_GESTURE_DOUBLE);
+
+    /* 2. Room: exact 320ms gap -> MUST NOT hit DOUBLE (no spurious room leave!). */
+    assert(step(&st, XIAOTAI_LIVE_KEY_PRESSED, 1100U, XIAOTAI_KEY_CTX_ROOM_ACTIVE, ev) == 0U);
+    assert(step(&st, XIAOTAI_LIVE_KEY_RELEASED, 1160U, XIAOTAI_KEY_CTX_ROOM_ACTIVE, ev) == 0U);
+    assert(step(&st, XIAOTAI_LIVE_KEY_PRESSED, 1480U, XIAOTAI_KEY_CTX_ROOM_ACTIVE, ev) == 0U);
+    assert(step(&st, XIAOTAI_LIVE_KEY_RELEASED, 1530U, XIAOTAI_KEY_CTX_ROOM_ACTIVE, ev) == 0U);
+    assert(step(&st, 0U, 2000U, XIAOTAI_KEY_CTX_ROOM_ACTIVE, ev) == 0U);
+    assert(xiaotai_key_gesture_idle(&st));
+
+    /* 3. IDLE: exact 320ms gap -> expires first click as SHORT, second click is independent SHORT. */
+    assert(step(&st, XIAOTAI_LIVE_KEY_PRESSED, 3100U, XIAOTAI_KEY_CTX_IDLE, ev) == 0U);
+    assert(step(&st, XIAOTAI_LIVE_KEY_RELEASED, 3160U, XIAOTAI_KEY_CTX_IDLE, ev) == 0U);
+    assert(step(&st, XIAOTAI_LIVE_KEY_PRESSED, 3480U, XIAOTAI_KEY_CTX_IDLE, ev) == 1U);
+    assert(ev[0].key == XIAOTAI_KEY_ID_MAIN && ev[0].kind == XIAOTAI_KEY_GESTURE_SHORT);
+    assert(step(&st, XIAOTAI_LIVE_KEY_RELEASED, 3530U, XIAOTAI_KEY_CTX_IDLE, ev) == 0U);
+    assert(step(&st, 0U, 3850U, XIAOTAI_KEY_CTX_IDLE, ev) == 1U);
+    assert(ev[0].key == XIAOTAI_KEY_ID_MAIN && ev[0].kind == XIAOTAI_KEY_GESTURE_SHORT);
+}
+
 int main(void)
 {
     test_filter_and_undeclared();
@@ -157,6 +301,10 @@ int main(void)
     test_combo_repress_before_all_up();
     test_context_switch_cancels_stale_pending();
     test_room_click_then_hold_and_ptt_zero_delay();
+    test_preemption_emits_hold_end();
+    test_same_tick_threshold_and_release();
+    test_combo_cross_context_suppresses_rescue();
+    test_double_click_320ms_strict_boundary();
     puts("key_gesture: OK");
     return 0;
 }

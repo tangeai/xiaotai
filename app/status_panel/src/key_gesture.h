@@ -99,14 +99,20 @@ bool xiaotai_key_gesture_idle(const xiaotai_key_gesture_state_t *st);
 /* True when a room PTT hold (main >= 250ms or independent ptt) is active. */
 bool xiaotai_key_gesture_room_hold_active(const xiaotai_key_gesture_state_t *st);
 
-/* Cancel active room PTT hold state (e.g., on background/screen-off) without
- * emitting an extra event. */
+/* Cancel active room PTT hold state (e.g., on background/screen-off or room
+ * generation change) without emitting an extra event. */
 void xiaotai_key_gesture_cancel_room_hold(xiaotai_key_gesture_state_t *st);
 
-/* Consume a room PTT release edge when snapshot read contended (BUSY), clearing
- * both hold_active and down on the released key(s) so the next press works.
- * Returns true if an active room hold was released. */
-bool xiaotai_key_gesture_consume_room_release(xiaotai_key_gesture_state_t *st, uint32_t filtered_keys);
+/* Suppress any active vol_up + vol_down combo rescue timer across UI page or
+ * context switches while keeping single-key suppression active until release. */
+void xiaotai_key_gesture_suppress_combo_rescue(xiaotai_key_gesture_state_t *st);
+
+/* Consume key press/release edges while snapshot read or action queue is BUSY
+ * without emitting actions from a stale context. Presses are tracked as
+ * suppressed and releases always clear down state so a short press never
+ * slides into a 250ms hold or 10s factory reset. Returns true if an active
+ * room PTT hold was released. */
+bool xiaotai_key_gesture_consume_busy(xiaotai_key_gesture_state_t *st, uint32_t filtered_keys, uint32_t now_ms);
 
 /* Process one poll tick of live_assembly key edges at monotonic time now_ms in
  * context ctx. Writes emitted gesture events to out_events (up to capacity) and

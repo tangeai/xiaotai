@@ -126,15 +126,68 @@ void xiaotai_key_gesture_cancel_room_hold(xiaotai_key_gesture_state_t *st)
     }
 }
 
-bool xiaotai_key_gesture_consume_room_release(xiaotai_key_gesture_state_t *st, uint32_t filtered_keys)
+void xiaotai_key_gesture_suppress_combo_rescue(xiaotai_key_gesture_state_t *st)
+{
+    if (!st) return;
+    if (st->combo_active || st->combo_suppress) {
+        st->combo_fired = true;
+    }
+}
+
+bool xiaotai_key_gesture_consume_busy(xiaotai_key_gesture_state_t *st, uint32_t filtered_keys, uint32_t now_ms)
 {
     if (!st) return false;
     bool released_hold = false;
-    const xiaotai_key_id_t ids[2] = {XIAOTAI_KEY_ID_MAIN, XIAOTAI_KEY_ID_PTT};
-    for (unsigned i = 0U; i < 2U; ++i) {
-        const xiaotai_key_id_t id = ids[i];
-        xiaotai_key_slot_t *s = &st->slots[id];
-        if (s->hold_active && (filtered_keys & k_key_map[id].released_bit) != 0U) {
+
+    /* Pass 1: record press edges as suppressed so BUSY never drops presses or
+     * emits actions from a stale context. */
+    for (unsigned i = 0U; i < (unsigned)XIAOTAI_KEY_ID_COUNT; ++i) {
+        const bool pressed = (filtered_keys & k_key_map[i].pressed_bit) != 0U;
+        const bool released = (filtered_keys & k_key_map[i].released_bit) != 0U;
+        xiaotai_key_slot_t *s = &st->slots[i];
+        if (pressed && released && !s->down) continue;
+        if (pressed && !s->down) {
+            s->down = true;
+            s->pressed_at_ms = now_ms;
+            s->suppressed = true;
+            s->hold_active = false;
+            s->long_fired = false;
+            s->reached_3s = false;
+            s->pending_click = false;
+            s->second_click = false;
+        }
+    }
+
+    if (key_declared(st->declared_keys, XIAOTAI_KEY_ID_VOL_UP) &&
+        key_declared(st->declared_keys, XIAOTAI_KEY_ID_VOL_DOWN)) {
+        xiaotai_key_slot_t *up = &st->slots[XIAOTAI_KEY_ID_VOL_UP];
+        xiaotai_key_slot_t *dn = &st->slots[XIAOTAI_KEY_ID_VOL_DOWN];
+        if (up->down && dn->down) {
+            st->combo_active = true;
+            st->combo_suppress = true;
+            st->combo_fired = true;
+            up->suppressed = true;
+            up->pending_click = false;
+            up->second_click = false;
+            up->reached_3s = false;
+            dn->suppressed = true;
+            dn->pending_click = false;
+            dn->second_click = false;
+            dn->reached_3s = false;
+        }
+    }
+
+    /* Pass 2: always consume release edges so no key remains stuck down across BUSY. */
+    for (unsigned i = 0U; i < (unsigned)XIAOTAI_KEY_ID_COUNT; ++i) {
+        const bool pressed = (filtered_keys & k_key_map[i].pressed_bit) != 0U;
+        const bool released = (filtered_keys & k_key_map[i].released_bit) != 0U;
+        xiaotai_key_slot_t *s = &st->slots[i];
+        if (pressed && released && !s->down) continue;
+        if (released && s->down) {
+            if (s->hold_active &&
+                (i == (unsigned)XIAOTAI_KEY_ID_MAIN || i == (unsigned)XIAOTAI_KEY_ID_PTT)) {
+                released_hold = true;
+            }
             s->down = false;
             s->hold_active = false;
             s->suppressed = false;
@@ -142,13 +195,33 @@ bool xiaotai_key_gesture_consume_room_release(xiaotai_key_gesture_state_t *st, u
             s->reached_3s = false;
             s->pending_click = false;
             s->second_click = false;
-            released_hold = true;
+            s->has_released = true;
+            s->released_at_ms = now_ms;
         }
     }
+
+    if (key_declared(st->declared_keys, XIAOTAI_KEY_ID_VOL_UP) &&
+        key_declared(st->declared_keys, XIAOTAI_KEY_ID_VOL_DOWN)) {
+        xiaotai_key_slot_t *up = &st->slots[XIAOTAI_KEY_ID_VOL_UP];
+        xiaotai_key_slot_t *dn = &st->slots[XIAOTAI_KEY_ID_VOL_DOWN];
+        if (!up->down || !dn->down) {
+            st->combo_active = false;
+            if (st->combo_suppress) {
+                if (up->down) up->suppressed = true;
+                if (dn->down) dn->suppressed = true;
+                if (!up->down && !dn->down) {
+                    st->combo_suppress = false;
+                    st->combo_fired = false;
+                }
+            }
+        }
+    }
+
     return released_hold;
 }
 
-static void handle_context_change(xiaotai_key_gesture_state_t *st, xiaotai_key_ctx_t ctx)
+static void handle_context_change(xiaotai_key_gesture_state_t *st, xiaotai_key_ctx_t ctx,
+                                  xiaotai_key_gesture_event_t *out, size_t cap, size_t *count)
 {
     if (!st->has_ctx) {
         st->has_ctx = true;
@@ -157,14 +230,21 @@ static void handle_context_change(xiaotai_key_gesture_state_t *st, xiaotai_key_c
     }
     if (st->last_ctx == ctx) return;
     st->last_ctx = ctx;
+    if (st->combo_active || st->combo_suppress) {
+        /* Suppress combo rescue across context switches while keeping single keys blocked. */
+        st->combo_fired = true;
+    }
     for (unsigned i = 0U; i < (unsigned)XIAOTAI_KEY_ID_COUNT; ++i) {
         xiaotai_key_slot_t *s = &st->slots[i];
         s->pending_click = false;
         s->second_click = false;
+        if (ctx != XIAOTAI_KEY_CTX_ROOM_ACTIVE && s->hold_active) {
+            s->hold_active = false;
+            emit_event(out, cap, count, (xiaotai_key_id_t)i, XIAOTAI_KEY_GESTURE_HOLD_END);
+        }
         if (s->down) {
             /* Suppress a key carried across a business context change so releasing
              * it never fires a stale action in the new context. */
-            if (ctx != XIAOTAI_KEY_CTX_ROOM_ACTIVE) s->hold_active = false;
             s->suppressed = true;
         } else {
             s->hold_active = false;
@@ -180,9 +260,11 @@ static void update_vol_combo(xiaotai_key_gesture_state_t *st, uint32_t now_ms, x
 
     if (up->down && dn->down) {
         if (!st->combo_active) {
+            const bool fresh_idle_combo = !st->combo_suppress && ctx == XIAOTAI_KEY_CTX_IDLE &&
+                                          !up->suppressed && !dn->suppressed;
             st->combo_active = true;
             st->combo_suppress = true;
-            st->combo_fired = false;
+            st->combo_fired = !fresh_idle_combo;
             st->combo_started_ms = now_ms;
             /* Immediately suppress both member keys for the rest of this combo. */
             up->suppressed = true;
@@ -254,7 +336,7 @@ static void handle_key_press(xiaotai_key_gesture_state_t *st, xiaotai_key_id_t i
     }
 
     if (s->pending_click && needs_double_window(id, ctx) &&
-        (uint32_t)(now_ms - s->released_at_ms) <= XIAOTAI_KEY_DOUBLE_WINDOW_MS) {
+        (uint32_t)(now_ms - s->released_at_ms) < XIAOTAI_KEY_DOUBLE_WINDOW_MS) {
         s->pending_click = false;
         s->second_click = true;
     }
@@ -339,66 +421,12 @@ static void handle_key_release(xiaotai_key_gesture_state_t *st, xiaotai_key_id_t
     emit_event(out, cap, count, id, XIAOTAI_KEY_GESTURE_SHORT);
 }
 
-static void evaluate_key_timers(xiaotai_key_gesture_state_t *st, xiaotai_key_id_t id, uint32_t now_ms,
-                                xiaotai_key_ctx_t ctx, xiaotai_key_gesture_event_t *out, size_t cap, size_t *count)
+static void evaluate_pending_clicks(xiaotai_key_gesture_state_t *st, xiaotai_key_id_t id, uint32_t now_ms,
+                                    xiaotai_key_ctx_t ctx, xiaotai_key_gesture_event_t *out, size_t cap, size_t *count)
 {
     xiaotai_key_slot_t *s = &st->slots[id];
-
-    /* 1. Active hold timers while key is down. */
-    if (s->down && !s->suppressed && !s->long_fired) {
-        const uint32_t held_ms = (uint32_t)(now_ms - s->pressed_at_ms);
-
-        /* Room main fallback PTT: hold >= 250ms opens mic immediately. */
-        if (id == XIAOTAI_KEY_ID_MAIN && allows_main_room_ptt(st, ctx) && !s->hold_active &&
-            held_ms >= XIAOTAI_KEY_ROOM_PTT_MS) {
-            s->hold_active = true;
-            s->pending_click = false;
-            s->second_click = false;
-            emit_event(out, cap, count, XIAOTAI_KEY_ID_MAIN, XIAOTAI_KEY_GESTURE_HOLD_START);
-            return;
-        }
-
-        /* Regular 700ms long press (AI end / ringing reject). */
-        if (allows_700ms_long(id, ctx) && held_ms >= XIAOTAI_KEY_LONG_MS) {
-            s->long_fired = true;
-            s->pending_click = false;
-            s->second_click = false;
-            emit_event(out, cap, count, id, XIAOTAI_KEY_GESTURE_LONG_700);
-            return;
-        }
-
-        /* Idle main 3s/10s tiered disambiguation. */
-        if (id == XIAOTAI_KEY_ID_MAIN && ctx == XIAOTAI_KEY_CTX_IDLE) {
-            if (held_ms >= XIAOTAI_KEY_RESCUE_MS) {
-                s->long_fired = true;
-                s->reached_3s = false;
-                s->pending_click = false;
-                s->second_click = false;
-                emit_event(out, cap, count, XIAOTAI_KEY_ID_MAIN, XIAOTAI_KEY_GESTURE_FACTORY_RESET);
-                return;
-            }
-            if (!has_vol_up(st) && held_ms >= XIAOTAI_KEY_REPROVISION_MS) {
-                /* Mark 3s reached without firing yet: wait for release < 10s so
-                 * continuing to 10s rescue is never interrupted. */
-                s->reached_3s = true;
-                s->pending_click = false;
-                s->second_click = false;
-            }
-            return;
-        }
-
-        /* Multi-key idle vol_up 3s reprovision (blocked while vol combo is active). */
-        if (id == XIAOTAI_KEY_ID_VOL_UP && ctx == XIAOTAI_KEY_CTX_IDLE && !st->combo_active &&
-            !st->combo_suppress && held_ms >= XIAOTAI_KEY_REPROVISION_MS) {
-            s->long_fired = true;
-            s->pending_click = false;
-            emit_event(out, cap, count, XIAOTAI_KEY_ID_VOL_UP, XIAOTAI_KEY_GESTURE_REPROVISION);
-            return;
-        }
-    }
-
-    /* 2. Pending single-click expiration after 320ms double-click window. */
-    if (!s->down && s->pending_click && (uint32_t)(now_ms - s->released_at_ms) > XIAOTAI_KEY_DOUBLE_WINDOW_MS) {
+    /* Expire single click at exact >= 320ms boundary (double-click requires strictly < 320ms). */
+    if (!s->down && s->pending_click && (uint32_t)(now_ms - s->released_at_ms) >= XIAOTAI_KEY_DOUBLE_WINDOW_MS) {
         s->pending_click = false;
         /* In room states, a single short click on main does nothing (only double-click leaves). */
         if (id == XIAOTAI_KEY_ID_MAIN &&
@@ -409,15 +437,78 @@ static void evaluate_key_timers(xiaotai_key_gesture_state_t *st, xiaotai_key_id_
     }
 }
 
+static void evaluate_hold_timers(xiaotai_key_gesture_state_t *st, xiaotai_key_id_t id, uint32_t keys, uint32_t now_ms,
+                                 xiaotai_key_ctx_t ctx, xiaotai_key_gesture_event_t *out, size_t cap, size_t *count)
+{
+    xiaotai_key_slot_t *s = &st->slots[id];
+    if (!s->down || s->suppressed || s->long_fired) return;
+
+    const uint32_t held_ms = (uint32_t)(now_ms - s->pressed_at_ms);
+
+    /* Room main fallback PTT: hold >= 250ms opens mic immediately while still held. */
+    if (id == XIAOTAI_KEY_ID_MAIN && allows_main_room_ptt(st, ctx) && !s->hold_active &&
+        (keys & k_key_map[id].released_bit) == 0U && held_ms >= XIAOTAI_KEY_ROOM_PTT_MS) {
+        s->hold_active = true;
+        s->pending_click = false;
+        s->second_click = false;
+        emit_event(out, cap, count, XIAOTAI_KEY_ID_MAIN, XIAOTAI_KEY_GESTURE_HOLD_START);
+        return;
+    }
+
+    /* Regular 700ms long press (AI end / ringing reject). */
+    if (allows_700ms_long(id, ctx) && held_ms >= XIAOTAI_KEY_LONG_MS) {
+        s->long_fired = true;
+        s->pending_click = false;
+        s->second_click = false;
+        emit_event(out, cap, count, id, XIAOTAI_KEY_GESTURE_LONG_700);
+        return;
+    }
+
+    /* Idle main 3s/10s tiered disambiguation. */
+    if (id == XIAOTAI_KEY_ID_MAIN && ctx == XIAOTAI_KEY_CTX_IDLE) {
+        if (held_ms >= XIAOTAI_KEY_RESCUE_MS) {
+            s->long_fired = true;
+            s->reached_3s = false;
+            s->pending_click = false;
+            s->second_click = false;
+            emit_event(out, cap, count, XIAOTAI_KEY_ID_MAIN, XIAOTAI_KEY_GESTURE_FACTORY_RESET);
+            return;
+        }
+        if (!has_vol_up(st) && held_ms >= XIAOTAI_KEY_REPROVISION_MS) {
+            /* Mark 3s reached without firing yet: wait for release < 10s so
+             * continuing to 10s rescue is never interrupted. */
+            s->reached_3s = true;
+            s->pending_click = false;
+            s->second_click = false;
+        }
+        return;
+    }
+
+    /* Multi-key idle vol_up 3s reprovision (blocked while vol combo is active). */
+    if (id == XIAOTAI_KEY_ID_VOL_UP && ctx == XIAOTAI_KEY_CTX_IDLE && !st->combo_active &&
+        !st->combo_suppress && held_ms >= XIAOTAI_KEY_REPROVISION_MS) {
+        s->long_fired = true;
+        s->pending_click = false;
+        emit_event(out, cap, count, XIAOTAI_KEY_ID_VOL_UP, XIAOTAI_KEY_GESTURE_REPROVISION);
+    }
+}
+
 size_t xiaotai_key_gesture_step(xiaotai_key_gesture_state_t *st, uint32_t raw_keys, uint32_t now_ms,
                                 xiaotai_key_ctx_t ctx, xiaotai_key_gesture_event_t *out_events, size_t capacity)
 {
     if (!st || !out_events || capacity == 0U) return 0U;
 
     const uint32_t keys = xiaotai_key_gesture_filter_keys(st->declared_keys, raw_keys);
-    handle_context_change(st, ctx);
-
     size_t count = 0U;
+
+    handle_context_change(st, ctx, out_events, capacity, &count);
+
+    /* Expire any single-click whose <320ms double-click window has already elapsed
+     * before applying new press edges at now_ms. */
+    for (unsigned i = 0U; i < (unsigned)XIAOTAI_KEY_ID_COUNT; ++i) {
+        if (!key_declared(st->declared_keys, (xiaotai_key_id_t)i)) continue;
+        evaluate_pending_clicks(st, (xiaotai_key_id_t)i, now_ms, ctx, out_events, capacity, &count);
+    }
 
     /* Pass 1: apply press edges first so simultaneous vol_up + vol_down press
      * enters combo suppression before any single-key timer or release runs. */
@@ -439,7 +530,14 @@ size_t xiaotai_key_gesture_step(xiaotai_key_gesture_state_t *st, uint32_t raw_ke
         update_vol_combo(st, now_ms, ctx, out_events, capacity, &count);
     }
 
-    /* Pass 2: process release edges. */
+    /* Pass 2: advance hold thresholds at now_ms BEFORE processing release edges so
+     * same-tick threshold arrival (700ms / 3s / 10s) + release is never lost. */
+    for (unsigned i = 0U; i < (unsigned)XIAOTAI_KEY_ID_COUNT; ++i) {
+        if (!key_declared(st->declared_keys, (xiaotai_key_id_t)i)) continue;
+        evaluate_hold_timers(st, (xiaotai_key_id_t)i, keys, now_ms, ctx, out_events, capacity, &count);
+    }
+
+    /* Pass 3: process release edges. */
     for (unsigned i = 0U; i < (unsigned)XIAOTAI_KEY_ID_COUNT; ++i) {
         const bool pressed = (keys & k_key_map[i].pressed_bit) != 0U;
         const bool released = (keys & k_key_map[i].released_bit) != 0U;
@@ -453,12 +551,6 @@ size_t xiaotai_key_gesture_step(xiaotai_key_gesture_state_t *st, uint32_t raw_ke
     if (key_declared(st->declared_keys, XIAOTAI_KEY_ID_VOL_UP) &&
         key_declared(st->declared_keys, XIAOTAI_KEY_ID_VOL_DOWN)) {
         update_vol_combo(st, now_ms, ctx, out_events, capacity, &count);
-    }
-
-    /* Pass 3: evaluate hold thresholds and pending double-click expirations. */
-    for (unsigned i = 0U; i < (unsigned)XIAOTAI_KEY_ID_COUNT; ++i) {
-        if (!key_declared(st->declared_keys, (xiaotai_key_id_t)i)) continue;
-        evaluate_key_timers(st, (xiaotai_key_id_t)i, now_ms, ctx, out_events, capacity, &count);
     }
 
     return count;

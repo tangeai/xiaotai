@@ -2167,6 +2167,206 @@ static void test_touch_room_page_auto_release_mic(void)
     xiaotai_live_ui_reset();
 }
 
+static void test_busy_release_preemption_cross_room_and_bg_retry(void)
+{
+    xiaotai_live_ui_reset();
+    g_fw_active = false;
+    g_snap_err = g_poll_err = XIAOTAI_OK;
+    g_post_busy_left = g_post_count = 0U;
+    g_now_us = 8000000;
+
+    const xiaotai_live_display_t single_key = {
+        .poll = asm_poll_cb,
+        .declared_keys = XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN,
+    };
+    assert(xiaotai_live_ui_install(&single_key) == XIAOTAI_OK);
+    memset(&g_snap, 0, sizeof g_snap);
+    g_snap.resident = 1U;
+    g_snap.online = 1U;
+    bool acted = false;
+
+    /* 1. [P0-1a] IDLE short press whose RELEASED lands on snapshot BUSY:
+     * resting for 11s afterwards MUST NEVER fire FACTORY_RESET, REPROVISION, or ROOM_TALK! */
+    poll_keys_at(NULL, XIAOTAI_LIVE_KEY_PRESSED, &acted);
+    assert(!acted && g_post_count == 0U);
+    advance_ms(60U);
+    g_snap_err = XIAOTAI_ERR_BUSY;
+    g_next_input = (xiaotai_live_input_t){.keys = XIAOTAI_LIVE_KEY_RELEASED};
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_ERR_BUSY && !acted);
+    g_snap_err = XIAOTAI_OK;
+    for (unsigned step_i = 0U; step_i < 22U; ++step_i) {
+        advance_ms(500U);
+        poll_keys_at(NULL, 0U, &acted);
+        assert(!acted && g_post_count == 0U);
+    }
+
+    /* 2. [P0-1a] ROOM_ACTIVE short press whose RELEASED lands on snapshot BUSY:
+     * resting for 11s afterwards MUST NEVER open mic (ROOM_TALK)! */
+    g_snap.room.state = XIAOTAI_UI_SESSION_ACTIVE;
+    g_snap.room.generation = 501U;
+    advance_ms(40U);
+    poll_keys_at(NULL, XIAOTAI_LIVE_KEY_PRESSED, &acted);
+    advance_ms(60U);
+    g_snap_err = XIAOTAI_ERR_BUSY;
+    g_next_input = (xiaotai_live_input_t){.keys = XIAOTAI_LIVE_KEY_RELEASED};
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_ERR_BUSY && !acted);
+    g_snap_err = XIAOTAI_OK;
+    advance_ms(300U);
+    poll_keys_at(NULL, 0U, &acted);
+    assert(!acted && g_post_count == 0U);
+    advance_ms(10700U);
+    poll_keys_at(NULL, 0U, &acted);
+    assert(!acted && g_post_count == 0U);
+
+    /* 3. [P0-1b] Incoming call preemption while holding room PTT MUST immediately post ROOM_LISTEN
+     * (with BUSY retry), and subsequent key release MUST NOT answer the call or double-post. */
+    advance_ms(40U);
+    poll_keys_at(NULL, XIAOTAI_LIVE_KEY_PRESSED, &acted);
+    advance_ms(250U);
+    poll_keys_at(NULL, 0U, &acted);
+    assert(acted && g_post_count == 1U && g_last_post.action == XIAOTAI_UI_ROOM_TALK &&
+           g_last_post.generation == 501U);
+    g_snap.ptt = 1U;
+    g_snap.call.ringing = 1U;
+    g_snap.call.state = XIAOTAI_UI_CALL_RINGING;
+    g_snap.call.generation = 601U;
+    g_post_busy_left = 1U;
+    advance_ms(20U);
+    g_next_input = (xiaotai_live_input_t){0};
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_ERR_BUSY && !acted && g_post_count == 1U);
+    advance_ms(20U);
+    poll_keys_at(NULL, 0U, &acted);
+    assert(acted && g_post_count == 2U && g_last_post.action == XIAOTAI_UI_ROOM_LISTEN &&
+           g_last_post.generation == 501U);
+    g_snap.ptt = 0U;
+    advance_ms(40U);
+    poll_keys_at(NULL, XIAOTAI_LIVE_KEY_RELEASED, &acted);
+    advance_ms(400U);
+    poll_keys_at(NULL, 0U, &acted);
+    assert(!acted && g_post_count == 2U);
+    g_snap.call.ringing = 0U;
+    g_snap.call.state = XIAOTAI_UI_CALL_IDLE;
+
+    /* 4. [P1-1] Cross-room generation switch while holding PTT MUST NOT release new room's mic! */
+    g_post_count = 0U;
+    g_snap.room.state = XIAOTAI_UI_SESSION_ACTIVE;
+    g_snap.room.generation = 701U;
+    advance_ms(40U);
+    poll_keys_at(NULL, XIAOTAI_LIVE_KEY_PRESSED, &acted);
+    advance_ms(250U);
+    poll_keys_at(NULL, 0U, &acted);
+    assert(acted && g_post_count == 1U && g_last_post.action == XIAOTAI_UI_ROOM_TALK &&
+           g_last_post.generation == 701U);
+    /* Room switches directly to gen 702 (with ptt=1 in new room) before user releases old hold. */
+    g_snap.room.generation = 702U;
+    g_snap.ptt = 1U;
+    advance_ms(40U);
+    poll_keys_at(NULL, XIAOTAI_LIVE_KEY_RELEASED, &acted);
+    assert(!acted && g_post_count == 1U);
+    advance_ms(40U);
+    poll_keys_at(NULL, 0U, &acted);
+    assert(!acted && g_post_count == 1U);
+
+    /* 4b. [P1-1] Snapshot BUSY during release of gen 702 hold, then room switches to gen 703 ->
+     * pending release MUST stay bound to gen 702 and MUST NOT release gen 703! */
+    g_post_count = 0U;
+    g_snap.ptt = 0U;
+    advance_ms(40U);
+    poll_keys_at(NULL, XIAOTAI_LIVE_KEY_PRESSED, &acted);
+    advance_ms(250U);
+    poll_keys_at(NULL, 0U, &acted);
+    assert(acted && g_post_count == 1U && g_last_post.action == XIAOTAI_UI_ROOM_TALK &&
+           g_last_post.generation == 702U);
+    g_snap_err = XIAOTAI_ERR_BUSY;
+    advance_ms(40U);
+    g_next_input = (xiaotai_live_input_t){.keys = XIAOTAI_LIVE_KEY_RELEASED};
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_ERR_BUSY && !acted);
+    g_snap_err = XIAOTAI_OK;
+    g_snap.room.generation = 703U;
+    g_snap.ptt = 1U;
+    advance_ms(20U);
+    poll_keys_at(NULL, 0U, &acted);
+    assert(!acted && g_post_count == 1U);
+
+    /* 5. [P1-2] live_ui_app_foreground(false) MUST preserve pending unconfirmed BUSY release retry
+     * even when snap.ptt has not echoed 1 yet! */
+    xiaotai_live_ui_reset();
+    const xiaotai_live_display_t touch_disp = {
+        .width = W,
+        .height = H,
+        .strip_rows = ROWS,
+        .swap_bytes = false,
+        .present = asm_present_cb,
+        .poll = asm_poll_cb,
+        .declared_keys = XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN |
+                         XIAOTAI_LIVE_KEY_CAP_VOL_UP | XIAOTAI_LIVE_KEY_CAP_VOL_DOWN,
+    };
+    assert(xiaotai_live_ui_install(&touch_disp) == XIAOTAI_OK);
+    xiaotai_application_t app = {0};
+    assert(xiaotai_live_ui_app(&app) == XIAOTAI_OK);
+    assert(app.init() == XIAOTAI_OK);
+
+    memset(&g_snap, 0, sizeof g_snap);
+    g_snap.revision = 901U;
+    g_snap.online = 1U;
+    g_snap.resident = 1U;
+    g_snap.room.state = XIAOTAI_UI_SESSION_ACTIVE;
+    g_snap.room.generation = 801U;
+    g_snap.ptt = 0U; /* TALK queued in FIFO, not echoed in snapshot yet */
+    g_fw_active = true;
+    app.start();
+
+    /* Arm pending BUSY release via physical main hold + BUSY release while snap.ptt == 0. */
+    g_post_count = 0U;
+    advance_ms(40U);
+    poll_keys_at(NULL, XIAOTAI_LIVE_KEY_PRESSED, &acted);
+    advance_ms(250U);
+    poll_keys_at(NULL, 0U, &acted);
+    assert(acted && g_post_count == 1U && g_last_post.action == XIAOTAI_UI_ROOM_TALK &&
+           g_last_post.generation == 801U);
+    g_post_busy_left = 2U;
+    advance_ms(20U);
+    g_next_input = (xiaotai_live_input_t){.keys = XIAOTAI_LIVE_KEY_RELEASED};
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_ERR_BUSY && !acted && g_post_count == 1U);
+
+    /* Background/screen-off fires while snap.ptt is STILL 0 and queue is STILL BUSY (1 left).
+     * MUST NOT drop pending release! */
+    app.foreground(false);
+    assert(g_post_count == 1U);
+    /* Next timer tick retries and delivers ROOM_LISTEN(801)! */
+    assert(g_last_timer_fn != NULL);
+    g_next_input = (xiaotai_live_input_t){0};
+    advance_ms(20U);
+    g_last_timer_fn(g_last_timer_ctx);
+    assert(g_post_count == 2U && g_last_post.action == XIAOTAI_UI_ROOM_LISTEN && g_last_post.generation == 801U);
+
+    /* 6. [P1-4] Combo key across UI page switch suppresses rescue timer. */
+    g_fw_active = false;
+    xiaotai_live_ui_reset();
+    assert(xiaotai_live_ui_install(&touch_disp) == XIAOTAI_OK);
+    xiaotai_live_screen_t screen;
+    assert(xiaotai_live_ui_bind_screen(&screen, g_strip) == XIAOTAI_OK);
+    memset(&g_snap, 0, sizeof g_snap);
+    g_snap.revision = 950U;
+    g_snap.online = 1U;
+    g_snap.resident = 1U;
+    g_snap.volume_percent = 50U;
+    bool painted = false;
+    assert(xiaotai_live_screen_draw(&screen, &painted) == XIAOTAI_OK && painted);
+    g_post_count = 0U;
+    advance_ms(40U);
+    poll_keys_at(&screen, XIAOTAI_LIVE_KEY_VOL_UP_PRESSED | XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED, &acted);
+    xiaotai_live_screen_set_page(&screen, 1U);
+    advance_ms(6000U);
+    poll_keys_at(&screen, 0U, &acted);
+    assert(!acted && g_post_count == 0U);
+    advance_ms(40U);
+    poll_keys_at(&screen, XIAOTAI_LIVE_KEY_VOL_UP_RELEASED | XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED, &acted);
+    assert(!acted && g_post_count == 0U);
+
+    xiaotai_live_ui_reset();
+}
+
 int main(void)
 {
     xiaotai_live_screen_t screen;
@@ -2324,6 +2524,7 @@ int main(void)
     test_combo_vol_up_down_suppresses_single_keys_and_rescues();
     test_independent_ptt_and_call_keys();
     test_touch_room_page_auto_release_mic();
+    test_busy_release_preemption_cross_room_and_bg_retry();
 
     puts("live_screen: OK");
     return 0;
