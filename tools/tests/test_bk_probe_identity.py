@@ -1,31 +1,42 @@
-"""Check the board identity emitted by the production BK7258 serial probe."""
+"""Check the board identity emitted by the BK7258 v2 board manifest and probe archive."""
 from pathlib import Path
 import json
-import re
-import subprocess
+import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+
+import generate_3_0_config as gen  # noqa: E402
+
 
 class ProbeIdentity(unittest.TestCase):
-    def test_serial_identity_matches_selected_board(self):
-        project = ROOT / 'firmware/beken/bk7258/lckfb-bk7258-xiaotai/ap'
-        board = re.search(r'set\(XIAOTAI_BOARD_MODEL "([^"]+)"\)', (project/'CMakeLists.txt').read_text())[1]
-        source = (project/'tirtc_bk_probe.c').read_text()
-        start = source.index('BK_LOG_RAW("\\"identity')
-        fragment = source[start:source.index(');',start)+2]
-        with tempfile.TemporaryDirectory() as tmp:
-            p = Path(tmp)
-            (p/'probe.c').write_text('#include <stdio.h>\n#define BK_LOG_RAW printf\n'
-                f'#define XIAOTAI_BOARD_MODEL "{board}"\n'
-                '#define SDK_VERSION ""\n#define SDK_REVISION ""\n#define BOARD_CONFIG_SHA256 ""\n'
-                '#define TIRTC_BK_SOC "BK7258"\n#define sys_drv_get_chip_id() 0\n'
-                'int main(void){'+fragment+'}')
-            subprocess.run(['cc',str(p/'probe.c'),'-o',str(p/'probe')],check=True)
-            text = subprocess.check_output([str(p/'probe')],text=True)
-            identity = json.loads('{' + text.rstrip(',') + '}')['identity']
-        self.assertEqual(identity['board_model'],'lckfb-bk7258')
+    def test_v2_manifest_and_probe_evidence_match_lckfb_bk7258(self):
+        board_path = ROOT / "boards/lckfb/bk7258/board.json"
+        product_path = ROOT / "products/companion/product.json"
+        board = json.loads(board_path.read_text(encoding="utf-8"))
+        self.assertEqual(board["schema_version"], 2)
+        self.assertEqual(board["id"], "lckfb-bk7258")
+        self.assertEqual(board["project_dir"], "firmware/beken/app")
+        probe_path = ROOT / board["evidence"]["probe_report"]
+        self.assertEqual(
+            board["evidence"]["probe_report"],
+            "docs/boards/lckfb-bk7258/probe-report.hardware.json",
+        )
+        probe = json.loads(probe_path.read_text(encoding="utf-8"))
+        self.assertEqual(probe["identity"]["soc"], "BK7258")
 
-if __name__ == '__main__':
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "generated"
+            self.assertEqual(gen.run(ROOT, board_path, product_path, out, False), [])
+            code = (out / "xiaotai_board_gen.c").read_text(encoding="ascii")
+            header = (out / gen.HEADER_NAME).read_text(encoding="ascii")
+            self.assertIn('.model = "lckfb-bk7258"', code)
+            self.assertIn('.profile_chip = "BK7258"', code)
+            self.assertRegex(header, r'XIAOTAI_MIGRATION_VERSION\s+"2\.1\.6"')
+            self.assertRegex(header, r'XIAOTAI_MIGRATION_BUILD\s+127u')
+
+
+if __name__ == "__main__":
     unittest.main()

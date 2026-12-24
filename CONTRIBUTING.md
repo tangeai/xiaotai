@@ -219,7 +219,7 @@ flowchart TB
   AI、H5、设备呼叫和房间 PTT 的音频启停。未验证的板保持待测，不替换其稳定发布附件。
 
 立创 BK7258 的完整实板验收步骤见
-[上板验收](firmware/beken/bk7258/lckfb-bk7258-xiaotai/HARDWARE_ACCEPTANCE.md#一次完整验收)。
+[上板验收](docs/boards/lckfb-bk7258/HARDWARE_ACCEPTANCE.md#一次完整验收)。
 
 ### 固件日志分级
 

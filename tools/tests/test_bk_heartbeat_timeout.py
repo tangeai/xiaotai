@@ -8,7 +8,6 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[2]
-PROJECT = ROOT / 'firmware/beken/bk7258/lckfb-bk7258-xiaotai'
 SDK = Path(os.environ.get('SDK_DIR', ROOT / '.tools/bk_avdk_smp-release-v3.1.1.10'))
 SOURCE = 'cp/middleware/driver/mailbox/mb_ipc_heartbeat.c'
 PATCH = ROOT / 'platforms/beken/tools/patches/bk-avdk-heartbeat-8s.patch'

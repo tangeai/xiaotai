@@ -5,8 +5,7 @@ import unittest
 from pathlib import Path
 
 
-TOOLS = (Path(__file__).resolve().parents[2] /
-         'firmware/beken/bk7258/lckfb-bk7258-xiaotai/tools')
+TOOLS = Path(__file__).resolve().parents[2] / 'platforms/beken/tools'
 sys.path.insert(0, str(TOOLS))
 
 from analyze_runtime_log import analyze  # noqa: E402

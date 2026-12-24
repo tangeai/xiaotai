@@ -39,14 +39,21 @@ class MediaQueuePolicy(unittest.TestCase):
 
  def test_registered_audio_boards_reuse_replayed_adapters(self):
   bk=ROOT/'platforms/beken/runtime/src/xiaotai_audio.c'
-  replayed={MEDIA.resolve(),P4.resolve(),bk.resolve()}
+  core_pipeline=ROOT/'core/media/src/pipeline.c'
+  core_audio=ROOT/'core/media/src/audio.c'
+  replayed={MEDIA.resolve(),P4.resolve(),bk.resolve(),core_pipeline.resolve()}
   for board in load_boards(ROOT):
    if 'audio' not in board.data['capabilities'] or not has_media_adapter(board): continue
    with self.subTest(board=board.id):
     project=ROOT/board.project_dir
     if board.data['platform']=='beken':
-     self.assertIn('platforms/beken/runtime/CMakeLists.txt', (project/'ap/CMakeLists.txt').read_text())
-     source=bk
+     cmake_text = (project/'ap/CMakeLists.txt').read_text()
+     if board.data.get('schema_version') == 2:
+      self.assertIn('xiaotai_media', cmake_text)
+      source = core_pipeline
+     else:
+      self.assertIn('platforms/beken/runtime/CMakeLists.txt', cmake_text)
+      source=bk
     else:
      component=project/'components/starter_media'
      cmake=(component/'CMakeLists.txt').read_text()
@@ -56,9 +63,28 @@ class MediaQueuePolicy(unittest.TestCase):
     self.assertIn(source.resolve(),replayed,
       'New adapter requires the same AI/live ingress, expiry and ownership replays')
     text=source.read_text()
-    self.assertIn('xiaotai_media_policy.h',text)
-    self.assertIn('xiaotai_media_overflow(',text)
-    self.assertIn('xiaotai_media_expired(',text)
+    if source == core_pipeline:
+     # 3.0 shared media pipeline enforces bounded playback overflow rejection,
+     # stop-deadline expiry, ownership guards, and registered host replays.
+     self.assertIn('XIAOTAI_FRAME_AGAIN', text)
+     self.assertIn('f->size > s->capacity - s->queued', text)
+     self.assertIn('if (in_sink()) return finish(XIAOTAI_FRAME_AGAIN);', text)
+     audio_text = core_audio.read_text()
+     self.assertIn('static bool expired(media_session_t *s)', audio_text)
+     self.assertIn('while (n && !expired(s))', audio_text)
+     self.assertIn('XIAOTAI_PLAYBACK_CONTINUOUS', audio_text)
+     self.assertIn('XIAOTAI_PLAYBACK_BURST', audio_text)
+     media_cmake = (ROOT/'core/media/CMakeLists.txt').read_text()
+     self.assertIn('src/pipeline.c', media_cmake)
+     self.assertIn('src/audio.c', media_cmake)
+     tests_cmake = (ROOT/'core/media/tests/CMakeLists.txt').read_text()
+     self.assertIn('core_media_pipeline', tests_cmake)
+     self.assertIn('core_media_diagnostics', tests_cmake)
+     self.assertIn('core_media_playback_rollback', tests_cmake)
+    else:
+     self.assertIn('xiaotai_media_policy.h',text)
+     self.assertIn('xiaotai_media_overflow(',text)
+     self.assertIn('xiaotai_media_expired(',text)
 
  def test_bk_h264_switches_capture_profiles_at_session_boundaries(self):
   from test_s3_product_regressions import run_c

@@ -78,9 +78,11 @@ assert (s3_stream["up_audio_streamid"], s3_stream["up_video_streamid"]) == (10, 
 assert s3_stream["down_audio_streamid"] == 14
 assert "down_video_streamid" not in s3_stream
 bk_source = (repo_root / "platforms/beken/runtime/src/xiaotai_platform_client.c").read_text()
-bk_config = (repo_root / "firmware/beken/bk7258/lckfb-bk7258-xiaotai/ap/CMakeLists.txt").read_text()
+bk_config = (repo_root / "firmware/beken/bk7258/mgkfb-bk7258-xiaotai/ap/CMakeLists.txt").read_text()
 bk_expression = re.search(r"static const char s_device_profile\[\] =\s*(.*?);", bk_source, re.S).group(1)
-for name, angle in re.findall(r"(XIAOTAI_(?:H5|VOIP)_CAMERA_ROTATION)=(\d+)", bk_config):
+bk_rotations = {"XIAOTAI_H5_CAMERA_ROTATION": "0", "XIAOTAI_VOIP_CAMERA_ROTATION": "0"}
+bk_rotations.update(re.findall(r"(XIAOTAI_(?:H5|VOIP)_CAMERA_ROTATION)=(\d+)", bk_config))
+for name, angle in bk_rotations.items():
     bk_expression = bk_expression.replace(f"XIAOTAI_STRINGIFY({name})", json.dumps(angle))
 bk_profile = decode(bk_expression)
 bk_stream = bk_profile["profiles"]["stream"]

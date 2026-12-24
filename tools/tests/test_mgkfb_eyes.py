@@ -14,14 +14,19 @@ ROOT=Path(__file__).resolve().parents[2]
 
 class DualEyes(unittest.TestCase):
     def test_native_source_selection_keeps_other_boards_isolated(self):
-        # Execute each native CMake entry, including target_sources added after
-        # component registration; a manifest alone cannot prove isolation.
-        for board, variant in (('lckfb-bk7258', ''), ('mgkfb-bk7258', '')):
-            with self.subTest(board=board, variant=variant), tempfile.TemporaryDirectory() as temp:
-                temp = Path(temp)
-                (temp/'xiaotai_build_identity.h').write_text('/* test identity */')
-                script = temp/'selection.cmake'
-                script.write_text('''
+        # lckfb-bk7258 migrated to the shared 3.0 project; mgkfb-bk7258 remains on its
+        # native CMake entry and must stay isolated from any lckfb board sources.
+        lckfb = next(b for b in load_boards(ROOT) if b.id == 'lckfb-bk7258')
+        self.assertEqual(lckfb.data['schema_version'], 2)
+        self.assertEqual(lckfb.project_dir, 'firmware/beken/app')
+        self.assertFalse((ROOT / 'firmware/beken/bk7258/lckfb-bk7258-xiaotai').exists())
+
+        board, variant = 'mgkfb-bk7258', ''
+        with self.subTest(board=board, variant=variant), tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            (temp/'xiaotai_build_identity.h').write_text('/* test identity */')
+            script = temp/'selection.cmake'
+            script.write_text('''
 function(set_property)
 endfunction()
 function(armino_component_register)
@@ -41,25 +46,22 @@ endfunction()
 function(add_prebuilt_library)
 endfunction()
 ''' + f'set(CMAKE_BINARY_DIR "{temp}/build")\n' +
-                    f'include("{ROOT}/firmware/beken/bk7258/{board}-xiaotai/ap/CMakeLists.txt")\n')
-                subprocess.run(['cmake', '-P', str(script)], check=True,
-                               capture_output=True, env={**os.environ,
-                               'XIAOTAI_BOARD_VARIANT': variant})
-                sources = (temp/'sources.txt').read_text().split(';')
-                names = [Path(s).name for s in sources]
-                self.assertTrue(all(Path(s).is_file() for s in sources))
-                self.assertEqual(len(sources), len(set(sources)))
-                eyes = board == 'mgkfb-bk7258'
-                for name in ('board_eyes.c', 'xiaotai_eyes_ui.c',
-                             'xiaotai_eyes.c', 'xiaotai_eye_text.c'):
-                    self.assertEqual(name in names, eyes, name)
-                legacy = board == 'lckfb-bk7258'
-                for name in ('xiaotai_ui.c', 'xiaotai_button.c', 'board_touch.c'):
-                    self.assertEqual(name in names, legacy, name)
-                self.assertEqual('xiaotai_key_input.c' in names, not legacy)
-                self.assertEqual('xiaotai_ui_assets.c' in names, legacy or eyes)
-                other = 'mgkfb' if legacy else 'lckfb'
-                self.assertFalse(any(f'/boards/{other}/' in s for s in sources))
+                f'include("{ROOT}/firmware/beken/bk7258/{board}-xiaotai/ap/CMakeLists.txt")\n')
+            subprocess.run(['cmake', '-P', str(script)], check=True,
+                           capture_output=True, env={**os.environ,
+                           'XIAOTAI_BOARD_VARIANT': variant})
+            sources = (temp/'sources.txt').read_text().split(';')
+            names = [Path(s).name for s in sources]
+            self.assertTrue(all(Path(s).is_file() for s in sources))
+            self.assertEqual(len(sources), len(set(sources)))
+            for name in ('board_eyes.c', 'xiaotai_eyes_ui.c',
+                         'xiaotai_eyes.c', 'xiaotai_eye_text.c'):
+                self.assertIn(name, names, name)
+            for name in ('xiaotai_ui.c', 'xiaotai_button.c', 'board_touch.c'):
+                self.assertNotIn(name, names, name)
+            self.assertIn('xiaotai_key_input.c', names)
+            self.assertIn('xiaotai_ui_assets.c', names)
+            self.assertFalse(any('/boards/lckfb/' in s for s in sources))
 
     def test_tag_raster_is_bounded_distinct_and_has_no_mouth(self):
         source=(ROOT/'product/src/xiaotai_eyes.c').read_text()

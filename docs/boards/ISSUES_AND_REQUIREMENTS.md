@@ -74,7 +74,7 @@ QVGA/15 fps/200 kbit/s。两个业务各自的高、低拥塞档位参数相同�
 | BK-03 | 功能需求 / 待验证 | 通讯录、表情包、首页/AI、配网详情等与 ESP 页面仍有差异；已实现的重置及绑定倒计时还需实板验证 | 完成第 6 节；重置在指定测试设备上验证取消、失败重试、成功后配网及重新绑定；PTT 持续按住时列表更新不打断发言 |
 | BK-04 | 证据补充 | PCB 照片与修订待归档；Flash 容量尚缺运行时器件识别证据 | 补实物照片、丝印及探针记录。8 MiB Flash / 16 MiB PSRAM 等构建配置不得冒充器件实测结论 |
 
-依据：[适配状态](../../firmware/beken/bk7258/lckfb-bk7258-xiaotai/PORT_STATUS.md)、
+依据：[适配状态](lckfb-bk7258/PORT_STATUS.md)、
 [开发板指南](lckfb-bk7258/README.md)、本次用户范围确认。
 
 ## 4. M5Stack CoreS3-Lite

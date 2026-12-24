@@ -7,7 +7,6 @@ from pathlib import Path
 from test_s3_product_regressions import ROOT, function, run_c
 
 ASSETS = ROOT / 'product/assets/icons/wechat_call'
-BK = ROOT / 'firmware/beken/bk7258/lckfb-bk7258-xiaotai'
 ESP = ROOT / 'platforms/esp-idf/components/starter_product/src/starter_product.c'
 
 class SharedUiIcons(unittest.TestCase):

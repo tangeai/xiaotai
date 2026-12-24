@@ -22,7 +22,7 @@ bash tools/check.sh
 
 ```bash
 python3 -m unittest tools.tests.test_product_core.ProductCoreTest.test_ai_protocol -v
-python3 firmware/beken/bk7258/lckfb-bk7258-xiaotai/tools/test_contract.py
+python3 platforms/beken/tools/test_analyze_runtime_log.py
 ```
 
 提交前仍须运行全量入口。文档修改不新增只校验文字的测试；应说明原有哪项行为测试或

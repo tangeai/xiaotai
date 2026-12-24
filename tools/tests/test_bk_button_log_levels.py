@@ -5,9 +5,6 @@ import unittest
 from test_s3_product_regressions import ROOT, function
 
 
-PROJECT = ROOT / 'firmware/beken/bk7258/lckfb-bk7258-xiaotai'
-
-
 class BKButtonLogLevels(unittest.TestCase):
     def test_expected_gestures_and_busy_ignores_are_debug(self):
         button = (ROOT / 'platforms/beken/runtime/src/xiaotai_button.c').read_text()

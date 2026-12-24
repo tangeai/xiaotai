@@ -145,7 +145,7 @@ S2 单击后稍候片刻，设备确认不是双击后执行操作；S1/S3 每�
 - Beken AVDK SMP `release/v3.1.1.10`，提交 `398cab28b938e69ba2071a597daf00845dd080b6`；[官方 SDK 源码](https://github.com/bekencorp/bk_avdk_smp/tree/release/v3.1.1.10)。
 - 编译主机：Linux 或 WSL2，安装 Git、Python 3、CMake 和 Ninja。
 - ARM GCC `10.3-2021.10`；[官方工具链下载目录](https://dl.bekencorp.com/tools/toolchain/arm/)，选择 `gcc-arm-none-eabi-10.3-2021.10-x86_64-linux.tar.bz2`。
-- TiRTC 库位于 `platforms/beken/third_party/tirtc`；编译器与库的二进制接口要求见[来源说明](../../../firmware/beken/bk7258/lckfb-bk7258-xiaotai/SOURCE_PROVENANCE.md)。
+- TiRTC 库位于 `platforms/beken/third_party/tirtc`；编译器与库的二进制接口要求见[来源说明](../lckfb-bk7258/SOURCE_PROVENANCE.md)。
 
 构建脚本默认从仓库的 `.tools/bk_avdk_smp-release-v3.1.1.10` 读取 SDK，
 从 `.tools/gcc-arm-none-eabi-10.3-2021.10/bin` 读取编译器。安装在其他位置时，

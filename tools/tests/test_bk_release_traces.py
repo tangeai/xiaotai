@@ -5,8 +5,6 @@ import tempfile
 import unittest
 from test_s3_product_regressions import ROOT, function, run_c
 
-PROJECT = ROOT / 'firmware/beken/bk7258/lckfb-bk7258-xiaotai'
-
 class BKReleaseTraces(unittest.TestCase):
     def test_heartbeat_profiles_preserve_delivery(self):
         fixture = ROOT / 'tools/tests/fixtures/bk_heartbeat/mb_ipc_task.c'

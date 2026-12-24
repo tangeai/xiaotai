@@ -9,7 +9,8 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-PROJECT = ROOT / "firmware/beken/bk7258/lckfb-bk7258-xiaotai"
+PROJECT = ROOT / "firmware/beken/app"
+TOOLS = ROOT / "platforms/beken/tools"
 SDK = ROOT / ".tools/bk_avdk_smp-release-v3.1.1.10"
 SDK_COMMIT = "398cab28b938e69ba2071a597daf00845dd080b6"
 TIRTC_SHA256 = "77b2b91c1d98cfd3035b61d3f453541deff0eacc3b7df34fada1d55abcc55478"
@@ -29,11 +30,11 @@ class BKSDKUpgradeTest(unittest.TestCase):
         self.assertIn("CRYPTO_VERSION=3.5.2", manifest)
         board = json.loads((ROOT / "boards/lckfb/bk7258/board.json").read_text())
         self.assertEqual("release/v3.1.1.10", board["sdk"]["version"])
-        self.assertIn("release/v3.1.1.10", (PROJECT / "ap/ap_main.c").read_text())
-        self.assertIn("release/v3.1.1.10", (PROJECT / "ap/tirtc_bk_probe.c").read_text())
+        self.assertEqual("firmware/beken/app", board["project_dir"])
         self.assertIn("bk_avdk_smp-release-v3.1.1.10", (PROJECT / "Makefile").read_text())
-        self.assertIn("bk_avdk_smp-release-v3.1.1.10", (ROOT / "platforms/beken/tools/build.sh").read_text())
-        setup = (PROJECT / "tools/setup_build_env.sh").read_text()
+        self.assertIn(SDK_COMMIT, (PROJECT / "tools/build.sh").read_text())
+        self.assertIn("bk_avdk_smp-release-v3.1.1.10", (TOOLS / "build.sh").read_text())
+        setup = (TOOLS / "setup_build_env.sh").read_text()
         self.assertIn(SDK_COMMIT, setup)
         self.assertIn("https://gitee.com/bekencorp/bk_avdk_smp.git", setup)
         self.assertIn('if [ ! -e "$sdk/.git" ]; then', setup)
@@ -50,7 +51,7 @@ class BKSDKUpgradeTest(unittest.TestCase):
         self.assertEqual(
             0,
             subprocess.run(
-                ["python3", str(PROJECT / "tools/doctor.py")],
+                ["python3", str(TOOLS / "doctor.py")],
                 env={**os.environ, "SDK_DIR": str(SDK)},
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,

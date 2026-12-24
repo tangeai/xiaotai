@@ -329,12 +329,23 @@ class Bk7258Schema(unittest.TestCase):
         del board["sdk_managed"]
         self.assertFalse(self.validator.is_valid(board))
 
-        # Legacy v1 BK7258 boards continue to validate and reject sdk_managed.
-        for legacy_path in ("boards/lckfb/bk7258/board.json", "boards/mgkfb/bk7258/board.json"):
-            legacy = read(ROOT / legacy_path)
-            self.validator.validate(legacy)
-            legacy["sdk_managed"] = self.lckfb["sdk_managed"]
-            self.assertFalse(self.validator.is_valid(legacy))
+        # Migrated LCKFB board manifest validates as v2 with sdk_managed and rejects wiring.
+        lckfb_live = read(ROOT / "boards/lckfb/bk7258/board.json")
+        self.assertEqual(lckfb_live["schema_version"], 2)
+        self.assertEqual(lckfb_live["project_dir"], "firmware/beken/app")
+        self.assertEqual(lckfb_live["sdk_managed"]["camera"]["rotation"], 1)
+        self.assertEqual(self.lckfb["sdk_managed"]["camera"]["rotation"], 1)
+        self.assertNotIn("rotation", self.mgkfb["sdk_managed"]["camera"])
+        self.validator.validate(lckfb_live)
+        bad_lckfb = copy.deepcopy(lckfb_live)
+        del bad_lckfb["sdk_managed"]
+        self.assertFalse(self.validator.is_valid(bad_lckfb))
+
+        # Legacy v1 MGKFB BK7258 board continues to validate and rejects sdk_managed.
+        legacy = read(ROOT / "boards/mgkfb/bk7258/board.json")
+        self.validator.validate(legacy)
+        legacy["sdk_managed"] = self.lckfb["sdk_managed"]
+        self.assertFalse(self.validator.is_valid(legacy))
 
         # ESP-IDF rejects sdk_managed; BK7258 v2 rejects ESP wiring.
         esp = read(ROOT / "boards/xmini/c3-v3-v3/board.json")
