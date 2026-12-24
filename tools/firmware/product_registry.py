@@ -11,6 +11,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from . import board_registry
+
 SCHEMA_VERSION = 2
 NAME_PATTERN = re.compile(r"^[a-z0-9]+(?:[_-][a-z0-9]+)*$")
 ID_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -173,8 +175,10 @@ def validate_product(
     return errors
 
 
-def resolve_product(data: dict[str, Any], board: dict[str, Any], registry: dict[str, Any]) -> dict[str, Any]:
+def resolve_product(data: dict[str, Any], board: dict[str, Any], registry: dict[str, Any], *,
+                    variant: str | None = None) -> dict[str, Any]:
     """两份清单都通过独立校验后生成装配视图，不改写输入。"""
+    board = board_registry.select_variant(board, variant)
     tier = board.get("tier")
     if not isinstance(tier, str) or tier not in TIER_ORDER:
         raise ValueError("P3 板清单必须声明 T1、T2 或 T3")
@@ -193,6 +197,8 @@ def resolve_product(data: dict[str, Any], board: dict[str, Any], registry: dict[
     content = ui.get("display_content")
     capable = display.get("full_ui_capable")
     if content == "full":
+        if ui["layout"] == "none":
+            raise ValueError("P5 interaction.display_content=full 不能使用 layout=none")
         if capable is not True or not {"display", "touch"} <= caps or ui["profile"] != "touch-full":
             raise ValueError("P5 interaction.display_content=full 需要 display、full_ui_capable=true、touch 和 touch-full")
     elif content is None and ui["profile"] == "touch-full" and capable is False:
@@ -218,7 +224,9 @@ def resolve_product(data: dict[str, Any], board: dict[str, Any], registry: dict[
     has_keys = "buttons" in caps
     if "keys" in board:
         has_keys = any(key["software_readable"] for key in board["keys"])
-    needs_voice = "touch" not in caps and not has_keys
+    # Only touch-full retains the touch input in the assembled product.
+    has_touch = ui["profile"] == "touch-full" and "touch" in caps
+    needs_voice = not has_touch and not has_keys
     ui.setdefault("voice_control", "display" not in caps or needs_voice)
     if needs_voice and not ui["voice_control"]:
         raise ValueError("P5 无触摸无按键时必须启用 voice_control")

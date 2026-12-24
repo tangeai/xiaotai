@@ -16,7 +16,7 @@ ESP-IDF 工程把它设成 PROJECT_VER，主机样例直接用头文件里的宏
 和清单改了忘记重新生成。两种模式都核对固件工程的 main 组件：它要的 3.0 组件必须都在生成的
 组件表里（可选的 TiRTC 后端除外），板子给不起的层 main 不能去要。
 
-  python tools/generate_3_0_config.py --board B --product P --out DIR [--check]
+  python tools/generate_3_0_config.py --board B [--variant NAME] --product P --out DIR [--check]
   python tools/generate_3_0_config.py --all [--check]    # 仓库里登记的全部目标
 
 只用 Python 标准库，Windows PowerShell 和 Linux/WSL 都能直接跑。"""
@@ -212,7 +212,8 @@ def validate_host_board(root: Path, path: Path, data: dict[str, Any]) -> None:
         raise ConfigError(str(exc)) from None
 
 
-def validate(root: Path, board_path: Path, product_path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+def validate(root: Path, board_path: Path, product_path: Path, *,
+             variant: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     board = read_json(board_path)
     product = read_json(product_path)
     if not isinstance(board, dict) or not isinstance(product, dict):
@@ -245,6 +246,7 @@ def validate(root: Path, board_path: Path, product_path: Path) -> tuple[dict[str
     if errors:
         raise ConfigError("产品清单不合格：\n  " + "\n  ".join(errors))
     try:
+        board = board_registry.select_variant(board, variant)
         return board, product_registry.resolve_product(product, board, registry)
     except ValueError as exc:
         raise ConfigError(f"产品与板不兼容：{exc}") from None
@@ -333,8 +335,9 @@ def standalone(board, board_path, product_path, root):
         or product_path.resolve() != (root / COMPANION).resolve())
 
 
-def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False) -> dict[str, bytes]:
-    board, product = validate(root, board_path, product_path)
+def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
+           variant: str | None = None) -> dict[str, bytes]:
+    board, product = validate(root, board_path, product_path, variant=variant)
     physical_board = board
     isolated = standalone(board, board_path, product_path, root)
     if isolated:
@@ -493,11 +496,11 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False) -> 
     return files
 
 
-def main_component_drift(root: Path, board_path: Path) -> list[str]:
+def main_component_drift(root: Path, board_path: Path, *, variant: str | None = None) -> list[str]:
     """工程 main 组件要求的 3.0 组件必须都在清单生成的组件表里：板子给不起的层，
     main 也不该去要（否则换板或改清单后只在编译期才炸）。没有 main/CMakeLists.txt
     的工程（主机样例）不查。"""
-    board = read_json(board_path)
+    board = board_registry.select_variant(read_json(board_path), variant)
     if "wiring" in board and not board_path.resolve().is_relative_to((root / "boards").resolve()):
         return []
     main = root / board["project_dir"] / "main" / "CMakeLists.txt"
@@ -512,10 +515,11 @@ def main_component_drift(root: Path, board_path: Path) -> list[str]:
             for name in sorted(required - allowed)]
 
 
-def run(root: Path, board: Path, product: Path, out: Path, check: bool, *, tirtc=False) -> list[str]:
+def run(root: Path, board: Path, product: Path, out: Path, check: bool, *, tirtc=False,
+        variant: str | None = None) -> list[str]:
     """生成或比对一个目标，返回不一致的说明（空表示一致或已写好）。"""
-    files = render(root, board, product, tirtc=tirtc)
-    drift = main_component_drift(root, board)
+    files = render(root, board, product, tirtc=tirtc, variant=variant)
+    drift = main_component_drift(root, board, variant=variant)
     for name, content in files.items():
         target = out / name
         if check:
@@ -540,6 +544,7 @@ def main(argv: list[str]) -> int:
                 stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description="小钛 3.0 清单驱动生成器")
     parser.add_argument("--board", type=Path)
+    parser.add_argument("--variant", help="选择板卡变体，省略时使用默认变体")
     parser.add_argument("--product", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--all", action="store_true", help="处理仓库里登记的全部目标")
@@ -548,6 +553,8 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     root = args.root.resolve()
     if args.all:
+        if args.variant is not None:
+            parser.error("--variant 只能用于单板生成")
         jobs = [(root / b, root / p, root / o) for b, p, o in TARGETS]
     elif args.board and args.product and args.out:
         jobs = [(args.board, args.product, args.out)]
@@ -557,7 +564,7 @@ def main(argv: list[str]) -> int:
     for board, product, out in jobs:
         label = f"{board.parent.name} + {product.parent.name}"
         try:
-            drift = run(root, board, product, out, args.check)
+            drift = run(root, board, product, out, args.check, variant=args.variant)
         except ConfigError as exc:
             print(f"FAIL {label}: {exc}")
             failed += 1

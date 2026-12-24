@@ -140,6 +140,40 @@ class ProductRegistryTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "P5.*interaction"):
                     resolve_product(dict(PRODUCT, interaction=ui), board, REGISTRY)
 
+    def test_voice_fallback_uses_selected_profile_inputs(self):
+        board = dict(SCREEN_BOARD, keys=[])
+        for profile in ("display-key", "headless-key", "touch-full"):
+            with self.subTest(profile=profile):
+                ui = {"profile": profile, "layout": "none" if profile == "headless-key" else "compact",
+                      "voice_control": False}
+                product = dict(PRODUCT, interaction=ui)
+                if profile != "touch-full":
+                    with self.assertRaisesRegex(ValueError, "voice_control"):
+                        resolve_product(product, board, REGISTRY)
+                keyed = dict(board, keys=[{"name": "main", "role": "user", "software_readable": True}])
+                effective = resolve_product(product, keyed if profile != "touch-full" else board, REGISTRY)
+                self.assertFalse(effective["interaction"]["voice_control"])
+
+    def test_full_content_requires_visible_layout(self):
+        board = dict(SCREEN_BOARD, peripherals={"display": {"full_ui_capable": True}})
+        ui = dict(PRODUCT["interaction"], display_content="full", layout="none")
+        with self.assertRaisesRegex(ValueError, "P5.*layout"):
+            resolve_product(dict(PRODUCT, interaction=ui), board, REGISTRY)
+
+    def test_resolver_honours_default_and_selected_variant(self):
+        display = {"presence": "required", "kind": "color-lcd", "full_ui_capable": True}
+        board = dict(SCREEN_BOARD, peripherals={"display": display}, variants=[
+            {"name": "standard", "default": False},
+            {"name": "small", "default": True, "peripherals": {"display": dict(display, full_ui_capable=False)}},
+        ])
+        product = dict(PRODUCT, interaction=dict(PRODUCT["interaction"], display_content="full"))
+        original = copy.deepcopy(board)
+        with self.assertRaisesRegex(ValueError, "P5.*full_ui_capable"):
+            resolve_product(product, board, REGISTRY)
+        self.assertEqual(resolve_product(product, board, REGISTRY, variant="standard")["interaction"]["display_content"],
+                         "full")
+        self.assertEqual(board, original)
+
     def test_declared_hardware_only_keys_require_voice_without_touch(self):
         for keys in ([], [{"name": "reset", "role": "system", "software_readable": False}]):
             board = dict(OLED_BOARD, keys=keys)

@@ -112,6 +112,21 @@ class BoardCapabilityTests(unittest.TestCase):
         display.update(count=65536, full_ui_capable=True)
         self.validate(data)
 
+    def test_readable_keys_must_fit_every_unwired_variant(self):
+        self.board["keys"] = [{"name": name, "role": "user", "software_readable": True}
+                              for name in ("main", "ptt")]
+        self.board["peripherals"]["buttons"]["count"] = 2
+        variant = {"name": "small", "default": False, "peripherals": {}}
+        self.board["variants"].append(variant)
+        for buttons in ({"presence": "absent"}, {"presence": "optional", "count": 1}):
+            with self.subTest(buttons=buttons):
+                variant["peripherals"]["buttons"] = buttons
+                with self.assertRaisesRegex(gen.board_registry.ManifestError, "small.*keys") as caught:
+                    self.validate(self.board)
+                self.assertEqual(caught.exception.path, "/variants/1/peripherals/buttons")
+        variant["peripherals"]["buttons"] = {"presence": "required", "count": 2}
+        self.validate(self.board)
+
     def test_readable_key_overflow_has_json_pointer(self):
         if find_spec("jsonschema") is None:
             self.skipTest("strict contract tests require jsonschema >= 4.10")
@@ -305,6 +320,23 @@ class WiringTests(unittest.TestCase):
     def manifest(self, board):
         self.path.write_text(json.dumps(board), encoding="utf-8")
         return self.path
+
+    def test_pruned_touch_requires_voice_when_no_keys_remain(self):
+        board = dict(gen.read_json(P4_BOARD), keys=[])
+        path = self.manifest(board)
+        product = self.path.with_name("product.json")
+        for profile, layout in (("display-key", "compact"), ("headless-key", "none")):
+            with self.subTest(profile=profile):
+                ui = {"profile": profile, "layout": layout}
+                product.write_text(json.dumps(dict(HOST_PRODUCT, interaction=ui)))
+                files = gen.render(REPO, path, product)
+                header = files[gen.HEADER_NAME].decode()
+                self.assertNotIn("XIAOTAI_NEED_TOUCH", header)
+                self.assertRegex(header, r"XIAOTAI_PRODUCT_VOICE_CONTROL\s+1\b")
+                ui["voice_control"] = False
+                product.write_text(json.dumps(dict(HOST_PRODUCT, interaction=ui)))
+                with self.assertRaisesRegex(gen.ConfigError, "P5.*voice_control"):
+                    gen.render(REPO, path, product)
 
     def test_screen_defaults_and_explicit_capacity(self):
         self.board["keys"] = []
@@ -721,6 +753,46 @@ class Negatives(unittest.TestCase):
         self.assertIn("XIAOTAI_PRODUCT_RING_TIMEOUT_S 20", header)
         cmake = (self.out / gen.CMAKE_NAME).read_text(encoding="utf-8")
         self.assertNotIn("xiaotai_hal\n", cmake)
+
+    def test_variant_display_drives_validation_and_generated_flags(self):
+        board = copy.deepcopy(HOST_BOARD)
+        display = board["peripherals"]["display"]
+        display["full_ui_capable"] = True
+        board["variants"] = [
+            {"name": "standard", "default": False},
+            {"name": "small", "default": True, "peripherals": {
+                "display": dict(display, count=2, full_ui_capable=False)}},
+        ]
+        ui = dict(HOST_PRODUCT["interaction"], display_content="full")
+        product = dict(HOST_PRODUCT, interaction=ui)
+        self.assertIn("full_ui_capable", self.rejected(board, product))
+        args = ["--root", str(self.root), "--board", str(self.board),
+                "--product", str(self.product), "--out", str(self.out)]
+        self.assertEqual(quiet_main(args + ["--variant", "standard"])[0], 0)
+        header = (self.out / gen.HEADER_NAME).read_text()
+        self.assertRegex(header, r"XIAOTAI_BOARD_DISPLAY_COUNT\s+1\b")
+        self.assertRegex(header, r"XIAOTAI_BOARD_FULL_UI_CAPABLE\s+1\b")
+        self.assertIn("full_ui_capable", quiet_main(args + ["--variant", "small"])[1])
+        self.assertIn("unknown variant", quiet_main(args + ["--variant", "missing"])[1])
+        ui["display_content"] = "eyes"
+        self.write(board, product)
+        header = gen.render(self.root, self.board, self.product)[gen.HEADER_NAME].decode()
+        self.assertRegex(header, r"XIAOTAI_BOARD_DISPLAY_COUNT\s+2\b")
+        self.assertRegex(header, r"XIAOTAI_BOARD_FULL_UI_CAPABLE\s+0\b")
+
+    def test_absent_variant_inputs_do_not_leak_into_config(self):
+        board = copy.deepcopy(HOST_BOARD)
+        board["variants"][0]["peripherals"] = {
+            name: {"presence": "absent"} for name in ("buttons", "touch", "display")
+        }
+        board["keys"] = [{"name": "main", "role": "user", "software_readable": True}]
+        self.assertIn("keys", self.rejected(board=board))
+        del board["keys"]
+        self.write(board, HOST_PRODUCT)
+        header = gen.render(self.root, self.board, self.product)[gen.HEADER_NAME].decode()
+        self.assertRegex(header, r"XIAOTAI_BOARD_DISPLAY_COUNT\s+0\b")
+        self.assertRegex(header, r'XIAOTAI_PRODUCT_INTERACTION\s+"headless-key"')
+        self.assertNotRegex(header, "XIAOTAI_NEED_(KEY|DISPLAY|TOUCH)")
 
     def test_version_and_build_number(self):
         for text, build in (("3.0.0-dev", 0), ("3.0.0-rc.2", 2), ("3.0.0", 1000), ("12.34.5-rc.100", 100)):

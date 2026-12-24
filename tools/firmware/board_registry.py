@@ -238,6 +238,36 @@ def _validate_keys(data: dict[str, Any], capabilities: set[str]) -> None:
         raise ManifestError(f"{readable} readable keys exceed wired buttons ({wired})", "/keys")
 
 
+def _variant_board(data: dict[str, Any], item: dict[str, Any], index: int) -> dict[str, Any]:
+    """A variant replaces whole peripheral descriptors, leaving other devices intact."""
+    overrides = item.get("peripherals", {})
+    _validate_peripherals(overrides, set(data["capabilities"]), None)
+    absent = {name for name, spec in overrides.items() if spec["presence"] == "absent"}
+    caps = [cap for cap in data["capabilities"] if absent.isdisjoint(CAPABILITY_PERIPHERALS.get(cap, ()))]
+    board = {**data, "capabilities": caps, "peripherals": {**data["peripherals"], **overrides},
+             "variants": [{"name": item["name"], "default": True}]}
+    if "buttons" in overrides and "keys" in board:
+        try:
+            _validate_keys(board, set(caps))
+        except ManifestError as exc:
+            raise ManifestError(f"variant {item['name']}: {exc}", f"/variants/{index}/peripherals/buttons") from None
+    return board
+
+
+def select_variant(data: dict[str, Any], variant: str | None = None) -> dict[str, Any]:
+    """Resolve one validated board before checking the product or generating config."""
+    variants = data.get("variants", [])
+    if not variants and variant is None:
+        return data
+    for index, item in enumerate(variants):
+        selected = item["default"] if variant is None else item["name"] == variant
+        if selected:
+            if len(variants) == 1 and "peripherals" not in item:
+                return data
+            return _variant_board(data, item, index)
+    raise ManifestError(f"unknown variant {variant!r}", "/variants")
+
+
 def _validate_schema2_hardware(data: dict[str, Any], capabilities: set[str]) -> None:
     tier = data["tier"]
     if not isinstance(tier, str) or tier not in TIERS:
@@ -248,6 +278,14 @@ def _validate_schema2_hardware(data: dict[str, Any], capabilities: set[str]) -> 
     _validate_peripherals(peripherals, capabilities, None)
     if "keys" in data:
         _validate_keys(data, capabilities)
+    # Top-level keys are common to all variants. Check even the non-default
+    # variants here so strict single-file validation and generation agree.
+    variants = _require_type(data, "variants", list)
+    for index, item in enumerate(variants):
+        if not isinstance(item, dict) or not {"name", "default"} <= item.keys():
+            raise ManifestError("each variant requires default, name", f"/variants/{index}")
+        if "peripherals" in item:
+            _variant_board(data, item, index)
     present = {name for name, device in peripherals.items() if device["presence"] != "absent"}
     for capability, names in CAPABILITY_PERIPHERALS.items():
         missing = [name for name in names if name not in present]
@@ -379,8 +417,6 @@ def validate_manifest(
         if not isinstance(variant["default"], bool):
             raise ManifestError("variant default must be boolean")
         if version == 2:
-            if "peripherals" in variant:
-                _validate_peripherals(variant["peripherals"], set(capabilities), None)
             variant_names.append(name)
             default_count += int(variant["default"])
             continue

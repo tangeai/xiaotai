@@ -19,7 +19,7 @@
 - 用户键的 `role` 填 `user`，`software_readable` 必须为 `true`。可用名称为 `main`、`vol_up`、`vol_down`、`ptt`、`call`、`aux1`、`aux2`。
 - 系统键 `boot`、`power`、`reset` 的 `role` 填 `system`。只有软件可读的 `boot` 或 `power` 可加 `"as": "main"`。主键来源最多一个，物理键名不能重复。`reset` 只复位，必须填 `"software_readable": false`。
 - 每个可读键占用一路输入，兼任主键只计一次，不可读键不占用。可读键数不能超过 `peripherals.buttons.count` 或实际接线数。检查 ESP 的 `wiring.devices.buttons.pin` 或 SDK 托管的 `sdk_managed.buttons`。标准键名独立于接线角色，保留原有的 `volume_up`、`volume_down` 等角色字符串。
-- 未声明的标准键无响应，界面与 Web 不应提示用户使用。旧清单省略 `keys` 时沿用原有输入能力判定。明确写 `keys: []` 或只列硬件不可读键，且无触摸时，必须启用语音控制并提供音频输入输出。实机另需确认语音唤醒入口。
+- 未声明的标准键无响应，界面与 Web 不应提示用户使用。旧清单省略 `keys` 时沿用原有输入能力判定。如果写了 `keys: []` 或只列不可读键，且产品没有保留触摸输入，就必须启用语音控制并提供音频输入输出。即使装有触摸屏，`display-key` 和 `headless-key` 也会裁掉触摸输入。实机另需确认语音唤醒入口。
 
 ### 怎样选交互档和布局
 
@@ -34,7 +34,7 @@
 | 无屏有键 | 无屏 | 无 | `headless-key` | `none`，按键与语音操作 |
 | 无屏纯语音 | 无屏 | 无 | `headless-key` | `none`，开启语音控制 |
 
-显式选择 `full` 必须同时具备屏幕、`full_ui_capable: true`、触摸和 `touch-full` 交互档。明确受限的屏幕不能直接选用默认完整菜单。若有触摸，可在 `touch-full` 下显式选择 `status`、`eyes` 或 `custom`。这些画面均需要屏幕。无屏时选择 `headless-key`、布局 `none` 和内容 `none`。
+显式选择 `full` 必须同时具备屏幕、`full_ui_capable: true`、触摸和 `touch-full` 交互档，布局须选 `large` 或 `compact`。明确受限的屏幕不能直接选用默认完整菜单。若有触摸，可在 `touch-full` 下显式选择 `status`、`eyes` 或 `custom`。这些画面均需要屏幕。无屏时选择 `headless-key`、布局 `none` 和内容 `none`。
 
 旧产品省略显示内容时，交互档沿用偏好解析。无屏自动选 `headless-key` 和 `none` 布局。有屏、未声明完整界面能力且无触摸时，`touch-full` 回退到 `display-key`。单色 OLED、宽高任一小于 400 像素或尺寸不全时，`large` 布局回退到 `compact`，只调整控件与字体大小。
 
@@ -653,6 +653,8 @@ python3 tools/generate_3_0_config.py --board "$board" --product "$product" --out
 ```
 
 第一条命令成功时输出 `[]`。生成器会先检查板卡和产品能否组合，`--check` 会逐字节比对生成结果。变更配置后先重新生成，再比对。
+
+单板生成默认使用板卡的默认变体。要选其他变体，请在生成和比对时都加上 `--variant <名称>`。变体中的每项外设描述会整体替换顶层的同名描述，未列出的外设沿用顶层配置。顶层 `keys` 由所有变体共用，可读键数必须符合每个变体的按键规格。
 
 | 现象 | 处理方法 |
 |---|---|
