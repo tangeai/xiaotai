@@ -7,12 +7,17 @@ package by its path on the TiRTC release site with its SHA-256, and each
 archive the official ESP-IDF component repository publishes ("components")
 by its file paths at one fixed commit, each with its SHA-256. A build
 downloads them into a folder git ignores and keeps them only when the hashes
-match. "development" registers publisher CI archives separately. These can
-be checked by explicit ID, but never selected by ESP-IDF or fetched for a release.
+match. "development" registers publisher CI archives separately. "vendored"
+registers 2.1 in-repo migration artifacts (such as BK7258) with per-file
+SHA-256 and ABI metadata until a verifiable upstream release archive is
+available. Neither development nor vendored entries are selected by ESP-IDF or
+fetched for a release.
 
-    python3 tools/tirtc_sources.py check                  # manifest rules
+    python3 tools/tirtc_sources.py check                  # manifest rules & vendored files
     python3 tools/tirtc_sources.py url jl701n-nano-mini-ci  # development only
     python3 tools/tirtc_sources.py verify jl701n-nano-mini-ci FILE.tgz
+    python3 tools/tirtc_sources.py locate bk7258-avdk3.1.1.10-mini [--json]
+    python3 tools/tirtc_sources.py verify bk7258-avdk3.1.1.10-mini DIR
     python3 tools/tirtc_sources.py url esp32s3-idf6.0     # download address
     python3 tools/tirtc_sources.py verify esp32s3-idf6.0 FILE.tgz
     python3 tools/tirtc_sources.py fetch esp32s3-idf6.0 --dest tirtc-sdk
@@ -43,15 +48,44 @@ PACKAGE_FIELDS = {"id", "version", "chip", "system", "toolchain", "idf_versions"
 COMPONENT_FIELDS = {"id", "version", "chip", "system", "toolchain", "idf_versions", "commit", "contract", "package",
                     "package_sha256", "abi", "libc", "files"}
 ABI_FIELDS = {"static_semaphore", "static_task", "tick", "time", "semaphore_alignment", "freertos_hz"}
-TOP_FIELDS = {"schema", "release", "component", "rule", "packages", "components", "development", "missing"}
+VENDORED_FIELDS = {"id", "status", "version", "chip", "platform", "system", "sdk_version", "sdk_commit", "toolchain",
+                   "variant", "source_package", "upstream_archive_url", "upstream_archive_sha256", "origin_path",
+                   "abi", "capabilities", "files"}
+VENDORED_ABI_FIELDS = {"arch", "cpu", "abi", "float_abi", "fpu", "target_rtos", "libc"}
+VENDORED_CAP_FIELDS = {"jitter_buffer", "https", "dtls", "sctp", "p2p"}
+VENDORED_REQUIRED_FILES = {"lib/libTiRTC.a", "manifest/build-info.env",
+                           "include/tirtc/tiRTC.h", "include/tirtc/basedef.h"}
+TOP_FIELDS = {"schema", "release", "component", "rule", "packages", "components", "development", "vendored", "missing"}
 SHA_RE = re.compile(r"[0-9a-f]{64}")
 PATH_RE = re.compile(r"[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+")
+SINGLE_FILE_RE = re.compile(r"[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*")
 MISSING_FIELDS = {"chip", "system", "reason"}
 BINARY_SUFFIXES = {".a", ".so", ".lib", ".dll", ".dylib", ".tgz", ".zip", ".tar", ".gz"}
 
 
 class SourceError(ValueError):
     pass
+
+
+def _safe_rel_path(value, *, require_subdir=False):
+    if not isinstance(value, str):
+        return False
+    pattern = PATH_RE if require_subdir else SINGLE_FILE_RE
+    if not pattern.fullmatch(value):
+        return False
+    return not any(part in ("", ".", "..") for part in value.split("/"))
+
+
+def _ensure_within(path, base, label):
+    resolved_base = Path(base).resolve()
+    resolved_path = Path(path).resolve()
+    try:
+        rel = resolved_path.relative_to(resolved_base)
+    except ValueError as error:
+        raise SourceError(f"{label}: {path} resolves outside {resolved_base}") from error
+    if not rel.parts:
+        raise SourceError(f"{label}: {path} must stay strictly inside {resolved_base}")
+    return resolved_path
 
 
 def load(path=MANIFEST):
@@ -82,6 +116,53 @@ def validate_development(entry):
     for digest in (entry["sha256"], *members.values()):
         if not isinstance(digest, str) or not SHA_RE.fullmatch(digest):
             raise SourceError("development sha256 must be 64 lowercase hex digits")
+
+
+def validate_vendored(entry):
+    """Validate an in-repo 2.1 vendored migration entry (e.g. BK7258)."""
+    if not isinstance(entry, dict) or entry.keys() != VENDORED_FIELDS:
+        raise SourceError(f"vendored fields must be {sorted(VENDORED_FIELDS)}: {entry.get('id') if isinstance(entry, dict) else entry}")
+    entry_id = entry["id"]
+    if entry["status"] != "vendored-migration":
+        raise SourceError(f"{entry_id}: vendored status must be 'vendored-migration'")
+    for key in ("id", "chip", "platform", "system", "sdk_version", "toolchain", "source_package"):
+        if not isinstance(entry[key], str) or not entry[key].strip():
+            raise SourceError(f"{entry_id}: {key} must be a non-empty string")
+    if not isinstance(entry["version"], str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", entry["version"]):
+        raise SourceError(f"{entry_id}: version must be x.y.z")
+    if entry["variant"] not in ("mini", "standard"):
+        raise SourceError(f"{entry_id}: variant must be mini or standard")
+    if not isinstance(entry["sdk_commit"], str) or not re.fullmatch(r"[0-9a-f]{40}", entry["sdk_commit"]):
+        raise SourceError(f"{entry_id}: sdk_commit must be a full 40-digit commit")
+    if entry["upstream_archive_url"] is not None:
+        raise SourceError(f"{entry_id}: vendored upstream_archive_url must be null (unverified URLs are forbidden)")
+    if entry["upstream_archive_sha256"] is not None:
+        raise SourceError(f"{entry_id}: vendored upstream_archive_sha256 must be null (never substitute library hash)")
+    origin = entry["origin_path"]
+    if not _safe_rel_path(origin, require_subdir=True) or origin == "net/rtc" or origin.startswith("net/rtc/"):
+        raise SourceError(f"{entry_id}: origin_path must be a relative path outside net/rtc/")
+    abi = entry["abi"]
+    if not isinstance(abi, dict) or abi.keys() != VENDORED_ABI_FIELDS or not all(
+        isinstance(v, str) and v.strip() for v in abi.values()
+    ):
+        raise SourceError(f"{entry_id}: abi must provide non-empty {sorted(VENDORED_ABI_FIELDS)}")
+    if entry["chip"] == "bk7258":
+        if (abi["arch"] != "arm" or abi["cpu"] != "cortex-m33"
+                or abi["abi"] != "eabi-hard-float" or abi["float_abi"] != "hard"):
+            raise SourceError(f"{entry_id}: bk7258 abi must be ARM Cortex-M33 hard-float (eabi-hard-float)")
+    caps = entry["capabilities"]
+    if not isinstance(caps, dict) or caps.keys() != VENDORED_CAP_FIELDS or not all(
+        isinstance(v, bool) for v in caps.values()
+    ):
+        raise SourceError(f"{entry_id}: capabilities must provide booleans {sorted(VENDORED_CAP_FIELDS)}")
+    files = entry["files"]
+    if not isinstance(files, dict) or not VENDORED_REQUIRED_FILES.issubset(files.keys()):
+        raise SourceError(f"{entry_id}: files must include {sorted(VENDORED_REQUIRED_FILES)}")
+    for rel_path, digest in files.items():
+        if not _safe_rel_path(rel_path):
+            raise SourceError(f"{entry_id}: invalid vendored file path {rel_path}")
+        if not isinstance(digest, str) or not SHA_RE.fullmatch(digest):
+            raise SourceError(f"{entry_id}: {rel_path} sha256 must be 64 lowercase hex digits")
 
 
 def validate(data):
@@ -138,6 +219,14 @@ def validate(data):
         if entry["id"] in ids:
             raise SourceError(f"duplicate package {entry['id']}")
         ids.add(entry["id"])
+    vendored = data.get("vendored", [])
+    if not isinstance(vendored, list):
+        raise SourceError("vendored must be a list")
+    for entry in vendored:
+        validate_vendored(entry)
+        if entry["id"] in ids:
+            raise SourceError(f"duplicate package {entry['id']}")
+        ids.add(entry["id"])
     for gap in data.get("missing", []):
         if set(gap) != MISSING_FIELDS:
             raise SourceError(f"missing entries need {sorted(MISSING_FIELDS)}")
@@ -146,26 +235,40 @@ def validate(data):
 
 
 def entries(data):
-    """Release entries only. Development builds must be requested by explicit ID."""
+    """Release entries only. Development and vendored builds must be requested by explicit ID."""
     return list(data.get("packages", [])) + list(data.get("components", []))
 
 
+def is_vendored(entry):
+    return "origin_path" in entry
+
+
 def is_development(entry):
-    return "members" in entry
+    return "members" in entry and not is_vendored(entry)
 
 
 def is_component(entry):
-    return "files" in entry
+    return "files" in entry and not is_vendored(entry)
 
 
 def package(data, package_id):
-    for entry in entries(data) + data.get("development", []):
+    for entry in entries(data) + data.get("development", []) + data.get("vendored", []):
         if entry["id"] == package_id:
             return entry
     raise SourceError(f"no official TiRTC package {package_id}")
 
 
+def find_vendored(data, target):
+    """Locate a vendored entry by exact ID or chip name."""
+    for entry in data.get("vendored", []):
+        if entry["id"] == target or entry["chip"] == target:
+            return entry
+    raise SourceError(f"no vendored TiRTC entry for {target}")
+
+
 def url(data, entry):
+    if is_vendored(entry):
+        raise SourceError(f"{entry['id']}: vendored migration artifact has no verified upstream URL")
     if is_development(entry):
         return entry["url"]
     if is_component(entry):
@@ -200,7 +303,7 @@ def sha256(path):
         return stream_sha256(stream)
 
 
-def verify_build_info(entry, content):
+def parse_build_info(content):
     if len(content) > 16384:
         raise SourceError("oversized build-info.env")
     contract = {}
@@ -211,6 +314,11 @@ def verify_build_info(entry, content):
         if not sep or key in contract:
             raise SourceError("invalid build-info.env")
         contract[key] = value
+    return contract
+
+
+def verify_build_info(entry, content):
+    contract = parse_build_info(content)
     compiler, version = entry["toolchain"].split()
     required = {"SDK_NAME": "TiRTC-Nano", "SDK_VERSION": entry["build"], "TARGET": "byle-jl701n-ace86s",
                 "VARIANT": entry["variant"], "ABI": entry["abi"], "TARGET_OS": entry["system"],
@@ -219,6 +327,64 @@ def verify_build_info(entry, content):
     for key, value in required.items():
         if contract.get(key) != value:
             raise SourceError(f"build-info.env: missing or incompatible {key}")
+
+
+def verify_vendored_build_info(entry, content):
+    contract = parse_build_info(content)
+    required = {
+        "SDK_NAME": "TiRTC-Nano",
+        "SDK_VERSION": f"v{entry['version']}",
+        "TARGET": f"{entry['platform']}-{entry['chip']}",
+        "VARIANT": entry["variant"],
+        "ARCH": entry["abi"]["arch"],
+        "ABI": entry["abi"]["abi"],
+        "TARGET_RTOS": entry["abi"]["target_rtos"],
+        "LIBC": entry["abi"]["libc"],
+        "P2P": "enabled" if entry["capabilities"]["p2p"] else "disabled",
+        "SCTP": "enabled" if entry["capabilities"]["sctp"] else "disabled",
+        "DTLS": "enabled" if entry["capabilities"]["dtls"] else "disabled",
+        "SSL": "enabled" if entry["capabilities"]["https"] else "disabled",
+    }
+    for key, value in required.items():
+        if contract.get(key) != value:
+            raise SourceError(f"{entry['id']}: build-info.env missing or incompatible {key}")
+    sdk_ver = contract.get("BUILD_PLATFORM_SDK_VERSION", "")
+    if entry["sdk_commit"][:8] not in sdk_ver:
+        raise SourceError(f"{entry['id']}: build-info.env BUILD_PLATFORM_SDK_VERSION does not match {entry['sdk_commit'][:8]}")
+
+
+def verify_vendored(entry, directory, root=None):
+    base = Path(directory).resolve()
+    if root is not None:
+        resolved_root = Path(root).resolve()
+        base = _ensure_within(directory, resolved_root, f"{entry['id']} vendored directory")
+        net_rtc = (resolved_root / "net/rtc").resolve()
+        if base == net_rtc or net_rtc in base.parents:
+            raise SourceError(f"{entry['id']}: vendored directory resolves inside net/rtc/")
+    if not base.is_dir():
+        raise SourceError(f"{base}: vendored directory missing")
+    for rel_path, expected in entry["files"].items():
+        if not _safe_rel_path(rel_path):
+            raise SourceError(f"{entry['id']}: invalid vendored file path {rel_path}")
+        candidate = base / rel_path
+        resolved_file = _ensure_within(candidate, base, f"{entry['id']}: {rel_path}")
+        if not resolved_file.is_file():
+            raise SourceError(f"{candidate}: missing")
+        actual = sha256(resolved_file)
+        if actual != expected:
+            raise SourceError(f"{candidate}: SHA-256 {actual} does not match pinned {expected}")
+    info_path = _ensure_within(base / "manifest/build-info.env", base, f"{entry['id']}: manifest/build-info.env")
+    verify_vendored_build_info(entry, info_path.read_bytes())
+    return base
+
+
+def check_vendored(data, root=ROOT):
+    resolved_root = Path(root).resolve()
+    for entry in data.get("vendored", []):
+        origin = entry.get("origin_path")
+        if not _safe_rel_path(origin, require_subdir=True):
+            raise SourceError(f"{entry.get('id')}: invalid vendored origin_path {origin}")
+        verify_vendored(entry, resolved_root / origin, root=resolved_root)
 
 
 def verify_development(entry, archive):
@@ -252,7 +418,10 @@ def verify_development(entry, archive):
         raise SourceError(f"missing CI archive members: {sorted(missing)}")
 
 
-def verify(entry, archive):
+def verify(entry, archive, root=None):
+    if is_vendored(entry):
+        verify_vendored(entry, archive, root=root)
+        return
     if is_component(entry):
         for dest, item in entry["files"].items():
             path = Path(archive) / dest
@@ -297,6 +466,8 @@ def download(address, target, expected):
 
 
 def fetch(data, entry, dest):
+    if is_vendored(entry):
+        raise SourceError(f"{entry['id']}: vendored migration artifact cannot be fetched; verify {entry['origin_path']} locally")
     if is_development(entry):
         raise SourceError("development only: use url and verify explicitly, not release fetch")
     if is_component(entry):
@@ -326,31 +497,50 @@ def fetch(data, entry, dest):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--manifest", default=str(MANIFEST))
+    parser.add_argument("--root", default=str(ROOT))
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("check")
     sub.add_parser("url").add_argument("package")
     v = sub.add_parser("verify"); v.add_argument("package"); v.add_argument("archive")
     f = sub.add_parser("fetch"); f.add_argument("package"); f.add_argument("--dest", default=str(ROOT / "tirtc-sdk"))
     n = sub.add_parser("find"); n.add_argument("chip"); n.add_argument("idf")
+    loc = sub.add_parser("locate"); loc.add_argument("target"); loc.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     try:
+        root = Path(args.root).resolve()
         data = load(args.manifest)
         if args.command == "check":
-            binaries = tracked_binaries()
+            binaries = tracked_binaries(root)
             if binaries:
                 raise SourceError("TiRTC binaries must not be in the repository: " + ", ".join(map(str, binaries)))
+            check_vendored(data, root=root)
             print(f"OK: {len(data['packages'])} official TiRTC packages, {len(data.get('components', []))} from the "
                   f"official component, {len(data.get('missing', []))} missing"
-                  + (f", {len(data['development'])} development only" if data.get("development") else ""))
+                  + (f", {len(data['development'])} development only" if data.get("development") else "")
+                  + (f", {len(data['vendored'])} vendored migration" if data.get("vendored") else ""))
         elif args.command == "url":
             print(url(data, package(data, args.package)))
         elif args.command == "verify":
             entry = package(data, args.package)
-            verify(entry, args.archive)
-            print("OK: development only, archive and member SHA-256 verified"
-                  if is_development(entry) else "OK: matches the official SHA-256")
+            verify(entry, args.archive, root=root if is_vendored(entry) else None)
+            if is_vendored(entry):
+                print("OK: vendored migration artifact files, SHA-256 and build-info.env verified")
+            elif is_development(entry):
+                print("OK: development only, archive and member SHA-256 verified")
+            else:
+                print("OK: matches the official SHA-256")
         elif args.command == "fetch":
             print(fetch(data, package(data, args.package), args.dest))
+        elif args.command == "locate":
+            entry = find_vendored(data, args.target)
+            origin = entry.get("origin_path")
+            if not _safe_rel_path(origin, require_subdir=True):
+                raise SourceError(f"{entry['id']}: invalid vendored origin_path {origin}")
+            folder = verify_vendored(entry, root / origin, root=root)
+            if args.json:
+                print(json.dumps({**entry, "resolved_dir": str(folder)}, ensure_ascii=False, indent=2))
+            else:
+                print(f"{entry['id']} {entry['version']} {entry['origin_path']}")
         else:
             entry, gap = find(data, args.chip, args.idf)
             if entry:

@@ -33,3 +33,16 @@ Voicute 本地参考源码提交：`61e76c5a12ac33da0def7bceba2e07228ad03e63`。
 用 `python3 tools/tirtc_sources.py url jl701n-nano-mini-ci` 查询地址，下载原包到仓库外。
 用 `python3 tools/tirtc_sources.py verify jl701n-nano-mini-ci <原包路径>` 核对整包、库、头文件及构建信息。
 `check` 仅检查清单和仓库中的二进制文件。ESP-IDF 选包和正式下载流程不会选中此测试包。
+
+## BK7258 迁移登记包
+
+[来源清单](net/rtc/sources.json) 的 `vendored` 单独登记 BK7258 的 TiRTC-Nano 2.6.3 mini（条目 `bk7258-avdk3.1.1.10-mini`，原包名 `tirtc__beken-bk7258__gcc-arm-none-eabi-10.3-2021.10__v2.6.3__mini`）。
+该条目为 2.1 仓库内 `platforms/beken/third_party/tirtc` 的合规迁移登记；`net/rtc/` 下不存放任何二进制库文件。
+
+- 目标芯片与 ABI：BK7258，ARM Cortex-M33（ARMv8-M Mainline），`eabi-hard-float`（`-mfpu=fpv5-sp-d16 -mfloat-abi=hard`），基于官方 `bk_avdk_smp` `release/v3.1.1.10`（`398cab28b938e69ba2071a597daf00845dd080b6`）与 `gcc-arm-none-eabi-10.3-2021.10`（GCC 10.3.1）构建。
+- 校验摘要口径：清单固定了 `lib/libTiRTC.a`（SHA-256 `77b2b91c1d98cfd3035b61d3f453541deff0eacc3b7df34fada1d55abcc55478`）、`manifest/build-info.env`、`README.md` 及 `include/tirtc/` 下全部 5 个头文件的真实 SHA-256。上游原包下载地址与外层归档摘要尚未取得，清单中显式记为 `null`，不伪造 URL，也不用静态库哈希冒充原包哈希。
+- 能力与限制：mini 库不包含 `TiRtcEnableAudioJitterBuffer`（3.0 构建通过私有宏 `XIAOTAI_TIRTC_HAS_JITTER=0` 省略符号引用），不启用 HTTPS/DTLS/SCTP，链接依赖官方 AVDK 的 `psa_mbedtls`（Mbed TLS 3.5.2）。
+- 许可与替换说明：维护者已确认 TiRTC SDK 为项目自有且允许再分发（上表 SPDX 标识仍记「待确认」）；取得发布方可追溯正式原包后应切换登记并重新核验原包摘要。
+
+用 `python3 tools/tirtc_sources.py check` 在离线环境下核对清单规则、仓库二进制策略与 BK7258 迁移目录的全部文件 SHA-256 及 `build-info.env`。
+用 `python3 tools/tirtc_sources.py locate bk7258-avdk3.1.1.10-mini --json` 或 `python3 tools/tirtc_sources.py verify bk7258-avdk3.1.1.10-mini platforms/beken/third_party/tirtc` 单独查询或核验该条目。ESP-IDF 选包与 `fetch` 下载流程不会选中此条目。

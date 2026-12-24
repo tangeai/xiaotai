@@ -33,3 +33,16 @@ The repository contains the record only. Switch to the publisher's release and r
 Run `python3 tools/tirtc_sources.py url jl701n-nano-mini-ci` and download the original archive outside the repository.
 Run `python3 tools/tirtc_sources.py verify jl701n-nano-mini-ci <archive>` to verify the archive, library, headers and build metadata.
 `check` only checks manifest rules and the repository binary policy. ESP-IDF selection and release downloads exclude this build.
+
+## BK7258 vendored migration package
+
+The `vendored` section of the [source manifest](net/rtc/sources.json) records the BK7258 TiRTC-Nano 2.6.3 mini build (entry `bk7258-avdk3.1.1.10-mini`, source package `tirtc__beken-bk7258__gcc-arm-none-eabi-10.3-2021.10__v2.6.3__mini`).
+This entry tracks the 2.1 in-repository artifact at `platforms/beken/third_party/tirtc` during 3.0 migration; `net/rtc/` carries no binary library files.
+
+- Target chip and ABI: BK7258, ARM Cortex-M33 (ARMv8-M Mainline), `eabi-hard-float` (`-mfpu=fpv5-sp-d16 -mfloat-abi=hard`), built against official `bk_avdk_smp` `release/v3.1.1.10` (`398cab28b938e69ba2071a597daf00845dd080b6`) with `gcc-arm-none-eabi-10.3-2021.10` (GCC 10.3.1).
+- Digest scope: the manifest pins exact SHA-256 digests for `lib/libTiRTC.a` (`77b2b91c1d98cfd3035b61d3f453541deff0eacc3b7df34fada1d55abcc55478`), `manifest/build-info.env`, `README.md`, and all five headers under `include/tirtc/`. Because no verified publisher archive URL or outer archive digest is available yet, `upstream_archive_url` and `upstream_archive_sha256` are explicitly `null` (never fabricated and never substituted with the static library digest).
+- Capabilities and constraints: this mini archive omits `TiRtcEnableAudioJitterBuffer` (3.0 builds pass private `XIAOTAI_TIRTC_HAS_JITTER=0` to omit the symbol reference), disables HTTPS/DTLS/SCTP, and links against the official AVDK `psa_mbedtls` component (Mbed TLS 3.5.2).
+- License and replacement note: the maintainer confirms the TiRTC SDK is project-owned and may be redistributed (SPDX identifier remains `待确认` as in the table above). Replace this migration record with a verifiable publisher release archive and re-verify its outer archive digest when available.
+
+Run `python3 tools/tirtc_sources.py check` offline to validate manifest rules, the `net/rtc/` no-binary policy, and every pinned SHA-256 and `build-info.env` field in the BK7258 vendored directory.
+Run `python3 tools/tirtc_sources.py locate bk7258-avdk3.1.1.10-mini --json` or `python3 tools/tirtc_sources.py verify bk7258-avdk3.1.1.10-mini platforms/beken/third_party/tirtc` to inspect or verify this entry directly. ESP-IDF selection and `fetch` exclude this entry.
