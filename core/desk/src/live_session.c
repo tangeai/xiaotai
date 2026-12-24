@@ -3232,6 +3232,7 @@ static void begin_view_teardown_owner(void)
 
 static void flush_pending_view_io_owner(void)
 {
+    if (!enter_operation()) return;
     for (;;) {
         bool has_sub = false;
         bool has_unsub = false;
@@ -3245,7 +3246,7 @@ static void flush_pending_view_io_owner(void)
         live_lock_acquire();
         if (g_live.ai_io_stopping) {
             live_lock_release();
-            return;
+            break;
         }
         if (g_live.view_sub_done_pending) {
             has_sub = true;
@@ -3276,7 +3277,7 @@ static void flush_pending_view_io_owner(void)
         }
         live_lock_release();
 
-        if (!has_sub && !has_unsub) return;
+        if (!has_sub && !has_unsub) break;
 
         if (has_unsub) {
             finish_view_teardown_owner();
@@ -3333,6 +3334,7 @@ static void flush_pending_view_io_owner(void)
         live_lock_release();
         begin_view_teardown_owner();
     }
+    leave_operation();
 }
 
 /* Enter and leave with the live lock held. Owner callbacks can synchronously

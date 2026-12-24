@@ -4376,6 +4376,35 @@ static void test_rel_b_view_io_done_queue_full_delivery(void)
     puts("  [pass] rel_b_view_io_done_queue_full_delivery");
 }
 
+static void test_p0_watchdog_reentrant_reset(void)
+{
+    /* Watchdog path (s_fail_worker_run) triggers flush_pending_view_io_owner() ->
+     * start_pump_for_gen() -> synchronous VIEW_REENTRANT xiaotai_live_reset().
+     * Must defer reset via s_view_depth > s_wire_depth instead of self-locking owner! */
+    boot_env(500, 500);
+    s_test_main_tid = pthread_self();
+    atomic_store(&s_fail_worker_run, true);
+    pause_at = VIEW_REENTRANT;
+
+    const xiaotai_ui_request_t open_req = make_req(XIAOTAI_UI_VIEW_OPEN, 0);
+    assert(xiaotai_ui_post(&open_req) == XIAOTAI_OK);
+
+    const int64_t dl = xiaotai_time_us() + 1500000LL;
+    while ((g_cloud.rtc_idle_calls < 1U || g_media.stop_calls < 1U || g_asm.pump_stops < 1U ||
+            xiaotai_activity_active()) &&
+           xiaotai_time_us() < dl) {
+        xiaotai_delay_ms(10U);
+    }
+    pause_at = VIEW_NONE;
+    atomic_store(&s_fail_worker_run, false);
+    settle();
+
+    assert(!xiaotai_activity_active());
+    assert(g_asm.pump_stops == 1U && g_media.stop_calls == 1U && g_cloud.rtc_idle_calls == 1U);
+    assert(g_cloud.rtc_sub_audio_calls == 2U && g_cloud.last_sub_audio_stream == 14U && !g_cloud.last_sub_audio_on);
+    puts("  [pass] p0_watchdog_reentrant_reset");
+}
+
 int main(int argc, char **argv)
 {
     const char *only = argc > 1 ? argv[1] : NULL;
@@ -4433,6 +4462,7 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "p0_hangup")) test_p0_answer_preempt_view_busy_hangup();
     if (!only || !strcmp(only, "rel_a")) test_rel_a_closed_preempt_replay_busy();
     if (!only || !strcmp(only, "rel_b")) test_rel_b_view_io_done_queue_full_delivery();
+    if (!only || !strcmp(only, "p0_watchdog_reset")) test_p0_watchdog_reentrant_reset();
     if (!only || !strcmp(only, "frames")) test_view_frames();
     if (!only) {
         test_config_and_validation();
