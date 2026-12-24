@@ -11,7 +11,7 @@
       "description": "Fixed SDK-managed hardware, separate from registered external driver factories.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["br28"],
+      "required": ["br28", "bk7258"],
       "properties": {
         "br28": {
           "type": "object",
@@ -21,6 +21,27 @@
             "audio": {"const": {"input": "adc", "output": "dac", "aec_reference": "dac"}},
             "network": {"const": {"module": "BK7238", "bus": "uart"}},
             "buttons": {"const": {"pin": "PB1", "active_low": true, "pullup": true}}
+          }
+        },
+        "bk7258": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["audio", "network", "displays", "touch", "cameras", "button_roles", "indicators"],
+          "properties": {
+            "audio": {
+              "const": {
+                "input": "adc",
+                "output": "dac",
+                "aec_references": ["dac", "none"],
+                "amp_kinds": ["dual_gpio", "enable_gpio"]
+              }
+            },
+            "network": {"const": {"type": "wifi"}},
+            "displays": {"const": ["st7789_spi", "gc9d01_dual_sdk"]},
+            "touch": {"const": ["ft6336"]},
+            "cameras": {"const": {"driver": "dvp_h264_sdk", "sensors": ["GC0308", "GC2145"]}},
+            "button_roles": {"const": ["main", "volume_up", "volume_down", "provision"]},
+            "indicators": {"const": ["red_green_gpio"]}
           }
         }
       }

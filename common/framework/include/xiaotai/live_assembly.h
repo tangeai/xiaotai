@@ -28,8 +28,12 @@ extern "C" {
 /* Neutral key edge bits carried in xiaotai_live_input_t.keys (0: no key event).
  * L5 explicitly maps board input edges onto these bits so L1 depends only on
  * xiaotai/live_assembly.h and never includes hal.h. */
-#define XIAOTAI_LIVE_KEY_PRESSED  (1U << 5)
-#define XIAOTAI_LIVE_KEY_RELEASED (1U << 6)
+#define XIAOTAI_LIVE_KEY_PRESSED           (1U << 5)
+#define XIAOTAI_LIVE_KEY_RELEASED          (1U << 6)
+#define XIAOTAI_LIVE_KEY_VOL_UP_PRESSED    (1U << 7)
+#define XIAOTAI_LIVE_KEY_VOL_UP_RELEASED   (1U << 8)
+#define XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED  (1U << 9)
+#define XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED (1U << 10)
 
 /* Handle-less input sample copied by value from L5 to L1. */
 typedef struct xiaotai_live_input {

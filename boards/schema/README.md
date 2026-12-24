@@ -52,6 +52,23 @@ python3 boards/schema/test_br28.py
 `chips.json` 和 `devices.json` 的 `sdk_managed` 按目标名索引。前者记录平台、芯片和板级启动键证据，后者列出该接法的固定参数。原有 `chips` 和 `devices` 只列已接入接线工厂的目标与驱动。
 PB1 为 SDK 符号引脚，当前目录未声明 BR28 的完整 GPIO 路由或存储保留脚。样本的容量为 `null`，T1 仅供草稿校验。正式登记、构建分发和实板资源验证由后续阶段完成。
 
+## Beken BK7258 草稿
+
+[立创 BK7258 v2 样本](fixtures/lckfb-bk7258-v3.json) 与 [觅感 BK7258 v2 样本](fixtures/mgkfb-bk7258-v3.json) 供单文件校验使用，不占用正式板卡路径，也不改变 `--list-boards` 中的存量板表。
+
+```sh
+python3 tools/build.py --validate-only boards/schema/fixtures/lckfb-bk7258-v3.json --format json
+python3 tools/build.py --validate-only boards/schema/fixtures/mgkfb-bk7258-v3.json --format json
+python3 boards/schema/test_bk7258.py
+```
+
+BK7258 版本 2 草案统一指向共享工程 `firmware/beken/app`，沿用 `sdk_managed` 描述板级外设差异：
+
+- `touch` 独立于 `display` 声明；无触摸板（如 `mgkfb-bk7258-v3`）不声明 `touch` 能力与 `sdk_managed.touch`，并将 `peripherals.touch` 标为 `absent`。当触摸与 DVP 摄像头共用 `SIM_I2C1`（GPIO42/43）时，`shared_with_camera_sccb` 须为 `true`。
+- `mgkfb-bk7258-v3` 双眼 GC9D01 在 `peripherals.display` 中按逻辑画布填写 `320×160`（`count: 2`），单眼物理 `160×160` 与双 QSPI 接线细节放在 `sdk_managed.display`；物理 PSRAM 容量未实测保持 `null`，未核实的硬件回声参考保持 `null`。
+- 多按键角色清单（`main`、`volume_up`、`volume_down` 等）放在 `sdk_managed.buttons[]`，不改动通用 `peripherals.buttons` 结构。
+- `chips.json` 仅记录仓库已有证据的 GPIO 范围（0..55）、UART0（10/11）、固定 DVP 引脚与 `SIM_I2C0/1`，不臆造未核实的启动脚或存储保留脚表。
+
 ## 查询硬件目录
 
 [器件目录](devices.json) 按 [接线工厂](../../tools/firmware/board_wiring.py) 的驱动名索引。先按 `targets` 和 `role` 筛选，再按 `buses` 查询板级 Schema 中对应的总线引脚。器件自有引脚与参数分开列出。`sdk_components` 记录直接相关的 SDK 组件，来源见 [驱动](../../hal/drivers/CMakeLists.txt)、[摄像头](../../hal/drivers/camera/CMakeLists.txt) 和 [协处理器](../../hal/drivers/hosted/CMakeLists.txt) 的构建配置。
