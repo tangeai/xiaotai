@@ -44,6 +44,9 @@ PRODUCT = {
 
 
 class ProductRegistryTest(unittest.TestCase):
+    def test_registered_interaction_profiles(self):
+        self.assertEqual(set(REGISTRY["profiles"]), {"touch-full", "display-key", "headless-key"})
+
     def test_pure_products(self):
         paths = sorted((REPO / "products").glob("*/product.json"))
         references = {"companion", "doorbell"}

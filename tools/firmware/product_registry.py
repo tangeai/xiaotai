@@ -191,8 +191,6 @@ def resolve_product(data: dict[str, Any], board: dict[str, Any], registry: dict[
     else:
         if ui["profile"] == "touch-full" and "touch" not in caps:
             ui["profile"] = "display-key"
-        if ui["profile"] == "eyes-key" and "buttons" not in caps:
-            ui["profile"] = "display-key"
         large_enough = all(type(display.get(axis)) is int and display[axis] >= LARGE_MIN_EDGE
                            for axis in ("width", "height"))
         if ui["layout"] == "large" and (display.get("kind") == "text-oled" or not large_enough):

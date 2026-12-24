@@ -522,7 +522,7 @@
 
 当前 `3.0` 代码仓库处于架构迁移过渡期，现行代码与校验门禁暂维持不变：
 
-- **目标收敛 3 档 vs 现行过渡条目**：本规范目标收敛为干净的 3 档交互形态——`touch-full`（有屏 + 有触摸）、`display-key`（有屏 + 无触摸，按键 + 语音）、`headless-key`（无屏，按键 + 语音），布局沿用 `compact`/`large`/`none`。当前仓库 [`product/interaction/profiles.json`](../../product/interaction/profiles.json) 中尚存待后续全仓清理 PR 移除的过渡注册条目，本规范不再将其作为交互档名或产品名，双眼动画仅属于 UI 层的显示内容选择（如 `eyes`）；
+- [`product/interaction/profiles.json`](../../product/interaction/profiles.json) 已同步收口为 3 档：`touch-full`（有屏 + 有触摸）、`display-key`（有屏 + 无触摸，按键 + 语音）、`headless-key`（无屏，按键 + 语音），布局沿用 `compact`/`large`/`none`。双眼动画仅属于 UI 层的显示内容选择（如 `eyes`）；
 - `products/*/product.json` 暂沿用现行 `schema_version: 2` 字段结构与校验规则；
 - 架构侧完成 Schema 演进评审及 ① 界面层 / ② 业务层输入映射改造后，统一切换为新字段并同步升级校验工具。
 

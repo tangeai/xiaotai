@@ -380,9 +380,12 @@ endfunction()
         variant, = data["variants"]
         self.assertEqual(variant["name"], "default")
         self.assertTrue(variant["default"])
-        self.assertEqual(variant["interaction_profile"], "eyes-key")
+        self.assertEqual(variant["interaction_profile"], "display-key")
+        ir = json.loads((ROOT / "docs/boards/mgkfb-bk7258/hardware-ir.json").read_text())
+        self.assertEqual(ir["product_scope"]["interaction_profile"], variant["interaction_profile"])
         self.assertEqual(variant["layout_profile"], "compact")
         self.assertNotIn('touch', data['capabilities'])
+        self.assertIn('buttons', data['capabilities'])
         self.assertIn('camera-h264', data['capabilities'])
         self.assertEqual(str(read_board_version(ROOT, board.id)),
                          re.search(r'`([^`]+)`', (PROJECT/'VERSION.md').read_text()).group(1))

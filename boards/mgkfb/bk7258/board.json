@@ -29,7 +29,7 @@
     {
       "name": "default",
       "default": true,
-      "interaction_profile": "eyes-key",
+      "interaction_profile": "display-key",
       "layout_profile": "compact",
       "peripherals": {
         "display": {"presence": "required", "kind": "color-lcd", "part": "GC9D01", "width": 160, "height": 160, "count": 2},

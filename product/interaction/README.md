@@ -19,11 +19,14 @@ interaction adapter ── intent ──> product runtime
 
 - `touch-full`：有屏且有触摸，提供完整菜单和功能。小屏与大屏只改变
   布局，不改变核心功能集。
-- `eyes-key`：两个小屏分别呈现左/右眼，AI Tag 改变眼形，不绘制嘴巴；配网、绑定和通话临时显示短文字，操作来自实体按键或 Web。
 - `display-key`：有屏无触摸；屏幕显示表情、字幕、二维码和业务状态，
   选择来自语音、实体按键或 Web。
 - `headless-key`：无屏；使用语音、实体按键、提示音和可选 LED，不创建
   不可见的菜单状态。
+
+按[开发板能力与显示指南](../../docs/framework/board-capability-and-display-guide.md)的 **4 + 1 个独立维度**设计。
+硬件描述屏幕数量与几何、能否承载标准界面、触摸能力和实体键，产品选择显示内容，由界面层呈现。
+例如，无触摸的双圆屏使用 `display-key`，可分别显示左右眼，也可在配网、绑定和通话时显示短文字。
 
 屏幕布局另行选择 `compact`、`large` 或 `none`，不再将屏幕尺寸写进
 interaction profile，也不按像素阈值自动推断。权威产品契约见
