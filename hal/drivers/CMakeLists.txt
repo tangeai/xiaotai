@@ -18,6 +18,7 @@ if(ESP_PLATFORM)
              "${dir}/gt911/gt911.c"
              "${dir}/es7210/es7210.c"
              "${dir}/pca9557/pca9557.c" "${dir}/es8311/es8311.c" "${dir}/st7789/st7789.c"
+             "${dir}/st7701/st7701.c" "${dir}/../adapters/display_st7701.c"
              "${dir}/ft6336/ft6336.c"
              "${dir}/axp2101/axp2101.c"
              "${dir}/ili9342c/ili9342c.c"
@@ -55,6 +56,7 @@ if(XIAOTAI_HOST_TESTS)
                       pca9557/pca9557.c LINK xiaotai_port)
     xiaotai_host_test(hal_st7789 SOURCES st7789/tests/contract.c st7789/st7789.c
                       pca9557/pca9557.c LINK xiaotai_port)
+    xiaotai_host_test(hal_st7701 SOURCES st7701/tests/contract.c st7701/st7701.c LINK xiaotai_port)
     foreach(model pca9557 es8311)
         xiaotai_host_test(hal_${model} SOURCES ${model}/tests/contract.c ${model}/${model}.c
                           LINK xiaotai_port)

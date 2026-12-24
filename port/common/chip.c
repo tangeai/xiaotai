@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: MIT
 #include "bus_internal.h"
 #include "xiaotai/port/mqtt.h"
+#ifdef BUS_MIPI_DSI
+#include "xiaotai/port/display.h"
+#include "xiaotai/port/dsi.h"
+extern const xiaotai_dsi_ops_t bus_dsi;
+extern const xiaotai_display_ops_t bus_display;
+#define BUS_DSI_MAX_PARAMS 64U
+#define BUS_DISPLAY_MAX_BYTES (1280U * 800U * 2U)
+#endif
 #define VERSION(f)                                                                                      \
     XIAOTAI_##f##_API_VERSION_MAJOR, XIAOTAI_##f##_API_VERSION_MINOR, XIAOTAI_##f##_API_VERSION_PATCH
 #define META(id, f, bits) {sizeof(xiaotai_chip_cap_t), XIAOTAI_CHIP_##id, VERSION(f), bits, 0, 0, NULL}
@@ -22,7 +30,12 @@ static const xiaotai_chip_cap_t caps[] = {
     BUS(I2C, 0, BUS_BYTES, bus_i2c),
     BUS(SPI, 0, BUS_BYTES, bus_spi),
     BUS(GPIO, XIAOTAI_GPIO_TASK | XIAOTAI_GPIO_VIRTUAL, BUS_VIRTUAL, bus_gpio),
-    BUS(PWM, 0, PWM_LIMIT, bus_pwm)};
+    BUS(PWM, 0, PWM_LIMIT, bus_pwm),
+#ifdef BUS_MIPI_DSI
+    BUS(DSI, 0, BUS_DSI_MAX_PARAMS, bus_dsi),
+    BUS(DISPLAY, XIAOTAI_DISPLAY_FULL | XIAOTAI_DISPLAY_REGION, BUS_DISPLAY_MAX_BYTES, bus_display),
+#endif
+};
 const xiaotai_chip_cap_t *xiaotai_chip_query(uint32_t id)
 {
     for (uint32_t i = 0; i < sizeof(caps) / sizeof(*caps); ++i)

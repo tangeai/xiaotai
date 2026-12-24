@@ -12,3 +12,12 @@ foreach(target port_console_idf port_console_idf_s31)
     target_compile_definitions(${target} PRIVATE XIAOTAI_PORT_USB_CDC=1)
 endforeach()
 target_compile_definitions(port_console_idf_s31 PRIVATE CONFIG_IDF_TARGET_ESP32S31=1)
+
+foreach(target port_dsi_idf port_dsi_idf_disabled)
+    xiaotai_host_test(${target} SOURCES dsi_idf_test.c ../dsi_idf.c ../bus_idf.c
+                      ../../common/bus.c ../../common/chip.c ../../host/os.c ../../host/mem.c
+                      INCLUDE_ONLY xiaotai_port LINK pthread
+                      INCLUDE dsi_idf ../include ../../common)
+endforeach()
+target_compile_definitions(port_dsi_idf PRIVATE BUS_MIPI_DSI=1)
+target_compile_definitions(port_dsi_idf_disabled PRIVATE XIAOTAI_TEST_NO_MIPI_DSI=1)

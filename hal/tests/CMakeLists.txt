@@ -31,3 +31,7 @@ foreach(case
     target_compile_definitions(${target} PRIVATE LIVE_DISPLAY_MODE=${mode})
 endforeach()
 target_link_options(hal_live_display_rollback PRIVATE "LINKER:--wrap=xiaotai_task_create")
+
+xiaotai_host_test(hal_display_st7701 SOURCES display_st7701_test.c display_st7701_contract.c
+                  ../adapters/display_st7701.c ../drivers/st7701/st7701.c
+                  LINK xiaotai_hal xiaotai_port INCLUDE ../drivers/include)
