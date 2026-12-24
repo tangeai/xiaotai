@@ -215,13 +215,19 @@ int bus_bk_route_spi(uint32_t controller, int mosi, int miso, int clk)
         (miso != -1 && !valid_bk_pin(miso)) || clk == mosi || clk == miso || mosi == miso) {
         return XIAOTAI_ERR_INVALID_ARG;
     }
+    /* D4: BK7258 QSPI1 fast path pins (GPIO2 CLK + GPIO4 MOSI) map exclusively to
+     * QSPI controller ID 1; reject controller 0/2/3 before reserving pins. */
+    const bool qspi1_pins = (clk == BK_QSPI1_CLK_PIN && mosi == BK_QSPI1_MOSI_PIN);
+    if (qspi1_pins && controller != 1U) {
+        return XIAOTAI_ERR_INVALID_ARG;
+    }
     if (s_spi_routes[controller].routed) return XIAOTAI_ERR_BUSY;
     const int err = bus_reserve_route(mosi, clk, miso);
     if (err != XIAOTAI_OK) return err;
 
-    /* D4: transparently enable QSPI1/SPI1 hardware acceleration when routed on
-     * BK7258's GPIO2 (CLK) + GPIO4 (MOSI) write-only display bus. */
-    const bool qspi1_accel = (clk == BK_QSPI1_CLK_PIN && mosi == BK_QSPI1_MOSI_PIN && miso < 0);
+    /* Transparently enable QSPI1/SPI1 hardware acceleration when routed on
+     * BK7258's GPIO2 (CLK) + GPIO4 (MOSI) write-only display bus (controller 1). */
+    const bool qspi1_accel = (qspi1_pins && miso < 0);
     s_spi_routes[controller] = (bk_spi_route_t){
         .routed = true,
         .qspi1_accel = qspi1_accel,

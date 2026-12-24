@@ -90,6 +90,14 @@ def _package_beken_v2(root: Path, board: Board, output_dir: Path,
     if not board.has_variant(variant):
         raise ValueError(f"{board.id}: unknown variant {variant}")
     product_path = Path(product) if product is not None else Path(COMPANION)
+    if product is not None:
+        product_file = product_path if product_path.is_absolute() else (root / product_path)
+        if not product_file.is_file():
+            raise FileNotFoundError(f"product manifest not found: {product_path}")
+        try:
+            product_path = product_file.resolve().relative_to(root.resolve())
+        except ValueError as exc:
+            raise ValueError(f"product manifest must reside inside repository: {product_path}") from exc
     product_id = product_path.parent.name
     work_dir = beken_build_dir(root, board, variant, product_path)
     out_dir = work_dir / "out"
@@ -572,6 +580,10 @@ def main() -> int:
         parser.error('--variant requires --board')
 
     root = Path(__file__).resolve().parents[1]
+    if args.product is not None:
+        product_file = args.product if args.product.is_absolute() else (root / args.product)
+        if not product_file.is_file():
+            parser.exit(2, f"{parser.prog}: error: --product file not found: {args.product}\n")
     boards = load_boards(root)
     selected = [find_board(boards, args.board)] if args.board else boards
     try:

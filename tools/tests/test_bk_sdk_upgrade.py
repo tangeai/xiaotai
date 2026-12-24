@@ -28,9 +28,10 @@ class BKSDKUpgradeTest(unittest.TestCase):
         self.assertTrue(f'expected_tirtc_sha256="{TIRTC_SHA256}"' in build_script, "native build must admit the delivered archive hash")
         self.assertIn("CRYPTO_COMPONENT=psa_mbedtls", manifest)
         self.assertIn("CRYPTO_VERSION=3.5.2", manifest)
-        board = json.loads((ROOT / "boards/lckfb/bk7258/board.json").read_text())
-        self.assertEqual("release/v3.1.1.10", board["sdk"]["version"])
-        self.assertEqual("firmware/beken/app", board["project_dir"])
+        for board_rel in ("boards/lckfb/bk7258/board.json", "boards/mgkfb/bk7258/board.json"):
+            board = json.loads((ROOT / board_rel).read_text())
+            self.assertEqual("release/v3.1.1.10", board["sdk"]["version"])
+            self.assertEqual("firmware/beken/app", board["project_dir"])
         self.assertIn("bk_avdk_smp-release-v3.1.1.10", (PROJECT / "Makefile").read_text())
         self.assertIn(SDK_COMMIT, (PROJECT / "tools/build.sh").read_text())
         self.assertIn("bk_avdk_smp-release-v3.1.1.10", (TOOLS / "build.sh").read_text())

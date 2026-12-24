@@ -70,7 +70,7 @@ Verify the BIN using its SHA-256 in the release notes.
 
 Flashing uses UART0 (TX GPIO11, RX GPIO10). Back up factory firmware and RF calibration before first flashing. Use **Download** for ordinary updates, retaining data partitions.
 
-**Full-chip erase removes this board's Flash-stored MAC, Wi-Fi, and binding data; the MAC may change after reboot.** For source builds, flash the `package/all-app.bin` listed under Building, also at `0x0`.
+**Full-chip erase removes this board's Flash-stored MAC, Wi-Fi, and binding data; the MAC may change after reboot.** For source builds, flash the `out/all-app.bin` listed under Building, also at `0x0`.
 
 ## First use
 
@@ -143,10 +143,12 @@ See also [Beken hardware references (Chinese)](https://docs.bekencorp.com/armino
 
 | Directory | Purpose |
 |---|---|
-| `boards/mgkfb/bk7258/` | Registration, GPIO, power, buttons, audio, camera, and display drivers |
-| `firmware/beken/bk7258/mgkfb-bk7258-xiaotai/` | Native project, AP/CP configuration, partitions, and versions |
-| `platforms/beken/` | Shared runtime, platform adapters, build scripts, and SDK patches |
-| `product/` | Sessions, AI tags, interaction model, and shared rendering logic |
+| `boards/mgkfb/bk7258/` | Schema v2 declarative board manifest (`board.json`) and board notes |
+| `products/companion/product.json` | Product capability and interaction manifest |
+| `hal/beken/`, `hal/drivers/` | BK7258 HAL adapters, dual-eye split, and shared peripheral drivers |
+| `port/beken/`, `net/beken/` | BK7258 chip port, bus adapters, networking, and TiRTC transport |
+| `firmware/beken/app/` | Shared 3.0 BK7258 AP/CP native project, partitions, and build entry |
+| `docs/boards/mgkfb-bk7258/` | Hardware IR, bring-up notes, and validation records |
 
 ## Building
 
@@ -154,32 +156,30 @@ From the repository root:
 
 ```bash
 python3 tools/build.py --validate
-python3 tools/build.py --board mgkfb-bk7258
+python3 tools/build.py --board mgkfb-bk7258 --product products/companion/product.json
 ```
 
-This board has one firmware configuration with dual eye displays enabled; no variant selection is needed. Its fixed native output is:
+This board uses the shared `firmware/beken/app/` project with dual eye displays and three physical keys declared in `board.json`; no variant selection is needed.
+`tools/generate_3_0_config.py` generates board tables before compilation under:
 
 ```text
-firmware/beken/bk7258/mgkfb-bk7258-xiaotai/build/bk7258/mgkfb-bk7258-xiaotai/
-├── bk7258_ap/         AP build output
-├── bk7258/            CP build output
-├── partitions/        Partition configuration
-├── build_identity.json
-└── package/
-    ├── all-app.bin
-    └── app_pack.rbl
+firmware/beken/app/build/mgkfb-bk7258/companion/default/
+├── generated/         Generated board table and peripheral headers
+└── out/
+    ├── all-app.bin    Complete serial flash image (offset 0x0)
+    ├── app_pack.rbl   OTA image
+    ├── ap.bin / cp.bin
+    └── ap.elf / cp.elf
 ```
 
-After each build, use `package/all-app.bin` for complete flashing and `package/app_pack.rbl` for the OTA image. `build_identity.json` records version, configuration, and the complete-image checksum. The board's `BUILD_NUMBER` increments while product version remains unchanged.
-
-Build release configuration and package a ZIP:
+The 3.0 firmware version comes from repository root `VERSION`, while `2.1.6 / 71` is kept as the 2.x regression baseline (see [ADR 0003](../../adr/0003-beken-bk7258-platform.md)).
+Package a local validation archive with:
 
 ```bash
-python3 tools/build.py --board mgkfb-bk7258 --release
-python3 tools/package_validation_firmware.py --board mgkfb-bk7258 --beken-build-profile release
+python3 tools/package_validation_firmware.py --board mgkfb-bk7258 --product products/companion/product.json
 ```
 
-Release builds use the same directory; packaging consumes the preceding build. See [Contributing](../../../CONTRIBUTING.en.md#firmware-versions-and-releases) for GitHub release workflow.
+See [Contributing](../../../CONTRIBUTING.en.md#firmware-versions-and-releases) for GitHub release workflow.
 
 ## Testing
 

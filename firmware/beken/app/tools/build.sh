@@ -78,10 +78,18 @@ abs_path() {
     python3 -c 'import os, sys; print(os.path.abspath(sys.argv[1]))' "$1"
 }
 
+canon_path() {
+    python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"
+}
+
 board_path=$(abs_path "$board_path")
 product_path=$(abs_path "$product_path")
 out_dir=$(abs_path "$out_dir")
 generated_dir=$(abs_path "$generated_dir")
+if [ "$(canon_path "$out_dir")" = "$(canon_path "$generated_dir")" ]; then
+    echo "error: --out and --generated-dir must be distinct directories: $out_dir" >&2
+    exit 2
+fi
 discovery_url="${XIAOTAI_DISCOVERY_URL:-}"
 
 expected_sdk_commit="398cab28b938e69ba2071a597daf00845dd080b6"

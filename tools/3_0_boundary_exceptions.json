@@ -21,13 +21,6 @@
     "remove_when": "完成 #160 迁入共享工程并删除该按板固件目录"
   },
   {
-    "rule": "CR-04",
-    "path": "firmware/beken/bk7258/mgkfb-bk7258-xiaotai/",
-    "issue": 163,
-    "reason": "2.x 遗留按板固件工程目录存量 CR-04（TiRTC 头文件或符号调用），按目录按规则过渡登记",
-    "remove_when": "完成 #163 迁入共享工程并删除该按板固件目录"
-  },
-  {
     "rule": "CR-05",
     "path": "boards/lckfb/esp32s3/",
     "issue": 156,
@@ -40,20 +33,6 @@
     "issue": 158,
     "reason": "2.x 旧板级适配源码目录存量 CR-05（原厂 SDK/RTOS 头文件或旧板级实现），按目录按规则过渡登记",
     "remove_when": "完成 #158 迁入声明式 board.json 并删除该目录旧板级适配源码"
-  },
-  {
-    "rule": "CR-01",
-    "path": "boards/mgkfb/bk7258/",
-    "issue": 163,
-    "reason": "2.x 旧板级适配源码目录存量 CR-01（跨层与 2.x 目录依赖），按目录按规则过渡登记",
-    "remove_when": "完成 #163 迁入声明式 board.json 并删除该目录旧板级适配源码"
-  },
-  {
-    "rule": "CR-05",
-    "path": "boards/mgkfb/bk7258/",
-    "issue": 163,
-    "reason": "2.x 旧板级适配源码目录存量 CR-05（原厂 SDK/RTOS 头文件或旧板级实现），按目录按规则过渡登记",
-    "remove_when": "完成 #163 迁入声明式 board.json 并删除该目录旧板级适配源码"
   },
   {
     "rule": "CR-01",

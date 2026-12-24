@@ -8,11 +8,10 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class StagingLayout(unittest.TestCase):
     def test_both_boards_preserve_user_and_factory_data(self):
-        boards = [
-            ROOT / 'firmware/beken/app/partitions/bk7258/auto_partitions.csv',
-            *ROOT.glob('firmware/beken/bk7258/*/partitions/bk7258/auto_partitions.csv'),
-        ]
-        self.assertEqual(len(boards), 2)
+        legacy = list(ROOT.glob('firmware/beken/bk7258/*/partitions/bk7258/auto_partitions.csv'))
+        self.assertEqual(legacy, [])
+        boards = [ROOT / 'firmware/beken/app/partitions/bk7258/auto_partitions.csv']
+        self.assertEqual(len(boards), 1)
         for board in boards:
             offset = 0
             spans = {}

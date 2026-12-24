@@ -1,46 +1,75 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "id": "mgkfb-bk7258",
   "vendor": "MGKFB",
   "model": "觅感 AI 玩具开发板 BK7258",
   "revision": null,
   "platform": "beken",
   "target": "bk7258",
-  "sdk": {
-    "name": "bk_avdk_smp",
-    "version": "release/v3.1.1.10"
-  },
-  "project_dir": "firmware/beken/bk7258/mgkfb-bk7258-xiaotai",
-  "capabilities": [
-    "audio",
-    "buttons",
-    "camera-h264",
-    "wifi",
-    "display"
-  ],
-  "resources": {
-    "flash_bytes": 8388608,
-    "psram_bytes": null
-  },
+  "sdk": {"name": "bk_avdk_smp", "version": "release/v3.1.1.10"},
+  "project_dir": "firmware/beken/app",
+  "tier": "T3",
+  "capabilities": ["audio", "buttons", "camera-h264", "display", "wifi"],
+  "resources": {"flash_bytes": 8388608, "psram_bytes": null},
   "evidence": {
     "hardware_ir": "docs/boards/mgkfb-bk7258/hardware-ir.json"
   },
-  "variants": [
-    {
-      "name": "default",
-      "default": true,
-      "interaction_profile": "display-key",
-      "layout_profile": "compact",
-      "peripherals": {
-        "display": {"presence": "required", "kind": "color-lcd", "part": "GC9D01", "width": 160, "height": 160, "count": 2},
-        "camera": {"presence": "optional", "codec": "h264", "part": "GC2145"},
-        "microphone": {"presence": "required"},
-        "speaker": {"presence": "required"},
-        "touch": {"presence": "absent"}
-      }
-    }
+  "peripherals": {
+    "display": {"presence": "required", "kind": "color-lcd", "part": "GC9D01", "width": 320, "height": 160, "color_bits": 16, "count": 2},
+    "touch": {"presence": "absent"},
+    "camera": {"presence": "optional", "codec": "h264", "part": "GC2145"},
+    "microphone": {"presence": "required", "channels": 1},
+    "speaker": {"presence": "required", "channels": 1},
+    "buttons": {"presence": "required", "count": 3}
+  },
+  "keys": [
+    {"name": "main", "role": "user", "software_readable": true},
+    {"name": "vol_up", "role": "user", "software_readable": true},
+    {"name": "vol_down", "role": "user", "software_readable": true},
+    {"name": "reset", "role": "system", "software_readable": false}
   ],
-  "migration": {
-    "stage": "board-adapter"
-  }
+  "sdk_managed": {
+    "audio": {
+      "input": "adc",
+      "output": "dac",
+      "aec_reference": null,
+      "amp": {"kind": "enable_gpio", "enable_pin": 50, "enable_active_low": false, "shared_power_pin": 52}
+    },
+    "network": {"type": "wifi"},
+    "display": {
+      "driver": "gc9d01_dual_sdk",
+      "logical_width": 320,
+      "logical_height": 160,
+      "panel_width": 160,
+      "panel_height": 160,
+      "left": {"bus": 1, "sclk_pin": 2, "cs_pin": 3, "data_pin": 4, "dc_pin": 5, "reset_pin": 45},
+      "right": {"bus": 0, "sclk_pin": 22, "cs_pin": 23, "data_pin": 24, "dc_pin": 7, "reset_pin": 6},
+      "backlight_pin": 25,
+      "backlight_active_low": false,
+      "shared_power_pin": 52
+    },
+    "camera": {
+      "driver": "dvp_h264_sdk",
+      "sensors": ["GC2145"],
+      "power_pin": 49,
+      "shared_power_pin": 52,
+      "pwdn_pin": -1,
+      "reset_pin": 28,
+      "sccb_scl_pin": 42,
+      "sccb_sda_pin": 43,
+      "mclk_pin": 27,
+      "pclk_pin": 29,
+      "hsync_pin": 30,
+      "vsync_pin": 31,
+      "data_pins": [32, 33, 34, 35, 36, 37, 38, 39]
+    },
+    "buttons": [
+      {"role": "main", "pin": 12, "active_low": true, "pullup": true},
+      {"role": "volume_up", "pin": 13, "active_low": true, "pullup": true},
+      {"role": "volume_down", "pin": 8, "active_low": true, "pullup": true}
+    ],
+    "indicators": {"red_pin": 40, "green_pin": 41, "active_low": false}
+  },
+  "variants": [{"name": "default", "default": true}],
+  "migration": {"stage": "board-adapter"}
 }
