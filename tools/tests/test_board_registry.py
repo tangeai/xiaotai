@@ -287,6 +287,74 @@ class BoardRegistryTest(unittest.TestCase):
             build_command(root, board, "missing")
 
 
+class Bk7258SharedBuildTest(unittest.TestCase):
+    make_root = BoardRegistryTest.make_root
+
+    def test_legacy_beken_projects_keep_their_native_commands(self):
+        from firmware.firmware_version import read_board_version, read_build_number
+
+        root = Path(__file__).resolve().parents[2]
+        for board in load_boards(root):
+            if board.data["platform"] != "beken" or board.data["schema_version"] != 1:
+                continue
+            with self.subTest(board=board.id):
+                project = root / "firmware/beken/bk7258" / (board.id + "-xiaotai")
+                self.assertEqual(build_command(root, board, board.default_variant()),
+                                 (["bash", "tools/build.sh"], project))
+                self.assertEqual(str(read_board_version(root, board.id)), "2.1.6")
+                self.assertGreaterEqual(read_build_number(project), {"lckfb-bk7258": 127, "mgkfb-bk7258": 71}[board.id])
+
+    def test_shared_build_selects_one_manifest_and_stages_before_native_dispatch(self):
+        import build
+        import shutil
+        from unittest import mock
+
+        repo = Path(__file__).resolve().parents[2]
+        root = self.make_root()
+        project = root / "firmware/beken/app"
+        project.parent.mkdir(parents=True)
+        (root / "project").rename(project)
+        for relative in ("VERSION", "port/include/xiaotai/needs.h", "products/companion/product.json",
+                         "product/interaction/profiles.json"):
+            (root / relative).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(repo / relative, root / relative)
+        for vendor in ("lckfb", "mgkfb"):
+            data = json.loads((repo / f"boards/schema/fixtures/{vendor}-bk7258-v3.json").read_text())
+            del data["evidence"]
+            path = root / f"boards/{vendor}/bk7258/board.json"
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps(data))
+
+        boards = load_boards(root)
+        self.assertEqual(len(boards), 2)
+        outputs = set()
+        for board in boards:
+            command, cwd = build_command(root, board, "default")
+            self.assertEqual(cwd, project)
+            self.assertEqual(command[:2], ["bash", "tools/build.sh"])
+            args = dict(zip(command[2::2], command[3::2]))
+            self.assertEqual(Path(args["--board"]), board.manifest_path)
+            self.assertEqual(Path(args["--product"]), root / "products/companion/product.json")
+            self.assertEqual(args["--variant"], "default")
+            generated = Path(args["--generated-dir"])
+            outputs.update((generated, Path(args["--out"])))
+            with mock.patch.object(build, "__file__", str(root / "tools/build.py")), \
+                    mock.patch.object(sys, "argv", ["build.py", "--board", board.id, "--dry-run"]), \
+                    mock.patch.object(build.subprocess, "run") as native, mock.patch("builtins.print"):
+                self.assertEqual(build.main(), 0)
+                native.assert_not_called()
+                self.assertFalse(generated.exists())
+                sys.argv.pop()
+                native.return_value.returncode = 0
+                self.assertEqual(build.main(), 0)
+                self.assertEqual(native.call_args.args[0], command)
+                self.assertIn(board.id, (generated / "xiaotai_board_gen.c").read_text())
+        self.assertEqual(len(outputs), 4)
+        (project / "tools/build.sh").unlink()
+        with self.assertRaisesRegex(ManifestError, "tools/build.sh"):
+            load_boards(root)
+
+
 class BoardSchemaTwoTest(unittest.TestCase):
     """Schema 2 adds tier and board-level peripherals; interaction and layout move to product.json."""
 
@@ -512,6 +580,40 @@ class BoardContractTest(unittest.TestCase):
     def test_registered_boards(self):
         self.assertGreaterEqual(len(load_boards(self.root)), 9)
         self.assertEqual(self.validate(code=0), set())
+
+    def test_bk7258_managed_wiring_diagnostics(self):
+        from firmware import board_wiring
+
+        def fixture(vendor):
+            return json.loads((self.schema / f"fixtures/{vendor}-bk7258-v3.json").read_text())
+
+        for vendor in ("lckfb", "mgkfb"):
+            self.assertEqual(self.validate(fixture(vendor), 0), set())
+        separate = fixture("lckfb")
+        separate["sdk_managed"]["touch"].update(i2c_bus="sim_i2c0", scl_pin=0, sda_pin=1,
+                                                 shared_with_camera_sccb=False)
+        self.assertEqual(self.validate(separate, 0), set())
+        for vendor, pointer, value, error in (
+            ("mgkfb", "sdk_managed/display/left/bus", 0, "/sdk_managed/display/right/bus"),
+            ("mgkfb", "sdk_managed/display/right/bus", 1, "/sdk_managed/display/right/bus"),
+            ("lckfb", "sdk_managed/touch/i2c_bus", "sim_i2c0", "/sdk_managed/touch/i2c_bus"),
+            ("lckfb", "sdk_managed/camera/mclk_pin", 10, "/sdk_managed/camera/mclk_pin"),
+            ("mgkfb", "sdk_managed/buttons/2/role", "volume_up", "/sdk_managed/buttons/2/role"),
+            ("mgkfb", "peripherals/buttons/count", 2, "/peripherals/buttons/count"),
+            ("lckfb", "peripherals/display/count", 2, "/peripherals/display/count"),
+            ("mgkfb", "sdk_managed/buttons/1/pin", 12, "/sdk_managed/buttons/1/pin"),
+        ):
+            with self.subTest(pointer=pointer):
+                board = fixture(vendor)
+                node = board
+                *keys, field = pointer.split("/")
+                for key in keys:
+                    node = node[int(key) if key.isdigit() else key]
+                node[field] = value
+                self.assertIn(("HARDWARE", error), self.validate(board))
+                with self.assertRaises(board_wiring.WiringError) as raised:
+                    board_wiring.validate(board)
+                self.assertEqual(raised.exception.path, error)
 
     def test_ac07_correct_and_recheck(self):
         bus = self.wiring["buses"]["i2c"]

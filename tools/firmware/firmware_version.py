@@ -20,6 +20,13 @@ VERSION_PATTERN = re.compile(
     r"(?P<patch>0|[1-9][0-9]*)"
 )
 
+# Frozen regression references from ADR 0003. These survive removal of the
+# legacy projects and must never allocate, or replace, a 3.0 firmware identity.
+BK7258_BASELINES = {
+    "lckfb-bk7258": ("2.1.6", 127),
+    "mgkfb-bk7258": ("2.1.6", 71),
+}
+
 
 def require_build_identity(identity: str) -> None:
     version, separator, number = identity.partition("+build.")

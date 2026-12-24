@@ -13,6 +13,8 @@ from typing import Any, Iterable
 from . import board_wiring
 
 GENERIC_APP = "firmware/esp-idf/app"
+BEKEN_APP = "firmware/beken/app"
+COMPANION = "products/companion/product.json"
 
 
 ID_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -208,6 +210,8 @@ def validate_manifest(
     data: dict[str, Any],
     interaction_profiles: dict[str, dict[str, Any]],
     layout_profiles: dict[str, dict[str, Any]],
+    *,
+    check_project: bool = True,
 ) -> Board:
     required = {
         "schema_version", "id", "vendor", "model", "revision", "platform",
@@ -218,9 +222,13 @@ def validate_manifest(
     version = data.get("schema_version")
     if type(version) is not int or version not in SCHEMA_VERSIONS:
         raise ManifestError("schema_version must be 1 or 2")
+    managed = version == 2 and data.get("platform") == "beken"
     if version == 2:
         required |= {"tier", "peripherals"}
-        optional.add("wiring")
+        if managed:
+            required.add("sdk_managed")
+        else:
+            optional.add("wiring")
     missing = sorted(required - data.keys())
     unknown = sorted(data.keys() - required - optional)
     if missing:
@@ -243,6 +251,8 @@ def validate_manifest(
         raise ManifestError(f"unsupported platform: {platform}")
     if target not in PLATFORM_TARGETS[platform]:
         raise ManifestError(f"target {target} does not belong to platform {platform}")
+    if managed != (data["project_dir"] == BEKEN_APP):
+        raise ManifestError(f"{BEKEN_APP} requires a schema 2 Beken board and vice versa")
 
     sdk = _require_type(data, "sdk", dict)
     if set(sdk) != {"name", "version"} or not all(
@@ -278,12 +288,12 @@ def validate_manifest(
             if key not in base | {"ram_bytes"} or type(amount) is not int or not 0 <= amount <= (resources.get(key) or 0):
                 raise ManifestError(f"invalid resources.reserved_bytes.{key}")
         _validate_schema2_hardware(data, set(capabilities))
-        if "wiring" in data:
+        if managed or "wiring" in data:
             try:
                 board_wiring.validate(data)
-            except ValueError as exc:
-                raise ManifestError(str(exc)) from None
-            if data["wiring"].get("hooks") and not path.with_name("board_hooks.c").is_file():
+            except board_wiring.WiringError as exc:
+                raise ManifestError(str(exc), exc.path) from None
+            if data.get("wiring", {}).get("hooks") and not path.with_name("board_hooks.c").is_file():
                 raise ManifestError("wiring.hooks requires board_hooks.c")
 
     variants = _require_type(data, "variants", list)
@@ -345,7 +355,7 @@ def validate_manifest(
             _validate_peripherals(variant["peripherals"], set(capabilities), layout_profile)
         variant_names.append(name)
         default_count += int(variant["default"])
-    if "wiring" in data and variants != [{"name": "default", "default": True}]:
+    if (managed or "wiring" in data) and variants != [{"name": "default", "default": True}]:
         raise ManifestError("wiring requires a single default variant")
     if len(variant_names) != len(set(variant_names)):
         raise ManifestError("variant names must be unique")
@@ -357,17 +367,17 @@ def validate_manifest(
         raise ManifestError("migration.stage is invalid")
 
     project_dir = _resolve_inside(root, data["project_dir"], "project_dir")
-    if not project_dir.is_dir():
-        raise ManifestError(f"project_dir does not exist: {data['project_dir']}")
-    required_marker = "CMakeLists.txt"
-    if not (project_dir / required_marker).is_file():
-        raise ManifestError(f"project_dir is missing {required_marker}")
-    if platform == "beken" and not (project_dir / "tools" / "build.sh").is_file():
-        raise ManifestError("Beken project is missing tools/build.sh")
+    if check_project:
+        if not project_dir.is_dir():
+            raise ManifestError(f"project_dir does not exist: {data['project_dir']}")
+        if not (project_dir / "CMakeLists.txt").is_file():
+            raise ManifestError("project_dir is missing CMakeLists.txt")
+        if platform == "beken" and not (project_dir / "tools" / "build.sh").is_file():
+            raise ManifestError("Beken project is missing tools/build.sh")
     if data["project_dir"] == GENERIC_APP:
         if "wiring" not in data:
             raise ManifestError("generic app requires wiring")
-    elif not (path.parent / "README.md").is_file():
+    elif not managed and not (path.parent / "README.md").is_file():
         raise ManifestError("board directory is missing README.md")
 
     if data.get("status", "released") not in STATUSES:
@@ -409,7 +419,7 @@ def load_boards(root: Path) -> list[Board]:
                 f"{board.manifest_path.relative_to(root)}"
             )
         seen[board.id] = board.manifest_path
-        if board.project_dir != GENERIC_APP and board.project_dir in projects:
+        if board.project_dir not in (GENERIC_APP, BEKEN_APP) and board.project_dir in projects:
             errors.append(
                 f"project_dir {board.project_dir} is registered by multiple boards; "
                 "use a platform-project manifest only after it selects one board adapter"
@@ -427,18 +437,27 @@ def find_board(boards: Iterable[Board], board_id: str) -> Board:
     return matches[0]
 
 
+def beken_build_dir(root: Path, board: Board, variant: str) -> Path:
+    return board.project_path(root) / "build" / board.id / Path(COMPANION).parent.name / variant
+
+
 def build_command(root: Path, board: Board, variant: str) -> tuple[list[str], Path]:
     if not board.has_variant(variant):
         raise ManifestError(f"{board.id}: unknown variant {variant}")
     project_dir = board.project_path(root)
     if board.project_dir == GENERIC_APP:
         return [sys.executable, "tools/build_3_0.py", "--board", str(board.manifest_path.resolve()),
-                "--product", "products/companion/product.json"], root
+                "--product", COMPANION], root
     if board.data["platform"] == "esp-idf":
         if len(board.data["variants"]) > 1 or variant != "default":
             # Forward named singleton variants to override stale native caches.
             return ["idf.py", f"-DXIAOTAI_BOARD_VARIANT={variant}", "build"], project_dir
         return ["idf.py", "build"], project_dir
     if board.data["platform"] == "beken":
+        if board.data["schema_version"] == 2:
+            work = beken_build_dir(root, board, variant)
+            return ["bash", "tools/build.sh", "--board", str(board.manifest_path.resolve()),
+                    "--product", str((root / COMPANION).resolve()), "--variant", variant,
+                    "--out", str(work / "out"), "--generated-dir", str(work / "generated")], project_dir
         return ["bash", "tools/build.sh", *([variant] if len(board.data["variants"]) > 1 else [])], project_dir
     raise ManifestError(f"unsupported platform: {board.data['platform']}")

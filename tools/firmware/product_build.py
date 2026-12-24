@@ -4,6 +4,7 @@ from copy import deepcopy
 import re
 
 from . import product_registry
+from .firmware_version import BK7258_BASELINES
 
 # Planning allowances in KiB (flash, internal RAM, external RAM). These are
 # estimates, not measured high-water marks. Dynamic buffers are added below.
@@ -16,6 +17,21 @@ ALLOWANCES = {
 }
 KEYS = ("flash_bytes", "ram_bytes", "psram_bytes")
 MIB = 1 << 20
+
+
+def managed_values(board, quote):
+    """Keep SDK capacity facts separate from IDF DMA/partition estimates."""
+    for key in KEYS:
+        capacity = board["resources"].get(key)
+        yield "BOARD_" + key.upper(), str(capacity if capacity is not None else -1)
+    display = board["peripherals"].get("display", {})
+    for axis in ("width", "height"):
+        yield "SCREEN_" + axis.upper(), str(display.get(axis, 0))
+    baseline = BK7258_BASELINES.get(board["id"].removesuffix("-v3"))
+    if baseline:
+        version, build = baseline
+        yield "MIGRATION_VERSION", quote(version)
+        yield "MIGRATION_BUILD", f"{build}u"
 
 
 def select(board, product):
