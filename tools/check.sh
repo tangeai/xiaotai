@@ -236,7 +236,8 @@ python3 "$repo_dir/tools/product_coverage.py"
 python3 "$repo_dir/tools/build.py" --validate
 # Compile HAL contracts as separate translation units without linking backends.
 hal_contracts=(-I"$repo_dir/hal/include" -I"$repo_dir/port/include" -Wall -Wextra -Werror -fsyntax-only
-               "$repo_dir/hal/tests/audio_aec_contract.c" "$repo_dir/hal/tests/video_encoder_contract.c")
+               "$repo_dir/hal/tests/audio_aec_contract.c" "$repo_dir/hal/tests/audio_handoff_contract.c"
+               "$repo_dir/hal/tests/video_encoder_contract.c")
 cc -std=c11 "${hal_contracts[@]}"
 c++ -std=c++17 -x c++ "${hal_contracts[@]}"
 # 3.0 layer boundaries: layout, dependency matrix, iron rules, ledger, manifests, skills and public docs.
