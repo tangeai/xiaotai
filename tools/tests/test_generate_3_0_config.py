@@ -52,6 +52,33 @@ def quiet_main(argv):
 
 
 class Bk7258GenerationTests(unittest.TestCase):
+    def test_managed_product_flags_follow_resolved_features(self):
+        board = REPO / "boards/schema/fixtures/mgkfb-bk7258-v3.json"
+        with tempfile.TemporaryDirectory() as tmp:
+            product = Path(tmp) / "product.json"
+            product.write_text(json.dumps(dict(HOST_PRODUCT, id="eyes-key")))
+            files = gen.render(REPO, board, product)
+            header = files[gen.HEADER_NAME].decode()
+            self.assertRegex(header, r'XIAOTAI_PRODUCT_FEATURES\s+"ai_talk"')
+            for feature in ("CALL", "WECHAT", "AI_TALK", "ROOM", "LIVE_VIEW", "VIDEO_CALL"):
+                flag = f"XIAOTAI_ENABLE_{feature}"
+                value = int(feature == "AI_TALK")
+                self.assertRegex(header, rf"#define {flag}\s+{value}\b")
+                self.assertIn(f"set({flag} {value})", files[gen.CMAKE_NAME].decode())
+
+    def test_direct_codegen_checks_managed_schema_constraints(self):
+        for field in ("native_height", "wifi-hosted"):
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as tmp:
+                board = json.loads((REPO / "boards/schema/fixtures/lckfb-bk7258-v3.json").read_text())
+                if field == "native_height":
+                    del board["sdk_managed"]["touch"][field]
+                else:
+                    board["capabilities"].append(field)
+                path = Path(tmp) / "board.json"
+                path.write_text(json.dumps(board))
+                with self.assertRaisesRegex(gen.ConfigError, field):
+                    gen.render(REPO, path, P4_PRODUCT)
+
     def test_managed_board_compiles_and_keeps_migration_identity_separate(self):
         for vendor, baseline in (("lckfb", 127), ("mgkfb", 71)):
             path = REPO / f"boards/schema/fixtures/{vendor}-bk7258-v3.json"
@@ -85,6 +112,8 @@ class Bk7258GenerationTests(unittest.TestCase):
                     self.assertNotIn("16777216", header)
                     self.assertNotIn("XIAOTAI_NEED_TOUCH", header)
                     self.assertNotIn(".touch =", code)
+                    self.assertIn(".output = get_output,", code)
+                    self.assertIn("return sdk->output ? sdk->output(sdk->ctx, index) : NULL;", code)
                     self.assertIn("XIAOTAI_SDK_DISPLAY_LEFT_BUS 1", sdk)
                     self.assertIn("XIAOTAI_SDK_DISPLAY_RIGHT_BUS 0", sdk)
                     self.assertIn("XIAOTAI_SDK_DISPLAY_LOGICAL_WIDTH 320", sdk)
@@ -92,6 +121,7 @@ class Bk7258GenerationTests(unittest.TestCase):
                     self.assertRegex(header, r"XIAOTAI_BOARD_PSRAM_BYTES\s+16777216")
                     self.assertIn("XIAOTAI_NEED_TOUCH", header)
                     self.assertIn(".touch =", code)
+                    self.assertNotIn(".output =", code)
                     self.assertIn("XIAOTAI_SDK_TOUCH_SCL_PIN 42", sdk)
 
     def test_invalid_managed_wiring_cannot_reach_codegen(self):

@@ -437,11 +437,16 @@ def find_board(boards: Iterable[Board], board_id: str) -> Board:
     return matches[0]
 
 
-def beken_build_dir(root: Path, board: Board, variant: str) -> Path:
-    return board.project_path(root) / "build" / board.id / Path(COMPANION).parent.name / variant
+def beken_build_dir(root: Path, board: Board, variant: str, product: Path = Path(COMPANION)) -> Path:
+    product_id = product.parent.name
+    if product.name != "product.json" or not ID_PATTERN.fullmatch(product_id):
+        raise ManifestError("--product must select <product-id>/product.json")
+    return board.project_path(root) / "build" / board.id / product_id / variant
 
 
-def build_command(root: Path, board: Board, variant: str) -> tuple[list[str], Path]:
+def build_command(root: Path, board: Board, variant: str, product: Path | None = None) -> tuple[list[str], Path]:
+    if product is not None and board.project_dir != BEKEN_APP:
+        raise ManifestError("--product requires a schema 2 BK7258 board")
     if not board.has_variant(variant):
         raise ManifestError(f"{board.id}: unknown variant {variant}")
     project_dir = board.project_path(root)
@@ -455,9 +460,10 @@ def build_command(root: Path, board: Board, variant: str) -> tuple[list[str], Pa
         return ["idf.py", "build"], project_dir
     if board.data["platform"] == "beken":
         if board.data["schema_version"] == 2:
-            work = beken_build_dir(root, board, variant)
+            product = product or Path(COMPANION)
+            work = beken_build_dir(root, board, variant, product)
             return ["bash", "tools/build.sh", "--board", str(board.manifest_path.resolve()),
-                    "--product", str((root / COMPANION).resolve()), "--variant", variant,
+                    "--product", str((root / product).resolve()), "--variant", variant,
                     "--out", str(work / "out"), "--generated-dir", str(work / "generated")], project_dir
         return ["bash", "tools/build.sh", *([variant] if len(board.data["variants"]) > 1 else [])], project_dir
     raise ManifestError(f"unsupported platform: {board.data['platform']}")

@@ -8,6 +8,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import check_3_0_boundaries as boundaries  # noqa: E402
 from firmware.product_registry import load_interaction_registry, resolve_product, validate_product  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
@@ -45,10 +46,17 @@ PRODUCT = {
 class ProductRegistryTest(unittest.TestCase):
     def test_pure_products(self):
         paths = sorted((REPO / "products").glob("*/product.json"))
-        self.assertEqual([p.parent.name for p in paths], ["companion", "doorbell"])
+        references = {"companion", "doorbell"}
+        self.assertTrue(references <= {p.parent.name for p in paths})
+        findings = []
+        boards = boundaries.load_board_manifests(REPO, [])
+        boundaries.check_products(REPO, boards, findings)
+        self.assertEqual(findings, [])
         for path in paths:
             data = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(validate_product(data, path.parent.name, REGISTRY), [])
+            if path.parent.name not in references:
+                continue
             for board in (SCREEN_BOARD, OLED_BOARD, HEADLESS_BOARD):
                 self.assertIn("call", resolve_product(data, board, REGISTRY)["features"])
 
