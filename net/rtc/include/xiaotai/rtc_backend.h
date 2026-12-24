@@ -43,6 +43,15 @@ typedef enum {
     XIAOTAI_RTC_VIDEO_MJPEG,
 } xiaotai_rtc_video_codec_t;
 
+/* AUDIO metadata local to this interface. Never cast a media frame tag,
+ * a stream number or a vendor ID to this enum. Zero preserves PCMA for
+ * existing callers. Reserve 1 and 2 for the legacy video codecs. */
+typedef enum {
+    XIAOTAI_RTC_AUDIO_PCMA_8K = 0, /* both directions */
+    XIAOTAI_RTC_AUDIO_ALAW_16K = 3, /* send only, 320 bytes per 20 ms */
+    XIAOTAI_RTC_AUDIO_OPUS_16K = 4, /* receive only, one variable-size packet */
+} xiaotai_rtc_audio_codec_t;
+
 /* Bit of a codec in xiaotai_rtc_caps_t.video_codecs. */
 #define XIAOTAI_RTC_VIDEO_BIT(codec) (1u << (unsigned)(codec))
 
@@ -62,6 +71,9 @@ typedef struct {
      * descriptor with a bearer token, command() and on_command carry the
      * command channel, subscribe_audio() asks the peer for an audio stream. */
     bool services;
+    /* Opt in only when both directions are supported and receive metadata
+     * distinguishes Opus from PCMA. False keeps the PCMA-only audio path. */
+    bool alaw_16k_up_opus_16k_down;
 } xiaotai_rtc_caps_t;
 
 /* Everything a start needs. Strings are valid during the call only. */
@@ -99,13 +111,17 @@ typedef enum {
     XIAOTAI_RTC_MEDIA_DATA,
 } xiaotai_rtc_media_t;
 
-/* One frame; the bytes travel beside it. */
+/* One frame; the bytes travel beside it. AUDIO is mono, key=false.
+ * Non-default audio requires caps.alaw_16k_up_opus_16k_down. Only send
+ * ALAW_16K and only receive OPUS_16K in that pair. On receive, translate
+ * verified transport metadata, dropping unknown or inconsistent audio
+ * before on_frame. Never guess a codec from size or transcode here. */
 typedef struct {
     xiaotai_rtc_media_t media;
     uint8_t stream;
     bool key;              /* VIDEO: a key frame */
     uint32_t timestamp_ms;
-    uint8_t codec;         /* VIDEO: an xiaotai_rtc_video_codec_t; 0 otherwise */
+    uint8_t codec;         /* AUDIO: xiaotai_rtc_audio_codec_t, VIDEO: xiaotai_rtc_video_codec_t, DATA: 0 */
 } xiaotai_rtc_frame_t;
 
 /* Upcalls from the backend into the core. ctx is the core's; data is valid
@@ -165,8 +181,9 @@ typedef struct {
     xiaotai_err_t (*disconnect)(void *self, xiaotai_rtc_conn_t conn, int *detail);
     /* Sends one frame. XIAOTAI_ERR_BUSY: the stack's buffer is full, try the
      * next frame (for video: the next key frame). XIAOTAI_ERR_INVALID_STATE:
-     * conn is not a connection. XIAOTAI_ERR_NOT_SUPPORTED: a medium or video
-     * codec the backend does not carry. */
+     * conn is not a connection. XIAOTAI_ERR_NOT_SUPPORTED: a medium or
+     * codec the backend does not carry. Never send unsupported audio as
+     * PCMA. Invalid audio direction, key or length: XIAOTAI_ERR_INVALID_ARG. */
     xiaotai_err_t (*send)(void *self, xiaotai_rtc_conn_t conn, const xiaotai_rtc_frame_t *frame,
                           const uint8_t *data, size_t size, int *detail);
     /* Optional. Hands the upcalls the stack queued (from its own threads, or
