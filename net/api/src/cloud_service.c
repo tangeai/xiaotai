@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
 #include "cloud_internal.h"
-#include "../../signaling/internal/presence_frame.h"
 #include "xiaotai/port/clock.h"
 #include "xiaotai/port/sys.h"
 #include <stdio.h>

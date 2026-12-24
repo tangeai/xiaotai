@@ -300,10 +300,26 @@ static void lifecycle(void)
 /* Frames for L2: gathered whole across fragments, handed on with their bytes;
  * too long ones counted and dropped; frames of L2 published to the reply topic. */
 static const char CLOSED[] = "{\"type\":\"room_closed\",\"room_id\":\"r\",\"assignment_version\":2}";
-static xiaotai_err_t room_only(void *ctx, const char *data, size_t n)
+static xiaotai_mqtt_handler_t handler;
+xiaotai_err_t __real_xiaotai_mqtt_create(const xiaotai_mqtt_config_t *, xiaotai_mqtt_t **);
+xiaotai_err_t __wrap_xiaotai_mqtt_create(const xiaotai_mqtt_config_t *config, xiaotai_mqtt_t **out)
 {
-    CHECK(n == sizeof CLOSED - 1 && !memcmp(data, CLOSED, n));
-    ++*(unsigned *)ctx;
+    handler = config->handler;
+    return __real_xiaotai_mqtt_create(config, out);
+}
+
+static xiaotai_err_t receive_notice(void *ctx, presence_source_t source, const char *data, size_t n)
+{
+    if (source == PRESENCE_CMD) {
+        CHECK(n == XIAOTAI_PRESENCE_FRAME_MAX + 1U);
+        return XIAOTAI_ERR_NOT_FOUND;
+    }
+    CHECK(source == PRESENCE_NOTIFY);
+    static const char CALL[] = "{\"type\":\"call_incoming\"}";
+    unsigned *received = ctx;
+    if (!*received) CHECK(n == sizeof CLOSED - 1 && !memcmp(data, CLOSED, n));
+    else CHECK(n == sizeof CALL - 1 && !memcmp(data, CALL, n));
+    ++*received;
     return XIAOTAI_OK;
 }
 
@@ -387,16 +403,42 @@ static void frames(void)
     CHECK(xiaotai_presence_destroy(p) == XIAOTAI_OK);
 
     unsigned received = 0;
-    CHECK(!presence_create_receiver(&config, &p, room_only, &received));
+    CHECK(!presence_create_receiver(&config, &p, receive_notice, &received));
     CHECK(!xiaotai_presence_start(p));
     drain(p);
+    /* An orphaned continuation fragment on cmd (joined in the middle without
+     * offset=0) counts once as frames_rejected and ignores any further tail. */
+    size_t prior = s_count;
+    xiaotai_mqtt_event_t orphan = {.kind = XIAOTAI_MQTT_DATA, .topic = FRAME, .topic_size = strlen(FRAME),
+                                   .data = (const uint8_t *)"}", .size = 1, .offset = 1, .total = 2};
+    handler(p, &orphan);
+    orphan.offset = 2;
+    handler(p, &orphan);
+    xiaotai_presence_stats(p, &stats);
+    CHECK(s_count == prior && stats.frames_rejected == 1 && stats.frames == 0);
+    /* The host broker normally delivers only contiguous offsets. Inject a gap
+     * and then the missing tail through its registered callback while idle. */
+    xiaotai_mqtt_event_t piece = {.kind = XIAOTAI_MQTT_DATA, .topic = FRAME, .topic_size = strlen(FRAME),
+                                  .data = (const uint8_t *)"{}", .size = 1, .total = 2};
+    handler(p, &piece);
+    piece.offset = 2;
+    handler(p, &piece);
+    piece.offset = 1;
+    ++piece.data;
+    handler(p, &piece);
+    longer[XIAOTAI_PRESENCE_FRAME_MAX] = ' ';
+    memcpy(longer, HELLO, sizeof HELLO - 1);
+    message(p, FRAME, longer, NULL, 0);
+    drain(p);
+    xiaotai_presence_stats(p, &stats);
+    CHECK(s_count == prior && stats.frames_rejected == 3 && stats.frames == 0);
     size_t pieces[] = {5, 12, sizeof CLOSED - 18};
     message(p, SIGNAL, CLOSED, pieces, 3);
     message(p, SIGNAL, "{\"type\":\"unbind\"}", NULL, 0);
     message(p, SIGNAL, "{\"type\":\"call_incoming\"}", NULL, 0);
     drain(p);
     xiaotai_presence_stats(p, &stats);
-    CHECK(received == 1 && stats.unbinds == 1 && stats.signals == 3);
+    CHECK(received == 2 && stats.unbinds == 1 && stats.signals == 3);
     CHECK(!xiaotai_presence_stop(p));
     drain(NULL);
     CHECK(!xiaotai_presence_destroy(p));
