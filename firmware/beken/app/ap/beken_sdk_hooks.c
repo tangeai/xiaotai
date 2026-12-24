@@ -4,7 +4,6 @@
 #include "beken_sdk_hooks.h"
 
 #include <components/log.h>
-#include <driver/gpio.h>
 #include <driver/lcd.h>
 #include <driver/lcd_spi.h>
 #include <driver/qspi.h>
@@ -82,17 +81,6 @@ void xiaotai_beken_pre_assembly_boot(void)
 const xiaotai_chip_cap_t *xiaotai_beken_chip_query(uint32_t id)
 {
     return xiaotai_chip_query(id);
-}
-
-xiaotai_err_t xiaotai_beken_gpio_set_pull(uint32_t pin, bool pullup)
-{
-    if (pin >= 56U) return XIAOTAI_ERR_INVALID_ARG;
-    const gpio_id_t id = (gpio_id_t)pin;
-    bk_err_t rc = pullup ? bk_gpio_enable_pull(id) : bk_gpio_disable_pull(id);
-    if (rc == BK_OK && pullup) {
-        rc = bk_gpio_pull_up(id);
-    }
-    return rc == BK_OK ? XIAOTAI_OK : XIAOTAI_FAIL;
 }
 
 xiaotai_err_t xiaotai_beken_dual_eye_panel_init(uint32_t left_bus, int left_reset, int left_dc,
