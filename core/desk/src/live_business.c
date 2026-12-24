@@ -662,6 +662,8 @@ xiaotai_err_t xiaotai_live_set_online(bool online, uint64_t online_generation)
         if (g_live.snap.room.state == XIAOTAI_UI_SESSION_IDLE) g_live.snap.room_code[0] = 0;
         g_live.snap.contacts_generation = 0;
         g_live.snap.wechat_count = g_live.snap.device_count = 0;
+        g_live.wechat_entry_count = 0U;
+        memset(g_live.wechats, 0, sizeof g_live.wechats);
         g_live.has_wechat = false;
         g_live.guide = 0;
         memset(&g_live.first_wechat, 0, sizeof g_live.first_wechat);
@@ -698,13 +700,40 @@ xiaotai_err_t xiaotai_live_set_book(const xiaotai_cloud_service_contact *items, 
     if (count > 0U && !items) return XIAOTAI_ERR_INVALID_ARG;
     live_lock_acquire();
     memset(g_live.devices, 0, sizeof g_live.devices);
+    memset(g_live.wechats, 0, sizeof g_live.wechats);
     uint16_t devices = 0U;
     uint16_t wechat = 0U;
+    uint16_t wechat_entries = 0U;
     uint16_t skipped = 0U;
     uint16_t dropped = 0U;
+    const bool has_first_wx = stats && stats->has_first_wechat;
     for (size_t i = 0U; i < count; ++i) {
         if (items[i].source == XIAOTAI_CLOUD_SERVICE_CONTACT_WECHAT) {
             ++wechat;
+            const size_t id_len = strnlen(items[i].id, sizeof(items[i].id));
+            if (id_len > 0U && id_len < sizeof(items[i].id) && wechat_entries < LIVE_MAX_WECHATS) {
+                live_wechat_entry_t *dst = &g_live.wechats[wechat_entries];
+                memcpy(dst->id, items[i].id, id_len + 1U);
+                if (has_first_wx &&
+                    (wechat_entries == 0U || strcmp(items[i].id, stats->first_wechat.wx_user_openid) == 0)) {
+                    dst->contact = stats->first_wechat;
+                    if (!dst->contact.name[0]) {
+                        live_copy_utf8(dst->contact.name, sizeof dst->contact.name, items[i].name);
+                    }
+                    if (!dst->contact.wx_user_openid[0]) {
+                        memcpy(dst->contact.wx_user_openid, items[i].id, id_len + 1U);
+                    }
+                } else {
+                    if (has_first_wx) {
+                        memcpy(dst->contact.wx_app_id, stats->first_wechat.wx_app_id, sizeof dst->contact.wx_app_id);
+                        memcpy(dst->contact.wx_model_id, stats->first_wechat.wx_model_id,
+                               sizeof dst->contact.wx_model_id);
+                    }
+                    memcpy(dst->contact.wx_user_openid, items[i].id, id_len + 1U);
+                    live_copy_utf8(dst->contact.name, sizeof dst->contact.name, items[i].name);
+                }
+                ++wechat_entries;
+            }
             continue;
         }
         if (items[i].source == XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE) {
@@ -726,9 +755,15 @@ xiaotai_err_t xiaotai_live_set_book(const xiaotai_cloud_service_contact *items, 
             ++skipped;
         }
     }
+    if (wechat_entries == 0U && has_first_wx) {
+        g_live.wechats[0].contact = stats->first_wechat;
+        live_copy_utf8(g_live.wechats[0].id, sizeof g_live.wechats[0].id, stats->first_wechat.wx_user_openid);
+        wechat_entries = 1U;
+    }
+    g_live.wechat_entry_count = wechat_entries;
     g_live.snap.device_count = devices;
-    g_live.has_wechat = stats && stats->has_first_wechat;
-    g_live.first_wechat = g_live.has_wechat ? stats->first_wechat : (xiaotai_cloud_service_voip_contact){0};
+    g_live.has_wechat = has_first_wx;
+    g_live.first_wechat = has_first_wx ? stats->first_wechat : (xiaotai_cloud_service_voip_contact){0};
     g_live.guide = 0;
     g_live.snap.wechat_count = stats ? stats->wechat : wechat;
     const uint64_t book_gen = live_alloc_gen_locked();
