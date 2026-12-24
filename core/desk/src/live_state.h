@@ -113,6 +113,9 @@ typedef struct {
     xiaotai_live_media_ops_t media_ops;
     bool has_custom_media;
     xiaotai_live_bind_hooks_t bind_hooks;
+    xiaotai_live_system_hooks_t system_hooks;
+    bool reprovision_in_progress;
+    bool system_resetting;
 
     uint64_t next_gen;
     uint64_t next_rtc_gen;

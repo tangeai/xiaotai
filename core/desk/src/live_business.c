@@ -125,7 +125,7 @@ void live_recompute_actions_locked(void)
     const bool busy = fg_non_view_busy_locked();
     const bool view_open = view_open_locked();
     mask |= UINT64_C(1) << XIAOTAI_UI_ROOM_SYNC;
-    if (!busy) {
+    if (!busy && !g_live.system_resetting) {
         if (g_live.snap.contacts_generation && g_live.snap.call.state == XIAOTAI_UI_CALL_IDLE) {
             mask |= UINT64_C(1) << XIAOTAI_UI_WECHAT_AUDIO_DIAL;
             mask |= UINT64_C(1) << XIAOTAI_UI_WECHAT_VIDEO_DIAL;
@@ -133,6 +133,7 @@ void live_recompute_actions_locked(void)
         mask |= (UINT64_C(1) << XIAOTAI_UI_AI_START);
         mask |= (UINT64_C(1) << XIAOTAI_UI_ROOM_JOIN);
         mask |= (UINT64_C(1) << XIAOTAI_UI_ROOM_JOIN_INVITE);
+        mask |= (UINT64_C(1) << XIAOTAI_UI_ROOM_JOIN_ASSIGNED);
         if (!view_open) {
             mask |= (UINT64_C(1) << XIAOTAI_UI_VIEW_OPEN);
         }
@@ -141,6 +142,17 @@ void live_recompute_actions_locked(void)
             mask |= UINT64_C(1) << XIAOTAI_UI_DEVICE_VIDEO_SENDRECV;
             mask |= (UINT64_C(1) << XIAOTAI_UI_DIAL);
             mask |= (UINT64_C(1) << XIAOTAI_UI_VIDEO_DIAL);
+        }
+    }
+
+    if (!g_live.system_resetting) {
+        if (g_live.system_hooks.reprovision != NULL &&
+            !g_live.reprovision_in_progress &&
+            g_live.snap.call.state == XIAOTAI_UI_CALL_IDLE) {
+            mask |= (UINT64_C(1) << XIAOTAI_UI_REPROVISION);
+        }
+        if (g_live.system_hooks.factory_reset != NULL) {
+            mask |= (UINT64_C(1) << XIAOTAI_UI_FACTORY_RESET);
         }
     }
 
@@ -230,11 +242,13 @@ static bool invite_is_zero(const xiaotai_ui_room_invite_t *inv)
     return true;
 }
 
-static bool action_is_local_only(xiaotai_ui_action_t action)
+static bool action_is_local_only(uint8_t action)
 {
     return action == XIAOTAI_UI_BIND_CONFIRM ||
            action == XIAOTAI_UI_BIND_RETRY ||
-           action == XIAOTAI_UI_BIND_CANCEL;
+           action == XIAOTAI_UI_BIND_CANCEL ||
+           action == XIAOTAI_UI_REPROVISION ||
+           action == XIAOTAI_UI_FACTORY_RESET;
 }
 
 static xiaotai_err_t validate_request(const xiaotai_ui_request_t *req)
@@ -245,14 +259,17 @@ static xiaotai_err_t validate_request(const xiaotai_ui_request_t *req)
     for (size_t i = 0U; i < sizeof(req->reserved); ++i) {
         if (req->reserved[i] != 0U) return XIAOTAI_ERR_INVALID_ARG;
     }
-    if (req->action < XIAOTAI_UI_AI_START || req->action > XIAOTAI_UI_DEVICE_VIDEO_SENDRECV) {
+    if (req->action < XIAOTAI_UI_AI_START || req->action > XIAOTAI_UI_ROOM_JOIN_ASSIGNED) {
         return XIAOTAI_ERR_INVALID_ARG;
     }
     switch (req->action) {
     case XIAOTAI_UI_AI_START:
     case XIAOTAI_UI_ROOM_SYNC:
     case XIAOTAI_UI_ROOM_JOIN:
+    case XIAOTAI_UI_ROOM_JOIN_ASSIGNED:
     case XIAOTAI_UI_VIEW_OPEN:
+    case XIAOTAI_UI_REPROVISION:
+    case XIAOTAI_UI_FACTORY_RESET:
         if (req->generation != 0U || req->value != 0U || req->muted != 0U || !invite_is_zero(&req->invite))
             return XIAOTAI_ERR_INVALID_ARG;
         break;
@@ -368,7 +385,7 @@ static xiaotai_err_t post_impl(const xiaotai_ui_request_t *request, bool externa
 {
     const xiaotai_err_t v = validate_request(request);
     if (v != XIAOTAI_OK) return v;
-    if (external && action_is_local_only((xiaotai_ui_action_t)request->action)) {
+    if (external && action_is_local_only(request->action)) {
         return XIAOTAI_ERR_NOT_ALLOWED;
     }
     if (!live_lock_try_acquire()) return XIAOTAI_ERR_BUSY;
@@ -609,6 +626,26 @@ void xiaotai_live_set_bind_hooks(const xiaotai_live_bind_hooks_t *hooks)
     live_lock_acquire();
     if (hooks) g_live.bind_hooks = *hooks;
     else memset(&g_live.bind_hooks, 0, sizeof g_live.bind_hooks);
+    live_lock_release();
+}
+
+void xiaotai_live_set_system_hooks(const xiaotai_live_system_hooks_t *hooks)
+{
+    live_lock_acquire();
+    if (hooks) g_live.system_hooks = *hooks;
+    else memset(&g_live.system_hooks, 0, sizeof g_live.system_hooks);
+    if (g_live.registered) live_publish_locked();
+    live_lock_release();
+}
+
+void xiaotai_live_notify_system_reset_failed(void)
+{
+    live_lock_acquire();
+    if (g_live.registered && !g_live.ai_io_stopping && g_live.system_resetting) {
+        g_live.system_resetting = false;
+        ++g_live.snap.last_failures;
+        live_publish_locked();
+    }
     live_lock_release();
 }
 

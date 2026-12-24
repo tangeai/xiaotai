@@ -116,13 +116,15 @@ bool xiaotai_key_gesture_room_hold_active(const xiaotai_key_gesture_state_t *st)
 void xiaotai_key_gesture_cancel_room_hold(xiaotai_key_gesture_state_t *st)
 {
     if (!st) return;
-    if (st->slots[XIAOTAI_KEY_ID_MAIN].hold_active) {
-        st->slots[XIAOTAI_KEY_ID_MAIN].hold_active = false;
-        st->slots[XIAOTAI_KEY_ID_MAIN].suppressed = true;
-    }
-    if (st->slots[XIAOTAI_KEY_ID_PTT].hold_active) {
-        st->slots[XIAOTAI_KEY_ID_PTT].hold_active = false;
-        st->slots[XIAOTAI_KEY_ID_PTT].suppressed = true;
+    static const xiaotai_key_id_t k_room_keys[2] = {XIAOTAI_KEY_ID_MAIN, XIAOTAI_KEY_ID_PTT};
+    for (unsigned i = 0U; i < 2U; ++i) {
+        xiaotai_key_slot_t *s = &st->slots[k_room_keys[i]];
+        if (s->hold_active || s->down) {
+            s->hold_active = false;
+            s->suppressed = true;
+            s->pending_click = false;
+            s->second_click = false;
+        }
     }
 }
 
@@ -163,9 +165,16 @@ bool xiaotai_key_gesture_consume_busy(xiaotai_key_gesture_state_t *st, uint32_t 
         xiaotai_key_slot_t *up = &st->slots[XIAOTAI_KEY_ID_VOL_UP];
         xiaotai_key_slot_t *dn = &st->slots[XIAOTAI_KEY_ID_VOL_DOWN];
         if (up->down && dn->down) {
-            st->combo_active = true;
-            st->combo_suppress = true;
-            st->combo_fired = true;
+            if (!st->combo_active) {
+                /* Combo newly formed during BUSY (unknown context): suppress rescue
+                 * so a non-IDLE combo can never fire later. If combo_active was
+                 * already true, preserve its in-progress rescue timer across transient
+                 * no-edge BUSY frames; cross-context switches still suppress on recovery. */
+                st->combo_active = true;
+                st->combo_suppress = true;
+                st->combo_fired = true;
+                st->combo_started_ms = now_ms;
+            }
             up->suppressed = true;
             up->pending_click = false;
             up->second_click = false;

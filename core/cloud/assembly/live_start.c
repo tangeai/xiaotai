@@ -70,6 +70,11 @@
 #define LIVE_START_URL_MAX 256U
 #define LIVE_START_PENDING_SIG_CAP 8U
 
+/* Provided by xiaotai_net (net/src/provision.c) in the live_start link closure;
+ * forward-declared without including xiaotai/net.h so L2 stays decoupled from
+ * L4a headers (PRD §1.4 / CR-01). */
+xiaotai_err_t xiaotai_net_reprovision(bool forget);
+
 static xiaotai_err_t s_last_err = XIAOTAI_OK;
 static char s_url[LIVE_START_URL_MAX];
 static xiaotai_cloud_service_session *s_cloud_session;
@@ -118,6 +123,10 @@ static bool s_has_available_needs;
 static uint64_t s_bind_gen;
 static uint64_t s_pending_bind_gen;
 static uint64_t s_pending_retry_gen;
+static bool s_factory_reset_pending;
+static bool s_factory_reset_hold;
+static uint32_t s_factory_reset_gen;
+static xiaotai_err_t s_factory_reset_erase_err;
 typedef struct {
     enum { DEVICE_SIGNAL, VOIP_SIGNAL, ROOM_SIGNAL } kind;
     union {
@@ -643,6 +652,7 @@ static void live_online_worker(void *arg)
         const int64_t contacts_next_us = s_contacts_next_retry_us;
         const bool stats_log_dirty = s_stats_log_dirty;
         const bool bind_started = s_bind_started;
+        const bool factory_reset_pending = s_factory_reset_pending;
         coord_unlock();
 
         if (stopping) {
@@ -650,6 +660,17 @@ static void live_online_worker(void *arg)
                 (void)stop_cloud_online_session(session);
             }
             break;
+        }
+
+        if (factory_reset_pending) {
+            if (online_active || online_stop_pending) {
+                if (stop_cloud_online_session(session) != XIAOTAI_OK) {
+                    (void)xiaotai_signal_take(&s_worker_sig, LIVE_START_BUSY_RETRY_MS);
+                    continue;
+                }
+            }
+            (void)xiaotai_signal_take(&s_worker_sig, XIAOTAI_WAIT_FOREVER);
+            continue;
         }
 
         if (online_stop_pending) {
@@ -848,7 +869,13 @@ static void stop_online_worker(void)
     s_bind_auto_retried = false;
     s_pending_bind_gen = 0U;
     s_pending_retry_gen = 0U;
+    ++s_factory_reset_gen;
+    s_factory_reset_pending = false;
+    const bool release_reset_hold = s_factory_reset_hold;
+    s_factory_reset_hold = false;
+    s_factory_reset_erase_err = XIAOTAI_OK;
     coord_unlock();
+    if (release_reset_hold) xiaotai_restart_release();
 }
 
 static void on_net_up_event(const xiaotai_event_t *event, void *ctx)
@@ -1012,6 +1039,129 @@ static xiaotai_err_t live_bind_action_bridge(xiaotai_ui_action_t action, uint64_
     return xiaotai_live_binding_action(action, generation, from_external);
 }
 
+static xiaotai_err_t live_reprovision_bridge(void *ctx)
+{
+    (void)ctx;
+    /* Forget stored Wi-Fi credentials and enter provisioning without erasing
+     * the bound device identity (net/include/xiaotai/net.h:300). */
+    return xiaotai_net_reprovision(true);
+}
+
+static void owner_finish_factory_reset(void *ctx)
+{
+    const uint32_t gen = (uint32_t)(uintptr_t)ctx;
+    coord_lock();
+    if (!s_factory_reset_pending || s_factory_reset_gen != gen) {
+        coord_unlock();
+        return;
+    }
+    const xiaotai_err_t erase_err = s_factory_reset_erase_err;
+    const bool release_hold = s_factory_reset_hold;
+    s_factory_reset_hold = false;
+    if (erase_err != XIAOTAI_OK) {
+        s_factory_reset_pending = false;
+    }
+    coord_unlock();
+
+    if (erase_err == XIAOTAI_OK) {
+        const xiaotai_ui_binding_t unbound = {.state = (uint8_t)XIAOTAI_UI_UNBOUND};
+        (void)xiaotai_live_set_binding(&unbound);
+        const xiaotai_err_t rerr = xiaotai_restart_request(XIAOTAI_QUIESCE_BINDING, 0U);
+        if (rerr != XIAOTAI_OK) {
+            XIAOTAI_LOGE(TAG, "factory reset restart request failed: err=%d", (int)rerr);
+            xiaotai_identity_publish_restart_erase();
+            coord_lock();
+            if (s_factory_reset_gen == gen) s_factory_reset_pending = false;
+            coord_unlock();
+            xiaotai_live_notify_system_reset_failed();
+        } else {
+            XIAOTAI_LOGI(TAG, "factory reset committed: identity erased, orderly restart scheduled");
+        }
+    } else {
+        XIAOTAI_LOGE(TAG, "factory reset identity erase failed: err=%d", (int)erase_err);
+        xiaotai_live_notify_system_reset_failed();
+    }
+
+    if (release_hold) xiaotai_restart_release();
+}
+
+static void on_factory_reset_erased(xiaotai_err_t result, void *ctx)
+{
+    const uint32_t gen = (uint32_t)(uintptr_t)ctx;
+    coord_lock();
+    if (!s_factory_reset_pending || s_factory_reset_gen != gen) {
+        coord_unlock();
+        return;
+    }
+    s_factory_reset_erase_err = result;
+    coord_unlock();
+
+    if (xiaotai_run(owner_finish_factory_reset, ctx) != XIAOTAI_OK) {
+        coord_lock();
+        bool release_hold = false;
+        if (s_factory_reset_gen == gen) {
+            s_factory_reset_pending = false;
+            release_hold = s_factory_reset_hold;
+            s_factory_reset_hold = false;
+        }
+        coord_unlock();
+        if (result == XIAOTAI_OK) xiaotai_identity_publish_restart_erase();
+        if (release_hold) xiaotai_restart_release();
+        xiaotai_live_notify_system_reset_failed();
+    }
+}
+
+static xiaotai_err_t live_factory_reset_bridge(void *ctx)
+{
+    (void)ctx;
+    coord_lock();
+    if (s_factory_reset_pending) {
+        coord_unlock();
+        return XIAOTAI_ERR_INVALID_STATE;
+    }
+    ++s_factory_reset_gen;
+    if (s_factory_reset_gen == 0U) s_factory_reset_gen = 1U;
+    const uint32_t gen = s_factory_reset_gen;
+    s_factory_reset_pending = true;
+    s_factory_reset_hold = true;
+    s_factory_reset_erase_err = XIAOTAI_OK;
+    coord_unlock();
+
+    wake_worker();
+
+    xiaotai_ui_binding_t b = {0};
+    if (xiaotai_live_binding_state(&b) == XIAOTAI_OK && b.generation != 0U &&
+        (b.state == XIAOTAI_UI_BIND_WAITING || b.state == XIAOTAI_UI_BIND_PENDING_CONFIRM)) {
+        (void)xiaotai_live_binding_action(XIAOTAI_UI_BIND_CANCEL, b.generation, false);
+    }
+
+    /* Hold any restart (including exclusive-mode net reprovision) until durable
+     * identity erase completes on the storage worker. */
+    xiaotai_restart_hold();
+
+    const xiaotai_err_t nerr = xiaotai_net_reprovision(true);
+    if (nerr != XIAOTAI_OK) {
+        XIAOTAI_LOGW(TAG, "factory reset net reprovision returned %d (continuing identity erase)", (int)nerr);
+    }
+
+    const xiaotai_err_t ierr =
+        xiaotai_identity_erase_for_restart(on_factory_reset_erased, (void *)(uintptr_t)gen);
+    if (ierr != XIAOTAI_OK) {
+        XIAOTAI_LOGE(TAG, "factory reset identity erase enqueue failed: err=%d", (int)ierr);
+        coord_lock();
+        bool release_hold = false;
+        if (s_factory_reset_gen == gen) {
+            s_factory_reset_pending = false;
+            release_hold = s_factory_reset_hold;
+            s_factory_reset_hold = false;
+        }
+        coord_unlock();
+        if (release_hold) xiaotai_restart_release();
+        return ierr;
+    }
+    return XIAOTAI_OK;
+}
+
 static void live_bind_state_bridge(const xiaotai_ui_binding_t *binding, void *ctx)
 {
     (void)ctx;
@@ -1040,6 +1190,7 @@ static xiaotai_err_t live_start_cleanup_session(void)
     }
     while (xiaotai_live_wait_workers_idle(200U) != XIAOTAI_OK) {
     }
+    xiaotai_live_set_system_hooks(NULL);
     xiaotai_live_set_bind_hooks(NULL);
     xiaotai_live_set_cloud(NULL, NULL);
     xiaotai_live_set_media(NULL);
@@ -1112,12 +1263,18 @@ static xiaotai_err_t live_module_init(void)
         .on_action = live_bind_action_bridge,
         .ctx = NULL,
     };
+    const xiaotai_live_system_hooks_t system_hooks = {
+        .reprovision = live_reprovision_bridge,
+        .factory_reset = live_factory_reset_bridge,
+        .ctx = NULL,
+    };
     xiaotai_live_set_media(&media_ops);
     if (s_has_available_needs) {
         live_set_view_playback_capable((s_available_needs & XIAOTAI_NEED_AUDIO_OUT) != 0U);
     }
     xiaotai_live_set_cloud(s_cloud_session, &cloud_ops);
     xiaotai_live_set_bind_hooks(&bind_hooks);
+    xiaotai_live_set_system_hooks(&system_hooks);
 
     const xiaotai_live_config_t cfg = {
         .version = XIAOTAI_LIVE_CONFIG_VERSION,

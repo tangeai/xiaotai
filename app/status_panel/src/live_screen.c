@@ -932,6 +932,7 @@ static xiaotai_err_t post_action(uint8_t action, uint64_t generation, uint16_t v
 }
 
 static xiaotai_err_t release_room_mic_for_leave(xiaotai_live_screen_t *screen, const xiaotai_ui_snapshot_t *snap);
+static xiaotai_err_t release_room_mic_for_leave_fresh(xiaotai_live_screen_t *screen);
 static void suppress_combo_rescue_on_page_switch(void);
 
 /* ------------------------------------------------------------- public API */
@@ -1144,7 +1145,7 @@ xiaotai_err_t xiaotai_live_screen_touch(xiaotai_live_screen_t *screen, uint16_t 
                 suppress_combo_rescue_on_page_switch();
             }
             if (prev_page == 2U && next_page != 2U) {
-                return release_room_mic_for_leave(screen, snap);
+                return release_room_mic_for_leave_fresh(screen);
             }
             if (next_page == 2U && snap->room.state == XIAOTAI_UI_SESSION_IDLE)
                 return post_action(XIAOTAI_UI_ROOM_SYNC, 0, 0, 0);
@@ -1160,7 +1161,7 @@ xiaotai_err_t xiaotai_live_screen_touch(xiaotai_live_screen_t *screen, uint16_t 
             suppress_combo_rescue_on_page_switch();
         }
         if (prev_page == 2U) {
-            (void)release_room_mic_for_leave(screen, snap);
+            (void)release_room_mic_for_leave_fresh(screen);
         }
         return post_action(XIAOTAI_UI_ANSWER, snap->call.generation, 0U, 0U);
     }
@@ -1195,7 +1196,7 @@ xiaotai_err_t xiaotai_live_screen_touch(xiaotai_live_screen_t *screen, uint16_t 
         return err;
     }
     case BTN_ROOM_LEAVE:
-        (void)release_room_mic_for_leave(screen, snap);
+        (void)release_room_mic_for_leave_fresh(screen);
         return post_action(XIAOTAI_UI_ROOM_LEAVE, snap->room.generation, 0U, 0U);
     case BTN_VOL_DOWN:
     case BTN_VOL_UP:
@@ -1281,7 +1282,7 @@ void xiaotai_live_screen_set_page(xiaotai_live_screen_t *screen, uint8_t page)
         suppress_combo_rescue_on_page_switch();
     }
     if (prev_page == 2U && page != 2U) {
-        (void)release_room_mic_for_leave(screen, &screen->last_snapshot);
+        (void)release_room_mic_for_leave_fresh(screen);
     }
 }
 
@@ -1310,6 +1311,8 @@ static xiaotai_live_display_t s_ui_display;
 static bool s_ui_touch_down;
 static uint64_t s_ui_last_room_gen;
 static uint64_t s_ui_room_hold_gen;
+static uint64_t s_ui_room_press_gen;
+static bool s_ui_app_foreground = true;
 static bool s_ui_pending_release;
 static uint64_t s_ui_pending_release_gen;
 static xiaotai_key_gesture_state_t s_ui_gesture;
@@ -1384,6 +1387,41 @@ static xiaotai_err_t release_room_mic_for_leave(xiaotai_live_screen_t *screen, c
     return post_room_listen_with_retry(room_gen, NULL);
 }
 
+static xiaotai_err_t release_room_mic_for_leave_fresh(xiaotai_live_screen_t *screen)
+{
+    xiaotai_ui_snapshot_t fresh = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof fresh};
+    const xiaotai_err_t err = xiaotai_ui_snapshot(&fresh);
+    if (err != XIAOTAI_OK) {
+        if (err == XIAOTAI_ERR_BUSY && !s_ui_pending_release) {
+            uint64_t known_gen = s_ui_room_hold_gen;
+            if (known_gen == 0U && screen && screen->room_mic_latched && screen->room_mic_latched_gen != 0U) {
+                known_gen = screen->room_mic_latched_gen;
+            }
+            if (known_gen == 0U && screen && screen->drawn &&
+                screen->last_snapshot.room.state == XIAOTAI_UI_SESSION_ACTIVE &&
+                (screen->last_snapshot.ptt != 0U || screen->room_mic_latched)) {
+                known_gen = screen->last_snapshot.room.generation;
+            }
+            if (known_gen == 0U && s_ui_last_room_gen != 0U &&
+                (screen == NULL || screen->last_snapshot.ptt != 0U)) {
+                known_gen = s_ui_last_room_gen;
+            }
+            if (known_gen != 0U) {
+                s_ui_pending_release = true;
+                s_ui_pending_release_gen = known_gen;
+            }
+        }
+        if (screen) {
+            screen->room_mic_latched = false;
+            screen->room_mic_saw_ptt = false;
+            screen->room_mic_latched_gen = 0U;
+        }
+        return err;
+    }
+    s_ui_last_room_gen = (fresh.room.state == XIAOTAI_UI_SESSION_ACTIVE) ? fresh.room.generation : 0U;
+    return release_room_mic_for_leave(screen, &fresh);
+}
+
 static xiaotai_err_t service_pending_room_release(const xiaotai_ui_snapshot_t *snap, bool *acted)
 {
     if (!s_ui_pending_release) return XIAOTAI_OK;
@@ -1455,6 +1493,8 @@ static void reset_ui_input_state(void)
     s_ui_touch_down = false;
     s_ui_last_room_gen = 0U;
     s_ui_room_hold_gen = 0U;
+    s_ui_room_press_gen = 0U;
+    s_ui_app_foreground = true;
     s_ui_poll_err_count = 0U;
     s_ui_poll_last_err = XIAOTAI_OK;
     s_ui_draw_err_count = 0U;
@@ -1596,7 +1636,11 @@ static xiaotai_err_t dispatch_gesture_event(const xiaotai_ui_snapshot_t *snap, x
 {
     switch (ev->kind) {
     case XIAOTAI_KEY_GESTURE_HOLD_START: {
-        if (snap->room.state != XIAOTAI_UI_SESSION_ACTIVE) return XIAOTAI_OK;
+        if (!s_ui_app_foreground || snap->room.state != XIAOTAI_UI_SESSION_ACTIVE ||
+            (s_ui_room_press_gen != 0U && s_ui_room_press_gen != snap->room.generation)) {
+            xiaotai_key_gesture_cancel_room_hold(&s_ui_gesture);
+            return XIAOTAI_OK;
+        }
         clear_pending_release();
         const xiaotai_err_t perr = post_with_acted(XIAOTAI_UI_ROOM_TALK, snap->room.generation, 0U, 0U, acted);
         s_ui_room_hold_gen = (perr == XIAOTAI_OK) ? snap->room.generation : 0U;
@@ -1733,11 +1777,20 @@ static xiaotai_err_t dispatch_explicit_keys(const xiaotai_live_screen_t *screen,
 
     s_ui_last_room_gen = (snap.room.state == XIAOTAI_UI_SESSION_ACTIVE) ? snap.room.generation : 0U;
 
-    /* Never let a room hold carried across a room generation change release the new room's mic. */
-    if (s_ui_room_hold_gen != 0U && snap.room.state == XIAOTAI_UI_SESSION_ACTIVE &&
-        snap.room.generation != s_ui_room_hold_gen) {
+    /* Never let a room hold or <250ms residual press carried across a room
+     * generation change or background state fire ROOM_TALK or release the new room's mic. */
+    const bool room_active = (snap.room.state == XIAOTAI_UI_SESSION_ACTIVE);
+    if (!s_ui_app_foreground || !room_active) {
+        if (s_ui_room_hold_gen != 0U || s_ui_room_press_gen != 0U) {
+            xiaotai_key_gesture_cancel_room_hold(&s_ui_gesture);
+            s_ui_room_hold_gen = 0U;
+            s_ui_room_press_gen = 0U;
+        }
+    } else if ((s_ui_room_hold_gen != 0U && snap.room.generation != s_ui_room_hold_gen) ||
+               (s_ui_room_press_gen != 0U && snap.room.generation != s_ui_room_press_gen)) {
         xiaotai_key_gesture_cancel_room_hold(&s_ui_gesture);
         s_ui_room_hold_gen = 0U;
+        s_ui_room_press_gen = 0U;
     }
 
     /* Always service a pending room release before spending another queue slot. */
@@ -1754,10 +1807,25 @@ static xiaotai_err_t dispatch_explicit_keys(const xiaotai_live_screen_t *screen,
         return rerr;
     }
 
+    const bool room_key_pressed =
+        (filtered & (XIAOTAI_LIVE_KEY_PRESSED | XIAOTAI_LIVE_KEY_PTT_PRESSED)) != 0U;
+    if (room_active && room_key_pressed && s_ui_app_foreground &&
+        !s_ui_gesture.slots[XIAOTAI_KEY_ID_MAIN].down &&
+        !s_ui_gesture.slots[XIAOTAI_KEY_ID_PTT].down) {
+        s_ui_room_press_gen = snap.room.generation;
+    }
+
     const xiaotai_key_ctx_t ctx = snapshot_key_ctx(&snap);
     xiaotai_key_gesture_event_t events[XIAOTAI_KEY_EVENTS_MAX];
     const size_t n = xiaotai_key_gesture_step(&s_ui_gesture, filtered, now_ms, ctx, events,
                                               XIAOTAI_KEY_EVENTS_MAX);
+    if (!s_ui_gesture.slots[XIAOTAI_KEY_ID_MAIN].down &&
+        !s_ui_gesture.slots[XIAOTAI_KEY_ID_PTT].down) {
+        s_ui_room_press_gen = 0U;
+    } else if (!s_ui_app_foreground && room_active) {
+        xiaotai_key_gesture_cancel_room_hold(&s_ui_gesture);
+        s_ui_room_press_gen = 0U;
+    }
     xiaotai_err_t first_err = XIAOTAI_OK;
     for (size_t i = 0U; i < n; ++i) {
         const xiaotai_err_t derr = dispatch_gesture_event(&snap, ctx, &events[i], acted);
@@ -2043,10 +2111,14 @@ static void live_ui_app_start(void)
 
 static void live_ui_app_foreground(bool foreground)
 {
+    s_ui_app_foreground = foreground;
     if (foreground) {
+        xiaotai_key_gesture_cancel_room_hold(&s_ui_gesture);
+        s_ui_room_press_gen = 0U;
         if (s_ui_app_bound) xiaotai_live_screen_invalidate(&s_ui_app_screen);
         return;
     }
+    s_ui_room_press_gen = 0U;
     release_mic_on_background(s_ui_app_bound ? &s_ui_app_screen : NULL);
 }
 

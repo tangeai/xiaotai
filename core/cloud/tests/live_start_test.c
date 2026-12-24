@@ -627,7 +627,18 @@ xiaotai_err_t __wrap_xiaotai_framework_start(const xiaotai_framework_config_t *c
     return XIAOTAI_OK;
 }
 
+static atomic_uint g_net_reprovision_calls;
+static atomic_int g_net_reprovision_last_forget;
+static atomic_int g_net_reprovision_err;
+
 /* Direct test doubles for symbols outside xiaotai_live_start's link closure */
+xiaotai_err_t xiaotai_net_reprovision(bool forget)
+{
+    atomic_fetch_add(&g_net_reprovision_calls, 1U);
+    atomic_store(&g_net_reprovision_last_forget, forget ? 1 : 0);
+    return (xiaotai_err_t)atomic_load(&g_net_reprovision_err);
+}
+
 xiaotai_err_t xiaotai_net_live_snapshot(xiaotai_live_network_t *out)
 {
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
@@ -1736,6 +1747,136 @@ static void test_view_playback_needs_and_priorities(void)
     }
 }
 
+static atomic_uint g_room_assign_http_calls;
+static atomic_uint g_room_create_http_calls;
+
+static void actions25_27_http_responder(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_http_host_reply_t *r)
+{
+    if (strstr(q->url, "assignment")) {
+        atomic_fetch_add(&g_room_assign_http_calls, 1U);
+        const char *body = "{\"code\":200,\"data\":{\"assigned\":false,\"version\":5}}";
+        r->body = (const uint8_t *)body;
+        r->body_size = strlen(body);
+        r->status = 200;
+        return;
+    }
+    if (strstr(q->url, "create")) {
+        atomic_fetch_add(&g_room_create_http_calls, 1U);
+        const char *body = "{\"code\":200,\"data\":{}}";
+        r->body = (const uint8_t *)body;
+        r->body_size = strlen(body);
+        r->status = 200;
+        return;
+    }
+    prod_http_responder(ctx, q, r);
+}
+
+static void wait_owner_settled(void)
+{
+    xiaotai_delay_ms(40U);
+}
+
+static void test_issue_313_production_actions_25_26_27_wiring(void)
+{
+    const uint8_t mac[6] = {0xAAU, 0xBBU, 0xCCU, 0xDDU, 0xEEU, 0xFFU};
+    const xiaotai_args_t up1 = {.value = 1};
+
+    reset_harness();
+    xiaotai_kv_host_clear();
+    atomic_store(&g_net_reprovision_calls, 0U);
+    atomic_store(&g_net_reprovision_last_forget, -1);
+    atomic_store(&g_net_reprovision_err, (int)XIAOTAI_OK);
+    atomic_store(&g_room_assign_http_calls, 0U);
+    atomic_store(&g_room_create_http_calls, 0U);
+    xiaotai_http_host_set_responder(actions25_27_http_responder, NULL, false);
+    g_delegate_fw_start = true;
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
+    assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
+    install_bound_identity();
+
+    assert(xiaotai_event_emit("net.live.mac", &up1, mac, sizeof mac) == XIAOTAI_OK);
+    assert(xiaotai_event_emit("net.up", &up1, NULL, 0U) == XIAOTAI_OK);
+    const int64_t online_dl = xiaotai_time_us() + 4000000LL;
+    xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof snap};
+    while (xiaotai_time_us() < online_dl) {
+        if (xiaotai_ui_snapshot(&snap) == XIAOTAI_OK && snap.online && snap.resident) break;
+        xiaotai_delay_ms(10U);
+    }
+    assert(snap.online && snap.resident);
+    assert((snap.actions & (UINT64_C(1) << XIAOTAI_UI_REPROVISION)) != 0U);
+    assert((snap.actions & (UINT64_C(1) << XIAOTAI_UI_FACTORY_RESET)) != 0U);
+    assert((snap.actions & (UINT64_C(1) << XIAOTAI_UI_ROOM_JOIN_ASSIGNED)) != 0U);
+
+    /* 1. External post of 25/26 MUST return NOT_ALLOWED through production wiring. */
+    const xiaotai_ui_request_t req_reprov = {
+        .version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(xiaotai_ui_request_t),
+        .action = XIAOTAI_UI_REPROVISION,
+    };
+    const xiaotai_ui_request_t req_reset = {
+        .version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(xiaotai_ui_request_t),
+        .action = XIAOTAI_UI_FACTORY_RESET,
+    };
+    const xiaotai_ui_request_t req_join_assigned = {
+        .version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(xiaotai_ui_request_t),
+        .action = XIAOTAI_UI_ROOM_JOIN_ASSIGNED,
+    };
+    assert(xiaotai_ui_post_external(&req_reprov) == XIAOTAI_ERR_NOT_ALLOWED);
+    assert(xiaotai_ui_post_external(&req_reset) == XIAOTAI_ERR_NOT_ALLOWED);
+
+    /* 2. Local REPROVISION(25) invokes xiaotai_net_reprovision(true) and keeps bound identity intact! */
+    assert(xiaotai_ui_post(&req_reprov) == XIAOTAI_OK);
+    const int64_t reprov_dl = xiaotai_time_us() + 2000000LL;
+    while (xiaotai_time_us() < reprov_dl && atomic_load(&g_net_reprovision_calls) == 0U) {
+        xiaotai_delay_ms(5U);
+    }
+    assert(atomic_load(&g_net_reprovision_calls) == 1U);
+    assert(atomic_load(&g_net_reprovision_last_forget) == 1);
+    assert(xiaotai_identity_state() == XIAOTAI_IDENTITY_VALID);
+
+    /* 3. ROOM_JOIN_ASSIGNED(27) through production cloud ops: with assigned=false, NEVER calls room_create! */
+    assert(xiaotai_ui_post(&req_join_assigned) == XIAOTAI_OK);
+    const int64_t room_dl = xiaotai_time_us() + 2000000LL;
+    while (xiaotai_time_us() < room_dl && atomic_load(&g_room_assign_http_calls) == 0U) {
+        xiaotai_delay_ms(5U);
+    }
+    wait_owner_settled();
+    assert(atomic_load(&g_room_assign_http_calls) >= 1U);
+    assert(atomic_load(&g_room_create_http_calls) == 0U);
+    assert(xiaotai_ui_snapshot(&snap) == XIAOTAI_OK && snap.room.state == XIAOTAI_UI_SESSION_IDLE);
+
+    /* 4. Local FACTORY_RESET(26) forgets Wi-Fi creds, durably erases bound identity, publishes UNBOUND,
+     * and schedules orderly restart (held by xiaotai_restart_hold() so host process stays alive). */
+    xiaotai_restart_hold();
+    assert(!xiaotai_restart_pending());
+    assert(xiaotai_ui_post(&req_reset) == XIAOTAI_OK);
+    const int64_t reset_dl = xiaotai_time_us() + 3000000LL;
+    while (xiaotai_time_us() < reset_dl && !xiaotai_restart_pending()) {
+        xiaotai_delay_ms(5U);
+    }
+    assert(xiaotai_restart_pending());
+    assert(atomic_load(&g_net_reprovision_calls) == 2U);
+    assert(atomic_load(&g_net_reprovision_last_forget) == 1);
+    assert(xiaotai_ui_snapshot(&snap) == XIAOTAI_OK);
+    assert(snap.binding.state == XIAOTAI_UI_UNBOUND);
+    assert((snap.actions & (UINT64_C(1) << XIAOTAI_UI_FACTORY_RESET)) == 0U);
+    assert((snap.actions & (UINT64_C(1) << XIAOTAI_UI_REPROVISION)) == 0U);
+    assert(xiaotai_ui_post(&req_reset) == XIAOTAI_ERR_INVALID_STATE);
+
+    /* Durable storage MUST have erased device_id/secret: rebooting from persistent KV
+     * (without clearing xiaotai_kv_host) MUST load XIAOTAI_IDENTITY_ABSENT! */
+    xiaotai_live_start_reset();
+    xiaotai_framework_reset();
+    xiaotai_restart_release();
+    xiaotai_preferences_reset();
+    xiaotai_identity_reset();
+    g_step_count = 0U;
+    g_delegate_fw_start = true;
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
+    assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
+    assert(xiaotai_identity_state() == XIAOTAI_IDENTITY_ABSENT);
+    reset_harness();
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2) {
@@ -1751,6 +1892,7 @@ int main(int argc, char **argv)
         if (strcmp(argv[1], "reg_p0_3") == 0) { test_reg_p0_3_online_stats_concurrent_with_reset(); return 0; }
         if (strcmp(argv[1], "optin_bind") == 0) { test_production_online_binding_optin_local_confirm(); return 0; }
         if (strcmp(argv[1], "reg_p0_4") == 0) { test_reg_p0_4_nonbusy_rollback_ignores_stale_wakeup(); return 0; }
+        if (strcmp(argv[1], "actions_25_27") == 0) { test_issue_313_production_actions_25_26_27_wiring(); return 0; }
     }
     test_profile_directions();
     test_profile_shutdown();
@@ -1771,6 +1913,7 @@ int main(int argc, char **argv)
     test_reg_contacts_retry_and_presence_reconnect_refetch();
     test_reg_p0_3_online_stats_concurrent_with_reset();
     test_reg_p0_4_nonbusy_rollback_ignores_stale_wakeup();
+    test_issue_313_production_actions_25_26_27_wiring();
     printf("cloud_live_start: PASS\n");
     return 0;
 }
