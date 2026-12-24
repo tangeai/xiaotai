@@ -75,6 +75,19 @@ class Fixture(unittest.TestCase):
 
 
 class BoundaryMatrix(Fixture):
+    def test_resource_lease_is_arbitration_not_shared_common(self):
+        header = "xiaotai/resource_lease.h"
+        full = f"common/framework/include/{header}"
+        write(self.root, full, '#include "xiaotai/framework.h"\n')
+        for path in (CORE, ARB, "common/framework/tests/resource_lease_contract.c",
+                     APP, MEDIA, NET, "net/src/net.c", ADAPTER, HAL, DRIVER, PORT, BASE):
+            allowed = path == CORE or path.startswith("common/framework/")
+            relative = Path(os.path.relpath(full, Path(path).parent)).as_posix()
+            for include in (header, full, relative, "./xiaotai/./resource_lease.h"):
+                self.probe(path, f'#include "{include}"', allowed)
+        self.probe(APP, '#include "xiaotai/framework.h"', True)
+        self.assertEqual(boundaries.header_index(self.root)[header].module, "arb")
+
     def test_cloud_media_bridge_visibility(self):
         header = "xiaotai/cloud_media_bridge.h"
         full = f"net/api/include/{header}"

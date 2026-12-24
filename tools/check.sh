@@ -251,6 +251,12 @@ bridge_contract=(-I"$repo_dir/net/api/include" -I"$repo_dir/net/rtc/include" -I"
                  "$repo_dir/net/api/tests/cloud_media_bridge_contract.c")
 cc -std=c11 "${bridge_contract[@]}"
 c++ -std=c++17 -x c++ "${bridge_contract[@]}"
+# Check the asynchronous lease declarations and the legacy activity API together.
+lease_contract=(-I"$repo_dir/common/framework/include" -I"$repo_dir/port/include" -I"$repo_dir/port/host/include"
+                -Wall -Wextra -Werror -pedantic-errors -fsyntax-only
+                "$repo_dir/common/framework/tests/resource_lease_contract.c")
+cc -std=c11 "${lease_contract[@]}"
+c++ -std=c++17 -x c++ "${lease_contract[@]}"
 # 3.0 layer boundaries: layout, dependency matrix, iron rules, ledger, manifests, skills and public docs.
 python3 "$repo_dir/tools/check_3_0_boundaries.py"
 python3 "$repo_dir/tools/tests/test_check_3_0_boundaries.py"

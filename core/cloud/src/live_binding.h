@@ -15,6 +15,17 @@
 extern "C" {
 #endif
 
+/* Optional secondary-development switch (#311):
+ * Default 0: after receiving a valid cloud auth_grant, immediately perform
+ * durable local identity persistence and cloud confirmation receipt without
+ * blocking on device-side key/touch confirmation.
+ * Set to 1 (e.g., -DXIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM=1 or CMake option
+ * XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM=ON) to require explicit local physical
+ * key/touch confirmation (XIAOTAI_UI_BIND_PENDING_CONFIRM). */
+#ifndef XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM
+#define XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM 0
+#endif
+
 typedef void (*xiaotai_live_binding_state_fn)(const xiaotai_ui_binding_t *binding, void *ctx);
 
 typedef struct {
@@ -29,6 +40,7 @@ typedef struct {
     uint32_t poll_timeout_ms;
     xiaotai_live_binding_state_fn on_state;
     void *on_state_ctx;
+    bool require_local_confirm;
 } xiaotai_live_binding_env_t;
 
 /* Production environment builder wiring the real cloud_service.h operations. */
@@ -68,6 +80,7 @@ static inline xiaotai_live_binding_env_t xiaotai_live_binding_env_production(
         .poll_timeout_ms = poll_timeout_ms,
         .on_state = on_state,
         .on_state_ctx = on_state_ctx,
+        .require_local_confirm = (XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM != 0),
     };
 }
 

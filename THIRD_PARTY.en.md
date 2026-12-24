@@ -23,6 +23,11 @@ The maintainer confirms that the TiRTC SDK, the `nihaoxiaotai` wake model, and t
 
 The locally referenced Voicute source is commit `61e76c5a12ac33da0def7bceba2e07228ad03e63`.
 
+## External JL701N development environment
+
+Developers obtain the Byle AI Audio UI SDK and ByleStudio toolchain under the vendor's terms. This repository records the [versions and digests](third_party/byle-sdk.pin), verification tools and [setup instructions](port/byle/README.md).
+The replay test uses nine templates from [Build 31](https://github.com/tangeai/xiaotai/tree/1b5d8cefb90e9c3064be84edc9a9bdaea62d8fb5/third_party) in a temporary local clone. This repository does not distribute the vendor SDK, toolchain or patched sources.
+
 ## JL701N development package
 
 The `development` section of the [source manifest](net/rtc/sources.json) records a TiRTC Nano 2.7.0 mini CI build from the publisher.

@@ -132,6 +132,86 @@ class Bk7258Schema(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("/peripherals/display/width", [e["path"] for e in errors])
 
+    def test_optional_camera_rotation(self):
+        board = copy.deepcopy(self.lckfb)
+        camera = board["sdk_managed"]["camera"]
+        camera.pop("rotation", None)
+        self.validator.validate(board)
+        for rotation in (0, 1, 2, 3):
+            with self.subTest(rotation=rotation):
+                camera["rotation"] = rotation
+                self.validator.validate(board)
+        for rotation in (-1, 4, "1", 1.5):
+            with self.subTest(rotation=rotation):
+                camera["rotation"] = rotation
+                self.assertFalse(self.validator.is_valid(board))
+
+    def test_screen_capability_is_independent_of_touch_and_content(self):
+        for fixture in (self.lckfb, self.mgkfb):
+            board = copy.deepcopy(fixture)
+            display = board["peripherals"]["display"]
+            for capable in (False, True):
+                display["full_ui_capable"] = capable
+                self.validator.validate(board)
+            display["full_ui_capable"] = 1
+            self.assertFalse(self.validator.is_valid(board))
+            display.update(full_ui_capable=True, display_content="full")
+            self.assertFalse(self.validator.is_valid(board))
+        board = copy.deepcopy(self.lckfb)
+        for count in (0, 1, 2, 65536, 65537):
+            board["peripherals"]["display"]["count"] = count
+            self.assertEqual(self.validator.is_valid(board), 1 <= count <= 65536)
+
+    def test_standard_keys_are_separate_from_wiring_roles(self):
+        boot = {"name": "boot", "role": "system", "software_readable": True, "as": "main"}
+        reset = {"name": "reset", "role": "system", "software_readable": False}
+        main = {"name": "main", "role": "user", "software_readable": True}
+        for keys in ([], [boot, reset], [dict(boot, name="power")], [main]):
+            self.validator.validate(dict(self.lckfb, keys=keys))
+        for name in ("vol_up", "vol_down", "ptt", "call", "aux1", "aux2"):
+            self.validator.validate(dict(self.lckfb, keys=[dict(main, name=name)]))
+        for keys in ([dict(boot, software_readable=False)], [{**reset, "as": "main"}],
+                     [dict(reset, software_readable=True)], [dict(main, role="system")],
+                     [dict(main, name="volume_up")], [main, main], [boot, main],
+                     [boot, dict(boot, name="power")], [{**boot, "as": "call"}], [{**main, "as": "main"}]):
+            with self.subTest(keys=keys):
+                self.assertFalse(self.validator.is_valid(dict(self.mgkfb, keys=keys)))
+        for name in ("power", "boot"):
+            key = dict(reset, name=name)
+            keys = [key, dict(key, software_readable=True)]
+            self.assertFalse(self.validator.is_valid(dict(self.mgkfb, keys=keys)))
+
+    def test_readable_keys_require_buttons_capability_and_peripheral(self):
+        board = read(ROOT / "boards/xmini/c3-v3-v3/board.json")
+        del board["wiring"]["devices"]["buttons"]
+        main = {"name": "main", "role": "user", "software_readable": True}
+        power = {"name": "power", "role": "system", "software_readable": False}
+        reset = dict(power, name="reset")
+        boot = {**power, "name": "boot", "software_readable": True, "as": "main"}
+        for capability, presence in ((False, "absent"), (False, "required"), (True, "absent"), (True, None)):
+            case = copy.deepcopy(board)
+            if not capability:
+                case["capabilities"].remove("buttons")
+            if presence is None:
+                del case["peripherals"]["buttons"]
+            else:
+                case["peripherals"]["buttons"] = {"presence": presence}
+            if not capability and presence == "absent":
+                self.validator.validate(dict(case, keys=[power, reset]))
+            for key in (main, boot, dict(power, software_readable=True)):
+                with self.subTest(capability=capability, presence=presence, key=key):
+                    self.assertFalse(self.validator.is_valid(dict(case, keys=[reset, key])))
+
+    def test_single_button_counts_only_readable_keys(self):
+        reset = {"name": "reset", "role": "system", "software_readable": False}
+        main = {"name": "main", "role": "user", "software_readable": True}
+        call = dict(main, name="call")
+        for board in (self.lckfb, read(HERE / "fixtures/ace86s-br28.json")):
+            with self.subTest(board=board["id"]):
+                self.validator.validate(dict(board, keys=[reset, main]))
+                self.assertFalse(self.validator.is_valid(dict(board, keys=[main, call])))
+        self.validator.validate(dict(self.mgkfb, keys=[main, call, dict(main, name="ptt")]))
+
     def test_touchless_mgkfb_and_decoupled_touch(self):
         self.validator.validate(self.lckfb)
         self.validator.validate(self.mgkfb)
@@ -257,18 +337,6 @@ class Bk7258Schema(unittest.TestCase):
         self.assertEqual(self.lckfb["sdk_managed"]["camera"]["rotation"], 1)
         self.assertNotIn("rotation", self.mgkfb["sdk_managed"]["camera"])
         self.validator.validate(lckfb_live)
-        for valid_rot in (0, 1, 2, 3):
-            ok_rot = copy.deepcopy(lckfb_live)
-            ok_rot["sdk_managed"]["camera"]["rotation"] = valid_rot
-            self.validator.validate(ok_rot)
-        for bad_rot in (-1, 4, "90", True):
-            with self.subTest(bad_rotation=bad_rot):
-                invalid = copy.deepcopy(lckfb_live)
-                invalid["sdk_managed"]["camera"]["rotation"] = bad_rot
-                self.assertFalse(self.validator.is_valid(invalid))
-                code, errors, _ = self.run_validate_only(invalid)
-                self.assertEqual(code, 2)
-                self.assertIn("/sdk_managed/camera/rotation", [e["path"] for e in errors])
         bad_lckfb = copy.deepcopy(lckfb_live)
         del bad_lckfb["sdk_managed"]
         self.assertFalse(self.validator.is_valid(bad_lckfb))

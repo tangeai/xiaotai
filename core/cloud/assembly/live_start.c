@@ -112,6 +112,9 @@ static uint32_t s_contacts_retry_base_ms;
 static bool s_stats_log_dirty;
 static bool s_bind_started;
 static bool s_bind_auto_retried;
+static bool s_bind_require_local_confirm = (XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM != 0);
+static uint32_t s_available_needs;
+static bool s_has_available_needs;
 static uint64_t s_bind_gen;
 static uint64_t s_pending_bind_gen;
 static uint64_t s_pending_retry_gen;
@@ -1110,6 +1113,9 @@ static xiaotai_err_t live_module_init(void)
         .ctx = NULL,
     };
     xiaotai_live_set_media(&media_ops);
+    if (s_has_available_needs) {
+        live_set_view_playback_capable((s_available_needs & XIAOTAI_NEED_AUDIO_OUT) != 0U);
+    }
     xiaotai_live_set_cloud(s_cloud_session, &cloud_ops);
     xiaotai_live_set_bind_hooks(&bind_hooks);
 
@@ -1202,7 +1208,11 @@ xiaotai_err_t xiaotai_live_start_bind_fingerprint(const uint8_t mac[XIAOTAI_IDEN
     const xiaotai_err_t fperr = xiaotai_identity_fingerprint(mac, fingerprint, sizeof(fingerprint));
     if (fperr != XIAOTAI_OK) return fperr;
 
-    const xiaotai_live_binding_env_t env = xiaotai_live_binding_env_production(
+    coord_lock();
+    const bool require_local_confirm = s_bind_require_local_confirm;
+    coord_unlock();
+
+    xiaotai_live_binding_env_t env = xiaotai_live_binding_env_production(
         s_cloud_session,
         fingerprint,
         LIVE_START_HTTP_TIMEOUT_MS,
@@ -1213,7 +1223,15 @@ xiaotai_err_t xiaotai_live_start_bind_fingerprint(const uint8_t mac[XIAOTAI_IDEN
         first_identity_release,
         live_bind_state_bridge,
         NULL);
+    env.require_local_confirm = require_local_confirm;
     return xiaotai_live_binding_configure(&env);
+}
+
+void xiaotai_live_start_set_bind_local_confirm(bool require_local_confirm)
+{
+    coord_lock();
+    s_bind_require_local_confirm = require_local_confirm;
+    coord_unlock();
 }
 
 xiaotai_err_t xiaotai_live_start_last_error(void) { return s_last_err; }
@@ -1244,6 +1262,7 @@ void xiaotai_live_start_reset(void)
     (void)live_start_cleanup_session();
     coord_lock();
     s_contacts_retry_base_ms = 0U;
+    s_bind_require_local_confirm = (XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM != 0);
     coord_unlock();
     memset(s_url, 0, sizeof(s_url));
     if (!xiaotai_framework_active()) {
@@ -1256,6 +1275,8 @@ void xiaotai_live_start_reset(void)
         memset(s_applications, 0, sizeof(s_applications));
     }
     s_last_err = XIAOTAI_OK;
+    s_available_needs = 0U;
+    s_has_available_needs = false;
 }
 
 void xiaotai_app_start(const char *url, void (*boot)(void))
@@ -1282,6 +1303,8 @@ void xiaotai_app_start(const char *url, void (*boot)(void))
         XIAOTAI_LOGE(TAG, "hal live prepare failed: %d", (int)err);
         return;
     }
+    s_available_needs = available_needs;
+    s_has_available_needs = true;
 
     /* Step 3: Acquire generation-scoped L4a media frame pump callbacks. */
     xiaotai_live_pump_t pump = {0};
@@ -1349,10 +1372,14 @@ void xiaotai_app_start(const char *url, void (*boot)(void))
         .init = xiaotai_engine_identity_init,
     };
     s_net_mod = net_mod;
+    static const xiaotai_priority_t k_live_priorities[] = {
+        {"call", 10}, {"ai", 5}, {"room", 4}, {"view", 3}, {NULL, 0},
+    };
     s_live_mod = (xiaotai_module_t){
         .name = "live",
         .init = live_module_init,
         .start = live_module_start,
+        .activities = k_live_priorities,
     };
     s_modules[0] = &s_identity_mod;
     s_modules[1] = &s_net_mod;

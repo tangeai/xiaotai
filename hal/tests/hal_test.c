@@ -11,6 +11,20 @@
 #include <stdio.h>
 #include <string.h>
 
+/* Host ABI before the optional screen and key declarations. */
+_Static_assert(sizeof(xiaotai_display_desc_t) == 28 && offsetof(xiaotai_display_desc_t, flags) == 24,
+               "display descriptor layout changed");
+_Static_assert(offsetof(xiaotai_input_desc_t, role) == sizeof(void *) &&
+               offsetof(xiaotai_input_desc_t, events) == 2 * sizeof(void *), "input layout changed");
+_Static_assert(XIAOTAI_KEY_NAME_NONE == 0, "zero must not bind a key");
+_Static_assert(XIAOTAI_DISPLAY_SCREEN_COUNT(0) == 1, "legacy display has one screen");
+_Static_assert(XIAOTAI_DISPLAY_SCREEN_COUNT(XIAOTAI_DISPLAY_SCREENS(65536)) == 65536, "screen count range");
+_Static_assert((XIAOTAI_DISPLAY_FULL_UI_MASK & 0x3fu) == 0 &&
+               (XIAOTAI_DISPLAY_FULL_UI_LIMITED & XIAOTAI_DISPLAY_FULL_UI_CAPABLE) == 0,
+               "full UI flags must leave existing render flags alone");
+_Static_assert(XIAOTAI_DISPLAY_SCREEN_COUNT(XIAOTAI_DISPLAY_SCREENS(2) | XIAOTAI_DISPLAY_FULL_UI_CAPABLE |
+                                            XIAOTAI_DISPLAY_EVEN_ROWS) == 2, "independent display flags");
+
 static int s_init_calls;
 static int s_nested_result = -2;
 static const xiaotai_display_t *s_display_during_init = (const xiaotai_display_t *)1;
@@ -234,12 +248,14 @@ static void ready(void)
     assert(xiaotai_hal_audio_input(0) == &s_mic && !xiaotai_hal_audio_input(1));
     assert(xiaotai_hal_audio_output(0) == &s_speaker);
     assert(xiaotai_hal_display(0) == &s_screen_legacy_touch);
+    assert((xiaotai_hal_display(0)->desc.flags & XIAOTAI_DISPLAY_FULL_UI_MASK) == 0);
     assert(!xiaotai_hal_touch(0));
     assert(!xiaotai_hal_camera(0) && !xiaotai_hal_network(0));
     assert(xiaotai_hal_input_by_role("main") == &s_inputs[0]);
     assert(xiaotai_hal_input_by_role("volume") == &s_inputs[1]);
     assert(xiaotai_hal_input_by_role("volume_up") == &s_inputs[2]);
     assert(xiaotai_hal_input_by_role("volume_down") == &s_inputs[3]);
+    assert(!xiaotai_hal_input_by_role("vol_down")); /* no implicit alias */
     assert(xiaotai_hal_input_by_role("absent") == NULL && xiaotai_hal_input_by_role(NULL) == NULL);
     assert(xiaotai_hal_output_by_role("door.front") == &s_outputs[1]);
     assert(xiaotai_hal_measurement_by_role("room") == &s_room);

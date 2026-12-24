@@ -86,6 +86,12 @@ typedef struct {
 /* args.text: activity name, "" when none; args.value: the activity ID's
  * 32 bits at the transition (0 when none), not the current activity at delivery. */
 #define XIAOTAI_EVENT_ACTIVITY "activity.changed"
+/* Resource arbitration, published by the framework (v1.0.0).
+ * lease.changed carries xiaotai_lease_event_t from xiaotai/resource_lease.h.
+ * lease.idle has no payload. args.value is 1 on entering idle, 0 on leaving.
+ * Read xiaotai_lease_idle() again before acting on a queued observation. */
+#define XIAOTAI_EVENT_LEASE_CHANGED "lease.changed"
+#define XIAOTAI_EVENT_LEASE_IDLE "lease.idle"
 #define XIAOTAI_EVENT_FOREGROUND "app.foreground"   /* args.text: application name */
 /* The system was quiesced (args.value 1) or released (0); args.text: the reason
  * given to xiaotai_quiesce_begin (or to xiaotai_restart_request). */

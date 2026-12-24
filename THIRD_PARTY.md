@@ -23,6 +23,11 @@
 
 Voicute 本地参考源码提交：`61e76c5a12ac33da0def7bceba2e07228ad03e63`。
 
+## JL701N 外部开发环境
+
+百里 AI Audio UI SDK 与 ByleStudio 工具链由开发者按厂商许可自行取得。仓库只保存[固定版本与摘要](third_party/byle-sdk.pin)、验证工具和[环境步骤](port/byle/README.md)。
+补丁重放使用 [Build 31](https://github.com/tangeai/xiaotai/tree/1b5d8cefb90e9c3064be84edc9a9bdaea62d8fb5/third_party) 的九份模板，在本地临时副本中验证。仓库不分发厂商 SDK、工具链或打过补丁的源码。
+
 ## JL701N 开发测试包
 
 [来源清单](net/rtc/sources.json) 的 `development` 单独登记 TiRTC Nano 2.7.0 mini 的发布方 CI 构建。

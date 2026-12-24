@@ -96,7 +96,8 @@ NET_MODULES = frozenset({"net", "net_api", "net_rtc", "tirtc"})
 ALLOWED_MODULE_DEPS: dict[str, set[str]] = {
     "contract": {"common", "port_public"},
     "app": {"contract", "common", "port_public"},
-    "core": {"media", "net_api", "common", "port_public"},  # 仅允许 net/api/ 云服务接口（排除头级禁用的 xiaotai/api.h）
+    "arb": {"common"},
+    "core": {"arb", "media", "net_api", "common", "port_public"},  # 仅允许 net/api/ 云服务接口（排除头级禁用的 xiaotai/api.h）
     "media": {"hal", "common", "port_public"},
     "net": {"net_api", "net_rtc", "tirtc", "hal", "common", "port_public"},
     "net_api": {"net", "net_rtc", "tirtc", "hal", "common", "port_public"},
@@ -348,6 +349,8 @@ def classify_repo_path(rel_path: str) -> str | None:
             return "media"
         return "core"
     if top == "common":
+        if norm == "common/framework/include/xiaotai/resource_lease.h":
+            return "arb"
         return "common"
     if top == "net":
         if len(parts) >= 3 and parts[1] == "rtc" and parts[2] == "tirtc":
@@ -612,6 +615,10 @@ def check_include(
         return ("CR-01", f"firmware/ 启动装配外禁止引用上层或外设头 {header}{where}")
 
     if target_mod is None or target_mod == caller_mod:
+        return None
+
+    # 仲裁实现仍在 common/framework/，不能将整个 common/ 放入 ③ 的调用方。
+    if target_mod == "arb" and rel_path.startswith("common/framework/"):
         return None
 
     # PRD §1.4、§5.5：④a 仅能交换标准帧，② 仍通过媒体控制口操作管线。

@@ -54,6 +54,20 @@ class WiringError(ValueError):
         self.path = path
 
 
+def button_capacity(board):
+    """Count routed inputs independently of the declared peripheral count."""
+    if "sdk_managed" in board:
+        devices = board["sdk_managed"]
+    elif "wiring" in board and isinstance(board["wiring"], dict):
+        devices = board["wiring"].get("devices")
+    else:
+        return None
+    buttons = devices.get("buttons") if isinstance(devices, dict) else None
+    if isinstance(buttons, list):
+        return len(buttons)
+    return int(isinstance(buttons, dict) and "pin" in buttons)
+
+
 def _validate_bk7258(board):
     """Cross-check SDK routing against the approved chip and device catalogs."""
     def require(condition, path, message):
