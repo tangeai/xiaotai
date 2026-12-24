@@ -23,13 +23,15 @@ PROTECTED_GLOBS = (
     "port/contract.json",
     "common/*/include/**",
     "net/include/**",
-    "core/media/include/xiaotai/media_frame.h",
-    "core/media/include/xiaotai/media_control.h",
+    "core/media/include/xiaotai/**",
     "net/api/include/xiaotai/cloud_service.h",
     "net/api/include/xiaotai/cloud_media_bridge.h",
     "hal/drivers/**/include/**",
     "boards/schema/**",
     "docs/framework/architecture/**",
+    "docs/framework/chip-interface.md",
+    "docs/framework/porting-new-chip.md",
+    "docs/framework/分层目录与Agent-Skill协作框架.md",
     "docs/adr/**",
     "docs/collaboration.md",
     "docs/licensing.md",
@@ -60,7 +62,10 @@ PROTECTED_GLOBS = (
     "net/rtc/sources.json",
 )
 
-BINARY_SUFFIXES = {".a", ".so", ".lib", ".dll", ".dylib", ".o", ".bin", ".exe", ".elf", ".pyc"}
+BINARY_SUFFIXES = (
+    ".a", ".so", ".lib", ".dll", ".dylib", ".o", ".obj", ".bin", ".exe", ".elf", ".pyc",
+    ".zip", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".7z", ".rar",
+)
 
 # 仓库里已经随第三方组件或 2.x 存量入库、且另有来源与哈希核对的库。
 ALLOWED_BINARIES = frozenset({
@@ -149,10 +154,9 @@ def scan_text(path: str, text: str) -> list[str]:
 
 def scan_binary_path(path: str, *, tracked: bool) -> list[str]:
     name = normalize(path)
-    suffix = Path(name).suffix.lower()
-    if suffix not in BINARY_SUFFIXES:
+    if not name.lower().endswith(BINARY_SUFFIXES):
         return []
-    if name in ALLOWED_BINARIES:
+    if path in ALLOWED_BINARIES:
         return []
     state = "已跟踪" if tracked else "新增"
     return [f"{name}: {state}的二进制文件未登记允许清单"]
@@ -204,10 +208,9 @@ def scan_repository(root: Path) -> list[str]:
 
 def changed_files_from_git(root: Path, base: str) -> list[str]:
     output = subprocess.check_output(
-        ["git", "-C", str(root), "diff", "--name-only", f"{base}...HEAD"],
-        text=True,
+        ["git", "-C", str(root), "diff", "--no-renames", "--name-only", "-z", f"{base}...HEAD"],
     )
-    return [line.strip() for line in output.splitlines() if line.strip()]
+    return [path.decode("utf-8", "surrogateescape") for path in output.split(b"\0") if path]
 
 
 def run_protected_cli(argv: list[str] | None = None) -> tuple[int, str]:

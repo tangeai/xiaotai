@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-import json
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -17,6 +17,35 @@ REPO = Path(__file__).resolve().parents[2]
 
 
 class ProtectedPathTests(unittest.TestCase):
+    def test_protected_globs_match_codeowners(self):
+        patterns = set()
+        for line in (REPO / ".github/CODEOWNERS").read_text(encoding="utf-8").splitlines():
+            fields = line.partition("#")[0].split()
+            if fields[1:] == ["@tangeai-60"]:
+                pattern = fields[0].lstrip("/")
+                patterns.add(pattern + "**" if pattern.endswith("/") else pattern)
+        self.assertEqual(patterns, set(gates.PROTECTED_GLOBS))
+
+    def test_framework_and_media_ownership_matches_gate(self):
+        for path, protected in (
+            ("hal/drivers/hosted/include/xiaotai/drivers/coprocessor_hosted.h", True),
+            ("core/media/include/xiaotai/media_audio_format.h", True),
+            ("core/media/include/xiaotai/next/control.h", True),
+            ("core/media/src/media_audio_format.c", False),
+            ("common/framework/include/xiaotai/resource_lease.h", True),
+            ("docs/framework/architecture/prd-framework-architecture.md", True),
+            ("docs/framework/chip-interface.md", True),
+            ("docs/framework/porting-new-chip.md", True),
+            ("docs/framework/分层目录与Agent-Skill协作框架.md", True),
+            ("docs/framework/ui-contract/schema.json", True),
+            ("docs/framework/board-capability-and-display-guide.md", False),
+            ("docs/framework/another-guide.md", False),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(gates.is_protected_path(path), protected)
+                owner = "@tangeai-60" if protected else "@tangeai/xiaozhengtai"
+                self.assertEqual(self.last_owner_rule(path)[1:], [owner])
+
     def test_media_contracts_require_interface_change(self):
         for name in ("media_control", "media_frame"):
             path = f"core/media/include/xiaotai/{name}.h"
@@ -147,6 +176,94 @@ class HygieneTests(unittest.TestCase):
         self.assertEqual(findings, [])
 
 
+class HistoryTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.git("init", "-q")
+        self.git("config", "commit.gpgsign", "false")
+        self.git("config", "user.name", "Fixture")
+        self.git("config", "user.email", "fixture@example.org")
+        self.commit({"legacy.c": 524289, "code.c": 1})
+        self.git("branch", "baseline")
+
+    def git(self, *args):
+        return subprocess.check_output(["git", *args], cwd=self.root, text=True).strip()
+
+    def commit(self, sizes):
+        for name, size in sizes.items():
+            path = self.root / name
+            if size is None:
+                path.unlink()
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"x" * size)
+        self.git("add", "-Af")
+        self.git("commit", "-qm", "fixture")
+        return self.git("rev-parse", "HEAD")
+
+    def check(self, base="baseline"):
+        return subprocess.run(
+            [sys.executable, str(REPO / "tools/check_commit_hygiene.py"),
+             "--root", str(self.root), "--base", base],
+            capture_output=True, text=True,
+        )
+
+    def test_deleted_archives_and_intermediate_oversize_remain_visible(self):
+        files = {"a b.ZIP": 8 * 1024 * 1024, "板卡.elf": 1, "code.c": 524289}
+        bad = self.commit(files)
+        self.commit({"a b.ZIP": None, "板卡.elf": None, "code.c": 2})
+        result = self.check()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        for name in files:
+            self.assertIn(name, result.stderr)
+        self.assertIn(bad[:12], result.stderr)
+        self.assertIn("524289", result.stderr)
+        self.assertNotIn("legacy.c", result.stderr)
+
+    def test_exact_limits_and_registered_library(self):
+        self.commit({"code.c": 524288, "docs/guide/image.PNG": 2097152,
+                     "docs/images/diagram.svg": 524289,
+                     "platforms/beken/third_party/tirtc/lib/libTiRTC.a": 524289})
+        result = self.check()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_no_extension_or_directory_wide_exemptions(self):
+        paths = {"docs/guide/x.webp": 2097153, "elsewhere/x.png": 524289,
+                 "docs/images/x.zip": 1, "docs/images/x.dat": 524289,
+                 "other/libTiRTC.a": 1}
+        paths.update({"file." + ext: 1 for ext in
+                      "zip tar tar.gz tgz tar.xz tar.bz2 7z rar elf bin o obj so dylib dll exe a".split()})
+        bad = self.commit(paths)
+        self.commit(dict.fromkeys(paths))
+        result = self.check()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        for name in paths:
+            with self.subTest(path=name):
+                self.assertIn(name + ":", result.stderr)
+        self.assertIn(bad[:12], result.stderr)
+
+    def test_merge_and_renames_are_checked_even_after_deletion(self):
+        self.git("checkout", "-qb", "side")
+        self.git("mv", "code.c", "renamed.rar")
+        renamed = self.commit({"side.c": 2})
+        self.git("checkout", "-qb", "topic", "baseline")
+        self.commit({"topic.c": 1})
+        self.git("merge", "-q", "--no-commit", "side")
+        merged = self.commit({"merge.zip": 1})
+        self.commit({"renamed.rar": None, "merge.zip": None})
+        result = self.check()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(renamed[:12] + " renamed.rar:", result.stderr)
+        self.assertIn(merged[:12] + " merge.zip:", result.stderr)
+
+    def test_chinese_protected_filename_in_git_diff(self):
+        name = "docs/framework/分层目录与Agent-Skill协作框架.md"
+        self.commit({name: 1})
+        self.assertEqual(gates.changed_files_from_git(self.root, "baseline"), [name])
+
+
 class RepositoryGateTests(unittest.TestCase):
     def test_codeowners_is_active_and_draft_is_gone(self):
         owners = REPO / ".github" / "CODEOWNERS"
@@ -183,7 +300,7 @@ class RepositoryGateTests(unittest.TestCase):
         self.assertRegex(text, r"(?m)^/app/\s+@tangeai/xiaozhengtai\s*$")
         self.assertRegex(text, r"(?m)^/hal/include/\s+@tangeai-60\s*$")
         self.assertRegex(text, r"(?m)^\*\s+@tangeai/xiaozhengtai\s*$")
-        self.assertRegex(text, r"(?m)^/docs/framework/\s+@tangeai-60\s*$")
+        self.assertNotRegex(text, r"(?m)^/docs/framework/\s+@tangeai-60\s*$")
         self.assertRegex(text, r"(?m)^/skills/\s+@tangeai-60\s*$")
         self.assertRegex(text, r"(?m)^/AGENTS\.md\s+@tangeai-60\s*$")
         self.assertRegex(text, r"(?m)^/README\.3\.0\.md\s+@tangeai-60\s*$")
@@ -230,6 +347,31 @@ class RepositoryGateTests(unittest.TestCase):
                 self.assertIn(needle, text, f"{name} missing {needle}")
         config = (root / "config.yml").read_text(encoding="utf-8")
         self.assertIn("blank_issues_enabled: true", config)
+
+    def test_pr_runs_once_and_only_superseded_pr_runs_are_cancelled(self):
+        workflows = REPO / ".github/workflows"
+        host = (workflows / "host-tests.yml").read_text()
+        for event in ("push", "pull_request"):
+            self.assertIn(f"  {event}:\n    branches: ['3.0']\n", host)
+        # 许可工作流只监听 PR，github.ref 自带 PR 编号，不能扩展到主线推送。
+        license_checks = (workflows / "license-checks.yml").read_text()
+        self.assertIn("  pull_request:", license_checks)
+        self.assertNotIn("  push:", license_checks)
+        self.assertIn("group: license-checks-${{ github.workflow }}-${{ github.ref }}", license_checks)
+        self.assertIn("cancel-in-progress: true", license_checks)
+        for name in ("host-tests", "gates-3.0", "gates-shared", "protected-paths", "reject-main-pr"):
+            with self.subTest(workflow=name):
+                text = (workflows / (name + ".yml")).read_text()
+                self.assertIn("group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}", text)
+                self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", text)
+
+    def test_hygiene_ci_checks_full_history_against_event_base(self):
+        text = (REPO / ".github/workflows/gates-shared.yml").read_text()
+        job = text.split("  secrets:", 1)[1].split("  firmware-layout:", 1)[0]
+        self.assertIn("fetch-depth: 0", job)
+        self.assertIn("github.event.pull_request.base.sha", job)
+        self.assertIn("github.event.before", job)
+        self.assertIn('python3 tools/check_commit_hygiene.py --base "$BASE_SHA"', job)
 
     def test_required_workflow_jobs_are_named_and_independent(self):
         gates_yml = (REPO / ".github" / "workflows" / "gates-3.0.yml").read_text(encoding="utf-8")
