@@ -1,10 +1,18 @@
 # 觅感 BK7258
 
-使用独立 SMP 工程，支持双屏眼睛、实体按键、AI 对讲、微信语音通话和 H5 实时查看。
-本板仅维护一套固件配置；双屏显示属于本板功能，不提供无屏或 eyes 版本选择。
+本板已迁入 3.0 共享工程 [`firmware/beken/app/`](../../../firmware/beken/app/)，
+由 [`board.json`](board.json) 声明双 GC9D01 圆屏（逻辑画布 320×160、`count: 2`）、
+实体按键（S1/S2/S3 与硬件复位 K1）、无触摸配置、GC2145 DVP 摄像头、音频功放（GPIO50）与共享供电（GPIO52），
+不再维护按板手写 `.c`/`.h` 文件。
 
 [开发板指南](../../../docs/boards/mgkfb-bk7258/README.md) ·
-[硬件依据](../../../docs/boards/mgkfb-bk7258/hardware-ir.json)
+[硬件依据](../../../docs/boards/mgkfb-bk7258/hardware-ir.json) ·
+[BK7258 平台决策 ADR 0003](../../../docs/adr/0003-beken-bk7258-platform.md)
 
-GPIO 与器件依据见硬件记录。GC2145 已在用户日志检测到；用户已确认双屏显示完成开发板验证，
-音量调节另有明确确认。专项压力测试及硬件测量范围见开发板指南。
+## 构建入口
+
+```bash
+python3 tools/build.py --board mgkfb-bk7258 --product products/companion/product.json
+```
+
+GPIO、器件依据与实板验证状态见开发板指南与硬件记录；2.x 回归对照基线保留为 `2.1.6 / 71`。

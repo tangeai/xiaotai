@@ -78,7 +78,7 @@
 烧录接口使用 UART0（TX GPIO11、RX GPIO10）。
 首次烧录前请备份原厂固件和射频校准资料。日常更新使用 **Download** 写入固件，保留数据分区。
 **全片擦除会清除本板保存在 Flash 中的 MAC、配网和绑定信息，重新启动后 MAC 可能变化。**
-自行编译时，使用“编译”一节列出的 `package/all-app.bin`，地址同样为 `0x0`。
+自行编译时，使用“编译”一节列出的 `out/all-app.bin`，地址同样为 `0x0`。
 
 ## 首次使用
 
@@ -162,10 +162,12 @@ Beken 参考资料见[官方硬件资料](https://docs.bekencorp.com/arminodoc/b
 
 | 目录 | 用途 |
 |---|---|
-| `boards/mgkfb/bk7258/` | 板卡登记、GPIO、供电、按键、音频、相机与屏幕驱动 |
-| `firmware/beken/bk7258/mgkfb-bk7258-xiaotai/` | 本板原生工程、AP/CP 配置、分区及版本号 |
-| `platforms/beken/` | 公共运行时、平台适配、构建脚本和 SDK 补丁 |
-| `product/` | 产品会话、AI 标签、交互模型及公共渲染逻辑 |
+| `boards/mgkfb/bk7258/` | v2 声明式板清单（`board.json`）与板级说明 |
+| `products/companion/product.json` | 产品能力与交互清单 |
+| `hal/beken/`、`hal/drivers/` | BK7258 外设抽象、双圆眼跨屏拆分与复用驱动 |
+| `port/beken/`、`net/beken/` | BK7258 芯片移植、总线适配、网络与 TiRTC 适配 |
+| `firmware/beken/app/` | BK7258 3.0 AP/CP 共享原厂工程、分区与构建入口 |
+| `docs/boards/mgkfb-bk7258/` | 硬件信息记录、适配说明与验证记录 |
 
 ## 编译
 
@@ -173,35 +175,30 @@ Beken 参考资料见[官方硬件资料](https://docs.bekencorp.com/arminodoc/b
 
 ```bash
 python3 tools/build.py --validate
-python3 tools/build.py --board mgkfb-bk7258
+python3 tools/build.py --board mgkfb-bk7258 --product products/companion/product.json
 ```
 
-本板只有一套固件配置，固定启用双屏眼睛显示，不需要选择变体。
-本板使用固定的原生输出目录：
+本板已迁入共享工程 `firmware/beken/app/`，由 `board.json` 固定声明双屏眼睛显示与三实体按键，不需要选择变体。
+构建前由 `tools/generate_3_0_config.py` 生成板表与配置，输出目录如下：
 
 ```text
-firmware/beken/bk7258/mgkfb-bk7258-xiaotai/build/bk7258/mgkfb-bk7258-xiaotai/
-├── bk7258_ap/         AP 编译结果
-├── bk7258/            CP 编译结果
-├── partitions/        分区配置
-├── build_identity.json
-└── package/
-    ├── all-app.bin
-    └── app_pack.rbl
+firmware/beken/app/build/mgkfb-bk7258/companion/default/
+├── generated/         生成的板表与外设配置头文件
+└── out/
+    ├── all-app.bin    完整烧录镜像（地址 0x0）
+    ├── app_pack.rbl   OTA 镜像
+    ├── ap.bin / cp.bin
+    └── ap.elf / cp.elf
 ```
 
-每次编译后，从 `package/all-app.bin` 获取本次完整烧录镜像，
-从 `package/app_pack.rbl` 获取 OTA 镜像。`build_identity.json` 记录版本、配置和完整镜像校验值。
-构建号在本板 `BUILD_NUMBER` 中递增，产品版本保持不变。
-
-生成发布配置的固件和 ZIP 包：
+3.0 版本号来自仓库根 `VERSION`，2.x 回归对照基线保留为 `2.1.6 / 71`（见
+[ADR 0003](../../adr/0003-beken-bk7258-platform.md)）。
+打包本地验证固件：
 
 ```bash
-python3 tools/build.py --board mgkfb-bk7258 --release
-python3 tools/package_validation_firmware.py --board mgkfb-bk7258 --beken-build-profile release
+python3 tools/package_validation_firmware.py --board mgkfb-bk7258 --product products/companion/product.json
 ```
 
-发布配置也输出到上述目录；打包命令使用前一条命令生成的固件。
 GitHub 发布流程见[参与开发](../../../CONTRIBUTING.md#固件版本与发布)。
 
 ## 测试

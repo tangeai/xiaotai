@@ -36,6 +36,25 @@
 
 /* ------------------------------------------------------ port cap helpers */
 
+#ifdef XIAOTAI_BEKEN_HAL_TEST
+static int64_t (*s_test_time_us_fn)(void);
+
+void xiaotai_beken_sdk_ops_test_set_time_fn(int64_t (*fn)(void))
+{
+    s_test_time_us_fn = fn;
+}
+
+static int64_t beken_now_us(void)
+{
+    return s_test_time_us_fn ? s_test_time_us_fn() : xiaotai_time_us();
+}
+#else
+static int64_t beken_now_us(void)
+{
+    return xiaotai_time_us();
+}
+#endif
+
 static const void *query_ops(uint32_t cap_id, size_t min_size)
 {
     const xiaotai_chip_cap_t *cap = xiaotai_beken_chip_query(cap_id);
@@ -999,6 +1018,10 @@ static struct {
     bool borrowed;
     const uint8_t *loan_data;
     size_t loan_size;
+    uint16_t loan_width;
+    uint16_t loan_height;
+    uint16_t loan_rows;
+    int64_t loan_captured_us;
     uint32_t loan_sequence;
     uint32_t format;
     uint32_t sequence;
@@ -1034,13 +1057,28 @@ static int64_t camera_extend_timestamp_us(uint64_t raw_ts)
 {
     int64_t out = 0;
     if (raw_ts == 0ULL) {
-        out = xiaotai_time_us();
+        out = beken_now_us();
     } else if (raw_ts <= 0xFFFFFFFFULL) {
         const uint32_t raw32 = (uint32_t)raw_ts;
         if (!s_camera.ts32_inited) {
+            const int64_t now_us = beken_now_us();
+            uint64_t high = 0ULL;
+            if (now_us > 0) {
+                const uint64_t now = (uint64_t)now_us;
+                const uint32_t now_lo = (uint32_t)now;
+                high = now & ~0xFFFFFFFFULL;
+                const uint32_t fwd = (uint32_t)(raw32 - now_lo);
+                if (fwd < 0x80000000U) {
+                    if (raw32 < now_lo) {
+                        high += (1ULL << 32);
+                    }
+                } else if (raw32 > now_lo && high >= (1ULL << 32)) {
+                    high -= (1ULL << 32);
+                }
+            }
             s_camera.ts32_inited = true;
             s_camera.ts32_last = raw32;
-            s_camera.ts32_high = 0ULL;
+            s_camera.ts32_high = high;
         } else {
             const uint32_t fwd = (uint32_t)(raw32 - s_camera.ts32_last);
             if (fwd < 0x80000000U) {
@@ -1111,6 +1149,10 @@ static xiaotai_err_t camera_open(void *self, const xiaotai_camera_mode_t *mode)
     s_camera.borrowed = false;
     s_camera.loan_data = NULL;
     s_camera.loan_size = 0U;
+    s_camera.loan_width = 0U;
+    s_camera.loan_height = 0U;
+    s_camera.loan_rows = 0U;
+    s_camera.loan_captured_us = 0;
     s_camera.loan_sequence = 0U;
     s_camera.format = mode->format;
     s_camera.sequence = 0U;
@@ -1192,19 +1234,28 @@ static xiaotai_err_t camera_borrow(void *self, xiaotai_camera_frame_t *frame)
     if (!have_frame) return XIAOTAI_ERR_NOT_FOUND;
 
     ++s_camera.sequence;
+    const int64_t captured_us = camera_extend_timestamp_us(latest_info.timestamp_us);
+    const uint16_t width = (uint16_t)latest_info.width;
+    const uint16_t height = (uint16_t)latest_info.height;
+    const uint16_t rows = (uint16_t)latest_info.height;
+
     s_camera.borrowed = true;
     s_camera.loan_data = s_camera.frame_buf;
     s_camera.loan_size = latest_info.bytes;
+    s_camera.loan_width = width;
+    s_camera.loan_height = height;
+    s_camera.loan_rows = rows;
+    s_camera.loan_captured_us = captured_us;
     s_camera.loan_sequence = s_camera.sequence;
 
     *frame = (xiaotai_camera_frame_t){
         .data = s_camera.frame_buf,
         .size = latest_info.bytes,
-        .width = (uint16_t)latest_info.width,
-        .height = (uint16_t)latest_info.height,
-        .rows = (uint16_t)latest_info.height,
+        .width = width,
+        .height = height,
+        .rows = rows,
         .format = s_camera.format,
-        .captured_us = camera_extend_timestamp_us(latest_info.timestamp_us),
+        .captured_us = captured_us,
         .sequence = s_camera.sequence,
         .skipped = skipped,
         .key = (s_camera.format == XIAOTAI_CAMERA_H264)
@@ -1221,12 +1272,20 @@ static xiaotai_err_t camera_release(void *self, xiaotai_camera_frame_t *frame)
     if (!s_camera.stream || !s_camera.borrowed) return XIAOTAI_ERR_INVALID_STATE;
     if (frame->data != s_camera.loan_data ||
         frame->size != s_camera.loan_size ||
+        frame->width != s_camera.loan_width ||
+        frame->height != s_camera.loan_height ||
+        frame->rows != s_camera.loan_rows ||
+        frame->captured_us != s_camera.loan_captured_us ||
         frame->sequence != s_camera.loan_sequence) {
         return XIAOTAI_ERR_INVALID_ARG;
     }
     s_camera.borrowed = false;
     s_camera.loan_data = NULL;
     s_camera.loan_size = 0U;
+    s_camera.loan_width = 0U;
+    s_camera.loan_height = 0U;
+    s_camera.loan_rows = 0U;
+    s_camera.loan_captured_us = 0;
     s_camera.loan_sequence = 0U;
     frame->data = NULL;
     frame->size = 0U;

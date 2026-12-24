@@ -10,7 +10,6 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[2]
-BK = ROOT / 'firmware/beken/bk7258/mgkfb-bk7258-xiaotai'
 BK_SHARED = ROOT / 'firmware/beken/app'
 P4 = ROOT / 'firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c'
 S3 = ROOT / 'platforms/esp-idf/main/app_main.c'
@@ -79,26 +78,19 @@ class BootIdentityTest(unittest.TestCase):
     def test_bk_boot_uses_selected_version_in_ap_image(self):
         cmake = (ROOT / 'platforms/beken/runtime/CMakeLists.txt').read_text()
         build = (ROOT / 'platforms/beken/tools/build.sh').read_text()
-        entry = (BK / 'ap/ap_main.c').read_text()
+        shared_entry = (BK_SHARED / 'main/main.c').read_text()
         self.assertIn('VERSION.md', cmake)
         self.assertIn('XIAOTAI_FIRMWARE_VERSION', cmake)
-        self.assertIn('XIAOTAI_BOOT project=mgkfb-bk7258-xiaotai version=%s', entry)
-        self.assertIn('xiaotai_app_start()', (BK_SHARED / 'main/main.c').read_text())
-        self.assertIn('XIAOTAI_BUILD_VERSION', entry)
-        self.assertIn('bk_printf_raw(BK_LOG_NONE, NULL,', entry)
+        self.assertIn('xiaotai_app_start()', shared_entry)
+        self.assertIn('XIAOTAI_BOARD_ID', shared_entry)
+        self.assertIn('XIAOTAI_FIRMWARE_VERSION', shared_entry)
         self.assertIn('APP_VERSION="$build_version"', build)
-        self.assertLess(entry.index('AP boot reached application entry'),
-                        entry.index('XIAOTAI_BOOT'))
-        self.assertLess(entry.index('XIAOTAI_BOOT'), entry.index('media_service_init();'))
 
     def test_bk_build_identity_matches_boot_and_artifact(self):
         build = (ROOT / 'platforms/beken/tools/build.sh').read_text()
         cmake = (ROOT / 'platforms/beken/runtime/CMakeLists.txt').read_text()
-        entry = (BK / 'ap/ap_main.c').read_text()
-        self.assertIn('build=%s', entry)
-        self.assertIn('XIAOTAI_BUILD_ID', entry)
-        self.assertIn('XIAOTAI_BUILD_VERSION', entry)
-        self.assertIn('xiaotai_build_identity.h', entry)
+        shared_entry = (BK_SHARED / 'main/main.c').read_text()
+        self.assertIn('xiaotai_product_config.h', shared_entry)
         self.assertIn('build_identity.py', build)
         self.assertIn('build_root', build)
         self.assertIn('CMAKE_BINARY_DIR', cmake)

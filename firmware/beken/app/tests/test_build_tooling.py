@@ -205,6 +205,72 @@ class BekenSharedBuildToolingTests(unittest.TestCase):
             self.assertEqual(list((APP_DIR / "ap/config/bk7258_ap").glob("*.generated.config")), [])
             self.assertEqual(list((APP_DIR / "cp/config/bk7258").glob("*.generated.config")), [])
 
+    def test_build_sh_rejects_same_out_and_generated_dir(self) -> None:
+        build_sh = APP_DIR / "tools/build.sh"
+        board = REPO_DIR / "boards/mgkfb/bk7258/board.json"
+        product = REPO_DIR / "products/companion/product.json"
+        with tempfile.TemporaryDirectory() as tmp:
+            shared = Path(tmp) / "same"
+            shared.mkdir()
+            alias = Path(tmp) / "same_link"
+            alias.symlink_to(shared)
+            for out_arg, gen_arg in ((shared, shared), (shared, alias), (shared, shared / ".")):
+                with self.subTest(out=str(out_arg), gen=str(gen_arg)):
+                    res = subprocess.run(
+                        [
+                            "bash",
+                            str(build_sh),
+                            "--board",
+                            str(board),
+                            "--product",
+                            str(product),
+                            "--variant",
+                            "default",
+                            "--out",
+                            str(out_arg),
+                            "--generated-dir",
+                            str(gen_arg),
+                            "--dry-run",
+                        ],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(res.returncode, 2, msg=res.stdout + res.stderr)
+                    self.assertIn("--out", res.stderr)
+                    self.assertIn("--generated-dir", res.stderr)
+
+    def test_xiaotai_components_forwards_bind_local_confirm_option(self) -> None:
+        cmake_file = APP_DIR / "xiaotai_components.cmake"
+        for opt_val, expect_define in (("OFF", False), ("ON", True)):
+            with self.subTest(option=opt_val), tempfile.TemporaryDirectory() as tmp:
+                tmp_path = Path(tmp)
+                gen_dir = tmp_path / "gen"
+                gen_dir.mkdir()
+                (gen_dir / "xiaotai_sdk_managed.h").write_text(
+                    "#define XIAOTAI_SDK_DISPLAY_LEFT_BUS 1\n"
+                    "#define XIAOTAI_SDK_DISPLAY_RIGHT_BUS 0\n",
+                    encoding="utf-8",
+                )
+                script = tmp_path / "run.cmake"
+                script.write_text(
+                    f'set(CMAKE_BINARY_DIR "{tmp_path / "build"}")\n'
+                    'set(XIAOTAI_PRODUCT_TIER "T3")\n'
+                    f'set(XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM {opt_val})\n'
+                    f'include("{cmake_file}")\n'
+                    f'xiaotai_beken_prepare_components("{REPO_DIR}" "{gen_dir}")\n',
+                    encoding="utf-8",
+                )
+                subprocess.run(["cmake", "-P", str(script)], check=True, capture_output=True, text=True)
+                cloud_cmake = (tmp_path / "build/xiaotai_components/xiaotai_cloud/CMakeLists.txt").read_text(
+                    encoding="utf-8"
+                )
+                if expect_define:
+                    self.assertIn("XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM=1", cloud_cmake)
+                else:
+                    self.assertNotIn("XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM=1", cloud_cmake)
+                self.assertIn("XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM", cmake_file.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()
