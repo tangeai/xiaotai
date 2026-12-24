@@ -4,6 +4,7 @@
 #include "xiaotai/port/i2c.h"
 #include "xiaotai/port/spi.h"
 #include "xiaotai/port/gpio.h"
+#include "xiaotai/port/kv_ro.h"
 #include "xiaotai/port/pwm.h"
 #include "xiaotai/port/dsi.h"
 #include "xiaotai/port/pcm.h"
@@ -31,6 +32,11 @@
 TABLE(i2c, 3);
 TABLE(spi, 3);
 TABLE(gpio, 8);
+TABLE(kv_ro, 1);
+CHECK_LAYOUT(XIAOTAI_CHIP_KV_RO == 7U && XIAOTAI_KV_RO_API_VERSION_MAJOR == 1U, "read-only KV");
+CHECK_LAYOUT(XIAOTAI_GPIO_INPUT == 0U && XIAOTAI_GPIO_OUTPUT == 1U, "GPIO v1 directions");
+CHECK_LAYOUT(XIAOTAI_GPIO_INPUT_NO_PULL == 2U && XIAOTAI_GPIO_INPUT_PULL_UP == 3U &&
+             XIAOTAI_GPIO_INPUT_PULL_DOWN == 4U, "GPIO v1.1 directions");
 TABLE(pwm, 3);
 TABLE(dsi, 3);
 CHECK_LAYOUT(XIAOTAI_CHIP_DSI == 20U && XIAOTAI_DSI_API_VERSION_MAJOR == 1U, "DSI v1");
@@ -437,18 +443,66 @@ static xiaotai_err_t dsi_close(xiaotai_dsi_t *bus)
     return XIAOTAI_ERR_NOT_SUPPORTED;
 }
 
+static xiaotai_err_t gpio_open(uint32_t pin, uint32_t direction, uint32_t initial,
+                               uint32_t timeout_ms, xiaotai_gpio_t **out)
+{
+    (void)pin; (void)direction; (void)initial; (void)timeout_ms; (void)out;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+
+static xiaotai_err_t gpio_read(xiaotai_gpio_t *pin, uint32_t *level, uint32_t timeout_ms)
+{
+    (void)pin; (void)level; (void)timeout_ms;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+
+static xiaotai_err_t gpio_write(xiaotai_gpio_t *pin, uint32_t level, uint32_t timeout_ms)
+{
+    (void)pin; (void)level; (void)timeout_ms;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+
+static xiaotai_err_t gpio_close(xiaotai_gpio_t *pin)
+{
+    (void)pin;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+
+static int test_gpio_pull(void)
+{
+    const xiaotai_gpio_ops_t ops = {gpio_open, gpio_read, gpio_write, NULL, NULL, gpio_close, NULL, NULL};
+    xiaotai_chip_cap_t cap = {sizeof(cap), XIAOTAI_CHIP_GPIO, 1, 0, 0, 0, 0, sizeof(ops), &ops};
+    REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_OK);
+    cap.features = XIAOTAI_GPIO_PULL;
+    REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    cap.minor = XIAOTAI_GPIO_API_VERSION_MINOR;
+    REQUIRE(chip_check_cap(&cap, cap.id, 1) == XIAOTAI_OK);
+    cap.features = 0;
+    REQUIRE(chip_check_cap(&cap, cap.id, 1) == XIAOTAI_OK);
+    return 0;
+}
+
+static xiaotai_err_t get_str(const char *partition, const char *space, const char *key,
+                             char *out, size_t capacity, uint32_t timeout_ms)
+{
+    (void)partition; (void)space; (void)key; (void)out; (void)capacity; (void)timeout_ms;
+    return XIAOTAI_ERR_NOT_FOUND;
+}
+
 static int test_optional_caps(void)
 {
     xiaotai_ble_provision_ops_t ble = {ble_open, ble_receive, ble_reply, ble_close};
     xiaotai_kws_ops_t kws = {kws_start, kws_stop};
     xiaotai_audio_ready_ops_t ready = {snapshot, watch, unwatch};
     xiaotai_dsi_ops_t dsi = {dsi_open, dsi_write, dsi_close};
+    xiaotai_kv_ro_ops_t kv_ro = {get_str};
     xiaotai_chip_cap_t caps[] = {
         {sizeof(xiaotai_chip_cap_t), XIAOTAI_CHIP_BLE_PROVISION, 1, 0, 0, 0, 1, sizeof(ble), &ble},
         {sizeof(xiaotai_chip_cap_t), XIAOTAI_CHIP_KWS, 1, 0, 0, 0, 1, sizeof(kws), &kws},
         {sizeof(xiaotai_chip_cap_t), XIAOTAI_CHIP_AUDIO_READY, 1, 0, 0,
          XIAOTAI_AUDIO_READY_CAPTURE, 1, sizeof(ready), &ready},
-        {sizeof(xiaotai_chip_cap_t), XIAOTAI_CHIP_DSI, 1, 0, 0, 0, 64, sizeof(dsi), &dsi}
+        {sizeof(xiaotai_chip_cap_t), XIAOTAI_CHIP_DSI, 1, 0, 0, 0, 64, sizeof(dsi), &dsi},
+        {sizeof(xiaotai_chip_cap_t), XIAOTAI_CHIP_KV_RO, 1, 0, 0, 0, 64, sizeof(kv_ro), &kv_ro}
     };
     for (unsigned i = 0; i < sizeof(caps) / sizeof(caps[0]); ++i) {
         xiaotai_chip_cap_t cap = caps[i];
@@ -460,6 +514,8 @@ static int test_optional_caps(void)
         --cap.ops_size;
         REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_ERR_INVALID_SIZE);
     }
+    kv_ro.get_str = NULL;
+    REQUIRE(chip_check_cap(&caps[4], caps[4].id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
     dsi.write_dcs = NULL;
     REQUIRE(chip_check_cap(&caps[3], caps[3].id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
     ble.reply = NULL;
@@ -480,6 +536,8 @@ int main(void)
     REQUIRE(chip_check_cap(lookup(XIAOTAI_CHIP_DISCOVERY), XIAOTAI_CHIP_DISCOVERY, 0) == XIAOTAI_OK);
     REQUIRE(lookup(UINT32_MAX) == NULL);
     REQUIRE(lookup(XIAOTAI_CHIP_SLEEP) == NULL);
+    REQUIRE(lookup(XIAOTAI_CHIP_KV_RO) == NULL);
+    REQUIRE(test_gpio_pull() == 0);
     REQUIRE(test_optional_caps() == 0);
     REQUIRE(test_i2c() == 0);
     REQUIRE(test_spi() == 0);

@@ -3,6 +3,7 @@
 #include "xiaotai/port/i2c.h"
 #include "xiaotai/port/spi.h"
 #include "xiaotai/port/gpio.h"
+#include "xiaotai/port/kv_ro.h"
 #include "xiaotai/port/pwm.h"
 #include "xiaotai/port/dsi.h"
 #include "xiaotai/port/pcm.h"
@@ -58,6 +59,11 @@ xiaotai_err_t chip_check_cap(const xiaotai_chip_cap_t *cap, uint32_t id, uint32_
     NEED(cap->ops);
     if (id != XIAOTAI_CHIP_GPIO && id != XIAOTAI_CHIP_SLEEP) NEED(cap->limit);
     switch (id) {
+    case XIAOTAI_CHIP_KV_RO: {
+        LOAD(xiaotai_kv_ro_ops_t);
+        NEED(ops->get_str);
+        break;
+    }
     case XIAOTAI_CHIP_I2C: {
         LOAD(xiaotai_i2c_ops_t);
         NEED(ops->open && ops->transfer && ops->close);
@@ -81,6 +87,7 @@ xiaotai_err_t chip_check_cap(const xiaotai_chip_cap_t *cap, uint32_t id, uint32_
     case XIAOTAI_CHIP_GPIO: {
         LOAD(xiaotai_gpio_ops_t);
         NEED(ops->open && ops->read && ops->write && ops->close);
+        if (bits & XIAOTAI_GPIO_PULL) NEED(cap->minor >= 1U);
         if (bits & (XIAOTAI_GPIO_ISR | XIAOTAI_GPIO_TASK))
             NEED(ops->subscribe && ops->unsubscribe);
         if (bits & XIAOTAI_GPIO_VIRTUAL)
