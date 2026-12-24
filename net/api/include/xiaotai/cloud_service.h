@@ -46,9 +46,27 @@ typedef enum {
 typedef struct {
     uint8_t op, up_audio, down_audio, up_video, down_video;
 } xiaotai_cloud_service_profile_scene;
+
+/* 仅当场景为 REPLACE、up_video 指定有效上行视频编码且 has_video_layout
+ * 为真时上报数值型 aspect_ratio 和默认值为 "contain" 的 object_fit，
+ * 否则省略这两个字段。宽高为旋转前的实际采集像素数。
+ * camera_rotation_deg 为 90 或 270 时按 up_height / up_width 计算，
+ * 为 0 或 180 时按 up_width / up_height 计算，其他值或未声明按 0 度处理。
+ * 任一维度为 0 时按 4:3 回退，90/270 度取 0.75，0/180 度取 1.3333333333。 */
+typedef struct {
+    uint16_t up_width, up_height, camera_rotation_deg;
+    bool has_video_layout;
+} xiaotai_cloud_service_video_layout;
+
 typedef struct {
     char version[24], chip[48], board[48], hw_rev[48], family[48];
     xiaotai_cloud_service_profile_scene stream, call, voip;
+    xiaotai_cloud_service_video_layout stream_layout, call_layout, voip_layout;
+    /* 供 voip 等场景替换时上报的屏幕逻辑像素数，任一为 0 视为无屏，省略两项。 */
+    uint16_t screen_width;
+    uint16_t screen_height;
+    /* 正整数显式指定构建号，0 沿用从 version 推导构建号的规则。 */
+    uint32_t build_number;
 } xiaotai_cloud_service_profile_fields;
 typedef struct { char id[64], code[8]; int64_t version; bool assigned; } xiaotai_cloud_service_room;
 typedef struct { xiaotai_cloud_service_room room; char session_id[33]; } xiaotai_cloud_service_link;
