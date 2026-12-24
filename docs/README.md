@@ -21,6 +21,7 @@
 
 ## 开发与维护
 
+- [3.0 阶段二路线与跟踪索引](framework/stage2-roadmap.md)汇总五大主线、优先级和 GitHub 跟踪入口。
 - [架构与二次开发](../ARCHITECTURE.md)：产品分层、会话与媒体生命周期、目录边界。
 - [开发板能力声明与显示/交互对接指南](framework/board-capability-and-display-guide.md)提供六类板卡的清单片段和配置校验步骤。
 - [小钛 AI 设备框架 · 架构需求与评审](framework/architecture/README.md)：以 [架构产品需求文档 v2.1](framework/architecture/prd-framework-architecture.md) 为小钛架构唯一基准，含 3.0 阶段评审、架构深度评估与架构决策记录。
