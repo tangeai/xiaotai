@@ -197,12 +197,23 @@ static xiaotai_err_t fc_ai_role_id(xiaotai_cloud_service_session *s, xiaotai_clo
     return XIAOTAI_OK;
 }
 
+static bool fc_is_n_digits(const char *s, size_t n)
+{
+    if (!s || strlen(s) != n) return false;
+    for (size_t i = 0U; i < n; ++i) {
+        if (s[i] < '0' || s[i] > '9') return false;
+    }
+    return true;
+}
+
 static xiaotai_err_t fc_room_join(xiaotai_cloud_service_session *s, const char *code, const char *password)
 {
     (void)s;
     ++g_cloud.room_join_calls;
-    snprintf(g_cloud.last_join_code, sizeof g_cloud.last_join_code, "%s", code ? code : "");
-    snprintf(g_cloud.last_join_pass, sizeof g_cloud.last_join_pass, "%s", password ? password : "");
+    /* Enforce real ④a cloud_requests.c:94-103 contract: 6-digit code + 4-digit password. */
+    if (!fc_is_n_digits(code, 6U) || !fc_is_n_digits(password, 4U)) return XIAOTAI_ERR_INVALID_ARG;
+    snprintf(g_cloud.last_join_code, sizeof g_cloud.last_join_code, "%s", code);
+    snprintf(g_cloud.last_join_pass, sizeof g_cloud.last_join_pass, "%s", password);
     return g_cloud.room_join_err;
 }
 
@@ -4415,16 +4426,73 @@ static xiaotai_cloud_service_voip_contact g_ai313_wx_contact;
 static uint8_t g_ai313_wx_dir;
 static unsigned g_ai313_wx_calls;
 static uint64_t g_ai313_wx_attempt;
+static bool g_ai313_assert_off_owner;
+static bool g_ai313_pause_call_req;
+static bool g_ai313_pause_room_join;
+static bool g_ai313_pause_handoff_cmd;
+static xiaotai_signal_t g_ai313_entered;
+static xiaotai_signal_t g_ai313_release;
+static uint32_t *g_ai313_heap_cs;
 
 static xiaotai_err_t ai313_wx_call(xiaotai_cloud_service_session *cs, const xiaotai_cloud_service_voip_contact *c,
                                    uint8_t dir, uint64_t attempt)
 {
     assert(cs && c && attempt);
+    if (g_ai313_assert_off_owner) assert(!xiaotai_on_owner());
     g_ai313_wx_contact = *c;
     g_ai313_wx_dir = dir;
     g_ai313_wx_attempt = attempt;
     ++g_ai313_wx_calls;
     return XIAOTAI_OK;
+}
+
+static xiaotai_err_t ai313_call_request(xiaotai_cloud_service_session *cs, const char *peer, bool video,
+                                        char *room, size_t cap)
+{
+    if (g_ai313_assert_off_owner) assert(!xiaotai_on_owner());
+    if (g_ai313_pause_call_req) {
+        g_ai313_pause_call_req = false;
+        xiaotai_signal_give(&g_ai313_entered);
+        assert(xiaotai_signal_take(&g_ai313_release, 3000U));
+    }
+    if (g_ai313_heap_cs) assert(*(const uint32_t *)cs == 0xC10D5E55U);
+    return fc_call_request(cs, peer, video, room, cap);
+}
+
+static xiaotai_err_t ai313_room_join(xiaotai_cloud_service_session *cs, const char *code, const char *password)
+{
+    if (g_ai313_assert_off_owner) assert(!xiaotai_on_owner());
+    if (g_ai313_pause_room_join) {
+        g_ai313_pause_room_join = false;
+        xiaotai_signal_give(&g_ai313_entered);
+        assert(xiaotai_signal_take(&g_ai313_release, 3000U));
+    }
+    if (g_ai313_heap_cs) assert(*(const uint32_t *)cs == 0xC10D5E55U);
+    return fc_room_join(cs, code, password);
+}
+
+static xiaotai_err_t ai313_rtc_send_cmd(xiaotai_cloud_service_session *cs, uint64_t gen, uint32_t word,
+                                        const uint8_t *payload, size_t len)
+{
+    if (g_ai313_pause_handoff_cmd && payload && len > 0U &&
+        strstr((const char *)payload, "\"ok\":true") != NULL) {
+        g_ai313_pause_handoff_cmd = false;
+        xiaotai_signal_give(&g_ai313_entered);
+        assert(xiaotai_signal_take(&g_ai313_release, 3000U));
+    }
+    if (g_ai313_heap_cs) assert(*(const uint32_t *)cs == 0xC10D5E55U);
+    return fc_rtc_send_command(cs, gen, word, payload, len);
+}
+
+static void *ai313_reset_thread(void *arg)
+{
+    uint32_t *heap_cs = (uint32_t *)arg;
+    xiaotai_live_reset();
+    if (heap_cs) {
+        *heap_cs = 0xDEADBEEFU;
+        free(heap_cs);
+    }
+    return NULL;
 }
 
 static xiaotai_err_t ai313_wx_cancel(xiaotai_cloud_service_session *cs, uint64_t attempt)
@@ -4444,9 +4512,17 @@ static void ai313_setup(bool with_video_caps)
     ops.voip_access = wx_access;
     ops.voip_cancel = ai313_wx_cancel;
     ops.voip_reject = wx_reject;
+    ops.call_request = ai313_call_request;
+    ops.room_join = ai313_room_join;
+    ops.rtc_send_command = ai313_rtc_send_cmd;
     ops.rtc_subscribe_video = video_sub;
     ops.room_member_read = read_member;
     xiaotai_live_set_cloud((xiaotai_cloud_service_session *)&g_cloud, &ops);
+    g_ai313_assert_off_owner = true;
+    g_ai313_pause_call_req = false;
+    g_ai313_pause_room_join = false;
+    g_ai313_pause_handoff_cmd = false;
+    g_ai313_heap_cs = NULL;
 
     test_caps = with_video_caps
                     ? (xiaotai_media_video_capabilities_t){.up_mask = 1U << XIAOTAI_VIDEO_H264,
@@ -4542,17 +4618,17 @@ static void test_issue_313_ai_voice_control(void)
            strstr(g_cloud.cmd_history[0], "\"contact_type\":\"wechat_voip\"") != NULL);
     assert(strcmp(g_cloud.cmd_history[1], XIAOTAI_AI_WIRE_END_SESSION) == 0);
 
-    /* 1b. AI voice call WeChat contact on audio-only device + explicit audio + 2nd WeChat contact. */
+    /* 1b. AI voice call verified WeChat contact on audio-only device + explicit audio. */
     ai313_setup(false);
     ai_rtc = ai313_start_active_ai();
     feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"wx-2\",\"method\":\"device_action\","
-                "\"params\":{\"action\":\"call_wechat\",\"arguments\":{\"contact_name\":\"小明\",\"call_type\":\"audio\"}}}");
+                "\"params\":{\"action\":\"call_wechat\",\"arguments\":{\"contact_name\":\"妈妈\",\"call_type\":\"audio\"}}}");
     settle();
     s = snap_now();
     assert(s.ai.state == XIAOTAI_UI_SESSION_IDLE && s.call.state == XIAOTAI_UI_CALL_DIALING);
     assert(g_ai313_wx_calls == 1U && g_ai313_wx_dir == XIAOTAI_CLOUD_SERVICE_VOIP_AUDIO);
-    assert(strcmp(g_ai313_wx_contact.wx_user_openid, "wx-openid-xiaoming") == 0);
+    assert(strcmp(g_ai313_wx_contact.wx_user_openid, "wx-openid-mama") == 0);
     assert(strcmp(g_ai313_wx_contact.wx_app_id, "wx-app-1") == 0);
 
     /* 2. AI voice call Device contact (int JSON-RPC id + BUSY RTC_IDLE drain handoff!). */
@@ -4625,7 +4701,7 @@ static void test_issue_313_ai_voice_control(void)
     settle();
     assert(snap_now().room.state == XIAOTAI_UI_SESSION_ACTIVE && g_cloud.room_leave_calls == 0U);
 
-    /* 3b. AI voice join passwordless room (6-digit code only) + BUSY drain. */
+    /* 3b. AI voice join room via tools/call (6-digit code + 4-digit password) + BUSY drain. */
     ai313_setup(false);
     g_cloud.assigned_room = (xiaotai_cloud_service_room){.assigned = true, .version = 11};
     snprintf(g_cloud.assigned_room.id, sizeof g_cloud.assigned_room.id, "room-007123");
@@ -4634,7 +4710,7 @@ static void test_issue_313_ai_voice_control(void)
     g_cloud.busy_once = true;
     feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"rm-open\",\"method\":\"tools/call\","
-                "\"params\":{\"name\":\"join_room\",\"arguments\":{\"room_code\":\"007123\"}}}");
+                "\"params\":{\"name\":\"join_room\",\"arguments\":{\"room_code\":\"007123\",\"password\":\"0912\"}}}");
     settle();
     assert(snap_now().ai.state == XIAOTAI_UI_SESSION_IDLE);
     const xiaotai_cloud_service_rtc_event closed_rm = {.generation = ai_rtc,
@@ -4643,7 +4719,7 @@ static void test_issue_313_ai_voice_control(void)
     assert(xiaotai_live_feed_rtc_event(&closed_rm) == XIAOTAI_OK);
     settle();
     assert(snap_now().room.state == XIAOTAI_UI_SESSION_CONNECTING && strcmp(snap_now().room_code, "007123") == 0);
-    assert(strcmp(g_cloud.last_join_code, "007123") == 0 && strcmp(g_cloud.last_join_pass, "") == 0);
+    assert(strcmp(g_cloud.last_join_code, "007123") == 0 && strcmp(g_cloud.last_join_pass, "0912") == 0);
 
     /* 4. Error/boundary handling & mandatory security negative tests during ACTIVE AI. */
     ai313_setup(false);
@@ -4775,6 +4851,263 @@ static void test_issue_313_ai_voice_control(void)
     puts("  [pass] issue_313_ai_voice_control");
 }
 
+static void test_issue_313_p0_p1_regressions(void)
+{
+    /* R1 (P1): Missing 4-digit room password MUST be rejected immediately without
+     * replying ok or exiting AI, matching cloud_requests.c contract. */
+    ai313_setup(false);
+    g_cloud.assigned_room = (xiaotai_cloud_service_room){.assigned = true, .version = 20};
+    snprintf(g_cloud.assigned_room.id, sizeof g_cloud.assigned_room.id, "room-007123");
+    snprintf(g_cloud.assigned_room.code, sizeof g_cloud.assigned_room.code, "007123");
+    uint64_t ai_rtc = ai313_start_active_ai();
+    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+                "{\"jsonrpc\":\"2.0\",\"id\":\"rm-nopw\",\"method\":\"device_action\","
+                "\"params\":{\"name\":\"join_room\",\"arguments\":{\"room_code\":\"007123\"}}}");
+    settle();
+    assert(snap_now().ai.state == XIAOTAI_UI_SESSION_ACTIVE && snap_now().room.state == XIAOTAI_UI_SESSION_IDLE);
+    assert(g_cloud.room_join_calls == 0U);
+    assert(strstr(g_cloud.last_cmd_payload, "\"id\":\"rm-nopw\"") != NULL &&
+           strstr(g_cloud.last_cmd_payload, "\"ok\":false") != NULL &&
+           strstr(g_cloud.last_cmd_payload, "\"status\":\"password_required\"") != NULL);
+
+    /* R2 (P1): 2nd WeChat contact without its own VoIP route MUST NOT borrow first_wechat's
+     * wx_app_id/wx_model_id or guess openid from device_id. */
+    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+                "{\"jsonrpc\":\"2.0\",\"id\":\"wx-noroute\",\"method\":\"device_action\","
+                "\"params\":{\"action\":\"call_wechat\",\"arguments\":{\"contact_name\":\"小明\"}}}");
+    settle();
+    assert(snap_now().ai.state == XIAOTAI_UI_SESSION_ACTIVE && snap_now().call.state == XIAOTAI_UI_CALL_IDLE);
+    assert(g_ai313_wx_calls == 0U);
+    assert(strstr(g_cloud.last_cmd_payload, "\"id\":\"wx-noroute\"") != NULL &&
+           strstr(g_cloud.last_cmd_payload, "\"status\":\"route_unavailable\"") != NULL);
+
+    /* R3 (P1): call_device MUST NOT dial a WeChat contact ("妈妈"). */
+    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+                "{\"jsonrpc\":\"2.0\",\"id\":\"cd-wx\",\"method\":\"device_action\","
+                "\"params\":{\"name\":\"call_device\",\"arguments\":{\"contact_name\":\"妈妈\"}}}");
+    settle();
+    assert(snap_now().ai.state == XIAOTAI_UI_SESSION_ACTIVE && snap_now().call.state == XIAOTAI_UI_CALL_IDLE);
+    assert(g_ai313_wx_calls == 0U);
+    assert(strstr(g_cloud.last_cmd_payload, "\"id\":\"cd-wx\"") != NULL &&
+           strstr(g_cloud.last_cmd_payload, "\"status\":\"not_found\"") != NULL);
+
+    /* R4 (P1): Answer preemption during AI BUSY RTC drain MUST NOT be swallowed by old AI handoff. */
+    ai313_setup(false);
+    ai_rtc = ai313_start_active_ai();
+    g_cloud.rtc_idle_err = XIAOTAI_ERR_BUSY;
+    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+                "{\"jsonrpc\":\"2.0\",\"id\":\"pre-1\",\"method\":\"device_action\","
+                "\"params\":{\"name\":\"call_contact\",\"arguments\":{\"contact_name\":\"客厅\",\"call_type\":\"audio\"}}}");
+    settle();
+    assert(snap_now().ai.state == XIAOTAI_UI_SESSION_IDLE);
+    const xiaotai_cloud_service_call_signal inc = {
+        .online_generation = 1U,
+        .kind = XIAOTAI_CLOUD_SERVICE_CALL_INCOMING,
+        .room_id = "ring-preempt-ai",
+        .caller_id = "dev-living",
+        .video = false,
+    };
+    assert(xiaotai_live_feed_call_signal(&inc) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_RINGING);
+    xiaotai_ui_request_t ans = make_req(XIAOTAI_UI_ANSWER, snap_now().call.generation);
+    assert(xiaotai_ui_post(&ans) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_ANSWERING);
+    /* Delivering RTC_CLOSED for old ai_rtc MUST complete the incoming answer (TALKING),
+     * NEVER dial the stale AI handoff target! */
+    g_cloud.rtc_idle_err = XIAOTAI_OK;
+    const xiaotai_cloud_service_rtc_event closed_pre = {.generation = ai_rtc,
+                                                        .state = XIAOTAI_CLOUD_SERVICE_RTC_CLOSED,
+                                                        .result = XIAOTAI_OK};
+    assert(xiaotai_live_feed_rtc_event(&closed_pre) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING && snap_now().call.incoming == 1U);
+
+    /* R5 (P1): Offline/online_gen change during BUSY drain MUST cancel stale AI handoff. */
+    ai313_setup(false);
+    ai_rtc = ai313_start_active_ai();
+    g_cloud.rtc_idle_err = XIAOTAI_ERR_BUSY;
+    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+                "{\"jsonrpc\":\"2.0\",\"id\":\"off-1\",\"method\":\"device_action\","
+                "\"params\":{\"name\":\"call_contact\",\"arguments\":{\"contact_name\":\"客厅\",\"call_type\":\"audio\"}}}");
+    settle();
+    assert(snap_now().ai.state == XIAOTAI_UI_SESSION_IDLE);
+    assert(xiaotai_live_set_online(false, 0U) == XIAOTAI_OK);
+    g_cloud.rtc_idle_err = XIAOTAI_OK;
+    const xiaotai_cloud_service_rtc_event closed_off = {.generation = ai_rtc,
+                                                        .state = XIAOTAI_CLOUD_SERVICE_RTC_CLOSED,
+                                                        .result = XIAOTAI_OK};
+    assert(xiaotai_live_feed_rtc_event(&closed_off) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_IDLE);
+
+    /* R6 (P1): Remote RTC_CLOSED during ENDING + reply failure MUST NOT bounce back to ACTIVE! */
+    ai313_setup(false);
+    ai_rtc = ai313_start_active_ai();
+    g_cloud.rtc_cmd_err = XIAOTAI_FAIL;
+    const xiaotai_cloud_service_rtc_event ai_closed = {.generation = ai_rtc,
+                                                       .state = XIAOTAI_CLOUD_SERVICE_RTC_CLOSED,
+                                                       .result = XIAOTAI_FAIL};
+    /* Trigger handoff (enters ENDING) and immediately deliver remote RTC_CLOSED on owner. */
+    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+                "{\"jsonrpc\":\"2.0\",\"id\":\"dead-1\",\"method\":\"device_action\","
+                "\"params\":{\"name\":\"call_contact\",\"arguments\":{\"contact_name\":\"客厅\"}}}");
+    assert(xiaotai_live_feed_rtc_event(&ai_closed) == XIAOTAI_OK);
+    settle();
+    g_cloud.rtc_cmd_err = XIAOTAI_OK;
+    assert(snap_now().ai.state == XIAOTAI_UI_SESSION_IDLE && !xiaotai_activity_active());
+
+    /* R4b (P1): Immediate recheck_draining_rtc_owner() succeeding during answer preemption
+     * MUST clear stale AI handoff target & password so a late RTC_CLOSED never fires it! */
+    ai313_setup(false);
+    g_cloud.assigned_room = (xiaotai_cloud_service_room){.assigned = true, .version = 21};
+    snprintf(g_cloud.assigned_room.id, sizeof g_cloud.assigned_room.id, "room-007123");
+    snprintf(g_cloud.assigned_room.code, sizeof g_cloud.assigned_room.code, "007123");
+    ai_rtc = ai313_start_active_ai();
+    g_cloud.rtc_idle_err = XIAOTAI_ERR_BUSY;
+    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+                "{\"jsonrpc\":\"2.0\",\"id\":\"pre-rc\",\"method\":\"device_action\","
+                "\"params\":{\"name\":\"join_room\",\"arguments\":{\"room_code\":\"007123\",\"password\":\"1234\"}}}");
+    settle();
+    assert(snap_now().ai.state == XIAOTAI_UI_SESSION_IDLE);
+    /* Release BUSY -> recheck_draining_rtc_owner() succeeds immediately on ANSWER. */
+    g_cloud.rtc_idle_err = XIAOTAI_OK;
+    const xiaotai_cloud_service_call_signal inc2 = {
+        .online_generation = 1U,
+        .kind = XIAOTAI_CLOUD_SERVICE_CALL_INCOMING,
+        .room_id = "ring-recheck",
+        .caller_id = "dev-living",
+        .video = false,
+    };
+    assert(xiaotai_live_feed_call_signal(&inc2) == XIAOTAI_OK);
+    settle();
+    xiaotai_ui_request_t ans2 = make_req(XIAOTAI_UI_ANSWER, snap_now().call.generation);
+    assert(xiaotai_ui_post(&ans2) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
+    xiaotai_ui_request_t hup2 = make_req(XIAOTAI_UI_HANGUP, snap_now().call.generation);
+    assert(xiaotai_ui_post(&hup2) == XIAOTAI_OK);
+    const xiaotai_cloud_service_rtc_event late_closed = {.generation = ai_rtc,
+                                                         .state = XIAOTAI_CLOUD_SERVICE_RTC_CLOSED,
+                                                         .result = XIAOTAI_OK};
+    assert(xiaotai_live_feed_rtc_event(&late_closed) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().room.state == XIAOTAI_UI_SESSION_IDLE && g_cloud.room_join_calls == 0U);
+
+    /* R7 (P1): Queued AI_STOP during ENDING cancels & wipes pending handoff (never dials). */
+    assert(xiaotai_signal_init(&g_ai313_entered) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&g_ai313_release) == XIAOTAI_OK);
+    ai313_setup(false);
+    ai_rtc = ai313_start_active_ai();
+    g_ai313_pause_handoff_cmd = true;
+    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+                "{\"jsonrpc\":\"2.0\",\"id\":\"stop-1\",\"method\":\"device_action\","
+                "\"params\":{\"name\":\"call_contact\",\"arguments\":{\"contact_name\":\"客厅\"}}}");
+    assert(xiaotai_signal_take(&g_ai313_entered, 2000U));
+    xiaotai_ui_request_t stop_ai = make_req(XIAOTAI_UI_AI_STOP, snap_now().ai.generation);
+    assert(xiaotai_ui_post(&stop_ai) == XIAOTAI_OK);
+    xiaotai_signal_give(&g_ai313_release);
+    settle();
+    assert(snap_now().ai.state == XIAOTAI_UI_SESSION_IDLE && snap_now().call.state == XIAOTAI_UI_CALL_IDLE);
+    assert(g_cloud.last_dial_peer[0] == '\0');
+
+    /* R8 (P1): Queue-full (s_fail_worker_run) during AI tool handoff -> owner watchdog
+     * MUST complete both handoff reply and off-owner target dial without wedging in ENDING! */
+    ai313_setup(false);
+    ai_rtc = ai313_start_active_ai();
+    s_test_main_tid = pthread_self();
+    atomic_store(&s_fail_worker_run, true);
+    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+                "{\"jsonrpc\":\"2.0\",\"id\":\"qfull-1\",\"method\":\"device_action\","
+                "\"params\":{\"name\":\"call_contact\",\"arguments\":{\"contact_name\":\"客厅\",\"call_type\":\"audio\"}}}");
+    const int64_t dl_qf = xiaotai_time_us() + 2000000LL;
+    while (snap_now().call.state != XIAOTAI_UI_CALL_DIALING && xiaotai_time_us() < dl_qf) {
+        xiaotai_delay_ms(10U);
+    }
+    atomic_store(&s_fail_worker_run, false);
+    settle();
+    assert(snap_now().ai.state == XIAOTAI_UI_SESSION_IDLE);
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_DIALING && strcmp(g_cloud.last_dial_peer, "dev-living") == 0);
+
+    /* R9 (P1): Forbidden prefix variants & forbidden-priority override return -32003;
+     * invalid JSON-RPC id is rejected without executing call/room. */
+    ai313_setup(false);
+    ai_rtc = ai313_start_active_ai();
+    const char *extra_forbidden[] = {
+        "{\"jsonrpc\":\"2.0\",\"id\":\"fp-1\",\"method\":\"device_action\",\"params\":{\"name\":\"hangup_wechat\",\"arguments\":{}}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":\"fp-2\",\"method\":\"device_action\",\"params\":{\"name\":\"leave_room_now\",\"arguments\":{}}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":\"fp-3\",\"method\":\"device_action\",\"params\":{\"name\":\"room_exit_all\",\"arguments\":{}}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":\"fp-4\",\"method\":\"hangup\",\"params\":{\"action\":\"call_contact\",\"contact_name\":\"客厅\"}}",
+    };
+    for (size_t i = 0U; i < sizeof(extra_forbidden) / sizeof(extra_forbidden[0]); ++i) {
+        feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND, extra_forbidden[i]);
+        settle();
+        assert(snap_now().ai.state == XIAOTAI_UI_SESSION_ACTIVE && snap_now().call.state == XIAOTAI_UI_CALL_IDLE);
+        assert(strstr(g_cloud.last_cmd_payload, "\"code\":-32003") != NULL &&
+               strstr(g_cloud.last_cmd_payload, "\"status\":\"forbidden\"") != NULL);
+    }
+    feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+                "{\"jsonrpc\":\"2.0\",\"id\":true,\"method\":\"device_action\","
+                "\"params\":{\"name\":\"call_contact\",\"arguments\":{\"contact_name\":\"客厅\"}}}");
+    settle();
+    assert(snap_now().ai.state == XIAOTAI_UI_SESSION_ACTIVE && snap_now().call.state == XIAOTAI_UI_CALL_IDLE);
+
+    /* R10 (P0 UAF + Off-Owner HTTP): Concurrent xiaotai_live_reset() + immediate free(cs)
+     * while AI handoff target HTTP (call_request & room_join) is in-flight on worker.
+     * Under ASan+UBSan+LSan, missing enter_operation/s_view_depth barrier triggers instant UAF. */
+    for (unsigned round = 0U; round < 2U; ++round) {
+        ai313_setup(false);
+        g_cloud.assigned_room = (xiaotai_cloud_service_room){.assigned = true, .version = 30U + round};
+        snprintf(g_cloud.assigned_room.id, sizeof g_cloud.assigned_room.id, "room-631578");
+        snprintf(g_cloud.assigned_room.code, sizeof g_cloud.assigned_room.code, "631578");
+        uint32_t *heap_cs = (uint32_t *)malloc(sizeof(*heap_cs));
+        assert(heap_cs != NULL);
+        *heap_cs = 0xC10D5E55U;
+        g_ai313_heap_cs = heap_cs;
+
+        xiaotai_live_cloud_ops_t ops = k_fake_cloud_ops;
+        ops.voip_call = ai313_wx_call;
+        ops.voip_access = wx_access;
+        ops.voip_cancel = ai313_wx_cancel;
+        ops.voip_reject = wx_reject;
+        ops.call_request = ai313_call_request;
+        ops.room_join = ai313_room_join;
+        ops.rtc_send_command = ai313_rtc_send_cmd;
+        ops.rtc_subscribe_video = video_sub;
+        ops.room_member_read = read_member;
+        xiaotai_live_set_cloud((xiaotai_cloud_service_session *)heap_cs, &ops);
+
+        ai_rtc = ai313_start_active_ai();
+        if (round == 0U) {
+            g_ai313_pause_call_req = true;
+            feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+                        "{\"jsonrpc\":\"2.0\",\"id\":\"p0-call\",\"method\":\"device_action\","
+                        "\"params\":{\"name\":\"call_contact\",\"arguments\":{\"contact_name\":\"客厅\"}}}");
+        } else {
+            g_ai313_pause_room_join = true;
+            feed_ai_cmd(ai_rtc, XIAOTAI_AI_WIRE_COMMAND,
+                        "{\"jsonrpc\":\"2.0\",\"id\":\"p0-room\",\"method\":\"device_action\","
+                        "\"params\":{\"name\":\"join_room\",\"arguments\":{\"room_code\":\"631578\",\"password\":\"0429\"}}}");
+        }
+        assert(xiaotai_signal_take(&g_ai313_entered, 2000U));
+        pthread_t rtid;
+        assert(pthread_create(&rtid, NULL, ai313_reset_thread, heap_cs) == 0);
+        xiaotai_delay_ms(30U); /* give reset thread time to enter barrier wait */
+        xiaotai_signal_give(&g_ai313_release);
+        assert(pthread_join(rtid, NULL) == 0);
+        g_ai313_heap_cs = NULL;
+        assert(!xiaotai_activity_active());
+    }
+
+    xiaotai_signal_deinit(&g_ai313_entered);
+    xiaotai_signal_deinit(&g_ai313_release);
+    g_ai313_assert_off_owner = false;
+    xiaotai_live_reset();
+    test_caps = (xiaotai_media_video_capabilities_t){0};
+    puts("  [pass] issue_313_p0_p1_regressions");
+}
+
 int main(int argc, char **argv)
 {
     const char *only = argc > 1 ? argv[1] : NULL;
@@ -4857,6 +5190,7 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "reg_p0_2")) test_reg_p0_2_oom_fail_delivery();
     if (!only || !strcmp(only, "reg_p0_3")) test_reg_p0_3_reset_waits_for_slow_ai_io();
     if (!only || !strcmp(only, "ai_voice_313")) test_issue_313_ai_voice_control();
+    if (!only || !strcmp(only, "ai_voice_313_reg")) test_issue_313_p0_p1_regressions();
     xiaotai_live_reset();
     xiaotai_framework_reset();
     xiaotai_signal_deinit(&s_settled);

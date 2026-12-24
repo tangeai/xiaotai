@@ -33,6 +33,8 @@ typedef enum {
     LIVE_AI_IO_SEND_CMD,
     LIVE_AI_IO_END_AND_STOP,
     LIVE_AI_IO_TOOL_HANDOFF,
+    LIVE_AI_IO_HANDOFF_DIAL,
+    LIVE_AI_IO_HANDOFF_ROOM,
 } live_ai_io_kind_t;
 
 typedef enum {
@@ -47,6 +49,7 @@ typedef struct {
     uint64_t biz_gen;
     uint64_t rtc_gen;
     uint64_t book_gen;
+    uint64_t online_gen;
     uint16_t device_index;
     bool video;
     xiaotai_cloud_service_voip_contact wechat_contact;
@@ -57,16 +60,28 @@ typedef struct {
 typedef struct {
     xiaotai_cloud_service_voip_contact contact;
     char id[65];
+    bool has_voip_route;
 } live_wechat_entry_t;
 
 typedef struct {
     live_ai_io_kind_t kind;
     uint64_t biz_gen;
     uint64_t rtc_gen;
-    bool wechat, subscribe_video, join, talk;
+    uint64_t online_gen;
+    bool wechat, subscribe_video, join, talk, video;
+    uint8_t dir;
     uint32_t word;
     size_t payload_len;
-    uint8_t payload[XIAOTAI_AI_WIRE_REQUEST_MAX];
+    union {
+        uint8_t payload[XIAOTAI_AI_WIRE_REQUEST_MAX];
+        struct {
+            char peer_id[65];
+            xiaotai_cloud_service_voip_contact wechat_contact;
+            char room_code[XIAOTAI_UI_ROOM_CODE_DIGITS + 1U];
+            char room_password[XIAOTAI_UI_ROOM_PASSWORD_DIGITS + 1U];
+            char room_session_id[33];
+        } handoff;
+    };
     xiaotai_cloud_service_session *cs;
     xiaotai_live_cloud_ops_t cops;
 } live_ai_io_op_t;
@@ -225,6 +240,20 @@ typedef struct {
     bool ai_handoff_done_pending;
     bool ai_handoff_reply_failed;
     bool ai_handoff_wait_drain;
+    bool ai_handoff_remote_ended;
+
+    /* Off-owner async target dial/room HTTP completion slot (guarded by live_lock). */
+    bool ai_handoff_target_inflight;
+    bool ai_handoff_target_done_pending;
+    live_ai_handoff_kind_t ai_handoff_target_kind;
+    uint64_t ai_handoff_target_biz_gen;
+    uint64_t ai_handoff_target_rtc_gen;
+    uint64_t ai_handoff_target_online_gen;
+    xiaotai_err_t ai_handoff_target_err;
+    const char *ai_handoff_target_stage;
+    char ai_handoff_target_call_room[64];
+    xiaotai_cloud_service_room ai_handoff_target_room;
+    xiaotai_cloud_service_access_ref ai_handoff_target_access_ref;
 
     /* Bounded nonblocking UI action queue (guarded by s_lock). */
     live_queued_req_t queue[LIVE_QUEUE_CAP];

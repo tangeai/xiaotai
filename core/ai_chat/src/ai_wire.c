@@ -103,6 +103,13 @@ static void caption(const xiaotai_json_doc_t *doc, int params, xiaotai_ai_wire_m
     out->kind = XIAOTAI_AI_WIRE_CAPTION;
 }
 
+static void secure_wipe(void *data, size_t size)
+{
+    volatile unsigned char *p = (volatile unsigned char *)data;
+    if (!p) return;
+    while (size--) *p++ = 0U;
+}
+
 static char ascii_lower(char c) { return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c; }
 
 static bool ascii_ieq(const char *a, const char *b)
@@ -114,6 +121,17 @@ static bool ascii_ieq(const char *a, const char *b)
         ++b;
     }
     return *a == '\0' && *b == '\0';
+}
+
+static bool ascii_istarts_with(const char *s, const char *prefix)
+{
+    if (!s || !prefix) return false;
+    while (*prefix) {
+        if (!*s || ascii_lower(*s) != ascii_lower(*prefix)) return false;
+        ++s;
+        ++prefix;
+    }
+    return true;
 }
 
 static bool in_list_ieq(const char *val, const char *const *list, size_t count)
@@ -210,18 +228,24 @@ static bool is_forbidden_action(const char *action)
 {
     /* Security redline (PRODUCT_INTERACTION_PROFILES.md):
      * NEVER allow voice hangup, voice room leave, voice room create, PTT,
-     * provisioning, or factory reset via AI tool calls. */
-    static const char *const forbidden[] = {
+     * provisioning, or factory reset via AI tool calls, including common
+     * suffix/prefix variants. */
+    static const char *const forbidden_prefixes[] = {
         "hangup",         "hang_up",            "end_call",          "call_hangup",
-        "hangup_call",    "stop_call",          "disconnect_call",   "terminate_call",
-        "close_call",     "voip_hangup",        "wechat_hangup",     "device_hangup",
+        "stop_call",      "disconnect_call",    "terminate_call",    "close_call",
+        "voip_hangup",    "wechat_hangup",      "device_hangup",
         "leave_room",     "exit_room",          "room_leave",        "room_exit",
-        "quit_room",      "leave_intercom",     "exit_intercom",     "create_room",
-        "room_create",    "room_ptt",           "ptt",               "start_ptt",
-        "provisioning",   "start_provisioning", "reprovision",       "factory_reset",
-        "reset_device",
+        "quit_room",      "leave_intercom",     "exit_intercom",
+        "create_room",    "room_create",        "room_ptt",          "start_ptt",
+        "provisioning",   "start_provisioning", "reprovision",
+        "factory_reset",  "reset_device",
     };
-    return in_list_ieq(action, forbidden, sizeof(forbidden) / sizeof(forbidden[0]));
+    if (!action || !action[0]) return false;
+    if (ascii_ieq(action, "ptt")) return true;
+    for (size_t i = 0U; i < sizeof(forbidden_prefixes) / sizeof(forbidden_prefixes[0]); ++i) {
+        if (ascii_istarts_with(action, forbidden_prefixes[i])) return true;
+    }
+    return false;
 }
 
 static bool is_wechat_call_action(const char *action)
@@ -233,12 +257,18 @@ static bool is_wechat_call_action(const char *action)
     return in_list_ieq(action, actions, sizeof(actions) / sizeof(actions[0]));
 }
 
-static bool is_call_action(const char *action)
+static bool is_device_call_action(const char *action)
 {
     static const char *const actions[] = {
-        "call_contact", "call", "call_device", "device_call", "start_device_call",
+        "call_device", "device_call", "start_device_call",
     };
-    return is_wechat_call_action(action) ||
+    return in_list_ieq(action, actions, sizeof(actions) / sizeof(actions[0]));
+}
+
+static bool is_call_action(const char *action)
+{
+    static const char *const actions[] = {"call_contact", "call"};
+    return is_wechat_call_action(action) || is_device_call_action(action) ||
            in_list_ieq(action, actions, sizeof(actions) / sizeof(actions[0]));
 }
 
@@ -251,28 +281,52 @@ static bool is_join_room_action(const char *action)
     return in_list_ieq(action, actions, sizeof(actions) / sizeof(actions[0]));
 }
 
-static void parse_jsonrpc_id(const xiaotai_json_doc_t *doc, xiaotai_ai_wire_message_t *out)
+/* Returns: 1 valid id parsed, 0 id absent (notification), -1 invalid id type/value. */
+static int parse_jsonrpc_id(const xiaotai_json_doc_t *doc, xiaotai_ai_wire_message_t *out)
 {
     const int id = xiaotai_json_get(doc, 0, "id");
-    if (id < 0) return;
+    if (id < 0) return 0;
     if (doc->tokens[id].type == XIAOTAI_JSON_STRING) {
         size_t len = 0U;
         if (xiaotai_json_string(doc, id, out->id_str, sizeof out->id_str, &len) == XIAOTAI_OK && len > 0U) {
             out->id_kind = XIAOTAI_AI_WIRE_ID_STRING;
-        } else {
-            out->id_str[0] = '\0';
+            return 1;
         }
-    } else if (doc->tokens[id].type == XIAOTAI_JSON_NUMBER) {
+        out->id_str[0] = '\0';
+        return -1;
+    }
+    if (doc->tokens[id].type == XIAOTAI_JSON_NUMBER) {
         int64_t val = 0;
         if (xiaotai_json_int(doc, id, &val) == XIAOTAI_OK) {
             out->id_kind = XIAOTAI_AI_WIRE_ID_INT;
             out->id_int = val;
+            return 1;
+        }
+        return -1;
+    }
+    return -1;
+}
+
+static bool has_forbidden_action_in_object(const xiaotai_json_doc_t *doc, int obj,
+                                           const char *const *keys, size_t key_count)
+{
+    if (obj < 0 || doc->tokens[obj].type != XIAOTAI_JSON_OBJECT) return false;
+    for (size_t i = 0U; i < key_count; ++i) {
+        const int idx = xiaotai_json_get(doc, obj, keys[i]);
+        if (idx < 0 || doc->tokens[idx].type != XIAOTAI_JSON_STRING) continue;
+        char candidate[48];
+        size_t len = 0U;
+        if (xiaotai_json_string(doc, idx, candidate, sizeof candidate, &len) == XIAOTAI_OK && len > 0U) {
+            trim_ascii(candidate);
+            if (is_forbidden_action(candidate)) return true;
         }
     }
+    return false;
 }
 
 static void parse_call_tool(const xiaotai_json_doc_t *doc, int params, int payload,
-                            bool envelope, bool default_wechat, xiaotai_ai_wire_message_t *out)
+                            bool envelope, xiaotai_ai_wire_channel_t required_channel,
+                            xiaotai_ai_wire_message_t *out)
 {
     static const char *const name_keys[] = {
         "target_name", "target", "target_device", "device_name", "device_alias",
@@ -309,14 +363,17 @@ static void parse_call_tool(const xiaotai_json_doc_t *doc, int params, int paylo
         return;
     }
 
-    xiaotai_ai_wire_channel_t ch = XIAOTAI_AI_WIRE_CHANNEL_AUTO;
+    xiaotai_ai_wire_channel_t ch = required_channel;
     if (got_ch > 0) {
-        if (parse_channel_text(channel_buf, &ch) < 0) {
+        xiaotai_ai_wire_channel_t parsed_ch = XIAOTAI_AI_WIRE_CHANNEL_AUTO;
+        if (parse_channel_text(channel_buf, &parsed_ch) < 0 ||
+            (required_channel != XIAOTAI_AI_WIRE_CHANNEL_AUTO && parsed_ch != required_channel)) {
+            out->target_name[0] = '\0';
+            out->target_id[0] = '\0';
             out->tool_kind = XIAOTAI_AI_WIRE_TOOL_INVALID;
             return;
         }
-    } else if (default_wechat) {
-        ch = XIAOTAI_AI_WIRE_CHANNEL_WECHAT;
+        ch = parsed_ch;
     }
 
     xiaotai_ai_wire_media_t media = XIAOTAI_AI_WIRE_MEDIA_DEFAULT;
@@ -329,9 +386,12 @@ static void parse_call_tool(const xiaotai_json_doc_t *doc, int params, int paylo
             media = XIAOTAI_AI_WIRE_MEDIA_VIDEO;
         } else {
             xiaotai_ai_wire_channel_t media_ch = XIAOTAI_AI_WIRE_CHANNEL_AUTO;
-            if (ch == XIAOTAI_AI_WIRE_CHANNEL_AUTO && parse_channel_text(media_buf, &media_ch) > 0) {
+            if (parse_channel_text(media_buf, &media_ch) > 0 &&
+                (ch == XIAOTAI_AI_WIRE_CHANNEL_AUTO || ch == media_ch)) {
                 ch = media_ch;
             } else {
+                out->target_name[0] = '\0';
+                out->target_id[0] = '\0';
                 out->tool_kind = XIAOTAI_AI_WIRE_TOOL_INVALID;
                 return;
             }
@@ -360,10 +420,14 @@ static void parse_join_room_tool(const xiaotai_json_doc_t *doc, int params, int 
                                            sizeof(pass_keys) / sizeof(pass_keys[0]), false,
                                            pass_buf, sizeof pass_buf);
     if (got_code <= 0 || !is_exact_digits(code_buf, XIAOTAI_AI_WIRE_ROOM_CODE_MAX - 1U)) {
+        secure_wipe(pass_buf, sizeof pass_buf);
+        secure_wipe(out->room_password, sizeof out->room_password);
         out->tool_kind = XIAOTAI_AI_WIRE_TOOL_INVALID;
         return;
     }
     if (got_pass < 0 || (got_pass > 0 && !is_exact_digits(pass_buf, XIAOTAI_AI_WIRE_ROOM_PASS_MAX - 1U))) {
+        secure_wipe(pass_buf, sizeof pass_buf);
+        secure_wipe(out->room_password, sizeof out->room_password);
         out->tool_kind = XIAOTAI_AI_WIRE_TOOL_INVALID;
         return;
     }
@@ -372,8 +436,9 @@ static void parse_join_room_tool(const xiaotai_json_doc_t *doc, int params, int 
     if (got_pass > 0) {
         memcpy(out->room_password, pass_buf, XIAOTAI_AI_WIRE_ROOM_PASS_MAX);
     } else {
-        out->room_password[0] = '\0';
+        secure_wipe(out->room_password, sizeof out->room_password);
     }
+    secure_wipe(pass_buf, sizeof pass_buf);
     out->tool_kind = XIAOTAI_AI_WIRE_TOOL_JOIN_ROOM;
 }
 
@@ -394,20 +459,45 @@ static void parse_method_tool(const xiaotai_json_doc_t *doc, int method, xiaotai
     const bool envelope = strcmp(method_name, "device_action") == 0 ||
                           strcmp(method_name, "tools/call") == 0;
 
+    int id_rc = 0;
     if (!legacy_call) {
-        parse_jsonrpc_id(doc, out);
-        out->reply_required = out->id_kind != XIAOTAI_AI_WIRE_ID_NONE;
+        id_rc = parse_jsonrpc_id(doc, out);
+        out->reply_required = id_rc > 0;
     }
 
     const int params = xiaotai_json_get(doc, 0, "params");
     const int payload = pick_tool_payload(doc, params);
+
+    /* Highest priority: forbidden top-level method or ANY forbidden action key
+     * inside params/payload cannot be bypassed by another action field or bad id. */
+    if (is_forbidden_action(method_name)) {
+        out->tool_kind = XIAOTAI_AI_WIRE_TOOL_FORBIDDEN;
+        return;
+    }
+    static const char *const params_action_keys[] = {"action", "name", "tool", "function"};
+    static const char *const payload_action_keys[] = {"action", "tool", "function"};
+    if (envelope &&
+        (has_forbidden_action_in_object(doc, params, params_action_keys,
+                                        sizeof(params_action_keys) / sizeof(params_action_keys[0])) ||
+         (payload >= 0 && payload != params &&
+          has_forbidden_action_in_object(doc, payload, payload_action_keys,
+                                         sizeof(payload_action_keys) / sizeof(payload_action_keys[0]))))) {
+        out->tool_kind = XIAOTAI_AI_WIRE_TOOL_FORBIDDEN;
+        return;
+    }
+
+    /* Invalid JSON-RPC id MUST be rejected rather than silently downgraded to a notification. */
+    if (id_rc < 0) {
+        out->tool_kind = XIAOTAI_AI_WIRE_TOOL_INVALID;
+        return;
+    }
 
     if (legacy_call) {
         if (params < 0 || doc->tokens[params].type != XIAOTAI_JSON_OBJECT) {
             out->tool_kind = XIAOTAI_AI_WIRE_TOOL_INVALID;
             return;
         }
-        parse_call_tool(doc, params, payload, false, false, out);
+        parse_call_tool(doc, params, payload, false, XIAOTAI_AI_WIRE_CHANNEL_AUTO, out);
         return;
     }
 
@@ -415,8 +505,6 @@ static void parse_method_tool(const xiaotai_json_doc_t *doc, int method, xiaotai
     const char *action = method_name;
     if (envelope) {
         if (params < 0 || doc->tokens[params].type != XIAOTAI_JSON_OBJECT) return;
-        static const char *const params_action_keys[] = {"action", "name", "tool", "function"};
-        static const char *const payload_action_keys[] = {"action", "tool", "function"};
         int got = read_first_string(doc, params, -1, params_action_keys,
                                     sizeof(params_action_keys) / sizeof(params_action_keys[0]), false,
                                     action_buf, sizeof action_buf);
@@ -438,7 +526,11 @@ static void parse_method_tool(const xiaotai_json_doc_t *doc, int method, xiaotai
             out->tool_kind = XIAOTAI_AI_WIRE_TOOL_INVALID;
             return;
         }
-        parse_call_tool(doc, params, payload, envelope, is_wechat_call_action(action), out);
+        const xiaotai_ai_wire_channel_t req_ch =
+            is_wechat_call_action(action)   ? XIAOTAI_AI_WIRE_CHANNEL_WECHAT
+            : is_device_call_action(action) ? XIAOTAI_AI_WIRE_CHANNEL_DEVICE
+                                            : XIAOTAI_AI_WIRE_CHANNEL_AUTO;
+        parse_call_tool(doc, params, payload, envelope, req_ch, out);
         return;
     }
     if (is_join_room_action(action)) {

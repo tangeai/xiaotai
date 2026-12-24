@@ -147,7 +147,8 @@ void live_recompute_actions_locked(void)
     if (g_live.snap.ai.state == XIAOTAI_UI_SESSION_ACTIVE) {
         mask |= (UINT64_C(1) << XIAOTAI_UI_AI_SUBMIT);
         mask |= (UINT64_C(1) << XIAOTAI_UI_AI_STOP);
-    } else if (g_live.snap.ai.state == XIAOTAI_UI_SESSION_CONNECTING) {
+    } else if (g_live.snap.ai.state == XIAOTAI_UI_SESSION_CONNECTING ||
+               g_live.snap.ai.state == XIAOTAI_UI_SESSION_ENDING) {
         mask |= (UINT64_C(1) << XIAOTAI_UI_AI_STOP);
     }
 
@@ -652,6 +653,21 @@ bool xiaotai_live_cloud_online(void)
     return online;
 }
 
+static void cancel_ai_handoff_on_offline_locked(void)
+{
+    if (g_live.ai_handoff_wait_drain) {
+        g_live.ai_handoff_wait_drain = false;
+        xiaotai_live_wipe(&g_live.ai_handoff, sizeof g_live.ai_handoff);
+    }
+    if (g_live.ai_handoff_pending) {
+        g_live.ai_handoff_remote_ended = true;
+        g_live.ai_handoff.kind = LIVE_AI_HANDOFF_NONE;
+        xiaotai_live_wipe(&g_live.ai_handoff.wechat_contact, sizeof g_live.ai_handoff.wechat_contact);
+        xiaotai_live_wipe(g_live.ai_handoff.room_code, sizeof g_live.ai_handoff.room_code);
+        xiaotai_live_wipe(g_live.ai_handoff.room_password, sizeof g_live.ai_handoff.room_password);
+    }
+}
+
 xiaotai_err_t xiaotai_live_set_online(bool online, uint64_t online_generation)
 {
     const bool cloud_ok = online && online_generation != 0U;
@@ -667,6 +683,7 @@ xiaotai_err_t xiaotai_live_set_online(bool online, uint64_t online_generation)
         g_live.has_wechat = false;
         g_live.guide = 0;
         memset(&g_live.first_wechat, 0, sizeof g_live.first_wechat);
+        cancel_ai_handoff_on_offline_locked();
     }
     g_live.cloud_online = cloud_ok;
     g_live.online_gen = cloud_ok ? online_generation : 0U;
@@ -714,23 +731,18 @@ xiaotai_err_t xiaotai_live_set_book(const xiaotai_cloud_service_contact *items, 
             if (id_len > 0U && id_len < sizeof(items[i].id) && wechat_entries < LIVE_MAX_WECHATS) {
                 live_wechat_entry_t *dst = &g_live.wechats[wechat_entries];
                 memcpy(dst->id, items[i].id, id_len + 1U);
-                if (has_first_wx &&
-                    (wechat_entries == 0U || strcmp(items[i].id, stats->first_wechat.wx_user_openid) == 0)) {
+                if (wechat == 1U && has_first_wx) {
                     dst->contact = stats->first_wechat;
                     if (!dst->contact.name[0]) {
                         live_copy_utf8(dst->contact.name, sizeof dst->contact.name, items[i].name);
                     }
-                    if (!dst->contact.wx_user_openid[0]) {
-                        memcpy(dst->contact.wx_user_openid, items[i].id, id_len + 1U);
-                    }
+                    dst->has_voip_route = dst->contact.wx_user_openid[0] != '\0';
                 } else {
-                    if (has_first_wx) {
-                        memcpy(dst->contact.wx_app_id, stats->first_wechat.wx_app_id, sizeof dst->contact.wx_app_id);
-                        memcpy(dst->contact.wx_model_id, stats->first_wechat.wx_model_id,
-                               sizeof dst->contact.wx_model_id);
-                    }
-                    memcpy(dst->contact.wx_user_openid, items[i].id, id_len + 1U);
+                    /* Never borrow first_wechat's wx_app_id/wx_model_id or fabricate
+                     * wx_user_openid from device_id; retain name/id for ambiguity
+                     * detection only and mark route unavailable. */
                     live_copy_utf8(dst->contact.name, sizeof dst->contact.name, items[i].name);
+                    dst->has_voip_route = false;
                 }
                 ++wechat_entries;
             }
@@ -758,6 +770,7 @@ xiaotai_err_t xiaotai_live_set_book(const xiaotai_cloud_service_contact *items, 
     if (wechat_entries == 0U && has_first_wx) {
         g_live.wechats[0].contact = stats->first_wechat;
         live_copy_utf8(g_live.wechats[0].id, sizeof g_live.wechats[0].id, stats->first_wechat.wx_user_openid);
+        g_live.wechats[0].has_voip_route = stats->first_wechat.wx_user_openid[0] != '\0';
         wechat_entries = 1U;
     }
     g_live.wechat_entry_count = wechat_entries;
@@ -866,6 +879,7 @@ xiaotai_err_t xiaotai_live_refresh_net_snapshot(void)
         if (!link_ready) {
             g_live.cloud_online = false;
             g_live.online_gen = 0U;
+            cancel_ai_handoff_on_offline_locked();
         }
         /* Local Wi-Fi/IPv4 connectivity NEVER masquerades as cloud MQTT online. */
         g_live.snap.online = (link_ready && g_live.cloud_online) ? 1U : 0U;
@@ -896,6 +910,7 @@ xiaotai_err_t xiaotai_live_refresh_net_snapshot(void)
     if (!net.online) {
         g_live.cloud_online = false;
         g_live.online_gen = 0U;
+        cancel_ai_handoff_on_offline_locked();
     }
     g_live.snap.online = (net.online && g_live.cloud_online) ? 1U : 0U;
     g_live.snap.provisioning = net.setup_state;

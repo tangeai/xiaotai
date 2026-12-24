@@ -210,6 +210,61 @@ int main(void)
     read_text("{\"jsonrpc\":\"2.0\",\"id\":\"u1\",\"method\":\"device_action\",\"params\":{\"name\":\"dance\"}}", NULL);
     CHECK(m.kind == XIAOTAI_AI_WIRE_METHOD && m.tool_kind == XIAOTAI_AI_WIRE_TOOL_UNKNOWN && m.reply_required);
 
+    /* P1: call_device strictly restricts to DEVICE channel; conflicting channel rejected. */
+    read_text("{\"jsonrpc\":\"2.0\",\"id\":\"cd-1\",\"method\":\"device_action\","
+              "\"params\":{\"name\":\"call_device\",\"arguments\":{\"contact_name\":\"客厅\"}}}",
+              NULL);
+    CHECK(m.kind == XIAOTAI_AI_WIRE_METHOD && m.tool_kind == XIAOTAI_AI_WIRE_TOOL_CALL_CONTACT &&
+          m.channel == XIAOTAI_AI_WIRE_CHANNEL_DEVICE);
+    read_text("{\"jsonrpc\":\"2.0\",\"id\":\"cd-bad\",\"method\":\"device_action\","
+              "\"params\":{\"name\":\"call_device\",\"arguments\":{\"contact_name\":\"妈妈\",\"channel\":\"wechat\"}}}",
+              NULL);
+    CHECK(m.kind == XIAOTAI_AI_WIRE_METHOD && m.tool_kind == XIAOTAI_AI_WIRE_TOOL_INVALID);
+    read_text("{\"jsonrpc\":\"2.0\",\"id\":\"cw-bad\",\"method\":\"device_action\","
+              "\"params\":{\"name\":\"call_wechat\",\"arguments\":{\"contact_name\":\"客厅\",\"channel\":\"device\"}}}",
+              NULL);
+    CHECK(m.kind == XIAOTAI_AI_WIRE_METHOD && m.tool_kind == XIAOTAI_AI_WIRE_TOOL_INVALID);
+
+    /* P1: Forbidden action has highest priority (cannot be bypassed by another action key). */
+    read_text("{\"jsonrpc\":\"2.0\",\"id\":\"fb-1\",\"method\":\"device_action\","
+              "\"params\":{\"action\":\"call_contact\",\"name\":\"hangup\",\"arguments\":{\"contact_name\":\"客厅\"}}}",
+              NULL);
+    CHECK(m.kind == XIAOTAI_AI_WIRE_METHOD && m.tool_kind == XIAOTAI_AI_WIRE_TOOL_FORBIDDEN);
+    read_text("{\"jsonrpc\":\"2.0\",\"id\":\"fb-2\",\"method\":\"device_action\","
+              "\"params\":{\"name\":\"call_contact\",\"arguments\":{\"action\":\"leave_room\",\"contact_name\":\"客厅\"}}}",
+              NULL);
+    CHECK(m.kind == XIAOTAI_AI_WIRE_METHOD && m.tool_kind == XIAOTAI_AI_WIRE_TOOL_FORBIDDEN);
+
+    /* P1: Forbidden prefix variants return FORBIDDEN (not UNKNOWN). */
+    const char *forbidden_variants[] = {
+        "hangup_wechat", "hang_up_now", "end_call_active", "call_hangup_force",
+        "leave_room_now", "exit_room_all", "room_leave_force", "room_exit_now", "quit_room_123",
+    };
+    for (size_t i = 0U; i < sizeof(forbidden_variants) / sizeof(forbidden_variants[0]); ++i) {
+        char buf[256];
+        snprintf(buf, sizeof buf,
+                 "{\"jsonrpc\":\"2.0\",\"id\":\"fv-%zu\",\"method\":\"device_action\","
+                 "\"params\":{\"name\":\"%s\",\"arguments\":{}}}",
+                 i, forbidden_variants[i]);
+        read_text(buf, NULL);
+        CHECK(m.kind == XIAOTAI_AI_WIRE_METHOD && m.tool_kind == XIAOTAI_AI_WIRE_TOOL_FORBIDDEN && m.reply_required);
+    }
+
+    /* P1: Invalid JSON-RPC id types (bool/object/array/float/empty/oversized) MUST be rejected,
+     * never silently degraded into an executable notification. */
+    const char *bad_ids[] = {
+        "{\"jsonrpc\":\"2.0\",\"id\":true,\"method\":\"device_action\",\"params\":{\"name\":\"call_contact\",\"arguments\":{\"contact_name\":\"客厅\"}}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":{},\"method\":\"device_action\",\"params\":{\"name\":\"call_contact\",\"arguments\":{\"contact_name\":\"客厅\"}}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":[1],\"method\":\"device_action\",\"params\":{\"name\":\"call_contact\",\"arguments\":{\"contact_name\":\"客厅\"}}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":1.5,\"method\":\"device_action\",\"params\":{\"name\":\"call_contact\",\"arguments\":{\"contact_name\":\"客厅\"}}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":\"\",\"method\":\"device_action\",\"params\":{\"name\":\"call_contact\",\"arguments\":{\"contact_name\":\"客厅\"}}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"device_action\",\"params\":{\"name\":\"call_contact\",\"arguments\":{\"contact_name\":\"客厅\"}}}",
+    };
+    for (size_t i = 0U; i < sizeof(bad_ids) / sizeof(bad_ids[0]); ++i) {
+        read_text(bad_ids[i], NULL);
+        CHECK(m.kind == XIAOTAI_AI_WIRE_METHOD && m.tool_kind == XIAOTAI_AI_WIRE_TOOL_INVALID && !m.reply_required);
+    }
+
     printf("core_ai_wire: all checks passed\n");
     return 0;
 }
