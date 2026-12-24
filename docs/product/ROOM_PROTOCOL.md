@@ -326,7 +326,7 @@ Topic：`device/sn_{device_id}/notify`，QoS 1。
 }
 ```
 
-设备不通过启动、MQTT 重连、Token 刷新、音频焦点释放或周期定时器兜底查询 assignment。查询入口限于：收到 `room_assignment_changed`；`touch-full` 用户打开“多人对讲”页；`display-key` 或 `headless-key` 在未连接时长按 PTT。离线期间错过通知由下一次用户显式入口恢复，不要求平台在订阅后重投状态。已连接房间后的 presence 租约心跳继续按 `heartbeat_seconds` 执行。
+设备不通过启动、MQTT 重连、Token 刷新、音频焦点释放或周期定时器兜底查询 assignment。查询入口限于：收到 `room_assignment_changed`；`touch-full` 用户打开“多人对讲”页；任意具备已声明物理按键的设备（含叠加按键的触摸设备页外操作及 `display-key` / `headless-key` 形态）在未连接时通过待机 `main` 双击或独立 `ptt` 短按触发入房。离线期间错过通知由下一次用户显式入口恢复，不要求平台在订阅后重投状态。已连接房间后的 presence 租约心跳继续按 `heartbeat_seconds` 执行。
 
 ## 9. Room 信令
 
