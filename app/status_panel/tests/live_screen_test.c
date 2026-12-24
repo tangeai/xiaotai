@@ -2367,6 +2367,208 @@ static void test_busy_release_preemption_cross_room_and_bg_retry(void)
     xiaotai_live_ui_reset();
 }
 
+static void test_pr330_memo_fresh_snapshot_and_sub250ms_press_binding(void)
+{
+    xiaotai_live_ui_reset();
+    g_fw_active = false;
+    g_snap_err = g_poll_err = XIAOTAI_OK;
+    g_post_busy_left = g_post_count = 0U;
+    g_now_us = 12000000;
+
+    const xiaotai_live_display_t touch_key_disp = {
+        .width = W,
+        .height = H,
+        .strip_rows = ROWS,
+        .swap_bytes = false,
+        .present = asm_present_cb,
+        .poll = asm_poll_cb,
+        .declared_keys = XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN |
+                         XIAOTAI_LIVE_KEY_CAP_VOL_UP | XIAOTAI_LIVE_KEY_CAP_VOL_DOWN,
+    };
+    assert(xiaotai_live_ui_install(&touch_key_disp) == XIAOTAI_OK);
+    xiaotai_live_screen_t screen;
+    assert(xiaotai_live_ui_bind_screen(&screen, g_strip) == XIAOTAI_OK);
+
+    /* Memo 1a (live_screen.c:1284): xiaotai_live_screen_set_page() off room page MUST check a FRESH
+     * snapshot instead of stale screen->last_snapshot:
+     *   - last_snapshot shows IDLE (not redrawn yet), while live g_snap is ACTIVE(901, ptt=1)
+     *     -> set_page(0) MUST release gen 901! */
+    memset(&g_snap, 0, sizeof g_snap);
+    g_snap.revision = 1001U;
+    g_snap.online = 1U;
+    g_snap.resident = 1U;
+    g_snap.room.state = XIAOTAI_UI_SESSION_IDLE;
+    bool painted = false, acted = false;
+    xiaotai_live_screen_set_page(&screen, 2U);
+    assert(xiaotai_live_screen_draw(&screen, &painted) == XIAOTAI_OK && painted);
+    /* Backend enters room gen 901 with ptt=1 before UI redraws. */
+    g_snap.room.state = XIAOTAI_UI_SESSION_ACTIVE;
+    g_snap.room.generation = 901U;
+    g_snap.ptt = 1U;
+    ++g_snap.revision;
+    g_post_count = 0U;
+    xiaotai_live_screen_set_page(&screen, 0U);
+    assert(g_post_count == 1U && g_last_post.action == XIAOTAI_UI_ROOM_LISTEN &&
+           g_last_post.generation == 901U);
+
+    /* Memo 1b (live_screen.c:1372): stale last_snapshot(IDLE) during set_page() MUST NOT wipe
+     * an in-flight BUSY pending release for active live room gen 901! */
+    xiaotai_live_screen_set_page(&screen, 2U);
+    g_snap.room.state = XIAOTAI_UI_SESSION_IDLE;
+    g_snap.ptt = 0U;
+    ++g_snap.revision;
+    assert(xiaotai_live_screen_draw(&screen, &painted) == XIAOTAI_OK);
+    /* Live room becomes ACTIVE(902) and key hold hits BUSY on release (arming pending release). */
+    g_snap.room.state = XIAOTAI_UI_SESSION_ACTIVE;
+    g_snap.room.generation = 902U;
+    g_snap.ptt = 0U;
+    g_post_count = 0U;
+    advance_ms(40U);
+    poll_keys_at(&screen, XIAOTAI_LIVE_KEY_PRESSED, &acted);
+    advance_ms(250U);
+    poll_keys_at(&screen, 0U, &acted);
+    assert(g_post_count == 1U && g_last_post.action == XIAOTAI_UI_ROOM_TALK && g_last_post.generation == 902U);
+    g_post_busy_left = 2U;
+    advance_ms(20U);
+    g_next_input = (xiaotai_live_input_t){.keys = XIAOTAI_LIVE_KEY_RELEASED};
+    assert(xiaotai_live_ui_poll_input(&screen, NULL, &acted) == XIAOTAI_ERR_BUSY);
+    /* screen.last_snapshot is STILL IDLE! set_page(0) with BUSY post MUST preserve pending release(902). */
+    xiaotai_live_screen_set_page(&screen, 0U);
+    assert(g_post_count == 1U);
+    g_next_input = (xiaotai_live_input_t){0};
+    advance_ms(20U);
+    assert(xiaotai_live_ui_poll_input(&screen, NULL, &acted) == XIAOTAI_OK && acted);
+    assert(g_post_count == 2U && g_last_post.action == XIAOTAI_UI_ROOM_LISTEN &&
+           g_last_post.generation == 902U);
+
+    /* Memo 2a: Cross-room generation switch while main is held <250ms MUST NOT trigger ROOM_TALK
+     * in the new room! */
+    g_post_count = 0U;
+    g_snap.room.state = XIAOTAI_UI_SESSION_ACTIVE;
+    g_snap.room.generation = 910U;
+    g_snap.ptt = 0U;
+    advance_ms(40U);
+    poll_keys_at(&screen, XIAOTAI_LIVE_KEY_PRESSED, &acted);
+    assert(!acted && g_post_count == 0U);
+    advance_ms(100U); /* < 250ms: hold_active is still false */
+    g_snap.room.generation = 911U;
+    poll_keys_at(&screen, 0U, &acted);
+    assert(!acted && g_post_count == 0U);
+    advance_ms(200U); /* total 300ms >= 250ms */
+    poll_keys_at(&screen, 0U, &acted);
+    assert(!acted && g_post_count == 0U);
+    advance_ms(40U);
+    poll_keys_at(&screen, XIAOTAI_LIVE_KEY_RELEASED, &acted);
+    assert(!acted && g_post_count == 0U);
+    /* Fresh press in gen 911 still works normally. */
+    advance_ms(40U);
+    poll_keys_at(&screen, XIAOTAI_LIVE_KEY_PRESSED, &acted);
+    advance_ms(250U);
+    poll_keys_at(&screen, 0U, &acted);
+    assert(acted && g_post_count == 1U && g_last_post.action == XIAOTAI_UI_ROOM_TALK &&
+           g_last_post.generation == 911U);
+    advance_ms(40U);
+    poll_keys_at(&screen, XIAOTAI_LIVE_KEY_RELEASED, &acted);
+    assert(acted && g_post_count == 2U && g_last_post.action == XIAOTAI_UI_ROOM_LISTEN &&
+           g_last_post.generation == 911U);
+
+    /* Memo 2b: Background/screen-off while main is held <250ms MUST NOT trigger ROOM_TALK
+     * while backgrounded OR after returning to foreground! */
+    xiaotai_live_ui_reset();
+    assert(xiaotai_live_ui_install(&touch_key_disp) == XIAOTAI_OK);
+    xiaotai_application_t app = {0};
+    assert(xiaotai_live_ui_app(&app) == XIAOTAI_OK);
+    assert(app.init() == XIAOTAI_OK);
+    g_snap.room.state = XIAOTAI_UI_SESSION_ACTIVE;
+    g_snap.room.generation = 920U;
+    g_snap.ptt = 0U;
+    g_fw_active = true;
+    app.start();
+    g_post_count = 0U;
+    advance_ms(40U);
+    poll_keys_at(NULL, XIAOTAI_LIVE_KEY_PRESSED, &acted);
+    assert(!acted && g_post_count == 0U);
+    advance_ms(100U); /* < 250ms */
+    app.foreground(false);
+    advance_ms(160U); /* 260ms total while backgrounded */
+    poll_keys_at(NULL, 0U, &acted);
+    assert(!acted && g_post_count == 0U);
+    app.foreground(true);
+    advance_ms(100U); /* 360ms total after returning foreground */
+    poll_keys_at(NULL, 0U, &acted);
+    assert(!acted && g_post_count == 0U);
+    advance_ms(40U);
+    poll_keys_at(NULL, XIAOTAI_LIVE_KEY_RELEASED, &acted);
+    assert(!acted && g_post_count == 0U);
+
+    /* Memo 3 (live_screen integration): Transient no-edge snapshot BUSY during IDLE vol_up+vol_down
+     * combo MUST preserve the 5s rescue timer and still post XIAOTAI_UI_FACTORY_RESET! */
+    g_snap.room.state = XIAOTAI_UI_SESSION_IDLE;
+    g_snap.room.generation = 0U;
+    g_post_count = 0U;
+    advance_ms(40U);
+    poll_keys_at(NULL, XIAOTAI_LIVE_KEY_VOL_UP_PRESSED | XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED, &acted);
+    assert(!acted && g_post_count == 0U);
+    advance_ms(2000U);
+    g_snap_err = XIAOTAI_ERR_BUSY;
+    g_next_input = (xiaotai_live_input_t){0};
+    assert(xiaotai_live_ui_poll_input(NULL, NULL, &acted) == XIAOTAI_ERR_BUSY && !acted);
+    g_snap_err = XIAOTAI_OK;
+    advance_ms(3000U);
+    poll_keys_at(NULL, 0U, &acted);
+    assert(acted && g_post_count == 1U && g_last_post.action == XIAOTAI_UI_FACTORY_RESET &&
+           g_last_post.generation == 0U);
+    advance_ms(40U);
+    poll_keys_at(NULL, XIAOTAI_LIVE_KEY_VOL_UP_RELEASED | XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED, &acted);
+    assert(!acted && g_post_count == 1U);
+
+    /* Memo 4 (P1-4, live_screen.c:1393-1419): Stale IDLE last_snapshot -> backend opens new room
+     * with PTT -> leave hits snapshot BUSY with unknown room_gen (0) -> next fresh snapshot MUST
+     * still post ROOM_LISTEN for that active room! */
+    g_fw_active = false;
+    xiaotai_live_ui_reset();
+    assert(xiaotai_live_ui_install(&touch_key_disp) == XIAOTAI_OK);
+    assert(xiaotai_live_ui_bind_screen(&screen, g_strip) == XIAOTAI_OK);
+    memset(&g_snap, 0, sizeof g_snap);
+    g_snap.revision = 1100U;
+    g_snap.online = 1U;
+    g_snap.resident = 1U;
+    g_snap.room.state = XIAOTAI_UI_SESSION_IDLE;
+    xiaotai_live_screen_set_page(&screen, 2U);
+    assert(xiaotai_live_screen_draw(&screen, &painted) == XIAOTAI_OK && painted);
+    /* Backend enters room gen 960 with ptt=1 before UI redraws; leave hits snapshot BUSY! */
+    g_snap.room.state = XIAOTAI_UI_SESSION_ACTIVE;
+    g_snap.room.generation = 960U;
+    g_snap.ptt = 1U;
+    ++g_snap.revision;
+    g_post_count = 0U;
+    g_snap_err = XIAOTAI_ERR_BUSY;
+    xiaotai_live_screen_set_page(&screen, 0U);
+    assert(g_post_count == 0U);
+    /* Snapshot recovers -> next poll MUST emit ROOM_LISTEN(960)! */
+    g_snap_err = XIAOTAI_OK;
+    g_next_input = (xiaotai_live_input_t){0};
+    advance_ms(20U);
+    assert(xiaotai_live_ui_poll_input(&screen, NULL, &acted) == XIAOTAI_OK && acted);
+    assert(g_post_count == 1U && g_last_post.action == XIAOTAI_UI_ROOM_LISTEN &&
+           g_last_post.generation == 960U);
+    /* Verify unknown-gen BUSY leave when room is actually IDLE or ptt==0 emits NO spurious ROOM_LISTEN. */
+    g_snap.room.state = XIAOTAI_UI_SESSION_IDLE;
+    g_snap.room.generation = 0U;
+    g_snap.ptt = 0U;
+    xiaotai_live_screen_set_page(&screen, 2U);
+    g_post_count = 0U;
+    g_snap_err = XIAOTAI_ERR_BUSY;
+    xiaotai_live_screen_set_page(&screen, 0U);
+    g_snap_err = XIAOTAI_OK;
+    g_next_input = (xiaotai_live_input_t){0};
+    advance_ms(20U);
+    assert(xiaotai_live_ui_poll_input(&screen, NULL, &acted) == XIAOTAI_OK && !acted && g_post_count == 0U);
+
+    g_fw_active = false;
+    xiaotai_live_ui_reset();
+}
+
 int main(void)
 {
     xiaotai_live_screen_t screen;
@@ -2525,6 +2727,7 @@ int main(void)
     test_independent_ptt_and_call_keys();
     test_touch_room_page_auto_release_mic();
     test_busy_release_preemption_cross_room_and_bg_retry();
+    test_pr330_memo_fresh_snapshot_and_sub250ms_press_binding();
 
     puts("live_screen: OK");
     return 0;

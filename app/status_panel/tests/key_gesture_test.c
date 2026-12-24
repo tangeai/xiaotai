@@ -293,6 +293,51 @@ static void test_double_click_320ms_strict_boundary(void)
     assert(ev[0].key == XIAOTAI_KEY_ID_MAIN && ev[0].kind == XIAOTAI_KEY_GESTURE_SHORT);
 }
 
+static void test_busy_no_edge_preserves_active_combo_timer(void)
+{
+    xiaotai_key_gesture_state_t st;
+    xiaotai_key_gesture_event_t ev[XIAOTAI_KEY_EVENTS_MAX];
+    const uint32_t multi_caps = XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN |
+                                XIAOTAI_LIVE_KEY_CAP_VOL_UP | XIAOTAI_LIVE_KEY_CAP_VOL_DOWN;
+
+    /* 1. Active IDLE vol_up + vol_down combo hitting transient no-edge BUSY frames
+     * MUST preserve its rescue timer and still fire FACTORY_RESET at 5000ms. */
+    xiaotai_key_gesture_init(&st, multi_caps);
+    assert(step(&st, XIAOTAI_LIVE_KEY_VOL_UP_PRESSED | XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED, 1000U,
+                XIAOTAI_KEY_CTX_IDLE, ev) == 0U);
+    assert(!xiaotai_key_gesture_consume_busy(&st, 0U, 2500U));
+    assert(!xiaotai_key_gesture_consume_busy(&st, 0U, 4000U));
+    assert(step(&st, 0U, 5999U, XIAOTAI_KEY_CTX_IDLE, ev) == 0U);
+    assert(step(&st, 0U, 6000U, XIAOTAI_KEY_CTX_IDLE, ev) == 1U);
+    assert(ev[0].key == XIAOTAI_KEY_ID_VOL_UP && ev[0].kind == XIAOTAI_KEY_GESTURE_FACTORY_RESET);
+    assert(step(&st, XIAOTAI_LIVE_KEY_VOL_UP_RELEASED | XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED, 6100U,
+                XIAOTAI_KEY_CTX_IDLE, ev) == 0U);
+    assert(xiaotai_key_gesture_idle(&st));
+
+    /* 2. Active IDLE combo hitting BUSY then recovering in non-IDLE (RINGING) MUST still
+     * suppress rescue across context switches! */
+    xiaotai_key_gesture_init(&st, multi_caps);
+    assert(step(&st, XIAOTAI_LIVE_KEY_VOL_UP_PRESSED | XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED, 10000U,
+                XIAOTAI_KEY_CTX_IDLE, ev) == 0U);
+    assert(!xiaotai_key_gesture_consume_busy(&st, 0U, 11000U));
+    assert(step(&st, 0U, 12000U, XIAOTAI_KEY_CTX_RINGING, ev) == 0U);
+    assert(step(&st, 0U, 13000U, XIAOTAI_KEY_CTX_IDLE, ev) == 0U);
+    assert(step(&st, 0U, 20000U, XIAOTAI_KEY_CTX_IDLE, ev) == 0U);
+    assert(step(&st, XIAOTAI_LIVE_KEY_VOL_UP_RELEASED | XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED, 20100U,
+                XIAOTAI_KEY_CTX_IDLE, ev) == 0U);
+    assert(xiaotai_key_gesture_idle(&st));
+
+    /* 3. Combo newly formed DURING BUSY (unknown context) MUST stay suppressed,
+     * and release edge during BUSY MUST never be lost. */
+    xiaotai_key_gesture_init(&st, multi_caps);
+    assert(!xiaotai_key_gesture_consume_busy(
+        &st, XIAOTAI_LIVE_KEY_VOL_UP_PRESSED | XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED, 30000U));
+    assert(step(&st, 0U, 36000U, XIAOTAI_KEY_CTX_IDLE, ev) == 0U);
+    assert(!xiaotai_key_gesture_consume_busy(
+        &st, XIAOTAI_LIVE_KEY_VOL_UP_RELEASED | XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED, 36100U));
+    assert(xiaotai_key_gesture_idle(&st));
+}
+
 int main(void)
 {
     test_filter_and_undeclared();
@@ -305,6 +350,7 @@ int main(void)
     test_same_tick_threshold_and_release();
     test_combo_cross_context_suppresses_rescue();
     test_double_click_320ms_strict_boundary();
+    test_busy_no_edge_preserves_active_combo_timer();
     puts("key_gesture: OK");
     return 0;
 }

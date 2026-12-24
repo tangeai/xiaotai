@@ -19,6 +19,8 @@ _Static_assert(XIAOTAI_LIVE_SETUP_ADDRESS_MAX == sizeof(((xiaotai_live_network_t
 #define NET_LIVE_URL_MAX 256U
 
 static char s_live_discovery_url[NET_LIVE_URL_MAX];
+static bool s_reprov_pending;
+static int32_t s_reprov_req_id;
 
 static bool ascii_ieq_prefix(const char *s, const char *prefix, size_t n)
 {
@@ -172,11 +174,64 @@ static void on_net_up_emit_mac(const xiaotai_event_t *event, void *ctx)
     (void)xiaotai_event_emit("net.live.mac", &args, status.mac, sizeof(status.mac));
 }
 
+static void emit_reprovision_done(int32_t req_id, xiaotai_err_t result)
+{
+    const xiaotai_args_t args = {.value = req_id};
+    const int32_t code = (int32_t)result;
+    if (xiaotai_event_emit("net.live.reprovision.done", &args, &code, sizeof(code)) != XIAOTAI_OK) {
+        (void)xiaotai_event_emit_owner_terminal("net.live.reprovision.done", &args, &code, sizeof(code));
+    }
+}
+
+static void on_net_state_event(const xiaotai_event_t *event, void *ctx)
+{
+    (void)event;
+    (void)ctx;
+    if (!s_reprov_pending) return;
+    /* Always inspect the live status rather than event->data so an older queued
+     * NET_STATE snapshot cannot prematurely satisfy a newly enqueued reprovision. */
+    xiaotai_net_status_t status = {0};
+    xiaotai_net_status(&status);
+    if (status.control_pending) return;
+    s_reprov_pending = false;
+    const int32_t req_id = s_reprov_req_id;
+    s_reprov_req_id = 0;
+    xiaotai_err_t final_err = status.control_error;
+    if (final_err == XIAOTAI_OK && xiaotai_net_has_saved_credentials()) {
+        final_err = XIAOTAI_FAIL;
+    }
+    emit_reprovision_done(req_id, final_err);
+}
+
+static void on_live_reprovision_intent(const xiaotai_args_t *args, void *ctx)
+{
+    (void)ctx;
+    const int32_t req_id = args ? args->value : 0;
+    if (s_reprov_pending) {
+        emit_reprovision_done(req_id, XIAOTAI_ERR_BUSY);
+        return;
+    }
+    const xiaotai_err_t err = xiaotai_net_reprovision(true);
+    if (err != XIAOTAI_OK) {
+        emit_reprovision_done(req_id, err);
+        return;
+    }
+    s_reprov_pending = true;
+    s_reprov_req_id = req_id;
+}
+
 static xiaotai_err_t live_net_module_init(void)
 {
-    const xiaotai_err_t err = xiaotai_engine_net_init();
+    s_reprov_pending = false;
+    s_reprov_req_id = 0;
+    xiaotai_err_t err = xiaotai_engine_net_init();
     if (err != XIAOTAI_OK) return err;
-    return xiaotai_event_subscribe(XIAOTAI_EVENT_NET_UP, on_net_up_emit_mac, NULL);
+    err = xiaotai_event_subscribe(XIAOTAI_EVENT_NET_UP, on_net_up_emit_mac, NULL);
+    if (err != XIAOTAI_OK) return err;
+    err = xiaotai_event_subscribe(XIAOTAI_EVENT_NET_STATE, on_net_state_event, NULL);
+    if (err != XIAOTAI_OK) return err;
+    return xiaotai_intent_handle_ex("net.live.reprovision", on_live_reprovision_intent, NULL,
+                                    XIAOTAI_INTENT_LOCAL);
 }
 
 xiaotai_err_t xiaotai_net_live_module(const char *url, xiaotai_module_t *out)

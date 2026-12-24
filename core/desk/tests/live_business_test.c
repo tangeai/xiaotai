@@ -119,6 +119,7 @@ typedef struct {
     bool last_sub_audio_on;
     bool auto_ai_handshake;
     xiaotai_cloud_service_room assigned_room;
+    unsigned room_assignment_calls;
     unsigned room_create_calls;
     unsigned room_join_calls;
     unsigned room_leave_calls, left_calls;
@@ -220,6 +221,7 @@ static xiaotai_err_t fc_room_join(xiaotai_cloud_service_session *s, const char *
 static xiaotai_err_t fc_room_assignment(xiaotai_cloud_service_session *s, xiaotai_cloud_service_room *out)
 {
     (void)s;
+    ++g_cloud.room_assignment_calls;
     if (g_cloud.room_assignment_err != XIAOTAI_OK) return g_cloud.room_assignment_err;
     if (out) *out = g_cloud.assigned_room;
     return XIAOTAI_OK;
@@ -5374,6 +5376,314 @@ static void test_issue_313_commit3_regressions(void)
     puts("  [pass] issue_313_commit3_regressions");
 }
 
+typedef struct {
+    atomic_uint reprov_calls;
+    atomic_uint reset_calls;
+    xiaotai_err_t reprov_err;
+    xiaotai_err_t reset_err;
+    bool pause_reprov;
+    bool pause_reset;
+    bool observed_snap_ok;
+    bool observed_reprov_bit_clear;
+    bool observed_reset_bit_clear;
+    bool observed_no_activity;
+    xiaotai_signal_t entered;
+    xiaotai_signal_t release;
+} sys_hook_fixture_t;
+
+static xiaotai_err_t fake_sys_reprovision(void *ctx)
+{
+    sys_hook_fixture_t *f = (sys_hook_fixture_t *)ctx;
+    atomic_fetch_add(&f->reprov_calls, 1U);
+    /* Verify live_lock is NOT held during callback and bit 25 is cleared while running. */
+    xiaotai_ui_snapshot_t s = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof s};
+    if (xiaotai_ui_snapshot(&s) == XIAOTAI_OK) {
+        f->observed_snap_ok = true;
+        f->observed_reprov_bit_clear = (s.actions & (UINT64_C(1) << XIAOTAI_UI_REPROVISION)) == 0U;
+    }
+    f->observed_no_activity = !xiaotai_activity_active();
+    if (f->pause_reprov) {
+        xiaotai_signal_give(&f->entered);
+        (void)xiaotai_signal_take(&f->release, 5000U);
+    }
+    return f->reprov_err;
+}
+
+static xiaotai_err_t fake_sys_factory_reset(void *ctx)
+{
+    sys_hook_fixture_t *f = (sys_hook_fixture_t *)ctx;
+    atomic_fetch_add(&f->reset_calls, 1U);
+    xiaotai_ui_snapshot_t s = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof s};
+    if (xiaotai_ui_snapshot(&s) == XIAOTAI_OK) {
+        f->observed_snap_ok = true;
+        f->observed_reprov_bit_clear = (s.actions & (UINT64_C(1) << XIAOTAI_UI_REPROVISION)) == 0U;
+        f->observed_reset_bit_clear = (s.actions & (UINT64_C(1) << XIAOTAI_UI_FACTORY_RESET)) == 0U;
+    }
+    f->observed_no_activity = !xiaotai_activity_active();
+    if (f->pause_reset) {
+        xiaotai_signal_give(&f->entered);
+        (void)xiaotai_signal_take(&f->release, 5000U);
+    }
+    return f->reset_err;
+}
+
+static void concurrent_live_reset_task(void *arg)
+{
+    xiaotai_signal_t *done = (xiaotai_signal_t *)arg;
+    xiaotai_live_reset();
+    xiaotai_signal_give(done);
+    xiaotai_task_exit();
+}
+
+static void test_issue_313_actions_25_26_27_full(void)
+{
+    sys_hook_fixture_t fix = {0};
+    assert(xiaotai_signal_init(&fix.entered) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&fix.release) == XIAOTAI_OK);
+    const xiaotai_live_system_hooks_t sys_hooks = {
+        .reprovision = fake_sys_reprovision,
+        .factory_reset = fake_sys_factory_reset,
+        .ctx = &fix,
+    };
+
+    boot_env(300U, 300U);
+    assert(xiaotai_live_set_online(true, 1U) == XIAOTAI_OK);
+
+    /* 1. External post of REPROVISION(25) and FACTORY_RESET(26) MUST strictly return NOT_ALLOWED
+     * even before hooks are installed, and malformed payloads MUST return INVALID_ARG. */
+    xiaotai_ui_request_t req_reprov = make_req(XIAOTAI_UI_REPROVISION, 0U);
+    xiaotai_ui_request_t req_reset = make_req(XIAOTAI_UI_FACTORY_RESET, 0U);
+    xiaotai_ui_request_t req_join_assigned = make_req(XIAOTAI_UI_ROOM_JOIN_ASSIGNED, 0U);
+    assert(xiaotai_ui_post_external(&req_reprov) == XIAOTAI_ERR_NOT_ALLOWED);
+    assert(xiaotai_ui_post_external(&req_reset) == XIAOTAI_ERR_NOT_ALLOWED);
+
+    const uint8_t checked_actions[3] = {
+        XIAOTAI_UI_REPROVISION, XIAOTAI_UI_FACTORY_RESET, XIAOTAI_UI_ROOM_JOIN_ASSIGNED
+    };
+    for (unsigned i = 0U; i < 3U; ++i) {
+        xiaotai_ui_request_t bad = make_req(checked_actions[i], 1U);
+        assert(xiaotai_ui_post(&bad) == XIAOTAI_ERR_INVALID_ARG);
+        bad = make_req(checked_actions[i], 0U);
+        bad.value = 1U;
+        assert(xiaotai_ui_post(&bad) == XIAOTAI_ERR_INVALID_ARG);
+        bad = make_req(checked_actions[i], 0U);
+        bad.muted = 1U;
+        assert(xiaotai_ui_post(&bad) == XIAOTAI_ERR_INVALID_ARG);
+        bad = make_req(checked_actions[i], 0U);
+        bad.invite.code[0] = '1';
+        assert(xiaotai_ui_post(&bad) == XIAOTAI_ERR_INVALID_ARG);
+        bad = make_req(checked_actions[i], 0U);
+        bad.reserved[0] = 1U;
+        assert(xiaotai_ui_post(&bad) == XIAOTAI_ERR_INVALID_ARG);
+    }
+
+    /* 2. Without system hooks installed, action bits 25 and 26 MUST be 0 and local post MUST
+     * return INVALID_STATE. */
+    xiaotai_ui_snapshot_t s = snap_now();
+    assert((s.actions & (UINT64_C(1) << XIAOTAI_UI_REPROVISION)) == 0U);
+    assert((s.actions & (UINT64_C(1) << XIAOTAI_UI_FACTORY_RESET)) == 0U);
+    assert(xiaotai_ui_post(&req_reprov) == XIAOTAI_ERR_INVALID_STATE);
+    assert(xiaotai_ui_post(&req_reset) == XIAOTAI_ERR_INVALID_STATE);
+
+    /* 3. Install system hooks -> bits 25 & 26 become enabled; external post STILL NOT_ALLOWED. */
+    xiaotai_live_set_system_hooks(&sys_hooks);
+    s = snap_now();
+    assert((s.actions & (UINT64_C(1) << XIAOTAI_UI_REPROVISION)) != 0U);
+    assert((s.actions & (UINT64_C(1) << XIAOTAI_UI_FACTORY_RESET)) != 0U);
+    assert(xiaotai_ui_post_external(&req_reprov) == XIAOTAI_ERR_NOT_ALLOWED);
+    assert(xiaotai_ui_post_external(&req_reset) == XIAOTAI_ERR_NOT_ALLOWED);
+
+    /* 4. REPROVISION gated out during active call (RINGING), enabled again after REJECT;
+     * when idle or during AI session, cleanly winds down AI and invokes hook off live_lock. */
+    const xiaotai_cloud_service_call_signal inc = {
+        .online_generation = 1U,
+        .kind = XIAOTAI_CLOUD_SERVICE_CALL_INCOMING,
+        .room_id = "call-reprov-gate",
+        .caller_id = "peer-1",
+    };
+    assert(xiaotai_live_feed_call_signal(&inc) == XIAOTAI_OK);
+    settle();
+    s = snap_now();
+    assert(s.call.state == XIAOTAI_UI_CALL_RINGING);
+    assert((s.actions & (UINT64_C(1) << XIAOTAI_UI_REPROVISION)) == 0U);
+    assert((s.actions & (UINT64_C(1) << XIAOTAI_UI_FACTORY_RESET)) != 0U);
+    assert(xiaotai_ui_post(&req_reprov) == XIAOTAI_ERR_INVALID_STATE);
+    xiaotai_ui_request_t rej = make_req(XIAOTAI_UI_REJECT, s.call.generation);
+    assert(xiaotai_ui_post(&rej) == XIAOTAI_OK);
+    settle();
+    assert((snap_now().actions & (UINT64_C(1) << XIAOTAI_UI_REPROVISION)) != 0U);
+
+    /* Trigger REPROVISION while AI is active -> tears down AI & releases ③ lease before hook. */
+    xiaotai_ui_request_t ai_start = make_req(XIAOTAI_UI_AI_START, 0U);
+    assert(xiaotai_ui_post(&ai_start) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().ai.state == XIAOTAI_UI_SESSION_ACTIVE && xiaotai_activity_active());
+    fix.reprov_err = XIAOTAI_ERR_BUSY;
+    const uint32_t fail_before = snap_now().last_failures;
+    assert(xiaotai_ui_post(&req_reprov) == XIAOTAI_OK);
+    settle();
+    assert(atomic_load(&fix.reprov_calls) == 1U);
+    assert(fix.observed_snap_ok && fix.observed_reprov_bit_clear && fix.observed_no_activity);
+    assert(snap_now().ai.state == XIAOTAI_UI_SESSION_IDLE && !xiaotai_activity_active());
+    assert(snap_now().last_failures == fail_before + 1U);
+    assert((snap_now().actions & (UINT64_C(1) << XIAOTAI_UI_REPROVISION)) != 0U);
+
+    /* Retry REPROVISION with OK -> succeeds cleanly. */
+    fix.reprov_err = XIAOTAI_OK;
+    assert(xiaotai_ui_post(&req_reprov) == XIAOTAI_OK);
+    settle();
+    assert(atomic_load(&fix.reprov_calls) == 2U);
+
+    /* 5. ROOM_JOIN_ASSIGNED(27) without assigned room MUST NOT call room_create, clears stale
+     * room_code, increments last_failures, and stays IDLE with zero activity lease leaked. */
+    g_cloud.assigned_room = (xiaotai_cloud_service_room){.assigned = true, .version = 9, .id = "old", .code = "111222"};
+    xiaotai_ui_request_t sync_req = make_req(XIAOTAI_UI_ROOM_SYNC, 0U);
+    assert(xiaotai_ui_post(&sync_req) == XIAOTAI_OK);
+    settle();
+    assert(strcmp(snap_now().room_code, "111222") == 0);
+
+    g_cloud.assigned_room = (xiaotai_cloud_service_room){.assigned = false, .version = 10};
+    g_cloud.room_create_calls = 0U;
+    g_cloud.room_assignment_calls = 0U;
+    const uint32_t room_fails_before = snap_now().last_failures;
+    assert((snap_now().actions & (UINT64_C(1) << XIAOTAI_UI_ROOM_JOIN_ASSIGNED)) != 0U);
+    assert(xiaotai_ui_post(&req_join_assigned) == XIAOTAI_OK);
+    settle();
+    assert(g_cloud.room_assignment_calls == 1U);
+    assert(g_cloud.room_create_calls == 0U);
+    assert(snap_now().room.state == XIAOTAI_UI_SESSION_IDLE && snap_now().room_code[0] == '\0');
+    assert(snap_now().last_failures == room_fails_before + 1U && !xiaotai_activity_active());
+
+    /* 6. ROOM_JOIN_ASSIGNED(27) with pre-assigned room joins cleanly (room_create_calls == 0),
+     * including preempting active live_view (room=4 > view=3)! */
+    view_post(XIAOTAI_UI_VIEW_OPEN, 0U);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE);
+    g_cloud.assigned_room = (xiaotai_cloud_service_room){.assigned = true, .version = 12};
+    snprintf(g_cloud.assigned_room.id, sizeof g_cloud.assigned_room.id, "room-assigned-42");
+    snprintf(g_cloud.assigned_room.code, sizeof g_cloud.assigned_room.code, "424242");
+    g_cloud.room_create_calls = 0U;
+    g_cloud.room_assignment_calls = 0U;
+    assert((snap_now().actions & (UINT64_C(1) << XIAOTAI_UI_ROOM_JOIN_ASSIGNED)) != 0U);
+    assert(xiaotai_ui_post_external(&req_join_assigned) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE);
+    assert(g_cloud.room_assignment_calls == 1U && g_cloud.room_create_calls == 0U);
+    assert(snap_now().room.state == XIAOTAI_UI_SESSION_CONNECTING &&
+           strcmp(snap_now().room_code, "424242") == 0);
+    xiaotai_ui_request_t leave_r = make_req(XIAOTAI_UI_ROOM_LEAVE, snap_now().room.generation);
+    assert(xiaotai_ui_post(&leave_r) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().room.state == XIAOTAI_UI_SESSION_IDLE && !xiaotai_activity_active());
+
+    /* 7. Regression check: XIAOTAI_UI_ROOM_JOIN(9) without assigned room STILL creates a room! */
+    assert(xiaotai_live_set_online(true, 2U) == XIAOTAI_OK);
+    g_cloud.assigned_room = (xiaotai_cloud_service_room){.assigned = false, .version = 0};
+    g_cloud.room_create_calls = 0U;
+    g_cloud.room_assignment_calls = 0U;
+    xiaotai_ui_request_t req_room_create = make_req(XIAOTAI_UI_ROOM_JOIN, 0U);
+    assert(xiaotai_ui_post(&req_room_create) == XIAOTAI_OK);
+    settle();
+    assert(g_cloud.room_create_calls == 1U && snap_now().room.state == XIAOTAI_UI_SESSION_CONNECTING);
+    leave_r = make_req(XIAOTAI_UI_ROOM_LEAVE, snap_now().room.generation);
+    assert(xiaotai_ui_post(&leave_r) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().room.state == XIAOTAI_UI_SESSION_IDLE);
+
+    /* 8. FACTORY_RESET(26): error recovery restores bit 26; success during active call tears down
+     * call, clears bits 25/26/new-sessions (idempotent), and async failure notification restores bit 26. */
+    fix.reset_err = XIAOTAI_ERR_NO_MEM;
+    assert(xiaotai_ui_post(&req_reset) == XIAOTAI_OK);
+    settle();
+    assert(atomic_load(&fix.reset_calls) == 1U);
+    assert((snap_now().actions & (UINT64_C(1) << XIAOTAI_UI_FACTORY_RESET)) != 0U);
+
+    xiaotai_cloud_service_call_signal inc2 = inc;
+    inc2.online_generation = 2U;
+    assert(xiaotai_live_feed_call_signal(&inc2) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_RINGING);
+    fix.reset_err = XIAOTAI_OK;
+    fix.observed_snap_ok = fix.observed_reprov_bit_clear = fix.observed_reset_bit_clear = false;
+    assert(xiaotai_ui_post(&req_reset) == XIAOTAI_OK);
+    settle();
+    assert(atomic_load(&fix.reset_calls) == 2U);
+    assert(fix.observed_snap_ok && fix.observed_reprov_bit_clear && fix.observed_reset_bit_clear &&
+           fix.observed_no_activity);
+    s = snap_now();
+    assert(s.call.state == XIAOTAI_UI_CALL_IDLE);
+    assert((s.actions & (UINT64_C(1) << XIAOTAI_UI_REPROVISION)) == 0U);
+    assert((s.actions & (UINT64_C(1) << XIAOTAI_UI_FACTORY_RESET)) == 0U);
+    assert((s.actions & (UINT64_C(1) << XIAOTAI_UI_ROOM_JOIN_ASSIGNED)) == 0U);
+    assert(xiaotai_ui_post(&req_reset) == XIAOTAI_ERR_INVALID_STATE);
+
+    xiaotai_live_notify_system_reset_failed();
+    assert((snap_now().actions & (UINT64_C(1) << XIAOTAI_UI_FACTORY_RESET)) != 0U);
+
+    /* 9. P1-3: Queueing AI_START or VIEW_OPEN right behind FACTORY_RESET(26) before owner
+     * drains MUST reject both and never start a session during system_resetting! */
+    boot_env(300U, 300U);
+    assert(xiaotai_live_set_online(true, 1U) == XIAOTAI_OK);
+    fix.reprov_err = XIAOTAI_OK;
+    fix.reset_err = XIAOTAI_OK;
+    fix.pause_reprov = false;
+    fix.pause_reset = false;
+    xiaotai_live_set_system_hooks(&sys_hooks);
+    assert(xiaotai_signal_init(&g_ai313_owner_entered) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&g_ai313_owner_release) == XIAOTAI_OK);
+    assert(xiaotai_run(ai313_hold_owner_job, NULL) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&g_ai313_owner_entered, 2000U));
+    assert(xiaotai_ui_post(&req_reset) == XIAOTAI_OK);
+    assert(xiaotai_ui_post(&ai_start) == XIAOTAI_OK);
+    xiaotai_signal_give(&g_ai313_owner_release);
+    settle();
+    assert(snap_now().ai.state == XIAOTAI_UI_SESSION_IDLE && !xiaotai_activity_active());
+
+    boot_env(300U, 300U);
+    assert(xiaotai_live_set_online(true, 1U) == XIAOTAI_OK);
+    xiaotai_live_set_system_hooks(&sys_hooks);
+    assert(xiaotai_run(ai313_hold_owner_job, NULL) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&g_ai313_owner_entered, 2000U));
+    xiaotai_ui_request_t view_open = make_req(XIAOTAI_UI_VIEW_OPEN, 0U);
+    assert(xiaotai_ui_post(&req_reset) == XIAOTAI_OK);
+    assert(xiaotai_ui_post(&view_open) == XIAOTAI_OK);
+    xiaotai_signal_give(&g_ai313_owner_release);
+    settle();
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE && !xiaotai_activity_active());
+    xiaotai_signal_deinit(&g_ai313_owner_entered);
+    xiaotai_signal_deinit(&g_ai313_owner_release);
+
+    /* 10. Operation barrier: concurrent xiaotai_live_reset() while reprovision or factory_reset
+     * hook is in flight MUST wait until callback exits (zero UAF / zero deadlock). */
+    boot_env(300U, 300U);
+    assert(xiaotai_live_set_online(true, 1U) == XIAOTAI_OK);
+    xiaotai_live_set_system_hooks(&sys_hooks);
+    fix.pause_reprov = true;
+    xiaotai_signal_t reset_done;
+    assert(xiaotai_signal_init(&reset_done) == XIAOTAI_OK);
+    assert(xiaotai_ui_post(&req_reprov) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&fix.entered, 2000U));
+    xiaotai_task_t rtask;
+    const xiaotai_task_config_t rcfg = {
+        .name = "test_reset_25",
+        .entry = concurrent_live_reset_task,
+        .arg = &reset_done,
+        .stack_bytes = 8192U,
+        .stack = XIAOTAI_MEM_INTERNAL,
+        .priority = 4U,
+        .core = XIAOTAI_CORE_ANY,
+    };
+    assert(xiaotai_task_create(&rcfg, &rtask) == XIAOTAI_OK);
+    /* Reset MUST wait while callback is inside enter_operation() barrier. */
+    assert(!xiaotai_signal_take(&reset_done, 40U));
+    xiaotai_signal_give(&fix.release);
+    assert(xiaotai_signal_take(&reset_done, 2000U));
+    xiaotai_signal_deinit(&reset_done);
+    xiaotai_signal_deinit(&fix.entered);
+    xiaotai_signal_deinit(&fix.release);
+
+    puts("  [pass] issue_313_actions_25_26_27_full");
+}
+
 int main(int argc, char **argv)
 {
     const char *only = argc > 1 ? argv[1] : NULL;
@@ -5458,6 +5768,7 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "ai_voice_313")) test_issue_313_ai_voice_control();
     if (!only || !strcmp(only, "ai_voice_313_reg")) test_issue_313_p0_p1_regressions();
     if (!only || !strcmp(only, "ai_voice_313_c3")) test_issue_313_commit3_regressions();
+    if (!only || !strcmp(only, "actions_25_27")) test_issue_313_actions_25_26_27_full();
     xiaotai_live_reset();
     xiaotai_framework_reset();
     xiaotai_signal_deinit(&s_settled);
