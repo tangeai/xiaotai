@@ -459,11 +459,8 @@ static void parse_method_tool(const xiaotai_json_doc_t *doc, int method, xiaotai
     const bool envelope = strcmp(method_name, "device_action") == 0 ||
                           strcmp(method_name, "tools/call") == 0;
 
-    int id_rc = 0;
-    if (!legacy_call) {
-        id_rc = parse_jsonrpc_id(doc, out);
-        out->reply_required = id_rc > 0;
-    }
+    const int id_rc = parse_jsonrpc_id(doc, out);
+    out->reply_required = !legacy_call && id_rc > 0;
 
     const int params = xiaotai_json_get(doc, 0, "params");
     const int payload = pick_tool_payload(doc, params);

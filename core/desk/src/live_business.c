@@ -386,6 +386,14 @@ static xiaotai_err_t post_impl(const xiaotai_ui_request_t *request, bool externa
                 --g_live.q_count;
                 xiaotai_live_wipe(&g_live.queue[tail], sizeof(g_live.queue[tail]));
                 err = run_err == XIAOTAI_ERR_NO_MEM ? XIAOTAI_ERR_BUSY : run_err;
+            } else if (request->action == XIAOTAI_UI_AI_STOP &&
+                       g_live.ai_handoff_pending &&
+                       g_live.ai_handoff.biz_gen == request->generation) {
+                /* Atomically mark cancellation at enqueue time so an already-finishing
+                 * ai_io_worker completion cannot beat the queued AI_STOP on owner. */
+                g_live.ai_handoff_cancel_biz_gen = request->generation;
+                g_live.ai_handoff.kind = LIVE_AI_HANDOFF_NONE;
+                xiaotai_live_wipe(g_live.ai_handoff.room_password, sizeof g_live.ai_handoff.room_password);
             }
         }
     }

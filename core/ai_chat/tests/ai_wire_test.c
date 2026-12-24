@@ -259,6 +259,9 @@ int main(void)
         "{\"jsonrpc\":\"2.0\",\"id\":1.5,\"method\":\"device_action\",\"params\":{\"name\":\"call_contact\",\"arguments\":{\"contact_name\":\"客厅\"}}}",
         "{\"jsonrpc\":\"2.0\",\"id\":\"\",\"method\":\"device_action\",\"params\":{\"name\":\"call_contact\",\"arguments\":{\"contact_name\":\"客厅\"}}}",
         "{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"device_action\",\"params\":{\"name\":\"call_contact\",\"arguments\":{\"contact_name\":\"客厅\"}}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":true,\"method\":\"call_intent\",\"params\":{\"contact_name\":\"客厅\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":{},\"method\":\"ai_call_intent\",\"params\":{\"contact_name\":\"客厅\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":\"\",\"method\":\"call_intent\",\"params\":{\"contact_name\":\"客厅\"}}",
     };
     for (size_t i = 0U; i < sizeof(bad_ids) / sizeof(bad_ids[0]); ++i) {
         read_text(bad_ids[i], NULL);

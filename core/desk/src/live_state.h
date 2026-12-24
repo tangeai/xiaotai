@@ -35,6 +35,7 @@ typedef enum {
     LIVE_AI_IO_TOOL_HANDOFF,
     LIVE_AI_IO_HANDOFF_DIAL,
     LIVE_AI_IO_HANDOFF_ROOM,
+    LIVE_AI_IO_CALL_CANCEL,
 } live_ai_io_kind_t;
 
 typedef enum {
@@ -76,6 +77,7 @@ typedef struct {
         uint8_t payload[XIAOTAI_AI_WIRE_REQUEST_MAX];
         struct {
             char peer_id[65];
+            char call_room[64];
             xiaotai_cloud_service_voip_contact wechat_contact;
             char room_code[XIAOTAI_UI_ROOM_CODE_DIGITS + 1U];
             char room_password[XIAOTAI_UI_ROOM_PASSWORD_DIGITS + 1U];
@@ -241,6 +243,8 @@ typedef struct {
     bool ai_handoff_reply_failed;
     bool ai_handoff_wait_drain;
     bool ai_handoff_remote_ended;
+    uint64_t ai_handoff_cancel_biz_gen;
+    uint64_t ai_handoff_remote_end_rtc_gen;
 
     /* Off-owner async target dial/room HTTP completion slot (guarded by live_lock). */
     bool ai_handoff_target_inflight;
