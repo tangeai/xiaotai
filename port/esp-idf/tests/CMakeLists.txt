@@ -21,3 +21,10 @@ foreach(target port_dsi_idf port_dsi_idf_disabled)
 endforeach()
 target_compile_definitions(port_dsi_idf PRIVATE BUS_MIPI_DSI=1)
 target_compile_definitions(port_dsi_idf_disabled PRIVATE XIAOTAI_TEST_NO_MIPI_DSI=1)
+
+xiaotai_host_test(port_gpio_kvro_idf
+                  SOURCES gpio_kvro_idf_test.c ../pins_idf.c ../kv_ro_idf.c
+                          ../../common/bus.c ../../common/chip.c
+                          ../../host/os.c ../../host/mem.c ../../tests/chip_suite.c
+                  INCLUDE_ONLY xiaotai_port LINK pthread
+                  INCLUDE gpio_kvro_idf ../include ../../common ../../tests)

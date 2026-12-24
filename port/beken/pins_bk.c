@@ -45,22 +45,55 @@ void bus_registry_unlock(void)
     xiaotai_mutex_unlock(&s_reg_mutex);
 }
 
+static xiaotai_err_t gpio_err_to_xiaotai(bk_err_t rc)
+{
+    switch (rc) {
+    case BK_OK: return XIAOTAI_OK;
+    case BK_ERR_GPIO_CHAN_ID:
+    case BK_ERR_GPIO_INVALID_ID:
+    case BK_ERR_GPIO_INVALID_MODE:
+    case BK_ERR_GPIO_INVALID_OPERATE: return XIAOTAI_ERR_NOT_SUPPORTED;
+    case BK_ERR_GPIO_INTERNAL_USED: return XIAOTAI_ERR_BUSY;
+    default: return bk_err_to_xiaotai(rc);
+    }
+}
+
 int bus_pin_setup(uint32_t pin, uint32_t dir, uint32_t level)
 {
-    if (pin >= BK_GPIO_PIN_COUNT) return XIAOTAI_ERR_NOT_FOUND;
+    const bool is_pull = dir == XIAOTAI_GPIO_INPUT_NO_PULL ||
+                         dir == XIAOTAI_GPIO_INPUT_PULL_UP ||
+                         dir == XIAOTAI_GPIO_INPUT_PULL_DOWN;
+    if (pin >= BK_GPIO_PIN_COUNT) {
+        return is_pull ? XIAOTAI_ERR_NOT_SUPPORTED : XIAOTAI_ERR_NOT_FOUND;
+    }
     const gpio_id_t id = (gpio_id_t)pin;
     bk_err_t rc = gpio_dev_unmap(id);
-    if (rc != BK_OK) return bk_err_to_xiaotai(rc);
+    if (rc != BK_OK) return gpio_err_to_xiaotai(rc);
     if (dir == XIAOTAI_GPIO_OUTPUT) {
         rc = bk_gpio_enable_output(id);
         if (rc == BK_OK) {
             rc = level ? bk_gpio_set_output_high(id) : bk_gpio_set_output_low(id);
         }
-    } else {
+    } else if (dir == XIAOTAI_GPIO_INPUT) {
         rc = bk_gpio_disable_output(id);
         if (rc == BK_OK) rc = bk_gpio_enable_input(id);
+    } else if (is_pull) {
+        const gpio_config_t cfg = {
+            .io_mode = GPIO_INPUT_ENABLE,
+            .pull_mode = dir == XIAOTAI_GPIO_INPUT_PULL_UP     ? GPIO_PULL_UP_EN
+                         : dir == XIAOTAI_GPIO_INPUT_PULL_DOWN ? GPIO_PULL_DOWN_EN
+                                                               : GPIO_PULL_DISABLE,
+            .func_mode = GPIO_SECOND_FUNC_DISABLE,
+        };
+        rc = bk_gpio_set_config(id, &cfg);
+    } else {
+        (void)gpio_dev_unmap(id);
+        return XIAOTAI_ERR_INVALID_ARG;
     }
-    return bk_err_to_xiaotai(rc);
+    if (rc != BK_OK) {
+        (void)gpio_dev_unmap(id);
+    }
+    return gpio_err_to_xiaotai(rc);
 }
 
 int bus_pin_write(uint32_t pin, uint32_t level)
@@ -83,8 +116,9 @@ int bus_pin_reset(uint32_t pin)
     if (pin >= BK_GPIO_PIN_COUNT) return XIAOTAI_ERR_NOT_FOUND;
     const gpio_id_t id = (gpio_id_t)pin;
     (void)bk_gpio_disable_interrupt(id);
+    (void)bk_gpio_disable_pull(id);
     (void)bk_gpio_disable_output(id);
-    return bk_err_to_xiaotai(gpio_dev_unmap(id));
+    return gpio_err_to_xiaotai(gpio_dev_unmap(id));
 }
 
 /* GPIO task-mode IRQ dispatcher. Generation cookies invalidate stale queued

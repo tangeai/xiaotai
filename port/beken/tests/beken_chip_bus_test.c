@@ -83,6 +83,12 @@ static struct {
     gpio_isr_t gpio_isrs[64];
     gpio_int_type_t gpio_int_types[64];
     bool gpio_irq_enabled[64];
+    gpio_config_t gpio_configs[64];
+    int gpio_set_config_calls[64];
+    int gpio_disable_pull_calls[64];
+    int gpio_unmap_calls[64];
+    bk_err_t gpio_unmap_next_err;
+    bk_err_t gpio_set_config_next_err;
 
     int pwm_init_calls;
     int pwm_stop_calls;
@@ -287,10 +293,40 @@ bk_err_t bk_qspi_command(qspi_id_t id, const qspi_cmd_t *cmd)
     return BK_OK;
 }
 
-bk_err_t gpio_dev_unmap(gpio_id_t id) { (void)id; return BK_OK; }
+bk_err_t gpio_dev_unmap(gpio_id_t id)
+{
+    if (m.gpio_unmap_next_err != BK_OK) {
+        const bk_err_t rc = m.gpio_unmap_next_err;
+        m.gpio_unmap_next_err = BK_OK;
+        return rc;
+    }
+    if (id < 64U) ++m.gpio_unmap_calls[id];
+    return BK_OK;
+}
 bk_err_t bk_gpio_enable_output(gpio_id_t id) { (void)id; return BK_OK; }
 bk_err_t bk_gpio_disable_output(gpio_id_t id) { (void)id; return BK_OK; }
 bk_err_t bk_gpio_enable_input(gpio_id_t id) { (void)id; return BK_OK; }
+bk_err_t bk_gpio_disable_pull(gpio_id_t id)
+{
+    if (id < 64U) {
+        ++m.gpio_disable_pull_calls[id];
+        m.gpio_configs[id].pull_mode = GPIO_PULL_DISABLE;
+    }
+    return BK_OK;
+}
+bk_err_t bk_gpio_set_config(gpio_id_t id, const gpio_config_t *config)
+{
+    if (m.gpio_set_config_next_err != BK_OK) {
+        const bk_err_t rc = m.gpio_set_config_next_err;
+        m.gpio_set_config_next_err = BK_OK;
+        return rc;
+    }
+    if (id < 64U && config) {
+        ++m.gpio_set_config_calls[id];
+        m.gpio_configs[id] = *config;
+    }
+    return BK_OK;
+}
 bk_err_t bk_gpio_set_output_high(gpio_id_t id) { if (id < 64U) m.gpio_levels[id] = 1U; return BK_OK; }
 bk_err_t bk_gpio_set_output_low(gpio_id_t id) { if (id < 64U) m.gpio_levels[id] = 0U; return BK_OK; }
 uint32_t bk_gpio_get_input(gpio_id_t id) { return id < 64U ? m.gpio_levels[id] : 0U; }
@@ -508,6 +544,13 @@ static void test_capabilities(void)
     assert(net != NULL);
     assert((net->features & XIAOTAI_CHIP_NETWORK_WIFI) != 0U);
     assert((net->features & XIAOTAI_CHIP_NETWORK_TLS) == 0U);
+    /* Discovery 1.3, GPIO 1.1 with XIAOTAI_GPIO_PULL, and KV_RO absent on Beken. */
+    const xiaotai_chip_cap_t *disc = xiaotai_chip_query(XIAOTAI_CHIP_DISCOVERY);
+    assert(disc != NULL && disc->major == 1U && disc->minor >= 3U);
+    const xiaotai_chip_cap_t *gpio_cap = xiaotai_chip_query(XIAOTAI_CHIP_GPIO);
+    assert(gpio_cap != NULL && chip_check_cap(gpio_cap, XIAOTAI_CHIP_GPIO, 1U) == XIAOTAI_OK);
+    assert((gpio_cap->features & XIAOTAI_GPIO_PULL) != 0U);
+    assert(xiaotai_chip_query(XIAOTAI_CHIP_KV_RO) == NULL);
     assert(xiaotai_chip_query(999U) == NULL);
 }
 
@@ -869,6 +912,71 @@ static void test_gpio_dual_edge_pwm_display_pcm_codec(void)
     assert(gpio->close(pin) == XIAOTAI_OK);
     xiaotai_signal_deinit(&s_gpio_irq_sig);
 
+    /* GPIO 1.1 input bias (NO_PULL / PULL_UP / PULL_DOWN), validation, virtual
+     * pin rejection, unavailable pin rejection, rollback, and write/IRQ rules. */
+    xiaotai_gpio_t *sent = (xiaotai_gpio_t *)(uintptr_t)0xDEADBEEFU;
+    assert(gpio->open(8U, XIAOTAI_GPIO_INPUT_PULL_UP, 1U, 100U, &sent) == XIAOTAI_ERR_INVALID_ARG &&
+           sent == (xiaotai_gpio_t *)(uintptr_t)0xDEADBEEFU);
+    assert(gpio->open(8U, XIAOTAI_GPIO_INPUT_NO_PULL, 1U, 100U, &sent) == XIAOTAI_ERR_INVALID_ARG &&
+           sent == (xiaotai_gpio_t *)(uintptr_t)0xDEADBEEFU);
+    assert(gpio->open(8U, XIAOTAI_GPIO_INPUT_PULL_DOWN, 1U, 100U, &sent) == XIAOTAI_ERR_INVALID_ARG &&
+           sent == (xiaotai_gpio_t *)(uintptr_t)0xDEADBEEFU);
+    assert(gpio->open(8U, 5U, 0U, 100U, &sent) == XIAOTAI_ERR_INVALID_ARG &&
+           sent == (xiaotai_gpio_t *)(uintptr_t)0xDEADBEEFU);
+    assert(gpio->open(0x80000000U, XIAOTAI_GPIO_INPUT_PULL_UP, 0U, 100U, &sent) == XIAOTAI_ERR_NOT_SUPPORTED &&
+           sent == (xiaotai_gpio_t *)(uintptr_t)0xDEADBEEFU);
+    assert(gpio->open(56U, XIAOTAI_GPIO_INPUT_PULL_UP, 0U, 100U, &sent) == XIAOTAI_ERR_NOT_SUPPORTED &&
+           sent == (xiaotai_gpio_t *)(uintptr_t)0xDEADBEEFU);
+    assert(gpio->open(56U, XIAOTAI_GPIO_INPUT, 0U, 100U, &sent) == XIAOTAI_ERR_NOT_FOUND &&
+           sent == (xiaotai_gpio_t *)(uintptr_t)0xDEADBEEFU);
+
+    /* Unavailable pin (BK_ERR_GPIO_CHAN_ID) and config failure rollback cleanly. */
+    m.gpio_unmap_next_err = BK_ERR_GPIO_CHAN_ID;
+    assert(gpio->open(9U, XIAOTAI_GPIO_INPUT_PULL_UP, 0U, 100U, &sent) == XIAOTAI_ERR_NOT_SUPPORTED &&
+           sent == (xiaotai_gpio_t *)(uintptr_t)0xDEADBEEFU);
+    const int unmap_before = m.gpio_unmap_calls[9];
+    m.gpio_set_config_next_err = BK_ERR_GPIO_INVALID_MODE;
+    assert(gpio->open(9U, XIAOTAI_GPIO_INPUT_PULL_DOWN, 0U, 100U, &sent) == XIAOTAI_ERR_NOT_SUPPORTED &&
+           sent == (xiaotai_gpio_t *)(uintptr_t)0xDEADBEEFU);
+    /* Rollback calls gpio_dev_unmap twice (initial + rollback) and frees reservation. */
+    assert(m.gpio_unmap_calls[9] == unmap_before + 2);
+
+    /* NO_PULL, PULL_UP, PULL_DOWN configure io_mode/pull_mode/func_mode together. */
+    static const struct { uint32_t dir; gpio_pull_mode_t pull; } pull_cases[] = {
+        {XIAOTAI_GPIO_INPUT_NO_PULL, GPIO_PULL_DISABLE},
+        {XIAOTAI_GPIO_INPUT_PULL_UP, GPIO_PULL_UP_EN},
+        {XIAOTAI_GPIO_INPUT_PULL_DOWN, GPIO_PULL_DOWN_EN},
+    };
+    for (size_t i = 0U; i < sizeof(pull_cases) / sizeof(pull_cases[0]); ++i) {
+        xiaotai_gpio_t *p = NULL;
+        assert(gpio->open(9U, pull_cases[i].dir, 0U, 100U, &p) == XIAOTAI_OK && p != NULL);
+        assert(m.gpio_configs[9].io_mode == GPIO_INPUT_ENABLE);
+        assert(m.gpio_configs[9].pull_mode == pull_cases[i].pull);
+        assert(m.gpio_configs[9].func_mode == GPIO_SECOND_FUNC_DISABLE);
+        assert(gpio->write(p, 1U, 0U) == XIAOTAI_ERR_INVALID_STATE);
+        uint32_t lvl = 2U;
+        m.gpio_levels[9] = 1U;
+        assert(gpio->read(p, &lvl, 0U) == XIAOTAI_OK && lvl == 1U);
+        const int dis_before = m.gpio_disable_pull_calls[9];
+        assert(gpio->close(p) == XIAOTAI_OK);
+        assert(m.gpio_disable_pull_calls[9] == dis_before + 1);
+    }
+
+    /* Pull-up input supports TASK edge subscription. */
+    assert(xiaotai_signal_init(&s_gpio_irq_sig) == XIAOTAI_OK);
+    atomic_store(&s_gpio_irq_hits, 0);
+    m.gpio_levels[10] = 1U;
+    xiaotai_gpio_t *btn = NULL;
+    assert(gpio->open(10U, XIAOTAI_GPIO_INPUT_PULL_UP, 0U, 100U, &btn) == XIAOTAI_OK && btn != NULL);
+    assert(gpio->subscribe(btn, XIAOTAI_GPIO_FALLING, XIAOTAI_GPIO_TASK, test_gpio_irq_cb, NULL) == XIAOTAI_OK);
+    m.gpio_levels[10] = 0U;
+    m.gpio_isrs[10](10U);
+    assert(xiaotai_signal_take(&s_gpio_irq_sig, 1000U));
+    assert(atomic_load(&s_gpio_irq_hits) == 1 && atomic_load(&s_gpio_last_level) == 0U);
+    assert(gpio->unsubscribe(btn, 100U) == XIAOTAI_OK);
+    assert(gpio->close(btn) == XIAOTAI_OK);
+    xiaotai_signal_deinit(&s_gpio_irq_sig);
+
     /* PWM quantization + non-endpoint rejection. */
     const xiaotai_pwm_ops_t *pwm = (const xiaotai_pwm_ops_t *)xiaotai_chip_query(XIAOTAI_CHIP_PWM)->ops;
     xiaotai_pwm_t *ch = NULL;
@@ -877,7 +985,9 @@ static void test_gpio_dual_edge_pwm_display_pcm_codec(void)
     assert(pwm->set(ch, 1000U, 500000U, &actual_hz, &actual_ppm) == XIAOTAI_OK);
     assert(actual_hz == 1000U && actual_ppm == 500000U);
     assert(pwm->set(ch, 40000U, 1U, &actual_hz, &actual_ppm) == XIAOTAI_ERR_NOT_SUPPORTED);
+    m.gpio_levels[25] = 1U;
     assert(pwm->close(ch) == XIAOTAI_OK);
+    assert(m.gpio_levels[25] == 0U); /* bus_wave_stop drives LOW per chip-interface.md:105 */
 
     /* Display: overflow rejection, stride rejection, and strided REGION packing. */
     const xiaotai_stream_ops_t *disp = (const xiaotai_stream_ops_t *)xiaotai_chip_query(XIAOTAI_CHIP_DISPLAY)->ops;

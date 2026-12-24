@@ -1,0 +1,685 @@
+// SPDX-License-Identifier: MIT
+/* Host unit tests for port/esp-idf/pins_idf.c (GPIO 1.1 input pull bias +
+ * rollback + PWM bus_wave_stop LOW invariant) and port/esp-idf/kv_ro_idf.c
+ * (XIAOTAI_CHIP_KV_RO read-only named NVS partition query). */
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+#include <assert.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "bus_idf.h"
+#include "bus_internal.h"
+#include "chip_suite.h"
+#include "driver/gpio.h"
+#include "driver/ledc.h"
+#include "esp_timer.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
+#include "nvs.h"
+#include "nvs_flash.h"
+#include "xiaotai/port/gpio.h"
+#include "xiaotai/port/kv_ro.h"
+#include "xiaotai/port/os.h"
+#include "xiaotai/port/pwm.h"
+
+/* ----------------------------------------------------- unused bus_idf hooks */
+
+int bus_i2c_start(uint32_t p) { (void)p; return XIAOTAI_OK; }
+int bus_i2c_stop(uint32_t p) { (void)p; return XIAOTAI_OK; }
+int bus_i2c_io(xiaotai_i2c_t *d, uint32_t a, const uint8_t *t, uint32_t n,
+               uint8_t *r, uint32_t m, bus_budget b)
+{
+    (void)d; (void)a; (void)t; (void)n; (void)r; (void)m; (void)b;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+int bus_spi_add(xiaotai_spi_t *d, bool f) { (void)d; (void)f; return XIAOTAI_ERR_NOT_SUPPORTED; }
+int bus_spi_remove(xiaotai_spi_t *d, bool l) { (void)d; (void)l; return XIAOTAI_OK; }
+int bus_spi_io(xiaotai_spi_t *d, const xiaotai_spi_segment_t *s, uint32_t c, bus_budget b)
+{
+    (void)d; (void)s; (void)c; (void)b;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+
+/* ----------------------------------------------------- mock IDF GPIO / LEDC */
+
+static struct {
+    gpio_config_t last_cfg[64];
+    int config_calls[64];
+    int reset_calls[64];
+    uint32_t level[64];
+    esp_err_t next_config_err;
+    esp_err_t next_set_level_err;
+    gpio_int_type_t intr_type[64];
+    gpio_isr_t isr_fn[64];
+    void *isr_arg[64];
+    int isr_service_calls;
+} s_gpio;
+
+esp_err_t gpio_config(const gpio_config_t *cfg)
+{
+    assert(cfg != NULL);
+    if (s_gpio.next_config_err != ESP_OK) {
+        esp_err_t rc = s_gpio.next_config_err;
+        s_gpio.next_config_err = ESP_OK;
+        return rc;
+    }
+    for (int i = 0; i < 64; ++i) {
+        if (cfg->pin_bit_mask & (UINT64_C(1) << i)) {
+            s_gpio.last_cfg[i] = *cfg;
+            ++s_gpio.config_calls[i];
+        }
+    }
+    return ESP_OK;
+}
+
+esp_err_t gpio_reset_pin(gpio_num_t gpio_num)
+{
+    assert(gpio_num >= 0 && gpio_num < 64);
+    ++s_gpio.reset_calls[gpio_num];
+    s_gpio.level[gpio_num] = 0U;
+    return ESP_OK;
+}
+
+esp_err_t gpio_set_level(gpio_num_t gpio_num, uint32_t level)
+{
+    assert(gpio_num >= 0 && gpio_num < 64);
+    if (s_gpio.next_set_level_err != ESP_OK) {
+        esp_err_t rc = s_gpio.next_set_level_err;
+        s_gpio.next_set_level_err = ESP_OK;
+        return rc;
+    }
+    s_gpio.level[gpio_num] = level;
+    return ESP_OK;
+}
+
+int gpio_get_level(gpio_num_t gpio_num)
+{
+    assert(gpio_num >= 0 && gpio_num < 64);
+    return (int)s_gpio.level[gpio_num];
+}
+
+esp_err_t gpio_set_intr_type(gpio_num_t gpio_num, gpio_int_type_t intr_type)
+{
+    assert(gpio_num >= 0 && gpio_num < 64);
+    s_gpio.intr_type[gpio_num] = intr_type;
+    return ESP_OK;
+}
+
+esp_err_t gpio_install_isr_service(int intr_alloc_flags)
+{
+    (void)intr_alloc_flags;
+    ++s_gpio.isr_service_calls;
+    return ESP_OK;
+}
+
+esp_err_t gpio_isr_handler_add(gpio_num_t gpio_num, gpio_isr_t isr_handler, void *args)
+{
+    assert(gpio_num >= 0 && gpio_num < 64);
+    s_gpio.isr_fn[gpio_num] = isr_handler;
+    s_gpio.isr_arg[gpio_num] = args;
+    return ESP_OK;
+}
+
+esp_err_t gpio_isr_handler_remove(gpio_num_t gpio_num)
+{
+    assert(gpio_num >= 0 && gpio_num < 64);
+    s_gpio.isr_fn[gpio_num] = NULL;
+    s_gpio.isr_arg[gpio_num] = NULL;
+    return ESP_OK;
+}
+
+esp_err_t ledc_timer_pause(ledc_mode_t m, uint32_t t) { (void)m; (void)t; return ESP_OK; }
+esp_err_t ledc_timer_config(const ledc_timer_config_t *c) { (void)c; return ESP_OK; }
+esp_err_t ledc_channel_config(const ledc_channel_config_t *c) { (void)c; return ESP_OK; }
+esp_err_t ledc_stop(ledc_mode_t m, uint32_t ch, uint32_t lvl) { (void)m; (void)ch; (void)lvl; return ESP_OK; }
+uint32_t ledc_get_freq(ledc_mode_t m, uint32_t t) { (void)m; (void)t; return 1000U; }
+
+int64_t esp_timer_get_time(void) { return xiaotai_time_us(); }
+
+/* Minimal FreeRTOS queue/task stubs for pins_idf.c IRQ dispatcher */
+static xiaotai_queue_t s_mock_queue;
+static atomic_bool s_mock_stop;
+QueueHandle_t xQueueCreate(UBaseType_t length, UBaseType_t item_size)
+{
+    if (xiaotai_queue_init(&s_mock_queue, length, item_size, XIAOTAI_MEM_INTERNAL) != XIAOTAI_OK) {
+        return NULL;
+    }
+    return &s_mock_queue;
+}
+void vQueueDelete(QueueHandle_t q)
+{
+    if (q) xiaotai_queue_deinit((xiaotai_queue_t *)q);
+}
+BaseType_t xQueueSendFromISR(QueueHandle_t q, const void *item, BaseType_t *woken)
+{
+    if (woken) *woken = pdFALSE;
+    return xiaotai_queue_send((xiaotai_queue_t *)q, item, 0U) ? pdTRUE : pdFALSE;
+}
+BaseType_t xQueueReceive(QueueHandle_t q, void *buf, TickType_t wait)
+{
+    while (!atomic_load(&s_mock_stop)) {
+        if (xiaotai_queue_receive((xiaotai_queue_t *)q, buf, wait == portMAX_DELAY ? 10U : wait)) {
+            return pdTRUE;
+        }
+        if (wait != portMAX_DELAY) return pdFALSE;
+    }
+    return pdFALSE;
+}
+static pthread_t s_irq_thread;
+static bool s_irq_thread_started;
+typedef struct { TaskFunction_t fn; void *arg; } task_wrap_t;
+static task_wrap_t s_task_wrap;
+static void *task_trampoline(void *p)
+{
+    task_wrap_t *w = (task_wrap_t *)p;
+    (void)w;
+    /* Run deliver loop only while not stopping; tests invoke ISR synchronously if needed. */
+    while (!atomic_load(&s_mock_stop)) xiaotai_delay_ms(5U);
+    return NULL;
+}
+BaseType_t xTaskCreate(TaskFunction_t fn, const char *name, uint32_t stack, void *arg,
+                       UBaseType_t prio, TaskHandle_t *out)
+{
+    (void)name; (void)stack; (void)prio;
+    s_task_wrap = (task_wrap_t){fn, arg};
+    if (pthread_create(&s_irq_thread, NULL, task_trampoline, &s_task_wrap) != 0) return pdFALSE;
+    s_irq_thread_started = true;
+    if (out) *out = &s_irq_thread;
+    return pdPASS;
+}
+
+/* ----------------------------------------------------- mock IDF NVS */
+
+typedef struct {
+    bool present;
+    bool initialized;
+    int init_calls;
+    int deinit_calls;
+    int erase_calls;
+    char name[32];
+} mock_part_t;
+
+typedef struct {
+    bool used;
+    bool is_non_str;
+    char part[32];
+    char space[32];
+    char key[32];
+    char value[2100];
+    size_t len; /* stored length including NUL */
+} mock_nvs_entry_t;
+
+typedef struct {
+    bool open;
+    char part[32];
+    char space[32];
+} mock_nvs_handle_t;
+
+static struct {
+    mock_part_t parts[4];
+    mock_nvs_entry_t entries[16];
+    mock_nvs_handle_t handles[8];
+    int open_calls;
+    int open_rw_calls;
+    int close_calls;
+    esp_err_t next_init_err;
+    esp_err_t next_get_second_err;
+    bool corrupt_second_read_buf;
+    bool drop_nul_on_second_read;
+    atomic_bool hold_in_get;
+    atomic_bool in_get;
+} s_nvs;
+
+static mock_part_t *find_part(const char *name)
+{
+    for (int i = 0; i < 4; ++i) {
+        if (s_nvs.parts[i].present && strcmp(s_nvs.parts[i].name, name) == 0) {
+            return &s_nvs.parts[i];
+        }
+    }
+    return NULL;
+}
+
+static bool any_part_inited(void)
+{
+    for (int i = 0; i < 4; ++i) {
+        if (s_nvs.parts[i].present && s_nvs.parts[i].initialized) return true;
+    }
+    return false;
+}
+
+esp_err_t nvs_flash_init_partition(const char *partition_label)
+{
+    assert(partition_label != NULL);
+    if (s_nvs.next_init_err != ESP_OK) {
+        esp_err_t rc = s_nvs.next_init_err;
+        s_nvs.next_init_err = ESP_OK;
+        return rc;
+    }
+    mock_part_t *p = find_part(partition_label);
+    if (!p) return ESP_ERR_NOT_FOUND;
+    ++p->init_calls;
+    p->initialized = true;
+    return ESP_OK;
+}
+
+esp_err_t nvs_flash_deinit_partition(const char *partition_label)
+{
+    assert(partition_label != NULL);
+    mock_part_t *p = find_part(partition_label);
+    if (!p || !p->initialized) return ESP_ERR_NVS_NOT_INITIALIZED;
+    ++p->deinit_calls;
+    p->initialized = false;
+    return ESP_OK;
+}
+
+esp_err_t nvs_flash_erase_partition(const char *part_name)
+{
+    mock_part_t *p = find_part(part_name);
+    if (p) ++p->erase_calls;
+    /* KV_RO must NEVER erase any partition. */
+    assert(0 && "kv_ro must never call nvs_flash_erase_partition");
+    return ESP_OK;
+}
+
+esp_err_t nvs_open_from_partition(const char *part_name, const char *namespace_name,
+                                  nvs_open_mode_t open_mode, nvs_handle_t *out_handle)
+{
+    assert(part_name && namespace_name && out_handle);
+    ++s_nvs.open_calls;
+    if (open_mode != NVS_READONLY) {
+        ++s_nvs.open_rw_calls;
+        assert(0 && "kv_ro must only open NVS_READONLY");
+    }
+    if (!any_part_inited()) return ESP_ERR_NVS_NOT_INITIALIZED;
+    mock_part_t *p = find_part(part_name);
+    if (!p || !p->initialized) return ESP_ERR_NVS_PART_NOT_FOUND;
+
+    bool ns_exists = false;
+    for (int i = 0; i < 16; ++i) {
+        if (s_nvs.entries[i].used &&
+            strcmp(s_nvs.entries[i].part, part_name) == 0 &&
+            strcmp(s_nvs.entries[i].space, namespace_name) == 0) {
+            ns_exists = true;
+            break;
+        }
+    }
+    if (!ns_exists) return ESP_ERR_NVS_NOT_FOUND;
+
+    for (int i = 0; i < 8; ++i) {
+        if (!s_nvs.handles[i].open) {
+            s_nvs.handles[i].open = true;
+            strcpy(s_nvs.handles[i].part, part_name);
+            strcpy(s_nvs.handles[i].space, namespace_name);
+            *out_handle = (nvs_handle_t)(i + 1);
+            return ESP_OK;
+        }
+    }
+    return ESP_ERR_NO_MEM;
+}
+
+esp_err_t nvs_get_str(nvs_handle_t handle, const char *key, char *out_value, size_t *length)
+{
+    assert(handle >= 1 && handle <= 8 && s_nvs.handles[handle - 1].open && key && length);
+    const mock_nvs_handle_t *h = &s_nvs.handles[handle - 1];
+    if (out_value != NULL) {
+        atomic_store(&s_nvs.in_get, true);
+        while (atomic_load(&s_nvs.hold_in_get)) xiaotai_delay_ms(1U);
+        atomic_store(&s_nvs.in_get, false);
+        if (s_nvs.corrupt_second_read_buf && *length > 0U) {
+            /* Simulate flash read writing partial/corrupt data before failing CRC. */
+            memset(out_value, 'X', *length);
+            s_nvs.corrupt_second_read_buf = false;
+        }
+        if (s_nvs.next_get_second_err != ESP_OK) {
+            esp_err_t rc = s_nvs.next_get_second_err;
+            s_nvs.next_get_second_err = ESP_OK;
+            return rc;
+        }
+    }
+    for (int i = 0; i < 16; ++i) {
+        const mock_nvs_entry_t *e = &s_nvs.entries[i];
+        if (!e->used) continue;
+        if (strcmp(e->part, h->part) != 0 || strcmp(e->space, h->space) != 0 || strcmp(e->key, key) != 0) {
+            continue;
+        }
+        if (e->is_non_str) return ESP_ERR_NVS_TYPE_MISMATCH;
+        if (!out_value) {
+            *length = e->len;
+            return ESP_OK;
+        }
+        if (*length < e->len) {
+            *length = e->len;
+            return ESP_ERR_NVS_INVALID_LENGTH;
+        }
+        memcpy(out_value, e->value, e->len);
+        if (s_nvs.drop_nul_on_second_read && e->len > 0U) {
+            out_value[e->len - 1U] = '!';
+            s_nvs.drop_nul_on_second_read = false;
+        }
+        *length = e->len;
+        return ESP_OK;
+    }
+    return ESP_ERR_NVS_NOT_FOUND;
+}
+
+void nvs_close(nvs_handle_t handle)
+{
+    assert(handle >= 1 && handle <= 8 && s_nvs.handles[handle - 1].open);
+    s_nvs.handles[handle - 1].open = false;
+    ++s_nvs.close_calls;
+}
+
+/* ----------------------------------------------------- tests */
+
+static int s_vpin_configure_calls;
+static xiaotai_err_t vpin_cfg(void *ctx, uint32_t off, uint32_t dir, uint32_t init, uint32_t ms)
+{
+    (void)ctx; (void)off; (void)dir; (void)init; (void)ms;
+    ++s_vpin_configure_calls;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t vpin_read(void *ctx, uint32_t off, uint32_t *lvl, uint32_t ms)
+{
+    (void)ctx; (void)off; (void)ms; *lvl = 0U; return XIAOTAI_OK;
+}
+static xiaotai_err_t vpin_write(void *ctx, uint32_t off, uint32_t lvl, uint32_t ms)
+{
+    (void)ctx; (void)off; (void)lvl; (void)ms; return XIAOTAI_OK;
+}
+
+static void dummy_irq(void *ctx, uint32_t lvl, uint64_t ts)
+{
+    (void)ctx; (void)lvl; (void)ts;
+}
+
+static void test_idf_gpio_pull(void)
+{
+    const xiaotai_chip_cap_t *disc = xiaotai_chip_query(XIAOTAI_CHIP_DISCOVERY);
+    assert(disc && disc->major == 1U && disc->minor >= 3U);
+
+    const xiaotai_chip_cap_t *gcap = xiaotai_chip_query(XIAOTAI_CHIP_GPIO);
+    assert(gcap && chip_check_cap(gcap, XIAOTAI_CHIP_GPIO, 1U) == XIAOTAI_OK);
+    assert((gcap->features & XIAOTAI_GPIO_PULL) != 0U);
+    const xiaotai_gpio_ops_t *gpio = (const xiaotai_gpio_ops_t *)gcap->ops;
+
+    xiaotai_gpio_t *sent = (xiaotai_gpio_t *)(uintptr_t)0xCAFEBABEU;
+    /* Invalid initial or unknown direction -> INVALID_ARG, handle untouched. */
+    assert(gpio->open(5U, XIAOTAI_GPIO_INPUT_NO_PULL, 1U, 100U, &sent) == XIAOTAI_ERR_INVALID_ARG &&
+           sent == (xiaotai_gpio_t *)(uintptr_t)0xCAFEBABEU);
+    assert(gpio->open(5U, XIAOTAI_GPIO_INPUT_PULL_UP, 1U, 100U, &sent) == XIAOTAI_ERR_INVALID_ARG &&
+           sent == (xiaotai_gpio_t *)(uintptr_t)0xCAFEBABEU);
+    assert(gpio->open(5U, XIAOTAI_GPIO_INPUT_PULL_DOWN, 1U, 100U, &sent) == XIAOTAI_ERR_INVALID_ARG &&
+           sent == (xiaotai_gpio_t *)(uintptr_t)0xCAFEBABEU);
+    assert(gpio->open(5U, 5U, 0U, 100U, &sent) == XIAOTAI_ERR_INVALID_ARG &&
+           sent == (xiaotai_gpio_t *)(uintptr_t)0xCAFEBABEU);
+    assert(gpio->open(5U, XIAOTAI_GPIO_INPUT_PULL_UP, 0U, 100U, NULL) == XIAOTAI_ERR_INVALID_ARG);
+
+    /* Virtual pin (bound) rejects pull modes with NOT_SUPPORTED without invoking provider. */
+    xiaotai_gpio_provider_t prov = {sizeof(prov), NULL, vpin_cfg, vpin_read, vpin_write};
+    xiaotai_gpio_binding_t *bind = NULL;
+    assert(gpio->bind(0x80000000U, 4U, &prov, &bind) == XIAOTAI_OK && bind != NULL);
+    assert(gpio->open(0x80000000U, XIAOTAI_GPIO_INPUT_NO_PULL, 0U, 100U, &sent) == XIAOTAI_ERR_NOT_SUPPORTED);
+    assert(gpio->open(0x80000000U, XIAOTAI_GPIO_INPUT_PULL_UP, 0U, 100U, &sent) == XIAOTAI_ERR_NOT_SUPPORTED);
+    assert(gpio->open(0x80000000U, XIAOTAI_GPIO_INPUT_PULL_DOWN, 0U, 100U, &sent) == XIAOTAI_ERR_NOT_SUPPORTED);
+    assert(sent == (xiaotai_gpio_t *)(uintptr_t)0xCAFEBABEU && s_vpin_configure_calls == 0);
+    assert(gpio->unbind(bind, 100U) == XIAOTAI_OK);
+
+    /* Input-only pin (GPIO 35: valid GPIO, NOT valid output GPIO):
+     * - Plain INPUT and INPUT_NO_PULL succeed.
+     * - PULL_UP and PULL_DOWN return NOT_SUPPORTED without calling gpio_config or acquiring handle.
+     * - OUTPUT retains v1.0 NOT_FOUND. */
+    assert(gpio->open(35U, XIAOTAI_GPIO_OUTPUT, 0U, 100U, &sent) == XIAOTAI_ERR_NOT_FOUND);
+    const int cfg_before_35 = s_gpio.config_calls[35];
+    assert(gpio->open(35U, XIAOTAI_GPIO_INPUT_PULL_UP, 0U, 100U, &sent) == XIAOTAI_ERR_NOT_SUPPORTED);
+    assert(gpio->open(35U, XIAOTAI_GPIO_INPUT_PULL_DOWN, 0U, 100U, &sent) == XIAOTAI_ERR_NOT_SUPPORTED);
+    assert(s_gpio.config_calls[35] == cfg_before_35 && sent == (xiaotai_gpio_t *)(uintptr_t)0xCAFEBABEU);
+    xiaotai_gpio_t *in_only = NULL;
+    assert(gpio->open(35U, XIAOTAI_GPIO_INPUT_NO_PULL, 0U, 100U, &in_only) == XIAOTAI_OK && in_only != NULL);
+    assert(s_gpio.last_cfg[35].mode == GPIO_MODE_INPUT &&
+           s_gpio.last_cfg[35].pull_up_en == GPIO_PULLUP_DISABLE &&
+           s_gpio.last_cfg[35].pull_down_en == GPIO_PULLDOWN_DISABLE);
+    assert(gpio->close(in_only) == XIAOTAI_OK);
+
+    /* Invalid native pin (GPIO 45): NOT_SUPPORTED for pull, NOT_FOUND for plain INPUT. */
+    assert(gpio->open(45U, XIAOTAI_GPIO_INPUT_PULL_UP, 0U, 100U, &sent) == XIAOTAI_ERR_NOT_SUPPORTED);
+    assert(gpio->open(45U, XIAOTAI_GPIO_INPUT, 0U, 100U, &sent) == XIAOTAI_ERR_NOT_FOUND);
+
+    /* Hardware gpio_config failure rolls back cleanly (resets pin & releases reservation). */
+    s_gpio.next_config_err = ESP_FAIL;
+    const int resets_before = s_gpio.reset_calls[6];
+    assert(gpio->open(6U, XIAOTAI_GPIO_INPUT_PULL_UP, 0U, 100U, &sent) == XIAOTAI_FAIL &&
+           sent == (xiaotai_gpio_t *)(uintptr_t)0xCAFEBABEU);
+    assert(s_gpio.reset_calls[6] == resets_before + 1);
+
+    /* NO_PULL, PULL_UP, PULL_DOWN configure exact gpio_config_t fields, disallow write, allow read. */
+    static const struct {
+        uint32_t dir;
+        gpio_pullup_t pu;
+        gpio_pulldown_t pd;
+    } cases[] = {
+        {XIAOTAI_GPIO_INPUT_NO_PULL, GPIO_PULLUP_DISABLE, GPIO_PULLDOWN_DISABLE},
+        {XIAOTAI_GPIO_INPUT_PULL_UP, GPIO_PULLUP_ENABLE, GPIO_PULLDOWN_DISABLE},
+        {XIAOTAI_GPIO_INPUT_PULL_DOWN, GPIO_PULLUP_DISABLE, GPIO_PULLDOWN_ENABLE},
+    };
+    for (size_t i = 0U; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        xiaotai_gpio_t *h = NULL;
+        assert(gpio->open(6U, cases[i].dir, 0U, 100U, &h) == XIAOTAI_OK && h != NULL);
+        assert(s_gpio.last_cfg[6].pin_bit_mask == (UINT64_C(1) << 6));
+        assert(s_gpio.last_cfg[6].mode == GPIO_MODE_INPUT);
+        assert(s_gpio.last_cfg[6].pull_up_en == cases[i].pu);
+        assert(s_gpio.last_cfg[6].pull_down_en == cases[i].pd);
+        assert(s_gpio.last_cfg[6].intr_type == GPIO_INTR_DISABLE);
+        assert(gpio->write(h, 1U, 0U) == XIAOTAI_ERR_INVALID_STATE);
+        s_gpio.level[6] = 1U;
+        uint32_t lvl = 0U;
+        assert(gpio->read(h, &lvl, 0U) == XIAOTAI_OK && lvl == 1U);
+        assert(gpio->close(h) == XIAOTAI_OK);
+    }
+
+    /* Pull-up input supports TASK IRQ subscribe/unsubscribe. */
+    xiaotai_gpio_t *btn = NULL;
+    assert(gpio->open(7U, XIAOTAI_GPIO_INPUT_PULL_UP, 0U, 100U, &btn) == XIAOTAI_OK && btn != NULL);
+    assert(gpio->subscribe(btn, XIAOTAI_GPIO_FALLING, XIAOTAI_GPIO_TASK, dummy_irq, NULL) == XIAOTAI_OK);
+    assert(s_gpio.intr_type[7] == GPIO_INTR_NEGEDGE && s_gpio.isr_fn[7] != NULL);
+    assert(gpio->unsubscribe(btn, 100U) == XIAOTAI_OK);
+    assert(gpio->close(btn) == XIAOTAI_OK);
+
+    /* Plain INPUT preserves v1.0 default behavior. */
+    xiaotai_gpio_t *plain = NULL;
+    assert(gpio->open(8U, XIAOTAI_GPIO_INPUT, 0U, 100U, &plain) == XIAOTAI_OK && plain != NULL);
+    assert(s_gpio.last_cfg[8].mode == GPIO_MODE_INPUT &&
+           s_gpio.last_cfg[8].pull_up_en == GPIO_PULLUP_DISABLE &&
+           s_gpio.last_cfg[8].pull_down_en == GPIO_PULLDOWN_DISABLE);
+    assert(gpio->close(plain) == XIAOTAI_OK);
+
+    /* PWM bus_wave_stop still drives pin LOW (docs/framework/chip-interface.md:105). */
+    const xiaotai_pwm_ops_t *pwm = (const xiaotai_pwm_ops_t *)xiaotai_chip_query(XIAOTAI_CHIP_PWM)->ops;
+    xiaotai_pwm_t *ch = NULL;
+    uint32_t hz = 0U, ppm = 0U;
+    s_gpio.level[12] = 1U;
+    assert(pwm->open(12U, &ch) == XIAOTAI_OK && ch != NULL);
+    assert(s_gpio.level[12] == 0U);
+    assert(pwm->set(ch, 1000U, 500000U, &hz, &ppm) == XIAOTAI_OK);
+    s_gpio.level[12] = 1U;
+    assert(pwm->close(ch) == XIAOTAI_OK);
+    assert(s_gpio.level[12] == 0U && s_gpio.last_cfg[12].mode == GPIO_MODE_INPUT_OUTPUT);
+}
+
+typedef struct {
+    const xiaotai_kv_ro_ops_t *ops;
+    xiaotai_err_t result;
+    char out[32];
+} kvro_worker_t;
+
+static void *kvro_hold_worker(void *arg)
+{
+    kvro_worker_t *w = (kvro_worker_t *)arg;
+    w->result = w->ops->get_str("launcher", "wifi", "ssid", w->out, sizeof(w->out), 2000U);
+    return NULL;
+}
+
+static void add_entry(int idx, const char *part, const char *space, const char *key,
+                      const char *val, bool non_str)
+{
+    s_nvs.entries[idx].used = true;
+    s_nvs.entries[idx].is_non_str = non_str;
+    strcpy(s_nvs.entries[idx].part, part);
+    strcpy(s_nvs.entries[idx].space, space);
+    strcpy(s_nvs.entries[idx].key, key);
+    const size_t n = strlen(val) + 1U;
+    memcpy(s_nvs.entries[idx].value, val, n);
+    s_nvs.entries[idx].len = n;
+}
+
+static void test_idf_kv_ro(void)
+{
+    memset(&s_nvs, 0, sizeof(s_nvs));
+
+    /* Default "nvs" is ALREADY initialized; "launcher" and "factory" are uninitialized. */
+    s_nvs.parts[0] = (mock_part_t){.present = true, .initialized = true, .name = "nvs"};
+    s_nvs.parts[1] = (mock_part_t){.present = true, .initialized = false, .name = "launcher"};
+    s_nvs.parts[2] = (mock_part_t){.present = true, .initialized = false, .name = "factory"};
+
+    add_entry(0, "nvs", "wifi", "ssid", "DefaultSsidShouldNeverLeak", false);
+    add_entry(1, "launcher", "wifi", "ssid", "LauncherNet", false);
+    add_entry(2, "launcher", "wifi", "empty", "", false);
+    add_entry(3, "launcher", "wifi", "numkey", "123", true);
+    add_entry(4, "factory", "wifi", "ssid", "FactoryNet", false);
+
+    /* Large entry (> 128 B stack buffer, == BUS_KV_RO_LIMIT == 2048 B) and oversized (2049 B). */
+    char max_str[BUS_KV_RO_LIMIT];
+    memset(max_str, 'M', BUS_KV_RO_LIMIT - 1U);
+    max_str[BUS_KV_RO_LIMIT - 1U] = '\0';
+    add_entry(5, "factory", "prov", "maxstr", max_str, false);
+
+    char over_str[BUS_KV_RO_LIMIT + 1U];
+    memset(over_str, 'O', BUS_KV_RO_LIMIT);
+    over_str[BUS_KV_RO_LIMIT] = '\0';
+    add_entry(6, "factory", "prov", "over", over_str, false);
+
+    const xiaotai_chip_cap_t *cap = xiaotai_chip_query(XIAOTAI_CHIP_KV_RO);
+    assert(cap != NULL && chip_check_cap(cap, XIAOTAI_CHIP_KV_RO, 0U) == XIAOTAI_OK);
+    assert(cap->features == 0U && cap->limit == BUS_KV_RO_LIMIT);
+    const xiaotai_kv_ro_ops_t *kv = (const xiaotai_kv_ro_ops_t *)cap->ops;
+
+    /* 1. Argument validation leaves out unchanged. */
+    char buf[64];
+    memset(buf, 0x5A, sizeof(buf));
+    char expected_untouched[64];
+    memset(expected_untouched, 0x5A, sizeof(expected_untouched));
+
+    assert(kv->get_str(NULL, "wifi", "ssid", buf, sizeof(buf), 100U) == XIAOTAI_ERR_INVALID_ARG);
+    assert(kv->get_str("launcher", NULL, "ssid", buf, sizeof(buf), 100U) == XIAOTAI_ERR_INVALID_ARG);
+    assert(kv->get_str("launcher", "wifi", NULL, buf, sizeof(buf), 100U) == XIAOTAI_ERR_INVALID_ARG);
+    assert(kv->get_str("launcher", "wifi", "ssid", NULL, sizeof(buf), 100U) == XIAOTAI_ERR_INVALID_ARG);
+    assert(kv->get_str("launcher", "wifi", "ssid", buf, 0U, 100U) == XIAOTAI_ERR_INVALID_ARG);
+    assert(kv->get_str("", "wifi", "ssid", buf, sizeof(buf), 100U) == XIAOTAI_ERR_INVALID_ARG);
+    assert(kv->get_str("launcher", "", "ssid", buf, sizeof(buf), 100U) == XIAOTAI_ERR_INVALID_ARG);
+    assert(kv->get_str("launcher", "wifi", "", buf, sizeof(buf), 100U) == XIAOTAI_ERR_INVALID_ARG);
+    assert(kv->get_str("12345678901234567", "wifi", "ssid", buf, sizeof(buf), 100U) == XIAOTAI_ERR_INVALID_ARG);
+    assert(kv->get_str("launcher", "1234567890123456", "ssid", buf, sizeof(buf), 100U) == XIAOTAI_ERR_INVALID_ARG);
+    assert(kv->get_str("launcher", "wifi", "1234567890123456", buf, sizeof(buf), 100U) == XIAOTAI_ERR_INVALID_ARG);
+    assert(memcmp(buf, expected_untouched, sizeof(buf)) == 0);
+    assert(s_nvs.open_calls == 0);
+
+    /* 2. Reading uninitialized named partition initializes, reads NVS_READONLY, closes, and deinits. */
+    assert(kv->get_str("launcher", "wifi", "ssid", buf, sizeof(buf), 100U) == XIAOTAI_OK);
+    assert(strcmp(buf, "LauncherNet") == 0);
+    assert(s_nvs.parts[1].init_calls == 1 && s_nvs.parts[1].deinit_calls == 1 && !s_nvs.parts[1].initialized);
+    assert(s_nvs.parts[0].initialized && s_nvs.parts[0].deinit_calls == 0);
+
+    /* 3. Exact capacity == strlen + 1 succeeds; capacity == strlen fails INVALID_SIZE & preserves out. */
+    memset(buf, 0x5A, sizeof(buf));
+    assert(kv->get_str("launcher", "wifi", "ssid", buf, 11U, 100U) == XIAOTAI_ERR_INVALID_SIZE);
+    assert(memcmp(buf, expected_untouched, sizeof(buf)) == 0);
+    assert(kv->get_str("launcher", "wifi", "ssid", buf, 12U, 100U) == XIAOTAI_OK);
+    assert(strcmp(buf, "LauncherNet") == 0);
+
+    /* 4. Empty string "" works with capacity == 1. */
+    memset(buf, 0x5A, sizeof(buf));
+    assert(kv->get_str("launcher", "wifi", "empty", buf, 1U, 100U) == XIAOTAI_OK);
+    assert(buf[0] == '\0' && (unsigned char)buf[1] == 0x5AU);
+
+    /* 5. Multi-partition isolation: "factory" returns FactoryNet, missing partition returns NOT_FOUND
+     *    and NEVER falls back to default "nvs". */
+    assert(kv->get_str("factory", "wifi", "ssid", buf, sizeof(buf), 100U) == XIAOTAI_OK);
+    assert(strcmp(buf, "FactoryNet") == 0);
+    assert(s_nvs.parts[2].init_calls == 1 && s_nvs.parts[2].deinit_calls == 1 && !s_nvs.parts[2].initialized);
+
+    memset(buf, 0x5A, sizeof(buf));
+    assert(kv->get_str("missing", "wifi", "ssid", buf, sizeof(buf), 100U) == XIAOTAI_ERR_NOT_FOUND);
+    assert(kv->get_str("launcher", "missing_ns", "ssid", buf, sizeof(buf), 100U) == XIAOTAI_ERR_NOT_FOUND);
+    assert(kv->get_str("launcher", "wifi", "missing_key", buf, sizeof(buf), 100U) == XIAOTAI_ERR_NOT_FOUND);
+    assert(kv->get_str("launcher", "wifi", "numkey", buf, sizeof(buf), 100U) == XIAOTAI_ERR_NOT_FOUND);
+    assert(memcmp(buf, expected_untouched, sizeof(buf)) == 0);
+    assert(!s_nvs.parts[1].initialized);
+
+    /* 6. Reading an ALREADY initialized partition ("nvs") does NOT deinit it afterwards! */
+    assert(kv->get_str("nvs", "wifi", "ssid", buf, sizeof(buf), 100U) == XIAOTAI_OK);
+    assert(strcmp(buf, "DefaultSsidShouldNeverLeak") == 0);
+    assert(s_nvs.parts[0].initialized && s_nvs.parts[0].init_calls == 0 && s_nvs.parts[0].deinit_calls == 0);
+
+    /* 7. Large string == BUS_KV_RO_LIMIT (heap temp buffer, zero leak) & > limit (INVALID_SIZE). */
+    char *big = (char *)malloc(BUS_KV_RO_LIMIT + 32U);
+    assert(big != NULL);
+    memset(big, 0x33, BUS_KV_RO_LIMIT + 32U);
+    assert(kv->get_str("factory", "prov", "over", big, BUS_KV_RO_LIMIT + 32U, 100U) == XIAOTAI_ERR_INVALID_SIZE);
+    for (size_t i = 0U; i < BUS_KV_RO_LIMIT + 32U; ++i) assert((unsigned char)big[i] == 0x33U);
+    assert(kv->get_str("factory", "prov", "maxstr", big, BUS_KV_RO_LIMIT, 100U) == XIAOTAI_OK);
+    assert(memcmp(big, max_str, BUS_KV_RO_LIMIT) == 0);
+    free(big);
+
+    /* 8. Mid-read flash/CRC error or missing NUL must leave caller out unchanged & close/deinit cleanly. */
+    memset(buf, 0x5A, sizeof(buf));
+    s_nvs.corrupt_second_read_buf = true;
+    s_nvs.next_get_second_err = ESP_FAIL;
+    assert(kv->get_str("launcher", "wifi", "ssid", buf, sizeof(buf), 100U) == XIAOTAI_FAIL);
+    assert(memcmp(buf, expected_untouched, sizeof(buf)) == 0);
+    assert(!s_nvs.parts[1].initialized);
+
+    s_nvs.drop_nul_on_second_read = true;
+    assert(kv->get_str("launcher", "wifi", "ssid", buf, sizeof(buf), 100U) == XIAOTAI_FAIL);
+    assert(memcmp(buf, expected_untouched, sizeof(buf)) == 0);
+
+    /* 9. NVS init error (e.g. NO_FREE_PAGES) returns error and NEVER erases partition. */
+    s_nvs.next_init_err = ESP_ERR_NVS_NO_FREE_PAGES;
+    assert(kv->get_str("launcher", "wifi", "ssid", buf, sizeof(buf), 100U) == XIAOTAI_FAIL);
+    assert(memcmp(buf, expected_untouched, sizeof(buf)) == 0);
+    assert(s_nvs.parts[1].erase_calls == 0 && s_nvs.open_rw_calls == 0);
+
+    /* 10. Concurrent caller honors timeout_ms while lock is held and preserves out. */
+    kvro_worker_t w = {.ops = kv, .result = XIAOTAI_FAIL};
+    atomic_store(&s_nvs.hold_in_get, true);
+    pthread_t th;
+    assert(pthread_create(&th, NULL, kvro_hold_worker, &w) == 0);
+    while (!atomic_load(&s_nvs.in_get)) xiaotai_delay_ms(1U);
+    memset(buf, 0x5A, sizeof(buf));
+    assert(kv->get_str("factory", "wifi", "ssid", buf, sizeof(buf), 10U) == XIAOTAI_ERR_TIMEOUT);
+    assert(memcmp(buf, expected_untouched, sizeof(buf)) == 0);
+    atomic_store(&s_nvs.hold_in_get, false);
+    assert(pthread_join(th, NULL) == 0 && w.result == XIAOTAI_OK && strcmp(w.out, "LauncherNet") == 0);
+
+    /* Every opened handle was closed. */
+    for (int i = 0; i < 8; ++i) assert(!s_nvs.handles[i].open);
+}
+
+int main(void)
+{
+    test_idf_gpio_pull();
+    test_idf_kv_ro();
+    atomic_store(&s_mock_stop, true);
+    if (s_irq_thread_started) {
+        assert(pthread_join(s_irq_thread, NULL) == 0);
+        vQueueDelete(&s_mock_queue);
+    }
+    puts("port_gpio_kvro_idf: ok");
+    return 0;
+}
