@@ -2838,15 +2838,21 @@ static void install_extensions(void *ctx)
 static void wx_job(void *ctx) { live_voip_signal(ctx); }
 static void room_job(void *ctx) { live_room_signal(ctx); }
 
-static void wx_event(uint8_t kind, uint64_t attempt, uint64_t ref)
+static void wx_reply(uint8_t kind, uint64_t attempt, uint64_t ref, bool video)
 {
     xiaotai_cloud_service_voip_signal sig = {.online_gen = 1, .attempt = attempt, .kind = kind, .ref = {{1, ref}}};
+    sig.video = video;
     if ((kind == XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING && snap_now().call.state == XIAOTAI_UI_CALL_IDLE) ||
         (kind == XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED && attempt == occupied_attempt)) valid_invite = ref;
     if (attempt && attempt == occupied_attempt && kind == XIAOTAI_CLOUD_SERVICE_VOIP_REJECTED)
         occupied_attempt = 0;
     assert(!xiaotai_run(wx_job, &sig));
     settle();
+}
+
+static void wx_event(uint8_t kind, uint64_t attempt, uint64_t ref)
+{
+    wx_reply(kind, attempt, ref, false);
 }
 
 static void closed_event(uint64_t rtc)
@@ -2890,6 +2896,7 @@ static void test_revoked_confirmation(void)
     wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0, 18);
     view_post(XIAOTAI_UI_ANSWER, snap_now().call.generation);
     assert(g_asm.pump_starts == 1 && snap_now().call.state == XIAOTAI_UI_CALL_CONNECTING);
+    assert(g_media.prepare_calls == 1 && g_media.start_calls == 1);
     feed_wire(g_cloud.last_rtc_gen, 0x2000, "{}");
     assert(g_asm.pump_starts == 2);
     closed_event(g_cloud.last_rtc_gen);
@@ -3057,10 +3064,11 @@ static void test_extensions(void)
             assert(wx_dir == i && !g_cloud.rtc_start_calls);
             wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED, wx_attempt + 1, 17);
             assert(!g_cloud.rtc_start_calls);
-            wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED, wx_attempt, 17);
-            wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED, wx_attempt, 17);
+            wx_reply(XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED, wx_attempt, 17, i != 0);
+            wx_reply(XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED, wx_attempt, 17, i != 0);
             wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_ENDED, wx_attempt, 18);
             assert(g_cloud.rtc_connect_calls == 1 && !g_live_asm.pump_starts);
+            assert(!g_media.prepare_calls && !g_media.start_calls && !g_cloud.rtc_sub_audio_calls);
             feed_wire(g_cloud.last_rtc_gen, 0x2000, "{}");
         } else {
             xiaotai_cloud_service_call_signal answer = {.online_generation = 1,
@@ -3069,6 +3077,10 @@ static void test_extensions(void)
             feed_wire(g_cloud.last_rtc_gen, 0x2000, "{\"room_id\":\"out-room-1\"}");
         }
         assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING && g_live_asm.pump_starts == 1);
+        if (wx) {
+            assert(g_cloud.rtc_sub_audio_calls == 1 && !g_cloud.last_sub_audio_stream);
+            assert(g_media.prepare_calls == 1 && g_media.start_calls == 1 && g_media.prepared == v.up_video);
+        }
         assert(g_live_asm.last_audio_stream == (wx ? 0 : 10));
         assert(g_live_asm.last_video_stream == (v.up_video ? (wx ? 1 : 11) : 0));
         assert(sub_video == (duplex ? (wx ? 1 : 11) : 0) && g_media.down == duplex);
@@ -3076,6 +3088,26 @@ static void test_extensions(void)
         assert(snap_now().call.state == XIAOTAI_UI_CALL_IDLE && g_live_asm.pump_stops == 1);
         assert(xiaotai_ui_video_view(snap.revision, &v) == XIAOTAI_ERR_INVALID_STATE);
     }
+    boot_env(500, 500);
+    test_caps = (xiaotai_media_video_capabilities_t){.up_mask = 4, .down_mask = 2, .duplex_mask = 4};
+    install_extensions(&g_cloud);
+    view_post(XIAOTAI_UI_WECHAT_VIDEO_DIAL, snap_now().contacts_generation);
+    assert(snap_now().call.video);
+    wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED, wx_attempt, 17);
+    assert(!snap_now().call.video && !g_media.prepare_calls);
+    feed_wire(g_cloud.last_rtc_gen, 0x2000, "{}");
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING && !g_media.prepared && !g_media.down && !sub_video);
+    closed_event(g_cloud.last_rtc_gen);
+    /* A failed stream-0 subscription must never reach camera preparation. */
+    boot_env(500, 500);
+    install_extensions(&g_cloud);
+    wx_reply(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0, 19, true);
+    view_post(XIAOTAI_UI_ANSWER, snap_now().call.generation);
+    assert(snap_now().call.video && !g_media.prepare_calls && !g_media.start_calls);
+    g_cloud.rtc_sub_audio_err = XIAOTAI_FAIL;
+    feed_wire(g_cloud.last_rtc_gen, 0x2000, "{}");
+    assert(g_cloud.rtc_sub_audio_calls == 1 && !g_cloud.last_sub_audio_stream);
+    assert(!g_media.prepare_calls && !g_media.start_calls && snap_now().call.state == XIAOTAI_UI_CALL_IDLE);
     boot_env(120, 600);
     install_extensions(&g_cloud);
     view_post(20, snap_now().contacts_generation);
