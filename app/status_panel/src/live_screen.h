@@ -82,6 +82,9 @@ typedef struct {
     bool video_mode;
     bool dial_failed;
     uint16_t held_dial;
+    bool room_mic_latched;
+    bool room_mic_saw_ptt;
+    uint64_t room_mic_latched_gen;
     bool drawn;
     bool dirty;
     bool in_progress;
