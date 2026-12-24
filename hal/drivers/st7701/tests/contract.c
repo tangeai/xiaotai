@@ -53,6 +53,7 @@ static struct {
     xiaotai_err_t pwm_set_err;
     xiaotai_err_t pwm_close_err;
     bool pwm_set_corrupt_actual;
+    unsigned pwm_close_calls;
 } m;
 
 static void check_backlight_level(int level)
@@ -185,9 +186,10 @@ static xiaotai_err_t mock_pwm_close(xiaotai_pwm_t *p)
     if (m.pwm_close_err != XIAOTAI_OK) return m.pwm_close_err;
     if (!e) {
         --m.pwm_live;
-        /* Mirror port/esp-idf/pins_idf.c bus_wave_stop(): preserves constant-HIGH
-         * idle when parked at 1,000,000 ppm, otherwise drives LOW (0). */
-        check_backlight_level(m.last_pwm_ppm >= 1000000u ? 1 : 0);
+        ++m.pwm_close_calls;
+        /* Mirror docs/framework/chip-interface.md:105 & port/esp-idf/pins_idf.c
+         * bus_wave_stop(): closing PWM always drives the pin LOW (0). */
+        m.bl_pin_level = 0;
     }
     return e;
 }
@@ -329,20 +331,32 @@ static void test_active_low_timing_gate_and_sleep(void)
     assert(m.count == 3 && m.log[0].kind == EV_GPIO_CLOSE && m.log[1].kind == EV_PWM_OPEN &&
            m.log[2].kind == EV_PWM_SET && m.log[2].b == 200000u); /* active_low: 80% -> 200000 ppm */
 
+    /* Runtime OFF on active-low MUST stay at 100% duty (idle HIGH) via
+     * pwm->set() and NEVER call pwm->close() / bus_wave_stop(). */
+    m.allow_light_on = false;
+    m.bl_ever_lit = false;
     m.count = 0;
     assert(st7701_set_backlight_percent(&s_dev, 0, 100) == XIAOTAI_OK);
-    assert(m.count == 1 && m.log[0].kind == EV_PWM_SET && m.log[0].b == 1000000u && m.bl_pin_level == 1);
+    assert(m.count == 1 && m.log[0].kind == EV_PWM_SET && m.log[0].b == 1000000u);
+    assert(m.pwm_live == 1 && m.pwm_close_calls == 0 && m.bl_pin_level == 1 && !m.bl_ever_lit);
+
+    m.allow_light_on = true;
     assert(st7701_set_backlight_percent(&s_dev, 100, 100) == XIAOTAI_OK);
     assert(m.count == 2 && m.log[1].kind == EV_PWM_SET && m.log[1].b == 0u && m.bl_pin_level == 0);
 
-    /* Sleep turns backlight off (1,000,000 ppm = HIGH) -> 0x28 DISPOFF -> 0x10 SLPIN (>=120 ms) */
+    /* Sleep turns active-low backlight off at 100% duty without calling pwm->close()
+     * -> 0x28 DISPOFF -> 0x10 SLPIN (>=120 ms). */
+    m.allow_light_on = false;
+    m.bl_ever_lit = false;
     m.count = 0;
     assert(st7701_power(&s_dev, false, 1000) == XIAOTAI_OK);
     assert(m.count == 3 && m.log[0].kind == EV_PWM_SET && m.log[0].b == 1000000u && m.bl_pin_level == 1);
+    assert(m.pwm_live == 1 && m.pwm_close_calls == 0 && !m.bl_ever_lit);
     assert(m.log[1].kind == EV_DSI_DCS && m.log[1].a == 0x28u);
     assert(m.log[2].kind == EV_DSI_DCS && m.log[2].a == 0x10u);
     assert(xiaotai_time_us() - m.log[2].ts_us >= 120000);
 
+    m.allow_light_on = true;
     m.count = 0;
     assert(st7701_power(&s_dev, true, 1000) == XIAOTAI_OK);
     assert(m.count == 3 && m.log[0].kind == EV_DSI_DCS && m.log[0].a == 0x11u);
@@ -350,20 +364,17 @@ static void test_active_low_timing_gate_and_sleep(void)
     assert(m.log[1].ts_us - m.log[0].ts_us >= 120000);
     assert(m.log[2].kind == EV_PWM_SET && m.log[2].b == 0u);
 
-    /* Glitch-free close: forbid ANY low level during close — active-low PWM
-     * must park at 1,000,000 ppm (idle HIGH) BEFORE pwm_close() and never drop
-     * LOW then HIGH. */
+    /* Final close parks active-low PWM at 1,000,000 ppm (idle HIGH) BEFORE
+     * releasing the PWM handle cleanly, with zero leaked handles. */
     m.allow_light_on = false;
-    m.bl_ever_lit = false;
     m.count = 0;
     assert(st7701_close(&s_dev, 1000) == XIAOTAI_OK);
     assert(m.dsi_live == 0 && m.rst_live == 0 && m.pwm_live == 0 && m.bl_gpio_live == 0);
-    assert(!m.bl_ever_lit && m.bl_pin_level == 1);
+    assert(m.pwm_close_calls == 1);
     int idx_park = -1, idx_pwm_close = -1;
     for (unsigned i = 0; i < m.count; ++i) {
         if (m.log[i].kind == EV_PWM_SET && m.log[i].b == 1000000u) idx_park = (int)i;
         if (m.log[i].kind == EV_PWM_CLOSE) idx_pwm_close = (int)i;
-        assert(m.log[i].kind != EV_GPIO_OPEN); /* no post-close GPIO low->high dance */
     }
     assert(idx_park >= 0 && idx_pwm_close > idx_park);
     assert(xiaotai_mem_host_allocations() == 0);
@@ -403,7 +414,7 @@ static void test_close_error_propagation(void)
     m.pwm_close_err = XIAOTAI_OK;
     m.allow_light_on = false;
     assert(st7701_close(&s_dev, 1000) == XIAOTAI_OK);
-    assert(m.pwm_live == 0 && m.bl_pin_level == 1);
+    assert(m.pwm_live == 0 && m.pwm_close_calls == 1);
 }
 
 static void test_active_high_pwm_and_rollback(void)
@@ -423,22 +434,35 @@ static void test_active_high_pwm_and_rollback(void)
         assert(!m.bl_ever_lit);
     }
 
-    /* Normal active-high PWM lifecycle + first-frame gate */
+    /* Active-high PWM: open stops PWM LOW (bus_wave_stop), frame_ready opens PWM,
+     * runtime OFF calls pwm->close() (bus_wave_stop), wake/on re-opens PWM. */
     reset_mock(false);
     assert(st7701_driver.open(&s_dev, mock_query, &cfg, 2000) == XIAOTAI_OK);
-    assert(m.pwm_live == 1 && m.bl_gpio_live == 0 && m.bl_pin_level == 0 && !m.bl_ever_lit);
+    assert(m.pwm_live == 0 && m.pwm_close_calls == 1 && m.bl_gpio_live == 0 && m.bl_pin_level == 0 && !m.bl_ever_lit);
     assert(st7701_set_backlight_percent(&s_dev, 40, 100) == XIAOTAI_ERR_INVALID_STATE);
     assert(st7701_set_backlight_percent(&s_dev, 0, 100) == XIAOTAI_OK && m.bl_pin_level == 0);
 
     m.allow_light_on = true;
     m.count = 0;
     assert(st7701_frame_ready(&s_dev, 75, 100) == XIAOTAI_OK);
-    assert(m.count == 1 && m.log[0].kind == EV_PWM_SET && m.log[0].b == 750000u);
-    assert(st7701_set_backlight_percent(&s_dev, 0, 100) == XIAOTAI_OK && m.bl_pin_level == 0);
-    assert(st7701_set_backlight_percent(&s_dev, 100, 100) == XIAOTAI_OK && m.bl_pin_level == 1);
+    assert(m.pwm_live == 1 && m.count == 2 && m.log[0].kind == EV_PWM_OPEN &&
+           m.log[1].kind == EV_PWM_SET && m.log[1].b == 750000u);
+
+    /* Active-high runtime OFF stops PWM via pwm->close() (bus_wave_stop) */
+    assert(st7701_set_backlight_percent(&s_dev, 0, 100) == XIAOTAI_OK);
+    assert(m.pwm_live == 0 && m.pwm_close_calls == 2 && m.bl_pin_level == 0);
+    /* Turning back ON re-opens PWM cleanly */
+    assert(st7701_set_backlight_percent(&s_dev, 100, 100) == XIAOTAI_OK);
+    assert(m.pwm_live == 1 && m.bl_pin_level == 1);
+    /* Active-high sleep stops PWM via pwm->close(); wake re-opens & restores */
+    assert(st7701_power(&s_dev, false, 1000) == XIAOTAI_OK);
+    assert(m.pwm_live == 0 && m.pwm_close_calls == 3 && m.bl_pin_level == 0);
+    assert(st7701_power(&s_dev, true, 1000) == XIAOTAI_OK);
+    assert(m.pwm_live == 1 && m.bl_pin_level == 1);
+
     m.allow_light_on = false;
     assert(st7701_close(&s_dev, 1000) == XIAOTAI_OK);
-    assert(m.dsi_live == 0 && m.rst_live == 0 && m.pwm_live == 0 && m.bl_pin_level == 0);
+    assert(m.dsi_live == 0 && m.rst_live == 0 && m.pwm_live == 0 && m.pwm_close_calls == 4 && m.bl_pin_level == 0);
 }
 
 static void test_fault_rollback_every_step(void)

@@ -259,12 +259,8 @@ int bus_wave_set(xiaotai_pwm_t *d, uint32_t hz, uint32_t duty, uint32_t *freq, u
 }
 int bus_wave_stop(xiaotai_pwm_t *d)
 {
-    /* Preserve constant-HIGH idle level when the caller explicitly parked the
-     * output at 100% (e.g. active-low backlight OFF) so stopping PWM never
-     * introduces a brief LOW flash. */
-    uint32_t idle = (d->duty >= 1000000u) ? 1u : 0u;
     if (d->hz) {
-        int e = ledc_stop(SPEED, d->index, idle);
+        int e = ledc_stop(SPEED, d->index, 0);
         if (e)
             return e;
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 1, 0)
@@ -278,5 +274,5 @@ int bus_wave_stop(xiaotai_pwm_t *d)
             return e;
         d->hz = 0;
     }
-    return bus_pin_setup(d->pin, 1, idle);
+    return bus_pin_setup(d->pin, 1, 0);
 }

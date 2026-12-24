@@ -144,6 +144,14 @@ static xiaotai_err_t apply_backlight(st7701_tx_t t, uint8_t percent)
             if (err != XIAOTAI_OK) return err;
             if (!ahz || appm > 1000000u || (percent == 0u && appm != duty))
                 return XIAOTAI_ERR_INVALID_RESPONSE;
+            /* Runtime OFF: active-low MUST stay at 100% (idle HIGH) without
+             * calling pwm->close() (bus_wave_stop drives LOW per chip-interface
+             * contract); active-high stops PWM cleanly via pwm->close(). */
+            if (percent == 0u && !c->backlight_active_low) {
+                err = d->pwm_ops->close(d->bl_pwm);
+                if (err != XIAOTAI_OK) return err;
+                d->bl_pwm = NULL;
+            }
             return XIAOTAI_OK;
         }
     }

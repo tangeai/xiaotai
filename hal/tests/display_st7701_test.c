@@ -118,7 +118,8 @@ static xiaotai_err_t m_pwm_close(xiaotai_pwm_t *p)
 {
     assert(p == (xiaotai_pwm_t *)&s_pwm_tok && g.pwm_live > 0);
     --g.pwm_live;
-    g.bl_pin_level = (g.last_ppm >= 1000000u) ? 1 : 0;
+    /* Mirror chip-interface.md:105 / pins_idf.c bus_wave_stop(): drives LOW. */
+    g.bl_pin_level = 0;
     return XIAOTAI_OK;
 }
 
@@ -288,25 +289,46 @@ int main(void)
     unsigned dcs_before = g.dcs_count;
     assert(disp->open(disp->self, NULL) == XIAOTAI_OK && g.dcs_count == dcs_before);
 
-    /* Full first-frame gate:
+    /* Strict contiguous first-frame gate from (0, 0):
      * 1. set_backlight(70) before full first frame defers lighting
-     * 2. partial 2x2 top-left patch MUST NOT light backlight
-     * 3. partial 2x2 bottom-left corner (x+w < native_width) MUST NOT light backlight
-     * 4. full-width bottom band covering last row (x=0, y=798, w=480, h=2) unlocks backlight! */
+     * 2. standalone bottom-right 2x2 patch {478, 798, 2, 2} MUST NOT light backlight
+     * 3. standalone top-left 2x2 {0, 0, 2, 2} and bottom-left 2x2 {0, 798, 2, 2} MUST NOT light
+     * 4. standalone bottom band {0, 798, 480, 2} without starting at y==0 MUST NOT light
+     * 5. gapped top {0, 0, 480, 400} + bottom {0, 700, 480, 100} (missing 400..699) MUST NOT light
+     * 6. contiguous bands covering 0..400, 400..700, 700..800 finally unlock backlight to 70%! */
     assert(disp->set_backlight(disp->self, 70) == XIAOTAI_OK);
     assert(g.pwm_live == 0 && g.bl_gpio_live == 1 && g.bl_pin_level == 1);
 
+    xiaotai_rect_t bottom_right_2x2 = {478, 798, 2, 2};
+    assert(disp->present(disp->self, &bottom_right_2x2, pixels) == XIAOTAI_OK);
+    assert(g.pwm_live == 0 && g.bl_gpio_live == 1 && g.bl_pin_level == 1);
+
     assert(disp->present(disp->self, &area, pixels) == XIAOTAI_OK);
-    assert(g.submit_count == 1 && g.wait_count == 1 && g.last_area.width == 2 && g.last_area.height == 2);
+    assert(g.last_area.width == 2 && g.last_area.height == 2);
     assert(g.pwm_live == 0 && g.bl_gpio_live == 1 && g.bl_pin_level == 1);
 
     xiaotai_rect_t bottom_corner = {0, 798, 2, 2};
     assert(disp->present(disp->self, &bottom_corner, pixels) == XIAOTAI_OK);
     assert(g.pwm_live == 0 && g.bl_gpio_live == 1 && g.bl_pin_level == 1);
 
-    static uint16_t bottom_band_pixels[480 * 2];
+    static uint16_t full_pixels[480 * 800];
     xiaotai_rect_t bottom_band = {0, 798, 480, 2};
-    assert(disp->present(disp->self, &bottom_band, bottom_band_pixels) == XIAOTAI_OK);
+    assert(disp->present(disp->self, &bottom_band, full_pixels) == XIAOTAI_OK);
+    assert(g.pwm_live == 0 && g.bl_gpio_live == 1 && g.bl_pin_level == 1);
+
+    xiaotai_rect_t band_top = {0, 0, 480, 400};
+    assert(disp->present(disp->self, &band_top, full_pixels) == XIAOTAI_OK);
+    assert(g.pwm_live == 0 && g.bl_gpio_live == 1 && g.bl_pin_level == 1);
+
+    xiaotai_rect_t band_bot = {0, 700, 480, 100};
+    assert(disp->present(disp->self, &band_bot, full_pixels) == XIAOTAI_OK);
+    assert(g.pwm_live == 0 && g.bl_gpio_live == 1 && g.bl_pin_level == 1);
+
+    xiaotai_rect_t band_mid = {0, 400, 480, 300};
+    assert(disp->present(disp->self, &band_mid, full_pixels) == XIAOTAI_OK);
+    assert(g.pwm_live == 0 && g.bl_gpio_live == 1 && g.bl_pin_level == 1);
+
+    assert(disp->present(disp->self, &band_bot, full_pixels) == XIAOTAI_OK);
     assert(g.pwm_live == 1 && g.bl_gpio_live == 0 && g.last_ppm == 300000u); /* 70% active-low */
 
     /* Out-of-native-bounds rejected (481 > native_width 480) */
@@ -355,6 +377,22 @@ int main(void)
     g.force_wait_err = XIAOTAI_OK;
     g.force_cancel_err = XIAOTAI_OK;
     assert(disp->present(disp->self, &area, pixels) == XIAOTAI_OK && g.job_live == 0);
+
+    /* Single full-screen first-frame flush (0,0,480,800) immediately unlocks backlight */
+    memset(&g, 0, sizeof(g));
+    g.bl_pin_level = -1;
+    const xiaotai_display_t *disp_full = NULL;
+    assert(xiaotai_display_st7701_create(&cfg, &disp_full) == XIAOTAI_OK && disp_full != NULL);
+    assert(disp_full->open(disp_full->self, NULL) == XIAOTAI_OK);
+    assert(disp_full->set_backlight(disp_full->self, 50) == XIAOTAI_OK);
+    assert(g.pwm_live == 0 && g.bl_pin_level == 1);
+    /* Bottom-right 2x2 alone still does not unlock */
+    assert(disp_full->present(disp_full->self, &bottom_right_2x2, pixels) == XIAOTAI_OK);
+    assert(g.pwm_live == 0 && g.bl_pin_level == 1);
+    /* Single full-screen present unlocks backlight to 50% (500000 ppm) */
+    xiaotai_rect_t full_rect = {0, 0, 480, 800};
+    assert(disp_full->present(disp_full->self, &full_rect, full_pixels) == XIAOTAI_OK);
+    assert(g.pwm_live == 1 && g.bl_gpio_live == 0 && g.last_ppm == 500000u);
 
     /* Double-failure teardown refusal via open_bound():
      * First verify clean rollback when no DMA job is locked, then verify that
