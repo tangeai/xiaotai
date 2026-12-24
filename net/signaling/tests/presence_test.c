@@ -406,9 +406,18 @@ static void frames(void)
     CHECK(!presence_create_receiver(&config, &p, receive_notice, &received));
     CHECK(!xiaotai_presence_start(p));
     drain(p);
+    /* An orphaned continuation fragment on cmd (joined in the middle without
+     * offset=0) counts once as frames_rejected and ignores any further tail. */
+    size_t prior = s_count;
+    xiaotai_mqtt_event_t orphan = {.kind = XIAOTAI_MQTT_DATA, .topic = FRAME, .topic_size = strlen(FRAME),
+                                   .data = (const uint8_t *)"}", .size = 1, .offset = 1, .total = 2};
+    handler(p, &orphan);
+    orphan.offset = 2;
+    handler(p, &orphan);
+    xiaotai_presence_stats(p, &stats);
+    CHECK(s_count == prior && stats.frames_rejected == 1 && stats.frames == 0);
     /* The host broker normally delivers only contiguous offsets. Inject a gap
      * and then the missing tail through its registered callback while idle. */
-    size_t prior = s_count;
     xiaotai_mqtt_event_t piece = {.kind = XIAOTAI_MQTT_DATA, .topic = FRAME, .topic_size = strlen(FRAME),
                                   .data = (const uint8_t *)"{}", .size = 1, .total = 2};
     handler(p, &piece);
@@ -422,7 +431,7 @@ static void frames(void)
     message(p, FRAME, longer, NULL, 0);
     drain(p);
     xiaotai_presence_stats(p, &stats);
-    CHECK(s_count == prior && stats.frames_rejected == 2 && stats.frames == 0);
+    CHECK(s_count == prior && stats.frames_rejected == 3 && stats.frames == 0);
     size_t pieces[] = {5, 12, sizeof CLOSED - 18};
     message(p, SIGNAL, CLOSED, pieces, 3);
     message(p, SIGNAL, "{\"type\":\"unbind\"}", NULL, 0);

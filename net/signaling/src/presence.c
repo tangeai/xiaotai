@@ -29,7 +29,7 @@ struct xiaotai_presence {
     int32_t subscribe_id;
     xiaotai_signal_scan_t scan;
     int32_t subscribe_count, message_id;
-    bool scanning, framing, retained;
+    bool scanning, framing, frame_dropping, retained;
     size_t frame_size, total;
     char frame[PRESENCE_SIGNAL_MAX];
 };
@@ -77,6 +77,7 @@ static void on_connected(xiaotai_presence_t *p)
 {
     p->scanning = false;
     p->framing = false;
+    p->frame_dropping = false;
     p->subscribe_id = -1;
     xiaotai_mqtt_topic_t topics[2];
     size_t n = 0;
@@ -126,13 +127,21 @@ static void on_data(xiaotai_presence_t *p, const xiaotai_mqtt_event_t *event)
     if (!event->offset) {
         p->framing = cmd;
         p->scanning = notify;
+        p->frame_dropping = false;
         p->frame_size = 0;
         p->total = event->total;
         p->message_id = event->message_id;
         p->retained = event->retained;
         if (notify) memset(&p->scan, 0, sizeof p->scan);
     }
-    if (!p->framing && !p->scanning) return;
+    if (!p->framing && !p->scanning) {
+        if (cmd && !p->frame_dropping) {
+            p->frame_dropping = true;
+            XIAOTAI_LOGW("presence", "topic=cmd total_len=%zu over=0 drop=1", event->total);
+            count(p, FRAMES_REJECTED);
+        }
+        return;
+    }
     const size_t limit = p->receiver ? PRESENCE_SIGNAL_MAX : XIAOTAI_PRESENCE_FRAME_MAX;
     const bool over = p->total > limit;
     if (cmd != p->framing || notify != p->scanning || event->message_id != p->message_id ||
@@ -141,6 +150,7 @@ static void on_data(xiaotai_presence_t *p, const xiaotai_mqtt_event_t *event)
         (cmd && (!p->total || over))) {
         XIAOTAI_LOGW("presence", "topic=%s total_len=%zu over=%d drop=1", p->framing ? "cmd" : "notify",
                      p->total, over);
+        if (p->framing) p->frame_dropping = true;
         count(p, p->framing ? FRAMES_REJECTED : REJECTED);
         p->framing = p->scanning = false;
         return;
@@ -193,6 +203,7 @@ static void on_mqtt(void *ctx, const xiaotai_mqtt_event_t *event)
     case XIAOTAI_MQTT_DISCONNECTED:
         p->scanning = false;
         p->framing = false;
+        p->frame_dropping = false;
         set_online(p, false);
         break;
     case XIAOTAI_MQTT_SUBSCRIBED: on_subscribed(p, event); break;
