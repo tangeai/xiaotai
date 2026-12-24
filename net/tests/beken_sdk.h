@@ -18,6 +18,10 @@ enum {
     WIFI_REASON_BAD_CIPHER_OR_AKM,
     WIFI_REASON_BEACON_LOST,
     WIFI_REASON_DHCP_TIMEOUT,
+    WIFI_REASON_DISCONNECT_BY_APP,
+    WIFI_LINKSTATE_STA_DISCONNECTED,
+    WIFI_LINKSTATE_STA_CONNECT_FAILED,
+    WIFI_LINKSTATE_STA_CONNECTING,
     WIFI_LINKSTATE_STA_CONNECTED,
     WIFI_LINKSTATE_STA_GOT_IP
 };
@@ -43,6 +47,7 @@ typedef struct {
 } wifi_event_sta_connected_t;
 typedef struct {
     int disconnect_reason;
+    bool local_generated;
 } wifi_event_sta_disconnected_t;
 typedef struct {
     int netif_if;
@@ -52,6 +57,7 @@ typedef struct {
 } netif_ip4_config_t;
 typedef struct {
     char ssid[33], password[65];
+    uint8_t bssid[6];
     int security, auto_reconnect_count;
     bool disable_auto_reconnect_after_disconnect, is_not_support_auto_fci;
 } wifi_sta_config_t;
@@ -64,10 +70,12 @@ typedef struct {
         0                                                                                                         \
     }
 typedef struct {
-    int state, rssi;
+    uint8_t bssid[6];
+    int state, rssi, security;
 } wifi_link_status_t;
 typedef struct {
     char ssid[33];
+    uint8_t bssid[6];
     int channel, security, rssi;
 } wifi_scan_ap_info_t;
 typedef struct {
@@ -81,8 +89,16 @@ typedef uint32_t ip_addr_t;
 extern event_cb_t callbacks[4];
 extern unsigned released_lists;
 extern ip_addr_t servers[2];
-static inline ip_addr_t *dns_getserver(unsigned i) { return &servers[i]; }
-static inline void dns_setserver(unsigned i, ip_addr_t *ip) { servers[i] = *ip; }
+extern unsigned dns_depth, dns_locks, starts, stops;
+extern int scanned, negotiated, link_state;
+extern bool stop_callback;
+typedef struct { int state, reason_code; } wifi_linkstate_reason_t;
+typedef struct { char ssid[33]; } wifi_scan_config_t;
+#define LWIP_TCPIP_CORE_LOCKING 1
+#define LOCK_TCPIP_CORE() do { assert(!dns_depth); ++dns_depth; ++dns_locks; } while (0)
+#define UNLOCK_TCPIP_CORE() do { assert(dns_depth == 1); --dns_depth; } while (0)
+static inline const ip_addr_t *dns_getserver(uint8_t i) { assert(dns_depth == 1); return &servers[i]; }
+static inline void dns_setserver(uint8_t i, const ip_addr_t *ip) { assert(dns_depth == 1); servers[i] = *ip; }
 static inline int bk_event_register_cb(int m, int id, event_cb_t cb, void *p)
 {
     (void)m;
@@ -98,12 +114,25 @@ static inline int bk_event_unregister_cb(int m, int id, event_cb_t cb)
     return 0;
 }
 static inline int bk_wifi_sta_pm_disable(void) { return 0; }
-static inline int bk_wifi_sta_set_config(wifi_sta_config_t *sta) { return !sta->ssid[0]; }
-static inline int bk_wifi_sta_start(void) { return 0; }
-static inline int bk_wifi_sta_stop(void) { return 0; }
+static inline int bk_wifi_sta_set_config(const wifi_sta_config_t *sta) { return !sta->ssid[0]; }
+static inline int bk_wifi_sta_start(void) { ++starts; link_state = WIFI_LINKSTATE_STA_CONNECTING; return 0; }
+static inline int bk_wifi_sta_stop(void)
+{
+    ++stops;
+    link_state = WIFI_LINKSTATE_STA_DISCONNECTED;
+    if (stop_callback) callbacks[EVENT_WIFI_STA_DISCONNECTED](NULL, EVENT_MOD_WIFI, EVENT_WIFI_STA_DISCONNECTED, NULL);
+    return 0;
+}
+static inline int bk_wifi_sta_get_linkstate_with_reason(wifi_linkstate_reason_t *info)
+{
+    info->state = link_state;
+    return BK_OK;
+}
 static inline int bk_wifi_sta_get_link_status(wifi_link_status_t *l)
 {
     l->state = WIFI_LINKSTATE_STA_GOT_IP;
+    l->security = negotiated;
+    l->bssid[0] = 2;
     l->rssi = -54;
     return 0;
 }
@@ -126,11 +155,17 @@ static inline int bk_netif_set_ip4_config(int idx, netif_ip4_config_t *ip)
 static inline int bk_wifi_ap_set_config(wifi_ap_config_t *ap) { return !ap->ssid[0]; }
 static inline int bk_wifi_ap_start(void) { return 0; }
 static inline int bk_wifi_ap_stop(void) { return 0; }
-static inline int bk_wifi_scan_start(void *p) { return p != NULL; }
+static inline int bk_wifi_scan_start(const wifi_scan_config_t *p)
+{
+    if (p) callbacks[EVENT_WIFI_SCAN_DONE](NULL, EVENT_MOD_WIFI, EVENT_WIFI_SCAN_DONE, NULL);
+    return BK_OK;
+}
 static inline int bk_wifi_scan_get_result(wifi_scan_result_t *list)
 {
     static wifi_scan_ap_info_t aps[] = {
         {.ssid = ""}, {.ssid = "one", .security = WIFI_SECURITY_WPA2_AES}, {.ssid = "two"}};
+    aps[1].security = scanned;
+    aps[1].bssid[0] = 2;
     list->aps = aps;
     list->ap_num = 3;
     return 0;

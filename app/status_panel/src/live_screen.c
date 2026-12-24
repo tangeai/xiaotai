@@ -1467,7 +1467,9 @@ xiaotai_err_t xiaotai_live_ui_bind_screen(xiaotai_live_screen_t *screen, uint16_
     if (!disp.present) return XIAOTAI_ERR_NOT_SUPPORTED;
 
     const xiaotai_live_screen_config_t cfg = {
-        .dual_eyes = disp.width == 320 && disp.height == 160,
+#if defined(XIAOTAI_DUAL_EYES) && XIAOTAI_DUAL_EYES
+        .dual_eyes = true,
+#endif
         .width = disp.width,
         .height = disp.height,
         .strip = strip,

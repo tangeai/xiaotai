@@ -7,7 +7,9 @@ void wifi_netif_call_status_cb_when_sta_dhcp_timeout(void);
 void wifi_netif_notify_sta_disconnect(void);
 
 event_cb_t callbacks[4];
-unsigned released_lists;
+unsigned released_lists, dns_depth, dns_locks, starts, stops;
+int scanned = WIFI_SECURITY_WPA2_AES, negotiated = WIFI_SECURITY_WPA2_AES, link_state;
+bool stop_callback;
 ip_addr_t servers[2];
 static const xiaotai_net_driver_t *driver;
 static xiaotai_net_driver_event_t last;
@@ -60,16 +62,59 @@ int main(void)
     callbacks[EVENT_NETIF_GOT_IP4](NULL, EVENT_MOD_NETIF, EVENT_NETIF_GOT_IP4, &got);
     assert(last.kind == XIAOTAI_NET_DRIVER_ADDRESS && last.ipv4 == inet_addr("10.0.0.2"));
     assert(servers[1] == inet_addr(config.fallback_dns));
+    assert(!dns_depth && dns_locks == 1);
     assert(d->leave(w) == XIAOTAI_OK);
+    assert(emitted == 4 && last.token == 25 && last.loss == XIAOTAI_NET_LOSS_REQUESTED);
+    assert(d->leave(w) == XIAOTAI_ERR_INVALID_STATE);
     callbacks[EVENT_WIFI_STA_DISCONNECTED](NULL, EVENT_MOD_WIFI, EVENT_WIFI_STA_DISCONNECTED, NULL);
     assert(last.kind == XIAOTAI_NET_DRIVER_LOST && last.token == 25 && last.loss == XIAOTAI_NET_LOSS_REQUESTED);
     callbacks[EVENT_WIFI_STA_DISCONNECTED](NULL, EVENT_MOD_WIFI, EVENT_WIFI_STA_DISCONNECTED, NULL);
     assert(emitted == 4);
     assert(d->join(w, 26, &creds, 0) == XIAOTAI_OK);
+    wifi_event_sta_disconnected_t stale = {.disconnect_reason = WIFI_REASON_DISCONNECT_BY_APP, .local_generated = true};
+    callbacks[EVENT_WIFI_STA_DISCONNECTED](NULL, EVENT_MOD_WIFI, EVENT_WIFI_STA_DISCONNECTED, &stale);
+    callbacks[EVENT_WIFI_STA_DISCONNECTED](NULL, EVENT_MOD_WIFI, EVENT_WIFI_STA_DISCONNECTED, NULL);
+    stale.disconnect_reason = WIFI_REASON_BEACON_LOST;
+    stale.local_generated = false;
+    callbacks[EVENT_WIFI_STA_DISCONNECTED](NULL, EVENT_MOD_WIFI, EVENT_WIFI_STA_DISCONNECTED, &stale);
+    assert(emitted == 4);
     wifi_netif_call_status_cb_when_sta_dhcp_timeout();
     wifi_netif_notify_sta_disconnect();
     assert(emitted == 5 && last.token == 26 && last.loss == XIAOTAI_NET_LOSS_ADDRESS);
     xiaotai_net_ap_config_t setup = {.ssid = "setup", .ipv4 = inet_addr("192.168.4.1")};
     assert(d->ap_start(w, &setup) == XIAOTAI_OK && d->ap_stop(w) == XIAOTAI_OK);
+    strcpy(creds.password, "test-password");
+    const int weak[] = {WIFI_SECURITY_NONE, WIFI_SECURITY_WPA_AES, WIFI_SECURITY_WPA_TKIP,
+                        WIFI_SECURITY_WPA2_TKIP, WIFI_SECURITY_WPA2_MIXED, WIFI_SECURITY_AUTO};
+    unsigned before = starts;
+    for (unsigned i = 0; i < sizeof weak / sizeof weak[0]; ++i) {
+        scanned = weak[i];
+        assert(d->join(w, 40 + i, &creds, XIAOTAI_NET_JOIN_REQUIRE_WPA2) == XIAOTAI_OK);
+        assert(starts == before && last.kind == XIAOTAI_NET_DRIVER_LOST &&
+               last.token == 40 + i && last.loss == XIAOTAI_NET_LOSS_SECURITY);
+    }
+    const int allowed[] = {WIFI_SECURITY_WPA2_AES, WIFI_SECURITY_WPA3_SAE};
+    for (unsigned i = 0; i < 2; ++i) {
+        scanned = negotiated = allowed[i];
+        assert(d->join(w, 60 + i, &creds, XIAOTAI_NET_JOIN_REQUIRE_WPA2) == XIAOTAI_OK);
+        callbacks[EVENT_WIFI_STA_CONNECTED](NULL, EVENT_MOD_WIFI, EVENT_WIFI_STA_CONNECTED, &ap);
+        assert(last.token == 60 + i && last.kind == XIAOTAI_NET_DRIVER_JOINED);
+        stop_callback = true;
+        unsigned prior = emitted;
+        assert(d->leave(w) == XIAOTAI_OK && emitted == prior + 1 && last.loss == XIAOTAI_NET_LOSS_REQUESTED);
+        stop_callback = false;
+    }
+    scanned = WIFI_SECURITY_WPA2_AES;
+    negotiated = WIFI_SECURITY_WPA_TKIP;
+    const unsigned prior = emitted, old_stops = stops;
+    assert(d->join(w, 70, &creds, XIAOTAI_NET_JOIN_REQUIRE_WPA2) == XIAOTAI_OK);
+    callbacks[EVENT_WIFI_STA_CONNECTED](NULL, EVENT_MOD_WIFI, EVENT_WIFI_STA_CONNECTED, &ap);
+    assert(last.token == 70 && last.loss == XIAOTAI_NET_LOSS_SECURITY && stops == old_stops + 1);
+    callbacks[EVENT_NETIF_GOT_IP4](NULL, EVENT_MOD_NETIF, EVENT_NETIF_GOT_IP4, &got);
+    assert(emitted == prior + 1);
+    assert(d->join(w, 71, &creds, 0) == XIAOTAI_OK);
+    link_state = WIFI_LINKSTATE_STA_DISCONNECTED;
+    callbacks[EVENT_WIFI_STA_DISCONNECTED](NULL, EVENT_MOD_WIFI, EVENT_WIFI_STA_DISCONNECTED, &stale);
+    assert(last.token == 71 && last.loss == XIAOTAI_NET_LOSS_SIGNAL);
     return 0;
 }

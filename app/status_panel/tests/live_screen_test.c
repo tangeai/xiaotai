@@ -1185,10 +1185,20 @@ static void test_eye_display(void)
 {
     static uint16_t strip[320 * 10];
     xiaotai_live_screen_t screen;
+    const xiaotai_live_display_t display = {.width = 320, .height = 160, .strip_rows = 10, .present = asm_present_cb};
+    assert(xiaotai_live_ui_install(&display) == XIAOTAI_OK);
+    assert(xiaotai_live_ui_bind_screen(&screen, strip) == XIAOTAI_OK);
+#if defined(XIAOTAI_DUAL_EYES) && XIAOTAI_DUAL_EYES
+    assert(screen.config.dual_eyes);
+#else
+    assert(!screen.config.dual_eyes);
+#endif
+    xiaotai_live_ui_reset();
     bool busy = true, painted;
     const xiaotai_live_screen_config_t cfg = {.width = 320, .height = 160, .strip_rows = 10, .strip = strip,
         .swap_bytes = true, .present = eye_present, .ctx = &busy, .dual_eyes = true};
     assert(xiaotai_live_screen_init(&screen, &cfg) == XIAOTAI_OK);
+    assert(screen.config.dual_eyes);
     g_snap = (xiaotai_ui_snapshot_t){0};
     assert(xiaotai_live_screen_draw_snapshot(&screen, &g_snap, &painted) == XIAOTAI_ERR_BUSY);
     assert(screen.resume_y == 70);
