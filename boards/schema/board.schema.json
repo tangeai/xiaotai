@@ -91,6 +91,20 @@
     },
     "tier": {"enum": ["T1", "T2", "T3"]},
     "peripherals": {"$ref": "#/$defs/peripherals"},
+    "keys": {
+      "description": "Physical keys, independent of wiring roles. Undeclared keys produce no standard key events. At most one key supplies main.",
+      "type": "array",
+      "items": {"$ref": "#/$defs/key"},
+      "uniqueItems": true,
+      "allOf": [
+        {
+          "contains": {"anyOf": [{"properties": {"name": {"const": "main"}}}, {"required": ["as"]}]},
+          "minContains": 0, "maxContains": 1
+        },
+        {"contains": {"properties": {"name": {"const": "boot"}}}, "minContains": 0, "maxContains": 1},
+        {"contains": {"properties": {"name": {"const": "power"}}}, "minContains": 0, "maxContains": 1}
+      ]
+    },
     "wiring": {"$ref": "#/$defs/wiring"},
     "sdk_managed": {"type": "object"},
     "status": {"enum": ["released", "bring-up"]},
@@ -129,7 +143,7 @@
     {
       "if": {"properties": {"schema_version": {"const": 1}}},
       "then": {
-        "not": {"anyOf": [{"required": ["tier"]}, {"required": ["peripherals"]}, {"required": ["wiring"]}]},
+        "not": {"anyOf": [{"required": ["tier"]}, {"required": ["peripherals"]}, {"required": ["wiring"]}, {"required": ["keys"]}]},
         "properties": {
           "variants": {"items": {"required": ["interaction_profile", "layout_profile"]}},
           "resources": {"maxProperties": 2}
@@ -145,6 +159,27 @@
             "items": {"not": {"anyOf": [{"required": ["interaction_profile"]}, {"required": ["layout_profile"]}]}}
           }
         }
+      }
+    },
+    {
+      "if": {
+        "required": ["keys"],
+        "properties": {"keys": {"contains": {"$ref": "#/$defs/readableKey"}}}
+      },
+      "then": {
+        "properties": {
+          "capabilities": {"contains": {"const": "buttons"}},
+          "peripherals": {
+            "required": ["buttons"],
+            "properties": {"buttons": {"properties": {"presence": {"enum": ["optional", "required"]}}}}
+          }
+        },
+        "if": {
+          "properties": {
+            "peripherals": {"properties": {"buttons": {"required": ["count"], "properties": {"count": {"const": 1}}}}}
+          }
+        },
+        "then": {"properties": {"keys": {"contains": {"$ref": "#/$defs/readableKey"}, "maxContains": 1}}}
       }
     },
     {
@@ -796,12 +831,45 @@
         "width": {"type": "integer", "minimum": 1},
         "height": {"type": "integer", "minimum": 1},
         "color_bits": {"type": "integer", "minimum": 1},
-        "count": {"type": "integer", "minimum": 1}
+        "count": {
+          "description": "Physical screens in this logical display. Omit the display or mark it absent for zero screens.",
+          "type": "integer", "minimum": 1, "maximum": 65536, "default": 1
+        },
+        "full_ui_capable": {
+          "description": "Can accommodate a full interactive UI. Omission means unspecified. Touch is declared separately in capabilities and peripherals.touch. Content belongs to the product.",
+          "type": "boolean"
+        }
       },
       "if": {"properties": {"presence": {"enum": ["required", "optional"]}}},
       "then": {"required": ["kind"]}
     },
     "touch": {"$ref": "#/$defs/device", "unevaluatedProperties": false},
+    "readableKey": {
+      "description": "Only software-readable keys consume a button input. Hardware-only keys do not.",
+      "required": ["software_readable"],
+      "properties": {"software_readable": {"const": true}}
+    },
+    "key": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "role", "software_readable"],
+      "properties": {
+        "name": {"enum": ["power", "reset", "boot", "main", "vol_up", "vol_down", "ptt", "call", "aux1", "aux2"]},
+        "role": {"enum": ["system", "user"]},
+        "software_readable": {"type": "boolean"},
+        "as": {"const": "main"}
+      },
+      "if": {"properties": {"name": {"enum": ["power", "reset", "boot"]}}},
+      "then": {
+        "properties": {"role": {"const": "system"}},
+        "if": {"properties": {"name": {"const": "reset"}}},
+        "then": {"properties": {"software_readable": {"const": false}}}
+      },
+      "else": {"properties": {"role": {"const": "user"}, "software_readable": {"const": true}}},
+      "dependentSchemas": {
+        "as": {"properties": {"name": {"enum": ["power", "boot"]}, "software_readable": {"const": true}}}
+      }
+    },
     "buttons": {
       "$ref": "#/$defs/device",
       "unevaluatedProperties": false,
