@@ -1,0 +1,4 @@
+build/
+generated/
+ap/config/bk7258_ap/*.generated.config
+cp/config/bk7258/*.generated.config
