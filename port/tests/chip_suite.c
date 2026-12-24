@@ -10,6 +10,9 @@
 #include "xiaotai/port/codec.h"
 #include "xiaotai/port/ota.h"
 #include "xiaotai/port/sleep.h"
+#include "xiaotai/port/ble_provision.h"
+#include "xiaotai/port/kws.h"
+#include "xiaotai/port/audio_ready.h"
 #include <stddef.h>
 
 static uint32_t capture_modes(uint32_t id)
@@ -77,6 +80,23 @@ xiaotai_err_t chip_check_cap(const xiaotai_chip_cap_t *cap, uint32_t id, uint32_
         if (bits & XIAOTAI_GPIO_VIRTUAL)
             NEED(cap->limit && ops->bind && ops->unbind);
         else NEED(!cap->limit);
+        break;
+    }
+    case XIAOTAI_CHIP_BLE_PROVISION: {
+        LOAD(xiaotai_ble_provision_ops_t);
+        NEED(ops->open && ops->receive && ops->reply && ops->close);
+        break;
+    }
+    case XIAOTAI_CHIP_KWS: {
+        LOAD(xiaotai_kws_ops_t);
+        NEED(ops->start && ops->stop);
+        break;
+    }
+    case XIAOTAI_CHIP_AUDIO_READY: {
+        LOAD(xiaotai_audio_ready_ops_t);
+        NEED(bits & (XIAOTAI_AUDIO_READY_CAPTURE | XIAOTAI_AUDIO_READY_PLAYBACK |
+                     XIAOTAI_AUDIO_READY_WORKERS | XIAOTAI_AUDIO_READY_MEMORY));
+        NEED(ops->snapshot && ops->watch && ops->unwatch);
         break;
     }
     case XIAOTAI_CHIP_OTA: {

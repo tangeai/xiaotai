@@ -11,6 +11,9 @@
 #include "xiaotai/port/codec.h"
 #include "xiaotai/port/ota.h"
 #include "xiaotai/port/sleep.h"
+#include "xiaotai/port/ble_provision.h"
+#include "xiaotai/port/kws.h"
+#include "xiaotai/port/audio_ready.h"
 #include <stddef.h>
 
 #ifdef __cplusplus
@@ -39,6 +42,11 @@ CHECK_LAYOUT(ALIGN(xiaotai_buffer_t) == ALIGN(uint64_t), "timestamp alignment");
 CHECK_LAYOUT(sizeof(xiaotai_chip_cap_t) == 32 + sizeof(void *), "cap size");
 TABLE(ota, 8);
 TABLE(sleep, 2);
+TABLE(ble_provision, 4);
+TABLE(kws, 2);
+TABLE(audio_ready, 3);
+CHECK_LAYOUT(sizeof(xiaotai_ble_request_t) == 112, "BLE request size");
+CHECK_LAYOUT(ALIGN(xiaotai_ble_request_t) == ALIGN(uint32_t), "BLE request alignment");
 CHECK_LAYOUT(sizeof(xiaotai_err_t) == 4, "status");
 CHECK_LAYOUT(offsetof(xiaotai_chip_cap_t, ops) == 32, "descriptor prefix");
 CHECK_LAYOUT(sizeof(xiaotai_stream_config_t) == 32, "config");
@@ -348,12 +356,105 @@ static int test_stream(void)
     return 0;
 }
 
+/* Signature fixtures only. No radio, microphone or memory is claimed. */
+static xiaotai_err_t ble_open(xiaotai_ble_provision_t **out)
+{
+    (void)out;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+
+static xiaotai_err_t ble_receive(xiaotai_ble_provision_t *ble, xiaotai_ble_request_t *request,
+                                 uint32_t timeout_ms)
+{
+    (void)ble; (void)request; (void)timeout_ms;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+
+static xiaotai_err_t ble_reply(xiaotai_ble_provision_t *ble, uint32_t request_id,
+                               uint32_t result, uint32_t timeout_ms)
+{
+    (void)ble; (void)request_id; (void)result; (void)timeout_ms;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+
+static xiaotai_err_t ble_close(xiaotai_ble_provision_t *ble, uint32_t timeout_ms)
+{
+    (void)ble; (void)timeout_ms;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+
+static xiaotai_err_t kws_start(uint32_t endpoint, uint32_t generation, xiaotai_kws_detected_t detected,
+                               void *ctx, xiaotai_kws_t **out)
+{
+    (void)endpoint; (void)generation; (void)detected; (void)ctx; (void)out;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+
+static xiaotai_err_t kws_stop(xiaotai_kws_t *kws, uint32_t timeout_ms)
+{
+    (void)kws; (void)timeout_ms;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+
+static xiaotai_err_t snapshot(uint32_t endpoint, uint32_t mask, uint32_t *ready)
+{
+    (void)endpoint; (void)mask; (void)ready;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+
+static xiaotai_err_t watch(uint32_t endpoint, uint32_t mask, uint32_t generation,
+                           xiaotai_audio_ready_fn_t notify, void *ctx, xiaotai_audio_watch_t **out)
+{
+    (void)endpoint; (void)mask; (void)generation; (void)notify; (void)ctx; (void)out;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+
+static xiaotai_err_t unwatch(xiaotai_audio_watch_t *handle, uint32_t timeout_ms)
+{
+    (void)handle; (void)timeout_ms;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+
+static int test_optional_caps(void)
+{
+    xiaotai_ble_provision_ops_t ble = {ble_open, ble_receive, ble_reply, ble_close};
+    xiaotai_kws_ops_t kws = {kws_start, kws_stop};
+    xiaotai_audio_ready_ops_t ready = {snapshot, watch, unwatch};
+    xiaotai_chip_cap_t caps[] = {
+        {sizeof(xiaotai_chip_cap_t), XIAOTAI_CHIP_BLE_PROVISION, 1, 0, 0, 0, 1, sizeof(ble), &ble},
+        {sizeof(xiaotai_chip_cap_t), XIAOTAI_CHIP_KWS, 1, 0, 0, 0, 1, sizeof(kws), &kws},
+        {sizeof(xiaotai_chip_cap_t), XIAOTAI_CHIP_AUDIO_READY, 1, 0, 0,
+         XIAOTAI_AUDIO_READY_CAPTURE, 1, sizeof(ready), &ready}
+    };
+    for (unsigned i = 0; i < sizeof(caps) / sizeof(caps[0]); ++i) {
+        xiaotai_chip_cap_t cap = caps[i];
+        REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_OK);
+        REQUIRE(chip_check_cap(&cap, cap.id, 1) == XIAOTAI_ERR_NOT_SUPPORTED);
+        cap.limit = 0;
+        REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+        cap.limit = 1;
+        --cap.ops_size;
+        REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_ERR_INVALID_SIZE);
+    }
+    ble.reply = NULL;
+    kws.stop = NULL;
+    caps[2].features = 0;
+    REQUIRE(chip_check_cap(&caps[0], caps[0].id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    REQUIRE(chip_check_cap(&caps[1], caps[1].id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    REQUIRE(chip_check_cap(&caps[2], caps[2].id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    caps[2].features = XIAOTAI_AUDIO_READY_PLAYBACK | XIAOTAI_AUDIO_READY_MEMORY;
+    ready.unwatch = NULL;
+    REQUIRE(chip_check_cap(&caps[2], caps[2].id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    return 0;
+}
+
 int main(void)
 {
     xiaotai_chip_query_t lookup = query;
     REQUIRE(chip_check_cap(lookup(XIAOTAI_CHIP_DISCOVERY), XIAOTAI_CHIP_DISCOVERY, 0) == XIAOTAI_OK);
     REQUIRE(lookup(UINT32_MAX) == NULL);
     REQUIRE(lookup(XIAOTAI_CHIP_SLEEP) == NULL);
+    REQUIRE(test_optional_caps() == 0);
     REQUIRE(test_i2c() == 0);
     REQUIRE(test_spi() == 0);
     REQUIRE(test_stream() == 0);

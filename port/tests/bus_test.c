@@ -242,6 +242,9 @@ int main(void)
         unsigned id = ids[i];
         assert(chip_check_cap(xiaotai_chip_query(id), id, 0) == 0);
     }
+    assert(!xiaotai_chip_query(XIAOTAI_CHIP_BLE_PROVISION));
+    assert(!xiaotai_chip_query(XIAOTAI_CHIP_KWS));
+    assert(!xiaotai_chip_query(XIAOTAI_CHIP_AUDIO_READY));
     assert(!xiaotai_chip_query(XIAOTAI_CHIP_PCM) && !xiaotai_chip_query(UINT32_MAX));
     gpio = xiaotai_chip_query(XIAOTAI_CHIP_GPIO)->ops;
     test_admission();
