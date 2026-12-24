@@ -27,13 +27,39 @@ extern "C" {
 
 /* Neutral key edge bits carried in xiaotai_live_input_t.keys (0: no key event).
  * L5 explicitly maps board input edges onto these bits so L1 depends only on
- * xiaotai/live_assembly.h and never includes hal.h. */
+ * xiaotai/live_assembly.h and never includes hal.h. Covers all 7 standard
+ * software-readable user keys (main, vol_up, vol_down, ptt, call, aux1, aux2). */
 #define XIAOTAI_LIVE_KEY_PRESSED           (1U << 5)
 #define XIAOTAI_LIVE_KEY_RELEASED          (1U << 6)
 #define XIAOTAI_LIVE_KEY_VOL_UP_PRESSED    (1U << 7)
 #define XIAOTAI_LIVE_KEY_VOL_UP_RELEASED   (1U << 8)
 #define XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED  (1U << 9)
 #define XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED (1U << 10)
+#define XIAOTAI_LIVE_KEY_PTT_PRESSED       (1U << 11)
+#define XIAOTAI_LIVE_KEY_PTT_RELEASED      (1U << 12)
+#define XIAOTAI_LIVE_KEY_CALL_PRESSED      (1U << 13)
+#define XIAOTAI_LIVE_KEY_CALL_RELEASED     (1U << 14)
+#define XIAOTAI_LIVE_KEY_AUX1_PRESSED      (1U << 15)
+#define XIAOTAI_LIVE_KEY_AUX1_RELEASED     (1U << 16)
+#define XIAOTAI_LIVE_KEY_AUX2_PRESSED      (1U << 17)
+#define XIAOTAI_LIVE_KEY_AUX2_RELEASED     (1U << 18)
+
+/* Declared software-readable user key capability bits reported from L5 to L1
+ * via xiaotai_live_display_t.declared_keys.
+ * - 0U preserves legacy zero-initialized callers where key presence was not
+ *   explicitly declared.
+ * - XIAOTAI_LIVE_KEY_CAPS_EXPLICIT set with all CAP_* bits clear explicitly
+ *   expresses a keyless board (keys: []).
+ * - Any key not declared in declared_keys (when EXPLICIT is set) MUST have
+ *   zero response in L1. */
+#define XIAOTAI_LIVE_KEY_CAPS_EXPLICIT     (1U << 0)
+#define XIAOTAI_LIVE_KEY_CAP_MAIN          (1U << 1)
+#define XIAOTAI_LIVE_KEY_CAP_VOL_UP        (1U << 2)
+#define XIAOTAI_LIVE_KEY_CAP_VOL_DOWN      (1U << 3)
+#define XIAOTAI_LIVE_KEY_CAP_PTT           (1U << 4)
+#define XIAOTAI_LIVE_KEY_CAP_CALL          (1U << 5)
+#define XIAOTAI_LIVE_KEY_CAP_AUX1          (1U << 6)
+#define XIAOTAI_LIVE_KEY_CAP_AUX2          (1U << 7)
 
 /* Handle-less input sample copied by value from L5 to L1. */
 typedef struct xiaotai_live_input {
@@ -51,7 +77,11 @@ typedef struct xiaotai_live_input {
  * h <= strip_rows. Returns XIAOTAI_ERR_INVALID_ARG on NULL rgb565, zero area,
  * or out-of-bounds/oversize strip; XIAOTAI_ERR_BUSY on temporary contention.
  * poll(): nonblocking sample copy into *out. Returns XIAOTAI_ERR_INVALID_ARG
- * on NULL out; errors leave *out untouched. */
+ * on NULL out; errors leave *out untouched.
+ * declared_keys: 0U for legacy zero-initialized callers, or
+ * XIAOTAI_LIVE_KEY_CAPS_EXPLICIT ORed with the board's XIAOTAI_LIVE_KEY_CAP_*
+ * bits (EXPLICIT alone means explicitly zero keys, i.e. keys: []). Undeclared
+ * keys must remain unresponsive. */
 typedef struct xiaotai_live_display {
     uint16_t width;
     uint16_t height;
@@ -60,6 +90,7 @@ typedef struct xiaotai_live_display {
     xiaotai_err_t (*present)(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
                              const uint16_t *rgb565);
     xiaotai_err_t (*poll)(xiaotai_live_input_t *out);
+    uint32_t declared_keys;
 } xiaotai_live_display_t;
 
 /* -------------------------------------------------------- network snapshot */
