@@ -51,6 +51,11 @@ static atomic_bool s_aba_armed;
 static xiaotai_cloud_service_rtc_event s_events[128];
 static atomic_uint s_ev_pub;
 static unsigned s_ev_cons;
+static xiaotai_cloud_service_session *s_relaunch_session;
+static atomic_uint_least64_t s_relaunch_on_closed_gen;
+static atomic_uint_least64_t s_relaunch_next_gen;
+static atomic_int s_relaunch_result;
+static xiaotai_signal_t s_relaunch_done;
 
 static xiaotai_rtc_tirtc_config_t s_rtc_cfg;
 static xiaotai_rtc_upcalls_t s_rtc_up;
@@ -390,11 +395,21 @@ static void on_rtc_event(const xiaotai_event_t *e, void *ctx)
 {
     (void)ctx;
     assert(e->size == sizeof(s_events[0]));
+    xiaotai_cloud_service_rtc_event ev;
+    memcpy(&ev, e->data, sizeof(ev));
     unsigned idx = atomic_load(&s_ev_pub);
     assert(idx < sizeof(s_events) / sizeof(s_events[0]));
-    memcpy(&s_events[idx], e->data, sizeof(s_events[0]));
+    s_events[idx] = ev;
     atomic_fetch_add(&s_ev_pub, 1U);
     xiaotai_signal_give(&s_rtc_ev_sig);
+    if (ev.state == RTC(CLOSED) &&
+        ev.generation == atomic_load(&s_relaunch_on_closed_gen) &&
+        atomic_exchange(&s_relaunch_on_closed_gen, 0U) == ev.generation) {
+        const uint64_t next_gen = atomic_load(&s_relaunch_next_gen);
+        const xiaotai_err_t rc = CS(rtc_start)(s_relaunch_session, RTC(LISTEN), next_gen);
+        atomic_store(&s_relaunch_result, (int)rc);
+        xiaotai_signal_give(&s_relaunch_done);
+    }
 }
 
 static xiaotai_err_t fw_init(void)
@@ -925,6 +940,30 @@ int main(void)
     stop_rtc_and_drain(s, 15);
     expect_rtc(15, RTC(ENDED));
     expect_rtc(15, RTC(CLOSED));
+
+    /* ---- Case 11: Immediate rtc_start inside RTC_CLOSED callback must NOT hit BUSY ---- */
+    assert(xiaotai_signal_init(&s_relaunch_done) == XIAOTAI_OK);
+    s_relaunch_session = s;
+    assert(CS(rtc_start)(s, RTC(LISTEN), 16) == XIAOTAI_OK);
+    expect_rtc(16, RTC(READY));
+    atomic_store(&s_accept_inbound, true);
+    s_rtc_cfg.wake(s_rtc_cfg.wake_ctx);
+    expect_rtc(16, RTC(CONNECTED));
+
+    atomic_store(&s_relaunch_result, (int)XIAOTAI_FAIL);
+    atomic_store(&s_relaunch_next_gen, 17U);
+    atomic_store(&s_relaunch_on_closed_gen, 16U);
+    const xiaotai_err_t idle16 = CS(rtc_start)(s, RTC(IDLE), 16);
+    assert(idle16 == XIAOTAI_OK || idle16 == XIAOTAI_ERR_BUSY);
+    assert(xiaotai_signal_take(&s_relaunch_done, 3000));
+    assert(atomic_load(&s_relaunch_result) == (int)XIAOTAI_OK);
+    expect_rtc(16, RTC(ENDED));
+    expect_rtc(16, RTC(CLOSED));
+    expect_rtc(17, RTC(READY));
+    stop_rtc_and_drain(s, 17);
+    expect_rtc(17, RTC(ENDED));
+    expect_rtc(17, RTC(CLOSED));
+    xiaotai_signal_deinit(&s_relaunch_done);
 
     assert(CS(session_destroy)(&s) == XIAOTAI_OK);
     xiaotai_http_host_set_responder(NULL, NULL, false);

@@ -1185,11 +1185,15 @@ static void owner(void *arg)
                 erase(slots[i], sizeof *slots[i]);
         signal_unlock(s);
     }
+    const uint64_t closed_gen = r->generation;
     erase(&r->access, sizeof r->access);
-    emit(r, RTC(CLOSED));
     live_unpublish(r);
     atomic_store(&occupied, false);
     atomic_store(&r->done, true); /* final access; session caller reclaims */
+    const xiaotai_cloud_service_rtc_event closed_ev = {
+        .generation = closed_gen, .state = RTC(CLOSED), .result = XIAOTAI_OK,
+    };
+    (void)xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_RTC, NULL, &closed_ev, sizeof closed_ev);
     xiaotai_task_exit();
 }
 
@@ -1239,6 +1243,9 @@ static xiaotai_err_t launch(Session *s, Mode mode, uint64_t generation)
     atomic_init(&r->cancel, false);
     atomic_init(&r->done, false);
     atomic_init(&r->owner_ready, false);
+    atomic_init(&r->down_audio_explicit, false);
+    atomic_init(&r->down_audio_subscribed, false);
+    atomic_init(&r->down_audio_stream, 0U);
     xiaotai_err_t e = xiaotai_signal_init(&r->wake);
     if (!e) {
         xiaotai_task_config_t cfg = {.name = "cloud_rtc",

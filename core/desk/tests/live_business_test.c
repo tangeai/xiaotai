@@ -8,6 +8,7 @@
  * A0 callback slots, and #144 playback failure rollback with independent
  * cleanup error retention. */
 #include <assert.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,6 +23,20 @@
 #include "xiaotai_os_host.h"
 
 static xiaotai_signal_t s_settled;
+static atomic_bool s_fail_worker_run;
+static pthread_t s_test_main_tid;
+
+static void on_settled(void *ctx);
+
+xiaotai_err_t __real_xiaotai_run(void (*fn)(void *), void *ctx);
+xiaotai_err_t __wrap_xiaotai_run(void (*fn)(void *), void *ctx)
+{
+    if (atomic_load(&s_fail_worker_run) && !xiaotai_on_owner() &&
+        !pthread_equal(pthread_self(), s_test_main_tid) && fn != on_settled) {
+        return XIAOTAI_ERR_BUSY;
+    }
+    return __real_xiaotai_run(fn, ctx);
+}
 
 typedef enum {
     VT_NONE = 0,
@@ -4212,6 +4227,155 @@ static void test_p1_4_strict_teardown_order(void)
     puts("  [pass] p1_4_strict_teardown_order");
 }
 
+static void test_p0_answer_preempt_view_busy_hangup(void)
+{
+    /* P0-a: ANSWER preempts active view -> first RTC_IDLE returns BUSY ->
+     * immediate HANGUP before 80ms retry calls recheck_draining_rtc_owner() (returns OK) ->
+     * view MUST finish teardown and release activity (NEVER permanently wedged). */
+    boot_env(500, 500);
+    view_post(XIAOTAI_UI_VIEW_OPEN, 0);
+    const uint64_t view_rtc = g_cloud.last_rtc_gen;
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE);
+
+    const xiaotai_cloud_service_call_signal call_in = {
+        .online_generation = 1U, .kind = XIAOTAI_CLOUD_SERVICE_CALL_INCOMING,
+        .room_id = "room-p0-hangup", .caller_id = "peer-p0", .video = false,
+    };
+    assert(xiaotai_live_feed_call_signal(&call_in) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_RINGING);
+    const uint64_t call_gen = snap_now().call.generation;
+
+    g_cloud.busy_once = true;
+    view_post(XIAOTAI_UI_ANSWER, call_gen);
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_ANSWERING);
+    assert(g_cloud.rtc_idle_calls == 1U);
+
+    /* Immediately HANGUP before 80ms drain timer fires (call_rtc_gen is still 0). */
+    view_post(XIAOTAI_UI_HANGUP, call_gen);
+    /* Also feed a late RTC_CLOSED for the view generation. */
+    const xiaotai_cloud_service_rtc_event late_closed = {
+        .generation = view_rtc, .state = XIAOTAI_CLOUD_SERVICE_RTC_CLOSED, .result = XIAOTAI_OK,
+    };
+    assert(xiaotai_live_feed_rtc_event(&late_closed) == XIAOTAI_OK);
+    xiaotai_delay_ms(120U);
+    settle();
+
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_IDLE);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE);
+    assert(!xiaotai_activity_active());
+
+    /* Must be able to reopen view AND answer a new call cleanly afterwards. */
+    g_cloud.busy_once = false;
+    view_post(XIAOTAI_UI_VIEW_OPEN, 0);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE);
+    view_post(XIAOTAI_UI_VIEW_CLOSE, snap_now().view.generation);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE && !xiaotai_activity_active());
+
+    /* P0-b: Same race with PEER_CANCEL during ANSWERING while view_waiting_drain. */
+    boot_env(500, 500);
+    view_post(XIAOTAI_UI_VIEW_OPEN, 0);
+    const uint64_t view_rtc2 = g_cloud.last_rtc_gen;
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE);
+    assert(xiaotai_live_feed_call_signal(&call_in) == XIAOTAI_OK);
+    settle();
+    const uint64_t call_gen2 = snap_now().call.generation;
+    g_cloud.busy_once = true;
+    view_post(XIAOTAI_UI_ANSWER, call_gen2);
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_ANSWERING);
+
+    const xiaotai_cloud_service_call_signal peer_cancel = {
+        .online_generation = 1U, .kind = XIAOTAI_CLOUD_SERVICE_CALL_CANCEL,
+        .room_id = "room-p0-hangup", .caller_id = "peer-p0",
+    };
+    assert(xiaotai_live_feed_call_signal(&peer_cancel) == XIAOTAI_OK);
+    const xiaotai_cloud_service_rtc_event late_closed2 = {
+        .generation = view_rtc2, .state = XIAOTAI_CLOUD_SERVICE_RTC_CLOSED, .result = XIAOTAI_OK,
+    };
+    assert(xiaotai_live_feed_rtc_event(&late_closed2) == XIAOTAI_OK);
+    settle();
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_IDLE);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE);
+    assert(!xiaotai_activity_active());
+    puts("  [pass] p0_answer_preempt_view_busy_hangup");
+}
+
+static void test_rel_a_closed_preempt_replay_busy(void)
+{
+    /* When RTC_CLOSED arrives while backend is still transiently BUSY, preemption
+     * replay MUST defer via bounded drain retry instead of dropping the handover. */
+    boot_env(500, 500);
+    g_cloud.assigned_room = (xiaotai_cloud_service_room){
+        .id = "room-rel-a", .code = "556677", .version = 1, .assigned = true,
+    };
+    view_post(XIAOTAI_UI_VIEW_OPEN, 0);
+    const uint64_t view_rtc = g_cloud.last_rtc_gen;
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE);
+
+    /* Backend returns BUSY on both RTC_IDLE and rtc_start while view RTC is finishing. */
+    g_cloud.rtc_idle_err = XIAOTAI_ERR_BUSY;
+    g_cloud.rtc_start_err = XIAOTAI_ERR_BUSY;
+    const xiaotai_ui_request_t join_req = make_req(XIAOTAI_UI_ROOM_JOIN, 0);
+    assert(xiaotai_ui_post(&join_req) == XIAOTAI_OK);
+    settle();
+    assert(g_cloud.rtc_idle_calls >= 1U);
+
+    /* Inject RTC_CLOSED while backend is STILL transiently BUSY. */
+    const xiaotai_cloud_service_rtc_event closed_ev = {
+        .generation = view_rtc, .state = XIAOTAI_CLOUD_SERVICE_RTC_CLOSED, .result = XIAOTAI_OK,
+    };
+    assert(xiaotai_live_feed_rtc_event(&closed_ev) == XIAOTAI_OK);
+    settle();
+
+    /* Release transient BUSY: drain retry must replay ROOM_JOIN cleanly without dropping it. */
+    g_cloud.rtc_idle_err = XIAOTAI_OK;
+    g_cloud.rtc_start_err = XIAOTAI_OK;
+    const int64_t dl = xiaotai_time_us() + 1000000LL;
+    while (snap_now().room.state != XIAOTAI_UI_SESSION_CONNECTING && xiaotai_time_us() < dl) {
+        xiaotai_delay_ms(10U);
+    }
+    settle();
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE);
+    assert(snap_now().room.state == XIAOTAI_UI_SESSION_CONNECTING);
+    join_ack("room-rel-a");
+    assert(snap_now().room.state == XIAOTAI_UI_SESSION_ACTIVE);
+    view_post(XIAOTAI_UI_ROOM_LEAVE, snap_now().room.generation);
+    assert(snap_now().room.state == XIAOTAI_UI_SESSION_IDLE && !xiaotai_activity_active());
+    puts("  [pass] rel_a_closed_preempt_replay_busy");
+}
+
+static void test_rel_b_view_io_done_queue_full_delivery(void)
+{
+    /* Even when xiaotai_run from ai_io_worker fails continuously (queue saturated),
+     * persistent completion flags + owner watchdog MUST deliver both subscribe and
+     * unsubscribe completions without ever stalling view in CONNECTING or closing. */
+    boot_env(500, 500);
+    s_test_main_tid = pthread_self();
+    atomic_store(&s_fail_worker_run, true);
+
+    const xiaotai_ui_request_t open_req = make_req(XIAOTAI_UI_VIEW_OPEN, 0);
+    assert(xiaotai_ui_post(&open_req) == XIAOTAI_OK);
+    const int64_t dl_open = xiaotai_time_us() + 1200000LL;
+    while (snap_now().view.state != XIAOTAI_UI_SESSION_ACTIVE && xiaotai_time_us() < dl_open) {
+        xiaotai_delay_ms(10U);
+    }
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE);
+    assert(g_cloud.rtc_sub_audio_calls == 1U && g_cloud.last_sub_audio_stream == 14U && g_cloud.last_sub_audio_on);
+
+    const xiaotai_ui_request_t close_req = make_req(XIAOTAI_UI_VIEW_CLOSE, snap_now().view.generation);
+    assert(xiaotai_ui_post(&close_req) == XIAOTAI_OK);
+    const int64_t dl_close = xiaotai_time_us() + 1200000LL;
+    while ((snap_now().view.state != XIAOTAI_UI_SESSION_IDLE || xiaotai_activity_active()) &&
+           xiaotai_time_us() < dl_close) {
+        xiaotai_delay_ms(10U);
+    }
+    atomic_store(&s_fail_worker_run, false);
+    settle();
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE && !xiaotai_activity_active());
+    assert(g_cloud.rtc_sub_audio_calls == 2U && g_cloud.last_sub_audio_stream == 14U && !g_cloud.last_sub_audio_on);
+    puts("  [pass] rel_b_view_io_done_queue_full_delivery");
+}
+
 int main(int argc, char **argv)
 {
     const char *only = argc > 1 ? argv[1] : NULL;
@@ -4266,6 +4430,9 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "p1_2")) test_p1_2_view_no_stream10_before_sub14();
     if (!only || !strcmp(only, "p1_3")) test_p1_3_real_entry_preemption();
     if (!only || !strcmp(only, "p1_4")) test_p1_4_strict_teardown_order();
+    if (!only || !strcmp(only, "p0_hangup")) test_p0_answer_preempt_view_busy_hangup();
+    if (!only || !strcmp(only, "rel_a")) test_rel_a_closed_preempt_replay_busy();
+    if (!only || !strcmp(only, "rel_b")) test_rel_b_view_io_done_queue_full_delivery();
     if (!only || !strcmp(only, "frames")) test_view_frames();
     if (!only) {
         test_config_and_validation();
