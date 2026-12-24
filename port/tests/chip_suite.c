@@ -4,6 +4,7 @@
 #include "xiaotai/port/spi.h"
 #include "xiaotai/port/gpio.h"
 #include "xiaotai/port/pwm.h"
+#include "xiaotai/port/dsi.h"
 #include "xiaotai/port/pcm.h"
 #include "xiaotai/port/display.h"
 #include "xiaotai/port/camera.h"
@@ -65,6 +66,11 @@ xiaotai_err_t chip_check_cap(const xiaotai_chip_cap_t *cap, uint32_t id, uint32_
     case XIAOTAI_CHIP_SPI: {
         LOAD(xiaotai_spi_ops_t);
         NEED(ops->open && ops->transfer && ops->close);
+        break;
+    }
+    case XIAOTAI_CHIP_DSI: {
+        LOAD(xiaotai_dsi_ops_t);
+        NEED(ops->open && ops->write_dcs && ops->close);
         break;
     }
     case XIAOTAI_CHIP_PWM: {

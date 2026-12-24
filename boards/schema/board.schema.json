@@ -347,6 +347,36 @@
       "then": {"not": {"required": ["sdk_managed"]}}
     },
     {
+      "if": {"required": ["wiring"], "properties": {"wiring": {"required": ["p4"]}}},
+      "then": {
+        "properties": {"target": {"const": "esp32p4"}},
+        "if": {"properties": {"wiring": {"properties": {"p4": {"required": ["partition_layout"]}}}}},
+        "then": {"properties": {"resources": {"properties": {"flash_bytes": {"const": 33554432}}}}}
+      }
+    },
+    {
+      "if": {
+        "required": ["wiring"],
+        "properties": {"wiring": {"properties": {"buses": {"required": ["dsi"]}}}}
+      },
+      "then": {"properties": {"target": {"const": "esp32p4"}}}
+    },
+    {
+      "if": {
+        "required": ["wiring"],
+        "properties": {"wiring": {"properties": {"devices": {"required": ["touch"]}}}}
+      },
+      "then": {
+        "properties": {
+          "capabilities": {"contains": {"const": "touch"}},
+          "peripherals": {
+            "required": ["touch"],
+            "properties": {"touch": {"properties": {"presence": {"enum": ["optional", "required"]}}}}
+          }
+        }
+      }
+    },
+    {
       "if": {"required": ["wiring"]},
       "then": {
         "properties": {"platform": {"const": "esp-idf"}, "variants": {"const": [{"name": "default", "default": true}]}}
@@ -684,6 +714,7 @@
       "additionalProperties": false,
       "required": ["buses", "devices"],
       "properties": {
+        "p4": {"$ref": "#/$defs/p4"},
         "buses": {
           "type": "object",
           "additionalProperties": false,
@@ -693,7 +724,8 @@
             "i2s": {"$ref": "#/$defs/i2s"},
             "spi": {"$ref": "#/$defs/spi"},
             "qspi": {"$ref": "#/$defs/qspi"},
-            "sdio": {"$ref": "#/$defs/sdio"}
+            "sdio": {"$ref": "#/$defs/sdio"},
+            "dsi": {"$ref": "#/$defs/dsi"}
           }
         },
         "devices": {
@@ -704,7 +736,7 @@
             "display": {
               "type": "object",
               "required": ["driver"],
-              "properties": {"driver": {"enum": ["co5300", "ssd1306", "st7789", "st7796"]}},
+              "properties": {"driver": {"enum": ["co5300", "ssd1306", "st7701", "st7789", "st7796"]}},
               "allOf": [
                 {
                   "if": {"required": ["driver"], "properties": {"driver": {"enum": ["co5300"]}}},
@@ -717,11 +749,26 @@
                 {
                   "if": {"required": ["driver"], "properties": {"driver": {"enum": ["st7789", "st7796"]}}},
                   "then": {"$ref": "#/$defs/lcd"}
+                },
+                {
+                  "if": {"properties": {"driver": {"const": "st7701"}}},
+                  "then": {"$ref": "#/$defs/st7701"}
                 }
               ]
             },
             "audio": {"$ref": "#/$defs/es8311"},
-            "buttons": {"$ref": "#/$defs/button_gpio"},
+            "adc": {"$ref": "#/$defs/es7210"},
+            "touch": {"$ref": "#/$defs/gt911"},
+            "buttons": {
+              "description": "Legacy single input or GPIO inputs in readable keys order, skipping hardware-only keys.",
+              "oneOf": [
+                {"$ref": "#/$defs/button_gpio"},
+                {
+                  "type": "array", "minItems": 2, "maxItems": 9, "uniqueItems": true,
+                  "items": {"$ref": "#/$defs/button_gpio"}
+                }
+              ]
+            },
             "network": {
               "type": "object",
               "required": ["driver"],
@@ -762,6 +809,26 @@
         }
       },
       "allOf": [
+        {
+          "if": {"properties": {"devices": {"required": ["adc"]}}},
+          "then": {"properties": {"devices": {"properties": {"audio": {"not": {"required": ["adc_address"]}}}}}}
+        },
+        {
+          "if": {"properties": {"devices": {"required": ["touch"]}}},
+          "then": {"properties": {"devices": {"properties": {"display": {"not": {"required": ["touch_address"]}}}}}}
+        },
+        {
+          "if": {
+            "properties": {
+              "devices": {
+                "required": ["display"],
+                "properties": {"display": {"properties": {"driver": {"const": "st7701"}}}}
+              }
+            }
+          },
+          "then": {"properties": {"buses": {"required": ["dsi"]}}},
+          "else": {"properties": {"buses": {"not": {"required": ["dsi"]}}}}
+        },
         {
           "if": {"required": ["hooks"], "properties": {"hooks": {"contains": {"const": "amp"}}}},
           "then": {"properties": {"devices": {"properties": {"audio": {"properties": {"amp_pin": {"const": -1}}}}}}}
@@ -953,7 +1020,116 @@
         "clk_pin": {"$ref": "#/$defs/pin"},
         "cmd_pin": {"$ref": "#/$defs/pin"},
         "data_pins": {"type": "array", "minItems": 4, "maxItems": 4, "items": {"$ref": "#/$defs/pin"}, "uniqueItems": true},
-        "reset_pin": {"$ref": "#/$defs/pin"}
+        "reset_pin": {"$ref": "#/$defs/pin"},
+        "reset_active_level": {"enum": ["high", "low"]},
+        "slave_version": {
+          "description": "Hosted coprocessor firmware version (major.minor.patch).",
+          "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(?![\\s\\S])"
+        }
+      }
+    },
+    "p4": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["revision_min", "cpu_mhz"],
+      "properties": {
+        "revision_min": {
+          "description": "Minimum silicon revision as major * 100 + minor. Revisions below 3.00 use the pre-3 ABI.",
+          "type": "integer", "minimum": 100, "maximum": 399
+        },
+        "cpu_mhz": {"enum": [360, 400]},
+        "partition_layout": {
+          "description": "32 MiB flash, two 0x730000-byte OTA slots. Legacy starts at 0x10000. Factory reserves the updater there and starts OTA at 0x200000.",
+          "enum": ["legacy-dual-ota", "factory-dual-ota"]
+        }
+      },
+      "if": {"properties": {"revision_min": {"maximum": 299}}},
+      "then": {"properties": {"cpu_mhz": {"const": 360}}}
+    },
+    "dsi": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["lanes", "lane_mbps"],
+      "properties": {
+        "lanes": {"enum": [1, 2]},
+        "lane_mbps": {"type": "integer", "minimum": 1, "maximum": 1500},
+        "ldo_channel": {"type": "integer", "minimum": 1, "maximum": 4},
+        "ldo_mv": {"type": "integer", "minimum": 500, "maximum": 3300}
+      },
+      "dependentRequired": {"ldo_channel": ["ldo_mv"], "ldo_mv": ["ldo_channel"]}
+    },
+    "syncTicks": {"type": "integer", "minimum": 1, "maximum": 65535},
+    "st7701": {
+      "description": "MIPI DSI video timing in native pixels (H) and lines (V). Rotation clockwise in degrees from native to logical display.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["driver", "pixel_clock_hz", "format", "buffers", "hbp", "hsync", "hfp", "vbp", "vsync", "vfp",
+                   "rotation", "reset_pin", "backlight_pin"],
+      "properties": {
+        "driver": {"const": "st7701"},
+        "pixel_clock_hz": {"$ref": "#/$defs/hz"},
+        "format": {"const": "rgb565"},
+        "buffers": {"enum": [1, 2]},
+        "hbp": {"$ref": "#/$defs/syncTicks"},
+        "hsync": {"$ref": "#/$defs/syncTicks"},
+        "hfp": {"$ref": "#/$defs/syncTicks"},
+        "vbp": {"$ref": "#/$defs/syncTicks"},
+        "vsync": {"$ref": "#/$defs/syncTicks"},
+        "vfp": {"$ref": "#/$defs/syncTicks"},
+        "rotation": {"enum": [0, 90, 180, 270]},
+        "reset_pin": {"type": "integer", "minimum": -1, "maximum": 54},
+        "backlight_pin": {"type": "integer", "minimum": -1, "maximum": 54},
+        "backlight_hz": {"$ref": "#/$defs/hz"},
+        "backlight_active_low": {"type": "boolean"}
+      },
+      "if": {"properties": {"backlight_pin": {"minimum": 0}}},
+      "then": {"required": ["backlight_hz"]}
+    },
+    "gt911": {
+      "description": "Shared I2C bus, primary then optional alternate 7-bit address. Omitted reset and interrupt pins are disconnected.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["driver", "address"],
+      "properties": {
+        "driver": {"const": "gt911"},
+        "address": {"enum": [93, 20]},
+        "alternate_address": {"enum": [93, 20]},
+        "polling": {"type": "boolean", "default": true},
+        "reset_pin": {"$ref": "#/$defs/optionalPin"},
+        "int_pin": {"$ref": "#/$defs/optionalPin"}
+      },
+      "if": {"properties": {"address": {"const": 93}}},
+      "then": {"properties": {"alternate_address": {"const": 20}}},
+      "else": {"properties": {"alternate_address": {"const": 93}}},
+      "dependentSchemas": {
+        "polling": {
+          "if": {"properties": {"polling": {"const": false}}},
+          "then": {"required": ["int_pin"], "properties": {"int_pin": {"minimum": 0}}}
+        }
+      }
+    },
+    "es7210": {
+      "description": "External capture ADC on the shared I2C and I2S buses. Probe 7-bit addresses in order. Slots are zero-based physical TDM positions before DMA compaction.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["driver", "addresses", "tdm_slots", "mic_slot", "reference_slot"],
+      "properties": {
+        "driver": {"const": "es7210"},
+        "addresses": {
+          "type": "array", "minItems": 1, "maxItems": 4, "uniqueItems": true,
+          "items": {"enum": [64, 65, 66, 67]}
+        },
+        "tdm_slots": {"const": 4},
+        "mic_slot": {"type": "integer", "minimum": 0, "maximum": 3},
+        "reference_slot": {"type": "integer", "minimum": 0, "maximum": 3}
+      },
+      "not": {
+        "anyOf": [
+          {"properties": {"mic_slot": {"const": 0}, "reference_slot": {"const": 0}}},
+          {"properties": {"mic_slot": {"const": 1}, "reference_slot": {"const": 1}}},
+          {"properties": {"mic_slot": {"const": 2}, "reference_slot": {"const": 2}}},
+          {"properties": {"mic_slot": {"const": 3}, "reference_slot": {"const": 3}}}
+        ]
       }
     },
     "co5300": {
