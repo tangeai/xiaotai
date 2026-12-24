@@ -442,6 +442,9 @@ xiaotai_err_t __wrap_xiaotai_mqtt_publish(Client *c, const char *topic, const vo
     if (n >= sizeof prefix && !memcmp(data, prefix, sizeof prefix - 1)) {
         assert(!strcmp(topic, "device/sn_fixture/ack") && qos == 1 && mode == XIAOTAI_MQTT_SEND_QUEUED);
         assert(((const char *)data)[n - 1] == '}' && !memchr(data, 0, n));
+        extern char http_profile[];
+        assert(n == sizeof prefix - 2 + strlen(http_profile));
+        assert(!memcmp((const char *)data + sizeof prefix - 1, http_profile + 1, strlen(http_profile) - 1));
         profile_bytes = n;
         if (profile_error) return profile_error;
     }

@@ -3,6 +3,7 @@
 /* The production requests and the standalone replay use identical codecs. */
 #include "cloud_internal.h"
 #include "xiaotai/json.h"
+#include <stdio.h>
 
 static size_t decimal_length(const char *text)
 {
@@ -64,7 +65,33 @@ static bool version(char *v, unsigned *build)
     return true;
 }
 
-static bool scene(xiaotai_json_writer_t *w, const char *name, xiaotai_cloud_service_profile_scene value, bool voip)
+static bool video_layout(xiaotai_json_writer_t *w, xiaotai_cloud_service_video_layout layout)
+{
+    unsigned rotation = layout.camera_rotation_deg;
+    if (rotation != 90 && rotation != 180 && rotation != 270) rotation = 0;
+    double width = layout.up_width, height = layout.up_height;
+    if (!width || !height) {
+        width = 4;
+        height = 3;
+    }
+    double ratio = rotation == 90 || rotation == 270 ? height / width : width / height;
+    /* At most five integer digits. Keep the decimal point locale independent
+     * and avoid requiring floating-point printf support on the device. */
+    uint64_t scaled = (uint64_t)(ratio * 1e10 + 0.5);
+    char number[18];
+    int len = snprintf(number, sizeof number, "%u.%010llu", (unsigned)(scaled / 10000000000ULL),
+                       (unsigned long long)(scaled % 10000000000ULL));
+    if (len <= 0 || (size_t)len >= sizeof number) return false;
+    while (len && number[len - 1] == '0') --len;
+    if (len && number[len - 1] == '.') --len;
+    xiaotai_json_put_raw(w, "aspect_ratio", number, len);
+    xiaotai_json_put_int(w, "camera_rotation", rotation);
+    xiaotai_json_put_string(w, "object_fit", "contain");
+    return true;
+}
+
+static bool scene(xiaotai_json_writer_t *w, const char *name, xiaotai_cloud_service_profile_scene value,
+                  xiaotai_cloud_service_video_layout layout, const xiaotai_cloud_service_profile_fields *voip)
 {
     const char *keys[] = {"up_audio_mt", "down_audio_mt", "up_video_mt", "down_video_mt"};
 #define CODEC(name) XIAOTAI_CLOUD_SERVICE_CODEC_##name
@@ -103,7 +130,15 @@ static bool scene(xiaotai_json_writer_t *w, const char *name, xiaotai_cloud_serv
         xiaotai_json_put_int(w, "down_audio_streamid", 14);
         if (value.up_video > CODEC(NONE)) xiaotai_json_put_int(w, "up_video_streamid", 11);
     }
-    if (replace && voip) xiaotai_json_put_int(w, "calling_timeout_sec", 30);
+    if (replace && value.up_video > CODEC(NONE) && layout.has_video_layout && !video_layout(w, layout))
+        return false;
+    if (replace && voip) {
+        xiaotai_json_put_int(w, "calling_timeout_sec", 30);
+        if (voip->screen_width && voip->screen_height) {
+            xiaotai_json_put_int(w, "screen_width", voip->screen_width);
+            xiaotai_json_put_int(w, "screen_height", voip->screen_height);
+        }
+    }
 #undef CODEC
     xiaotai_json_object_end(w);
     return true;
@@ -139,11 +174,13 @@ static xiaotai_err_t submit_profile(const xiaotai_api_t *api, const char *base, 
     if (*f->family)
         xiaotai_json_put_string(&w, "firmware_family", f->family);
     xiaotai_json_put_string(&w, "firmware_version", core);
+    if (f->build_number) build = f->build_number;
     if (build) xiaotai_json_put_int(&w, "build_number", build);
     bool profiles = f->stream.op || f->call.op || f->voip.op;
     if (profiles) xiaotai_json_object_begin(&w, "profiles");
-    if (!scene(&w, "stream", f->stream, false) || !scene(&w, "call", f->call, false) ||
-        !scene(&w, "voip", f->voip, true))
+    if (!scene(&w, "stream", f->stream, f->stream_layout, NULL) ||
+        !scene(&w, "call", f->call, f->call_layout, NULL) ||
+        !scene(&w, "voip", f->voip, f->voip_layout, f))
         return XIAOTAI_ERR_INVALID_ARG;
     if (profiles) xiaotai_json_object_end(&w);
     xiaotai_json_object_end(&w);

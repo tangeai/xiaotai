@@ -1595,10 +1595,22 @@ static void test_reg_p0_4_nonbusy_rollback_ignores_stale_wakeup(void)
 static void test_profile_directions(void)
 {
     xiaotai_media_video_capabilities_t caps = {.up_mask = 4, .down_mask = 2};
+    caps.up_width = 320;
+    caps.up_height = 240;
+    caps.up_rotation_deg = 270;
+    caps.screen_width = 240;
+    caps.screen_height = 320;
     for (unsigned duplex = 0; duplex < 2; ++duplex) {
         caps.duplex_mask = duplex ? 4 : 0;
         xiaotai_cloud_service_profile_fields profile = {0};
         live_profile_scenes(&profile, caps);
+        assert(profile.screen_width == 240 && profile.screen_height == 320);
+        const xiaotai_cloud_service_video_layout layouts[] = {
+            profile.stream_layout, profile.call_layout, profile.voip_layout};
+        for (unsigned i = 0; i < 3; ++i) {
+            assert(layouts[i].has_video_layout && layouts[i].up_width == 320);
+            assert(layouts[i].up_height == 240 && layouts[i].camera_rotation_deg == 270);
+        }
         const xiaotai_cloud_service_profile_scene scenes[] = {profile.stream, profile.call, profile.voip};
         for (unsigned i = 0; i < 3; ++i) {
             assert(scenes[i].op == XIAOTAI_CLOUD_SERVICE_PROFILE_REPLACE);
@@ -1609,6 +1621,12 @@ static void test_profile_directions(void)
                                                     XIAOTAI_CLOUD_SERVICE_CODEC_NONE));
         }
     }
+    caps.up_mask = 0;
+    caps.duplex_mask = 0;
+    xiaotai_cloud_service_profile_fields audio = {0};
+    live_profile_scenes(&audio, caps);
+    assert(!audio.stream_layout.has_video_layout && !audio.call_layout.has_video_layout &&
+           !audio.voip_layout.has_video_layout);
 }
 
 static void test_profile_shutdown(void)
