@@ -142,7 +142,7 @@ def load_layout_profiles(root: Path) -> dict[str, dict[str, Any]]:
 
 
 PERIPHERAL_FIELDS = {
-    "display": {"kind", "width", "height", "color_bits", "count", "part"},
+    "display": {"kind", "width", "height", "color_bits", "count", "full_ui_capable", "part"},
     "touch": {"part"},
     "camera": {"width", "height", "codec", "part"},
     "microphone": {"sample_rate_hz", "channels", "part"},
@@ -166,6 +166,14 @@ def _validate_peripherals(spec: Any, capabilities: set[str], layout: str | None)
         if ("width" in device) != ("height" in device):
             raise ManifestError(f"peripherals.{name} requires both width and height",
                                 f"/peripherals/{name}/" + ("height" if "width" in device else "width"))
+        if name == "display":
+            count = device.get("count", 1)
+            if type(count) is not int or not 1 <= count <= 65536:
+                raise ManifestError("peripherals.display.count must be an integer in 1..65536",
+                                    "/peripherals/display/count")
+            if "full_ui_capable" in device and type(device["full_ui_capable"]) is not bool:
+                raise ManifestError("peripherals.display.full_ui_capable must be boolean",
+                                    "/peripherals/display/full_ui_capable")
         for key in {"width", "height", "color_bits", "count", "sample_rate_hz", "channels"} & device.keys():
             if type(device[key]) is not int or device[key] <= 0:
                 raise ManifestError(f"peripherals.{name}.{key} must be a positive integer")
@@ -182,6 +190,84 @@ def _validate_peripherals(spec: Any, capabilities: set[str], layout: str | None)
                 raise ManifestError("peripherals.camera.codec disagrees with board capabilities", "/peripherals/camera/codec")
 
 
+SYSTEM_KEYS = ("boot", "power", "reset")
+USER_KEYS = ("main", "vol_up", "vol_down", "ptt", "call", "aux1", "aux2")
+
+
+def _validate_keys(data: dict[str, Any], capabilities: set[str]) -> None:
+    """The direct registry and generator also run without a JSON Schema validator."""
+    keys = data["keys"]
+    if not isinstance(keys, list):
+        raise ManifestError("/keys expected an array", "/keys")
+    required = {"name", "role", "software_readable"}
+    names = set()
+    has_main = False
+    readable = 0
+    for index, key in enumerate(keys):
+        path = f"/keys/{index}"
+        if not isinstance(key, dict) or not required <= key.keys() <= required | {"as"}:
+            raise ManifestError(f"{path} requires name, role, software_readable and optional as", path)
+        name = key["name"]
+        if name not in SYSTEM_KEYS + USER_KEYS or name in names:
+            raise ManifestError(f"{path}/name unknown or duplicate key {name!r}", path + "/name")
+        names.add(name)
+        if key["role"] != ("system" if name in SYSTEM_KEYS else "user"):
+            raise ManifestError(f"{path}/role disagrees with {name}", path + "/role")
+        value = key["software_readable"]
+        if type(value) is not bool or (name == "reset" and value) or (name in USER_KEYS and not value):
+            raise ManifestError(f"{path}/software_readable invalid for {name}", path + "/software_readable")
+        if "as" in key and (key["as"] != "main" or name not in ("boot", "power") or not value):
+            raise ManifestError(f"{path}/as only readable boot or power may supply main", path + "/as")
+        if name == "main" or "as" in key:
+            if has_main:
+                raise ManifestError(f"{path} duplicate source of main", path)
+            has_main = True
+        readable += value
+    if not readable:
+        return
+    buttons = data["peripherals"].get("buttons", {})
+    if "buttons" not in capabilities or buttons.get("presence") not in ("required", "optional"):
+        raise ManifestError("readable keys require buttons capability and present peripherals.buttons", "/keys")
+    count = buttons.get("count")
+    if count is None:
+        raise ManifestError("readable keys require peripherals.buttons.count", "/peripherals/buttons/count")
+    if readable > count:
+        raise ManifestError(f"{readable} readable keys exceed peripherals.buttons.count ({count})", "/keys")
+    wired = board_wiring.button_capacity(data)
+    if wired is not None and readable > wired:
+        raise ManifestError(f"{readable} readable keys exceed wired buttons ({wired})", "/keys")
+
+
+def _variant_board(data: dict[str, Any], item: dict[str, Any], index: int) -> dict[str, Any]:
+    """A variant replaces whole peripheral descriptors, leaving other devices intact."""
+    overrides = item.get("peripherals", {})
+    _validate_peripherals(overrides, set(data["capabilities"]), None)
+    absent = {name for name, spec in overrides.items() if spec["presence"] == "absent"}
+    caps = [cap for cap in data["capabilities"] if absent.isdisjoint(CAPABILITY_PERIPHERALS.get(cap, ()))]
+    board = {**data, "capabilities": caps, "peripherals": {**data["peripherals"], **overrides},
+             "variants": [{"name": item["name"], "default": True}]}
+    if "buttons" in overrides and "keys" in board:
+        try:
+            _validate_keys(board, set(caps))
+        except ManifestError as exc:
+            raise ManifestError(f"variant {item['name']}: {exc}", f"/variants/{index}/peripherals/buttons") from None
+    return board
+
+
+def select_variant(data: dict[str, Any], variant: str | None = None) -> dict[str, Any]:
+    """Resolve one validated board before checking the product or generating config."""
+    variants = data.get("variants", [])
+    if not variants and variant is None:
+        return data
+    for index, item in enumerate(variants):
+        selected = item["default"] if variant is None else item["name"] == variant
+        if selected:
+            if len(variants) == 1 and "peripherals" not in item:
+                return data
+            return _variant_board(data, item, index)
+    raise ManifestError(f"unknown variant {variant!r}", "/variants")
+
+
 def _validate_schema2_hardware(data: dict[str, Any], capabilities: set[str]) -> None:
     tier = data["tier"]
     if not isinstance(tier, str) or tier not in TIERS:
@@ -190,6 +276,16 @@ def _validate_schema2_hardware(data: dict[str, Any], capabilities: set[str]) -> 
         raise ManifestError("tier T3 requires the camera-h264 capability", "/tier")
     peripherals = data["peripherals"]
     _validate_peripherals(peripherals, capabilities, None)
+    if "keys" in data:
+        _validate_keys(data, capabilities)
+    # Top-level keys are common to all variants. Check even the non-default
+    # variants here so strict single-file validation and generation agree.
+    variants = _require_type(data, "variants", list)
+    for index, item in enumerate(variants):
+        if not isinstance(item, dict) or not {"name", "default"} <= item.keys():
+            raise ManifestError("each variant requires default, name", f"/variants/{index}")
+        if "peripherals" in item:
+            _variant_board(data, item, index)
     present = {name for name, device in peripherals.items() if device["presence"] != "absent"}
     for capability, names in CAPABILITY_PERIPHERALS.items():
         missing = [name for name in names if name not in present]
@@ -225,6 +321,7 @@ def validate_manifest(
     managed = version == 2 and data.get("platform") == "beken"
     if version == 2:
         required |= {"tier", "peripherals"}
+        optional.add("keys")
         if managed:
             required.add("sdk_managed")
         else:
@@ -320,8 +417,6 @@ def validate_manifest(
         if not isinstance(variant["default"], bool):
             raise ManifestError("variant default must be boolean")
         if version == 2:
-            if "peripherals" in variant:
-                _validate_peripherals(variant["peripherals"], set(capabilities), None)
             variant_names.append(name)
             default_count += int(variant["default"])
             continue

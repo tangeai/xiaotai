@@ -4,6 +4,7 @@
 import contextlib
 import copy
 import io
+from importlib.util import find_spec
 import json
 from pathlib import Path
 import re
@@ -15,6 +16,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import build as dispatcher  # noqa: E402
 import generate_3_0_config as gen  # noqa: E402
 from firmware import board_smoke  # noqa: E402
 import build_3_0 as build  # noqa: E402
@@ -51,7 +53,174 @@ def quiet_main(argv):
     return code, out.getvalue()
 
 
+class BoardCapabilityTests(unittest.TestCase):
+    def setUp(self):
+        self.path = REPO / "boards/lckfb/szpi-esp32s3-v3/board.json"
+        self.board = gen.read_json(self.path)
+
+    def validate(self, data):
+        gen.board_registry.validate_manifest(REPO, self.path, data, {}, {})
+
+    def assertRejected(self, data, message):
+        with self.assertRaisesRegex(gen.board_registry.ManifestError, message):
+            self.validate(data)
+
+    def test_readable_keys_require_physical_inputs(self):
+        boot = {"name": "boot", "role": "system", "software_readable": True, "as": "main"}
+        power = {"name": "power", "role": "system", "software_readable": True}
+        reset = {"name": "reset", "role": "system", "software_readable": False}
+        user = {"name": "ptt", "role": "user", "software_readable": True}
+        data = dict(self.board, keys=[boot, reset, power])
+        buttons = data["peripherals"]["buttons"]
+        buttons["count"] = 2
+        self.validate(data)
+        data["keys"].append(user)
+        self.assertRejected(data, "3.*peripherals.buttons.count.*2")
+        del buttons["count"]
+        self.assertRejected(data, "buttons.count")
+        buttons["count"] = 3
+        data["capabilities"].remove("buttons")
+        self.assertRejected(data, "keys.*buttons")
+        data["capabilities"].append("buttons")
+        data["peripherals"]["buttons"] = {"presence": "absent"}
+        self.assertRejected(data, "keys.*buttons")
+        data["capabilities"].remove("buttons")
+        data["keys"] = [reset, dict(power, software_readable=False)]
+        self.validate(data)
+
+    def test_direct_registry_enforces_key_schema(self):
+        user = {"name": "main", "role": "user", "software_readable": True}
+        boot = {"name": "boot", "role": "system", "software_readable": True}
+        for keys in (None, {}, [None], [{}], [dict(user, name=[])], [dict(user, name="volume_up")],
+                     [dict(user, role="system")], [dict(user, extra=0)], [dict(user, software_readable=1)],
+                     [dict(user, software_readable=False)], [dict(boot, name="reset")],
+                     [dict(boot, software_readable=False, **{"as": "main"})], [dict(user, **{"as": "main"})],
+                     [boot, dict(boot, software_readable=False)], [user, dict(boot, **{"as": "main"})]):
+            with self.subTest(keys=keys):
+                self.assertRejected(dict(self.board, keys=keys), "/keys")
+        self.assertRejected(dict(self.board, schema_version=1, keys=[]), "unknown fields: .*keys")
+
+    def test_display_capacity_bounds_without_schema_dependency(self):
+        data = self.board
+        display = data["peripherals"]["display"]
+        for field, value in (("count", 0), ("count", True), ("count", 65537),
+                             ("full_ui_capable", 1), ("full_ui_capable", None)):
+            with self.subTest(field=field, value=value):
+                display[field] = value
+                self.assertRejected(data, "peripherals.display." + field)
+                del display[field]
+        display.update(count=65536, full_ui_capable=True)
+        self.validate(data)
+
+    def test_readable_keys_must_fit_every_unwired_variant(self):
+        self.board["keys"] = [{"name": name, "role": "user", "software_readable": True}
+                              for name in ("main", "ptt")]
+        self.board["peripherals"]["buttons"]["count"] = 2
+        variant = {"name": "small", "default": False, "peripherals": {}}
+        self.board["variants"].append(variant)
+        for buttons in ({"presence": "absent"}, {"presence": "optional", "count": 1}):
+            with self.subTest(buttons=buttons):
+                variant["peripherals"]["buttons"] = buttons
+                with self.assertRaisesRegex(gen.board_registry.ManifestError, "small.*keys") as caught:
+                    self.validate(self.board)
+                self.assertEqual(caught.exception.path, "/variants/1/peripherals/buttons")
+        variant["peripherals"]["buttons"] = {"presence": "required", "count": 2}
+        self.validate(self.board)
+
+    def test_readable_key_overflow_has_json_pointer(self):
+        if find_spec("jsonschema") is None:
+            self.skipTest("strict contract tests require jsonschema >= 4.10")
+
+        def diagnostics(data):
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "board.json"
+                path.write_text(json.dumps(data))
+                return {(e["code"], e["path"]) for e in dispatcher.contract_errors(REPO, path)}
+
+        board = gen.read_json(REPO / "boards/schema/fixtures/mgkfb-bk7258-v3.json")
+        board["keys"] = [{"name": name, "role": "user", "software_readable": True}
+                         for name in ("main", "vol_up", "vol_down")]
+        board["keys"].append({"name": "reset", "role": "system", "software_readable": False})
+        self.assertEqual(diagnostics(board), set())
+        board["keys"].append({"name": "power", "role": "system", "software_readable": True})
+        self.assertIn(("HARDWARE", "/keys"), diagnostics(board))
+        board["peripherals"]["buttons"]["count"] = 4
+        self.assertIn(("HARDWARE", "/keys"), diagnostics(board))
+        self.board = gen.read_json(REPO / "boards/xmini/c3-v3-v3/board.json")
+        self.board["keys"] = board["keys"][:2]
+        self.board["peripherals"]["buttons"]["count"] = 2
+        self.assertIn(("HARDWARE", "/keys"), diagnostics(self.board))
+
+
+class GuideExamplesTest(unittest.TestCase):
+    def test_board_product_pairs(self):
+        guide = REPO / "docs/framework/board-capability-and-display-guide.md"
+        blocks = re.findall(r"```json\n(.*?)\n```", guide.read_text(encoding="utf-8"), re.S)
+        cases = [(1, "full"), (1, "custom"), (2, "eyes"), (1, "status"), (0, "none"), (0, "none")]
+        self.assertEqual(len(blocks), 2 * len(cases))
+        for index, (count, content) in enumerate(cases):
+            with self.subTest(example=index + 1), tempfile.TemporaryDirectory() as tmp:
+                board = Path(tmp) / "board.json"
+                product = Path(tmp) / "product.json"
+                board.write_text(blocks[2 * index], encoding="utf-8")
+                product.write_text(blocks[2 * index + 1], encoding="utf-8")
+                if find_spec("jsonschema") is not None:
+                    self.assertEqual(dispatcher.contract_errors(REPO, board), [])
+                files = gen.render(REPO, board, product)
+                header = files[gen.HEADER_NAME].decode()
+                self.assertRegex(header, rf"XIAOTAI_BOARD_DISPLAY_COUNT\s+{count}\b")
+                self.assertRegex(header, rf'XIAOTAI_PRODUCT_DISPLAY_CONTENT\s+"{content}"')
+                source = board.with_suffix(".c")
+                source.write_bytes(files["xiaotai_board_gen.c"])
+                board_smoke.compile_board(REPO, source, board.parent)
+
+
 class Bk7258GenerationTests(unittest.TestCase):
+    def test_dual_display_and_key_macros_compile_with_hal(self):
+        board = gen.read_json(REPO / "boards/schema/fixtures/mgkfb-bk7258-v3.json")
+        board["peripherals"]["display"]["full_ui_capable"] = False
+        board["keys"] = [
+            {"name": "boot", "role": "system", "software_readable": True, "as": "main"},
+            {"name": "reset", "role": "system", "software_readable": False},
+            {"name": "vol_up", "role": "user", "software_readable": True},
+            {"name": "vol_down", "role": "user", "software_readable": True},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            path = out / "board.json"
+            path.write_text(json.dumps(board))
+            product = out / "product.json"
+            ui = {"profile": "display-key", "layout": "compact", "display_content": "eyes"}
+            product.write_text(json.dumps(dict(HOST_PRODUCT, interaction=ui)))
+            self.assertEqual(gen.run(REPO, path, product, out, False), [])
+            code = (out / "xiaotai_board_gen.c").read_text()
+            self.assertIn('.role = "volume_up"', code)
+            self.assertIn("XIAOTAI_DISPLAY_FULL_UI_LIMITED", code)
+            board_smoke.compile_board(REPO, out / "xiaotai_board_gen.c", out)
+            header = (out / gen.HEADER_NAME).read_text()
+            self.assertRegex(header, r'XIAOTAI_PRODUCT_DISPLAY_CONTENT\s+"eyes"')
+            probe = out / "probe.c"
+            probe.write_text("""
+#include "xiaotai/hal.h"
+#include "xiaotai_product_config.h"
+_Static_assert(XIAOTAI_BOARD_DISPLAY_COUNT == 2, "screens");
+_Static_assert(XIAOTAI_BOARD_FULL_UI_CAPABLE == 0, "limited");
+_Static_assert(XIAOTAI_DISPLAY_SCREEN_COUNT(XIAOTAI_BOARD_DISPLAY_FLAGS) == 2, "flags");
+_Static_assert((XIAOTAI_BOARD_DISPLAY_FLAGS & XIAOTAI_DISPLAY_FULL_UI_MASK)
+               == XIAOTAI_DISPLAY_FULL_UI_LIMITED, "capacity");
+_Static_assert(XIAOTAI_BOARD_KEY_COUNT == 4, "physical keys");
+_Static_assert(XIAOTAI_BOARD_KEY_0_NAME == XIAOTAI_KEY_NAME_BOOT, "physical");
+_Static_assert(XIAOTAI_BOARD_KEY_0_LOGICAL == XIAOTAI_KEY_NAME_MAIN, "alias");
+_Static_assert(XIAOTAI_BOARD_KEY_1_LOGICAL == XIAOTAI_KEY_NAME_NONE, "hardware reset");
+_Static_assert(XIAOTAI_BOARD_KEY_2_LOGICAL == XIAOTAI_KEY_NAME_VOL_UP, "up");
+_Static_assert(XIAOTAI_BOARD_KEY_3_LOGICAL == XIAOTAI_KEY_NAME_VOL_DOWN, "down");
+""")
+            board_smoke.compile_board(REPO, probe, out)
+            ui["display_content"] = "full"
+            product.write_text(json.dumps(dict(HOST_PRODUCT, interaction=ui)))
+            with self.assertRaisesRegex(gen.ConfigError, "P5.*full_ui_capable"):
+                gen.render(REPO, path, product)
+
     def test_managed_product_flags_follow_resolved_features(self):
         board = REPO / "boards/schema/fixtures/mgkfb-bk7258-v3.json"
         with tempfile.TemporaryDirectory() as tmp:
@@ -151,6 +320,47 @@ class WiringTests(unittest.TestCase):
     def manifest(self, board):
         self.path.write_text(json.dumps(board), encoding="utf-8")
         return self.path
+
+    def test_pruned_touch_requires_voice_when_no_keys_remain(self):
+        board = dict(gen.read_json(P4_BOARD), keys=[])
+        path = self.manifest(board)
+        product = self.path.with_name("product.json")
+        for profile, layout in (("display-key", "compact"), ("headless-key", "none")):
+            with self.subTest(profile=profile):
+                ui = {"profile": profile, "layout": layout}
+                product.write_text(json.dumps(dict(HOST_PRODUCT, interaction=ui)))
+                files = gen.render(REPO, path, product)
+                header = files[gen.HEADER_NAME].decode()
+                self.assertNotIn("XIAOTAI_NEED_TOUCH", header)
+                self.assertRegex(header, r"XIAOTAI_PRODUCT_VOICE_CONTROL\s+1\b")
+                ui["voice_control"] = False
+                product.write_text(json.dumps(dict(HOST_PRODUCT, interaction=ui)))
+                with self.assertRaisesRegex(gen.ConfigError, "P5.*voice_control"):
+                    gen.render(REPO, path, product)
+
+    def test_screen_defaults_and_explicit_capacity(self):
+        self.board["keys"] = []
+        display = self.board["peripherals"]["display"]
+        for capable, count, value in ((None, 1, -1), (True, 1, 1), (None, 0, -1)):
+            with self.subTest(count=count, capable=capable):
+                if capable is not None:
+                    display["full_ui_capable"] = capable
+                if not count:
+                    del self.board["wiring"]["devices"]["display"]
+                    self.board["capabilities"].remove("display")
+                    self.board["peripherals"]["display"] = {"presence": "absent"}
+                files = gen.render(REPO, self.manifest(self.board), P4_PRODUCT)
+                header = files[gen.HEADER_NAME].decode()
+                self.assertRegex(header, rf"XIAOTAI_BOARD_DISPLAY_COUNT\s+{count}\b")
+                self.assertRegex(header, rf"XIAOTAI_BOARD_FULL_UI_CAPABLE\s+{value}\b")
+                self.assertRegex(header, r"XIAOTAI_BOARD_KEY_COUNT\s+0\b")
+                if capable:
+                    source = self.path.with_suffix(".c")
+                    source.write_bytes(files["xiaotai_board_gen.c"])
+                    self.assertIn("XIAOTAI_DISPLAY_FULL_UI_CAPABLE", source.read_text())
+                    board_smoke.compile_board(REPO, source, self.path.parent)
+                if not count:
+                    self.assertNotIn("XIAOTAI_DISPLAY_SCREENS(", header)
 
     def test_one_external_manifest_compiles_against_hal(self):
         board_smoke.smoke(REPO)
@@ -543,6 +753,46 @@ class Negatives(unittest.TestCase):
         self.assertIn("XIAOTAI_PRODUCT_RING_TIMEOUT_S 20", header)
         cmake = (self.out / gen.CMAKE_NAME).read_text(encoding="utf-8")
         self.assertNotIn("xiaotai_hal\n", cmake)
+
+    def test_variant_display_drives_validation_and_generated_flags(self):
+        board = copy.deepcopy(HOST_BOARD)
+        display = board["peripherals"]["display"]
+        display["full_ui_capable"] = True
+        board["variants"] = [
+            {"name": "standard", "default": False},
+            {"name": "small", "default": True, "peripherals": {
+                "display": dict(display, count=2, full_ui_capable=False)}},
+        ]
+        ui = dict(HOST_PRODUCT["interaction"], display_content="full")
+        product = dict(HOST_PRODUCT, interaction=ui)
+        self.assertIn("full_ui_capable", self.rejected(board, product))
+        args = ["--root", str(self.root), "--board", str(self.board),
+                "--product", str(self.product), "--out", str(self.out)]
+        self.assertEqual(quiet_main(args + ["--variant", "standard"])[0], 0)
+        header = (self.out / gen.HEADER_NAME).read_text()
+        self.assertRegex(header, r"XIAOTAI_BOARD_DISPLAY_COUNT\s+1\b")
+        self.assertRegex(header, r"XIAOTAI_BOARD_FULL_UI_CAPABLE\s+1\b")
+        self.assertIn("full_ui_capable", quiet_main(args + ["--variant", "small"])[1])
+        self.assertIn("unknown variant", quiet_main(args + ["--variant", "missing"])[1])
+        ui["display_content"] = "eyes"
+        self.write(board, product)
+        header = gen.render(self.root, self.board, self.product)[gen.HEADER_NAME].decode()
+        self.assertRegex(header, r"XIAOTAI_BOARD_DISPLAY_COUNT\s+2\b")
+        self.assertRegex(header, r"XIAOTAI_BOARD_FULL_UI_CAPABLE\s+0\b")
+
+    def test_absent_variant_inputs_do_not_leak_into_config(self):
+        board = copy.deepcopy(HOST_BOARD)
+        board["variants"][0]["peripherals"] = {
+            name: {"presence": "absent"} for name in ("buttons", "touch", "display")
+        }
+        board["keys"] = [{"name": "main", "role": "user", "software_readable": True}]
+        self.assertIn("keys", self.rejected(board=board))
+        del board["keys"]
+        self.write(board, HOST_PRODUCT)
+        header = gen.render(self.root, self.board, self.product)[gen.HEADER_NAME].decode()
+        self.assertRegex(header, r"XIAOTAI_BOARD_DISPLAY_COUNT\s+0\b")
+        self.assertRegex(header, r'XIAOTAI_PRODUCT_INTERACTION\s+"headless-key"')
+        self.assertNotRegex(header, "XIAOTAI_NEED_(KEY|DISPLAY|TOUCH)")
 
     def test_version_and_build_number(self):
         for text, build in (("3.0.0-dev", 0), ("3.0.0-rc.2", 2), ("3.0.0", 1000), ("12.34.5-rc.100", 100)):
