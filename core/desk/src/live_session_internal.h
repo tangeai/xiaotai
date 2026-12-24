@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+/* Private internal contract shared exclusively among core/desk/src/live_session*.c.
+ * Never placed under any include/ directory and never included outside core/desk/src/. */
+#include "live_state.h"
+
+#define LIVE_TAG "live_session"
+#define CALL_COMMAND 0x2000U
+#define ROOM_COMMAND 0x2200U
+#define CALL_SETTLE_MS 300U
+#define WECHAT_STAGE_MS 35000U
+#define LIVE_AI_IO_STACK_BYTES 8192U
+#define LIVE_AI_IO_PRIORITY 4U
+
+#define LIVE_AUDIO_STREAM_AI        1U
+#define LIVE_AUDIO_STREAM_ROOM      1U
+#define LIVE_AUDIO_STREAM_CALL      10U
+#define LIVE_AUDIO_STREAM_VIEW_DOWN 14U
+#define LIVE_VIDEO_STREAM_NONE      0U
+#define LIVE_VIDEO_STREAM_CAMERA    11U
+
+typedef xiaotai_video_mode_t (*live_sess_video_query_t)(void);
+
+/* Outgoing attempts outlive MQTT presence. Keep the exact service binding
+ * until cancellation completes, independent of the current online generation. */
+typedef struct {
+    xiaotai_cloud_service_session *session;
+    xiaotai_err_t (*cancel)(xiaotai_cloud_service_session *, uint64_t);
+    uint64_t attempt;
+} live_sess_voip_attempt_t;
+
+/* Mirror the two invitation slots in the cloud service. A BUSY rejection
+ * retains its source binding even if MQTT or the live binding disappears. */
+typedef struct {
+    xiaotai_cloud_service_session *session;
+    xiaotai_err_t (*reject)(xiaotai_cloud_service_session *, xiaotai_cloud_service_voip_ref, uint8_t);
+    xiaotai_cloud_service_voip_ref ref;
+    uint8_t reason;
+} live_sess_voip_rejection_t;
+
+typedef struct {
+    xiaotai_media_status_t media;
+    xiaotai_err_t cloud;
+    xiaotai_err_t pump;
+} live_sess_fg_cleanup_t;
+
+typedef struct {
+    uint64_t generation;
+    xiaotai_err_t result;
+} live_sess_handover_msg_t;
+
+/* Session runtime state shared across live_session*.c (all guarded by live_lock). */
+typedef struct {
+    /* LISTEN can synchronously deliver CONNECTED, which can itself be
+     * interrupted by revocation and nested teardown. */
+    unsigned view_depth;
+    /* The worker is counted in the drain barrier but never owns a reentrant
+     * owner reset. Only the outermost owner frame may perform that reset. */
+    unsigned wire_depth;
+    bool deferred_reset;
+    /* Only the serialized owner starts a view. A nested teardown transfers
+     * cleanup back to that owner because media_stop rejects STARTING. */
+    uint64_t view_starting;
+    live_sess_voip_attempt_t outgoing;
+    live_sess_voip_attempt_t cancel_pending;
+    live_sess_voip_rejection_t incoming;
+    live_sess_voip_rejection_t reject_pending[2];
+} live_sess_rt_t;
+
+live_sess_rt_t *live_sess_rt(void);
+#define g_sess (*live_sess_rt())
+
+static inline bool live_sess_deadline_expired(int64_t deadline_us)
+{
+    return deadline_us > 0 && xiaotai_time_us() >= deadline_us;
+}
+
+static inline xiaotai_video_mode_t live_sess_preferred_video(live_sess_video_query_t query)
+{
+    const xiaotai_video_mode_t mode = query ? query() : XIAOTAI_VIDEO_OFF;
+    return mode == XIAOTAI_VIDEO_H264 || mode == XIAOTAI_VIDEO_MJPEG ? mode : XIAOTAI_VIDEO_OFF;
+}
+
+/* Coordinator & shared infrastructure (live_session.c). */
+void live_sess_leave_view_locked(void);
+bool live_sess_enter_operation(void);
+void live_sess_leave_operation(void);
+xiaotai_err_t live_sess_stop_pump_if_running(uint64_t generation);
+xiaotai_err_t live_sess_start_pump_for_gen(uint64_t generation, uint8_t audio_stream, uint8_t video_stream);
+xiaotai_err_t live_sess_stop_cloud_rtc(uint64_t generation);
+xiaotai_media_status_t live_sess_stop_media_for_gen(uint64_t generation);
+void live_sess_end_fg_activity_locked(void);
+void live_sess_end_call_activity_locked(void);
+bool live_sess_foreground_open_locked(void);
+live_sess_fg_cleanup_t live_sess_teardown_fg_activity_owner(void);
+void live_sess_on_fg_activity_revoked(uint32_t id, xiaotai_revoke_t reason, void *ctx);
+void live_sess_cancel_rtc_drain_timer_if_idle_locked(void);
+void live_sess_arm_drain_retry_owner(void);
+void live_sess_arm_rtc_drain_retry_owner(uint64_t rtc_gen);
+void live_sess_request_drain_retry(void);
+void live_sess_request_rtc_drain_retry(uint64_t rtc_gen);
+void live_sess_post_wire_drain_if_needed(void);
+xiaotai_err_t live_sess_recheck_draining_rtc_owner(void);
+void live_sess_clear_older_draining_locked(uint64_t started_rtc_gen);
+void live_sess_drain_cancelled_rtc_worker(xiaotai_cloud_service_session *cs, const xiaotai_live_cloud_ops_t *cops,
+                                          uint64_t rtc_gen);
+void live_sess_post_op_drain_if_needed(xiaotai_cloud_service_session *cs, const xiaotai_live_cloud_ops_t *cops,
+                                       uint64_t op_rtc_gen);
+xiaotai_err_t live_sess_enqueue_ai_io(const live_ai_io_op_t *op);
+void live_sess_dispatch_request_impl(const xiaotai_ui_request_t *req, bool external);
+
+/* live_view & H5 stream-14 downlink talkback domain (live_session_view.c). */
+bool live_sess_has_pending_view_io_locked(void);
+void live_sess_complete_view_drain_owner(uint64_t rtc_gen, xiaotai_err_t drain_err);
+void live_sess_begin_view_teardown_owner(void);
+void live_sess_flush_pending_view_io_owner(void);
+void live_sess_start_view_owner(void);
+bool live_sess_try_preempt_view_owner(const xiaotai_ui_request_t *req, bool external);
+void live_sess_view_exec_io_op(live_ai_io_op_t *op);
+/* Called with live_lock held: if matched, releases live_lock and returns true;
+ * otherwise leaves live_lock held and returns false. */
+bool live_sess_view_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *ev);
+
+/* WeChat VoIP & device 1:1 call domain (live_session_call.c). */
+void live_sess_cancel_call_timers_locked(void);
+xiaotai_err_t live_sess_flush_voip_cancel(void);
+bool live_sess_has_voip_rejection_locked(void);
+bool live_sess_flush_voip_rejections(void);
+void live_sess_on_call_activity_revoked(uint32_t id, xiaotai_revoke_t reason, void *ctx);
+void live_sess_finish_call_owner(uint64_t gen, xiaotai_ui_call_reason_t reason, bool teardown_resources);
+void live_sess_on_answer_timeout(void *ctx);
+void live_sess_handover_complete_job(void *ctx);
+void live_sess_continue_answer_after_view_owner(uint64_t gen, xiaotai_err_t drain_err_in);
+void live_sess_start_answer_owner(uint64_t gen);
+void live_sess_publish_dial_failure(uint64_t gen);
+void live_sess_start_dial_owner(uint64_t book_gen, uint16_t index, uint8_t action);
+void live_sess_call_reject_action_owner(uint64_t generation);
+void live_sess_call_hangup_action_owner(uint64_t generation);
+void live_sess_call_exec_io_op(live_ai_io_op_t *op);
+/* Called with live_lock held: if matched, releases live_lock and returns true;
+ * otherwise leaves live_lock held and returns false. */
+bool live_sess_call_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *ev);
+void live_sess_call_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *ev);
+
+/* Multi-party room / PTT / mic / pre-assigned join domain (live_session_room.c). */
+void live_sess_cancel_room_timer_locked(void);
+bool live_sess_has_pending_room_drain_locked(void);
+xiaotai_err_t live_sess_flush_pending_room_drain(void);
+void live_sess_clear_room_private_locked(void);
+void live_sess_format_session_id(uint64_t gen, char out[33]);
+void live_sess_room_log(const char *stage, int err);
+void live_sess_fail_room_owner(uint64_t rtc, const char *stage, int err);
+void live_sess_room_timeout(void *ctx);
+void live_sess_start_room_owner(const xiaotai_ui_room_invite_t *invite, bool allow_create);
+void live_sess_sync_assignment(int64_t version);
+void live_sess_room_ptt_action_owner(uint64_t generation, bool talk);
+void live_sess_room_leave_action_owner(uint64_t generation);
+void live_sess_room_exec_io_op(live_ai_io_op_t *op);
+/* Called with live_lock held: if matched, releases live_lock and returns true;
+ * otherwise leaves live_lock held and returns false. */
+bool live_sess_room_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *ev);
+void live_sess_room_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *ev);
+
+/* AI chat & AI voice intent handoff domain (live_session_ai.c). */
+void live_sess_cancel_ai_connect_timer_locked(void);
+void live_sess_cancel_ai_handshake_timer_locked(void);
+void live_sess_clear_ai_handoff_locked(void);
+void live_sess_clear_ai_handoff_target_locked(void);
+void live_sess_clear_ai_protocol_locked(void);
+void live_sess_flush_pending_ai_fail_owner(void);
+void live_sess_start_ai_owner(void);
+void live_sess_ai_submit_action_owner(uint64_t generation);
+void live_sess_ai_stop_action_owner(uint64_t generation);
+void live_sess_execute_ai_handoff_target_owner(const live_ai_handoff_t *handoff);
+void live_sess_flush_pending_ai_handoff_target_owner(void);
+void live_sess_flush_pending_ai_handoff_owner(void);
+void live_sess_ai_exec_io_op(live_ai_io_op_t *op);
+/* Called with live_lock held: if matched, releases live_lock and returns true;
+ * otherwise leaves live_lock held and returns false. */
+bool live_sess_ai_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *ev);
+void live_sess_ai_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *ev);
