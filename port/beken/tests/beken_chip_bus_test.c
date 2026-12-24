@@ -48,7 +48,9 @@ static struct {
     int i2c_deinit_calls[4];
     int i2c_write_calls;
     int i2c_read_calls;
+    int i2c_mem_write_calls;
     int i2c_mem_read_calls;
+    bk_err_t i2c_init_next_err;
     bk_err_t i2c_next_err;
 
     bool cam_block_open;
@@ -84,12 +86,16 @@ static struct {
     uint32_t lcd_last_pixel_bytes;
 
     atomic_bool pcm_block_read;
+    atomic_bool pcm_in_read;
     atomic_bool pcm_closed;
+    atomic_int pcm_close_while_reading_faults;
     xiaotai_signal_t pcm_unblock_read;
     int pcm_reads;
     int pcm_writes;
     int pcm_record_closes;
+    int pcm_record_destroys;
     int pcm_play_closes;
+    int pcm_play_destroys;
     uint32_t pcm_last_rec_frame_size;
     int aec_procs;
 } m;
@@ -113,6 +119,11 @@ static void check_i2c_leave(uint32_t id)
 bk_err_t bk_i2c_init(i2c_id_t id, const i2c_config_t *cfg)
 {
     (void)cfg;
+    if (m.i2c_init_next_err != BK_OK) {
+        const bk_err_t rc = m.i2c_init_next_err;
+        m.i2c_init_next_err = BK_OK;
+        return rc;
+    }
     if ((uint32_t)id < 4U) {
         ++m.i2c_init_calls[id];
         m.i2c_hw_inited[id] = true;
@@ -133,8 +144,10 @@ bk_err_t bk_i2c_master_write(i2c_id_t id, uint32_t dev_addr, const uint8_t *data
                              uint32_t size, uint32_t timeout_ms)
 {
     (void)dev_addr; (void)data; (void)size; (void)timeout_ms;
+    /* Real BK7258 i2c_driver.c has s_i2c[SOC_I2C_UNIT_NUM=2]; id>=2 crashes OOB! */
+    assert((uint32_t)id < 2U);
     check_i2c_enter((uint32_t)id);
-    if ((uint32_t)id < 4U && !m.i2c_hw_inited[id]) {
+    if (!m.i2c_hw_inited[id]) {
         check_i2c_leave((uint32_t)id);
         return BK_ERR_I2C_ID_NOT_INIT;
     }
@@ -150,13 +163,30 @@ bk_err_t bk_i2c_master_read(i2c_id_t id, uint32_t dev_addr, uint8_t *data,
                             uint32_t size, uint32_t timeout_ms)
 {
     (void)dev_addr; (void)timeout_ms;
+    /* Real BK7258 i2c_driver.c has s_i2c[SOC_I2C_UNIT_NUM=2]; id>=2 crashes OOB! */
+    assert((uint32_t)id < 2U);
     check_i2c_enter((uint32_t)id);
-    if ((uint32_t)id < 4U && !m.i2c_hw_inited[id]) {
+    if (!m.i2c_hw_inited[id]) {
         check_i2c_leave((uint32_t)id);
         return BK_ERR_I2C_ID_NOT_INIT;
     }
     ++m.i2c_read_calls;
     if (data && size) memset(data, 0x5A, size);
+    const bk_err_t rc = m.i2c_next_err;
+    m.i2c_next_err = BK_OK;
+    check_i2c_leave((uint32_t)id);
+    return rc;
+}
+
+bk_err_t bk_i2c_memory_write(i2c_id_t id, const i2c_mem_param_t *param)
+{
+    (void)param;
+    check_i2c_enter((uint32_t)id);
+    if ((uint32_t)id < 4U && !m.i2c_hw_inited[id]) {
+        check_i2c_leave((uint32_t)id);
+        return BK_ERR_I2C_ID_NOT_INIT;
+    }
+    ++m.i2c_mem_write_calls;
     const bk_err_t rc = m.i2c_next_err;
     m.i2c_next_err = BK_OK;
     check_i2c_leave((uint32_t)id);
@@ -338,6 +368,9 @@ bk_err_t audio_record_open(audio_record_t *rec)
 bk_err_t audio_record_close(audio_record_t *rec)
 {
     (void)rec;
+    if (atomic_load_explicit(&m.pcm_in_read, memory_order_acquire)) {
+        atomic_fetch_add_explicit(&m.pcm_close_while_reading_faults, 1, memory_order_relaxed);
+    }
     ++m.pcm_record_closes;
     atomic_store_explicit(&m.pcm_closed, true, memory_order_release);
     xiaotai_signal_give(&m.pcm_unblock_read);
@@ -346,17 +379,28 @@ bk_err_t audio_record_close(audio_record_t *rec)
 int audio_record_read_data(audio_record_t *rec, char *buf, uint32_t size)
 {
     (void)rec;
+    atomic_store_explicit(&m.pcm_in_read, true, memory_order_release);
     while (atomic_load_explicit(&m.pcm_block_read, memory_order_acquire) &&
            !atomic_load_explicit(&m.pcm_closed, memory_order_acquire)) {
         (void)xiaotai_signal_take(&m.pcm_unblock_read, 10U);
     }
-    if (atomic_load_explicit(&m.pcm_closed, memory_order_acquire)) return -1;
+    if (atomic_load_explicit(&m.pcm_closed, memory_order_acquire)) {
+        atomic_store_explicit(&m.pcm_in_read, false, memory_order_release);
+        return -1;
+    }
     ++m.pcm_reads;
     memset(buf, 0x11, size);
+    atomic_store_explicit(&m.pcm_in_read, false, memory_order_release);
     return (int)size;
 }
 bk_err_t audio_record_control(audio_record_t *rec, audio_record_ctl_t ctl) { (void)rec; (void)ctl; return BK_OK; }
-bk_err_t audio_record_destroy(audio_record_t *rec) { (void)rec; return BK_OK; }
+bk_err_t audio_record_destroy(audio_record_t *rec)
+{
+    /* Mirrors real 398cab28 audio_record.c:93: destroy calls close internally. */
+    (void)audio_record_close(rec);
+    ++m.pcm_record_destroys;
+    return BK_OK;
+}
 
 audio_play_t *audio_play_create(audio_play_type_t type, audio_play_cfg_t *cfg)
 {
@@ -373,7 +417,12 @@ bk_err_t audio_play_write_data(audio_play_t *play, char *buf, uint32_t size)
     return BK_OK;
 }
 bk_err_t audio_play_control(audio_play_t *play, audio_play_ctl_t ctl) { (void)play; (void)ctl; return BK_OK; }
-bk_err_t audio_play_destroy(audio_play_t *play) { (void)play; return BK_OK; }
+bk_err_t audio_play_destroy(audio_play_t *play)
+{
+    (void)audio_play_close(play);
+    ++m.pcm_play_destroys;
+    return BK_OK;
+}
 
 uint32_t aec_size(uint32_t delay_max) { (void)delay_max; return 256U; }
 void aec_init(AECContext *aec, int16_t sample_rate) { (void)aec; (void)sample_rate; }
@@ -507,6 +556,28 @@ static void test_shared_i2c2_camera_mutex_errors_and_rollback(void)
     assert(bus_bk_i2c_shared_lock(ctrl, 0U) == XIAOTAI_OK);
     bus_bk_i2c_shared_unlock(ctrl);
 
+    /* 1b. P0-1 Simulated I2C (id=2 >= SOC_I2C_UNIT_NUM=2) safety:
+     * - 1..2 byte reg read uses memory_read; write uses memory_write (NO master_write OOB!).
+     * - Long-prefix write-then-read (n>2, m>0) and pure read (n==0, m>0) return NOT_SUPPORTED. */
+    const uint8_t reg2[2] = {0x01U, 0x02U};
+    const uint8_t wdata[3] = {0x10U, 0x20U, 0x30U};
+    assert(i2c->transfer(touch_bus, 0x38U, reg2, 2U, buf, sizeof(buf), 100U) == XIAOTAI_OK);
+    assert(i2c->transfer(touch_bus, 0x38U, wdata, sizeof(wdata), NULL, 0U, 100U) == XIAOTAI_OK);
+    assert(i2c->transfer(touch_bus, 0x38U, &reg, 1U, NULL, 0U, 100U) == XIAOTAI_OK);
+    assert(m.i2c_mem_write_calls == 2 && m.i2c_write_calls == 0 && m.i2c_read_calls == 0);
+    assert(i2c->transfer(touch_bus, 0x38U, wdata, 3U, buf, 2U, 100U) == XIAOTAI_ERR_NOT_SUPPORTED);
+    assert(i2c->transfer(touch_bus, 0x38U, NULL, 0U, buf, 4U, 100U) == XIAOTAI_ERR_NOT_SUPPORTED);
+    assert(m.i2c_write_calls == 0 && m.i2c_read_calls == 0);
+
+    /* Hardware I2C id=0 (< SOC_I2C_UNIT_NUM=2) still supports pure read & long prefix. */
+    assert(bus_bk_route_i2c(0U, 21, 20, BUS_BK_I2C_SINGLE_MASTER) == XIAOTAI_OK);
+    xiaotai_i2c_t *hw_bus = NULL;
+    assert(i2c->open(0U, 100000U, &hw_bus) == XIAOTAI_OK && hw_bus != NULL);
+    assert(i2c->transfer(hw_bus, 0x20U, NULL, 0U, buf, 2U, 100U) == XIAOTAI_OK);
+    assert(i2c->transfer(hw_bus, 0x20U, wdata, 3U, buf, 2U, 100U) == XIAOTAI_OK);
+    assert(m.i2c_write_calls == 1 && m.i2c_read_calls == 2);
+    assert(i2c->close(hw_bus) == XIAOTAI_OK);
+
     /* 2. Camera open failure MUST release shared lock AND restore touch I2C controller 2! */
     const xiaotai_stream_config_t cam_cfg = {
         .struct_size = sizeof(cam_cfg),
@@ -627,6 +698,14 @@ static void test_shared_i2c2_camera_mutex_errors_and_rollback(void)
     assert(bk_i2c_shared_hw_refs(ctrl) == 1U);
     assert(m.i2c_hw_inited[ctrl]);
     assert(i2c->transfer(touch_bus, 0x38U, &reg, 1U, buf, sizeof(buf), 100U) == XIAOTAI_OK);
+
+    /* 8. P1-7 Camera close bus-restore failure MUST propagate error (not silently OK)
+     * and still release lock & camera resources cleanly without leaking. */
+    assert(cam->open(&cam_cfg, &cam_stream, &align) == XIAOTAI_OK && cam_stream != NULL);
+    m.i2c_init_next_err = BK_FAIL;
+    assert(cam->close(cam_stream, 100U) == XIAOTAI_FAIL);
+    assert(bus_bk_i2c_shared_lock(ctrl, 0U) == XIAOTAI_OK);
+    bus_bk_i2c_shared_unlock(ctrl);
 
     /* Closing touch bus last deinitializes hardware cleanly. */
     assert(i2c->close(touch_bus) == XIAOTAI_OK);
@@ -781,18 +860,39 @@ static void test_gpio_dual_edge_pwm_display_pcm_codec(void)
     const int64_t dt_ms = (xiaotai_time_us() - t0) / 1000;
     assert(dt_ms >= 15 && dt_ms < 500);
 
-    /* Unblock capture and verify valid frame delivery + clean close. */
+    /* Unblock capture and verify valid frame delivery. */
     atomic_store_explicit(&m.pcm_block_read, false, memory_order_release);
     xiaotai_signal_give(&m.pcm_unblock_read);
     assert(pcm->acquire(mic, &mloan, &mdata, &minfo, 500U) == XIAOTAI_OK && minfo.bytes == 640U);
     assert(pcm->release(mloan) == XIAOTAI_OK);
-    assert(pcm->close(mic, 100U) == XIAOTAI_OK && m.pcm_record_closes == 1);
+
+    /* P0-2 PCM close-before-join UAF & close timeout regression test:
+     * Block audio_record_read_data(), call pcm->close(mic, 30U): MUST honor
+     * timeout and return XIAOTAI_ERR_TIMEOUT WITHOUT calling audio_record_close/destroy
+     * while worker is still inside read_data! */
+    atomic_store_explicit(&m.pcm_block_read, true, memory_order_release);
+    while (!atomic_load_explicit(&m.pcm_in_read, memory_order_acquire)) {
+        xiaotai_delay_ms(2U);
+    }
+    const int64_t tc0 = xiaotai_time_us();
+    assert(pcm->close(mic, 30U) == XIAOTAI_ERR_TIMEOUT);
+    const int64_t tcdt = (xiaotai_time_us() - tc0) / 1000;
+    assert(tcdt >= 20 && tcdt < 500);
+    assert(m.pcm_record_destroys == 0 && m.pcm_record_closes == 0);
+    assert(atomic_load(&m.pcm_close_while_reading_faults) == 0);
+
+    /* Unblock reader so worker exits cleanly, then retry close -> OK with 0 UAF faults. */
+    atomic_store_explicit(&m.pcm_block_read, false, memory_order_release);
+    xiaotai_signal_give(&m.pcm_unblock_read);
+    assert(pcm->close(mic, 500U) == XIAOTAI_OK);
+    assert(m.pcm_record_destroys == 1 && m.pcm_record_closes == 1);
+    assert(atomic_load(&m.pcm_close_while_reading_faults) == 0);
 
     int16_t spk_pcm[160] = {0};
     const xiaotai_buffer_t sinfo = {.struct_size = sizeof(sinfo), .capacity = sizeof(spk_pcm), .bytes = sizeof(spk_pcm)};
     assert(pcm->submit(spk, (const uint8_t *)spk_pcm, &sinfo, NULL, NULL, 0U, &job) == XIAOTAI_OK);
     assert(pcm->wait(job, 100U, &res, &produced) == XIAOTAI_OK && res == XIAOTAI_OK);
-    assert(pcm->close(spk, 100U) == XIAOTAI_OK && m.pcm_play_closes == 1);
+    assert(pcm->close(spk, 100U) == XIAOTAI_OK && m.pcm_play_destroys == 1 && m.pcm_play_closes == 1);
     xiaotai_signal_deinit(&m.pcm_unblock_read);
 
     /* Codec AEC (8 kHz, 160 samples). */

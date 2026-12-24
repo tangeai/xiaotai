@@ -62,7 +62,7 @@ xiaotai_host_test(port_beken_os
         ../os.c
     INCLUDE_ONLY xiaotai_port
     INCLUDE mock_armino .. ../include ../../common)
-target_compile_definitions(port_beken_os PRIVATE XIAOTAI_BEKEN_HOST_TEST=1)
+target_compile_definitions(port_beken_os PRIVATE XIAOTAI_BEKEN_HOST_TEST=1 configTICK_RATE_HZ=500U)
 
 if(UNIX)
     xiaotai_host_test(port_beken_net
@@ -81,6 +81,6 @@ if(UNIX)
             ../../host/mem.c
         INCLUDE_ONLY xiaotai_port
         INCLUDE mock_armino .. ../include ../../common)
-    target_compile_definitions(port_beken_net PRIVATE XIAOTAI_BEKEN_HOST_TEST=1)
+    target_compile_definitions(port_beken_net PRIVATE XIAOTAI_BEKEN_HOST_TEST=1 XIAOTAI_BK_MOCK_FCNTL=1)
     target_link_libraries(port_beken_net PRIVATE Threads::Threads)
 endif()

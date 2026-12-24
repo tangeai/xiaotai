@@ -230,6 +230,11 @@ static xiaotai_err_t transport_recv_some(xiaotai_http_t *c, uint8_t *buf, size_t
         if (atomic_load_explicit(&c->cancel, memory_order_acquire)) {
             return XIAOTAI_ERR_INVALID_STATE;
         }
+        /* Enforce total request deadline BEFORE reading, so a continuously
+         * readable trickle stream cannot bypass timeout_ms. */
+        if (http_rules_io_budget(request, elapsed_ms(req_start_us)) == 0U) {
+            return XIAOTAI_ERR_TIMEOUT;
+        }
         int n;
         if (c->tls_active) {
             n = mbedtls_ssl_read(&c->ssl, buf, cap);
@@ -437,9 +442,11 @@ static xiaotai_err_t open_connection(xiaotai_http_t *c, const http_origin_t *ori
                                      const xiaotai_http_request_t *request, int64_t req_start_us,
                                      xiaotai_http_response_t *resp)
 {
+    const char *ca_pem = NULL;
     size_t ca_len = 0U;
-    const char *ca_pem = origin->tls ? bk_tls_ca_pem(&ca_len) : NULL;
+    bk_tls_ca_t *ca_ref = origin->tls ? bk_tls_ca_acquire(&ca_pem, &ca_len) : NULL;
     if (origin->tls && (!ca_pem || ca_len == 0U)) {
+        bk_tls_ca_release(ca_ref);
         return XIAOTAI_ERR_NOT_SUPPORTED;
     }
 
@@ -453,6 +460,7 @@ static xiaotai_err_t open_connection(xiaotai_http_t *c, const http_origin_t *ori
     hints.ai_socktype = SOCK_STREAM;
     struct addrinfo *res = NULL;
     if (lwip_getaddrinfo(origin->host, port_str, &hints, &res) != 0 || !res) {
+        bk_tls_ca_release(ca_ref);
         resp->platform_error = errno;
         return XIAOTAI_FAIL;
     }
@@ -464,14 +472,27 @@ static xiaotai_err_t open_connection(xiaotai_http_t *c, const http_origin_t *ori
     if (c->fd < 0) {
         resp->platform_error = errno;
         lwip_freeaddrinfo(res);
+        bk_tls_ca_release(ca_ref);
         return XIAOTAI_FAIL;
     }
-    int flags = lwip_fcntl(c->fd, F_GETFL, 0);
-    if (flags >= 0) (void)lwip_fcntl(c->fd, F_SETFL, flags | O_NONBLOCK);
+    const int flags = lwip_fcntl(c->fd, F_GETFL, 0);
+    if (flags < 0 || lwip_fcntl(c->fd, F_SETFL, flags | O_NONBLOCK) != 0) {
+        resp->platform_error = errno;
+        lwip_freeaddrinfo(res);
+        bk_tls_ca_release(ca_ref);
+        drop_connection(c);
+        return XIAOTAI_FAIL;
+    }
 
     if (c->opts.no_delay) {
         int one = 1;
-        (void)lwip_setsockopt(c->fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+        if (lwip_setsockopt(c->fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one)) != 0) {
+            resp->platform_error = errno;
+            lwip_freeaddrinfo(res);
+            bk_tls_ca_release(ca_ref);
+            drop_connection(c);
+            return XIAOTAI_FAIL;
+        }
     }
 
     const int64_t op_start = xiaotai_time_us();
@@ -480,6 +501,7 @@ static xiaotai_err_t open_connection(xiaotai_http_t *c, const http_origin_t *ori
         const xiaotai_err_t werr = wait_socket_io(c, true, request, req_start_us, op_start);
         if (werr != XIAOTAI_OK) {
             lwip_freeaddrinfo(res);
+            bk_tls_ca_release(ca_ref);
             drop_connection(c);
             return werr;
         }
@@ -495,6 +517,7 @@ static xiaotai_err_t open_connection(xiaotai_http_t *c, const http_origin_t *ori
     }
     lwip_freeaddrinfo(res);
     if (crc != 0) {
+        bk_tls_ca_release(ca_ref);
         drop_connection(c);
         return XIAOTAI_FAIL;
     }
@@ -512,6 +535,9 @@ static xiaotai_err_t open_connection(xiaotai_http_t *c, const http_origin_t *ori
         if (rc == 0) {
             rc = mbedtls_x509_crt_parse(&c->cacert, (const unsigned char *)ca_pem, ca_len);
         }
+        bk_tls_ca_release(ca_ref);
+        ca_ref = NULL;
+
         if (rc == 0) {
             rc = mbedtls_ssl_config_defaults(&c->conf, MBEDTLS_SSL_IS_CLIENT,
                                              MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
@@ -530,6 +556,10 @@ static xiaotai_err_t open_connection(xiaotai_http_t *c, const http_origin_t *ori
                 if (atomic_load_explicit(&c->cancel, memory_order_acquire)) {
                     drop_connection(c);
                     return XIAOTAI_ERR_INVALID_STATE;
+                }
+                if (http_rules_io_budget(request, elapsed_ms(req_start_us)) == 0U) {
+                    drop_connection(c);
+                    return XIAOTAI_ERR_TIMEOUT;
                 }
                 rc = mbedtls_ssl_handshake(&c->ssl);
                 if (rc == 0) break;
@@ -550,6 +580,8 @@ static xiaotai_err_t open_connection(xiaotai_http_t *c, const http_origin_t *ori
             drop_connection(c);
             return XIAOTAI_FAIL;
         }
+    } else {
+        bk_tls_ca_release(ca_ref);
     }
 
     resp->timing.connect_ms = elapsed_ms(t_conn);

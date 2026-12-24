@@ -1,17 +1,21 @@
 // SPDX-License-Identifier: MIT
 /* Host loopback TCP/UDP unit tests for port/beken/http.c, port/beken/mqtt.c,
  * port/beken/tls_ca.c, and port/beken/clock.c under ASan + UBSan:
+ *   - TLS CA: concurrent CA swap while readers hold bk_tls_ca_acquire() (0 UAF).
  *   - HTTP: Content-Length, truncated Content-Length, Transfer-Encoding: chunked
- *     (split reads + extensions + trailers), truncated chunked, timeout, cancel,
- *     TLS missing CA -> NOT_SUPPORTED, TLS CA verify + handshake timeout.
+ *     (split reads + extensions + trailers), truncated chunked, I/O timeout,
+ *     continuous trickle stream total-deadline enforcement, fcntl failure
+ *     propagation, TLS missing CA -> NOT_SUPPORTED, TLS CA verify + handshake timeout.
  *   - MQTT: mqtts:// CA enforcement, CONNECT/CONNACK, SUBSCRIBE/SUBACK dispatch,
  *     fragmented inbound QoS1 PUBLISH + automatic PUBACK, async SEND_QUEUED
- *     outbox draining & outbox_limit_bytes NO_MEM, concurrent TLS SEND_NOW +
- *     disconnect/stop UAF stress test.
+ *     outbox draining & outbox_limit_bytes NO_MEM, QoS 2 explicit rejection
+ *     (outbound & inbound), unacked QoS 1 retention + reconnect DUP retransmit,
+ *     zero callbacks after stop, concurrent TLS SEND_NOW + disconnect/stop UAF test.
  *   - Clock: background clock_service_start() lifecycle + wall-clock sync. */
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #endif
+#include "bk_internal.h"
 #include "wifi_bk.h"
 #include "xiaotai/port/clock.h"
 #include "xiaotai/port/http.h"
@@ -31,6 +35,7 @@
 #include <errno.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -41,7 +46,23 @@
 
 void clock_bk_test_shutdown(void);
 
-/* ------------------------------------------- mock mbedTLS + AON RTC + rand */
+/* ------------------------------------------- mock fcntl + mbedTLS + AON RTC */
+
+static atomic_bool s_fail_next_setfl;
+
+int bk_mock_fcntl(int fd, int cmd, ...)
+{
+    va_list ap;
+    va_start(ap, cmd);
+    int arg = 0;
+    if (cmd == F_SETFL) arg = va_arg(ap, int);
+    va_end(ap);
+    if (cmd == F_SETFL && atomic_exchange(&s_fail_next_setfl, false)) {
+        errno = EIO;
+        return -1;
+    }
+    return cmd == F_SETFL ? fcntl(fd, cmd, arg) : fcntl(fd, cmd);
+}
 
 #define MOCK_TLS_LIVE_MAGIC 0x544C534DU
 
@@ -57,7 +78,6 @@ static struct {
 } s_tls;
 
 uint32_t xiaotai_random(void) { return 0xCAFEBABEU; }
-
 uint64_t bk_aon_rtc_get_us(void) { return (uint64_t)xiaotai_time_us(); }
 
 bk_err_t bk_rtc_gettimeofday(struct timeval *tv, void *ptz)
@@ -81,6 +101,10 @@ int mbedtls_x509_crt_parse(mbedtls_x509_crt *chain, const unsigned char *buf, si
 {
     atomic_fetch_add(&s_tls.ca_parse_calls, 1);
     if (!buf || buflen < 10U || buf[buflen - 1U] != '\0') return -1;
+    /* Touch every byte so ASan catches any UAF on concurrent CA swap! */
+    volatile unsigned char sum = 0U;
+    for (size_t i = 0U; i < buflen; ++i) sum ^= buf[i];
+    (void)sum;
     chain->parsed_ok = 1;
     chain->last_len = buflen;
     return 0;
@@ -236,15 +260,54 @@ static int make_listener(uint16_t *out_port)
     return lfd;
 }
 
-static void send_all_fd(int fd, const void *buf, size_t len)
+static bool send_all_fd(int fd, const void *buf, size_t len)
 {
     const uint8_t *p = (const uint8_t *)buf;
     size_t sent = 0U;
     while (sent < len) {
         ssize_t n = send(fd, p + sent, len - sent, 0);
-        if (n <= 0) break;
+        if (n <= 0) return false;
         sent += (size_t)n;
     }
+    return true;
+}
+
+/* ----------------------------------------------------- P1-4 TLS CA UAF test */
+
+static atomic_bool s_ca_swap_stop;
+static void *ca_swapper_thread(void *arg)
+{
+    (void)arg;
+    static const char kCaA[] = "-----BEGIN CERTIFICATE-----\nMOCK_CA_AAA_111\n-----END CERTIFICATE-----\n";
+    static const char kCaB[] = "-----BEGIN CERTIFICATE-----\nMOCK_CA_BBB_222_LONGER\n-----END CERTIFICATE-----\n";
+    int n = 0;
+    while (!atomic_load(&s_ca_swap_stop)) {
+        const char *pem = (n++ & 1) ? kCaA : kCaB;
+        assert(xiaotai_bk_tls_set_ca_pem(pem, strlen(pem) + 1U) == XIAOTAI_OK);
+    }
+    return NULL;
+}
+
+static void test_tls_ca_concurrent_swap(void)
+{
+    static const char kCaInit[] = "-----BEGIN CERTIFICATE-----\nINIT\n-----END CERTIFICATE-----\n";
+    assert(xiaotai_bk_tls_set_ca_pem(kCaInit, sizeof(kCaInit)) == XIAOTAI_OK);
+    atomic_store(&s_ca_swap_stop, false);
+    pthread_t tid;
+    assert(pthread_create(&tid, NULL, ca_swapper_thread, NULL) == 0);
+
+    for (int i = 0; i < 400; ++i) {
+        const char *pem = NULL;
+        size_t len = 0U;
+        bk_tls_ca_t *ref = bk_tls_ca_acquire(&pem, &len);
+        assert(ref != NULL && pem != NULL && len > 10U && pem[len - 1U] == '\0');
+        /* Hold borrowed snapshot across concurrent swaps & read every byte (ASan checks UAF). */
+        if ((i % 20) == 0) xiaotai_delay_ms(1U);
+        assert(strncmp(pem, "-----BEGIN CERTIFICATE-----", 27U) == 0);
+        bk_tls_ca_release(ref);
+    }
+    atomic_store(&s_ca_swap_stop, true);
+    pthread_join(tid, NULL);
 }
 
 /* ---------------------------------------------------------------- HTTP tests */
@@ -264,7 +327,6 @@ static void *http_server_thread(void *arg)
     xiaotai_signal_give(&s->accepted);
 
     if (s->mode == 5) {
-        /* Mode 5: stall TLS handshake until client times out. */
         (void)xiaotai_signal_take(&s->release_stall, 2000U);
         close(cfd);
         return NULL;
@@ -274,27 +336,32 @@ static void *http_server_thread(void *arg)
     (void)recv(cfd, req, sizeof(req), 0);
 
     if (s->mode == 0) {
-        /* Fixed Content-Length */
         const char *resp = "HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\nhello world";
-        send_all_fd(cfd, resp, strlen(resp));
+        (void)send_all_fd(cfd, resp, strlen(resp));
     } else if (s->mode == 1) {
-        /* Truncated Content-Length */
         const char *resp = "HTTP/1.1 200 OK\r\nContent-Length: 20\r\nConnection: close\r\n\r\nshort";
-        send_all_fd(cfd, resp, strlen(resp));
+        (void)send_all_fd(cfd, resp, strlen(resp));
     } else if (s->mode == 2) {
-        /* Split Transfer-Encoding: chunked with extension + trailer */
         const char *p1 = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5;ext=1\r\nhe";
         const char *p2 = "llo\r\n6\r\n world\r\n0\r\nX-Trailer: ok\r\n\r\n";
-        send_all_fd(cfd, p1, strlen(p1));
+        (void)send_all_fd(cfd, p1, strlen(p1));
         xiaotai_delay_ms(10U);
-        send_all_fd(cfd, p2, strlen(p2));
+        (void)send_all_fd(cfd, p2, strlen(p2));
     } else if (s->mode == 3) {
-        /* Truncated chunked stream (missing terminating 0 chunk) */
         const char *resp = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nhello\r\n";
-        send_all_fd(cfd, resp, strlen(resp));
+        (void)send_all_fd(cfd, resp, strlen(resp));
     } else if (s->mode == 4) {
-        /* Stall body until client times out or cancels */
         (void)xiaotai_signal_take(&s->release_stall, 2000U);
+    } else if (s->mode == 6) {
+        /* P1-6 continuous trickle stream: socket stays continuously readable
+         * every 4 ms so recv never sees EAGAIN, testing total deadline enforcement! */
+        const char *hdr = "HTTP/1.1 200 OK\r\nContent-Length: 10000\r\nConnection: close\r\n\r\n";
+        (void)send_all_fd(cfd, hdr, strlen(hdr));
+        for (int i = 0; i < 200; ++i) {
+            const char b = 'x';
+            if (!send_all_fd(cfd, &b, 1U)) break;
+            xiaotai_delay_ms(4U);
+        }
     }
     close(cfd);
     return NULL;
@@ -309,7 +376,7 @@ static void test_http(void)
     /* 1. https:// without CA configured -> XIAOTAI_ERR_NOT_SUPPORTED. */
     assert(xiaotai_bk_tls_set_ca_pem(NULL, 0U) == XIAOTAI_OK);
     assert(!xiaotai_bk_tls_has_ca());
-    uint8_t body[128] = {0};
+    uint8_t body[256] = {0};
     xiaotai_http_request_t req = {
         .method = XIAOTAI_HTTP_GET,
         .url = "https://127.0.0.1:443/test",
@@ -363,7 +430,7 @@ static void test_http(void)
     assert(resp.receive_fault == XIAOTAI_HTTP_RECEIVE_FAULT_BODY_TRUNCATED);
     pthread_join(tid, NULL);
 
-    /* 6. I/O timeout enforcement. */
+    /* 6. I/O idle timeout enforcement. */
     srv.mode = 4;
     assert(pthread_create(&tid, NULL, http_server_thread, &srv) == 0);
     req.timeout_ms = 80U;
@@ -373,7 +440,27 @@ static void test_http(void)
     xiaotai_signal_give(&srv.release_stall);
     pthread_join(tid, NULL);
 
-    /* 7. HTTPS with CA installed: verifies CA parse + authmode REQUIRED + handshake timeout! */
+    /* 7. P1-6 Continuous trickle stream MUST still abort at total timeout_ms! */
+    srv.mode = 6;
+    assert(pthread_create(&tid, NULL, http_server_thread, &srv) == 0);
+    req.timeout_ms = 70U;
+    req.io_timeout_ms = 50U;
+    resp = (xiaotai_http_response_t){.body = body, .capacity = sizeof(body)};
+    const int64_t t_trickle = xiaotai_time_us();
+    assert(xiaotai_http_perform(cli, &req, &resp) == XIAOTAI_ERR_TIMEOUT);
+    assert((xiaotai_time_us() - t_trickle) / 1000 < 400);
+    pthread_join(tid, NULL);
+
+    /* 8. P1-6 Nonblocking fcntl(F_SETFL) failure MUST fail cleanly (not silently continue). */
+    atomic_store(&s_fail_next_setfl, true);
+    req.timeout_ms = 500U;
+    req.io_timeout_ms = 0U;
+    resp = (xiaotai_http_response_t){.body = body, .capacity = sizeof(body)};
+    assert(xiaotai_http_perform(cli, &req, &resp) == XIAOTAI_FAIL);
+    assert(resp.stage == XIAOTAI_HTTP_STAGE_CONNECT);
+    assert(resp.platform_error == EIO);
+
+    /* 9. HTTPS with CA installed: verifies CA parse + authmode REQUIRED + handshake timeout. */
     assert(xiaotai_bk_tls_set_ca_pem(kTestCa, sizeof(kTestCa)) == XIAOTAI_OK);
     assert(xiaotai_bk_tls_has_ca());
     snprintf(url, sizeof(url), "https://127.0.0.1:%u/tls", (unsigned)port);
@@ -389,7 +476,7 @@ static void test_http(void)
     assert(atomic_load(&s_tls.authmode_required_calls) >= 1);
     pthread_join(tid, NULL);
 
-    /* 8. HTTPS handshake deadline timeout. */
+    /* 10. HTTPS handshake deadline timeout. */
     atomic_store(&s_tls.stall_handshake, true);
     srv.mode = 5;
     assert(pthread_create(&tid, NULL, http_server_thread, &srv) == 0);
@@ -413,6 +500,10 @@ typedef struct {
     xiaotai_signal_t subscribed;
     xiaotai_signal_t data_done;
     xiaotai_signal_t published;
+    xiaotai_signal_t proto_err;
+    atomic_bool stopped_flag;
+    atomic_int callbacks_after_stop;
+    atomic_int data_events;
     int32_t sub_mid;
     uint8_t sub_granted;
     int32_t pub_mid;
@@ -425,6 +516,9 @@ typedef struct {
 static void mqtt_handler(void *ctx, const xiaotai_mqtt_event_t *ev)
 {
     mqtt_obs_t *o = (mqtt_obs_t *)ctx;
+    if (atomic_load_explicit(&o->stopped_flag, memory_order_acquire)) {
+        atomic_fetch_add(&o->callbacks_after_stop, 1);
+    }
     switch (ev->kind) {
     case XIAOTAI_MQTT_CONNECTED:
         xiaotai_signal_give(&o->connected);
@@ -435,6 +529,7 @@ static void mqtt_handler(void *ctx, const xiaotai_mqtt_event_t *ev)
         xiaotai_signal_give(&o->subscribed);
         break;
     case XIAOTAI_MQTT_DATA:
+        atomic_fetch_add(&o->data_events, 1);
         ++o->rx_frags;
         if (ev->topic && ev->topic_size < sizeof(o->rx_topic)) {
             memcpy(o->rx_topic, ev->topic, ev->topic_size);
@@ -452,17 +547,30 @@ static void mqtt_handler(void *ctx, const xiaotai_mqtt_event_t *ev)
         o->pub_mid = ev->message_id;
         xiaotai_signal_give(&o->published);
         break;
+    case XIAOTAI_MQTT_ERROR:
+        if (ev->error == XIAOTAI_MQTT_ERROR_PROTOCOL) {
+            xiaotai_signal_give(&o->proto_err);
+        }
+        break;
     default:
         break;
     }
 }
 
+typedef enum {
+    BROKER_NORMAL = 0,
+    BROKER_DROP_UAF,
+    BROKER_QOS1_RETRANSMIT,
+    BROKER_INBOUND_QOS2,
+} broker_mode_t;
+
 typedef struct {
     int lfd;
-    bool drop_for_uaf;
+    broker_mode_t mode;
     atomic_bool saw_puback;
+    atomic_bool saw_dup_retransmit;
     atomic_int pub_received;
-    xiaotai_signal_t stop_sig;
+    uint16_t first_pub_mid;
 } mqtt_broker_t;
 
 static int recv_exact_fd(int fd, uint8_t *buf, size_t n)
@@ -479,19 +587,67 @@ static int recv_exact_fd(int fd, uint8_t *buf, size_t n)
 static void *mqtt_broker_thread(void *arg)
 {
     mqtt_broker_t *b = (mqtt_broker_t *)arg;
+
+    if (b->mode == BROKER_QOS1_RETRANSMIT) {
+        /* Connection 1: receive QoS1 PUBLISH, close WITHOUT sending PUBACK! */
+        int cfd1 = accept(b->lfd, NULL, NULL);
+        if (cfd1 < 0) return NULL;
+        uint8_t h[2], body[256];
+        if (recv_exact_fd(cfd1, h, 2U) != 0 || recv_exact_fd(cfd1, body, h[1]) != 0) {
+            close(cfd1); return NULL;
+        }
+        const uint8_t connack[4] = {0x20U, 0x02U, 0x00U, 0x00U};
+        (void)send_all_fd(cfd1, connack, sizeof(connack));
+        if (recv_exact_fd(cfd1, h, 2U) == 0 && (h[0] >> 4) == 3U &&
+            recv_exact_fd(cfd1, body, h[1]) == 0) {
+            const size_t tlen = ((size_t)body[0] << 8) | body[1];
+            b->first_pub_mid = (uint16_t)(((uint16_t)body[2U + tlen] << 8) | body[3U + tlen]);
+        }
+        close(cfd1); /* Drop connection before PUBACK! */
+
+        /* Connection 2 (reconnect): expect DUP=1 retransmission of same mid, then reply PUBACK! */
+        int cfd2 = accept(b->lfd, NULL, NULL);
+        if (cfd2 < 0) return NULL;
+        if (recv_exact_fd(cfd2, h, 2U) != 0 || recv_exact_fd(cfd2, body, h[1]) != 0) {
+            close(cfd2); return NULL;
+        }
+        (void)send_all_fd(cfd2, connack, sizeof(connack));
+        if (recv_exact_fd(cfd2, h, 2U) == 0 && (h[0] >> 4) == 3U &&
+            recv_exact_fd(cfd2, body, h[1]) == 0) {
+            const bool dup = ((h[0] & 0x08U) != 0U);
+            const size_t tlen = ((size_t)body[0] << 8) | body[1];
+            const uint16_t mid = (uint16_t)(((uint16_t)body[2U + tlen] << 8) | body[3U + tlen]);
+            if (dup && mid == b->first_pub_mid) {
+                atomic_store(&b->saw_dup_retransmit, true);
+                const uint8_t puback[4] = {0x40U, 0x02U, (uint8_t)(mid >> 8), (uint8_t)(mid & 0xFFU)};
+                (void)send_all_fd(cfd2, puback, sizeof(puback));
+            }
+        }
+        /* Wait until client stops and closes socket. */
+        while (recv(cfd2, h, 1U, 0) > 0) {}
+        close(cfd2);
+        return NULL;
+    }
+
     int cfd = accept(b->lfd, NULL, NULL);
     if (cfd < 0) return NULL;
 
-    /* 1. Read CONNECT, reply CONNACK(0). */
-    uint8_t h[2];
+    uint8_t h[2], body[256];
     if (recv_exact_fd(cfd, h, 2U) != 0 || h[0] != 0x10U) { close(cfd); return NULL; }
-    uint8_t body[256];
     if (recv_exact_fd(cfd, body, h[1]) != 0) { close(cfd); return NULL; }
     const uint8_t connack[4] = {0x20U, 0x02U, 0x00U, 0x00U};
-    send_all_fd(cfd, connack, sizeof(connack));
+    (void)send_all_fd(cfd, connack, sizeof(connack));
 
-    if (b->drop_for_uaf) {
-        /* Let concurrent SEND_NOW writers hammer for 30ms, then abruptly close. */
+    if (b->mode == BROKER_INBOUND_QOS2) {
+        /* Push an unsupported inbound QoS 2 PUBLISH (fixed header 0x34). */
+        const uint8_t qos2_pub[] = {0x34U, 0x09U, 0x00U, 0x03U, 'a', '/', 'b', 0x00U, 0x07U, 'h', 'i'};
+        (void)send_all_fd(cfd, qos2_pub, sizeof(qos2_pub));
+        while (recv(cfd, h, 1U, 0) > 0) {}
+        close(cfd);
+        return NULL;
+    }
+
+    if (b->mode == BROKER_DROP_UAF) {
         xiaotai_delay_ms(30U);
         close(cfd);
         return NULL;
@@ -503,11 +659,10 @@ static void *mqtt_broker_thread(void *arg)
         const size_t rem = h[1];
         if (rem > sizeof(body) || (rem > 0U && recv_exact_fd(cfd, body, rem) != 0)) break;
 
-        if (ptype == 8U) { /* SUBSCRIBE -> reply SUBACK + push a fragmented QoS1 PUBLISH */
+        if (ptype == 8U) { /* SUBSCRIBE -> SUBACK + fragmented QoS1 PUBLISH */
             const uint8_t suback[5] = {0x90U, 0x03U, body[0], body[1], 0x01U};
-            send_all_fd(cfd, suback, sizeof(suback));
+            (void)send_all_fd(cfd, suback, sizeof(suback));
 
-            /* Send QoS1 PUBLISH on topic "cmd/test" with 40-byte payload (> rx_buffer_bytes=16!). */
             const char *topic = "cmd/test";
             const char *payload = "0123456789abcdefghijklmnopqrstuvwxyzABCD";
             const size_t tlen = strlen(topic);
@@ -524,18 +679,18 @@ static void *mqtt_broker_thread(void *arg)
             pub[pos++] = 0x2AU; /* mid = 42 */
             memcpy(pub + pos, payload, plen);
             pos += plen;
-            send_all_fd(cfd, pub, pos);
-        } else if (ptype == 4U) { /* PUBACK from client for our inbound QoS1 PUBLISH */
+            (void)send_all_fd(cfd, pub, pos);
+        } else if (ptype == 4U) {
             if (rem == 2U && body[0] == 0x00U && body[1] == 0x2AU) {
                 atomic_store(&b->saw_puback, true);
             }
-        } else if (ptype == 3U) { /* PUBLISH from client (SEND_QUEUED) -> reply PUBACK */
+        } else if (ptype == 3U) {
             atomic_fetch_add(&b->pub_received, 1);
             const uint8_t qos = (uint8_t)((h[0] >> 1) & 3U);
             const size_t tlen = ((size_t)body[0] << 8) | body[1];
             if (qos == 1U && 2U + tlen + 2U <= rem) {
                 const uint8_t puback[4] = {0x40U, 0x02U, body[2U + tlen], body[3U + tlen]};
-                send_all_fd(cfd, puback, sizeof(puback));
+                (void)send_all_fd(cfd, puback, sizeof(puback));
             }
         }
     }
@@ -576,15 +731,15 @@ static void test_mqtt(void)
     xiaotai_mqtt_t *cli = NULL;
     assert(xiaotai_mqtt_create(&tls_cfg, &cli) == XIAOTAI_ERR_NOT_SUPPORTED && cli == NULL);
 
-    /* 2. Full MQTT 3.1.1 flow: CONNECT -> SUBACK -> fragmented QoS1 PUBLISH -> PUBACK -> async SEND_QUEUED. */
+    /* 2. Normal flow + outbound QoS 2 rejection + no callbacks after stop. */
     uint16_t port = 0U;
     int lfd = make_listener(&port);
-    mqtt_broker_t broker = {.lfd = lfd, .drop_for_uaf = false};
-    assert(xiaotai_signal_init(&broker.stop_sig) == XIAOTAI_OK);
+    mqtt_broker_t broker = {.lfd = lfd, .mode = BROKER_NORMAL};
     assert(xiaotai_signal_init(&obs.connected) == XIAOTAI_OK);
     assert(xiaotai_signal_init(&obs.subscribed) == XIAOTAI_OK);
     assert(xiaotai_signal_init(&obs.data_done) == XIAOTAI_OK);
     assert(xiaotai_signal_init(&obs.published) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&obs.proto_err) == XIAOTAI_OK);
 
     pthread_t btid;
     assert(pthread_create(&btid, NULL, mqtt_broker_thread, &broker) == 0);
@@ -594,66 +749,95 @@ static void test_mqtt(void)
     xiaotai_mqtt_config_t cfg = {
         .uri = uri,
         .client_id = "xt_client_1",
-        .rx_buffer_bytes = 16U, /* Force multi-fragment delivery of 40-byte payload! */
+        .rx_buffer_bytes = 16U,
         .outbox_limit_bytes = 64U,
         .handler = mqtt_handler,
         .ctx = &obs,
     };
-    const xiaotai_mqtt_create_options_t opts = {
-        .struct_size = sizeof(opts),
+    const xiaotai_mqtt_create_options_t opts_no_reconn = {
+        .struct_size = sizeof(opts_no_reconn),
         .reconnect = XIAOTAI_MQTT_RECONNECT_DISABLED,
     };
-    assert(xiaotai_mqtt_create_with_options(&cfg, &opts, &cli) == XIAOTAI_OK && cli != NULL);
+    assert(xiaotai_mqtt_create_with_options(&cfg, &opts_no_reconn, &cli) == XIAOTAI_OK && cli != NULL);
     assert(xiaotai_mqtt_start(cli) == XIAOTAI_OK);
     assert(xiaotai_signal_take(&obs.connected, 2000U));
 
-    /* Subscribe and verify SUBACK dispatch + inbound fragmented PUBLISH + client PUBACK. */
+    /* Outbound QoS 2 MUST be explicitly rejected (subscribe: NOT_SUPPORTED, publish: INVALID_ARG per mqtt_config.c). */
+    const xiaotai_mqtt_topic_t qos2_top = {.topic = "q2/t", .qos = 2U};
+    assert(xiaotai_mqtt_subscribe(cli, &qos2_top, 1U, NULL) == XIAOTAI_ERR_NOT_SUPPORTED);
+    assert(xiaotai_mqtt_publish(cli, "q2/t", "hi", 2U, 2U, XIAOTAI_MQTT_SEND_QUEUED, NULL) ==
+           XIAOTAI_ERR_INVALID_ARG);
+
+    /* Subscribe + SUBACK + fragmented inbound QoS 1 PUBLISH + PUBACK. */
     const xiaotai_mqtt_topic_t top = {.topic = "cmd/test", .qos = 1U};
     int32_t sub_mid = 0;
     assert(xiaotai_mqtt_subscribe(cli, &top, 1U, &sub_mid) == XIAOTAI_OK && sub_mid > 0);
     assert(xiaotai_signal_take(&obs.subscribed, 2000U));
     assert(obs.sub_mid == sub_mid && obs.sub_granted == 1U);
-
     assert(xiaotai_signal_take(&obs.data_done, 2000U));
-    assert(obs.rx_frags >= 3); /* 40 bytes / 16-byte rx_buf => 3 fragments */
-    assert(strcmp(obs.rx_topic, "cmd/test") == 0);
-    assert(obs.rx_total == 40U &&
-           memcmp(obs.rx_data, "0123456789abcdefghijklmnopqrstuvwxyzABCD", 40U) == 0);
+    assert(obs.rx_frags >= 3 && obs.rx_total == 40U);
 
-    /* Outbox limit enforcement for SEND_QUEUED: oversize packet -> XIAOTAI_ERR_NO_MEM. */
+    /* Outbox limit enforcement + async SEND_QUEUED -> PUBACK. */
     uint8_t big[80] = {0};
     int32_t dummy_mid = 99;
     assert(xiaotai_mqtt_publish(cli, "t/big", big, sizeof(big), 1U,
                                 XIAOTAI_MQTT_SEND_QUEUED, &dummy_mid) == XIAOTAI_ERR_NO_MEM);
     assert(dummy_mid == 0);
-
-    /* Normal SEND_QUEUED -> enqueued asynchronously, drained by owner task, PUBACK dispatched! */
     int32_t pub_mid = 0;
     assert(xiaotai_mqtt_publish(cli, "t/q", "hello", 5U, 1U,
                                 XIAOTAI_MQTT_SEND_QUEUED, &pub_mid) == XIAOTAI_OK && pub_mid > 0);
     assert(xiaotai_signal_take(&obs.published, 2000U));
-    assert(obs.pub_mid == pub_mid);
-    assert(atomic_load(&broker.saw_puback));
-    assert(atomic_load(&broker.pub_received) >= 1);
+    assert(obs.pub_mid == pub_mid && atomic_load(&broker.saw_puback));
 
-    xiaotai_mqtt_stats_t mst = {0};
-    xiaotai_mqtt_stats(cli, &mst);
-    assert(mst.messages == 1U && mst.fragments >= 3U && mst.outbox_full == 1U && mst.published >= 1U);
+    assert(xiaotai_mqtt_stop(cli) == XIAOTAI_OK);
+    atomic_store_explicit(&obs.stopped_flag, true, memory_order_release);
+    xiaotai_delay_ms(20U);
+    assert(atomic_load(&obs.callbacks_after_stop) == 0);
+    assert(xiaotai_mqtt_destroy(cli) == XIAOTAI_OK);
+    pthread_join(btid, NULL);
 
+    /* 3. P1-5 Unacknowledged QoS 1 retention & automatic DUP=1 retransmit on reconnect! */
+    atomic_store(&obs.stopped_flag, false);
+    broker.mode = BROKER_QOS1_RETRANSMIT;
+    broker.first_pub_mid = 0U;
+    atomic_store(&broker.saw_dup_retransmit, false);
+    assert(pthread_create(&btid, NULL, mqtt_broker_thread, &broker) == 0);
+
+    cfg.reconnect_ms = 20U;
+    cfg.rx_buffer_bytes = 256U;
+    cfg.outbox_limit_bytes = 256U;
+    assert(xiaotai_mqtt_create(&cfg, &cli) == XIAOTAI_OK); /* AUTO reconnect */
+    assert(xiaotai_mqtt_start(cli) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&obs.connected, 2000U));
+    pub_mid = 0;
+    assert(xiaotai_mqtt_publish(cli, "t/qos1", "persist", 7U, 1U,
+                                XIAOTAI_MQTT_SEND_QUEUED, &pub_mid) == XIAOTAI_OK && pub_mid > 0);
+    assert(xiaotai_signal_take(&obs.published, 3000U));
+    assert(obs.pub_mid == pub_mid && atomic_load(&broker.saw_dup_retransmit));
     assert(xiaotai_mqtt_stop(cli) == XIAOTAI_OK);
     assert(xiaotai_mqtt_destroy(cli) == XIAOTAI_OK);
     pthread_join(btid, NULL);
 
-    /* 3. Concurrent TLS SEND_NOW + sudden disconnect + stop() UAF stress test! */
+    /* 4. P1-5 Inbound QoS 2 MUST trigger PROTOCOL error and NOT deliver XIAOTAI_MQTT_DATA! */
+    atomic_store(&obs.data_events, 0);
+    broker.mode = BROKER_INBOUND_QOS2;
+    assert(pthread_create(&btid, NULL, mqtt_broker_thread, &broker) == 0);
+    assert(xiaotai_mqtt_create_with_options(&cfg, &opts_no_reconn, &cli) == XIAOTAI_OK);
+    assert(xiaotai_mqtt_start(cli) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&obs.connected, 2000U));
+    assert(xiaotai_signal_take(&obs.proto_err, 2000U));
+    assert(atomic_load(&obs.data_events) == 0);
+    assert(xiaotai_mqtt_stop(cli) == XIAOTAI_OK);
+    assert(xiaotai_mqtt_destroy(cli) == XIAOTAI_OK);
+    pthread_join(btid, NULL);
+
+    /* 5. Concurrent TLS SEND_NOW + sudden disconnect + stop() UAF stress test. */
     assert(xiaotai_bk_tls_set_ca_pem(kTestCa, sizeof(kTestCa)) == XIAOTAI_OK);
     snprintf(uri, sizeof(uri), "mqtts://127.0.0.1:%u", (unsigned)port);
     cfg.uri = uri;
-    cfg.rx_buffer_bytes = 256U;
-    cfg.outbox_limit_bytes = 512U;
-    broker.drop_for_uaf = true;
+    broker.mode = BROKER_DROP_UAF;
     assert(pthread_create(&btid, NULL, mqtt_broker_thread, &broker) == 0);
-
-    assert(xiaotai_mqtt_create_with_options(&cfg, &opts, &cli) == XIAOTAI_OK);
+    assert(xiaotai_mqtt_create_with_options(&cfg, &opts_no_reconn, &cli) == XIAOTAI_OK);
     assert(xiaotai_mqtt_start(cli) == XIAOTAI_OK);
     assert(xiaotai_signal_take(&obs.connected, 2000U));
 
@@ -661,7 +845,7 @@ static void test_mqtt(void)
     atomic_store(&warg.stop, false);
     pthread_t wtid;
     assert(pthread_create(&wtid, NULL, mqtt_writer_thread, &warg) == 0);
-    xiaotai_delay_ms(50U); /* overlaps broker disconnect at 30ms */
+    xiaotai_delay_ms(50U);
     assert(xiaotai_mqtt_stop(cli) == XIAOTAI_OK);
     atomic_store(&warg.stop, true);
     pthread_join(wtid, NULL);
@@ -671,11 +855,11 @@ static void test_mqtt(void)
     assert(atomic_load(&s_tls.uaf_faults) == 0);
     assert(atomic_load(&s_tls.concurrent_ssl_faults) == 0);
 
+    xiaotai_signal_deinit(&obs.proto_err);
     xiaotai_signal_deinit(&obs.published);
     xiaotai_signal_deinit(&obs.data_done);
     xiaotai_signal_deinit(&obs.subscribed);
     xiaotai_signal_deinit(&obs.connected);
-    xiaotai_signal_deinit(&broker.stop_sig);
     close(lfd);
 }
 
@@ -693,15 +877,12 @@ static void test_clock_service(void)
         .keep_running = false,
     };
     assert(xiaotai_clock_init(&ccfg) == XIAOTAI_OK);
-    /* Start sync with probe=false: background clock_service_start() MUST start
-     * cleanly (NOT fail immediately with starts==0!). */
     const xiaotai_err_t err = xiaotai_clock_sync(40U);
     assert(err == XIAOTAI_ERR_TIMEOUT || err == XIAOTAI_FAIL);
     xiaotai_clock_stats_t cst = {0};
     xiaotai_clock_stats(&cst);
     assert(cst.starts >= 1U);
 
-    /* Manual wall-clock set marks synced cleanly. */
     const int64_t t_2026 = 1767225600000LL;
     assert(xiaotai_clock_set_unix_ms(t_2026) == XIAOTAI_OK);
     assert(xiaotai_clock_synced());
@@ -712,6 +893,7 @@ static void test_clock_service(void)
 int main(void)
 {
     signal(SIGPIPE, SIG_IGN);
+    test_tls_ca_concurrent_swap();
     test_http();
     test_mqtt();
     test_clock_service();

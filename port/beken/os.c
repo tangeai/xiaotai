@@ -161,7 +161,9 @@ bool xiaotai_mutex_lock(xiaotai_mutex_t *mutex, uint32_t timeout_ms)
     if (timeout_ms == 0U) {
         return rtos_trylock_mutex(&BK_OBJ(mutex, mutex)->handle) == BK_OK;
     }
-    return rtos_lock_mutex_timeout(&BK_OBJ(mutex, mutex)->handle, timeout_ms) == BK_OK;
+    /* Real bk_avdk_smp 398cab28 rtos_pub_smp.c:539 passes the parameter straight
+     * to FreeRTOS xSemaphoreTake(*mutex, ticks); convert ms -> ticks safely. */
+    return rtos_lock_mutex_timeout(&BK_OBJ(mutex, mutex)->handle, (uint32_t)to_ticks(timeout_ms)) == BK_OK;
 }
 
 void xiaotai_mutex_unlock(xiaotai_mutex_t *mutex)

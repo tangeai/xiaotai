@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-/* Host unit test for port/beken/os.c verifying mutex timeout dispatch
- * (rtos_lock_mutex, rtos_trylock_mutex, rtos_lock_mutex_timeout). */
+/* Host unit test for port/beken/os.c verifying mutex timeout dispatch and
+ * non-1 kHz configTICK_RATE_HZ (500 Hz) ms -> tick conversion without overflow. */
 #include "xiaotai/port/os.h"
 
 #include <FreeRTOS.h>
@@ -11,6 +11,7 @@
 #include <task.h>
 
 #include <assert.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -19,7 +20,7 @@ static struct {
     int lock_calls;
     int trylock_calls;
     int timeout_calls;
-    uint32_t last_timeout_ms;
+    uint32_t last_timeout_ticks;
     bool held;
 } m;
 
@@ -54,11 +55,11 @@ bk_err_t rtos_lock_mutex(beken_mutex_t *mutex)
     m.held = true;
     return BK_OK;
 }
-bk_err_t rtos_lock_mutex_timeout(beken_mutex_t *mutex, uint32_t timeout_ms)
+bk_err_t rtos_lock_mutex_timeout(beken_mutex_t *mutex, uint32_t timeout_ticks)
 {
     (void)mutex;
     ++m.timeout_calls;
-    m.last_timeout_ms = timeout_ms;
+    m.last_timeout_ticks = timeout_ticks;
     if (m.held) return BK_ERR_TIMEOUT;
     m.held = true;
     return BK_OK;
@@ -96,6 +97,8 @@ void vEventGroupDelete(EventGroupHandle_t g) { (void)g; }
 
 int main(void)
 {
+    assert(configTICK_RATE_HZ == 500U);
+
     xiaotai_mutex_t mtx;
     assert(xiaotai_mutex_init(&mtx) == XIAOTAI_OK);
 
@@ -107,14 +110,22 @@ int main(void)
     assert(!xiaotai_mutex_lock(&mtx, 0U));
     assert(m.trylock_calls == 1);
 
-    /* Contended finite timeout -> rtos_lock_mutex_timeout(37) returns false */
-    assert(!xiaotai_mutex_lock(&mtx, 37U));
-    assert(m.timeout_calls == 1 && m.last_timeout_ms == 37U);
+    /* At 500 Hz, 100 ms MUST convert to 50 ticks (NOT raw 100 ms!). */
+    assert(!xiaotai_mutex_lock(&mtx, 100U));
+    assert(m.timeout_calls == 1 && m.last_timeout_ticks == 50U);
 
-    /* Uncontended finite timeout -> succeeds */
+    /* 1 ms at 500 Hz MUST round up to 1 tick (never truncate to 0!). */
+    assert(!xiaotai_mutex_lock(&mtx, 1U));
+    assert(m.timeout_calls == 2 && m.last_timeout_ticks == 1U);
+
+    /* Large finite timeout MUST not overflow 32-bit multiplication. */
+    assert(!xiaotai_mutex_lock(&mtx, UINT32_MAX - 1U));
+    assert(m.timeout_calls == 3 && m.last_timeout_ticks == (uint32_t)((UINT64_C(0xFFFFFFFE) * 500ULL + 999ULL) / 1000ULL));
+
+    /* Uncontended finite timeout succeeds. */
     xiaotai_mutex_unlock(&mtx);
-    assert(xiaotai_mutex_lock(&mtx, 50U));
-    assert(m.timeout_calls == 2 && m.last_timeout_ms == 50U);
+    assert(xiaotai_mutex_lock(&mtx, 200U));
+    assert(m.timeout_calls == 4 && m.last_timeout_ticks == 100U);
 
     xiaotai_mutex_unlock(&mtx);
     xiaotai_mutex_deinit(&mtx);

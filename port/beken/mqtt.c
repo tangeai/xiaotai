@@ -2,14 +2,19 @@
 /* xiaotai/port/mqtt.h on Beken BK7258 (MQTT 3.1.1 over lwIP TCP + mbedTLS),
  * reusing port/common/mqtt_config.c and port/common/mqtt_stop.c.
  *
- * Concurrency & lifetime:
+ * Guarantees:
  *   - io_lock serializes ALL socket/TLS reads, writes, and close_socket().
- *   - Lock ordering is strictly io_lock -> lock (never acquire io_lock while
- *     holding lock). Handler callbacks run with NEITHER lock held.
- *   - XIAOTAI_MQTT_SEND_QUEUED appends encoded packets to a bounded FIFO
- *     outbox drained asynchronously by mqtt_owner_task (never writes on caller).
- *   - Inbound MQTT 3.1.1 packets (PUBLISH with fragmentation + QoS1 PUBACK,
- *     PUBACK, SUBACK, PINGRESP) are parsed and dispatched to cfg.value.handler. */
+ *     Lock order is strictly io_lock -> lock. Handler callbacks run with
+ *     neither lock held, gated by mqtt_dispatch_event() so NO callback can
+ *     ever fire after stop commits STOPPING / stop_requested.
+ *   - Refcounted CA snapshot via bk_tls_ca_acquire()/release() prevents UAF
+ *     when CA PEM is replaced concurrently.
+ *   - Unacknowledged QoS 1 publishes stay retained in inflight list (counted
+ *     against outbox_limit_bytes) until matching PUBACK arrives, and are
+ *     re-queued with DUP=1 on reconnect (discarded on stop).
+ *   - Unsupported QoS 2 is explicitly rejected outbound (XIAOTAI_ERR_NOT_SUPPORTED)
+ *     and inbound (XIAOTAI_MQTT_ERROR_PROTOCOL + disconnect).
+ *   - last_tx_us is accessed strictly under c->lock (no data race). */
 #include "xiaotai/port/mqtt.h"
 #include "bk_internal.h"
 #include "mqtt_config.h"
@@ -38,6 +43,8 @@
 
 typedef struct mqtt_outbox_item {
     struct mqtt_outbox_item *next;
+    uint16_t msg_id;
+    uint8_t qos;
     size_t len;
     uint8_t data[];
 } mqtt_outbox_item_t;
@@ -51,6 +58,7 @@ struct xiaotai_mqtt {
     xiaotai_task_t owner_task;
     bool owner_running;
     bool stop_requested;
+    bool in_callback;
     bool wake_pending;
     int fd;
     bool tls_active;
@@ -64,9 +72,11 @@ struct xiaotai_mqtt {
     size_t rx_cap;
     mqtt_outbox_item_t *outbox_head;
     mqtt_outbox_item_t *outbox_tail;
+    mqtt_outbox_item_t *inflight_head;
+    mqtt_outbox_item_t *inflight_tail;
     size_t outbox_bytes;
     size_t outbox_limit;
-    int64_t last_tx_us;
+    int64_t last_tx_us; /* Protected by c->lock */
     xiaotai_mqtt_stats_t stats;
 };
 
@@ -95,17 +105,84 @@ static bool bk_mqtt_is_owner(xiaotai_mqtt_t *c)
     return c->owner_running && xiaotai_task_is_current(&c->owner_task);
 }
 
-static void clear_outbox_locked(xiaotai_mqtt_t *c)
+static void free_item_list(mqtt_outbox_item_t **head, mqtt_outbox_item_t **tail)
 {
-    mqtt_outbox_item_t *it = c->outbox_head;
-    c->outbox_head = NULL;
-    c->outbox_tail = NULL;
-    c->outbox_bytes = 0U;
+    mqtt_outbox_item_t *it = *head;
+    *head = NULL;
+    *tail = NULL;
     while (it) {
         mqtt_outbox_item_t *next = it->next;
         xiaotai_mem_free(it);
         it = next;
     }
+}
+
+static void clear_outbox_locked(xiaotai_mqtt_t *c)
+{
+    free_item_list(&c->outbox_head, &c->outbox_tail);
+    free_item_list(&c->inflight_head, &c->inflight_tail);
+    c->outbox_bytes = 0U;
+}
+
+static void inflight_append_locked(xiaotai_mqtt_t *c, mqtt_outbox_item_t *it)
+{
+    it->next = NULL;
+    if (c->inflight_tail) c->inflight_tail->next = it;
+    else c->inflight_head = it;
+    c->inflight_tail = it;
+}
+
+static void inflight_ack_locked(xiaotai_mqtt_t *c, uint16_t mid)
+{
+    mqtt_outbox_item_t *prev = NULL;
+    mqtt_outbox_item_t *cur = c->inflight_head;
+    while (cur) {
+        if (cur->msg_id == mid) {
+            if (prev) prev->next = cur->next;
+            else c->inflight_head = cur->next;
+            if (c->inflight_tail == cur) c->inflight_tail = prev;
+            if (c->outbox_bytes >= cur->len) c->outbox_bytes -= cur->len;
+            else c->outbox_bytes = 0U;
+            xiaotai_mem_free(cur);
+            return;
+        }
+        prev = cur;
+        cur = cur->next;
+    }
+}
+
+/* Re-queue all unacknowledged QoS 1 messages with MQTT DUP=1 at the front of
+ * the outbox so a reconnected session retransmits them in order. */
+static void requeue_inflight_locked(xiaotai_mqtt_t *c)
+{
+    if (!c->inflight_head) return;
+    for (mqtt_outbox_item_t *it = c->inflight_head; it; it = it->next) {
+        if (it->len > 0U) it->data[0] |= 0x08U; /* DUP flag */
+    }
+    c->inflight_tail->next = c->outbox_head;
+    if (!c->outbox_head) c->outbox_tail = c->inflight_tail;
+    c->outbox_head = c->inflight_head;
+    c->inflight_head = NULL;
+    c->inflight_tail = NULL;
+}
+
+/* Gate EVERY user callback against stop_requested / STOPPING so no callback
+ * can ever fire after stop admission closes. Caller holds neither lock. */
+static void mqtt_dispatch_event(xiaotai_mqtt_t *c, const xiaotai_mqtt_event_t *ev)
+{
+    bk_mqtt_lock(c);
+    if (c->stop_requested || c->stop.phase != MQTT_STARTED) {
+        bk_mqtt_unlock(c);
+        return;
+    }
+    c->in_callback = true;
+    bk_mqtt_unlock(c);
+
+    c->cfg.value.handler(c->cfg.value.ctx, ev);
+
+    bk_mqtt_lock(c);
+    c->in_callback = false;
+    bk_mqtt_unlock(c);
 }
 
 /* MUST be called with neither io_lock nor lock held. */
@@ -145,7 +222,7 @@ static bool socket_wait_ready(int fd, bool for_write, uint32_t timeout_ms)
     return r > 0;
 }
 
-/* Caller MUST hold io_lock. */
+/* Caller MUST hold io_lock (and NOT hold c->lock). */
 static int mqtt_write_raw_locked(xiaotai_mqtt_t *c, const uint8_t *buf, size_t len, uint32_t timeout_ms)
 {
     if (c->fd < 0) return -1;
@@ -170,7 +247,9 @@ static int mqtt_write_raw_locked(xiaotai_mqtt_t *c, const uint8_t *buf, size_t l
         if (n <= 0) return -1;
         sent += (size_t)n;
     }
+    bk_mqtt_lock(c);
     c->last_tx_us = xiaotai_time_us();
+    bk_mqtt_unlock(c);
     return 0;
 }
 
@@ -291,9 +370,11 @@ static bool dial_broker(xiaotai_mqtt_t *c, xiaotai_mqtt_error_t *err_kind, int32
     bool tls = false;
     if (!parse_uri_host_port(c->cfg.value.uri, host, sizeof(host), &port, &tls)) return false;
 
+    const char *ca_pem = NULL;
     size_t ca_len = 0U;
-    const char *ca_pem = tls ? bk_tls_ca_pem(&ca_len) : NULL;
+    bk_tls_ca_t *ca_ref = tls ? bk_tls_ca_acquire(&ca_pem, &ca_len) : NULL;
     if (tls && (!ca_pem || ca_len == 0U)) {
+        bk_tls_ca_release(ca_ref);
         *err_kind = XIAOTAI_MQTT_ERROR_TLS;
         return false;
     }
@@ -305,6 +386,7 @@ static bool dial_broker(xiaotai_mqtt_t *c, xiaotai_mqtt_error_t *err_kind, int32
     hints.ai_socktype = SOCK_STREAM;
     struct addrinfo *res = NULL;
     if (lwip_getaddrinfo(host, port_str, &hints, &res) != 0 || !res) {
+        bk_tls_ca_release(ca_ref);
         *err_detail = errno;
         return false;
     }
@@ -314,11 +396,19 @@ static bool dial_broker(xiaotai_mqtt_t *c, xiaotai_mqtt_error_t *err_kind, int32
     if (c->fd < 0) {
         *err_detail = errno;
         lwip_freeaddrinfo(res);
+        bk_tls_ca_release(ca_ref);
         bk_mqtt_io_unlock(c);
         return false;
     }
-    int flags = lwip_fcntl(c->fd, F_GETFL, 0);
-    if (flags >= 0) (void)lwip_fcntl(c->fd, F_SETFL, flags | O_NONBLOCK);
+    const int flags = lwip_fcntl(c->fd, F_GETFL, 0);
+    if (flags < 0 || lwip_fcntl(c->fd, F_SETFL, flags | O_NONBLOCK) != 0) {
+        *err_detail = errno;
+        lwip_freeaddrinfo(res);
+        bk_tls_ca_release(ca_ref);
+        bk_mqtt_io_unlock(c);
+        close_socket(c);
+        return false;
+    }
 
     int crc = lwip_connect(c->fd, res->ai_addr, res->ai_addrlen);
     if (crc != 0 && errno == EINPROGRESS) {
@@ -338,6 +428,7 @@ static bool dial_broker(xiaotai_mqtt_t *c, xiaotai_mqtt_error_t *err_kind, int32
     }
     lwip_freeaddrinfo(res);
     if (crc != 0) {
+        bk_tls_ca_release(ca_ref);
         bk_mqtt_io_unlock(c);
         close_socket(c);
         return false;
@@ -356,6 +447,9 @@ static bool dial_broker(xiaotai_mqtt_t *c, xiaotai_mqtt_error_t *err_kind, int32
         if (rc == 0) {
             rc = mbedtls_x509_crt_parse(&c->cacert, (const unsigned char *)ca_pem, ca_len);
         }
+        bk_tls_ca_release(ca_ref);
+        ca_ref = NULL;
+
         if (rc == 0) {
             rc = mbedtls_ssl_config_defaults(&c->ssl_conf, MBEDTLS_SSL_IS_CLIENT,
                                              MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
@@ -388,6 +482,9 @@ static bool dial_broker(xiaotai_mqtt_t *c, xiaotai_mqtt_error_t *err_kind, int32
             close_socket(c);
             return false;
         }
+    } else {
+        bk_tls_ca_release(ca_ref);
+        ca_ref = NULL;
     }
 
     /* Send MQTT 3.1.1 CONNECT packet. */
@@ -472,6 +569,7 @@ static bool dial_broker(xiaotai_mqtt_t *c, xiaotai_mqtt_error_t *err_kind, int32
     bk_mqtt_lock(c);
     c->stats.connected = true;
     ++c->stats.connects;
+    requeue_inflight_locked(c);
     bk_mqtt_unlock(c);
     bk_mqtt_io_unlock(c);
     return true;
@@ -488,21 +586,40 @@ static bool drain_outbox_once(xiaotai_mqtt_t *c)
         mqtt_outbox_item_t *it = c->outbox_head;
         c->outbox_head = it->next;
         if (!c->outbox_head) c->outbox_tail = NULL;
-        c->outbox_bytes -= it->len;
+        it->next = NULL;
         bk_mqtt_unlock(c);
 
         bk_mqtt_io_lock(c);
         const int rc = mqtt_write_raw_locked(c, it->data, it->len, BK_MQTT_IO_TIMEOUT_MS);
         bk_mqtt_io_unlock(c);
-        xiaotai_mem_free(it);
 
         bk_mqtt_lock(c);
         if (rc == 0) {
             ++c->stats.published;
+            if (it->qos == 1U) {
+                /* Retain unacknowledged QoS 1 item until matching PUBACK arrives. */
+                inflight_append_locked(c, it);
+                it = NULL;
+            } else {
+                if (c->outbox_bytes >= it->len) c->outbox_bytes -= it->len;
+                else c->outbox_bytes = 0U;
+            }
         } else {
             ++c->stats.publish_failures;
+            if (it->qos == 1U && !c->stop_requested) {
+                /* Keep QoS 1 item for retransmission on reconnect. */
+                it->data[0] |= 0x08U;
+                it->next = c->outbox_head;
+                if (!c->outbox_head) c->outbox_tail = it;
+                c->outbox_head = it;
+                it = NULL;
+            } else {
+                if (c->outbox_bytes >= it->len) c->outbox_bytes -= it->len;
+                else c->outbox_bytes = 0U;
+            }
         }
         bk_mqtt_unlock(c);
+        xiaotai_mem_free(it);
         if (rc != 0) return false;
     }
 }
@@ -517,7 +634,7 @@ static void emit_protocol_error(xiaotai_mqtt_t *c, int32_t mid)
         .message_id = mid,
         .error = XIAOTAI_MQTT_ERROR_PROTOCOL,
     };
-    c->cfg.value.handler(c->cfg.value.ctx, &ev);
+    mqtt_dispatch_event(c, &ev);
 }
 
 /* Reads and dispatches one inbound MQTT 3.1.1 packet.
@@ -571,7 +688,8 @@ static int handle_inbound_packet(xiaotai_mqtt_t *c)
         const bool dup = ((pkt_flags >> 3) & 1U) != 0U;
         const uint8_t qos = (uint8_t)((pkt_flags >> 1) & 3U);
         const bool retained = (pkt_flags & 1U) != 0U;
-        if (qos > 2U || rem_len < 2U) {
+        /* QoS 2 is unsupported (no PUBREC/PUBREL/PUBCOMP): reject explicitly. */
+        if (qos >= 2U || rem_len < 2U) {
             bk_mqtt_io_unlock(c);
             emit_protocol_error(c, 0);
             return -1;
@@ -633,7 +751,7 @@ static int handle_inbound_packet(xiaotai_mqtt_t *c)
                 .retained = retained,
                 .duplicate = dup,
             };
-            c->cfg.value.handler(c->cfg.value.ctx, &ev);
+            mqtt_dispatch_event(c, &ev);
         } else {
             size_t offset = 0U;
             while (offset < total) {
@@ -663,7 +781,7 @@ static int handle_inbound_packet(xiaotai_mqtt_t *c)
                     .retained = retained,
                     .duplicate = dup,
                 };
-                c->cfg.value.handler(c->cfg.value.ctx, &ev);
+                mqtt_dispatch_event(c, &ev);
                 offset += chunk;
 
                 if (offset < total) {
@@ -702,16 +820,19 @@ static int handle_inbound_packet(xiaotai_mqtt_t *c)
             return -1;
         }
         bk_mqtt_io_unlock(c);
-        const int32_t mid = (int32_t)(((uint16_t)mid_be[0] << 8) | mid_be[1]);
-        if (mid == 0) {
+        const uint16_t mid = (uint16_t)(((uint16_t)mid_be[0] << 8) | mid_be[1]);
+        if (mid == 0U) {
             emit_protocol_error(c, 0);
             return -1;
         }
+        bk_mqtt_lock(c);
+        inflight_ack_locked(c, mid);
+        bk_mqtt_unlock(c);
         const xiaotai_mqtt_event_t ev = {
             .kind = XIAOTAI_MQTT_PUBLISHED,
-            .message_id = mid,
+            .message_id = (int32_t)mid,
         };
-        c->cfg.value.handler(c->cfg.value.ctx, &ev);
+        mqtt_dispatch_event(c, &ev);
         return 1;
     }
 
@@ -744,7 +865,7 @@ static int handle_inbound_packet(xiaotai_mqtt_t *c)
             .granted = payload + 2U,
             .granted_count = ncodes,
         };
-        c->cfg.value.handler(c->cfg.value.ctx, &ev);
+        mqtt_dispatch_event(c, &ev);
         return 1;
     }
 
@@ -779,7 +900,7 @@ static void mqtt_owner_task(void *arg)
 
         if (wake) {
             const xiaotai_mqtt_event_t ev = {.kind = XIAOTAI_MQTT_WAKE};
-            c->cfg.value.handler(c->cfg.value.ctx, &ev);
+            mqtt_dispatch_event(c, &ev);
         }
 
         if (!connected) {
@@ -792,7 +913,7 @@ static void mqtt_owner_task(void *arg)
             int32_t edetail = 0;
             if (dial_broker(c, &ekind, &edetail)) {
                 const xiaotai_mqtt_event_t ev = {.kind = XIAOTAI_MQTT_CONNECTED};
-                c->cfg.value.handler(c->cfg.value.ctx, &ev);
+                mqtt_dispatch_event(c, &ev);
             } else {
                 bk_mqtt_lock(c);
                 ++c->stats.errors;
@@ -802,7 +923,7 @@ static void mqtt_owner_task(void *arg)
                     .error = ekind,
                     .detail = edetail,
                 };
-                c->cfg.value.handler(c->cfg.value.ctx, &ev);
+                mqtt_dispatch_event(c, &ev);
                 if (!c->reconnect_disabled) {
                     (void)xiaotai_task_wait_notify(c->cfg.value.reconnect_ms ? c->cfg.value.reconnect_ms : 3000U);
                 }
@@ -816,13 +937,16 @@ static void mqtt_owner_task(void *arg)
             ++c->stats.disconnects;
             bk_mqtt_unlock(c);
             const xiaotai_mqtt_event_t ev = {.kind = XIAOTAI_MQTT_DISCONNECTED};
-            c->cfg.value.handler(c->cfg.value.ctx, &ev);
+            mqtt_dispatch_event(c, &ev);
             continue;
         }
 
-        /* Keepalive PINGREQ when idle. */
+        /* Keepalive PINGREQ when idle (read last_tx_us under c->lock). */
         const uint16_t ka_s = c->cfg.value.keepalive_s ? c->cfg.value.keepalive_s : 60U;
-        if (xiaotai_time_us() - c->last_tx_us >= (int64_t)ka_s * 1000000LL) {
+        bk_mqtt_lock(c);
+        const int64_t last_tx = c->last_tx_us;
+        bk_mqtt_unlock(c);
+        if (xiaotai_time_us() - last_tx >= (int64_t)ka_s * 1000000LL) {
             static const uint8_t pingreq[2] = {0xC0U, 0x00U};
             bk_mqtt_io_lock(c);
             const int prc = mqtt_write_raw_locked(c, pingreq, sizeof(pingreq), BK_MQTT_IO_TIMEOUT_MS);
@@ -833,7 +957,7 @@ static void mqtt_owner_task(void *arg)
                 ++c->stats.disconnects;
                 bk_mqtt_unlock(c);
                 const xiaotai_mqtt_event_t ev = {.kind = XIAOTAI_MQTT_DISCONNECTED};
-                c->cfg.value.handler(c->cfg.value.ctx, &ev);
+                mqtt_dispatch_event(c, &ev);
                 continue;
             }
         }
@@ -845,12 +969,10 @@ static void mqtt_owner_task(void *arg)
             ++c->stats.disconnects;
             bk_mqtt_unlock(c);
             const xiaotai_mqtt_event_t ev = {.kind = XIAOTAI_MQTT_DISCONNECTED};
-            c->cfg.value.handler(c->cfg.value.ctx, &ev);
+            mqtt_dispatch_event(c, &ev);
             continue;
         }
         if (pkt_rc == 0) {
-            /* Nothing immediately readable: wait briefly without holding io_lock
-             * so SEND_NOW/subscribe writers are never blocked by idle polling. */
             const int fd = c->fd;
             if (fd >= 0) {
                 (void)socket_wait_ready(fd, false, BK_MQTT_POLL_SLICE_MS);
@@ -873,7 +995,7 @@ static xiaotai_err_t bk_mqtt_cleanup(xiaotai_mqtt_t *c)
     c->stop_requested = true;
     c->wake_pending = false;
     if (c->owner_running) xiaotai_task_notify(&c->owner_task);
-    while (c->owner_running) {
+    while (c->owner_running || c->in_callback) {
         bk_mqtt_unlock(c);
         xiaotai_delay_ms(5U);
         bk_mqtt_lock(c);
@@ -977,6 +1099,7 @@ xiaotai_err_t xiaotai_mqtt_start(xiaotai_mqtt_t *client)
     client->stop.phase = MQTT_STARTING;
     client->stop.ticket = 0U;
     client->stop_requested = false;
+    client->in_callback = false;
     client->wake_pending = false;
     client->owner_running = true;
     bk_mqtt_unlock(client);
@@ -1032,9 +1155,12 @@ xiaotai_err_t xiaotai_mqtt_subscribe(xiaotai_mqtt_t *client, const xiaotai_mqtt_
 {
     if (message_id) *message_id = 0;
     if (!client || !mqtt_port_topics_valid(topics, count)) return XIAOTAI_ERR_INVALID_ARG;
+    for (size_t i = 0U; i < count; ++i) {
+        if (topics[i].qos >= 2U) return XIAOTAI_ERR_NOT_SUPPORTED;
+    }
 
     bk_mqtt_lock(client);
-    if (client->stop.phase != MQTT_STARTED || !client->stats.connected) {
+    if (client->stop.phase != MQTT_STARTED || client->stop_requested || !client->stats.connected) {
         bk_mqtt_unlock(client);
         return XIAOTAI_ERR_INVALID_STATE;
     }
@@ -1066,7 +1192,8 @@ xiaotai_err_t xiaotai_mqtt_subscribe(xiaotai_mqtt_t *client, const xiaotai_mqtt_
 
     bk_mqtt_io_lock(client);
     bk_mqtt_lock(client);
-    const bool ready = (client->stop.phase == MQTT_STARTED && client->stats.connected);
+    const bool ready = (client->stop.phase == MQTT_STARTED && !client->stop_requested &&
+                        client->stats.connected);
     bk_mqtt_unlock(client);
     int rc = -2;
     if (ready && client->fd >= 0) {
@@ -1115,6 +1242,7 @@ xiaotai_err_t xiaotai_mqtt_publish(xiaotai_mqtt_t *client, const char *topic, co
     if (!client || !mqtt_port_publish_size(topic, data, size, qos, send, &packet_bytes)) {
         return XIAOTAI_ERR_INVALID_ARG;
     }
+    if (qos >= 2U) return XIAOTAI_ERR_NOT_SUPPORTED;
 
     const size_t tlen = strlen(topic);
     const size_t rem = 2U + tlen + (qos > 0U ? 2U : 0U) + size;
@@ -1123,7 +1251,7 @@ xiaotai_err_t xiaotai_mqtt_publish(xiaotai_mqtt_t *client, const char *topic, co
 
     if (send == XIAOTAI_MQTT_SEND_QUEUED) {
         bk_mqtt_lock(client);
-        if (client->stop.phase != MQTT_STARTED || !client->stats.connected) {
+        if (client->stop.phase != MQTT_STARTED || client->stop_requested || !client->stats.connected) {
             bk_mqtt_unlock(client);
             return XIAOTAI_ERR_INVALID_STATE;
         }
@@ -1146,6 +1274,8 @@ xiaotai_err_t xiaotai_mqtt_publish(xiaotai_mqtt_t *client, const char *topic, co
             if (mid == 0U) mid = ++client->next_msg_id;
         }
         it->next = NULL;
+        it->msg_id = mid;
+        it->qos = qos;
         it->len = build_publish_packet(it->data, topic, tlen, data, size, qos, mid);
         if (client->outbox_tail) client->outbox_tail->next = it;
         else client->outbox_head = it;
@@ -1158,11 +1288,20 @@ xiaotai_err_t xiaotai_mqtt_publish(xiaotai_mqtt_t *client, const char *topic, co
         return XIAOTAI_OK;
     }
 
-    /* XIAOTAI_MQTT_SEND_NOW: write synchronously on calling task under io_lock. */
+    /* XIAOTAI_MQTT_SEND_NOW: write synchronously under io_lock; retain QoS 1
+     * packets in inflight list until matching PUBACK arrives. */
+    mqtt_outbox_item_t *retained = NULL;
     bk_mqtt_lock(client);
-    if (client->stop.phase != MQTT_STARTED || !client->stats.connected) {
+    if (client->stop.phase != MQTT_STARTED || client->stop_requested || !client->stats.connected) {
         bk_mqtt_unlock(client);
         return XIAOTAI_ERR_INVALID_STATE;
+    }
+    if (qos == 1U &&
+        (total_len > client->outbox_limit ||
+         client->outbox_bytes > client->outbox_limit - total_len)) {
+        ++client->stats.outbox_full;
+        bk_mqtt_unlock(client);
+        return XIAOTAI_ERR_NO_MEM;
     }
     uint16_t mid = 0U;
     if (qos > 0U) {
@@ -1171,31 +1310,49 @@ xiaotai_err_t xiaotai_mqtt_publish(xiaotai_mqtt_t *client, const char *topic, co
     }
     bk_mqtt_unlock(client);
 
-    uint8_t *pkt = (uint8_t *)xiaotai_mem_alloc(XIAOTAI_MEM_INTERNAL, total_len);
-    if (!pkt) {
+    retained = (mqtt_outbox_item_t *)xiaotai_mem_alloc(XIAOTAI_MEM_INTERNAL, sizeof(*retained) + total_len);
+    if (!retained) {
         bk_mqtt_lock(client);
         ++client->stats.outbox_full;
         bk_mqtt_unlock(client);
         return XIAOTAI_ERR_NO_MEM;
     }
-    const size_t pos = build_publish_packet(pkt, topic, tlen, data, size, qos, mid);
+    retained->next = NULL;
+    retained->msg_id = mid;
+    retained->qos = qos;
+    retained->len = build_publish_packet(retained->data, topic, tlen, data, size, qos, mid);
 
     bk_mqtt_io_lock(client);
     bk_mqtt_lock(client);
-    const bool ready = (client->stop.phase == MQTT_STARTED && client->stats.connected);
+    const bool ready = (client->stop.phase == MQTT_STARTED && !client->stop_requested &&
+                        client->stats.connected);
     bk_mqtt_unlock(client);
     int rc = -2;
     if (ready && client->fd >= 0) {
-        rc = mqtt_write_raw_locked(client, pkt, pos, BK_MQTT_IO_TIMEOUT_MS);
+        rc = mqtt_write_raw_locked(client, retained->data, retained->len, BK_MQTT_IO_TIMEOUT_MS);
     }
     bk_mqtt_io_unlock(client);
-    xiaotai_mem_free(pkt);
 
-    if (rc == -2) return XIAOTAI_ERR_INVALID_STATE;
+    if (rc == -2) {
+        xiaotai_mem_free(retained);
+        return XIAOTAI_ERR_INVALID_STATE;
+    }
+
     bk_mqtt_lock(client);
-    if (rc != 0) ++client->stats.publish_failures;
-    else ++client->stats.published;
+    if (rc == 0) {
+        ++client->stats.published;
+        if (qos == 1U && !client->stop_requested && client->stop.phase == MQTT_STARTED &&
+            retained->len <= client->outbox_limit &&
+            client->outbox_bytes <= client->outbox_limit - retained->len) {
+            client->outbox_bytes += retained->len;
+            inflight_append_locked(client, retained);
+            retained = NULL;
+        }
+    } else {
+        ++client->stats.publish_failures;
+    }
     bk_mqtt_unlock(client);
+    xiaotai_mem_free(retained);
 
     if (rc != 0) return XIAOTAI_FAIL;
     if (message_id && qos > 0U) *message_id = (int32_t)mid;
@@ -1207,7 +1364,7 @@ xiaotai_err_t xiaotai_mqtt_wake(xiaotai_mqtt_t *client)
     if (!client) return XIAOTAI_ERR_INVALID_ARG;
     if (xiaotai_in_isr()) return XIAOTAI_ERR_INVALID_STATE;
     bk_mqtt_lock(client);
-    if (client->stop.phase != MQTT_STARTED) {
+    if (client->stop.phase != MQTT_STARTED || client->stop_requested) {
         bk_mqtt_unlock(client);
         return XIAOTAI_ERR_INVALID_STATE;
     }

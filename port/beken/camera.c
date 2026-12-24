@@ -18,6 +18,7 @@
 
 #include <components/bk_camera_ctlr.h>
 #include <components/bk_camera_ctlr_types.h>
+#include <components/log.h>
 #include <driver/gpio.h>
 #include <gpio_driver.h>
 #include <stdatomic.h>
@@ -230,8 +231,12 @@ static xiaotai_err_t cam_open(const xiaotai_stream_config_t *cfg, xiaotai_stream
     const avdk_err_t open_rc = bk_camera_open(s->ctlr);
     if (open_rc != AVDK_ERR_OK) {
         s_active_stream = NULL;
-        (void)bk_i2c_shared_restore_hw(s->sccb_controller);
+        const xiaotai_err_t restore_err = bk_i2c_shared_restore_hw(s->sccb_controller);
         bk_i2c_shared_unlock(s->sccb_controller);
+        if (restore_err != XIAOTAI_OK) {
+            BK_LOGE("bk_cam", "shared I2C ctrl %u restore failed after open error: %d\n",
+                    (unsigned)s->sccb_controller, (int)restore_err);
+        }
         err = XIAOTAI_FAIL;
         goto fail_power;
     }
@@ -362,9 +367,14 @@ static xiaotai_err_t cam_close(xiaotai_stream_t *stream, uint32_t timeout_ms)
         return XIAOTAI_FAIL;
     }
 
+    xiaotai_err_t release_err = XIAOTAI_OK;
     if (stream->hw_ref_held) {
-        (void)bk_i2c_shared_camera_released(stream->sccb_controller);
+        release_err = bk_i2c_shared_camera_released(stream->sccb_controller);
         stream->hw_ref_held = false;
+        if (release_err != XIAOTAI_OK) {
+            BK_LOGE("bk_cam", "shared I2C ctrl %u restore failed on close: %d\n",
+                    (unsigned)stream->sccb_controller, (int)release_err);
+        }
     }
     bk_i2c_shared_unlock(stream->sccb_controller);
 
@@ -383,7 +393,7 @@ static xiaotai_err_t cam_close(xiaotai_stream_t *stream, uint32_t timeout_ms)
     xiaotai_queue_deinit(&stream->frames);
     xiaotai_mutex_deinit(&stream->lock);
     xiaotai_mem_free(stream);
-    return XIAOTAI_OK;
+    return release_err;
 }
 
 xiaotai_err_t xiaotai_bk_camera_request_keyframe(xiaotai_stream_t *stream)

@@ -38,8 +38,12 @@ extern const xiaotai_stream_ops_t bk_display_ops;
 extern const xiaotai_stream_ops_t bk_camera_ops;
 extern const xiaotai_stream_ops_t bk_codec_ops;
 
-/* Platform PEM root CA store shared by http.c and mqtt.c. */
-const char *bk_tls_ca_pem(size_t *out_len);
+/* Refcounted platform PEM root CA store shared by http.c and mqtt.c.
+ * Acquire before mbedtls_x509_crt_parse() and release immediately afterwards
+ * so concurrent xiaotai_bk_tls_set_ca_pem() swaps can never UAF active readers. */
+typedef struct bk_tls_ca bk_tls_ca_t;
+bk_tls_ca_t *bk_tls_ca_acquire(const char **out_pem, size_t *out_len);
+void bk_tls_ca_release(bk_tls_ca_t *ref);
 bool xiaotai_bk_tls_has_ca(void);
 
 enum {

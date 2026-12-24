@@ -21,6 +21,15 @@
 
 #define BK_GPIO_PIN_COUNT 56U
 
+/* Per bk_avdk_smp 398cab28 ap/include/soc/bk7258/i2c_cap.h:23, BK7258 has only
+ * 2 hardware I2C units (0..1); IDs >= SOC_I2C_UNIT_NUM (e.g. id=2 SIM_I2C1)
+ * are simulated I2C handled exclusively by i2c_unified.c (init/deinit/memory_read/
+ * memory_write). Calling hardware-only bk_i2c_master_write/read on id >= 2
+ * indexes s_i2c[SOC_I2C_UNIT_NUM] out of bounds in i2c_driver.c! */
+#ifndef SOC_I2C_UNIT_NUM
+#define SOC_I2C_UNIT_NUM 2U
+#endif
+
 /* BK7258 QSPI1/LCD fast path pins (CLK=GPIO2, CS/DC=GPIO3, MOSI=GPIO4). */
 #define BK_QSPI1_CLK_PIN 2
 #define BK_QSPI1_MOSI_PIN 4
@@ -114,9 +123,52 @@ int bus_i2c_io(xiaotai_i2c_t *d, uint32_t addr, const uint8_t *tx, uint32_t n,
         return XIAOTAI_ERR_TIMEOUT;
     }
 
+    const bool is_sim = (d->port >= SOC_I2C_UNIT_NUM);
     bk_err_t rc = BK_OK;
-    if (n > 0U && m > 0U) {
-        /* Combined write-then-read with repeated START. */
+    if (is_sim) {
+        /* Simulated I2C (id >= SOC_I2C_UNIT_NUM, e.g. id=2 SIM_I2C1 on GPIO42/43):
+         * ONLY call i2c_unified.c memory_read / memory_write. Never invoke
+         * hardware-only bk_i2c_master_write/read (which crash OOB on s_i2c[2]). */
+        if (n > 0U && m > 0U) {
+            if (n > 2U) {
+                bk_i2c_shared_unlock(d->port);
+                return XIAOTAI_ERR_NOT_SUPPORTED;
+            }
+            uint32_t mem_addr = tx[0];
+            i2c_mem_addr_size_t addr_size = I2C_MEM_ADDR_SIZE_8BIT;
+            if (n == 2U) {
+                mem_addr = ((uint32_t)tx[0] << 8) | tx[1];
+                addr_size = I2C_MEM_ADDR_SIZE_16BIT;
+            }
+            const i2c_mem_param_t param = {
+                .dev_addr = addr,
+                .mem_addr = mem_addr,
+                .mem_addr_size = addr_size,
+                .data = rx,
+                .data_size = m,
+                .timeout_ms = left,
+            };
+            rc = bk_i2c_memory_read((i2c_id_t)d->port, &param);
+        } else if (n > 0U) {
+            /* sim_i2c I2cMemWrite sends [ADDR|W][mem_addr][data[0..data_size-1]][STOP],
+             * matching arbitrary 1..N byte register writes safely over SIM_I2C. */
+            const i2c_mem_param_t param = {
+                .dev_addr = addr,
+                .mem_addr = tx[0],
+                .mem_addr_size = I2C_MEM_ADDR_SIZE_8BIT,
+                .data = (uint8_t *)(n > 1U ? (tx + 1U) : tx),
+                .data_size = n - 1U,
+                .timeout_ms = left,
+            };
+            rc = bk_i2c_memory_write((i2c_id_t)d->port, &param);
+        } else {
+            /* Pure read (n == 0, m > 0) has no register prefix; I2cMemRead always
+             * transmits a register address, so reject cleanly instead of OOB call. */
+            bk_i2c_shared_unlock(d->port);
+            return XIAOTAI_ERR_NOT_SUPPORTED;
+        }
+    } else if (n > 0U && m > 0U) {
+        /* Hardware I2C (0..SOC_I2C_UNIT_NUM-1): combined write-then-read. */
         if (n <= 2U) {
             uint32_t mem_addr = tx[0];
             i2c_mem_addr_size_t addr_size = I2C_MEM_ADDR_SIZE_8BIT;

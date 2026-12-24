@@ -1,30 +1,39 @@
 // SPDX-License-Identifier: MIT
 /* KV backend on Beken BK7258 EasyFlash (<easyflash.h>) under port/common/kv_worker.c.
  *
- * EasyFlash stores flat key->blob entries. To match the NVS contract of
- * kv_backend.h (namespaces, strict type separation between blob/string/each
- * integer width, and erase_all per namespace):
- *   - User entries use prefix "xtk:<space>:<key>" with a 4-byte header
- *     {'X', 'K', type_tag, 0} followed by raw payload bytes.
- *   - Per-namespace index uses a disjoint prefix "xti:<space>" so user keys
- *     named "__idx" (or any other valid key) can never collide with metadata.
+ * EasyFlash stores flat key->blob entries with EF_ENV_NAME_MAX == 32 (max 31
+ * non-NUL characters per bk_avdk_smp 398cab28 ef_def.h:50).
+ *
+ * Collision-free, <= 31-byte bijective key encoding (XIAOTAI_KV_NAME_MAX == 15):
+ *   - Data entries: byte 0 = 'A' + (strlen(space) - 1) ('A'..'O' for 1..15),
+ *     followed by raw space bytes and raw key bytes (max 1 + 15 + 15 = 31 bytes).
+ *     Because byte 0 encodes the exact namespace length, (space="a:b", key="c")
+ *     ("Ca:bc") and (space="a", key="b:c") ("Aab:c") can never collide.
+ *   - Per-namespace index: byte 0 = 'Z', followed by raw space bytes (max 16 bytes).
+ *     Disjoint leading byte ('Z' vs 'A'..'O') prevents any user key (including
+ *     "__idx") from colliding with namespace metadata.
  *   - Writes register new keys in the index BEFORE writing the payload (rolling
  *     back the index if the payload write fails) so erase_all never misses a
- *     written key; partial erase_all failures preserve remaining keys in index. */
+ *     written key; partial erase_all failures retain un-erased keys in index. */
 #include "kv_backend.h"
 
 #include <easyflash.h>
-#include <stdio.h>
 #include <string.h>
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
 
 #define BK_KV_SPACES_MAX 16U
 #define BK_KV_KEYS_PER_SPACE_MAX 64U
-#define BK_KV_EF_KEY_MAX (4U + XIAOTAI_KV_NAME_MAX + 1U + XIAOTAI_KV_NAME_MAX + 1U)
+#define BK_KV_EF_NAME_LIMIT 32U /* Matches real 398cab28 ef_def.h:50 EF_ENV_NAME_MAX */
+#define BK_KV_EF_KEY_MAX BK_KV_EF_NAME_LIMIT
 #define BK_KV_HDR_BYTES 4U
 #define BK_KV_MAGIC0 'X'
 #define BK_KV_MAGIC1 'K'
+
+_Static_assert(1U + XIAOTAI_KV_NAME_MAX + XIAOTAI_KV_NAME_MAX < BK_KV_EF_NAME_LIMIT,
+               "Encoded EasyFlash data key must fit within EF_ENV_NAME_MAX (32 incl. NUL)");
+_Static_assert(XIAOTAI_KV_NAME_MAX <= 15U,
+               "Namespace length tag ('A'..'O') supports up to 15-byte namespaces");
 
 enum {
     BK_KV_TAG_BLOB = 0x10U,
@@ -44,14 +53,33 @@ typedef struct {
 
 static bk_kv_slot_t s_slots[BK_KV_SPACES_MAX];
 
-static void format_ef_key(const char *space, const char *key, char out[BK_KV_EF_KEY_MAX])
+static bool format_ef_key(const char *space, const char *key, char out[BK_KV_EF_KEY_MAX])
 {
-    (void)snprintf(out, BK_KV_EF_KEY_MAX, "xtk:%s:%s", space, key);
+    if (!space || !key) return false;
+    const size_t slen = strlen(space);
+    const size_t klen = strlen(key);
+    if (slen == 0U || slen > XIAOTAI_KV_NAME_MAX || klen == 0U || klen > XIAOTAI_KV_NAME_MAX) {
+        return false;
+    }
+    if (1U + slen + klen >= BK_KV_EF_KEY_MAX) return false;
+    out[0] = (char)('A' + (slen - 1U));
+    memcpy(out + 1U, space, slen);
+    memcpy(out + 1U + slen, key, klen);
+    out[1U + slen + klen] = '\0';
+    return true;
 }
 
-static void format_idx_key(const char *space, char out[BK_KV_EF_KEY_MAX])
+static bool format_idx_key(const char *space, char out[BK_KV_EF_KEY_MAX])
 {
-    (void)snprintf(out, BK_KV_EF_KEY_MAX, "xti:%s", space);
+    if (!space) return false;
+    const size_t slen = strlen(space);
+    if (slen == 0U || slen > XIAOTAI_KV_NAME_MAX || 1U + slen >= BK_KV_EF_KEY_MAX) {
+        return false;
+    }
+    out[0] = 'Z';
+    memcpy(out + 1U, space, slen);
+    out[1U + slen] = '\0';
+    return true;
 }
 
 static bk_kv_slot_t *slot_from_handle(xiaotai_kv_handle_t handle)
@@ -65,7 +93,7 @@ static bool load_index(const char *space, bk_kv_index_t *idx)
 {
     memset(idx, 0, sizeof(*idx));
     char ikey[BK_KV_EF_KEY_MAX];
-    format_idx_key(space, ikey);
+    if (!format_idx_key(space, ikey)) return false;
     size_t saved = 0U;
     const size_t got = ef_get_env_blob(ikey, idx, sizeof(*idx), &saved);
     if (got == 0U || saved != got || got < sizeof(uint32_t)) return false;
@@ -79,7 +107,7 @@ static bool load_index(const char *space, bk_kv_index_t *idx)
 static xiaotai_err_t save_index(const char *space, const bk_kv_index_t *idx)
 {
     char ikey[BK_KV_EF_KEY_MAX];
-    format_idx_key(space, ikey);
+    if (!format_idx_key(space, ikey)) return XIAOTAI_ERR_INVALID_ARG;
     const size_t bytes = sizeof(uint32_t) + (size_t)idx->count * (XIAOTAI_KV_NAME_MAX + 1U);
     return ef_set_env_blob(ikey, idx, bytes) == EF_NO_ERR ? XIAOTAI_OK : XIAOTAI_FAIL;
 }
@@ -144,13 +172,13 @@ xiaotai_err_t xiaotai_kv_backend_init(void)
 xiaotai_err_t xiaotai_kv_backend_open(const char *space, bool write, xiaotai_kv_handle_t *handle)
 {
     if (!space || !*space || !handle) return XIAOTAI_ERR_INVALID_ARG;
+    char ikey[BK_KV_EF_KEY_MAX];
+    if (!format_idx_key(space, ikey)) return XIAOTAI_ERR_INVALID_ARG;
     if (write) {
         const xiaotai_err_t stack = xiaotai_require_internal_stack("ef_open_write");
         if (stack != XIAOTAI_OK) return stack;
     }
 
-    char ikey[BK_KV_EF_KEY_MAX];
-    format_idx_key(space, ikey);
     uint32_t probe = 0U;
     size_t saved = 0U;
     const size_t got = ef_get_env_blob(ikey, &probe, sizeof(probe), &saved);
@@ -190,11 +218,10 @@ static xiaotai_err_t read_tagged(xiaotai_kv_handle_t handle, const char *key, ui
 {
     bk_kv_slot_t *slot = slot_from_handle(handle);
     if (!slot || !key || !size) return XIAOTAI_ERR_INVALID_ARG;
+    char ef_key[BK_KV_EF_KEY_MAX];
+    if (!format_ef_key(slot->space, key, ef_key)) return XIAOTAI_ERR_INVALID_ARG;
     const xiaotai_err_t stack = xiaotai_require_internal_stack("ef_get");
     if (stack != XIAOTAI_OK) return stack;
-
-    char ef_key[BK_KV_EF_KEY_MAX];
-    format_ef_key(slot->space, key, ef_key);
 
     uint8_t hdr[BK_KV_HDR_BYTES] = {0};
     size_t saved = 0U;
@@ -268,6 +295,8 @@ static xiaotai_err_t write_tagged(xiaotai_kv_handle_t handle, const char *key, u
 {
     bk_kv_slot_t *slot = slot_from_handle(handle);
     if (!slot || !key || (!data && size > 0U)) return XIAOTAI_ERR_INVALID_ARG;
+    char ef_key[BK_KV_EF_KEY_MAX];
+    if (!format_ef_key(slot->space, key, ef_key)) return XIAOTAI_ERR_INVALID_ARG;
     const xiaotai_err_t stack = xiaotai_require_internal_stack("ef_set");
     if (stack != XIAOTAI_OK) return stack;
 
@@ -289,8 +318,6 @@ static xiaotai_err_t write_tagged(xiaotai_kv_handle_t handle, const char *key, u
     buf[3] = 0U;
     if (size > 0U) memcpy(buf + BK_KV_HDR_BYTES, data, size);
 
-    char ef_key[BK_KV_EF_KEY_MAX];
-    format_ef_key(slot->space, key, ef_key);
     const EfErrCode rc = ef_set_env_blob(ef_key, buf, total);
     xiaotai_mem_free(buf);
     if (rc != EF_NO_ERR) {
@@ -320,11 +347,11 @@ xiaotai_err_t xiaotai_kv_backend_erase(xiaotai_kv_handle_t handle, const char *k
 {
     bk_kv_slot_t *slot = slot_from_handle(handle);
     if (!slot || !key) return XIAOTAI_ERR_INVALID_ARG;
+    char ef_key[BK_KV_EF_KEY_MAX];
+    if (!format_ef_key(slot->space, key, ef_key)) return XIAOTAI_ERR_INVALID_ARG;
     const xiaotai_err_t stack = xiaotai_require_internal_stack("ef_del");
     if (stack != XIAOTAI_OK) return stack;
 
-    char ef_key[BK_KV_EF_KEY_MAX];
-    format_ef_key(slot->space, key, ef_key);
     const EfErrCode rc = ef_del_env(ef_key);
     if (rc != EF_NO_ERR && rc != EF_ENV_NAME_ERR) return XIAOTAI_FAIL;
     index_remove_key(slot->space, key);
@@ -350,7 +377,7 @@ xiaotai_err_t xiaotai_kv_backend_erase_all(xiaotai_kv_handle_t handle)
     if (load_index(slot->space, idx)) {
         for (uint32_t i = 0U; i < idx->count; ++i) {
             char ef_key[BK_KV_EF_KEY_MAX];
-            format_ef_key(slot->space, idx->keys[i], ef_key);
+            if (!format_ef_key(slot->space, idx->keys[i], ef_key)) continue;
             const EfErrCode rc = ef_del_env(ef_key);
             if (rc != EF_NO_ERR && rc != EF_ENV_NAME_ERR) {
                 err = XIAOTAI_FAIL;

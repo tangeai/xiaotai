@@ -17,4 +17,9 @@
 #define lwip_select select
 #define lwip_setsockopt setsockopt
 #define lwip_getsockopt getsockopt
+#ifdef XIAOTAI_BK_MOCK_FCNTL
+int bk_mock_fcntl(int fd, int cmd, ...);
+#define lwip_fcntl bk_mock_fcntl
+#else
 #define lwip_fcntl fcntl
+#endif

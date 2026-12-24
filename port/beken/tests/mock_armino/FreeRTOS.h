@@ -14,6 +14,8 @@ typedef void *EventGroupHandle_t;
 #define pdFALSE ((BaseType_t)0)
 #define pdTRUE ((BaseType_t)1)
 #define portMAX_DELAY ((TickType_t)0xFFFFFFFFU)
+#ifndef configTICK_RATE_HZ
 #define configTICK_RATE_HZ 1000U
+#endif
 #define configMAX_PRIORITIES 10U
 #define INCLUDE_uxTaskGetStackHighWaterMark 1
