@@ -174,7 +174,7 @@ def contract_errors(root: Path, manifest: Path | None) -> list[dict[str, str]]:
         if data.get("schema_version") == 2 and len(errors) == before:
             try:
                 board_registry._validate_schema2_hardware(data, set(data["capabilities"]))
-                if "wiring" in data:
+                if "wiring" in data or data.get("platform") == "beken":
                     board_wiring.validate(data)
             except (ManifestError, board_wiring.WiringError) as exc:
                 report("HARDWARE", exc.path,
@@ -281,7 +281,17 @@ def main() -> int:
             command, cwd = print_build(root, board, variant)
             if args.dry_run:
                 continue
-            version = read_board_version(root, board.id)
+            if board.data["platform"] == "beken" and board.data["schema_version"] == 2:
+                import generate_3_0_config as gen
+
+                work = board_registry.beken_build_dir(root, board, variant)
+                drift = gen.run(root, board.manifest_path, root / board_registry.COMPANION,
+                                work / "generated", False)
+                if drift:
+                    raise ManifestError("; ".join(drift))
+                version, _ = gen.firmware_version(root)
+            else:
+                version = read_board_version(root, board.id)
             label = "product-version" if board.data["platform"] == "beken" else "firmware-version"
             print(f"{label}: {version}")
             is_esp = board.data["platform"] == "esp-idf"

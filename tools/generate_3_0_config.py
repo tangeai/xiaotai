@@ -4,7 +4,8 @@ P1–P7 规则查兼容，再生成构建输入：
 
   xiaotai_product_config.h  纯 C11 头文件：产品、板、级别、需求位、首页、语音、响铃超时
   xiaotai_3_0.cmake         CMake 片段：同样的值，加上要编进来的 3.0 组件列表和板目录
-  xiaotai_board_gen.c       仅 wiring 板：C11 板表与驱动工厂接线
+  xiaotai_board_gen.c       wiring 或 sdk_managed 板的 C11 板表与驱动工厂接线
+  xiaotai_sdk_managed.h     BK7258 共享工程的 SDK 外设配置
 
 固件版本只有一个来源：仓库根的 VERSION（x.y.z、x.y.z-rc.N 或 x.y.z-dev）。头文件和 CMake 片段都带上它和
 由它定的构建号（-dev 为 0，-rc.N 为 N，正式版为 1000，与 core/protocol 的设备档案同一规则）；
@@ -44,7 +45,7 @@ BUILD_DEV = 0
 BUILD_RELEASE = 1000
 
 # 仓库里由生成器管的目标：(板清单, 产品清单, 生成目录)。
-COMPANION = "products/companion/product.json"
+COMPANION = board_registry.COMPANION
 TARGETS = (
     ("boards/waveshare/p4-rev3-v3/board.json",
      COMPANION,
@@ -228,12 +229,14 @@ def validate(root: Path, board_path: Path, product_path: Path) -> tuple[dict[str
                 board = {**board, "project_dir": board_registry.GENERIC_APP}
             board_registry.validate_manifest(root, board_path, board,
                                              board_registry.load_interaction_profiles(root),
-                                             board_registry.load_layout_profiles(root))
+                                             board_registry.load_layout_profiles(root),
+                                             check_project=platform != "beken")
         except board_registry.ManifestError as exc:
             raise ConfigError(f"板清单不合格：{exc}") from None
     registry = product_registry.load_interaction_registry(root)
     directory = product_path.parent.name
-    if "wiring" in board and not product_path.resolve().is_relative_to((root / "products").resolve()):
+    if (("wiring" in board or "sdk_managed" in board)
+            and not product_path.resolve().is_relative_to((root / "products").resolve())):
         directory = product.get("id")
     errors = product_registry.validate_product(product, directory, registry)
     if errors:
@@ -347,7 +350,8 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False) -> 
     tier = product_registry.TIER_ORDER[product["tier"]]
     version, build = firmware_version(root)
     revision = board.get("revision") or ""
-    if "wiring" in board and not board_path.resolve().is_relative_to((root / "boards").resolve()):
+    if (("wiring" in board or "sdk_managed" in board)
+            and not board_path.resolve().is_relative_to((root / "boards").resolve())):
         board_rel = f'external/{board["id"]}/board.json'
     else:
         board_rel = relative(root, board_path)
@@ -376,6 +380,8 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False) -> 
         ("PRODUCT_VOICE_CONTROL", "1" if voice else "0"),
         ("PRODUCT_RING_TIMEOUT_S", f"{timeout}"),
     )
+    if "sdk_managed" in board:
+        values += tuple(product_build.managed_values(board, c_string))
     if isolated:
         shared = product_build.components(product)
         selected = {"xiaotai_port", "xiaotai_hal", "xiaotai_hal_drivers", "xiaotai_hal_hosted",
@@ -453,9 +459,13 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False) -> 
                           ("wifi-hosted", "HOSTED"), ("usb-cdc", "USB_CDC")):
             if cap in facts.caps:
                 cmake.insert(-1, f"set(XIAOTAI_APP_{name} ON)")
-    if "wiring" in board:
+    if "wiring" in board or "sdk_managed" in board:
         files["xiaotai_board_gen.c"] = board_codegen.render(board, c_string)
         cmake.insert(-1, "set(XIAOTAI_GENERATED_BOARD ON)")
+    if "sdk_managed" in board:
+        files["xiaotai_sdk_managed.h"] = board_codegen.managed_header(board, c_string)
+        cmake.insert(-1, "set(XIAOTAI_SDK_MANAGED ON)")
+    if "wiring" in board:
         bus = board["wiring"]["buses"].get("sdio")
         if bus:
             # Hosted consumes its pins via Kconfig, not the network factory.
