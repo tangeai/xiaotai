@@ -45,6 +45,7 @@
 #include <sys/time.h>
 
 void clock_bk_test_shutdown(void);
+void mqtt_bk_test_set_next_msg_id(xiaotai_mqtt_t *client, uint16_t next_id);
 
 /* ------------------------------------------- mock fcntl + mbedTLS + AON RTC */
 
@@ -509,6 +510,7 @@ typedef struct {
     atomic_bool stopped_flag;
     atomic_int callbacks_after_stop;
     atomic_int data_events;
+    atomic_int pub_events;
     int32_t sub_mid;
     uint8_t sub_granted;
     int32_t pub_mid;
@@ -550,6 +552,7 @@ static void mqtt_handler(void *ctx, const xiaotai_mqtt_event_t *ev)
         break;
     case XIAOTAI_MQTT_PUBLISHED:
         o->pub_mid = ev->message_id;
+        atomic_fetch_add(&o->pub_events, 1);
         xiaotai_signal_give(&o->published);
         break;
     case XIAOTAI_MQTT_ERROR:
@@ -567,6 +570,7 @@ typedef enum {
     BROKER_DROP_UAF,
     BROKER_QOS1_RETRANSMIT,
     BROKER_INBOUND_QOS2,
+    BROKER_MID_WRAP_INTERLEAVE,
 } broker_mode_t;
 
 typedef struct {
@@ -694,8 +698,27 @@ static void *mqtt_broker_thread(void *arg)
             const uint8_t qos = (uint8_t)((h[0] >> 1) & 3U);
             const size_t tlen = ((size_t)body[0] << 8) | body[1];
             if (qos == 1U && 2U + tlen + 2U <= rem) {
-                const uint8_t puback[4] = {0x40U, 0x02U, body[2U + tlen], body[3U + tlen]};
-                (void)send_all_fd(cfd, puback, sizeof(puback));
+                const uint16_t mid =
+                    (uint16_t)(((uint16_t)body[2U + tlen] << 8) | body[3U + tlen]);
+                if (b->mode == BROKER_MID_WRAP_INTERLEAVE) {
+                    /* Hold PUBACK for mid==1 and mid==0xFFFF until topic "t/f"
+                     * arrives, then flush delayed + duplicate PUBACKs. */
+                    if (tlen == 3U && memcmp(body + 2U, "t/f", 3U) == 0) {
+                        const uint8_t ack_ffff[4] = {0x40U, 0x02U, 0xFFU, 0xFFU};
+                        const uint8_t ack_1[4] = {0x40U, 0x02U, 0x00U, 0x01U};
+                        const uint8_t ack_cur[4] = {0x40U, 0x02U, body[2U + tlen], body[3U + tlen]};
+                        (void)send_all_fd(cfd, ack_ffff, sizeof(ack_ffff));
+                        (void)send_all_fd(cfd, ack_1, sizeof(ack_1));
+                        (void)send_all_fd(cfd, ack_1, sizeof(ack_1)); /* duplicate late PUBACK */
+                        (void)send_all_fd(cfd, ack_cur, sizeof(ack_cur));
+                    } else if (mid != 1U && mid != 0xFFFFU) {
+                        const uint8_t puback[4] = {0x40U, 0x02U, body[2U + tlen], body[3U + tlen]};
+                        (void)send_all_fd(cfd, puback, sizeof(puback));
+                    }
+                } else {
+                    const uint8_t puback[4] = {0x40U, 0x02U, body[2U + tlen], body[3U + tlen]};
+                    (void)send_all_fd(cfd, puback, sizeof(puback));
+                }
             }
         }
     }
@@ -896,6 +919,66 @@ static void test_mqtt(void)
                                 XIAOTAI_MQTT_SEND_NOW, &sn_mid2) == XIAOTAI_OK && sn_mid2 > 0);
     assert(xiaotai_signal_take(&obs.published, 2000U));
     assert(obs.pub_mid == sn_mid2 && atomic_load(&broker.pub_received) == 2);
+
+    assert(xiaotai_mqtt_stop(cli) == XIAOTAI_OK);
+    assert(xiaotai_mqtt_destroy(cli) == XIAOTAI_OK);
+    pthread_join(btid, NULL);
+
+    /* 7. Commit 5 P0 regression: 16-bit packet ID wraparound skipping in-flight
+     * IDs (0 and 1), delayed/duplicate PUBACK interleaving under io_lock->lock,
+     * and write-failure exact-pointer rollback preserving existing inflight nodes. */
+    broker.mode = BROKER_MID_WRAP_INTERLEAVE;
+    atomic_store(&broker.pub_received, 0);
+    cfg.outbox_limit_bytes = 33U; /* Fits 3 x 11-byte QoS1 packets, not 4. */
+    assert(pthread_create(&btid, NULL, mqtt_broker_thread, &broker) == 0);
+    assert(xiaotai_mqtt_create_with_options(&cfg, &opts_no_reconn, &cli) == XIAOTAI_OK);
+    assert(xiaotai_mqtt_start(cli) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&obs.connected, 2000U));
+
+    /* Packet 1: mid==1 held in-flight (11/33 bytes). */
+    int32_t m1 = 0, m_ffff = 0, m_wrap = 0, m_fail = 99, m_flush = 0, m_after = 0;
+    assert(xiaotai_mqtt_publish(cli, "t/1", "ok", 2U, 1U, XIAOTAI_MQTT_SEND_NOW, &m1) == XIAOTAI_OK);
+    assert(m1 == 1);
+
+    /* Advance next_msg_id to 0xFFFE: next packet gets 0xFFFF (held in-flight, 22/33 bytes). */
+    mqtt_bk_test_set_next_msg_id(cli, 0xFFFEU);
+    assert(xiaotai_mqtt_publish(cli, "t/1", "ok", 2U, 1U, XIAOTAI_MQTT_SEND_NOW, &m_ffff) == XIAOTAI_OK);
+    assert(m_ffff == 0xFFFF);
+
+    /* Next packet wraps 0xFFFF -> skip 0 -> skip in-flight 1 -> MUST allocate 2! */
+    assert(xiaotai_mqtt_publish(cli, "t/1", "ok", 2U, 1U, XIAOTAI_MQTT_SEND_NOW, &m_wrap) == XIAOTAI_OK);
+    assert(m_wrap == 2);
+    assert(xiaotai_signal_take(&obs.published, 2000U));
+    assert(obs.pub_mid == 2);
+
+    /* Force wrap check + wire write failure: must skip 0/1, pick 2, and roll back
+     * ONLY its own node by pointer without disturbing in-flight mid==1 or 0xFFFF! */
+    mqtt_bk_test_set_next_msg_id(cli, 0xFFFFU);
+    atomic_store(&s_tls.fail_next_ssl_write, true);
+    assert(xiaotai_mqtt_publish(cli, "t/1", "ok", 2U, 1U, XIAOTAI_MQTT_SEND_NOW, &m_fail) == XIAOTAI_FAIL);
+    assert(m_fail == 0);
+
+    /* Send "t/f" (fits in remaining 11B -> proves rollback freed failed node's 11B)
+     * to flush delayed PUBACK(0xFFFF), PUBACK(1), duplicate late PUBACK(1), and PUBACK(m_flush),
+     * while immediately verifying all 4 PUBACKs arrive cleanly with zero UAF! */
+    const int pubs_before_flush = atomic_load(&obs.pub_events);
+    assert(xiaotai_mqtt_publish(cli, "t/f", "ok", 2U, 1U, XIAOTAI_MQTT_SEND_NOW, &m_flush) == XIAOTAI_OK);
+    assert(m_flush != 0 && m_flush != 1 && m_flush != 0xFFFF);
+    /* Wait for all 4 PUBACK events (xiaotai_signal_t is binary so count via atomic). */
+    while (atomic_load(&obs.pub_events) < pubs_before_flush + 4) {
+        assert(xiaotai_signal_take(&obs.published, 2000U));
+    }
+    while (xiaotai_signal_take(&obs.published, 0U)) {}
+    /* All 33 bytes of budget must be free now: 3 fresh back-to-back SEND_NOW succeed! */
+    for (int i = 0; i < 3; ++i) {
+        m_after = 0;
+        assert(xiaotai_mqtt_publish(cli, "t/1", "ok", 2U, 1U, XIAOTAI_MQTT_SEND_NOW, &m_after) == XIAOTAI_OK);
+        assert(m_after > 0);
+        assert(xiaotai_signal_take(&obs.published, 2000U));
+        assert(obs.pub_mid == m_after);
+    }
+    assert(atomic_load(&s_tls.uaf_faults) == 0);
+    assert(atomic_load(&s_tls.concurrent_ssl_faults) == 0);
 
     assert(xiaotai_mqtt_stop(cli) == XIAOTAI_OK);
     assert(xiaotai_mqtt_destroy(cli) == XIAOTAI_OK);

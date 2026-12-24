@@ -151,6 +151,52 @@ static void inflight_ack_locked(xiaotai_mqtt_t *c, uint16_t mid)
     }
 }
 
+static bool inflight_remove_ptr_locked(xiaotai_mqtt_t *c, mqtt_outbox_item_t *target)
+{
+    mqtt_outbox_item_t *prev = NULL;
+    mqtt_outbox_item_t *cur = c->inflight_head;
+    while (cur) {
+        if (cur == target) {
+            if (prev) prev->next = cur->next;
+            else c->inflight_head = cur->next;
+            if (c->inflight_tail == cur) c->inflight_tail = prev;
+            if (c->outbox_bytes >= cur->len) c->outbox_bytes -= cur->len;
+            else c->outbox_bytes = 0U;
+            xiaotai_mem_free(cur);
+            return true;
+        }
+        prev = cur;
+        cur = cur->next;
+    }
+    return false;
+}
+
+static bool packet_id_in_use_locked(const xiaotai_mqtt_t *c, uint16_t mid)
+{
+    for (const mqtt_outbox_item_t *it = c->inflight_head; it; it = it->next) {
+        if (it->msg_id == mid) return true;
+    }
+    for (const mqtt_outbox_item_t *it = c->outbox_head; it; it = it->next) {
+        if (it->msg_id == mid) return true;
+    }
+    return false;
+}
+
+static bool alloc_packet_id_locked(xiaotai_mqtt_t *c, uint16_t *out_mid)
+{
+    uint16_t cand = c->next_msg_id;
+    for (uint32_t tries = 0U; tries < 65535U; ++tries) {
+        ++cand;
+        if (cand == 0U) cand = 1U;
+        if (!packet_id_in_use_locked(c, cand)) {
+            c->next_msg_id = cand;
+            *out_mid = cand;
+            return true;
+        }
+    }
+    return false;
+}
+
 /* Re-queue all unacknowledged QoS 1 messages with MQTT DUP=1 at the front of
  * the outbox so a reconnected session retransmits them in order. */
 static void requeue_inflight_locked(xiaotai_mqtt_t *c)
@@ -819,15 +865,18 @@ static int handle_inbound_packet(xiaotai_mqtt_t *c)
             bk_mqtt_io_unlock(c);
             return -1;
         }
-        bk_mqtt_io_unlock(c);
         const uint16_t mid = (uint16_t)(((uint16_t)mid_be[0] << 8) | mid_be[1]);
         if (mid == 0U) {
+            bk_mqtt_io_unlock(c);
             emit_protocol_error(c, 0);
             return -1;
         }
+        /* Hold io_lock across inflight unlink (uniform io_lock -> lock order)
+         * so a delayed PUBACK cannot race with SEND_NOW registration/write. */
         bk_mqtt_lock(c);
         inflight_ack_locked(c, mid);
         bk_mqtt_unlock(c);
+        bk_mqtt_io_unlock(c);
         const xiaotai_mqtt_event_t ev = {
             .kind = XIAOTAI_MQTT_PUBLISHED,
             .message_id = (int32_t)mid,
@@ -1164,8 +1213,11 @@ xiaotai_err_t xiaotai_mqtt_subscribe(xiaotai_mqtt_t *client, const xiaotai_mqtt_
         bk_mqtt_unlock(client);
         return XIAOTAI_ERR_INVALID_STATE;
     }
-    uint16_t mid = ++client->next_msg_id;
-    if (mid == 0U) mid = ++client->next_msg_id;
+    uint16_t mid = 0U;
+    if (!alloc_packet_id_locked(client, &mid)) {
+        bk_mqtt_unlock(client);
+        return XIAOTAI_ERR_NO_MEM;
+    }
     bk_mqtt_unlock(client);
 
     size_t rem = 2U;
@@ -1269,9 +1321,11 @@ xiaotai_err_t xiaotai_mqtt_publish(xiaotai_mqtt_t *client, const char *topic, co
             return XIAOTAI_ERR_NO_MEM;
         }
         uint16_t mid = 0U;
-        if (qos > 0U) {
-            mid = ++client->next_msg_id;
-            if (mid == 0U) mid = ++client->next_msg_id;
+        if (qos > 0U && !alloc_packet_id_locked(client, &mid)) {
+            ++client->stats.outbox_full;
+            bk_mqtt_unlock(client);
+            xiaotai_mem_free(it);
+            return XIAOTAI_ERR_NO_MEM;
         }
         it->next = NULL;
         it->msg_id = mid;
@@ -1322,9 +1376,12 @@ xiaotai_err_t xiaotai_mqtt_publish(xiaotai_mqtt_t *client, const char *topic, co
     }
 
     uint16_t mid = 0U;
-    if (qos > 0U) {
-        mid = ++client->next_msg_id;
-        if (mid == 0U) mid = ++client->next_msg_id;
+    if (qos > 0U && !alloc_packet_id_locked(client, &mid)) {
+        ++client->stats.outbox_full;
+        bk_mqtt_unlock(client);
+        bk_mqtt_io_unlock(client);
+        xiaotai_mem_free(retained);
+        return XIAOTAI_ERR_NO_MEM;
     }
     retained->next = NULL;
     retained->msg_id = mid;
@@ -1348,9 +1405,8 @@ xiaotai_err_t xiaotai_mqtt_publish(xiaotai_mqtt_t *client, const char *topic, co
     } else {
         ++client->stats.publish_failures;
         if (qos == 1U) {
-            /* Roll back pre-reserved inflight slot on wire write failure. */
-            inflight_ack_locked(client, mid);
-            retained = NULL;
+            /* Roll back exact pre-reserved node by pointer on wire write failure. */
+            if (inflight_remove_ptr_locked(client, retained)) retained = NULL;
         }
     }
     bk_mqtt_unlock(client);
@@ -1384,3 +1440,13 @@ void xiaotai_mqtt_stats(xiaotai_mqtt_t *client, xiaotai_mqtt_stats_t *stats)
     *stats = client->stats;
     bk_mqtt_unlock(client);
 }
+
+#ifdef XIAOTAI_BEKEN_HOST_TEST
+void mqtt_bk_test_set_next_msg_id(xiaotai_mqtt_t *client, uint16_t next_id)
+{
+    if (!client) return;
+    bk_mqtt_lock(client);
+    client->next_msg_id = next_id;
+    bk_mqtt_unlock(client);
+}
+#endif
