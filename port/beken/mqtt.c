@@ -1288,12 +1288,27 @@ xiaotai_err_t xiaotai_mqtt_publish(xiaotai_mqtt_t *client, const char *topic, co
         return XIAOTAI_OK;
     }
 
-    /* XIAOTAI_MQTT_SEND_NOW: write synchronously under io_lock; retain QoS 1
-     * packets in inflight list until matching PUBACK arrives. */
-    mqtt_outbox_item_t *retained = NULL;
-    bk_mqtt_lock(client);
-    if (client->stop.phase != MQTT_STARTED || client->stop_requested || !client->stats.connected) {
+    /* XIAOTAI_MQTT_SEND_NOW: write synchronously under io_lock.
+     * For QoS 1, reserve outbox budget and register the inflight slot under
+     * io_lock -> lock BEFORE writing to the socket so a fast PUBACK can never
+     * beat registration and concurrent writers cannot exhaust outbox after a
+     * wire send; roll back the slot if the write fails. */
+    mqtt_outbox_item_t *retained =
+        (mqtt_outbox_item_t *)xiaotai_mem_alloc(XIAOTAI_MEM_INTERNAL, sizeof(*retained) + total_len);
+    if (!retained) {
+        bk_mqtt_lock(client);
+        ++client->stats.outbox_full;
         bk_mqtt_unlock(client);
+        return XIAOTAI_ERR_NO_MEM;
+    }
+
+    bk_mqtt_io_lock(client);
+    bk_mqtt_lock(client);
+    if (client->stop.phase != MQTT_STARTED || client->stop_requested ||
+        !client->stats.connected || client->fd < 0) {
+        bk_mqtt_unlock(client);
+        bk_mqtt_io_unlock(client);
+        xiaotai_mem_free(retained);
         return XIAOTAI_ERR_INVALID_STATE;
     }
     if (qos == 1U &&
@@ -1301,57 +1316,45 @@ xiaotai_err_t xiaotai_mqtt_publish(xiaotai_mqtt_t *client, const char *topic, co
          client->outbox_bytes > client->outbox_limit - total_len)) {
         ++client->stats.outbox_full;
         bk_mqtt_unlock(client);
+        bk_mqtt_io_unlock(client);
+        xiaotai_mem_free(retained);
         return XIAOTAI_ERR_NO_MEM;
     }
+
     uint16_t mid = 0U;
     if (qos > 0U) {
         mid = ++client->next_msg_id;
         if (mid == 0U) mid = ++client->next_msg_id;
-    }
-    bk_mqtt_unlock(client);
-
-    retained = (mqtt_outbox_item_t *)xiaotai_mem_alloc(XIAOTAI_MEM_INTERNAL, sizeof(*retained) + total_len);
-    if (!retained) {
-        bk_mqtt_lock(client);
-        ++client->stats.outbox_full;
-        bk_mqtt_unlock(client);
-        return XIAOTAI_ERR_NO_MEM;
     }
     retained->next = NULL;
     retained->msg_id = mid;
     retained->qos = qos;
     retained->len = build_publish_packet(retained->data, topic, tlen, data, size, qos, mid);
 
-    bk_mqtt_io_lock(client);
-    bk_mqtt_lock(client);
-    const bool ready = (client->stop.phase == MQTT_STARTED && !client->stop_requested &&
-                        client->stats.connected);
+    if (qos == 1U) {
+        client->outbox_bytes += retained->len;
+        inflight_append_locked(client, retained);
+    }
     bk_mqtt_unlock(client);
-    int rc = -2;
-    if (ready && client->fd >= 0) {
-        rc = mqtt_write_raw_locked(client, retained->data, retained->len, BK_MQTT_IO_TIMEOUT_MS);
-    }
-    bk_mqtt_io_unlock(client);
 
-    if (rc == -2) {
-        xiaotai_mem_free(retained);
-        return XIAOTAI_ERR_INVALID_STATE;
-    }
+    /* io_lock remains held across write: handle_inbound_packet cannot remove
+     * retained before we release io_lock. */
+    const int rc = mqtt_write_raw_locked(client, retained->data, retained->len, BK_MQTT_IO_TIMEOUT_MS);
 
     bk_mqtt_lock(client);
     if (rc == 0) {
         ++client->stats.published;
-        if (qos == 1U && !client->stop_requested && client->stop.phase == MQTT_STARTED &&
-            retained->len <= client->outbox_limit &&
-            client->outbox_bytes <= client->outbox_limit - retained->len) {
-            client->outbox_bytes += retained->len;
-            inflight_append_locked(client, retained);
-            retained = NULL;
-        }
+        if (qos == 1U) retained = NULL; /* Owned by inflight list until PUBACK/stop. */
     } else {
         ++client->stats.publish_failures;
+        if (qos == 1U) {
+            /* Roll back pre-reserved inflight slot on wire write failure. */
+            inflight_ack_locked(client, mid);
+            retained = NULL;
+        }
     }
     bk_mqtt_unlock(client);
+    bk_mqtt_io_unlock(client);
     xiaotai_mem_free(retained);
 
     if (rc != 0) return XIAOTAI_FAIL;

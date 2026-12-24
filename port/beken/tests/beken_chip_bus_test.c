@@ -58,6 +58,7 @@ static struct {
     xiaotai_signal_t cam_resume_open;
     avdk_err_t cam_open_err;
     avdk_err_t cam_close_err;
+    int cam_close_calls;
     int cam_idr_calls;
     uint8_t cam_last_i2c_id;
     const bk_dvp_callback_t *cam_cbs;
@@ -90,7 +91,8 @@ static struct {
     atomic_bool pcm_closed;
     atomic_int pcm_close_while_reading_faults;
     xiaotai_signal_t pcm_unblock_read;
-    int pcm_reads;
+    atomic_int pcm_reads;
+    atomic_int pcm_read_seq;
     int pcm_writes;
     int pcm_record_closes;
     int pcm_record_destroys;
@@ -327,6 +329,7 @@ avdk_err_t bk_camera_open(bk_camera_ctlr_handle_t handle)
 avdk_err_t bk_camera_close(bk_camera_ctlr_handle_t handle)
 {
     (void)handle;
+    ++m.cam_close_calls;
     const uint32_t id = m.cam_last_i2c_id;
     check_i2c_enter(id);
     xiaotai_delay_ms(2U);
@@ -388,9 +391,11 @@ int audio_record_read_data(audio_record_t *rec, char *buf, uint32_t size)
         atomic_store_explicit(&m.pcm_in_read, false, memory_order_release);
         return -1;
     }
-    ++m.pcm_reads;
-    memset(buf, 0x11, size);
+    const int seq = atomic_fetch_add_explicit(&m.pcm_read_seq, 1, memory_order_acq_rel) + 1;
+    atomic_fetch_add_explicit(&m.pcm_reads, 1, memory_order_release);
+    memset(buf, (uint8_t)(seq & 0xFF), size);
     atomic_store_explicit(&m.pcm_in_read, false, memory_order_release);
+    xiaotai_delay_ms(1U);
     return (int)size;
 }
 bk_err_t audio_record_control(audio_record_t *rec, audio_record_ctl_t ctl) { (void)rec; (void)ctl; return BK_OK; }
@@ -699,13 +704,27 @@ static void test_shared_i2c2_camera_mutex_errors_and_rollback(void)
     assert(m.i2c_hw_inited[ctrl]);
     assert(i2c->transfer(touch_bus, 0x38U, &reg, 1U, buf, sizeof(buf), 100U) == XIAOTAI_OK);
 
-    /* 8. P1-7 Camera close bus-restore failure MUST propagate error (not silently OK)
-     * and still release lock & camera resources cleanly without leaking. */
+    /* 8. P0-2 / P1-7 Camera close bus-restore failure MUST propagate error,
+     * retain stream/lock/shared ref (docs/framework/chip-interface.md:57),
+     * and allow retry close to complete bus restore cleanly without calling
+     * bk_camera_close() twice or triggering UAF. */
     assert(cam->open(&cam_cfg, &cam_stream, &align) == XIAOTAI_OK && cam_stream != NULL);
+    const int closes_before = m.cam_close_calls;
     m.i2c_init_next_err = BK_FAIL;
     assert(cam->close(cam_stream, 100U) == XIAOTAI_FAIL);
+    assert(m.cam_close_calls == closes_before + 1);
+    assert(bk_i2c_shared_hw_refs(ctrl) == 2U);
+    assert(!m.i2c_hw_inited[ctrl]);
     assert(bus_bk_i2c_shared_lock(ctrl, 0U) == XIAOTAI_OK);
     bus_bk_i2c_shared_unlock(ctrl);
+
+    /* Retry close: skips duplicate bk_camera_close(), restores controller 2,
+     * drops ref 2->1, frees stream cleanly, and leaves touch I2C operational. */
+    assert(cam->close(cam_stream, 100U) == XIAOTAI_OK);
+    assert(m.cam_close_calls == closes_before + 1);
+    assert(bk_i2c_shared_hw_refs(ctrl) == 1U);
+    assert(m.i2c_hw_inited[ctrl]);
+    assert(i2c->transfer(touch_bus, 0x38U, &reg, 1U, buf, sizeof(buf), 100U) == XIAOTAI_OK);
 
     /* Closing touch bus last deinitializes hardware cleanly. */
     assert(i2c->close(touch_bus) == XIAOTAI_OK);
@@ -860,32 +879,53 @@ static void test_gpio_dual_edge_pwm_display_pcm_codec(void)
     const int64_t dt_ms = (xiaotai_time_us() - t0) / 1000;
     assert(dt_ms >= 15 && dt_ms < 500);
 
-    /* Unblock capture and verify valid frame delivery. */
+    /* P1-4 Full-pool policy (docs/framework/chip-interface.md:128):
+     * Let capture worker produce >= 6 tagged frames while caller holds off
+     * acquire(). The 3-slot pool fills with frames [1, 2, 3], and newer frames
+     * (4, 5, 6+) MUST be dropped into discard_buf rather than evicting [1, 2, 3]. */
+    atomic_store_explicit(&m.pcm_read_seq, 0, memory_order_release);
+    atomic_store_explicit(&m.pcm_reads, 0, memory_order_release);
     atomic_store_explicit(&m.pcm_block_read, false, memory_order_release);
     xiaotai_signal_give(&m.pcm_unblock_read);
-    assert(pcm->acquire(mic, &mloan, &mdata, &minfo, 500U) == XIAOTAI_OK && minfo.bytes == 640U);
-    assert(pcm->release(mloan) == XIAOTAI_OK);
-
-    /* P0-2 PCM close-before-join UAF & close timeout regression test:
-     * Block audio_record_read_data(), call pcm->close(mic, 30U): MUST honor
-     * timeout and return XIAOTAI_ERR_TIMEOUT WITHOUT calling audio_record_close/destroy
-     * while worker is still inside read_data! */
+    for (int w = 0; w < 200 && atomic_load_explicit(&m.pcm_reads, memory_order_acquire) < 6; ++w) {
+        xiaotai_delay_ms(2U);
+    }
+    assert(atomic_load_explicit(&m.pcm_reads, memory_order_acquire) >= 6);
     atomic_store_explicit(&m.pcm_block_read, true, memory_order_release);
     while (!atomic_load_explicit(&m.pcm_in_read, memory_order_acquire)) {
         xiaotai_delay_ms(2U);
     }
+    for (uint8_t expect_seq = 1U; expect_seq <= 3U; ++expect_seq) {
+        assert(pcm->acquire(mic, &mloan, &mdata, &minfo, 500U) == XIAOTAI_OK && minfo.bytes == 640U);
+        assert(mdata[0] == expect_seq && mdata[639] == expect_seq);
+        assert(pcm->release(mloan) == XIAOTAI_OK);
+    }
+
+    /* P0-1 PCM close-before-join / exit-signal UAF & repeated timeout retry:
+     * Worker is blocked inside audio_record_read_data(). Multiple timed-out
+     * close() calls MUST retain cap_exited, audio_record, and stream intact! */
     const int64_t tc0 = xiaotai_time_us();
     assert(pcm->close(mic, 30U) == XIAOTAI_ERR_TIMEOUT);
     const int64_t tcdt = (xiaotai_time_us() - tc0) / 1000;
     assert(tcdt >= 20 && tcdt < 500);
+    assert(pcm->close(mic, 10U) == XIAOTAI_ERR_TIMEOUT);
     assert(m.pcm_record_destroys == 0 && m.pcm_record_closes == 0);
     assert(atomic_load(&m.pcm_close_while_reading_faults) == 0);
 
-    /* Unblock reader so worker exits cleanly, then retry close -> OK with 0 UAF faults. */
+    /* Unblock reader so worker gives cap_exited & exits; retry close -> OK. */
     atomic_store_explicit(&m.pcm_block_read, false, memory_order_release);
     xiaotai_signal_give(&m.pcm_unblock_read);
     assert(pcm->close(mic, 500U) == XIAOTAI_OK);
     assert(m.pcm_record_destroys == 1 && m.pcm_record_closes == 1);
+    assert(atomic_load(&m.pcm_close_while_reading_faults) == 0);
+
+    /* Exercise close/exit-signal interleaving across rapid open/close cycles. */
+    for (int iter = 0; iter < 5; ++iter) {
+        assert(pcm->open(&mic_cfg, &mic, &align) == XIAOTAI_OK);
+        if (iter & 1) xiaotai_delay_ms(2U);
+        assert(pcm->close(mic, 500U) == XIAOTAI_OK);
+    }
+    assert(m.pcm_record_destroys == 6 && m.pcm_record_closes == 6);
     assert(atomic_load(&m.pcm_close_while_reading_faults) == 0);
 
     int16_t spk_pcm[160] = {0};

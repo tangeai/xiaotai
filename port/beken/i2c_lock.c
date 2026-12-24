@@ -152,13 +152,14 @@ xiaotai_err_t bk_i2c_shared_camera_released(uint32_t controller)
     if (controller >= BK_I2C_SHARED_CONTROLLERS) return XIAOTAI_ERR_NOT_FOUND;
     shared_i2c_ctrl_t *c = &s_ctrl[controller];
     if (c->cam_refs == 0U) return XIAOTAI_ERR_INVALID_STATE;
-    --c->cam_refs;
     /* Real Armino bk_dvp.c:379 unconditionally calls bk_i2c_deinit() inside
      * bk_camera_close(). If any I2C bus client (e.g. touch) is still open,
-     * immediately re-initialize the controller before releasing the mutex. */
-    if (c->cam_refs == 0U && c->bus_refs > 0U) {
-        return bk_i2c_shared_restore_hw(controller);
+     * restore bk_i2c_init() BEFORE dropping cam_refs so retry on failure works. */
+    if (c->cam_refs == 1U && c->bus_refs > 0U) {
+        const xiaotai_err_t err = bk_i2c_shared_restore_hw(controller);
+        if (err != XIAOTAI_OK) return err;
     }
+    --c->cam_refs;
     return XIAOTAI_OK;
 }
 

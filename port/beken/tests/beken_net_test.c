@@ -71,6 +71,7 @@ static struct {
     atomic_int ca_chain_calls;
     atomic_int authmode_required_calls;
     atomic_bool stall_handshake;
+    atomic_bool fail_next_ssl_write;
     atomic_int uaf_faults;
     atomic_int concurrent_ssl_faults;
     atomic_bool ssl_in_use;
@@ -227,6 +228,10 @@ int mbedtls_ssl_write(mbedtls_ssl_context *ssl, const unsigned char *buf, size_t
     }
     if (ssl->magic != MOCK_TLS_LIVE_MAGIC) {
         atomic_fetch_add(&s_tls.uaf_faults, 1);
+        atomic_store(&s_tls.ssl_in_use, false);
+        return -1;
+    }
+    if (atomic_exchange(&s_tls.fail_next_ssl_write, false)) {
         atomic_store(&s_tls.ssl_in_use, false);
         return -1;
     }
@@ -812,6 +817,7 @@ static void test_mqtt(void)
     pub_mid = 0;
     assert(xiaotai_mqtt_publish(cli, "t/qos1", "persist", 7U, 1U,
                                 XIAOTAI_MQTT_SEND_QUEUED, &pub_mid) == XIAOTAI_OK && pub_mid > 0);
+    assert(xiaotai_signal_take(&obs.connected, 3000U)); /* reconnect before DUP retransmit */
     assert(xiaotai_signal_take(&obs.published, 3000U));
     assert(obs.pub_mid == pub_mid && atomic_load(&broker.saw_dup_retransmit));
     assert(xiaotai_mqtt_stop(cli) == XIAOTAI_OK);
@@ -854,6 +860,46 @@ static void test_mqtt(void)
 
     assert(atomic_load(&s_tls.uaf_faults) == 0);
     assert(atomic_load(&s_tls.concurrent_ssl_faults) == 0);
+
+    /* 6. P1-3 QoS 1 SEND_NOW pre-reservation, fast PUBACK, full-slot rejection,
+     * and wire write-failure slot rollback (outbox_limit_bytes fits only 1 msg). */
+    broker.mode = BROKER_NORMAL;
+    atomic_store(&broker.pub_received, 0);
+    cfg.outbox_limit_bytes = 16U; /* "t/1"+"ok" QoS1 wire len = 11 bytes (fits 1, not 2). */
+    assert(pthread_create(&btid, NULL, mqtt_broker_thread, &broker) == 0);
+    assert(xiaotai_mqtt_create_with_options(&cfg, &opts_no_reconn, &cli) == XIAOTAI_OK);
+    assert(xiaotai_mqtt_start(cli) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&obs.connected, 2000U));
+
+    /* Oversized QoS 1 SEND_NOW rejected BEFORE sending anything on the wire. */
+    int32_t sn_mid = 77;
+    assert(xiaotai_mqtt_publish(cli, "t/1", "too-large-payload-20", 20U, 1U,
+                                XIAOTAI_MQTT_SEND_NOW, &sn_mid) == XIAOTAI_ERR_NO_MEM);
+    assert(sn_mid == 0 && atomic_load(&broker.pub_received) == 0);
+
+    /* Wire write failure MUST roll back the pre-reserved inflight slot & budget! */
+    atomic_store(&s_tls.fail_next_ssl_write, true);
+    sn_mid = 88;
+    assert(xiaotai_mqtt_publish(cli, "t/1", "ok", 2U, 1U,
+                                XIAOTAI_MQTT_SEND_NOW, &sn_mid) == XIAOTAI_FAIL);
+    assert(sn_mid == 0 && atomic_load(&broker.pub_received) == 0);
+
+    /* Next QoS 1 SEND_NOW fits in the 16-byte budget (proving rollback freed it),
+     * receives fast PUBACK, and frees the inflight slot for a 2nd SEND_NOW! */
+    assert(xiaotai_mqtt_publish(cli, "t/1", "ok", 2U, 1U,
+                                XIAOTAI_MQTT_SEND_NOW, &sn_mid) == XIAOTAI_OK && sn_mid > 0);
+    assert(xiaotai_signal_take(&obs.published, 2000U));
+    assert(obs.pub_mid == sn_mid);
+
+    int32_t sn_mid2 = 0;
+    assert(xiaotai_mqtt_publish(cli, "t/1", "ok", 2U, 1U,
+                                XIAOTAI_MQTT_SEND_NOW, &sn_mid2) == XIAOTAI_OK && sn_mid2 > 0);
+    assert(xiaotai_signal_take(&obs.published, 2000U));
+    assert(obs.pub_mid == sn_mid2 && atomic_load(&broker.pub_received) == 2);
+
+    assert(xiaotai_mqtt_stop(cli) == XIAOTAI_OK);
+    assert(xiaotai_mqtt_destroy(cli) == XIAOTAI_OK);
+    pthread_join(btid, NULL);
 
     xiaotai_signal_deinit(&obs.proto_err);
     xiaotai_signal_deinit(&obs.published);

@@ -4,18 +4,17 @@
  * Wraps Armino onboard ADC microphone capture (audio_record_*) and onboard DAC
  * speaker playback (audio_play_*) at 8 kHz or 16 kHz mono S16LE.
  *
- * Concurrency & shutdown safety (per bk_avdk_smp 398cab28 onboard_mic_record.c:678,809
- * and ring_buffer.c:86-112):
- *   - audio_record_read_data() blocks inside rb_read() without a timeout parameter,
- *     so capture runs a dedicated pump task filling a bounded ring of DMA slots and
- *     pcm_acquire() honors timeout_ms via xiaotai_queue_receive().
- *   - audio_record_close()/destroy() calls rb_destroy() which frees the ringbuffer
- *     and deletes its semaphores immediately. Therefore pcm_close() MUST:
- *       1) set stream->closing = true,
- *       2) wait (bounded by timeout_ms) until pcm_capture_worker fully exits,
- *       3) ONLY AFTER worker exit call audio_record_destroy() (which calls close).
- *     If the worker has not exited before timeout_ms expires, pcm_close() returns
- *     XIAOTAI_ERR_TIMEOUT without tearing down the live handle (preventing UAF). */
+ * Contracts & shutdown safety:
+ *   - Full-pool policy (docs/framework/chip-interface.md:128): when all capture
+ *     slots are full, preserve older unread frames in ready_slots and drop the
+ *     newest incoming frame into discard_buf (never overwrite or evict queued
+ *     or loaned buffers).
+ *   - Safe close ordering (bk_avdk_smp 398cab28 onboard_mic_record.c:678,809 &
+ *     ring_buffer.c:86-112): worker calls xiaotai_signal_give(&s->cap_exited)
+ *     as its final touch of stream before xiaotai_task_exit(). pcm_close()
+ *     tracks cap_started && !cap_joined and NEVER destroys audio_record,
+ *     cap_exited, queues, or stream until xiaotai_signal_take(&cap_exited,
+ *     timeout_ms) actually succeeds (eliminating any give-after-free UAF). */
 #include "xiaotai/port/pcm.h"
 #include "bk_internal.h"
 
@@ -57,11 +56,13 @@ struct xiaotai_stream {
     audio_record_t *record;
     audio_play_t *play;
     pcm_slot_t slots[BK_PCM_RING_SLOTS];
+    uint8_t *discard_buf;
     xiaotai_queue_t free_slots;
     xiaotai_queue_t ready_slots;
     xiaotai_signal_t cap_exited;
     xiaotai_task_t cap_task;
-    atomic_bool cap_running;
+    bool cap_started;
+    bool cap_joined;
     atomic_bool closing;
     struct xiaotai_loan loan_slot;
     struct xiaotai_job job_slot;
@@ -75,18 +76,21 @@ static void pcm_capture_worker(void *arg)
     struct xiaotai_stream *s = (struct xiaotai_stream *)arg;
     while (!atomic_load_explicit(&s->closing, memory_order_acquire)) {
         uint32_t idx = 0U;
-        if (!xiaotai_queue_receive(&s->free_slots, &idx, 0U)) {
-            /* Ring full: drop oldest unread slot if available, else briefly wait. */
-            if (!xiaotai_queue_receive(&s->ready_slots, &idx, 0U)) {
-                if (!xiaotai_queue_receive(&s->free_slots, &idx, 5U)) continue;
-            }
-        }
+        const bool have_slot = xiaotai_queue_receive(&s->free_slots, &idx, 0U);
         if (atomic_load_explicit(&s->closing, memory_order_acquire)) {
-            (void)xiaotai_queue_send(&s->free_slots, &idx, 0U);
+            if (have_slot) (void)xiaotai_queue_send(&s->free_slots, &idx, 0U);
             break;
         }
-        const int n =
-            audio_record_read_data(s->record, (char *)s->slots[idx].data, s->frame_bytes);
+        uint8_t *dst = have_slot ? s->slots[idx].data : s->discard_buf;
+        const int n = audio_record_read_data(s->record, (char *)dst, s->frame_bytes);
+        if (!have_slot) {
+            /* Pool full: drop newest frame per docs/framework/chip-interface.md:128,
+             * preserving all older unread frames already queued in ready_slots. */
+            if (n <= 0 && !atomic_load_explicit(&s->closing, memory_order_acquire)) {
+                xiaotai_delay_ms(5U);
+            }
+            continue;
+        }
         if (n <= 0 || atomic_load_explicit(&s->closing, memory_order_acquire)) {
             (void)xiaotai_queue_send(&s->free_slots, &idx, 0U);
             if (n <= 0 && !atomic_load_explicit(&s->closing, memory_order_acquire)) {
@@ -100,7 +104,8 @@ static void pcm_capture_worker(void *arg)
             (void)xiaotai_queue_send(&s->free_slots, &idx, 0U);
         }
     }
-    atomic_store_explicit(&s->cap_running, false, memory_order_release);
+    /* Final touch of stream: pcm_close() will not release cap_exited or stream
+     * until xiaotai_signal_take(&s->cap_exited, ...) succeeds. */
     xiaotai_signal_give(&s->cap_exited);
     xiaotai_task_exit();
 }
@@ -111,6 +116,8 @@ static void free_capture_slots(struct xiaotai_stream *s)
         xiaotai_mem_free(s->slots[i].data);
         s->slots[i].data = NULL;
     }
+    xiaotai_mem_free(s->discard_buf);
+    s->discard_buf = NULL;
 }
 
 static xiaotai_err_t pcm_open(const xiaotai_stream_config_t *cfg, xiaotai_stream_t **out,
@@ -149,6 +156,12 @@ static xiaotai_err_t pcm_open(const xiaotai_stream_config_t *cfg, xiaotai_stream
                 xiaotai_mem_free(s);
                 return XIAOTAI_ERR_NO_MEM;
             }
+        }
+        s->discard_buf = (uint8_t *)xiaotai_mem_alloc(XIAOTAI_MEM_DMA, frame_bytes);
+        if (!s->discard_buf) {
+            free_capture_slots(s);
+            xiaotai_mem_free(s);
+            return XIAOTAI_ERR_NO_MEM;
         }
         if (xiaotai_queue_init(&s->free_slots, BK_PCM_RING_SLOTS, sizeof(uint32_t),
                                XIAOTAI_MEM_INTERNAL) != XIAOTAI_OK) {
@@ -190,7 +203,6 @@ static xiaotai_err_t pcm_open(const xiaotai_stream_config_t *cfg, xiaotai_stream
         }
 
         atomic_store_explicit(&s->closing, false, memory_order_relaxed);
-        atomic_store_explicit(&s->cap_running, true, memory_order_release);
         const xiaotai_task_config_t tcfg = {
             .name = "bk_pcm_cap",
             .entry = pcm_capture_worker,
@@ -201,7 +213,6 @@ static xiaotai_err_t pcm_open(const xiaotai_stream_config_t *cfg, xiaotai_stream
             .core = XIAOTAI_CORE_ANY,
         };
         if (xiaotai_task_create(&tcfg, &s->cap_task) != XIAOTAI_OK) {
-            atomic_store_explicit(&s->cap_running, false, memory_order_release);
             (void)audio_record_destroy(s->record);
             xiaotai_signal_deinit(&s->cap_exited);
             xiaotai_queue_deinit(&s->ready_slots);
@@ -210,6 +221,8 @@ static xiaotai_err_t pcm_open(const xiaotai_stream_config_t *cfg, xiaotai_stream
             xiaotai_mem_free(s);
             return XIAOTAI_ERR_NO_MEM;
         }
+        s->cap_started = true;
+        s->cap_joined = false;
         s_capture_open = true;
     } else {
         audio_play_cfg_t pcfg = DEFAULT_AUDIO_PLAY_CONFIG();
@@ -336,25 +349,16 @@ static xiaotai_err_t pcm_close(xiaotai_stream_t *stream, uint32_t timeout_ms)
     atomic_store_explicit(&stream->closing, true, memory_order_release);
 
     if (stream->record) {
-        /* 1. Wait for capture worker to fully exit BEFORE calling audio_record_destroy(),
-         *    honoring timeout_ms strictly. Closing early would destroy the SDK ringbuffer
-         *    while audio_record_read_data() is still running (UAF). */
-        if (atomic_load_explicit(&stream->cap_running, memory_order_acquire)) {
-            const int64_t start_us = xiaotai_time_us();
-            while (atomic_load_explicit(&stream->cap_running, memory_order_acquire)) {
-                uint32_t wait_ms = timeout_ms;
-                if (timeout_ms != XIAOTAI_WAIT_FOREVER) {
-                    const int64_t elapsed = (xiaotai_time_us() - start_us) / 1000;
-                    if (elapsed >= (int64_t)timeout_ms) return XIAOTAI_ERR_TIMEOUT;
-                    wait_ms = timeout_ms - (uint32_t)elapsed;
-                }
-                if (!xiaotai_signal_take(&stream->cap_exited, wait_ms) &&
-                    atomic_load_explicit(&stream->cap_running, memory_order_acquire)) {
-                    return XIAOTAI_ERR_TIMEOUT;
-                }
+        /* 1. Wait until xiaotai_signal_take(&stream->cap_exited, timeout_ms)
+         *    actually succeeds before touching cap_exited, audio_record, or
+         *    stream. If take times out, retain everything intact for retry. */
+        if (stream->cap_started && !stream->cap_joined) {
+            if (!xiaotai_signal_take(&stream->cap_exited, timeout_ms)) {
+                return XIAOTAI_ERR_TIMEOUT;
             }
+            stream->cap_joined = true;
         }
-        /* 2. Worker has exited: safe to destroy (audio_record_destroy calls close internally). */
+        /* 2. Worker has completed xiaotai_signal_give() and exited: safe to teardown. */
         (void)audio_record_destroy(stream->record);
         stream->record = NULL;
         xiaotai_signal_deinit(&stream->cap_exited);

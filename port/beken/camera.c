@@ -55,6 +55,7 @@ struct xiaotai_stream {
     xiaotai_mutex_t lock;
     xiaotai_queue_t frames;
     bool opened;
+    bool hw_closed;
     bool closing;
     bool hw_ref_held;
     uint32_t active_loans;
@@ -345,36 +346,43 @@ static xiaotai_err_t cam_close(xiaotai_stream_t *stream, uint32_t timeout_ms)
     xiaotai_mutex_unlock(&stream->lock);
 
     /* Acquire the shared GPIO42/43 I2C mutex across bk_camera_close() SCCB
-     * teardown; on close failure roll back closing state and retain refs so
-     * retry close can succeed cleanly without dropping shared refcount. */
+     * teardown. Per docs/framework/chip-interface.md:57, only a successful
+     * close destroys the handle and its lock; any failure (close error or
+     * shared I2C bus-restore failure) keeps the handle alive for retry. */
     const xiaotai_err_t lock_err = bk_i2c_shared_lock(stream->sccb_controller, timeout_ms);
     if (lock_err != XIAOTAI_OK) {
-        xiaotai_mutex_lock(&stream->lock, XIAOTAI_WAIT_FOREVER);
-        stream->closing = false;
-        xiaotai_mutex_unlock(&stream->lock);
+        if (!stream->hw_closed) {
+            xiaotai_mutex_lock(&stream->lock, XIAOTAI_WAIT_FOREVER);
+            stream->closing = false;
+            xiaotai_mutex_unlock(&stream->lock);
+        }
         return lock_err;
     }
 
-    avdk_err_t close_rc = AVDK_ERR_OK;
-    if (stream->opened && stream->ctlr) {
-        close_rc = bk_camera_close(stream->ctlr);
-    }
-    if (close_rc != AVDK_ERR_OK) {
-        bk_i2c_shared_unlock(stream->sccb_controller);
-        xiaotai_mutex_lock(&stream->lock, XIAOTAI_WAIT_FOREVER);
-        stream->closing = false;
-        xiaotai_mutex_unlock(&stream->lock);
-        return XIAOTAI_FAIL;
+    if (!stream->hw_closed && stream->opened && stream->ctlr) {
+        const avdk_err_t close_rc = bk_camera_close(stream->ctlr);
+        if (close_rc != AVDK_ERR_OK) {
+            bk_i2c_shared_unlock(stream->sccb_controller);
+            xiaotai_mutex_lock(&stream->lock, XIAOTAI_WAIT_FOREVER);
+            stream->closing = false;
+            xiaotai_mutex_unlock(&stream->lock);
+            return XIAOTAI_FAIL;
+        }
+        stream->hw_closed = true;
+        stream->opened = false;
     }
 
-    xiaotai_err_t release_err = XIAOTAI_OK;
     if (stream->hw_ref_held) {
-        release_err = bk_i2c_shared_camera_released(stream->sccb_controller);
-        stream->hw_ref_held = false;
+        const xiaotai_err_t release_err = bk_i2c_shared_camera_released(stream->sccb_controller);
         if (release_err != XIAOTAI_OK) {
             BK_LOGE("bk_cam", "shared I2C ctrl %u restore failed on close: %d\n",
                     (unsigned)stream->sccb_controller, (int)release_err);
+            bk_i2c_shared_unlock(stream->sccb_controller);
+            /* Retain stream, lock, and hw_ref_held intact so caller can safely
+             * retry cam_close() without UAF or double-close. */
+            return release_err;
         }
+        stream->hw_ref_held = false;
     }
     bk_i2c_shared_unlock(stream->sccb_controller);
 
@@ -393,7 +401,7 @@ static xiaotai_err_t cam_close(xiaotai_stream_t *stream, uint32_t timeout_ms)
     xiaotai_queue_deinit(&stream->frames);
     xiaotai_mutex_deinit(&stream->lock);
     xiaotai_mem_free(stream);
-    return release_err;
+    return XIAOTAI_OK;
 }
 
 xiaotai_err_t xiaotai_bk_camera_request_keyframe(xiaotai_stream_t *stream)
