@@ -3,7 +3,10 @@
 import copy
 import hashlib
 import io
+import json
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -220,6 +223,212 @@ class DevelopmentSources(unittest.TestCase):
             self.entry["sha256"] = ts.sha256(path)
             with self.assertRaises(ts.SourceError):
                 ts.verify(self.entry, path)
+
+
+class VendoredBekenSources(unittest.TestCase):
+    BK7258_ID = "bk7258-avdk3.1.1.10-mini"
+    BK7258_LIB_SHA256 = "77b2b91c1d98cfd3035b61d3f453541deff0eacc3b7df34fada1d55abcc55478"
+
+    def setUp(self):
+        self.data = ts.load()
+        self.entry = ts.package(self.data, self.BK7258_ID)
+
+    def test_existing_esp_and_jl701n_entries_preserved(self):
+        self.assertEqual(len(self.data["packages"]), 4)
+        self.assertEqual(len(self.data["components"]), 3)
+        self.assertEqual(len(self.data["development"]), 1)
+        self.assertEqual(self.data["development"][0]["id"], "jl701n-nano-mini-ci")
+
+    def test_bk7258_vendored_entry_metadata_and_isolation(self):
+        self.assertIn(self.entry, self.data["vendored"])
+        self.assertTrue(ts.is_vendored(self.entry))
+        self.assertFalse(ts.is_component(self.entry))
+        self.assertFalse(ts.is_development(self.entry))
+        self.assertEqual(self.entry["status"], "vendored-migration")
+        self.assertEqual(self.entry["chip"], "bk7258")
+        self.assertEqual(self.entry["platform"], "beken")
+        self.assertEqual(self.entry["version"], "2.6.3")
+        self.assertEqual(self.entry["sdk_version"], "release/v3.1.1.10")
+        self.assertEqual(self.entry["toolchain"], "gcc-arm-none-eabi-10.3-2021.10")
+        self.assertEqual(self.entry["origin_path"], "platforms/beken/third_party/tirtc")
+        self.assertIsNone(self.entry["upstream_archive_url"])
+        self.assertIsNone(self.entry["upstream_archive_sha256"])
+        self.assertEqual(self.entry["abi"]["cpu"], "cortex-m33")
+        self.assertEqual(self.entry["abi"]["float_abi"], "hard")
+        self.assertFalse(self.entry["capabilities"]["jitter_buffer"])
+        self.assertEqual(self.entry["files"]["lib/libTiRTC.a"], self.BK7258_LIB_SHA256)
+        self.assertEqual(ts.find(self.data, "bk7258", "6.1"), (None, None))
+        with self.assertRaisesRegex(ts.SourceError, "vendored"):
+            ts.url(self.data, self.entry)
+        with self.assertRaisesRegex(ts.SourceError, "vendored"):
+            ts.fetch(self.data, self.entry, None)
+
+    def test_bk7258_vendored_real_tree_and_cli_check_pass(self):
+        ts.check_vendored(self.data, root=ts.ROOT)
+        ts.verify(self.entry, ts.ROOT / self.entry["origin_path"])
+        out = io.StringIO()
+        result = subprocess.run(
+            [sys.executable, str(ts.ROOT / "tools/tirtc_sources.py"), "check"],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("vendored", result.stdout)
+        loc = subprocess.run(
+            [sys.executable, str(ts.ROOT / "tools/tirtc_sources.py"), "locate", self.BK7258_ID, "--json"],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(loc.returncode, 0, loc.stderr)
+        info = json.loads(loc.stdout)
+        self.assertEqual(info["id"], self.BK7258_ID)
+        self.assertEqual(info["origin_path"], "platforms/beken/third_party/tirtc")
+        self.assertFalse(info["capabilities"]["jitter_buffer"])
+        _ = out
+
+    def test_bk7258_verify_and_check_fail_on_tamper_or_missing_file(self):
+        src_dir = ts.ROOT / self.entry["origin_path"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            copied = root / self.entry["origin_path"]
+            shutil.copytree(src_dir, copied)
+            (root / "net/rtc").mkdir(parents=True)
+            manifest = root / "net/rtc/sources.json"
+            shutil.copyfile(ts.MANIFEST, manifest)
+
+            ts.check_vendored(self.data, root=root)
+            ok = subprocess.run(
+                [sys.executable, str(ts.ROOT / "tools/tirtc_sources.py"),
+                 "--manifest", str(manifest), "--root", str(root), "check"],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+
+            # Tamper libTiRTC.a
+            (copied / "lib/libTiRTC.a").write_bytes(b"tampered")
+            with self.assertRaisesRegex(ts.SourceError, "SHA-256"):
+                ts.verify(self.entry, copied)
+            bad = subprocess.run(
+                [sys.executable, str(ts.ROOT / "tools/tirtc_sources.py"),
+                 "--manifest", str(manifest), "--root", str(root), "check"],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn("SHA-256", bad.stderr)
+
+            # Restore libTiRTC.a, remove a header
+            shutil.copyfile(src_dir / "lib/libTiRTC.a", copied / "lib/libTiRTC.a")
+            (copied / "include/tirtc/tiRTC.h").unlink()
+            with self.assertRaisesRegex(ts.SourceError, "missing"):
+                ts.verify(self.entry, copied)
+            missing = subprocess.run(
+                [sys.executable, str(ts.ROOT / "tools/tirtc_sources.py"),
+                 "--manifest", str(manifest), "--root", str(root), "check"],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("missing", missing.stderr)
+
+    def test_vendored_schema_rejects_unverified_urls_and_bad_abi(self):
+        cases = (
+            ("upstream_archive_url", "https://example.invalid/fake.tgz"),
+            ("upstream_archive_sha256", self.BK7258_LIB_SHA256),
+            ("origin_path", "net/rtc/tirtc"),
+            ("origin_path", "../outside/tirtc"),
+            ("status", "official"),
+            ("sdk_commit", "398cab28"),
+        )
+        for key, value in cases:
+            with self.subTest(key=key, value=value), self.assertRaises(ts.SourceError):
+                bad = copy.deepcopy(self.data)
+                bad["vendored"][0][key] = value
+                ts.validate(bad)
+        bad = copy.deepcopy(self.data)
+        bad["vendored"][0]["abi"]["float_abi"] = "softfp"
+        with self.assertRaises(ts.SourceError):
+            ts.validate(bad)
+        bad = copy.deepcopy(self.data)
+        del bad["vendored"][0]["files"]["lib/libTiRTC.a"]
+        with self.assertRaises(ts.SourceError):
+            ts.validate(bad)
+
+    @unittest.skipUnless(shutil.which("cmake"), "cmake not installed")
+    def test_beken_cmake_branch_verifies_source_chip_sha256_and_abi(self):
+        tirtc_dir = ts.ROOT / "net/rtc/tirtc"
+
+        def run_configure(extra_args, sdk_override=None):
+            with tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                src = base / "src"
+                bld = base / "bld"
+                src.mkdir()
+                (src / "CMakeLists.txt").write_text(
+                    "cmake_minimum_required(VERSION 3.16)\n"
+                    "project(beken_tirtc_test C)\n"
+                    "add_library(xiaotai_port INTERFACE)\n"
+                    "add_library(xiaotai_rtc INTERFACE)\n"
+                    f'add_subdirectory("{tirtc_dir.as_posix()}" tirtc_out)\n',
+                    encoding="utf-8",
+                )
+                cmd = [
+                    "cmake", "-S", str(src), "-B", str(bld),
+                    "-DXIAOTAI_PLATFORM=beken",
+                    *extra_args,
+                ]
+                if sdk_override is not None:
+                    cmd.append(f"-DXIAOTAI_TIRTC_DIR={sdk_override}")
+                return subprocess.run(cmd, capture_output=True, text=True, check=False)
+
+        valid_abi = "-DXIAOTAI_BEKEN_ABI_FLAGS=-mcpu=cortex-m33 -mfpu=fpv5-sp-d16 -mfloat-abi=hard"
+        ok = run_configure(["-DXIAOTAI_BEKEN_TARGET=bk7258", valid_abi])
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        self.assertIn("XIAOTAI_TIRTC_HAS_JITTER=0", ok.stdout)
+
+        # Wrong chip
+        bad_chip = run_configure(["-DXIAOTAI_BEKEN_TARGET=bk7236", valid_abi])
+        self.assertNotEqual(bad_chip.returncode, 0)
+        self.assertIn("bk7258", bad_chip.stderr)
+
+        # Wrong ABI (softfp / missing hard-float / wrong CPU)
+        for bad_flags in (
+            "-DXIAOTAI_BEKEN_ABI_FLAGS=-mcpu=cortex-m33 -mfloat-abi=softfp",
+            "-DXIAOTAI_BEKEN_ABI_FLAGS=-mcpu=cortex-m33 -mfloat-abi=soft",
+            "-DXIAOTAI_BEKEN_ABI_FLAGS=-mcpu=cortex-m4 -mfloat-abi=hard",
+            "-DXIAOTAI_BEKEN_ABI_FLAGS=-mcpu=cortex-m33",
+        ):
+            with self.subTest(bad_flags=bad_flags):
+                res = run_configure(["-DXIAOTAI_BEKEN_TARGET=bk7258", bad_flags])
+                self.assertNotEqual(res.returncode, 0)
+
+        # Unknown package
+        bad_pkg = run_configure(["-DXIAOTAI_BEKEN_TARGET=bk7258", valid_abi, "-DXIAOTAI_TIRTC_PACKAGE=unknown-pkg"])
+        self.assertNotEqual(bad_pkg.returncode, 0)
+
+        # Tampered libTiRTC.a SHA-256
+        with tempfile.TemporaryDirectory() as tmp_sdk:
+            copied = Path(tmp_sdk) / "tirtc"
+            shutil.copytree(ts.ROOT / self.entry["origin_path"], copied)
+            (copied / "lib/libTiRTC.a").write_bytes(b"corrupted")
+            bad_sha = run_configure(["-DXIAOTAI_BEKEN_TARGET=bk7258", valid_abi], sdk_override=copied.as_posix())
+            self.assertNotEqual(bad_sha.returncode, 0)
+            self.assertIn("SHA-256", bad_sha.stderr)
+
+    @unittest.skipUnless(shutil.which("cc"), "C compiler not installed")
+    def test_invalid_jitter_macro_value_fails_compile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "rtc_tirtc.o"
+            cmd = [
+                "cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                "-DXIAOTAI_TIRTC_HAS_JITTER=2",
+                f"-I{(ts.ROOT / 'net/rtc/tirtc/include').as_posix()}",
+                f"-I{(ts.ROOT / 'net/rtc/tirtc/tests/fake').as_posix()}",
+                f"-I{(ts.ROOT / 'net/rtc/include').as_posix()}",
+                f"-I{(ts.ROOT / 'port/include').as_posix()}",
+                f"-I{(ts.ROOT / 'port/host/include').as_posix()}",
+                "-c", str(ts.ROOT / "net/rtc/tirtc/src/rtc_tirtc.c"),
+                "-o", str(out),
+            ]
+            res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("XIAOTAI_TIRTC_HAS_JITTER must be 0 or 1", res.stderr)
 
 
 if __name__ == "__main__":
