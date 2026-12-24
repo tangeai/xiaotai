@@ -24,7 +24,7 @@ python3 -m playwright install chromium
 python3 platforms/beken/tools/web_stability.py \
   --base-url http://127.0.0.1:18011 \
   --device-id DEVICE_ID \
-  --storage-state /secure/path/storage_state.json \
+  --storage-state .local/storage_state.json \
   --cycles 1000 --seed 7258
 ```
 
@@ -33,7 +33,7 @@ python3 platforms/beken/tools/web_stability.py \
 
 ```bash
 python3 platforms/beken/tools/web_stability.py --base-url https://xiaotai.chat \
-  --device-name BK --storage-state /tmp/xiaotai-state.json \
+  --device-name BK --storage-state .local/xiaotai-state.json \
   --dwell-plan 60:60,300:30,600:10 --seed 7258 \
   --output output/bk7258-web-100.jsonl
 ```
@@ -89,20 +89,10 @@ python3 platforms/beken/tools/analyze_runtime_log.py output/device-serial.log \
 最大连续 heap 块在当前 BK7258 SDK 中没有已链接的无副作用查询接口，遥测中
 明确输出 `null`。不要用反复试分配大块内存的方式估算，它会改变碎片状态。
 
-## 多人房间退出回归（build.34 待实板验证）
+## 多人房间退出回归判定
 
-2026-10-14 的串口记录中，设备通话正常退出，前两次房间退出也完成清理；
-第三次房间退出仅打印 `TiRTC disconnected callback`，未打印后续
-`callback-cleanup-checked`，约 16 秒后出现 `IPC[1]heartbeat timeout` 并重启。
-这证明重启真实发生，但日志尚不足以确认回调停在哪条语句。房间退出 HTTP
-任务须等连接句柄释放，因此固定延迟 HTTP 无法修复这个已观察到的停滞。
+对多人对讲执行连续至少十轮“加入房间、按住并释放 PTT、退出房间、再次加入”，
+保存从建连前到退出后至少 30 秒的完整 AP/CP 串口日志。
 
-build.33 在回调的两个连接归属操作前加了定位点；build.34 使用发布日志配置
-重新构建，仍未取得退出多人房间的实板通过证据。
-
-实板连续执行至少十轮“加入房间、按住并释放 PTT、退出房间、再次加入”，保存从
-建连前到退出后至少 30 秒的完整 AP/CP 串口日志。若重启，记录最后一个
-`callback-*-begin` 或 `callback-*-checked`，并保留复位前的心跳日志。
-验收需同时满足每轮收到 `connection closed mode=5`、进入 READY、uptime
-持续增长且没有 `IPC[1]heartbeat timeout`。目前 build.34 只完成主机测试和
-编译，不能据此认定该重启已修复。
+验收需同时满足：每轮正常释放房间会话并回到 `READY`、设备 `uptime` 持续增长、
+无 `IPC[1]heartbeat timeout` 或非预期复位。

@@ -164,6 +164,8 @@ def read_board_version(root: Path, board_id: str) -> FirmwareVersion | str:
         "waveshare-esp32p4-touch-lcd-43c-v10":
             "firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c",
     }
+    if _has_v2_board_manifest(root, board_id):
+        return read_repo_version(root)[0]
     if board_id in ("lckfb-bk7258", "mgkfb-bk7258"):
         path = root / f"firmware/beken/bk7258/{board_id}-xiaotai/VERSION.md"
         if path.is_file():
@@ -171,8 +173,6 @@ def read_board_version(root: Path, board_id: str) -> FirmwareVersion | str:
             if match is None:
                 raise ValueError(f"cannot locate firmware version in {path}")
             return FirmwareVersion.parse(match.group(1))
-    if _has_v2_board_manifest(root, board_id):
-        return read_repo_version(root)[0]
     if board_id in projects:
         path = root / projects[board_id] / "CMakeLists.txt"
         match = re.search(r'set\(PROJECT_VER\s+"([^"]+)"\)',

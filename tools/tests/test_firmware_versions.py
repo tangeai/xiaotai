@@ -100,6 +100,21 @@ class FirmwareVersionTests(unittest.TestCase):
         # Legacy v1 mgkfb-bk7258 still resolves from its own VERSION.md.
         self.assertEqual(str(read_board_version(REPO_ROOT, "mgkfb-bk7258")), "2.1.6")
 
+    def test_v2_board_ignores_stale_legacy_version_md_in_workspace(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "VERSION").write_text("3.0.0-dev\n", encoding="utf-8")
+            manifest = root / "boards/lckfb/bk7258/board.json"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text(
+                '{"schema_version": 2, "id": "lckfb-bk7258", "project_dir": "firmware/beken/app"}\n',
+                encoding="utf-8",
+            )
+            stale_legacy = root / "firmware/beken/bk7258/lckfb-bk7258-xiaotai/VERSION.md"
+            stale_legacy.parent.mkdir(parents=True)
+            stale_legacy.write_text("`2.1.6`\n", encoding="utf-8")
+            self.assertEqual(str(read_board_version(root, "lckfb-bk7258")), "3.0.0-dev")
+
     def dispatch(self, *, release=False, dry_run=False, return_code=0):
         args = SimpleNamespace(list_boards=False, validate=False, all=False,
                                board="lckfb-esp32s3", variant=None,

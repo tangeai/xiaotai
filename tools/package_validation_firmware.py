@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -37,6 +39,44 @@ def beken_build_root(project_dir: Path, target: str, profile: str,
     return project_dir / "build" / target / project_dir.name
 
 
+def _parse_c_macro_str(header_text: str, name: str) -> str | None:
+    match = re.search(rf'(?m)^#define\s+{re.escape(name)}\s+"([^"]*)"\s*$', header_text)
+    return match.group(1) if match else None
+
+
+def _parse_c_macro_uint(header_text: str, name: str) -> int | None:
+    match = re.search(rf"(?m)^#define\s+{re.escape(name)}\s+([0-9]+)[uU]?\s*$", header_text)
+    return int(match.group(1)) if match else None
+
+
+def _expected_beken_v2_sig(project_dir: Path, board_path: Path, product_path: Path,
+                           variant: str) -> str | None:
+    renderer_path = project_dir / "tools/render_kconfig.py"
+    base_ap = project_dir / "ap/config/bk7258_ap/config"
+    base_cp = project_dir / "cp/config/bk7258/config"
+    if not (renderer_path.is_file() and base_ap.is_file() and base_cp.is_file()
+            and board_path.is_file() and product_path.is_file()):
+        return None
+    spec = importlib.util.spec_from_file_location("_xiaotai_render_kconfig", renderer_path)
+    if spec is None or spec.loader is None:
+        return None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    with tempfile.TemporaryDirectory(prefix="xiaotai-sig-") as tmp:
+        tmp_dir = Path(tmp)
+        out_ap = tmp_dir / "ap.config"
+        out_cp = tmp_dir / "cp.config"
+        module.render(board_path, base_ap, base_cp, out_ap, out_cp)
+        return module.compute_build_signature(
+            board_path,
+            product_path,
+            variant,
+            ap_cfg=out_ap,
+            cp_cfg=out_cp,
+            discovery_url=os.environ.get("XIAOTAI_DISCOVERY_URL", ""),
+        )
+
+
 def _package_beken_v2(root: Path, board: Board, output_dir: Path,
                       build_profile: str = "development",
                       verification_status: str = "BUILD_VERIFIED_HIL_PENDING",
@@ -44,11 +84,13 @@ def _package_beken_v2(root: Path, board: Board, output_dir: Path,
                       product: Path | None = None) -> Path:
     if build_profile not in ("release", "development"):
         raise ValueError(f"unsupported Beken build profile: {build_profile}")
+    project_dir = board.project_path(root)
     target = board.data["target"]
     variant = variant or board.default_variant()
     if not board.has_variant(variant):
         raise ValueError(f"{board.id}: unknown variant {variant}")
     product_path = Path(product) if product is not None else Path(COMPANION)
+    product_id = product_path.parent.name
     work_dir = beken_build_dir(root, board, variant, product_path)
     out_dir = work_dir / "out"
     generated_dir = work_dir / "generated"
@@ -59,25 +101,90 @@ def _package_beken_v2(root: Path, board: Board, output_dir: Path,
     ap_elf = out_dir / "ap.elf"
     cp_elf = out_dir / "cp.elf"
     product_header = generated_dir / "xiaotai_product_config.h"
-    required = (application, ota_image, ap_elf, cp_elf, product_header)
+    out_sig_file = out_dir / ".xiaotai_build_sig"
+    gen_sig_file = generated_dir / ".xiaotai_build_sig"
+    required = (application, ota_image, ap_elf, cp_elf, product_header, out_sig_file, gen_sig_file)
     missing = [str(path) for path in required if not path.is_file()]
     if missing:
         raise FileNotFoundError("missing Beken v2 build artifacts: " + ", ".join(missing))
 
+    out_sig = out_sig_file.read_text(encoding="utf-8").strip()
+    gen_sig = gen_sig_file.read_text(encoding="utf-8").strip()
+    if not re.fullmatch(r"[0-9a-f]{64}", out_sig) or not re.fullmatch(r"[0-9a-f]{64}", gen_sig):
+        raise ValueError("BK v2 build signature is malformed")
+    if out_sig != gen_sig:
+        raise ValueError("BK v2 build signature mismatch between out and generated directories")
+    expected_sig = _expected_beken_v2_sig(project_dir, board.manifest_path, root / product_path, variant)
+    if expected_sig is not None and out_sig != expected_sig:
+        raise ValueError("BK v2 build signature does not match current board/product/variant configuration")
+
     header_text = product_header.read_text(encoding="utf-8")
-    if (f'"{board.id}"' not in header_text
-            or f'"{version}"' not in header_text
-            or "XIAOTAI_BOARD_ID" not in header_text
-            or "XIAOTAI_FIRMWARE_VERSION" not in header_text):
-        raise ValueError("BK v2 generated configuration does not match the selected board and VERSION")
+    header_board = _parse_c_macro_str(header_text, "XIAOTAI_BOARD_ID")
+    header_product = _parse_c_macro_str(header_text, "XIAOTAI_PRODUCT_ID")
+    header_version = _parse_c_macro_str(header_text, "XIAOTAI_FIRMWARE_VERSION")
+    header_build = _parse_c_macro_uint(header_text, "XIAOTAI_FIRMWARE_BUILD")
+    if (header_board != board.id
+            or header_product != product_id
+            or header_version != version
+            or (header_build is not None and header_build != build_number)):
+        raise ValueError(
+            "BK v2 generated configuration does not match the selected board, product, and VERSION"
+        )
+
     ap_elf_bytes = ap_elf.read_bytes()
-    if board.id.encode() not in ap_elf_bytes or version.encode() not in ap_elf_bytes:
-        raise ValueError("BK v2 AP ELF does not contain the expected board or 3.0 firmware version")
+    if (board.id.encode() not in ap_elf_bytes
+            or product_id.encode() not in ap_elf_bytes
+            or version.encode() not in ap_elf_bytes):
+        raise ValueError("BK v2 AP ELF does not contain the expected board, product, or 3.0 firmware version")
+
+    app_digest = sha256(application)
+    ota_digest = sha256(ota_image)
+    ap_elf_digest = sha256(ap_elf)
+    cp_elf_digest = sha256(cp_elf)
+
+    # Verify out/ flash, OTA, and ELF artifacts match the build's own staged outputs
+    # or explicit build_identity.json provenance so foreign/stale OTA files cannot slip in.
+    staged_root = out_dir / ".build" / target / project_dir.name
+    if not (staged_root / "package").is_dir() and (out_dir / ".build/package").is_dir():
+        staged_root = out_dir / ".build"
+    staged_pkg = staged_root / "package"
+    staged_ap_elf = staged_root / f"{target}_ap" / "app.elf"
+    staged_cp_elf = staged_root / target / "app.elf"
+    identity_file = out_dir / "build_identity.json"
+    has_staged_pkg = (staged_pkg / "all-app.bin").is_file() and (staged_pkg / "app_pack.rbl").is_file()
+    if not has_staged_pkg and not identity_file.is_file():
+        raise ValueError(
+            "BK v2 build provenance missing: expected staged .build package outputs or build_identity.json"
+        )
+    if has_staged_pkg:
+        if sha256(staged_pkg / "all-app.bin") != app_digest:
+            raise ValueError("BK v2 all-app.bin does not match staged build output")
+        if sha256(staged_pkg / "app_pack.rbl") != ota_digest:
+            raise ValueError("BK v2 OTA artifact app_pack.rbl does not match staged build output")
+        if staged_ap_elf.is_file() and sha256(staged_ap_elf) != ap_elf_digest:
+            raise ValueError("BK v2 ap.elf does not match staged build output")
+        if staged_cp_elf.is_file() and sha256(staged_cp_elf) != cp_elf_digest:
+            raise ValueError("BK v2 cp.elf does not match staged build output")
+    identity_data = None
+    if identity_file.is_file():
+        identity_data = json.loads(identity_file.read_text(encoding="utf-8"))
+        if (identity_data.get("board_id") != board.id
+                or identity_data.get("product_id", product_id) != product_id
+                or identity_data.get("variant", variant) != variant
+                or identity_data.get("build_sig") != out_sig
+                or identity_data.get("build_profile") != build_profile
+                or identity_data.get("all_app_sha256") != app_digest
+                or identity_data.get("ota_sha256") != ota_digest):
+            raise ValueError("BK v2 build_identity.json does not match packaged board, profile, or OTA image")
+    if build_profile == "release":
+        if build_number == 0 or version.endswith("-dev") or identity_data is None:
+            raise ValueError(
+                "BK v2 release profile requires a non-dev VERSION and verified release build_identity.json"
+            )
 
     full_version = version if build_number == 0 else f"{version}+build.{build_number}"
     flash_name = f"{board.id}-{full_version}-all-app.bin"
     ota_name = f"{board.id}-{full_version}-ota.bin"
-    ota_digest = sha256(ota_image)
     existing = output_dir / ota_name
     if existing.exists() and sha256(existing) != ota_digest:
         raise ValueError("versioned OTA file already exists with different contents")
@@ -114,10 +221,11 @@ def _package_beken_v2(root: Path, board: Board, output_dir: Path,
             "schema_version": 1,
             "board_schema_version": 2,
             "board_id": board.id,
-            "product_id": product_path.parent.name,
+            "product_id": product_id,
             "project_version": full_version,
             "firmware_version": version,
             "build_id": str(build_number),
+            "build_sig": out_sig,
             "build_profile": build_profile,
             "variant": variant,
             "purpose": "",
@@ -134,7 +242,7 @@ def _package_beken_v2(root: Path, board: Board, output_dir: Path,
             "application": {
                 "path": flash_name,
                 "size_bytes": application.stat().st_size,
-                "sha256": sha256(application),
+                "sha256": app_digest,
                 "flash_offset": "0x00000000",
             },
             "ota_image": {

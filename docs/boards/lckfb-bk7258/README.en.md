@@ -67,7 +67,7 @@ The official BKFIL screenshots mark controls in red. Ports, paths, and baud rate
 
 Use the BIN SHA-256 in the release notes to verify the download. Back up factory firmware and RF calibration before initial flashing. Preserve calibration, factory-data, and credential partitions during ordinary updates; do not erase the whole chip.
 
-For source builds, flash the `package/all-app.bin` under Building, also at `0x0`.
+For source builds, flash the `out/all-app.bin` under Building, also at `0x0`.
 
 ## First use
 
@@ -119,8 +119,7 @@ All audio is mono; uplink packets are 20 ms.
 | H5 live video | Camera → browser | H.264 | Target 640×480 / 20 fps |
 | WeChat video uplink | Camera → phone, stream 1 | H.264 | Target 320×240 / 15 fps |
 
-The GC0308 scales its full 640×480 field of view to 320×240. The WeChat profile reports 4:3 and `object_fit=contain`.
-H5 reports a 90° clockwise rotation, and WeChat VoIP reports 0°.
+The GC0308 scales its full 640×480 field of view to 320×240. In 3.0, `boards/lckfb/bk7258/board.json` declares the physical 90° clockwise sensor mounting (`rotation=1`), which HAL propagates uniformly to H5 live view, device calls, and WeChat VoIP; verify WeChat video orientation during on-board regression.
 
 WeChat video calls send the device camera feed after connecting and carry bidirectional audio.
 
@@ -216,7 +215,7 @@ A new screen requires registered resolution, orientation, and layout, plus font,
 ### Recommended workflow
 
 1. Identify product rules, BK platform adaptation, or board hardware as the proper layer.
-2. Add a failing regression in `product/tests/` or through an AP public interface before changing behavior.
+2. Add a failing host regression test under `core/`, `hal/`, or `tools/tests/` before changing behavior.
 3. Keep pin, bus, DMA, clock, power, and device-initialization changes in board/platform code; check `probe-report.hardware.json` and measurements.
 4. Before UI, button, or flow changes, read [`PRODUCT_INTERACTION_PROFILES.md` (Chinese)](../../product/PRODUCT_INTERACTION_PROFILES.md). Room-assignment triggers follow its room-refresh section.
 5. Run the checks and builds under Testing. Peripheral and media changes also require hardware validation; build success is insufficient.
@@ -264,7 +263,7 @@ ap_cmd help
 
 ## Validation status and limitations
 
-H5 live view/two-way audio, AI, and WeChat have hardware usage records limited to their firmware and tested scope. Build.70 logs confirm automatic setup-page opening on iPhone. See [Validation (Chinese)](VALIDATION.md) for new image identities and scope.
+H5 live view/two-way audio, AI, and WeChat have historical hardware usage records limited to their firmware and tested scope. See [Validation (Chinese)](VALIDATION.md) for historical image identities and scope.
 
 TODO: complete per-image acceptance, long-run duration, Flash JEDEC identification, PCB revision, and board photos. OTA, weak-network recovery, double-talk AEC, and long-duration group intercom need dedicated validation.
 
