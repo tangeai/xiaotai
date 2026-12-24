@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import subprocess
 from pathlib import Path
 import sys
@@ -14,6 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import github_guardrails as gates  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
+BK_LIBRARY = "platforms/beken/third_party/tirtc/lib/libTiRTC.a"
+SOURCES = "net/rtc/sources.json"
 
 
 class ProtectedPathTests(unittest.TestCase):
@@ -167,9 +171,27 @@ class HygieneTests(unittest.TestCase):
         findings = gates.scan_binary_path("tools/payload.bin", tracked=False)
         self.assertTrue(findings)
 
-    def test_known_vendor_library_is_allowed(self):
-        path = "platforms/esp-idf/third_party/tirtc/esp32s3/lib/libTiRTC.a"
-        self.assertEqual(gates.scan_binary_path(path, tracked=True), [])
+    def test_registered_paths_require_actual_contents(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            esp = REPO / "platforms/esp-idf/third_party/tirtc"
+            for manifest in [REPO / SOURCES, *esp.rglob("SHA256SUMS.txt")]:
+                dst = root / manifest.relative_to(REPO)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes(manifest.read_bytes())
+            for name in gates.REGISTERED_LIBRARIES:
+                with self.subTest(path=name):
+                    path = root / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(b"untrusted")
+                    self.assertIn("SHA-256 与登记值不符", gates.scan_paths(root, [name])[0])
+                    self.assertTrue(gates.scan_binary_path(name, tracked=True))
+
+    def test_tar_suffix_only_matches_the_basename(self):
+        for path in ("x.tar", "x.TAR.ZST", "file.tar.lz", "a.tar.custom.2"):
+            self.assertTrue(gates.scan_binary_path(path, tracked=False), path)
+        for path in ("x.target", "tar.txt", "x.tar.src/README.md"):
+            self.assertEqual(gates.scan_binary_path(path, tracked=False), [], path)
 
     def test_repository_tree_currently_passes_hygiene(self):
         findings = gates.scan_repository(REPO)
@@ -222,19 +244,51 @@ class HistoryTests(unittest.TestCase):
         self.assertIn("524289", result.stderr)
         self.assertNotIn("legacy.c", result.stderr)
 
-    def test_exact_limits_and_registered_library(self):
+    def test_registered_library_cannot_be_replaced_then_restored(self):
+        manifest = json.loads((REPO / SOURCES).read_text())
+        source = next(item for item in manifest["vendored"]
+                      if item["origin_path"] == "platforms/beken/third_party/tirtc")
+        real = (REPO / BK_LIBRARY).read_bytes()
+        self.assertEqual(hashlib.sha256(real).hexdigest(), source["files"]["lib/libTiRTC.a"])
+        registry = self.root / SOURCES
+        registry.parent.mkdir(parents=True)
+        registry.write_text(json.dumps(manifest))
+        base = self.commit({})
+        library = self.root / BK_LIBRARY
+        library.parent.mkdir(parents=True)
+        library.write_bytes(real)
+        valid = self.commit({})
+        result = self.check(base)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        bad = self.commit({BK_LIBRARY: 8 * 1024 * 1024})
+        source["files"]["lib/libTiRTC.a"] = hashlib.sha256(b"x").hexdigest()
+        registry.write_text(json.dumps(manifest))
+        forged = self.commit({BK_LIBRARY: 1})
+        registry.write_bytes((REPO / SOURCES).read_bytes())
+        library.write_bytes(real)
+        restored = self.commit({})
+        result = self.check(base)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        for commit in (bad, forged):
+            self.assertIn(commit[:12] + " " + BK_LIBRARY + ":", result.stderr)
+        for commit in (valid, restored):
+            self.assertNotIn(commit[:12], result.stderr)
+        self.assertIn("SHA-256", result.stderr)
+
+    def test_exact_limits_and_doc_images(self):
         self.commit({"code.c": 524288, "docs/guide/image.PNG": 2097152,
-                     "docs/images/diagram.svg": 524289,
-                     "platforms/beken/third_party/tirtc/lib/libTiRTC.a": 524289})
+                     "docs/images/diagram.svg": 524289, "docs/x.JPEG": 2097152,
+                     "docs/guide/recording.gif": 2097152})
         result = self.check()
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_no_extension_or_directory_wide_exemptions(self):
         paths = {"docs/guide/x.webp": 2097153, "elsewhere/x.png": 524289,
                  "docs/images/x.zip": 1, "docs/images/x.dat": 524289,
-                 "other/libTiRTC.a": 1}
+                 "docs/x.jpeg": 2097153, "docs/y.GIF": 2097153,
+                 "other/x.jpeg": 524289, "other/y.gif": 524289, "other/libTiRTC.a": 1}
         paths.update({"file." + ext: 1 for ext in
-                      "zip tar tar.gz tgz tar.xz tar.bz2 7z rar elf bin o obj so dylib dll exe a".split()})
+                      "zip tar tar.gz tgz tar.xz tar.bz2 tar.zst tar.lz 7z rar elf bin o obj so dylib dll exe a".split()})
         bad = self.commit(paths)
         self.commit(dict.fromkeys(paths))
         result = self.check()
@@ -362,7 +416,9 @@ class RepositoryGateTests(unittest.TestCase):
         for name in ("host-tests", "gates-3.0", "gates-shared", "protected-paths", "reject-main-pr"):
             with self.subTest(workflow=name):
                 text = (workflows / (name + ".yml")).read_text()
-                self.assertIn("group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}", text)
+                fallback = "github.run_id" if name in ("host-tests", "gates-3.0", "gates-shared") else "github.ref"
+                group = "group: ${{ github.workflow }}-${{ github.event.pull_request.number || " + fallback + " }}"
+                self.assertIn(group, text)
                 self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", text)
 
     def test_hygiene_ci_checks_full_history_against_event_base(self):

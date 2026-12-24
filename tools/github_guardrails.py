@@ -9,10 +9,13 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import BinaryIO, Callable
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -64,18 +67,24 @@ PROTECTED_GLOBS = (
 
 BINARY_SUFFIXES = (
     ".a", ".so", ".lib", ".dll", ".dylib", ".o", ".obj", ".bin", ".exe", ".elf", ".pyc",
-    ".zip", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".7z", ".rar",
+    ".zip", ".tar", ".tgz", ".7z", ".rar",
 )
 
-# 仓库里已经随第三方组件或 2.x 存量入库、且另有来源与哈希核对的库。
-ALLOWED_BINARIES = frozenset({
-    "firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/components/espressif__esp_h264/sw/libs/esp32p4/libopenh264.a",
-    "firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/components/espressif__esp_h264/sw/libs/esp32p4/libtinyh264.a",
-    "firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/components/espressif__esp_h264/sw/libs/esp32s3/libopenh264.a",
-    "firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/components/espressif__esp_h264/sw/libs/esp32s3/libtinyh264.a",
-    "firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/components/espressif__esp_h264/sw/libs/esp32s31/libopenh264.a",
-    "firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/components/espressif__esp_h264/sw/libs/esp32s31/libtinyh264.a",
-    "platforms/beken/third_party/tirtc/lib/libTiRTC.a",
+# 这六个存量库没有独立的摘要清单，固定 3.0 基线 a995c0d7 的逐文件 SHA-256。
+H264_ROOT = ("firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/components/"
+             "espressif__esp_h264/sw/libs/")
+H264_SHA256 = {
+    H264_ROOT + "esp32p4/libopenh264.a": "b4dee17a1f3ff380b4281644da5dd952b27568e13c1dd5a1751c51aba102de0e",
+    H264_ROOT + "esp32p4/libtinyh264.a": "c16f0110665889b2477fabb151ad3631833be47a846c0d6cc7f284cce235ff1e",
+    H264_ROOT + "esp32s3/libopenh264.a": "4c1dc3dcc7da9e8e8db22c8fc7ac1bce26bb9ba6f7419612bed96c69b4f7fb38",
+    H264_ROOT + "esp32s3/libtinyh264.a": "575e7de26c03ada3f1fa29ba64e66a6682cf09b45012d92c027285b86c2a6ed8",
+    H264_ROOT + "esp32s31/libopenh264.a": "4eaf49840db2d214e7ab1900bbd39ab54c571cd31bd513068365350f642d6c28",
+    H264_ROOT + "esp32s31/libtinyh264.a": "189401a880cadee0080ca7621ddc1fd5a0ed7e2501b8e367b782fbdf1f61b761",
+}
+BK_LIBRARY = "platforms/beken/third_party/tirtc/lib/libTiRTC.a"
+REGISTERED_LIBRARIES = frozenset({
+    *H264_SHA256,
+    BK_LIBRARY,
     "platforms/esp-idf/third_party/tirtc/esp32p4/rev-ge3-idf6.1.1/lib/libTiRTC.a",
     "platforms/esp-idf/third_party/tirtc/esp32p4/rev-lt3-idf6.1.1/lib/libTiRTC.a",
     "platforms/esp-idf/third_party/tirtc/esp32s3/lib/libTiRTC.a",
@@ -154,12 +163,43 @@ def scan_text(path: str, text: str) -> list[str]:
 
 def scan_binary_path(path: str, *, tracked: bool) -> list[str]:
     name = normalize(path)
-    if not name.lower().endswith(BINARY_SUFFIXES):
-        return []
-    if path in ALLOWED_BINARIES:
+    filename = name.rsplit("/", 1)[-1].lower()
+    if not filename.endswith(BINARY_SUFFIXES) and ".tar." not in filename:
         return []
     state = "已跟踪" if tracked else "新增"
     return [f"{name}: {state}的二进制文件未登记允许清单"]
+
+
+def library_sha256(path: str, read_text: Callable[[str], str]) -> str:
+    """仅接受指定路径的唯一登记值。由调用方选择工作树或受信基线作为清单来源。"""
+    if path in H264_SHA256:
+        return H264_SHA256[path]
+    if path not in REGISTERED_LIBRARIES:
+        raise ValueError("未登记的静态库")
+    directory = path.removesuffix("/lib/libTiRTC.a")
+    if path == BK_LIBRARY:
+        sources = json.loads(read_text("net/rtc/sources.json"))
+        matches = [entry["files"]["lib/libTiRTC.a"] for entry in sources["vendored"]
+                   if entry["origin_path"] == directory]
+    else:
+        sums = read_text(directory + "/SHA256SUMS.txt")
+        matches = re.findall(r"(?m)^([0-9a-f]{64})[ \t]+lib/libTiRTC\.a$", sums)
+    if len(matches) != 1 or not re.fullmatch("[0-9a-f]{64}", matches[0]):
+        raise ValueError("静态库摘要缺失、重复或格式不正确")
+    return matches[0]
+
+
+def scan_library(path: str, content: BinaryIO, read_text: Callable[[str], str]) -> list[str]:
+    digest = hashlib.sha256()
+    for chunk in iter(lambda: content.read(1024 * 1024), b""):
+        digest.update(chunk)
+    try:
+        expected = library_sha256(path, read_text)
+    except (OSError, KeyError, ValueError, TypeError, subprocess.CalledProcessError):
+        return [f"{path}: 无法核对登记的 SHA-256"]
+    if digest.hexdigest() != expected:
+        return [f"{path}: 静态库 SHA-256 与登记值不符"]
+    return []
 
 
 def _read_text(path: Path) -> str | None:
@@ -177,6 +217,10 @@ def scan_paths(root: Path, paths: list[str]) -> list[str]:
     for rel in paths:
         name = normalize(rel)
         full = root / name
+        if rel in REGISTERED_LIBRARIES and full.is_file() and not full.is_symlink():
+            with full.open("rb") as content:
+                findings.extend(scan_library(rel, content, lambda p: (root / p).read_text(encoding="utf-8")))
+            continue
         findings.extend(scan_binary_path(name, tracked=True))
         if not full.is_file():
             continue

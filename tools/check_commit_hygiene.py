@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import subprocess
 import sys
+from functools import lru_cache
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -14,10 +15,18 @@ import github_guardrails as gates  # noqa: E402
 
 FILE_LIMIT = 512 * 1024
 DOC_IMAGE_LIMIT = 2 * 1024 * 1024
+DOC_IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg")
 
 
 def scan_history(root: Path, base: str) -> list[str]:
     """逐笔检查 base..HEAD。合并提交只查相对所有父提交都变更的路径。"""
+    # 只信任基线的来源清单，避免中间提交同时替换库与登记值后再恢复。
+    @lru_cache(maxsize=None)
+    def baseline_text(path: str) -> str:
+        return subprocess.check_output(
+            ["git", "cat-file", "blob", f"{base}:{path}"], cwd=root, encoding="utf-8",
+        )
+
     findings = []
     commits = subprocess.check_output(
         ["git", "rev-list", "--reverse", f"{base}..HEAD", "--"], cwd=root, text=True,
@@ -47,11 +56,17 @@ def scan_history(root: Path, base: str) -> list[str]:
             ["git", "cat-file", "--batch-check=%(objectsize)"], cwd=root,
             input=b"".join(oid + b"\n" for oid, _ in blobs),
         ).splitlines()
-        for (_, path), size in zip(blobs, sizes):
-            if path in gates.ALLOWED_BINARIES:
+        for (oid, path), size in zip(blobs, sizes):
+            if path in gates.REGISTERED_LIBRARIES:
+                cmd = ["git", "cat-file", "blob", oid.decode("ascii")]
+                with subprocess.Popen(cmd, cwd=root, stdout=subprocess.PIPE) as proc:
+                    errors = gates.scan_library(path, proc.stdout, baseline_text)
+                    if proc.wait():
+                        raise subprocess.CalledProcessError(proc.returncode, cmd)
+                findings.extend(f"{commit[:12]} {item}" for item in errors)
                 continue
             errors = gates.scan_binary_path(path, tracked=False)
-            image = path.startswith("docs/") and path.lower().endswith((".png", ".jpg", ".webp", ".svg"))
+            image = path.startswith("docs/") and path.lower().endswith(DOC_IMAGE_SUFFIXES)
             limit = DOC_IMAGE_LIMIT if image else FILE_LIMIT
             if int(size) > limit:
                 errors.append(f"{path}: {int(size)} 字节，超过 {limit} 字节上限")
