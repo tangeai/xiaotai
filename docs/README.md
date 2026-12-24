@@ -22,7 +22,8 @@
 ## 开发与维护
 
 - [架构与二次开发](../ARCHITECTURE.md)：产品分层、会话与媒体生命周期、目录边界。
-- [小钛 AI 设备框架 · 架构需求与评审](framework/architecture/README.md)：以 [架构产品需求文档 v2.1](framework/architecture/prd-framework-architecture.md) 为小钛架构唯一基准，含 3.0 阶段评审、架构深度评估与主人决策记录。
+- [开发板能力声明与显示/交互对接指南](framework/board-capability-and-display-guide.md)提供六类板卡的清单片段和配置校验步骤。
+- [小钛 AI 设备框架 · 架构需求与评审](framework/architecture/README.md)：以 [架构产品需求文档 v2.1](framework/architecture/prd-framework-architecture.md) 为小钛架构唯一基准，含 3.0 阶段评审、架构深度评估与架构决策记录。
 - [协作规则入口](../AGENTS.md)：所有 AI 开发工具打开本仓库时先读的规则；架构决策见 [ADR](adr/README.md)。
 - [架构与协作方式](collaboration.md)：七层架构、需求流程、issue 分类、分工、分支与发布。
 - [统一发行规则](development/release-policy.md)：版本时间线、BIN 命名与发布门槛。

@@ -42,6 +42,7 @@ python3 tools/check_port_contract.py --json
 
 - 已有型号的控制面驱动直接复用，不按芯片复制。
 - 新器件按 [new-peripheral-driver](../../skills/new-peripheral-driver/SKILL.md) 新增驱动。
+- 按[开发板能力声明与显示/交互对接指南](board-capability-and-display-guide.md)核对屏幕、触摸和按键，再选择产品配置。
 - `board.json` 只写硬件事实。
 
 ### 4. 本地核对
