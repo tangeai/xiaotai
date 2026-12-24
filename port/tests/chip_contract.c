@@ -5,6 +5,7 @@
 #include "xiaotai/port/spi.h"
 #include "xiaotai/port/gpio.h"
 #include "xiaotai/port/pwm.h"
+#include "xiaotai/port/dsi.h"
 #include "xiaotai/port/pcm.h"
 #include "xiaotai/port/display.h"
 #include "xiaotai/port/camera.h"
@@ -31,6 +32,8 @@ TABLE(i2c, 3);
 TABLE(spi, 3);
 TABLE(gpio, 8);
 TABLE(pwm, 3);
+TABLE(dsi, 3);
+CHECK_LAYOUT(XIAOTAI_CHIP_DSI == 20U && XIAOTAI_DSI_API_VERSION_MAJOR == 1U, "DSI v1");
 TABLE(stream, 7);
 TABLE(pcm, 7);
 TABLE(camera, 7);
@@ -415,16 +418,37 @@ static xiaotai_err_t unwatch(xiaotai_audio_watch_t *handle, uint32_t timeout_ms)
     return XIAOTAI_ERR_NOT_SUPPORTED;
 }
 
+static xiaotai_err_t dsi_open(uint32_t endpoint, xiaotai_dsi_t **out)
+{
+    (void)endpoint; (void)out;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+
+static xiaotai_err_t dsi_write(xiaotai_dsi_t *bus, uint8_t command, const uint8_t *params,
+                               uint32_t bytes, uint32_t timeout_ms)
+{
+    (void)bus; (void)command; (void)params; (void)bytes; (void)timeout_ms;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+
+static xiaotai_err_t dsi_close(xiaotai_dsi_t *bus)
+{
+    (void)bus;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+
 static int test_optional_caps(void)
 {
     xiaotai_ble_provision_ops_t ble = {ble_open, ble_receive, ble_reply, ble_close};
     xiaotai_kws_ops_t kws = {kws_start, kws_stop};
     xiaotai_audio_ready_ops_t ready = {snapshot, watch, unwatch};
+    xiaotai_dsi_ops_t dsi = {dsi_open, dsi_write, dsi_close};
     xiaotai_chip_cap_t caps[] = {
         {sizeof(xiaotai_chip_cap_t), XIAOTAI_CHIP_BLE_PROVISION, 1, 0, 0, 0, 1, sizeof(ble), &ble},
         {sizeof(xiaotai_chip_cap_t), XIAOTAI_CHIP_KWS, 1, 0, 0, 0, 1, sizeof(kws), &kws},
         {sizeof(xiaotai_chip_cap_t), XIAOTAI_CHIP_AUDIO_READY, 1, 0, 0,
-         XIAOTAI_AUDIO_READY_CAPTURE, 1, sizeof(ready), &ready}
+         XIAOTAI_AUDIO_READY_CAPTURE, 1, sizeof(ready), &ready},
+        {sizeof(xiaotai_chip_cap_t), XIAOTAI_CHIP_DSI, 1, 0, 0, 0, 64, sizeof(dsi), &dsi}
     };
     for (unsigned i = 0; i < sizeof(caps) / sizeof(caps[0]); ++i) {
         xiaotai_chip_cap_t cap = caps[i];
@@ -436,6 +460,8 @@ static int test_optional_caps(void)
         --cap.ops_size;
         REQUIRE(chip_check_cap(&cap, cap.id, 0) == XIAOTAI_ERR_INVALID_SIZE);
     }
+    dsi.write_dcs = NULL;
+    REQUIRE(chip_check_cap(&caps[3], caps[3].id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
     ble.reply = NULL;
     kws.stop = NULL;
     caps[2].features = 0;
