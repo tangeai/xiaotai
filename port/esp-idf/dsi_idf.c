@@ -36,6 +36,7 @@ struct xiaotai_dsi {
 struct xiaotai_job {
     uint32_t endpoint;
     xiaotai_err_t draw_err;
+    bool dma_pending; /* true while hardware DMA may still read caller pixels */
     bool active;
 };
 
@@ -52,6 +53,7 @@ typedef struct {
     bool claimed;
     bool open;
     bool disp_open;
+    bool dma2d_enabled;
     bus_dsi_route_t route;
 
     xiaotai_mutex_t lock;
@@ -367,6 +369,7 @@ static xiaotai_err_t disp_open(const xiaotai_stream_config_t *cfg, xiaotai_strea
         },
     };
     esp_lcd_panel_handle_t panel = NULL;
+    bool dma2d_enabled = false;
     esp_err_t err = esp_lcd_new_panel_dpi(dsi_bus, &dpi_cfg, &panel);
     if (err == ESP_OK) {
         const esp_lcd_dpi_panel_event_callbacks_t cbs = {
@@ -375,10 +378,20 @@ static xiaotai_err_t disp_open(const xiaotai_stream_config_t *cfg, xiaotai_strea
         err = esp_lcd_dpi_panel_register_event_callbacks(panel, &cbs, slot);
     }
     if (err == ESP_OK) {
-        (void)esp_lcd_dpi_panel_enable_dma2d(panel);
+        esp_err_t dma2d_err = esp_lcd_dpi_panel_enable_dma2d(panel);
+        if (dma2d_err == ESP_OK) {
+            dma2d_enabled = true;
+        } else if (dma2d_err != ESP_ERR_NOT_SUPPORTED) {
+            err = dma2d_err;
+        }
+    }
+    if (err == ESP_OK) {
         err = esp_lcd_panel_init(panel);
     }
     if (err != ESP_OK) {
+        /* ESP-IDF v6.1.1 esp_lcd_panel_dpi.c refuses esp_lcd_panel_del() while
+         * DMA2D is still enabled; disable DMA2D before deleting the panel. */
+        if (panel && dma2d_enabled) (void)esp_lcd_dpi_panel_disable_dma2d(panel);
         if (panel) (void)esp_lcd_panel_del(panel);
         if (slot->done_sem) {
             vSemaphoreDelete(slot->done_sem);
@@ -392,6 +405,7 @@ static xiaotai_err_t disp_open(const xiaotai_stream_config_t *cfg, xiaotai_strea
     }
 
     slot->dpi_panel = panel;
+    slot->dma2d_enabled = dma2d_enabled;
     slot->stream_handle = (struct xiaotai_stream){
         .endpoint = cfg->endpoint,
         .mode = cfg->mode,
@@ -399,7 +413,12 @@ static xiaotai_err_t disp_open(const xiaotai_stream_config_t *cfg, xiaotai_strea
         .height = cfg->height,
         .closing = false,
     };
-    slot->job_slot = (struct xiaotai_job){.endpoint = cfg->endpoint, .draw_err = XIAOTAI_OK, .active = false};
+    slot->job_slot = (struct xiaotai_job){
+        .endpoint = cfg->endpoint,
+        .draw_err = XIAOTAI_OK,
+        .dma_pending = false,
+        .active = false,
+    };
 
     *alignment = 4u;
     *out = &slot->stream_handle;
@@ -431,12 +450,16 @@ static xiaotai_err_t disp_submit(xiaotai_stream_t *stream, const uint8_t *input,
     const uint64_t row_bytes = (uint64_t)info->width * 2ULL;
     const uint64_t stride = info->stride != 0u ? (uint64_t)info->stride : row_bytes;
     if (stride < row_bytes) return XIAOTAI_ERR_INVALID_ARG;
-    const uint64_t min_src = ((uint64_t)info->height - 1ULL) * stride + row_bytes;
-    if (info->bytes == 0u || (uint64_t)info->bytes < min_src ||
-        info->bytes > info->capacity || info->capacity > DSI_DISPLAY_MAX_BYTES)
+    if (stride > (uint64_t)DSI_DISPLAY_MAX_BYTES / (uint64_t)info->height)
+        return XIAOTAI_ERR_INVALID_SIZE;
+    const uint64_t expected_bytes = stride * (uint64_t)info->height;
+    if (info->capacity == 0u || info->capacity > DSI_DISPLAY_MAX_BYTES ||
+        info->bytes == 0u || info->bytes > info->capacity ||
+        (uint64_t)info->bytes != expected_bytes)
         return XIAOTAI_ERR_INVALID_SIZE;
 
     xiaotai_err_t draw_err = XIAOTAI_OK;
+    bool dma_pending = false;
     if (stride == row_bytes) {
         (void)xSemaphoreTake(slot->done_sem, 0);
         esp_err_t e = esp_lcd_panel_draw_bitmap(slot->dpi_panel,
@@ -444,9 +467,16 @@ static xiaotai_err_t disp_submit(xiaotai_stream_t *stream, const uint8_t *input,
                                                 (int)(info->x + info->width),
                                                 (int)(info->y + info->height),
                                                 input);
-        draw_err = map_esp_err(e);
+        if (e == ESP_OK) {
+            dma_pending = true;
+        } else {
+            draw_err = map_esp_err(e);
+        }
     } else {
-        /* Zero-allocation row-by-row copy when caller provides a padded stride. */
+        /* Zero-allocation row-by-row copy when caller provides a padded stride.
+         * If an intermediate row times out before on_color_trans_done fires,
+         * keep dma_pending = true so wait()/cancel() MUST still drain the
+         * in-flight DMA before the caller's pixel buffer is released. */
         for (uint32_t row = 0u; row < info->height; ++row) {
             (void)xSemaphoreTake(slot->done_sem, 0);
             esp_err_t e = esp_lcd_panel_draw_bitmap(slot->dpi_panel,
@@ -458,10 +488,13 @@ static xiaotai_err_t disp_submit(xiaotai_stream_t *stream, const uint8_t *input,
                 draw_err = map_esp_err(e);
                 break;
             }
-            if (row + 1u < info->height &&
-                xSemaphoreTake(slot->done_sem, ms_to_ticks(DSI_ROW_WAIT_MS)) != pdTRUE) {
-                draw_err = XIAOTAI_ERR_TIMEOUT;
-                break;
+            dma_pending = true;
+            if (row + 1u < info->height) {
+                if (xSemaphoreTake(slot->done_sem, ms_to_ticks(DSI_ROW_WAIT_MS)) != pdTRUE) {
+                    draw_err = XIAOTAI_ERR_TIMEOUT;
+                    break;
+                }
+                dma_pending = false;
             }
         }
     }
@@ -469,6 +502,7 @@ static xiaotai_err_t disp_submit(xiaotai_stream_t *stream, const uint8_t *input,
     slot->job_slot = (struct xiaotai_job){
         .endpoint = stream->endpoint,
         .draw_err = draw_err,
+        .dma_pending = dma_pending,
         .active = true,
     };
     *job = &slot->job_slot;
@@ -483,9 +517,10 @@ static xiaotai_err_t disp_wait(xiaotai_job_t *job, uint32_t timeout_ms,
     dsi_slot_t *slot = &s_slots[job->endpoint];
     if (!job->active || job != &slot->job_slot) return XIAOTAI_ERR_INVALID_STATE;
 
-    if (job->draw_err == XIAOTAI_OK) {
+    if (job->dma_pending) {
         if (xSemaphoreTake(slot->done_sem, ms_to_ticks(timeout_ms)) != pdTRUE)
             return XIAOTAI_ERR_TIMEOUT;
+        job->dma_pending = false;
     }
     *result = job->draw_err;
     *produced = 0u;
@@ -498,9 +533,11 @@ static xiaotai_err_t disp_cancel(xiaotai_job_t *job, uint32_t timeout_ms)
     if (!job || job->endpoint >= DSI_ENDPOINTS) return XIAOTAI_ERR_INVALID_ARG;
     dsi_slot_t *slot = &s_slots[job->endpoint];
     if (!job->active || job != &slot->job_slot) return XIAOTAI_ERR_INVALID_STATE;
-    if (job->draw_err == XIAOTAI_OK) {
+
+    if (job->dma_pending) {
         if (xSemaphoreTake(slot->done_sem, ms_to_ticks(timeout_ms)) != pdTRUE)
             return XIAOTAI_ERR_TIMEOUT;
+        job->dma_pending = false;
     }
     job->active = false;
     return XIAOTAI_OK;
@@ -515,6 +552,11 @@ static xiaotai_err_t disp_close(xiaotai_stream_t *stream, uint32_t timeout_ms)
     stream->closing = true;
     if (slot->job_slot.active) return XIAOTAI_ERR_BUSY;
 
+    if (slot->dpi_panel && slot->dma2d_enabled) {
+        esp_err_t de = esp_lcd_dpi_panel_disable_dma2d(slot->dpi_panel);
+        if (de != ESP_OK) return map_esp_err(de);
+        slot->dma2d_enabled = false;
+    }
     esp_err_t e = slot->dpi_panel ? esp_lcd_panel_del(slot->dpi_panel) : ESP_OK;
     if (e != ESP_OK) return map_esp_err(e);
     slot->dpi_panel = NULL;

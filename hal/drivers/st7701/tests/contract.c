@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 /* Pure C11 L6 contract tests for hal/drivers/st7701/st7701.c:
  * hardware reset & vendor DCS init sequence, SLPOUT >=120 ms, DISPON,
- * 480x800 + 0/90/180/270 deg logical geometry, anti-white-screen backlight gate,
- * active-low/active-high PWM & off->on recovery, sleep/wake, reentry BUSY,
- * fault rollback at every stage, and 0 bare heap allocations. */
+ * 480x800 + 0/90/180/270 deg logical geometry, first-frame backlight gate,
+ * active-low & active-high PWM/GPIO polarity without flash/rollback-on,
+ * off->on recovery, sleep/wake, reentry BUSY, fault rollback at every stage,
+ * and 0 bare heap allocations. */
 #include "../st7701.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai_mem_host.h"
@@ -38,6 +39,10 @@ static struct {
     unsigned calls;
     unsigned fail_at;
     int dsi_live, rst_live, bl_gpio_live, pwm_live;
+    /* Simulated physical electrical level on backlight pin 26:
+     * -1 = reset/hi-z, 0 = driven LOW, 1 = driven HIGH, 2 = active PWM. */
+    int bl_pin_level;
+    bool bl_ever_lit;
     bool allow_light_on;
     bool active_low;
     bool check_reentry;
@@ -45,6 +50,16 @@ static struct {
     uint32_t pwm_limit;
     bool hide_dsi, hide_gpio, hide_pwm;
 } m;
+
+static void check_backlight_level(int level)
+{
+    m.bl_pin_level = level;
+    bool lit = (level == 2) || (m.active_low ? (level == 0) : (level == 1));
+    if (lit) {
+        m.bl_ever_lit = true;
+        assert(m.allow_light_on);
+    }
+}
 
 static int record(ev_kind_t kind, uint32_t a, uint32_t b)
 {
@@ -90,10 +105,12 @@ static xiaotai_err_t mock_gpio_open(uint32_t pin, uint32_t dir, uint32_t initial
     assert(dir == XIAOTAI_GPIO_OUTPUT);
     int e = record(EV_GPIO_OPEN, pin, initial);
     if (e) return e;
-    if (pin == 27) {
+    if (pin == 27u) {
         ++m.rst_live;
         *out = (xiaotai_gpio_t *)&s_rst_tok;
     } else {
+        assert(m.pwm_live == 0); /* pin cannot be owned by PWM and GPIO simultaneously */
+        check_backlight_level(initial ? 1 : 0);
         ++m.bl_gpio_live;
         *out = (xiaotai_gpio_t *)&s_bl_gpio_tok;
     }
@@ -104,7 +121,7 @@ static xiaotai_err_t mock_gpio_write(xiaotai_gpio_t *p, uint32_t level, uint32_t
 {
     (void)timeout_ms;
     uint32_t id = p == (xiaotai_gpio_t *)&s_rst_tok ? 27u : 26u;
-    if (id == 26u && !m.allow_light_on) assert(level == (m.active_low ? 1u : 0u));
+    if (id == 26u) check_backlight_level(level ? 1 : 0);
     return record(EV_GPIO_WRITE, id, level);
 }
 
@@ -116,10 +133,15 @@ static xiaotai_err_t mock_gpio_read(xiaotai_gpio_t *p, uint32_t *lvl, uint32_t m
 
 static xiaotai_err_t mock_gpio_close(xiaotai_gpio_t *p)
 {
-    int e = record(EV_GPIO_CLOSE, p == (xiaotai_gpio_t *)&s_rst_tok ? 27u : 26u, 0);
+    uint32_t id = p == (xiaotai_gpio_t *)&s_rst_tok ? 27u : 26u;
+    int e = record(EV_GPIO_CLOSE, id, 0);
     if (!e) {
-        if (p == (xiaotai_gpio_t *)&s_rst_tok) --m.rst_live;
-        else --m.bl_gpio_live;
+        if (id == 27u) {
+            --m.rst_live;
+        } else {
+            --m.bl_gpio_live;
+            m.bl_pin_level = -1; /* models gpio_reset_pin */
+        }
     }
     return e;
 }
@@ -128,6 +150,9 @@ static xiaotai_err_t mock_pwm_open(uint32_t pin, xiaotai_pwm_t **out)
 {
     int e = record(EV_PWM_OPEN, pin, 0);
     if (e) return e;
+    assert(m.bl_gpio_live == 0); /* pin must be released from GPIO before PWM open */
+    /* Mirror port/common/bus.c:439: pwm->open() drives the pin LOW (0). */
+    check_backlight_level(0);
     ++m.pwm_live;
     *out = (xiaotai_pwm_t *)&s_pwm_tok;
     return XIAOTAI_OK;
@@ -137,7 +162,8 @@ static xiaotai_err_t mock_pwm_set(xiaotai_pwm_t *p, uint32_t hz, uint32_t ppm,
                                   uint32_t *ahz, uint32_t *appm)
 {
     assert(p == (xiaotai_pwm_t *)&s_pwm_tok && m.pwm_live == 1);
-    if (!m.allow_light_on) assert(ppm == (m.active_low ? 1000000u : 0u));
+    int lvl = (ppm == 0u) ? 0 : (ppm == 1000000u ? 1 : 2);
+    check_backlight_level(lvl);
     *ahz = hz;
     *appm = ppm;
     return record(EV_PWM_SET, hz, ppm);
@@ -147,7 +173,11 @@ static xiaotai_err_t mock_pwm_close(xiaotai_pwm_t *p)
 {
     assert(p == (xiaotai_pwm_t *)&s_pwm_tok && m.pwm_live > 0);
     int e = record(EV_PWM_CLOSE, 0, 0);
-    if (!e) --m.pwm_live;
+    if (!e) {
+        --m.pwm_live;
+        /* Mirror port/esp-idf/pins_idf.c:263-277: bus_wave_stop drives pin LOW (0). */
+        m.bl_pin_level = 0;
+    }
     return e;
 }
 
@@ -171,6 +201,7 @@ static const xiaotai_chip_cap_t *mock_query(uint32_t id)
 static void reset_mock(bool active_low)
 {
     memset(&m, 0, sizeof(m));
+    m.bl_pin_level = -1;
     m.active_low = active_low;
     m.dsi_limit = 64;
     m.pwm_limit = 40000;
@@ -225,7 +256,7 @@ static void test_validation_and_caps(void)
     assert(m.count == 0);
 }
 
-static void test_timing_rotation_backlight_sleep(void)
+static void test_active_low_timing_gate_and_sleep(void)
 {
     xiaotai_mem_host_clear();
     reset_mock(true);
@@ -234,30 +265,36 @@ static void test_timing_rotation_backlight_sleep(void)
     assert(st7701_driver.open(&s_dev, mock_query, &cfg, 2000) == XIAOTAI_OK);
     /* Zero heap allocation guarantee */
     assert(xiaotai_mem_host_allocations() == 0);
-    assert(m.dsi_live == 1 && m.rst_live == 1 && m.pwm_live == 1 && m.bl_gpio_live == 0);
+    /* Active-low PWM starts in GPIO-HIGH (OFF) so pwm->open() NEVER flashes LOW */
+    assert(m.dsi_live == 1 && m.rst_live == 1 && m.pwm_live == 0 && m.bl_gpio_live == 1);
+    assert(m.bl_pin_level == 1 && !m.bl_ever_lit);
 
     /* Logical dimensions: 480x800 rotated 270 deg -> 800x480 */
     uint16_t lw = 0, lh = 0;
     assert(st7701_logical_size(&s_dev, &lw, &lh) == XIAOTAI_OK && lw == 800 && lh == 480);
 
     /* Verify exact hardware init invariants:
-     * 1. Backlight PWM set OFF (active-low -> 1,000,000 ppm) before DSI/RST wake
+     * 1. Active-low backlight pin opened HIGH (OFF) before DSI/RST wake
      * 2. RST low >=10 ms, RST high >=120 ms before DCS
      * 3. 0x11 SLPOUT followed by >=120 ms before 0x29 DISPON
      */
-    int idx_pwm_off = -1, idx_rst_low = -1, idx_rst_high = -1, idx_first_dcs = -1;
+    int idx_bl_off = -1, idx_rst_low = -1, idx_rst_high = -1, idx_first_dcs = -1;
     int idx_slpout = -1, idx_dispon = -1;
     for (unsigned i = 0; i < m.count; ++i) {
-        if (m.log[i].kind == EV_PWM_SET && m.log[i].b == 1000000u && idx_pwm_off < 0) idx_pwm_off = (int)i;
-        if (m.log[i].kind == EV_GPIO_WRITE && m.log[i].a == 27u && m.log[i].b == 0u && idx_rst_low < 0) idx_rst_low = (int)i;
-        if (m.log[i].kind == EV_GPIO_WRITE && m.log[i].a == 27u && m.log[i].b == 1u && idx_rst_low >= 0 && idx_rst_high < 0) idx_rst_high = (int)i;
+        if (m.log[i].kind == EV_GPIO_OPEN && m.log[i].a == 26u && m.log[i].b == 1u && idx_bl_off < 0)
+            idx_bl_off = (int)i;
+        if (m.log[i].kind == EV_GPIO_WRITE && m.log[i].a == 27u && m.log[i].b == 0u && idx_rst_low < 0)
+            idx_rst_low = (int)i;
+        if (m.log[i].kind == EV_GPIO_WRITE && m.log[i].a == 27u && m.log[i].b == 1u &&
+            idx_rst_low >= 0 && idx_rst_high < 0)
+            idx_rst_high = (int)i;
         if (m.log[i].kind == EV_DSI_DCS) {
             if (idx_first_dcs < 0) idx_first_dcs = (int)i;
             if (m.log[i].a == 0x11u) idx_slpout = (int)i;
             if (m.log[i].a == 0x29u) idx_dispon = (int)i;
         }
     }
-    assert(idx_pwm_off >= 0 && idx_rst_low > idx_pwm_off && idx_rst_high > idx_rst_low);
+    assert(idx_bl_off >= 0 && idx_rst_low > idx_bl_off && idx_rst_high > idx_rst_low);
     assert(idx_first_dcs > idx_rst_high && idx_slpout > idx_first_dcs && idx_dispon > idx_slpout);
     assert(m.log[idx_rst_high].ts_us - m.log[idx_rst_low].ts_us >= 10000);
     assert(m.log[idx_first_dcs].ts_us - m.log[idx_rst_high].ts_us >= 120000);
@@ -266,23 +303,31 @@ static void test_timing_rotation_backlight_sleep(void)
     /* Second open rejected with INVALID_STATE */
     assert(st7701_driver.open(&s_dev, mock_query, &cfg, 1000) == XIAOTAI_ERR_INVALID_STATE);
 
-    /* Backlight boundaries and active-low PWM off->on recovery */
+    /* First-frame gate: backlight > 0% MUST be rejected before frame_ready();
+     * 0% stays allowed and keeps pin HIGH (OFF) without opening PWM. */
+    assert(st7701_set_backlight_percent(&s_dev, 50, 100) == XIAOTAI_ERR_INVALID_STATE);
+    assert(st7701_set_backlight_percent(&s_dev, 0, 100) == XIAOTAI_OK);
+    assert(m.pwm_live == 0 && m.bl_gpio_live == 1 && m.bl_pin_level == 1 && !m.bl_ever_lit);
+
+    /* Backlight boundaries and active-low PWM transition + off->on recovery */
     assert(st7701_set_backlight_percent(&s_dev, 101, 100) == XIAOTAI_ERR_INVALID_ARG);
     m.allow_light_on = true;
     m.count = 0;
     assert(st7701_frame_ready(&s_dev, 80, 100) == XIAOTAI_OK);
-    assert(m.count == 1 && m.log[0].kind == EV_PWM_SET && m.log[0].b == 200000u); /* active_low: 80% -> 200000 ppm */
+    assert(m.bl_gpio_live == 0 && m.pwm_live == 1);
+    assert(m.count == 3 && m.log[0].kind == EV_GPIO_CLOSE && m.log[1].kind == EV_PWM_OPEN &&
+           m.log[2].kind == EV_PWM_SET && m.log[2].b == 200000u); /* active_low: 80% -> 200000 ppm */
 
     m.count = 0;
     assert(st7701_set_backlight_percent(&s_dev, 0, 100) == XIAOTAI_OK);
-    assert(m.count == 1 && m.log[0].kind == EV_PWM_SET && m.log[0].b == 1000000u);
+    assert(m.count == 1 && m.log[0].kind == EV_PWM_SET && m.log[0].b == 1000000u && m.bl_pin_level == 1);
     assert(st7701_set_backlight_percent(&s_dev, 100, 100) == XIAOTAI_OK);
-    assert(m.count == 2 && m.log[1].kind == EV_PWM_SET && m.log[1].b == 0u);
+    assert(m.count == 2 && m.log[1].kind == EV_PWM_SET && m.log[1].b == 0u && m.bl_pin_level == 0);
 
-    /* Sleep turns backlight off -> 0x28 DISPOFF -> 0x10 SLPIN (>=120 ms), wake restores 100% */
+    /* Sleep turns backlight off (1,000,000 ppm = HIGH) -> 0x28 DISPOFF -> 0x10 SLPIN (>=120 ms) */
     m.count = 0;
     assert(st7701_power(&s_dev, false, 1000) == XIAOTAI_OK);
-    assert(m.count == 3 && m.log[0].kind == EV_PWM_SET && m.log[0].b == 1000000u);
+    assert(m.count == 3 && m.log[0].kind == EV_PWM_SET && m.log[0].b == 1000000u && m.bl_pin_level == 1);
     assert(m.log[1].kind == EV_DSI_DCS && m.log[1].a == 0x28u);
     assert(m.log[2].kind == EV_DSI_DCS && m.log[2].a == 0x10u);
     assert(xiaotai_time_us() - m.log[2].ts_us >= 120000);
@@ -294,23 +339,60 @@ static void test_timing_rotation_backlight_sleep(void)
     assert(m.log[1].ts_us - m.log[0].ts_us >= 120000);
     assert(m.log[2].kind == EV_PWM_SET && m.log[2].b == 0u);
 
-    /* Close releases all handles cleanly */
+    /* Close releases all handles cleanly and MUST NOT leave active-low pin driven LOW */
     assert(st7701_close(&s_dev, 1000) == XIAOTAI_OK);
-    assert(m.dsi_live == 0 && m.rst_live == 0 && m.pwm_live == 0);
+    assert(m.dsi_live == 0 && m.rst_live == 0 && m.pwm_live == 0 && m.bl_gpio_live == 0);
+    assert(m.bl_pin_level != 0);
     assert(xiaotai_mem_host_allocations() == 0);
+}
+
+static void test_active_high_pwm_and_rollback(void)
+{
+    reset_mock(false);
+    st7701_config_t cfg = waveshare_cfg();
+    cfg.backlight_active_low = false;
+    cfg.rotation = 90;
+
+    /* Rollback on active-high PWM leaves pin LOW (OFF) with zero leaks */
+    for (unsigned step = 1; step <= 8; ++step) {
+        reset_mock(false);
+        m.fail_at = step;
+        m.check_reentry = false;
+        assert(st7701_driver.open(&s_dev, mock_query, &cfg, 2000) == XIAOTAI_FAIL);
+        assert(m.dsi_live == 0 && m.rst_live == 0 && m.pwm_live == 0 && m.bl_gpio_live == 0);
+        assert(!m.bl_ever_lit);
+    }
+
+    /* Normal active-high PWM lifecycle + first-frame gate */
+    reset_mock(false);
+    assert(st7701_driver.open(&s_dev, mock_query, &cfg, 2000) == XIAOTAI_OK);
+    assert(m.pwm_live == 1 && m.bl_gpio_live == 0 && m.bl_pin_level == 0 && !m.bl_ever_lit);
+    assert(st7701_set_backlight_percent(&s_dev, 40, 100) == XIAOTAI_ERR_INVALID_STATE);
+    assert(st7701_set_backlight_percent(&s_dev, 0, 100) == XIAOTAI_OK && m.bl_pin_level == 0);
+
+    m.allow_light_on = true;
+    m.count = 0;
+    assert(st7701_frame_ready(&s_dev, 75, 100) == XIAOTAI_OK);
+    assert(m.count == 1 && m.log[0].kind == EV_PWM_SET && m.log[0].b == 750000u);
+    assert(st7701_set_backlight_percent(&s_dev, 0, 100) == XIAOTAI_OK && m.bl_pin_level == 0);
+    assert(st7701_set_backlight_percent(&s_dev, 100, 100) == XIAOTAI_OK && m.bl_pin_level == 1);
+    assert(st7701_close(&s_dev, 1000) == XIAOTAI_OK);
+    assert(m.dsi_live == 0 && m.rst_live == 0 && m.pwm_live == 0 && m.bl_pin_level == 0);
 }
 
 static void test_fault_rollback_every_step(void)
 {
     st7701_config_t cfg = waveshare_cfg();
-    /* Inject failure at every step of open(): PWM open, PWM set, GPIO open, DSI open,
-     * RST low/high, mid-DCS, SLPOUT, DISPON — verify 0 leaked handles and clean reopen. */
+    /* Inject failure at every step of active-low open(): GPIO open, RST open,
+     * DSI open, RST low/high, mid-DCS, SLPOUT, DISPON — verify 0 leaked handles
+     * and backlight pin is NEVER driven LOW (ever_lit == false, pin_level != 0). */
     for (unsigned step = 1; step <= 12; ++step) {
         reset_mock(true);
         m.fail_at = step;
         m.check_reentry = false;
         assert(st7701_driver.open(&s_dev, mock_query, &cfg, 2000) == XIAOTAI_FAIL);
         assert(m.dsi_live == 0 && m.rst_live == 0 && m.pwm_live == 0 && m.bl_gpio_live == 0);
+        assert(!m.bl_ever_lit && m.bl_pin_level != 0);
     }
 
     /* Active-high GPIO backlight (backlight_hz == 0) + rotation 0 -> 480x800 */
@@ -323,9 +405,11 @@ static void test_fault_rollback_every_step(void)
     uint16_t lw = 0, lh = 0;
     assert(st7701_logical_size(&s_dev, &lw, &lh) == XIAOTAI_OK && lw == 480 && lh == 800);
     assert(m.rst_live == 0 && m.pwm_live == 0 && m.bl_gpio_live == 1 && m.dsi_live == 1);
+    assert(m.bl_pin_level == 0 && !m.bl_ever_lit);
+    assert(st7701_set_backlight_percent(&s_dev, 50, 100) == XIAOTAI_ERR_INVALID_STATE);
     m.allow_light_on = true;
-    assert(st7701_set_backlight_percent(&s_dev, 50, 100) == XIAOTAI_OK);
-    assert(st7701_set_backlight_percent(&s_dev, 0, 100) == XIAOTAI_OK);
+    assert(st7701_frame_ready(&s_dev, 50, 100) == XIAOTAI_OK && m.bl_pin_level == 1);
+    assert(st7701_set_backlight_percent(&s_dev, 0, 100) == XIAOTAI_OK && m.bl_pin_level == 0);
     assert(st7701_close(&s_dev, 1000) == XIAOTAI_OK);
     assert(m.bl_gpio_live == 0 && m.dsi_live == 0);
 }
@@ -333,7 +417,8 @@ static void test_fault_rollback_every_step(void)
 int main(void)
 {
     test_validation_and_caps();
-    test_timing_rotation_backlight_sleep();
+    test_active_low_timing_gate_and_sleep();
+    test_active_high_pwm_and_rollback();
     test_fault_rollback_every_step();
     puts("hal_st7701: ok");
     return 0;

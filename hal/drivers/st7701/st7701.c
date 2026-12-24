@@ -93,21 +93,61 @@ static xiaotai_err_t write_dcs(st7701_tx_t t, uint8_t cmd, const uint8_t *params
     return err;
 }
 
+/* Switch an active-low backlight from GPIO-HIGH (idle OFF) into PWM mode only
+ * once brightness > 0% is actually requested (after first-frame gate), so
+ * port PWM open() (which starts the pin LOW per port/common/bus.c) never
+ * flashes an active-low backlight during bring-up or failure rollback. */
+static xiaotai_err_t ensure_pwm_mode(st7701_tx_t t)
+{
+    st7701_t *d = t.d;
+    const st7701_config_t *c = &d->cfg;
+    if (d->bl_pwm) return XIAOTAI_OK;
+    if (c->backlight_pin < 0 || c->backlight_hz == 0u) return XIAOTAI_OK;
+    if (d->bl_gpio) {
+        xiaotai_err_t cerr = d->gpio_ops->close(d->bl_gpio);
+        if (cerr != XIAOTAI_OK) return cerr;
+        d->bl_gpio = NULL;
+    }
+    xiaotai_err_t err = d->pwm_ops->open((uint32_t)c->backlight_pin, &d->bl_pwm);
+    if (err != XIAOTAI_OK && c->backlight_active_low && d->gpio_ops) {
+        /* Restore safe HIGH (OFF) level if PWM open failed. */
+        (void)d->gpio_ops->open((uint32_t)c->backlight_pin, XIAOTAI_GPIO_OUTPUT, 1u,
+                                left_ms(t), &d->bl_gpio);
+    }
+    return err;
+}
+
 static xiaotai_err_t apply_backlight(st7701_tx_t t, uint8_t percent)
 {
     st7701_t *d = t.d;
     const st7701_config_t *c = &d->cfg;
     if (expired(t)) return XIAOTAI_ERR_TIMEOUT;
-    if (d->bl_pwm) {
-        uint32_t on_ppm = (uint32_t)percent * 10000u;
-        uint32_t duty = c->backlight_active_low ? (1000000u - on_ppm) : on_ppm;
-        uint32_t ahz = 0, appm = 0;
-        xiaotai_err_t err = d->pwm_ops->set(d->bl_pwm, c->backlight_hz, duty, &ahz, &appm);
-        if (err != XIAOTAI_OK) return err;
-        if (!ahz || appm > 1000000u || (percent == 0u && appm != duty))
-            return XIAOTAI_ERR_INVALID_RESPONSE;
-        return XIAOTAI_OK;
+    if (c->backlight_pin < 0) return XIAOTAI_OK;
+
+    if (c->backlight_hz > 0u) {
+        /* For active-low PWM before first lit frame, bl_gpio holds HIGH (OFF).
+         * Turning OFF while still in GPIO mode keeps it HIGH without touching PWM. */
+        if (percent == 0u && !d->bl_pwm && d->bl_gpio) {
+            uint32_t ms = left_ms(t);
+            if (t.ms && !ms) return XIAOTAI_ERR_TIMEOUT;
+            return d->gpio_ops->write(d->bl_gpio, c->backlight_active_low ? 1u : 0u, ms);
+        }
+        if (percent > 0u && !d->bl_pwm) {
+            xiaotai_err_t err = ensure_pwm_mode(t);
+            if (err != XIAOTAI_OK) return err;
+        }
+        if (d->bl_pwm) {
+            uint32_t on_ppm = (uint32_t)percent * 10000u;
+            uint32_t duty = c->backlight_active_low ? (1000000u - on_ppm) : on_ppm;
+            uint32_t ahz = 0, appm = 0;
+            xiaotai_err_t err = d->pwm_ops->set(d->bl_pwm, c->backlight_hz, duty, &ahz, &appm);
+            if (err != XIAOTAI_OK) return err;
+            if (!ahz || appm > 1000000u || (percent == 0u && appm != duty))
+                return XIAOTAI_ERR_INVALID_RESPONSE;
+            return XIAOTAI_OK;
+        }
     }
+
     if (d->bl_gpio) {
         uint32_t ms = left_ms(t);
         if (t.ms && !ms) return XIAOTAI_ERR_TIMEOUT;
@@ -159,14 +199,27 @@ static xiaotai_err_t release_handles(st7701_t *d)
         if (e == XIAOTAI_OK) d->reset_gpio = NULL;
         else if (first == XIAOTAI_OK) first = e;
     }
+    if (d->bl_pwm) {
+        /* For active-low backlight, port pwm->close() stops the pin LOW
+         * (pins_idf.c bus_wave_stop). Immediately drive HIGH via GPIO and then
+         * release GPIO (gpio_reset_pin) so the pin is never left driven LOW. */
+        xiaotai_err_t e = d->pwm_ops->close(d->bl_pwm);
+        if (e == XIAOTAI_OK) {
+            d->bl_pwm = NULL;
+            if (d->cfg.backlight_active_low && d->cfg.backlight_pin >= 0 && d->gpio_ops) {
+                xiaotai_gpio_t *safe_off = NULL;
+                if (d->gpio_ops->open((uint32_t)d->cfg.backlight_pin, XIAOTAI_GPIO_OUTPUT, 1u,
+                                      0u, &safe_off) == XIAOTAI_OK && safe_off) {
+                    (void)d->gpio_ops->close(safe_off);
+                }
+            }
+        } else if (first == XIAOTAI_OK) {
+            first = e;
+        }
+    }
     if (d->bl_gpio) {
         xiaotai_err_t e = d->gpio_ops->close(d->bl_gpio);
         if (e == XIAOTAI_OK) d->bl_gpio = NULL;
-        else if (first == XIAOTAI_OK) first = e;
-    }
-    if (d->bl_pwm) {
-        xiaotai_err_t e = d->pwm_ops->close(d->bl_pwm);
-        if (e == XIAOTAI_OK) d->bl_pwm = NULL;
         else if (first == XIAOTAI_OK) first = e;
     }
     if (first == XIAOTAI_OK) {
@@ -221,7 +274,7 @@ static xiaotai_err_t st7701_open(st7701_t *d, xiaotai_chip_query_t query,
 
     const bool use_pwm = c->backlight_pin >= 0 && c->backlight_hz > 0u;
     const bool use_bl_gpio = c->backlight_pin >= 0 && c->backlight_hz == 0u;
-    const bool need_gpio = c->reset_pin >= 0 || use_bl_gpio;
+    const bool need_gpio = c->reset_pin >= 0 || use_bl_gpio || (use_pwm && c->backlight_active_low);
 
     const xiaotai_chip_cap_t *dsi_cap = query(XIAOTAI_CHIP_DSI);
     const xiaotai_chip_cap_t *gpio_cap = need_gpio ? query(XIAOTAI_CHIP_GPIO) : NULL;
@@ -252,11 +305,13 @@ static xiaotai_err_t st7701_open(st7701_t *d, xiaotai_chip_query_t query,
 
     st7701_tx_t t = {d, timeout_ms, xiaotai_time_us()};
 
-    /* 1. Configure backlight OFF before powering or resetting the panel. */
-    if (use_pwm) {
+    /* 1. Configure backlight strictly OFF before powering or resetting the panel.
+     *    Active-low PWM starts in GPIO-HIGH (OFF) until first frame > 0% so
+     *    pwm->open() (initial LOW) never flashes or leaves the LED on on rollback. */
+    if (use_pwm && !c->backlight_active_low) {
         err = pwm_ops->open((uint32_t)c->backlight_pin, &d->bl_pwm);
         if (err == XIAOTAI_OK) err = apply_backlight(t, 0u);
-    } else if (use_bl_gpio) {
+    } else if (c->backlight_pin >= 0) {
         uint32_t off_lvl = c->backlight_active_low ? 1u : 0u;
         err = gpio_ops->open((uint32_t)c->backlight_pin, XIAOTAI_GPIO_OUTPUT, off_lvl, left_ms(t), &d->bl_gpio);
     }
@@ -321,12 +376,14 @@ xiaotai_err_t st7701_set_backlight_percent(st7701_t *d, uint8_t percent, uint32_
     xiaotai_err_t err = enter(d);
     if (err != XIAOTAI_OK) return err;
     if (!d->dsi || d->fault || !d->awake) return leave(d, XIAOTAI_ERR_INVALID_STATE);
+    /* Enforce first-frame gate: backlight cannot be turned on before
+     * st7701_frame_ready() confirms a valid frame/clear is on the panel. */
+    if (!d->frame_ready && percent > 0u) return leave(d, XIAOTAI_ERR_INVALID_STATE);
 
     st7701_tx_t t = {d, timeout_ms, xiaotai_time_us()};
     err = apply_backlight(t, percent);
     if (err == XIAOTAI_OK) {
         d->brightness_percent = percent;
-        if (percent > 0u) d->frame_ready = true;
     } else {
         d->fault = true;
         (void)apply_backlight((st7701_tx_t){d, 0u, xiaotai_time_us()}, 0u);

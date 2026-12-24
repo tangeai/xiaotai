@@ -74,16 +74,19 @@ static struct {
     uint32_t last_h, last_v;
     uint8_t last_fbs;
     bool dma2d_enabled;
+    unsigned disable_dma2d_calls;
     bool panel_inited;
     esp_lcd_dpi_panel_color_trans_done_cb_t done_cb;
     void *done_ctx;
     bool fire_done_on_draw;
     unsigned draw_calls;
     int last_x0, last_y0, last_x1, last_y1;
+    const void *last_color_data;
     uint16_t captured_pixels[64];
     esp_err_t new_dpi_err;
     esp_err_t reg_cb_err;
     esp_err_t dma2d_err;
+    esp_err_t disable_dma2d_err;
     esp_err_t panel_init_err;
     esp_err_t draw_err;
     esp_err_t del_dpi_err;
@@ -195,6 +198,15 @@ esp_err_t esp_lcd_dpi_panel_enable_dma2d(esp_lcd_panel_handle_t dpi_panel)
     return ESP_OK;
 }
 
+esp_err_t esp_lcd_dpi_panel_disable_dma2d(esp_lcd_panel_handle_t dpi_panel)
+{
+    assert(dpi_panel == (esp_lcd_panel_handle_t)&s_dpi_token && s_dsi_mock.dma2d_enabled);
+    ++s_dsi_mock.disable_dma2d_calls;
+    if (s_dsi_mock.disable_dma2d_err != ESP_OK) return s_dsi_mock.disable_dma2d_err;
+    s_dsi_mock.dma2d_enabled = false;
+    return ESP_OK;
+}
+
 esp_err_t esp_lcd_panel_init(esp_lcd_panel_handle_t panel)
 {
     assert(panel == (esp_lcd_panel_handle_t)&s_dpi_token);
@@ -212,6 +224,7 @@ esp_err_t esp_lcd_panel_draw_bitmap(esp_lcd_panel_handle_t panel, int x_start, i
     s_dsi_mock.last_y0 = y_start;
     s_dsi_mock.last_x1 = x_end;
     s_dsi_mock.last_y1 = y_end;
+    s_dsi_mock.last_color_data = color_data;
     const size_t pixels = (size_t)(x_end - x_start) * (size_t)(y_end - y_start);
     if (pixels <= 64u) memcpy(s_dsi_mock.captured_pixels, color_data, pixels * sizeof(uint16_t));
     if (s_dsi_mock.draw_err != ESP_OK) return s_dsi_mock.draw_err;
@@ -225,6 +238,9 @@ esp_err_t esp_lcd_panel_draw_bitmap(esp_lcd_panel_handle_t panel, int x_start, i
 esp_err_t esp_lcd_panel_del(esp_lcd_panel_handle_t panel)
 {
     assert(panel == (esp_lcd_panel_handle_t)&s_dpi_token && s_dsi_mock.dpi_live > 0);
+    /* Mirror real ESP-IDF v6.1.1 esp_lcd_panel_dpi.c:371-374: deleting a DPI
+     * panel while DMA2D is still enabled is rejected with ESP_ERR_INVALID_STATE. */
+    if (s_dsi_mock.dma2d_enabled) return ESP_ERR_INVALID_STATE;
     if (s_dsi_mock.del_dpi_err != ESP_OK) return s_dsi_mock.del_dpi_err;
     --s_dsi_mock.dpi_live;
     s_dsi_mock.panel_inited = false;
@@ -379,6 +395,31 @@ static void test_i2c_probe(void)
 }
 
 #ifndef XIAOTAI_TEST_NO_MIPI_DSI
+typedef struct {
+    const uint16_t *pixels;
+    size_t count;
+    uint16_t expected_first;
+    uint32_t delay_ms;
+    bool verified;
+} delayed_dma_ctx_t;
+
+static void *delayed_dma_worker(void *arg)
+{
+    delayed_dma_ctx_t *ctx = (delayed_dma_ctx_t *)arg;
+    xiaotai_delay_ms(ctx->delay_ms);
+    /* Simulate hardware DMA reading borrowed caller pixels right before firing
+     * on_color_trans_done; ASan catches any premature caller free/overwrite. */
+    bool ok = (ctx->pixels[0] == ctx->expected_first);
+    for (size_t i = 0; i < ctx->count; ++i) {
+        if (ctx->pixels[i] == 0xCCCCu) ok = false;
+    }
+    ctx->verified = ok;
+    esp_lcd_dpi_panel_event_data_t ev = {0};
+    assert(s_dsi_mock.done_cb != NULL);
+    s_dsi_mock.done_cb((esp_lcd_panel_handle_t)&s_dpi_token, &ev, s_dsi_mock.done_ctx);
+    return NULL;
+}
+
 static void test_dsi_and_ldo3(void)
 {
     memset(&s_dsi_mock, 0, sizeof(s_dsi_mock));
@@ -448,13 +489,21 @@ static void test_dsi_and_ldo3(void)
     assert(dsi->write_dcs(h, 0x11, NULL, 0, 100) == XIAOTAI_OK);
     assert(s_dsi_mock.last_cmd == 0x11 && s_dsi_mock.last_param_len == 0);
 
-    /* Open DPI display stream bound to same endpoint */
+    /* P1 regression: disp_open() rollback after enable_dma2d() MUST call
+     * esp_lcd_dpi_panel_disable_dma2d() before esp_lcd_panel_del(), otherwise
+     * ESP-IDF v6.1.1 rejects panel_del and leaks the panel/DSI/LDO3. */
     xiaotai_stream_config_t scfg = {
         .struct_size = sizeof(scfg), .endpoint = 0, .mode = XIAOTAI_DISPLAY_REGION,
         .format = XIAOTAI_FORMAT_RGB565LE, .width = 480, .height = 800,
     };
     xiaotai_stream_t *stream = NULL;
     uint32_t align = 0;
+    s_dsi_mock.panel_init_err = ESP_FAIL;
+    assert(disp->open(&scfg, &stream, &align) == XIAOTAI_FAIL && stream == NULL);
+    assert(s_dsi_mock.disable_dma2d_calls == 1 && !s_dsi_mock.dma2d_enabled && s_dsi_mock.dpi_live == 0);
+    s_dsi_mock.panel_init_err = ESP_OK;
+
+    /* Normal open DPI display stream bound to same endpoint */
     assert(disp->open(&scfg, &stream, &align) == XIAOTAI_OK && stream != NULL && align == 4u);
     assert(s_dsi_mock.dpi_live == 1 && s_dsi_mock.last_h == 480 && s_dsi_mock.last_v == 800 &&
            s_dsi_mock.last_fbs == 2 && s_dsi_mock.dma2d_enabled && s_dsi_mock.panel_inited);
@@ -462,13 +511,35 @@ static void test_dsi_and_ldo3(void)
     /* DSI control cannot close while display stream is scanning */
     assert(dsi->close(h) == XIAOTAI_ERR_BUSY);
 
-    /* Submit REGION rectangle & wait */
+    /* P1 regression: stride/bytes integer overflow and boundary rejections */
     uint16_t pixels[4] = {0xF800, 0x07E0, 0x001F, 0xFFFF};
+    xiaotai_job_t *job = NULL;
+    xiaotai_buffer_t bad = {
+        .struct_size = sizeof(bad), .capacity = sizeof(pixels), .bytes = sizeof(pixels),
+        .stride = 2, .x = 0, .y = 0, .width = 2, .height = 2,
+    };
+    assert(disp->submit(stream, (const uint8_t *)pixels, &bad, NULL, NULL, 0, &job) == XIAOTAI_ERR_INVALID_ARG);
+    bad.stride = UINT32_MAX;
+    assert(disp->submit(stream, (const uint8_t *)pixels, &bad, NULL, NULL, 0, &job) == XIAOTAI_ERR_INVALID_SIZE);
+    bad.stride = (1280u * 800u * 2u) / 2u + 1u;
+    assert(disp->submit(stream, (const uint8_t *)pixels, &bad, NULL, NULL, 0, &job) == XIAOTAI_ERR_INVALID_SIZE);
+    bad.stride = 4;
+    bad.bytes = 6; /* != stride * height */
+    assert(disp->submit(stream, (const uint8_t *)pixels, &bad, NULL, NULL, 0, &job) == XIAOTAI_ERR_INVALID_SIZE);
+    bad.bytes = 12;
+    bad.capacity = 12; /* > expected_bytes */
+    assert(disp->submit(stream, (const uint8_t *)pixels, &bad, NULL, NULL, 0, &job) == XIAOTAI_ERR_INVALID_SIZE);
+    bad.bytes = sizeof(pixels);
+    bad.capacity = 4; /* bytes > capacity */
+    assert(disp->submit(stream, (const uint8_t *)pixels, &bad, NULL, NULL, 0, &job) == XIAOTAI_ERR_INVALID_SIZE);
+    bad.capacity = 1280u * 800u * 2u + 2u; /* capacity > DSI_DISPLAY_MAX_BYTES */
+    assert(disp->submit(stream, (const uint8_t *)pixels, &bad, NULL, NULL, 0, &job) == XIAOTAI_ERR_INVALID_SIZE);
+
+    /* Submit REGION rectangle & wait */
     xiaotai_buffer_t buf = {
         .struct_size = sizeof(buf), .capacity = sizeof(pixels), .bytes = sizeof(pixels),
         .stride = 4, .x = 10, .y = 20, .width = 2, .height = 2,
     };
-    xiaotai_job_t *job = NULL;
     assert(disp->submit(stream, (const uint8_t *)pixels, &buf, NULL, NULL, 0, &job) == XIAOTAI_OK && job != NULL);
     assert(s_dsi_mock.last_x0 == 10 && s_dsi_mock.last_y0 == 20 && s_dsi_mock.last_x1 == 12 && s_dsi_mock.last_y1 == 22);
     assert(memcmp(s_dsi_mock.captured_pixels, pixels, sizeof(pixels)) == 0);
@@ -485,6 +556,47 @@ static void test_dsi_and_ldo3(void)
     assert(disp->submit(stream, (const uint8_t *)strided, &sbuf, NULL, NULL, 0, &job) == XIAOTAI_OK && job != NULL);
     assert(disp->cancel(job, 100) == XIAOTAI_OK);
 
+    /* P0 regression 1: delayed DMA callback timeout MUST keep job active and
+     * refuse to release borrowed pixels until on_color_trans_done arrives. */
+    s_dsi_mock.fire_done_on_draw = false;
+    uint16_t *heap_pixels = (uint16_t *)malloc(sizeof(pixels));
+    assert(heap_pixels != NULL);
+    memcpy(heap_pixels, pixels, sizeof(pixels));
+    assert(disp->submit(stream, (const uint8_t *)heap_pixels, &buf, NULL, NULL, 0, &job) == XIAOTAI_OK && job != NULL);
+    delayed_dma_ctx_t dctx = {
+        .pixels = heap_pixels, .count = 4, .expected_first = 0xF800, .delay_ms = 40, .verified = false,
+    };
+    pthread_t dma_th;
+    assert(pthread_create(&dma_th, NULL, delayed_dma_worker, &dctx) == 0);
+    /* Short wait/cancel timeout MUST NOT clear job->active or allow concurrent submit */
+    assert(disp->wait(job, 5, &res, &produced) == XIAOTAI_ERR_TIMEOUT);
+    assert(disp->cancel(job, 5) == XIAOTAI_ERR_TIMEOUT);
+    xiaotai_job_t *dup_job = NULL;
+    assert(disp->submit(stream, (const uint8_t *)pixels, &buf, NULL, NULL, 0, &dup_job) == XIAOTAI_ERR_BUSY);
+    /* Blocking wait completes only after DMA callback confirms buffer release */
+    assert(disp->wait(job, 500, &res, &produced) == XIAOTAI_OK && res == XIAOTAI_OK && produced == 0);
+    memset(heap_pixels, 0xCC, sizeof(pixels));
+    free(heap_pixels);
+    assert(pthread_join(dma_th, NULL) == 0 && dctx.verified);
+
+    /* P0 regression 2: strided row-0 timeout in disp_submit() MUST keep
+     * dma_pending = true so wait()/cancel() still drains DMA before release. */
+    uint16_t *heap_strided = (uint16_t *)malloc(sizeof(strided));
+    assert(heap_strided != NULL);
+    memcpy(heap_strided, strided, sizeof(strided));
+    delayed_dma_ctx_t sctx = {
+        .pixels = heap_strided, .count = 8, .expected_first = 0x1111, .delay_ms = 1080, .verified = false,
+    };
+    assert(pthread_create(&dma_th, NULL, delayed_dma_worker, &sctx) == 0);
+    assert(disp->submit(stream, (const uint8_t *)heap_strided, &sbuf, NULL, NULL, 0, &job) == XIAOTAI_OK && job != NULL);
+    /* Row 0 timed out in disp_submit(), but DMA is STILL in flight until 1080 ms! */
+    assert(disp->wait(job, 10, &res, &produced) == XIAOTAI_ERR_TIMEOUT);
+    assert(disp->wait(job, 500, &res, &produced) == XIAOTAI_OK && res == XIAOTAI_ERR_TIMEOUT && produced == 0);
+    memset(heap_strided, 0xCC, sizeof(strided));
+    free(heap_strided);
+    assert(pthread_join(dma_th, NULL) == 0 && sctx.verified);
+    s_dsi_mock.fire_done_on_draw = true;
+
     /* Out-of-bounds rejected before closing */
     buf.x = 479;
     assert(disp->submit(stream, (const uint8_t *)pixels, &buf, NULL, NULL, 0, &job) == XIAOTAI_ERR_INVALID_ARG);
@@ -496,9 +608,15 @@ static void test_dsi_and_ldo3(void)
     assert(disp->wait(job, 100, &res, &produced) == XIAOTAI_OK && res == XIAOTAI_OK && produced == 0);
     assert(disp->submit(stream, (const uint8_t *)pixels, &buf, NULL, NULL, 0, &job) == XIAOTAI_ERR_INVALID_STATE);
 
-    /* Close stream first, then DSI control (releases LDO3 cleanly) */
+    /* P1 regression: disp_close() MUST disable DMA2D before panel_del, and
+     * retain dma2d_enabled for clean retry if disable_dma2d fails once. */
+    s_dsi_mock.disable_dma2d_err = ESP_FAIL;
+    assert(disp->close(stream, 100) == XIAOTAI_FAIL);
+    assert(s_dsi_mock.dma2d_enabled && s_dsi_mock.dpi_live == 1);
+    s_dsi_mock.disable_dma2d_err = ESP_OK;
+
     assert(disp->close(stream, 100) == XIAOTAI_OK);
-    assert(s_dsi_mock.dpi_live == 0);
+    assert(!s_dsi_mock.dma2d_enabled && s_dsi_mock.dpi_live == 0);
     assert(dsi->close(h) == XIAOTAI_OK);
     assert(s_dsi_mock.io_live == 0 && s_dsi_mock.bus_live == 0 && s_dsi_mock.ldo_live == 0);
     assert(s_dsi_mock.ldo_acquires == s_dsi_mock.ldo_releases);
