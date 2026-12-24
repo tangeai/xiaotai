@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 include("${CMAKE_CURRENT_LIST_DIR}/../generated/xiaotai_3_0.cmake")
-set(deps xiaotai_esp_app xiaotai_hal xiaotai_hal_drivers)
+set(deps xiaotai_esp_app xiaotai_port xiaotai_hal xiaotai_hal_drivers)
 set(sources main.c ../generated/xiaotai_board_gen.c)
 if(XIAOTAI_BOARD_HOOKS)
     list(APPEND sources board_hooks.c)
@@ -10,7 +10,8 @@ foreach(part xiaotai_hal_hosted xiaotai_hal_camera)
         list(APPEND deps ${part})
     endif()
 endforeach()
-idf_component_register(SRCS ${sources} PRIV_REQUIRES ${deps} WHOLE_ARCHIVE)
+idf_component_register(SRCS ${sources} PRIV_INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/../generated"
+                       PRIV_REQUIRES ${deps} WHOLE_ARCHIVE)
 string(REGEX REPLACE "^esp32" "" chip "${XIAOTAI_BOARD_TARGET}")
 string(TOUPPER "${chip}" chip)
 target_compile_definitions(${COMPONENT_LIB} PRIVATE XIAOTAI_DISCOVERY_URL=CONFIG_XIAOTAI_${chip}_DISCOVERY_URL)

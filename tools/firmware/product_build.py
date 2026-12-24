@@ -2,6 +2,7 @@
 """Resolve the standalone assembly before emitting C, CMake or SDK inputs."""
 from copy import deepcopy
 import re
+import shutil
 
 from . import product_registry
 from .firmware_version import BK7258_BASELINES
@@ -45,8 +46,10 @@ def select(board, product):
     if profile == "headless-key":
         disabled.add("display")
         devices.pop("display", None)
+        wiring["buses"].pop("dsi", None)
     if profile != "touch-full":
         disabled.add("touch")
+        devices.pop("touch", None)
         for key in list(devices.get("display", {})):
             if key.startswith("touch_"):
                 del devices["display"][key]
@@ -59,6 +62,7 @@ def select(board, product):
             "audio" in product_registry.FEATURE_CAPABILITIES[f] for f in features):
         disabled.update(("audio", "microphone", "speaker"))
         devices.pop("audio", None)
+        devices.pop("adc", None)
         if "amp" in wiring.get("hooks", []):
             wiring["hooks"].remove("amp")
     for role in disabled:
@@ -96,7 +100,11 @@ def budget(board, product, tirtc=False):
     padding = -costs["reserved"].get("flash_bytes", 0) % 4096
     costs["partitions"] = {"flash_bytes": 65536 + padding}
     if "display" in devices:
-        costs["display"]["ram_bytes"] += devices["display"].get("transfer_pixels", 0) * 2
+        panel = devices["display"]
+        costs["display"]["ram_bytes"] += panel.get("transfer_pixels", 0) * 2
+        if panel.get("driver") == "st7701":
+            disp = board["peripherals"]["display"]
+            costs["display"]["psram_bytes"] += disp["width"] * disp["height"] * 2 * panel["buffers"]
     if "audio" in devices:
         bus = board["wiring"]["buses"]["i2s"]
         costs["audio"]["ram_bytes"] += bus.get("dma_descriptors", 4) * bus.get("dma_frames", 240) * 8
@@ -120,6 +128,61 @@ def errors(report):
                        hint="Confirm capacity, reduce reservations or disable optional features.")
 
 
+P4_PARTITIONS = {
+    "legacy-dual-ota": (
+        "# Name,     Type, SubType,  Offset,    Size,      Flags\n"
+        "nvs,        data, nvs,      0x9000,    0x4000,\n"
+        "otadata,    data, ota,      0xD000,    0x2000,\n"
+        "phy_init,   data, phy,      0xF000,    0x1000,\n"
+        "ota_0,      app,  ota_0,    0x10000,   0x730000,\n"
+        "ota_1,      app,  ota_1,    0x740000,  0x730000,\n"
+        "coredump,   data, coredump, 0xE70000,  0x10000,\n"
+        "storage,    data, spiffs,   0xE80000,  0x180000,\n"
+    ),
+    "factory-dual-ota": (
+        "# Name,     Type, SubType,  Offset,    Size,      Flags\n"
+        "nvs,        data, nvs,      0x9000,    0x4000,\n"
+        "otadata,    data, ota,      0xD000,    0x2000,\n"
+        "phy_init,   data, phy,      0xF000,    0x1000,\n"
+        "factory,    app,  factory,  0x10000,   0x1F0000,\n"
+        "ota_0,      app,  ota_0,    0x200000,  0x730000,\n"
+        "ota_1,      app,  ota_1,    0x930000,  0x730000,\n"
+        "coredump,   data, coredump, 0x1060000, 0x10000,\n"
+        "storage,    data, spiffs,   0x1070000, 0x180000,\n"
+    ),
+}
+
+
+FACTORY_SLOT_BYTES = 0x1F0000
+
+
+def write_p4_partitions(project, board):
+    """Write the declared 32 MiB P4 dual-OTA partition table when specified."""
+    layout = board.get("wiring", {}).get("p4", {}).get("partition_layout")
+    if not layout:
+        return False
+    (project / "partitions.csv").write_text(P4_PARTITIONS[layout], encoding="ascii", newline="\n")
+    return True
+
+
+def stage_factory_updater(project, board, updater_path):
+    """Copy a validated C6 factory updater image into project/factory/c6-updater.img."""
+    layout = board.get("wiring", {}).get("p4", {}).get("partition_layout")
+    if layout != "factory-dual-ota":
+        raise ValueError("factory updater requires wiring.p4.partition_layout = factory-dual-ota")
+    if not updater_path.is_file():
+        raise ValueError(f"missing factory updater image: {updater_path}")
+    size = updater_path.stat().st_size
+    if size == 0 or size > FACTORY_SLOT_BYTES:
+        raise ValueError(
+            f"factory updater image {updater_path} ({size} bytes) must be 1..{FACTORY_SLOT_BYTES} bytes"
+        )
+    dest = project / "factory" / "c6-updater.img"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(updater_path, dest)
+    return dest
+
+
 def configure(project, board):
     """Use a factory-only layout for new projects. Never replace registered layouts."""
     resources = board["resources"]
@@ -135,22 +198,25 @@ def configure(project, board):
     elif resources.get("octal_memory") is False:
         text = text.replace("CONFIG_SPIRAM_MODE_OCT=y", "CONFIG_SPIRAM_MODE_QUAD=y")
     defaults.write_text(text)
-    # Keep any reserved tail outside the factory image, aligned to an erase sector.
-    factory = (flash - 65536 - resources.get("reserved_bytes", {}).get("flash_bytes", 0)) & ~4095
-    (project / "partitions.csv").write_text(
-        "# Name, Type, SubType, Offset, Size\n"
-        "nvs, data, nvs, 0x9000, 0x6000\n"
-        "phy_init, data, phy, 0xf000, 0x1000\n"
-        f"factory, app, factory, 0x10000, {factory:#x}\n")
+    if not write_p4_partitions(project, board):
+        # Keep any reserved tail outside the factory image, aligned to an erase sector.
+        factory = (flash - 65536 - resources.get("reserved_bytes", {}).get("flash_bytes", 0)) & ~4095
+        (project / "partitions.csv").write_text(
+            "# Name, Type, SubType, Offset, Size\n"
+            "nvs, data, nvs, 0x9000, 0x6000\n"
+            "phy_init, data, phy, 0xf000, 0x1000\n"
+            f"factory, app, factory, 0x10000, {factory:#x}\n")
     devices = board["wiring"]["devices"]
+    panel = devices.get("display", {}).get("driver")
     # The standalone startup does not install the signalling engine.
     optional = {"mqtt": "signalling", "esp32-camera": "camera", "esp_new_jpeg": "camera", "esp_video": "camera",
-                "esp_h264": "camera", "esp_lcd_st7796": "display", "esp_lcd_co5300": "display"}
+                "esp_h264": "camera", "esp_lcd_st7796": "st7796", "esp_lcd_co5300": "co5300"}
     # Profiles pin each registry dependency in a two-line name/version block.
     manifest = project / "main/idf_component.yml"
     text = manifest.read_text()
     for dep, role in optional.items():
-        if role not in devices:
+        needed = panel == role if role in ("st7796", "co5300") else role in devices
+        if not needed:
             text = re.sub(rf"(?m)^  espressif/{dep}:\n    version: .*\n", "", text)
     manifest.write_text(text)
     (project / "dependencies.lock").unlink(missing_ok=True)

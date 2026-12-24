@@ -695,6 +695,37 @@ class BoardContractTest(unittest.TestCase):
         resources["reserved_bytes"].update(ram_bytes=1024, psram_bytes=0)
         self.assertEqual(self.validate(self.board, 0), set())
 
+    def test_p4_extended_wiring_fields_match_board_schema(self):
+        from firmware import board_wiring
+
+        definitions = json.loads((self.schema / "board.schema.json").read_text())["$defs"]
+        for role, driver in (("display", "st7701"), ("touch", "gt911"), ("adc", "es7210")):
+            with self.subTest(role=role, driver=driver):
+                self.assertIn(driver, board_wiring.EXTRA_DRIVERS[role])
+                required, optional = board_wiring.FIELDS[driver]
+                fields = definitions[driver]
+                self.assertEqual(set(fields["required"]), {"driver", *required.split()})
+                self.assertEqual(set(fields["properties"]) - set(fields["required"]), set(optional.split()))
+        for section in ("dsi", "p4", "sdio"):
+            with self.subTest(section=section):
+                required, optional = board_wiring.FIELDS[section]
+                fields = definitions[section]
+                self.assertEqual(set(fields["required"]), set(required.split()))
+                self.assertEqual(set(fields["properties"]) - set(fields["required"]), set(optional.split()))
+
+
+def load_tests(loader, tests, pattern):
+    import importlib.util
+
+    suite = unittest.TestSuite(tests)
+    schema_test = Path(__file__).resolve().parents[2] / "boards/schema/test_esp32p4.py"
+    spec = importlib.util.spec_from_file_location("_boards_schema_test_esp32p4", schema_test)
+    module = importlib.util.module_from_spec(spec)
+    assert spec is not None and spec.loader is not None
+    spec.loader.exec_module(module)
+    suite.addTests(unittest.TestLoader().loadTestsFromModule(module))
+    return suite
+
 
 if __name__ == "__main__":
     unittest.main()

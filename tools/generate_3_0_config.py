@@ -32,7 +32,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from firmware import board_codegen, board_registry, product_registry, product_build  # noqa: E402
+from firmware import board_codegen, board_registry, board_wiring, product_registry, product_build  # noqa: E402
 
 HEADER_NAME = "xiaotai_product_config.h"
 CMAKE_NAME = "xiaotai_3_0.cmake"
@@ -285,6 +285,8 @@ def product_needs(root: Path, board: dict[str, Any], product: dict[str, Any]) ->
             continue
         if name == "display" and product["interaction"]["profile"] == "headless-key":
             continue
+        if name == "buttons" and "keys" in board and not any(k["software_readable"] for k in board["keys"]):
+            continue
         if device.get("presence") == "required":
             names.update(PERIPHERAL_NEEDS.get(name, ()))
     if BoardFacts(board).network:
@@ -351,7 +353,6 @@ def standalone(board, board_path, product_path, root):
     return "wiring" in board and (
         not board_path.resolve().is_relative_to((root / "boards").resolve())
         or "display" not in board["capabilities"]
-        or board["project_dir"] == board_registry.GENERIC_APP
         or product_path.resolve() != (root / COMPANION).resolve())
 
 
@@ -402,6 +403,10 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
     )
     if "sdk_managed" in board:
         values += tuple(product_build.managed_values(board, c_string))
+    if "wiring" in board:
+        sdio_bus = board["wiring"]["buses"].get("sdio")
+        if sdio_bus and "slave_version" in sdio_bus:
+            values += (("HOSTED_SLAVE_VERSION", c_string(sdio_bus["slave_version"])),)
     flags = {}
     legacy = (board_rel, product_rel) in {(b, p) for b, p, _ in LEGACY_TARGETS}
     display = physical_board["peripherals"].get("display", {})
@@ -498,11 +503,80 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
     if "wiring" in board:
         bus = board["wiring"]["buses"].get("sdio")
         if bus:
-            # Hosted consumes its pins via Kconfig, not the network factory.
+            # Hosted consumes its pins and reset polarity via Kconfig, not the network factory.
             pins = {"RESET_GPIO": bus["reset_pin"], "SDIO_PIN_CLK": bus["clk_pin"], "SDIO_PIN_CMD": bus["cmd_pin"]}
             pins.update({f"SDIO_PIN_D{i}": pin for i, pin in enumerate(bus["data_pins"])})
-            files["xiaotai_hosted.defaults"] = "".join(
-                f"CONFIG_ESP_HOSTED_HOST_{key}={value}\n" for key, value in pins.items()).encode("ascii")
+            hosted_lines = [f"CONFIG_ESP_HOSTED_HOST_{key}={value}\n" for key, value in pins.items()]
+            polarity = bus.get("reset_active_level")
+            if polarity == "high":
+                hosted_lines.append("# CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_LOW is not set\n")
+                hosted_lines.append("CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_HIGH=y\n")
+            elif polarity == "low":
+                hosted_lines.append("CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_LOW=y\n")
+                hosted_lines.append("# CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_HIGH is not set\n")
+            files["xiaotai_hosted.defaults"] = "".join(hosted_lines).encode("ascii")
+            if "slave_version" in bus:
+                cmake.insert(-1, f'set(XIAOTAI_HOSTED_SLAVE_VERSION "{bus["slave_version"]}")')
+        p4 = board["wiring"].get("p4")
+        has_dsi = "dsi" in board["wiring"]["buses"]
+        if p4 or has_dsi:
+            p4_lines: list[str] = []
+            if p4:
+                rev = p4["revision_min"]
+                if rev not in board_wiring.P4_REVISION_CPU_MHZ:
+                    raise ConfigError(f"unsupported esp32p4 revision_min: {rev}")
+                cpu = p4["cpu_mhz"]
+                expected_cpu = board_wiring.P4_REVISION_CPU_MHZ[rev]
+                if cpu != expected_cpu:
+                    raise ConfigError(f"esp32p4 revision_min {rev} requires {expected_cpu} MHz")
+                if rev == 100:
+                    p4_lines.extend([
+                        "CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y\n",
+                        "# CONFIG_ESP32P4_REV_MIN_300 is not set\n",
+                        "# CONFIG_ESP32P4_REV_MIN_301 is not set\n",
+                        "CONFIG_ESP32P4_REV_MIN_100=y\n",
+                    ])
+                elif rev == 300:
+                    p4_lines.extend([
+                        "# CONFIG_ESP32P4_SELECTS_REV_LESS_V3 is not set\n",
+                        "# CONFIG_ESP32P4_REV_MIN_100 is not set\n",
+                        "CONFIG_ESP32P4_REV_MIN_300=y\n",
+                        "# CONFIG_ESP32P4_REV_MIN_301 is not set\n",
+                    ])
+                elif rev == 301:
+                    p4_lines.extend([
+                        "# CONFIG_ESP32P4_SELECTS_REV_LESS_V3 is not set\n",
+                        "# CONFIG_ESP32P4_REV_MIN_100 is not set\n",
+                        "# CONFIG_ESP32P4_REV_MIN_300 is not set\n",
+                        "CONFIG_ESP32P4_REV_MIN_301=y\n",
+                    ])
+                if cpu == 360:
+                    p4_lines.extend([
+                        "CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_360=y\n",
+                        "# CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_400 is not set\n",
+                    ])
+                elif cpu == 400:
+                    p4_lines.extend([
+                        "# CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_360 is not set\n",
+                        "CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_400=y\n",
+                    ])
+                flash = board.get("resources", {}).get("flash_bytes")
+                if flash in {n * (1 << 20) for n in (4, 8, 16, 32, 64, 128)}:
+                    size = f"{flash // (1 << 20)}MB"
+                    if size != "16MB":
+                        p4_lines.append("# CONFIG_ESPTOOLPY_FLASHSIZE_16MB is not set\n")
+                    p4_lines.append(f"CONFIG_ESPTOOLPY_FLASHSIZE_{size}=y\n")
+                    p4_lines.append(f'CONFIG_ESPTOOLPY_FLASHSIZE="{size}"\n')
+                if "partition_layout" in p4:
+                    p4_lines.append("CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y\n")
+                    cmake.insert(-1, f'set(XIAOTAI_P4_PARTITION_LAYOUT "{p4["partition_layout"]}")')
+                cmake.insert(-1, f"set(XIAOTAI_P4_REVISION_MIN {rev})")
+                cmake.insert(-1, f"set(XIAOTAI_P4_CPU_MHZ {cpu})")
+            if has_dsi:
+                p4_lines.append("CONFIG_LCD_DSI_ISR_CACHE_SAFE=y\n")
+                cmake.insert(-1, "set(XIAOTAI_APP_DSI ON)")
+            files["xiaotai_p4.defaults"] = "".join(p4_lines).encode("ascii")
+            cmake.insert(-1, "set(XIAOTAI_APP_P4_DEFAULTS ON)")
         if board["wiring"].get("hooks"):
             cmake.insert(-1, "set(XIAOTAI_BOARD_HOOKS ON)")
     files[CMAKE_NAME] = "\n".join(cmake).encode("utf-8")

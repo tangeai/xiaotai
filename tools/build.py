@@ -206,38 +206,46 @@ def check_wiring(data, chip, devices, report):
         if type(pin) is not int or pin == -1:
             return
         hint = "Choose an unused non-strapping GPIO outside the memory bus in chips.json."
+        if pin in owners:
+            report("PIN_CONFLICT", path, f"GPIO {pin} is also used by {owners[pin]}.", hint)
+            return
+        owners[pin] = path
         if pin not in chip["gpio"]:
             report("INVALID_PIN", path, f"GPIO {pin} does not exist on this target.", hint)
         elif pin in reserved:
             report("RESERVED_PIN", path, f"GPIO {pin} is reserved for flash or PSRAM.", hint)
-        elif pin in chip["strapping"] and allowed.get(path) != pin:
+        elif pin in chip["strapping"] and allowed.get(path) != pin and not (
+                path == "/wiring/devices/buttons/0/pin" and allowed.get("/wiring/devices/buttons/pin") == pin):
             report("STRAPPING_PIN", path, f"GPIO {pin} controls boot configuration.", hint)
-        if pin in owners:
-            report("PIN_CONFLICT", path, f"GPIO {pin} is also used by {owners[pin]}.", hint)
-        else:
-            owners[pin] = path
+
+    def check_entry(group, prefix, spec):
+        if not isinstance(spec, dict):
+            return
+        driver = spec.get("driver")
+        if group == "devices" and isinstance(driver, str) and driver in devices:
+            targets = devices[driver]["targets"]
+            if data["target"] not in targets:
+                report("DRIVER_TARGET", prefix + "/driver", f"{driver} requires one of {targets}.",
+                       "Select a driver supporting this target in devices.json.")
+        for field, value in spec.items():
+            path = prefix + "/" + pointer_token(field)
+            if field == "pin" or field.endswith("_pin"):
+                claim(value, path)
+            elif field == "data_pins" and isinstance(value, list):
+                for index, pin in enumerate(value):
+                    claim(pin, f"{path}/{index}")
 
     for group in ("buses", "devices"):
         entries = data["wiring"].get(group)
         if not isinstance(entries, dict):
             continue
         for name, spec in entries.items():
-            if not isinstance(spec, dict):
-                continue
             prefix = f"/wiring/{group}/{pointer_token(name)}"
-            driver = spec.get("driver")
-            if group == "devices" and isinstance(driver, str) and driver in devices:
-                targets = devices[driver]["targets"]
-                if data["target"] not in targets:
-                    report("DRIVER_TARGET", prefix + "/driver", f"{driver} requires one of {targets}.",
-                           "Select a driver supporting this target in devices.json.")
-            for field, value in spec.items():
-                path = prefix + "/" + pointer_token(field)
-                if field == "pin" or field.endswith("_pin"):
-                    claim(value, path)
-                elif field == "data_pins" and isinstance(value, list):
-                    for index, pin in enumerate(value):
-                        claim(pin, f"{path}/{index}")
+            if isinstance(spec, list):
+                for index, item in enumerate(spec):
+                    check_entry(group, f"{prefix}/{index}", item)
+            else:
+                check_entry(group, prefix, spec)
 
 
 def main() -> int:

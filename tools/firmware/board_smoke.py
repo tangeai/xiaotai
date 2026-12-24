@@ -51,4 +51,5 @@ def compile_board(root, src, work):
     compiler = [cc] if cc else [sys.executable, "-m", "ziglang", "cc"]
     subprocess.run([*compiler, "-std=c11", "-Wall", "-Wextra", "-Werror", "-c", "-o", str(work / "board.o"),
                     "-Ihal/include", "-Ihal/drivers/include", "-Ihal/drivers/camera/include",
-                    "-Ihal/drivers/hosted/include", "-Iport/include", str(src)], cwd=root, check=True)
+                    "-Ihal/drivers/hosted/include", "-Iport/include", "-Iport/esp-idf/include", str(src)],
+                   cwd=root, check=True)

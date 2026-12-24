@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -1186,6 +1187,663 @@ class Platforms(unittest.TestCase):
             self.assertNotIn(platform, gen.board_registry.PLATFORM_TARGETS)
         self.assertEqual(gen.registered_platform("esp32p4"), "esp-idf")
         self.assertIsNone(gen.registered_platform("acme-m33"))
+
+
+class P4DsiTouchAdcAndKeysTests(unittest.TestCase):
+    """#160 W3: MIPI-DSI/ST7701, GT911, ES7210 TDM4, multi-key, C6 Hosted polarity,
+    P4 chip revision/32MB flash/partitions, PR #328 P2 checks, and PR #336 board_codegen->HAL E2E."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="xiaotai-p4-w3-")
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name).resolve()
+        self.board = {
+            "schema_version": 2,
+            "id": "fixture-p4-dsi-43c",
+            "vendor": "Waveshare",
+            "model": "ESP32-P4-WIFI6-Touch-LCD-4.3",
+            "revision": "V1.0",
+            "platform": "esp-idf",
+            "target": "esp32p4",
+            "sdk": {"name": "ESP-IDF", "version": "6.1.1"},
+            "project_dir": "firmware/esp-idf/app",
+            "capabilities": ["aec", "audio", "buttons", "camera-h264", "display", "touch", "wifi-hosted"],
+            "resources": {"flash_bytes": 32 << 20, "psram_bytes": 32 << 20},
+            "tier": "T3",
+            "status": "bring-up",
+            "peripherals": {
+                "display": {
+                    "presence": "required", "kind": "color-lcd", "part": "ST7701",
+                    "width": 800, "height": 480, "color_bits": 16, "count": 1, "full_ui_capable": True,
+                },
+                "touch": {"presence": "required", "part": "GT911"},
+                "camera": {"presence": "required", "part": "OV5647", "codec": "h264", "width": 1280, "height": 960},
+                "microphone": {"presence": "required", "part": "ES7210", "sample_rate_hz": 16000, "channels": 4},
+                "speaker": {"presence": "required", "part": "ES8311", "sample_rate_hz": 16000, "channels": 2},
+                "buttons": {"presence": "required", "count": 2},
+            },
+            "keys": [
+                {"name": "boot", "role": "system", "software_readable": True, "as": "main"},
+                {"name": "reset", "role": "system", "software_readable": False},
+                {"name": "aux1", "role": "user", "software_readable": True},
+            ],
+            "wiring": {
+                "p4": {"revision_min": 100, "cpu_mhz": 360, "partition_layout": "factory-dual-ota"},
+                "buses": {
+                    "i2c": {"port": 1, "sda_pin": 7, "scl_pin": 8, "hz": 400000, "pullup": True},
+                    "i2s": {
+                        "i2s_port": 1, "mclk_pin": 13, "bclk_pin": 12, "ws_pin": 10,
+                        "din_pin": 11, "dout_pin": 9, "mclk_multiple": 256,
+                        "dma_descriptors": 6, "dma_frames": 240,
+                    },
+                    "sdio": {
+                        "clk_pin": 18, "cmd_pin": 19, "data_pins": [14, 15, 16, 17],
+                        "reset_pin": 54, "reset_active_level": "high", "slave_version": "2.13.1",
+                    },
+                    "dsi": {"lanes": 2, "lane_mbps": 500, "ldo_channel": 3, "ldo_mv": 2500},
+                },
+                "devices": {
+                    "display": {
+                        "driver": "st7701", "pixel_clock_hz": 30000000, "format": "rgb565",
+                        "buffers": 2, "hbp": 42, "hsync": 12, "hfp": 42,
+                        "vbp": 2, "vsync": 8, "vfp": 60, "rotation": 90,
+                        "reset_pin": 27, "backlight_pin": 26, "backlight_hz": 5000,
+                        "backlight_active_low": True,
+                    },
+                    "touch": {"driver": "gt911", "address": 0x5D, "alternate_address": 0x14, "polling": True},
+                    "audio": {"driver": "es8311", "i2c_hz": 100000, "amp_pin": 53, "amp_enable_ms": 120,
+                              "mic_gain_db": 30, "address": 0x18},
+                    "adc": {
+                        "driver": "es7210", "addresses": [0x40, 0x41, 0x42, 0x43],
+                        "tdm_slots": 4, "mic_slot": 2, "reference_slot": 1,
+                    },
+                    "network": {"driver": "hosted", "link_timeout_ms": 10000},
+                    "buttons": [
+                        {"driver": "button_gpio", "pin": 21, "active_low": True, "pullup": True},
+                        {"driver": "button_gpio", "pin": 23, "active_low": True, "pullup": True},
+                    ],
+                    "camera": {
+                        "driver": "csi", "sccb_hz": 100000, "sensor_address": 54,
+                        "sensor_id_reg": 12298, "sensor_id": 22087, "fps": 45,
+                        "rotation": 3, "buffers": 3, "setup": [[14848, 32, 32], [15360, 4, 4], [15361, 128, 128]],
+                    },
+                },
+            },
+            "variants": [{"name": "default", "default": True}],
+            "migration": {"stage": "board-adapter"},
+        }
+
+    def manifest(self, board=None, name="board.json"):
+        path = self.work / name
+        path.write_text(json.dumps(board if board is not None else self.board), encoding="utf-8")
+        return path
+
+    def test_p4_dsi_st7701_gt911_es7210_multikey_codegen_and_staging(self):
+        path = self.manifest()
+        if find_spec("jsonschema") is not None:
+            self.assertEqual(dispatcher.contract_errors(REPO, path), [])
+        out = self.work / "staged"
+        target, project = stage(path, P4_PRODUCT, out, None)
+        self.assertEqual(target, "esp32p4")
+        generated = project / "generated"
+        code = (generated / "xiaotai_board_gen.c").read_text(encoding="ascii")
+        for expected in (
+            '#include "bus_idf.h"',
+            '#include "xiaotai/drivers/display_st7701.h"',
+            '#include "xiaotai/drivers/touch_gt911.h"',
+            '#include "xiaotai/drivers/audio_es8311.h"',
+            "bus_route_dsi(0u, &dsi_route)",
+            ".ldo_channel = 3,",
+            ".ldo_mv = 2500,",
+            ".h_size = 480,",
+            ".v_size = 800,",
+            ".query = xiaotai_chip_query,",
+            ".native_width = 480,",
+            ".native_height = 800,",
+            ".rotation = 90,",
+            "xiaotai_display_st7701_create(&display, &s_display)",
+            ".address = 93,",
+            ".alternate_address = 20,",
+            "xiaotai_touch_gt911_create(&touch, &s_touch)",
+            ".touch = get_touch,",
+            ".adc_address_count = 4,",
+            ".adc_addresses = {64, 65, 66, 67},",
+            ".mic_slot = 2,",
+            ".reference_slot = 1,",
+            '.role = "main"',
+            '.role = "aux1"',
+        ):
+            self.assertIn(expected, code)
+        self.assertNotIn("xiaotai_display_st7701_report", code)
+        self.assertNotIn("xiaotai_touch_gt911_report", code)
+        board_smoke.compile_board(REPO, generated / "xiaotai_board_gen.c", self.work)
+
+        hosted = (generated / "xiaotai_hosted.defaults").read_text(encoding="ascii")
+        self.assertIn("CONFIG_ESP_HOSTED_HOST_RESET_GPIO=54\n", hosted)
+        self.assertIn("# CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_LOW is not set\n", hosted)
+        self.assertIn("CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_HIGH=y\n", hosted)
+
+        p4_defaults = (generated / "xiaotai_p4.defaults").read_text(encoding="ascii")
+        for line in (
+            "CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y",
+            "CONFIG_ESP32P4_REV_MIN_100=y",
+            "CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_360=y",
+            "# CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_400 is not set",
+            "CONFIG_ESPTOOLPY_FLASHSIZE_32MB=y",
+            'CONFIG_ESPTOOLPY_FLASHSIZE="32MB"',
+            "CONFIG_LCD_DSI_ISR_CACHE_SAFE=y",
+            "CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y",
+        ):
+            self.assertIn(line + "\n", p4_defaults)
+
+        partitions = (project / "partitions.csv").read_text(encoding="ascii")
+        self.assertIn("factory,    app,  factory,  0x10000,   0x1F0000,", partitions)
+        self.assertIn("ota_0,      app,  ota_0,    0x200000,  0x730000,", partitions)
+        self.assertIn("ota_1,      app,  ota_1,    0x930000,  0x730000,", partitions)
+        self.assertIn("set(XIAOTAI_APP_P4_DEFAULTS ON)", (generated / gen.CMAKE_NAME).read_text(encoding="ascii"))
+        self.assertIn('XIAOTAI_HOSTED_SLAVE_VERSION', (generated / gen.HEADER_NAME).read_text(encoding="ascii"))
+
+    def test_p4_legacy_dual_ota_and_low_reset_polarity(self):
+        board = copy.deepcopy(self.board)
+        board["wiring"]["p4"] = {"revision_min": 301, "cpu_mhz": 400, "partition_layout": "legacy-dual-ota"}
+        board["wiring"]["buses"]["sdio"]["reset_active_level"] = "low"
+        out = self.work / "legacy_ota"
+        _, project = stage(self.manifest(board, "legacy.json"), P4_PRODUCT, out, None)
+        hosted = (project / "generated/xiaotai_hosted.defaults").read_text(encoding="ascii")
+        self.assertIn("CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_LOW=y\n", hosted)
+        self.assertIn("# CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_HIGH is not set\n", hosted)
+        p4_defaults = (project / "generated/xiaotai_p4.defaults").read_text(encoding="ascii")
+        self.assertIn("# CONFIG_ESP32P4_SELECTS_REV_LESS_V3 is not set\n", p4_defaults)
+        self.assertIn("CONFIG_ESP32P4_REV_MIN_301=y\n", p4_defaults)
+        self.assertIn("CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_400=y\n", p4_defaults)
+        partitions = (project / "partitions.csv").read_text(encoding="ascii")
+        self.assertNotIn("factory,", partitions)
+        self.assertIn("ota_0,      app,  ota_0,    0x10000,   0x730000,", partitions)
+        self.assertIn("ota_1,      app,  ota_1,    0x740000,  0x730000,", partitions)
+
+    def test_registered_generic_app_board_uses_shared_live_app_not_standalone_stub(self):
+        board_path = REPO / "boards/waveshare/p4-rev3-v3/board.json"
+        board = copy.deepcopy(self.board)
+        self.assertFalse(gen.standalone(board, board_path, P4_PRODUCT, REPO))
+
+    def test_pr328_p2_st7701_dimension_bounds(self):
+        for w, h, rot, ok in (
+            (800, 480, 90, True),
+            (1280, 800, 0, True),
+            (1281, 480, 0, False),
+            (480, 1281, 90, False),
+            (1280, 801, 0, False),
+            (1024, 1024, 0, False),
+            (1, 480, 0, False),
+        ):
+            with self.subTest(w=w, h=h, rot=rot):
+                board = copy.deepcopy(self.board)
+                board["peripherals"]["display"]["width"] = w
+                board["peripherals"]["display"]["height"] = h
+                board["wiring"]["devices"]["display"]["rotation"] = rot
+                path = self.manifest(board, f"dim_{w}_{h}_{rot}.json")
+                if ok:
+                    gen.validate(REPO, path, P4_PRODUCT)
+                else:
+                    with self.assertRaises(gen.ConfigError):
+                        gen.validate(REPO, path, P4_PRODUCT)
+
+    def test_pr328_p2_same_gpio_cross_polarity_conflict(self):
+        cases = (
+            ("buttons_opposite_polarity", lambda b: b["wiring"]["devices"]["buttons"][1].update(pin=21, active_low=False)),
+            ("backlight_vs_button", lambda b: b["wiring"]["devices"]["buttons"][1].update(pin=26, active_low=False)),
+            ("sdio_reset_vs_amp", lambda b: b["wiring"]["devices"]["audio"].update(amp_pin=54, amp_active_low=True)),
+            ("gt911_int_vs_reset", lambda b: b["wiring"]["devices"]["touch"].update(reset_pin=5, int_pin=5)),
+            ("st7701_reset_vs_backlight", lambda b: b["wiring"]["devices"]["display"].update(reset_pin=26)),
+        )
+        for label, mutate in cases:
+            with self.subTest(case=label):
+                board = copy.deepcopy(self.board)
+                mutate(board)
+                with self.assertRaisesRegex(gen.ConfigError, "GPIO.*already"):
+                    gen.render(REPO, self.manifest(board, f"{label}.json"), P4_PRODUCT)
+
+    def test_pr328_p2_multikey_count_limit(self):
+        # 4 wired buttons match hal/drivers/esp-idf/button_gpio.c MAX_BUTTONS=4; 5 must be rejected.
+        for count, ok in ((4, True), (5, False)):
+            with self.subTest(count=count):
+                board = copy.deepcopy(self.board)
+                names = ["main", "vol_up", "vol_down", "ptt", "call"][:count]
+                pins = [35, 21, 23, 28, 4][:count]
+                board["peripherals"]["buttons"]["count"] = count
+                board["keys"] = [{"name": n, "role": "user", "software_readable": True} for n in names]
+                board["wiring"]["devices"]["buttons"] = [
+                    {"driver": "button_gpio", "pin": pin, "active_low": True, "pullup": True} for pin in pins
+                ]
+                path = self.manifest(board, f"keys_{count}.json")
+                if ok:
+                    files = gen.render(REPO, path, P4_PRODUCT)
+                    code = files["xiaotai_board_gen.c"].decode("ascii")
+                    for name in names:
+                        self.assertIn(f'.role = "{name}"', code)
+                    src = self.work / f"keys_{count}.c"
+                    src.write_bytes(files["xiaotai_board_gen.c"])
+                    board_smoke.compile_board(REPO, src, self.work)
+                else:
+                    with self.assertRaisesRegex(gen.ConfigError, "buttons"):
+                        gen.render(REPO, path, P4_PRODUCT)
+
+    def test_pr328_invalid_p4_dsi_gt911_es7210_rejected(self):
+        cases = (
+            ("rev_lt3_400mhz", lambda b: b["wiring"]["p4"].update(revision_min=100, cpu_mhz=400)),
+            ("p4_layout_16mb", lambda b: b["resources"].update(flash_bytes=16 << 20)),
+            ("dsi_missing_ldo_mv", lambda b: b["wiring"]["buses"]["dsi"].pop("ldo_mv")),
+            ("dsi_without_st7701", lambda b: (b["wiring"]["devices"].pop("display"), b["capabilities"].remove("display"),
+                                              b["peripherals"].__setitem__("display", {"presence": "absent"}))),
+            ("gt911_same_alt", lambda b: b["wiring"]["devices"]["touch"].update(alternate_address=0x5D)),
+            ("gt911_irq_no_int", lambda b: b["wiring"]["devices"]["touch"].update(polling=False)),
+            ("es7210_same_slot", lambda b: b["wiring"]["devices"]["adc"].update(reference_slot=2)),
+            ("es7210_mix_legacy", lambda b: b["wiring"]["devices"]["audio"].update(adc_address=0x40)),
+            ("es7210_bad_addr", lambda b: b["wiring"]["devices"]["adc"].update(addresses=[0x44])),
+            ("st7701_bl_hz_no_pin", lambda b: b["wiring"]["devices"]["display"].update(backlight_pin=-1)),
+            ("sdio_bad_polarity", lambda b: b["wiring"]["buses"]["sdio"].update(reset_active_level="up")),
+            ("sdio_bad_slave_ver", lambda b: b["wiring"]["buses"]["sdio"].update(slave_version="2.13")),
+        )
+        for label, mutate in cases:
+            with self.subTest(case=label):
+                board = copy.deepcopy(self.board)
+                mutate(board)
+                with self.assertRaises(gen.ConfigError):
+                    gen.render(REPO, self.manifest(board, f"bad_{label}.json"), P4_PRODUCT)
+
+    def _run_generated_board_live_display_e2e(self, board, expected_declared_expr, expected_input_count,
+                                              press_index=-1, expected_pressed_bit="0U", label="case"):
+        """Compile generated xiaotai_board_gen.c + real hal/src/hal.c + hal/src/live_display.c and execute."""
+        product = copy.deepcopy(HOST_PRODUCT)
+        product["interaction"] = {"profile": "headless-key", "layout": "none", "voice_control": True}
+        prod_path = self.work / f"{label}_product.json"
+        prod_path.write_text(json.dumps(product), encoding="utf-8")
+        files = gen.render(REPO, self.manifest(board, f"{label}_board.json"), prod_path)
+        gen_c = self.work / f"{label}_board_gen.c"
+        gen_c.write_bytes(files["xiaotai_board_gen.c"])
+
+        harness_c = self.work / f"{label}_harness.c"
+        harness_c.write_text(f"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include "xiaotai/board_ops.h"
+#include "xiaotai/hal.h"
+#include "xiaotai/live_assembly.h"
+#include "xiaotai/drivers/i2c_bus.h"
+#include "xiaotai/drivers/button_gpio.h"
+#include "xiaotai/drivers/audio_es8311.h"
+#include "xiaotai/drivers/network_wifi.h"
+#include "xiaotai/drivers/coprocessor_hosted.h"
+#include "xiaotai/port/mem.h"
+#include "xiaotai/port/os.h"
+
+extern void xiaotai_hal_live_test_stop(void);
+
+typedef struct {{
+    xiaotai_input_t part;
+    uint32_t next_bits;
+}} stub_btn_t;
+
+static stub_btn_t s_btns[8];
+static size_t s_btn_count;
+static xiaotai_audio_input_t s_ain;
+static xiaotai_audio_output_t s_aout;
+static xiaotai_network_t s_net;
+static int s_i2c_dummy;
+
+const xiaotai_board_ops_t xiaotai_beken_sdk_ops = {{0}};
+
+static xiaotai_err_t btn_open(void *self) {{ (void)self; return XIAOTAI_OK; }}
+static uint32_t btn_poll(void *self) {{
+    stub_btn_t *b = (stub_btn_t *)self;
+    uint32_t v = b->next_bits;
+    b->next_bits = 0U;
+    return v;
+}}
+
+xiaotai_err_t xiaotai_i2c_bus_open(const xiaotai_i2c_bus_config_t *c, xiaotai_i2c_bus_t **out) {{
+    (void)c; *out = (xiaotai_i2c_bus_t *)&s_i2c_dummy; return XIAOTAI_OK;
+}}
+xiaotai_err_t xiaotai_i2c_bus_probe(xiaotai_i2c_bus_t *bus, uint8_t addr) {{
+    (void)bus; (void)addr; return XIAOTAI_OK;
+}}
+xiaotai_err_t xiaotai_button_gpio_create(const xiaotai_button_gpio_config_t *cfg, const xiaotai_input_t **out) {{
+    assert(s_btn_count < 8);
+    stub_btn_t *b = &s_btns[s_btn_count++];
+    memset(b, 0, sizeof(*b));
+    b->part.desc.kind = XIAOTAI_INPUT_BUTTON;
+    b->part.desc.role = cfg->role;
+    b->part.desc.events = XIAOTAI_INPUT_PRESSED | XIAOTAI_INPUT_RELEASED;
+    b->part.open = btn_open;
+    b->part.poll = btn_poll;
+    b->part.self = b;
+    *out = &b->part;
+    return XIAOTAI_OK;
+}}
+void xiaotai_button_gpio_report(const xiaotai_input_t *in, xiaotai_hal_write_fn_t w, void *c) {{
+    (void)in; (void)w; (void)c;
+}}
+xiaotai_err_t xiaotai_audio_es8311_create(const xiaotai_audio_es8311_config_t *c,
+                                          const xiaotai_audio_input_t **i,
+                                          const xiaotai_audio_output_t **o) {{
+    (void)c; *i = &s_ain; *o = &s_aout; return XIAOTAI_OK;
+}}
+void xiaotai_audio_es8311_report(const xiaotai_audio_input_t *i, xiaotai_hal_write_fn_t w, void *c) {{
+    (void)i; (void)w; (void)c;
+}}
+xiaotai_err_t xiaotai_network_wifi_create(const xiaotai_network_wifi_config_t *c, const xiaotai_network_t **o) {{
+    (void)c; *o = &s_net; return XIAOTAI_OK;
+}}
+void xiaotai_network_wifi_report(const xiaotai_network_t *n, xiaotai_hal_write_fn_t w, void *c) {{
+    (void)n; (void)w; (void)c;
+}}
+xiaotai_err_t xiaotai_coprocessor_hosted_create(const xiaotai_coprocessor_hosted_config_t *c,
+                                                const xiaotai_network_t **o) {{
+    (void)c; *o = &s_net; return XIAOTAI_OK;
+}}
+void xiaotai_coprocessor_hosted_report(const xiaotai_network_t *n, xiaotai_hal_write_fn_t w, void *c) {{
+    (void)n; (void)w; (void)c;
+}}
+
+void *xiaotai_mem_alloc(xiaotai_mem_kind_t kind, size_t size) {{ (void)kind; return calloc(1, size ? size : 1); }}
+void xiaotai_mem_free(void *ptr) {{ free(ptr); }}
+bool xiaotai_mem_has_external(void) {{ return false; }}
+void xiaotai_delay_ms(uint32_t ms) {{ (void)ms; }}
+xiaotai_err_t xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaotai_task_t *out) {{
+    (void)cfg; (void)out; return XIAOTAI_ERR_NOT_SUPPORTED;
+}}
+void xiaotai_task_notify(xiaotai_task_t *task) {{ (void)task; }}
+void xiaotai_task_exit(void) {{ abort(); }}
+bool xiaotai_task_wait_notify(uint32_t ms) {{ (void)ms; return false; }}
+
+int main(void) {{
+    uint32_t needs = 0U;
+    xiaotai_live_display_t live = {{0}};
+    assert(xiaotai_hal_live_prepare(&needs, &live) == XIAOTAI_OK);
+    size_t count = 0U;
+    while (xiaotai_hal_input(count) != NULL) ++count;
+    assert(count == (size_t){expected_input_count});
+    assert(live.declared_keys == ({expected_declared_expr}));
+    {f'''
+    assert(live.poll != NULL);
+    s_btns[{press_index}].next_bits = XIAOTAI_INPUT_PRESSED;
+    xiaotai_live_input_t sample = {{0}};
+    assert(live.poll(&sample) == XIAOTAI_OK);
+    assert(sample.keys == ({expected_pressed_bit}));
+    ''' if press_index >= 0 else ''}
+    xiaotai_hal_live_test_stop();
+    return 0;
+}}
+""", encoding="ascii")
+
+        cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+        compiler = [cc] if cc else [sys.executable, "-m", "ziglang", "cc"]
+        exe = self.work / f"{label}_e2e"
+        subprocess.run([
+            *compiler, "-std=c11", "-Wall", "-Wextra", "-Werror",
+            "-DXIAOTAI_HAL_LIVE_TEST=1",
+            "-Ihal/include", "-Ihal/drivers/include", "-Ihal/drivers/camera/include",
+            "-Ihal/drivers/hosted/include", "-Iport/include", "-Iport/host/include",
+            "-Icommon/framework/include",
+            str(gen_c), str(harness_c), "hal/src/hal.c", "hal/src/live_display.c",
+            "-o", str(exe),
+        ], cwd=REPO, check=True)
+        subprocess.run([str(exe)], cwd=REPO, check=True)
+
+    def test_pr336_board_codegen_to_live_display_e2e_explicit_keys(self):
+        """显式 keys: []、单 ptt、未设 as 的 boot 均不得按旧 wiring.devices.buttons 回退导出 main。"""
+        base = gen.read_json(P4_BOARD)
+        base["project_dir"] = "firmware/esp-idf/app"
+
+        # 1. Explicit keys: [] with legacy wiring.devices.buttons still present -> 0 inputs, EXPLICIT only, no main.
+        keyless = copy.deepcopy(base)
+        keyless["keys"] = []
+        self._run_generated_board_live_display_e2e(
+            keyless, "XIAOTAI_LIVE_KEY_CAPS_EXPLICIT", 0, label="esp_keys_empty")
+
+        # 2. Single ptt key -> 1 input role "ptt", EXPLICIT | CAP_PTT, never CAP_MAIN.
+        ptt_only = copy.deepcopy(base)
+        ptt_only["keys"] = [{"name": "ptt", "role": "user", "software_readable": True}]
+        self._run_generated_board_live_display_e2e(
+            ptt_only, "XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_PTT", 1,
+            press_index=0, expected_pressed_bit="XIAOTAI_LIVE_KEY_PTT_PRESSED", label="esp_ptt_only")
+
+        # 3. Readable boot without "as" -> 1 input role "boot", EXPLICIT only, never CAP_MAIN.
+        boot_no_as = copy.deepcopy(base)
+        boot_no_as["keys"] = [{"name": "boot", "role": "system", "software_readable": True}]
+        self._run_generated_board_live_display_e2e(
+            boot_no_as, "XIAOTAI_LIVE_KEY_CAPS_EXPLICIT", 1, label="esp_boot_no_as")
+
+        # 4. Multi-key: boot(as=main) + hardware reset + aux1 -> 2 inputs ("main", "aux1").
+        multi = copy.deepcopy(self.board)
+        self._run_generated_board_live_display_e2e(
+            multi,
+            "XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN | XIAOTAI_LIVE_KEY_CAP_AUX1",
+            2, press_index=1, expected_pressed_bit="XIAOTAI_LIVE_KEY_AUX1_PRESSED", label="esp_multikey")
+
+        # 5. Beken sdk_managed with explicit keys: [] / single ptt / boot without as -> never forge main.
+        bk = gen.read_json(REPO / "boards/schema/fixtures/mgkfb-bk7258-v3.json")
+        del bk["sdk_managed"]["display"], bk["peripherals"]["display"]
+        bk["capabilities"].remove("display")
+        for label, keys, decl, count, idx, bit in (
+            ("bk_keys_empty", [], "XIAOTAI_LIVE_KEY_CAPS_EXPLICIT", 0, -1, "0U"),
+            ("bk_ptt_only", [{"name": "ptt", "role": "user", "software_readable": True}],
+             "XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_PTT", 1, 0, "XIAOTAI_LIVE_KEY_PTT_PRESSED"),
+            ("bk_boot_no_as", [{"name": "boot", "role": "system", "software_readable": True}],
+             "XIAOTAI_LIVE_KEY_CAPS_EXPLICIT", 1, -1, "0U"),
+        ):
+            with self.subTest(beken_case=label):
+                case = copy.deepcopy(bk)
+                case["keys"] = keys
+                self._run_generated_board_live_display_e2e(case, decl, count, idx, bit, label=label)
+
+    def test_p0_factory_dual_ota_flash_redirect_and_updater_staging(self):
+        """P0: factory-dual-ota 必须重定向 app 至 ota_0(0x200000)、保护 0x10000 并支持更新器装配与超限拒绝。"""
+        app_cmake = (REPO / "firmware/esp-idf/app/CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertIn('XIAOTAI_P4_PARTITION_LAYOUT STREQUAL "factory-dual-ota"', app_cmake)
+        flash_cmake_path = REPO / "firmware/esp-idf/app/flash_factory.cmake"
+        self.assertTrue(flash_cmake_path.is_file())
+        flash_cmake = flash_cmake_path.read_text(encoding="utf-8")
+        for token in (
+            "CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE",
+            "--partition-name ota_0",
+            "--partition-name factory",
+            "0x200000",
+            "0x10000",
+            "esptool_py_flash_target_image",
+            "esptool_py_flash_to_partition",
+        ):
+            self.assertIn(token, flash_cmake)
+
+        # Stage with an explicit factory updater binary and verify copy + oversize rejection.
+        updater = self.work / "c6-updater.img"
+        updater.write_bytes(b"UPDATER" * 16)
+        path = self.manifest(self.board, "factory_ok.json")
+        _, project = stage(path, P4_PRODUCT, self.work / "factory_with_updater", None, factory_updater=updater)
+        staged_updater = project / "factory/c6-updater.img"
+        self.assertTrue(staged_updater.is_file())
+        self.assertEqual(staged_updater.read_bytes(), updater.read_bytes())
+
+        oversize = self.work / "oversize.img"
+        oversize.write_bytes(b"\x00" * (0x1F0000 + 1))
+        with self.assertRaisesRegex(gen.ConfigError, "factory"):
+            stage(path, P4_PRODUCT, self.work / "factory_oversize", None, factory_updater=oversize)
+
+        # Adjacent factory/c6-updater.img is staged automatically for factory-dual-ota boards.
+        adj_dir = self.work / "adj_board"
+        (adj_dir / "factory").mkdir(parents=True)
+        (adj_dir / "factory" / "c6-updater.img").write_bytes(updater.read_bytes())
+        adj_manifest = adj_dir / "board.json"
+        adj_manifest.write_text(json.dumps(self.board), encoding="utf-8")
+        _, adj_project = stage(adj_manifest, P4_PRODUCT, self.work / "factory_adjacent", None)
+        self.assertEqual((adj_project / "factory/c6-updater.img").read_bytes(), updater.read_bytes())
+
+        # Reject --factory-updater on legacy-dual-ota boards.
+        legacy = copy.deepcopy(self.board)
+        legacy["wiring"]["p4"]["partition_layout"] = "legacy-dual-ota"
+        with self.assertRaisesRegex(gen.ConfigError, "factory-dual-ota"):
+            stage(self.manifest(legacy, "legacy_with_updater.json"), P4_PRODUCT,
+                  self.work / "legacy_reject", None, factory_updater=updater)
+
+    def test_p1_audio_pruned_live_view_only_product_generates_without_crash(self):
+        """P1-1: 外部 P4 仅启用 live_view 且关闭语音裁剪 audio 后，不得 KeyError('audio')。"""
+        product = {
+            "schema_version": 2,
+            "id": "live-viewer",
+            "applications": ["companion"],
+            "home": "companion",
+            "required_features": ["live_view"],
+            "optional_features": [],
+            "interaction": {"profile": "touch-full", "layout": "large", "voice_control": False},
+            "arbitration": {"policy": "phone", "ring_timeout_s": 30},
+            "plugins": [],
+        }
+        prod_path = self.work / "live_only_product.json"
+        prod_path.write_text(json.dumps(product), encoding="utf-8")
+        board_path = self.manifest(self.board, "p4_live_only.json")
+        files = gen.render(REPO, board_path, prod_path)
+        code = files["xiaotai_board_gen.c"].decode("ascii")
+        self.assertNotIn("audio_es8311", code)
+        self.assertIn("xiaotai_display_st7701_create", code)
+        self.assertIn("xiaotai_camera_csi_create", code)
+        src = self.work / "p4_live_only.c"
+        src.write_bytes(files["xiaotai_board_gen.c"])
+        board_smoke.compile_board(REPO, src, self.work)
+        _, staged_project = stage(board_path, prod_path, self.work / "p4_live_only_stage", None)
+        self.assertNotIn("audio_es8311", (staged_project / "generated/xiaotai_board_gen.c").read_text(encoding="ascii"))
+
+    def test_p1_multikey_array_enforces_strapping_and_reserved_pins(self):
+        """P1-2: 多键数组不得跳过 tools/build.py 的绑带脚与保留脚校验。"""
+        if find_spec("jsonschema") is None:
+            self.skipTest("strict contract tests require jsonschema >= 4.10")
+        p4_strap = copy.deepcopy(self.board)
+        p4_strap["wiring"]["devices"]["buttons"][0]["pin"] = 35
+        errors = dispatcher.contract_errors(REPO, self.manifest(p4_strap, "p4_multikey_strap.json"))
+        self.assertIn(("STRAPPING_PIN", "/wiring/devices/buttons/0/pin"),
+                      {(e["code"], e["path"]) for e in errors})
+
+        s3_board = gen.read_json(REPO / "boards/lckfb/szpi-esp32s3-v3/board.json")
+        s3_board.update(id="fixture-s3-multikey", project_dir="firmware/esp-idf/app")
+        s3_board["capabilities"] = ["audio", "buttons", "wifi"]
+        s3_board["peripherals"] = {
+            "display": {"presence": "absent"},
+            "microphone": {"presence": "required", "part": "ES8311", "sample_rate_hz": 16000, "channels": 2},
+            "speaker": {"presence": "required", "part": "ES8311", "sample_rate_hz": 16000, "channels": 2},
+            "buttons": {"presence": "required", "count": 2},
+        }
+        s3_board["keys"] = [
+            {"name": "main", "role": "user", "software_readable": True},
+            {"name": "ptt", "role": "user", "software_readable": True},
+        ]
+        s3_board["wiring"] = {
+            "buses": {
+                "i2c": {"port": 0, "sda_pin": 1, "scl_pin": 2, "hz": 400000, "pullup": True},
+                "i2s": {"i2s_port": 0, "mclk_pin": 4, "bclk_pin": 5, "ws_pin": 6, "din_pin": 7, "dout_pin": 8},
+            },
+            "devices": {
+                "audio": {"driver": "es8311", "amp_pin": 9, "mic_gain_db": 24},
+                "network": {"driver": "wifi"},
+                "buttons": [
+                    {"driver": "button_gpio", "pin": 10, "active_low": True, "pullup": True},
+                    {"driver": "button_gpio", "pin": 26, "active_low": True, "pullup": True},
+                ],
+            },
+        }
+        errors = dispatcher.contract_errors(REPO, self.manifest(s3_board, "s3_multikey_reserved.json"))
+        self.assertIn(("RESERVED_PIN", "/wiring/devices/buttons/1/pin"),
+                      {(e["code"], e["path"]) for e in errors})
+
+    def test_p1_gt911_unsupported_pins_and_interrupt_rejected(self):
+        """P1-3: GT911 接入 reset_pin>=0、int_pin>=0 或 polling=False 时前置拒绝（对齐 touch_gt911.c NOT_SUPPORTED）。"""
+        for label, updates, pointer in (
+            ("reset_pin", {"reset_pin": 5}, "/wiring/devices/touch/reset_pin"),
+            ("int_pin", {"int_pin": 5}, "/wiring/devices/touch/int_pin"),
+            ("polling_false", {"polling": False, "int_pin": 5}, "/wiring/devices/touch/polling"),
+        ):
+            with self.subTest(case=label):
+                board = copy.deepcopy(self.board)
+                board["wiring"]["devices"]["touch"].update(updates)
+                with self.assertRaises(gen.board_registry.ManifestError) as caught:
+                    gen.board_registry.validate_manifest(REPO, self.manifest(board, f"gt911_{label}.json"),
+                                                         board, {}, {}, check_project=False)
+                self.assertEqual(caught.exception.path, pointer)
+                self.assertIn("NOT_SUPPORTED", str(caught.exception))
+
+        # Disconnected explicit pins (-1) with polling=True remain accepted.
+        ok_board = copy.deepcopy(self.board)
+        ok_board["wiring"]["devices"]["touch"].update(reset_pin=-1, int_pin=-1, polling=True)
+        gen.validate(REPO, self.manifest(ok_board, "gt911_disconnected.json"), P4_PRODUCT)
+
+    def test_p1_gt911_forwards_display_swap_xy_for_st7796(self):
+        """P1-4: ST7796 480x320 swap_xy=True 配独立 GT911 必须透传 .swap_xy = true。"""
+        board = copy.deepcopy(gen.read_json(P4_BOARD))
+        board.update(id="fixture-p4-st7796-gt911", project_dir="firmware/esp-idf/app")
+        board["peripherals"]["touch"]["part"] = "GT911"
+        disp = board["wiring"]["devices"]["display"]
+        for key in list(disp):
+            if key.startswith("touch_"):
+                del disp[key]
+        board["wiring"]["devices"]["touch"] = {
+            "driver": "gt911", "address": 0x5D, "alternate_address": 0x14, "polling": True,
+        }
+        files = gen.render(REPO, self.manifest(board, "st7796_gt911.json"), P4_PRODUCT)
+        code = files["xiaotai_board_gen.c"].decode("ascii")
+        gt_block = re.search(r"xiaotai_touch_gt911_config_t\s+touch\s*=\s*\{([^}]*)\};", code)
+        self.assertIsNotNone(gt_block)
+        self.assertIn(".native_width = 320,", gt_block.group(1))
+        self.assertIn(".native_height = 480,", gt_block.group(1))
+        self.assertIn(".swap_xy = true,", gt_block.group(1))
+        src = self.work / "st7796_gt911.c"
+        src.write_bytes(files["xiaotai_board_gen.c"])
+        board_smoke.compile_board(REPO, src, self.work)
+
+    def test_p1_p4_revision_and_cpu_freq_exact_idf_constraints(self):
+        """P1-5: P4 修订与主频精确对齐 ESP-IDF v6.1.1 Kconfig.hw_support + Kconfig.cpu，禁止静默降级或非法组合。"""
+        for rev, cpu, ok, pointer in (
+            (100, 360, True, None),
+            (300, 400, True, None),
+            (301, 400, True, None),
+            (103, 360, False, "/wiring/p4/revision_min"),
+            (302, 400, False, "/wiring/p4/revision_min"),
+            (100, 400, False, "/wiring/p4/cpu_mhz"),
+            (300, 360, False, "/wiring/p4/cpu_mhz"),
+            (301, 360, False, "/wiring/p4/cpu_mhz"),
+        ):
+            with self.subTest(rev=rev, cpu=cpu):
+                board = copy.deepcopy(self.board)
+                board["wiring"]["p4"].update(revision_min=rev, cpu_mhz=cpu)
+                path = self.manifest(board, f"p4_rev_{rev}_{cpu}.json")
+                if ok:
+                    files = gen.render(REPO, path, P4_PRODUCT)
+                    p4_def = files["xiaotai_p4.defaults"].decode("ascii")
+                    self.assertIn(f"CONFIG_ESP32P4_REV_MIN_{rev}=y\n", p4_def)
+                    self.assertIn(f"CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_{cpu}=y\n", p4_def)
+                else:
+                    with self.assertRaises(gen.board_registry.ManifestError) as caught:
+                        gen.board_registry.validate_manifest(REPO, path, board, {}, {}, check_project=False)
+                    self.assertEqual(caught.exception.path, pointer)
+
+    def test_p2_st7701_rotated_size_error_points_to_offending_axis(self):
+        """P2: ST7701 旋转 90/270 时原生宽高超限错误指针须对应实际超限的逻辑字段。"""
+        for w, h, rot, expected_ptr in (
+            (480, 1281, 90, "/peripherals/display/height"),
+            (1281, 480, 90, "/peripherals/display/width"),
+            (480, 1281, 270, "/peripherals/display/height"),
+            (1281, 480, 0, "/peripherals/display/width"),
+            (480, 1281, 180, "/peripherals/display/height"),
+        ):
+            with self.subTest(w=w, h=h, rot=rot):
+                board = copy.deepcopy(self.board)
+                board["peripherals"]["display"]["width"] = w
+                board["peripherals"]["display"]["height"] = h
+                board["wiring"]["devices"]["display"]["rotation"] = rot
+                path = self.manifest(board, f"rot_ptr_{w}_{h}_{rot}.json")
+                with self.assertRaises(gen.board_registry.ManifestError) as caught:
+                    gen.board_registry.validate_manifest(REPO, path, board, {}, {}, check_project=False)
+                self.assertEqual(caught.exception.path, expected_ptr)
 
 
 if __name__ == "__main__":
