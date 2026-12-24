@@ -164,7 +164,7 @@ static void http(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_http_h
 }
 
 static xiaotai_signal_t delivered, stopped, frame;
-static Event events[144], last;
+static Event events[144 + 3 * 4], last; /* Three additional fatal video sessions. */
 static atomic_uint published;
 static unsigned consumed;
 static xiaotai_signal_t dialing, resume, tick;
@@ -1228,7 +1228,7 @@ static void bridge_cases(Session *s)
     assert(sink(32, &a) == XIAOTAI_FRAME_OK);
     for (int i = 0; i < 500 && fail_send; i++) xiaotai_delay_ms(1);
     assert(!fail_send && !CS(rtc_subscribe_audio)(s, 32, 3, true));
-    const int errors[] = {XIAOTAI_ERR_BUSY, XIAOTAI_ERR_NO_MEM, XIAOTAI_FAIL};
+    const int errors[] = {XIAOTAI_ERR_BUSY, XIAOTAI_ERR_TIMEOUT, XIAOTAI_ERR_BUSY};
     uint8_t image[] = {0xff, 0xd8, 1, 0xff, 0xd9};
     xiaotai_media_frame_t picture = {XIAOTAI_FRAME_MJPEG, image, sizeof image, 123, true};
     for (unsigned i = 0; i < sizeof errors / sizeof errors[0]; ++i) {
@@ -1271,6 +1271,23 @@ static void bridge_cases(Session *s)
         wait_count(&sent, base + 3);
         assert(!CS(rtc_request_key)(s, 32, 9));
         assert(received == base + 3);
+    }
+    /* Losing either a P frame or an IDR at send time breaks the chain. */
+    for (unsigned i = 0; i < 2; ++i) {
+        video_error = i ? XIAOTAI_ERR_TIMEOUT : XIAOTAI_ERR_BUSY;
+        assert(sink(32, i ? &v : &delta) == XIAOTAI_FRAME_OK);
+        for (int k = 0; k < 500 && video_error; ++k) xiaotai_delay_ms(1);
+        assert(!video_error && !CS(rtc_request_key)(s, 32, 9));
+        assert(sink(32, &delta) == XIAOTAI_FRAME_AGAIN);
+        xiaotai_media_frame_t bare = {XIAOTAI_FRAME_H264, idr + 10, sizeof idr - 10, 123, true};
+        assert(sink(32, &bare) == XIAOTAI_FRAME_INVALID);
+        assert(sink(32, &delta) == XIAOTAI_FRAME_AGAIN);
+        assert(sink(32, &v) == XIAOTAI_FRAME_OK);
+        wait_count(&sent, 8 + 2 * i);
+        assert(!CS(rtc_request_key)(s, 32, 9));
+        assert(sink(32, &delta) == XIAOTAI_FRAME_OK);
+        wait_count(&sent, 9 + 2 * i);
+        assert(!CS(rtc_request_key)(s, 32, 9));
     }
     lose_key = true;
     assert(!CS(rtc_request_key)(s, 32, 9));
@@ -1669,6 +1686,27 @@ void cloud_extension_test(const char *only)
         assert(last.result == XIAOTAI_FAIL && !fatal_send);
         expect(42, RTC(CLOSED));
         idle(s, 42);
+
+        /* Non-transient video errors must end and drain just like audio. */
+        const int fatal_video[] = {XIAOTAI_FAIL, XIAOTAI_ERR_NO_MEM, XIAOTAI_ERR_INVALID_ARG};
+        uint8_t jpeg[] = {0xff, 0xd8, 1, 0xff, 0xd9};
+        xiaotai_media_frame_t picture = {XIAOTAI_FRAME_MJPEG, jpeg, sizeof jpeg, 123, true};
+        for (unsigned i = 0; i < sizeof fatal_video / sizeof fatal_video[0]; ++i) {
+            uint64_t gen = 43 + i;
+            assert(!CS(ai_access)(s, &access));
+            assert(!CS(rtc_start)(s, RTC(DIAL), gen));
+            expect(gen, RTC(READY));
+            assert(!CS(rtc_connect)(s, gen, access.ref));
+            expect(gen, RTC(CONNECTED));
+            assert(!xiaotai_cloud_media_bridge_bind(s, gen, &opt, &sink));
+            video_error = fatal_video[i];
+            assert(sink(gen, &picture) == XIAOTAI_FRAME_OK);
+            expect(gen, RTC(ENDED));
+            assert(last.result == XIAOTAI_FAIL && !video_error);
+            expect(gen, RTC(CLOSED));
+            idle(s, gen);
+            assert(sink(gen, &audio) == XIAOTAI_FRAME_INACTIVE);
+        }
         expected_id = NULL;
         permit_stop = false;
     }

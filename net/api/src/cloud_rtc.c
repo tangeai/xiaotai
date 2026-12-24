@@ -871,10 +871,16 @@ static void transmit(Run *r, xiaotai_rtc_backend_t b, Lane *lane)
     }
     /* Subscription may lag connection. Drop this frame without stalling the next one. */
     const bool transient = err == XIAOTAI_ERR_BUSY || err == XIAOTAI_ERR_TIMEOUT;
-    const bool drop_video = lane == &r->video && err != XIAOTAI_ERR_INVALID_STATE &&
-                            err != XIAOTAI_ERR_NOT_ALLOWED && atomic_load(&r->phase) == CONNECTED;
+    if (transient && lane->frame.codec == XIAOTAI_RTC_VIDEO_H264) {
+        /* The producer publishes full before committing video_result. Serialize
+         * with that commit and rearm before discard makes the lane writable. */
+        while (atomic_exchange(&lane->producing, true))
+            xiaotai_delay_ms(1);
+        lane->need_key = true;
+        atomic_store(&lane->producing, false);
+    }
     int64_t *warning = lane == &r->video ? &r->next_video_warning : &r->next_send_warning;
-    if (err && ((!transient && !drop_video) || !current(r, r->conn))) {
+    if (err && (!transient || !current(r, r->conn))) {
         XIAOTAI_LOGW("rtc", "send stopped stream_id=%u err=%d sdk=%d", (unsigned)lane->frame.stream, (int)err, detail);
         r->delivery_failed = true;
     } else if (err && xiaotai_time_us() >= *warning) {
