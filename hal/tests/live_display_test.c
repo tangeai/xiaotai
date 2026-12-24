@@ -6,11 +6,11 @@
  *   LIVE_DISPLAY_MODE=0  headed (display + touch + key, SWAP_BYTES, EVEN_AREAS|EVEN_ROWS)
  *   LIVE_DISPLAY_MODE=1  headed without SWAP_BYTES / touch / backlight (SSD1306 class)
  *   LIVE_DISPLAY_MODE=2  keyed headless (no display, main key present)
- *   LIVE_DISPLAY_MODE=3  headless without input (audio only)
- *   LIVE_DISPLAY_MODE=4  staged failure rollback (incl. touch task failure) and clean retry
+ *   LIVE_DISPLAY_MODE=3  headless without user keys (0 inputs, non-user only, ptt-only)
+ *   LIVE_DISPLAY_MODE=4  staged failure rollback (incl. touch task & invalid key) and clean retry
  *   LIVE_DISPLAY_MODE=5  board->init() failure
  *   LIVE_DISPLAY_MODE=6  standalone xiaotai_hal_touch(0) decoupled from display->present()
- *   LIVE_DISPLAY_MODE=7  no-touch multi-key (main + volume_up + volume_down -> bits 5..10)
+ *   LIVE_DISPLAY_MODE=7  no-touch multi-key (3-key, full 7-key bits 5..18, declared_keys, dedup/non-user)
  */
 #include "xiaotai/board_ops.h"
 #include "xiaotai/hal.h"
@@ -49,10 +49,10 @@ static bool display_equals(const xiaotai_live_display_t *a, const xiaotai_live_d
 #endif
 
 #if LIVE_DISPLAY_MODE == 3
-static bool display_is_zero(const xiaotai_live_display_t *d)
+static bool display_is_explicit_keyless(const xiaotai_live_display_t *d)
 {
-    const xiaotai_live_display_t zero = {0};
-    return memcmp(d, &zero, sizeof(zero)) == 0;
+    return d->width == 0U && d->height == 0U && d->strip_rows == 0U && !d->swap_bytes &&
+           d->present == NULL && d->poll == NULL && d->declared_keys == XIAOTAI_LIVE_KEY_CAPS_EXPLICIT;
 }
 #endif
 
@@ -116,18 +116,45 @@ static struct {
     xiaotai_err_t (*live_poll_cb)(xiaotai_live_input_t *);
     xiaotai_err_t reenter_poll_err;
 
+#if LIVE_DISPLAY_MODE == 3
+    const xiaotai_input_t *const *mode3_inputs;
+    size_t mode3_input_count;
+    int non_user_open_calls;
+    int non_user_poll_calls;
+    int ptt_open_calls;
+    int ptt_poll_calls;
+    uint32_t next_ptt_raw;
+#endif
 #if LIVE_DISPLAY_MODE == 6
     int standalone_touch_open_calls;
     int standalone_touch_close_calls;
     xiaotai_err_t standalone_touch_open_err;
 #endif
 #if LIVE_DISPLAY_MODE == 7
+    const xiaotai_input_t *const *mode7_inputs;
+    size_t mode7_input_count;
     int vol_up_open_calls;
     int vol_up_poll_calls;
     uint32_t next_vol_up_raw;
     int vol_down_open_calls;
     int vol_down_poll_calls;
     uint32_t next_vol_down_raw;
+    int ptt_open_calls;
+    int ptt_poll_calls;
+    uint32_t next_ptt_raw;
+    int call_open_calls;
+    int call_poll_calls;
+    uint32_t next_call_raw;
+    int aux1_open_calls;
+    int aux1_poll_calls;
+    uint32_t next_aux1_raw;
+    int aux2_open_calls;
+    int aux2_poll_calls;
+    uint32_t next_aux2_raw;
+    int aux2_selftest_fault_poll;
+    uint32_t aux2_selftest_fault_bits;
+    int ignored_open_calls;
+    int ignored_poll_calls;
 #endif
 
     seq_event_t seq[64];
@@ -469,7 +496,289 @@ static xiaotai_input_t s_key_vol_down = {
     .poll = stub_vol_down_poll,
     .self = &g,
 };
+
+static xiaotai_input_t s_key_vol_up_std = {
+    .desc = {
+        .kind = XIAOTAI_INPUT_BUTTON,
+        .role = "vol_up",
+        .events = XIAOTAI_INPUT_PRESSED | XIAOTAI_INPUT_RELEASED,
+    },
+    .open = stub_vol_up_open,
+    .poll = stub_vol_up_poll,
+    .self = &g,
+};
+
+static xiaotai_input_t s_key_vol_down_std = {
+    .desc = {
+        .kind = XIAOTAI_INPUT_BUTTON,
+        .role = "vol_down",
+        .events = XIAOTAI_INPUT_PRESSED | XIAOTAI_INPUT_RELEASED,
+    },
+    .open = stub_vol_down_open,
+    .poll = stub_vol_down_poll,
+    .self = &g,
+};
+
+static xiaotai_err_t stub_ptt_open(void *self)
+{
+    (void)self;
+    ++g.ptt_open_calls;
+    return XIAOTAI_OK;
+}
+
+static uint32_t stub_ptt_poll(void *self)
+{
+    (void)self;
+    ++g.ptt_poll_calls;
+    const uint32_t ev = g.next_ptt_raw;
+    g.next_ptt_raw = 0U;
+    return ev;
+}
+
+static xiaotai_err_t stub_call_open(void *self)
+{
+    (void)self;
+    ++g.call_open_calls;
+    return XIAOTAI_OK;
+}
+
+static uint32_t stub_call_poll(void *self)
+{
+    (void)self;
+    ++g.call_poll_calls;
+    const uint32_t ev = g.next_call_raw;
+    g.next_call_raw = 0U;
+    return ev;
+}
+
+static xiaotai_err_t stub_aux1_open(void *self)
+{
+    (void)self;
+    ++g.aux1_open_calls;
+    return XIAOTAI_OK;
+}
+
+static uint32_t stub_aux1_poll(void *self)
+{
+    (void)self;
+    ++g.aux1_poll_calls;
+    const uint32_t ev = g.next_aux1_raw;
+    g.next_aux1_raw = 0U;
+    return ev;
+}
+
+static xiaotai_err_t stub_aux2_open(void *self)
+{
+    (void)self;
+    ++g.aux2_open_calls;
+    return XIAOTAI_OK;
+}
+
+static uint32_t stub_aux2_poll(void *self)
+{
+    (void)self;
+    ++g.aux2_poll_calls;
+    if (g.aux2_selftest_fault_poll && g.aux2_poll_calls == g.aux2_selftest_fault_poll) {
+        return g.aux2_selftest_fault_bits;
+    }
+    const uint32_t ev = g.next_aux2_raw;
+    g.next_aux2_raw = 0U;
+    return ev;
+}
+
+static xiaotai_err_t stub_ignored_open(void *self)
+{
+    (void)self;
+    ++g.ignored_open_calls;
+    return XIAOTAI_OK;
+}
+
+static uint32_t stub_ignored_poll(void *self)
+{
+    (void)self;
+    ++g.ignored_poll_calls;
+    return XIAOTAI_INPUT_PRESSED | XIAOTAI_INPUT_RELEASED;
+}
+
+static xiaotai_input_t s_key_ptt = {
+    .desc = {
+        .kind = XIAOTAI_INPUT_BUTTON,
+        .role = "ptt",
+        .events = XIAOTAI_INPUT_PRESSED | XIAOTAI_INPUT_RELEASED,
+    },
+    .open = stub_ptt_open,
+    .poll = stub_ptt_poll,
+    .self = &g,
+};
+
+static xiaotai_input_t s_key_call = {
+    .desc = {
+        .kind = XIAOTAI_INPUT_BUTTON,
+        .role = "call",
+        .events = XIAOTAI_INPUT_PRESSED | XIAOTAI_INPUT_RELEASED,
+    },
+    .open = stub_call_open,
+    .poll = stub_call_poll,
+    .self = &g,
+};
+
+static xiaotai_input_t s_key_aux1 = {
+    .desc = {
+        .kind = XIAOTAI_INPUT_BUTTON,
+        .role = "aux1",
+        .events = XIAOTAI_INPUT_PRESSED | XIAOTAI_INPUT_RELEASED,
+    },
+    .open = stub_aux1_open,
+    .poll = stub_aux1_poll,
+    .self = &g,
+};
+
+static xiaotai_input_t s_key_aux2 = {
+    .desc = {
+        .kind = XIAOTAI_INPUT_BUTTON,
+        .role = "aux2",
+        .events = XIAOTAI_INPUT_PRESSED | XIAOTAI_INPUT_RELEASED,
+    },
+    .open = stub_aux2_open,
+    .poll = stub_aux2_poll,
+    .self = &g,
+};
+
+static xiaotai_input_t s_key_reset = {
+    .desc = {.kind = XIAOTAI_INPUT_BUTTON, .role = "reset"},
+    .open = NULL,
+    .poll = NULL,
+    .self = &g,
+};
+
+static xiaotai_input_t s_key_power = {
+    .desc = {.kind = XIAOTAI_INPUT_BUTTON, .role = "power", .events = XIAOTAI_INPUT_PRESSED | XIAOTAI_INPUT_RELEASED},
+    .open = stub_ignored_open,
+    .poll = stub_ignored_poll,
+    .self = &g,
+};
+
+static xiaotai_input_t s_key_boot = {
+    .desc = {.kind = XIAOTAI_INPUT_BUTTON, .role = "boot", .events = XIAOTAI_INPUT_PRESSED | XIAOTAI_INPUT_RELEASED},
+    .open = stub_ignored_open,
+    .poll = stub_ignored_poll,
+    .self = &g,
+};
+
+static xiaotai_input_t s_key_unknown = {
+    .desc = {.kind = XIAOTAI_INPUT_BUTTON, .role = "doorbell", .events = XIAOTAI_INPUT_PRESSED},
+    .open = stub_ignored_open,
+    .poll = stub_ignored_poll,
+    .self = &g,
+};
+
+static xiaotai_input_t s_key_non_button_call = {
+    .desc = {.kind = XIAOTAI_INPUT_CONTACT, .role = "call", .events = XIAOTAI_INPUT_PRESSED | XIAOTAI_INPUT_RELEASED},
+    .open = stub_ignored_open,
+    .poll = stub_ignored_poll,
+    .self = &g,
+};
+
+static xiaotai_input_t s_key_dup_ptt = {
+    .desc = {.kind = XIAOTAI_INPUT_BUTTON, .role = "ptt", .events = XIAOTAI_INPUT_PRESSED | XIAOTAI_INPUT_RELEASED},
+    .open = stub_ignored_open,
+    .poll = stub_ignored_poll,
+    .self = &g,
+};
+
+static xiaotai_input_t s_key_dup_vol_up = {
+    .desc = {.kind = XIAOTAI_INPUT_BUTTON, .role = "volume_up", .events = XIAOTAI_INPUT_PRESSED},
+    .open = stub_ignored_open,
+    .poll = stub_ignored_poll,
+    .self = &g,
+};
+
+static xiaotai_input_t s_key_call_unusable = {
+    .desc = {.kind = XIAOTAI_INPUT_BUTTON, .role = "call", .events = XIAOTAI_INPUT_PRESSED | XIAOTAI_INPUT_RELEASED},
+    .open = stub_call_open,
+    .poll = NULL,
+    .self = &g,
+};
 #endif
+#else
+static xiaotai_err_t stub_mode3_non_user_open(void *self)
+{
+    (void)self;
+    ++g.non_user_open_calls;
+    return XIAOTAI_OK;
+}
+
+static uint32_t stub_mode3_non_user_poll(void *self)
+{
+    (void)self;
+    ++g.non_user_poll_calls;
+    return XIAOTAI_INPUT_PRESSED | XIAOTAI_INPUT_RELEASED;
+}
+
+static xiaotai_err_t stub_mode3_ptt_open(void *self)
+{
+    (void)self;
+    ++g.ptt_open_calls;
+    return XIAOTAI_OK;
+}
+
+static uint32_t stub_mode3_ptt_poll(void *self)
+{
+    (void)self;
+    ++g.ptt_poll_calls;
+    const uint32_t ev = g.next_ptt_raw;
+    g.next_ptt_raw = 0U;
+    return ev;
+}
+
+static xiaotai_input_t s_mode3_reset = {
+    .desc = {.kind = XIAOTAI_INPUT_BUTTON, .role = "reset"},
+    .open = NULL,
+    .poll = NULL,
+    .self = &g,
+};
+
+static xiaotai_input_t s_mode3_power = {
+    .desc = {.kind = XIAOTAI_INPUT_BUTTON, .role = "power", .events = XIAOTAI_INPUT_PRESSED},
+    .open = stub_mode3_non_user_open,
+    .poll = stub_mode3_non_user_poll,
+    .self = &g,
+};
+
+static xiaotai_input_t s_mode3_boot = {
+    .desc = {.kind = XIAOTAI_INPUT_BUTTON, .role = "boot", .events = XIAOTAI_INPUT_PRESSED},
+    .open = stub_mode3_non_user_open,
+    .poll = stub_mode3_non_user_poll,
+    .self = &g,
+};
+
+static xiaotai_input_t s_mode3_unknown = {
+    .desc = {.kind = XIAOTAI_INPUT_BUTTON, .role = "doorbell", .events = XIAOTAI_INPUT_PRESSED},
+    .open = stub_mode3_non_user_open,
+    .poll = stub_mode3_non_user_poll,
+    .self = &g,
+};
+
+static xiaotai_input_t s_mode3_null_role = {
+    .desc = {.kind = XIAOTAI_INPUT_BUTTON, .role = NULL, .events = XIAOTAI_INPUT_PRESSED},
+    .open = stub_mode3_non_user_open,
+    .poll = stub_mode3_non_user_poll,
+    .self = &g,
+};
+
+static xiaotai_input_t s_mode3_slider_main = {
+    .desc = {.kind = XIAOTAI_INPUT_SLIDER, .role = "main", .events = XIAOTAI_INPUT_LEVEL},
+    .open = stub_mode3_non_user_open,
+    .poll = stub_mode3_non_user_poll,
+    .self = &g,
+};
+
+static xiaotai_input_t s_mode3_ptt = {
+    .desc = {.kind = XIAOTAI_INPUT_BUTTON, .role = "ptt", .events = XIAOTAI_INPUT_PRESSED | XIAOTAI_INPUT_RELEASED},
+    .open = stub_mode3_ptt_open,
+    .poll = stub_mode3_ptt_poll,
+    .self = &g,
+};
 #endif
 
 static const xiaotai_audio_input_t s_mic = {
@@ -491,12 +800,10 @@ static const xiaotai_input_t *board_input(void *ctx, size_t index)
 {
     (void)ctx;
 #if LIVE_DISPLAY_MODE == 3
-    (void)index;
+    if (g.mode3_inputs && index < g.mode3_input_count) return g.mode3_inputs[index];
     return NULL;
 #elif LIVE_DISPLAY_MODE == 7
-    if (index == 0U) return &s_key;
-    if (index == 1U) return &s_key_vol_up;
-    if (index == 2U) return &s_key_vol_down;
+    if (g.mode7_inputs && index < g.mode7_input_count) return g.mode7_inputs[index];
     return NULL;
 #else
     return index == 0U ? &s_key : NULL;
@@ -583,6 +890,7 @@ static void run_headed_full(void)
                      XIAOTAI_NEED_TOUCH | XIAOTAI_NEED_KEY));
     assert(out.width == 320U && out.height == 240U && out.strip_rows == 24U && out.swap_bytes);
     assert(out.present != NULL && out.poll != NULL);
+    assert(out.declared_keys == (XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN));
 
     /* Exact sequence: board init -> display open -> clear black (10 strips) -> backlight 100 -> key open -> 20 polls. */
     assert(g.board_init_calls == 1);
@@ -779,6 +1087,7 @@ static void run_headed_no_swap(void)
     assert(needs == (XIAOTAI_NEED_AUDIO_IN | XIAOTAI_NEED_PCM_IN | XIAOTAI_NEED_DISPLAY | XIAOTAI_NEED_KEY));
     assert(out.width == 128U && out.height == 64U && out.strip_rows == 8U && !out.swap_bytes);
     assert(out.present != NULL && out.poll != NULL);
+    assert(out.declared_keys == (XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN));
     assert(g.clear_calls == 8 && g.backlight_calls == 0 && g.key_poll_calls == 20);
 
     /* Odd coordinates/dimensions are permitted when EVEN_AREAS/EVEN_ROWS are not set. */
@@ -811,6 +1120,7 @@ static void run_headless_key(void)
     assert(!(needs & (XIAOTAI_NEED_DISPLAY | XIAOTAI_NEED_TOUCH)));
     assert(out.width == 0U && out.height == 0U && out.strip_rows == 0U && !out.swap_bytes);
     assert(out.present == NULL && out.poll != NULL);
+    assert(out.declared_keys == (XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN));
     assert(g.key_open_calls == 1 && g.key_poll_calls == 20);
     assert(xiaotai_mem_host_allocations() == 0U && xiaotai_mem_host_outstanding() == 0);
 
@@ -839,17 +1149,66 @@ static void run_headless_key(void)
 static void run_headless_empty(void)
 {
     xiaotai_mem_host_clear();
+    g.mode3_inputs = NULL;
+    g.mode3_input_count = 0U;
+
+    /* 3A. Zero inputs: geometry & callbacks cleared, declared_keys == EXPLICIT (distinct from legacy 0U). */
     uint32_t needs = s_needs_sentinel;
     xiaotai_live_display_t out = make_display_sentinel();
     assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK);
     assert(needs == (XIAOTAI_NEED_AUDIO_IN | XIAOTAI_NEED_PCM_IN));
-    assert(display_is_zero(&out));
+    assert(display_is_explicit_keyless(&out));
+    assert(out.declared_keys != 0U);
     assert(xiaotai_mem_host_allocations() == 0U && xiaotai_mem_host_outstanding() == 0);
 
     uint32_t needs2 = 0U;
     xiaotai_live_display_t out2 = make_display_sentinel();
     assert(xiaotai_hal_live_prepare(&needs2, &out2) == XIAOTAI_OK);
-    assert(needs2 == needs && display_is_zero(&out2));
+    assert(needs2 == needs && display_is_explicit_keyless(&out2));
+    xiaotai_hal_live_test_stop();
+
+    /* 3B. Non-user inputs only (reset/power/boot/unknown/NULL role/slider): still EXPLICIT zero-user-key,
+     * none of them opened or polled, poll stays NULL. */
+    static const xiaotai_input_t *const non_user_only[] = {
+        &s_mode3_reset, &s_mode3_power, &s_mode3_boot,
+        &s_mode3_unknown, &s_mode3_null_role, &s_mode3_slider_main,
+    };
+    g.mode3_inputs = non_user_only;
+    g.mode3_input_count = sizeof(non_user_only) / sizeof(non_user_only[0]);
+    g.non_user_open_calls = 0;
+    g.non_user_poll_calls = 0;
+
+    needs = s_needs_sentinel;
+    out = make_display_sentinel();
+    assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK);
+    assert(display_is_explicit_keyless(&out));
+    assert(g.non_user_open_calls == 0 && g.non_user_poll_calls == 0);
+    xiaotai_hal_live_test_stop();
+
+    /* 3C. Non-user reset at index 0 + single user key ptt at index 1: NO fallback to main! */
+    static const xiaotai_input_t *const reset_and_ptt[] = {&s_mode3_reset, &s_mode3_ptt};
+    g.mode3_inputs = reset_and_ptt;
+    g.mode3_input_count = sizeof(reset_and_ptt) / sizeof(reset_and_ptt[0]);
+    g.ptt_open_calls = 0;
+    g.ptt_poll_calls = 0;
+    g.next_ptt_raw = 0U;
+
+    needs = s_needs_sentinel;
+    out = make_display_sentinel();
+    assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK);
+    assert(out.width == 0U && out.height == 0U && out.strip_rows == 0U && !out.swap_bytes);
+    assert(out.present == NULL && out.poll != NULL);
+    assert(out.declared_keys == (XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_PTT));
+    assert(g.ptt_open_calls == 1 && g.ptt_poll_calls == 20);
+
+    xiaotai_live_input_t in = {.keys = 0xFFU, .x = 7U, .y = 9U, .down = true};
+    g.next_ptt_raw = XIAOTAI_INPUT_PRESSED | XIAOTAI_INPUT_DATA | XIAOTAI_INPUT_LEVEL;
+    assert(out.poll(&in) == XIAOTAI_OK);
+    assert(in.keys == XIAOTAI_LIVE_KEY_PTT_PRESSED && !in.down && in.x == 0U && in.y == 0U);
+
+    g.next_ptt_raw = XIAOTAI_INPUT_RELEASED;
+    assert(out.poll(&in) == XIAOTAI_OK);
+    assert(in.keys == XIAOTAI_LIVE_KEY_PTT_RELEASED);
 
     xiaotai_hal_live_test_stop();
     puts("hal_live_display_headless_empty: ok");
@@ -941,6 +1300,19 @@ static void run_rollback_and_retry(void)
     assert(g.backlight_off_calls == 1 && g.last_backlight == 0U);
     g.key_open_err = XIAOTAI_OK;
 
+    /* 10b. Invalid user key slot (open == NULL or poll == NULL) fails cleanly and rolls back. */
+    g.backlight_off_calls = 0;
+    s_key.open = NULL;
+    expect_prepare_fail(XIAOTAI_ERR_NOT_SUPPORTED);
+    assert(g.backlight_off_calls == 1 && g.last_backlight == 0U);
+    s_key.open = stub_key_open;
+
+    g.backlight_off_calls = 0;
+    s_key.poll = NULL;
+    expect_prepare_fail(XIAOTAI_ERR_NOT_SUPPORTED);
+    assert(g.backlight_off_calls == 1 && g.last_backlight == 0U);
+    s_key.poll = stub_key_poll;
+
     /* 11. Boot 20x10ms key selftest catches raw hardware event (even unmapped CLICK) -> rollback + backlight off. */
     g.backlight_off_calls = 0;
     g.key_poll_calls = 0;
@@ -970,6 +1342,7 @@ static void run_rollback_and_retry(void)
     xiaotai_live_display_t out = make_display_sentinel();
     assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK);
     assert(out.width == 320U && out.height == 240U && out.strip_rows == 24U);
+    assert(out.declared_keys == (XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN));
     assert(g.clear_calls == 10 && g.last_backlight == 100U && g.key_poll_calls == 20);
     assert(xiaotai_mem_host_outstanding() == 1);
 
@@ -1043,6 +1416,7 @@ static void run_standalone_touch(void)
     assert((needs & XIAOTAI_NEED_TOUCH) != 0U);
     assert((needs & XIAOTAI_NEED_DISPLAY) != 0U);
     assert(out.present != NULL && out.poll != NULL);
+    assert(out.declared_keys == (XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN));
 
     /* Wait until background sampler is actively blocked inside touch->read(). */
     assert(xiaotai_signal_take(&g.touch_entered, 1000U));
@@ -1078,10 +1452,46 @@ static void run_standalone_touch(void)
 #endif
 
 #if LIVE_DISPLAY_MODE == 7
+static void reset_mode7_counters(void)
+{
+    g.key_open_calls = 0;
+    g.key_poll_calls = 0;
+    g.next_key_raw = 0U;
+    g.vol_up_open_calls = 0;
+    g.vol_up_poll_calls = 0;
+    g.next_vol_up_raw = 0U;
+    g.vol_down_open_calls = 0;
+    g.vol_down_poll_calls = 0;
+    g.next_vol_down_raw = 0U;
+    g.ptt_open_calls = 0;
+    g.ptt_poll_calls = 0;
+    g.next_ptt_raw = 0U;
+    g.call_open_calls = 0;
+    g.call_poll_calls = 0;
+    g.next_call_raw = 0U;
+    g.aux1_open_calls = 0;
+    g.aux1_poll_calls = 0;
+    g.next_aux1_raw = 0U;
+    g.aux2_open_calls = 0;
+    g.aux2_poll_calls = 0;
+    g.next_aux2_raw = 0U;
+    g.aux2_selftest_fault_poll = 0;
+    g.aux2_selftest_fault_bits = 0U;
+    g.ignored_open_calls = 0;
+    g.ignored_poll_calls = 0;
+    g.backlight_off_calls = 0;
+}
+
 static void run_multi_key_no_touch(void)
 {
     xiaotai_mem_host_clear();
     xiaotai_mem_host_ledger_start();
+
+    /* 7A. Classic 3-key board (main + volume_up + volume_down -> bits 5..10 + exact declared_keys). */
+    static const xiaotai_input_t *const three_keys[] = {&s_key, &s_key_vol_up, &s_key_vol_down};
+    g.mode7_inputs = three_keys;
+    g.mode7_input_count = sizeof(three_keys) / sizeof(three_keys[0]);
+    reset_mode7_counters();
 
     uint32_t needs = s_needs_sentinel;
     xiaotai_live_display_t out = make_display_sentinel();
@@ -1090,6 +1500,8 @@ static void run_multi_key_no_touch(void)
     assert((needs & XIAOTAI_NEED_KEY) != 0U);
     assert((needs & XIAOTAI_NEED_TOUCH) == 0U);
     assert(out.width == 320U && out.height == 160U && out.present != NULL && out.poll != NULL);
+    assert(out.declared_keys == (XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN |
+                                 XIAOTAI_LIVE_KEY_CAP_VOL_UP | XIAOTAI_LIVE_KEY_CAP_VOL_DOWN));
 
     /* All 3 keys opened and selftested (20 polls each). */
     assert(g.key_open_calls == 1 && g.key_poll_calls == 20);
@@ -1163,6 +1575,179 @@ static void run_multi_key_no_touch(void)
 
     xiaotai_hal_live_test_stop();
     assert(xiaotai_mem_host_outstanding() == 0);
+
+    /* 7B. Full 7 standard user keys (including standard vol_up/vol_down names) interleaved with
+     * non-user keys (reset/power/boot/unknown/contact) and duplicate declarations. */
+    static const xiaotai_input_t *const all_seven_plus_noise[] = {
+        &s_key_reset, &s_key, &s_key_power, &s_key_vol_up_std, &s_key_dup_vol_up,
+        &s_key_vol_down_std, &s_key_non_button_call, &s_key_ptt, &s_key_dup_ptt,
+        &s_key_boot, &s_key_call, &s_key_unknown, &s_key_aux1, &s_key, &s_key_aux2,
+    };
+    g.mode7_inputs = all_seven_plus_noise;
+    g.mode7_input_count = sizeof(all_seven_plus_noise) / sizeof(all_seven_plus_noise[0]);
+    reset_mode7_counters();
+
+    needs = s_needs_sentinel;
+    out = make_display_sentinel();
+    assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK);
+    assert(out.declared_keys == (XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN |
+                                 XIAOTAI_LIVE_KEY_CAP_VOL_UP | XIAOTAI_LIVE_KEY_CAP_VOL_DOWN |
+                                 XIAOTAI_LIVE_KEY_CAP_PTT | XIAOTAI_LIVE_KEY_CAP_CALL |
+                                 XIAOTAI_LIVE_KEY_CAP_AUX1 | XIAOTAI_LIVE_KEY_CAP_AUX2));
+    assert(g.key_open_calls == 1 && g.key_poll_calls == 20);
+    assert(g.vol_up_open_calls == 1 && g.vol_up_poll_calls == 20);
+    assert(g.vol_down_open_calls == 1 && g.vol_down_poll_calls == 20);
+    assert(g.ptt_open_calls == 1 && g.ptt_poll_calls == 20);
+    assert(g.call_open_calls == 1 && g.call_poll_calls == 20);
+    assert(g.aux1_open_calls == 1 && g.aux1_poll_calls == 20);
+    assert(g.aux2_open_calls == 1 && g.aux2_poll_calls == 20);
+    assert(g.ignored_open_calls == 0 && g.ignored_poll_calls == 0);
+
+    /* Individual press/release for ptt (11/12), call (13/14), aux1 (15/16), aux2 (17/18). */
+    g.next_ptt_raw = XIAOTAI_INPUT_PRESSED;
+    assert(out.poll(&in) == XIAOTAI_OK && in.keys == XIAOTAI_LIVE_KEY_PTT_PRESSED);
+    g.next_ptt_raw = XIAOTAI_INPUT_RELEASED;
+    assert(out.poll(&in) == XIAOTAI_OK && in.keys == XIAOTAI_LIVE_KEY_PTT_RELEASED);
+
+    g.next_call_raw = XIAOTAI_INPUT_PRESSED;
+    assert(out.poll(&in) == XIAOTAI_OK && in.keys == XIAOTAI_LIVE_KEY_CALL_PRESSED);
+    g.next_call_raw = XIAOTAI_INPUT_RELEASED;
+    assert(out.poll(&in) == XIAOTAI_OK && in.keys == XIAOTAI_LIVE_KEY_CALL_RELEASED);
+
+    g.next_aux1_raw = XIAOTAI_INPUT_PRESSED;
+    assert(out.poll(&in) == XIAOTAI_OK && in.keys == XIAOTAI_LIVE_KEY_AUX1_PRESSED);
+    g.next_aux1_raw = XIAOTAI_INPUT_RELEASED;
+    assert(out.poll(&in) == XIAOTAI_OK && in.keys == XIAOTAI_LIVE_KEY_AUX1_RELEASED);
+
+    g.next_aux2_raw = XIAOTAI_INPUT_PRESSED;
+    assert(out.poll(&in) == XIAOTAI_OK && in.keys == XIAOTAI_LIVE_KEY_AUX2_PRESSED);
+    g.next_aux2_raw = XIAOTAI_INPUT_RELEASED;
+    assert(out.poll(&in) == XIAOTAI_OK && in.keys == XIAOTAI_LIVE_KEY_AUX2_RELEASED);
+
+    /* All 7 keys pressed concurrently without collision. */
+    g.next_key_raw = XIAOTAI_INPUT_PRESSED;
+    g.next_vol_up_raw = XIAOTAI_INPUT_PRESSED;
+    g.next_vol_down_raw = XIAOTAI_INPUT_PRESSED;
+    g.next_ptt_raw = XIAOTAI_INPUT_PRESSED;
+    g.next_call_raw = XIAOTAI_INPUT_PRESSED;
+    g.next_aux1_raw = XIAOTAI_INPUT_PRESSED;
+    g.next_aux2_raw = XIAOTAI_INPUT_PRESSED;
+    assert(out.poll(&in) == XIAOTAI_OK);
+    assert(in.keys == (XIAOTAI_LIVE_KEY_PRESSED | XIAOTAI_LIVE_KEY_VOL_UP_PRESSED |
+                       XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED | XIAOTAI_LIVE_KEY_PTT_PRESSED |
+                       XIAOTAI_LIVE_KEY_CALL_PRESSED | XIAOTAI_LIVE_KEY_AUX1_PRESSED |
+                       XIAOTAI_LIVE_KEY_AUX2_PRESSED));
+
+    /* Mixed simultaneous edges across all 7 keys: verify independent per-key tracking with zero cross-talk. */
+    g.next_key_raw = XIAOTAI_INPUT_RELEASED;
+    g.next_vol_up_raw = 0U;
+    g.next_vol_down_raw = XIAOTAI_INPUT_RELEASED;
+    g.next_ptt_raw = XIAOTAI_INPUT_PRESSED;
+    g.next_call_raw = XIAOTAI_INPUT_RELEASED;
+    g.next_aux1_raw = XIAOTAI_INPUT_PRESSED;
+    g.next_aux2_raw = XIAOTAI_INPUT_RELEASED;
+    assert(out.poll(&in) == XIAOTAI_OK);
+    assert(in.keys == (XIAOTAI_LIVE_KEY_RELEASED | XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED |
+                       XIAOTAI_LIVE_KEY_PTT_PRESSED | XIAOTAI_LIVE_KEY_CALL_RELEASED |
+                       XIAOTAI_LIVE_KEY_AUX1_PRESSED | XIAOTAI_LIVE_KEY_AUX2_RELEASED));
+
+    /* All 7 keys released concurrently. */
+    g.next_key_raw = XIAOTAI_INPUT_RELEASED;
+    g.next_vol_up_raw = XIAOTAI_INPUT_RELEASED;
+    g.next_vol_down_raw = XIAOTAI_INPUT_RELEASED;
+    g.next_ptt_raw = XIAOTAI_INPUT_RELEASED;
+    g.next_call_raw = XIAOTAI_INPUT_RELEASED;
+    g.next_aux1_raw = XIAOTAI_INPUT_RELEASED;
+    g.next_aux2_raw = XIAOTAI_INPUT_RELEASED;
+    assert(out.poll(&in) == XIAOTAI_OK);
+    assert(in.keys == (XIAOTAI_LIVE_KEY_RELEASED | XIAOTAI_LIVE_KEY_VOL_UP_RELEASED |
+                       XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED | XIAOTAI_LIVE_KEY_PTT_RELEASED |
+                       XIAOTAI_LIVE_KEY_CALL_RELEASED | XIAOTAI_LIVE_KEY_AUX1_RELEASED |
+                       XIAOTAI_LIVE_KEY_AUX2_RELEASED));
+
+    /* Spurious raw bits (DATA/LEVEL/CLICK/high bits) on all 7 keys never leak; mixed with valid edges keep only valid. */
+    g.next_key_raw = spurious;
+    g.next_vol_up_raw = spurious;
+    g.next_vol_down_raw = spurious;
+    g.next_ptt_raw = spurious;
+    g.next_call_raw = spurious;
+    g.next_aux1_raw = spurious;
+    g.next_aux2_raw = spurious;
+    assert(out.poll(&in) == XIAOTAI_OK && in.keys == 0U);
+
+    g.next_ptt_raw = spurious | XIAOTAI_INPUT_PRESSED;
+    g.next_aux2_raw = spurious | XIAOTAI_INPUT_RELEASED;
+    assert(out.poll(&in) == XIAOTAI_OK);
+    assert(in.keys == (XIAOTAI_LIVE_KEY_PTT_PRESSED | XIAOTAI_LIVE_KEY_AUX2_RELEASED));
+    assert(g.ignored_open_calls == 0 && g.ignored_poll_calls == 0);
+
+    xiaotai_hal_live_test_stop();
+    assert(xiaotai_mem_host_outstanding() == 0);
+
+    /* 7C. Headed keyless board (only non-user reset/power): EXPLICIT with 0 user key caps, poll returns keys == 0. */
+    static const xiaotai_input_t *const headed_non_user[] = {&s_key_reset, &s_key_power};
+    g.mode7_inputs = headed_non_user;
+    g.mode7_input_count = sizeof(headed_non_user) / sizeof(headed_non_user[0]);
+    reset_mode7_counters();
+
+    needs = s_needs_sentinel;
+    out = make_display_sentinel();
+    assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK);
+    assert(out.present != NULL && out.poll != NULL);
+    assert(out.declared_keys == XIAOTAI_LIVE_KEY_CAPS_EXPLICIT);
+    assert(out.poll(&in) == XIAOTAI_OK && in.keys == 0U && !in.down);
+    assert(g.ignored_open_calls == 0 && g.ignored_poll_calls == 0);
+    xiaotai_hal_live_test_stop();
+    assert(xiaotai_mem_host_outstanding() == 0);
+
+    /* 7D. Subset of new keys only (call + aux2): undeclared keys remain 0 in both caps and edges. */
+    static const xiaotai_input_t *const call_and_aux2[] = {&s_key_call, &s_key_aux2};
+    g.mode7_inputs = call_and_aux2;
+    g.mode7_input_count = sizeof(call_and_aux2) / sizeof(call_and_aux2[0]);
+    reset_mode7_counters();
+
+    needs = s_needs_sentinel;
+    out = make_display_sentinel();
+    assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK);
+    assert(out.declared_keys == (XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_CALL |
+                                 XIAOTAI_LIVE_KEY_CAP_AUX2));
+    assert(g.key_open_calls == 0 && g.vol_up_open_calls == 0 && g.vol_down_open_calls == 0 &&
+           g.ptt_open_calls == 0 && g.aux1_open_calls == 0);
+    assert(g.call_open_calls == 1 && g.aux2_open_calls == 1);
+
+    g.next_call_raw = XIAOTAI_INPUT_PRESSED;
+    g.next_aux2_raw = XIAOTAI_INPUT_RELEASED;
+    assert(out.poll(&in) == XIAOTAI_OK);
+    assert(in.keys == (XIAOTAI_LIVE_KEY_CALL_PRESSED | XIAOTAI_LIVE_KEY_AUX2_RELEASED));
+    xiaotai_hal_live_test_stop();
+    assert(xiaotai_mem_host_outstanding() == 0);
+
+    /* 7E. Boot selftest catches raw fault on new key (aux2) -> fails and rolls back cleanly. */
+    g.mode7_inputs = call_and_aux2;
+    g.mode7_input_count = sizeof(call_and_aux2) / sizeof(call_and_aux2[0]);
+    reset_mode7_counters();
+    g.aux2_selftest_fault_poll = 7;
+    g.aux2_selftest_fault_bits = XIAOTAI_INPUT_PRESSED;
+
+    needs = s_needs_sentinel;
+    out = make_display_sentinel();
+    const xiaotai_live_display_t sentinel = out;
+    assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_FAIL);
+    assert(needs == s_needs_sentinel && display_equals(&out, &sentinel));
+    assert(g.aux2_poll_calls == 20 && g.backlight_off_calls == 1 && xiaotai_mem_host_outstanding() == 0);
+
+    /* 7F. Unusable user key slot (poll == NULL) is rejected and never misreported as available. */
+    static const xiaotai_input_t *const main_and_bad_call[] = {&s_key, &s_key_call_unusable};
+    g.mode7_inputs = main_and_bad_call;
+    g.mode7_input_count = sizeof(main_and_bad_call) / sizeof(main_and_bad_call[0]);
+    reset_mode7_counters();
+
+    needs = s_needs_sentinel;
+    out = make_display_sentinel();
+    assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_ERR_NOT_SUPPORTED);
+    assert(needs == s_needs_sentinel && display_equals(&out, &sentinel));
+    assert(g.backlight_off_calls == 1 && xiaotai_mem_host_outstanding() == 0);
+
     puts("hal_live_display_multi_key_no_touch: ok");
 }
 #endif
