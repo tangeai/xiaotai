@@ -75,6 +75,10 @@ def _validate_bk7258(board):
         properties = spec["properties"]
         require(isinstance(node, dict) and set(spec["required"]) <= node.keys() <= properties.keys(),
                 path, "missing or unknown SDK fields")
+        for key, dependencies in spec.get("dependentRequired", {}).items():
+            if key in node:
+                for dependency in dependencies:
+                    require(dependency in node, path + "/" + dependency, f"required with {key}")
         for key, value in node.items():
             rule = properties[key]
             if "$ref" in rule:
@@ -94,6 +98,8 @@ def _validate_bk7258(board):
     parts = board["peripherals"]
     caps = set(board["capabilities"])
     require({"audio", "buttons", "wifi"} <= caps, "/capabilities", "expected audio, buttons and wifi")
+    unsupported = caps - {"aec", "audio", "buttons", "camera-h264", "display", "touch", "wifi"}
+    require(not unsupported, "/capabilities", f"unsupported BK7258 capabilities: {sorted(unsupported)}")
     expected = {"audio", "network", "buttons"}
     for role, cap in (("display", "display"), ("touch", "touch"), ("camera", "camera-h264")):
         if cap in caps:

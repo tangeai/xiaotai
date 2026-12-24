@@ -87,11 +87,15 @@ def _render_beken(board, quote):
         "static const xiaotai_network_t *get_network(void *ctx, size_t index)", "{",
         "    (void)ctx;", "    return index == 0 ? network : NULL;", "}",
     ])
+    if "indicators" in sdk:
+        getters.append("output")
     for name in getters:
+        # The SDK enumerates both indicator outputs and terminates with NULL.
+        guard = "" if name == "output" else "index == 0 && "
         lines.extend([
             "", f"static const xiaotai_{name}_t *get_{name}(void *ctx, size_t index)", "{",
             "    (void)ctx;", "    const xiaotai_board_ops_t *sdk = &xiaotai_beken_sdk_ops;",
-            f"    return index == 0 && sdk->{name} ? sdk->{name}(sdk->ctx, index) : NULL;", "}",
+            f"    return {guard}sdk->{name} ? sdk->{name}(sdk->ctx, index) : NULL;", "}",
         ])
     lines.extend([
         "", "static const xiaotai_board_ops_t s_board = {",

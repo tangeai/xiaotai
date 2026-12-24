@@ -73,6 +73,7 @@ def parse_args() -> argparse.Namespace:
     action.add_argument("--validate", action="store_true", help="validate manifests")
     action.add_argument("--board", metavar="ID", help="build one registered board")
     action.add_argument("--all", action="store_true", help="build every registered board")
+    parser.add_argument("--product", type=Path, help="BK7258 v2 product ID or products/<id>/product.json")
     parser.add_argument("--variant", help="build variant; defaults to the manifest default")
     parser.add_argument("--dry-run", action="store_true", help="print the selected command only")
     parser.add_argument(
@@ -90,6 +91,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--json", action="store_true", help="return validation errors as JSON")
     parser.add_argument("--format", choices=["json"], help="alias for --json")
     args = parser.parse_args()
+    if args.product is not None:
+        if not args.board:
+            parser.error("--product requires --board")
+        if board_registry.ID_PATTERN.fullmatch(str(args.product)):
+            args.product = Path("products") / args.product / "product.json"
     if (args.json or args.format) and not (args.validate or args.validate_only):
         parser.error("JSON output requires --validate or --validate-only")
     if args.validate and (args.json or args.format):
@@ -97,8 +103,8 @@ def parse_args() -> argparse.Namespace:
     return args
 
 
-def print_build(root: Path, board, variant: str) -> tuple[list[str], Path]:
-    command, cwd = build_command(root, board, variant)
+def print_build(root: Path, board, variant: str, product: Path | None = None) -> tuple[list[str], Path]:
+    command, cwd = build_command(root, board, variant, product)
     variant_data = next(item for item in board.data["variants"] if item["name"] == variant)
     print(f"board: {board.id}")
     print(f"variant: {variant}")
@@ -278,14 +284,21 @@ def main() -> int:
             if index:
                 print()
             variant = args.variant or board.default_variant()
-            command, cwd = print_build(root, board, variant)
+            if args.product is not None:
+                import generate_3_0_config as gen
+
+                _, resolved = gen.validate(root, board.manifest_path, root / args.product)
+                if resolved["id"] != args.product.parent.name:
+                    raise ManifestError("--product directory must match the product ID")
+            command, cwd = print_build(root, board, variant, args.product)
             if args.dry_run:
                 continue
             if board.data["platform"] == "beken" and board.data["schema_version"] == 2:
                 import generate_3_0_config as gen
 
-                work = board_registry.beken_build_dir(root, board, variant)
-                drift = gen.run(root, board.manifest_path, root / board_registry.COMPANION,
+                product = args.product or Path(board_registry.COMPANION)
+                work = board_registry.beken_build_dir(root, board, variant, product)
+                drift = gen.run(root, board.manifest_path, root / product,
                                 work / "generated", False)
                 if drift:
                     raise ManifestError("; ".join(drift))

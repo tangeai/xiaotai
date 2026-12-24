@@ -46,7 +46,7 @@ BUILD_RELEASE = 1000
 
 # 仓库里由生成器管的目标：(板清单, 产品清单, 生成目录)。
 COMPANION = board_registry.COMPANION
-TARGETS = (
+LEGACY_TARGETS = (
     ("boards/waveshare/p4-rev3-v3/board.json",
      COMPANION,
      "firmware/esp-idf/esp32p4/waveshare-p4-xiaotai/generated"),
@@ -66,6 +66,9 @@ TARGETS = (
      COMPANION,
      "firmware/linux/xiaotai-linux-sample/generated"),
 )
+
+# Preserve the checked-in C/CMake format only for these original manifest pairs.
+TARGETS = LEGACY_TARGETS
 
 # 不进 boards/ 登记表的主机虚拟板：只在电脑上跑，不出固件包，2.x 构建与发布工具看不到它。
 HOST_TARGETS = {"win32", "linux"}
@@ -382,6 +385,9 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False) -> 
     )
     if "sdk_managed" in board:
         values += tuple(product_build.managed_values(board, c_string))
+    flags = {}
+    if (board_rel, product_rel) not in {(b, p) for b, p, _ in LEGACY_TARGETS}:
+        flags = {name: name in product["features"] for name in product_registry.FEATURE_CAPABILITIES}
     if isolated:
         shared = product_build.components(product)
         selected = {"xiaotai_port", "xiaotai_hal", "xiaotai_hal_drivers", "xiaotai_hal_hosted",
@@ -392,10 +398,10 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False) -> 
             selected.add("xiaotai_json")
         components = [c for c, wanted in COMPONENTS if c in selected and
                       (wanted(facts) or c == "xiaotai_hal_drivers")]
-        flags = {name: name in product["features"] for name in product_registry.FEATURE_CAPABILITIES}
         flags["display"] = "display" in facts.caps
         flags["color"] = board["peripherals"].get("display", {}).get("kind") == "color-lcd"
-        values += tuple(("ENABLE_" + k.upper(), str(int(v))) for k, v in flags.items())
+    values += tuple(("ENABLE_" + k.upper(), str(int(v))) for k, v in flags.items())
+    if isolated:
         values += tuple(("BOARD_" + k.upper(), str(v if v is not None else -1))
                         for k, v in report["capacity"].items())
         values += tuple(("ESTIMATED_" + k.upper(), str(v)) for k, v in report["total"].items())
@@ -452,8 +458,8 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False) -> 
             files["xiaotai_display_adapter.c"] = board_codegen.DISPLAY_ADAPTER
         files["budget.json"] = (json.dumps(report, indent=2) + "\n").encode()
         cmake.insert(-1, f'set(XIAOTAI_SHARED_COMPONENTS {" ".join(shared)})')
-        for key, enabled in flags.items():
-            cmake.insert(-1, f'set(XIAOTAI_ENABLE_{key.upper()} {int(enabled)})')
+    for key, enabled in flags.items():
+        cmake.insert(-1, f'set(XIAOTAI_ENABLE_{key.upper()} {int(enabled)})')
     if facts.esp:
         for cap, name in (("camera-h264", "H264"), ("camera-mjpeg", "MJPEG"),
                           ("wifi-hosted", "HOSTED"), ("usb-cdc", "USB_CDC")):

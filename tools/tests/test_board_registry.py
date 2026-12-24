@@ -315,6 +315,7 @@ class Bk7258SharedBuildTest(unittest.TestCase):
         project.parent.mkdir(parents=True)
         (root / "project").rename(project)
         for relative in ("VERSION", "port/include/xiaotai/needs.h", "products/companion/product.json",
+                         "products/doorbell/product.json",
                          "product/interaction/profiles.json"):
             (root / relative).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(repo / relative, root / relative)
@@ -349,6 +350,17 @@ class Bk7258SharedBuildTest(unittest.TestCase):
                 self.assertEqual(build.main(), 0)
                 self.assertEqual(native.call_args.args[0], command)
                 self.assertIn(board.id, (generated / "xiaotai_board_gen.c").read_text())
+                sys.argv.extend(["--product", "products/doorbell/product.json"])
+                self.assertEqual(build.main(), 0)
+                override = native.call_args.args[0]
+                args = dict(zip(override[2::2], override[3::2]))
+                self.assertEqual(Path(args["--product"]), root / "products/doorbell/product.json")
+                other = Path(args["--generated-dir"])
+                self.assertEqual(other, project / "build" / board.id / "doorbell/default/generated")
+                self.assertEqual(Path(args["--out"]), other.parent / "out")
+                for directory, name in ((generated, "companion"), (other, "doorbell")):
+                    header = (directory / "xiaotai_product_config.h").read_text()
+                    self.assertRegex(header, rf'XIAOTAI_PRODUCT_ID\s+"{name}"')
         self.assertEqual(len(outputs), 4)
         (project / "tools/build.sh").unlink()
         with self.assertRaisesRegex(ManifestError, "tools/build.sh"):
