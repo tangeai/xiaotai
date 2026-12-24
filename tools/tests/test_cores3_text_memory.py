@@ -14,7 +14,6 @@ SOURCE = ROOT / "platforms/esp-idf/components/starter_product/src/starter_produc
 PROJECTS = {
     "m5": "esp32s3/m5stack-cores3-lite",
     "lckfb": "esp32s3/lckfb-esp32s3-xiaotai",
-    "p4": "esp32p4/waveshare-touch-lcd-43c",
 }
 
 
@@ -84,8 +83,7 @@ int main(void) {
         return result
 
     def test_selected_boards_place_only_m5_text_in_external_bss(self):
-        for board, variant in (("m5", "ili9342c"),
-                               ("lckfb", "default"), ("p4", "default")):
+        for board, variant in (("m5", "ili9342c"), ("lckfb", "default")):
             with self.subTest(board=board, variant=variant), tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp)
                 result = self.compile_case(path, board, variant)
@@ -107,7 +105,7 @@ int main(void) {
             self.assertIn("requires external BSS", result.stderr)
 
     def test_other_boards_do_not_require_external_bss_for_text(self):
-        for board in ("lckfb", "p4"):
+        for board in ("lckfb",):
             with self.subTest(board=board), tempfile.TemporaryDirectory() as tmp:
                 result = self.compile_case(Path(tmp), board, external_bss=False)
                 self.assertEqual(result.returncode, 0, result.stderr)

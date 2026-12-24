@@ -4,8 +4,7 @@ from test_s3_product_regressions import ROOT, function, run_c
 
 class EspMediaInitFailure(unittest.TestCase):
     def test_failure_releases_application_resources_before_retry(self):
-        paths = ['platforms/esp-idf/components/starter_media_s3/starter_media.c',
-                 'firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/components/starter_media/src/starter_media.c']
+        paths = ['platforms/esp-idf/components/starter_media_s3/starter_media.c']
         for path in paths:
             with self.subTest(path=path):
                 source = (ROOT/path).read_text()

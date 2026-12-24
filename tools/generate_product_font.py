@@ -56,7 +56,7 @@ def make_lvgl_character_maps_compatible(source):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--size', type=int, choices=(14, 16, 24), required=True)
+    parser.add_argument('--size', type=int, choices=(16, 24), required=True)
     parser.add_argument('--font', type=Path, required=True,
                         help='Pinned NotoSansCJKsc-Regular.otf; see product/assets/fonts/noto-sans-sc')
     parser.add_argument('--converter', default='lv_font_conv',
@@ -83,9 +83,6 @@ def main():
         parser.error('Use lv_font_conv ' + manifest['converter_version'])
     destination = root / f'platforms/esp-idf/components/starter_product/src/ui_font_cn_{args.size}.c'
     font_name = f'ui_font_cn_{args.size}'
-    if args.size == 14:
-        destination = root / 'firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/main/ui/font/lv_font_cn_14.c'
-        font_name = 'lv_font_cn_14'
     command = [converter, '--size', str(args.size), '--bpp', '2',
                '--format', 'lvgl', '--font', manifest['filename'], '--no-kerning',
                '--lv-include', 'lvgl.h', '--lv-font-name', font_name,

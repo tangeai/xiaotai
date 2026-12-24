@@ -63,7 +63,7 @@ PPA 的 `byte_swap` 是输入侧功能，不能直接代替 YUV→RGB565 的输�
 - 版本：`1.0.0+build.17`（日期未变，必须用 ELF SHA 区分）。
 - Application BIN：4670592 字节，SHA256 `3402379e9ef130665870bcd2c360a4293922d0568872d2756ee740a771a33328`。
 - ELF SHA256：`f741a7b98e1768001693aa092e369dfbf2404c42e600310a10a3f4a157231997`。
-- 开发产物：`firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/build/`；重建后需重新核验身份。
+- 开发构建入口：`python3 tools/build.py --board waveshare-esp32p4-touch-lcd-43c-v10`（工程模板 `firmware/esp-idf/app/`）；重建后需重新核验身份。
 
 ### 实机验证及判定
 
@@ -76,7 +76,7 @@ PPA 的 `byte_swap` 是输入侧功能，不能直接代替 YUV→RGB565 的输�
 分析保存的日志：
 
 ```bash
-python3 firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/tools/analyze_media_performance.py --help
+python3 platforms/esp-idf/waveshare_p4/tools/analyze_media_performance.py --help
 ```
 
 有效：匹配场景下转换/排队降低，显示帧率不下降、声音和画面无回退。

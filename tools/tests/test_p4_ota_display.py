@@ -1,28 +1,22 @@
-"""Check that the P4 board build keeps display and camera DMA available during OTA."""
+"""Check that the P4 4.3C schema v2 config enables cache-safe DSI ISR and OTA rollback."""
 from pathlib import Path
-import re
+import sys
 import unittest
 
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
 
-PROJECT = (Path(__file__).resolve().parents[2] /
-           "firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c")
+import generate_3_0_config as gen  # noqa: E402
 
 
 class P4OtaDisplay(unittest.TestCase):
-    def test_board_enables_cache_safe_display_and_camera_interrupts(self):
-        defaults = (PROJECT / "sdkconfig.defaults").read_text().splitlines()
-        for option in ("LCD_DSI_ISR_CACHE_SAFE", "CAM_CTLR_MIPI_CSI_ISR_CACHE_SAFE"):
-            with self.subTest(option=option):
-                self.assertIn(f"CONFIG_{option}=y", defaults)
-
-    def test_board_links_camera_dma_transfer_setup_in_internal_memory(self):
-        hardware = PROJECT / "components/p4_hardware"
-        cmake = (hardware / "CMakeLists.txt").read_text()
-        fragments = re.findall(r'LDFRAGMENTS\s+"([^"]+)"', cmake)
-        mappings = "\n".join((hardware / name).read_text() for name in fragments)
-        self.assertRegex(mappings, r"archive:\s*libesp_driver_dma\.a\s+entries:\s+"
-                         r"(?:if CAM_CTLR_MIPI_CSI_ISR_CACHE_SAFE = y:\s+)?"
-                         r"dw_gdma:\s+dw_gdma_channel_config_transfer\s+\(noflash\)")
+    def test_board_enables_cache_safe_display_and_rollback_defaults(self):
+        board = ROOT / "boards/waveshare/esp32p4-touch-lcd-43c/board.json"
+        product = ROOT / "products/companion/product.json"
+        files = gen.render(ROOT, board, product)
+        defaults = files["xiaotai_p4.defaults"].decode("ascii").splitlines()
+        self.assertIn("CONFIG_LCD_DSI_ISR_CACHE_SAFE=y", defaults)
+        self.assertIn("CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y", defaults)
 
 
 if __name__ == "__main__":

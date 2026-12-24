@@ -31,8 +31,6 @@ LEGACY_BOARDS = {
                      "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai"),
     "m5stack-cores3-lite": (1, "boards/m5stack/cores3-lite/board.json",
                            "firmware/esp-idf/esp32s3/m5stack-cores3-lite"),
-    "waveshare-esp32p4-touch-lcd-43c-v10": (1, "boards/waveshare/esp32p4-touch-lcd-43c/board.json",
-                                           "firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c"),
 }
 LEGACY_PROJECTS = {path: project for version, path, project in LEGACY_BOARDS.values() if version == 2}
 RAM_LIMITS = {"esp32c6": 512 * 1024}
@@ -635,15 +633,37 @@ def beken_build_dir(root: Path, board: Board, variant: str, product: Path = Path
     return board.project_path(root) / "build" / board.id / product_id / variant
 
 
-def build_command(root: Path, board: Board, variant: str, product: Path | None = None) -> tuple[list[str], Path]:
-    if product is not None and board.project_dir != BEKEN_APP:
-        raise ManifestError("--product requires a schema 2 BK7258 board")
+def build_command(
+    root: Path,
+    board: Board,
+    variant: str,
+    product: Path | None = None,
+    *,
+    out: Path | None = None,
+    factory_updater: Path | None = None,
+) -> tuple[list[str], Path]:
+    if product is not None and board.project_dir not in (BEKEN_APP, GENERIC_APP):
+        raise ManifestError("--product requires a schema 2 shared-app board")
+    if (out is not None or factory_updater is not None) and board.project_dir != GENERIC_APP:
+        raise ManifestError("--out and --factory-updater require a schema 2 ESP-IDF shared-app board")
     if not board.has_variant(variant):
         raise ManifestError(f"{board.id}: unknown variant {variant}")
     project_dir = board.project_path(root)
     if board.project_dir == GENERIC_APP:
-        return [sys.executable, "tools/build_3_0.py", "--board", str(board.manifest_path.resolve()),
-                "--product", COMPANION], root
+        selected_product = product or Path(COMPANION)
+        command = [
+            sys.executable,
+            "tools/build_3_0.py",
+            "--board",
+            str(board.manifest_path.resolve()),
+            "--product",
+            selected_product.as_posix(),
+        ]
+        if out is not None:
+            command.extend(["--out", str(out.resolve())])
+        if factory_updater is not None:
+            command.extend(["--factory-updater", str(factory_updater.resolve())])
+        return command, root
     if board.data["platform"] == "esp-idf":
         if len(board.data["variants"]) > 1 or variant != "default":
             # Forward named singleton variants to override stale native caches.

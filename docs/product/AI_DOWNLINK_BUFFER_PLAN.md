@@ -32,7 +32,7 @@ ESP 每槽允许 1500 B 载荷，表内已含槽内元数据和对齐；空闲�
 上述数值可在发布 ELF 上用目标 GDB 的 `p sizeof(audio_rx_item_t)` 或在 BK AP ELF 上用 `nm -S` 查 `s_opus_lengths`、`s_ai_packet_stamps` 复核。ESP 若改成 128 个固定槽，每块 S3 要再分配 95.5 KiB，P4 再分配 95.75 KiB，且整个新池需要连续空间；BK 再增 32 KiB 载荷及 2176 B 静态数组。不能从标称 PSRAM 推算出这些空间一定可用。
 
 - [S3 接收池](../../platforms/esp-idf/components/starter_media_s3/starter_media.c)
-- [P4 接收池](../../firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/components/starter_media/src/starter_media.c)
+- [3.0 共享媒体管线](../../core/media/src/pipeline.c)
 - [BK 音频分配](../../platforms/beken/runtime/src/xiaotai_audio.c)
 
 ### 怎样把账本用于选型

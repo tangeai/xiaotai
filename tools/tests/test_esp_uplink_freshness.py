@@ -1,11 +1,10 @@
 """Bounded PCM ownership: congestion must retain fresh microphone audio."""
 import unittest
 from test_s3_product_regressions import ROOT, MEDIA, function, run_c
-P4 = ROOT / 'firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c/components/starter_media/src/starter_media.c'
 
 class UplinkFreshness(unittest.TestCase):
     def test_congested_producer_keeps_newest_without_reclaiming_worker(self):
-        for source in (MEDIA, P4):
+        for source in (MEDIA,):
             with self.subTest(source=str(source)):
                 run_c(r'''
 #include <assert.h>
