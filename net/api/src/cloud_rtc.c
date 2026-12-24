@@ -94,8 +94,8 @@ typedef struct CloudRtc {
     Lane audio, video;
     uint8_t *pool;
     /* Owner only, including inline callbacks. */
-    bool delivery_failed, down_need_key, audio_sent, audio_received;
-    int64_t next_send_warning;
+    bool delivery_failed, down_need_key, audio_sent, audio_received, video_attempted;
+    int64_t next_send_warning, next_video_warning;
     Notification early[4];
     unsigned count;
     bool started, stopped, ended, expired;
@@ -861,16 +861,25 @@ static void transmit(Run *r, xiaotai_rtc_backend_t b, Lane *lane)
                                      : XIAOTAI_ERR_NOT_SUPPORTED;
     if (lane->frame.media == XIAOTAI_RTC_MEDIA_AUDIO && !r->audio_sent) {
         r->audio_sent = true;
-        XIAOTAI_LOGI("rtc", "first audio tx stream_id=%u err=%d", (unsigned)lane->frame.stream, (int)err);
+        XIAOTAI_LOGI("rtc", "first audio tx stream_id=%u err=%d sdk=%d", (unsigned)lane->frame.stream, (int)err, detail);
+    }
+    if (lane == &r->video && !r->video_attempted) {
+        r->video_attempted = true;
+        XIAOTAI_LOGI("rtc", "first video tx rtc=%llu stream_id=%u bytes=%u sdk=%d err=%d",
+                     (unsigned long long)r->generation, (unsigned)lane->frame.stream,
+                     (unsigned)lane->size, detail, (int)err);
     }
     /* Subscription may lag connection. Drop this frame without stalling the next one. */
     const bool transient = err == XIAOTAI_ERR_BUSY || err == XIAOTAI_ERR_TIMEOUT;
-    if (err && (!transient || !current(r, r->conn))) {
-        XIAOTAI_LOGW("rtc", "send stopped stream_id=%u err=%d", (unsigned)lane->frame.stream, (int)err);
+    const bool drop_video = lane == &r->video && err != XIAOTAI_ERR_INVALID_STATE &&
+                            err != XIAOTAI_ERR_NOT_ALLOWED && atomic_load(&r->phase) == CONNECTED;
+    int64_t *warning = lane == &r->video ? &r->next_video_warning : &r->next_send_warning;
+    if (err && ((!transient && !drop_video) || !current(r, r->conn))) {
+        XIAOTAI_LOGW("rtc", "send stopped stream_id=%u err=%d sdk=%d", (unsigned)lane->frame.stream, (int)err, detail);
         r->delivery_failed = true;
-    } else if (err && xiaotai_time_us() >= r->next_send_warning) {
-        r->next_send_warning = after_ms(1000);
-        XIAOTAI_LOGW("rtc", "frame dropped stream_id=%u err=%d", (unsigned)lane->frame.stream, (int)err);
+    } else if (err && xiaotai_time_us() >= *warning) {
+        *warning = after_ms(1000);
+        XIAOTAI_LOGW("rtc", "frame dropped stream_id=%u err=%d sdk=%d", (unsigned)lane->frame.stream, (int)err, detail);
     }
     discard(lane);
     live_notify_call();
@@ -1008,6 +1017,7 @@ static void drive(Run *r, xiaotai_rtc_backend_t b)
             continue;
         }
         if (phase == PENDING) {
+            if (r->invitation) XIAOTAI_LOGI("rtc", "WHIP READY rtc=%llu", (unsigned long long)r->generation);
             atomic_store(&r->phase, DIALING);
             r->deadline = after_ms(r->session->opts.http_ms);
             xiaotai_err_t (*dial)(void *, const char *, const char *, uint32_t, int *) =
@@ -1022,6 +1032,7 @@ static void drive(Run *r, xiaotai_rtc_backend_t b)
         if (r->conn && (phase == DIALING || (phase == READY && r->mode == RTC(LISTEN)))) {
             r->join_deadline = after_ms(10000);
             atomic_store(&r->phase, CONNECTED);
+            if (r->invitation) XIAOTAI_LOGI("rtc", "WHIP CONNECTED rtc=%llu", (unsigned long long)r->generation);
             if ((r->result = emit(r, RTC(CONNECTED))))
                 break;
             live_notify_call();

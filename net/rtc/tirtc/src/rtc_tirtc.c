@@ -9,6 +9,8 @@
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
 
+extern size_t TiRtcGetSendBufferUsed(tirtc_conn_t conn);
+
 /* Enables TiRTC's audio jitter buffer. Not every package has it (2.6.3 does
  * not), so it is a weak reference: NULL when the linked archive lacks it. */
 #if defined(__GNUC__) || defined(__clang__)
@@ -83,6 +85,7 @@ static struct {
     atomic_uint commands_received, commands_dropped;
     uint32_t commands_sent, subscribes;
     atomic_uint queued, dropped, audio_received, audio_rejected, video_received, video_rejected;
+    xiaotai_rtc_conn_t audio_conn;
     uint32_t delivered, audio_sent, video_sent, inbound_refused, key_requests_in, key_requests_out;
 } s;
 
@@ -636,6 +639,7 @@ static xiaotai_err_t op_start(void *self, const xiaotai_rtc_start_t *options, co
                                             (size_t)XIAOTAI_RTC_TIRTC_COMMAND_QUEUE * XIAOTAI_RTC_TIRTC_COMMAND_MAX);
     atomic_store(&s.admission, GATE_OPEN);
     s.inited = true;
+    s.audio_conn = 0;
     s.started = true;
     code = TiRtcStart(options->device_id, &callbacks);
     if (code < 0) {
@@ -764,6 +768,8 @@ static xiaotai_err_t op_subscribe_audio(void *self, xiaotai_rtc_conn_t conn, uin
         *detail = code;
         return xiaotai_rtc_tirtc_err(code);
     }
+    if (on) s.audio_conn = conn;
+    else if (s.audio_conn == conn) s.audio_conn = 0;
     if (s.upcalls.on_subscription)
         s.upcalls.on_subscription(s.upcalls.ctx, conn, XIAOTAI_RTC_MEDIA_AUDIO, stream, false, on);
     ++s.subscribes;
@@ -832,6 +838,7 @@ static xiaotai_err_t op_send(void *self, xiaotai_rtc_conn_t conn, const xiaotai_
     case XIAOTAI_RTC_MEDIA_AUDIO:
         fi.media = TIRTC_AUDIO_ALAW;
         fi.flags = TIRTC_AUDIOSAMPLE_8K16B1C;
+        s.audio_conn = conn;
         code = TiRtcSendAudioStream((tirtc_conn_t)conn, &fi, data);
         if (code >= 0) ++s.audio_sent;
         break;
@@ -840,7 +847,16 @@ static xiaotai_err_t op_send(void *self, xiaotai_rtc_conn_t conn, const xiaotai_
         else if (frame->codec == XIAOTAI_RTC_VIDEO_MJPEG) fi.media = TIRTC_VIDEO_JPEG;
         else return XIAOTAI_ERR_NOT_SUPPORTED;
         fi.flags = frame->key ? TIRTC_FRAME_FLAG_KEY_FRAME : 0U;
+        if (s.audio_conn == conn) {
+            /* Reserve 1/8 of the smallest SDK default (100 KiB) for audio. */
+            const size_t budget = 100U * 1024U * 7U / 8U;
+            const size_t used = TiRtcGetSendBufferUsed((tirtc_conn_t)conn);
+            if (used >= budget || size > budget - used) return XIAOTAI_ERR_BUSY;
+        }
         code = TiRtcSendVideoStream((tirtc_conn_t)conn, &fi, data);
+        *detail = code;
+        if (code == TIRTC_E_CONN_REMOTECLOSE || code == TIRTC_E_CONN_TIMEOUTCLOSE ||
+            code == TIRTC_E_CONN_OTHER_ERROR) return XIAOTAI_ERR_INVALID_STATE;
         if (code >= 0) ++s.video_sent;
         break;
     case XIAOTAI_RTC_MEDIA_DATA:

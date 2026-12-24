@@ -16,6 +16,13 @@
 #include "xiaotai/rtc_session.h"
 #include "xiaotai/rtc_tirtc.h"
 
+static size_t queued_bytes;
+size_t TiRtcGetSendBufferUsed(tirtc_conn_t conn)
+{
+    (void)conn;
+    return queued_bytes;
+}
+
 #define CHECK(condition)                                                                  \
     do {                                                                                  \
         if (!(condition)) {                                                               \
@@ -222,6 +229,15 @@ static void one_call(void)
     xiaotai_rtc_tirtc_stats(&st);
     CHECK(st.audio_sent == 1 && st.audio_received == 1 && st.audio_rejected == 2 && st.dropped == 2);
     CHECK(st.video_received == vs1.video_received + 2U && st.video_rejected == vs1.video_rejected + 1U);
+
+    video.codec = XIAOTAI_RTC_VIDEO_MJPEG;
+    queued_bytes = 100U * 1024U - 16U;
+    CHECK(xiaotai_rtc_session_send(&s_session, &video, pcma, 4) == XIAOTAI_ERR_BUSY);
+    CHECK(xiaotai_rtc_session_send(&s_session, &audio, pcma, sizeof pcma) == XIAOTAI_OK);
+    queued_bytes = 0;
+    fake_tirtc.send_result = TIRTC_E_CONN_REMOTECLOSE;
+    CHECK(xiaotai_rtc_session_send(&s_session, &video, pcma, 4) == XIAOTAI_ERR_INVALID_STATE);
+    fake_tirtc.send_result = 0;
 
     /* Key frames: ours goes to TiRtcRequestKeyFrame(); the peer's comes up
      * through the ring as a KEY_REQUEST on its stream, never inline. */

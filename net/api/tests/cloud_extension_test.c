@@ -214,6 +214,7 @@ static atomic_uint wx_count, wx_emitted, room_count;
 static CS(call_signal) calls[12];
 static atomic_uint signals, commands, keys, sent, received;
 static atomic_bool fatal_send;
+static atomic_int video_error;
 static atomic_bool lose_key, fail_send, hold_send;
 static xiaotai_signal_t changed;
 static void wait_count(atomic_uint *p, unsigned n)
@@ -586,6 +587,10 @@ static xiaotai_err_t send_frame(void *self, xiaotai_rtc_conn_t c, const xiaotai_
     if (hold_send) {
         xiaotai_signal_give(&dialing);
         assert(xiaotai_signal_take(&resume, 3000));
+    }
+    if (f->media == XIAOTAI_RTC_MEDIA_VIDEO && video_error) {
+        *d = -43210;
+        return atomic_exchange(&video_error, 0);
     }
     if (atomic_exchange(&fatal_send, false)) return XIAOTAI_ERR_INVALID_STATE;
     if (fail_send && !hold_send) {
@@ -1020,9 +1025,9 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
     assert(wx_emitted == 1);
     message(one, false,
             "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_from\":\"fixture\",\"call_id\":\"second\","
-            "\"wx_user_openid\":\"bob\",\"wx_room_id\":\"b\",\"peer_id\":\"agent\",\"token\":\"access\"}}");
+            "\"wx_user_openid\":\"bob\",\"wx_room_id\":\"b\",\"wx_room_type\":\"voice\",\"peer_id\":\"agent\",\"token\":\"access\"}}");
     wait_count(&wx_count, 2);
-    assert(wx.attempt == 43 && wx.kind == XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED);
+    assert(wx.attempt == 43 && wx.kind == XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED && !wx.video);
     assert(!CS(voip_access)(s, wx.ref, &access));
     if (full) {
         expected_id = "rtc-only";
@@ -1223,6 +1228,15 @@ static void bridge_cases(Session *s)
     assert(sink(32, &a) == XIAOTAI_FRAME_OK);
     for (int i = 0; i < 500 && fail_send; i++) xiaotai_delay_ms(1);
     assert(!fail_send && !CS(rtc_subscribe_audio)(s, 32, 3, true));
+    const int errors[] = {XIAOTAI_ERR_BUSY, XIAOTAI_ERR_NO_MEM, XIAOTAI_FAIL};
+    uint8_t image[] = {0xff, 0xd8, 1, 0xff, 0xd9};
+    xiaotai_media_frame_t picture = {XIAOTAI_FRAME_MJPEG, image, sizeof image, 123, true};
+    for (unsigned i = 0; i < sizeof errors / sizeof errors[0]; ++i) {
+        video_error = errors[i];
+        assert(sink(32, &picture) == XIAOTAI_FRAME_OK);
+        for (int k = 0; k < 500 && video_error; ++k) xiaotai_delay_ms(1);
+        assert(!video_error && !CS(rtc_subscribe_audio)(s, 32, 3, true));
+    }
     assert(sink(32, &a) == XIAOTAI_FRAME_OK);
     data[0] = 0;
     wait_count(&sent, 1);

@@ -6,6 +6,8 @@
 static const uint8_t key[] = {0, 0, 0, 1, 0x67, 1, 0, 0, 1, 0x68, 1, 0, 0, 1, 0x65, 9};
 static const uint8_t delta[] = {0, 0, 1, 0x41, 7};
 static unsigned loans, releases, opens, closes, attempts;
+static int64_t stamps[2];
+static unsigned pictures;
 static bool fail_init = true, stop_in_encode;
 static xiaotai_signal_t entered, resume, delta_ready, allow_delta;
 struct media_encoder {
@@ -27,6 +29,12 @@ static xiaotai_err_t encode(media_encoder_t *e, const xiaotai_camera_frame_t *ra
                             xiaotai_media_frame_t *f)
 {
     assert(e == &codec && raw->format == XIAOTAI_CAMERA_YUV422 && loans == releases);
+    if (camera_desc.formats) {
+        if (pictures < 2) stamps[pictures++] = xiaotai_time_us();
+        ++loans;
+        *f = (xiaotai_media_frame_t){XIAOTAI_FRAME_MJPEG, jpeg, sizeof jpeg, 42, true};
+        return XIAOTAI_OK;
+    }
     if (stop_in_encode) {
         assert(force);
         xiaotai_signal_give(&entered);
@@ -69,12 +77,16 @@ static xiaotai_err_t query_codec(const xiaotai_camera_mode_t *mode, const xiaota
 const media_encoder_ops_t *media_encoder_for(xiaotai_video_mode_t v)
 {
     static const media_encoder_ops_t ops = {XIAOTAI_CAMERA_YUV422, query_codec, init, encode, release, destroy};
-    return v == XIAOTAI_VIDEO_H264 ? &ops : NULL;
+    return (v == XIAOTAI_VIDEO_H264 || v == XIAOTAI_VIDEO_MJPEG) ? &ops : NULL;
 }
 
 static unsigned calls;
 static xiaotai_frame_result_t sink(uint64_t g, const xiaotai_media_frame_t *f)
 {
+    if (g == 4) {
+        assert(f->format == XIAOTAI_FRAME_MJPEG);
+        return XIAOTAI_FRAME_OK;
+    }
     assert(g == 2 && f->format == XIAOTAI_FRAME_H264 && f->timestamp_ms == 42);
     assert(loans == releases + 1 && borrowed == returned + 1);
     ++calls;
@@ -147,6 +159,13 @@ int main(void)
     xiaotai_signal_give(&resume);
     assert(!pthread_join(stop, NULL));
     assert(!powered && opened == closed && borrowed == returned && opens == closes && loans == releases);
+    camera_desc = (xiaotai_camera_desc_t){.formats = XIAOTAI_CAMERA_YUV422, .max_width = 320, .max_height = 240};
+    cfg = (xiaotai_media_config_t){.video = XIAOTAI_VIDEO_MJPEG, .decode_audio = true};
+    assert(!xiaotai_media_prepare(4, &cfg) && !xiaotai_media_start(4));
+    assert(!poll_video(4, sink) && !poll_video(4, sink));
+    assert(!xiaotai_media_stop(4, 0));
+    assert(pictures == 2 && stamps[1] - stamps[0] >= 125000);
+    assert(borrowed == returned && loans == releases);
     xiaotai_signal_deinit(&delta_ready);
     xiaotai_signal_deinit(&allow_delta);
     xiaotai_signal_deinit(&entered);
