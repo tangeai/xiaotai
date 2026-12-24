@@ -1,0 +1,11 @@
+{
+  "schema_version": 2,
+  "id": "eyes-key",
+  "applications": ["companion"],
+  "home": "companion",
+  "required_features": ["ai_talk", "wechat", "call", "room"],
+  "optional_features": ["live_view", "video_call"],
+  "interaction": {"profile": "eyes-key", "layout": "compact", "voice_control": true},
+  "arbitration": {"policy": "phone", "ring_timeout_s": 30},
+  "plugins": []
+}
