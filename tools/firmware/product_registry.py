@@ -18,7 +18,8 @@ TIER_ORDER = {"T1": 1, "T2": 2, "T3": 3}
 
 REQUIRED = {"schema_version", "id", "applications", "home", "required_features", "optional_features", "interaction"}
 OPTIONAL = {"arbitration", "plugins"}
-INTERACTION_FIELDS = {"profile", "layout", "voice_control"}
+INTERACTION_FIELDS = {"profile", "layout", "voice_control", "display_content"}
+DISPLAY_CONTENT = ("full", "status", "eyes", "custom", "none")
 ARBITRATION_FIELDS = {"policy", "ring_timeout_s"}
 
 # P2：这些是硬件事实，属于 board.json。
@@ -132,8 +133,10 @@ def validate_product(
         errors.append("P1 home 必须是 applications 里的一项")
     interaction = data["interaction"]
     if not isinstance(interaction, dict) or set(interaction) - INTERACTION_FIELDS or not {"profile", "layout"} <= set(interaction):
-        errors.append("P1 interaction 只写 profile、layout 和可选的 voice_control")
+        errors.append("P1 interaction 只写 profile、layout 和可选的 voice_control、display_content")
         return errors
+    if "display_content" in interaction and interaction["display_content"] not in DISPLAY_CONTENT:
+        errors.append(f"P1 interaction.display_content 必须是 {'、'.join(DISPLAY_CONTENT)} 之一")
     if "voice_control" in interaction and not isinstance(interaction["voice_control"], bool):
         errors.append("P1 interaction.voice_control 必须是 true 或 false")
     arbitration = data.get("arbitration", {"policy": "phone"})
@@ -186,6 +189,19 @@ def resolve_product(data: dict[str, Any], board: dict[str, Any], registry: dict[
 
     ui = dict(data["interaction"])
     display = board.get("peripherals", {}).get("display", {})
+    # Legacy profiles are preferences. Explicit content requirements precede fallback.
+    content = ui.get("display_content")
+    capable = display.get("full_ui_capable")
+    if content == "full":
+        if capable is not True or not {"display", "touch"} <= caps or ui["profile"] != "touch-full":
+            raise ValueError("P5 interaction.display_content=full 需要 display、full_ui_capable=true、touch 和 touch-full")
+    elif content is None and ui["profile"] == "touch-full" and capable is False:
+        raise ValueError("P5 interaction.profile=touch-full 与 full_ui_capable=false 冲突，请指定轻量显示内容")
+    elif content == "none":
+        if "display" in caps and ui["profile"] != "headless-key":
+            raise ValueError("P5 interaction.display_content=none 需要 headless-key")
+    elif content is not None and ("display" not in caps or ui["profile"] == "headless-key"):
+        raise ValueError(f"P5 interaction.display_content={content} 需要显示屏和有屏交互档")
     if "display" not in caps:
         ui.update(profile="headless-key", layout="none")
     else:
@@ -199,8 +215,12 @@ def resolve_product(data: dict[str, Any], board: dict[str, Any], registry: dict[
         choice = registry.get(table, {}).get(ui[field])
         if choice is None or not set(choice.get("required_capabilities", [])) <= caps:
             raise ValueError(f"P5 板子不支持 {field} {ui[field]}")
-    ui.setdefault("voice_control", "display" not in caps or not ({"buttons", "touch"} & caps))
-    if not ({"touch", "buttons"} & caps) and not ui["voice_control"]:
+    has_keys = "buttons" in caps
+    if "keys" in board:
+        has_keys = any(key["software_readable"] for key in board["keys"])
+    needs_voice = "touch" not in caps and not has_keys
+    ui.setdefault("voice_control", "display" not in caps or needs_voice)
+    if needs_voice and not ui["voice_control"]:
         raise ValueError("P5 无触摸无按键时必须启用 voice_control")
     if ui["voice_control"] and "audio" not in caps:
         raise ValueError("P5 启用 voice_control 需要板子具备 audio")

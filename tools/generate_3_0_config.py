@@ -78,7 +78,7 @@ PORT_PLATFORMS = {"rtos"}
 HOST_REQUIRED = {"schema_version", "id", "vendor", "model", "platform", "target",
                  "project_dir", "tier", "capabilities", "peripherals", "variants"}
 # 主机虚拟板和接入期新芯片板可写的字段：revision 是设备档案的 hw_rev。
-HOST_OPTIONAL = {"status", "revision"}
+HOST_OPTIONAL = {"status", "revision", "keys"}
 
 # 板上声明为 required 的外设 → 构建要求 hal 必须给出的需求位。
 PERIPHERAL_NEEDS = {
@@ -335,6 +335,7 @@ def standalone(board, board_path, product_path, root):
 
 def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False) -> dict[str, bytes]:
     board, product = validate(root, board_path, product_path)
+    physical_board = board
     isolated = standalone(board, board_path, product_path, root)
     if isolated:
         board = product_build.select(board, product)
@@ -386,7 +387,14 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False) -> 
     if "sdk_managed" in board:
         values += tuple(product_build.managed_values(board, c_string))
     flags = {}
-    if (board_rel, product_rel) not in {(b, p) for b, p, _ in LEGACY_TARGETS}:
+    legacy = (board_rel, product_rel) in {(b, p) for b, p, _ in LEGACY_TARGETS}
+    display = physical_board["peripherals"].get("display", {})
+    if (not legacy or "keys" in physical_board or "display_content" in interaction
+            or {"count", "full_ui_capable"} & display.keys()):
+        values += tuple(board_codegen.capability_values(physical_board))
+    if "display_content" in interaction:
+        values += (("PRODUCT_DISPLAY_CONTENT", c_string(interaction["display_content"])),)
+    if not legacy:
         flags = {name: name in product["features"] for name in product_registry.FEATURE_CAPABILITIES}
     if isolated:
         shared = product_build.components(product)

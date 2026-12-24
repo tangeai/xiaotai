@@ -18,6 +18,44 @@ def literal(value):
     return str(value)
 
 
+def display_flags(display):
+    flags = f"XIAOTAI_DISPLAY_SCREENS({display.get('count', 1)})"
+    if "full_ui_capable" in display:
+        flag = "CAPABLE" if display["full_ui_capable"] else "LIMITED"
+        flags = f"({flags} | XIAOTAI_DISPLAY_FULL_UI_{flag})"
+    return flags
+
+
+def capability_values(board):
+    display = board["peripherals"].get("display", {})
+    count = display.get("count", 1) if "display" in board["capabilities"] else 0
+    yield "BOARD_DISPLAY_COUNT", str(count)
+    yield "BOARD_FULL_UI_CAPABLE", str(int(display.get("full_ui_capable", -1)))
+    yield "BOARD_DISPLAY_FLAGS", display_flags(display) if count else "0u"
+    keys = board.get("keys", [])
+    yield "BOARD_KEY_COUNT", str(len(keys))
+    for index, key in enumerate(keys):
+        prefix = f"BOARD_KEY_{index}_"
+        logical = key.get("as", key["name"]) if key["software_readable"] else "none"
+        yield prefix + "NAME", "XIAOTAI_KEY_NAME_" + key["name"].upper()
+        yield prefix + "LOGICAL", "XIAOTAI_KEY_NAME_" + logical.upper()
+
+
+def _display_init(display, source):
+    # Factory objects are const. Copy once before publishing the board, preserving
+    # the driver's self pointer, callbacks and all unrelated descriptor flags.
+    return [
+        f"    const xiaotai_display_t *panel = {source};",
+        "    if (panel) {",
+        "        static xiaotai_display_t view;",
+        "        view = *panel;",
+        "        view.desc.flags &= ~(XIAOTAI_DISPLAY_SCREENS(65536) | XIAOTAI_DISPLAY_FULL_UI_MASK);",
+        f"        view.desc.flags |= {display_flags(display)};",
+        "        s_display = &view;",
+        "    }",
+    ]
+
+
 def managed_header(board, quote):
     """Expose only compile-time facts. An unknown AEC reference stays undefined."""
     lines = [*BOARD_PREAMBLE, "#pragma once", ""]
@@ -44,6 +82,8 @@ def _render_beken(board, quote):
     # The shared project supplies SDK-owned parts through the existing ops
     # type. No vendor headers, private SDK types or fallback device stubs.
     sdk = board["sdk_managed"]
+    display = board["peripherals"].get("display", {})
+    describe = "count" in display or "full_ui_capable" in display
     getters = ["audio_input", "audio_output", *[k for k in ("display", "touch", "camera") if k in sdk]]
     lines = [
         *BOARD_PREAMBLE,
@@ -63,6 +103,7 @@ def _render_beken(board, quote):
         "enum { BUTTON_COUNT = sizeof(buttons) / sizeof(buttons[0]) };",
         "static const xiaotai_input_t *inputs[BUTTON_COUNT];",
         "static const xiaotai_network_t *network;",
+        *(["static const xiaotai_display_t *s_display;"] if describe else []),
         "",
         "static xiaotai_err_t init(void *ctx)", "{",
         "    (void)ctx;",
@@ -71,6 +112,7 @@ def _render_beken(board, quote):
         "        xiaotai_err_t err = sdk->init(sdk->ctx);",
         "        if (err != XIAOTAI_OK) return err;",
         "    }",
+        *(_display_init(display, "sdk->display ? sdk->display(sdk->ctx, 0) : NULL") if describe else []),
         "    for (size_t i = 0; i < BUTTON_COUNT; ++i) {",
         "        xiaotai_err_t err = xiaotai_button_gpio_create(&buttons[i], &inputs[i]);",
         "        if (err != XIAOTAI_OK) return err;",
@@ -90,6 +132,10 @@ def _render_beken(board, quote):
     if "indicators" in sdk:
         getters.append("output")
     for name in getters:
+        if name == "display" and describe:
+            lines.extend(["", "static const xiaotai_display_t *get_display(void *ctx, size_t index)", "{",
+                          "    (void)ctx;", "    return index == 0 ? s_display : NULL;", "}"])
+            continue
         # The SDK enumerates both indicator outputs and terminates with NULL.
         guard = "" if name == "output" else "index == 0 && "
         lines.extend([
@@ -199,6 +245,8 @@ def render(board, quote):
                 spec.update(power="xiaotai_board_hook_camera_power", power_ctx="s_i2c")
         config(name, role, spec)
         check(f"xiaotai_{name}_create(&{role}, " + ", ".join("&s_" + g for g in outputs) + ")")
+        if role == "display" and ("count" in parts[role] or "full_ui_capable" in parts[role]):
+            lines.extend(_display_init(parts[role], "s_display"))
     lines.extend(["    return XIAOTAI_OK;", "}"])
     for g in getters:
         lines.extend(["", f"static const xiaotai_{g}_t *get_{g}(void *ctx, size_t index)", "{",

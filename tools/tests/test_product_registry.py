@@ -103,6 +103,53 @@ class ProductRegistryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "P3"):
             resolve_product(PRODUCT, dict(HEADLESS_BOARD, tier="T0"), REGISTRY)
 
+    def test_display_content_is_independent_of_panel_count_and_touch(self):
+        for value in (None, True, [], "unknown"):
+            product = dict(PRODUCT, interaction=dict(PRODUCT["interaction"], display_content=value))
+            self.assertRegex(validate_product(product, "doorbell", REGISTRY)[0], "P1.*display_content")
+        for count, capable, touch, profile, content in (
+            (1, True, True, "touch-full", "full"), (1, True, True, "touch-full", "eyes"),
+            (1, True, True, "touch-full", "custom"), (1, False, True, "touch-full", "status"),
+            (2, False, False, "display-key", "eyes"), (2, False, False, "display-key", "custom"),
+            (1, False, False, "display-key", "status"), (0, None, False, "headless-key", "none"),
+        ):
+            with self.subTest(content=content, count=count, touch=touch):
+                board = copy.deepcopy(SCREEN_BOARD if touch else OLED_BOARD) if count else HEADLESS_BOARD
+                if count:
+                    board["peripherals"] = {"display": {"count": count, "full_ui_capable": capable}}
+                ui = dict(PRODUCT["interaction"], profile=profile, display_content=content)
+                product = dict(PRODUCT, interaction=ui)
+                self.assertEqual(validate_product(product, "doorbell", REGISTRY), [])
+                resolved = resolve_product(product, board, REGISTRY)["interaction"]
+                self.assertEqual((resolved["profile"], resolved["display_content"]), (profile, content))
+
+    def test_explicit_display_requirements_never_silently_downgrade(self):
+        limited = dict(OLED_BOARD, peripherals={"display": {"count": 2, "full_ui_capable": False}})
+        for board, profile, content in (
+            (limited, "touch-full", None), (limited, "display-key", "full"),
+            (dict(SCREEN_BOARD, peripherals=limited["peripherals"]), "touch-full", "full"),
+            (SCREEN_BOARD, "touch-full", "full"),
+            (dict(OLED_BOARD, peripherals={"display": {"full_ui_capable": True}}), "touch-full", "full"),
+            (HEADLESS_BOARD, "touch-full", "full"), (HEADLESS_BOARD, "display-key", "eyes"),
+            (HEADLESS_BOARD, "headless-key", "custom"), (SCREEN_BOARD, "headless-key", "status"),
+        ):
+            with self.subTest(profile=profile, content=content, board=board):
+                ui = dict(PRODUCT["interaction"], profile=profile)
+                if content:
+                    ui["display_content"] = content
+                with self.assertRaisesRegex(ValueError, "P5.*interaction"):
+                    resolve_product(dict(PRODUCT, interaction=ui), board, REGISTRY)
+
+    def test_declared_hardware_only_keys_require_voice_without_touch(self):
+        for keys in ([], [{"name": "reset", "role": "system", "software_readable": False}]):
+            board = dict(OLED_BOARD, keys=keys)
+            ui = {"profile": "display-key", "layout": "compact"}
+            product = dict(PRODUCT, interaction=ui)
+            self.assertTrue(resolve_product(product, board, REGISTRY)["interaction"]["voice_control"])
+            ui["voice_control"] = False
+            with self.assertRaisesRegex(ValueError, "voice_control"):
+                resolve_product(product, board, REGISTRY)
+
     def test_large_layout_needs_both_axes(self):
         for width, height, expected in ((480, 480, "large"), (320, 480, "compact"), (480, 320, "compact")):
             board = dict(SCREEN_BOARD, peripherals={"display": {"width": width, "height": height}})
