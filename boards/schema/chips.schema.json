@@ -11,7 +11,7 @@
       "description": "SDK-managed targets with partial, board-specific pin evidence. Not a list of routable GPIOs.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["br28"],
+      "required": ["br28", "bk7258"],
       "properties": {
         "br28": {
           "type": "object",
@@ -21,6 +21,61 @@
             "platform": {"const": "byle"},
             "model": {"const": "JL701N"},
             "documented_boot_pins": {"const": {"ace86s-baseboard-v3": ["PB1"]}},
+            "sources": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "pattern": "^https://"}}
+          }
+        },
+        "bk7258": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "platform",
+            "model",
+            "arch",
+            "sdk",
+            "observed_gpio_range",
+            "uart0_pins",
+            "fixed_dvp_pins",
+            "sim_i2c_buses",
+            "sources"
+          ],
+          "properties": {
+            "platform": {"const": "beken"},
+            "model": {"const": "BK7258"},
+            "arch": {"const": "cortex-m33-smp"},
+            "sdk": {"const": "bk_avdk_smp"},
+            "observed_gpio_range": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["min", "max"],
+              "properties": {"min": {"const": 0}, "max": {"const": 55}}
+            },
+            "uart0_pins": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["rx", "tx"],
+              "properties": {"rx": {"const": 10}, "tx": {"const": 11}}
+            },
+            "fixed_dvp_pins": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["mclk", "pclk", "hsync", "vsync", "data"],
+              "properties": {
+                "mclk": {"const": 27},
+                "pclk": {"const": 29},
+                "hsync": {"const": 30},
+                "vsync": {"const": 31},
+                "data": {"const": [32, 33, 34, 35, 36, 37, 38, 39]}
+              }
+            },
+            "sim_i2c_buses": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["sim_i2c0", "sim_i2c1"],
+              "properties": {
+                "sim_i2c0": {"const": {"scl": 0, "sda": 1}},
+                "sim_i2c1": {"const": {"scl": 42, "sda": 43}}
+              }
+            },
             "sources": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "pattern": "^https://"}}
           }
         }

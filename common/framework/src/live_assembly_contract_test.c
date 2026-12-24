@@ -72,19 +72,55 @@ CHECK(XIAOTAI_LIVE_SETUP_ADDRESS_MAX == 48U, "setup address max");
 /* Neutral key edge bits for xiaotai_live_input_t.keys. */
 CHECK(XIAOTAI_LIVE_KEY_PRESSED == (1U << 5), "key pressed bit");
 CHECK(XIAOTAI_LIVE_KEY_RELEASED == (1U << 6), "key released bit");
+CHECK(XIAOTAI_LIVE_KEY_VOL_UP_PRESSED == (1U << 7), "vol up pressed bit");
+CHECK(XIAOTAI_LIVE_KEY_VOL_UP_RELEASED == (1U << 8), "vol up released bit");
+CHECK(XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED == (1U << 9), "vol down pressed bit");
+CHECK(XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED == (1U << 10), "vol down released bit");
 CHECK((XIAOTAI_LIVE_KEY_PRESSED & XIAOTAI_LIVE_KEY_RELEASED) == 0U, "key bits disjoint");
-CHECK(XIAOTAI_LIVE_KEY_PRESSED != 0U && XIAOTAI_LIVE_KEY_RELEASED != 0U, "key bits nonzero");
+CHECK((XIAOTAI_LIVE_KEY_VOL_UP_PRESSED & XIAOTAI_LIVE_KEY_VOL_UP_RELEASED) == 0U,
+      "vol up key bits disjoint");
+CHECK((XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED & XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED) == 0U,
+      "vol down key bits disjoint");
+CHECK(((XIAOTAI_LIVE_KEY_PRESSED | XIAOTAI_LIVE_KEY_RELEASED) &
+       (XIAOTAI_LIVE_KEY_VOL_UP_PRESSED | XIAOTAI_LIVE_KEY_VOL_UP_RELEASED |
+        XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED | XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED)) == 0U,
+      "main and volume key bits disjoint");
+CHECK(((XIAOTAI_LIVE_KEY_VOL_UP_PRESSED | XIAOTAI_LIVE_KEY_VOL_UP_RELEASED) &
+       (XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED | XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED)) == 0U,
+      "vol up and vol down key bits disjoint");
+CHECK(XIAOTAI_LIVE_KEY_PRESSED != 0U && XIAOTAI_LIVE_KEY_RELEASED != 0U &&
+      XIAOTAI_LIVE_KEY_VOL_UP_PRESSED != 0U && XIAOTAI_LIVE_KEY_VOL_UP_RELEASED != 0U &&
+      XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED != 0U && XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED != 0U,
+      "key bits nonzero");
 CHECK((XIAOTAI_LIVE_KEY_PRESSED | XIAOTAI_LIVE_KEY_RELEASED) == ((1U << 5) | (1U << 6)),
       "key bits mask");
-CHECK((~XIAOTAI_LIVE_KEY_PRESSED) > 0 && (~XIAOTAI_LIVE_KEY_RELEASED) > 0, "key bits unsigned");
+CHECK((XIAOTAI_LIVE_KEY_PRESSED | XIAOTAI_LIVE_KEY_RELEASED |
+       XIAOTAI_LIVE_KEY_VOL_UP_PRESSED | XIAOTAI_LIVE_KEY_VOL_UP_RELEASED |
+       XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED | XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED) ==
+          ((1U << 5) | (1U << 6) | (1U << 7) | (1U << 8) | (1U << 9) | (1U << 10)),
+      "all key bits mask");
+CHECK((~XIAOTAI_LIVE_KEY_PRESSED) > 0 && (~XIAOTAI_LIVE_KEY_RELEASED) > 0 &&
+      (~XIAOTAI_LIVE_KEY_VOL_UP_PRESSED) > 0 && (~XIAOTAI_LIVE_KEY_VOL_UP_RELEASED) > 0 &&
+      (~XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED) > 0 && (~XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED) > 0,
+      "key bits unsigned");
 CHECK(sizeof(XIAOTAI_LIVE_KEY_PRESSED) <= sizeof(((xiaotai_live_input_t *)0)->keys) &&
-      sizeof(XIAOTAI_LIVE_KEY_RELEASED) <= sizeof(((xiaotai_live_input_t *)0)->keys),
+      sizeof(XIAOTAI_LIVE_KEY_RELEASED) <= sizeof(((xiaotai_live_input_t *)0)->keys) &&
+      sizeof(XIAOTAI_LIVE_KEY_VOL_UP_PRESSED) <= sizeof(((xiaotai_live_input_t *)0)->keys) &&
+      sizeof(XIAOTAI_LIVE_KEY_VOL_UP_RELEASED) <= sizeof(((xiaotai_live_input_t *)0)->keys) &&
+      sizeof(XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED) <= sizeof(((xiaotai_live_input_t *)0)->keys) &&
+      sizeof(XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED) <= sizeof(((xiaotai_live_input_t *)0)->keys),
       "key bits fit keys mask");
-CHECK((uint32_t)(XIAOTAI_LIVE_KEY_PRESSED | XIAOTAI_LIVE_KEY_RELEASED) ==
-          (XIAOTAI_LIVE_KEY_PRESSED | XIAOTAI_LIVE_KEY_RELEASED),
+CHECK((uint32_t)(XIAOTAI_LIVE_KEY_PRESSED | XIAOTAI_LIVE_KEY_RELEASED |
+                 XIAOTAI_LIVE_KEY_VOL_UP_PRESSED | XIAOTAI_LIVE_KEY_VOL_UP_RELEASED |
+                 XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED | XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED) ==
+          (XIAOTAI_LIVE_KEY_PRESSED | XIAOTAI_LIVE_KEY_RELEASED |
+           XIAOTAI_LIVE_KEY_VOL_UP_PRESSED | XIAOTAI_LIVE_KEY_VOL_UP_RELEASED |
+           XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED | XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED),
       "key bits exact in uint32_t");
 CHECK_EXPR_TYPE(((xiaotai_live_input_t *)0)->keys | XIAOTAI_LIVE_KEY_PRESSED |
-                    XIAOTAI_LIVE_KEY_RELEASED,
+                    XIAOTAI_LIVE_KEY_RELEASED | XIAOTAI_LIVE_KEY_VOL_UP_PRESSED |
+                    XIAOTAI_LIVE_KEY_VOL_UP_RELEASED | XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED |
+                    XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED,
                 uint32_t);
 
 /* Input value struct: fields, types, layout and alignment. */
