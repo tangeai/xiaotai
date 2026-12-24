@@ -7,6 +7,24 @@
   "required": ["schema_version", "devices"],
   "properties": {
     "schema_version": {"const": 1},
+    "sdk_managed": {
+      "description": "Fixed SDK-managed hardware, separate from registered external driver factories.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["br28"],
+      "properties": {
+        "br28": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["audio", "network", "buttons"],
+          "properties": {
+            "audio": {"const": {"input": "adc", "output": "dac", "aec_reference": "dac"}},
+            "network": {"const": {"module": "BK7238", "bus": "uart"}},
+            "buttons": {"const": {"pin": "PB1", "active_low": true, "pullup": true}}
+          }
+        }
+      }
+    },
     "devices": {
       "type": "object",
       "minProperties": 1,

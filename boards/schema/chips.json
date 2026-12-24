@@ -1,5 +1,18 @@
 {
   "schema_version": 1,
+  "sdk_managed": {
+    "br28": {
+      "platform": "byle",
+      "model": "JL701N",
+      "documented_boot_pins": {"ace86s-baseboard-v3": ["PB1"]},
+      "sources": [
+        "https://github.com/tangeai/xiaotai/blob/1b5d8cefb90e9c3064be84edc9a9bdaea62d8fb5/docs/boards/ace86s-baseboard-v3/README.md",
+        "https://github.com/tangeai/xiaotai/blob/1b5d8cefb90e9c3064be84edc9a9bdaea62d8fb5/platforms/byle/src/xiaotai_board_io.c",
+        "https://github.com/tangeai/xiaotai/blob/1b5d8cefb90e9c3064be84edc9a9bdaea62d8fb5/platforms/byle/src/xiaotai_onboard_audio.c",
+        "https://github.com/tangeai/xiaotai/blob/1b5d8cefb90e9c3064be84edc9a9bdaea62d8fb5/firmware/byle/br28/ace86s-xiaotai/tools/wifi190_link.py"
+      ]
+    }
+  },
   "chips": {
     "esp32c3": {
       "gpio": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21],
