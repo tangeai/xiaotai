@@ -64,6 +64,22 @@ class FirmwareLayoutTests(unittest.TestCase):
             self.assertIn("product.json", text)
             self.assertIn("issues/154", text)
 
+    def test_byle_shared_project_is_accepted_without_allowlist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for sdk in ("byle", "esp-idf", "beken"):
+                (root / "firmware" / sdk / "app" / "src").mkdir(parents=True)
+            self.assertEqual(layout.check_layout(root), [])
+
+    def test_byle_projects_outside_shared_tree_are_rejected(self):
+        for project in ("br28/ace86s-xiaotai", "other-board", "app-copy"):
+            with self.subTest(project=project), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "firmware" / "byle" / "app").mkdir(parents=True)
+                (root / "firmware" / "byle" / project).mkdir(parents=True)
+                findings = layout.check_layout(root)
+                self.assertIn(f"firmware/byle/{project}:", "\n".join(findings))
+
     def test_allowlisted_legacy_project_is_accepted(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
