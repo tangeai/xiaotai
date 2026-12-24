@@ -5,8 +5,10 @@
 
 #ifdef __cplusplus
 #define CHECK static_assert
+#define ALIGNOF alignof
 #else
 #define CHECK _Static_assert
+#define ALIGNOF _Alignof
 #endif
 
 CHECK(XIAOTAI_UI_CONTRACT_VERSION == 2, "version");
@@ -44,10 +46,18 @@ CHECK(offsetof(xiaotai_ui_request_t, version) == 0 &&
       offsetof(xiaotai_ui_request_t, reserved) == 28 &&
       sizeof(xiaotai_ui_request_t) == 32, "request layout");
 CHECK(sizeof(((xiaotai_ui_device_id_t *)0)->text) == 65, "device ID");
+CHECK(sizeof(xiaotai_ui_session_t) == 16U, "session layout");
+CHECK(sizeof(xiaotai_ui_call_t) == (ALIGNOF(uint64_t) == 8U ? 96U : 92U), "call layout");
+CHECK(sizeof(xiaotai_ui_binding_t) == (ALIGNOF(uint64_t) == 8U ? 32U : 28U), "binding layout");
 CHECK(offsetof(xiaotai_ui_snapshot_t, version) == 0 &&
       offsetof(xiaotai_ui_snapshot_t, size) == 2 &&
+      offsetof(xiaotai_ui_snapshot_t, revision) == 8 &&
+      offsetof(xiaotai_ui_snapshot_t, actions) == 16 &&
+      offsetof(xiaotai_ui_snapshot_t, contacts_generation) == 24 &&
       sizeof(((xiaotai_ui_snapshot_t *)0)->actions) == 8 &&
-      sizeof(((xiaotai_ui_snapshot_t *)0)->contacts_generation) == 8, "snapshot layout");
+      sizeof(((xiaotai_ui_snapshot_t *)0)->contacts_generation) == 8 &&
+      sizeof(xiaotai_ui_snapshot_t) == (ALIGNOF(uint64_t) == 8U ? 504U : 496U),
+      "snapshot layout");
 CHECK(XIAOTAI_UI_SETUP_ADDRESS_MAX == 48 &&
       sizeof(((xiaotai_ui_snapshot_t *)0)->setup_address) == 48, "setup address");
 CHECK(XIAOTAI_UI_SETUP_SAVING == 4 && XIAOTAI_UI_SETUP_SAVE_FAILED == 5 &&

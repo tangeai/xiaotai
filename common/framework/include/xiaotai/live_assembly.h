@@ -158,9 +158,11 @@ typedef struct xiaotai_live_pump {
  * *available_needs, and fills *out by value with display/input callbacks.
  * Keyed headless boards (keys without a display) keep out->poll != NULL with
  * present == NULL and geometry fields (width, height, strip_rows, swap_bytes)
- * cleared to 0; only boards with neither display nor input zero *out completely
- * (present == NULL, poll == NULL, and geometry fields cleared to 0). Errors
- * leave outputs untouched. */
+ * cleared to 0; boards with neither display nor input clear present, poll and
+ * geometry fields (width, height, strip_rows, swap_bytes) to 0, with
+ * declared_keys set to XIAOTAI_LIVE_KEY_CAPS_EXPLICIT (explicitly zero keys,
+ * i.e. keys: []) or 0U (legacy zero-initialized caller). Errors leave outputs
+ * untouched. */
 typedef struct xiaotai_live_providers {
     uint16_t version;
     uint16_t size;
@@ -173,8 +175,10 @@ typedef struct xiaotai_live_providers {
  * into L1 before xiaotai_framework_start(). Copies *display by value without
  * retaining the caller pointer. Keyed headless boards (poll != NULL with
  * present == NULL and width/height/strip_rows/swap_bytes cleared to 0) and
- * boards with neither display nor input (*display completely zeroed:
- * present == NULL, poll == NULL, and geometry fields cleared to 0) are valid.
+ * boards with neither display nor input (present == NULL, poll == NULL,
+ * geometry fields cleared to 0, and declared_keys equal to
+ * XIAOTAI_LIVE_KEY_CAPS_EXPLICIT for explicit keys: [] or 0U for legacy
+ * zero-initialized callers) are valid.
  * Returns XIAOTAI_ERR_INVALID_ARG on NULL or inconsistent geometry/callbacks,
  * XIAOTAI_ERR_INVALID_STATE on repeat install or after framework startup. */
 xiaotai_err_t xiaotai_live_ui_install(const xiaotai_live_display_t *display);
@@ -191,8 +195,10 @@ xiaotai_err_t xiaotai_live_business_install(xiaotai_live_snapshot_fn snapshot,
  * Initializes board hardware capabilities once before xiaotai_framework_start(),
  * writes the board XIAOTAI_NEED_* mask into *available_needs, and fills *out
  * by value (keyed headless boards keep out->poll != NULL with present == NULL
- * and width/height/strip_rows/swap_bytes cleared to 0; only boards with neither
- * display nor input zero *out completely). Returns XIAOTAI_ERR_INVALID_ARG on
+ * and width/height/strip_rows/swap_bytes cleared to 0; boards with neither
+ * display nor input clear present, poll and geometry fields to 0, with
+ * declared_keys set to XIAOTAI_LIVE_KEY_CAPS_EXPLICIT for explicit keys: [] or
+ * 0U for legacy zero-initialized callers). Returns XIAOTAI_ERR_INVALID_ARG on
  * NULL outputs; errors leave *available_needs and *out untouched. */
 xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs,
                                        xiaotai_live_display_t *out);
