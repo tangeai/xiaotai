@@ -1,0 +1,232 @@
+# 幸狐 Pico Ultra W · RV1106
+
+[中文](README.md) · [English](README.en.md) · [分层与设备接入](architecture.md)
+
+适用于 eMMC 版 Pico Ultra W、720×720 触摸屏和 MIS5001 摄像头。板卡 ID 为 `rv1106`，产品为 `smart-terminal`。
+3.0 处于 bring-up 阶段，尚未发布。正式部署前需在目标板完成下列验收。
+
+## 烧录与应用安装
+
+这份构建更新 Linux 用户态应用。原厂系统、分区表、内核、驱动、IQ 文件均保持原样。
+板上已有匹配的 Buildroot 系统时，使用应用包即可。空板或系统不匹配时，先按[幸狐 SDK 指南](https://github.com/LuckfoxTECH/luckfox-pico/blob/824b817f889c2cbff1d48fcdb18ab494a68f69d1/README_CN.md)核对板型与镜像。
+
+安装前记录 `readlink /userdata/luckfox-tirtc/current`，备份当前应用包、启动脚本、DHCP 钩子和私有状态目录。
+保留原权限，禁止把身份、配网数据或完整日志加入工单和版本库。
+
+先在电脑上核对交付记录中的归档 SHA-256，把未压缩的 `.tar` 传到板上受控目录。以下命令在板端以 root 运行。
+示例标签为 `xt3-local`，请与归档内的实际标签一致。同名版本不会覆盖。
+
+空间紧张时，把归档和解包目录放在另一块受控文件系统上。先确认目标分区有空间同时保留现用程序、新应用和回退文件。下面的第一条脚本命令只读核验包和空间。输出的需求量是下限，还需预留文件系统开销和运行数据空间。空间不足时停止，保留可用版本和用户数据。
+
+```sh
+set -eu
+label=xt3-local
+work=$(mktemp -d /userdata/xt-install.XXXXXX)
+tar xf "/userdata/$label.tar" -C "$work"
+(cd "$work/$label" && sha256sum -c SHA256SUMS)
+sh "$work/$label/scripts/install-on-board.sh" --check-space "$work/$label"
+sh "$work/$label/scripts/install-on-board.sh" "$work/$label"
+```
+
+安装脚本核验权限、软链接、文件摘要和配置，切换 `current` 并保留 `previous`。正在运行的服务会自动重启，本地就绪失败会尝试退回原版本。
+若服务先前未启动，按脚本末尾的提示执行 `/etc/init.d/S95luckfox-tirtc start`。安装过程不会验证云端或音视频。
+
+手工退回时停止服务，核对 `previous` 指向已知可用的本机发布目录，恢复该版应用链接、启动脚本和 DHCP 钩子再启动。
+以原版备份为准。先查失败阶段与权限，避免用清空身份目录的办法排障。
+
+## 首次使用
+
+- 查看 `/etc/init.d/S95luckfox-tirtc status`。先确认进程运行和界面阶段，再分别检查 IP、时间、绑定和云端在线。
+- 首次启动在屏幕上选择 Wi-Fi。等待网络地址和可信时间。已绑定设备应沿用旧身份。恢复失败时先备份状态并排查文件权限。
+- 升级时，音量和亮度与声音授权分开处理。旧版没有授权记录，首次升级后需要本人重新开启声音检测、语音播报或语音唤醒。3.0 重启时只恢复当前绑定下已确认的开关。解绑、换设备身份或授权记录不匹配时保持关闭。
+- 新设备在[设备绑定页面](https://xiaotai.chat/bind)或配套小程序中输入屏幕上的验证码。收到授权提示后，只有本人发起时才点“确认绑定”。若非本人操作，请取消。只有身份可靠写入并读回核对两字段后才发送绑定回执。
+- 屏幕失效且网络已配置时，板上受信本地用户可通过 `tirtcctl binding` 查看等待中的验证码。收到授权后再次执行该命令，仅返回本次 `ticket`，不再显示验证码。确认是本人操作且编号非零时用 `tirtcctl bind-confirm TICKET`，取消用 `tirtcctl bind-decline TICKET`。授权代次变化后旧编号失效。命令接收成功只表示请求入队，随后查看双方绑定结果。请勿把验证码写进日志。
+- 点击表情开始 AI 对话，回复中再次点击可以打断。绿色电话用于快捷微信呼叫。通过功能菜单的通讯录指定设备或微信联系人。多路来电各有独立编号，拒绝一方不会终止原会话。
+- 多人对讲支持创建、加入、切换和退出。房间号为 6 位数字。开放房间的密码留空，有密码的房间输入完整的 4 位数字密码。按住讲话，松开收听。返回菜单后停止续报并保留房间关系。退出房间才解除分配。
+- 打开对讲页、主动刷新或收到房间分配变更通知时才查询分配。启动和重连不主动查询。查询失败后重新进入对讲页即可重试。已连接房间的在线续报独立运行。
+- 运行 `/userdata/luckfox-tirtc/current/bin/tirtcctl --help` 查看可用命令。无屏时首次配网及绑定仍需可用的本地操作通道。
+
+## 会话与本地监测
+
+- 表情页左滑到时钟，右滑返回。触摸和显示由独立驱动处理。只有画面时，先查看 /proc/bus/input/devices 是否有 Goodix，再对照触碰前后的 /proc/interrupts 中 gt911 的计数。静止时没有事件属于正常现象。排线操作前应切断开发板电源。
+- 微信快捷呼叫会使用列表顺序中的第一位微信联系人，支持视频时优先视频。AI 呼叫插件按本次请求重新核对权限，查不到或重名时不拨。调整麦克风或摄像头只影响当前会话。AI 的摄像头上行需在对话中手动开启，退出后重置。
+- 网页实时查看需要已绑定的账号。远端声音和麦克风权限各自控制一个方向。正在通话时新的查看请求会被拒绝。查看期间来电先提示，拒接后继续查看，接听后才切换。
+- 声音监测只在主动开启后采集符合条件的声音事件并提交云端分析。按需选择播报和冷却。离开页面不会自动关闭监测，停用请回到页面关闭。语音唤醒独立于声音监测。
+- 视频监测在本地分析。基础版可筛查明火，启用配套人体模型后可增加跌倒检测。自动呼叫默认关闭，选定授权联系人并启用后可能发起真实微信视频呼叫。只做本地试验时保持自动呼叫关闭。检测可能漏报或误报。
+- 需要重新接管摄像头时先等待首帧。期间可随时退出。交接完成再加载人体检测模型，失败时单独核对画面、明火与跌倒能力。切换横竖画面和恢复隐私开关后，重新检查首个可解码帧。
+
+## 交互与救援
+
+本板是全触摸设备，没有独立按键。下表列出用户入口和可核对的反馈。本地命令使用 `/userdata/luckfox-tirtc/current/bin/tirtcctl`，仅供有设备权限的人操作。启动、停止与回退遵循本页安装步骤。
+
+| 操作 | 触摸入口 | 可用的本地命令或反馈 |
+| --- | --- | --- |
+| 配网 | 首页 Wi-Fi 图标，选择网络或添加隐藏网络 | 运行状态和 `status` 显示是否已获得 IP。首次配网依赖触摸与输入，`reconnect` 不接收新密码 |
+| 绑定 | 设备设置 → 设备绑定，核对本次请求后确认 | `binding`、`bind-confirm TICKET`、`bind-decline TICKET`。旧票据失效 |
+| 接听、拒接和结束 | 在指定的来电卡片点接听或拒接。通话页点挂断 | 多路时先查 `status`，再用 `accept TICKET` 或 `reject TICKET`。通话中用 `hangup` |
+| 指定联系人 | 功能菜单 → 通讯录，选择联系人和通话方式 | `contacts` 或 `wxcontacts` 核对索引，再用 `call INDEX audio` 或 `wxcall INDEX video`，回看会话状态 |
+| AI 对话 | 首页点表情开始或打断，点“结束对话”退出 | `ai`、`interrupt`、`hangup`。有模型时可选 `wakeword medium`，用 `wakeword status` 确认 |
+| 音量和亮度 | 设备设置中的滑杆 | `volume 37`、`brightness 79`，回看 `status`。数值范围分别为 0–100 和 5–100 |
+| 救援 | 运行状态检查会话和网络，再使用受信终端 | 查启动服务、版本及 `previous` 指向。完全停止后才能恢复厂商媒体服务，保留身份与配网记录 |
+
+语音唤醒只提供发起 AI 的入口。触屏故障时，已连接设备可以使用本地命令挂断、查看运行状态和退出。验收时应分别复核手势、听感、字幕、挂断、重启与回退。
+
+## 规格
+
+| 项目 | 硬件事实及范围 |
+| --- | --- |
+| 处理器和系统 | RV1106，ARMv7 Cortex-A7，Linux 5.10.160，uClibc 1.0.31，硬浮点 |
+| 存储 | 探针记录 eMMC 7,818,182,656 字节，DDR 待读取板级证据，Flash 与 PSRAM 字段为空 |
+| 显示和输入 | LF40-720720-ARK，720×720，32 位像素，Goodix 电容触摸 |
+| 网络与采集 | Wi-Fi，MIS5001，板载音频编解码器 |
+| 档位 | T3 候选，适配大屏完整触摸交互 |
+
+## 音视频参数
+
+- 麦克风 PCM 16 kHz 单声道。设备和微信通话用 PCMA 8 kHz，AI 通道用 Opus 16 kHz。VQE 使用应用包中的配置。
+- 摄像头上行 H.264，常规 1280×720，微信档 960×720，15 fps。微信编码器默认旋转 270°。隐私黑帧随编码方向切换。
+- H.264 采集端连续 550 毫秒未交出帧时，同一次发送与隐私状态内最多重开相机一次。保留 3 秒未能发布的超时检查。恢复需要新的关键帧。停止请求优先，驱动阻塞可能延迟收尾。
+- 手机下行使用 MJPEG，微信默认请求 320×240，由独立解码线程裁剪、旋转后放入 720×512 区域。
+- 本地监看使用 640×480 NV12。RGA 为可选缩放后端，默认 CPU 路径。实际帧率、声学效果和功耗待板测。
+
+## 环境与依赖
+
+使用 Linux 文件系统存放 SDK、构建结果和工具链，保留符号链接与执行权限。建议安装 C/C++、CMake、Python 3、Git、curl、rsync、patchelf、nasm、cpio、openssl 和各 SDK 要求的依赖。
+
+幸狐 SDK 固定为 [824b817f889c2cbff1d48fcdb18ab494a68f69d1](https://github.com/LuckfoxTECH/luckfox-pico/tree/824b817f889c2cbff1d48fcdb18ab494a68f69d1)，工具链为 `arm-rockchip830-linux-uclibcgnueabihf`。
+准备独立的 SDK 工作区。若已有完整输出，可直接复用与下述提交、配置匹配的目录。
+
+```bash
+git clone https://github.com/LuckfoxTECH/luckfox-pico.git "$HOME/luckfox-pico"
+export SDK_ROOT="$HOME/luckfox-pico"
+(
+  set -e
+  cd "$SDK_ROOT"
+  git checkout --detach 824b817f889c2cbff1d48fcdb18ab494a68f69d1
+  ./build.sh lunch
+  cmp .BoardConfig.mk project/cfg/BoardConfig_IPC/BoardConfig-EMMC-Buildroot-RV1106_Luckfox_Pico_Ultra-IPC.mk
+  ./build.sh
+)
+```
+
+在菜单选择 Pico Ultra、eMMC、Buildroot。检查 `output/out/media_out`、目标 sysroot、OpenSSL、curl、cJSON 头文件及 VQE 配置。
+应用只读取原厂输出。首次打包从 curl 与 Mozilla 获取[固定版本的 CA 信任库及 MPL-2.0 许可](../../../port/linux/rv1106/config/trust/provenance.json)。离线打包可将 `XT_TRUST_DIR` 指向带有已验证 `cacert.pem` 和 `MPL-2.0.txt` 的目录，缺件或摘要不同会终止打包。
+
+工程用 [setup_sdk.py](../../../port/linux/rv1106/tools/setup_sdk.py) 校验提交、板型、ABI、TiRTC 和 LVGL 输入。
+
+从小钛仓库根目录取得 [TiRTC 官网登记包](../../../net/rtc/sources.json)。上游包名是 rockchip-rv1103 standard 2.3.0。保持官方包内容不变。
+下列命令要求 `TIRTC` 为新目录。已有匹配 SDK 时直接导出其目录。
+
+```bash
+set -e
+export TIRTC="$HOME/tirtc-rv1103-2.3.0"
+archive=$(python3 tools/tirtc_sources.py fetch rockchip-rv1103-linux --dest "$HOME/xt-sdk-cache")
+python3 tools/tirtc_sources.py verify rockchip-rv1103-linux "$archive"
+mkdir "$TIRTC"
+tar xzf "$archive" --strip-components=1 -C "$TIRTC"
+```
+
+## 原理图与硬件资料
+
+核对[硬件清单](../../../boards/luckfox/pico-ultra-w/board.json)、[旧版设备探针](../../../boards/luckfox/pico-ultra-w/probe-report.hardware.json)和[原厂基线](../../../port/linux/rv1106/third_party/firmware-baseline.json)。
+具体 PCB 版本、接口电平和排线方向须以实物对应的原厂图纸为准。当前适配复用内核驱动。
+
+## 开发
+
+启动工程位于 [firmware/linux](../../../firmware/linux/README.md)。产品行为由[产品配置](../../../products/smart-terminal/product.json)选择。
+设备接入顺序、异步回调及跨层接口见[架构说明](architecture.md)。改板卡时先核对实物，再生成板表。
+
+## 编译
+
+在小钛仓库根目录执行。统一入口构建默认应用，第二条构建命令附加本地应用打包。
+
+```bash
+python3 tools/build.py --validate
+python3 tools/build.py --board rv1106
+python3 tools/build_linux.py --board boards/luckfox/pico-ultra-w/board.json \
+  --product products/smart-terminal/product.json --package xt3-local
+```
+
+产物位于 `port/linux/rv1106/dist/`。默认包不嵌入模型，支持触摸发起 AI 和基础明火筛查。
+`--rga` 使用原厂 RGA 头文件与库。`--rknn-include` 指向含 `rknn_api.h` 的授权目录。
+跌倒筛查还需要板端的 `/oem/usr/lib/librknnmrt.so` 和 `/userdata/tirtc/vision/yolov5.rknn`，两者均由设备方按授权准备。
+
+选装“你好小钛”时，同一次编译只选一套[模型与分类头](../../../port/linux/rv1106/tools/wake_profiles.json)。
+
+| 构建选择 | 输入 | 输出量化零点 |
+| --- | --- | --- |
+| `--kws-voice-r2` | 仓库自有的 [v9.3 Voice R2](../../../product/assets/models/nihaoxiaotai/nihaoxiaotai_v9.3_voice_r2_tflite)，直接读入 | -78 |
+| `--kws` | 外部 `KWS_INPUT` 中已获授权的 `head.h` 和 `nihaoxiaotai-v9.3.tflite` 原版配对 | -70 |
+
+两套配置分别验证模型、分类头、量化参数和推理库。缺件、混用或摘要不符会中止构建。推理库首次编译需要 Git 和可用的上游源码。
+开启构建选项只提供能力。新设备初始关闭，联网绑定后在屏幕上选择灵敏度。来电、通话和播音时暂停监听。
+安装后核对 `provenance/features.json` 中的 `wakeword`、`wake_profile`、`vision_rknn` 和 `rga`。
+
+```bash
+python3 tools/build_linux.py --board boards/luckfox/pico-ultra-w/board.json \
+  --product products/smart-terminal/product.json --package xt3-voice \
+  --kws-voice-r2 --rga --rknn-include "$RKNN_INCLUDE"
+```
+
+若只需要语音唤醒，可省略最后一行的 `--rga --rknn-include "$RKNN_INCLUDE"`，并取消已有的 `RKNN_INCLUDE` 环境变量。
+
+## 测试
+
+```bash
+python3 tools/check_3_0_boundaries.py
+python3 tools/run_3_0_host_tests.py --jobs 1
+python3 tools/run_terminal_tests.py --sanitize --jobs 2
+python3 tools/run_terminal_tests.py --native --sanitize --jobs 2
+bash tools/check.sh
+```
+
+SDK 的独立回归目标重用正式构建的静态库和安装包中的动态库。需要 `qemu-arm`、OpenSSL、readelf 和可监听本机回环端口的 Linux 主机。
+以下示例接在 `--package xt3-local` 之后。测试证书仅在本次临时目录生效，不连接真实租户。
+
+```bash
+out=build/rv1106-smart-terminal
+sysroot="$SDK_ROOT/sysdrv/source/buildroot/buildroot-2023.02.6/output/host/arm-buildroot-linux-uclibcgnueabihf/sysroot"
+cmake --build "$out" --target xt_arm_tests --parallel 2
+python3 tools/tests/terminal_arm.py --build "$out" \
+  --package port/linux/rv1106/dist/xt3-local --sysroot "$sysroot"
+```
+
+用例覆盖真实 ARM 程序启动、设备树兼容判断、线程回收、旧身份读取、HTTP 与 MQTT、首次授权、本人确认后的回执、房间续报、通话、识别接口、PCM 和压缩帧流转。启动测试用临时身份核对原绑定重启、密钥变更、设备编号变更和身份丢失后的授权状态。
+云端为本机测试服务，硬件为受控输入。测试二进制不进入交付包。
+
+增强版本在相同命令中将输出目录和安装包改为对应版本。启用模型时会额外运行唤醒测试。
+以下可选数值比对以增强版为例。主机独立虚拟环境安装 `numpy==2.2.6` 与 `ai-edge-litert==2.5.0`，输入仅为合成数据。
+
+```bash
+out=build/rv1106-smart-terminal-rknn-kws-voice-r2-rga
+app=$PWD/port/linux/rv1106/dist/xt3-voice
+cmake --build "$out" --target xt_arm_tests --parallel 2
+python3 tools/tests/terminal_arm.py --build "$out" --package "$app" --sysroot "$sysroot"
+fixture=$(mktemp)
+qemu-arm -cpu cortex-a7 -L "$sysroot" \
+  -E "LD_LIBRARY_PATH=$app/lib:$sysroot/lib:$sysroot/usr/lib" "$out/xt_test_wake" "$fixture"
+python3 tools/tests/terminal_wake_reference.py "$fixture"
+rm -f -- "$fixture"
+```
+
+在隔离测试目录可运行 `luckfox-tirtc --self-test`。实板验证顺序建议为音视频自检、配网和时间、绑定重启、普通与微信呼入呼出、AI、对讲、监看、断网恢复、停止与回退。
+同一时间发起两路来电，验证只处理选中的一路。关闭识图后检查本地监看恢复。退出后检查原厂媒体进程是否恢复。
+
+## 排查
+
+| 现象 | 优先检查 |
+| --- | --- |
+| 进程启动失败 | 包内哈希、`current`、目录权限、`libxt-peripherals.so` 与依赖、设备树和 VQE 配置 |
+| 等待校时或绑定不上 | `wlan0` 地址、DHCP、系统时间和受信 CA 文件。不要关闭证书验证 |
+| 语音正常但视频没有画面 | 相机与 IQ 文件、对端视频订阅、摄像头开关、专用监看通道是否已释放 |
+| 只能触摸唤起 AI | `provenance/features.json` 中的 `wakeword` 和授权模型配套情况 |
+| 提示本地控制不可用 | 服务运行用户、`/run/luckfox-tirtc` 权限、同一目录下的单实例锁 |
+
+## 验证状态与已知限制
+
+已完成 ARM 应用交叉编译、离线启动回放、模拟服务与 LVGL 界面测试。模拟设备树只验证库加载及配置。
+板表所附硬件清单来自迁移前的探针。
+
+单板临时联调 r7i 覆盖了限制外呼的登录、联系人读取、离线音视频、摄像头无帧恢复与 12 轮媒体启停。内核仍有相机启动 CSI 错误，原厂服务切换时也观察到停止超时。复测时核对实际帧、关键帧、声音和资源归还，不能只看启动返回码。未在该板上覆盖安装。
+
+实板测试应另记实际构建、板型、测试模式、结果和恢复情况，区分正式程序、限制外呼的诊断程序及离线媒体测试。声学效果、触摸校准、Wi-Fi 断网恢复、真实跨端互通、模型效果和长时间稳定性需分别验证。

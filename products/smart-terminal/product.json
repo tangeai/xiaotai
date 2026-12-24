@@ -1,0 +1,11 @@
+{
+  "schema_version": 2,
+  "id": "smart-terminal",
+  "applications": ["companion"],
+  "home": "companion",
+  "required_features": ["ai_talk", "call", "wechat", "room"],
+  "optional_features": ["video_call", "live_view"],
+  "interaction": {"profile": "touch-full", "layout": "large", "voice_control": true},
+  "arbitration": {"policy": "phone", "ring_timeout_s": 30},
+  "plugins": []
+}

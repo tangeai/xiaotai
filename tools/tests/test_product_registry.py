@@ -45,7 +45,7 @@ PRODUCT = {
 class ProductRegistryTest(unittest.TestCase):
     def test_pure_products(self):
         paths = sorted((REPO / "products").glob("*/product.json"))
-        self.assertEqual([p.parent.name for p in paths], ["companion", "doorbell"])
+        self.assertEqual([p.parent.name for p in paths], ["companion", "doorbell", "smart-terminal"])
         for path in paths:
             data = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(validate_product(data, path.parent.name, REGISTRY), [])

@@ -1,0 +1,14 @@
+{
+  "upstream_commit": "8002ba9a14d80c0f71447920d3f1c8ee986b1432",
+  "files": {
+    "mel_filterbank.h": {
+      "source": "https://raw.githubusercontent.com/voicute/onnx-wakeword/8002ba9a14d80c0f71447920d3f1c8ee986b1432/esp32/idf/voicute/mel_filterbank.h",
+      "sha256": "6c4c0fb990de06dfa61c99c3050e0a11b30ce077e2619789c1d465abe6137c15"
+    },
+    "LICENSE": {
+      "source": "https://raw.githubusercontent.com/voicute/onnx-wakeword/8002ba9a14d80c0f71447920d3f1c8ee986b1432/LICENSE",
+      "sha256": "3f185a3cd6e7914b3c00daae68970e13b0102c5486175f773bedda831cbd9a52"
+    }
+  },
+  "optional_external_head_sha256": "cc0364fa603a43c90d9de0b0fc39587c7c4d3350c3d1537b7018cf3a923d1a1e"
+}

@@ -94,6 +94,10 @@ typedef struct {
 typedef struct {
     uint32_t id;
     xiaotai_activity_t activity;
+#if XIAOTAI_FRAMEWORK_RESOURCE_LEASES
+    int64_t release_by;
+    bool ending;
+#endif
     uint8_t priority;
     int16_t app;               /* application that began it; -1: an engine or module */
 } current_activity_t;
@@ -133,6 +137,11 @@ typedef struct {
     guard_t guards[XIAOTAI_FRAMEWORK_MAX_QUIESCE_GUARDS];
     uint8_t guard_count, gate_count; /* Read-only guards grow from the front, gates from the back. */
     current_activity_t current;
+#if XIAOTAI_FRAMEWORK_RESOURCE_LEASES
+#define LEASE_COUNT 5U
+    current_activity_t leases[LEASE_COUNT];
+    uint32_t forced_releases;
+#endif
     uint32_t next_activity_id;
     uint32_t quiesce_ticket;     /* 0: not quiesced */
     uint32_t next_quiesce_ticket;
@@ -296,9 +305,15 @@ static void restart_step(void);
 /* Runs every timer that was due when the pass began, earliest first. A timer a
  * handler starts is due after the pass began, so a pass always ends. The
  * restart has its own timer, so a full table can never hold it back. */
+#if XIAOTAI_FRAMEWORK_RESOURCE_LEASES
+static void lease_expire(int64_t now);
+#endif
 static void timers_run(void)
 {
     const int64_t now = xiaotai_time_us();
+#if XIAOTAI_FRAMEWORK_RESOURCE_LEASES
+    lease_expire(now);
+#endif
     if (s_fw->restart_due_us && s_fw->restart_due_us <= now) {
         s_fw->restart_due_us = 0;
         restart_step();
@@ -322,6 +337,12 @@ static void timers_run(void)
 static uint32_t timers_wait_ms(void)
 {
     int64_t earliest = s_fw->restart_due_us ? s_fw->restart_due_us : INT64_MAX;
+#if XIAOTAI_FRAMEWORK_RESOURCE_LEASES
+    for (size_t i = 0; i < LEASE_COUNT; ++i) {
+        const int64_t due = s_fw->leases[i].release_by;
+        if (due && due < earliest) earliest = due;
+    }
+#endif
     for (size_t i = 0; i < XIAOTAI_FRAMEWORK_MAX_TIMERS; ++i) {
         if (s_fw->timers[i].id && s_fw->timers[i].due_us < earliest) earliest = s_fw->timers[i].due_us;
     }
@@ -1309,6 +1330,9 @@ static void announce(const char *name)
     }
 }
 
+#if XIAOTAI_FRAMEWORK_RESOURCE_LEASES
+#include "resource_leases.inc"
+#else
 /* The attachments end first, then the activity's own module hears it. */
 static void revoke_current(xiaotai_revoke_t reason)
 {
@@ -1377,6 +1401,8 @@ uint32_t xiaotai_activity_generation(uint32_t id)
 {
     return s_fw && id && s_fw->current.id == id ? s_fw->current.activity.generation : 0;
 }
+
+#endif
 
 xiaotai_err_t xiaotai_activity_attach(const char *activity, const xiaotai_attachment_t *attachment)
 {
@@ -1467,11 +1493,15 @@ static void quiesce_take(const char *reason)
     s_fw->quiesce_ticket = s_fw->next_quiesce_ticket;
     s_fw->quiesce_reason = reason;
     atomic_store(&s_quiesced, true);
+#if XIAOTAI_FRAMEWORK_RESOURCE_LEASES
+    lease_request_cleanup(ALL_RESOURCES, XIAOTAI_REVOKE_SYSTEM);
+#else
     if (s_fw->current.id) {
         revoke_current(XIAOTAI_REVOKE_SYSTEM);
         atomic_store(&s_activity_active, 0U);
         announce(NULL);
     }
+#endif
     XIAOTAI_LOGI(TAG, "quiesced: %s", reason ? reason : "");
     announce_quiesce(true, reason);
 }
@@ -1498,6 +1528,9 @@ xiaotai_err_t xiaotai_quiesce_check(uint32_t ticket, bool *ready)
         atomic_load(&s_restart_pending)) return XIAOTAI_ERR_INVALID_STATE;
     const char *reason = s_fw->quiesce_reason;
     bool all_ready = true;
+#if XIAOTAI_FRAMEWORK_RESOURCE_LEASES
+    all_ready = !xiaotai_activity_active();
+#endif
     for (size_t i = 0; i < s_fw->gate_count; ++i) {
         const guard_t *guard = &s_fw->guards[gate_index(i)];
         if (!guard->gate->check) continue;

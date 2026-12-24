@@ -20,6 +20,11 @@ get_filename_component(XIAOTAI_ROOT "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
 set(XIAOTAI_HOST_COMPONENT_DIRS
     xiaotai_port=port
     xiaotai_framework=common/framework
+    xiaotai_views=common/contract
+    xiaotai_terminal_view=app/contract
+    xiaotai_terminal_ui_headers=app/terminal
+    xiaotai_terminal_core_headers=core/terminal
+    xiaotai_terminal_net_headers=net/terminal
     xiaotai_json=common/json
     xiaotai_eventlog=common/eventlog
     xiaotai_at=common/at

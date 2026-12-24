@@ -1,0 +1,336 @@
+// SPDX-License-Identifier: MIT
+/* Exercise real LVGL input, render, page switching and the public intent API.
+ * No framebuffer, identity store, network access or cloud credentials. */
+#include "xiaotai/surface.h"
+#include "xiaotai/terminal_ui.h"
+#include "xiaotai/terminal_view.h"
+#include <assert.h>
+#include <stdbool.h>
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+static unsigned long long now;
+static uint32_t screen[720][720];
+static int opened,x,y,press;
+static unsigned draws,actions;
+static AppUiSnapshot view;
+static AppUiRequest last;
+static AppWakewordSnapshot voice = {.error = -ENOTSUP};
+static unsigned voice_actions;
+
+int xt_surface_owner(void) { return 1; }
+int xt_surface_open(unsigned *w,unsigned *h)
+{
+    assert(!opened);
+    *w=*h=720;
+    opened=1;
+    return 0;
+}
+void xt_surface_close(void) { assert(opened); opened=0; }
+int xt_surface_present(int left,int top,int w,int h,const void *pixels)
+{
+    assert(opened && left>=0 && top>=0 && w>0 && h>0 && left+w<=720 && top+h<=720);
+    for (int i=0;i<h;i++)
+        memcpy(&screen[top+i][left],(const uint32_t *)pixels+i*w,(size_t)w*sizeof(uint32_t));
+    ++draws;
+    return 0;
+}
+int xt_surface_pointer(int *a,int *b,int *down,int *more)
+{
+    *a=x; *b=y; *down=press; *more=0;
+    return 0;
+}
+int xt_surface_brightness(int n) { return n<5 || n>100?-EINVAL:0; }
+const char *xt_surface_error(void) { return "test surface"; }
+uint64_t xt_surface_millis(void) { return now; }
+
+void app_ui_snapshot(AppUiSnapshot *out) { *out=view; }
+int app_ui_submit(const AppUiRequest *r) { last=*r; ++actions; return 0; }
+int app_network_snapshot(XtNetworkSnapshot *out)
+{
+    *out=(XtNetworkSnapshot){.has_ip=1,.current_ssid="Lab"};
+    return 0;
+}
+int app_network_request_scan(void) { return 0; }
+int app_network_request_connect(const XtWifiConnectRequest *r) { (void)r; return 0; }
+int app_network_request_saved(const char *s,XtWifiSecurity w) { (void)s; (void)w; return 0; }
+int app_network_is_saved(const char *s,XtWifiSecurity w) { (void)s; (void)w; return 0; }
+int app_network_request_forget(const char *s,XtWifiSecurity w,int a) { (void)s; (void)w; (void)a; return 0; }
+int app_model_quick_wechat(uint64_t n) { (void)n; return 0; }
+void app_model_set_room_page_visible(int b) { (void)b; }
+int app_model_set_monitor_enabled(int b) { (void)b; return 0; }
+void app_model_vision_enable(int b) { (void)b; }
+void app_model_vision_leave(void) {}
+int app_model_vision_alarm_arm(const char *s,uint64_t n) { (void)s; (void)n; return 0; }
+void app_model_vision_alarm_disarm(void) {}
+void app_model_vision_alarm_snapshot(AppVisionAlarmSnapshot *p) { memset(p,0,sizeof(*p)); }
+int app_recognition_set_cooldown(unsigned n) { (void)n; return 0; }
+int app_recognition_set_speech_enabled(int b) { (void)b; return 0; }
+int app_recognition_replay(void) { return 0; }
+void app_recognition_stop_speech(void) {}
+void app_recognition_set_page_visible(int b) { (void)b; }
+int app_recognition_snapshot(AppRecognitionSnapshot *p) { memset(p,0,sizeof(*p)); return 0; }
+int app_wakeword_set_sensitivity(int n)
+{
+    assert(voice.error != -ENOTSUP && (unsigned)n < 4);
+    ++voice_actions;
+    voice.requested = n != 0;
+    voice.sensitivity = n;
+    return 0;
+}
+void app_wakeword_snapshot(AppWakewordSnapshot *p) { *p=voice; }
+void vision_monitor_snapshot(VisionMonitorSnapshot *p) { memset(p,0,sizeof(*p)); }
+int app_video_copy_latest(void *data,size_t n,uint64_t after,AppVideoFrameInfo *out)
+{
+    (void)data; (void)n; (void)after; (void)out;
+    return -EAGAIN;
+}
+
+static void pump(int steps)
+{
+    for (int i=0;i<steps;++i) {
+        now+=20;
+        assert(app_ui_tick()<=100);
+    }
+}
+static void capture(const char *name)
+{
+    pump(18);
+    assert(draws);
+    unsigned different=0;
+    for (int row=0;row<720;row++)
+        for (int col=0;col<720;col++)
+            different+=screen[row][col]!=screen[0][0];
+    assert(different>1200);
+    FILE *file=fopen(name,"wb");
+    assert(file && fwrite(screen,sizeof(screen),1,file)==1 && !fclose(file));
+}
+static void navigate(int a,int b)
+{
+    x=a; y=b;
+    press=1; pump(5);
+    press=0; pump(10);
+}
+static void voice_settings(void)
+{
+    navigate(650,660);
+    capture("menu.bgra");
+    navigate(180,480);
+    capture("settings.bgra");
+    navigate(310,614);
+    assert(!voice_actions);
+    navigate(60,40);
+    voice=(AppWakewordSnapshot){0};
+    pump(14);
+    navigate(180,480);
+    navigate(310,614);
+    assert(voice_actions==1 && voice.sensitivity==APP_WAKEWORD_SENSITIVITY_HIGH);
+    navigate(410,614);
+    assert(voice_actions==2 && voice.sensitivity==APP_WAKEWORD_SENSITIVITY_MEDIUM);
+    navigate(510,614);
+    assert(voice_actions==3 && voice.sensitivity==APP_WAKEWORD_SENSITIVITY_LOW);
+    capture("wake.bgra");
+    navigate(610,614);
+    assert(voice_actions==4 && !voice.requested);
+    navigate(60,40);
+    navigate(60,40);
+}
+static void tap(int a,int b,AppUiAction expected,unsigned ticket)
+{
+    unsigned before=actions;
+    x=a; y=b;
+    press=1; pump(5);
+    press=0; pump(5);
+    assert(actions==before+1 && last.action==expected);
+    if (ticket) assert(last.action_scope.ticket_generation==ticket);
+}
+static void drag(int x0,int y0,int dx,int dy,int ticks)
+{
+    x=x0; y=y0; press=1;
+    pump(4);
+    for (int i=1;i<=8;++i) {
+        x=x0+dx*i/8;
+        y=y0+dy*i/8;
+        pump(ticks);
+    }
+    press=0;
+    pump(16);
+}
+static void swipe_and_dial(void)
+{
+    unsigned before=actions;
+    uint32_t active=screen[680][340],idle=screen[680][380];
+    assert(active!=idle);
+    /* Repeated positions between updates emulate stationary pointer reads. */
+    for (int ticks=1;ticks<=3;++ticks) {
+        drag(530,315,-370,0,ticks);
+        assert(screen[680][340]==idle && screen[680][380]==active && actions==before);
+        if (ticks==2) capture("clock.bgra");
+        drag(160,315,370,0,ticks);
+        assert(screen[680][340]==active && screen[680][380]==idle && actions==before);
+    }
+    drag(380,270,0,130,2);
+    drag(380,315,-32,0,2);
+    assert(actions==before && screen[680][340]==active);
+    tap(350,310,APP_UI_ACT_AI_START,0);
+    view.contact_owner_epoch=81;
+    view.contact_count=2;
+    view.contacts[0]=(AppUiContact){.id="device",.name="客厅",.index=2,.online=true};
+    view.contacts[1]=(AppUiContact){.id="wx-id",.name="妈妈",.index=4,.online=true,.wechat=true};
+    ++view.revision;
+    pump(20);
+    navigate(650,660);
+    tap(510,174,APP_UI_ACT_CONTACTS_REFRESH,0);
+    capture("contacts.bgra");
+    navigate(215,224);
+    tap(180,572,APP_UI_ACT_CALL,0);
+    assert(last.contact_owner_epoch==81 && !last.video && last.index==2 && !strcmp(last.text,"device"));
+    navigate(55,35);
+    navigate(215,324);
+    tap(500,579,APP_UI_ACT_WXCALL,0);
+    assert(last.contact_owner_epoch==81 && last.video && last.index==4 && !strcmp(last.text,"wx-id"));
+    navigate(55,35);
+    navigate(55,35);
+    navigate(55,35);
+}
+static void enter_room_code(void)
+{
+    navigate(220,660); navigate(220,660); navigate(220,660);
+    navigate(82,470); navigate(220,470); navigate(364,470);
+}
+static void room_forms(void)
+{
+    unsigned before=actions;
+    navigate(340,580); /* join */
+    enter_room_code();
+    capture("join-room.bgra");
+    tap(340,342,APP_UI_ACT_ROOM_JOIN,0);
+    assert(!last.secret[0] && !strcmp(last.text,"000123") && last.room_generation==91);
+    navigate(340,580);
+    enter_room_code();
+    navigate(120,245); /* password */
+    navigate(220,660);
+    navigate(340,342); /* incomplete passcode must not create an open room */
+    assert(actions==before+1);
+    navigate(82,470); navigate(220,470); navigate(364,470);
+    tap(340,342,APP_UI_ACT_ROOM_JOIN,0);
+    assert(!strcmp(last.text,"000123") && !strcmp(last.secret,"0123"));
+}
+int main(void)
+{
+    view=(AppUiSnapshot){.phase=APP_UI_BINDING,.brightness=75,.volume=50,.revision=1};
+    strcpy(view.binding_code,"000000");
+    view.binding_expires=(uint64_t)time(NULL)+180;
+    assert(!app_ui_start());
+    capture("bind.bgra");
+    tap(160,630,APP_UI_ACT_RECONNECT,0);
+    view.binding_code[0]=0;
+    view.binding_expires=0;
+    view.binding_ticket=27;
+    ++view.revision;
+    capture("confirm.bgra");
+    tap(530,630,APP_UI_ACT_BIND_CONFIRM,27);
+    tap(160,630,APP_UI_ACT_BIND_DECLINE,27);
+    /* A replacement grant cannot inherit a touch held over the previous one. */
+    unsigned initial=actions;
+    x=530; y=630; press=1; pump(5);
+    view.binding_ticket=28; ++view.revision; pump(5);
+    press=0; pump(5);
+    assert(actions==initial);
+    pump(16);
+    x=530; y=630; press=1; pump(5);
+    view.binding_ticket=29; ++view.revision; pump(19);
+    press=0; pump(7);
+    assert(actions==initial);
+    view.binding_ticket=0;
+    view.binding_saving=1; ++view.revision; pump(6);
+    capture("saving.bgra");
+    navigate(160,630);
+    assert(actions==initial);
+    view.binding_saving=0;
+    view.bound=1; view.phase=APP_UI_CONNECTING; ++view.revision; pump(8);
+    capture("saved.bgra");
+    view.phase=APP_UI_ONLINE;
+    view.bound=view.online=1;
+    view.binding_code[0]=0;
+    view.binding_expires=0;
+    ++view.revision;
+    capture("home.bgra");
+    swipe_and_dial();
+    voice_settings();
+    const char *peers[]={"妈妈","客厅","爸爸","书房"};
+    view.session=APP_UI_WECHAT;
+    view.incoming=1;
+    view.incoming_count=4;
+    for (int i=0;i<4;++i) {
+        AppRinging *r=&view.ringing[i];
+        r->wechat=!(i%2);
+        r->video=i/2;
+        strcpy(r->peer,peers[i]);
+        r->scope=(XtActionScope){.runtime_epoch=5,.ticket_generation=11u+(unsigned)i,.pending=1};
+    }
+    view.action_scope=view.ringing[0].scope;
+    ++view.revision;
+    capture("incoming.bgra");
+    tap(610,318,APP_UI_ACT_ACCEPT,12);
+    tap(450,614,APP_UI_ACT_REJECT,14);
+
+    /* The caller withdrew while the user was holding the old button. */
+    unsigned before=actions;
+    x=610; y=318; press=1; pump(4);
+    view.ringing[1].scope.ticket_generation=88;
+    ++view.revision;
+    pump(16); press=0; pump(6);
+    assert(actions==before || (actions==before+1 && last.action_scope.ticket_generation==12));
+    view.incoming_count=1;
+    strcpy(view.peer,peers[0]);
+    ++view.revision;
+    capture("single.bgra");
+    tap(150,620,APP_UI_ACT_REJECT,11);
+
+    view.incoming=0;
+    view.incoming_count=0;
+    view.answering=1;
+    view.action_scope=(XtActionScope){.runtime_epoch=5,.ticket_generation=11,.pending=2};
+    ++view.revision;
+    capture("answering.bgra");
+    before=actions;
+    navigate(470,605);
+    assert(actions==before);
+    tap(650,672,APP_UI_ACT_HANGUP,11);
+    view.answering=0;
+    view.connected=1;
+    view.action_scope=(XtActionScope){.runtime_epoch=5,.media_generation=45,.generation=50};
+    view.media_generation=45;
+    ++view.revision;
+    capture("active.bgra");
+    view.connected=0; view.session=APP_UI_IDLE;
+    ++view.revision;
+    pump(24);
+    app_ui_stop();
+    assert(!opened);
+    for (int i=0; i<2; ++i) {
+        assert(!app_ui_start());
+        pump(25);
+        if (!i) {
+            view.room.known=view.room.foreground=1;
+            view.room.action_generation=91;
+            ++view.room.revision;
+            ++view.revision;
+            pump(12);
+            navigate(650,660);  /* menu */
+            navigate(180,330);  /* rooms */
+            navigate(340,470);  /* create */
+            capture("open-room.bgra");
+            tap(340,342,APP_UI_ACT_ROOM_CREATE,0);
+            assert(!last.secret[0] && last.room_generation==91);
+            room_forms();
+        }
+        app_ui_stop();
+        assert(!opened);
+    }
+    puts("LVGL: binding, home, swipe, dial, wake controls, open and locked rooms, incoming tickets, active call and 3 UI lifecycles passed");
+    return 0;
+}

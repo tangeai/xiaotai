@@ -1,0 +1,120 @@
+# SPDX-License-Identifier: MIT
+"""Ownership checks for the terminal profile, in addition to the global rules."""
+import re
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class TerminalLayers(unittest.TestCase):
+    def sources(self, prefix):
+        files = sorted(p for p in (ROOT / prefix).rglob("*")
+                       if p.suffix in {".h", ".c", ".cpp", ".inc"} and
+                       not ({"tests", ".deps", "third_party"} & set(p.parts)))
+        self.assertTrue(files, prefix)
+        return [(p.relative_to(ROOT), p.read_text(encoding="utf-8")) for p in files]
+
+    def test_display(self):
+        for path, body in self.sources("app/terminal"):
+            self.assertNotRegex(body, r"/dev/|/sys/|/userdata/|\b(?:pthread_|RK_MPI_|TiRtc|curl_|cJSON|mosquitto_)", str(path))
+            self.assertNotRegex(body, r'#include\s*[<"](?:linux/|xiaotai/(?:hal|port/))', str(path))
+        profile = ROOT / "port/linux/rv1106"
+        panel = (profile / "display.c").read_text(encoding="utf-8")
+        self.assertIn("FBIOGET_VSCREENINFO", panel)
+        self.assertNotRegex(panel, r"\blv_\w+")
+        self.assertIn("xiaotai_hal_display", (ROOT / "hal/src/surface.c").read_text(encoding="utf-8"))
+
+    def test_media(self):
+        for path, body in self.sources("core/media/stream"):
+            self.assertNotRegex(body, r"\b(?:RK_MPI|TiRtc|mosquitto_|curl_|rk_aiq|pthread_|cJSON)", str(path))
+        av = (ROOT / "port/linux/rv1106/av.c").read_text(encoding="utf-8")
+        self.assertIn("RK_MPI_VENC_GetStream", av)
+        self.assertNotRegex(av, r"\b(?:opus_|TiRtc|cJSON|DEVICE_BUSINESS_|app_ui_|lv_)")
+
+    def test_owner(self):
+        for path, body in self.sources("core/terminal"):
+            self.assertNotRegex(body, r'#include\s*[<"]xiaotai/(?:panel|hal|integrated_av|wifi_manager)\.h', str(path))
+            self.assertNotRegex(body, r"/v1/|/userdata/|/dev/|\b(?:pthread_|TiRtc|mosquitto_|curl_|cJSON|RK_MPI|lv_)", str(path))
+        state = (ROOT / "core/terminal/src/session.c").read_text(encoding="utf-8")
+        for name in ("xiaotai_activity_begin", "xiaotai_activity_end"):
+            self.assertIn(name, state)
+
+    def test_minimal_startup_and_public_boundaries(self):
+        for path, body in self.sources("firmware/linux"):
+            if "xiaotai-linux-sample" in path.parts:
+                continue
+            self.assertNotRegex(body, r'#include\s*[<"]xiaotai/(?!port/)', str(path))
+            self.assertNotRegex(body, r'\b(?:xiaotai_hal_|xiaotai_net_|xt_hal_|xt_link_|app_ui_|xt_cloud_)', str(path))
+        self.assertTrue((ROOT / "app/contract/include/xiaotai/terminal_view.h").is_file())
+        for path, body in self.sources("core/terminal"):
+            self.assertNotRegex(body, r'\b(?:xt_endpoints_read|xt_cloud_decode|xt_notice_read|XtLinkConfig|XtEndpoints)\b', str(path))
+            self.assertNotRegex(body, r'#include\s*[<"]xiaotai/(?:rtc_backend|api|terminal_wire)\.h', str(path))
+
+    def test_standard_frames_bypass_the_business_owner(self):
+        for path, body in self.sources("core/terminal"):
+            self.assertNotRegex(body, r"\b(?:XtFrameExchange|XtLinkFrame|xt_stream_packet_t|xt_terminal_frame|"
+                                      r"xt_stream_(?:pop|peek|receive)|app_video_submit|xiaotai_media_(?:take|submit))\b",
+                                str(path))
+        for header in ("core/media/include/xiaotai/stream.h",
+                       "core/media/include/xiaotai/video_canvas.h",
+                       "net/api/include/xiaotai/terminal_runtime.h"):
+            self.assertNotRegex((ROOT / header).read_text(encoding="utf-8"),
+                                r"\b(?:xt_stream_packet_t|app_video_submit|XtLinkFrame|XtFrameExchange)\b", header)
+        link = (ROOT / "net/terminal/src/link.c").read_text(encoding="utf-8")
+        self.assertIn('#include "xiaotai/media_frame.h"', link)
+        for api in ("xiaotai_media_take", "xiaotai_media_submit"):
+            self.assertRegex(link, rf"\b{api}\s*\(")
+
+    def test_network_uses_the_registered_station_port(self):
+        for path, body in self.sources("net/terminal"):
+            self.assertNotRegex(body, r'\bxt_hal_wifi_|xiaotai/(?:hal|wifi_manager)\.h', str(path))
+        runtime = (ROOT / "net/terminal/src/runtime.c").read_text(encoding="utf-8")
+        self.assertIn('#include "xiaotai/port/wifi.h"', runtime)
+
+    def test_cloud_abi_has_one_owner(self):
+        # Opaque session handles must never acquire a second, incompatible layout.
+        common = "\n".join(s for _, s in self.sources("net/api/src"))
+        terminal = "\n".join(s for _, s in self.sources("net/terminal/src"))
+        signature = re.compile(r"(?m)^\w+\s+(xiaotai_cloud_service_\w+)\s*\([^;{}]*\)\s*\{")
+        owners = set(signature.findall(common))
+        self.assertIn("xiaotai_cloud_service_session_create", owners)
+        self.assertEqual([], sorted(owners.intersection(signature.findall(terminal))))
+        self.assertNotRegex(terminal, r"struct\s+xiaotai_cloud_service_session\s*\{")
+
+    def test_call_request_codec_is_shared(self):
+        api = "\n".join(s for _, s in self.sources("net/api/src"))
+        for name in ("net/api/src/cloud_requests.c", "net/terminal/src/service_actions.c"):
+            body = (ROOT / name).read_text(encoding="utf-8")
+            self.assertIn("xiaotai_api_call_encode(", body, name)
+            self.assertIn("xiaotai_api_call_path(", body, name)
+        for route in ("/v1/call/request", "/v1/call/reject", "/v1/call/group/device/join",
+                      "/v1/call/group/device/presence"):
+            self.assertEqual(api.count('"' + route + '"'), 1, route)
+            self.assertNotIn('"' + route + '"', (ROOT / "net/terminal/src/service_actions.c").read_text(encoding="utf-8"))
+
+    def test_rtc_login_excludes_authentication_fingerprint(self):
+        store = (ROOT / "net/terminal/src/access_store.h").read_text(encoding="utf-8")
+        link = (ROOT / "net/terminal/src/link.c").read_text(encoding="utf-8")
+        self.assertNotIn("xiaotai_cloud_service_login_fields", store)
+        self.assertNotIn("fingerprint", link)
+
+    def test_transport_secrets_stay_in_network(self):
+        path = ROOT / "net/api/include/xiaotai/terminal_service.h"
+        contract = path.read_text(encoding="utf-8")
+        self.assertNotRegex(contract, r"\b(?:token|server|payload|endpoint|rtc)\[")
+        self.assertIn("xiaotai_cloud_service_access", contract)
+        for path, body in self.sources("core/terminal"):
+            self.assertNotRegex(body, r"\b(?:XtTransportSecret|xt_wire_reject|XT_C_CREDENTIAL)\b", str(path))
+
+    def test_integration(self):
+        for path, body in self.sources("net/terminal"):
+            self.assertNotRegex(body, r"\b(?:TiRtc|lv_|RK_MPI|opus_(?:en|de)code)", str(path))
+        cmake = (ROOT / "port/linux/rv1106/target.cmake").read_text(encoding="utf-8")
+        self.assertNotRegex(cmake, r"vendor/device-core|platforms/rk/|firmware/rk/")
+        for name in ("net/rtc/tirtc", "common/framework", "hal/src", "core/terminal", "app/terminal"):
+            self.assertIn(name, cmake)
+
+
+if __name__ == "__main__":
+    unittest.main()

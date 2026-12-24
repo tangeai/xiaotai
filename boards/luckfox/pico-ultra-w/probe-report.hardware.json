@@ -1,0 +1,118 @@
+{
+  "schema_version": 1,
+  "probed_on": "2026-12-15",
+  "artifact_sha256": "0e46041faf7adbb53652fd79e8f02678c330417adeb5606891175dbc8965edb7",
+  "artifact_scope": "SHA-256 of /userdata/luckfox-tirtc/current/bin/luckfox-tirtc at probe time. The probe is independent of the application package checks below.",
+  "identity": {
+    "soc": "RV1106",
+    "board_model": "Luckfox Pico Ultra W",
+    "pcb_revision": null,
+    "board_evidence": "User identified the Ultra W. Exact PCB revision is not exposed by the kernel and cannot be read reliably in the reference photograph.",
+    "photo": "https://github.com/tangeai/xiaotai/blob/42a5a17dd530a006abae517dabee5986099d7389/firmware/rk/rv1106/luckfox-pico-ultra-w/docs/assets/luckfox-pico-ultra-w.png",
+    "kernel": "5.10.160 armv7l",
+    "device_tree": {
+      "model": "Luckfox Pico Ultra",
+      "compatible": [
+        "rockchip,rv1103g-38x38-ipc-v10",
+        "rockchip,rv1106g3"
+      ],
+      "source": "/proc/device-tree/{model,compatible}",
+      "grade": "observed"
+    }
+  },
+  "storage": {
+    "type": "MMC",
+    "sectors_512": 15269888,
+    "source": "/sys/block/mmcblk0/{device/type,size}",
+    "grade": "observed"
+  },
+  "display": {
+    "panel": "LF40-720720-ARK",
+    "interconnect": "Panel kit RGB adapter and ribbon to the Ultra W RGB connector",
+    "adapter_revision": null,
+    "grade": "user-confirmed",
+    "fb": {
+      "name": "rockchipdrmfb",
+      "virtual_size": [
+        720,
+        720
+      ],
+      "bits_per_pixel": 32,
+      "source": "/sys/class/graphics/fb0/{name,virtual_size,bits_per_pixel}",
+      "grade": "observed"
+    }
+  },
+  "touch": {
+    "name": "Goodix Capacitive TouchScreen",
+    "i2c": "3-0014",
+    "source": "/sys/class/input/event0/device and device/name",
+    "grade": "observed"
+  },
+  "camera": {
+    "name": "m00_b_mis5001 4-0031",
+    "source": "/sys/class/video4linux/v4l-subdev*/name",
+    "grade": "observed"
+  },
+  "audio": {
+    "card": "rv1106-acodec",
+    "pcm": "00-00: ffae0000.i2s-rv1106-hifi ff480000.acodec-0",
+    "playback": 1,
+    "capture": 1,
+    "source": "/proc/asound/cards and /proc/asound/pcm",
+    "grade": "observed",
+    "routing": {
+      "device": "hw:0,0",
+      "sample_rate_hz": 16000,
+      "input": "On-board microphone, front-left capture to mono",
+      "output": "Stereo AO, external speaker connected to the Speaker header",
+      "source": [
+        "firmware/rk/rv1106/luckfox-pico-ultra-w/src/rv1106_media.c",
+        "firmware/rk/rv1106/luckfox-pico-ultra-w/docs/assets/luckfox-pico-ultra-w.png"
+      ],
+      "grade": "configuration-and-photo",
+      "speaker_power_w": null,
+      "speaker_impedance_ohm": null
+    }
+  },
+  "package_checks": [
+    {
+      "commit": "d0ff30bde6550d89a137e38b0ae3652088baf4c6",
+      "source": "https://github.com/tangeai/xiaotai/pull/83#issuecomment-7608841228",
+      "default": {
+        "tar_sha256": "baa0342a8efb9e20d7e835fdae860c89049c1eb685d325650ea5e47f48ddf668",
+        "observed": [
+          "Two AI sessions",
+          "Zero idle assignment GETs over 35 s, one successful GET on Room entry",
+          "MQTT recovery"
+        ]
+      },
+      "rknn": {
+        "tar_sha256": "0c1510a2e6e4b8f6fd0309d16ba317934e5548bb219ed2c332d6ade630ca392b",
+        "observed": [
+          "Two AI sessions",
+          "Zero idle assignment GETs over 35 s, one successful GET on Room entry",
+          "Injected flame video triggered a WeChat call, 106 frames displayed"
+        ]
+      }
+    },
+    {
+      "commit": "998dc9f9312be898287de190575553aba6e5a415",
+      "source": "https://github.com/tangeai/xiaotai/pull/83#issuecomment-7615718669",
+      "default": {
+        "tar_sha256": "333b926c94e6fd6db996e1b6e0022e6f900b339715eed619a45aef8d1fcbc543",
+        "observed": [
+          "Host build and package checks only"
+        ]
+      },
+      "rknn": {
+        "tar_sha256": "b18b32e17822abc4e8266e81d177763274e81b38e3c628cada0bff80bfe67a97",
+        "observed": [
+          "Zero idle assignment GETs, one on Room entry",
+          "Room creation, join, switch and leave",
+          "Manual WeChat video call, 317 received frames and remote hangup, audio and video confirmed on phone"
+        ]
+      }
+    }
+  ],
+  "limits": "Historical hardware reference only. No 3.0 application package was tested in this probe. Evidence applies only to the listed artifacts. The injected test does not measure camera detection accuracy. Confirm PCB revision, adapter revision and speaker ratings on the hardware before release. Run acceptance again on each release artifact."
+}

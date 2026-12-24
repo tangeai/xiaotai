@@ -1,0 +1,320 @@
+# SPDX-License-Identifier: MIT
+"""Exercise the public builder. Native host tests must not need the board SDK."""
+import copy
+import importlib.util
+import tarfile
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+from firmware import board_registry as boards  # noqa: E402
+import generate_3_0_config as gen  # noqa: E402
+import tirtc_sources as sdk  # noqa: E402
+
+MANIFEST = ROOT / "boards/luckfox/pico-ultra-w/board.json"
+PRODUCT = ROOT / "products/smart-terminal/product.json"
+
+
+class LinuxBoard(unittest.TestCase):
+    def test_rtc_uses_the_official_linux_artifact(self):
+        catalog = sdk.load()
+        pkg = sdk.package(catalog, "rockchip-rv1103-linux")
+        self.assertEqual(pkg["chip"], "rv1103")  # Keep the real upstream target.
+        self.assertNotIn("idf_versions", pkg)
+        self.assertEqual(pkg["toolchain"], "arm-rockchip830-linux-uclibcgnueabihf")
+        self.assertEqual(pkg["sha256"], "d1aa7e99abe66c3826e177ceb8f478afa1d77c964874e7d772f4d2d27098a62b")
+        self.assertTrue(sdk.url(catalog, pkg).endswith("__v2.3.0__standard.tgz"))
+
+    def test_linux_source_never_impersonates_an_idf_build(self):
+        data = sdk.load()
+        for bad in ({"idf_versions": ["6.0.3"]}, {"id": data["packages"][0]["id"]},
+                    {"system": "ESP-IDF 6.0.3"}, {"chip": "esp32s3"}, {"toolchain": "gcc"},
+                    {"path": "../../tar"}, {"sha256": "x" * 64}, {"abi": "glibc"}):
+            sample = copy.deepcopy(data)
+            sample["linux_packages"][0].update(bad)
+            with self.subTest(bad=bad), self.assertRaises(sdk.SourceError):
+                sdk.validate(sample)
+        self.assertEqual(sdk.find(data, "rv1103", "6.0.3"), (None, None))
+        for bad in ([], ["1.0"]):
+            sample = copy.deepcopy(data)
+            sample["packages"][0]["idf_versions"] = bad
+            with self.assertRaises(sdk.SourceError):
+                sdk.validate(sample)
+
+    def test_public_build(self):
+        found = boards.find_board(boards.load_boards(ROOT), "rv1106")
+        self.assertFalse(found.released)
+        cmd, cwd = boards.build_command(ROOT, found, "default")
+        self.assertEqual(cwd, ROOT)
+        self.assertIn("tools/build_linux.py", cmd)
+        self.assertIn(str(MANIFEST.resolve()), cmd)
+        self.assertIn("products/smart-terminal/product.json", cmd)
+        with self.assertRaises(boards.ManifestError):
+            boards.build_command(ROOT, found, "not-a-variant")
+
+    def test_real_board_is_not_a_virtual_host(self):
+        board, profile = gen.validate(ROOT, MANIFEST, PRODUCT)
+        self.assertEqual((board["platform"], board["target"]), ("linux", "rv1106"))
+        self.assertNotIn("interaction", board)
+        self.assertEqual(profile["interaction"]["layout"], "large")
+        self.assertEqual(profile["interaction"]["profile"], "touch-full")
+        self.assertEqual(set(profile["features"]), {"ai_talk", "wechat", "call", "live_view", "room", "video_call"})
+        self.assertTrue({"NETWORK", "AUDIO_IN", "AUDIO_OUT", "DISPLAY", "TOUCH", "CAMERA"}
+                        <= set(gen.product_needs(ROOT, board, profile)))
+        self.assertEqual(gen.registered_platform("rv1106"), "linux")
+
+    def test_platform_resources_cannot_leak_into_other_targets(self):
+        try:
+            import jsonschema
+        except ImportError:
+            self.skipTest("jsonschema is not installed")
+        schema = json.loads((ROOT / "boards/schema/board.schema.json").read_text(encoding="utf-8"))
+        validator = jsonschema.Draft202012Validator(schema)
+        base = json.loads(MANIFEST.read_text(encoding="utf-8"))
+        validator.validate(base)
+        for delta in ({"target": "esp32p4"}, {"platform": "esp-idf"}, {"status": "released"},
+                      {"wiring": {}}, {"sdk": {**base["sdk"], "version": "latest"}},
+                      {"resources": {**base["resources"], "flash_bytes": 32}},
+                      {"resources": {"flash_bytes": None, "psram_bytes": None}}):
+            with self.subTest(delta=delta), self.assertRaises(jsonschema.ValidationError):
+                validator.validate({**base, **delta})
+        for path in (ROOT / "boards").glob("*/*/board.json"):
+            original = json.loads(path.read_text(encoding="utf-8"))
+            if original["platform"] != "linux":
+                with self.subTest(path=path), self.assertRaises(jsonschema.ValidationError):
+                    validator.validate({**original, "resources": base["resources"]})
+
+    def test_invalid_combinations(self):
+        base = json.loads(MANIFEST.read_text(encoding="utf-8"))
+        for delta in ({"target": "linux"}, {"target": "esp32p4"}, {"schema_version": 1},
+                      {"project_dir": "firmware/linux/xiaotai-linux-sample"},
+                      {"status": "released"}, {"sdk": {"name": "anything", "version": "latest"}},
+                      {"resources": {**base["resources"], "ddr_bytes": -1}},
+                      {"peripherals": {k: v for k, v in base["peripherals"].items() if k != "microphone"}}):
+            with self.subTest(delta=delta):
+                test = copy.deepcopy(base)
+                test.update(delta)
+                with self.assertRaises(boards.ManifestError):
+                    boards.validate_manifest(ROOT, MANIFEST, test, boards.load_interaction_profiles(ROOT),
+                                             boards.load_layout_profiles(ROOT))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "POSIX installer")
+    def test_install_space_before_staging(self):
+        # Exercise only the space calculation. Never invoke an installation.
+        src = (ROOT / "port/linux/rv1106/scripts/install-on-board.sh").read_text(encoding="utf-8")
+        self.assertIn("--check-space", src)
+        start = src.index("check_space() {")
+        finish = src.index("\n}", start) + 2
+        self.assertLess(src.index('check_space "$base"'), src.index('mkdir "$stage"'))
+        self.assertLess(src.index('if [ "$check_only" = 1 ]'), src.index('then mkdir "$base"'))
+        stubs = """
+set -eu
+source_dir=/app
+init=/init
+dhcp_hook=/hook
+fail() { echo "$*" >&2; exit 1; }
+du() { case "$2" in
+    /app) echo "$size /app" ;;
+    /init) echo "8 /init" ;;
+    /hook) echo "4 /hook" ;;
+    *) exit 12 ;;
+esac; }
+df() { printf 'Filesys 1024-blocks Used Available Capacity Mounted on\\n%s\\n' "$space"; }
+"""
+        # Paths are fixture tokens, not actual filesystem inputs.
+        for size, free, good in [("21436", "14685", False), ("21436", "21447", False),
+                                 ("21436", "21448", True), ("21436", "40000", True),
+                                 ("21436", "unknown", False), ("?", "99999", False)]:
+            probe = stubs + src[start:finish] + "\ncheck_space /target /init /hook\n"
+            trial = subprocess.run(["sh", "-c", probe], text=True, capture_output=True,
+                                   env={"space": "data 243631 219449 " + free + " 94% /target",
+                                        "size": size}, timeout=5)
+            self.assertEqual(trial.returncode == 0, good, (size, free, trial.stderr))
+            if good:
+                self.assertIn("required_kib=21448", trial.stdout)
+
+    def test_deployment_receipt_binds_all_outputs(self):
+        bsp = ROOT / "port/linux/rv1106"
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp)
+            subprocess.run([sys.executable, "tools/build_linux.py", "--board", str(MANIFEST),
+                            "--product", str(PRODUCT), "--out", str(out), "--generate-only"],
+                           cwd=ROOT, check=True, capture_output=True)
+            for name in ("luckfox-tirtc", "libxt-peripherals.so", "tirtc-supervisor"):
+                (out / name).write_bytes(name.encode("ascii"))
+            cmd = [sys.executable, str(bsp / "tools/receipt.py"), str(out),
+                   str(out / "generated"), "xt-local", "0", "0", "1"]
+            subprocess.run(cmd, cwd=ROOT, check=True)
+            receipt = json.loads((out / "features.json").read_text(encoding="utf-8"))
+            self.assertEqual(receipt["board"], "rv1106")
+            self.assertEqual(receipt["product"], "smart-terminal")
+            self.assertFalse(receipt["wakeword"] or receipt["vision_rknn"])
+            self.assertTrue(receipt["rga"])
+            for name in ("luckfox-tirtc", "libxt-peripherals.so", "tirtc-supervisor"):
+                self.assertEqual(receipt["inputs"][name], hashlib.sha256(name.encode("ascii")).hexdigest())
+            cmd[-4] = "../bad"
+            self.assertNotEqual(subprocess.run(cmd, cwd=ROOT, capture_output=True).returncode, 0)
+
+    def test_trust_inputs_require_both_pinned_files_and_only_copy_reviewed_bytes(self):
+        path = ROOT / "port/linux/rv1106/scripts/package.py"
+        spec = importlib.util.spec_from_file_location("local_package", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as folder:
+            source, output = Path(folder) / "trust", Path(folder) / "stage"
+            source.mkdir()
+            cert, notice = source / "cacert.pem", source / "MPL-2.0.txt"
+            cert.write_bytes(b"test CA")
+            pinned = {"cacert.pem": hashlib.sha256(b"test CA").hexdigest(),
+                      "MPL-2.0.txt": hashlib.sha256(b"test notice").hexdigest()}
+            with self.assertRaises(ValueError):
+                module.copy_trust(source, output, pinned)
+            self.assertFalse(output.exists())
+            notice.write_bytes(b"wrong")
+            with self.assertRaises(ValueError):
+                module.copy_trust(source, output, pinned)
+            self.assertFalse(output.exists())
+            notice.write_bytes(b"test notice")
+            (source / "unrelated").write_bytes(b"do not include")
+            module.copy_trust(source, output, pinned)
+            self.assertEqual({item.name for item in output.iterdir()}, set(pinned))
+            self.assertEqual((output / "cacert.pem").read_bytes(), b"test CA")
+
+    def test_board_archive_rejects_unsafe_members_before_install(self):
+        path = ROOT / "port/linux/rv1106/tools/verify_package.py"
+        spec = importlib.util.spec_from_file_location("verify_linux_bundle", path)
+        verify = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(verify)
+
+        good = tarfile.TarInfo("test/bin/tirtcctl")
+        good.type, good.linkname, good.mode = tarfile.SYMTYPE, "luckfox-tirtc", 0o777
+        self.assertEqual(verify.member(good, "test"), "bin/tirtcctl")
+        for name in ("/bin", "test/../x", "test/bin//y", "test/./bin", "wrong/lib", "test/x\\y"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                verify.member(tarfile.TarInfo(name), "test")
+        for key, value in (("linkname", "../../other"), ("type", tarfile.LNKTYPE), ("uid", 1),
+                           ("name", "test/lib/link")):
+            bad = copy.copy(good)
+            setattr(bad, key, value)
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                verify.member(bad, "test")
+        for mode in (0o664, 0o4755, 0o777):
+            bad = tarfile.TarInfo("test/bin/luckfox-tirtc")
+            bad.mode = mode
+            with self.assertRaises(ValueError):
+                verify.member(bad, "test")
+
+    def test_binary_origins_do_not_include_host_paths(self):
+        path = ROOT / "port/linux/rv1106/tools/verify_package.py"
+        spec = importlib.util.spec_from_file_location("verify_linux_bundle", path)
+        verify = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(verify)
+        with tempfile.TemporaryDirectory() as stage:
+            binary = Path(stage) / "member"
+            for name, path in (("bin/luckfox-tirtc", b"/home/build/lvgl/src/lv_disp.c"),
+                               ("lib/libopus.so.0", b"/home/build/media/src/opus.c"),
+                               ("lib/libxt-peripherals.so", b"/Users/dev/project/file.c"),
+                               ("bin/tirtc-supervisor", b"C:\\Users\\dev\\src\\main.c"),
+                               ("lib/libmosquitto.so.1", b"/build/workspace/mqtt.c")):
+                with self.subTest(name=name):
+                    binary.write_bytes(b"\0" * 1048574 + path + b"\0")
+                    with self.assertRaisesRegex(ValueError, "build path"):
+                        verify.check_origins(binary, name, (b"/build/workspace/",))
+            binary.write_bytes(b"lvgl/src/lv_disp.c\0media/src/opus.c\0/userdata/tirtc/vision\0")
+            verify.check_origins(binary, "bin/luckfox-tirtc", ())
+            binary.write_bytes(b"unsafe\0-----BEGIN " + b"PRIVATE KEY-----\0")
+            with self.assertRaisesRegex(ValueError, "private key"):
+                verify.check_origins(binary, "config/extra.txt", ())
+
+    def test_wake_receipt_matches_the_embedded_pair_and_runtime(self):
+        base = ROOT / "port/linux/rv1106/tools"
+        spec = importlib.util.spec_from_file_location("verify_linux_bundle", base / "verify_package.py")
+        verify = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(verify)
+        profile = json.loads((base / "wake_profiles.json").read_text(encoding="utf-8"))["voice-r2"]
+        profile = {"name": "voice-r2", **profile}
+        runtime = "provenance/kws-runtime-build.txt"
+        files = {runtime: "1" * 64}
+        files.update({"licenses/" + name: "2" * 64 for name in (
+            "tflite-micro-APACHE-2.0.txt", "flatbuffers-APACHE-2.0.txt", "voicute-kws-MIT.txt",
+            "kissfft-COPYING.txt", "kissfft-BSD-3-Clause.txt", "printf-MIT.txt", "kws-runtime-sources.txt")})
+        active = {"wakeword": True, "wake_profile": profile, "wake_runtime_sha256": files[runtime]}
+        inactive = {"wakeword": False, "wake_profile": None, "wake_runtime_sha256": None}
+        verify.check_wake(active, files)
+        verify.check_wake(inactive, {})
+        for receipt, inputs in (
+                (active, {}), (inactive, files), (dict(active, wakeword="yes"), files),
+                (dict(active, wake_profile=dict(profile, output_zero=-70)), files),
+                (dict(active, wake_profile=dict(profile, name="unknown")), files),
+                (dict(active, wake_profile=None), files),
+                (active, {**files, runtime: "0" * 64}),
+                (active, {k: v for k, v in files.items() if not k.endswith("voicute-kws-MIT.txt")})):
+            with self.subTest(receipt=receipt, files=inputs), self.assertRaises(ValueError):
+                verify.check_wake(receipt, inputs)
+
+    def test_wake_pair_is_selected_and_validated_before_compilation(self):
+        with tempfile.TemporaryDirectory() as stage:
+            out = Path(stage) / "build"
+            wake = out / "generated/wake"
+            command = [sys.executable, "tools/build_linux.py", "--board", str(MANIFEST),
+                       "--product", str(PRODUCT), "--out", str(out), "--generate-only"]
+            subprocess.run(command, cwd=ROOT, check=True, capture_output=True)
+            self.assertFalse(wake.exists())
+            subprocess.run(command + ["--kws-voice-r2"], cwd=ROOT, check=True, capture_output=True)
+            fields = json.loads((wake / "profile.json").read_text(encoding="utf-8"))
+            self.assertEqual(fields["name"], "voice-r2")
+            self.assertEqual(fields["output_zero"], -78)
+            self.assertEqual(fields["model_sha256"], "9a80e8806cce6c3c659a6da0278304819caf6f284afedc599e364d12bf52055e")
+            self.assertIn("XT_WAKE_OUTPUT_ZERO (-78)", (wake / "xt_wake_profile.h").read_text())
+            self.assertIn("kKwsModelData", (wake / "kws_model_data.inc").read_text())
+            self.assertNotEqual(subprocess.run(command + ["--kws", "--kws-voice-r2"],
+                                                cwd=ROOT, capture_output=True).returncode, 0)
+            source = ROOT / "product/assets/models/nihaoxiaotai/nihaoxiaotai_v9.3_voice_r2_tflite"
+            check = [sys.executable, str(ROOT / "port/linux/rv1106/scripts/embed-kws-model.py")]
+            for name in ("head.h", "nihaoxiaotai.tflite"):
+                broken = Path(stage) / ("bad-" + name)
+                broken.mkdir()
+                for asset in ("head.h", "nihaoxiaotai.tflite"):
+                    original = (source / asset).read_bytes()
+                    (broken / asset).write_bytes(b"!" + original[1:] if name == asset else original)
+                failed = subprocess.run([*check, "voice-r2", str(broken), str(broken / "out")],
+                                        capture_output=True)
+                self.assertNotEqual(failed.returncode, 0)
+                self.assertIn(name, failed.stderr.decode())
+                self.assertFalse((broken / "out").exists())
+            # Legacy hashes remain mandatory on the old explicit model path.
+            self.assertNotEqual(subprocess.run([*check, "legacy", str(source), str(out / "bad")],
+                                                capture_output=True).returncode, 0)
+
+    def test_generate_only_is_reproducible(self):
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp) / "stage"
+            cmd = [sys.executable, "tools/build_linux.py", "--board", str(MANIFEST),
+                   "--product", str(PRODUCT), "--out", str(out), "--generate-only"]
+            for _ in range(2):
+                subprocess.run(cmd, cwd=ROOT, check=True, capture_output=True)
+            config = (out / "generated/xiaotai_product_config.h").read_text(encoding="utf-8")
+            self.assertIn('"smart-terminal"', config)
+            self.assertIn('"rv1106"', config)
+            self.assertNotIn(str(ROOT.resolve()), config)
+            self.assertIn("720", (out / "generated/xiaotai_board_gen.h").read_text(encoding="utf-8"))
+            self.assertFalse((out / "luckfox-tirtc").exists())
+            wiring = (out / "generated/xiaotai_board_gen.c").read_text(encoding="utf-8")
+            self.assertIn("Generated by tools/generate_3_0_config.py.", wiring)
+            self.assertEqual([line for line in wiring.splitlines() if line.startswith("#include")],
+                             ['#include "xiaotai/board_ops.h"'])
+            self.assertIn("xiaotai_board_selected", wiring)
+            for getter in ("audio_input", "audio_output", "display", "camera", "network"):
+                self.assertIn("." + getter + " =", wiring)
+            self.assertFalse((MANIFEST.parent / "board.c").exists())
+            self.assertNotIn(str(ROOT.resolve()), wiring)
+
+
+if __name__ == "__main__":
+    unittest.main()

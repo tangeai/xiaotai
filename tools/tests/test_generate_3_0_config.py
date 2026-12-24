@@ -568,7 +568,7 @@ class Platforms(unittest.TestCase):
             self.assertIn("小写字母", self.rejected(board=self.changed(RTOS_BOARD, target=target)))
 
     def test_unknown_platform_is_blocked(self):
-        for platform in ("zephyr", "linux", "freertos", None):
+        for platform in ("zephyr", "linux-unregistered", "freertos", None):
             message = self.rejected(board=self.changed(RTOS_BOARD, platform=platform))
             self.assertIn("不认识的平台", message)
             self.assertIn("rtos", message)
@@ -587,9 +587,11 @@ class Platforms(unittest.TestCase):
         self.assertIn("capability touch requires peripherals: touch", self.rejected(board=board))
 
     def test_registry_never_takes_host_or_rtos_boards(self):
-        """boards/ 登记表（2.x 构建与发布工具读它）只认 esp-idf 和 beken：linux、rtos 的板进不去。"""
-        self.assertEqual(set(gen.board_registry.PLATFORM_TARGETS), {"esp-idf", "beken"})
-        for platform in ("host", "rtos", "linux"):
+        """注册表只纳入实板平台。host/linux 虚拟板和 rtos 接入期板仍须隔离。"""
+        self.assertEqual(set(gen.board_registry.PLATFORM_TARGETS), {"esp-idf", "beken", "linux"})
+        self.assertEqual(gen.board_registry.PLATFORM_TARGETS["linux"], {"rv1106"})
+        self.assertIsNone(gen.registered_platform("linux"))
+        for platform in ("host", "rtos"):
             self.assertNotIn(platform, gen.board_registry.PLATFORM_TARGETS)
         self.assertEqual(gen.registered_platform("esp32p4"), "esp-idf")
         self.assertIsNone(gen.registered_platform("acme-m33"))

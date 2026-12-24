@@ -22,11 +22,12 @@ typedef enum {
 typedef enum {
     XIAOTAI_FRAME_PCMA,  /* mono G.711 A-law, one byte per sample */
     XIAOTAI_FRAME_H264,  /* one Annex B access unit, key = IDR with SPS/PPS */
-    XIAOTAI_FRAME_MJPEG  /* one complete JPEG, always key */
+    XIAOTAI_FRAME_MJPEG, /* one complete JPEG, always key */
+    XIAOTAI_FRAME_OPUS_16K /* one mono Opus packet, 16 kHz, only if negotiated */
 } xiaotai_frame_format_t;
 
 typedef struct {
-    xiaotai_frame_format_t format; /* PCMA implies audio, others video */
+    xiaotai_frame_format_t format; /* PCMA/Opus imply audio, H.264/MJPEG video */
     const uint8_t *data;           /* non-null, read only */
     size_t size;                   /* bytes, positive; PCMA downlink 1..320 */
     uint32_t timestamp_ms;         /* source monotonic milliseconds modulo 2^32 */

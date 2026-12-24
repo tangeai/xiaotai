@@ -99,13 +99,20 @@ typedef enum {
     XIAOTAI_RTC_MEDIA_DATA,
 } xiaotai_rtc_media_t;
 
+/* Network audio metadata, independent of the input device's PCM rate.
+ * Zero is the legacy PCMA default. Negotiation remains a caller decision. */
+typedef enum {
+    XIAOTAI_RTC_AUDIO_PCMA_8K = 0,
+    XIAOTAI_RTC_AUDIO_OPUS_16K = 1,
+} xiaotai_rtc_audio_codec_t;
+
 /* One frame; the bytes travel beside it. */
 typedef struct {
     xiaotai_rtc_media_t media;
     uint8_t stream;
     bool key;              /* VIDEO: a key frame */
     uint32_t timestamp_ms;
-    uint8_t codec;         /* VIDEO: an xiaotai_rtc_video_codec_t; 0 otherwise */
+    uint8_t codec;         /* video or audio codec for media, zero for data */
 } xiaotai_rtc_frame_t;
 
 /* Upcalls from the backend into the core. ctx is the core's; data is valid

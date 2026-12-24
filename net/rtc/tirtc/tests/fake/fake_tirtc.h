@@ -20,7 +20,7 @@ typedef struct {
     TIRTCFRAMEINFO sent;
     uint8_t key_stream;
     /* Services: TiRtcWhipConnect, TiRtcSendCommand, TiRtc(Un)SubscribeAudio. */
-    int whip_result, command_result, subscribe_result;
+    int service_result, whip_result, command_result, subscribe_result;
     char service[64];
     unsigned commands, subscribes;
     uint32_t command_word;

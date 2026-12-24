@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: MIT
+#include "stream_internal.h"
+#include "playout_gate.h"
+
+static void reset_input(Stream *s, xiaotai_media_down2_t *down)
+{
+    xiaotai_media_down2_reset(down);
+    if (s->encoder) (void)opus_encoder_ctl(s->encoder, OPUS_RESET_STATE);
+}
+
+void xt_pcm_capture(void *ctx)
+{
+    Stream *s = ctx;
+    int16_t pcm[PCM_COUNT], reduced[PCM_COUNT / 2];
+    xiaotai_media_down2_t down = {0};
+    unsigned previous = UINT32_MAX, sequence = 0;
+    int64_t floor = xiaotai_time_us(), last = floor;
+    while (!atomic_load(&s->stopped)) {
+        unsigned gate = atomic_load(&s->audio_gate);
+        if (gate != previous) {
+            previous = gate;
+            floor = xiaotai_time_us();
+            reset_input(s, &down);
+        }
+        size_t bytes = 0;
+        int rc = s->mic->read(s->mic->self, pcm, sizeof(pcm), &bytes);
+        if (atomic_load(&s->stopped)) break;
+        int64_t now = xiaotai_time_us();
+        if (rc || bytes != sizeof(pcm)) {
+            if (now - last >= 2000000) { stream_fail(s, -ETIMEDOUT); break; }
+            if (rc != XIAOTAI_ERR_TIMEOUT) xiaotai_delay_ms(2);
+            ++sequence;
+            continue;
+        }
+        xt_capture_info_t info;
+        xt_hal_av_capture_info(&info);
+        ++sequence;
+        int64_t pts = (int64_t)info.pts_us;
+        if (now - pts > 250000 || pts > now + 50000 || pts < floor) {
+            if (now - last >= 2000000) { stream_fail(s, -ESTALE); break; }
+            continue;
+        }
+        last = now;
+        if (gate != atomic_load(&s->audio_gate)) continue;
+        if (s->cfg.observe) {
+            const xt_pcm_observation_t observation = {
+                .pcm = pcm, .pts_us = info.pts_us, .sequence = sequence, .generation = s->cfg.generation,
+                .db = info.level_db, .event = info.event, .loud = info.loud,
+                .event_error = info.event_error,
+                .playing = atomic_load(&s->playing) || atomic_load(&s->rx_samples) ||
+                           (int32_t)(tick() - atomic_load(&s->dac_tail_ms)) < 0
+            };
+            s->cfg.observe(&observation);
+            continue;
+        }
+        if (!(gate & SEND)) continue;
+        unsigned wr = atomic_load(&s->audio_written);
+        if (wr - atomic_load(&s->audio_read) >= XIAOTAI_UPLINK_SLOTS) continue;
+        AudioBlock *block = &s->audio_tx[wr % XIAOTAI_UPLINK_SLOTS];
+        if (gate & PRIVATE) memset(pcm, 0, sizeof(pcm));
+        if (s->encoder) {
+            int len = opus_encode(s->encoder, pcm, PCM_COUNT, block->data, AUDIO_MAX);
+            if (len < 0) { stream_fail(s, -EIO); break; }
+            block->size = (unsigned)len;
+            block->format = OPUS;
+        } else {
+            size_t n = xiaotai_media_down2_process(&down, pcm, PCM_COUNT, reduced, PCM_COUNT / 2);
+            if (n != PCM_COUNT / 2) { stream_fail(s, -EIO); break; }
+            xiaotai_media_alaw_encode(reduced, n, block->data);
+            block->size = n;
+            block->format = PCMA;
+        }
+        block->stamp = (uint32_t)(pts / 1000);
+        block->ticket = gate;
+        atomic_store(&s->audio_written, wr + 1u);
+    }
+    memset(pcm, 0, sizeof(pcm));
+}
+
+static int decode(Stream *s, xiaotai_media_up2_t *up, const AudioBlock *b, int16_t *pcm)
+{
+    if (b->format == OPUS) return opus_decode(s->decoder, b->data, b->size, pcm, 1920, 0);
+    if (b->format == RAW) {
+        memcpy(pcm, b->data, b->size);
+        return b->samples;
+    }
+    int16_t narrow[960];
+    xiaotai_media_alaw_decode(b->data, b->size, narrow);
+    if (!up->initialized) xiaotai_media_up2_reset(up, narrow[0]);
+    return (int)xiaotai_media_up2_process(up, narrow, b->size, pcm, 1920);
+}
+
+static void consume(Stream *s, unsigned rd, const AudioBlock *b)
+{
+    atomic_fetch_sub(&s->rx_samples, b->samples);
+    atomic_store(&s->rx_read, rd + 1u);
+}
+
+void xt_pcm_playback(void *ctx)
+{
+    Stream *s = ctx;
+    xiaotai_media_up2_t up = {0};
+    xiaotai_audio_buffer_t gate;
+    int16_t pcm[1920];
+    unsigned volume = UINT32_MAX, errors = 0;
+    uint32_t tail = tick();
+    xiaotai_audio_buffer_reset(&gate);
+    while (!atomic_load(&s->stopped)) {
+        unsigned wanted = atomic_load(&s->volume);
+        if (wanted != volume) {
+            /* Clear queued audio on entry to mute. The worker owns all output
+             * operations, so a gain change never races an output write. */
+            if ((!wanted && s->speaker->set_muted(s->speaker->self,true)) ||
+                s->speaker->set_volume(s->speaker->self,(uint8_t)wanted) ||
+                (wanted && (!volume || volume==UINT32_MAX) && s->speaker->set_muted(s->speaker->self,false))) {
+                stream_fail(s, -EIO);
+                break;
+            }
+            volume = wanted;
+        }
+        unsigned round = atomic_load(&s->round);
+        if (round != atomic_load(&s->applied)) {
+            xt_hal_av_flush();
+            (void)opus_decoder_ctl(s->decoder, OPUS_RESET_STATE);
+            up = (xiaotai_media_up2_t){0};
+            xiaotai_audio_buffer_begin_round(&gate);
+            tail = tick();
+            atomic_store(&s->dac_tail_ms, tail);
+            atomic_store(&s->applied, round);
+        }
+        unsigned rd = atomic_load(&s->rx_read), wr = atomic_load(&s->rx_written);
+        AudioBlock *b = &s->audio_rx[rd % XIAOTAI_AI_PACKET_CAPACITY];
+        uint32_t now = tick();
+        if (rd == wr) {
+            if (s->cfg.buffered)
+                (void)xiaotai_audio_buffer_ready(&gate, now, 0, 0, tail,
+                                                atomic_load(&s->round_ended), false);
+            (void)xiaotai_signal_take(&s->rx_work, 20);
+            continue;
+        }
+        if (b->ticket != round || (!s->cfg.buffered &&
+            xiaotai_media_expired(now, b->stamp, XIAOTAI_LIVE_RX_MS))) {
+            consume(s, rd, b);
+            continue;
+        }
+        unsigned queued = (atomic_load(&s->rx_samples) + 15u) / 16u;
+        if (s->cfg.buffered && !xiaotai_audio_buffer_ready(&gate, now, queued, b->stamp, tail,
+                atomic_load(&s->round_ended), wr-rd >= XIAOTAI_AI_PACKET_CAPACITY || queued >= PLAYOUT_MS)) {
+            (void)xiaotai_signal_take(&s->rx_work, 8);
+            continue;
+        }
+        atomic_store(&s->playing, true);
+        int count = decode(s, &up, b, pcm);
+        /* Match the 20 ms capture period even for a multi-frame Opus packet.
+         * Never replay a failed device write. Its progress is unknown. */
+        unsigned limit = s->speaker->info.max_write_frames;
+        if (!limit || limit > PCM_COUNT) limit = PCM_COUNT;
+        unsigned samples = count > 0 && count <= 1920 ? (unsigned)count : 0;
+        for (unsigned at = 0; at < samples; at += limit) {
+            if (round != atomic_load(&s->round) || atomic_load(&s->stopped) ||
+                (volume && !atomic_load(&s->volume))) break;
+            uint32_t age = tick() - b->stamp;
+            unsigned timeout = s->cfg.buffered ? 100 : age >= XIAOTAI_LIVE_RX_MS ? 0 : XIAOTAI_LIVE_RX_MS - age;
+            if (!timeout) break;
+            unsigned take = samples - at < limit ? samples - at : limit;
+            xt_hal_av_output_mode(s->cfg.boost, timeout);
+            if (s->speaker->write(s->speaker->self, pcm + at, take * sizeof(*pcm))) {
+                if (++errors >= 8) stream_fail(s, -EIO);
+                break;
+            }
+            errors = 0;
+            now = tick();
+            uint32_t duration = (take + 15u) / 16u;
+            if ((int32_t)(now - tail) > 0) tail = now;
+            tail += duration;
+            atomic_store(&s->dac_tail_ms, tail);
+            if (s->cfg.buffered) xiaotai_audio_buffer_written(&gate, duration, now);
+        }
+        consume(s, rd, b);
+        atomic_store(&s->playing, false);
+    }
+    memset(pcm, 0, sizeof(pcm));
+}

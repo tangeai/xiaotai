@@ -375,7 +375,23 @@ void xiaotai_timer_cancel(uint32_t id);
 
 /* --------------------------------------------------------------- activities */
 
-/* The foreground activity owns the shared device: audio, the link, the camera
+#ifndef XIAOTAI_FRAMEWORK_RESOURCE_LEASES
+#define XIAOTAI_FRAMEWORK_RESOURCE_LEASES 0
+#endif
+
+#if XIAOTAI_FRAMEWORK_RESOURCE_LEASES
+/* Opt-in per-resource arbitration. Nonempty disjoint masks can coexist.
+ * A higher priority conflicting request notifies all eligible owners and
+ * returns BUSY until they call end. Retry asynchronously after cleanup.
+ * The highest priority owner is projected as the foreground activity.
+ * Resize is all-or-nothing and never preempts. The mask is an atomic snapshot.
+ * The forced release count is read on the owner. */
+uint32_t xiaotai_activity_resources(void);
+uint32_t xiaotai_activity_forced_releases(void);
+xiaotai_err_t xiaotai_activity_resize(uint32_t id, uint32_t resources);
+#endif
+
+/* In the default compatibility profile the foreground activity owns the shared device: audio, the link, the camera
  * and the screen's focus. Modules begin one when a session starts (AI talk,
  * call, room, stream, recognition); an application may begin its own (an
  * alarm ringing). Whether a new activity preempts the current one is decided
@@ -407,8 +423,9 @@ typedef enum {
 typedef struct {
     const char *name;          /* priority table key: "call", "ai", "room", "stream", "recognition" */
     uint32_t resources;        /* XIAOTAI_RESOURCE_* */
-    /* [owner] The activity is gone; release its session. Not called for
-     * xiaotai_activity_end. Runs after the attachments' end(). */
+    /* [owner] With independent leases, begin cleanup and call activity_end
+     * after the resources are released. In the compatibility profile the
+     * activity is already gone and attachments have ended. */
     void (*revoked)(uint32_t id, xiaotai_revoke_t reason, void *ctx);
     void *ctx;
     /* The session's generation (the link's where the session has one); 0

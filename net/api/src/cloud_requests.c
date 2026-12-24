@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "cloud_internal.h"
+#include "xiaotai/api_call.h"
 #include "xiaotai/port/log.h"
 #include "cloud_codec.h"
 #include "xiaotai/framework.h"
@@ -71,18 +72,6 @@ typedef struct {
     size_t cap;
 } Input;
 
-static const char *const paths[] = {[JOIN] = "/v1/call/group/device/join",
-                                    [CREATE] = "/v1/call/group/device/create",
-                                    [ASSIGN] = "/v1/call/group/device/assignment",
-                                    [CONNECT] = "/v1/call/group/device/connect-token",
-                                    [PRESENCE] = "/v1/call/group/device/presence",
-                                    [LEAVE] = "/v1/call/group/device/leave",
-                                    [INFO] = "/v1/call/device/info",
-                                    [CALL] = "/v1/call/request",
-                                    [REJECT_CALL] = "/v1/call/reject",
-                                    [CANCEL] = "/v1/call/cancel",
-                                    [HANGUP] = "/v1/call/hangup"};
-
 static xiaotai_err_t decimal_field(const char *p, size_t digits)
 {
     xiaotai_err_t e = field(p, digits + 1, true);
@@ -90,66 +79,43 @@ static xiaotai_err_t decimal_field(const char *p, size_t digits)
         return e;
     return strspn(p, "0123456789") == digits ? 0 : XIAOTAI_ERR_INVALID_ARG;
 }
+static xiaotai_api_call_op_t call_op(Operation op)
+{
+    switch (op) {
+    case JOIN: return XIAOTAI_API_CALL_JOIN;
+    case CREATE: return XIAOTAI_API_CALL_CREATE;
+    case ASSIGN: return XIAOTAI_API_CALL_ASSIGN;
+    case CONNECT: return XIAOTAI_API_CALL_CONNECT;
+    case PRESENCE: return XIAOTAI_API_CALL_PRESENCE;
+    case LEAVE: return XIAOTAI_API_CALL_LEAVE;
+    case INFO: return XIAOTAI_API_CALL_INFO;
+    case CALL: return XIAOTAI_API_CALL_REQUEST;
+    case REJECT_CALL: return XIAOTAI_API_CALL_REJECT;
+    case CANCEL: return XIAOTAI_API_CALL_CANCEL;
+    case HANGUP: return XIAOTAI_API_CALL_HANGUP;
+    default: return XIAOTAI_API_CALL_INVALID;
+    }
+}
+
 static xiaotai_err_t payload(const Input *a, Request *r, size_t *len)
 {
-    xiaotai_json_writer_t w;
-    xiaotai_json_writer_init(&w, r->json, sizeof r->json);
-    xiaotai_json_object_begin(&w, NULL);
-    xiaotai_err_t e;
-    if (a->op == JOIN) {
-        if ((e = decimal_field(a->code, 6)))
-            return e;
-        xiaotai_json_put_string(&w, "room_code", a->code);
-    }
-    if (a->op == JOIN || a->op == CREATE) {
-        if ((e = decimal_field(a->password, 4)))
-            return e;
-        xiaotai_json_put_string(&w, "password", a->password);
-    }
-    if (a->op == CALL || a->op == INFO) {
-        if ((e = field(a->peer, 65, true)))
-            return e;
-        if (a->op == CALL) {
-            xiaotai_json_array_begin(&w, "targets");
-            xiaotai_json_put_string(&w, NULL, a->peer);
-            xiaotai_json_array_end(&w);
-            xiaotai_json_put_string(&w, "call_type", a->video ? "video" : "audio");
-        } else {
-            xiaotai_json_put_string(&w, "device_id", a->peer);
-            xiaotai_json_put_string(&w, "purpose", "call");
-        }
-    }
+    xiaotai_api_call_t call = {.op = call_op(a->op), .peer = a->peer, .room = a->room,
+                               .code = a->code, .password = a->password, .video = a->video};
     if (a->op == CONNECT || a->op == PRESENCE || a->op == LEAVE) {
         const xiaotai_cloud_service_room *room = a->op == LEAVE ? a->assignment : a->link ? &a->link->room : NULL;
         if (!room || !room->assigned)
             return XIAOTAI_ERR_INVALID_ARG;
-        if ((e = field(room->id, sizeof room->id, true)))
-            return e;
-        xiaotai_json_put_string(&w, "room_id", room->id);
-        xiaotai_json_put_int(&w, "assignment_version", room->version);
-        if (a->link) {
-            const char *sid = a->link->session_id;
-            if ((e = field(sid, 33, true)))
-                return e;
-            if (strspn(sid, "0123456789abcdefABCDEF") != 32)
-                return XIAOTAI_ERR_INVALID_ARG;
-            xiaotai_json_put_string(&w, "session_id", sid);
-        }
+        call.room = room->id;
+        call.version = room->version;
+        if (a->op != LEAVE)
+            call.session = a->link->session_id;
         if (a->op == PRESENCE) {
             if (a->state != XIAOTAI_CLOUD_SERVICE_JOINED && a->state != XIAOTAI_CLOUD_SERVICE_LEFT)
                 return XIAOTAI_ERR_INVALID_ARG;
-            xiaotai_json_put_string(&w, "state", a->state == XIAOTAI_CLOUD_SERVICE_JOINED ? "joined" : "left");
+            call.state = a->state == XIAOTAI_CLOUD_SERVICE_JOINED ? XIAOTAI_API_ROOM_JOINED : XIAOTAI_API_ROOM_LEFT;
         }
     }
-    if (a->op == INFO || a->op >= REJECT_CALL) {
-        if ((e = field(a->room, 64, true)))
-            return e;
-        xiaotai_json_put_string(&w, "room_id", a->room);
-        if (a->op == HANGUP || a->op == REJECT_CALL)
-            xiaotai_json_put_string(&w, "reason", a->op == HANGUP ? "hangup" : "decline");
-    }
-    xiaotai_json_object_end(&w);
-    return xiaotai_json_writer_end(&w, len);
+    return xiaotai_api_call_encode(&call, r->json, sizeof r->json, len);
 }
 
 static xiaotai_err_t read_text(Request *r, const char *path, char *out, size_t cap)
@@ -257,8 +223,8 @@ static xiaotai_err_t request(Session *s, const Input *a, Request *r)
                          .capacity = sizeof r->body,
                          .timeout_ms = s->opts.http_ms};
     bool get = a->op == ASSIGN;
-    e = xiaotai_api_session(&api, service(s, "call"), paths[a->op], s->token, get ? NULL : r->json, get ? 0 : len,
-                            &size, &r->result);
+    e = xiaotai_api_session(&api, service(s, "call"), xiaotai_api_call_path(call_op(a->op)), s->token,
+                            get ? NULL : r->json, get ? 0 : len, &size, &r->result);
     e = business_result(e, &r->result);
     // This transport buffer is internal. A remote body that cannot fit
     // cannot be repaired by increasing a caller's output capacity.
@@ -316,7 +282,8 @@ static xiaotai_err_t invoke(Session *s, Input a)
     if (e && (a.op == PROFILE || a.op == CALL || a.op == ASSIGN || a.op == CREATE || a.op == JOIN)) {
         const xiaotai_api_result_t *res = &r->result;
         XIAOTAI_LOGW("cloud", "%s http_status=%d has_code=%d code=%lld transport=%d elapsed_ms=%lld field=%s err=%d msg=%s",
-                     a.op == PROFILE ? XIAOTAI_API_PATH_PROFILE : paths[a.op], res->status, res->has_code,
+                     a.op == PROFILE ? XIAOTAI_API_PATH_PROFILE : xiaotai_api_call_path(call_op(a.op)),
+                     res->status, res->has_code,
                      (long long)res->code, (int)res->transport, (long long)((xiaotai_time_us() - start) / 1000),
                      r->failed_field ? r->failed_field : (res->has_code ? "code" : "envelope"), (int)e, safe_message(r));
     }
@@ -401,7 +368,8 @@ static void renew(void *arg)
                          .timeout_ms = job->timeout_ms};
     size_t size;
     job->result =
-        xiaotai_api_session(&api, job->base, paths[PRESENCE], job->token, r->json, job->len, &size, &r->result);
+        xiaotai_api_session(&api, job->base, xiaotai_api_call_path(XIAOTAI_API_CALL_PRESENCE), job->token,
+                            r->json, job->len, &size, &r->result);
     job->result = business_result(job->result, &r->result);
     erase(job->token, sizeof job->token);
     erase(r, sizeof *r);

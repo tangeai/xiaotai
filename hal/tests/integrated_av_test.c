@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: MIT
+/* Public HAL contracts, without a running camera service or physical microphone. */
+#include "xiaotai/board_ops.h"
+#include "xiaotai/hal.h"
+#include "xiaotai/integrated_av.h"
+#include "xiaotai/port/av.h"
+#include "xiaotai/panel.h"
+#include "xiaotai/port/panel.h"
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+#include <assert.h>
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+
+static int opens, closes, opens_failed, read_index, discontinuity, next_pts;
+static int flushes, volume, frames, inject, video_closed, video_started, power_loss;
+static int frame_ready, last_sample, gain_seen, delay_seen, write_fail;
+
+static int open_av(void) { ++opens; return opens_failed ? -EBUSY : 0; }
+static int close_av(void) { ++closes; return 0; }
+static int level(int v) { volume = v; return 0; }
+static int flush(void) { ++flushes; return 0; }
+static int pcm(int16_t *p, size_t cap, xt_audio_meta_t *info, int detect)
+{
+    assert(cap >= 160);
+    if (power_loss) return -EAGAIN;
+    if (discontinuity && read_index % 2) next_pts += 40000;
+    info->pts_us = next_pts;
+    next_pts += 10000;
+    info->samples = 160;
+    info->loud = detect ? 1 : 0;
+    for (int i = 0; i < 160; ++i) p[i] = (int16_t)(read_index * 160 + i);
+    ++read_index;
+    return 0;
+}
+static int output(const int16_t *p, unsigned n, int gain, int ms)
+{
+    assert(n == 320);
+    gain_seen = gain;
+    delay_seen = ms;
+    last_sample = p[319];
+    return write_fail ? -ETIMEDOUT : 0;
+}
+static int start_video(int ratio) { video_started = ratio + 1; return inject ? -EIO : 0; }
+static void stop_video(void) { ++video_closed; }
+static int encoded(uint8_t *p, size_t cap, xt_video_meta_t *out, int key)
+{
+    if (!frame_ready) return -EAGAIN;
+    assert(cap >= 16);
+    *out = (xt_video_meta_t){.size = 16, .pts_us = 77, .key = key};
+    memset(p, ++frames, 16);
+    return 0;
+}
+static int raw(uint8_t *p) { memset(p, 1, XT_NV12_BYTES); return 0; }
+static void raw_close(void) { ++video_closed; }
+const xt_av_ops_t *xt_port_av(void)
+{
+    static const xt_av_ops_t ops = {
+        .open = open_av, .close = close_av, .read = pcm, .write = output,
+        .flush = flush, .volume = level, .video_open = start_video,
+        .video = encoded, .video_close = stop_video, .nv12 = raw, .nv12_close = raw_close
+    };
+    return &ops;
+}
+int xt_panel_open(unsigned w, unsigned h) { return w == 720 && h == 720 ? 0 : -1; }
+void xt_panel_close(void) {}
+const char *xt_panel_error(void) { return ""; }
+int xt_panel_brightness(int v) { return v > 100 ? -1 : 0; }
+int xt_panel_present(unsigned x, unsigned y, unsigned w, unsigned h, const void *pixels)
+{
+    return !x && !y && w == 1 && h == 1 && pixels ? 0 : -1;
+}
+int xt_panel_touch(int *x, int *y, int *pressed, int *more)
+{
+    *x = 19; *y = 53; *pressed = 1; *more = 0; return 0;
+}
+
+int main(void)
+{
+    assert(!xiaotai_hal_audio_input(0));
+    assert(!xiaotai_hal_init());
+    const uint32_t needs = XIAOTAI_NEED_AUDIO_IN | XIAOTAI_NEED_PCM_IN | XIAOTAI_NEED_AUDIO_OUT |
+        XIAOTAI_NEED_NETWORK | XIAOTAI_NEED_CAMERA | XIAOTAI_NEED_TOUCH | XIAOTAI_NEED_DISPLAY;
+    assert((xiaotai_hal_needs() & needs) == needs);
+    assert(!xiaotai_hal_audio_input(1) && !xiaotai_hal_camera(1) && !xiaotai_hal_display(1));
+    const xiaotai_audio_input_t *mic = xiaotai_hal_audio_input(0);
+    const xiaotai_audio_output_t *spk = xiaotai_hal_audio_output(0);
+    assert(mic && spk && mic->info.group == spk->info.group && mic->desc.rate_hz == 16000);
+    int16_t p[320];
+    size_t size;
+    assert(mic->read(mic->self, p, sizeof p, &size) == XIAOTAI_ERR_INVALID_STATE);
+    opens_failed = 1;
+    assert(mic->open(mic->self) == XIAOTAI_ERR_INVALID_STATE);
+    opens_failed = 0;
+    assert(!mic->open(mic->self) && !spk->open(spk->self));
+    assert(opens == 2 && !closes);
+    xt_hal_av_detect(true);
+    assert(!mic->read(mic->self, p, sizeof p, &size) && size == sizeof p && p[319] == 319);
+    xt_capture_info_t meta;
+    xt_hal_av_capture_info(&meta);
+    assert(meta.pts_us == 0 && meta.loud);
+    assert(!spk->write(spk->self, p, sizeof p) && !last_sample);
+    assert(!spk->set_enabled(spk->self, true));
+    xt_hal_av_output_mode(true, 20);
+    assert(!spk->write(spk->self, p, sizeof p) && last_sample == 319 && gain_seen && delay_seen == 20);
+    assert(!spk->set_muted(spk->self, true));
+    assert(flushes == 1 && !spk->write(spk->self, p, sizeof p) && !last_sample);
+    assert(!spk->set_volume(spk->self, 72) && volume == 72);
+    assert(spk->set_volume(spk->self, 101) && volume == 72);
+    write_fail = 1;
+    assert(spk->write(spk->self, p, sizeof p) == XIAOTAI_ERR_TIMEOUT);
+    discontinuity = 1;
+    assert(mic->read(mic->self, p, sizeof p, &size) && size == 0);
+    discontinuity = 0;
+    assert(!mic->read(mic->self, p, sizeof p, &size) && p[0] == 480);
+    power_loss = 1;
+    assert(mic->read(mic->self, p, sizeof p, &size) == XIAOTAI_ERR_TIMEOUT && !size);
+
+    const xiaotai_camera_t *cam = xiaotai_hal_camera(0);
+    xiaotai_camera_mode_t mode = {.width=960, .height=720, .format=XIAOTAI_CAMERA_H264, .fps=15};
+    assert(cam->open(cam->self, &mode));
+    assert(!cam->set_power(cam->self, true));
+    inject = 1;
+    assert(cam->open(cam->self, &mode) == XIAOTAI_FAIL);
+    assert(!cam->close(cam->self));
+    inject = 0;
+    assert(!cam->open(cam->self, &mode) && video_started == 2);
+    xiaotai_camera_frame_t f, other;
+    assert(cam->borrow(cam->self, &f) == XIAOTAI_ERR_NOT_FOUND);
+    frame_ready = 1;
+    xt_hal_camera_key();
+    assert(!cam->borrow(cam->self, &f) && f.size == 16 && f.data[0] == 1 && xt_hal_camera_is_key());
+    other = f;
+    assert(cam->borrow(cam->self, &other) && cam->release(cam->self, &other));
+    assert(cam->close(cam->self) && !video_closed);
+    assert(!cam->release(cam->self, &f) && !f.data && cam->release(cam->self, &f));
+    assert(!cam->close(cam->self) && video_closed == 1);
+    assert(!cam->set_power(cam->self, false));
+    assert(!mic->close(mic->self) && !closes);
+    assert(!spk->close(spk->self) && closes == 1);
+    mode = (xiaotai_camera_mode_t){.width=640, .height=480, .format=XIAOTAI_CAMERA_NV12};
+    assert(!cam->set_power(cam->self, true) && !cam->open(cam->self, &mode));
+    assert(!cam->borrow(cam->self, &f) && f.size == XT_NV12_BYTES);
+    assert(!cam->release(cam->self, &f) && !cam->close(cam->self) && video_closed == 2);
+    assert(!cam->set_power(cam->self, false));
+    const xiaotai_display_t *d = xiaotai_hal_display(0);
+    xiaotai_touch_point_t pt;
+    xiaotai_rect_t area = {.width=1, .height=1};
+    assert(!d->open(d->self, NULL) && !d->present(d->self, &area, p));
+    assert(!d->read_touch(d->self, &pt, 1, &size) && size == 1 && pt.x == 19 && pt.y == 53);
+    assert(d->set_backlight(d->self, 101) == XIAOTAI_ERR_INVALID_ARG);
+    xt_hal_panel_close();
+    puts("integrated HAL: grouped PCM, discontinuity, AVC/NV12 loans and display passed");
+    return 0;
+}

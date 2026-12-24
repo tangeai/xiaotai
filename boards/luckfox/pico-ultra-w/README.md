@@ -1,0 +1,13 @@
+# Luckfox Pico Ultra W · RV1106
+
+[硬件清单](board.json) · [探针记录](probe-report.hardware.json) · [嵌入式 Linux 工程](../../../firmware/linux/README.md)
+
+平台为 Buildroot Linux 5.10.160、ARMv7 hard-float、uClibc 1.0.31。幸狐 SDK 固定在
+[824b817f889c2cbff1d48fcdb18ab494a68f69d1](https://github.com/LuckfoxTECH/luckfox-pico/tree/824b817f889c2cbff1d48fcdb18ab494a68f69d1)。
+SDK 工具链为 arm-rockchip830-linux-uclibcgnueabihf。TiRTC 官方包为 rockchip-rv1103 standard 2.3.0。
+
+720×720 LCD 与触摸为单独设备。摄像头为 MIS5001，清单尺寸指默认视频编码输出，传感器分辨率由 BSP 决定。
+eMMC 取自 15,269,888 个 512 字节扇区，DDR 容量待复核。T3 为带硬件 H.264 编码的候选档。
+设备侧视频上行用 H.264，手机视频下行使用 MJPEG。首板沿用厂商驱动，不直接控制摄像头总线。
+
+本板状态为 bring-up。探针中的旧应用记录只作为硬件基线，本次迁移的实板验收需单独记录。

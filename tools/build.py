@@ -281,7 +281,12 @@ def main() -> int:
             command, cwd = print_build(root, board, variant)
             if args.dry_run:
                 continue
-            version = read_board_version(root, board.id)
+            if board.data["platform"] == "linux":
+                if args.release:
+                    raise ManifestError("Linux bring-up builds cannot be released")
+                version = (root / "VERSION").read_text(encoding="ascii").strip()
+            else:
+                version = read_board_version(root, board.id)
             label = "product-version" if board.data["platform"] == "beken" else "firmware-version"
             print(f"{label}: {version}")
             is_esp = board.data["platform"] == "esp-idf"

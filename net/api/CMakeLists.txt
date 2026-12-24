@@ -4,7 +4,7 @@
 # picks, the port's HTTP client (src/api_http.c) or a local loopback server
 # that checks requests as the service does (src/api_loopback.c). Plain C11 on
 # the port and the common JSON library; bases come from service discovery.
-set(api_sources src/api.c src/api_loopback.c src/api_http.c
+set(api_sources src/api.c src/api_call.c src/api_loopback.c src/api_http.c
     src/cloud_service.c src/cloud_requests.c src/cloud_binding.c src/cloud_rtc.c src/live_pump.c)
 if(ESP_PLATFORM)
     list(TRANSFORM api_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/")

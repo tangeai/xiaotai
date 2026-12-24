@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MIT
+cmake_minimum_required(VERSION 3.16)
+project(xiaotai_embedded_linux C)
+if(NOT DEFINED XT_GENERATED OR NOT EXISTS "${XT_GENERATED}/xiaotai_board_gen.h")
+    message(FATAL_ERROR "Generate the board and product first with tools/build_linux.py")
+endif()
+include("${XT_GENERATED}/xiaotai_3_0.cmake")
+if(NOT XIAOTAI_BOARD_PLATFORM STREQUAL "linux")
+    message(FATAL_ERROR "Expected an embedded Linux board manifest")
+endif()
+include("${CMAKE_CURRENT_LIST_DIR}/../../port/linux/${XIAOTAI_BOARD_TARGET}/target.cmake")

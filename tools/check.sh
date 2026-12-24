@@ -23,6 +23,11 @@ python3 "$repo_dir/tools/tests/test_esp_script_profile.py"
 bash "$repo_dir/tools/tests/test_esp_idf_activation.sh"
 python3 "$repo_dir/tools/tests/test_board_registry.py"
 python3 "$repo_dir/tools/tests/test_external_project.py"
+python3 "$repo_dir/tools/tests/test_embedded_linux.py"
+python3 "$repo_dir/tools/tests/test_terminal_layers.py"
+if [[ "$(uname -s)" == Linux ]]; then
+    python3 "$repo_dir/tools/run_terminal_tests.py" --available
+fi
 python3 "$repo_dir/tools/tests/test_retired_board.py"
 python3 "$repo_dir/tools/tests/test_mgkfb_board.py"
 python3 "$repo_dir/tools/tests/test_bk_probe_identity.py"

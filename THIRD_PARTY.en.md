@@ -22,3 +22,15 @@ The maintainer confirms that the TiRTC SDK, the `nihaoxiaotai` wake model, and t
 | IDF managed components | Subject to each component license | 待确认 | Vendor components pinned by `dependencies.lock`. Keep each component's LICENSE and NOTICE |
 
 The locally referenced Voicute source is commit `61e76c5a12ac33da0def7bceba2e07228ad03e63`.
+
+## RV1106 application
+
+The embedded Linux application reorganizes the [RV1106 reference snapshot](https://github.com/tangeai/xiaotai/tree/42a5a17dd530a006abae517dabee5986099d7389/firmware/rk/rv1106/luckfox-pico-ultra-w) for the 3.0 layers.
+
+See the [version, source and checksum table](THIRD_PARTY.md#rv1106-用户态应用) and [retained component notices](port/linux/rv1106/THIRD_PARTY_NOTICES.md). Font data, pretrained models, manufacturer libraries and the CA bundle keep their own terms.
+
+Optional wake builds use the [registered pairs](port/linux/rv1106/tools/wake_profiles.json). Voice R2 is a project asset. The original external v9.3 pair requires separate authorization.
+
+The build obtains the pinned [curl CA bundle](https://curl.se/ca/cacert-2026-10-20.pem) and the complete [Mozilla Public License 2.0](https://www.mozilla.org/media/MPL/2.0/index.815ca599c9df.txt) together. Both are verified before packaging.
+
+This local build records no distribution approval. Follow the repository's [licensing process](docs/licensing.en.md) before merging or distributing the application or a device image.

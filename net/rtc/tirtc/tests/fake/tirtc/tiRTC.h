@@ -39,6 +39,7 @@ typedef enum TIRTCOPTION {
     TIRTC_OPT_SERVICE_ENDPOINT = 1,
     TIRTC_OPT_DEVICE_SECRET_KEY,
     TIRTC_OPT_MAX_CONNECTIONS,
+    TIRTC_OPT_MAX_SEND_BUFFER = 8,
     TIRTC_OPT_CLIENT_ID = 12,
 } TIRTCOPTION;
 
@@ -47,6 +48,7 @@ typedef enum TIRTCMEDIA {
     TIRTC_AUDIO_PCM = 1,
     TIRTC_AUDIO_ALAW = 2,
     TIRTC_AUDIO_AAC = 3,
+    TIRTC_AUDIO_OPUS = 4,
     TIRTC_VIDEO_JPEG = 65,
     TIRTC_VIDEO_H264 = 66,
 } TIRTCMEDIA;
@@ -89,6 +91,7 @@ typedef struct TIRTCCALLBACKS {
     void (*on_command)(tirtc_conn_t hconn, uint32_t cmdw, const void *data, uint32_t len);
     void (*on_request_key_frame)(tirtc_conn_t hconn, uint8_t stream_id);
 } TIRTCCALLBACKS;
+#define XIAOTAI_RTC_EXTENDED_SDK 1
 
 typedef void (*TIRTCCONNECTCALLBACK)(int error, tirtc_conn_t hconn, void *user_data);
 

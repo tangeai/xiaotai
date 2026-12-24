@@ -16,7 +16,10 @@ GENERIC_APP = "firmware/esp-idf/app"
 
 
 ID_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+LINUX_APP = "firmware/linux"
+LINUX_SDK = {"name": "luckfox-pico-buildroot", "version": "824b817f889c2cbff1d48fcdb18ab494a68f69d1"}
 PLATFORM_TARGETS = {
+    "linux": {"rv1106"},
     "esp-idf": {"esp32c3", "esp32s3", "esp32p4", "esp32s31"},
     "beken": {"bk7258", "bk7259"},
 }
@@ -259,7 +262,22 @@ def validate_manifest(
     resources = _require_type(data, "resources", dict)
     base = {"flash_bytes", "psram_bytes"}
     optional = {"ram_bytes", "reserved_bytes", "octal_memory"} if version == 2 else set()
-    if not base <= resources.keys() <= base | optional:
+    if platform == "linux":
+        if version != 2 or data["project_dir"] != LINUX_APP or sdk != LINUX_SDK:
+            raise ManifestError("embedded Linux requires the shared project, schema 2 and the pinned SDK")
+        if data.get("status") != "bring-up" or "wiring" in data:
+            raise ManifestError("embedded Linux requires bring-up status and kernel-managed peripherals")
+        if set(resources) != {"flash_bytes", "psram_bytes", "ddr_bytes", "emmc_bytes"}:
+            raise ManifestError("embedded Linux requires separate DDR and eMMC resource facts")
+        if resources["flash_bytes"] is not None or resources["psram_bytes"] is not None:
+            raise ManifestError("do not substitute eMMC/DDR for flash/PSRAM")
+        for key in ("ddr_bytes", "emmc_bytes"):
+            value = resources[key]
+            if value is not None and (type(value) is not int or value < 1):
+                raise ManifestError(f"resources.{key} must be a positive integer or null")
+    elif data["project_dir"] == LINUX_APP:
+        raise ManifestError("the shared Linux project requires a registered Linux platform")
+    elif not base <= resources.keys() <= base | optional:
         raise ManifestError("resources requires flash_bytes and psram_bytes")
     if type(resources.get("octal_memory", False)) is not bool:
         raise ManifestError("resources.octal_memory must be boolean")
@@ -409,7 +427,7 @@ def load_boards(root: Path) -> list[Board]:
                 f"{board.manifest_path.relative_to(root)}"
             )
         seen[board.id] = board.manifest_path
-        if board.project_dir != GENERIC_APP and board.project_dir in projects:
+        if board.project_dir not in (GENERIC_APP, LINUX_APP) and board.project_dir in projects:
             errors.append(
                 f"project_dir {board.project_dir} is registered by multiple boards; "
                 "use a platform-project manifest only after it selects one board adapter"
@@ -431,6 +449,9 @@ def build_command(root: Path, board: Board, variant: str) -> tuple[list[str], Pa
     if not board.has_variant(variant):
         raise ManifestError(f"{board.id}: unknown variant {variant}")
     project_dir = board.project_path(root)
+    if board.data["platform"] == "linux":
+        return [sys.executable, "tools/build_linux.py", "--board", str(board.manifest_path.resolve()),
+                "--product", "products/smart-terminal/product.json"], root
     if board.project_dir == GENERIC_APP:
         return [sys.executable, "tools/build_3_0.py", "--board", str(board.manifest_path.resolve()),
                 "--product", "products/companion/product.json"], root

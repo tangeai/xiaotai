@@ -4,7 +4,7 @@ P1–P7 规则查兼容，再生成构建输入：
 
   xiaotai_product_config.h  纯 C11 头文件：产品、板、级别、需求位、首页、语音、响铃超时
   xiaotai_3_0.cmake         CMake 片段：同样的值，加上要编进来的 3.0 组件列表和板目录
-  xiaotai_board_gen.c       仅 wiring 板：C11 板表与驱动工厂接线
+  xiaotai_board_gen.c       wiring 板和系统集成板：C11 板表与驱动工厂接线
 
 固件版本只有一个来源：仓库根的 VERSION（x.y.z、x.y.z-rc.N 或 x.y.z-dev）。头文件和 CMake 片段都带上它和
 由它定的构建号（-dev 为 0，-rc.N 为 N，正式版为 1000，与 core/protocol 的设备档案同一规则）；
@@ -465,6 +465,9 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False) -> 
                 f"CONFIG_ESP_HOSTED_HOST_{key}={value}\n" for key, value in pins.items()).encode("ascii")
         if board["wiring"].get("hooks"):
             cmake.insert(-1, "set(XIAOTAI_BOARD_HOOKS ON)")
+    elif board["platform"] == "linux":
+        files["xiaotai_board_gen.c"] = board_codegen.render_integrated(board, c_string)
+        cmake.insert(-1, "set(XIAOTAI_GENERATED_BOARD ON)")
     files[CMAKE_NAME] = "\n".join(cmake).encode("utf-8")
     return files
 
