@@ -129,7 +129,7 @@ static int service(void *ctx,const char *body,const char *token,uint8_t reason,i
     ++requests;
     return 0;
 }
-static atomic_int tries;
+static atomic_int tries,polls;
 static atomic_bool stalled,waiting_for_start,prefix_sent;
 static void incoming(xiaotai_rtc_conn_t conn,uint8_t id)
 {
@@ -142,6 +142,7 @@ static void incoming(xiaotai_rtc_conn_t conn,uint8_t id)
 static unsigned pump(void *arg)
 {
     (void)arg;
+    ++polls;
     int system=atomic_exchange(&connected,0);
     if (system<0) confirmed_stop=true;
     if (system) up.on_system(up.ctx,system>0 ? XIAOTAI_RTC_SYSTEM_STARTED : XIAOTAI_RTC_SYSTEM_STOPPED,0);
@@ -427,6 +428,12 @@ int main(void)
     submit(XT_LINK_ROUND_APPLIED);
     expect(XT_LE_MESSAGE);
     assert(event.wire.type==XT_W_ENDED && event.round==3 && frames==6);
+    /* Offer microphone audio after end_session, then cross two complete polls. */
+    available=1;
+    int after_end=polls;
+    WAIT(polls>=after_end+2);
+    assert(available==1 && tx==1);
+    available=0;
     puts("link: overflow is nonfatal and a same-poll end follows the first admitted packet");
     submit(XT_LINK_CLOSE);
     expect(XT_LE_RELEASED);

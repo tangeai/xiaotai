@@ -27,6 +27,129 @@ PRODUCT = ROOT / "products/smart-terminal/product.json"
 
 
 class LinuxBoard(unittest.TestCase):
+    def test_ultra_w_cli_rejects_missing_sdk_before_downloading(self):
+        tool = ROOT / "tools/build_rv1106.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            run = subprocess.run([sys.executable, str(tool), "--sdk", str(Path(tmp) / "no-sdk")],
+                                 cwd=tmp, text=True, capture_output=True)
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn("SDK_ROOT", run.stderr)
+            self.assertNotIn("Traceback", run.stderr)
+            self.assertFalse(list(Path(tmp).iterdir()))
+
+    def test_ultra_w_builds_locally_and_keeps_last_good_kit_on_error(self):
+        import build_rv1106 as kit
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = Path(tmp) / "dist"
+            calls = []
+
+            def runner(cmd, **kwargs):
+                calls.append(cmd)
+                self.assertTrue(kwargs["check"])
+                if "build_linux.py" in str(cmd[1]):
+                    self.assertIn("--kws-voice-r2", cmd)
+                    self.assertIn("--rga", cmd)
+                    self.assertNotIn("--rknn-include", cmd)
+                    folder = Path(cmd[cmd.index("--package-dir") + 1])
+                    (folder / (cmd[cmd.index("--package") + 1] + ".tar")).write_bytes(b"app")
+                else:
+                    self.assertEqual(Path(cmd[1]).name, "pack_usb.py")
+                    self.assertEqual(Path(cmd[cmd.index("--package") + 1]).read_bytes(), b"app")
+                    output = Path(cmd[cmd.index("--output") + 1])
+                    output.write_bytes(b"first" if len(calls) == 2 else b"partial")
+                    if len(calls) > 2:
+                        raise subprocess.CalledProcessError(1, cmd)
+
+            with patch.object(kit.subprocess, "run", side_effect=runner):
+                package = kit.build_usb(dist, {"SDK_ROOT": tmp, "TIRTC": tmp}, False, None)
+                self.assertEqual(package, dist / "xiaotai-ultra-w.zip")
+                self.assertEqual(package.read_bytes(), b"first")
+                with self.assertRaises(subprocess.CalledProcessError):
+                    kit.build_usb(dist, {"SDK_ROOT": tmp, "TIRTC": tmp}, False, None)
+                self.assertEqual(package.read_bytes(), b"first")
+                self.assertEqual(list(dist.iterdir()), [package])
+
+    def test_ultra_w_basic_and_authorized_builds_keep_distinct_features(self):
+        import build_rv1106 as kit
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {"SDK_ROOT": tmp, "TIRTC": tmp}
+            for basic, rknn in ((True, None), (False, Path(tmp))):
+                with self.subTest(basic=basic), patch.object(
+                        kit.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "build")) as run:
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        kit.build_usb(Path(tmp), env, basic, rknn)
+                    args = run.call_args.args[0]
+                    self.assertEqual("--kws-voice-r2" in args, not basic)
+                    self.assertEqual("--rga" in args, not basic)
+                    self.assertEqual("--rknn-include" in args, rknn is not None)
+                    if rknn:
+                        self.assertEqual(args[args.index("--rknn-include") + 1], rknn)
+                    self.assertFalse(list(Path(tmp).iterdir()))
+
+    def test_ultra_w_dependency_sources_stay_out_of_runtime_layers(self):
+        import build_rv1106 as kit
+
+        self.assertEqual(kit.CACHE, ROOT / "build/rv1106-deps")
+        env = {}
+        build_linux.configure_dependencies(env, kit.CACHE)
+        for name in ("XT_LVGL_DIR", "KWS_WORK_ROOT", "KWS_RUNTIME", "DEPS_ROOT", "DEPS"):
+            self.assertTrue(Path(env[name]).is_relative_to(kit.CACHE), name)
+        overrides = {"KWS_RUNTIME": str(ROOT / "build/local-runtime"),
+                     "DEPS_ROOT": str(ROOT / "build/local-media")}
+        build_linux.configure_dependencies(overrides, kit.CACHE)
+        self.assertEqual(Path(overrides["DEPS"]), ROOT / "build/local-media/install")
+        self.assertEqual(Path(overrides["KWS_RUNTIME"]), ROOT / "build/local-runtime")
+
+    def test_ultra_w_source_only_board_and_install_guide(self):
+        folder = MANIFEST.parent
+        if (ROOT / ".git").exists():
+            paths = subprocess.check_output(["git", "ls-files", "--", folder.relative_to(ROOT).as_posix()],
+                                            cwd=ROOT, text=True).splitlines()
+            self.assertNotEqual(paths, [])
+            for name in paths:
+                self.assertNotRegex(name.lower(), r"\.(?:zip|tar(?:\.gz)?|tgz|img|exe|dll|a|so(?:\.\d+)*)$")
+        for suffix in ("", ".en"):
+            row = next(line for line in (ROOT / f"README{suffix}.md").read_text("utf-8").splitlines()
+                       if "luckfox-pico-ultra-w.png" in line)
+            anchor = "build-from-source" if suffix else "从源码编译"
+            self.assertIn(f"boards/luckfox/pico-ultra-w/download/README.md#{anchor}", row)
+            instructions = (folder / "download/README.md").read_text("utf-8")
+            self.assertIn(f"docs/boards/rv1106/README{suffix}.md#", instructions)
+            self.assertIn("python3 tools/build_rv1106.py", instructions)
+            self.assertIn(f"boards/luckfox/pico-ultra-w/flash{suffix}.md", row)
+            self.assertNotIn(".zip", row)
+            guide = (folder / f"flash{suffix}.md").read_text("utf-8")
+            self.assertIn("python3 tools/build_rv1106.py", guide)
+            self.assertIn("install.cmd check", guide)
+
+    def test_ultra_w_official_sdk_archive_is_verified_and_scoped(self):
+        import build_rv1106 as kit
+        import io
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "sdk.tgz"
+            data = sdk.load()
+            entry = sdk.package(data, "rockchip-rv1103-linux")
+            folder = entry["path"].split("/")[-1]
+            with tarfile.open(archive, "w:gz") as stream:
+                for name in ("lib/libTiRTC.a", "include/tirtc/tiRTC.h", "../escaped", "unrelated"):
+                    item = tarfile.TarInfo(folder + "/" + name)
+                    item.size = 3
+                    stream.addfile(item, io.BytesIO(b"abc"))
+            with patch.object(sdk, "fetch", return_value=archive):
+                with self.assertRaises(sdk.SourceError):
+                    kit.prepare_tirtc(root)
+                self.assertFalse((root / "escaped").exists())
+                with patch.object(sdk, "verify") as verify:
+                    with self.assertRaisesRegex(ValueError, "TiRTC"):
+                        kit.prepare_tirtc(root)
+                    verify.assert_called_once()
+            self.assertFalse((root / "escaped").exists())
+            self.assertFalse((root / "unrelated").exists())
+
     def test_ultra_w_installer_reuses_the_exact_factory_files_only(self):
         root = ROOT / "port/linux/rv1106"
         spec = importlib.util.spec_from_file_location("pack_usb", root / "scripts/pack_usb.py")

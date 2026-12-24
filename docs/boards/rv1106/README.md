@@ -8,9 +8,27 @@
 
 板卡 ID 为 [`rv1106`](../../../boards/luckfox/pico-ultra-w/board.json)，产品为 [`smart-terminal`](../../../products/smart-terminal/product.json)。本板处于 3.0 适配阶段。部署前请核对[验证状态与已知限制](#验证状态与已知限制)。
 
+## 从源码生成安装包
+
+**首次准备**　在 Linux 上按[环境与依赖](#环境与依赖)编好幸狐 SDK。已有匹配的 SDK 可直接用，默认目录为 `~/luckfox-pico`，其他位置请设置 `export SDK_ROOT=/实际路径`。首次编译需要联网。
+
+```bash
+git clone --depth 1 --single-branch -b feat/rv1106-smart-terminal https://github.com/tangeai/xiaotai.git
+cd xiaotai
+python3 tools/build_rv1106.py
+```
+
+已有本分支源码时，在仓库根目录只运行最后一行。成功后将 **`port/linux/rv1106/dist/xiaotai-ultra-w.zip`** 复制到 Windows，按[烧录与安装指南](../../../boards/luckfox/pico-ultra-w/flash.md)操作。重复构建成功后替换本地 ZIP，失败时保留上一次的文件。请核对本次输出的 SHA-256。
+
+[编译脚本](../../../tools/build_rv1106.py)校验幸狐 SDK，获取[登记的 TiRTC SDK](../../../net/rtc/sources.json)，编译应用和依赖，生成并校验本地安装包。有已解压的匹配 TiRTC 时可设置 `TIRTC`。依赖源码缓存在 `build/rv1106-deps/`。
+
+- 默认包含 Voice R2 语音唤醒和 RGA 缩放。唤醒初始关闭，绑定后在设备设置里打开。
+- 要启用跌倒筛查接口，编译前设置 `RKNN_INCLUDE` 指向已获授权的 `rknn_api.h` 所在目录。设备还需[匹配的运行库和模型](#编译)。
+- 只需基础版时运行 `python3 tools/build_rv1106.py --basic`，保留触屏 AI 对话、通话和网页查看，跳过语音唤醒、RGA 和 RKNN。
+
 ## 烧录与应用安装
 
-- **新板首次安装**。下载[幸狐 Ultra W eMMC 250607 底包](https://drive.google.com/file/d/1Wo6tgt87K7lm7Wf-PU910qxi_0KgFcHN/view?usp=sharing)和[小钛测试应用](../../../boards/luckfox/pico-ultra-w/download/xiaotai-3.0.0-dev-r9b.zip?raw=true)，按 [Windows 烧录指南](../../../boards/luckfox/pico-ultra-w/flash.md)先刷系统再装应用。幸狐底包只含原厂系统。
+- **新板首次安装**。先[生成本地安装包](#从源码生成安装包)，再按 [Windows 烧录与安装指南](../../../boards/luckfox/pico-ultra-w/flash.md)烧录幸狐 250607 系统、开启触摸、安装小钛。完成后跳到[使用说明](#首次使用)。
 - **自制整机镜像**。先[编译应用](#编译)，再[制作整机固件](#制作整机固件)，将小钛集成到 `update.img` 中。整机烧录会覆盖用户分区。
 - **已有匹配的 Buildroot 系统**可以只安装应用包。下面的步骤使用 `.tar`，保留原厂分区表、内核、驱动和图像参数文件。
 
@@ -97,17 +115,17 @@ sh "$work/$label/scripts/install-on-board.sh" "$work/$label"
 
 ## 环境与依赖
 
-使用 Linux 文件系统存放 SDK、构建结果和工具链，保留符号链接与执行权限。建议安装 C/C++、CMake、Python 3、Git、curl、rsync、patchelf、nasm、cpio、openssl 和各 SDK 要求的依赖。
+推荐 Ubuntu 22.04 x86_64。先按[幸狐 SDK 环境说明](https://wiki.luckfox.com/zh/Luckfox-Pico-RV1106/SDK/SDK-Image-Compilation/)安装原厂编译依赖。使用 Linux 文件系统和无空格的工作路径，保留符号链接与执行权限。已有匹配输出，可跳过以下步骤。
 
-幸狐 SDK 固定为 [824b817f889c2cbff1d48fcdb18ab494a68f69d1](https://github.com/LuckfoxTECH/luckfox-pico/tree/824b817f889c2cbff1d48fcdb18ab494a68f69d1)，工具链为 `arm-rockchip830-linux-uclibcgnueabihf`。
-准备独立的 SDK 工作区。若已有完整输出，可直接复用与下述提交、配置匹配的目录。
+在 `./build.sh lunch` 菜单依次选 **RV1106_Luckfox_Pico_Ultra、eMMC、Buildroot**。下方 `cmp` 用于核对 IPC 配置，若报差异请重新选择。使用普通用户编译。
 
 ```bash
+sudo apt update
+sudo apt install -y build-essential cmake git wget curl ca-certificates rsync patchelf nasm python3 python3-jsonschema
 git clone https://github.com/LuckfoxTECH/luckfox-pico.git "$HOME/luckfox-pico"
-export SDK_ROOT="$HOME/luckfox-pico"
 (
   set -e
-  cd "$SDK_ROOT"
+  cd "$HOME/luckfox-pico"
   git checkout --detach 824b817f889c2cbff1d48fcdb18ab494a68f69d1
   ./build.sh lunch
   cmp .BoardConfig.mk project/cfg/BoardConfig_IPC/BoardConfig-EMMC-Buildroot-RV1106_Luckfox_Pico_Ultra-IPC.mk
@@ -115,7 +133,12 @@ export SDK_ROOT="$HOME/luckfox-pico"
 )
 ```
 
-在菜单选择 Pico Ultra、eMMC、Buildroot。检查 `output/out/media_out`、目标 sysroot、OpenSSL、curl、cJSON 头文件及 VQE 配置。
+保留 SDK 源码、工具链和完整输出，包括 Buildroot 的 curl 8.4.0、cJSON、OpenSSL，原厂媒体库和 VQE 配置。回到[从源码生成安装包](#从源码生成安装包)。USB 安装包只在本机使用，分发前请核对[第三方依赖与许可](../../../THIRD_PARTY.md)。
+
+### 手动准备依赖（可选）
+
+以下供分步编译和调试使用。一键编译已处理 TiRTC 和 LVGL。若使用默认 SDK 路径，先运行 `export SDK_ROOT="$HOME/luckfox-pico"`。
+
 应用只读取原厂输出。首次打包从 curl 与 Mozilla 获取[固定版本的 CA 信任库及 MPL-2.0 许可](../../../port/linux/rv1106/config/trust/provenance.json)。离线打包可将 `XT_TRUST_DIR` 指向带有已验证 `cacert.pem` 和 `MPL-2.0.txt` 的目录，缺件或摘要不同会终止打包。
 
 工程用 [setup_sdk.py](../../../port/linux/rv1106/tools/setup_sdk.py) 校验提交、板型、ABI、TiRTC 和 LVGL 输入。
@@ -144,7 +167,7 @@ tar xzf "$archive" --strip-components=1 -C "$TIRTC"
 
 ## 编译
 
-在小钛仓库根目录执行。当前只支持 `default` 硬件变体。统一入口构建默认应用，第二条构建命令附加本地应用打包。Linux 应用使用独立的安装包，分发前须核对[第三方依赖与许可](../../../THIRD_PARTY.md)。
+以下为[手动准备依赖](#手动准备依赖可选)后的分步命令，用于应用升级或自制整机镜像。在小钛仓库根目录执行。当前只支持 `default` 硬件变体。统一入口构建默认应用，第二条构建命令附加本地应用打包。Linux 应用使用独立的安装包，分发前须核对[第三方依赖与许可](../../../THIRD_PARTY.md)。
 
 ```bash
 python3 tools/build.py --validate
@@ -153,7 +176,7 @@ python3 tools/build_linux.py --board boards/luckfox/pico-ultra-w/board.json \
   --product products/smart-terminal/product.json --package xt3-local
 ```
 
-产物位于 `port/linux/rv1106/dist/`。默认包不嵌入模型，支持触摸发起 AI 和基础明火筛查。
+产物位于 `port/linux/rv1106/dist/`。上面的 xt3-local 包不嵌入模型，支持触摸发起 AI 和基础明火筛查。
 `--rga` 使用原厂 RGA 头文件与库。`--rknn-include` 指向含 `rknn_api.h` 的授权目录。
 跌倒筛查还需要板端的 `/oem/usr/lib/librknnmrt.so` 和 `/userdata/tirtc/vision/yolov5.rknn`，两者均由设备方按授权准备。
 
@@ -178,12 +201,12 @@ python3 tools/build_linux.py --board boards/luckfox/pico-ultra-w/board.json \
 
 ### 为原厂系统制作应用安装包
 
-沿用同一份幸狐 SDK 的完整构建输出，保留 libcurl 8.4.0 的许可文件。USB 安装包支持基础版或 Voice R2 版，首次安装会检查板型、原厂文件和应用摘要。见[应用包说明与校验值](../../../boards/luckfox/pico-ultra-w/download/README.md)。
+沿用同一份幸狐 SDK 的完整构建输出，保留 libcurl 8.4.0 的许可文件。USB 安装包支持基础版或 Voice R2 版，首次安装会检查板型、原厂文件和应用摘要。见[官方底包与本地安装包校验](../../../boards/luckfox/pico-ultra-w/download/README.md)。
 
 ```bash
 python3 port/linux/rv1106/scripts/pack_usb.py --sdk "$SDK_ROOT" \
   --package port/linux/rv1106/dist/xt3-local.tar \
-  --output xiaotai-ultra-w.zip
+  --output port/linux/rv1106/dist/xt3-local-usb.zip
 ```
 
 ### 制作整机固件

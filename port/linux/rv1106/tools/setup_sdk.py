@@ -52,6 +52,7 @@ def prepare_lvgl(check_only, local):
             commit = LVGL["commit"]
             url = f"https://codeload.github.com/lvgl/lvgl/tar.gz/{commit}"
             archive = Path(tmp) / "lvgl.tar.gz"
+            print(f"Downloading LVGL from {url}", flush=True)
             with urllib.request.urlopen(url, timeout=90) as response, archive.open("wb") as out:
                 shutil.copyfileobj(response, out)
             with tarfile.open(archive, "r:gz") as tar:
@@ -76,9 +77,13 @@ def check_archive(readelf, archive):
         raise ValueError(f"TiRTC must be a 32-bit ARM archive. Check the RV1103 gcc830 package: {archive}")
 
 
+TIRTC_MANIFEST = ROOT / "third_party/tirtc-rv1103-2.3.0.sha256"
+TIRTC_INPUTS = {"lib/libTiRTC.a", "include/tirtc/basedef.h", "include/tirtc/tgtrp.h",
+                "include/tirtc/tiRTC.h", "include/tirtc/tiRTC_stat.h"}
+
+
 def check_tirtc_inputs(tirtc, manifest):
-    headers = ("basedef.h", "tgtrp.h", "tiRTC.h", "tiRTC_stat.h")
-    required = {"lib/libTiRTC.a", *(f"include/tirtc/{name}" for name in headers)}
+    required = TIRTC_INPUTS
     seen = set()
     for line in manifest.read_text(encoding="ascii").splitlines():
         match = re.fullmatch(r"([0-9a-fA-F]{64}) [ *](.+)", line)
@@ -95,7 +100,7 @@ def check_tirtc_inputs(tirtc, manifest):
     return archive_digest
 
 
-def check_sdk(sdk, tirtc, manifest):
+def check_luckfox(sdk):
     result = subprocess.run(["git", "-C", str(sdk), "rev-parse", "HEAD"],
                             capture_output=True, text=True)
     allowed = (BASELINE["sdk_gitee_commit"], BASELINE["sdk_corresponding_github_commit"])
@@ -117,10 +122,15 @@ def check_sdk(sdk, tirtc, manifest):
     for header in ("curl/curl.h", "cjson/cJSON.h"):
         if not any((root / header).is_file() for root in roots):
             raise ValueError(f"Missing target header {header}; check the Buildroot packages in the RV1106 board guide")
+    return result.stdout.strip()
+
+
+def check_sdk(sdk, tirtc, manifest):
+    revision = check_luckfox(sdk)
     digest = check_tirtc_inputs(tirtc, manifest)
     archive = tirtc / "lib/libTiRTC.a"
     check_archive(sdk / f"tools/linux/toolchain/{TOOL}/bin/{TOOL}-readelf", archive)
-    print(f"Luckfox {result.stdout.strip()}\nTiRTC archive SHA256 {digest}\nTiRTC manifest {manifest}")
+    print(f"Luckfox {revision}\nTiRTC archive SHA256 {digest}\nTiRTC manifest {manifest}")
 
 
 def main():
@@ -130,7 +140,7 @@ def main():
     parser.add_argument("--lvgl-source", type=Path, help="optional local copy of the pinned LVGL sources")
     parser.add_argument("--check", action="store_true", help="verify existing inputs without fetching or writing")
     args = parser.parse_args()
-    check_sdk(args.sdk_dir.resolve(), args.tirtc_dir.resolve(), ROOT / "third_party/tirtc-rv1103-2.3.0.sha256")
+    check_sdk(args.sdk_dir.resolve(), args.tirtc_dir.resolve(), TIRTC_MANIFEST)
     prepare_lvgl(args.check, args.lvgl_source)
     print("Board configuration, SDK inputs and pinned LVGL files verified.")
 

@@ -1,8 +1,8 @@
 # Luckfox Pico Ultra W · RV1106
 
-[官方系统底包](https://drive.google.com/file/d/1Wo6tgt87K7lm7Wf-PU910qxi_0KgFcHN/view?usp=sharing) · [下载小钛测试应用](download/xiaotai-3.0.0-dev-r9b.zip?raw=true) · [Windows 烧录指南](flash.md) · [Flashing guide](flash.en.md)
+[官方系统底包](https://drive.google.com/file/d/1Wo6tgt87K7lm7Wf-PU910qxi_0KgFcHN/view?usp=sharing) · [从源码编译](../../../docs/boards/rv1106/README.md#从源码生成安装包) · [烧录与安装](flash.md) · [Flashing guide](flash.en.md)
 
-[制作整机固件](../../../docs/boards/rv1106/README.md#制作整机固件) · [实物与使用指南](../../../docs/boards/rv1106/README.md) · [从源码编译](../../../docs/boards/rv1106/README.md#编译) · [安装应用](../../../docs/boards/rv1106/README.md#烧录与应用安装) · [English guide](../../../docs/boards/rv1106/README.en.md)
+[制作整机固件](../../../docs/boards/rv1106/README.md#制作整机固件) · [实物与使用指南](../../../docs/boards/rv1106/README.md) · [文件校验](download/README.md) · [更新应用](../../../docs/boards/rv1106/README.md#烧录与应用安装) · [English guide](../../../docs/boards/rv1106/README.en.md)
 
 [硬件清单](board.json) · [探针记录](probe-report.hardware.json) · [嵌入式 Linux 工程](../../../firmware/linux/README.md)
 

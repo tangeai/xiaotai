@@ -10,9 +10,29 @@ Tap the face to talk to the AI assistant. Use Contacts to call another device or
 
 The board ID is [`rv1106`](../../../boards/luckfox/pico-ultra-w/board.json) and the product is [`smart-terminal`](../../../products/smart-terminal/product.json). The 3.0 port is under development. Review the [hardware checks](#verification-and-known-limitations) before deployment.
 
+## Build the USB kit
+
+[Prepare the Luckfox SDK](#prepare-the-luckfox-sdk) once on Linux. If you have a matching build at `~/luckfox-pico`, use it directly. For a different location, set `export SDK_ROOT=/path/to/sdk`. The first build needs internet access.
+
+```bash
+git clone --depth 1 --single-branch -b feat/rv1106-smart-terminal https://github.com/tangeai/xiaotai.git
+cd xiaotai
+python3 tools/build_rv1106.py
+```
+
+If you already have this branch, run only the last command from the repository root. Transfer **`port/linux/rv1106/dist/xiaotai-ultra-w.zip`** to Windows, compare its SHA-256 with the build output, then [flash and install](../../../boards/luckfox/pico-ultra-w/flash.en.md).
+
+A successful build replaces the previous local ZIP. A failed build leaves the old file in place.
+
+The [builder](../../../tools/build_rv1106.py) checks the Luckfox SDK, fetches the [registered TiRTC package](../../../net/rtc/sources.json), compiles the dependencies and application, and verifies the local kit. Set `TIRTC` to reuse a matching extracted SDK. Downloaded sources are cached under `build/rv1106-deps/`.
+
+- The default includes Voice R2 wake detection and RGA scaling. Enable wake detection in Settings after binding.
+- To build the fall detection interface, set `RKNN_INCLUDE` to the authorized directory containing `rknn_api.h`. The device also needs the [matching runtime and model](#build).
+- Use `python3 tools/build_rv1106.py --basic` for touchscreen AI chat, calls and live view without voice wake, RGA or RKNN.
+
 ## Install the application
 
-- **New board**. Download the [official Ultra W eMMC 250607 image](https://drive.google.com/file/d/1Wo6tgt87K7lm7Wf-PU910qxi_0KgFcHN/view?usp=sharing) and the [Xiaotai test application](../../../boards/luckfox/pico-ultra-w/download/xiaotai-3.0.0-dev-r9b.zip?raw=true). Follow the [Windows flashing guide](../../../boards/luckfox/pico-ultra-w/flash.en.md). The official image contains the system only.
+- **New board**. [Build the USB kit](#build-the-usb-kit), then [flash the 250607 system, enable touch and install Xiaotai](../../../boards/luckfox/pico-ultra-w/flash.en.md) on Windows. Skip the update commands below.
 - **Custom full image**. [Build the app](#build), then [create a full image](#create-the-full-image) to include Xiaotai in `update.img`. Flashing erases user data.
 - **Compatible Buildroot already installed**. Use the `.tar` application update below to keep the partition layout, kernel, drivers and camera tuning files.
 
@@ -69,9 +89,31 @@ Group intercom uses a six-digit room code. Leave the password blank for an open 
 - Downlink JPEG uses a 720×512 viewport. Local monitoring takes bounded 640×480 NV12 frames.
 - See the [board declaration](../../../boards/luckfox/pico-ultra-w/board.json) and [prior hardware probe](../../../boards/luckfox/pico-ultra-w/probe-report.hardware.json).
 
+## Prepare the Luckfox SDK
+
+Use Ubuntu 22.04 x86_64 and install the [vendor's SDK prerequisites](https://wiki.luckfox.com/Luckfox-Pico-RV1106/SDK/SDK-Image-Compilation/). Use a Linux filesystem and a path without spaces. Skip this step if you already have a matching build.
+
+Select **RV1106_Luckfox_Pico_Ultra, eMMC, Buildroot** in `./build.sh lunch`. If `cmp` reports a difference, select the IPC configuration again. Run the build as a regular user.
+
+```bash
+sudo apt update
+sudo apt install -y build-essential cmake git wget curl ca-certificates rsync patchelf nasm python3 python3-jsonschema
+git clone https://github.com/LuckfoxTECH/luckfox-pico.git "$HOME/luckfox-pico"
+(
+  set -e
+  cd "$HOME/luckfox-pico"
+  git checkout --detach 824b817f889c2cbff1d48fcdb18ab494a68f69d1
+  ./build.sh lunch
+  cmp .BoardConfig.mk project/cfg/BoardConfig_IPC/BoardConfig-EMMC-Buildroot-RV1106_Luckfox_Pico_Ultra-IPC.mk
+  ./build.sh
+)
+```
+
+Keep the sources, toolchain and full build output, including Buildroot curl 8.4.0, cJSON, OpenSSL, vendor media libraries and VQE configuration. Return to [Build the USB kit](#build-the-usb-kit). Review the [third-party notices](../../../THIRD_PARTY.en.md) before distribution.
+
 ## Build
 
-This board supports the `default` hardware variant. Linux applications have their own package format. Check the [third-party notices](../../../THIRD_PARTY.md) before distribution.
+For manual upgrades or custom system images, use the steps below. This board supports the `default` hardware variant. Linux applications have their own package format. Check the [third-party notices](../../../THIRD_PARTY.md) before distribution.
 
 Use Linux with Python 3, CMake, build tools, patchelf and the vendor build dependencies. Select the Ultra eMMC Buildroot IPC configuration in the pinned SDK and run `./build.sh`. Set `SDK_ROOT` to that built tree and `TIRTC` to the extracted official rockchip-rv1103 standard 2.3.0 package.
 
@@ -87,7 +129,7 @@ See [the shared startup project](../../../firmware/linux/README.md). Local packa
 
 For offline packaging, set `XT_TRUST_DIR` to the directory containing both `cacert.pem` and `MPL-2.0.txt` from the pinned [trust manifest](../../../port/linux/rv1106/config/trust/provenance.json).
 
-RGA, RKNN and wake inference are optional. The default package includes no wake model.
+RGA, RKNN and wake inference are optional. The manual xt3-local build above omits wake models.
 
 Choose at most one [verified pair](../../../port/linux/rv1106/tools/wake_profiles.json). Use `--kws-voice-r2` with the repository's v9.3 Voice R2 model and head, or `--kws` with the original external `nihaoxiaotai-v9.3.tflite` and `head.h` in `KWS_INPUT`.
 
@@ -104,7 +146,7 @@ Use the full build output of the same SDK, including the libcurl 8.4.0 license f
 ```bash
 python3 port/linux/rv1106/scripts/pack_usb.py --sdk "$SDK_ROOT" \
   --package port/linux/rv1106/dist/xt3-local.tar \
-  --output xiaotai-ultra-w.zip
+  --output port/linux/rv1106/dist/xt3-local-usb.zip
 ```
 
 ### Create the full image

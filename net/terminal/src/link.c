@@ -442,7 +442,7 @@ static xiaotai_frame_result_t send_frame(uint64_t generation,const xiaotai_media
 static void publish(bool video)
 {
     const Route *r=&link.route;
-    if (!r->generation || r->closing || r->failed) return;
+    if (!r->generation || r->closing || r->failed || r->ended) return;
     bool wanted=false;
     for (unsigned i=0;i<XIAOTAI_RTC_LINKS_MAX;++i) {
         Peer *p=&link.peers[i];

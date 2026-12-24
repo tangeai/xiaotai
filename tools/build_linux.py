@@ -48,6 +48,18 @@ def stage(board: Path, product: Path, build: Path) -> tuple[dict, dict]:
     return facts, selection
 
 
+def dependency_cache(target: str) -> Path:
+    # Downloaded sources must not become part of the port/ layer's include graph.
+    return gen.ROOT / "build" / f"{target}-deps"
+
+
+def configure_dependencies(env: dict, cache: Path) -> None:
+    for key, default in (("XT_LVGL_DIR", "lvgl"), ("DEPS_ROOT", "media"),
+                         ("KWS_RUNTIME", "kws-runtime"), ("KWS_WORK_ROOT", "kws-build")):
+        env[key] = str(Path(env.get(key) or cache / default).resolve())
+    env["DEPS"] = str(Path(env.get("DEPS") or Path(env["DEPS_ROOT"]) / "install").resolve())
+
+
 def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--board", required=True, type=Path)
@@ -60,7 +72,10 @@ def main(argv=None):
     wake.add_argument("--kws-voice-r2", action="store_true", help="embed the repository v9.3 Voice R2 pair")
     cli.add_argument("--rga", action="store_true", help="enable the optional CMA image scaler")
     cli.add_argument("--package", metavar="LABEL")
+    cli.add_argument("--package-dir", type=Path, help="write local packages to this directory")
     args = cli.parse_args(argv)
+    if args.package_dir and not args.package:
+        cli.error("--package-dir requires --package")
     try:
         board, product = args.board.resolve(), args.product.resolve()
         facts, selection = gen.validate(gen.ROOT, board, product)
@@ -92,10 +107,7 @@ def main(argv=None):
         if not sdk or not rtc:
             raise gen.ConfigError("set SDK_ROOT and TIRTC to the pinned external SDK directories")
         env = dict(os.environ, SDK_ROOT=str(Path(sdk).resolve()), TIRTC=str(Path(rtc).resolve()))
-        for key, default in (("XT_LVGL_DIR", "lvgl"), ("DEPS_ROOT", "media"),
-                             ("KWS_RUNTIME", "kws-runtime")):
-            env[key] = str(Path(env.get(key) or profile / ".deps" / default).resolve())
-        env["DEPS"] = str(Path(env.get("DEPS") or Path(env["DEPS_ROOT"]) / "install").resolve())
+        configure_dependencies(env, dependency_cache(facts["target"]))
         env["KWS_INPUT"] = str(wake_source)
         setup = [sys.executable, str(profile / "tools/setup_sdk.py")]
         if env.get("LVGL_SOURCE"):
@@ -119,8 +131,11 @@ def main(argv=None):
         subprocess.run(["cmake", "--build", str(build), "--parallel", env.get("JOBS", "4")],
                        check=True, env=env)
         if args.package:
-            subprocess.run([sys.executable, "scripts/package.py", "--build-dir", str(build),
-                            "--release", args.package], cwd=profile, check=True, env=env)
+            package = [sys.executable, "scripts/package.py", "--build-dir", str(build),
+                       "--release", args.package]
+            if args.package_dir:
+                package += ["--dist", str(args.package_dir.resolve())]
+            subprocess.run(package, cwd=profile, check=True, env=env)
         return 0
     except (gen.ConfigError, OSError, subprocess.CalledProcessError) as exc:
         cli.error(str(exc))

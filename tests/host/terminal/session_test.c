@@ -810,6 +810,15 @@ int main(void)
     drain_pending=false;
     WAIT(v.session==APP_UI_IDLE && ends==7 && !xiaotai_activity_active());
     puts("session: same-batch ready and end wait for the audio tail before releasing");
+    /* A local cut during that tail must not reopen the ended session. */
+    brief_reply=true;
+    command("ai",true);
+    WAIT(drain_pending && v.connected && v.session==APP_UI_AI);
+    action(APP_UI_ACT_AI_INTERRUPT);
+    WAIT(v.session==APP_UI_IDLE && !unmute && !xiaotai_activity_active());
+    brief_reply=false;
+    drain_pending=false;
+    puts("session: a local cut during terminal drain releases the session");
     /* Late lookups cannot outlive AI. A current, unique match still needs
      * a receipt from the matching SDK send before it can initiate a call. */
     dial_fixture=true;

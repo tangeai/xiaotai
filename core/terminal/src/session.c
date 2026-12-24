@@ -569,6 +569,8 @@ void session_action(const AppUiRequest *q)
         if (s->kind==APP_UI_AI && s->active && action_matches(&q->action_scope)) {
             ++s->round;
             xt_stream_interrupt(s->generation);
+            /* A terminal end has no next turn. Cut the tail and release. */
+            if (s->ending) { session_end(true,NULL); break; }
             s->draining=false;
             t->view.talking=0;
             session_control(XT_WC_INTERRUPT,NULL);

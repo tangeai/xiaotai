@@ -28,7 +28,7 @@
 
 | 适配中的开发板 | 型号与平台 | 形态与主要能力 | 下载与指南 |
 |---|---|---|---|
-| <img src="docs/images/boards/luckfox-pico-ultra-w.png" alt="幸狐 Pico Ultra W 连接方形触摸屏、摄像头和天线" width="180"> | [幸狐 Luckfox Pico Ultra W](boards/luckfox/pico-ultra-w/README.md)<br>Rockchip RV1106 · Buildroot Linux | 720×720 触摸屏、MIS5001 摄像头<br>微信音视频通话、网页看画面对讲、AI 对话、多人对讲 | [官方系统底包](https://drive.google.com/file/d/1Wo6tgt87K7lm7Wf-PU910qxi_0KgFcHN/view?usp=sharing)<br>[下载应用（测试版）](boards/luckfox/pico-ultra-w/download/xiaotai-3.0.0-dev-r9b.zip?raw=true)<br>[烧录指南](boards/luckfox/pico-ultra-w/flash.md) |
+| <img src="docs/images/boards/luckfox-pico-ultra-w.png" alt="幸狐 Pico Ultra W 连接方形触摸屏、摄像头和天线" width="180"> | [幸狐 Luckfox Pico Ultra W](boards/luckfox/pico-ultra-w/README.md)<br>Rockchip RV1106 · Buildroot Linux | 720×720 触摸屏、MIS5001 摄像头<br>微信音视频通话、网页看画面对讲、AI 对话、多人对讲 | [官方系统底包](https://drive.google.com/file/d/1Wo6tgt87K7lm7Wf-PU910qxi_0KgFcHN/view?usp=sharing)<br>[从源码编译](boards/luckfox/pico-ultra-w/download/README.md#从源码编译)<br>[烧录与安装](boards/luckfox/pico-ultra-w/flash.md) |
 
 查看[完整开发板目录](docs/boards/README.md)，了解各板规格和适配中的嵌入式 Linux 设备。已发布的固件和历史版本见[固件下载](docs/downloads.md)。
 

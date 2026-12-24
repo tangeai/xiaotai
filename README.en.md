@@ -28,7 +28,7 @@ Match the physical model, PCB (printed circuit board) revision, and display vari
 
 | Board in development | Model and platform | Hardware and features | Downloads and guide |
 |---|---|---|---|
-| <img src="docs/images/boards/luckfox-pico-ultra-w.png" alt="Luckfox Pico Ultra W with a square touchscreen, camera and antenna" width="180"> | [Luckfox Pico Ultra W](boards/luckfox/pico-ultra-w/README.md)<br>Rockchip RV1106 · Buildroot Linux | 720×720 touchscreen, MIS5001 camera<br>WeChat voice and video calls, browser live view and intercom, AI chat, group intercom | [Luckfox image](https://drive.google.com/file/d/1Wo6tgt87K7lm7Wf-PU910qxi_0KgFcHN/view?usp=sharing)<br>[Test application](boards/luckfox/pico-ultra-w/download/xiaotai-3.0.0-dev-r9b.zip?raw=true)<br>[Flashing guide](boards/luckfox/pico-ultra-w/flash.en.md) |
+| <img src="docs/images/boards/luckfox-pico-ultra-w.png" alt="Luckfox Pico Ultra W with a square touchscreen, camera and antenna" width="180"> | [Luckfox Pico Ultra W](boards/luckfox/pico-ultra-w/README.md)<br>Rockchip RV1106 · Buildroot Linux | 720×720 touchscreen, MIS5001 camera<br>WeChat voice and video calls, browser live view and intercom, AI chat, group intercom | [Luckfox image](https://drive.google.com/file/d/1Wo6tgt87K7lm7Wf-PU910qxi_0KgFcHN/view?usp=sharing)<br>[Build from source](boards/luckfox/pico-ultra-w/download/README.md#build-from-source)<br>[Flash and install](boards/luckfox/pico-ultra-w/flash.en.md) |
 
 See the [complete board catalog](docs/boards/README.en.md) for specifications and embedded Linux boards in development. [Firmware downloads](docs/downloads.en.md) lists current and archived releases.
 
