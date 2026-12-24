@@ -37,3 +37,4 @@ target_link_options(framework_tagged_queue PRIVATE "LINKER:--wrap=xiaotai_queue_
 xiaotai_host_test(framework_terminal_reserve SOURCES terminal_reserve_test.c LINK xiaotai_framework)
 target_link_options(framework_terminal_reserve PRIVATE "LINKER:--wrap=xiaotai_queue_send")
 xiaotai_host_test(framework_resource_lease SOURCES resource_lease_test.c LINK xiaotai_framework)
+target_link_options(framework_resource_lease PRIVATE "LINKER:--wrap=xiaotai_time_us")
