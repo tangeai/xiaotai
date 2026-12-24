@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+/* Minimal station event and scan fixture. No target headers in host tests. */
+#include <arpa/inet.h>
+#include <assert.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+
+enum { BK_OK, BK_ERR_WIFI_NOT_INIT, BK_ERR_WIFI_STA_NOT_STARTED, BK_ERR_WIFI_AP_NOT_STARTED };
+enum { EVENT_MOD_NETIF, EVENT_MOD_WIFI, NETIF_IF_STA, NETIF_IF_AP };
+enum { EVENT_WIFI_STA_CONNECTED, EVENT_WIFI_STA_DISCONNECTED, EVENT_WIFI_SCAN_DONE, EVENT_NETIF_GOT_IP4 };
+enum {
+    WIFI_REASON_NO_AP_FOUND,
+    WIFI_REASON_WRONG_PASSWORD,
+    WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT,
+    WIFI_REASON_IEEE_802_1X_AUTH_FAILED,
+    WIFI_REASON_BAD_CIPHER_OR_AKM,
+    WIFI_REASON_BEACON_LOST,
+    WIFI_REASON_DHCP_TIMEOUT,
+    WIFI_LINKSTATE_STA_CONNECTED,
+    WIFI_LINKSTATE_STA_GOT_IP
+};
+enum {
+    WIFI_SECURITY_NONE,
+    WIFI_SECURITY_WEP,
+    WIFI_SECURITY_WPA_TKIP,
+    WIFI_SECURITY_WPA_AES,
+    WIFI_SECURITY_WPA_MIXED,
+    WIFI_SECURITY_WPA2_TKIP,
+    WIFI_SECURITY_WPA2_AES,
+    WIFI_SECURITY_WPA2_MIXED,
+    WIFI_SECURITY_WPA3_SAE,
+    WIFI_SECURITY_WPA3_WPA2_MIXED,
+    WIFI_SECURITY_EAP,
+    WIFI_SECURITY_AUTO
+};
+typedef int wifi_security_t;
+typedef int event_module_t;
+typedef int (*event_cb_t)(void *, event_module_t, int, void *);
+typedef struct {
+    char ssid[33];
+} wifi_event_sta_connected_t;
+typedef struct {
+    int disconnect_reason;
+} wifi_event_sta_disconnected_t;
+typedef struct {
+    int netif_if;
+} netif_event_got_ip4_t;
+typedef struct {
+    char ip[16], mask[16], gateway[16], dns[16];
+} netif_ip4_config_t;
+typedef struct {
+    char ssid[33], password[65];
+    int security, auto_reconnect_count;
+    bool disable_auto_reconnect_after_disconnect, is_not_support_auto_fci;
+} wifi_sta_config_t;
+typedef struct {
+    char ssid[33], password[65];
+    int security, channel, max_con, disable_dns_server;
+} wifi_ap_config_t;
+#define WIFI_DEFAULT_AP_CONFIG()                                                                                  \
+    {                                                                                                             \
+        0                                                                                                         \
+    }
+typedef struct {
+    int state, rssi;
+} wifi_link_status_t;
+typedef struct {
+    char ssid[33];
+    int channel, security, rssi;
+} wifi_scan_ap_info_t;
+typedef struct {
+    int ap_num;
+    wifi_scan_ap_info_t *aps;
+} wifi_scan_result_t;
+typedef uint32_t ip_addr_t;
+#define DNS_MAX_SERVERS 2
+#define ip_addr_isany(p) (!*(p))
+#define ipaddr_aton(s, p) inet_pton(AF_INET, (s), (p))
+extern event_cb_t callbacks[4];
+extern unsigned released_lists;
+extern ip_addr_t servers[2];
+static inline ip_addr_t *dns_getserver(unsigned i) { return &servers[i]; }
+static inline void dns_setserver(unsigned i, ip_addr_t *ip) { servers[i] = *ip; }
+static inline int bk_event_register_cb(int m, int id, event_cb_t cb, void *p)
+{
+    (void)m;
+    (void)p;
+    callbacks[id] = cb;
+    return 0;
+}
+static inline int bk_event_unregister_cb(int m, int id, event_cb_t cb)
+{
+    (void)m;
+    (void)cb;
+    callbacks[id] = NULL;
+    return 0;
+}
+static inline int bk_wifi_sta_pm_disable(void) { return 0; }
+static inline int bk_wifi_sta_set_config(wifi_sta_config_t *sta) { return !sta->ssid[0]; }
+static inline int bk_wifi_sta_start(void) { return 0; }
+static inline int bk_wifi_sta_stop(void) { return 0; }
+static inline int bk_wifi_sta_get_link_status(wifi_link_status_t *l)
+{
+    l->state = WIFI_LINKSTATE_STA_GOT_IP;
+    l->rssi = -54;
+    return 0;
+}
+static inline int bk_wifi_sta_get_mac(uint8_t *mac)
+{
+    memset(mac, 1, 6);
+    return 0;
+}
+static inline int bk_netif_get_ip4_config(int idx, netif_ip4_config_t *ip)
+{
+    assert(idx == NETIF_IF_STA);
+    strcpy(ip->ip, "10.0.0.2");
+    strcpy(ip->gateway, "10.0.0.1");
+    return 0;
+}
+static inline int bk_netif_set_ip4_config(int idx, netif_ip4_config_t *ip)
+{
+    return idx != NETIF_IF_AP || strcmp(ip->ip, ip->gateway);
+}
+static inline int bk_wifi_ap_set_config(wifi_ap_config_t *ap) { return !ap->ssid[0]; }
+static inline int bk_wifi_ap_start(void) { return 0; }
+static inline int bk_wifi_ap_stop(void) { return 0; }
+static inline int bk_wifi_scan_start(void *p) { return p != NULL; }
+static inline int bk_wifi_scan_get_result(wifi_scan_result_t *list)
+{
+    static wifi_scan_ap_info_t aps[] = {
+        {.ssid = ""}, {.ssid = "one", .security = WIFI_SECURITY_WPA2_AES}, {.ssid = "two"}};
+    list->aps = aps;
+    list->ap_num = 3;
+    return 0;
+}
+static inline void bk_wifi_scan_free_result(wifi_scan_result_t *list)
+{
+    assert(list->aps);
+    ++released_lists;
+}

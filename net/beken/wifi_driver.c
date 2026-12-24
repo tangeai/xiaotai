@@ -1,0 +1,421 @@
+// SPDX-License-Identifier: MIT
+#include "net_platform.h"
+#include "wifi_policy.h"
+#include "xiaotai/port/os.h"
+#ifdef NET_WIFI_TEST
+#include "beken_sdk.h"
+#else
+#include <components/event.h>
+#include <components/netif.h>
+#include <modules/wifi.h>
+#include <lwip/dns.h>
+#include <lwip/inet.h>
+#endif
+#include <stdio.h>
+#include <string.h>
+
+/* SDK callbacks and worker calls share only the portable token translator.
+ * No SDK operation runs in a critical section. */
+static struct {
+    xiaotai_critical_t lock;
+    net_wifi_flow_t flow;
+    xiaotai_net_driver_start_t config;
+    bool ap;
+} wifi;
+
+static void publish(const xiaotai_net_driver_event_t *e) { wifi.config.emit(wifi.config.emit_ctx, e); }
+
+static xiaotai_net_loss_t classify(int reason)
+{
+    switch (reason) {
+    case WIFI_REASON_NO_AP_FOUND:
+        return XIAOTAI_NET_LOSS_NOT_FOUND;
+    case WIFI_REASON_WRONG_PASSWORD:
+    case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT:
+    case WIFI_REASON_IEEE_802_1X_AUTH_FAILED:
+        return XIAOTAI_NET_LOSS_CREDENTIALS;
+    case WIFI_REASON_BAD_CIPHER_OR_AKM:
+        return XIAOTAI_NET_LOSS_SECURITY;
+    case WIFI_REASON_BEACON_LOST:
+        return XIAOTAI_NET_LOSS_SIGNAL;
+    case WIFI_REASON_DHCP_TIMEOUT:
+        return XIAOTAI_NET_LOSS_ADDRESS;
+    default:
+        return XIAOTAI_NET_LOSS_UNKNOWN;
+    }
+}
+
+/* The split SDK's lwIP calls these application hooks on DHCP expiry.
+ * The portable translator consumes the token once, including when the
+ * regular disconnect event arrives later. */
+static void dhcp_expired(void)
+{
+    if (!wifi.config.emit) return;
+    xiaotai_net_driver_event_t e;
+    xiaotai_critical_enter(&wifi.lock);
+    bool send = net_wifi_flow_lost(&wifi.flow, XIAOTAI_NET_LOSS_ADDRESS, WIFI_REASON_DHCP_TIMEOUT, &e);
+    xiaotai_critical_exit(&wifi.lock);
+    if (send) publish(&e);
+}
+
+void wifi_netif_call_status_cb_when_sta_dhcp_timeout(void) { dhcp_expired(); }
+void wifi_netif_notify_sta_disconnect(void) { dhcp_expired(); }
+
+static void fallback_dns(void)
+{
+    const char *text = wifi.config.fallback_dns;
+    if (!text || !*text)
+        return;
+    net_dns_state_t slots[NET_DNS_COUNT] = {0};
+    /* With two slots the last one doubles as backup and fallback. */
+    for (;;) {
+        net_dns_plan_t plan = net_dns_plan(wifi.config.fallback_dns_rule, true, slots);
+        unsigned index = plan.slot == NET_DNS_FALLBACK ? DNS_MAX_SERVERS - 1U : (unsigned)plan.slot;
+        if (index >= DNS_MAX_SERVERS)
+            return;
+        if (plan.operation == NET_DNS_READ) {
+            const ip_addr_t *ip = dns_getserver((uint8_t)index);
+            slots[plan.slot] = !ip ? NET_DNS_FAILED : ip_addr_isany(ip) ? NET_DNS_EMPTY : NET_DNS_PRESENT;
+        } else {
+            ip_addr_t ip;
+            if (plan.operation == NET_DNS_WRITE && ipaddr_aton(text, &ip))
+                dns_setserver((uint8_t)index, &ip);
+            return;
+        }
+    }
+}
+
+static void discard_scan(void)
+{
+    wifi_scan_result_t list = {0};
+    (void)bk_wifi_scan_get_result(&list);
+    if (list.aps)
+        bk_wifi_scan_free_result(&list);
+}
+
+static int on_event(void *ctx, event_module_t module, int id, void *data)
+{
+    (void)ctx;
+    xiaotai_net_driver_event_t e = {0};
+    bool send = false, discard = false;
+    if (module == EVENT_MOD_NETIF) {
+        const netif_event_got_ip4_t *got = data;
+        if (!got || got->netif_if != NETIF_IF_STA)
+            return BK_OK;
+        netif_ip4_config_t ip = {0};
+        if (bk_netif_get_ip4_config(NETIF_IF_STA, &ip) != BK_OK)
+            return BK_OK;
+        uint32_t address = inet_addr(ip.ip), gateway = inet_addr(ip.gateway);
+        if (!address || address == INADDR_NONE)
+            return BK_OK;
+        fallback_dns();
+        xiaotai_critical_enter(&wifi.lock);
+        send = net_wifi_flow_address(&wifi.flow, address, NULL, &e);
+        e.gateway_ipv4 = gateway == INADDR_NONE ? 0 : gateway;
+        xiaotai_critical_exit(&wifi.lock);
+    } else {
+        xiaotai_critical_enter(&wifi.lock);
+        if (id == EVENT_WIFI_SCAN_DONE) {
+            discard = wifi.flow.scan_canceling;
+            send = net_wifi_flow_scan_done(&wifi.flow, XIAOTAI_OK, &e);
+        } else if (id == EVENT_WIFI_STA_CONNECTED && data) {
+            const wifi_event_sta_connected_t *ap = data;
+            send = net_wifi_flow_joined(&wifi.flow, (const uint8_t *)ap->ssid, strnlen(ap->ssid, sizeof ap->ssid),
+                                        &e);
+        } else if (id == EVENT_WIFI_STA_DISCONNECTED) {
+            const wifi_event_sta_disconnected_t *lost = data;
+            int reason = lost ? lost->disconnect_reason : 0;
+            send = net_wifi_flow_lost(&wifi.flow, classify(reason), reason, &e);
+        }
+        xiaotai_critical_exit(&wifi.lock);
+    }
+    if (discard)
+        discard_scan();
+    if (send)
+        publish(&e);
+    return BK_OK;
+}
+
+static xiaotai_err_t start(void *self, const xiaotai_network_t *part, const xiaotai_net_driver_start_t *config)
+{
+    (void)self;
+    if (!part || !config || !config->emit)
+        return XIAOTAI_ERR_INVALID_ARG;
+    static const struct {
+        event_module_t module;
+        int id;
+    } hooks[] = {{EVENT_MOD_WIFI, EVENT_WIFI_STA_CONNECTED},
+                 {EVENT_MOD_WIFI, EVENT_WIFI_STA_DISCONNECTED},
+                 {EVENT_MOD_WIFI, EVENT_WIFI_SCAN_DONE},
+                 {EVENT_MOD_NETIF, EVENT_NETIF_GOT_IP4}};
+    xiaotai_critical_init(&wifi.lock);
+    wifi.config = *config;
+    unsigned i = 0;
+    for (; i < sizeof hooks / sizeof hooks[0]; ++i) {
+        if (bk_event_register_cb(hooks[i].module, hooks[i].id, on_event, NULL) != BK_OK)
+            goto fail;
+    }
+    if (bk_wifi_sta_pm_disable() == BK_OK)
+        return XIAOTAI_OK;
+fail:
+    while (i) {
+        --i;
+        (void)bk_event_unregister_cb(hooks[i].module, hooks[i].id, on_event);
+    }
+    return XIAOTAI_FAIL;
+}
+
+static xiaotai_err_t join(void *self, uint32_t token, const xiaotai_net_credentials_t *creds, uint32_t flags)
+{
+    (void)self;
+    if (!token || !creds || !creds->ssid[0] || !memchr(creds->ssid, 0, sizeof creds->ssid) ||
+        !memchr(creds->password, 0, sizeof creds->password))
+        return XIAOTAI_ERR_INVALID_ARG;
+    wifi_sta_config_t sta = {0};
+    memcpy(sta.ssid, creds->ssid, sizeof creds->ssid);
+    memcpy(sta.password, creds->password, sizeof creds->password);
+    sta.security =
+        (flags & XIAOTAI_NET_JOIN_REQUIRE_WPA2) && sta.password[0] ? WIFI_SECURITY_WPA2_MIXED : WIFI_SECURITY_AUTO;
+    sta.is_not_support_auto_fci = !wifi.config.driver_storage;
+    sta.auto_reconnect_count = 1;
+    sta.disable_auto_reconnect_after_disconnect = true;
+    int rc = bk_wifi_sta_set_config(&sta);
+    if (rc == BK_OK) {
+        xiaotai_critical_enter(&wifi.lock);
+        wifi.flow.join = token;
+        xiaotai_critical_exit(&wifi.lock);
+        rc = bk_wifi_sta_start();
+        if (rc != BK_OK) {
+            xiaotai_critical_enter(&wifi.lock);
+            wifi.flow.join = 0;
+            xiaotai_critical_exit(&wifi.lock);
+        }
+    }
+    if (rc == BK_ERR_WIFI_NOT_INIT || rc == BK_ERR_WIFI_STA_NOT_STARTED)
+        return XIAOTAI_ERR_INVALID_STATE;
+    return rc == BK_OK ? XIAOTAI_OK : XIAOTAI_FAIL;
+}
+
+static bool unavailable(xiaotai_err_t err) { return err == XIAOTAI_ERR_INVALID_STATE; }
+
+static xiaotai_err_t leave(void *self)
+{
+    (void)self;
+    xiaotai_critical_enter(&wifi.lock);
+    uint32_t token = wifi.flow.join;
+    bool pending = wifi.flow.leaving;
+    wifi.flow.leaving = token != 0;
+    xiaotai_critical_exit(&wifi.lock);
+    if (!token)
+        return XIAOTAI_ERR_INVALID_STATE;
+    if (pending)
+        return XIAOTAI_OK;
+    int rc = bk_wifi_sta_stop();
+    if (rc == BK_OK)
+        return XIAOTAI_OK;
+    xiaotai_critical_enter(&wifi.lock);
+    wifi.flow.leaving = false;
+    if (rc == BK_ERR_WIFI_STA_NOT_STARTED) {
+        xiaotai_net_driver_event_t ignored;
+        (void)net_wifi_flow_lost(&wifi.flow, XIAOTAI_NET_LOSS_REQUESTED, rc, &ignored);
+    }
+    xiaotai_critical_exit(&wifi.lock);
+    return rc == BK_ERR_WIFI_STA_NOT_STARTED ? XIAOTAI_ERR_INVALID_STATE : XIAOTAI_FAIL;
+}
+
+static xiaotai_err_t scan(void *self, uint32_t token)
+{
+    (void)self;
+    if (!token)
+        return XIAOTAI_ERR_INVALID_ARG;
+    xiaotai_critical_enter(&wifi.lock);
+    bool busy = wifi.flow.scan || wifi.flow.scan_canceling || wifi.flow.scan_result;
+    if (!busy)
+        wifi.flow.scan = token;
+    xiaotai_critical_exit(&wifi.lock);
+    if (busy)
+        return XIAOTAI_ERR_BUSY;
+    if (bk_wifi_scan_start(NULL) == BK_OK)
+        return XIAOTAI_OK;
+    xiaotai_critical_enter(&wifi.lock);
+    wifi.flow.scan = 0;
+    xiaotai_critical_exit(&wifi.lock);
+    return XIAOTAI_FAIL;
+}
+
+static xiaotai_err_t scan_cancel(void *self)
+{
+    (void)self;
+    xiaotai_critical_enter(&wifi.lock);
+    bool discard = wifi.flow.scan_result;
+    wifi.flow.scan_result = false;
+    /* A physical scan_stop also disconnects STA. Drain the outstanding
+     * completion before admitting a new token instead. */
+    if (wifi.flow.scan) {
+        wifi.flow.scan_canceling = true;
+        wifi.flow.scan = 0;
+    }
+    xiaotai_critical_exit(&wifi.lock);
+    if (discard)
+        discard_scan();
+    return XIAOTAI_OK;
+}
+
+static xiaotai_net_security_t security(wifi_security_t mode)
+{
+    switch (mode) {
+    case WIFI_SECURITY_NONE:
+        return XIAOTAI_NET_SECURITY_OPEN;
+    case WIFI_SECURITY_WEP:
+        return XIAOTAI_NET_SECURITY_WEP;
+    case WIFI_SECURITY_WPA_TKIP:
+    case WIFI_SECURITY_WPA_AES:
+    case WIFI_SECURITY_WPA_MIXED:
+        return XIAOTAI_NET_SECURITY_WPA;
+    case WIFI_SECURITY_WPA2_TKIP:
+    case WIFI_SECURITY_WPA2_AES:
+    case WIFI_SECURITY_WPA2_MIXED:
+        return XIAOTAI_NET_SECURITY_WPA2;
+    case WIFI_SECURITY_WPA3_SAE:
+        return XIAOTAI_NET_SECURITY_WPA3;
+    case WIFI_SECURITY_WPA3_WPA2_MIXED:
+        return XIAOTAI_NET_SECURITY_WPA2_WPA3;
+    case WIFI_SECURITY_EAP:
+        return XIAOTAI_NET_SECURITY_ENTERPRISE;
+    default:
+        return XIAOTAI_NET_SECURITY_OTHER;
+    }
+}
+
+static xiaotai_err_t scan_read(void *self, xiaotai_net_scan_record_t *records, size_t capacity, size_t *count,
+                               bool *truncated)
+{
+    (void)self;
+    if ((!records && capacity) || !count || !truncated)
+        return XIAOTAI_ERR_INVALID_ARG;
+    *count = 0;
+    *truncated = false;
+    xiaotai_critical_enter(&wifi.lock);
+    bool ready = wifi.flow.scan_result;
+    wifi.flow.scan_result = false;
+    xiaotai_critical_exit(&wifi.lock);
+    if (!ready)
+        return XIAOTAI_ERR_INVALID_STATE;
+    wifi_scan_result_t list = {0};
+    int rc = bk_wifi_scan_get_result(&list);
+    if (rc == BK_OK && list.aps) {
+        for (int i = 0; i < list.ap_num; ++i) {
+            const wifi_scan_ap_info_t *ap = &list.aps[i];
+            size_t n = strnlen(ap->ssid, sizeof ap->ssid);
+            if (!n || n > XIAOTAI_NET_SSID_MAX)
+                continue;
+            if (*count == capacity) {
+                *truncated = true;
+                break;
+            }
+            xiaotai_net_scan_record_t *r = &records[(*count)++];
+            *r = (xiaotai_net_scan_record_t){
+                .channel = ap->channel, .security = security(ap->security), .signal_dbm = ap->rssi};
+            memcpy(r->ssid, ap->ssid, n);
+        }
+    }
+    if (list.aps)
+        bk_wifi_scan_free_result(&list);
+    return rc == BK_OK ? XIAOTAI_OK : XIAOTAI_FAIL;
+}
+
+static xiaotai_err_t ap_stop(void *self)
+{
+    (void)self;
+    if (!wifi.ap)
+        return XIAOTAI_OK;
+    int rc = bk_wifi_ap_stop();
+    if (rc != BK_OK && rc != BK_ERR_WIFI_AP_NOT_STARTED)
+        return XIAOTAI_FAIL;
+    wifi.ap = false;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t ap_start(void *self, const xiaotai_net_ap_config_t *config)
+{
+    if (!config || !config->ipv4 || !config->ssid[0] || !memchr(config->ssid, 0, sizeof config->ssid) ||
+        !memchr(config->password, 0, sizeof config->password))
+        return XIAOTAI_ERR_INVALID_ARG;
+    const uint8_t *b = (const uint8_t *)&config->ipv4;
+    netif_ip4_config_t ip = {.mask = "255.255.255.0"};
+    snprintf(ip.ip, sizeof ip.ip, "%u.%u.%u.%u", b[0], b[1], b[2], b[3]);
+    memcpy(ip.gateway, ip.ip, sizeof ip.ip);
+    memcpy(ip.dns, ip.ip, sizeof ip.ip);
+    wifi_ap_config_t ap = WIFI_DEFAULT_AP_CONFIG();
+    memcpy(ap.ssid, config->ssid, sizeof config->ssid);
+    memcpy(ap.password, config->password, sizeof config->password);
+    ap.channel = config->channel;
+    ap.max_con = config->max_clients;
+    ap.disable_dns_server = 1;
+    if (!ap.password[0])
+        ap.security = WIFI_SECURITY_NONE;
+    if (bk_netif_set_ip4_config(NETIF_IF_AP, &ip) != BK_OK || bk_wifi_ap_set_config(&ap) != BK_OK)
+        return XIAOTAI_FAIL;
+    wifi.ap = true;
+    if (bk_wifi_ap_start() == BK_OK)
+        return XIAOTAI_OK;
+    (void)ap_stop(self);
+    return XIAOTAI_FAIL;
+}
+
+static xiaotai_err_t station_signal(void *self, int8_t *dbm)
+{
+    (void)self;
+    if (!dbm)
+        return XIAOTAI_ERR_INVALID_ARG;
+    wifi_link_status_t link = {0};
+    if (bk_wifi_sta_get_link_status(&link) != BK_OK ||
+        (link.state != WIFI_LINKSTATE_STA_CONNECTED && link.state != WIFI_LINKSTATE_STA_GOT_IP))
+        return XIAOTAI_ERR_INVALID_STATE;
+    *dbm = (int8_t)link.rssi;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t mac(void *self, uint8_t address[6])
+{
+    (void)self;
+    if (!address)
+        return XIAOTAI_ERR_INVALID_ARG;
+    return bk_wifi_sta_get_mac(address) == BK_OK ? XIAOTAI_OK : XIAOTAI_FAIL;
+}
+
+static void report(void *self, const xiaotai_reply_t *out)
+{
+    if (!out || !out->write)
+        return;
+    int8_t dbm;
+    char line[48];
+    if (station_signal(self, &dbm) == XIAOTAI_OK)
+        snprintf(line, sizeof line, "wifi signal=%d dBm", dbm);
+    else
+        snprintf(line, sizeof line, "wifi disconnected");
+    out->write(out->ctx, line);
+}
+
+void net_platform_register_drivers(void)
+{
+    static const xiaotai_net_driver_t driver = {.kind = XIAOTAI_NETWORK_WIFI,
+                                                .name = "wifi",
+                                                .self = &wifi,
+                                                .capabilities =
+                                                    XIAOTAI_NET_DRIVER_CREDENTIALS | XIAOTAI_NET_DRIVER_SCAN |
+                                                    XIAOTAI_NET_DRIVER_SIGNAL | XIAOTAI_NET_DRIVER_ACCESS_POINT,
+                                                .start = start,
+                                                .join = join,
+                                                .join_radio_unavailable = unavailable,
+                                                .leave = leave,
+                                                .scan = scan,
+                                                .scan_cancel = scan_cancel,
+                                                .scan_read = scan_read,
+                                                .ap_start = ap_start,
+                                                .ap_stop = ap_stop,
+                                                .signal = station_signal,
+                                                .mac = mac,
+                                                .report = report};
+    (void)xiaotai_net_driver_register(&driver);
+}

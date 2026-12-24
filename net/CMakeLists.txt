@@ -70,6 +70,36 @@ if(ESP_PLATFORM)
     return()
 endif()
 
+# Embed the same byte stream in the native component and its socket tests.
+function(net_setup_page)
+    set(page "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/web/setup.html")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${page}")
+    file(READ "${page}" bytes HEX)
+    string(REGEX REPLACE "(..)" "0x\\1," bytes "${bytes}")
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/setup_bytes.inc" "${bytes}\n")
+endfunction()
+
+if(COMMAND armino_component_register OR XIAOTAI_PLATFORM STREQUAL "beken" OR CONFIG_SOC_BK7258)
+    net_setup_page()
+    set(native beken/wifi_driver.c beken/udp.c beken/portal_server.c beken/page.c beken/trace.c beken/probe.c)
+    if(CONFIG_XIAOTAI_NET_PATTERN_PROBE)
+        list(APPEND sources src/probe_v2.c)
+    endif()
+    if(COMMAND armino_component_register)
+        armino_component_register(SRCS ${sources} ${portal} ${native} INCLUDE_DIRS include
+                                  PRIV_INCLUDE_DIRS src "${CMAKE_CURRENT_BINARY_DIR}"
+                                  REQUIRES ${requires} PRIV_REQUIRES bk_common bk_wifi_driver bk_wifi bk_netif lwip_intf_v2_1)
+        set(net_lib ${COMPONENT_LIB})
+    else()
+        add_library(xiaotai_net STATIC ${sources} ${portal} ${native})
+        target_include_directories(xiaotai_net PUBLIC include PRIVATE src "${CMAKE_CURRENT_BINARY_DIR}")
+        target_link_libraries(xiaotai_net PUBLIC ${requires})
+        set(net_lib xiaotai_net)
+    endif()
+    target_compile_definitions(${net_lib} PRIVATE XIAOTAI_NET_PORTAL_BUILTIN=1)
+    return()
+endif()
+
 # Host build (tests/host; helpers in tests/host/xiaotai_host.cmake).
 xiaotai_host_require(${requires})
 add_library(xiaotai_net STATIC ${sources} ${portal} host/net_host.c host/probe.c)

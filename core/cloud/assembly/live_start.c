@@ -1258,7 +1258,7 @@ void xiaotai_live_start_reset(void)
     s_last_err = XIAOTAI_OK;
 }
 
-void xiaotai_esp_app_start(const char *url, void (*boot)(void))
+void xiaotai_app_start(const char *url, void (*boot)(void))
 {
     if (xiaotai_framework_active()) {
         s_last_err = XIAOTAI_ERR_INVALID_STATE;
@@ -1379,4 +1379,8 @@ void xiaotai_esp_app_start(const char *url, void (*boot)(void))
         memset(s_url, 0, sizeof(s_url));
         return;
     }
+}
+
+void xiaotai_esp_app_start(const char *url, void (*boot)(void)) {
+    xiaotai_app_start(url, boot);
 }

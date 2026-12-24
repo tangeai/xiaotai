@@ -19,6 +19,7 @@
 #include "live_internal.h"
 #include "live_screen.h"
 #include "live_start.h"
+#include "xiaotai/app_start.h"
 #include "xiaotai/at.h"
 #include "xiaotai/board_ops.h"
 #include "xiaotai/eventlog.h"
@@ -171,7 +172,7 @@ int main(void)
     atomic_store(&g_non_black_pixels, 0U);
 
     /* Phase 1: Full production stack with real live_ui + live_console (common/at). */
-    xiaotai_esp_app_start("http://ep.example.test/services", boot_hook);
+    xiaotai_app_start("http://ep.example.test/services", boot_hook);
     assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
     assert(atomic_load(&g_boot_calls) == 1U);
     assert(atomic_load(&g_prepare_calls) == 1U);
@@ -224,7 +225,7 @@ int main(void)
     atomic_store(&g_poll_calls, 0U);
     atomic_store(&g_non_black_pixels, 0U);
 
-    xiaotai_esp_app_start("http://ep.example.test/services", boot_hook);
+    xiaotai_app_start("http://ep.example.test/services", boot_hook);
     assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
     assert(xiaotai_framework_active());
     assert(!xiaotai_at_active());

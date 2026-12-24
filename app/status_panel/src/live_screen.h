@@ -43,6 +43,7 @@ typedef struct {
     bool swap_bytes;
     xiaotai_live_screen_present_fn present;
     void *ctx;
+    bool dual_eyes;
 } xiaotai_live_screen_config_t;
 
 typedef struct {
@@ -64,6 +65,7 @@ typedef struct {
     xiaotai_live_screen_button_t buttons[XIAOTAI_LIVE_SCREEN_BUTTONS];
     char tabs[XIAOTAI_LIVE_SCREEN_TABS][XIAOTAI_LIVE_SCREEN_LABEL_MAX];
     uint8_t tab;
+    uint8_t eye;
     bool overlay;
     char overlay_text[XIAOTAI_LIVE_SCREEN_TEXT_MAX];
     char overlay_yes[XIAOTAI_LIVE_SCREEN_LABEL_MAX];

@@ -142,3 +142,14 @@ if(TEST net_serial)
 endif()
 
 xiaotai_host_test(net_live_network SOURCES live_network_test.c LINK xiaotai_net INCLUDE ../src)
+net_setup_page()
+xiaotai_host_test(net_beken_platform SOURCES beken_platform_test.c ../beken/udp.c ../beken/page.c
+                  ../beken/portal_server.c ../beken/trace.c ../beken/probe.c ../src/probe.c ../src/probe_v2.c
+                  LINK xiaotai_port INCLUDE_ONLY xiaotai_net xiaotai_framework xiaotai_hal
+                  INCLUDE ../src "${CMAKE_CURRENT_BINARY_DIR}")
+target_compile_definitions(net_beken_platform PRIVATE NET_SOCKET_TEST=1 NET_HTTP_PORT=18736
+                          CONFIG_XIAOTAI_NET_PATTERN_PROBE=1 CONFIG_XIAOTAI_NET_PATH_TRACE=1)
+xiaotai_host_test(net_beken_wifi SOURCES beken_wifi_test.c ../beken/wifi_driver.c
+                  ../src/wifi_policy.c ../src/dns_fallback.c
+                  LINK xiaotai_port INCLUDE_ONLY xiaotai_net xiaotai_framework xiaotai_hal INCLUDE ../src .)
+target_compile_definitions(net_beken_wifi PRIVATE NET_WIFI_TEST=1)
