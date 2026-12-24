@@ -16,8 +16,17 @@ CONFIG_SPIRAM_SPEED_80M=y
 CONFIG_SPIRAM_MEMTEST=y
 CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=131072
 # Wi-Fi is the chip's own radio, driven by the network engine (net/); its
-# buffers and lwIP may live in PSRAM.
+# dynamic buffers, TX cache (32) and lwIP live in PSRAM. Under
+# SPIRAM_TRY_ALLOCATE_WIFI_LWIP, ESP-IDF forces static TX buffers and defaults
+# both static RX/TX pools and RX BA window to 16 (~51.2 KB internal DMA).
+# Tighten static RX/TX pools to 6 each with a matching RX BA window of 6
+# (ESP-IDF's ESP32-S3 Octal-PSRAM memory-saving tier, freeing ~32 KB internal
+# DMA while keeping ample throughput for audio/video calls).
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=6
+CONFIG_ESP_WIFI_RX_BA_WIN=6
+CONFIG_ESP_WIFI_STATIC_TX_BUFFER=y
+CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=6
 # Leave room for the hangup request while both RTC and MQTT are still up.
 CONFIG_LWIP_MAX_SOCKETS=16
 # Cloud online clock_sync configures 2 NTP servers (ntp.aliyun.com, pool.ntp.org).
@@ -28,11 +37,14 @@ CONFIG_LWIP_SNTP_MAX_SERVERS=2
 # CONFIG_XIAOTAI_NET_PROVISION_PORTAL is not set
 # CONFIG_XIAOTAI_NET_PROVISION_SERIAL is not set
 # DVP camera (espressif/esp32-camera, hal/drivers/camera), as on the 2.x
-# board: frames in PSRAM, the DMA staging in internal RAM and capped at 16 KB
-# (PSRAM DMA would cost the frame rate); SCCB through the new I2C driver on
-# the board's port 0; only the two sensors this board ships with.
+# board: frames in PSRAM, DMA staging kept in internal RAM (direct PSRAM DMA
+# corrupts GC2145 lines) and capped at 8 KB instead of 16 KB so QVGA YUV422
+# requests a 7680 B contiguous DMA block (half=3840, matching
+# dma_half_buffer_min) rather than 15360 B during active audio/RTC calls;
+# SCCB through the new I2C driver on the board's port 0; only the two sensors
+# this board ships with.
 # CONFIG_CAMERA_PSRAM_DMA is not set
-CONFIG_CAMERA_DMA_BUFFER_SIZE_MAX=16384
+CONFIG_CAMERA_DMA_BUFFER_SIZE_MAX=8192
 CONFIG_CAMERA_TASK_STACK_SIZE=4096
 CONFIG_CAMERA_CORE0=y
 CONFIG_SCCB_HARDWARE_I2C_DRIVER_NEW=y

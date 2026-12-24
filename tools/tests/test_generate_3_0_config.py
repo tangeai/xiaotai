@@ -352,6 +352,28 @@ class RepositoryTargets(unittest.TestCase):
                     f"{defaults.relative_to(REPO)} 的 CONFIG_LWIP_SNTP_MAX_SERVERS={matches[0]} 小于 2",
                 )
 
+    def test_szpi_s3_sdkconfig_tightens_camera_and_wifi_dma_buffers(self):
+        """实战派 S3 须保持关闭 CAMERA_PSRAM_DMA、将相机 DMA 单块上限收紧到 8192 字节，
+        并收紧 PSRAM 模式下 Wi-Fi 静态 RX/TX DMA 缓冲与 RX BA 窗口，避免通话开相机 DMA 分配失败。"""
+        defaults = REPO / "firmware/esp-idf/esp32s3/szpi-s3-xiaotai/sdkconfig.defaults"
+        text = defaults.read_text(encoding="utf-8")
+        expected_lines = (
+            "CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y",
+            "CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=6",
+            "CONFIG_ESP_WIFI_RX_BA_WIN=6",
+            "CONFIG_ESP_WIFI_STATIC_TX_BUFFER=y",
+            "CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=6",
+            "# CONFIG_CAMERA_PSRAM_DMA is not set",
+            "CONFIG_CAMERA_DMA_BUFFER_SIZE_MAX=8192",
+        )
+        for line in expected_lines:
+            with self.subTest(line=line):
+                self.assertRegex(
+                    text,
+                    rf"(?m)^{re.escape(line)}\s*$",
+                    f"{defaults.relative_to(REPO)} 缺少预期配置：{line}",
+                )
+
     def test_output_is_the_same_on_every_system(self):
         """Windows 和 Linux 字节相同：只用 LF，不写本机路径，路径写法不影响结果。"""
         first = gen.render(REPO, P4_BOARD, P4_PRODUCT)
