@@ -1,0 +1,27 @@
+{
+  "schema_version": 2,
+  "id": "ace86s-baseboard-v3",
+  "vendor": "byle",
+  "model": "ACE86S Module + Baseboard V3",
+  "revision": "v3",
+  "platform": "byle",
+  "target": "br28",
+  "sdk": {"name": "byle_ai_audio_ui_sdk", "version": "e7d78bb0431444f1da1151e53ecac5590b4d6460"},
+  "project_dir": "firmware/byle/app",
+  "status": "bring-up",
+  "tier": "T1",
+  "capabilities": ["aec", "audio", "buttons", "wifi"],
+  "resources": {"flash_bytes": null, "psram_bytes": null},
+  "peripherals": {
+    "microphone": {"presence": "required", "channels": 1},
+    "speaker": {"presence": "required"},
+    "buttons": {"presence": "required", "count": 1}
+  },
+  "sdk_managed": {
+    "audio": {"input": "adc", "output": "dac", "aec_reference": "dac"},
+    "network": {"module": "BK7238", "bus": "uart"},
+    "buttons": {"pin": "PB1", "active_low": true, "pullup": true}
+  },
+  "variants": [{"name": "default", "default": true}],
+  "migration": {"stage": "board-adapter"}
+}

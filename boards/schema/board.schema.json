@@ -25,8 +25,8 @@
     "vendor": {"type": "string", "pattern": "\\S"},
     "model": {"type": "string", "pattern": "\\S"},
     "revision": {"type": ["string", "null"]},
-    "platform": {"enum": ["esp-idf", "beken"]},
-    "target": {"enum": ["esp32c3", "esp32s3", "esp32p4", "esp32s31", "bk7258", "bk7259"]},
+    "platform": {"enum": ["esp-idf", "beken", "byle"]},
+    "target": {"enum": ["esp32c3", "esp32s3", "esp32p4", "esp32s31", "bk7258", "bk7259", "br28"]},
     "sdk": {
       "type": "object",
       "additionalProperties": false,
@@ -92,6 +92,7 @@
     "tier": {"enum": ["T1", "T2", "T3"]},
     "peripherals": {"$ref": "#/$defs/peripherals"},
     "wiring": {"$ref": "#/$defs/wiring"},
+    "sdk_managed": {"$ref": "#/$defs/br28_managed"},
     "status": {"enum": ["released", "bring-up"]},
     "evidence": {
       "type": "object",
@@ -159,6 +160,36 @@
       "then": {"properties": {"target": {"enum": ["bk7258", "bk7259"]}}}
     },
     {
+      "if": {"properties": {"platform": {"const": "byle"}}},
+      "then": {
+        "required": ["sdk_managed"],
+        "properties": {
+          "schema_version": {"const": 2},
+          "target": {"const": "br28"},
+          "project_dir": {"const": "firmware/byle/app"},
+          "variants": {"const": [{"name": "default", "default": true}]},
+          "capabilities": {"minItems": 4, "items": {"enum": ["audio", "aec", "buttons", "wifi"]}},
+          "peripherals": {
+            "required": ["microphone", "speaker", "buttons"],
+            "properties": {
+              "microphone": {
+                "required": ["channels"],
+                "properties": {"presence": {"const": "required"}, "channels": {"const": 1}}
+              },
+              "speaker": {"properties": {"presence": {"const": "required"}}},
+              "buttons": {
+                "required": ["count"],
+                "properties": {"presence": {"const": "required"}, "count": {"const": 1}}
+              },
+              "touch": {"properties": {"presence": {"const": "absent"}}},
+              "camera": {"properties": {"presence": {"const": "absent"}}}
+            }
+          }
+        }
+      },
+      "else": {"not": {"required": ["sdk_managed"]}}
+    },
+    {
       "if": {"required": ["wiring"]},
       "then": {
         "properties": {"platform": {"const": "esp-idf"}, "variants": {"const": [{"name": "default", "default": true}]}}
@@ -187,6 +218,32 @@
     }
   ],
   "$defs": {
+    "br28_managed": {
+      "description": "ACE86S V3 hardware managed by the BR28 SDK. No ESP wiring factories or numeric GPIO mapping.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["audio", "network", "buttons"],
+      "properties": {
+        "audio": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["input", "output", "aec_reference"],
+          "properties": {"input": {"const": "adc"}, "output": {"const": "dac"}, "aec_reference": {"const": "dac"}}
+        },
+        "network": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["module", "bus"],
+          "properties": {"module": {"const": "BK7238"}, "bus": {"const": "uart"}}
+        },
+        "buttons": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["pin", "active_low", "pullup"],
+          "properties": {"pin": {"const": "PB1"}, "active_low": {"const": true}, "pullup": {"const": true}}
+        }
+      }
+    },
     "wiring": {
       "description": "ESP-IDF wiring. Omit display on headless boards. Pin -1 denotes a disconnected optional output.",
       "type": "object",

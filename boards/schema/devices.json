@@ -1,5 +1,12 @@
 {
   "schema_version": 1,
+  "sdk_managed": {
+    "br28": {
+      "audio": {"input": "adc", "output": "dac", "aec_reference": "dac"},
+      "network": {"module": "BK7238", "bus": "uart"},
+      "buttons": {"pin": "PB1", "active_low": true, "pullup": true}
+    }
+  },
   "devices": {
     "es8311": {
       "role": "audio",

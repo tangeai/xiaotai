@@ -7,6 +7,25 @@
   "required": ["schema_version", "chips"],
   "properties": {
     "schema_version": {"const": 1},
+    "sdk_managed": {
+      "description": "SDK-managed targets with partial, board-specific pin evidence. Not a list of routable GPIOs.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["br28"],
+      "properties": {
+        "br28": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["platform", "model", "documented_boot_pins", "sources"],
+          "properties": {
+            "platform": {"const": "byle"},
+            "model": {"const": "JL701N"},
+            "documented_boot_pins": {"const": {"ace86s-baseboard-v3": ["PB1"]}},
+            "sources": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "pattern": "^https://"}}
+          }
+        }
+      }
+    },
     "chips": {
       "type": "object",
       "minProperties": 1,
