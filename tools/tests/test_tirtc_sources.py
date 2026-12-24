@@ -382,21 +382,74 @@ class VendoredBekenSources(unittest.TestCase):
         self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
         self.assertIn("XIAOTAI_TIRTC_HAS_JITTER=0", ok.stdout)
 
+        # Matching ARMINO_SOC without manual override succeeds
+        ok_armino = run_configure(["-DARMINO_SOC=bk7258", valid_abi])
+        self.assertEqual(ok_armino.returncode, 0, ok_armino.stdout + ok_armino.stderr)
+
         # Wrong chip
         bad_chip = run_configure(["-DXIAOTAI_BEKEN_TARGET=bk7236", valid_abi])
         self.assertNotEqual(bad_chip.returncode, 0)
         self.assertIn("bk7258", bad_chip.stderr)
 
-        # Wrong ABI (softfp / missing hard-float / wrong CPU)
+        # Conflicting ARMINO_SOC must be rejected even when XIAOTAI_BEKEN_TARGET=bk7258 is set
+        bad_conflict = run_configure(["-DARMINO_SOC=bk7256", "-DXIAOTAI_BEKEN_TARGET=bk7258", valid_abi])
+        self.assertNotEqual(bad_conflict.returncode, 0)
+        self.assertIn("ARMINO_SOC", bad_conflict.stderr)
+
+        # Wrong ABI (softfp / soft / missing hard-float / wrong CPU / fpv5-d16 / missing fpv5-sp-d16)
         for bad_flags in (
-            "-DXIAOTAI_BEKEN_ABI_FLAGS=-mcpu=cortex-m33 -mfloat-abi=softfp",
-            "-DXIAOTAI_BEKEN_ABI_FLAGS=-mcpu=cortex-m33 -mfloat-abi=soft",
-            "-DXIAOTAI_BEKEN_ABI_FLAGS=-mcpu=cortex-m4 -mfloat-abi=hard",
-            "-DXIAOTAI_BEKEN_ABI_FLAGS=-mcpu=cortex-m33",
+            "-DXIAOTAI_BEKEN_ABI_FLAGS=-mcpu=cortex-m33 -mfpu=fpv5-sp-d16 -mfloat-abi=softfp",
+            "-DXIAOTAI_BEKEN_ABI_FLAGS=-mcpu=cortex-m33 -mfpu=fpv5-sp-d16 -mfloat-abi=soft",
+            "-DXIAOTAI_BEKEN_ABI_FLAGS=-mcpu=cortex-m4 -mfpu=fpv5-sp-d16 -mfloat-abi=hard",
+            "-DXIAOTAI_BEKEN_ABI_FLAGS=-mcpu=cortex-m33 -mfpu=fpv5-sp-d16",
+            "-DXIAOTAI_BEKEN_ABI_FLAGS=-mcpu=cortex-m33 -mfpu=fpv5-d16 -mfloat-abi=hard",
+            "-DXIAOTAI_BEKEN_ABI_FLAGS=-mcpu=cortex-m33 -mfloat-abi=hard",
         ):
             with self.subTest(bad_flags=bad_flags):
                 res = run_configure(["-DXIAOTAI_BEKEN_TARGET=bk7258", bad_flags])
                 self.assertNotEqual(res.returncode, 0)
+
+        # Compile-time ABI guard enforces single-precision FPU (__ARM_FP 0x4 only, no 0x8)
+        if shutil.which("cc"):
+            with tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                src = base / "src"
+                bld = base / "bld"
+                src.mkdir()
+                (src / "CMakeLists.txt").write_text(
+                    "cmake_minimum_required(VERSION 3.16)\n"
+                    "project(beken_tirtc_guard_test C)\n"
+                    "add_library(xiaotai_port INTERFACE)\n"
+                    "add_library(xiaotai_rtc INTERFACE)\n"
+                    f'add_subdirectory("{tirtc_dir.as_posix()}" tirtc_out)\n',
+                    encoding="utf-8",
+                )
+                cfg = subprocess.run(
+                    ["cmake", "-S", str(src), "-B", str(bld),
+                     "-DXIAOTAI_PLATFORM=beken", "-DXIAOTAI_BEKEN_TARGET=bk7258", valid_abi],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(cfg.returncode, 0, cfg.stdout + cfg.stderr)
+                guard = bld / "tirtc_out" / "tirtc_beken_abi_guard.c"
+                self.assertTrue(guard.is_file())
+                # fpv5-sp-d16: __ARM_FP=0x4 -> passes
+                undefs = ["-U__arm__", "-U__ARM_ARCH_8M_MAIN__", "-U__ARM_PCS_VFP", "-U__SOFTFP__", "-U__ARM_FP"]
+                ok_sp = subprocess.run(
+                    ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", *undefs,
+                     "-D__arm__=1", "-D__ARM_ARCH_8M_MAIN__=1", "-D__ARM_PCS_VFP=1", "-D__ARM_FP=0x4",
+                     "-c", str(guard), "-o", str(base / "ok_sp.o")],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(ok_sp.returncode, 0, ok_sp.stderr)
+                # fpv5-d16: __ARM_FP=0xc (0x4|0x8) -> must fail
+                bad_dp = subprocess.run(
+                    ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", *undefs,
+                     "-D__arm__=1", "-D__ARM_ARCH_8M_MAIN__=1", "-D__ARM_PCS_VFP=1", "-D__ARM_FP=0xc",
+                     "-c", str(guard), "-o", str(base / "bad_dp.o")],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertNotEqual(bad_dp.returncode, 0)
+                self.assertIn("fpv5-sp-d16", bad_dp.stderr)
 
         # Unknown package
         bad_pkg = run_configure(["-DXIAOTAI_BEKEN_TARGET=bk7258", valid_abi, "-DXIAOTAI_TIRTC_PACKAGE=unknown-pkg"])
@@ -410,6 +463,84 @@ class VendoredBekenSources(unittest.TestCase):
             bad_sha = run_configure(["-DXIAOTAI_BEKEN_TARGET=bk7258", valid_abi], sdk_override=copied.as_posix())
             self.assertNotEqual(bad_sha.returncode, 0)
             self.assertIn("SHA-256", bad_sha.stderr)
+
+    def test_vendored_rejects_path_traversal_and_symlink_escape(self):
+        src_dir = ts.ROOT / self.entry["origin_path"]
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            outside = workspace / "outside_tirtc"
+            shutil.copytree(src_dir, outside)
+
+            # 1) '..' traversal in origin_path must be rejected even if check_vendored is called directly
+            repo_a = workspace / "repo_a"
+            (repo_a / "net/rtc").mkdir(parents=True)
+            trav_data = copy.deepcopy(self.data)
+            trav_data["vendored"][0]["origin_path"] = "../outside_tirtc"
+            with self.assertRaisesRegex(ts.SourceError, "outside|invalid"):
+                ts.check_vendored(trav_data, root=repo_a)
+
+            # 2) '..' traversal in entry['files'] key must be rejected by verify_vendored
+            bad_file_entry = copy.deepcopy(self.entry)
+            bad_file_entry["files"]["../outside_tirtc/lib/libTiRTC.a"] = self.BK7258_LIB_SHA256
+            with self.assertRaisesRegex(ts.SourceError, "outside|invalid"):
+                ts.verify(bad_file_entry, outside)
+
+            # 3) Symlinked vendored directory pointing outside repo root must be rejected by check and locate
+            repo_b = workspace / "repo_b"
+            (repo_b / "net/rtc").mkdir(parents=True)
+            manifest_b = repo_b / "net/rtc/sources.json"
+            shutil.copyfile(ts.MANIFEST, manifest_b)
+            link_dir = repo_b / self.entry["origin_path"]
+            link_dir.parent.mkdir(parents=True)
+            link_dir.symlink_to(outside)
+            with self.assertRaisesRegex(ts.SourceError, "outside"):
+                ts.check_vendored(self.data, root=repo_b)
+            chk_b = subprocess.run(
+                [sys.executable, str(ts.ROOT / "tools/tirtc_sources.py"),
+                 "--manifest", str(manifest_b), "--root", str(repo_b), "check"],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(chk_b.returncode, 0)
+            self.assertIn("outside", chk_b.stderr)
+            loc_b = subprocess.run(
+                [sys.executable, str(ts.ROOT / "tools/tirtc_sources.py"),
+                 "--manifest", str(manifest_b), "--root", str(repo_b), "locate", self.BK7258_ID],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(loc_b.returncode, 0)
+            self.assertIn("outside", loc_b.stderr)
+
+            # 4) Symlinked file inside vendored directory pointing outside repo root must be rejected
+            repo_c = workspace / "repo_c"
+            (repo_c / "net/rtc").mkdir(parents=True)
+            manifest_c = repo_c / "net/rtc/sources.json"
+            shutil.copyfile(ts.MANIFEST, manifest_c)
+            copied_c = repo_c / self.entry["origin_path"]
+            shutil.copytree(src_dir, copied_c)
+            lib_c = copied_c / "lib/libTiRTC.a"
+            lib_c.unlink()
+            lib_c.symlink_to(outside / "lib/libTiRTC.a")
+            with self.assertRaisesRegex(ts.SourceError, "outside"):
+                ts.verify(self.entry, copied_c)
+            with self.assertRaisesRegex(ts.SourceError, "outside"):
+                ts.check_vendored(self.data, root=repo_c)
+            chk_c = subprocess.run(
+                [sys.executable, str(ts.ROOT / "tools/tirtc_sources.py"),
+                 "--manifest", str(manifest_c), "--root", str(repo_c), "check"],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(chk_c.returncode, 0)
+            self.assertIn("outside", chk_c.stderr)
+
+            # 5) CLI verify pointing to a directory outside --root must be rejected
+            ver_out = subprocess.run(
+                [sys.executable, str(ts.ROOT / "tools/tirtc_sources.py"),
+                 "--manifest", str(manifest_c), "--root", str(repo_c),
+                 "verify", self.BK7258_ID, str(outside)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(ver_out.returncode, 0)
+            self.assertIn("outside", ver_out.stderr)
 
     @unittest.skipUnless(shutil.which("cc"), "C compiler not installed")
     def test_invalid_jitter_macro_value_fails_compile(self):

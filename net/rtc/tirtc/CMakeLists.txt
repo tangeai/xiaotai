@@ -130,6 +130,12 @@ if(COMMAND armino_component_register OR XIAOTAI_PLATFORM STREQUAL "beken"
     if(NOT entry_platform STREQUAL "beken")
         message(FATAL_ERROR "xiaotai_rtc_tirtc: ${tirtc_pkg} platform is '${entry_platform}', expected 'beken'")
     endif()
+    if(ARMINO_SOC)
+        string(TOLOWER "${ARMINO_SOC}" _bk_armino_soc)
+        if(NOT _bk_armino_soc STREQUAL entry_chip)
+            message(FATAL_ERROR "xiaotai_rtc_tirtc: ${tirtc_pkg} is for ${entry_chip}, conflicting ARMINO_SOC is '${ARMINO_SOC}'")
+        endif()
+    endif()
     set(beken_chip "")
     if(XIAOTAI_BEKEN_TARGET)
         set(beken_chip "${XIAOTAI_BEKEN_TARGET}")
@@ -226,11 +232,30 @@ if(COMMAND armino_component_register OR XIAOTAI_PLATFORM STREQUAL "beken"
         message(FATAL_ERROR "xiaotai_rtc_tirtc: ${tirtc_pkg} requires -mcpu=${entry_cpu} or -march=armv8-m.main")
     endif()
     string(REGEX MATCHALL "-mfpu=[A-Za-z0-9_.-]+" _bk_fpu_matches "${beken_abi_flags}")
+    set(_bk_has_expected_fpu FALSE)
     foreach(_flag IN LISTS _bk_fpu_matches)
-        if(NOT _flag MATCHES "^-mfpu=fpv5")
-            message(FATAL_ERROR "xiaotai_rtc_tirtc: incompatible FPU flag '${_flag}'; ${tirtc_pkg} expects ${entry_fpu}")
+        if(_flag STREQUAL "-mfpu=${entry_fpu}")
+            set(_bk_has_expected_fpu TRUE)
+        else()
+            message(FATAL_ERROR "xiaotai_rtc_tirtc: incompatible FPU flag '${_flag}'; ${tirtc_pkg} requires -mfpu=${entry_fpu}")
         endif()
     endforeach()
+    if(NOT _bk_has_expected_fpu)
+        message(FATAL_ERROR "xiaotai_rtc_tirtc: ${tirtc_pkg} requires -mfpu=${entry_fpu} in build flags")
+    endif()
+    if(entry_fpu STREQUAL "fpv5-sp-d16")
+        string(CONCAT fpu_guard_src
+               "#if !defined(__ARM_FP) || ((__ARM_FP & 0x4) == 0) || ((__ARM_FP & 0x8) != 0)\n"
+               "#error \"xiaotai_rtc_tirtc (bk7258): requires single-precision FPU (-mfpu=fpv5-sp-d16, __ARM_FP bit 0x4 only, no 0x8)\"\n"
+               "#endif\n")
+    elseif(entry_fpu STREQUAL "fpv5-d16")
+        string(CONCAT fpu_guard_src
+               "#if !defined(__ARM_FP) || ((__ARM_FP & 0x4) == 0) || ((__ARM_FP & 0x8) == 0)\n"
+               "#error \"xiaotai_rtc_tirtc (bk7258): requires double-precision FPU (-mfpu=fpv5-d16, __ARM_FP bits 0x4|0x8)\"\n"
+               "#endif\n")
+    else()
+        message(FATAL_ERROR "xiaotai_rtc_tirtc: unsupported manifest FPU '${entry_fpu}'")
+    endif()
     string(JSON jitter_cap GET "${entry}" capabilities jitter_buffer)
     if(jitter_cap)
         set(tirtc_has_jitter 1)
@@ -246,6 +271,7 @@ if(COMMAND armino_component_register OR XIAOTAI_PLATFORM STREQUAL "beken"
            "#if !defined(__ARM_PCS_VFP) || defined(__SOFTFP__)\n"
            "#error \"xiaotai_rtc_tirtc (bk7258): requires ARM hard-float ABI (-mfloat-abi=hard)\"\n"
            "#endif\n"
+           "${fpu_guard_src}"
            "typedef int xiaotai_tirtc_beken_abi_ok_t;\n")
     file(CONFIGURE OUTPUT "${abi_guard}" CONTENT "${abi_guard_src}")
     if(COMMAND armino_component_register)

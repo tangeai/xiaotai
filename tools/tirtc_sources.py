@@ -67,6 +67,27 @@ class SourceError(ValueError):
     pass
 
 
+def _safe_rel_path(value, *, require_subdir=False):
+    if not isinstance(value, str):
+        return False
+    pattern = PATH_RE if require_subdir else SINGLE_FILE_RE
+    if not pattern.fullmatch(value):
+        return False
+    return not any(part in ("", ".", "..") for part in value.split("/"))
+
+
+def _ensure_within(path, base, label):
+    resolved_base = Path(base).resolve()
+    resolved_path = Path(path).resolve()
+    try:
+        rel = resolved_path.relative_to(resolved_base)
+    except ValueError as error:
+        raise SourceError(f"{label}: {path} resolves outside {resolved_base}") from error
+    if not rel.parts:
+        raise SourceError(f"{label}: {path} must stay strictly inside {resolved_base}")
+    return resolved_path
+
+
 def load(path=MANIFEST):
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     validate(data)
@@ -118,8 +139,7 @@ def validate_vendored(entry):
     if entry["upstream_archive_sha256"] is not None:
         raise SourceError(f"{entry_id}: vendored upstream_archive_sha256 must be null (never substitute library hash)")
     origin = entry["origin_path"]
-    if (not isinstance(origin, str) or not PATH_RE.fullmatch(origin)
-            or ".." in origin.split("/") or origin == "net/rtc" or origin.startswith("net/rtc/")):
+    if not _safe_rel_path(origin, require_subdir=True) or origin == "net/rtc" or origin.startswith("net/rtc/"):
         raise SourceError(f"{entry_id}: origin_path must be a relative path outside net/rtc/")
     abi = entry["abi"]
     if not isinstance(abi, dict) or abi.keys() != VENDORED_ABI_FIELDS or not all(
@@ -139,7 +159,7 @@ def validate_vendored(entry):
     if not isinstance(files, dict) or not VENDORED_REQUIRED_FILES.issubset(files.keys()):
         raise SourceError(f"{entry_id}: files must include {sorted(VENDORED_REQUIRED_FILES)}")
     for rel_path, digest in files.items():
-        if not isinstance(rel_path, str) or not SINGLE_FILE_RE.fullmatch(rel_path) or ".." in rel_path.split("/"):
+        if not _safe_rel_path(rel_path):
             raise SourceError(f"{entry_id}: invalid vendored file path {rel_path}")
         if not isinstance(digest, str) or not SHA_RE.fullmatch(digest):
             raise SourceError(f"{entry_id}: {rel_path} sha256 must be 64 lowercase hex digits")
@@ -333,24 +353,38 @@ def verify_vendored_build_info(entry, content):
         raise SourceError(f"{entry['id']}: build-info.env BUILD_PLATFORM_SDK_VERSION does not match {entry['sdk_commit'][:8]}")
 
 
-def verify_vendored(entry, directory):
-    base = Path(directory)
+def verify_vendored(entry, directory, root=None):
+    base = Path(directory).resolve()
+    if root is not None:
+        resolved_root = Path(root).resolve()
+        base = _ensure_within(directory, resolved_root, f"{entry['id']} vendored directory")
+        net_rtc = (resolved_root / "net/rtc").resolve()
+        if base == net_rtc or net_rtc in base.parents:
+            raise SourceError(f"{entry['id']}: vendored directory resolves inside net/rtc/")
     if not base.is_dir():
         raise SourceError(f"{base}: vendored directory missing")
     for rel_path, expected in entry["files"].items():
-        path = base / rel_path
-        if not path.is_file():
-            raise SourceError(f"{path}: missing")
-        actual = sha256(path)
+        if not _safe_rel_path(rel_path):
+            raise SourceError(f"{entry['id']}: invalid vendored file path {rel_path}")
+        candidate = base / rel_path
+        resolved_file = _ensure_within(candidate, base, f"{entry['id']}: {rel_path}")
+        if not resolved_file.is_file():
+            raise SourceError(f"{candidate}: missing")
+        actual = sha256(resolved_file)
         if actual != expected:
-            raise SourceError(f"{path}: SHA-256 {actual} does not match pinned {expected}")
-    info_path = base / "manifest/build-info.env"
+            raise SourceError(f"{candidate}: SHA-256 {actual} does not match pinned {expected}")
+    info_path = _ensure_within(base / "manifest/build-info.env", base, f"{entry['id']}: manifest/build-info.env")
     verify_vendored_build_info(entry, info_path.read_bytes())
+    return base
 
 
 def check_vendored(data, root=ROOT):
+    resolved_root = Path(root).resolve()
     for entry in data.get("vendored", []):
-        verify_vendored(entry, Path(root) / entry["origin_path"])
+        origin = entry.get("origin_path")
+        if not _safe_rel_path(origin, require_subdir=True):
+            raise SourceError(f"{entry.get('id')}: invalid vendored origin_path {origin}")
+        verify_vendored(entry, resolved_root / origin, root=resolved_root)
 
 
 def verify_development(entry, archive):
@@ -384,9 +418,9 @@ def verify_development(entry, archive):
         raise SourceError(f"missing CI archive members: {sorted(missing)}")
 
 
-def verify(entry, archive):
+def verify(entry, archive, root=None):
     if is_vendored(entry):
-        verify_vendored(entry, archive)
+        verify_vendored(entry, archive, root=root)
         return
     if is_component(entry):
         for dest, item in entry["files"].items():
@@ -488,7 +522,7 @@ def main(argv=None):
             print(url(data, package(data, args.package)))
         elif args.command == "verify":
             entry = package(data, args.package)
-            verify(entry, args.archive)
+            verify(entry, args.archive, root=root if is_vendored(entry) else None)
             if is_vendored(entry):
                 print("OK: vendored migration artifact files, SHA-256 and build-info.env verified")
             elif is_development(entry):
@@ -499,8 +533,10 @@ def main(argv=None):
             print(fetch(data, package(data, args.package), args.dest))
         elif args.command == "locate":
             entry = find_vendored(data, args.target)
-            folder = root / entry["origin_path"]
-            verify_vendored(entry, folder)
+            origin = entry.get("origin_path")
+            if not _safe_rel_path(origin, require_subdir=True):
+                raise SourceError(f"{entry['id']}: invalid vendored origin_path {origin}")
+            folder = verify_vendored(entry, root / origin, root=root)
             if args.json:
                 print(json.dumps({**entry, "resolved_dir": str(folder)}, ensure_ascii=False, indent=2))
             else:
