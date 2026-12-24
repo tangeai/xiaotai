@@ -35,16 +35,44 @@ void *xiaotai_mem_calloc(xiaotai_mem_kind_t kind, size_t count, size_t size)
     return part;
 }
 
+static struct {
+    unsigned probe_calls;
+    uint8_t probed[16];
+    uint8_t present_mask;      /* bit (addr - 0x40) for 0x40..0x43 */
+    uint8_t timeout_mask;      /* bit (addr - 0x40) returning TIMEOUT */
+    unsigned add_calls;
+    uint8_t added[16];
+} i2c_stub;
+
 int xiaotai_i2c_bus_port(const xiaotai_i2c_bus_t *b) { return b ? b->port : -1; }
 uint32_t xiaotai_i2c_bus_hz(const xiaotai_i2c_bus_t *b) { (void)b; return 100000; }
 void *xiaotai_i2c_bus_native(xiaotai_i2c_bus_t *b) { return b; }
+
+xiaotai_err_t xiaotai_i2c_bus_probe(xiaotai_i2c_bus_t *b, uint8_t address)
+{
+    assert(b == &bus);
+    if (i2c_stub.probe_calls < sizeof(i2c_stub.probed)) {
+        i2c_stub.probed[i2c_stub.probe_calls] = address;
+    }
+    ++i2c_stub.probe_calls;
+    if (address >= 0x40u && address <= 0x43u) {
+        const uint8_t bit = (uint8_t)(1u << (address - 0x40u));
+        if (i2c_stub.timeout_mask & bit) return XIAOTAI_ERR_TIMEOUT;
+        if (i2c_stub.present_mask & bit) return XIAOTAI_OK;
+    }
+    return XIAOTAI_ERR_NOT_FOUND;
+}
 
 void *fake_handle_new(void);
 void fake_handle_delete(const void *handle);
 
 xiaotai_err_t xiaotai_i2c_bus_esp_add_device(xiaotai_i2c_bus_t *b, uint8_t address, uint32_t hz, void **out_dev)
 {
-    (void)b; (void)address; (void)hz;
+    (void)b; (void)hz;
+    if (i2c_stub.add_calls < sizeof(i2c_stub.added)) {
+        i2c_stub.added[i2c_stub.add_calls] = address;
+    }
+    ++i2c_stub.add_calls;
     *out_dev = fake_handle_new();
     return XIAOTAI_OK;
 }
@@ -332,6 +360,7 @@ static void es7210_reference_gain(void)
 {
     memset(&amp, 0, sizeof(amp));
     memset(&adc_gain, 0, sizeof(adc_gain));
+    memset(&i2c_stub, 0, sizeof(i2c_stub));
     const xiaotai_audio_es8311_config_t cfg = {
         .bus = &bus, .adc_address = 0x41, .rate_hz = 16000, .group = 1,
         .amp_pin = -1, .mic_gain_db = 24,
@@ -340,7 +369,11 @@ static void es7210_reference_gain(void)
     assert(in->desc.channels == 4);
     assert(in->desc.roles[0] == XIAOTAI_CHANNEL_MIC);
     assert(in->desc.roles[1] == XIAOTAI_CHANNEL_REFERENCE);
+    assert(in->desc.roles[2] == XIAOTAI_CHANNEL_MIC);
+    assert(in->desc.roles[3] == XIAOTAI_CHANNEL_UNUSED);
     assert(in->open(in->self) == XIAOTAI_OK);
+    /* Legacy fixed adc_address must never call probe. */
+    assert(i2c_stub.probe_calls == 0u);
     assert(adc_gain.calls == 2u);
     assert(adc_gain.masks[0] == (ES7210_SEL_MIC1 | ES7210_SEL_MIC2) && adc_gain.gains[0] == 24.0f);
     assert(adc_gain.masks[1] == ES7210_SEL_MIC3 && adc_gain.gains[1] == 0.0f);
@@ -361,6 +394,163 @@ static void es7210_reference_gain(void)
     part = NULL;
 }
 
+static void es7210_probe_list_validation(void)
+{
+    const xiaotai_audio_input_t *tmp_in = NULL;
+    const xiaotai_audio_output_t *tmp_out = NULL;
+    xiaotai_audio_es8311_config_t cfg = {
+        .bus = &bus, .rate_hz = 16000, .group = 1, .amp_pin = -1, .mic_gain_db = 24,
+        .adc_addresses = {0x40, 0x41, 0x42, 0x43}, .adc_address_count = 4,
+        .mic_slot = 2, .reference_slot = 1,
+    };
+
+    /* Count > 4 rejected. */
+    cfg.adc_address_count = 5;
+    assert(xiaotai_audio_es8311_create(&cfg, &tmp_in, &tmp_out) == XIAOTAI_ERR_INVALID_ARG);
+    cfg.adc_address_count = 4;
+
+    /* Mixing legacy fixed adc_address with probe list rejected. */
+    cfg.adc_address = 0x41;
+    assert(xiaotai_audio_es8311_create(&cfg, &tmp_in, &tmp_out) == XIAOTAI_ERR_INVALID_ARG);
+    cfg.adc_address = 0;
+
+    /* Address outside 0x40..0x43 rejected. */
+    cfg.adc_addresses[3] = 0x44;
+    assert(xiaotai_audio_es8311_create(&cfg, &tmp_in, &tmp_out) == XIAOTAI_ERR_INVALID_ARG);
+    cfg.adc_addresses[3] = 0x3f;
+    assert(xiaotai_audio_es8311_create(&cfg, &tmp_in, &tmp_out) == XIAOTAI_ERR_INVALID_ARG);
+    cfg.adc_addresses[3] = 0x43;
+
+    /* Duplicate probe addresses rejected. */
+    cfg.adc_addresses[2] = 0x40;
+    assert(xiaotai_audio_es8311_create(&cfg, &tmp_in, &tmp_out) == XIAOTAI_ERR_INVALID_ARG);
+    cfg.adc_addresses[2] = 0x42;
+
+    /* Duplicate or out-of-range TDM4 slots rejected. */
+    cfg.mic_slot = 1;
+    cfg.reference_slot = 1;
+    assert(xiaotai_audio_es8311_create(&cfg, &tmp_in, &tmp_out) == XIAOTAI_ERR_INVALID_ARG);
+    cfg.mic_slot = 4;
+    assert(xiaotai_audio_es8311_create(&cfg, &tmp_in, &tmp_out) == XIAOTAI_ERR_INVALID_ARG);
+    cfg.mic_slot = 2;
+    cfg.reference_slot = 4;
+    assert(xiaotai_audio_es8311_create(&cfg, &tmp_in, &tmp_out) == XIAOTAI_ERR_INVALID_ARG);
+
+    /* Count 0 ignores probe list and slot fields (ES8311 full duplex zero-init regression). */
+    memset(&i2c_stub, 0, sizeof(i2c_stub));
+    cfg.adc_address_count = 0;
+    cfg.adc_addresses[0] = 0x99;
+    cfg.mic_slot = 9;
+    cfg.reference_slot = 9;
+    assert(xiaotai_audio_es8311_create(&cfg, &in, &out) == XIAOTAI_OK);
+    assert(in->desc.channels == 2);
+    assert(in->desc.roles[0] == XIAOTAI_CHANNEL_MIC && in->desc.roles[1] == XIAOTAI_CHANNEL_REFERENCE);
+    assert(in->open(in->self) == XIAOTAI_OK);
+    assert(i2c_stub.probe_calls == 0u);
+    assert(in->close(in->self) == XIAOTAI_OK);
+    assert(!handles);
+    free(part);
+    part = NULL;
+}
+
+static void es7210_probe_and_tdm4_slots(void)
+{
+    /* Waveshare P4 4.3C layout: ES8311@0x18 + ES7210 probed on 0x40..0x43,
+     * TDM4 physical slot 2 = MIC2 (mic), physical slot 1 = MIC3 (0 dB reference). */
+    memset(&amp, 0, sizeof(amp));
+    memset(&adc_gain, 0, sizeof(adc_gain));
+    memset(&i2c_stub, 0, sizeof(i2c_stub));
+    const xiaotai_audio_es8311_config_t p4_cfg = {
+        .bus = &bus, .address = 0x18, .rate_hz = 16000, .group = 1,
+        .amp_pin = -1, .mic_gain_db = 24,
+        .adc_addresses = {0x40, 0x41, 0x42, 0x43}, .adc_address_count = 4,
+        .mic_slot = 2, .reference_slot = 1,
+    };
+    assert(xiaotai_audio_es8311_create(&p4_cfg, &in, &out) == XIAOTAI_OK);
+    /* create() does not touch the I2C bus. */
+    assert(i2c_stub.probe_calls == 0u && i2c_stub.add_calls == 0u);
+    assert(in->desc.channels == 4);
+    assert(in->desc.roles[0] == XIAOTAI_CHANNEL_UNUSED);
+    assert(in->desc.roles[1] == XIAOTAI_CHANNEL_REFERENCE);
+    assert(in->desc.roles[2] == XIAOTAI_CHANNEL_MIC);
+    assert(in->desc.roles[3] == XIAOTAI_CHANNEL_UNUSED);
+
+    /* ES7210 answers at 0x42 -> probes 0x40, 0x41, 0x42 in order and stops. */
+    i2c_stub.present_mask = (uint8_t)(1u << (0x42u - 0x40u));
+    assert(in->open(in->self) == XIAOTAI_OK);
+    assert(i2c_stub.probe_calls == 3u);
+    assert(i2c_stub.probed[0] == 0x40u && i2c_stub.probed[1] == 0x41u && i2c_stub.probed[2] == 0x42u);
+    assert(i2c_stub.add_calls == 2u && i2c_stub.added[0] == 0x18u && i2c_stub.added[1] == 0x42u);
+    xiaotai_audio_es8311_report(in, check_report, "+ es7210 at 0x42");
+
+    /* MIC2 gets mic_gain_db (24 dB); MIC3 reference gets 0 dB to prevent clipping. */
+    assert(adc_gain.calls == 2u);
+    assert(adc_gain.masks[0] == ES7210_SEL_MIC2 && adc_gain.gains[0] == 24.0f);
+    assert(adc_gain.masks[1] == ES7210_SEL_MIC3 && adc_gain.gains[1] == 0.0f);
+
+    /* Runtime gain update touches MIC2 only, leaving MIC3 reference at 0 dB. */
+    assert(in->set_gain_db(in->self, 15) == XIAOTAI_OK);
+    assert(adc_gain.calls == 3u);
+    assert(adc_gain.masks[2] == ES7210_SEL_MIC2 && adc_gain.gains[2] == 15.0f);
+
+    /* Closing cleans all handles and clears resolved address in report. */
+    assert(in->close(in->self) == XIAOTAI_OK);
+    assert(!handles);
+    xiaotai_audio_es8311_report(in, check_report, "+ es7210 (probe)");
+
+    /* None of 0x40..0x43 responds -> NOT_FOUND and full rollback. */
+    memset(&adc_gain, 0, sizeof(adc_gain));
+    memset(&i2c_stub, 0, sizeof(i2c_stub));
+    assert(in->open(in->self) == XIAOTAI_ERR_NOT_FOUND);
+    assert(i2c_stub.probe_calls == 4u && !handles);
+    check_error(XIAOTAI_ERR_NOT_FOUND);
+
+    /* Probe timeout without any ACK -> TIMEOUT and full rollback. */
+    memset(&i2c_stub, 0, sizeof(i2c_stub));
+    i2c_stub.timeout_mask = 1u << 1; /* 0x41 times out */
+    assert(in->open(in->self) == XIAOTAI_ERR_TIMEOUT);
+    assert(!handles);
+
+    /* Retry succeeds once 0x40 responds. */
+    memset(&adc_gain, 0, sizeof(adc_gain));
+    memset(&i2c_stub, 0, sizeof(i2c_stub));
+    i2c_stub.present_mask = 1u << 0; /* 0x40 */
+    assert(in->open(in->self) == XIAOTAI_OK);
+    assert(i2c_stub.probe_calls == 1u && i2c_stub.probed[0] == 0x40u);
+    assert(in->close(in->self) == XIAOTAI_OK);
+    assert(!handles);
+    free(part);
+    part = NULL;
+
+    /* Custom order {0x43, 0x41, 0x40} + slot 0 (MIC1) / slot 3 (MIC4) verify slot 0 is valid. */
+    memset(&adc_gain, 0, sizeof(adc_gain));
+    memset(&i2c_stub, 0, sizeof(i2c_stub));
+    const xiaotai_audio_es8311_config_t custom_cfg = {
+        .bus = &bus, .address = 0x18, .rate_hz = 16000, .group = 1,
+        .amp_pin = -1, .mic_gain_db = 12,
+        .adc_addresses = {0x43, 0x41, 0x40, 0}, .adc_address_count = 3,
+        .mic_slot = 0, .reference_slot = 3,
+    };
+    assert(xiaotai_audio_es8311_create(&custom_cfg, &in, &out) == XIAOTAI_OK);
+    assert(in->desc.roles[0] == XIAOTAI_CHANNEL_MIC);
+    assert(in->desc.roles[1] == XIAOTAI_CHANNEL_UNUSED);
+    assert(in->desc.roles[2] == XIAOTAI_CHANNEL_UNUSED);
+    assert(in->desc.roles[3] == XIAOTAI_CHANNEL_REFERENCE);
+
+    /* Both 0x41 and 0x40 present: supplied order picks 0x41 after probing 0x43. */
+    i2c_stub.present_mask = (1u << 1) | (1u << 0);
+    assert(in->open(in->self) == XIAOTAI_OK);
+    assert(i2c_stub.probe_calls == 2u && i2c_stub.probed[0] == 0x43u && i2c_stub.probed[1] == 0x41u);
+    assert(i2c_stub.added[1] == 0x41u);
+    assert(adc_gain.calls == 2u);
+    assert(adc_gain.masks[0] == ES7210_SEL_MIC1 && adc_gain.gains[0] == 12.0f);
+    assert(adc_gain.masks[1] == ES7210_SEL_MIC4 && adc_gain.gains[1] == 0.0f);
+    assert(in->close(in->self) == XIAOTAI_OK);
+    assert(!handles);
+    free(part);
+    part = NULL;
+}
+
 int main(void)
 {
     enable_retry(false, false, ESP_FAIL, XIAOTAI_FAIL);
@@ -374,6 +564,8 @@ int main(void)
     close_while_capturing(true);
     close_while_capturing(false);
     es7210_reference_gain();
+    es7210_probe_list_validation();
+    es7210_probe_and_tdm4_slots();
 
     create(-1, false, false);
     assert(out->open(out->self) == XIAOTAI_OK);

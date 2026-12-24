@@ -2,7 +2,8 @@
 # The query layer over a stub board: once with a board whose bring-up
 # succeeds, once with one whose bring-up fails.
 xiaotai_host_test(hal_queries SOURCES hal_test.c audio_aec_contract.c audio_handoff_contract.c
-                  video_encoder_contract.c LINK xiaotai_hal)
+                  video_encoder_contract.c display_st7701_contract.c LINK xiaotai_hal
+                  INCLUDE ../drivers/include)
 xiaotai_host_test(hal_init_failure SOURCES hal_test.c LINK xiaotai_hal)
 target_compile_definitions(hal_init_failure PRIVATE HAL_TEST_FAIL=1)
 
@@ -31,3 +32,12 @@ foreach(case
     target_compile_definitions(${target} PRIVATE LIVE_DISPLAY_MODE=${mode})
 endforeach()
 target_link_options(hal_live_display_rollback PRIVATE "LINKER:--wrap=xiaotai_task_create")
+
+xiaotai_host_test(hal_audio_es8311_contract SOURCES audio_es8311_contract.c
+                  INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE ../drivers/include)
+xiaotai_host_test(hal_touch_gt911_contract SOURCES touch_gt911_contract.c
+                  INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE ../drivers/include)
+xiaotai_host_test(hal_touch_gt911 SOURCES touch_gt911_test.c ../adapters/touch_gt911.c
+                  ../drivers/gt911/gt911.c LINK xiaotai_hal xiaotai_port
+                  INCLUDE ../drivers/include ../drivers/esp-idf)
+target_compile_definitions(hal_touch_gt911 PRIVATE XIAOTAI_HAL_TOUCH_GT911_TEST=1)
